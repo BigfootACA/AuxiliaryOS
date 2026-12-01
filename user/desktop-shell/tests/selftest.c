@@ -10,6 +10,7 @@
 #include"../launcher-page.h"
 #include<errno.h>
 #include<gui/i18n.h>
+#include<gui/shell-prefs.h>
 #include<limits.h>
 #include<locale.h>
 #include<linux/input-event-codes.h>
@@ -106,6 +107,19 @@ static void test_desktop_tabs(void){
 	layout=desktop_shell_tab_layout_make(800,4,9);
 	check(!layout.paged&&layout.capacity==4&&layout.page==0&&layout.shown==4&&layout.end_x==232,
 		"small desktop registries keep direct unpaged tabs");
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
+	layout=desktop_shell_tab_layout_make(1600,64,7);
+	hit=desktop_shell_tab_layout_hit(
+		&layout,layout.x+layout.stride+4,(int32_t)shell_prefs_px(30U)
+	);
+	check(hit.kind==DESKTOP_SHELL_TAB_HIT_DESKTOP&&hit.index==57,
+		"desktop tab hit testing follows the scaled top-bar band");
+	hit=desktop_shell_tab_layout_hit(
+		&layout,layout.x+layout.stride+4,(int32_t)shell_prefs_px(5U)
+	);
+	check(hit.kind==DESKTOP_SHELL_TAB_HIT_NONE,
+		"desktop tab hit testing rejects pointer positions above the scaled band");
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
 static void test_launcher_apps(void){

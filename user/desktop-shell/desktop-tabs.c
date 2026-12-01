@@ -61,7 +61,10 @@ desktop_shell_tab_hit desktop_shell_tab_layout_hit(
 	const desktop_shell_tab_layout*layout,int32_t x,int32_t y
 ){
 	desktop_shell_tab_hit hit={0};
-	if(!layout||y<6||y>=34)return hit;
+	int32_t top;
+	if(!layout)return hit;
+	top=(int32_t)shell_prefs_px(6U);
+	if(y<top||y>=top+(int32_t)shell_prefs_px(28U))return hit;
 	if(x>=layout->x&&layout->stride){
 		size_t slot=(size_t)(x-layout->x)/layout->stride;
 		if(slot<layout->shown&&(uint32_t)(x-layout->x)%layout->stride<layout->item_width){

@@ -84,12 +84,17 @@ int shell_ime_open(
 	ime->window=aux_lv_window_create(&options);
 	if(!ime->window)return -1;
 	screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
+	int32_t top=(int32_t)shell_prefs_scale(4U,ime->dpi);
+	int32_t field=(int32_t)shell_prefs_scale(36U,ime->dpi);
+	int32_t gap=(int32_t)shell_prefs_scale(4U,ime->dpi);
+	int32_t keyboard=(int32_t)height-top-field-gap;
+	if(keyboard<0)keyboard=0;
 	/* Opaque: on a desktop it lies over windows and the dock, not beside them. */
 	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->surface_container,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	ime->textarea=lv_textarea_create(screen);
-	lv_obj_set_size(ime->textarea,LV_PCT(100),shell_prefs_scale(36,ime->dpi));
-	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,4);
+	lv_obj_set_size(ime->textarea,LV_PCT(100),field);
+	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,top);
 	lv_textarea_set_one_line(ime->textarea,true);
 	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
 	ime->keyboard=lv_keyboard_create(screen);
@@ -99,9 +104,7 @@ int shell_ime_open(
 		memset(ime,0,sizeof(*ime));
 		return -1;
 	}
-	lv_obj_set_size(
-		ime->keyboard,LV_PCT(100),(int32_t)(height-shell_prefs_scale(44,ime->dpi))
-	);
+	lv_obj_set_size(ime->keyboard,LV_PCT(100),keyboard);
 	lv_obj_align(ime->keyboard,LV_ALIGN_BOTTOM_MID,0,0);
 	lv_keyboard_set_textarea(ime->keyboard,ime->textarea);
 	lv_obj_add_event_cb(

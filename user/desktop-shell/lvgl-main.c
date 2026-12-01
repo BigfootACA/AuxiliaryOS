@@ -3182,7 +3182,7 @@ static lv_obj_t*shell_create_launcher_page_button(
 	lv_obj_set_style_bg_color(button,shell_main.theme.accent,LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,6,0);
+	lv_obj_set_style_radius(button,SHELL_PX(6U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_text_color(button,shell_main.theme.foreground,0);
 	shell_harden_chrome(button);
@@ -3513,6 +3513,19 @@ static void shell_clear_notifs(lv_event_t*event){
 	(void)shell_present_blit(shell_main.window);
 }
 
+/* Theme icons render at the shade's density; the built-in bitmaps are only a fallback. */
+static const lv_image_dsc_t*shell_shade_icon(
+	shell_state*state,const desktop_shell_notification*item,uint32_t size
+){
+	const lv_image_dsc_t*icon;
+	if(item->icon[0]&&(icon=shell_pool_icon(state,item->icon,size)))return icon;
+	if(item->app_icon[0]&&(icon=shell_pool_icon(state,item->app_icon,size)))return icon;
+	if(item->app[0]&&(icon=shell_pool_icon(
+		state,shell_app_icon_name(state,item->app),size
+	)))return icon;
+	return shell_icon_for_notification(item->icon,item->app_icon,item->app);
+}
+
 static void shell_refresh_shade(shell_state*state){
 	lv_obj_t*row,*btn,*label,*list,*grab,*handle;
 	uint32_t dpi=state->prefs.dpi;
@@ -3624,15 +3637,14 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_set_style_bg_opa(list,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(list,0,0);
 	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(list,6,0);
+	lv_obj_set_style_pad_row(list,(int32_t)shell_prefs_scale(6U,dpi),0);
 	state->shade_list=list;
 	for(size_t index=0;index<state->notifications.count;index++){
 		lv_obj_t*card,*header,*title,*body,*close;
 		uint32_t default_action,visible_actions;
-		const lv_image_dsc_t*icon=shell_icon_for_notification(
-			state->notifications.items[index].icon,
-			state->notifications.items[index].app_icon,
-			state->notifications.items[index].app
+		uint32_t icon_size=(uint32_t)shell_prefs_scale(24U,dpi);
+		const lv_image_dsc_t*icon=shell_shade_icon(
+			state,&state->notifications.items[index],icon_size
 		);
 		card=lv_obj_create(list);
 		state->shade_notification_cards[index]=card;
@@ -3676,7 +3688,7 @@ static void shell_refresh_shade(shell_state*state){
 		if(icon){
 			lv_obj_t*image=lv_image_create(header);
 			lv_image_set_src(image,icon);
-			lv_obj_set_size(image,(int32_t)shell_prefs_scale(24U,dpi),(int32_t)shell_prefs_scale(24U,dpi));
+			lv_obj_set_size(image,(int32_t)icon_size,(int32_t)icon_size);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 		}
 		title=lv_label_create(header);
@@ -3712,7 +3724,7 @@ static void shell_refresh_shade(shell_state*state){
 			lv_obj_set_style_bg_opa(actions,LV_OPA_TRANSP,0);
 			lv_obj_set_style_border_width(actions,0,0);
 			lv_obj_set_style_pad_all(actions,0,0);
-			lv_obj_set_style_pad_column(actions,6,0);
+			lv_obj_set_style_pad_column(actions,(int32_t)shell_prefs_scale(6U,dpi),0);
 			lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW);
 			for(uint32_t action_index=0;
 				action_index<state->notifications.items[index].action_count;
@@ -4369,7 +4381,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		lv_obj_set_pos(indicator,layout.indicator.x,layout.indicator.y);
 		lv_obj_set_height(indicator,(int32_t)layout.indicator.height);
 		lv_obj_set_style_text_align(indicator,LV_TEXT_ALIGN_CENTER,0);
-		lv_obj_set_style_pad_top(indicator,6,0);
+		lv_obj_set_style_pad_top(indicator,(int32_t)shell_prefs_scale(6U,state->prefs.dpi),0);
 	}
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->launcher);
@@ -5036,7 +5048,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 			);
 			lv_obj_set_height(indicator,(int32_t)layout.indicator.height);
 			lv_obj_set_style_text_align(indicator,LV_TEXT_ALIGN_CENTER,0);
-			lv_obj_set_style_pad_top(indicator,6,0);
+			lv_obj_set_style_pad_top(indicator,(int32_t)shell_prefs_scale(6U,state->prefs.dpi),0);
 		}
 	}
 	shell_refresh_desktop_shortcut_widgets(state);
@@ -5303,6 +5315,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	desktop_shell_tab_layout tabs;
 	shell_taskbar_layout tasks;
 	gui_rect panel,workspace,clock,session,tasks_frame;
+	uint32_t control_top=shell_prefs_px(6U),control_height=shell_prefs_px(28U);
 	char task_page[32];
 	size_t count=0,selected=SIZE_MAX;
 	int result=-1;
@@ -5320,10 +5333,11 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	clock=(gui_rect){
 		.x=info.width>SHELL_PANEL_CLOCK_WIDTH?
 			(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH):0,
-		.y=6,
+		.y=(int32_t)control_top,
 		.width=info.width>SHELL_PANEL_CLOCK_WIDTH?
 			SHELL_PANEL_CLOCK_WIDTH:info.width,
-		.height=info.height>6U?(info.height-6U<28U?info.height-6U:28U):0,
+		.height=info.height>control_top?
+			(info.height-control_top<control_height?info.height-control_top:control_height):0,
 	};
 	session=shell_panel_session_rect(info.width);
 	if(shell_list_windows(state->wm_path,&windows,&count)==0){
@@ -5359,7 +5373,10 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_APPS_CONTROL_ID,
 		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
-		(gui_rect){.x=8,.y=6,.width=72,.height=28},"Applications",NULL,NULL,
+		(gui_rect){
+			.x=SHELL_PX(8U),.y=(int32_t)control_top,
+			.width=(uint32_t)SHELL_PX(72U),.height=control_height,
+		},"Applications",NULL,NULL,
 		state->launcher_open?GUI_ACCESSIBILITY_STATE_EXPANDED:0,focus_activate,
 		GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,0
@@ -5386,9 +5403,9 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			),DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
 			(gui_rect){
 				.x=tabs.x+(int32_t)(slot*tabs.stride),
-				.y=6,
+				.y=(int32_t)control_top,
 				.width=tabs.item_width,
-				.height=28,
+				.height=control_height,
 			},name,NULL,NULL,index==state->active_desktop?
 				GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
 			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
@@ -5399,7 +5416,10 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		if(shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOP_PREVIOUS_ID,
 			DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
-			(gui_rect){.x=tabs.previous_x,.y=6,.width=tabs.page_width,.height=28},
+			(gui_rect){
+				.x=tabs.previous_x,.y=(int32_t)control_top,
+				.width=tabs.page_width,.height=control_height,
+			},
 			"Previous desktop page",NULL,NULL,
 			tabs.page?0:GUI_ACCESSIBILITY_STATE_DISABLED,focus_activate,
 			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
@@ -5408,7 +5428,10 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		if(shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOP_NEXT_ID,
 			DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
-			(gui_rect){.x=tabs.next_x,.y=6,.width=tabs.page_width,.height=28},
+			(gui_rect){
+				.x=tabs.next_x,.y=(int32_t)control_top,
+				.width=tabs.page_width,.height=control_height,
+			},
 			"Next desktop page",NULL,NULL,
 			tabs.page+1U<tabs.page_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
 			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
@@ -5430,9 +5453,9 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			),DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 			(gui_rect){
 				.x=tasks.x+(int32_t)(slot*tasks.stride),
-				.y=6,
+				.y=(int32_t)control_top,
 				.width=tasks.item_width,
-				.height=28,
+				.height=control_height,
 			},title,NULL,NULL,index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
 			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,windows[index].id
@@ -5443,8 +5466,8 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			state,surface,DESKTOP_SHELL_PRODUCTION_TASK_PREVIOUS_ID,
 			DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
 			(gui_rect){
-				.x=tasks.previous_x,.y=6,
-				.width=SHELL_TASK_PAGE_WIDTH,.height=28,
+				.x=tasks.previous_x,.y=(int32_t)control_top,
+				.width=SHELL_TASK_PAGE_WIDTH,.height=control_height,
 			},"Previous task page",NULL,NULL,
 			tasks.page?0:GUI_ACCESSIBILITY_STATE_DISABLED,focus_activate,
 			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
@@ -5454,8 +5477,8 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			state,surface,DESKTOP_SHELL_PRODUCTION_TASK_NEXT_ID,
 			DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
 			(gui_rect){
-				.x=tasks.next_x,.y=6,
-				.width=SHELL_TASK_PAGE_WIDTH,.height=28,
+				.x=tasks.next_x,.y=(int32_t)control_top,
+				.width=SHELL_TASK_PAGE_WIDTH,.height=control_height,
 			},"Next task page",NULL,NULL,
 			tasks.page+1U<tasks.page_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
 			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
