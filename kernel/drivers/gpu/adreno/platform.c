@@ -241,7 +241,7 @@ static int gpu_probe(device*dev){
 		dma_buffer_view*view=NULL;
 		const adreno_mem*memory=buffers[i];
 		if((error=dma_buffer_acquire(dev,memory->cpu,memory->iova,memory->size,&view)))goto fail_start;
-		dev_info(dev,"Adreno %s DMA cpu_coherent=%u uncached=%u IOVA %#"FMT_H64,
+		dev_dbg(dev,"Adreno %s DMA cpu_coherent=%u uncached=%u IOVA %#"FMT_H64,
 			i?"memstore":"ring",memory->cpu_coherent,view->uncached,memory->iova);
 		dma_buffer_put(view);
 	}
@@ -331,7 +331,7 @@ static int hardware_selftest(void){
 	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	error=adreno_exec_nop(&gpu->exec,&fence);
 	if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
-	if(!error)dev_info(gpu->dev,"Adreno NOP fence %u passed",fence);
+	if(!error)dev_dbg(gpu->dev,"Adreno NOP fence %u passed",fence);
 	if(!error)error=adreno_hardware_pixels(gpu);
 	for(unsigned i=0;!error&&i<3U;i++){
 		error=adreno_exec_stop(&gpu->exec);
@@ -357,7 +357,7 @@ static int hardware_selftest(void){
 				error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
 			}
 		}
-		if(!error)dev_info(gpu->dev,"Adreno NOP, pixels and three stop/start cycles passed");
+		if(!error)dev_dbg(gpu->dev,"Adreno NOP, pixels and three stop/start cycles passed");
 	}
 	if(error){
 		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
@@ -397,7 +397,7 @@ static int cp_fault_selftest(void){
 	uint32_t sequence;
 	if(error==EIO&&opcode&&checkpoint==0xf0010001U&&gpu->exec.state==ADRENO_EXEC_STOPPED&&
 		!gpu->exec.power_on&&adreno_exec_nop(&gpu->exec,&sequence)==EIO){
-		dev_info(gpu->dev,"Adreno CP opcode fault contained; checkpoint %#x STOPPED EIO",checkpoint);
+		dev_dbg(gpu->dev,"Adreno CP opcode fault contained; checkpoint %#x STOPPED EIO",checkpoint);
 		error=0;
 	}else error=EIO;
 	if(!gpu->exec.power_on){

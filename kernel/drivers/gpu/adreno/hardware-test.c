@@ -85,10 +85,10 @@ int adreno_hardware_paint(adreno_platform*gpu){
 			paint_failure(gpu,memory,byte);
 			error=EIO;goto out;
 		}
-		dev_info(gpu->dev,"Adreno shader %s matches CPU",spec->name);
+		dev_dbg(gpu->dev,"Adreno shader %s matches CPU",spec->name);
 	}
 	gpu->paint_validated=true;
-	dev_info(gpu->dev,"Adreno %zu shader cases match CPU",ARRAY_SIZE(paint_cases));
+	dev_dbg(gpu->dev,"Adreno %zu shader cases match CPU",ARRAY_SIZE(paint_cases));
 out:
 	if(error&&gpu->exec.power_on){
 		if(gpu->config.ops->report_faults)gpu->config.ops->report_faults(gpu->config.context);
@@ -137,7 +137,7 @@ int adreno_hardware_large_paint(adreno_platform*gpu){
 	if(!error&&memcmp(surface.cpu,reference.cpu,surface.size))error=EIO;
 	if(!error){
 		gpu->paint_validated=true;
-		dev_info(gpu->dev,"Adreno 3200x2136 shader matches CPU and padding in %"FMT_U64" ms",
+		dev_dbg(gpu->dev,"Adreno 3200x2136 shader matches CPU and padding in %"FMT_U64" ms",
 			adreno_now(&gpu->exec)-start);
 	}
 out:
@@ -204,7 +204,7 @@ static int imported_paint(adreno_platform*gpu){
 	stage=error?stage:"fill-verify";
 	if(!error)error=imported_check(gpu,"fill",bo,&reference,hw,sw,before,1);
 	if(error)goto out;
-	dev_info(gpu->dev,"Adreno 3200x2136 BGRA fill matches CPU and padding in %"FMT_U64" ms",
+	dev_dbg(gpu->dev,"Adreno 3200x2136 BGRA fill matches CPU and padding in %"FMT_U64" ms",
 		adreno_now(&gpu->exec)-start);
 	before=gpu->exec.submitted,hw=0,sw=0;
 	op=(gfx2d_op){.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3180,2116,17,17},
@@ -279,7 +279,7 @@ static int imported_paint(adreno_platform*gpu){
 					error=EIO;
 				}
 			}
-			if(!error)dev_info(gpu->dev,"Adreno occupied aperture preserves the unrelated mapping and pixels");
+			if(!error)dev_dbg(gpu->dev,"Adreno occupied aperture preserves the unrelated mapping and pixels");
 		}
 	}
 out:
@@ -304,7 +304,7 @@ out:
 	free(reference.cpu);
 	gfx_bo_put(mask);
 	gfx_bo_put(bo);
-	if(!error)dev_info(gpu->dev,"Adreno imported multi-page BO matches CPU and padding");
+	if(!error)dev_dbg(gpu->dev,"Adreno imported multi-page BO matches CPU and padding");
 	else dev_err(gpu->dev,"Adreno imported paint: %s",strerror(error));
 	return error;
 }
@@ -337,7 +337,7 @@ static int native_batch(adreno_platform*gpu){
 	for(unsigned i=0;i<3U;i++)if(memcmp(bo[i]->cpu,bo[i+3U]->cpu,bo[i]->size)){
 		dev_err(gpu->dev,"native batch BO %u differs from CPU",i);error=EIO;break;
 	}
-	if(!error)dev_info(gpu->dev,"Adreno native gfx2d batch matches CPU with one fence");
+	if(!error)dev_dbg(gpu->dev,"Adreno native gfx2d batch matches CPU with one fence");
 out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
 	return error;
@@ -393,7 +393,7 @@ out:
 		for(unsigned i=0;i<2;i++){gfx_bo_put(bo[i]);free(reference[i].cpu);}
 		if(error){dev_err(gpu->dev,"private ownership format %u: %s",formats[f],strerror(error));return error;}
 	}
-	dev_info(gpu->dev,"Adreno private ownership and packed copies match CPU and padding");
+	dev_dbg(gpu->dev,"Adreno private ownership and packed copies match CPU and padding");
 	return 0;
 }
 
@@ -458,7 +458,7 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 		dev_err(gpu->dev,"gfx2d batch changed import guard byte %zu",byte);
 		error=EIO;break;
 	}
-	if(!error)dev_info(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
+	if(!error)dev_dbg(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
 	if(!error)error=imported_paint(gpu);
 	if(!error)error=private_batch(gpu);
 out:
@@ -500,7 +500,7 @@ int adreno_hardware_blit2d(adreno_platform*gpu){
 	if(!screen_get_dirty(&output,&dirty)||memcmp(&dirty,&to,sizeof(to))){error=EIO;goto out;}
 	if((error=screen_flush(&output)))goto out;
 	if(output.frame!=3U||output.dirty_valid){error=EIO;goto out;}
-	dev_info(gpu->dev,"Adreno blit2d registry fill/copy passed");
+	dev_dbg(gpu->dev,"Adreno blit2d registry fill/copy passed");
 out:
 	free(src);free(dest);free(expected);
 	return error;
@@ -518,7 +518,7 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 	if(error)goto out;
 	dma_buffer_view*view=NULL;
 	if((error=dma_buffer_acquire(gpu->dev,dest.cpu,dest.iova,dest.size,&view)))goto out;
-	dev_info(gpu->dev,"Adreno pixel DMA cpu_coherent=%u uncached=%u device_coherent=%u",
+	dev_dbg(gpu->dev,"Adreno pixel DMA cpu_coherent=%u uncached=%u device_coherent=%u",
 		dest.cpu_coherent,view->uncached,dma_is_coherent(gpu->dev));
 	dma_buffer_put(view);
 	if(!(expected=malloc(dest.size))){error=ENOMEM;goto out;}
@@ -564,7 +564,7 @@ int adreno_hardware_pixels(adreno_platform*gpu){
 			}
 			error=EIO;goto out;
 		}
-		dev_info(gpu->dev,"Adreno pixel case %u passed",mode);
+		dev_dbg(gpu->dev,"Adreno pixel case %u passed",mode);
 	}
 	error=0;
 out:
