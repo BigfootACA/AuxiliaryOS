@@ -54,7 +54,12 @@ static int gfx2d_bo(gui_window_client*client,const ipcbus_shm_ref*shm,
 		ipcbus_write_key(&w,"shm");
 		ipcbus_write_shm(&w,shm->fd,shm->offset,shm->size,shm->writable);
 	}
-	if(gfx2d_call(client,shm?"BoImport":"BoCreate",&w,&answer)<0)return -1;
+	if(gfx2d_call(client,shm?"BoImport":"BoCreate",&w,&answer)<0){
+		saved=errno;
+		gui_window_answer_release(client,&answer);
+		errno=saved;
+		return -1;
+	}
 	if(!ipcbus_view_int(ipcbus_view_get(answer.value,"bo"),&id)||id<=0||id>UINT32_MAX||
 		!ipcbus_view_int(ipcbus_view_get(answer.value,"stride"),&row)||row<=0||row>UINT32_MAX){
 		gui_window_answer_release(client,&answer);
@@ -216,11 +221,17 @@ int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,
 	ipcbus_writer w;
 	gui_window_answer answer={0};
 	int64_t hw=0,sw=0;
+	int saved;
 	if(timeout< -1){errno=EINVAL;return -1;}
 	if(gfx2d_begin(client,&w)<0)return -1;
 	gfx2d_arg(&w,"seq",(int64_t)seq);
 	gfx2d_arg(&w,"timeout",timeout);
-	if(gfx2d_call(client,"Wait",&w,&answer)<0)return -1;
+	if(gfx2d_call(client,"Wait",&w,&answer)<0){
+		saved=errno;
+		gui_window_answer_release(client,&answer);
+		errno=saved;
+		return -1;
+	}
 	if(hardware||software){
 		if(!ipcbus_view_int(ipcbus_view_get(answer.value,"hardware"),&hw)||
 			!ipcbus_view_int(ipcbus_view_get(answer.value,"software"),&sw)){

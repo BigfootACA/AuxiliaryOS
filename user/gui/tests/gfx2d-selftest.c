@@ -24,6 +24,8 @@ typedef struct gfx_fake{
 	uint32_t image_values[64];
 	uint8_t mask_values[16];
 	bool validated,limited,reject_check,revoke_release,real_revoke;
+	bool fail_bo_create,fail_bo_import,fail_wait;
+	int bo_create_error_fd,bo_import_error_fd,wait_error_fd;
 	int revoke_error_fd;
 	uint32_t revoked_bo;
 	struct{
@@ -85,6 +87,23 @@ static void reply_int(gui_window_answer*answer,const char*key,int64_t value){
 	(void)gui_window_answer_finish(answer);
 }
 
+static int gfx_error_answer(gui_window_answer*answer,int*fd,const char*name){
+	void*data;
+	int source=ipcbus_shm_create(name,16,&data);
+	if(source<0)return -1;
+	(void)munmap(data,16);
+	*fd=dup(source);
+	close(source);
+	if(*fd<0)return -1;
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	if(!writer){close(*fd);*fd=-1;return -1;}
+	ipcbus_write_key(writer,"shm");
+	ipcbus_write_shm(writer,*fd,0,16,true);
+	(void)gui_window_answer_finish(answer);
+	errno=EIO;
+	return -1;
+}
+
 static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	gfx_fake*state=fake->hook_opaque;
 	if(!strcmp(method,"Gfx2dInfo")){
@@ -105,6 +124,10 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 	}
 	if(!strcmp(method,"BoImport")){
 		int64_t width,height,stride,format;
+		if(state->fail_bo_import){
+			state->fail_bo_import=false;
+			return gfx_error_answer(answer,&state->bo_import_error_fd,"gfx-fail-import");
+		}
 		if(!ipcbus_view_get(args,"shm").at||
 			!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
 			!window_fake_arg_int(args,"stride",&stride)||!window_fake_arg_int(args,"format",&format)||
@@ -120,6 +143,10 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 	}
 	if(!strcmp(method,"BoCreate")){
 		int64_t width,height,format;
+		if(state->fail_bo_create){
+			state->fail_bo_create=false;
+			return gfx_error_answer(answer,&state->bo_create_error_fd,"gfx-fail-create");
+		}
 		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
 			!window_fake_arg_int(args,"format",&format)||state->creates>=30)return -1;
 		state->creates++;
@@ -226,6 +253,10 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 	}
 	if(!strcmp(method,"Wait")){
 		state->waits++;
+		if(state->fail_wait){
+			state->fail_wait=false;
+			return gfx_error_answer(answer,&state->wait_error_fd,"gfx-fail-wait");
+		}
 		if(state->interruptions){state->interruptions--;errno=EINTR;return -1;}
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"hardware");ipcbus_write_int(writer,0);
@@ -237,7 +268,8 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 
 static void test_default_fill(void){
 	window_fake*fake;
-	gfx_fake gfx={.interruptions=3,.revoke_error_fd=-1};
+	gfx_fake gfx={.interruptions=3,.revoke_error_fd=-1,
+		.bo_create_error_fd=-1,.bo_import_error_fd=-1,.wait_error_fd=-1};
 	struct aux_lv_window_create options={.width=256,.height=256,.ops=&window_fake_ops};
 	aux_lv_window*window;
 	lv_display_t*display;
@@ -401,6 +433,34 @@ static void test_default_fill(void){
 	check(gui_gfx2d_record(&large,&command)<0&&errno==E2BIG,
 		"recording rejects commands beyond the list limit");
 	gui_gfx2d_fini(&large);
+	gui_gfx_bo failed_bo={.shm.fd=-1};
+	gfx.fail_bo_create=true;
+	check(gui_gfx2d_bo_create(aux_lv_window_client(window),4,4,0,FORMAT_BGRA8888,
+		&failed_bo)<0&&errno==EIO&&gfx.bo_create_error_fd>=0&&
+		fcntl(gfx.bo_create_error_fd,F_GETFD)<0,
+		"failed BoCreate releases its held answer");
+	if(gfx.bo_create_error_fd>=0&&fcntl(gfx.bo_create_error_fd,F_GETFD)<0)
+		gfx.bo_create_error_fd=-1;
+	void*import_data;
+	ipcbus_shm_ref import_shm={.fd=ipcbus_shm_create("gfx-fail-input",64,&import_data),
+		.offset=0,.size=64,.writable=true};
+	if(import_shm.fd>=0)(void)munmap(import_data,64);
+	gfx.fail_bo_import=true;
+	check(import_shm.fd>=0&&gui_gfx2d_bo_import(aux_lv_window_client(window),&import_shm,
+		4,4,16,FORMAT_BGRA8888,&failed_bo)<0&&errno==EIO&&
+		gfx.bo_import_error_fd>=0&&fcntl(gfx.bo_import_error_fd,F_GETFD)<0,
+		"failed BoImport releases its held answer");
+	if(gfx.bo_import_error_fd>=0&&fcntl(gfx.bo_import_error_fd,F_GETFD)<0)
+		gfx.bo_import_error_fd=-1;
+	if(import_shm.fd>=0)close(import_shm.fd);
+	gfx.fail_wait=true;
+	uint64_t failed_hardware=0,failed_software=0;
+	check(gui_gfx2d_wait_stats(aux_lv_window_client(window),gfx.sequence,0,
+		&failed_hardware,&failed_software)<0&&errno==EIO&&gfx.wait_error_fd>=0&&
+		fcntl(gfx.wait_error_fd,F_GETFD)<0,
+		"failed Wait releases its held answer");
+	if(gfx.wait_error_fd>=0&&fcntl(gfx.wait_error_fd,F_GETFD)<0)
+		gfx.wait_error_fd=-1;
 	gui_gfx_bo revoked={.shm.fd=-1};
 	int revoked_fd=-1;
 	if(!gui_gfx2d_bo_create(aux_lv_window_client(window),4,4,0,FORMAT_BGRA8888,&revoked))
@@ -435,6 +495,9 @@ out:
 	for(unsigned i=0;i<sizeof(gfx.buffers)/sizeof(gfx.buffers[0]);i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
+	if(gfx.bo_create_error_fd>=0)close(gfx.bo_create_error_fd);
+	if(gfx.bo_import_error_fd>=0)close(gfx.bo_import_error_fd);
+	if(gfx.wait_error_fd>=0)close(gfx.wait_error_fd);
 }
 
 static void(*previous_layer_deinit)(lv_display_t*,lv_layer_t*);
