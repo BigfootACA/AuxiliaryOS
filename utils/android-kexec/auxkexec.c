@@ -26,6 +26,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
@@ -86,6 +87,11 @@ static bool keep_watchdog;
 module_param(keep_watchdog, bool, 0400);
 MODULE_PARM_DESC(keep_watchdog,
 		 "debug: leave the Gunyah watchdog running across the jump, so a hang in AuxOS ends in a warm reset that keeps ramoops");
+
+static char *skip_shutdown;
+module_param(skip_shutdown, charp, 0400);
+MODULE_PARM_DESC(skip_shutdown,
+		 "debug: comma-separated platform drivers whose shutdown hook is dropped before device_shutdown(); qcom_scm's sets download mode NODUMP and halts the SPMI PMIC arbiter");
 
 static bool fail_after_shutdown;
 module_param(fail_after_shutdown, bool, 0400);
@@ -799,6 +805,39 @@ static void __noreturn restart_now(const char *why)
 		cpu_relax();
 }
 
+/*
+ * Drop the shutdown hooks named in skip_shutdown, so device_shutdown() leaves
+ * those drivers' hardware as Android runs it. The platform bus calls a
+ * driver's shutdown only when the hook is set.
+ */
+static void drop_shutdown_hooks(void)
+{
+	char *list;
+	char *rest;
+	char *name;
+
+	if (!skip_shutdown || !*skip_shutdown)
+		return;
+	list = kstrdup(skip_shutdown, GFP_KERNEL);
+	if (!list)
+		return;
+	rest = list;
+	while ((name = strsep(&rest, ",")) != NULL) {
+		struct device_driver *drv;
+
+		if (!*name)
+			continue;
+		drv = driver_find(name, &platform_bus_type);
+		if (!drv) {
+			pr_emerg("auxkexec: no platform driver %s\n", name);
+			continue;
+		}
+		to_platform_driver(drv)->shutdown = NULL;
+		pr_emerg("auxkexec: %s shutdown hook dropped\n", name);
+	}
+	kfree(list);
+}
+
 static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
@@ -812,6 +851,7 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 		return NOTIFY_DONE;
 	}
 	pr_emerg("auxkexec: shutting Android down\n");
+	drop_shutdown_hooks();
 	/*
 	 * kernel_kexec()'s order. Reboot notifiers run first thing in
 	 * kernel_restart_prepare(), the last of them being this one: do the
@@ -893,6 +933,9 @@ static int __init auxkexec_init(void)
 	}
 	pr_info("auxkexec: ready, trampoline %zu bytes\n",
 		(size_t)(auxkexec_tramp_end - auxkexec_tramp));
+	if (skip_shutdown && *skip_shutdown)
+		pr_warn("auxkexec: debug: the jump skips the shutdown hooks of %s\n",
+			skip_shutdown);
 	return 0;
 }
 
