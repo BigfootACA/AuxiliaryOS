@@ -6,8 +6,9 @@ Status: revision 3, for review by two non-author model families. Revision 1
 (`2fb9ae26b`) recorded the first jumps on the handheld (section 7) and was
 reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendices B and C answer
 their nine and eight findings. Revision 3 describes the code through
-`14bad5431` and the follow-up that carries this paragraph. Its stages ran on
-CM-Q87 (section 6.1); the handheld stages have not run yet.
+`45a9245ac`. Its stages ran on CM-Q87 (section 6.1) and on the handheld
+(section 6.2), where P4 does not come up yet. DeepSeek V4 Flash reviewed
+revision 3 up to `f1fbb452b`; appendix D answers its six findings.
 
 ## 1. Problem
 
@@ -111,13 +112,19 @@ pointers, no CFI type checks, no `kallsyms_lookup_name` at run time.
 
 | ioctl | Does |
 |---|---|
-| `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping |
+| `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. `AUXKEXEC_DEST_AUTO` has the module place it (3.4), clear of a list of ranges the loader passes (`avoid`) and of every `/reserved-memory` placement; the address comes back in the plan |
 | `SEGMENT` | copies one declared destination's bytes into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page |
 | `ARM` | checks every destination filled, claims and checks every destination page (4.2), builds the trampoline, its identity table and an empty table, records the entry and tree addresses |
 | `DISARM` | frees everything |
+| `RESERVED` | returns the running kernel's `reserved_mem` placement of a `/reserved-memory` node by name; the name must be terminated, the range page aligned and not wrap |
 
-Closing the file a plan was declared through, before `ARM`, frees that
-plan; an armed plan stays until `DISARM` or rmmod. A staging page, entry-list
+Every ioctl needs `CAP_SYS_ADMIN`, beyond the device's mode 0600, so a
+passed descriptor does not hand out the memory map. Only the file a plan was
+declared through may send `SEGMENT` and `ARM`. Only that file's failed
+request (or a failed `PLAN` when there is no plan) frees the plan, so another
+opener's bad request cannot destroy it. Closing the file a plan was declared
+through, before `ARM`, frees that plan; an armed plan stays until `DISARM` or
+rmmod. A staging page, entry-list
 page, trampoline page or page-table page that lies inside a destination is
 set aside and another is allocated, so nothing the trampoline reads is
 overwritten before it is read; all lie below 2^39.
@@ -168,7 +175,7 @@ come from CMA (pinned), from holes in System RAM (`no-map`), or are refused.
 `tests/host-test.sh` runs the loader on the host against a Duo-like fixture
 (tree, iomem, CMA directory). It checks the placements, the hole
 reservation, the CMA pin, the refusals, the `/chosen` edits and each header
-check (28 checks).
+check, and `-a auto`'s dry run and its `text_offset` rule (32 checks).
 
 The jump itself is `setprop sys.powerctl reboot,auxkexec`: Android's init
 stops services, syncs and unmounts, then calls `reboot(RESTART2,
@@ -184,6 +191,25 @@ stops services, syncs and unmounts, then calls `reboot(RESTART2,
 
 Revision 2 used ABL's `0xa8080000`, which AuxOS tolerates but the boot
 protocol does not allow for `text_offset` 0.
+
+These fixed placements cannot be claimed on the handheld's long-running
+Android (6.2): the Image block holds the running kernel's freed init pages,
+reused since, and every other 36 MB window holds some page that cannot be
+moved. `-a auto` is the handheld's mode:
+
+- The module walks memory from the lowest address, in 4 MB aligned windows,
+  for one whose pages are all free buddy pages of one zone, none in a CMA
+  pageblock.
+- The window must be clear of the other destinations, the loader's `avoid`
+  list (the new tree's reservations, gaps included) and every
+  `/reserved-memory` placement of the running kernel.
+- It claims the window with `alloc_contig_range()`; a run that is free
+  already needs no migration.
+- The loader requires `text_offset` 0, writes the placed initramfs into
+  `/chosen`, and checks the Image header and every range again at the placed
+  addresses.
+- `drop_caches` and `compact_memory` before arming bring the placements
+  below 4 GB.
 
 ## 4. The jump
 
@@ -233,10 +259,12 @@ When arming, every destination page is one of two kinds:
   (`/chosen/linux,initrd-start/end`).
 
 Any other reserved page is refused (`EADDRINUSE`): carveouts, Gunyah
-regions and memory lent away. A CMA pool's pages are not reserved but sit in
-MIGRATE_CMA pageblocks, which `alloc_contig_range(MIGRATE_MOVABLE)` will not
-isolate: the claim fails with `EBUSY`, and the plan is refused just the same. `PageReserved` alone proves neither who owns
-a page nor that no device writes to it. Step 4.1.5 repeats the check.
+regions and memory lent away. So is any destination that overlaps a
+`/reserved-memory` placement of the running kernel, and any page in a CMA
+pageblock: a free CMA page is not reserved, and it belongs to its pool. The
+module enforces this whatever the loader passes. `PageReserved` alone proves
+neither who owns a page nor that no device writes to it. Step 4.1.5 repeats
+the check.
 
 A remote processor keeps running across the jump inside its own carveout,
 which is never a destination. Devices that DMA into Android's RAM were
@@ -326,7 +354,7 @@ runs (section 7) do not count for the new code.
 
 | Stage | What | Pass |
 |---|---|---|
-| P0 | host: `tests/host-test.sh` | 28/28 (done on `9d9767633`) |
+| P0 | host: `tests/host-test.sh` | 32/32 (done on `45a9245ac`) |
 | P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals from the module with `-f -a`: into a pinned non-CMA dynamic node gives `EADDRINUSE`, into `linux,cma` gives `EBUSY`; a plan outside memory gives `ERANGE` | each as stated |
 | P2a | `fail_after_shutdown=1`, then reboot,auxkexec | the "emergency restart" line on the console or pstore; Android back; no jump |
 | P2b | jump into `hello.Image` (turns the watchdog off, waits N s, PSCI reset) | the reset comes after N s, not at 30 s |
@@ -545,3 +573,38 @@ checkpoint stop reason: shutdown`).
    - the module copies the rest of every destination from a zero page
      (3.2-3.4; `0490425b8`).
 8. *Evidence and test plan.* As B7 and B8.
+
+## Appendix D. Answers to DeepSeek V4 Flash, revision 3
+
+1. *Free CMA and reserved pages.* Accepted (`487047c4f`).
+   - Fixed and placed destinations now refuse any overlap with a
+     `/reserved-memory` placement of the running kernel, static or dynamic,
+     read by the module itself.
+   - They also refuse any page in a CMA pageblock.
+   - Auto placement no longer depends on the loader's `avoid` list for
+     safety: that list adds the new tree's own reservations on top.
+2. *Image and auto placement validation.* Partly accepted (`45a9245ac`).
+   - `-a auto` requires `text_offset` 0 up front, and checks the header
+     again at the placed address.
+   - Flag bit 3 is not reserved: it is the boot protocol's physical-placement
+     bit (`Documentation/arch/arm64/booting.rst`), and either value is
+     valid. Only bits 4-63 are reserved, and those are checked.
+   - `res5` is not required to be zero: the protocol documents it as the
+     PE/COFF header offset, which an EFI-stub Image fills in.
+   - `image_size` counts from the load address, after `text_offset`, so it
+     has no relation to `text_offset` to enforce.
+3. *`RESERVED`.* Accepted (`487047c4f`, `45a9245ac`).
+   - Every ioctl needs `CAP_SYS_ADMIN`.
+   - The name must be terminated.
+   - The module refuses an unaligned or wrapping range, and the loader checks
+     the range again before writing it into the tree.
+4. *An unrelated file destroys the plan.* Accepted (`487047c4f`).
+   - `SEGMENT` and `ARM` come only from the plan's file.
+   - A failure frees the plan only when it came from that file, or from a
+     `PLAN` while there is none.
+5. *The design is stale.* Accepted. The status line, 3.2, 3.4 and 4.2
+   describe the current code; the host test count is 32. The handheld runs
+   are in 6.2.
+6. *`d623451a2` has a seven-line body.* Accepted. It is an older commit on
+   this branch; fixing the body means rewriting the commits after it, which
+   waits for the main session's word on rewriting this branch.
