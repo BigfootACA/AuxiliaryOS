@@ -569,8 +569,10 @@ int portal_chooser_show(portal*s){
 	int result=gui_window_client_get_caps(&probe,&caps);
 	(void)gui_window_client_close(&probe);
 	if(result<0)goto fail;
+	shell_prefs prefs;
 	struct aux_lv_window_create create={
 		.width=caps.width,.height=caps.height,.title=item->request.title,
+		.dpi=portal_ui_dpi(&caps,&prefs),
 		.transparent=true,.partial_flush=true,.start_hidden=!s->ops,
 		.ops=s->ops,.ops_opaque=s->ops_opaque,
 		.event_observer=portal_chooser_observe,.event_opaque=c,
@@ -581,14 +583,14 @@ int portal_chooser_show(portal*s){
 	if(recent){c->recent_count=recent->count;memcpy(c->recent,recent->paths,
 		recent->count*sizeof(recent->paths[0]));}
 	lv_obj_t*screen=aux_lv_window_screen(c->window);
-	shell_prefs prefs;shell_prefs_init(&prefs);(void)shell_prefs_load(&prefs,NULL);
-	aux_m3_theme_init(lv_obj_get_display(screen),prefs.theme);
-	aux_lv_fonts_apply(lv_obj_get_display(screen));
-	lv_obj_set_style_bg_opa(screen,LV_OPA_80,0);
+	portal_ui_theme(screen,&prefs);
 	lv_obj_t*panel=aux_m3_card(screen,AUX_M3_CARD_FILLED);
-	lv_obj_set_size(panel,caps.width>800?760:caps.width-24,caps.height-24);
+	int32_t margin=aux_m3_dp(24),width=(int32_t)caps.width;
+	lv_obj_set_size(panel,width>aux_m3_dp(800)?aux_m3_dp(760):width-margin,
+		(int32_t)caps.height-margin);
 	lv_obj_center(panel);lv_obj_set_flex_flow(panel,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_all(panel,16,0);lv_obj_set_style_pad_gap(panel,8,0);
+	lv_obj_set_style_pad_all(panel,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_gap(panel,aux_m3_dp(8),0);
 	lv_obj_t*bar=lv_obj_create(panel);lv_obj_remove_style_all(bar);
 	lv_obj_set_width(bar,LV_PCT(100));lv_obj_set_height(bar,LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(bar,LV_FLEX_FLOW_ROW);lv_obj_set_scroll_dir(bar,LV_DIR_HOR);

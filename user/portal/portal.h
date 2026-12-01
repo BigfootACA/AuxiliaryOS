@@ -5,6 +5,7 @@
 #include<gui/file-chooser.h>
 #include<gui/file-manager.h>
 #include<gui/lvgl-window.h>
+#include<gui/shell-prefs.h>
 
 #define PORTAL_PATH "/system/portal"
 #define PORTAL_QUEUE_MAX 16
@@ -65,6 +66,9 @@ extern int portal_step(portal*service,int timeout);
 extern void portal_finish(portal*service,size_t index,unsigned choice,bool remember,const char*reason);
 extern void portal_announce(portal*service,const portal_item*item,const char*state);
 extern int portal_ui_show(portal*service);
+struct lv_obj_t;
+extern uint32_t portal_ui_dpi(const gui_window_caps*caps,shell_prefs*prefs);
+extern void portal_ui_theme(struct lv_obj_t*screen,const shell_prefs*prefs);
 extern void portal_ui_close(portal*service);
 extern int portal_adb_refresh(portal*service);
 extern int portal_adb_answer(portal*service,const portal_item*item,unsigned choice,bool remember);

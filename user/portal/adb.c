@@ -175,7 +175,7 @@ static void pending(portal*s,const char*path){
 		(void)portal_adb_answer(s,item,1,false);s->count--;goto done;
 	}
 	item->request=(portal_request){.kind="adb",.title="Allow USB debugging?",
-		.requester="USB debugging",.icon="utilities-terminal",.count=2,.timeout=60000,
+		.requester="USB debugging",.icon="terminal",.count=2,.timeout=60000,
 		.remember=true,.choices={"Deny","Allow"}};
 	const char*transport=ipcbus_view_string(ipcbus_view_get(reply.value,"transport"),NULL);
 	if(transport&&!strcmp(transport,"tcp")){

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
-#include"../desktop-shell/icons.h"
+#include<gui/image.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/theme-pack.h>
@@ -24,10 +24,56 @@ static void observe(void*opaque,aux_lv_window*window,const struct window_event*e
 	}
 }
 
+static gui_image*portal_icon_image;
+static lv_image_dsc_t portal_icon_source;
+
+/* Theme SVG icons render at the dialog density; fixed bitmaps would stay 24 px. */
+static const lv_image_dsc_t*portal_icon(const char*name){
+	uint32_t size=(uint32_t)aux_m3_dp(24);
+	gui_image*image=name[0]?gui_icon_get(name,size):NULL;
+	if(!image&&!(image=gui_icon_get("application",size)))return NULL;
+	portal_icon_image=image;
+	portal_icon_source=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+			.w=image->width,.h=image->height,.stride=(uint32_t)image->stride,
+		},
+		.data_size=(uint32_t)image->size,
+		.data=(const uint8_t*)image->pixels,
+	};
+	return &portal_icon_source;
+}
+
+/* Size like the other apps; aux_m3_dp() and the theme styles use this density. */
+uint32_t portal_ui_dpi(const gui_window_caps*caps,shell_prefs*prefs){
+	uint32_t detected=0,dpi;
+	shell_prefs_init(prefs);(void)shell_prefs_load(prefs,NULL);
+	if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
+	dpi=shell_prefs_resolve_dpi(prefs->dpi,detected);
+	shell_prefs_set_ui_dpi(dpi);
+	return dpi;
+}
+
+void portal_ui_theme(lv_obj_t*screen,const shell_prefs*prefs){
+	lv_display_t*display=lv_obj_get_display(screen);
+	aux_theme_pack*pack=aux_theme_pack_load(prefs->theme_pack);
+	if(!pack)pack=aux_theme_pack_load(shell_prefs_theme_pack_default(prefs->theme));
+	if(pack)aux_m3_theme_init_pack(display,pack);
+	else aux_m3_theme_init(display,prefs->theme);
+	aux_theme_pack_release(pack);
+	aux_lv_fonts_apply(display);
+	/* The theme paints the bottom layer opaque; clear it so the desktop shows through. */
+	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(display),LV_OPA_TRANSP,0);
+	/* Same scrim as M3 dialogs, so the screen behind stays visible. */
+	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->scrim,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_40,0);
+}
+
 int portal_ui_show(portal*s){
 	if(s->count&&s->items[0].file_chooser)return portal_chooser_show(s);
 	gui_window_client probe;
 	gui_window_caps caps;
+	shell_prefs prefs;
 	gui_window_client_init(&probe);
 	if(s->ops&&gui_window_client_set_ops(&probe,s->ops,s->ops_opaque)<0)return -1;
 	if(gui_window_client_open(&probe,0)<0)return -1;
@@ -36,12 +82,11 @@ int portal_ui_show(portal*s){
 	if(result<0)return -1;
 	struct aux_lv_window_create options={
 		.title="System request",.width=caps.width,.height=caps.height,
+		.dpi=portal_ui_dpi(&caps,&prefs),
 		.fullscreen=true,.transparent=true,.ops=s->ops,.ops_opaque=s->ops_opaque,
 		.start_hidden=!s->ops,
 		.event_observer=observe,.event_opaque=s,
 	};
-	shell_prefs prefs;
-	aux_theme_pack*pack;
 	lv_obj_t*screen,*card,*label,*row,*first=NULL;
 	portal_item*item=&s->items[0];
 	char identity[160];
@@ -49,15 +94,7 @@ int portal_ui_show(portal*s){
 	if(!(s->window=aux_lv_window_create(&options)))return -1;
 	aux_lv_window_become_default(s->window);
 	screen=aux_lv_window_screen(s->window);
-	shell_prefs_init(&prefs);(void)shell_prefs_load(&prefs,NULL);
-	pack=aux_theme_pack_load(prefs.theme_pack);
-	if(!pack)pack=aux_theme_pack_load(shell_prefs_theme_pack_default(prefs.theme));
-	if(pack)aux_m3_theme_init_pack(lv_obj_get_display(screen),pack);
-	else aux_m3_theme_init(lv_obj_get_display(screen),prefs.theme);
-	aux_theme_pack_release(pack);
-	aux_lv_fonts_apply(lv_obj_get_display(screen));
-	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->scrim,0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_80,0);
+	portal_ui_theme(screen,&prefs);
 	card=aux_m3_card(screen,AUX_M3_CARD_FILLED);
 	int32_t width=aux_lv_window_client(s->window)->caps.width;
 	int32_t height=aux_lv_window_client(s->window)->caps.height;
@@ -69,7 +106,7 @@ int portal_ui_show(portal*s){
 	lv_obj_set_style_pad_row(card,aux_m3_dp(16),0);
 	lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
 	lv_obj_center(card);
-	icon=shell_icon_for_notification(item->request.icon,NULL,NULL);
+	icon=portal_icon(item->request.icon);
 	if(icon){lv_obj_t*image=lv_image_create(card);lv_image_set_src(image,icon);}
 	label=aux_m3_text(card,AUX_M3_TEXT_TITLE,item->request.title);
 	lv_obj_set_width(label,LV_PCT(100));
@@ -104,6 +141,8 @@ void portal_ui_close(portal*s){
 	else{
 		if(s->window&&!s->ops)(void)gui_wm_client_hide_modal(NULL,aux_lv_window_id(s->window));
 		if(s->window)aux_lv_window_destroy(s->window);
+		if(portal_icon_image)gui_image_put(portal_icon_image);
+		portal_icon_image=NULL;
 	}
 	s->window=NULL;s->remember=NULL;s->shown=0;s->answer=false;
 }
