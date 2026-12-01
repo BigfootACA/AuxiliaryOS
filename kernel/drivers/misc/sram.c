@@ -421,7 +421,7 @@ static void sram_own_cells_region(device*dev,uint64_t*physical,uint64_t*size){
 	for(int i=0;i<ac;i++)base=(base<<32)|fdt32_to_cpu(reg[i]);
 	for(int i=0;i<sc;i++)length=(length<<32)|fdt32_to_cpu(reg[ac+i]);
 	if(!length||of_translate_address(&dev->of,&base)!=0||!sram_holds_children(dev,base,length))return;
-	dev_info(dev,"reg is written in the node's own cells: %#"FMT_H64" size %#"FMT_H64,base,length);
+	dev_debug(dev,"reg is written in the node's own cells: %#"FMT_H64" size %#"FMT_H64,base,length);
 	*physical=base,*size=length;
 }
 

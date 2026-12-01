@@ -484,7 +484,7 @@ static int vballoon_probe(virtio_device*vdev){
 	(void)schedule_delayed_work(&b->work,0);
 	if(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM))
 		vballoon_reclaim_attach(b);
-	log_info("VirtIO balloon: %"FMT_U32" pages currently assigned",b->actual);
+	log_debug("VirtIO balloon: %"FMT_U32" pages currently assigned",b->actual);
 	return 0;
 fail:
 	__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);

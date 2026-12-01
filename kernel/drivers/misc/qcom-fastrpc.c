@@ -1128,7 +1128,7 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	r = fastrpc_select_iommu_node(node, channel->domain.domain,
 				      &iommu_node);
 	if (r == ENOENT) {
-		dev_info(channel->dev,
+		dev_debug(channel->dev,
 			 "%s has no compute IOMMU node; using direct mappings",
 			 channel->domain.name);
 		return 0;

@@ -442,7 +442,7 @@ static int virtio_mem_probe(virtio_device*vdev){
 	vdev->config_changed=virtio_mem_config_changed;
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail;
 	if((r=virtio_mem_start_worker(m))!=0)goto fail;
-	log_info("virtio-mem: region 0x%"FMT_H64" size 0x%"FMT_H64" block 0x%"FMT_H64,
+	log_debug("virtio-mem: region 0x%"FMT_H64" size 0x%"FMT_H64" block 0x%"FMT_H64,
 		m->addr,m->region_size,m->block_size);
 	return 0;
 fail:
