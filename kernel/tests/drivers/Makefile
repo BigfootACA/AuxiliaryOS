@@ -201,6 +201,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/smb2-parallel-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/bcl-lmh-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-led-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/led-bus-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-leds-teardown-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spmi-haptics-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-hv-haptics-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spmi-arb-ownership-selftest.c.o
