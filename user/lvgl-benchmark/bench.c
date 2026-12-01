@@ -8,6 +8,7 @@
 #include"../../libs/lvgl/demos/benchmark/lv_demo_benchmark.c"
 #include"bench.h"
 #include"../gui/lvgl-gfx2d.h"
+#include<gui/lvgl-material.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -265,9 +266,9 @@ int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lv_obj_set_style_text_color(screen,lv_color_black(),0);
 	lv_obj_set_style_bg_color(screen,lv_palette_lighten(LV_PALETTE_GREY,4),0);
-	lv_obj_set_style_pad_all(screen,8,0);
-	lv_obj_set_style_pad_top(screen,48,0);
-	lv_obj_set_style_pad_gap(screen,8,0);
+	lv_obj_set_style_pad_all(screen,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_top(screen,aux_m3_dp(48),0);
+	lv_obj_set_style_pad_gap(screen,aux_m3_dp(8),0);
 	stats_label=lv_label_create(lv_layer_top());
 	lv_obj_set_style_bg_opa(stats_label,LV_OPA_COVER,0);
 	lv_obj_set_style_bg_color(stats_label,lv_color_white(),0);
