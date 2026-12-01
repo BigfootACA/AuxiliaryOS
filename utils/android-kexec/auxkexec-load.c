@@ -13,6 +13,10 @@
  *	                /sys/kernel/debug/cma when it exists; "none" to skip)
  *	  -b FILE       refuse while FILE lists a secure-heap dma-buf (default
  *	                /sys/kernel/debug/dma_buf/bufinfo when it exists)
+ *	  -i FILE       reserve every part of the tree's memory that FILE (Android's
+ *	                /proc/iomem, read as root) does not list as System RAM and
+ *	                no reserved-memory node covers: dynamic no-map placements
+ *	                (default /proc/iomem; "none" to skip)
  *	  -n            plan and check only; do not touch /dev/auxkexec
  *	  -d            disarm /dev/auxkexec and exit
  *
@@ -226,6 +230,78 @@ static int pin_dynamic_regions(void *fdt, const char *cma_dir)
 	}
 }
 
+/* Top-level "start-end : System RAM" lines of an iomem listing. */
+static int read_system_ram(const char *path, struct region *out, int max)
+{
+	FILE *f = fopen(path, "r");
+	char line[256];
+	int count = 0;
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f) && count < max) {
+		uint64_t a, b;
+
+		if (line[0] == ' ' || !strstr(line, ": System RAM"))
+			continue;
+		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &a, &b) == 2 && b > a)
+			out[count++] = (struct region){ a, b + 1 };
+	}
+	fclose(f);
+	return count;
+}
+
+static bool covered(uint64_t a, const struct region *set, int n, uint64_t *end)
+{
+	for (int i = 0; i < n; i++)
+		if (a >= set[i].start && a < set[i].end) {
+			*end = set[i].end;
+			return true;
+		}
+	return false;
+}
+
+/*
+ * Memory Android did not get as System RAM, and that no reserved-memory node
+ * with a reg covers, was carved out at boot by a dynamic no-map node. AuxOS
+ * would place that node anew and take these pages as RAM: reserve them.
+ */
+static int reserve_gaps(void *fdt, const char *iomem)
+{
+	static struct region ram[MAX_REGIONS];
+	int ram_count = read_system_ram(iomem, ram, MAX_REGIONS), added = 0;
+
+	if (ram_count <= 0)
+		return ram_count;
+	for (int i = 0; i < memory_count; i++) {
+		uint64_t a = memory[i].start;
+
+		while (a < memory[i].end) {
+			uint64_t next, gap_end = memory[i].end;
+
+			if (covered(a, ram, ram_count, &next) || covered(a, reserved, reserved_count, &next)) {
+				a = next;
+				continue;
+			}
+			/* the gap runs to the next RAM or reserved start */
+			for (int k = 0; k < ram_count; k++)
+				if (ram[k].start > a && ram[k].start < gap_end)
+					gap_end = ram[k].start;
+			for (int k = 0; k < reserved_count; k++)
+				if (reserved[k].start > a && reserved[k].start < gap_end)
+					gap_end = reserved[k].start;
+			if (fdt_add_mem_rsv(fdt, a, gap_end - a))
+				return -1;
+			if (reserved_count < MAX_REGIONS)
+				reserved[reserved_count++] = (struct region){ a, gap_end };
+			printf("reserved  gap                          [%#" PRIx64 ", %#" PRIx64 ")\n", a, gap_end);
+			added++;
+			a = gap_end;
+		}
+	}
+	return added;
+}
+
 /* A secure-heap buffer is memory lent away from this VM right now. */
 static int secure_buffers(const char *bufinfo)
 {
@@ -251,6 +327,7 @@ int main(int argc, char **argv)
 {
 	const char *cmdline = NULL, *tree_path = "/sys/firmware/fdt", *out_path = NULL;
 	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
+	const char *iomem = "/proc/iomem";
 	uint64_t image_addr = 0xa8080000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false;
 	struct blob image, initrd, tree;
@@ -258,7 +335,7 @@ int main(int argc, char **argv)
 	int opt, r, chosen, fd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:nd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:i:nd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -267,6 +344,7 @@ int main(int argc, char **argv)
 		case 'o': out_path = optarg; break;
 		case 'm': cma_dir = optarg; break;
 		case 'b': bufinfo = optarg; break;
+		case 'i': iomem = optarg; break;
 		case 'n': dry_run = true; break;
 		case 'd': disarm = true; break;
 		default: return 2;
@@ -320,6 +398,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	collect_regions(fdt);
+	if (strcmp(iomem, "none") && reserve_gaps(fdt, iomem) < 0) {
+		fputs("cannot reserve the gaps Android left\n", stderr);
+		return 1;
+	}
 	initrd_addr = ALIGN_DOWN(initrd_limit - initrd.len, SZ_4K);
 	chosen = fdt_path_offset(fdt, "/chosen");
 	if (chosen < 0)
