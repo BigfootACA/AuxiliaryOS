@@ -14,14 +14,17 @@
  * pages to their destinations and enters the Image.
  */
 #include <linux/cpu.h>
+#include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/gfp.h>
+#include <linux/io.h>
 #include <linux/list.h>
 #include <linux/memblock.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
@@ -527,6 +530,43 @@ static void __noreturn jump(void)
 	unreachable();
 }
 
+#define GITS_CTLR		0x0
+#define GITS_CTLR_ENABLED	BIT(0)
+#define GITS_CTLR_QUIESCENT	BIT(31)
+
+/*
+ * An ITS keeps reading its device and collection tables from Android's
+ * memory, which AuxOS reuses, and AuxOS does not drive one. Disable each
+ * and wait for it to go quiescent, as Linux's its_force_quiescent().
+ */
+static bool retire_its(void)
+{
+	struct device_node *np;
+	bool ok = true;
+
+	for_each_compatible_node(np, NULL, "arm,gic-v3-its") {
+		void __iomem *base = of_iomap(np, 0);
+		u32 ctlr;
+
+		if (!base) {
+			ok = false;
+			continue;
+		}
+		ctlr = readl_relaxed(base + GITS_CTLR);
+		if (ctlr & GITS_CTLR_ENABLED)
+			writel_relaxed(ctlr & ~GITS_CTLR_ENABLED, base + GITS_CTLR);
+		for (unsigned int us = 0; !(readl_relaxed(base + GITS_CTLR) & GITS_CTLR_QUIESCENT); us++) {
+			if (us == USEC_PER_SEC) {
+				ok = false;
+				break;
+			}
+			udelay(1);
+		}
+		iounmap(base);
+	}
+	return ok;
+}
+
 static void __noreturn restart_now(const char *why)
 {
 	pr_emerg("auxkexec: %s; emergency restart\n", why);
@@ -580,6 +620,8 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 		restart_now("not left alone on CPU 0");
 	if (check_destinations())
 		restart_now("a destination is no longer ours");
+	if (!retire_its())
+		restart_now("an ITS did not go quiescent");
 	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();
 	local_daif_mask();
