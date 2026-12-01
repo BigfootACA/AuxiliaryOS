@@ -75,10 +75,28 @@ static int lpg_led_pattern_clear(led_device*led){
 	return lpg_led_set(led,0);
 }
 
+/* What lpg_pwm_pattern() accepts: the LUT found, ticks below 512 ms, 255 tick pauses. */
+static int lpg_led_pattern_limits(led_device*led,led_pattern_limits*limits){
+	lpg_led*lled=led?led->private:NULL;
+	lpg_channel*channel;
+	const lpg_desc*desc;
+	if(!lled||!limits||!(channel=lled->channel)||!channel->lpg)return EINVAL;
+	desc=channel->lpg->desc;
+	*limits=(led_pattern_limits){
+		.min_interval_ms=1,.max_interval_ms=511,
+		.uniform_intervals=true,.max_pause_intervals=255,
+	};
+	if(desc->lut_base&&desc->lut_size>=2&&desc->lut_size<=64&&
+		(channel->subtype==LPG_SUBTYPE_LPG||channel->subtype==LPG_SUBTYPE_LPG_LITE))
+		limits->max_steps=desc->lut_size;
+	return 0;
+}
+
 static const led_ops lpg_led_ops={
 	.set_brightness=lpg_led_set,
 	.get_brightness=lpg_led_get,
 	.pattern_set=lpg_led_pattern,.pattern_clear=lpg_led_pattern_clear,
+	.pattern_limits=lpg_led_pattern_limits,
 };
 
 static size_t lpg_append_uint(char*out,size_t length,size_t at,unsigned value){
@@ -129,6 +147,7 @@ static int lpg_register_led_node(qcom_lpg*lpg,fdt tree,int node){
 	lled->led=(led_device){
 		.name=lled->name,
 		.dev=lpg->dev,
+		.node={.fdt=lpg->dev->of.fdt,.node=node},
 		.ops=&lpg_led_ops,
 		.private=lled,
 		.max_brightness=LPG_LED_MAX_BRIGHTNESS,

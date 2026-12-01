@@ -74,8 +74,20 @@ static int qpnp_rgb_pattern_clear(led_device*led){
 	return qpnp_rgb_set(led,0);
 }
 
+/* What qpnp_rgb_pattern() takes: up to 64 steps of one 1 to 511 ms tick, 255 tick pauses. */
+static int qpnp_rgb_pattern_limits(led_device*led,led_pattern_limits*limits){
+	(void)led;
+	if(!limits)return EINVAL;
+	*limits=(led_pattern_limits){
+		.max_steps=64,.min_interval_ms=1,.max_interval_ms=511,
+		.uniform_intervals=true,.max_pause_intervals=255,
+	};
+	return 0;
+}
+
 static const led_ops qpnp_rgb_ops={
 	.set_brightness=qpnp_rgb_set,.pattern_set=qpnp_rgb_pattern,.pattern_clear=qpnp_rgb_pattern_clear,
+	.pattern_limits=qpnp_rgb_pattern_limits,
 };
 
 static int qpnp_rgb_pattern_parse(qpnp_rgb_led*l,of_node*node){
@@ -156,7 +168,7 @@ static int qpnp_rgb_probe(device*dev){
 		l->period=(uint64_t)period*1000;
 		if(!(l->pwm=pwm_get_from_node(dev,&node,NULL))){r=errno?:EPROBE_DEFER;goto fail;}
 		if(!(l->name=of_read_string(&node,"linux,name",NULL))){r=EINVAL;goto fail;}
-		l->led=(led_device){.name=l->name,.dev=dev,.ops=&qpnp_rgb_ops,.private=l,.max_brightness=255};
+		l->led=(led_device){.name=l->name,.dev=dev,.node=node,.ops=&qpnp_rgb_ops,.private=l,.max_brightness=255};
 		if((r=qpnp_rgb_pattern_parse(l,&node))!=0)goto fail;
 		if((r=qpnp_rgb_set(&l->led,0))!=0)goto fail;
 		if((r=led_device_register(&l->led))!=0)goto fail;
