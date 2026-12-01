@@ -2,8 +2,9 @@
 /*
  * A minimal kexec test payload with an arm64 Image header. Entered like a
  * kernel (MMU off, x0 = tree), it waits HELLO_DELAY_S seconds on the generic
- * timer, pinging the Gunyah watchdog each second so it does not bite first,
- * and then asks PSCI (SMC conduit) for SYSTEM_RESET. Seen from USB: the
+ * timer, pinging the Gunyah watchdog each second so it does not bite first
+ * (with HELLO_WDT_DISABLE it turns that watchdog off at the start), and then
+ * asks PSCI (SMC conduit) for SYSTEM_RESET. Seen from USB: the
  * device goes quiet for the delay and then comes back through the
  * bootloader, which tells "the jump landed" apart from "the restart went on
  * at once" (a failure before the jump) and from a hang (a much later
@@ -25,6 +26,14 @@ _start:
 	.ascii	"ARM\x64"		/* magic */
 	.long	0			/* res5 */
 entry:
+#ifdef HELLO_WDT_DISABLE
+	/* turn the Gunyah watchdog off first, as AuxOS's driver does before it sets it up */
+	movz	w0, #0x0005		/* Gunyah watchdog control: SMCCC vendor hyp 0x86000005 */
+	movk	w0, #0x8600, lsl #16
+	mov	x1, #2			/* bit 1 reserved and set, bit 0 (enable) clear */
+	mov	x2, xzr
+	smc	#0
+#endif
 	/* the deadline, in counter ticks; the Gunyah watchdog is pinged each second */
 	mrs	x20, cntfrq_el0
 	mov	x1, #HELLO_DELAY_S
