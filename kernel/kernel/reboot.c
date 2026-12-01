@@ -149,7 +149,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 				log_alert("System halted");
 			break;
 				case REBOOT_SUSPEND:
-					log_alert("Suspending...");
+					log_debug("Suspending...");
 				break;
 			default:RET(ENOTSUP);
 		}

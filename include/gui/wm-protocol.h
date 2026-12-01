@@ -17,6 +17,7 @@
  *   HandheldLifecycle {id, method, channel, contract, generation}
  *                              {accepted, method, channel, contract, generation}
  *                              and a matching HandheldLifecycle channel event
+	*   HandheldLifecycleAck {id, method, channel, contract, generation}
  *   SetTransient {id, parent, modal}
  *   RestoreOrMinimize {id}     {minimized}
  *   ShowDesktop, ImeHide

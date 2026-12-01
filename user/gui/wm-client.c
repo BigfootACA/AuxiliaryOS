@@ -391,6 +391,26 @@ int gui_wm_client_handheld_lifecycle(
 	);
 }
 
+int gui_wm_client_handheld_lifecycle_ack(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation
+){
+	ipcbus_writer writer;
+	if(!window_id||!method||!generation||
+		(strcmp(method,"Pause")&&strcmp(method,"Resume"))){
+		errno=EINVAL;
+		return -1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,method);
+	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
+	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"HandheldLifecycleAck",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	ipcbus_result result={0};
 	int64_t id;

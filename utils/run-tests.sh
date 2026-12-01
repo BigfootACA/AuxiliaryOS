@@ -2058,7 +2058,8 @@ run_case "ff-handheld-smoke" 1 yes \
 	"loglevel=6 desktop_smoke_test poweroff_after_test" gpu
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'DESKTOP_SMOKE_OK' \
-	'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1' \
+	'DESKTOP_SMOKE_UNAUTHORIZED_WM_REJECTED' \
+	'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1 ack=1' \
 	'desktop smoke executes the real handheld app, fullscreen, input and lifecycle path'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"

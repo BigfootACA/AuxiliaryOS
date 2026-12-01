@@ -2502,7 +2502,8 @@ static void test_replayed_touch_activity(void){
 
 static void test_handheld_input_authorization(void){
 	gui_window_manager_window shell={
-		.id=7,.owner_pid=(int32_t)getpid(),.birth=1,.role=WINDOW_ROLE_SHELL
+		.id=7,.owner_pid=(int32_t)getpid(),.birth=1,
+		.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL
 	};
 	strcpy(shell.title,"Desktop Shell");
 	shell.birth=1;
@@ -2578,10 +2579,12 @@ static void test_handheld_pause_intents(void){
 		"resume journals intent before sending SIGCONT");
 	check(wm_handheld_pause_intent_next(3,true,&next)==0&&!next,
 		"resume journal clears only after SIGCONT succeeds");
-	check(wm_handheld_pause_recovery_keep(2,true)&&
+	check(!wm_handheld_pause_recovery_keep(2,true)&&
+		wm_handheld_pause_recovery_keep(
+			2|UINT32_C(0x80000000),true)&&
 		!wm_handheld_pause_recovery_keep(2,false)&&
 		!wm_handheld_pause_recovery_keep(3,true),
-		"recovery keeps a live paused shell stopped and resumes dead ownership");
+		"recovery keeps only an acknowledged live pause and resumes pending ownership");
 }
 
 int main(void){

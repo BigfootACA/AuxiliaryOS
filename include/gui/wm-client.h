@@ -77,6 +77,9 @@ extern int gui_wm_client_handheld_lifecycle_state(
 	const char*path,uint32_t window_id,const char*method,uint32_t generation,
 	bool*paused,int32_t*owner_pid,bool*target_gone
 );
+extern int gui_wm_client_handheld_lifecycle_ack(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation
+);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	/* The on-screen keyboard should show. */

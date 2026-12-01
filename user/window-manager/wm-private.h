@@ -59,6 +59,7 @@ enum wm_frame_request{
 #define WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING 1U
 #define WM_HANDHELD_PAUSE_INTENT_PAUSED 2U
 #define WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING 3U
+#define WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED UINT32_C(0x80000000)
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -95,6 +96,8 @@ struct wm_handheld_pause{
 	int32_t process_group;
 	uint64_t owner_starttime;
 	uint32_t intent;
+	uint32_t generation;
+	bool acknowledged;
 	uint32_t shell_id;
 	uint64_t shell_birth;
 	int32_t shell_owner_pid;

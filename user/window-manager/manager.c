@@ -34,7 +34,7 @@
 #define WM_OUTPUT_ALL_EVENTS \
 	(WM_OUTPUT_CLAIM_RELEASED|WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED)
 #define WM_HANDHELD_PAUSE_STORE_MAGIC 0x57504c31U
-#define WM_HANDHELD_PAUSE_STORE_VERSION 2U
+#define WM_HANDHELD_PAUSE_STORE_VERSION 3U
 #define WM_HANDHELD_PAUSE_STORE_PATH "/run/auxiliaryos/handheld-pauses-%u"
 #define WM_HANDHELD_PAUSE_STORE_DIR "/run/auxiliaryos"
 
@@ -78,7 +78,10 @@ int wm_handheld_pause_intent_next(
 bool wm_handheld_pause_recovery_keep(
 	uint32_t intent,bool shell_live
 ){
-	return shell_live&&intent!=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+	return shell_live&&
+		(intent&WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED)&&
+		((intent&~WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED)==
+			WM_HANDHELD_PAUSE_INTENT_PAUSED);
 }
 
 
@@ -160,7 +163,7 @@ static void wm_handheld_pause_recover(wm_state*state){
 	int fd,saved;
 	if(!state||wm_handheld_pause_path(state,path,sizeof(path))<0)return;
 	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
-		if(errno!=ENOENT)aux_log(AUX_LOG_WARN,"window-manager",
+		if(errno!=ENOENT)aux_log(AUX_LOG_DEBUG,"window-manager",
 			"read handheld pause lease: %s",strerror(errno));
 		state->handheld_pause_persistence_loaded=true;
 		return;
@@ -169,7 +172,7 @@ static void wm_handheld_pause_recover(wm_state*state){
 		info.st_size<0||(size_t)info.st_size>sizeof(store)){
 		saved=errno?:EINVAL;
 		(void)close(fd);
-		aux_log(AUX_LOG_WARN,"window-manager","discarding invalid handheld pause lease");
+		aux_log(AUX_LOG_DEBUG,"window-manager","discarding invalid handheld pause lease");
 		(void)unlink(path);
 		errno=saved;
 		state->handheld_pause_persistence_loaded=true;
@@ -190,7 +193,7 @@ static void wm_handheld_pause_recover(wm_state*state){
 		store.output!=state->output||store.count>WM_HANDHELD_PAUSE_MAX||
 		used!=offsetof(struct wm_handheld_pause_store,entries)+
 			store.count*sizeof(store.entries[0])){
-		aux_log(AUX_LOG_WARN,"window-manager","discarding invalid handheld pause lease");
+		aux_log(AUX_LOG_DEBUG,"window-manager","discarding invalid handheld pause lease");
 		(void)unlink(path);
 		state->handheld_pause_persistence_loaded=true;
 		return;
@@ -210,13 +213,31 @@ static void wm_handheld_pause_recover(wm_state*state){
 		if(owner_live&&(group=getpgid(entry.owner_pid))!=entry.process_group)continue;
 		if(owner_live&&entry.shell_owner_pid>0&&
 			getpgid(entry.shell_owner_pid)==entry.process_group)continue;
-		if(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING||!shell_live){
+		if(!shell_live||(
+			entry.intent==WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING&&
+			!entry.acknowledged
+		)){
 			if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
-				aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
+				aux_log(AUX_LOG_DEBUG,"window-manager","resume recovered pause lease: %s",strerror(errno));
+			continue;
+		}
+		if(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING){
+			if(entry.acknowledged){
+				if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
+					aux_log(AUX_LOG_DEBUG,"window-manager","resume acknowledged pause lease: %s",strerror(errno));
+				continue;
+			}
+			if(kill(-entry.process_group,SIGSTOP)<0){
+				if(errno!=ESRCH)aux_log(AUX_LOG_DEBUG,"window-manager",
+					"retain unacknowledged resume lease: %s",strerror(errno));
+				continue;
+			}
+			if(state->handheld_pause_count<WM_HANDHELD_PAUSE_MAX)
+				state->handheld_pauses[state->handheld_pause_count++]=entry;
 			continue;
 		}
 		if(kill(-entry.process_group,SIGSTOP)<0){
-			if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"window-manager",
+			if(errno!=ESRCH)aux_log(AUX_LOG_DEBUG,"window-manager",
 				"retain recovered pause lease: %s",strerror(errno));
 			continue;
 		}
@@ -225,7 +246,7 @@ static void wm_handheld_pause_recover(wm_state*state){
 			state->handheld_pauses[state->handheld_pause_count++]=entry;
 	}
 	if(wm_handheld_pause_persist(state)<0)
-		aux_log(AUX_LOG_WARN,"window-manager","update recovered pause lease: %s",strerror(errno));
+		aux_log(AUX_LOG_DEBUG,"window-manager","update recovered pause lease: %s",strerror(errno));
 }
 
 /*
@@ -298,9 +319,10 @@ static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
 	entry=state->handheld_pauses[index];
 	if(resume){
 		entry.intent=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+		entry.acknowledged=false;
 		state->handheld_pauses[index]=entry;
 		if(wm_handheld_pause_persist(state)<0){
-			aux_log(AUX_LOG_WARN,"window-manager","journal pause resume: %s",strerror(errno));
+			aux_log(AUX_LOG_DEBUG,"window-manager","journal pause resume: %s",strerror(errno));
 			return;
 		}
 		wm_handheld_pause_release_entry(&entry);
@@ -310,7 +332,21 @@ static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
 	];
 	if(state->handheld_pause_persistence_loaded&&
 		wm_handheld_pause_persist(state)<0)
-		aux_log(AUX_LOG_WARN,"window-manager","update handheld pause lease: %s",strerror(errno));
+		aux_log(AUX_LOG_DEBUG,"window-manager","update handheld pause lease: %s",strerror(errno));
+}
+
+static int wm_handheld_pause_begin_resume(
+	wm_state*state,size_t index,uint32_t generation
+){
+	struct wm_handheld_pause*entry;
+	if(!state||index>=state->handheld_pause_count){errno=ENOENT;return -1;}
+	entry=&state->handheld_pauses[index];
+	entry->intent=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+	entry->generation=generation;
+	entry->acknowledged=false;
+	if(wm_handheld_pause_persist(state)<0)return -1;
+	wm_handheld_pause_release_entry(entry);
+	return 0;
 }
 
 static void wm_handheld_pause_release_all(wm_state*state){
@@ -322,7 +358,7 @@ static void wm_handheld_pause_release_all(wm_state*state){
 	}
 	if(state->handheld_pause_persistence_loaded&&
 		wm_handheld_pause_persist(state)<0)
-		aux_log(AUX_LOG_WARN,"window-manager","clear handheld pause lease: %s",strerror(errno));
+		aux_log(AUX_LOG_DEBUG,"window-manager","clear handheld pause lease: %s",strerror(errno));
 }
 
 static void wm_handheld_pause_check_window(
@@ -842,6 +878,7 @@ bool wm_send_input_authorized(
 	return shell&&shell->id&&caller_tgid>0&&caller_role==AUX_ROLE_SERVICE&&
 		shell->owner_pid==caller_tgid&&
 		shell->role==WINDOW_ROLE_SHELL&&shell->birth&&
+		(shell->flags&WINDOW_STATE_VISIBLE)&&
 		!strcmp(shell->title,"Desktop Shell");
 }
 
@@ -2810,6 +2847,32 @@ static int wm_require_shell_window(wm_state*state){
 	return 0;
 }
 
+static int wm_require_shell_authority(
+	wm_state*state,const ipcbus_message*message
+){
+	gui_window_manager_window shell={0};
+	if(!state||!message){errno=EINVAL;return -1;}
+	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role)){
+		errno=EACCES;
+		return -1;
+	}
+	return 0;
+}
+
+static int wm_authorize_window_control(
+	wm_state*state,const ipcbus_message*message,uint32_t id
+){
+	gui_window_manager_window window={0};
+	if(!state||!message||!id){errno=EINVAL;return -1;}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)<0)return -1;
+	if(window.owner_pid==message->tgid)return 0;
+	return wm_require_shell_authority(state,message);
+}
+
 static int32_t wm_bus_reply(ipcbus_call*call,ipcbus_writer*writer){
 	int32_t result;
 	if(writer->error)result=wm_bus_error(call,writer->error);
@@ -2938,6 +3001,8 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	uint32_t id;
 	(void)bus;
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(wm_authorize_window_control(state,message,id)<0)
+		return wm_bus_error(call,errno);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	frame=wm_find_frame(state,id);
 	if(frame){
@@ -2965,7 +3030,8 @@ static int32_t wm_on_close(int bus,ipcbus_call*call,const ipcbus_message*message
 	(void)bus;
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
-	if(gui_window_client_manager_close_window(&state->manager,id)<0)
+	if(wm_authorize_window_control(state,message,id)<0||
+		gui_window_client_manager_close_window(&state->manager,id)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -3015,6 +3081,8 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
 	wm_show_request request;
 	(void)bus;
 	if(wm_bus_window(message,&request.id)<0)return wm_bus_error(call,errno);
+	if(wm_authorize_window_control(state,message,request.id)<0)
+		return wm_bus_error(call,errno);
 	if(!wm_kiosk_allows_window(state,request.id))return wm_bus_error(call,EPERM);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(state->show_count==WM_SHOW_QUEUE_MAX)return wm_bus_error(call,EBUSY);
@@ -3242,6 +3310,8 @@ static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_messa
 	(void)bus;
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
+	if(wm_authorize_window_control(state,message,id)<0)
+		return wm_bus_error(call,errno);
 	if(wm_show_fullscreen_window(state,id)<0)return wm_bus_error(call,errno);
 	return 0;
 }
@@ -3369,6 +3439,11 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_MINIMIZE);
 }
@@ -3376,6 +3451,11 @@ static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*mess
 static int32_t wm_on_toggle_maximize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_TOGGLE_MAXIMIZE);
 }
@@ -3383,6 +3463,11 @@ static int32_t wm_on_toggle_maximize(int bus,ipcbus_call*call,const ipcbus_messa
 static int32_t wm_on_snap_left(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_SNAP_LEFT);
 }
@@ -3390,6 +3475,11 @@ static int32_t wm_on_snap_left(int bus,ipcbus_call*call,const ipcbus_message*mes
 static int32_t wm_on_snap_right(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_SNAP_RIGHT);
 }
@@ -3397,12 +3487,18 @@ static int32_t wm_on_snap_right(int bus,ipcbus_call*call,const ipcbus_message*me
 static int32_t wm_on_restore_or_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE);
 }
 
 static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	(void)bus,(void)message;
+	(void)bus;
+	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
 	return wm_show_desktop(userdata)<0?wm_bus_error(call,errno):0;
 }
 
@@ -3414,7 +3510,8 @@ static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*
 	if(wm_bus_window(message,&id)<0||wm_bus_number(message,"top",UINT32_MAX,&top)<0||
 		wm_bus_number(message,"bottom",UINT32_MAX,&bottom)<0)return wm_bus_error(call,errno);
 	if(!state->shell_window_id&&wm_sync_all(state)<0)return wm_bus_error(call,errno);
-	if(id!=state->shell_window_id)return wm_bus_error(call,EPERM);
+	if(id!=state->shell_window_id||wm_require_shell_authority(state,message)<0)
+		return wm_bus_error(call,EPERM);
 	return wm_state_set_workarea(state,top,bottom)<0?wm_bus_error(call,errno):0;
 }
 
@@ -3440,14 +3537,16 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target){
 static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	uint32_t id;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+		return wm_bus_error(call,errno);
 	wm_set_ime(userdata,true,id);
 	return 0;
 }
 
 /* A field let go; the user's call for the keyboard stands, for when that window's field comes back. */
 static int32_t wm_on_ime_hide(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	(void)bus,(void)call,(void)message;
+	(void)bus;
+	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
 	wm_set_ime(userdata,false,0);
 	return 0;
 }
@@ -3462,6 +3561,7 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 	uint32_t target=state->ime_target?:state->ime_last_target;
 	bool requested;
 	(void)bus;
+	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"shown"),&requested))return wm_bus_error(call,EINVAL);
 	if(!requested){
 		state->ime_requested=false;
@@ -3503,6 +3603,7 @@ static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*me
 	uint32_t code;
 	bool pressed;
 	(void)bus;
+	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
@@ -3523,6 +3624,7 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	uint32_t id,code;
 	bool pressed;
 	(void)bus;
+	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
 	if(wm_bus_number(message,"id",UINT32_MAX,&id)<0||
 		wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
 	if(!id)return wm_bus_error(call,EINVAL);
@@ -3640,7 +3742,8 @@ static int32_t wm_on_handheld_lifecycle(
 		for(size_t at=0;at<state->handheld_pause_count;at++)
 			if(state->handheld_pauses[at].window_id==id){index=(int)at;break;}
 		if(index<0)return wm_bus_error(call,ENOENT);
-		wm_handheld_pause_remove(state,(size_t)index,true);
+		if(wm_handheld_pause_begin_resume(state,(size_t)index,generation)<0)
+			return wm_bus_error(call,errno);
 	}else{
 		if(target.owner_pid<=0||target.owner_pid==shell.owner_pid||
 			!(target.flags&WINDOW_STATE_VISIBLE))return wm_bus_error(call,EPERM);
@@ -3659,6 +3762,7 @@ static int32_t wm_on_handheld_lifecycle(
 					.window_id=id,.birth=target.birth,.owner_pid=target.owner_pid,
 					.process_group=process_group,.owner_starttime=owner_starttime,
 					.intent=WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING,
+					.generation=generation,.acknowledged=false,
 					.shell_id=shell.id,.shell_birth=shell.birth,
 					.shell_owner_pid=shell.owner_pid,
 				};
@@ -3680,11 +3784,14 @@ static int32_t wm_on_handheld_lifecycle(
 				state->handheld_pauses[state->handheld_pause_count-1U].intent=
 					WM_HANDHELD_PAUSE_INTENT_PAUSED;
 				if(wm_handheld_pause_persist(state)<0)
-					aux_log(AUX_LOG_WARN,"window-manager","journal paused lease: %s",strerror(errno));
+					aux_log(AUX_LOG_DEBUG,"window-manager","journal paused lease: %s",strerror(errno));
 			}
 		}else{
 			signal_number=SIGCONT;
-			if(index>=0)wm_handheld_pause_remove(state,(size_t)index,true);
+			if(index>=0){
+				if(wm_handheld_pause_begin_resume(state,(size_t)index,generation)<0)
+					return wm_bus_error(call,errno);
+			}
 			else{
 				pid_t process_group;
 				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
@@ -3723,6 +3830,44 @@ static int32_t wm_on_handheld_lifecycle(
 	wm_bus_bool(&writer,"targetGone",target_gone);
 	ipcbus_write_map_end(&writer);
 	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_handheld_lifecycle_ack(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	const char*method,*channel,*contract;
+	uint32_t id,generation;
+	int index;
+	(void)bus;
+	method=ipcbus_view_string(ipcbus_view_get(message->value,"method"),NULL);
+	channel=ipcbus_view_string(ipcbus_view_get(message->value,"channel"),NULL);
+	contract=ipcbus_view_string(ipcbus_view_get(message->value,"contract"),NULL);
+	if(!method||!channel||!contract||strcmp(channel,"HandheldLifecycle")||
+		strcmp(contract,"ipcbus-v1")||(strcmp(method,"Pause")&&strcmp(method,"Resume"))||
+		wm_bus_window(message,&id)<0||
+		wm_bus_number(message,"generation",UINT32_MAX,&generation)<0||
+		wm_require_shell_authority(state,message)<0)
+		return wm_bus_error(call,errno?:EACCES);
+	index=wm_handheld_pause_find_id(state,id);
+	if(index<0&&(!strcmp(method,"Resume"))){
+		return 0;
+	}
+	if(index<0||state->handheld_pauses[index].generation!=generation)
+		return wm_bus_error(call,EAGAIN);
+	if(!strcmp(method,"Pause")){
+		if(state->handheld_pauses[index].intent!=WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING&&
+			state->handheld_pauses[index].intent!=WM_HANDHELD_PAUSE_INTENT_PAUSED)
+			return wm_bus_error(call,EAGAIN);
+		state->handheld_pauses[index].intent=WM_HANDHELD_PAUSE_INTENT_PAUSED;
+		state->handheld_pauses[index].acknowledged=true;
+		if(wm_handheld_pause_persist(state)<0)return wm_bus_error(call,errno);
+	}else{
+		if(state->handheld_pauses[index].intent!=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING)
+			return wm_bus_error(call,EAGAIN);
+		wm_handheld_pause_remove(state,(size_t)index,false);
+	}
+	return 0;
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
@@ -3880,6 +4025,7 @@ static int wm_bus_open(wm_state*state){
 		{"ChooseLayout",wm_on_choose_layout},
 		{"SendInput",wm_on_send_input},
 		{"HandheldLifecycle",wm_on_handheld_lifecycle},
+		{"HandheldLifecycleAck",wm_on_handheld_lifecycle_ack},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},

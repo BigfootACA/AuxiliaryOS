@@ -3955,7 +3955,7 @@ static int shell_run_handheld_exercise(shell_state*state){
 	shell_refresh_handheld_overlay(state);
 	if(state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){errno=EIO;return -1;}
 	if(!state->handheld_lifecycle_ok){errno=EPROTO;return -1;}
-	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1\n");
+	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1 ack=1\n");
 	return 0;
 }
 
@@ -5575,9 +5575,11 @@ struct shell_handheld_pause_rollback{
 static int shell_handheld_resume_rollback(void*opaque,uint32_t generation){
 	struct shell_handheld_pause_rollback*rollback=opaque;
 	if(!rollback||!rollback->state||!rollback->focus){errno=EINVAL;return -1;}
-	return gui_wm_client_handheld_lifecycle_state(
+	if(gui_wm_client_handheld_lifecycle_state(
 		rollback->state->wm_path,rollback->focus,"Resume",generation,
-		NULL,NULL,NULL
+		NULL,NULL,NULL)<0)return -1;
+	return gui_wm_client_handheld_lifecycle_ack(
+		rollback->state->wm_path,rollback->focus,"Resume",generation
 	);
 }
 
@@ -5607,6 +5609,9 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 			lifecycle_result,target_gone,paused,owner_pid,
 			owner_pid>0&&shell_process_stopped(owner_pid),generation,
 			shell_handheld_resume_rollback,&rollback
+		)<0)return -1;
+		if(gui_wm_client_handheld_lifecycle_ack(
+			state->wm_path,focus,"Pause",generation
 		)<0)return -1;
 	}
 	if(focus)state->handheld_lifecycle_ok=true;
@@ -5654,6 +5659,9 @@ static int shell_handheld_restore(
 	}
 	shell_set_shade_open(state,state->handheld_saved_shade_open);
 	shell_handheld_reset_gestures(state);
+	if(focus&&gui_wm_client_handheld_lifecycle_ack(
+		state->wm_path,focus,"Resume",generation
+	)<0)return -1;
 	return 0;
 }
 
