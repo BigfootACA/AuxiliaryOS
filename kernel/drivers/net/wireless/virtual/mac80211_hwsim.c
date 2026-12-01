@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/net/mac80211_hwsim.h>
+#include<kernel/core/driver.h>
+#include<kernel/radio/rfkill.h>
 
 struct hwsim_radio{
 	struct hwsim_radio*next;
@@ -10,6 +12,9 @@ struct hwsim_radio{
 	void*priv;
 	struct sk_buff_head rx;
 	work_struct work;
+	struct rfkill rfkill;
+	struct device device;
+	bool blocked;
 };
 
 static spinlock hwsim_lock=spinlock_initiator;
@@ -19,6 +24,25 @@ static const struct ieee80211_channel hwsim_channels[]={
 	{.center_freq=2437,.max_power=20},
 	{.center_freq=2462,.max_power=20},
 	{.center_freq=2484,.flags=IEEE80211_CHAN_NO_IR,.max_power=20},
+};
+
+static int hwsim_rfkill_set_block(rfkill*rfk,bool blocked){
+	struct hwsim_radio*r=rfk?rfk->private:NULL;
+	uintn_t flags;
+	if(!r)return EINVAL;
+	flags=spinlock_lock_irqsave(&hwsim_lock);
+	r->blocked=blocked;
+	if(blocked)r->enabled=false;
+	else if(r->hw&&r->hw->wiphy&&r->hw->wiphy->wdev&&
+		r->hw->wiphy->wdev->netdev&&
+		(r->hw->wiphy->wdev->netdev->flags&NETDEV_F_UP))
+		r->enabled=true;
+	spinlock_unlock_irqrestore(&hwsim_lock,flags);
+	return 0;
+}
+
+static const rfkill_ops hwsim_rfkill_ops={
+	.set_block=hwsim_rfkill_set_block,
 };
 
 static void hwsim_receive(work_struct*work){
@@ -71,6 +95,10 @@ out:
 static int hwsim_start(struct ieee80211_hw*hw){
 	struct hwsim_radio*r=hw->priv;
 	uintn_t flags=spinlock_lock_irqsave(&hwsim_lock);
+	if(r->blocked){
+		spinlock_unlock_irqrestore(&hwsim_lock,flags);
+		return EACCES;
+	}
 	r->enabled=true;
 	spinlock_unlock_irqrestore(&hwsim_lock,flags);
 	return 0;
@@ -111,11 +139,24 @@ struct ieee80211_hw*mac80211_hwsim_create(const uint8_t addr[6]){
 	hwsim_add(r);
 	int ret=ieee80211_register_hw(hw);
 	if(ret){hwsim_remove(r);ieee80211_free_hw(hw);errno=ret;return NULL;}
+	strlcpy(r->device.id,hw->wiphy->wdev->netdev->name,
+		sizeof(r->device.id));
+	hw->wiphy->dev=&r->device;
+	hw->wiphy->radio=&r->rfkill;
+	r->rfkill=(rfkill){
+		.name=r->device.id,.dev=&r->device,.type=RFKILL_TYPE_WLAN,
+		.ops=&hwsim_rfkill_ops,.private=r,
+	};
+	if((ret=rfkill_register(&r->rfkill))){
+		ieee80211_unregister_hw(hw);hwsim_remove(r);ieee80211_free_hw(hw);
+		errno=ret;return NULL;
+	}
 	return hw;
 }
 
 void mac80211_hwsim_destroy(struct ieee80211_hw*hw){
 	if(!hw)return;
+	if(hw->wiphy->radio)rfkill_unregister(hw->wiphy->radio);
 	ieee80211_unregister_hw(hw);
 	hwsim_remove(hw->priv);
 	ieee80211_free_hw(hw);
