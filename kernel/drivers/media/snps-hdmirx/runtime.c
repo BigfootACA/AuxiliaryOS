@@ -37,7 +37,7 @@ static int hdmirx_plugin_locked(snps_hdmirx*rx){
 	rx->plugged=true;
 	rx->signal_dirty=true;
 	spinlock_unlock(&rx->state_lock);
-	dev_info(rx->dev,"HDMI source detected");
+	dev_debug(rx->dev,"HDMI source detected");
 	return 0;
 }
 
@@ -61,7 +61,7 @@ static void hdmirx_unplug_locked(snps_hdmirx*rx){
 	memzero(&rx->timing,sizeof(rx->timing));
 	spinlock_unlock(&rx->state_lock);
 	(void)wait_queue_wake_all(&rx->event_wait);
-	dev_info(rx->dev,"HDMI source removed");
+	dev_debug(rx->dev,"HDMI source removed");
 }
 
 static void hdmirx_toggle_polarity(snps_hdmirx*rx){
@@ -131,7 +131,7 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	rx->signal_dirty=false;
 	spinlock_unlock(&rx->state_lock);
 	hdmirx_dma_format_config(rx);
-	dev_info(
+	dev_debug(
 		rx->dev,"locked %ux%u%s, %u-bit %s, %"FMT_U64" Hz",
 		timing.width,timing.height,interlaced?"i":"p",depth,
 		format==HDMIRX_PIXEL_FORMAT_RGB888?"RGB":
