@@ -4,6 +4,7 @@
 #define TAG "qcom-pmic-gpio-test"
 #include"qcom-pmic-fixture.h"
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 
 #define GPIO_TEST_PINS 4U
 
@@ -185,6 +186,47 @@ static int gpio_test_dispose(pmic_gpio_state*state){
 	return 0;
 }
 
+/* Pin states on the one owned pin: with a function, config only, a bad function. */
+static int gpio_test_states(fdt tree,int gpio){
+	static const char*const names[]={"func-state","config-state","bad-state"};
+	char pin[8];
+	int node;
+	snprintf(pin,sizeof(pin),"gpio%u",GPIO_TEST_PINS);
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		if((node=fdt_add_subnode(tree,gpio,names[i]))<0||fdt_setprop_string(tree,node,"pins",pin))return EINVAL;
+		if(i==0&&(fdt_setprop_string(tree,node,"function","func1")||
+			fdt_setprop(tree,node,"bias-pull-down",NULL,0)))return EINVAL;
+		if(i==1&&fdt_setprop(tree,node,"bias-high-impedance",NULL,0))return EINVAL;
+		if(i==2&&(fdt_setprop_string(tree,node,"function","nonsense")||
+			fdt_setprop(tree,node,"bias-disable",NULL,0)))return EINVAL;
+	}
+	return 0;
+}
+
+static int gpio_state_test(pmic_gpio_state*state,fdt tree){
+	const unsigned pin=GPIO_TEST_PINS-1;
+	unsigned passed=0,failed=0;
+	pmic_gpio_pad*pad=&state->pads[pin];
+	uint8_t func1=0xff,function;
+	of_node node={.fdt=&tree};
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	check(!pmic_gpio_function_encode(pad,PMIC_GPIO_FUNC_FUNC1,&func1));
+	node.node=fdt_path_offset(tree,"/spmi/pmic/gpio/func-state");
+	check(pinctrl_apply_node(state->pctldev,&node)==0);
+	check(pad->function==func1&&pad->pull==PMIC_GPIO_PULL_DOWN&&pad->enabled);
+	/* Linux's pinconf: a state without a function sets its config and keeps the mux */
+	function=pad->function;
+	node.node=fdt_path_offset(tree,"/spmi/pmic/gpio/config-state");
+	check(pinctrl_apply_node(state->pctldev,&node)==0);
+	check(pad->function==function&&!pad->enabled);
+	node.node=fdt_path_offset(tree,"/spmi/pmic/gpio/bad-state");
+	check(pinctrl_apply_node(state->pctldev,&node)==EINVAL);
+	check(pad->function==function&&!pad->enabled&&pad->pull==PMIC_GPIO_PULL_DOWN);
+	#undef check
+	log_info("Qualcomm PMIC GPIO pin states: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
 static int gpio_ownership_test(const driver*drv){
 	static irq_chip chip={.name="pmic-gpio-test-intc"};
 	static const irq_domain_ops domain_ops={.translate=gpio_test_irq_translate};
@@ -212,7 +254,8 @@ static int gpio_ownership_test(const driver*drv){
 		(node=fdt_add_subnode(tree,pmic,"gpio"))<0||
 		fdt_setprop_string(tree,node,"compatible","qcom,pmg1110-gpio")||
 		fdt_setprop_u32(tree,node,"reg",0x100)||
-		fdt_setprop_u32(tree,node,"interrupt-parent",1))goto out;
+		fdt_setprop_u32(tree,node,"interrupt-parent",1)||
+		gpio_test_states(tree,node))goto out;
 	bus=fdt_path_offset(tree,"/spmi");
 	if(qcom_pmic_fixture_init(&f->pmic,tree,bus,"pmic-gpio-owned"))goto out;
 	ops=*f->pmic.controller.ops;
@@ -252,6 +295,7 @@ static int gpio_ownership_test(const driver*drv){
 	check(state->gpio.ops->direction_output(&state->gpio,GPIO_TEST_PINS-1,true)==0);
 	for(size_t i=0;i<f->pmic.event_count;i++)
 		check((f->pmic.events[i].address&0xff00)==0x400);
+	check(!gpio_state_test(state,tree));
 	r=gpio_test_dispose(state);
 	check(!r);
 	if(r)goto out;
