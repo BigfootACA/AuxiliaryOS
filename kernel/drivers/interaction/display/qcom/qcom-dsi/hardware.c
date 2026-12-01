@@ -790,7 +790,7 @@ retry:
 	if (!r)
 		return 0;
 	if (adopt && !preserve) {
-		dev_dbg(d->dev, "firmware adoption failed (%s), resetting for a cold start", strerror(r));
+		dev_warn(d->dev, "firmware adoption failed (%s), resetting for a cold start", strerror(r));
 		cleanup = dsi_prepare_scanout(d, mode, false);
 		if (cleanup)
 			return cleanup;
