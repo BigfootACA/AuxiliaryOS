@@ -449,7 +449,7 @@ static void dyndbg_cmdline_token(char *token){
 	if(len>7&&!strcmp(key+len-7,".dyndbg")){
 		key[len-7]=0;
 		if(key[0]&&value[0]){
-			char query[DYNDBG_TOKEN_MAX*2];
+			char query[CMDLINE_VALUE_MAX+128U];
 			snprintf(query,sizeof(query),"module %s %s",key,value);
 			size_t changed;
 			(void)dyndbg_apply(query,0,&changed);
