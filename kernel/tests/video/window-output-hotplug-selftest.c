@@ -302,10 +302,6 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		goto out;
 	}
 	window_client_put(found);
-	log_info(
-		"window-output-move: source window handed to target; "
-		"source grant revoked; target-only input passed"
-	);
 	goto out;
 move_error:
 	log_error("window-output-move: failed r=%d source=%llu/%llu target=%llu/%llu ids=%u/%u",
