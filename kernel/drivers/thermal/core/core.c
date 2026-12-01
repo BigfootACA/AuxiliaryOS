@@ -11,6 +11,7 @@ thermal_zone*thermal_zones;
 thermal_tree*thermal_trees;
 task*thermal_worker;
 static int(*thermal_parse_test_hook)(thermal_zone*);
+static uint64_t thermal_read_warn_at;
 
 void thermal_parse_test_set_hook(int(*hook)(thermal_zone*)){
 	thermal_parse_test_hook=hook;
@@ -415,7 +416,10 @@ failed:
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
 			zone->maps[i].cooling->governor_failed=true;
 		if(!zone->read_error_reported){
-			log_warn("failed to read zone %s: %s",zone->name,strerror(r));
+			if(now>=thermal_read_warn_at){
+				log_warn("failed to read zone %s: %s",zone->name,strerror(r));
+				thermal_read_warn_at=now+THERMAL_READ_WARN_MS;
+			}
 			zone->read_error_reported=true;
 		}
 		delay=MAX(zone->polling_delay_ms,THERMAL_POLL_DEFAULT_MS);

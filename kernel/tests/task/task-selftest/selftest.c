@@ -23,6 +23,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/irq.h>
+#include<kernel/soc/cpu.h>
 #include<platform.h>
 #include"task-selftest-private.h"
 
@@ -369,6 +370,22 @@ static int sched_self_test(void){
 		task_msleep(50);
 		check(irq_count()>irqs,"interrupts arrive while a task sleeps");
 	}else check(false,"an interrupt controller is present");
+
+	/*
+	 * The watchdog's stall report snapshots the CPU's current task. This
+	 * checks its ordinary result; a deterministic use-after-free race would
+	 * need a test-only pause between the load and the name copy.
+	 */
+	{
+		task*self=task_current();
+		char name[64];
+		check(
+			self&&self->oncpu&&
+			sched_cpu_task_name(self->oncpu->index,name,sizeof(name))&&
+			!strcmp(name,self->name?:"(unnamed)"),
+			"the stall report names the current task"
+		);
+	}
 
 	/*
 	 * Waking a timed waiter early must unlink its independent deadline node.

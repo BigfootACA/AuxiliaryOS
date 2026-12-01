@@ -4,6 +4,7 @@
 #define TAG "qcom-adc-gen3-test"
 #include"qcom-pmic-fixture.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
 #include<stdio.h>
 
 #define GEN3_TEST_BASE 0x3100U
@@ -11,12 +12,24 @@
 typedef struct gen3_test_sim{
 	bool active;
 	bool complete_on_request;
+	bool eoc_latched;
+	bool drop_while_latched;
+	unsigned eoc_clears;
+	unsigned requests;
 	uint16_t base;
 	uint8_t hs;
 	uint8_t request;
 	uint16_t data;
 	qcom_spmi_adc*adc;
 }gen3_test_sim;
+
+typedef struct gen3_read_job{
+	qcom_spmi_adc*adc;
+	unsigned channel;
+	uint32_t value;
+	int result;
+	bool done;
+}gen3_read_job;
 
 static gen3_test_sim*gen3_active_sim;
 static irq_type gen3_test_irq_types[2];
@@ -30,6 +43,13 @@ static void check(bool ok,const char*what){
 
 static void reset_checks(void){
 	passed=failed=0;
+}
+
+static int gen3_read_job_worker(void*arg){
+	gen3_read_job*job=arg;
+	job->result=qcom_adc_ops.read_raw(&job->adc->adc,job->channel,&job->value);
+	__atomic_store_n(&job->done,true,__ATOMIC_RELEASE);
+	return 0;
 }
 
 static int gen3_sim_read(
@@ -49,6 +69,10 @@ static int gen3_sim_read(
 			buffer[0]=sim->request;
 			return 0;
 		}
+		if(offset==ADC5_GEN3_EOC_STS&&length==1){
+			buffer[0]=sim->eoc_latched?ADC5_GEN3_EOC_CHAN_0:0;
+			return 0;
+		}
 		if(offset==ADC5_GEN3_CH_DATA0&&length==2){
 			buffer[0]=(uint8_t)sim->data;
 			buffer[1]=(uint8_t)(sim->data>>8);
@@ -65,12 +89,26 @@ static int gen3_sim_write(
 	qcom_pmic_fixture*fixture=controller->private;
 	gen3_test_sim*sim=gen3_active_sim;
 	(void)opcode;
-	if(sim&&sim->active&&address>=sim->base&&length==1&&
-		address-sim->base==ADC5_GEN3_CONV_REQ&&
-		(buffer[0]&ADC5_GEN3_CONV_REQ_REQUEST)){
-		sim->request=0;
-		if(sim->complete_on_request&&sim->adc)
-			complete(&sim->adc->complete);
+	if(sim&&sim->active&&address>=sim->base&&length==1){
+		unsigned offset=address-sim->base;
+		if(offset==ADC5_GEN3_EOC_CLR&&(buffer[0]&ADC5_GEN3_EOC_CHAN_0)){
+			sim->eoc_latched=false;
+			sim->eoc_clears++;
+		}
+		if(offset==ADC5_GEN3_CONV_REQ&&(buffer[0]&ADC5_GEN3_CONV_REQ_REQUEST)){
+			sim->request=0;
+			sim->requests++;
+			if(sim->complete_on_request&&sim->adc&&
+				!(sim->drop_while_latched&&sim->eoc_latched)){
+#ifdef QCOM_ADC_GEN3_COMPLETION_GENERATION
+				uint64_t generation=__atomic_load_n(
+					&sim->adc->conversion_generation,__ATOMIC_ACQUIRE);
+				__atomic_store_n(&sim->adc->completed_generation,
+					generation,__ATOMIC_RELEASE);
+#endif
+				complete(&sim->adc->complete);
+			}
+		}
 	}
 	return qcom_pmic_fixture_fill(fixture,sid,address,buffer,length);
 }
@@ -176,7 +214,11 @@ static int gen3_test_transport(void){
 		.full_scale_cur=ADC5_GEN4_CURRENT_FULL_SCALE,
 	};
 	uint8_t value,config[ADC5_GEN3_CONFIG_REGS];
+	qcom_adc_channel channels[2];
+	uint32_t raw;
+	unsigned requests;
 	uint16_t result;
+	uint64_t start,elapsed;
 	int controller,pmic,node,r=EIO;
 	reset_checks();
 	if(!tree)return ENOMEM;
@@ -227,6 +269,13 @@ static int gen3_test_transport(void){
 		qcom_adc_read(&adc,ADC5_GEN3_EOC_CLR,&value,1)==0&&
 		value==ADC5_GEN3_EOC_CHAN_0,
 		"clear the gen3 end-of-conversion status");
+	channels[0]=channel;
+	channels[1]=channel;
+	channels[1].virtual_channel=0x75f;
+	channels[1].channel=0x5f;
+	adc.channel=channels;
+	adc.channel_count=ARRAY_SIZE(channels);
+	adc.adc=(adc_device){.private=&adc,.channels=ADC7_MAX_VIRTUAL_CHANNEL};
 	adc.irq_registered=true;
 	sim.complete_on_request=true;
 	sim.data=0x1234;
@@ -243,6 +292,65 @@ static int gen3_test_transport(void){
 	complete(&adc.complete);
 	check(qcom_adc_gen3_convert(&adc,&channel,&result)==ETIMEDOUT,
 		"discard a stale completion and require a new EOC interrupt");
+	sim.eoc_latched=true;
+	sim.complete_on_request=true;
+	sim.drop_while_latched=true;
+	sim.eoc_clears=0;
+	sim.requests=0;
+	check(qcom_adc_ops.read_raw(&adc.adc,channels[0].virtual_channel,&raw)==ETIMEDOUT,
+		"time out once when a conversion leaves the EOC latch set");
+	requests=sim.requests;
+	check(sim.eoc_clears==1&&!sim.eoc_latched,
+		"abort the timed-out conversion and clear its EOC latch");
+	start=timer_read_milliseconds();
+	check(qcom_adc_ops.read_raw(&adc.adc,channels[0].virtual_channel,&raw)==ETIMEDOUT,
+		"keep failing while the ADC is backed off");
+	elapsed=timer_read_milliseconds()-start;
+	check(elapsed<100&&sim.requests==requests,
+		"return a backed-off failure without starting another conversion");
+	task_msleep(1500);
+	check(qcom_adc_ops.read_raw(&adc.adc,channels[0].virtual_channel,&raw)==0&&
+		raw==0x1234,
+		"recover the ADC for the next conversion after the backoff");
+	check(qcom_adc_ops.read_raw(&adc.adc,channels[1].virtual_channel,&raw)==0&&
+		raw==0x1234,
+		"keep serving the following channel after a timeout");
+	{
+		gen3_read_job job={
+			.adc=&adc,.channel=channels[0].virtual_channel,
+		};
+		task*reader;
+		int code;
+		sim.complete_on_request=false;
+		sim.requests=0;
+		reader=task_create_kernel_ex("adc-late-eoc",gen3_read_job_worker,&job,
+			TASK_PRIORITY_DEFAULT,false);
+		check(reader!=NULL,"create a reader for the late-EOC check");
+		if(reader){
+			check(task_start(reader)==0,"start the late-EOC reader");
+			selftest_wait_while_state(sim.requests==0,"requests=0")task_msleep(1);
+#ifdef QCOM_ADC_GEN3_COMPLETION_GENERATION
+			uint64_t generation=__atomic_load_n(&adc.conversion_generation,
+				__ATOMIC_ACQUIRE);
+			__atomic_store_n(&adc.completed_generation,generation-1,
+				__ATOMIC_RELEASE);
+#endif
+			complete(&adc.complete);
+			task_msleep(100);
+			check(!__atomic_load_n(&job.done,__ATOMIC_ACQUIRE),
+				"a late EOC does not satisfy the next conversion");
+#ifdef QCOM_ADC_GEN3_COMPLETION_GENERATION
+			__atomic_store_n(&adc.completed_generation,generation,
+				__ATOMIC_RELEASE);
+#endif
+			complete(&adc.complete);
+			selftest_wait_while(!__atomic_load_n(
+				&job.done,__ATOMIC_ACQUIRE))task_msleep(1);
+			check(selftest_task_join(reader,&code)==0&&code==0&&
+				job.result==0&&job.value==0x1234,
+				"the next read waits for its own EOC and returns fresh data");
+		}
+	}
 	r=failed?EIO:0;
 out:
 	gen3_active_sim=NULL;

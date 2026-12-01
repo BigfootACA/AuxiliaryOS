@@ -23,6 +23,7 @@ struct ipcbus_kread;
 
 #define THERMAL_POLL_DEFAULT_MS 1000U
 #define THERMAL_RETRY_MAX_MS 60000U
+#define THERMAL_READ_WARN_MS 10000U
 
 struct ipcbus_writer;
 

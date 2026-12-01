@@ -19,6 +19,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -53,8 +54,8 @@
 #define ADC5_MAX_CHANNEL                0xc0U
 #define ADC7_MAX_VIRTUAL_CHANNEL        0x1000U
 #define ADC5_MAX_CONFIGURED_CHANNELS    256U
-#define ADC5_POLL_RETRIES               400U
-#define ADC5_POLL_DELAY_US              263U
+#define ADC5_POLL_RETRIES               100U
+#define ADC5_POLL_DELAY_MS              1U
 #define ADC5_FULL_SCALE                 0x70e4U
 #define ADC5_REV2_FULL_SCALE            0x4000U
 #define ADC5_CURRENT_FULL_SCALE         0x2710U
@@ -96,8 +97,12 @@
 #define ADC5_GEN3_CONV_REQ_REQUEST      BIT(0)
 #define ADC5_GEN3_CONFIG_REGS           7U
 #define ADC5_GEN3_HS_RETRIES            150U
-#define ADC5_GEN3_HS_DELAY_US           100U
+#define ADC5_GEN3_HS_DELAY_MS           1U
 #define ADC5_GEN3_CONV_TIMEOUT_MS       501U
+#define QCOM_ADC_GEN3_COMPLETION_GENERATION 1
+#define QCOM_ADC_RETRY_MIN_MS           1000U
+#define QCOM_ADC_RETRY_MAX_MS           30000U
+#define QCOM_ADC_TIMEOUT_WARN_MS        10000U
 #define QCOM_ADC_PRESCALE_COUNT         19U
 
 typedef struct qcom_adc_map_point{
@@ -175,6 +180,10 @@ typedef struct qcom_spmi_adc{
 	unsigned irq_sdam[ADC5_GEN3_MAX_SDAMS];
 	unsigned irq_count,eoc_count;
 	uint64_t timeout_warn_at;
+	uint64_t retry_at;
+	uint64_t conversion_generation;
+	uint64_t completed_generation;
+	unsigned failure_count;
 	bool irq_registered;
 	bool irq_sdam_registered[ADC5_GEN3_MAX_SDAMS];
 	void*tm;

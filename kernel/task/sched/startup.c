@@ -38,12 +38,19 @@ bool sched_cpu_ticks(size_t index, uint64_t *ticks)
  */
 bool sched_cpu_task_name(size_t index,char*buffer,size_t length)
 {
+	cpu*c;
 	task*current;
+	bool found=false;
 	if(unlikely(!buffer)||!length||index>=SCHED_MAX_CPUS)return false;
-	current=__atomic_load_n(&sched_cpus[index].next,__ATOMIC_ACQUIRE);
-	if(!current)return false;
-	strlcpy(buffer,current->name?current->name:"(unnamed)",length);
-	return true;
+	sched_lock_acquire();
+	c=__atomic_load_n(&sched_cpus[index].owner,__ATOMIC_ACQUIRE);
+	current=c?__atomic_load_n(&c->task,__ATOMIC_ACQUIRE):NULL;
+	if(current){
+		strlcpy(buffer,current->name?current->name:"(unnamed)",length);
+		found=true;
+	}
+	sched_lock_release();
+	return found;
 }
 
 void sched_account_busy(sched_cpu*sc,uint64_t now,bool busy){
@@ -118,7 +125,7 @@ int sched_init_cpu(void){
 	sc->next=NULL;
 	sc->switching=false;
 	sc->handoff_parked=false;
-	c->task=idle;
+	__atomic_store_n(&c->task,idle,__ATOMIC_RELEASE);
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);
 	sched_lock_release();

@@ -346,7 +346,7 @@ int qcom_adc_gen3_wait_handshake(qcom_spmi_adc*adc){
 				return r;
 			if(!request)return 0;
 		}
-		usleep(ADC5_GEN3_HS_DELAY_US);
+		task_msleep(ADC5_GEN3_HS_DELAY_MS);
 	}
 	return ETIMEDOUT;
 }
@@ -375,6 +375,7 @@ int qcom_adc_gen3_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel){
 	buffer[5]=channel->channel;
 	buffer[6]=(uint8_t)((buffer[6]&~ADC5_GEN3_SETTLE_MASK)|
 		(channel->settle&ADC5_GEN3_SETTLE_MASK));
+	__atomic_add_fetch(&adc->conversion_generation,1,__ATOMIC_ACQ_REL);
 	completion_reinit(&adc->complete);
 	if((r=qcom_adc_write(adc,ADC5_GEN3_SID,buffer,sizeof(buffer)))!=0)
 		return r;

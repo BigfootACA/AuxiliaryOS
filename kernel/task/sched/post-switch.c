@@ -24,7 +24,7 @@ void sched_post_switch(void*cookie){
 	if(started&&now>=started)
 		__atomic_add_fetch(&prev->runtime_ms,now-started,__ATOMIC_RELAXED);
 	__atomic_store_n(&next->run_started_ms,now,__ATOMIC_RELAXED);
-	c->task=next;
+	__atomic_store_n(&c->task,next,__ATOMIC_RELEASE);
 	arch_task_switch_user_tls(next);
 	perf_task_sched_in(next);
 	sc->next=NULL;
