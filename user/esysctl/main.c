@@ -90,6 +90,7 @@ static void usage(FILE*f){
 		"  enable NAME...             link units where their install: says\n"
 		"  disable NAME...            take those links away\n"
 		"  daemon-reload              read the unit files again\n"
+		"  dyndbg QUERY              update kernel dynamic debug call sites\n"
 		"  poweroff, reboot, halt     stop everything and end the system\n"
 		"  --help                     this\n"
 		"\n"
@@ -294,6 +295,31 @@ int esysctl_main(int argc,char**argv){
 	}
 	if(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){
 		usage(stdout);
+		return 0;
+	}
+	if(!strcmp(argv[1],"dyndbg")){
+		ipcbus_writer writer;
+		const char *data;
+		size_t length=0;
+		if(argc<3){fprintf(stderr,"esysctl: dyndbg takes a query\n");return 1;}
+		for(int i=2;i<argc;i++)length+=strlen(argv[i])+(i>2);
+		if(!(data=malloc(length+1))){fprintf(stderr,"esysctl: out of memory\n");return 1;}
+		char *at=(char *)data;
+		for(int i=2;i<argc;i++){
+			if(i>2)*at++=' ';
+			at+=sprintf(at,"%s",argv[i]);
+		}
+		*at=0;
+		if((bus=ipcbus_create())<0){
+			fprintf(stderr,"esysctl: no IPCBUS: %s\n",strerror(errno));
+			free((void *)data);return 1;
+		}
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_stringn(&writer,data,length);
+		int result=ipcbus_write_property_writer(bus,"/kernel/log","DynamicDebug",&writer);
+		int saved=errno;
+		ipcbus_writer_fini(&writer);ipcbus_destroy(bus);free((void *)data);
+		if(result<0){fprintf(stderr,"esysctl: dyndbg: %s\n",strerror(saved));return 1;}
 		return 0;
 	}
 	for(size_t i=0;i<sizeof(commands)/sizeof(*commands);i++)if(!strcmp(commands[i].name,argv[1]))c=&commands[i];

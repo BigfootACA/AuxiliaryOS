@@ -33,6 +33,7 @@
 #include <kernel/mm/inventory.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/dyndbg.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/firmware/acpi-input.h>
@@ -320,6 +321,8 @@ void kernel_main(void){
 	PANIC_IF(kiosk_guard_boot_init()!=0,"initialize kiosk boot policy failed: %s",strerr);
 
 	// early cmdline
+	/* Enable selected debug call sites before any device initcall can log. */
+	dyndbg_cmdline_apply();
 	cmdline_call_setup(INITDATA_EARLY_CMDLINE);
 
 	// init system root device

@@ -137,6 +137,10 @@ int module_pin_dependency(module*m,const char*name,unsigned depth){
 static int module_release(module*m){
 	m->exports=NULL;
 	m->nexports=0;
+	if(m->dyndbg_start){
+		dyndbg_unregister_module(m->dyndbg_start,m->dyndbg_count);
+		m->dyndbg_start=NULL,m->dyndbg_count=0;
+	}
 	int r=module_memory_free(m);
 	if(r){
 		uintn_t flags=spinlock_lock_irqsave(&module_state_lock);
@@ -173,6 +177,10 @@ int module_load_locked(const char*name,const void*image,size_t size,const char*a
 	m->depth=depth;
 	m->self=m,m->state=MODULE_COMING,m->next=modules,modules=m;
 	if((r=module_prepare(m,image,size,depth))){(void)module_release(m);return r;}
+	if(m->dyndbg_start&&
+		(r=dyndbg_register_module(m->name,m->dyndbg_start,m->dyndbg_count))){
+		(void)module_release(m);return r;
+	}
 	for(size_t i=0;i<m->nexports;i++){
 		if((r=module_export_exists(m,m->exports[i].name))){(void)module_release(m);return r;}
 		for(size_t j=0;j<i;j++)if(!strcmp(m->exports[j].name,m->exports[i].name)){
@@ -187,6 +195,8 @@ int module_load_locked(const char*name,const void*image,size_t size,const char*a
 		unsigned refs=m->references;
 		m->state=MODULE_GOING;
 		spinlock_unlock_irqrestore(&module_state_lock,flags);
+		if(m->dyndbg_start)
+			dyndbg_unregister_module(m->dyndbg_start,m->dyndbg_count);
 		if(refs)log_error("%s: failed init retains %u users",m->name,refs);
 		else if((r=module_release(m)))log_error("%s: release failed: %s",m->name,strerror(r));
 		return error;

@@ -351,6 +351,14 @@ int module_prepare(module*m,const void*image,size_t size,unsigned depth){
 			if(at<(uintptr_t)m->image||at-(uintptr_t)m->image>=m->size){r=ENOEXEC;goto done;}
 		}
 	}
+	for(size_t i=0;i<elf.header->e_shnum;i++)if(!strcmp(elf.names+elf.sections[i].sh_name,".dyndbg")){
+		const Elf64_Shdr *section=&elf.sections[i];
+		if(elf.offsets[i]==SIZE_MAX||section->sh_size%sizeof(dyndbg_site)){
+			r=ENOEXEC;goto done;
+		}
+		m->dyndbg_start=(dyndbg_site *)((uint8_t *)m->image+elf.offsets[i]);
+		m->dyndbg_count=section->sh_size/sizeof(dyndbg_site);
+	}
 	r=elf_protect(m,&elf);
 done:
 	free(elf.offsets);

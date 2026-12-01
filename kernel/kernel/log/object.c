@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/dyndbg.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/kobject-bus.h>
@@ -21,7 +22,7 @@
 #define LOG_REPLY_BYTES (768U*1024U)
 
 enum{
-	LOG_PROP_STATE,LOG_PROP_LEVEL,LOG_PROP_CAPABILITIES,
+	LOG_PROP_STATE,LOG_PROP_LEVEL,LOG_PROP_CAPABILITIES,LOG_PROP_DYNDBG,
 };
 
 typedef struct log_follow{
@@ -53,6 +54,16 @@ static int log_write_level(ipcbus_writer*w){
 static int log_set_level(void*data,unsigned id,ipcbus_view value){
 	int64_t level;
 	(void)data;
+	if(id==LOG_PROP_DYNDBG){
+		size_t length;
+		const char *query=ipcbus_view_string(value,&length);
+		size_t changed;
+		if(!query||!length||length>=IPCBUS_PROPERTY_MAX)return EINVAL;
+		int r=dyndbg_apply(query,length,&changed);
+		if(r)return r;
+		log_info("dyndbg: %zu sites changed by %s",changed,query);
+		return 0;
+	}
 	if(id!=LOG_PROP_LEVEL)return EINVAL;
 	if(!ipcbus_view_int(value,&level))return EINVAL;
 	if(level<LOG_EMERG||level>LOG_VERBOSE)return ERANGE;
@@ -60,7 +71,7 @@ static int log_set_level(void*data,unsigned id,ipcbus_view value){
 }
 
 static int log_write_capabilities(ipcbus_writer*w){
-	static const char*const caps[]={"log"};
+	static const char*const caps[]={"log","dyndbg"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"read");ipcbus_write_array_begin(w);
 	for(size_t i=0;i<ARRAY_SIZE(caps);i++)ipcbus_write_string(w,caps[i]);
@@ -85,6 +96,7 @@ static int log_property_read(ipcbus_writer*w,const ipcbus_kread*read,void*data,u
 		case LOG_PROP_STATE:return log_write_state(w);
 		case LOG_PROP_LEVEL:return log_write_level(w);
 		case LOG_PROP_CAPABILITIES:return log_write_capabilities(w);
+		case LOG_PROP_DYNDBG:return dyndbg_write_listing(w);
 		default:return ENOENT;
 	}
 }
@@ -359,6 +371,8 @@ static const kobject_bus_property log_properties[]={
 		.lazy=true,.get_cred=log_property_read,.set=log_set_level},
 	{.name="Capabilities",.type=IPCBUS_TYPE_MAP,.id=LOG_PROP_CAPABILITIES,.mode=0400,
 		.lazy=true,.get_cred=log_property_read},
+	{.name="DynamicDebug",.type=IPCBUS_TYPE_STRING,.id=LOG_PROP_DYNDBG,.mode=0600,
+		.lazy=true,.get_cred=log_property_read,.set=log_set_level},
 };
 static const kobject_bus_method log_methods[]={
 	{.name="Read",.call=log_read_method,.mode=0500},

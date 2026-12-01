@@ -12,10 +12,13 @@
 #include<kernel/time/timer.h>
 #include "log-private.h"
 
-static void log_print_split(int skip,bool flush,log_level level,const char*str,size_t len){
+#undef log_printf
+#undef log_print
+
+static void log_print_split(int skip,bool flush,log_level level,const char*str,size_t len,bool force){
 	size_t chunk;
 	(void)skip;
-	if(unlikely(!str||!*str||!log_level_enabled(level)||len<=0))return;
+	if(unlikely(!str||!*str||(!force&&!log_level_enabled(level))||len<=0))return;
 	if(unlikely(!log_level_to_string(level,NULL)))return;
 	while(len){
 		chunk=MIN(len,LOG_RECORD_MAX-129U);
@@ -26,51 +29,64 @@ static void log_print_split(int skip,bool flush,log_level level,const char*str,s
 	if(flush)log_flush_try();
 }
 
-static void log_print_int(int skip,bool flush,log_level level,const char*str){
+static void log_print_int(int skip,bool flush,log_level level,const char*str,bool force){
 	size_t len;
 	char*ptr=(char*)str,*c;
 	while(ptr){
 		len=(c=strchr(ptr,'\n'))?c-ptr:strlen(ptr);
 		while(len>0&&(ptr[len-1]=='\n'||ptr[len-1]=='\r'))len--;
-		log_print_split(skip+1,flush,level,ptr,len);
+		log_print_split(skip+1,flush,level,ptr,len,force);
 		ptr=c?c+1:NULL;
 	}
 }
 
-static void log_vprintf_int(int skip,bool flush,log_level level,const char*fmt,va_list va){
+static void log_vprintf_int(int skip,bool flush,log_level level,const char*fmt,va_list va,bool force){
 	char*buffer=NULL;
 	if(unlikely(!fmt))return;
 	/*
 	 * A record below the enabled level is dropped once it is written out, so
 	 * do not format it at all: every syscall logs one at verbose level.
 	 */
-	if(!log_level_enabled(level))return;
+	if(!force&&!log_level_enabled(level))return;
 	if(level==LOG_EMERG){
 		char emergency[1024];
 		vsnprintf(emergency,sizeof(emergency),fmt,va);
-		log_print_int(skip+1,flush,level,emergency);
+		log_print_int(skip+1,flush,level,emergency,force);
 		return;
 	}
 	if(unlikely(vasprintf(&buffer,fmt,va)<0))return;
-	log_print_int(skip+1,flush,level,buffer);
+	log_print_int(skip+1,flush,level,buffer,force);
 	free(buffer);
 }
 
 void log_print(log_level level,const char*str){
 	if(unlikely(!str))return;
-	log_print_int(1,true,level,str);
+	log_print_int(1,true,level,str,false);
 }
 
 void log_vprintf(log_level level,const char*fmt,va_list va){
 	if(unlikely(!fmt))return;
-	log_vprintf_int(1,true,level,fmt,va);
+	log_vprintf_int(1,true,level,fmt,va,false);
+}
+
+void log_vprintf_dynamic(log_level level,const char*fmt,va_list va){
+	if(unlikely(!fmt))return;
+	log_vprintf_int(1,true,level,fmt,va,true);
+}
+
+void log_printf_dynamic(log_level level,const char*fmt,...){
+	va_list va;
+	if(unlikely(!fmt))return;
+	va_start(va,fmt);
+	log_vprintf_int(1,true,level,fmt,va,true);
+	va_end(va);
 }
 
 void log_printf(log_level level,const char*fmt,...){
 	va_list va;
 	if(unlikely(!fmt))return;
 	va_start(va,fmt);
-	log_vprintf_int(1,true,level,fmt,va);
+	log_vprintf_int(1,true,level,fmt,va,false);
 	va_end(va);
 }
 
@@ -78,7 +94,7 @@ void log_printf_buffered_for_test(log_level level,const char*fmt,...){
 	va_list va;
 	if(unlikely(!fmt))return;
 	va_start(va,fmt);
-	log_vprintf_int(1,false,level,fmt,va);
+	log_vprintf_int(1,false,level,fmt,va,false);
 	va_end(va);
 }
 

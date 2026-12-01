@@ -14,6 +14,7 @@
 #include<kernel/core/module.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/log.h>
+#include<kernel/core/dyndbg.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/mm/memory.h>
@@ -52,6 +53,8 @@ struct module{
 	size_t ndependencies;
 	int(*init)(void);
 	int(*exit)(void);
+	dyndbg_site *dyndbg_start;
+	size_t dyndbg_count;
 };
 extern module*modules;
 extern mutex module_lock;

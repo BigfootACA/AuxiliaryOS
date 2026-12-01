@@ -103,6 +103,7 @@ extern uint32_t log_poll(struct file*fo,uint64_t cursor,struct poll_table*table)
 // whether a record at level is kept, to skip formatting one that is not
 extern bool log_level_enabled(log_level level);
 #endif
+#include <kernel/core/dyndbg.h>
 #if defined(HAVE_log_level)
 extern void log_print(log_level level,const char*str);
 #define r_log_print(r,level,str) do{\
@@ -128,6 +129,9 @@ extern void log_printf_buffered_for_test(log_level level,const char*fmt,...) cde
 #endif
 #if defined(HAVE_va_list)
 extern void log_vprintf(log_level level,const char*fmt,va_list va);
+extern void log_vprintf_dynamic(log_level level,const char*fmt,va_list va);
+extern void log_printf_dynamic(log_level level,const char*fmt,...)
+	cdecl_attr_printf(2,3);
 extern void log_vprintf_locked(log_level level,const char*fmt,va_list va);
 #endif
 #ifndef LOG_PREFIX
@@ -137,10 +141,44 @@ extern void log_vprintf_locked(log_level level,const char*fmt,va_list va);
 #define LOG_PREFIX
 #endif
 #endif
-#define log_verb(fmt...)           log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
-#define log_verbose(fmt...)        log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
-#define log_dbg(fmt...)            log_printf(LOG_DEBUG,LOG_PREFIX fmt)
-#define log_debug(fmt...)          log_printf(LOG_DEBUG,LOG_PREFIX fmt)
+#ifndef LOG_MODULE
+#ifdef TAG
+#define LOG_MODULE TAG
+#else
+#define LOG_MODULE "kernel"
+#endif
+#endif
+#define __DYNDBG_NAME(_prefix,_id) CONCATENATE(_prefix,_id)
+#define __DYNDBG_LOG(_id,_fmt,...) do{\
+	static dyndbg_site __DYNDBG_NAME(__dyndbg_log_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
+		.module=LOG_MODULE,.file=__FILE__,.function=__func__,.line=__LINE__,\
+		.format=__builtin_constant_p(_fmt)?LOG_PREFIX _fmt:"<dynamic>",.flags=0};\
+	if(dyndbg_site_enabled(&__DYNDBG_NAME(__dyndbg_log_,_id)))\
+		dyndbg_log_printf(&__DYNDBG_NAME(__dyndbg_log_,_id),LOG_PREFIX _fmt,##__VA_ARGS__);\
+}while(0)
+#define __DYNDBG_LOG_CALL(_id,_fmt,...) __DYNDBG_LOG(_id,_fmt,##__VA_ARGS__)
+#define __DYNDBG_PRINTF(_id,_fmt,...) ({\
+	__DYNDBG_LOG(_id,_fmt,##__VA_ARGS__);\
+})
+#define __DYNDBG_PRINT(_id,_text) ({\
+	static dyndbg_site __DYNDBG_NAME(__dyndbg_print_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
+		.module=LOG_MODULE,.file=__FILE__,.function=__func__,.line=__LINE__,\
+		.format=__builtin_constant_p(_text)?_text:"<dynamic>",.flags=0};\
+	if(dyndbg_site_enabled(&__DYNDBG_NAME(__dyndbg_print_,_id)))\
+		dyndbg_log_printf(&__DYNDBG_NAME(__dyndbg_print_,_id),"%s",_text);\
+})
+#define log_printf(_level,_fmt,...) (\
+	__builtin_constant_p(_level)&&((_level)==LOG_DEBUG) ?\
+	__DYNDBG_PRINTF(__COUNTER__,_fmt,##__VA_ARGS__) :\
+	log_printf(_level,_fmt,##__VA_ARGS__))
+#define log_print(_level,_text) (\
+	__builtin_constant_p(_level)&&((_level)==LOG_DEBUG) ?\
+	__DYNDBG_PRINT(__COUNTER__,_text) :\
+	log_print(_level,_text))
+#define log_verb(fmt...)             log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
+#define log_verbose(fmt...)          log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
+#define log_dbg(fmt,...)             __DYNDBG_LOG_CALL(__COUNTER__,fmt,##__VA_ARGS__)
+#define log_debug(fmt,...)           __DYNDBG_LOG_CALL(__COUNTER__,fmt,##__VA_ARGS__)
 #define log_info(fmt...)           log_printf(LOG_INFO,LOG_PREFIX fmt)
 #define log_notice(fmt...)         log_printf(LOG_NOTICE,LOG_PREFIX fmt)
 #define log_warn(fmt...)           log_printf(LOG_WARNING,LOG_PREFIX fmt)

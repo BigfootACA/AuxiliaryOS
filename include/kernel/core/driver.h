@@ -349,8 +349,16 @@ extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdec
 }while(0)
 #define dev_verb(dev,fmt...)           dev_printf(dev,LOG_VERBOSE,fmt)
 #define dev_verbose(dev,fmt...)        dev_printf(dev,LOG_VERBOSE,fmt)
-#define dev_dbg(dev,fmt...)            dev_printf(dev,LOG_DEBUG,fmt)
-#define dev_debug(dev,fmt...)          dev_printf(dev,LOG_DEBUG,fmt)
+#define __DYNDBG_DEV(_id,_dev,_fmt,...) do{\
+	static dyndbg_site __DYNDBG_NAME(__dyndbg_dev_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
+		.module=LOG_MODULE,.file=__FILE__,.function=__func__,.line=__LINE__,\
+		.format=_fmt,.flags=0};\
+	if(dyndbg_site_enabled(&__DYNDBG_NAME(__dyndbg_dev_,_id)))\
+		dyndbg_dev_printf(&__DYNDBG_NAME(__dyndbg_dev_,_id),(_dev),_fmt,##__VA_ARGS__);\
+}while(0)
+#define __DYNDBG_DEV_CALL(_id,_dev,_fmt,...) __DYNDBG_DEV(_id,_dev,_fmt,##__VA_ARGS__)
+#define dev_dbg(dev,fmt,...)              __DYNDBG_DEV_CALL(__COUNTER__,dev,fmt,##__VA_ARGS__)
+#define dev_debug(dev,fmt,...)            __DYNDBG_DEV_CALL(__COUNTER__,dev,fmt,##__VA_ARGS__)
 #define dev_info(dev,fmt...)           dev_printf(dev,LOG_INFO,fmt)
 #define dev_notice(dev,fmt...)         dev_printf(dev,LOG_NOTICE,fmt)
 #define dev_warn(dev,fmt...)           dev_printf(dev,LOG_WARNING,fmt)

@@ -48,6 +48,7 @@ SECTIONS {
 	DECL_SECTION_NORMAL_ALIGN(.setup.code,setupcode,0x1000)
 	DECL_SECTION_ALIGN(.text,text,0x1000,KEEP(*(.text .text.*)))
 	DECL_SECTION_ALIGN(.rodata,rodata,0x1000,KEEP(*(.rodata .rodata.*)))
+	DECL_SECTION_ALIGN(.dyndbg,dyndbg,8,KEEP(*(.dyndbg)))
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))
 	DECL_SECTION_NORMAL_ALIGN(.init.data,initdata,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.mmu.data,mmudata,0x1000)
@@ -68,6 +69,7 @@ DECL_SECTION_INFO(setupdata);
 DECL_SECTION_INFO(setupcode);
 DECL_SECTION_INFO(text);
 DECL_SECTION_INFO(rodata);
+DECL_SECTION_INFO(dyndbg);
 DECL_SECTION_INFO(data);
 DECL_SECTION_INFO(initdata);
 DECL_SECTION_INFO(mmudata);

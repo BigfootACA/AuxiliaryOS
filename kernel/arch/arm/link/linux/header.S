@@ -107,6 +107,7 @@ linux_head:
 	PE_SECTION(".s.code\0",    setupcode,  0x60D00020)
 	PE_SECTION(".text\0\0\0",  text,       0x60D00020)
 	PE_SECTION(".rodata\0",    rodata,     0x40D00040)
+	PE_SECTION(".dyndbg\0",    dyndbg,     0xC0D00040)
 	PE_SECTION(".data\0\0\0",  data,       0xC0D00040)
 	PE_SECTION(".dynsym\0",    dynsym,     0x40D00040)
 	PE_SECTION(".dynstr\0",    dynstr,     0x40D00040)

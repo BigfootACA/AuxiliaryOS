@@ -35,6 +35,7 @@ SECTIONS {
 		_hyp_rodata_end = .;
 		KEEP(*(.rodata .rodata.*))
 	)
+	DECL_SECTION_ALIGN(.dyndbg,dyndbg,8,KEEP(*(.dyndbg)))
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))
 	DECL_SECTION_ALIGN(
 		.bss,bss,0x1000,
@@ -70,6 +71,7 @@ ASSERT(arm64_register_policy >= setupcode_start && arm64_register_policy < setup
 DECL_SECTION_INFO(mmudata);
 DECL_SECTION_INFO(text);
 DECL_SECTION_INFO(rodata);
+DECL_SECTION_INFO(dyndbg);
 DECL_SECTION_INFO(data);
 DECL_SECTION_INFO(symbols);
 DECL_SECTION_INFO(initdata);
