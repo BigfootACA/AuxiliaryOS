@@ -45,6 +45,10 @@ struct iommu_attachment{
 	iommu_domain*domain;
 	iommu_fwspec*specs;
 	iommu_iova_reservation*reserved;
+	/* The consumer's own iommu-addresses ranges, parsed once at attach. */
+	uint64_t(*dt_reserved)[2];
+	size_t dt_reserved_count;
+	int dt_reserved_error;
 	unsigned spec_count;
 	unsigned active;
 	bool detaching;

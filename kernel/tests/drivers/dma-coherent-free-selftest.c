@@ -1204,8 +1204,8 @@ static int coherent_run(unsigned int mode)
 	test->uncached = mode == 6 || mode == 8 || mode == 14;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
-	test->windowed = mode >= 11 && mode <= 13;
-	test->mixed = mode == 12;
+	test->windowed = (mode >= 11 && mode <= 13) || mode == 17;
+	test->mixed = mode == 12 || mode == 17;
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
 	if (mode == 5) {
@@ -1222,6 +1222,21 @@ static int coherent_run(unsigned int mode)
 		iommu_device_is_attached(dev) && test->attaches == 1 && test->allocs == 1,
 		"actual generic lifecycle attached one positive-count RAM domain");
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX), "consumer DMA masks accepted");
+	if (mode == 17) {
+		int region = fdt_path_offset(test->tree, "/reserved-memory/dma-window");
+		uint64_t found;
+
+		require(test, region >= 0 && !fdt_delprop(test->tree, region, "iommu-addresses"),
+			"drop the reservations from the device tree after attach");
+		require(test, !iommu_find_iova_device(dev, 0, UINT32_MAX, PAGE_SIZE, &found) &&
+			      found == 0x10000,
+			"IOVA search uses the reservations parsed at attach");
+		require(test, iommu_find_iova_device(dev, 0x20000, UINT64_MAX,
+						     PAGE_SIZE, &found) == ENOSPC,
+			"the open-ended reservation still ends the search");
+		r = 0;
+		goto out;
+	}
 	if (test->windowed) {
 		uint64_t physical;
 
@@ -1464,7 +1479,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 16; mode++) {
+	for (unsigned int mode = 0; mode <= 17; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

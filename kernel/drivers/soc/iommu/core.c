@@ -577,7 +577,12 @@ static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_doma
 	return r;
 }
 
-static int consumer_reserved_iova_next(device*consumer,uint64_t start,size_t size,uint64_t*next){
+/*
+ * Collects the consumer's own iommu-addresses before the attachment is
+ * visible, so lookups under iommu_lock never walk the device tree. An
+ * invalid entry ends the list, as it ended the walk.
+ */
+static int consumer_reserved_iova_load(device*consumer,iommu_attachment*attachment){
 	of_phandle_args args;
 	fdt tree=of_node_get_fdt(&consumer->of);
 	uint32_t self;
@@ -607,13 +612,35 @@ static int consumer_reserved_iova_next(device*consumer,uint64_t start,size_t siz
 			if(base>UINT64_MAX-(length-1))
 				return iommu_address_invalid(consumer,&args.node);
 			last=base+length-1;
-			if(base<=start+size-1&&last>=start){
-				if(last==UINT64_MAX)return ENOSPC;
-				*next=MAX(*next,last+1);
-			}
+			uint64_t(*grown)[2]=realloc(
+				attachment->dt_reserved,
+				(attachment->dt_reserved_count+1)*sizeof(*grown)
+			);
+			if(!grown)
+				return ENOMEM;
+			attachment->dt_reserved=grown;
+			grown[attachment->dt_reserved_count][0]=base;
+			grown[attachment->dt_reserved_count][1]=last;
+			attachment->dt_reserved_count++;
 		}
 	}
 	return 0;
+}
+
+static int consumer_reserved_iova_next(
+	const iommu_attachment*attachment,uint64_t start,size_t size,uint64_t*next
+){
+	for(size_t i=0;i<attachment->dt_reserved_count;i++){
+		uint64_t base=attachment->dt_reserved[i][0];
+		uint64_t last=attachment->dt_reserved[i][1];
+
+		if(base<=start+size-1&&last>=start){
+			if(last==UINT64_MAX)
+				return ENOSPC;
+			*next=MAX(*next,last+1);
+		}
+	}
+	return attachment->dt_reserved_error;
 }
 
 typedef struct iommu_reservation_commit{
@@ -726,7 +753,7 @@ int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t siz
 	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
 		if(r)break;
 		if(a->domain!=domain)continue;
-		r=consumer_reserved_iova_next(a->consumer,start,size,next);
+		r=consumer_reserved_iova_next(a,start,size,next);
 		if(r)break;
 	}
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
@@ -780,6 +807,10 @@ static int attach_provider_group(
 		attachment->specs[n++]=parsed[i].spec;
 		parsed[i].used=true;
 	}
+	r=consumer_reserved_iova_load(consumer,attachment);
+	if(r==ENOMEM)
+		goto fail;
+	attachment->dt_reserved_error=r;
 	domain=provider->ops->domain_alloc(provider,consumer,attachment->specs,n);
 	if(!domain){
 		r=errno?:ENOMEM;
@@ -818,6 +849,7 @@ static int attach_provider_group(
 	*attached=attachment;
 	return 0;
 fail:
+	free(attachment->dt_reserved);
 	free(attachment->specs);
 	free(attachment);
 	return r;
@@ -847,6 +879,7 @@ static int release_attachment(iommu_attachment*attachment){
 		reserved=region->next;
 		free(region);
 	}
+	free(attachment->dt_reserved);
 	free(attachment->specs);
 	free(attachment);
 	return 0;
