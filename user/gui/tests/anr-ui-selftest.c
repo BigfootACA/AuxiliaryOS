@@ -189,6 +189,12 @@ int main(void){
 		lost.state==WINDOW_UI_PROBE_PENDING,
 		"the real bus arms a probe before the event queue is overrun");
 	lost_serial=lost.serial;
+	aux_lv_window_inject_pointer(window,12,12,true);
+	{
+		bool pressed=false;
+		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
+		check(pressed,"the production ANR test holds a pointer during event loss");
+	}
 	for(unsigned index=0;index<16384;index++){
 		if(flood_manager_key(
 			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
@@ -202,6 +208,11 @@ int main(void){
 		"the retained UiProbe property resynchronizes the lost batch");
 	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
 		"the LVGL loop resets input and checkpoints after real LOST resync");
+	{
+		bool pressed=true;
+		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
+		check(!pressed,"the LVGL loop releases a held pointer after real LOST resync");
+	}
 	puts("anr-ui-progress: production probe checkpoint passed");
 
 out:

@@ -92,6 +92,9 @@ static bool window_event_should_replace(
 		window_event_same_source(previous,event);
 }
 
+static void window_client_ui_fail_closed(window_client*client);
+static uint64_t window_ui_next(uint64_t value);
+
 /*
  * Events reach the client's bus from a work, as sending may sleep and they
  * are queued from input paths that hold spinlocks. Whatever piled up goes
@@ -103,26 +106,32 @@ static void window_client_event_work(work_struct*work){
 	ipcbus_writer writer;
 	const void*data;
 	size_t count=0,length;
-	if(!(batch=malloc(sizeof(client->events))))return;
-	spinlock_lock(&client->event_lock);
-	while(client->event_count){
-		batch[count++]=client->events[client->event_tail];
-		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-		client->event_count--;
-	}
-	spinlock_unlock(&client->event_lock);
-	if(count&&client->device&&client->device->events){
-		ipcbus_writer_init(&writer,NULL,0);
-		ipcbus_write_map_begin(&writer);
-		ipcbus_write_key(&writer,"client");
-		ipcbus_write_int(&writer,client->id);
-		ipcbus_write_key(&writer,"events");
-		ipcbus_write_blob(&writer,batch,count*sizeof(*batch));
-		ipcbus_write_map_end(&writer);
-		/* A bus gone meanwhile has nobody left to tell. */
-		if(!ipcbus_writer_finish(&writer,&data,&length))
-			(void)ipcbus_kchannel_send_to(client->device->events,client->bus,data,length);
-		ipcbus_writer_fini(&writer);
+	bool failed=false;
+	if((batch=malloc(sizeof(client->events)))){
+		spinlock_lock(&client->event_lock);
+		while(client->event_count){
+			batch[count++]=client->events[client->event_tail];
+			client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+			client->event_count--;
+		}
+		spinlock_unlock(&client->event_lock);
+	}else failed=true;
+	if(count){
+		if(!client->device||!client->device->events){
+			failed=true;
+		}else{
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"client");
+			ipcbus_write_int(&writer,client->id);
+			ipcbus_write_key(&writer,"events");
+			ipcbus_write_blob(&writer,batch,count*sizeof(*batch));
+			ipcbus_write_map_end(&writer);
+			if(ipcbus_writer_finish(&writer,&data,&length)||
+				ipcbus_kchannel_send_to(client->device->events,client->bus,data,length))
+				failed=true;
+			ipcbus_writer_fini(&writer);
+		}
 	}
 	if(client->ui_probe_property){
 		bool notify;
@@ -154,11 +163,13 @@ static void window_client_event_work(work_struct*work){
 			ipcbus_write_key(&state_writer,"state");
 			ipcbus_write_int(&state_writer,(int64_t)state);
 			ipcbus_write_map_end(&state_writer);
-			if(!ipcbus_writer_finish(&state_writer,&state_data,&state_length))
-				(void)ipcbus_kproperty_set(client->ui_probe_property,state_data,state_length);
+			if(ipcbus_writer_finish(&state_writer,&state_data,&state_length)||
+				ipcbus_kproperty_set(client->ui_probe_property,state_data,state_length))
+				failed=true;
 			ipcbus_writer_fini(&state_writer);
 		}
 	}
+	if(failed)window_client_ui_fail_closed(client);
 	free(batch);
 }
 
@@ -175,6 +186,30 @@ static uint64_t window_ui_next(uint64_t value){
 }
 
 static void window_client_schedule_events(window_client*client);
+
+static void window_client_ui_fail_closed(window_client*client){
+	struct window_event progress;
+	bool changed=false;
+	if(!client||!client->device)return;
+	spinlock_lock(&client->event_lock);
+	client->ui_budget_ns=0;
+	if(client->ui_state==WINDOW_UI_PROBE_PENDING){
+		client->ui_revision=window_ui_next(client->ui_revision);
+		client->ui_due_ns=0;
+		client->ui_state=WINDOW_UI_PROBE_CANCELLED;
+		changed=true;
+	}
+	client->ui_notify_pending=false;
+	progress=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_MANAGER_UI_PROGRESS,
+		.window_id=client->window_id,
+		.ui={.attachment=client->ui_attachment,.serial=client->ui_serial,
+			.revision=client->ui_revision},
+	};
+	spinlock_unlock(&client->event_lock);
+	if(changed)window_device_manager_emit(client->device,&progress);
+}
 
 void window_client_ui_notify(window_client*client){
 	if(!client||!client->device)return;
