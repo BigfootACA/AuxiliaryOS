@@ -2414,6 +2414,8 @@ static void log_object_tests(void){
 		!list_mode("/kernel/log","Read",IPCBUS_OBJ_METHOD,&mode)&&mode==0500&&
 		!list_mode("/kernel/log","Follow",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
 		"log state and streams are root or explicitly granted only");
+	check(!list_mode("/kernel/log","DynamicDebug",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0600,
+		"dynamic debug controls are root-only");
 	check(!property_int("/kernel/log","Level",&value)&&value==LOG_INFO,
 		"log Level publishes the live threshold");
 	ipcbus_writer w;
@@ -2431,6 +2433,31 @@ static void log_object_tests(void){
 	ipcbus_write_int(&w,LOG_INFO);
 	(void)ipcbus_writer_finish(&w,&data,&len);
 	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,"file *dyndbg-selftest.c func dyndbg_* line 123-124 "
+		"module dyndbg-selftest format test =p");
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	check(!r&&status>=0&&
+		!object_property("/kernel/log","DynamicDebug",&view)&&
+		ipcbus_view_string(view,NULL)&&strstr(ipcbus_view_string(view,NULL),
+			"[dyndbg-selftest]dyndbg_test =p"),
+		"DynamicDebug read lists sites and write applies the complete query");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,"file *dyndbg-selftest.c +x");
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	check(r==EINVAL&&status==-EINVAL&&
+		!object_property("/kernel/log","DynamicDebug",&view)&&
+		strstr(ipcbus_view_string(view,NULL),"[dyndbg-selftest]dyndbg_test =p"),
+		"invalid DynamicDebug writes fail without changing call-site flags");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,"file *dyndbg-selftest.c -p");
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);

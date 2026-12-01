@@ -228,11 +228,30 @@ static void test_invalid_images(void){
 	free(image);
 }
 
+static void test_dyndbg_module(void){
+	module*found=NULL;
+	size_t changed=0;
+	check(!dyndbg_apply("module module-base +p",0,&changed)&&changed==0);
+	check(!module_request_args("module-base","label=module"));
+	for(module*m=modules;m;m=m->next)if(!strcmp(m->name,"module-base")){found=m;break;}
+	check(found&&found->dyndbg_count==1&&found->dyndbg_start);
+	check(found&&dyndbg_site_enabled(found->dyndbg_start));
+	check(!module_unload("module-base"));
+	check(!dyndbg_apply("module module-base -p",0,&changed)&&changed==0);
+	check(!module_request_args("module-base","label=module"));
+	found=NULL;
+	for(module*m=modules;m;m=m->next)if(!strcmp(m->name,"module-base")){found=m;break;}
+	check(found&&found->dyndbg_count==1&&found->dyndbg_start);
+	check(found&&!dyndbg_site_enabled(found->dyndbg_start));
+	check(!module_unload("module-base"));
+}
+
 static int module_selftest(void){
 	const char*alias="of:NtestT<NULL>Cauxiliary,module-test";
 	const char*args="module_test_data=23 enabled=y label=module";
 	passed=failed=0;
 	check(identity_valid());
+	test_dyndbg_module();
 	test_unload_contract();
 	test_metadata_before_dependencies();
 	test_vfree_failure();

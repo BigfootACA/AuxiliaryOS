@@ -2,6 +2,8 @@
 #define TAG "dyndbg-selftest"
 #include <defines.h>
 #include <errno.h>
+#include <string.h>
+#include <kernel/core/cmdline.h>
 #include <kernel/core/dyndbg.h>
 #include <kernel/core/log.h>
 #include <kernel/tests/selftest.h>
@@ -12,7 +14,29 @@ static dyndbg_site dyndbg_test_site cdecl_attr(section(".dyndbg"),used,
 	.function="dyndbg_test",.line=123,.format="dyndbg test format",.flags=0,
 };
 
+static void dyndbg_emit_probe(void){
+	log_debug("dyndbg-disabled-overhead-probe");
+}
+
+static int dyndbg_probe_record(const log_record_info *record,void *priv){
+	bool *found=priv;
+	static const char text[]="dyndbg-disabled-overhead-probe";
+	if(record->length>=sizeof(text)-1&&
+		strstr(record->message,text))*found=true;
+	return 0;
+}
+
+static bool dyndbg_probe_logged(uint64_t after){
+	size_t count,lost;
+	log_state state;
+	bool found=false;
+	(void)log_records_after(after,true,256,dyndbg_probe_record,&found,
+		&count,&lost,&state);
+	return found;
+}
+
 static int dyndbg_selftest(void){
+	char saved_cmdline[8192];
 	log_level saved=log_level_get();
 	unsigned original=__atomic_load_n(&dyndbg_test_site.flags,__ATOMIC_ACQUIRE);
 	size_t changed=0;
@@ -24,13 +48,40 @@ static int dyndbg_selftest(void){
 	if(!r&&(dyndbg_apply("file *dyndbg-selftest.c +x",0,&changed)!=EINVAL||
 		!dyndbg_site_enabled(&dyndbg_test_site)))r=EIO;
 	if(!r&&dyndbg_apply("line 124-123 +p",0,&changed)!=EINVAL)r=EIO;
+	cmdline_copy(saved_cmdline,sizeof(saved_cmdline));
+	cmdline_set("dyndbg=\"file *dyndbg-selftest.c line 123 =p\"",0);
+	dyndbg_cmdline_apply();
+	if(!r&&(!dyndbg_site_enabled(&dyndbg_test_site)||
+		__atomic_load_n(&dyndbg_test_site.flags,__ATOMIC_ACQUIRE)!=
+		(DYNDBG_PRINT|DYNDBG_EXPLICIT)))r=EIO;
+	cmdline_set(saved_cmdline,0);
 	if(!r&&dyndbg_apply("file *dyndbg-selftest.c -p",0,&changed))r=EIO;
 	if(!r&&dyndbg_site_enabled(&dyndbg_test_site))r=EIO;
+	if(!r&&dyndbg_apply("file *dyndbg-selftest.c +p",0,&changed))r=EIO;
+	if(!r&&dyndbg_apply("file *dyndbg-selftest.c =p",0,&changed))r=EIO;
+	if(!r&&__atomic_load_n(&dyndbg_test_site.flags,__ATOMIC_ACQUIRE)!=
+		(DYNDBG_PRINT|DYNDBG_EXPLICIT))r=EIO;
 	__atomic_store_n(&dyndbg_test_site.flags,0,__ATOMIC_RELEASE);
+	if(!r&&log_level_set(LOG_INFO))r=EIO;
+	log_state state;
+	log_state_get(&state);
+	dyndbg_emit_probe();
+	if(!r&&dyndbg_probe_logged(state.next_sequence-1))r=EIO;
+	if(!r&&dyndbg_apply("file *dyndbg-selftest.c func dyndbg_emit_probe +p",0,&changed))r=EIO;
+	log_state_get(&state);
+	dyndbg_emit_probe();
+	if(!r&&!dyndbg_probe_logged(state.next_sequence-1))r=EIO;
+	if(!r&&dyndbg_apply("file *dyndbg-selftest.c func dyndbg_emit_probe -p",0,&changed))r=EIO;
+	log_state_get(&state);
+	dyndbg_emit_probe();
+	if(!r&&dyndbg_probe_logged(state.next_sequence-1))r=EIO;
+	__atomic_store_n(&dyndbg_test_site.flags,original,__ATOMIC_RELEASE);
 	if(!r&&log_level_set(LOG_DEBUG))r=EIO;
 	if(!r&&!dyndbg_site_enabled(&dyndbg_test_site))r=EIO;
+	log_state_get(&state);
+	dyndbg_emit_probe();
+	if(!r&&!dyndbg_probe_logged(state.next_sequence-1))r=EIO;
 	(void)log_level_set(saved);
-	__atomic_store_n(&dyndbg_test_site.flags,original,__ATOMIC_RELEASE);
 	if(!r)log_info("dynamic debug query, range, invalid-input and loglevel tests passed");
 	return r;
 }

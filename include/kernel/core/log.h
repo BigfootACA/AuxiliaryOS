@@ -157,8 +157,15 @@ extern void log_vprintf_locked(log_level level,const char*fmt,va_list va);
 		dyndbg_log_printf(&__DYNDBG_NAME(__dyndbg_log_,_id),LOG_PREFIX _fmt,##__VA_ARGS__);\
 }while(0)
 #define __DYNDBG_LOG_CALL(_id,_fmt,...) __DYNDBG_LOG(_id,_fmt,##__VA_ARGS__)
+#define __DYNDBG_RAW_LOG(_id,_fmt,...) do{\
+	static dyndbg_site __DYNDBG_NAME(__dyndbg_raw_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
+		.module=LOG_MODULE,.file=__FILE__,.function=__func__,.line=__LINE__,\
+		.format=__builtin_constant_p(_fmt)?_fmt:"<dynamic>",.flags=0};\
+	if(dyndbg_site_enabled(&__DYNDBG_NAME(__dyndbg_raw_,_id)))\
+		dyndbg_log_printf(&__DYNDBG_NAME(__dyndbg_raw_,_id),_fmt,##__VA_ARGS__);\
+}while(0)
 #define __DYNDBG_PRINTF(_id,_fmt,...) ({\
-	__DYNDBG_LOG(_id,_fmt,##__VA_ARGS__);\
+	__DYNDBG_RAW_LOG(_id,_fmt,##__VA_ARGS__);\
 })
 #define __DYNDBG_PRINT(_id,_text) ({\
 	static dyndbg_site __DYNDBG_NAME(__dyndbg_print_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\

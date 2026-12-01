@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
 #include<kernel/core/module.h>
+#include<kernel/core/log.h>
 
 extern void module_test_note_init(const char*name);
 
@@ -19,6 +20,7 @@ EXPORT_SYMBOL(module_test_ro);
 
 static int initialize(void){
 	module_test_note_init("module-base");
+	log_debug("module dynamic debug selftest site");
 	return label&&label[0]=='m'?0:EINVAL;
 }
 static int finish(void){return 0;}
