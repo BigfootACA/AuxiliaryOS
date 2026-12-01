@@ -141,7 +141,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	if(desc->num_legacy_paths&&qcom_icc_trace_enabled())for(size_t i=0;i<desc->num_bcms;i++){
 		qcom_icc_bcm*bcm=desc->bcms[i];
 		if(!bcm||!qp->bcm_acquired[i])continue;
-		dev_info(dev,"BCM %s address %#x unit %u width %u VCD %u",bcm->name,bcm->addr,
+		dev_debug(dev,"BCM %s address %#x unit %u width %u VCD %u",bcm->name,bcm->addr,
 			bcm->aux_data.unit,bcm->aux_data.width,bcm->aux_data.vcd);
 		if((r=qcom_rpmh_trace_bcm(dev,bcm->name,bcm->addr))!=0)goto fail_voter;
 	}
@@ -187,7 +187,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	fail_qos:
 	qcom_qos_release(qp);
 	fail_voter:
-	dev_info(dev,"interconnect provider %s: %s",stage,strerror(r));
+	dev_warn(dev,"interconnect provider %s: %s",stage,strerror(r));
 	(void)mutex_lock_uninterruptible(&qcom_icc_lock);
 	qcom_icc_bcms_put(qp);
 	mutex_unlock(&qcom_icc_lock);

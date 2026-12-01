@@ -207,7 +207,7 @@ static int voter_send_state(bcm_voter*voter,qcom_rpmh_state state,unsigned bucke
 		}
 		if(r)return r;
 		if(voter->owned&&qcom_icc_trace&&state==QCOM_RPMH_ACTIVE_ONLY_STATE)
-			for(size_t i=0;i<batch;i++)dev_info(voter->dev,"BCM active committed address %#x data %#x",commands[i].address,commands[i].data);
+			for(size_t i=0;i<batch;i++)dev_debug(voter->dev,"BCM active committed address %#x data %#x",commands[i].address,commands[i].data);
 		start=end;
 	}
 	return 0;
