@@ -872,6 +872,25 @@ static bool dma_iommu_domain_free_locked(const iommu_domain*domain,uint64_t star
 	return true;
 }
 
+/* Tries of one translated map before a range that keeps being taken fails it. */
+#define DMA_IOMMU_MAP_TRIES 16U
+
+#ifdef CONFIG_FULL_SELFTEST
+/* Selftests take or refuse the range here, between the claim and the map. */
+static int(*dma_iommu_map_test_hook)(device*dev,uint64_t iova,size_t size);
+
+void dma_iommu_test_set_map_hook(int(*hook)(device*dev,uint64_t iova,size_t size)){
+	__atomic_store_n(&dma_iommu_map_test_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
+/* The search goes on past [iova, iova+size); false when nothing lies past it. */
+static bool dma_iommu_search_past(uint64_t iova,size_t size,uint64_t*minimum){
+	if(iova>UINT64_MAX-size)return false;
+	*minimum=iova+size;
+	return true;
+}
+
 /*
  * Maps a streaming buffer at an IOVA inside the aperture. The IOVA is
  * claimed under dma_iommu_lock like noncontiguous allocations before the
@@ -889,6 +908,7 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 	dma_iommu_batch*batch;
 	uintn_t flags;
 	bool claimed=false;
+	unsigned tries=0;
 	int r;
 	if(!domain)return ENOTSUP;
 	if(dma_is_coherent(dev))prot|=IOMMU_CACHE;
@@ -897,6 +917,11 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 	if(!batch)return ENOMEM;
 	batch->live=count;
 	batch->streaming=true;
+search:
+	if(++tries>DMA_IOMMU_MAP_TRIES){
+		r=EBUSY;
+		goto failed;
+	}
 	while(!claimed){
 		r=iommu_find_iova_device(dev,minimum,dma_streaming_mask(dev),mapped_size,&iova);
 		if(r)break;
@@ -929,11 +954,20 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 			claimed=true;
 		}
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-		/* Lost the range to another mapping: search again past it. */
-		if(!claimed)minimum=iova+PAGE_SIZE;
+		/* A reservation or another DMA mapping holds it: search past what holds it. */
+		if(!claimed&&next>iova)minimum=next;
+		else if(!claimed&&!dma_iommu_search_past(iova,mapped_size,&minimum)){
+			r=ENOSPC;
+			break;
+		}
 	}
 	if(claimed){
-		r=iommu_map_device(dev,iova,start,mapped_size,prot);
+		r=0;
+#ifdef CONFIG_FULL_SELFTEST
+		int(*hook)(device*,uint64_t,size_t)=__atomic_load_n(&dma_iommu_map_test_hook,__ATOMIC_ACQUIRE);
+		if(hook)r=hook(dev,iova,mapped_size);
+#endif
+		if(!r)r=iommu_map_device(dev,iova,start,mapped_size,prot);
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
 		for(size_t index=0;index<count;index++){
 			dma_iommu_page*page=&batch->pages[index];
@@ -941,11 +975,26 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 			else page->changing=false;
 		}
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+		/*
+		 * Only a range taken outside the DMA layer since the search is retried:
+		 * a new search proves it by finding another place. A refusal the range
+		 * still looks free for, such as a detaching attachment, fails here.
+		 */
+		if(r==EBUSY||r==EEXIST){
+			uint64_t again=iova;
+			if(!iommu_find_iova_device(dev,iova,dma_streaming_mask(dev),mapped_size,&again)&&
+				again!=iova){
+				claimed=false;
+				minimum=again;
+				goto search;
+			}
+		}
 	}
+failed:
 	if(r){
 		free(batch);
 		if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
-			log_warn("no IOVA inside the IOMMU aperture for %s: %s",dev->id,strerror(r));
+			log_warn("translated DMA map for %s failed: %s",dev->id,strerror(r));
 		return r;
 	}
 	*dma=iova+(paddr-start);

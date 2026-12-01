@@ -1190,6 +1190,115 @@ out:
 	return r;
 }
 
+extern void dma_iommu_test_set_map_hook(int (*hook)(device *dev, uint64_t iova, size_t size));
+
+#define COLLIDE_MAX 32
+static struct {
+	uint64_t target;
+	uint64_t taken[COLLIDE_MAX];
+	unsigned int calls, collisions, taken_count;
+	int refusal;
+} collide;
+
+/*
+ * Between the DMA layer's claim and its map: take the range as a mapping
+ * from outside would (collisions times) and refuse it, or refuse it without
+ * taking anything.
+ */
+static int collide_hook(device *dev, uint64_t iova, size_t size)
+{
+	(void)size;
+	collide.calls++;
+	if (collide.collisions && collide.taken_count < COLLIDE_MAX &&
+	    !iommu_map_device(dev, iova, collide.target, PAGE_SIZE, IOMMU_READ)) {
+		collide.collisions--;
+		collide.taken[collide.taken_count++] = iova;
+		return EBUSY;
+	}
+	return collide.refusal;
+}
+
+static void collide_reset(void *target)
+{
+	collide = (typeof(collide)){0};
+	collide.target = mm_virt_to_phys((uintn_t)target);
+}
+
+static void collide_release(device *dev)
+{
+	for (unsigned int i = 0; i < collide.taken_count; i++)
+		(void)iommu_unmap_device(dev, collide.taken[i], PAGE_SIZE);
+	collide.taken_count = 0;
+}
+
+/* A range taken between the search and the map is searched past; other refusals fail. */
+static int streaming_collision_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	void *target = NULL;
+	uint8_t *cpu;
+	uint64_t physical;
+	int r = EIO;
+
+	test->size = PAGE_SIZE + PAGE_SIZE / 2;
+	test->streaming_dma = UINT64_MAX;
+	test->streaming_cpu = malloc(3 * PAGE_SIZE);
+	target = malloc(2 * PAGE_SIZE);
+	if (!test->streaming_cpu || !target) {
+		r = ENOMEM;
+		goto out;
+	}
+	cpu = (uint8_t *)test->streaming_cpu + PAGE_SIZE / 4;
+	physical = mm_virt_to_phys((uintn_t)cpu);
+	test->domain->core.aperture_start = 0x40000;
+	test->domain->core.aperture_end = 0x13ffff;
+	require(test, physical > test->domain->core.aperture_end,
+		"the colliding buffer lies above the aperture");
+	dma_iommu_test_set_map_hook(collide_hook);
+
+	collide_reset((void *)round_up((uintptr_t)target, PAGE_SIZE));
+	collide.collisions = 1;
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	require(test, test->streaming_dma != UINT64_MAX && collide.calls == 2 &&
+		      collide.taken_count == 1 &&
+		      round_down(test->streaming_dma, PAGE_SIZE) >= collide.taken[0] + PAGE_SIZE &&
+		      iommu_iova_to_phys_device(dev, test->streaming_dma) == physical,
+		"a range taken between the search and the map is searched past");
+	require(test, iommu_iova_to_phys_device(dev, collide.taken[0]) == collide.target,
+		"the range taken meanwhile keeps its own mapping");
+	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+	test->streaming_dma = UINT64_MAX;
+	collide_release(dev);
+
+	collide.calls = 0;
+	collide.refusal = EBUSY;
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	require(test, test->streaming_dma == UINT64_MAX && collide.calls == 1 &&
+		      !dma_device_has_mappings(dev),
+		"a refusal the range still looks free for fails without a retry");
+
+	collide.calls = 0;
+	collide.refusal = 0;
+	collide.collisions = COLLIDE_MAX;
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	require(test, test->streaming_dma == UINT64_MAX && collide.calls == 16 &&
+		      !dma_device_has_mappings(dev),
+		"a range that keeps being taken fails after a bounded number of tries");
+	collide_release(dev);
+	r = 0;
+out:
+	dma_iommu_test_set_map_hook(NULL);
+	collide_release(dev);
+	if (test->streaming_dma != UINT64_MAX)
+		dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+	free(test->streaming_cpu);
+	test->streaming_cpu = NULL;
+	free(target);
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	return r;
+}
+
 /* Another consumer's domain holds a coherent buffer at the IOVA the remap picks. */
 static int streaming_shared_base_case(struct coherent_test *test)
 {
@@ -1352,6 +1461,10 @@ static int coherent_run(unsigned int mode)
 	}
 	if (mode == 16) {
 		r = streaming_aperture_case(test);
+		goto out;
+	}
+	if (mode == 19) {
+		r = streaming_collision_case(test);
 		goto out;
 	}
 	if (mode == 18) {
@@ -1558,7 +1671,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 18; mode++) {
+	for (unsigned int mode = 0; mode <= 19; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
