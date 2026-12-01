@@ -7,6 +7,7 @@
 
 #define AUXKEXEC_MAX_SEGMENTS 3
 #define AUXKEXEC_MAX_AVOID 128
+#define AUXKEXEC_MAX_RAM 32
 
 /*
  * Every destination, declared first: physical address (4K aligned), length.
@@ -25,6 +26,18 @@ struct auxkexec_plan {
 		__u64 start;
 		__u64 end;
 	} avoid[AUXKEXEC_MAX_AVOID];	/* the new tree's reservations */
+	/*
+	 * Free RAM for AuxOS, claimed from the allocator after the
+	 * destinations are placed: only pages the running kernel can prove it
+	 * owns, never memory it has lent away. 0 claims none.
+	 */
+	__u64 ram_want;
+	__u32 ram_count;	/* out: claimed runs */
+	__u32 ram_pad;
+	struct {
+		__u64 start;
+		__u64 end;
+	} ram[AUXKEXEC_MAX_RAM];	/* out */
 };
 
 /* The bytes of one declared destination, given once. */

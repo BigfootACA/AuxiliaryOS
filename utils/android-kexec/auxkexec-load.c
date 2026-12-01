@@ -575,6 +575,80 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 	return fdt_setprop_u64(fdt, node, name, v);
 }
 
+/* The room a rewritten /memory may take beyond the packed tree. */
+#define RAM_TREE_SLACK ALIGN_UP((AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 16 + 256, SZ_4K)
+
+static int cmp_region(const void *a, const void *b)
+{
+	const struct region *x = a;
+	const struct region *y = b;
+
+	return x->start < y->start ? -1 : x->start > y->start;
+}
+
+/*
+ * Give AuxOS only the RAM the module claimed for it plus the placed
+ * destinations: replace every memory node with one /memory holding those
+ * runs, sorted and merged. Nothing Android lent away can be in them.
+ */
+static int restrict_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan)
+{
+	struct region set[AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS];
+	uint32_t cells[(AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 4];
+	int ac = fdt_address_cells(fdt, 0);
+	int sc = fdt_size_cells(fdt, 0);
+	int n = 0;
+	int merged = 0;
+	int len = 0;
+	int node;
+	int mem;
+
+	if (ac != 2 || sc != 2 || fdt_open_into(fdt, fdt, bufsize))
+		return -1;
+	for (unsigned int i = 0; i < plan->ram_count; i++)
+		set[n++] = (struct region){ plan->ram[i].start, plan->ram[i].end };
+	for (unsigned int i = 0; i < plan->count; i++)
+		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
+	qsort(set, n, sizeof(set[0]), cmp_region);
+	for (int i = 0; i < n; i++) {
+		if (merged && set[i].start <= set[merged - 1].end) {
+			if (set[i].end > set[merged - 1].end)
+				set[merged - 1].end = set[i].end;
+			continue;
+		}
+		set[merged++] = set[i];
+	}
+	for (int i = 0; i < merged; i++) {
+		uint64_t size = set[i].end - set[i].start;
+
+		cells[len++] = cpu_to_fdt32(set[i].start >> 32);
+		cells[len++] = cpu_to_fdt32(set[i].start);
+		cells[len++] = cpu_to_fdt32(size >> 32);
+		cells[len++] = cpu_to_fdt32(size);
+	}
+	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;) {
+		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+		if (type && !strcmp(type, "memory")) {
+			if (fdt_del_node(fdt, node))
+				return -1;
+			node = fdt_next_node(fdt, -1, NULL);
+			continue;
+		}
+		node = fdt_next_node(fdt, node, NULL);
+	}
+	mem = fdt_add_subnode(fdt, 0, "memory");
+	if (mem < 0 || fdt_setprop_string(fdt, mem, "device_type", "memory") ||
+	    fdt_setprop(fdt, mem, "reg", cells, len * sizeof(cells[0])))
+		return -1;
+	fdt_pack(fdt);
+	printf("memory    %d runs for AuxOS:", merged);
+	for (int i = 0; i < merged; i++)
+		printf(" [%#" PRIx64 ", %#" PRIx64 ")", set[i].start, set[i].end);
+	putchar('\n');
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *cmdline = NULL, *live_path = "/sys/firmware/fdt", *tree_path = NULL, *out_path = NULL;
@@ -586,12 +660,13 @@ int main(int argc, char **argv)
 	static char full_cmdline[4096];
 	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false, skip_checks = false, auto_place = false;
+	uint64_t ram_mb = 0;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, fd, kfd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:nfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:r:nfd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -611,6 +686,7 @@ int main(int argc, char **argv)
 			if (key_count < 16)
 				keys[key_count++] = optarg;
 			break;
+		case 'r': ram_mb = strtoull(optarg, NULL, 0); break;
 		case 'n': dry_run = true; break;
 		case 'f': skip_checks = true; break;
 		case 'd': disarm = true; break;
@@ -629,7 +705,7 @@ int main(int argc, char **argv)
 	if (!tree_path)
 		tree_path = live_path;
 	if (argc - optind != 2 || !cmdline) {
-		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
+		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR|auto] [-r RAM_MB] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
 		return 2;
 	}
 	if ((r = read_file(argv[optind], &image, 0)) || (r = read_file(argv[optind + 1], &initrd, 0)) ||
@@ -761,6 +837,15 @@ int main(int argc, char **argv)
 	plan.range[1].len = ALIGN_UP(initrd.len, SZ_4K);
 	plan.range[2].dest = auto_place ? AUXKEXEC_DEST_AUTO : dtb_addr;
 	plan.range[2].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K);
+	if (ram_mb) {
+		if (!auto_place) {
+			fputs("-r needs -a auto\n", stderr);
+			return 2;
+		}
+		/* room for the rewritten /memory */
+		plan.range[2].len += RAM_TREE_SLACK;
+		plan.ram_want = ram_mb << 20;
+	}
 	if (auto_place) {
 		/* the module places each range clear of the new tree's reservations */
 		if (reserved_count > AUXKEXEC_MAX_AVOID) {
@@ -795,6 +880,12 @@ int main(int argc, char **argv)
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
 			fputs("cannot place the initramfs in /chosen\n", stderr);
+			ioctl(fd, AUXKEXEC_IOC_DISARM);
+			return 1;
+		}
+		if (ram_mb && (restrict_memory(fdt, tree.len + 64 * 1024, &plan) ||
+			       ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
+			fputs("cannot rewrite /memory to the claimed RAM\n", stderr);
 			ioctl(fd, AUXKEXEC_IOC_DISARM);
 			return 1;
 		}

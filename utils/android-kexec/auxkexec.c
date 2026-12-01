@@ -102,7 +102,7 @@ MODULE_PARM_DESC(fail_after_shutdown,
 struct auxkexec_claim {
 	unsigned long pfn, nr;
 };
-#define MAX_CLAIMS 64
+#define MAX_CLAIMS (64 + AUXKEXEC_MAX_RAM)
 static struct auxkexec_claim claims[MAX_CLAIMS];
 static unsigned int claim_count;
 
@@ -311,6 +311,57 @@ static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
 }
 
 /*
+ * Claim free RAM for AuxOS: runs the allocator holds free right now, largest
+ * first and below 4 GB first (32-bit DMA and coherent buffers need it), clear
+ * of the destinations, the new tree's reservations, CMA and reserved memory.
+ * A free buddy page is the running kernel's to give: memory lent to the TZ or
+ * another VM is never on the free lists.
+ */
+static int claim_ram(struct auxkexec_plan *plan)
+{
+	static const unsigned long sizes[] = { SZ_64M, SZ_16M, SZ_4M };
+	u64 got = 0;
+
+	plan->ram_count = 0;
+	for (unsigned int pass = 0; pass < 2 * ARRAY_SIZE(sizes) && got < plan->ram_want; pass++) {
+		unsigned int s = pass % ARRAY_SIZE(sizes);
+		u64 limit = pass < ARRAY_SIZE(sizes) ? SZ_4G : U64_MAX;
+		unsigned long nr = sizes[s] >> PAGE_SHIFT;
+		unsigned long spfn;
+		unsigned long epfn;
+		int i;
+
+		for_each_mem_pfn_range(i, MAX_NUMNODES, &spfn, &epfn, NULL) {
+			for (unsigned long pfn = ALIGN(spfn, nr); pfn + nr <= epfn; pfn += nr) {
+				u64 start = PFN_PHYS(pfn);
+				u64 end = PFN_PHYS(pfn + nr);
+
+				if (got >= plan->ram_want || end > limit)
+					break;
+				if (plan->ram_count == AUXKEXEC_MAX_RAM || claim_count == MAX_CLAIMS)
+					return got ? 0 : -E2BIG;
+				if (!window_free(pfn, nr) ||
+				    overlaps_ranges(start, end) ||
+				    overlaps_avoid(plan, start, end) ||
+				    in_reserved_memory(start, end))
+					continue;
+				if (alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE, GFP_KERNEL))
+					continue;
+				claims[claim_count++] = (struct auxkexec_claim){ pfn, nr };
+				plan->ram[plan->ram_count].start = start;
+				plan->ram[plan->ram_count].end = end;
+				plan->ram_count++;
+				got += end - start;
+			}
+			cond_resched();
+		}
+	}
+	pr_info("auxkexec: claimed %llu MiB of free RAM in %u runs for AuxOS\n",
+		got >> 20, plan->ram_count);
+	return got ? 0 : -ENOMEM;
+}
+
+/*
  * Every destination is declared before any page is allocated; those given
  * as AUXKEXEC_DEST_AUTO are placed and claimed here, and their addresses
  * returned in the plan.
@@ -358,6 +409,8 @@ static int set_plan(struct auxkexec_plan *plan)
 		plan->range[i].dest = dest;
 		ranges[i] = (struct auxkexec_range){ .start = dest, .end = dest + len };
 	}
+	if (plan->ram_want)
+		return claim_ram(plan);
 	return 0;
 }
 
