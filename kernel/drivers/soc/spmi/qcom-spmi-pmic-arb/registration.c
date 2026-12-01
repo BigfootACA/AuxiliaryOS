@@ -97,7 +97,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 	pmic_arb_bus*bus=&arb->buses[id];
 	irq_type parent_type;
 	int r;
-	dev_info(arb->dev,"SPMI bus %u: initialize resources",id);
+	dev_debug(arb->dev,"SPMI bus %u: initialize resources",id);
 	*bus=(pmic_arb_bus){
 		.arb=arb,
 		.node=*node,
@@ -115,7 +115,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 		if(!bus->apid_owner)return ENODEV;
 	}
 	if((r=pmic_arb_init_mapping(bus))!=0)goto fail;
-	dev_info(arb->dev,"SPMI bus %u: APID range %u..%u",id,
+	dev_debug(arb->dev,"SPMI bus %u: APID range %u..%u",id,
 		bus->base_apid,bus->base_apid+bus->apid_count-1U);
 	bus->controller=(spmi_controller){
 		.dev=arb->dev,
@@ -126,7 +126,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 	};
 	snprintf(bus->controller.name,sizeof(bus->controller.name),"%s-spmi%u",arb->dev->id,id);
 	if((r=spmi_controller_register(&bus->controller))!=0)goto fail;
-	dev_info(arb->dev,"SPMI bus %u: controller registered",id);
+	dev_debug(arb->dev,"SPMI bus %u: controller registered",id);
 	bus->chip=(irq_chip){
 		.name="qcom-spmi-pmic-arb",
 		.data=bus,
@@ -151,9 +151,9 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 		r=errno?:ENOMEM;
 		goto fail;
 	}
-	dev_info(arb->dev,"SPMI bus %u: IRQ domain created",id);
+	dev_debug(arb->dev,"SPMI bus %u: IRQ domain created",id);
 	if((r=of_irq_get(node,0,&bus->parent_irq,&parent_type))!=0)goto fail;
-	dev_info(arb->dev,"SPMI bus %u: parent IRQ %u",id,bus->parent_irq);
+	dev_debug(arb->dev,"SPMI bus %u: parent IRQ %u",id,bus->parent_irq);
 	if((r=irq_register(bus->parent_irq,pmic_arb_irq_handler,bus,"qcom-spmi-pmic-arb"))!=0)goto fail;
 	bus->parent_irq_registered=true;
 	if(parent_type!=IRQ_TYPE_NONE&&(r=irq_set_type(bus->parent_irq,parent_type))!=0)goto fail;
@@ -165,7 +165,7 @@ fail:
 }
 
 static int pmic_arb_get_core_resources(pmic_arb*arb){
-	dev_info(arb->dev,"SPMI arbiter: map core resources");
+	dev_debug(arb->dev,"SPMI arbiter: map core resources");
 	arb->core=pmic_arb_map_resource(arb->dev,&arb->dev->of,"core",&arb->core_size);
 	if(!arb->core||arb->core_size<8)return ENODEV;
 	uint32_t version=arb_read(arb->core,PMIC_ARB_VERSION);
@@ -177,7 +177,7 @@ static int pmic_arb_get_core_resources(pmic_arb*arb){
 	dev_verb(arb->dev,"SPMI arbiter: core %#"FMT_H64"/%zu version %#x",
 		(uint64_t)(uintptr_t)arb->core,arb->core_size,version);
 	arb->revision=pmic_arb_version_revision(version);
-	dev_info(arb->dev,"SPMI arbiter: selected revision %s",pmic_arb_revision_name(arb->revision));
+	dev_debug(arb->dev,"SPMI arbiter: selected revision %s",pmic_arb_revision_name(arb->revision));
 	if(arb->revision==PMIC_ARB_V1){
 		arb->rd_base=arb->core;
 		arb->wr_base=arb->core;
@@ -205,15 +205,15 @@ static int pmic_arb_probe(device*dev){
 	int probe_error;
 	int r;
 	if(unlikely(!dev||(arb=dev->data)==NULL||(tree=of_node_get_fdt(&dev->of))==NULL))RET(EINVAL);
-	dev_info(dev,"SPMI arbiter probe enter");
+	dev_debug(dev,"SPMI arbiter probe enter");
 	*arb=(pmic_arb){.dev=dev};
 	if((r=pmic_arb_get_core_resources(arb))!=0)return r;
-	dev_info(dev,"SPMI arbiter: core resources ready");
+	dev_debug(dev,"SPMI arbiter: core resources ready");
 	if(of_read_u32(&dev->of,"qcom,channel",&value)!=0||value>5U)RET(EINVAL);
 	arb->channel=(uint8_t)value;
 	if(of_read_u32(&dev->of,"qcom,ee",&value)!=0||value>5U)RET(EINVAL);
 	arb->ee=(uint8_t)value;
-	dev_info(dev,"SPMI arbiter: EE %u channel %u",arb->ee,arb->channel);
+	dev_debug(dev,"SPMI arbiter: EE %u channel %u",arb->ee,arb->channel);
 	if (of_is_compatible(&dev->of, "qcom,spmi-pmic-arb")) {
 		unsigned int bus_id = 0;
 

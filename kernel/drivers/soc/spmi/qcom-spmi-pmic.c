@@ -194,10 +194,10 @@ static void pmic_log_pon_reason(qcom_spmi_pmic_dev*pmic){
 		if(r||subtype!=8U)continue;
 		r=spmi_read(&pmic->spmi,(uint16_t)(base+0xc0U),reasons,sizeof(reasons));
 		if(r){
-			dev_info(pmic->dev,"PON reason read unavailable: %s",strerror(r));
+			dev_warn(pmic->dev,"PON reason read unavailable: %s",strerror(r));
 			continue;
 		}
-		dev_info(pmic->dev,"PON SID %u PBS %#x: on %#x warm %#x off %#x fault %#x/%#x soft %#x",
+		dev_debug(pmic->dev,"PON SID %u PBS %#x: on %#x warm %#x off %#x fault %#x/%#x soft %#x",
 			pmic->spmi.sid,base,reasons[0],reasons[2],reasons[5],reasons[8],reasons[9],reasons[11]);
 	}
 }
