@@ -203,6 +203,10 @@ static int window_method_open(window_request*request){
 	int r;
 	ipcbus_kcall_sender(request->call,&pid,&tgid,&sid);
 	(void)sid;
+	if(pid<=0||tgid<=0){
+		task*current=task_current();
+		if(current)pid=task_get_pid(current),tgid=current->tgid;
+	}
 	if(pid<=0||tgid<=0)return EACCES;
 	if((r=window_client_create(
 		request->device,ipcbus_kcall_bus(request->call),pid,tgid,&client

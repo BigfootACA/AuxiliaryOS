@@ -260,6 +260,15 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 	if(!client->ui_budget_ns&&client->ui_monitor_budget_ns)
 		client->ui_budget_ns=client->ui_monitor_budget_ns;
 	event.serial=++client->next_serial;
+	if(client->event_count){
+		unsigned last=(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+		if(window_event_should_replace(&client->events[last],&event)){
+			client->events[last]=event;
+			spinlock_unlock(&client->event_lock);
+			window_client_schedule_events(client);
+			return;
+		}
+	}
 	if(window_client_ui_eligible(&event)&&client->ui_budget_ns&&
 		client->ui_state!=WINDOW_UI_PROBE_PENDING&&now){
 		due=now>UINT64_MAX-client->ui_budget_ns?UINT64_MAX:now+client->ui_budget_ns;
