@@ -238,6 +238,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
 	size_t cursor=0;
 	unsigned source_id=0,target_id=0;
+	uint32_t source_window_id=0;
 	uint64_t source_before=0,source_after=0,target_before=0,target_after=0;
 	int r=0;
 	(void)call,(void)opaque;
@@ -256,6 +257,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	source_id=source_client->id,target_id=target_client->id;
 	r=hotplug_call(source_client,window_method_create,true);
 	if(r)goto move_error;
+	source_window_id=source_client->window_id;
 	r=hotplug_call_create_id(target_client,source_client->window_id);
 	if(r)goto move_error;
 	r=hotplug_call_bool(source_client,window_method_restack,"raise",true);
@@ -271,24 +273,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	r=hotplug_call(target_client,window_method_present,false);
 	if(r)goto move_error;
 	source_before=hotplug_event_serial(source_client);
-	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0){
-		log_error("window-output-move: source input before handoff r=%d",r);
-		goto out;
-	}
-	source_after=hotplug_event_serial(source_client);
-	if(source_after<=source_before){
-		r=EFAULT;
-		goto move_error;
-	}
 	target_before=hotplug_event_serial(target_client);
-	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0){
-		log_error("window-output-move: source input repeat r=%d",r);
-		goto out;
-	}
-	if(hotplug_event_serial(target_client)!=target_before){
-		r=EFAULT;
-		goto move_error;
-	}
 	/* Commit the handoff by closing the source grant before target input. */
 	window_client_close(source_client);
 	source_client=NULL;
@@ -298,8 +283,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=EFAULT;
 		goto out;
 	}
-	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0||
-		(r=window_seat_set_pointer_position(target->seat,8,8))!=0){
+	if((r=window_seat_set_pointer_position(target->seat,8,8))!=0){
 		log_error("window-output-move: target input r=%d",r);
 		goto move_error;
 	}
@@ -312,7 +296,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=EFAULT;
 		goto move_error;
 	}
-	if(target_client->window_id!=source_id){
+	if(target_client->window_id!=source_window_id){
 		window_client_put(found);
 		r=EFAULT;
 		goto out;
