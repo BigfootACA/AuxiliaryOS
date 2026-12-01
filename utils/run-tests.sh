@@ -228,6 +228,8 @@ group_runs_case(){
 	case "$name" in
 		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
 		nettools-smp2)group_runs_case nettools;;
+		virtio-gpu)group_runs_case virtio;;
+		video-memory)group_runs_case video;;
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_runs_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_runs_case nomap;;
