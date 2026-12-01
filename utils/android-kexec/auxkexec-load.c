@@ -17,6 +17,11 @@
  *	                /proc/iomem, read as root) does not list as System RAM and
  *	                no reserved-memory node covers: dynamic no-map placements
  *	                (default /proc/iomem; "none" to skip)
+ *	  -p KEY        append KEY=value as the bootloader gave it to Android (from
+ *	                /proc/cmdline, else /proc/bootconfig); repeatable. Default:
+ *	                androidboot.serialno, androidboot.slot_suffix,
+ *	                msm_drm.dsi_display0 and mem, which AuxOS reads from the
+ *	                bootloader's command line
  *	  -n            plan and check only; do not touch /dev/auxkexec
  *	  -d            disarm /dev/auxkexec and exit
  *
@@ -318,6 +323,46 @@ static int secure_buffers(const char *bufinfo)
 	return count;
 }
 
+/*
+ * The value the bootloader gave Android for KEY: a "KEY=value" token of
+ * /proc/cmdline, or a `KEY = "value"` line of /proc/bootconfig.
+ */
+static bool boot_param(const char *key, char *out, size_t size)
+{
+	char buf[8192], *tok, *save;
+	size_t klen = strlen(key);
+	FILE *f;
+
+	if ((f = fopen("/proc/cmdline", "r"))) {
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+
+		fclose(f);
+		buf[n] = 0;
+		for (tok = strtok_r(buf, " \n", &save); tok; tok = strtok_r(NULL, " \n", &save))
+			if (!strncmp(tok, key, klen) && tok[klen] == '=') {
+				snprintf(out, size, "%s", tok);
+				return true;
+			}
+	}
+	if ((f = fopen("/proc/bootconfig", "r"))) {
+		while (fgets(buf, sizeof(buf), f)) {
+			char *eq = strstr(buf, " = \""), *end;
+
+			if (!eq || (size_t)(eq - buf) != klen || strncmp(buf, key, klen))
+				continue;
+			eq += 4;
+			end = strchr(eq, '"');
+			if (end)
+				*end = 0;
+			snprintf(out, size, "%s=%s", key, eq);
+			fclose(f);
+			return true;
+		}
+		fclose(f);
+	}
+	return false;
+}
+
 static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 {
 	return fdt_setprop_u64(fdt, node, name, v);
@@ -328,6 +373,10 @@ int main(int argc, char **argv)
 	const char *cmdline = NULL, *tree_path = "/sys/firmware/fdt", *out_path = NULL;
 	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
 	const char *iomem = "/proc/iomem";
+	const char *keys[16] = { "androidboot.serialno", "androidboot.slot_suffix",
+				 "msm_drm.dsi_display0", "mem" };
+	int key_count = 4;
+	static char full_cmdline[4096];
 	uint64_t image_addr = 0xa8080000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false;
 	struct blob image, initrd, tree;
@@ -335,7 +384,7 @@ int main(int argc, char **argv)
 	int opt, r, chosen, fd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:i:nd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:i:p:nd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -345,6 +394,10 @@ int main(int argc, char **argv)
 		case 'm': cma_dir = optarg; break;
 		case 'b': bufinfo = optarg; break;
 		case 'i': iomem = optarg; break;
+		case 'p':
+			if (key_count < 16)
+				keys[key_count++] = optarg;
+			break;
 		case 'n': dry_run = true; break;
 		case 'd': disarm = true; break;
 		default: return 2;
@@ -368,6 +421,22 @@ int main(int argc, char **argv)
 		fprintf(stderr, "read: %s\n", strerror(-r));
 		return 1;
 	}
+
+	/* the bootloader's parameters AuxOS reads, as Android got them */
+	snprintf(full_cmdline, sizeof(full_cmdline), "%s", cmdline);
+	for (int i = 0; i < key_count; i++) {
+		char param[512];
+
+		if (strstr(cmdline, keys[i]) || !boot_param(keys[i], param, sizeof(param)))
+			continue;
+		if (strlen(full_cmdline) + strlen(param) + 2 >= sizeof(full_cmdline)) {
+			fputs("the command line is too long\n", stderr);
+			return 1;
+		}
+		strcat(full_cmdline, " ");
+		strcat(full_cmdline, param);
+	}
+	cmdline = full_cmdline;
 
 	/* the arm64 Image header */
 	if (image.len < 64 || memcmp((char *)image.data + 56, "ARM\x64", 4)) {
