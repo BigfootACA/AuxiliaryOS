@@ -23,8 +23,8 @@
 #define WINDOW_START 0x80000U
 #define WINDOW_MASK (WINDOW_START-1)
 
-static bool ath12k_start;
-static bool ath12k_radio;
+static bool ath12k_start=true;
+static bool ath12k_radio=true;
 REGISTER_CMDLINE(ath12k_start){
 	.key="ath12k_start=",.type=cmd_cb_bool,
 	.target.boolean=&ath12k_start,.val_len=sizeof(ath12k_start),
@@ -217,7 +217,7 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	int r,vectors;
 	(void)id;
 	if(!ath12k_start){
-		dev_info(pci_dma_device(pdev),"ath12k startup disabled; enable with ath12k_start=1");
+		dev_info(pci_dma_device(pdev),"ath12k startup disabled by ath12k_start=0");
 		return ENODEV;
 	}
 	ar=zalloc(sizeof(*ar));
