@@ -21,6 +21,7 @@
 #include"task-preview.h"
 #include"taskbar.h"
 #include"battery.h"
+#include"network.h"
 #include<gui/activity.h>
 #include<gui/bus.h>
 #include<gui/session.h>
@@ -65,11 +66,12 @@
 /* A layout length at SHELL_PREFS_DPI_DEFAULT, in LVGL coordinates for the ui dpi. */
 #define SHELL_PX(value) ((int32_t)shell_prefs_px(value))
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
-/* Room for the battery level ahead of the time. */
-#define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(150U)
+/* Room for the wifi glyph and battery level ahead of the time. */
+#define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(176U)
 #define SHELL_BATTERY_POLL_MS 10000U
 #define SHELL_WALLPAPER_POWER_POLL_MS 1000U
 #define SHELL_TASKBAR_PENDING_TIMEOUT_MS 5000U
+#define SHELL_NETWORK_POLL_MS 3000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -325,6 +327,9 @@ typedef struct shell_state{
 	/* The last battery reading and when to take the next one. */
 	desktop_shell_battery battery;
 	uint64_t battery_poll_ms;
+	/* What the network service last said about wifi, and when to ask again. */
+	desktop_shell_network network;
+	uint64_t network_poll_ms;
 	bool shade_open;
 	/*
 	 * Over an application the shade opens in a window of its own: shade_window,
@@ -1080,6 +1085,21 @@ static void shell_poll_wallpaper_power(shell_state*state,uint64_t now){
 	state->wallpaper_display_on=shell_wallpaper_display_on_bus(gui_bus(),state->output);
 }
 
+/* Asks the network service every SHELL_NETWORK_POLL_MS; true when what is shown changed. */
+static bool shell_poll_network(shell_state*state,uint64_t now){
+	desktop_shell_network network;
+	if(!state||(state->network_poll_ms&&now<state->network_poll_ms))
+		return false;
+	state->network_poll_ms=now+SHELL_NETWORK_POLL_MS;
+	if(desktop_shell_network_read(gui_bus(),NULL,&network)<0)
+		network=(desktop_shell_network){0};
+	if(network.wifi_present==state->network.wifi_present&&
+		network.wifi_connected==state->network.wifi_connected)
+		return false;
+	state->network=network;
+	return true;
+}
+
 static void shell_refresh_clock_text(void){
 	struct timespec now;
 	struct tm local;
@@ -1093,6 +1113,11 @@ static void shell_refresh_clock_text(void){
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE||!battery_text[0])
 		snprintf(shell_clock_text,sizeof(shell_clock_text),"%s",time_text);
 	else snprintf(shell_clock_text,sizeof(shell_clock_text),"%s  %s",battery_text,time_text);
+	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.network.wifi_connected){
+		char text[sizeof(shell_clock_text)];
+		snprintf(text,sizeof(text),"%s  %s",LV_SYMBOL_WIFI,shell_clock_text);
+		memcpy(shell_clock_text,text,sizeof(shell_clock_text));
+	}
 }
 
 /* What a control in the desktop's top bar is, which decides how Material dresses it. */
@@ -4147,7 +4172,7 @@ static void shell_refresh_status_bar(shell_state*state){
 	shell_battery_text(&state->battery,battery,sizeof(battery));
 	snprintf(
 		icons,sizeof(icons),"%s%s%s%s%s",
-		state->qs_wifi?LV_SYMBOL_WIFI " ":"",
+		state->network.wifi_connected?LV_SYMBOL_WIFI " ":"",
 		state->qs_bt?LV_SYMBOL_BLUETOOTH " ":"",
 		state->qs_mute?LV_SYMBOL_MUTE:LV_SYMBOL_VOLUME_MID,
 		battery[0]?"  ":"",battery
@@ -8070,6 +8095,7 @@ int desktop_shell_main(int argc,char**argv){
 		}
 		if(ms&&ms-last_refresh>=500){
 			bool battery_changed=shell_poll_battery(&shell_main,ms);
+			bool network_changed=shell_poll_network(&shell_main,ms);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 				bool changed=shell_update_clock(&shell_main);
 				/* An application that went to the background or quit leaves home showing. */
@@ -8081,7 +8107,7 @@ int desktop_shell_main(int argc,char**argv){
 					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;
-				}else if(battery_changed){
+				}else if(battery_changed||network_changed){
 					shell_refresh_status_bar(&shell_main);
 					changed=true;
 				}

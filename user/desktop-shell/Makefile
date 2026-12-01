@@ -20,6 +20,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/battery.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/network.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/mobile-history.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/task-preview.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/taskbar.c.o
@@ -128,6 +129,18 @@ $(O)/user/desktop-shell-battery-selftest.elf: \
 desktop-shell-battery-selftest: \
 	$(O)/user/desktop-shell-battery-selftest.elf
 .PHONY: desktop-shell-battery-selftest
+
+target-user-desktop-shell-network-selftest += \
+	$(O)/user/desktop-shell/tests/network-selftest.c.o
+target-user-desktop-shell-network-selftest += \
+	$(O)/user/desktop-shell/network.c.o
+
+$(O)/user/desktop-shell-network-selftest.elf: \
+	$(target-user-desktop-shell-network-selftest)
+
+desktop-shell-network-selftest: \
+	$(O)/user/desktop-shell-network-selftest.elf
+.PHONY: desktop-shell-network-selftest
 
 target-user-desktop-shell-wallpaper-selftest += \
 	$(O)/user/desktop-shell/tests/wallpaper-selftest.c.o

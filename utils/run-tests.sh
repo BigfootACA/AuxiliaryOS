@@ -125,6 +125,7 @@ VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings 
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -2154,6 +2155,12 @@ run_case "desktop-shell-taskbar" 1 yes \
 expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'taskbar selftest: all checks passed' \
 	'pinned applications, running windows, activation and minimization model pass'
+
+run_case "desktop-shell-network" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-network-selftest poweroff_after_test"
+expect_in "desktop-shell-network" "$LOGDIR/desktop-shell-network.log" \
+	'desktop-shell network selftest: all checks passed' \
+	'the status bar shows wifi only for an authorized radio'
 
 run_case "esysmgr-config" 1 yes \
 	"loglevel=6 rdinit=/bin/esysmgr-config-selftest poweroff_after_test"

@@ -318,6 +318,13 @@ $(O)/user/ktests/desktop-shell-battery-selftest.o:  $(O)/user/ktests/obj/user/de
 	@$(call objcopy-applet,desktop_shell_battery_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-battery-selftest.o
 
+$(O)/user/ktests/desktop-shell-network-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/network-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/network.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,desktop_shell_network_selftest_main)
+ktests-aggregates += $(O)/user/ktests/desktop-shell-network-selftest.o
+
 $(O)/user/ktests/gui-gfx2d-bench.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2d-bench.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
