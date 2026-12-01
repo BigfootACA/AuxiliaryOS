@@ -319,7 +319,7 @@ void test_window_device_input(void){
 			other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_TOUCH_DOWN;
 		check(paused_input_ok,
 			"paused activity drops targeted pointer and touch input while manager keeps its global copy");
-		if(paused_input_ok)log_info(
+		if(paused_input_ok)log_debug(
 			"PASS: paused activity drops targeted pointer and touch input while manager keeps its global copy");
 	}
 	target->activity=WINDOW_ACTIVITY_RESUMED;
@@ -336,7 +336,7 @@ void test_window_device_input(void){
 		other->event_count==1&&other->events[other->event_tail].cookie==0;
 		check(epoch_ok,
 			"targeted input carries its activity epoch while the manager copy stays global");
-		if(epoch_ok)log_info(
+		if(epoch_ok)log_debug(
 			"PASS: targeted input carries its activity epoch while the manager copy stays global");
 	}
 	target->activity=WINDOW_ACTIVITY_PAUSED;
@@ -344,7 +344,7 @@ void test_window_device_input(void){
 	window_client_drop_input_events(target);
 	check(target->event_count==0,
 		"pausing drops an already queued targeted input before resume");
-	if(target->event_count==0)log_info(
+	if(target->event_count==0)log_debug(
 		"PASS: pausing drops an already queued targeted input before resume");
 	target->event_tail=target->event_count=0;
 	window_client_queue_event_data(target,&(struct window_event){

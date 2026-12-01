@@ -36,7 +36,7 @@ static void check(bool good,const char*message){
 
 static void named_check(bool good,const char*message){
 	check(good,message);
-	if(good)log_info("PASS: %s",message);
+	if(good)log_debug("PASS: %s",message);
 }
 
 #if CONFIG_FULL_SELFTEST
