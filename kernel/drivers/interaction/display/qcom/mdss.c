@@ -227,7 +227,7 @@ int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, clk *claim, bool *attempted)
 	r = qcom_mdss_handoff_clock(claim, mdss->clocks, mdss->clock_enabled,
 				    mdss->clock_count, mdss->firmware_quiesced, attempted);
 	(void)clk_is_quiesced(claim, &idle);
-	dev_info(mdss->dev, "performance clock %s handoff %d: boot owners %u, enabled %d idle %u",
+	dev_dbg(mdss->dev, "performance clock %s handoff %d: boot owners %u, enabled %d idle %u",
 		 claim->hw->name, r,
 		 __atomic_load_n(&claim->hw->boot_handoff_count, __ATOMIC_ACQUIRE),
 		 clk_is_enabled(claim), idle);
@@ -256,7 +256,7 @@ static int mdss_reset_firmware(qcom_mdss*mdss){
 		if((r=reset_control_deassert(mdss->reset))!=0)return r;
 	}else if((r=qcom_dpu_reset_firmware(mdss->dpu))!=0)return r;
 	mdss->firmware_quiesced=true;
-	dev_info(mdss->dev,"reset firmware scanout for a cold start");
+	dev_dbg(mdss->dev,"reset firmware scanout for a cold start");
 	return 0;
 }
 
@@ -293,7 +293,7 @@ static int mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int
 			}
 	__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
 	display_notify(mdss->dev, DISPLAY_NOTIFY_FIRMWARE_RETIRED);
-	dev_info(mdss->dev, "took over the firmware's scanout");
+	dev_dbg(mdss->dev, "took over the firmware's scanout");
 	return 0;
 }
 
@@ -491,11 +491,11 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 	if(unlikely(!mdss||!mdss->domain))return false;
 	trace = qcom_display_irq_trace_begin(&mdss->irq_trace_count);
 	if (trace)
-		dev_info(mdss->dev, "mdss-irq %u irq=%u read parent status clocks=%u",
+		dev_dbg(mdss->dev, "mdss-irq %u irq=%u read parent status clocks=%u",
 			 trace, irq, mdss->clocks_on);
 	pending=mdss_read(mdss,MDSS_HW_INTR_STATUS);
 	if (trace)
-		dev_info(mdss->dev, "mdss-irq %u parent=%#x enabled=%#x", trace, pending,
+		dev_dbg(mdss->dev, "mdss-irq %u parent=%#x enabled=%#x", trace, pending,
 			 __atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE));
 	/* MDSS cannot mask children in hardware; honour the software child mask. */
 	masked = pending & ~__atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE);
@@ -504,10 +504,10 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 		unsigned bit=(unsigned)__builtin_ctz(pending);
 		pending&=pending-1U;
 		if (trace)
-			dev_info(mdss->dev, "mdss-irq %u child=%u begin", trace, bit);
+			dev_dbg(mdss->dev, "mdss-irq %u child=%u begin", trace, bit);
 		handled |= irq_dispatch_domain(mdss->domain, bit, bit);
 		if (trace)
-			dev_info(mdss->dev, "mdss-irq %u child=%u end", trace, bit);
+			dev_dbg(mdss->dev, "mdss-irq %u child=%u end", trace, bit);
 	}
 	/*
 	 * Claim the dedicated parent when child status has already cleared, but
@@ -515,7 +515,7 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 	 */
 	handled |= !masked;
 	if (trace)
-		dev_info(mdss->dev, "mdss-irq %u return handled=%u masked=%#x", trace,
+		dev_dbg(mdss->dev, "mdss-irq %u return handled=%u masked=%#x", trace,
 			 handled, masked);
 	return handled;
 }
@@ -561,7 +561,7 @@ static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
 		if(!r)r=gpiod_direction_output(reset,false);
 		gpiod_put(reset);
 		if(r)return r;
-		dev_info(mdss->dev,"held active firmware DSI panel in reset before MDSS reset");
+		dev_dbg(mdss->dev,"held active firmware DSI panel in reset before MDSS reset");
 		return 0;
 	}
 	return 0;
@@ -760,7 +760,7 @@ static int qcom_mdss_probe(device*dev){
 	if(mdss->firmware_scanout){
 		mdss->firmware_wq=alloc_ordered_workqueue("mdss-firmware-retire",0);
 		if(!mdss->firmware_wq){r=errno?:ENOMEM;goto fail;}
-		dev_info(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
+		dev_dbg(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
 	}else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
 	if(mdss->reset&&!mdss->firmware_scanout){
 		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
