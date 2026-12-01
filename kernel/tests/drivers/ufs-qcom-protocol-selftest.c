@@ -212,16 +212,18 @@ static int ufs_qcom_protocol_selftest(void){
 		qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,0x55667788U);
 		qcom_ufs_write(&q,UFS_REG_UTRL_DOORBELL,0xa5U);
 		snapshot_cmd.status=UFS_SCSI_STATUS_CHECK_CONDITION;
-		qcom_ufs_scsi_template.mode_sense_snapshot(&snapshot_scsi,&snapshot_cmd);
-		check(q.mode_sense_snapshot_valid&&
-			q.mode_sense_snapshot_response[0]==UFS_UPIU_RESPONSE&&
-			q.mode_sense_snapshot_response[1]==0x5aU&&
-			q.mode_sense_snapshot_ocs==0x0bU&&
-			q.mode_sense_snapshot_interrupt_status==0x11223344U&&
-			q.mode_sense_snapshot_controller_status==0x55667788U&&
-			q.mode_sense_snapshot_doorbell==0xa5U&&
-			snapshot_cmd.status==UFS_SCSI_STATUS_CHECK_CONDITION,
-			"snapshot a failed UFS MODE SENSE response before fallback");
+		if(qcom_ufs_scsi_template.mode_sense_snapshot){
+			qcom_ufs_scsi_template.mode_sense_snapshot(&snapshot_scsi,&snapshot_cmd);
+			check(q.mode_sense_snapshot_valid&&
+				q.mode_sense_snapshot_response[0]==UFS_UPIU_RESPONSE&&
+				q.mode_sense_snapshot_response[1]==0x5aU&&
+				q.mode_sense_snapshot_ocs==0x0bU&&
+				q.mode_sense_snapshot_interrupt_status==0x11223344U&&
+				q.mode_sense_snapshot_controller_status==0x55667788U&&
+				q.mode_sense_snapshot_doorbell==0xa5U&&
+				snapshot_cmd.status==UFS_SCSI_STATUS_CHECK_CONDITION,
+				"snapshot a failed UFS MODE SENSE response before fallback");
+		}else check(false,"snapshot a failed UFS MODE SENSE response before fallback");
 		(void)snapshot_dev;
 	}
 	#else
