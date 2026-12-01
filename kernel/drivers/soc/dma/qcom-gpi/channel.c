@@ -542,7 +542,7 @@ int gpi_alloc_chan(dma_chan*chan){
 	if(event_created&&(r=gpi_event_ring_init(instance))!=0)goto fail_ring;
 	if((r=gpi_channels_start(instance,paused))!=0)goto fail_hardware;
 	instance->state=paused?GPI_SW_PAUSED:GPI_SW_ACTIVE;
-	dev_info(instance->gpi->dev,"GPI%u SE%u protocol %u ready: IRQ %u TX/RX/EV DMA %#"FMT_H64"/%#"FMT_H64"/%#"FMT_H64,
+	dev_debug(instance->gpi->dev,"GPI%u SE%u protocol %u ready: IRQ %u TX/RX/EV DMA %#"FMT_H64"/%#"FMT_H64"/%#"FMT_H64,
 		instance->id,channel->seid,channel->protocol,instance->irq,
 		instance->channels[0].ring.dma,instance->channels[1].ring.dma,instance->event_ring.dma);
 	goto out;

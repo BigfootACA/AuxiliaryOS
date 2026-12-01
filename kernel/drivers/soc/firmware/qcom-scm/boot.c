@@ -306,7 +306,7 @@ void qcom_scm_shutdown_state(qcom_scm_state*scm,const qcom_scm_test_transport*tr
 	if(!scm)return;
 	(void)qcom_scm_set_download_mode_state_with_transport(scm,QCOM_SCM_DLOAD_NODUMP,transport);
 	int r=qcom_scm_disable_sdi_state_with_transport(scm,transport);
-	if(scm->dev)dev_info(scm->dev,"restart SDI disable result %d",r);
+	if(scm->dev)dev_debug(scm->dev,"restart SDI disable result %d",r);
 }
 
 /* Preserve the selected download mode on panic; clear it on orderly reboot. */
