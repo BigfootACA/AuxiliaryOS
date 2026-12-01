@@ -69,6 +69,14 @@ static struct page *tramp_page, *pgd_page;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 
+/* Destination pages that were not reserved, taken from the allocator. */
+struct auxkexec_claim {
+	unsigned long pfn, nr;
+};
+#define MAX_CLAIMS 64
+static struct auxkexec_claim claims[MAX_CLAIMS];
+static unsigned int claim_count;
+
 static bool overlaps(u64 a0, u64 a1, u64 b0, u64 b1)
 {
 	return a0 < b1 && b0 < a1;
@@ -110,10 +118,18 @@ static struct page *alloc_safe_page(void)
 	return page;
 }
 
+static void release_claims(void)
+{
+	for (unsigned int i = 0; i < claim_count; i++)
+		free_contig_range(claims[i].pfn, claims[i].nr);
+	claim_count = 0;
+}
+
 static void free_all(void)
 {
 	struct page *page, *tmp;
 
+	release_claims();
 	list_for_each_entry_safe(page, tmp, &owned_pages, lru) {
 		list_del(&page->lru);
 		__free_page(page);
@@ -225,17 +241,67 @@ static bool addr_in_ranges(u64 addr)
  * the kernel image or a memblock reservation (PageReserved), never a page the
  * allocator handed out, which could be a live DMA buffer.
  */
+static bool claimed(unsigned long pfn)
+{
+	for (unsigned int i = 0; i < claim_count; i++)
+		if (pfn >= claims[i].pfn && pfn < claims[i].pfn + claims[i].nr)
+			return true;
+	return false;
+}
+
 static int check_destinations(void)
 {
 	for (unsigned int i = 0; i < range_count; i++)
 		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE) {
 			unsigned long pfn = PHYS_PFN(pa);
 
-			if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn))) {
-				pr_err("auxkexec: destination page %#llx is not reserved\n", pa);
+			if (!pfn_valid(pfn) ||
+			    !(PageReserved(pfn_to_page(pfn)) || claimed(pfn))) {
+				pr_err("auxkexec: destination page %#llx is neither reserved nor claimed\n", pa);
 				return -EADDRINUSE;
 			}
 		}
+	return 0;
+}
+
+/*
+ * A destination page the allocator owns (the running kernel's freed init
+ * section lies under the Image, for one) could be anyone's, a DMA buffer
+ * included. Take each such run from the allocator: if that succeeds nobody
+ * else holds those pages or can get them until the jump; if not, refuse.
+ */
+static int claim_destinations(void)
+{
+	for (unsigned int i = 0; i < range_count; i++) {
+		unsigned long pfn = PHYS_PFN(ranges[i].start), end = PHYS_PFN(ranges[i].end);
+
+		while (pfn < end) {
+			unsigned long run;
+			int r;
+
+			if (!pfn_valid(pfn))
+				return -EFAULT;
+			if (PageReserved(pfn_to_page(pfn))) {
+				pfn++;
+				continue;
+			}
+			for (run = pfn; run < end && pfn_valid(run) &&
+			     !PageReserved(pfn_to_page(run)); run++)
+				;
+			if (claim_count == MAX_CLAIMS)
+				return -E2BIG;
+			r = alloc_contig_range(pfn, run, MIGRATE_MOVABLE, GFP_KERNEL);
+			if (r) {
+				pr_err("auxkexec: cannot claim destination pages [%#llx, %#llx): %d\n",
+				       (u64)PFN_PHYS(pfn), (u64)PFN_PHYS(run), r);
+				return r;
+			}
+			claims[claim_count++] = (struct auxkexec_claim){ pfn, run - pfn };
+			pr_info("auxkexec: claimed [%#llx, %#llx)\n",
+				(u64)PFN_PHYS(pfn), (u64)PFN_PHYS(run));
+			pfn = run;
+		}
+	}
 	return 0;
 }
 
@@ -296,6 +362,8 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		for (unsigned int i = 0; i < range_count; i++)
 			if (!ranges[i].filled)
 				r = -ENODATA;
+		if (!r)
+			r = claim_destinations();
 		if (!r)
 			r = check_destinations();
 		if (r)
@@ -367,6 +435,8 @@ static void __noreturn jump(void)
 	unreachable();
 }
 
+static struct cpumask others;
+
 static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int cpu, self;
@@ -389,7 +459,9 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	 */
 	cpu_hotplug_enable();
 	self = raw_smp_processor_id();
-	for_each_online_cpu(cpu)
+	/* iterate over a copy: remove_cpu() changes the online mask */
+	cpumask_copy(&others, cpu_online_mask);
+	for_each_cpu(cpu, &others)
 		if (cpu != self && remove_cpu(cpu))
 			pr_emerg("auxkexec: cpu %u did not go down\n", cpu);
 	/*
