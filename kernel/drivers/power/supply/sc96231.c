@@ -236,16 +236,16 @@ static void sc96231_poll(sc96231_device*sc){
 		sc96231_reverse_supply(sc,true);
 		r=sc96231_write32(sc,SC96231_REG_CMD,SC96231_CMD_TX_ENABLE);
 		sc->reenables++;
-		dev_info(&sc->dev,"transmitter dropped out (mode %#x), re-enabled: %s",mode,strerror(r));
+		dev_debug(&sc->dev,"transmitter dropped out (mode %#x), re-enabled: %s",mode,strerror(r));
 	}
 	if((mode^sc->mode)&SC96231_MODE_POWER_TRANSFER){
-		dev_info(&sc->dev,"accessory %s",mode&SC96231_MODE_POWER_TRANSFER?"charging":"removed");
+		dev_debug(&sc->dev,"accessory %s",mode&SC96231_MODE_POWER_TRANSFER?"charging":"removed");
 		changed=true;
 	}
 	sc->mode=mode;
 	if(!sc96231_read(sc,SC96231_REG_PEN_MAC,mac,sizeof(mac))&&memcmp(sc->pen_mac,mac+2,sizeof(sc->pen_mac))){
 		memcpy(sc->pen_mac,mac+2,sizeof(sc->pen_mac));
-		dev_info(
+		dev_debug(
 			&sc->dev,"accessory %02x:%02x:%02x:%02x:%02x:%02x",
 			mac[2],mac[3],mac[4],mac[5],mac[6],mac[7]
 		);
@@ -265,7 +265,7 @@ static unsigned sc96231_read_halls(sc96231_device*sc){
 static void sc96231_check_halls(sc96231_device*sc){
 	unsigned levels=sc96231_read_halls(sc);
 	if(levels==sc->hall_levels)return;
-	dev_info(&sc->dev,"dock sensors %#x -> %#x",sc->hall_levels,levels);
+	dev_debug(&sc->dev,"dock sensors %#x -> %#x",sc->hall_levels,levels);
 	sc->hall_levels=levels;
 	if(sc->psy)power_supply_changed(sc->psy);
 }

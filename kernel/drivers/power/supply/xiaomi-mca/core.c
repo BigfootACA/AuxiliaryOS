@@ -177,7 +177,7 @@ static uint32_t mca_negotiate_voltage(qcom_pmic_glink_mca*mca,uint32_t*current_m
 	mca->source_volt_mv=best_voltage;
 	if(mca_read_u32(mca,MCA_PROP_TYPEC_VERIFY_PROCESS,&in_progress)||in_progress)return 0;
 	if(mca_write_u32(mca,MCA_PROP_TYPEC_FIXED_VOL_REQ,best_voltage))return 0;
-	dev_info(mca->dev,"requested %u mV, MCA source offers %u mA",best_voltage,best_current);
+	dev_debug(mca->dev,"requested %u mV, MCA source offers %u mA",best_voltage,best_current);
 	return best_voltage;
 }
 
@@ -215,7 +215,7 @@ void mca_monitor(qcom_pmic_glink_mca*mca){
 	}
 	if(pack_mv>=band->float_volt_mv){
 		if(mca->charging){
-			dev_info(mca->dev,"pack reached %u mV, charge complete",pack_mv);
+			dev_debug(mca->dev,"pack reached %u mV, charge complete",pack_mv);
 			(void)mca_write_u8(mca,MCA_PROP_BUCK_ENABLE_CHARGING,0);
 			mca->charging=false;
 		}
@@ -269,7 +269,7 @@ bool mca_setup(qcom_pmic_glink_mca*mca){
 		return false;
 	}
 	if(!mca_read_u32(mca,MCA_PROP_USB_REAL_TYPE,&type)&&!mca_read_u32(mca,MCA_PROP_USB_VOLTAGE_NOW,&voltage))
-		dev_info(mca->dev,"MCA input type %u attached at %u uV",type,voltage);
+		dev_debug(mca->dev,"MCA input type %u attached at %u uV",type,voltage);
 	if(mca_write_u8(mca,MCA_PROP_BUCK_INPUT_SUSPEND,0))return false;
 	if(mca_negotiate_voltage(mca,&input_current))
 		mca->input_current_ma=input_current;
@@ -280,7 +280,7 @@ bool mca_setup(qcom_pmic_glink_mca*mca){
 	mca->charging=true;
 	mca->monitoring=true;
 	if(!mca_read_u32(mca,MCA_PROP_BUCK_CHGR_STATUS,&status))
-		dev_info(mca->dev,"MCA charging enabled, status %u%s",status,status==MCA_CHGR_STATUS_DISABLED?" (still disabled)":"");
+		dev_debug(mca->dev,"MCA charging enabled, status %u%s",status,status==MCA_CHGR_STATUS_DISABLED?" (still disabled)":"");
 	if(mca->psy)power_supply_changed(mca->psy);
 	return true;
 }
@@ -310,7 +310,7 @@ void mca_reverse_off(qcom_pmic_glink_mca*mca){
 	if((r=sc8541_set_reverse_gate(false))!=0)dev_warn(mca->dev,"reverse supply gate stayed open: %s",strerror(r));
 	mca->reverse_boost=false;
 	mca->reverse_on=false;
-	dev_info(mca->dev,"reverse supply off");
+	dev_debug(mca->dev,"reverse supply off");
 }
 
 /*
@@ -354,7 +354,7 @@ void mca_apply_reverse(qcom_pmic_glink_mca*mca,bool online){
 		spinlock_unlock_irqrestore(&mca->state_lock,flags);
 		return;
 	}
-	dev_info(mca->dev,"reverse supply on at %u mV",millivolt);
+	dev_debug(mca->dev,"reverse supply on at %u mV",millivolt);
 }
 
 int mca_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value){
