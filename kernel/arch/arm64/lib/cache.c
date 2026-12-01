@@ -43,7 +43,7 @@ void arm_cache_type_note(void){
 	while(!__atomic_compare_exchange_n(&cache_type,&old,arm64_cache_type_fold(old,own),true,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
 	uintn_t noted=arm64_cache_type_fold(old,own);
 	if(noted!=old){
-		log_info("exec-cache: system CTR=%#llx alias=%u",
+		log_debug("exec-cache: system CTR=%#llx alias=%u",
 			(unsigned long long)(noted&~ICACHE_ALIASING),(unsigned)!!(noted&ICACHE_ALIASING));
 	}
 	uint64_t saved,clidr,mmfr2,ccsidr=0;

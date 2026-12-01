@@ -255,7 +255,7 @@ void arch_timer_irq_init(void){
 	if(unlikely(!event||!irq_is_ready()))return;
 	if(unlikely(!event->started)){
 		if(clockevent_start(event)!=0)return;
-		log_info("scheduling tick at %d Hz (%"FMT_U64" ticks)",TIMER_HZ,event->tick_cycles);
+		log_debug("scheduling tick at %d Hz (%"FMT_U64" ticks)",TIMER_HZ,event->tick_cycles);
 		return;
 	}
 	clockevent_start_current_cpu();

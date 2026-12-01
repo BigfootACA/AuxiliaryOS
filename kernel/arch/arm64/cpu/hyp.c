@@ -93,7 +93,7 @@ int hyp_call_jump(
 	data.req.arg[4]=a3;
 	data.req.arg[5]=a4;
 	data.req.arg[6]=a5;
-	log_notice("jump to 0x%"FMT_H64" via hypervisor",target);
+	log_debug("jump to 0x%"FMT_H64" via hypervisor",target);
 	return hyp_invoke(&data);
 }
 

@@ -367,7 +367,7 @@ static void log_system_state(const arm64_mitigation_info*info){
 }
 
 static void log_cpu_state(const arm64_mitigation_cpu_info*info,unsigned index){
-	log_info("CPU %u mitigation: MIDR %08llx v2=%s bhb=%s loop=%u v4=%s kpti=%s",
+	log_debug("CPU %u mitigation: MIDR %08llx v2=%s bhb=%s loop=%u v4=%s kpti=%s",
 		index,(unsigned long long)info->midr,
 		!info->spectre_v2_affected?"not affected":
 			info->spectre_v2_mitigated?"mitigated":"vulnerable",
@@ -376,7 +376,7 @@ static void log_cpu_state(const arm64_mitigation_cpu_info*info,unsigned index){
 		!info->ssbd_affected?"not affected":ssbd_name(info->ssbd),
 		info->kpti_required?"required":"not required");
 	if(info->firmware_probed)
-		log_info("CPU %u SMCCC workarounds: WA1=%d WA2=%d WA3=%d",
+		log_debug("CPU %u SMCCC workarounds: WA1=%d WA2=%d WA3=%d",
 			index,info->wa1,info->wa2,info->wa3);
 }
 

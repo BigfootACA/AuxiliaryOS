@@ -273,9 +273,9 @@ static void user_fault_mapping(mm_struct*mm,uintn_t address,const char*kind){
 		strlcpy(name,area->backing?area->backing->name:"(anonymous)",sizeof(name));
 	}
 	spinlock_unlock(&mm->lock);
-	log_info("user fault %s va=0x%"FMT_HN" pte=0x%"FMT_H64" level=%u index=%u attr=0x%x",
+	log_debug("user fault %s va=0x%"FMT_HN" pte=0x%"FMT_H64" level=%u index=%u attr=0x%x",
 		kind,address,descriptor,level,index,attr);
-	if(start)log_info("user fault %s VMA=0x%"FMT_HN"-0x%"FMT_HN" prot=0x%x flags=0x%x file=%s offset=0x%"FMT_H64,
+	if(start)log_debug("user fault %s VMA=0x%"FMT_HN"-0x%"FMT_HN" prot=0x%x flags=0x%x file=%s offset=0x%"FMT_H64,
 		kind,start,end,prot,flags,name,offset);
 }
 
@@ -322,7 +322,7 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	);
 	uint32_t instruction=0;
 	int read=mm_copy_from_user(t->mm,&instruction,cpu->elr,sizeof(instruction));
-	log_info("user fault ESR=0x%"FMT_H64" SP=0x%"FMT_H64" LR=0x%"FMT_H64" instruction=0x%x read=%d",
+	log_debug("user fault ESR=0x%"FMT_H64" SP=0x%"FMT_H64" LR=0x%"FMT_H64" instruction=0x%x read=%d",
 		cpu->esr,cpu->sp,cpu->lr,instruction,read);
 	user_fault_mapping(t->mm,cpu->elr,"PC");
 	user_fault_mapping(t->mm,cpu->far,"FAR");
