@@ -120,13 +120,14 @@ static void display_safe_area_mode_test(void){
 		{.id=1,.width=32,.height=32,.stride=32U*4U,
 			.buffer_length=32U*32U*4U,.format=FORMAT_RGBA8888},
 	};
-	display_safe_area_layer_fixture fixture;
+	static display_safe_area_layer_fixture fixture;
 	display_safe_area safe={0};
 	display_layer*layer=NULL;
 	display_layer_state state={
 		.x=4,.y=4,.z=1,.opacity=255,.visible=true,.opaque=true,
 	};
 	int r;
+	memzero(&fixture,sizeof(fixture));
 	memzero(&fixture,sizeof(fixture));
 	fixture.dev=(device){.driver=&display_safe_area_layer_driver.driver};
 	fixture.dev.data=&fixture;
@@ -232,6 +233,13 @@ static int display_safe_area_selftest(void){
 		!display_safe_area_pixel_allowed(&area,240,240,0,239)&&
 		display_safe_area_pixel_allowed(&area,240,240,20,0),
 		"asymmetric adjacent corner radii select each pixel's own quadrant");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=20,area.corner_radius[1]=90;
+	area.corner_radius[2]=20,area.corner_radius[3]=2;
+	check(display_safe_area_validate(&area,240,240)==0&&
+		display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==0&&content.s.y==26&&content.d.x==214&&content.d.y==239,
+		"four different rounded corners keep their own largest rectangle boundaries");
 	display_safe_area_invalidate(&area);
 	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
@@ -242,6 +250,12 @@ static int display_safe_area_selftest(void){
 		!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
 		"overlapping corner radii fail closed");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=200,area.corner_radius[2]=200;
+	check(display_safe_area_validate(&area,240,240)==EINVAL&&
+		!display_safe_area_pixel_allowed(&area,240,240,199,199)&&
+		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
+		"diagonally overlapping corner radii fail closed");
 	display_safe_area_clear(&area);
 	area.corner_radius[0]=20,area.corner_radius[1]=20;
 	area.corner_radius[2]=20,area.corner_radius[3]=20;

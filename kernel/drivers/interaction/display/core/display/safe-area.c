@@ -109,6 +109,7 @@ static uint32_t display_safe_area_circle_half(uint32_t radius){
 static bool display_safe_area_geometry_valid(
 	const display_safe_area*area,uint32_t width,uint32_t height
 ){
+	uint32_t first,second;
 	if(!area||area->invalid||area->cutout_count>DISPLAY_SAFE_AREA_CUTOUT_MAX||
 		!display_safe_area_clip_valid(&area->clip,width,height))return false;
 	for(size_t index=0;index<area->cutout_count;index++){
@@ -120,6 +121,26 @@ static bool display_safe_area_geometry_valid(
 		(uint64_t)area->corner_radius[3]+area->corner_radius[2]>width||
 		(uint64_t)area->corner_radius[0]+area->corner_radius[3]>height||
 		(uint64_t)area->corner_radius[1]+area->corner_radius[2]>height)return false;
+	for(size_t index=0;index<2;index++){
+		first=area->corner_radius[index];
+		second=area->corner_radius[index+2];
+		if(!first||!second)continue;
+		{
+			uint32_t first_x=index?width-first:first;
+			uint32_t second_x=index?second:width-second;
+			uint32_t first_y=first;
+			uint32_t second_y=height-second;
+			int64_t dx=(int64_t)first_x-(int64_t)second_x;
+			int64_t dy=(int64_t)first_y-(int64_t)second_y;
+			uint128_t distance=(uint128_t)(dx<0?-dx:dx)*(uint128_t)(dx<0?-dx:dx)+
+				(uint128_t)(dy<0?-dy:dy)*(uint128_t)(dy<0?-dy:dy);
+			uint64_t sum=(uint64_t)first+second;
+			/* The quarter disks only face one another when their corner
+			 * squares overlap on both axes.  Equal edge sums merely meet
+			 * at a panel edge or its centre and remain legal. */
+			if(sum>width&&sum>height&&distance<(uint128_t)sum*sum)return false;
+		}
+	}
 	return true;
 }
 
@@ -256,35 +277,22 @@ int display_safe_area_content_rect(
 	}else return EINVAL;
 	xs[xcount++]=base.s.x;xs[xcount++]=base.d.x;
 	ys[ycount++]=base.s.y;ys[ycount++]=base.d.y;
-	{
-		uint32_t left=MAX(safe_area->corner_radius[0],safe_area->corner_radius[3]);
-		uint32_t right=MAX(safe_area->corner_radius[1],safe_area->corner_radius[2]);
-		uint32_t top=MAX(safe_area->corner_radius[0],safe_area->corner_radius[1]);
-		uint32_t bottom=MAX(safe_area->corner_radius[2],safe_area->corner_radius[3]);
-		uint32_t left_inset=MAX(
-			display_safe_area_corner_inset(safe_area->corner_radius[0]),
-			display_safe_area_corner_inset(safe_area->corner_radius[3])
-		);
-		uint32_t right_inset=MAX(
-			display_safe_area_corner_inset(safe_area->corner_radius[1]),
-			display_safe_area_corner_inset(safe_area->corner_radius[2])
-		);
-		uint32_t top_inset=MAX(
-			display_safe_area_corner_inset(safe_area->corner_radius[0]),
-			display_safe_area_corner_inset(safe_area->corner_radius[1])
-		);
-		uint32_t bottom_inset=MAX(
-			display_safe_area_corner_inset(safe_area->corner_radius[2]),
-			display_safe_area_corner_inset(safe_area->corner_radius[3])
-		);
-		if(left&&left<base.d.x)xs[xcount++]=MIN(base.s.x+left,base.d.x);
-		if(right&&right<base.d.x)xs[xcount++]=MAX(base.s.x,base.d.x-right);
-		if(left_inset&&base.s.x+left_inset<base.d.x)xs[xcount++]=base.s.x+left_inset;
-		if(right_inset&&base.d.x>right_inset)xs[xcount++]=base.d.x-right_inset;
-		if(top&&top<base.d.y)ys[ycount++]=MIN(base.s.y+top,base.d.y);
-		if(bottom&&bottom<base.d.y)ys[ycount++]=MAX(base.s.y,base.d.y-bottom);
-		if(top_inset&&base.s.y+top_inset<base.d.y)ys[ycount++]=base.s.y+top_inset;
-		if(bottom_inset&&base.d.y>bottom_inset)ys[ycount++]=base.d.y-bottom_inset;
+	for(size_t index=0;index<DISPLAY_SAFE_AREA_CORNER_COUNT;index++){
+		uint32_t radius=safe_area->corner_radius[index];
+		uint32_t inset=display_safe_area_corner_inset(radius);
+		bool right=index==1||index==2,bottom=index>=2;
+		if(radius){
+			uint32_t x=right?base.d.x-radius:base.s.x+radius;
+			uint32_t y=bottom?base.d.y-radius:base.s.y+radius;
+			if(x>base.s.x&&x<base.d.x)xs[xcount++]=x;
+			if(y>base.s.y&&y<base.d.y)ys[ycount++]=y;
+		}
+		if(inset){
+			uint32_t x=right?base.d.x-inset:base.s.x+inset;
+			uint32_t y=bottom?base.d.y-inset:base.s.y+inset;
+			if(x>base.s.x&&x<base.d.x)xs[xcount++]=x;
+			if(y>base.s.y&&y<base.d.y)ys[ycount++]=y;
+		}
 	}
 	for(size_t index=0;index<safe_area->cutout_count;index++){
 		const display_cutout*cutout=&safe_area->cutouts[index];

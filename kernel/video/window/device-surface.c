@@ -226,6 +226,21 @@ void window_client_update_effective(
 	}
 }
 
+static int window_caps_dpi(
+	const display_mode*mode,uint32_t width_mm,uint32_t height_mm,
+	uint32_t*dpi_x,uint32_t*dpi_y
+){
+	uint64_t x,y;
+	if(!mode||!width_mm||!height_mm||!dpi_x||!dpi_y)return EINVAL;
+	x=((uint64_t)mode->width*254U+(uint64_t)width_mm*5U)/
+		((uint64_t)width_mm*10U);
+	y=((uint64_t)mode->height*254U+(uint64_t)height_mm*5U)/
+		((uint64_t)height_mm*10U);
+	if(!x||!y||x>UINT32_MAX||y>UINT32_MAX)return ERANGE;
+	*dpi_x=(uint32_t)x,*dpi_y=(uint32_t)y;
+	return 0;
+}
+
 /* The window's buffer as an answer: shared with the client to draw into. */
 static int window_reply_buffer(window_request*request,const window_staging*staging){
 	window_reply_uint(request,"stride",staging->stride);
@@ -269,19 +284,17 @@ int window_method_caps(window_request*request){
 	display_safe_area safe_area;
 	display_mode mode;
 	screen_info output_info;
-	screen*output=display_get_screen(windowdev->display);
-	int r=0;
-	if(!output)RET(ENODEV);
-	if(screen_get_info(output,&output_info)!=0||display_mode_current(windowdev->display,NULL,&mode)!=0)r=ENODEV;
-	else if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)r=EOVERFLOW;
-	display_put_screen(output);
-	if(r)return r;
+	int r;
+	if((r=display_get_output_snapshot(
+		windowdev->display,&safe_area,&mode,&output_info
+	))!=0)return r;
+	if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)return EOVERFLOW;
+	if(mode.width!=output_info.width||mode.height!=output_info.height)return ESTALE;
 	if(!display_get_physical_size(windowdev->display,&width_mm,&height_mm)&&
-		!display_get_dpi(windowdev->display,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+		!window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 	else width_mm=height_mm=dpi_x=dpi_y=0;
 	form_factor=window_form_factor_from_output(&windowdev->display->of);
-	if(!display_get_safe_area(windowdev->display,&safe_area)&&
-		!safe_area.invalid&&!display_safe_area_empty(&safe_area))
+	if(!safe_area.invalid&&!display_safe_area_empty(&safe_area))
 		features|=WINDOW_FEATURE_SAFE_AREA;
 	else display_safe_area_clear(&safe_area);
 	window_reply_uint(request,"features",features);

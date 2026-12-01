@@ -449,21 +449,45 @@ int display_get_safe_area(device*dev,display_safe_area*area){
 	return 0;
 }
 
-int display_get_safe_area_snapshot(
-	device*dev,display_safe_area*area,uint32_t*width,uint32_t*height
+int display_get_output_snapshot(
+	device*dev,display_safe_area*area,display_mode*mode,screen_info*info
 ){
 	display_device*display=display_from_device(dev);
 	uintn_t flags;
-	if(unlikely(!display||!area||!width||!height))RET(EINVAL);
+	int r=0;
+	if(unlikely(!display||!area||!mode||!info))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
-	if(unlikely(display->screen.width>UINT32_MAX||display->screen.height>UINT32_MAX)){
-		spinlock_unlock_irqrestore(&display->screen.lock,flags);
-		RET(EOVERFLOW);
+	if(unlikely(!display->registered||display->current_mode>=display->mode_count))r=ENODEV;
+	else if(unlikely(display->screen.changing))r=EBUSY;
+	else if(unlikely(!screen_check_locked(&display->screen)))r=EINVAL;
+	else{
+		*mode=display->modes[display->current_mode];
+		*info=(screen_info){
+			.buffer_size=display->screen.buffer_size,
+			.width=display->screen.width,
+			.height=display->screen.height,
+			.stride=display->screen.stride,
+			.format=display->screen.format,
+			.generation=display->screen.generation,
+			.frame=display->screen.frame,
+		};
+		*area=display->safe_area;
 	}
-	*area=display->safe_area;
-	*width=(uint32_t)display->screen.width;
-	*height=(uint32_t)display->screen.height;
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+int display_get_safe_area_snapshot(
+	device*dev,display_safe_area*area,uint32_t*width,uint32_t*height
+){
+	display_mode mode;
+	screen_info info;
+	int r;
+	if(unlikely(!area||!width||!height))RET(EINVAL);
+	if((r=display_get_output_snapshot(dev,area,&mode,&info))!=0)return r;
+	if(unlikely(info.width>UINT32_MAX||info.height>UINT32_MAX))RET(EOVERFLOW);
+	*width=(uint32_t)info.width;
+	*height=(uint32_t)info.height;
 	return 0;
 }
 
