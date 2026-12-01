@@ -172,7 +172,10 @@ system cannot be shown to need is still cheaper to run than to miss.
    or the cooling device cannot be unregistered (a reading in use gives
    `EBUSY`), and when the fan cannot be powered down (a switch or supply that
    will not cut, or a switchless, supplyless fan whose PWM will not stop); a
-   later remove retries. A registration failure unwinds the
+   later remove retries. A probe that fails after the fan runs and cannot
+   power it down marks its unwind pending (`remove_pending`, as gpio-keys
+   does), so the next remove finishes it rather than the resources and a
+   running fan being left behind. A registration failure unwinds the
    probe. Channels, as this hwmon core names them
    (`<prefix><number>_input`):
    - `fan1_input`: RPM (`HWMON_SENSOR_FAN`, number 1), present only with a
@@ -321,3 +324,11 @@ Flash raised finding 1; Luna raised it too, and findings 2 and 3.
 | 1 | A switch-plus-supply fan cannot restart after a failed fall | A failed cut that still leaves the fan unpowered records it stopped, so the next rise powers it (decision 5); tested with a fan that has both |
 | 2 | Probe unwind drives a switch line it does not own | A line whose claim fails is dropped at once (decision 2); tested with a line held elsewhere, never written |
 | 3 | A zero period leaks the PWM claim | A PWM that never got a usable period was never driven: cleanup releases it without trying to stop it; tested on a channel never applied before, then claimed by another fan |
+
+## Appendix G. A question raised with the review of revision 8 (GPT-6 Luna)
+
+Both reviews of revision 8 raised no must-fix. Luna asked whether a failed
+probe that cannot power the fan down strands its resources, since a failed
+probe gets no remove. It can, when a later probe step and the power-down
+both fail; the unwind is now left pending for the next remove (decision 7),
+tested with a taken hwmon name and a PWM that will not stop.
