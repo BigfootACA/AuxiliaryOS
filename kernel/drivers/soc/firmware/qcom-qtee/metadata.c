@@ -20,7 +20,7 @@ int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size){
 	if(r)goto destroy;
 	bound=true;
 	r=blk_crypto_readonly_start(v);
-	log_info("volatile metadata slot start r=%d",r);
+	log_debug("volatile metadata slot start r=%d",r);
 #if CONFIG_F2FS_FS
 	if(!r)r=f2fs_readonly_probe(&v->disk);
 #else
@@ -41,6 +41,6 @@ destroy:
 free:
 	crypto_memzero(v,sizeof(*v));
 	free(v);
-	log_info("metadata read-only continuation r=%d",r);
+	log_debug("metadata read-only continuation r=%d",r);
 	return r;
 }

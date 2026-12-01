@@ -12,7 +12,7 @@ static int invoke(qcom_qtee_session*s,const char*phase,uint32_t object,uint32_t 
 	int r;
 	s->phase=phase;
 	r=qcom_qtee_invoke(s,object,op,args,counts,&result);
-	log_info("phase=%s transport_r=%d object_valid=%u object_result=%d",phase,r,s->object_valid,result);
+	log_debug("phase=%s transport_r=%d object_valid=%u object_result=%d",phase,r,s->object_valid,result);
 	return r?:result?EREMOTEIO:0;
 }
 
@@ -59,12 +59,12 @@ int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb,const q
 	if(r||rpmb->stopped||s->stopped)goto out;
 	memset(args,0,sizeof(args));
 	args[0]=(qcom_qtee_arg){.data=(void*)name,.size=sizeof(name)-1U};
-	log_info("getAppObject name=%s RPMB writes=refused",name);
+	log_debug("getAppObject name=%s RPMB writes=refused",name);
 	r=invoke(s,"get-app-object",client,0,args,0x1001);
 	if(!r){
 		app=args[1].object;
 		if(!app)r=EPROTO;
-		else log_info("getAppObject succeeded; RPMB requests=%u reads=%u stopped=%u",rpmb->requests,rpmb->reads,rpmb->stopped);
+		else log_debug("getAppObject succeeded; RPMB requests=%u reads=%u stopped=%u",rpmb->requests,rpmb->reads,rpmb->stopped);
 	}
 	if(!r&&input&&!s->stopped&&!rpmb->stopped)r=qcom_keymint_gate(s,app,input);
 out:
@@ -78,6 +78,6 @@ out:
 	}
 	if(listener){cleanup=qcom_qtee_object_release(s->pool,listener);if(!r)r=cleanup;}
 	if(memory){cleanup=qcom_qtee_object_release(s->pool,memory);if(!r)r=cleanup;}
-	log_info("read-only app query r=%d RPMB requests=%u reads=%u stopped=%u",r,rpmb->requests,rpmb->reads,rpmb->stopped);
+	log_debug("read-only app query r=%d RPMB requests=%u reads=%u stopped=%u",r,rpmb->requests,rpmb->reads,rpmb->stopped);
 	return r;
 }

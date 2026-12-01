@@ -243,14 +243,14 @@ static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*r
 	*body_size=0;
 	crypto_memzero(response,QCOM_KEYMINT_LIMIT);
 	s->phase=phase(command);
-	log_info("sendCmd id=%#x request_bytes=%zu",command,used);
+	log_debug("sendCmd id=%#x request_bytes=%zu",command,used);
 	r=qcom_qtee_invoke(s,hal,0,args,0x11,&object);
 	bool completed=!r;
 	if(!r&&s->poisoned)r=ECANCELED;
 	if(!r&&object)r=EREMOTEIO;
 	if(!r)r=qcom_keymint_status(response,args[1].size,&status);
 	if(!r&&(s->stopped||s->poisoned))r=ECANCELED;
-	log_info("sendCmd id=%#x transport_r=%d object_result=%d status=%d status_valid=%u",command,r,object,status,status!=INT32_MIN);
+	log_debug("sendCmd id=%#x transport_r=%d object_result=%d status=%d status_valid=%u",command,r,object,status,status!=INT32_MIN);
 	if(!r)*body_size=qcom_qtee_read32((uint8_t*)response+4);
 	if(!r&&status)r=EREMOTEIO;
 	if(!s->poisoned&&(!s->stopped||completed)){
@@ -319,10 +319,10 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 		read_bytes(&c,&p,&n)||!n||c.at!=c.size)return EPROTO;
 	if(input->metadata){
 		if(n!=100U)return EPROTO;
-		log_info("storage conversion returned bytes=%zu; private metadata continuation",n);
+		log_debug("storage conversion returned bytes=%zu; private metadata continuation",n);
 		return input->metadata(input->metadata_data,p,n);
 	}
-	log_info("storage conversion returned bytes=%zu; output discarded",n);
+	log_debug("storage conversion returned bytes=%zu; output discarded",n);
 	return 0;
 }
 
@@ -354,16 +354,16 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 		else op->handle=0;
 	}
 	if(!r&&input->convert){
-		log_info("metadata decrypt authenticated bytes=%u; conversion probe",QCOM_KEYMINT_PLAIN_SIZE);
+		log_debug("metadata decrypt authenticated bytes=%u; conversion probe",QCOM_KEYMINT_PLAIN_SIZE);
 		r=convert_probe(s,hal,input,op);
 	}
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
-	if(!r&&!input->convert)log_info("metadata decrypt authenticated bytes=%u; output discarded",QCOM_KEYMINT_PLAIN_SIZE);
+	if(!r&&!input->convert)log_debug("metadata decrypt authenticated bytes=%u; output discarded",QCOM_KEYMINT_PLAIN_SIZE);
 	if(r&&op->handle&&!s->poisoned&&!s->stopped){
 		int cleanup=qcom_keymint_encode_operation(QCOM_KEYMINT_ABORT,input,op->handle,op->request,sizeof(op->request),&used);
 		if(!cleanup)cleanup=send_request(s,hal,QCOM_KEYMINT_ABORT,op->request,used,op->response,&body_size);
-		log_info("operation abort cleanup_r=%d; no retry",cleanup);
+		log_debug("operation abort cleanup_r=%d; no retry",cleanup);
 	}
 out:
 	crypto_memzero(&policy,sizeof(policy));
@@ -396,9 +396,9 @@ int qcom_keymint_gate(qcom_qtee_session*s,uint32_t app,const qcom_keymint_input*
 	if(!r)r=send(s,hal,QCOM_KEYMINT_CHARACTERISTICS,input);
 	if(!r){
 		for(unsigned level=0;level<2;level++)for(unsigned i=0;i<policy.count[level];i++)
-			log_info("authenticated characteristic level=%u tag=%#x",level,policy.tags[level][i]);
-		log_info("characteristics authenticated; policy_allowed=%u",policy.decrypt_allowed);
-		if(!input->decrypt)log_info("characteristics gate complete; no operation started");
+			log_debug("authenticated characteristic level=%u tag=%#x",level,policy.tags[level][i]);
+		log_debug("characteristics authenticated; policy_allowed=%u",policy.decrypt_allowed);
+		if(!input->decrypt)log_debug("characteristics gate complete; no operation started");
 		if(input->decrypt){
 			qcom_keymint_operation*operation=NULL;
 			if(!policy.decrypt_allowed){r=EPERM;goto out;}

@@ -267,7 +267,7 @@ int qcom_qtee_pool_callback(qcom_qtee_pool*p,void*message,size_t size){
 		if(!mem||!mem->refs||mem->kind!=RAM_IMAGE)r=EPROTO;
 		else{
 			r=o->dispatch(o->data,mem->buffer.data,mem->length);
-			log_info("listener service=rpmb dispatch_r=%d",r);
+			log_debug("listener service=rpmb dispatch_r=%d",r);
 			if(!r){
 				qcom_qtee_refuse_callback(message,size);
 				qcom_qtee_write32(m+28,4);

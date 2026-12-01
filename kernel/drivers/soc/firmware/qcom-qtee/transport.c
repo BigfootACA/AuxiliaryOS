@@ -72,7 +72,7 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 			if(r)session->poisoned=true;
 			return r;
 		}
-		if(response.result[0]==3)log_info("callback object=%#x operation=%#x counts=%#x dispatch=%u",
+		if(response.result[0]==3)log_debug("callback object=%#x operation=%#x counts=%#x dispatch=%u",
 			qcom_qtee_read32((uint8_t*)session->out.data+4),qcom_qtee_read32((uint8_t*)session->out.data+8),
 			qcom_qtee_read32((uint8_t*)session->out.data+12),!!session->pool);
 		if(response.result[0]!=3||session->stopped||session->callback_replies>=8||(session->pool&&session->callbacks>=256)){

@@ -47,7 +47,7 @@ static int native_alloc_size(void*data,size_t size,qcom_qtee_buffer*buffer){
 		step="bridge";
 		r=qcom_scm_shm_bridge_create_region(buffer->address,buffer->size,&buffer->bridge);
 	}
-	log_info("phase=%s step=%s r=%d bridge_enabled=%u bytes=%zu",phase,step,r,native->scm->shm_bridge_enabled,buffer->size);
+	log_debug("phase=%s step=%s r=%d bridge_enabled=%u bytes=%zu",phase,step,r,native->scm->shm_bridge_enabled,buffer->size);
 	if(r){
 		dma_free_coherent(native->scm->dev,buffer->size,buffer->data,buffer->address);
 		*buffer=(qcom_qtee_buffer){0};
@@ -66,7 +66,7 @@ static int native_free(void*data,qcom_qtee_buffer*buffer){
 	int r;
 	if(buffer->shared){
 		r=qcom_scm_shm_bridge_delete(buffer->bridge);
-		log_info("phase=%s unshare_r=%d",buffer==&native->session.in?"in-free":"out-free",r);
+		log_debug("phase=%s unshare_r=%d",buffer==&native->session.in?"in-free":"out-free",r);
 		if(r)return r;
 	}
 	crypto_memzero(buffer->data,buffer->size);
@@ -92,7 +92,7 @@ static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 	dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
 	if(s->pool){int sync=qcom_qtee_pool_sync(s->pool,native_sync,data,false);if(!r)r=sync;}
-	log_info("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
+	log_debug("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
 		s->phase?:"unknown",desc->owner,desc->svc,desc->cmd,r,!r,
 		(unsigned long long)result->result[0],(unsigned long long)result->result[1],(unsigned long long)result->result[2]);
 	return r;
@@ -149,7 +149,7 @@ static void qcom_qtee_query_init(void){
 		if(native->metadata.disk)blk_disk_put(native->metadata.disk);
 		free(native);log_error("SCM is unavailable");return;
 	}
-	log_info("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
+	log_debug("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
 		query,native->scm->convention,native->scm->shm_bridge_enabled,native->scm->shm_bridge_vmid);
 	r=qcom_qtee_session_open(&native->session,&native_ops,native);
 	if(r)goto out;
@@ -168,9 +168,9 @@ static void qcom_qtee_query_init(void){
 		else log_error("version query stopped: %s",strerror(r));
 	}
 	if(strcmp(query,"qtee")&&!native->session.poisoned){
-		log_info("lookup name=%s bytes=%zu image_source=none",QCOM_QTEE_KEYMINT_NAME,sizeof(QCOM_QTEE_KEYMINT_NAME)-1U);
+		log_debug("lookup name=%s bytes=%zu image_source=none",QCOM_QTEE_KEYMINT_NAME,sizeof(QCOM_QTEE_KEYMINT_NAME)-1U);
 		r=qcom_qtee_keymint_lookup(&native->session,&app_id);
-		if(!r)log_info("loaded keymint TA id=%u; no TA command issued",app_id);
+		if(!r)log_debug("loaded keymint TA id=%u; no TA command issued",app_id);
 		else if(r==ENOENT)log_warn("keymint TA is not loaded; stopping");
 	}
 out:

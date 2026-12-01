@@ -55,7 +55,7 @@ int qcom_keymint_read_input(qcom_keymint_input*input,bool decrypt){
 	if((r=number("qcom_qtee.os_version",&input->os_version))||
 		(r=number("qcom_qtee.os_patch",&input->os_patch))||
 		(r=number("qcom_qtee.vendor_patch",&input->vendor_patch)))goto out;
-	log_info("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",input->os_version,input->os_patch,input->vendor_patch);
+	log_debug("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",input->os_version,input->os_patch,input->vendor_patch);
 	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW|FILE_URL);
 	if(r)goto out;
 	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
@@ -78,7 +78,7 @@ int qcom_keymint_read_input(qcom_keymint_input*input,bool decrypt){
 	r=crypto_hash_update(hash,prefix,sizeof(prefix));
 	if(!r)r=crypto_hash_update(hash,discardable,size);
 	if(!r)r=crypto_hash_final(hash,input->appid,sizeof(input->appid));
-	if(!r)log_info("metadata input read-only path=%s blob_bytes=%zu",path,input->blob_size);
+	if(!r)log_debug("metadata input read-only path=%s blob_bytes=%zu",path,input->blob_size);
 out:
 	if(hash)crypto_hash_free(hash);
 	if(discardable){crypto_memzero(discardable,16384);free(discardable);}
