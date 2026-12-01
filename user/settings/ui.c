@@ -1488,7 +1488,8 @@ static void settings_page_wifi(lv_obj_t*root){
 	);
 	(void)aux_m3_section(page,_("Networks"));
 	list=aux_m3_list(page);
-	if(wifi->scanning){
+	/* Earlier results stay listed while a scan runs. */
+	if(wifi->scanning&&(!wifi->results_valid||!wifi->count)){
 		(void)settings_static_item(list,LV_SYMBOL_REFRESH,_("Scanning..."),NULL);
 	}else if(!wifi->results_valid){
 		(void)settings_static_item(list,LV_SYMBOL_WIFI,_("No scan results"),

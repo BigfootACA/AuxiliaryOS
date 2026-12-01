@@ -286,6 +286,9 @@ static void mock_services_close(void){
 	services_mock_state.bus=-1;
 }
 
+/* The radio's State says a scan is running. */
+static bool mock_wifi_scanning;
+
 static void mock_wifi_publish(
 	const char*state_text,const char*authentication,bool authorized,int error
 ){
@@ -296,7 +299,7 @@ static void mock_wifi_publish(
 	ipcbus_value_set(state,"ifname",ipcbus_value_string("wlan0"));
 	ipcbus_value_set(state,"authorized",ipcbus_value_bool(authorized));
 	ipcbus_value_set(state,"claimed",ipcbus_value_bool(false));
-	ipcbus_value_set(state,"scanning",ipcbus_value_bool(false));
+	ipcbus_value_set(state,"scanning",ipcbus_value_bool(mock_wifi_scanning));
 	ipcbus_value_set(failure,"code",ipcbus_value_int(error));
 	ipcbus_value_set(state,"last_error",failure);
 	ipcbus_value_set(state,"ssid_hex",ipcbus_value_string("486f6d65206e6574776f726b"));
@@ -1762,6 +1765,18 @@ static void test_window(void){
 	aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(!accessible_contains("Connection error"),
 		"a recovered connection clears the error row");
+	mock_wifi_scanning=true;
+	mock_publish_wifi("connected",0);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessible_contains("Scanning...")&&accessible_contains("WPA3 network"),
+		"earlier results stay listed while a scan runs");
+	mock_wifi_scanning=false;
+	mock_publish_wifi("connected",0);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(press_prefix(window,"WPA3 network")&&
 		window_fake_accessibility_find(&window_mock,"1 to 255 bytes",
 			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&escape_to_home(window),
