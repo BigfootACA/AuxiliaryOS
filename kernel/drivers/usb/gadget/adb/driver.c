@@ -79,6 +79,8 @@ static int adb_counters_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)ipcbus_write_int(w,state->wake_latency_ms);
 	ipcbus_write_key(w,"wake_max_latency_ms");
 	(void)ipcbus_write_int(w,state->wake_max_latency_ms);
+	ipcbus_write_key(w,"late_writes_dropped");
+	(void)ipcbus_write_int(w,state->late_writes_dropped);
 	(void)ipcbus_write_map_end(w);
 	return 0;
 }
@@ -195,7 +197,7 @@ static bool adb_write_cancelled(adb_state *state, uint32_t command,
 		adb_session *s = &state->sessions[i];
 
 		if (s->active && s->local_id == local && s->remote_id == remote)
-			return s->stopped;
+			return s->stopped || s->close_requested;
 	}
 	return true;
 }
@@ -219,7 +221,11 @@ int adb_send_prepared(adb_state *state, uint32_t command, uint32_t arg0,
 	bool start;
 	uintn_t flags;
 	uint8_t *retired;
-	uint64_t waited = 0;
+	uint64_t waited = 0, deadline;
+
+	deadline = timer_read_milliseconds() + ADB_IO_TIMEOUT_MS;
+	if (deadline < ADB_IO_TIMEOUT_MS)
+		deadline = UINT64_MAX;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (state->tx_count >= ADB_TX_QUEUE_DEPTH && state->configured &&
 	       !state->transport_error &&
@@ -228,8 +234,14 @@ int adb_send_prepared(adb_state *state, uint32_t command, uint32_t arg0,
 
 		if (!waited)
 			waited = timer_read_milliseconds();
-		r = sched_handoff_wait(&state->changed, &state->tx_lock,
-				       &flags, 0);
+		uint64_t now = timer_read_milliseconds();
+
+		if (now >= deadline) {
+			r = ETIMEDOUT;
+		} else {
+			r = sched_handoff_wait(&state->changed, &state->tx_lock,
+				       &flags, deadline - now);
+		}
 		if (r) {
 			spinlock_unlock_irqrestore(&state->tx_lock, flags);
 			free(copy);
@@ -300,10 +312,18 @@ int adb_submit_wrte(adb_session *s, const void *data, size_t length)
 			    adb_checksum(copy, length);
 	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
 	int r = 0;
+	uint64_t start = timer_read_milliseconds();
 
-	while (s->next_write && !s->stopped && state->configured && !state->transport_error && !r)
-		r = sched_handoff_wait(&state->changed, &state->tx_lock, &flags, 0);
-	if (r || s->stopped || !state->configured || state->transport_error) {
+	while (s->next_write && !s->stopped && !s->close_requested &&
+	       state->configured && !state->transport_error && !r) {
+		uint64_t elapsed = timer_read_milliseconds() - start;
+
+		r = elapsed >= ADB_IO_TIMEOUT_MS ? ETIMEDOUT :
+			sched_handoff_wait(&state->changed, &state->tx_lock, &flags,
+					   ADB_IO_TIMEOUT_MS - elapsed);
+	}
+	if (r || s->stopped || s->close_requested || !state->configured ||
+	    state->transport_error) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		free(copy);
 		return r ? r : ESHUTDOWN;

@@ -229,6 +229,7 @@ struct adb_session {
 	bool active;
 	bool stopped;
 	bool stopped_by_unroot;
+	bool close_requested;
 	bool finished;
 	bool waiting_ack;
 	uint8_t *next_write;
@@ -237,6 +238,8 @@ struct adb_session {
 	bool opening;
 	bool reserved;
 	bool root;
+	bool input_closed;
+	unsigned int late_writes_dropped;
 };
 typedef struct adb_session adb_session;
 
@@ -327,6 +330,7 @@ struct adb_state {
 	uint64_t rx_max_request_latency_ms;
 	uint64_t wake_latency_ms;
 	uint64_t wake_max_latency_ms;
+	uint64_t late_writes_dropped;
 	bool queue_error;
 	int rx_error;
 	ipcbus_kproperty*counters_property;
@@ -334,6 +338,7 @@ struct adb_state {
 
 /* Receive-path stalls longer than this are logged with their cause. */
 #define ADB_STALL_MS 1000U
+#define ADB_IO_TIMEOUT_MS 5000U
 typedef struct adb_state adb_state;
 
 static_assert(sizeof(adb_message) == 24, "ADB message size mismatch");
@@ -360,6 +365,9 @@ void adb_protocol_reset(adb_state *state);
 void adb_sessions_stop(adb_state *state);
 bool adb_session_stopped(adb_session *session);
 bool adb_session_stopped_by_unroot(adb_session *session);
+bool adb_session_close_requested(adb_session *session);
+bool adb_session_input_pending(adb_session *session);
+void adb_session_input_closed(adb_session *session);
 int adb_stream_read(adb_session *session, void *data, size_t capacity,
 		    size_t *used, bool wait);
 int adb_stream_write(adb_session *session, const void *data, size_t length);

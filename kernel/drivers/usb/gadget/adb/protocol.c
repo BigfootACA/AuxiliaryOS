@@ -30,6 +30,19 @@ static void adb_unroot_test_hook(adb_state *state, adb_session *account,
 static void adb_unroot_test_notify(adb_state *state);
 #endif
 
+static adb_session *adb_find_closed_session(adb_state *state, uint32_t local,
+					    uint32_t remote)
+{
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *s = &state->sessions[i];
+
+		if (s->active && s->close_requested && s->local_id == local &&
+		    s->remote_id == remote)
+			return s;
+	}
+	return NULL;
+}
+
 int adb_protocol_authorized(adb_state *state)
 {
 	static const char banner[] =
@@ -68,14 +81,51 @@ bool adb_session_stopped_by_unroot(adb_session *s)
 	return stopped;
 }
 
-static int adb_session_wait(adb_session *s, uintn_t *flags)
+bool adb_session_close_requested(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	bool requested = s->close_requested;
+
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return requested;
+}
+
+bool adb_session_input_pending(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	bool pending = s->consumed < s->received;
+
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return pending;
+}
+
+void adb_session_input_closed(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+
+	s->input_closed = true;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+}
+
+static int adb_session_wait_timeout(adb_session *s, uintn_t *flags,
+					uint64_t timeout_ms)
 {
 	adb_state *state = s->state;
 
-	if (s->stopped || !state->configured || state->transport_error)
+	if (s->stopped || s->close_requested || !state->configured ||
+	    state->transport_error)
 		return ESHUTDOWN;
 	/* A session waiting on the host must not hold up an OS handoff. */
-	return sched_handoff_wait(&state->changed, &state->tx_lock, flags, 0);
+	return sched_handoff_wait(&state->changed, &state->tx_lock, flags,
+				 timeout_ms);
+}
+
+static int adb_session_wait(adb_session *s, uintn_t *flags)
+{
+	return adb_session_wait_timeout(s, flags, 0);
 }
 
 int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
@@ -121,9 +171,14 @@ int adb_stream_flush(adb_session *s)
 	adb_state *state = s->state;
 	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
 	int r = 0;
+	uint64_t start = timer_read_milliseconds();
 
-	while (s->waiting_ack && !r)
-		r = adb_session_wait(s, &flags);
+	while (s->waiting_ack && !r) {
+		uint64_t elapsed = timer_read_milliseconds() - start;
+
+		r = elapsed >= ADB_IO_TIMEOUT_MS ? ETIMEDOUT :
+			adb_session_wait_timeout(s, &flags, ADB_IO_TIMEOUT_MS - elapsed);
+	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	return r;
 }
@@ -364,9 +419,11 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	adb_session *s;
 	uint8_t *input = NULL;
 	uint8_t *next = NULL;
+	uint8_t *cancelled = NULL;
 	size_t next_length = 0;
 	uint32_t checksum = 0;
 	uintn_t flags;
+	bool defer_close_reply = false;
 	int r = 0;
 
 	if (command == ADB_COMMAND_CNXN) {
@@ -422,6 +479,18 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	s = adb_find_session(state, local, remote, command == ADB_COMMAND_OKAY ||
 				     command == ADB_COMMAND_CLSE);
 	if (!s) {
+		if ((command == ADB_COMMAND_WRTE || command == ADB_COMMAND_OKAY) &&
+		    adb_find_closed_session(state, local, remote)) {
+			adb_session *closed = adb_find_closed_session(state, local, remote);
+
+			if (command == ADB_COMMAND_WRTE)
+				closed->state->late_writes_dropped++;
+			if (command == ADB_COMMAND_WRTE)
+				closed->late_writes_dropped++;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			free(input);
+			return 0;
+		}
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		free(input);
 		return command == ADB_COMMAND_CLSE ?
@@ -443,9 +512,34 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		break;
 	case ADB_COMMAND_CLSE:
 		s->opening = false;
-		s->stopped = true;
+		s->waiting_ack = false;
+		cancelled = s->next_write;
+		s->next_write = NULL;
+		if (s->worker && !s->finished && s->destination &&
+		    (!strncmp(s->destination, "shell", 5) ||
+		     !strncmp(s->destination, "exec:", 5))) {
+			s->close_requested = true;
+			defer_close_reply = true;
+		} else {
+			s->stopped = true;
+		}
 		break;
 	case ADB_COMMAND_WRTE:
+		if (s->close_requested || s->input_closed || s->finished) {
+			/* A late tail may still be drained; drop it if one is active. */
+			if (s->finished || s->input_closed || s->received) {
+				s->state->late_writes_dropped++;
+				s->late_writes_dropped++;
+			} else if (length) {
+				uint8_t *previous = s->input;
+
+				s->input = input;
+				input = previous;
+				s->received = length;
+				s->consumed = 0;
+			}
+			break;
+		}
 		if (s->received) {
 			r = EPROTO;
 			break;
@@ -464,6 +558,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		break;
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	free(cancelled);
 	free(input);
 	if (next) {
 		r = adb_send_prepared(state, ADB_COMMAND_WRTE, local, remote,
@@ -476,7 +571,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		}
 	}
 	wait_queue_wake_all(&state->changed);
-	if (!r && command == ADB_COMMAND_CLSE)
+	if (!r && command == ADB_COMMAND_CLSE && !defer_close_reply)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,
 					 NULL, 0);
 	if (!r && command == ADB_COMMAND_WRTE && !length)
@@ -658,9 +753,14 @@ int adb_service_worker(void *argument)
 		r = adb_sync_service(s);
 	else
 		r = adb_shell_service(s);
-	if (!adb_session_stopped(s))
+	if (!adb_session_stopped(s)) {
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		s->close_requested = true;
+		s->input_closed = true;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		(void)adb_queue_message(state, ADB_COMMAND_CLSE, s->local_id,
 					s->remote_id, NULL, 0);
+	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->finished = true;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);

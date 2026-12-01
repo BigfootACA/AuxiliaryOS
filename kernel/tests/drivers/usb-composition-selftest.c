@@ -6,6 +6,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/ipc/ipcbus.h>
@@ -643,6 +644,18 @@ static dwc3_request*wait_transfer(composition_model*m,dwc3_ep*ep){
 		if(request)return request;
 		if(selftest_wait_completion(&m->transfer_ready[ep->physical]))return NULL;
 	}
+}
+
+static dwc3_request*wait_transfer_limited(composition_model*m,dwc3_ep*ep){
+	dwc3_gadget*g=&m->controller;
+	for(unsigned i=0;i<200;i++){
+		uintn_t flags=spinlock_lock_irqsave(&g->lock);
+		dwc3_request*request=ep->active;
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		if(request)return request;
+		task_msleep(10);
+	}
+	return NULL;
 }
 
 static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_t actual){
@@ -1393,6 +1406,301 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 	return good;
 }
 
+static bool model_adb_send(composition_model*m,dwc3_ep*out,uint32_t command,
+	uint32_t local,uint32_t remote,const void*data,size_t length){
+	adb_message message={
+		.command=usb_cpu_to_le32(command),.arg0=usb_cpu_to_le32(local),
+		.arg1=usb_cpu_to_le32(remote),.data_length=usb_cpu_to_le32(length),
+		.magic=usb_cpu_to_le32(~command),
+	};
+	if(!wait_transfer_limited(m,out)||!finish_transfer(m,out,&message,sizeof(message)))return false;
+	const uint8_t*at=data;
+	while(length){
+		dwc3_request*request=wait_transfer_limited(m,out);
+		size_t chunk;
+		if(!request||!request->request.length)return false;
+		chunk=MIN(length,(size_t)request->request.length);
+		if(!finish_transfer(m,out,at,chunk))return false;
+		at+=chunk;length-=chunk;
+	}
+	return true;
+}
+
+static bool model_adb_receive_header(composition_model*m,dwc3_ep*in,
+	adb_message*message){
+	dwc3_request*request=wait_transfer_limited(m,in);
+	if(!request||request->request.length!=sizeof(*message))return false;
+	memcpy(message,request->request.buf,sizeof(*message));
+	return finish_transfer(m,in,NULL,sizeof(*message));
+}
+
+static bool model_adb_discard_payload(composition_model*m,dwc3_ep*in,
+	size_t length){
+	while(length){
+		dwc3_request*request=wait_transfer_limited(m,in);
+		size_t chunk;
+		if(!request||!request->request.length)return false;
+		chunk=MIN(length,(size_t)request->request.length);
+		if(!finish_transfer(m,in,NULL,chunk))return false;
+		length-=chunk;
+	}
+	return true;
+}
+
+static bool model_adb_open(composition_model*m,dwc3_ep*out,dwc3_ep*in,
+	uint32_t host_id,const char*destination,uint32_t*device_id){
+	adb_message reply;
+	if(!model_adb_send(m,out,ADB_COMMAND_OPEN,host_id,0,destination,
+			strlen(destination)+1U)||!model_adb_receive_header(m,in,&reply))
+		return false;
+	if(usb_get_le32(&reply.command)!=ADB_COMMAND_OKAY||
+	   usb_get_le32(&reply.arg1)!=host_id||usb_get_le32(&reply.data_length))
+		return false;
+	*device_id=usb_get_le32(&reply.arg0);
+	return *device_id!=0;
+}
+
+static bool model_adb_wait_close(composition_model*m,dwc3_ep*out,dwc3_ep*in,
+	uint32_t host_id,uint32_t device_id,bool require_ack){
+	bool acknowledged=false;
+	for(;;){
+		adb_message reply;
+		uint32_t command,local,remote;
+		if(!model_adb_receive_header(m,in,&reply))return false;
+		command=usb_get_le32(&reply.command);
+		local=usb_get_le32(&reply.arg0);
+		remote=usb_get_le32(&reply.arg1);
+		if(local!=device_id||remote!=host_id)return false;
+		if(!model_adb_discard_payload(m,in,usb_get_le32(&reply.data_length)))
+			return false;
+		if(command==ADB_COMMAND_OKAY){
+			acknowledged=true;
+			continue;
+		}
+		if(command==ADB_COMMAND_CLSE)
+			return !require_ack || acknowledged;
+		if(command!=ADB_COMMAND_WRTE||
+		   !model_adb_send(m,out,ADB_COMMAND_OKAY,host_id,device_id,NULL,0))
+			return false;
+	}
+}
+
+static bool model_adb_wait_input_closed(adb_state*state,uint32_t host_id){
+	uint64_t deadline=timer_read_milliseconds()+500;
+	for(;;){
+		bool closed=false;
+		uintn_t flags=spinlock_lock_irqsave(&state->tx_lock);
+		for(unsigned int i=0;i<ADB_MAX_SESSIONS;i++){
+			adb_session*s=&state->sessions[i];
+			if(s->active&&s->remote_id==host_id){
+				closed=s->input_closed;
+				break;
+			}
+		}
+		spinlock_unlock_irqrestore(&state->tx_lock,flags);
+		if(closed)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+}
+
+static uint64_t model_adb_late_writes(adb_state*state){
+	uintn_t flags=spinlock_lock_irqsave(&state->tx_lock);
+	uint64_t count=state->late_writes_dropped;
+
+	spinlock_unlock_irqrestore(&state->tx_lock,flags);
+	return count;
+}
+
+static bool model_adb_wait_late_writes(adb_state*state,uint64_t expected){
+	uint64_t start=timer_read_milliseconds();
+
+	do{
+		if(model_adb_late_writes(state)>=expected)return true;
+		task_msleep(1);
+	}while(timer_read_milliseconds()-start<500);
+	return false;
+}
+
+static void model_adb_remove_file(const char*path){
+	file*file=NULL;
+	if(!file_open(NULL,&file,path,FILE_READ)){
+		(void)file_remove(file);
+		file_unref(file);
+	}
+}
+
+static bool model_adb_file_matches(const char*path,const uint8_t*expected,
+	size_t length){
+	file*file=NULL;
+	uint8_t*actual=NULL;
+	size_t size=0,got=0;
+	bool good=false;
+	if(!file_open(NULL,&file,path,FILE_READ)){
+		actual=malloc(length);
+		good=actual&&length&&!file_get_size(file,&size)&&size==length&&
+			!file_read(file,actual,length,&got)&&got==length&&
+			!memcmp(actual,expected,length);
+	}
+	if(file){
+		(void)file_remove(file);
+		file_unref(file);
+	}
+	free(actual);
+	return good;
+}
+
+static int adb_close_drain_selftest(void){
+	static const char path[]="/tmp/adb-close-drain-selftest";
+	static const char slow_command[]="exec:sleep 1; cat > /tmp/adb-close-drain-selftest";
+	static const char closed_command[]="exec:exec 1>&- 2>&-; cat > /tmp/adb-close-drain-selftest";
+	static const char output_command[]="exec:printf x; sleep 1; cat > /tmp/adb-close-drain-selftest";
+	static const char early_command[]="exec:sleep 1; exit 0";
+	static const char stdin_closed_command[]="shell,v2,raw:sleep 1; exit 0";
+	static const uint8_t close_stdin[]={4,0,0,0,0};
+	static const char descendant_command[]="exec:sleep 2 & exit 0";
+	composition_model*m=zalloc(sizeof(*m));
+	usb_function*f;
+	adb_state*state;
+	dwc3_ep*out,*in;
+	uint8_t*payload=NULL;
+	uint32_t device_id;
+	const char*scenario="setup";
+	const size_t length=128U*1024U+123U;
+	bool good=false;
+	int r;
+	if(!m)return ENOMEM;
+	model_init(m);
+	model_adb_remove_file(path);
+	if((r=usb_composite_set_functions("adb")))goto done;
+	if((r=usb_add_gadget_udc(&m->dev,&m->controller.gadget)))goto done;
+	if(!enumerate(m,1)){r=EIO;goto detach;}
+	test_adb_cnxn(m,0);
+	f=model_function(m,"adb");
+	if(!f){r=ENODEV;goto detach;}
+	state=f->private;
+	out=dwc3_ep_from_usb(f->endpoints[0]);
+	in=dwc3_ep_from_usb(f->endpoints[1]);
+	payload=malloc(length);
+	if(!payload){r=ENOMEM;goto detach;}
+	for(size_t i=0;i<length;i++)payload[i]=(uint8_t)(i^(i>>7)^(i>>13));
+	scenario="blocked shell input";
+	if(!model_adb_open(m,out,in,41,slow_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,41,device_id,payload,length)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,41,device_id,NULL,0)||
+	   !model_adb_wait_close(m,out,in,41,device_id,true)||
+	   !model_adb_file_matches(path,payload,length)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="input arriving after CLSE";
+	if(!model_adb_open(m,out,in,43,early_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,43,device_id,NULL,0)||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,43,device_id,payload,4)||
+	   !model_adb_wait_close(m,out,in,43,device_id,false)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="input after completed close";
+	uint64_t late_before=model_adb_late_writes(state);
+	if(!model_adb_open(m,out,in,47,early_command,&device_id)){
+		r=EIO;
+		goto detach;
+	}
+	if(!model_adb_wait_close(m,out,in,47,device_id,false) ||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,47,device_id,payload,4) ||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,47,device_id,payload+4,4) ||
+	   !model_adb_wait_late_writes(state,late_before+2) ||
+	   !model_adb_open(m,out,in,48,closed_command,&device_id) ||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,48,device_id,NULL,0) ||
+	   !model_adb_wait_close(m,out,in,48,device_id,false)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="input after stdin closed";
+	late_before=model_adb_late_writes(state);
+	if(!model_adb_open(m,out,in,49,stdin_closed_command,&device_id) ||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,49,device_id,close_stdin,sizeof(close_stdin)) ||
+	   !model_adb_wait_input_closed(state,49) ||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,49,device_id,payload+4,4) ||
+	   !model_adb_wait_late_writes(state,late_before+1) ||
+	   !model_adb_wait_close(m,out,in,49,device_id,false) ||
+	   !model_adb_open(m,out,in,50,closed_command,&device_id) ||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,50,device_id,NULL,0) ||
+	   !model_adb_wait_close(m,out,in,50,device_id,false)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="drain after stdout and stderr closed";
+	if(!model_adb_open(m,out,in,44,closed_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,44,device_id,payload,length)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,44,device_id,NULL,0)||
+	   !model_adb_wait_close(m,out,in,44,device_id,true)||
+	   !model_adb_file_matches(path,payload,length)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="drain while output awaits ACK";
+	if(!model_adb_open(m,out,in,45,output_command,&device_id)){
+		r=EIO;
+		goto detach;
+	}
+	{
+		adb_message output_reply;
+
+		if(!model_adb_receive_header(m,in,&output_reply) ||
+		   usb_get_le32(&output_reply.command)!=ADB_COMMAND_WRTE ||
+		   usb_get_le32(&output_reply.arg0)!=device_id ||
+		   usb_get_le32(&output_reply.arg1)!=45 ||
+		   !model_adb_discard_payload(m,in,
+					 usb_get_le32(&output_reply.data_length)) ||
+		   !model_adb_send(m,out,ADB_COMMAND_WRTE,45,device_id,payload,length)||
+		   !model_adb_send(m,out,ADB_COMMAND_CLSE,45,device_id,NULL,0)||
+		   !model_adb_wait_close(m,out,in,45,device_id,true)||
+		   !model_adb_file_matches(path,payload,length)){
+			r=EIO;
+			goto detach;
+		}
+	}
+	scenario="child exit during drain";
+	if(!model_adb_open(m,out,in,42,early_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,42,device_id,payload,8192)){
+		r=EIO;
+		goto detach;
+	}
+	if(!model_adb_send(m,out,ADB_COMMAND_CLSE,42,device_id,NULL,0)||
+	   !model_adb_wait_close(m,out,in,42,device_id,true)){
+		r=EIO;
+		goto detach;
+	}
+	scenario="descendant left shell pipes open";
+	if(!model_adb_open(m,out,in,46,descendant_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_WRTE,46,device_id,payload,4)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,46,device_id,NULL,0)||
+	   !model_adb_wait_close(m,out,in,46,device_id,false)){
+		r=EIO;
+		goto detach;
+	}
+	good=true;
+	r=0;
+detach:
+	if(m->controller.gadget.registered)(void)usb_del_gadget_udc(&m->controller.gadget);
+	(void)dwc3_stop_event_worker(&m->controller);
+	(void)usb_composite_set_functions("adb");
+done:
+	model_adb_remove_file(path);
+	free(payload);
+	free(m);
+	if(r)
+		log_error("ADB close drain scenario failed: %s",scenario);
+	log_info("ADB close drain self test: %s",good?"passed":"failed");
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(adb_close_drain,"adb-close-drain",
+	"ADB drains queued input before CLSE",adb_close_drain_selftest,
+	SELFTEST_EXPLICIT);
+
 static bool expect_lun_changed(ipcbus_kconn*conn){
 	struct ipcbus_recv_ent entry;
 	size_t count=0;
@@ -1663,17 +1971,6 @@ done:
 }
 
 REGISTER_DRIVER_SELFTEST(usb_composition,"usb-composition","USB composition self test",composition_selftest,SELFTEST_DEFAULT);
-
-static bool model_adb_send(composition_model*m,dwc3_ep*out,uint32_t cmd,
-	uint32_t local,uint32_t remote,const void*data,size_t length){
-	adb_message header={
-		.command=usb_cpu_to_le32(cmd),.arg0=usb_cpu_to_le32(local),
-		.arg1=usb_cpu_to_le32(remote),.data_length=usb_cpu_to_le32(length),
-		.magic=usb_cpu_to_le32(~cmd),
-	};
-	return wait_transfer(m,out)&&finish_transfer(m,out,&header,sizeof(header))&&
-		(!length||(wait_transfer(m,out)&&finish_transfer(m,out,data,length)));
-}
 
 static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 	char command[96];

@@ -61,6 +61,18 @@ static int adb_shell_wait(adb_session *s, file *out, file *err, file *in,
 	return wait_queue_sleep_prepared();
 }
 
+static bool adb_shell_child_exited(task *child)
+{
+	bool exited;
+
+	if (!child)
+		return true;
+	sched_lock_acquire();
+	exited = child->state == TASK_ZOMBIE || child->state == TASK_DEAD;
+	sched_lock_release();
+	return exited;
+}
+
 int adb_shell_service(adb_session *s)
 {
 	char *command = strchr(s->destination, ':');
@@ -81,6 +93,7 @@ int adb_shell_service(adb_session *s)
 	char window[64];
 	size_t window_used = 0;
 	bool v2 = false, pty, stdout_done = false, stderr_done = false;
+	bool child_exited = false, output_quiet_after_exit = false;
 	uint8_t channel = 0;
 	int r = ENOTSUP, code = 1;
 	bool joined = false;
@@ -207,8 +220,14 @@ int adb_shell_service(adb_session *s)
 	file_unref(child_err);
 	child_in = child_out = child_err = NULL;
 	stderr_done = !error;
-	while (!adb_session_stopped(s) && !(stdout_done && stderr_done)) {
+	while (!adb_session_stopped(s) &&
+	       (!(stdout_done && stderr_done) ||
+		(child && !adb_shell_child_exited(child)) ||
+		(input && (pending || adb_session_input_pending(s))))) {
+		bool closing = adb_session_close_requested(s);
 		bool progress = false;
+
+		r = 0;
 
 		if (!pending && input) {
 			if (v2 && !remaining) {
@@ -238,6 +257,7 @@ int adb_shell_service(adb_session *s)
 						} else {
 							file_unref(input);
 							input = NULL;
+							adb_session_input_closed(s);
 						}
 					}
 				}
@@ -290,11 +310,18 @@ int adb_shell_service(adb_session *s)
 				file_unref(input);
 				input = NULL;
 				pending = 0;
+				adb_session_input_closed(s);
 			} else if (!r) {
 				position += used;
 				pending -= used;
 				progress |= used != 0;
 			}
+		}
+		if (closing && input && !pending && !adb_session_input_pending(s)) {
+			file_unref(input);
+			input = NULL;
+			adb_session_input_closed(s);
+			progress = true;
 		}
 		for (unsigned int i = 0; i < 2; i++) {
 			file *source = i ? error : output;
@@ -314,10 +341,17 @@ int adb_shell_service(adb_session *s)
 				}
 				if (r && r != EAGAIN && r != EINTR && !(pty && r == EIO))
 					goto done;
-				r = adb_shell_output(s, v2, i ? 2 : 1, out,
+				if (!closing && !adb_session_close_requested(s)) {
+					r = adb_shell_output(s, v2, i ? 2 : 1, out,
 						     got);
-				if (r)
-					goto done;
+					if (r && !(r == ESHUTDOWN &&
+						   adb_session_close_requested(s)))
+						goto done;
+					if (r == ESHUTDOWN && adb_session_close_requested(s)) {
+						r = 0;
+						closing = true;
+					}
+				}
 				progress = true;
 			} else if ((!r && !got) || (pty && r == EIO)) {
 				*finished = true;
@@ -325,25 +359,40 @@ int adb_shell_service(adb_session *s)
 				goto done;
 			}
 		}
+		if (child && adb_shell_child_exited(child))
+			child_exited = true;
+		if (child_exited && stdout_done && stderr_done)
+			break;
+		if (child_exited && !progress) {
+			if (!output_quiet_after_exit) {
+				output_quiet_after_exit = true;
+				task_msleep(2);
+				continue;
+			}
+			stdout_done = stderr_done = true;
+			break;
+		}
+		if (progress)
+			output_quiet_after_exit = false;
 		if (!progress && !(stdout_done && stderr_done)) {
+			if (child && !adb_shell_child_exited(child)) {
+				task_msleep(2);
+				continue;
+			}
 			r = adb_shell_wait(s, stdout_done ? NULL : output,
 					   stderr_done ? NULL : error,
 					   pending ? input : NULL, input && !pending);
 			if (r && r != EINTR)
 				goto done;
+		} else if (child && !adb_shell_child_exited(child)) {
+			task_msleep(2);
 		}
 	}
 	/* Only unroot cancels a root reboot after it reaches userspace. */
 	r = adb_session_stopped(s) &&
 		(!reboot || adb_session_stopped_by_unroot(s)) ? ESHUTDOWN : 0;
 	while (child && !r) {
-		bool exited;
-
-		sched_lock_acquire();
-		exited = child->state == TASK_ZOMBIE ||
-			 child->state == TASK_DEAD;
-		sched_lock_release();
-		if (exited)
+		if (adb_shell_child_exited(child))
 			break;
 		if (adb_session_stopped(s) &&
 		    (!reboot || adb_session_stopped_by_unroot(s)))
@@ -377,7 +426,7 @@ done:
 		log_error("ADB reboot request failed: %s", strerror(r));
 	else if (reboot && joined && code)
 		log_error("ADB reboot request failed with status %d", code);
-	if (v2 && !r) {
+	if (v2 && !r && !adb_session_close_requested(s)) {
 		out[5] = code;
 		r = adb_shell_output(s, true, 3, out, 1);
 	}

@@ -1856,6 +1856,12 @@ run_case "uas" 2 yes \
 expect_in "uas" "$LOGDIR/uas.log" \
 	'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
 	'USB UAS QEMU lifecycle tests complete'
+
+run_case "adb-close-drain" 1 yes \
+	"loglevel=6 driver_selftest=adb-close-drain kernel_only_test"
+expect_in "adb-close-drain" "$LOGDIR/adb-close-drain.log" \
+	'ADB close drain self test: passed' \
+	"ADB drains queued WRTE data before replying to CLSE"
 for uas_fault in cancel error malformed reset status-timeout wrap hotremove-io hotremove-tmf;do
 	UAS_FAULT="$uas_fault" run_case "uas-$uas_fault" 2 yes \
 		"loglevel=6 driver_selftest=usb,usb-storage,usb-composition,uas-qemu kernel_only_test" uas
