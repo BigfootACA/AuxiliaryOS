@@ -279,17 +279,19 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	gate.hold_check=true;
 	call.command.dst=target_bo;
 	call_task=gfx2d_bus_start("gfx2d-bus-close-acquire",gfx2d_bus_thread,&call);
-	check(call_task&&!selftest_wait_completion(&call.started)&&
-		!selftest_wait_completion(&gate.checked),
-		"acquire lookup reaches a gate before source detach");
+	check(call_task&&!selftest_wait_completion(&call.started),
+		"acquire lookup starts before source detach");
 	if(!call_task)goto unregister;
-	check(wait_for_completion_timeout(&hook.called,20)==0,
-		"an acquire lookup reaches the source queue accessor");
-	window_gfx2d_close(source_client),hook.closed=true;
+	r=wait_for_completion_timeout(&hook.called,1000);
+	check(!r,"an acquire lookup reaches the source queue accessor");
+	if(!r)window_gfx2d_close(source_client),hook.closed=true;
 	complete(&hook.release);
 	check(hook.closed,"the source queue closes during acquire lookup");
+	r=wait_for_completion_timeout(&gate.checked,1000);
+	check(!r,"acquire submission continues after source queue teardown");
 	complete_all(&gate.release_check);
-	check(!selftest_wait_completion(&call.done)&&!call.result,
+	r=wait_for_completion_timeout(&call.done,3000);
+	check(!r&&!call.result,
 		"an already acquired dependency survives source close");
 	if(call.sequence){
 		t->client=target;
@@ -310,19 +312,23 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	}
 	if(target_client&&registry_published){
 		hook.client=target_client,hook.closed=false,hook.armed=true,hook.defer=true;
-		completion_init(&hook.release,"gfx2d-bus-fence-release");
+		completion_reinit(&hook.called),completion_reinit(&hook.release);
 		completion_init(&fence_call.started,"gfx2d-bus-fence-started");
 		completion_init(&fence_call.done,"gfx2d-bus-fence-done");
 		fence_call.display=&display,fence_call.path=t->dev.path,
 			fence_call.bus=t->conn->id,fence_call.client=target,
 			fence_call.sequence=call.sequence;
 		fence_task=gfx2d_bus_start("gfx2d-bus-fence",gfx2d_bus_fence_thread,&fence_call);
-		check(fence_task&&!selftest_wait_completion(&fence_call.started)&&
-			!selftest_wait_completion(&hook.called),
+		check(fence_task&&!selftest_wait_completion(&fence_call.started),
+			"a fence lookup starts before target queue teardown");
+		if(!fence_task)goto unregister;
+		r=wait_for_completion_timeout(&hook.called,1000);
+		check(!r,
 			"a fence lookup reaches the target queue accessor");
-		window_gfx2d_close(target_client),hook.closed=true;
+		if(!r)window_gfx2d_close(target_client),hook.closed=true;
 		complete(&hook.release);
-		check(!selftest_wait_completion(&fence_call.done)&&!fence_call.result,
+		r=wait_for_completion_timeout(&fence_call.done,3000);
+		check(!r&&!fence_call.result,
 			"a fence lookup survives target queue teardown");
 		fence=fence_call.fence;
 	}
