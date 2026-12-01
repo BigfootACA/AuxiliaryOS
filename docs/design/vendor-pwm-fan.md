@@ -67,7 +67,8 @@ system cannot be shown to need is still cheaper to run than to miss.
    PWM input is low or floating, so for this binding off must mean unpowered.
    `qcom,fan-en-gpio` is claimed (`gpiod_request()`, not only looked up: a
    line another consumer holds is not the fan's to drive), with its DT flags,
-   and driven as a logical on/off (`gpiod_direction_output(desc,false)`, then `gpiod_set_value()`), so
+   and driven as a logical on/off; a line whose claim fails is dropped at
+   once, so no unwind path ever drives another consumer's line, (`gpiod_direction_output(desc,false)`, then `gpiod_set_value()`), so
    an active-low line works. Absent: the probe fails with `EINVAL` and an
    error naming the property. Declared but failing to resolve or configure:
    the probe returns that error, `EPROBE_DEFER` included. Only the tachometer
@@ -311,8 +312,12 @@ before its timeout, not 14.
 | 3 | A supply that will not cut is swallowed | Treated as a switch that will not cut; `supply_enabled` reset at probe (decisions 5, 6); tested with a fixture supply |
 | 4 | Commits without the co-author trailer | Messages restacked with every required trailer; no code change |
 
-## Appendix F. Review of revision 7 and its implementation (DeepSeek V4 Flash)
+## Appendix F. Review of revision 7 and its implementation (DeepSeek V4 Flash and GPT-6 Luna)
+
+Flash raised finding 1; Luna raised it too, and findings 2 and 3.
 
 | # | Finding | Answer |
 |---|---|---|
 | 1 | A switch-plus-supply fan cannot restart after a failed fall | A failed cut that still leaves the fan unpowered records it stopped, so the next rise powers it (decision 5); tested with a fan that has both |
+| 2 | Probe unwind drives a switch line it does not own | A line whose claim fails is dropped at once (decision 2); tested with a line held elsewhere, never written |
+| 3 | A zero period leaks the PWM claim | A PWM that never got a usable period was never driven: cleanup releases it without trying to stop it; tested on a channel never applied before, then claimed by another fan |
