@@ -68,7 +68,7 @@ static unsigned int range_count;
 static LIST_HEAD(owned_pages);		/* every page this module holds */
 static struct page *list_head_page, *list_cur_page;
 static unsigned int list_cur_index;
-static struct page *tramp_page, *pgd_page, *empty_pgd_page;
+static struct page *tramp_page, *pgd_page, *empty_pgd_page, *zero_page_src;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
@@ -144,6 +144,7 @@ static void free_all(void)
 		__free_page(page);
 	}
 	list_head_page = list_cur_page = tramp_page = pgd_page = empty_pgd_page = NULL;
+	zero_page_src = NULL;
 	list_cur_index = 0;
 	range_count = 0;
 	entry_addr = dtb_addr = 0;
@@ -203,7 +204,11 @@ static int set_plan(const struct auxkexec_plan *plan)
 	return 0;
 }
 
-/* Copy one declared destination's bytes into safe pages, once. */
+/*
+ * Copy one declared destination's bytes into safe pages, once. The rest of
+ * the destination (an Image's BSS and other tail past the file) is copied
+ * from a zero page: nothing of Android's is left in it.
+ */
 static int add_segment(const struct auxkexec_segment *seg)
 {
 	u64 len = seg->len, done = 0;
@@ -234,6 +239,16 @@ static int add_segment(const struct auxkexec_segment *seg)
 			.dst = seg->dest + done, .src = page_to_phys(page),
 		};
 		done += chunk;
+	}
+	for (u64 pa = seg->dest + PAGE_ALIGN(len); pa < range->end; pa += PAGE_SIZE) {
+		struct auxkexec_entry *slot;
+
+		if (!zero_page_src && !(zero_page_src = alloc_safe_page()))
+			return -ENOMEM;
+		slot = list_slot();
+		if (!slot)
+			return -ENOMEM;
+		*slot = (struct auxkexec_entry){ .dst = pa, .src = page_to_phys(zero_page_src) };
 	}
 	return 0;
 }

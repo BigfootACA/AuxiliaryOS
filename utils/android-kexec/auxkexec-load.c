@@ -5,7 +5,7 @@
  *	auxkexec-load [options] IMAGE INITRAMFS
  *	  -c CMDLINE    the AuxOS command line (required)
  *	  -t TREE       the tree to edit (default /sys/firmware/fdt)
- *	  -a ADDR       the Image's physical address (default 0xa8080000)
+ *	  -a ADDR       the Image's physical address (default 0xa8200000)
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
  *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them,
@@ -418,6 +418,46 @@ static int import_memory(void *fdt, const char *live_path)
 	return count ? 0 : -1;
 }
 
+static uint64_t le64_at(const struct blob *b, size_t off)
+{
+	uint64_t v = 0;
+
+	for (int i = 7; i >= 0; i--)
+		v = (v << 8) | ((const uint8_t *)b->data)[off + i];
+	return v;
+}
+
+/*
+ * The arm64 Image header (Documentation/arch/arm64/booting.rst), checked in
+ * full: the module enters the Image at its first byte and copies image_size
+ * bytes, the file then zeros, so every field it depends on must be sane.
+ */
+static const char *check_image(const struct blob *b, uint64_t addr, uint64_t *size)
+{
+	uint64_t text_offset, flags;
+
+	if (b->len < 64 || memcmp((const char *)b->data + 56, "ARM\x64", 4))
+		return "not an arm64 Image";
+	text_offset = le64_at(b, 8);
+	*size = le64_at(b, 16);
+	flags = le64_at(b, 24);
+	if (!*size)
+		return "image_size is 0 (a pre-3.17 header): its real size is unknown";
+	if (*size < b->len)
+		return "image_size is smaller than the file";
+	if (flags & 1)
+		return "a big-endian Image";
+	if (((flags >> 1) & 3) > 1)
+		return "an Image for a page size other than 4K";
+	if (flags >> 4)
+		return "reserved flag bits are set";
+	if (le64_at(b, 32) || le64_at(b, 40) || le64_at(b, 48))
+		return "reserved header fields are not zero";
+	if (addr < text_offset || ((addr - text_offset) & (SZ_2M - 1)))
+		return "the Image address minus text_offset is not 2 MB aligned";
+	return NULL;
+}
+
 static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 {
 	return fdt_setprop_u64(fdt, node, name, v);
@@ -432,7 +472,7 @@ int main(int argc, char **argv)
 				 "msm_drm.dsi_display0", "mem" };
 	int key_count = 4;
 	static char full_cmdline[4096];
-	uint64_t image_addr = 0xa8080000ULL, initrd_limit = 0xb8000000ULL;
+	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
@@ -493,17 +533,13 @@ int main(int argc, char **argv)
 	}
 	cmdline = full_cmdline;
 
-	/* the arm64 Image header */
-	if (image.len < 64 || memcmp((char *)image.data + 56, "ARM\x64", 4)) {
-		fprintf(stderr, "%s is not an arm64 Image\n", argv[optind]);
-		return 1;
-	}
-	memcpy(&image_size, (char *)image.data + 16, 8);
-	if (image_size < image.len)
-		image_size = image.len;
-	if (image_addr & (SZ_4K - 1)) {
-		fputs("the Image address must be 4K aligned\n", stderr);
-		return 1;
+	{
+		const char *why = check_image(&image, image_addr, &image_size);
+
+		if (why) {
+			fprintf(stderr, "%s: %s\n", argv[optind], why);
+			return 1;
+		}
 	}
 
 	/* the tree: /chosen gets this boot's command line and initramfs */
