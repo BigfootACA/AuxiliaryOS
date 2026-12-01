@@ -302,7 +302,7 @@ out:
 		}
 		int cleanup=geni_i2c_gpi_free_buffer(d);
 		if(cleanup)r=cleanup;
-		if(r&&!cleanup&&d->gpi_diag)dev_info(d->dev,"GPI recovery completed and DMA buffer released");
+		if(r&&!cleanup&&d->gpi_diag)dev_debug(d->dev,"GPI recovery completed and DMA buffer released");
 	}
 	geni_i2c_gpi_step(d,"transfer cleanup returned",r);
 	__atomic_store_n(&d->gpi_recovering,false,__ATOMIC_RELEASE);

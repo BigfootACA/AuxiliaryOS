@@ -13,7 +13,7 @@ static void geni_spi_map_failed(geni_spi*d,size_t size,dma_direction direction){
 	static unsigned reports;
 	int error=errno;
 	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
-		dev_info(d->dev,"SPI DMA map failed: direction %u length %zu errno %d (%s)",
+		dev_warn(d->dev,"SPI DMA map failed: direction %u length %zu errno %d (%s)",
 			(unsigned)direction,size,error,strerror(error));
 	errno=error;
 }
@@ -229,7 +229,7 @@ static int geni_spi_transfer_gpi(
 		}
 	}
 	if(geni_spi_dma_trace&&d->dma_traces++<8U)
-		dev_info(d->dev,"GPI DMA %s TX PA %#llx IOVA %#llx RX PA %#llx IOVA %#llx bytes %zu",
+		dev_debug(d->dev,"GPI DMA %s TX PA %#llx IOVA %#llx RX PA %#llx IOVA %#llx bytes %zu",
 			dma_dev->id,(unsigned long long)mm_virt_to_phys((uintn_t)d->gpi_tx),
 			(unsigned long long)d->tx_dma,
 			(unsigned long long)(d->gpi_rx?mm_virt_to_phys((uintn_t)d->gpi_rx):UINTN_MAX),

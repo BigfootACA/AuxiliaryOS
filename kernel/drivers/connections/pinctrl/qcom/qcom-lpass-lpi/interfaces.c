@@ -421,7 +421,7 @@ int lpi_get_clocks(lpi_pinctrl*p){
 		errno=0,p->clocks[i]=clk_get_optional(p->dev,names[i]);
 		if(!p->clocks[i]){
 			if(errno==EPROBE_DEFER&&!lpi_clock_supplier_present(p->dev,names[i])){
-				dev_info(p->dev,"%s clock supplier is not implemented; continuing without the vote",names[i]);
+				dev_debug(p->dev,"%s clock supplier is not implemented; continuing without the vote",names[i]);
 				errno=0;
 			}else if(errno)return errno;
 			continue;
