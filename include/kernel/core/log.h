@@ -149,13 +149,13 @@ extern void log_vprintf_locked(log_level level,const char*fmt,va_list va);
 #endif
 #endif
 #define __DYNDBG_NAME(_prefix,_id) CONCATENATE(_prefix,_id)
-#define __DYNDBG_LOG(_id,_fmt,...) do{\
+#define __DYNDBG_LOG(_id,_fmt,...) ({\
 	static dyndbg_site __DYNDBG_NAME(__dyndbg_log_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
 		.module=LOG_MODULE,.file=__FILE__,.function=__func__,.line=__LINE__,\
 		.format=__builtin_constant_p(_fmt)?LOG_PREFIX _fmt:"<dynamic>",.flags=0};\
 	if(dyndbg_site_enabled(&__DYNDBG_NAME(__dyndbg_log_,_id)))\
 		dyndbg_log_printf(&__DYNDBG_NAME(__dyndbg_log_,_id),LOG_PREFIX _fmt,##__VA_ARGS__);\
-}while(0)
+})
 #define __DYNDBG_LOG_CALL(_id,_fmt,...) __DYNDBG_LOG(_id,_fmt,##__VA_ARGS__)
 #define __DYNDBG_RAW_LOG(_id,_fmt,...) do{\
 	static dyndbg_site __DYNDBG_NAME(__dyndbg_raw_,_id) cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void*)))={\
