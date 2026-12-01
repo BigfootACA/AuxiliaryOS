@@ -50,7 +50,7 @@ static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
 		(unsigned long long)state->out_max_request_latency_ms
 	);
 	if(length<=0)return;
-	log_info("%s",line);
+	log_debug("%s", line);
 	if(length<(int)sizeof(line)-1){
 		line[length++]='\n';
 		line[length]=0;
