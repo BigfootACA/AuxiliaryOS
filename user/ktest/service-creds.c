@@ -329,15 +329,19 @@ static struct production_unit*production_units(size_t*count,unsigned*failures){
 			cfg*doc=cfg_load_file(path,error,sizeof(error));
 			bool parse_ok=doc&&doc->kind==CFG_MAP;
 			bool service=false;
-			const char*type=doc?cfg_str(cfg_get(doc,"type")):NULL;
-			if(!doc&&!error[0])snprintf(error,sizeof(error),"cannot read or parse unit");
-			else if(doc->kind!=CFG_MAP)snprintf(error,sizeof(error),"unit is not a map");
-			else if(!type)snprintf(error,sizeof(error),"unit has no type");
-			else if(!valid_unit_type(type))snprintf(error,sizeof(error),"unknown unit type: %s",type);
-			else if((type&&cfg_str(cfg_get(doc,"name"))&&
-				strcmp(cfg_str(cfg_get(doc,"name")),name)))
-				snprintf(error,sizeof(error),"unit name does not match filename");
-			else service=!strcmp(type,"service");
+			const char*type=NULL;
+			if(!doc){
+				if(!error[0])snprintf(error,sizeof(error),"cannot read or parse unit");
+			}else if(doc->kind!=CFG_MAP)snprintf(error,sizeof(error),"unit is not a map");
+			else{
+				type=cfg_str(cfg_get(doc,"type"));
+				if(!type)snprintf(error,sizeof(error),"unit has no type");
+				else if(!valid_unit_type(type))snprintf(error,sizeof(error),"unknown unit type: %s",type);
+				else if(cfg_str(cfg_get(doc,"name"))&&
+					strcmp(cfg_str(cfg_get(doc,"name")),name))
+					snprintf(error,sizeof(error),"unit name does not match filename");
+				else service=!strcmp(type,"service");
+			}
 			if(error[0]){parse_ok=false;(*failures)++;}
 			if(!append_unit(&units,count,&capacity,name,path,doc,parse_ok,service,error)){
 				for(size_t i=0;i<*count;i++){free(units[i].name);free(units[i].path);cfg_free(units[i].doc);}free(units);close(fd);return NULL;
