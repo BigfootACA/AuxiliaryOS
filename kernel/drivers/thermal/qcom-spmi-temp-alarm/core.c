@@ -145,7 +145,7 @@ int qpnp_tm_cleanup(qpnp_tm_chip*chip){
 }
 
 static int qpnp_tm_identity_absent(qpnp_tm_chip*chip,unsigned offset,int error){
-	dev_info(chip->dev,"SPMI peripheral absent at SID %u address %#x",
+	dev_debug(chip->dev,"SPMI peripheral absent at SID %u address %#x",
 		chip->spmi.sid,(unsigned)(chip->base+offset));
 	return error==EIO||error==ENXIO?ENODEV:error;
 }
@@ -162,14 +162,14 @@ int qpnp_tm_identify(qpnp_tm_chip*chip){
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MAJOR,&chip->dig_major))!=0||
 		(r=qpnp_tm_read(chip,QPNP_TM_REG_DIG_MINOR,&chip->dig_minor))!=0
 	){
-		dev_info(chip->dev,"temperature alarm probe read failed: %s",strerror(r));
+		dev_warn(chip->dev,"temperature alarm probe read failed: %s",strerror(r));
 		return r;
 	}
 	if(
 		type!=QPNP_TM_TYPE||
 		(chip->subtype!=QPNP_TM_SUBTYPE_GEN1&&chip->subtype!=QPNP_TM_SUBTYPE_GEN2&&chip->subtype!=QPNP_TM_SUBTYPE_LITE)
 	){
-		dev_info(chip->dev,"temperature alarm absent: type %#x subtype %#x revision %u.%u",
+		dev_debug(chip->dev,"temperature alarm absent: type %#x subtype %#x revision %u.%u",
 			type,chip->subtype,chip->dig_major,chip->dig_minor);
 		return ENODEV;
 	}
