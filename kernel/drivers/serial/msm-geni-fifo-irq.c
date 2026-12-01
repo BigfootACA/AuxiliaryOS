@@ -169,7 +169,7 @@ bool msm_geni_uart_irq_start(geni_port*port){
 	port->irq_error=0;
 	port->irq_retry_at=0;
 	spinlock_unlock_irqrestore(&port->control_lock,flags);
-	if(newly_armed)dev_info(port->se.dev,"GENI UART RX interrupt %u enabled",port->irq);
+	if(newly_armed)dev_debug(port->se.dev,"GENI UART RX interrupt %u enabled",port->irq);
 	if(wake)wait_queue_wake_all(&port->rx_event);
 	if(wake&&port->serdev)schedule_delayed_work(&port->receive_work,0);
 	return true;

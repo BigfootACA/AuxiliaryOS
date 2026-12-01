@@ -190,7 +190,7 @@ static void ramoops_replay_previous(struct ramoops_port*port){
 		span=split?(size_t)(split-line):(size_t)(end-line);
 		if(span){
 			(void)ramoops_replay_format((const uint8_t*)line,span,text,sizeof(text));
-			log_info("prev: %s",text);
+			log_debug("prev: %s",text);
 		}
 		printed++;
 		line=split?split+1:end;
