@@ -638,6 +638,16 @@ static void test_core_refusals(void){
 		led_get_trigger(&fc->led)==LED_TRIGGER_NONE&&fx_seq(fc)==s0+1,
 		"a strobe after the stop whose restart fails: none, one snapshot");
 	(void)led_flash_strobe_set(&fc->led,false);
+	/* An unregister that stops the strobe, then fails its brightness, leaves an LED that works. */
+	check(fx_reset(fc,40)&&!led_flash_strobe_set(&fc->led,true),"strobe again");
+	fc->fail_for[0]=EIO;
+	int unreg=led_device_unregister(&fc->led);
+	fc->fail_for[0]=0;
+	unsigned sets=fx_load(&fc->sets);
+	check(unreg==EIO&&fc->led.registered&&!fc->led.flash_strobing,
+		"a failed unregister after the strobe stopped leaves no strobe recorded");
+	check(!led_set_brightness_manual(&fc->led,33)&&fx_load(&fc->hw)==33&&fx_load(&fc->sets)>sets,
+		"the republished LED takes a brightness again");
 	hk_reset();
 	check(fx_reset(fa,40)&&!led_set_trigger(&fa->led,LED_TRIGGER_TIMER),"enter timer");
 	__atomic_store_n(&fa->led.teardown,true,__ATOMIC_RELEASE);
