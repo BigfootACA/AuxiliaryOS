@@ -363,6 +363,61 @@ static bool boot_param(const char *key, char *out, size_t size)
 	return false;
 }
 
+/*
+ * A tree other than the running one (-t) may come from a boot that described
+ * memory another way, such as an EFI boot whose /memory is a placeholder and
+ * whose /chosen points at that boot's EFI memory map. Memory is what the
+ * running kernel was given: take its memory nodes, and drop the EFI pointers.
+ */
+static int import_memory(void *fdt, const char *live_path)
+{
+	static const char *const efi[] = {
+		"linux,uefi-system-table", "linux,uefi-mmap-start", "linux,uefi-mmap-size",
+		"linux,uefi-mmap-desc-size", "linux,uefi-mmap-desc-ver", "linux,uefi-secure-boot",
+	};
+	struct blob live = { 0 };
+	int node, mem, chosen, count = 0;
+
+	if (read_file(live_path, &live, 0) || fdt_check_header(live.data))
+		return -1;
+	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;) {
+		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+		if (type && !strcmp(type, "memory")) {
+			if (fdt_del_node(fdt, node))
+				return -1;
+			node = fdt_next_node(fdt, -1, NULL);
+			continue;
+		}
+		node = fdt_next_node(fdt, node, NULL);
+	}
+	mem = fdt_add_subnode(fdt, 0, "memory");
+	if (mem < 0 || fdt_setprop_string(fdt, mem, "device_type", "memory") ||
+	    fdt_setprop(fdt, mem, "reg", NULL, 0))
+		return -1;
+	for (node = fdt_next_node(live.data, -1, NULL); node >= 0;
+	     node = fdt_next_node(live.data, node, NULL)) {
+		const char *type = fdt_getprop(live.data, node, "device_type", NULL);
+		const void *reg;
+		int len;
+
+		if (!type || strcmp(type, "memory"))
+			continue;
+		reg = fdt_getprop(live.data, node, "reg", &len);
+		if (!reg || len <= 0)
+			continue;
+		mem = fdt_path_offset(fdt, "/memory");
+		if (mem < 0 || fdt_appendprop(fdt, mem, "reg", reg, len))
+			return -1;
+		count++;
+	}
+	chosen = fdt_path_offset(fdt, "/chosen");
+	for (size_t i = 0; chosen >= 0 && i < sizeof(efi) / sizeof(efi[0]); i++)
+		fdt_delprop(fdt, chosen, efi[i]);
+	free(live.data);
+	return count ? 0 : -1;
+}
+
 static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 {
 	return fdt_setprop_u64(fdt, node, name, v);
@@ -455,6 +510,10 @@ int main(int argc, char **argv)
 	fdt = calloc(1, tree.len + 64 * 1024);
 	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + 64 * 1024)) {
 		fputs("the tree is not a valid FDT\n", stderr);
+		return 1;
+	}
+	if (strcmp(tree_path, "/sys/firmware/fdt") && import_memory(fdt, "/sys/firmware/fdt")) {
+		fputs("cannot take the running kernel's memory nodes\n", stderr);
 		return 1;
 	}
 	if (strcmp(bufinfo, "none") && secure_buffers(bufinfo)) {
