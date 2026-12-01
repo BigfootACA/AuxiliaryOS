@@ -54,7 +54,6 @@ struct hid_session{
 	uint64_t instance;
 	uint64_t owner_bus;
 	uint64_t sequence;
-	uint64_t generation;
 	unsigned head;
 	unsigned tail;
 	unsigned in_flight;
@@ -603,10 +602,8 @@ static void hid_session_wake_work(work_struct*work){
 		hid_device*hid;
 		hid_report_packet*packet;
 		uint64_t sequence;
-		uint64_t generation;
 		unsigned report_id;
 		ipcbus_kchannel*events;
-		bool send=false;
 		spinlock_lock(&object->lock);
 		if(kiosk_guard_input_check(false)){
 			__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
@@ -626,7 +623,6 @@ static void hid_session_wake_work(work_struct*work){
 		session->queue[session->tail]=NULL;
 		session->tail=(session->tail+1U)%HID_EVENT_CAPACITY;
 		sequence=++session->sequence;
-		generation=session->generation;
 		events=session->events;
 		spinlock_lock(&session->in_flight_lock);
 		session->in_flight++;
@@ -647,12 +643,8 @@ static void hid_session_wake_work(work_struct*work){
 		ipcbus_write_blob(&w,packet->data,packet->length);
 		ipcbus_write_map_end(&w);
 		if(!ipcbus_writer_finish(&w,&data,&length)){
-			if(generation==__atomic_load_n(&session->generation,
-				__ATOMIC_ACQUIRE)&&
-				!__atomic_load_n(&session->closed,__ATOMIC_ACQUIRE)&&
-				!__atomic_load_n(&session->stopping,__ATOMIC_ACQUIRE)&&
-				!kiosk_guard_input_check(false)&&events)send=true;
-			if(send)(void)ipcbus_kchannel_send(events,data,length);
+			if(!kiosk_guard_input_check(false)&&events)
+				(void)ipcbus_kchannel_send(events,data,length);
 		}
 		ipcbus_writer_fini(&w);
 		hid_packet_put(packet);
@@ -732,7 +724,6 @@ static int hid_session_create(struct hid_ipcbus_object*object,
 		r=ENODEV;
 		goto fail;
 	}
-	session->generation=1;
 	session->next=object->sessions;
 	object->sessions=session;
 	spinlock_unlock(&object->lock);
@@ -867,10 +858,6 @@ int hid_ipcbus_guard_transition(void){
 		spinlock_lock(&object->lock);
 		for(struct hid_session*session=object->sessions;session;
 			session=session->next){
-			uint64_t generation=__atomic_add_fetch(&session->generation,1,
-				__ATOMIC_ACQ_REL);
-			if(!generation)__atomic_store_n(&session->generation,1,
-				__ATOMIC_RELEASE);
 			__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 			for(unsigned i=0;i<HID_EVENT_CAPACITY;i++){
 				hid_packet_put(session->queue[i]);

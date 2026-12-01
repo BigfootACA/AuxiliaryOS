@@ -360,29 +360,68 @@ static void channel_discard_sub_queue(ipcbus_sub*sub,list_queue*trash){
 	ipcbus_conn_flush(conn,trash);
 }
 
+/*
+ * Entry and prefix locks protect the subscription lists only.  Do not hold
+ * either while taking conn->lock: send_to_targets takes conn->lock after it
+ * has dropped the entry/prefix locks, and reversing that order deadlocks a
+ * sender against revoke.
+ */
+static ipcbus_sub*channel_next_entry_sub(ipcbus_entry*e,uint64_t serial){
+	ipcbus_sub*found=NULL;
+	spinlock_lock(&e->lock);
+	for(list*l=e->subs.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
+		if(sub->serial>serial&&(!found||sub->serial<found->serial))found=sub;
+	}
+	if(found)ipcbus_sub_get(found);
+	spinlock_unlock(&e->lock);
+	return found;
+}
+
+static ipcbus_sub*channel_next_prefix_sub(ipcbus_entry*e,uint64_t serial){
+	ipcbus_sub*found=NULL;
+	prefix_index*indexes[]={&prefix_sending,&prefix_naming,&prefix_activating};
+	spinlock_lock(&ipcbus_prefix_lock);
+	for(size_t i=0;i<ARRAY_SIZE(indexes);i++){
+		prefix_index*idx=indexes[i];
+		for(size_t b=0;b<PREFIX_BUCKETS;b++)
+			for(list*l=idx->buckets[b].head;l;l=list_next(l)){
+				ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+				if(sub->serial>serial&&under(sub,e)&&
+				   (!found||sub->serial<found->serial))found=sub;
+			}
+	}
+	if(found)ipcbus_sub_get(found);
+	spinlock_unlock(&ipcbus_prefix_lock);
+	return found;
+}
+
+static void channel_discard_subscriptions(ipcbus_entry*e,list_queue*trash){
+	uint64_t serial=0;
+	for(;;){
+		ipcbus_sub*sub=channel_next_entry_sub(e,serial);
+		if(!sub)break;
+		serial=sub->serial;
+		channel_discard_sub_queue(sub,trash);
+		ipcbus_sub_put(sub);
+	}
+	serial=0;
+	for(;;){
+		ipcbus_sub*sub=channel_next_prefix_sub(e,serial);
+		if(!sub)break;
+		serial=sub->serial;
+		channel_discard_sub_queue(sub,trash);
+		ipcbus_sub_put(sub);
+	}
+}
+
 void ipcbus_channel_revoke(ipcbus_channel*ch){
 	ipcbus_entry*e;
 	list_queue trash=list_queue_initiator;
 	if(!ch)return;
 	e=ch->entry;
 	channel_stop(ch);
-	spinlock_lock(&e->lock);
-	for(list*l=e->subs.head;l;l=list_next(l)){
-		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		channel_discard_sub_queue(sub,&trash);
-	}
-	spinlock_unlock(&e->lock);
-	spinlock_lock(&ipcbus_prefix_lock);
-	prefix_index*indexes[]={&prefix_sending,&prefix_naming,&prefix_activating};
-	for(size_t i=0;i<ARRAY_SIZE(indexes);i++){
-		prefix_index*idx=indexes[i];
-		for(size_t b=0;b<PREFIX_BUCKETS;b++)
-			for(list*l=idx->buckets[b].head;l;l=list_next(l)){
-				ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-				if(under(sub,e))channel_discard_sub_queue(sub,&trash);
-			}
-	}
-	spinlock_unlock(&ipcbus_prefix_lock);
+	channel_discard_subscriptions(e,&trash);
 }
 
 ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){

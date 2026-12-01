@@ -384,6 +384,8 @@ static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
 		"queue a HID report for the transition fence");
 	check(!recv_event(prefix,&event),
 		"deliver the queued HID report before transition");
+	check(!hid_input_report(hid,report,sizeof(report)),
+		"queue a second HID report for the transition fence");
 	check(!kiosk_guard_boot_unavailable(),
 		"production kiosk transition fences HID and hidraw");
 	check(no_hid_event(prefix),

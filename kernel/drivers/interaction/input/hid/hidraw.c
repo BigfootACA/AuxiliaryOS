@@ -63,10 +63,13 @@ struct hidraw_client{
 	hidraw_device*device;
 	hidraw_client*next;
 	mutex read_lock;
+	wait_queue ops_wait;
 	hidraw_packet*packets[HIDRAW_BUFFER_SIZE];
 	unsigned head;
 	unsigned tail;
+	unsigned ops;
 	bool revoked;
+	bool closing;
 };
 
 static spinlock hidraw_lock=spinlock_initiator;
@@ -124,6 +127,35 @@ static void hidraw_device_put(hidraw_device*device){
 	spinlock_unlock(&hidraw_lock);
 }
 
+/* Serialize access to file->private with close and hold the client lifetime. */
+static int hidraw_client_get(file*fo,hidraw_client**out){
+	hidraw_client*client;
+	hidraw_device*device;
+	int r=0;
+	if(!fo||!out)return EINVAL;
+	*out=NULL;
+	if((r=mutex_lock(&fo->pos_lock))!=0)return r;
+	client=fo->private;
+	device=client?client->device:NULL;
+	if(!client||!device)r=EINVAL;
+	else{
+		spinlock_lock(&device->lock);
+	if(client->closing)r=ENODEV;
+		else client->ops++,*out=client;
+		spinlock_unlock(&device->lock);
+	}
+	mutex_unlock(&fo->pos_lock);
+	return r;
+}
+
+static void hidraw_client_put(hidraw_client*client){
+	hidraw_device*device=client?client->device:NULL;
+	if(!client||!device)return;
+	spinlock_lock(&device->lock);
+	if(client->ops&&!--client->ops)wait_queue_wake_all(&client->ops_wait);
+	spinlock_unlock(&device->lock);
+}
+
 static int hidraw_open(file*fo,void*data){
 	hidraw_device*device=data;
 	hidraw_client*client;
@@ -131,6 +163,7 @@ static int hidraw_open(file*fo,void*data){
 	if(kiosk_guard_input_check(false))return EPERM;
 	if(unlikely(!(client=zalloc(sizeof(*client)))))return ENOMEM;
 	mutex_init(&client->read_lock,"hidraw-read");
+	client->ops_wait=wait_queue_initiator("hidraw-client-ops");
 	spinlock_lock(&device->lock);
 	if(!device->connected){
 		spinlock_unlock(&device->lock),free(client);
@@ -143,33 +176,44 @@ static int hidraw_open(file*fo,void*data){
 }
 
 static int hidraw_close(file*fo){
-	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_client*client;
 	hidraw_device*device;
 	hidraw_client**at;
-	if(!client||!(device=client->device))return EINVAL;
+	if(!fo)return EINVAL;
+	(void)mutex_lock_uninterruptible(&fo->pos_lock);
+	client=fo->private;
+	if(!client||!(device=client->device)){
+		mutex_unlock(&fo->pos_lock);
+		return EINVAL;
+	}
 	hidraw_device_hold(device);
 	spinlock_lock(&device->lock);
+	client->closing=true;
 	for(at=&device->clients;*at&&*at!=client;at=&(*at)->next);
 	if(*at)*at=client->next;
+	fo->private=NULL;
+	wait_queue_wake_all(&device->wait);
+	spinlock_unlock(&device->lock);
+	mutex_unlock(&fo->pos_lock);
+	spinlock_lock(&device->lock);
+	while(client->ops)
+		(void)wait_queue_wait_guarded_uninterruptible(&client->ops_wait,
+			&device->lock);
+	hidraw_client_release(client);
 	if(device->refs)device->refs--;
 	spinlock_unlock(&device->lock);
-	(void)mutex_lock_uninterruptible(&client->read_lock);
-	hidraw_client_release(client);
-	mutex_unlock(&client->read_lock);
 	free(client);
 	hidraw_device_put(device);
-	fo->private=NULL;
 	return 0;
 }
 
-static int hidraw_dequeue(file*fo,hidraw_packet**packet){
-	hidraw_client*client=fo?fo->private:NULL;
+static int hidraw_dequeue(file*fo,hidraw_client*client,hidraw_packet**packet){
 	hidraw_device*device=client?client->device:NULL;
 	int r;
 	if(unlikely(!client||!device||!packet))return EINVAL;
 	spinlock_lock(&device->lock);
 	for(;;){
-		if(client->revoked){
+		if(client->closing||client->revoked){
 			spinlock_unlock(&device->lock);
 			return ENODEV;
 		}
@@ -198,16 +242,21 @@ static int hidraw_dequeue(file*fo,hidraw_packet**packet){
 static int hidraw_read(
 	file*fo,void*buffer,size_t length,size_t*read_count,off_t*pos
 ){
-	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_client*client;
 	hidraw_packet*packet=NULL;
 	int r;
 	(void)pos;
-	if(unlikely(!client||!read_count||(!buffer&&length)))return EINVAL;
+	if(unlikely(!read_count||(!buffer&&length)))return EINVAL;
 	if(kiosk_guard_input_check(false))return EPERM;
+	if((r=hidraw_client_get(fo,&client))!=0)return r;
 	*read_count=0;
-	if((r=mutex_lock(&client->read_lock))!=0)return r;
-	if((r=hidraw_dequeue(fo,&packet))!=0){
+	if((r=mutex_lock(&client->read_lock))!=0){
+		hidraw_client_put(client);
+		return r;
+	}
+	if((r=hidraw_dequeue(fo,client,&packet))!=0){
 		mutex_unlock(&client->read_lock);
+		hidraw_client_put(client);
 		return r;
 	}
 	if(length){
@@ -216,23 +265,29 @@ static int hidraw_read(
 	}
 	hidraw_packet_put(packet);
 	mutex_unlock(&client->read_lock);
+	hidraw_client_put(client);
 	return 0;
 }
 
 static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t length,size_t*read_count){
-	hidraw_client*client=fo?fo->private:NULL;
-	hidraw_device*device=client?client->device:NULL;
+	hidraw_client*client;
+	hidraw_device*device;
 	hidraw_packet*packet=NULL;
 	hidraw_packet*queued=NULL;
 	unsigned tail;
 	int r;
-	if(unlikely(!client||!device||!mm||!buffer||!read_count))return EINVAL;
+	if(unlikely(!mm||!buffer||!read_count))return EINVAL;
 	if(kiosk_guard_input_check(false))return EPERM;
+	if((r=hidraw_client_get(fo,&client))!=0)return r;
+	device=client->device;
 	*read_count=0;
-	if((r=mutex_lock(&client->read_lock))!=0)return r;
+	if((r=mutex_lock(&client->read_lock))!=0){
+		hidraw_client_put(client);
+		return r;
+	}
 	spinlock_lock(&device->lock);
 	for(;;){
-		if(client->revoked){
+		if(client->closing||client->revoked){
 			r=ENODEV;
 			goto unlock;
 		}
@@ -275,6 +330,7 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	hidraw_packet_put(packet);
 	if(queued&&r!=EIO)hidraw_packet_put(queued);
 	mutex_unlock(&client->read_lock);
+	hidraw_client_put(client);
 	return r;
 }
 
@@ -301,47 +357,68 @@ static int hidraw_send_report(hidraw_client*client,uint8_t*copy,size_t length,si
 static int hidraw_write(
 	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
 ){
-	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_client*client;
 	uint8_t*copy;
 	int r;
 	(void)pos;
 	if(unlikely(!writes||(!buffer&&length)))return EINVAL;
 	if(kiosk_guard_input_check(true))return EPERM;
+	if((r=hidraw_client_get(fo,&client))!=0)return r;
 	*writes=0;
-	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
-	if(!(copy=malloc(length)))return ENOMEM;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE){
+		hidraw_client_put(client);
+		return EINVAL;
+	}
+	if(!(copy=malloc(length))){
+		hidraw_client_put(client);
+		return ENOMEM;
+	}
 	memcpy(copy,buffer,length);
 	r=hidraw_send_report(client,copy,length,writes);
 	free(copy);
+	hidraw_client_put(client);
 	return r;
 }
 
 static int hidraw_write_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t length,size_t*writes){
-	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_client*client;
 	uint8_t*copy;
 	int r;
 	if(unlikely(!mm||!buffer||!writes))return EINVAL;
 	if(kiosk_guard_input_check(true))return EPERM;
+	if((r=hidraw_client_get(fo,&client))!=0)return r;
 	*writes=0;
-	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
-	if(!(copy=malloc(length)))return ENOMEM;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE){
+		hidraw_client_put(client);
+		return EINVAL;
+	}
+	if(!(copy=malloc(length))){
+		hidraw_client_put(client);
+		return ENOMEM;
+	}
 	if(mm_copy_from_user(mm,copy,buffer,length)!=0)r=EFAULT;
 	else r=hidraw_send_report(client,copy,length,writes);
 	free(copy);
+	hidraw_client_put(client);
 	return r;
 }
 
 static uint32_t hidraw_poll(file*fo,poll_table*table){
-	hidraw_client*client=fo?fo->private:NULL;
-	hidraw_device*device=client?client->device:NULL;
+	hidraw_client*client;
+	hidraw_device*device;
 	uint32_t mask=POLLOUT|POLLWRNORM;
-	if(!client||!device)return POLLNVAL;
-	if(kiosk_guard_input_check(false))return POLLERR|POLLHUP;
+	if(hidraw_client_get(fo,&client))return POLLNVAL;
+	device=client->device;
+	if(kiosk_guard_input_check(false)){
+		hidraw_client_put(client);
+		return POLLERR|POLLHUP;
+	}
 	poll_wait_key(fo,&device->wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
 	spinlock_lock(&device->lock);
 	if(client->head!=client->tail)mask|=POLLIN|POLLRDNORM;
 	if(client->revoked||!device->connected)mask|=POLLERR|POLLHUP;
 	spinlock_unlock(&device->lock);
+	hidraw_client_put(client);
 	return mask;
 }
 
@@ -408,14 +485,21 @@ out:
 }
 
 static int hidraw_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_t*result){
-	hidraw_client*client=fo?fo->private:NULL;
-	hidraw_device*device=client?client->device:NULL;
+	hidraw_client*client;
+	hidraw_device*device;
 	hid_device*hid;
 	int r=0;
 	if(result)*result=0;
-	if(unlikely(!client||!device))return EINVAL;
-	if(kiosk_guard_input_check(false))return EPERM;
-	if((r=mutex_lock(&device->io_lock))!=0)return r;
+	if((r=hidraw_client_get(fo,&client))!=0)return r;
+	device=client->device;
+	if(kiosk_guard_input_check(false)){
+		hidraw_client_put(client);
+		return EPERM;
+	}
+	if((r=mutex_lock(&device->io_lock))!=0){
+		hidraw_client_put(client);
+		return r;
+	}
 	spinlock_lock(&device->lock);
 	hid=device->hid;
 	if(client->revoked||!hid){
@@ -494,6 +578,7 @@ static int hidraw_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*
 	else r=EINVAL;
 out:
 	mutex_unlock(&device->io_lock);
+	hidraw_client_put(client);
 	return r;
 }
 
