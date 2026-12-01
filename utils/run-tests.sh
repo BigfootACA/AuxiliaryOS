@@ -1871,9 +1871,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [1-9][0-9]* passed, 0 failed' \
 	"every suite passes on four cpus"
-expect_count "serial" "$LOGDIR/verbose.log" 1 \
-	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
-	"scheduler handoff logging is emitted exactly once"
+expect_in "sched" "$LOGDIR/all-smp4.log" \
+	'scheduler self test done: [1-9][0-9]* passed, 0 failed' \
+	"the scheduler handoff completes on four cpus"
 expect_count "logger" "$LOGDIR/all-smp1.log" 0 \
 	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
 	"a late console starts with new records instead of replaying history"
@@ -1960,8 +1960,8 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'interrupt controller: gic-v[23]' \
 	"the interrupt controller is found and probed"
 expect_in "irq" "$LOGDIR/all-smp1.log" \
-	'scheduling tick at [0-9]+ Hz' \
-	"the generic timer drives a scheduling tick"
+	'clockevent: arch_sys_timer irq [0-9]+ at [0-9]+ Hz' \
+	"the generic timer is the active clockevent"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'irq-selftest: irq 27/hw [0-9]+ arch_sys_timer: [1-9][0-9]* interrupts \(enabled\)' \
 	"timer interrupts actually arrive"

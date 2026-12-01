@@ -3,7 +3,7 @@
 //#include<iostream>
 
 void cpp_test_func(){
-	log_info("Hello from C++");
+	log_debug("Hello from C++");
 	//std::cout<<"Hello cout from C++"<<std::endl;
 }
 

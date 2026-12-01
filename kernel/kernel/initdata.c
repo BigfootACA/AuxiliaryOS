@@ -50,10 +50,10 @@ void initdata_run_task_init(void){
 	task_init_run=true;
 	FOREACH_INITDATA(INITDATA_TASK_INIT, l) {
 		if (initcall_debug)
-			log_info("initcall task begin index=%zu fn=%p", l.i, l.data->value);
+			log_debug("initcall task begin index=%zu fn=%p", l.i, l.data->value);
 		((constructor)l.data->value)();
 		if (initcall_debug)
-			log_info("initcall task end index=%zu fn=%p", l.i, l.data->value);
+			log_debug("initcall task end index=%zu fn=%p", l.i, l.data->value);
 	}
 }
 
@@ -62,10 +62,10 @@ void initdata_run_probe_init(void){
 	probe_init_run=true;
 	FOREACH_INITDATA(INITDATA_PROBE_INIT,l){
 		if(initcall_debug)
-			log_info("initcall probe begin index=%zu fn=%p",l.i,l.data->value);
+			log_debug("initcall probe begin index=%zu fn=%p",l.i,l.data->value);
 		((constructor)l.data->value)();
 		if(initcall_debug)
-			log_info("initcall probe end index=%zu fn=%p",l.i,l.data->value);
+			log_debug("initcall probe end index=%zu fn=%p",l.i,l.data->value);
 	}
 }
 
