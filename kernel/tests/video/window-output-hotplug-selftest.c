@@ -232,8 +232,8 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
  * after Close rather than retaining a raw client pointer.
  */
 static int window_output_move(ipcbus_kcall*call,void*opaque){
-	const uint64_t source_bus=UINT64_C(0x4d4f5645);
-	const uint64_t target_bus=UINT64_C(0x4d4f5646);
+	uint64_t source_bus=ipcbus_kcall_bus(call);
+	uint64_t target_bus=source_bus;
 	window_device *source=NULL,*target=NULL;
 	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
 	size_t cursor=0;
@@ -254,18 +254,22 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		goto out;
 	}
 	source_id=source_client->id,target_id=target_client->id;
-	if((r=hotplug_call(source_client,window_method_create,true))!=0||
-		(r=hotplug_call_create_id(target_client,source_client->window_id))!=0||
-		(r=hotplug_call_bool(source_client,window_method_restack,"raise",true))!=0||
-		(r=hotplug_call_bool(target_client,window_method_restack,"raise",true))!=0)
-		goto move_error;
+	r=hotplug_call(source_client,window_method_create,true);
+	if(r)goto move_error;
+	r=hotplug_call_create_id(target_client,source_client->window_id);
+	if(r)goto move_error;
+	r=hotplug_call_bool(source_client,window_method_restack,"raise",true);
+	if(r)goto move_error;
+	r=hotplug_call_bool(target_client,window_method_restack,"raise",true);
+	if(r)goto move_error;
 	if(source_client->staging.buffer)
 		memset(source_client->staging.buffer,0x2a,source_client->staging.buffer_size);
 	if(target_client->staging.buffer)
 		memset(target_client->staging.buffer,0x7c,target_client->staging.buffer_size);
-	if((r=hotplug_call(source_client,window_method_present,false))!=0||
-		(r=hotplug_call(target_client,window_method_present,false))!=0)
-		goto move_error;
+	r=hotplug_call(source_client,window_method_present,false);
+	if(r)goto move_error;
+	r=hotplug_call(target_client,window_method_present,false);
+	if(r)goto move_error;
 	source_before=hotplug_event_serial(source_client);
 	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0){
 		log_error("window-output-move: source input before handoff r=%d",r);
