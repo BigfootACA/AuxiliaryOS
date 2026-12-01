@@ -462,9 +462,7 @@ static bool dwc3_worker_recover(dwc3_gadget*g){
 		return false;
 	}
 	__atomic_store_n(&g->command_log_count,0,__ATOMIC_RELAXED);
-	if (suppressed)
-		dev_debug(g->dev, "DWC3 suppressed %u repeated failure messages",
-			  suppressed);
+	if(suppressed)dev_warn(g->dev,"DWC3 suppressed %u repeated failure messages",suppressed);
 	usb_gadget_udc_reset(&g->gadget);
 	return true;
 }

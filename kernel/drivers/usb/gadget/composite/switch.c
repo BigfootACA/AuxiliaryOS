@@ -108,8 +108,7 @@ static void fallback(work_struct*work){
 	mutex_unlock(&switch_lock);
 	publish(NULL);
 	if(r)log_error("restore '%s' failed: %s",fallback_selection,strerror(r));
-	else
-		log_debug("composition '%s' restored", fallback_selection);
+	else log_warn("composition '%s' restored",fallback_selection);
 }
 
 static DECLARE_DELAYED_WORK(fallback_work,fallback);
