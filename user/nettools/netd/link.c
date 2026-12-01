@@ -155,7 +155,7 @@ static int publish_link_state(netd*n,netd_link*link){
 	if(link->state_prop<0)r=EBADF;
 	else r=set_property(n,link->state_prop,state);
 	if(!r&&link->events>=0)
-		net_bus_publish(link->events,state);
+		r=net_bus_publish(link->events,state);
 	cJSON_Delete(state);
 	return r;
 }
@@ -283,6 +283,7 @@ static int parse_link(netd*n,ipcbus_view value){
 	const char*name=ipcbus_view_string(ipcbus_view_get(info,"name"),NULL);
 	const char*kind=ipcbus_view_string(ipcbus_view_get(info,"kind"),NULL);
 	const void*hardware;
+	cJSON*old_state=NULL,*new_state=NULL;
 	size_t hardware_len=0;
 	int64_t ifindex,incarnation,mtu=0,rx=0,tx=0;
 	bool admin_up=false,carrier=false;
@@ -307,6 +308,7 @@ static int parse_link(netd*n,ipcbus_view value){
 		link->kernel.ifindex=(unsigned)ifindex;
 		link->kernel.incarnation=(unsigned)incarnation;
 	}
+	if(link->snapshot_was_present)old_state=netd_link_state_json(n,link);
 	strlcpy(link->id,id,sizeof(link->id));
 	strlcpy(link->name,name,sizeof(link->name));
 	strlcpy(link->kind,kind,sizeof(link->kind));
@@ -333,6 +335,11 @@ static int parse_link(netd*n,ipcbus_view value){
 	(void)net_bus_to_json(ipcbus_view_get(value,"ra_dns"),&link->ra_dns);
 	link->present=true;
 	if(is_loopback(name,kind))link->managed=false;
+	new_state=netd_link_state_json(n,link);
+	link->state_changed=!old_state||!new_state||
+		!cJSON_Compare(old_state,new_state,true);
+	cJSON_Delete(old_state);
+	cJSON_Delete(new_state);
 	return 0;
 }
 
@@ -395,7 +402,11 @@ int netd_snapshot(netd*n){
 	if(ipcbus_shm_map(&ref,false,&map)<0){r=errno;goto done;}
 	root=ipcbus_view_root(map,ref.size,NULL);
 	links=ipcbus_view_get(root,"links");
-	for(size_t i=0;i<n->nlinks;i++)n->links[i].present=false;
+	for(size_t i=0;i<n->nlinks;i++){
+		n->links[i].snapshot_was_present=n->links[i].present;
+		n->links[i].present=false;
+		n->links[i].state_changed=false;
+	}
 	for(size_t i=0;i<ipcbus_view_count(links);i++){
 		if((r=parse_link(n,ipcbus_view_at(links,i))))goto unmap;
 	}
@@ -403,8 +414,10 @@ int netd_snapshot(netd*n){
 		netd_link*link=&n->links[i];
 		if(!link->present)continue;
 		if(link->info_prop<0)r=netd_link_create_objects(n,link);
-		else r=publish_link_state(n,link);
+		else if(link->state_changed)r=publish_link_state(n,link);
+		else r=0;
 		if(r)goto unmap;
+		link->state_changed=false;
 	}
 	for(size_t i=0;i<n->nlinks;i++){
 		netd_link*link=&n->links[i];

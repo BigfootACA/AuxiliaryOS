@@ -154,6 +154,8 @@ typedef struct netd_link{
 	uint8_t hardware[32];
 	size_t hardware_len;
 	bool present;
+	bool snapshot_was_present;
+	bool state_changed;
 	bool managed;
 	bool inhibited;
 	bool admin_up;

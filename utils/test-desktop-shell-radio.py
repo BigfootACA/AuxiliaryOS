@@ -81,6 +81,26 @@ def wifi_child_read_failed(guest):
     return False
 
 
+def driver_owned_link(guest, link_id, link_name):
+    try:
+        kernel_links = property_value(guest, "/kernel/network", "Links")
+        software_links = guest.call("/kernel/network", "LinkList")
+    except RuntimeError:
+        return False
+    if isinstance(kernel_links, dict):
+        kernel_links = kernel_links.get("Items", kernel_links.get("Links", []))
+    if isinstance(software_links, dict):
+        software_links = software_links.get("Items", software_links.get("Links", []))
+    kernel_present = any(
+        item.get("id") == link_id or item.get("name") == link_name
+        for item in kernel_links
+    )
+    software_present = any(
+        item.get("name") == link_name for item in software_links
+    )
+    return kernel_present and not software_present
+
+
 def accessibility(guest):
     for _ in range(20):
         try:
@@ -259,6 +279,28 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             if not snapshot or not tile_line(tree, "WiFi"):
                 raise AssertionError(
                     "ifname lifetime: WiFi fixture was not published")
+            link_id = snapshot["item"].get("link")
+            assert link_id, snapshot
+            for desired in (False, True):
+                guest.call(
+                    f"/system/network/Links/{link_id}", "SetLink",
+                    {"up": desired}
+                )
+                current = None
+                for _ in Wait(
+                        f"WiFi link admin_up becomes {desired}",
+                        timeout=30).poll(guest.wait_diagnostics):
+                    current = wifi_state(guest)
+                    if current and current["link"].get("admin_up") == desired:
+                        tree = accessibility(guest)
+                        break
+                    guest.command("true")
+                else:
+                    raise AssertionError(
+                        f"WiFi link state did not report admin_up={desired}")
+                snapshot = current
+            print("PASS desktop-shell-radio wifi fixture: link state down/up "
+                  "property and event", flush=True)
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
@@ -316,8 +358,9 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.call("/system/network", "DeleteLink", {"link": link_id})
             except RuntimeError as error:
                 message = str(error).lower()
-                if "notfound" in message or "not found" in message or \
-                        "not supported" in message:
+                if ("notfound" in message or "not found" in message or
+                        "not supported" in message) and driver_owned_link(
+                            guest, link_id, current["link"].get("name", "")):
                     print("SKIP desktop-shell-radio wifi fixture: hwsim "
                           "interface removal is not exposed by netd", flush=True)
                     return
