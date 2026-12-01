@@ -112,12 +112,16 @@ def main():
                        cmdline="loglevel=0 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
+        failures = []
         denied = guest.command(
             "if confmgr-drop 1001 0 busctl --json --timeout 300000 call "
             "/kernel/window Outputs '{}' 2>/run/window-outputs-denied; then "
             "echo ALLOWED; else echo DENIED; fi; cat /run/window-outputs-denied")
-        assert "DENIED" in denied and "permission denied" in denied, denied
-        print("PASS: ordinary app cannot enumerate /kernel/window Outputs", flush=True)
+        if "DENIED" in denied and "permission denied" in denied:
+            print("PASS: ordinary app cannot enumerate /kernel/window Outputs", flush=True)
+        else:
+            print("FAIL: ordinary app enumerated /kernel/window Outputs", flush=True)
+            failures.append("Outputs authorization")
         if args.multi_output:
             assert len(initial) >= 2, initial
             keys = {item.get("connectorKey") for item in initial}
@@ -158,12 +162,24 @@ def main():
                     pass
             assert len(host_heads) >= 2, host_heads
             assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
-            guest.call("/test/window-output", "Move")
-            assert "source window handed to target" in guest.history
-            assert "source grant revoked" in guest.history
-            assert "target-only input passed" in guest.history
-            print("PASS: cross-output surface handoff revokes source authorization and routes input only to target",
-                  flush=True)
+            try:
+                guest.call("/test/window-output", "Move")
+            except Exception as error:
+                print(f"FAIL: cross-output surface handoff unavailable: {error}", flush=True)
+                failures.append("cross-output surface handoff")
+            else:
+                move_markers = (
+                    "source window handed to target",
+                    "source grant revoked",
+                    "target-only input passed",
+                )
+                missing = [marker for marker in move_markers if marker not in guest.history]
+                if missing:
+                    print(f"FAIL: cross-output handoff markers missing: {missing}", flush=True)
+                    failures.append("cross-output handoff assertions")
+                else:
+                    print("PASS: cross-output surface handoff revokes source authorization and routes input only to target",
+                          flush=True)
             before_hotplug = output_rows(guest.call("/kernel/window", "Outputs"))
             guest.call("/test/window-output", "Add")
             added = output_rows(guest.call("/kernel/window", "Outputs"))
@@ -175,6 +191,8 @@ def main():
             assert len(readded) == len(before_hotplug) + 1, readded
             guest.call("/test/window-output", "Remove")
             assert readded[-1]["connectorKey"] == "hotplug:test", readded
+            if failures:
+                raise AssertionError("; ".join(failures))
             print(f"PASS: QEMU has {len(initial)} active independent heads, two WMs, "
                   "cross-output move/input, and distinct host patterns", flush=True)
             return
