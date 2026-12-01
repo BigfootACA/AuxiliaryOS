@@ -11,11 +11,59 @@
 #include<kernel/core/of.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/backlight.h>
+#include<kernel/task/task-api.h>
 
 static spinlock panel_registry_lock=spinlock_initiator;
 static display_panel*panels;
 static display_panel_follower*panel_followers;
 static uint64_t panel_notify_epoch;
+
+struct display_panel_notify_state{
+	struct display_panel_notify_state*next;
+	of_node panel_node;
+	uint64_t epoch;
+	mutex lock;
+	task*notifier;
+	bool prepared;
+};
+
+static struct display_panel_notify_state*panel_notify_states;
+
+static struct display_panel_notify_state*display_panel_notify_state_find_locked(of_node*panel_node){
+	struct display_panel_notify_state*state;
+	for(state=panel_notify_states;state;state=state->next)
+		if(state->panel_node.fdt==panel_node->fdt&&state->panel_node.node==panel_node->node)
+			return state;
+	return NULL;
+}
+
+static int display_panel_notify_state_get(of_node*panel_node,struct display_panel_notify_state**result){
+	struct display_panel_notify_state*new_state,*state;
+	if(unlikely(!panel_node||!result))return EINVAL;
+	spinlock_lock(&panel_registry_lock);
+	state=display_panel_notify_state_find_locked(panel_node);
+	spinlock_unlock(&panel_registry_lock);
+	if(state){
+		*result=state;
+		return 0;
+	}
+	new_state=zalloc(sizeof(*new_state));
+	if(!new_state)return ENOMEM;
+	new_state->panel_node=*panel_node;
+	mutex_init(&new_state->lock,"display-panel-notify");
+	spinlock_lock(&panel_registry_lock);
+	state=display_panel_notify_state_find_locked(panel_node);
+	if(state){
+		*result=state;
+	}else{
+		new_state->next=panel_notify_states;
+		panel_notify_states=new_state;
+		*result=new_state;
+	}
+	spinlock_unlock(&panel_registry_lock);
+	if(state)free(new_state);
+	return 0;
+}
 
 static void display_panel_follower_unprepare_callback(display_panel_follower *follower)
 {
@@ -114,6 +162,39 @@ static int display_panel_follower_try_attach(display_panel_follower*follower){
 		display_panel_follower_prepare(follower);
 	mutex_unlock(&panel->lock);
 	return r;
+}
+
+static void display_panel_follower_try_notify_attach(display_panel_follower*follower){
+	struct display_panel_notify_state*state;
+	bool held=false;
+	spinlock_lock(&panel_registry_lock);
+	state=display_panel_notify_state_find_locked(&follower->panel_node);
+	spinlock_unlock(&panel_registry_lock);
+	if(!state)return;
+	spinlock_lock(&panel_registry_lock);
+	if(state->notifier==task_current()){
+		spinlock_unlock(&panel_registry_lock);
+		return;
+	}
+	spinlock_unlock(&panel_registry_lock);
+	if(mutex_lock_uninterruptible(&state->lock))return;
+	spinlock_lock(&panel_registry_lock);
+	if(state->prepared&&!follower->panel&&follower->registered&&!follower->removing&&
+	   follower->notify_epoch!=state->epoch){
+		follower->notify_epoch=state->epoch;
+		held=display_panel_follower_callback_hold_locked(follower);
+	}
+	spinlock_unlock(&panel_registry_lock);
+	if(!held){
+		mutex_unlock(&state->lock);
+		return;
+	}
+	if(!mutex_lock_uninterruptible(&follower->callback_lock)){
+		display_panel_follower_prepare_callback(follower);
+		mutex_unlock(&follower->callback_lock);
+	}
+	display_panel_follower_callback_drop(follower);
+	mutex_unlock(&state->lock);
 }
 
 static void display_panel_attach_pending(display_panel*panel){
@@ -393,7 +474,10 @@ int display_panel_follower_register(display_panel_follower*follower){
 		panel_followers=follower,follower->registered=true,r=0;
 	}
 	spinlock_unlock(&panel_registry_lock);
-	if(!r)r=display_panel_follower_try_attach(follower);
+	if(!r){
+		r=display_panel_follower_try_attach(follower);
+		if(!r)display_panel_follower_try_notify_attach(follower);
+	}
 	if(r)(void)display_panel_follower_unregister(follower);
 	return r;
 }
@@ -490,11 +574,17 @@ int display_panel_follower_unregister(display_panel_follower*follower){
 
 static int display_panel_follower_notify(of_node*panel_node,bool prepared){
 	display_panel_follower*follower,*it;
+	struct display_panel_notify_state*state;
 	uint64_t epoch;
-	if(unlikely(!panel_node))return EINVAL;
+	int r;
+	if((r=display_panel_notify_state_get(panel_node,&state)))return r;
+	if((r=mutex_lock_uninterruptible(&state->lock)))return r;
 	spinlock_lock(&panel_registry_lock);
 	epoch=++panel_notify_epoch;
 	if(!epoch)epoch=++panel_notify_epoch;
+	state->epoch=epoch;
+	state->prepared=prepared;
+	state->notifier=task_current();
 	spinlock_unlock(&panel_registry_lock);
 	for(;;){
 		follower=NULL;
@@ -517,6 +607,10 @@ static int display_panel_follower_notify(of_node*panel_node,bool prepared){
 		}
 		display_panel_follower_callback_drop(follower);
 	}
+	spinlock_lock(&panel_registry_lock);
+	state->notifier=NULL;
+	spinlock_unlock(&panel_registry_lock);
+	mutex_unlock(&state->lock);
 	return 0;
 }
 

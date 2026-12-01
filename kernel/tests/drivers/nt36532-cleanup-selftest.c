@@ -682,6 +682,20 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	f->downstream.start_register_error = 0;
 	check(!display_panel_follower_unregister(&f->nested.follower),
 	      "remove the follower registered from a notification callback");
+	check(!display_panel_follower_notify_unpreparing(&f->downstream_panel),
+	      "record the downstream panel's idle state before a late follower registers");
+	unsigned int late_starts = f->nested.starts;
+	unsigned int late_stops = f->nested.stops;
+	check(!display_panel_follower_notify_prepared(&f->downstream_panel),
+	      "prepare a downstream panel before registering its late follower");
+	check(!display_panel_follower_register(&f->nested.follower) &&
+		f->nested.starts == late_starts + 1 && f->nested.follower.prepared,
+	      "a follower registered after downstream prepare receives panel_prepared immediately");
+	check(!display_panel_follower_notify_unpreparing(&f->downstream_panel) &&
+		f->nested.stops == late_stops + 1 && !f->nested.follower.prepared,
+	      "downstream unprepare pairs a follower registered after prepare");
+	check(!display_panel_follower_unregister(&f->nested.follower),
+	      "remove the late downstream follower");
 
 	unsigned int blocked_starts = f->blocked.starts;
 	unsigned int blocked_stops = f->blocked.stops;
