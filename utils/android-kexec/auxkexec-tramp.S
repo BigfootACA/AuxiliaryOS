@@ -5,6 +5,7 @@
  *	x0 = the physical address of the first entry-list page
  *	x1 = the Image's physical address
  *	x2 = the tree's physical address
+ *	x3 = flags: bit 0 leaves the Gunyah watchdog running
  * It stops the timers and interrupt group 1, turns the MMU and caches off,
  * then for each entry cleans and invalidates
  * the destination page (stale lines from Android must not be written back
@@ -24,6 +25,7 @@
 auxkexec_tramp:
 	mov	x20, x1			/* the Image (x19+ survive the SMCs below) */
 	mov	x21, x2			/* the tree */
+	mov	x22, x3			/* flags */
 	/* nothing of Android's may fire once AuxOS unmasks: timers off, group 1 off */
 	msr	cntv_ctl_el0, xzr
 	msr	cntp_ctl_el0, xzr
@@ -82,6 +84,7 @@ auxkexec_tramp:
 	 * pet, and a ping alone does not hold it off: turn it off, AuxOS's
 	 * driver sets it up again (SMCCC vendor hyp 0x86000005, arg 2).
 	 */
+	tbnz	x22, #0, 6f			/* keep_watchdog: AuxOS hangs end in a warm reset */
 	movz	w0, #0x0005
 	movk	w0, #0x8600, lsl #16
 	mov	x1, #2

@@ -77,6 +77,11 @@ static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
 
+static bool keep_watchdog;
+module_param(keep_watchdog, bool, 0400);
+MODULE_PARM_DESC(keep_watchdog,
+		 "debug: leave the Gunyah watchdog running across the jump, so a hang in AuxOS ends in a warm reset that keeps ramoops");
+
 static bool fail_after_shutdown;
 module_param(fail_after_shutdown, bool, 0400);
 MODULE_PARM_DESC(fail_after_shutdown,
@@ -735,9 +740,11 @@ static void __noreturn jump(void)
 		"mov	x0, %0\n"
 		"mov	x1, %1\n"
 		"mov	x2, %2\n"
+		"mov	x3, %4\n"
 		"br	%3\n"
-		: : "r"(list), "r"(entry_addr), "r"(dtb_addr), "r"(tramp)
-		: "x0", "x1", "x2", "memory");
+		: : "r"(list), "r"(entry_addr), "r"(dtb_addr), "r"(tramp),
+		    "r"((u64)keep_watchdog)
+		: "x0", "x1", "x2", "x3", "memory");
 	unreachable();
 }
 
