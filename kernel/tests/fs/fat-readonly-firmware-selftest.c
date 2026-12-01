@@ -10,6 +10,10 @@
 #include<kernel/remoteproc/remoteproc.h>
 #ifdef CONFIG_QCOM_SOC
 #include<kernel/soc/qcom/firmware.h>
+#include<kernel/core/board-serial.h>
+#include<kernel/core/cmdline.h>
+#include<stdio.h>
+#include<kernel/core/log.h>
 #endif
 
 typedef struct readonly_image{
@@ -80,6 +84,56 @@ static void missing_vendor_partition(fat_test_disk*td){
 	}
 	free(partition);
 }
+
+static bool other_slot_capture(log_level level,const char*str,size_t length,void*data){
+	unsigned*warnings=data;
+	(void)length;
+	if(level==LOG_WARNING&&strstr(str,"not the boot slot's vendor partition"))
+		(*warnings)++;
+	return true;
+}
+
+/* Booted from slot b with only slot a installed: vendor_b and vendor are absent. */
+static void other_slot_vendor_partition(fat_test_disk*td,size_t expected){
+	const char*names[]={"vendor","vendor_a","vendor_b"};
+	const firmware*fw=NULL;
+	char saved[16],line[48];
+	gendisk*partition=zalloc(sizeof(*partition));
+	log_backend*backend;
+	unsigned warnings=0;
+	int error;
+	if(!check(partition!=NULL,"allocate vendor_a partition fixture"))return;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		gendisk*existing=blk_disk_get_by_partlabel(names[i]);
+		if(existing){blk_disk_put(existing);free(partition);return;}
+	}
+	strlcpy(partition->name,"fat-ro-vendor-a",sizeof(partition->name));
+	strlcpy(partition->part_label,"vendor_a",sizeof(partition->part_label));
+	partition->capacity=td->disk.capacity;
+	partition->logical_block_size=td->disk.logical_block_size;
+	partition->queue=&td->queue;partition->ops=&readonly_ops;
+	partition->private=td;partition->parent=&td->disk;
+	error=add_disk(partition);
+	if(check(!error,"register vendor_a partition fixture")){
+		strlcpy(saved,board_slot_suffix(),sizeof(saved));
+		cmdline_apply_lines("androidboot.slot_suffix=_b",26,"androidboot.",INITDATA_CMDLINE);
+		backend=log_register_flush_cb_no_replay("fat-ro-slot-test",LOG_DEBUG,
+			other_slot_capture,&warnings);
+		check(backend!=NULL,"capture the cross-slot firmware warning");
+		error=qcom_request_firmware_partitions(&fw,"firmware.bin",NULL);
+		if(backend)
+			(void)log_unregister_flush_cb(backend);
+		check(!error&&fw&&fw->size==expected,
+			"slot b firmware falls back to the installed vendor_a partition");
+		check(warnings==1,"a cross-slot vendor fallback is reported as a warning");
+		if(fw)release_firmware(fw);
+		snprintf(line,sizeof(line),"androidboot.slot_suffix=%s",saved);
+		cmdline_apply_lines(line,strlen(line),"androidboot.",INITDATA_CMDLINE);
+		check(!strcmp(board_slot_suffix(),saved),"restore the boot slot suffix");
+		if(!check(!remove_disk(partition),"remove vendor_a partition fixture"))return;
+	}
+	free(partition);
+}
 #endif
 
 static int read_image(fat_kind kind,bool hardware){
@@ -104,6 +158,13 @@ static int read_image(fat_kind kind,bool hardware){
 	if((r=fat_test_create(folder,"firmware.mdt",&fo)))goto out;
 	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){r=r?:EIO;goto out;}
 	file_unref(fo),fo=NULL;file_unref(folder),folder=NULL;
+	if((r=file_mkdir(mount.root,&folder,"firmware",0700)))goto out;
+	if((r=fat_test_create(folder,"firmware.bin",&fo)))goto out;
+	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){r=r?:EIO;goto out;}
+	file_unref(fo);
+	fo=NULL;
+	file_unref(folder);
+	folder=NULL;
 	if((r=fat_test_mount_close(&mount)))goto out;
 	image->backend=td->disk.ops;td->disk.ops=&readonly_ops;
 	td->disk.read_only=!hardware;td->disk.hardware_read_only=hardware;
@@ -131,6 +192,7 @@ static int read_image(fat_kind kind,bool hardware){
 	partition_added=true;
 #ifdef CONFIG_QCOM_SOC
 	if(kind==FAT_KIND_12&&!hardware)missing_vendor_partition(td);
+	if(kind==FAT_KIND_12&&!hardware)other_slot_vendor_partition(td,sizeof(payload));
 #endif
 	check(blk_disk_read_only(partition),"firmware partition inherits read-only device state");
 	r=file_open(NULL,&unflagged,

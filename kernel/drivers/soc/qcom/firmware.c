@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "qcom-firmware"
 #include<kernel/soc/qcom/firmware.h>
 #include<kernel/soc/qcom/mdt-loader.h>
 #include<kernel/core/board-serial.h>
 #include<kernel/fs/filesystem.h>
 #include<stdio.h>
+#include<kernel/core/log.h>
 
 int qcom_request_firmware_partitions(const firmware**out,const char*name,device*dev){
 	char partition[FILE_NAME_MAX];
@@ -17,6 +19,17 @@ int qcom_request_firmware_partitions(const firmware**out,const char*name,device*
 	if(firmware_missing(error)&&suffix[0]){
 		unavailable|=error==ENXIO||error==ENODEV;
 		error=request_firmware_partition(out,"vendor","firmware",name,dev);
+	}
+	/* A RAM boot can run from a slot that has no system installed. */
+	for(char slot='a';firmware_missing(error)&&slot<='b';slot++){
+		if(suffix[0]=='_'&&suffix[1]==slot&&!suffix[2])
+			continue;
+		unavailable|=error==ENXIO||error==ENODEV;
+		snprintf(partition,sizeof(partition),"vendor_%c",slot);
+		error=request_firmware_partition(out,partition,"firmware",name,dev);
+		if(!error)
+			log_warning("firmware %s comes from %s, not the boot slot's vendor partition",
+				name,partition);
 	}
 	if(!firmware_missing(error))return error;
 	if(unavailable||error==ENXIO||error==ENODEV)
