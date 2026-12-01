@@ -51,11 +51,14 @@ static void hub_trace_port(usb_hub *hub, unsigned int port, const char *stage,
 	size_t trace_size;
 	int saved_errno = errno;
 
+	if (error)
+		log_warn("USB hub %u port %u failed at %s: %s",
+			 udev->address, port, stage, strerror(error));
 	/* Capture the initial scan; background retries must not flood the log. */
 	if (__atomic_load_n(&hub->poll_ready, __ATOMIC_ACQUIRE))
 		return;
 	if (boot_trace_get_range(&trace_base, &trace_size))
-		log_info("USB hub trace bus=%d hub=%u port=%u stage=%s error=%d"
+		log_debug("USB hub trace bus=%d hub=%u port=%u stage=%s error=%d"
 			 " actual=%zu valid=%u status=%#x initial-change=%#x speed=%u",
 			 udev->bus->busnum, udev->address, port, stage, error,
 			 actual, status_valid, status, change, speed);

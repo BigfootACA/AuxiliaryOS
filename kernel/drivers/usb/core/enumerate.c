@@ -40,12 +40,17 @@ static void usb_trace_enumeration(usb_device *udev, const char *stage, int error
 	size_t trace_size;
 	int saved_errno = errno;
 
+	if (error && udev->bus && udev->bus->hcd)
+		dev_warn(udev->bus->hcd->dev,
+			 "USB %s port %u enumeration failed at %s: %s",
+			 udev->parent ? udev->parent->name : "root",
+			 udev->port, stage, strerror(error));
 	if (!boot_trace_get_range(&trace_base, &trace_size))
 		goto out;
 	if (__atomic_fetch_add(&usb_enum_trace_count, 1U, __ATOMIC_RELAXED) >=
 	    USB_ENUM_TRACE_LIMIT)
 		goto out;
-	log_info("USB enum trace bus=%d parent=%u port=%u address=%u speed=%u"
+	log_debug("USB enum trace bus=%d parent=%u port=%u address=%u speed=%u"
 		 " stage=%s error=%d actual=%zu expected=%zu index=%u"
 		 " length=%u type=%u ep0=%u configs=%u"
 		 " cfg-length=%u cfg-type=%u cfg-total=%u interfaces=%u value=%u",
@@ -284,7 +289,7 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,usb_speed s
 	fail:
 	if (!observed) {
 		usb_trace_enumeration(udev, stage, r, 0, 0, 0, NULL);
-		dev_info(hcd->dev, "%s port %u stopped at %s: %s",
+		dev_debug(hcd->dev, "%s port %u stopped at %s: %s",
 			 parent ? parent->name : "root", port, stage,
 			 strerror(r));
 	}
