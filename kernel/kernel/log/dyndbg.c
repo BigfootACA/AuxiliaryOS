@@ -320,23 +320,26 @@ void dyndbg_dev_printf(dyndbg_site *site,const struct device *dev,
 }
 
 int dyndbg_apply(const char *queries,size_t length,size_t *changed){
-	dyndbg_query parsed[DYNDBG_QUERY_MAX];
+	dyndbg_query *parsed;
 	dyndbg_rule *rule;
 	size_t count;
+	int result;
+	if(!(parsed=malloc(sizeof(*parsed)*DYNDBG_QUERY_MAX)))return ENOMEM;
 	int r=dyndbg_parse(queries,length,parsed,&count);
-	if(r)return r;
-	if(!(rule=zalloc(sizeof(*rule))))return ENOMEM;
+	if(r){free(parsed);return r;}
+	if(!(rule=zalloc(sizeof(*rule)))){free(parsed);return ENOMEM;}
 	if(!(rule->query=strndup(queries,length?:strlen(queries)))){
-		free(rule);return ENOMEM;
+		free(rule);free(parsed);return ENOMEM;
 	}
 	r=mutex_lock_uninterruptible(&dyndbg_lock);
-	if(r){free(rule->query);free(rule);return r;}
+	if(r){free(rule->query);free(rule);free(parsed);return r;}
 	dyndbg_setup_locked();
 	if(dyndbg_rule_count>=DYNDBG_RULE_MAX){
-		mutex_unlock(&dyndbg_lock);free(rule->query);free(rule);return E2BIG;
+		mutex_unlock(&dyndbg_lock);free(rule->query);free(rule);free(parsed);return E2BIG;
 	}
-	if(changed)*changed=dyndbg_apply_range(&dyndbg_builtin,parsed,count)+
+	result=dyndbg_apply_range(&dyndbg_builtin,parsed,count)+
 		dyndbg_apply_range(dyndbg_modules,parsed,count);
+	if(changed)*changed=result;
 	if(!dyndbg_rules)dyndbg_rules=rule;
 	else{
 		dyndbg_rule *last=dyndbg_rules;
@@ -345,24 +348,27 @@ int dyndbg_apply(const char *queries,size_t length,size_t *changed){
 	}
 	dyndbg_rule_count++;
 	mutex_unlock(&dyndbg_lock);
+	free(parsed);
 	return 0;
 }
 
 int dyndbg_register_module(const char *module,dyndbg_site *start,size_t count){
 	dyndbg_range *range;
+	dyndbg_query *parsed;
 	if(!module||!start||!count)return EINVAL;
 	if(!(range=zalloc(sizeof(*range))))return ENOMEM;
+	if(!(parsed=malloc(sizeof(*parsed)*DYNDBG_QUERY_MAX))){free(range);return ENOMEM;}
 	*range=(dyndbg_range){.module=module,.start=start,.count=count};
-	if(mutex_lock_uninterruptible(&dyndbg_lock)){free(range);return EBUSY;}
+	if(mutex_lock_uninterruptible(&dyndbg_lock)){free(parsed);free(range);return EBUSY;}
 	dyndbg_setup_locked();
 	range->next=dyndbg_modules;dyndbg_modules=range;
 	for(size_t i=0;i<count;i++)range->start[i].module=module;
 	for(dyndbg_rule *rule=dyndbg_rules;rule;rule=rule->next){
-		dyndbg_query parsed[DYNDBG_QUERY_MAX];
 		size_t n;
 		if(!dyndbg_parse(rule->query,0,parsed,&n))dyndbg_apply_range(range,parsed,n);
 	}
 	mutex_unlock(&dyndbg_lock);
+	free(parsed);
 	return 0;
 }
 
@@ -449,17 +455,20 @@ static void dyndbg_cmdline_token(char *token){
 	if(len>7&&!strcmp(key+len-7,".dyndbg")){
 		key[len-7]=0;
 		if(key[0]&&value[0]){
-			char query[CMDLINE_VALUE_MAX+128U];
-			snprintf(query,sizeof(query),"module %s %s",key,value);
+			char *query=malloc(CMDLINE_VALUE_MAX+128U);
+			if(!query)return;
+			snprintf(query,CMDLINE_VALUE_MAX+128U,"module %s %s",key,value);
 			size_t changed;
 			(void)dyndbg_apply(query,0,&changed);
+			free(query);
 		}
 	}
 }
 
 void dyndbg_cmdline_apply(void){
 	const char *line=cmdline_get();
-	char token[CMDLINE_VALUE_MAX];
+	char *token=malloc(CMDLINE_VALUE_MAX);
+	if(!token)return;
 	while(line&&*line){
 		size_t n=0;
 		while(*line&&isspace((unsigned char)*line))line++;
@@ -473,6 +482,7 @@ void dyndbg_cmdline_apply(void){
 		token[n]=0;
 		if(n)dyndbg_cmdline_token(token);
 	}
+	free(token);
 }
 
 static void dyndbg_init(void){
