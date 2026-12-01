@@ -32,6 +32,7 @@
 static char driver_selectors[SELFTEST_SELECTOR_MAX];
 static char memtest_argument[64];
 static bool driver_selftest_requested;
+static unsigned selftest_passed,selftest_failed;
 static bool mm_selftest_requested;
 static bool fs_selftest_requested;
 static bool sched_selftest_requested;
@@ -292,20 +293,23 @@ static int selftest_run_one(const selftest_entry*entry){
 	uint64_t start;
 	if(unlikely(!entry||!entry->run||!entry->description))return EINVAL;
 	(void)selftest_wait_reference();
-	log_info("starting %s",entry->selector);
+	log_debug("starting %s",entry->selector);
 	start=timer_read_milliseconds();
 	if(!(entry->flags&SELFTEST_NO_BUS_FLUSH))device_bus_flush();
 	r=entry->run();
-	log_info("finished %s in %llu ms",entry->selector,
+	log_debug("finished %s in %llu ms",entry->selector,
 		(unsigned long long)(timer_read_milliseconds()-start));
 	if(!r){
-		log_info("%s passed",entry->description);
+		selftest_passed++;
+		log_debug("%s passed",entry->description);
 		return 0;
 	}
 	if((r==ENODEV&&(entry->flags&SELFTEST_ALLOW_ENODEV))||(r==ENOTSUP&&(entry->flags&SELFTEST_ALLOW_ENOTSUP))){
-		log_info("%s skipped: %s",entry->description,strerror(r));
+		selftest_passed++;
+		log_debug("%s skipped: %s",entry->description,strerror(r));
 		return 0;
 	}
+	selftest_failed++;
 	log_error("FAIL: %s: %s",entry->description,strerror(r));
 	return r;
 }
@@ -341,6 +345,7 @@ static int selftest_deferred_task(void*arg){
 		if(selftest_entry_selected(entry,all_drivers,have_drivers))
 			(void)selftest_run_one(entry);
 	}
+	log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
 	return 0;
 }
 
@@ -364,6 +369,8 @@ static void selftest_run_requested(void){
 	bool all_drivers=selftest_all_drivers_selected();
 	bool have_drivers=all_drivers||(driver_selftest_requested&&driver_selectors[0]!=0);
 	bool deferred=false;
+	selftest_passed=0;
+	selftest_failed=0;
 
 #ifndef CONFIG_FULL_SELFTEST
 	if(have_drivers)log_info("unavailable driver integration selftests skipped: disabled in configuration");
@@ -390,9 +397,12 @@ static void selftest_run_requested(void){
 	if(deferred){
 		task*worker=task_create_kernel_ex("selftest-deferred",selftest_deferred_task,
 			NULL,TASK_PRIORITY_DEFAULT,true);
-		if(!worker||task_start(worker))
+		if(!worker||task_start(worker)){
 			log_error("cannot start deferred selftests");
-	}
+			log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
+		}
+	}else
+		log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
 }
 
 REGISTER_PROBE_INIT(selftest_run_requested);
