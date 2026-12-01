@@ -105,14 +105,14 @@ static int hotplug_call_create_id(window_client*client,uint32_t id){
 	return r;
 }
 
-static unsigned hotplug_event_count(window_client*client){
+static uint64_t hotplug_event_serial(window_client*client){
 	uintn_t flags;
-	unsigned count;
+	uint64_t serial;
 	if(!client)return 0;
 	flags=spinlock_lock_irqsave(&client->event_lock);
-	count=client->event_count;
+	serial=client->next_serial;
 	spinlock_unlock_irqrestore(&client->event_lock,flags);
-	return count;
+	return serial;
 }
 
 static int hotplug_flush(device*dev,const area*dirty){
@@ -238,7 +238,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
 	size_t cursor=0;
 	unsigned source_id=0,target_id=0;
-	unsigned source_before,source_after,target_before,target_after;
+	uint64_t source_before,source_after,target_before,target_after;
 	int r=0;
 	(void)call,(void)opaque;
 	source=window_device_acquire_next_output(&cursor);
@@ -263,18 +263,18 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	if((r=hotplug_call(source_client,window_method_present,false))!=0||
 		(r=hotplug_call(target_client,window_method_present,false))!=0)
 		goto out;
-	source_before=hotplug_event_count(source_client);
+	source_before=hotplug_event_serial(source_client);
 	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
 		goto out;
-	source_after=hotplug_event_count(source_client);
+	source_after=hotplug_event_serial(source_client);
 	if(source_after<=source_before){
 		r=EFAULT;
 		goto out;
 	}
-	target_before=hotplug_event_count(target_client);
+	target_before=hotplug_event_serial(target_client);
 	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
 		goto out;
-	if(hotplug_event_count(target_client)!=target_before){
+	if(hotplug_event_serial(target_client)!=target_before){
 		r=EFAULT;
 		goto out;
 	}
@@ -289,7 +289,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0||
 		(r=window_seat_set_pointer_position(target->seat,8,8))!=0)
 		goto out;
-	target_after=hotplug_event_count(target_client);
+	target_after=hotplug_event_serial(target_client);
 	if(target_after<=target_before){
 		r=EFAULT;
 		goto out;
