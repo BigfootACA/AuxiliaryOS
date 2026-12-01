@@ -2,10 +2,12 @@
 
 #include"../wm-private.h"
 #include"../kiosk-policy.h"
+#include"../../atomic-write.h"
 #include<gui/wm-client.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<getopt.h>
+#include<fcntl.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
@@ -16,8 +18,25 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/stat.h>
 
 #define WM_TEST_ACTION_CAPACITY 128U
+
+#ifndef WM_HANDHELD_PAUSE_STORE_MAGIC
+#define WM_HANDHELD_PAUSE_STORE_MAGIC 0x57504c31U
+#define WM_HANDHELD_PAUSE_STORE_VERSION 3U
+#define WM_HANDHELD_PAUSE_STORE_PATH "/run/auxiliaryos/handheld-pauses-%u"
+#define WM_HANDHELD_PAUSE_STORE_DIR "/run/auxiliaryos"
+struct wm_handheld_pause_store{
+	uint32_t magic;
+	uint32_t version;
+	uint32_t output;
+	uint32_t count;
+	struct wm_handheld_pause entries[WM_HANDHELD_PAUSE_MAX];
+};
+#endif
+
+extern void wm_handheld_pause_recover(wm_state*state);
 
 typedef struct wm_action_mock wm_action_mock;
 typedef struct wm_action_record wm_action_record;
@@ -2587,6 +2606,97 @@ static void test_handheld_pause_intents(void){
 		"recovery keeps only an acknowledged live pause and resumes pending ownership");
 }
 
+static bool test_process_stopped(pid_t pid){
+	char path[64],buffer[256],*paren;
+	int fd,length;
+	if(pid<=0)return false;
+	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid)<0)return false;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	length=(int)read(fd,buffer,sizeof(buffer)-1U);
+	(void)close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;
+	paren=strrchr(buffer,')');
+	return paren&&paren[1]==' '&&(paren[2]=='T'||paren[2]=='t');
+}
+
+static bool test_process_starttime(pid_t pid,uint64_t*starttime){
+	char path[64],buffer[2048],*at,*end;
+	int fd,length;
+	if(pid<=0||!starttime)return false;
+	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid)<0)return false;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	length=(int)read(fd,buffer,sizeof(buffer)-1U);
+	(void)close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;
+	if(!(at=strrchr(buffer,')')))return false;
+	at++;
+	for(unsigned field=3;field<22;field++){
+		while(*at==' ')at++;
+		if(!*at||!(at=strchr(at,' ')))return false;
+		at++;
+	}
+	while(*at==' ')at++;
+	*starttime=strtoull(at,&end,10);
+	return end!=at&&(!*end||*end==' '||*end=='\n');
+}
+
+static void test_handheld_pause_production_recovery(void){
+	struct wm_handheld_pause_store store={
+		.magic=WM_HANDHELD_PAUSE_STORE_MAGIC,
+		.version=WM_HANDHELD_PAUSE_STORE_VERSION,
+		.output=0,.count=1,
+	};
+	wm_state state={
+		.output=0,.shell_window_id=99,.shell_window_birth=1,
+		.shell_owner_pid=(int32_t)getpid(),
+	};
+	char path[96];
+	pid_t child;
+	bool resumed=false;
+	if(mkdir(WM_HANDHELD_PAUSE_STORE_DIR,0755)<0&&errno!=EEXIST){
+		check(false,"production recovery test creates its lease directory");
+		return;
+	}
+	child=fork();
+	if(child==0){
+		if(setpgid(0,0)<0)_exit(111);
+		for(;;)pause();
+	}
+	if(child<=0){
+		check(false,"production recovery fixture starts an application group");
+		return;
+	}
+	(void)usleep(10000);
+	store.entries[0]=(struct wm_handheld_pause){
+		.window_id=7,.birth=1,.owner_pid=child,.process_group=child,
+		.intent=WM_HANDHELD_PAUSE_INTENT_PAUSED,.generation=2,
+		.acknowledged=false,.shell_id=99,.shell_birth=1,
+		.shell_owner_pid=(int32_t)getpid(),
+	};
+	if(!test_process_starttime(child,&store.entries[0].owner_starttime)||
+		kill(-child,SIGSTOP)<0){
+		check(false,"production recovery fixture stops the application group");
+		(void)kill(-child,SIGKILL);(void)waitpid(child,NULL,0);
+		return;
+	}
+	(void)snprintf(path,sizeof(path),WM_HANDHELD_PAUSE_STORE_PATH,state.output);
+	if(user_atomic_write(path,&store,offsetof(struct wm_handheld_pause_store,entries)+
+		store.count*sizeof(store.entries[0]))<0){
+		check(false,"production recovery fixture journals an unacknowledged PAUSED lease");
+		(void)kill(-child,SIGKILL);(void)waitpid(child,NULL,0);return;
+	}
+	wm_handheld_pause_recover(&state);
+	(void)usleep(10000);
+	resumed=!test_process_stopped(child)&&!state.handheld_pause_count;
+	check(resumed,
+		"production recovery resumes and drops an unacknowledged PAUSED lease");
+	(void)kill(-child,SIGKILL);
+	(void)waitpid(child,NULL,0);
+	(void)unlink(path);
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -2629,6 +2739,7 @@ int main(void){
 	test_handheld_input_authorization();
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
+	test_handheld_pause_production_recovery();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

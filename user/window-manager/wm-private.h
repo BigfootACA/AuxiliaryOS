@@ -60,6 +60,10 @@ enum wm_frame_request{
 #define WM_HANDHELD_PAUSE_INTENT_PAUSED 2U
 #define WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING 3U
 #define WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED UINT32_C(0x80000000)
+#define WM_HANDHELD_PAUSE_STORE_MAGIC 0x57504c31U
+#define WM_HANDHELD_PAUSE_STORE_VERSION 3U
+#define WM_HANDHELD_PAUSE_STORE_PATH "/run/auxiliaryos/handheld-pauses-%u"
+#define WM_HANDHELD_PAUSE_STORE_DIR "/run/auxiliaryos"
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -101,6 +105,14 @@ struct wm_handheld_pause{
 	uint32_t shell_id;
 	uint64_t shell_birth;
 	int32_t shell_owner_pid;
+};
+
+struct wm_handheld_pause_store{
+	uint32_t magic;
+	uint32_t version;
+	uint32_t output;
+	uint32_t count;
+	struct wm_handheld_pause entries[WM_HANDHELD_PAUSE_MAX];
 };
 
 struct wm_transient{
@@ -426,6 +438,8 @@ extern int wm_handheld_pause_intent_next(
 extern bool wm_handheld_pause_recovery_keep(
 	uint32_t intent,bool shell_live
 );
+extern int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime);
+extern void wm_handheld_pause_recover(wm_state*state);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);

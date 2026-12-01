@@ -42,7 +42,7 @@ static void psci_reboot(kern_reboot_notify_data*d){
 				);
 				if(ret!=PSCI_RET_SUCCESS){
 					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
-					dev_debug(ctx->dev,"psci system suspend failed");
+					dev_warn(ctx->dev,"psci system suspend failed");
 				}
 				return;
 			}
@@ -66,7 +66,7 @@ static void psci_reboot(kern_reboot_notify_data*d){
 				);
 				if(ret!=PSCI_RET_SUCCESS){
 					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
-					dev_debug(ctx->dev,"psci system suspend failed");
+					dev_warn(ctx->dev,"psci system suspend failed");
 				}
 				return;
 			}
