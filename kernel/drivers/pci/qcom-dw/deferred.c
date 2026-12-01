@@ -24,11 +24,11 @@ void qcom_pcie_link_diagnostics(qcom_pcie*pcie){
 		case 0xd:name="Recovery.RcvrLock";break;
 		case 0x11:name="L0";break;
 	}
-	dev_info(pcie->dev,"PCIe training: ELBI 0x%08x LTSSM 0x%02x %s PARF 0x%08x link 0x%04x cap 0x%08x PERST asserted %d, limit Gen%u x%u",
+	dev_debug(pcie->dev,"PCIe training: ELBI 0x%08x LTSSM 0x%02x %s PARF 0x%08x link 0x%04x cap 0x%08x PERST asserted %d, limit Gen%u x%u",
 		elbi,state,name,parf,link,limits,perst,pcie->max_link_speed,pcie->num_lanes);
 	if(pcie->phy&&pcie->phy_status_offset<=pcie->phy_size&&pcie->phy_size-pcie->phy_status_offset>=4){
 		phy=mmio_read32(pcie->phy+pcie->phy_status_offset);
-		dev_info(pcie->dev,"PCIe PHY status 0x%08x, status bit %u = %u",phy,pcie->phy_status_bit,
+		dev_debug(pcie->dev,"PCIe PHY status 0x%08x, status bit %u = %u",phy,pcie->phy_status_bit,
 			!!(phy&BIT(pcie->phy_status_bit)));
 	}
 }
@@ -108,11 +108,11 @@ static void link_work(work_struct*work){
 				if(!pcie->cfg->downstream_binding){
 					r=ops->publish(pcie);
 					if(r)goto failed;
-					dev_info(pcie->dev,"PCIe link did not come up; registering an empty host");
+					dev_warn(pcie->dev,"PCIe link did not come up; registering an empty host");
 					__atomic_store_n(&deferred->completed,true,__ATOMIC_RELEASE);
 					goto done;
 				}
-				dev_info(pcie->dev,"PCIe training pending; enumeration will follow link-up");
+				dev_debug(pcie->dev,"PCIe training pending; enumeration will follow link-up");
 				deferred->timed_out=true;
 			}
 			delay=100;
@@ -135,7 +135,7 @@ failed:
 			again=true;
 			delay=100;
 			if(!deferred->defer_reported){
-				dev_info(pcie->dev,"PCIe enumeration waiting for a supplier");
+				dev_debug(pcie->dev,"PCIe enumeration waiting for a supplier");
 				deferred->defer_reported=true;
 			}
 		}else deferred->error=r?:error;

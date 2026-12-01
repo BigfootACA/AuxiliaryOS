@@ -152,12 +152,12 @@ static void pci_enum_end(bool enabled)
 		memcpy(batch, pci_enum_events, count * sizeof(*batch));
 		pci_enum_printed = count;
 		spinlock_unlock(&pci_enum_lock);
-		log_info("PCI enum trace count=%u filtered=%u dropped=%u",
+		log_debug("PCI enum trace count=%u filtered=%u dropped=%u",
 			 count, filtered, dropped);
 		for (unsigned int i = first; i < count; i++) {
 			struct pci_enum_event *event = &batch[i];
 
-			log_info("PCI enum trace %04x:%02x:%02x.%u phase=%u"
+			log_debug("PCI enum trace %04x:%02x:%02x.%u phase=%u"
 				 " error=%d raw=%#x detail=%#x", event->domain,
 				 event->bus, PCI_SLOT(event->devfn),
 				 PCI_FUNC(event->devfn), event->phase,
@@ -285,12 +285,12 @@ static void pci_post_root_observe(pci_host_bridge *host)
 end:
 	device_handoff_mutation_end();
 	if (recorded) {
-		log_info("PCI post-root after-enum-flush buses=%u records=%u wait-ms=%u",
+		log_debug("PCI post-root after-enum-flush buses=%u records=%u wait-ms=%u",
 			 count, recorded, PCI_POST_ROOT_WAIT_MS);
 		for (unsigned int i = 0; i < recorded; i++) {
 			struct pci_post_root_event *event = &events[i];
 
-			log_info("PCI post-root %04x:%02x:00.0 parent=%02x:%02x.%u"
+			log_debug("PCI post-root %04x:%02x:00.0 parent=%02x:%02x.%u"
 				 " point=%u order=%u at-ms=%" FMT_U64
 				 " done-ms=%" FMT_U64 " vendor-ret=%d raw=%#x"
 				 " link-ret=%d link=%#x", event->domain, event->bus,
@@ -525,14 +525,14 @@ static void pci_scan_phase_finish(pci_host_bridge *host)
 	if (!host || pci_scan_phase_log.host != host || !pci_scan_observation_complete())
 		goto out;
 	pci_scan_phase_log.host = NULL;
-	log_info("PCI scan-phase records=%u candidates=%u depth=%u stopped=%u overflow=%u",
+	log_debug("PCI scan-phase records=%u candidates=%u depth=%u stopped=%u overflow=%u",
 		 pci_scan_phase_log.count, pci_scan_phase_log.candidates,
 		 pci_scan_phase_log.depth, pci_scan_phase_log.stopped,
 		 pci_scan_phase_log.overflow);
 	for (unsigned int i = 0; i < pci_scan_phase_log.count; i++) {
 		struct pci_scan_phase_event *event = &pci_scan_phase_log.events[i];
 
-		log_info("PCI scan-phase order=%u phase=%u %04x:%02x:%02x.%u offset=%#x size=%u"
+		log_debug("PCI scan-phase order=%u phase=%u %04x:%02x:%02x.%u offset=%#x size=%u"
 			 " trigger=%02x:%02x.%u bus-word=%#x scan-ret=%d write-ret=%d"
 			 " at-ms=%" FMT_U64 " done-ms=%" FMT_U64 " ret=%d raw=%#x",
 			 i, event->phase, event->domain, event->bus, PCI_SLOT(event->devfn),

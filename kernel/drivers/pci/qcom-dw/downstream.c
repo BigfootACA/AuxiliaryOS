@@ -197,7 +197,7 @@ static int qcom_pcie_start_downstream_phy(qcom_pcie*pcie){
 		if((r=qcom_pcie_enable_downstream_clock(pcie,pcie->pipe_clock_index))!=0)return r;
 	for(unsigned retry=0;retry<10U;retry++){
 		if(!(mmio_read32(pcie->phy+pcie->phy_status_offset)&BIT(pcie->phy_status_bit))){
-			dev_info(pcie->dev,"PCIe PHY ready, %u DT sequence writes",pcie->phy_sequence_count);
+			dev_debug(pcie->dev,"PCIe PHY ready, %u DT sequence writes",pcie->phy_sequence_count);
 			return 0;
 		}
 		usleep(1000);

@@ -258,7 +258,7 @@ static int power_on(pci_pwrctrl_provider *provider)
 		goto out;
 	}
 	control->attempted = true;
-	log_info("TC9563 control power-on begin: profile=%s",
+	log_debug("TC9563 control power-on begin: profile=%s",
 		 control->plan.owns_supplies ? "owned-supplies" : "external-power");
 	r = assert_reset(control);
 	if (r)
@@ -294,7 +294,7 @@ static int power_on(pci_pwrctrl_provider *provider)
 	r = endpoint_reset(control, true);
 	if (!r) {
 		control->powered = true;
-		log_info("TC9563 control power-on complete: profile=%s",
+		log_debug("TC9563 control power-on complete: profile=%s",
 			 control->plan.owns_supplies ? "owned-supplies" : "external-power");
 	}
 out:
@@ -328,7 +328,7 @@ static int power_off(pci_pwrctrl_provider *provider)
 	}
 	control->powered = false;
 	control->attempted = false;
-	log_info("TC9563 control inactive: profile=%s",
+	log_debug("TC9563 control inactive: profile=%s",
 		 control->plan.owns_supplies ? "owned-supplies" : "external-power");
 	r = 0;
 out:
@@ -423,7 +423,7 @@ static int tc9563_probe(device *dev)
 	control->resources = true;
 	r = pci_pwrctrl_register(dev, &target, &tc9563_ops, control, &control->provider);
 	if (!r) {
-		log_info("TC9563 control resources prepared: profile=%s address=%#x",
+		log_debug("TC9563 control resources prepared: profile=%s address=%#x",
 			 control->plan.owns_supplies ? "owned-supplies" : "external-power",
 			 control->plan.address);
 		return 0;

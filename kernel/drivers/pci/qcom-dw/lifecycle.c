@@ -35,7 +35,7 @@ static int qcom_pcie_begin_link(qcom_pcie*pcie){
 		if((r=qcom_pcie_set_perst(pcie,false))!=0)return r;
 		if(pcie->deferred.enabled)task_msleep((pcie->perst_delay_us+999)/1000);
 		else usleep(pcie->perst_delay_us);
-		dev_info(pcie->dev,"PCIe PERST released; enabling LTSSM after %u us",pcie->perst_delay_us);
+		dev_debug(pcie->dev,"PCIe PERST released; enabling LTSSM after %u us",pcie->perst_delay_us);
 		if((r=qcom_pcie_set_ltssm(pcie,true))!=0)return r;
 		pcie->ltssm_enabled=true;
 		return 0;
@@ -213,7 +213,7 @@ int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool retain
 		return cleanup;
 	}
 	if(retain&&error!=EPROBE_DEFER&&error!=ENOMEM){
-		dev_info(pcie->dev,"PCIe enumeration deferred; controller remains bound");
+		dev_debug(pcie->dev,"PCIe enumeration deferred; controller remains bound");
 		return 0;
 	}
 	return error?:EIO;
@@ -384,7 +384,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	stage="deferred link work";
 	pcie->deferred.wait_boot=retain;
 	if((r=qcom_pcie_defer_link(pcie,&qcom_pcie_async_ops)))goto fail;
-	dev_info(dev,"PCIe link training queued");
+	dev_debug(dev,"PCIe link training queued");
 	return 0;
 fail:
 	return qcom_pcie_probe_failed(pcie,stage,r,retain);

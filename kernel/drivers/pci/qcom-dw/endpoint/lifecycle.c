@@ -20,7 +20,7 @@ void qcom_pcie_ep_perst(qcom_pcie_ep*ep,bool asserted){
 	ep->perst_events++;
 	dwc_ep_link_up(&ep->dwc,!asserted);
 	ep->link_up=!asserted;
-	dev_info(ep->dev,"PERST %s",asserted?"asserted":"deasserted");
+	dev_debug(ep->dev,"PERST %s",asserted?"asserted":"deasserted");
 }
 
 static bool qcom_pcie_ep_irq(unsigned irq,void*arg){

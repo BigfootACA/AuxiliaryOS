@@ -273,7 +273,7 @@ static int wcn_pmu_wlan_ready(struct pwrseq_device *sequence)
 	int r = wcn_pmu_ready(sequence);
 
 	if (!r)
-		dev_info(pmu->dev, "WCN WLAN power on");
+		dev_debug(pmu->dev, "WCN WLAN power on");
 	return r;
 }
 

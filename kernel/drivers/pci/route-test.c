@@ -353,12 +353,12 @@ int pci_route_test(pci_host_bridge *host)
 	}
 end:
 	device_handoff_mutation_end();
-	log_info("PCI route-test records=%u bridges=%u result=%d overflow=%u",
+	log_debug("PCI route-test records=%u bridges=%u result=%d overflow=%u",
 		 log.count, depth, r, log.overflow);
 	for (unsigned int i = 0; i < log.count; i++) {
 		struct pci_route_event *event = &log.events[i];
 
-		log_info("PCI route-test order=%u phase=%u %04x:%02x:%02x.%u"
+		log_debug("PCI route-test order=%u phase=%u %04x:%02x:%02x.%u"
 			 " offset=%#x size=%u at-ms=%" FMT_U64 " ret=%d raw=%#x",
 			 i, event->phase, event->domain, event->bus,
 			 PCI_SLOT(event->devfn), PCI_FUNC(event->devfn),
