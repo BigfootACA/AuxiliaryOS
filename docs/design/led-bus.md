@@ -336,7 +336,10 @@ real drivers'):
   restart fails, the unknown-output rule);
 - refusals: a manual and a kernel brightness on a strobing flash LED that
   is blinking with `timer` or `heartbeat` are refused before the worker
-  stops (trigger kept, blinking, no `Changed`); a strobe started between the
+  stops (trigger kept, blinking, no `Changed`); the same on a blinking LED
+  being unregistered (`ENODEV`, trigger kept, no `Changed`), and, when the
+  unregister begins between the stop and the second check, the worker
+  restarted as for a strobe; a strobe started between the
   stop and the second check restarts the worker (no `Changed`), and when the
   restart fails too, the rule for a worker that will not restart;
 - the recovery's lifetime: an unregister while a recovery is queued, and
@@ -478,5 +481,5 @@ Flash raised two findings; Luna's one is Flash's second.
 
 | # | Finding | Answer |
 |---|---|---|
-| 1 | A refusal after the worker stop leaves a stopped trigger (Flash) | Refusals are checked before the stop; one after it restores the worker, or takes the rule for a worker that will not restart (2.2); tested with a strobing flash LED |
+| 1 | A refusal after the worker stop leaves a stopped trigger (Flash) | Refusals are checked before the stop; one after it restores the worker, or takes the rule for a worker that will not restart (2.2); tested with a strobing flash LED (`EBUSY`) and an LED being unregistered (`ENODEV`) |
 | 2 | The recovery's lifetime, generation and stopped-state contract (Flash 2, Luna 1) | The generation and trigger are the failing step's own; a `teardown` flag, set by unregister before it stops the worker and cancels the recovery, both outside `led_trigger_lock`, keeps a queued recovery from touching a departing LED (2.2, 2.6); tested with a queued and a waiting recovery, and a `Blink` restart in between |
