@@ -1139,6 +1139,57 @@ out:
 	return complete ? 0 : EIO;
 }
 
+/* A streaming buffer whose identity IOVA lies outside the aperture gets one inside it. */
+static int streaming_aperture_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	uint64_t physical, base;
+	uint8_t *cpu;
+	int r = EIO;
+
+	test->size = PAGE_SIZE + PAGE_SIZE / 2;
+	test->streaming_dma = UINT64_MAX;
+	test->streaming_cpu = malloc(3 * PAGE_SIZE);
+	if (!test->streaming_cpu)
+		return ENOMEM;
+	cpu = (uint8_t *)test->streaming_cpu + PAGE_SIZE / 4;
+	physical = mm_virt_to_phys((uintn_t)cpu);
+	test->domain->core.aperture_start = 0x40000;
+	test->domain->core.aperture_end = 0x4ffff;
+	require(test, physical > test->domain->core.aperture_end,
+		"the streaming buffer lies above the aperture");
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	require(test, test->streaming_dma != UINT64_MAX &&
+		      test->streaming_dma >= 0x40000 &&
+		      test->streaming_dma + test->size - 1 <= 0x4ffff,
+		"a buffer outside the aperture maps at an IOVA inside it");
+	base = round_down(test->streaming_dma, PAGE_SIZE);
+	require(test, (test->streaming_dma & (PAGE_SIZE - 1)) == (physical & (PAGE_SIZE - 1)) &&
+		      iommu_iova_to_phys_device(dev, test->streaming_dma) == physical &&
+		      iommu_iova_to_phys_device(dev, base + PAGE_SIZE) ==
+		      round_down(physical, PAGE_SIZE) + PAGE_SIZE,
+		"both pages of the translated mapping reach the buffer");
+	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+	test->streaming_dma = UINT64_MAX;
+	require(test, iommu_iova_to_phys_device(dev, base) == UINT64_MAX &&
+		      iommu_iova_to_phys_device(dev, base + PAGE_SIZE) == UINT64_MAX &&
+		      !dma_device_has_mappings(dev),
+		"unmapping releases the translated IOVA");
+	test->domain->core.aperture_end = 0x40fff;
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	require(test, test->streaming_dma == UINT64_MAX && !dma_device_has_mappings(dev),
+		"an aperture without room fails the mapping instead of falling back");
+	r = 0;
+out:
+	if (test->streaming_dma != UINT64_MAX)
+		dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+	free(test->streaming_cpu);
+	test->streaming_cpu = NULL;
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -1207,6 +1258,10 @@ static int coherent_run(unsigned int mode)
 	}
 	if (mode == 15) {
 		r = reserved_iova_case(test);
+		goto out;
+	}
+	if (mode == 16) {
+		r = streaming_aperture_case(test);
 		goto out;
 	}
 	if (test->scattered) {
@@ -1409,7 +1464,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 15; mode++) {
+	for (unsigned int mode = 0; mode <= 16; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

@@ -846,6 +846,103 @@ static void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size){
 	}
 }
 
+/* An identity alias the domain cannot hold: the pages lie outside its aperture. */
+static bool dma_iommu_outside_aperture(device*dev,uint64_t paddr,size_t size){
+	const iommu_domain*domain;
+	uint64_t start,end;
+	if(!iommu_device_is_attached(dev)||iommu_device_dma_direct(dev))return false;
+	domain=iommu_device_domain(dev);
+	if(!domain||!size||paddr>UINT64_MAX-(size-1))return false;
+	start=round_down(paddr,PAGE_SIZE);
+	end=round_down(paddr+size-1,PAGE_SIZE);
+	if(end>UINT64_MAX-(PAGE_SIZE-1))return true;
+	end+=PAGE_SIZE-1;
+	return start<domain->aperture_start||end>domain->aperture_end;
+}
+
+/* No page of the domain, from any device, may already use these IOVAs. */
+static bool dma_iommu_domain_free_locked(const iommu_domain*domain,uint64_t start,size_t count){
+	for(size_t index=0;index<count;index++){
+		uint64_t iova=start+(uint64_t)index*PAGE_SIZE;
+		for(dma_iommu_page*p=*dma_iommu_bucket(iova);p;p=p->hash_next)
+			if(p->domain==domain&&p->iova==iova)return false;
+	}
+	return true;
+}
+
+/*
+ * Maps a streaming buffer at an IOVA inside the aperture. The IOVA is
+ * claimed under dma_iommu_lock like noncontiguous allocations before the
+ * page tables change, and unmaps as one batch.
+ */
+static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_addr_t*dma){
+	static bool warned;
+	const iommu_domain*domain=iommu_device_domain(dev);
+	uint64_t start=round_down(paddr,PAGE_SIZE);
+	uint64_t last=round_down(paddr+size-1,PAGE_SIZE);
+	size_t mapped_size=(size_t)(last-start)+PAGE_SIZE;
+	size_t count=mapped_size/PAGE_SIZE;
+	unsigned prot=IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC;
+	uint64_t minimum=PAGE_SIZE,iova=0;
+	dma_iommu_batch*batch;
+	uintn_t flags;
+	bool claimed=false;
+	int r;
+	if(!domain)return ENOTSUP;
+	if(dma_is_coherent(dev))prot|=IOMMU_CACHE;
+	if(count>(SIZE_MAX-sizeof(*batch))/sizeof(batch->pages[0]))return EOVERFLOW;
+	batch=zalloc(sizeof(*batch)+count*sizeof(batch->pages[0]));
+	if(!batch)return ENOMEM;
+	batch->live=count;
+	while(!claimed){
+		r=iommu_find_iova_device(dev,minimum,dma_streaming_mask(dev),mapped_size,&iova);
+		if(r)break;
+		/*
+		 * The search skipped reserved IOVAs and the map below refuses them;
+		 * under the IRQ-off lock only pages the DMA layer holds are checked.
+		 */
+		flags=spinlock_lock_irqsave(&dma_iommu_lock);
+		if(dma_iommu_domain_free_locked(domain,iova,count)){
+			batch->iova=iova;
+			batch->size=mapped_size;
+			for(size_t index=0;index<count;index++){
+				dma_iommu_page*page=&batch->pages[index];
+				page->dev=dev;
+				page->domain=domain;
+				page->iova=iova+(uint64_t)index*PAGE_SIZE;
+				page->paddr=start+(uint64_t)index*PAGE_SIZE;
+				page->prot=prot;
+				page->refs=1;
+				page->changing=true;
+				page->batch=batch;
+				dma_iommu_link_locked(page);
+			}
+			claimed=true;
+		}
+		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+		/* Lost the range to another mapping: search again past it. */
+		if(!claimed)minimum=iova+PAGE_SIZE;
+	}
+	if(claimed){
+		r=iommu_map_device(dev,iova,start,mapped_size,prot);
+		flags=spinlock_lock_irqsave(&dma_iommu_lock);
+		for(size_t index=0;index<count;index++){
+			dma_iommu_page*page=&batch->pages[index];
+			if(r)dma_iommu_unlink_locked(page);
+			else page->changing=false;
+		}
+		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+	}
+	if(r){
+		free(batch);
+		if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
+			log_warn("no IOVA inside the IOMMU aperture for %s: %s",dev->id,strerror(r));
+		return r;
+	}
+	*dma=iova+(paddr-start);
+	return 0;
+}
+
 static int dma_coherent_unmap_checked(dma_coherent_mapping *mapping)
 {
 	dma_iommu_page *page;
@@ -1664,6 +1761,7 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 	dma_coherent_alias *alias = NULL;
 	uint64_t mask = dma_streaming_mask(dev);
 	uintn_t phys, flags;
+	dma_addr_t address;
 	const char*reason="physical coherent alias";
 	int r;
 
@@ -1693,6 +1791,7 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 		return dma_map_rejected(dev,cpu,size,dir,"physical address/mask",
 			phys==UINTN_MAX?EFAULT:EOVERFLOW);
 	}
+	address = phys;
 	r = dma_coherent_map_begin(dev, cpu, phys, true, size, &physical_pin);
 	if (r)
 		goto out;
@@ -1709,7 +1808,12 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 	}
 	dma_for_device(dev, cpu, size, dir);
 	reason="IOMMU";
-	r = dma_iommu_map_range(dev, phys, size);
+	if (dma_iommu_outside_aperture(dev, phys, size))
+		r = dma_iommu_map_translated(dev, phys, size, &address);
+	else
+		r = dma_iommu_map_range(dev, phys, size);
+	if (!r && alias)
+		alias->dma = address;
 	if (!r && alias) {
 		flags = spinlock_lock_irqsave(&dma_coherent_lock);
 		alias->next = physical_pin->aliases;
@@ -1723,7 +1827,7 @@ physical_out:
 out:
 	dma_coherent_map_end(cpu_pin);
 	if(r)return dma_map_rejected(dev,cpu,size,dir,reason,r);
-	return r ? UINT64_MAX : (dma_addr_t)phys;
+	return address;
 }
 
 void dma_unmap_single(device *dev, dma_addr_t dma, size_t size, dma_direction dir)
