@@ -558,20 +558,39 @@ static bool dwc3_endpoint_reserved(dwc3_gadget*g,unsigned physical){
 	return false;
 }
 
-static usb_speed dwc3_parse_maximum_speed(dwc3_gadget*g){
-	char*value=of_read_string(&g->dev->of,"maximum-speed",NULL);
-	usb_speed speed=g->hardware_max_speed;
-	if(value){
-		if(!strcmp(value,"full-speed"))speed=USB_SPEED_FULL;
-		else if(!strcmp(value,"high-speed"))speed=USB_SPEED_HIGH;
-		else if(!strcmp(value,"super-speed"))speed=USB_SPEED_SUPER;
-		else if(!strcmp(value,"super-speed-plus"))speed=USB_SPEED_SUPER_PLUS;
-		else dev_warn(g->dev,"ignoring unknown maximum-speed '%s'",value);
+usb_speed dwc3_parse_maximum_speed(dwc3_gadget *g)
+{
+	char *value = of_read_string(&g->dev->of, "maximum-speed", NULL);
+	usb_speed speed = g->hardware_max_speed;
+
+	if (value) {
+		if (!strcmp(value, "low-speed"))
+			speed = USB_SPEED_LOW;
+		else if (!strcmp(value, "full-speed"))
+			speed = USB_SPEED_FULL;
+		else if (!strcmp(value, "high-speed"))
+			speed = USB_SPEED_HIGH;
+		else if (!strcmp(value, "super-speed"))
+			speed = USB_SPEED_SUPER;
+		else if (!strcmp(value, "super-speed-plus") ||
+			 !strcmp(value, "super-speed-plus-gen2x1") ||
+			 !strcmp(value, "super-speed-plus-gen1x2") ||
+			 !strcmp(value, "super-speed-plus-gen2x2"))
+			speed = USB_SPEED_SUPER_PLUS;
+		else
+			dev_warn(g->dev, "ignoring unknown maximum-speed '%s'", value);
 		free(value);
 	}
-	if(speed>g->hardware_max_speed)speed=g->hardware_max_speed;
-	if(speed<USB_SPEED_FULL)speed=USB_SPEED_FULL;
+	if (speed > g->hardware_max_speed)
+		speed = g->hardware_max_speed;
 	return speed;
+}
+
+usb_speed dwc3_maximum_speed(dwc3_gadget *g)
+{
+	usb_speed speed = dwc3_parse_maximum_speed(g);
+
+	return MAX(speed, USB_SPEED_FULL);
 }
 
 static int dwc3_initialize_endpoints(dwc3_gadget*g){
@@ -787,7 +806,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	if((r=dwc3_gadget_handoff_register(g))!=0)goto fail;
 	g->gadget.ops=&dwc3_gadget_ops;
 	g->gadget.controller_data=g;
-	g->gadget.max_speed=dwc3_parse_maximum_speed(g);
+	g->gadget.max_speed = dwc3_maximum_speed(g);
 	g->gadget.lpm_capable=!g->usb2_lpm_disabled;
 	snprintf(g->name,sizeof(g->name),"%s-gadget",dev->id[0]?dev->id:"dwc3");
 	g->gadget.name=g->name;

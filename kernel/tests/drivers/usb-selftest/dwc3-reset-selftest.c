@@ -4,6 +4,7 @@
 #include<string.h>
 #include <kernel/time/timer.h>
 #include"usb-selftest-private.h"
+#include<kernel/core/log.h>
 #include"../../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 
 static uint32_t reset_commands[32];
@@ -13,6 +14,93 @@ static bool reset_saw_command(unsigned ep,unsigned opcode){
 	for(unsigned i=0;i<reset_command_count;i++)
 		if(reset_commands[i]==((ep<<8)|opcode))return true;
 	return false;
+}
+
+static unsigned int maximum_speed_warnings;
+
+static bool maximum_speed_capture(log_level level, const char *text,
+				  size_t length, void *data)
+{
+	(void)length;
+	(void)data;
+	if (level == LOG_WARNING && text &&
+	    strstr(text, "ignoring unknown maximum-speed"))
+		maximum_speed_warnings++;
+	return true;
+}
+
+static __attribute__((noinline)) void test_dwc3_maximum_speed(void)
+{
+	static const struct {
+		const char *name;
+		usb_speed speed;
+	} values[] = {
+		{ "low-speed", USB_SPEED_LOW },
+		{ "full-speed", USB_SPEED_FULL },
+		{ "high-speed", USB_SPEED_HIGH },
+		{ "super-speed", USB_SPEED_SUPER },
+		{ "super-speed-plus", USB_SPEED_SUPER_PLUS },
+		{ "super-speed-plus-gen2x1", USB_SPEED_SUPER_PLUS },
+		{ "super-speed-plus-gen1x2", USB_SPEED_SUPER_PLUS },
+		{ "super-speed-plus-gen2x2", USB_SPEED_SUPER_PLUS },
+	};
+	uint8_t *storage = zalloc(512);
+	fdt tree = storage;
+	device *dev = zalloc(sizeof(*dev));
+	dwc3_gadget *gadget = zalloc(sizeof(*gadget));
+	log_backend *backend;
+	unsigned int i;
+
+	if (!storage || !dev || !gadget) {
+		check(false, "allocate DWC3 speed fixture");
+		free(gadget);
+		free(dev);
+		free(storage);
+		return;
+	}
+	check(!fdt_create_empty_tree(tree, 512) &&
+	      !fdt_setprop_string(tree, 0, "compatible", "snps,dwc3"),
+	      "build a DWC3 maximum-speed binding fixture");
+	dev->of = (of_node) { .fdt = &tree, .node = 0 };
+	snprintf(dev->id, sizeof(dev->id), "dwc3-speed-test");
+	gadget->dev = dev;
+	gadget->hardware_max_speed = USB_SPEED_SUPER_PLUS;
+	maximum_speed_warnings = 0;
+	backend = log_register_flush_cb_no_replay("dwc3-speed-test", LOG_WARNING,
+							  maximum_speed_capture, NULL);
+	check(backend != NULL, "capture DWC3 maximum-speed warnings");
+	if (!backend) {
+		free(gadget);
+		free(dev);
+		free(storage);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(values); i++) {
+		check(!fdt_setprop_string(tree, 0, "maximum-speed", values[i].name) &&
+		      dwc3_parse_maximum_speed(gadget) == values[i].speed &&
+		      maximum_speed_warnings == 0,
+		      values[i].name);
+	}
+	check(!fdt_setprop_string(tree, 0, "maximum-speed",
+				  "super-speed-plus-gen1x1") &&
+	      dwc3_parse_maximum_speed(gadget) == USB_SPEED_SUPER_PLUS &&
+	      maximum_speed_warnings == 1,
+	      "warn for the non-binding SuperSpeed Plus Gen 1 single-lane string");
+	maximum_speed_warnings = 0;
+	check(!fdt_setprop_string(tree, 0, "maximum-speed", "unlisted-speed") &&
+	      dwc3_maximum_speed(gadget) == USB_SPEED_SUPER_PLUS &&
+	      maximum_speed_warnings == 1,
+	      "clamp an unknown maximum-speed value after one parser call");
+	gadget->hardware_max_speed = USB_SPEED_SUPER;
+	check(!fdt_setprop_string(tree, 0, "maximum-speed",
+				  "super-speed-plus-gen2x2") &&
+	      dwc3_parse_maximum_speed(gadget) == USB_SPEED_SUPER &&
+	      maximum_speed_warnings == 1,
+	      "clamp a recognized SuperSpeed Plus lane value to hardware");
+	check(!log_unregister_flush_cb(backend), "remove DWC3 warning capture");
+	free(gadget);
+	free(dev);
+	free(storage);
 }
 
 static void reset_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
@@ -28,6 +116,7 @@ static void reset_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
 }
 
 void test_dwc3_reset_setup_transfer(void){
+	test_dwc3_maximum_speed();
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
 	uint8_t *registers = zalloc(DWC3_DEPCMD(3) + sizeof(uint32_t));
 	dwc3_trb ep0_trbs[2] = { 0 };

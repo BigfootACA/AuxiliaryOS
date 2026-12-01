@@ -525,6 +525,8 @@ extern int dwc3_stop_event_worker(dwc3_gadget*g);
 extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
 extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
+extern usb_speed dwc3_parse_maximum_speed(dwc3_gadget *g);
+extern usb_speed dwc3_maximum_speed(dwc3_gadget *g);
 extern void dwc3_program_lpm_locked(dwc3_gadget *g);
 extern int dwc3_configure_endpoints_locked(dwc3_gadget*g);
 extern int dwc3_recover_command_engine_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail);
