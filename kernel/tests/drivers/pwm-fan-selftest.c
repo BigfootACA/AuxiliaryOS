@@ -107,10 +107,11 @@ static const driver chip_driver={.id="pwm-fan-test-gpio",.type=DRIVER_PINCTRL,.p
 /* PWM channels: each applied state is kept and logged; one injectable apply error. */
 static pwm_device pwms[5];
 static pwm_state applied[5];
-static volatile int pwm_error;
+static volatile int pwm_error,pwm_disable_error;
 static int pwm_apply(pwm_chip*c,pwm_device*p,const pwm_state*s){
 	(void)c;
 	if(pwm_error){int r=pwm_error;pwm_error=0;return r;}
+	if(pwm_disable_error&&!s->enabled){int r=pwm_disable_error;pwm_disable_error=0;return r;}
 	applied[p->hwpwm]=*s;
 	record('P',p->hwpwm,s->duty_cycle_ns,s->enabled);
 	return 0;
@@ -473,8 +474,29 @@ static void tachometer_tests(const driver*fan_driver){
 	destroy(fan);
 }
 
+static int dummy_read(hwmon_device*h,unsigned channel,int64_t*value){(void)h;(void)channel;*value=0;return 0;}
+static const hwmon_ops dummy_ops={.read=dummy_read};
+static const hwmon_channel_info dummy_channel={.type=HWMON_SENSOR_FAN,.number=1,.label="fan"};
+
 static void linux_tests(const driver*fan_driver){
 	int64_t value=-1;
+	/* A probe failing after the fan runs (its hwmon name taken), unable to stop it: unwind pending. */
+	static device dummy_dev;
+	static hwmon_device dummy;
+	strlcpy(dummy_dev.id,"pwm-fan-test-dummy",sizeof(dummy_dev.id));
+	dummy=(hwmon_device){.name="linux-fan-unwind",.dev=&dummy_dev,.ops=&dummy_ops,.channel_info=&dummy_channel,.channel_count=1};
+	if(check(!hwmon_device_register(&dummy),"take the fan's hwmon name")){
+		device*held=create(fan_driver,"/linux-fan","linux-fan-unwind");
+		pwm_disable_error=EIO;
+		int u=held?driver_call_probe(held):ENOMEM;
+		check(u&&held&&held->remove_pending&&duty_near(1,PERIOD),
+			"a failed probe that cannot stop the fan leaves its unwind pending, the fan still driven");
+		pwm_disable_error=0;
+		(void)hwmon_device_unregister(&dummy);
+		u=held?driver_call_remove(held):ENOMEM;
+		check(!u&&held&&!held->remove_pending&&pwm_off(1),"the next remove finishes the unwind and stops the fan");
+		if(held)(void)device_unregister(held);
+	}
 	device*fan=create(fan_driver,"/linux-fan","linux-fan");
 	int r=fan?driver_call_probe(fan):ENOMEM;
 	check(!r&&duty_near(1,PERIOD),"a pwm-fan node still starts at its top level");
