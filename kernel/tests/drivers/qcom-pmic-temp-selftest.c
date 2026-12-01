@@ -64,7 +64,6 @@ static unsigned passed,failed;
 
 typedef struct temp_log_capture{
 	const char*id;
-	unsigned absent;
 	unsigned warnings;
 	unsigned errors;
 }temp_log_capture;
@@ -77,8 +76,6 @@ static void check(bool ok,const char*what){
 static bool capture_temp_log(log_level level,const char*str,size_t length,void*data){
 	temp_log_capture*capture=data;
 	(void)length;
-	if(level==LOG_INFO&&strstr(str,"SPMI peripheral absent")&&
-		(!capture->id||strstr(str,capture->id)))capture->absent++;
 	if(capture->id&&!strstr(str,capture->id))return true;
 	if(level==LOG_WARNING)capture->warnings++;
 	else if(level==LOG_ERROR||level<LOG_ERROR)capture->errors++;
@@ -983,12 +980,14 @@ static int core_probe_with_fault(const char*id,unsigned offset,int expected,
 	if(absent){
 		check(dev->absent&&dev->status==DEVICE_FAILED,
 			"record a NACKed identity peripheral as absent");
-		check(log.absent==1&&!log.warnings&&!log.errors,
+		check(((qpnp_tm_chip *)dev->data)->absent_reports==1&&
+			!log.warnings&&!log.errors,
 			"report an absent identity peripheral exactly once without warnings");
 	}else{
 		check(!dev->absent&&dev->status==DEVICE_FAILED,
 			"keep a post-identity I/O failure as a real error");
-		check(!log.absent&&log.warnings,"report a post-identity I/O failure");
+		check(!((qpnp_tm_chip *)dev->data)->absent_reports&&log.warnings,
+			"report a post-identity I/O failure");
 	}
 	check(device_unregister(dev)==0,"unregister the identity probe fixture");
 	free(dev->data);

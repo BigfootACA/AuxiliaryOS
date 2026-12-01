@@ -43,6 +43,7 @@ typedef struct qpnp_tm_chip{
 	int thresholds[QPNP_TM_STAGE_COUNT];
 	unsigned stage;
 	unsigned irq;
+	unsigned absent_reports;
 	adc_channel*adc;
 	thermal_device thermal;
 	spinlock lock;

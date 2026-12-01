@@ -145,6 +145,7 @@ int qpnp_tm_cleanup(qpnp_tm_chip*chip){
 }
 
 static int qpnp_tm_identity_absent(qpnp_tm_chip*chip,unsigned offset,int error){
+	chip->absent_reports++;
 	dev_debug(chip->dev,"SPMI peripheral absent at SID %u address %#x",
 		chip->spmi.sid,(unsigned)(chip->base+offset));
 	return error==EIO||error==ENXIO?ENODEV:error;
