@@ -2,6 +2,7 @@
 
 #include<tests/wait.h>
 #include"../secret.h"
+#include<portal-notify.h>
 #include<crypt.h>
 #include<gui/shell-prefs.h>
 #include<fcntl.h>
@@ -13,6 +14,7 @@
 #include<sys/capability.h>
 #include<sys/stat.h>
 #include<sys/prctl.h>
+#include<sys/random.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -450,4 +452,133 @@ void confd_test_secrets_restart(int bus,void(*check)(bool,const char*)){
 			rename(SECRET_KEY ".away",SECRET_KEY)==0,"removing the device key disables secret reads");
 	}
 	unlink(SECRET_FILE);unlink(SECRET_KEY);rmdir(SECRET_DIR);
+}
+
+#define VOLATILE_DIR "/tmp/confd-volatile-test"
+#define VOLATILE_FILE VOLATILE_DIR "/run-store"
+#define VOLATILE_KEY VOLATILE_DIR "/run-key"
+#define PERSIST_FILE VOLATILE_DIR "/store"
+#define PERSIST_KEY VOLATILE_DIR "/key"
+#define FRESH_FILE VOLATILE_DIR "/fresh-store"
+#define FRESH_KEY VOLATILE_DIR "/fresh-key"
+
+static bool volatile_property(int bus,bool*value){
+	ipcbus_result result={0};
+	bool ok=ipcbus_read_property(bus,CONF_SECRET_BUS_PATH,CONF_SECRET_VOLATILE,&result)==0&&
+		ipcbus_view_bool(result.value,value);
+	ipcbus_result_release(bus,&result);
+	return ok;
+}
+
+static bool set_text(int bus,const char*path,const char*text){
+	return conf_secret_set(bus,path,CONF_SECRET_OPAQUE,text,strlen(text))==0;
+}
+
+/* Only root moves the store; a user's Migrate must not touch it. */
+static bool migrate_denied(uid_t uid){
+	pid_t child=fork();
+	int status=0;
+	if(!child){
+		int bus;
+		if(setgid(uid)<0||setuid(uid)<0||(bus=ipcbus_create())<0)_exit(1);
+		if(conf_secret_migrate(bus,PERSIST_FILE,PERSIST_KEY,false)>=0||errno!=EACCES)_exit(2);
+		ipcbus_destroy(bus);
+		_exit(0);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static unsigned portal_notices;
+static char portal_once[64];
+
+/* Stands in for portald's Notify: counts notices and keeps the last once key. */
+static int32_t portal_notify(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
+	size_t length=0;
+	const char*once=ipcbus_view_string(ipcbus_view_get(m->value,"once"),&length);
+	(void)bus;
+	(void)call;
+	(void)userdata;
+	portal_notices++;
+	if(once&&length<sizeof(portal_once)){
+		memcpy(portal_once,once,length);
+		portal_once[length]=0;
+	}
+	return 0;
+}
+
+/* Lets confd's one-way notices arrive at the stand-in portal. */
+static void portal_pump(int portal){
+	for(unsigned i=0;i<20;i++)(void)ipcbus_poll(portal,10);
+}
+
+/*
+ * A store on RAM-backed files until persistent storage appears: Volatile
+ * tells so, Migrate merges it into the persistent store and removes it.
+ */
+void confd_test_secrets_volatile(int bus,void(*check)(bool,const char*)){
+	bool flag=true;
+	if(!available)return;
+	mkdir(VOLATILE_DIR,0700);
+	check(conf_secret_open(bus,PERSIST_FILE,PERSIST_KEY,true)==0&&
+		set_text(bus,"/test/keep","keep")&&set_text(bus,"/test/replace","old")&&
+		volatile_property(bus,&flag)&&!flag,"a persistent store reads as not volatile");
+	check(conf_secret_open_volatile(bus,VOLATILE_FILE,VOLATILE_KEY,true)==0&&
+		volatile_property(bus,&flag)&&flag,"a store opened as volatile says so");
+	int portal=ipcbus_create();
+	check(portal>=0&&ipcbus_create_method(portal,PORTAL_NOTIFY_PATH,PORTAL_NOTIFY_METHOD,
+		portal_notify,NULL)>=0,"stand in for portald's Notify");
+	check(set_text(bus,"/test/replace","new")&&set_text(bus,"/test/added","added"),
+		"a volatile store takes writes");
+	portal_pump(portal);
+	check(portal_notices==1&&!strcmp(portal_once,"confd-secrets-volatile"),
+		"the first volatile write tells the user once that it will not survive a reboot");
+	if(portal>=0)ipcbus_destroy(portal);
+	check(migrate_denied(1001)&&volatile_property(bus,&flag)&&flag,
+		"a user cannot move the volatile store");
+	check(conf_secret_migrate(bus,VOLATILE_FILE,VOLATILE_KEY,false)<0&&errno==EINVAL,
+		"the store cannot be moved onto itself");
+	check(conf_secret_migrate(bus,PERSIST_FILE,PERSIST_KEY,false)==0&&
+		volatile_property(bus,&flag)&&!flag,"Migrate makes the store persistent");
+	check(get(bus,"/test/replace","new")&&get(bus,"/test/keep","keep")&&get(bus,"/test/added","added"),
+		"entries written this boot replace older ones and the rest stay");
+	check(access(VOLATILE_FILE,F_OK)<0&&access(VOLATILE_KEY,F_OK)<0,
+		"the volatile files go once the move succeeded");
+	check(conf_secret_migrate(bus,FRESH_FILE,FRESH_KEY,true)<0&&errno==EINVAL,
+		"a persistent store is not moved again");
+	check(conf_secret_open_volatile(bus,VOLATILE_FILE,VOLATILE_KEY,true)==0&&
+		set_text(bus,"/test/second","second"),"open a second volatile store");
+	check(conf_secret_migrate(bus,PERSIST_FILE,PERSIST_KEY,true)<0&&errno==EEXIST&&
+		volatile_property(bus,&flag)&&flag&&access(VOLATILE_FILE,F_OK)==0&&get(bus,"/test/second","second"),
+		"MigrateInitialize never replaces an existing store and keeps the volatile one");
+	check(conf_secret_migrate(bus,FRESH_FILE,FRESH_KEY,true)==0&&
+		volatile_property(bus,&flag)&&!flag&&get(bus,"/test/second","second")&&
+		access(VOLATILE_FILE,F_OK)<0,"MigrateInitialize creates a new persistent store");
+	/* A move that fails after provisioning keeps the key, and the next move reuses it. */
+	check(conf_secret_open_volatile(bus,VOLATILE_FILE,VOLATILE_KEY,true)==0&&
+		set_text(bus,"/test/third","third"),"open a volatile store for a failing move");
+	check(conf_secret_migrate(bus,VOLATILE_DIR "/later/store",VOLATILE_DIR "/later-key",true)<0&&
+		access(VOLATILE_DIR "/later-key",F_OK)==0&&volatile_property(bus,&flag)&&flag&&
+		get(bus,"/test/third","third"),"a failed move keeps its key and the volatile store");
+	check(mkdir(VOLATILE_DIR "/later",0700)==0&&
+		conf_secret_migrate(bus,VOLATILE_DIR "/later/store",VOLATILE_DIR "/later-key",true)==0&&
+		volatile_property(bus,&flag)&&!flag&&get(bus,"/test/third","third"),
+		"the retried move reuses the key and completes");
+	/* A crash between the key and the store leaves a key alone; the move completes over it. */
+	unsigned char left[32];
+	int fd=open(VOLATILE_DIR "/left-key",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	check(fd>=0&&getentropy(left,sizeof(left))==0&&write(fd,left,sizeof(left))==(ssize_t)sizeof(left),
+		"leave a key without a store, as a crash would");
+	if(fd>=0)close(fd);
+	explicit_bzero(left,sizeof(left));
+	check(conf_secret_open_volatile(bus,VOLATILE_FILE,VOLATILE_KEY,true)==0&&
+		set_text(bus,"/test/fourth","fourth")&&
+		conf_secret_migrate(bus,VOLATILE_DIR "/left-store",VOLATILE_DIR "/left-key",true)==0&&
+		get(bus,"/test/fourth","fourth"),"a move completes over a key a crash left alone");
+	(void)conf_secret_lock(bus);
+	unlink(VOLATILE_DIR "/later/store");rmdir(VOLATILE_DIR "/later");unlink(VOLATILE_DIR "/later-key");
+	unlink(VOLATILE_DIR "/left-store");unlink(VOLATILE_DIR "/left-key");
+	unlink(VOLATILE_FILE);unlink(VOLATILE_KEY);
+	unlink(PERSIST_FILE);unlink(PERSIST_KEY);
+	unlink(FRESH_FILE);unlink(FRESH_KEY);
+	rmdir(VOLATILE_DIR);
 }

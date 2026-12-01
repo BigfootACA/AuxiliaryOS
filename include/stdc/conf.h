@@ -14,6 +14,7 @@
 #define CONF_NAMESPACE_MIN_QUOTA 4096U
 #define CONF_NAMESPACE_MAX_QUOTA (256U*1024U)
 #define CONF_SECRET_BUS_PATH "/system/secrets"
+#define CONF_SECRET_VOLATILE "Volatile"
 #define CONF_SECRET_MAX 4096U
 #define CONF_SECRET_TAG_MAX 128U
 #define CONF_SECRET_READERS 16U
@@ -43,6 +44,16 @@ typedef struct conf_secret_buffer{
 
 /* Secret helpers disable process dumps. Wipe caller-owned input after use. */
 extern int conf_secret_open(int bus,const char*file,const char*key,bool create);
+/*
+ * A store on RAM-backed files: it works until reboot, the Volatile property
+ * reads true and the first write tells the user through portald's Notify.
+ */
+extern int conf_secret_open_volatile(int bus,const char*file,const char*key,bool create);
+/*
+ * Moves the open volatile store into the persistent one at file and key,
+ * replaced atomically; the volatile files go only after that succeeded.
+ */
+extern int conf_secret_migrate(int bus,const char*file,const char*key,bool create);
 extern int conf_secret_lock(int bus);
 extern int conf_secret_status(int bus,int*error);
 extern int conf_secret_migration_pending(int bus,bool*pending);

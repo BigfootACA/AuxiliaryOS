@@ -3,11 +3,13 @@
 #include"secret.h"
 #include<crypt.h>
 #include<crc.h>
+#include<portal-notify.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/random.h>
 #include<time.h>
+#include<unistd.h>
 
 #define SECRET_LEGACY_PIN 4
 
@@ -35,8 +37,56 @@ static void wipe(void*data,size_t size){
 	if(data){explicit_bzero(data,size);free(data);}
 }
 
+static void publish(confd_secrets*s){
+	ipcbus_value*value;
+	if(s->volatile_prop<=0||!(value=ipcbus_value_bool(s->volatile_store)))return;
+	(void)ipcbus_property_set(s->volatile_prop,value);
+	ipcbus_value_free(value);
+}
+
+/*
+ * Tells the user once per reason, through portald and without waiting: a
+ * write that reboot will lose, or a save that failed. No secret goes along.
+ */
+static void unsaved(confd_secrets*s,bool failed,int error){
+	unsigned bit=failed?2U:1U;
+	char body[256];
+	ipcbus_writer w;
+	int saved=errno;
+	if(s->bus<=0||(s->unsaved_sent&bit))return;
+	if(failed)
+		snprintf(body,sizeof(body),"Writing to persistent storage failed: %s. "
+			"Recent changes will be lost on restart.",strerror(error));
+	else
+		snprintf(body,sizeof(body),"No persistent storage is available. Saved passwords "
+			"and trusted devices will be lost on restart.");
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"app");
+	ipcbus_write_string(&w,"System");
+	ipcbus_write_key(&w,"icon");
+	ipcbus_write_string(&w,"settings");
+	ipcbus_write_key(&w,"title");
+	if(failed)
+		ipcbus_write_string(&w,"Secrets could not be saved");
+	else
+		ipcbus_write_string(&w,"Secrets are kept in memory only");
+	ipcbus_write_key(&w,"body");
+	ipcbus_write_string(&w,body);
+	ipcbus_write_key(&w,"once");
+	ipcbus_write_string(&w,failed?"confd-secrets-failed":"confd-secrets-volatile");
+	ipcbus_write_map_end(&w);
+	/* Retried on the next write while portald is not there yet. */
+	if(!ipcbus_call_method_oneway_writer(s->bus,PORTAL_NOTIFY_PATH,PORTAL_NOTIFY_METHOD,&w))
+		s->unsaved_sent|=bit;
+	ipcbus_writer_fini(&w);
+	errno=saved;
+}
+
 void confd_secret_clear(confd_secrets*s){
 	free(s->file);free(s->key);s->file=s->key=NULL;s->error=ENOKEY;
+	s->volatile_store=false;
+	publish(s);
 	if(s->rates)explicit_bzero(s->rates,sizeof(*s->rates)*CONFD_SECRET_RATES);
 	if(s->paths)explicit_bzero(s->paths,sizeof(*s->paths)*CONFD_SECRET_PATHS);
 	if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*s->flood_capacity);
@@ -174,7 +224,8 @@ static int replace(confd_secrets*s,secret_data*d,const char*path,const secret_en
 	if(e)write_entry(&w,e);
 	ipcbus_write_array_end(&w);
 	if(w.error)errno=w.error;
-	else r=save(s,w.buf,w.len,false);
+	else if((r=save(s,w.buf,w.len,false))<0)unsaved(s,true,errno);
+	else if(s->volatile_store)unsaved(s,false,0);
 	saved=errno;ipcbus_writer_fini(&w);wipe(buffer,SECRET_MAX_STORE);errno=saved;return r;
 }
 
@@ -205,6 +256,38 @@ done:
 	saved=errno;wipe(d.bytes,d.size);errno=saved;return r;
 }
 
+/* A new key, only where neither the store nor its key exists yet. */
+static int provision(const char*path,const char*key){
+	unsigned char bytes[32],probe[24],header[32]={0};
+	void*existing=NULL;
+	size_t size;
+	int r=-1,saved;
+	/* Probe before provisioning a key on systems without AF_ALG. */
+	if(getentropy(bytes,32)<0||confd_secret_crypt(true,bytes,header,NULL,0,probe)<0)goto done;
+	if(confd_secret_read(path,&existing,&size)==0){
+		wipe(existing,size);
+		errno=EEXIST;
+		goto done;
+	}
+	if(errno!=ENOENT)goto done;
+	/*
+	 * A key without a store is what a move left when it stopped between the
+	 * two; nothing is encrypted with it yet, so the move goes on with it.
+	 */
+	if(confd_secret_key(key,bytes,false)==0){
+		r=0;
+		goto done;
+	}
+	if(errno!=ENOENT)goto done;
+	r=confd_secret_key(key,bytes,true);
+done:
+	saved=errno;
+	explicit_bzero(bytes,sizeof(bytes));
+	explicit_bzero(probe,sizeof(probe));
+	errno=saved;
+	return r;
+}
+
 static int open_store(confd_secrets*s,const ipcbus_message*m,bool create){
 	const char*path=text(m->value,"path"),*key=text(m->value,"key");
 	secret_data d={0};
@@ -212,8 +295,10 @@ static int open_store(confd_secrets*s,const ipcbus_message*m,bool create){
 	uint64_t empty[2];
 	ipcbus_writer w;
 	int r=-1,saved;
+	bool volatile_store=false;
 	if(m->uid){errno=EACCES;return -1;}
 	confd_secret_clear(s);
+	(void)ipcbus_view_bool(ipcbus_view_get(m->value,"volatile"),&volatile_store);
 	if(!path||!key||!strcmp(path,key)){errno=EINVAL;goto done;}
 	if(!(s->file=strdup(path))||!(s->key=strdup(key)))goto done;
 	if(!create){r=load(s,&d);goto done;}
@@ -229,7 +314,81 @@ static int open_store(confd_secrets*s,const ipcbus_message*m,bool create){
 done:
 	saved=errno;wipe(d.bytes,d.size);explicit_bzero(bytes,sizeof(bytes));explicit_bzero(probe,sizeof(probe));
 	if(r<0){confd_secret_clear(s);s->error=saved;}
+	if(!r)s->volatile_store=volatile_store;
+	publish(s);
 	errno=saved;return r;
+}
+
+/*
+ * Moves the open volatile store into the persistent one: entries written
+ * this boot replace those at the same path, the persistent file is replaced
+ * atomically, and only then does the volatile copy go.
+ */
+static int move_store(confd_secrets*s,const ipcbus_message*m,bool create){
+	const char*path=text(m->value,"path"),*key=text(m->value,"key");
+	confd_secrets target={.error=ENOKEY};
+	secret_data from={0},into={0};
+	void*buffer=NULL;
+	char*old_file,*old_key;
+	ipcbus_writer w;
+	int r=-1,saved;
+	if(m->uid){
+		errno=EACCES;
+		return -1;
+	}
+	if(!s->volatile_store||!s->file||!path||!key||!strcmp(path,key)||
+		!strcmp(path,s->file)||!strcmp(key,s->key)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(load(s,&from)<0)return -1;
+	if(!(target.file=strdup(path))||!(target.key=strdup(key)))goto done;
+	if(create){
+		if(provision(path,key)<0)goto done;
+		/* A key left by a failed move is kept: the next move reuses it. */
+	}else if(load(&target,&into)<0)goto done;
+	if(!(buffer=malloc(SECRET_MAX_STORE)))goto done;
+	ipcbus_writer_init(&w,buffer,SECRET_MAX_STORE);
+	ipcbus_write_array_begin(&w);
+	for(size_t i=0;!create&&i<ipcbus_view_count(into.root);i++){
+		ipcbus_view v=ipcbus_view_at(into.root,i);
+		bool replaced=false;
+		for(size_t j=0;j<ipcbus_view_count(from.root)&&!replaced;j++)
+			replaced=!strcmp(text(v,"path"),text(ipcbus_view_at(from.root,j),"path"));
+		if(!replaced)ipcbus_write_view(&w,v);
+	}
+	for(size_t j=0;j<ipcbus_view_count(from.root);j++)
+		ipcbus_write_view(&w,ipcbus_view_at(from.root,j));
+	ipcbus_write_array_end(&w);
+	if(w.error)errno=w.error;
+	else r=save(&target,w.buf,w.len,create);
+	saved=errno;
+	ipcbus_writer_fini(&w);
+	errno=saved;
+	if(r<0)goto done;
+	old_file=s->file;
+	old_key=s->key;
+	s->file=target.file;
+	s->key=target.key;
+	target.file=NULL;
+	target.key=NULL;
+	s->volatile_store=false;
+	s->error=0;
+	(void)unlink(old_file);
+	(void)unlink(old_key);
+	free(old_file);
+	free(old_key);
+	publish(s);
+done:
+	saved=errno;
+	wipe(from.bytes,from.size);
+	wipe(into.bytes,into.size);
+	wipe(buffer,SECRET_MAX_STORE);
+	free(target.file);
+	free(target.key);
+	if(r<0)unsaved(s,true,saved);
+	errno=saved;
+	return r;
 }
 
 static bool hash_valid(const char*hash){
@@ -419,6 +578,8 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(!method)return -EINVAL;
 	if(!strcmp(method,"Open")||!strcmp(method,"Initialize"))
 		return open_store(s,m,!strcmp(method,"Initialize"))<0?-errno:0;
+	if(!strcmp(method,"Migrate")||!strcmp(method,"MigrateInitialize"))
+		return move_store(s,m,!strcmp(method,"MigrateInitialize"))<0?-errno:0;
 	if(!strcmp(method,"Lock")){
 		if(m->uid)return -EACCES;
 		confd_secret_clear(s);return 0;
@@ -540,11 +701,25 @@ done:
 
 int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	static const char*const methods[]={"Open","Initialize","Lock","Status","MigrationPending",
-		"Set","Get","List","Delete","SetAccess","Verify","ImportPin"};
+		"Set","Get","List","Delete","SetAccess","Verify","ImportPin",
+		"Migrate","MigrateInitialize"};
+	_Static_assert(sizeof(methods)/sizeof(*methods)==sizeof(s->methods)/sizeof(*s->methods),
+		"one handler slot per method");
+	ipcbus_value*initial=NULL;
 	s->error=ENOKEY;
+	s->bus=bus;
+	s->volatile_prop=-1;
 	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
 	if(!(s->paths=calloc(CONFD_SECRET_PATHS,sizeof(*s->paths))))goto fail;
 	if(ipcbus_set_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
+	/* State before methods: a method there tells callers the service is up. */
+	if(!(initial=ipcbus_value_bool(false))||
+		(s->volatile_prop=ipcbus_create_property(bus,CONF_SECRET_BUS_PATH,
+			CONF_SECRET_VOLATILE,IPCBUS_PROP_READONLY,initial,NULL,NULL))<0){
+		ipcbus_value_free(initial);
+		goto fail;
+	}
+	ipcbus_value_free(initial);
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		s->methods[i]=(confd_secret_method){.store=s,.name=methods[i]};
 		if(ipcbus_create_method_ex(bus,CONF_SECRET_BUS_PATH,methods[i],IPCBUS_REG_SECRET,dispatch,&s->methods[i])<0)goto fail;

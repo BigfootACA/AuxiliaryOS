@@ -19,6 +19,7 @@ static unsigned passed,failed,events;
 static bool up;
 extern void confd_test_values(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
+extern void confd_test_secrets_volatile(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*));
@@ -378,6 +379,7 @@ int main(void){
 	stop_server(child);child=start_server(bus);
 	confd_test_namespaces_restart(bus,check);
 	confd_test_secrets_restart(bus,check);
+	confd_test_secrets_volatile(bus,check);
 	check(conf_get(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
 	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL,false)==0&&
 		get_string(bus,"/desktop/shell/theme","light")&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),

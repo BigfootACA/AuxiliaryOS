@@ -54,7 +54,11 @@ typedef struct confd_secrets{
 	confd_secret_path*paths;
 	confd_secret_flood*floods;
 	bool migration_pending;
-	confd_secret_method methods[12];
+	/* Open on RAM-backed files: secrets are lost at reboot. */
+	bool volatile_store;
+	int bus,volatile_prop;
+	unsigned unsaved_sent;
+	confd_secret_method methods[14];
 }confd_secrets;
 
 extern void confd_secret_clear(confd_secrets*s);

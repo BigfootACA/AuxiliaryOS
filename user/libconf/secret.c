@@ -68,6 +68,31 @@ int conf_secret_open(int bus,const char*file,const char*key,bool create){
 	return send_request(bus,create?"Initialize":"Open",q,NULL,NULL,NULL,NULL);
 }
 
+static int open_request(int bus,const char*method,const char*file,const char*key,
+	bool volatile_store){
+	secret_request*q;
+	if(!file||!key){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!(q=begin(file)))return -1;
+	ipcbus_write_key(&q->writer,"key");
+	ipcbus_write_string(&q->writer,key);
+	if(volatile_store){
+		ipcbus_write_key(&q->writer,"volatile");
+		ipcbus_write_bool(&q->writer,true);
+	}
+	return send_request(bus,method,q,NULL,NULL,NULL,NULL);
+}
+
+int conf_secret_open_volatile(int bus,const char*file,const char*key,bool create){
+	return open_request(bus,create?"Initialize":"Open",file,key,true);
+}
+
+int conf_secret_migrate(int bus,const char*file,const char*key,bool create){
+	return open_request(bus,create?"MigrateInitialize":"Migrate",file,key,false);
+}
+
 int conf_secret_lock(int bus){
 	secret_request*q=begin(NULL);
 	return q?send_request(bus,"Lock",q,NULL,NULL,NULL,NULL):-1;
