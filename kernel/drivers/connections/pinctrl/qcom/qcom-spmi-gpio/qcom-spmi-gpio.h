@@ -141,6 +141,7 @@ typedef struct pmic_gpio_state{
 
 typedef struct pmic_gpio_dt_config{
 	unsigned function;
+	bool function_present;
 	int bias;
 	int input;
 	int output;

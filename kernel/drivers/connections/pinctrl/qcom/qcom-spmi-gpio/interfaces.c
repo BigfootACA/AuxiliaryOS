@@ -22,10 +22,14 @@ static int pmic_gpio_parse_dt_config(of_node*node,pmic_gpio_dt_config*config){
 		.level=-1,
 		.drive=-1,
 	};
-	if(!(function=of_read_string(node,"function",NULL)))return EINVAL;
-	r=pmic_gpio_function_index(function,&config->function);
-	free(function);
-	if(r)return r;
+	// as in Linux's pinconf, a state may set config only and keep the mux
+	if(pmic_gpio_has_property(node,"function")){
+		if(!(function=of_read_string(node,"function",NULL)))return EINVAL;
+		r=pmic_gpio_function_index(function,&config->function);
+		free(function);
+		if(r)return r;
+		config->function_present=true;
+	}
 	count=(unsigned)pmic_gpio_has_property(node,"bias-disable")+
 		(unsigned)pmic_gpio_has_property(node,"bias-pull-up")+
 		(unsigned)pmic_gpio_has_property(node,"bias-pull-down")+
@@ -79,8 +83,10 @@ static int pmic_gpio_apply_dt_pin(pmic_gpio_state*state,unsigned pin,const pmic_
 	if(state->reserved&BIT(pin))return EBUSY;
 	flags=spinlock_lock_irqsave(&state->lock);
 	next=state->pads[pin],next.enabled=true;
-	if((r=pmic_gpio_function_encode(&next,config->function,&next.function))!=0)goto done;
-	next.analog_pass=config->analog_pass;
+	if(config->function_present&&
+		(r=pmic_gpio_function_encode(&next,config->function,&next.function))!=0)goto done;
+	// a state with a function sets the analog pass either way; one without only turns it on
+	if(config->analog_pass||config->function_present)next.analog_pass=config->analog_pass;
 	if(config->bias==0)next.pull=PMIC_GPIO_PULL_DISABLE;
 	else if(config->bias==1)next.pull=config->pull_strength_present?
 		(uint8_t)config->pull_strength:PMIC_GPIO_PULL_UP_30;
