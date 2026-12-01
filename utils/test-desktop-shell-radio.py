@@ -315,9 +315,11 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             try:
                 guest.call("/system/network", "DeleteLink", {"link": link_id})
             except RuntimeError as error:
-                if "not found" in str(error) or "not supported" in str(error):
-                    print("SKIP desktop-shell-radio wifi fixture: interface "
-                          "removal is not exposed by the netd fixture", flush=True)
+                message = str(error).lower()
+                if "notfound" in message or "not found" in message or \
+                        "not supported" in message:
+                    print("SKIP desktop-shell-radio wifi fixture: hwsim "
+                          "interface removal is not exposed by netd", flush=True)
                     return
                 raise
             child_read_failed = False
