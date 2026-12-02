@@ -370,6 +370,12 @@ static int qcom_gcc_sm8650_selftest(void){
 		if(gcc_result)log_error("SM8650 GCC validation failed: %s",strerror(gcc_result));
 		check(gcc_result==0,"validate the production SM8650 GCC profile");
 	}
+	{
+		void*sleep_vote=fixture+0x52150U;
+		mmio_write32(sleep_vote,UINT32_MAX);
+		check(qcom_gcc_initialize(&data)==0&&mmio_read32(sleep_vote)==0U,
+			"clear all SM8650 GDSC sleep enable votes at init");
+	}
 	id=0;
 	while(id<profile->num_clocks&&(!profile->clocks[id].name||
 		strcmp(profile->clocks[id].name,"gcc_aggre_ufs_phy_axi_clk")!=0))id++;
