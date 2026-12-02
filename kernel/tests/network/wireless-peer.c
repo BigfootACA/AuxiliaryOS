@@ -232,6 +232,15 @@ static int peer_send_eapol(struct wireless_peer*p,uint16_t info){
 	return ret;
 }
 
+int wireless_peer_forge_m1(struct wireless_peer*p){
+	if(!p||!p->handshake)
+		return EINVAL;
+	p->replay[7]+=16;
+	if(hwrng_read_random(p->anonce,sizeof(p->anonce),false))
+		return EIO;
+	return peer_send_eapol(p,0x008a);
+}
+
 static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,bool protected){
 	const uint8_t*k=frame+18;
 	if(!p->secure||len<113||len>512||k[0]!=2||peer_be16(frame+16)!=len-18||
@@ -245,6 +254,11 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 	if(info==0x030a&&p->handshake_stage==3&&!memcmp(frame+23,p->m3_replay,8)&&peer_verify_mic(p,frame,len)){
 		p->msg4_retries++;p->msg4_retry_protected|=protected;
 		complete(&p->handshake_retry_done);
+		return;
+	}
+	if(info==0x010a&&p->handshake_stage==3){
+		p->late_m2++;
+		complete(&p->late_m2_done);
 		return;
 	}
 	if(info==0x0f02&&p->handshake&&protected&&peer_verify_mic(p,frame,len)){
@@ -505,6 +519,7 @@ struct wireless_peer*wireless_peer_create(void){
 	completion_init(&p->handshake_retry_done,"hwsim-handshake-retry");
 	completion_init(&p->group_done,"hwsim-group");
 	completion_init(&p->mic_report_done,"hwsim-mic-report");
+	completion_init(&p->late_m2_done,"hwsim-late-m2");
 	memcpy(p->addr,addr,6);
 	if(!(p->radio=mac80211_hwsim_peer(2412,peer_receive,p))){free(p);return NULL;}
 	return p;

@@ -515,6 +515,9 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	/* A replayed TSC is dropped without a report. */
 	uint64_t tsc=local->keys[2].hw_rx_pn[16];
 	CHECK(!tkip_mic_failure(hw,tsc)&&!peer->mic_reports&&!d->mic_failure_ms);
+	/* A forged M1 must neither pause the countermeasures nor replace the PTK that signs reports. */
+	CHECK(!wireless_peer_forge_m1(peer));
+	CHECK(!selftest_wait_completion(&peer->late_m2_done)&&peer->late_m2==1);
 	/* One failure is reported and the link stays. */
 	CHECK(!tkip_mic_failure(hw,tsc+1));
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));

@@ -27,6 +27,9 @@ struct wireless_peer{
 	/* Michael MIC failure reports with a valid MIC. */
 	unsigned mic_reports;
 	completion mic_report_done;
+	/* M2 replies to a forged M1 after the four-way handshake finished. */
+	unsigned late_m2;
+	completion late_m2_done;
 	unsigned handshake_stage;
 	bool sae_mode,sha256,h2e,token_mode,bad_token,tamper;
 	unsigned group_stage;
@@ -42,4 +45,6 @@ extern struct wireless_peer*wireless_peer_create(void);
 extern struct wireless_peer*wireless_peer_create_secure(void);
 extern void wireless_peer_destroy(struct wireless_peer*peer);
 extern int wireless_peer_send(struct wireless_peer*peer,const uint8_t*data,size_t len);
+/* An unauthenticated M1 with a fresh ANonce and a higher replay counter, as an attacker sends it. */
+extern int wireless_peer_forge_m1(struct wireless_peer*peer);
 #endif

@@ -23,6 +23,9 @@ struct cfg80211_rsn{
 	/* Our own replay counter for EAPOL-Key requests such as MIC failure reports. */
 	uint8_t request[8];
 	bool countermeasure;
+	/* An unauthenticated M1 only ever yields a pending PTK; M3 commits it. */
+	uint8_t tptk[48];
+	bool ptk_valid;
 	uint8_t anonce[32],snonce[32],replay[8],m1_replay[8],m3_replay[8];
 	uint8_t ie[64],ap_ie[257],token[256];
 	size_t ie_len,ap_ie_len,token_len;
@@ -47,6 +50,8 @@ static void rsn_secret_clear(struct wireless_dev*d){
 	crypto_memzero(s->snonce,sizeof(s->snonce));crypto_memzero(s->anonce,sizeof(s->anonce));
 	crypto_memzero(s->pmkid,sizeof(s->pmkid));
 	s->have_replay=s->have_m1=s->pairwise_protected=false;s->token_len=s->tokens=0;
+	crypto_memzero(s->tptk,sizeof(s->tptk));
+	s->ptk_valid=false;
 }
 
 void cfg80211_rsn_stop(struct wireless_dev*d){
@@ -417,29 +422,29 @@ static int rsn_ptk(struct wireless_dev*d){
 	order=memcmp(s->snonce,s->anonce,32)<0;
 	memcpy(context+12,order?s->snonce:s->anonce,32);memcpy(context+44,order?s->anonce:s->snonce,32);
 	int r=crypto_rsn_kdf(s->security==RSN_PSK?CRYPTO_ALGORITHM_HMAC_SHA1:CRYPTO_ALGORITHM_HMAC_SHA256,
-		s->pmk,32,"Pairwise key expansion",context,sizeof(context),s->ptk,sizeof(s->ptk));
+		s->pmk,32,"Pairwise key expansion",context,sizeof(context),s->tptk,sizeof(s->tptk));
 	crypto_memzero(context,sizeof(context));
 	return r;
 }
 
-static int rsn_mic(struct cfg80211_rsn*s,const void*data,size_t length,uint8_t*out){
-	if(s->security==RSN_PSK)return crypto_hmac(CRYPTO_ALGORITHM_HMAC_SHA1,s->ptk,16,data,length,out,20);
-	crypto_request req={.algorithm=CRYPTO_ALGORITHM_AES_CMAC,.key=s->ptk,.key_length=16,
+static int rsn_mic(struct cfg80211_rsn*s,const uint8_t*ptk,const void*data,size_t length,uint8_t*out){
+	if(s->security==RSN_PSK)return crypto_hmac(CRYPTO_ALGORITHM_HMAC_SHA1,ptk,16,data,length,out,20);
+	crypto_request req={.algorithm=CRYPTO_ALGORITHM_AES_CMAC,.key=ptk,.key_length=16,
 		.src=data,.length=length,.digest=out,.digest_length=16};
 	return crypto_submit(&req);
 }
 
-static bool rsn_verify(struct cfg80211_rsn*s,const uint8_t*frame,size_t length){
+static bool rsn_verify(struct cfg80211_rsn*s,const uint8_t*ptk,const uint8_t*frame,size_t length){
 	uint8_t*copy=malloc(length),digest[20];
 	if(!copy)return false;
 	memcpy(copy,frame,length);memset(copy+95,0,16);
-	int r=rsn_mic(s,copy+14,length-14,digest);
+	int r=rsn_mic(s,ptk,copy+14,length-14,digest);
 	bool ok=!r&&crypto_equal(digest,frame+95,16);
 	crypto_memzero(copy,length);free(copy);crypto_memzero(digest,sizeof(digest));
 	return ok;
 }
 
-static int rsn_reply(struct wireless_dev*d,unsigned info,const uint8_t*replay,bool second){
+static int rsn_reply(struct wireless_dev*d,const uint8_t*ptk,unsigned info,const uint8_t*replay,bool second){
 	struct cfg80211_rsn*s=d->rsn;
 	uint8_t frame[177]={0},digest[20];
 	size_t n=second?s->ie_len:0;
@@ -449,7 +454,7 @@ static int rsn_reply(struct wireless_dev*d,unsigned info,const uint8_t*replay,bo
 	memcpy(frame+23,replay,8);
 	if(second){memcpy(frame+31,s->snonce,32);memcpy(frame+113,s->ie,n);}
 	rsn_put_be16(frame+111,n);
-	int r=rsn_mic(s,frame+14,99+n,digest);
+	int r=rsn_mic(s,ptk,frame+14,99+n,digest);
 	if(!r){
 		memcpy(frame+95,digest,16);
 		bool unencrypted=info!=0x300&&info!=0xf00&&!s->pairwise_protected;
@@ -473,14 +478,14 @@ static bool rsn_m1_data(struct cfg80211_rsn*s,const uint8_t*data,size_t length){
 		crypto_equal(data+6,s->pmkid,16);
 }
 
-static int rsn_key_data(struct wireless_dev*d,const uint8_t*frame,size_t length,bool pairwise){
+static int rsn_key_data(struct wireless_dev*d,const uint8_t*ptk,const uint8_t*frame,size_t length,bool pairwise){
 	struct cfg80211_rsn*s=d->rsn;
 	struct rsn_group_key gtk={0},igtk={0},bigtk={0};
 	size_t n=length-113;
 	if(n<24||(n%8))return EPROTO;
 	uint8_t*plain=malloc(n-8);
 	if(!plain)return ENOMEM;
-	crypto_request req={.algorithm=CRYPTO_ALGORITHM_AES_KW,.key=s->ptk+16,.key_length=16,
+	crypto_request req={.algorithm=CRYPTO_ALGORITHM_AES_KW,.key=ptk+16,.key_length=16,
 		.src=frame+113,.dst=plain,.length=n,.output_length=n-8};
 	int r=crypto_submit(&req);
 	if(r)goto out;
@@ -531,7 +536,7 @@ static int rsn_key_data(struct wireless_dev*d,const uint8_t*frame,size_t length,
 		(pairwise&&s->mfp&&!igtk.present)){r=EKEYREJECTED;goto out;}
 	if(!d->wiphy->ops->add_key){r=EOPNOTSUPP;goto out;}
 	if(pairwise){
-		struct key_params key={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=s->ptk+32,.key_len=16};
+		struct key_params key={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=ptk+32,.key_len=16};
 		r=d->wiphy->ops->add_key(d->wiphy,d,0,true,&key);
 	}
 	if(!r)r=rsn_install(d,&gtk);
@@ -549,6 +554,9 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		length<113||length>2048||memcmp(frame,d->netdev->dev_addr,6)||memcmp(frame+6,d->bss.bssid,6)||
 		frame[12]!=0x88||frame[13]!=0x8e||(frame[14]!=1&&frame[14]!=2)||frame[15]!=3||
 		frame[18]!=2||rsn_be16(frame+16)!=length-18||rsn_be16(frame+111)!=length-113)return;
+	/* A pending countermeasure disconnect must not be re-armed or cancelled. */
+	if(s->countermeasure)
+		return;
 	unsigned info=rsn_be16(frame+19);
 	if((info&7)!=rsn_version(s))return;
 	unsigned flags=info&~7U;
@@ -567,47 +575,56 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 			memcpy(s->anonce,frame+31,32);memcpy(s->m1_replay,counter,8);s->have_m1=true;
 			if(!r)r=rsn_ptk(d);
 		}
-		if(!r){s->phase=RSN_M3;r=rsn_reply(d,0x108,counter,true);rsn_arm(d,5000);}
+		if(!r){s->phase=RSN_M3;r=rsn_reply(d,s->tptk,0x108,counter,true);rsn_arm(d,5000);}
 	}else if(flags==0x13c8){
+		/* A retransmitted M3 after READY verifies with the committed PTK. */
+		const uint8_t*ptk=s->phase==RSN_M3?s->tptk:s->ptk;
 		if(!s->have_m1||rsn_be16(frame+21)!=16||memcmp(frame+31,s->anonce,32)||
-			memcmp(counter,s->m1_replay,8)<=0||cmp<0||!rsn_verify(s,frame,length))return;
+			memcmp(counter,s->m1_replay,8)<=0||cmp<0||!rsn_verify(s,ptk,frame,length))return;
 		if(!cmp){
-			if(s->phase==RSN_READY&&!memcmp(counter,s->m3_replay,8))r=rsn_reply(d,0x308,counter,false);
+			if(s->phase==RSN_READY&&!memcmp(counter,s->m3_replay,8))r=rsn_reply(d,s->ptk,0x308,counter,false);
 			else return;
 		}else{
 			if(s->phase!=RSN_M3)return;
-			r=rsn_key_data(d,frame,length,true);
-			if(!r)r=rsn_reply(d,0x308,counter,false);
+			r=rsn_key_data(d,s->tptk,frame,length,true);
+			if(!r)r=rsn_reply(d,s->tptk,0x308,counter,false);
 			if(!r)r=d->wiphy->ops->set_station?d->wiphy->ops->set_station(d->wiphy,d,true):EOPNOTSUPP;
 			if(!r){
+				memcpy(s->ptk,s->tptk,sizeof(s->ptk));
+				crypto_memzero(s->tptk,sizeof(s->tptk));
+				s->ptk_valid=true;
 				memcpy(s->replay,counter,8);memcpy(s->m3_replay,counter,8);s->have_replay=true;
 				s->phase=RSN_READY;s->attempts=0;s->error=0;d->authorized=true;
 				cancel_delayed_work(&d->rsn_work);cfg80211_event(d,"Connected",0,NULL,0,false);
 			}
 		}
 	}else if(flags==0x1380){
-		if(s->phase!=RSN_READY||cmp<0||!rsn_verify(s,frame,length))return;
-		if(cmp>0){r=rsn_key_data(d,frame,length,false);if(!r)memcpy(s->replay,counter,8);}
-		if(!r)r=rsn_reply(d,0x300,counter,false);
+		if(s->phase!=RSN_READY||cmp<0||!rsn_verify(s,s->ptk,frame,length))return;
+		if(cmp>0){r=rsn_key_data(d,s->ptk,frame,length,false);if(!r)memcpy(s->replay,counter,8);}
+		if(!r)r=rsn_reply(d,s->ptk,0x300,counter,false);
 	}
 	if(r)rsn_fail(d,r);
 }
 
 void cfg80211_michael_mic_failure(struct wireless_dev*d,const uint8_t*addr,unsigned keyidx,uint64_t tsc){
 	struct cfg80211_rsn*s=d->rsn;
-	if(!s||!s->enabled||s->phase!=RSN_READY||s->group_cipher!=WLAN_CIPHER_SUITE_TKIP||
-		!addr||memcmp(addr,d->bss.bssid,6))
+	/* Every failure counts while a TKIP group is in use, whatever the handshake state. */
+	if(!s||!s->enabled||s->group_cipher!=WLAN_CIPHER_SUITE_TKIP||
+		d->state!=CFG80211_ASSOCIATED||!addr||memcmp(addr,d->bss.bssid,6))
 		return;
 	uint64_t now=timer_read_milliseconds();
 	bool repeated=d->mic_failure_ms&&now-d->mic_failure_ms<60000;
 	d->mic_failure_ms=now;
 	log_error("RSN Michael MIC failure on group key %u, TSC %llu%s",keyidx,
 		(unsigned long long)tsc,repeated?"; TKIP countermeasures for 60 s":"");
-	for(int i=7;i>=0;i--)
-		if(++s->request[i])
-			break;
 	/* Error and Request with MIC and Secure, as a group key failure report. */
-	int r=rsn_reply(d,0xf00,s->request,false);
+	int r=ENOKEY;
+	if(s->ptk_valid){
+		for(int i=7;i>=0;i--)
+			if(++s->request[i])
+				break;
+		r=rsn_reply(d,s->ptk,0xf00,s->request,false);
+	}
 	cfg80211_event(d,"MichaelMicFailure",r,NULL,0,false);
 	if(!repeated)
 		return;
