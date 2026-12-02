@@ -515,7 +515,6 @@ static int wm_mock_window_answer(
 static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	wm_action_mock*mock=fake->hook_opaque;
 	wm_action_record*record;
-	const gui_window_manager_window*window;
 	ipcbus_writer*writer;
 	const char*value_key;
 	uint32_t id;
