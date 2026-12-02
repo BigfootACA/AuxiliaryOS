@@ -320,7 +320,11 @@ void window_client_ui_cancel(window_client*client){
 	uint64_t now=window_ui_now_ns();
 	if(!client)return;
 	spinlock_lock(&client->event_lock);
-	if(client->ui_state==WINDOW_UI_PROBE_PENDING){
+	if (client->ui_state == WINDOW_UI_PROBE_PENDING) {
+		if (!client->ui_budget_ns) {
+			spinlock_unlock(&client->event_lock);
+			return;
+		}
 		if(client->ui_due_ns&&(!now||now>=client->ui_due_ns)){
 			spinlock_unlock(&client->event_lock);
 			return;
