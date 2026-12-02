@@ -34,6 +34,7 @@ typedef struct broken_wait_transport{
 	bool callback_called;
 	bool callback_lock_busy;
 	completion*kicked;
+	bool break_on_kick;
 }broken_wait_transport;
 
 static uint8_t broken_wait_status(virtio_device*vdev){
@@ -86,6 +87,11 @@ static void broken_wait_delete_queue(virtio_device*vdev,uint16_t index){
 static void broken_wait_notify_queue(virtio_device*vdev,uint16_t index){
 	broken_wait_transport*t=(broken_wait_transport*)vdev;
 	(void)index;
+	if(t->break_on_kick&&t->used){
+		t->used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
+		t->used->ring[0].len=0;
+		t->used->idx=virtio_cpu_to_le16(1);
+	}
 	if(t->kicked)complete(t->kicked);
 }
 
@@ -240,7 +246,7 @@ static bool broken_wait_vblk_irq_case(
 		stuck=true;
 		goto out;
 	}
-	broken_wait_check(!task_join(interrupt_task,NULL),
+	broken_wait_check(!selftest_task_join(interrupt_task,NULL),
 		"join production vblk_irq trigger",failed,passed);
 	interrupt_task=NULL;
 	if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT){
@@ -249,7 +255,7 @@ static bool broken_wait_vblk_irq_case(
 		stuck=true;
 		goto out;
 	}
-	broken_wait_check(!task_join(submit_task,NULL)&&submit->result==EIO&&
+	broken_wait_check(!selftest_task_join(submit_task,NULL)&&submit->result==EIO&&
 		virtio_queue_is_broken(t->queue),
 		"production vblk_irq completes the pending request with EIO",failed,passed);
 	submit_task=NULL;
@@ -257,11 +263,11 @@ out:
 	t->kicked=NULL;
 	if(interrupt_task&&!stuck){
 		if(wait_for_completion_timeout(&interrupt->done,100)==ETIMEDOUT)stuck=true;
-		else{(void)task_join(interrupt_task,NULL);interrupt_task=NULL;}
+		else{(void)selftest_task_join(interrupt_task,NULL);interrupt_task=NULL;}
 	}
 	if(submit_task&&!stuck){
 		if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT)stuck=true;
-		else{(void)task_join(submit_task,NULL);submit_task=NULL;}
+		else{(void)selftest_task_join(submit_task,NULL);submit_task=NULL;}
 	}
 	if(!stuck){
 		virtio_queue_delete(t->queue);
@@ -284,6 +290,7 @@ static bool broken_wait_vblk_poll_case(
 		return false;
 	}
 	t->kicked=&kicked;
+	t->break_on_kick=true;
 	submit->queue=t->queue;
 	submit->polling=true;
 	submit->vector=(bio_vec){.data=submit->data,.len=sizeof(submit->data)};
@@ -315,7 +322,7 @@ static bool broken_wait_vblk_poll_case(
 		stuck=true;
 		goto out;
 	}
-	broken_wait_check(!task_join(submit_task,NULL)&&submit->result==EIO&&
+	broken_wait_check(!selftest_task_join(submit_task,NULL)&&submit->result==EIO&&
 		virtio_queue_is_broken(t->queue),
 		"production vblk_submit_req polling returns EIO",failed,passed);
 	submit_task=NULL;
@@ -323,7 +330,7 @@ out:
 	t->kicked=NULL;
 	if(submit_task&&!stuck){
 		if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT)stuck=true;
-		else{(void)task_join(submit_task,NULL);submit_task=NULL;}
+		else{(void)selftest_task_join(submit_task,NULL);submit_task=NULL;}
 	}
 	if(!stuck){
 		virtio_queue_delete(t->queue);
@@ -436,7 +443,7 @@ block_done:
 		log_error("FAIL: broken queue callback reentered a held driver lock");
 		goto out;
 	}else if(transport.probe_task){
-		check(!task_join(transport.probe_task,NULL)&&transport.probe_result==0,
+		check(!selftest_task_join(transport.probe_task,NULL)&&transport.probe_result==0,
 			"return from broken get_buf without callback reentry");
 		transport.probe_task=NULL;
 		check(!transport.callback_called,
@@ -472,10 +479,10 @@ block_done:
 			calls[i].controller.stopping=true;
 			complete_all(&calls[i].controller.receive_event);
 		}
-		check(!task_join(worker,NULL)&&calls[0].result==EIO,
+		check(!selftest_task_join(worker,NULL)&&calls[0].result==EIO,
 			"wake the first blocked caller and return EIO for a broken queue");
 		worker=NULL;
-		if(worker2)check(!task_join(worker2,NULL)&&calls[1].result==EIO,
+		if(worker2)check(!selftest_task_join(worker2,NULL)&&calls[1].result==EIO,
 			"wake the second blocked caller and return EIO for a broken queue");
 		worker2=NULL;
 	}
@@ -484,12 +491,12 @@ out:
 	if(worker){
 		calls[0].controller.stopping=true;
 		complete_all(&calls[0].controller.receive_event);
-		(void)task_join(worker,NULL);
+		(void)selftest_task_join(worker,NULL);
 	}
 	if(worker2){
 		calls[1].controller.stopping=true;
 		complete_all(&calls[1].controller.receive_event);
-		(void)task_join(worker2,NULL);
+		(void)selftest_task_join(worker2,NULL);
 	}
 	if(transport.probe_task){
 		/* The red tree is intentionally left with the stuck probe until poweroff. */
