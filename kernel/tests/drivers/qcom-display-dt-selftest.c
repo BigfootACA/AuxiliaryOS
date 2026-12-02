@@ -69,6 +69,7 @@ static int qcom_display_dt_selftest(void)
 			log_error("FAIL: %s", _message);                       \
 		}                                                              \
 	} while (0)
+	memzero(&d, sizeof(d));
 	if (!start || !end || end <= start) {
 		log_error("display fixture has invalid bounds");
 		return EINVAL;

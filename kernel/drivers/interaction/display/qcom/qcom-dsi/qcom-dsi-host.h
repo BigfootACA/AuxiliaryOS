@@ -36,6 +36,7 @@
 #define DSI_TX_BUFFER_SIZE             4096U
 #define DSI_MAX_RX_SIZE                UINT16_MAX
 #define DSI_MAX_SUPPLIES               9U
+#define DSI_MAX_PANEL_SUPPLIES         8U
 #define DSI_RESET_TOGGLE_DELAY_MS      20U
 #define DSI_TRANSFER_TIMEOUT_MS        200U
 #define DSI_TRANSFER_IDLE_TIMEOUT_US   100000U
@@ -257,10 +258,12 @@ typedef struct qcom_dsi{
 	clk *saved_parents[2];
 	unsigned int panel_loads_active;
 	regulator*supplies[DSI_MAX_SUPPLIES];
-	regulator*panel_supplies[3];
+	regulator*panel_supplies[DSI_MAX_PANEL_SUPPLIES];
 	const char*supply_names[DSI_MAX_SUPPLIES];
-	const char*panel_supply_names[3];
-	qcom_dsi_supply_config panel_supply_configs[3];
+	const char*panel_supply_names[DSI_MAX_PANEL_SUPPLIES];
+	/* Rail names a display node gives beyond the known ones. */
+	char panel_supply_ids[DSI_MAX_PANEL_SUPPLIES][24];
+	qcom_dsi_supply_config panel_supply_configs[DSI_MAX_PANEL_SUPPLIES];
 	int supply_loads[DSI_MAX_SUPPLIES];
 	gpio_desc*panel_reset_gpio;
 	gpio_desc*panel_dvdd_gpio;

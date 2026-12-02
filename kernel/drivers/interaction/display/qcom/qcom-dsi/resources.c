@@ -238,6 +238,30 @@ static int dsi_get_panel_supplies(qcom_dsi*d){
 		   !of_is_enabled(&args.node))continue;
 		if((r=dsi_get_panel_supply(d,dsi_panel_supply_candidates[i]))!=0)return r;
 	}
+	/* Any other rail the display node names powers the panel too, in DT order. */
+	if(!(tree=of_node_get_fdt(&d->downstream_display)))return 0;
+	fdt_for_each_property_offset(node,tree,d->downstream_display.node){
+		const char*property;
+		char*id;
+		bool known=false;
+		size_t used;
+		if(!fdt_getprop_by_offset(tree,node,&property,&length))continue;
+		used=strlen(property);
+		if(used<=7U||strcmp(property+used-7U,"-supply"))continue;
+		used-=7U;
+		for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++)
+			if(strlen(dsi_panel_supply_candidates[i])==used&&!strncmp(dsi_panel_supply_candidates[i],property,used))
+				known=true;
+		if(known)continue;
+		if(d->panel_supply_count>=ARRAY_SIZE(d->panel_supplies))return E2BIG;
+		id=d->panel_supply_ids[d->panel_supply_count];
+		if(used>=sizeof(d->panel_supply_ids[0]))return ENAMETOOLONG;
+		memcpy(id,property,used);
+		id[used]=0;
+		if(!of_parse_phandle_with_fixed_args(&d->downstream_display,property,0,0,&args)&&
+		   !of_is_enabled(&args.node))continue;
+		if((r=dsi_get_panel_supply(d,id))!=0)return r;
+	}
 	return 0;
 }
 
