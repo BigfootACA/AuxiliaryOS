@@ -159,43 +159,67 @@ static int call_log_method(int bus,const char*method,ipcbus_writer*request,
 }
 
 static int dyndbg_list(int bus){
-	size_t offset=0,total=0;
-	bool have_total=false,more=true;
-	while(more){
+	for(unsigned restart=0;;restart++){
+		size_t offset=0,total=0,nlines=0,capacity=0;
+		int64_t generation=0;
+		bool have_total=false,more=true,stale=false;
+		char**lines=NULL;
+		int error=0;
+		while(more){
 		ipcbus_writer request;
 		ipcbus_result res={0};
 		ipcbus_writer_init(&request,NULL,0);
 		ipcbus_write_map_begin(&request);
 		ipcbus_write_key(&request,"offset");ipcbus_write_int(&request,(int64_t)offset);
 		ipcbus_write_key(&request,"limit");ipcbus_write_int(&request,IPCBUS_LIST_PAGE_MAX);
+		if(generation){
+			ipcbus_write_key(&request,"generation");
+			ipcbus_write_int(&request,generation);
+		}
 		ipcbus_write_map_end(&request);
 		int r=call_log_method(bus,"ReadDynamicDebug",&request,&res);
 		int saved=errno;
 		ipcbus_writer_fini(&request);
-		if(r<0){fprintf(stderr,"esysctl: dyndbg list: %s\n",strerror(saved));return 1;}
+		if(r<0){
+			stale=saved==ESTALE;
+			error=saved;
+			break;
+		}
 		ipcbus_view page=res.value;
-		int64_t got_offset,got_total,next;
+		int64_t got_offset,got_total,next,got_generation;
 		ipcbus_view entries=ipcbus_view_get(page,"entries");
 		size_t count=ipcbus_view_count(entries);
 		if(!ipcbus_view_int(ipcbus_view_get(page,"offset"),&got_offset)||
 			!ipcbus_view_int(ipcbus_view_get(page,"total"),&got_total)||
+			!ipcbus_view_int(ipcbus_view_get(page,"generation"),&got_generation)||
 			got_offset<0||got_total<0||(uint64_t)got_offset!=offset||
+			got_generation<0|| (generation&&got_generation!=generation)||
 			count>IPCBUS_LIST_PAGE_MAX||ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||
 			(have_total&&(uint64_t)got_total!=total)){
 			ipcbus_result_release(bus,&res);
-			fprintf(stderr,"esysctl: dyndbg list: invalid page response\n");
-			return 1;
+			stale=generation&&got_generation!=generation;
+			error=EBADMSG;
+			break;
 		}
+		generation=got_generation;
 		if(!have_total){total=(size_t)got_total;have_total=true;}
 		for(size_t i=0;i<count;i++){
 			const char*site=ipcbus_view_string(ipcbus_view_at(entries,i),NULL);
 			if(!site){
-				ipcbus_result_release(bus,&res);
-				fprintf(stderr,"esysctl: dyndbg list: invalid site entry\n");
-				return 1;
+				error=EBADMSG;
+				break;
 			}
-			puts(shown(site));
+			if(error)break;
+			if(nlines==capacity){
+				size_t next_capacity=capacity?capacity*2U:128U;
+				char**next_lines=realloc(lines,next_capacity*sizeof(*lines));
+				if(!next_lines){error=ENOMEM;break;}
+				lines=next_lines;capacity=next_capacity;
+			}
+			lines[nlines++]=strdup(shown(site));
+			if(!lines[nlines-1]){error=ENOMEM;break;}
 		}
+		if(error){ipcbus_result_release(bus,&res);break;}
 		ipcbus_view cursor=ipcbus_view_get(page,"next");
 		more=!ipcbus_view_is_null(cursor);
 		if(more){
@@ -203,18 +227,32 @@ static int dyndbg_list(int bus){
 				(size_t)next!=offset+count||count==0||
 				(size_t)next>total){
 				ipcbus_result_release(bus,&res);
-				fprintf(stderr,"esysctl: dyndbg list: invalid page cursor\n");
-				return 1;
+				error=EBADMSG;
+				break;
 			}
 			offset=(size_t)next;
 		}else if(offset+count!=total){
 			ipcbus_result_release(bus,&res);
-			fprintf(stderr,"esysctl: dyndbg list: incomplete listing\n");
-			return 1;
+			error=EBADMSG;
+			break;
 		}
 		ipcbus_result_release(bus,&res);
+		}
+		if(stale&&restart<4){
+			for(size_t i=0;i<nlines;i++)free(lines[i]);
+			free(lines);
+			continue;
+		}
+		if(error){
+			fprintf(stderr,"esysctl: dyndbg list: %s\n",strerror(error));
+			for(size_t i=0;i<nlines;i++)free(lines[i]);
+			free(lines);
+			return 1;
+		}
+		for(size_t i=0;i<nlines;i++){puts(lines[i]);free(lines[i]);}
+		free(lines);
+		return 0;
 	}
-	return 0;
 }
 
 static const char*string_of(ipcbus_view map,const char*key){

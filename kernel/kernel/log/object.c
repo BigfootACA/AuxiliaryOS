@@ -329,14 +329,16 @@ static int log_write_method(ipcbus_kcall*call,void*data){
 }
 
 static int log_dyndbg_read_method(ipcbus_kcall*call,void*data){
-	static const char*allowed[]={"offset","limit"};
+	static const char*allowed[]={"offset","limit","generation"};
 	ipcbus_view request;
 	uint64_t offset=0,limit=IPCBUS_LIST_PAGE_MAX;
+	dyndbg_generation_t generation=0;
 	(void)data;
 	int r=parse_request(call,allowed,ARRAY_SIZE(allowed),&request);
 	if(r)return -r;
 	if((r=request_u64(request,"offset",&offset,NULL,false)))return -r;
 	if((r=request_u64(request,"limit",&limit,NULL,false)))return -r;
+	if((r=request_u64(request,"generation",&generation,NULL,false)))return -r;
 	if(limit<1||limit>IPCBUS_LIST_PAGE_MAX||offset>SIZE_MAX)return -ERANGE;
 	ipcbus_writer out;
 	ipcbus_writer_init(&out,NULL,0);
@@ -344,14 +346,35 @@ static int log_dyndbg_read_method(ipcbus_kcall*call,void*data){
 	ipcbus_write_key(&out,"offset");ipcbus_write_int(&out,(int64_t)offset);
 	ipcbus_write_key(&out,"entries");ipcbus_write_array_begin(&out);
 	size_t total=0,written=0;
-	r=dyndbg_write_page(&out,(size_t)offset,(size_t)limit,&total,&written);
-	ipcbus_write_array_end(&out);
-	if(!r){
-		ipcbus_write_key(&out,"total");ipcbus_write_int(&out,(int64_t)total);
-		ipcbus_write_key(&out,"next");
-		if(offset+written<total)ipcbus_write_int(&out,(int64_t)(offset+written));
-		else ipcbus_write_null(&out);
-		r=kobject_bus_reply(call,&out);
+	dyndbg_generation_t current_generation=0;
+	r=dyndbg_write_page(&out,(size_t)offset,(size_t)limit,&total,&written,
+		generation,&current_generation);
+	if (!r)
+		r = ipcbus_write_array_end(&out);
+	if (!r) {
+		r = ipcbus_write_key(&out, "generation");
+		if (!r)
+			r = ipcbus_write_int(&out, (int64_t)current_generation);
+	}
+	if (!r) {
+		r = ipcbus_write_key(&out, "total");
+		if (!r)
+			r = ipcbus_write_int(&out, (int64_t)total);
+		if (!r)
+			r = ipcbus_write_key(&out, "next");
+		if (!r) {
+			if (offset + written < total)
+				r = ipcbus_write_int(&out,
+						    (int64_t)(offset + written));
+			else
+				r = ipcbus_write_null(&out);
+		}
+		if (!r)
+			r = ipcbus_write_map_end(&out);
+		if (!r && out.len > IPCBUS_LIST_PAGE_BYTES)
+			r = EMSGSIZE;
+		if (!r)
+			r = kobject_bus_reply(call, &out);
 	}
 	ipcbus_writer_fini(&out);
 	return r?-r:0;
@@ -368,7 +391,8 @@ static int log_dyndbg_write_method(ipcbus_kcall*call,void*data){
 	const char*query=ipcbus_view_string(value,&length);
 	if(!query||!length||length>=IPCBUS_PROPERTY_MAX||memchr(query,0,length))return -EINVAL;
 	if((r=dyndbg_apply(query,length,&changed)))return -r;
-	log_info("dyndbg: %zu sites changed by %s",changed,query);
+	log_info("dyndbg: %zu sites changed", changed);
+	log_debug("dyndbg: query %s", query);
 	ipcbus_writer out;
 	ipcbus_writer_init(&out,NULL,0);
 	ipcbus_write_map_begin(&out);

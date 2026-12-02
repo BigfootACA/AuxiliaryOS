@@ -5,7 +5,12 @@
 #include <stdbool.h>
 #include <defines.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef __typeof__(sizeof(0)) dyndbg_size_t;
+typedef unsigned long long dyndbg_generation_t;
 
 enum dyndbg_site_flags {
 	DYNDBG_PRINT = 1U << 0,
@@ -35,7 +40,8 @@ extern void dyndbg_cmdline_apply(void);
 extern int dyndbg_apply(const char *queries, dyndbg_size_t length,
 	dyndbg_size_t *changed);
 extern int dyndbg_write_page(void *writer, dyndbg_size_t offset,
-	dyndbg_size_t limit, dyndbg_size_t *total, dyndbg_size_t *written);
+	dyndbg_size_t limit, dyndbg_size_t *total, dyndbg_size_t *written,
+	dyndbg_generation_t expected_generation, dyndbg_generation_t *generation);
 extern int dyndbg_register_module(const char *module, dyndbg_site *start,
 	 dyndbg_size_t count);
 extern void dyndbg_unregister_module(dyndbg_site *start, dyndbg_size_t count);
@@ -47,5 +53,9 @@ extern void dyndbg_unregister_module(dyndbg_site *start, dyndbg_size_t count);
 		.module = (_module), .file = (_file), .function = (_function), \
 		.line = (_line), .format = (_format), .flags = 0, \
 	}
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

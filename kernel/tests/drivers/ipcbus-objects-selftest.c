@@ -2400,8 +2400,8 @@ static ipcbus_view log_find_record(ipcbus_view page,int64_t sequence){
 	return (ipcbus_view){0};
 }
 
-static int log_dyndbg_page(size_t offset,size_t limit,size_t*total,
-	size_t*next,bool*more,ipcbus_view*entries
+static int log_dyndbg_page(size_t offset,size_t limit,int64_t *generation,
+	size_t*total,size_t*next,bool*more,ipcbus_view*entries
 ){
 	ipcbus_writer w;
 	const void*data;
@@ -2410,13 +2410,19 @@ static int log_dyndbg_page(size_t offset,size_t limit,size_t*total,
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"offset");ipcbus_write_int(&w,(int64_t)offset);
 	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,(int64_t)limit);
+	if (*generation) {
+		ipcbus_write_key(&w, "generation");
+		ipcbus_write_int(&w, *generation);
+	}
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=identity_method("/kernel/log","ReadDynamicDebug",data,len,&reply_len);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
-	if(reply_len>IPCBUS_PROPERTY_MAX)return EMSGSIZE;
+	if (reply_len > IPCBUS_LIST_PAGE_BYTES)
+		return EMSGSIZE;
 	ipcbus_view page=ipcbus_view_root(reply,reply_len,NULL);
+	(void)ipcbus_view_int(ipcbus_view_get(page, "generation"), generation);
 	int64_t got_offset,got_total,got_next;
 	if(!ipcbus_view_int(ipcbus_view_get(page,"offset"),&got_offset)||
 		!ipcbus_view_int(ipcbus_view_get(page,"total"),&got_total)||
@@ -2458,8 +2464,71 @@ static int log_dyndbg_set(const char*query,size_t*changed){
 	return 0;
 }
 
+static void log_dyndbg_cursor_test(void)
+{
+	dyndbg_site site = {
+		.file = __FILE__, .function = __func__, .line = __LINE__,
+		.format = "dyndbg cursor mutation fixture",
+	};
+	int64_t generation = 0;
+	size_t next, total;
+	bool more;
+	ipcbus_view entries;
+	int r;
+
+	r = log_dyndbg_page(0, 1, &generation, &total, &next, &more, &entries);
+	if (!check(!r && more, "ReadDynamicDebug starts a listing"))
+		return;
+	r = dyndbg_register_module("dyndbg-cursor-selftest", &site, 1);
+	if (!check(!r, "register a module between dynamic debug page reads"))
+		return;
+	r = log_dyndbg_page(next, 1, &generation, &total, &next, &more, &entries);
+	check(r == ESTALE, "ReadDynamicDebug rejects a cursor after module registration");
+	generation = 0;
+	r = log_dyndbg_page(0, 1, &generation, &total, &next, &more, &entries);
+	dyndbg_unregister_module(&site, 1);
+	if (!check(!r && more, "ReadDynamicDebug restarts at the first page"))
+		return;
+	r = log_dyndbg_page(next, 1, &generation, &total, &next, &more, &entries);
+	check(r == ESTALE, "ReadDynamicDebug rejects a cursor after module removal");
+}
+
+static int log_dyndbg_query_record(const log_record_info *record, void *data)
+{
+	bool *leaked = data;
+
+	if (record->level < LOG_DEBUG &&
+	    strstr(record->message, "module dyndbg-log-level-selftest"))
+		*leaked = true;
+	return 0;
+}
+
+static void log_dyndbg_level_test(void)
+{
+	log_state state;
+	size_t count, lost;
+	bool leaked = false;
+	int r;
+	log_level saved = log_level_get();
+
+	log_state_get(&state);
+	if (log_level_set(LOG_DEBUG)) {
+		check(false, "enable DEBUG for dynamic debug query logging");
+		return;
+	}
+	r = log_dyndbg_set("module dyndbg-log-level-selftest +p", NULL);
+	check(!r, "SetDynamicDebug accepts a valid query at INFO");
+	r = log_records_after(state.next_sequence - 1, true, 256,
+			      log_dyndbg_query_record, &leaked, &count, &lost, NULL);
+	check(!r && !leaked, "SetDynamicDebug keeps query text at DEBUG");
+	(void)log_level_set(saved);
+}
+
 static __attribute__((noinline)) void log_dyndbg_tests(void){
+	int64_t generation = 0;
 	size_t changed=0;
+	log_dyndbg_cursor_test();
+	log_dyndbg_level_test();
 	int r=log_dyndbg_set("file *dyndbg-selftest.c func dyndbg_* line 123-124 "
 		"module dyndbg-selftest format test =p",&changed);
 	check(!r&&changed>0,"SetDynamicDebug applies a complete query");
@@ -2470,7 +2539,8 @@ static __attribute__((noinline)) void log_dyndbg_tests(void){
 	while(!r&&more){
 		ipcbus_view entries;
 		size_t next,page_total;
-		r=log_dyndbg_page(offset,IPCBUS_LIST_PAGE_MAX,&page_total,&next,&more,&entries);
+		r = log_dyndbg_page(offset, IPCBUS_LIST_PAGE_MAX, &generation,
+				     &page_total, &next, &more, &entries);
 		if(r)break;
 		if(!pages)total=page_total;
 		if(total!=page_total){r=EAGAIN;break;}
@@ -2484,8 +2554,13 @@ static __attribute__((noinline)) void log_dyndbg_tests(void){
 		}
 		if(more)offset=next;
 	}
-	check(!r&&found_test_site&&rows==total&&pages>1&&
-		rows>=900U&&listing_bytes>IPCBUS_PROPERTY_MAX,
+	bool complete = !r && found_test_site && rows == total && pages > 1 &&
+		rows >= 900U && listing_bytes > IPCBUS_PROPERTY_MAX;
+	if (!complete)
+		log_error("dyndbg pages: err=%d rows=%zu total=%zu pages=%zu bytes=%zu test=%u",
+			  r, rows, total, pages,
+			  listing_bytes, found_test_site ? 1U : 0U);
+	check(complete,
 		"ReadDynamicDebug returns every site across bounded pages beyond 64 KiB");
 	check(!log_dyndbg_set("file *dyndbg-selftest.c -p",NULL),
 		"SetDynamicDebug disables the test site");
