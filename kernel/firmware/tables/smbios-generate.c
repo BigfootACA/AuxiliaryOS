@@ -463,55 +463,76 @@ static bool fdt_get_memory(void*tree,int index,uint64_t*base,uint64_t*size){
 }
 #endif
 
-/* /memory ranges widened to whole GiB, sorted and merged. */
-static size_t mapped_ranges(const void*tree,smbios_range*ranges,size_t capacity){
+/* Merge ranges[at] with the neighbours it touches; ranges stays sorted. */
+static size_t merge_range(smbios_range*ranges,size_t count,size_t at){
+	while(at>0&&ranges[at].base<=ranges[at-1].end)at--;
+	while(at+1<count&&ranges[at+1].base<=ranges[at].end){
+		ranges[at].end=MAX(ranges[at].end,ranges[at+1].end);
+		memmove(ranges+at+1,ranges+at+2,(count-at-2)*sizeof(*ranges));
+		count--;
+	}
+	return count;
+}
+
+/*
+ * The /memory ranges of tree widened to whole GiB, sorted and merged as they
+ * are read. The table holds one slot per range, so a kexec's hundreds of
+ * 2 MiB-granular ranges all count and no gap is reported as RAM.
+ */
+static int mapped_ranges(const void*tree,smbios_range**out,size_t*count){
 	uint64_t base,size;
-	size_t count=0;
-	for(int i=0;tree&&i<256&&fdt_get_memory((void*)tree,i,&base,&size);i++){
+	size_t entries=0;
+	smbios_range*ranges;
+	*out=NULL;
+	*count=0;
+	while(tree&&fdt_get_memory((void*)tree,(int)entries,&base,&size))entries++;
+	if(!entries)return 0;
+	ranges=malloc(entries*sizeof(*ranges));
+	if(!ranges)return ENOMEM;
+	for(size_t i=0;i<entries&&fdt_get_memory((void*)tree,(int)i,&base,&size);i++){
 		/* Bootloaders leave empty ranges in /memory; they describe nothing. */
 		if(!size||base>UINT64_MAX-size||base+size>UINT64_MAX-SMBIOS_GIB)continue;
 		smbios_range range={base&~(SMBIOS_GIB-1),(base+size+SMBIOS_GIB-1)&~(SMBIOS_GIB-1)};
 		size_t at=0;
-		while(at<count&&ranges[at].base<range.base)at++;
-		if(count==capacity)break;
-		memmove(ranges+at+1,ranges+at,(count-at)*sizeof(*ranges));
+		while(at<*count&&ranges[at].base<range.base)at++;
+		memmove(ranges+at+1,ranges+at,(*count-at)*sizeof(*ranges));
 		ranges[at]=range;
-		count++;
+		*count=merge_range(ranges,*count+1,at);
 	}
-	size_t merged=0;
-	for(size_t i=0;i<count;i++){
-		if(merged&&ranges[i].base<=ranges[merged-1].end){
-			ranges[merged-1].end=MAX(ranges[merged-1].end,ranges[i].end);
-			continue;
-		}
-		ranges[merged++]=ranges[i];
-	}
-	return merged;
+	*out=ranges;
+	return 0;
+}
+
+/* The bytes of RAM the /memory ranges of tree cover, in whole GiB. */
+static uint64_t mapped_memory(const void*tree,size_t*count){
+	smbios_range*ranges;
+	uint64_t total=0;
+	if(mapped_ranges(tree,&ranges,count))return 0;
+	for(size_t i=0;i<*count;i++)total+=ranges[i].end-ranges[i].base;
+	free(ranges);
+	return total;
 }
 
 #ifdef CONFIG_FULL_SELFTEST
 /* The bytes of RAM machine->memory reports for tree. */
 uint64_t smbios_test_mapped_memory(const void*tree,size_t*count){
-	smbios_range ranges[32];
-	uint64_t total=0;
-	*count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));
-	for(size_t i=0;i<*count;i++)total+=ranges[i].end-ranges[i].base;
-	return total;
+	return mapped_memory(tree,count);
 }
 #endif
 
 static int mapped_addresses(smbios_builder*builder,const void*tree){
-	smbios_range ranges[32];
-	size_t count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));
-	for(size_t i=0;i<count;i++){
+	smbios_range*ranges;
+	size_t count;
+	int error=mapped_ranges(tree,&ranges,&count);
+	for(size_t i=0;!error&&i<count;i++){
 		uint8_t record[31]={0};
 		put32(record,4,UINT32_MAX),put32(record,8,UINT32_MAX),put16(record,12,16);
 		record[14]=1;
 		put64(record,15,ranges[i].base),put64(record,23,ranges[i].end-1);
-		int error=append(builder,record,19,sizeof(record),(uint16_t)(0x100U+i),NULL);
-		if(error)return error;
+		error=append(builder,record,19,sizeof(record),(uint16_t)(0x100U+i),NULL);
 	}
-	return 0;
+	free(ranges);
+	return error;
 }
 
 int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
@@ -519,7 +540,7 @@ int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
 	uint16_t cache_handles[3]={0xFFFF,0xFFFF,0xFFFF};
 	smbios_builder builder={.data=data,.capacity=16384};
 	smbios_machine*machine=zalloc(sizeof(*machine));
-	smbios_range ranges[32];
+	size_t ranges_count;
 	int error=ENOMEM;
 	if(!data||!machine)goto done;
 	identity(tree,machine);
@@ -527,8 +548,7 @@ int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
 	machine->pci=has_pci(tree);
 	platform(tree,&machine->platform);
 	processors(tree,machine);
-	for(size_t i=0,ranges_count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));i<ranges_count;i++)
-		machine->memory+=ranges[i].end-ranges[i].base;
+	machine->memory=mapped_memory(tree,&ranges_count);
 	#ifndef SMBIOS_HOST
 	if(!machine->memory)
 		machine->memory=mm_get_phy_type_size(MEM_AVAILABLE)+mm_get_phy_type_size(MEM_HEAP)+mm_get_phy_type_size(MEM_KERNEL);
