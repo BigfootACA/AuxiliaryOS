@@ -150,18 +150,20 @@ static int mount_move_paths(file*fo,file*folder,const char*name,char*paths){
 
 static int mount_move_check(
 	file*fo,file*folder,const char*from,const char*folder_path,
-	const char*to,const char*name,mount_move_plan**plan
+	const char*to,const char*name,bool exchange,mount_move_plan**plan
 ){
 	file*dest=NULL;
 	bool source_valid,folder_valid;
 	int r;
 	*plan=NULL;
 	source_valid=filesystem_mount_path_still_valid(fo,from,true)==0;
+	if(exchange&&!source_valid)RET(EBUSY);
 	if(!source_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
 		if(filesystem_mount_move_path_has_mounts(fo,from))RET(EBUSY);
 	}
 	folder_valid=filesystem_mount_path_still_valid(folder,folder_path,true)==0;
+	if(exchange&&!folder_valid)RET(EBUSY);
 	if(!folder_valid){
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
 		if(source_valid&&filesystem_mount_move_path_has_mounts(fo,from))
@@ -177,7 +179,7 @@ static int mount_move_check(
 	if(!source_valid)return 0;
 	if(fo->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(from,
 		folder_path))RET(EINVAL);
-	return filesystem_mount_move_prepare(from,to,plan);
+	return filesystem_mount_move_prepare(from,to,exchange,plan);
 }
 
 int file_move(file*fo,file*folder){
@@ -200,7 +202,7 @@ int file_move(file*fo,file*folder){
 	if((r=mount_move_paths(fo,folder,fo->name,paths))!=0)goto done;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
-		&plan))!=0)goto done;
+		false,&plan))!=0)goto done;
 	r=drv->fs_move(fo,folder);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
@@ -212,38 +214,60 @@ done:
 	return r;
 }
 
-int file_rename(file*fo,file*folder,const char*name){
+int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	fs_driver*drv;
+	file*target=NULL;
 	char*paths=NULL,*from,*folder_path,*base;
 	mount_move_plan*plan=NULL;
+	bool exchange=flags&FILE_RENAME_EXCHANGE;
+	bool cross;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	if(exchange&&(flags&FILE_RENAME_NOREPLACE))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(fo->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
+	if(unlikely(!drv->fs_rename||!drv->fs_open))RET(ENOTSUP);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
 	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
-	if((r=may_move(fo,folder,name)))return r;
 	if((r=filesystem_mount_path_begin())!=0)return r;
+	r=drv->fs_open(folder,&target,name,FILE_PATH);
+	if(r&&(r!=ENOENT||exchange))goto done;
+	if(target){
+		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto done;}
+		if((flags&FILE_RENAME_TARGET_DIR)&&target->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
+		if(fo->ino==target->ino&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
+	}
+	cross=fo->parent->ino!=folder->ino;
+	if((r=file_may_delete(fo->parent,fo)))goto done;
+	if(target){
+		if((r=file_may_delete(folder,target)))goto done;
+		if(exchange&&cross&&target->type==FILE_FOLDER&&(r=file_permission(target,PERM_WRITE)))goto done;
+	}else if((r=file_permission(folder,PERM_EXEC|PERM_WRITE)))goto done;
+	if(cross&&fo->type==FILE_FOLDER&&(r=file_permission(fo,PERM_WRITE)))goto done;
 	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
 	if((r=mount_move_paths(fo,folder,name,paths))!=0)goto done;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
-	if((r=mount_move_check(fo,folder,from,folder_path,base,name,
-		&plan))!=0)goto done;
-	r=drv->fs_rename(fo,folder,name);
+	if(exchange&&target->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(base,from)){r=EINVAL;goto done;}
+	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan))!=0)goto done;
+	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
 	if(r)filesystem_mount_move_cancel(plan);
 	else filesystem_mount_move_commit(plan);
 done:
 	filesystem_mount_path_end();
+	if(target)file_unref(target);
 	free(paths);
 	return r;
+}
+
+int file_rename(file*fo,file*folder,const char*name){
+	return file_rename_flags(fo,folder,name,0);
 }
 
 int file_ioctl(

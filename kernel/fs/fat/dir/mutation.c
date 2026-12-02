@@ -138,3 +138,46 @@ new_rollback:
 	fat_dir_delete(dir,&newde);
 	return r;
 }
+
+int fat_dir_exchange(fat_node*a,fat_node*b){
+	fat_node*node[2]={a,b},parent[2];
+	uint8_t entry[2][32],dotdot[2][32],raw[32];
+	bool update[2];
+	int r;
+	for(unsigned i=0;i<2;i++){
+		node_parent(node[i],&parent[i]);
+		r=fat_dir_slot_read(a->sb,&parent[i],node[i]->dir_index,entry[i]);
+		if(r)return r;
+		update[i]=node[i]->directory&&a->parent_cluster!=b->parent_cluster;
+		if(update[i]){
+			if((r=fat_dir_slot_read(a->sb,node[i],1,dotdot[i])))return r;
+			if(!fat_dotdot_valid(dotdot[i]))return EIO;
+		}
+	}
+	for(unsigned i=0;i<2;i++){
+		/* Keep the name and its case bits with the directory slot. */
+		memcpy(raw,entry[i],sizeof(raw));
+		raw[11]=entry[1-i][11];
+		memcpy(raw+13,entry[1-i]+13,sizeof(raw)-13);
+		if((r=fat_dir_slot_write(a->sb,&parent[i],node[i]->dir_index,raw)))goto rollback;
+		if(update[i]){
+			uint32_t up=parent[1-i].start;
+			if(parent[1-i].root||(a->sb->kind==FAT_KIND_32&&up==a->sb->root_cluster))up=0;
+			memcpy(raw,dotdot[i],sizeof(raw));
+			fat_put_le16(raw+20,up>>16);
+			fat_put_le16(raw+26,up);
+			if((r=fat_dir_slot_write(a->sb,node[i],1,raw)))goto rollback;
+		}
+	}
+	uint32_t index=a->dir_index,cluster=a->parent_cluster;
+	uint8_t count=a->lfn_count;
+	a->dir_index=b->dir_index,a->parent_cluster=b->parent_cluster,a->lfn_count=b->lfn_count;
+	b->dir_index=index,b->parent_cluster=cluster,b->lfn_count=count;
+	return 0;
+rollback:
+	for(unsigned i=0;i<2;i++){
+		if(fat_dir_slot_write(a->sb,&parent[i],node[i]->dir_index,entry[i]))a->sb->read_only=true;
+		if(update[i]&&fat_dir_slot_write(a->sb,node[i],1,dotdot[i]))a->sb->read_only=true;
+	}
+	return r;
+}

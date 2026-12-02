@@ -201,6 +201,7 @@ static size_t fuse_input_size(uint32_t opcode){
 		case FUSE_CREATE:return sizeof(fuse_create_in)+1;
 		case FUSE_MKDIR:return sizeof(fuse_mkdir_in)+1;
 		case FUSE_RENAME:return sizeof(fuse_rename_in)+2;
+		case FUSE_RENAME2:return sizeof(fuse_rename2_in)+2;
 		case FUSE_LOOKUP:case FUSE_UNLINK:case FUSE_RMDIR:return 1;
 		case FUSE_INTERRUPT:return sizeof(fuse_interrupt_in);
 		case FUSE_ACCESS:return sizeof(fuse_access_in);
@@ -236,6 +237,7 @@ void fuse_session_process_buf(struct fuse_session*se,const struct fuse_buf*buffe
 		case FUSE_MKDIR:name=body+sizeof(fuse_mkdir_in);break;
 		case FUSE_CREATE:name=body+sizeof(fuse_create_in);break;
 		case FUSE_RENAME:name=body+sizeof(fuse_rename_in);break;
+		case FUSE_RENAME2:name=body+sizeof(fuse_rename2_in);break;
 		default:break;
 	}
 	if(name&&!memchr(name,0,length-(size_t)(name-body))){fuse_reply_err(req,EPROTO);return;}
@@ -333,10 +335,13 @@ void fuse_session_process_buf(struct fuse_session*se,const struct fuse_buf*buffe
 			if(se->op.mkdir){se->op.mkdir(req,in->nodeid,name,((const fuse_mkdir_in*)body)->mode);return;}break;
 		case FUSE_UNLINK:if(se->op.unlink){se->op.unlink(req,in->nodeid,name);return;}break;
 		case FUSE_RMDIR:if(se->op.rmdir){se->op.rmdir(req,in->nodeid,name);return;}break;
-		case FUSE_RENAME:{
+		case FUSE_RENAME:case FUSE_RENAME2:{
 			const char*newname=name+strlen(name)+1;
+			bool v2=in->opcode==FUSE_RENAME2;
+			uint64_t newdir=v2?((const fuse_rename2_in*)body)->newdir:((const fuse_rename_in*)body)->newdir;
+			unsigned flags=v2?((const fuse_rename2_in*)body)->flags:0;
 			if(!memchr(newname,0,length-(size_t)(newname-body))){fuse_reply_err(req,EPROTO);return;}
-			if(se->op.rename){se->op.rename(req,in->nodeid,name,((const fuse_rename_in*)body)->newdir,newname,0);return;}break;
+			if(se->op.rename){se->op.rename(req,in->nodeid,name,newdir,newname,flags);return;}break;
 		}
 		case FUSE_READLINK:if(se->op.readlink){se->op.readlink(req,in->nodeid);return;}break;
 		case FUSE_STATFS:if(se->op.statfs){se->op.statfs(req,in->nodeid);return;}break;

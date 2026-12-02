@@ -2,6 +2,7 @@
 #include"private.h"
 #include<fuse3/fuse.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
@@ -369,6 +370,20 @@ typedef struct fuse_rename_path{
 	char*path;
 }fuse_rename_path;
 
+static int rename_paths(struct fuse*f,const char*from,const char*to,fuse_rename_path**changes){
+	size_t length=strlen(from);
+	for(fuse_node*n=f->nodes;n;n=n->next){
+		if(n->deleted||strncmp(n->path,from,length)||(n->path[length]&&n->path[length]!='/'))continue;
+		fuse_rename_path*change=malloc(sizeof(*change));
+		if(!change)return -ENOMEM;
+		size_t size=strlen(to)+strlen(n->path+length)+1;
+		if(!(change->path=malloc(size))){free(change);return -ENOMEM;}
+		snprintf(change->path,size,"%s%s",to,n->path+length);
+		change->node=n;change->next=*changes;*changes=change;
+	}
+	return 0;
+}
+
 static void high_rename(fuse_req_t req,fuse_ino_t parent,const char*name,fuse_ino_t newparent,const char*newname,unsigned flags){
 	struct fuse*f=fuse_high_req(req);
 	char from[1024],to[1024];
@@ -378,23 +393,15 @@ static void high_rename(fuse_req_t req,fuse_ino_t parent,const char*name,fuse_in
 	if(!r)r=fuse_path(f,newparent,newname,to,sizeof(to));
 	if(!r&&strcmp(from,to)){
 		target=fuse_node_find(f,to);
-		size_t length=strlen(from);
-		for(fuse_node*n=f->nodes;n;n=n->next){
-			if(n->deleted||strncmp(n->path,from,length)||(n->path[length]&&n->path[length]!='/'))continue;
-			fuse_rename_path*change=malloc(sizeof(*change));
-			if(!change){r=-ENOMEM;break;}
-			size_t size=strlen(to)+strlen(n->path+length)+1;
-			if(!(change->path=malloc(size))){free(change);r=-ENOMEM;break;}
-			snprintf(change->path,size,"%s%s",to,n->path+length);
-			change->node=n;change->next=changes;changes=change;
-		}
+		r=rename_paths(f,from,to,&changes);
+		if(!r&&(flags&RENAME_EXCHANGE))r=rename_paths(f,to,from,&changes);
 	}
-	if(!r&&target&&target->opens&&!f->cfg.hard_remove)
+	if(!r&&!flags&&target&&target->opens&&!f->cfg.hard_remove)
 		r=(target->directory?f->op.rmdir:f->op.unlink)?fuse_hide(f,target):-ENOSYS;
-	else if(!r&&target&&target->opens)r=-EBUSY;
+	else if(!r&&!flags&&target&&target->opens)r=-EBUSY;
 	if(!r)r=f->op.rename?f->op.rename(from,to,flags):-ENOSYS;
 	if(!r&&strcmp(from,to)){
-		if(target)target->deleted=1,target->cleanup_pending=1;
+		if(target&&!(flags&RENAME_EXCHANGE))target->deleted=1,target->cleanup_pending=1;
 		for(fuse_rename_path*change=changes;change;change=change->next){
 			free(change->node->path);change->node->path=change->path;change->path=NULL;
 		}

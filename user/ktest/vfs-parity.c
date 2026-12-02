@@ -9,8 +9,15 @@
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/syscall.h>
 #include<sys/wait.h>
+#include<syscall.h>
 #include<unistd.h>
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE 1U
+#define RENAME_EXCHANGE 2U
+#endif
 
 extern void ktest_check(bool ok,const char*what);
 
@@ -174,6 +181,42 @@ static void capabilities(int fd){
 	unlinkat(fd,"execute",0);
 }
 
+static int rename2(int fd,const char*from,const char*to,unsigned flags){
+	return (int)syscall(SYS_renameat2,fd,from,fd,to,flags);
+}
+
+static bool rename_self(int fd){
+	return !renameat(fd,"locked/same",fd,"locked/same");
+}
+
+static void rename_flags(int fd){
+	struct stat before,after;
+	bool ready=make_file(fd,"left")&&!mkdirat(fd,"right",0700)&&
+		make_file(fd,"right/inside")&&!fstatat(fd,"left",&before,0)&&
+		!mkdirat(fd,"locked",0755)&&make_file(fd,"locked/same");
+	ktest_check(ready,"rename flag fixtures");
+	if(!ready)goto out;
+	ktest_check(rename2(fd,"left","right",RENAME_NOREPLACE|RENAME_EXCHANGE)==-EINVAL,
+		"rename rejects NOREPLACE combined with EXCHANGE");
+	ktest_check(rename2(fd,"left","right",RENAME_NOREPLACE)==-EEXIST&&
+		!fstatat(fd,"left",&after,0)&&before.st_ino==after.st_ino,
+		"NOREPLACE leaves both existing names intact");
+	ktest_check(rename2(fd,"left","absent",RENAME_EXCHANGE)==-ENOENT,"EXCHANGE requires both names");
+	ktest_check(!rename2(fd,"left","right/",RENAME_EXCHANGE)&&
+		!fstatat(fd,"right",&after,0)&&before.st_ino==after.st_ino&&
+		!fstatat(fd,"left/inside",&after,0),"EXCHANGE swaps a file and a nonempty directory");
+	ktest_check(with_caps(fd,1000,0,rename_self),"renaming an inode onto itself does not need directory write permission");
+out:
+	unlinkat(fd,"left/inside",0);
+	unlinkat(fd,"left",AT_REMOVEDIR);
+	unlinkat(fd,"left",0);
+	unlinkat(fd,"right/inside",0);
+	unlinkat(fd,"right",AT_REMOVEDIR);
+	unlinkat(fd,"right",0);
+	unlinkat(fd,"locked/same",0);
+	unlinkat(fd,"locked",AT_REMOVEDIR);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -184,6 +227,7 @@ void test_vfs_parity(void){
 	exclusive_create(fd);
 	bind_mounts(fd,path);
 	capabilities(fd);
+	rename_flags(fd);
 	close(fd);
 	rmdir(path);
 }

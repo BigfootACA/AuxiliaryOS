@@ -96,7 +96,9 @@ static void signal_stop(int sig){
 #define NR_prlimit64 SYS_prlimit64
 #define NR_nanosleep SYS_nanosleep
 
+#ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE 1
+#endif
 #define STATX_BASIC_STATS 0x7ffU
 #define MS_SYNC 4
 #define MCL_CURRENT 1

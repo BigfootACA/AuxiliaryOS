@@ -418,9 +418,9 @@ static int fuse_remove(file*fo){
 	return r;
 }
 
-static int fuse_rename(file*fo,file*folder,const char*name){
+static int fuse_rename(file*fo,file*folder,const char*name,file*other,unsigned flags){
 	fuse_file*parent=fo->parent?fo->parent->userdata:NULL,*target=folder->userdata;
-	fuse_rename_in in={.newdir=target->nodeid};
+	fuse_rename2_in in={.newdir=target->nodeid,.flags=flags};
 	fuse_out_header out;
 	char names[FILE_NAME_MAX*2];
 	size_t a=strlen(fo->name)+1,b=strlen(name)+1;
@@ -429,12 +429,15 @@ static int fuse_rename(file*fo,file*folder,const char*name){
 	if(a+b>sizeof(names))return ENAMETOOLONG;
 	memcpy(names,fo->name,a);
 	memcpy(names+a,name,b);
-	r=fuse_call(parent->super,FUSE_RENAME,parent->nodeid,&in,sizeof(in),names,a+b,&out,sizeof(out),NULL);
+	r=fuse_call(parent->super,flags?FUSE_RENAME2:FUSE_RENAME,parent->nodeid,&in,
+		flags?sizeof(in):sizeof(fuse_rename_in),names,a+b,&out,sizeof(out),NULL);
 	fuse_inode_invalidate(parent->node);fuse_inode_invalidate(target->node);
+	(void)other;
+	if(flags&&r==ENOSYS)r=EINVAL;
 	return r;
 }
 
-static int fuse_move(file*fo,file*folder){return fuse_rename(fo,folder,fo->name);}
+static int fuse_move(file*fo,file*folder){return fuse_rename(fo,folder,fo->name,NULL,0);}
 
 static int fuse_read_chunk(
 	file*fo,void*buffer,size_t count,size_t*done,off_t*pos

@@ -91,7 +91,38 @@ static int ext_directory_cycle(ext_node*node,ext_node*target){
 	return ino==node->ino?EINVAL:0;
 }
 
-static int ext_rename_cb(file*fo,file*folder,const char*name){
+static int ext_exchange(ext_node*node,ext_node*victim,ext_node*old_dir,ext_node*new_dir,
+	const ext_dirloc*src,const ext_dirloc*dst,const char*old_name,const char*name){
+	bool cross=old_dir!=new_dir;
+	bool src_dir=ext_node_is_dir(node),dst_dir=ext_node_is_dir(victim);
+	int delta=dst_dir-src_dir;
+	int r;
+	if((r=ext_directory_cycle(victim,old_dir)))return r;
+	if(cross&&delta){
+		if((delta>0&&!new_dir->links)||(delta<0&&!old_dir->links))return EIO;
+		if((delta>0&&old_dir->links==UINT16_MAX)||(delta<0&&new_dir->links==UINT16_MAX))return EMLINK;
+	}
+	r=ext_dir_replace(old_dir,src,victim->ino,ext_node_file_type(victim));
+	if(r)return r;
+	if((r=ext_dir_replace(new_dir,dst,node->ino,ext_node_file_type(node))))goto failed;
+	if(cross&&src_dir&&(r=ext_dir_set_parent(node,new_dir->ino)))goto failed;
+	if(cross&&dst_dir&&(r=ext_dir_set_parent(victim,old_dir->ino)))goto failed;
+	if(cross&&delta){
+		old_dir->links+=delta;
+		new_dir->links-=delta;
+		if((r=ext_inode_sync(old_dir))||(r=ext_inode_sync(new_dir)))goto failed;
+	}
+	node->parent_ino=new_dir->ino,victim->parent_ino=old_dir->ino;
+	strlcpy(node->name,name,sizeof(node->name));
+	strlcpy(victim->name,old_name,sizeof(victim->name));
+	return 0;
+failed:
+	/* The driver does not have a journal for rolling back a partial write. */
+	node->sb->read_only=true;
+	return r;
+}
+
+static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigned flags){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo),*new_dir=ext_file_node(folder);
 	ext_node*old_dir=NULL,*victim=NULL;
@@ -120,17 +151,20 @@ static int ext_rename_cb(file*fo,file*folder,const char*name){
 	cross=old_dir->ino!=new_dir->ino;
 	r=ext_dir_find(new_dir,name,&dst);
 	if(!r){
-		if(dst.ino==node->ino&&!cross&&!strcmp(fo->name,name)){
+		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto out;}
+		if((flags&FILE_RENAME_EXCHANGE)&&(!target||dst.ino!=target->ino)){r=ENOENT;goto out;}
+		if(dst.ino==node->ino){
 			r=0;
 			goto success;
-		}
-		if(unlikely(dst.ino==node->ino)){
-			r=EINVAL;
-			goto out;
 		}
 		if(unlikely(!(victim=ext_node_get(sb,dst.ino,new_dir->ino,name)))){
 			r=EIO;
 			goto out;
+		}
+		if(flags&FILE_RENAME_EXCHANGE){
+			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);
+			if(r)goto out;
+			goto success;
 		}
 		if(ext_node_is_dir(victim)!=ext_node_is_dir(node)){
 			r=ext_node_is_dir(victim)?EISDIR:ENOTDIR;
@@ -150,6 +184,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name){
 			if(unlikely((r=ext_inode_sync(victim))!=0))goto corrupt;
 		}
 	}else if(r==ENOENT){
+		if(flags&FILE_RENAME_EXCHANGE)goto out;
 		if(unlikely(ext_node_is_dir(node)&&cross&&(!old_dir->links||new_dir->links==UINT16_MAX))){
 			r=!old_dir->links?EIO:EMLINK;
 			goto out;
@@ -190,7 +225,7 @@ out:
 
 static int ext_move_cb(file*fo,file*folder){
 	if(unlikely(!ext_file_node(fo)))RET(EINVAL);
-	return ext_rename_cb(fo,folder,fo->name);
+	return ext_rename_cb(fo,folder,fo->name,NULL,0);
 }
 
 static int ext_sync_cb(filesystem*fs){

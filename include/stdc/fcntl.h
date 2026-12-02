@@ -51,6 +51,8 @@ extern "C"{
 #define AT_EACCESS          0x200
 #define AT_EMPTY_PATH       0x1000
 #define RENAME_NOREPLACE    1
+#define RENAME_EXCHANGE     2
+#define RENAME_WHITEOUT     4
 
 // fcntl commands
 #define F_DUPFD         0

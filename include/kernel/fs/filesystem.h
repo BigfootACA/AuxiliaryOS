@@ -59,6 +59,10 @@ struct mm_struct;
 
 #define FILE_URL_NEST_MAX 8U
 
+#define FILE_RENAME_NOREPLACE 1U
+#define FILE_RENAME_EXCHANGE 2U
+#define FILE_RENAME_TARGET_DIR 8U
+
 enum file_type{
 	FILE_NORMAL,
 	FILE_FOLDER,
@@ -276,7 +280,9 @@ struct fs_driver{
 	int(*fs_close)(file*fo);
 	int(*fs_remove)(file*fo);
 	int(*fs_move)(file*fo,file*folder);
-	int(*fs_rename)(file*fo,file*folder,const char*name);
+	int(*fs_rename)(file*fo,file*folder,const char*name,file*target,unsigned flags);
+	/* Case-only renames must reach the driver even for the same inode. */
+	bool fs_rename_case;
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	/* Map a page and retain its reference under the filesystem lock. */
 	int(*fs_map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
@@ -609,6 +615,7 @@ extern int file_remove(file*fo);
 extern int file_sync(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
+extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 /* An optional page result owns a reference that the caller must release. */
 extern int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);

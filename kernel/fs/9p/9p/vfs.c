@@ -702,10 +702,12 @@ static int p9_remove(file*fo){
 	return r;
 }
 
-static int p9_rename_file(file*fo,file*folder,const char*name){
+static int p9_rename_file(file*fo,file*folder,const char*name,file*target,unsigned flags){
 	p9_file*state=fo?fo->userdata:NULL,*old_parent,*new_parent;
 	file*old_parent_file=NULL;
 	int r;
+	(void)target;
+	if(flags)RET(EINVAL);
 	if(unlikely(!fo||!folder||!name||!state))RET(EINVAL);
 	if(unlikely(state->root))RET(EBUSY);
 	CHKRET(mutex_lock(&state->super->rename_lock));
@@ -727,7 +729,7 @@ static int p9_rename_file(file*fo,file*folder,const char*name){
 
 static int p9_move_file(file*fo,file*folder){
 	if(unlikely(!fo))RET(EINVAL);
-	return p9_rename_file(fo,folder,fo->name);
+	return p9_rename_file(fo,folder,fo->name,NULL,0);
 }
 
 static int p9_read_file(

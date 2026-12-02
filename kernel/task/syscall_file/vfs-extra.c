@@ -12,6 +12,7 @@
 #include<stdbool.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<stdio.h>
 #include<sys/stat.h>
 #include<sys/uio.h>
 #include<time.h>
@@ -183,7 +184,8 @@ static intn_t sys_renameat2(
 	(void)a5;
 	if(flags&~((uintn_t)(RENAME_NOREPLACE|RENAME_EXCHANGE|RENAME_WHITEOUT)))
 		return -EINVAL;
-	if(flags&(RENAME_EXCHANGE|RENAME_WHITEOUT))return -EOPNOTSUPP;
+	if((flags&RENAME_EXCHANGE)&&(flags&(RENAME_NOREPLACE|RENAME_WHITEOUT)))return -EINVAL;
+	if(flags&RENAME_WHITEOUT)return -EOPNOTSUPP;
 	return syscall_file_renameat(olddir,oldpath,newdir,newpath,flags);
 }
 

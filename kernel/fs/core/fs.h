@@ -128,7 +128,7 @@ extern void file_mount_writer_put(file*fo);
 
 typedef struct mount_move_plan mount_move_plan;
 extern int filesystem_mount_move_prepare(
-	const char*from,const char*to,mount_move_plan**plan
+	const char*from,const char*to,bool exchange,mount_move_plan**plan
 );
 extern void filesystem_mount_move_commit(mount_move_plan*plan);
 extern void filesystem_mount_move_cancel(mount_move_plan*plan);

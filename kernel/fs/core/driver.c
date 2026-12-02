@@ -565,7 +565,7 @@ void filesystem_mount_move_cancel(mount_move_plan*plan){
 }
 
 int filesystem_mount_move_prepare(
-	const char*from,const char*to,mount_move_plan**out
+	const char*from,const char*to,bool exchange,mount_move_plan**out
 ){
 	mount_move_plan*plan=NULL;
 	mnt_namespace*current;
@@ -588,11 +588,14 @@ int filesystem_mount_move_prepare(
 		mnt_namespace*ns=plan->namespaces[index];
 		list*l;
 		spinlock_lock(&mount_lock);
-		if(!mount_same_view_locked(current,ns,from)){
+		bool forward=mount_same_view_locked(current,ns,from);
+		bool reverse=exchange&&mount_same_view_locked(current,ns,to);
+		if(!forward&&!reverse){
 			spinlock_unlock(&mount_lock);
 			continue;
 		}
-		if(mount_lookup_locked(ns,to)&&!mount_path_contains(from,to)){
+		if((mount_lookup_locked(ns,to)&&!mount_path_contains(from,to))||
+			(exchange&&mount_lookup_locked(ns,from))){
 			spinlock_unlock(&mount_lock);
 			r=EBUSY;
 			break;
@@ -600,19 +603,24 @@ int filesystem_mount_move_prepare(
 		if((l=list_first(ns->mounts)))do{
 			mount_entry*entry=container_of(l,mount_entry,list);
 			mount_move_update*update;
-			if(!mount_path_contains(from,entry->path))continue;
+			bool from_side=forward&&mount_path_contains(from,entry->path);
+			bool to_side=reverse&&mount_path_contains(to,entry->path);
+			if(!from_side&&!to_side)continue;
+			if(exchange&&(!forward||!reverse)){r=EBUSY;break;}
 			if(entry->mounting||entry->unmounting){
 				r=EBUSY;
 				break;
 			}
 			update=&plan->updates[used];
-			r=mount_path_rebase(from,to,entry->path,update->path,
+			r=mount_path_rebase(from_side?from:to,from_side?to:from,entry->path,update->path,
 				sizeof(update->path));
 			if(r)break;
 			list*other_l;
 			if((other_l=list_first(ns->mounts)))do{
 				mount_entry*other=container_of(other_l,mount_entry,list);
 				if(other==entry)continue;
+				if(exchange&&(mount_path_contains(from,other->path)||
+					mount_path_contains(to,other->path)))continue;
 				if(!strcmp(other->path,update->path)){
 					r=EBUSY;
 					break;

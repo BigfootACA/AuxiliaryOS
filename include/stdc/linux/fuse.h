@@ -55,6 +55,7 @@ enum fuse_opcode{
 	FUSE_INTERRUPT=36,
 	FUSE_DESTROY=38,
 	FUSE_READDIRPLUS=44,
+	FUSE_RENAME2=45,
 };
 
 typedef struct fuse_mkdir_in{
@@ -72,6 +73,12 @@ typedef struct fuse_create_in{
 typedef struct fuse_rename_in{
 	uint64_t newdir;
 }fuse_rename_in;
+
+typedef struct fuse_rename2_in{
+	uint64_t newdir;
+	uint32_t flags;
+	uint32_t padding;
+}fuse_rename2_in;
 
 typedef struct fuse_setattr_in{
 	uint32_t valid;

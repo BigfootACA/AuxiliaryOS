@@ -196,7 +196,7 @@ static void restore_entry(fat_node*dir,const fat_dirent*de,uint8_t slots[21][32]
 	if(count)fat_dir_slot_write(dir->sb,dir,first+count-1,slots[count-1]);
 }
 
-static int fat_rename_cb(file*fo,file*folder,const char*name){
+static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigned flags){
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo),*dir=fat_file_node(folder),*victim=NULL;
 	fat_dirent existing;
@@ -215,6 +215,15 @@ static int fat_rename_cb(file*fo,file*folder,const char*name){
 	}
 	if(unlikely((r=directory_cycle(node,dir))!=0))goto out;
 	r=fat_dir_find(dir,name,&existing);
+	if(!r&&(flags&FILE_RENAME_NOREPLACE)){r=EEXIST;goto out;}
+	if(flags&FILE_RENAME_EXCHANGE){
+		fat_node*parent=fo->parent?fat_file_node(fo->parent):NULL;
+		if(r)goto out;
+		if(!(victim=open_node_locked(dir,&existing))){r=ENOMEM;goto out;}
+		if(!target||victim!=fat_file_node(target)||!parent){r=ENOENT;goto out;}
+		if(victim!=node&&((r=directory_cycle(victim,parent))||(r=fat_dir_exchange(node,victim))))goto out;
+		goto success;
+	}
 	if(!r&&existing.parent_cluster==node->parent_cluster&&existing.index==node->dir_index){
 		if(!strcmp(existing.name,name)){
 			r=0;
@@ -253,7 +262,7 @@ out:
 
 static int fat_move_cb(file*fo,file*folder){
 	if(unlikely(!fo))RET(EINVAL);
-	return fat_rename_cb(fo,folder,fo->name);
+	return fat_rename_cb(fo,folder,fo->name,NULL,0);
 }
 
 static int fat_sync_cb(filesystem*fs){
@@ -308,6 +317,7 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_remove=fat_remove_cb, \
 	.fs_move=fat_move_cb, \
 	.fs_rename=fat_rename_cb, \
+	.fs_rename_case=true, \
 	.fs_read=fat_file_read, \
 	.fs_write=fat_file_write, \
 	.fs_readdir=fat_readdir_cb, \

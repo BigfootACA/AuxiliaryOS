@@ -627,14 +627,9 @@ intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn
 	if(!strcmp(oldleaf,".")||!strcmp(oldleaf,"..")){r=EBUSY;goto done;}
 	if(!strcmp(leaf,".")||!strcmp(leaf,"..")){r=flags&RENAME_NOREPLACE?EEXIST:EBUSY;goto done;}
 	if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;
-	if((old_trailing||new_trailing)&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
-	if(flags&RENAME_NOREPLACE){
-		file*existing;
-		r=file_lookup(parent,&existing,leaf,FILE_PATH|FILE_NOFOLLOW);
-		if(!r){file_unref(existing);r=EEXIST;}
-		if(r!=ENOENT)goto done;
-	}
-	r=file_rename(fo,parent,leaf);
+	if((old_trailing||(new_trailing&&!(flags&RENAME_EXCHANGE)))&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
+	if(new_trailing&&(flags&RENAME_EXCHANGE))flags|=FILE_RENAME_TARGET_DIR;
+	r=file_rename_flags(fo,parent,leaf,(unsigned)flags);
 done:
 	if(base)file_unref(base);
 	if(parent)file_unref(parent);

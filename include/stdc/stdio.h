@@ -12,6 +12,7 @@ extern "C"{
 #include<sys/types.h>
 #endif
 #define EOF (-1)
+
 #define BUFSIZ 1024
 #define FILENAME_MAX 4096
 #define L_tmpnam 20
