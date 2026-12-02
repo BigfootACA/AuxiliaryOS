@@ -39,7 +39,6 @@
 
 #define BOOTLOGO_FRAME_MS 33U
 #define BOOTLOGO_TURN_MS 2400U
-#define BOOTLOGO_SETTLE_MS 320U
 #define BOOTLOGO_REVEAL_MS 420U
 /* The lockup stays this long at least, so it is seen even when the interface is quick. */
 #define BOOTLOGO_HOLD_MS 320U
@@ -97,7 +96,8 @@ typedef struct bootlogo_splash{
 	uint64_t start_ms;
 	uint64_t phase_ms;
 	uint64_t deadline_ms;
-	uint32_t settle_from;
+	/* End of the revolution in progress when the reveal was asked for. */
+	uint64_t settle_until;
 	bool exit_requested;
 	/* Where the logo comes to rest, side 0 to shrink the lockup away. */
 	bootlogo_pose target;
@@ -267,11 +267,13 @@ static bool splash_advance_locked(uint64_t now){
 			*logo=splash_rest_pose(splash_turn_angle(now-splash.start_ms));
 			return true;
 		case BOOTLOGO_SETTLING:
-			p=splash_ease_out(splash_progress(elapsed,BOOTLOGO_SETTLE_MS));
-			*logo=splash_rest_pose(
-				(uint32_t)(splash.settle_from+(int64_t)(BOOTLOGO_TURN-splash.settle_from)*p/65536)&(BOOTLOGO_TURN-1U)
-			);
-			if(elapsed>=BOOTLOGO_SETTLE_MS)splash.state=BOOTLOGO_REVEALING,splash.phase_ms=now;
+			/* The turn keeps its own pace and ends upright with its revolution. */
+			if(now<splash.settle_until){
+				*logo=splash_rest_pose(splash_turn_angle(now-splash.start_ms));
+				return true;
+			}
+			*logo=splash_rest_pose(0);
+			splash.state=BOOTLOGO_REVEALING,splash.phase_ms=now;
 			return true;
 		case BOOTLOGO_REVEALING:{
 			bootlogo_pose rest=splash_rest_pose(0),start=lockup.wordmark;
@@ -730,7 +732,8 @@ static void splash_settle_locked(uint64_t now){
 		splash.state=BOOTLOGO_SHOWN,splash.phase_ms=now;
 		return;
 	}
-	splash.settle_from=splash.arts[BOOTLOGO_ART_LOGO].pose.angle&(BOOTLOGO_TURN-1U);
+	uint64_t into=splash.start_ms&&now>splash.start_ms?(now-splash.start_ms)%BOOTLOGO_TURN_MS:0;
+	splash.settle_until=into?now+(BOOTLOGO_TURN_MS-into):now;
 	splash.state=BOOTLOGO_SETTLING,splash.phase_ms=now;
 }
 
@@ -814,7 +817,7 @@ int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 	splash.deadline_ms=splash_now()+BOOTLOGO_TIMEOUT_MS;
 	splash_lock_drop();
 	/* The thread draws the way out; wait for it, but not past a few of its lengths. */
-	limit=(BOOTLOGO_SETTLE_MS+BOOTLOGO_REVEAL_MS+BOOTLOGO_HOLD_MS+BOOTLOGO_LEAVE_MS)*4U;
+	limit=(BOOTLOGO_TURN_MS+BOOTLOGO_REVEAL_MS+BOOTLOGO_HOLD_MS+BOOTLOGO_LEAVE_MS)*4U;
 	start=timer_read_milliseconds();
 	for(;;){
 		bootlogo_state state;
