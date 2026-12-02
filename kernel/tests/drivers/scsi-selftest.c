@@ -193,12 +193,23 @@ static void scsi_test_template_init(void){
 	test_template=qcom_ufs_scsi_template;
 	test_template.name="synthetic-scsi";
 	test_template.queuecommand=test_queue;
+	test_template.use_10_for_ms=false;
+	test_template.write_protected=NULL;
+	test_template.mode_sense_snapshot=NULL;
+	test_template.mode_sense_failure=NULL;
 }
 
 static int test_prepare_device(scsi_device*d){
 	if(backend.prepare_fail)return EIO;
 	d->ufs_info_valid=true;
 	d->ufs_write_protected=backend.prepare_write_protected;
+	return 0;
+}
+
+static int test_transport_write_protected(scsi_device*d,bool*protected){
+	(void)d;
+	if(!backend.transport_wp_known)RET(ENOTSUP);
+	*protected=backend.transport_wp;
 	return 0;
 }
 
@@ -232,7 +243,7 @@ static void scsi_test_ufs_mode_template_init(void){
 	test_ufs_mode_template.queuecommand=test_queue;
 	test_ufs_mode_template.mode_sense_snapshot=scsi_test_mode_sense_snapshot;
 	test_ufs_mode_template.mode_sense_failure=scsi_test_mode_sense_failure;
-	test_ufs_mode_template.write_protected=NULL;
+	test_ufs_mode_template.write_protected=test_transport_write_protected;
 }
 
 static void scsi_test_prepare_template_init(void){
@@ -781,9 +792,12 @@ static int scsi_selftest(void){
 			"unknown mode-sense state rejects writes");
 		backend.fail_mode_sense=false;
 		backend.fail_mode_sense_6_only=true;
+		backend.mode_sense_6_calls=0;
+		backend.mode_sense_10_calls=0;
 		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
 			d->write_protected_known&&!d->disk.read_only&&
-			partition&&!partition->read_only,
+			partition&&!partition->read_only&&
+			backend.mode_sense_6_calls==1&&backend.mode_sense_10_calls==1,
 			"MODE SENSE(10) fallback keeps a writable LUN known");
 		backend.fail_mode_sense_6_only=false;
 		backend.fail_mode_sense_6_only=true;
@@ -861,6 +875,16 @@ static int scsi_selftest(void){
 				backend.mode_sense_failure_cdb_len==6&&
 				backend.mode_sense_failure_cdb[0]==SCSI_OP_MODE_SENSE_6
 				,"snapshot the final failed MODE SENSE UPIU, OCS and status");
+			backend.transport_wp_known=true;
+			backend.transport_wp=true;
+			backend.mode_sense_6_calls=0;
+			backend.mode_sense_10_calls=0;
+			check(scsi_mode_sense_write_protected(ud,&backend.transport_wp)==0&&
+				backend.transport_wp&&backend.mode_sense_6_calls==1&&
+				backend.mode_sense_10_calls==1,
+				"transport write-protection callback supplies known protected state");
+			backend.transport_wp_known=false;
+			backend.transport_wp=false;
 			backend.fail_mode_sense=false;
 			if(ud)scsi_device_put(ud);
 			(void)scsi_remove_host(uh);
