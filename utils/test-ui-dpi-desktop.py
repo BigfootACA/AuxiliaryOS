@@ -110,7 +110,7 @@ def blank_runs(rows, width):
     return max(runs, key=lambda run: run[1] - run[0], default=(0, 0)), runs
 
 
-def ime_stats(guest, name, window):
+def ime_metrics(guest, name, window):
     crop = crop_window(guest, name, window)
     height, width = crop.shape[:2]
     background = crop[min(1, height - 1), min(2, width - 1)].astype(np.int16)
@@ -123,7 +123,11 @@ def ime_stats(guest, name, window):
         f"runs={runs[:12]} rows={rows[:min(len(rows), 140)].tolist()}",
         flush=True,
     )
-    return longest[1] - longest[0]
+    return longest[1] - longest[0], rows, width, height
+
+
+def ime_stats(guest, name, window):
+    return ime_metrics(guest, name, window)[0]
 
 
 def dominant_stats(guest, name, window):
@@ -335,6 +339,7 @@ def run_cases(guest):
             guest.call(WM, "ImeRequest", {"shown": True})
             ime = wait_titled(guest, "System IME")
             require(ime["height"] == 220, f"IME height {ime['height']} at 130 dpi")
+            time.sleep(0.5)
             first = ime_stats(guest, "ime-130", ime)
             require(first <= 16, f"IME gap was {first} rows at 130 dpi")
             set_dpi(guest, 260)
@@ -439,6 +444,45 @@ def run_cases(guest):
         require("PASS: pkgd window selftest" in line,
                 "package apphost did not report the scaled window")
 
+    def max_dpi_case():
+        try:
+            set_dpi(guest, 480)
+            start = len(guest.history)
+            guest.command("boot-config &")
+            wait_log(guest, "lvgl-app: first present", start)
+            boot = wait_titled(guest, "Boot Configuration")
+            guest.call(WM, "ImeShow", {"id": boot["id"]})
+            guest.call(WM, "ImeRequest", {"shown": True})
+            ime = wait_titled(
+                guest, "System IME",
+                lambda window: window["height"] >= 300
+            )
+            time.sleep(0.5)
+            require(ime["height"] == 384,
+                    f"IME height {ime['height']} at 480 dpi")
+            require(
+                ime["x"] >= 0 and ime["y"] >= 0 and
+                ime["x"] + ime["width"] <= 1024 and
+                ime["y"] + ime["height"] <= 768,
+                f"IME clipped at 480 dpi: {ime['x']},{ime['y']} "
+                f"{ime['width']}x{ime['height']}"
+            )
+            gap, rows, width, height = ime_metrics(guest, "ime-480", ime)
+            require(gap <= 32,
+                    f"IME textarea/keyboard gap was {gap} rows at 480 dpi")
+            content = [
+                index for index, count in enumerate(rows)
+                if count > width // 2
+            ]
+            require(content and content[0] <= 24,
+                    "IME textarea is clipped at 480 dpi")
+            require(content[-1] >= height - 4,
+                    "IME keyboard is clipped at 480 dpi")
+        finally:
+            guest.call(WM, "ImeHide", {})
+            guest.command("killall -KILL boot-config 2>/dev/null || true")
+            set_dpi(guest, 260)
+
     guest.desktop()
     run("runtime dpi updates the pointer cursor", cursor_case)
     run("runtime dpi relayouts the IME", ime_case)
@@ -447,6 +491,7 @@ def run_cases(guest):
     run("runtime dpi scales the LVGL benchmark padding", benchmark_case)
     run("runtime dpi scales bus manager dialogs", busmgr_case)
     run("runtime dpi scales package app windows", pkgd_case)
+    run("max dpi keeps IME text and keys visible", max_dpi_case)
     guest.poweroff()
     failures = [name for name, error in results if error]
     if failures:
