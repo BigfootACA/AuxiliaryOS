@@ -651,6 +651,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	char name[FILE_PATH_MAX];
 	file_flag flag=syscall_file_oflags_to_file(flags);
 	(void)a4;(void)a5;
+	if((flag&(FILE_CREATE|FILE_DIR))==(FILE_CREATE|FILE_DIR))return -EINVAL;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	/*

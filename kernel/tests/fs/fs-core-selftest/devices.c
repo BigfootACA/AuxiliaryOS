@@ -83,7 +83,7 @@ void test_tmpfs(void){
 		file_unref(sub),sub=NULL;
 	}else check(false,"reopen the mount point");
 	// a non empty directory must not be removable
-	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_RW)==0){
+	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_READ)==0){
 		check(file_remove(sub)!=0,"a non empty directory is not removed");
 		file_unref(sub),sub=NULL;
 	}
@@ -91,7 +91,7 @@ void test_tmpfs(void){
 		check(file_remove(fo)==0,"remove the nested file");
 		file_unref(fo),fo=NULL;
 	}
-	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_RW)==0){
+	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_READ)==0){
 		check(file_remove(sub)==0,"the now empty directory is removed");
 		file_unref(sub),sub=NULL;
 	}

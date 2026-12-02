@@ -432,6 +432,11 @@ int file_open_mode(
 		file_unref(fo);
 		RET(EEXIST);
 	}
+	if(unlikely(fo->type==FILE_FOLDER&&!has_bit(flag,FILE_PATH)&&
+		(has_bit(flag,FILE_WRITE)||(has_bit(flag,FILE_CREATE)&&!has_bit(flag,FILE_DIR))))){
+		file_unref(fo);
+		RET(EISDIR);
+	}
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->url_view)){
 		file_unref(fo);
 		RET(EROFS);

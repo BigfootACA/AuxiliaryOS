@@ -267,6 +267,17 @@ static void protected_links(int fd){
 	unlinkat(fd,"outside",0);
 }
 
+static void open_directories(int fd){
+	ktest_check(!mkdirat(fd,"directory",0700),"directory open fixture");
+	ktest_check(open_denied(fd,"directory",O_WRONLY,EISDIR)&&
+		open_denied(fd,"directory",O_RDWR,EISDIR)&&open_denied(fd,"directory",O_CREAT|O_RDONLY,EISDIR),
+		"opening a directory for writing or creation returns EISDIR");
+	ktest_check(open_denied(fd,"newdir",O_DIRECTORY|O_CREAT|O_RDONLY,EINVAL)&&
+		denied(faccessat(fd,"newdir",F_OK,0),ENOENT),"O_DIRECTORY with O_CREAT is rejected before creation");
+	unlinkat(fd,"directory",AT_REMOVEDIR);
+	unlinkat(fd,"newdir",AT_REMOVEDIR);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -280,6 +291,7 @@ void test_vfs_parity(void){
 	rename_flags(fd);
 	noexec_mapping(fd,path);
 	protected_links(fd);
+	open_directories(fd);
 	close(fd);
 	rmdir(path);
 }
