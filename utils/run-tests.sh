@@ -1660,7 +1660,7 @@ expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
 	'initramfs: segment at [0-9]+: zstd,' \
 	"the initramfs walker detects a zstd segment"
 expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
-	'concatenated newc, gzip, xz, lzma, bzip2, lz4 and zstd segments passed' \
+	'initramfs-test: initramfs self test: mixed segments and damage handling passed' \
 	"concatenated and corrupt initramfs segments pass the selftest"
 
 run_case "adb-reboot" 1 yes \
