@@ -205,6 +205,9 @@ def main():
             assert len(added) == len(before_hotplug) + 1, added
             guest.call("/test/window-output", "Remove")
             assert output_snapshot(guest) == before_hotplug
+            hotplug_log = guest.command(
+                "logctl -j -t window-output-hotplug-test")
+            assert "stale Present and input rejected" in hotplug_log, hotplug_log
             guest.call("/test/window-output", "Add")
             readded = output_snapshot(guest)
             assert len(readded) == len(before_hotplug) + 1, readded

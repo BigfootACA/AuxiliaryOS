@@ -116,6 +116,16 @@ static uint64_t hotplug_event_serial(window_client*client){
 	return serial;
 }
 
+static unsigned hotplug_event_count(window_client*client){
+	uintn_t flags;
+	unsigned count;
+	if(!client)return 0;
+	flags=spinlock_lock_irqsave(&client->event_lock);
+	count=client->event_count;
+	spinlock_unlock_irqrestore(&client->event_lock,flags);
+	return count;
+}
+
 static int hotplug_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
 	return 0;
@@ -208,19 +218,43 @@ out:
 }
 
 static int hotplug_remove(ipcbus_kcall*call,void*opaque){
+	window_device *windowdev;
+	window_client *stale;
+	unsigned event_count;
+	int present_result;
+	int input_result;
 	int r;
 	(void)call,(void)opaque;
 	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
+	windowdev=window_device_find(&hotplug_device);
+	stale=windowdev&&hotplug_client?
+		window_client_find(windowdev,hotplug_client->id,hotplug_client->bus):NULL;
+	if(!stale){
+		r=ENOENT;
+		goto out;
+	}
+	event_count=hotplug_event_count(stale);
+	window_device_revoke(windowdev);
+	present_result=hotplug_call(stale,window_method_present,false);
+	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
+	if(!present_result||input_result||hotplug_event_count(stale)!=event_count){
+		log_error("window-output-hotplug: stale client was not revoked");
+		r=EFAULT;
+	}
+	else log_debug("window-output-hotplug: stale Present and input rejected");
+	window_client_put(stale);
+	hotplug_client=NULL;
+	if(r)goto out;
 	r = display_device_unregister(&hotplug_display);
 	if (!r) {
 		if (window_device_find(&hotplug_device))
 			r = EFAULT;
 		hotplug_previous_index=hotplug_index;
 		log_debug("window-output-hotplug: revoke stale client and index reuse passed");
-		hotplug_client = NULL;
 		free(hotplug_pixels);
 		hotplug_pixels = NULL;
 	}
+out:
 	mutex_unlock(&hotplug_lock);
 	return -r;
 }
