@@ -222,9 +222,31 @@ done:
 	free(t);
 }
 
+/*
+ * A serdev port is started only when its client opens it (as Linux), so a
+ * port that was never opened has no SE resources on: stopping it must not
+ * touch a register, which would be an unclocked access.
+ */
+static void test_unopened_stop(void){
+	geni_port*p=zalloc(sizeof(*p));
+	uint8_t*regs=zalloc(0x2000);
+	bool untouched=true;
+	if(!check(p&&regs,"allocate an unopened GENI UART"))goto done;
+	memset(regs,0xa5,0x2000);
+	msm_geni_uart_runtime_init(p);
+	p->se.base=regs;
+	check(!msm_geni_uart_stop_io(p),"stop an unopened serdev port");
+	for(size_t i=0;i<0x2000;i++)untouched&=regs[i]==0xa5;
+	check(untouched,"an unopened serdev port's SE registers are never accessed");
+done:
+	free(regs);
+	free(p);
+}
+
 static int serdev_selftest(void){
 	passed=failed=0;
 	test_loopback();
+	test_unopened_stop();
 	log_info("Serial device self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
