@@ -32,6 +32,8 @@ struct window{
 	uint32_t id;
 	bool registered;
 	bool visible;
+	/* Visible but not composited until the client presents into its newly mapped buffer. */
+	bool content_pending;
 	bool input_ignore;
 	bool keyboard_focus_ignore;
 	bool system_cursor;

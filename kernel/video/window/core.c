@@ -848,8 +848,10 @@ int window_set_visible(window*win,bool visible){
 		if(!r){
 			r=window_read_layer_state(win,&state);
 			if(!r){
-				need_flush=state.visible!=(visible&&win->desktop==transaction->active_desktop);
-				state.visible=visible&&win->desktop==transaction->active_desktop;
+				bool shown=visible&&!win->content_pending&&
+					win->desktop==transaction->active_desktop;
+				need_flush=state.visible!=shown;
+				state.visible=shown;
 				r=display_layer_set_state(win->layer,&state);
 				if(r)need_flush=false;
 			}
@@ -902,6 +904,27 @@ int window_set_visible(window*win,bool visible){
 	}
 	log_verb("window-visible: id=%u vis=%d",win->id,visible?1:0);
 	return 0;
+}
+
+int window_set_content_pending(window*win,bool pending){
+	uintn_t flags;
+	bool visible=false,changed=false;
+	window_compositor*owner=win?win->compositor:NULL;
+	if(unlikely(!win||!owner))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&owner->lock);
+	if(unlikely(!owner->registered||!window_valid_locked(win,owner))){
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		RET(ENODEV);
+	}
+	if(win->content_pending!=pending){
+		win->content_pending=pending;
+		changed=true;
+	}
+	visible=win->visible;
+	spinlock_unlock_irqrestore(&owner->lock,flags);
+	/* A hidden window's layer is already off; showing it later applies the gate. */
+	if(!changed||!visible)return 0;
+	return window_set_visible(win,true);
 }
 
 int window_set_opacity(window*win,uint8_t opacity){

@@ -119,6 +119,8 @@ extern int window_move_deferred(window*win,int64_t x,int64_t y,bool defer);
 extern int window_resize(window*win,size_t width,size_t height);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);
+/* Holds a visible window out of composition until its client presents; input is unaffected. */
+extern int window_set_content_pending(window*win,bool pending);
 extern int window_set_modal(window*win,bool modal);
 extern int window_set_cursor(window*win,bool cursor);
 extern int window_set_opacity(window*win,uint8_t opacity);

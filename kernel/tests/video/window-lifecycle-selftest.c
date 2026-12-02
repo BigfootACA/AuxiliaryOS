@@ -12,6 +12,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include"../../video/window/device-private.h"
+#include"../../video/window/window-private.h"
 #include"../../drivers/interaction/display/core/display/frame-private.h"
 
 #if CONFIG_FULL_SELFTEST
@@ -226,6 +227,15 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
 		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
 		ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,false);
+	}else if(arguments==3){
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,78);
+		ipcbus_write_key(&args,"width");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+		ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,false);
+		ipcbus_write_key(&args,"activity");ipcbus_write_bool(&args,true);
+	}else if(arguments==4){
+		ipcbus_write_key(&args,"full");ipcbus_write_bool(&args,true);
 	}else if(arguments==2){
 		ipcbus_write_key(&args,"nodes");ipcbus_write_blob(&args,&node,sizeof(node));
 		ipcbus_write_key(&args,"text");ipcbus_write_blob(&args,"press",5);
@@ -238,6 +248,52 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 	if(request.replying)ipcbus_writer_fini(&request.reply);
 	ipcbus_writer_fini(&args);
 	return r;
+}
+
+static bool layer_composited(window_client*client){
+	display_layer_info info;
+	return client->win&&!display_layer_get_info(client->win->layer,&info)&&info.state.visible;
+}
+
+static bool window_shown(window_client*client){
+	window_info info;
+	return client->win&&!window_get_info(client->win,&info)&&info.config.visible;
+}
+
+/* As the manager shows and focuses it: visibility first, then the activity policy. */
+static int show_activity(window_client*client,bool shown){
+	int r=window_set_visible(client->win,shown);
+	return r?r:window_client_activity_update(client,shown,shown);
+}
+
+static void test_first_present_gate(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
+	if(!r)r=call(client,window_method_create,3);
+	if(!r)r=show_activity(client,true);
+	if(r){
+		named_check(false,"an activity window is shown and resumed");
+		if(client)window_client_close(client);
+		return;
+	}
+	named_check(client->activity==WINDOW_ACTIVITY_RESUMED&&window_shown(client)&&
+		!layer_composited(client),
+		"a resumed window is not composited before its first Present");
+	r=call(client,window_method_buffer,0);
+	named_check(!r&&!layer_composited(client),"mapping the buffer does not compose it");
+	r=call(client,window_method_present,4);
+	named_check(!r&&layer_composited(client),"the first Present composites the window");
+	r=show_activity(client,false);
+	named_check(!r&&client->activity==WINDOW_ACTIVITY_STOPPED&&!layer_composited(client),
+		"a hidden activity window stops");
+	r=show_activity(client,true);
+	named_check(!r&&client->activity==WINDOW_ACTIVITY_RESUMED&&window_shown(client)&&
+		!layer_composited(client),
+		"a window resumed after STOPPED waits for a new frame again");
+	if(!r)r=call(client,window_method_buffer,0);
+	if(!r)r=call(client,window_method_present,4);
+	named_check(!r&&layer_composited(client),"the Present after remapping composites it again");
+	window_client_close(client);
 }
 
 static int close_client(void*arg){window_client_close(arg);return 0;}
@@ -339,6 +395,7 @@ static int window_lifecycle_selftest(void){
 	test_frame_request_interleave(f);
 	test_frame_request_before_clock_change(f);
 	#endif
+	test_first_present_gate(f);
 	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,&first);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){

@@ -46,7 +46,10 @@ int window_seat_window_info_locked(window_seat*seat,uint32_t id,window_info*info
 	if(compositor->modal&&compositor->modal->id!=id)return ENOENT;
 	for(window*win=compositor->windows;win;win=win->next){
 		if(!window_valid_locked(win,compositor)||win->id!=id||win->desktop!=compositor->active_desktop||!win->visible)continue;
-		if(display_layer_get_info(win->layer,&layer)!=0||!layer.state.visible||!layer.state.opacity)return ENOENT;
+		/* A window awaiting its first frame keeps focus and input; only compose waits. */
+		if(display_layer_get_info(win->layer,&layer)!=0||
+			(!layer.state.visible&&!win->content_pending)||
+			!layer.state.opacity)return ENOENT;
 		return window_info_from_layer(win,&layer,info);
 	}
 	return ENOENT;

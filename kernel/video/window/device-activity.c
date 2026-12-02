@@ -221,6 +221,9 @@ static int window_client_activity_set(window_client*client,enum window_activity_
 		window_staging_free(&client->staging);
 		window_client_staging_settled(client);
 	}
+	/* The next buffer starts unpainted: keep the window out of compose until it presents. */
+	if((state==WINDOW_ACTIVITY_CREATED||state==WINDOW_ACTIVITY_STOPPED)&&client->win&&
+		(r=window_set_content_pending(client->win,true))!=0)return r;
 	return 0;
 }
 
