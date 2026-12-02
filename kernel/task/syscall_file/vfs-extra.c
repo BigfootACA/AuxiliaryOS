@@ -32,9 +32,6 @@ extern int syscall_time_read(timespec*result);
 #define AT_STATX_FORCE_SYNC 0x2000
 #define AT_STATX_DONT_SYNC 0x4000
 #define AT_NO_AUTOMOUNT 0x800
-#define RENAME_NOREPLACE 1
-#define RENAME_EXCHANGE 2
-#define RENAME_WHITEOUT 4
 #define CLOSE_RANGE_UNSHARE 2
 #define CLOSE_RANGE_CLOEXEC 4
 #define LOCK_SH 1
@@ -183,34 +180,11 @@ static intn_t sys_renameat2(
 	uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,
 	uintn_t flags,uintn_t a5
 ){
-	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*leaf;
-	file*base=NULL,*fo=NULL,*parent=NULL,*existing=NULL;
-	mm_struct*mm=syscall_file_mm();
-	int r;
 	(void)a5;
-	if(!mm)return -EFAULT;
 	if(flags&~((uintn_t)(RENAME_NOREPLACE|RENAME_EXCHANGE|RENAME_WHITEOUT)))
 		return -EINVAL;
 	if(flags&(RENAME_EXCHANGE|RENAME_WHITEOUT))return -EOPNOTSUPP;
-	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))||
-		mm_copy_str_from_user(mm,newname,newpath,sizeof(newname)))return -EFAULT;
-	if((r=syscall_file_dirfd_base(olddir,oldname,&base)))return -r;
-	r=syscall_file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
-	file_unref(base);
-	if(r)return -r;
-	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf)))goto done;
-	if(flags&RENAME_NOREPLACE){
-		r=syscall_file_open(parent,&existing,leaf,FILE_PATH|FILE_NOFOLLOW);
-		if(r==0){
-			file_unref(existing);
-			r=EEXIST;
-		}else if(r==ENOENT)r=0;
-	}
-	if(!r)r=file_rename(fo,parent,leaf);
-done:
-	if(parent)file_unref(parent);
-	file_unref(fo);
-	return r==0?0:-r;
+	return syscall_file_renameat(olddir,oldpath,newdir,newpath,flags);
 }
 
 static intn_t sys_statx(

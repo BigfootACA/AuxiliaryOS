@@ -264,6 +264,13 @@ static int resolve(
 		 * the directories on the way just have to be traversable.
 		 */
 		while(*p=='/')p++;
+		bool trailing=!*p&&*sep;
+		bool follow=*p||trailing||!has_bit(flag,FILE_NOFOLLOW);
+		if(trailing&&has_bit(flag,FILE_CREATE)&&!has_bit(flag,FILE_DIR)){
+			r=cur->type==FILE_FOLDER?file_permission(cur,PERM_EXEC):SETERR(ENOTDIR);
+			if(!r)r=SETERR(EISDIR);
+			goto fail;
+		}
 		/* The filesystem root is also the '..' boundary of a chroot. */
 		if(root&&file_same_identity(cur,root)&&!strcmp(name,"..")){
 			r=file_permission(cur,PERM_EXEC);
@@ -272,17 +279,16 @@ static int resolve(
 			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
 		);
 		if(unlikely(r!=0))goto fail;
-		if(next->type==FILE_SYMLINK&&next->fs&&(next->fs->mount_flags&MS_NOSYMFOLLOW)&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
+		if(next->type==FILE_SYMLINK&&next->fs&&(next->fs->mount_flags&MS_NOSYMFOLLOW)&&follow){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
 		/* O_NOFOLLOW refuses a final link unless O_PATH asks for the link. */
-		if(next->type==FILE_SYMLINK&&!*p&&
-		   has_bit(flag,FILE_NOFOLLOW)&&!has_bit(flag,FILE_PATH)){
+		if(next->type==FILE_SYMLINK&&!follow&&!has_bit(flag,FILE_PATH)){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
-		if(next->type==FILE_SYMLINK&&!*p&&!has_bit(flag,FILE_NOFOLLOW)){
+		if(next->type==FILE_SYMLINK&&!*p&&follow){
 			fs_driver*link_drv=file_driver(next);
 			if(link_drv&&link_drv->fs_open_link){
 				file*handle=NULL;
@@ -298,6 +304,11 @@ static int resolve(
 						r=SETERR(EXDEV);
 						goto fail;
 					}
+					if(trailing&&handle->type!=FILE_FOLDER){
+						file_unref(handle);
+						r=SETERR(ENOTDIR);
+						goto fail;
+					}
 					file_unref(cur),cur=handle;
 					file_unref(next),next=NULL;
 					*fresh=true;
@@ -305,7 +316,7 @@ static int resolve(
 				}
 			}
 		}
-		if(next->type==FILE_SYMLINK&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
+		if(next->type==FILE_SYMLINK&&follow){
 			size_t used=0;
 			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
 				r=SETERR(ENOMEM);
@@ -317,7 +328,7 @@ static int resolve(
 				goto fail;
 			}
 			target[used]=0;
-			if(*p){
+			if(*sep){
 				if(unlikely(snprintf(joined,FILE_PATH_MAX,"%s/%s",target,p)>=FILE_PATH_MAX)){
 					r=SETERR(ENAMETOOLONG);
 					goto fail;
@@ -331,6 +342,10 @@ static int resolve(
 			file_unref(linkbase);
 			free(target),free(joined);
 			return r;
+		}
+		if(trailing&&next->type!=FILE_FOLDER){
+			r=SETERR(ENOTDIR);
+			goto fail;
 		}
 		*fresh=strcmp(name,".")!=0&&strcmp(name,"..")!=0;
 		file_unref(cur);

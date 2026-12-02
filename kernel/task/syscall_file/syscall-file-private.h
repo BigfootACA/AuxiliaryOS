@@ -14,6 +14,10 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/file-url.h>
 
+#define RENAME_NOREPLACE 1
+#define RENAME_EXCHANGE 2
+#define RENAME_WHITEOUT 4
+
 extern mm_struct*syscall_file_mm(void);
 extern bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len);
 extern file_flag syscall_file_oflags_to_file(uintn_t flags);
@@ -26,6 +30,7 @@ extern int syscall_file_open_mode(
 extern int syscall_file_path_parent(
 	uintn_t dirfd,char*path,file**parent,char**leaf
 );
+extern intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,uintn_t flags);
 extern int syscall_file_path(
 	uintn_t dirfd,uintn_t upath,uintn_t flags,file**out
 );

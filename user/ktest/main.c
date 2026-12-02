@@ -276,6 +276,7 @@ extern int ktest_reaped_on_sigchld(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
+extern void test_vfs_parity(void);
 extern void test_procctl(void);
 extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
@@ -12298,6 +12299,7 @@ int main(int argc,char**argv){
 			{"namespace",test_namespace},{"numa",test_numa},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
+			{"vfs-parity",test_vfs_parity},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
 			{"ktools-sysfs-errors",test_ktools_sysfs_errors},
 			{"ktools-sysfs-perm",test_ktools_sysfs_write_permission},

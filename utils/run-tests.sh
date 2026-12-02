@@ -115,6 +115,7 @@ VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
 VALID_GROUPS="$VALID_GROUPS dmabuf"
+VALID_GROUPS="$VALID_GROUPS vfs-parity"
 
 validate_group_registry(){
 	local name base group found
@@ -1613,6 +1614,9 @@ if group_selected product;then
 fi
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
+run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
+expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "Linux VFS semantics"
 expect_in "fileio" "$LOGDIR/fileio.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"positional reads and writes follow each file description's type"

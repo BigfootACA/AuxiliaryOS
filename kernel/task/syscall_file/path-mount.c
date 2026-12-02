@@ -92,6 +92,22 @@ int syscall_file_path_parent(
 	return 0;
 }
 
+static bool trim_final_slashes(char*path){
+	size_t len=strlen(path);
+	bool trailing=len&&path[len-1]=='/';
+	while(len>1&&path[len-1]=='/')path[--len]=0;
+	return trailing;
+}
+
+/* Mutation paths never follow a final symlink, even with a slash. */
+static int mutation_parent(uintn_t fd,char*path,file**parent,char**leaf,int root_error){
+	int r;
+	if(file_path_is_url(path))return (r=syscall_file_url_authorize(path))?r:EROFS;
+	if(!strcmp(path,"/"))return root_error;
+	if((r=syscall_file_path_parent(fd,path,parent,leaf)))return r;
+	return file_permission(*parent,PERM_EXEC);
+}
+
 /*
  * Linux open flags into the core's file_flag. O_RDONLY is zero, so the
  * access mode has to be switched on rather than tested bit by bit.
@@ -560,56 +576,75 @@ static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uin
 	 * Linux resolves trailing slashes away, so mkdir("/") and a trailing
 	 * slash on an existing folder both report EEXIST, not ENOENT.
 	 */
-	if(name[0]=='/'&&!file_path_is_url(name)){
-		size_t len=strlen(name);
-		while(len>1&&name[len-1]=='/')name[--len]=0;
-		if(len==1)return -EEXIST;
-	}
+	trim_final_slashes(name);
+	if(!strcmp(name,"/"))return -EEXIST;
 	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	// the caller's mode, which its umask or the folder's default list narrows
-	if(!(r=file_create(parent,&dir,leaf,FILE_DIR|FILE_READ|FILE_UMASK,(mode_t)mode&07777)))file_unref(dir);
+	if(!strcmp(leaf,".")||!strcmp(leaf,".."))r=EEXIST;
+	else if(!(r=file_create(parent,&dir,leaf,FILE_DIR|FILE_READ|FILE_UMASK,(mode_t)mode&07777)))file_unref(dir);
 	file_unref(parent);
 	return r==0?0:-r;
 }
 
 static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
-	char name[FILE_PATH_MAX];
+	char name[FILE_PATH_MAX],*leaf;
 	file*base=NULL,*fo=NULL;
+	bool dir=flags&AT_REMOVEDIR,trailing;
 	mm_struct*mm=syscall_file_mm();
 	(void)a3;(void)a4;(void)a5;
 	if(flags&~AT_REMOVEDIR)return -EINVAL;
 	if(!mm)return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
-	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=syscall_file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
-	file_unref(base);
-	if(r!=0)return -r;
-	if((flags&AT_REMOVEDIR)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
-	else if(!(flags&AT_REMOVEDIR)&&fo->type==FILE_FOLDER)r=EISDIR;
-	else r=file_remove(fo);
-	file_unref(fo);
+	trailing=trim_final_slashes(name);
+	r=mutation_parent(dirfd,name,&base,&leaf,dir?EBUSY:EISDIR);
+	if(!r){
+		if(!strcmp(leaf,"."))r=dir?EINVAL:EISDIR;
+		else if(!strcmp(leaf,".."))r=dir?ENOTEMPTY:EISDIR;
+		else if(!(r=file_lookup(base,&fo,leaf,FILE_PATH|FILE_NOFOLLOW))){
+			if((dir||trailing)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
+			else if(!dir&&fo->type==FILE_FOLDER)r=EISDIR;
+			else r=file_remove(fo);
+			file_unref(fo);
+		}
+	}
+	if(base)file_unref(base);
+	return r==0?0:-r;
+}
+
+intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,uintn_t flags){
+	int r;
+	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*oldleaf,*leaf;
+	file*base=NULL,*fo=NULL,*parent=NULL;
+	bool old_trailing,new_trailing;
+	mm_struct*mm=syscall_file_mm();
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
+	if(mm_copy_str_from_user(mm,newname,newpath,sizeof(newname))!=0)return -EFAULT;
+	old_trailing=trim_final_slashes(oldname),new_trailing=trim_final_slashes(newname);
+	if((r=mutation_parent(olddir,oldname,&base,&oldleaf,EBUSY)))goto done;
+	if((r=mutation_parent(newdir,newname,&parent,&leaf,flags&RENAME_NOREPLACE?EEXIST:EBUSY)))goto done;
+	if(!strcmp(oldleaf,".")||!strcmp(oldleaf,"..")){r=EBUSY;goto done;}
+	if(!strcmp(leaf,".")||!strcmp(leaf,"..")){r=flags&RENAME_NOREPLACE?EEXIST:EBUSY;goto done;}
+	if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;
+	if((old_trailing||new_trailing)&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
+	if(flags&RENAME_NOREPLACE){
+		file*existing;
+		r=file_lookup(parent,&existing,leaf,FILE_PATH|FILE_NOFOLLOW);
+		if(!r){file_unref(existing);r=EEXIST;}
+		if(r!=ENOENT)goto done;
+	}
+	r=file_rename(fo,parent,leaf);
+done:
+	if(base)file_unref(base);
+	if(parent)file_unref(parent);
+	if(fo)file_unref(fo);
 	return r==0?0:-r;
 }
 
 static intn_t sys_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,uintn_t a4,uintn_t a5){
-	int r;
-	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*leaf;
-	file*base=NULL,*fo=NULL,*parent=NULL;
-	mm_struct*mm=syscall_file_mm();
 	(void)a4;(void)a5;
-	if(!mm)return -EFAULT;
-	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
-	if(mm_copy_str_from_user(mm,newname,newpath,sizeof(newname))!=0)return -EFAULT;
-	if((r=syscall_file_dirfd_base(olddir,oldname,&base))!=0)return -r;
-	r=syscall_file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
-	file_unref(base);
-	if(r!=0)return -r;
-	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf))==0)
-		r=file_rename(fo,parent,leaf);
-	if(parent)file_unref(parent);
-	file_unref(fo);
-	return r==0?0:-r;
+	return syscall_file_renameat(olddir,oldpath,newdir,newpath,0);
 }
 
 // ---------------------------------------------------------------- open
