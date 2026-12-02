@@ -202,10 +202,12 @@ class HotremoveWorkflowTest(unittest.TestCase):
                     return
                 request=json.loads(line)
                 name=request['execute']
-                commands.append(name)
+                commands.append((name,request.get('arguments',{})))
                 if name=='query-block':
                     result=[{'device':'uas0','qdev':'/machine/peripheral-anon/device[1]',
-                             'inserted':{'file':'uas0.img'}}]
+                             'inserted':{'file':'uas0.img'}},
+                            {'device':'uas2','qdev':'/machine/peripheral/uas2',
+                             'inserted':{'file':'uas2.img'}}]
                 else:
                     result={}
                 server.sendall((json.dumps(
@@ -215,7 +217,7 @@ class HotremoveWorkflowTest(unittest.TestCase):
                     server.sendall((json.dumps(
                         {'event':'DEVICE_DELETED',
                          'data':{'id':request['arguments']['id']}})+'\n').encode())
-                if name=='device_add':
+                if name=='device_add' and request['arguments'].get('lun')==1:
                     log.write_text('UAS hotremove removed\nUAS hotremove inserted\n')
 
         thread=threading.Thread(target=respond,daemon=True)
@@ -225,10 +227,18 @@ class HotremoveWorkflowTest(unittest.TestCase):
                                    ['qemu-uas-hotplug.py',str(log),'/dev/null']):
                 HOTPLUG.main()
         thread.join(1)
-        self.assertIn('device_del',commands)
-        self.assertIn('blockdev-add',commands)
-        self.assertIn('device_add',commands)
-        self.assertIn('qom-set',commands)
+        self.assertIn(('device_del',{'id':'/machine/peripheral-anon/device[1]'}),commands)
+        self.assertIn(('device_del',{'id':HOTPLUG.UAS_DEVICE}),commands)
+        self.assertIn(('qom-set',{'path':HOTPLUG.UAS_PARENT,
+                                 'property':'attached','value':True}),commands)
+        for disk,image in ((HOTPLUG.UAS_DISK,'uas0.img'),
+                           (HOTPLUG.UAS_MULTI_DISK,'uas2.img')):
+            self.assertIn(('blockdev-add',{'driver':'raw','node-name':disk,
+                                          'file':{'driver':'file','filename':image}}),commands)
+        devices=[args for name,args in commands if name=='device_add' and args['driver']=='scsi-hd']
+        self.assertEqual([(disk['drive'],disk.get('lun',0),disk['serial']) for disk in devices],
+                         [(HOTPLUG.UAS_DISK,0,'AUX-UAS-TARGET'),
+                          (HOTPLUG.UAS_MULTI_DISK,1,HOTPLUG.UAS_MULTI_SERIAL)])
 
 
 if __name__=='__main__':
