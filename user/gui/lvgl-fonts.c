@@ -3,6 +3,11 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
+#include<stdio.h>
+#include<string.h>
+#include<fcntl.h>
+#include<stdint.h>
+#include<unistd.h>
 #include<misc/lv_fs_private.h>
 #include<themes/lv_theme_private.h>
 
@@ -13,8 +18,93 @@
 typedef struct aux_lv_font_faces{
 	lv_font_t*primary;
 	lv_font_t*cjk;
+	lv_font_t*cjk_extra;
 	lv_font_t*icons;
 }aux_lv_font_faces;
+
+/*
+ * All of GB2312, for text from outside such as Wi-Fi SSIDs. It is too big to
+ * embed, so an image may install it; FreeType reads it through a read-only
+ * LVGL file driver, so only the glyphs in use are read and a file truncated
+ * later only fails those glyphs.
+ */
+#define AUX_LV_FONT_PATH_MAX 256U
+#define AUX_LV_FONT_FS_LETTER 'F'
+
+/* The handle is the descriptor plus one, so that descriptor 0 is not NULL. */
+static void*aux_lv_font_fs_open(lv_fs_drv_t*drv,const char*path,lv_fs_mode_t mode){
+	(void)drv;
+	if(mode!=LV_FS_MODE_RD)return NULL;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	return fd<0?NULL:(void*)((intptr_t)fd+1);
+}
+
+static int aux_lv_font_fs_fd(void*file){
+	return (int)((intptr_t)file-1);
+}
+
+static lv_fs_res_t aux_lv_font_fs_close(lv_fs_drv_t*drv,void*file){
+	(void)drv;
+	return close(aux_lv_font_fs_fd(file))?LV_FS_RES_UNKNOWN:LV_FS_RES_OK;
+}
+
+static lv_fs_res_t aux_lv_font_fs_read(
+	lv_fs_drv_t*drv,void*file,void*buffer,uint32_t length,uint32_t*done
+){
+	(void)drv;
+	ssize_t r=read(aux_lv_font_fs_fd(file),buffer,length);
+	*done=r>0?(uint32_t)r:0;
+	return r<0?LV_FS_RES_UNKNOWN:LV_FS_RES_OK;
+}
+
+static lv_fs_res_t aux_lv_font_fs_seek(lv_fs_drv_t*drv,void*file,uint32_t position,lv_fs_whence_t whence){
+	(void)drv;
+	int from=whence==LV_FS_SEEK_END?SEEK_END:whence==LV_FS_SEEK_CUR?SEEK_CUR:SEEK_SET;
+	return lseek(aux_lv_font_fs_fd(file),(off_t)position,from)<0?LV_FS_RES_UNKNOWN:LV_FS_RES_OK;
+}
+
+static lv_fs_res_t aux_lv_font_fs_tell(lv_fs_drv_t*drv,void*file,uint32_t*position){
+	(void)drv;
+	off_t at=lseek(aux_lv_font_fs_fd(file),0,SEEK_CUR);
+	if(at<0||at>UINT32_MAX)return LV_FS_RES_UNKNOWN;
+	*position=(uint32_t)at;
+	return LV_FS_RES_OK;
+}
+
+static void aux_lv_font_fs_register(void){
+	static lv_fs_drv_t driver;
+	static bool registered;
+	if(registered)return;
+	lv_fs_drv_init(&driver);
+	driver.letter=AUX_LV_FONT_FS_LETTER;
+	driver.open_cb=aux_lv_font_fs_open;
+	driver.close_cb=aux_lv_font_fs_close;
+	driver.read_cb=aux_lv_font_fs_read;
+	driver.seek_cb=aux_lv_font_fs_seek;
+	driver.tell_cb=aux_lv_font_fs_tell;
+	lv_fs_drv_register(&driver);
+	registered=true;
+}
+static char aux_lv_cjk_extra_path[AUX_LV_FONT_PATH_MAX]=AUX_LV_FONT_CJK_EXTRA_PATH;
+
+void aux_lv_font_set_cjk_extra_path(const char*path){
+	if(!path)path=AUX_LV_FONT_CJK_EXTRA_PATH;
+	/* A path that does not fit names no face rather than a truncated one. */
+	if(strlcpy(aux_lv_cjk_extra_path,path,sizeof(aux_lv_cjk_extra_path))>=sizeof(aux_lv_cjk_extra_path))
+		aux_lv_cjk_extra_path[0]=0;
+}
+
+/* NULL without a usable file; the font then ends at the embedded subset. */
+static lv_font_t*aux_lv_cjk_extra_create(uint32_t size){
+	char path[AUX_LV_FONT_PATH_MAX+2U];
+	if(!aux_lv_cjk_extra_path[0]||access(aux_lv_cjk_extra_path,R_OK))return NULL;
+	if(snprintf(path,sizeof(path),"%c:%s",AUX_LV_FONT_FS_LETTER,aux_lv_cjk_extra_path)>=(int)sizeof(path))
+		return NULL;
+	aux_lv_font_fs_register();
+	return lv_freetype_font_create(
+		path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,size,LV_FREETYPE_FONT_STYLE_NORMAL
+	);
+}
 
 extern const uint8_t aux_lv_font_cjk_ttf[];
 extern const uint8_t aux_lv_font_cjk_ttf_end[];
@@ -58,6 +148,7 @@ static lv_font_t*aux_lv_font_create(
 static void aux_lv_font_faces_delete(aux_lv_font_faces*faces){
 	if(faces->primary)lv_freetype_font_delete(faces->primary);
 	if(faces->cjk)lv_freetype_font_delete(faces->cjk);
+	if(faces->cjk_extra)lv_freetype_font_delete(faces->cjk_extra);
 	if(faces->icons)lv_freetype_font_delete(faces->icons);
 	*faces=(aux_lv_font_faces){0};
 }
@@ -96,6 +187,12 @@ static int aux_lv_font_faces_create_from(
 	}
 	faces->primary->fallback=faces->cjk;
 	faces->cjk->fallback=faces->icons;
+	faces->cjk_extra=aux_lv_cjk_extra_create(size);
+	/* A missing or broken extra face only costs the characters the subset lacks. */
+	if(faces->cjk_extra){
+		faces->cjk->fallback=faces->cjk_extra;
+		faces->cjk_extra->fallback=faces->icons;
+	}
 	return 0;
 }
 
@@ -225,6 +322,10 @@ const lv_font_t*aux_lv_font_large(void){
 
 int aux_lv_fonts_init(void){
 	return 0;
+}
+
+void aux_lv_font_set_cjk_extra_path(const char*path){
+	(void)path;
 }
 
 void aux_lv_fonts_apply(lv_display_t*display){

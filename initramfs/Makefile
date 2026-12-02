@@ -104,6 +104,7 @@ test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(fdt-shape-dtbs)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
+test-initramfs-deps += $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf
 test-initramfs-deps += $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh
 test-initramfs-deps += $(shell find $(TOPDIR)/tests/extpkg/fixtures/hello-world -type f 2>/dev/null)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/tzdata/Test/*)
@@ -306,6 +307,9 @@ endif
 	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
 	@cp $(filter $(TOPDIR)/data/icons/%,$(test-initramfs-deps)) \
 		$(TEST_INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
+	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/fonts/auxiliaryos
+	@cp $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf \
+		$(TEST_INITRAMFS_DIR)/usr/share/fonts/auxiliaryos/cjk-gb2312.ttf
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(test-locales)) $(TEST_INITRAMFS_DIR)/usr/share/locale/)
 	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@

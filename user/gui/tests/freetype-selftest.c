@@ -28,11 +28,8 @@ static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map)
 	lv_display_flush_ready(display);
 }
 
-static void test_fallback_glyphs(void){
-	static const uint32_t glyphs[]={
-		0xf11c,0xf55a,0xf8a2,0xf053,0xf054,0xf00c,0x4e2d,
-	};
-	for(unsigned index=0;index<sizeof(glyphs)/sizeof(glyphs[0]);index++){
+static void test_glyphs(const uint32_t*glyphs,unsigned count){
+	for(unsigned index=0;index<count;index++){
 		lv_font_glyph_dsc_t glyph={0};
 		lv_draw_buf_t*draw_buf;
 		const void*bitmap;
@@ -58,6 +55,89 @@ static void test_fallback_glyphs(void){
 		lv_font_glyph_release_draw_data(&glyph);
 		lv_draw_buf_destroy(draw_buf);
 	}
+}
+
+static void test_fallback_glyphs(void){
+	static const uint32_t glyphs[]={
+		0xf11c,0xf55a,0xf8a2,0xf053,0xf054,0xf00c,0x4e2d,
+	};
+	test_glyphs(glyphs,sizeof(glyphs)/sizeof(glyphs[0]));
+}
+
+/* The test image installs the GB2312 face that liblvgl does not embed. */
+static void test_gb2312_glyphs(void){
+	/* GB2312 characters no source string uses, as an SSID may. */
+	static const uint32_t glyphs[]={0x9f2f,0x9cd7};
+	check(!access(AUX_LV_FONT_CJK_EXTRA_PATH,R_OK),
+		"the test image installs the GB2312 face");
+	test_glyphs(glyphs,sizeof(glyphs)/sizeof(glyphs[0]));
+}
+
+static bool real_glyph(const lv_font_t*font,uint32_t letter){
+	lv_font_glyph_dsc_t glyph={0};
+	bool found=lv_font_get_glyph_dsc(font,&glyph,letter,0);
+	bool real=found&&!glyph.is_placeholder;
+	if(found)lv_font_glyph_release_draw_data(&glyph);
+	return real;
+}
+
+/* Copies the first size bytes of the installed face, or all of it when size is 0. */
+static bool copy_face(const char*path,size_t size){
+	static char data[65536];
+	int in=open(AUX_LV_FONT_CJK_EXTRA_PATH,O_RDONLY|O_CLOEXEC);
+	int out=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	size_t total=0;
+	bool good=in>=0&&out>=0;
+	while(good&&(!size||total<size)){
+		size_t want=size&&size-total<sizeof(data)?size-total:sizeof(data);
+		ssize_t got=read(in,data,want);
+		if(got<=0){good=got==0;break;}
+		good=write(out,data,(size_t)got)==got;
+		total+=(size_t)got;
+	}
+	if(in>=0)close(in);
+	if(out>=0)close(out);
+	return good;
+}
+
+/*
+ * The GB2312 face path is configurable and every way it can be unusable only
+ * costs the characters the embedded subset lacks. Each case makes fresh faces
+ * at a size no other case uses.
+ */
+static void test_gb2312_path(void){
+	static const struct{const char*path;size_t size;bool copy;const char*what;}cases[]={
+		{"/nonexistent/cjk-gb2312.ttf",0,false,"a missing GB2312 face"},
+		{"/tmp/cjk-gb2312-short.ttf",512,true,"a truncated GB2312 face"},
+		{"/tmp",0,false,"a GB2312 path that is not a readable file"},
+	};
+	char message[160];
+	uint32_t base=23;
+	const lv_font_t*font;
+	aux_lv_font_set_cjk_extra_path("/tmp/cjk-gb2312-copy.ttf");
+	check(copy_face("/tmp/cjk-gb2312-copy.ttf",0),"copy the GB2312 face to a configured path");
+	font=aux_lv_font_px(base++);
+	check(real_glyph(font,0x9f2f),"a configured GB2312 path supplies characters the subset lacks");
+	for(unsigned index=0;index<sizeof(cases)/sizeof(cases[0]);index++){
+		if(cases[index].copy)
+			check(copy_face(cases[index].path,cases[index].size),"write a truncated GB2312 face");
+		aux_lv_font_set_cjk_extra_path(cases[index].path);
+		font=aux_lv_font_px(base++);
+		snprintf(message,sizeof(message),"%s leaves the subset working",cases[index].what);
+		check(font&&real_glyph(font,0x4e2d),message);
+		snprintf(message,sizeof(message),"%s gives no glyph outside the subset",cases[index].what);
+		check(!real_glyph(font,0x9f2f),message);
+	}
+	/* Replaced under an open face: later glyphs fail, nothing else does. */
+	aux_lv_font_set_cjk_extra_path("/tmp/cjk-gb2312-copy.ttf");
+	font=aux_lv_font_px(base++);
+	check(real_glyph(font,0x9f2f),"an open GB2312 face resolves before its file changes");
+	check(copy_face("/tmp/cjk-gb2312-copy.ttf",512),"truncate the GB2312 face under an open font");
+	check(!real_glyph(font,0x9cd6)&&real_glyph(font,0x4e2d),
+		"a GB2312 face truncated after opening only loses its own glyphs");
+	aux_lv_font_set_cjk_extra_path(NULL);
+	unlink("/tmp/cjk-gb2312-copy.ttf");
+	unlink("/tmp/cjk-gb2312-short.ttf");
 }
 
 #define CATALOG_DIR "/usr/share/locale/zh_CN/LC_MESSAGES"
@@ -174,6 +254,8 @@ static void test_widget_rendering(void){
 	lv_display_set_flush_cb(display,flush_display);
 	aux_lv_fonts_apply(display);
 	test_fallback_glyphs();
+	test_gb2312_glyphs();
+	test_gb2312_path();
 	test_mixed_utf8(display);
 	screen=lv_display_get_screen_active(display);
 	label=lv_label_create(screen);

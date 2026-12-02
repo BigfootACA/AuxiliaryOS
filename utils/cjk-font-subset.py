@@ -8,7 +8,12 @@ every non-ASCII character the user programs' sources and translations
 (user/*/po/*.po) contain, so a new translation shows its text rather than
 boxes. Needs fontTools.
 
-  utils/cjk-font-subset.py [NotoSansSC-Regular.ttf] [--check]
+With --gb2312 it writes user/gui/fonts/aux_cjk_gb2312.ttf instead: all of
+GB2312 and a few UI symbols, for text that comes from outside such as Wi-Fi
+SSIDs. That face is not embedded; an image installs it as
+/usr/share/fonts/auxiliaryos/cjk-gb2312.ttf.
+
+  utils/cjk-font-subset.py [NotoSansSC-Regular.ttf] [--check] [--gb2312]
 
 With --check it only lists the characters the current subset lacks, and needs
 no source font.
@@ -22,6 +27,7 @@ from fontTools.ttLib import TTFont
 
 TOP = pathlib.Path(__file__).resolve().parent.parent
 FONT = TOP / 'user/gui/fonts/aux_cjk_ui.ttf'
+GB2312_FONT = TOP / 'user/gui/fonts/aux_cjk_gb2312.ttf'
 SUFFIXES = {'.c', '.h', '.po'}
 # Third-party code ships its own messages; the GUI never shows them.
 SKIP = {'upstream', 'iperf3'}
@@ -40,14 +46,34 @@ def source_characters():
     return found
 
 
+# Box drawing, arrows and blocks a UI may show beside GB2312 text; Noto Sans
+# SC has no ► or ◄, so they are left out.
+UI_SYMBOLS = '←↑→↓─│┌┐└┘├┤┬┴┼═║╒╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡╢╣╤╥╦╧╨╩╪╫╬█░▲▼'
+
+
+def charset_characters():
+    """Text from outside the sources, such as Wi-Fi SSIDs: all of GB2312."""
+    found = {ord(ch) for ch in UI_SYMBOLS}
+    for lead in range(0xa1, 0xf8):
+        for trail in range(0xa1, 0xff):
+            try:
+                found.add(ord(bytes((lead, trail)).decode('gb2312')))
+            except UnicodeDecodeError:
+                continue
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('source', nargs='?', help='NotoSansSC-Regular.ttf with glyf outlines')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--gb2312', action='store_true',
+                        help='write the separate GB2312 face instead of the embedded subset')
     args = parser.parse_args()
 
-    current = set(TTFont(FONT).getBestCmap())
-    wanted = source_characters()
+    font = GB2312_FONT if args.gb2312 else FONT
+    current = set(TTFont(font).getBestCmap()) if font.exists() else set()
+    wanted = charset_characters() if args.gb2312 else source_characters()
     missing = sorted(wanted - current)
     print('missing:', ''.join(map(chr, missing)) or 'none')
     if args.check:
@@ -67,8 +93,8 @@ def main():
     subsetter = subset.Subsetter(options)
     subsetter.populate(unicodes=sorted(keep))
     subsetter.subset(source)
-    source.save(FONT)
-    print(f'{FONT.relative_to(TOP)}: {len(keep)} characters, {FONT.stat().st_size} bytes')
+    source.save(font)
+    print(f"{font.relative_to(TOP)}: {len(keep)} characters, {font.stat().st_size} bytes")
     unknown = wanted - available
     if unknown:
         print('not in the source font:', ''.join(map(chr, sorted(unknown))))
