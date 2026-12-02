@@ -225,7 +225,8 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 		if(ath12k_census_htt(t,payload,bytes)){c->handled++;return 0;}
 		if(!c->unhandled){
 			c->unhandled=true;
-			dev_warn(t->ar->mhi.cntrl_dev,"ath12k unhandled T2H: endpoint %u service %#x type %#x bytes %u uptime %llu",endpoint,ATH12K_HTC_HTT,type,bytes,(unsigned long long)now);
+			/* As mainline: firmware sends HTT types this driver does not consume. */
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k unhandled T2H: endpoint %u service %#x type %#x bytes %u uptime %llu",endpoint,ATH12K_HTC_HTT,type,bytes,(unsigned long long)now);
 		}
 	}
 	if(t->endpoint[endpoint].service==ATH12K_HTC_WMI){
