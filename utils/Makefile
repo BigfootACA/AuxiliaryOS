@@ -59,6 +59,23 @@ $(O)/utils/smbios-dt-selftest: $(TOPDIR)/kernel/tests/task/smbios-dt-selftest.c 
 smbios-dt-selftest: $(O)/utils/smbios-dt-selftest $(O)/kernel/tests/task/smbios-baseline-root.dtb
 	@$< $(O)/kernel/tests/task/smbios-baseline-root.dtb $(TOPDIR)/kernel/tests/task/smbios-baseline.bin
 
+pixel-format-selftest: $(O)/utils/pixel-format-selftest
+	@$<
+
+$(O)/utils/pixel-format-selftest: $(TOPDIR)/kernel/video/pixel-format.c \
+	$(TOPDIR)/kernel/video/color/color.c \
+	$(TOPDIR)/kernel/video/color/convertor.c \
+	$(TOPDIR)/kernel/tests/video/pixel-format-selftest.c \
+	$(TOPDIR)/utils/pixel-format-host.c $(TOPDIR)/utils/pixel-format-host.h \
+	$(TOPDIR)/include/kernel/video/pixel-format.h
+	@mkdir -p $(@D)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -DPIXEL_FORMAT_HOST_TEST \
+		-include $(TOPDIR)/utils/pixel-format-host.h \
+		-I$(TOPDIR)/include -idirafter $(TOPDIR)/include/stdc $(filter %.c,$^) -o $@
+
+.PHONY: pixel-format-selftest
+
 EDK2_INCLUDE ?= /mnt/edk2/MdePkg/Include
 $(O)/utils/smbios-edk2-check: $(TOPDIR)/utils/smbios-edk2-check.c
 	@mkdir -p $(@D)

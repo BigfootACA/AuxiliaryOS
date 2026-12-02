@@ -16,3 +16,4 @@ target-kernel-tests-video += $(O)/kernel/tests/video/window-order-lifetime-selft
 target-kernel-tests-video += $(O)/kernel/tests/video/window-create-retry-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-lifecycle-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/scrollback-selftest.c.o
+target-kernel-tests-video += $(O)/kernel/tests/video/pixel-format-selftest.c.o

@@ -1550,10 +1550,14 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'registered /dev/fb0 \(800x600, 32 bpp\)' \
 	'the RAM framebuffer received a Linux framebuffer device'
 
-run_case "video-memory" 1 yes "loglevel=6 driver_selftest=video kernel_only_test"
+run_case "video-memory" 1 yes \
+	"loglevel=6 driver_selftest=video,pixel-format kernel_only_test"
 expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'video self test done: [1-9][0-9]* passed, 0 failed' \
 	'MMIO and Normal-NC framebuffer pixel paths pass'
+expect_in "video-memory" "$LOGDIR/video-memory.log" \
+	'pixel format self test done: [1-9][0-9]* passed, 0 failed' \
+	'DRM formats and media layouts validate'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
