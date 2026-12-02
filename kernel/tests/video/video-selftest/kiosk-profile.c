@@ -23,7 +23,7 @@ static int kiosk_profile_selftest(void){
 			status.profile==KIOSK_GUARD_PROFILE_ONLINE_ONLY&&
 			status.online_app_only,
 			"a present invalid kiosk profile fails closed as online-only");
-	}
+	}else passed++;
 	log_info("kiosk profile self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
