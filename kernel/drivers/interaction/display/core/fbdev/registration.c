@@ -105,7 +105,8 @@ static int fbdev_attach(device*display){
 		r=ENOMEM;
 		goto fail_index;
 	}
-	if(hardware)fb->allocation=dma_alloc_coherent(display,map_size,&fb->allocation_dma);
+	if(hardware)fb->dma_dev=display_dma_device(display);
+	if(hardware)fb->allocation=dma_alloc_coherent(fb->dma_dev,map_size,&fb->allocation_dma);
 	else fb->allocation=vzalloc(map_size);
 	if(unlikely(!fb->allocation)){
 		r=ENOMEM;
@@ -171,7 +172,7 @@ fail_layer:
 	(void)display_layer_destroy_owned(fb->layer,fb);
 fail_buffer:
 	if(fb->allocation){
-		if(hardware)dma_free_coherent(display,map_size,fb->allocation,fb->allocation_dma);
+		if(hardware)dma_free_coherent(fb->dma_dev,map_size,fb->allocation,fb->allocation_dma);
 		else vfree(fb->allocation);
 	}
 fail_fb:
@@ -209,6 +210,7 @@ static int fbdev_detach(device*display){
 	display_layer*layer;
 	void*allocation;
 	dma_addr_t allocation_dma;
+	device*dma_dev;
 	size_t map_size;
 	unsigned index;
 	bool dma_allocation,release;
@@ -245,11 +247,12 @@ static int fbdev_detach(device*display){
 	fb->layer=NULL;
 	allocation=fb->allocation,allocation_dma=fb->allocation_dma;
 	map_size=fb->map_size,dma_allocation=fb->dma_allocation;
+	dma_dev=fb->dma_dev;
 	fb->allocation=NULL,fb->allocation_dma=0;
 	fb->size=fb->map_size=0;
 	mutex_unlock(&fb->lock);
 	if(allocation){
-		if(dma_allocation)dma_free_coherent(display,map_size,allocation,allocation_dma);
+		if(dma_allocation)dma_free_coherent(dma_dev,map_size,allocation,allocation_dma);
 		else vfree(allocation);
 	}
 	removed=fbdev_unregister_index(fb);

@@ -558,6 +558,11 @@ bool display_has_hardware_layers(device*dev){
 	return display_hardware_layers(display_from_device(dev));
 }
 
+device*display_dma_device(device*dev){
+	display_device*display=display_from_device(dev);
+	return display&&display->dma_dev?display->dma_dev:dev;
+}
+
 int display_scanout_claim(device*dev,const void*owner,const char*name){
 	display_device*display=display_from_device(dev);
 	uintn_t flags;
@@ -1719,6 +1724,7 @@ static int display_device_init_common(
 	size_t i,j,required;
 	uint32_t width_mm,height_mm;
 	display_safe_area safe_area;
+	device*dma_dev;
 	bool invalid;
 	int r;
 	invalid=!display||!dev||!buffer||!buffer_length||!modes||!mode_count||current_mode>=mode_count;
@@ -1736,9 +1742,11 @@ static int display_device_init_common(
 		display_safe_area_validate(&safe_area,(uint32_t)modes[current_mode].width,
 			(uint32_t)modes[current_mode].height)!=0)
 		display_safe_area_invalidate(&safe_area);
+	dma_dev=display->dma_dev;
 	memzero(display,sizeof(*display));
 	display->width_mm=width_mm,display->height_mm=height_mm;
 	display->safe_area=safe_area;
+	display->dma_dev=dma_dev;
 	if(width_mm)dev_info(
 		dev,"physical size %"FMT_U32"x%"FMT_U32" mm, %"FMT_U32"x%"FMT_U32" dpi",width_mm,height_mm,
 		(uint32_t)(((uint64_t)modes[current_mode].width*254U+width_mm*5U)/(width_mm*10U)),

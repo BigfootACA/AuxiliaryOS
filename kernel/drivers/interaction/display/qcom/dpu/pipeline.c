@@ -1044,12 +1044,20 @@ static void dpu_plane_disable(display_plane *plane, display_crtc *crtc)
 	(void)dpu_plane_disable_checked(plane, crtc);
 }
 
+static device *dpu_plane_dma_device(display_plane *plane)
+{
+	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+
+	return pipe && pipe->dpu ? dpu_dma_device(pipe->dpu) : NULL;
+}
+
 const display_plane_ops dpu_plane_ops = {
 	.syncs_scanout = true,
 	.check = dpu_plane_check,
 	.commit = dpu_plane_commit,
 	.disable = dpu_plane_disable,
 	.disable_checked = dpu_plane_disable_checked,
+	.dma_device = dpu_plane_dma_device,
 };
 
 static int dpu_crtc_mode_valid(display_crtc *crtc, const display_timing *mode)

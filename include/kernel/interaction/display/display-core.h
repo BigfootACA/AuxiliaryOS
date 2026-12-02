@@ -262,6 +262,8 @@ struct display_device{
 	mutex overlay_lock;
 	atomic_t screen_references;
 	device*dev;
+	/* The device clients allocate scanout memory with; NULL: dev. */
+	device*dma_dev;
 	const display_mode*modes;
 	display_layer*layers;
 	size_t mode_count;
@@ -385,6 +387,7 @@ extern int display_capture(
 	size_t width,size_t height,size_t stride,color_format format
 );
 extern bool display_has_hardware_layers(device*dev);
+extern device*display_dma_device(device*dev);
 /* One backend draws and reads live scanout pixels at a time. */
 extern int display_scanout_claim(device*dev,const void*owner,const char*name);
 extern void display_scanout_release(device*dev,const void*owner);

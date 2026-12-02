@@ -343,6 +343,8 @@ struct display_output{
 	display_device display;
 	display_pipeline*pipeline;
 	device*dev;
+	/* The device the scanout comes from: the plane's when it translates. */
+	device*dma_dev;
 	display_plane*plane;
 	display_crtc*crtc;
 	display_encoder*encoder;

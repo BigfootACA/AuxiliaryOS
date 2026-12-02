@@ -14,6 +14,7 @@
 #include"output-private.h"
 #include"../core/bridge-chain.h"
 #include<kernel/core/log.h>
+#include<kernel/soc/iommu.h>
 #include<kernel/interaction/display/display-handoff.h>
 #include<kernel/video/window-present.h>
 #include<kernel/task/task-api.h>
@@ -1140,12 +1141,25 @@ struct display_link_modes {
 	size_t selected;
 };
 
+/*
+ * As Linux msm: scanout memory comes from the device that scans it out.
+ * Only a translated one is taken, which maps scattered pages, so a large
+ * scanout needs no contiguous run; otherwise the output's own device.
+ */
+static device *display_output_dma_device(device *dev, display_plane *plane)
+{
+	device *scanner = plane && plane->ops && plane->ops->dma_device ?
+		plane->ops->dma_device(plane) : NULL;
+
+	if (scanner && iommu_device_is_attached(scanner) && !iommu_device_dma_direct(scanner))
+		return scanner;
+	return dev;
+}
+
 #ifdef CONFIG_FULL_SELFTEST
-/* The device an output allocates its scanout with. */
 device *display_test_output_dma_device(device *dev, display_plane *plane)
 {
-	(void)plane;
-	return dev;
+	return display_output_dma_device(dev, plane);
 }
 #endif
 
@@ -1241,7 +1255,7 @@ static int display_link_modes_read(display_output *output,
 		r = display_mode_required_size(mode, &required);
 		if (r)
 			return r;
-		if (required > dma_max_coherent_size(output->dev))
+		if (required > dma_max_coherent_size(output->dma_dev))
 			continue;
 		mode->buffer_length = required;
 		modes->size = MAX(modes->size, required);
@@ -1258,7 +1272,7 @@ static int display_link_modes_read(display_output *output,
 	}
 	if (!modes->count)
 		return ENOTSUP;
-	modes->scanout = dma_alloc_coherent(output->dev, modes->size, &modes->dma);
+	modes->scanout = dma_alloc_coherent(output->dma_dev, modes->size, &modes->dma);
 	if (modes->scanout)
 		return 0;
 	r = errno ?: ENOMEM;
@@ -1301,13 +1315,13 @@ int display_output_refresh_link(display_output *output,
 	if (!link_error && status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
 		link_error = display_link_modes_read(output, previous, &next);
 	if (link_error)
-		display_link_modes_free(dev, &next);
+		display_link_modes_free(output->dma_dev, &next);
 	mutex_unlock(&output->commit_lock);
 	/* Client removal may enter display operations, so hold no commit lock. */
 	if (output->display.registered) {
 		error = display_device_unregister(&output->display);
 		if (error) {
-			display_link_modes_free(dev, &next);
+			display_link_modes_free(output->dma_dev, &next);
 			(void)mutex_lock_uninterruptible(&output->commit_lock);
 			output->link_updating = false;
 			goto out;
@@ -1335,7 +1349,7 @@ int display_output_refresh_link(display_output *output,
 		old.timings = NULL;
 		old.modes = NULL;
 	}
-	display_link_modes_free(dev, &old);
+	display_link_modes_free(output->dma_dev, &old);
 	if (!error && next.count) {
 		display_device_set_physical_size(&output->display, output->connector->width_mm,
 						 output->connector->height_mm);
@@ -1494,7 +1508,7 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 		if(r)goto out;
 	}
 	if(!output->plane->ops->syncs_scanout)
-		dma_sync_single_for_device(dev,output->scanout_dma,
+		dma_sync_single_for_device(output->dma_dev,output->scanout_dma,
 			output->scanout_size,DMA_TO_DEVICE);
 	if(output->crtc->ops&&output->crtc->ops->atomic_flush)
 		r=output->crtc->ops->atomic_flush(output->crtc);
@@ -1647,6 +1661,7 @@ int display_output_deinit(display_output*output){
 	struct display_refresh_modes*rate_modes;
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
+	device*dma_dev;
 	bool display_registered,route_owned,owns_modes;
 	int r=0;
 	if(unlikely(!output))RET(EINVAL);
@@ -1678,6 +1693,7 @@ int display_output_deinit(display_output*output){
 	}
 	scanout=output->scanout,scanout_dma=output->scanout_dma;
 	scanout_size=output->scanout_size;
+	dma_dev=output->dma_dev;
 	timings=output->timings,modes=output->modes;
 	owns_modes=output->owns_modes;
 	plane=output->plane,crtc=output->crtc,encoder=output->encoder;
@@ -1692,9 +1708,11 @@ int display_output_deinit(display_output*output){
 	atomic_set(&output->references,0);
 	output->plane=NULL,output->crtc=NULL,output->encoder=NULL;
 	output->connector=NULL,output->pipeline=NULL,output->dev=NULL;
+	output->dma_dev=NULL;
 	output->display.dev=NULL,output->display.modes=NULL;
+	output->display.dma_dev=NULL;
 	output->display.screen.buffer=NULL,output->display.screen.buffer_size=0;
-	if(scanout)dma_free_coherent(dev,scanout_size,scanout,scanout_dma);
+	if(scanout)dma_free_coherent(dma_dev,scanout_size,scanout,scanout_dma);
 	if(owns_modes){
 		free(timings);
 		free(modes);
@@ -1760,6 +1778,8 @@ int display_output_init(
 	}
 initialize:
 	output->pipeline=pipeline,output->dev=dev,output->plane=plane,output->crtc=crtc;
+	output->dma_dev=display_output_dma_device(dev,plane);
+	output->display.dma_dev=output->dma_dev;
 	output->encoder=encoder,output->connector=connector;
 	output->timings=owned_timings,output->modes=owned_modes;
 	output->scanout_dma=UINT64_MAX;
@@ -1806,7 +1826,7 @@ initialize:
 		};
 		if((r=display_mode_required_size(&owned_modes[count],&required))!=0)
 			goto fail_uninitialized;
-		if (required > dma_max_coherent_size(dev))
+		if (required > dma_max_coherent_size(output->dma_dev))
 			continue;
 		owned_modes[count].buffer_length=required;
 		if(required>max_size)max_size=required;
@@ -1826,7 +1846,7 @@ initialize:
 	output->rate_millihz=count?owned_modes[preferred].refresh_millihz:0;
 	if (!count)
 		goto route;
-	output->scanout=dma_alloc_coherent(dev,max_size,&output->scanout_dma);
+	output->scanout=dma_alloc_coherent(output->dma_dev,max_size,&output->scanout_dma);
 	if(unlikely(!output->scanout)){
 		r=errno?:ENOMEM;
 		dev_error(dev,"failed to allocate %zu-byte coherent scanout: %s",max_size,strerror(r));
@@ -1871,7 +1891,7 @@ fail_output:
 fail_dma:
 	if(route_added)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	if (output->scanout)
-		dma_free_coherent(dev, max_size, output->scanout, output->scanout_dma);
+		dma_free_coherent(output->dma_dev, max_size, output->scanout, output->scanout_dma);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX;
 	if(bridge_attached_here){
 		display_bridge*bridge=connector->bridge;
@@ -1888,6 +1908,8 @@ fail_uninitialized:
 	}
 	output->pipeline=NULL;
 	output->dev=NULL;
+	output->dma_dev=NULL;
+	output->display.dma_dev=NULL;
 	output->plane=NULL;
 	output->crtc=NULL;
 	output->encoder=NULL;

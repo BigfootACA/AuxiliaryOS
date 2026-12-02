@@ -31,6 +31,8 @@ struct fbdev{
 	void*ipcbus;
 	void*allocation;
 	dma_addr_t allocation_dma;
+	/* The device the hardware allocation came from. */
+	device*dma_dev;
 	size_t size;
 	size_t map_size;
 	size_t width;
