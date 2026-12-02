@@ -637,8 +637,14 @@ static int adb_daemon(void *argument)
 		if (!pending && state->out_request->status) {
 			if (!state->configured)
 				break;
-			log_warn("ADB receive failed: %s",
-				 strerror(state->out_request->status));
+			/* EPIPE: the host cleared the halt, as it does when it opens the device. */
+			if (state->out_request->status == EPIPE) {
+				log_debug("ADB host cleared the OUT endpoint halt");
+				state->resync = true;
+			} else {
+				log_warn("ADB receive failed: %s",
+					 strerror(state->out_request->status));
+			}
 			state->out_request->status = 0;
 			adb_connection_reset(state, "receive failed");
 		} else if (!pending &&
