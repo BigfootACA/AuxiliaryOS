@@ -270,7 +270,7 @@ static int wifi_create_objects(netd*n,netd_wifi*w){
 
 static int wifi_security_read(netd*n,netd_wifi*w){
 	ipcbus_result result={0};
-	bool sae=false,mfp=false;
+	bool sae=false,mfp=false,tkip=false;
 	w->nsecurity=0;
 	strlcpy(w->security[w->nsecurity++],"open",16);
 	strlcpy(w->security[w->nsecurity++],"psk",16);
@@ -281,10 +281,17 @@ static int wifi_security_read(netd*n,netd_wifi*w){
 	for(size_t i=0;i<ipcbus_view_count(types);i++)
 		if(view_int(ipcbus_view_at(types,i),NULL,0)==3)sae=true;
 	mfp=view_bool(result.value,"mfp",false);
+	/* A radio that lists TKIP can join CCMP networks under a legacy TKIP group. */
+	ipcbus_view ciphers=ipcbus_view_get(result.value,"ciphers");
+	for(size_t i=0;i<ipcbus_view_count(ciphers);i++)
+		if(view_int(ipcbus_view_at(ciphers,i),NULL,0)==0x000fac02)
+			tkip=true;
 done:
 	ipcbus_result_release(n->bus,&result);
 	if(sae&&mfp&&w->nsecurity<ARRAY_SIZE(w->security))
 		strlcpy(w->security[w->nsecurity++],"sae",16);
+	if(tkip&&w->nsecurity<ARRAY_SIZE(w->security))
+		strlcpy(w->security[w->nsecurity++],"psk-tkip",16);
 	return 0;
 }
 

@@ -145,6 +145,11 @@ int main(void){
 	check(!strcmp(w->phy,WIRELESS "/phy0")&&!strcmp(w->path,WIRELESS "/wlan0"),
 		"a radio keeps its phy and interface object paths");
 	check(offers(w,"sae"),"auth types read from an array select SAE");
+	check(!offers(w,"psk-tkip"),"a radio without TKIP offers no psk-tkip");
+
+	radio_tkip=true;
+	check(!netd_wifi_poll(&n)&&offers(&n.wifi[0],"psk-tkip"),"a radio listing TKIP offers psk-tkip");
+
 	cJSON*profile=cJSON_Parse("{\"wifi\":{\"ssid_hex\":\"74657374\"}}");
 	scanned_at[0]=0;
 	(void)netd_wifi_profile_signal(&n,&n.wifi[0],profile);

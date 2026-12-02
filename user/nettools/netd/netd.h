@@ -18,7 +18,7 @@ typedef struct netd_kernel{
 #define NETD_MAX_OWNERS 32U
 #define NETD_MAX_CONNECTION_REFS 8U
 #define NETD_MAX_WIFI 32U
-#define NETD_WIFI_SECURITY_MAX 4U
+#define NETD_WIFI_SECURITY_MAX 5U
 #define NETD_WIFI_SSID_MAX 32U
 #define NETD_WIFI_CREDENTIAL_MAX 255U
 #define NETD_SECRET_PATH "/var/lib/netd/secrets"
