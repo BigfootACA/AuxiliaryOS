@@ -503,6 +503,12 @@ static bool run(volatile bool*stop,int ms){
 	return true;
 }
 
+static void watch_ready(void){
+	if(json)puts("{\"type\":\"watch-ready\"}");
+	else puts("watch ready");
+	fflush(stdout);
+}
+
 // the kind of what is at path/name, 0 for nothing there now
 static int64_t kind_at(const char*path,const char*name){
 	ipcbus_result res;
@@ -530,6 +536,7 @@ static int do_watch(const char*path,const char*name){
 		// every channel's events and property's changes under a prefix
 		if(ipcbus_subscribe_prefix(bus,path,on_message,NULL)<0)return failed(path,errno);
 		if(ipcbus_watch_properties(bus,path,on_message,NULL)<0)return failed(path,errno);
+		watch_ready();
 		return run(NULL,-1)?0:1;
 	}
 	target=(named){path,name};
@@ -540,6 +547,7 @@ static int do_watch(const char*path,const char*name){
 		default:r=ipcbus_subscribe(bus,path,name,on_message,&target);
 	}
 	if(r<0)return failed(name,errno);
+	watch_ready();
 	return run(NULL,-1)?0:1;
 }
 
