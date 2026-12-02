@@ -180,6 +180,9 @@ config LEDS_HARDWARE
 config BACKLIGHT_KTZ8866
 	bool "KTZ8866 backlight"
 	default y if FULL
+config BACKLIGHT_AW99706
+	bool "AW99706 backlight"
+	default y if FULL
 config BACKLIGHT_QCOM_WLED
 	bool "Qualcomm WLED backlight"
 	default y if FULL
