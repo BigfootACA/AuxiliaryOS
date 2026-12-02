@@ -34,7 +34,8 @@ extern void dyndbg_dev_printf(dyndbg_site *site,const struct device *dev,
 extern void dyndbg_cmdline_apply(void);
 extern int dyndbg_apply(const char *queries, dyndbg_size_t length,
 	dyndbg_size_t *changed);
-extern int dyndbg_write_listing(void *writer);
+extern int dyndbg_write_page(void *writer, dyndbg_size_t offset,
+	dyndbg_size_t limit, dyndbg_size_t *total, dyndbg_size_t *written);
 extern int dyndbg_register_module(const char *module, dyndbg_site *start,
 	 dyndbg_size_t count);
 extern void dyndbg_unregister_module(dyndbg_site *start, dyndbg_size_t count);

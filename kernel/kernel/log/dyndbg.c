@@ -21,7 +21,6 @@
 #define DYNDBG_QUERY_MAX 32U
 #define DYNDBG_TOKEN_MAX 192U
 #define DYNDBG_RULE_MAX 256U
-#define DYNDBG_LIST_MAX IPCBUS_PROPERTY_MAX
 
 typedef struct dyndbg_range {
 	const char *module;
@@ -396,45 +395,50 @@ static size_t dyndbg_flags(const dyndbg_site *site,char *out,size_t cap){
 	return n;
 }
 
-int dyndbg_write_listing(void *opaque){
+static int dyndbg_write_site(ipcbus_writer *writer,const dyndbg_site *site){
+	char flags[8],*line=NULL;
+	dyndbg_flags(site,flags,sizeof(flags));
+	if(asprintf(&line,"%s:%u [%s]%s =%s \"%s\"",site->file,site->line,
+		site->module,site->function,flags,site->format)<0)return ENOMEM;
+	int r=ipcbus_write_string(writer,line);
+	free(line);
+	return r;
+}
+
+static int dyndbg_write_range_page(ipcbus_writer *writer,dyndbg_range *range,
+	size_t offset,size_t limit,size_t *index,size_t *written
+){
+	for(size_t i=0;i<range->count&&*written<limit;i++,(*index)++){
+		if(*index<offset)continue;
+		int r=dyndbg_write_site(writer,&range->start[i]);
+		if(r)return r;
+		(*written)++;
+	}
+	return 0;
+}
+
+int dyndbg_write_page(void *opaque,size_t offset,size_t limit,
+	size_t *total,size_t *written
+){
 	ipcbus_writer *writer=opaque;
-	char *buffer;
-	size_t used=0;
-	if(!writer)return EINVAL;
-	if(!(buffer=malloc(DYNDBG_LIST_MAX)))return ENOMEM;
-	if(mutex_lock_uninterruptible(&dyndbg_lock)){free(buffer);return EBUSY;}
+	size_t count,index=0;
+	int r;
+	if(!writer||!total||!written||!limit||limit>IPCBUS_LIST_PAGE_MAX)return EINVAL;
+	if((r=mutex_lock_uninterruptible(&dyndbg_lock)))return r;
 	dyndbg_setup_locked();
-	for(dyndbg_range *range=&dyndbg_builtin;range;range=range->next){
-		for(size_t i=0;i<range->count;i++){
-			dyndbg_site *site=&range->start[i];
-			char flags[8];
-			dyndbg_flags(site,flags,sizeof(flags));
-			int n=snprintf(buffer+used,DYNDBG_LIST_MAX-used,
-				"%s:%u [%s]%s =%s \"%s\"\n",site->file,site->line,
-				site->module,site->function,flags,site->format);
-			if(n<0||(size_t)n>=DYNDBG_LIST_MAX-used){
-				mutex_unlock(&dyndbg_lock);free(buffer);return E2BIG;
-			}
-			used+=(size_t)n;
-		}
-	}
+	count=dyndbg_builtin.count;
 	for(dyndbg_range *range=dyndbg_modules;range;range=range->next){
-		for(size_t i=0;i<range->count;i++){
-			dyndbg_site *site=&range->start[i];
-			char flags[8];
-			dyndbg_flags(site,flags,sizeof(flags));
-			int n=snprintf(buffer+used,DYNDBG_LIST_MAX-used,
-				"%s:%u [%s]%s =%s \"%s\"\n",site->file,site->line,
-				site->module,site->function,flags,site->format);
-			if(n<0||(size_t)n>=DYNDBG_LIST_MAX-used){
-				mutex_unlock(&dyndbg_lock);free(buffer);return E2BIG;
-			}
-			used+=(size_t)n;
-		}
+		if(range->count>SIZE_MAX-count){r=EOVERFLOW;goto out;}
+		count+=range->count;
 	}
+	if(offset>count){r=ERANGE;goto out;}
+	*total=count;
+	*written=0;
+	r=dyndbg_write_range_page(writer,&dyndbg_builtin,offset,limit,&index,written);
+	for(dyndbg_range *range=dyndbg_modules;!r&&range&&*written<limit;range=range->next)
+		r=dyndbg_write_range_page(writer,range,offset,limit,&index,written);
+out:
 	mutex_unlock(&dyndbg_lock);
-	int r=ipcbus_write_stringn(writer,buffer,used);
-	free(buffer);
 	return r;
 }
 

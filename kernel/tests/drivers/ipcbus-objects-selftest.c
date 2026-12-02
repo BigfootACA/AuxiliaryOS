@@ -2400,6 +2400,64 @@ static ipcbus_view log_find_record(ipcbus_view page,int64_t sequence){
 	return (ipcbus_view){0};
 }
 
+static int log_dyndbg_page(size_t offset,size_t limit,size_t*total,
+	size_t*next,bool*more,ipcbus_view*entries
+){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"offset");ipcbus_write_int(&w,(int64_t)offset);
+	ipcbus_write_key(&w,"limit");ipcbus_write_int(&w,(int64_t)limit);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","ReadDynamicDebug",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	if(r)return r;
+	if(reply_len>IPCBUS_PROPERTY_MAX)return EMSGSIZE;
+	ipcbus_view page=ipcbus_view_root(reply,reply_len,NULL);
+	int64_t got_offset,got_total,got_next;
+	if(!ipcbus_view_int(ipcbus_view_get(page,"offset"),&got_offset)||
+		!ipcbus_view_int(ipcbus_view_get(page,"total"),&got_total)||
+		got_offset<0||got_total<0||(uint64_t)got_offset!=offset)
+		return EBADMSG;
+	*entries=ipcbus_view_get(page,"entries");
+	if(ipcbus_view_type(*entries)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_view_count(*entries)>limit)return EBADMSG;
+	*total=(size_t)got_total;
+	ipcbus_view cursor=ipcbus_view_get(page,"next");
+	*more=!ipcbus_view_is_null(cursor);
+	if(*more){
+		if(!ipcbus_view_int(cursor,&got_next)||got_next<0)return EBADMSG;
+		*next=(size_t)got_next;
+		if(*next!=offset+ipcbus_view_count(*entries)||*next> *total)return EBADMSG;
+	}else{
+		*next=0;
+		if(offset+ipcbus_view_count(*entries)!=*total)return EBADMSG;
+	}
+	return 0;
+}
+
+static int log_dyndbg_set(const char*query,size_t*changed){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"query");ipcbus_write_string(&w,query);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method("/kernel/log","SetDynamicDebug",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	if(r)return r;
+	ipcbus_view reply_view=ipcbus_view_root(reply,reply_len,NULL);
+	int64_t count;
+	if(!ipcbus_view_int(ipcbus_view_get(reply_view,"changed"),&count)||count<0)return EBADMSG;
+	if(changed)*changed=(size_t)count;
+	return 0;
+}
+
 static void log_object_tests(void){
 	ipcbus_view view;
 	int64_t value;
@@ -2414,8 +2472,9 @@ static void log_object_tests(void){
 		!list_mode("/kernel/log","Read",IPCBUS_OBJ_METHOD,&mode)&&mode==0500&&
 		!list_mode("/kernel/log","Follow",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
 		"log state and streams are root or explicitly granted only");
-	check(!list_mode("/kernel/log","DynamicDebug",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0600,
-		"dynamic debug controls are root-only");
+	check(!list_mode("/kernel/log","ReadDynamicDebug",IPCBUS_OBJ_METHOD,&mode)&&mode==0500&&
+		!list_mode("/kernel/log","SetDynamicDebug",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+		"dynamic debug methods are root-only");
 	check(!property_int("/kernel/log","Level",&value)&&value==LOG_INFO,
 		"log Level publishes the live threshold");
 	ipcbus_writer w;
@@ -2434,31 +2493,35 @@ static void log_object_tests(void){
 	(void)ipcbus_writer_finish(&w,&data,&len);
 	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
 	ipcbus_writer_fini(&w);
-	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_string(&w,"file *dyndbg-selftest.c func dyndbg_* line 123-124 "
-		"module dyndbg-selftest format test =p");
-	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&w);
-	check(!r&&status>=0&&
-		!object_property("/kernel/log","DynamicDebug",&view)&&
-		ipcbus_view_string(view,NULL)&&strstr(ipcbus_view_string(view,NULL),
-			"[dyndbg-selftest]dyndbg_test =p"),
-		"DynamicDebug read lists sites and write applies the complete query");
-	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_string(&w,"file *dyndbg-selftest.c +x");
-	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&w);
-	check(r==EINVAL&&status==-EINVAL&&
-		!object_property("/kernel/log","DynamicDebug",&view)&&
-		strstr(ipcbus_view_string(view,NULL),"[dyndbg-selftest]dyndbg_test =p"),
-		"invalid DynamicDebug writes fail without changing call-site flags");
-	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_string(&w,"file *dyndbg-selftest.c -p");
-	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&w);
+	size_t changed=0;
+	r=log_dyndbg_set("file *dyndbg-selftest.c func dyndbg_* line 123-124 "
+		"module dyndbg-selftest format test =p",&changed);
+	check(!r&&changed>0,"SetDynamicDebug applies a complete query");
+	check(log_dyndbg_set("file *dyndbg-selftest.c +x",NULL)==EINVAL,
+		"invalid SetDynamicDebug queries are rejected atomically");
+	size_t offset=0,total=0,rows=0,listing_bytes=0,pages=0;
+	bool more=true,found_test_site=false;
+	while(!r&&more){
+		ipcbus_view entries;
+		size_t next,page_total;
+		r=log_dyndbg_page(offset,IPCBUS_LIST_PAGE_MAX,&page_total,&next,&more,&entries);
+		if(r)break;
+		if(!pages)total=page_total;
+		if(total!=page_total){r=EAGAIN;break;}
+		pages++;
+		for(size_t i=0;i<ipcbus_view_count(entries);i++){
+			size_t row_len=0;
+			const char*row=ipcbus_view_string(ipcbus_view_at(entries,i),&row_len);
+			if(!row){r=EBADMSG;break;}
+			rows++;listing_bytes+=row_len+1U;
+			if(strstr(row,"[dyndbg-selftest]dyndbg_test =p"))found_test_site=true;
+		}
+		if(more)offset=next;
+	}
+	check(!r&&found_test_site&&rows==total&&pages>1&&
+		rows>=900U&&listing_bytes>IPCBUS_PROPERTY_MAX,
+		"ReadDynamicDebug returns every site across bounded pages beyond 64 KiB");
+	r=log_dyndbg_set("file *dyndbg-selftest.c -p",NULL);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"facility");ipcbus_write_int(&w,1);

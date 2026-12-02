@@ -22,7 +22,7 @@
 #define LOG_REPLY_BYTES (768U*1024U)
 
 enum{
-	LOG_PROP_STATE,LOG_PROP_LEVEL,LOG_PROP_CAPABILITIES,LOG_PROP_DYNDBG,
+	LOG_PROP_STATE,LOG_PROP_LEVEL,LOG_PROP_CAPABILITIES,
 };
 
 typedef struct log_follow{
@@ -54,16 +54,6 @@ static int log_write_level(ipcbus_writer*w){
 static int log_set_level(void*data,unsigned id,ipcbus_view value){
 	int64_t level;
 	(void)data;
-	if(id==LOG_PROP_DYNDBG){
-		size_t length;
-		const char *query=ipcbus_view_string(value,&length);
-		size_t changed;
-		if(!query||!length||length>=IPCBUS_PROPERTY_MAX)return EINVAL;
-		int r=dyndbg_apply(query,length,&changed);
-		if(r)return r;
-		log_info("dyndbg: %zu sites changed by %s",changed,query);
-		return 0;
-	}
 	if(id!=LOG_PROP_LEVEL)return EINVAL;
 	if(!ipcbus_view_int(value,&level))return EINVAL;
 	if(level<LOG_EMERG||level>LOG_VERBOSE)return ERANGE;
@@ -96,7 +86,6 @@ static int log_property_read(ipcbus_writer*w,const ipcbus_kread*read,void*data,u
 		case LOG_PROP_STATE:return log_write_state(w);
 		case LOG_PROP_LEVEL:return log_write_level(w);
 		case LOG_PROP_CAPABILITIES:return log_write_capabilities(w);
-		case LOG_PROP_DYNDBG:return dyndbg_write_listing(w);
 		default:return ENOENT;
 	}
 }
@@ -339,6 +328,57 @@ static int log_write_method(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+static int log_dyndbg_read_method(ipcbus_kcall*call,void*data){
+	static const char*allowed[]={"offset","limit"};
+	ipcbus_view request;
+	uint64_t offset=0,limit=IPCBUS_LIST_PAGE_MAX;
+	(void)data;
+	int r=parse_request(call,allowed,ARRAY_SIZE(allowed),&request);
+	if(r)return -r;
+	if((r=request_u64(request,"offset",&offset,NULL,false)))return -r;
+	if((r=request_u64(request,"limit",&limit,NULL,false)))return -r;
+	if(limit<1||limit>IPCBUS_LIST_PAGE_MAX||offset>SIZE_MAX)return -ERANGE;
+	ipcbus_writer out;
+	ipcbus_writer_init(&out,NULL,0);
+	ipcbus_write_map_begin(&out);
+	ipcbus_write_key(&out,"offset");ipcbus_write_int(&out,(int64_t)offset);
+	ipcbus_write_key(&out,"entries");ipcbus_write_array_begin(&out);
+	size_t total=0,written=0;
+	r=dyndbg_write_page(&out,(size_t)offset,(size_t)limit,&total,&written);
+	ipcbus_write_array_end(&out);
+	if(!r){
+		ipcbus_write_key(&out,"total");ipcbus_write_int(&out,(int64_t)total);
+		ipcbus_write_key(&out,"next");
+		if(offset+written<total)ipcbus_write_int(&out,(int64_t)(offset+written));
+		else ipcbus_write_null(&out);
+		r=kobject_bus_reply(call,&out);
+	}
+	ipcbus_writer_fini(&out);
+	return r?-r:0;
+}
+
+static int log_dyndbg_write_method(ipcbus_kcall*call,void*data){
+	static const char*allowed[]={"query"};
+	ipcbus_view request;
+	size_t length,changed;
+	(void)data;
+	int r=parse_request(call,allowed,ARRAY_SIZE(allowed),&request);
+	if(r)return -r;
+	ipcbus_view value=ipcbus_view_get(request,"query");
+	const char*query=ipcbus_view_string(value,&length);
+	if(!query||!length||length>=IPCBUS_PROPERTY_MAX||memchr(query,0,length))return -EINVAL;
+	if((r=dyndbg_apply(query,length,&changed)))return -r;
+	log_info("dyndbg: %zu sites changed by %s",changed,query);
+	ipcbus_writer out;
+	ipcbus_writer_init(&out,NULL,0);
+	ipcbus_write_map_begin(&out);
+	ipcbus_write_key(&out,"changed");ipcbus_write_int(&out,(int64_t)changed);
+	ipcbus_write_map_end(&out);
+	r=kobject_bus_reply(call,&out);
+	ipcbus_writer_fini(&out);
+	return r?-r:0;
+}
+
 static int log_clear_method(ipcbus_kcall*call,void*data){
 	static const char*allowed[]={"through"};
 	ipcbus_view request;
@@ -371,14 +411,14 @@ static const kobject_bus_property log_properties[]={
 		.lazy=true,.get_cred=log_property_read,.set=log_set_level},
 	{.name="Capabilities",.type=IPCBUS_TYPE_MAP,.id=LOG_PROP_CAPABILITIES,.mode=0400,
 		.lazy=true,.get_cred=log_property_read},
-	{.name="DynamicDebug",.type=IPCBUS_TYPE_STRING,.id=LOG_PROP_DYNDBG,.mode=0600,
-		.lazy=true,.get_cred=log_property_read,.set=log_set_level},
 };
 static const kobject_bus_method log_methods[]={
 	{.name="Read",.call=log_read_method,.mode=0500},
 	{.name="Follow",.call=log_follow_method,.mode=0500},
 	{.name="Write",.call=log_write_method,.mode=0500},
 	{.name="Clear",.call=log_clear_method,.mode=0500},
+	{.name="ReadDynamicDebug",.call=log_dyndbg_read_method,.mode=0500},
+	{.name="SetDynamicDebug",.call=log_dyndbg_write_method,.mode=0500},
 };
 static const kobject_bus_desc log_desc={
 	.properties=log_properties,.nproperties=ARRAY_SIZE(log_properties),

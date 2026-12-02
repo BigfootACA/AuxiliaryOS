@@ -2,13 +2,14 @@
 #define TAG "dyndbg-selftest"
 #include <defines.h>
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/dyndbg.h>
+#include <kernel/core/initdata.h>
 #include <kernel/core/log.h>
-#include <kernel/ipc/ipcbus.h>
 #include <kernel/tests/selftest.h>
+
+#define DYNDBG_PAGINATION_SITE_COUNT 900U
 
 static dyndbg_site dyndbg_test_site cdecl_attr(section(".dyndbg"),used,
 	aligned(sizeof(void *)))={
@@ -16,6 +17,20 @@ static dyndbg_site dyndbg_test_site cdecl_attr(section(".dyndbg"),used,
 	.function="dyndbg_test",.line=123,.format="dyndbg test format",.flags=0,
 };
 static char dyndbg_saved_cmdline[8192];
+static dyndbg_site dyndbg_pagination_sites[DYNDBG_PAGINATION_SITE_COUNT]
+	cdecl_attr(section(".dyndbg"),used,aligned(sizeof(void *)));
+
+static void dyndbg_pagination_sites_init(void){
+	for(size_t i=0;i<DYNDBG_PAGINATION_SITE_COUNT;i++)
+		dyndbg_pagination_sites[i]=(dyndbg_site){
+			.module="dyndbg-pagination-selftest",
+			.file="kernel/tests/kernel/dyndbg-pagination-fixture.c",
+			.function="dyndbg_pagination_fixture",
+			.line=(unsigned)i+1U,
+			.format="dynamic debug pagination fixture format with bounded page output",
+		};
+}
+KERNEL_CONSTRUCTOR(dyndbg_pagination_sites_init);
 
 static void dyndbg_emit_probe(void){
 	log_debug("dyndbg-disabled-overhead-probe");
@@ -36,46 +51,6 @@ static bool dyndbg_probe_logged(uint64_t after){
 	(void)log_records_after(after,true,256,dyndbg_probe_record,&found,
 		&count,&lost,&state);
 	return found;
-}
-
-static int dyndbg_ipcbus_test(void){
-	ipcbus_writer writer;
-	const void *data;
-	uint8_t *reply=malloc(IPCBUS_PROPERTY_MAX);
-	size_t len,reply_len=0;
-	uint64_t version=0;
-	int32_t status=0;
-	int r=ENOMEM;
-	if(!reply)return ENOMEM;
-	if((r=ipcbus_kproperty_get("/kernel/log","DynamicDebug",reply,
-		IPCBUS_PROPERTY_MAX,&reply_len,&version)))goto out;
-	ipcbus_view value=ipcbus_view_root(reply,reply_len,NULL);
-	size_t listing_len=0;
-	const char *listing=ipcbus_view_string(value,&listing_len);
-	if(!listing||!listing_len||!strstr(listing,"dyndbg-selftest.c")){
-		r=EIO;goto out;
-	}
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_string(&writer,"file *dyndbg-selftest.c func dyndbg_emit_probe +p");
-	r=ipcbus_writer_finish(&writer,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&writer);
-	if(r||status<0)goto out;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_string(&writer,"file *dyndbg-selftest.c +x");
-	r=ipcbus_writer_finish(&writer,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&writer);
-	if(r!=EINVAL||status!=-EINVAL){r=EIO;goto out;}
-	r=0;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_string(&writer,"file *dyndbg-selftest.c -p");
-	if(!ipcbus_writer_finish(&writer,&data,&len))
-		(void)ipcbus_kproperty_write("/kernel/log","DynamicDebug",data,len,0,&status);
-	ipcbus_writer_fini(&writer);
-out:
-	free(reply);
-	return r;
 }
 
 static int dyndbg_selftest(void){
@@ -124,7 +99,6 @@ static int dyndbg_selftest(void){
 	log_state_get(&state);
 	dyndbg_emit_probe();
 	if(!r&&!dyndbg_probe_logged(state.next_sequence-1))r=EIO;
-	if(!r&&dyndbg_ipcbus_test())r=EIO;
 	(void)log_level_set(saved);
 	if(!r)log_info("dynamic debug query, range, invalid-input and loglevel tests passed");
 	return r;

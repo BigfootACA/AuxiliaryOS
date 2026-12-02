@@ -90,7 +90,7 @@ static void usage(FILE*f){
 		"  enable NAME...             link units where their install: says\n"
 		"  disable NAME...            take those links away\n"
 		"  daemon-reload              read the unit files again\n"
-		"  dyndbg QUERY              update kernel dynamic debug call sites\n"
+		"  dyndbg [QUERY]            list sites, or update matching call sites\n"
 		"  poweroff, reboot, halt     stop everything and end the system\n"
 		"  --help                     this\n"
 		"\n"
@@ -140,6 +140,79 @@ static int call(int bus,const char*method,const char*key,const char*value,ipcbus
 		else fprintf(stderr,"esysctl: %s%s%s: %s\n",method,value?" ":"",value?:"",strerror((int)-res->status));
 		ipcbus_result_release(bus,res);
 		return 1;
+	}
+	return 0;
+}
+
+static int call_log_method(int bus,const char*method,ipcbus_writer*request,
+	ipcbus_result*res
+){
+	int r=ipcbus_call_method_writer(bus,"/kernel/log",method,request,res);
+	if(r<0)return -1;
+	if(res->status<0){
+		int error=(int)-res->status;
+		ipcbus_result_release(bus,res);
+		errno=error;
+		return -1;
+	}
+	return 0;
+}
+
+static int dyndbg_list(int bus){
+	size_t offset=0,total=0;
+	bool have_total=false,more=true;
+	while(more){
+		ipcbus_writer request;
+		ipcbus_result res={0};
+		ipcbus_writer_init(&request,NULL,0);
+		ipcbus_write_map_begin(&request);
+		ipcbus_write_key(&request,"offset");ipcbus_write_int(&request,(int64_t)offset);
+		ipcbus_write_key(&request,"limit");ipcbus_write_int(&request,IPCBUS_LIST_PAGE_MAX);
+		ipcbus_write_map_end(&request);
+		int r=call_log_method(bus,"ReadDynamicDebug",&request,&res);
+		int saved=errno;
+		ipcbus_writer_fini(&request);
+		if(r<0){fprintf(stderr,"esysctl: dyndbg list: %s\n",strerror(saved));return 1;}
+		ipcbus_view page=res.value;
+		int64_t got_offset,got_total,next;
+		ipcbus_view entries=ipcbus_view_get(page,"entries");
+		size_t count=ipcbus_view_count(entries);
+		if(!ipcbus_view_int(ipcbus_view_get(page,"offset"),&got_offset)||
+			!ipcbus_view_int(ipcbus_view_get(page,"total"),&got_total)||
+			got_offset<0||got_total<0||(uint64_t)got_offset!=offset||
+			count>IPCBUS_LIST_PAGE_MAX||ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||
+			(have_total&&(uint64_t)got_total!=total)){
+			ipcbus_result_release(bus,&res);
+			fprintf(stderr,"esysctl: dyndbg list: invalid page response\n");
+			return 1;
+		}
+		if(!have_total){total=(size_t)got_total;have_total=true;}
+		for(size_t i=0;i<count;i++){
+			const char*site=ipcbus_view_string(ipcbus_view_at(entries,i),NULL);
+			if(!site){
+				ipcbus_result_release(bus,&res);
+				fprintf(stderr,"esysctl: dyndbg list: invalid site entry\n");
+				return 1;
+			}
+			puts(shown(site));
+		}
+		ipcbus_view cursor=ipcbus_view_get(page,"next");
+		more=!ipcbus_view_is_null(cursor);
+		if(more){
+			if(!ipcbus_view_int(cursor,&next)||next<0||
+				(size_t)next!=offset+count||count==0||
+				(size_t)next>total){
+				ipcbus_result_release(bus,&res);
+				fprintf(stderr,"esysctl: dyndbg list: invalid page cursor\n");
+				return 1;
+			}
+			offset=(size_t)next;
+		}else if(offset+count!=total){
+			ipcbus_result_release(bus,&res);
+			fprintf(stderr,"esysctl: dyndbg list: incomplete listing\n");
+			return 1;
+		}
+		ipcbus_result_release(bus,&res);
 	}
 	return 0;
 }
@@ -301,24 +374,37 @@ int esysctl_main(int argc,char**argv){
 		ipcbus_writer writer;
 		const char *data;
 		size_t length=0;
-		if(argc<3){fprintf(stderr,"esysctl: dyndbg takes a query\n");return 1;}
+		if((bus=ipcbus_create())<0){
+			fprintf(stderr,"esysctl: no IPCBUS: %s\n",strerror(errno));
+			return 1;
+		}
+		if(argc==2){
+			r=dyndbg_list(bus);
+			ipcbus_destroy(bus);
+			return r;
+		}
 		for(int i=2;i<argc;i++)length+=strlen(argv[i])+(i>2);
-		if(!(data=malloc(length+1))){fprintf(stderr,"esysctl: out of memory\n");return 1;}
+		if(!(data=malloc(length+1))){
+			fprintf(stderr,"esysctl: out of memory\n");
+			ipcbus_destroy(bus);return 1;
+		}
 		char *at=(char *)data;
 		for(int i=2;i<argc;i++){
 			if(i>2)*at++=' ';
 			at+=sprintf(at,"%s",argv[i]);
 		}
 		*at=0;
-		if((bus=ipcbus_create())<0){
-			fprintf(stderr,"esysctl: no IPCBUS: %s\n",strerror(errno));
-			free((void *)data);return 1;
-		}
 		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"query");
 		ipcbus_write_stringn(&writer,data,length);
-		int result=ipcbus_write_property_writer(bus,"/kernel/log","DynamicDebug",&writer);
+		ipcbus_write_map_end(&writer);
+		ipcbus_result result_value={0};
+		int result=call_log_method(bus,"SetDynamicDebug",&writer,&result_value);
 		int saved=errno;
-		ipcbus_writer_fini(&writer);ipcbus_destroy(bus);free((void *)data);
+		ipcbus_writer_fini(&writer);
+		if(result>=0)ipcbus_result_release(bus,&result_value);
+		ipcbus_destroy(bus);free((void *)data);
 		if(result<0){fprintf(stderr,"esysctl: dyndbg: %s\n",strerror(saved));return 1;}
 		return 0;
 	}
