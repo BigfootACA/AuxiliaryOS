@@ -151,7 +151,11 @@ def start_link_events_watch(guest, path):
             "cat /run/wifi-link-events 2>/dev/null || true")
         for line in output.splitlines():
             try:
-                if json.loads(line).get("type") == "watch-ready":
+                record = json.loads(line)
+                if (record.get("type") == "watch-ready" or
+                        (record.get("type") == "up" and
+                         record.get("path") == path and
+                         record.get("name") == "Events")):
                     return
             except json.JSONDecodeError:
                 continue
