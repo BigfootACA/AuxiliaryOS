@@ -49,6 +49,7 @@ struct scsi_test_backend{
 	bool mode_sense_10_short;
 	bool transport_wp_known;
 	bool transport_wp;
+	bool transport_wp_report;
 	unsigned mode_sense_6_calls;
 	unsigned mode_sense_10_calls;
 	uint8_t mode_sense_response[QCOM_UFS_UPIU_SIZE];
@@ -209,7 +210,7 @@ static int test_prepare_device(scsi_device*d){
 static int test_transport_write_protected(scsi_device*d,bool*protected){
 	(void)d;
 	if(!backend.transport_wp_known)RET(ENOTSUP);
-	*protected=backend.transport_wp;
+	*protected=backend.transport_wp_report;
 	return 0;
 }
 
@@ -876,7 +877,8 @@ static int scsi_selftest(void){
 				backend.mode_sense_failure_cdb[0]==SCSI_OP_MODE_SENSE_6
 				,"snapshot the final failed MODE SENSE UPIU, OCS and status");
 			backend.transport_wp_known=true;
-			backend.transport_wp=true;
+			backend.transport_wp_report=true;
+			backend.transport_wp=false;
 			backend.mode_sense_6_calls=0;
 			backend.mode_sense_10_calls=0;
 			check(scsi_mode_sense_write_protected(ud,&backend.transport_wp)==0&&
@@ -885,6 +887,7 @@ static int scsi_selftest(void){
 				"transport write-protection callback supplies known protected state");
 			backend.transport_wp_known=false;
 			backend.transport_wp=false;
+			backend.transport_wp_report=false;
 			backend.fail_mode_sense=false;
 			if(ud)scsi_device_put(ud);
 			(void)scsi_remove_host(uh);
