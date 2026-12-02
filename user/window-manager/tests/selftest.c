@@ -1492,6 +1492,7 @@ static void test_configuration_retry_path(void){
 out:
 	wm_configuration_test_clear(&state);
 	if(owner>=0)ipcbus_destroy(owner);
+}
 
 static void test_kiosk_policy(void){
 	wm_kiosk_policy policy={0};
