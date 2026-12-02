@@ -11,6 +11,8 @@
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
 #include<kernel/core/sysrq.h>
+#include<kernel/core/reboot.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/crypt/hash.h>
 #include<kernel/firmware/acpi-set.h>
@@ -752,6 +754,44 @@ static int system_sysrq_call(const char*key){
 	return r;
 }
 
+static int system_reboot_timeout_call_as(uid_t uid,int64_t seconds){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"seconds");ipcbus_write_int(&w,seconds);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=identity_method_as(uid,"/kernel/system","SetRebootTimeout",data,len,&reply_len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int system_reboot_timeout_call(int64_t seconds){
+	return system_reboot_timeout_call_as(0,seconds);
+}
+
+/* A test-only deadline a day ahead, moved and cancelled as root, refused to others. */
+static void system_reboot_timeout_armed_tests(void){
+	unsigned now=(unsigned)(timer_read_milliseconds()/1000U);
+	int64_t remaining=-1;
+	size_t rlen=0;
+	if(!check(!kern_reboot_timeout_test_arm(now+86400U),"arm a test-only boot deadline"))return;
+	check(system_reboot_timeout_call_as(1000,now+7200)==EACCES&&
+		identity_method_as(1000,"/kernel/system","CancelRebootTimeout",NULL,0,&rlen)==EACCES,
+		"a non-root caller cannot move or cancel the boot deadline");
+	check(!system_reboot_timeout_call(now+7200)&&
+		!property_int("/kernel/system","RebootTimeout",&remaining)&&
+		remaining>0&&remaining<=7200LL*1000,
+		"system SetRebootTimeout moves the deadline that RebootTimeout reports");
+	check(!identity_method("/kernel/system","CancelRebootTimeout",NULL,0,&rlen)&&
+		!property_int("/kernel/system","RebootTimeout",&remaining)&&remaining==0,
+		"system CancelRebootTimeout removes the boot deadline");
+	if(kern_reboot_timeout_remaining_ms())(void)kern_reboot_timeout_cancel();
+}
+
 typedef struct sysrq_mock{char keys[4];size_t count;}sysrq_mock;
 
 static int sysrq_mock_call(char key,void*priv){
@@ -778,6 +818,19 @@ static void system_sysrq_tests(void){
 		"system Sysrq rejects malformed requests before dispatch");
 	check(ipcbus_call_lookup("/kernel/system","Sysrq",&denied,&method)==EACCES&&!method,
 		"system Sysrq denies a non-root caller before dispatch");
+	/* Test boots set no reboot_timeout=, so there is nothing to cancel. */
+	int64_t remaining=-1;
+	check(!property_int("/kernel/system","RebootTimeout",&remaining)&&remaining==0,
+		"system RebootTimeout reports no boot deadline");
+	check(identity_method("/kernel/system","CancelRebootTimeout",NULL,0,&rlen)==ENOENT,
+		"system CancelRebootTimeout reports a missing boot deadline");
+	check(ipcbus_call_lookup("/kernel/system","CancelRebootTimeout",&denied,&method)==EACCES&&!method,
+		"system CancelRebootTimeout denies a non-root caller");
+	check(system_reboot_timeout_call(3600)==ENOENT&&system_reboot_timeout_call(0)==EINVAL&&
+		identity_method("/kernel/system","SetRebootTimeout",NULL,0,&rlen)==EINVAL,
+		"system SetRebootTimeout needs a deadline and a positive seconds value");
+	check(ipcbus_call_lookup("/kernel/system","SetRebootTimeout",&denied,&method)==EACCES&&!method,
+		"system SetRebootTimeout denies a non-root caller");
 	check(!kern_sysrq_proc_write("x",1,&done)&&done==1&&mock.count==1,
 		"proc sysrq preserves Linux unknown-key success without dispatch");
 	check(!kern_sysrq_proc_write("_bc",3,&done)&&done==3&&mock.count==3&&
@@ -1451,6 +1504,7 @@ static void system_object_tests(void){
 			"interrupt Snapshot resumes from its cursor");
 	}
 	system_sysrq_tests();
+	system_reboot_timeout_armed_tests();
 }
 
 static void boot_object_tests(void){

@@ -33,6 +33,13 @@ extern bool arch_reset_fallback(void);
 #endif
 #if defined(HAVE_size_t)
 extern int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len);
+/* reboot_timeout= deadline: milliseconds left (0 when none), and cancel it. */
+extern unsigned long long kern_reboot_timeout_remaining_ms(void);
+extern int kern_reboot_timeout_cancel(void);
+/* Moves a pending deadline to seconds after boot, which must still be ahead. */
+extern int kern_reboot_timeout_set(unsigned seconds);
+/* Selftests: a deadline with no worker behind it, only where none is pending; EBUSY otherwise. */
+extern int kern_reboot_timeout_test_arm(unsigned seconds);
 struct kern_reboot_notify_data{
 	kern_reboot_mode mode;
 	uint64_t priority;

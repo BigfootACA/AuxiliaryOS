@@ -2,12 +2,14 @@
 #define TAG "system-objects"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<sys/types.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
+#include<kernel/core/reboot.h>
 #include<kernel/core/system-state.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/ipc/kobject-bus.h>
@@ -22,6 +24,7 @@ enum{
 	SYS_PROP_IDENTITY,SYS_PROP_MEMORY,SYS_PROP_UPTIME,SYS_PROP_CPU_TOPOLOGY,
 	SYS_PROP_CPU_ACCOUNTING,SYS_PROP_LOAD,SYS_PROP_FILESYSTEMS,
 	SYS_PROP_INTERRUPTS,SYS_PROP_GENERATION,SYS_PROP_CAPABILITIES,
+	SYS_PROP_REBOOT_TIMEOUT,
 };
 
 static kobject_bus*system_bus;
@@ -164,13 +167,13 @@ static int system_write_generation(ipcbus_writer*w){
 static int system_write_capabilities(ipcbus_writer*w){
 	static const char*const properties[]={
 		"Identity","Memory","Uptime","CpuTopology","CpuAccounting","Load",
-		"Filesystems","Interrupts","Generation","Capabilities",
+		"Filesystems","Interrupts","Generation","Capabilities","RebootTimeout",
 	};
 	static const char*const features[]={
 		"memory_bytes","uptime_ns","runnable_tasks","filesystem_types",
 		"interrupt_totals","scheduler_ticks",
 	};
-	static const char*const methods[]={"Snapshot","Sysrq"};
+	static const char*const methods[]={"Snapshot","Sysrq","CancelRebootTimeout","SetRebootTimeout"};
 	static const char*const channels[]={"Changed"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
@@ -206,6 +209,9 @@ static int system_property_read(ipcbus_writer*w,void*data,unsigned int id){
 		case SYS_PROP_INTERRUPTS:r=system_write_interrupts(w);break;
 		case SYS_PROP_GENERATION:r=system_write_generation(w);break;
 		case SYS_PROP_CAPABILITIES:r=system_write_capabilities(w);break;
+		case SYS_PROP_REBOOT_TIMEOUT:
+			r=ipcbus_write_int(w,(int64_t)kern_reboot_timeout_remaining_ms());
+			break;
 		default:r=EINVAL;break;
 	}
 	if(!r)system_schedule_sample(id);
@@ -434,6 +440,27 @@ static int system_sysrq(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+/* Turns off the reboot_timeout= deadline once userspace takes over. */
+static int system_cancel_reboot_timeout(ipcbus_kcall*call,void*data){
+	(void)call;
+	(void)data;
+	int r=kern_reboot_timeout_cancel();
+	return r?-r:0;
+}
+
+/* Moves the reboot_timeout= deadline to {"seconds": N} after boot. */
+static int system_set_reboot_timeout(ipcbus_kcall*call,void*data){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	int64_t seconds;
+	(void)data;
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||ipcbus_view_count(request)!=1||
+	   !ipcbus_view_int(ipcbus_view_get(request,"seconds"),&seconds)||
+	   seconds<=0||seconds>UINT_MAX)
+		return -EINVAL;
+	int r=kern_reboot_timeout_set((unsigned)seconds);
+	return r?-r:0;
+}
+
 static const kobject_bus_property system_properties[]={
 #define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=system_property_read,.lazy=true,.suppress_same=true}
 	PROP("Identity",MAP,SYS_PROP_IDENTITY),PROP("Memory",MAP,SYS_PROP_MEMORY),
@@ -441,10 +468,13 @@ static const kobject_bus_property system_properties[]={
 	PROP("CpuAccounting",MAP,SYS_PROP_CPU_ACCOUNTING),PROP("Load",MAP,SYS_PROP_LOAD),
 	PROP("Filesystems",MAP,SYS_PROP_FILESYSTEMS),PROP("Interrupts",MAP,SYS_PROP_INTERRUPTS),
 	PROP("Generation",INTEGER,SYS_PROP_GENERATION),PROP("Capabilities",MAP,SYS_PROP_CAPABILITIES),
+	PROP("RebootTimeout",INTEGER,SYS_PROP_REBOOT_TIMEOUT),
 };
 static const kobject_bus_method system_methods[]={
 	{.name="Snapshot",.call=system_snapshot,.mode=0555},
 	{.name="Sysrq",.call=system_sysrq,.mode=0500},
+	{.name="CancelRebootTimeout",.call=system_cancel_reboot_timeout,.mode=0500},
+	{.name="SetRebootTimeout",.call=system_set_reboot_timeout,.mode=0500},
 };
 static const kobject_bus_desc system_desc={
 	.properties=system_properties,.nproperties=ARRAY_SIZE(system_properties),

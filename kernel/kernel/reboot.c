@@ -253,15 +253,68 @@ static char reboot_timeout_reason[CMDLINE_VALUE_MAX];
 static spinlock reboot_timeout_lock=spinlock_initiator;
 static wait_queue reboot_timeout_wait=wait_queue_initiator("reboot-timeout");
 
+unsigned long long kern_reboot_timeout_remaining_ms(void){
+	uint64_t deadline=(uint64_t)__atomic_load_n(&reboot_timeout,__ATOMIC_ACQUIRE)*1000U;
+	uint64_t now=timer_read_milliseconds();
+	return deadline>now?deadline-now:0;
+}
+
+int kern_reboot_timeout_cancel(void){
+	uint64_t now,deadline;
+	uintn_t flags=spinlock_lock_irqsave(&reboot_timeout_lock);
+	deadline=(uint64_t)reboot_timeout*1000U;
+	now=timer_read_milliseconds();
+	if(!deadline||now>=deadline){
+		spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+		return deadline?ETIMEDOUT:ENOENT;
+	}
+	__atomic_store_n(&reboot_timeout,0U,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	(void)wait_queue_wake_all(&reboot_timeout_wait);
+	log_info("boot deadline cancelled with %llu ms left",
+		(unsigned long long)(deadline-now));
+	return 0;
+}
+
+int kern_reboot_timeout_set(unsigned seconds){
+	uint64_t now,deadline;
+	uintn_t flags=spinlock_lock_irqsave(&reboot_timeout_lock);
+	deadline=(uint64_t)reboot_timeout*1000U;
+	now=timer_read_milliseconds();
+	if(!deadline||now>=deadline||(uint64_t)seconds*1000U<=now){
+		spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+		return !deadline?ENOENT:now>=deadline?ETIMEDOUT:EINVAL;
+	}
+	__atomic_store_n(&reboot_timeout,seconds,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	(void)wait_queue_wake_all(&reboot_timeout_wait);
+	log_info("boot deadline moved to %u seconds after boot",seconds);
+	return 0;
+}
+
+int kern_reboot_timeout_test_arm(unsigned seconds){
+	uintn_t flags=spinlock_lock_irqsave(&reboot_timeout_lock);
+	if(reboot_timeout){
+		spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+		return EBUSY;
+	}
+	__atomic_store_n(&reboot_timeout,seconds,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	return 0;
+}
+
 static int reboot_timeout_worker(void*data){
-	uint64_t now,deadline=(uint64_t)reboot_timeout*1000U;
+	uint64_t now,deadline;
 	size_t length=strnlen(reboot_timeout_reason,sizeof(reboot_timeout_reason));
 	uintn_t flags;
 	(void)data;
 	flags=spinlock_lock_irqsave(&reboot_timeout_lock);
-	while((now=timer_read_milliseconds())<deadline)
+	/* Read again on every wake: the deadline can be moved or cancelled. */
+	while(reboot_timeout&&(now=timer_read_milliseconds())<(deadline=(uint64_t)reboot_timeout*1000U))
 		(void)sched_handoff_wait(&reboot_timeout_wait,&reboot_timeout_lock,&flags,deadline-now);
+	bool cancelled=!reboot_timeout;
 	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	if(cancelled)return 0;
 	reboot_trace("boot deadline expired; watchdog pings blocked",0,NULL);
 	log_notice("reboot: %u seconds since boot elapsed",reboot_timeout);
 	if(length)(void)kern_reboot_with(REBOOT_REBOOT_WARM,reboot_timeout_reason,length);
@@ -275,7 +328,7 @@ static void reboot_timeout_start(void){
 	if(reboot_stall_test&&(r=kern_reboot_notify_register(REBOOT_PRIO_PRE+1U,reboot_stall,NULL))!=0)
 		log_err("reboot: cannot register stalled notifier test: %s",strerror(r));
 	if(!reboot_timeout)return;
-	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,false);
+	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,true);
 	if(unlikely(!worker)){
 		log_err("reboot: cannot create timeout task: %s",strerror(errno?:ENOMEM));
 		return;
