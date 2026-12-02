@@ -29,7 +29,7 @@
 #include"device-private.h"
 #include"seat-private.h"
 
-_Static_assert(sizeof(struct window_event)==152,"window event layout");
+_Static_assert(sizeof(struct window_event) == 152, "window event layout");
 _Static_assert(sizeof(struct window_event_input)==120,"window input event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
