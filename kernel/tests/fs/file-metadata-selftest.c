@@ -424,7 +424,7 @@ out:
 	return r;
 }
 
-static void ext_xattr_suite(file*fo){
+static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
 	uint8_t raw[256],saved[256];
