@@ -365,6 +365,7 @@ struct arm_smmu_hw{
 extern void smmu_fault_init(arm_smmu_hw*hw);
 extern int smmu_setup_irqs(arm_smmu_hw*hw);
 extern int smmu_request_context_irq(arm_smmu_hw*hw,unsigned context);
+extern int smmu_request_handoff_irq(arm_smmu_hw*hw,unsigned context);
 extern bool smmu_context_irq_owned(arm_smmu_hw*hw,unsigned context);
 extern void smmu_release_context_irq(arm_smmu_hw*hw,unsigned context);
 extern void smmu_release_irqs(arm_smmu_hw*hw);

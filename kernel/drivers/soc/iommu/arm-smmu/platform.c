@@ -531,6 +531,22 @@ int smmu_request_context_irq(arm_smmu_hw*hw,unsigned context){
 	return smmu_request_irq(hw,irq,type,(uint16_t)context);
 }
 
+/*
+ * A reused firmware context now translates through AuxOS tables, so its
+ * faults are AuxOS's to complete although firmware set the context up.
+ */
+int smmu_request_handoff_irq(arm_smmu_hw*hw,unsigned context){
+	uint32_t bit;
+	int r;
+	if(!hw||context>=hw->num_context_banks)return EINVAL;
+	if(context>=SMMU_MAX_CONTEXTS)return E2BIG;
+	bit=BIT(context%32U)&hw->context_firmware[context/32U];
+	hw->context_firmware[context/32U]&=~bit;
+	r=smmu_request_context_irq(hw,context);
+	hw->context_firmware[context/32U]|=bit;
+	return r;
+}
+
 int smmu_setup_irqs(arm_smmu_hw*hw){
 	unsigned irqs[SMMU_MAX_IRQS];
 	irq_type types[SMMU_MAX_IRQS];

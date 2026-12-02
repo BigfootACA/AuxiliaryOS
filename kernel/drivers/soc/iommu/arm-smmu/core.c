@@ -441,6 +441,17 @@ int smmu_program_context(arm_smmu_domain*domain){
 		if((error=smmu_request_context_irq(hw,domain->context_bank)))return error;
 	}
 	if(domain->handoff_context)stall=smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG;
+	/*
+	 * A reused context keeps its stall policy, but nothing can repair a
+	 * request stalled on the previous tables: terminate it, and take the
+	 * fault IRQ so the handler terminates the stalls that follow.
+	 */
+	if(domain->handoff_context){
+		uint32_t fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
+		had_irq=smmu_context_irq_owned(hw,domain->context_bank);
+		if((error=smmu_request_handoff_irq(hw,domain->context_bank)))return error;
+		if(fsr&SMMU_FSR_SS)(void)smmu_complete_fault(hw,domain->context_bank,fsr,ENOSYS);
+	}
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
 	if(hw->profile->mmu500){
@@ -490,7 +501,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 	}
 	error=smmu_context_flush(domain);
 out:
-	if(error&&!domain->handoff_context&&!had_irq)
+	if(error&&!had_irq)
 		smmu_release_context_irq(hw,domain->context_bank);
 	return error;
 }
