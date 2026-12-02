@@ -198,7 +198,35 @@ int dsi_downstream_panel_quiesce(qcom_dsi*d){
 	return 0;
 }
 
+/*
+ * Besides panel_active and panel_suspend, a display node may name pin state
+ * pairs "<switch>_enable" and "<switch>_disable" that drive a load switch
+ * of a panel rail (an IOVDD GPIO). Every _enable state is selected once the
+ * regulators are on, every _disable state before panel_suspend, both in
+ * pinctrl-names order.
+ */
+static int dsi_downstream_switch_rails(qcom_dsi*d,bool on,unsigned*switched){
+	const char*suffix=on?"_enable":"_disable";
+	size_t suffix_length=strlen(suffix);
+	fdt tree=of_node_get_fdt(&d->downstream_display);
+	const char*name;
+	int first=0;
+	int length;
+	int r;
+	if(!tree)return 0;
+	for(int i=0;(name=fdt_stringlist_get(tree,d->downstream_display.node,"pinctrl-names",i,&length));i++){
+		if((size_t)length<=suffix_length)continue;
+		if(strcmp(name+length-suffix_length,suffix))continue;
+		r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,name);
+		if(r&&on)return r;
+		if(r&&!first)first=r;
+		if(!r&&switched)(*switched)++;
+	}
+	return first;
+}
+
 int dsi_downstream_panel_prepare(qcom_dsi*d){
+	unsigned switched=0;
 	int r;
 	if(unlikely(!d||!d->downstream||!d->downstream_active))return EINVAL;
 	if(d->downstream_panel_prepared)return 0;
@@ -207,6 +235,9 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 	if(r&&r!=ENOENT)return r;
 	/* lp11-init: the rails come up only now that the host drives LP-11 */
 	if((r=dsi_enable_deferred_panel_supplies(d))!=0)goto fail;
+	if((r=dsi_downstream_switch_rails(d,true,&switched))!=0)goto fail;
+	/* Let a switched rail rise before the reset sequence. */
+	if(switched)msleep(2);
 	dev_dbg(d->dev,"starting panel reset sequence");
 	if((r=dsi_downstream_reset(d))!=0)goto fail;
 	if((r=dsi_downstream_set_mode(d))!=0)goto fail;
@@ -216,6 +247,7 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 fail:
 	if(d->panel_mode_gpio)(void)gpiod_direction_output(d->panel_mode_gpio,false);
 	if(d->panel_reset_gpio)(void)gpiod_direction_output(d->panel_reset_gpio,false);
+	(void)dsi_downstream_switch_rails(d,false,NULL);
 	(void)pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_suspend");
 	return r;
 }
@@ -265,6 +297,8 @@ int dsi_downstream_panel_unprepare(qcom_dsi*d){
 	dsi_downstream_notify(d,false);
 	if(d->panel_reset_gpio&&(r=gpiod_direction_output(d->panel_reset_gpio,false))!=0)first=r;
 	if(d->panel_mode_gpio&&(r=gpiod_direction_output(d->panel_mode_gpio,false))!=0&&!first)first=r;
+	r=dsi_downstream_switch_rails(d,false,NULL);
+	if(r&&r!=ENOENT&&!first)first=r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_suspend");
 	if(r&&r!=ENOENT&&!first)first=r;
 	if (!first) {
