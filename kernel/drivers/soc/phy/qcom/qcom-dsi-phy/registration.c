@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "qcom-dsi-phy"
 #include"qcom-dsi-phy.h"
+#include<kernel/power/qcom-supply-entries.h>
 
 static int qcom_dsi_phy_cleanup(qcom_dsi_phy*d){
 	int r;
@@ -39,6 +40,8 @@ static int qcom_dsi_phy_probe(device*dev){
 			goto fail;
 		}
 		d->supply_count++;
+		r=qcom_supply_entry_set_voltage(dev,"qcom,phy-supply-entries",d->variant->supplies[i],d->supplies[i]);
+		if(r&&r!=ENOTSUP)goto fail;
 		if(d->variant->supply_loads[i]>0){
 			r=regulator_set_load(d->supplies[i],d->variant->supply_loads[i]);
 			if(r&&r!=ENOTSUP)goto fail;
