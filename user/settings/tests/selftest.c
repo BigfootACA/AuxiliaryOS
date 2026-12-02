@@ -333,9 +333,15 @@ static void mock_write_bss(
 		0x30,0x14,0x01,0x00,0x00,0x0f,0xac,0x04,0x01,0x00,0x00,0x0f,
 		0xac,0x04,0x01,0x00,0x00,0x0f,0xac,0x08,0x80,0x00,
 	};
+	/* CCMP pairwise under a legacy TKIP group. */
+	static const uint8_t psk_tkip_ies[]={
+		0x30,0x14,0x01,0x00,0x00,0x0f,0xac,0x02,0x01,0x00,0x00,0x0f,
+		0xac,0x04,0x01,0x00,0x00,0x0f,0xac,0x02,0x00,0x00,
+	};
 	uint8_t bssid[6]={0x02,0,0,0,0,last};
 	const uint8_t*ies=!strcmp(security,"psk")?psk_ies:
-		!strcmp(security,"sae")?sae_ies:NULL;
+		!strcmp(security,"sae")?sae_ies:
+		!strcmp(security,"psk-tkip")?psk_tkip_ies:NULL;
 	size_t ies_length=ies?sizeof(psk_ies):0;
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"bssid");
@@ -377,6 +383,7 @@ static int32_t mock_wifi_results(int bus,ipcbus_call*call,const ipcbus_message*m
 	mock_write_bss(&data,"Guest network",1,"open",2412,-4500);
 	mock_write_bss(&data,"Home network",2,"psk",5180,-5000);
 	mock_write_bss(&data,"WPA3 network",3,"sae",5745,-5200);
+	mock_write_bss(&data,"Legacy network",4,"psk-tkip",2437,-5500);
 	ipcbus_write_array_end(&data);
 	if(data.error||ipcbus_writer_finish(&data,&payload,&length)<0){
 		result=-EIO;
@@ -732,6 +739,56 @@ static void test_wifi_connect(void){
 		captures[7].credential_length==64&&captures[8].credential_length==255&&
 		captures[9].credential_length==254,
 		"Connect keeps the credential length in bytes at each boundary");
+}
+
+/* Serves ScanResults until the parent closes its end of stop_fd. */
+static int mock_scan_owner(int ready_fd,int stop_fd){
+	int bus=-1,method=-1,result=1;
+	char ready='1';
+	if((bus=ipcbus_create())<0||
+		(method=ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","ScanResults",
+			mock_wifi_results,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
+	(void)fcntl(stop_fd,F_SETFL,fcntl(stop_fd,F_GETFL)|O_NONBLOCK);
+	while(read(stop_fd,&ready,1)<0&&errno==EAGAIN)
+		if(ipcbus_poll(bus,20)<0)goto done;
+	result=0;
+done:
+	if(method>=0)(void)ipcbus_close(method);
+	if(bus>=0)(void)ipcbus_destroy(bus);
+	return result;
+}
+
+static const settings_wifi_ap*find_ap(const char*ssid){
+	const settings_wifi*wifi=&settings_services_state()->wifi;
+	for(size_t index=0;index<wifi->count;index++)
+		if(!strcmp(wifi->aps[index].ssid,ssid))return &wifi->aps[index];
+	return NULL;
+}
+
+/* A CCMP network with a TKIP group is offered only once the radio lists psk-tkip. */
+static void test_wifi_tkip_capability(void){
+	const settings_wifi_ap*legacy;
+	int ready[2],stop[2],status=0;
+	char byte;
+	pid_t child=-1;
+	check(pipe(ready)==0&&pipe(stop)==0,"the scan owner pipes open");
+	fflush(stdout);
+	if((child=fork())==0){
+		(void)close(ready[0]);
+		(void)close(stop[1]);
+		_exit(mock_scan_owner(ready[1],stop[0]));
+	}
+	(void)close(ready[1]);
+	(void)close(stop[0]);
+	check(child>0&&read(ready[0],&byte,1)==1,"the scan owner publishes ScanResults");
+	(void)close(ready[0]);
+	settings_services_refresh_wifi();
+	legacy=find_ap("Legacy network");
+	check(legacy&&!strcmp(legacy->security,"unsupported"),
+		"a legacy TKIP network is unsupported while the radio does not list psk-tkip");
+	(void)close(stop[1]);
+	if(child>0)(void)waitpid(child,&status,0);
+	check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status),"the scan owner stops cleanly");
 }
 
 static void test_preferences_wm_socket(void){
@@ -1703,6 +1760,7 @@ static void test_window(void){
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	check(settings_ui_init(&config)==0,"the settings pages initialize over a mock backend");
 	test_wifi_connect();
+	test_wifi_tkip_capability();
 	check(mock_owner_start(),"the live service owner starts for page refreshes");
 	{
 			settings_wifi*wifi=&settings_services_state()->wifi;

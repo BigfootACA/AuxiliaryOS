@@ -151,6 +151,24 @@ int settings_services_poll(void){
 	return (int)dirty;
 }
 
+/* Whether the radio lists a security mode in its Info. */
+static bool wifi_offers(const char*security){
+	ipcbus_result result={0};
+	bool found=false;
+	if(read_property(services.wifi.path,"Info",&result)<0)
+		return false;
+	if(result.status>=0){
+		ipcbus_view list=ipcbus_view_get(result.value,"security");
+		for(size_t index=0;index<ipcbus_view_count(list);index++){
+			const char*mode=ipcbus_view_string(ipcbus_view_at(list,index),NULL);
+			if(mode&&!strcmp(mode,security))
+				found=true;
+		}
+	}
+	ipcbus_result_release(services.bus,&result);
+	return found;
+}
+
 static bool wifi_discover(void){
 	char paths[1][SETTINGS_WIFI_PATH_MAX];
 	if(!list_path(WIRELESS_ROOT,"State",1,paths[0],sizeof(paths[0])))return false;
@@ -158,6 +176,7 @@ static bool wifi_discover(void){
 		if(services.wifi_subscription>=0)(void)ipcbus_close(services.wifi_subscription);
 		services.wifi_subscription=-1;
 		copy_text(services.wifi.path,sizeof(services.wifi.path),paths[0],strlen(paths[0]));
+		services.wifi.tkip=wifi_offers("psk-tkip");
 		services.wifi_subscription=ipcbus_subscribe(
 			services.bus,services.wifi.path,"Events",service_changed,
 			(void*)(uintptr_t)SETTINGS_DIRTY_WIFI
@@ -301,6 +320,8 @@ static void wifi_scan_results(void){
 			settings_services_parse_security(
 				(uint16_t)capability,ies,ies?length:0,ap->security,sizeof(ap->security),&ap->open
 			);
+			if(!strcmp(ap->security,"psk-tkip")&&!services.wifi.tkip)
+				copy_text(ap->security,sizeof(ap->security),"unsupported",11U);
 			services.wifi.count++;
 		}
 		services.wifi.results_valid=true;

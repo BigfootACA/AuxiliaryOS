@@ -61,6 +61,8 @@ typedef struct settings_wifi{
 	bool valid;
 	bool results_valid;
 	bool scanning;
+	/* The radio can join a CCMP network under a legacy TKIP group. */
+	bool tkip;
 	bool claimed;
 	bool authorized;
 }settings_wifi;
