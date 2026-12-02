@@ -67,7 +67,8 @@ static struct scsi_test_backend backend;
 
 static int test_rw(scsi_command*cmd,uint64_t lba,uint32_t blocks,bool write){
 	size_t bytes=(size_t)blocks*BLOCK_SECTOR_SIZE;
-	if(cmd->device->target||cmd->device->lun)RET(ENODEV);
+	if(cmd->device->target||
+		(cmd->device->lun&&cmd->device->lun!=SCSI_WLUN_BOOT_FIRST))RET(ENODEV);
 	if(backend.fail_io)RET(EIO);
 	if(!blocks||lba>TEST_BLOCKS||blocks>TEST_BLOCKS-lba||cmd->data_len!=bytes)RET(EIO);
 	if(write)memcpy(backend.data+lba*BLOCK_SECTOR_SIZE,cmd->data,bytes);
@@ -81,12 +82,35 @@ static int test_queue(scsi_command*cmd){
 	uint64_t lba;
 	uint32_t blocks;
 	bool write;
-	if(unlikely(!cmd||!cmd->device||cmd->device->target||cmd->device->lun))RET(ENODEV);
+	if(unlikely(!cmd||!cmd->device||cmd->device->target||
+		(cmd->device->lun&&cmd->device->lun!=SCSI_WLUN_BOOT_FIRST)))RET(ENODEV);
 	backend.commands++;
 	switch(cmd->cdb[0]){
 		case SCSI_OP_TEST_UNIT_READY:return 0;
 		case SCSI_OP_INQUIRY:
-			if(cmd->direction!=SCSI_DATA_FROM_DEVICE||cmd->data_len<36)RET(EINVAL);
+			if(cmd->direction!=SCSI_DATA_FROM_DEVICE)RET(EINVAL);
+			if(cmd->cdb[1]&1U){
+				if(cmd->cdb[2]==0xb2U&&backend.vpd_b2){
+					if(cmd->data_len<8U)RET(EINVAL);
+					memzero(data,cmd->data_len);
+					data[1]=0xb2U,data[3]=4U;
+					data[5]=backend.lbpu?0x80U:0U;
+					cmd->resid=0;
+					return 0;
+				}
+				if(cmd->cdb[2]==0xb0U&&backend.vpd_b0){
+					if(cmd->data_len<32U)RET(EINVAL);
+					memzero(data,cmd->data_len);
+					data[1]=0xb0U,data[3]=28U;
+					scsi_put_be32(data+20,backend.unmap_blocks);
+					scsi_put_be32(data+24,1);
+					scsi_put_be32(data+28,backend.unmap_granularity);
+					cmd->resid=0;
+					return 0;
+				}
+				RET(ENOTSUP);
+			}
+			if(cmd->data_len<36)RET(EINVAL);
 			memzero(data,cmd->data_len),data[2]=6,data[3]=2,data[4]=31;
 			memcpy(data+8,"BIGFOOT ",8),memcpy(data+16,"SYNTHETIC DISK  ",16);
 			memcpy(data+32,"0001",4),cmd->resid=0;
@@ -154,6 +178,11 @@ static int test_queue(scsi_command*cmd){
 			lba=scsi_get_be64(cmd->cdb+2),blocks=scsi_get_be32(cmd->cdb+10);
 			return test_rw(cmd,lba,blocks,write);
 		case SCSI_OP_SYNCHRONIZE_CACHE:return backend.fail_io?EIO:0;
+		case SCSI_OP_MAINTENANCE_IN:
+			if(!backend.rsoc_support||cmd->data_len<2U)RET(ENOTSUP);
+			memzero(data,cmd->data_len);
+			data[1]=3U,cmd->resid=0;
+			return 0;
 		default:RET(ENOTSUP);
 	}
 }
@@ -641,7 +670,8 @@ static int scsi_selftest(void){
 	static bool ran;
 	static int result;
 	scsi_host*h;
-	scsi_device*d,*absent;
+	scsi_device*d,*absent,*boot=NULL;
+	gendisk*partition=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE],cdb[6]={0};
 	uint64_t blocks;
 	uint32_t size;
@@ -668,7 +698,55 @@ static int scsi_selftest(void){
 	d=scsi_device_lookup(h,0,0),absent=scsi_device_lookup(h,1,0);
 	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS,"read inquiry and capacity");
 	check(!absent,"ignore absent target");
+	backend.vpd_b0=true,backend.vpd_b2=true,backend.lbpu=false;
+	backend.unmap_blocks=8,backend.unmap_granularity=2;
+	backend.rsoc_support=true;
+	check(scsi_probe_discard(d)==ENOTSUP,
+		"do not publish discard when VPD B2 lacks LBPU");
+	check(d->discard_supported==false,
+		"keep UNMAP unavailable after an explicit LBPU=0 response");
+	backend.vpd_b2=false;
+	check(scsi_probe_discard(d)==0&&d->discard_supported,
+		"fallback to RSOC only when VPD B2 is unavailable");
+	backend.lbpu=true;
+	backend.vpd_b2=true;
+	check(scsi_probe_discard(d)==0&&d->discard_supported&&
+		d->discard_max_blocks==8&&d->discard_granularity==2,
+		"publish discard only from LBPU-capable VPD B2");
+	backend.lbprz=true;
+	check(scsi_probe_discard(d)==0&&d->discard_zeroes,
+		"read the LBPRZ zero guarantee from READ CAPACITY(16)");
+	backend.lbprz=false;
+	check(scsi_probe_discard(d)==0&&!d->discard_zeroes,
+		"clear the zero guarantee when LBPRZ is not advertised");
+	backend.unmap_calls=0;
+	memzero(backend.unmap_parameter,sizeof(backend.unmap_parameter));
+	check(scsi_unmap(d,1,2)==0&&backend.unmap_calls==1&&
+		scsi_get_be16(backend.unmap_parameter)==22U&&
+		scsi_get_be16(backend.unmap_parameter+2)==16U&&
+		scsi_get_be64(backend.unmap_parameter+8)==1U&&
+		scsi_get_be32(backend.unmap_parameter+16)==2U,
+		"send a spec-sized UNMAP parameter list and descriptor");
+	h->allow_boot_luns=true;
+	uint8_t report_luns[12]={SCSI_OP_REPORT_LUNS};
+	check(d&&scsi_execute(d,report_luns,sizeof(report_luns),SCSI_DATA_FROM_DEVICE,
+		out,sizeof(out),NULL)==ENOTSUP,"fixture rejects REPORT LUNS");
+	check(scsi_scan_host(h)==0&&h->device_count==2,"fallback scan publishes the boot LUN");
+	boot=scsi_device_lookup(h,0,SCSI_WLUN_BOOT_FIRST);
+	check(boot&&
+		boot->boot_lun&&boot->disk.read_only,
+		"scan a boot well-known LUN as a read-only block device");
+	check(boot&&blk_write(&boot->disk,0,out,sizeof(out))==EROFS,
+		"a boot well-known LUN rejects ordinary block writes");
+	scsi_device_put(boot);
+	check(scsi_remove_target(h,0,SCSI_WLUN_BOOT_FIRST)==0&&
+		scsi_rescan_host(h)==0,"fallback rescan rediscovers a removed boot LUN");
+	boot=scsi_device_lookup(h,0,SCSI_WLUN_BOOT_FIRST);
+	check(boot&&boot->disk.read_only,"rediscovered boot LUN stays read-only");
 	if(d){
+		check(blk_partition_add(&d->disk,0,0,4,"scsi-part",NULL)==0,
+			"publish a partition before policy rescans");
+		partition=d->disk.partitions[0];
 		for(size_t i=0;i<sizeof(in);i++)in[i]=(uint8_t)(i^0xa5);
 		memzero(out,sizeof(out));
 		check(blk_write(&d->disk,3,in,sizeof(in))==0,"write through block layer");
@@ -679,6 +757,49 @@ static int scsi_selftest(void){
 		backend.large_capacity=false,backend.fail_io=true;
 		check(blk_read(&d->disk,0,out,sizeof(out))==EIO,"propagate transport error");
 		backend.fail_io=false;
+		backend.write_protected=true;
+		check(scsi_rescan_target(h,0,0)==0&&d->write_protected&&
+			d->write_protected_known&&d->disk.read_only&&
+			d->disk.hardware_read_only&&partition&&partition->read_only&&
+			partition->hardware_read_only,
+			"rescan reports a write-protected LUN");
+		check(blk_write(&d->disk,0,in,sizeof(in))==EROFS,
+			"a write-protected LUN rejects writes");
+		check(partition&&blk_write(partition,0,in,sizeof(in))==EROFS,
+			"a rescan propagates write protection to existing partitions");
+		backend.write_protected=false;
+		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
+			d->write_protected_known&&!d->disk.read_only&&
+			!d->disk.hardware_read_only&&partition&&!partition->read_only,
+			"rescan clears a removed write-protection report");
+		backend.fail_mode_sense=true;
+		check(scsi_rescan_target(h,0,0)==EIO&&d->write_protected&&
+			!d->write_protected_known&&d->disk.read_only&&
+			partition&&partition->read_only,
+			"a failed MODE SENSE is unknown state and denies writes");
+		check(blk_write(&d->disk,0,in,sizeof(in))==EROFS,
+			"unknown mode-sense state rejects writes");
+		backend.fail_mode_sense=false;
+		backend.fail_mode_sense_6_only=true;
+		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
+			d->write_protected_known&&!d->disk.read_only&&
+			partition&&!partition->read_only,
+			"MODE SENSE(10) fallback keeps a writable LUN known");
+		backend.fail_mode_sense_6_only=false;
+		backend.fail_mode_sense_6_only=true;
+		backend.mode_sense_10_short=true;
+		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
+			d->write_protected_known&&!d->disk.read_only,
+			"a short MODE SENSE(10) response is accepted without EIO");
+		backend.mode_sense_10_short=false;
+		backend.fail_mode_sense_6_only=false;
+		backend.fail_mode_sense=false;
+		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
+			d->write_protected_known&&!d->disk.read_only&&
+			partition&&!partition->read_only,
+			"a later successful MODE SENSE restores known writable state");
+		check(blk_write(&d->disk,0,in,sizeof(in))==0,
+			"a LUN without write protection accepts writes again");
 		check(scsi_execute(d,cdb,0,SCSI_DATA_NONE,NULL,0,NULL)==EINVAL,"reject malformed command");
 	}
 	{
@@ -747,6 +868,7 @@ static int scsi_selftest(void){
 		}else check(false,"allocate the UFS MODE SENSE ordering host");
 	}
 	check(backend.commands>=8,"commands reached host transport");
+	scsi_device_put(boot),boot=NULL;
 	scsi_device_put(d),d=NULL;
 	check(scsi_remove_host(h)==0&&!h->registered&&!h->devices,"remove host and unpublish discovered disks");
 	scsi_host_free(h),h=NULL;

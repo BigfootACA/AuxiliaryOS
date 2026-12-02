@@ -78,6 +78,7 @@ static int ufs_qcom_protocol_selftest(void){
 	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE] = { 0x1122334455667788ULL };
 	uint32_t dun_low, dun_high;
 	uint8_t expected_data[8];
+	uint8_t boot_lun;
 	scsi_command command={0};
 	bool flag=false;
 	uint64_t lun_mask=0;
@@ -94,6 +95,26 @@ static int ufs_qcom_protocol_selftest(void){
 	}while(0)
 	if(ran)return result;
 	ran=true;
+	{
+		static scsi_host boot_host={.hostdata=&q,.max_lun=1};
+		static scsi_device boot_device={.host=&boot_host,.lun=UFS_UPIU_BOOT_WLUN_FIRST,.sector_size=512};
+		scsi_command probe={.device=&boot_device};
+		static const uint8_t denied[]={0x04,0x0a,0x2a,0x3b,0x41,0x42,0x89,0x8a,0x93,0xaa,0xff};
+		bool refused=true;
+		q.online=true,q.mcq_inflight=true;
+		for(size_t index=0;index<ARRAY_SIZE(denied);index++){
+			probe.cdb[0]=denied[index];
+			probe.cdb_len=denied[index]<0x20?6:denied[index]<0x80?10:16;
+			if(qcom_ufs_scsi_template.queuecommand(&probe)!=EROFS)refused=false;
+		}
+		check(refused,"boot LUN refuses mutating and unknown CDBs before queue submission");
+		probe.cdb[0]=SCSI_OP_READ_10,probe.cdb_len=10,probe.cdb[8]=1;
+		probe.data=ufs_test_data,probe.data_len=512,probe.direction=SCSI_DATA_TO_DEVICE;
+		check(qcom_ufs_scsi_template.queuecommand(&probe)==EROFS,"boot read refuses outbound DMA");
+		probe.direction=SCSI_DATA_FROM_DEVICE;
+		check(qcom_ufs_scsi_template.queuecommand(&probe)==EBUSY,"valid boot read reaches the busy queue");
+		q.online=false,q.mcq_inflight=false;
+	}
 	check(qcom_ufs_hci_window_valid(0x200U)&&
 	      qcom_ufs_hci_window_valid(0x2000U)&&
 	      !qcom_ufs_hci_window_valid(UFS_REG_UIC_ARG3),
@@ -332,13 +353,58 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==EPROTO,"reject a failed UFS query response code");
 	q.response[6]=0;
 	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,NULL)==EINVAL,"require storage for a read-flag result");
+	check(qcom_ufs_prepare_query_attr(q.request,UFS_QUERY_READ_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,0)==0 &&
+		q.request[0]==UFS_UPIU_QUERY_REQ && q.request[5]==UFS_QUERY_FUNC_READ &&
+		q.request[12]==UFS_QUERY_READ_ATTR && q.request[13]==UFS_QUERY_ATTR_IDN_BOOT_LU_EN &&
+		q.request[14]==0 && q.request[15]==0,
+		"encode a bBootLunEn read attribute UPIU");
+	check(qcom_ufs_prepare_query_attr(q.request,UFS_QUERY_WRITE_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,2)==0 &&
+		q.request[5]==UFS_QUERY_FUNC_WRITE && q.request[12]==UFS_QUERY_WRITE_ATTR &&
+		q.request[16]==0 && q.request[17]==0 && q.request[18]==0 && q.request[19]==2,
+		"encode a restricted bBootLunEn write attribute UPIU");
+	check(qcom_ufs_prepare_query_attr(q.request,UFS_QUERY_WRITE_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,0)==EINVAL &&
+		qcom_ufs_prepare_query_attr(q.request,UFS_QUERY_WRITE_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,3)==EINVAL &&
+		qcom_ufs_prepare_query_attr(q.request,UFS_QUERY_WRITE_ATTR,1,0,0,1)==EINVAL,
+		"reject disabled, invalid and arbitrary UFS attributes");
+	memzero(q.response,QCOM_UFS_UPIU_SIZE);
+	q.response[0]=UFS_UPIU_QUERY_RSP;
+	ufs_test_put_be32(q.response+20,2);
+	check(qcom_ufs_parse_query_attr(q.response,UFS_QUERY_READ_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,&boot_lun)==0 && boot_lun==2,
+		"decode a bBootLunEn readback");
+	check(qcom_ufs_parse_query_attr(q.response,UFS_QUERY_WRITE_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,NULL)==0,
+		"accept a bBootLunEn write response without using its value");
+	ufs_test_put_be32(q.response+20,3);
+	check(qcom_ufs_parse_query_attr(q.response,UFS_QUERY_READ_ATTR,
+		UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,&boot_lun)==EPROTO,
+		"reject an invalid bBootLunEn readback");
 	memzero(ufs_test_report_luns,sizeof(ufs_test_report_luns));
 	ufs_test_put_be32(ufs_test_report_luns,16);
 	ufs_test_report_luns[9]=0;
 	ufs_test_report_luns[17]=31;
 	check(
-		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==0&&lun_mask==(BIT(0)|BIT(31)),
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==0&&
+		lun_mask==(UINT64_C(1)|(UINT64_C(1)<<31)),
 		"decode an underflow-sized REPORT LUNS response"
+	);
+	ufs_test_put_be32(ufs_test_report_luns,24);
+	ufs_test_report_luns[25]=UFS_UPIU_BOOT_WLUN_FIRST;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,32,SCSI_MAX_LUNS,&lun_mask)==0&&
+		lun_mask==(UINT64_C(1)|(UINT64_C(1)<<31)|
+			SCSI_WLUN_BOOT_MASK(UFS_UPIU_BOOT_WLUN_FIRST)),
+		"represent a UFS boot well-known LUN in the report mask"
+	);
+	ufs_test_report_luns[25]=UFS_UPIU_RPMB_WLUN;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,32,SCSI_MAX_LUNS,&lun_mask)==0&&
+		lun_mask==(UINT64_C(1)|(UINT64_C(1)<<31)),
+		"keep RPMB out of ordinary block LUN publication"
 	);
 	check(
 		qcom_ufs_parse_report_luns(ufs_test_report_luns,16,SCSI_MAX_LUNS,&lun_mask)==EPROTO,
