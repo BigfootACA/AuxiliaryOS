@@ -276,15 +276,18 @@ typedef struct block_nvme_concurrent_state{
 	block_nvme_test tests[2];
 	task*workers[2];
 	completion start;
-	nvme_namespace invalid;
-	unsigned launched;
-	bool identities;
+	nvme_namespace*invalid;
+	unsigned launched=0;
+	bool identities=true;
 	int r,code;
 }block_nvme_concurrent_state;
 
 static void block_test_nvme_concurrent_do(block_nvme_concurrent_state*state){
 	static const nvme_id_namespace identify={0};
 	if(cmdline_lookup("blkdev_nvme_test")<0)return;
+	state->invalid=zalloc(sizeof(*state->invalid));
+	check(state->invalid!=NULL,"allocate the invalid NVMe namespace fixture");
+	if(!state->invalid)return;
 	completion_init(&state->start,"nvme-concurrent-start");
 	for(unsigned index=0;index<2U;index++){
 		state->tests[index].disk=blk_disk_get_by_name(index?"nvme0n64":"nvme0n63");
@@ -311,10 +314,10 @@ static void block_test_nvme_concurrent_do(block_nvme_concurrent_state*state){
 		task_yield();
 	}
 	check(state->identities,"keep namespace UUIDs intact during concurrent descriptor DMA and I/O");
-	state->invalid.controller=((nvme_namespace*)state->tests[0].disk->private)->controller;
-	state->invalid.id=UINT32_MAX;
+	state->invalid->controller=((nvme_namespace*)state->tests[0].disk->private)->controller;
+	state->invalid->id=UINT32_MAX;
 	memzero(&state->identity,sizeof(state->identity));
-	state->r=nvme_namespace_read_identity(&state->invalid,&identify,&state->identity);
+	state->r=nvme_namespace_read_identity(state->invalid,&identify,&state->identity);
 	check(state->r!=0&&!state->identity.designator[0],
 		"do not parse descriptor DMA after an unsuccessful NVMe command");
 out:
@@ -324,6 +327,7 @@ out:
 			"preserve NVMe write and read data while namespace descriptors are read");
 	for(unsigned index=0;index<2U;index++)
 		if(state->tests[index].disk)blk_disk_put(state->tests[index].disk);
+	free(state->invalid);
 }
 
 static __attribute__((noinline)) void block_test_nvme_concurrent(void){
