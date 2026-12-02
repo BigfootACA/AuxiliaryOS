@@ -34,7 +34,11 @@ static void irq_note_unhandled(struct irq_desc *d, unsigned int irq, uint64_t hw
 		if (!d->unhandled_reported) {
 			d->unhandled_reported = true;
 			spurious_reported = true;
-			log_warn("unclaimed irq %u (hwirq %" FMT_U64 ")", irq, hwirq);
+			/* A handler finding nothing raced its status; no handler means loss. */
+			if (__atomic_load_n(&d->actions, __ATOMIC_ACQUIRE))
+				log_debug("unclaimed irq %u (hwirq %" FMT_U64 ")", irq, hwirq);
+			else
+				log_warn("unclaimed irq %u (hwirq %" FMT_U64 ")", irq, hwirq);
 		}
 	}
 	if (likely(d->window < IRQ_UNHANDLED_WINDOW))

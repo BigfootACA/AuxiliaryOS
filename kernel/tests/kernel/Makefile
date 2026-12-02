@@ -2,6 +2,7 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/irq-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/log-irq-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/shared-facilities-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/irq-cascade-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/irq-unclaimed-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/kexec-native-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/boot-fdt-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/boot-info-selftest.c.o
