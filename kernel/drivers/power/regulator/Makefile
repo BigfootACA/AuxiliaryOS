@@ -5,6 +5,7 @@ include $(if $(CONFIG_REGULATOR_QCOM),$(TOPDIR)/kernel/drivers/power/regulator/q
 include $(if $(CONFIG_REGULATOR_RK8XX),$(TOPDIR)/kernel/drivers/power/regulator/rk8xx/Makefile)
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_FAN53555),$(O)/kernel/drivers/power/regulator/fan53555.c.o)
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_SY8106A),$(O)/kernel/drivers/power/regulator/sy8106a.c.o)
+target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_AW37503),$(O)/kernel/drivers/power/regulator/aw37503.c.o)
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_RK8XX),$(O)/kernel/drivers/power/regulator/rk8xx/builtin.a)
 target-kernel-drivers-power-regulator += $(O)/kernel/drivers/power/regulator/fixed-regulator.c.o
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)

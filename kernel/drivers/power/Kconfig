@@ -17,6 +17,9 @@ config REGULATOR_FAN53555
 config REGULATOR_SY8106A
 	bool "SY8106A regulator"
 	default y if FULL
+config REGULATOR_AW37503
+	bool "AW37503 LCD bias regulator"
+	default y if FULL
 config RESET_QCOM
 	bool "Qualcomm reset providers"
 	default y if FULL
