@@ -436,7 +436,7 @@ extern int wm_handheld_pause_intent_next(
 	uint32_t intent,bool signal_done,uint32_t*next
 );
 extern bool wm_handheld_pause_recovery_keep(
-	uint32_t intent,bool shell_live
+	uint32_t intent,bool acknowledged,bool shell_live
 );
 extern int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime);
 extern void wm_handheld_pause_recover(wm_state*state);

@@ -140,9 +140,9 @@ __attribute__((weak)) int wm_handheld_pause_intent_next(
 }
 
 __attribute__((weak)) bool wm_handheld_pause_recovery_keep(
-	uint32_t intent,bool shell_live
+	uint32_t intent,bool acknowledged,bool shell_live
 ){
-	(void)intent;(void)shell_live;
+	(void)intent;(void)acknowledged;(void)shell_live;
 	return false;
 }
 
@@ -2598,11 +2598,11 @@ static void test_handheld_pause_intents(void){
 		"resume journals intent before sending SIGCONT");
 	check(wm_handheld_pause_intent_next(3,true,&next)==0&&!next,
 		"resume journal clears only after SIGCONT succeeds");
-	check(!wm_handheld_pause_recovery_keep(2,true)&&
+	check(!wm_handheld_pause_recovery_keep(2,false,true)&&
 		wm_handheld_pause_recovery_keep(
-			2|UINT32_C(0x80000000),true)&&
-		!wm_handheld_pause_recovery_keep(2,false)&&
-		!wm_handheld_pause_recovery_keep(3,true),
+			2,true,true)&&
+		!wm_handheld_pause_recovery_keep(2,true,false)&&
+		!wm_handheld_pause_recovery_keep(3,true,true),
 		"recovery keeps only an acknowledged live pause and resumes pending ownership");
 }
 

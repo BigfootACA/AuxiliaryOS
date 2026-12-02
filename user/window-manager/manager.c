@@ -76,12 +76,10 @@ int wm_handheld_pause_intent_next(
 }
 
 bool wm_handheld_pause_recovery_keep(
-	uint32_t intent,bool shell_live
+	uint32_t intent,bool acknowledged,bool shell_live
 ){
 	return shell_live&&
-		(intent&WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED)&&
-		((intent&~WM_HANDHELD_PAUSE_INTENT_ACKNOWLEDGED)==
-			WM_HANDHELD_PAUSE_INTENT_PAUSED);
+		acknowledged&&intent==WM_HANDHELD_PAUSE_INTENT_PAUSED;
 }
 
 
@@ -214,8 +212,10 @@ void wm_handheld_pause_recover(wm_state*state){
 		if(owner_live&&(group=getpgid(entry.owner_pid))!=entry.process_group)continue;
 		if(owner_live&&entry.shell_owner_pid>0&&
 			getpgid(entry.shell_owner_pid)==entry.process_group)continue;
-		keep=wm_handheld_pause_recovery_keep(entry.intent,shell_live);
-		if(!keep&&(entry.intent!=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING||!shell_live)){
+		keep=wm_handheld_pause_recovery_keep(
+			entry.intent,entry.acknowledged,shell_live
+		);
+		if(!keep&&!(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING&&shell_live)){
 			if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
 				aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
 			continue;
