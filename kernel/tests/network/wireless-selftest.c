@@ -541,6 +541,12 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	CHECK(!wireless_peer_group_rekey(peer));
 	CHECK(!selftest_wait_completion(&peer->group_done));
 	CHECK(!memcmp(local->keys[0].conf.key,peer->key.conf.key,16));
+	/* An M3 resent with a higher counter after a lost M4 is answered again, keys unchanged. */
+	completion_init(&peer->handshake_retry_done,"hwsim-handshake-retry");
+	unsigned retries=peer->msg4_retries;
+	CHECK(!wireless_peer_resend_m3(peer));
+	CHECK(!selftest_wait_completion(&peer->handshake_retry_done)&&peer->msg4_retries==retries+1);
+	CHECK(!memcmp(local->keys[0].conf.key,peer->key.conf.key,16));
 	/* One failure is reported and the link stays. */
 	CHECK(!tkip_mic_failure(hw,tsc+1));
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));

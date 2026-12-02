@@ -56,4 +56,6 @@ extern int wireless_peer_forge_m1(struct wireless_peer*peer);
 extern int wireless_peer_group_rekey(struct wireless_peer*peer);
 /* A four-way PTK rekey; rekey_done completes once a protected M4 arrives. */
 extern int wireless_peer_ptk_rekey(struct wireless_peer*peer);
+/* Resends M3 with a higher counter, as an AP does after losing M4. */
+extern int wireless_peer_resend_m3(struct wireless_peer*peer);
 #endif

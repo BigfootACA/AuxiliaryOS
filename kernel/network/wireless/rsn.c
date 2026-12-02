@@ -605,8 +605,15 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		if(!cmp){
 			if(s->phase==RSN_READY&&!memcmp(counter,s->m3_replay,8))r=rsn_reply(d,s->ptk,0x308,counter,false);
 			else return;
+		}else if(!pending){
+			/* An AP that lost M4 resends M3 with a higher counter: answer it, keys unchanged. */
+			if(s->phase!=RSN_READY)return;
+			r=rsn_reply(d,s->ptk,0x308,counter,false);
+			if(!r){
+				memcpy(s->replay,counter,8);
+				memcpy(s->m3_replay,counter,8);
+			}
 		}else{
-			if(!pending)return;
 			bool rekey=s->rekey;
 			r=rsn_key_data(d,s->tptk,frame,length,true,rekey);
 			if(!r)r=rsn_reply(d,s->tptk,0x308,counter,false);

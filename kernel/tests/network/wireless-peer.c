@@ -270,6 +270,14 @@ int wireless_peer_ptk_rekey(struct wireless_peer*p){
 	return peer_send_eapol(p,0x008a);
 }
 
+int wireless_peer_resend_m3(struct wireless_peer*p){
+	if(!p||!p->handshake||p->handshake_stage!=3)
+		return EINVAL;
+	p->replay[7]++;
+	memcpy(p->m3_replay,p->replay,sizeof(p->m3_replay));
+	return peer_send_eapol(p,0x13ca);
+}
+
 static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,bool protected){
 	const uint8_t*k=frame+18;
 	if(!p->secure||len<113||len>512||k[0]!=2||peer_be16(frame+16)!=len-18||
