@@ -91,6 +91,15 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		r=EOVERFLOW;
 		goto out;
 	}
+	if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
+		uint64_t blocks;
+		if(b->op==BIO_SECURE_ERASE||!d->discard_supported){r=ENOTSUP;goto out;}
+		if(unlikely(b->sector%ratio||b->bytes%sector_size)){r=EINVAL;goto out;}
+		blocks=b->bytes/sector_size;
+		if(unlikely(blocks>UINT32_MAX)){r=E2BIG;goto out;}
+		r=scsi_unmap(d,b->sector/ratio,(uint32_t)blocks);
+		goto out;
+	}
 	max_bytes=(size_t)d->host->max_sectors*BLOCK_SECTOR_SIZE;
 	max_bytes-=max_bytes%sector_size;
 	if(b->crypt_ctx){

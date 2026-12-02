@@ -28,6 +28,13 @@ bool blk_raw_write_is_unprotected(gendisk*disk,void*token){
 	return unprotected;
 }
 
+static bool raw_transaction_match(
+	gendisk*root,gendisk*disk,void*owner,void*token
+){
+	return root->transaction_owner&&root->transaction_owner==owner&&
+		root->transaction_disk==disk&&root->transaction_raw_token==token;
+}
+
 bool blk_raw_write_protected(gendisk*disk){
 	gendisk*root=whole_disk(disk);
 	bool protected;
@@ -44,13 +51,18 @@ static int raw_begin(
 	gendisk*disk,void*token,void*owner,bool erase,bool*took_lock
 ){
 	gendisk*root=whole_disk(disk);
+	uint64_t generation;
+	bool nested,foreign;
 	int r;
 	if(!root||!took_lock)RET(EINVAL);
 	*took_lock=false;
-	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
-		root->transaction_disk==disk&&root->transaction_raw_token==token;
-	if(root->transaction_owner&&!nested)RET(EBUSY);
 	if(!token)RET(EINVAL);
+	spinlock_lock(&root->claim_lock);
+	nested=raw_transaction_match(root,disk,owner,token);
+	generation=root->transaction_generation;
+	foreign=root->transaction_owner&&!nested;
+	spinlock_unlock(&root->claim_lock);
+	if(foreign)RET(EBUSY);
 	if((r=blk_disk_enter_io(root)))return r;
 	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
 	if(!nested){
@@ -61,20 +73,26 @@ static int raw_begin(
 	else if(!blk_disk_media_present(disk))r=ENOMEDIUM;
 	else{
 		bool allowed=blk_raw_write_while_mounted_allowed();
+		bool current_nested;
 		spinlock_lock(&root->claim_lock);
-		if(root->rescan_active||root->shared_claim_count)r=EBUSY;
-		else if(owner==token&&root->partition_editor==token){
+		current_nested=raw_transaction_match(root,disk,owner,token)&&
+			root->transaction_generation==generation;
+		if(nested&&!current_nested)r=EBUSY;
+		else if(!nested&&root->transaction_owner)r=EBUSY;
+		else if(root->rescan_active||root->shared_claim_count)r=EBUSY;
+		else if(!current_nested&&owner==token&&root->partition_editor==token){
 			root->raw_owner=token;
 			root->raw_claim_token=token;
 			r=0;
 		}else if(root->claim_holder){
 			if(root->claim_holder!=token||root->raw_owner!=token||
 				(root->raw_claim_token&&root->raw_claim_token!=token)||
-				(nested&&root->transaction_raw_token&&root->transaction_raw_token!=token))r=EBUSY;
-			else if(nested&&root->transaction_raw_writers==UINT_MAX)r=EOVERFLOW;
+				(current_nested&&root->transaction_raw_token!=token))r=EBUSY;
+			else if(root->claim_count==UINT_MAX||
+				(current_nested&&root->transaction_raw_writers==UINT_MAX))r=EOVERFLOW;
 			else{
 				root->claim_count++;
-				if(nested)root->transaction_raw_writers++;
+				if(current_nested)root->transaction_raw_writers++;
 				r=0;
 			}
 		}else if(allowed){
@@ -87,11 +105,11 @@ static int raw_begin(
 			root->claim_holder=token;
 			root->claim_count=1;
 			root->raw_owner=token;
-			if(!nested)root->raw_claim_token=token;
+			if(!current_nested)root->raw_claim_token=token;
 			else root->transaction_raw_token=token;
 			root->raw_write_claim=root->partition_editor!=token;
 			root->raw_write_unprotected=allowed;
-			if(nested)root->transaction_raw_writers=1;
+			if(current_nested)root->transaction_raw_writers=1;
 			r=0;
 		}
 		spinlock_unlock(&root->claim_lock);
@@ -129,11 +147,10 @@ void blk_raw_write_end_owner(
 	bool claim;
 	bool warn;
 	if(!root||!token)return;
-	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
-		root->transaction_disk==disk&&root->transaction_raw_token==token;
-	bool transaction_writer=nested;
+	bool transaction_writer;
 	bool wake_writers=false;
 	spinlock_lock(&root->claim_lock);
+	transaction_writer=raw_transaction_match(root,disk,owner,token);
 	claim=root->raw_write_claim;
 	warn=root->raw_owner!=token||
 		(claim&&(root->claim_holder!=token||!root->claim_count));
@@ -181,41 +198,34 @@ int blk_transaction_begin(gendisk*disk,void*owner,sector_t start,sector_t count)
 		mutex_unlock(&root->raw_io_lock);
 		return r;
 	}
-	spinlock_lock(&root->claim_lock);
-	if(root->transaction_owner)r=EBUSY;
-	else root->transaction_owner=owner,root->transaction_disk=disk,
-		root->transaction_raw_token=owner,root->transaction_raw_writers=0,
-		root->raw_claim_token=owner,
-		root->transaction_start=absolute,
-		root->transaction_count=count;
-	spinlock_unlock(&root->claim_lock);
-	if(r){
-		blk_release_range(disk,owner,start,count);
-		mutex_unlock(&root->raw_io_lock);
-		return r;
-	}
-	if(blk_disk_enter_io(root))goto undo;
+	if((r=blk_disk_enter_io(root)))goto unwind_claim;
 	root_entered=true;
 	if(disk!=root){
-		if(blk_disk_enter_io(disk))goto undo;
+		if((r=blk_disk_enter_io(disk)))goto unwind_root;
 		disk_entered=true;
 	}
-	return 0;
-undo:
 	spinlock_lock(&root->claim_lock);
-	root->transaction_owner=NULL;
-	root->transaction_disk=NULL;
-	root->transaction_raw_token=NULL;
-	root->transaction_raw_writers=0;
-	root->raw_claim_token=NULL;
-	root->transaction_start=0;
-	root->transaction_count=0;
+	if(root->transaction_owner)r=EBUSY;
+	else{
+		root->transaction_owner=owner;
+		root->transaction_disk=disk;
+		root->transaction_raw_token=owner;
+		root->transaction_raw_writers=0;
+		root->raw_claim_token=owner;
+		root->transaction_start=absolute;
+		root->transaction_count=count;
+		root->transaction_generation++;
+		r=0;
+	}
 	spinlock_unlock(&root->claim_lock);
-	blk_release_range(disk,owner,start,count);
+	if(!r)return 0;
 	if(disk_entered)blk_disk_exit_io(disk);
+	unwind_root:
 	if(root_entered)blk_disk_exit_io(root);
+	unwind_claim:
+	blk_release_range(disk,owner,start,count);
 	mutex_unlock(&root->raw_io_lock);
-	return ENODEV;
+	return r;
 }
 
 int blk_transaction_end(gendisk*disk,void*owner){

@@ -133,6 +133,24 @@ static void scsi_disk_update_policy(scsi_device*d,bool write_protected,bool know
 	blk_disk_notify_policy_change(disk);
 }
 
+static void scsi_disk_update_capacity(
+	scsi_device*d,uint64_t capacity,uint32_t sector_size
+){
+	uint64_t ratio=sector_size/BLOCK_SECTOR_SIZE;
+	__atomic_store_n(&d->logical_blocks,capacity,__ATOMIC_RELAXED);
+	__atomic_store_n(&d->sector_size,sector_size,__ATOMIC_RELAXED);
+	d->disk.capacity=capacity*ratio;
+	d->disk.logical_block_size=sector_size;
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
+		gendisk*partition=d->disk.partitions[i];
+		sector_t available;
+		if(!partition)continue;
+		available=partition->start_sector<d->disk.capacity?
+			d->disk.capacity-partition->start_sector:0;
+		partition->capacity=MIN(partition->partition_capacity,available);
+	}
+}
+
 typedef struct scsi_scan_target_state{
 	scsi_host*host;
 	unsigned target,lun;
@@ -348,10 +366,7 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	}
 	if((r=mutex_lock(&d->disk.partition_lock))!=0)goto done;
 	if((r=mutex_lock(&d->disk.raw_io_lock))!=0)goto unlock_partitions;
-	d->logical_blocks=capacity;
-	d->sector_size=sector_size;
-	d->disk.capacity=capacity*ratio;
-	d->disk.logical_block_size=sector_size;
+	scsi_disk_update_capacity(d,capacity,sector_size);
 	r=d->boot_lun?0:scsi_mode_sense_write_protected(d,&write_protected);
 	if(r)write_protected=true;
 	if(d->boot_lun)write_protected=true;
