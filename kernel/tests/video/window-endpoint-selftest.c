@@ -370,24 +370,27 @@ void test_window_endpoint_property(void){
 	for(size_t index=0;index<output_count;index++){
 		uint64_t id=0;
 		int32_t status=0;
-		ipcbus_writer writer;
+		ipcbus_writer*writer=malloc(sizeof(*writer));
 		const void*data=NULL;
 		size_t length=0;
+		window_endpoint_check(writer!=NULL,"allocate an endpoint property writer");
+		if(!writer)continue;
 		strlcpy(outputs[index].path,outputs[index].window->path,sizeof(outputs[index].path));
 		window_endpoint_check(
 			window_endpoint_property(outputs[index].path,&id)&&id==outputs[index].record.id,
 			"DisplayEndpointId names the window's actual display endpoint"
 		);
-		ipcbus_writer_init(&writer,NULL,0);
-		ipcbus_write_int(&writer,(int64_t)id);
-		if(!ipcbus_writer_finish(&writer,&data,&length))
+		ipcbus_writer_init(writer,NULL,0);
+		ipcbus_write_int(writer,(int64_t)id);
+		if(!ipcbus_writer_finish(writer,&data,&length))
 			window_endpoint_check(
 				ipcbus_kproperty_write(outputs[index].path,"DisplayEndpointId",data,
 					length,0,&status)==EACCES,
 				"DisplayEndpointId rejects writes"
 			);
 		else window_endpoint_check(false,"encode a DisplayEndpointId write");
-		ipcbus_writer_fini(&writer);
+		ipcbus_writer_fini(writer);
+		free(writer);
 		window_endpoint_check(
 			outputs[index].window->index!=(unsigned)outputs[index].record.id,
 			"window slot is not used as a display endpoint id"
