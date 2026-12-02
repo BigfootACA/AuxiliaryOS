@@ -105,7 +105,7 @@ static int probe_check(device*dev){
 		if(data->reported_peer.node!=selected.node||of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&selected)){
 			uint64_t tx,rx;
 			gh_rm_dt_caps(&dev->of,&tx,&rx);
-			dev_info(dev,"RM candidate TX=0x%llx RX=0x%llx",(unsigned long long)tx,(unsigned long long)rx);
+			dev_dbg(dev,"RM candidate TX=0x%llx RX=0x%llx",(unsigned long long)tx,(unsigned long long)rx);
 			dev_info(dev,"RM candidate superseded by %s; HVC not issued, RM reply unavailable",
 				fdt_get_name(of_node_get_fdt(&selected),selected.node,NULL));
 			data->reported_peer=selected;
@@ -295,9 +295,9 @@ static int validate_candidate(of_node*node,void*opaque){
 	gh_rm_init(&data->rm,&io,data);
 	uint16_t vmid;
 	result=gh_rm_query_vmid(&data->rm,&vmid);
-	dev_info(dev,"RM candidate TX=0x%llx RX=0x%llx GET_VMID: %s",
+	dev_dbg(dev,"RM candidate TX=0x%llx RX=0x%llx GET_VMID: %s",
 		(unsigned long long)data->tx,(unsigned long long)data->rx,result?strerror(result):"validated");
-	dev_info(dev,"RM candidate TX HVC valid=%u raw=0x%llx RX HVC valid=%u raw=0x%llx RM error valid=%u raw=0x%x",
+	dev_dbg(dev,"RM candidate TX HVC valid=%u raw=0x%llx RX HVC valid=%u raw=0x%llx RM error valid=%u raw=0x%x",
 		data->tx_status.valid,(unsigned long long)data->tx_status.raw,
 		data->rx_status.valid,(unsigned long long)data->rx_status.raw,
 		data->rm.reply_error_valid,data->rm.reply_error);
@@ -408,7 +408,7 @@ static int rm_diagnostic(bool allocate,bool inventory){
 			for(unsigned j=0;j<i;j++)if(items[j].partner==r->partner)seen=true;
 			if(!seen&&r->partner&&r->partner!=UINT16_MAX&&r->partner!=vmid)
 				log_info("RM reports peer VMID %u",r->partner);
-			log_info("own resource type=%u label=%u partner=%u cap=0x%llx irq=%u base=0x%llx size=0x%llx",
+			log_debug("own resource type=%u label=%u partner=%u cap=0x%llx irq=%u base=0x%llx size=0x%llx",
 				r->type,r->label,r->partner,(unsigned long long)r->cap,r->irq,
 				(unsigned long long)r->base,(unsigned long long)r->size);
 			if(r->type==4)cpus++;

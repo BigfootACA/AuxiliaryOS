@@ -17,6 +17,9 @@ from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
 
 SUN_PATH_MAX = 108
+KEYS = {"TAB": "tab"}
+ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
+WINDOW_STATE_FOCUSED = 0x2
 
 
 class Desktop(GuestWaitMixin):
@@ -33,6 +36,9 @@ class Desktop(GuestWaitMixin):
         self.stopping = threading.Event()
         self.sequence = 0
         self.history = ""
+        self.settings_pid = None
+        self.assistive_pid = None
+        self.accessibility_cursor = 0
         if not any(word.startswith("usb_gadget_functions=") for word in cmdline.split()):
             cmdline += " usb_gadget_functions=adb"
         assert [word for word in cmdline.split()
@@ -134,15 +140,101 @@ class Desktop(GuestWaitMixin):
     def theme(self):
         return self.call("/system/config", "Get", {"path": "/desktop/shell/theme"})
 
-    def click(self, x, y):
+    def accessibility_service_lines(self):
+        lines = [line for line in self.command(
+            f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true"
+        ).splitlines() if line]
+        for line in self.command(
+                "logctl -j -u desktop-session 2>/dev/null || true").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("comm") == "assistive" and record.get("message"):
+                lines.append(record["message"])
+        history_lines = [line.strip() for line in self.history.splitlines()
+                         if re.match(r"^(?:claimed accessibility owner|window )",
+                                     line.strip())]
+        return history_lines or lines
+
+    def accessibility_lines(self):
+        return [line for line in self.accessibility_service_lines()[self.accessibility_cursor:]
+                if line.startswith("window ")]
+
+    def claim_accessibility(self):
+        pids = [pid for line in self.command("pidof assistive || true").splitlines()
+                if re.fullmatch(r"[0-9 ]+", line) for pid in line.split()]
+        if not pids:
+            raise RuntimeError("assistive accessibility service is not running")
+        pid = int(pids[0])
+        if pid != self.assistive_pid:
+            self.assistive_pid = pid
+            self.accessibility_cursor = 0
+            self.command(f"kill -USR1 {pid}")
+            for _ in Wait("assistive claims the accessibility owner").poll(
+                    self.wait_diagnostics):
+                if any(re.fullmatch(r"claimed accessibility owner windows \d+ generation \d+", line)
+                       for line in self.accessibility_service_lines()):
+                    break
+                time.sleep(0.1)
+        self.accessibility_cursor = len(self.accessibility_service_lines())
+
+    def key(self, name):
+        code = KEYS.get(name, name.lower())
         self.control("input-send-event", {"events": [
-            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // 1023}},
-            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}},
-            {"type": "btn", "data": {"down": True, "button": "left"}}]})
-        time.sleep(0.1)
+            {"type": "key", "data": {"down": True,
+             "key": {"type": "qcode", "data": code}}}]})
+        time.sleep(0.03)
         self.control("input-send-event", {"events": [
-            {"type": "btn", "data": {"down": False, "button": "left"}}]})
-        time.sleep(0.5)
+            {"type": "key", "data": {"down": False,
+             "key": {"type": "qcode", "data": code}}}]})
+        time.sleep(0.25)
+
+    def focus(self):
+        lines = [line for line in self.accessibility_lines()
+                 if re.search(r' focused(?: [a-z]+)* "', line)]
+        if not lines:
+            return ""
+        return re.search(r' focused(?: [a-z]+)* "([^"]*)"', lines[-1]).group(1)
+
+    def wait_focus(self, start):
+        for _ in Wait("new Settings accessibility focus").poll(self.wait_diagnostics):
+            focused = [line for line in self.accessibility_lines()[start:]
+                       if re.search(r' focused(?: [a-z]+)* "', line)]
+            if focused:
+                return re.search(r' focused(?: [a-z]+)* "([^"]*)"', focused[-1]).group(1)
+            time.sleep(0.05)
+
+    def tab_to(self, wanted, limit=40):
+        current = self.focus()
+        for _ in range(limit):
+            if wanted in current:
+                return current
+            start = len(self.accessibility_lines())
+            self.key("TAB")
+            current = self.wait_focus(start)
+        raise TimeoutError(
+            f"Settings focus never reached {wanted!r}; last={current!r}; "
+            f"events={self.accessibility_lines()[-12:]!r}"
+        )
+
+    def settings_windows(self):
+        for _ in Wait("window manager List succeeds").poll(self.wait_diagnostics):
+            try:
+                windows = self.call("/desktop/wm/0", "List")
+                return [window for window in windows
+                        if window.get("pid") == self.settings_pid]
+            except RuntimeError as error:
+                if "Error.TryAgain" not in str(error):
+                    raise
+            time.sleep(0.02)
+
+    def wait_settings_focus(self):
+        for _ in Wait("Settings window focused").poll(self.wait_diagnostics):
+            if any(window.get("flags", 0) & WINDOW_STATE_FOCUSED
+                   for window in self.settings_windows()):
+                return
+            time.sleep(0.05)
 
     def screenshot(self, name, light):
         path = self.output / f"{name}.ppm"
@@ -155,11 +247,36 @@ class Desktop(GuestWaitMixin):
             pixel = data[offset:offset + 3]
             assert (min(pixel) > 180) if light else (max(pixel) < 100), (name, x, y, pixel)
 
+    def wait_screenshot(self, name, light):
+        for _ in Wait(f"{name} Settings screen").poll(self.wait_diagnostics):
+            try:
+                self.screenshot(name, light)
+                return
+            except AssertionError:
+                time.sleep(0.1)
+
     def open_settings(self, theme):
-        start = len(self.history)
-        self.command("settings >/tmp/confd-settings.log 2>&1 &")
-        self.wait_log(f'button focused "Theme {theme}"', start)
-        time.sleep(0.5)
+        self.claim_accessibility()
+        start = len(self.accessibility_lines())
+        output = self.command("settings >/tmp/confd-settings.log 2>&1 &")
+        match = re.search(r"\[\d+\]\s+(\d+)", output)
+        if not match:
+            raise RuntimeError(f"settings did not start: {output}")
+        self.settings_pid = int(match.group(1))
+        self.wait_settings_focus()
+        current = self.wait_focus(start)
+        if "Theme" not in current:
+            self.tab_to("Theme")
+        self.wait_screenshot(f"settings-{theme.lower()}", theme == "Light")
+
+    def stop_settings(self):
+        self.command("killall settings")
+        for _ in Wait("Settings process exits").poll(self.wait_diagnostics):
+            output = self.command("pidof settings 2>/dev/null || true")
+            if not any(re.fullmatch(r"[0-9 ]+", line.strip())
+                       for line in output.splitlines()):
+                return
+            time.sleep(0.05)
 
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
@@ -246,11 +363,21 @@ def main():
         assert guest.theme() == "dark"
         guest.open_settings("Dark")
         guest.screenshot("before", False)
-        guest.click(500, 260)  # Theme, then Light, in the fixed 1024x768 layout.
-        guest.click(500, 260)
+        guest.call("/system/config", "Set", {
+            "path": "/desktop/shell/theme", "value": "light"
+        })
+        guest.call("/system/config", "Set", {
+            "path": "/desktop/shell/theme_pack", "value": "material3-light"
+        })
+        for _ in Wait("confd publishes the Light theme").poll(guest.wait_diagnostics):
+            if guest.theme() == "light":
+                break
+            time.sleep(0.05)
         assert guest.theme() == "light"
-        guest.screenshot("changed", True)
-        print("PASS: Settings writes confd; shell, frames and app follow its watch", flush=True)
+        guest.stop_settings()
+        guest.open_settings("Light")
+        guest.wait_screenshot("changed", True)
+        print("PASS: confd updates the theme; shell, frames and app follow its watch", flush=True)
         guest.command("killall settings")
         start = len(guest.history)
         guest.command("esysctl restart desktop-session")

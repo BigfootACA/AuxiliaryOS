@@ -27,7 +27,7 @@ static int notify(gh_rm*rm){
 			log_error("memory notification 0x%08x seq=%u bytes=%zu result=%d",m->id,m->sequence,m->size,result);
 			return result;
 		}
-		log_info("memory notification 0x%08x VM %u parcel=0x%x tag=0x%x",note.id,note.vmid,note.handle,note.tag);
+		log_debug("memory notification 0x%08x VM %u parcel=0x%x tag=0x%x",note.id,note.vmid,note.handle,note.tag);
 		for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)
 			if(vm->vmid==note.vmid&&vm->memory_changed)vm->memory_changed(vm,&note);
 		return 0;
@@ -45,7 +45,7 @@ static int notify(gh_rm*rm){
 		return result;
 	}
 	for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==vmid){
-		if(rm->message.id==GH_RM_VM_STATUS)log_info("VM %u status=%u",vmid,status);
+		if(rm->message.id==GH_RM_VM_STATUS)log_debug("VM %u status=%u",vmid,status);
 		else log_info("VM %u exited type=%u reason-bytes=%u",vmid,gh_get_le16(m->data+2),gh_get_le32(m->data+4));
 		if(m->id==GH_RM_VM_EXITED&&vm->status>=GH_VM_RESETTING)continue;
 		vm->status=status;
@@ -80,7 +80,7 @@ static int route_packet(gh_rm*rm,const uint8_t*packet,size_t length,bool expecte
 	uint32_t packet_id=gh_get_le32(packet+4);
 	if(type==3&&!known_notification(packet_id)){
 		rm->dropped++;
-		log_info("drop unknown notification 0x%08x seq=%u fragments=%u",packet_id,packet_sequence,count);
+		log_debug("drop unknown notification 0x%08x seq=%u fragments=%u",packet_id,packet_sequence,count);
 		if(count){
 			rm->note_ignoring=true;
 			rm->note_sequence=packet_sequence;

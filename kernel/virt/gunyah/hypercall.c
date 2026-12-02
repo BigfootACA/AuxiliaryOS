@@ -129,8 +129,10 @@ int gh_hyp_run(const gh_hyp*hyp,uint64_t cap,const uint64_t resume[3],gh_run_rep
 	}
 	int result=gh_hyp_error(res.a0);
 	if(!result)*reply=(gh_run_reply){.state=res.a1,.data={hyp->legacy?res.a3:res.a2,hyp->legacy?res.a4:res.a3,hyp->legacy?res.a5:res.a4}};
-	if(result||res.a1==0x100)log_info("gunyah RUN cap=0x%llx raw=0x%llx state=0x%llx result=%d",
+	if(result)log_error("gunyah RUN cap=0x%llx raw=0x%llx state=0x%llx result=%d",
 		(unsigned long long)cap,(unsigned long long)res.a0,(unsigned long long)res.a1,result);
+	else if(res.a1==0x100)log_debug("gunyah RUN cap=0x%llx raw=0x%llx state=0x%llx result=0",
+		(unsigned long long)cap,(unsigned long long)res.a0,(unsigned long long)res.a1);
 	return result;
 }
 

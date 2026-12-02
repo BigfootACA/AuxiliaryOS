@@ -234,7 +234,7 @@ static int alloc_memory(void*backend,size_t size){
 		vm->size+=bytes;
 	}
 	vm->accessible=true;
-	log_info("VM %u allocated %zu scattered order-0 pages in %u physical extents",vm->record.vmid,
+	log_debug("VM %u allocated %zu scattered order-0 pages in %u physical extents",vm->record.vmid,
 		(size_t)(size/PAGE_SIZE),vm->extent_count);
 	return 0;
 }
@@ -306,7 +306,7 @@ static int share_memory(gh_vm*vm,bool lend){
 		for(unsigned j=0;j<i;j++)if(vm->extents[j].size==vm->extents[i].size)count++;
 		if(count)continue;
 		for(unsigned j=i;j<entries;j++)if(vm->extents[j].size==vm->extents[i].size)count++;
-		log_info("RM parcel entry size=0x%zx count=%u",vm->extents[i].size,count);
+		log_debug("RM parcel entry size=0x%zx count=%u",vm->extents[i].size,count);
 	}
 	vm->accessible=!lend;
 	int result=assign(vm,false);
@@ -432,7 +432,10 @@ static int resources(gh_vm*vm){
 		if(r->type==4){
 			uint32_t virq=gh_get_le32(reply+4+i*44+24);
 			result=vm->host->ops->irq_create(vm->host->data,virq,wake_irq,r,&r->irq);
-			log_info("VM %u vCPU %u wake hwirq %u setup result=%d",vm->record.vmid,r->label,virq,result);
+			if(result)log_error("VM %u vCPU %u wake hwirq %u setup result=%d",vm->record.vmid,
+				r->label,virq,result);
+			else log_debug("VM %u vCPU %u wake hwirq %u setup result=0",vm->record.vmid,
+				r->label,virq);
 			if(result){if(result==EOWNERDEAD)break_vm(vm);goto done;}
 			r->mapped=true;
 		}
