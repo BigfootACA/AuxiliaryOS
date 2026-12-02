@@ -93,8 +93,15 @@ static void check_call(uint32_t nr,bool internal,uint32_t target,
 
 int main(void){
 	const uint32_t args[]={11,22,33,44,55,66};
+	const uint32_t scalar_args[]={11,22,33,0x10203040,0x50607080,0x90a0b0c0};
+	const uint32_t offset_args[]={11,22,33,0x10203040,0x50607080,0x90a0b0c0};
+	const uint32_t offset_expected[]={11,22,33,0,0x10203040,0x50607080};
 	check_call(327,true,65600,args,args);
 	check_call(3,false,3,args,args);
+	check_call(180,false,180,scalar_args,scalar_args);
+	check_call(181,false,181,scalar_args,scalar_args);
+	check_call(361,false,69,offset_args,offset_expected);
+	check_call(362,false,70,offset_args,offset_expected);
 	printf("ARM entry ABI: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

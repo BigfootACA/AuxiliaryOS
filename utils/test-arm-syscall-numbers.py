@@ -19,6 +19,20 @@ def arm_includes(source):
 
 
 def legacy_decoder(parent):
+    arm_number = parent / "kernel/task/syscall/arm-number.h"
+    if arm_number.exists():
+        text = arm_number.read_text()
+        match = re.search(
+            r"static uint32_t arm_eabi_syscall_number\(uint32_t nr\)\n"
+            r"\{.*?\n\}",
+            text,
+            re.S,
+        )
+        if match:
+            return ("typedef uint32_t uintn_t;\n"
+                    "#include<arch/arm/arm-syscall-nr.h>\n" +
+                    match[0].replace("arm_eabi_syscall_number(",
+                                     "parent_number("))
     entry = (parent / "kernel/task/syscall/entry.c").read_text()
     match = re.search(
         r"#if defined\(HAVE_cpu_context_arm\)\n"
@@ -61,7 +75,7 @@ def arm32_registrations(source, build):
         flags = [
             f.replace(str(checkout), str(source), 1)
             if f.startswith(f"-I{checkout}/") else f
-            for f in flags if f != "-MMD"
+            for f in flags if f not in ("-MMD", "-MP")
         ]
         listing = subprocess.check_output(
             [compiler, "-E", "-P"] + flags +
@@ -92,7 +106,7 @@ def arm32_entry_test(source, build, output, cc, runner, sysroot):
     flags = [
         f.replace(str(checkout), str(source), 1)
         if f.startswith(f"-I{checkout}/") else f
-        for f in flags if f != "-MMD"
+        for f in flags if f not in ("-MMD", "-MP")
     ]
     # The harness links against the distribution ARM32 libc, so compile the
     # production entry with that ABI instead of the kernel's soft-float flags.
@@ -301,8 +315,10 @@ int main(void)
     flags = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
     obj = output / "parent-number.o"
     binary = output / "arm-syscall-numbers"
-    subprocess.run(cc + flags + arm_includes(parent) +
-                   ["-c", str(oracle), "-o", str(obj)], check=True)
+    subprocess.run(cc + flags + arm_includes(parent) + [
+        "-I" + str(parent / "kernel/task/syscall"),
+        "-c", str(oracle), "-o", str(obj),
+    ], check=True)
     subprocess.run(
         cc + flags + arm_includes(source) + [
             "-I" + str(source / "kernel/task/syscall"), "-I" + str(table_dir),

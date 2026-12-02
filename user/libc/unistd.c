@@ -34,6 +34,10 @@
 #include<sys/utsname.h>
 #include<sys/uio.h>
 
+#if defined(__arm__)
+#include<arm-syscall-nr.h>
+#endif
+
 #if WORD_SIZE==4
 #define SYS_dup        23
 #define SYS_dup3       24
@@ -82,7 +86,11 @@
 #define SYS_fchdir     50
 #define SYS_chroot     51
 #define SYS_readlinkat 332
+#if defined(__arm__)
+#define SYS_newfstatat ARM_EABI_SYSCALL(327)
+#else
 #define SYS_newfstatat 327
+#endif
 #define SYS_fstat      80
 #define SYS_nanosleep  101
 #define SYS_kill       129
@@ -305,7 +313,10 @@ ssize_t pwrite(int fd,const void*buf,size_t len,off_t off){
 }
 
 ssize_t preadv(int fd,const struct iovec*iov,int iovcnt,off_t off){
-#if WORD_SIZE==4
+#if defined(__arm__)
+	return sysret(syscall(SYS_preadv,fd,(uintn_t)iov,iovcnt,
+		(uint32_t)off,(uint32_t)((uint64_t)off>>32),0));
+#elif WORD_SIZE==4
 	return sysret(syscall(SYS_preadv,fd,(uintn_t)iov,iovcnt,0,
 		(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
 #else
@@ -314,7 +325,10 @@ ssize_t preadv(int fd,const struct iovec*iov,int iovcnt,off_t off){
 }
 
 ssize_t pwritev(int fd,const struct iovec*iov,int iovcnt,off_t off){
-#if WORD_SIZE==4
+#if defined(__arm__)
+	return sysret(syscall(SYS_pwritev,fd,(uintn_t)iov,iovcnt,
+		(uint32_t)off,(uint32_t)((uint64_t)off>>32),0));
+#elif WORD_SIZE==4
 	return sysret(syscall(SYS_pwritev,fd,(uintn_t)iov,iovcnt,0,
 		(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
 #else

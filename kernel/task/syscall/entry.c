@@ -262,10 +262,16 @@ intn_t syscall_dispatch_arm_eabi(
 	uint32_t nr,uintn_t a0,uintn_t a1,uintn_t a2,
 	uintn_t a3,uintn_t a4,uintn_t a5
 ){
+	uintn_t args[]={a0,a1,a2,a3,a4,a5};
 	uintn_t translated=arm_eabi_syscall_number(nr);
+	/* Linux ARM passes preadv/pwritev offsets as two words in r3 and r4. */
+	if(nr==361||nr==362)
+		args[3]=0,args[4]=a3,args[5]=a4;
 	if(arm_eabi_internal_syscall(translated))
-		return syscall_dispatch_internal(translated,a0,a1,a2,a3,a4,a5);
-	return syscall_dispatch(translated,a0,a1,a2,a3,a4,a5);
+		return syscall_dispatch_internal(translated,args[0],args[1],args[2],
+			args[3],args[4],args[5]);
+	return syscall_dispatch(translated,args[0],args[1],args[2],
+		args[3],args[4],args[5]);
 }
 
 static void syscall_set_result(cpu_context*ctx,intn_t result){
