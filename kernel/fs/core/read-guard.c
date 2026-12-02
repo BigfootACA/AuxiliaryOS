@@ -43,9 +43,10 @@ int file_write_access_track(file*fo){
 	if(fo->type!=FILE_NORMAL||!(fo->flags&FILE_WRITE)||fo->write_access)return 0;
 	file_access_entry*spare=zalloc(sizeof(*spare));
 	if(!spare)return ENOMEM;
+	int error=file_mount_writer_get(fo);
+	if(error){free(spare);return error;}
 	uintn_t flags=spinlock_lock_irqsave(&access_lock);
 	file_access_entry*entry=find(fo,spare),*idle=NULL;
-	int error=0;
 	if(entry->readers)error=ETXTBSY;
 	else if(entry->writers==SIZE_MAX)error=EOVERFLOW;
 	else{
@@ -54,6 +55,7 @@ int file_write_access_track(file*fo){
 	}
 	if(error)idle=remove_idle(entry);
 	spinlock_unlock_irqrestore(&access_lock,flags);
+	if(error)file_mount_writer_put(fo);
 	if(entry!=spare)free(spare);
 	free(idle);
 	return error;
@@ -68,6 +70,7 @@ void file_write_access_drop(file*fo){
 	entry->writers--;
 	file_access_entry*idle=remove_idle(entry);
 	spinlock_unlock_irqrestore(&access_lock,flags);
+	file_mount_writer_put(fo);
 	free(idle);
 }
 

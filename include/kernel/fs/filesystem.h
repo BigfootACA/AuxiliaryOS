@@ -38,6 +38,7 @@ typedef struct file_read_guard file_read_guard;
 typedef struct file_perm file_perm;
 typedef struct mnt_namespace mnt_namespace;
 struct file_access_entry;
+struct mount_entry;
 struct perm_acl;
 struct perm_cred;
 struct poll_table;
@@ -329,6 +330,7 @@ struct filesystem{
 	uint64_t mount_id;
 	dev_t dev;
 	uint64_t mount_flags;
+	bool mount_readonly;
 	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
 	char name[FILE_NAME_MAX];
@@ -363,6 +365,8 @@ struct file{
 	file*parent;
 	// holds a reference, NULL for the bare rootfs placeholder
 	filesystem*fs;
+	/* Retains mount identity and flags across lazy unmount. */
+	struct mount_entry*mount;
 	/* A bind alias shares this inode but owns no driver state of its own. */
 	struct file*alias_of;
 	char name[FILE_NAME_MAX];
@@ -384,6 +388,12 @@ struct file{
 	off_t pos;
 };
 #define HAVE_file
+
+extern uint64_t file_mount_flags(const file*fo);
+
+header_func bool file_same_mount(const file*left,const file*right){
+	return left&&right&&left->fs==right->fs&&left->mount==right->mount;
+}
 
 /* The offset an I/O callback operates on, and where a completed I/O lands. */
 header_func off_t file_io_offset(file*fo,off_t*pos){

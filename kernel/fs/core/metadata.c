@@ -34,7 +34,7 @@ int file_check_metadata(file*fo,const file_metadata*metadata){
 	if(unlikely(metadata->fields&FILE_METADATA_BIRTH&&metadata->birth_nsec>=1000000000))RET(EINVAL);
 	if(unlikely(metadata->fields&FILE_METADATA_ATTRIBUTES&&metadata->attributes&~FILE_ATTRIBUTE_ALL))RET(EINVAL);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(!metadata->fields)return 0;
 	if(unlikely(fo->ops||!drv->fs_set_metadata))RET(ENOTSUP);
 	if((r=file_get_metadata(fo,&current)))return r;

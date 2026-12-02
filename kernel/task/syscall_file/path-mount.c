@@ -425,8 +425,7 @@ static intn_t sys_mount(
 	memzero(options,sizeof(options));
 	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
 		return -r;
-	if(flags&MS_BIND){
-		if(flags&MS_REMOUNT)return -EOPNOTSUPP;
+	if((flags&MS_BIND)&&!(flags&MS_REMOUNT)){
 		if(!source_name[0])return -EINVAL;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
 		r=syscall_file_open(base,&device,source_name,FILE_PATH);
@@ -471,7 +470,7 @@ static intn_t sys_mount(
 	}
 	if(flags&MS_REMOUNT){
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
-		r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH);
 		file_unref(base);
 		if(r)return -r;
 		r=filesystem_remount(at,flags);
@@ -624,6 +623,7 @@ intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn
 	old_trailing=trim_final_slashes(oldname),new_trailing=trim_final_slashes(newname);
 	if((r=mutation_parent(olddir,oldname,&base,&oldleaf,EBUSY)))goto done;
 	if((r=mutation_parent(newdir,newname,&parent,&leaf,flags&RENAME_NOREPLACE?EEXIST:EBUSY)))goto done;
+	if(!file_same_mount(base,parent)){r=EXDEV;goto done;}
 	if(!strcmp(oldleaf,".")||!strcmp(oldleaf,"..")){r=EBUSY;goto done;}
 	if(!strcmp(leaf,".")||!strcmp(leaf,"..")){r=flags&RENAME_NOREPLACE?EEXIST:EBUSY;goto done;}
 	if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;

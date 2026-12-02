@@ -59,16 +59,17 @@ int file_statfs(file*fo,struct statfs*st){
 	if(!st->f_bsize)st->f_bsize=PAGE_SIZE;
 	if(!st->f_frsize)st->f_frsize=st->f_bsize;
 	if(!st->f_namelen)st->f_namelen=FILE_NAME_MAX-1;
-	if(fs->mount_flags&MS_RDONLY)st->f_flags|=ST_RDONLY;
-	if(fs->mount_flags&MS_NOSUID)st->f_flags|=ST_NOSUID;
-	if(fs->mount_flags&MS_NODEV)st->f_flags|=ST_NODEV;
-	if(fs->mount_flags&MS_NOEXEC)st->f_flags|=ST_NOEXEC;
-	if(fs->mount_flags&MS_SYNCHRONOUS)st->f_flags|=ST_SYNCHRONOUS;
-	if(fs->mount_flags&MS_MANDLOCK)st->f_flags|=ST_MANDLOCK;
-	if(fs->mount_flags&MS_NOATIME)st->f_flags|=ST_NOATIME;
-	if(fs->mount_flags&MS_NODIRATIME)st->f_flags|=ST_NODIRATIME;
-	if(fs->mount_flags&MS_RELATIME)st->f_flags|=ST_RELATIME;
-	if(fs->mount_flags&MS_NOSYMFOLLOW)st->f_flags|=ST_NOSYMFOLLOW;
+	uint64_t flags=file_mount_flags(fo);
+	if(flags&MS_RDONLY)st->f_flags|=ST_RDONLY;
+	if(flags&MS_NOSUID)st->f_flags|=ST_NOSUID;
+	if(flags&MS_NODEV)st->f_flags|=ST_NODEV;
+	if(flags&MS_NOEXEC)st->f_flags|=ST_NOEXEC;
+	if(flags&MS_SYNCHRONOUS)st->f_flags|=ST_SYNCHRONOUS;
+	if(flags&MS_MANDLOCK)st->f_flags|=ST_MANDLOCK;
+	if(flags&MS_NOATIME)st->f_flags|=ST_NOATIME;
+	if(flags&MS_NODIRATIME)st->f_flags|=ST_NODIRATIME;
+	if(flags&MS_RELATIME)st->f_flags|=ST_RELATIME;
+	if(flags&MS_NOSYMFOLLOW)st->f_flags|=ST_NOSYMFOLLOW;
 	st->f_fsid.__val[0]=(int32_t)(uint32_t)fs->dev;
 	st->f_fsid.__val[1]=(int32_t)(uint32_t)(fs->dev>>32);
 	st->f_flags|=ST_VALID;
@@ -96,7 +97,7 @@ int file_remove(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
@@ -127,6 +128,7 @@ static int may_move(file*fo,file*folder,const char*name){
 
 static bool is_mount_root(file*fo){
 	file*root=fo&&fo->fs?fo->fs->mount:NULL;
+	if(fo&&fo->mount)return !file_same_mount(fo,fo->parent);
 	return root&&fo!=filesystem_get_root()&&fo->fs==root->fs&&fo->ino==root->ino;
 }
 
@@ -187,12 +189,11 @@ int file_move(file*fo,file*folder){
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(fo->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_move))RET(ENOTSUP);
-	// a driver can only move within its own filesystem
-	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	if((r=may_move(fo,folder,fo->name)))return r;
 	if((r=filesystem_mount_path_begin())!=0)return r;
 	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
@@ -222,11 +223,11 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(fo->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
-	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
+	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	if((r=may_move(fo,folder,name)))return r;
 	if((r=filesystem_mount_path_begin())!=0)return r;
 	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
@@ -288,7 +289,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	*out=NULL;
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
-	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_create))RET(ENOTSUP);
 	// refuse rather than silently reopening something that already exists
 	if((r=file_permission(parent,PERM_EXEC)))return r;
@@ -332,7 +333,7 @@ int file_mknod(
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
-	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
 	// a device node opens a device, which only root may give anyone
 	if(type!=FILE_SOCKET&&task_current()&&task_current()->euid)RET(EPERM);
@@ -358,7 +359,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(strlen(target)>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
-	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
 	// a link's own mode means nothing, but its owner does in a sticky folder
 	file_create_perm fn;
@@ -410,7 +411,7 @@ int file_truncate(file*fo,size_t size){
 		return fo->ops->truncate(fo,size);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if((r=file_drop_privs(fo)))return r;

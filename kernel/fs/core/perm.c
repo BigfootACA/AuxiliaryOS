@@ -106,7 +106,7 @@ static int writable(file*fo,fs_driver**drv){
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(*drv=file_driver(fo))))RET(EBADF);
-	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	return 0;
 }
 

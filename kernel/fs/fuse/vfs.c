@@ -318,9 +318,6 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 	int r;
 	if(!entry->nodeid)return ENOENT;
 	if(entry->nodeid==FUSE_ROOT_ID||entry->entry_valid_nsec>=1000000000){r=EPROTO;goto fail;}
-	if((parent->fs->mount_flags&MS_RDONLY)&&has_bit(flags,FILE_WRITE)&&S_ISREG(entry->attr.mode)){
-		r=EROFS;goto fail;
-	}
 	if(!(child=file_new_child(parent,name,fuse_type(entry->attr.mode)))){
 		r=ENOMEM;goto fail;
 	}

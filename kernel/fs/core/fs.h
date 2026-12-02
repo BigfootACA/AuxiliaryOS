@@ -117,7 +117,14 @@ extern void filesystem_set_mount_restart_expired_test_hook(
 typedef void(*file_create_test_hook)(void*);
 extern void file_create_set_test_hook(file_create_test_hook hook,void*context);
 extern int filesystem_lookup_mount_checked(const char*path,filesystem**out);
-extern int filesystem_lookup_mount_alias_checked(const char*path,file**out);
+extern int filesystem_lookup_file_mount(
+	const char*path,struct mount_entry**mount,filesystem**fs,file**alias
+);
+extern struct mount_entry*file_mount_ref(struct mount_entry*mount);
+extern void file_mount_put(struct mount_entry*mount);
+extern void file_set_mount(file*fo,struct mount_entry*mount);
+extern int file_mount_writer_get(file*fo);
+extern void file_mount_writer_put(file*fo);
 
 typedef struct mount_move_plan mount_move_plan;
 extern int filesystem_mount_move_prepare(

@@ -61,6 +61,7 @@ void file_unref(file*f){
 	file*parent;
 	filesystem*fs;
 	file*alias;
+	struct mount_entry*mount;
 	fs_driver*drv;
 	spinlock_lock(&fs_lock);
 	if(WARN_ON(f->refcnt<=0)){
@@ -83,9 +84,11 @@ void file_unref(file*f){
 	 */
 	parent=f->parent,fs=f->fs;
 	alias=f->alias_of;
+	mount=f->mount;
 	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 	f->userdata=NULL,f->private=NULL,f->ops=NULL;
 	mm_mem_free(f);
+	file_mount_put(mount);
 	if(alias)file_unref(alias);
 	if(fs)filesystem_unref(fs);
 	if(parent)file_unref(parent);
@@ -116,8 +119,15 @@ file*file_new_child(file*parent,const char*name,file_type type){
 	// a child keeps its parent and its filesystem alive
 	f->parent=file_ref(parent);
 	f->fs=filesystem_ref(parent->fs);
+	f->mount=file_mount_ref(parent->mount);
 	f->url_view=parent->url_view;
 	return f;
+}
+
+void file_set_mount(file*fo,struct mount_entry*mount){
+	struct mount_entry*old=fo->mount;
+	fo->mount=file_mount_ref(mount);
+	file_mount_put(old);
 }
 
 file*file_new_alias(file*source,file*parent,const char*name){

@@ -51,12 +51,13 @@ static int cross_mount(file*fo,file**out){
 	int r;
 	filesystem*fs;
 	fs_driver*old;
+	struct mount_entry*mount;
+	file*alias;
 	char path[FILE_PATH_MAX];
 	if(unlikely(!fo||!out))RET(EINVAL);
 	*out=file_ref(fo);
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
-	file*alias=NULL;
-	if((r=filesystem_lookup_mount_alias_checked(path,&alias))!=0){
+	if((r=filesystem_lookup_file_mount(path,&mount,&fs,&alias))!=0){
 		file_unref(*out);
 		return r;
 	}
@@ -65,20 +66,24 @@ static int cross_mount(file*fo,file**out){
 		file*attached=file_new_alias(source,fo->parent,fo->name);
 		file_unref(alias);
 		if(unlikely(!attached)){
+			file_mount_put(mount);
 			file_unref(*out);
 			RET(ENOMEM);
 		}
+		file_set_mount(attached,mount);
+		file_mount_put(mount);
 		file_unref(*out);
 		*out=attached;
 		return 0;
 	}
-	if(fo->fs&&fo->fs->anonymous)return 0;
-	if(fo->type!=FILE_FOLDER)return 0;
-	if((r=filesystem_lookup_mount_checked(path,&fs))!=0){
-		file_unref(*out);
-		return r;
-	}
 	if(!fs)return 0;
+	if((fo->fs&&fo->fs->anonymous)||fo->type!=FILE_FOLDER){
+		filesystem_unref(fs);
+		file_mount_put(mount);
+		return 0;
+	}
+	file_set_mount(fo,mount);
+	file_mount_put(mount);
 	// already inside that filesystem, nothing to cross
 	if(fo->fs==fs){
 		filesystem_unref(fs);
@@ -93,7 +98,11 @@ static int cross_mount(file*fo,file**out){
 	if(fo->fs)filesystem_unref(fo->fs);
 	fo->fs=fs;
 	fo->userdata=NULL;
-	if(fs->drv&&fs->drv->fs_mount&&unlikely((r=fs->drv->fs_mount(fs,fo))!=0))RET(r);
+	if(fs->drv&&fs->drv->fs_mount&&unlikely((r=fs->drv->fs_mount(fs,fo))!=0)){
+		file_unref(*out);
+		*out=NULL;
+		RET(r);
+	}
 	return 0;
 }
 
@@ -110,7 +119,7 @@ static file*file_resolution_root(file*fo){
 }
 
 static bool file_same_identity(const file*left,const file*right){
-	return left&&right&&left->fs==right->fs&&left->ino==right->ino;
+	return file_same_mount(left,right)&&left->ino==right->ino;
 }
 
 static bool file_beneath_root(file*root,file*fo){
@@ -169,7 +178,7 @@ static int file_lookup_mode(
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
 		if(parent->url_view)RET(EROFS);
-		if(unlikely(parent->fs&&parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
+		if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
 		if((r=filesystem_mount_move_path_create_check(parent,name))!=0)return r;
 		if(file_create_test)file_create_test(file_create_test_context);
@@ -279,7 +288,7 @@ static int resolve(
 			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
 		);
 		if(unlikely(r!=0))goto fail;
-		if(next->type==FILE_SYMLINK&&next->fs&&(next->fs->mount_flags&MS_NOSYMFOLLOW)&&follow){
+		if(next->type==FILE_SYMLINK&&(file_mount_flags(next)&MS_NOSYMFOLLOW)&&follow){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
@@ -405,16 +414,16 @@ int file_open_mode(
 		file_unref(fo);
 		RET(EROFS);
 	}
-	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
+	if(unlikely(has_bit(flag,FILE_WRITE)&&(file_mount_flags(fo)&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
 		file_unref(fo);
 		RET(EROFS);
 	}
-	if(unlikely(has_bit(flag,FILE_EXEC)&&fo->fs&&(fo->fs->mount_flags&MS_NOEXEC))){
+	if(unlikely(has_bit(flag,FILE_EXEC)&&(file_mount_flags(fo)&MS_NOEXEC))){
 		file_unref(fo);
 		RET(EACCES);
 	}
 	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
-		((fo->fs&&(fo->fs->mount_flags&MS_NODEV))||fo->url_view)&&
+		((file_mount_flags(fo)&MS_NODEV)||fo->url_view)&&
 		!has_bit(flag,FILE_PATH))){
 		file_unref(fo);
 		RET(EACCES);
@@ -437,6 +446,7 @@ int file_open_mode(
 	if(!has_bit(flag,FILE_PATH)&&drv&&drv->fs_open_file){
 		file*opened=NULL;
 		r=drv->fs_open_file(fo,&opened,flag);
+		if(!r&&opened!=fo)file_set_mount(opened,fo->mount);
 		file_unref(fo);
 		if(r)return r;
 		fo=opened;fresh=true;

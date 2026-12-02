@@ -117,7 +117,7 @@ static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset
 		if(fo->type!=FILE_NORMAL||!drv)r=EBADF;
 		else if(write&&!drv->fs_write)r=ENOTSUP;
 		else if(!write&&!drv->fs_read)r=ENOTSUP;
-		else if(write&&(fo->fs->mount_flags&MS_RDONLY))r=EROFS;
+		else if(write&&(file_mount_flags(fo)&MS_RDONLY))r=EROFS;
 	}
 	while(!r&&done<length){
 		size_t amount=MIN(length-done,sizeof(chunk)),used=0;

@@ -198,7 +198,7 @@ static void exec_image_set_ids(file*f,exec_image*image){
 	file_perm perm;
 	// nor for a process that gave up gaining privileges
 	if(t&&t->no_new_privs)return;
-	if(f->url_view||(f->fs&&(f->fs->mount_flags&MS_NOSUID))||
+	if(f->url_view||(file_mount_flags(f)&MS_NOSUID)||
 		file_get_perm(f,&perm))return;
 	if(!perm.owned){
 		file_perm_fini(&perm);

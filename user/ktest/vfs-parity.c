@@ -4,8 +4,9 @@
 #include<fcntl.h>
 #include<stdbool.h>
 #include<stdio.h>
-#include<stdlib.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<unistd.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -61,6 +62,45 @@ static void exclusive_create(int fd){
 	unlinkat(fd,"target",0);
 }
 
+static void bind_mounts(int fd,const char*path){
+	char src[128],alias[128],other[128];
+	struct statfs st;
+	int pinned=-1;
+	const unsigned restrictions=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+	snprintf(src,sizeof(src),"%s/src",path);
+	snprintf(alias,sizeof(alias),"%s/alias",path);
+	snprintf(other,sizeof(other),"%s/other",path);
+	bool ready=!mkdirat(fd,"src",0700)&&!mkdirat(fd,"alias",0700)&&!mkdirat(fd,"other",0700)&&
+		!mount(NULL,src,"tmpfs",0,NULL)&&make_file(fd,"src/file")&&make_file(fd,"src/probe")&&
+		!mount(src,alias,NULL,MS_BIND,NULL)&&!mount(src,other,NULL,MS_BIND,NULL);
+	ktest_check(ready,"bind mount fixtures share a filesystem");
+	if(!ready)goto out;
+	ktest_check(denied(renameat(fd,"src/probe",fd,"alias/new"),EXDEV),"rename across bind mounts returns EXDEV");
+	int writer=openat(fd,"alias/file",O_WRONLY);
+	ktest_check(writer>=0&&denied(mount(NULL,alias,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL),EBUSY),
+		"a bind mount with an open writer cannot become read-only");
+	if(writer>=0)close(writer);
+	writer=openat(fd,"src/file",O_WRONLY);
+	pinned=openat(fd,"alias/file",O_RDONLY);
+	bool restricted=!mount(NULL,alias,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL);
+	ktest_check(restricted&&pinned>=0&&!fstatfs(pinned,&st)&&
+		(st.f_flags&restrictions)==restrictions,"bind remount applies flags to an already open file");
+	ktest_check(restricted&&writer>=0&&open_denied(fd,"alias/file",O_WRONLY,EROFS)&&
+		denied(fchmod(pinned,0644),EROFS)&&make_file(fd,"other/file2")&&
+		!statfs(src,&st)&&!(st.f_flags&restrictions),"bind remount leaves the source and other aliases writable");
+	ktest_check(restricted&&!umount2(alias,MNT_DETACH)&&pinned>=0&&
+		!fstatfs(pinned,&st)&&(st.f_flags&restrictions)==restrictions,"open descriptors retain detached mount flags");
+	if(writer>=0)close(writer);
+out:
+	if(pinned>=0)close(pinned);
+	umount2(other,MNT_DETACH);
+	umount2(alias,MNT_DETACH);
+	umount2(src,MNT_DETACH);
+	unlinkat(fd,"src",AT_REMOVEDIR);
+	unlinkat(fd,"alias",AT_REMOVEDIR);
+	unlinkat(fd,"other",AT_REMOVEDIR);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -69,6 +109,7 @@ void test_vfs_parity(void){
 	if(fd<0)return;
 	final_components(fd);
 	exclusive_create(fd);
+	bind_mounts(fd,path);
 	close(fd);
 	rmdir(path);
 }
