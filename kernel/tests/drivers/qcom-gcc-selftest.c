@@ -12,6 +12,8 @@ typedef struct sm8650_clock_expectation{
 
 static const sm8650_clock_expectation sm8650_clock_expectations[]={
 	{"gcc_ddrss_gpu_axi_clk",QCOM_CLK_NO_DISABLE,0x71154U},
+	{"gcc_gpu_gpll0_clk_src",QCOM_CLK_RATE_PARENT,0U},
+	{"gcc_gpu_gpll0_div_clk_src",QCOM_CLK_RATE_PARENT,0U},
 };
 
 typedef struct qcom_gcc_parent_fixture{
