@@ -1295,6 +1295,14 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 		backing = NULL;
 	}
 #endif
+	/*
+	 * RAM handed over by a kexec may hold no free run this large; a
+	 * translated device takes scattered pages, as Linux iommu-dma does.
+	 */
+	if (!backing && translated) {
+		free(mapping);
+		return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment);
+	}
 	if (!backing)
 		goto fail_mapping;
 	physical = mm_virt_to_phys((uintn_t)backing);
