@@ -32,7 +32,7 @@ static const input_event_data *hbtp_find_event(const input_event_data *events,
 static int qcom_hbtp_selftest(void)
 {
 	struct hbtp_input_absinfo params[HBTP_ABS_MT_COUNT];
-	input_event_data events[INPUT_EVENT_QUEUE_LEN];
+	static input_event_data events[INPUT_EVENT_QUEUE_LEN];
 	struct hbtp_input_mt frame = {0};
 	struct hbtp_input_key key = {0};
 	hbtp_device *hbtp = zalloc(sizeof(*hbtp));
