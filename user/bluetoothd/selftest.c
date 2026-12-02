@@ -137,5 +137,14 @@ int main(void){
 	seed("/bluetooth/020000123456/010203040506/ltk-random",0x44,0);
 	check(bt_store_open_secret(&b,0)<0&&!b.count,"typed paths must agree with the blob's address type");
 	bt_store_close(&a);bt_store_close(&b);conf_secret_free(&blob);ipcbus_value_free(entries);
+	char address[18];
+	const uint8_t factory[]={0x02,0x11,0x22,0x33,0x44,0x55};
+	check(bt_address_from_bytes(factory,6,address)&&!strcmp(address,"02:11:22:33:44:55"),
+		"a factory address file reads most significant byte first");
+	const uint8_t group[]={0x55,0x44,0x33,0x22,0x11,0x02};
+	check(!bt_address_from_bytes(group,6,address),"reject an address with the group bit set");
+	const uint8_t blank[6]={0};
+	check(!bt_address_from_bytes(blank,6,address),"reject an unwritten address file");
+	check(!bt_address_from_bytes(factory,5,address),"reject a short address file");
 	printf("bluetoothd key store self test done: %u passed, %u failed\n",passed,failed);return failed?1:0;
 }

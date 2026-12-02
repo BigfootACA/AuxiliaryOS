@@ -152,6 +152,27 @@ static void scan_adapter(struct manager*m,const char*path){
 	ipcbus_writer_fini(&w);
 }
 
+/* Gives a controller on its shared placeholder address the unit's own one. */
+static void public_address(struct manager*m,const char*path){
+	ipcbus_result result={0};
+	bool placeholder=false;
+	char address[18];
+	if(ipcbus_read_property(m->client,path,"DefaultAddress",&result))return;
+	ipcbus_view_bool(result.value,&placeholder);
+	ipcbus_result_release(m->client,&result);
+	if(!placeholder)return;
+	if(!bt_vendor_address(address)){
+		fprintf(stderr,"bluetoothd: %s: no factory address, keeping the placeholder\n",path);
+		return;
+	}
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,address);
+	if(kernel_call(m,path,"SetPublicAddress",&w)<0)
+		fprintf(stderr,"bluetoothd: %s: set public address: %s\n",path,strerror(errno));
+	ipcbus_writer_fini(&w);
+}
+
 static void add_adapter(struct manager*m,const char*path){
 	if(!adapter_path(path))return;
 	for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(path,m->adapters[i].path))return;
@@ -159,6 +180,7 @@ static void add_adapter(struct manager*m,const char*path){
 	struct adapter*a=&m->adapters[m->adapters_count++];strlcpy(a->path,path,sizeof(a->path));
 	ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_write_bool(&w,true);
 	a->powered=kernel_call(m,path,"SetPowered",&w)==0;ipcbus_writer_fini(&w);
+	if(a->powered)public_address(m,path);
 	ipcbus_result address={0};
 	if(!ipcbus_read_property(m->client,path,"Address",&address)){
 		const char*text=ipcbus_view_string(address.value,NULL);if(text)strlcpy(a->address,text,sizeof(a->address));
@@ -344,6 +366,7 @@ static int32_t proxy(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data
 		for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(m->adapters[i].path,path)){
 			m->adapters[i].powered=powered;
 			if(powered){
+				public_address(m,path);
 				ipcbus_result address={0};
 				if(!ipcbus_read_property(m->client,path,"Address",&address)){
 					const char*text=ipcbus_view_string(address.value,NULL);if(text)strlcpy(m->adapters[i].address,text,sizeof(m->adapters[i].address));

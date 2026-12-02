@@ -572,7 +572,7 @@ $(O)/user/ktests/libc-tz-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/tz-se
 	@$(call objcopy-applet,libc_tz_selftest_main)
 ktests-aggregates += $(O)/user/ktests/libc-tz-selftest.o
 
-$(O)/user/ktests/bluetoothd-selftest.o:  $(O)/user/ktests/obj/user/bluetoothd/selftest.c.o $(O)/user/ktests/obj/user/bluetoothd/store.c.o
+$(O)/user/ktests/bluetoothd-selftest.o:  $(O)/user/ktests/obj/user/bluetoothd/selftest.c.o $(O)/user/ktests/obj/user/bluetoothd/store.c.o $(O)/user/ktests/obj/user/bluetoothd/address.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

@@ -25,4 +25,6 @@ extern void bt_store_close(struct bt_store*store);
 extern int bluetoothd_backend_status(int client,int*error);
 extern bool bluetoothd_backend_pending(int error);
 extern int bluetoothd_run(void);
+extern bool bt_address_from_bytes(const uint8_t*data,size_t length,char out[18]);
+extern bool bt_vendor_address(char out[18]);
 #endif

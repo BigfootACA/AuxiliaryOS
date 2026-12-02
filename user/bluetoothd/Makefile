@@ -1,11 +1,13 @@
 target-user-bluetoothd += $(O)/user/bluetoothd/main.c.o
 target-user-bluetoothd += $(O)/user/bluetoothd/daemon.c.o
 target-user-bluetoothd += $(O)/user/bluetoothd/backend.c.o
+target-user-bluetoothd += $(O)/user/bluetoothd/address.c.o
 target-user-bluetoothd += $(O)/user/bluetoothd/store.c.o
 target-user-bluetoothd += $(O)/user/libconf.so
 
 target-user-bluetoothd-selftest += $(O)/user/bluetoothd/selftest.c.o
 target-user-bluetoothd-selftest += $(O)/user/bluetoothd/store.c.o
+target-user-bluetoothd-selftest += $(O)/user/bluetoothd/address.c.o
 $(O)/user/bluetoothd-selftest.elf: $(target-user-bluetoothd-selftest)
 bluetoothd-selftest: $(O)/user/bluetoothd-selftest.elf
 .PHONY: bluetoothd-selftest
