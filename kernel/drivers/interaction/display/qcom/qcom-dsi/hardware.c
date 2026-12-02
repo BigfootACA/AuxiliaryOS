@@ -732,6 +732,11 @@ static int dsi_power_off_locked(qcom_dsi *d)
 	return r ? r : dsi_release_power(d);
 }
 
+int qcom_dsi_retire_firmware_fallback(qcom_dpu *dpu)
+{
+	return dpu ? qcom_dpu_queue_firmware_fallback_retire(dpu) : 0;
+}
+
 bool dsi_preserve_video(const qcom_dsi *d)
 {
 	qcom_dsi_phy *p;
@@ -842,6 +847,8 @@ retry:
 		adopt = false;
 		goto retry;
 	}
+	if (!cleanup)
+		cleanup = qcom_dsi_retire_firmware_fallback(d->dpu_bound ? d->dpu : NULL);
 	return cleanup ? cleanup : r;
 }
 
@@ -947,6 +954,8 @@ retry:
 		adopt = false;
 		goto retry;
 	}
+	if (!cleanup)
+		cleanup = qcom_dsi_retire_firmware_fallback(d->dpu_bound ? d->dpu : NULL);
 	return cleanup ? cleanup : r;
 }
 

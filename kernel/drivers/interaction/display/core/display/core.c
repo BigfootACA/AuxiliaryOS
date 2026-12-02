@@ -1845,6 +1845,13 @@ bool display_firmware_framebuffers_retired(void){
 	return __atomic_load_n(&firmware_framebuffers_retired,__ATOMIC_ACQUIRE);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+void display_firmware_framebuffers_test_reset(void)
+{
+	__atomic_store_n(&firmware_framebuffers_retired, false, __ATOMIC_RELEASE);
+}
+#endif
+
 int display_remove_firmware_framebuffers(device*native){
 	device*dev;
 	int r;

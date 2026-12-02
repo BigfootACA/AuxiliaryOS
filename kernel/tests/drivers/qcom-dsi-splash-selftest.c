@@ -7,13 +7,28 @@
 #include<stdlib.h>
 
 typedef struct splash_fixture{
-	uint32_t storage[2048];
+	uint32_t storage[8192];
 	uint32_t controller[0x300/4];
 	fdt tree;
 	device mdss;
 }splash_fixture;
 
 static unsigned passed,failed;
+
+struct splash_log_capture {
+	unsigned int warnings;
+};
+
+static bool splash_capture_warning(log_level level, const char *str, size_t length, void *data)
+{
+	struct splash_log_capture *capture = data;
+
+	(void)length;
+	if (level == LOG_WARNING && strstr(str, "framebuffer@fc800000") &&
+	    strstr(str, "panel mode dimensions differ"))
+		capture->warnings++;
+	return true;
+}
 
 static void check(bool good,const char*message){
 	if(good)passed++;
@@ -71,11 +86,21 @@ static int splash_simplefb_fixture_build(splash_fixture *f)
 	fdt64_t reg[] = { cpu_to_fdt64(0xfc800000), cpu_to_fdt64(0x2b00000) };
 	fdt32_t controllers[] = { cpu_to_fdt32(3), cpu_to_fdt32(5) };
 	fdt32_t panel_controllers[] = { cpu_to_fdt32(0), cpu_to_fdt32(1) };
-	int chosen, node, panel;
+	int chosen, reserved, memory, node, panel;
 
 	if (splash_fixture_build(f))
 		return EIO;
 	if (fdt_del_node(f->tree, fdt_path_offset(f->tree, "/reserved-memory")) < 0)
+		return EIO;
+	reserved = fdt_add_subnode(f->tree, 0, "reserved-memory");
+	if (reserved < 0 ||
+	    fdt_setprop_u32(f->tree, reserved, "#address-cells", 2) ||
+	    fdt_setprop_u32(f->tree, reserved, "#size-cells", 2) ||
+	    fdt_setprop(f->tree, reserved, "ranges", NULL, 0))
+		return -EIO;
+	memory = fdt_add_subnode(f->tree, reserved, "framebuffer-memory");
+	if (memory < 0 || fdt_setprop_u32(f->tree, memory, "phandle", 6) ||
+	    fdt_setprop(f->tree, memory, "reg", reg, sizeof(reg)))
 		return EIO;
 	panel = fdt_path_offset(f->tree, "/soc/panel");
 	if (panel < 0 ||
@@ -102,7 +127,8 @@ static int splash_simplefb_fixture_build(splash_fixture *f)
 	    fdt_setprop_u32(f->tree, node, "width", 1904) ||
 	    fdt_setprop_u32(f->tree, node, "height", 3040) ||
 	    fdt_setprop_u32(f->tree, node, "stride", 1904 * 4U) ||
-	    fdt_setprop_string(f->tree, node, "format", "a8r8g8b8"))
+	    fdt_setprop_string(f->tree, node, "format", "a8r8g8b8") ||
+	    fdt_setprop_u32(f->tree, node, "memory-region", 6))
 		return EIO;
 	return 0;
 }
@@ -125,6 +151,8 @@ static int splash_selftest(void){
 	qcom_dsi host = { 0 };
 	uint32_t interfaces;
 	bool controller_valid;
+	log_backend *warning_backend = NULL;
+	struct splash_log_capture warning_log = { 0 };
 	int node, r = 0;
 
 	if(!f)return ENOMEM;
@@ -142,6 +170,15 @@ static int splash_selftest(void){
 	interfaces = splash_interfaces(f);
 	check(interfaces == (BIT(1) | BIT(2)),
 	      "retain a bonded video panel covered only by a simple framebuffer");
+	{
+		fdt64_t narrow_reg[] = { cpu_to_fdt64(0xfc800000), cpu_to_fdt64(0x1000) };
+
+		node = fdt_path_offset(f->tree, "/chosen/framebuffer@fc800000");
+		check(node >= 0 && !fdt_setprop(f->tree, node, "reg", narrow_reg,
+						 sizeof(narrow_reg)) &&
+			      splash_interfaces(f) == (BIT(1) | BIT(2)),
+			      "prefer a valid memory-region over a smaller simplefb reg");
+	}
 	host.base = (uint8_t *)f->controller;
 	host.length = sizeof(f->controller);
 	host.lanes = 3;
@@ -166,9 +203,18 @@ static int splash_selftest(void){
 	check(controller_valid && dsi_read(&host, DSI_RESET) == 0xa5 &&
 	      dsi_read(&host, DSI_PHY_RESET) == 0x5a,
 	      "accept enabled bonded video controller state without resetting DSI");
+	warning_backend = log_register_flush_cb_no_replay("qcom-dsi-splash-warning", LOG_INFO,
+								 splash_capture_warning,
+								 &warning_log);
+	check(warning_backend != NULL, "capture simple framebuffer fallback warning");
 	SET("/chosen/framebuffer@fc800000", "width",
 	    fdt_setprop_u32(f->tree, node, "width", 1903));
-	check(!splash_interfaces(f), "reject a simple framebuffer too narrow for the panel mode");
+	check(!splash_interfaces(f) && warning_log.warnings == 1,
+	      "reject a simple framebuffer too narrow for the panel mode with a warning");
+	if (warning_backend) {
+		log_unregister_flush_cb(warning_backend);
+		warning_backend = NULL;
+	}
 	RESET();
 	SET("/soc/display","label",fdt_setprop_string(f->tree,node,"label","primary"));
 	node=fdt_path_offset(f->tree,"/soc/mdss");
@@ -259,6 +305,8 @@ static int splash_selftest(void){
 	log_info("Qualcomm DSI splash self test: %u passed, %u failed",passed,failed);
 	r=failed?EIO:0;
 out:
+	if (warning_backend)
+		log_unregister_flush_cb(warning_backend);
 	free(f);
 	return r;
 #undef SET

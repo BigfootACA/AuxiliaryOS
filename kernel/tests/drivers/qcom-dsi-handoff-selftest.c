@@ -32,6 +32,56 @@ static void check(bool good, const char *message)
 	}
 }
 
+static void fallback_frame_submit(qcom_dpu *dpu, void *data)
+{
+	qcom_dpu_pipe *pipe = data;
+	unsigned int ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
+
+	dpu_write(dpu, ctl + CTL_FLUSH, 0);
+	pipe->frame_events += pipe->frame_required;
+}
+
+static int fallback_tests(void)
+{
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	qcom_dpu_pipe *pipe;
+	int r;
+
+	if (!dpu)
+		return ENOMEM;
+	dpu->variant = &dpu_v4_0_sdm845;
+	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
+	if (!dpu->base) {
+		free(dpu);
+		return ENOMEM;
+	}
+	pipe = &dpu->pipes[0];
+	spinlock_init(&dpu->irq_lock);
+	dpu->test_irq_notify = fallback_frame_submit;
+	dpu->test_irq_data = pipe;
+	pipe->dpu = dpu;
+	pipe->bound = pipe->mode_on = pipe->video_mode = true;
+	pipe->intf_id = 1;
+	pipe->commit_nonblocking = true;
+	pipe->firmware_fallback = true;
+	pipe->staged_valid = true;
+	pipe->staged_slot = 1;
+	pipe->staged_size = 4096;
+	pipe->dma_routed = true;
+	pipe->scanout[0].buffers[0].cpu = (void *)1;
+	pipe->scanout[0].buffers[0].dma = 0x1000;
+	dpu_write(dpu, dpu->variant->sspp[0] + SSPP_SRC0_ADDR, 0x1000);
+	pipe->crtc.private = pipe;
+	pipe->crtc.ops = &dpu_crtc_ops;
+	completion_init(&pipe->frame_done, "dsi-fallback-frame");
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(!r && !pipe->firmware_fallback && !pipe->frame_pending,
+	      "nonblocking cold fallback retires firmware after its first native frame");
+	free(dpu->base);
+	free(dpu);
+	return r;
+}
+
 static void controller_tests(struct handoff_fixture *f)
 {
 	qcom_dsi *d = &f->host;
@@ -448,8 +498,22 @@ static int handoff_selftest(void)
 		r = preflight_tests(f);
 	if (!r)
 		r = video_compat_tests();
-	int retire = qcom_mdss_firmware_retire_selftest();
-	check(!retire, "retry firmware retirement after a forced first failure");
+	if (!r)
+		r = fallback_tests();
+
+	int retire = qcom_mdss_firmware_fallback_enable_selftest();
+	check(!retire, "remove simplefb after a cold-fallback DPU enable failure");
+	retire = qcom_mdss_firmware_fallback_flush_selftest();
+	check(!retire, "remove simplefb after the first cold-fallback flush fails");
+	retire = qcom_mdss_firmware_fallback_unbind_selftest();
+	check(!retire, "remove simplefb when a cold-fallback DPU is unbound");
+	retire = qcom_mdss_firmware_fallback_mdss_unbind_selftest();
+	check(!retire, "remove simplefb when MDSS is unbound during cold fallback");
+	retire = qcom_dsi_firmware_fallback_failure_selftest();
+	check(!retire, "DSI power-on failure retires cold fallback before retry");
+	retire = qcom_mdss_firmware_retire_selftest();
+	check(!retire && display_firmware_framebuffers_retired(),
+	      "release the firmware framebuffer when a cold reset fails");
 	retire = qcom_mdss_firmware_retire_teardown_selftest();
 	check(!retire, "stop retirement retries before teardown and resume after busy removal");
 	free(f);

@@ -82,6 +82,12 @@ struct regulator;
 struct power_domain_handle;
 extern int qcom_mdss_failed_probe_selftest(struct regulator *supply, struct power_domain_handle *gdsc,
 	bool kept_scanout, int (*check)(void *arg, bool held), void *arg);
+#ifdef CONFIG_FULL_SELFTEST
+extern int qcom_mdss_firmware_fallback_enable_selftest(void);
+extern int qcom_mdss_firmware_fallback_flush_selftest(void);
+extern int qcom_mdss_firmware_fallback_unbind_selftest(void);
+extern int qcom_mdss_firmware_fallback_mdss_unbind_selftest(void);
+#endif
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 
@@ -98,6 +104,11 @@ extern int qcom_dpu_create_embedded(
 );
 extern uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t length, uint32_t hw_version);
 extern int qcom_dpu_destroy_embedded(qcom_dpu*dpu);
+extern int qcom_dpu_queue_firmware_fallback_retire(qcom_dpu *dpu);
+extern int qcom_dsi_retire_firmware_fallback(qcom_dpu *dpu);
+#ifdef CONFIG_FULL_SELFTEST
+extern int qcom_dsi_firmware_fallback_failure_selftest(void);
+#endif
 extern int qcom_dpu_bind_output(
 	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,display_encoder*encoder,display_plane**plane,display_crtc**crtc
 );

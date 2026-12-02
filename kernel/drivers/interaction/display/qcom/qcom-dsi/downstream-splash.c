@@ -25,6 +25,7 @@
 
 static uint8_t splash_tree[SPLASH_TREE_SIZE] __attribute__((aligned(8)));
 static fdt splash_fdt;
+static bool splash_simplefb_warning;
 
 static uint64_t splash_cells(const fdt32_t*cells,int count){
 	uint64_t value=0;
@@ -101,8 +102,19 @@ static bool splash_u32(fdt tree,int node,const char*name,uint32_t*value){
 	return true;
 }
 
+static void splash_simplefb_reject(fdt tree, int node, const char *condition)
+{
+	const char *name;
+
+	if (splash_simplefb_warning)
+		return;
+	splash_simplefb_warning = true;
+	name = fdt_get_name(tree, node, NULL);
+	log_warn("simple-framebuffer %s rejected: %s", name ?: "?", condition);
+}
+
 /* A bootloader may describe the same lit scanout only as simple-framebuffer. */
-static bool splash_simplefb(fdt tree, uint32_t *width, uint32_t *height)
+static bool splash_simplefb(fdt tree, uint32_t *width, uint32_t *height, int *framebuffer)
 {
 	of_node node;
 	of_phandle_args memory;
@@ -111,8 +123,9 @@ static bool splash_simplefb(fdt tree, uint32_t *width, uint32_t *height)
 	uint32_t stride;
 	int offset, length;
 
-	if (!tree || !width || !height)
+	if (!tree || !width || !height || !framebuffer)
 		return false;
+	*framebuffer = -1;
 	for (offset = fdt_next_node(tree, -1, NULL); offset >= 0;
 	     offset = fdt_next_node(tree, offset, NULL)) {
 		if (fdt_node_check_compatible(tree, offset, "simple-framebuffer") ||
@@ -120,29 +133,48 @@ static bool splash_simplefb(fdt tree, uint32_t *width, uint32_t *height)
 			continue;
 		if (!splash_u32(tree, offset, "width", width) ||
 		    !splash_u32(tree, offset, "height", height) ||
-		    !*width || !*height || *width > UINT32_MAX / 4U)
+		    !*width || !*height || *width > UINT32_MAX / 4U) {
+			splash_simplefb_reject(tree, offset, "invalid dimensions");
 			continue;
+		}
 		format = fdt_getprop(tree, offset, "format", &length);
 		if (!format || length <= 0 || format[length - 1] ||
 		    (strcmp(format, "a8r8g8b8") && strcmp(format, "x8r8g8b8") &&
-		     strcmp(format, "a8b8g8r8") && strcmp(format, "x8b8g8r8")))
+		     strcmp(format, "a8b8g8r8") && strcmp(format, "x8b8g8r8"))) {
+			splash_simplefb_reject(tree, offset, "unsupported format");
 			continue;
+		}
 		stride = *width * 4U;
-		if (splash_u32(tree, offset, "stride", &stride) && stride < *width * 4U)
+		if (splash_u32(tree, offset, "stride", &stride) && stride < *width * 4U) {
+			splash_simplefb_reject(tree, offset, "stride is smaller than width");
 			continue;
-		if ((uint64_t)stride > UINT64_MAX / (uint64_t)*height)
+		}
+		if ((uint64_t)stride > UINT64_MAX / (uint64_t)*height) {
+			splash_simplefb_reject(tree, offset, "stride and height overflow");
 			continue;
+		}
 		required = (uint64_t)stride * (uint64_t)*height;
 		base = size = 0;
 		node = (of_node) { .fdt = &tree, .node = offset };
-		if (!of_get_reg(&node, 0, &base, &size)) {
-			if (of_parse_phandle_with_fixed_args(&node, "memory-region", 0, 0,
-							     &memory) ||
-			    of_address_to_resource(&memory.node, 0, &base, &size))
+		length = of_parse_phandle_with_fixed_args(&node, "memory-region", 0, 0,
+								 &memory);
+		if (!length) {
+			if (of_address_to_resource(&memory.node, 0, &base, &size)) {
+				splash_simplefb_reject(tree, offset, "invalid memory-region");
 				continue;
-		}
-		if (!base || !size || size < required || base > UINT64_MAX - size)
+			}
+		} else if (length != ENOENT) {
+			splash_simplefb_reject(tree, offset, "invalid memory-region reference");
 			continue;
+		} else if (of_get_reg(&node, 0, &base, &size)) {
+			splash_simplefb_reject(tree, offset, "missing framebuffer aperture");
+			continue;
+		}
+		if (!base || !size || size < required || base > UINT64_MAX - size) {
+			splash_simplefb_reject(tree, offset, "framebuffer aperture is too small");
+			continue;
+		}
+		*framebuffer = offset;
 		return true;
 	}
 	return false;
@@ -230,13 +262,13 @@ uint32_t qcom_dsi_firmware_scanout_selected(device *dev, const char *cmdline)
 	uint64_t base, size;
 	uint32_t width = 0, height = 0, fb_width = 0, fb_height = 0;
 	uint32_t mask = 0, cell;
-	int panel, display, length;
+	int panel, display, length, framebuffer = -1;
 	bool selected, marker, simplefb;
 
 	if (!tree)
 		return 0;
 	marker = splash_region(tree, &base, &size) && base && base <= UINT64_MAX - size;
-	simplefb = splash_simplefb(tree, &fb_width, &fb_height);
+	simplefb = splash_simplefb(tree, &fb_width, &fb_height, &framebuffer);
 	if (!marker && !simplefb)
 		return 0;
 	panel = splash_selected_panel(tree, cmdline);
@@ -289,8 +321,10 @@ uint32_t qcom_dsi_firmware_scanout_selected(device *dev, const char *cmdline)
 		if (simplefb &&
 		    (!splash_panel_size_for_display(tree, panel, display,
 						    &display_width, &display_height) ||
-		     display_width != fb_width || display_height != fb_height))
+			 display_width != fb_width || display_height != fb_height)) {
+			splash_simplefb_reject(tree, framebuffer, "panel mode dimensions differ");
 			continue;
+		}
 		references = fdt_getprop(tree, display, "qcom,mdp", &length);
 		if (references) {
 			if (length != (int)sizeof(*references) ||

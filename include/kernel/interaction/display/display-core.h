@@ -276,6 +276,9 @@ extern int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y);
 extern int display_remove_firmware_framebuffers(device*native);
 /* True once a native driver has retired the firmware framebuffers; none may probe again. */
 extern bool display_firmware_framebuffers_retired(void);
+#ifdef CONFIG_FULL_SELFTEST
+extern void display_firmware_framebuffers_test_reset(void);
+#endif
 /* Acquire the current logical output screen. Call display_put_screen() when done. */
 extern screen*display_get_screen(device*dev);
 extern void display_put_screen(screen*scr);

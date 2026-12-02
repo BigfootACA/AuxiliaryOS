@@ -357,6 +357,34 @@ static bool dpu_native_source_valid(qcom_dpu_pipe *pipe)
 	return true;
 }
 
+int dpu_queue_firmware_fallback_retire(qcom_dpu_pipe *pipe)
+{
+	int r;
+
+	if (!pipe || !pipe->dpu)
+		return EINVAL;
+	if (!pipe->firmware_fallback)
+		return 0;
+	r = dpu_perf_complete_firmware(pipe->dpu);
+	if (!r)
+		pipe->firmware_fallback = false;
+	return r;
+}
+
+int qcom_dpu_queue_firmware_fallback_retire(qcom_dpu *dpu)
+{
+	int r;
+
+	if (!dpu || !dpu->variant)
+		return EINVAL;
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		r = dpu_queue_firmware_fallback_retire(&dpu->pipes[i]);
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
 int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 {
 	qcom_dpu *dpu = pipe->dpu;
@@ -366,10 +394,7 @@ int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 	if (pipe->firmware_fallback) {
 		if (pipe->frame_pending || !pipe->active_slot || !dpu_native_source_valid(pipe))
 			return 0;
-		r = dpu_perf_complete_firmware(dpu);
-		if (!r)
-			pipe->firmware_fallback = false;
-		return r;
+		return dpu_queue_firmware_fallback_retire(pipe);
 	}
 
 	if (!pipe->firmware_adopted && pipe->firmware_completed)
@@ -402,6 +427,16 @@ int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 	if (!r)
 		pipe->firmware_adopted = false;
 	return r;
+}
+
+static int dpu_fallback_error(qcom_dpu_pipe *pipe, int error)
+{
+	int r;
+
+	if (!error || error == EAGAIN || !pipe || !pipe->firmware_fallback)
+		return error;
+	r = dpu_queue_firmware_fallback_retire(pipe);
+	return r ? r : error;
 }
 
 static int dpu_finish_frame(qcom_dpu_pipe *pipe)
@@ -850,6 +885,10 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 	mem_barrier();
 	dpu_kickoff_bound_pipes(pipe);
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+#ifdef CONFIG_FULL_SELFTEST
+	if (dpu->test_irq_notify)
+		dpu->test_irq_notify(dpu, dpu->test_irq_data);
+#endif
 	if (first_kick) {
 		uint32_t ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
 		uint32_t pp = dpu->variant->pingpong[pipe - dpu->pipes];
@@ -904,16 +943,18 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 
 	r = dpu_plane_check(plane, crtc, mode, layers, count);
 	if (r)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	if (!pipe->mode_on)
-		return ENODEV;
+		return dpu_fallback_error(pipe, ENODEV);
 	r = dpu_commit_ready(pipe);
 	if (r)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	if (pipe->stop_pending)
-		return EBUSY;
-	if (dpu_use_planes(pipe, mode, layers, count))
-		return dpu_planes_commit(pipe, mode, layers, count);
+		return dpu_fallback_error(pipe, EBUSY);
+	if (dpu_use_planes(pipe, mode, layers, count)) {
+		r = dpu_planes_commit(pipe, mode, layers, count);
+		return dpu_fallback_error(pipe, r);
+	}
 	if (count && layers[0].info.state.visible && layers[0].info.state.opacity) {
 		layer = &layers[0];
 		if(layer->bo&&gfx_bo_scanout_eligible(layer->bo,dpu_dma_device(pipe->dpu))&&
@@ -924,7 +965,7 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 			r=dpu_scanout_bind_layers(pipe,layer,1,&plan);
 		}else r = dpu_scanout_stage(pipe, layer);
 		if (r)
-			return r;
+			return dpu_fallback_error(pipe, r);
 		dma = pipe->scanout[pipe->staged_slot - 1].buffers[0].dma;
 	} else {
 		r = dpu_scanout_release_deferred(pipe);
@@ -945,7 +986,7 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 			dev_warn(pipe->dpu->dev, "DPU pipe %u perf vote failed: %s, count %"
 				 FMT_U64, (unsigned int)(pipe - pipe->dpu->pipes), strerror(r),
 				 count);
-		return r;
+		return dpu_fallback_error(pipe, r);
 	}
 	r = dpu_fetch_prepare(pipe);
 	if (!r && pipe->split_peer)
@@ -954,7 +995,7 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 		if (pipe->staged_direct)
 			(void)dpu_scanout_abort_direct(pipe);
 		pipe->staged_valid = false;
-		return r;
+		return dpu_fallback_error(pipe, r);
 	}
 	tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
 	dpu_sources_legacy(pipe);
@@ -990,10 +1031,12 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 static int dpu_plane_disable_checked(display_plane *plane, display_crtc *crtc)
 {
 	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+	int r;
 
 	if (!pipe || crtc != &pipe->crtc)
-		return EINVAL;
-	return dpu_scanout_release(pipe);
+		return dpu_fallback_error(pipe, EINVAL);
+	r = dpu_scanout_release(pipe);
+	return dpu_fallback_error(pipe, r);
 }
 
 static void dpu_plane_disable(display_plane *plane, display_crtc *crtc)
@@ -1372,16 +1415,16 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 
 	r = dpu_crtc_mode_valid(crtc, mode);
 	if (r)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	if (pipe->mode_on || pipe->frame_pending || pipe->stop_pending)
-		return EBUSY;
+		return dpu_fallback_error(pipe, EBUSY);
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
-		return r;
-	adopt = pipe->firmware_adopted ||
-		(pipe->intf_type == QCOM_DPU_INTF_DP && qcom_dpu_firmware_pending(crtc));
+		return dpu_fallback_error(pipe, r);
+	adopt = !pipe->firmware_fallback && (pipe->firmware_adopted ||
+		(pipe->intf_type == QCOM_DPU_INTF_DP && qcom_dpu_firmware_pending(crtc)));
 	pipe->firmware_adopted = adopt;
-	if (adopt && pipe->firmware_video_compat) {
+	if (adopt && pipe->firmware_video_compat && !pipe->firmware_fallback) {
 		r = dpu_perf_retire_firmware(dpu);
 		if (r)
 			return r;
@@ -1400,7 +1443,7 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	}
 	r = dpu_perf_prepare(pipe, mode, NULL);
 	if (r)
-		return r;
+		goto fail_perf;
 	r = dpu_fetch_prepare(pipe);
 	if (!r && pipe->split_peer)
 		r = dpu_fetch_prepare(pipe->split_peer);
@@ -1437,9 +1480,10 @@ fail_split:
 		dpu_setup_split(pipe, false);
 fail_perf:
 	{
+		int fallback = dpu_queue_firmware_fallback_retire(pipe);
 		int cleanup = dpu_perf_stop(pipe);
 
-		return cleanup ? cleanup : r;
+		return fallback ? fallback : cleanup ? cleanup : r;
 	}
 }
 
@@ -1452,25 +1496,26 @@ static int dpu_crtc_disable_checked(display_crtc *crtc)
 	int r;
 
 	if (!dpu || !pipe->bound || pipe->split_owner)
-		return EINVAL;
+		return dpu_fallback_error(pipe, EINVAL);
 	if (!pipe->mode_on && (!pipe->split_peer || !pipe->split_peer->mode_on))
-		return pipe->frame_pending ? EBUSY : dpu_perf_stop(pipe);
+		return pipe->frame_pending ? dpu_fallback_error(pipe, EBUSY) :
+			dpu_fallback_error(pipe, dpu_perf_stop(pipe));
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	r = dpu_wait_for_frame(pipe);
 	if (r)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	if (!pipe->stop_pending && pipe->active_slot) {
 		dpu_ctl_route_dma(pipe, false);
 		if (pipe->split_peer)
 			dpu_ctl_route_dma(pipe->split_peer, false);
 		r = dpu_submit_frame(pipe, true);
 		if (r)
-			return r;
+			return dpu_fallback_error(pipe, r);
 		r = dpu_wait_for_frame(pipe);
 		if (r)
-			return r;
+			return dpu_fallback_error(pipe, r);
 	}
 	if (pipe->split_peer)
 		dpu_disable_pipe(pipe->split_peer, !pipe->single_intf_split);
@@ -1488,7 +1533,7 @@ static int dpu_crtc_disable_checked(display_crtc *crtc)
 	pipe->source_mask = pipe->source_retired = pipe->source_flush = 0;
 	pipe->multi = false;
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
-	return dpu_perf_stop(pipe);
+	return dpu_fallback_error(pipe, dpu_perf_stop(pipe));
 }
 
 static void dpu_crtc_disable(display_crtc *crtc)
@@ -1501,13 +1546,15 @@ static int dpu_crtc_submit(display_crtc *crtc)
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	int r;
 
-	if (!pipe || !pipe->bound || !pipe->mode_on)
+	if (!pipe)
 		return ENODEV;
+	if (!pipe->bound || !pipe->mode_on)
+		return dpu_fallback_error(pipe, ENODEV);
 	if (pipe->stop_pending)
-		return EBUSY;
+		return dpu_fallback_error(pipe, EBUSY);
 	r = dpu_commit_ready(pipe);
 	if (r || !pipe->staged_valid)
-		return r;
+		return dpu_fallback_error(pipe, r);
 	if (!pipe->active_slot && !pipe->staged_slot) {
 		pipe->staged_valid = false;
 		return 0;
@@ -1515,9 +1562,9 @@ static int dpu_crtc_submit(display_crtc *crtc)
 	r = dpu_submit_frame(pipe, false);
 	if (!r)
 		dpu_log_commit_state(pipe);
-	if (!r && pipe->firmware_adopted)
+	if (!r && (pipe->firmware_adopted || pipe->firmware_fallback))
 		r = dpu_wait_for_frame(pipe);
-	return r;
+	return dpu_fallback_error(pipe, r);
 }
 
 static int dpu_crtc_flush(display_crtc *crtc)
@@ -1535,8 +1582,10 @@ static int dpu_crtc_flush(display_crtc *crtc)
 static int dpu_crtc_wait(display_crtc *crtc)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	int r;
 
-	return pipe ? dpu_wait_for_frame(pipe) : EINVAL;
+	r = pipe ? dpu_wait_for_frame(pipe) : EINVAL;
+	return dpu_fallback_error(pipe, r);
 }
 
 const display_crtc_ops dpu_crtc_ops = {

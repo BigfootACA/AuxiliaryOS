@@ -682,6 +682,9 @@ fail:
 static int dpu_release(qcom_dpu*dpu){
 	int r;
 	if(!dpu)return EINVAL;
+	r = qcom_dpu_queue_firmware_fallback_retire(dpu);
+	if (r)
+		return r;
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 

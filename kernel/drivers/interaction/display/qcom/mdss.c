@@ -39,6 +39,11 @@
 #include<kernel/connections/pinctrl.h>
 #include"qcom-display.h"
 #include "mdss-perf.h"
+#ifdef CONFIG_FULL_SELFTEST
+#include "dpu/internal.h"
+#include "dpu/catalog/catalog.h"
+#include "qcom-dsi/qcom-dsi-host.h"
+#endif
 
 #define MDSS_HW_VERSION       0x000U
 #define MDSS_HW_INTR_STATUS   0x010U
@@ -262,14 +267,58 @@ static int mdss_reset_firmware(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
 	if(!mdss->firmware_scanout)return 0;
-	if(mdss->reset){
-		if((r=reset_control_assert(mdss->reset))!=0)return r;
+	if (mdss->reset) {
+		r = reset_control_assert(mdss->reset);
+		if (r)
+			goto fail;
 		usleep(20000);
-		if((r=reset_control_deassert(mdss->reset))!=0)return r;
-	}else if((r=qcom_dpu_reset_firmware(mdss->dpu))!=0)return r;
+		r = reset_control_deassert(mdss->reset);
+		if (r)
+			goto fail;
+	} else {
+		r = qcom_dpu_reset_firmware(mdss->dpu);
+		if (r)
+			goto fail;
+	}
 	__atomic_store_n(&mdss->firmware_quiesced, true, __ATOMIC_RELEASE);
 	dev_dbg(mdss->dev,"reset firmware scanout for a cold start");
 	return 0;
+fail:
+	/* A failed reset cannot preserve a reliable scanout owner. */
+	{
+		int cleanup = display_remove_firmware_framebuffers(mdss->dev);
+
+		return cleanup ?: r;
+	}
+}
+
+static int mdss_reset_test_assert(reset_controller *controller, uint32_t id)
+{
+	(void)controller;
+	(void)id;
+	return EIO;
+}
+
+static int mdss_firmware_reset_failure_selftest(void)
+{
+	static const reset_controller_ops reset_ops = {
+		.assert_reset = mdss_reset_test_assert,
+	};
+	device dev = { 0 };
+	reset_controller controller = {
+		.ops = &reset_ops,
+		.count = 1,
+		.registered = true,
+	};
+	reset_control control = { .controller = &controller };
+	qcom_mdss mdss = {
+		.dev = &dev,
+		.reset = &control,
+		.firmware_scanout = BIT(0),
+	};
+
+	return mdss_reset_firmware(&mdss) == EIO && !mdss.firmware_quiesced &&
+		display_firmware_framebuffers_retired() ? 0 : EIO;
 }
 
 int qcom_mdss_reset_firmware(qcom_mdss*mdss){
@@ -358,6 +407,179 @@ static void mdss_firmware_retire_work(work_struct*work){
 	}
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+struct mdss_dsi_fallback_test {
+	qcom_mdss mdss;
+	qcom_dpu dpu;
+	qcom_dsi dsi;
+	device dev;
+	device phy_dev;
+	phy lane;
+	phy *lanes[1];
+	phy_provider provider;
+	reset_controller reset;
+	reset_control reset_control;
+	uint32_t dsi_registers[0x300 / 4];
+	unsigned int phy_power_ons;
+	bool retired_before_failure;
+};
+
+static int mdss_dsi_test_phy_init(phy *lane)
+{
+	(void)lane;
+	return 0;
+}
+
+static int mdss_dsi_test_phy_exit(phy *lane)
+{
+	(void)lane;
+	return 0;
+}
+
+static int mdss_dsi_test_phy_power_on(phy *lane)
+{
+	struct mdss_dsi_fallback_test *test = lane->private;
+
+	if (++test->phy_power_ons == 1) {
+		test->retired_before_failure = display_firmware_framebuffers_retired();
+		return EIO;
+	}
+	return 0;
+}
+
+static int mdss_dsi_test_phy_power_off(phy *lane)
+{
+	(void)lane;
+	return 0;
+}
+
+static int mdss_dsi_test_phy_set_mode(phy *lane, phy_mode mode, unsigned int submode)
+{
+	(void)lane;
+	(void)mode;
+	(void)submode;
+	return 0;
+}
+
+static int mdss_dsi_test_phy_configure(phy *lane, const void *options)
+{
+	(void)lane;
+	(void)options;
+	return 0;
+}
+
+static int mdss_dsi_test_reset(reset_controller *controller, uint32_t id)
+{
+	(void)controller;
+	(void)id;
+	return 0;
+}
+
+static const reset_controller_ops mdss_dsi_test_reset_ops = {
+	.assert_reset = mdss_dsi_test_reset,
+	.deassert_reset = mdss_dsi_test_reset,
+};
+
+static const phy_ops mdss_dsi_test_phy_ops = {
+	.init = mdss_dsi_test_phy_init,
+	.exit_checked = mdss_dsi_test_phy_exit,
+	.power_on = mdss_dsi_test_phy_power_on,
+	.power_off_checked = mdss_dsi_test_phy_power_off,
+	.set_mode = mdss_dsi_test_phy_set_mode,
+	.configure = mdss_dsi_test_phy_configure,
+};
+
+int qcom_dsi_firmware_fallback_failure_selftest(void)
+{
+	static const display_timing mode = {
+		.clock_khz = 10000,
+		.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
+		.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
+	};
+	struct mdss_dsi_fallback_test *test = zalloc(sizeof(*test));
+	qcom_dpu_pipe *pipe;
+	int first, second, r;
+
+	if (!test)
+		return ENOMEM;
+
+	display_firmware_framebuffers_test_reset();
+	test->mdss.dev = &test->dev;
+	test->mdss.firmware_scanout = BIT(1);
+	test->reset = (reset_controller) {
+		.ops = &mdss_dsi_test_reset_ops, .count = 1, .registered = true,
+	};
+	test->reset_control = (reset_control) { .controller = &test->reset };
+	test->mdss.reset = &test->reset_control;
+	mutex_init(&test->mdss.firmware_lock, "dsi-fallback-test");
+	spinlock_init(&test->mdss.firmware_retire_lock);
+	INIT_DELAYED_WORK(&test->mdss.firmware_retire_work, mdss_firmware_retire_work);
+	test->mdss.firmware_wq = alloc_ordered_workqueue("dsi-fallback-test", 0);
+	if (!test->mdss.firmware_wq) {
+		r = ENOMEM;
+		goto out;
+	}
+	test->dpu.variant = &dpu_v4_0_sdm845;
+	test->dpu.mdss = &test->mdss;
+	test->dpu.dev = &test->dev;
+	test->dpu.base = zalloc(test->dpu.variant->maximum_offset + 4U);
+	if (!test->dpu.base) {
+		r = ENOMEM;
+		goto out;
+	}
+	test->mdss.dpu = &test->dpu;
+	pipe = &test->dpu.pipes[0];
+	for (unsigned int i = 0; i < test->dpu.variant->pipe_count; i++)
+		test->dpu.pipes[i].dpu = &test->dpu;
+	pipe->bound = true;
+	pipe->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->intf_id = 1;
+	pipe->crtc.private = pipe;
+	pipe->crtc.ops = &dpu_crtc_ops;
+
+	test->phy_dev.status = DEVICE_STARTED;
+	strlcpy(test->phy_dev.id, "dsi-fallback-phy", sizeof(test->phy_dev.id));
+	test->lane = (phy) { .ops = &mdss_dsi_test_phy_ops, .private = test };
+	test->lanes[0] = &test->lane;
+	test->provider = (phy_provider) {
+		.dev = &test->phy_dev, .phys = test->lanes, .count = 1,
+	};
+	r = phy_provider_register(&test->provider);
+	if (r)
+		goto out;
+	test->dsi.dev = &test->dev;
+	test->dsi.mdss = &test->mdss;
+	test->dsi.dpu = &test->dpu;
+	test->dsi.crtc = &pipe->crtc;
+	test->dsi.dpu_bound = true;
+	test->dsi.dsi_phy = &test->lane;
+	test->dsi.base = (uint8_t *)test->dsi_registers;
+	test->dsi.length = sizeof(test->dsi_registers);
+	test->dsi.lanes = test->dsi.max_data_lanes = 4;
+	test->dsi.format = MIPI_DSI_FMT_RGB888;
+	first = dsi_power_on(&test->dsi, &mode);
+	(void)flush_delayed_work(&test->mdss.firmware_retire_work);
+	second = dsi_power_on(&test->dsi, &mode);
+	r = first == EIO && !test->retired_before_failure &&
+		!pipe->firmware_fallback && !test->mdss.firmware_scanout &&
+		display_firmware_framebuffers_retired() && !second && test->dsi.powered ? 0 : EIO;
+	if (!dsi_power_off(&test->dsi) && !test->lane.power_count && !test->lane.init_count)
+		;
+	else
+		r = EIO;
+	out:
+	if (test->provider.registered)
+		(void)phy_provider_unregister(&test->provider);
+	if (test->mdss.firmware_wq) {
+		(void)cancel_delayed_work_sync(&test->mdss.firmware_retire_work);
+		destroy_workqueue(test->mdss.firmware_wq);
+	}
+	free(test->dpu.base);
+	free(test);
+	return r;
+}
+#endif
+
 static int mdss_firmware_retire_test_attempt(qcom_mdss*mdss,clk*const*owned,unsigned count){
 	(void)owned;
 	(void)count;
@@ -401,6 +623,8 @@ static void mdss_resume_firmware_retire(qcom_mdss*mdss){
 int qcom_mdss_firmware_retire_selftest(void){
 	qcom_mdss mdss={0};
 	int r,first;
+	if (mdss_firmware_reset_failure_selftest())
+		return EIO;
 	mdss.firmware_wq=alloc_ordered_workqueue("mdss-retire-test",0);
 	if(!mdss.firmware_wq)return errno?:ENOMEM;
 	INIT_DELAYED_WORK(&mdss.firmware_retire_work,mdss_firmware_retire_work);
@@ -588,11 +812,23 @@ static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
 static int mdss_release_resources(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
+	if (mdss->dpu) {
+		r = qcom_dpu_queue_firmware_fallback_retire(mdss->dpu);
+		if (r)
+			return r;
+	}
 	if(mdss->pd_registered){
 		if((r=power_domain_provider_unregister(&mdss->pd_provider))!=0)return r;
 		mdss->pd_registered=false;
 	}
 	if((r=mdss_stop_firmware_retire(mdss))!=0)goto resume;
+	if (mdss->firmware_scanout && mdss->dev) {
+		r = qcom_mdss_retire_firmware(mdss, NULL, 0);
+		if (r)
+			goto resume;
+	} else if (!mdss->dev) {
+		__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
+	}
 	if(mdss->embedded_dpu&&mdss->dpu){
 		if((r=qcom_dpu_destroy_embedded(mdss->dpu))!=0)goto resume;
 		mdss->dpu=NULL;
@@ -714,6 +950,242 @@ static int mdss_firmware_retire_test_shutdown(qcom_mdss*mdss,clk*const*owned,uns
 	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
 	return EIO;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct mdss_firmware_fb_test {
+	uint64_t tree_storage[512];
+	fdt tree;
+	uint8_t pixels[PAGE_SIZE];
+	device *fb;
+	qcom_mdss mdss;
+	device mdss_dev;
+	reset_controller reset;
+	reset_control reset_control;
+	qcom_dpu *dpu;
+	uint8_t *dpu_base;
+} mdss_firmware_fb_test;
+
+static int mdss_firmware_test_reset(reset_controller *controller, uint32_t id)
+{
+	(void)controller;
+	(void)id;
+	return 0;
+}
+
+static const reset_controller_ops mdss_firmware_test_reset_ops = {
+	.assert_reset = mdss_firmware_test_reset,
+	.deassert_reset = mdss_firmware_test_reset,
+};
+
+static int mdss_firmware_test_fb_register(mdss_firmware_fb_test *test)
+{
+	const driver *driver = driver_find_by_id("simplefb");
+	device_mem *memory;
+	int node, r;
+
+	if (!driver || fdt_create_empty_tree(test->tree_storage, sizeof(test->tree_storage)))
+		return EIO;
+	test->tree = test->tree_storage;
+	node = fdt_add_subnode(test->tree, 0, "framebuffer@0");
+	if (node < 0 || fdt_setprop_string(test->tree, node, "compatible", "simple-framebuffer") ||
+	    fdt_setprop_u32(test->tree, node, "width", 4) ||
+	    fdt_setprop_u32(test->tree, node, "height", 4) ||
+	    fdt_setprop_u32(test->tree, node, "stride", 16) ||
+	    fdt_setprop_string(test->tree, node, "format", "a8r8g8b8"))
+		return EIO;
+	test->fb = device_create_by_driver(driver);
+	if (!test->fb)
+		return errno ?: ENOMEM;
+	strlcpy(test->fb->id, "simplefb-fallback-selftest", sizeof(test->fb->id));
+	test->fb->of = (of_node) { .fdt = &test->tree, .node = node };
+	memory = zalloc(sizeof(*memory));
+	if (!memory)
+		return ENOMEM;
+	memory->base = (uintptr_t)test->pixels;
+	memory->real = 0x90000000;
+	memory->length = sizeof(test->pixels);
+	test->fb->res = memory;
+	r = device_register(drv_system, test->fb);
+	if (!r)
+		r = driver_call_probe(test->fb);
+	return r;
+}
+
+static void mdss_firmware_test_fb_dispose(mdss_firmware_fb_test *test)
+{
+	device *fb = test->fb;
+
+	if (!fb)
+		return;
+	if (fb->parent || fb->unregistering)
+		(void)device_unregister(fb);
+	if (fb->parent || fb->unregistering)
+		return;
+	device_mem_free_all(fb);
+	free(fb->data);
+	free(fb);
+	test->fb = NULL;
+}
+
+static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
+				       bool dpu_unbind, bool mdss_unbind)
+{
+	static const display_timing mode = {
+		.clock_khz = 10000,
+		.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
+		.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
+	};
+	mdss_firmware_fb_test *test = zalloc(sizeof(*test));
+	qcom_dpu_pipe *pipe;
+	int r = EIO;
+
+	if (!test)
+		return ENOMEM;
+	display_firmware_framebuffers_test_reset();
+	strlcpy(test->mdss_dev.id, "mdss-fallback-selftest", sizeof(test->mdss_dev.id));
+	spinlock_init(&test->mdss_dev.lock);
+	r = mdss_firmware_test_fb_register(test);
+	if (r)
+		goto out;
+	test->mdss.dev = &test->mdss_dev;
+	test->mdss.firmware_scanout = BIT(0);
+	mutex_init(&test->mdss.firmware_lock, "mdss-fallback-test");
+	INIT_DELAYED_WORK(&test->mdss.firmware_retire_work, mdss_firmware_retire_work);
+	spinlock_init(&test->mdss.firmware_retire_lock);
+	test->mdss.firmware_wq = alloc_ordered_workqueue("mdss-fallback-test", 0);
+	if (!test->mdss.firmware_wq) {
+		r = errno ?: ENOMEM;
+		goto out;
+	}
+	test->reset = (reset_controller) {
+		.ops = &mdss_firmware_test_reset_ops,
+		.count = 1,
+		.registered = true,
+	};
+	test->reset_control = (reset_control) { .controller = &test->reset };
+	test->mdss.reset = &test->reset_control;
+	test->dpu = zalloc(sizeof(*test->dpu));
+	if (!test->dpu) {
+		r = ENOMEM;
+		goto out;
+	}
+	test->dpu->variant = &dpu_v4_0_sdm845;
+	test->dpu->mdss = &test->mdss;
+	test->dpu->dev = &test->mdss_dev;
+	test->dpu_base = zalloc(test->dpu->variant->maximum_offset + 4U);
+	if (!test->dpu_base) {
+		r = ENOMEM;
+		goto out;
+	}
+	test->dpu->base = test->dpu_base;
+	spinlock_init(&test->dpu->irq_lock);
+	for (unsigned int i = 0; i < test->dpu->variant->pipe_count; i++)
+		test->dpu->pipes[i].dpu = test->dpu;
+	pipe = &test->dpu->pipes[0];
+	pipe->bound = true;
+	pipe->video_mode = true;
+	pipe->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->intf_id = 1;
+	pipe->crtc.private = pipe;
+	pipe->crtc.ops = &dpu_crtc_ops;
+	completion_init(&pipe->frame_done, "mdss-fallback-frame");
+	r = qcom_mdss_register_dpu(&test->mdss, test->dpu);
+	if (r)
+		goto out;
+	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, false);
+	if (r)
+		goto out;
+	if (!pipe->firmware_fallback || !test->mdss.firmware_quiesced) {
+		r = EIO;
+		goto out;
+	}
+	test->mdss.reset = NULL;
+	if (fail_enable) {
+		test->dpu->fetch_required = true;
+		r = pipe->crtc.ops->atomic_enable(&pipe->crtc, &mode);
+		if (r != ENODEV || pipe->firmware_fallback) {
+			r = EIO;
+			goto out;
+		}
+	} else if (fail_flush) {
+		r = pipe->crtc.ops->atomic_enable(&pipe->crtc, &mode);
+		if (r) {
+			r = EIO;
+			goto out;
+		}
+		pipe->staged_valid = true;
+		pipe->staged_slot = 1;
+		pipe->staged_size = sizeof(test->pixels);
+		r = pipe->crtc.ops->atomic_flush(&pipe->crtc);
+		if (r != ETIMEDOUT || pipe->firmware_fallback) {
+			r = EIO;
+			goto out;
+		}
+		pipe->mode_on = false;
+		pipe->frame_pending = false;
+		pipe->staged_valid = false;
+	} else if (dpu_unbind) {
+		r = qcom_dpu_destroy_embedded(test->dpu);
+		if (r)
+			goto out;
+		test->dpu = NULL;
+	} else if (mdss_unbind) {
+		r = mdss_release_resources(&test->mdss);
+		if (r || pipe->firmware_fallback || test->mdss.firmware_scanout) {
+			r = EIO;
+			goto out;
+		}
+	}
+	if (test->mdss.firmware_wq) {
+		r = mdss_drain_firmware_retire(&test->mdss);
+		if (r)
+			goto out;
+	}
+	if (device_find_by_driver_id("simplefb") || !display_firmware_framebuffers_retired() ||
+	    test->mdss.firmware_scanout) {
+		r = EIO;
+		goto out;
+	}
+	r = 0;
+out:
+	if (test->dpu) {
+		for (unsigned int i = 0; i < test->dpu->variant->pipe_count; i++) {
+			test->dpu->pipes[i].mode_on = false;
+			test->dpu->pipes[i].frame_pending = false;
+			test->dpu->pipes[i].staged_valid = false;
+		}
+		(void)qcom_dpu_destroy_embedded(test->dpu);
+	}
+	if (test->mdss.firmware_wq)
+		(void)mdss_release_resources(&test->mdss);
+	if (test->fb && test->fb->parent)
+		(void)display_remove_firmware_framebuffers(&test->mdss_dev);
+	mdss_firmware_test_fb_dispose(test);
+	free(test->dpu_base);
+	free(test);
+	return r;
+}
+
+int qcom_mdss_firmware_fallback_enable_selftest(void)
+{
+	return mdss_firmware_fallback_test(true, false, false, false);
+}
+
+int qcom_mdss_firmware_fallback_flush_selftest(void)
+{
+	return mdss_firmware_fallback_test(false, true, false, false);
+}
+
+int qcom_mdss_firmware_fallback_unbind_selftest(void)
+{
+	return mdss_firmware_fallback_test(false, false, true, false);
+}
+
+int qcom_mdss_firmware_fallback_mdss_unbind_selftest(void)
+{
+	return mdss_firmware_fallback_test(false, false, false, true);
+}
+#endif
 
 int qcom_mdss_firmware_retire_teardown_selftest(void){
 	qcom_mdss mdss={0};
