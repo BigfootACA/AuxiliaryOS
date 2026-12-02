@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include"../../drivers/interaction/display/qcom/panels.h"
+#include"../../drivers/interaction/display/qcom/panel-dsc.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/power/regulator.h>
 #include<libfdt.h>
@@ -288,6 +290,19 @@ release:
 out:
 	free(f);
 	return r;
+}
+
+static bool qcom_dsi_panel_rc_matches(fdt tree,qcom_dsi*d,device*dev,const char*fragment,unsigned bpg,unsigned qp){
+	uint8_t pps[128];
+	size_t length;
+	char*xml=acpi_panel_xml(tree,&length);
+	bool ok=xml&&strstr(xml,fragment);
+	free(xml);
+	memzero(d,sizeof(*d));
+	d->dev=dev;
+	dev->of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	return ok&&!dsi_downstream_resolve(d)&&d->dsc&&!display_dsc_pack_pps(d->dsc,pps)&&
+		pps[27]==bpg&&(((pps[58]<<8)|pps[59])>>6&31)==qp;
 }
 
 static int qcom_dsi_downstream_binding_selftest(void){
@@ -673,6 +688,59 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		   fdt_delprop(tree,panel,"qcom,mdss-dsi-lane-1-state")<0){r=EIO;goto out;}
 		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject sparse downstream lanes without a swap mapping");
+	}
+	{
+		#define PANEL_DSC_XML(_tags) " <DSIDSCSliceHeight>16</DSIDSCSliceHeight>\n" _tags " <DSIBitClockFrequency>"
+		const char*table=PANEL_DSC_XML("");
+		const char*p81=PANEL_DSC_XML(
+			" <DSIDSCFirstLineBpgOffset>13</DSIDSCFirstLineBpgOffset>\n"
+			" <DSIDSCRangeMaxQp0>8</DSIDSCRangeMaxQp0>\n"
+		);
+		const char*partial=PANEL_DSC_XML(" <DSIDSCRangeMaxQp0>7</DSIDSCRangeMaxQp0>\n");
+		#undef PANEL_DSC_XML
+		const char*generic="nt35597 cmd mode dsi truly panel with DSC";
+		const fdt32_t panel_id[]={cpu_to_fdt32(0x00503831),cpu_to_fdt32(0x5042020a)};
+		static uint64_t description[64];
+		panel_description_pack pack={description,sizeof(description)};
+		int chosen,panel,timing,node;
+
+		if((r=qcom_dsi_build_downstream_tree(tree,8192,&controller))!=0)goto out;
+		chosen=fdt_add_subnode(tree,0,"chosen");
+		if(chosen<0||fdt_setprop_string(tree,chosen,"bootargs","msm_drm.dsi_display0=panel")<0){r=EIO;goto out;}
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-bit-per-component",10)<0){r=EIO;goto out;}
+		check(qcom_dsi_panel_rc_matches(tree,d,&dev,table,12,4),
+			"keep the DSC 1.1 table and write no RC tags for a panel without a description");
+
+		panel=fdt_path_offset(tree,"/soc/panel");
+		if(fdt_setprop(tree,panel,"mi,panel-id",panel_id,sizeof(panel_id))<0){r=EIO;goto out;}
+		check(qcom_dsi_panel_rc_matches(tree,d,&dev,p81,13,8),
+			"select the P81 description by its downstream panel ID for the XML and the PPS");
+
+		panel=fdt_path_offset(tree,"/soc/panel");
+		if(fdt_delprop(tree,panel,"mi,panel-id")<0||
+		   fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-name","xiaomi p81 35 02 0b vid mode dualdsi dsc panel")<0){
+			r=EIO;
+			goto out;
+		}
+		check(qcom_dsi_panel_rc_matches(tree,d,&dev,p81,13,8),
+			"select the P81 description by its downstream panel name");
+
+		panel=fdt_path_offset(tree,"/soc/panel");
+		if(fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-name",generic)<0||
+		   fdt_setprop_string(tree,panel,"compatible","xiaomi,p81-csot")<0){r=EIO;goto out;}
+		check(qcom_dsi_panel_rc_matches(tree,d,&dev,p81,13,8),
+			"select the P81 description by the mainline panel compatible");
+
+		if(fdt_create_empty_tree(description,sizeof(description))<0||
+		   fdt_setprop_string(description,0,"compatible","auxiliaryos,panel-description")<0||
+		   (node=fdt_add_subnode(description,0,"match-downstream"))<0||
+		   fdt_setprop_string(description,node,"qcom,mdss-dsi-panel-name",generic)<0||
+		   fdt_setprop_u32(description,0,"auxiliaryos,dsc-range-max-qp0",7)<0){r=EIO;goto out;}
+		panel_description_set_pack(&pack);
+		check(qcom_dsi_panel_rc_matches(tree,d,&dev,partial,12,7),
+			"write only the RC value a description carries and keep the table for the other");
+		panel_description_set_pack(NULL);
 	}
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;

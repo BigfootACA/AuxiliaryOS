@@ -14,9 +14,25 @@ DT="$TOPDIR/kernel/drivers/base/acpi/dt"
 FDT="$TOPDIR/libs/libfdt/upstream/libfdt"
 mapfile -t DRIVERS < <(make -s -f "$TOPDIR/kernel/drivers/acpi.mk" ACPI_DT_HOST=1 acpi-sources)
 for i in "${!DRIVERS[@]}";do DRIVERS[$i]="$TOPDIR/${DRIVERS[$i]}";done
+: > "$WORK/panel.bin"
+for dts in "$TOPDIR"/data/panel/*.dts;do
+	[ -e "$dts" ] || continue
+	cpp -x assembler-with-cpp -I"$TOPDIR/include" "$dts" -o "$WORK/panel.dts"
+	dtc -q -I dts -O dtb -o "$WORK/panel.dtb" "$WORK/panel.dts"
+	cat "$WORK/panel.dtb" >> "$WORK/panel.bin"
+	n=$(stat -c %s "$WORK/panel.dtb")
+	dd if=/dev/zero bs=1 count=$(((8-n%8)%8)) status=none >> "$WORK/panel.bin"
+done
+{
+	echo '#include<stdint.h>'
+	echo 'const uint8_t panel_embedded_data[] __attribute__((aligned(8)))={'
+	od -An -v -tu1 "$WORK/panel.bin" | awk '{for(i=1;i<=NF;i++)printf "%s,",$i}'
+	echo '0};'
+	echo "const uint64_t panel_embedded_size=$(stat -c %s "$WORK/panel.bin");"
+} > "$WORK/panel-embedded.c"
 ${CC:-cc} -O1 -Wall -Wextra -Wno-unused-parameter -DACPI_DT_HOST \
 	-I"$TOPDIR/include" -I"$FDT" -I"$DT" -o "$WORK/acpi-dt-dump" \
-	"$TOPDIR/utils/acpi-dt-dump.c" $(find "$DT" -maxdepth 1 -name '*.c' ! -name provider.c | sort) "${DRIVERS[@]}" \
+	"$TOPDIR/utils/acpi-dt-dump.c" "$WORK/panel-embedded.c" $(find "$DT" -maxdepth 1 -name '*.c' ! -name provider.c | sort) "${DRIVERS[@]}" \
 	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$TOPDIR/kernel/firmware/acpi/supply-ready.c" \
 	"$FDT/fdt.c" "$FDT/fdt_ro.c" "$FDT/fdt_strerror.c" \
 	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c"

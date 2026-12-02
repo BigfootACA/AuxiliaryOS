@@ -2,6 +2,7 @@
 /* Qualcomm downstream DSI display-wrapper and panel property compatibility. */
 
 #include"qcom-dsi-host.h"
+#include"../panel-dsc.h"
 #include<errno.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -491,6 +492,7 @@ static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
 static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	of_node timing=d->downstream_panel;
 	display_dsc_config*c=&d->downstream_dsc;
+	qcom_panel_dsc_rc overrides;
 	uint32_t value,version=0x11,scr=0,major,minor;
 	int r;
 	timing.node=timing_node;
@@ -527,6 +529,9 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	c->slice_count=(uint8_t)value;
 	c->block_pred_enable=dsi_property_present(&timing,"qcom,mdss-dsc-block-prediction-enable");
 	if((r=dsi_downstream_fill_rc(c,scr))!=0)return r;
+	overrides=qcom_panel_dsc_overrides(of_node_get_fdt(&timing),d->downstream_panel.node);
+	if(overrides.first_line_bpg_offset)c->first_line_bpg_offset=overrides.first_line_bpg_offset;
+	if(overrides.range_max_qp0)c->rc_range_params[0].range_max_qp=overrides.range_max_qp0;
 	if(display_dsc_compute_rc_parameters(c))return EINVAL;
 	d->downstream_dsc_valid=true;
 	d->dsc=c;

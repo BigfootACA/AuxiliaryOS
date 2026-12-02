@@ -28,6 +28,7 @@ driver-acpi-sources := \
 	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c \
 	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c \
 	kernel/drivers/interaction/display/qcom/panels.c \
+	kernel/drivers/interaction/display/qcom/panel-dsc.c \
 	kernel/drivers/interaction/display/qcom/panel-xml.c \
 	kernel/drivers/pci/qcom-dw/acpi.c \
 	kernel/drivers/pci/ecam-acpi.c \

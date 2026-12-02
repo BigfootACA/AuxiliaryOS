@@ -2,6 +2,7 @@
 /* The display driver's panel XML, written from a downstream DSI panel node. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include"panel-dsc.h"
 #include"panels.h"
 #include"../../../connections/pinctrl/qcom/qcom-msm/acpi.h"
 #include<stdarg.h>
@@ -406,6 +407,7 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 	if(dsc){
 		uint32_t version=integer(fdt,timing->node,"qcom,mdss-dsc-version",0x11);
 		uint32_t slice=integer(fdt,timing->node,"qcom,mdss-dsc-slice-width",0);
+		qcom_panel_dsc_rc overrides=qcom_panel_dsc_overrides(fdt,panel);
 		panel_put(buffer," <DSIDSCEnable>True</DSIDSCEnable>\n");
 		panel_put(buffer," <DSIDSCMajor>%u</DSIDSCMajor>\n",version>>4);
 		panel_put(buffer," <DSIDSCMinor>%u</DSIDSCMinor>\n",version&0xf);
@@ -413,6 +415,10 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 		panel_put(buffer," <DSIDSCProfileID>0x%X</DSIDSCProfileID>\n",profile);
 		panel_put(buffer," <DSIDSCSliceWidth>%u</DSIDSCSliceWidth>\n",slice);
 		panel_put(buffer," <DSIDSCSliceHeight>%u</DSIDSCSliceHeight>\n",integer(fdt,timing->node,"qcom,mdss-dsc-slice-height",0));
+		if(overrides.first_line_bpg_offset)
+			panel_put(buffer," <DSIDSCFirstLineBpgOffset>%u</DSIDSCFirstLineBpgOffset>\n",overrides.first_line_bpg_offset);
+		if(overrides.range_max_qp0)
+			panel_put(buffer," <DSIDSCRangeMaxQp0>%u</DSIDSCRangeMaxQp0>\n",overrides.range_max_qp0);
 		panel_put(buffer," <DSIBitClockFrequency>%u</DSIBitClockFrequency>\n",integer(fdt,timing->node,"qcom,mdss-dsi-panel-clockrate",0));
 		if(slice)panel_put(buffer," <DSIDSCPicWidthSlice>%u</DSIDSCPicWidthSlice>\n",timing->width/slice);
 	}else panel_put(buffer," <DSIBitClockFrequency>%u</DSIBitClockFrequency>\n",integer(fdt,timing->node,"qcom,mdss-dsi-panel-clockrate",0));
