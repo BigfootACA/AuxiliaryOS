@@ -18,6 +18,8 @@ struct cfg80211_rsn{
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
 	size_t ssid_len,credential_len;
 	uint32_t frequency;
+	/* Pairwise is always CCMP; a legacy AP may still use TKIP for group traffic. */
+	uint32_t group_cipher;
 	uint8_t anonce[32],snonce[32],replay[8],m1_replay[8],m3_replay[8];
 	uint8_t ie[64],ap_ie[257],token[256];
 	size_t ie_len,ap_ie_len,token_len;
@@ -178,12 +180,27 @@ static const uint8_t*rsn_ie(const uint8_t*ies,size_t length,unsigned id){
 
 static bool rsn_suite(const uint8_t*p,unsigned type){return !memcmp(p,"\0\x0f\xac",3)&&p[3]==type;}
 
-static bool rsn_profile(struct cfg80211_rsn*s,struct cfg80211_bss*b,bool*pmf){
+static bool rsn_cipher_supported(const struct wiphy*w,uint32_t suite){
+	for(size_t i=0;i<w->n_ciphers;i++)
+		if(w->ciphers[i]==suite)
+			return true;
+	return false;
+}
+
+static bool rsn_profile(struct cfg80211_rsn*s,struct cfg80211_bss*b,bool*pmf,uint32_t*group){
 	const uint8_t*ie=rsn_ie(b->ies,b->ie_len,48);
 	if(s->security==RSN_OPEN)return !(b->capability&0x10)&&!ie;
 	if(!(b->capability&0x10)||!ie||ie[1]<18)return false;
 	const uint8_t*p=ie+2,*end=p+ie[1];
-	if(rsn_le16(p)!=1||!rsn_suite(p+2,4))return false;
+	if(rsn_le16(p)!=1)
+		return false;
+	/* TKIP is accepted only as the group cipher of a plain PSK network. */
+	if(rsn_suite(p+2,4))
+		*group=WLAN_CIPHER_SUITE_CCMP;
+	else if(rsn_suite(p+2,2)&&s->security==RSN_PSK)
+		*group=WLAN_CIPHER_SUITE_TKIP;
+	else
+		return false;
 	p+=6;
 	unsigned count=rsn_le16(p);p+=2;
 	if(!count||count>(end-p)/4)return false;
@@ -198,6 +215,12 @@ static bool rsn_profile(struct cfg80211_rsn*s,struct cfg80211_bss*b,bool*pmf){
 	if((caps&0x40)&&!(caps&0x80))return false;
 	*pmf=s->security==RSN_SAE||!!(caps&0x40);
 	if(*pmf&&!(caps&0x80))return false;
+	/* Management frame protection is never negotiated with a TKIP group. */
+	if(*group==WLAN_CIPHER_SUITE_TKIP){
+		if(caps&0x40)
+			return false;
+		*pmf=false;
+	}
 	if(end-p>=2)p+=2;
 	if(end-p){
 		if(end-p<2)return false;
@@ -212,6 +235,8 @@ static bool rsn_profile(struct cfg80211_rsn*s,struct cfg80211_bss*b,bool*pmf){
 static void rsn_assoc_ie(struct cfg80211_rsn*s){
 	static const uint8_t base[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
 	memcpy(s->ie,base,sizeof(base));s->ie[19]=rsn_akm(s);s->ie_len=sizeof(base);
+	if(s->group_cipher==WLAN_CIPHER_SUITE_TKIP)
+		s->ie[7]=2;
 	if(s->mfp){
 		s->ie[20]=0xc0;s->ie[1]=26;
 		memcpy(s->ie+22,"\0\0\0\x0f\xac\6",6);s->ie_len=28;
@@ -243,18 +268,28 @@ void cfg80211_rsn_scan_done(struct wireless_dev*d,bool aborted){
 	if(aborted){cfg80211_rsn_lost(d,ECANCELED);return;}
 	struct cfg80211_bss*best=NULL;
 	bool mfp=false;
+	uint32_t best_group=WLAN_CIPHER_SUITE_CCMP;
 	for(size_t i=0;i<d->wiphy->n_bss;i++){
 		struct cfg80211_bss*b=&d->wiphy->bss[i];
 		bool pmf=false;
+		uint32_t group=WLAN_CIPHER_SUITE_CCMP;
 		if((s->frequency&&s->frequency!=b->freq)||b->ssid_len!=s->ssid_len||memcmp(b->ssid,s->ssid,s->ssid_len)||
-			timer_read_milliseconds()-b->seen>=30000||!rsn_profile(s,b,&pmf))continue;
+			timer_read_milliseconds()-b->seen>=30000||!rsn_profile(s,b,&pmf,&group))continue;
 		const struct ieee80211_channel*c=ieee80211_get_channel(d->wiphy,b->freq);
 		if(!c||(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR))||(pmf&&!d->wiphy->mfp))continue;
-		if(!best||b->signal>best->signal){best=b;mfp=pmf;}
+		if(!rsn_cipher_supported(d->wiphy,group))
+			continue;
+		if(!best||b->signal>best->signal){
+			best=b;
+			mfp=pmf;
+			best_group=group;
+		}
 	}
 	if(!best){cfg80211_rsn_lost(d,ENOENT);return;}
 	s->mfp=mfp;
-	log_info("RSN selected frequency %u AKM %u CCMP PMF %u",best->freq,rsn_akm(s),mfp);
+	s->group_cipher=best_group;
+	log_debug("RSN selected frequency %u AKM %u CCMP group %s PMF %u",best->freq,rsn_akm(s),
+		best_group==WLAN_CIPHER_SUITE_TKIP?"TKIP":"CCMP",mfp);
 	int r=0;
 	if(s->security==RSN_SAE){
 		const uint8_t*xe=rsn_ie(best->ies,best->ie_len,244);
@@ -411,11 +446,11 @@ static int rsn_reply(struct wireless_dev*d,unsigned info,const uint8_t*replay,bo
 	return r;
 }
 
-struct rsn_group_key{bool present;unsigned index,cipher;uint8_t key[16],seq[6];};
+struct rsn_group_key{bool present;unsigned index,cipher;size_t key_len;uint8_t key[32],seq[6];};
 
 static int rsn_install(struct wireless_dev*d,struct rsn_group_key*key){
 	if(!key->present)return 0;
-	struct key_params params={.cipher=key->cipher,.key=key->key,.key_len=16,.seq=key->seq,.seq_len=6};
+	struct key_params params={.cipher=key->cipher,.key=key->key,.key_len=key->key_len,.seq=key->seq,.seq_len=6};
 	return d->wiphy->ops->add_key?d->wiphy->ops->add_key(d->wiphy,d,key->index,false,&params):EOPNOTSUPP;
 }
 
@@ -456,14 +491,23 @@ static int rsn_key_data(struct wireless_dev*d,const uint8_t*frame,size_t length,
 			unsigned type=p[5];
 			struct rsn_group_key*k=NULL;
 			if(type==1){
-				if(len!=24||gtk.present||p[6]&~7U||p[7]){r=EPROTO;goto out;}
-				k=&gtk;k->index=p[6]&3;k->cipher=WLAN_CIPHER_SUITE_CCMP;
-				memcpy(k->key,p+8,16);memcpy(k->seq,frame+79,6);
+				size_t key_len=s->group_cipher==WLAN_CIPHER_SUITE_TKIP?32:16;
+				if(len!=8+key_len||gtk.present||p[6]&~7U||p[7]){r=EPROTO;goto out;}
+				k=&gtk;k->index=p[6]&3;k->cipher=s->group_cipher;
+				k->key_len=key_len;
+				memcpy(k->key,p+8,16);
+				/* Our Rx MIC key is the authenticator's Tx half. */
+				if(key_len==32){
+					memcpy(k->key+16,p+8+24,8);
+					memcpy(k->key+24,p+8+16,8);
+				}
+				memcpy(k->seq,frame+79,6);
 			}else if(type==9||type==10){
 				k=type==9?&igtk:&bigtk;
 				unsigned index=len>=8?rsn_le16(p+6):0;
 				if(len!=30||k->present||!s->mfp||index<(type==9?4:6)||index>(type==9?5:7)){r=EPROTO;goto out;}
 				k->index=index;k->cipher=WLAN_CIPHER_SUITE_AES_CMAC;
+				k->key_len=16;
 				memcpy(k->seq,p+8,6);memcpy(k->key,p+14,16);
 			}
 			if(k)k->present=true;
