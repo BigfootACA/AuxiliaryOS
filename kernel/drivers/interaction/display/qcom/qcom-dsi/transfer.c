@@ -131,7 +131,8 @@ static int dsi_check_command_errors(qcom_dsi*d){
 	dsi_capture_errors(d,intr,&error);
 	dsi_command_view(d,&error,&command);
 	if(!dsi_error_present(&command)){
-		if(error.fifo!=command.fifo){
+		/* A nonfatal PHY or video FIFO error still has to be cleared. */
+		if(dsi_error_present(&error)){
 			dsi_clear_errors(d,&error);
 			if(intr&DSI_IRQ_ERROR)dsi_write(d,DSI_INTR_CTRL,intr);
 		}
