@@ -20,7 +20,10 @@ struct wireless_peer{
 	completion handshake_done,handshake_retry_done;
 	uint8_t pmk[32],anonce[32],snonce[32],ptk[64];
 	uint8_t replay[8];
-	uint8_t gtk[16];
+	uint8_t gtk[32];
+	/* Legacy group cipher: 0 none, 1 mixed CCMP/TKIP, 2 TKIP only, 3 mixed requiring PMF. */
+	unsigned tkip;
+	completion group_done;
 	unsigned handshake_stage;
 	bool sae_mode,sha256,h2e,token_mode,bad_token,tamper;
 	unsigned group_stage;

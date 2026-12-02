@@ -16,7 +16,23 @@ static const uint8_t peer_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,17
 static const uint8_t peer_sha256_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,6,0,0};
 static const uint8_t peer_sae_rsn[]={48,26,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,8,0xc0,0,0,0,0,15,172,6};
 
+static const uint8_t peer_mixed_rsn[]={48,24,1,0,0,15,172,2,2,0,0,15,172,4,0,15,172,2,1,0,0,15,172,2,0,0};
+static const uint8_t peer_tkip_rsn[]={48,20,1,0,0,15,172,2,1,0,0,15,172,2,1,0,0,15,172,2,0,0};
+static const uint8_t peer_mixed_mfpr_rsn[]={48,24,1,0,0,15,172,2,2,0,0,15,172,4,0,15,172,2,1,0,0,15,172,2,0xc0,0};
+
 static const uint8_t*peer_rsn_data(struct wireless_peer*p,size_t*length){
+	if(p->tkip==1){
+		*length=sizeof(peer_mixed_rsn);
+		return peer_mixed_rsn;
+	}
+	if(p->tkip==2){
+		*length=sizeof(peer_tkip_rsn);
+		return peer_tkip_rsn;
+	}
+	if(p->tkip==3){
+		*length=sizeof(peer_mixed_mfpr_rsn);
+		return peer_mixed_mfpr_rsn;
+	}
 	*length=p->sae_mode?sizeof(peer_sae_rsn):sizeof(peer_rsn);
 	return p->sae_mode?peer_sae_rsn:p->sha256?peer_sha256_rsn:peer_rsn;
 }
@@ -182,9 +198,11 @@ static int peer_send_eapol(struct wireless_peer*p,uint16_t info){
 		memcpy(data,rsn,rsn_len);
 		if(p->h2e&&rsn_len){memcpy(data+rsn_len,"\xf4\1\x20",3);rsn_len+=3;}
 		uint8_t*kde=data+rsn_len;
+		size_t gtk_len=p->tkip?32:16;
 		memcpy(kde,"\xdd\x16\0\x0f\xac\1\1\0",8);
-		memcpy(kde+8,p->gtk,16);
-		size_t data_len=rsn_len+24;
+		kde[1]=6+gtk_len;
+		memcpy(kde+8,p->gtk,gtk_len);
+		size_t data_len=rsn_len+8+gtk_len;
 		if(p->sae_mode){
 			kde=data+data_len;
 			memcpy(kde,"\xdd\x1c\0\x0f\xac\x09\4\0",8);
@@ -232,6 +250,7 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 	if(info==0x0302&&p->group_stage==1&&!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
 		p->group_stage=2;
 		(void)peer_send_eapol(p,0x1382);
+		complete(&p->group_done);
 		log_debug("hwsim group rekey verified");return;
 	}
 	if(info==0x010a&&p->handshake_stage==1){
@@ -433,6 +452,12 @@ static void peer_receive(void*priv,struct sk_buff*skb){
 			size_t n;
 			const uint8_t*rsn=peer_rsn_data(p,&n);
 			memcpy(p->station_ie,rsn,n);
+			/* Mixed networks: CCMP pairwise under a TKIP group. */
+			if(p->tkip){
+				n=sizeof(peer_rsn);
+				memcpy(p->station_ie,peer_rsn,n);
+				p->station_ie[7]=2;
+			}
 			if(p->sae_mode){
 				memcpy(p->station_ie+40,p->station_ie+24,4);p->station_ie[22]=1;
 				memcpy(p->station_ie+24,p->pmkid,16);p->station_ie[1]=42;n=44;
@@ -473,6 +498,7 @@ struct wireless_peer*wireless_peer_create(void){
 	if(!p)return NULL;
 	completion_init(&p->handshake_done,"hwsim-handshake");
 	completion_init(&p->handshake_retry_done,"hwsim-handshake-retry");
+	completion_init(&p->group_done,"hwsim-group");
 	memcpy(p->addr,addr,6);
 	if(!(p->radio=mac80211_hwsim_peer(2412,peer_receive,p))){free(p);return NULL;}
 	return p;

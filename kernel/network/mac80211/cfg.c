@@ -38,19 +38,32 @@ void ieee80211_clear_keys(struct ieee80211_local*l){
 	}
 }
 
+static bool ieee80211_cipher_listed(const struct wiphy*p,uint32_t cipher){
+	for(size_t i=0;i<p->n_ciphers;i++)
+		if(p->ciphers[i]==cipher)
+			return true;
+	return false;
+}
+
 static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,bool pairwise,struct key_params*params){
 	struct ieee80211_local*l=p->priv;
 	(void)d;
 	bool management=params->cipher==WLAN_CIPHER_SUITE_AES_CMAC;
-	if(index>=8||(pairwise&&index)||(management?(pairwise||index<4):(index>=4||params->cipher!=WLAN_CIPHER_SUITE_CCMP))||
-		params->key_len!=16||(params->seq_len&&params->seq_len!=6))return EOPNOTSUPP;
+	bool tkip=params->cipher==WLAN_CIPHER_SUITE_TKIP;
+	size_t key_len=tkip?32:16;
+	if(index>=8||(pairwise&&index)||(management?(pairwise||index<4):(index>=4||(params->cipher!=WLAN_CIPHER_SUITE_CCMP&&!tkip)))||
+		params->key_len!=key_len||(params->seq_len&&params->seq_len!=6))return EOPNOTSUPP;
+	/* TKIP only carries group traffic, and only through a driver that offers it. */
+	if(tkip&&(pairwise||!index||!ieee80211_cipher_listed(p,params->cipher)))
+		return EOPNOTSUPP;
 	struct ieee80211_key*old=&l->keys[pairwise?0:index+1];
 	/* Reinstalling the same key must not reset packet numbers. */
-	if(old->valid&&!memcmp(old->conf.key,params->key,16))return 0;
+	if(old->valid&&old->conf.cipher==params->cipher&&old->conf.keylen==key_len&&
+		!memcmp(old->conf.key,params->key,key_len))return 0;
 	struct ieee80211_key key={.valid=true,.conf={
-		.cipher=params->cipher,.keyidx=index,.keylen=16,.pairwise=pairwise,
+		.cipher=params->cipher,.keyidx=index,.keylen=key_len,.pairwise=pairwise,
 	}};
-	memcpy(key.conf.key,params->key,16);
+	memcpy(key.conf.key,params->key,key_len);
 	for(size_t i=0;i<params->seq_len;i++){
 		key.rx_pn|=(uint64_t)params->seq[i]<<(8*i);
 		key.conf.rx_pn[i]=params->seq[i];
@@ -59,7 +72,8 @@ static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 	int r=l->ops->set_key?
 		l->ops->set_key(&l->hw,SET_KEY,&l->vif,&key.conf):EOPNOTSUPP;
 	key.offloaded=!r;
-	if(r==EOPNOTSUPP&&!l->hw.tx_encap_offload)r=0;
+	/* Only CCMP has a software path here. */
+	if(r==EOPNOTSUPP&&!l->hw.tx_encap_offload&&!tkip)r=0;
 	if(!r){crypto_memzero(old,sizeof(*old));*old=key;}
 	crypto_memzero(&key,sizeof(key));
 	return r;

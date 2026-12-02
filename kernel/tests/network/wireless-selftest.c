@@ -427,6 +427,88 @@ out:
 	return result;
 }
 
+static struct ieee80211_key_conf tkip_installed;
+static unsigned tkip_installs;
+
+/* Stands in for hardware TKIP; CCMP keeps the software path. */
+static int tkip_set_key(struct ieee80211_hw*hw,enum set_key_cmd cmd,
+	struct ieee80211_vif*vif,struct ieee80211_key_conf*key){
+	(void)hw;
+	(void)vif;
+	if(key->cipher!=WLAN_CIPHER_SUITE_TKIP)
+		return EOPNOTSUPP;
+	if(cmd==SET_KEY){
+		tkip_installed=*key;
+		tkip_installs++;
+	}
+	return 0;
+}
+
+static void psk_connect_args(ipcbus_writer*w){
+	ipcbus_writer_reset(w);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"ssid");ipcbus_write_string(w,"aux-hwsim");
+	ipcbus_write_key(w,"security");ipcbus_write_string(w,"psk");
+	ipcbus_write_key(w,"frequency");ipcbus_write_int(w,2412);
+	ipcbus_write_key(w,"reconnect");ipcbus_write_bool(w,false);
+	ipcbus_write_key(w,"credential");ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"type");ipcbus_write_string(w,"passphrase");
+	ipcbus_write_key(w,"value");ipcbus_write_blob(w,"password",8);
+	ipcbus_write_map_end(w);ipcbus_write_map_end(w);
+}
+
+static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
+	struct wireless_peer*peer,ipcbus_kconn*bus){
+	struct ieee80211_local*local=hw_to_local(hw);
+	struct wireless_dev*d=hw->wiphy->wdev;
+	uint8_t expected[32];
+	ipcbus_writer w;
+	int result=EIO;
+	ipcbus_writer_init(&w,NULL,0);
+	psk_connect_args(&w);
+	peer->tkip=1;
+	/* A mixed network is no candidate until the driver offers TKIP. */
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"ConnectFailed",ENOENT));
+	mutex_lock_uninterruptible(&hw->wiphy->lock);
+	hw->wiphy->ciphers[hw->wiphy->n_ciphers++]=WLAN_CIPHER_SUITE_TKIP;
+	mutex_unlock(&hw->wiphy->lock);
+	completion_init(&peer->group_done,"hwsim-group");
+	tkip_installs=0;
+	psk_connect_args(&w);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"Connected",0));
+	CHECK(!selftest_wait_completion(&peer->group_done));
+	CHECK(peer->station_ie[7]==2&&peer->station_ie[13]==4&&d->authorized);
+	/* The installed key receives with the authenticator's Tx MIC half. */
+	memcpy(expected,peer->gtk,16);
+	memcpy(expected+16,peer->gtk+24,8);
+	memcpy(expected+24,peer->gtk+16,8);
+	CHECK(tkip_installs>=2&&tkip_installed.keyidx==1&&!tkip_installed.pairwise&&
+		tkip_installed.keylen==32&&!memcmp(tkip_installed.key,expected,32));
+	CHECK(local->keys[2].valid&&local->keys[2].offloaded&&
+		local->keys[2].conf.cipher==WLAN_CIPHER_SUITE_TKIP);
+	CHECK(local->keys[0].valid&&local->keys[0].conf.cipher==WLAN_CIPHER_SUITE_CCMP);
+	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
+	CHECK(!wireless_event(bus,"Disconnected",3));
+	/* TKIP never protects unicast, and never coexists with required PMF. */
+	peer->tkip=2;
+	psk_connect_args(&w);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"ConnectFailed",ENOENT));
+	peer->tkip=3;
+	psk_connect_args(&w);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"ConnectFailed",ENOENT));
+	result=0;
+out:
+	peer->tkip=0;
+	crypto_memzero(expected,sizeof(expected));
+	crypto_memzero(&tkip_installed,sizeof(tkip_installed));
+	ipcbus_writer_fini(&w);
+	return result;
+}
+
 static int wireless_selftest(void){
 	static const uint8_t addr[]={2,0,0,0,0,2};
 	struct wireless_peer*peer=NULL;
@@ -727,6 +809,7 @@ static int wireless_selftest(void){
 	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",
 		hw->wiphy->name);
 	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed;
+	ops.set_key=tkip_set_key;
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	local->ops=&ops;
 	mutex_unlock(&hw->wiphy->lock);
@@ -756,6 +839,7 @@ static int wireless_selftest(void){
 	CHECK(peer->msg4_retries&&!peer->msg4_retry_protected);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(other,"Disconnected",3));
+	CHECK(!tkip_group_test(hw,peer,other));
 	CHECK(!rfkill_unregister(&radio));
 	radio_registered=false;
 	CHECK(link_null(wlan_path,"Rfkill")&&link_null(phy_path,"Rfkill"));
