@@ -26,15 +26,16 @@
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/tests/selftest.h>
 
-#define CHIPS 4U
+#define CHIPS 5U
 #define BIAS 0U
 #define OTHER_BIAS 1U
 #define BACKLIGHT 2U
 #define OTHER_BACKLIGHT 3U
+#define WAITING_BIAS 4U
 
-static const uint16_t chip_addrs[CHIPS]={0x3e,0x3f,0x76,0x11};
-static const char*const chip_names[CHIPS]={"bias@3e","bias@3f","bl@76","bl@11"};
-static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","i2c-backlight"};
+static const uint16_t chip_addrs[CHIPS]={0x3e,0x3f,0x76,0x11,0x41};
+static const char*const chip_names[CHIPS]={"bias@3e","bias@3f","bl@76","bl@11","bias@41"};
+static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","i2c-backlight","bias"};
 
 /* Pin state events share the write log under this chip number. */
 #define PINS 0xffU
@@ -209,6 +210,7 @@ static int fixture_init(bias_fixture*f){
 	 * root node added after /bus would move it under the cached offset.
 	 */
 	if(pins_build(f->tree,"pins",10))return EIO;
+	if(pins_build(f->tree,"pins-late",20))return EIO;
 	bus=fdt_add_subnode(f->tree,0,"bus");
 	if(bus<0)return EIO;
 	for(unsigned i=0;i<CHIPS;i++){
@@ -216,7 +218,9 @@ static int fixture_init(bias_fixture*f){
 		if(node<0||fdt_setprop_string(f->tree,node,"compatible",chip_compatibles[i]))return EIO;
 		if(fdt_setprop_u32(f->tree,node,"reg",chip_addrs[i]))return EIO;
 		if(strcmp(chip_compatibles[i],"bias"))continue;
-		if(name_pin_states(f->tree,node,10))return EIO;
+		/* The waiting bias names states of a pin controller that never registers. */
+		if(name_pin_states(f->tree,node,i==WAITING_BIAS?20:10))return EIO;
+		if(i==WAITING_BIAS&&set_status(f->tree,node,STATUS_OKAY))return EIO;
 	}
 	/* A bias whose client is not there yet: its adapter has not probed. */
 	node=fdt_add_subnode(f->tree,bus,"bias@40");
@@ -228,6 +232,7 @@ static int fixture_init(bias_fixture*f){
 	f->regs[BIAS][0x04]=0x01;
 	f->regs[OTHER_BIAS][0x04]=0x02;
 	f->regs[OTHER_BIAS][0x02]=0xf1;
+	f->regs[WAITING_BIAS][0x04]=0x01;
 	f->regs[BACKLIGHT][0x11]=0x07;
 	f->regs[OTHER_BACKLIGHT][0x11]=0x20;
 	f->regs[OTHER_BACKLIGHT][0x01]=0x20;
@@ -323,6 +328,25 @@ static void settled_cases(bias_fixture*f){
 	check(!i2c_client_probe_settled(&f->clients[OTHER_BIAS].of_node),"a client its driver declined has settled");
 }
 
+static bool rail_registered(bias_fixture*f,uint16_t addr,const char*output){
+	char name[48];
+	regulator*rail;
+	snprintf(name,sizeof(name),"aw37503-%d-%02x-%s",f->adapter.nr,addr,output);
+	rail=regulator_get(NULL,name);
+	if(!rail)return false;
+	regulator_put(rail);
+	return true;
+}
+
+/*
+ * Until its enp/enn pins can be switched, a bias has not turned its outputs
+ * on: it must not count as settled, or the panel would start without it.
+ */
+static void waiting_bias_cases(bias_fixture*f){
+	check(i2c_client_probe_settled(&f->clients[WAITING_BIAS].of_node)==EPROBE_DEFER,"a bias whose pins cannot switch yet has not settled");
+	check(!rail_registered(f,0x41,"outp")&&!rail_registered(f,0x41,"outn"),"a bias whose pins cannot switch yet publishes no output");
+}
+
 static int dsi_resolve(bias_fixture*f){
 	qcom_dsi*d=zalloc(sizeof(*d));
 	device*dev=zalloc(sizeof(*dev));
@@ -339,6 +363,10 @@ static int dsi_resolve(bias_fixture*f){
 }
 
 static void dsi_cases(bias_fixture*f){
+	if(switch_status(f->tree,"/bus/bias@41",STATUS_DISABLED)){
+		check(false,"set the waiting bias aside");
+		return;
+	}
 	check(dsi_resolve(f)==EPROBE_DEFER,"the downstream panel waits for a bias that has not probed");
 	if(switch_status(f->tree,"/bus/bias@40",STATUS_DISABLED)){
 		check(false,"disable the late bias");
@@ -390,6 +418,7 @@ static int lcd_bias_backlight_selftest(void){
 		bias_cases(f);
 		backlight_cases(f);
 		settled_cases(f);
+		waiting_bias_cases(f);
 		dsi_cases(f);
 	}else log_error("LCD bias fixture setup returned %s",strerror(r));
 	cleanup=fixture_cleanup(f);
