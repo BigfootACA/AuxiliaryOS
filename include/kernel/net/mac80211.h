@@ -26,6 +26,8 @@
 #define IEEE80211_RX_MIC_STRIPPED 16U
 #define IEEE80211_RX_MMIC_STRIPPED 32U
 #define IEEE80211_RX_PN_VALIDATED 64U
+/* The hardware found a TKIP Michael MIC mismatch; the frame is never delivered. */
+#define IEEE80211_RX_MMIC_ERROR 128U
 
 struct ieee80211_hdr{
 	uint16_t frame_control,duration_id;

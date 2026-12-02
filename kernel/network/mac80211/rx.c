@@ -26,6 +26,7 @@ static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
 		"MAC accepted","control","state","frequency","DS","BSSID","destination","fragment",
 		"QoS","type","key index","decrypt","duplicate","LLC/SNAP","length","replay",
 		"unauthorized","plaintext","stopped","version","queue full","Ethernet",
+		"Michael MIC",
 	};
 	if(result>=IEEE80211_RX_RESULT_COUNT)return;
 	__atomic_add_fetch(&l->rx_results[result],1,__ATOMIC_RELAXED);
@@ -100,6 +101,21 @@ bool ieee80211_rx_replay(struct ieee80211_key*key,const struct ieee80211_rx_stat
 	return true;
 }
 
+/* Counts a group frame that failed Michael unless its TSC is a replay; never delivers it. */
+static enum ieee80211_rx_result ieee80211_rx_mic_failure(struct ieee80211_local*l,
+	const struct ieee80211_hdr*h,const struct ieee80211_rx_status*status){
+	unsigned need=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID;
+	if(!(h->addr1[0]&1)||(status->flag&need)!=need||
+		status->keyidx<1||status->keyidx>3||status->tid>16)
+		return IEEE80211_RX_MIC_FAILURE;
+	const struct ieee80211_key*key=&l->keys[1+status->keyidx];
+	if(!key->valid||!key->offloaded||key->conf.cipher!=WLAN_CIPHER_SUITE_TKIP||
+		status->pn>>48||status->pn<=key->hw_rx_pn[status->tid])
+		return IEEE80211_RX_MIC_FAILURE;
+	cfg80211_michael_mic_failure(&l->wdev,h->addr2,status->keyidx,status->pn);
+	return IEEE80211_RX_MIC_FAILURE;
+}
+
 static enum ieee80211_rx_result ieee80211_rx_data(struct ieee80211_local*l,struct sk_buff*skb){
 	static const uint8_t snap[]={0xaa,0xaa,3,0,0,0};
 	struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
@@ -109,6 +125,8 @@ static enum ieee80211_rx_result ieee80211_rx_data(struct ieee80211_local*l,struc
 	struct ieee80211_key*rx_key=NULL;
 	if(d->state!=CFG80211_ASSOCIATED)return IEEE80211_RX_STATE;
 	if(status->freq!=d->bss.freq)return IEEE80211_RX_FREQ;
+	if((status->flag&IEEE80211_RX_MMIC_ERROR)&&(status->flag&IEEE80211_RX_8023))
+		return IEEE80211_RX_MIC_FAILURE;
 	if(!(status->flag&IEEE80211_RX_8023)){
 		struct ieee80211_hdr*h=(void*)skb->data;
 		uint16_t fc=le16toh(h->frame_control),seq=le16toh(h->seq_ctrl);
@@ -121,6 +139,8 @@ static enum ieee80211_rx_result ieee80211_rx_data(struct ieee80211_local*l,struc
 			if(skb->len<26||(skb->data[24]&0x80)||(fc&0x8000))return IEEE80211_RX_QOS;
 			hdrlen=26;
 		}else if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return IEEE80211_RX_TYPE;
+		if(status->flag&IEEE80211_RX_MMIC_ERROR)
+			return ieee80211_rx_mic_failure(l,h,status);
 		if(encrypted&&(status->flag&validated)!=validated){
 			if(status->keyidx>3)return IEEE80211_RX_KEY;
 			rx_key=&l->keys[h->addr1[0]&1?1+status->keyidx:0];

@@ -20,6 +20,9 @@ struct cfg80211_rsn{
 	uint32_t frequency;
 	/* Pairwise is always CCMP; a legacy AP may still use TKIP for group traffic. */
 	uint32_t group_cipher;
+	/* Our own replay counter for EAPOL-Key requests such as MIC failure reports. */
+	uint8_t request[8];
+	bool countermeasure;
 	uint8_t anonce[32],snonce[32],replay[8],m1_replay[8],m3_replay[8];
 	uint8_t ie[64],ap_ie[257],token[256];
 	size_t ie_len,ap_ie_len,token_len;
@@ -76,10 +79,14 @@ void cfg80211_rsn_lost(struct wireless_dev*d,int error){
 	cfg80211_event(d,"ConnectFailed",error,NULL,0,false);
 }
 
-static void rsn_fail(struct wireless_dev*d,int error){
+static void rsn_fail_reason(struct wireless_dev*d,int error,uint16_t reason){
 	if(d->rsn)d->rsn->disconnect_error=error;
-	if(!d->wiphy->ops->disconnect||d->wiphy->ops->disconnect(d->wiphy,d,15))cfg80211_disconnected(d,15);
+	if(!d->wiphy->ops->disconnect||d->wiphy->ops->disconnect(d->wiphy,d,reason))cfg80211_disconnected(d,reason);
 	if(d->rsn){d->rsn->error=error;cfg80211_update_state(d);}
+}
+
+static void rsn_fail(struct wireless_dev*d,int error){
+	rsn_fail_reason(d,error,15);
 }
 
 void cfg80211_rsn_timeout(struct wireless_dev*d){rsn_fail(d,ETIMEDOUT);}
@@ -104,7 +111,10 @@ static void rsn_timeout(work_struct*work){
 	mutex_lock_uninterruptible(&d->wiphy->lock);
 	struct cfg80211_rsn*s=d->rsn;
 	if(!d->wiphy->closing&&s&&s->enabled){
-		if(s->phase==RSN_RETRY){int r=rsn_scan(d);if(r)cfg80211_rsn_lost(d,r);}
+		if(s->countermeasure){
+			s->countermeasure=false;
+			rsn_fail_reason(d,ECONNABORTED,14);
+		}else if(s->phase==RSN_RETRY){int r=rsn_scan(d);if(r)cfg80211_rsn_lost(d,r);}
 		else if(s->phase!=RSN_READY&&s->phase!=RSN_IDLE){
 			if(d->wiphy->scanning&&d->wiphy->ops->abort_scan)d->wiphy->ops->abort_scan(d->wiphy);
 			rsn_fail(d,ETIMEDOUT);
@@ -279,6 +289,9 @@ void cfg80211_rsn_scan_done(struct wireless_dev*d,bool aborted){
 		if(!c||(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR))||(pmf&&!d->wiphy->mfp))continue;
 		if(!rsn_cipher_supported(d->wiphy,group))
 			continue;
+		/* TKIP countermeasures keep every TKIP group network away for 60 s. */
+		if(group==WLAN_CIPHER_SUITE_TKIP&&timer_read_milliseconds()<d->tkip_blocked_ms)
+			continue;
 		if(!best||b->signal>best->signal){
 			best=b;
 			mfp=pmf;
@@ -439,7 +452,7 @@ static int rsn_reply(struct wireless_dev*d,unsigned info,const uint8_t*replay,bo
 	int r=rsn_mic(s,frame+14,99+n,digest);
 	if(!r){
 		memcpy(frame+95,digest,16);
-		bool unencrypted=info!=0x300&&!s->pairwise_protected;
+		bool unencrypted=info!=0x300&&info!=0xf00&&!s->pairwise_protected;
 		r=d->wiphy->ops->control_port_tx?d->wiphy->ops->control_port_tx(d->wiphy,d,frame,113+n,unencrypted):EOPNOTSUPP;
 	}
 	crypto_memzero(frame,sizeof(frame));crypto_memzero(digest,sizeof(digest));
@@ -578,4 +591,29 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		if(!r)r=rsn_reply(d,0x300,counter,false);
 	}
 	if(r)rsn_fail(d,r);
+}
+
+void cfg80211_michael_mic_failure(struct wireless_dev*d,const uint8_t*addr,unsigned keyidx,uint64_t tsc){
+	struct cfg80211_rsn*s=d->rsn;
+	if(!s||!s->enabled||s->phase!=RSN_READY||s->group_cipher!=WLAN_CIPHER_SUITE_TKIP||
+		!addr||memcmp(addr,d->bss.bssid,6))
+		return;
+	uint64_t now=timer_read_milliseconds();
+	bool repeated=d->mic_failure_ms&&now-d->mic_failure_ms<60000;
+	d->mic_failure_ms=now;
+	log_error("RSN Michael MIC failure on group key %u, TSC %llu%s",keyidx,
+		(unsigned long long)tsc,repeated?"; TKIP countermeasures for 60 s":"");
+	for(int i=7;i>=0;i--)
+		if(++s->request[i])
+			break;
+	/* Error and Request with MIC and Secure, as a group key failure report. */
+	int r=rsn_reply(d,0xf00,s->request,false);
+	cfg80211_event(d,"MichaelMicFailure",r,NULL,0,false);
+	if(!repeated)
+		return;
+	d->tkip_blocked_ms=now+60000;
+	s->reconnect=false;
+	s->countermeasure=true;
+	/* Let the report leave before disassociating. */
+	rsn_arm(d,100);
 }

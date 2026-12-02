@@ -112,6 +112,8 @@ struct wireless_dev{
 	char path[64];
 	uint8_t assoc_ie[CFG80211_MAX_IE_LEN];
 	size_t assoc_ie_len;
+	/* TKIP countermeasures outlive a connection: the last Michael failure and the block end. */
+	uint64_t mic_failure_ms,tkip_blocked_ms;
 };
 
 struct wiphy{
@@ -159,6 +161,8 @@ extern bool cfg80211_netdev_is_wireless(net_device*netdev);
 extern void cfg80211_rx_auth(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status,bool complete);
 extern void cfg80211_rx_assoc_resp(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status);
 extern void cfg80211_disconnected(struct wireless_dev*wdev,uint16_t reason);
+/* A TKIP group frame from addr failed Michael verification; its TSC was not a replay. */
+extern void cfg80211_michael_mic_failure(struct wireless_dev*wdev,const uint8_t*addr,unsigned keyidx,uint64_t tsc);
 extern void cfg80211_mgmt_timeout(struct wireless_dev*wdev);
 extern void cfg80211_rx_control_port(struct wireless_dev*wdev,const uint8_t*frame,size_t len);
 extern void cfg80211_rx_mgmt(struct wireless_dev*wdev,const uint8_t*frame,size_t len);

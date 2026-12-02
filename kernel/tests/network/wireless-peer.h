@@ -24,6 +24,9 @@ struct wireless_peer{
 	/* Legacy group cipher: 0 none, 1 mixed CCMP/TKIP, 2 TKIP only, 3 mixed requiring PMF. */
 	unsigned tkip;
 	completion group_done;
+	/* Michael MIC failure reports with a valid MIC. */
+	unsigned mic_reports;
+	completion mic_report_done;
 	unsigned handshake_stage;
 	bool sae_mode,sha256,h2e,token_mode,bad_token,tamper;
 	unsigned group_stage;

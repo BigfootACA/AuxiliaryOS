@@ -457,6 +457,29 @@ static void psk_connect_args(ipcbus_writer*w){
 	ipcbus_write_map_end(w);ipcbus_write_map_end(w);
 }
 
+/* Hands mac80211 a group frame the hardware flagged as failing Michael. */
+static int tkip_mic_failure(struct ieee80211_hw*hw,uint64_t tsc){
+	struct ieee80211_local*l=hw_to_local(hw);
+	uint64_t before=l->rx_results[IEEE80211_RX_MIC_FAILURE];
+	struct sk_buff*skb=alloc_skb(36,0);
+	if(!skb)
+		return ENOMEM;
+	uint8_t*frame=skb_put_zero(skb,36);
+	frame[0]=8;
+	frame[1]=0x42;
+	memset(frame+4,255,6);
+	memcpy(frame+10,l->vif.bssid,6);
+	memcpy(frame+16,l->vif.bssid,6);
+	memcpy(frame+24,"\xaa\xaa\3\0\0\0\x88\xb5wifi",12);
+	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=2412,
+		.flag=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_IV_STRIPPED|
+			IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED|IEEE80211_RX_MMIC_ERROR,
+		.pn=tsc,.keyidx=1,.tid=16};
+	ieee80211_rx_irqsafe(hw,skb);
+	ieee80211_flush_queues(hw);
+	return l->rx_results[IEEE80211_RX_MIC_FAILURE]==before+1?0:EIO;
+}
+
 static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	struct wireless_peer*peer,ipcbus_kconn*bus){
 	struct ieee80211_local*local=hw_to_local(hw);
@@ -489,8 +512,31 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	CHECK(local->keys[2].valid&&local->keys[2].offloaded&&
 		local->keys[2].conf.cipher==WLAN_CIPHER_SUITE_TKIP);
 	CHECK(local->keys[0].valid&&local->keys[0].conf.cipher==WLAN_CIPHER_SUITE_CCMP);
+	/* A replayed TSC is dropped without a report. */
+	uint64_t tsc=local->keys[2].hw_rx_pn[16];
+	CHECK(!tkip_mic_failure(hw,tsc)&&!peer->mic_reports&&!d->mic_failure_ms);
+	/* One failure is reported and the link stays. */
+	CHECK(!tkip_mic_failure(hw,tsc+1));
+	CHECK(!wireless_event(bus,"MichaelMicFailure",0));
+	CHECK(!selftest_wait_completion(&peer->mic_report_done));
+	CHECK(peer->mic_reports==1&&d->authorized&&local->keys[2].hw_rx_pn[16]==tsc);
+	/* A second within 60 s is reported, then the link drops and TKIP is blocked. */
+	CHECK(!tkip_mic_failure(hw,tsc+2));
+	CHECK(!wireless_event(bus,"MichaelMicFailure",0));
+	CHECK(!wireless_event(bus,"Disconnected",14));
+	CHECK(!selftest_wait_completion(&peer->mic_report_done)&&peer->mic_reports==2);
+	CHECK(!d->authorized&&d->tkip_blocked_ms>timer_read_milliseconds());
+	psk_connect_args(&w);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"ConnectFailed",ENOENT));
+	/* Countermeasures leave CCMP group networks alone. */
+	peer->tkip=0;
+	psk_connect_args(&w);
+	CHECK(!wireless_call(bus,d->path,"Connect",&w));
+	CHECK(!wireless_event(bus,"Connected",0));
 	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(bus,"Disconnected",3));
+	d->tkip_blocked_ms=d->mic_failure_ms=0;
 	/* TKIP never protects unicast, and never coexists with required PMF. */
 	peer->tkip=2;
 	psk_connect_args(&w);
