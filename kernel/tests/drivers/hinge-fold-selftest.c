@@ -33,6 +33,7 @@ static void check(bool ok, const char *what)
 {
 	if (ok) {
 		passed++;
+		log_debug("PASS: %s", what);
 		return;
 	}
 	failed++;
@@ -88,7 +89,7 @@ struct hinge_snapshot_test {
 };
 
 struct hinge_watch_test {
-	unsigned int samples;
+	bool recovered;
 	unsigned int gone;
 };
 
@@ -99,10 +100,10 @@ static void hinge_downstream_event(struct sensor_watch *watch,
 	(void)watch;
 	if (!event || !test)
 		return;
-	if (event->kind == SENSOR_EVENT_SAMPLE)
-		test->samples++;
+	if (event->kind == SENSOR_EVENT_SAMPLE && event->value == 12000000)
+		__atomic_store_n(&test->recovered, true, __ATOMIC_RELEASE);
 	else if (event->kind == SENSOR_EVENT_GONE)
-		test->gone++;
+		__atomic_add_fetch(&test->gone, 1, __ATOMIC_RELAXED);
 }
 
 static void hinge_snapshot_pause(void *data)
@@ -347,6 +348,74 @@ static void hinge_event_sequence_test(ipcbus_kconn *events)
 	      "hinge events retain ordered coherent snapshots");
 }
 
+static int unregister_source(void *data)
+{
+	sensor_sim_unregister(data);
+	return 0;
+}
+
+static void watch_setup_loss_test(device *consumer, struct sensor_sim *source)
+{
+	completion entered, release;
+	ipcbus_view state;
+	int64_t before = 0, after = 0;
+	bool available = true, ready = false, recovered = false;
+	task *remover = NULL;
+
+	sensor_sim_unregister(source);
+	for (unsigned int i = 0; i < 100; i++) {
+		if (!property(consumer, "HingeState", &state) &&
+		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+		    !available &&
+		    ipcbus_view_int(ipcbus_view_get(state, "revision"), &before))
+			break;
+		task_msleep(10);
+	}
+	completion_init(&entered, "hinge-source-read");
+	completion_init(&release, "hinge-source-release");
+	source->block_entered = &entered;
+	source->block_release = &release;
+	source->block_read = true;
+	if (before && !sensor_sim_register(source) &&
+	    !wait_for_completion_timeout(&entered, 2000)) {
+		remover = task_create_kernel_ex("hinge-source-remove",
+			unregister_source, source, TASK_PRIORITY_DEFAULT, false);
+		if (remover && task_start(remover)) {
+			task_free(remover);
+			remover = NULL;
+		}
+		for (unsigned int i = 0; remover && i < 100; i++) {
+			if (!sensor_device_generation(&source->sensor)) {
+				ready = true;
+				break;
+			}
+			task_msleep(10);
+		}
+	}
+	complete_all(&release);
+	if (remover)
+		(void)task_join(remover, NULL);
+	sensor_sim_unregister(source);
+	source->block_read = false;
+	source->block_entered = NULL;
+	source->block_release = NULL;
+	/* A recovered source makes the retry worker finish the failed attempt. */
+	if (!sensor_sim_register(source)) {
+		for (unsigned int i = 0; i < 200; i++) {
+			if (!property(consumer, "HingeState", &state) &&
+			    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+			    available &&
+			    ipcbus_view_int(ipcbus_view_get(state, "revision"), &after)) {
+				recovered = true;
+				break;
+			}
+			task_msleep(10);
+		}
+	}
+	check(ready && recovered && after == before + 1,
+	      "watch setup loss publishes only the lasting recovery");
+}
+
 static int hinge_fold_selftest(void)
 {
 	const driver *driver = driver_find_by_id("hinge-fold");
@@ -438,6 +507,10 @@ static int hinge_fold_selftest(void)
 			      ipcbus_view_int(second_angle, &angle) &&
 			      angle == 45,
 		      "a second hinge provider has an independent output");
+		if (consumer2->bus_registered) {
+			device_unregister(consumer2);
+			device_bus_flush();
+		}
 	}
 	before = revision;
 	source.raw[0] = 47000000;
@@ -642,9 +715,14 @@ static int hinge_fold_selftest(void)
 		check(available && angle == (cycle ? 12 : 45),
 		      "source reappearance restores hinge state");
 	}
-	check(hinge_watch_state.samples > 0 && !hinge_watch_state.gone,
+	for (unsigned int i = 0; i < 100 &&
+	     !__atomic_load_n(&hinge_watch_state.recovered, __ATOMIC_ACQUIRE); i++)
+		task_msleep(10);
+	check(__atomic_load_n(&hinge_watch_state.recovered, __ATOMIC_ACQUIRE) &&
+	      !__atomic_load_n(&hinge_watch_state.gone, __ATOMIC_RELAXED),
 	      "downstream hinge watch survives temporary source unavailability");
 	hinge_event_sequence_test(events);
+	watch_setup_loss_test(consumer, &source);
 	invalid_source_test(driver, &(struct sensor_channel_spec){
 		.type = SENSOR_TYPE_TEMPERATURE,
 		.flags = SENSOR_CH_PROCESSED,
@@ -704,8 +782,6 @@ out:
 	}
 	if (consumer && !consumer->bus_registered)
 		hinge_fold_provider_remove(consumer);
-	if (consumer2)
-		hinge_fold_provider_remove(consumer2);
 	if (consumer && consumer->bus_registered)
 		device_unregister(consumer);
 	if (consumer2 && consumer2->bus_registered)

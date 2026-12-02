@@ -213,7 +213,7 @@ static void hinge_publish(hinge_fold *fold, const hinge_snapshot *snapshot)
 	ipcbus_writer_fini(&writer);
 }
 
-static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
+static int hinge_apply_sample_locked(hinge_fold *fold, int64_t sample)
 {
 	hinge_snapshot snapshot;
 	int64_t angle;
@@ -224,7 +224,6 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 		angle = 0;
 	if (angle > 180)
 		angle = 180;
-	mutex_lock_uninterruptible(&fold->update_lock);
 	mutex_lock_uninterruptible(&fold->state_lock);
 	if (fold->have_previous) {
 		int64_t delta = angle - fold->previous;
@@ -232,7 +231,6 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 			delta = -delta;
 		if (delta < 3) {
 			mutex_unlock(&fold->state_lock);
-			mutex_unlock(&fold->update_lock);
 			return 0;
 		}
 	}
@@ -240,7 +238,6 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 	fold->previous = angle;
 	if (fold->available && fold->angle == angle) {
 		mutex_unlock(&fold->state_lock);
-		mutex_unlock(&fold->update_lock);
 		return 0;
 	}
 	fold->available = true;
@@ -261,8 +258,17 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 	snapshot = hinge_snapshot_locked(fold);
 	mutex_unlock(&fold->state_lock);
 	hinge_publish(fold, &snapshot);
-	mutex_unlock(&fold->update_lock);
 	return 0;
+}
+
+static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
+{
+	int r;
+
+	mutex_lock_uninterruptible(&fold->update_lock);
+	r = hinge_apply_sample_locked(fold, sample);
+	mutex_unlock(&fold->update_lock);
+	return r;
 }
 
 static int hinge_sample(hinge_fold *fold)
@@ -381,8 +387,7 @@ static int hinge_source_validate(struct sensor_channel *source)
 static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 {
 	struct sensor_watch *watch = NULL;
-	hinge_snapshot snapshot;
-	bool changed;
+	int64_t sample;
 	int r;
 	if (fold->watch)
 		sensor_watch_cancel(fold->watch);
@@ -390,40 +395,33 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 	if (fold->source)
 		sensor_channel_put(fold->source);
 	fold->source = source;
-	mutex_lock_uninterruptible(&fold->update_lock);
-	mutex_lock_uninterruptible(&fold->state_lock);
-	changed = fold->available;
-	fold->available = false;
-	fold->have_previous = false;
-	fold->posture = "unknown";
-	if (changed)
-		fold->revision++;
-	snapshot = hinge_snapshot_locked(fold);
-	mutex_unlock(&fold->state_lock);
-	if (changed)
-		hinge_publish(fold, &snapshot);
-	mutex_unlock(&fold->update_lock);
-	r = hinge_sample(fold);
-	if (r) {
-		sensor_channel_put(fold->source);
-		fold->source = NULL;
-		hinge_gone(fold);
-		return r;
+	hinge_gone(fold);
+	r = sensor_channel_read(source, &sample);
+	if (r)
+		goto fail;
+	if (sample < 0 || sample > 180000000) {
+		r = ERANGE;
+		goto fail;
 	}
+	/* Keep the first snapshot ahead of callbacks from the new watch. */
+	mutex_lock_uninterruptible(&fold->update_lock);
 	r = sensor_channel_watch(source,
 				 &(struct sensor_watch_config){
 					 .kind = SENSOR_WATCH_PERIODIC,
 					 .period_ns = 20000000ULL,
 				 },
 				 hinge_event, fold, &watch);
-	if (r) {
-		sensor_channel_put(fold->source);
-		fold->source = NULL;
-		hinge_gone(fold);
-		return r;
+	if (!r) {
+		fold->watch = watch;
+		hinge_apply_sample_locked(fold, sample);
 	}
-	fold->watch = watch;
-	return 0;
+	mutex_unlock(&fold->update_lock);
+	if (!r)
+		return 0;
+fail:
+	sensor_channel_put(fold->source);
+	fold->source = NULL;
+	return r;
 }
 
 int hinge_fold_provider_rebind(device *dev)
