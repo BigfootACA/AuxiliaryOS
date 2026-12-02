@@ -191,6 +191,7 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	if((r=qca_read_fw_id(hdev,&id)))return r;
 	config.type=TLV_TYPE_NVM;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;
+	dev_debug(&hdev->dev,"board id %#x nvm %s",id,config.fwname);
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	uint8_t logging[]={0x14,0};
 	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
