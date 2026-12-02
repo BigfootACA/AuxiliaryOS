@@ -108,11 +108,46 @@ static void block_write_info(ipcbus_writer*w,const blk_disk_record*record,
 	ipcbus_write_key(w,"logical_block_bytes");ipcbus_write_int(w,record->logical_block_size);
 	ipcbus_write_key(w,"physical_block_bytes");ipcbus_write_int(w,record->physical_block_size);
 	ipcbus_write_key(w,"read_only");ipcbus_write_bool(w,record->read_only);
+	ipcbus_write_key(w,"lun");
+	if(record->lun_valid)ipcbus_write_int(w,record->lun);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w,"write_protected");
+	if(record->protection_valid)ipcbus_write_bool(w,record->write_protected);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w,"boot_lun");
+	if(record->boot_lun_valid)ipcbus_write_int(w,record->boot_lun);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w,"boot_lun_enabled");
+	if(record->boot_lun_valid)ipcbus_write_bool(w,record->boot_lun_enabled);
+	else ipcbus_write_null(w);
+	ipcbus_write_key(w, "ufs_device_descriptor_crc");
+	if (record->boot_lun_valid)
+		ipcbus_write_int(w, record->ufs_device_descriptor_crc);
+	else
+		ipcbus_write_null(w);
+	ipcbus_write_key(w, "ufs_unit_descriptor_crc");
+	if (record->boot_lun_valid)
+		ipcbus_write_int(w, record->ufs_unit_descriptor_crc);
+	else
+		ipcbus_write_null(w);
+	ipcbus_write_key(w,"discard_bytes");ipcbus_write_int(w,
+		record->max_discard_sectors*BLOCK_SECTOR_SIZE);
+	ipcbus_write_key(w,"discard_granularity");ipcbus_write_int(w,
+		record->discard_granularity);
+	ipcbus_write_key(w,"secure_erase_bytes");ipcbus_write_int(w,
+		record->max_secure_erase_sectors*BLOCK_SECTOR_SIZE);
+	ipcbus_write_key(w,"secure_erase_granularity");ipcbus_write_int(w,
+		record->secure_erase_granularity);
 	ipcbus_write_key(w,"removable");ipcbus_write_bool(w,record->removable);
 	ipcbus_write_key(w,"uuid");ipcbus_write_null(w);
 	ipcbus_write_key(w,"partuuid");
 	if(record->partition.scheme==BLK_PARTITION_GPT&&record->partition.unique_guid[0]){
 		block_guid(record->partition.unique_guid,guid,sizeof(guid));
+		ipcbus_write_string(w,guid);
+	}else ipcbus_write_null(w);
+	ipcbus_write_key(w,"parttype");
+	if(record->partition.scheme==BLK_PARTITION_GPT&&record->partition.type_guid[0]){
+		block_guid(record->partition.type_guid,guid,sizeof(guid));
 		ipcbus_write_string(w,guid);
 	}else ipcbus_write_null(w);
 	ipcbus_write_key(w,"label");
@@ -179,7 +214,8 @@ static void block_object_capabilities(ipcbus_writer*w){
 	static const char*const properties[]={
 		"Name","Device","Instance","Generation","Capabilities","Info","State","Statistics",
 	};
-	static const char*const methods[]={"Rescan","Flush","SetReadOnly","Snapshot"};
+	static const char*const methods[]={"Rescan","Flush","SetReadOnly","Snapshot",
+		"UfsBootLunRead","UfsBootLunWrite"};
 	static const char*const channels[]={"Changed"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
@@ -258,7 +294,7 @@ static int block_object_rescan(ipcbus_kcall*call,void*data){
 	if(r)return r;
 	gendisk*disk=blk_disk_get_by_id(object->id);
 	if(!disk)return -ENODEV;
-	r=blk_claimed(disk)?EBUSY:blk_parse_partitions(disk);
+	r=blk_rescan_partitions(disk);
 	blk_disk_put(disk);
 	if(!r)block_objects_schedule();
 	return r?-r:0;
@@ -287,6 +323,45 @@ static int block_object_set_read_only(ipcbus_kcall*call,void*data){
 	r=blk_disk_set_read_only(disk,read_only);
 	blk_disk_put(disk);
 	if(!r)block_objects_schedule();
+	return r?-r:0;
+}
+
+static int block_object_ufs_boot_lun_read(ipcbus_kcall*call,void*data){
+	block_object*object=data;
+	uint8_t value;
+	int r=block_request_instance(call,object,NULL,false);
+	if(r)return r;
+	gendisk*disk=blk_disk_get_by_id(object->id);
+	if(!disk)return -ENODEV;
+	if(disk->parent||!disk->ops||!disk->ops->boot_lun_read)
+		r=ENOTSUP;
+	else r=disk->ops->boot_lun_read(disk,&value);
+	blk_disk_put(disk);
+	if(r)return -r;
+	ipcbus_writer reply;
+	const void*bytes;
+	size_t length;
+	ipcbus_writer_init(&reply,NULL,0);
+	ipcbus_write_int(&reply,value);
+	r=ipcbus_writer_finish(&reply,&bytes,&length);
+	if(!r)r=ipcbus_kcall_reply(call,bytes,length);
+	ipcbus_writer_fini(&reply);
+	return r?-r:0;
+}
+
+static int block_object_ufs_boot_lun_write(ipcbus_kcall*call,void*data){
+	block_object*object=data;
+	ipcbus_view value;
+	int r=block_request_instance(call,object,&value,true);
+	int64_t number;
+	if(r)return r;
+	if(!ipcbus_view_int(value,&number)||number<1||number>2)return -EINVAL;
+	gendisk*disk=blk_disk_get_by_id(object->id);
+	if(!disk)return -ENODEV;
+	if(disk->parent||!disk->ops||!disk->ops->boot_lun_write)
+		r=ENOTSUP;
+	else r=disk->ops->boot_lun_write(disk,(uint8_t)number);
+	blk_disk_put(disk);
 	return r?-r:0;
 }
 
@@ -324,6 +399,8 @@ static const kobject_bus_method block_object_methods[]={
 	{.name="Flush",.call=block_object_flush,.mode=0500},
 	{.name="SetReadOnly",.call=block_object_set_read_only,.mode=0500},
 	{.name="Snapshot",.call=block_object_snapshot,.mode=0555},
+	{.name="UfsBootLunRead",.call=block_object_ufs_boot_lun_read,.mode=0500},
+	{.name="UfsBootLunWrite",.call=block_object_ufs_boot_lun_write,.mode=0500},
 };
 static const kobject_bus_desc block_object_desc={
 	.properties=block_object_properties,.nproperties=ARRAY_SIZE(block_object_properties),
@@ -421,8 +498,10 @@ static void block_objects_workfn(work_struct*work){
 	if(__atomic_load_n(&block_objects_ready,__ATOMIC_ACQUIRE))block_objects_reconcile();
 }
 
-static void block_objects_changed(uint64_t generation){
+static void block_objects_changed(uint64_t generation,uint64_t id,blk_registry_event event){
 	(void)generation;
+	(void)id;
+	(void)event;
 	if(__atomic_load_n(&block_objects_ready,__ATOMIC_ACQUIRE))
 		queue_work(system_wq,&block_objects_work);
 }
@@ -563,12 +642,35 @@ static int block_root_generation(ipcbus_writer*w,const ipcbus_kread*read,void*pr
 	return ipcbus_write_int(w,blk_registry_generation());
 }
 
+static int block_partition_edit(ipcbus_kcall*call,void*data){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*action=ipcbus_view_string(ipcbus_view_get(request,"action"),NULL);
+	ipcbus_view path_value=ipcbus_view_get(request,"path");
+	const char*path=ipcbus_view_string(path_value,NULL);
+	file*fo=ipcbus_kcall_file(call,ipcbus_view_get(request,"disk"));
+	gendisk*disk=blk_file_disk(fo);
+	char actual[IPCBUS_PATH_MAX];
+	int r;
+	(void)data;
+	if(!disk||disk->parent||!action||(path_value.at&&!path))r=EINVAL;
+	else if(path&&(!block_path(actual,sizeof(actual),disk->name)||strcmp(actual,path)))r=EXDEV;
+	else if(!strcmp(action,"claim"))r=blk_partition_edit(fo,true);
+	else if(!strcmp(action,"release"))r=blk_partition_edit(fo,false);
+	else if(!strcmp(action,"rescan")){
+		r=blk_rescan_partitions_owner(disk,fo);
+		if(!r)block_objects_schedule();
+	}else r=EINVAL;
+	if(fo)file_unref(fo);
+	return r?-r:0;
+}
+
 static void block_objects_init(void){
 	ipcbus_kproperty*generation=NULL;
-	ipcbus_kmethod*list_page=NULL;
+	ipcbus_kmethod*list_page=NULL,*edit=NULL;
 	int r=ipcbus_kproperty_create_lazy(BLOCK_PATH,"Generation",IPCBUS_PROP_READONLY,0444,
 		NULL,block_root_generation,NULL,&generation);
 	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"BlockListPage",0,0555,block_list_page,NULL,&list_page);
+	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"PartitionEdit",0,0500,block_partition_edit,NULL,&edit);
 	if(r){
 		ipcbus_kmethod_destroy(list_page);
 		ipcbus_kproperty_destroy(generation);

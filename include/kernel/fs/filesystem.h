@@ -100,6 +100,8 @@ enum file_flag{
 	FILE_UMASK    = 0x800,
 	/* Allow this open to resolve a filesystem URL. */
 	FILE_URL      = 0x1000,
+	/* Keep the handle inside its current filesystem and mount tree. */
+	FILE_PRIVATE  = 0x2000,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
@@ -368,6 +370,8 @@ struct file{
 	void*userdata;
 	// per-open special-device state, separate from filesystem state
 	void*private;
+	/* Optional installer range claim on this block description. */
+	struct disk_claim *block_claim;
 	const file_operations*ops;
 	file_type type;
 	mode_t mode;
@@ -423,6 +427,7 @@ extern void file_unref(file*f);
 extern int file_ref_count(file*f);
 extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
+extern bool file_fd_last(file*f);
 extern file*file_new(void);
 /* A directory alias for a bind mount, rooted at parent/name. */
 extern file*file_new_alias(file*source,file*parent,const char*name);
@@ -564,15 +569,16 @@ typedef enum fs_mount_restart_action{
 	FS_MOUNT_RESTART_EXPIRED,
 }fs_mount_restart_action;
 
-/* Wait for an active mount move before retrying EAGAIN. SKIP means this is
- * not a mount move or the caller cannot block; EXPIRED means the bounded
- * wait elapsed. The caller owns deadline, starting at zero. */
 extern fs_mount_restart_action filesystem_mount_restart_retry(
 	uint64_t*deadline
 );
 
 /* As file_open(), with an explicit mode for a newly created final component. */
 extern int file_open_mode(
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+);
+/* Open one component without consulting the process mount or alias tree. */
+extern int file_open_private(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode
 );
 /* True when path starts with a valid filesystem URL scheme and ://. */

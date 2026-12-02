@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"ufs-qcom.h"
+#include<kernel/storage/scsi-readonly.h>
 #include<crc.h>
 #include<stdio.h>
 
@@ -308,14 +309,18 @@ static int qcom_ufs_nop(qcom_ufs*q){
 	return r;
 }
 
-int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode){
+int qcom_ufs_prepare_query_flag_idn(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode,uint8_t idn){
 	if(unlikely(!request||(opcode!=UFS_QUERY_READ_FLAG&&opcode!=UFS_QUERY_SET_FLAG)))return EINVAL;
 	memzero(request,QCOM_UFS_UPIU_SIZE);
 	request[0]=UFS_UPIU_QUERY_REQ;
 	request[5]=opcode==UFS_QUERY_READ_FLAG?UFS_QUERY_FUNC_READ:UFS_QUERY_FUNC_WRITE;
 	request[12]=opcode;
-	request[13]=UFS_QUERY_FDEVICEINIT;
+	request[13]=idn;
 	return 0;
+}
+
+int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode){
+	return qcom_ufs_prepare_query_flag_idn(request,opcode,UFS_QUERY_FDEVICEINIT);
 }
 
 int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t opcode,bool*value){
@@ -326,6 +331,88 @@ int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t
 	memcpy(&result,response+20,sizeof(result));
 	if(value)*value=!!ufs_be32(result);
 	return 0;
+}
+
+int qcom_ufs_prepare_query_attr(uint8_t request[QCOM_UFS_UPIU_SIZE],
+	uint8_t opcode,uint8_t idn,uint8_t index,uint8_t selector,uint8_t value){
+	uint32_t encoded;
+	if(!request||(opcode!=UFS_QUERY_READ_ATTR&&opcode!=UFS_QUERY_WRITE_ATTR)||
+		idn!=UFS_QUERY_ATTR_IDN_BOOT_LU_EN||index||selector||
+		(opcode==UFS_QUERY_WRITE_ATTR&&(value<1U||value>2U)))return EINVAL;
+	memzero(request,QCOM_UFS_UPIU_SIZE);
+	request[0]=UFS_UPIU_QUERY_REQ;
+	request[5]=opcode==UFS_QUERY_READ_ATTR?UFS_QUERY_FUNC_READ:UFS_QUERY_FUNC_WRITE;
+	request[12]=opcode;
+	request[13]=idn;
+	request[14]=index;
+	request[15]=selector;
+	encoded=ufs_be32(value);
+	memcpy(request+16,&encoded,sizeof(encoded));
+	return 0;
+}
+
+int qcom_ufs_parse_query_attr(const uint8_t response[QCOM_UFS_UPIU_SIZE],
+	uint8_t opcode,uint8_t idn,uint8_t index,uint8_t selector,uint8_t *value){
+	uint32_t encoded;
+	uint8_t result;
+	if(!response||(opcode!=UFS_QUERY_READ_ATTR&&opcode!=UFS_QUERY_WRITE_ATTR)||
+		idn!=UFS_QUERY_ATTR_IDN_BOOT_LU_EN||index||selector||
+		(opcode==UFS_QUERY_READ_ATTR&&!value))return EINVAL;
+	if((response[0]&UFS_UPIU_TRANSACTION_MASK)!=UFS_UPIU_QUERY_RSP||
+		response[3]||response[6])return EPROTO;
+	if(opcode==UFS_QUERY_WRITE_ATTR)return 0;
+	memcpy(&encoded,response+20,sizeof(encoded));
+	result=(uint8_t)ufs_be32(encoded);
+	if(result<1U||result>2U)return EPROTO;
+	if(value)*value=result;
+	return 0;
+}
+
+static int qcom_ufs_query_attr_locked(qcom_ufs*q,uint8_t opcode,uint8_t value,
+	uint8_t *result){
+	int r=EIO;
+	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
+		if(q->mcq_inflight)return EBUSY;
+		if((r=qcom_ufs_prepare_query_attr(q->request,opcode,
+			UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,value)))return r;
+		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,
+			0,NULL,NULL);
+		if(!r)r=qcom_ufs_parse_query_attr(q->response,opcode,
+			UFS_QUERY_ATTR_IDN_BOOT_LU_EN,0,0,result);
+		if(!r)return 0;
+		if(q->mcq_inflight)break;
+		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
+	}
+	qcom_ufs_log_transfer_failure(q,opcode==UFS_QUERY_READ_ATTR?
+		"read bBootLunEn":"write bBootLunEn",r);
+	return r;
+}
+
+int qcom_ufs_boot_lun_read(qcom_ufs*q,uint8_t *value){
+	int r;
+	if(!q||!q->host||!value)return EINVAL;
+	if((r=mutex_lock(&q->host->lock))!=0)return r;
+	if(!q->online||!q->host->registered||!q->host->online)r=ENODEV;
+	else r=qcom_ufs_query_attr_locked(q,UFS_QUERY_READ_ATTR,0,value);
+	mutex_unlock(&q->host->lock);
+	return r;
+}
+
+int qcom_ufs_boot_lun_write(qcom_ufs*q,uint8_t value){
+	uint8_t before,after;
+	int r;
+	if(!q||!q->host||value<1U||value>2U)return EINVAL;
+	if((r=mutex_lock(&q->host->lock))!=0)return r;
+	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto out;}
+	if((r=qcom_ufs_query_attr_locked(q,UFS_QUERY_READ_ATTR,0,&before))!=0)
+		goto out;
+	if((r=qcom_ufs_query_attr_locked(q,UFS_QUERY_WRITE_ATTR,value,NULL))!=0)
+		goto out;
+	r=qcom_ufs_query_attr_locked(q,UFS_QUERY_READ_ATTR,0,&after);
+	if(!r&&after!=value)r=EILSEQ;
+out:
+	mutex_unlock(&q->host->lock);
+	return r;
 }
 
 static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
@@ -343,6 +430,24 @@ static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	qcom_ufs_log_transfer_failure(q,stage,r);
+	return r;
+}
+
+/* READ FLAG query of one device flag (the caller holds the host lock). */
+static int qcom_ufs_read_flag(qcom_ufs*q,uint8_t idn,bool*value){
+	int r=EIO;
+	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
+		if (q->mcq_inflight)
+			return EBUSY;
+		if((r=qcom_ufs_prepare_query_flag_idn(q->request,UFS_QUERY_READ_FLAG,idn))!=0)return r;
+		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
+		if(!r)r=qcom_ufs_parse_query_flag(q->response,UFS_QUERY_READ_FLAG,value);
+		if(!r)return 0;
+		if (q->mcq_inflight)
+			break;
+		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
+	}
+	qcom_ufs_log_transfer_failure(q,"read write-protect flag",r);
 	return r;
 }
 
@@ -760,20 +865,28 @@ static bool qcom_ufs_report_luns_retry(const scsi_command*cmd){
 }
 
 int qcom_ufs_parse_report_luns(
-	const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask
+	const uint8_t*data,size_t received,unsigned max_lun,uint64_t*lun_mask
 ){
-	uint32_t list_length,mask=0;
+	uint32_t list_length;
+	uint64_t mask=0;
 	if(unlikely(!data||!lun_mask||max_lun>SCSI_MAX_LUNS||received<QCOM_UFS_REPORT_LUN_SIZE))return EPROTO;
 	memcpy(&list_length,data,sizeof(list_length));
 	list_length=ufs_be32(list_length);
 	if(unlikely(list_length%QCOM_UFS_REPORT_LUN_SIZE||list_length>received-QCOM_UFS_REPORT_LUN_SIZE))return EPROTO;
 	for(size_t offset=QCOM_UFS_REPORT_LUN_SIZE;offset<QCOM_UFS_REPORT_LUN_SIZE+list_length;offset+=QCOM_UFS_REPORT_LUN_SIZE){
 		unsigned lun=data[offset+1U];
-		if(unlikely(data[offset]||lun>=max_lun))return EPROTO;
+		uint64_t bit;
+		if(unlikely(data[offset]))return EPROTO;
+		if(lun>=max_lun&&(lun<UFS_UPIU_BOOT_WLUN_FIRST||
+			lun>UFS_UPIU_BOOT_WLUN_LAST)){
+			if(lun==UFS_UPIU_RPMB_WLUN)continue;
+			return EPROTO;
+		}
 		for(unsigned byte=2;byte<QCOM_UFS_REPORT_LUN_SIZE;byte++)
 			if(unlikely(data[offset+byte]))return EPROTO;
-		if(unlikely(mask&BIT(lun)))return EPROTO;
-		mask|=BIT(lun);
+		bit=lun<max_lun?UINT64_C(1)<<lun:SCSI_WLUN_BOOT_MASK(lun);
+		if(unlikely(mask&bit))return EPROTO;
+		mask|=bit;
 	}
 	*lun_mask=mask;
 	return 0;
@@ -803,15 +916,23 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 			cmd->device->target||
 			(
 				cmd->device->lun>=cmd->device->host->max_lun&&
+				(cmd->device->lun<UFS_UPIU_BOOT_WLUN_FIRST||cmd->device->lun>UFS_UPIU_BOOT_WLUN_LAST)&&
 				(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN||cmd->cdb[0]!=SCSI_OP_REPORT_LUNS)&&
-				(cmd->device->lun!=0xc4||(cmd->cdb[0]!=0xa2&&cmd->cdb[0]!=0xb5&&cmd->cdb[0]!=SCSI_OP_REQUEST_SENSE))
+				(cmd->device->lun!=UFS_UPIU_RPMB_WLUN||(cmd->cdb[0]!=0xa2&&cmd->cdb[0]!=0xb5&&cmd->cdb[0]!=SCSI_OP_REQUEST_SENSE))
 			)
 		)
 	)
 		return ENODEV;
+	if(cmd->device->lun>=UFS_UPIU_BOOT_WLUN_FIRST&&
+		cmd->device->lun<=UFS_UPIU_BOOT_WLUN_LAST){
+		uint64_t address;
+		uint32_t blocks;
+		if(scsi_readonly_validate(cmd->cdb,cmd->cdb_len,cmd->direction,
+			cmd->data_len,cmd->device->sector_size,&address,&blocks))return EROFS;
+	}
 	if (q->mcq_inflight)
 		return EBUSY;
-	if(cmd->device->lun==0xc4){
+	if(cmd->device->lun==UFS_UPIU_RPMB_WLUN){
 		r=qcom_ufs_rpmb_validate(cmd);
 		if(r){
 			dev_warn(q->dev,"refused RPMB command op=%#x error=%d",cmd->cdb[0],r);
@@ -868,7 +989,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	return r;
 }
 
-int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask){
+int qcom_ufs_report_luns(qcom_ufs*q,uint64_t*lun_mask){
 	uint8_t data[QCOM_UFS_REPORT_LUNS_SIZE]={0};
 	uint8_t cdb[12]={SCSI_OP_REPORT_LUNS};
 	scsi_device device={0};
@@ -1005,6 +1126,85 @@ out:
 	return r;
 }
 
+int qcom_ufs_protection(
+	qcom_ufs *q, uint8_t lun, bool *write_protected, bool *boot_enabled,
+	uint8_t *boot_lun, uint32_t *device_descriptor_crc,
+	uint32_t *unit_descriptor_crc
+){
+	uint8_t descriptor[UFS_DESC_MAX_SIZE];
+	size_t length=0;
+	bool wp,enabled;
+	uint8_t boot;
+	int r;
+	if (unlikely(!q || !q->host || !write_protected || !boot_enabled ||
+		!boot_lun || !device_descriptor_crc || !unit_descriptor_crc)) {
+		int invalid = EINVAL;
+
+		return invalid;
+	}
+	if((r=mutex_lock(&q->host->lock))!=0)return r;
+	if(unlikely(!q->online||!q->host->registered||!q->host->online)){r=ENODEV;goto out;}
+	r=qcom_ufs_read_descriptor(q,UFS_DESC_IDN_DEVICE,0,descriptor,sizeof(descriptor),&length);
+	if(r)goto out;
+	if(length<9U||descriptor[0]<9U||descriptor[1]!=UFS_DESC_IDN_DEVICE){r=EPROTO;goto out;}
+	*device_descriptor_crc = crc32(descriptor, descriptor[0]);
+	enabled=!!(descriptor[8]&1U);
+	r=qcom_ufs_read_descriptor(q,UFS_DESC_IDN_UNIT,lun,descriptor,sizeof(descriptor),&length);
+	if(r)goto out;
+	if(length<6U||descriptor[0]<6U||descriptor[1]!=UFS_DESC_IDN_UNIT){r=EPROTO;goto out;}
+	boot=descriptor[4];
+	*unit_descriptor_crc = crc32(descriptor, descriptor[0]);
+	/*
+	 * bLUWriteProtect 1 (power-on) and 2 (permanent) protect the unit only while fPowerOnWPEn or
+	 * fPermanentWPEn is set (JEDEC UFS). Any other non-zero value, or a flag that cannot be read,
+	 * counts as protected.
+	 */
+	switch(descriptor[5]){
+		case 0:wp=false;break;
+		case 1:
+		case 2:{
+			bool active=true;
+			if(qcom_ufs_read_flag(q,descriptor[5]==1?UFS_QUERY_FPOWERONWPEN:UFS_QUERY_FPERMANENTWPEN,&active))active=true;
+			wp=active;
+			break;
+		}
+		default:wp=true;break;
+	}
+	*write_protected=wp,*boot_enabled=enabled,*boot_lun=boot;
+out:
+	mutex_unlock(&q->host->lock);
+	return r;
+}
+
+static int qcom_ufs_prepare_device(scsi_device*device){
+	qcom_ufs*q=device&&device->host?device->host->hostdata:NULL;
+	bool write_protected,boot_enabled;
+	uint8_t boot_lun;
+	uint32_t device_descriptor_crc, unit_descriptor_crc;
+	int r;
+	if(!q||device->target||device->lun>=device->host->max_lun)return 0;
+	if((r=qcom_ufs_protection(q,(uint8_t)device->lun,&write_protected,
+		&boot_enabled, &boot_lun, &device_descriptor_crc,
+		&unit_descriptor_crc)))
+		return r;
+	device->write_protected_known=true;
+	device->ufs_info_valid=true;
+	device->ufs_boot_enabled=boot_enabled;
+	device->ufs_write_protected=write_protected;
+	device->ufs_boot_lun=boot_lun;
+	device->ufs_device_descriptor_crc = device_descriptor_crc;
+	device->ufs_unit_descriptor_crc = unit_descriptor_crc;
+	return 0;
+}
+
+static int qcom_ufs_boot_lun_read_host(scsi_host*host,uint8_t*value){
+	return qcom_ufs_boot_lun_read(host?host->hostdata:NULL,value);
+}
+
+static int qcom_ufs_boot_lun_write_host(scsi_host*host,uint8_t value){
+	return qcom_ufs_boot_lun_write(host?host->hostdata:NULL,value);
+}
+
 static int qcom_ufs_scsi_reset(scsi_host*host){
 	qcom_ufs*q=host?host->hostdata:NULL;
 	if(q)
@@ -1077,4 +1277,7 @@ const scsi_host_template qcom_ufs_scsi_template={
 	.name="Qualcomm UFS",
 	.queuecommand=qcom_ufs_scsi_queue,
 	.host_reset=qcom_ufs_scsi_reset,
+	.prepare_device=qcom_ufs_prepare_device,
+	.boot_lun_read=qcom_ufs_boot_lun_read_host,
+	.boot_lun_write=qcom_ufs_boot_lun_write_host,
 };

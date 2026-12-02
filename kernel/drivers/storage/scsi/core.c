@@ -163,7 +163,7 @@ int scsi_remove_host_later(scsi_host*host,void(*release)(void*arg),void*arg){
 int scsi_remove_target(scsi_host*h,unsigned target,unsigned lun){
 	scsi_device**at,*d;
 	int r;
-	if(unlikely(!h||target>=h->max_id||lun>=h->max_lun))RET(EINVAL);
+	if(unlikely(!h||target>=h->max_id||!scsi_lun_allowed(h,lun)))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&h->scan_lock))!=0))return r;
 	if(unlikely((r=mutex_lock(&h->lock))!=0)){
 		mutex_unlock(&h->scan_lock);
@@ -303,7 +303,10 @@ int scsi_execute_crypt_flags(
 	mutex_unlock(&d->host->lock);
 	if(!r)r=cmd.result;
 	if(!r&&cmd.resid&&!(short_ok&&dir==SCSI_DATA_FROM_DEVICE&&
-		((const uint8_t*)cdb)[0]==SCSI_OP_INQUIRY))r=EIO;
+		(((const uint8_t*)cdb)[0]==SCSI_OP_INQUIRY||
+		((const uint8_t*)cdb)[0]==SCSI_OP_MODE_SENSE_6||
+		((const uint8_t*)cdb)[0]==SCSI_OP_MODE_SENSE_10||
+		((const uint8_t*)cdb)[0]==SCSI_OP_MAINTENANCE_IN)))r=EIO;
 	if(!r&&transferred)*transferred=data_len-MIN(cmd.resid,data_len);
 	if(sense)memcpy(sense,cmd.sense,sizeof(cmd.sense));
 	return r;

@@ -76,10 +76,7 @@ static int parse_gpt(gendisk*d,size_t block,sector_t ratio,uint32_t mbr_disk_sig
 	disk_info.size_lba=disk_blocks;
 	disk_info.mbr_disk_signature=mbr_disk_signature;
 	memcpy(disk_info.disk_guid,header+56U,sizeof(disk_info.disk_guid));
-	spinlock_lock(&d->lifetime_lock);
-	d->partition=disk_info;
-	spinlock_unlock(&d->lifetime_lock);
-	blk_disk_notify_policy_change(d);
+	blk_partition_note(d,&disk_info);
 	for(unsigned i=0;i<MIN(entry_count,BLOCK_MAX_PARTITIONS);i++){
 		const uint8_t*entry=entries+(size_t)i*entry_size;
 		char label[FILE_NAME_MAX];
@@ -88,7 +85,10 @@ static int parse_gpt(gendisk*d,size_t block,sector_t ratio,uint32_t mbr_disk_sig
 		blk_partition_info info=disk_info;
 		if(block_partition_bytes_zero(entry,16U))continue;
 		first=block_partition_le64(entry+32U),last=block_partition_le64(entry+40U);
-		if(first<first_usable||first>last||last>last_usable)continue;
+		if(first<first_usable||first>last||last>last_usable){
+			blk_partition_scan_fail(d,EINVAL);
+			continue;
+		}
 		blocks=last-first+1U;
 		if(first>UINT64_MAX/ratio||blocks>UINT64_MAX/ratio){
 			if(!first_error)first_error=EOVERFLOW;
@@ -109,6 +109,7 @@ static int parse_gpt(gendisk*d,size_t block,sector_t ratio,uint32_t mbr_disk_sig
 		}
 		found++;
 	}
+	if(first_error)blk_partition_scan_fail(d,first_error);
 	r=found?0:first_error?:ENOENT;
 out:
 	free(entries);

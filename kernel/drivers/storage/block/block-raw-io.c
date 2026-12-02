@@ -12,25 +12,26 @@ bool blk_raw_write_protected(gendisk*disk){
 	gendisk*root=whole_disk(disk);
 	bool protected;
 	if(!root)return true;
-	if(blk_disk_read_only(disk))return true;
+	if(blk_disk_read_only(disk)&&!disk->erase_read_only)return true;
 	spinlock_lock(&root->claim_lock);
 	protected=root->shared_claim_count||(root->claim_holder&&root->claim_holder!=root->raw_owner);
 	spinlock_unlock(&root->claim_lock);
 	return protected;
 }
 
-int blk_raw_write_begin(gendisk*disk,void*token){
+static int raw_begin(gendisk*disk,void*token,bool erase,bool file_owner){
 	gendisk*root=whole_disk(disk);
 	int r;
 	if(!root||!token)RET(EINVAL);
 	if((r=blk_disk_enter_io(root)))return r;
 	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
 	if((r=mutex_lock(&root->raw_io_lock)))goto exit_disk;
-	if(blk_disk_read_only(disk))r=EROFS;
+	if(blk_disk_read_only(disk)&&!(erase&&disk->erase_read_only))r=EROFS;
 	else if(!blk_disk_media_present(disk))r=ENOMEDIUM;
 	else{
 		spinlock_lock(&root->claim_lock);
-		if(root->claim_holder||root->shared_claim_count)r=EBUSY;
+		if(root->rescan_active||root->shared_claim_count||
+		   (root->claim_holder&&(!file_owner||root->partition_editor!=token)))r=EBUSY;
 		else{
 			root->claim_holder=token;
 			root->claim_count=1;
@@ -48,6 +49,18 @@ exit_root:
 	return r;
 }
 
+int blk_raw_write_begin(gendisk*disk,void*token){
+	return raw_begin(disk,token,false,false);
+}
+
+int blk_raw_write_begin_file(gendisk*disk,file*owner){
+	return raw_begin(disk,owner,false,true);
+}
+
+int blk_raw_erase_begin(gendisk*disk,void*token){
+	return raw_begin(disk,token,true,false);
+}
+
 void blk_raw_write_end(gendisk*disk,void*token){
 	gendisk*root=whole_disk(disk);
 	if(!root||!token)return;
@@ -56,8 +69,10 @@ void blk_raw_write_end(gendisk*disk,void*token){
 		spinlock_unlock(&root->claim_lock);
 		return;
 	}
-	root->claim_holder=NULL;
-	root->claim_count=0;
+	if(root->partition_editor!=token){
+		root->claim_holder=NULL;
+		root->claim_count=0;
+	}
 	root->raw_owner=NULL;
 	spinlock_unlock(&root->claim_lock);
 	mutex_unlock(&root->raw_io_lock);

@@ -13,13 +13,21 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
 #include"block-registry-private.h"
+#include"block-partition-private.h"
+#include<install/block-target.h>
+
+typedef struct disk_claim{
+	sector_t start;
+	sector_t count;
+}disk_claim;
 
 static int disk_open(file*fo,void*data){
 	gendisk*d=data;
 	int r=0;
 	if(unlikely(!fo||!d))RET(EINVAL);
-	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)))RET(EROFS);
+	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)&&!d->erase_read_only))RET(EROFS);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
 	spinlock_lock(&d->lifetime_lock);
 	if(unlikely(!d->registered||d->removing))r=ENODEV;
@@ -28,6 +36,7 @@ static int disk_open(file*fo,void*data){
 	spinlock_unlock(&d->lifetime_lock);
 	if(unlikely(r))return r;
 	fo->private=d;
+	fo->block_claim = NULL;
 	fo->pos=0;
 	return 0;
 }
@@ -45,7 +54,7 @@ static int disk_io(
 	off_t*pos
 ){
 	gendisk*d=fo?fo->private:NULL;
-	size_t disk_size,total=0,chunk,off;
+	size_t disk_size, total = 0, chunk, off, max_io;
 	unsigned block;
 	char*bounce;
 	off_t start=file_io_offset(fo,pos);
@@ -56,7 +65,9 @@ static int disk_io(
 	if((size_t)start>=disk_size||len==0)return 0;
 	len=MIN(len,disk_size-(size_t)start);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-	if(unlikely(!(bounce=malloc(block))))RET(ENOMEM);
+	max_io = MAX((size_t)block, d->max_raw_io_bytes);
+	max_io -= max_io % block;
+	bounce = NULL;
 	while(total<len){
 		uint64_t at=(uint64_t)start+total;
 		sector_t sector;
@@ -64,13 +75,23 @@ static int disk_io(
 		sector=(at-off)/BLOCK_SECTOR_SIZE;
 		chunk=MIN(len-total,(size_t)block-off);
 		if(off||chunk<block){
+			if (!bounce && !(bounce = malloc(block))) {
+				r = ENOMEM;
+				break;
+			}
 			if(unlikely((r=blk_read(d,sector,bounce,block))!=0))break;
 			if(write){
 				memcpy(bounce+off,(char*)buff+total,chunk);
 				r=blk_write_owner(d,sector,bounce,block,holder);
 			}else memcpy((char*)buff+total,bounce+off,chunk);
-		}else if(write)r=blk_write_owner(d,sector,(char*)buff+total,chunk,holder);
-		else r=blk_read(d,sector,(char*)buff+total,chunk);
+		} else {
+			chunk = MIN(len - total, max_io);
+			chunk -= chunk % block;
+			if (write)
+				r = blk_write_owner(d, sector, (char *)buff + total, chunk, holder);
+			else
+				r = blk_read(d, sector, (char *)buff + total, chunk);
+		}
 		if(unlikely(r!=0))break;
 		total+=chunk;
 	}
@@ -88,11 +109,10 @@ static int disk_write(
 	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
 ){
 	gendisk*d=fo?fo->private:NULL;
-	unsigned char token;
 	int r;
-	if((r=blk_raw_write_begin(d,&token)))return r;
-	r=disk_io(fo,(void*)buff,len,done,true,&token,pos);
-	blk_raw_write_end(d,&token);
+	if((r=blk_raw_write_begin_file(d,fo)))return r;
+	r=disk_io(fo,(void*)buff,len,done,true,fo,pos);
+	blk_raw_write_end(d,fo);
 	return r;
 }
 
@@ -102,6 +122,8 @@ static int disk_ioctl(
 	gendisk*d=fo?fo->private:NULL;
 	uint64_t size;
 	int setting;
+	aux_block_identity identity;
+	aux_block_range range;
 	if(unlikely(!d||!mm||!result))RET(EINVAL);
 	switch(action){
 		case BLKROGET:
@@ -121,14 +143,159 @@ static int disk_ioctl(
 		case BLKGETDISKSEQ:
 			size=blk_disk_sequence(d);
 			return mm_copy_to_user(mm,value,&size,sizeof(size));
+		case INSTALL_BLOCK_QUERY:{
+			install_block_target_info info={0};
+			if(unlikely(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+			info.version=INSTALL_BLOCK_QUERY_VERSION;
+			info.scheme=d->partition.scheme;
+			info.number=d->partition.number;
+			info.flags=(d->parent?INSTALL_BLOCK_TARGET_HAS_PARENT:0U)|
+				(blk_disk_read_only(d)?INSTALL_BLOCK_TARGET_READ_ONLY:0U)|
+				(d->discard_zeroes?INSTALL_BLOCK_TARGET_DISCARD_ZEROES:0U);
+			info.capacity_bytes=d->capacity*BLOCK_SECTOR_SIZE;
+			info.start_lba=d->partition.start_lba;
+			info.size_lba=d->partition.size_lba;
+			memcpy(info.type_guid,d->partition.type_guid,sizeof(info.type_guid));
+			memcpy(info.unique_guid,d->partition.unique_guid,sizeof(info.unique_guid));
+			strlcpy(info.label,d->part_label,sizeof(info.label));
+			if(d->parent)strlcpy(info.parent,d->parent->name,sizeof(info.parent));
+			return mm_copy_to_user(mm,value,&info,sizeof(info));
+		}
+		case INSTALL_BLOCK_CLAIM:{
+			install_block_claim claim;
+			disk_claim*state;
+			int r;
+			if(!(fo->flags&FILE_WRITE))RET(EBADF);
+			if((r=mutex_lock(&fo->pos_lock)))return r;
+			if (fo->block_claim) {
+				mutex_unlock(&fo->pos_lock);
+				return EBUSY;
+			}
+			if(mm_copy_from_user(mm,&claim,value,sizeof(claim))!=0){
+				mutex_unlock(&fo->pos_lock);
+				RET(EFAULT);
+			}
+			if(!claim.length||claim.offset%BLOCK_SECTOR_SIZE||
+			   claim.length%BLOCK_SECTOR_SIZE){
+				mutex_unlock(&fo->pos_lock);
+				RET(EINVAL);
+			}
+			if(claim.offset>UINT64_MAX-claim.length){
+				mutex_unlock(&fo->pos_lock);
+				RET(EFBIG);
+			}
+			if(claim.offset/BLOCK_SECTOR_SIZE>d->capacity||
+			   claim.length/BLOCK_SECTOR_SIZE>d->capacity-claim.offset/BLOCK_SECTOR_SIZE)
+				{
+					mutex_unlock(&fo->pos_lock);
+					RET(EFBIG);
+				}
+			if(!(state=zalloc(sizeof(*state)))){
+				mutex_unlock(&fo->pos_lock);
+				RET(ENOMEM);
+			}
+			state->start=claim.offset/BLOCK_SECTOR_SIZE;
+			state->count=claim.length/BLOCK_SECTOR_SIZE;
+			if((r=blk_claim_range(d,fo,state->start,state->count))){
+				free(state);
+				mutex_unlock(&fo->pos_lock);
+				return r;
+			}
+			fo->block_claim = state;
+			mutex_unlock(&fo->pos_lock);
+			return 0;
+		}
+		case INSTALL_BLOCK_RELEASE:{
+			disk_claim*state;
+			int r;
+			if((r=mutex_lock(&fo->pos_lock)))return r;
+			state = fo->block_claim;
+			if(!state){mutex_unlock(&fo->pos_lock);RET(EINVAL);}
+			blk_release_range(d,fo,state->start,state->count);
+			fo->block_claim = NULL;
+			free(state);
+			mutex_unlock(&fo->pos_lock);
+			return 0;
+		}
+		case BLKDISCARD:
+		case BLKSECDISCARD:{
+			uint64_t range[2];
+			if(!(fo->flags&FILE_WRITE))RET(EBADF);
+			if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))RET(EACCES);
+			if(mm_copy_from_user(mm,range,value,sizeof(range))!=0)RET(EFAULT);
+			if(!range[1])RET(EINVAL);
+			if(range[0]%BLOCK_SECTOR_SIZE)RET(EINVAL);
+			if(range[0]>UINT64_MAX-range[1])RET(EFBIG);
+			if(range[1]>SIZE_MAX)RET(EOVERFLOW);
+			return blk_discard(d,range[0]/BLOCK_SECTOR_SIZE,
+				(size_t)range[1],action==BLKSECDISCARD);
+		}
+		case AUX_BLKGETMEDIA: {
+			aux_block_media media = {0};
+
+			if (d->parent)
+				RET(ENOTTY);
+			spinlock_lock(&d->lifetime_lock);
+			media.virtio = d->identity && !strcmp(d->identity->bus, "virtio");
+			if (!d->removable && d->lun_valid && d->lun < 128) {
+				media.ufs = 1;
+				media.lun = d->lun;
+				media.ufs_device_crc = d->ufs_device_descriptor_crc;
+				media.ufs_unit_crc = d->ufs_unit_descriptor_crc;
+				media.writable_ufs = d->protection_valid && !d->write_protected &&
+					!d->read_only && !d->hardware_read_only;
+			}
+			spinlock_unlock(&d->lifetime_lock);
+			return mm_copy_to_user(mm, value, &media, sizeof(media));
+		}
+		case AUX_BLKGETIDENTITY:
+			memzero(&identity,sizeof(identity));
+			identity.diskseq=blk_disk_sequence(d);
+			if(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE)RET(EOVERFLOW);
+			identity.capacity_bytes=d->capacity*BLOCK_SECTOR_SIZE;
+			identity.start_lba=d->partition.start_lba;
+			identity.size_lba=d->partition.size_lba;
+			identity.partition_number=d->partition.number;
+			identity.logical_block_bytes=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+			if(d->partition.scheme==BLK_PARTITION_GPT){
+				identity.gpt=1;
+				memcpy(identity.partition_guid,d->partition.unique_guid,sizeof(identity.partition_guid));
+				if(d->parent)memcpy(identity.disk_guid,d->parent->partition.disk_guid,
+					sizeof(identity.disk_guid));
+				else memcpy(identity.disk_guid,d->partition.disk_guid,sizeof(identity.disk_guid));
+			}
+			return mm_copy_to_user(mm,value,&identity,sizeof(identity));
+		case AUX_BLKCLAIM_RANGE:
+			if(!(fo->flags&FILE_WRITE))RET(EBADF);
+			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
+			return blk_claim_range(d,fo,range.start,range.count);
+		case AUX_BLKDOWNGRADE_RANGE:
+		case AUX_BLKUPGRADE_RANGE:
+			if(!(fo->flags&FILE_WRITE))RET(EBADF);
+			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
+			return blk_convert_range(d,fo,range.start,range.count,action==AUX_BLKDOWNGRADE_RANGE);
+		case AUX_BLKRELEASE_RANGE:
+			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
+			return blk_release_range_checked(d,fo,range.start,range.count);
 		default:RET(ENOTTY);
 	}
 }
 
 static int disk_close(file*fo){
 	gendisk*d=fo?fo->private:NULL;
+	disk_claim*claim=NULL;
 	bool last=false;
+	if(fo&&mutex_lock(&fo->pos_lock)==0){
+		claim = fo->block_claim;
+		if(claim&&d){
+			blk_release_range(d,fo,claim->start,claim->count);
+			fo->block_claim = NULL;
+			free(claim);
+		}
+		mutex_unlock(&fo->pos_lock);
+	}
 	if(d){
+		if(!d->parent)(void)blk_partition_edit(fo,false);
 		spinlock_lock(&d->lifetime_lock);
 		WARN_ON(!d->openers);
 		if(d->openers){
@@ -142,6 +309,10 @@ static int disk_close(file*fo){
 	return 0;
 }
 
+static void disk_last_fd(file*fo){
+	if(fo&&fo->private)blk_release_holder(fo->private,fo);
+}
+
 static int disk_sync(file*fo){
 	gendisk*d=fo?fo->private:NULL;
 	if(unlikely(!d))RET(EINVAL);
@@ -151,6 +322,7 @@ static int disk_sync(file*fo){
 static const file_operations disk_fops={
 	.open=disk_open,
 	.close=disk_close,
+	.last_fd=disk_last_fd,
 	.read=disk_read,
 	.write=disk_write,
 	.ioctl=disk_ioctl,
@@ -158,6 +330,49 @@ static const file_operations disk_fops={
 	.positional_io=true,
 	.get_size=disk_get_size,
 };
+
+gendisk*blk_file_disk(file*fo){
+	return fo&&fo->type==FILE_BLOCK&&fo->ops==&disk_fops?fo->private:NULL;
+}
+
+int blk_partition_edit(file*fo,bool acquire){
+	gendisk*d=blk_file_disk(fo);
+	if(!d||d->parent||!(fo->flags&FILE_WRITE))return EINVAL;
+	if(acquire&&blk_disk_read_only(d))return EROFS;
+	return blk_partition_edit_claim(d,fo,acquire);
+}
+
+int blk_prepare_disk(gendisk*d){
+	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
+	if(unlikely(d->registered||d->registry_registered))RET(EEXIST);
+	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
+	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
+	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if(d->capacity%(d->logical_block_size/BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if(d->physical_block_size&&d->physical_block_size%d->logical_block_size)RET(EINVAL);
+	if(d->io_align>1&&(d->io_align&(d->io_align-1)))RET(EINVAL);
+	if(!d->parent){
+		spinlock_init(&d->claim_lock);
+		d->rescan_active=false;
+		d->partition_editor=NULL;
+		d->partition_owner=NULL,d->partition_owner_cpu=NULL;
+		d->partition_owner_active=false,d->partition_scan=NULL;
+		mutex_init(&d->partition_lock,"block-partitions");
+		mutex_init(&d->raw_io_lock,"block-raw-io");
+		d->raw_owner=NULL;
+	}
+	spinlock_init(&d->lifetime_lock);
+	d->probe_users=0,d->probe_stopped=false;
+	completion_init(&d->probe_idle,"block-probe-idle");
+	d->hardware_read_only|=d->read_only;
+	d->openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
+	return 0;
+}
+
+void blk_disk_device(gendisk*d,devfs_register_item*item){
+	*item=(devfs_register_item){.name=d->name,.type=FILE_BLOCK,.rdev=d->dev,
+		.mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,.ops=&disk_fops,.data=d};
+}
 
 blk_disk_identity*blk_disk_identity_get(gendisk*disk){
 	if(unlikely(!disk))return NULL;
@@ -173,27 +388,11 @@ void blk_disk_identity_put(gendisk*disk){
 
 int add_disk(gendisk*d){
 	int r,partition_result;
-	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
-	if(unlikely(d->registered||d->registry_registered))RET(EEXIST);
-	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
-	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
-	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
-	if(d->capacity%(d->logical_block_size/BLOCK_SECTOR_SIZE))RET(EINVAL);
-	if(d->physical_block_size&&d->physical_block_size%d->logical_block_size)RET(EINVAL);
-	if(d->io_align>1&&(d->io_align&(d->io_align-1)))RET(EINVAL);
-	if(!d->parent){
-		spinlock_init(&d->claim_lock);
-		mutex_init(&d->raw_io_lock,"block-raw-io");
-		d->raw_owner=NULL;
-	}
-	spinlock_init(&d->lifetime_lock);
-	d->probe_users=0,d->probe_stopped=false;
-	completion_init(&d->probe_idle,"block-probe-idle");
-	d->hardware_read_only|=d->read_only;
-	d->openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
+	devfs_register_item item;
+	if((r=blk_prepare_disk(d)))return r;
+	blk_disk_device(d,&item);
 	r=devfs_register(
-		d->name,FILE_BLOCK,d->dev,
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d
+		item.name,item.type,item.rdev,item.mode,item.ops,item.data
 	);
 	if(unlikely(r!=0)){
 		return r;
@@ -217,7 +416,7 @@ int add_disk(gendisk*d){
 	return r;
 }
 
-int del_disk(gendisk*d){
+int blk_del_disk_locked(gendisk*d){
 	bool unpublish=false;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
@@ -232,12 +431,13 @@ int del_disk(gendisk*d){
 	/* A volume URL access left mounted holds a claim; removal ends it. */
 	file_url_forget_disk(d);
 	spinlock_lock(&d->lifetime_lock);
-	if(d->registered&&(d->openers||d->in_flight||blk_claimed(d))){
+	if(d->registered&&(d->openers||d->in_flight||
+		(d->parent?blk_range_claimed(d,0,d->capacity):blk_claimed(d)))){
 		d->probe_stopped=false;
 		completion_reinit(&d->probe_idle);
 		d->remove_active=false;
 		spinlock_unlock(&d->lifetime_lock);
-		blk_disk_notify_policy_change(d);
+		blk_registry_removing(d);
 		RET(EBUSY);
 	}
 	if(d->registered){
@@ -249,7 +449,7 @@ int del_disk(gendisk*d){
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*p=d->partitions[i];
 		if(!p)continue;
-		r=del_disk(p);
+		r=blk_del_disk_locked(p);
 		if(!r){
 			d->partitions[i]=NULL;
 			free(p);
@@ -281,5 +481,16 @@ int del_disk(gendisk*d){
 	if(!r)blk_registry_remove(d);
 	if(!r&&!first_error)blk_disk_identity_put(d);
 	if(first_error)return first_error;
+	return r;
+}
+
+int del_disk(gendisk*d){
+	gendisk*root=d;
+	int r;
+	if(!d)RET(EINVAL);
+	while(root->parent)root=root->parent;
+	if((r=mutex_lock(&root->partition_lock)))return r;
+	r=blk_del_disk_locked(d);
+	mutex_unlock(&root->partition_lock);
 	return r;
 }

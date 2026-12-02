@@ -7,5 +7,14 @@
 #include<kernel/fs/filesystem.h>
 
 extern int tmpfs_create_anon_file(size_t size,file**out);
+extern int tmpfs_remove_files_atomic(file*const*files,size_t count);
+typedef struct tmpfs_device_spec{
+	const char*name;
+	file_type type;
+	mode_t mode;
+	dev_t rdev;
+}tmpfs_device_spec;
+extern int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
+	const tmpfs_device_spec*devices,size_t added);
 
 #endif

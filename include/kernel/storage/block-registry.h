@@ -13,6 +13,8 @@ typedef enum blk_disk_capability{
 	BLK_DISK_CAP_FLUSH=1U<<2,
 	BLK_DISK_CAP_RESET=1U<<3,
 	BLK_DISK_CAP_PHYSICAL_GEOMETRY=1U<<4,
+	BLK_DISK_CAP_DISCARD=1U<<5,
+	BLK_DISK_CAP_SECURE_ERASE=1U<<6,
 }blk_disk_capability;
 
 typedef struct blk_disk_record{
@@ -34,20 +36,42 @@ typedef struct blk_disk_record{
 	unsigned minimum_io_size;
 	unsigned optimal_io_size;
 	unsigned alignment_offset;
+	sector_t max_discard_sectors;
+	unsigned discard_granularity;
+	sector_t max_secure_erase_sectors;
+	unsigned secure_erase_granularity;
 	bool read_only;
+	bool discard_zeroes;
 	bool removable;
 	bool media_present;
 	bool write_caching;
+	bool protection_valid;
+	bool write_protected;
+	bool boot_lun_valid;
+	bool boot_lun_enabled;
+	uint8_t boot_lun;
+	uint32_t ufs_device_descriptor_crc;
+	uint32_t ufs_unit_descriptor_crc;
+	bool lun_valid;
+	uint8_t lun;
 	blk_disk_capability capabilities;
 	blk_partition_info partition;
 	blk_disk_identity identity;
 }blk_disk_record;
 
-typedef void(*blk_registry_observer)(uint64_t generation);
+typedef enum blk_registry_event{
+	BLK_DISK_ADDED,
+	BLK_DISK_REMOVING,
+	BLK_DISK_REMOVED,
+	BLK_DISK_MEDIA_CHANGED,
+	BLK_DISK_POLICY_CHANGED,
+}blk_registry_event;
+
+typedef void(*blk_registry_observer)(uint64_t generation,uint64_t id,blk_registry_event event);
 
 /*
- * Observers run synchronously in task context after publication/removal,
- * outside registry/lifetime locks. Callbacks may sleep; IRQ context is forbidden.
+ * Observers run in task context outside registry/lifetime locks. REMOVING
+ * means a removal attempt hit a pin; the disk stays published for a retry.
  */
 #define REGISTER_BLOCK_OBSERVER(_name,_callback) \
 	INITDATA(block_observer_##_name,INITDATA_BLOCK_OBSERVER,_callback)
@@ -90,6 +114,8 @@ extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
  * Temporary raw claims never generate registry observer callbacks.
  */
 extern int blk_raw_write_begin(gendisk*disk,void*token);
+extern int blk_raw_write_begin_file(gendisk*disk,file*owner);
+extern int blk_raw_erase_begin(gendisk*disk,void*token);
 extern void blk_raw_write_end(gendisk*disk,void*token);
 
 #endif

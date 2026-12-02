@@ -167,13 +167,19 @@ int qcom_ufs_alloc_dma(qcom_ufs*q){
 	return 0;
 }
 
-static int qcom_ufs_scan_reported_luns(scsi_host*host,uint32_t lun_mask){
+static int qcom_ufs_scan_reported_luns(scsi_host*host,uint64_t lun_mask){
 	int first=0;
 	for(unsigned lun=0;lun<host->max_lun;lun++)if(lun_mask&BIT(lun)){
 		int r=scsi_scan_target(host,0,lun,NULL);
 		if(r==ENODEV||r==ENOMEDIUM||r==EAGAIN||r==EEXIST)continue;
 		if(r&&!first)first=r;
 	}
+	for(unsigned lun=UFS_UPIU_BOOT_WLUN_FIRST;lun<=UFS_UPIU_BOOT_WLUN_LAST;lun++)
+		if(lun_mask&SCSI_WLUN_BOOT_MASK(lun)){
+			int r=scsi_scan_target(host,0,lun,NULL);
+			if(r==ENODEV||r==ENOMEDIUM||r==EAGAIN||r==EEXIST)continue;
+			if(r&&!first)first=r;
+		}
 	return first;
 }
 
@@ -206,7 +212,7 @@ static void qcom_ufs_propose_unit_serial(qcom_ufs*q){
 
 int qcom_ufs_start(qcom_ufs*q){
 	char serial[BOARD_SERIAL_MAX];
-	uint32_t lun_mask;
+	uint64_t lun_mask;
 	int r;
 	if(unlikely(!q||!q->dev||!q->cfg||!q->base))return EINVAL;
 	if((r=qcom_ufs_hw_init(q))!=0)return r;
@@ -219,6 +225,7 @@ int qcom_ufs_start(qcom_ufs*q){
 	q->host->readonly_policy=q->readonly.enabled?&q->readonly:NULL;
 	q->host->max_id=1;
 	q->host->max_lun=SCSI_MAX_LUNS;
+	q->host->allow_boot_luns=true;
 	q->host->max_sectors=QCOM_UFS_BOUNCE_SIZE/512U;
 	q->host->crypto_profile=q->crypto_initialized?&q->crypto_profile:NULL;
 	if((r=scsi_add_host(q->host,q->dev))!=0)return r;
@@ -228,6 +235,7 @@ int qcom_ufs_start(qcom_ufs*q){
 	if(r&&q->host->device_count)
 		dev_warn(q->dev,"some UFS logical units were not scanned: %s",strerror(r));
 	else if(r||!q->host->device_count)return r?:ENODEV;
+	qcom_ufs_propose_unit_serial(q);
 	if(q->readonly.enabled){
 		uint64_t mutations[4]={0};
 		for(unsigned lun=0;lun<SCSI_MAX_LUNS;lun++)

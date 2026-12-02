@@ -16,15 +16,10 @@ typedef enum blk_registry_match{
 	BLK_REGISTRY_DEV,
 }blk_registry_match;
 
-typedef enum blk_registry_change{
-	BLK_REGISTRY_MEDIA_CHANGE,
-	BLK_REGISTRY_POLICY_CHANGE,
-}blk_registry_change;
-
-static void notify_observers(uint64_t generation){
+static void notify_observers(uint64_t generation,uint64_t id,blk_registry_event event){
 	FOREACH_INITDATA(INITDATA_BLOCK_OBSERVER,item){
 		blk_registry_observer observer=(blk_registry_observer)item.data->value;
-		if(observer)observer(generation);
+		if(observer)observer(generation,id,event);
 	}
 }
 
@@ -69,7 +64,11 @@ static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t va
 		switch(match){
 			case BLK_REGISTRY_NAME:matches=!strcmp(disk->name,text);break;
 			/* Partitions and labelled whole disks such as dm-N; an unlabelled disk never matches. */
-			case BLK_REGISTRY_PART_LABEL:matches=!strcmp(disk->part_label,text);break;
+			case BLK_REGISTRY_PART_LABEL:
+				spinlock_lock(&disk->lifetime_lock);
+				matches=!strcmp(disk->part_label,text);
+				spinlock_unlock(&disk->lifetime_lock);
+				break;
 			case BLK_REGISTRY_ID:matches=disk->registry_id==value;break;
 			case BLK_REGISTRY_DEV:matches=disk->dev==(dev_t)value;break;
 		}
@@ -200,8 +199,22 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->minimum_io_size=disk->minimum_io_size;
 	record->optimal_io_size=disk->optimal_io_size;
 	record->alignment_offset=disk->alignment_offset;
+	record->max_discard_sectors=disk->max_discard_sectors;
+	record->discard_granularity=disk->discard_granularity;
+	record->max_secure_erase_sectors=disk->max_secure_erase_sectors;
+	record->secure_erase_granularity=disk->secure_erase_granularity;
+	record->discard_zeroes=disk->discard_zeroes;
 	record->removable=disk->removable;
 	record->write_caching=disk->write_caching;
+	record->protection_valid=disk->protection_valid;
+	record->write_protected=disk->write_protected;
+	record->boot_lun_valid=disk->boot_lun_valid;
+	record->boot_lun_enabled=disk->boot_lun_enabled;
+	record->boot_lun=disk->boot_lun;
+		record->ufs_device_descriptor_crc = disk->ufs_device_descriptor_crc;
+		record->ufs_unit_descriptor_crc = disk->ufs_unit_descriptor_crc;
+	record->lun_valid=disk->lun_valid;
+	record->lun=disk->lun;
 	record->partition=disk->partition;
 	record->read_bytes=disk->read_bytes;
 	record->write_bytes=disk->write_bytes;
@@ -213,6 +226,8 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	if(disk->ops&&disk->ops->flush)record->capabilities|=BLK_DISK_CAP_FLUSH;
 	if(disk->ops&&disk->ops->reset)record->capabilities|=BLK_DISK_CAP_RESET;
 	if(disk->physical_block_size)record->capabilities|=BLK_DISK_CAP_PHYSICAL_GEOMETRY;
+	if(disk->max_discard_sectors)record->capabilities|=BLK_DISK_CAP_DISCARD;
+	if(disk->max_secure_erase_sectors)record->capabilities|=BLK_DISK_CAP_SECURE_ERASE;
 	spinlock_unlock(&disk->lifetime_lock);
 	record->diskseq=blk_disk_sequence(disk);
 	record->generation=blk_disk_media_generation(disk);
@@ -273,7 +288,7 @@ int blk_registry_publish(gendisk*disk){
 		spinlock_unlock(&disk->lifetime_lock);
 	}
 	spinlock_unlock(&block_disks_lock);
-	if(generation)notify_observers(generation);
+	if(generation)notify_observers(generation,disk->registry_id,BLK_DISK_ADDED);
 	return r;
 }
 
@@ -287,20 +302,52 @@ void blk_registry_remove(gendisk*disk){
 		generation=registry_generation;
 	}
 	spinlock_unlock(&block_disks_lock);
-	if(generation)notify_observers(generation);
+	if(generation)notify_observers(generation,disk->registry_id,BLK_DISK_REMOVED);
 }
 
-static void disk_notify(gendisk*disk,blk_registry_change change){
+int blk_registry_prepare_partitions(gendisk*const*parts,size_t count){
+	int r=0;
+	spinlock_lock(&block_disks_lock);
+	if(count&&(!next_disk_id||count-1>UINT64_MAX-next_disk_id))r=EOVERFLOW;
+	else for(size_t i=0;i<count;i++)parts[i]->registry_id=next_disk_id++;
+	spinlock_unlock(&block_disks_lock);
+	return r;
+}
+
+void blk_registry_replace_partitions(gendisk*const*old,size_t count,
+	gendisk*const*parts,size_t added){
+	spinlock_lock(&block_disks_lock);
+	if(registry_generation!=UINT64_MAX)registry_generation++;
+	for(size_t i=0;i<count;i++){
+		gendisk*disk=old[i];
+		list_obj_strip(&block_disks,&disk->registry_node);
+		spinlock_lock(&disk->lifetime_lock);
+		disk->registry_registered=disk->registered=false;
+		spinlock_unlock(&disk->lifetime_lock);
+	}
+	for(size_t i=0;i<added;i++){
+		gendisk*disk=parts[i];
+		list_obj_insert(&block_disks,&disk->registry_node);
+		spinlock_lock(&disk->lifetime_lock);
+		disk->diskseq=blk_disk_sequence(disk->parent);
+		disk->media_generation=registry_generation;
+		disk->registry_registered=disk->registered=true;
+		spinlock_unlock(&disk->lifetime_lock);
+	}
+	spinlock_unlock(&block_disks_lock);
+}
+
+static void disk_notify(gendisk*disk,blk_registry_event event){
 	uint64_t generation=0;
 	if(!disk)return;
 	spinlock_lock(&block_disks_lock);
 	if(disk->registry_registered&&disk_available(disk)){
-		if(change==BLK_REGISTRY_MEDIA_CHANGE&&!next_diskseq){
+		if(event==BLK_DISK_MEDIA_CHANGED&&!next_diskseq){
 			spinlock_unlock(&block_disks_lock);
 			return;
 		}
 		if(registry_generation!=UINT64_MAX)registry_generation++;
-		if(change==BLK_REGISTRY_MEDIA_CHANGE){
+		if(event==BLK_DISK_MEDIA_CHANGED){
 			gendisk*whole=disk;
 			while(whole->parent)whole=whole->parent;
 			spinlock_lock(&whole->lifetime_lock);
@@ -313,13 +360,17 @@ static void disk_notify(gendisk*disk,blk_registry_change change){
 		generation=registry_generation;
 	}
 	spinlock_unlock(&block_disks_lock);
-	if(generation)notify_observers(generation);
+	if(generation)notify_observers(generation,disk->registry_id,event);
+}
+
+void blk_registry_removing(gendisk*disk){
+	disk_notify(disk,BLK_DISK_REMOVING);
 }
 
 void blk_disk_notify_change(gendisk*disk){
-	disk_notify(disk,BLK_REGISTRY_MEDIA_CHANGE);
+	disk_notify(disk,BLK_DISK_MEDIA_CHANGED);
 }
 
 void blk_disk_notify_policy_change(gendisk*disk){
-	disk_notify(disk,BLK_REGISTRY_POLICY_CHANGE);
+	disk_notify(disk,BLK_DISK_POLICY_CHANGED);
 }

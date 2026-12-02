@@ -1011,8 +1011,10 @@ static void block_link_retry_work(work_struct*work){
 	else if(r)log_warn("block links: %s",strerror(r));
 }
 
-static void block_links_changed(uint64_t generation){
+static void block_links_changed(uint64_t generation,uint64_t id,blk_registry_event event){
 	(void)generation;
+	(void)id;
+	(void)event;
 	block_link_schedule_now();
 }
 

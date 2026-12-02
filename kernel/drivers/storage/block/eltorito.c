@@ -60,18 +60,14 @@ static int boot_image(gendisk*disk,const uint8_t*entry,uint32_t boot_entry,uint8
 	if(count<2)count=disk->capacity-start;
 	else count=(count+ratio-1)/ratio*ratio;
 	if(!count||count>disk->capacity-start)return EIO;
-	unsigned index=0;
-	while(index<BLOCK_MAX_PARTITIONS&&disk->partitions[index])index++;
-	if(index==BLOCK_MAX_PARTITIONS)return ENOSPC;
 	blk_partition_info info={
 		.scheme=BLK_PARTITION_ELTORITO,
-		.number=index+1,
 		.start_lba=start/ratio,
 		.size_lba=count/ratio,
 		.boot_entry=boot_entry,
 		.boot_platform=platform,
 	};
-	return blk_partition_add(disk,index,start,count,"El Torito boot image",&info);
+	return blk_partition_add_next(disk,start,count,"El Torito boot image",&info);
 }
 
 static int catalog(gendisk*disk,uint32_t location){

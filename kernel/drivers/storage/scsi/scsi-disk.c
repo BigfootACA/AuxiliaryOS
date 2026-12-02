@@ -87,6 +87,15 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		r=EOVERFLOW;
 		goto out;
 	}
+	if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
+		uint64_t blocks;
+		if(b->op==BIO_SECURE_ERASE||!d->discard_supported){r=ENOTSUP;goto out;}
+		if(unlikely(b->sector%ratio||b->bytes%d->sector_size)){r=EINVAL;goto out;}
+		blocks=b->bytes/d->sector_size;
+		if(unlikely(blocks>UINT32_MAX)){r=E2BIG;goto out;}
+		r=scsi_unmap(d,b->sector/ratio,(uint32_t)blocks);
+		goto out;
+	}
 	max_bytes=(size_t)d->host->max_sectors*BLOCK_SECTOR_SIZE;
 	max_bytes-=max_bytes%d->sector_size;
 	if(b->crypt_ctx){
@@ -139,9 +148,25 @@ static int scsi_disk_flush(gendisk*disk){
 	return scsi_synchronize_cache(d);
 }
 
+static int scsi_disk_boot_lun_read(gendisk*disk,uint8_t*value){
+	scsi_device*d=disk?disk->private:NULL;
+	if(!d||!d->host||!d->host->template||
+		!d->host->template->boot_lun_read)return ENOTSUP;
+	return d->host->template->boot_lun_read(d->host,value);
+}
+
+static int scsi_disk_boot_lun_write(gendisk*disk,uint8_t value){
+	scsi_device*d=disk?disk->private:NULL;
+	if(!d||!d->host||!d->host->template||
+		!d->host->template->boot_lun_write)return ENOTSUP;
+	return d->host->template->boot_lun_write(d->host,value);
+}
+
 static const block_device_operations scsi_disk_ops={
 	.submit=scsi_disk_submit,
 	.flush=scsi_disk_flush,
+	.boot_lun_read=scsi_disk_boot_lun_read,
+	.boot_lun_write=scsi_disk_boot_lun_write,
 };
 
 static void scsi_controller_name(device*dev,char*out,size_t size){
@@ -440,6 +465,21 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.dev=makedev(d->type==SCSI_TYPE_ROM?SCSI_ROM_MAJOR:SCSI_DISK_MAJOR,index*SCSI_MINOR_STRIDE);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
+	d->disk.max_discard_sectors=d->discard_supported?d->discard_max_blocks*ratio:0;
+	{
+		uint64_t granularity=(uint64_t)(d->discard_granularity?:1U)*d->sector_size;
+		d->disk.discard_granularity=granularity>UINT_MAX?UINT_MAX:(unsigned)granularity;
+	}
+	d->disk.discard_zeroes=d->discard_zeroes;
+	d->disk.protection_valid=d->write_protected_known||d->ufs_info_valid;
+	d->disk.write_protected=d->write_protected;
+	d->disk.boot_lun_valid=d->ufs_info_valid;
+	d->disk.boot_lun_enabled=d->ufs_boot_enabled;
+	d->disk.boot_lun=d->ufs_boot_lun;
+	d->disk.ufs_device_descriptor_crc = d->ufs_device_descriptor_crc;
+	d->disk.ufs_unit_descriptor_crc = d->ufs_unit_descriptor_crc;
+	d->disk.lun_valid=d->ufs_info_valid;
+	d->disk.lun=(uint8_t)d->lun;
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;
 	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)

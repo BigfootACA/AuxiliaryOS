@@ -27,13 +27,6 @@
 #include"../../drivers/storage/block/block-partition-private.h"
 #include<kernel/fs/devtmpfs.h>
 
-#ifndef SCSI_HAS_UNIT_SERIAL_NORMALIZER
-extern int scsi_normalize_unit_serial(
-	const uint8_t*data,size_t length,char*out,size_t out_size,
-	size_t*bad_offset,uint8_t*bad_value
-)cdecl_attr(__weak__);
-#endif
-
 #define TEST_BLOCKS 32
 struct scsi_test_backend{
 	uint8_t data[TEST_BLOCKS*BLOCK_SECTOR_SIZE];
@@ -184,7 +177,6 @@ static scsi_host_template test_prepare_template;
 
 static scsi_host_template test_ufs_mode_template;
 
-#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
 static void scsi_test_mode_sense_snapshot(scsi_device*d,const scsi_command*cmd){
 	(void)d;
 	memcpy(backend.mode_sense_snapshot_response,backend.mode_sense_response,
@@ -203,18 +195,15 @@ static void scsi_test_mode_sense_failure(scsi_device*d,const uint8_t*cdb,
 	backend.mode_sense_failure_error=error;
 	backend.mode_sense_failure_seen=true;
 }
-#endif
 
 static void scsi_test_ufs_mode_template_init(void){
 	/* Copy the real UFS template so the test also compiles on the parent. */
 	test_ufs_mode_template=qcom_ufs_scsi_template;
 	test_ufs_mode_template.name="synthetic-ufs-mode";
 	test_ufs_mode_template.queuecommand=test_queue;
-#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
 	test_ufs_mode_template.mode_sense_snapshot=scsi_test_mode_sense_snapshot;
 	test_ufs_mode_template.mode_sense_failure=scsi_test_mode_sense_failure;
 	test_ufs_mode_template.write_protected=NULL;
-#endif
 }
 
 static void scsi_test_prepare_template_init(void){
@@ -743,7 +732,6 @@ static int scsi_selftest(void){
 			backend.mode_sense_snapshot_valid=false;
 			backend.mode_sense_failure_seen=false;
 			check(scsi_mode_sense_write_protected(ud,&backend.transport_wp)==EIO&&
-#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
 				backend.mode_sense_snapshot_valid&&
 				backend.mode_sense_snapshot_response[1]==2&&
 				backend.mode_sense_snapshot_ocs==0xa2&&
@@ -751,9 +739,6 @@ static int scsi_selftest(void){
 				backend.mode_sense_failure_seen&&backend.mode_sense_failure_error==EIO&&
 				backend.mode_sense_failure_cdb_len==6&&
 				backend.mode_sense_failure_cdb[0]==SCSI_OP_MODE_SENSE_6
-#else
-				false
-#endif
 				,"snapshot the final failed MODE SENSE UPIU, OCS and status");
 			backend.fail_mode_sense=false;
 			if(ud)scsi_device_put(ud);

@@ -27,6 +27,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/storage/block-partition.h>
+#include<aux/block.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -40,6 +41,8 @@ extern "C"{
 #define BLKSSZGET 0x1268U
 #define BLKGETSIZE64 0x80081272U
 #define BLKGETDISKSEQ 0x80081280U
+#define BLKDISCARD 0x1277U
+#define BLKSECDISCARD 0x127DU
 
 #define BLK_CRYPTO_MAX_RAW_KEY_SIZE 64U
 #define BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE 128U
@@ -59,6 +62,7 @@ typedef struct bio bio;
 typedef struct request request;
 typedef struct request_queue request_queue;
 typedef struct gendisk gendisk;
+typedef struct blk_partition_scan blk_partition_scan;
 typedef struct blk_range_claim blk_range_claim;
 typedef struct block_device_operations block_device_operations;
 typedef struct blk_crypto_config blk_crypto_config;
@@ -74,6 +78,8 @@ typedef enum bio_op{
 	BIO_WRITE,
 	BIO_FLUSH,
 	BIO_RESET,
+	BIO_DISCARD,
+	BIO_SECURE_ERASE,
 }bio_op;
 
 typedef enum blk_crypto_mode_num{
@@ -196,6 +202,9 @@ struct block_device_operations{
 	int(*reset)(gendisk*disk,bool extended_verify);
 	/* Last /dev reference dropped; runs in task context, may sleep. */
 	void(*release)(gendisk*disk);
+	/* Restricted UFS boot-LUN attribute access; NULL means unsupported. */
+	int(*boot_lun_read)(gendisk*disk,uint8_t*value);
+	int(*boot_lun_write)(gendisk*disk,uint8_t value);
 };
 
 /* Driver-supplied stable identity; the block core neither reads the device nor
@@ -233,18 +242,36 @@ struct gendisk{
 	sector_t capacity;
 	sector_t start_sector;
 	unsigned logical_block_size;
+	/* Largest aligned raw file I/O request accepted by the driver. */
+	size_t max_raw_io_bytes;
 	/* Zero physical geometry means the driver has not reported it. */
 	unsigned physical_block_size;
 	unsigned io_align;
 	unsigned minimum_io_size;
 	unsigned optimal_io_size;
 	unsigned alignment_offset;
+	sector_t max_discard_sectors;
+	unsigned discard_granularity;
+	sector_t max_secure_erase_sectors;
+	unsigned secure_erase_granularity;
+	bool discard_zeroes;
 	bool read_only;
+	/* Read-only for ordinary I/O, but discard/erase remains permitted. */
+	bool erase_read_only;
 	blk_readonly_policy*readonly_policy;
 	bool hardware_read_only;
 	bool removable;
 	bool no_media;
 	bool write_caching;
+	bool protection_valid;
+	bool write_protected;
+	bool boot_lun_valid;
+	bool boot_lun_enabled;
+	uint8_t boot_lun;
+	uint32_t ufs_device_descriptor_crc;
+	uint32_t ufs_unit_descriptor_crc;
+	bool lun_valid;
+	uint8_t lun;
 	/* A whole disk whose content is never a partition table, such as dm-N. */
 	bool no_partition_scan;
 	blk_partition_info partition;
@@ -253,13 +280,20 @@ struct gendisk{
 	void*private;
 	gendisk*parent;
 	gendisk*partitions[BLOCK_MAX_PARTITIONS];
+	blk_partition_scan*partition_scan;
+	mutex partition_lock;
+	task*partition_owner;
+	struct cpu*partition_owner_cpu;
+	bool partition_owner_active;
 	/* Claims are kept on the whole-disk ancestor and cover its partitions. */
 	spinlock claim_lock;
 	void*claim_holder;
 	unsigned claim_count;
 	unsigned shared_claim_count;
+	bool rescan_active;
 	/* Mount claims cover only the requesting disk's native logical range. */
 	blk_range_claim*range_claims;
+	file*partition_editor;
 	mutex raw_io_lock;
 	/* Protected by claim_lock, separate from persistent filesystem claims. */
 	void*raw_owner;
@@ -358,6 +392,7 @@ extern int blk_crypto_prepare_key(
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
 extern int blk_write_owner(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
+extern int blk_discard(gendisk*disk,sector_t sector,size_t bytes,bool secure);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);
@@ -365,13 +400,25 @@ extern void blk_release(gendisk*disk,void*holder);
 extern int blk_claim_shared(gendisk*disk);
 extern void blk_release_shared(gendisk*disk);
 extern int blk_claim_range(gendisk*disk,void*holder,sector_t start,sector_t count);
+extern int blk_convert_range(gendisk*disk,void*holder,sector_t start,sector_t count,bool shared);
 extern int blk_claim_range_shared(gendisk*disk,void*holder,sector_t start,sector_t count);
 extern void blk_release_range(gendisk*disk,void*holder,sector_t start,sector_t count);
+/* Return ENOENT when the exact holder/range claim is not present. */
+extern int blk_release_range_checked(
+	gendisk*disk,void*holder,sector_t start,sector_t count);
+/* Drop all claims owned by an open file description before its last fd dies. */
+extern void blk_release_holder(gendisk*disk,void*holder);
 extern bool blk_claimed(gendisk*disk);
+extern bool blk_range_claimed(gendisk*disk,sector_t start,sector_t count);
+extern int blk_rescan_partitions(gendisk*disk);
 extern gendisk*blk_disk_get_by_name(const char*name);
 extern gendisk*blk_disk_get_by_partlabel(const char*label);
 extern void blk_disk_put(gendisk*disk);
 extern int add_disk(gendisk*disk);
+extern gendisk*blk_file_disk(file*fo);
+extern int blk_partition_edit(file*fo,bool acquire);
+extern int blk_partition_edit_claim(gendisk*disk,file*owner,bool acquire);
+extern int blk_rescan_partitions_owner(gendisk*disk,file*owner);
 /* Unpublish a disk and its partitions. EBUSY is retryable after users drain. */
 extern int del_disk(gendisk*disk);
 /* kernel/fs/core/url.c: drop the filesystems URL access keeps mounted on disk. */

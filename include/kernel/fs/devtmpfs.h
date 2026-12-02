@@ -16,15 +16,35 @@ extern size_t devfs_uevent_trigger(void);
 #endif
 
 #if defined(HAVE_file_operations)&&defined(HAVE_file_type)&&defined(HAVE_mode_t)&&defined(HAVE_dev_t)
+typedef struct devfs_unregister_item{
+	const char*name;
+	file_type type;
+	dev_t rdev;
+}devfs_unregister_item;
+typedef struct devfs_register_item{
+	const char*name;
+	file_type type;
+	dev_t rdev;
+	mode_t mode;
+	const file_operations*ops;
+	void*data;
+}devfs_register_item;
 extern int devfs_register(
 	const char*name,file_type type,dev_t rdev,mode_t mode,
 	const file_operations*ops,void*data
 );
+extern int devfs_check_name(const char*name);
 extern int devfs_register_owned(
 	const char*name,file_type type,dev_t rdev,mode_t mode,
 	const file_operations*ops,void*data,uid_t uid,gid_t gid
 );
 extern int devfs_unregister(const char*name,file_type type,dev_t rdev);
+extern int devfs_reserve_unregister(const char*name,file_type type,dev_t rdev,void*owner);
+extern int devfs_cancel_unregister(const char*name,file_type type,dev_t rdev,void*owner);
+extern int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*owner);
+extern int devfs_unregister_batch(const devfs_unregister_item*items,size_t count,void*owner);
+extern int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
+	const devfs_register_item*adds,size_t added,void*owner,void(*publish)(void*));
 extern int devfs_mkdir(const char*name);
 extern int devfs_symlink(const char*name,const char*target);
 /* Remove only if the named link still has this exact target. */

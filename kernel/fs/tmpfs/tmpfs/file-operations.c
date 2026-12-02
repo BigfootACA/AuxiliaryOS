@@ -1,5 +1,8 @@
 #include"tmpfs-private.h"
+#include<kernel/fs/tmpfs.h>
 #include<kernel/mm/vma.h>
+
+static fs_driver devtmpfs_driver;
 
 static int tmpfs_close(file*fo){
 	tmpfs_node*n;
@@ -230,6 +233,79 @@ static int tmpfs_remove(file*fo){
 	return 0;
 }
 
+int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
+	const tmpfs_device_spec*devices,size_t added){
+	tmpfs_super*sb;
+	filesystem*fs;
+	tmpfs_node*dir,**prepared=NULL;
+	int r=0;
+	if((count&&!files)||(added&&!devices)||!root||!(fs=root->fs)||
+	   fs->drv!=&devtmpfs_driver||!(sb=tmpfs_file_super(root))||
+	   !(dir=tmpfs_file_node(root))||dir->type!=FILE_FOLDER)return EINVAL;
+	if(fs->mount_flags&MS_RDONLY)return EROFS;
+	if(added&&!(prepared=calloc(added,sizeof(*prepared))))return ENOMEM;
+	for(size_t i=0;i<added;i++){
+		const tmpfs_device_spec*device=&devices[i];
+		if(!device->name||!*device->name||strlen(device->name)>=FILE_NAME_MAX||
+		   strchr(device->name,'/')||(device->type!=FILE_BLOCK&&device->type!=FILE_CHAR)){
+			r=EINVAL;goto out;
+		}
+		prepared[i]=tmpfs_node_new(device->name,device->type,device->mode,0);
+		if(!prepared[i]){r=ENOMEM;goto out;}
+		prepared[i]->rdev=device->rdev;
+	}
+	spinlock_lock(&sb->lock);
+	for(size_t i=0;i<count;i++){
+		file*fo=files[i];
+		tmpfs_node*n;
+		if(!fo||fo->fs!=fs||fo->alias_of||!fo->parent||fo->parent->fs!=fs||
+		   !(n=tmpfs_file_node(fo))||!n->parent||n->parent!=tmpfs_file_node(fo->parent)||
+		   strcmp(n->name,fo->name)||tmpfs_node_lookup(n->parent,n->name)!=n||
+		   (n->type!=FILE_CHAR&&n->type!=FILE_BLOCK)){
+			r=EBUSY;
+			break;
+		}
+		for(size_t j=0;j<i;j++)if(tmpfs_file_node(files[j])==n){r=EINVAL;break;}
+		if(r)break;
+	}
+	if(!r&&added>sb->nodes_limit-(sb->nodes-count))r=ENOSPC;
+	for(size_t i=0;!r&&i<added;i++){
+		tmpfs_node*existing=tmpfs_node_lookup(dir,prepared[i]->name);
+		if(existing){
+			bool removing=false;
+			for(size_t j=0;j<count;j++)if(tmpfs_file_node(files[j])==existing){removing=true;break;}
+			if(!removing)r=EEXIST;
+		}
+		for(size_t j=0;!r&&j<i;j++)if(!strcmp(prepared[i]->name,prepared[j]->name))r=EINVAL;
+	}
+	if(!r)for(size_t i=0;i<count;i++){
+		tmpfs_node*n=tmpfs_file_node(files[i]);
+		tmpfs_dir_del(n->parent,n);
+		n->parent=NULL;
+		if(sb->nodes>0)sb->nodes--;
+		if(sb->bytes>=n->size)sb->bytes-=n->size;
+		tmpfs_node_unref(n);
+	}
+	if(!r)for(size_t i=0;i<added;i++){
+		tmpfs_node*n=prepared[i];
+		n->ino=sb->next_ino++;
+		if(!sb->next_ino)sb->next_ino=2;
+		n->parent=dir;
+		tmpfs_dir_add(dir,n);
+		sb->nodes++;
+		prepared[i]=NULL;
+	}
+	spinlock_unlock(&sb->lock);
+out:
+	for(size_t i=0;i<added;i++)if(prepared[i])tmpfs_node_unref(prepared[i]);
+	free(prepared);
+	return r;
+}
+
+int tmpfs_remove_files_atomic(file*const*files,size_t count){
+	if(!files||!count||!files[0])return EINVAL;
+	return tmpfs_replace_devices_atomic(files[0]->parent,files,count,NULL,0);
+}
 static int tmpfs_move(file*fo,file*folder){
 	tmpfs_node*n,*dir;
 	tmpfs_super*sb=tmpfs_file_super(fo);

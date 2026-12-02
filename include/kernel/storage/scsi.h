@@ -34,16 +34,25 @@ extern "C"{
 #define SCSI_OP_READ_10             0x28
 #define SCSI_OP_WRITE_10            0x2a
 #define SCSI_OP_MODE_SENSE_6        0x1a
+#define SCSI_OP_MODE_SENSE_10       0x5a
 #define SCSI_OP_START_STOP_UNIT     0x1b
 #define SCSI_OP_PREVENT_ALLOW       0x1e
 #define SCSI_OP_READ_TOC            0x43
 #define SCSI_OP_GET_CONFIGURATION   0x46
 #define SCSI_OP_SYNCHRONIZE_CACHE   0x35
+#define SCSI_OP_UNMAP               0x42
 #define SCSI_OP_READ_16             0x88
 #define SCSI_OP_WRITE_16            0x8a
 #define SCSI_OP_SERVICE_ACTION_IN   0x9e
 #define SCSI_OP_REPORT_LUNS         0xa0
+#define SCSI_OP_MAINTENANCE_IN      0xa3
+#define SCSI_MI_REPORT_SUPPORTED_OPCODES 0x0c
 #define SCSI_SAI_READ_CAPACITY_16   0x10
+#define SCSI_WLUN_BOOT_FIRST        0xb0U
+#define SCSI_WLUN_BOOT_LAST         0xb7U
+#define SCSI_WLUN_RPMB              0xc4U
+#define SCSI_WLUN_BOOT_MASK(_lun) \
+	(UINT64_C(1) << (32U + ((_lun) - SCSI_WLUN_BOOT_FIRST)))
 
 #define SCSI_RW_FUA BIT(3)
 
@@ -101,6 +110,11 @@ struct scsi_host_template{
 	const char*name;
 	int(*queuecommand)(scsi_command*command);
 	int(*host_reset)(scsi_host*host);
+	/* Optional controller-specific facts, queried after discovery. */
+	int(*prepare_device)(scsi_device*device);
+	/* Restricted UFS boot-LUN attribute access; NULL means unsupported. */
+	int(*boot_lun_read)(scsi_host*host,uint8_t*value);
+	int(*boot_lun_write)(scsi_host*host,uint8_t value);
 };
 
 struct scsi_host{
@@ -126,6 +140,7 @@ struct scsi_host{
 	bool registered;
 	bool online;
 	bool allocated;
+	bool allow_boot_luns;
 	scsi_device*devices;
 	scsi_host*next;
 };
@@ -137,6 +152,18 @@ struct scsi_device{
 	uint8_t type;
 	bool removable;
 	bool write_protected;
+	bool write_protected_known;
+	bool boot_lun;
+	bool ufs_info_valid;
+	bool ufs_boot_enabled;
+	bool ufs_write_protected;
+	uint8_t ufs_boot_lun;
+	uint32_t ufs_device_descriptor_crc;
+	uint32_t ufs_unit_descriptor_crc;
+	bool discard_supported;
+	bool discard_zeroes;
+	uint32_t discard_max_blocks;
+	uint32_t discard_granularity;
 	bool online;
 	char vendor[9];
 	char model[17];
@@ -198,6 +225,9 @@ extern int scsi_normalize_unit_serial(
 );
 #define SCSI_HAS_UNIT_SERIAL_NORMALIZER 1
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
+extern int scsi_mode_sense_write_protected(scsi_device*device,bool*protected);
+extern int scsi_probe_discard(scsi_device*device);
+extern int scsi_unmap(scsi_device*device,uint64_t lba,uint32_t blocks);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);
 extern int scsi_write_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,const void*data);
 extern int scsi_read_blocks_crypt(

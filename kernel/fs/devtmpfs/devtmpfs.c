@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/fs/tmpfs.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
@@ -47,6 +48,8 @@ typedef struct devfs_entry{
 	gid_t gid;
 	const file_operations*ops;
 	void*data;
+	void*reservation;
+	bool reservation_active;
 	unsigned binders;
 	bool unregistering;
 	bool remove_active;
@@ -55,9 +58,10 @@ typedef struct devfs_entry{
 static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
+static bool valid_device_path(const char*name);
 
 typedef enum devfs_operation{
-	DEVFS_REGISTER,DEVFS_UNREGISTER,DEVFS_MKDIR,DEVFS_SYMLINK,DEVFS_UNLINK,
+	DEVFS_REGISTER,DEVFS_UNREGISTER,DEVFS_UNREGISTER_BATCH,DEVFS_MKDIR,DEVFS_SYMLINK,DEVFS_UNLINK,
 }devfs_operation;
 
 typedef struct devfs_request{
@@ -73,6 +77,11 @@ typedef struct devfs_request{
 	gid_t gid;
 	const file_operations*ops;
 	void*data;
+	const devfs_unregister_item*items;
+	const devfs_register_item*adds;
+	size_t count;
+	size_t added;
+	void(*publish)(void*);
 	bool done;
 	int result;
 }devfs_request;
@@ -100,7 +109,11 @@ static void devfs_request_work(work_struct*work){
 			request->mode,request->ops,request->data,request->uid,request->gid);
 		break;
 	case DEVFS_UNREGISTER:
-		result=devfs_unregister(request->name,request->type,request->rdev);
+		result=devfs_unregister_reserved(request->name,request->type,request->rdev,request->data);
+		break;
+	case DEVFS_UNREGISTER_BATCH:
+		result=devfs_replace_batch(request->items,request->count,request->adds,
+			request->added,request->data,request->publish);
 		break;
 	case DEVFS_MKDIR:result=devfs_mkdir(request->name);break;
 	case DEVFS_SYMLINK:result=devfs_symlink(request->name,request->target);break;
@@ -161,6 +174,15 @@ static devfs_entry*lookup_name_locked(const char*name){
 		if(e&&strcmp(e->name,name)==0)return e;
 	}while((l=list_next_ext(l)));
 	return NULL;
+}
+
+int devfs_check_name(const char*name){
+	int r;
+	if(!valid_device_path(name))return EINVAL;
+	spinlock_lock(&devices_lock);
+	r=lookup_name_locked(name)?EEXIST:0;
+	spinlock_unlock(&devices_lock);
+	return r;
 }
 
 static void devfs_event(devfs_entry*e,const char*action){
@@ -310,12 +332,42 @@ int devfs_register_owned(
 	return 0;
 }
 
+int devfs_reserve_unregister(const char*name,file_type type,dev_t rdev,void*owner){
+	devfs_entry*e;
+	int r=0;
+	if(!valid_device_path(name)||!owner)return EINVAL;
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(!e||e->type!=type||e->rdev!=rdev)r=ENODEV;
+	else if(e->remove_active||e->unregistering||e->binders)r=EBUSY;
+	else e->reservation=owner,e->unregistering=e->remove_active=true;
+	spinlock_unlock(&devices_lock);
+	return r;
+}
+
+int devfs_cancel_unregister(const char*name,file_type type,dev_t rdev,void*owner){
+	devfs_entry*e;
+	int r=0;
+	if(!valid_device_path(name)||!owner)return EINVAL;
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(!e||e->type!=type||e->rdev!=rdev)r=ENODEV;
+	else if(e->reservation!=owner||e->reservation_active)r=EBUSY;
+	else e->reservation=NULL,e->unregistering=e->remove_active=false;
+	spinlock_unlock(&devices_lock);
+	return r;
+}
+
 int devfs_unregister(const char*name,file_type type,dev_t rdev){
+	return devfs_unregister_reserved(name,type,rdev,NULL);
+}
+
+int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*owner){
 	devfs_entry*e;
 	file*node=NULL;
 	int r;
 	if(devfs_user_context()){
-		devfs_request request={.operation=DEVFS_UNREGISTER,.name=name,.type=type,.rdev=rdev};
+		devfs_request request={.operation=DEVFS_UNREGISTER,.name=name,.type=type,.rdev=rdev,.data=owner};
 		return devfs_submit(&request);
 	}
 	if(unlikely(!valid_device_path(name)))RET(EINVAL);
@@ -325,7 +377,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 		spinlock_unlock(&devices_lock);
 		RET(ENODEV);
 	}
-	if(e->remove_active){
+	if((owner&&(e->reservation!=owner||e->reservation_active))||(!owner&&e->remove_active)){
 		spinlock_unlock(&devices_lock);
 		RET(EBUSY);
 	}
@@ -334,6 +386,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 		spinlock_unlock(&devices_lock);
 		RET(EBUSY);
 	}
+	if(owner)e->reservation_active=true;
 	e->remove_active=true;
 	spinlock_unlock(&devices_lock);
 	if(dev_root){
@@ -358,10 +411,120 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	return 0;
 fail:
 	spinlock_lock(&devices_lock);
-	if(lookup_name_locked(name)==e)
-		e->unregistering=false,e->remove_active=false;
+	if(lookup_name_locked(name)==e){
+		if(owner)e->reservation_active=false;
+		else e->unregistering=false,e->remove_active=false;
+	}
 	spinlock_unlock(&devices_lock);
 	return r;
+}
+
+typedef struct devfs_batch_entry{
+	devfs_entry*entry;
+	file*node;
+}devfs_batch_entry;
+
+int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
+	const devfs_register_item*adds,size_t added,void*owner,void(*publish)(void*)){
+	devfs_batch_entry*batch=NULL;
+	devfs_entry**fresh=NULL;
+	tmpfs_device_spec*specs=NULL;
+	file**nodes=NULL;
+	size_t marked=0,staged=0;
+	int r=0;
+	if((count&&!items)||(added&&!adds)||(!count&&!added)||!owner)return EINVAL;
+	if(devfs_user_context()){
+		devfs_request request={.operation=DEVFS_UNREGISTER_BATCH,.items=items,.count=count,
+			.adds=adds,.added=added,.publish=publish,.data=owner};
+		return devfs_submit(&request);
+	}
+	if((count&&(!(batch=calloc(count,sizeof(*batch)))||!(nodes=calloc(count,sizeof(*nodes)))))||
+	   (added&&(!(fresh=calloc(added,sizeof(*fresh)))||!(specs=calloc(added,sizeof(*specs)))))){
+		r=ENOMEM;goto out;
+	}
+	for(size_t i=0;i<added;i++){
+		const devfs_register_item*item=&adds[i];
+		devfs_entry*entry;
+		if(!valid_device_path(item->name)||strchr(item->name,'/')||!item->ops||
+		   (item->type!=FILE_BLOCK&&item->type!=FILE_CHAR)){r=EINVAL;goto out;}
+		if(!(entry=fresh[i]=zalloc(sizeof(*entry)))){r=ENOMEM;goto out;}
+		strlcpy(entry->name,item->name,sizeof(entry->name));
+		entry->type=item->type,entry->rdev=item->rdev,entry->mode=item->mode;
+		entry->ops=item->ops,entry->data=item->data;
+		entry->unregistering=entry->remove_active=true;
+		specs[i]=(tmpfs_device_spec){entry->name,entry->type,entry->mode,entry->rdev};
+	}
+	if((r=filesystem_mount_path_begin()))goto out;
+	spinlock_lock(&devices_lock);
+	for(size_t i=0;i<count;i++){
+		devfs_entry*entry;
+		if(!valid_device_path(items[i].name)){r=EINVAL;break;}
+		entry=lookup_name_locked(items[i].name);
+		if(!entry||entry->type!=items[i].type||entry->rdev!=items[i].rdev){r=ENODEV;break;}
+		if(entry->reservation!=owner||entry->reservation_active){r=EBUSY;break;}
+		for(size_t j=0;j<i;j++)if(batch[j].entry==entry){r=EINVAL;break;}
+		if(r)break;
+		batch[i].entry=entry;
+	}
+	if(!r)for(marked=0;marked<count;marked++)batch[marked].entry->reservation_active=true;
+	for(;!r&&staged<added;staged++){
+		devfs_entry*entry=fresh[staged];
+		devfs_entry*name=lookup_name_locked(entry->name);
+		devfs_entry*dev=lookup_rdev_locked(entry->type,entry->rdev);
+		if((name&&name->reservation!=owner)||(dev&&dev->reservation!=owner)){
+			r=EEXIST;break;
+		}
+		for(size_t j=0;j<staged;j++)
+			if(!strcmp(entry->name,fresh[j]->name)||
+			   (entry->type==fresh[j]->type&&entry->rdev==fresh[j]->rdev)){r=EEXIST;break;}
+		if(r)break;
+		if(list_obj_add_new(&devices,entry)!=0){r=errno?:ENOMEM;break;}
+	}
+	spinlock_unlock(&devices_lock);
+	if(r)goto restore;
+	if(dev_root)for(size_t i=0;i<count;i++){
+		devfs_entry*entry=batch[i].entry;
+		r=file_open(dev_root,&batch[i].node,entry->name,FILE_READ|FILE_PATH);
+		if(r)goto restore;
+		if(batch[i].node->type!=entry->type||batch[i].node->rdev!=entry->rdev||
+		   batch[i].node->alias_of||batch[i].node->fs!=dev_root->fs){r=EBUSY;goto restore;}
+		nodes[i]=batch[i].node;
+	}
+	if(dev_root&&(r=tmpfs_replace_devices_atomic(dev_root,nodes,count,specs,added)))goto restore;
+	spinlock_lock(&devices_lock);
+	if(publish)publish(owner);
+	for(size_t i=0;i<count;i++){
+		list_obj_del_data(&devices,batch[i].entry,NULL);
+		devfs_event(batch[i].entry,"remove");
+	}
+	for(size_t i=0;i<added;i++){
+		fresh[i]->unregistering=fresh[i]->remove_active=false;
+		devfs_event(fresh[i],"add");
+		fresh[i]=NULL;
+	}
+	spinlock_unlock(&devices_lock);
+	for(size_t i=0;i<count;i++)free(batch[i].entry);
+	marked=0;
+	goto unlock;
+restore:
+	spinlock_lock(&devices_lock);
+	for(size_t i=0;i<staged;i++)list_obj_del_data(&devices,fresh[i],NULL);
+	for(size_t i=0;i<marked;i++)batch[i].entry->reservation_active=false;
+	spinlock_unlock(&devices_lock);
+unlock:
+	filesystem_mount_path_end();
+out:
+	if(batch)for(size_t i=0;i<count;i++)if(batch[i].node)file_unref(batch[i].node);
+	if(fresh)for(size_t i=0;i<added;i++)free(fresh[i]);
+	free(specs);
+	free(fresh);
+	free(nodes);
+	free(batch);
+	return r;
+}
+
+int devfs_unregister_batch(const devfs_unregister_item*items,size_t count,void*owner){
+	return devfs_replace_batch(items,count,NULL,0,owner,NULL);
 }
 
 int devfs_symlink(const char*name,const char*target){

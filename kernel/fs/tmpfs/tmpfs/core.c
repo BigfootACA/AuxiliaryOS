@@ -116,7 +116,7 @@ void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind){
 		n->times.change_nsec=(uint64_t)now.tv_nsec;
 }
 
-static tmpfs_node*node_new(
+tmpfs_node*tmpfs_node_new(
 	const char*name,file_type type,mode_t mode,uint64_t ino
 ){
 	tmpfs_node*n;
@@ -298,7 +298,7 @@ int tmpfs_mount(filesystem*fs,file*root){
 		// first mount of this filesystem, build its root directory
 		if(unlikely(!(sb=zalloc(sizeof(tmpfs_super)))))RET(ENOMEM);
 		sb->lock=(spinlock)spinlock_initiator;
-		sb->root=node_new("",FILE_FOLDER,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1);
+	sb->root=tmpfs_node_new("",FILE_FOLDER,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1);
 		if(unlikely(!sb->root)){
 			free(sb);
 			RET(ENOMEM);
@@ -378,7 +378,7 @@ static int tmpfs_create_typed(
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	if(unlikely(!(n=node_new(name,type,mode,sb->next_ino++)))){
+	if(unlikely(!(n=tmpfs_node_new(name,type,mode,sb->next_ino++)))){
 		spinlock_unlock(&sb->lock);
 		RET(ENOMEM);
 	}

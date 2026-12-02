@@ -186,11 +186,18 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_UPIU_FLAG_OVERFLOW           0x40U
 #define UFS_QUERY_FUNC_READ              0x01U
 #define UFS_QUERY_FUNC_WRITE             0x81U
+#define UFS_QUERY_READ_ATTR              0x03U
+#define UFS_QUERY_WRITE_ATTR             0x04U
 #define UFS_QUERY_READ_FLAG              0x05U
 #define UFS_QUERY_SET_FLAG               0x06U
+#define UFS_QUERY_ATTR_IDN_BOOT_LU_EN    0x00U
 #define UFS_QUERY_FDEVICEINIT            0x01U
+/* Write protection enables: a unit descriptor's bLUWriteProtect takes effect only with its flag set. */
+#define UFS_QUERY_FPERMANENTWPEN         0x02U
+#define UFS_QUERY_FPOWERONWPEN           0x03U
 #define UFS_QUERY_READ_DESC              0x01U
 #define UFS_DESC_IDN_DEVICE              0x00U
+#define UFS_DESC_IDN_UNIT                0x02U
 #define UFS_DESC_IDN_STRING              0x05U
 #define UFS_DEVICE_DESC_SERIAL_INDEX     0x16U
 #define UFS_QUERY_DATA_OFFSET            32U
@@ -198,6 +205,9 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_SCSI_STATUS_GOOD             0x00U
 #define UFS_SCSI_STATUS_CHECK_CONDITION  0x02U
 #define UFS_UPIU_REPORT_LUNS_WLUN        0x81U
+#define UFS_UPIU_BOOT_WLUN_FIRST         0xb0U
+#define UFS_UPIU_BOOT_WLUN_LAST          0xb7U
+#define UFS_UPIU_RPMB_WLUN               0xc4U
 
 #define UFS_UTP_CMD_SCSI                 0U
 #define UFS_UTP_CMD_NATIVE               1U
@@ -525,16 +535,28 @@ extern int qcom_ufs_prepare_utrd(
 	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
 );
 extern int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode);
+extern int qcom_ufs_prepare_query_flag_idn(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode,uint8_t idn);
 extern int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t opcode,bool*value);
+extern int qcom_ufs_prepare_query_attr(uint8_t request[QCOM_UFS_UPIU_SIZE],
+	uint8_t opcode,uint8_t idn,uint8_t index,uint8_t selector,uint8_t value);
+extern int qcom_ufs_parse_query_attr(const uint8_t response[QCOM_UFS_UPIU_SIZE],
+	uint8_t opcode,uint8_t idn,uint8_t index,uint8_t selector,uint8_t *value);
+extern int qcom_ufs_boot_lun_read(qcom_ufs*q,uint8_t *value);
+extern int qcom_ufs_boot_lun_write(qcom_ufs*q,uint8_t value);
 /* The serial ABL reports for this UFS device: CRC32 of its serial string descriptor, in hex. */
 extern int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity);
 extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
 extern bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc,unsigned*ascq);
 extern int qcom_ufs_rpmb_validate(const scsi_command*cmd);
-extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
-extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);
+extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint64_t*lun_mask);
+extern int qcom_ufs_report_luns(qcom_ufs*q,uint64_t*lun_mask);
 extern int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size);
 extern int qcom_ufs_rpmb_info(void*data,rpmb_info*info);
+extern int qcom_ufs_protection(
+	qcom_ufs *q, uint8_t lun, bool *write_protected, bool *boot_enabled,
+	uint8_t *boot_lun, uint32_t *device_descriptor_crc,
+	uint32_t *unit_descriptor_crc
+);
 extern int qcom_ufs_quiesce(qcom_ufs*q);
 extern int qcom_ufs_handoff_stop(device*dev);
 extern int qcom_ufs_hw_init(qcom_ufs*q);

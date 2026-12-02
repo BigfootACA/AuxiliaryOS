@@ -111,4 +111,6 @@ extern int tmpfs_set_default_acl(file*fo,perm_acl*acl);
 extern int tmpfs_get_label(filesystem*fs,char*label,size_t capacity);
 extern int tmpfs_set_label(filesystem*fs,const char*label);
 
+extern tmpfs_node*tmpfs_node_new(const char*name,file_type type,mode_t mode,uint64_t ino);
+
 #endif

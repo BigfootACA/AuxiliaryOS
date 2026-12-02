@@ -3,6 +3,11 @@
 #define _KERNEL_DRIVERS_SCSI_INTERNAL_H
 #include<kernel/storage/scsi.h>
 
+static inline bool scsi_lun_allowed(scsi_host*host,unsigned lun){
+	return lun<host->max_lun||(host->allow_boot_luns&&
+		lun>=SCSI_WLUN_BOOT_FIRST&&lun<=SCSI_WLUN_BOOT_LAST);
+}
+
 extern int scsi_disk_add(scsi_device*device);
 extern int scsi_disk_remove(scsi_device*device);
 extern scsi_device*scsi_device_lookup_locked(
