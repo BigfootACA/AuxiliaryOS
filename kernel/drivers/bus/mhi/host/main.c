@@ -20,6 +20,11 @@ int mhi_write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 int mhi_write_db(mhi_controller*c,uint32_t off,uint64_t value){
 	int r;
 	if(off>c->reg_len-8)return ERANGE;
+	/*
+	 * Like Linux writel(): ring elements and contexts must reach memory
+	 * before the device sees the doorbell, or it fetches stale entries.
+	 */
+	mem_barrier();
 	if((r=mhi_write_reg(c,off+4,value>>32)))return r;
 	return mhi_write_reg(c,off,value);
 }
