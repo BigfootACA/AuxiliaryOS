@@ -73,6 +73,9 @@ typedef struct geni_port{
 	irq_type irq_type;
 	bool resources_on;
 	bool se_clock_on;
+	/* The QUP interconnect paths are held, and voted while resources are on. */
+	bool icc_ready;
+	bool icc_on;
 	bool early_configured;
 	bool pinctrl_ready;
 	bool runtime_setup;

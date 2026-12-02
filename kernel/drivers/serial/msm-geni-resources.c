@@ -99,3 +99,13 @@ int msm_geni_uart_prepare_resources(geni_port*port){
 	if(!port->early_configured)msm_geni_uart_release_resources(port);
 	return r;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int msm_geni_uart_test_enable(geni_port*port){
+	return geni_enable_resources(port);
+}
+
+void msm_geni_uart_test_disable(geni_port*port){
+	geni_disable_resources(port);
+}
+#endif
