@@ -329,9 +329,10 @@ static int run_transfers(struct sync_fixture *fixture)
 extern qcom_dsi_error_snapshot dsi_test_cleared;
 extern int dsi_test_check_command_errors(qcom_dsi *d);
 
-/* A DLN0 PHY error alone fails no command, yet it and its IRQ are cleared. */
+/* Nonfatal errors fail no command, yet they and their IRQ are cleared. */
 static void phy_error_test(qcom_dsi *d)
 {
+	uint32_t fifo;
 	int r;
 
 	dsi_test_cleared = (qcom_dsi_error_snapshot){0};
@@ -341,6 +342,18 @@ static void phy_error_test(qcom_dsi *d)
 	check(!r && dsi_test_cleared.phy == 0x1000U && dsi_test_cleared.intr == DSI_IRQ_ERROR,
 	      "a lone DLN0 PHY error is cleared without failing the command");
 	dsi_write(d, DSI_DLN0_PHY_ERR, 0);
+	dsi_write(d, DSI_INTR_CTRL, 0);
+	/* A nonfatal video-path FIFO flag while streaming is cleared too. */
+	fifo = dsi_read(d, DSI_FIFO_STATUS);
+	d->streaming = true;
+	dsi_test_cleared = (qcom_dsi_error_snapshot){0};
+	dsi_write(d, DSI_FIFO_STATUS, fifo | 0x80000000U);
+	dsi_write(d, DSI_INTR_CTRL, DSI_IRQ_ERROR);
+	r = dsi_test_check_command_errors(d);
+	check(!r && dsi_test_cleared.fifo == 0x80000000U && dsi_test_cleared.intr == DSI_IRQ_ERROR,
+	      "a nonfatal video FIFO flag is cleared without failing the command");
+	d->streaming = false;
+	dsi_write(d, DSI_FIFO_STATUS, fifo);
 	dsi_write(d, DSI_INTR_CTRL, 0);
 }
 #endif
