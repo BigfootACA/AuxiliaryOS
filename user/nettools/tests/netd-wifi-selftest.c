@@ -120,6 +120,12 @@ static void fake_result_release(int bus,ipcbus_result*result){
 	ipcbus_result_release(bus,result);
 }
 
+static bool offers(const netd_wifi*w,const char*security){
+	for(size_t i=0;i<w->nsecurity;i++)
+		if(!strcmp(w->security[i],security))return true;
+	return false;
+}
+
 int main(void){
 	static netd n;
 	netd_wifi*w;
@@ -138,6 +144,7 @@ int main(void){
 	w=&n.wifi[0];
 	check(!strcmp(w->phy,WIRELESS "/phy0")&&!strcmp(w->path,WIRELESS "/wlan0"),
 		"a radio keeps its phy and interface object paths");
+	check(offers(w,"sae"),"auth types read from an array select SAE");
 	cJSON*profile=cJSON_Parse("{\"wifi\":{\"ssid_hex\":\"74657374\"}}");
 	scanned_at[0]=0;
 	(void)netd_wifi_profile_signal(&n,&n.wifi[0],profile);

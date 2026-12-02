@@ -20,9 +20,10 @@ static bool view_bool(ipcbus_view view,const char*key,bool fallback){
 	return ipcbus_view_bool(ipcbus_view_get(view,key),&value)?value:fallback;
 }
 
+/* A NULL key reads view itself, as for array elements; ipcbus_view_get() would yield nothing. */
 static int64_t view_int(ipcbus_view view,const char*key,int64_t fallback){
 	int64_t value;
-	return ipcbus_view_int(ipcbus_view_get(view,key),&value)?value:fallback;
+	return ipcbus_view_int(key?ipcbus_view_get(view,key):view,&value)?value:fallback;
 }
 
 static netd_link*link_by_name(netd*n,const char*name){
