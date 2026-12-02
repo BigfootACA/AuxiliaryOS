@@ -67,29 +67,28 @@ int file_permission(file*fo,uint32_t want){
  * one change at a time, so a chmod checked against an owner a chown is
  * changing does not land after it, as a set-user-id file of the new owner.
  */
+static mode_t drop_sgid(const perm_cred*cred,gid_t gid,mode_t mode){
+	if(!(mode&S_ISGID))return 0;
+	if(mode&S_IXGRP)return S_ISGID;
+	return !perm_capable(cred,NS_CAP_FSETID)&&!perm_cred_in_group(cred,gid)?S_ISGID:0;
+}
+
 int file_drop_privs_locked(file*fo){
 	task*t=task_current();
+	perm_cred cred;
 	fs_driver*drv;
 	file_perm cur,perm={0};
 	mode_t drop;
 	int r;
-	// root keeps them, as on Linux; so does what keeps no owners, which grants nothing
-	if(!t||!t->mm||!t->euid||!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return 0;
+	if(!t||task_capable(t,NS_CAP_FSETID)||fo->type!=FILE_NORMAL||
+		!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return 0;
 	if(!(r=file_get_perm(fo,&cur))){
-		drop=cur.mode&S_ISUID;
-		if((cur.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP))drop|=S_ISGID;
+		perm_cred_current(&cred);
+		drop=(cur.mode&S_ISUID)|drop_sgid(&cred,cur.gid,cur.mode);
 		perm.mode=cur.mode&~drop;
 		if(drop&&!(r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm)))fo->mode=perm.mode;
 		file_perm_fini(&cur);
 	}
-	return r;
-}
-
-int file_drop_privs(file*fo){
-	file_perm_change*change=file_perm_change_begin(fo);
-	if(!change)return ENOMEM;
-	int r=file_drop_privs_locked(fo);
-	file_perm_change_end(change);
 	return r;
 }
 
@@ -118,8 +117,7 @@ int file_chmod(file*fo,mode_t mode){
 	}
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
 	else{
-		// nobody but root makes a file set-group-id for a group it is not in
-		if(cred.uid&&fo->type!=FILE_FOLDER&&(mode&S_ISGID)&&!perm_cred_in_group(&cred,cur.gid))mode&=~S_ISGID;
+		if(!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,cur.gid))mode&=~S_ISGID;
 		perm.mode=mode;
 		if(drv->fs_set_perm)r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm);
 		else{
@@ -157,10 +155,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		perm.gid=gid;
 		perm.mode=cur.mode;
 		// a program given away no longer runs as its old owner
-		if(fo->type!=FILE_FOLDER){
-			perm.mode&=~(mode_t)S_ISUID;
-			if(perm.mode&S_IXGRP)perm.mode&=~(mode_t)S_ISGID;
-		}
+		if(fo->type!=FILE_FOLDER)perm.mode&=~(S_ISUID|drop_sgid(&cred,cur.gid,cur.mode));
 		r=drv->fs_set_perm(fo,FILE_PERM_OWNER|FILE_PERM_GROUP|FILE_PERM_MODE,&perm);
 		if(!r)fo->mode=perm.mode;
 	}
@@ -261,7 +256,7 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 		if(folder)mode|=S_ISGID;
 	}else fn->perm.gid=cred.gid;
 	file_perm_fini(&dir);
-	if(!folder&&(mode&S_ISGID)&&cred.uid&&!perm_cred_in_group(&cred,fn->perm.gid))mode&=~(mode_t)S_ISGID;
+	if(!folder&&!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,fn->perm.gid))mode&=~S_ISGID;
 	if((drv=file_driver(parent))&&drv->fs_get_default_acl&&(r=drv->fs_get_default_acl(parent,&dflt)))return r;
 	if(dflt){
 		// the folder's default list decides instead of the umask

@@ -562,8 +562,8 @@ static void write_privileges(void){
 			_exit(n==(method==2?2:1)?0:2);
 		}
 		check(child_ok(child),"non-root write pwrite and writev complete after permission preparation");
-		check(fstat(b,&st)==0&&(st.st_mode&07777)==(modes[i]&S_IXGRP?(modes[i]&~06000):modes[i]),
-			"writes clear SUID and executable SGID while preserving non-executable SGID");
+		check(fstat(b,&st)==0&&(st.st_mode&07777)==(modes[i]&~06000),
+			"writes clear SUID and SGID for a nonmember");
 	}
 	if(a>=0)close(a);
 	if(b>=0)close(b);

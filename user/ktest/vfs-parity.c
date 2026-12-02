@@ -278,6 +278,54 @@ static void open_directories(int fd){
 	unlinkat(fd,"newdir",AT_REMOVEDIR);
 }
 
+static bool write_setid(int fd){
+	int fo=openat(fd,"setid",O_WRONLY);
+	if(fo<0)return false;
+	bool ok=write(fo,"x",1)==1;
+	return !close(fo)&&ok;
+}
+
+static bool truncate_setid(int fd){
+	int fo=openat(fd,"setid",O_WRONLY);
+	if(fo<0)return false;
+	bool ok=!ftruncate(fo,0);
+	return !close(fo)&&ok;
+}
+
+static bool chown_setid(int fd){
+	return !fchownat(fd,"setid",-1,1000,0);
+}
+
+static bool chmod_setid(int fd){
+	return !fchmodat(fd,"setdir",02755,0);
+}
+
+static unsigned setid_mode(int fd,const char*name){
+	struct stat st;
+	return fstatat(fd,name,&st,0)?~0U:st.st_mode&(S_ISUID|S_ISGID);
+}
+
+static void setid(int fd){
+	bool ready=make_file(fd,"setid")&&!fchownat(fd,"setid",1000,2000,0)&&
+		!mkdirat(fd,"setdir",0755)&&!fchownat(fd,"setdir",1000,2000,0);
+	ktest_check(ready,"set-id fixtures");
+	if(ready){
+		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,0,write_setid)&&
+			!setid_mode(fd,"setid"),"write clears setuid and non-executable setgid for a nonmember");
+		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,0,truncate_setid)&&
+			!setid_mode(fd,"setid"),"truncate clears setuid and non-executable setgid for a nonmember");
+		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,1U<<CAP_FSETID,write_setid)&&
+			setid_mode(fd,"setid")==06000,"CAP_FSETID preserves set-id bits on write");
+		ktest_check(with_caps(fd,1000,0,chown_setid)&&!setid_mode(fd,"setid"),
+			"chown clears setgid without group membership or CAP_FSETID");
+		ktest_check(with_caps(fd,1000,0,chmod_setid)&&!setid_mode(fd,"setdir")&&
+			with_caps(fd,1000,1U<<CAP_FSETID,chmod_setid)&&setid_mode(fd,"setdir")==02000,
+			"chmod on a directory requires group membership or CAP_FSETID to set setgid");
+	}
+	unlinkat(fd,"setid",0);
+	unlinkat(fd,"setdir",AT_REMOVEDIR);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -292,6 +340,7 @@ void test_vfs_parity(void){
 	noexec_mapping(fd,path);
 	protected_links(fd);
 	open_directories(fd);
+	setid(fd);
 	close(fd);
 	rmdir(path);
 }

@@ -677,7 +677,6 @@ extern int file_chmod(file*fo,mode_t mode);
  * set-id bits go. A write drops them in the driver, under the lock it
  * writes under, as tmpfs does, rather than at a cost for every write.
  */
-extern int file_drop_privs(file*fo);
 extern int file_chown(file*fo,uid_t uid,gid_t gid);
 /*
  * The access or default list (ACL_TYPE_*) in its extended attribute form:

@@ -13,6 +13,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
+#include<kernel/fs/perm.h>
 
 static filesystem_mount_move_commit_test_hook mount_move_commit_test_hook;
 static void*mount_move_commit_test_context;
@@ -425,6 +426,7 @@ mode_t file_get_mode(file*fo){
 
 int file_truncate(file*fo,size_t size){
 	fs_driver*drv;
+	file_perm_change*change;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
@@ -438,6 +440,9 @@ int file_truncate(file*fo,size_t size){
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-	if((r=file_drop_privs(fo)))return r;
-	return drv->fs_truncate(fo,size);
+	if(!(change=file_perm_change_begin(fo)))RET(ENOMEM);
+	r=file_drop_privs_locked(fo);
+	if(!r)r=drv->fs_truncate(fo,size);
+	file_perm_change_end(change);
+	return r;
 }

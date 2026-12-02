@@ -53,7 +53,8 @@ int file_write_at(
 		if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
 		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
-		r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
+		r=to_write?file_drop_privs_locked(fo):0;
+		if(!r)r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
@@ -174,7 +175,8 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(size>INT64_MAX){ret=EOVERFLOW;goto done;}
 		if((ret=file_set_pos(fo,(off_t)size))!=0)goto done;
 	}
-	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
+	ret=file_drop_privs_locked(fo);
+	if(!ret)ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
 done:
 	if(locked)mutex_unlock(&fo->pos_lock);
 	file_perm_change_end(change);

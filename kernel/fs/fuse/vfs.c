@@ -505,14 +505,9 @@ static int fuse_write(
 	file*fo,const void*buffer,size_t count,size_t*done,off_t*pos
 ){
 	fuse_file*state=fo->userdata;
-	task*t=task_current();
 	int r=0;
 	*done=0;
 	if(!count)return 0;
-	if(t&&t->mm&&t->euid){
-		fuse_inode_invalidate(state->node);
-		r=file_drop_privs_locked(fo);
-	}
 	while(!r&&*done<count){
 		size_t used=0,amount=MIN(count-*done,(size_t)state->super->max_write);
 		r=fuse_write_chunk(fo,(const char*)buffer+*done,amount,&used,pos);
@@ -611,15 +606,7 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in){
 
 static int fuse_truncate(file*fo,size_t size){
 	fuse_setattr_in in={.valid=FATTR_SIZE,.size=size};
-	fuse_file*state=fo->userdata;
-	file_perm_change*change=file_perm_change_begin(fo);
-	if(!change)return ENOMEM;
-	task*t=task_current();
-	int r=0;
-	if(t&&t->mm&&t->euid){fuse_inode_invalidate(state->node);r=file_drop_privs_locked(fo);}
-	if(!r)r=fuse_setattr(fo,&in);
-	file_perm_change_end(change);
-	return r;
+	return fuse_setattr(fo,&in);
 }
 
 static int fuse_get_size(file*fo,size_t*out){
