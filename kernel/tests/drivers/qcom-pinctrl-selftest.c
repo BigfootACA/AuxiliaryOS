@@ -4,6 +4,7 @@
 #undef PINCTRL_PIN
 #include"../../drivers/connections/pinctrl/qcom/qcom-lpass-lpi-data.h"
 #include<kernel/core/driver.h>
+#include<kernel/connections/pinctrl.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
@@ -224,6 +225,31 @@ static int qcom_pinctrl_selftest(void){
 		} \
 	}while(0)
 	check(!fixture_external(),"apply supplied Linux DT states to simulated TLMM registers");
+	{
+		/*
+		 * As Linux: a node that names its states without "default" has no
+		 * default state, as the downstream bt_peach node does; applying its
+		 * pinctrl-0 drove the WCN BT enable. An unnamed pinctrl-0 still is one.
+		 */
+		uint32_t names_dt[128];
+		fdt names_tree=(fdt)names_dt;
+		device consumer={0};
+		of_node node;
+		int n=-1;
+		bool built=!fdt_create_empty_tree(names_tree,sizeof(names_dt))&&
+			(n=fdt_add_subnode(names_tree,0,"bt"))>=0&&
+			!fdt_setprop_string(names_tree,n,"pinctrl-names","bt_uwb_en")&&
+			!fdt_setprop(names_tree,n,"pinctrl-0",NULL,0)&&
+			(n=fdt_add_subnode(names_tree,0,"plain"))>=0&&
+			!fdt_setprop(names_tree,n,"pinctrl-0",NULL,0);
+		check(built,"build pinctrl state-name fixtures");
+		node=(of_node){.fdt=&names_tree,.node=fdt_path_offset(names_tree,"/bt")};
+		check(built&&pinctrl_select_state_from_node(&consumer,&node,"default")==ENOENT,
+			"a node naming its states without default has no default state");
+		node.node=fdt_path_offset(names_tree,"/plain");
+		check(built&&!pinctrl_select_state_from_node(&consumer,&node,"default"),
+			"an unnamed pinctrl-0 still serves as the default state");
+	}
 	check(!fdt_create_empty_tree(config_tree,sizeof(config_dt)),
 		"create a device tree for a downstream pin state");
 	state=fdt_add_subnode(config_tree,0,"state");
