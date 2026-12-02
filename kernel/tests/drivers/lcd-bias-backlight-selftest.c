@@ -6,6 +6,7 @@
  * any other chip at such a node is left unbound and unwritten.
  */
 #define TAG "lcd-bias-backlight-test"
+#include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -156,6 +157,47 @@ static unsigned writes_to(bias_fixture*f,unsigned chip){
 	return count;
 }
 
+/* A downstream display, its controller and its panel, as qcom-dsi resolves them. */
+static int dsi_fixture_build(fdt tree){
+	int soc;
+	int node;
+	int timing;
+	soc=fdt_add_subnode(tree,0,"soc");
+	if(soc<0)return EIO;
+	node=fdt_add_subnode(tree,soc,"controller@0");
+	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-ctrl-hw-v2.2"))return EIO;
+	if(fdt_setprop_u32(tree,node,"phandle",3)||fdt_setprop_u32(tree,node,"cell-index",0))return EIO;
+	node=fdt_add_subnode(tree,soc,"panel");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",2))return EIO;
+	if(fdt_setprop_string(tree,node,"qcom,mdss-dsi-panel-type","dsi_video_mode"))return EIO;
+	timing=fdt_add_subnode(tree,node,"qcom,mdss-dsi-display-timings");
+	if(timing<0||(timing=fdt_add_subnode(tree,timing,"timing@0"))<0)return EIO;
+	if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1080))return EIO;
+	if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",2400))return EIO;
+	node=fdt_add_subnode(tree,soc,"display");
+	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-display"))return EIO;
+	if(fdt_setprop(tree,node,"qcom,dsi-display-active",NULL,0))return EIO;
+	if(fdt_setprop_u32(tree,node,"qcom,dsi-ctrl",3)||fdt_setprop_u32(tree,node,"qcom,dsi-panel",2))return EIO;
+	return 0;
+}
+
+/*
+ * Status values of one size: the cases switch a bias in place, since growing
+ * or shrinking the tree would move the nodes the registered clients cached.
+ */
+#define STATUS_OKAY "okay\0\0\0\0"
+#define STATUS_DISABLED "disabled"
+
+static int set_status(fdt tree,int node,const char*status){
+	return fdt_setprop(tree,node,"status",status,sizeof(STATUS_DISABLED));
+}
+
+static int switch_status(fdt tree,const char*path,const char*status){
+	int node=fdt_path_offset(tree,path);
+	if(node<0)return EIO;
+	return fdt_setprop_inplace(tree,node,"status",status,sizeof(STATUS_DISABLED))?EIO:0;
+}
+
 static int fixture_init(bias_fixture*f){
 	int bus;
 	int node;
@@ -180,6 +222,9 @@ static int fixture_init(bias_fixture*f){
 	node=fdt_add_subnode(f->tree,bus,"bias@40");
 	if(node<0||fdt_setprop_string(f->tree,node,"compatible","bias"))return EIO;
 	if(fdt_setprop_u32(f->tree,node,"reg",0x40))return EIO;
+	if(set_status(f->tree,node,STATUS_OKAY))return EIO;
+	r=dsi_fixture_build(f->tree);
+	if(r)return r;
 	f->regs[BIAS][0x04]=0x01;
 	f->regs[OTHER_BIAS][0x04]=0x02;
 	f->regs[OTHER_BIAS][0x02]=0xf1;
@@ -262,12 +307,49 @@ static of_node late_node(bias_fixture*f){
 	return (of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/bias@40")};
 }
 
+static int register_late(bias_fixture*f){
+	f->late.adapter=&f->adapter;
+	f->late.addr=0x40;
+	f->late.of_node=late_node(f);
+	strlcpy(f->late.name,"lcd-bias-model-late",sizeof(f->late.name));
+	return i2c_register_client(&f->late);
+}
+
 /* New API: green only. */
 static void settled_cases(bias_fixture*f){
 	of_node node=late_node(f);
 	check(i2c_client_probe_settled(&node)==EPROBE_DEFER,"a node without a client has not settled");
 	check(!i2c_client_probe_settled(&f->clients[BIAS].of_node),"a bound client has settled");
 	check(!i2c_client_probe_settled(&f->clients[OTHER_BIAS].of_node),"a client its driver declined has settled");
+}
+
+static int dsi_resolve(bias_fixture*f){
+	qcom_dsi*d=zalloc(sizeof(*d));
+	device*dev=zalloc(sizeof(*dev));
+	int r=ENOMEM;
+	if(d&&dev){
+		dev->of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/controller@0")};
+		strlcpy(dev->id,"lcd-bias-model-dsi",sizeof(dev->id));
+		d->dev=dev;
+		r=dsi_downstream_resolve(d);
+	}
+	free(dev);
+	free(d);
+	return r;
+}
+
+static void dsi_cases(bias_fixture*f){
+	check(dsi_resolve(f)==EPROBE_DEFER,"the downstream panel waits for a bias that has not probed");
+	if(switch_status(f->tree,"/bus/bias@40",STATUS_DISABLED)){
+		check(false,"disable the late bias");
+		return;
+	}
+	check(dsi_resolve(f)!=EPROBE_DEFER,"a disabled bias is not waited for");
+	if(switch_status(f->tree,"/bus/bias@40",STATUS_OKAY)||register_late(f)){
+		check(false,"register the late bias");
+		return;
+	}
+	check(dsi_resolve(f)!=EPROBE_DEFER,"once the bias has probed, the panel goes on");
 }
 
 static int fixture_cleanup(bias_fixture*f){
@@ -308,6 +390,7 @@ static int lcd_bias_backlight_selftest(void){
 		bias_cases(f);
 		backlight_cases(f);
 		settled_cases(f);
+		dsi_cases(f);
 	}else log_error("LCD bias fixture setup returned %s",strerror(r));
 	cleanup=fixture_cleanup(f);
 	if(cleanup){
