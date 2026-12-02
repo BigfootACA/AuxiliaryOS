@@ -5,6 +5,7 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<sys/capability.h>
+#include<sys/mman.h>
 #include<sys/mount.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
@@ -217,6 +218,27 @@ out:
 	unlinkat(fd,"locked",AT_REMOVEDIR);
 }
 
+static void noexec_mapping(int fd,const char*path){
+	char target[128];
+	int fo=-1;
+	snprintf(target,sizeof(target),"%s/noexec",path);
+	bool ready=!mkdirat(fd,"noexec",0700)&&!mount(NULL,target,"tmpfs",MS_NOEXEC,NULL)&&
+		make_file(fd,"noexec/file")&&(fo=openat(fd,"noexec/file",O_RDONLY))>=0;
+	ktest_check(ready,"noexec mapping fixture");
+	if(ready){
+		void*map=mmap(NULL,4096,PROT_READ|PROT_EXEC,MAP_PRIVATE,fo,0);
+		ktest_check(map==MAP_FAILED&&errno==EPERM,"mmap rejects executable mappings from a noexec mount");
+		if(map!=MAP_FAILED)munmap(map,4096);
+		map=mmap(NULL,4096,PROT_READ,MAP_PRIVATE,fo,0);
+		ktest_check(map!=MAP_FAILED&&denied(mprotect(map,4096,PROT_READ|PROT_EXEC),EACCES),
+			"mprotect cannot make a noexec mapping executable");
+		if(map!=MAP_FAILED)munmap(map,4096);
+	}
+	if(fo>=0)close(fo);
+	umount2(target,MNT_DETACH);
+	unlinkat(fd,"noexec",AT_REMOVEDIR);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -228,6 +250,7 @@ void test_vfs_parity(void){
 	bind_mounts(fd,path);
 	capabilities(fd);
 	rename_flags(fd);
+	noexec_mapping(fd,path);
 	close(fd);
 	rmdir(path);
 }

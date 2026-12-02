@@ -90,6 +90,13 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 			file_unref(backing);
 			return -EACCES;
 		}
+		if(backing->type==FILE_NORMAL&&(file_mount_flags(backing)&MS_NOEXEC)){
+			if(has_bit(prot,PROT_EXEC)){
+				file_unref(backing);
+				return -EPERM;
+			}
+			vmflags|=VM_NOEXEC;
+		}
 		if(has_bit(flags,MAP_SHARED)&&has_bit(prot,PROT_WRITE)&&!has_bit(backing->flags,FILE_WRITE)){
 			file_unref(backing);
 			return -EACCES;

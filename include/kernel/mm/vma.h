@@ -98,6 +98,8 @@ struct mm_notifier;
 #define VM_DONTFORK  BIT(19)
 /* madvise(MADV_WIPEONFORK): the child starts with a zero-filled region. */
 #define VM_WIPEONFORK BIT(20)
+/* A file mapped through a noexec mount cannot gain execute permission. */
+#define VM_NOEXEC BIT(21)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0

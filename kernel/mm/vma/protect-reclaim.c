@@ -39,9 +39,10 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	if(unlikely(end<=start))RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	/* Check before splitting anything, so a refusal changes nothing. */
-	if(prot&VM_WRITE)for(l=list_first(mm->areas);l;l=list_next(l)){
+	if(prot&(VM_WRITE|VM_EXEC))for(l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(a,l,vm_area,node);
-		if(a->end>start&&a->start<end&&has_bit(a->flags,VM_NOWRITE)){
+		if(a->end<=start||a->start>=end)continue;
+		if(((prot&VM_WRITE)&&(a->flags&VM_NOWRITE))||((prot&VM_EXEC)&&(a->flags&VM_NOEXEC))){
 			spinlock_unlock(&mm->lock);
 			RET(EACCES);
 		}
