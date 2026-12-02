@@ -198,7 +198,7 @@ static int smmu_map_rejected(iommu_domain*core,const char*reason,int error){
 	static unsigned reports;
 	int saved=errno;
 	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
-		log_info("ARM SMMU map rejected: %s domain %p errno %d",reason,core,error);
+		log_warn("ARM SMMU map rejected: %s domain %p errno %d",reason,core,error);
 	errno=saved;
 	return error;
 }
@@ -377,7 +377,7 @@ static void smmu_report_translation(arm_smmu_domain*domain){
 	start=timer_read_milliseconds();
 	while(smmu_read(hw,cb+SMMU_CB_ATSR)&SMMU_ATSR_ACTIVE){
 		if(timer_read_milliseconds()-start>=2U){
-			dev_debug(hw->dev,"context %u ATOS timed out",domain->context_bank);
+			dev_warn(hw->dev,"context %u ATOS timed out",domain->context_bank);
 			return;
 		}
 		cpu_relax();
@@ -396,7 +396,7 @@ static int smmu_report_faults(iommu_domain*core){
 	if((error=smmu_lock(hw)))return error;
 	if(!domain->attach_refs){mutex_unlock(&hw->lock);return ENODEV;}
 	for(unsigned i=0;i<hw->clock_count;i++)if(clk_is_enabled(hw->clocks[i])!=1){
-		dev_debug(hw->dev,"fault registers unavailable: clock %u disabled",i);
+		dev_warn(hw->dev,"fault registers unavailable: clock %u disabled",i);
 		mutex_unlock(&hw->lock);
 		return EHOSTDOWN;
 	}
@@ -766,7 +766,7 @@ static int smmu_handoff_stop(device *dev)
 	}
 	(void)smmu_global_flush(hw);
 	if (hw->handoff_streams || hw->handoff_unmapped)
-		dev_info(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
+		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
 			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);
 	smmu_disable(hw);
 	return 0;

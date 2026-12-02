@@ -78,7 +78,7 @@ static void map_scope_test(void){
 	arch_local_irq_restore(flags);
 	mmu_free_tbl(root);
 	free_pages(backing,1);
-	log_info("x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed");
+	log_debug("x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed");
 }
 
 static int subtree_reader(void*arg){
@@ -140,7 +140,7 @@ static void subtree_test(void){
 	mmu_free_tbl(subtree.root);
 	free_page(backing);
 	PANIC_IF(subtree.errors,"detached page-table subtree retained %u stale translations",subtree.errors);
-	log_info("x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed");
+	log_debug("x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed");
 }
 static struct{
 	volatile uint64_t*alias;
@@ -210,7 +210,7 @@ static int shootdown_test(void){
 		uint64_t start=x86_apic_ticks();
 		arch_flush_tlb_all();
 		PANIC_IF(!x86_apic_timeout(start,15000),"shootdown returned before delayed NMI completion");
-		log_info("x86 delayed NMI test: waited for completion");
+		log_debug("x86 delayed NMI test: waited for completion");
 	}
 	spinlock_init(&stress.lock);
 	uintn_t flags=spinlock_lock_irqsave(&stress.lock);
@@ -250,7 +250,7 @@ static int shootdown_test(void){
 	}
 	result=stress.errors?EIO:0;
 	subtree_test();
-	log_info("x86 TLB shootdown stress: %u readers, %u remaps, %u stale reads; IRQ-off lock wait passed",
+	log_debug("x86 TLB shootdown stress: %u readers, %u remaps, %u stale reads; IRQ-off lock wait passed",
 		count,ROUNDS,stress.errors);
 unmap:
 	PANIC_IF(task_bind_cpu(task_current(),binding),"cannot restore shootdown writer binding");

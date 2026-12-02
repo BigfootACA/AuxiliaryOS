@@ -607,7 +607,7 @@ static bool dsi_phy_firmware_value(qcom_dsi_phy *d, const char *field,
 	if ((actual & mask) == expected)
 		return true;
 	if (d->dev)
-		dev_info(d->dev, "firmware %s: actual %#x expected %#x mask %#x", field,
+		dev_dbg(d->dev, "firmware %s: actual %#x expected %#x mask %#x", field,
 			 actual & mask, expected, mask);
 	return false;
 }
@@ -669,7 +669,7 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 		    !dsi_phy_firmware_value(d, "video bit divider", running_dividers, 0xf, bit_div))
 			return ENXIO;
 		if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
-			dev_info(d->dev, "firmware video pixel divider actual %u expected 1..15, mux actual %u expected %s",
+			dev_dbg(d->dev, "firmware video pixel divider actual %u expected 1..15, mux actual %u expected %s",
 				 running_pixel_div, running_mux, d->cphy ? "0 or 3" : "0 or 1");
 			return ENXIO;
 		}
@@ -680,10 +680,10 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 		d->pll_on = true;
 		return 0;
 	}
-	dev_info(d->dev, "firmware PLL: power %#x enable %#x ready %#x lock %#x mux %u",
+	dev_dbg(d->dev, "firmware PLL: power %#x enable %#x ready %#x lock %#x mux %u",
 		 phy_read(d, 0x24), phy_read(d, v7 ? 0x3c : 0x38),
 		 phy_read(d, v7 ? 0x140 : 0xec), lock, running_mux);
-	dev_info(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x dividers %#x bit divider %u",
+	dev_dbg(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x dividers %#x bit divider %u",
 		 running_dec, dec, running_frac, frac, running_dividers, bit_div);
 	/* Both PHY modes can use the bit clock; C-PHY also has VCO * 2/7. */
 	if (!dsi_phy_firmware_value(d, "PLL enable", phy_read(d, v7 ? 0x3c : 0x38), BIT(0), BIT(0)) ||
@@ -694,7 +694,7 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	    !dsi_phy_firmware_value(d, "bit divider", running_dividers, 0xf, bit_div))
 		return ENXIO;
 	if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
-		dev_info(d->dev, "firmware pixel divider actual %u expected 1..15, mux actual %u expected %s",
+		dev_dbg(d->dev, "firmware pixel divider actual %u expected 1..15, mux actual %u expected %s",
 			 running_pixel_div, running_mux, d->cphy ? "0 or 3" : "0 or 1");
 		return ENXIO;
 	}
@@ -706,12 +706,12 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	rates_valid = dsi_phy_rate_matches(vco, d->vco_rate, &vco_ppm);
 	rates_valid &= dsi_phy_rate_matches(byte, d->bit_rate / (d->cphy ? 7U : 8U), &byte_ppm);
 	rates_valid &= dsi_phy_pixel_matches(d, pixel, wanted_pixel, &host_pixel, &pixel_ppm);
-	dev_info(d->dev, "firmware rates: VCO %llu (%lld ppm), byte %llu (%lld ppm), pixel parent %llu host %llu (%lld ppm)",
+	dev_dbg(d->dev, "firmware rates: VCO %llu (%lld ppm), byte %llu (%lld ppm), pixel parent %llu host %llu (%lld ppm)",
 		 (unsigned long long)vco, (long long)vco_ppm, (unsigned long long)byte,
 		 (long long)byte_ppm, (unsigned long long)pixel, (unsigned long long)host_pixel,
 		 (long long)pixel_ppm);
 	if (!rates_valid || vco < d->variant->min_pll_rate || vco > d->variant->max_pll_rate) {
-		dev_info(d->dev, "firmware rate rejection: VCO actual %llu expected %llu, byte actual %llu expected %llu, host pixel actual %llu expected %llu (0.5%%)",
+		dev_dbg(d->dev, "firmware rate rejection: VCO actual %llu expected %llu, byte actual %llu expected %llu, host pixel actual %llu expected %llu (0.5%%)",
 			 (unsigned long long)vco, (unsigned long long)d->vco_rate,
 			 (unsigned long long)byte, (unsigned long long)(d->bit_rate / (d->cphy ? 7U : 8U)),
 			 (unsigned long long)host_pixel, (unsigned long long)wanted_pixel);

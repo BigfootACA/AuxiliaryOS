@@ -172,7 +172,7 @@ void boot_trace_init(void *tree)
 		state->physical = base;
 		state->size = size;
 		state->kind = boot_trace_matches[i].kind;
-		log_info("UART %s (%s) at 0x%" FMT_H64 " size 0x%" FMT_H64, path,
+		log_debug("UART %s (%s) at 0x%" FMT_H64 " size 0x%" FMT_H64, path,
 			 boot_trace_matches[i].compatible, base, size);
 		log_debug("EL=%" FMT_HN " DAIF=%" FMT_HN " SCTLR=%" FMT_H64 " MMFR0=%" FMT_H64,
 			 arm_read_current_el().value, arm_read_daif(), arm_read_sctlr().value,

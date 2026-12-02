@@ -30,7 +30,7 @@ static int handle_fadt(const acpi_table*table){
 	}
 	if(!info->x_dsdt)info->x_dsdt=info->dsdt;
 	if(!info->dsdt&&!info->x_dsdt)return EINVAL;
-	log_info("ACPI FADT flags=0x%x boot-arch=0x%x sci=%u",info->flags,info->boot_arch,info->sci_irq);
+	log_debug("ACPI FADT flags=0x%x boot-arch=0x%x sci=%u",info->flags,info->boot_arch,info->sci_irq);
 	return 0;
 }
 

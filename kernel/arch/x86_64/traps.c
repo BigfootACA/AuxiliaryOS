@@ -112,7 +112,7 @@ void x86_trap_handler(cpu_context*ctx){
 			asm volatile("int $0xf8":::"memory");
 			s->test_outer=NULL;
 			PANIC_IF(!s->test_nested||memcmp(saved,ctx,sizeof(saved)),"nested x86 trap corrupted context");
-			log_info("x86 context selftest: nested trap preserved %u-byte user frame",X86_CONTEXT_FRAME_SIZE);
+			log_debug("x86 context selftest: nested trap preserved %u-byte user frame",X86_CONTEXT_FRAME_SIZE);
 		}
 	}
 	if(r->vector>=32&&r->vector!=0x80)x86_irq_vector(ctx);

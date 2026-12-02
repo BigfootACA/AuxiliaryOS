@@ -398,7 +398,7 @@ void mm_mmu_init(void){
 	boot_building=true;
 	log_info("riscv mmu init begin");
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++){
-		log_info("riscv mmu map %s 0x%"FMT_H64" size 0x%"FMT_H64,
+		log_debug("riscv mmu map %s 0x%"FMT_H64" size 0x%"FMT_H64,
 			item.name,item.base,item.size);
 		int r=map_item(&root_table,&item);
 		if(r)log_error("riscv mmu map failed: %s",strerror(r));
