@@ -28,6 +28,9 @@ struct qca_data{
 	delayed_work idle_work;
 	bool running,ibs,tx_awake,peri_status;
 	int error;
+	/* Vendor events of the peripheral bring-up, in arrival order. */
+	struct sk_buff_head peri_q;
+	completion peri_event;
 };
 
 struct qca_device{
@@ -103,8 +106,22 @@ static int qca_unknown(struct hci_dev*hdev,uint8_t type){
 	return __atomic_exchange_n(&q->peri_status,false,__ATOMIC_ACQ_REL)?0:EPROTO;
 }
 
+/* Host id, event code and length follow the 0x34 peripheral packet type. */
+static int qca_peri_recv(struct hci_dev*hdev,struct sk_buff*skb){
+	struct qca_data*q=hci_get_drvdata(hdev);
+	if(skb->len<5||skb->data[0]||skb->data[1]!=0xff){
+		dev_debug(&hdev->dev,"PERI packet of %u bytes dropped",skb->len);
+		kfree_skb(skb);
+		return 0;
+	}
+	skb_queue_tail(&q->peri_q,skb);
+	complete(&q->peri_event);
+	return 0;
+}
+
 static const struct h4_recv_pkt qca_recv_pkts[]={
 	{HCI_EVENT_PKT,2,1,1,257,NULL},
+	{QCA_PERI_EVENT_PKT,3,2,1,258,qca_peri_recv},
 	{HCI_ACLDATA_PKT,4,2,2,HCI_MAX_ACL_SIZE+4,NULL},
 	{QCA_IBS_SLEEP_IND,0,0,0,0,qca_ibs_recv},
 	{QCA_IBS_WAKE_IND,0,0,0,0,qca_ibs_recv},
@@ -150,11 +167,13 @@ static int qca_close(struct hci_dev*hdev){
 	struct qca_data*q=hci_get_drvdata(hdev);
 	__atomic_store_n(&q->running,false,__ATOMIC_RELEASE);
 	complete_all(&q->awake);
+	complete_all(&q->peri_event);
 	int r=serdev_device_close(q->hu.serdev);
 	cancel_delayed_work_sync(&q->idle_work);
 	cancel_work_sync(&q->wake_work);
 	if(r)return r;
 	h4_recv_reset(&q->hu.rx);
+	skb_queue_purge(&q->peri_q);
 	q->ibs=q->tx_awake=false;
 	__atomic_store_n(&q->peri_status,false,__ATOMIC_RELEASE);
 	return pwrseq_disable(q->power);
@@ -164,6 +183,7 @@ static int qca_open(struct hci_dev*hdev){
 	struct qca_data*q=hci_get_drvdata(hdev);
 	int r;
 	__atomic_store_n(&q->error,0,__ATOMIC_RELEASE);
+	completion_reinit(&q->peri_event);
 	if((r=pwrseq_enable(q->power)))return r;
 	if((r=serdev_device_open(q->hu.serdev))){
 		(void)pwrseq_disable(q->power);
@@ -223,6 +243,248 @@ static int peri_set_baudrate(struct qca_data*q,uint8_t baud){
 	return r?:__atomic_load_n(&q->error,__ATOMIC_ACQUIRE);
 }
 
+#define QCA_PERI_TIMEOUT 2000U
+#define QCA_PERI_PATCH_TIMEOUT 5000U
+#define QCA_PERI_WAKE_RETRIES 10U
+#define QCA_PERI_WAKE_TIMEOUT 10U
+
+static bool peri_matches(const struct sk_buff*skb,unsigned kind,uint16_t opcode,uint8_t subcmd){
+	const uint8_t*p=skb->data;
+	if(p[QCA_PERI_EVT_KIND]!=kind)return false;
+	/* The reset completion ends at the sub-command, without a subsystem byte. */
+	if(kind==QCA_PERI_COMPLETE)
+		return skb->len>QCA_PERI_CC_SUBCMD&&bt_get_le16(p+QCA_PERI_CC_OPCODE)==opcode&&
+			p[QCA_PERI_CC_SUBCMD]==subcmd;
+	if(kind==QCA_PERI_STATUS)
+		return skb->len>=QCA_PERI_ST_OPCODE+2U&&bt_get_le16(p+QCA_PERI_ST_OPCODE)==opcode;
+	return skb->len>QCA_PERI_NTF_SECOND&&p[QCA_PERI_EVT_CLASS]==QCA_PERI_NOTIFY_CLASS;
+}
+
+static int peri_wait(struct qca_data*q,unsigned kind,uint16_t opcode,uint8_t subcmd,
+	uint64_t timeout,struct sk_buff**out){
+	uint64_t start=timer_read_milliseconds();
+	for(;;){
+		struct sk_buff*skb=skb_dequeue(&q->peri_q);
+		if(skb){
+			if(peri_matches(skb,kind,opcode,subcmd)){
+				*out=skb;
+				return 0;
+			}
+			dev_debug(&q->hu.hdev->dev,"PERI event kind %u of %u bytes skipped",
+				skb->data[QCA_PERI_EVT_KIND],skb->len);
+			kfree_skb(skb);
+			continue;
+		}
+		if(!__atomic_load_n(&q->running,__ATOMIC_ACQUIRE))return ENODEV;
+		uint64_t elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=timeout)return ETIMEDOUT;
+		int r=wait_for_completion_timeout(&q->peri_event,timeout-elapsed);
+		if(r)return r;
+	}
+}
+
+/* param[0] is the sub-command. */
+static int peri_command(struct qca_data*q,uint16_t opcode,const uint8_t*param,uint8_t plen,
+	bool ack,struct sk_buff**out){
+	uint8_t packet[QCA_PERI_CMD_HEADER+UINT8_MAX];
+	struct sk_buff*skb=NULL;
+	packet[0]=QCA_PERI_CMD_PKT;
+	packet[1]=0;
+	bt_put_le16(packet+2,opcode);
+	packet[4]=plen;
+	memcpy(packet+QCA_PERI_CMD_HEADER,param,plen);
+	int r=qca_write(q,packet,QCA_PERI_CMD_HEADER+plen);
+	if(r||!ack)return r;
+	if((r=peri_wait(q,QCA_PERI_COMPLETE,opcode,param[0],QCA_PERI_TIMEOUT,&skb)))return r;
+	if(out)*out=skb;
+	else kfree_skb(skb);
+	return 0;
+}
+
+/* Checks the status and, unless ss is negative, the echoed subsystem. */
+static int peri_checked(struct qca_data*q,uint16_t opcode,const uint8_t*param,uint8_t plen,
+	int ss,struct sk_buff**out){
+	struct sk_buff*skb=NULL;
+	int r=peri_command(q,opcode,param,plen,true,&skb);
+	if(r)return r;
+	const uint8_t*p=skb->data;
+	if(p[QCA_PERI_CC_STATUS]||(ss>=0&&(skb->len<=QCA_PERI_CC_SS||p[QCA_PERI_CC_SS]!=ss))){
+		dev_warn(&q->hu.hdev->dev,"PERI command %#x/%#x failed: status %#x",
+			opcode,param[0],p[QCA_PERI_CC_STATUS]);
+		kfree_skb(skb);
+		return EPROTO;
+	}
+	if(out)*out=skb;
+	else kfree_skb(skb);
+	return 0;
+}
+
+static void peri_wake(struct qca_data*q){
+	for(unsigned retry=0;retry<QCA_PERI_WAKE_RETRIES;retry++){
+		completion_reinit(&q->awake);
+		if(qca_ibs_command(q,QCA_IBS_WAKE_IND))return;
+		if(!wait_for_completion_timeout(&q->awake,QCA_PERI_WAKE_TIMEOUT))return;
+	}
+}
+
+static int peri_arbitrate(struct qca_data*q,uint8_t ss,uint8_t*state){
+	const uint8_t param[]={QCA_PERI_ARBITRATE,ss,0};
+	struct sk_buff*skb=NULL;
+	int r=peri_command(q,QCA_PERI_EDL,param,sizeof(param),true,&skb);
+	if(r)return r;
+	*state=skb->data[QCA_PERI_CC_STATUS];
+	if(skb->len<=QCA_PERI_CC_SS||skb->data[QCA_PERI_CC_SS]!=ss)r=EPROTO;
+	kfree_skb(skb);
+	return r;
+}
+
+/* ELF patches acknowledge only the last segment; NVMs acknowledge each one. */
+static int peri_download(struct qca_data*q,const uint8_t*data,size_t size,uint8_t ss,bool ack_each){
+	uint8_t param[QCA_PERI_TLV_HEADER+QCA_PERI_SEGMENT];
+	size_t offset=0;
+	while(offset<size){
+		uint8_t n=(uint8_t)MIN(size-offset,QCA_PERI_SEGMENT);
+		param[0]=QCA_PERI_TLV;
+		param[1]=ss;
+		param[2]=n;
+		memcpy(param+QCA_PERI_TLV_HEADER,data+offset,n);
+		offset+=n;
+		uint8_t plen=QCA_PERI_TLV_HEADER+n;
+		int r;
+		if(ack_each||offset==size)r=peri_checked(q,QCA_PERI_EDL,param,plen,ss==QCA_PERI_SS?ss:-1,NULL);
+		else r=peri_command(q,QCA_PERI_EDL,param,plen,false,NULL);
+		if(r)return r;
+	}
+	return 0;
+}
+
+/* The notification carries a status and the patched subsystem. */
+static int peri_wait_patched(struct qca_data*q,uint8_t ss){
+	struct sk_buff*skb=NULL;
+	int r=peri_wait(q,QCA_PERI_DONE,0,0,QCA_PERI_PATCH_TIMEOUT,&skb);
+	if(r)return r;
+	if(skb->data[QCA_PERI_NTF_FIRST]||skb->data[QCA_PERI_NTF_SECOND]!=ss)r=EPROTO;
+	kfree_skb(skb);
+	return r;
+}
+
+/* Nothing reaches the controller before the whole image is validated. */
+static int peri_send_firmware(struct qca_data*q,const firmware*fw,uint8_t ss,bool nvm,uint8_t baud){
+	if(!fw->size||fw->size>QCA_FIRMWARE_MAX_SIZE)return EFBIG;
+	uint8_t*data=malloc(fw->size);
+	if(!data)return ENOMEM;
+	memcpy(data,fw->data,fw->size);
+	struct qca_fw_config config={.type=nvm?TLV_TYPE_NVM:ELF_TYPE_PATCH,.user_baud_rate=baud};
+	int r=qca_tlv_check_data(&config,data,fw->size);
+	if(r)dev_warn(&q->hu.hdev->dev,"peripheral %s %s is malformed",nvm?"NVM":"patch",fw->name);
+	if(!r)r=peri_download(q,data,fw->size,ss,nvm);
+	free(data);
+	return r;
+}
+
+/* The completion's subsystem byte holds the length of the big-endian id. */
+static int peri_board_id(struct qca_data*q,uint16_t*id){
+	const uint8_t param[]={QCA_PERI_BOARD_ID};
+	struct sk_buff*skb=NULL;
+	int r=peri_command(q,QCA_PERI_EDL,param,sizeof(param),true,&skb);
+	if(r)return r;
+	const uint8_t*p=skb->data;
+	if(p[QCA_PERI_CC_STATUS]||skb->len<QCA_PERI_CC_DATA+QCA_PERI_BOARD_ID_SIZE||
+		p[QCA_PERI_CC_SS]!=QCA_PERI_BOARD_ID_SIZE)r=EPROTO;
+	else *id=(uint16_t)(p[QCA_PERI_CC_DATA]<<8|p[QCA_PERI_CC_DATA+1]);
+	kfree_skb(skb);
+	return r;
+}
+
+static int peri_patch(struct qca_data*q,struct qca_btsoc_version version,uint8_t baud){
+	device*dev=&q->hu.hdev->dev;
+	const firmware*fw=NULL;
+	char name[64];
+	uint16_t id=0;
+	int r=qca_get_peri_firmware_name(name,sizeof(name),version,0,false);
+	if(!r)r=qca_request_firmware(&fw,name,dev);
+	if(r)return r;
+	dev_info(dev,"loaded peripheral patch %s (%zu bytes)",fw->name,fw->size);
+	r=peri_send_firmware(q,fw,QCA_PERI_SS,false,baud);
+	release_firmware(fw);
+	if(r)return r;
+	if((r=peri_board_id(q,&id)))return r;
+	if((r=qca_get_peri_firmware_name(name,sizeof(name),version,id,true)))return r;
+	r=qca_request_firmware(&fw,name,dev);
+	if(r&&firmware_missing(r)&&id&&!(r=qca_get_peri_firmware_name(name,sizeof(name),version,0,true)))
+		r=qca_request_firmware(&fw,name,dev);
+	if(r)return r;
+	dev_info(dev,"loaded peripheral NVM %s (%zu bytes)",fw->name,fw->size);
+	r=peri_send_firmware(q,fw,QCA_PERI_SS,true,baud);
+	release_firmware(fw);
+	if(r)return r;
+	const uint8_t reset[]={QCA_PERI_RESET};
+	if((r=peri_checked(q,QCA_PERI_GENERAL,reset,sizeof(reset),-1,NULL)))return r;
+	return peri_wait_patched(q,QCA_PERI_SS);
+}
+
+static int peri_tmel(struct qca_data*q,struct qca_btsoc_version version){
+	device*dev=&q->hu.hdev->dev;
+	const firmware*fw=NULL;
+	char name[64];
+	uint8_t state;
+	peri_wake(q);
+	int r=peri_arbitrate(q,QCA_TMEL_SS,&state);
+	if(r)return r;
+	if(state==QCA_TMEL_ABSENT||state==QCA_TMEL_FOREIGN||state==QCA_PERI_PATCHED)return 0;
+	if(state==QCA_PERI_PATCHING)return peri_wait_patched(q,QCA_TMEL_SS);
+	if(state!=QCA_PERI_UNPATCHED)return EPROTO;
+	const uint8_t getver[]={QCA_PERI_GETVER,QCA_TMEL_SS};
+	if((r=peri_checked(q,QCA_PERI_EDL,getver,sizeof(getver),QCA_TMEL_SS,NULL)))return r;
+	if((r=qca_get_tmel_firmware_name(name,sizeof(name),version)))return r;
+	r=request_firmware_in(&fw,QCA_TMEL_FIRMWARE_DIR,name,dev);
+	if(r)return r;
+	dev_info(dev,"loaded TME-L patch %s (%zu bytes)",fw->name,fw->size);
+	r=peri_send_firmware(q,fw,QCA_TMEL_SS,false,0);
+	release_firmware(fw);
+	return r?:peri_wait_patched(q,QCA_TMEL_SS);
+}
+
+/* An activated status means done; otherwise a notification follows. */
+static int peri_activate(struct qca_data*q){
+	const uint8_t param[]={QCA_PERI_ACTIVATE,QCA_PERI_BT_SS,QCA_PERI_ACTION_ACTIVATE};
+	struct sk_buff*skb=NULL;
+	int r=peri_command(q,QCA_PERI_GENERAL,param,sizeof(param),false,NULL);
+	if(!r)r=peri_wait(q,QCA_PERI_STATUS,QCA_PERI_GENERAL,0,QCA_PERI_TIMEOUT,&skb);
+	if(r)return r;
+	bool done=skb->data[QCA_PERI_ST_RESULT]==QCA_PERI_PATCHED;
+	kfree_skb(skb);
+	if(done)return 0;
+	if((r=peri_wait(q,QCA_PERI_ACTIVATED,0,0,QCA_PERI_PATCH_TIMEOUT,&skb)))return r;
+	if(skb->data[QCA_PERI_NTF_FIRST]!=QCA_PERI_BT_SS||
+		skb->data[QCA_PERI_NTF_SECOND]!=QCA_PERI_ACTION_ACTIVATE)r=EPROTO;
+	kfree_skb(skb);
+	return r;
+}
+
+/* Like the vendor HAL: patch the shared peripheral and TME-L, then activate BT. */
+static int qca_peri_setup(struct qca_data*q,struct qca_btsoc_version version,uint8_t baud){
+	device*dev=&q->hu.hdev->dev;
+	const uint8_t getver[]={QCA_PERI_GETVER,QCA_PERI_SS};
+	char name[64];
+	uint8_t state;
+	if(qca_get_peri_firmware_name(name,sizeof(name),version,0,false))return 0;
+	peri_wake(q);
+	int r=peri_checked(q,QCA_PERI_EDL,getver,sizeof(getver),QCA_PERI_SS,NULL);
+	if(!r)r=peri_arbitrate(q,QCA_PERI_SS,&state);
+	if(r)return r;
+	dev_debug(dev,"peripheral arbitration state %#x",state);
+	if(state==QCA_PERI_UNPATCHED)r=peri_patch(q,version,baud);
+	else if(state==QCA_PERI_PATCHING)r=peri_wait_patched(q,QCA_PERI_SS);
+	else if(state!=QCA_PERI_PATCHED)r=EPROTO;
+	if(r)return r;
+	if((r=peri_tmel(q,version)))
+		dev_warn(dev,"TME-L patch failed: %s",strerror(r));
+	if((r=peri_activate(q)))return r;
+	dev_debug(dev,"peripheral subsystem patched and Bluetooth activated");
+	return 0;
+}
+
 static int qca_set_speed(struct qca_data*q,uint8_t baud){
 	struct serdev_device*serdev=q->hu.serdev;
 	uint8_t command[]={HCI_COMMAND_PKT,0x48,0xfc,1,baud};
@@ -245,6 +507,9 @@ static int qca_setup(struct hci_dev*hdev){
 	if(r)return r;
 	if(q->type==QCA_WCN7860&&(r=peri_set_baudrate(q,baud)))return r;
 	if((r=qca_set_speed(q,baud)))return r;
+	/* Before this existed the controller ran without it, so keep going. */
+	if(q->type==QCA_WCN7860&&(r=qca_peri_setup(q,version,baud)))
+		dev_warn(&hdev->dev,"peripheral bring-up failed: %s",strerror(r));
 	if((r=qca_uart_setup(hdev,baud,q->type,version,q->nvm,q->patch)))return r;
 	q->ibs=true;
 	q->tx_awake=false;
@@ -269,6 +534,8 @@ struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_des
 	mutex_init(&q->tx_lock,"qca-transmit");
 	mutex_init(&q->wire_lock,"qca-wire");
 	completion_init(&q->awake,"qca-wake");
+	completion_init(&q->peri_event,"qca-peri");
+	skb_queue_head_init(&q->peri_q);
 	INIT_WORK(&q->wake_work,qca_wake_work);
 	INIT_DELAYED_WORK(&q->idle_work,qca_idle_work);
 	if(!(q->wq=alloc_ordered_workqueue("qca-ibs",0)))goto fail;
@@ -300,6 +567,7 @@ int qca_serdev_unregister(struct hci_dev*hdev){
 	destroy_workqueue(q->wq);
 	serdev_device_set_drvdata(q->hu.serdev,NULL);
 	serdev_device_set_client_ops(q->hu.serdev,NULL);
+	skb_queue_purge(&q->peri_q);
 	free(q->nvm);free(q->patch);free(q);
 	hci_free_dev(hdev);
 	return 0;

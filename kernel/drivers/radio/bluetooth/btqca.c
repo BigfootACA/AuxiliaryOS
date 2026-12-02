@@ -177,6 +177,29 @@ int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 	return r;
 }
 
+static bool qca_brahma(struct qca_btsoc_version version){
+	if(version.product_id!=0x21)return false;
+	if(version.soc_id!=0x40210200)return false;
+	return version.rom_ver==0x0200;
+}
+
+/* Only the Brahma controller is known to carry a peripheral subsystem. */
+int qca_get_peri_firmware_name(char*out,size_t size,
+	struct qca_btsoc_version version,uint16_t id,bool nvm){
+	if(!out||!size)return EINVAL;
+	if(!qca_brahma(version))return ENOENT;
+	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
+	return firmware_name(out,size,NULL,nvm?"brhperinv":"brhperifw",rom,id,nvm);
+}
+
+int qca_get_tmel_firmware_name(char*out,size_t size,struct qca_btsoc_version version){
+	if(!out||!size)return EINVAL;
+	if(!qca_brahma(version))return ENOENT;
+	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
+	int n=snprintf(out,size,"tmel_peach_%02x.elf",rom);
+	return n<0||(size_t)n>=size?ENAMETOOLONG:0;
+}
+
 int qca_set_bdaddr(struct hci_dev*hdev,const bdaddr_t*bdaddr){
 	uint8_t swapped[6];
 	for(unsigned i=0;i<6;i++)swapped[i]=bdaddr->b[5-i];

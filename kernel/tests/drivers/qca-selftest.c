@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include"../fs/fat-selftest/fat-selftest-private.h"
+#undef TAG
 #define TAG "qca-test"
+#include<kernel/storage/block-registry.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/bluetooth/hci_qca.h>
@@ -108,6 +112,30 @@ struct qca_model{
 	bool watch_submit,bad_submit;
 	bool downloading_nvm,powered,flow,rts,block_wake,fail_close;
 	uint8_t address[6];
+	/* A Brahma controller with a peripheral subsystem in these states. */
+	bool brahma,activated;
+	uint8_t peri_state,tmel_state,activate_status;
+	unsigned peri_versions;
+	/* Peripheral download: patch bytes, NVM bytes after the board ID, resets. */
+	size_t peri_patch_bytes,peri_nvm_bytes;
+	bool peri_board_read;
+	unsigned peri_resets;
+};
+
+/*
+ * Peripheral modes for the synthetic download: none, already patched,
+ * unpatched without firmware, unpatched with firmware, unpatched with a
+ * malformed patch.
+ */
+enum{QCA_PERI_TEST_NONE,QCA_PERI_TEST_PATCHED,QCA_PERI_TEST_MISSING,
+	QCA_PERI_TEST_DOWNLOAD,QCA_PERI_TEST_MALFORMED};
+static uint8_t qca_test_peri_mode;
+
+/* An ELF32 patch spanning two segments, and a one-tag NVM. */
+static const uint8_t qca_test_peri_patch[300]={0x7f,'E','L','F',1,1,1};
+static const uint8_t qca_test_peri_nvm[]={
+	4,18,0,0,2,14,0,0,
+	0x30,0,2,0,0,0,0,0,0,0,0,0,0x5a,0xa5,
 };
 
 static int model_rx(struct qca_model*m,const uint8_t*data,size_t count){
@@ -121,6 +149,85 @@ static int model_reply(struct qca_model*m,uint16_t opcode,const uint8_t*reply,un
 	return model_rx(m,packet,len+6);
 }
 
+/* Command bytes as the model receives them, packet type included. */
+#define MODEL_PERI_PLEN (QCA_PERI_CMD_HEADER-1U)
+#define MODEL_PERI_SUBCMD QCA_PERI_CMD_HEADER
+#define MODEL_PERI_ARG (QCA_PERI_CMD_HEADER+1U)
+/* The byte before a completion's opcode; the HAL never checks it. */
+#define MODEL_PERI_CC_CREDITS 1U
+
+/* A vendor notification: packet type, host, code, length, class, kind, body. */
+static int model_peri_event(struct qca_model*m,uint8_t kind,const uint8_t*body,unsigned length){
+	uint8_t packet[40]={QCA_PERI_EVENT_PKT,0,QCA_PERI_VENDOR_EVENT,(uint8_t)(2U+length),QCA_PERI_NOTIFY_CLASS,kind};
+	memcpy(packet+QCA_PERI_EVT_KIND+2U,body,length);
+	return model_rx(m,packet,QCA_PERI_EVT_KIND+2U+length);
+}
+
+static int model_peri_complete(struct qca_model*m,uint16_t opcode,uint8_t subcmd,uint8_t ss,
+	uint8_t status,const uint8_t*data,unsigned length){
+	uint8_t body[32]={MODEL_PERI_CC_CREDITS,(uint8_t)opcode,(uint8_t)(opcode>>8),status,subcmd,ss};
+	memcpy(body+6,data,length);
+	return model_peri_event(m,QCA_PERI_COMPLETE,body,6U+length);
+}
+
+static int model_peri(struct qca_model*m){
+	const uint8_t*p=m->wire;
+	uint16_t opcode=bt_get_le16(p+2);
+	uint8_t plen=p[MODEL_PERI_PLEN];
+	uint8_t subcmd=p[MODEL_PERI_SUBCMD];
+	if(opcode==QCA_PERI_GENERAL&&subcmd==QCA_PERI_SET_BAUD){
+		if(memcmp(p,"\x31\0\xf1\xff\x02\x02\x11",7))return EPROTO;
+		m->peri++;
+		uint8_t status=0;
+		return model_rx(m,&status,1);
+	}
+	if(!m->brahma)return EPROTO;
+	if(opcode==QCA_PERI_EDL&&subcmd==QCA_PERI_GETVER&&plen==2){
+		/* Product, patch, build and SoC version, then the security version. */
+		static const uint8_t version[13]={0x21,0,0,0,0x58,0x6d,0,2,0,2,0x21,0x40,0xff};
+		m->peri_versions++;
+		return model_peri_complete(m,opcode,subcmd,p[MODEL_PERI_ARG],0,version,sizeof(version));
+	}
+	if(opcode==QCA_PERI_EDL&&subcmd==QCA_PERI_ARBITRATE&&plen==3){
+		uint8_t ss=p[MODEL_PERI_ARG];
+		/* Hardware sends an unrelated deactivation notice first. */
+		static const uint8_t stray[]={QCA_PERI_BT_SS,0};
+		int r=ss==QCA_PERI_SS?model_peri_event(m,QCA_PERI_ACTIVATED,stray,sizeof(stray)):0;
+		uint8_t state=ss==QCA_TMEL_SS?m->tmel_state:m->peri_state;
+		return r?:model_peri_complete(m,opcode,subcmd,ss,state,NULL,0);
+	}
+	if(opcode==QCA_PERI_EDL&&subcmd==QCA_PERI_BOARD_ID&&plen==1){
+		static const uint8_t id[QCA_PERI_BOARD_ID_SIZE]={0,0};
+		m->peri_board_read=true;
+		return model_peri_complete(m,opcode,subcmd,QCA_PERI_BOARD_ID_SIZE,0,id,sizeof(id));
+	}
+	/* The patch acknowledges only its last segment, the NVM every segment. */
+	if(opcode==QCA_PERI_EDL&&subcmd==QCA_PERI_TLV&&plen>=QCA_PERI_TLV_HEADER&&
+		p[MODEL_PERI_ARG]==QCA_PERI_SS&&p[MODEL_PERI_ARG+1]==plen-QCA_PERI_TLV_HEADER){
+		size_t*bytes=m->peri_board_read?&m->peri_nvm_bytes:&m->peri_patch_bytes;
+		*bytes+=p[MODEL_PERI_ARG+1];
+		if(!m->peri_board_read&&*bytes<sizeof(qca_test_peri_patch))return 0;
+		return model_peri_complete(m,opcode,subcmd,QCA_PERI_SS,0,NULL,0);
+	}
+	if(opcode==QCA_PERI_GENERAL&&subcmd==QCA_PERI_RESET&&plen==1){
+		static const uint8_t patched[]={0,QCA_PERI_SS};
+		m->peri_resets++;
+		int r=model_peri_complete(m,opcode,subcmd,0,0,NULL,0);
+		if(!r)m->peri_state=QCA_PERI_PATCHED;
+		return r?:model_peri_event(m,QCA_PERI_DONE,patched,sizeof(patched));
+	}
+	if(opcode==QCA_PERI_GENERAL&&subcmd==QCA_PERI_ACTIVATE&&plen==3&&
+		p[MODEL_PERI_ARG]==QCA_PERI_BT_SS&&p[MODEL_PERI_ARG+1]==QCA_PERI_ACTION_ACTIVATE){
+		const uint8_t status[]={m->activate_status,0,(uint8_t)opcode,(uint8_t)(opcode>>8)};
+		static const uint8_t done[]={QCA_PERI_BT_SS,QCA_PERI_ACTION_ACTIVATE};
+		int r=model_peri_event(m,QCA_PERI_STATUS,status,sizeof(status));
+		if(!r&&m->activate_status!=QCA_PERI_PATCHED)r=model_peri_event(m,QCA_PERI_ACTIVATED,done,sizeof(done));
+		m->activated=!r;
+		return r;
+	}
+	return EPROTO;
+}
+
 static int model_command(struct qca_model*m){
 	uint8_t*p=m->wire;
 	if(m->watch_submit){
@@ -128,12 +235,7 @@ static int model_command(struct qca_model*m){
 		m->bad_submit=!c||c->serial!=m->expected;m->submitted++;m->watch_submit=false;hci_conn_put(c);
 	}
 	if(p[0]==HCI_ACLDATA_PKT)return 0;
-	if(p[0]==0x31){
-		if(memcmp(p,"\x31\0\xf1\xff\x02\x02\x11",7))return EPROTO;
-		m->peri++;
-		uint8_t status=0;
-		return model_rx(m,&status,1);
-	}
+	if(p[0]==QCA_PERI_CMD_PKT)return model_peri(m);
 	uint16_t opcode=bt_get_le16(p+1);
 	unsigned plen=p[3],len=1;
 	const uint8_t*param=p+4;
@@ -149,6 +251,10 @@ static int model_command(struct qca_model*m){
 			switch(param[0]){
 				case 0x19:
 					len=15;reply[3]=1;reply[10]=2;reply[11]=1;
+					if(m->brahma){
+						reply[3]=0x21;
+						bt_put_le32(reply+11,0x40210200);
+					}
 					break;
 				case 0x23:
 					if(m->offset!=m->patch->size)return EPROTO;
@@ -208,9 +314,10 @@ static ssize_t model_write(struct serdev_controller*ctrl,const uint8_t*data,size
 		}
 		if(!m->have){
 			if(byte!=HCI_COMMAND_PKT&&byte!=HCI_ACLDATA_PKT&&byte!=0x31)return -EPROTO;
-			m->need=byte==0x31?7:byte==HCI_ACLDATA_PKT?5:4;
+			m->need=byte==0x31?5:byte==HCI_ACLDATA_PKT?5:4;
 		}
 		m->wire[m->have++]=byte;
+		if(m->have==5&&m->wire[0]==QCA_PERI_CMD_PKT)m->need=5U+m->wire[4];
 		if(m->have==4&&m->wire[0]==HCI_COMMAND_PKT)m->need=4U+m->wire[3];
 		if(m->have==5&&m->wire[0]==HCI_ACLDATA_PKT){m->need=5U+bt_get_le16(m->wire+3);if(m->need>sizeof(m->wire))return -EMSGSIZE;}
 		if(m->have==m->need){
@@ -378,6 +485,71 @@ static int synthetic_firmware(struct qca_model*m){
 	return r?:fixture_file(QCA_TEST_NVM,nvm,sizeof(nvm));
 }
 
+/* A FAT volume labelled like the Bluetooth firmware partition. */
+struct qca_peri_partition{
+	fat_test_disk disk;
+	gendisk partition;
+	bool disk_added,partition_added;
+};
+
+static int peri_partition_file(file*folder,const char*name,const uint8_t*data,size_t size){
+	file*fo=NULL;
+	size_t done=0;
+	int r=fat_test_create(folder,name,&fo);
+	if(!r)r=file_write(fo,data,size,&done);
+	if(!r&&done!=size)r=EIO;
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int peri_partition_add(struct qca_peri_partition*p,bool malformed){
+	uint8_t patch[sizeof(qca_test_peri_patch)];
+	fat_test_mount mount={0};
+	file*image=NULL;
+	int r,close_r;
+	memcpy(patch,qca_test_peri_patch,sizeof(patch));
+	if(malformed)patch[0]=0;
+	if((r=fat_test_disk_init(&p->disk,FAT_KIND_12)))return r;
+	if((r=fat_test_mount_open(&p->disk,&mount)))return r;
+	/* The loader keeps only the base name of qca/... below the image folder. */
+	r=file_mkdir(mount.root,&image,"image",0700);
+	if(!r)r=peri_partition_file(image,"brhperifw20.mbn",patch,sizeof(patch));
+	if(!r)r=peri_partition_file(image,"brhperinv20.bin",qca_test_peri_nvm,sizeof(qca_test_peri_nvm));
+	if(image)file_unref(image);
+	close_r=fat_test_mount_close(&mount);
+	if(r||(r=close_r))return r;
+	p->disk.disk.registered=false;
+	snprintf(p->disk.disk.name,sizeof(p->disk.disk.name),"qca-peri-disk%u",malformed);
+	if((r=add_disk(&p->disk.disk)))return r;
+	p->disk_added=true;
+	snprintf(p->partition.name,sizeof(p->partition.name),"qca-peri-firmware%u",malformed);
+	strlcpy(p->partition.part_label,"bluetooth",sizeof(p->partition.part_label));
+	p->partition.capacity=p->disk.disk.capacity;
+	p->partition.logical_block_size=p->disk.disk.logical_block_size;
+	p->partition.queue=&p->disk.queue;
+	p->partition.ops=p->disk.disk.ops;
+	p->partition.private=&p->disk;
+	p->partition.parent=&p->disk.disk;
+	if((r=add_disk(&p->partition)))return r;
+	p->partition_added=true;
+	return 0;
+}
+
+/* The firmware loader's cached volume may still hold the disk for a moment. */
+static int peri_partition_del(gendisk*disk){
+	int r=EBUSY;
+	selftest_wait_loop_state("Bluetooth firmware disk removal leaves EBUSY","result=%d",r){
+		if((r=del_disk(disk))!=EBUSY)return r;
+		task_yield();
+	}
+}
+
+static void peri_partition_remove(struct qca_peri_partition*p){
+	if(p->partition_added)check(!peri_partition_del(&p->partition),"remove the Bluetooth firmware partition fixture");
+	if(p->disk_added)check(!peri_partition_del(&p->disk.disk),"remove the Bluetooth firmware disk fixture");
+	fat_test_disk_destroy(&p->disk);
+}
+
 struct qca_race{
 	struct qca_model*model;struct hci_conn*conn;
 	completion started,done;bool acl;int result;
@@ -440,6 +612,9 @@ static int test_download(bool synthetic){
 	completion_init(&m->peer_ack,"qca-test-peer-wake");
 	completion_init(&m->wake_seen,"qca-test-wake-seen");
 	memcpy(m->address,"\x66\x55\x44\x33\x22\x11",6);
+	m->brahma=synthetic&&qca_test_peri_mode;
+	m->peri_state=qca_test_peri_mode==QCA_PERI_TEST_PATCHED?QCA_PERI_PATCHED:QCA_PERI_UNPATCHED;
+	m->tmel_state=QCA_TMEL_ABSENT;
 	if(synthetic&&(r=synthetic_firmware(m)))goto done;
 	if((r=qca_request_firmware(&m->patch,synthetic?QCA_TEST_PATCH:"qca/gngbtfw20.mbn",NULL)))goto done;
 	if((r=qca_request_firmware(&m->nvm,synthetic?QCA_TEST_NVM:"qca/gngbtnv20.b11",NULL)))goto done;
@@ -467,6 +642,19 @@ static int test_download(bool synthetic){
 	check(nvm_valid(m),"downloaded NVM enables IBS and deep sleep without overrunning tags");
 	check(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=2,
 		"controller initialization completes after IBS wake acknowledgement");
+	if(m->brahma&&m->peri_state)
+		check(m->peri_versions==1&&m->activated,
+			"a patched peripheral skips TME-L it lacks and activates Bluetooth");
+	if(m->brahma&&!m->peri_state)
+		check(m->hdev->powered&&!m->activated,
+			"missing peripheral firmware leaves Bluetooth on the old path");
+	if(qca_test_peri_mode==QCA_PERI_TEST_DOWNLOAD)
+		check(m->peri_patch_bytes==sizeof(qca_test_peri_patch)&&
+			m->peri_nvm_bytes==sizeof(qca_test_peri_nvm)&&m->peri_resets==1&&m->activated,
+			"an unpatched peripheral gets its patch, board NVM and reset before Bluetooth");
+	if(qca_test_peri_mode==QCA_PERI_TEST_MALFORMED)
+		check(!m->peri_patch_bytes&&!m->peri_resets&&m->hdev->powered&&!m->activated,
+			"a malformed peripheral patch is rejected before any byte reaches the controller");
 	if(synthetic){
 		const bdaddr_t own={{0x55,0x44,0x33,0x22,0x11,0x02}};
 		check(m->hdev->bdaddr_default,"an address equal to the NVM tag is a placeholder");
@@ -512,6 +700,21 @@ static int qca_selftest(void){
 	test_bindings(false);
 	test_bindings(true);
 	check(!test_download(true),"synthetic firmware exercises QCA IBS without a partition fixture");
+	qca_test_peri_mode=QCA_PERI_TEST_PATCHED;
+	check(!test_download(true),"a Brahma controller brings up its patched peripheral");
+	qca_test_peri_mode=QCA_PERI_TEST_MISSING;
+	check(!test_download(true),"a Brahma controller without peripheral firmware still starts");
+	static const uint8_t partition_modes[]={QCA_PERI_TEST_DOWNLOAD,QCA_PERI_TEST_MALFORMED};
+	for(unsigned i=0;i<ARRAY_SIZE(partition_modes);i++){
+		struct qca_peri_partition*partition=zalloc(sizeof(*partition));
+		qca_test_peri_mode=partition_modes[i];
+		if(check(partition&&!peri_partition_add(partition,qca_test_peri_mode==QCA_PERI_TEST_MALFORMED),
+			"provide a Bluetooth firmware partition"))
+			check(!test_download(true),"a Brahma controller starts with partition firmware");
+		if(partition)peri_partition_remove(partition);
+		free(partition);
+	}
+	qca_test_peri_mode=QCA_PERI_TEST_NONE;
 	int r=test_download(false);
 	if(r&&firmware_missing(r))log_info("partition download fixture unavailable");
 	else check(!r,"QCA firmware transport model completes");
