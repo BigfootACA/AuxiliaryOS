@@ -256,7 +256,7 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	return *controller<0?*controller:0;
 }
 
-static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected){
+static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected,const char*extra){
 	static const qcom_dsi_variant variant={.force_6g=true,.downstream=true};
 	static const regulator_ops ops={0};
 	struct supply_fixture{
@@ -276,7 +276,10 @@ static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected){
 	if((node=fdt_add_subnode(f->tree,node,"rail"))<0||
 	   fdt_setprop_u32(f->tree,node,"phandle",0x104)||
 	   (node=fdt_path_offset(f->tree,"/soc/qcom,dsi-display@6"))<0||
-	   fdt_setprop_u32(f->tree,node,"ibb-supply",0x104)){
+	   fdt_setprop_u32(f->tree,node,"ibb-supply",0x104)||
+	   (extra&&fdt_setprop_u32(f->tree,node,extra,0x104))||
+	   /* a panel that lists no supplies of its own */
+	   (extra&&fdt_delprop(f->tree,fdt_path_offset(f->tree,"/soc/panel"),"qcom,panel-supply-entries"))){
 		r=EIO;
 		goto out;
 	}
@@ -291,7 +294,10 @@ static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected){
 	f->host.raw_length=sizeof(f->registers);
 	if((r=dsi_downstream_resolve(&f->host))!=0)goto release;
 	r=dsi_acquire_resources(&f->host);
-	r=r==expected&&f->host.panel_supply_count==1?0:EIO;
+	r=r==expected&&f->host.panel_supply_count==(extra?2U:1U)?0:EIO;
+	if(!r&&extra&&(!f->host.panel_supply_names[1]||
+	   strncmp(f->host.panel_supply_names[1],extra,strlen(f->host.panel_supply_names[1]))||
+	   strcmp(extra+strlen(f->host.panel_supply_names[1]),"-supply")))r=EIO;
 release:
 	cleanup=dsi_release_resources(&f->host);
 	if(cleanup)return cleanup;
@@ -380,9 +386,11 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		r=ENOMEM;
 		goto out;
 	}
-	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER),"acquire an enable-only panel rail before waiting for PHY");
-	check(!qcom_dsi_supply_test(1,5000000,EPROBE_DEFER),"accept a known panel voltage within its range");
-	check(!qcom_dsi_supply_test(1,1000000,EINVAL),"reject a known panel voltage outside its range");
+	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER,NULL),"acquire an enable-only panel rail before waiting for PHY");
+	check(!qcom_dsi_supply_test(1,5000000,EPROBE_DEFER,NULL),"accept a known panel voltage within its range");
+	check(!qcom_dsi_supply_test(1,1000000,EINVAL,NULL),"reject a known panel voltage outside its range");
+	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER,"avdd-supply"),
+		"take every supply of a display node whose panel lists none");
 	check(!qcom_supply_entries_test(0,"vdd",4,1800000,1800000,0),
 		"supply entries skip a rail without selectable voltages");
 	check(!qcom_supply_entries_test(1,"vdd",3,1000000,1000000,0),
