@@ -90,7 +90,7 @@ enum{
 
 static mock_owner service_owner={.command_fd=-1,.acknowledgement_fd=-1,.child=-1};
 
-#define CONNECT_CAPTURE_MAX 10U
+#define CONNECT_CAPTURE_MAX 11U
 
 typedef struct connect_capture{
 	uint8_t ssid[SETTINGS_WIFI_SSID_MAX];
@@ -621,6 +621,9 @@ static void test_wifi_connect(void){
 	settings_wifi_ap open={
 		.ssid="Guest network",.ssid_length=13,.security="open",.open=true,
 	};
+	settings_wifi_ap tkip={
+		.ssid="Legacy network",.ssid_length=14,.security="psk-tkip",
+	};
 	settings_wifi_ap invalid={.security="psk"};
 	static connect_capture captures[CONNECT_CAPTURE_MAX];
 	char psk7[8],psk8[9],psk63[64],psk64[65],psk64hex[65];
@@ -709,6 +712,8 @@ static void test_wifi_connect(void){
 		settings_services_wifi_connect_ap(&sae,sae255)==0&&
 		settings_services_wifi_connect_ap(&sae,utf8_sae254)==0,
 		"WPA2 and WPA3 accept both password boundaries");
+	check(settings_services_wifi_connect_ap(&tkip,"password1")==0,
+		"a legacy TKIP network joins");
 	if(child>0)length=read(result[0],captures,sizeof(captures));
 	(void)close(result[0]);
 	if(child>0)(void)waitpid(child,&status,0);
@@ -739,6 +744,8 @@ static void test_wifi_connect(void){
 		captures[7].credential_length==64&&captures[8].credential_length==255&&
 		captures[9].credential_length==254,
 		"Connect keeps the credential length in bytes at each boundary");
+	check(!strcmp(captures[10].security,"psk-tkip")&&captures[10].credential_length==9,
+		"a legacy TKIP network joins as psk-tkip, not plain PSK");
 }
 
 /* Serves ScanResults until the parent closes its end of stop_fd. */

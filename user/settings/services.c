@@ -450,8 +450,7 @@ int settings_services_wifi_connect_ap(const settings_wifi_ap*ap,const char*passw
 	ipcbus_write_key(&request.writer,"ssid");
 	ipcbus_write_blob(&request.writer,ap->ssid,ap->ssid_length);
 	ipcbus_write_key(&request.writer,"security");
-	/* The kernel negotiates the TKIP group itself under plain PSK. */
-	ipcbus_write_string(&request.writer,strcmp(ap->security,"psk-tkip")?ap->security:"psk");
+	ipcbus_write_string(&request.writer,ap->security);
 	ipcbus_write_key(&request.writer,"reconnect");
 	ipcbus_write_bool(&request.writer,true);
 	if(strcmp(ap->security,"open")){
