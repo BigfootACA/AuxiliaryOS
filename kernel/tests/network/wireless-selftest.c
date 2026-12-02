@@ -432,10 +432,12 @@ static unsigned tkip_installs;
 static bool offload_ccmp;
 static unsigned flushes;
 
+static int flush_result;
+
 static int count_flush(struct ieee80211_hw*hw){
 	(void)hw;
 	flushes++;
-	return 0;
+	return flush_result;
 }
 
 /* Stands in for hardware TKIP; CCMP keeps the software path unless offload_ccmp. */
@@ -615,8 +617,13 @@ static __attribute__((noinline)) int ptk_replace_flush_test(struct ieee80211_hw*
 	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&a)&&!flushes&&l->keys[0].offloaded);
 	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&a)&&!flushes);
 	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&b)&&flushes==1);
+	/* A flush that times out keeps the old PTK rather than risk the queued frames. */
+	flush_result=ETIMEDOUT;
+	CHECK(mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&a)==ETIMEDOUT&&flushes==2);
+	CHECK(l->keys[0].valid&&!memcmp(l->keys[0].conf.key,second,16));
 	result=0;
 out:
+	flush_result=0;
 	(void)mac80211_config_ops.del_key(hw->wiphy,&l->wdev,0,true);
 	offload_ccmp=false;
 	return result;
