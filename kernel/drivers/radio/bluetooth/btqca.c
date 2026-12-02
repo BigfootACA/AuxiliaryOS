@@ -9,6 +9,7 @@
 #define EDL_PATCH_TLV_REQ_CMD 0x1eU
 #define EDL_GET_BUILD_INFO_CMD 0x20U
 #define EDL_GET_BID_REQ_CMD 0x23U
+#define EDL_WRITE_BD_ADDR_OPCODE 0xfc14U
 #define MAX_SIZE_PER_TLV_SEGMENT 243U
 
 int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version){
@@ -65,7 +66,7 @@ int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
 		if(len>length-offset-12)return EINVAL;
 		uint8_t*value=p+offset+12;
 		switch(tag){
-			case 2:if(len!=6)return EINVAL;break;
+			case 2:if(len!=6)return EINVAL;memcpy(config->bdaddr,value,6);break;
 			case 17:
 				if(len<3)return EINVAL;
 				value[0]|=0x80;
@@ -176,6 +177,26 @@ int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 	return r;
 }
 
+int qca_set_bdaddr(struct hci_dev*hdev,const bdaddr_t*bdaddr){
+	uint8_t swapped[6];
+	for(unsigned i=0;i<6;i++)swapped[i]=bdaddr->b[5-i];
+	return hci_cmd_sync(hdev,EDL_WRITE_BD_ADDR_OPCODE,6,swapped,HCI_INIT_TIMEOUT,NULL);
+}
+
+/* Like Linux, an address equal to the NVM tag means the unit has no own address. */
+static int qca_check_bdaddr(struct hci_dev*hdev,const struct qca_fw_config*config){
+	static const uint8_t none[6];
+	struct sk_buff*skb=NULL;
+	bool placeholder=false;
+	int r=hci_cmd_sync(hdev,HCI_OP_READ_BD_ADDR,0,NULL,HCI_INIT_TIMEOUT,&skb);
+	if(r)return r;
+	if(skb->len!=7||skb->data[0])r=EPROTO;
+	else if(memcmp(config->bdaddr,none,6))placeholder=!memcmp(skb->data+1,config->bdaddr,6);
+	kfree_skb(skb);
+	if(!r)__atomic_store_n(&hdev->bdaddr_default,placeholder,__ATOMIC_RELEASE);
+	return r;
+}
+
 int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	struct qca_btsoc_version version,const char*nvm,const char*patch){
 	struct qca_fw_config config={.user_baud_rate=baud};
@@ -196,5 +217,6 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	uint8_t logging[]={0x14,0};
 	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
 	if((r=hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL)))return r;
+	if((r=qca_check_bdaddr(hdev,&config)))return r;
 	return qca_read_fw_build_info(hdev);
 }

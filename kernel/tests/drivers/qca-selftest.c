@@ -107,6 +107,7 @@ struct qca_model{
 	unsigned submitted;
 	bool watch_submit,bad_submit;
 	bool downloading_nvm,powered,flow,rts,block_wake,fail_close;
+	uint8_t address[6];
 };
 
 static int model_rx(struct qca_model*m,const uint8_t*data,size_t count){
@@ -177,7 +178,11 @@ static int model_command(struct qca_model*m){
 		case HCI_OP_LE_READ_LOCAL_FEATURES:len=9;break;
 		case HCI_OP_READ_BUFFER_SIZE:len=8;bt_put_le16(reply+1,1021);bt_put_le16(reply+4,8);break;
 		case HCI_OP_LE_READ_BUFFER_SIZE:len=4;bt_put_le16(reply+1,251);reply[3]=8;break;
-		case HCI_OP_READ_BD_ADDR:len=7;memcpy(reply+1,"\x66\x55\x44\x33\x22\x11",6);break;
+		case HCI_OP_READ_BD_ADDR:len=7;memcpy(reply+1,m->address,6);break;
+		case 0xfc14:
+			if(plen!=6)return EPROTO;
+			for(unsigned i=0;i<6;i++)m->address[i]=param[5-i];
+			break;
 		case 0x1408:len=4;memcpy(reply+1,param,2);reply[3]=16;break;
 		default:break;
 	}
@@ -366,6 +371,7 @@ static int synthetic_firmware(struct qca_model*m){
 	m->fixture=dir;
 	uint8_t patch[52]={0x7f,'E','L','F',1,1,1},nvm[64]={4,60,0,0,2,56};uint8_t*tags=nvm+8;
 	bt_put_le16(tags,2);bt_put_le16(tags+2,6);
+	memcpy(tags+12,"\x66\x55\x44\x33\x22\x11",6);
 	bt_put_le16(tags+18,17);bt_put_le16(tags+20,3);
 	bt_put_le16(tags+33,27);bt_put_le16(tags+35,11);
 	r=fixture_file(QCA_TEST_PATCH,patch,sizeof(patch));
@@ -433,6 +439,7 @@ static int test_download(bool synthetic){
 	completion_init(&m->idle,"qca-test-idle");
 	completion_init(&m->peer_ack,"qca-test-peer-wake");
 	completion_init(&m->wake_seen,"qca-test-wake-seen");
+	memcpy(m->address,"\x66\x55\x44\x33\x22\x11",6);
 	if(synthetic&&(r=synthetic_firmware(m)))goto done;
 	if((r=qca_request_firmware(&m->patch,synthetic?QCA_TEST_PATCH:"qca/gngbtfw20.mbn",NULL)))goto done;
 	if((r=qca_request_firmware(&m->nvm,synthetic?QCA_TEST_NVM:"qca/gngbtnv20.b11",NULL)))goto done;
@@ -460,6 +467,12 @@ static int test_download(bool synthetic){
 	check(nvm_valid(m),"downloaded NVM enables IBS and deep sleep without overrunning tags");
 	check(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=2,
 		"controller initialization completes after IBS wake acknowledgement");
+	if(synthetic){
+		const bdaddr_t own={{0x55,0x44,0x33,0x22,0x11,0x02}};
+		check(m->hdev->bdaddr_default,"an address equal to the NVM tag is a placeholder");
+		check(!hci_set_public_addr(m->hdev,&own)&&!memcmp(&m->hdev->bdaddr,&own,sizeof(own)),
+			"a public address replaces the placeholder on a powered controller");
+	}
 	if(synthetic){test_ibs_generation(m,false);test_ibs_generation(m,true);}
 	check(!selftest_wait_completion(&m->idle)&&m->sleeps,
 		"idle transport sends an IBS sleep indication");

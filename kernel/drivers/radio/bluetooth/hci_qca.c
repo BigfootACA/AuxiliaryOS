@@ -274,6 +274,7 @@ struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_des
 	if(!(q->wq=alloc_ordered_workqueue("qca-ibs",0)))goto fail;
 	hdev->dev.parent=&serdev->dev;
 	hdev->open=qca_open;hdev->close=qca_close;hdev->send=qca_send;hdev->setup=qca_setup;
+	hdev->set_bdaddr=qca_set_bdaddr;
 	hci_set_drvdata(hdev,q);
 	serdev_device_set_drvdata(serdev,q);
 	serdev_device_set_client_ops(serdev,&qca_serdev_ops);
