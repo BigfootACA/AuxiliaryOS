@@ -140,14 +140,17 @@ bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	format|=((uint32_t)c->line_buf_depth&0xfU)<<6;
 	format|=c->bits_per_component&0xfU;
 	config=BIT(0);
-	if(!pipe->dsc_video)config|=BIT(17);
+	if(dpu->variant->core_major<9U&&!pipe->dsc_video)config|=BIT(17);
 	if(mode&DSC_MODE_SPLIT_PANEL)config|=BIT(12);
 	if(mode&DSC_MODE_MULTIPLEX)config|=BIT(13);
 	return dpu_firmware_value_valid(pipe,"DSC format",base+DSC_MAIN_CONF,UINT32_MAX,format)&&
 		dpu_firmware_value_valid(pipe,"DSC control",dpu_dsc_control(pipe)+DSC_CFG,BIT(0)|BIT(12)|BIT(13)|BIT(17),config)&&
 		dpu_firmware_value_valid(pipe,"DSC picture",base+DSC_PICTURE_SIZE,UINT32_MAX,((uint32_t)c->pic_height<<16)|c->pic_width)&&
 		dpu_firmware_value_valid(pipe,"DSC slice",base+DSC_SLICE_SIZE,UINT32_MAX,((uint32_t)c->slice_height<<16)|c->slice_width)&&
-		dpu_firmware_value_valid(pipe,"DSC chunk",base+DSC_MISC_SIZE,UINT32_MAX,c->slice_chunk_size);
+		dpu_firmware_value_valid(pipe,"DSC chunk",base+DSC_MISC_SIZE,UINT32_MAX,c->slice_chunk_size)&&
+		/* v9+ leaves DSC_CFG bit 17 clear: the encoder's video bit tells the modes apart */
+		(dpu->variant->core_major<9U||
+		 dpu_firmware_value_valid(pipe,"DSC video",base+DSC_ENC_DF_CTRL,BIT(9),pipe->dsc_video?BIT(9):0));
 }
 
 static uint32_t dpu_dsc_pack_ranges(const display_dsc_config*c,unsigned first,unsigned member){
@@ -361,6 +364,12 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 	dpu_block_write(dpu,bank,DSC_CMN_MAIN_CNF,data);
 	data=(initial_lines&0xffU)|(pipe->dsc_video?BIT(9):0)|
 		(maximum<<18);
+	/*
+	 * As downstream sde_hw_dsc_config (SDE v10+ feature): a >8 bpc input
+	 * sets ENC_DF_CTRL bit 12, the encoder side of the DSI RGB101010
+	 * interface format.  Mainline only knows 8 bpc DSC panels here.
+	 */
+	if(v->core_major>=10U&&c->bits_per_component>8U)data|=BIT(12);
 	dpu_block_write(dpu,enc,DSC_ENC_DF_CTRL,data);
 	data=((uint32_t)c->dsc_version_minor&0xfU)<<28;
 	if(c->dsc_version_minor==2U){
@@ -402,8 +411,16 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 	if(c->bits_per_component==8U)data|=BIT(11);
 	if(mode&DSC_MODE_SPLIT_PANEL)data|=BIT(12);
 	if(mode&DSC_MODE_MULTIPLEX)data|=BIT(13);
-	if(!pipe->dsc_video)data|=BIT(17);
+	/*
+	 * Downstream SDE v9+ never sets DSC_CFG bit 17; it programs the 4HS
+	 * merge pair instead (both 0 without 4 hard slices).
+	 */
+	if(v->core_major<9U&&!pipe->dsc_video)data|=BIT(17);
 	dpu_block_write(dpu,control,DSC_CFG,data);
+	if(v->core_major>=9U){
+		dpu_block_write(dpu,control,DSC_4HS_MERGE_CFG,0);
+		dpu_block_write(dpu,control,DSC_4HS_MERGE_EN,0);
+	}
 	dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)|BIT(18));
 	dpu_block_write(dpu,control,DSC_CTL,v->lm_id[index]&7U);
 	dpu_block_write(dpu,pp,PP_DSC_MODE,1);

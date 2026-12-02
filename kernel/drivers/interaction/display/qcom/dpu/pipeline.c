@@ -1371,6 +1371,14 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 					dpu_ctl_top_config(pipe->intf_id, pipe->video_mode));
 		}
 	}
+	/* Downstream _sde_encoder_update_ppb_size(): hdisplay x lines per pingpong. */
+	if (variant->ppb_lines && !adopt) {
+		uint32_t pingpongs = pipe->split_peer || pipe->split_owner ? 2U : 1U;
+		uint32_t pixels = (uint32_t)mode->hdisplay * variant->ppb_lines / pingpongs;
+
+		dpu_block_write(dpu, variant->pingpong[index], PP_PPB_FIFO_SIZE,
+				(pixels / 4U) & 0xfffU);
+	}
 	if (pipe->dsc_configured && adopt)
 		pipe->dsc_hw_on = true;
 	else if (pipe->dsc_configured)

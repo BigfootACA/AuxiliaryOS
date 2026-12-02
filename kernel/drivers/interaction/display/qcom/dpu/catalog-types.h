@@ -109,6 +109,8 @@ typedef struct qcom_dpu_variant{
 	uint8_t intf_count;
 	uint32_t maximum_offset;
 	bool split_display;
+	/* Pingpong latency buffer lines; PP_PPB_FIFO_SIZE is programmed when set. */
+	uint8_t ppb_lines;
 	bool dsc_native_42x;
 	bool dsc_wide_bus;
 	const struct dpu_perf_cfg *perf;

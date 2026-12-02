@@ -452,7 +452,12 @@ static void dpu_piano_dsc_selftest(uint8_t *registers, int *passed, int *failed)
 	for (unsigned int i = 0; i < ARRAY_SIZE(encoders); i++) {
 		uint32_t enc = encoders[i];
 
-		good &= dpu_read(dpu, enc + DSC_ENC_DF_CTRL) == (2U | BIT(9) | (599U << 18));
+		/*
+		 * The SM8750 Hardent latency gives 3 initial lines, as Android
+		 * reads back; a v10+ encoder with 10-bpc input sets bit 12.
+		 */
+		good &= dpu_read(dpu, enc + DSC_ENC_DF_CTRL) ==
+			(3U | BIT(9) | BIT(12) | (599U << 18));
 		good &= dpu_read(dpu, enc + DSC_MAIN_CONF) == 0x101202daU;
 		good &= dpu_read(dpu, enc + DSC_PICTURE_SIZE) == ((2136U << 16) | 3200U);
 		good &= dpu_read(dpu, enc + DSC_SLICE_SIZE) == ((24U << 16) | 800U);

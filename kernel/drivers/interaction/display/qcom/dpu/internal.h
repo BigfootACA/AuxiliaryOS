@@ -124,6 +124,8 @@ struct qcom_mdss_bus;
 #define PP_START_POS                0x01cU
 #define PP_RD_PTR_IRQ               0x020U
 #define PP_AUTOREFRESH_CONFIG       0x030U
+/* SDE v10+: shares the offset of the legacy pingpong tear-check START_POS. */
+#define PP_PPB_FIFO_SIZE            0x01cU
 #define PP_VSYNC_COUNTER_EN         BIT(19)
 #define PP_VSYNC_EXTERNAL_TE        BIT(20)
 
@@ -153,6 +155,8 @@ struct qcom_mdss_bus;
 #define DSC_RC_RANGE_BPG_OFFSETS_0  0x090U
 #define DSC_CTL                     0x000U
 #define DSC_CFG                     0x004U
+#define DSC_4HS_MERGE_EN            0x010U
+#define DSC_4HS_MERGE_CFG           0x014U
 #define DSC_MODE_SPLIT_PANEL        BIT(0)
 #define DSC_MODE_MULTIPLEX          BIT(1)
 #define DSC_MODE_VIDEO              BIT(2)
