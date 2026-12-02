@@ -122,6 +122,11 @@ static cJSON*wifi_info_json(netd*n,netd_wifi*w){
 	return info;
 }
 
+const char*netd_wifi_kernel_security(const char*security){
+	/* The kernel negotiates the legacy TKIP group under plain PSK. */
+	return security&&!strcmp(security,"psk-tkip")?"psk":security;
+}
+
 cJSON*netd_wifi_state_json(netd*n,netd_wifi*w){
 	cJSON*state=cJSON_CreateObject(),*error;
 	char ssid_hex[NETD_WIFI_SSID_MAX*2+1]="";
@@ -563,7 +568,9 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 	if((r=net_hex_decode(ssid_hex,ssid,sizeof(ssid),&ssid_len)))return r;
 	if(!ssid_len||ssid_len>NETD_WIFI_SSID_MAX)return EINVAL;
 	if(strcmp(security,"open")&&strcmp(security,"psk")&&
-	   strcmp(security,"psk-sha256")&&strcmp(security,"sae"))return EOPNOTSUPP;
+	   strcmp(security,"psk-sha256")&&strcmp(security,"sae")&&
+	   strcmp(security,"psk-tkip"))return EOPNOTSUPP;
+	/* The radio's own list gates psk-tkip to drivers that offer TKIP. */
 	if(!wifi_security(wifi,security))return EOPNOTSUPP;
 	if(strcmp(security,"open")){
 		r=netd_secret_load(n,profile->id,type,sizeof(type),credential,
@@ -578,7 +585,7 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"ssid");ipcbus_write_blob(&writer,ssid,ssid_len);
 	ipcbus_write_key(&writer,"security");
-	ipcbus_write_string(&writer,security);
+	ipcbus_write_string(&writer,netd_wifi_kernel_security(security));
 	ipcbus_write_key(&writer,"reconnect");ipcbus_write_bool(&writer,false);
 	if(strcmp(security,"open")){
 		ipcbus_write_key(&writer,"credential");

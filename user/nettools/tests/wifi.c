@@ -81,6 +81,13 @@ int test_wifi(void){
 	wifi=wifi_value("68656c6c6f","sae");
 	test_check(&r,wifi&&accepts(wifi),"accept SAE profiles for capable radios");
 	cJSON_Delete(wifi);
+	wifi=wifi_value("68656c6c6f","psk-tkip");
+	test_check(&r,wifi&&accepts(wifi),"accept legacy TKIP group profiles");
+	cJSON_Delete(wifi);
+	test_check(&r,!strcmp(netd_wifi_kernel_security("psk-tkip"),"psk")&&
+		!strcmp(netd_wifi_kernel_security("psk"),"psk")&&
+		!strcmp(netd_wifi_kernel_security("sae"),"sae"),
+		"connect legacy TKIP group profiles as plain PSK");
 	wifi=wifi_value("","open");
 	test_check(&r,wifi&&!accepts(wifi),"reject an empty SSID");
 	cJSON_Delete(wifi);

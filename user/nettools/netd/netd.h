@@ -373,6 +373,8 @@ extern int netd_wifi_join(netd*n,netd_wifi*w,ipcbus_call*call,const ipcbus_messa
 extern int netd_wifi_method(netd*n,netd_wifi*wifi,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg);
 extern cJSON*netd_wifi_state_json(netd*n,netd_wifi*wifi);
+/* The security a profile names, as the kernel connect request takes it. */
+extern const char*netd_wifi_kernel_security(const char*security);
 extern int netd_secret_save(netd*n,const char*profile,const char*type,
 	const void*data,size_t length,bool persist);
 extern int netd_secret_load(netd*n,const char*profile,char*type,size_t size,

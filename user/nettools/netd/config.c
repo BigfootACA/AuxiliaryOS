@@ -94,7 +94,8 @@ static int validate_wifi(const cJSON*wifi){
 	   !valid_string(wifi,"bssid_hex",true,12,12)||
 	   (bssid&&!valid_hex(bssid,12,12)))return EINVAL;
 	if(strcmp(security,"open")&&strcmp(security,"psk")&&
-	   strcmp(security,"psk-sha256")&&strcmp(security,"sae"))return EINVAL;
+	   strcmp(security,"psk-sha256")&&strcmp(security,"sae")&&
+	   strcmp(security,"psk-tkip"))return EINVAL;
 	return 0;
 }
 
