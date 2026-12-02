@@ -194,8 +194,15 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 	if(d->variant->quirks&DSI_PHY_QUIRK_V7_2){
 		vreg0=d->cphy?0x57:0x56;
 		vreg1=d->cphy?0x41:0x19;
-		/* Downstream sets STR_SWI_CAL_SEL 1 on a 7.2 D-PHY. */
-		if(!d->cphy)cal=1;
+		/*
+		 * Vendor downstream dsi_phy_hw_v7_2.c: a panel clk-strength at
+		 * <= 1.5 Gbps selects STR_SWI_CAL 1 (7 with de-emphasis) and
+		 * that strength; otherwise 0 and 0x88, as Qualcomm's own code.
+		 */
+		if(!d->cphy&&low&&d->config.clk_strength){
+			cal=d->config.deemph?7:1;
+			strength=d->config.clk_strength&0xffU;
+		}
 		top=d->cphy?0x3d:(low?0x3c:3);
 		bot=d->cphy?0x38:(low?0x38:0x3c);
 	}else if(d->variant->quirks&DSI_PHY_QUIRK_V5_2){

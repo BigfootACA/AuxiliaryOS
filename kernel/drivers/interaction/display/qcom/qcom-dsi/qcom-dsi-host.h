@@ -305,6 +305,9 @@ typedef struct qcom_dsi{
 	unsigned channel;
 	unsigned downstream_controller_index;
 	unsigned downstream_intf_id;
+	/* qcom,mdss-dsi-clk-strength and -deemph-eq-strength; 0 when absent. */
+	uint32_t downstream_clk_strength;
+	uint32_t downstream_deemph_strength;
 	unsigned downstream_mixers;
 	unsigned downstream_dsc_count;
 	unsigned downstream_interfaces;

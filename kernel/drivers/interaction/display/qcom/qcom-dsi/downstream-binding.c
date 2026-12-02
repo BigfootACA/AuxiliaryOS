@@ -670,6 +670,10 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if(bpp==24U)d->format=MIPI_DSI_FMT_RGB888;
 	else if(bpp==30U)d->format=MIPI_DSI_FMT_RGB101010;
 	else return ENOTSUP;
+	d->downstream_clk_strength=0;
+	d->downstream_deemph_strength=0;
+	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-clk-strength",&d->downstream_clk_strength);
+	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-deemph-eq-strength",&d->downstream_deemph_strength);
 	panel_type=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-type",NULL);
 	if(panel_type&&!strcmp(panel_type,"dsi_cmd_mode"))d->mode_flags=0;
 	else d->mode_flags=MIPI_DSI_MODE_VIDEO;

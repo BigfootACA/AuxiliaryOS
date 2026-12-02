@@ -485,6 +485,8 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
 		.timing = &d->phy_timing, .usecase = usecase,
 		.pll_peer = peer ? peer->dsi_phy : NULL, .adopt = adopt,
+		.clk_strength = d->downstream_clk_strength,
+		.deemph = d->downstream_deemph_strength != 0,
 	};
 	return phy_configure(d->dsi_phy, &config);
 }
@@ -509,6 +511,8 @@ static int dsi_probe_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing 
 		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
 		.timing = &d->phy_timing, .usecase = usecase,
 		.pll_peer = peer ? peer->dsi_phy : NULL, .adopt = true,
+		.clk_strength = d->downstream_clk_strength,
+		.deemph = d->downstream_deemph_strength != 0,
 	};
 	r = dsi_phy_check_adoption(d->dsi_phy->private, &config);
 	if (r)
