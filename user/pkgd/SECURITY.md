@@ -48,6 +48,30 @@ or removing another user's package is denied. Launch, Stop and Clear require
 the indexed owner UID or root. List and Enumerate show only the caller's
 packages, with root seeing all. Register and Unregister remain root-only.
 These decisions use credentials supplied by ipcbus, never payload fields.
+
+For Car outputs the trusted system broker can call `/system/pkgd
+CheckDrivingActivity` with the resolved `id`, `activity`, installed archive
+`sha256`, target `seat` and `output`. The caller must be root. Its optional
+`state` map is a fresh snapshot from the trusted driving provider. Only an
+active, connected, unrevoked, unrestricted `parked` sample for the target
+seat and output admits an ordinary exported activity. Moving, missing or
+malformed state requires both a signed manifest candidate and a boolean true
+at `/car/allow/<sha256>/<activity>` in the private `security/pkgd` namespace.
+An explicitly inactive, disconnected, revoked, restricted or target-mismatched
+parked sample is denied before that approval is consulted.
+Both paths verify the current archive. Changing its contents requires new
+approval; a superseded digest returns `ESTALE`.
+
+For example, root can approve the reviewed archive and later revoke it with:
+
+    confctl --ns security/pkgd set "/car/allow/$sha256/$activity" true
+    confctl --ns security/pkgd unset "/car/allow/$sha256/$activity"
+
+Success is a point-in-time decision, not a launch grant. The broker must
+source the snapshot itself, never forward an app's fields, and recheck on
+provider loss or any change to the package, target or driving state. Normal
+ownership, permission and placement checks still apply.
+
 Removing a package stops its running instances before the store is changed.
 An override Install that changes the publisher does the same before replacing
 the package. A Launch that races with either approval cannot survive it.

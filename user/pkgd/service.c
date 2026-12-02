@@ -18,6 +18,7 @@
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<sys/window.h>
 #include<poll.h>
 #include<time.h>
 #include<unistd.h>
@@ -68,6 +69,7 @@ typedef enum pkgd_method{
 	PKGD_METHOD_INSTALL,
 	PKGD_METHOD_REMOVE,
 	PKGD_METHOD_LAUNCH,
+	PKGD_METHOD_CHECK_DRIVING,
 	PKGD_METHOD_STOP,
 	PKGD_METHOD_CLEAR,
 }pkgd_method;
@@ -1521,6 +1523,73 @@ static int package_clear(const char*id){
 	return result;
 }
 
+static pkgd_manifest*verified_manifest(int bus,const pkgd_record*record){
+	char path[PKGD_PATH_MAX],signer[65],hash[65];
+	void*data=NULL;size_t length=0;
+	pkgd_manifest*verified=calloc(1,sizeof(*verified));
+	if(!verified)return NULL;
+	bool valid=record_path(record,"archive.zip",path,sizeof(path))==0&&
+		read_small_file(path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
+		pkgd_archive_authenticate(bus,data,length,signer)==0&&
+		pkgd_archive_validate(data,length,verified,hash)==0&&
+		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash)&&
+		!strcmp(verified->id,record->manifest.id);
+	free(data);
+	if(!valid){free(verified);errno=EKEYREJECTED;return NULL;}
+	return verified;
+}
+
+typedef enum pkgd_car_state{
+	PKGD_CAR_PARKED,
+	PKGD_CAR_CANDIDATE,
+	PKGD_CAR_DENIED,
+}pkgd_car_state;
+
+static int state_flag(ipcbus_view state,const char*key,bool expected){
+	bool flag;
+	if(!ipcbus_view_bool(ipcbus_view_get(state,key),&flag))return -1;
+	return flag==expected?0:1;
+}
+
+static pkgd_car_state car_state(ipcbus_view state,int64_t seat,int64_t output){
+	int64_t owner,index;size_t length;bool assigned=false;
+	const char*driving=ipcbus_view_string(ipcbus_view_get(state,"driving"),&length);
+	ipcbus_view outputs=ipcbus_view_get(state,"outputs");
+	if(ipcbus_view_type(state)!=IPCBUS_TYPE_MAP||!driving||length!=6||memcmp(driving,"parked",6))
+		return PKGD_CAR_CANDIDATE;
+	int active=state_flag(state,"active",true),revoked=state_flag(state,"revoked",false);
+	int connected=state_flag(state,"connected",true),restricted=state_flag(state,"restricted",false);
+	if(active>0||revoked>0||connected>0||restricted>0)return PKGD_CAR_DENIED;
+	if(active<0||revoked<0||connected<0||restricted<0)return PKGD_CAR_CANDIDATE;
+	if(!ipcbus_view_int(ipcbus_view_get(state,"seat"),&owner))return PKGD_CAR_CANDIDATE;
+	if(owner!=seat)return PKGD_CAR_DENIED;
+	if(ipcbus_view_type(outputs)!=IPCBUS_TYPE_ARRAY)return PKGD_CAR_CANDIDATE;
+	for(size_t i=0;i<ipcbus_view_count(outputs);i++){
+		if(!ipcbus_view_int(ipcbus_view_at(outputs,i),&index)||index<0||index>WINDOW_OUTPUT_INDEX_MAX)
+			return PKGD_CAR_CANDIDATE;
+		if(index==output)assigned=true;
+	}
+	return assigned?PKGD_CAR_PARKED:PKGD_CAR_DENIED;
+}
+
+static int check_driving(int bus,const pkgd_record*record,const char*activity,const char*hash,pkgd_car_state state){
+	if(!record->registered)return -ENOENT;
+	if(strcmp(hash,record->hash))return -ESTALE;
+	if(state==PKGD_CAR_DENIED)return -EACCES;
+	if(state==PKGD_CAR_CANDIDATE&&(!record->signer[0]||!pkgd_driving_approved(bus,hash,activity)))return -EACCES;
+	pkgd_manifest*verified=verified_manifest(bus,record);
+	if(!verified)return -errno;
+	int result=-EACCES;
+	if(state==PKGD_CAR_PARKED){
+		for(size_t i=0;i<verified->activity_count;i++)
+			if(verified->activities[i].exported&&!strcmp(activity,verified->activities[i].id)){result=0;break;}
+	}else{
+		for(size_t i=0;i<verified->car_activity_count;i++)
+			if(!strcmp(activity,verified->car_activities[i])){result=0;break;}
+	}
+	free(verified);return result;
+}
+
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
@@ -1544,16 +1613,9 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(rootfd<0)goto done;
 	struct stat st;
 	if(fstat(rootfd,&st)<0||st.st_uid!=0){errno=EACCES;goto done;}
-	char archive_path[PKGD_PATH_MAX];
-	void*data=NULL;size_t length=0;char signer[65]={0},hash[65];
-	pkgd_manifest*verified=calloc(1,sizeof(*verified));
-	int authentic=verified&&record_path(record,"archive.zip",archive_path,sizeof(archive_path))==0&&
-		read_small_file(archive_path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
-		pkgd_archive_authenticate(bus,data,length,signer)==0&&
-		pkgd_archive_validate(data,length,verified,hash)==0&&
-		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash);
-	free(data);free(verified);
-	if(!authentic){errno=EKEYREJECTED;goto done;}
+	pkgd_manifest*verified=verified_manifest(bus,record);
+	if(!verified)goto done;
+	free(verified);
 	zipfd=openat(rootfd,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(zipfd<0)goto done;
 	if(fcntl(zipfd,F_SETFD,0)<0)goto done;
@@ -1667,6 +1729,18 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	if(operation==PKGD_METHOD_REMOVE){
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||!pkgd_identifier_valid(id))return -EINVAL;
 		return remove_id(bus,msg->uid,id)<0?-errno:0;
+	}
+	if(operation==PKGD_METHOD_CHECK_DRIVING){
+		pkgd_record*record;char hash[65];int64_t seat,output;
+		if(msg->uid)return -EACCES;
+		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||!pkgd_identifier_valid(id)||
+		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),true)<0||!pkgd_identifier_valid(activity)||
+		   text(ipcbus_view_get(msg->value,"sha256"),hash,sizeof(hash),true)<0||!hash_valid(hash)||
+		   !ipcbus_view_int(ipcbus_view_get(msg->value,"seat"),&seat)||seat<0||seat>UINT32_MAX||
+		   !ipcbus_view_int(ipcbus_view_get(msg->value,"output"),&output)||output<0||output>WINDOW_OUTPUT_INDEX_MAX)return -EINVAL;
+		result=index_load(&records,&count)<0||record_find(records,count,id,&record)<0?
+			   -errno:check_driving(bus,record,activity,hash,car_state(ipcbus_view_get(msg->value,"state"),seat,output));
+		goto done;
 	}
 	if(operation==PKGD_METHOD_LAUNCH){
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
@@ -1926,6 +2000,7 @@ int pkgd_service(volatile int*stop){
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||

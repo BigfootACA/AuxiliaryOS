@@ -41,6 +41,12 @@ bool pkgd_installer(int bus,uid_t uid){
 	return policy_bool(bus,path);
 }
 
+bool pkgd_driving_approved(int bus,const char*hash,const char*activity){
+	char path[CONF_PATH_MAX];
+	if(snprintf(path,sizeof(path),"/car/allow/%s/%s",hash,activity)>=(int)sizeof(path))return false;
+	return policy_bool(bus,path);
+}
+
 static int unhex(const char*text,size_t length,unsigned char*out,size_t capacity){
 	if(!length||(length&1)||length/2>capacity)return -1;
 	for(size_t i=0;i<length;i++){
