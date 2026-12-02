@@ -550,7 +550,7 @@ static void test_snapshot_capture(void){
 }
 
 static void test_frame_state(void){
-	wm_state state={.output_width=1280,.output_height=720};
+	static wm_state state={.output_width=1280,.output_height=720};
 	wm_frame frame={.client_x=120,.client_y=140,.client_width=640,.client_height=400};
 	wm_frame_geometry workspace;
 	int64_t fx,fy,cx,cy;
