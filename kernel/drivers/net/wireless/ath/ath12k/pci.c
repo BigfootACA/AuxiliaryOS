@@ -10,6 +10,8 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
+#include<kernel/core/reboot.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
@@ -205,6 +207,8 @@ static const struct pci_device_id ath12k_ids[]={
 	{.vendor=0x17cb,.device=0x110e,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},{},
 };
 
+static void ath12k_reboot(kern_reboot_notify_data*notify);
+
 static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	struct ath12k_pci*ar;
 	uint32_t version;
@@ -276,12 +280,16 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 		ar->aspm_saved=true;
 		if((r=pci_write_config_word(pdev,pdev->pcie_cap+0x10,ar->link_control&~3U)))goto handlers;
 	}
-	pci_set_drvdata(pdev,ar);
+	/* Without it a reboot leaves MHI and DMA running into the next boot. */
+	ar->stage="reboot notifier";
+	mutex_init(&ar->reboot_lock,"ath12k-reboot");
+	if((r=ath12k_pci_reboot_attach(ar)))goto handlers;
 	dev_info(ar->mhi.cntrl_dev,"ath12k %s rev %u.%u BAR0 %llu bytes, %u MSI vectors (MHI %u, CE %u, DP %u)",
 		ar->hw->name,(version>>8)&15,(version>>4)&15,(unsigned long long)ar->bar_size,
 		ar->vectors,count,vectors==1?1:5,vectors==1?1:8);
-	__atomic_store_n(&ar->stopping,false,__ATOMIC_RELEASE);
-	queue_delayed_work(ar->queue,&ar->work,1);
+	/* A reboot began first: drvdata stays unpublished and nothing is started. */
+	ar->stage="start before reboot";
+	if(!ath12k_pci_publish(ar)){r=ECANCELED;goto handlers;}
 	return 0;
 handlers:
 	__atomic_store_n(&ar->stopping,true,__ATOMIC_RELEASE);
@@ -308,6 +316,8 @@ disable:
 free_ar:
 	dev_error(pci_dma_device(pdev),"ath12k probe failed at %s: %s",
 		ar->stage?:"hardware match",strerror(r));
+	/* The reboot notifier may still be leaving reboot_lock; the reboot reclaims ar. */
+	if(__atomic_load_n(&ar->rebooting,__ATOMIC_ACQUIRE))return r;
 	free(ar);
 	return r;
 }
@@ -328,9 +338,56 @@ static int ath12k_quiesce(pci_dev*pdev){
 	return free_vectors(pdev);
 }
 
+/* As mainline's shutdown: MHI and DMA must not run on into the next boot's memory. */
+static void ath12k_reboot(kern_reboot_notify_data*notify){
+	struct ath12k_pci*ar=notify?notify->data:NULL;
+	if(!ar||kern_panic_in_progress())return;
+	ath12k_pci_reboot_quiesce(ar);
+}
+
+void ath12k_pci_reboot_quiesce(struct ath12k_pci*ar){
+	int r;
+	__atomic_store_n(&ar->rebooting,true,__ATOMIC_RELEASE);
+	/* A signal must not skip the quiesce: a started device would DMA through the reset. */
+	if(mutex_lock_uninterruptible(&ar->reboot_lock))return;
+	/* An unpublished device has nothing running; the latch keeps probe from starting it. */
+	if((r=ath12k_quiesce(ar->pdev)))
+		dev_warn(ar->mhi.cntrl_dev,"ath12k reboot quiesce: %s",strerror(r));
+	mutex_unlock(&ar->reboot_lock);
+}
+
+bool ath12k_pci_publish(struct ath12k_pci*ar){
+	bool started=false;
+	if(mutex_lock(&ar->reboot_lock))return false;
+	if(!__atomic_load_n(&ar->rebooting,__ATOMIC_ACQUIRE)){
+		pci_set_drvdata(ar->pdev,ar);
+		__atomic_store_n(&ar->stopping,false,__ATOMIC_RELEASE);
+		queue_delayed_work(ar->queue,&ar->work,1);
+		started=true;
+	}
+	mutex_unlock(&ar->reboot_lock);
+	return started;
+}
+
+int ath12k_pci_reboot_attach(struct ath12k_pci*ar){
+	int r=kern_reboot_notify_register(REBOOT_PRIO_PRE,ath12k_reboot,ar);
+	if(!r)ar->reboot_registered=true;
+	return r;
+}
+
+int ath12k_pci_reboot_detach(struct ath12k_pci*ar){
+	int r;
+	if(!ar->reboot_registered)return 0;
+	/* EBUSY: a reboot has begun and its notifier may still use ar. */
+	if((r=kern_reboot_notify_unregister(REBOOT_PRIO_PRE,ath12k_reboot,ar)))return r;
+	ar->reboot_registered=false;
+	return 0;
+}
+
 static void ath12k_remove(pci_dev*pdev){
 	struct ath12k_pci*ar=pci_get_drvdata(pdev);
 	if(!ar)return;
+	if(ath12k_pci_reboot_detach(ar))return;
 	if(ath12k_quiesce(pdev))return;
 	if(ath12k_transport_destroy(ar))return;
 	if(ar->mhi.host&&mhi_unregister_controller(&ar->mhi))return;

@@ -32,6 +32,11 @@ struct ath12k_pci{
 	uint32_t error_offset,error_value;
 	int mmio_error;
 	bool stopping,started,qrtr_started,failed,aspm_saved;
+	/* Its reboot notifier stops MHI and DMA before the next boot runs. */
+	bool reboot_registered;
+	/* The reboot notifier and the final probe step: once rebooting, probe never starts ar. */
+	mutex reboot_lock;
+	bool rebooting;
 };
 
 extern int ath12k_pci_read32(struct ath12k_pci*ar,uint32_t off,uint32_t*value);
@@ -39,6 +44,13 @@ extern int ath12k_pci_write32(struct ath12k_pci*ar,uint32_t off,uint32_t value);
 extern int ath12k_pci_msi_user(unsigned vectors,const char*name,unsigned*base,unsigned*count);
 extern int ath12k_pci_record_error(struct ath12k_pci*ar,uint32_t off,uint32_t value,int error);
 extern int ath12k_pci_start(struct ath12k_pci*ar);
+/* The reboot notifier: detach fails, keeping ar alive, once a reboot has begun. */
+extern int ath12k_pci_reboot_attach(struct ath12k_pci*ar);
+extern int ath12k_pci_reboot_detach(struct ath12k_pci*ar);
+/* What the reboot notifier does: latch rebooting, then quiesce a published device. */
+extern void ath12k_pci_reboot_quiesce(struct ath12k_pci*ar);
+/* The final probe step: publish and start ar, or false once a reboot has begun. */
+extern bool ath12k_pci_publish(struct ath12k_pci*ar);
 extern int ath12k_pci_mhi_reset(mhi_controller*c);
 
 struct ath12k_pci_snapshot{

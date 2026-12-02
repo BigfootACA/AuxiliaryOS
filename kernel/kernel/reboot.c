@@ -47,6 +47,8 @@ static uint64_t reboot_exec=0;
 static unsigned reboot_timeout;
 static bool reboot_stall_test;
 static bool reboot_no_action_test;
+/* Selftests: the notifier registry answers as it does once a reboot has begun. */
+static bool reboot_notify_test_frozen;
 
 REGISTER_EARLY_CMDLINE(reboot_no_action_test){
 	.key="reboot_no_action_test",
@@ -196,7 +198,8 @@ int kern_reboot_notify_register(uint64_t priority,kern_reboot_notify func,void*d
 	int ret;
 	struct reboot_notifier notifier;
 	if(unlikely(!func))RET(EINVAL);
-	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE))RET(EBUSY);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&reboot_notify_test_frozen,__ATOMIC_ACQUIRE))RET(EBUSY);
 	notifier.priority=priority;
 	notifier.func=func,notifier.data=data;
 	spinlock_lock(&reboot_lock);
@@ -225,7 +228,8 @@ int kern_reboot_notify_unregister(uint64_t priority,kern_reboot_notify func,void
 	list_ext*l;
 	struct reboot_notifier notifier;
 	if(unlikely(!func))RET(EINVAL);
-	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE))RET(EBUSY);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&reboot_notify_test_frozen,__ATOMIC_ACQUIRE))RET(EBUSY);
 	notifier.priority=priority;
 	notifier.func=func,notifier.data=data;
 	spinlock_lock(&reboot_lock);
@@ -290,6 +294,10 @@ int kern_reboot_timeout_set(unsigned seconds){
 	(void)wait_queue_wake_all(&reboot_timeout_wait);
 	log_info("boot deadline moved to %u seconds after boot",seconds);
 	return 0;
+}
+
+void kern_reboot_notify_test_freeze(bool frozen){
+	__atomic_store_n(&reboot_notify_test_frozen,frozen,__ATOMIC_RELEASE);
 }
 
 int kern_reboot_timeout_test_arm(unsigned seconds){

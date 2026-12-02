@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/reboot.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/bus/mhi/host/internal.h"
@@ -208,9 +209,69 @@ out:
 	return r;
 }
 
+/* Once a reboot has begun its notifier may still run, so remove must keep ar. */
+static int reboot_detach_case(void){
+	static struct ath12k_pci ar;
+	int r=0;
+	memset(&ar,0,sizeof(ar));
+	/* Probe fails on this: a device that cannot quiesce at reboot is not bound. */
+	kern_reboot_notify_test_freeze(true);
+	CHECK(ath12k_pci_reboot_attach(&ar)==EBUSY&&!ar.reboot_registered);
+	kern_reboot_notify_test_freeze(false);
+	CHECK(!ath12k_pci_reboot_attach(&ar)&&ar.reboot_registered);
+	kern_reboot_notify_test_freeze(true);
+	CHECK(ath12k_pci_reboot_detach(&ar)==EBUSY&&ar.reboot_registered);
+	kern_reboot_notify_test_freeze(false);
+	CHECK(!ath12k_pci_reboot_detach(&ar)&&!ar.reboot_registered);
+out:
+	kern_reboot_notify_test_freeze(false);
+	if(ar.reboot_registered&&ath12k_pci_reboot_detach(&ar))r=EIO;
+	return r;
+}
+
+static unsigned publish_runs;
+
+static void publish_work(work_struct*work){
+	(void)work;
+	__atomic_add_fetch(&publish_runs,1,__ATOMIC_RELAXED);
+}
+
+/* A reboot that reaches the notifier before probe's last step leaves ar unpublished and idle. */
+static int reboot_publish_case(void){
+	static struct ath12k_pci ar;
+	static pci_dev pdev;
+	int r=0;
+	memset(&ar,0,sizeof(ar));
+	memset(&pdev,0,sizeof(pdev));
+	publish_runs=0;
+	ar.pdev=&pdev;
+	ar.stopping=true;
+	mutex_init(&ar.reboot_lock,"ath12k-reboot-test");
+	ar.queue=alloc_ordered_workqueue("ath12k-reboot-test",0);
+	CHECK(ar.queue!=NULL);
+	INIT_DELAYED_WORK(&ar.work,publish_work);
+	ath12k_pci_reboot_quiesce(&ar);
+	CHECK(ar.rebooting&&!ath12k_pci_publish(&ar));
+	(void)flush_delayed_work(&ar.work);
+	CHECK(!publish_runs&&ar.stopping&&!pci_get_drvdata(&pdev));
+	ar.rebooting=false;
+	CHECK(ath12k_pci_publish(&ar)&&!ar.stopping&&pci_get_drvdata(&pdev)==&ar);
+	(void)flush_delayed_work(&ar.work);
+	CHECK(publish_runs==1);
+out:
+	if(ar.queue){
+		cancel_delayed_work_sync(&ar.work);
+		destroy_workqueue(ar.queue);
+	}
+	pci_set_drvdata(&pdev,NULL);
+	return r;
+}
+
 static int ath12k_pci_power_selftest(void){
 	int r;
+	if((r=reboot_publish_case()))return r;
 	for(unsigned i=COLD;i<=TARGET_RESET_READ_REFUSED;i++)if((r=run_case(i)))return r;
+	if((r=reboot_detach_case()))return r;
 	log_info("ath12k PCI power self-test: %u checks passed",checks);
 	return 0;
 }

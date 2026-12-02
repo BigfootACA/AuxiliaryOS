@@ -40,6 +40,8 @@ extern int kern_reboot_timeout_cancel(void);
 extern int kern_reboot_timeout_set(unsigned seconds);
 /* Selftests: a deadline with no worker behind it, only where none is pending; EBUSY otherwise. */
 extern int kern_reboot_timeout_test_arm(unsigned seconds);
+/* Selftests: register and unregister answer EBUSY, as once a reboot has begun. */
+extern void kern_reboot_notify_test_freeze(bool frozen);
 struct kern_reboot_notify_data{
 	kern_reboot_mode mode;
 	uint64_t priority;
