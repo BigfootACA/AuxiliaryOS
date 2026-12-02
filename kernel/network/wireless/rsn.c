@@ -579,7 +579,9 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		if(!repeat){
 			/*
 			 * After authorization an M1 is unauthenticated, so only the MIC-checked counter
-			 * may judge it; each new one just replaces the pending PTK.
+			 * may judge it; each new one just replaces the pending PTK. A forged M1 between
+			 * a genuine M1 and its M3 therefore fails that rekey, as in wpa_supplicant: the
+			 * protocol allows this DoS, and per-M1 pending PTKs are not kept.
 			 */
 			if(!rekey&&s->have_m1&&memcmp(counter,s->m1_replay,8)<=0)return;
 			uint8_t zero[32]={0};if(crypto_equal(frame+31,zero,32))return;
