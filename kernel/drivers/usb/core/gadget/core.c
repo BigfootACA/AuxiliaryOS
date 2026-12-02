@@ -254,6 +254,7 @@ void usb_gadget_udc_disconnect(usb_gadget*gadget){
 	driver=gadget_driver_get(gadget);
 	if(driver&&driver->disconnect)driver->disconnect(gadget);
 	gadget_disconnect_state(gadget);
+	gadget_draw(gadget,0);
 	if(driver)gadget_driver_put(gadget);
 }
 
@@ -263,6 +264,7 @@ void usb_gadget_udc_reset(usb_gadget*gadget){
 	driver=gadget_driver_get(gadget);
 	if(driver&&driver->reset)driver->reset(gadget);
 	gadget_clear_protocol_state(gadget,USB_STATE_DEFAULT);
+	gadget_draw(gadget,0);
 	if(driver)gadget_driver_put(gadget);
 }
 
@@ -287,6 +289,7 @@ void usb_gadget_udc_suspend(usb_gadget*gadget){
 		if(driver->suspend)driver->suspend(gadget);
 		gadget_driver_put(gadget);
 	}
+	gadget_draw(gadget,USB_GADGET_SUSPEND_POWER_MA);
 }
 
 void usb_gadget_udc_resume(usb_gadget*gadget){
@@ -304,11 +307,13 @@ void usb_gadget_udc_resume(usb_gadget*gadget){
 	gadget->suspended=false;
 	driver=gadget->driver;
 	gadget->callback_users++;
+	bool configured=gadget->state==USB_STATE_CONFIGURED;
 	spinlock_unlock(&gadget->state_lock);
 	if(driver){
 		if(driver->resume)driver->resume(gadget);
 		gadget_driver_put(gadget);
 	}
+	if(configured)gadget_draw(gadget,usb_gadget_config_power(gadget));
 }
 
 static int gadget_pullup(usb_gadget*gadget,bool connected,bool*disconnected){
@@ -437,6 +442,17 @@ int usb_gadget_vbus_draw(usb_gadget*gadget,unsigned milliamps){
 	return r;
 }
 
+unsigned usb_gadget_config_power(const usb_gadget*gadget){
+	(void)gadget;
+	return USB_GADGET_CONFIG_POWER_MA;
+}
+
+/* Like Linux composite: the bus current follows configuration and suspend. */
+void gadget_draw(usb_gadget*gadget,unsigned milliamps){
+	if(gadget&&gadget->ops&&gadget->ops->vbus_draw)
+		(void)usb_gadget_vbus_draw(gadget,milliamps);
+}
+
 int usb_gadget_frame_number(usb_gadget*gadget){
 	if(unlikely(!gadget||!gadget->ops||!gadget->ops->get_frame))RET(ENOTSUP);
 	return gadget->ops->get_frame(gadget);
@@ -498,6 +514,9 @@ int usb_gadget_complete_delayed_status(usb_gadget*gadget,int status){
 		if(state!=USB_STATE_CONFIGURED||index>=USB_MAX_INTERFACES)status=ENODEV;
 		else gadget->interface_alt[index]=(uint8_t)value;
 	}
+	bool configured=!status&&request.bRequest==USB_REQ_SET_CONFIGURATION&&
+		request.bRequestType==(USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE);
 	spinlock_unlock(&gadget->state_lock);
+	if(configured)gadget_draw(gadget,value?usb_gadget_config_power(gadget):0);
 	return status;
 }

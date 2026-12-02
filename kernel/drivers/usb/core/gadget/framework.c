@@ -148,6 +148,7 @@ static int gadget_dispatch_setup(
 				r=0;
 			}else r=ENODEV;
 			spinlock_unlock(&gadget->state_lock);
+			if(!r)gadget_draw(gadget,value?usb_gadget_config_power(gadget):0);
 			if(!r)*internal_response=true;
 			return r;
 		case USB_REQ_GET_INTERFACE:

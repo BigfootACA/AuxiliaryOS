@@ -85,6 +85,14 @@ struct usb_dcd_config_params {
 	uint16_t bU2DevExitLat;
 };
 
+/*
+ * The current every configuration declares. e14dd2c886 caps it below the USB
+ * 2.0/3.x maxima until those enumerate behind 100 mA hub ports everywhere.
+ */
+#define USB_GADGET_CONFIG_POWER_MA 100U
+/* The USB 2.0 suspend limit. */
+#define USB_GADGET_SUSPEND_POWER_MA 2U
+
 struct usb_gadget_ops {
 	void (*get_config_params)(usb_gadget *gadget, struct usb_dcd_config_params *params);
 	int(*get_frame)(usb_gadget*gadget);
@@ -172,6 +180,8 @@ extern int usb_gadget_wakeup(usb_gadget*gadget);
 extern int usb_gadget_set_selfpowered(usb_gadget*gadget,bool selfpowered);
 extern int usb_gadget_vbus_session(usb_gadget*gadget,bool active);
 extern int usb_gadget_vbus_draw(usb_gadget*gadget,unsigned milliamps);
+/* The current a configuration declares at the gadget's speed. */
+extern unsigned usb_gadget_config_power(const usb_gadget*gadget);
 extern int usb_gadget_frame_number(usb_gadget*gadget);
 extern void usb_gadget_set_state(usb_gadget*gadget,usb_device_state state);
 extern void usb_gadget_udc_disconnect(usb_gadget*gadget);

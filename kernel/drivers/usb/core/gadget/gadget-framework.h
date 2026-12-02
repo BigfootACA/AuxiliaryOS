@@ -27,6 +27,7 @@ extern int gadget_disconnect_driver(usb_gadget*gadget,usb_gadget_driver*driver);
 extern void gadget_clear_pair_locked(usb_gadget*gadget,usb_gadget_driver*driver);
 extern int gadget_unbind_pair(usb_gadget*gadget,usb_gadget_driver*driver);
 extern usb_device_state gadget_protocol_state_locked(const usb_gadget*gadget);
+extern void gadget_draw(usb_gadget*gadget,unsigned milliamps);
 extern int gadget_record_delayed_status(usb_gadget*gadget,const usb_ctrlrequest*request);
 
 #endif

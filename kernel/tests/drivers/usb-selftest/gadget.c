@@ -35,6 +35,8 @@ typedef struct usb_gadget_test_state{
 	unsigned stops;
 	unsigned pullups;
 	unsigned disconnects;
+	unsigned draws;
+	unsigned drawn;
 	int bind_unregister_result;
 	int bind_delete_result;
 	int completion_unregister_result;
@@ -111,7 +113,15 @@ static int gadget_test_stop(usb_gadget*gadget){
 	return 0;
 }
 
+static int gadget_test_vbus_draw(usb_gadget*gadget,unsigned milliamps){
+	usb_gadget_test_state*state=gadget->controller_data;
+	state->draws++;
+	state->drawn=milliamps;
+	return 0;
+}
+
 static const usb_gadget_ops gadget_test_ops={
+	.vbus_draw=gadget_test_vbus_draw,
 	.pullup=gadget_test_pullup,
 	.udc_start=gadget_test_start,
 	.udc_stop=gadget_test_stop,
@@ -281,6 +291,25 @@ void test_gadget_framework(void){
 		usb_gadget_complete_delayed_status(&state.gadget,0)==0&&state.gadget.configuration==1&&state.gadget.state==USB_STATE_CONFIGURED,
 		"commit delayed configuration status"
 	);
+	check(state.draws&&state.drawn==USB_GADGET_CONFIG_POWER_MA,
+		"draw the declared configuration current below SuperSpeed");
+	usb_gadget_udc_suspend(&state.gadget);
+	check(state.drawn==USB_GADGET_SUSPEND_POWER_MA,"limit the draw to the suspend current");
+	usb_gadget_udc_resume(&state.gadget);
+	check(state.drawn==USB_GADGET_CONFIG_POWER_MA,"restore the configured draw on resume");
+	state.gadget.speed=USB_SPEED_SUPER;
+	state.drawn=0;
+	request=(usb_ctrlrequest){
+		.bRequestType=USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
+		.bRequest=USB_REQ_SET_CONFIGURATION,
+		.wValue=usb_cpu_to_le16(1),
+	};
+	check(
+		usb_gadget_dispatch_setup(&state.gadget,&request,response,sizeof(response),&response_length,&internal)==0&&
+		state.drawn==USB_GADGET_CONFIG_POWER_MA,
+		"draw the declared current when a SuperSpeed configuration completes at once"
+	);
+	state.gadget.speed=USB_SPEED_UNKNOWN;
 	request=(usb_ctrlrequest){
 		.bRequestType=USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
 		.bRequest=USB_REQ_SET_FEATURE,
@@ -320,6 +349,8 @@ void test_gadget_framework(void){
 		"abort delayed status when a newer SETUP packet arrives"
 	);
 	check(usb_ep_disable(&state.ep1)==0&&state.disables==1,"disable a gadget endpoint");
+	usb_gadget_udc_disconnect(&state.gadget);
+	check(!state.drawn,"drop the draw on disconnect");
 done:
 	if(usb_request)usb_ep_free_request(&state.ep1,usb_request);
 	if(driver.registered)
