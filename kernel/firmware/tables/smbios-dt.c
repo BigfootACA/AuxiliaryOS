@@ -699,9 +699,17 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const void*baselin
 	if(error&&error_size)*error=0;
 	if(status){if(error&&error_size)snprintf(error,error_size,"description %s",status==ENOENT?"does not match":"is invalid");return status;}
 	if((smbios=fdt_path_offset(dt,"/smbios"))<0)return EINVAL;
+	/* Other top-level nodes are device-class data, each naming its controllers. */
 	fdt_for_each_subnode(node,dt,0){
 		const char*name=fdt_get_name(dt,node,NULL);
-		if(node!=smbios&&strncmp(name,"match-",6)&&strcmp(name,"__symbols__"))return EINVAL;
+		int size;
+		const char*compatible;
+		if(node==smbios||!strncmp(name,"match-",6)||!strcmp(name,"__symbols__"))continue;
+		compatible=fdt_getprop(dt,node,"compatible",&size);
+		if(!string_list(compatible,size)){
+			if(error&&error_size)snprintf(error,error_size,"node %s needs a compatible list",name);
+			return EINVAL;
+		}
 	}
 	int length;
 	const fdt32_t*version=fdt_getprop(dt,smbios,"version",&length);

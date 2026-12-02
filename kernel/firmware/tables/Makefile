@@ -4,6 +4,7 @@ target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-generate.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-dt.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-source.c.o
+target-kernel-firmware-tables += $(O)/kernel/firmware/tables/machine.c.o
 target-kernel-firmware-tables += $(O)/kernel/firmware/tables/smbios-embedded.S.o
 target-flags-kernel-firmware-tables += -DOUTDIR=$(O)
 

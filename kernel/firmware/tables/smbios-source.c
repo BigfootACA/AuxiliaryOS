@@ -5,6 +5,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/firmware/smbios-dt.h>
+#include<kernel/firmware/machine.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
@@ -13,9 +14,6 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/task/sync.h>
-
-extern const uint8_t smbios_embedded_data[];
-extern const uint64_t smbios_embedded_size;
 
 static mutex source_lock=mutex_initiator("smbios");
 static bool started;
@@ -66,7 +64,7 @@ static int build_description(const void*dt,size_t size,firmware_table**out){
 }
 
 static int embedded_description(firmware_table**out){
-	const void*dt=smbios_dt_select(smbios_embedded_data,smbios_embedded_size,fdt_address);
+	const void*dt=machine_description();
 	if(!dt){*out=firmware_table_ref(original);return 0;}
 	int r=build_description(dt,fdt_totalsize(dt),out);
 	if(!r)snprintf(source,sizeof(source),"embedded%s",fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");

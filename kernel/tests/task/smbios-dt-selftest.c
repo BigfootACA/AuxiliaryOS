@@ -123,6 +123,23 @@ static void rejection_tests(void*dt){
 	check(node>=0&&!fdt_setprop_string(dt,node,"fill-from-system","manufacturer")&&build(dt,NULL,NULL,0,&result)!=0,"reject unsupported system fill");
 	node=description(dt,1,8);
 	check(node>=0&&!fdt_setprop_string(dt,node,"typo","x")&&build(dt,NULL,NULL,0,&result)!=0,"reject unknown fields");
+	static const char empty_entry[]={'x',0,0};
+	int other;
+	node=description(dt,1,8);
+	other=node>=0?fdt_add_subnode(dt,0,"bluetooth"):-1;
+	check(other>=0&&!fdt_setprop_string(dt,other,"compatible","qcom,wcn7860-bt")&&
+		!build(dt,NULL,NULL,0,&result),
+		"leave a device-class node with a compatible list to its owner");
+	free(result.data);
+	result.data=NULL;
+	node=description(dt,1,8);
+	check(node>=0&&fdt_add_subnode(dt,0,"bluetooth")>=0&&build(dt,NULL,NULL,0,&result)==EINVAL,
+		"reject a device-class node without a compatible list");
+	node=description(dt,1,8);
+	other=node>=0?fdt_add_subnode(dt,0,"bluetooth"):-1;
+	check(other>=0&&!fdt_setprop(dt,other,"compatible",empty_entry,sizeof(empty_entry))&&
+		build(dt,NULL,NULL,0,&result)==EINVAL,
+		"reject a device-class node whose compatible list has an empty entry");
 	node=description(dt,2,8);
 	check(node>=0&&!fdt_setprop_u32(dt,node,"chassis-handle",999)&&build(dt,NULL,NULL,0,&result)!=0,"reject unresolved phandles");
 	node=description(dt,1,8);

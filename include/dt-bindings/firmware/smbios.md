@@ -3,6 +3,7 @@
 Descriptions follow DSP0134 3.8/3.9 and are compiled with CPP and dtc. Each
 `data/smbios/*.dts` is one machine description, with root compatible
 `auxiliaryos,smbios-machine`. C contains no machine identification rules.
+The same descriptions also carry device data; see [machine.md](machine.md).
 The exact named-field schema, including offset, width and introduction version,
 is `kernel/firmware/tables/smbios-schema.h`. All standard types 0–46, 126 and
 127 have named representations. Packed bit fields are unsigned scalar values
