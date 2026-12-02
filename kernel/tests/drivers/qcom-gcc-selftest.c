@@ -4,6 +4,16 @@
 #include<string.h>
 #include<kernel/tests/selftest.h>
 
+typedef struct sm8650_clock_expectation{
+	const char*name;
+	uint8_t flags;
+	uint32_t halt_reg;
+}sm8650_clock_expectation;
+
+static const sm8650_clock_expectation sm8650_clock_expectations[]={
+	{"gcc_ddrss_gpu_axi_clk",QCOM_CLK_NO_DISABLE,0x71154U},
+};
+
 typedef struct qcom_gcc_parent_fixture{
 	uint8_t storage[4096];
 	fdt tree;
@@ -342,6 +352,17 @@ static int qcom_gcc_sm8650_selftest(void){
 	data.profile=profile;
 	data.dev=&dev;
 	spinlock_init(&data.lock);
+	for(unsigned expected=0;expected<ARRAY_SIZE(sm8650_clock_expectations);expected++){
+		const sm8650_clock_expectation*expect=&sm8650_clock_expectations[expected];
+		id=0;
+		while(id<profile->num_clocks&&(!profile->clocks[id].name||
+			strcmp(profile->clocks[id].name,expect->name)!=0))id++;
+		check(id<profile->num_clocks,"find the expected SM8650 clock");
+		if(id<profile->num_clocks)
+			check(profile->clocks[id].flags==expect->flags&&
+				profile->clocks[id].halt_reg==expect->halt_reg,
+				"match the Linux SM8650 clock descriptor");
+	}
 	{
 		int gcc_result=qcom_gcc_validate(&data);
 		if(gcc_result)log_error("SM8650 GCC validation failed: %s",strerror(gcc_result));
