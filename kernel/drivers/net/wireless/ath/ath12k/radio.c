@@ -239,6 +239,16 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 			error=ath12k_transport_peer(r->ar,0,r->peer.address,false,&r->peer);
 			if(!error)r->peer_created=false;
 		}
+		/* As mainline releases the channel: a vdev left started but down sends no auth frames. */
+		if(!error&&r->started){
+			struct ath12k_wmi_expect stopped={.event=0x5002,.tag=ATH12K_WMI_TAG_VDEV_STOPPED,
+				.status_offset=UINT_MAX,.minimum=4};
+			error=fixed(r,ATH12K_WMI_VDEV_STOP,ATH12K_WMI_TAG_VDEV_STOP,words,1,&stopped);
+			if(!error){
+				r->started=false;
+				r->frequency=0;
+			}
+		}
 		return error;
 	}
 	if(!r->peer_created||!r->peer.mapped||!r->started||memcmp(vif->bssid,r->peer.address,6))return ENOTCONN;
