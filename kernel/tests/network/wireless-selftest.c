@@ -537,6 +537,8 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	CHECK(!tkip_mic_failure(hw,tsc+1)&&peer->mic_reports==1&&d->mic_failure_ms==first);
 	/* A second within 60 s is reported, then the link drops and TKIP is blocked. */
 	CHECK(!tkip_mic_failure(hw,tsc+2));
+	/* A third must not postpone the disconnect or add a report. */
+	(void)tkip_mic_failure(hw,tsc+3);
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));
 	CHECK(!wireless_event(bus,"Disconnected",14));
 	CHECK(!selftest_wait_completion(&peer->mic_report_done)&&peer->mic_reports==2);

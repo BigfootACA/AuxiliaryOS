@@ -612,6 +612,9 @@ void cfg80211_michael_mic_failure(struct wireless_dev*d,const uint8_t*addr,unsig
 	if(!s||!s->enabled||s->group_cipher!=WLAN_CIPHER_SUITE_TKIP||
 		d->state!=CFG80211_ASSOCIATED||!addr||memcmp(addr,d->bss.bssid,6))
 		return;
+	/* Once triggered, later failures must not postpone the disconnect. */
+	if(s->countermeasure)
+		return;
 	uint64_t now=timer_read_milliseconds();
 	bool repeated=d->mic_failure_ms&&now-d->mic_failure_ms<60000;
 	d->mic_failure_ms=now;
