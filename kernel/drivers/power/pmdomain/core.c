@@ -236,16 +236,16 @@ static power_domain_provider*find_provider_node_locked(fdt tree,int node,device*
 	return NULL;
 }
 
-static power_domain_handle*get_index_internal(device*consumer,unsigned index,bool optional){
+static power_domain_handle*get_index_internal(device*consumer,of_node*node,unsigned index,bool optional){
 	power_domain_provider*provider;
 	power_domain_handle*handle;
 	power_domain*domain;
 	of_phandle_args args;
 	device*provider_dev;
 	int r;
-	if(unlikely(!consumer||index>INT_MAX))EPRET(EINVAL);
+	if(unlikely(!consumer||!node||index>INT_MAX))EPRET(EINVAL);
 	r=of_parse_phandle_with_args(
-		&consumer->of,"power-domains","#power-domain-cells",(int)index,&args
+		node,"power-domains","#power-domain-cells",(int)index,&args
 	);
 	if(r){
 		if(optional&&(r==ENOENT||r==ENODEV)){
@@ -285,7 +285,12 @@ static power_domain_handle*get_index_internal(device*consumer,unsigned index,boo
 }
 
 power_domain_handle*power_domain_get_index(device*consumer,unsigned index){
-	return get_index_internal(consumer,index,false);
+	return get_index_internal(consumer,consumer?&consumer->of:NULL,index,false);
+}
+
+/* For consumers whose domain is listed on another node, such as a sibling block. */
+power_domain_handle*power_domain_get_index_from_node(device*consumer,of_node*node,unsigned index){
+	return get_index_internal(consumer,node,index,false);
 }
 
 static int domain_name_index(device*consumer,const char*name,unsigned*out){
@@ -306,7 +311,7 @@ power_domain_handle*power_domain_get(device*consumer,const char*name){
 		SETERR(r);
 		return NULL;
 	}
-	return get_index_internal(consumer,index,false);
+	return get_index_internal(consumer,&consumer->of,index,false);
 }
 
 power_domain_handle*power_domain_get_optional(device*consumer,const char*name){
@@ -320,7 +325,7 @@ power_domain_handle*power_domain_get_optional(device*consumer,const char*name){
 		SETERR(r);
 		return NULL;
 	}
-	return get_index_internal(consumer,index,true);
+	return get_index_internal(consumer,&consumer->of,index,true);
 }
 
 static unsigned domain_parent_count(power_domain*domain){
@@ -690,7 +695,7 @@ int power_domain_attach_all(device*consumer){
 	);
 	if(count<0)return -count;
 	for(i=0;i<count;i++){
-		handle=get_index_internal(consumer,(unsigned)i,false);
+		handle=get_index_internal(consumer,&consumer->of,(unsigned)i,false);
 		if(!handle){
 			r=errno?:EIO;
 			goto fail;

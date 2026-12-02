@@ -20,6 +20,7 @@ typedef struct power_domain_ops power_domain_ops;
 typedef struct power_domain_provider power_domain_provider;
 typedef struct power_domain_handle power_domain_handle;
 typedef struct device_sync_provider device_sync_provider;
+typedef union of_node of_node;
 
 #define POWER_DOMAIN_MAX_PARENTS 4U
 #define POWER_DOMAIN_ALWAYS_ON BIT(0)
@@ -91,6 +92,7 @@ extern power_domain*power_domain_simple_xlate(
 );
 extern power_domain_handle*power_domain_get(device*consumer,const char*name);
 extern power_domain_handle*power_domain_get_index(device*consumer,unsigned index);
+extern power_domain_handle*power_domain_get_index_from_node(device*consumer,of_node*node,unsigned index);
 extern power_domain_handle*power_domain_get_optional(device*consumer,const char*name);
 extern void power_domain_put(power_domain_handle*handle);
 extern int power_domain_power_on(power_domain_handle*handle);
