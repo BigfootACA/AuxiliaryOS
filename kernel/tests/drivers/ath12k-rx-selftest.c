@@ -487,7 +487,7 @@ static int rx_selftest(void){
 		check(!ath12k_packet_cancel(dp->rx,p->cookie));
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
-	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<17;phase++){
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<19;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
 		check(!prepare(&ar,&dp));
@@ -525,21 +525,23 @@ static int rx_selftest(void){
 		if(phase==14)desc[7]=htole32(11U<<3);
 		if(phase==15)desc[7]=htole32(1U<<1);
 		/* RXDMA code 4: a TKIP group frame that failed Michael goes up flagged. */
-		if(phase==16){
+		if(phase>=16){
 			desc[2]=htole32(1|(4U<<19));
-			put32(p->cpu,l->msdu+120,BIT(28)|BIT(2));
+			put32(p->cpu,l->msdu+120,(phase!=17?BIT(28):0)|BIT(2));
+			/* As mainline, a Michael failure is taken whole even without first and last. */
+			if(phase==18)put32(p->cpu,l->msdu+40,0);
 			put32(p->cpu,l->mpdu+l->info2,4U<<2);
 		}
-		bool deliver=phase<2||phase==12||phase==13||phase==16;
+		bool deliver=phase<2||phase==12||phase==13||phase==16||phase==18;
 		check(!ath12k_dp_rx_poll(dp,100)&&ring->position==8&&dp->rx_posted==512);
-		check(capture.calls==deliver&&dp->rx_packets==deliver&&dp->rx_null_recovered==(deliver&&phase!=16));
+		check(capture.calls==deliver&&dp->rx_packets==deliver&&dp->rx_null_recovered==(deliver&&phase<16));
 		check(dp->rx_dropped==!deliver&&p->cookie!=old_cookie);
 		if(deliver){
-			check(capture.decrypted&&capture.cipher==(phase==16?4:6)&&capture.pn==2&&capture.key==raw);
+			check(capture.decrypted&&capture.cipher==(phase>=16?4:6)&&capture.pn==2&&capture.key==raw);
 			check(capture.frequency==2412&&capture.tid==0&&capture.data[0]==(raw?8:0x88));
 			unsigned flags=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_IV_STRIPPED|
 				IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
-			if(phase==16)
+			if(phase>=16)
 				flags|=IEEE80211_RX_MMIC_ERROR;
 			else if(!raw)
 				flags|=IEEE80211_RX_PN_VALIDATED;
@@ -549,7 +551,7 @@ static int rx_selftest(void){
 		if(phase==2||phase==11||phase==14)check(dp->rx_reo_errors[11]==1&&!dp->rx_reo_errors[0]);
 		else if(phase==3)check(dp->rx_rxdma_errors[3]==1&&!dp->rx_reo_errors[0]);
 		else if(phase==4||phase==5||phase==15)check(dp->rx_release_other==1&&!dp->rx_reo_errors[0]);
-		else if(phase==16)check(dp->rx_rxdma_errors[4]==1&&!dp->rx_reo_errors[0]);
+		else if(phase>=16)check(dp->rx_rxdma_errors[4]==1&&!dp->rx_reo_errors[0]);
 		else check(dp->rx_reo_errors[0]==1);
 		if(phase==3){
 			for(unsigned i=0;i<10;i++){

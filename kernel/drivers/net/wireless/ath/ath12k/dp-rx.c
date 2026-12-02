@@ -194,13 +194,13 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	if((r=ath12k_packet_lookup(dp->rx,cookie(desc),address(desc),&p)))return r;
 	r=ath12k_rx_decode(dp->config->rx_layout,p->cpu,dp->rx->bytes,&info);
 	if(r==EAGAIN&&!null_queue&&!mic_failure)return r;
+	/* As mainline, a Michael failure is one whole MSDU whatever first and last say. */
+	if(!r&&mic_failure&&info.mic_error)
+		info.first=info.last=true;
 	if(!r&&(null_queue||mic_failure)&&(!info.first||!info.last))r=ENOTSUP;
-	if(!r&&mic_failure){
-		if(!info.decrypted||info.cipher!=4||!info.multicast)
-			r=EBADMSG;
-		else
-			info.mic_error=true;
-	}
+	/* As mainline, the release code alone is not enough: the MSDU must carry TKIP_MIC_ERR. */
+	if(!r&&mic_failure&&!info.mic_error)
+		r=EBADMSG;
 	observe(dp,type,p,r?1:0,r);
 	if(!r){
 		dp->rx_packets++;
