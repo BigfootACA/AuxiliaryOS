@@ -90,6 +90,7 @@ static int dyndbg_selftest(void){
 	if(!r&&(dyndbg_apply("file *dyndbg-selftest.c +x",0,&changed)!=EINVAL||
 		!dyndbg_site_enabled(&dyndbg_test_site)))r=EIO;
 	if(!r&&dyndbg_apply("line 124-123 +p",0,&changed)!=EINVAL)r=EIO;
+	__atomic_store_n(&dyndbg_test_site.flags,0,__ATOMIC_RELEASE);
 	cmdline_copy(dyndbg_saved_cmdline,sizeof(dyndbg_saved_cmdline));
 	cmdline_set("dyndbg=\"file *dyndbg-selftest.c line 123 =p\"",0);
 	dyndbg_cmdline_apply();

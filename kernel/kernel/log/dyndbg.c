@@ -476,7 +476,7 @@ void dyndbg_cmdline_apply(void){
 		bool quote=false;
 		while(*line&&(!isspace((unsigned char)*line)||quote)){
 			if(*line=='"')quote=!quote;
-			if(n+1<sizeof(token))token[n++]=*line;
+			if(n+1<CMDLINE_VALUE_MAX)token[n++]=*line;
 			line++;
 		}
 		token[n]=0;
