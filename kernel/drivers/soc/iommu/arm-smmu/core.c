@@ -142,7 +142,7 @@ int smmu_qcom_configure_bypass(arm_smmu_hw*hw){
 	unsigned groups;
 	bool extended;
 	if(!hw||!hw->profile)return EINVAL;
-	if(!hw->profile->qcom||!hw->stream_match||smmu_is_adreno(hw))return 0;
+	if(!hw->profile->qcom||!hw->stream_match)return 0;
 	groups=MIN(hw->num_mapping_groups,128U);
 	extended=hw->extended_ids&&
 		(smmu_read(hw,SMMU_GR0_SCR0)&SMMU_SCR0_EXIDENABLE);

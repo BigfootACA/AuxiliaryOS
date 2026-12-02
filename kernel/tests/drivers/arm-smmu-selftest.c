@@ -967,6 +967,41 @@ static __attribute__((noinline)) int arm_smmu_qcom_bypass_selftest(void){
 	return r;
 }
 
+static __attribute__((noinline)) int arm_smmu_qcom_adreno_bypass_selftest(void){
+	arm_smmu_bypass_fixture*test=zalloc(sizeof(*test));
+	uint64_t*storage=zalloc(512U);
+	arm_smmu_stream streams[4]={0};
+	fdt tree=storage;
+	uint32_t s2cr;
+	int r=EIO,node;
+	if(!test||!storage){free(test);free(storage);return ENOMEM;}
+	if(fdt_create_empty_tree(tree,512U)||(node=fdt_add_subnode(tree,0,"smmu"))<0||
+		fdt_setprop_string(tree,node,"compatible","qcom,adreno-smmu"))goto out;
+	arm_smmu_bypass_fixture_init(test,8U,0U,4U);
+	test->dev.of=(of_node){.fdt=&tree,.node=node};
+	for(unsigned i=0;i<4U;i++)smmu_write(&test->hw,SMMU_GR0_SMR(i),SMMU_SMR_VALID);
+	if(smmu_qcom_configure_bypass(&test->hw)!=EBUSY||test->hw.qcom_bypass_quirk)goto out;
+	arm_smmu_bypass_fixture_init(test,8U,0U,4U);
+	test->dev.of=(of_node){.fdt=&tree,.node=node};
+	test->hw.streams=streams;
+	if(smmu_qcom_bypass_probe_result(&test->hw,3U,0U,SMMU_S2CR_TYPE_FAULT)||
+		!test->hw.qcom_bypass_quirk||test->hw.bypass_context_bank!=7U||
+		!test->hw.context_owned[7U]||test->hw.context_owned[0U])goto out;
+	smmu_write_default_s2cr(&test->hw,2U,false);
+	s2cr=smmu_read(&test->hw,SMMU_GR0_S2CR(2U));
+	if((s2cr&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS||(s2cr&SMMU_S2CR_CBNDX_MASK)!=7U)goto out;
+	streams[1]=(arm_smmu_stream){.id=0U,.refs=1U,.valid=true};
+	smmu_write(&test->hw,SMMU_GR0_S2CR(1U),0U);
+	smmu_unmap_stream(&test->hw,1U);
+	s2cr=smmu_read(&test->hw,SMMU_GR0_S2CR(1U));
+	if((s2cr&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS||(s2cr&SMMU_S2CR_CBNDX_MASK)!=7U)goto out;
+	r=0;
+out:
+	free(storage);
+	free(test);
+	return r;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -1014,6 +1049,8 @@ static int arm_smmu_selftest(void){
 		"Qualcomm profiles cap only sourced context-bank counts");
 	check(!arm_smmu_qcom_bypass_selftest(),
 		"Qualcomm bypass probing preserves streams and reserves only a reliable bank");
+	check(!arm_smmu_qcom_adreno_bypass_selftest(),
+		"Adreno SMMU probes the bypass quirk and never writes a bypass stream");
 	check(!attach_before_tbu(),
 		"retry retained unmap from the remaining range before optional TBU probe");
 	check(smmu_fault_status(0x400U)==0,"ignore implementation-defined non-fault FSR bits");
