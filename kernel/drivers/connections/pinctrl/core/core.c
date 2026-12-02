@@ -318,6 +318,11 @@ int pinctrl_select_state_from_node(struct device*consumer,of_node*node,const cha
 	index=fdt_stringlist_search(tree,node->node,"pinctrl-names",name);
 	if(index<0){
 		if(strcmp(name,"default")!=0)return ENOENT;
+		/*
+		 * As Linux: a node that names its states but none "default" has no
+		 * default state; only an unnamed pinctrl-0 serves as one.
+		 */
+		if(fdt_getprop(tree,node->node,"pinctrl-names",NULL))return ENOENT;
 		index=0;
 	}
 	if(snprintf(prop,sizeof(prop),"pinctrl-%d",index)>=(int)sizeof(prop))return ERANGE;
