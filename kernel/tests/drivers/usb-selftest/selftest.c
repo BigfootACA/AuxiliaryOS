@@ -149,12 +149,12 @@ static void usbdev_disconnect_pause(usb_device*udev,void*private){
 	race->disconnect_lock_held=!usbdev_test_claim_lock_available(race->fo);
 	race->disconnect_can_block=sched_can_block();
 	complete(&race->disconnect_entered);
-	for(unsigned int n=0;n<10000000U&&
+	for(unsigned int n=0;n<1000U&&
 		!__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE);n++)
-		__asm__ volatile("yield");
-	for(unsigned int n=0;n<100000000U&&
+		task_yield();
+	for(unsigned int n=0;n<1000U&&
 		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);n++)
-		__asm__ volatile("yield");
+		task_yield();
 	race->disconnect_release_blocked=
 		__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE)&&
 		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);
