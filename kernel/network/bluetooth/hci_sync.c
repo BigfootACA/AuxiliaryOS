@@ -2,6 +2,7 @@
 #include<errno.h>
 #include<kernel/bluetooth/hci_core.h>
 #include<kernel/time/timer.h>
+#include<string.h>
 
 int hci_status_errno(uint8_t status){
 	switch(status){
@@ -162,6 +163,23 @@ static int read_reply(struct hci_dev*hdev,uint16_t opcode,unsigned size,struct s
 	return r;
 }
 
+int hci_apply_public_addr_sync(struct hci_dev*hdev){
+	static const bdaddr_t none;
+	struct sk_buff*skb=NULL;
+	if(!hdev->bdaddr_default||!memcmp(&hdev->public_addr,&none,sizeof(none)))return 0;
+	if(!memcmp(&hdev->bdaddr,&hdev->public_addr,sizeof(bdaddr_t)))return 0;
+	if(!hdev->set_bdaddr)return EOPNOTSUPP;
+	int r=hdev->set_bdaddr(hdev,&hdev->public_addr);
+	if(r)return r;
+	if((r=read_reply(hdev,HCI_OP_READ_BD_ADDR,7,&skb)))return r;
+	uintn_t flags=spinlock_lock_irqsave(&hdev->lock);
+	memcpy(&hdev->bdaddr,skb->data+1,6);
+	spinlock_unlock_irqrestore(&hdev->lock,flags);
+	kfree_skb(skb);
+	if(memcmp(&hdev->bdaddr,&hdev->public_addr,sizeof(bdaddr_t)))return EIO;
+	return 0;
+}
+
 int hci_init_sync(struct hci_dev*hdev){
 	struct sk_buff*skb=NULL;
 	uint8_t mask[8];
@@ -181,6 +199,9 @@ int hci_init_sync(struct hci_dev*hdev){
 	memcpy(&hdev->bdaddr,skb->data+1,6);
 	spinlock_unlock_irqrestore(&hdev->lock,flags);
 	kfree_skb(skb);
+	/* A controller left on its placeholder address still works. */
+	if((r=hci_apply_public_addr_sync(hdev)))
+		dev_warn(&hdev->dev,"cannot set the public address: %s",strerror(r));
 	if((r=read_reply(hdev,HCI_OP_READ_BUFFER_SIZE,8,&skb)))return r;
 	hdev->acl_mtu=bt_get_le16(skb->data+1);
 	hdev->acl_pkts=bt_get_le16(skb->data+4);

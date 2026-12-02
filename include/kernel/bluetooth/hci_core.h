@@ -49,6 +49,9 @@ struct hci_dev{
 	bool le_capable,br_capable,le_scanning,inquiry;
 	bool blocked,connectable,advertising;
 	bdaddr_t bdaddr;
+	/* Replaces bdaddr when the driver reports a placeholder address. */
+	bdaddr_t public_addr;
+	bool bdaddr_default;
 	uint8_t features[8],le_features[8],hci_ver;
 	uint16_t manufacturer,acl_mtu,acl_pkts;
 	uint16_t le_mtu,le_pkts;
@@ -58,6 +61,7 @@ struct hci_dev{
 	int(*open)(struct hci_dev*hdev);
 	int(*close)(struct hci_dev*hdev);
 	int(*setup)(struct hci_dev*hdev);
+	int(*set_bdaddr)(struct hci_dev*hdev,const bdaddr_t*bdaddr);
 	/* A successful send owns skb; a failed send leaves it to the core. */
 	int(*send)(struct hci_dev*hdev,struct sk_buff*skb);
 	void(*recv_acl)(struct hci_dev*hdev,struct sk_buff*skb);
@@ -113,6 +117,8 @@ extern void hci_event_packet(struct hci_dev*hdev,struct sk_buff*skb);
 extern void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,const uint8_t*data,unsigned len);
 extern int hci_status_errno(uint8_t status);
 extern int hci_init_sync(struct hci_dev*hdev);
+extern int hci_apply_public_addr_sync(struct hci_dev*hdev);
+extern int hci_set_public_addr(struct hci_dev*hdev,const bdaddr_t*addr);
 extern int hci_conn_complete(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le);
 extern int hci_conn_complete_ext(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le,uint8_t type,uint8_t role);
 extern struct hci_conn*hci_conn_lookup_handle(struct hci_dev*hdev,uint16_t handle);
@@ -127,4 +133,5 @@ extern void hci_device_found(struct hci_dev*hdev,const bdaddr_t*addr,uint8_t add
 	int rssi,uint32_t dev_class,const uint8_t*data,unsigned length);
 extern void hci_monitor_packet(struct hci_dev*hdev,const struct sk_buff*skb,bool incoming);
 extern void ba2str(const bdaddr_t*addr,char*text);
+extern bool str2ba(const char*text,bdaddr_t*addr);
 #endif

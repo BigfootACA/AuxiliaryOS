@@ -4,6 +4,7 @@
 #include<kernel/bluetooth/hci_core.h>
 #include<kernel/bluetooth/l2cap.h>
 #include<kernel/bluetooth/smp.h>
+#include<kernel/core/of-tree.h>
 #include<stdio.h>
 
 static DEFINE_IDA(hci_ids);
@@ -23,6 +24,54 @@ static const rfkill_ops radio_ops={.set_block=set_block};
 void ba2str(const bdaddr_t*addr,char*text){
 	snprintf(text,18,"%02X:%02X:%02X:%02X:%02X:%02X",
 		addr->b[5],addr->b[4],addr->b[3],addr->b[2],addr->b[1],addr->b[0]);
+}
+
+static int hex_digit(char c){
+	if(c>='0'&&c<='9')return c-'0';
+	if(c>='a'&&c<='f')return c-'a'+10;
+	if(c>='A'&&c<='F')return c-'A'+10;
+	return -1;
+}
+
+bool str2ba(const char*text,bdaddr_t*addr){
+	bdaddr_t parsed;
+	if(!text||!addr||strlen(text)!=17)return false;
+	for(unsigned i=0;i<6;i++){
+		int high=hex_digit(text[i*3]);
+		int low=hex_digit(text[i*3+1]);
+		if(high<0||low<0)return false;
+		if(i<5&&text[i*3+2]!=':')return false;
+		parsed.b[5-i]=(uint8_t)(high<<4|low);
+	}
+	*addr=parsed;
+	return true;
+}
+
+int hci_set_public_addr(struct hci_dev*hdev,const bdaddr_t*addr){
+	static const bdaddr_t none;
+	if(!hdev||!addr||!memcmp(addr,&none,sizeof(none)))return EINVAL;
+	int r=mutex_lock(&hdev->req_lock);
+	if(r)return r;
+	hdev->public_addr=*addr;
+	if(hdev->powered)r=hci_apply_public_addr_sync(hdev);
+	if(!r)r=hci_bus_update(hdev);
+	mutex_unlock(&hdev->req_lock);
+	return r;
+}
+
+/* Like Linux, an all-zero local-bd-address is a slot the bootloader left unfilled. */
+static void public_addr_property(struct hci_dev*hdev){
+	#if defined(HAVE_of_node)
+	static const bdaddr_t none;
+	int length=0;
+	const void*value;
+	if(!hdev->dev.parent)return;
+	value=of_get_property(&hdev->dev.parent->of,"local-bd-address",&length);
+	if(!value||length!=(int)sizeof(bdaddr_t)||!memcmp(value,&none,sizeof(none)))return;
+	memcpy(&hdev->public_addr,value,sizeof(bdaddr_t));
+	#else
+	(void)hdev;
+	#endif
 }
 
 static void rx_work(work_struct*work){
@@ -77,6 +126,7 @@ void hci_free_dev(struct hci_dev*hdev){if(hdev)kref_put(&hdev->ref,hci_release);
 int hci_register_dev(struct hci_dev*hdev){
 	int r;
 	if(!hdev||!hdev->send||hdev->registered)return EINVAL;
+	public_addr_property(hdev);
 	r=ida_alloc(&hci_ids,GFP_KERNEL);
 	if(r<0)return -r;
 	hdev->id=r;
