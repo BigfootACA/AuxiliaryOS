@@ -153,14 +153,14 @@ typedef struct reg_init_data{
 
 /*
  * The vendor display driver's table for the downstream binding: boost and
- * dimming setup, then the LED strings (CFGD bits 6:3); the enable bit and
- * the level follow the brightness, as in Linux.
+ * dimming setup, then CFGD bits 6:0 as it leaves them (LED strings on, bits
+ * 2:0 clear); the enable bit and the level follow the brightness, as in Linux.
  */
 static const reg_init_data aw99706_downstream_tbl[]={
 	{AW99706_CFGC_REG,0xff,0x48},
 	{AW99706_CFG6_REG,0xff,0x99},
 	{AW99706_CFG7_REG,0xff,0x05},
-	{AW99706_CFGD_REG,0x78,0x78},
+	{AW99706_CFGD_REG,0x7f,0x78},
 };
 
 typedef struct aw99706_device{
