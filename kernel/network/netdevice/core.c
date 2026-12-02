@@ -270,7 +270,7 @@ int netdev_register(net_device*dev){
 
 int netdev_unregister(net_device*dev){
 	net_device**at;
-	bool stop,drop_loopback=false;
+	bool stop,drop_loopback=false,was_running;
 	uintn_t dev_flags,tx_flags,registry_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
@@ -286,11 +286,13 @@ int netdev_unregister(net_device*dev){
 	}
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	stop=has_bit(dev->flags,NETDEV_F_UP)||dev->stop_pending;
+	was_running=has_bit(dev->flags,NETDEV_F_RUNNING);
 	dev->tx_blocked=true;
 	dev->tx_stopped=true;
 	dev->rx_blocked=true;
 	dev->stop_pending=stop;
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
+	if(was_running)(void)schedule_work(&dev->carrier_work);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	(void)wait_queue_wake_all(&dev->tx_ready_wait);
@@ -313,7 +315,6 @@ int netdev_unregister(net_device*dev){
 		/* The driver may have stopped only part of its machinery.  Keep the
 		 * device published and retain the registry reference so its owner can
 		 * retry without either a dangling private area or a false UP state. */
-		bool was_running;
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
 		dev->stop_pending=true;
 		was_running=has_bit(dev->flags,NETDEV_F_RUNNING);

@@ -40,6 +40,7 @@ typedef struct netdev_test_state{
 	unsigned retry_eagain;
 	unsigned received;
 	int remove_result;
+	int stop_error;
 	bool removed;
 	size_t transmitted_length;
 	uint8_t transmitted_packet[ETH_ZLEN];
@@ -79,8 +80,9 @@ static int netdev_test_open(net_device*dev){
 }
 
 static int netdev_test_stop(net_device*dev){
-	((netdev_test_state*)netdev_priv(dev))->stopped++;
-	return 0;
+	netdev_test_state*state=netdev_priv(dev);
+	state->stopped++;
+	return state->stop_error;
 }
 
 static int netdev_test_xmit(
@@ -683,6 +685,25 @@ int network_selftest_netdevice(void){
 		);
 		(void)flush_workqueue(system_wq);
 		state->carrier_changes=0;
+		state->stop_error=EIO;
+		check(
+			netdev_unregister(dev)==EIO&&dev->registered&&
+			!(dev->flags&NETDEV_F_RUNNING),
+			"retain an interface whose stop fails"
+		);
+		(void)flush_workqueue(system_wq);
+		check(
+			state->carrier_changes==1,
+			"notify carrier off when unregister stop fails"
+		);
+		state->stop_error=0;
+		state->carrier_changes=0;
+		check(
+			netdev_set_carrier(dev,true)==0,
+			"restore carrier after failed unregister"
+		);
+		(void)flush_workqueue(system_wq);
+		state->carrier_changes=0;
 		check(
 			net_packet_handler_unregister(&handler)==0,
 			"unregister a receive protocol"
@@ -706,7 +727,7 @@ int network_selftest_netdevice(void){
 			"leave no carrier work queued after removing an interface"
 		);
 		check(
-			state->stopped==2,
+			state->stopped==3,
 			"unregister and stop an interface"
 		);
 		check(
