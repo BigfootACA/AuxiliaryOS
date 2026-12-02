@@ -2,6 +2,8 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/window-client.h>
+#include<gui/lvgl-material.h>
+#include<gui/shell-prefs.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<string.h>
@@ -332,6 +334,65 @@ static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){
 		"rotary scrolling does not change the focused row");
 }
 
+/* Renders the window and reads the pixel just inside the bottom edge of row. */
+static bool ring_inside_bottom(aux_lv_window*window,lv_obj_t*row){
+	lv_area_t area;
+	uint32_t pixel,ring;
+	int32_t x,y;
+	lv_obj_get_coords(row,&area);
+	x=(area.x1+area.x2)/2;
+	y=area.y2-1;
+	lv_refr_now(aux_lv_window_display(window));
+	if(!mock.pixels||x<0||y<0||x>=TEST_WIDTH||y>=TEST_HEIGHT)
+		return false;
+	pixel=((const uint32_t*)mock.pixels)[(size_t)y*TEST_WIDTH+(size_t)x]&0xffffffU;
+	ring=lv_color_to_u32(lv_obj_get_style_outline_color(row,LV_PART_MAIN))&0xffffffU;
+	return pixel==ring;
+}
+
+/*
+ * A full-width row's key focus ring sits inside it: outside, the list clips
+ * it and the next row paints over its lower edge.
+ */
+static void test_material_row_ring(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*list,*drawer,*rows[3],*items[3];
+	/* Rows earlier cases left on the screen would join the focus order. */
+	lv_obj_clean(screen);
+	aux_m3_theme_init(aux_lv_window_display(window),SHELL_PREFS_THEME_LIGHT);
+	list=aux_m3_list(screen);
+	lv_obj_set_size(list,TEST_WIDTH,TEST_HEIGHT);
+	for(unsigned index=0;index<3;index++)
+	{
+		rows[index]=aux_m3_list_item(list,NULL,"Row",NULL);
+		/* As in an app, the click handler makes the row a control. */
+		lv_obj_add_event_cb(rows[index],clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)UINT32_MAX);
+	}
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(rows[0]);
+	press_key(window,KEY_TAB);
+	check(lv_group_get_focused(group)==rows[1]&&lv_obj_has_state(rows[1],LV_STATE_FOCUS_KEY),
+		"Tab moves key focus to the next list row");
+	check(ring_inside_bottom(window,rows[1]),
+		"a key-focused list row shows its ring where the next row cannot cover it");
+	lv_obj_delete(list);
+	drawer=aux_m3_nav_drawer(screen);
+	lv_obj_set_size(drawer,TEST_WIDTH,TEST_HEIGHT);
+	for(unsigned index=0;index<3;index++)
+	{
+		items[index]=aux_m3_nav_drawer_item(drawer,NULL,"Item");
+		lv_obj_add_event_cb(items[index],clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)UINT32_MAX);
+	}
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(items[0]);
+	press_key(window,KEY_TAB);
+	check(lv_group_get_focused(group)==items[1]&&lv_obj_has_state(items[1],LV_STATE_FOCUS_KEY),
+		"Tab moves key focus to the next drawer row");
+	check(ring_inside_bottom(window,items[1]),
+		"a key-focused drawer row shows its ring inside its own bounds");
+	lv_obj_delete(drawer);
+}
+
 /* Arrow focus into a table lands on a row, which the theme draws only for key focus. */
 static void test_table_key_focus(aux_lv_window*window,lv_group_t*group){
 	lv_obj_t*screen=aux_lv_window_screen(window);
@@ -384,6 +445,7 @@ int main(void){
 		test_spatial_focus(window,group);
 		test_gamepad(window,group);
 		test_activation(window,group);
+		test_material_row_ring(window,group);
 		test_table_key_focus(window,group);
 	}
 	if(group)test_focus_visibility(window,group);

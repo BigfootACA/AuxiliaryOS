@@ -546,6 +546,14 @@ static void aux_m3_styles_build(const aux_m3_scheme*c){
 	lv_style_set_outline_color(&s->focus_ring,c->secondary);
 	lv_style_set_outline_pad(&s->focus_ring,aux_m3_dp(2));
 	lv_style_set_outline_opa(&s->focus_ring,LV_OPA_COVER);
+	/*
+	 * Full-width rows: the parent clips an outside ring and the next row
+	 * paints over it, so draw the same ring inside the row.
+	 */
+	lv_style_set_outline_width(&s->focus_ring_inset,aux_m3_dp(3));
+	lv_style_set_outline_color(&s->focus_ring_inset,c->secondary);
+	lv_style_set_outline_pad(&s->focus_ring_inset,-aux_m3_dp(3));
+	lv_style_set_outline_opa(&s->focus_ring_inset,LV_OPA_COVER);
 
 	aux_m3_styles_buttons(s,c);
 	aux_m3_styles_controls(s,c);

@@ -433,7 +433,7 @@ lv_obj_t*aux_m3_list_item(
 	lv_obj_add_style(item,&s->item,0);
 	lv_obj_add_style(item,&s->state_layer,LV_STATE_PRESSED);
 	lv_obj_add_style(item,&s->item_selected,LV_STATE_CHECKED);
-	lv_obj_add_style(item,&s->focus_ring,LV_STATE_FOCUS_KEY);
+	lv_obj_add_style(item,&s->focus_ring_inset,LV_STATE_FOCUS_KEY);
 	lv_obj_set_size(item,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(item,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(item,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
@@ -626,7 +626,7 @@ lv_obj_t*aux_m3_nav_drawer_item(lv_obj_t*drawer,const char*icon,const char*label
 	lv_obj_add_style(item,&s->drawer_item,0);
 	lv_obj_add_style(item,&s->state_layer,LV_STATE_PRESSED);
 	lv_obj_add_style(item,&s->drawer_item_selected,LV_STATE_CHECKED);
-	lv_obj_add_style(item,&s->focus_ring,LV_STATE_FOCUS_KEY);
+	lv_obj_add_style(item,&s->focus_ring_inset,LV_STATE_FOCUS_KEY);
 	lv_obj_set_width(item,LV_PCT(100));
 	lv_obj_set_flex_flow(item,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(item,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);

@@ -19,6 +19,7 @@ typedef struct aux_m3_styles{
 	lv_style_t state_layer;
 	lv_style_t state_layer_primary;
 	lv_style_t focus_ring;
+	lv_style_t focus_ring_inset;
 	lv_style_t button;
 	lv_style_t button_checked;
 	lv_style_t button_disabled;
