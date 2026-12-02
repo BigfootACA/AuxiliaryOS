@@ -239,6 +239,34 @@ static void noexec_mapping(int fd,const char*path){
 	unlinkat(fd,"noexec",AT_REMOVEDIR);
 }
 
+static bool open_own_link(int fd){
+	return can_open(fd,"protected/foreign",O_RDONLY);
+}
+
+static void protected_links(int fd){
+	bool ready=!mkdirat(fd,"protected",0700)&&make_file(fd,"outside")&&
+		!fchmodat(fd,"outside",0644,0)&&!fchownat(fd,"protected",1001,1001,0)&&
+		!fchmodat(fd,"protected",01777,0)&&!symlinkat("../outside",fd,"protected/foreign")&&
+		!fchownat(fd,"protected/foreign",1000,1000,AT_SYMLINK_NOFOLLOW)&&
+		!symlinkat("../outside",fd,"protected/dir-owner")&&
+		!fchownat(fd,"protected/dir-owner",1001,1001,AT_SYMLINK_NOFOLLOW)&&
+		!symlinkat("..",fd,"protected/intermediate")&&
+		!fchownat(fd,"protected/intermediate",1000,1000,AT_SYMLINK_NOFOLLOW);
+	ktest_check(ready,"protected symlink fixtures");
+	if(ready){
+		ktest_check(open_denied(fd,"protected/foreign",O_RDONLY,EACCES)&&
+			can_open(fd,"protected/foreign",O_PATH|O_NOFOLLOW),"protected links deny following even with DAC override");
+		ktest_check(with_caps(fd,1000,0,open_own_link)&&can_open(fd,"protected/dir-owner",O_RDONLY),
+			"the link owner and links owned by the directory owner are allowed");
+		ktest_check(can_open(fd,"protected/intermediate/outside",O_RDONLY),"intermediate links retain Linux traversal behavior");
+	}
+	unlinkat(fd,"protected/foreign",0);
+	unlinkat(fd,"protected/dir-owner",0);
+	unlinkat(fd,"protected/intermediate",0);
+	unlinkat(fd,"protected",AT_REMOVEDIR);
+	unlinkat(fd,"outside",0);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -251,6 +279,7 @@ void test_vfs_parity(void){
 	capabilities(fd);
 	rename_flags(fd);
 	noexec_mapping(fd,path);
+	protected_links(fd);
 	close(fd);
 	rmdir(path);
 }

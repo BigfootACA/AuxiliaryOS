@@ -132,6 +132,25 @@ static bool file_beneath_root(file*root,file*fo){
 	return false;
 }
 
+#ifdef CONFIG_PROTECTED_SYMLINKS
+static int may_follow_link(file*dir,file*link){
+	file_perm parent,perm;
+	unsigned sticky=S_ISVTX|S_IWOTH;
+	int r=file_get_perm(dir,&parent);
+	if(r)return r;
+	if((parent.mode&sticky)==sticky){
+		r=file_get_perm(link,&perm);
+		if(!r){
+			task*t=task_current();
+			if(perm.uid!=(t?t->euid:0)&&perm.uid!=parent.uid)r=EACCES;
+			file_perm_fini(&perm);
+		}
+	}
+	file_perm_fini(&parent);
+	return r;
+}
+#endif
+
 /*
  * One component, made when it is not there and flag says FILE_CREATE, which
  * *created then says, if given.
@@ -288,6 +307,9 @@ static int resolve(
 			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
 		);
 		if(unlikely(r!=0))goto fail;
+#ifdef CONFIG_PROTECTED_SYMLINKS
+		if(next->type==FILE_SYMLINK&&!*p&&follow&&(r=may_follow_link(cur,next)))goto fail;
+#endif
 		if(next->type==FILE_SYMLINK&&(file_mount_flags(next)&MS_NOSYMFOLLOW)&&follow){
 			r=SETERR(ELOOP);
 			goto fail;

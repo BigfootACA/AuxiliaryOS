@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 menu "Filesystems"
 
+config PROTECTED_SYMLINKS
+	bool "Protect symlink following in sticky directories"
+	default y
+	help
+	  Restrict following a final symlink in a world-writable sticky directory
+	  unless its owner also owns the directory or is following the link.
+
 config FAT_FS
 	bool "FAT filesystem"
 	default y if FULL
