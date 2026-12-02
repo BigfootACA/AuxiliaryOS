@@ -386,14 +386,14 @@ static int broken_wait_selftest(void){
 	check(irq_transport->queue!=NULL,"create production virtio-blk IRQ queue");
 	if(irq_transport->queue){
 		if(!broken_wait_vblk_irq_case(irq_transport,&failed,&passed))free(irq_transport);
-		else irq_transport=NULL;
+		irq_transport=NULL;
 	}
 	broken_wait_transport_init(poll_transport,2);
 	poll_transport->queue=virtio_queue_create(&poll_transport->vdev,0,8);
 	check(poll_transport->queue!=NULL,"create production virtio-blk polling queue");
 	if(poll_transport->queue){
 		if(!broken_wait_vblk_poll_case(poll_transport,&failed,&passed))free(poll_transport);
-		else poll_transport=NULL;
+		poll_transport=NULL;
 	}
 block_done:
 	if(irq_transport)free(irq_transport);
