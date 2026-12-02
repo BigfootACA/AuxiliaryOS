@@ -87,6 +87,7 @@ void ath12k_pci_diagnose(struct ath12k_pci*ar){
 		s.mhi[4],s.mhi[5],s.mhi[6],s.mhi[7],s.mhi[8],s.mhi[9],s.mhi[10],s.mhi[11],s.mapped);
 	dev_debug(ar->mhi.cntrl_dev,"ath12k BHIe raw: TX address %08x/%08x size 0x%x DB 0x%08x status 0x%08x RX status 0x%08x",
 		s.mhi[13],s.mhi[12],s.mhi[14],s.mhi[15],s.mhi[16],s.mhi[17]);
+	mhi_debug_state(&ar->mhi);
 	device*dev=ar->mhi.cntrl_dev;
 	const iommu_domain*domain=iommu_device_domain(dev);
 	if(domain){
