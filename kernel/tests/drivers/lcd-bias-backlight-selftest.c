@@ -58,6 +58,7 @@ typedef struct bias_fixture{
 	pinctrl_dev*pins;
 	i2c_client clients[CHIPS];
 	i2c_client late;
+	i2c_client probing;
 	uint8_t regs[CHIPS][256];
 	uint8_t positions[CHIPS];
 	write_entry log[64];
@@ -182,6 +183,26 @@ static int dsi_fixture_build(fdt tree){
 	return 0;
 }
 
+/* What a client sees of itself from inside its own probe. */
+static int probe_saw=EINVAL;
+
+static int self_check_probe(i2c_client*client,const i2c_device_id*id){
+	(void)id;
+	probe_saw=i2c_client_probe_settled(&client->of_node);
+	return ENODEV;
+}
+
+static const of_match self_check_matches[]={
+	{"lcd-bias-model,self-check",NULL},
+	{NULL,NULL},
+};
+
+static i2c_driver self_check_driver={
+	.name="lcd-bias-model-self-check",
+	.of_match_table=self_check_matches,
+	.probe=self_check_probe,
+};
+
 /*
  * Status values of one size: the cases switch a bias in place, since growing
  * or shrinking the tree would move the nodes the registered clients cached.
@@ -222,6 +243,8 @@ static int fixture_init(bias_fixture*f){
 		if(name_pin_states(f->tree,node,i==WAITING_BIAS?20:10))return EIO;
 		if(i==WAITING_BIAS&&set_status(f->tree,node,STATUS_OKAY))return EIO;
 	}
+	node=fdt_add_subnode(f->tree,bus,"self-check@42");
+	if(node<0||fdt_setprop_string(f->tree,node,"compatible","lcd-bias-model,self-check"))return EIO;
 	/* A bias whose client is not there yet: its adapter has not probed. */
 	node=fdt_add_subnode(f->tree,bus,"bias@40");
 	if(node<0||fdt_setprop_string(f->tree,node,"compatible","bias"))return EIO;
@@ -320,9 +343,23 @@ static int register_late(bias_fixture*f){
 	return i2c_register_client(&f->late);
 }
 
-/* New API: green only. */
+/*
+ * New API: green only. A client is published and bound under separate holds
+ * of the core lock; it counts as settling from the first until its bind
+ * attempt is over, so no caller can see it settled before its probe ran.
+ */
 static void settled_cases(bias_fixture*f){
 	of_node node=late_node(f);
+	int r;
+	probe_saw=EINVAL;
+	r=i2c_register_driver(&self_check_driver);
+	f->probing.adapter=&f->adapter;
+	f->probing.addr=0x42;
+	f->probing.of_node=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/self-check@42")};
+	strlcpy(f->probing.name,"lcd-bias-model-self-check",sizeof(f->probing.name));
+	if(!r)r=i2c_register_client(&f->probing);
+	check(!r&&probe_saw==EPROBE_DEFER,"a client inside its own probe has not settled");
+	check(!r&&!i2c_client_probe_settled(&f->probing.of_node),"after its bind attempt the client has settled");
 	check(i2c_client_probe_settled(&node)==EPROBE_DEFER,"a node without a client has not settled");
 	check(!i2c_client_probe_settled(&f->clients[BIAS].of_node),"a bound client has settled");
 	check(!i2c_client_probe_settled(&f->clients[OTHER_BIAS].of_node),"a client its driver declined has settled");
@@ -382,6 +419,14 @@ static void dsi_cases(bias_fixture*f){
 
 static int fixture_cleanup(bias_fixture*f){
 	int r;
+	if(f->probing.registered){
+		r=i2c_unregister_client(&f->probing);
+		if(r)return r;
+	}
+	if(self_check_driver.registered){
+		r=i2c_unregister_driver(&self_check_driver);
+		if(r)return r;
+	}
 	if(f->late.registered){
 		r=i2c_unregister_client(&f->late);
 		if(r)return r;

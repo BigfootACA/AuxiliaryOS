@@ -497,9 +497,13 @@ int i2c_register_client(i2c_client*client){
 	client->next=clients;
 	clients=client;
 	client->registered=true;
+	client->settling=true;
 	spinlock_unlock(&i2c_lock);
 	i2c_bus_clients_changed(client->adapter);
 	i2c_bind_client(client);
+	spinlock_lock(&i2c_lock);
+	client->settling=false;
+	spinlock_unlock(&i2c_lock);
 	return 0;
 }
 

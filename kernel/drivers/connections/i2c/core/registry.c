@@ -104,7 +104,7 @@ int i2c_client_probe_settled(const of_node*node){
 		if(!client->registered)continue;
 		if(client->of_node.fdt!=node->fdt)continue;
 		if(client->of_node.node!=node->node)continue;
-		if(!client->probing&&!client->deferred)r=0;
+		if(!client->settling&&!client->probing&&!client->deferred)r=0;
 		break;
 	}
 	spinlock_unlock(&i2c_lock);

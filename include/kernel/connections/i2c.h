@@ -97,6 +97,8 @@ struct i2c_client{
 	bool probing;
 	bool allocated;
 	bool deferred;
+	/* Published, but its first bind attempt has not finished. */
+	bool settling;
 };
 #define HAVE_i2c_client
 
