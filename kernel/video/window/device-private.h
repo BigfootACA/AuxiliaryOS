@@ -26,7 +26,7 @@
 #define WINDOW_BUS_PREFIX "/kernel/window/"
 #define WINDOW_BUS_PATH_MAX 32U
 /* How many methods an output serves; see device-bus.c. */
-#define WINDOW_BUS_METHOD_MAX 56U
+#define WINDOW_BUS_METHOD_MAX 64U
 
 typedef struct window_device window_device;
 typedef struct window_client window_client;

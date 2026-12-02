@@ -146,7 +146,6 @@ struct window_seat_source{
 	int64_t touchpad_tap_y[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	uint64_t touchpad_tap_start_ms;
 	uint64_t next_contact_generation;
-	uint64_t source_instance;
 	uint64_t source_generation;
 	int absolute_x;
 	int absolute_y;
@@ -205,7 +204,6 @@ struct window_seat{
 	uint64_t next_serial;
 	uint64_t next_source_instance;
 	uint64_t next_gesture;
-	uint64_t next_source_instance;
 	uint64_t next_source_generation;
 	uint64_t focus_generation;
 	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */

@@ -29,7 +29,7 @@
 #include"device-private.h"
 #include"seat-private.h"
 
-_Static_assert(sizeof(struct window_event)==144,"window event layout");
+_Static_assert(sizeof(struct window_event)==152,"window event layout");
 _Static_assert(sizeof(struct window_event_input)==120,"window input event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
@@ -553,8 +553,8 @@ bool window_client_queue_event_data_checked(
 		client->event_overflow=false;
 		client->events[0]=event;
 		client->event_count=1;
+		window_client_schedule_events_locked(client);
 		spinlock_unlock(&client->event_lock);
-		window_client_schedule_events(client);
 		return true;
 	}
 	if(client->event_count){
