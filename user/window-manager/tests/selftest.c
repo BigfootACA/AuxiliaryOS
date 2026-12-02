@@ -515,6 +515,7 @@ static int wm_mock_window_answer(
 static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	wm_action_mock*mock=fake->hook_opaque;
 	wm_action_record*record;
+	const gui_window_manager_window*window;
 	ipcbus_writer*writer;
 	const char*value_key;
 	uint32_t id;
@@ -597,6 +598,56 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerRelease"))return 0;
+	if(!strcmp(method,"ManagerWindow")){
+		uint32_t id=(uint32_t)wm_mock_number(args,"id");
+		bool visible,focused,manager;
+		if(!mock->windows_valid||
+			(id!=mock->client.id&&id!=mock->frame.id)){errno=ENOENT;return -1;}
+		window=id==mock->client.id?&mock->client:&mock->frame;
+		writer=gui_window_answer_begin(answer);
+		wm_test_put_int(writer,"index",window->index);
+		wm_test_put_int(writer,"id",window->id);
+		wm_test_put_int(writer,"desktop",window->desktop_id);
+		wm_test_put_int(writer,"pid",window->owner_pid);
+		wm_test_put_int(writer,"uid",window->owner_uid);
+		wm_test_put_int(writer,"gid",window->owner_gid);
+		wm_test_put_int(writer,"x",window->x);
+		wm_test_put_int(writer,"y",window->y);
+		wm_test_put_int(writer,"z",window->z);
+		wm_test_put_int(writer,"width",window->width);
+		wm_test_put_int(writer,"height",window->height);
+		wm_test_put_int(writer,"border",window->border_width);
+		wm_test_put_int(writer,"format",window->format);
+		wm_test_put_int(writer,"opacity",window->opacity);
+		wm_test_put_int(writer,"capabilities",7);
+		wm_test_put_int(writer,"generation",(int64_t)window->generation);
+		wm_test_put_int(writer,"frame",(int64_t)window->frame);
+		ipcbus_write_key(writer,"title");
+		ipcbus_write_string(writer,window->title);
+		visible=(window->flags&WINDOW_STATE_VISIBLE)!=0;
+		focused=(window->flags&WINDOW_STATE_FOCUSED)!=0;
+		manager=(window->flags&WINDOW_STATE_MANAGER)!=0;
+		wm_test_put_bool(writer,"visible",visible);
+		wm_test_put_bool(writer,"focused",focused);
+		wm_test_put_bool(writer,"manager",manager);
+		ipcbus_write_key(writer,"GestureExclusion");ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
+		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"requestedRects");ipcbus_write_blob(writer,NULL,0);
+		ipcbus_write_key(writer,"effectiveRects");ipcbus_write_blob(writer,NULL,0);
+		ipcbus_write_map_end(writer);
+		ipcbus_write_key(writer,"Navigation");ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
+		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"mode");ipcbus_write_string(writer,"buttons");
+		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,false);
+		ipcbus_write_map_end(writer);
+		return gui_window_answer_finish(answer);
+	}
 	if(!strcmp(method,"ManagerGestureRegions")){
 		const void*blob;
 		size_t length=0;
@@ -3354,7 +3405,7 @@ static void test_replayed_touch_activity(void){
 	wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.flags=WINDOW_EVENT_GLOBAL|UINT32_C(0x00000020),
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_GESTURE_REPLAY,
 		.window_id=WINDOW_UAPI_ID_AUTO,
 		.input={.timestamp_ms=77,.global_x=400,.global_y=400,
 			.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN},
