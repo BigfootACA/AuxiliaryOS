@@ -163,6 +163,17 @@ static void mca_state_change(bool online,void*private){
 	complete(&mca->event);
 }
 
+/* A new grant reruns setup with it; this runs locked and must not sleep. */
+void mca_usb_grant(power_supply*psy,unsigned milliamps){
+	qcom_pmic_glink_mca*mca=power_supply_get_drvdata(psy);
+	if(!mca)return;
+	uintn_t flags=spinlock_lock_irqsave(&mca->state_lock);
+	mca->usb_grant_ma=milliamps;
+	if(mca->online&&!mca->stopping)mca->setup_pending=true;
+	spinlock_unlock_irqrestore(&mca->state_lock,flags);
+	complete(&mca->event);
+}
+
 qcom_pmic_glink_mca*qcom_pmic_glink_mca_register(qcom_pmic_glink*glink,device*dev){
 	qcom_pmic_glink_mca*mca;
 	int r;
@@ -171,6 +182,7 @@ qcom_pmic_glink_mca*qcom_pmic_glink_mca_register(qcom_pmic_glink*glink,device*de
 	mca->dev=dev;
 	mca->glink=glink;
 	mca->input_current_ma=MCA_DEFAULT_INPUT_CURRENT_MA;
+	mca->usb_grant_ma=power_supply_usb_grant_get();
 	mca->desc=(power_supply_desc){
 		.name="mca-usb",
 		.type=POWER_SUPPLY_TYPE_USB,
@@ -179,6 +191,7 @@ qcom_pmic_glink_mca*qcom_pmic_glink_mca_register(qcom_pmic_glink*glink,device*de
 		.get_property=mca_get_property,
 		.set_property=mca_set_property,
 		.property_is_writeable=mca_property_is_writeable,
+		.usb_grant=mca_usb_grant,
 	};
 	mutex_init(&mca->request_lock,"xiaomi-mca-request");
 	completion_init(&mca->response,"xiaomi-mca-response");

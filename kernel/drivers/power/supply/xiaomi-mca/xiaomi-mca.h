@@ -53,6 +53,10 @@
 #define MCA_DEFAULT_INPUT_CURRENT_MA 500U
 /* BC1.2 allows 1.5 A from dedicated and charging downstream ports. */
 #define MCA_BC12_INPUT_CURRENT_MA    1500U
+/* USB 2.0 7.2.1: one unit load before the host configures the device. */
+#define MCA_UNIT_LOAD_INPUT_CURRENT_MA 100U
+/* A configured USB 3 standard port may grant up to 900 mA. */
+#define MCA_SDP_MAX_INPUT_CURRENT_MA 900U
 #define MCA_POWER_LIMIT_MW           20000U
 #define MCA_BUDGET_REF_VOLT_MV       4000U
 #define MCA_RECHARGE_HYST_MV         80U
@@ -128,6 +132,10 @@ struct qcom_pmic_glink_mca{
 	uint32_t pending_opcode;
 	uint32_t firmware_code;
 	uint32_t input_current_ma;
+	/* The bus current the USB host granted, under state_lock. */
+	unsigned usb_grant_ma;
+	/* Selftests answer MCA properties here instead of GLINK. */
+	int(*test_xfer)(qcom_pmic_glink_mca*mca,uint32_t opcode,uint32_t property,void*value,size_t length);
 	uint32_t source_current_ma;
 	uint32_t source_volt_mv;
 	uint64_t generation;
@@ -152,6 +160,8 @@ extern uint32_t mca_get_le32(const void*pointer);
 extern int mca_write_u32(qcom_pmic_glink_mca*mca,uint32_t property,uint32_t value);
 extern void mca_monitor(qcom_pmic_glink_mca*mca);
 extern bool mca_setup(qcom_pmic_glink_mca*mca);
+extern uint32_t mca_type_input_current(uint32_t type,unsigned grant);
+extern void mca_usb_grant(power_supply*psy,unsigned milliamps);
 extern int mca_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value);
 extern void mca_reverse_off(qcom_pmic_glink_mca*mca);
 extern void mca_apply_reverse(qcom_pmic_glink_mca*mca,bool online);

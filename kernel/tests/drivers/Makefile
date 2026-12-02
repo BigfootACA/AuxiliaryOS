@@ -327,6 +327,7 @@ endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-serial-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-firmware-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-selftest.c.o
+target-kernel-tests-drivers += $(if $(filter y,$(CONFIG_QCOM_SOC) $(CONFIG_CHARGER_MCA) $(CONFIG_CHARGER_SC96231)),$(O)/kernel/tests/drivers/xiaomi-mca-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
 ifeq ($(CONFIG_DISPLAY_ADRENO),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-selftest.c.o
