@@ -88,3 +88,25 @@ i2c_client*i2c_find_client(i2c_adapter*adap,uint16_t addr){
 	spinlock_unlock(&i2c_lock);
 	return ret;
 }
+
+/*
+ * Whether the client a tree node describes has finished probing, bound or not.
+ * A consumer that depends on a chip by tree relationship instead of a phandle
+ * waits on this, as Linux fw_devlink waits on a supplier. A client is created
+ * and probed when its adapter registers, so none yet means not settled.
+ */
+int i2c_client_probe_settled(const of_node*node){
+	i2c_client*client;
+	int r=EPROBE_DEFER;
+	if(unlikely(!node))return EINVAL;
+	spinlock_lock(&i2c_lock);
+	for(client=clients;client;client=client->next){
+		if(!client->registered)continue;
+		if(client->of_node.fdt!=node->fdt)continue;
+		if(client->of_node.node!=node->node)continue;
+		if(!client->probing&&!client->deferred)r=0;
+		break;
+	}
+	spinlock_unlock(&i2c_lock);
+	return r;
+}

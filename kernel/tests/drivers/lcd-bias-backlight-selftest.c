@@ -55,6 +55,7 @@ typedef struct bias_fixture{
 	device pins_dev;
 	pinctrl_dev*pins;
 	i2c_client clients[CHIPS];
+	i2c_client late;
 	uint8_t regs[CHIPS][256];
 	uint8_t positions[CHIPS];
 	write_entry log[64];
@@ -175,6 +176,10 @@ static int fixture_init(bias_fixture*f){
 		if(strcmp(chip_compatibles[i],"bias"))continue;
 		if(name_pin_states(f->tree,node,10))return EIO;
 	}
+	/* A bias whose client is not there yet: its adapter has not probed. */
+	node=fdt_add_subnode(f->tree,bus,"bias@40");
+	if(node<0||fdt_setprop_string(f->tree,node,"compatible","bias"))return EIO;
+	if(fdt_setprop_u32(f->tree,node,"reg",0x40))return EIO;
 	f->regs[BIAS][0x04]=0x01;
 	f->regs[OTHER_BIAS][0x04]=0x02;
 	f->regs[OTHER_BIAS][0x02]=0xf1;
@@ -253,8 +258,24 @@ static void backlight_cases(bias_fixture*f){
 	check(f->clients[OTHER_BACKLIGHT].driver==NULL&&!writes_to(f,OTHER_BACKLIGHT),"another chip at a backlight node is left unbound and unwritten");
 }
 
+static of_node late_node(bias_fixture*f){
+	return (of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/bias@40")};
+}
+
+/* New API: green only. */
+static void settled_cases(bias_fixture*f){
+	of_node node=late_node(f);
+	check(i2c_client_probe_settled(&node)==EPROBE_DEFER,"a node without a client has not settled");
+	check(!i2c_client_probe_settled(&f->clients[BIAS].of_node),"a bound client has settled");
+	check(!i2c_client_probe_settled(&f->clients[OTHER_BIAS].of_node),"a client its driver declined has settled");
+}
+
 static int fixture_cleanup(bias_fixture*f){
 	int r;
+	if(f->late.registered){
+		r=i2c_unregister_client(&f->late);
+		if(r)return r;
+	}
 	for(unsigned i=CHIPS;i;i--){
 		if(!f->clients[i-1].registered)continue;
 		r=i2c_unregister_client(&f->clients[i-1]);
@@ -286,6 +307,7 @@ static int lcd_bias_backlight_selftest(void){
 	if(!r){
 		bias_cases(f);
 		backlight_cases(f);
+		settled_cases(f);
 	}else log_error("LCD bias fixture setup returned %s",strerror(r));
 	cleanup=fixture_cleanup(f);
 	if(cleanup){

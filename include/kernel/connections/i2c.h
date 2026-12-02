@@ -188,6 +188,7 @@ extern int i2c_register_driver(i2c_driver*driver);
 extern int i2c_unregister_driver(i2c_driver*driver);
 extern i2c_client*i2c_new_client_device(i2c_adapter*adap,const char*name,uint16_t addr);
 extern i2c_client*i2c_find_client(i2c_adapter*adap,uint16_t addr);
+extern int i2c_client_probe_settled(const of_node*node);
 #endif
 
 extern int i2c_smbus_xfer(
