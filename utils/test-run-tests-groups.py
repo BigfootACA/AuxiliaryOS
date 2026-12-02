@@ -121,7 +121,7 @@ import sys
 name = Path(sys.argv[1]).name
 if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py'):
     sys.exit(0)
-if name == 'test-netctl-renew.py':
+if name in ('test-netctl-renew.py', 'test-netd-carrier.py'):
     sys.exit(1)
 if name == 'test-run-tests-groups.py':
     print('runner fixture host checks')
@@ -153,6 +153,10 @@ if 'driver_selftest=kconf' in cmdline:
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
     text += 'nettools self test done: 16 suites passed, 0 failed\n'
+elif 'rdinit=/bin/wallpaperd-selftest' in cmdline:
+    text += 'wallpaperd selftest: all checks passed\n'
+elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
+    text += 'desktop-shell-wallpaper-selftest: all checks passed\n'
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
     text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
@@ -195,7 +199,7 @@ output.write_text(text + 'Powering off\n')
         import json
         result = self.run_runner('dvfs')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('11 checks, 0 failures', result.stdout)
+        self.assertIn('10 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
         for args in boots:
@@ -211,7 +215,7 @@ output.write_text(text + 'Powering off\n')
     def test_real_runner_requires_suite_markers(self):
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('11 checks, 2 failures', result.stdout)
+        self.assertIn('10 checks, 2 failures', result.stdout)
 
     def test_real_runner_rejects_zero_assertions(self):
         result = self.run_runner('kconf', zero_passed=True)
@@ -223,20 +227,35 @@ output.write_text(text + 'Powering off\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   runner-groups:', result.stdout)
         self.assertIn('esysmgr leaves network ownership to netd', result.stdout)
-        self.assertIn('6 checks, 0 failures', result.stdout)
+        self.assertIn('5 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
         self.env['FAKE_RUNNER_GROUPS_FAILURE'] = '1'
         result = self.run_runner('runner-groups')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
-        self.assertIn('6 checks, 1 failures', result.stdout)
+        self.assertIn('5 checks, 1 failures', result.stdout)
+
+    def test_real_runner_checks_wallpaper_unit(self):
+        unit_path = Path('user/esysmgr/units/wallpaperd.yaml')
+        fixture = self.runner.parent.parent / unit_path
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text((RUNNER.parent.parent / unit_path).read_text())
+        result = self.run_runner('wallpaper')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('ok   wallpaperd publication', result.stdout)
+        self.assertIn('ok   wallpaperd:', result.stdout)
+        self.assertIn('ok   wallpaper-shell:', result.stdout)
+        fixture.unlink()
+        result = self.run_runner('wallpaper')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL: wallpaperd publication reservation', result.stdout)
 
     def test_real_runner_executes_nettools_selftest(self):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('11 checks, 2 failures', result.stdout)
+        self.assertIn('10 checks, 2 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]

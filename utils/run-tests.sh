@@ -1827,13 +1827,15 @@ expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \
 	'shell prefs selftest: all checks passed' \
 	'shell preference parsing and persistence checks pass'
 
-TESTS=$((TESTS+1))
-if grep -q '^    role: service' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml"&&
-	grep -q '^  bus-own: \[/desktop/wallpaper\]' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml";then
-	say "  ok   wallpaperd publication has a service role and reserved path"
-else
-	echo "FAIL: wallpaperd publication reservation"
-	FAILURES=$((FAILURES+1))
+if group_selected wallpaper;then
+	TESTS=$((TESTS+1))
+	if grep -q '^    role: service' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml"&&
+		grep -q '^  bus-own: \[/desktop/wallpaper\]' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml";then
+		say "  ok   wallpaperd publication has a service role and reserved path"
+	else
+		echo "FAIL: wallpaperd publication reservation"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 run_case "wallpaperd" 1 yes "loglevel=6 rdinit=/bin/wallpaperd-selftest poweroff_after_test"
 expect_in "wallpaperd" "$LOGDIR/wallpaperd.log" \
