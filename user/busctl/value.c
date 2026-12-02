@@ -301,6 +301,73 @@ static void newline(value_sink*s,int indent,unsigned depth){
 	for(unsigned i=0;i<(unsigned)indent+depth*2;i++)out(' ',s);
 }
 
+const char*value_shm_out;
+
+// SHM values printed since the last value_shm_finish, and the first failure saving one
+static unsigned shm_seen;
+static int shm_error;
+
+static int write_all(const char*path,const uint8_t*data,size_t size){
+	size_t done=0;
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0)return -1;
+	while(done<size){
+		ssize_t n=write(fd,data+done,size-done);
+		if(n<0&&errno==EINTR)continue;
+		if(n<=0){
+			int saved=n<0?errno:EIO;
+			close(fd);
+			unlink(path);
+			errno=saved;
+			return -1;
+		}
+		done+=(size_t)n;
+	}
+	if(close(fd)<0){
+		int saved=errno;
+		unlink(path);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
+// the window's bytes into value_shm_out, as a reply's table or image; only one per reply
+static void save_shm(const ipcbus_shm_ref*shm){
+	void*at=NULL;
+	if(!value_shm_out||shm_error)return;
+	if(++shm_seen>1){
+		shm_error=E2BIG;
+		fprintf(stderr,"busctl: the reply has more than one SHM value for %s\n",value_shm_out);
+		return;
+	}
+	if(ipcbus_shm_map(shm,false,&at)){
+		shm_error=errno?errno:EIO;
+		fprintf(stderr,"busctl: cannot map the SHM value: %s\n",strerror(shm_error));
+		return;
+	}
+	if(write_all(value_shm_out,at,(size_t)shm->size)<0){
+		shm_error=errno?errno:EIO;
+		fprintf(stderr,"busctl: cannot write %s: %s\n",value_shm_out,strerror(shm_error));
+	}
+	(void)ipcbus_shm_unmap(shm,at);
+}
+
+int value_shm_finish(void){
+	int error=shm_error;
+	unsigned seen=shm_seen;
+	shm_seen=0;
+	shm_error=0;
+	if(!value_shm_out)return 0;
+	if(!error&&!seen){
+		error=ENOENT;
+		fprintf(stderr,"busctl: the reply has no SHM value for %s\n",value_shm_out);
+	}
+	if(!error)return 0;
+	errno=error;
+	return -1;
+}
+
 static void print_view(value_sink*sink,ipcbus_view v,int indent,unsigned depth){
 	const char*s;
 	const void*blob;
@@ -340,11 +407,13 @@ static void print_view(value_sink*sink,ipcbus_view v,int indent,unsigned depth){
 			break;
 		case IPCBUS_TYPE_FD:outf(sink,"{\"$fd\":%d}",ipcbus_view_fd(v));break;
 		case IPCBUS_TYPE_SHM:
-			if(ipcbus_view_shm(v,&shm))outf(sink,
-				"{\"$shm\":{\"fd\":%d,\"offset\":%llu,"
-				"\"size\":%llu,\"writable\":%s}}",shm.fd,
-				(unsigned long long)shm.offset,(unsigned long long)shm.size,shm.writable?"true":"false");
-			else outs("{\"$shm\":null}",sink);
+			if(ipcbus_view_shm(v,&shm)){
+				outf(sink,
+					"{\"$shm\":{\"fd\":%d,\"offset\":%llu,"
+					"\"size\":%llu,\"writable\":%s}}",shm.fd,
+					(unsigned long long)shm.offset,(unsigned long long)shm.size,shm.writable?"true":"false");
+				save_shm(&shm);
+			}else outs("{\"$shm\":null}",sink);
 			break;
 		case IPCBUS_TYPE_ARRAY:
 			n=ipcbus_view_count(v);

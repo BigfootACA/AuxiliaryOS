@@ -84,6 +84,73 @@ static void test_strict_json(void){
 	ipcbus_writer_fini(&writer);
 }
 
+// value_string with fd as the view's descriptors 0 and 1, its SHM values saved as busctl does
+static void print_with_fd(const void*data,size_t length,int fd){
+	int32_t numbers[2]={fd,fd};
+	ipcbus_fdset fds={.fds=numbers,.count=2};
+	free(value_string(ipcbus_view_root(data,length,&fds),-1));
+}
+
+static bool file_is(const char*path,const char*text){
+	char buffer[64]={0};
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	ssize_t n=fd>=0?read(fd,buffer,sizeof(buffer)-1):-1;
+	if(fd>=0)close(fd);
+	return n==(ssize_t)strlen(text)&&!memcmp(buffer,text,(size_t)n);
+}
+
+static void test_shm_out(void){
+	static const char bytes[]="DSDT table bytes";
+	char source[64],output[64];
+	/* Off the stack: three writers push the inlined self test past the stack limit. */
+	static ipcbus_writer one,two,none;
+	const void*data=NULL,*single=NULL;
+	size_t length=0,single_length=0;
+	int fd,old;
+	snprintf(source,sizeof(source),"/tmp/busctl-shm-source-%d",(int)getpid());
+	snprintf(output,sizeof(output),"/tmp/busctl-shm-output-%d",(int)getpid());
+	fd=open(source,O_CREAT|O_RDWR|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0||write(fd,bytes,sizeof(bytes)-1)!=(ssize_t)sizeof(bytes)-1){
+		check(false,"creates the SHM source file");
+		if(fd>=0)close(fd);
+		unlink(source);
+		return;
+	}
+	ipcbus_writer_init(&one,NULL,0);
+	ipcbus_writer_init(&two,NULL,0);
+	ipcbus_writer_init(&none,NULL,0);
+	value_shm_out=output;
+	unlink(output);
+	check(!ipcbus_write_shm(&one,0,0,sizeof(bytes)-1,false)&&
+		!ipcbus_writer_finish(&one,&single,&single_length),"encodes one SHM value");
+	print_with_fd(single,single_length,fd);
+	check(!value_shm_finish()&&file_is(output,bytes),"--shm-out writes the SHM value's bytes");
+	old=open(output,O_WRONLY|O_TRUNC|O_CLOEXEC);
+	check(old>=0&&write(old,"an older and longer file",24)==24,"leaves an older file in place");
+	if(old>=0)close(old);
+	print_with_fd(single,single_length,fd);
+	check(!value_shm_finish()&&file_is(output,bytes),"--shm-out replaces an existing file whole");
+	check(!ipcbus_write_array_begin(&two)&&!ipcbus_write_shm(&two,0,0,4,false)&&
+		!ipcbus_write_shm(&two,0,4,4,false)&&!ipcbus_write_array_end(&two)&&
+		!ipcbus_writer_finish(&two,&data,&length),"encodes two SHM values");
+	print_with_fd(data,length,fd);
+	check(value_shm_finish()<0&&errno==E2BIG,"a reply with two SHM values fails --shm-out");
+	check(!ipcbus_write_int(&none,1)&&!ipcbus_writer_finish(&none,&data,&length),
+		"encodes a reply without SHM");
+	print_with_fd(data,length,fd);
+	check(value_shm_finish()<0&&errno==ENOENT,"a reply without an SHM value fails --shm-out");
+	value_shm_out="/nonexistent-busctl-directory/table";
+	print_with_fd(single,single_length,fd);
+	check(value_shm_finish()<0&&errno==ENOENT,"an unwritable --shm-out destination fails the command");
+	value_shm_out=NULL;
+	ipcbus_writer_fini(&none);
+	ipcbus_writer_fini(&two);
+	ipcbus_writer_fini(&one);
+	close(fd);
+	unlink(source);
+	unlink(output);
+}
+
 int busctl_selftest(void){
 	ipcbus_writer writer;
 	ipcbus_fdset fds;
@@ -98,6 +165,7 @@ int busctl_selftest(void){
 	int fd,file=-1;
 	test_parser_fds();
 	test_strict_json();
+	test_shm_out();
 	if((fd=open("/dev/zero",O_RDONLY|O_CLOEXEC))<0){
 		check(false,"opens a descriptor for the SHM formatter test");
 		return 1;

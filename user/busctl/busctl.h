@@ -15,6 +15,10 @@ extern void value_fds_close(ipcbus_writer*w);
 extern void value_print(FILE*f,ipcbus_view v,int indent);
 // the same as a string on the heap, NULL and ENOMEM when it cannot be; free it
 extern char*value_string(ipcbus_view v,int indent);
+// where a printed SHM value's bytes are written, as busctl --shm-out sets it; NULL for nowhere
+extern const char*value_shm_out;
+// 0 when value_shm_out got exactly one SHM value, else -1 and errno; clears the count
+extern int value_shm_finish(void);
 // text from elsewhere, its control characters, C1 ones too, as \xNN: nothing in it acts on the terminal
 extern void text_print(FILE*f,const char*s);
 // the formatter regressions of the command itself

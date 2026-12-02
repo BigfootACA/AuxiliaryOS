@@ -47,8 +47,9 @@ static int bus=-1;
 static char listing_where[2*IPCBUS_PATH_MAX+IPCBUS_NAME_MAX+96];
 
 static void usage(FILE*f){
-	fputs("usage: busctl [--json] [--timeout MS] COMMAND [ARGS]\n"
+	fputs("usage: busctl [--json] [--timeout MS] [--shm-out FILE] COMMAND [ARGS]\n"
 		"  --timeout -1 waits without a call deadline\n"
+		"  --shm-out FILE writes the bytes of the reply's one SHM value to FILE\n"
 		"\n"
 		"  list [PREFIX]                 every name: kind, owner, ids, mode, description\n"
 		"  tree [PREFIX]                 the same, by path\n"
@@ -659,6 +660,7 @@ int busctl_main(int argc,char**argv){
 		}
 		if(!strcmp(argv[i],"--json"))json=true;
 		else if(!strcmp(argv[i],"--self-test"))self_test=true;
+		else if(!strcmp(argv[i],"--shm-out")&&i+1<argc)value_shm_out=argv[++i];
 		else if(!strcmp(argv[i],"--timeout")&&i+1<argc&&number(argv[i+1],&v)&&v>=-1&&v<=0x7fffffff){
 			timeout_ms=(int)v;
 			i++;
@@ -705,6 +707,8 @@ int busctl_main(int argc,char**argv){
 	else r=2;
 	#undef ARGS
 	if(r==2)fprintf(stderr,"busctl: %s cannot be run as given; busctl --help says how\n",cmd);
+	/* A missing, extra or unwritten --shm-out file fails the command. */
+	if(!r&&value_shm_finish()<0)r=1;
 	ipcbus_destroy(bus);
 	return r;
 }
