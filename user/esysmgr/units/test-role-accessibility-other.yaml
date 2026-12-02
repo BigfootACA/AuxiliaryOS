@@ -8,4 +8,5 @@ service:
     grants: [accessibility]
   actions:
     start:
+      user: root
       execute: [/bin/role-probe, --accessibility-other, /proc/self/status, /run/role-accessibility-other]
