@@ -163,6 +163,44 @@ def start_link_events_watch(guest, path):
     raise AssertionError("WiFi link Events subscription did not become ready")
 
 
+def exercise_wifi_link_state_events(guest, snapshot):
+    link_id = snapshot["item"].get("link")
+    assert link_id, snapshot
+    link_path = f"/system/network/Links/{link_id}"
+    start_link_events_watch(guest, link_path)
+    try:
+        for desired in (False, True):
+            guest.call(link_path, "SetLink", {"up": desired})
+            current = None
+            try:
+                for _ in Wait(
+                        f"WiFi link admin_up becomes {desired}",
+                        timeout=30).poll(guest.wait_diagnostics):
+                    current = wifi_state(guest)
+                    event = link_event_state(guest, link_path, desired)
+                    if (current and
+                            current["link"].get("admin_up") == desired and
+                            event):
+                        break
+                    guest.command("true")
+                else:
+                    raise AssertionError(
+                        f"WiFi link property/event did not report "
+                        f"admin_up={desired}")
+            except TimeoutError as error:
+                raise AssertionError(
+                    f"WiFi link property/event did not report "
+                    f"admin_up={desired}") from error
+            snapshot = current
+    finally:
+        guest.command(
+            "kill \"$(cat /run/wifi-link-events.pid 2>/dev/null)\" "
+            "2>/dev/null || true")
+    print("PASS desktop-shell-radio wifi fixture: link state down/up "
+          "property and Events channel", flush=True)
+    return snapshot
+
+
 def accessibility(guest):
     for _ in range(20):
         try:
@@ -316,6 +354,20 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                     "busctl get /kernel/network Links || true",
                     "busctl --json get /system/network/Wifi Items || true"):
                 guest.command(command)
+            snapshot = None
+            try:
+                for _ in Wait("WiFi link state fixture publication",
+                              timeout=30).poll(guest.wait_diagnostics):
+                    snapshot = wifi_state(guest)
+                    if snapshot:
+                        break
+                    guest.command("true")
+            except TimeoutError as error:
+                raise AssertionError(
+                    "WiFi link state fixture was not published") from error
+            if not snapshot:
+                raise AssertionError("WiFi link state fixture was not published")
+            exercise_wifi_link_state_events(guest, snapshot)
         guest.desktop()
         restart_without_assistive(guest)
         tree = open_mobile_shade(guest)
@@ -343,40 +395,6 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                     "ifname lifetime: WiFi fixture was not published")
             link_id = snapshot["item"].get("link")
             assert link_id, snapshot
-            link_path = f"/system/network/Links/{link_id}"
-            start_link_events_watch(guest, link_path)
-            try:
-                for desired in (False, True):
-                    guest.call(link_path, "SetLink", {"up": desired})
-                    current = None
-                    event = None
-                    try:
-                        for _ in Wait(
-                                f"WiFi link admin_up becomes {desired}",
-                                timeout=30).poll(guest.wait_diagnostics):
-                            current = wifi_state(guest)
-                            event = link_event_state(guest, link_path, desired)
-                            if (current and
-                                    current["link"].get("admin_up") == desired and
-                                    event):
-                                tree = accessibility(guest)
-                                break
-                            guest.command("true")
-                        else:
-                            raise AssertionError(
-                                f"WiFi link property/event did not report "
-                                f"admin_up={desired}")
-                    except TimeoutError as error:
-                        raise AssertionError(
-                            f"WiFi link property/event did not report "
-                            f"admin_up={desired}") from error
-                    snapshot = current
-            finally:
-                guest.command(
-                    "kill \"$(cat /run/wifi-link-events.pid 2>/dev/null)\" "
-                    "2>/dev/null || true")
-            print("PASS desktop-shell-radio wifi fixture: link state down/up "
-                  "property and Events channel", flush=True)
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
