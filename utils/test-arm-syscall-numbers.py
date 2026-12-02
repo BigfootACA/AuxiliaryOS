@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 
 
@@ -77,6 +78,53 @@ def arm32_registrations(source, build):
                      for number, internal in sorted(registered))
 
 
+def arm32_entry_test(source, build, output, cc, runner, sysroot):
+    checkout = Path(__file__).resolve().parents[1]
+    commands = {}
+    for line in (build / "commands.lst").read_text().splitlines():
+        path, _, command = line.partition(" ")
+        if path == "kernel/task/syscall/entry.c":
+            commands[path] = shlex.split(command)[1:]
+    if "kernel/task/syscall/entry.c" not in commands:
+        raise SystemExit("ARM32 build has no entry.c compile command")
+    command = commands["kernel/task/syscall/entry.c"]
+    compiler, *flags = command[:command.index("-c")]
+    flags = [
+        f.replace(str(checkout), str(source), 1)
+        if f.startswith(f"-I{checkout}/") else f
+        for f in flags if f != "-MMD"
+    ]
+    # The harness links against the distribution ARM32 libc, so compile the
+    # production entry with that ABI instead of the kernel's soft-float flags.
+    flags = [
+        f for f in flags
+        if not f.startswith(("-mfloat-abi=", "-mfpu=", "-mcpu=", "-marm",
+                             "-mthumb", "-fshort-wchar", "-fno-short-enums"))
+    ]
+    entry = output / "arm-entry.o"
+    binary = output / "arm-entry-abi"
+    harness = Path(__file__).resolve().parents[1] / "utils/arm32/entry-abi.c"
+    subprocess.run(
+        [cc, "-std=gnu11"] + flags + [
+            "-c", str(source / "kernel/task/syscall/entry.c"), "-o", str(entry),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fno-pie",
+         "-no-pie", str(harness), str(entry), "-o", str(binary)],
+        check=True,
+    )
+    argv = shlex.split(runner)
+    if sysroot:
+        argv += ["-L", sysroot]
+    argv.append(str(binary))
+    result = subprocess.run(argv, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, check=False)
+    print(result.stdout, end="")
+    return result.returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="tree to test")
@@ -85,6 +133,16 @@ def main():
                         help="ARM32 build directory with commands and config")
     parser.add_argument("--parent", type=Path, required=True,
                         help="archive containing the original ARM decoder")
+    parser.add_argument("--arm32-cc", default=os.environ.get("ARM32_CC"),
+                        help="ARM32 Linux cross compiler for the entry check")
+    parser.add_argument("--arm32-runner",
+                        default=os.environ.get("ARM32_RUNNER", "qemu-arm"),
+                        help="runner for the compiled ARM32 entry check")
+    parser.add_argument("--arm32-sysroot",
+                        default=os.environ.get(
+                            "ARM32_SYSROOT", "/usr/arm-linux-gnueabihf"
+                        ),
+                        help="sysroot passed to qemu-arm")
     args = parser.parse_args()
     source = args.source.resolve()
     parent = args.parent.resolve()
@@ -175,6 +233,10 @@ static bool arm_has_registration(uint32_t nr)
 {
     bool internal = nr >= SYS_compat_socket_send &&
                     nr <= SYS_compat_recvmmsg_time32;
+#ifndef SYS_compat_arm_fstatat64
+#define SYS_compat_arm_fstatat64 65600
+#endif
+    internal |= nr == SYS_compat_arm_fstatat64;
     for (size_t i = 0; i < COUNT(registrations); ++i)
         if (registrations[i].number == nr &&
             registrations[i].internal == internal)
@@ -207,6 +269,13 @@ int main(void)
     for (size_t i = 0; i < COUNT(untagged); ++i) {
         uint32_t got = arm_eabi_syscall_number(untagged[i]);
         uint32_t want = untagged_before(untagged[i]);
+        if (untagged[i] == 327) {
+            want = SYS_compat_arm_fstatat64;
+            if (!arm_has_registration(want)) {
+                puts("FAIL EABI fstatat64: no ARM32 compat registration");
+                ++registration_fail;
+            }
+        }
         if (got != want) {
             printf("FAIL untagged %u: mapped to %u, expected %u\\n",
                    untagged[i], got, want);
@@ -241,7 +310,21 @@ int main(void)
         ],
         check=True,
     )
-    return subprocess.run([binary], check=False).returncode
+    result = subprocess.run([binary], check=False).returncode
+    if args.arm32_cc:
+        ccpath = shutil.which(args.arm32_cc)
+        if not ccpath:
+            raise SystemExit(f"ARM32 compiler not found: {args.arm32_cc}")
+        if shlex.split(args.arm32_runner) and not shutil.which(
+                shlex.split(args.arm32_runner)[0]):
+            raise SystemExit(f"ARM32 runner not found: {args.arm32_runner}")
+        entry_result = arm32_entry_test(
+            source, args.arm32_build.resolve(), output, ccpath,
+            args.arm32_runner, args.arm32_sysroot,
+        )
+        if entry_result:
+            result = entry_result
+    return result
 
 
 if __name__ == "__main__":

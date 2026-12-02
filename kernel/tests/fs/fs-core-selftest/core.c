@@ -81,6 +81,10 @@ static void check_open(const char*path,int expect,const char*what){
 	if(fo)file_unref(fo);
 }
 
+extern int syscall_file_stat(file*fo,struct stat*status);
+
+static void test_arm_fstatat64(void);
+
 void test_path(void){
 	file*fo=NULL;
 	file*parent=NULL,*child=NULL,*deep=NULL;
@@ -120,10 +124,173 @@ void test_path(void){
 	}
 	check(file_get_path(child,buff,sizeof(buff))==NULL,
 		"long path assembly exceeds its output limit without recursion");
+	test_arm_fstatat64();
 done:
 	if(deep)file_unref(deep);
 	if(child)file_unref(child);
 	if(parent)file_unref(parent);
+}
+
+#ifndef SYS_compat_arm_fstatat64
+#define SYS_compat_arm_fstatat64 65600
+#endif
+#define ARM_STAT64_SIZE 104
+
+static uint32_t arm_stat_u32(const uint8_t*buf,size_t offset){
+	uint32_t value;
+	memcpy(&value,buf+offset,sizeof(value));
+	return value;
+}
+
+static uint64_t arm_stat_u64(const uint8_t*buf,size_t offset){
+	uint64_t value;
+	memcpy(&value,buf+offset,sizeof(value));
+	return value;
+}
+
+static void test_arm_fstatat64(void){
+	const uintn_t base=0x38000000;
+	const uintn_t out=base+PAGE_SIZE;
+	const uintn_t empty=base+64U;
+	const uintn_t bad_out=base+2*PAGE_SIZE;
+	const char path[]="/usr/lib/libc.so";
+	task*current=task_current();
+	mm_struct*mm=NULL,*old_mm=NULL;
+	fd_table*files=NULL,*old_files=NULL;
+	struct stat expected,got;
+	file*fo=NULL;
+	uint8_t raw[128];
+	int fd=-1;
+	bool guard=true;
+	intn_t result=-ENOSYS;
+	size_t i;
+	if(!current||!(mm=mm_new())||!(files=fdtable_new())){
+		check(false,"allocate the ARM fstatat64 fixture");
+		goto done;
+	}
+	old_mm=current->mm,old_files=current->files;
+	current->mm=mm,current->files=files;
+	if(mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_write_user(mm,base,path,sizeof(path))!=0||
+		mm_write_user(mm,empty,"",1)!=0||
+		file_open(NULL,&fo,path,FILE_READ)!=0||
+		syscall_file_stat(fo,&expected)!=0){
+		check(false,"prepare the ARM fstatat64 fixture");
+		goto done;
+	}
+	if((fd=fd_install(fo,0,0))<0){
+		check(false,"install the fstatat64 descriptor fixture");
+		goto done;
+	}
+	fo=NULL;
+#define RESET_STAT_BUF(what) do{ \
+	memset(raw,0xa5,sizeof(raw)); \
+	if(mm_write_user(mm,out,raw,sizeof(raw))!=0){ \
+		check(false,what); \
+		goto done; \
+	} \
+}while(0)
+#define READ_STAT_BUF(what) do{ \
+	if(mm_copy_from_user(mm,raw,out,sizeof(raw))!=0){ \
+		check(false,what); \
+		goto done; \
+	} \
+}while(0)
+	RESET_STAT_BUF("write the ARM fstatat64 output sentinel");
+	result=syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)AT_FDCWD,base,out,0,0,0);
+	check(result==0,"ARM fstatat64 compat handler reaches the native path");
+	if(result!=0)goto done;
+	READ_STAT_BUF("read the ARM fstatat64 result");
+#define CHECK_STAT32(field,offset) \
+	check(arm_stat_u32(raw,offset)==(uint32_t)expected.st_##field,\
+		"ARM stat64 " #field " is at the Linux ABI offset")
+#define CHECK_STAT64(field,offset) \
+	check(arm_stat_u64(raw,offset)==(uint64_t)expected.st_##field,\
+		"ARM stat64 " #field " is at the Linux ABI offset")
+	CHECK_STAT64(dev,0);
+	CHECK_STAT32(ino,12);
+	CHECK_STAT32(mode,16);
+	CHECK_STAT32(nlink,20);
+	CHECK_STAT32(uid,24);
+	CHECK_STAT32(gid,28);
+	CHECK_STAT64(rdev,32);
+	CHECK_STAT64(size,48);
+	CHECK_STAT32(blksize,56);
+	CHECK_STAT64(blocks,64);
+	CHECK_STAT32(atime,72);
+	CHECK_STAT32(atime_nsec,76);
+	CHECK_STAT32(mtime,80);
+	CHECK_STAT32(mtime_nsec,84);
+	CHECK_STAT32(ctime,88);
+	CHECK_STAT32(ctime_nsec,92);
+	CHECK_STAT64(ino,96);
+#undef CHECK_STAT32
+#undef CHECK_STAT64
+	for(i=ARM_STAT64_SIZE;i<sizeof(raw);i++)if(raw[i]!=0xa5)guard=false;
+	check(guard,"ARM stat64 writes exactly 104 bytes");
+	for(i=8;i<12;i++)check(raw[i]==0,"ARM stat64 dev padding is zero");
+	for(i=40;i<48;i++)check(raw[i]==0,"ARM stat64 rdev padding is zero");
+	for(i=60;i<64;i++)check(raw[i]==0,"ARM stat64 blksize padding is zero");
+	RESET_STAT_BUF("reset the ARM fstatat64 output sentinel");
+	result=syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)AT_FDCWD,base,out,AT_NO_AUTOMOUNT,0,0);
+	check(result==0,"ARM fstatat64 accepts AT_NO_AUTOMOUNT");
+	RESET_STAT_BUF("reset the ARM fstatat64 output sentinel");
+	result=syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)AT_FDCWD,base,out,
+		AT_SYMLINK_NOFOLLOW|AT_NO_AUTOMOUNT,0,0);
+	check(result==0,"ARM fstatat64 accepts combined no-follow and no-automount flags");
+	RESET_STAT_BUF("reset the ARM fstatat64 output sentinel");
+	result=syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)fd,empty,out,AT_EMPTY_PATH,0,0);
+	READ_STAT_BUF("read the ARM fstatat64 AT_EMPTY_PATH result");
+	check(result==0&&arm_stat_u64(raw,0)==(uint64_t)expected.st_dev&&
+		arm_stat_u64(raw,48)==(uint64_t)expected.st_size,
+		"ARM fstatat64 describes a descriptor with AT_EMPTY_PATH");
+	check(syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)FD_MAX+1U,empty,out,AT_EMPTY_PATH,0,0)==-EBADF,
+		"ARM fstatat64 rejects an empty-path bad descriptor with EBADF");
+	check(syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)AT_FDCWD,base,out,0x40000000U,0,0)==-EINVAL,
+		"ARM fstatat64 rejects an unknown flag");
+	check(syscall_dispatch_internal(SYS_compat_arm_fstatat64,
+		(uintn_t)AT_FDCWD,base,bad_out,0,0,0)==-EFAULT,
+		"ARM fstatat64 reports a bad output buffer as EFAULT");
+	RESET_STAT_BUF("reset the native fstatat output sentinel");
+	result=syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,base,out,
+		AT_NO_AUTOMOUNT,0,0);
+	READ_STAT_BUF("read the native fstatat result");
+	memcpy(&got,raw,sizeof(got));
+	check(result==0&&got.st_dev==expected.st_dev&&got.st_ino==expected.st_ino&&
+		got.st_size==expected.st_size,
+		"native fstatat accepts AT_NO_AUTOMOUNT and keeps the native layout");
+	RESET_STAT_BUF("reset the native fstatat output sentinel");
+	result=syscall_dispatch(SYS_newfstatat,(uintn_t)fd,empty,out,
+		AT_EMPTY_PATH,0,0);
+	READ_STAT_BUF("read the native fstatat AT_EMPTY_PATH result");
+	memcpy(&got,raw,sizeof(got));
+	check(result==0&&got.st_ino==expected.st_ino,
+		"native fstatat describes a descriptor with AT_EMPTY_PATH");
+	check(syscall_dispatch(SYS_newfstatat,(uintn_t)FD_MAX+1U,empty,out,
+		AT_EMPTY_PATH,0,0)==-EBADF,
+		"native fstatat rejects an empty-path bad descriptor with EBADF");
+	check(syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,base,out,
+		0x40000000U,0,0)==-EINVAL,
+		"native fstatat rejects an unknown flag");
+	check(syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,base,bad_out,
+		0,0,0)==-EFAULT,
+		"native fstatat reports a bad output buffer as EFAULT");
+#undef RESET_STAT_BUF
+#undef READ_STAT_BUF
+done:
+	if(fd>=0&&current&&current->files==files)fd_close(fd);
+	if(current&&current->mm==mm)current->mm=old_mm;
+	if(current&&current->files==files)current->files=old_files;
+	if(fo)file_unref(fo);
+	if(mm)mm_unref(mm);
+	if(files)fdtable_unref(files);
 }
 
 void test_resolve(void){

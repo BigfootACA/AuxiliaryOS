@@ -147,7 +147,7 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 	case 324:
 		return SYS_mknodat;
 	case 327:
-		return SYS_newfstatat;
+		return SYS_compat_arm_fstatat64;
 	case 332:
 		return SYS_readlinkat;
 	case 336:

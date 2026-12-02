@@ -17,6 +17,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/pipe.h>
+#include"arm-stat.h"
 #include"syscall-file-private.h"
 
 #define MNT_UNIQUE_ID_OFFSET (ULL(1)<<31)
@@ -351,27 +352,51 @@ static intn_t sys_fstat(uintn_t fd,uintn_t statbuf,uintn_t a2,uintn_t a3,uintn_t
 	return mm_copy_to_user(mm,statbuf,&st,sizeof(st))==0?0:-EFAULT;
 }
 
+static int fstatat_path(uintn_t dirfd,uintn_t path,uintn_t flags,struct stat*st){
+	int r;
+	file*fo;
+	if((r=syscall_file_path(dirfd,path,flags,&fo))!=0)return r;
+	r=syscall_file_stat(fo,st);
+	file_unref(fo);
+	return r;
+}
+
+static bool fstatat_flags_allowed(uintn_t flags){
+	return !(flags&~(uintn_t)(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH|
+		AT_NO_AUTOMOUNT));
+}
+
 static intn_t sys_newfstatat(uintn_t dirfd,uintn_t path,uintn_t statbuf,uintn_t flags,uintn_t a4,uintn_t a5){
 	int r;
-	char name[FILE_PATH_MAX];
-	file*base=NULL,*fo=NULL;
-	file_flag openflag=FILE_PATH;
 	struct stat st;
 	mm_struct*mm;
 	(void)a4;(void)a5;
-	if(flags&~AT_SYMLINK_NOFOLLOW)return -EINVAL;
+	if(!fstatat_flags_allowed(flags))return -EINVAL;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
-	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
-	if(flags&AT_SYMLINK_NOFOLLOW)openflag|=FILE_NOFOLLOW;
-	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=syscall_file_open(base,&fo,name,openflag);
-	file_unref(base);
-	if(r!=0)return -r;
-	r=syscall_file_stat(fo,&st);
-	file_unref(fo);
-	if(r!=0)return -r;
+	if((r=fstatat_path(dirfd,path,flags,&st))!=0)return -r;
 	return mm_copy_to_user(mm,statbuf,&st,sizeof(st))==0?0:-EFAULT;
 }
+
+static intn_t sys_arm_fstatat64(uintn_t dirfd,uintn_t path,uintn_t statbuf,uintn_t flags,uintn_t a4,uintn_t a5){
+	struct stat st;
+	struct arm_stat64 compat;
+	mm_struct*mm=syscall_file_mm();
+	int r;
+	(void)a4;(void)a5;
+	if(!fstatat_flags_allowed(flags))return -EINVAL;
+	if(!mm)return -EFAULT;
+	if((r=fstatat_path(dirfd,path,flags,&st))!=0)return -r;
+	compat=(struct arm_stat64){
+		.dev=st.st_dev,.ino32=st.st_ino,.mode=st.st_mode,.nlink=st.st_nlink,
+		.uid=st.st_uid,.gid=st.st_gid,.rdev=st.st_rdev,.size=st.st_size,
+		.blksize=st.st_blksize,.blocks=st.st_blocks,.atime=st.st_atime,
+		.atime_nsec=st.st_atime_nsec,.mtime=st.st_mtime,.mtime_nsec=st.st_mtime_nsec,
+		.ctime=st.st_ctime,.ctime_nsec=st.st_ctime_nsec,.ino=st.st_ino,
+	};
+	return mm_copy_to_user(mm,statbuf,&compat,sizeof(compat))==0?0:-EFAULT;
+}
+
+REGISTER_SYSCALL_INTERNAL(arm_fstatat64,SYS_compat_arm_fstatat64,"fstatat64",sys_arm_fstatat64);
 
 static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
