@@ -51,6 +51,8 @@
 #define MCA_REQUEST_TIMEOUT_MS       500U
 #define MCA_MONITOR_INTERVAL_MS      10000U
 #define MCA_DEFAULT_INPUT_CURRENT_MA 500U
+/* BC1.2 allows 1.5 A from dedicated and charging downstream ports. */
+#define MCA_BC12_INPUT_CURRENT_MA    1500U
 #define MCA_POWER_LIMIT_MW           20000U
 #define MCA_BUDGET_REF_VOLT_MV       4000U
 #define MCA_RECHARGE_HYST_MV         80U

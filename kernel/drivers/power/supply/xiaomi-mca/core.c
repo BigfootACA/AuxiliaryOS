@@ -255,6 +255,13 @@ static int mca_register_power_supply(qcom_pmic_glink_mca*mca){
 	return 0;
 }
 
+/* The real type uses the power_supply_usb_type numbering. */
+static uint32_t mca_type_input_current(uint32_t type){
+	if(type==POWER_SUPPLY_USB_TYPE_DCP)return MCA_BC12_INPUT_CURRENT_MA;
+	if(type==POWER_SUPPLY_USB_TYPE_CDP)return MCA_BC12_INPUT_CURRENT_MA;
+	return MCA_DEFAULT_INPUT_CURRENT_MA;
+}
+
 bool mca_setup(qcom_pmic_glink_mca*mca){
 	uint32_t online,type,voltage,status,input_current=mca->input_current_ma;
 	int r;
@@ -271,6 +278,10 @@ bool mca_setup(qcom_pmic_glink_mca*mca){
 	if(!mca_read_u32(mca,MCA_PROP_USB_REAL_TYPE,&type)&&!mca_read_u32(mca,MCA_PROP_USB_VOLTAGE_NOW,&voltage))
 		dev_debug(mca->dev,"MCA input type %u attached at %u uV",type,voltage);
 	if(mca_write_u8(mca,MCA_PROP_BUCK_INPUT_SUSPEND,0))return false;
+	if(!mca_read_u32(mca,MCA_PROP_USB_REAL_TYPE,&type)){
+		input_current=mca_type_input_current(type);
+		mca->input_current_ma=input_current;
+	}
 	if(mca_negotiate_voltage(mca,&input_current))
 		mca->input_current_ma=input_current;
 	if(mca_write_u32(mca,MCA_PROP_BUCK_INPUT_CURR_LIMIT,mca->input_current_ma))return false;
