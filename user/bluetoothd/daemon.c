@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<sys/utsname.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -173,6 +174,18 @@ static void public_address(struct manager*m,const char*path){
 	ipcbus_writer_fini(&w);
 }
 
+/* Peers see the unit by its host name, as BlueZ names a controller. */
+static void local_name(struct manager*m,const char*path){
+	struct utsname identity;
+	ipcbus_writer w;
+	if(uname(&identity)<0||!identity.nodename[0])return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,identity.nodename);
+	if(kernel_call(m,path,"SetLocalName",&w)<0)
+		fprintf(stderr,"bluetoothd: %s: set local name: %s\n",path,strerror(errno));
+	ipcbus_writer_fini(&w);
+}
+
 static void add_adapter(struct manager*m,const char*path){
 	if(!adapter_path(path))return;
 	for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(path,m->adapters[i].path))return;
@@ -181,6 +194,7 @@ static void add_adapter(struct manager*m,const char*path){
 	ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_write_bool(&w,true);
 	a->powered=kernel_call(m,path,"SetPowered",&w)==0;ipcbus_writer_fini(&w);
 	if(a->powered)public_address(m,path);
+	local_name(m,path);
 	ipcbus_result address={0};
 	if(!ipcbus_read_property(m->client,path,"Address",&address)){
 		const char*text=ipcbus_view_string(address.value,NULL);if(text)strlcpy(a->address,text,sizeof(a->address));
