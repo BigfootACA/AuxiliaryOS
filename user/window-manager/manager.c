@@ -2830,25 +2830,40 @@ static void wm_cursor_close(wm_state*state){
 	state->cursor_restack_pending=false;
 }
 
-static void wm_frame_refresh_dpi(wm_state*state,wm_frame*frame){
+static void wm_frame_clear_chrome(wm_frame*frame){
+	frame->title_bar=NULL;
+	frame->title_cap=NULL;
+	frame->title_body=NULL;
+	frame->title_label=NULL;
+	frame->minimize_btn=NULL;
+	frame->maximize_btn=NULL;
+	frame->maximize_label=NULL;
+	frame->maximize_back=NULL;
+	frame->app_icon=NULL;
+	frame->close_btn=NULL;
+}
+
+static int wm_frame_refresh_dpi(wm_state*state,wm_frame*frame){
 	gui_window_manager_window client;
 	lv_obj_t*screen;
-	if(!state||!frame||!frame->alive||!frame->window)return;
+	if(!state||!frame||!frame->alive||!frame->window)return 0;
 	frame->client_border_width=WM_BORDER_WIDTH;
 	if(wm_manager_set_border(
 		state,frame->client_id,frame->client_border_width,
 		wm_frame_border_argb(frame)
-	)<0)return;
+	)<0)return 0;
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->client_id,0,&client
-	)<0)return;
-	if(wm_sync_client_into_frame(state,frame,&client)<0)return;
+	)<0)return 0;
+	if(wm_sync_client_into_frame(state,frame,&client)<0)return 0;
 	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
 		wm_frame_capture_normal(frame);
 	aux_lv_window_set_dpi(frame->window,state->prefs.dpi);
-	if(!(screen=(lv_obj_t*)aux_lv_window_screen(frame->window)))return;
+	if(!(screen=(lv_obj_t*)aux_lv_window_screen(frame->window)))return -1;
+	/* The next layout pass must not see children that no longer exist. */
+	wm_frame_clear_chrome(frame);
 	lv_obj_clean(screen);
-	(void)wm_build_chrome(state,frame);
+	return wm_build_chrome(state,frame);
 }
 
 static void wm_cursor_refresh_dpi(wm_state*state){
@@ -2885,13 +2900,20 @@ static void wm_cursor_refresh_dpi(wm_state*state){
 }
 
 static int wm_apply_dpi(wm_state*state){
+	int result=0;
 	if(!state)return -1;
-	for(size_t index=0;index<state->frame_count;index++)
-		wm_frame_refresh_dpi(state,state->frames[index]);
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		if(!frame)continue;
+		if(wm_frame_refresh_dpi(state,frame)<0){
+			wm_destroy_frame(state,frame);
+			result=-1;
+		}
+	}
 	if(state->resize_preview_window)
 		aux_lv_window_set_dpi(state->resize_preview_window,state->prefs.dpi);
 	wm_cursor_refresh_dpi(state);
-	return 0;
+	return result;
 }
 
 static uint64_t wm_now_ms(void){
