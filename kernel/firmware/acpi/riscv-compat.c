@@ -47,3 +47,7 @@ bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,c
 bool dsdt_add_serial_bus_controller(aml_bytes*scope,acpi_dt_context*context,int node,size_t index,const char*prefix,const char*shorter,const dsdt_serial_bus_part*parts,size_t part_count){(void)scope;(void)context;(void)node;(void)index;(void)prefix;(void)shorter;(void)parts;(void)part_count;return false;}
 void dsdt_report_serial_bus(const char*prefix,size_t found,size_t published){(void)prefix;(void)found;(void)published;}
 bool scmi_acpi_claim_mailbox(acpi_dt_context*context,int node){(void)context;(void)node;return false;}
+bool acpi_dt_find_reserved_region(const void*fdt,const char*name,const char*compatible,struct acpi_dt_reserved_region*region){(void)fdt;(void)name;(void)compatible;(void)region;return false;}
+void dsdt_add_properties(aml_bytes*device,const aml_bytes*properties,size_t count){(void)device;(void)properties;(void)count;}
+bool dsdt_add_reserved_region_property(aml_bytes*properties,const void*fdt,const char*key,const char*name,const char*compatible){(void)properties;(void)fdt;(void)key;(void)name;(void)compatible;return false;}
+size_t dsdt_add_standard_properties(aml_bytes*properties,const void*fdt,int node){(void)properties;(void)fdt;(void)node;return 0;}
