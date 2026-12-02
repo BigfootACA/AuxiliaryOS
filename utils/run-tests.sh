@@ -1693,7 +1693,7 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'vm-host self test: [0-9]+ passed, 0 failed' \
 	"the vm-host layout self test passes"
 
-run_case "netdevice" 1 yes "loglevel=6 driver_selftest=network kernel_only_test"
+run_case "netdevice" 1 yes "loglevel=7 driver_selftest=network kernel_only_test"
 expect_in "netdevice" "$LOGDIR/netdevice.log" \
 	'network framework self test passed' \
 	"the network interface and socket core selftest passes"
