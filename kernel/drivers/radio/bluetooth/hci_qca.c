@@ -9,6 +9,7 @@
 #include<kernel/bluetooth/hci_qca.h>
 #include<kernel/core/of.h>
 #include<kernel/connections/pinctrl.h>
+#include<kernel/firmware/machine.h>
 #include<kernel/time/timer.h>
 #if IS_ENABLED(QCOM_SOC)
 #include<kernel/soc/qcom/acpi.h>
@@ -31,6 +32,9 @@ struct qca_data{
 	/* Vendor events of the peripheral bring-up, in arrival order. */
 	struct sk_buff_head peri_q;
 	completion peri_event;
+	/* From the read-only machine description, which outlives the device. */
+	const uint8_t*overrides;
+	size_t overrides_size;
 };
 
 struct qca_device{
@@ -510,14 +514,16 @@ static int qca_setup(struct hci_dev*hdev){
 	/* Before this existed the controller ran without it, so keep going. */
 	if(q->type==QCA_WCN7860&&(r=qca_peri_setup(q,version,baud)))
 		dev_warn(&hdev->dev,"peripheral bring-up failed: %s",strerror(r));
-	if((r=qca_uart_setup(hdev,baud,q->type,version,q->nvm,q->patch)))return r;
+	r=qca_uart_setup(hdev,baud,q->type,version,q->nvm,q->patch,q->overrides,q->overrides_size);
+	if(r)return r;
 	q->ibs=true;
 	q->tx_awake=false;
 	return 0;
 }
 
 struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_desc*power,
-	enum qca_btsoc_type type,unsigned speed,const char*nvm,const char*patch){
+	enum qca_btsoc_type type,unsigned speed,const char*nvm,const char*patch,
+	const uint8_t*overrides,size_t overrides_size){
 	struct hci_dev*hdev=NULL;
 	struct qca_data*q=NULL;
 	int r=EINVAL;
@@ -531,6 +537,8 @@ struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_des
 	q->hu=(struct hci_uart){.hdev=hdev,.serdev=serdev,.init_speed=115200,.oper_speed=speed};
 	q->hu.rx.unknown=qca_unknown;
 	q->power=power;q->type=type;
+	q->overrides=overrides;
+	q->overrides_size=overrides_size;
 	mutex_init(&q->tx_lock,"qca-transmit");
 	mutex_init(&q->wire_lock,"qca-wire");
 	completion_init(&q->awake,"qca-wake");
@@ -573,6 +581,24 @@ int qca_serdev_unregister(struct hci_dev*hdev){
 	return 0;
 }
 
+/* Machine NVM overrides whose node names a compatible of this device. */
+static const uint8_t*qca_machine_overrides(device*dev,size_t*size){
+	const void*machine=machine_description();
+	int node=machine_description_node("/bluetooth");
+	int length=0;
+	bool match=false;
+	*size=0;
+	if(node<0)return NULL;
+	const char*list=fdt_getprop(machine,node,"compatible",&length);
+	for(int at=0;list&&at<length;at+=(int)strlen(list+at)+1)
+		if(of_is_compatible(&dev->of,list+at))match=true;
+	if(!match)return NULL;
+	const uint8_t*records=fdt_getprop(machine,node,"qcom,nvm-overrides",&length);
+	if(!records||length<=0)return NULL;
+	*size=(size_t)length;
+	return records;
+}
+
 static int qca_probe(device*dev){
 	struct qca_device*d=dev->data;
 	unsigned speed=3200000;
@@ -594,7 +620,9 @@ static int qca_probe(device*dev){
 	}else d->serdev=serdev_device_get(dev);
 	if(!d->serdev){r=errno;pwrseq_put(d->power);d->power=NULL;goto done;}
 	enum qca_btsoc_type type=of_is_compatible(&dev->of,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860;
-	d->hdev=qca_serdev_register(d->serdev,d->power,type,speed,nvm,patch);
+	size_t overrides_size;
+	const uint8_t*overrides=qca_machine_overrides(dev,&overrides_size);
+	d->hdev=qca_serdev_register(d->serdev,d->power,type,speed,nvm,patch,overrides,overrides_size);
 	if(d->hdev){r=0;goto done;}
 	r=errno;
 	serdev_device_put(d->serdev);d->serdev=NULL;

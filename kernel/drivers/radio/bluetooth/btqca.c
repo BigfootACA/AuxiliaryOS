@@ -96,6 +96,88 @@ static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned 
 	return r;
 }
 
+#define QCA_TLV_HEADER_SIZE 4U
+#define QCA_TLV_TYPE_NESTED 4U
+#define QCA_NVM_TAG_HEADER_SIZE 12U
+/* An override record starts with tag (be16), offset (be16) and length. */
+#define QCA_NVM_OVERRIDE_HEADER_SIZE 5U
+
+static uint16_t qca_get_be16(const uint8_t*p){
+	return (uint16_t)(p[0]<<8|p[1]);
+}
+
+/* The data of a tag in a plain or nested NVM TLV, or NULL. */
+static uint8_t*qca_nvm_tag(uint8_t*data,size_t size,uint16_t id,size_t*length){
+	if(size<QCA_TLV_HEADER_SIZE)return NULL;
+	uint32_t header=bt_get_le32(data);
+	unsigned type=header&0xff;
+	size_t total=header>>8;
+	if(total>size-QCA_TLV_HEADER_SIZE)return NULL;
+	uint8_t*p=data+QCA_TLV_HEADER_SIZE;
+	if(type==QCA_TLV_TYPE_NESTED){
+		if(total<QCA_TLV_HEADER_SIZE)return NULL;
+		header=bt_get_le32(p);
+		type=header&0xff;
+		size_t inner=header>>8;
+		if(inner>total-QCA_TLV_HEADER_SIZE)return NULL;
+		total=inner;
+		p+=QCA_TLV_HEADER_SIZE;
+	}
+	if(type!=TLV_TYPE_NVM)return NULL;
+	size_t offset=0;
+	while(total-offset>=QCA_NVM_TAG_HEADER_SIZE){
+		uint16_t tag=bt_get_le16(p+offset);
+		uint16_t len=bt_get_le16(p+offset+2);
+		if(len>total-offset-QCA_NVM_TAG_HEADER_SIZE)return NULL;
+		if(tag==id){
+			*length=len;
+			return p+offset+QCA_NVM_TAG_HEADER_SIZE;
+		}
+		offset+=QCA_NVM_TAG_HEADER_SIZE+len;
+	}
+	return NULL;
+}
+
+static bool qca_override_warned;
+
+/* A different NVM release must not be patched blindly. */
+static void qca_override_skipped(struct hci_dev*hdev,uint16_t tag,uint16_t offset){
+	if(!__atomic_exchange_n(&qca_override_warned,true,__ATOMIC_ACQ_REL))
+		dev_warn(&hdev->dev,"NVM tag %u offset %u does not hold the expected bytes, override skipped",tag,offset);
+	else dev_debug(&hdev->dev,"NVM tag %u offset %u override skipped",tag,offset);
+}
+
+unsigned qca_nvm_apply_overrides(struct hci_dev*hdev,uint8_t*nvm,size_t size,
+	const uint8_t*records,size_t count){
+	unsigned applied=0;
+	unsigned total=0;
+	size_t at=0;
+	if(!nvm||!records)return 0;
+	while(count-at>=QCA_NVM_OVERRIDE_HEADER_SIZE){
+		uint16_t tag=qca_get_be16(records+at);
+		uint16_t offset=qca_get_be16(records+at+2);
+		uint8_t length=records[at+4];
+		at+=QCA_NVM_OVERRIDE_HEADER_SIZE;
+		if(!length||count-at<2U*length)break;
+		const uint8_t*old=records+at;
+		const uint8_t*replacement=old+length;
+		at+=2U*length;
+		total++;
+		size_t tag_length=0;
+		uint8_t*value=qca_nvm_tag(nvm,size,tag,&tag_length);
+		if(!value||offset>tag_length||length>tag_length-offset||memcmp(value+offset,old,length)){
+			qca_override_skipped(hdev,tag,offset);
+			continue;
+		}
+		memcpy(value+offset,replacement,length);
+		applied++;
+		dev_debug(&hdev->dev,"NVM tag %u offset %u: %u bytes rewritten",tag,offset,length);
+	}
+	if(at!=count)dev_warn(&hdev->dev,"NVM overrides end in a truncated record");
+	if(total)dev_info(&hdev->dev,"applied %u of %u machine NVM overrides",applied,total);
+	return applied;
+}
+
 int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config){
 	const firmware*fw=NULL;
 	uint8_t*data;
@@ -115,6 +197,8 @@ int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config){
 	release_firmware(fw);
 	if(!data)return ENOMEM;
 	if((r=qca_tlv_check_data(config,data,size)))goto done;
+	if(config->type==TLV_TYPE_NVM&&config->overrides)
+		qca_nvm_apply_overrides(hdev,data,size,config->overrides,config->overrides_size);
 	for(size_t offset=0;offset<size;){
 		unsigned segment=MIN(size-offset,MAX_SIZE_PER_TLV_SEGMENT);
 		bool ack=offset+segment==size||config->dnld_mode==QCA_SKIP_EVT_NONE||config->dnld_mode==QCA_SKIP_EVT_CC;
@@ -221,7 +305,8 @@ static int qca_check_bdaddr(struct hci_dev*hdev,const struct qca_fw_config*confi
 }
 
 int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
-	struct qca_btsoc_version version,const char*nvm,const char*patch){
+	struct qca_btsoc_version version,const char*nvm,const char*patch,
+	const uint8_t*overrides,size_t overrides_size){
 	struct qca_fw_config config={.user_baud_rate=baud};
 	uint16_t id=0;
 	int r;
@@ -236,6 +321,8 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	config.type=TLV_TYPE_NVM;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;
 	dev_debug(&hdev->dev,"board id %#x nvm %s",id,config.fwname);
+	config.overrides=overrides;
+	config.overrides_size=overrides_size;
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	uint8_t logging[]={0x14,0};
 	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;

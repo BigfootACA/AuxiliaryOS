@@ -21,6 +21,9 @@ struct qca_fw_config{
 	enum qca_tlv_dnld_mode dnld_mode;
 	/* The NVM's BD address tag: a placeholder shared by every unit. */
 	uint8_t bdaddr[6];
+	/* Machine NVM overrides, see include/dt-bindings/firmware/machine.md. */
+	const uint8_t*overrides;
+	size_t overrides_size;
 };
 
 #define QCA_BAUDRATE_3200000 17U
@@ -94,7 +97,11 @@ extern int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 extern int qca_get_peri_firmware_name(char*out,size_t size,
 	struct qca_btsoc_version version,uint16_t id,bool nvm);
 extern int qca_get_tmel_firmware_name(char*out,size_t size,struct qca_btsoc_version version);
+/* Returns how many override records were applied to the main NVM. */
+extern unsigned qca_nvm_apply_overrides(struct hci_dev*hdev,uint8_t*nvm,size_t size,
+	const uint8_t*records,size_t count);
 extern int qca_set_bdaddr(struct hci_dev*hdev,const struct bdaddr_t*bdaddr);
 extern int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
-	struct qca_btsoc_version version,const char*firmware_name,const char*rampatch_name);
+	struct qca_btsoc_version version,const char*firmware_name,const char*rampatch_name,
+	const uint8_t*overrides,size_t overrides_size);
 #endif

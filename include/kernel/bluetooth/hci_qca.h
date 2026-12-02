@@ -6,7 +6,8 @@
 #include<kernel/power/pwrseq.h>
 
 extern struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_desc*power,
-	enum qca_btsoc_type type,unsigned speed,const char*nvm,const char*patch);
+	enum qca_btsoc_type type,unsigned speed,const char*nvm,const char*patch,
+	const uint8_t*overrides,size_t overrides_size);
 extern int qca_serdev_unregister(struct hci_dev*hdev);
 extern bool qca_serdev_has_controller(device*host);
 #endif

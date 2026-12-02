@@ -55,6 +55,40 @@ static void test_names(void){
 		"firmware names cannot overflow the caller buffer");
 }
 
+/* One NVM tag 36 of eight bytes: 10 20 aa bb cc 30 40 50. */
+static void override_nvm(uint8_t nvm[24]){
+	static const uint8_t value[]={0x10,0x20,0xaa,0xbb,0xcc,0x30,0x40,0x50};
+	memset(nvm,0,24);
+	bt_put_le32(nvm,TLV_TYPE_NVM|(20U<<8));
+	bt_put_le16(nvm+4,36);
+	bt_put_le16(nvm+6,sizeof(value));
+	memcpy(nvm+16,value,sizeof(value));
+}
+
+static void test_overrides(void){
+	struct hci_dev*hdev=hci_alloc_dev();
+	uint8_t nvm[24],before[24];
+	if(!check(hdev!=NULL,"allocate a device for NVM overrides"))return;
+	static const uint8_t records[]={
+		0,36,0,2,2,0xaa,0xbb,0x11,0x22,
+		0,36,0,4,1,0x00,0x99,
+		0,36,0,7,2,0x50,0x00,0x01,0x02,
+		0,99,0,0,1,0x00,0x01,
+		0,36,0,0,1,0x10,
+	};
+	override_nvm(nvm);
+	memcpy(before,nvm,sizeof(nvm));
+	check(qca_nvm_apply_overrides(hdev,nvm,sizeof(nvm),records,sizeof(records))==1,
+		"only the record whose old bytes match is applied");
+	check(nvm[18]==0x11&&nvm[19]==0x22,"a matching record rewrites its bytes");
+	check(nvm[20]==0xcc&&nvm[23]==0x50&&nvm[16]==0x10,
+		"mismatched, out-of-bounds, absent-tag and truncated records change nothing");
+	override_nvm(nvm);
+	check(!qca_nvm_apply_overrides(hdev,nvm,sizeof(nvm),NULL,0)&&!memcmp(nvm,before,sizeof(nvm)),
+		"no machine data leaves the NVM as shipped");
+	hci_free_dev(hdev);
+}
+
 static void test_formats(void){
 	struct qca_fw_config config={.type=ELF_TYPE_PATCH,.user_baud_rate=17};
 	uint8_t elf[52]={0x7f,'E','L','F',1,1,1};
@@ -632,7 +666,7 @@ static int test_download(bool synthetic){
 	if(!check(m->provider!=NULL,"register QCA power provider"))goto done;
 	m->power=pwrseq_get(&m->consumer,"bluetooth");
 	if(!check(m->power!=NULL,"acquire QCA power sequence"))goto done;
-	m->hdev=qca_serdev_register(m->serdev,m->power,QCA_WCN7860,3200000,synthetic?QCA_TEST_NVM:NULL,synthetic?QCA_TEST_PATCH:NULL);
+	m->hdev=qca_serdev_register(m->serdev,m->power,QCA_WCN7860,3200000,synthetic?QCA_TEST_NVM:NULL,synthetic?QCA_TEST_PATCH:NULL,NULL,0);
 	if(!check(m->hdev!=NULL,"attach real QCA H4 and setup callbacks"))goto done;
 	if(!check(!hci_set_powered(m->hdev,true),"download the selected patch and NVM over fragmented UART writes"))goto done;
 	check(m->powered&&m->hdev->powered&&m->baud==3200000&&m->flow&&m->rts&&m->peri==1,
@@ -697,6 +731,7 @@ static int qca_selftest(void){
 	passed=failed=0;
 	test_names();
 	test_formats();
+	test_overrides();
 	test_bindings(false);
 	test_bindings(true);
 	check(!test_download(true),"synthetic firmware exercises QCA IBS without a partition fixture");

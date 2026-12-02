@@ -9,6 +9,14 @@
 		model = "Qualcomm Technologies, Inc. Piano based on SM8750";
 		qcom,board-id = <0x40008 0x0>;
 	};
+	bluetooth {
+		compatible = "qcom,wcn7860-bt", "qcom,peach-bt";
+		/* NVM tag 36, two RF front-end words, as the vendor HAL rewrites them. */
+		qcom,nvm-overrides = [
+			00 24 00 2a 06 40 66 16 d1 37 82 c0 66 16 d1 27 02
+			00 24 00 32 06 40 66 16 d1 37 82 c0 66 16 d1 27 02
+		];
+	};
 	smbios {
 		version = <3 8 0>;
 		table@1 {
