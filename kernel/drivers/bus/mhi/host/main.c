@@ -217,11 +217,11 @@ static int mhi_process_event(mhi_controller*c,unsigned ring,const mhi_ring_eleme
 		case MHI_PKT_TYPE_EE_EVENT:
 			if(value>MHI_EE_FP)return EIO;
 			h->ee=value;
-			/*
-			 * Mission mode is seen in the EE register before this event, so
-			 * channel starts may predate it; like Linux, ring again now.
-			 */
-			if((value==MHI_EE_AMSS||value==MHI_EE_WFW)&&h->state==MHI_STATE_M0)
+			if(value!=MHI_EE_AMSS&&value!=MHI_EE_WFW)
+				return 0;
+			/* Like the Linux mission mode transition: channels may start now. */
+			h->mission_event=true;
+			if(h->state==MHI_STATE_M0)
 				return mhi_ring_m0_doorbells(c);
 			return 0;
 		case MHI_PKT_TYPE_CMD_COMPLETION_EVENT:return mhi_process_cmd_event(c,event);

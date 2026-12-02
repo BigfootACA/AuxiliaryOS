@@ -235,6 +235,8 @@ int mhi_async_power_up(mhi_controller*c){
 	if(h->rddm&&(r=mhi_rddm_program(c)))return r;
 	h->started=true;
 	h->ee=ee;
+	/* A device already in mission mode sends no EE event for it. */
+	h->mission_event=ee!=MHI_EE_PBL;
 	h->deadline=timer_read_milliseconds()+c->timeout_ms;
 	if(ee==MHI_EE_PBL){
 		if((r=mhi_fw_load_handler(c)))return mhi_fail(h,r);
@@ -302,6 +304,8 @@ int mhi_boot_step(mhi_controller*c,uint64_t now){
 			break;
 		case MHI_BOOT_MISSION:
 			if((h->ee!=MHI_EE_AMSS&&h->ee!=MHI_EE_WFW)||h->state!=MHI_STATE_M0)
+				break;
+			if(!h->mission_event)
 				break;
 			r=mhi_ring_m0_doorbells(c);
 			if(r)

@@ -124,6 +124,11 @@ struct mhi_host{
 	mhi_ee_type ee;
 	mhi_state state;
 	uint64_t deadline;
+	/*
+	 * The mission mode EE event arrived: the EE register shows AMSS before
+	 * the device accepts commands, as Linux starts channels only after it.
+	 */
+	bool mission_event;
 	int error;
 	bool prepared,mmio,started,rddm_ready,rddm_done;
 };

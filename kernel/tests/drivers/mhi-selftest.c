@@ -91,10 +91,18 @@ static int mhi_test_post(mhi_test*t,unsigned number,uint64_t ptr,unsigned type,u
 }
 
 static int mhi_test_boot(mhi_test*t){
+	bool posted=false;
 	int r;
 	if((r=mhi_prepare_for_power_up(&t->cntrl))||(r=mhi_async_power_up(&t->cntrl)))return r;
-	for(unsigned i=0;i<8&&!mhi_is_ready(&t->cntrl);i++)
+	for(unsigned i=0;i<8&&!mhi_is_ready(&t->cntrl);i++){
 		if((r=mhi_process_events(&t->cntrl)))return r;
+		/* As on hardware, the EE register shows AMSS before its event. */
+		if(!posted&&t->regs[(0x100+BHI_EXECENV)/4]==MHI_EE_AMSS){
+			if(mhi_is_ready(&t->cntrl))return EIO;
+			if((r=mhi_test_post(t,0,0,MHI_PKT_TYPE_EE_EVENT,0,MHI_EE_AMSS,0)))return r;
+			posted=true;
+		}
+	}
 	/* Mission mode in M0 tells the new image its event rings and wakes it. */
 	if(mhi_is_ready(&t->cntrl)&&(!t->erdb_writes||!t->wake_writes))return EIO;
 	return mhi_is_ready(&t->cntrl)?0:EIO;
