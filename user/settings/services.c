@@ -282,6 +282,9 @@ static void wifi_scan_results(void){
 	ipcbus_shm_ref shared={.fd=-1};
 	void*map=NULL;
 	size_t count=0;
+	/* Info may not have been readable when the radio appeared. */
+	if(!services.wifi.tkip)
+		services.wifi.tkip=wifi_offers("psk-tkip");
 	result.timeout_ms=2000;
 	if(ipcbus_call_method(services.bus,services.wifi.path,"ScanResults",NULL,&result)<0)
 		return;

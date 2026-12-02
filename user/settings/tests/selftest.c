@@ -775,7 +775,8 @@ static const settings_wifi_ap*find_ap(const char*ssid){
 /* A CCMP network with a TKIP group is offered only once the radio lists psk-tkip. */
 static void test_wifi_tkip_capability(void){
 	const settings_wifi_ap*legacy;
-	int ready[2],stop[2],status=0;
+	ipcbus_value*info,*modes;
+	int ready[2],stop[2],status=0,property=-1;
 	char byte;
 	pid_t child=-1;
 	check(pipe(ready)==0&&pipe(stop)==0,"the scan owner pipes open");
@@ -793,6 +794,17 @@ static void test_wifi_tkip_capability(void){
 	legacy=find_ap("Legacy network");
 	check(legacy&&!strcmp(legacy->security,"unsupported"),
 		"a legacy TKIP network is unsupported while the radio does not list psk-tkip");
+	info=ipcbus_value_map();
+	modes=ipcbus_value_array();
+	ipcbus_value_append(modes,ipcbus_value_string("psk"));
+	ipcbus_value_append(modes,ipcbus_value_string("psk-tkip"));
+	ipcbus_value_set(info,"security",modes);
+	property=mock_property(services_mock_state.bus,SETTINGS_WIFI_ROOT "/wphy0","Info",info);
+	settings_services_refresh_wifi();
+	legacy=find_ap("Legacy network");
+	check(property>=0&&legacy&&!strcmp(legacy->security,"psk-tkip"),
+		"a radio that lists psk-tkip later offers the legacy TKIP network on the next scan");
+	if(property>=0)(void)close(property);
 	(void)close(stop[1]);
 	if(child>0)(void)waitpid(child,&status,0);
 	check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status),"the scan owner stops cleanly");
