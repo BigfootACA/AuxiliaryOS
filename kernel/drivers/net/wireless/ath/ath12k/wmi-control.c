@@ -73,10 +73,17 @@ int ath12k_wmi_install_key(struct ath12k_wmi_command*c,unsigned vdev,
 	if(!c)return EINVAL;
 	c->length=0;
 	if(!address||vdev>255||index>7||(pairwise&&index)||
-		(length!=0&&length!=16)||(!key&&length)||pn>>48||
-		(cipher!=0&&cipher!=4&&cipher!=7)||(length&&!cipher))return EINVAL;
+		(length!=0&&length!=16&&length!=32)||(!key&&length)||pn>>48||
+		(cipher!=0&&cipher!=2&&cipher!=4&&cipher!=7)||(length&&!cipher))return EINVAL;
+	/* TKIP: a 16 byte key with Tx and Rx Michael keys, group only. */
+	if((cipher==2)!=(length==32)||(cipher==2&&pairwise))
+		return EINVAL;
 	words[0]=vdev,words[3]=index,words[4]=!pairwise,words[5]=cipher;
 	words[6]=pn,words[7]=pn>>32,words[20]=length;
+	if(cipher==2){
+		words[21]=8;
+		words[22]=8;
+	}
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_VDEV_KEY,ATH12K_WMI_TAG_VDEV_KEY,words,ARRAY_SIZE(words))))return r;
 	memcpy(c->data+12,address,6);
 	return append(c,ATH12K_WMI_ARRAY_BYTES,key,length);

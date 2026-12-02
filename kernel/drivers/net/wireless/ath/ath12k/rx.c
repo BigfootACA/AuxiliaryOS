@@ -21,7 +21,10 @@ int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,si
 	if(!info||!data||!length||!info->data)return EINVAL;
 	*length=0;
 	if(info->format>1||!info->first||!info->last)return ENOTSUP;
-	if(info->decrypted&&(info->cipher!=6||info->key>3||info->tid>16))return ENOTSUP;
+	/* TKIP (4) only ever protects group traffic; pairwise is CCMP (6). */
+	bool tkip=info->cipher==4;
+	if(info->decrypted&&((info->cipher!=6&&!(tkip&&info->multicast))||info->key>3||info->tid>16))
+		return ENOTSUP;
 	size_t fcs=info->format?0:4;
 	if(info->length<24+fcs)return EMSGSIZE;
 	size_t bytes=info->length-fcs;
@@ -29,11 +32,13 @@ int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,si
 		unsigned fc=info->data[0]|info->data[1]<<8,type=fc&0xfc;
 		if((type!=8&&type!=0x88)||(fc&0x0300)==0x0300||(fc&0x8000))return ENOTSUP;
 		size_t header=type==0x88?26:24;
-		if(bytes<header+16)return EMSGSIZE;
-		if(bytes-16>capacity)return EMSGSIZE;
+		/* After the 8 byte IV: CCMP leaves its MIC, TKIP its Michael MIC and ICV. */
+		size_t trailer=tkip?12:8;
+		if(bytes<header+8+trailer)return EMSGSIZE;
+		if(bytes-8-trailer>capacity)return EMSGSIZE;
 		memmove(data,info->data,header);
-		memmove(data+header,info->data+header+8,bytes-header-16);
-		bytes-=16;
+		memmove(data+header,info->data+header+8,bytes-header-8-trailer);
+		bytes-=8+trailer;
 	}else{
 		if(bytes>capacity)return EMSGSIZE;
 		memmove(data,info->data,bytes);

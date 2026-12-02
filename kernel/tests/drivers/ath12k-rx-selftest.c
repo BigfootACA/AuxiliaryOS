@@ -328,6 +328,22 @@ static int rx_selftest(void){
 		check(!ath12k_rx_mpdu(&info,output,sizeof(output),&length));
 		check(length==sizeof(frame)&&!memcmp(frame,output,sizeof(frame)));
 	}
+	{
+		/* Group TKIP: an 8 byte IV ahead, Michael MIC and ICV behind the payload. */
+		uint8_t frame[24+8+16+12+4]={8,2},output[64];
+		struct ath12k_rx_info info={.data=frame,.length=sizeof(frame),.cipher=4,.key=1,.tid=16,
+			.encrypted=true,.decrypted=true,.multicast=true,.first=true,.last=true};
+		size_t length;
+		frame[4]=1;
+		memcpy(frame+32,"\xaa\xaa\3\0\0\0\x88\xb5payload!",16);
+		check(!ath12k_rx_mpdu(&info,output,sizeof(output),&length));
+		check(length==24+16&&!memcmp(output,frame,24)&&!memcmp(output+24,frame+32,16));
+		info.multicast=false;
+		check(ath12k_rx_mpdu(&info,output,sizeof(output),&length)==ENOTSUP);
+		info.multicast=true;
+		info.cipher=6;
+		check(!ath12k_rx_mpdu(&info,output,sizeof(output),&length)&&length==24+16+4);
+	}
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<8;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;

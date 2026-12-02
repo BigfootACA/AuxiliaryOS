@@ -286,7 +286,8 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 	struct ath12k_wmi_expect reply={.event=0x5003,.tag=ATH12K_WMI_TAG_KEY_COMPLETE,
 		.id=key->keyidx,.id_offset=12,.status_offset=20,.minimum=24};
 	unsigned cipher=key->cipher==WLAN_CIPHER_SUITE_CCMP?4:
-		key->cipher==WLAN_CIPHER_SUITE_AES_CMAC?7:0;
+		key->cipher==WLAN_CIPHER_SUITE_AES_CMAC?7:
+		key->cipher==WLAN_CIPHER_SUITE_TKIP&&!key->pairwise?2:0;
 	uint64_t pn=0;
 	int error;
 	if(!cipher)return EOPNOTSUPP;

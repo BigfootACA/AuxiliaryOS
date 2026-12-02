@@ -244,6 +244,14 @@ static int wmi_selftest(void){
 	check(!memcmp(control.data+112,test_key,16)&&!word(control.data,104));
 	check(!ath12k_wmi_install_key(&control,3,address,2,false,4,test_key,16,9));
 	check(word(control.data,20)==2&&word(control.data,24)==1&&word(control.data,32)==9);
+	check(!word(control.data,92)&&!word(control.data,96));
+	uint8_t tkip_key[32]={5,6,7,8};
+	check(!ath12k_wmi_install_key(&control,3,address,1,false,2,tkip_key,32,7)&&control.length==144);
+	check(word(control.data,28)==2&&word(control.data,88)==32&&word(control.data,92)==8&&word(control.data,96)==8);
+	check(word(control.data,108)==((ATH12K_WMI_ARRAY_BYTES<<16)|32)&&!memcmp(control.data+112,tkip_key,32));
+	check(ath12k_wmi_install_key(&control,3,address,0,true,2,tkip_key,32,0)==EINVAL);
+	check(ath12k_wmi_install_key(&control,3,address,1,false,2,tkip_key,16,0)==EINVAL);
+	check(ath12k_wmi_install_key(&control,3,address,1,false,4,tkip_key,32,0)==EINVAL);
 	check(!ath12k_wmi_install_key(&control,3,address,0,true,0,NULL,0,0)&&control.length==112);
 	check(!word(control.data,28)&&!word(control.data,88)&&word(control.data,108)==(ATH12K_WMI_ARRAY_BYTES<<16));
 	check(ath12k_wmi_install_key(&control,3,address,1,true,4,test_key,16,0)==EINVAL&&!control.length);
