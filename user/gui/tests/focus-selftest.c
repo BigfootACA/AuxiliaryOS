@@ -122,6 +122,10 @@ static void test_spatial_focus(aux_lv_window*window,lv_group_t*group){
 	press_key(window,KEY_RIGHT);
 	check(lv_group_get_focused(group)==second,
 		"right moves focus to the control on the right");
+	check(lv_obj_has_state(second,LV_STATE_FOCUS_KEY),
+		"a key move marks the control as key focused");
+	check(!lv_obj_has_state(first,LV_STATE_FOCUS_KEY),
+		"the control left behind loses key focus");
 	press_key(window,KEY_DOWN);
 	check(lv_group_get_focused(group)==fourth,
 		"down moves focus to the control below");
@@ -328,6 +332,27 @@ static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){
 		"rotary scrolling does not change the focused row");
 }
 
+/* Arrow focus into a table lands on a row, which the theme draws only for key focus. */
+static void test_table_key_focus(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*above,*table;
+	lv_obj_clean(screen);
+	above=button(screen,20,10,"Above",0);
+	table=lv_table_create(screen);
+	lv_obj_set_pos(table,20,60);
+	lv_table_set_row_count(table,3);
+	lv_table_set_column_count(table,1);
+	for(uint32_t row=0;row<3;row++)lv_table_set_cell_value(table,row,0,"Cell");
+	lv_group_add_obj(group,table);
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(above);
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==table&&lv_obj_has_state(table,LV_STATE_FOCUS_KEY),
+		"an arrow into a table marks the table as key focused");
+	lv_obj_delete(table);
+	lv_obj_delete(above);
+}
+
 int main(void){
 	aux_lv_window*window;
 	lv_group_t*group;
@@ -359,6 +384,7 @@ int main(void){
 		test_spatial_focus(window,group);
 		test_gamepad(window,group);
 		test_activation(window,group);
+		test_table_key_focus(window,group);
 	}
 	if(group)test_focus_visibility(window,group);
 	aux_lv_window_destroy(window);

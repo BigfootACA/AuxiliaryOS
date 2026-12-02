@@ -1251,6 +1251,9 @@ static int aux_lv_accessibility_focus_table_row(
 	if(!lv_obj_is_valid(table)){errno=ENOENT;return -1;}
 	data=(lv_table_t*)table;
 	if((uint32_t)row>=data->row_cnt){errno=EAGAIN;return -1;}
+	/* As for other objects: the theme draws the active cell only for key focus. */
+	if(lv_obj_has_state(table,LV_STATE_FOCUSED))
+		lv_obj_add_state(table,LV_STATE_FOCUS_KEY);
 	lv_obj_invalidate(table);
 	top=lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
 	for(int32_t index=0;index<row;index++)top+=(int32_t)data->row_h[index];
@@ -1287,6 +1290,9 @@ static int aux_lv_accessibility_apply_focus(
 			return -1;
 		}
 		lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
+		/* Focused outside an indev read, so LVGL cannot tell it was a key. */
+		if(lv_obj_has_state(object,LV_STATE_FOCUSED))
+			lv_obj_add_state(object,LV_STATE_FOCUS_KEY);
 	}
 	accessibility->dirty=true;
 	return 1;
