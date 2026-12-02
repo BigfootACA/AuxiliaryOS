@@ -182,7 +182,8 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 	const uint8_t*tx=(d->variant->quirks&DSI_PHY_QUIRK_V4_0)?tx_v40:tx_new;
 	bool low=d->bit_rate<=1500000000ULL;
 	uint32_t vreg0=d->cphy?0x51:(low?0x53:0x52),vreg1=d->cphy?0x55:0x5c;
-	uint32_t strength=d->cphy?0:(low?0x66:0x88),pemph=d->cphy?0x11:0;
+	/* As Linux dsi_7nm_phy_enable(): D-PHY HS strength is 0x88 except on v4.0. */
+	uint32_t strength=d->cphy?0:0x88,pemph=d->cphy?0x11:0;
 	uint32_t cal=0,top=3,bot=0x3c,lane_ctrl=d->cphy?0x17:0x1f;
 	int r;
 	if(d->variant->quirks&(DSI_PHY_QUIRK_V4_3|DSI_PHY_QUIRK_V5_2|DSI_PHY_QUIRK_V7_2)){
@@ -193,6 +194,8 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 	if(d->variant->quirks&DSI_PHY_QUIRK_V7_2){
 		vreg0=d->cphy?0x57:0x56;
 		vreg1=d->cphy?0x41:0x19;
+		/* Downstream sets STR_SWI_CAL_SEL 1 on a 7.2 D-PHY. */
+		if(!d->cphy)cal=1;
 		top=d->cphy?0x3d:(low?0x3c:3);
 		bot=d->cphy?0x38:(low?0x38:0x3c);
 	}else if(d->variant->quirks&DSI_PHY_QUIRK_V5_2){
@@ -219,7 +222,7 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 		cal=d->cphy?3:(low?3:0);
 		top=3;
 		bot=0x3c;
-		if(d->cphy)strength=0x66;
+		if(d->cphy||low)strength=0x66;
 		else vreg0=low?0x5b:0x59;
 	}
 	phy_write(d,0x24,BIT(6)|BIT(5));
