@@ -3,7 +3,7 @@
 
 static int fs_self_test(void){
 	passed=0,failed=0;
-	log_info("=== filesystem self test start ===");
+	log_debug("=== filesystem self test start ===");
 	fs_driver_dump();
 	test_path();
 	test_resolve();

@@ -385,7 +385,7 @@ static void rpmh_test_probe(
 	memzero(&rsc, sizeof(rsc));
 	rpmh_test_clock_snapshot(&occupied,rpmh_clock_names,RPMH_CLOCK_COUNT);
 	if(occupied.count){
-		log_info("skip RPMh probe fixtures: production clock names are already registered");
+		log_debug("skip RPMh probe fixtures: production clock names are already registered");
 		probe_check(rpmh_test_clock_snapshot_unchanged(
 			&occupied,rpmh_clock_names,RPMH_CLOCK_COUNT),
 			"preserve the providers and rates of clocks already using production names");

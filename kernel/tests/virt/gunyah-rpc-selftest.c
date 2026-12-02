@@ -635,8 +635,8 @@ static int rpc_selftest(void){
 
 static int rm_hardware_selftest(void){
 	int r=gh_rm_diagnostic();
-	if(!r)log_info("RM diagnostic passed");
-	else if(r==ENODEV)log_info("RM diagnostic unavailable: %s",strerror(r));
+	if(!r)log_debug("RM diagnostic passed");
+	else if(r==ENODEV)log_debug("RM diagnostic unavailable: %s",strerror(r));
 	else log_error("RM diagnostic failed: %s",strerror(r));
 	return r;
 }

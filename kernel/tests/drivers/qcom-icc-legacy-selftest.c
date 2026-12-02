@@ -169,9 +169,9 @@ static int fixture_external(void){
 	uint64_t started=timer_read_milliseconds();
 	r=qcom_icc_legacy_parse(&dev,provider,&qcom_sdm845_legacy);
 	if(!r){
-		log_info("legacy ICC external DT: %zu nodes, %zu BCMs, %zu paths parsed",provider->desc.num_nodes,provider->desc.num_bcms,provider->desc.num_legacy_paths);
-		log_info("legacy ICC external parse time: %"FMT_U64" ms",timer_read_milliseconds()-started);
-		for(size_t i=0;i<provider->desc.num_bcms;i++)log_info("legacy ICC external BCM %s",provider->bcms[i]->name);
+		log_debug("legacy ICC external DT: %zu nodes, %zu BCMs, %zu paths parsed",provider->desc.num_nodes,provider->desc.num_bcms,provider->desc.num_legacy_paths);
+		log_debug("legacy ICC external parse time: %"FMT_U64" ms",timer_read_milliseconds()-started);
+		for(size_t i=0;i<provider->desc.num_bcms;i++)log_debug("legacy ICC external BCM %s",provider->bcms[i]->name);
 	}
 done:
 	if(provider)qcom_icc_legacy_free(provider);

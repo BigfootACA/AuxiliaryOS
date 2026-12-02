@@ -700,7 +700,7 @@ static int scsi_selftest(void){
 	if(ran)return result;
 	ran=true,memzero(&backend,sizeof(backend));
 	scsi_test_template_init();
-	log_info("=== SCSI self test start ===");
+	log_debug("=== SCSI self test start ===");
 	h=scsi_host_alloc(&test_template,0);
 	check(h!=NULL,"allocate host");
 	if(!h)goto done;

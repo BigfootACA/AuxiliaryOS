@@ -295,7 +295,7 @@ static void test_route_resize(void){
 		f->nic.test_route_resize=resize_routes;
 		if(kind)f->nic.test_route_fill=poison_routes;
 		efi_status status=route_output(f,kind);
-		log_info("route resize API %u: %u -> %u status %lx",kind,before[trial],after[trial],(unsigned long)status);
+		log_debug("route resize API %u: %u -> %u status %lx",kind,before[trial],after[trial],(unsigned long)status);
 		check(f->route_changed&&!f->nic.test_route_resize,"resize routes after sizing before filling each output");
 		if(after[trial]>before[trial]){
 			check(status==EFI_BUFFER_TOO_SMALL,"route growth rejects an incomplete configuration or mode snapshot");

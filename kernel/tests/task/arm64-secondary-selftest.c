@@ -42,7 +42,7 @@ static int selftest(void){
 	}
 	if(!isolated)log_error("FAIL: secondary handoff shares a cache granule");
 	if(!published)log_error("FAIL: final secondary arguments were not fully flushed");
-	log_info("secondary handoff isolated=%u published=%u online=%u",isolated,published,online);
+	log_debug("secondary handoff isolated=%u published=%u online=%u",isolated,published,online);
 	return isolated&&published&&online?0:EIO;
 }
 

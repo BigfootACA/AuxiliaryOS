@@ -925,7 +925,7 @@ static void device_identity_tests(void){
 	duplicate=parent?object_device_error(child?child->id:"missing",parent,&error):NULL;
 	if(!check(parent&&child&&collision&&firmware&&downstream&&!duplicate&&error==EEXIST,
 		"register canonical identity fixtures and reject a duplicate ID"))goto out;
-	log_info("identity fixtures: parent=%s child=%s firmware=%s downstream=%s",
+	log_debug("identity fixtures: parent=%s child=%s firmware=%s downstream=%s",
 		parent->id,child->id,firmware->id,downstream->id);
 	probes_before=object_probes;
 	check(!driver_call_probe(parent)&&!driver_call_probe(child)&&

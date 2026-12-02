@@ -53,7 +53,7 @@ static int downstream_dt_test(void){
 				log_error("FAIL: no driver for %s at %s",required[i],fdt_get_name(tree,node,NULL));
 			}else{
 				matched++;
-				log_info("%s -> %s",required[i],drv->id);
+				log_debug("%s -> %s",required[i],drv->id);
 			}
 			if(i==0){
 				qcom_dsi*d=zalloc(sizeof(*d));
@@ -66,7 +66,7 @@ static int downstream_dt_test(void){
 				if(result){missing++;log_error("FAIL: DSI binding: %s",strerror(result));}
 				else if(d->downstream_active){
 					displays++;
-					log_info("active DSI: %ux%u, %u on / %u off commands",d->downstream_mode.hdisplay,
+					log_debug("active DSI: %ux%u, %u on / %u off commands",d->downstream_mode.hdisplay,
 						d->downstream_mode.vdisplay,d->downstream_on_command_count,d->downstream_off_command_count);
 					char*kind=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-bl-pmic-control-type",NULL);
 					if(kind&&!strcmp(kind,"bl_ctrl_dcs")){
@@ -86,13 +86,13 @@ static int downstream_dt_test(void){
 				wled->dev=dev;wled->version=4;
 				int result=wled_parse_config(wled);
 				if(result){missing++;log_error("FAIL: WLED resources: %s",strerror(result));}
-				else log_info("WLED4: control %#x, sink %#x, %u strings",wled->ctrl_base,wled->sink_base,wled->config.num_strings);
+				else log_debug("WLED4: control %#x, sink %#x, %u strings",wled->ctrl_base,wled->sink_base,wled->config.num_strings);
 				free(wled);free(dev);
 			}
 			break;
 		}
 	}
-	log_info("DT driver check: %u matched, %u missing or invalid, %u active displays",matched,missing,displays);
+	log_debug("DT driver check: %u matched, %u missing or invalid, %u active displays",matched,missing,displays);
 	r=missing||!matched||!displays?EIO:0;
 out:
 	file_close(handle);

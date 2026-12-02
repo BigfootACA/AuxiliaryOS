@@ -119,7 +119,7 @@ static bool ramoops_boot_gate_test(void){
 	memory_map map={0};
 	bool ok=true;
 	if(device_find_by_driver_id("ramoops")||!ramoops_test_idle()){
-		log_info("ramoops boot gate test skipped: reservation already active");
+		log_debug("ramoops boot gate test skipped: reservation already active");
 		return true;
 	}
 	if(!check(ramoops_efi_tree(tree,sizeof(storage)),

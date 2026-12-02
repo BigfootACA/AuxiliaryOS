@@ -215,7 +215,7 @@ static void release_context(void*context){
 static void native_test(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain!=NULL,"create an actual EFI RNG execution domain"))return;
-	log_info("EFI RNG native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI RNG native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char*argv[]={hwrng_random_ready()?"/efi/rng-probe.efi":"/efi/rng-absent.efi",NULL};
 	task*child=user_task_create_format_args("efi-rng-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	if(check(child!=NULL,"prepare native RNG protocol fixture")){

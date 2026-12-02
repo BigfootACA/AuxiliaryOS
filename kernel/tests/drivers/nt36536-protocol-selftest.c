@@ -90,7 +90,7 @@ static void firmware_image(uint8_t*data){
 }
 
 static void firmware_message(const char*message){
-	log_info("%s",message);
+	log_debug("%s",message);
 }
 
 static void test_trim(void){

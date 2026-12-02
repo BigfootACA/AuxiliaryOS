@@ -55,7 +55,7 @@ static int run(void){
 	}
 	mitigation_check(&passed,&failed,info&&info->initialized,
 		"mitigation detection ran");
-	log_info("ARM64 mitigation IDs: ISAR1.SB=%u ISAR2.CLRBHB=%u",
+	log_debug("ARM64 mitigation IDs: ISAR1.SB=%u ISAR2.CLRBHB=%u",
 		sb_field,clearbhb_field);
 	mitigation_check(&passed,&failed,
 		arm64_bhb_loop_count(test_midr(0x41,0xd07))==8,
@@ -202,7 +202,7 @@ static int run(void){
 		arm64_spectre_exit(&spsr);
 		arm64_spectre_entry(&spsr);
 		if(!local->sb&&local->bhb==ARM64_BHB_LOOP)
-			log_info("ARM64 mitigation no-SB BHB loop exercised on CPU %zu",
+			log_debug("ARM64 mitigation no-SB BHB loop exercised on CPU %zu",
 				(size_t)(current->index));
 		if(local->sb&&local->bhb==ARM64_BHB_LOOP)
 			log_info("ARM64 mitigation SB BHB loop exercised on CPU %zu",

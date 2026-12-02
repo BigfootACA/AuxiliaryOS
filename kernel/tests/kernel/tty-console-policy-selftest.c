@@ -37,7 +37,7 @@ static int console_policy_test(void){
 		for(unsigned i=0;i<4;i++)if(mask&BIT(i)){expected=&backends[i];break;}
 		if(tty_console_choose(selected,boot,physical,first)!=expected)result=EIO;
 	}
-	if(!result)log_info("console policy: first value, comma options and 16 fallback combinations passed");
+	if(!result)log_debug("console policy: first value, comma options and 16 fallback combinations passed");
 	return result;
 }
 

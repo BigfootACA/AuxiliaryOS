@@ -795,7 +795,7 @@ static int qcom_smd_binding_selftest(void){
 		file*marker=NULL;
 		if(!file_open(NULL,&marker,"/tests/qcom-remoteproc/msm8916.skip",FILE_READ)){
 			file_close(marker);
-			log_info("SKIP missing /tests/qcom-remoteproc/msm8916.dtb");
+			log_debug("SKIP missing /tests/qcom-remoteproc/msm8916.dtb");
 			goto independent;
 		}
 	}

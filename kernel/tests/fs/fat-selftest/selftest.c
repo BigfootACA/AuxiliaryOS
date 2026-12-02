@@ -572,7 +572,7 @@ out:
 int fat_selftest(void){
 	int r12,r16,r32,url;
 	fat_test_passed=fat_test_failed=0;
-	log_info("=== FAT self test start ===");
+	log_debug("=== FAT self test start ===");
 	r12=fat_test_fat12_suite();
 	fat_test_check(fat_test_cycle()==EIO||fat_test_cycle()==ELOOP,
 		"FAT malformed directory chain cannot loop under the superblock lock");

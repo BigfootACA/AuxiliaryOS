@@ -109,7 +109,7 @@ static bool wait_for_timed_waiter(task*t){
 
 static int worker_waiter(void*arg){
 	int n=(int)(intptr_t)arg;
-	log_info("waiter %d blocking on wait queue",n);
+	log_debug("waiter %d blocking on wait queue",n);
 	spinlock_lock(&waiter_lock);
 	waiters_ready++;
 	while(!test_flag){
@@ -118,7 +118,7 @@ static int worker_waiter(void*arg){
 	}
 	waiters_done++;
 	spinlock_unlock(&waiter_lock);
-	log_info("waiter %d released",n);
+	log_debug("waiter %d released",n);
 	return 0;
 }
 
@@ -148,7 +148,7 @@ static int worker_deep(void*arg){
 	(void)arg;
 	memset(buf,0x5A,sizeof(buf));
 	task_yield();
-	log_info("deep stack worker ok (%d)",buf[3071]);
+	log_debug("deep stack worker ok (%d)",buf[3071]);
 	return 0;
 }
 
@@ -174,7 +174,7 @@ static int sched_self_test(void){
 	int i,code=0,woken;
 	task*j,*t,*w[3];
 	pid_t tracked;
-	log_info("=== scheduler self test start ===");
+	log_debug("=== scheduler self test start ===");
 	passed=0,failed=0;
 
 	/*

@@ -34,7 +34,7 @@ static bool role_exec_probe(uint8_t role,const char*operation,const char*output,
 	if((r=file_open(NULL,&fo,output,FILE_READ))){log_error("role exec fixture: open=%d",r);return false;}
 	r=file_read(fo,text,sizeof(text)-1,&length);
 	file_unref(fo);
-	if(!r)log_info("role exec report: %s",text);
+	if(!r)log_debug("role exec report: %s",text);
 	return !r&&strstr(text,expected)!=NULL;
 }
 

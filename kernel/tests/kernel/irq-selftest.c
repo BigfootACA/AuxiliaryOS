@@ -68,7 +68,7 @@ static void irq_test_dump_timer(void){
 	unsigned cursor=0;
 	while(irq_stat_next(&cursor,&stat))
 		if(stat.name&&!strcmp(stat.name,"arch_sys_timer")){
-			log_info(
+			log_debug(
 				"irq %u/hw %"FMT_U64" %s: %"FMT_U64" interrupts (%s)",
 				stat.irq,stat.hwirq,stat.name,stat.count,
 				stat.enabled?"enabled":"disabled"

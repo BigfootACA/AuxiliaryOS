@@ -217,7 +217,7 @@ static int present_runtime_output(display_endpoint*endpoint){
 		if(!r&&(state.source!=DISPLAY_FRAME_TE&&state.source!=DISPLAY_FRAME_VBLANK))r=ENODATA;
 		if(!r&&i&&state.sequence<=previous)r=EIO;
 		previous=state.sequence;
-		log_info("native present: id=%llu sequence=%llu source=%u retirement_ns=%llu error=%d",
+		log_debug("native present: id=%llu sequence=%llu source=%u retirement_ns=%llu error=%d",
 			(unsigned long long)display_present_id(presents[i]),(unsigned long long)state.sequence,
 			(unsigned)state.source,(unsigned long long)state.timestamp_ns,r);
 	}

@@ -214,7 +214,7 @@ static int interpreter_selftest(void){
 	passed=failed=0;
 	before=passed;
 	error=interpreter_fixture();
-	log_info("ACPI fixture with saved boot state: %u passed, %u failed",passed-before,failed);
+	log_debug("ACPI fixture with saved boot state: %u passed, %u failed",passed-before,failed);
 	check(!error&&passed-before>=28,"run every fixture check with the saved boot state");
 	check(boot_interpreter_ready()==ready&&boot_root_pointer()==root,
 		"preserve the boot interpreter and root pointer");

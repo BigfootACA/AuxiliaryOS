@@ -386,9 +386,9 @@ typedef struct b10_exit_state{
 
 static int b10_group_leader(void*argument){
 	b10_exit_state*state=argument;
-	log_info("b10 group leader entered");
+	log_debug("b10 group leader entered");
 	while(!__atomic_load_n(&state->allow_exit,__ATOMIC_ACQUIRE))task_msleep(1);
-	log_info("b10 group leader exits");
+	log_debug("b10 group leader exits");
 	return 0;
 }
 

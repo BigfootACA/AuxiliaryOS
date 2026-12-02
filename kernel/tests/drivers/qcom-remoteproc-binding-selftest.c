@@ -107,7 +107,7 @@ static int check_resources(fdt tree,int node,const char*soc,const char*compatibl
 	   !strcmp(compatible,"qcom,sm8750-cdsp-pas")){
 		if(!fdt_getprop(tree,node,"power-domains",NULL))return ENOENT;
 	}
-	log_info("%s %s: resources present",soc,fdt_get_name(tree,node,NULL));
+	log_debug("%s %s: resources present",soc,fdt_get_name(tree,node,NULL));
 	return 0;
 }
 
@@ -128,7 +128,7 @@ static int qcom_rproc_binding_selftest(void){
 		tree=load_fixture(soc,&size);
 		if(!tree){
 			if(errno==ENOENT&&fixture_skipped(soc)){
-				log_info("SKIP missing /tests/qcom-remoteproc/%s.dtb",soc);
+				log_debug("SKIP missing /tests/qcom-remoteproc/%s.dtb",soc);
 				continue;
 			}
 			log_error("failed to load %s fixture: %s",soc,strerror(errno));
@@ -151,7 +151,7 @@ static int qcom_rproc_binding_selftest(void){
 						log_error("%s %s unexpectedly selected driver %s",soc,e->compatible,drv->id);
 						failed++;
 					}else{
-						log_info("%s %s is explicitly unsupported",soc,e->compatible);
+						log_debug("%s %s is explicitly unsupported",soc,e->compatible);
 						passed++;
 					}
 					continue;

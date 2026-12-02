@@ -1095,7 +1095,7 @@ static void teardown_quarantine(void){
 		m->head=m->tail=0;
 		spinlock_unlock_irqrestore(&m->queue_lock,flags);
 		m->dtb_offset=AUX_VIRT_TINY_DTB_OFFSET;m->dtb_size=AUX_VIRT_TINY_DTB_SIZE;
-		log_info("QEMU Gunyah logic model enabled; no hypervisor guest executes");
+		log_debug("QEMU Gunyah logic model enabled; no hypervisor guest executes");
 	}
 }
 

@@ -160,7 +160,7 @@ static int native_cache_selftest(void){
 	if(!check(!arm64_native_vcpu_set_state(vcpu,&state),"enable real cached S1 code and data accesses"))goto done;
 	unsigned ap=secondary_cpu();
 	uint64_t*payload=data+PAGE_SIZE;
-	log_info("native cache execution CPUs: BSP0 AP%u",ap);
+	log_debug("native cache execution CPUs: BSP0 AP%u",ap);
 	if(!run_on_cpu(vcpu,0,17,payload)||!run_on_cpu(vcpu,ap,17,payload))goto done;
 	memcpy(data,native_cache_patch,sizeof(uint32_t));
 	if(!check(!arm64_native_vm_replace_memory(vm,view),"replace the root after host code writes without toggling SCTLR"))goto done;

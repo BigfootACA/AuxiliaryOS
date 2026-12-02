@@ -537,7 +537,7 @@ static int coherent_cache_aliases(struct coherent_test *test)
 	}
 	require(test, reused > 0,
 		"cache transition actually reuses a seeded prior-owner page");
-	log_info("DMA cache aliases: 8 transitions, %u seeded matches", reused);
+	log_debug("DMA cache aliases: 8 transitions, %u seeded matches", reused);
 	r = 0;
 out:
 	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++)
@@ -1396,7 +1396,7 @@ retained:
 		test->checks += test->peer->checks;
 		test->failed += test->peer->failed;
 	}
-	log_info("DMA coherent free RAM mode %u: %u checks, %u failures, result %d",
+	log_debug("DMA coherent free RAM mode %u: %u checks, %u failures, result %d",
 		 mode, test->checks, test->failed, r);
 	return r ? r : test->failed ? EIO : 0;
 }

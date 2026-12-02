@@ -358,7 +358,7 @@ static void regulator_selftest(void){
 	memzero(&config,sizeof(config));
 	strlcpy(dev.id,"regulator-selftest",sizeof(dev.id));
 	config.dev=&dev,config.driver_data=&data,config.constraints=constraints;
-	log_info("=== regulator self test start ===");
+	log_debug("=== regulator self test start ===");
 	check(regulator_get_optional(NULL,"regulator-selftest-missing")==NULL&&errno==ENODEV,"optional missing regulator reports ENODEV");
 	rdev=regulator_register(&desc,&config);
 	check(rdev!=NULL,"register an adjustable regulator");

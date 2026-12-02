@@ -1197,7 +1197,7 @@ static int tc_stack_worker(void *context)
 		tc_stack_tests = test;
 		r = tc_stack_run(test);
 		if (mode >= TC_STACK_MSIGEN_DISPATCH)
-			log_info("TC956x source RAM mode %u: %u checks, %u failures, result %d",
+			log_debug("TC956x source RAM mode %u: %u checks, %u failures, result %d",
 				 mode, test->checks, test->failures, r);
 		checks += test->checks;
 		failures += test->failures;

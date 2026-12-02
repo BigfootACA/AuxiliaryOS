@@ -411,14 +411,14 @@ static int smmuv3_test_virtio_dma(void){
 	for(size_t index=0;index<sizeof(bytes);index++)
 		nonzero|=bytes[index]!=0;
 	if(!nonzero)return EIO;
-	log_info("ARM SMMUv3 virtio-rng attached and transferred %zu bytes",sizeof(bytes));
+	log_debug("ARM SMMUv3 virtio-rng attached and transferred %zu bytes",sizeof(bytes));
 	return 0;
 }
 
 static int arm_smmu_v3_selftest(void){
 	unsigned passed=0,failed=0;
 #define CHECK(expression,message) do{ \
-	if((expression)==0){log_info("PASS: %s",message);passed++;} \
+	if((expression)==0){log_debug("PASS: %s",message);passed++;} \
 	else{log_error("FAIL: %s",message);failed++;} \
 }while(0)
 	CHECK(smmuv3_test_dt(),"resource windows, named IRQs, coherency and SID widths");

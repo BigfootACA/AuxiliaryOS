@@ -255,10 +255,10 @@ static int display_refresh_inventory_selftest(void){
 		if(!r){
 			r=display_refresh_get(access.device,modes);
 			if(!r){
-				log_info("refresh inventory: output=%llu modes=%zu rates=%zu links=%u update=%u",
+				log_debug("refresh inventory: output=%llu modes=%zu rates=%zu links=%u update=%u",
 					(unsigned long long)records[i].id,modes->count,modes->rate_count,
 					modes->link_count,(unsigned)modes->update);
-				for(size_t j=0;j<modes->count;j++)log_info(
+				for(size_t j=0;j<modes->count;j++)log_debug(
 					"refresh timing: id=%u %ux%u rate=%u source=%u flags=%u",
 					modes->modes[j].timing.id,modes->modes[j].timing.hdisplay,
 					modes->modes[j].timing.vdisplay,modes->modes[j].refresh_millihz,

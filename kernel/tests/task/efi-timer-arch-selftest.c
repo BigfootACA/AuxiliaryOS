@@ -163,7 +163,7 @@ static void native(bool fault,bool resident){
 	if(!check(domain&&!efi_execution_tables_create(domain),"prepare an actual Timer IRQ Runtime"))goto done;
 	efi_domain_info before={0};
 	(void)efi_domain_query(domain,&before);
-	log_info("EFI Timer native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI Timer native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char*argv[]={resident?"/efi/timer-arch-driver.efi":fault?"/efi/timer-arch-fault.efi":"/efi/timer-arch-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-timer-arch",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
 	if(!check(child!=NULL,"load a real native timer fixture"))goto done;

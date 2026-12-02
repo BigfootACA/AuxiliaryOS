@@ -30,7 +30,7 @@ static unsigned qcom_tzmem_test_passed,qcom_tzmem_test_failed;
 static const uint8_t qcom_tzmem_test_zero_page[PAGE_SIZE]={0};
 
 static void qcom_tzmem_test_check(bool passed,const char*name){
-	if(passed)qcom_tzmem_test_passed++,log_info("PASS: %s",name);
+	if(passed)qcom_tzmem_test_passed++,log_debug("PASS: %s",name);
 	else qcom_tzmem_test_failed++,log_error("FAIL: %s",name);
 }
 

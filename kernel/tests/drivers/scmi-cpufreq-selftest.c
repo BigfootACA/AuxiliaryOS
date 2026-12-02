@@ -370,7 +370,7 @@ static void runtime_binding_tests(void){
 	}
 	check(zones==87&&bound==47&&maps==9,"runtime FDT yields 87 zones, 47 TSENS sensors and nine CPU cooling maps");
 	check(cooling==8,"all eight runtime CPUs publish cooling devices");
-	log_info("runtime thermal fixture: %u zones, %u TSENS bindings, %u CPU cooling maps",zones,bound,maps);
+	log_debug("runtime thermal fixture: %u zones, %u TSENS bindings, %u CPU cooling maps",zones,bound,maps);
 	char path[96],temperature[32]={0};
 	snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%u/temp",zone_id);
 	r=file_open(NULL,&handle,path,FILE_READ);
@@ -393,7 +393,7 @@ out:
 static int scmi_cpufreq_selftest(void){
 	passed=failed=0;
 	for(unsigned mode=0;mode<4;mode++){
-		log_info("SCMI fixture: %s, v%u",mode&1?"clocks":"power-domains",mode&2?4:3);
+		log_debug("SCMI fixture: %s, v%u",mode&1?"clocks":"power-domains",mode&2?4:3);
 		if(check(!setup(mode&1,mode&2),"register SCMI firmware with a supported DT binding"))binding_tests();
 		if(!cleanup())goto out;
 		check(!cpufreq_cpu_get_domain(test.members[0])&&!cpufreq_cpu_get_domain(test.members[2]),

@@ -116,7 +116,7 @@ static void concurrent_capture(capture_fixture*fixture){
 	check(!task_join(child,&result)&&!result,"the concurrent allocation producer stops and joins cleanly");
 	check(worker.iterations>0,"the concurrent producer performed physical allocation and release");
 	check(captured&&ordered,"whole-machine captures remain coherent and available with concurrent allocation activity");
-	log_info("EFI concurrent capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
+	log_debug("EFI concurrent capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
 }
 
 static void guard_test(capture_fixture*fixture){
@@ -254,7 +254,7 @@ static int efi_map_capture_selftest(void){
 		if(!entry||entry->type!=efi_rs_data||!(entry->attribute&EFI_MEMORY_RUNTIME))repeated=false;
 	}
 	check(repeated,"repeated whole-map capture preserves actual allocation ownership and valid descriptors");
-	log_info("EFI capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
+	log_debug("EFI capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
 done:
 	if(fixture.allocated)(void)efi_domain_free_pages(fixture.domain,fixture.target,1);
 	free(fixture.map);

@@ -52,7 +52,7 @@ static int compare_mdt(const firmware*source,const firmware*loaded){
 		for(size_t j=0;j<zero;j++)if(((uint8_t*)actual)[start+j]){clean=false;break;}
 		if(!check(clean,"MDT BSS is explicitly zero rather than copied from media")){r=EIO;goto out;}
 	}
-	log_info("MDT %s metadata=%zu segments=%u span=%zu byte parity passed",
+	log_debug("MDT %s metadata=%zu segments=%u span=%zu byte parity passed",
 		loaded->name,a_size,info.loadable_segments,length);
 out:
 	free(expected);free(actual);free(a);free(b);
@@ -150,7 +150,7 @@ static int read_manifest(file*root,bool ro){
 			r=compare_file(root,name,ro);
 			if(!check(!r,"complete firmware file matches its independent source"))break;
 			files++;
-			log_info("file=%s ro=%u byte parity passed",name,ro);
+			log_debug("file=%s ro=%u byte parity passed",name,ro);
 			used=0;
 		}else if(++used>=sizeof(name)-1){r=ENAMETOOLONG;break;}
 	}
@@ -177,7 +177,7 @@ static int firmware_parity_selftest(void){
 		if(check(!r,"mount the firmware fixture")){
 			fat_super*sb=mount.fs->userdata;
 			check(sb&&sb->read_only==!!ro,"RW and RO use their respective FAT read paths");
-			log_info("FAT%u sector=%u cluster=%u ro=%u",sb->kind,sb->bytes_per_sector,
+			log_debug("FAT%u sector=%u cluster=%u ro=%u",sb->kind,sb->bytes_per_sector,
 				sb->bytes_per_sector*sb->sectors_per_cluster,ro);
 			r=read_manifest(mount.root,ro);
 			int close_r=fat_test_mount_close(&mount);
@@ -186,7 +186,7 @@ static int firmware_parity_selftest(void){
 		blk_disk_put(disk);
 		if(r)break;
 	}
-	log_info("FAT firmware byte parity: files=%u passed=%u failed=%u r=%d",files,passed,failed,r);
+	log_debug("FAT firmware byte parity: files=%u passed=%u failed=%u r=%d",files,passed,failed,r);
 	return r?:failed?EIO:0;
 }
 

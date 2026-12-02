@@ -171,7 +171,7 @@ static int mcq_submission_test(bool coherent){
 		}
 		passed++;
 	}
-	log_info("UFS MCQ read rate coherent=%u reads=%u ms=%llu log_bytes=%llu",coherent,reads,
+	log_debug("UFS MCQ read rate coherent=%u reads=%u ms=%llu log_bytes=%llu",coherent,reads,
 		(unsigned long long)(timer_read_milliseconds()-started_ms),
 		(unsigned long long)(log_stored_bytes()-log_start));
 	check(f->submitted==reads+3&&!f->bad&&q->readonly_queued==reads&&q->readonly_issued==reads&&
@@ -198,7 +198,7 @@ out:
 	if(q->bounce)dma_free_coherent(q->dev,4096,q->bounce,q->bounce_dma);
 	if(q->descriptors)dma_free_coherent(q->dev,QCOM_UFS_DESC_SIZE,q->descriptors,q->descriptors_dma);
 	free(buffer);free(f);
-	log_info("=== UFS MCQ submission model: %u passed, %u failed ===",passed,failed);
+	log_debug("=== UFS MCQ submission model: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return result?:failed?EIO:0;
 }

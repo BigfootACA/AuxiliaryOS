@@ -183,7 +183,7 @@ static int boot_exact_dt(unsigned*passed,unsigned*failed){
 	}
 	f->probed=true;
 	profile=data->profile;
-	log_info("exact DT %s -> %s: %u clocks, %u GDSCs",test_node,
+	log_debug("exact DT %s -> %s: %u clocks, %u GDSCs",test_node,
 		profile->compatible,profile->num_clocks,profile->num_gdscs);
 	for(unsigned i=0;i<profile->num_inits;i++){
 		const qcom_gcc_reg_init*init=&profile->inits[i];

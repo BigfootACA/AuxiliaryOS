@@ -142,7 +142,7 @@ static int dpu_events_selftest(void)
 			break;
 		}
 	if (remote < 0) {
-		log_info("DPU frame lock self-test: skipped (one CPU)");
+		log_debug("DPU frame lock self-test: skipped (one CPU)");
 		return 0;
 	}
 	r = task_get_cpu_binding(current, &saved);
@@ -158,7 +158,7 @@ static int dpu_events_selftest(void)
 	if (!r)
 		r = restored;
 	if (!r)
-		log_info("DPU frame lock self-test: six event checks passed");
+		log_debug("DPU frame lock self-test: six event checks passed");
 	return r;
 }
 

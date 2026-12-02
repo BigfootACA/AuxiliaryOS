@@ -153,7 +153,7 @@ static void native(const void*bytes,size_t size,bool fault){
 	uintn_t root=0,child_volume=0;
 	void*snapshot=NULL;
 	if(!check(domain&&!efi_execution_tables_create(domain),"prepare real EFI FV2 native execution"))goto done;
-	log_info("EFI FV2 native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI FV2 native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	snapshot=malloc(size);
 	if(!check(snapshot!=NULL,"allocate a temporary publication input"))goto done;
 	memcpy(snapshot,bytes,size);

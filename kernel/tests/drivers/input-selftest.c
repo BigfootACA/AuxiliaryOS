@@ -271,7 +271,7 @@ static int input_selftest(void){
 		.event=consume_event,
 		.data=&consumed,
 	};
-	log_info("=== input self test start ===");
+	log_debug("=== input self test start ===");
 	check(configure_devices(devs)==0,"configure five input device classes");
 	check(input_set_abs_params(&devs[2],ABS_X,10,0,0,0,0)==EINVAL,"reject an invalid absolute axis range");
 	check(input_register_handler(&all_handler)==0,"register a handler before devices");

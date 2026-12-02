@@ -74,7 +74,7 @@ static int selftest(void){
 	check(task_current()&&task_current()->stack,"runs on a task stack");
 	check(desc&&platform_valid_address(ctx.arm64.fp,sizeof(*frames),S_IROTH),
 		"read frame within a mapped block");
-	log_info("task stack mapping level: %u",level);
+	log_debug("task stack mapping level: %u",level);
 	check(!platform_valid_address(UINTN_MAX-7,16,S_IROTH),"reject wrapped range");
 	check(stack_backtrace_context(&ctx,0,bt,sizeof(bt))==STACK_BACKTRACE_MAX,
 		"bound a long frame chain");

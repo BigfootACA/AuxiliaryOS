@@ -109,7 +109,7 @@ static int run(void){
 		if(c->status==CPU_RUNNING)online++;
 		else log_error("FAIL: CPU %"FMT_UN" did not come online",c->index);
 	}
-	log_info("ARM64 register policy CPUs: %u/%u online",online,present);
+	log_debug("ARM64 register policy CPUs: %u/%u online",online,present);
 	check(present&&online==present,"every discovered CPU is online");
 	uintn_t flags=irq_save();
 	cpu*current=cpu_get_current();

@@ -1062,7 +1062,7 @@ out:
 	if(root)irq_domain_remove(root),root=NULL;
 	free(tree),tree=NULL;
 	if(failed)r=EIO;
-	log_info(
+	log_debug(
 		"Qualcomm PMIC temperature alarm: %u passed, %u failed",
 		passed,failed
 	);

@@ -275,7 +275,7 @@ static void release_context(void*context){
 static void native(bool fault){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain&&!efi_execution_tables_create(domain),"create a fresh real DXE Runtime"))goto done;
-	log_info("EFI DXE native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI DXE native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	efi_dxe_state*state=efi_provider_state(domain,EFI_PROVIDER_DXE);
 	if(!check(state&&state->backing&&!state->core,"real service table is published before lazy core startup"))goto done;
 	char*argv[]={fault?"/efi/dxe-fault.efi":"/efi/dxe-probe.efi",NULL};

@@ -19,7 +19,7 @@
 static unsigned int failures;
 
 static void check(bool ok,const char*what){
-	if(ok)log_info("PASS: %s",what);
+	if(ok)log_debug("PASS: %s",what);
 	else failures++,log_error("FAIL: %s",what);
 }
 
@@ -51,7 +51,7 @@ static int run(void){
 
 	if(!root)return ENOMEM;
 	memzero(root->entry,PAGE_SIZE);
-	log_info("=== RISC-V Sv32 mapping self test start ===");
+	log_debug("=== RISC-V Sv32 mapping self test start ===");
 	check(mmu_map_virt_to_phy(root,TEST_VA,TEST_PA,BLOCK,MEM_KERNEL,rw)==0,
 		"map a 4 MiB kernel leaf");
 	d=mmu_lookup_map_in(root,TEST_VA,&level);

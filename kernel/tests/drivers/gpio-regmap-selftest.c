@@ -450,7 +450,7 @@ out:
 	}
 	regmap_test_check(test, !test->gpio && !test->map,
 			  "checked generic cleanup releases helper before the caller-owned map");
-	log_info("GPIO regmap RAM mode %u: %u checks, %u failures", test->mode,
+	log_debug("GPIO regmap RAM mode %u: %u checks, %u failures", test->mode,
 		 test->checks, test->failures);
 	return r ? r : test->failures ? EIO : 0;
 }

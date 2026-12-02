@@ -105,7 +105,7 @@ static int alg_cmsg_selftest(void)
 	ret = alg_socket(&fo, "hash", "sha256");
 	if (ret)
 		return ret;
-	log_info("rejecting oversized ancillary length");
+	log_debug("rejecting oversized ancillary length");
 	ret = socket_sendmsg(socket_from_file(fo), &message, &sent);
 	check(ret == EINVAL, "reject an ancillary length beyond the control buffer");
 	file_unref(fo);
@@ -122,7 +122,7 @@ static int alg_cmsg_selftest(void)
 	ret = alg_set_key(socket_from_file(fo), key, sizeof(key));
 	if (ret)
 		goto cipher_done;
-	log_info("rejecting an invalid trailing ancillary message");
+	log_debug("rejecting an invalid trailing ancillary message");
 	ret = socket_sendmsg(socket_from_file(fo), &message, &sent);
 	check(ret == EINVAL,
 	      "reject a control sequence with an invalid trailing header");

@@ -691,7 +691,7 @@ static int qcom_iommu_test_domain(void){
 static int qcom_iommu_selftest(void){
 	unsigned passed=0,failed=0;
 #define CHECK(expression,message) do{ \
-	if((expression)==0){log_info("PASS: %s",message);passed++;} \
+	if((expression)==0){log_debug("PASS: %s",message);passed++;} \
 	else{log_error("FAIL: %s",message);failed++;} \
 }while(0)
 	CHECK(qcom_iommu_test_fixture(

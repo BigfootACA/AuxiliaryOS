@@ -4,7 +4,7 @@
 static int mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
-	log_info("=== memory management self test start ===");
+	log_debug("=== memory management self test start ===");
 	// one buffer per conversion, readable_float() returns its argument
 	log_info(
 		"heap %s total, %s in use",

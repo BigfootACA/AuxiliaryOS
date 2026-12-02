@@ -65,7 +65,7 @@ static void backing_lifetime(void){
 	check(valid&&stable,"uncached aliases preserve the allocator's direct-map block descriptors");
 	block=alloc_pages_flags(10,0);
 	check(valid&&block,"frame-sized uncached allocation cycles preserve order-10 allocation");
-	log_info("uncached lifetime: free pages %"FMT_S" -> %"FMT_S,before,mm_page_free_count());
+	log_debug("uncached lifetime: free pages %"FMT_S" -> %"FMT_S,before,mm_page_free_count());
 	if(block)free_pages(block,10);
 	free(pages);
 }
@@ -147,7 +147,7 @@ static void executable_reuse(void){
 		if(buddy&&page_ref_dec(buddy)==0)free_page(buddy);
 	}
 	check(valid&&completed==64,"recycle the same NC physical page into executable code for 64 generations");
-	log_info("NC-to-exec same-page generations: %u",completed);
+	log_debug("NC-to-exec same-page generations: %u",completed);
 	free(taken);
 }
 
@@ -166,7 +166,7 @@ static int shmem_uncached_selftest(void){
 	unsigned attr=(mair>>(MAIR_INDEX_NON_CACHE*8U))&0xffU;
 	check(attr==0x44,
 		"active MAIR describes NC RAM as normal inner and outer noncacheable memory");
-	log_info("active MAIR=0x%"FMT_H64" NC AttrIndx=%u attribute=0x%x",mair,
+	log_debug("active MAIR=0x%"FMT_H64" NC AttrIndx=%u attribute=0x%x",mair,
 		MAIR_INDEX_NON_CACHE,attr);
 	if(!check(!shmem_file_create_uncached("dma-test",2*PAGE_SIZE+17,FILE_READ|FILE_WRITE,&memory),
 		"create fixed uncached shared backing"))goto out;
@@ -189,7 +189,7 @@ static int shmem_uncached_selftest(void){
 		bool valid=true;
 		for(size_t i=0;i<block;i++)valid=valid&&zero[i]==0;
 		check(valid,"privileged DC ZVA zeroes Normal NC backing without an alignment fault");
-	}else log_info("privileged DC ZVA skipped, DCZID=0x%"FMT_H64,dczid);
+	}else log_debug("privileged DC ZVA skipped, DCZID=0x%"FMT_H64,dczid);
 	data[PAGE_SIZE+7]=0x59;
 	check(!file_pread(memory,PAGE_SIZE+7,&byte,1)&&byte==0x59,
 		"file reads use the same alias as kernel writes");

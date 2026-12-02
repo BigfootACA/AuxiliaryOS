@@ -3,7 +3,7 @@
 
 static int video_selftest(void){
 	passed=0,failed=0;
-	log_info("=== video self test start ===");
+	log_debug("=== video self test start ===");
 	test_area();
 	test_color();
 	test_drawing();

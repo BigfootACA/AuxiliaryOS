@@ -217,19 +217,19 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t referen
 		half_stats.build_steps*stats.nodes*15;
 	bool budget=half_steps>0&&scan_med<=30*RATE_SCALE&&
 		parent_med<=RATE_SCALE&&handle_med<=RATE_SCALE;
-	log_info("%s nodes=%zu props=%zu bytes=%zu steps=%llu half_steps=%llu",
+	log_debug("%s nodes=%zu props=%zu bytes=%zu steps=%llu half_steps=%llu",
 		name,stats.nodes,stats.properties,stats.bytes,(unsigned long long)stats.build_steps,
 		(unsigned long long)half_stats.build_steps);
-	log_info("%s median us walk=%llu scan=%llu parent=%llu phandle=%llu",
+	log_debug("%s median us walk=%llu scan=%llu parent=%llu phandle=%llu",
 		name,(unsigned long long)microseconds(median(walk_t,BENCH_ROUNDS)),
 		(unsigned long long)microseconds(median(scan_t,BENCH_ROUNDS)),
 		(unsigned long long)microseconds(median(parent_t,BENCH_ROUNDS)),
 		(unsigned long long)microseconds(median(handle_t,BENCH_ROUNDS)));
-	log_info("%s ratio walk=1 scan=%llu parent=%llu phandle=%llu",
+	log_debug("%s ratio walk=1 scan=%llu parent=%llu phandle=%llu",
 		name,(unsigned long long)(scan_med*1000/RATE_SCALE),
 		(unsigned long long)(parent_med*1000/RATE_SCALE),
 		(unsigned long long)(handle_med*1000/RATE_SCALE));
-	log_info("%s budget=%s scaling=%s",name,budget?"PASS":"FAIL",linear?"PASS":"FAIL");
+	log_debug("%s budget=%s scaling=%s",name,budget?"PASS":"FAIL",linear?"PASS":"FAIL");
 	r=budget&&linear?0:EIO;
 done:
 	of_tree_destroy(index);of_tree_destroy(half);
@@ -247,7 +247,7 @@ static int bench(void){
 	if(!reference){r=errno?:ENOMEM;goto done;}
 	uint64_t unit=walk(blob);
 	uint64_t before=scan(reference,blob),reference_sum=sink;
-	log_info("baseline us scan=%llu walk=%llu exceeds_budget=%s",
+	log_debug("baseline us scan=%llu walk=%llu exceeds_budget=%s",
 		(unsigned long long)microseconds(before),(unsigned long long)microseconds(unit),
 		before>unit*30?"yes":"no");
 	r=bench_backend(blob,medium,OF_BACKEND_INDEX,reference_sum);

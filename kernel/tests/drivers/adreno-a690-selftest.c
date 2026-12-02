@@ -238,7 +238,7 @@ static int external(void){
 		ng!=8U||nc!=2U||gx[0].khz!=270000U||gx[ng-1U].khz!=690000U||
 		cx[0].khz!=200000U||cx[1].khz!=500000U||
 		fdt_stringlist_count(tree,binding.gmu.node,"clock-names")!=7)error=EINVAL;
-	if(!error)log_info("Adreno A690 external DT: %u GX, %u CX levels, seven clocks, separate RSC",ng,nc);
+	if(!error)log_debug("Adreno A690 external DT: %u GX, %u CX levels, seven clocks, separate RSC",ng,nc);
 out:
 	free(data);
 	return error;

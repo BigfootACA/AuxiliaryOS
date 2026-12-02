@@ -48,7 +48,7 @@ static int arc_levels(void){
 	if(!qcom_cmd_db_test_restore(&db,NULL,0U))return EBUSY;
 	int remove=driver_call_remove(dev);
 	if(!remove){free(dev->data);free(dev);}
-	if(!error&&!remove)log_info("Adreno ARC model: legacy GX416/MX384 accepted; Gen8 dependency preserved");
+	if(!error&&!remove)log_debug("Adreno ARC model: legacy GX416/MX384 accepted; Gen8 dependency preserved");
 	return error?:remove;
 }
 
@@ -126,7 +126,7 @@ static int external(void){
 	device gmu={.of=binding.gmu};of_node nodes[1];unsigned count;
 	if((error=adreno_dt_gmu_iommu_sources(&gmu,nodes,ARRAY_SIZE(nodes),&count)))goto out;
 	if(ng!=7U||nc!=2U||master!=26U||slave!=512U||gx[ng-1].khz!=710000U||gx[ng-1].level!=416U){error=EINVAL;goto out;}
-	log_info("Adreno legacy external DT: %u GX, %u CX levels, memory %u -> %u, PAS13",ng,nc,master,slave);
+	log_debug("Adreno legacy external DT: %u GX, %u CX levels, memory %u -> %u, PAS13",ng,nc,master,slave);
 out:
 	free(data);
 	return error;

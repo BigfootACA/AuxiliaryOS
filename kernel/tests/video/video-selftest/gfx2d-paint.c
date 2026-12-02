@@ -179,7 +179,7 @@ void test_gfx2d_paint(void){
 			int expected=gfx2d_cpu_exec(&ref),actual=gfx2d_execute_counted(&op,&hardware);
 			if(hardware)rendered++,same&=!expected&&!actual&&!memcmp(dst->cpu,reference->cpu,dst->size);
 		}
-		log_info("gfx2d GPU oracle: %u/%u paint opcodes accelerated",rendered,GFX2D_OP_COUNT-GFX2D_ROUND_RECT);
+		log_debug("gfx2d GPU oracle: %u/%u paint opcodes accelerated",rendered,GFX2D_OP_COUNT-GFX2D_ROUND_RECT);
 		check(same&&rendered==GFX2D_OP_COUNT-GFX2D_ROUND_RECT,
 			"gfx2d GPU renders every paint opcode and matches the CPU oracle");
 	}

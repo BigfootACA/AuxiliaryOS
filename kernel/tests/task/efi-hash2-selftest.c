@@ -176,7 +176,7 @@ static void release_context(void*context){
 static void native_test(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain!=NULL,"create an actual EFI Hash2 execution domain"))return;
-	log_info("EFI Hash2 native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI Hash2 native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char*argv[]={"/efi/hash2-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-hash2-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	if(check(child!=NULL,"prepare native Hash2 and service-binding fixture")){

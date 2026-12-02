@@ -249,7 +249,7 @@ static int qcom_iommu_dt_selftest(void){
 	unsigned passed=0,failed=0;
 
 #define CHECK(expression,message) do{ \
-	if(expression){log_info("PASS: %s",message);passed++;} \
+	if(expression){log_debug("PASS: %s",message);passed++;} \
 	else{log_error("FAIL: %s",message);failed++;} \
 }while(0)
 	CHECK(!fixture_not_v2(&msm8916,"/apps-smmu"),

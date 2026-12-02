@@ -85,7 +85,7 @@ static int run(unsigned stage){
 	backend=log_register_flush_cb("log-irq-test",LOG_INFO,capture,&t);
 	if(!check(&t,backend!=NULL,"register synchronous line observer"))goto unmap;
 	t.outer=t.inner=0;
-	log_info("inject same-CPU IRQ while %s lock is held",t.name);
+	log_debug("inject same-CPU IRQ while %s lock is held",t.name);
 	log_test_set_irq_hook(stage,inject,&t);
 	log_info("outer line");
 	check(&t,stage==LOG_TEST_OWNER?!t.masked&&!t.pending&&t.hits==1:t.masked&&t.pending&&!t.hits,
@@ -96,7 +96,7 @@ static int run(unsigned stage){
 	check(&t,t.hits==1&&t.same_cpu&&t.in_irq,"deliver pending logging IRQ on the interrupted CPU");
 	check(&t,t.inner==1&&(stage==LOG_TEST_OWNER||t.synchronous),"flusher synchronously drains the IRQ line");
 	uintn_t flags=irq_save();
-	log_info("masked caller line");
+	log_debug("masked caller line");
 	check(&t,!irq_enabled(),"logging preserves an already masked caller");
 	irq_restore(flags);
 	check(&t,irq_enabled()&&cpu_get_current()->atomic_depth==depth&&!cpu_get_current()->irq_frame,

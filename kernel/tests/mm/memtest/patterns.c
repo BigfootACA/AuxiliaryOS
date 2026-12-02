@@ -337,7 +337,7 @@ static bool run_one(memtest_run*run,const char*name,void(*fn)(memtest_run*)){
 		log_error("%s: %"FMT_S" errors",name,run->err);
 		return false;
 	}
-	log_info("%s: ok",name);
+	log_debug("%s: ok",name);
 	return true;
 }
 
@@ -371,7 +371,7 @@ bool memtest_region(void*base,size_t len,memtest_report*report){
 	 */
 	run.seed=((uint64_t)(uintn_t)base<<1)|1;
 	run.rand=run.seed;
-	log_info(
+	log_debug(
 		"testing %"FMT_S" bytes at %p, seed 0x%"FMT_H64,
 		run.count*2*sizeof(uintn_t),base,(unsigned long long)run.seed
 	);

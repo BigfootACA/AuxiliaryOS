@@ -380,7 +380,7 @@ static int smmu_irq_selftest(void){
 	failed+=!!smmu_irq_program_failure_case();
 	failed+=!!smmu_irq_domain_free_case();
 	if(failed)return EIO;
-	log_info("SMMU IRQs honor global, context, firmware and teardown ownership");
+	log_debug("SMMU IRQs honor global, context, firmware and teardown ownership");
 	return 0;
 }
 

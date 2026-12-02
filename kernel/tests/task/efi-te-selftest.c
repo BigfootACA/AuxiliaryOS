@@ -45,7 +45,7 @@ static int efi_te_selftest(void){
 	passed=failed=0;
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain&&!efi_execution_tables_create(domain),"prepare a real Runtime for native TE execution"))goto done;
-	log_info("EFI TE native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI TE native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	execute(domain,"/efi/te-native.te");
 	execute(domain,"/efi/te-parent.efi");
 done:

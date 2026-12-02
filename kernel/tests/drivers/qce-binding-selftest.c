@@ -36,7 +36,7 @@ static int qce_binding_selftest(void){
 		log_error("missing DMA properties returned %d instead of ENODEV",r);
 		return EIO;
 	}
-	log_info("downstream QCE without DMA properties rejected before MMIO");
+	log_debug("downstream QCE without DMA properties rejected before MMIO");
 	return 0;
 }
 

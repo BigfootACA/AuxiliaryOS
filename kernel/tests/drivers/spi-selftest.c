@@ -225,7 +225,7 @@ static int spi_selftest(void){
 	state.controller.bits_per_word_mask=SPI_BPW_MASK(8)|SPI_BPW_MASK(16);
 	state.controller.ops=&test_ops;
 	state.controller.data=&state;
-	log_info("=== SPI self test start ===");
+	log_debug("=== SPI self test start ===");
 	check(spi_register_controller(&state.controller)==0,"register an SPI controller");
 	check(!fdt_create_empty_tree(bus_tree=(fdt)bus_dt,sizeof(bus_dt))&&
 		fdt_add_subnode(bus_tree,0,"aliases")>=0,"create a device tree with SPI aliases");

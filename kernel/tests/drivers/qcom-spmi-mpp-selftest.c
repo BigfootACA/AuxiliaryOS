@@ -110,7 +110,7 @@ static int mpp_mode_test(pmic_mpp_state*state){
 		(PMIC_MPP_SELECTOR_PAIRED<<PMIC_MPP_MODE_FUNCTION_SHIFT)|1));
 	check(pmic_mpp_set_mux(state,0,3)==EINVAL);
 	#undef check
-	log_info("Qualcomm PMIC MPP modes: %u passed, %u failed",passed,failed);
+	log_debug("Qualcomm PMIC MPP modes: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
 

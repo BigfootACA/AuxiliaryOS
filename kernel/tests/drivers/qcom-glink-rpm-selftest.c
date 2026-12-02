@@ -263,7 +263,7 @@ int qcom_glink_rpm_selftest(void){
 	toc[1]=21U;
 	check(qcom_glink_rpm_parse_toc(memory,sizeof(memory),&rx,&tx)==EINVAL);
 	check(qcom_glink_rpm_parse_toc(memory,128U,&rx,&tx)==EINVAL);
-	log_info("GLINK RPM message RAM: %u failures",failed);
+	log_debug("GLINK RPM message RAM: %u failures",failed);
 	return failed?EIO:0;
 	#undef check
 }

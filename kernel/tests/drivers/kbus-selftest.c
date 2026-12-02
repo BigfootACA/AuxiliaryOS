@@ -558,7 +558,7 @@ static void scale_tests(void){
 	size_t len;
 	int r=ipcbus_kproperty_get("/kernel/device/kbus-scale-supplier","Consumers",value,sizeof(value),&len,NULL);
 	ipcbus_view found=ipcbus_view_root(value,r?0:len,NULL);
-	log_info("device bus scale: %u devices in %u pages, Consumers %u r %d len %zu",
+	log_debug("device bus scale: %u devices in %u pages, Consumers %u r %d len %zu",
 		all,pages,(unsigned)ipcbus_view_count(found),r,len);
 	check(!r&&ipcbus_view_count(found)==SCALE_DEVICES,
 		"Consumers returns exact reverse links for a production-shaped phandle tree");

@@ -88,7 +88,7 @@ static int task_exit_resource_self_test(void){
 	before_zombie=__atomic_load_n(&state.before_zombie,__ATOMIC_ACQUIRE)==2;
 	joined=task_join(worker,&code)==0;
 	if(installed&&closed&&detached&&before_zombie&&joined&&code==0){
-		log_info("task exit resource selftest passed");
+		log_debug("task exit resource selftest passed");
 		return 0;
 	}
 	log_error(

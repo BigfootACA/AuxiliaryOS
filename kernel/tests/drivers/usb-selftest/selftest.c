@@ -699,7 +699,7 @@ static int usb_selftest(void){
 	probe_device_remove_result=0;
 	strlcpy(state.hcd.bus.name,"usb-selftest",sizeof(state.hcd.bus.name));
 	state.hcd.bus.busnum=-1,state.hcd.ops=&test_hcd_ops,state.hcd.data=&state;
-	log_info("=== USB self test start ===");
+	log_debug("=== USB self test start ===");
 	test_gadget_framework();
 	test_usb_composite_functions();
 	test_usb_adb_protocol();

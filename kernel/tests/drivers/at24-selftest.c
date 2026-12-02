@@ -124,7 +124,7 @@ static int at24_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
-	log_info("=== AT24 self test start ===");
+	log_debug("=== AT24 self test start ===");
 	memzero(&backend,sizeof(backend));
 	memset(backend.memory,0xff,sizeof(backend.memory));
 	strlcpy(backend.adapter.name,"at24-test",sizeof(backend.adapter.name));

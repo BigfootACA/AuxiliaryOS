@@ -126,7 +126,7 @@ void test_initramfs(void){
 	 * skips the whole group rather than reporting failures.
 	 */
 	if(file_open(NULL,&fo,"/etc/motd",FILE_READ)!=0){
-		log_info("no initramfs on this boot, skipping");
+		log_debug("no initramfs on this boot, skipping");
 		return;
 	}
 	motd_valid=file_get_size(fo,&size)==0&&size>0&&size<sizeof(motd);

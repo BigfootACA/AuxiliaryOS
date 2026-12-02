@@ -700,7 +700,7 @@ static int storage_selftest(void){
 	uint8_t cdb[6]={0x1b,0,0,0,2,0};
 	int r;
 	passed=failed=0;
-	log_info("=== USB storage self test start ===");
+	log_debug("=== USB storage self test start ===");
 	r=file_open(NULL,&image,"/tmp/usb-storage-test.img",FILE_RW|FILE_CREATE|FILE_EXCL);
 	if(!r)r=file_truncate(image,1048576);
 	check(!r,"create a RAM-backed image fixture");

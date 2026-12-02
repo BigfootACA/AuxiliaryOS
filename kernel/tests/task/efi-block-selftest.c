@@ -94,7 +94,7 @@ static void native_test(efi_block_fixture*fixture,efi_domain*domain){
 		);
 		task_put(pin);
 	}
-	log_info("EFI block native probe elapsed: %llu ms",(unsigned long long)(timer_read_milliseconds()-started));
+	log_debug("EFI block native probe elapsed: %llu ms",(unsigned long long)(timer_read_milliseconds()-started));
 	efi_block_test_check(efi_block_test_idle(domain),"native token completion leaves no media worker or disk pin");
 	efi_block_test_check(!efi_block_fixture_markers_remove(fixture,domain),"remove marker protocols and their private page");
 }

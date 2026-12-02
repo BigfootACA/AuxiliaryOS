@@ -378,7 +378,7 @@ static int qcom_gpi_selftest(void){
 		uint64_t nack_ms=timer_read_milliseconds()-nack_start;
 		check(reset.commands==3&&instance.command_observed&&!instance.command_waiting,
 			"NACK completion and recovery consume every command completion");
-		log_info("GPI NACK recovery: %"FMT_U64" ms, diagnostics off",nack_ms);
+		log_debug("GPI NACK recovery: %"FMT_U64" ms, diagnostics off",nack_ms);
 		gpi_desc*later=zalloc(sizeof(*later));
 		desc=zalloc(sizeof(*desc));
 		if(!desc||!later){free(desc);free(later);return ENOMEM;}

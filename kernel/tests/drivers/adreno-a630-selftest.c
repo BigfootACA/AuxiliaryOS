@@ -850,7 +850,7 @@ static bool copy_stress(model*m){
 		}
 	}
 	valid=valid&&restarts&&collapses&&cached&&native&&recycled;
-	log_info("A630 reuse: 512 steps, %u restarts, %u GX losses, %u cached, %u native, %u recycled",
+	log_debug("A630 reuse: 512 steps, %u restarts, %u GX losses, %u cached, %u native, %u recycled",
 		restarts,collapses,cached,native,recycled);
 out:
 	m->copy=NULL,m->pixel=NULL,m->copy_ib=(adreno_mem){0};

@@ -771,7 +771,7 @@ static __attribute__((noinline)) int qcom_scm_test_no_provider(void){
 
 static int qcom_scm_selftest(void){
 	unsigned passed=0,failed=0;
-	#define CHECK(expr,name) do{if(expr){passed++;log_info("PASS: %s",name);}else{failed++;log_error("FAIL: %s",name);}}while(0)
+	#define CHECK(expr,name) do{if(expr){passed++;log_debug("PASS: %s",name);}else{failed++;log_error("FAIL: %s",name);}}while(0)
 	CHECK(!qcom_scm_test_smc_packing(),"SMC0/4/10 packing and ARM32 DMA width bounds");
 	CHECK(!qcom_scm_test_waitq_transport(),"interrupted, waitq, busy retry and atomic calls");
 	CHECK(!qcom_scm_test_legacy_transport(),"legacy descriptors, responses, and atomic argument bounds");

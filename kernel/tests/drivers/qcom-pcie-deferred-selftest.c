@@ -179,7 +179,7 @@ out:
 	free(pending);
 	if(failed)log_error("%u passed, %u failed",passed,failed);
 	else if(r)log_error("deferred lifecycle self-test could not run");
-	else log_info("deferred lifecycle self-test passed: %u checks",passed);
+	else log_debug("deferred lifecycle self-test passed: %u checks",passed);
 	return r;
 #undef check
 }

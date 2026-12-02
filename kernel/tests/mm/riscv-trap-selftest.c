@@ -32,7 +32,7 @@ static int riscv_trap_test(void)
 		return EIO;
 	}
 	vfree((void *)page);
-	log_info("trap vector at %p handles vmalloc faults", (void *)entry);
+	log_debug("trap vector at %p handles vmalloc faults", (void *)entry);
 	return 0;
 }
 

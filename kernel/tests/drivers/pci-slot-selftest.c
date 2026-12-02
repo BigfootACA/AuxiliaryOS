@@ -82,7 +82,7 @@ static int pci_slot_selftest(void){
 	int r;
 	if((r=slot_case(4,true))||(r=slot_case(6,true))||
 		(r=slot_case(5,true))||(r=slot_case(0,false)))return r;
-	log_info("PCIe single-slot scan, multifunction and BAR allocation passed");
+	log_debug("PCIe single-slot scan, multifunction and BAR allocation passed");
 	return 0;
 }
 

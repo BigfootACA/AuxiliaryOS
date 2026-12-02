@@ -1266,7 +1266,7 @@ static void block_selftest(void){
 	unsigned i;
 	int r;
 	passed=failed=0;
-	log_info("=== block self test start ===");
+	log_debug("=== block self test start ===");
 	for(i=0;i<sizeof(in);i++)in[i]=(uint8_t)i;
 	memzero(out,sizeof(out));
 	r=ramdisk_create("blk-test",makedev(241,0),BLOCK_SECTOR_SIZE*16,&d);

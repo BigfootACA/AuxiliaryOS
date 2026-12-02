@@ -132,7 +132,7 @@ static int validate_dtb(fdt tree,const char*name){
 	}
 	if(!controllers){log_error("%s: no SPMI arbiter",name);return ENODEV;}
 	if(!pmics){log_error("%s: no PMIC",name);return ENODEV;}
-	log_info("%s: %u controllers, %u PMICs, %u peripherals, %u IRQ owners",name,controllers,pmics,channels,irqs);
+	log_debug("%s: %u controllers, %u PMICs, %u peripherals, %u IRQ owners",name,controllers,pmics,channels,irqs);
 	return 0;
 }
 

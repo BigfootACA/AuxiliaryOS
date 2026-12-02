@@ -286,7 +286,7 @@ static void migration_tests(nested_fixture*f){
 			"BSP and AP execute alternating policies without leaking virtual CurrentEL"
 		);
 	}
-	log_info("NV_EL2_EXECUTION_PASS: BSP0 AP%u",peer);
+	log_debug("NV_EL2_EXECUTION_PASS: BSP0 AP%u",peer);
 }
 
 static void fault_bank_tests(nested_fixture*f,bool supported){
@@ -311,7 +311,7 @@ static void fault_bank_tests(nested_fixture*f,bool supported){
 			!virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual))&&!memcmp(&f->actual,&f->initial,sizeof(f->initial)),
 			"unsupported fault traps leave the complete guest unchanged"
 		);
-		log_info("NV_FAULT_BANK_UNAVAILABLE: no supported FGT policy without an unrepresented EL3 grant");
+		log_debug("NV_FAULT_BANK_UNAVAILABLE: no supported FGT policy without an unrepresented EL3 grant");
 		return;
 	}
 	const struct{
@@ -389,7 +389,7 @@ static void fault_bank_tests(nested_fixture*f,bool supported){
 		result=task_join(child,&status);
 		check(!result&&!status&&worker.cpu==cpu&&((worker.value>>26)&63)==NV_SYSREG_CLASS,"fault traps follow a vCPU across BSP and AP entries");
 	}
-	log_info("NV_FAULT_BANK_PASS: BSP0 AP%u",peer);
+	log_debug("NV_FAULT_BANK_PASS: BSP0 AP%u",peer);
 }
 
 static void cache_operand_tests(nested_fixture*f){
@@ -477,7 +477,7 @@ static int nested_selftest(void){
 			"unsupported NV preserves every guest register"
 		);
 		check(!execute(f,native_nested_probe,0,0,&exit)&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[9]==4,"ordinary EL1 remains available after refusal");
-		log_info("NV_EL2_UNAVAILABLE: current environment has no supported software-trap NV control set");
+		log_debug("NV_EL2_UNAVAILABLE: current environment has no supported software-trap NV control set");
 		fault_bank_tests(f,fault_traps);
 		goto done;
 	}

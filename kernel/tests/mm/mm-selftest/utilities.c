@@ -397,7 +397,7 @@ void test_log_ring(void){
 	 */
 	if(log_stored_bytes()>bytes+LOG_MAX_USAGE)
 		check(log_dropped_count()>dropped,"records are evicted once the ring is full");
-	else log_info("log ring: verbose is filtered on this boot, eviction not exercised");
+	else log_debug("log ring: verbose is filtered on this boot, eviction not exercised");
 	// and a line far longer than one record is refused rather than split
 	{
 		static char huge[LOG_LINE_MAX*2];

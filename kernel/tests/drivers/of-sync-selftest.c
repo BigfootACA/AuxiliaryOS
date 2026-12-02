@@ -102,7 +102,7 @@ out:
 	device_sync_flush();
 	if(cleanup)return cleanup;
 	of_tree_destroy(tree);free(blob);
-	log_info("backend %u: consumer-gated synchronization %s",backend,r?"FAIL":"PASS");
+	log_debug("backend %u: consumer-gated synchronization %s",backend,r?"FAIL":"PASS");
 	return r;
 }
 

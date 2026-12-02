@@ -92,7 +92,7 @@ static bool fixture_known_upstream_state(const struct msm_pinctrl_soc_data*soc,o
 static int fixture_states(msm_pinctrl*p,of_node*node,unsigned*states){
 	fdt tree=of_node_get_fdt(node);
 	if(fixture_known_upstream_state(p->soc,node)){
-		log_info("TLMM fixture skips inconsistent upstream state %s",
+		log_debug("TLMM fixture skips inconsistent upstream state %s",
 			fdt_get_name(tree,node->node,NULL));
 		return 0;
 	}
@@ -190,7 +190,7 @@ static int fixture_external(void){
 		}
 	}
 	if(!controllers)r=ENODEV;
-	log_info("Qualcomm pinctrl external DT: %u controllers, %u states applied, result %d",controllers,states,r);
+	log_debug("Qualcomm pinctrl external DT: %u controllers, %u states applied, result %d",controllers,states,r);
 done:
 	mm_mem_free(data);
 	return r;

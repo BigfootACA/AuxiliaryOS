@@ -283,7 +283,7 @@ static void cpu_tests(void){
 	check(!cpufreq_set_governor(d,"schedutil"),"CPU starts schedutil worker");
 	unsigned gets=test.gets;
 	task_msleep(100);
-	log_info("schedutil idle: %u firmware reads in 100 ms",test.gets-gets);
+	log_debug("schedutil idle: %u firmware reads in 100 ms",test.gets-gets);
 	check(!delayed_work_pending(&d->policy_work)&&test.gets==gets,
 		"idle CPU domain has no periodically armed governor work");
 	uint64_t queued=d->policy_queued;
@@ -699,7 +699,7 @@ static void thermal_slow_tests(bool downstream){
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		check(!thermal_cooling_device_register(&slow.cooling[i]),"register cooling during a blocked read");
 	}
-	log_info("thermal registration: %u zones (%s)",SLOW_ZONES,downstream?"downstream":"mainline");
+	log_debug("thermal registration: %u zones (%s)",SLOW_ZONES,downstream?"downstream":"mainline");
 	check(!__atomic_load_n(&slow.done,__ATOMIC_ACQUIRE),
 		"zone and cooling registration never wait for an active sensor read");
 	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);

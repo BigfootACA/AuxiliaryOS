@@ -179,7 +179,7 @@ static void test_ready_tx(void){
 	}
 	fixture->registers[0xa4/4]=12;
 	int result=driver->putc(port,false,'x');
-	if(result!=1)log_info("ready TX result=%d status=%#x fifo=%#x count=%#x",
+	if(result!=1)log_debug("ready TX result=%d status=%#x fifo=%#x count=%#x",
 		result,fixture->registers[0xa4/4],fixture->registers[0x70/4],fixture->registers[0x40/4]);
 	check(result==1&&fixture->registers[0x70/4]=='x'&&
 		fixture->registers[0x40/4]==1,

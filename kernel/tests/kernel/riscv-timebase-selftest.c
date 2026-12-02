@@ -25,7 +25,7 @@ static int run(void){
 		log_error("FAIL: timed sleep returned before its deadline");
 		return EIO;
 	}
-	log_info("PASS: device-tree timebase %u Hz and timed sleep",frequency);
+	log_debug("PASS: device-tree timebase %u Hz and timed sleep",frequency);
 	return 0;
 }
 

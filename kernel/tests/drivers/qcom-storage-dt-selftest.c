@@ -607,7 +607,7 @@ static void qsd_strict_file(qsd_context*ctx,const char*path,const qsd_soc*soc){
 	qsd_check(ctx,counts[QSD_SDHCI]==soc->sdhci,what);
 	snprintf(what,sizeof(what),"%s: expected ICE count",soc->name);
 	qsd_check(ctx,counts[QSD_ICE]==soc->ice,what);
-	log_info("%s: strict DT host=%u PHY=%u SDHCI=%u ICE=%u disabled=%u",
+	log_debug("%s: strict DT host=%u PHY=%u SDHCI=%u ICE=%u disabled=%u",
 		soc->name,counts[QSD_HOST],counts[QSD_PHY],counts[QSD_SDHCI],
 		counts[QSD_ICE],disabled);
 out:

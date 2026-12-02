@@ -168,7 +168,7 @@ static void gpio_pinctrl_selftest(void){
 		.ngpio=4,
 		.base=-1,
 	};
-	log_info("=== gpio/pinctrl self test start ===");
+	log_debug("=== gpio/pinctrl self test start ===");
 	check(gpiochip_add(&chip)==0,"register gpio chip");
 	desc=gpio_to_desc(&chip,0,GPIO_ACTIVE_HIGH);
 	check(desc!=NULL&&gpiod_request(desc,"test")==0,"request gpio descriptor");

@@ -110,7 +110,7 @@ static int wake_target_self_test(void)
 	task_free(second);
 	if (failed)
 		return EIO;
-	log_info(
+	log_debug(
 		"wake target test passed: window=%u ms, ticks=%u, tick=%"FMT_U64" us",
 		TASK_SLICE_MS, TASK_SLICE_DEFAULT, tick_us
 	);

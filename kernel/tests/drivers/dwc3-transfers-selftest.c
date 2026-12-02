@@ -787,7 +787,7 @@ static int overflow_fence(struct transfer_fixture *fixture)
 	check(dwc3_readl(g, DWC3_GEVNTCOUNT(0)) == 2 * DWC3_EVENT_BUFFER_SIZE &&
 	      (dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK),
 	      "leave the unknown event count unacknowledged and mask further interrupts");
-	log_info("inject deliberate RAM event count overflow");
+	log_debug("inject deliberate RAM event count overflow");
 	r = dwc3_start_event_worker(g);
 	check(!r, "start the real worker with a captured overflow fault");
 	if (r)

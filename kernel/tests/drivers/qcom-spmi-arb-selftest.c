@@ -177,7 +177,7 @@ out:
 	arb_case_free(&current);
 	arb_case_free(&legacy);
 	#undef check
-	log_info("Qualcomm SPMI arbiter status: %u passed, %u failed",passed,failed);
+	log_debug("Qualcomm SPMI arbiter status: %u passed, %u failed",passed,failed);
 	return r;
 }
 

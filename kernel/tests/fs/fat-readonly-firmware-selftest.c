@@ -256,7 +256,7 @@ out:
 	if(image&&image->backend){
 		check(image->reads&&!image->writes&&!image->flushes,
 			"mount read sync and teardown issue only reads to the backend");
-		log_info("FAT%u hardware=%u reads=%u writes=%u flushes=%u",kind,hardware,image->reads,image->writes,image->flushes);
+		log_debug("FAT%u hardware=%u reads=%u writes=%u flushes=%u",kind,hardware,image->reads,image->writes,image->flushes);
 	}
 	if(td)fat_test_disk_destroy(td);
 	free(partition);free(image);

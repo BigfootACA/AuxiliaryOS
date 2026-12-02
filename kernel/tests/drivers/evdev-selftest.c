@@ -1040,7 +1040,7 @@ static void evdev_test_force_feedback(void){
 
 static int evdev_selftest(void){
 	evdev_test_passed=evdev_test_failed=0;
-	log_info("=== evdev self test start ===");
+	log_debug("=== evdev self test start ===");
 	evdev_test_packet_queues();
 	evdev_test_overflow();
 	evdev_test_state_flush();

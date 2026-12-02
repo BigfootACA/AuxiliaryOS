@@ -1080,7 +1080,7 @@ out:
 	return r ? r : failures ? EIO : 0;
 skip:
 #endif
-	log_info("netdev registry IRQ test requires two CPUs and a free SGI");
+	log_debug("netdev registry IRQ test requires two CPUs and a free SGI");
 	return ENOTSUP;
 }
 

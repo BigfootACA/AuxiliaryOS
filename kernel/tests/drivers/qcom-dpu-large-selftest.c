@@ -216,7 +216,7 @@ static int large_dma_traffic(struct large_fixture *f, bool live)
 			dma_unmap_single(devices[i], dma, PAGE_SIZE, DMA_TO_DEVICE);
 		}
 		elapsed = timer_read_tick() - start;
-		log_info("%s DMA %s 3K planes: %u maps in %llu us",
+		log_debug("%s DMA %s 3K planes: %u maps in %llu us",
 			 i ? "Translated" : "Unrelated", live ? "with" : "without", count,
 			 (unsigned long long)(elapsed * 1000000 / timer_read_freq()));
 		if (!check(count == 256, "streaming DMA survives live scanout buffers"))
@@ -663,7 +663,7 @@ static int large_scene(struct large_fixture *f)
 		r = large_handoff(f);
 	if (r)
 		return r;
-	log_info("3200x2136 background, boot logo and window: hardware planes, 4 window flushes");
+	log_debug("3200x2136 background, boot logo and window: hardware planes, 4 window flushes");
 	return 0;
 }
 
@@ -784,7 +784,7 @@ static int large_probe_worker(void *arg)
 	}
 	sample->total = (previous - start) * 1000000 / timer_read_freq();
 	sample->longest = longest * 1000000 / timer_read_freq();
-	log_info("Normal worker %s animation: 128 waits total=%llu max=%llu us prio=%d",
+	log_debug("Normal worker %s animation: 128 waits total=%llu max=%llu us prio=%d",
 		 sample->live ? "with" : "without",
 		 (unsigned long long)sample->total, (unsigned long long)sample->longest,
 		 task_current()->priority);

@@ -853,7 +853,7 @@ static int qcom_arc_selftest(void)
 	arc_check(!r && !pd_test_vote(&fixture,
 		&fixture.rsc.groups[RPMH_ACTIVE_TCS], data.address, 0),
 		"setting ARC voltage before enable must not send OFF");
-	log_info("ARC trace: pre-enable corner zero %s",
+	log_debug("ARC trace: pre-enable corner zero %s",
 		pd_test_vote(&fixture, &fixture.rsc.groups[RPMH_ACTIVE_TCS],
 			data.address, 0) ? "sent" : "absent");
 	data.state_synced = false;

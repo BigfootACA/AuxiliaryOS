@@ -755,7 +755,7 @@ out:
 	cleanup = pci_iommu_cleanup(test);
 	if (!r)
 		r = cleanup ? cleanup : test->failed ? EIO : 0;
-	log_info("PCI IOMMU %s geometry=%u: checks=%u failed=%u alloc/free=%u/%u attach/detach=%u/%u map/unmap=%u/%u result=%d",
+	log_debug("PCI IOMMU %s geometry=%u: checks=%u failed=%u alloc/free=%u/%u attach/detach=%u/%u map/unmap=%u/%u result=%d",
 		 input->name, geometry, test->checks, test->failed, test->allocs, test->frees,
 		 test->attaches, test->detaches, test->maps, test->unmaps, r);
 	return r;

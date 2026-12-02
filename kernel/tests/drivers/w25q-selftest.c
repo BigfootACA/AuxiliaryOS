@@ -293,7 +293,7 @@ static int w25q_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
-	log_info("=== W25Q self test start ===");
+	log_debug("=== W25Q self test start ===");
 	memzero(&backend,sizeof(backend));
 	memset(backend.memory,0xff,sizeof(backend.memory));
 	backend.jedec_id=TEST_JEDEC_ID;

@@ -218,7 +218,7 @@ static int smd_irq_handshake_cases(void){
 			"both sides reach OPENED using IRQ notifications");
 		else check(qcom_smd_channel_get_state(channel,false)==QCOM_SMD_CHANNEL_CLOSED,
 			"queue-only timeout closes the local channel");
-		log_info("SMD opening control: %s result %d",job.irq?"IRQ refresh":"queue only",result);
+		log_debug("SMD opening control: %s result %d",job.irq?"IRQ refresh":"queue only",result);
 		cancel_work_sync(&edge.work);
 		check(!qcom_smd_channel_destroy(channel),"destroy the IRQ handshake channel");
 	}

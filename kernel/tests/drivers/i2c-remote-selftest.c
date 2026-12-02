@@ -390,7 +390,7 @@ static int i2c_remote_selftest(void)
 				remote_active_case(test);
 		}
 		cleanup = remote_cleanup(test);
-		log_info("I2C remote RAM case %u: %u checks, %u failures", i,
+		log_debug("I2C remote RAM case %u: %u checks, %u failures", i,
 			 test->checks, test->failures);
 		if (!r)
 			r = cleanup ? cleanup : test->failures ? EIO : 0;

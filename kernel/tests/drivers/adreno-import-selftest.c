@@ -314,7 +314,7 @@ out:
 		for(unsigned i=0;i<held;i++)if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		if(error){log_error("import retirement mode %u failed",mode);return error;}
 	}
-	log_info("Adreno imported DMA pins, failed-map rollback and failed-unmap retries passed");
+	log_debug("Adreno imported DMA pins, failed-map rollback and failed-unmap retries passed");
 	return 0;
 }
 
@@ -369,7 +369,7 @@ close:
 	if(*(uint8_t*)page_to_virt(dma.page)!=0x6d||page_ref_read(dma.page)!=2){error=EIO;goto out;}
 	if(adreno_gfx_import_reap(&imports,11U)||imports.retired||page_ref_read(dma.page)!=1||
 		iommu_iova_to_phys_device(&m->consumer,iova)!=UINT64_MAX){error=EIO;goto out;}
-	log_info("Adreno asynchronous BO close retains last-fence IOVA and pages through delayed DMA");
+	log_debug("Adreno asynchronous BO close retains last-fence IOVA and pages through delayed DMA");
 out:
 	complete_all(&dma.release);
 	if(executor)(void)task_join(executor,NULL);
@@ -420,7 +420,7 @@ out:
 		int cleanup=dma_free_coherent_checked(owner,size,cpu,address);
 		if(error||cleanup)return error?:cleanup;
 	}
-	log_info("Adreno DMA storage retains allocation and alias through fences and failed unmaps");
+	log_debug("Adreno DMA storage retains allocation and alias through fences and failed unmaps");
 	return 0;
 }
 
@@ -567,7 +567,7 @@ out:
 		if(pinned&&page_ref_dec(pinned)==0)free_page(pinned);
 		if(error)return error;
 	}
-	log_info("Adreno batch submit versus BO close: queued-only and 32 concurrent closes retain fence mapping once");
+	log_debug("Adreno batch submit versus BO close: queued-only and 32 concurrent closes retain fence mapping once");
 	return 0;
 }
 
@@ -610,7 +610,7 @@ out:
 	for(unsigned i=0;i<ARRAY_SIZE(maps);i++)if(maps[i])adreno_gfx_import_close(&imports,maps[i]);
 	if(adreno_gfx_import_reap(&imports,UINT32_MAX)&&!error)error=EIO;
 	gfx_bo_put(bo);
-	if(!error)log_info("Adreno next-fit imports: 32 probes, wrap, exhaustion and fence-retained holes passed");
+	if(!error)log_debug("Adreno next-fit imports: 32 probes, wrap, exhaustion and fence-retained holes passed");
 	return error;
 }
 

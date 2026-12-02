@@ -244,14 +244,14 @@ static int starvation_self_test(void)
 	task_join(second, NULL);
 	task_join(cpu, NULL);
 	total = state.switches[0] + state.switches[1] + state.switches[2];
-	log_info("starvation test switches: cpu=%"FMT_U64" peers=%"FMT_U64"/%"FMT_U64,
+	log_debug("starvation test switches: cpu=%"FMT_U64" peers=%"FMT_U64"/%"FMT_U64,
 		 state.switches[2], state.switches[0], state.switches[1]);
 	if (total < 256 || !state.switches[0] || !state.switches[1] ||
 	    state.switches[2] * 4 < total) {
 		log_error("FAIL: CPU-bound peer did not get a fair share");
 		return EIO;
 	}
-	log_info("starvation test passed");
+	log_debug("starvation test passed");
 	return 0;
 
 fail:

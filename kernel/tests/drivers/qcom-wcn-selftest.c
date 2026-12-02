@@ -610,7 +610,7 @@ static int run_mode(enum wcn_test_mode mode)
 		r = device_unregister(test->rail_devs[i]);
 	if (!r)
 		r = device_unregister(test->gpio_dev);
-	log_info("WCN power RAM mode %u: %u checks, %u failures", mode, test->checks, test->failures);
+	log_debug("WCN power RAM mode %u: %u checks, %u failures", mode, test->checks, test->failures);
 	return r ? r : test->failures ? EIO : 0;
 }
 

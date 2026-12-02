@@ -29,7 +29,7 @@ void acpi_test_export_aml(const void*data,size_t size){
 	const uint8_t*bytes=data;
 	const char hex[]="0123456789abcdef";
 	char text[129];
-	log_info("AML export begin: %zu",size);
+	log_debug("AML export begin: %zu",size);
 	for(size_t at=0;at<size;at+=64){
 		size_t count=MIN(size-at,64);
 		for(size_t i=0;i<count;i++){
@@ -37,9 +37,9 @@ void acpi_test_export_aml(const void*data,size_t size){
 			text[i*2+1]=hex[bytes[at+i]&15];
 		}
 		text[count*2]=0;
-		log_info("AML export data: %s",text);
+		log_debug("AML export data: %s",text);
 	}
-	log_info("AML export end: %08x",crc32(data,size));
+	log_debug("AML export end: %08x",crc32(data,size));
 }
 
 static int acpi_generation_selftest(void){

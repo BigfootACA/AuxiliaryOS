@@ -53,7 +53,7 @@ static void test_pixel_rows(void){
 		same=!memcmp(actual,reference,sizeof(actual));
 	}
 	check(same,"gfx2d SIMD copy matches C with aligned and unaligned row tails");
-	log_info("gfx2d pixel backend: %s",pixel_simd_available()?"NEON":"C");
+	log_debug("gfx2d pixel backend: %s",pixel_simd_available()?"NEON":"C");
 }
 
 static void test_bootlogo_mask(void){
@@ -226,7 +226,7 @@ out:
 		op.dst=scale_dst;
 		start=timer_read_tick();
 		for(unsigned i=0;i<100;i++)(void)gfx2d_cpu_exec(&op);
-		log_info("gfx2d scale ticks: C=%llu SIMD=%llu frequency=%llu",
+		log_debug("gfx2d scale ticks: C=%llu SIMD=%llu frequency=%llu",
 			(unsigned long long)scalar,(unsigned long long)(timer_read_tick()-start),
 			(unsigned long long)timer_read_freq());
 	}

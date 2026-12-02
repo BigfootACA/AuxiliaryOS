@@ -600,7 +600,7 @@ static int test_uefi(void){
 	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-uefi"))<0)goto out;
 	if(!(dev=new_dev(node,drv,"rtc-uefi")))goto out;
 	if(efi_rt.rt){
-		log_info("skip UEFI deferral test with active runtime services");
+		log_debug("skip UEFI deferral test with active runtime services");
 	}else{
 		check(drv->probe(dev)==EPROBE_DEFER,
 			"defer a UEFI offset RTC without runtime services");

@@ -130,7 +130,7 @@ static int run(void){
 	mmu_free_tbl_rec(test.root,MMU_ROOT_LEVEL);
 	free_pages(block,TEST_ORDER);
 	free_page(replacement);
-	log_info("RISC-V TLB shootdown self test: %u remote harts, 4 phases, %u stale translations",
+	log_debug("RISC-V TLB shootdown self test: %u remote harts, 4 phases, %u stale translations",
 		readers,test.errors);
 	return test.errors?EIO:0;
 }

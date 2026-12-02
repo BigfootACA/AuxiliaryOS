@@ -169,7 +169,7 @@ static void external_abort_test(fault_fixture*f){
 	 * the running code and its own S1 tables keep a separate valid branch. */
 	if(!external_abort_enabled)return;
 	if(!fdt_virt_address||fdt_node_check_compatible(fdt_virt_address,0,"linux,dummy-virt")){
-		log_info("AT external-abort injection skipped outside the QEMU virt test platform");
+		log_debug("AT external-abort injection skipped outside the QEMU virt test platform");
 		return;
 	}
 	const uint64_t table_ipa=UINT64_C(0x60000000),absent_page=UINT64_C(0x0b000000);
@@ -223,7 +223,7 @@ static void external_abort_test(fault_fixture*f){
 	bool recovered=!error&&exit.reason==NATIVE_EXIT_HVC&&!(f->actual.x[10]&1)&&
 		(f->actual.x[10]&UINT64_C(0x0000fffffffff000))==FAULT_RAM+FAULT_DATA*PAGE_SIZE;
 	if(check(recovered,"the same native actor executes a successful AT after restoring its S2 branch")&&aborted)
-		log_info("NV_AT_EXTERNAL_ABORT_PASS: real EL2 table-walk abort, original guest frame and successful reentry");
+		log_debug("NV_AT_EXTERNAL_ABORT_PASS: real EL2 table-walk abort, original guest frame and successful reentry");
 done:
 	if(root&&saved){
 		__atomic_store_n(root+1,saved,__ATOMIC_RELEASE);

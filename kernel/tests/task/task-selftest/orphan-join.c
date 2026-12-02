@@ -51,7 +51,7 @@ static int task_orphan_join_self_test(void){
 	__atomic_store_n(&state.release,true,__ATOMIC_RELEASE);
 	if(child)child_joined=task_join(child,&child_code);
 	if(!creator_joined&&!creator_code&&!child_joined&&child_code==ORPHAN_CHILD_CODE){
-		log_info("task orphan join selftest passed");
+		log_debug("task orphan join selftest passed");
 		return 0;
 	}
 	log_error(

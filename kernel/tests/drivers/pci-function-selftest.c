@@ -815,7 +815,7 @@ out:
 		log_error("function self-test mode %u: result=%d cleanup=%d failures=%u",
 			  mode, r, cleanup, failures);
 	if (!r && !cleanup && !failures)
-		log_info("PCI function RAM mode %u: %u checks passed", mode, test->checks);
+		log_debug("PCI function RAM mode %u: %u checks passed", mode, test->checks);
 	return cleanup ? cleanup : r ? r : failures ? EIO : 0;
 }
 

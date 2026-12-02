@@ -757,7 +757,7 @@ static void test_adb_bulk_rate(composition_model*m){
 	}
 done:
 	elapsed=timer_read_milliseconds()-start;
-	log_info("ADB bulk OUT loopback: %u MiB, %u payload requests, %llu ms",
+	log_debug("ADB bulk OUT loopback: %u MiB, %u payload requests, %llu ms",
 		frames,requests,(unsigned long long)elapsed);
 	check(frames==16&&requests==2*frames&&overlaps,
 		"receive full WRTE payloads in order with overlapping bulk OUT requests");
@@ -817,7 +817,7 @@ static void test_adb_bulk_in_rate(composition_model*m){
 	if(frames!=16)adb_protocol_reset(state);
 	if(task_join(writer,&result))result=EIO;
 done:
-	log_info("ADB bulk IN loopback: %u MiB, %llu ms",frames,
+	log_debug("ADB bulk IN loopback: %u MiB, %llu ms",frames,
 		(unsigned long long)(timer_read_milliseconds()-start));
 	check(frames==16&&!result,"send verified WRTE payloads and consume their acknowledgements");
 	free(expected);free(w.data);
@@ -1101,7 +1101,7 @@ static bool large_read(composition_model*m,usb_function*f,size_t bytes,bool sixt
 		done+=length;chunks++;
 	}
 	bool good=uas?uas_status(m,f,tag):bot_status(m,f,short_in?512:0);
-	log_info("%s READ(%u): %zu bytes in %u requests, %s",uas?"UAS":"BOT",sixteen?16:10,bytes,chunks,good?"verified":"bad status");
+	log_debug("%s READ(%u): %zu bytes in %u requests, %s",uas?"UAS":"BOT",sixteen?16:10,bytes,chunks,good?"verified":"bad status");
 	return good;
 }
 
@@ -1239,11 +1239,11 @@ static bool test_linux_uas_probe(composition_model*m,usb_function*f){
 	bool good=model_control(m,request,wire,sizeof(m->uas_wire),&length)&&length<=sizeof(m->uas_wire);
 	check(good,"read the actual composed UAS configuration through DWC3 EP0");
 	if(!good)return false;
-	log_info("UAS wire configuration: %zu bytes",length);
+	log_debug("UAS wire configuration: %zu bytes",length);
 	for(size_t pos=0;pos<length;pos+=16){
 		char line[49]={0};
 		for(size_t i=0;i<MIN(16U,length-pos);i++)snprintf(line+i*3,sizeof(line)-i*3,"%02x ",wire[pos+i]);
-		log_info("UAS wire %04zx: %s",pos,line);
+		log_debug("UAS wire %04zx: %s",pos,line);
 	}
 	int r=uas_host_parse(wire,length,f->first_interface,alt);
 	check(!r,"Linux configuration parsing finds the UAS alternate setting");
@@ -1256,8 +1256,8 @@ static bool test_linux_uas_probe(composition_model*m,usb_function*f){
 	check(good,"Linux UAS probe selects the advertised alternate setting");
 	if(!good)return false;
 	r=uas_host_configure(alt,m->controller.gadget.speed,eps,&depth);
-	log_info("Linux UAS probe result: %d, queue depth %u",-r,r?0:depth);
-	for(unsigned i=0;i<4;i++)if(eps[i])log_info("UAS host pipe %u: ep %#x, bulk %u, MaxStreams %u",
+	log_debug("Linux UAS probe result: %d, queue depth %u",-r,r?0:depth);
+	for(unsigned i=0;i<4;i++)if(eps[i])log_debug("UAS host pipe %u: ep %#x, bulk %u, MaxStreams %u",
 		i+1,eps[i]->desc.bEndpointAddress,(eps[i]->desc.bmAttributes&3U)==2,usb_ss_max_streams(&eps[i]->comp));
 	check(!r,"Linux UAS endpoint discovery and stream allocation accept the composed descriptors");
 	if(r||!layout)return false;

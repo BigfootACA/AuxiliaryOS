@@ -363,7 +363,7 @@ static int check_fixture(const char*name){
 	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0){
 		for(unsigned backend=0;backend<BACKEND_COUNT;backend++)
 			check_node(blob,trees[backend],trees[0],offset,controller,(of_backend)backend);
-		if(!(++visited%1024))log_info("%s: checked %u nodes",name,visited);
+		if(!(++visited%1024))log_debug("%s: checked %u nodes",name,visited);
 	}
 	of_tree_stats stats;
 	of_tree_get_stats(trees[1],&stats);
@@ -480,12 +480,12 @@ static int boot_inventory(void){
 				(expected?:placeholder))errors++;
 			if(device_find_by_of_node(&dev->of)!=(expected?:placeholder))errors++;
 		}
-		log_info("boot device: %s %s %s %s",dev->id,path,
+		log_debug("boot device: %s %s %s %s",dev->id,path,
 			dev->driver?dev->driver->id:"-",device_bus_status(dev));
 	}
 	if(device_find_by_node(fdt_address,0)!=drv_system)errors++;
 	device_bus_snapshot_put(devices,count);
-	log_info("OF boot inventory: %zu devices, %u failed",count,errors);
+	log_debug("OF boot inventory: %zu devices, %u failed",count,errors);
 	return errors?EIO:0;
 }
 

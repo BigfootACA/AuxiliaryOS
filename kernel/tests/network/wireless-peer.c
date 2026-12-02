@@ -232,7 +232,7 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 	if(info==0x0302&&p->group_stage==1&&!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
 		p->group_stage=2;
 		(void)peer_send_eapol(p,0x1382);
-		log_info("hwsim group rekey verified");return;
+		log_debug("hwsim group rekey verified");return;
 	}
 	if(info==0x010a&&p->handshake_stage==1){
 		if(len!=113+p->station_ie_len||memcmp(frame+113,p->station_ie,p->station_ie_len)||
@@ -254,7 +254,7 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 		memcpy(p->m3_replay,frame+23,8);
 		p->handshake_stage=3;
 		complete(&p->handshake_done);
-		log_info("hwsim %s authenticator completed four-way",p->sae_mode?"WPA3":"WPA2");
+		log_debug("hwsim %s authenticator completed four-way",p->sae_mode?"WPA3":"WPA2");
 		p->group_stage=1;p->replay[7]=3;
 		if(hwrng_read_random(p->gtk,sizeof(p->gtk),false))return;
 		p->replay[7]=4;p->tamper=true;(void)peer_send_eapol(p,0x1382);p->tamper=false;p->replay[7]=3;
@@ -546,7 +546,7 @@ static int wireless_hwsim_boot(void){
 	}
 	struct ieee80211_hw*hw=p?mac80211_hwsim_create(addr):NULL;
 	if(!hw){wireless_peer_destroy(p);return r?:errno?:ENOMEM;}
-	log_info("hwsim station %s, test AP aux-hwsim",hw->wiphy->wdev->netdev->name);
+	log_debug("hwsim station %s, test AP aux-hwsim",hw->wiphy->wdev->netdev->name);
 	return 0;
 }
 REGISTER_DRIVER_SELFTEST(wireless_hwsim,"wireless-hwsim","mac80211 hwsim peer fixture",wireless_hwsim_boot,

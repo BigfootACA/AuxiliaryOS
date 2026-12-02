@@ -514,13 +514,13 @@ static int net_selftest(void){
 	if(file_open(NULL,&f,"/efi/net-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	if(!network_device_present()){
-		log_info("EFI network self test skipped: no network device");
+		log_debug("EFI network self test skipped: no network device");
 		return ENODEV;
 	}
 	passed=failed=0;
-	log_info("EFI network test phase: native fixture");
+	log_debug("EFI network test phase: native fixture");
 	native_test(false);
-	log_info("EFI network test phase: restricted native fixture");
+	log_debug("EFI network test phase: restricted native fixture");
 	native_test(true);
 	log_info("EFI network test phase: NIC removal");
 	test_nic_removal(true);

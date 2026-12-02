@@ -35,7 +35,7 @@ static void native_image_test(void){
 	uint64_t address=UINT64_C(0x40200000)+header.text_offset;
 	error=kexec_arm64_image_target(&header,file_size,address,UINT64_C(0x41000000),&target,&size);
 	kexec_check(!error&&size>=file_size&&target.pc==address,"actual Linux header provides a provable full physical image extent");
-	if(!error)log_info("kexec actual Linux Image header accepted: file %zu memory %zu",file_size,size);
+	if(!error)log_debug("kexec actual Linux Image header accepted: file %zu memory %zu",file_size,size);
 }
 
 void kexec_test_image(void){

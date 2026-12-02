@@ -854,7 +854,7 @@ out:
 		    !test->adapter.registered && !test->chip.registered &&
 		    !test->rails[0].rdev && !test->rails[1].rdev,
 		    "complete real generic supplier teardown releases every provider");
-	log_info("TC9563 power RAM mode %u: %u checks, %u failures", test->mode,
+	log_debug("TC9563 power RAM mode %u: %u checks, %u failures", test->mode,
 		 test->checks, test->failures);
 	return cleanup ? cleanup : r ? r : test->failures ? EIO : 0;
 }

@@ -129,7 +129,7 @@ static void native(const void*bytes,size_t size,extraction_native_kind kind){
 	task*worker=NULL;
 	removal_work work={.domain=domain,.result=EFI_NOT_READY};
 	if(!check(domain&&!efi_execution_tables_create(domain),"prepare actual native codec/FV extraction environment"))goto done;
-	log_info("EFI extraction native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI extraction native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	uintn_t volume=0;
 	if(!check(efi_firmware_volume_publish(domain,bytes,size,0,&volume)==EFI_SUCCESS,"publish real standard/CRC/Tiano/custom GenFv files"))goto done;
 	if(kind==EXTRACTION_NATIVE_REMOVED){

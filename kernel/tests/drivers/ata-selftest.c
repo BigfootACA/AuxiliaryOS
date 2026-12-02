@@ -47,7 +47,7 @@ int ahci_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
-	log_info("=== AHCI self test start ===");
+	log_debug("=== AHCI self test start ===");
 	if(!(device=zalloc(sizeof(*device)))){
 		log_error("FAIL: allocate a synthetic SCSI disk");
 		return ENOMEM;

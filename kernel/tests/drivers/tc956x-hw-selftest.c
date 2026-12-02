@@ -251,11 +251,11 @@ static int tc_hw_iommu(void)
 					"physical attachment has a nonempty native stream spec");
 			if (r)
 				return r;
-			log_info("%s: IOMMU %s %s spec %u SID %#x mask %#x domain %p",
+			log_debug("%s: IOMMU %s %s spec %u SID %#x mask %#x domain %p",
 				 tc_hw.pci->name, dev->id, match->compatible, spec, entry->args[0],
 				 entry->args_count > 1 ? entry->args[1] : 0, domain);
 		}
-		log_info("%s: domain aperture %#llx-%#llx specs %u",
+		log_debug("%s: domain aperture %#llx-%#llx specs %u",
 			 tc_hw.pci->name, (unsigned long long)domain->aperture_start,
 			 (unsigned long long)domain->aperture_end, attachment->spec_count);
 	}
@@ -284,7 +284,7 @@ static int tc_hw_tamap(void)
 				"physical TAMAP matches common translation and unused entries");
 		if (r)
 			return r;
-		log_info("%s: TAMAP%u src %08x:%08x target %08x:%08x param %#x",
+		log_debug("%s: TAMAP%u src %08x:%08x target %08x:%08x param %#x",
 			 tc_hw.pci->name, entry, values[1], values[0],
 			 values[3], values[2], values[4]);
 	}
@@ -398,12 +398,12 @@ static int tc_hw_state(const struct tc956x_resources *resources)
 			"physical NCID and MSIGEN clock/reset match the READY common owner");
 	if (r)
 		return r;
-	log_info("%s: RID %#x cmd %#x MSI %#x ctl %#x PVM %#x pending %#x IRQ %u",
+	log_debug("%s: RID %#x cmd %#x MSI %#x ctl %#x PVM %#x pending %#x IRQ %u",
 		 pci->name, tc_hw.dma_dev->dma_requester_id, command, cap, control,
 		 mask, pending, resources->msigen_irq);
-	log_info("%s: NCID %#x CLK0 %#x RST0 %#x CLK1 %#x RST1 %#x",
+	log_debug("%s: NCID %#x CLK0 %#x RST0 %#x CLK1 %#x RST1 %#x",
 		 pci->name, ncid, clock0, reset0, clock1, reset1);
-	log_info("%s: MSI address %08x:%08x data %#x", pci->name,
+	log_debug("%s: MSI address %08x:%08x data %#x", pci->name,
 		 address_high, address_low, message);
 	return tc_hw_tamap();
 }
@@ -447,7 +447,7 @@ static int tc_hw_dma(void)
 		if (bytes[i] != (uint8_t)(i ^ (i >> 8) ^ 0xa5))
 			return tc_hw_check(false, "coherent CPU page pattern mismatch");
 	r = tc_hw_check(true, "complete coherent CPU page pattern matches");
-	log_info("%s: coherent CPU %p DMA %#llx physical %#llx bytes %u",
+	log_debug("%s: coherent CPU %p DMA %#llx physical %#llx bytes %u",
 		 tc_hw.pci->name, tc_hw.cpu, (unsigned long long)tc_hw.dma,
 		 (unsigned long long)physical, (unsigned int)PAGE_SIZE);
 	return r;
@@ -510,7 +510,7 @@ static int tc_hw_interrupts(const struct tc956x_resources *resources)
 	r = tc_hw_check(!mmio_read32(tc_hw.msigen) &&
 			!(mmio_read32(tc_hw.msigen + 0x54) & 1),
 			"software source action retires and restores the quiet physical baseline");
-	log_info("%s: physical software source24: %u interrupts, hard IRQ %u, status %d",
+	log_debug("%s: physical software source24: %u interrupts, hard IRQ %u, status %d",
 		 tc_hw.pci->name, tc_hw.interrupts, __atomic_load_n(&tc_hw.hard_irq, __ATOMIC_ACQUIRE), r);
 	return r;
 }
@@ -587,7 +587,7 @@ static int tc_hw_run(void)
 	}
 	r = tc_hw.targets && tc_hw.profiles ? 0 : ENODEV;
 	if (!tc_hw.targets)
-		log_info("no physical available TC0 profile (ENOENT)");
+		log_debug("no physical available TC0 profile (ENOENT)");
 done:
 	if (tc_hw.targets && r == ENODEV)
 		r = EIO;
@@ -595,7 +595,7 @@ done:
 	checks = tc_hw.checks;
 	device_snapshot_release(tc_hw.snapshot);
 	memzero(&tc_hw, sizeof(tc_hw));
-	log_info("physical TC0 diagnostic: %u profiles, %u checks, status %d",
+	log_debug("physical TC0 diagnostic: %u profiles, %u checks, status %d",
 		 profiles, checks, r);
 out:
 	mutex_unlock(&tc_hw_lock);

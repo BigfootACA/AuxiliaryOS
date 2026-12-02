@@ -167,7 +167,7 @@ static void hotplug_chunks(void){
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++)highest=MAX(highest,item.base+item.size);
 	size_t count=MM_HOTPLUG_CHUNK_PAGES+3;
 	if(highest>VIRT_MEMORY_SIZE-count*PAGE_SIZE-PAGE_SIZE){
-		log_info("offline chunk geometry checks skipped: no unregistered physical address space");
+		log_debug("offline chunk geometry checks skipped: no unregistered physical address space");
 		return;
 	}
 	uintn_t physical=round_up(highest,PAGE_SIZE);

@@ -251,7 +251,7 @@ static void native(const char*path,bool fault,bool foreign){
 		}
 		if(!check(prepared,"prepare explicit foreign backing and a private test descriptor"))goto done;
 	}
-	log_info("EFI memory attribute native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
+	log_debug("EFI memory attribute native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char*argv[]={(char*)path,NULL};
 	task*child=user_task_create_format_args("efi-attribute-probe",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
 	if(check(child!=NULL,"load actual protection instruction fixture")){

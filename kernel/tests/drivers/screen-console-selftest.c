@@ -57,7 +57,7 @@ static int screen_console_prints(void*arg){
 	memset(text,'x',sizeof(text)-1);
 	text[sizeof(text)-1]=0;
 	w->cpu=(unsigned)cpu_get_number();
-	for(unsigned i=0;i<128;i++)log_info("screen-console-stress %u %u %s",w->cpu,i,text);
+	for(unsigned i=0;i<128;i++)log_debug("screen-console-stress %u %u %s",w->cpu,i,text);
 	complete(&w->done);
 	return 0;
 }
@@ -104,7 +104,7 @@ static int screen_console_selftest(void){
 	if((r=drv->probe(console))!=0)goto out;
 	probed=true;
 	console->status=DEVICE_STARTED;
-	log_info("testing console output under scheduler lock");
+	log_debug("testing console output under scheduler lock");
 	sched_lock_acquire();
 	ssize_t written=serial_print(console,"A");
 	sched_lock_release();
@@ -150,7 +150,7 @@ static int screen_console_selftest(void){
 	check(f->captured==started*128U,"synchronous capture receives every concurrent producer record");
 	check(serial->log_dropped(console)>0,
 		"stalled display counts skipped records without blocking other backends");
-	log_info("screen console concurrent writers: %u, display lost records: %llu",started,
+	log_debug("screen console concurrent writers: %u, display lost records: %llu",started,
 		(unsigned long long)serial->log_dropped(console));
 	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);
 	completion_reinit(&f->flushed);

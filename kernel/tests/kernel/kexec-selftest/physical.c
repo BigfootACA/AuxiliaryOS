@@ -120,11 +120,11 @@ static void physical_commit(kexec_plan*plan,void*context){
 	physical_backend_context*backend=context;
 	int error=device_handoff_stop(backend->devices);
 	PANIC_IF(error,"physical probe device DMA stop failed: %d",error);
-	log_info("confirmed %zu device shutdown participants stopped",device_handoff_count(backend->devices));
+	log_debug("confirmed %zu device shutdown participants stopped",device_handoff_count(backend->devices));
 	PANIC_IF(sched_handoff_commit(backend->scheduler),"physical probe scheduler stop failed");
 	error=cpu_shutdown_execute(backend->cpus,1000);
 	PANIC_IF(error,"physical probe CPU_OFF confirmation failed: %d",error);
-	log_info("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
+	log_debug("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
 	arm_disable_exceptions();
 	PANIC_IF(irq_retirement_stop(&backend->interrupts),"physical probe interrupt controller retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(backend->runtime),"production Runtime activation failed after machine shutdown");
@@ -366,7 +366,7 @@ static int kexec_physical_selftest(void){
 		probe->el2_vbar=upper.vbar;
 	}
 	if((error=kexec_plan_quiesce(plan)))goto done;
-	log_info("entering physical continuation probe with retained registers, vectors and relocation data");
+	log_debug("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);
 done:
 	if(plan)kexec_plan_destroy(plan);

@@ -53,7 +53,7 @@ static void rearm_test(arm64_stage2*stage2,uint64_t address,uintn_t expected){
 
 static void hardware_tests(arm64_stage2*first,arm64_stage2*second,uintn_t physical){
 	if(!hyp_is_available()){
-		log_info("ARM64 Stage-2 hardware probe unavailable on this CPU");
+		log_debug("ARM64 Stage-2 hardware probe unavailable on this CPU");
 		return;
 	}
 	check(hardware_address(first,TEST_IPA,physical,false),"actual EL2 walker maps an authorized guest IPA to pinned host RAM");
@@ -88,7 +88,7 @@ static void hardware_tests(arm64_stage2*first,arm64_stage2*second,uintn_t physic
 	check(sctlr_before==sctlr_after&&ttbr_before==ttbr_after&&par_before==par_after,"diagnostic restores host MMU and PAR registers exactly");
 	check(before.hcr==after.hcr&&before.sctlr==after.sctlr,"diagnostic restores the original EL2 control state");
 	check(interrupts_after==masked_interrupts,"nested diagnostic preserves the caller's masked interrupt state");
-	log_info("ARM64 Stage-2 hardware checks complete");
+	log_debug("ARM64 Stage-2 hardware checks complete");
 }
 
 static void width_case(mm_pinned_region*backing,unsigned bits){
@@ -108,7 +108,7 @@ static void width_case(mm_pinned_region*backing,unsigned bits){
 	view=virt_memory_acquire(memory);
 	stage2=arm64_stage2_create(view);
 	if(!stage2&&errno==ENOTSUP){
-		log_info("ARM64 Stage-2 width %u exceeds this CPU's IPA limit",bits);
+		log_debug("ARM64 Stage-2 width %u exceeds this CPU's IPA limit",bits);
 		goto done;
 	}
 	if(!check(stage2!=NULL,"build an architectural root for a supported IPA width"))goto done;
@@ -131,7 +131,7 @@ static void width_case(mm_pinned_region*backing,unsigned bits){
 		check(hardware_address(stage2,high,mm_pinned_phys(backing),false),"real Stage-2 walker preserves the high IPA");
 		check(hardware_address(stage2,TEST_IPA,mm_pinned_phys(backing)+PAGE_SIZE,false),"real Stage-2 walker preserves separate low RAM");
 		check(hardware_address(stage2,last,mm_pinned_phys(backing)+PAGE_SIZE,false),"real Stage-2 walker reaches the final root entry");
-		log_info("ARM64 Stage-2 width %u hardware checks complete",bits);
+		log_debug("ARM64 Stage-2 width %u hardware checks complete",bits);
 	}
 	rearm_test(stage2,high,mm_pinned_phys(backing));
 done:

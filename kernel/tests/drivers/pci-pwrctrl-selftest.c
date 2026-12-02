@@ -498,7 +498,7 @@ cleanup:
 	pwrctrl_check(test, !test->acquired[0] && !test->acquired[1] &&
 		       !test->touched[0] && !test->touched[1],
 		       "all backend acquisition and hardware votes are balanced");
-	log_info("PCI power control RAM mode %u: %u checks, %u failures", mode, test->checks,
+	log_debug("PCI power control RAM mode %u: %u checks, %u failures", mode, test->checks,
 		 test->failures);
 	return test->failures ? EIO : 0;
 }

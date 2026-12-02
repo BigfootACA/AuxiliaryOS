@@ -690,12 +690,12 @@ static int wifi_child_race_worker(void*data){
 		if(!i){
 			__atomic_store_n(&race->first_created,true,__ATOMIC_RELEASE);
 			while(!__atomic_load_n(&race->removal_started,__ATOMIC_ACQUIRE))task_yield();
-			log_info("child race: teardown started for child %llx",(unsigned long long)child);
+			log_debug("child race: teardown started for child %llx",(unsigned long long)child);
 		}
 		task_yield();
 		args[1]=child;
 		status=invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD,args);
-		if(!i)log_info("child race: DestroyChild returned 0x%llx",(unsigned long long)status);
+		if(!i)log_debug("child race: DestroyChild returned 0x%llx",(unsigned long long)status);
 		if(status==EFI_SUCCESS)race->destroys++;
 		else if(status==EFI_INVALID_PARAMETER||status==EFI_NOT_FOUND||status==EFI_ABORTED)break;
 		else{
@@ -714,11 +714,11 @@ static int wifi_station_remove_worker(void*data){
 		!__atomic_load_n(&race->worker_done,__ATOMIC_ACQUIRE))task_yield();
 	if(!__atomic_load_n(&race->first_created,__ATOMIC_ACQUIRE))return EIO;
 	__atomic_store_n(&race->removal_started,true,__ATOMIC_RELEASE);
-	log_info("child race: quiesce starting");
+	log_debug("child race: quiesce starting");
 	efi_wifi_quiesce(race->domain,race->state);
-	log_info("child race: quiesce complete");
+	log_debug("child race: quiesce complete");
 	efi_wifi_destroy_stations(race->domain,race->state);
-	log_info("child race: stations removed");
+	log_debug("child race: stations removed");
 	__atomic_store_n(&race->removed,true,__ATOMIC_RELEASE);
 	return 0;
 }
