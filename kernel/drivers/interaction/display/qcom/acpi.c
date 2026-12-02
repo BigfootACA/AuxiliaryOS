@@ -312,7 +312,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_resource entries[GRAPHICS_MAX_RESOURCES];
 	const char*dependencies[GRAPHICS_DEPENDENCY_MAX];
 	size_t dependency_count,count=0;
-	aml_bytes device,resources;
+	aml_bytes device,resources,properties;
 	uint64_t mdss_base,mdss_end,gpu_base,gpu_end,smmu_base,iris_base,iris_size;
 	int gpu,gmu,smmu,iris,pdc;
 	const void*fdt=context->fdt;
@@ -364,7 +364,11 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_add_panel_rom(&device,fdt,mdss);
 	graphics_add_dp_config(&device,fdt,mdss);
 	dsdt_add_tree_compatible_id(&device);
-	dsdt_add_device_properties(&device,fdt,mdss);
+	aml_bytes_init(&properties);
+	size_t property_count=dsdt_add_standard_properties(&properties,fdt,mdss);
+	if(dsdt_add_reserved_region_property(&properties,fdt,"cmd-db",NULL,"qcom,cmd-db"))property_count++;
+	dsdt_add_device_properties_ex(&device,fdt,mdss,&properties,property_count);
+	aml_bytes_free(&properties);
 	dsdt_add_tree_path(&device,fdt,mdss);
 	aml_gen_device(scope,GRAPHICS_NAME,&device);
 	acpi_namespace_record_verbatim(&context->namespace,mdss,DSDT_SYSTEM_BUS,GRAPHICS_NAME);

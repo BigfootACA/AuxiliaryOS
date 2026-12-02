@@ -53,6 +53,15 @@ extern void acpi_dt_index_release(void);
 extern uint64_t acpi_dt_read_cells(const uint32_t*cells,int count);
 extern int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*size);
 extern int acpi_dt_get_reg_by_name(const void*fdt,int node,const char*name,uint64_t*base,uint64_t*size);
+struct acpi_dt_reserved_region{
+	uint64_t base;
+	uint64_t size;
+	uint64_t align;
+};
+/* Match a direct /reserved-memory child by name before '@' or by compatible. */
+extern bool acpi_dt_find_reserved_region(
+	const void*fdt,const char*name,const char*compatible,struct acpi_dt_reserved_region*region
+);
 extern bool acpi_dt_is_mmio(const void*fdt,int node);
 extern int acpi_dt_get_interrupt(const void*fdt,int node,size_t index,uint32_t*gsi,uint32_t*flags);
 extern int acpi_dt_resolve_interrupt(const void*fdt,int controller,const uint32_t*cells,int count,uint32_t*gsi,uint32_t*flags);
@@ -365,6 +374,11 @@ extern void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_coherency(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_dependency(aml_bytes*device,const char*path);
 extern void dsdt_add_dependencies(aml_bytes*device,const char*const*paths,size_t count);
+extern void dsdt_add_properties(aml_bytes*device,const aml_bytes*properties,size_t count);
+extern bool dsdt_add_reserved_region_property(
+	aml_bytes*properties,const void*fdt,const char*key,const char*name,const char*compatible
+);
+extern size_t dsdt_add_standard_properties(aml_bytes*properties,const void*fdt,int node);
 extern void dsdt_add_device_properties(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_device_properties_ex(aml_bytes*device,const void*fdt,int node,const aml_bytes*extra,size_t extra_count);
 extern void dsdt_add_device_properties_full(

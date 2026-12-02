@@ -55,6 +55,21 @@ static const char*const adsp_dependencies[]={
 	"\\_SB.PEP0","\\_SB.PILC","\\_SB.GLNK","\\_SB.IPC0","\\_SB.RPEN","\\_SB.SSDD","\\_SB.SOCP",
 };
 
+static const struct{
+	const char*name;
+	const char*downstream_name;
+	const char*key;
+}pil_regions[]={
+	{"adspslpi","adspslpi_region","pil-ADSP"},
+	{"q6-adsp-dtb","q6_adsp_dtb_region","pil-ADSP_DTB"},
+	{"cdsp","cdsp_region","pil-CDSP"},
+	{"q6-cdsp-dtb","q6_cdsp_dtb_region","pil-CDSP_DTB"},
+	{"gpu-micro-code","gpu_microcode_region","pil-GFXSUC"},
+	{"spss","spss_region_region","pil-SPSS"},
+	{"video","video_region","pil-VENUS"},
+	{"global-sync","global_sync_region","pil-region-SHR0"},
+};
+
 /* PILC and SBTD are shared by both DSPs and published once per run. */
 static bool adsp_pilc_added;
 static bool adsp_tmd_base_added;
@@ -75,8 +90,9 @@ static bool adsp_add_interrupt(aml_bytes*resources,const void*fdt,int node,const
 	return true;
 }
 
-static void adsp_add_pilc(aml_bytes*scope){
-	aml_bytes device;
+static void adsp_add_pilc(aml_bytes*scope,const void*fdt){
+	aml_bytes device,properties;
+	size_t count=0;
 	if(adsp_pilc_added)return;
 	adsp_pilc_added=true;
 	aml_bytes_init(&device);
@@ -84,6 +100,14 @@ static void adsp_add_pilc(aml_bytes*scope){
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",ADSP_STA_PRESENT);
+	aml_bytes_init(&properties);
+	for(size_t i=0;i<ARRAY_SIZE(pil_regions);i++){
+		const char*key=pil_regions[i].key;
+		if(dsdt_add_reserved_region_property(&properties,fdt,key,pil_regions[i].name,NULL)||
+			dsdt_add_reserved_region_property(&properties,fdt,key,pil_regions[i].downstream_name,NULL))count++;
+	}
+	dsdt_add_properties(&device,&properties,count);
+	aml_bytes_free(&properties);
 	aml_gen_device(scope,PILC_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
 	acpi_dt_info("%s is %s",PILC_DEVICE_NAME,PILC_HID);
@@ -91,7 +115,7 @@ static void adsp_add_pilc(aml_bytes*scope){
 
 static void remoteproc_add(aml_bytes*scope,acpi_dt_context*context,int node,const char*name,const char*hid){
 	aml_bytes device,resources;
-	adsp_add_pilc(scope);
+	adsp_add_pilc(scope,context->fdt);
 	aml_bytes_init(&resources);
 	adsp_add_interrupt(&resources,context->fdt,node,ADSP_WDOG_NAME,false);
 	dsdt_add_registers(&resources,context->fdt,node);

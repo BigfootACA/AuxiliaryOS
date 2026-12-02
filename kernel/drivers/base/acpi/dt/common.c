@@ -75,12 +75,51 @@ void dsdt_add_dependency(aml_bytes*device,const char*path){
 	dsdt_add_dependencies(device,&path,1);
 }
 
+static void dsdt_emit_properties(
+	aml_bytes*device,const aml_bytes*properties,size_t count,const aml_bytes*children,size_t child_count
+){
+	aml_bytes elements,value;
+	aml_bytes_init(&elements);
+	aml_gen_uuid(&elements,DSDT_DSD_UUID);
+	aml_gen_package(&elements,count,properties);
+	if(child_count){
+		aml_gen_uuid(&elements,DSDT_HIERARCHY_UUID);
+		aml_gen_package(&elements,child_count,children);
+	}
+	aml_bytes_init(&value);
+	aml_gen_package(&value,child_count?4:2,&elements);
+	aml_bytes_free(&elements);
+	aml_gen_name_bytes(device,"_DSD",&value);
+	aml_bytes_free(&value);
+}
+
+void dsdt_add_properties(aml_bytes*device,const aml_bytes*properties,size_t count){
+	if(count)dsdt_emit_properties(device,properties,count,NULL,0);
+}
+
+bool dsdt_add_reserved_region_property(aml_bytes*properties,const void*fdt,const char*key,const char*name,const char*compatible){
+	struct acpi_dt_reserved_region region;
+	aml_bytes values,pair;
+	if(!acpi_dt_find_reserved_region(fdt,name,compatible,&region))return false;
+	aml_bytes_init(&values);
+	aml_gen_integer(&values,region.base);
+	aml_gen_integer(&values,region.size);
+	aml_gen_integer(&values,region.align);
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,key);
+	aml_gen_package(&pair,3,&values);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+	aml_bytes_free(&values);
+	return true;
+}
+
 /* compatible is a list a driver may bind on any entry of, so carry all. */
 void dsdt_add_device_properties_full(
 	aml_bytes*device,const void*fdt,int node,const aml_bytes*extra,size_t extra_count,
 	const aml_bytes*children,size_t child_count
 ){
-	aml_bytes names,list,pair,property,properties,elements,value,links;
+	aml_bytes names,list,pair,properties;
 	int length;
 	size_t count=0;
 	/* The tree's own list, without the upstream compatibles lent to a vendor node. */
@@ -98,29 +137,12 @@ void dsdt_add_device_properties_full(
 	aml_gen_string(&pair,"compatible");
 	aml_bytes_append_bytes(&pair,&list);
 	aml_bytes_free(&list);
-	aml_bytes_init(&property);
-	aml_gen_package(&property,2,&pair);
-	aml_bytes_free(&pair);
-	if(extra&&extra_count)aml_bytes_append_bytes(&property,extra);
 	aml_bytes_init(&properties);
-	aml_gen_package(&properties,1+extra_count,&property);
-	aml_bytes_free(&property);
-	aml_bytes_init(&elements);
-	aml_gen_uuid(&elements,DSDT_DSD_UUID);
-	aml_bytes_append_bytes(&elements,&properties);
+	aml_gen_package(&properties,2,&pair);
+	aml_bytes_free(&pair);
+	if(extra&&extra_count)aml_bytes_append_bytes(&properties,extra);
+	dsdt_emit_properties(device,&properties,1+extra_count,children,children?child_count:0);
 	aml_bytes_free(&properties);
-	if(children&&child_count){
-		aml_gen_uuid(&elements,DSDT_HIERARCHY_UUID);
-		aml_bytes_init(&links);
-		aml_gen_package(&links,child_count,children);
-		aml_bytes_append_bytes(&elements,&links);
-		aml_bytes_free(&links);
-	}
-	aml_bytes_init(&value);
-	aml_gen_package(&value,children&&child_count?4:2,&elements);
-	aml_bytes_free(&elements);
-	aml_gen_name_bytes(device,"_DSD",&value);
-	aml_bytes_free(&value);
 }
 
 void dsdt_add_device_properties_ex(aml_bytes*device,const void*fdt,int node,const aml_bytes*extra,size_t extra_count){
@@ -177,18 +199,23 @@ size_t dsdt_add_child_nodes(aml_bytes*device,aml_bytes*links,const void*fdt,int 
 	return count;
 }
 
-void dsdt_add_device_properties(aml_bytes*device,const void*fdt,int node){
-	aml_bytes extra;
+size_t dsdt_add_standard_properties(aml_bytes*properties,const void*fdt,int node){
 	size_t count=0;
 	int property;
-	aml_bytes_init(&extra);
-	if(dsdt_add_tree_property(&extra,fdt,node,"reg-names"))count++;
-	if(dsdt_add_tree_property(&extra,fdt,node,"interrupt-names"))count++;
+	if(dsdt_add_tree_property(properties,fdt,node,"reg-names"))count++;
+	if(dsdt_add_tree_property(properties,fdt,node,"interrupt-names"))count++;
 	fdt_for_each_property_offset(property,fdt,node){
 		const char*name;
 		if(!fdt_getprop_by_offset(fdt,property,&name,NULL)||name[0]!='#')continue;
-		if(dsdt_add_tree_property(&extra,fdt,node,name))count++;
+		if(dsdt_add_tree_property(properties,fdt,node,name))count++;
 	}
+	return count;
+}
+
+void dsdt_add_device_properties(aml_bytes*device,const void*fdt,int node){
+	aml_bytes extra;
+	aml_bytes_init(&extra);
+	size_t count=dsdt_add_standard_properties(&extra,fdt,node);
 	dsdt_add_device_properties_ex(device,fdt,node,&extra,count);
 	aml_bytes_free(&extra);
 }

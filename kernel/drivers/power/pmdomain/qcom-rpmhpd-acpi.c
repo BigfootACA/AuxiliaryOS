@@ -793,7 +793,7 @@ static void pep_add_processor_aggregator(aml_bytes*scope){
 }
 
 static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
-	aml_bytes device,resources;
+	aml_bytes device,resources,properties;
 	const void*fdt=context->fdt;
 	if(!context->topology.core_count)return;
 	aml_bytes_init(&device);
@@ -802,6 +802,10 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",PEP_STA_PRESENT);
+	aml_bytes_init(&properties);
+	if(dsdt_add_reserved_region_property(&properties,fdt,"cmd-db",NULL,"qcom,cmd-db"))
+		dsdt_add_properties(&device,&properties,1);
+	aml_bytes_free(&properties);
 	aml_bytes_init(&resources);
 	pep_add_rsc_interrupt(&resources,fdt);
 	pep_add_tsens_interrupts(&resources,fdt);

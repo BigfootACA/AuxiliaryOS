@@ -247,6 +247,36 @@ int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*
 	return 0;
 }
 
+bool acpi_dt_find_reserved_region(
+	const void*fdt,const char*name,const char*compatible,struct acpi_dt_reserved_region*region
+){
+	int parent=fdt_path_offset(fdt,"/reserved-memory"),node;
+	if(parent<0)return false;
+	int address_cells=fdt_address_cells(fdt,parent),size_cells=fdt_size_cells(fdt,parent);
+	if(address_cells<1||address_cells>2||size_cells<1||size_cells>2)return false;
+	int stride=(address_cells+size_cells)*(int)sizeof(uint32_t);
+	size_t name_length=name?strlen(name):0;
+	fdt_for_each_subnode(node,fdt,parent){
+		if(name){
+			const char*node_name=fdt_get_name(fdt,node,NULL);
+			if(!node_name||strcspn(node_name,"@")!=name_length||strncmp(node_name,name,name_length))continue;
+		}else if(!compatible||fdt_node_check_compatible(fdt,node,compatible))continue;
+		if(!acpi_dt_is_enabled(fdt,node))continue;
+		int length;
+		const uint32_t*reg=fdt_getprop(fdt,node,"reg",&length);
+		if(!reg||!length||length%stride)continue;
+		const uint32_t*align=fdt_getprop(fdt,node,"alignment",&length);
+		if(align&&length!=size_cells*(int)sizeof(*align))continue;
+		*region=(struct acpi_dt_reserved_region){
+			.base=acpi_dt_read_cells(reg,address_cells),
+			.size=acpi_dt_read_cells(reg+address_cells,size_cells),
+			.align=align?acpi_dt_read_cells(align,size_cells):0,
+		};
+		return true;
+	}
+	return false;
+}
+
 /* SPMI, I2C and message-voted providers have a reg without a size, or none; neither is a register window. */
 bool acpi_dt_is_mmio(const void*fdt,int node){
 	int parent=acpi_dt_parent(fdt,node);
