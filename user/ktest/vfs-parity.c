@@ -51,6 +51,16 @@ static void final_components(int fd){
 	unlinkat(fd,"missing",0);
 }
 
+static void exclusive_create(int fd){
+	ktest_check(!symlinkat("target",fd,"dangling"),"exclusive create symlink fixture");
+	ktest_check(open_denied(fd,"dangling",O_CREAT|O_EXCL|O_WRONLY,EEXIST)&&
+		denied(faccessat(fd,"target",F_OK,0),ENOENT),"exclusive create does not follow a dangling symlink");
+	ktest_check(open_denied(fd,".",O_CREAT|O_EXCL|O_RDONLY,EEXIST)&&
+		open_denied(fd,"../",O_CREAT|O_EXCL|O_RDONLY,EEXIST),"exclusive create rejects existing special components");
+	unlinkat(fd,"dangling",0);
+	unlinkat(fd,"target",0);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -58,6 +68,7 @@ void test_vfs_parity(void){
 	ktest_check(fd>=0,"create VFS parity fixture");
 	if(fd<0)return;
 	final_components(fd);
+	exclusive_create(fd);
 	close(fd);
 	rmdir(path);
 }

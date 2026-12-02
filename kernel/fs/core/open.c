@@ -266,7 +266,7 @@ static int resolve(
 		while(*p=='/')p++;
 		bool trailing=!*p&&*sep;
 		bool follow=*p||trailing||!has_bit(flag,FILE_NOFOLLOW);
-		if(trailing&&has_bit(flag,FILE_CREATE)&&!has_bit(flag,FILE_DIR)){
+		if(trailing&&has_bit(flag,FILE_CREATE)&&!has_bit(flag,FILE_DIR)&&strcmp(name,".")&&strcmp(name,"..")){
 			r=cur->type==FILE_FOLDER?file_permission(cur,PERM_EXEC):SETERR(ENOTDIR);
 			if(!r)r=SETERR(EISDIR);
 			goto fail;
@@ -396,6 +396,11 @@ int file_open_mode(
 	file_unref(root);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
+	/* Normal names return EEXIST in lookup, before following a link. */
+	if(unlikely(!created&&has_bit(flag,FILE_CREATE)&&has_bit(flag,FILE_EXCL))){
+		file_unref(fo);
+		RET(EEXIST);
+	}
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->url_view)){
 		file_unref(fo);
 		RET(EROFS);
