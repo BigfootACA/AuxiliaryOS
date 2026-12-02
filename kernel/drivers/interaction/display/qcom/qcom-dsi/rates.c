@@ -210,6 +210,24 @@ int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode){
 	if (!d->byte_rate ||
 	    __builtin_mul_overflow(d->byte_rate, multiplier, &d->bit_rate))
 		return EOVERFLOW;
+	/*
+	 * As the downstream driver: a panel's qcom,mdss-dsi-panel-clockrate is
+	 * the link rate its PHY timings are tuned for, and it drives the link at
+	 * that rate whenever it covers what the timing needs.
+	 */
+	if (d->downstream && (d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	    d->downstream_clockrate >= d->bit_rate) {
+		uint64_t timing_rate = d->bit_rate;
+
+		/* The pixel and source clocks keep their ratio to the link rate. */
+		if (__builtin_mul_overflow(pixel, (uint64_t)d->downstream_clockrate, &pixel) ||
+		    __builtin_mul_overflow(payload, (uint64_t)d->downstream_clockrate, &payload))
+			return EOVERFLOW;
+		pixel /= timing_rate;
+		payload /= timing_rate;
+		d->bit_rate = d->downstream_clockrate;
+		d->byte_rate = d->downstream_clockrate / multiplier;
+	}
 	if (__builtin_mul_overflow(d->bit_rate, 15U, &wire_htotal))
 		return EOVERFLOW;
 	if(d->bit_rate>5000000000ULL||wire_htotal<300000000ULL)return ERANGE;
