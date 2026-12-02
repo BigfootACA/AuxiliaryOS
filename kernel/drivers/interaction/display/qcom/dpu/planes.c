@@ -335,7 +335,7 @@ int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
 		for(size_t j=0;j<ARRAY_SIZE(words);j++)signature=(signature^words[j])*16777619U;
 	}
 	if(!pipe->planes_logged||signature!=pipe->plane_signature){
-		dev_printf(dpu->dev,pipe->planes_logged?LOG_DEBUG:LOG_INFO,
+		dev_printf(dpu->dev,LOG_DEBUG,
 			"DPU planes pipe=%u layers=%zu sources=%u buffers=%s",
 			(unsigned)(pipe-dpu->pipes),count,plan.count,
 			iommu_device_is_attached(dpu_dma_device(dpu))&&
