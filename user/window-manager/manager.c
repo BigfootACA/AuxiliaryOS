@@ -215,32 +215,18 @@ void wm_handheld_pause_recover(wm_state*state){
 		keep=wm_handheld_pause_recovery_keep(
 			entry.intent,entry.acknowledged,shell_live
 		);
-		if(!keep&&!(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING&&shell_live)){
+		if(shell_live&&entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING)
+			keep=!entry.acknowledged;
+		if(!keep){
 			if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
 				aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
 			continue;
 		}
-		if(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING){
-			if(entry.acknowledged){
-				if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
-					aux_log(AUX_LOG_WARN,"window-manager","resume acknowledged pause lease: %s",strerror(errno));
-				continue;
-			}
-			if(kill(-entry.process_group,SIGSTOP)<0){
-				if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"window-manager",
-					"retain unacknowledged resume lease: %s",strerror(errno));
-				continue;
-			}
-			if(state->handheld_pause_count<WM_HANDHELD_PAUSE_MAX)
-				state->handheld_pauses[state->handheld_pause_count++]=entry;
-			continue;
-		}
-		if(!keep&&kill(-entry.process_group,SIGSTOP)<0){
+		if(kill(-entry.process_group,SIGSTOP)<0){
 			if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"window-manager",
 				"retain recovered pause lease: %s",strerror(errno));
 			continue;
 		}
-		entry.intent=WM_HANDHELD_PAUSE_INTENT_PAUSED;
 		if(state->handheld_pause_count<WM_HANDHELD_PAUSE_MAX)
 			state->handheld_pauses[state->handheld_pause_count++]=entry;
 	}
