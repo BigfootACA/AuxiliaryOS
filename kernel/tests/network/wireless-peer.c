@@ -251,6 +251,17 @@ int wireless_peer_group_rekey(struct wireless_peer*p){
 	return peer_send_eapol(p,0x1382);
 }
 
+int wireless_peer_ptk_rekey(struct wireless_peer*p){
+	if(!p||!p->handshake||p->sae_mode||p->sha256)
+		return EINVAL;
+	if(hwrng_read_random(p->anonce,sizeof(p->anonce),false))
+		return EIO;
+	p->rekeying=true;
+	p->handshake_stage=1;
+	p->replay[7]++;
+	return peer_send_eapol(p,0x008a);
+}
+
 static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,bool protected){
 	const uint8_t*k=frame+18;
 	if(!p->secure||len<113||len>512||k[0]!=2||peer_be16(frame+16)!=len-18||
@@ -286,8 +297,23 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 		if(len!=113+p->station_ie_len||memcmp(frame+113,p->station_ie,p->station_ie_len)||
 			memcmp(frame+23,p->replay,8))return;
 		memcpy(p->snonce,k+13,32);
+		struct ieee80211_key old=p->key;
 		if(peer_ptk(p))return;
 		if(!peer_verify_mic(p,frame,len)){p->key.valid=false;return;}
+		if(p->rekeying){
+			/* The old TK stays in use until M4 arrives under it. */
+			p->rekey_key=p->key;
+			/* A new TK starts its packet numbers afresh. */
+			p->rekey_key.tx_pn=p->rekey_key.rx_pn=0;
+			memset(p->rekey_key.hw_rx_pn,0,sizeof(p->rekey_key.hw_rx_pn));
+			p->key=old;
+			crypto_memzero(&old,sizeof(old));
+			p->handshake_stage=2;
+			p->replay[7]++;
+			(void)peer_send_eapol(p,0x13ca);
+			return;
+		}
+		crypto_memzero(&old,sizeof(old));
 		p->handshake_stage=2;
 		p->replay[7]=2;
 		p->replay[7]=3;p->tamper=true;(void)peer_send_eapol(p,0x13ca);p->tamper=false;
@@ -296,6 +322,18 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 		(void)peer_send_eapol(p,0x13ca);
 	}else if(info==0x030a&&p->handshake_stage==2&&p->key.valid&&
 		!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
+		if(p->rekeying){
+			if(!protected)
+				return;
+			p->key=p->rekey_key;
+			crypto_memzero(&p->rekey_key,sizeof(p->rekey_key));
+			p->rekeying=false;
+			memcpy(p->m3_replay,frame+23,8);
+			p->handshake_stage=3;
+			p->ptk_rekeys++;
+			complete(&p->rekey_done);
+			return;
+		}
 		if(protected)return;
 		p->handshake=true;
 		p->msg4_protected=protected;
@@ -530,6 +568,7 @@ struct wireless_peer*wireless_peer_create(void){
 	completion_init(&p->group_done,"hwsim-group");
 	completion_init(&p->mic_report_done,"hwsim-mic-report");
 	completion_init(&p->late_m2_done,"hwsim-late-m2");
+	completion_init(&p->rekey_done,"hwsim-ptk-rekey");
 	memcpy(p->addr,addr,6);
 	if(!(p->radio=mac80211_hwsim_peer(2412,peer_receive,p))){free(p);return NULL;}
 	return p;

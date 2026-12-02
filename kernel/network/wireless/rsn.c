@@ -481,7 +481,14 @@ static bool rsn_m1_data(struct cfg80211_rsn*s,const uint8_t*data,size_t length){
 		crypto_equal(data+6,s->pmkid,16);
 }
 
-static int rsn_key_data(struct wireless_dev*d,const uint8_t*ptk,const uint8_t*frame,size_t length,bool pairwise){
+static int rsn_install_pairwise(struct wireless_dev*d,const uint8_t*ptk){
+	struct key_params key={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=ptk+32,.key_len=16};
+	return d->wiphy->ops->add_key(d->wiphy,d,0,true,&key);
+}
+
+/* pairwise_later: a rekey installs the new TK only after M4 left under the old one. */
+static int rsn_key_data(struct wireless_dev*d,const uint8_t*ptk,const uint8_t*frame,size_t length,
+	bool pairwise,bool pairwise_later){
 	struct cfg80211_rsn*s=d->rsn;
 	struct rsn_group_key gtk={0},igtk={0},bigtk={0};
 	size_t n=length-113;
@@ -538,10 +545,8 @@ static int rsn_key_data(struct wireless_dev*d,const uint8_t*ptk,const uint8_t*fr
 	if((pairwise&&(!have_ie||(s->h2e&&!have_xe)))||!gtk.present||
 		(pairwise&&s->mfp&&!igtk.present)){r=EKEYREJECTED;goto out;}
 	if(!d->wiphy->ops->add_key){r=EOPNOTSUPP;goto out;}
-	if(pairwise){
-		struct key_params key={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=ptk+32,.key_len=16};
-		r=d->wiphy->ops->add_key(d->wiphy,d,0,true,&key);
-	}
+	if(pairwise&&!pairwise_later)
+		r=rsn_install_pairwise(d,ptk);
 	if(!r)r=rsn_install(d,&gtk);
 	if(!r)r=rsn_install(d,&igtk);
 	if(!r)r=rsn_install(d,&bigtk);
@@ -597,8 +602,12 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 			else return;
 		}else{
 			if(!pending)return;
-			r=rsn_key_data(d,s->tptk,frame,length,true);
+			bool rekey=s->rekey;
+			r=rsn_key_data(d,s->tptk,frame,length,true,rekey);
 			if(!r)r=rsn_reply(d,s->tptk,0x308,counter,false);
+			/* The AP switches to the new TK only after reading M4 under the old one. */
+			if(!r&&rekey)
+				r=rsn_install_pairwise(d,s->tptk);
 			if(!r)r=d->wiphy->ops->set_station?d->wiphy->ops->set_station(d->wiphy,d,true):EOPNOTSUPP;
 			if(!r){
 				memcpy(s->ptk,s->tptk,sizeof(s->ptk));
@@ -612,7 +621,7 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		}
 	}else if(flags==0x1380){
 		if(s->phase!=RSN_READY||cmp<0||!rsn_verify(s,s->ptk,frame,length))return;
-		if(cmp>0){r=rsn_key_data(d,s->ptk,frame,length,false);if(!r)memcpy(s->replay,counter,8);}
+		if(cmp>0){r=rsn_key_data(d,s->ptk,frame,length,false,false);if(!r)memcpy(s->replay,counter,8);}
 		if(!r)r=rsn_reply(d,s->ptk,0x300,counter,false);
 	}
 	if(r)rsn_fail(d,r);

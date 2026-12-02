@@ -30,6 +30,11 @@ struct wireless_peer{
 	/* M2 replies to a forged M1 after the four-way handshake finished. */
 	unsigned late_m2;
 	completion late_m2_done;
+	/* A PTK rekey keeps the old TK until M4 arrives under it. */
+	bool rekeying;
+	struct ieee80211_key rekey_key;
+	unsigned ptk_rekeys;
+	completion rekey_done;
 	unsigned handshake_stage;
 	bool sae_mode,sha256,h2e,token_mode,bad_token,tamper;
 	unsigned group_stage;
@@ -49,4 +54,6 @@ extern int wireless_peer_send(struct wireless_peer*peer,const uint8_t*data,size_
 extern int wireless_peer_forge_m1(struct wireless_peer*peer);
 /* A group key handshake with a fresh GTK; group_done completes on the reply. */
 extern int wireless_peer_group_rekey(struct wireless_peer*peer);
+/* A four-way PTK rekey; rekey_done completes once a protected M4 arrives. */
+extern int wireless_peer_ptk_rekey(struct wireless_peer*peer);
 #endif
