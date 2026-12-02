@@ -57,6 +57,43 @@ static void shell_ime_control_event(lv_event_t*event){
 	}
 }
 
+static void shell_ime_layout(shell_ime*ime){
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
+	int32_t top=(int32_t)shell_prefs_scale(4U,ime->dpi);
+	int32_t field=(int32_t)shell_prefs_scale(36U,ime->dpi);
+	int32_t gap=(int32_t)shell_prefs_scale(4U,ime->dpi);
+	int32_t keyboard=(int32_t)ime->height-top-field-gap;
+	if(keyboard<0)keyboard=0;
+	if(!screen||!ime->textarea||!ime->keyboard)return;
+	lv_obj_set_size(ime->textarea,LV_PCT(100),field);
+	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,top);
+	lv_obj_set_size(ime->keyboard,LV_PCT(100),keyboard);
+	lv_obj_align(ime->keyboard,LV_ALIGN_BOTTOM_MID,0,0);
+	lv_obj_invalidate(screen);
+}
+
+static int shell_ime_build_controls(shell_ime*ime){
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
+	if(!screen){errno=EINVAL;return -1;}
+	ime->textarea=lv_textarea_create(screen);
+	if(!ime->textarea){errno=ENOMEM;return -1;}
+	lv_textarea_set_one_line(ime->textarea,true);
+	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
+	ime->keyboard=lv_keyboard_create(screen);
+	if(!ime->keyboard){errno=ENOMEM;return -1;}
+	if(!lv_obj_remove_event_cb(ime->keyboard,lv_keyboard_def_event_cb)){
+		errno=EINVAL;
+		return -1;
+	}
+	lv_keyboard_set_textarea(ime->keyboard,ime->textarea);
+	lv_obj_add_event_cb(
+		ime->keyboard,shell_ime_keyboard_event,LV_EVENT_VALUE_CHANGED,ime
+	);
+	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_READY,ime);
+	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_CANCEL,ime);
+	return 0;
+}
+
 int shell_ime_open(
 	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
 	uint32_t y,const char*wm_path
@@ -84,40 +121,21 @@ int shell_ime_open(
 	ime->window=aux_lv_window_create(&options);
 	if(!ime->window)return -1;
 	screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
-	int32_t top=(int32_t)shell_prefs_scale(4U,ime->dpi);
-	int32_t field=(int32_t)shell_prefs_scale(36U,ime->dpi);
-	int32_t gap=(int32_t)shell_prefs_scale(4U,ime->dpi);
-	int32_t keyboard=(int32_t)height-top-field-gap;
-	if(keyboard<0)keyboard=0;
 	/* Opaque: on a desktop it lies over windows and the dock, not beside them. */
 	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->surface_container,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	ime->textarea=lv_textarea_create(screen);
-	lv_obj_set_size(ime->textarea,LV_PCT(100),field);
-	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,top);
-	lv_textarea_set_one_line(ime->textarea,true);
-	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
-	ime->keyboard=lv_keyboard_create(screen);
-	if(!lv_obj_remove_event_cb(ime->keyboard,lv_keyboard_def_event_cb)){
-		errno=EINVAL;
+	if(shell_ime_build_controls(ime)<0){
 		aux_lv_window_destroy(ime->window);
 		memset(ime,0,sizeof(*ime));
 		return -1;
 	}
-	lv_obj_set_size(ime->keyboard,LV_PCT(100),keyboard);
-	lv_obj_align(ime->keyboard,LV_ALIGN_BOTTOM_MID,0,0);
-	lv_keyboard_set_textarea(ime->keyboard,ime->textarea);
-	lv_obj_add_event_cb(
-		ime->keyboard,shell_ime_keyboard_event,LV_EVENT_VALUE_CHANGED,ime
-	);
-	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_READY,ime);
-	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_CANCEL,ime);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,2);
 	(void)gui_window_client_restack(
 		aux_lv_window_client(ime->window),WINDOW_RESTACK_LOWER,3
 	);
 	aux_lv_window_set_refresh(ime->window,false);
 	ime->visible=false;
+	shell_ime_layout(ime);
 	return 0;
 }
 
@@ -130,14 +148,30 @@ void shell_ime_close(shell_ime*ime){
 void shell_ime_set_geometry(
 	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
 ){
+	bool dpi_changed;
 	if(!ime||!ime->window)return;
 	ime->width=width;
 	ime->height=height;
 	ime->y=y;
+	dpi_changed=ime->dpi!=shell_prefs_ui_dpi();
+	if(dpi_changed){
+		ime->dpi=shell_prefs_ui_dpi();
+		aux_lv_window_set_dpi(ime->window,ime->dpi);
+	}
 	(void)gui_window_client_move(
 		aux_lv_window_client(ime->window),0,(int64_t)y,10
 	);
 	(void)aux_lv_window_resize(ime->window,width,height,11);
+	if(dpi_changed){
+		lv_obj_t*screen;
+		screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
+		if(!screen)return;
+		lv_obj_clean(screen);
+		ime->textarea=NULL;
+		ime->keyboard=NULL;
+		if(shell_ime_build_controls(ime)<0)return;
+	}
+	shell_ime_layout(ime);
 }
 
 void shell_ime_show(shell_ime*ime,uint32_t target_window){

@@ -31,6 +31,9 @@
 
 static uint64_t wm_now_ms(void);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
+static int wm_build_chrome(wm_state*state,wm_frame*frame);
+static void wm_cursor_close(wm_state*state);
+static int wm_apply_dpi(wm_state*state);
 
 /*
  * Frame chrome has no wm_state at hand in every helper, so the Material
@@ -409,14 +412,18 @@ int wm_state_reload_prefs(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
 	wm_chrome_m3_ready=true;
-	wm_recompute_layout(state);
+	wm_state_apply_layout(state);
 	return 0;
 }
 
 void wm_state_apply_layout(wm_state*state){
+	if(!state)return;
+	if(shell_prefs_ui_dpi()!=state->prefs.dpi){
+		shell_prefs_set_ui_dpi(state->prefs.dpi);
+		(void)wm_apply_dpi(state);
+	}
 	wm_recompute_layout(state);
 }
 
@@ -549,8 +556,7 @@ static int wm_refresh_output(wm_state*state){
 	state->output_width=caps.width,state->output_height=caps.height;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
-	wm_recompute_layout(state);
+	wm_state_apply_layout(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	return wm_transient_recenter_all(state);
@@ -2790,6 +2796,7 @@ static int wm_cursor_open(wm_state*state){
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
 	image=lv_image_create(screen);
+	state->cursor_image=image;
 	lv_image_set_src(image,&wm_cursor_dsc);
 	lv_obj_align(image,LV_ALIGN_TOP_LEFT,0,0);
 	{
@@ -2817,9 +2824,74 @@ static void wm_cursor_close(wm_state*state){
 	if(!state||!state->cursor_window)return;
 	aux_lv_window_destroy(state->cursor_window);
 	state->cursor_window=NULL;
+	state->cursor_image=NULL;
 	state->cursor_id=0;
 	state->cursor_ready=false;
 	state->cursor_restack_pending=false;
+}
+
+static void wm_frame_refresh_dpi(wm_state*state,wm_frame*frame){
+	gui_window_manager_window client;
+	lv_obj_t*screen;
+	if(!state||!frame||!frame->alive||!frame->window)return;
+	frame->client_border_width=WM_BORDER_WIDTH;
+	if(wm_manager_set_border(
+		state,frame->client_id,frame->client_border_width,
+		wm_frame_border_argb(frame)
+	)<0)return;
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,frame->client_id,0,&client
+	)<0)return;
+	if(wm_sync_client_into_frame(state,frame,&client)<0)return;
+	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
+		wm_frame_capture_normal(frame);
+	aux_lv_window_set_dpi(frame->window,state->prefs.dpi);
+	if(!(screen=(lv_obj_t*)aux_lv_window_screen(frame->window)))return;
+	lv_obj_clean(screen);
+	(void)wm_build_chrome(state,frame);
+}
+
+static void wm_cursor_refresh_dpi(wm_state*state){
+	lv_obj_t*screen;
+	lv_display_t*display;
+	if(!state->cursor_window)return;
+	if(state->cursor_image)lv_image_set_src(state->cursor_image,NULL);
+	if(wm_cursor_bitmap_ready){
+		gui_image_put(&wm_cursor_image);
+		wm_cursor_bitmap_ready=false;
+	}
+	aux_lv_window_set_dpi(state->cursor_window,state->prefs.dpi);
+	if(wm_cursor_prepare_bitmap()<0)return;
+	(void)aux_lv_window_resize(
+		state->cursor_window,wm_cursor_dsc.header.w,wm_cursor_dsc.header.h,
+		++state->cookie
+	);
+	if(state->cursor_image){
+		lv_image_set_src(state->cursor_image,&wm_cursor_dsc);
+		lv_obj_set_size(
+			state->cursor_image,wm_cursor_dsc.header.w,wm_cursor_dsc.header.h
+		);
+		lv_obj_align(state->cursor_image,LV_ALIGN_TOP_LEFT,0,0);
+	}
+	if((screen=(lv_obj_t*)aux_lv_window_screen(state->cursor_window))){
+		display=lv_obj_get_display(screen);
+		if(display){
+			lv_obj_invalidate(screen);
+			lv_refr_now(display);
+		}
+	}
+	(void)aux_lv_window_present_full(state->cursor_window);
+	state->cursor_ready=false;
+}
+
+static int wm_apply_dpi(wm_state*state){
+	if(!state)return -1;
+	for(size_t index=0;index<state->frame_count;index++)
+		wm_frame_refresh_dpi(state,state->frames[index]);
+	if(state->resize_preview_window)
+		aux_lv_window_set_dpi(state->resize_preview_window,state->prefs.dpi);
+	wm_cursor_refresh_dpi(state);
+	return 0;
 }
 
 static uint64_t wm_now_ms(void){
@@ -2955,8 +3027,7 @@ int wm_state_open(
 	shell_prefs_init(&state->prefs);
 	(void)shell_prefs_load(&state->prefs,NULL);
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
-	wm_recompute_layout(state);
+	wm_state_apply_layout(state);
 	if(wm_bus_open(state)<0)goto fail;
 	if(wm_claim_output(state)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;

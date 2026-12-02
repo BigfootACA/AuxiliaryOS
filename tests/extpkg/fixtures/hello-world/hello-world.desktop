@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hello World
+Name[zh_CN]=你好世界
+Exec=/bin/pkgd pkg launch hello-world hello-world.main
+Icon=/assets/icon.svg
+MimeType=application/x-auxiliaryos-package;

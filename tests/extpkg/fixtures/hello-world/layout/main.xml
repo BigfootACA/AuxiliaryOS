@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<SimpleInitGUI compatible="2">
+	<Label
+		style:text-align="center"
+		attr:center="true"
+		attr:width="100%"
+		attr:text="Hello World"/>
+</SimpleInitGUI>

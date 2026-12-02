@@ -58,7 +58,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
 	logd-selftest lvgl-benchmark mount-manager-selftest \
-	notification-selftest pkgd-selftest \
+	notification-selftest pkgd-selftest pkgd-window-selftest \
 	portal-overlay-test portal-selftest regedit-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \
@@ -92,6 +92,7 @@ test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(fdt-shape-dtbs)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
+test-initramfs-deps += $(shell find $(TOPDIR)/tests/extpkg/fixtures/hello-world -type f 2>/dev/null)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
@@ -220,6 +221,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
+	@cp -r $(TOPDIR)/tests/extpkg/fixtures/hello-world $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc
 	@cp $(filter %.zip %.pem,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power

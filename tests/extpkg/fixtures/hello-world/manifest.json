@@ -1,0 +1,20 @@
+{
+	"schema": 1,
+	"id": "hello-world",
+	"version": {"name": "0.1", "code": 1},
+	"minimumFramework": 1,
+	"desktopEntry": "/hello-world.desktop",
+	"label": {"default": "Hello World", "localized": {"zh_CN": "你好"}},
+	"icon": "/assets/icon.svg",
+	"runtime": {"kind": "script", "engine": "lua"},
+	"instances": {"supportsMultiple": false},
+	"activities": [{
+		"id": "hello-world.main",
+		"exported": true,
+		"entry": {"view": "/apps/main.xml"},
+		"filters": [{"actions": ["org.auxiliaryos.intent.action.MAIN"],
+			"categories": ["org.auxiliaryos.intent.category.LAUNCHER"], "data": []}]
+	}],
+	"services": [],
+	"receivers": []
+}

@@ -81,6 +81,7 @@ int lvgl_benchmark_main(int argc,char**argv);
 int mount_manager_selftest_main(int argc,char**argv);
 int notification_selftest_main(int argc,char**argv);
 int pkgd_selftest_main(int argc,char**argv);
+int pkgd_window_selftest_main(int argc,char**argv);
 int portal_overlay_test_main(int argc,char**argv);
 int portal_selftest_main(int argc,char**argv);
 int regedit_selftest_main(int argc,char**argv);
@@ -184,6 +185,7 @@ static const multicall_applet applets[]={
 	{"pointer-test-selftest",pointer_test_selftest_main},
 	{"notification-selftest",notification_selftest_main},
 	{"pkgd-selftest",pkgd_selftest_main},
+	{"pkgd-window-selftest",pkgd_window_selftest_main},
 	{"portal-overlay-test",portal_overlay_test_main},
 	{"portal-selftest",portal_selftest_main},
 	{"regedit-selftest",regedit_selftest_main},

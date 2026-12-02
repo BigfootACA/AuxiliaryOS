@@ -131,10 +131,7 @@ int window_manager_main(int argc,char**argv){
 	}
 	if(have_mode)wm_main_state.prefs.mode=mode;
 	if(have_nav)wm_main_state.prefs.nav=nav;
-	if(dpi){
-		wm_main_state.prefs.dpi=dpi;
-		shell_prefs_set_ui_dpi(dpi);
-	}
+	if(dpi)wm_main_state.prefs.dpi=dpi;
 	if(have_cutout){
 		wm_main_state.prefs.cutout_x=cutout_prefs.cutout_x;
 		wm_main_state.prefs.cutout_y=cutout_prefs.cutout_y;

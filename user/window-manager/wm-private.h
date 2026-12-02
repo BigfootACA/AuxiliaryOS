@@ -258,6 +258,7 @@ struct wm_state{
 	uint64_t activity_shown_ms;
 	uint32_t activity_shown_requests;
 	aux_lv_window*cursor_window;
+	lv_obj_t*cursor_image;
 	uint32_t cursor_id;
 	int64_t cursor_x;
 	int64_t cursor_y;

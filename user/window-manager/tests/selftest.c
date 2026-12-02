@@ -53,6 +53,9 @@ struct wm_snapshot_record{
 struct wm_action_mock{
 	wm_action_record actions[WM_TEST_ACTION_CAPACITY];
 	wm_snapshot_record last_snapshot;
+	gui_window_manager_window client;
+	gui_window_manager_window frame;
+	bool windows_valid;
 	size_t count;
 	size_t fail_at;
 	uint32_t transient_action;
@@ -144,6 +147,16 @@ static int64_t wm_mock_number(ipcbus_view args,const char*key){
 	return value;
 }
 
+static void wm_test_put_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+static void wm_test_put_bool(ipcbus_writer*writer,const char*key,bool value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_bool(writer,value);
+}
+
 static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answer*answer){
 	ipcbus_writer*writer;
 	ipcbus_shm_ref ref;
@@ -181,10 +194,11 @@ static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answ
 static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	wm_action_mock*mock=fake->hook_opaque;
 	wm_action_record*record;
+	const gui_window_manager_window*window;
+	ipcbus_writer*writer;
 	const char*value_key;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
 	if(!strcmp(method,"ManagerClaim")){
-		ipcbus_writer*writer;
 		mock->claim_calls++;
 		if(mock->claim_busy){
 			struct window_event event={.type=WINDOW_EVENT_MANAGER_CLAIM_RELEASED};
@@ -213,6 +227,37 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerRelease"))return 0;
+	if(!strcmp(method,"ManagerWindow")){
+		uint32_t id=(uint32_t)wm_mock_number(args,"id");
+		bool visible,focused,manager;
+		if(!mock->windows_valid||
+			(id!=mock->client.id&&id!=mock->frame.id)){errno=ENOENT;return -1;}
+		window=id==mock->client.id?&mock->client:&mock->frame;
+		writer=gui_window_answer_begin(answer);
+		wm_test_put_int(writer,"index",window->index);
+		wm_test_put_int(writer,"id",window->id);
+		wm_test_put_int(writer,"desktop",window->desktop_id);
+		wm_test_put_int(writer,"pid",window->owner_pid);
+		wm_test_put_int(writer,"x",window->x);
+		wm_test_put_int(writer,"y",window->y);
+		wm_test_put_int(writer,"z",window->z);
+		wm_test_put_int(writer,"width",window->width);
+		wm_test_put_int(writer,"height",window->height);
+		wm_test_put_int(writer,"border",window->border_width);
+		wm_test_put_int(writer,"format",window->format);
+		wm_test_put_int(writer,"opacity",window->opacity);
+		wm_test_put_int(writer,"generation",(int64_t)window->generation);
+		wm_test_put_int(writer,"frame",(int64_t)window->frame);
+		ipcbus_write_key(writer,"title");
+		ipcbus_write_string(writer,window->title);
+		visible=(window->flags&WINDOW_STATE_VISIBLE)!=0;
+		focused=(window->flags&WINDOW_STATE_FOCUSED)!=0;
+		manager=(window->flags&WINDOW_STATE_MANAGER)!=0;
+		wm_test_put_bool(writer,"visible",visible);
+		wm_test_put_bool(writer,"focused",focused);
+		wm_test_put_bool(writer,"manager",manager);
+		return gui_window_answer_finish(answer);
+	}
 	if(strcmp(method,"ManagerAction"))return WINDOW_FAKE_UNHANDLED;
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
 	record=&mock->actions[mock->count++];
@@ -228,6 +273,17 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		record->action==WM_TEST_SET_DESKTOP?"desktop":record->action==WM_TEST_SET_VISIBLE?"visible":
 		record->action==WM_TEST_INJECT_KEY?"code":record->action==WM_TEST_SET_BORDER?"argb":NULL;
 	if(value_key)record->value=(uint32_t)wm_mock_number(args,value_key);
+	if(mock->windows_valid&&record->id==mock->frame.id){
+		if(record->action==WM_TEST_MOVE)
+			mock->frame.x=record->x,mock->frame.y=record->y;
+		else if(record->action==WM_TEST_RESIZE)
+			mock->frame.width=record->width,mock->frame.height=record->height;
+		else if(record->action==WM_TEST_SET_BORDER)
+			mock->frame.border_width=record->width;
+	}
+	if(mock->windows_valid&&record->action==WM_TEST_SET_BORDER&&
+		record->id==mock->client.id)
+		mock->client.border_width=record->width;
 	if(mock->transient_failures&&record->action==mock->transient_action&&
 		record->id==mock->transient_id){
 		mock->transient_failures--;
@@ -837,6 +893,106 @@ static void test_chrome_layout(void){
 	aux_lv_deinit();
 }
 
+static void test_runtime_dpi(void){
+	static wm_action_mock mock;
+	static window_fake output;
+	struct aux_lv_window_create options={
+		.width=404,
+		.height=34,
+		.dpi=SHELL_PREFS_DPI_DEFAULT,
+		.title="Window Frame",
+		.transparent=true,
+		.no_keyboard_focus=true,
+		.own_accessibility=true,
+		.ops=&window_fake_ops,
+		.ops_opaque=&output,
+	};
+	wm_state state;
+	wm_frame frame={
+		.alive=true,
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=200,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+	};
+	wm_frame*frames[1]={&frame};
+	aux_lv_window*window;
+	lv_display_t*display;
+	uint32_t expected_border=shell_prefs_scale(
+		WM_BORDER_WIDTH_BASE,SHELL_PREFS_DPI_DEFAULT*2U
+	);
+	uint32_t expected_close=shell_prefs_scale(
+		28U,SHELL_PREFS_DPI_DEFAULT*2U
+	);
+	bool border_set=false,frame_moved=false,frame_resized=false;
+	check(aux_lv_init()==0,"LVGL initializes for runtime dpi testing");
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	wm_mock_state_init(&state,&mock);
+	state.output_width=1024;
+	state.output_height=768;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state.frames=frames;
+	state.frame_count=1;
+	window_fake_init(&output,1024,768);
+	output.create_id=22;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"runtime dpi test creates a frame window");
+	if(!window){
+		window_fake_fini(&output);
+		aux_lv_deinit();
+		return;
+	}
+	frame.window=window;
+	mock.client=(gui_window_manager_window){
+		.id=11,.desktop_id=0,.width=400,.height=300,.x=100,.y=200,
+		.border_width=WM_BORDER_WIDTH,
+		.format=WINDOW_FORMAT_ARGB8888,.opacity=UINT8_MAX,
+		.flags=WINDOW_STATE_VISIBLE,.title="Client",
+	};
+	mock.frame=(gui_window_manager_window){
+		.id=22,.desktop_id=0,.width=404,.height=34,.x=100,.y=168,
+		.border_width=0,.format=WINDOW_FORMAT_ARGB8888,.opacity=UINT8_MAX-1U,
+		.flags=WINDOW_STATE_VISIBLE,.title="Window Frame",
+	};
+	mock.windows_valid=true;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT*2U;
+	wm_state_apply_layout(&state);
+	display=(lv_display_t*)aux_lv_window_display(window);
+	check(display&&lv_display_get_dpi(display)==
+		(int32_t)(SHELL_PREFS_DPI_DEFAULT*2U),
+		"an existing frame display follows a runtime dpi change");
+	check(frame.title_cap&&frame.close_btn&&
+		lv_obj_get_width(frame.title_cap)==408&&
+		lv_obj_get_width(frame.close_btn)==(int32_t)expected_close,
+		"an existing frame rebuilds its chrome at the new dpi");
+	check(frame.client_border_width==expected_border&&
+		frame.client_x==100&&frame.client_y==200&&
+		frame.client_width==400&&frame.client_height==300,
+		"runtime dpi keeps client geometry and updates its border");
+	for(size_t index=0;index<mock.count;index++){
+		const wm_action_record*action=&mock.actions[index];
+		if(action->action==WM_TEST_SET_BORDER&&action->id==11&&
+			action->width==expected_border&&action->value!=0)
+			border_set=true;
+		if(action->action==WM_TEST_MOVE&&action->id==22&&
+			action->x==100&&action->y==136)
+			frame_moved=true;
+		if(action->action==WM_TEST_RESIZE&&action->id==22&&
+			action->width==408&&action->height==68)
+			frame_resized=true;
+	}
+	check(border_set&&frame_moved&&frame_resized,
+		"runtime dpi resizes the frame and moves it to the new titlebar offset");
+	aux_lv_window_destroy(window);
+	window_fake_fini(&output);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	aux_lv_deinit();
+}
+
 static void test_visibility_rollback(void){
 	wm_state state;
 	static wm_action_mock mock;
@@ -1286,6 +1442,7 @@ int main(void){
 	test_workarea_reflow();
 	test_frame_move_bounds();
 	test_chrome_layout();
+	test_runtime_dpi();
 	test_visibility_rollback();
 	test_frame_request_dispatch();
 	test_border_input();

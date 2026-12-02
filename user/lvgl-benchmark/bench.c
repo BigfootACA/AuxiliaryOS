@@ -5,15 +5,43 @@
  * implementation here so the app can select a scene and stop after a known
  * number of passes without changing the imported LVGL sources.
  */
-#include"../../libs/lvgl/demos/benchmark/lv_demo_benchmark.c"
 #include"bench.h"
 #include"../gui/lvgl-gfx2d.h"
 #include<gui/lvgl-material.h>
 #include<errno.h>
+#include<lvgl.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/resource.h>
 #include<time.h>
+
+/*
+ * The imported demo resets its scene padding to fixed lengths whenever it
+ * loads a scene.  Route the screen's lengths through the Material density
+ * helper so the benchmark follows the display it runs on.
+ */
+static void bench_pad_all(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
+	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
+	lv_obj_set_style_pad_all(obj,value,selector);
+}
+
+static void bench_pad_top(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
+	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
+	lv_obj_set_style_pad_top(obj,value,selector);
+}
+
+static void bench_pad_gap(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
+	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
+	lv_obj_set_style_pad_gap(obj,value,selector);
+}
+
+#define lv_obj_set_style_pad_all bench_pad_all
+#define lv_obj_set_style_pad_top bench_pad_top
+#define lv_obj_set_style_pad_gap bench_pad_gap
+#include"../../libs/lvgl/demos/benchmark/lv_demo_benchmark.c"
+#undef lv_obj_set_style_pad_all
+#undef lv_obj_set_style_pad_top
+#undef lv_obj_set_style_pad_gap
 
 #define BENCH_SCENE_MAX 32U
 #define BENCH_SAMPLE_MS 300U
