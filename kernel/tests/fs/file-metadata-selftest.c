@@ -212,9 +212,10 @@ static void tmpfs_suite(void){
 	);
 	task*t=task_current();
 	uint32_t uid=t->euid;
-	t->euid=1;
+	uint64_t caps=t->cap_effective;
+	t->euid=1,t->cap_effective=0;
 	int access=file_open(mount.root,&other,"metadata",FILE_WRITE);
-	t->euid=uid;
+	t->euid=uid,t->cap_effective=caps;
 	check(access==EACCES&&!other,"reopened read-only tmpfs mode refuses write access");
 	if(other)file_unref(other),other=NULL;
 	invalid_requests(fo);

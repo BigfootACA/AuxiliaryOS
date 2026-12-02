@@ -344,7 +344,7 @@ static void object_device_free(device*dev){
 
 static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,const void*request,
 	size_t request_len,file*const*files,size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
-	perm_cred cred={.uid=uid,.gid=0};
+	perm_cred cred={.uid=uid,.gid=0,.caps=uid?0:NS_CAP_FULL};
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
@@ -1739,7 +1739,7 @@ static int task_method_identity(const char*path,const char*name,
 	const void*request,size_t request_len,uint32_t uid,pid_t pid,
 	uint64_t bus,size_t*out_len){
 	ipcbus_method*m=NULL;
-	perm_cred cred={.uid=uid,.bus=bus};
+	perm_cred cred={.uid=uid,.bus=bus,.caps=uid?0:NS_CAP_FULL};
 	int32_t status=0;
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
@@ -4146,7 +4146,7 @@ static int loop_object_call_bus(const char*path,const char*name,
 	const void*request,size_t request_len,uint32_t uid,uint64_t bus,
 	size_t*out_len){
 	ipcbus_method*m=NULL;
-	perm_cred cred={.uid=uid,.bus=bus};
+	perm_cred cred={.uid=uid,.bus=bus,.caps=uid?0:NS_CAP_FULL};
 	task*t=task_current();
 	int32_t status=0;
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,

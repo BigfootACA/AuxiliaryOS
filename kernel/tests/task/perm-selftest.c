@@ -12,6 +12,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 
 #define RWX (PERM_READ|PERM_WRITE|PERM_EXEC)
 
@@ -50,7 +51,7 @@ static int parse(const entry*ent,size_t n,perm_acl**out){
 }
 
 static void test_mode(void){
-	perm_cred root={0},owner=user(1000,100,0),member=user(1001,200,100),other=user(1004,300,0);
+	perm_cred root={.caps=NS_CAP_FULL},owner=user(1000,100,0),member=user(1001,200,100),other=user(1004,300,0);
 	check(!perm_check(&owner,1000,100,0640,NULL,PERM_READ|PERM_WRITE),"the owner goes by the owner bits");
 	check(perm_check(&owner,1000,100,0040,NULL,PERM_READ)==EACCES,"even where the group may and the owner may not");
 	check(!perm_check(&member,1000,100,0640,NULL,PERM_READ)&&perm_check(&member,1000,100,0640,NULL,PERM_WRITE)==EACCES,

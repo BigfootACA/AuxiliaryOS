@@ -32,7 +32,7 @@ extern "C"{
 #define PERM_READ  ACL_READ
 #define PERM_WRITE ACL_WRITE
 #define PERM_EXEC  ACL_EXECUTE
-// with PERM_EXEC: to run a file, which root may not either unless someone may
+// with PERM_EXEC: execute a nondirectory, rather than search a directory
 #define PERM_RUN   0x8U
 #define PERM_ACCESS 0x10U
 #define PERM_CHDIR 0x20U
@@ -41,12 +41,13 @@ extern "C"{
 // entries one list holds at most
 #define PERM_ACL_MAX 128U
 
-// who asks: effective ids and supplementary groups
+// who asks: effective ids, supplementary groups and capabilities
 typedef struct perm_cred{
 	uint32_t uid;
 	uint32_t gid;
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
+	uint64_t caps;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
 }perm_cred;
@@ -62,18 +63,21 @@ typedef struct perm_acl{
 extern void perm_cred_current(perm_cred*cred);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
 
+header_func bool perm_capable(const perm_cred*cred,unsigned cap){
+	return (cred->caps&(1ULL<<cap))!=0;
+}
+
 /*
  * Whether cred may do want (PERM_READ, PERM_WRITE, PERM_EXEC, PERM_RUN) to
  * what uid and gid own with mode and acl, which may be NULL: 0 or EACCES.
  */
 extern int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want);
 
-// whether cred may change the mode or list of what uid owns: its owner or root
+// whether cred owns the inode or holds CAP_FOWNER
 extern bool perm_is_owner(const perm_cred*cred,uint32_t uid);
 
 /*
- * Whether cred may give what it owns to group gid: root may give anything
- * to any group, an owner only to a group it is in.
+ * Whether cred belongs to gid or holds CAP_CHOWN.
  */
 extern bool perm_may_chgrp(const perm_cred*cred,uint32_t gid);
 

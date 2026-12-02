@@ -4,9 +4,12 @@
 #include<fcntl.h>
 #include<stdbool.h>
 #include<stdio.h>
+#include<sys/capability.h>
 #include<sys/mount.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -101,6 +104,76 @@ out:
 	unlinkat(fd,"other",AT_REMOVEDIR);
 }
 
+static bool can_open(int fd,const char*path,int flags){
+	int opened=openat(fd,path,flags);
+	return opened>=0&&!close(opened);
+}
+
+static bool with_caps(int fd,uid_t uid,unsigned mask,bool(*test)(int)){
+	pid_t pid=fork();
+	int status;
+	if(!pid){
+		struct __user_cap_header_struct h={.version=_LINUX_CAPABILITY_VERSION_3};
+		struct __user_cap_data_struct caps[2]={{.effective=mask,.permitted=mask},{0}};
+		if(uid&&(prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL)||setgroups(0,NULL)||
+			setresgid(uid,uid,uid)||setresuid(uid,uid,uid)))_exit(120);
+		if(capset(&h,caps))_exit(121);
+		_exit(test(fd)?0:1);
+	}
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static bool no_caps(int fd){
+	return open_denied(fd,"closed/secret",O_RDONLY,EACCES)&&
+		denied(fchmodat(fd,"foreign",0644,0),EPERM)&&
+		denied(fchownat(fd,"foreign",1000,-1,0),EPERM)&&
+		denied(unlinkat(fd,"sticky/victim",0),EPERM);
+}
+
+static bool dac_override(int fd){
+	return can_open(fd,"closed/secret",O_WRONLY)&&
+		!faccessat(fd,"execute",X_OK,AT_EACCESS)&&
+		denied(faccessat(fd,"closed/secret",X_OK,AT_EACCESS),EACCES);
+}
+
+static bool dac_read_search(int fd){
+	return can_open(fd,"closed/secret",O_RDONLY)&&
+		open_denied(fd,"closed/secret",O_WRONLY,EACCES)&&
+		denied(faccessat(fd,"execute",X_OK,AT_EACCESS),EACCES);
+}
+
+static bool fowner(int fd){
+	return !fchmodat(fd,"foreign",0644,0)&&!unlinkat(fd,"sticky/victim",0);
+}
+
+static bool chown_cap(int fd){
+	return !fchownat(fd,"foreign",1000,1000,0);
+}
+
+static void capabilities(int fd){
+	bool ready=!mkdirat(fd,"closed",0700)&&make_file(fd,"closed/secret")&&
+		!fchmodat(fd,"closed/secret",0,0)&&!fchmodat(fd,"closed",0,0)&&
+		make_file(fd,"execute")&&!fchmodat(fd,"execute",0100,0)&&
+		make_file(fd,"foreign")&&!fchownat(fd,"foreign",1001,1001,0)&&
+		!mkdirat(fd,"sticky",0700)&&make_file(fd,"sticky/victim")&&
+		!fchownat(fd,"sticky/victim",1002,1002,0)&&
+		!fchownat(fd,"sticky",1001,1001,0)&&!fchmodat(fd,"sticky",01777,0);
+	ktest_check(ready,"capability fixtures");
+	if(ready){
+		ktest_check(with_caps(fd,0,0,no_caps),"root without capabilities obeys DAC, owner and sticky permissions");
+		ktest_check(with_caps(fd,1000,1U<<CAP_DAC_OVERRIDE,dac_override),"CAP_DAC_OVERRIDE still needs a file execute bit");
+		ktest_check(with_caps(fd,1000,1U<<CAP_DAC_READ_SEARCH,dac_read_search),"CAP_DAC_READ_SEARCH grants read and directory search");
+		ktest_check(with_caps(fd,1000,1U<<CAP_FOWNER,fowner),"CAP_FOWNER permits chmod and sticky deletion");
+		ktest_check(with_caps(fd,1000,1U<<CAP_CHOWN,chown_cap),"CAP_CHOWN permits changing ownership");
+	}
+	unlinkat(fd,"sticky/victim",0);
+	unlinkat(fd,"sticky",AT_REMOVEDIR);
+	unlinkat(fd,"closed/secret",0);
+	unlinkat(fd,"closed",AT_REMOVEDIR);
+	unlinkat(fd,"foreign",0);
+	unlinkat(fd,"execute",0);
+}
+
 void test_vfs_parity(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-vfs-parity-%d",(int)getpid());
@@ -110,6 +183,7 @@ void test_vfs_parity(void){
 	final_components(fd);
 	exclusive_create(fd);
 	bind_mounts(fd,path);
+	capabilities(fd);
 	close(fd);
 	rmdir(path);
 }

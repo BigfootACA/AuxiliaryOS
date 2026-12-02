@@ -33,9 +33,10 @@ static int selftest(void){
 	if(!check(!file_read_guard_acquire(reader,&guard)&&guard,"a stable reader can pin exclusive read access after writer close"))goto done;
 	task*t=task_current();
 	uid_t saved_euid=t?t->euid:0;
-	if(t)t->euid=1000;
+	uint64_t saved_caps=t?t->cap_effective:0;
+	if(t)t->euid=1000,t->cap_effective=0;
 	int denied=file_open(NULL,&blocked,path,FILE_WRITE);
-	if(t)t->euid=saved_euid;
+	if(t)t->euid=saved_euid,t->cap_effective=saved_caps;
 	check(denied==EACCES&&!blocked,
 		"permission denial is reported before a read-guard writer conflict");
 	if(blocked)file_unref(blocked),blocked=NULL;

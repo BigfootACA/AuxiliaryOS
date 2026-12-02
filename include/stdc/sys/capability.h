@@ -17,7 +17,11 @@ struct __user_cap_data_struct{
 	uint32_t inheritable;
 };
 
+#define CAP_CHOWN      0
+#define CAP_DAC_OVERRIDE 1
+#define CAP_DAC_READ_SEARCH 2
 #define CAP_FOWNER     3
+#define CAP_FSETID     4
 #define CAP_NET_ADMIN 12
 #define CAP_NET_RAW   13
 #define CAP_NET_BIND_SERVICE 10

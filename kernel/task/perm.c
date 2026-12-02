@@ -14,12 +14,14 @@
 #include<string.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 
 #define ACL_PERMS (ACL_READ|ACL_WRITE|ACL_EXECUTE)
 
 void perm_cred_current(perm_cred*cred){
 	task*t=task_current();
 	memset(cred,0,sizeof(*cred));
+	cred->caps=t?t->cap_effective:NS_CAP_FULL;
 	if(!t)return;
 	cred->uid=t->euid;
 	cred->gid=t->egid;
@@ -40,9 +42,11 @@ static int granted(uint32_t perm,uint32_t mask,uint32_t want){
 
 int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want){
 	uint32_t mask=(mode>>3)&ACL_PERMS;
+	bool run=(want&(PERM_RUN|PERM_EXEC))==(PERM_RUN|PERM_EXEC);
 	bool member=false;
-	if(!cred->uid)return !(want&PERM_RUN)||(mode&0111)?0:EACCES;
 	want&=ACL_PERMS;
+	if(perm_capable(cred,NS_CAP_DAC_OVERRIDE)&&(!run||(mode&0111)))return 0;
+	if(perm_capable(cred,NS_CAP_DAC_READ_SEARCH)&&!run&&!(want&PERM_WRITE))return 0;
 	if(cred->uid==uid)return granted(mode>>6,ACL_PERMS,want);
 	if(acl){
 		for(uint32_t i=0;i<acl->count;i++)
@@ -62,11 +66,11 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 }
 
 bool perm_is_owner(const perm_cred*cred,uint32_t uid){
-	return !cred->uid||cred->uid==uid;
+	return cred->uid==uid||perm_capable(cred,NS_CAP_FOWNER);
 }
 
 bool perm_may_chgrp(const perm_cred*cred,uint32_t gid){
-	return !cred->uid||perm_cred_in_group(cred,gid);
+	return perm_cred_in_group(cred,gid)||perm_capable(cred,NS_CAP_CHOWN);
 }
 
 perm_acl*perm_acl_get(perm_acl*acl){

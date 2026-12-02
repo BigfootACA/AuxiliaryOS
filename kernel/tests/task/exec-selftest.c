@@ -94,9 +94,10 @@ static void file_access_tests(void){
 	if(!r){
 		task*t=task_current();
 		uint32_t uid=t->euid;
-		t->euid=1;
+		uint64_t caps=t->cap_effective;
+		t->euid=1,t->cap_effective=0;
 		int access=exec_image_prepare_request(&request,&image);
-		t->euid=uid;
+		t->euid=uid,t->cap_effective=caps;
 		check(access==EACCES,"loadable images still require file read permission");
 	}
 	check(file_remove(f)==0,"remove the permission fixture after loading");

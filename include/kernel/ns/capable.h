@@ -13,6 +13,9 @@ struct ns_common;
 struct task;
 
 /* The capabilities this kernel models, numbered as Linux does. */
+#define NS_CAP_CHOWN 0U
+#define NS_CAP_DAC_OVERRIDE 1U
+#define NS_CAP_DAC_READ_SEARCH 2U
 #define NS_CAP_FOWNER    3U
 #define NS_CAP_SETPCAP   8U
 #define NS_CAP_NET_BIND_SERVICE 10U

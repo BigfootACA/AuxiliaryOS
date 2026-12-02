@@ -19,6 +19,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 #include"syscall-file-private.h"
 
 /*
@@ -109,6 +110,7 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	perm_cred cred;
 	uid_t euid;
 	gid_t egid;
+	uint64_t caps;
 	file*fo;
 	int r;
 	if(mode&~(uintn_t)(R_OK|W_OK|X_OK))return -EINVAL;
@@ -116,15 +118,18 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	if(!t)return -ESRCH;
 	euid=t->euid;
 	egid=t->egid;
+	caps=t->cap_effective;
 	if(!(flags&AT_EACCESS)){
 		t->euid=t->uid;
 		t->egid=t->gid;
+		if(!(t->securebits&SECBIT_NO_SETUID_FIXUP))t->cap_effective=t->uid?0:t->cap_permitted;
 	}
 	if(!(r=syscall_file_path(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
 		if(mode&R_OK)want|=PERM_READ;
 		if(mode&W_OK)want|=PERM_WRITE;
 		if(mode&X_OK)want|=PERM_EXEC|PERM_RUN;
 		if((mode&W_OK)&&(file_mount_flags(fo)&MS_RDONLY)&&(fo->type==FILE_NORMAL||fo->type==FILE_FOLDER))r=EROFS;
+		else if((mode&X_OK)&&fo->type==FILE_NORMAL&&(file_mount_flags(fo)&MS_NOEXEC))r=EACCES;
 		else{
 			perm_cred_current(&cred);
 			r=file_permission_cred(fo,&cred,want|PERM_ACCESS);
@@ -133,6 +138,7 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	}
 	t->euid=euid;
 	t->egid=egid;
+	t->cap_effective=caps;
 	return -r;
 }
 

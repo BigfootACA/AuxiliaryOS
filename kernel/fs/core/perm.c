@@ -15,6 +15,7 @@
 #include<kernel/fs/perm.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 
 int file_get_perm(file*fo,file_perm*perm){
 	fs_driver*drv;
@@ -44,10 +45,11 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	if(unlikely(!fo||!cred))RET(EINVAL);
 	// a folder is searched, never run
 	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
+	else if(want&PERM_EXEC)want|=PERM_RUN;
 	if((drv=file_driver(fo))&&drv->fs_permission)return drv->fs_permission(fo,cred,want);
 	want&=~(PERM_ACCESS|PERM_CHDIR);
-	// root needs nothing looked up, unless it would run what nobody may
-	if(!cred->uid&&!(want&PERM_RUN))return 0;
+	if(!want)return 0;
+	if(!(want&PERM_RUN)&&perm_capable(cred,NS_CAP_DAC_OVERRIDE))return 0;
 	if((r=file_get_perm(fo,&perm)))return r;
 	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,want);
 	file_perm_fini(&perm);
@@ -55,17 +57,7 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 }
 
 int file_permission(file*fo,uint32_t want){
-	task*t=task_current();
-	fs_driver*drv;
 	perm_cred cred;
-	if(unlikely(!fo))RET(EINVAL);
-	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
-	if((drv=file_driver(fo))&&drv->fs_permission){
-		perm_cred_current(&cred);
-		return drv->fs_permission(fo,&cred,want);
-	}
-	// every lookup asks, so root is let through before its ids are copied
-	if((!t||!t->euid)&&!(want&PERM_RUN))return 0;
 	perm_cred_current(&cred);
 	return file_permission_cred(fo,&cred,want);
 }
@@ -156,8 +148,8 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	}
 	if(uid==(uid_t)-1)uid=cur.uid;
 	if(gid==(gid_t)-1)gid=cur.gid;
-	// root gives files to anyone, an owner only to a group it is in
-	if(cred.uid&&(uid!=cur.uid||cred.uid!=cur.uid||(gid!=cur.gid&&!perm_cred_in_group(&cred,gid))))r=EPERM;
+	if(!perm_capable(&cred,NS_CAP_CHOWN)&&
+		(uid!=cur.uid||cred.uid!=cur.uid||(gid!=cur.gid&&!perm_cred_in_group(&cred,gid))))r=EPERM;
 	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm)r=0;
 	else if(!drv->fs_set_perm)r=EPERM;
 	else{
@@ -329,7 +321,7 @@ int file_may_delete(file*dir,file*fo){
 	if(!dir)return 0;
 	if((r=file_permission(dir,PERM_WRITE|PERM_EXEC)))return r;
 	perm_cred_current(&cred);
-	if(!cred.uid)return 0;
+	if(perm_capable(&cred,NS_CAP_FOWNER))return 0;
 	if((r=file_get_perm(dir,&d)))return r;
 	// in a sticky folder, only the name's owner or the folder's may take it away
 	if((d.mode&S_ISVTX)&&!(r=file_get_perm(fo,&f))){

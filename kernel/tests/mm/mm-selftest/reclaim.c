@@ -742,6 +742,7 @@ void test_getdents_fd_race(void){
 	struct getdents_race_fixture fixture={.fd=-1,.result=-1};
 	uintn_t buffer=0x3f300000;
 	uid_t saved_euid=0;
+	uint64_t saved_caps=0;
 	int result=-1,fd=-1;
 	bool files_attached=false,mm_attached=false,cred_changed=false;
 	unsigned char data[16];
@@ -777,11 +778,12 @@ void test_getdents_fd_race(void){
 	saved_files=current->files;
 	saved_mm=current->mm;
 	saved_euid=current->euid;
+	saved_caps=current->cap_effective;
 	current->files=test_files;
 	files_attached=true;
 	mm_test_attach(current,mm_ref(mm));
 	mm_attached=true;
-	current->euid=1000;
+	current->euid=1000,current->cap_effective=0;
 	cred_changed=true;
 	fd=fd_install(file_ref(target),0,0);
 	fixture.fd=fd;
@@ -803,7 +805,7 @@ void test_getdents_fd_race(void){
 out:
 	mm_getdents_test_set_hook(NULL);
 	getdents_race_active=NULL;
-	if(cred_changed)current->euid=saved_euid;
+	if(cred_changed)current->euid=saved_euid,current->cap_effective=saved_caps;
 	if(files_attached)current->files=saved_files;
 	if(mm_attached){
 		mm_test_attach(current,saved_mm);
