@@ -120,9 +120,9 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
-		enum cgroup_memory_kind kind=swapped?CGROUP_MEMORY_ANON:
-			(a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON);
-		if(swapped)origin=mm_swap_origin(mm,va);
+		enum cgroup_memory_kind kind=a->backing?
+			CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON;
+		if(swapped)origin=mm_swap_origin_kind(mm,va,&kind);
 		r=origin?cgroup_memory_charge_page_to_with_limit(
 			p,kind,origin,limit
 		):cgroup_memory_charge_page_with_limit(

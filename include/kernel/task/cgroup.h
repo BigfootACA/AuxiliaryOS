@@ -98,13 +98,16 @@ extern int cgroup_memory_charge_page_to_with_limit(
 	struct cgroup**limit
 );
 extern struct cgroup*cgroup_memory_page_group(struct page*page);
+extern enum cgroup_memory_kind cgroup_memory_page_kind(struct page*page);
+/* Return the live memory-accounting target for a store in flight. */
+extern struct cgroup*cgroup_memory_store_target(struct cgroup*origin);
 extern void cgroup_memory_offline(struct cgroup*cg,struct cgroup*parent);
 extern size_t cgroup_memory_reclaim_file_cache(struct cgroup*cg,size_t pages);
 extern bool cgroup_memory_oom(struct cgroup*cg);
 extern int cgroup_memory_oom_result(
 	struct cgroup*cg,struct task*requester,bool*requester_killed,bool*retry
 );
-/* Make room before entering a fault path; returns ENOMEM at the hard limit. */
+/* Make room before entering a fault path; returns the hit limit with a ref. */
 extern int cgroup_memory_prepare_for(size_t bytes,struct cgroup**limit);
 extern int cgroup_memory_prepare(size_t bytes);
 extern int cgroup_memory_charge_page_with_limit(

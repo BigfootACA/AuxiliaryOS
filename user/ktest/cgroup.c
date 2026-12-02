@@ -32,6 +32,8 @@ extern void ktest_check(bool ok,const char*what);
 #define MEMORY_OOM_VICTIM_REAP_MS 30000
 #define MEMORY_OOM_VICTIM_PAGES 1024
 #define MEMORY_SCOPE_FAULT_PAGES 16
+#define MEMORY_SWAP_GROUP CG "/ktest-swap"
+#define MLOCK_ONFAULT 1
 
 #define MPOL_BIND 2
 #define MPOL_F_NODE (1U<<0)
@@ -223,19 +225,8 @@ static int memory_file_member_at(const char*group,const char*path){
 }
 
 static int memory_file_member(void){
-	int fd;
-	static const unsigned char page[64]={
-		[0]=0xa7,[1]=0x3c,[2]=0x5d,[63]=0xe1
-	};
-	if(write_file(GROUP "/cgroup.procs","0"))return 1;
-	fd=open("/tmp/ktest-memory-residual",O_CREAT|O_RDWR,0600);
-	if(fd<0)return 2;
-	if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
-		close(fd);
-		return 3;
-	}
-	close(fd);
-	return 0;
+	return memory_file_member_at(GROUP "/cgroup.procs",
+		"/tmp/ktest-memory-residual");
 }
 
 static bool memory_file_contents(void){
@@ -314,9 +305,11 @@ static int memory_scope_fault(const char*group,int ready,int go,int done){
 	map=mmap(NULL,MEMORY_SCOPE_FAULT_PAGES*PAGE_SIZE,
 		PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	if(map==MAP_FAILED)return 4;
+	if(syscall(SYS_mlock2,(uintn_t)map,
+		MEMORY_SCOPE_FAULT_PAGES*PAGE_SIZE,MLOCK_ONFAULT,0,0,0))return 5;
 	for(unsigned i=0;i<MEMORY_SCOPE_FAULT_PAGES;i++)
 		((volatile unsigned char*)map)[i*PAGE_SIZE]=0x53+i;
-	if(write(done,"f",1)!=1)return 5;
+	if(write(done,"f",1)!=1)return 6;
 	return 0;
 }
 
@@ -394,12 +387,14 @@ static void test_memory_parent_scope(void){
 }
 
 static void test_memory_swap_kind(void){
-	int fd=-1,ready[2],go[2],status=0;
+	int fd=-1,ready[2],go[2],restored[2],release[2],status=0;
 	char stat_before[256],stat_after[256],value=0x27;
 	uint64_t anon_before,file_before,anon_after,file_after;
 	void*map;
 	pid_t child;
-	check(pipe(ready)==0&&pipe(go)==0&&
+	(void)rmdir(MEMORY_SWAP_GROUP);
+	check(mkdir(MEMORY_SWAP_GROUP,0755)==0&&pipe(ready)==0&&pipe(go)==0&&
+		pipe(restored)==0&&pipe(release)==0&&
 		(fd=memfd_create("ktest-memory-private",0))>=0&&
 		ftruncate(fd,PAGE_SIZE)==0&&write(fd,&value,1)==1,
 		"prepare a private file COW swap charge");
@@ -408,39 +403,45 @@ static void test_memory_swap_kind(void){
 		"populate a private file mapping before COW");
 	child=fork();
 	if(!child){
-		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
+		if(write_file(MEMORY_SWAP_GROUP "/cgroup.procs","0"))_exit(2);
 		*(volatile unsigned char*)map=0x72;
 		if(write(ready[1],"c",1)!=1)_exit(3);
 		if(read(go[0],&value,1)!=1)_exit(4);
 		if(*(volatile unsigned char*)map!=0x72)_exit(5);
+		if(write(restored[1],"r",1)!=1)_exit(6);
+		if(read(release[0],&value,1)!=1)_exit(7);
 		_exit(0);
 	}
 	close(ready[1]);
 	close(go[0]);
+	close(restored[1]);
+	close(release[0]);
 	check(child>0&&read(ready[0],&value,1)==1&&
-		read_file(GROUP "/memory.stat",stat_before,sizeof(stat_before))>0,
+		read_file(MEMORY_SWAP_GROUP "/memory.stat",stat_before,sizeof(stat_before))>0,
 		"create an anonymous COW page from the private file mapping");
 	anon_before=event_value(stat_before,"anon ");
 	file_before=event_value(stat_before,"file ");
 	munmap(map,PAGE_SIZE);
 	map=NULL;
-	int reclaim_result=write_file(GROUP "/memory.reclaim","4096");
-	pid_t child_result=write(go[1],"s",1)==1?child:-1;
-	check(reclaim_result==0&&child_result==child,
+	check(write_file(MEMORY_SWAP_GROUP "/memory.reclaim","4096")==0&&
+		write(go[1],"s",1)==1&&read(restored[0],&value,1)==1,
 		"swap a private COW page and restore its data");
-	check(read_file(GROUP "/memory.stat",stat_after,sizeof(stat_after))>0,
+	check(read_file(MEMORY_SWAP_GROUP "/memory.stat",stat_after,sizeof(stat_after))>0,
 		"read memory statistics after private COW swap-in");
 	anon_after=event_value(stat_after,"anon ");
 	file_after=event_value(stat_after,"file ");
 	check(anon_after>=anon_before&&file_after<=file_before+PAGE_SIZE,
 		"swap-in preserves the anonymous charge kind");
-	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+	check(write(release[1],"r",1)==1&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
 		"private COW child exits after its restored read");
-	if(child>0)while(waitpid(child,&status,WNOHANG)==child)break;
 	close(ready[0]);
 	close(go[1]);
+	close(restored[0]);
+	close(release[1]);
 	if(map)munmap(map,PAGE_SIZE);
 	close(fd);
+	(void)rmdir(MEMORY_SWAP_GROUP);
 }
 
 static int memory_oom_contender(int ready,int go,int done){

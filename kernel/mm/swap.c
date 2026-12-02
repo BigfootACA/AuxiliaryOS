@@ -42,6 +42,7 @@ struct swap_slot{
 	mm_struct*mm;
 	uintn_t va;
 	cgroup*cg;
+	enum cgroup_memory_kind kind;
 	bool used;
 };
 
@@ -98,28 +99,35 @@ int mm_file_cache_store(
 	void(*owner_put)(void*)
 ){
 	int slot=-1;
+	cgroup*target;
 	if(!owner||!data)return EINVAL;
+	target=cgroup_memory_store_target(cg);
 	spinlock_lock(&swap_lock);
 	slot=file_cache_find_locked(owner,index);
 	if(slot>=0){
 		spinlock_unlock(&swap_lock);
+		cgroup_put(target);
 		return EEXIST;
 	}
 	if(slot<0)for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
 		if(!file_cache_slots[i].used){slot=(int)i;break;}
 	if(slot<0){
 		spinlock_unlock(&swap_lock);
+		cgroup_put(target);
 		return ENOSPC;
 	}
 	if(!file_cache_slots[slot].used){
 		file_cache_slots[slot].owner=owner;
 		file_cache_slots[slot].index=index;
-		file_cache_slots[slot].cg=cg?cgroup_get(cg):NULL;
+		file_cache_slots[slot].cg=target;
 		file_cache_slots[slot].owner_put=owner_put;
 		file_cache_slots[slot].used=true;
 	}
+	/* The slot owns the live target reference. */
+	target=NULL;
 	memcpy(file_cache_data[slot],data,PAGE_SIZE);
 	spinlock_unlock(&swap_lock);
+	cgroup_put(target);
 	return 0;
 }
 
@@ -236,38 +244,53 @@ bool mm_swap_contains(mm_struct*mm,uintn_t va){
 	return found;
 }
 
-int mm_swap_store_cgroup(
-	mm_struct*mm,uintn_t va,const void*data,cgroup*cg
+int mm_swap_store_cgroup_kind(
+	mm_struct*mm,uintn_t va,const void*data,cgroup*cg,
+	enum cgroup_memory_kind kind
 ){
 	int slot;
+	cgroup*target;
 	if(unlikely(!mm||!data))RET(EINVAL);
+	target=cgroup_memory_store_target(cg);
 	va=round_down(va,PAGE_SIZE);
 	spinlock_lock(&swap_lock);
 	if(find_slot_locked(mm,va)>=0){
 		spinlock_unlock(&swap_lock);
+		cgroup_put(target);
 		RET(EEXIST);
 	}
 	if((slot=find_free_locked())<0){
 		spinlock_unlock(&swap_lock);
+		cgroup_put(target);
 		RET(ENOSPC);
 	}
 #ifdef CONFIG_ZRAM
 	if(swap_zram){
 		if(zram_store_page(swap_zram,(size_t)slot,data)!=0){
 			spinlock_unlock(&swap_lock);
+			cgroup_put(target);
 			RET(ENOSPC);
 		}
 	}else
 #endif
-	if(cg)cgroup_get(cg);
+	/* The slot owns the live target reference. */
 	memcpy(swap_data[slot],data,PAGE_SIZE);
 	swap_slots[slot].mm=mm;
 	swap_slots[slot].va=va;
-	swap_slots[slot].cg=cg;
+	swap_slots[slot].cg=target;
+	swap_slots[slot].kind=kind;
 	swap_slots[slot].used=true;
 	swap_used++;
 	spinlock_unlock(&swap_lock);
 	return 0;
+}
+
+int mm_swap_store_cgroup(
+	mm_struct*mm,uintn_t va,const void*data,cgroup*cg
+){
+	return mm_swap_store_cgroup_kind(
+		mm,va,data,cg,CGROUP_MEMORY_ANON
+	);
 }
 
 int mm_swap_store(mm_struct*mm,uintn_t va,const void*data){
@@ -298,13 +321,22 @@ int mm_swap_read(mm_struct*mm,uintn_t va,void*data){
 }
 
 cgroup*mm_swap_origin(mm_struct*mm,uintn_t va){
+	return mm_swap_origin_kind(mm,va,NULL);
+}
+
+cgroup*mm_swap_origin_kind(
+	mm_struct*mm,uintn_t va,enum cgroup_memory_kind*kind
+){
 	int slot;
 	cgroup*cg=NULL;
+	if(kind)*kind=CGROUP_MEMORY_ANON;
 	if(unlikely(!mm))return NULL;
 	va=round_down(va,PAGE_SIZE);
 	spinlock_lock(&swap_lock);
-	if((slot=find_slot_locked(mm,va))>=0&&swap_slots[slot].cg)
-		cg=cgroup_get(swap_slots[slot].cg);
+	if((slot=find_slot_locked(mm,va))>=0){
+		if(kind)*kind=swap_slots[slot].kind;
+		if(swap_slots[slot].cg)cg=cgroup_get(swap_slots[slot].cg);
+	}
 	spinlock_unlock(&swap_lock);
 	return cg;
 }
@@ -383,6 +415,7 @@ int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va){
 	swap_slots[to].mm=dst;
 	swap_slots[to].va=va;
 	swap_slots[to].cg=swap_slots[from].cg;
+	swap_slots[to].kind=swap_slots[from].kind;
 	swap_slots[to].used=true;
 	swap_used++;
 	spinlock_unlock(&swap_lock);
@@ -414,6 +447,7 @@ int mm_swap_clone_range(mm_struct*src,mm_struct*dst,uintn_t start,uintn_t end){
 		swap_slots[to].mm=dst;
 		swap_slots[to].va=swap_slots[i].va;
 		swap_slots[to].cg=swap_slots[i].cg;
+		swap_slots[to].kind=swap_slots[i].kind;
 		swap_slots[to].used=true;
 		swap_used++;
 		copied++;

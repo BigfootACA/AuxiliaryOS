@@ -267,8 +267,9 @@ static size_t reclaim_mm_locked(
 				if(mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_RECLAIM))continue;
 				if(mode==MM_RECLAIM_SWAP){
 					cgroup*origin=cgroup_memory_page_group(p);
-					int swap_error=mm_swap_store_cgroup(
-						mm,va,page_to_virt(p),origin
+					enum cgroup_memory_kind kind=cgroup_memory_page_kind(p);
+					int swap_error=mm_swap_store_cgroup_kind(
+						mm,va,page_to_virt(p),origin,kind
 					);
 					cgroup_put(origin);
 					if(swap_error!=0){
