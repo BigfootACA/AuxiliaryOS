@@ -20,6 +20,8 @@ struct ath12k_rx_info{
 	uint8_t transmitter[6];
 	bool multicast;
 	bool encrypted,decrypted,first,last;
+	/* A TKIP group frame whose Michael MIC did not match. */
+	bool mic_error;
 };
 
 struct ath12k_rx_observation{

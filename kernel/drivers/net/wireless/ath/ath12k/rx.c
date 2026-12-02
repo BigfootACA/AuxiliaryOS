@@ -15,6 +15,8 @@ void ath12k_rx_status(const struct ath12k_rx_info*info,struct ieee80211_rx_statu
 		IEEE80211_RX_IV_STRIPPED|IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
 	/* Group PN validation stays with mac80211, including null-queue RX. */
 	if(!info->multicast)status->flag|=IEEE80211_RX_PN_VALIDATED;
+	if(info->mic_error)
+		status->flag|=IEEE80211_RX_MMIC_ERROR;
 }
 
 int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,size_t*length){
@@ -123,7 +125,9 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	if(((get32(msdu-l->tag_bytes)>>1)&511)!=197||
 		((get32(mpdu-l->tag_bytes)>>1)&511)!=194)return EBADMSG;
 	flags=get32(msdu+120);
-	if(flags&ATH12K_RX_MSDU_ERRORS)return EBADMSG;
+	/* A Michael mismatch alone is kept for the countermeasures; bit 28 is TKIP MIC. */
+	bool mic_error=flags&BIT(28);
+	if(flags&ATH12K_RX_MSDU_ERRORS&~BIT(28))return EBADMSG;
 	decrypt=(end>>10)&7;
 	if(decrypt>1)return EBADMSG;
 	unsigned msdu5=get16(msdu+42);
@@ -158,6 +162,9 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	else if(channel>=1&&channel<=13)decoded.frequency=2407+channel*5;
 	else if(channel==14)decoded.frequency=2484;
 	else if(channel>=36&&channel<=177)decoded.frequency=5000+channel*5;
+	if(mic_error&&(!decoded.decrypted||decoded.cipher!=4||!decoded.multicast))
+		return EBADMSG;
+	decoded.mic_error=mic_error;
 	*info=decoded;
 	return 0;
 }

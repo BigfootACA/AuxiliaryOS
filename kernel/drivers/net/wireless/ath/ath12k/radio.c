@@ -750,6 +750,9 @@ int ath12k_radio_schedule(struct ath12k_pci*ar){
 	if(ar->radio)return __atomic_load_n(&ar->radio->failed,__ATOMIC_ACQUIRE)?EIO:0;
 	if(!(r=zalloc(sizeof(*r))))return ENOMEM;
 	if(!(r->hw=ieee80211_alloc_hw(0,&operations))){free(r);return ENOMEM;}
+	/* Group TKIP is installed in hardware and Michael failures are reported. */
+	if(r->hw->wiphy->n_ciphers<ARRAY_SIZE(r->hw->wiphy->ciphers))
+		r->hw->wiphy->ciphers[r->hw->wiphy->n_ciphers++]=WLAN_CIPHER_SUITE_TKIP;
 	if(!(r->queue=alloc_ordered_workqueue("ath12k-radio",0))){ieee80211_free_hw(r->hw);free(r);return ENOMEM;}
 	if(!(r->events_queue=alloc_ordered_workqueue("ath12k-events",0))){
 		destroy_workqueue(r->queue),ieee80211_free_hw(r->hw),free(r);

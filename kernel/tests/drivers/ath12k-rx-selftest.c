@@ -344,6 +344,33 @@ static int rx_selftest(void){
 		info.cipher=6;
 		check(!ath12k_rx_mpdu(&info,output,sizeof(output),&length)&&length==24+16+4);
 	}
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<2;phase++){
+		/* A Michael mismatch survives decoding only on a decrypted TKIP group frame. */
+		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		const struct ath12k_rx_layout*l=ar.hw->dp->rx_layout;
+		struct ath12k_rx_info info;
+		struct ieee80211_rx_status status;
+		memset(buffer,0,sizeof(buffer));
+		put32(buffer,l->msdu-l->tag_bytes,197U<<1);
+		put32(buffer,l->mpdu-l->tag_bytes,194U<<1);
+		put32(buffer,l->msdu+40,(BIT(12)|BIT(13))<<16);
+		put32(buffer,l->msdu+72,64);
+		put32(buffer,l->msdu+100,(2412U<<16)|1);
+		put32(buffer,l->msdu+120,BIT(28)|BIT(2));
+		put32(buffer,l->msdu+124,BIT(31));
+		put32(buffer,l->mpdu+l->info2,(phase?6U:4U)<<2);
+		put32(buffer,l->mpdu+l->info4,BIT(9)|BIT(18));
+		put32(buffer,l->mpdu+l->info5,1);
+		put32(buffer,l->mpdu+l->pn,5);
+		if(phase){
+			check(ath12k_rx_decode(l,buffer,sizeof(buffer),&info)==EBADMSG);
+			continue;
+		}
+		check(!ath12k_rx_decode(l,buffer,sizeof(buffer),&info));
+		check(info.mic_error&&info.decrypted&&info.cipher==4&&info.multicast&&info.pn==5);
+		ath12k_rx_status(&info,&status);
+		check((status.flag&IEEE80211_RX_MMIC_ERROR)&&status.keyidx==1);
+	}
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<8;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
@@ -460,7 +487,7 @@ static int rx_selftest(void){
 		check(!ath12k_packet_cancel(dp->rx,p->cookie));
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
-	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<16;phase++){
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<17;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
 		check(!prepare(&ar,&dp));
@@ -469,7 +496,7 @@ static int rx_selftest(void){
 		struct ath12k_packet*p=&dp->rx->packet[0];
 		const struct ath12k_rx_layout*l=dp->config->rx_layout;
 		unsigned old_cookie=p->cookie;
-		bool exception=phase>=13,raw=phase==1;
+		bool exception=phase>=13&&phase<16,raw=phase==1;
 		struct ath12k_ring*ring=&dp->ring[exception?ATH12K_DP_EXCEPTION:ATH12K_DP_RX_RELEASE];
 		uint32_t*desc=entry(ring,p->dma,old_cookie,6);
 		desc[2]=htole32(0xa),desc[5]=htole32(3),desc[7]=htole32(0x18300b00);
@@ -497,21 +524,32 @@ static int rx_selftest(void){
 		if(phase==12)desc[7]=htole32(0x18300b01);
 		if(phase==14)desc[7]=htole32(11U<<3);
 		if(phase==15)desc[7]=htole32(1U<<1);
-		bool deliver=phase<2||phase==12||phase==13;
+		/* RXDMA code 4: a TKIP group frame that failed Michael goes up flagged. */
+		if(phase==16){
+			desc[2]=htole32(1|(4U<<19));
+			put32(p->cpu,l->msdu+120,BIT(28)|BIT(2));
+			put32(p->cpu,l->mpdu+l->info2,4U<<2);
+		}
+		bool deliver=phase<2||phase==12||phase==13||phase==16;
 		check(!ath12k_dp_rx_poll(dp,100)&&ring->position==8&&dp->rx_posted==512);
-		check(capture.calls==deliver&&dp->rx_packets==deliver&&dp->rx_null_recovered==deliver);
+		check(capture.calls==deliver&&dp->rx_packets==deliver&&dp->rx_null_recovered==(deliver&&phase!=16));
 		check(dp->rx_dropped==!deliver&&p->cookie!=old_cookie);
 		if(deliver){
-			check(capture.decrypted&&capture.cipher==6&&capture.pn==2&&capture.key==raw);
+			check(capture.decrypted&&capture.cipher==(phase==16?4:6)&&capture.pn==2&&capture.key==raw);
 			check(capture.frequency==2412&&capture.tid==0&&capture.data[0]==(raw?8:0x88));
 			unsigned flags=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_IV_STRIPPED|
 				IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
-			check(capture.status.flag==(flags|(raw?0:IEEE80211_RX_PN_VALIDATED)));
+			if(phase==16)
+				flags|=IEEE80211_RX_MMIC_ERROR;
+			else if(!raw)
+				flags|=IEEE80211_RX_PN_VALIDATED;
+			check(capture.status.flag==flags);
 			check(capture.status.keyidx==raw&&capture.status.pn==2&&capture.status.freq==2412);
 		}
 		if(phase==2||phase==11||phase==14)check(dp->rx_reo_errors[11]==1&&!dp->rx_reo_errors[0]);
 		else if(phase==3)check(dp->rx_rxdma_errors[3]==1&&!dp->rx_reo_errors[0]);
 		else if(phase==4||phase==5||phase==15)check(dp->rx_release_other==1&&!dp->rx_reo_errors[0]);
+		else if(phase==16)check(dp->rx_rxdma_errors[4]==1&&!dp->rx_reo_errors[0]);
 		else check(dp->rx_reo_errors[0]==1);
 		if(phase==3){
 			for(unsigned i=0;i<10;i++){

@@ -167,7 +167,7 @@ static bool error_recover(struct ath12k_dp*dp,unsigned source,unsigned push,unsi
 static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	struct ath12k_packet*p;
 	struct ath12k_rx_info info;
-	bool null_queue=false;
+	bool null_queue=false,mic_failure=false;
 	int r;
 	if(!address(desc))return cookie(desc)?EBADMSG:
 		(type==ATH12K_DP_EXCEPTION||type>=ATH12K_DP_RX_ERROR)?0:EBADMSG;
@@ -186,13 +186,21 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 		unsigned source=flags&7,push=source==2?(flags>>24)&3:(flags>>17)&3;
 		unsigned code=source==2?(flags>>26)&31:(flags>>19)&31;
 		null_queue=error_recover(dp,source,push,code);
-		if(!null_queue||(le32toh(desc[5])&7)!=3)goto drop;
+		/* RXDMA hands over TKIP Michael failures for the countermeasures. */
+		mic_failure=source==1&&!push&&code==4;
+		if((!null_queue&&!mic_failure)||(le32toh(desc[5])&7)!=3)goto drop;
 	}
 	if(type!=ATH12K_DP_RX_RELEASE&&(le32toh(desc[7])&1))return links(dp,desc,type);
 	if((r=ath12k_packet_lookup(dp->rx,cookie(desc),address(desc),&p)))return r;
 	r=ath12k_rx_decode(dp->config->rx_layout,p->cpu,dp->rx->bytes,&info);
-	if(r==EAGAIN&&!null_queue)return r;
-	if(!r&&null_queue&&(!info.first||!info.last))r=ENOTSUP;
+	if(r==EAGAIN&&!null_queue&&!mic_failure)return r;
+	if(!r&&(null_queue||mic_failure)&&(!info.first||!info.last))r=ENOTSUP;
+	if(!r&&mic_failure){
+		if(!info.decrypted||info.cipher!=4||!info.multicast)
+			r=EBADMSG;
+		else
+			info.mic_error=true;
+	}
 	observe(dp,type,p,r?1:0,r);
 	if(!r){
 		dp->rx_packets++;
