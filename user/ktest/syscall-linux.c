@@ -1090,6 +1090,63 @@ static void process_calls(void){
 	check(r==(intn_t)sizeof(src2)&&!memcmp(dst2,"world",5),
 		"process_vm_writev writes another address space");
 
+	struct iovec fault[]={{src,1},{NULL,1}};
+	li=(struct iovec){dst,2};
+	dst[0]=0;
+	r=syscall(NR_process_vm_readv,(uintn_t)getpid(),(uintn_t)&li,1,
+		(uintn_t)fault,2,0);
+	check(r==1&&dst[0]==src[0],"process_vm_readv reports bytes before a later fault");
+	r=syscall(NR_process_vm_readv,(uintn_t)getpid(),(uintn_t)&li,1,
+		(uintn_t)&fault[1],1,0);
+	check(r==-EFAULT,"process_vm_readv reports EFAULT before transferring data");
+	ri=(struct iovec){dst2,2};
+	dst2[0]=0;
+	r=syscall(NR_process_vm_writev,(uintn_t)getpid(),(uintn_t)fault,2,
+		(uintn_t)&ri,1,0);
+	check(r==1&&dst2[0]==src[0],"process_vm_writev reports bytes before a later fault");
+	r=syscall(NR_process_vm_writev,(uintn_t)getpid(),(uintn_t)&fault[1],1,
+		(uintn_t)&ri,1,0);
+	check(r==-EFAULT,"process_vm_writev reports EFAULT before transferring data");
+	{
+		const size_t page=4096U;
+		char*edge=mmap(NULL,2*page,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		char one[2]={0};
+		check(edge!=MAP_FAILED,
+			"mmap two pages for page-boundary process_vm transfers");
+		if(edge!=MAP_FAILED){
+			edge[page-1]='A';
+			check(munmap(edge+page,page)==0,
+				"leave the second page unmapped for page-boundary process_vm transfers");
+			li=(struct iovec){one,2};
+			ri=(struct iovec){edge+page-1,2};
+			r=syscall(NR_process_vm_readv,(uintn_t)getpid(),
+				(uintn_t)&li,1,(uintn_t)&ri,1,0);
+			check(r==1&&one[0]=='A',
+				"process_vm_readv reports the byte before a page-boundary fault");
+			one[0]=0;
+			li=(struct iovec){edge+page-1,2};
+			ri=(struct iovec){one,2};
+			r=syscall(NR_process_vm_writev,(uintn_t)getpid(),
+				(uintn_t)&li,1,(uintn_t)&ri,1,0);
+			check(r==1&&one[0]=='A',
+				"process_vm_writev reports the byte before a page-boundary fault");
+			li=(struct iovec){one,2};
+			ri=(struct iovec){edge+page,2};
+			r=syscall(NR_process_vm_readv,(uintn_t)getpid(),
+				(uintn_t)&li,1,(uintn_t)&ri,1,0);
+			check(r==-EFAULT,
+				"process_vm_readv reports EFAULT on an initially unmapped page");
+			li=(struct iovec){edge+page,2};
+			ri=(struct iovec){one,2};
+			r=syscall(NR_process_vm_writev,(uintn_t)getpid(),
+				(uintn_t)&li,1,(uintn_t)&ri,1,0);
+			check(r==-EFAULT,
+				"process_vm_writev reports EFAULT on an initially unmapped page");
+			munmap(edge,page);
+		}
+	}
+
 	check(pipe(pipefd)==0&&write(pipefd[1],"x",1)==1,"create a ready pipe");
 	memset(&rf,0,sizeof(rf));
 	rf.bits[(unsigned)pipefd[0]/64]|=1UL<<((unsigned)pipefd[0]%64);

@@ -700,21 +700,20 @@ static intn_t process_vm_copy(
 		size_t rrem=remote[ri].iov_len-roff;
 		if(!lrem){li++,loff=0;continue;}
 		if(!rrem){ri++,roff=0;continue;}
-		chunk=MIN(MIN(lrem,rrem),(size_t)PAGE_SIZE);
+		uintn_t lbase=(uintn_t)local[li].iov_base+loff;
+		uintn_t rbase=(uintn_t)remote[ri].iov_base+roff;
+		chunk=MIN(MIN(lrem,rrem),MIN(PAGE_SIZE-(lbase%PAGE_SIZE),
+			PAGE_SIZE-(rbase%PAGE_SIZE)));
 		if(write_to_remote){
-			if(mm_copy_from_user(local_mm,buf,
-				(uintn_t)local[li].iov_base+loff,chunk)||
-				mm_copy_to_user(remote_mm,
-				(uintn_t)remote[ri].iov_base+roff,buf,chunk)){
-				if(!done)result=-EFAULT;
+			if(mm_copy_from_user(local_mm,buf,lbase,chunk)||
+				mm_copy_to_user(remote_mm,rbase,buf,chunk)){
+				result=done?(intn_t)done:-EFAULT;
 				goto done;
 			}
 		}else{
-			if(mm_copy_from_user(remote_mm,buf,
-				(uintn_t)remote[ri].iov_base+roff,chunk)||
-				mm_copy_to_user(local_mm,
-				(uintn_t)local[li].iov_base+loff,buf,chunk)){
-				if(!done)result=-EFAULT;
+			if(mm_copy_from_user(remote_mm,buf,rbase,chunk)||
+				mm_copy_to_user(local_mm,lbase,buf,chunk)){
+				result=done?(intn_t)done:-EFAULT;
 				goto done;
 			}
 		}
