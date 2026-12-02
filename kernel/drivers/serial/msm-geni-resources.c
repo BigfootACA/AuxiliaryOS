@@ -2,6 +2,7 @@
 #include"msm-geni-private.h"
 #include<errno.h>
 #include<kernel/connections/pinctrl.h>
+#include<kernel/soc/interconnect.h>
 
 static void geni_disable_resources(geni_port*port){
 	if(port->se_clock_on){
@@ -17,6 +18,11 @@ static void geni_disable_resources(geni_port*port){
 		clk_disable_unprepare(port->extra_clocks[i-1U]);
 		port->extra_clock_on[i-1U]=false;
 	}
+	if(port->icc_on){
+		int r=geni_se_icc_disable(&port->se);
+		if(r)dev_warn(port->se.dev,"QUP interconnect vote removal failed: %s",strerror(r));
+		port->icc_on=false;
+	}
 	__atomic_store_n(&port->resources_on,false,__ATOMIC_RELEASE);
 }
 
@@ -25,6 +31,11 @@ void msm_geni_uart_release_resources(geni_port*port){
 	__atomic_store_n(&port->runtime_ready,false,__ATOMIC_RELEASE);
 	if(port->pinctrl_ready&&port->se.dev)(void)pinctrl_select_state(port->se.dev,"sleep");
 	geni_disable_resources(port);
+	for(unsigned i=0;i<ARRAY_SIZE(port->se.icc_paths);i++)if(port->se.icc_paths[i]){
+		icc_put(port->se.icc_paths[i]);
+		port->se.icc_paths[i]=NULL;
+	}
+	port->icc_ready=false;
 	for(unsigned i=0;i<GENI_MAX_WRAPPER_CLOCKS;i++)if(port->extra_clocks[i]){
 		clk_put(port->extra_clocks[i]);
 		port->extra_clocks[i]=NULL;
@@ -39,6 +50,15 @@ void msm_geni_uart_release_resources(geni_port*port){
 
 static int geni_enable_resources(geni_port*port){
 	int r;
+	/*
+	 * As Linux geni_se_resources_on(): vote the QUP paths before any clock,
+	 * so no SE register is reached over a path a previous OS left unvoted.
+	 */
+	if(!port->icc_on){
+		if((r=geni_se_icc_set_rate(&port->se,clk_get_rate(port->se.clock)))!=0)goto fail;
+		if((r=geni_se_icc_enable(&port->se))!=0)goto fail;
+		port->icc_on=true;
+	}
 	for(unsigned i=0;i<GENI_MAX_WRAPPER_CLOCKS;i++)if(port->extra_clocks[i]&&!port->extra_clock_on[i]){
 		if((r=clk_prepare_enable(port->extra_clocks[i]))!=0)goto fail;
 		port->extra_clock_on[i]=true;
@@ -82,6 +102,10 @@ int msm_geni_uart_prepare_resources(geni_port*port){
 		}
 	}
 	port->se.wrapper=wrapper;
+	if(!port->icc_ready){
+		if((r=geni_se_icc_get(&port->se))!=0)goto fail;
+		port->icc_ready=true;
+	}
 	if(!port->pinctrl_ready){
 		if((r=pinctrl_apply_default(port->se.dev))!=0)goto fail;
 		// a vendor tree's default leaves the pins as GPIOs until the port is opened
