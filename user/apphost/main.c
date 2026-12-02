@@ -57,17 +57,6 @@ static void apphost_present(uint64_t frame,void*opaque){
 	apphost_event_log(runtime,"first-present",detail);
 }
 
-static void apphost_closed(void*opaque){
-	apphost_runtime*runtime=opaque;
-	apphost_report_close(runtime);
-}
-
-static void apphost_theme_changed(shell_prefs_theme theme,void*opaque)
-{
-	apphost_runtime *runtime=opaque;
-	apphost_event_log(runtime,"rebuild",shell_prefs_theme_name(theme));
-}
-
 static void apphost_report_close(apphost_runtime*runtime){
 	if(!runtime||runtime->close_logged)return;
 	runtime->close_logged=true;
@@ -206,7 +195,9 @@ static void apphost_cleanup(void*opaque){
 
 static void apphost_build(lv_obj_t*screen,void*opaque){
 	apphost_runtime*runtime=opaque;aux_lv_script_ui_diag diag;
+	bool rebuilding;
 	if(!runtime||!screen){errno=EINVAL;return;}
+	rebuilding = runtime->ui != NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&runtime->engine)<0){runtime->failed=true;return;}
@@ -224,10 +215,11 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 			runtime->failed=true;apphost_runtime_reset(runtime);return;
 		}
 	}
-	(void)aux_lv_script_ui_set_close_observer(runtime->ui,apphost_closed,runtime);
 	if(script_lua.eval(&runtime->engine,runtime->script_source,
 		runtime->script_length,runtime->script_name,false)<0){
 		runtime->failed=true;apphost_runtime_reset(runtime);
+	} else if (rebuilding) {
+		apphost_event_log(runtime, "rebuild", NULL);
 	}
 }
 
@@ -326,7 +318,6 @@ int main(int argc,char**argv){
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
-		.theme_changed = apphost_theme_changed,
 		.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);

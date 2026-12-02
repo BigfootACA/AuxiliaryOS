@@ -599,6 +599,7 @@ run_case(){
 	case "$name" in
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
+		ff-stopped-draw)memory=256;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;

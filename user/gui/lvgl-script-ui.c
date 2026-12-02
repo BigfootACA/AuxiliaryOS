@@ -80,8 +80,6 @@ struct aux_lv_script_ui{
 	bool restricted_before;
 	int last_error;
 	bool closed,dispatching,detached,failed,redraw;
-	aux_lv_script_ui_close_fn close_callback;
-	void*close_opaque;
 	int property_bus;
 	ui_property_source*sources;
 	size_t source_count;
@@ -216,7 +214,6 @@ static void ui_notify_closed(aux_lv_script_ui*ui){
 	if(!ui||ui->closed)return;
 	ui->closed=true;
 	ui->redraw=true;
-	if(ui->close_callback)ui->close_callback(ui->close_opaque);
 }
 
 static bool property_source_busy(const ui_property_source*source){
@@ -646,16 +643,6 @@ fail:
 		free(copy);
 	}
 	return -1;
-}
-
-int aux_lv_script_ui_set_close_observer(
-	aux_lv_script_ui*ui,aux_lv_script_ui_close_fn callback,void*opaque
-){
-	if(!ui){errno=EINVAL;return -1;}
-	if(ui->closed){errno=ENOENT;return -1;}
-	ui->close_callback=callback;
-	ui->close_opaque=opaque;
-	return 0;
 }
 
 int aux_lv_script_ui_set_finalized_observer(
