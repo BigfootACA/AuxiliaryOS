@@ -515,6 +515,15 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	/* A replayed TSC is dropped without a report. */
 	uint64_t tsc=local->keys[2].hw_rx_pn[16];
 	CHECK(!tkip_mic_failure(hw,tsc)&&!peer->mic_reports&&!d->mic_failure_ms);
+	/* One before the group key is installed has no TSC to check, but still counts. */
+	local->keys[2].valid=false;
+	CHECK(!tkip_mic_failure(hw,0));
+	CHECK(!wireless_event(bus,"MichaelMicFailure",0));
+	CHECK(!selftest_wait_completion(&peer->mic_report_done)&&peer->mic_reports==1&&
+		d->mic_failure_ms&&local->keys[2].hw_rx_pn[16]==tsc);
+	local->keys[2].valid=true;
+	d->mic_failure_ms=0;
+	peer->mic_reports=0;
 	/* A forged M1 must neither pause the countermeasures nor replace the PTK that signs reports. */
 	CHECK(!wireless_peer_forge_m1(peer));
 	CHECK(!selftest_wait_completion(&peer->late_m2_done)&&peer->late_m2==1);
@@ -522,7 +531,10 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	CHECK(!tkip_mic_failure(hw,tsc+1));
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));
 	CHECK(!selftest_wait_completion(&peer->mic_report_done));
-	CHECK(peer->mic_reports==1&&d->authorized&&local->keys[2].hw_rx_pn[16]==tsc);
+	CHECK(peer->mic_reports==1&&d->authorized&&local->keys[2].hw_rx_pn[16]==tsc+1);
+	/* Replaying that failed frame is not counted again. */
+	uint64_t first=d->mic_failure_ms;
+	CHECK(!tkip_mic_failure(hw,tsc+1)&&peer->mic_reports==1&&d->mic_failure_ms==first);
 	/* A second within 60 s is reported, then the link drops and TKIP is blocked. */
 	CHECK(!tkip_mic_failure(hw,tsc+2));
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));

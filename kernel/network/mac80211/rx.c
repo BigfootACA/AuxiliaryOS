@@ -104,14 +104,22 @@ bool ieee80211_rx_replay(struct ieee80211_key*key,const struct ieee80211_rx_stat
 /* Counts a group frame that failed Michael unless its TSC is a replay; never delivers it. */
 static enum ieee80211_rx_result ieee80211_rx_mic_failure(struct ieee80211_local*l,
 	const struct ieee80211_hdr*h,const struct ieee80211_rx_status*status){
-	unsigned need=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID;
-	if(!(h->addr1[0]&1)||(status->flag&need)!=need||
+	if(!(h->addr1[0]&1)||!(status->flag&IEEE80211_RX_DECRYPTED)||
 		status->keyidx<1||status->keyidx>3||status->tid>16)
 		return IEEE80211_RX_MIC_FAILURE;
-	const struct ieee80211_key*key=&l->keys[1+status->keyidx];
-	if(!key->valid||!key->offloaded||key->conf.cipher!=WLAN_CIPHER_SUITE_TKIP||
-		status->pn>>48||status->pn<=key->hw_rx_pn[status->tid])
-		return IEEE80211_RX_MIC_FAILURE;
+	struct ieee80211_key*key=&l->keys[1+status->keyidx];
+	/* Like Linux, a failure the hardware found before the key was installed still counts. */
+	if(key->valid&&key->offloaded&&key->conf.cipher==WLAN_CIPHER_SUITE_TKIP){
+		if(!(status->flag&IEEE80211_RX_PN_VALID)||status->pn>>48||
+			status->pn<=key->hw_rx_pn[status->tid])
+			return IEEE80211_RX_MIC_FAILURE;
+		/*
+		 * Unlike Linux, the TSC advances here so a replay is not counted twice. Michael
+		 * is only checked after the ICV passed under this TSC's key, so the AP already
+		 * used this TSC and moving past it skips none of its later frames.
+		 */
+		key->hw_rx_pn[status->tid]=status->pn;
+	}
 	cfg80211_michael_mic_failure(&l->wdev,h->addr2,status->keyidx,status->pn);
 	return IEEE80211_RX_MIC_FAILURE;
 }
