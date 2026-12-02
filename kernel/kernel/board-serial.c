@@ -89,7 +89,7 @@ static void board_identity_propose(char*slot,const char*kind,const char*source,c
 		taken=true;
 	}
 	spinlock_unlock(&board_serial_lock);
-	if(taken)log_info("%s serial %s from %s",kind,serial,source?:"unknown");
+	if(taken)log_debug("%s serial %s from %s",kind,serial,source?:"unknown");
 }
 
 static const char*board_identity(const char*slot){
@@ -117,7 +117,7 @@ void board_unit_serial_propose(const char*source,const char*serial){
 		taken=true;
 	}
 	spinlock_unlock(&board_serial_lock);
-	if(taken)log_info("storage unit serial %s from %s",serial,source?:"unknown");
+	if(taken)log_debug("storage unit serial %s from %s",serial,source?:"unknown");
 }
 
 const char*board_unit_serial(void){
