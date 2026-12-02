@@ -429,12 +429,22 @@ out:
 
 static struct ieee80211_key_conf tkip_installed;
 static unsigned tkip_installs;
+static bool offload_ccmp;
+static unsigned flushes;
 
-/* Stands in for hardware TKIP; CCMP keeps the software path. */
+static int count_flush(struct ieee80211_hw*hw){
+	(void)hw;
+	flushes++;
+	return 0;
+}
+
+/* Stands in for hardware TKIP; CCMP keeps the software path unless offload_ccmp. */
 static int tkip_set_key(struct ieee80211_hw*hw,enum set_key_cmd cmd,
 	struct ieee80211_vif*vif,struct ieee80211_key_conf*key){
 	(void)hw;
 	(void)vif;
+	if(offload_ccmp&&key->cipher==WLAN_CIPHER_SUITE_CCMP)
+		return 0;
 	if(key->cipher!=WLAN_CIPHER_SUITE_TKIP)
 		return EOPNOTSUPP;
 	if(cmd==SET_KEY){
@@ -589,6 +599,26 @@ out:
 	crypto_memzero(expected,sizeof(expected));
 	crypto_memzero(&tkip_installed,sizeof(tkip_installed));
 	ipcbus_writer_fini(&w);
+	return result;
+}
+
+/* Replacing an offloaded PTK flushes the driver first, so queued frames keep the old TK. */
+static __attribute__((noinline)) int ptk_replace_flush_test(struct ieee80211_hw*hw){
+	struct ieee80211_local*l=hw_to_local(hw);
+	static const uint8_t first[16]={1},second[16]={2};
+	struct key_params a={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=first,.key_len=16};
+	struct key_params b={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=second,.key_len=16};
+	int result=EIO;
+	offload_ccmp=true;
+	flushes=0;
+	CHECK(!l->keys[0].valid);
+	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&a)&&!flushes&&l->keys[0].offloaded);
+	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&a)&&!flushes);
+	CHECK(!mac80211_config_ops.add_key(hw->wiphy,&l->wdev,0,true,&b)&&flushes==1);
+	result=0;
+out:
+	(void)mac80211_config_ops.del_key(hw->wiphy,&l->wdev,0,true);
+	offload_ccmp=false;
 	return result;
 }
 
@@ -893,6 +923,7 @@ static int wireless_selftest(void){
 		hw->wiphy->name);
 	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed;
 	ops.set_key=tkip_set_key;
+	ops.flush=count_flush;
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	local->ops=&ops;
 	mutex_unlock(&hw->wiphy->lock);
@@ -923,6 +954,7 @@ static int wireless_selftest(void){
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(other,"Disconnected",3));
 	CHECK(!tkip_group_test(hw,peer,other));
+	CHECK(!ptk_replace_flush_test(hw));
 	CHECK(!rfkill_unregister(&radio));
 	radio_registered=false;
 	CHECK(link_null(wlan_path,"Rfkill")&&link_null(phy_path,"Rfkill"));

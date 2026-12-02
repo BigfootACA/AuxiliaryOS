@@ -64,6 +64,9 @@ static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 		.cipher=params->cipher,.keyidx=index,.keylen=key_len,.pairwise=pairwise,
 	}};
 	memcpy(key.conf.key,params->key,key_len);
+	/* Like Linux without CAN_REPLACE_PTK0: a queued frame such as M4 must leave under the old TK. */
+	if(pairwise&&old->valid&&(old->offloaded||l->hw.tx_encap_offload)&&l->ops->flush)
+		(void)l->ops->flush(&l->hw);
 	for(size_t i=0;i<params->seq_len;i++){
 		key.rx_pn|=(uint64_t)params->seq[i]<<(8*i);
 		key.conf.rx_pn[i]=params->seq[i];

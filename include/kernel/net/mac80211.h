@@ -90,6 +90,8 @@ struct ieee80211_ops{
 	int(*set_station_authorized)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,bool authorized);
 	int(*hw_scan)(struct ieee80211_hw*hw,struct cfg80211_scan_request*request);
 	void(*cancel_hw_scan)(struct ieee80211_hw*hw);
+	/* Optional: waits, bounded by the driver, until frames already handed over have left. */
+	int(*flush)(struct ieee80211_hw*hw);
 };
 
 struct ieee80211_hw{
