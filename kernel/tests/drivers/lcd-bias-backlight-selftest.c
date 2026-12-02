@@ -257,6 +257,8 @@ static int fixture_init(bias_fixture*f){
 	f->regs[OTHER_BIAS][0x02]=0xf1;
 	f->regs[WAITING_BIAS][0x04]=0x01;
 	f->regs[BACKLIGHT][0x11]=0x07;
+	/* CFGD bits the chip powers up with, as read on hardware; the vendor clears them. */
+	f->regs[BACKLIGHT][0x0d]=0x06;
 	f->regs[OTHER_BACKLIGHT][0x11]=0x20;
 	f->regs[OTHER_BACKLIGHT][0x01]=0x20;
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&model_ops,.algo_data=f,.dev=&f->bus_dev};
