@@ -23,6 +23,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/ethernet.h>
 #include<kernel/net/ipv4.h>
+#include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include"../../../network/ipv4/ipv4-private.h"
@@ -174,7 +175,8 @@ int network_selftest_netdevice(void){
 		dev->type=ARPHRD_ETHER;
 		dev->addr_len=ETH_ALEN;
 		memcpy(dev->dev_addr,(uint8_t[]){0x02,0,0,0,0,0x41},ETH_ALEN);
-		dev->flags|=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+		/* IPv6 discovery would claim ALLMULTI and transmit DAD probes. */
+		dev->flags|=NETDEV_F_BROADCAST;
 		handler.private=state;
 		check(netdev_register(dev)==0,"register an interface");
 		check(netdev_register(duplicate)==EEXIST,"reject a duplicate name");
@@ -223,6 +225,10 @@ int network_selftest_netdevice(void){
 			"reject transmit while the hardware queue is stopped"
 		);
 		check(netdev_tx_wake(dev)==0,"wake a transmit queue");
+		check(
+			ipv6_link_local_ensure(dev)==EAFNOSUPPORT,
+			"keep IPv6 discovery out of the queue and receive-filter fixture"
+		);
 		check(
 			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==1,
 			"resume transmit after the hardware queue wakes"
