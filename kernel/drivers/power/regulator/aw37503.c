@@ -212,6 +212,22 @@ static int aw37503_downstream_setup(aw37503_regulator*chip){
 	return 0;
 }
 
+/*
+ * A downstream bias is bound once its outputs are on, as the panel relies on
+ * them without naming them: until the enp/enn pins can be switched, the probe
+ * defers instead of publishing outputs the regulator core would only mark as
+ * deferred.
+ */
+static int aw37503_downstream_switch_on(aw37503_regulator*chip){
+	int r;
+	for(int id=0;id<AW37503_MAX_REGULATORS;id++){
+		r=pinctrl_select_state(&chip->dev,aw37503_active_states[id]);
+		if(r)return r;
+		msleep(AW37503_DOWNSTREAM_ENABLE_MS);
+	}
+	return 0;
+}
+
 static void aw37503_release(aw37503_regulator*chip){
 	for(int id=AW37503_MAX_REGULATORS-1;id>=0;id--){
 		aw37503_reg_pdata*rpdata=&chip->reg_pdata[id];
@@ -243,6 +259,8 @@ static int aw37503_probe(i2c_client*client,const i2c_device_id*id_entry){
 	chip->downstream=of_is_compatible(&client->of_node,"bias");
 	if(chip->downstream){
 		r=aw37503_downstream_setup(chip);
+		if(r)goto fail;
+		r=aw37503_downstream_switch_on(chip);
 		if(r)goto fail;
 	}
 	for(int id=0;id<AW37503_MAX_REGULATORS;++id){
