@@ -2458,6 +2458,39 @@ static int log_dyndbg_set(const char*query,size_t*changed){
 	return 0;
 }
 
+static void log_dyndbg_tests(void){
+	size_t changed=0;
+	int r=log_dyndbg_set("file *dyndbg-selftest.c func dyndbg_* line 123-124 "
+		"module dyndbg-selftest format test =p",&changed);
+	check(!r&&changed>0,"SetDynamicDebug applies a complete query");
+	check(log_dyndbg_set("file *dyndbg-selftest.c +x",NULL)==EINVAL,
+		"invalid SetDynamicDebug queries are rejected atomically");
+	size_t offset=0,total=0,rows=0,listing_bytes=0,pages=0;
+	bool more=true,found_test_site=false;
+	while(!r&&more){
+		ipcbus_view entries;
+		size_t next,page_total;
+		r=log_dyndbg_page(offset,IPCBUS_LIST_PAGE_MAX,&page_total,&next,&more,&entries);
+		if(r)break;
+		if(!pages)total=page_total;
+		if(total!=page_total){r=EAGAIN;break;}
+		pages++;
+		for(size_t i=0;i<ipcbus_view_count(entries);i++){
+			size_t row_len=0;
+			const char*row=ipcbus_view_string(ipcbus_view_at(entries,i),&row_len);
+			if(!row){r=EBADMSG;break;}
+			rows++;listing_bytes+=row_len+1U;
+			if(strstr(row,"[dyndbg-selftest]dyndbg_test =p"))found_test_site=true;
+		}
+		if(more)offset=next;
+	}
+	check(!r&&found_test_site&&rows==total&&pages>1&&
+		rows>=900U&&listing_bytes>IPCBUS_PROPERTY_MAX,
+		"ReadDynamicDebug returns every site across bounded pages beyond 64 KiB");
+	check(!log_dyndbg_set("file *dyndbg-selftest.c -p",NULL),
+		"SetDynamicDebug disables the test site");
+}
+
 static void log_object_tests(void){
 	ipcbus_view view;
 	int64_t value;
@@ -2493,35 +2526,7 @@ static void log_object_tests(void){
 	(void)ipcbus_writer_finish(&w,&data,&len);
 	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
 	ipcbus_writer_fini(&w);
-	size_t changed=0;
-	r=log_dyndbg_set("file *dyndbg-selftest.c func dyndbg_* line 123-124 "
-		"module dyndbg-selftest format test =p",&changed);
-	check(!r&&changed>0,"SetDynamicDebug applies a complete query");
-	check(log_dyndbg_set("file *dyndbg-selftest.c +x",NULL)==EINVAL,
-		"invalid SetDynamicDebug queries are rejected atomically");
-	size_t offset=0,total=0,rows=0,listing_bytes=0,pages=0;
-	bool more=true,found_test_site=false;
-	while(!r&&more){
-		ipcbus_view entries;
-		size_t next,page_total;
-		r=log_dyndbg_page(offset,IPCBUS_LIST_PAGE_MAX,&page_total,&next,&more,&entries);
-		if(r)break;
-		if(!pages)total=page_total;
-		if(total!=page_total){r=EAGAIN;break;}
-		pages++;
-		for(size_t i=0;i<ipcbus_view_count(entries);i++){
-			size_t row_len=0;
-			const char*row=ipcbus_view_string(ipcbus_view_at(entries,i),&row_len);
-			if(!row){r=EBADMSG;break;}
-			rows++;listing_bytes+=row_len+1U;
-			if(strstr(row,"[dyndbg-selftest]dyndbg_test =p"))found_test_site=true;
-		}
-		if(more)offset=next;
-	}
-	check(!r&&found_test_site&&rows==total&&pages>1&&
-		rows>=900U&&listing_bytes>IPCBUS_PROPERTY_MAX,
-		"ReadDynamicDebug returns every site across bounded pages beyond 64 KiB");
-	r=log_dyndbg_set("file *dyndbg-selftest.c -p",NULL);
+	log_dyndbg_tests();
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"facility");ipcbus_write_int(&w,1);
