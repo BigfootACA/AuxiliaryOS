@@ -94,7 +94,15 @@ static void dsi_capture_errors(qcom_dsi*d,uint32_t intr,qcom_dsi_error_snapshot*
 	};
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* The last error snapshot dsi_clear_errors() wrote back. */
+qcom_dsi_error_snapshot dsi_test_cleared;
+#endif
+
 static void dsi_clear_errors(qcom_dsi*d,const qcom_dsi_error_snapshot*error){
+#ifdef CONFIG_FULL_SELFTEST
+	dsi_test_cleared=*error;
+#endif
 	if(error->ack){
 		dsi_write(d,DSI_ACK_ERR_STATUS,error->ack);
 		__atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -136,6 +144,12 @@ static int dsi_check_command_errors(qcom_dsi*d){
 	if(intr&DSI_IRQ_ERROR)dsi_write(d,DSI_INTR_CTRL,intr);
 	return EIO;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int dsi_test_check_command_errors(qcom_dsi*d){
+	return dsi_check_command_errors(d);
+}
+#endif
 
 static void dsi_enable_command_engine(qcom_dsi*d,uint32_t saved_ctrl){
 	dsi_write(d,DSI_CTRL,saved_ctrl|DSI_CTRL_ENABLE|DSI_CTRL_COMMAND_MODE);

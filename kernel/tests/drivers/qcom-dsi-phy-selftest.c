@@ -48,6 +48,30 @@ static bool qcom_dsi_phy_test_clock_lane(bool continuous){
 	return good;
 }
 
+/* STR_SWI_CAL (0x10c) and HSTX strength (0xec) a 7.2 D-PHY programs. */
+static bool qcom_dsi_phy_test_v72_strength(uint64_t rate,uint32_t clk_strength,bool deemph,uint32_t cal,uint32_t strength){
+	const qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,.quirks=DSI_PHY_QUIRK_V7_2,
+	};
+	uint32_t*registers=calloc(1,0x600);
+	if(!registers)return false;
+	device dev={.id="dsi-phy-strength-test"};
+	qcom_dsi_phy state={
+		.dev=&dev,.variant=&variant,.base=(uint8_t*)registers,
+		.lane_base=(uint8_t*)registers+0x200,.base_length=0x200,.lane_length=0x400,
+		.bit_rate=rate,.config={.clk_strength=clk_strength,.deemph=deemph},
+	};
+	bool good;
+
+	registers[0x140/4]=BIT(0);
+	registers[0x10c/4]=0xa5;
+	registers[0xec/4]=0xa5;
+	good=!dsi_phy_program_hardware(&state)&&
+		registers[0x10c/4]==cal&&registers[0xec/4]==strength;
+	free(registers);
+	return good;
+}
+
 static bool qcom_dsi_phy_test_clock_ids(const char*soc,const char*compatible,unsigned id,unsigned base){
 	uint32_t storage[256];
 	fdt tree=storage;
@@ -305,6 +329,14 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(qcom_dsi_phy_test_v52_resources(true),"map downstream V5.2 embedded lanes and PLL window");
 	check(qcom_dsi_phy_test_clock_lane(false),"clear inherited PHY forced-HS bits for burst clocking");
 	check(qcom_dsi_phy_test_clock_lane(true),"set PHY forced-HS bits only for continuous clocking");
+	check(qcom_dsi_phy_test_v72_strength(1120861296ULL,0,false,0,0x88),
+		"a 7.2 D-PHY without panel clk-strength keeps STR_SWI_CAL 0 and 0x88");
+	check(qcom_dsi_phy_test_v72_strength(1500000000ULL,0x99,false,1,0x99),
+		"panel clk-strength at 1.5 Gbps selects STR_SWI_CAL 1 and that strength");
+	check(qcom_dsi_phy_test_v72_strength(1120861296ULL,0x99,true,7,0x99),
+		"de-emphasis with panel clk-strength selects STR_SWI_CAL 7");
+	check(qcom_dsi_phy_test_v72_strength(1500000001ULL,0x99,true,0,0x88),
+		"above 1.5 Gbps panel clk-strength is ignored");
 	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",0,0),"resolve mainline PHY0 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",1,0),"resolve mainline PHY1 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids("qcom,kalama","qcom,dsi-phy-v5.2",0,0),"resolve downstream PHY0 clock IDs 0 and 1");

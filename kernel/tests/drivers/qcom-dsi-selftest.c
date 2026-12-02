@@ -5,6 +5,7 @@
 #include"../../drivers/interaction/display/qcom/panel-dsc.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/power/regulator.h>
+#include<kernel/power/qcom-supply-entries.h>
 #include<libfdt.h>
 
 struct qcom_dsi_follower_fixture {
@@ -313,6 +314,45 @@ static bool qcom_dsi_panel_rc_matches(fdt tree,qcom_dsi*d,device*dev,const char*
 		pps[27]==bpg&&(((pps[58]<<8)|pps[59])>>6&31)==qp;
 }
 
+/* Vote supply "vdd" from a /consumer qcom,test-supply-entries entry on a test rail. */
+static int qcom_supply_entries_test(unsigned count,const char*name,int name_length,
+	uint32_t min,uint32_t max,int expected){
+	static const regulator_ops ops={0};
+	struct entries_fixture{
+		uint32_t storage[1024];
+		device consumer,provider;
+		fdt tree;
+	}*f=zalloc(sizeof(*f));
+	regulator_desc desc={.name="supply-entries-test",.ops=&ops,.n_voltages=count,.fixed_uV=5000000};
+	regulator_config config={0};
+	regulator_dev*rail=NULL;
+	regulator*reg;
+	int node,r=EIO,cleanup;
+	if(!f)return ENOMEM;
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage))||
+	   (node=fdt_add_subnode(f->tree,0,"rail"))<0||fdt_setprop_u32(f->tree,node,"phandle",1)||
+	   (node=fdt_add_subnode(f->tree,0,"consumer"))<0||fdt_setprop_u32(f->tree,node,"vdd-supply",1)||
+	   (node=fdt_add_subnode(f->tree,node,"qcom,test-supply-entries"))<0||
+	   (node=fdt_add_subnode(f->tree,node,"qcom,supply-entry@0"))<0||
+	   fdt_setprop(f->tree,node,"qcom,supply-name",name,name_length)||
+	   fdt_setprop_u32(f->tree,node,"qcom,supply-min-voltage",min)||
+	   fdt_setprop_u32(f->tree,node,"qcom,supply-max-voltage",max))goto out;
+	f->provider.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/rail")};
+	config.dev=&f->provider;
+	if(!(rail=regulator_register(&desc,&config))){r=errno?:EIO;goto out;}
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/consumer")};
+	if((reg=regulator_get(&f->consumer,"vdd"))){
+		r=qcom_supply_entry_set_voltage(&f->consumer,"qcom,test-supply-entries","vdd",reg);
+		r=r==expected?0:EIO;
+		regulator_put(reg);
+	}else r=errno?:EIO;
+	if((cleanup=regulator_unregister(rail))!=0)return cleanup;
+out:
+	free(f);
+	return r;
+}
+
 static int qcom_dsi_downstream_binding_selftest(void){
 	void*storage=zalloc(8192);
 	qcom_dsi*d=zalloc(sizeof(*d));
@@ -343,6 +383,14 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER),"acquire an enable-only panel rail before waiting for PHY");
 	check(!qcom_dsi_supply_test(1,5000000,EPROBE_DEFER),"accept a known panel voltage within its range");
 	check(!qcom_dsi_supply_test(1,1000000,EINVAL),"reject a known panel voltage outside its range");
+	check(!qcom_supply_entries_test(0,"vdd",4,1800000,1800000,0),
+		"supply entries skip a rail without selectable voltages");
+	check(!qcom_supply_entries_test(1,"vdd",3,1000000,1000000,0),
+		"supply entries skip a name without its terminating NUL");
+	check(!qcom_supply_entries_test(1,"vdd",4,6000000,5000000,ERANGE),
+		"supply entries reject a minimum above the maximum");
+	check(!qcom_supply_entries_test(1,"vdd",4,5000000,5000000,0),
+		"supply entries vote a voltage the rail supports");
 	if((r=qcom_dsi_build_downstream_tree(tree,8192,&controller))!=0)goto out;
 	dev.of=(of_node){.fdt=&holder,.node=controller};
 	d->dev=&dev;

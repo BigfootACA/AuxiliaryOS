@@ -325,6 +325,26 @@ static int run_transfers(struct sync_fixture *fixture)
 	return 0;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+extern qcom_dsi_error_snapshot dsi_test_cleared;
+extern int dsi_test_check_command_errors(qcom_dsi *d);
+
+/* A DLN0 PHY error alone fails no command, yet it and its IRQ are cleared. */
+static void phy_error_test(qcom_dsi *d)
+{
+	int r;
+
+	dsi_test_cleared = (qcom_dsi_error_snapshot){0};
+	dsi_write(d, DSI_DLN0_PHY_ERR, 0x1000U);
+	dsi_write(d, DSI_INTR_CTRL, DSI_IRQ_ERROR);
+	r = dsi_test_check_command_errors(d);
+	check(!r && dsi_test_cleared.phy == 0x1000U && dsi_test_cleared.intr == DSI_IRQ_ERROR,
+	      "a lone DLN0 PHY error is cleared without failing the command");
+	dsi_write(d, DSI_DLN0_PHY_ERR, 0);
+	dsi_write(d, DSI_INTR_CTRL, 0);
+}
+#endif
+
 static int qcom_dsi_sync_selftest(void)
 {
 	struct sync_fixture *fixture;
@@ -377,6 +397,9 @@ static int qcom_dsi_sync_selftest(void)
 	if (r)
 		goto out;
 	reset_status(fixture);
+#ifdef CONFIG_FULL_SELFTEST
+	phy_error_test(&fixture->hosts[0]);
+#endif
 	r = run_transfers(fixture);
 out:
 	if (fixture->observer) {

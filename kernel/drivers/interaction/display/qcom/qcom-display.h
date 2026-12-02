@@ -56,6 +56,9 @@ typedef struct qcom_dsi_phy_config{
 	struct phy *pll_peer;
 	/* Power on by taking over the lanes and PLL the firmware left running. */
 	bool adopt;
+	/* Panel HS strength tuning; 0 keeps the PHY defaults. */
+	uint32_t clk_strength;
+	bool deemph;
 }qcom_dsi_phy_config;
 
 typedef enum qcom_dpu_intf_type{
