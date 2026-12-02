@@ -395,6 +395,10 @@ typedef struct qcom_ufs{
 	rpmb_device rpmb;
 	bool rpmb_sense_done;
 	int rpmb_sense_error;
+#ifdef CONFIG_FULL_SELFTEST
+	unsigned report_luns_test_fail_alloc;
+	unsigned rpmb_test_fail_alloc;
+#endif
 	qcom_ice*ice;
 	blk_crypto_profile crypto_profile;
 	device_dma_handoff handoff;

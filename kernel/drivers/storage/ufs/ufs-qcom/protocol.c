@@ -989,35 +989,68 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	return r;
 }
 
-int qcom_ufs_report_luns(qcom_ufs*q,uint64_t*lun_mask){
-	uint8_t data[QCOM_UFS_REPORT_LUNS_SIZE]={0};
-	uint8_t cdb[12]={SCSI_OP_REPORT_LUNS};
-	scsi_device device={0};
-	scsi_command cmd={0};
-	uint32_t allocation=ufs_be32(sizeof(data));
+typedef struct qcom_ufs_report_luns_state{
+	uint8_t*data;
+	scsi_device device;
+	scsi_command cmd;
+}qcom_ufs_report_luns_state;
+
+static int qcom_ufs_report_luns_do(qcom_ufs*q,uint64_t*lun_mask,
+	qcom_ufs_report_luns_state*state){
+	scsi_command*cmd=&state->cmd;
+	uint32_t allocation=ufs_be32(QCOM_UFS_REPORT_LUNS_SIZE);
 	size_t received;
 	int r;
-	if(unlikely(!q||!q->host||!q->host->registered||!q->host->online||!lun_mask))return EINVAL;
+	memset(state->data,0,QCOM_UFS_REPORT_LUNS_SIZE);
 	*lun_mask=0;
-	memcpy(cdb+6,&allocation,sizeof(allocation));
-	device.host=q->host,device.lun=UFS_UPIU_REPORT_LUNS_WLUN,device.online=true;
-	cmd.device=&device,cmd.cdb_len=sizeof(cdb),cmd.data=data,cmd.data_len=sizeof(data);
-	cmd.direction=SCSI_DATA_FROM_DEVICE,cmd.resid=sizeof(data);
-	memcpy(cmd.cdb,cdb,sizeof(cdb));
+	memcpy(cmd->cdb+6,&allocation,sizeof(allocation));
 	for(unsigned attempt=0;attempt<QCOM_UFS_REPORT_LUNS_RETRIES;attempt++){
 		if(unlikely((r=mutex_lock(&q->host->lock))!=0))return r;
 		if(unlikely(!q->host->online))r=ENODEV;
-		else r=qcom_ufs_scsi_queue(&cmd);
+		else r=qcom_ufs_scsi_queue(cmd);
 		mutex_unlock(&q->host->lock);
-		if(r!=EIO||!qcom_ufs_report_luns_retry(&cmd))break;
+		if(r!=EIO||!qcom_ufs_report_luns_retry(cmd))break;
 		if(attempt+1U<QCOM_UFS_REPORT_LUNS_RETRIES)usleep(1000U<<attempt);
 	}
 	if(r){
-		if(r==EIO&&qcom_ufs_report_luns_unsupported(&cmd))return ENOTSUP;
+		if(r==EIO&&qcom_ufs_report_luns_unsupported(cmd))return ENOTSUP;
 		return r;
 	}
-	received=sizeof(data)-cmd.resid;
-	return qcom_ufs_parse_report_luns(data,received,q->host->max_lun,lun_mask);
+	received=QCOM_UFS_REPORT_LUNS_SIZE-cmd->resid;
+	return qcom_ufs_parse_report_luns(state->data,received,q->host->max_lun,lun_mask);
+}
+
+int qcom_ufs_report_luns(qcom_ufs*q,uint64_t*lun_mask){
+	qcom_ufs_report_luns_state*state;
+	int r;
+	if(unlikely(!q||!q->host||!q->host->registered||!q->host->online||!lun_mask))return EINVAL;
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->report_luns_test_fail_alloc&&!--q->report_luns_test_fail_alloc)return ENOMEM;
+#endif
+	state=zalloc(sizeof(*state));
+	if(unlikely(!state))return ENOMEM;
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->report_luns_test_fail_alloc&&!--q->report_luns_test_fail_alloc){
+		free(state);
+		return ENOMEM;
+	}
+#endif
+	state->data=malloc(QCOM_UFS_REPORT_LUNS_SIZE);
+	if(unlikely(!state->data)){
+		free(state);
+		return ENOMEM;
+	}
+	state->device.host=q->host,state->device.lun=UFS_UPIU_REPORT_LUNS_WLUN;
+	state->device.online=true;
+	state->cmd.device=&state->device,state->cmd.cdb_len=12;
+	state->cmd.data=state->data,state->cmd.data_len=QCOM_UFS_REPORT_LUNS_SIZE;
+	state->cmd.direction=SCSI_DATA_FROM_DEVICE;
+	state->cmd.resid=QCOM_UFS_REPORT_LUNS_SIZE;
+	state->cmd.cdb[0]=SCSI_OP_REPORT_LUNS;
+	r=qcom_ufs_report_luns_do(q,lun_mask,state);
+	free(state->data);
+	free(state);
+	return r;
 }
 
 static void qcom_ufs_rpmb_log(qcom_ufs*q,const scsi_command*cmd,const char*phase,int r){
@@ -1033,62 +1066,84 @@ static void qcom_ufs_rpmb_log(qcom_ufs*q,const scsi_command*cmd,const char*phase
 		phase,sense_valid,cmd->sense_len,key,asc,ascq);
 }
 
+typedef struct qcom_ufs_rpmb_request_state{
+	uint8_t sense[18];
+	scsi_device device;
+	scsi_command cmd;
+}qcom_ufs_rpmb_request_state;
+
 /* Called with the host lock held; a failed startup must never be retried. */
-static int qcom_ufs_rpmb_request_sense(qcom_ufs*q,scsi_device*device){
-	uint8_t sense[18]={0};
-	scsi_command cmd={0};
+static int qcom_ufs_rpmb_request_sense(
+	qcom_ufs*q,scsi_device*device,qcom_ufs_rpmb_request_state*state
+){
 	unsigned key=0,asc=0,ascq=0;
 	bool valid=false;
 	int r;
 	if(q->rpmb_sense_done)return q->rpmb_sense_error;
 	q->rpmb_sense_done=true,q->rpmb_sense_error=EIO;
-	cmd.device=device,cmd.cdb_len=6,cmd.cdb[0]=0x03,cmd.cdb[4]=0x12;
-	cmd.data=sense,cmd.data_len=sizeof(sense),cmd.resid=sizeof(sense);
-	cmd.direction=SCSI_DATA_FROM_DEVICE;
+	state->device.host=q->host,state->device.lun=device->lun,state->device.online=true;
+	state->cmd.device=&state->device,state->cmd.cdb_len=6;
+	state->cmd.cdb[0]=0x03,state->cmd.cdb[4]=0x12;
+	state->cmd.data=state->sense,state->cmd.data_len=18,state->cmd.resid=18;
+	state->cmd.direction=SCSI_DATA_FROM_DEVICE;
 	dev_debug(q->dev,"RPMB phase=SENSE lun=%#x cdb=0x03 bytes=18",device->lun);
-	r=q->host->template->queuecommand(&cmd);
-	if(!r)r=cmd.result;
-	if(!r&&(cmd.status||cmd.resid>sizeof(sense)))r=EIO;
-	qcom_ufs_rpmb_log(q,&cmd,"SENSE",r);
+	r=q->host->template->queuecommand(&state->cmd);
+	if(!r)r=state->cmd.result;
+	if(!r&&(state->cmd.status||state->cmd.resid>18))r=EIO;
+	qcom_ufs_rpmb_log(q,&state->cmd,"SENSE",r);
 	if(!r){
-		memcpy(cmd.sense,sense,sizeof(sense));
-		cmd.sense_len=sizeof(sense)-cmd.resid;
-		valid=qcom_ufs_decode_sense(&cmd,&key,&asc,&ascq);
+		memcpy(state->cmd.sense,state->sense,18);
+		state->cmd.sense_len=18-state->cmd.resid;
+		valid=qcom_ufs_decode_sense(&state->cmd,&key,&asc,&ascq);
 		if(!valid)r=EPROTO;
 	}
 	dev_debug(q->dev,"RPMB startup sense r=%d valid=%u key=%#x ASC=%#x ASCQ=%#x",r,valid,key,asc,ascq);
-	memzero(sense,sizeof(sense));
-	memzero(cmd.sense,sizeof(cmd.sense));
-	memzero(q->bounce,sizeof(sense));
+	memzero(state,sizeof(*state));
+	memzero(q->bounce,18);
 	return q->rpmb_sense_error=r;
 }
 
+typedef struct qcom_ufs_rpmb_submit_state{
+	scsi_device device;
+	scsi_command cmd;
+	qcom_ufs_rpmb_request_state sense;
+}qcom_ufs_rpmb_submit_state;
+
 int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size){
 	qcom_ufs*q=data;
-	scsi_device device={0};
-	scsi_command cmd={0};
-	int r;
+	qcom_ufs_rpmb_submit_state*state;
+	scsi_command*cmd;
+	int r=ENOMEM;
 	if(!q||!q->host||!q->host->template||!q->host->template->queuecommand||!q->bounce||
 		!buffer||!size||size>QCOM_UFS_BOUNCE_SIZE||size>UINT32_MAX)return EINVAL;
-	device.host=q->host,device.lun=0xc4,device.online=true;
-	cmd.device=&device,cmd.cdb_len=12,cmd.data=buffer,cmd.data_len=size;
-	cmd.direction=send?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE;
-	cmd.cdb[0]=send?0xb5:0xa2,cmd.cdb[1]=0xec,cmd.cdb[3]=1;
-	cmd.cdb[6]=(uint8_t)(size>>24),cmd.cdb[7]=(uint8_t)(size>>16);
-	cmd.cdb[8]=(uint8_t)(size>>8),cmd.cdb[9]=(uint8_t)size;
-	if((r=qcom_ufs_rpmb_validate(&cmd))!=0)return r;
-	if((r=mutex_lock(&q->host->lock))!=0)return r;
-	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto out;}
-	if((r=qcom_ufs_rpmb_request_sense(q,&device))!=0)goto out;
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->rpmb_test_fail_alloc&&!--q->rpmb_test_fail_alloc)return ENOMEM;
+#endif
+	state=zalloc(sizeof(*state));
+	if(unlikely(!state))return ENOMEM;
+	cmd=&state->cmd;
+	state->device.host=q->host,state->device.lun=0xc4,state->device.online=true;
+	cmd->device=&state->device,cmd->cdb_len=12,cmd->data=buffer,cmd->data_len=size;
+	cmd->direction=send?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE;
+	cmd->cdb[0]=send?0xb5:0xa2,cmd->cdb[1]=0xec,cmd->cdb[3]=1;
+	cmd->cdb[6]=(uint8_t)(size>>24),cmd->cdb[7]=(uint8_t)(size>>16);
+	cmd->cdb[8]=(uint8_t)(size>>8),cmd->cdb[9]=(uint8_t)size;
+	if((r=qcom_ufs_rpmb_validate(cmd))!=0)goto out;
+	if((r=mutex_lock(&q->host->lock))!=0)goto out;
+	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto unlock;}
+	if((r=qcom_ufs_rpmb_request_sense(q,&state->device,&state->sense))!=0)goto unlock;
 	dev_debug(q->dev,"RPMB phase=%s lun=%#x cdb=%#x bytes=%zu DMA_offset=%llu",
-		send?"OUT":"IN",device.lun,cmd.cdb[0],size,(unsigned long long)(q->bounce_dma&(PAGE_SIZE-1U)));
-	r=q->host->template->queuecommand(&cmd);
-	if(!r)r=cmd.result;
-	if(!r&&(cmd.status||cmd.resid))r=EIO;
-	qcom_ufs_rpmb_log(q,&cmd,send?"OUT":"IN",r);
-out:
+		send?"OUT":"IN",state->device.lun,cmd->cdb[0],size,(unsigned long long)(q->bounce_dma&(PAGE_SIZE-1U)));
+	r=q->host->template->queuecommand(cmd);
+	if(!r)r=cmd->result;
+	if(!r&&(cmd->status||cmd->resid))r=EIO;
+	qcom_ufs_rpmb_log(q,cmd,send?"OUT":"IN",r);
+unlock:
 	memzero(q->bounce,size);
 	mutex_unlock(&q->host->lock);
+out:
+	memzero(state,sizeof(*state));
+	free(state);
 	return r;
 }
 

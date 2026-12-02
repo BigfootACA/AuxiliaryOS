@@ -699,6 +699,18 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EROFS&&
 		!ufs_test_rpmb.calls&&!q.rpmb_sense_done,"reject RPMB writes before even startup sense");
 	ufs_test_rpmb_frame[511]=4,ufs_test_rpmb_frame[507]=1;
+#ifdef CONFIG_FULL_SELFTEST
+	q.report_luns_test_fail_alloc=1;
+	check(qcom_ufs_report_luns(&q,&lun_mask)==ENOMEM&&!host.lock.held,
+		"REPORT LUNS state allocation failure leaves the host unlocked");
+	q.report_luns_test_fail_alloc=2;
+	check(qcom_ufs_report_luns(&q,&lun_mask)==ENOMEM&&!host.lock.held,
+		"REPORT LUNS data allocation failure frees its state");
+	q.rpmb_test_fail_alloc=1;
+	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==ENOMEM&&
+		!q.rpmb_sense_done&&!ufs_test_rpmb.calls&&!host.lock.held,
+		"RPMB allocation failure leaves startup unattempted and host unlocked");
+#endif
 	check(!qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&
 		!qcom_ufs_rpmb_submit(&q,false,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&
 		ufs_test_rpmb.sequence==0x03b5a2&&ufs_test_rpmb.sense==1&&ufs_test_rpmb.out==1&&ufs_test_rpmb.in==1,
