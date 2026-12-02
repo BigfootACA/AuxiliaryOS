@@ -396,7 +396,16 @@ static int geni_probe(device*dev){
 	port->se.base=(uint8_t*)(uintptr_t)dev->res->base;
 	port->rfr_open=desc->rfr_open;
 	msm_geni_uart_runtime_init(port);
+	/*
+	 * As Linux qcom_geni_serial: a port that serves a serdev client starts
+	 * its SE when the client opens it, not at probe. After a kexec the
+	 * client's chip is in whatever state the previous OS left, and starting
+	 * RX on it at probe reset the SoC in some boots.
+	 */
+	bool serdev_port=!dev->features.early&&!desc->console&&!desc->debug&&
+		(serdev_controller_has_children(dev)||qca_serdev_has_controller(dev));
 	if(dev->features.early)r=geni_setup(port);
+	else if(serdev_port)r=0;
 	else r=geni_late_setup(port);
 	if(r!=0){
 		msm_geni_uart_release_resources(port);
@@ -513,6 +522,8 @@ int msm_geni_uart_start_io(geni_port*port){
 
 int msm_geni_uart_stop_io(geni_port*port){
 	msm_geni_uart_runtime_remove(port);
+	/* A serdev port that was never opened has no SE running to stop. */
+	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE))return 0;
 	if(!geni_cancel_tx(port))return ETIMEDOUT;
 	if((mmio_read32(port->se.base+SE_GENI_STATUS)&S_GENI_CMD_ACTIVE)&&
 		!msm_geni_uart_abort_rx(port))return ETIMEDOUT;

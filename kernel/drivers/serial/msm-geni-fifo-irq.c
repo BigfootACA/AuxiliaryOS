@@ -249,10 +249,10 @@ void msm_geni_uart_runtime_remove(geni_port*port){
 	uintn_t flags;
 	if(!port)return;
 	flags=spinlock_lock_irqsave(&port->rx_lock);
-	if(port->se.base){
+	/* The SE registers are reachable only while its resources are on. */
+	if(port->se.base&&__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE))
 		msm_geni_uart_irq_mask(port,false);
-		port->rx_events_enabled=false;
-	}
+	port->rx_events_enabled=false;
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 	if(port->irq_armed){
 		irq_disable(port->irq);
