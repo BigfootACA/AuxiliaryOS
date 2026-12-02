@@ -103,7 +103,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net bluetooth nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
@@ -1622,6 +1622,11 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'vm-host self test: [0-9]+ passed, 0 failed' \
 	"the vm-host layout self test passes"
+
+run_case "netdevice" 1 yes "loglevel=6 driver_selftest=network kernel_only_test"
+expect_in "netdevice" "$LOGDIR/netdevice.log" \
+	'network framework self test passed' \
+	"the network interface and socket core selftest passes"
 
 run_case "nettools-smp2" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
 expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \

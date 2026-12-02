@@ -19,6 +19,10 @@
 #include<kernel/net/event.h>
 #include "tx-queue.h"
 
+#ifdef CONFIG_SELFTEST
+void(*netdev_test_carrier_hook)(net_device*dev);
+#endif
+
 static int netdev_callback_begin(net_device*dev){
 	uintn_t dev_flags,tx_flags;
 	int r;
@@ -62,7 +66,7 @@ static void netdev_callback_end(net_device*dev){
 }
 
 int netdev_set_up(net_device*dev,bool up){
-	bool current,pending,need_stop;
+	bool current,pending,need_stop,was_running;
 	uintn_t dev_flags,tx_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
@@ -104,14 +108,18 @@ int netdev_set_up(net_device*dev,bool up){
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 	if(need_stop){
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
+		was_running=has_bit(dev->flags,NETDEV_F_RUNNING);
 		dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 		dev->stop_pending=true;
+		if(was_running)(void)schedule_work(&dev->carrier_work);
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		netdev_tx_queue_purge(dev);
 		if(dev->ops->stop&&(r=dev->ops->stop(dev))!=0){
 			if(r<0)r=-r;
 			dev_flags=spinlock_lock_irqsave(&dev->lock);
+			was_running=has_bit(dev->flags,NETDEV_F_RUNNING);
 			dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
+			if(was_running)(void)schedule_work(&dev->carrier_work);
 			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 			goto out;
 		}
@@ -171,8 +179,11 @@ int netdev_set_carrier(net_device*dev,bool carrier){
 	changed=!!(dev->flags&NETDEV_F_RUNNING)!=carrier;
 	if(carrier)dev->flags|=NETDEV_F_RUNNING;
 	else dev->flags&=~NETDEV_F_RUNNING;
-	spinlock_unlock_irqrestore(&dev->lock,flags);
 	if(changed)(void)schedule_work(&dev->carrier_work);
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+#ifdef CONFIG_SELFTEST
+	if(netdev_test_carrier_hook)netdev_test_carrier_hook(dev);
+#endif
 	return 0;
 }
 

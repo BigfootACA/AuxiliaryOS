@@ -313,9 +313,12 @@ int netdev_unregister(net_device*dev){
 		/* The driver may have stopped only part of its machinery.  Keep the
 		 * device published and retain the registry reference so its owner can
 		 * retry without either a dangling private area or a false UP state. */
+		bool was_running;
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
 		dev->stop_pending=true;
+		was_running=has_bit(dev->flags,NETDEV_F_RUNNING);
 		dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
+		if(was_running)(void)schedule_work(&dev->carrier_work);
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		mutex_unlock(&dev->lifecycle_lock);
 		return SETERR(r);

@@ -183,7 +183,7 @@ static void destroy_link_objects(netd*n,netd_link*link);
 int netd_link_create_objects(netd*n,netd_link*link){
 	char path[NETD_PATH_MAX];
 	ipcbus_writer w;
-	int r;
+	int r=0;
 	link->netd=n;
 	snprintf(path,sizeof(path),NETD_BUS_PATH"/Links/%s",link->id);
 	ipcbus_writer_init(&w,NULL,0);
@@ -192,7 +192,7 @@ int netd_link_create_objects(netd*n,netd_link*link){
 		IPCBUS_PROP_READONLY,&w,NULL,NULL);
 	ipcbus_writer_fini(&w);
 	if(link->info_prop<0)return errno;
-	if(ipcbus_chmod(link->info_prop,0444)<0)goto fail;
+	if(ipcbus_chmod(link->info_prop,0444)<0){r=errno;goto fail;}
 	#ifdef CONFIG_SELFTEST
 	if(test_state_create_failures){
 		errno=EIO;
@@ -201,11 +201,11 @@ int netd_link_create_objects(netd*n,netd_link*link){
 	#endif
 	link->state_prop=ipcbus_create_property(n->bus,path,"State",
 		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	if(link->state_prop<0)goto fail;
-	if(ipcbus_chmod(link->state_prop,0444)<0)goto fail;
+	if(link->state_prop<0){r=errno;goto fail;}
+	if(ipcbus_chmod(link->state_prop,0444)<0){r=errno;goto fail;}
 	link->events=ipcbus_create_channel(n->bus,path,"Events");
-	if(link->events<0)goto fail;
-	if(ipcbus_chmod(link->events,0444)<0)goto fail;
+	if(link->events<0){r=errno;goto fail;}
+	if(ipcbus_chmod(link->events,0444)<0){r=errno;goto fail;}
 	link->set_link=ipcbus_create_method(n->bus,path,"SetLink",
 		link_method_SetLink,link);
 	link->neighbours_call=ipcbus_create_method(n->bus,path,"Neighbours",
@@ -215,15 +215,16 @@ int netd_link_create_objects(netd*n,netd_link*link){
 	link->delete_neighbour=ipcbus_create_method(n->bus,path,"DeleteNeighbour",
 		link_method_DeleteNeighbour,link);
 	if(link->set_link<0||link->neighbours_call<0||link->set_neighbour<0||
-	   link->delete_neighbour<0)goto fail;
+	   link->delete_neighbour<0){r=errno;goto fail;}
 	if((r=ipcbus_chmod(link->set_link,0500))||
 	   (r=ipcbus_chmod(link->neighbours_call,0555))||
 	   (r=ipcbus_chmod(link->set_neighbour,0500))||
-	   (r=ipcbus_chmod(link->delete_neighbour,0500)))goto fail;
-	if((r=publish_link_state(n,link)))goto fail;
+	   (r=ipcbus_chmod(link->delete_neighbour,0500))){if(r<0)r=errno;goto fail;}
+	if((r=publish_link_state(n,link))){if(r<0)r=errno;goto fail;}
 	return 0;
 	fail:
-	r=errno;
+	if(r<0)r=errno;
+	if(!r)r=EIO;
 	destroy_link_objects(n,link);
 	return r;
 }

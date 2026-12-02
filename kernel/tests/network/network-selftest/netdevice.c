@@ -32,11 +32,15 @@ typedef struct netdev_test_state{
 	net_device *dev;
 	completion carrier_release;
 	unsigned carrier_changes;
+	unsigned carrier_after_remove;
+	unsigned remove_calls;
 	unsigned opened;
 	unsigned stopped;
 	unsigned transmitted;
 	unsigned retry_eagain;
 	unsigned received;
+	int remove_result;
+	bool removed;
 	size_t transmitted_length;
 	uint8_t transmitted_packet[ETH_ZLEN];
 }netdev_test_state;
@@ -48,9 +52,21 @@ static void netdev_test_carrier_changed(net_device*dev){
 	netdev_test_state*state=netdev_priv(dev);
 	(void)wait_for_completion(&state->carrier_release);
 	state->carrier_changes++;
+	if(state->removed)state->carrier_after_remove++;
 }
 
-static void netdev_test_unregister(net_device*dev){(void)dev;}
+static void netdev_test_unregister(net_device*dev){
+	if(dev->ops!=&netdev_test_ops)return;
+	((netdev_test_state*)netdev_priv(dev))->removed=true;
+}
+
+static void netdev_test_remove_during_carrier(net_device*dev){
+	if(dev->ops!=&netdev_test_ops)return;
+	netdev_test_state*state=netdev_priv(dev);
+	state->remove_calls++;
+	state->remove_result=netdev_unregister(dev);
+	netdev_test_carrier_hook=NULL;
+}
 
 static netdev_unregister_notifier netdev_test_notifier={
 	.notify=netdev_test_unregister,
@@ -649,12 +665,48 @@ int network_selftest_netdevice(void){
 			info.stats.tx_packets==5,
 			"snapshot interface state and counters"
 		);
+		state->carrier_changes=0;
+		check(
+			netdev_set_up(dev,false)==0&&state->stopped==1,
+			"bring an interface down"
+		);
+		(void)flush_workqueue(system_wq);
+		check(
+			state->carrier_changes==1&&
+			!(dev->flags&NETDEV_F_RUNNING),
+			"report carrier off when an interface goes down"
+		);
+		state->carrier_changes=0;
+		check(
+			netdev_set_up(dev,true)==0&&state->opened==2,
+			"bring an interface back up"
+		);
+		(void)flush_workqueue(system_wq);
+		state->carrier_changes=0;
 		check(
 			net_packet_handler_unregister(&handler)==0,
 			"unregister a receive protocol"
 		);
+		state->removed=false;
+		state->remove_calls=0;
+		state->remove_result=-1;
+		netdev_test_carrier_hook=netdev_test_remove_during_carrier;
 		check(
-			netdev_unregister(dev)==0&&state->stopped==1,
+			netdev_set_carrier(dev,false)==0&&
+			state->remove_calls==1&&state->remove_result==0,
+			"remove an interface during a carrier change"
+		);
+		(void)flush_workqueue(system_wq);
+		check(
+			state->carrier_after_remove==0,
+			"do not report carrier changes after removing an interface"
+		);
+		check(
+			!work_pending(&dev->carrier_work),
+			"leave no carrier work queued after removing an interface"
+		);
+		check(
+			state->stopped==2,
 			"unregister and stop an interface"
 		);
 		check(

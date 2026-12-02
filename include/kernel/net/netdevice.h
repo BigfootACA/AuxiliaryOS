@@ -373,6 +373,9 @@ extern int netdev_ioctl(
 );
 extern int net_packet_handler_register(net_packet_handler*handler);
 extern int net_packet_handler_unregister(net_packet_handler*handler);
+#ifdef CONFIG_SELFTEST
+extern void(*netdev_test_carrier_hook)(net_device*dev);
+#endif
 extern int network_selftest(void);
 
 #ifdef __cplusplus
