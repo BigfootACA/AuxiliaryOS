@@ -100,6 +100,8 @@ struct qcom_mdss{
 	bool clock_enabled[QCOM_DISPLAY_MAX_CLOCKS];
 	reset_control*reset;
 	regulator*core_supply;
+	/* Downstream SDE: the MDSS GDSC hangs off the CESTA node, not sde-kms. */
+	power_domain_handle*gdsc;
 	irq_chip irqchip;
 	irq_domain*domain;
 	power_domain pm_domain;
@@ -119,6 +121,7 @@ struct qcom_mdss{
 	bool pd_registered;
 	bool embedded_dpu;
 	bool core_supply_enabled;
+	bool gdsc_on;
 };
 
 static inline uint32_t mdss_read(qcom_mdss*mdss,unsigned reg){
@@ -536,9 +539,14 @@ static int mdss_get_clocks(qcom_mdss*mdss){
 }
 
 static int mdss_get_paths(qcom_mdss*mdss){
+	/*
+	 * Keep a memory floor while MDSS is powered, as Linux dpu_runtime_resume()
+	 * votes MIN_IB_BW on every path: DSI command DMA fetches through the MDP
+	 * AXI port before any frame commit has voted bandwidth, and with nothing
+	 * on mnoc_hf that fetch never completes (seen after a warm kexec on SM8750).
+	 */
 	return qcom_mdss_bus_create(mdss->dev, mdss->variant->reg_bus_bw,
-				    mdss->variant->dynamic_perf ? 0 : MDSS_MIN_MDP_BW,
-				    &mdss->bus);
+				    MDSS_MIN_MDP_BW, &mdss->bus);
 }
 
 static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
@@ -599,6 +607,12 @@ static int mdss_release_resources(qcom_mdss*mdss){
 	}
 	if((r=qcom_mdss_set_bus_vote(mdss,false))!=0)return r;
 	mdss_disable_clocks(mdss);
+	if(mdss->gdsc){
+		if(mdss->gdsc_on&&(r=power_domain_power_off(mdss->gdsc))!=0)return r;
+		mdss->gdsc_on=false;
+		power_domain_put(mdss->gdsc);
+		mdss->gdsc=NULL;
+	}
 	if(mdss->core_supply){
 		if(mdss->core_supply_enabled&&(r=regulator_disable(mdss->core_supply))!=0)return r;
 		mdss->core_supply_enabled=false;
@@ -689,6 +703,44 @@ static const char*mdss_downstream_supply_name(device*dev){
 	return NULL;
 }
 
+/*
+ * Downstream SDE without UEFI scanout (kexec): sde-kms lists neither the MDSS
+ * GDSC nor the MDP core clock, both sit on the qcom,sde-cesta node that the
+ * CRM driver owns on Android. Power the GDSC and run the MDP core clock at the
+ * CESTA rate so the MDSS and DSI registers answer from a cold start.
+ */
+static int mdss_get_downstream_core(qcom_mdss*mdss){
+	device*dev=mdss->dev;
+	fdt tree=of_node_get_fdt(&dev->of);
+	of_node cesta;
+	uint32_t rate=0;
+	clk*core;
+	int node,index,r;
+	if(!tree)return 0;
+	node=fdt_node_offset_by_compatible(tree,-1,"qcom,sde-cesta");
+	if(node<0)return 0;
+	cesta=(of_node){.fdt=dev->of.fdt,.node=node};
+	if(!fdt_getprop(tree,dev->of.node,"power-domains",NULL)&&
+	   fdt_getprop(tree,node,"power-domains",NULL)){
+		mdss->gdsc=power_domain_get_index_from_node(dev,&cesta,0);
+		if(!mdss->gdsc)return errno?:EPROBE_DEFER;
+		if((r=power_domain_power_on(mdss->gdsc))!=0)return r;
+		mdss->gdsc_on=true;
+	}
+	index=fdt_stringlist_search(tree,node,"clock-names","branch_clk");
+	if(index<0)return 0;
+	if(mdss->clock_count>=ARRAY_SIZE(mdss->clocks))return E2BIG;
+	core=clk_get_index_from_node(dev,&cesta,(unsigned)index);
+	if(!core)return errno?:EPROBE_DEFER;
+	mdss->clocks[mdss->clock_count++]=core;
+	if(!of_read_u32_index(&cesta,"clock-rate",index,&rate)&&rate&&
+	   (r=clk_set_rate(core,rate))!=0)
+		dev_warn(dev,"MDP core clock %u Hz: %s",rate,strerror(r));
+	dev_dbg(dev,"MDSS GDSC %s, MDP core clock %llu Hz",
+		 mdss->gdsc_on?"on":"not listed",(unsigned long long)clk_get_rate(core));
+	return 0;
+}
+
 static int qcom_mdss_probe(device*dev){
 	qcom_mdss*mdss;
 	device_mem*mdp;
@@ -734,6 +786,7 @@ static int qcom_mdss_probe(device*dev){
 		}
 		if((r=regulator_enable(mdss->core_supply))!=0)goto fail;
 		mdss->core_supply_enabled=true;
+		if((r=mdss_get_downstream_core(mdss))!=0)goto fail;
 	}
 	mdss->reset=reset_control_get_optional(dev,NULL);
 	if(!mdss->reset&&errno){
