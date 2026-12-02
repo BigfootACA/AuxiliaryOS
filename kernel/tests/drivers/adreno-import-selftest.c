@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "adreno-import-test"
 #include"../../drivers/gpu/adreno/gfx2d.h"
+#include"../../drivers/gpu/adreno/platform.h"
 #include"../../drivers/soc/iommu/iommu-core.h"
 #include"../../drivers/soc/iommu/arm-smmu-pgtable.h"
 #include<kernel/tests/selftest.h>
@@ -14,7 +15,7 @@ typedef struct import_model{
 	device consumer,owner,*provider_dev;
 	fdt tree;
 	uint32_t storage[256];
-	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps,translations;
+	unsigned maps,flushes,fail_at,seed,unmaps,fail_unmaps,translations,releases;
 }import_model;
 
 static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer,
@@ -50,9 +51,14 @@ static uint64_t translate(iommu_domain*domain,uint64_t iova){
 	return arm_lpae_iova_to_phys(&m->table,iova);
 }
 static void flush(iommu_domain*domain){((import_model*)domain->private)->flushes++;}
+static int handoff_release(iommu_domain*domain,device*consumer){
+	import_model*m=domain->private;
+	m->releases++;
+	return consumer==&m->consumer?0:EINVAL;
+}
 static const iommu_ops import_ops={
 	.domain_alloc=domain_alloc,.domain_free=domain_free,.attach_dev=attach,.detach_dev=detach,
-	.map=map,.unmap=unmap,.iova_to_phys=translate,.flush_all=flush,
+	.map=map,.unmap=unmap,.iova_to_phys=translate,.flush_all=flush,.handoff_release=handoff_release,
 };
 static int probe(device*dev){
 	import_model*m=*(import_model**)dev->data;
@@ -608,6 +614,24 @@ out:
 	return error;
 }
 
+static int native_handoff(import_model*m){
+	adreno_gmu_host gmu={.dev=&m->consumer};
+	adreno_platform*gpu=zalloc(sizeof(*gpu));
+	int error;
+	if(!gpu)return ENOMEM;
+	gpu->dev=&m->consumer,gpu->gmu=&gmu;
+	m->releases=0;
+	__atomic_store_n(&m->consumer.dma_stopped,true,__ATOMIC_RELEASE);
+	error=adreno_native_release(gpu);
+	__atomic_store_n(&m->consumer.dma_stopped,false,__ATOMIC_RELEASE);
+	free(gpu);
+	if(!error&&(m->releases||!iommu_device_is_attached(&m->consumer)))error=EIO;
+	if(error)log_error("Adreno handoff released %u SMMU streams as untranslated contexts: %s",
+		m->releases,strerror(error));
+	else log_info("Adreno handoff leaves its stopped SMMU streams to the IOMMU stop");
+	return error;
+}
+
 static int adreno_import_selftest(void){
 	/* Driver tombstones retain the tree and callback context. */
 	import_model*m=zalloc(sizeof(*m));
@@ -622,6 +646,7 @@ static int adreno_import_selftest(void){
 		if(!error)error=dma_storage_retirement(m);
 		if(!error)error=batch_close_race(m);
 		if(!error)error=import_hint_stress(m);
+		if(!error)error=native_handoff(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}

@@ -257,8 +257,6 @@ int adreno_native_release(void*context){
 	for(unsigned i=0;i<gpu->allocation_count;i++)if(gpu->allocations[i].alias)return EBUSY;
 	int error=dma_shutdown_unmap(gpu->dev);
 	if(!error)error=dma_shutdown_unmap(gpu->gmu->dev);
-	if(!error)error=iommu_handoff_release(gpu->dev);
-	if(!error)error=iommu_handoff_release(gpu->gmu->dev);
 	return error;
 }
 int adreno_resources_put(adreno_platform*gpu){
