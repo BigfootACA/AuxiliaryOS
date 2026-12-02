@@ -1,5 +1,4 @@
 obj-y :=
-obj-$(CONFIG_SPMI_QCOM) += qcom-wcn-acpi.c.o
 target-kernel-drivers-radio-bluetooth += $(addprefix $(O)/kernel/drivers/radio/bluetooth/,$(obj-y))
 target-kernel-drivers-radio-bluetooth += $(O)/kernel/drivers/radio/bluetooth/firmware.c.o
 target-kernel-drivers-radio-bluetooth += $(O)/kernel/drivers/radio/bluetooth/hci_h4.c.o

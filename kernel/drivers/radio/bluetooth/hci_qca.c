@@ -10,6 +10,9 @@
 #include<kernel/core/of.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/time/timer.h>
+#if IS_ENABLED(QCOM_SOC)
+#include<kernel/soc/qcom/acpi.h>
+#endif
 
 #define QCA_TX_TIMEOUT 1000U
 
@@ -361,5 +364,9 @@ static driver qca_driver={
 	.id="hci-qca",.name="Qualcomm Bluetooth UART",.type=DRIVER_GENERIC,
 	.data_size=sizeof(struct qca_device),.of=(of_match*)qca_matches,
 	.probe=qca_probe,.remove=qca_remove,
+#if IS_ENABLED(QCOM_SOC)
+	/* A bound driver without ACPI ops hides the description-only one. */
+	.acpi=&qcom_bluetooth_acpi,
+#endif
 };
 REGISTER_DRIVER(qca_driver);

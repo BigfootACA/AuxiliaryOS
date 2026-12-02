@@ -10,6 +10,7 @@ typedef struct dsdt_rpmh_rail_id{
 	uint32_t index;
 }dsdt_rpmh_rail_id;
 
+extern const driver_acpi_ops qcom_bluetooth_acpi;
 extern bool dsdt_rpmh_rail(const void*fdt,int regulator,dsdt_rpmh_rail_id*rail);
 extern bool dsdt_rpmh_initial_mode(const void*fdt,int regulator,uint64_t*mode);
 extern bool gpi_block_number(const void*fdt,int node,size_t*block);

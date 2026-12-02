@@ -60,6 +60,7 @@ static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,con
 	pin=fdt32_to_cpu(cells[1]);
 	flags=fdt32_to_cpu(cells[2]);
 	if(acpi_dt_is_compatible(fdt,controller,BLUETOOTH_PMIC_GPIO)){
+#if defined(ACPI_DT_HOST)||defined(CONFIG_SPMI_QCOM)
 		pmic=acpi_dt_parent(fdt,controller);
 		if(pmic<0)return false;
 		sid=fdt_getprop(fdt,pmic,"reg",&length);
@@ -68,6 +69,11 @@ static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,con
 		/* PMIC GPIO lines count from one. */
 		if(spmi_pmic_interrupt_pin(fdt,fdt32_to_cpu(*sid),(uint32_t)(base>>8)+pin-1,0,&line))return false;
 		*controller_path=DSDT_PMIC_GPIO_PATH;
+#else
+		/* Without the SPMI arbiter there is no PMIC GPIO namespace to name. */
+		(void)pmic,(void)sid,(void)base,(void)length;
+		return false;
+#endif
 	}else{
 		if(pin>UINT16_MAX)return false;
 		line=(uint16_t)pin;
@@ -120,7 +126,7 @@ static void bluetooth_add(aml_bytes*scope,acpi_dt_context*context,int node,size_
 	aml_bytes_free(&resources);
 }
 
-static const driver_acpi_ops qcom_bluetooth_acpi={
+const driver_acpi_ops qcom_bluetooth_acpi={
 	.dt_order=ACPI_DT_BLUETOOTH,
 	.dt_describe=bluetooth_add,
 };
