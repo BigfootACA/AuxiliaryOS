@@ -20,6 +20,8 @@ static bool check(bool good,const char*message){
 
 struct script{
 	unsigned commands;
+	unsigned names;
+	char name[HCI_MAX_NAME_LENGTH];
 };
 
 static int script_send(struct hci_dev*hdev,const struct sk_buff*skb,void*data){
@@ -27,6 +29,11 @@ static int script_send(struct hci_dev*hdev,const struct sk_buff*skb,void*data){
 	__atomic_add_fetch(&script->commands,1,__ATOMIC_RELAXED);
 	uint16_t opcode=bt_get_le16(skb->data);
 	uint8_t reply[]={0,42};
+	if(opcode==HCI_OP_WRITE_LOCAL_NAME&&skb->len==3+HCI_MAX_NAME_LENGTH){
+		memcpy(script->name,skb->data+3,HCI_MAX_NAME_LENGTH);
+		script->names++;
+		return ENOSYS;
+	}
 	if(opcode==0xfcfd)return 0;
 	if(opcode==0xfcfc)return hci_vhci_cmd_complete(hdev,opcode,0,reply,1);
 	if(opcode==0xfcfe){
@@ -49,6 +56,27 @@ static int bus_call(ipcbus_kconn*c,const char*path,const char*method,const bool*
 	r=selftest_wait_call(c,path,method,data,len,output,sizeof(output),&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?r:status<0?-status:status;
+}
+
+static int name_call(ipcbus_kconn*c,const char*path,const char*name){
+	uint64_t input[48],output[8];
+	ipcbus_writer w;
+	const void*data=NULL;
+	size_t len=0,reply_len=0;
+	int status=0,r;
+	ipcbus_writer_init(&w,input,sizeof(input));
+	ipcbus_write_string(&w,name);
+	ipcbus_writer_finish(&w,&data,&len);
+	r=selftest_wait_call(c,path,"SetLocalName",data,len,output,sizeof(output),
+		&reply_len,&status,0);
+	ipcbus_writer_fini(&w);
+	return r?r:status<0?-status:status;
+}
+
+static bool name_written(const struct script*script,const char*name,unsigned names){
+	char expected[HCI_MAX_NAME_LENGTH]={0};
+	strlcpy(expected,name,sizeof(expected));
+	return script->names==names&&!memcmp(script->name,expected,sizeof(expected));
 }
 
 static bool bool_property(const char*path,const char*name,bool expected){
@@ -240,6 +268,14 @@ static int bluetooth_selftest(void){
 	r=ipcbus_kproperty_get(hdev->path,"Address",property,sizeof(property),&len,NULL);
 	const char*address=r?NULL:ipcbus_view_string(ipcbus_view_root(property,len,NULL),NULL);
 	check(address&&!strcmp(address,"02:00:00:12:34:56"),"Address comes from Read BD_ADDR");
+	check(!script.names,"power-up writes no local name before the host sets one");
+	check(!name_call(c,hdev->path,"selftest-host")&&name_written(&script,"selftest-host",1),
+		"SetLocalName writes the name to a powered controller");
+	char long_name[HCI_MAX_NAME_LENGTH+1];
+	memset(long_name,'n',HCI_MAX_NAME_LENGTH);
+	long_name[HCI_MAX_NAME_LENGTH]=0;
+	check(name_call(c,hdev->path,"")==EINVAL&&name_call(c,hdev->path,long_name)==EINVAL&&
+		script.names==1,"SetLocalName rejects an empty or overlong name");
 	r=ipcbus_kproperty_get(hdev->path,"MonitorHeader",property,sizeof(property),&len,NULL);
 	size_t size=0;
 	const uint8_t*header=r?NULL:ipcbus_view_blob(ipcbus_view_root(property,len,NULL),&size);
@@ -271,7 +307,9 @@ static int bluetooth_selftest(void){
 	hci_vhci_cmd_complete(hdev,0xfcfd,1,&success,1);
 	flush_work(&hdev->rx_work);
 	check(hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,20,NULL)==EIO,"late completions cannot revive a timed-out command stream");
+	unsigned names=script.names;
 	check(!bus_call(c,hdev->path,"SetPowered",&off)&&!bus_call(c,hdev->path,"SetPowered",&on),"power cycling recovers a timed-out controller");
+	check(name_written(&script,"selftest-host",names+1),"power-up writes the local name again");
 	bdaddr_t peer={{6,5,4,3,2,1}};
 	if(!hci_conn_complete(hdev,12,&peer,false))held=hci_conn_lookup_handle(hdev,12);
 	check(held!=NULL,"hold an ACL connection across controller removal");

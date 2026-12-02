@@ -81,6 +81,7 @@ static int default_send(struct hci_dev*hdev,const struct sk_buff*skb){
 	switch(opcode){
 		case HCI_OP_SET_EVENT_MASK:case HCI_OP_LE_SET_EVENT_MASK:expected=8;break;
 		case HCI_OP_WRITE_INQUIRY_MODE:expected=1;break;
+		case HCI_OP_WRITE_LOCAL_NAME:expected=HCI_MAX_NAME_LENGTH;break;
 		case 0x0c1a:case 0x200a:expected=1;break;
 		case 0x2006:expected=15;break;
 		case 0x2008:expected=32;break;
@@ -155,6 +156,7 @@ static int default_send(struct hci_dev*hdev,const struct sk_buff*skb){
 		case HCI_OP_SET_EVENT_MASK:
 		case HCI_OP_LE_SET_EVENT_MASK:
 		case HCI_OP_WRITE_INQUIRY_MODE:
+		case HCI_OP_WRITE_LOCAL_NAME:
 		case HCI_OP_WRITE_LE_HOST_SUPPORTED:
 		case HCI_OP_LE_SET_SCAN_PARAM:
 		case HCI_OP_LE_SET_SCAN_ENABLE:

@@ -52,6 +52,8 @@ struct hci_dev{
 	/* Replaces bdaddr when the driver reports a placeholder address. */
 	bdaddr_t public_addr;
 	bool bdaddr_default;
+	/* Written to the controller after reset; the host sets it, as Linux mgmt does. */
+	char local_name[HCI_MAX_NAME_LENGTH];
 	uint8_t features[8],le_features[8],hci_ver;
 	uint16_t manufacturer,acl_mtu,acl_pkts;
 	uint16_t le_mtu,le_pkts;
@@ -119,6 +121,8 @@ extern int hci_status_errno(uint8_t status);
 extern int hci_init_sync(struct hci_dev*hdev);
 extern int hci_apply_public_addr_sync(struct hci_dev*hdev);
 extern int hci_set_public_addr(struct hci_dev*hdev,const bdaddr_t*addr);
+extern int hci_apply_local_name_sync(struct hci_dev*hdev);
+extern int hci_set_local_name(struct hci_dev*hdev,const char*name);
 extern int hci_conn_complete(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le);
 extern int hci_conn_complete_ext(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le,uint8_t type,uint8_t role);
 extern struct hci_conn*hci_conn_lookup_handle(struct hci_dev*hdev,uint16_t handle);

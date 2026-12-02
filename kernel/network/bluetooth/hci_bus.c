@@ -13,6 +13,7 @@ struct hci_bus{
 	ipcbus_kproperty*default_address;
 	ipcbus_kmethod*set_powered,*start,*stop,*set_blocked,*set_connectable;
 	ipcbus_kmethod*set_public_address;
+	ipcbus_kmethod*set_local_name;
 	ipcbus_kchannel*found,*monitor;
 };
 
@@ -43,6 +44,12 @@ static int public_address_call(ipcbus_kcall*call,void*priv){
 	const char*text=ipcbus_view_string(ipcbus_kcall_request(call),NULL);
 	if(!str2ba(text,&addr))return -EINVAL;
 	return -hci_set_public_addr(priv,&addr);
+}
+
+static int local_name_call(ipcbus_kcall*call,void*priv){
+	const char*text=ipcbus_view_string(ipcbus_kcall_request(call),NULL);
+	if(!text)return -EINVAL;
+	return -hci_set_local_name(priv,text);
 }
 
 static int start_call(ipcbus_kcall*call,void*priv){
@@ -144,6 +151,8 @@ int hci_bus_register(struct hci_dev*hdev){
 	if((r=method(hdev,"SetConnectable",connectable_call,&bus->set_connectable)))goto fail;
 	if((r=method(hdev,"SetPublicAddress",public_address_call,&bus->set_public_address)))
 		goto fail;
+	if((r=method(hdev,"SetLocalName",local_name_call,&bus->set_local_name)))
+		goto fail;
 	if((r=hci_mgmt_init(hdev)))goto fail;
 	ipcbus_writer_fini(&w);
 	return 0;
@@ -164,6 +173,8 @@ void hci_bus_disable(struct hci_dev*hdev){
 	ipcbus_kmethod_destroy(b->set_connectable);b->set_connectable=NULL;
 	ipcbus_kmethod_destroy(b->set_public_address);
 	b->set_public_address=NULL;
+	ipcbus_kmethod_destroy(b->set_local_name);
+	b->set_local_name=NULL;
 }
 
 void hci_bus_unregister(struct hci_dev*hdev){

@@ -180,6 +180,13 @@ int hci_apply_public_addr_sync(struct hci_dev*hdev){
 	return 0;
 }
 
+int hci_apply_local_name_sync(struct hci_dev*hdev){
+	uint8_t name[HCI_MAX_NAME_LENGTH]={0};
+	if(!hdev->br_capable||!hdev->local_name[0])return 0;
+	strncpy((char*)name,hdev->local_name,sizeof(name));
+	return hci_cmd_sync(hdev,HCI_OP_WRITE_LOCAL_NAME,sizeof(name),name,HCI_INIT_TIMEOUT,NULL);
+}
+
 int hci_init_sync(struct hci_dev*hdev){
 	struct sk_buff*skb=NULL;
 	uint8_t mask[8];
@@ -215,6 +222,9 @@ int hci_init_sync(struct hci_dev*hdev){
 		if((hdev->features[6]&8)&&(r=hci_cmd_sync(hdev,0x0c56,1,&mode,HCI_INIT_TIMEOUT,NULL)))return r;
 		r=hci_cmd_sync(hdev,HCI_OP_WRITE_INQUIRY_MODE,1,&mode,HCI_INIT_TIMEOUT,NULL);
 		if(r&&r!=ENOTSUP)return r;
+		/* Without its name a controller still works; peers see only its address. */
+		if((r=hci_apply_local_name_sync(hdev)))
+			dev_warn(&hdev->dev,"cannot set the local name: %s",strerror(r));
 	}
 	if(hdev->le_capable){
 		uint8_t support[]={1,0};

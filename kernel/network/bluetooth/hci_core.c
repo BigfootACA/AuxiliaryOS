@@ -59,6 +59,19 @@ int hci_set_public_addr(struct hci_dev*hdev,const bdaddr_t*addr){
 	return r;
 }
 
+int hci_set_local_name(struct hci_dev*hdev,const char*name){
+	size_t length;
+	int r;
+	if(!hdev||!name)return EINVAL;
+	length=strlen(name);
+	if(!length||length>=HCI_MAX_NAME_LENGTH)return EINVAL;
+	if((r=mutex_lock(&hdev->req_lock)))return r;
+	strlcpy(hdev->local_name,name,sizeof(hdev->local_name));
+	if(hdev->powered)r=hci_apply_local_name_sync(hdev);
+	mutex_unlock(&hdev->req_lock);
+	return r;
+}
+
 /* Like Linux, an all-zero local-bd-address is a slot the bootloader left unfilled. */
 static void public_addr_property(struct hci_dev*hdev){
 	#if defined(HAVE_of_node)
