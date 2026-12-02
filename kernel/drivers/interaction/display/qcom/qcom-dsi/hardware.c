@@ -4,6 +4,7 @@
 #include"qcom-dsi-host.h"
 #include<errno.h>
 #include<libfdt.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
@@ -216,6 +217,19 @@ static int dsi_enable_panel_supplies(qcom_dsi *d)
 	return 0;
 }
 
+int dsi_enable_deferred_panel_supplies(qcom_dsi *d)
+{
+	int r;
+
+	if (!d || !d->panel_supplies_deferred)
+		return 0;
+	dev_dbg(d->dev, "lp11-init: powering the panel with lanes at %#x", dsi_read(d, DSI_LANE_STATUS));
+	r = dsi_enable_panel_supplies(d);
+	if (!r)
+		d->panel_supplies_deferred = false;
+	return r;
+}
+
 static int dsi_disable_panel_supplies(qcom_dsi *d)
 {
 	while (d->panel_supplies_enabled) {
@@ -317,7 +331,12 @@ static void dsi_program_timing(qcom_dsi*d,const display_timing*m){
 	uint32_t va_start=m->vtotal-m->vsync_start;
 	uint32_t va_end=va_start+m->vdisplay;
 	dsi_program_compression(d);
-	dsi_write(d,DSI_HS_TIMER_CTRL,DSI_HS_TIMER_DEFAULT);
+	/*
+	 * Downstream dsi_ctrl_hw_cmn_setup_cmd_stream() programs 0x49c3c for
+	 * command mode, as Android reads it back; 0x3fd08 is its video-mode
+	 * value.
+	 */
+	dsi_write(d,DSI_HS_TIMER_CTRL,d->mode_flags&MIPI_DSI_MODE_VIDEO?DSI_HS_TIMER_DEFAULT:DSI_HS_TIMER_COMMAND);
 	if(d->mode_flags&MIPI_DSI_MODE_VIDEO){
 		dsi_write(d,DSI_ACTIVE_H,(ha_end<<16)|ha_start);
 		dsi_write(d,DSI_ACTIVE_V,(va_end<<16)|va_start);
@@ -356,7 +375,13 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 		dsi_write(d,DSI_VID_CFG0,value);
 		dsi_write(d,DSI_VID_CFG1,0);
 	}else{
-		dsi_write(d,DSI_CMD_CFG0,dsi_command_format(format));
+		/*
+		 * On a panel-rate link downstream SDE programs the panel's
+		 * qcom,mdss-dsi-bpp here even with DSC: a 10-bpc DSC panel (bpp
+		 * 30) reads back CMD_CFG0 DST_FORMAT 9 (RGB101010) on Android, not
+		 * 8. A transfer-time panel stays byte-packed.
+		 */
+		dsi_write(d,DSI_CMD_CFG0,dsi_command_format(dsi_panel_rate_link(d)?d->format:format));
 		value=d->downstream?((uint32_t)d->downstream_wr_mem_continue<<8)|d->downstream_wr_mem_start:0x3c2cU;
 		if(!d->downstream||d->downstream_insert_dcs_command)value|=BIT(16);
 		dsi_write(d,DSI_CMD_CFG1,value);
@@ -391,14 +416,22 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	value=dsi_read(d,DSI_INTR_CTRL)|DSI_IRQ_MASK_ERROR;
 	dsi_write(d,DSI_INTR_CTRL,value);
 	dsi_write(d,DSI_CLK_CTRL,DSI_CLK_ENABLE_ALL);
-	value=DSI_CTRL_CLOCK_LANE|DSI_CTRL_ENABLE|DSI_CTRL_ECC_CHECK|DSI_CTRL_CRC_CHECK;
+	/* Downstream SDE leaves receive ECC/CRC checking off (Android reads DSI_CTRL 0x1f5). */
+	value=DSI_CTRL_CLOCK_LANE|DSI_CTRL_ENABLE;
+	if(!d->downstream)value|=DSI_CTRL_ECC_CHECK|DSI_CTRL_CRC_CHECK;
 	value|=(DSI_CTRL_LANE0<<d->lanes)-DSI_CTRL_LANE0;
 	if(!(d->mode_flags&MIPI_DSI_MODE_VIDEO))value|=DSI_CTRL_COMMAND_MODE;
 	dsi_write(d,DSI_LANE_SWAP_CTRL,d->lane_swap);
 	force_clock_lane_hs = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS);
 	if(force_clock_lane_hs)
 		dsi_write(d,DSI_LANE_CTRL,(dsi_read(d,DSI_LANE_CTRL)&~DSI_LANE_HS_REQ_SEL_PHY)|DSI_LANE_FORCE_HS);
-	else dsi_write(d,DSI_LANE_CTRL,0);
+	/*
+	 * A panel-rate link on 6G v2.5+ with a non-continuous clock: the PHY
+	 * drives the clock lane HS request, as downstream SDE leaves it
+	 * (Android reads LANE_CTRL 0x01000000); 0 hands it to the controller.
+	 */
+	else dsi_write(d,DSI_LANE_CTRL,dsi_panel_rate_link(d)&&d->is_6g&&d->hw_version>=0x20050000U?
+		DSI_LANE_HS_REQ_SEL_PHY:0);
 	dsi_write(d,DSI_CTRL,value);
 	if(d->cphy&&d->length>=DSI_CPHY_MODE_CTRL+sizeof(uint32_t))dsi_write(d,DSI_CPHY_MODE_CTRL,1);
 }
@@ -420,7 +453,15 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 	r = dsi_enable_supplies(d);
 	if (r)
 		return r;
-	r = dsi_enable_panel_supplies(d);
+	/*
+	 * As downstream dsi_panel_pre_prepare()/dsi_panel_prepare(): a panel with
+	 * qcom,mdss-dsi-lp11-init is powered only once the host drives LP-11.
+	 * Powering it while the lanes float (PHY still off) leaves its receiver
+	 * in a state the reset pin does not clear: no TE, lane 0 contention.
+	 */
+	d->panel_supplies_deferred = d->downstream && !adopt &&
+		dsi_property_present(&d->downstream_panel, "qcom,mdss-dsi-lp11-init");
+	r = d->panel_supplies_deferred ? 0 : dsi_enable_panel_supplies(d);
 	if (r)
 		return r;
 	if (d->downstream && !adopt) {
@@ -577,7 +618,7 @@ bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode)
 	       dsi_firmware_value_valid(d, "command stream total", dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL),
 		(mode->vdisplay << 16) | width) &&
 	       dsi_firmware_value_valid(d, "command format", dsi_read(d, DSI_CMD_CFG0) & 0xfU,
-		dsi_command_format(d->dsc ? MIPI_DSI_FMT_RGB888 : d->format));
+		dsi_command_format(d->dsc && !dsi_panel_rate_link(d) ? MIPI_DSI_FMT_RGB888 : d->format));
 }
 
 static void dsi_dump_firmware(qcom_dsi *d, const display_timing *mode)

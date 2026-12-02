@@ -48,6 +48,11 @@ unsigned dsi_command_format(uint32_t format){
 	}
 }
 
+bool dsi_panel_rate_link(const qcom_dsi *d)
+{
+	return d->downstream && !d->downstream_transfer_time_us && d->downstream_clockrate;
+}
+
 bool dsi_wide_bus_enabled(const qcom_dsi *d)
 {
 	return d && d->dsc && d->is_6g && d->hw_version >= DSI_6G_VERSION_2_5;
@@ -56,9 +61,24 @@ bool dsi_wide_bus_enabled(const qcom_dsi *d)
 static int dsi_calculate_command_rates(qcom_dsi *host, const display_timing *mode)
 {
 	uint64_t line, minimum, lane, frame, value, pixel_rate, src_rate, byte_rate;
-	unsigned int bpp = host->dsc ? 24U : dsi_format_bpp(host->format);
+	/*
+	 * A panel-rate link keeps its bpp on the wire (CMD_CFG0 follows it), so
+	 * the pixel clock is lane rate * lanes / bpp, as Android sets it (1.384
+	 * Gbps x 4 / 30 = 184.5 MHz on a 10-bpc DSC panel); a transfer-time
+	 * panel keeps the vendor's 24bpp ratio.
+	 */
+	unsigned int bpp = host->dsc && !dsi_panel_rate_link(host) ? 24U : dsi_format_bpp(host->format);
 	unsigned int refresh = host->downstream_refresh_rate;
 
+	if (!host->downstream_transfer_time_us && host->downstream_clockrate) {
+		/*
+		 * No transfer time: downstream drives the link at the panel's
+		 * qcom,mdss-dsi-panel-clockrate, which its PHY timings are tuned
+		 * for (1.384 Gbps gives Android's 173 MHz byte clock).
+		 */
+		lane = host->downstream_clockrate;
+		goto rates;
+	}
 	if (!refresh || !mode->vdisplay || !mode->hdisplay || !host->lanes ||
 	    !host->downstream_transfer_time_us)
 		return EINVAL;
@@ -96,6 +116,15 @@ static int dsi_calculate_command_rates(qcom_dsi *host, const display_timing *mod
 	if (__builtin_mul_overflow(minimum, frame, &value))
 		return EOVERFLOW;
 	lane = value / host->downstream_transfer_time_us;
+	/*
+	 * The panel's PHY timings are fixed for its declared lane rate; follow
+	 * it when it also covers the transfer time, as the downstream driver.
+	 */
+	if (host->downstream_clockrate && host->downstream_clockrate >= lane)
+		lane = host->downstream_clockrate;
+rates:
+	if (!host->lanes || !bpp)
+		return EINVAL;
 	if (__builtin_mul_overflow(lane, 15U, &value))
 		return EOVERFLOW;
 	if (lane > 5000000000ULL || value < 300000000ULL)
@@ -132,7 +161,7 @@ int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode){
 	unsigned bpp=dsi_format_bpp(d->format);
 	if(unlikely(!mode||!bpp||!d->lanes))return EINVAL;
 	if (d->downstream && !d->cphy && !(d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
-	    d->downstream_transfer_time_us)
+	    (d->downstream_transfer_time_us || d->downstream_clockrate))
 		return dsi_calculate_command_rates(d, mode);
 	if (__builtin_mul_overflow((uint64_t)mode->clock_khz, 1000U,
 				   &pixel))

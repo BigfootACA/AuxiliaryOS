@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<string.h>
+#include<sys/types.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
@@ -20,6 +21,7 @@
 
 #define SPLASH_LABEL "cont_splash_region"
 #define SPLASH_SELECTION "msm_drm.dsi_display0="
+#define SPLASH_DISABLE "display_no_firmware_fb"
 #define SPLASH_TREE_SIZE 1024U
 #define SPLASH_BYTES_PER_PIXEL 4U
 
@@ -37,6 +39,11 @@ static bool splash_region(fdt tree,uint64_t*base,uint64_t*size){
 	int parent=fdt_path_offset(tree,"/reserved-memory"),node,address_cells,size_cells,length;
 	const char*label;
 	const fdt32_t*reg;
+	/*
+	 * Entered from a running OS (kexec) rather than the bootloader: the
+	 * splash region is stale and nothing scans out, so start cold.
+	 */
+	if(cmdline_lookup(SPLASH_DISABLE)>=0)return false;
 	if(parent<0)return false;
 	address_cells=fdt_address_cells(tree,parent);
 	size_cells=fdt_size_cells(tree,parent);

@@ -155,6 +155,7 @@
 #define DSI_CLK_ENABLE_ALL             (BIT(0)|BIT(1)|BIT(2)|BIT(3)|BIT(4)|BIT(5)|BIT(9))
 #define DSI_CLK_DYNAMIC_FORCE_ON       (DSI_CLK_ENABLE_ALL|BIT(8)|BIT(11)|BIT(21))
 #define DSI_HS_TIMER_DEFAULT           0x3fd08U
+#define DSI_HS_TIMER_COMMAND           0x49c3cU
 #define DSI_LANE_FORCE_HS              BIT(28)
 #define DSI_LANE_HS_REQ_SEL_PHY        BIT(24)
 #define DSI_RDBK_CLEAR                 BIT(0)
@@ -287,12 +288,16 @@ typedef struct qcom_dsi{
 	uint64_t esc_rate;
 	uint32_t downstream_transfer_time_us;
 	uint32_t downstream_refresh_rate;
+	/* Lane bit rate the timing's PHY timings were generated for, 0 if absent. */
+	uint32_t downstream_clockrate;
 	unsigned clock_count;
 	unsigned clocks_enabled;
 	unsigned supply_count;
 	unsigned supplies_enabled;
 	unsigned panel_supply_count;
 	unsigned panel_supplies_enabled;
+	/* lp11-init panels: rails wait until the link idles in LP-11. */
+	bool panel_supplies_deferred;
 	unsigned irq;
 	unsigned lanes;
 	unsigned max_data_lanes;
@@ -395,6 +400,13 @@ extern unsigned dsi_video_format(uint32_t format);
 extern unsigned dsi_command_format(uint32_t format);
 extern bool dsi_wide_bus_enabled(const qcom_dsi *d);
 extern uint32_t dsi_timing_hdisplay(const qcom_dsi *d, const display_timing *mode);
+/*
+ * A downstream panel that gives no transfer time but a declared link rate.
+ * Android programs such a command link from the panel itself (its bpp on
+ * the wire, the PHY driving the clock lane HS request); a panel with a
+ * transfer time keeps the vendor's 24bpp, byte-packed setup.
+ */
+extern bool dsi_panel_rate_link(const qcom_dsi *d);
 extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
 extern void dsi_output_kick(qcom_dsi*d);
@@ -413,6 +425,7 @@ extern int dsi_downstream_panel_adopt(qcom_dsi*d);
 extern int dsi_downstream_get_modes(qcom_dsi*d,display_timing*modes,size_t capacity);
 extern int dsi_downstream_panel_quiesce(qcom_dsi*d);
 extern int dsi_downstream_panel_prepare(qcom_dsi*d);
+extern int dsi_enable_deferred_panel_supplies(qcom_dsi*d);
 extern int dsi_downstream_panel_enable(qcom_dsi*d);
 extern int dsi_downstream_panel_disable(qcom_dsi*d);
 extern int dsi_downstream_panel_unprepare(qcom_dsi*d);

@@ -326,6 +326,9 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	if((r=dsi_read_optional_u32(&(of_node){.fdt=panel->fdt,.node=node},
 		"qcom,mdss-mdp-transfer-time-us",&d->downstream_transfer_time_us))!=0)return r;
 	d->downstream_refresh_rate=refresh;
+	d->downstream_clockrate=0;
+	if((r=dsi_read_optional_u32(&(of_node){.fdt=panel->fdt,.node=node},
+		"qcom,mdss-dsi-panel-clockrate",&d->downstream_clockrate))!=0)return r;
 	d->downstream_mode=(display_timing){
 		.hdisplay=width,
 		.hsync_start=width+hfront,

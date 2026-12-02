@@ -205,6 +205,8 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 	if((r=dsi_downstream_backlight_init(d))!=0)return r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
+	/* lp11-init: the rails come up only now that the host drives LP-11 */
+	if((r=dsi_enable_deferred_panel_supplies(d))!=0)goto fail;
 	dev_dbg(d->dev,"starting panel reset sequence");
 	if((r=dsi_downstream_reset(d))!=0)goto fail;
 	if((r=dsi_downstream_set_mode(d))!=0)goto fail;

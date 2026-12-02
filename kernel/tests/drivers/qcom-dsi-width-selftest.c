@@ -409,6 +409,35 @@ static void width_clock_mode(struct width_fixture *fixture)
 	}
 }
 
+/*
+ * A downstream DSC command panel with a declared link rate and no transfer
+ * time. Android programs it from the panel: the 10-bpc panel's bpp on the
+ * wire (CMD_CFG0 DST_FORMAT 9), pixel clock lane rate * lanes / 30, and the
+ * PHY driving the clock lane HS request (LANE_CTRL 0x01000000).
+ */
+static void width_panel_rate(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+
+	width_configure(f, 10, false);
+	d->downstream = true;
+	d->downstream_clockrate = 1384000000;
+	dsi_reprogram_controller(d);
+	check((dsi_read(d, DSI_CMD_CFG0) & 0xfU) == dsi_command_format(MIPI_DSI_FMT_RGB101010),
+	      "a panel-rate command link keeps the panel's bpp on the wire");
+	check(dsi_firmware_mode_valid(d, &d->timing),
+	      "adopt a panel-rate command link at the panel's bpp");
+	check(width_request_rates(f, 184533333, 173000000, 1384000000, 691999998, 173000000),
+	      "a panel-rate command link clocks its pixels at the panel's bpp");
+	d->mode_flags |= MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi_reprogram_controller(d);
+	check(dsi_read(d, DSI_LANE_CTRL) == DSI_LANE_HS_REQ_SEL_PHY,
+	      "a panel-rate noncontinuous clock leaves the HS request to the PHY");
+	d->mode_flags &= ~MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	d->downstream = false;
+	d->downstream_clockrate = 0;
+}
+
 static void width_bonded(struct width_fixture *f)
 {
 	qcom_dsi *d = &f->host;
@@ -640,6 +669,7 @@ static int qcom_dsi_width_selftest(void)
 		width_clock_lane(f);
 		width_transitions(f);
 		width_clock_mode(f);
+		width_panel_rate(f);
 		width_bonded(f);
 		width_piano(f);
 	}

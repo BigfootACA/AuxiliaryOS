@@ -63,7 +63,20 @@ static bool dsi_nonfatal_fifo_event(const qcom_dsi_error_snapshot*error){
  * command's result follows its own DMA completion.
  */
 static void dsi_command_view(qcom_dsi*d,const qcom_dsi_error_snapshot*error,qcom_dsi_error_snapshot*command){
+	static unsigned phy_reports;
 	*command=*error;
+	/*
+	 * As Linux dsi_err_worker(): DLN0 PHY errors (escape, sync, control, LP
+	 * contention) are cleared and reported, never a command failure. The
+	 * result follows the DMA completion and the ACK and timeout status.
+	 */
+	if(command->phy){
+		if(phy_reports<8){
+			phy_reports++;
+			dev_warn(d->dev,"DLN0 PHY error %#x during a command",command->phy);
+		}
+		command->phy=0;
+	}
 	if(!d->streaming||!(error->fifo&DSI_FIFO_VIDEO_PATH_MASK))return;
 	command->fifo&=~DSI_FIFO_VIDEO_PATH_MASK;
 	__atomic_store_n(&d->video_fifo_status,error->fifo,__ATOMIC_RELAXED);

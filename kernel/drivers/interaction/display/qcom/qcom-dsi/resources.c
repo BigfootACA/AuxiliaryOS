@@ -14,6 +14,7 @@
 #include<kernel/soc/iommu.h>
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
+#include<kernel/power/qcom-supply-entries.h>
 
 static const char*const dsi_supply_candidates[]={
 	"vdd",
@@ -87,15 +88,34 @@ static int dsi_detect_phy_mode(qcom_dsi*d){
 	return 0;
 }
 
-static int dsi_get_clocks_from_node(qcom_dsi*d,of_node*node){
+/*
+ * The downstream display node lists the PLL outputs of both PHYs plus the
+ * esync RCG; a single-link controller must not enable the other PHY's PLL,
+ * which stays unpowered after a cold start.
+ */
+static bool dsi_skip_display_clock(qcom_dsi*d,const char*name){
+	size_t length=strlen(name);
+	if(!strcmp(name,"esync_clk_rcg"))return true;
+	if(strncmp(name,"pll_",4)||!length)return false;
+	if(name[length-1]<'0'||name[length-1]>'9')return false;
+	if(d->bonded)return false;
+	return (unsigned)(name[length-1]-'0')!=d->downstream_controller_index;
+}
+
+static int dsi_get_clocks_from_node(qcom_dsi*d,of_node*node,bool display){
 	unsigned base=d->clock_count;
 	int count=of_count_string(node,"clock-names");
 	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
 	if((unsigned)count>ARRAY_SIZE(d->clocks)-base)return E2BIG;
 	for(int i=0;i<count;i++){
-		unsigned index=base+(unsigned)i;
+		unsigned index=d->clock_count;
 		d->clock_names[index]=of_read_string_index(node,"clock-names",i,NULL);
 		if(!d->clock_names[index])return EINVAL;
+		if(display&&dsi_skip_display_clock(d,d->clock_names[index])){
+			free(d->clock_names[index]);
+			d->clock_names[index]=NULL;
+			continue;
+		}
 		d->clocks[index]=clk_get_index_from_node(d->dev,node,(unsigned)i);
 		if(!d->clocks[index]){
 			int r=errno?:EPROBE_DEFER;
@@ -111,9 +131,9 @@ static int dsi_get_clocks_from_node(qcom_dsi*d,of_node*node){
 
 static int dsi_get_clocks(qcom_dsi*d){
 	int r;
-	if((r=dsi_get_clocks_from_node(d,&d->dev->of))!=0)return r;
+	if((r=dsi_get_clocks_from_node(d,&d->dev->of,false))!=0)return r;
 	if(d->downstream&&d->downstream_active)
-		return dsi_get_clocks_from_node(d,&d->downstream_display);
+		return dsi_get_clocks_from_node(d,&d->downstream_display,true);
 	return 0;
 }
 
@@ -159,6 +179,8 @@ static int dsi_get_supplies(qcom_dsi*d){
 		d->supply_names[d->supply_count]=dsi_supply_candidates[i];
 		d->supply_loads[d->supply_count]=dsi_supply_load(d,dsi_supply_candidates[i]);
 		d->supply_count++;
+		r=qcom_supply_entry_set_voltage(d->dev,"qcom,ctrl-supply-entries",dsi_supply_candidates[i],d->supplies[d->supply_count-1U]);
+		if(r&&r!=ENOTSUP)return r;
 		if(d->supply_loads[d->supply_count-1U]>0){
 			r=regulator_set_load(d->supplies[d->supply_count-1U],d->supply_loads[d->supply_count-1U]);
 			if(r&&r!=ENOTSUP)return r;
