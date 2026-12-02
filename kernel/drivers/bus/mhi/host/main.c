@@ -77,6 +77,7 @@ int mhi_prepare_for_transfer(mhi_controller*c,unsigned channel,mhi_xfer_cb cb){
 	ring->wp=mhi_next(ring,ring->wp);
 	ctx=h->cmd_ctxt.buf;
 	ctx->wp=htole64(mhi_ring_ptr(ring,ring->wp));
+	dev_debug(c->cntrl_dev,"MHI start channel %u queued (ee %u state %u)",channel,h->ee,h->state);
 	if((r=mhi_write_db(c,CRDB,mhi_ring_ptr(ring,ring->wp))))mhi_fail(h,r);
 out:
 	mutex_unlock(&h->lock);
@@ -197,6 +198,9 @@ static int mhi_process_event(mhi_controller*c,unsigned ring,const mhi_ring_eleme
 	mhi_host*h=c->host;
 	unsigned type=(le32toh(event->dword[1])>>16)&0xff;
 	unsigned value=le32toh(event->dword[0])>>24;
+	if(type!=MHI_PKT_TYPE_TX_EVENT)
+		dev_debug(c->cntrl_dev,"MHI event ring %u type %#x value %u (ee %u state %u)",
+			ring,type,value,h->ee,h->state);
 	switch(type){
 		case MHI_PKT_TYPE_STATE_CHANGE_EVENT:
 			if(value==MHI_STATE_SYS_ERR)return EIO;
