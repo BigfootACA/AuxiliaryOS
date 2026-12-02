@@ -15,6 +15,7 @@ static dyndbg_site dyndbg_test_site cdecl_attr(section(".dyndbg"),used,
 	.module="dyndbg-selftest",.file="kernel/tests/kernel/dyndbg-selftest.c",
 	.function="dyndbg_test",.line=123,.format="dyndbg test format",.flags=0,
 };
+static char dyndbg_saved_cmdline[8192];
 
 static void dyndbg_emit_probe(void){
 	log_debug("dyndbg-disabled-overhead-probe");
@@ -78,7 +79,6 @@ out:
 }
 
 static int dyndbg_selftest(void){
-	char saved_cmdline[8192];
 	log_level saved=log_level_get();
 	unsigned original=__atomic_load_n(&dyndbg_test_site.flags,__ATOMIC_ACQUIRE);
 	size_t changed=0;
@@ -90,13 +90,13 @@ static int dyndbg_selftest(void){
 	if(!r&&(dyndbg_apply("file *dyndbg-selftest.c +x",0,&changed)!=EINVAL||
 		!dyndbg_site_enabled(&dyndbg_test_site)))r=EIO;
 	if(!r&&dyndbg_apply("line 124-123 +p",0,&changed)!=EINVAL)r=EIO;
-	cmdline_copy(saved_cmdline,sizeof(saved_cmdline));
+	cmdline_copy(dyndbg_saved_cmdline,sizeof(dyndbg_saved_cmdline));
 	cmdline_set("dyndbg=\"file *dyndbg-selftest.c line 123 =p\"",0);
 	dyndbg_cmdline_apply();
 	if(!r&&(!dyndbg_site_enabled(&dyndbg_test_site)||
 		__atomic_load_n(&dyndbg_test_site.flags,__ATOMIC_ACQUIRE)!=
 		(DYNDBG_PRINT|DYNDBG_EXPLICIT)))r=EIO;
-	cmdline_set(saved_cmdline,0);
+	cmdline_set(dyndbg_saved_cmdline,0);
 	if(!r&&dyndbg_apply("file *dyndbg-selftest.c -p",0,&changed))r=EIO;
 	if(!r&&dyndbg_site_enabled(&dyndbg_test_site))r=EIO;
 	if(!r&&dyndbg_apply("file *dyndbg-selftest.c +p",0,&changed))r=EIO;
