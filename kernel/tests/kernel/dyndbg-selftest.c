@@ -2,6 +2,7 @@
 #define TAG "dyndbg-selftest"
 #include <defines.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/dyndbg.h>
