@@ -155,8 +155,11 @@ struct ieee80211_hw*mac80211_hwsim_create(const uint8_t addr[6]){
 }
 
 void mac80211_hwsim_destroy(struct ieee80211_hw*hw){
+	struct hwsim_radio *r;
 	if(!hw)return;
-	if(hw->wiphy->radio)rfkill_unregister(hw->wiphy->radio);
+	/* A selftest may temporarily replace wiphy->radio with its own object. */
+	r = hw->priv;
+	(void)rfkill_unregister(&r->rfkill);
 	ieee80211_unregister_hw(hw);
 	hwsim_remove(hw->priv);
 	ieee80211_free_hw(hw);
