@@ -111,15 +111,52 @@ fail:
 	return -1;
 }
 
+/* ListPage rows carry the object path apart from the member name. */
+static int merge_page(char***list,size_t*used,ipcbus_view rows,const char*prefix){
+	size_t length=strlen(prefix);
+	for(size_t i=0;i<ipcbus_view_count(rows);i++){
+		const char*path=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(rows,i),"path"),NULL);
+		size_t j=0;
+		if(!path||strlen(path)<=length||strncmp(path,prefix,length)||path[length]!='/')continue;
+		while(j<*used&&strcmp((*list)[j],path))j++;
+		if(j<*used)continue;
+		char*copy=strdup(path);
+		char**next=copy?realloc(*list,(*used+1)*sizeof(**list)):NULL;
+		if(!next){free(copy);return -1;}
+		*list=next;
+		(*list)[(*used)++]=copy;
+	}
+	return 0;
+}
+
+/* Paged like busctl: a single List fails once the subtree outgrows one message. */
 int ktool_ipcbus_paths(int bus,const char*prefix,char***paths,size_t*count){
-	ipcbus_result result={0};
-	int r,saved;
-	if(ipcbus_list(bus,prefix,&result)<0)return -1;
-	r=ktool_ipcbus_listing_paths(result.value,prefix,paths,count);
+	ipcbus_list_cursor cursor={0};
+	char**list=NULL;
+	size_t used=0;
+	int saved;
+	if(!paths||!count)return errno=EINVAL,-1;
+	do{
+		ipcbus_result result={0};
+		if(ipcbus_list_page(bus,prefix,&cursor,&result)<0)goto fail;
+		if(result.status<0){
+			ipcbus_result_release(bus,&result);
+			errno=-result.status;
+			goto fail;
+		}
+		int r=merge_page(&list,&used,result.value,prefix);
+		saved=errno;
+		ipcbus_result_release(bus,&result);
+		if(r<0){errno=saved;goto fail;}
+	}while(!cursor.done);
+	qsort(list,used,sizeof(*list),compare_paths);
+	*paths=list,*count=used;
+	return 0;
+fail:
 	saved=errno;
-	ipcbus_result_release(bus,&result);
+	ktool_ipcbus_free_paths(list,used);
 	errno=saved;
-	return r;
+	return -1;
 }
 
 void ktool_ipcbus_free_paths(char**paths,size_t count){

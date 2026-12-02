@@ -8927,6 +8927,42 @@ static void test_ktool_ipcbus_listing(void){
 	ipcbus_writer_fini(&w);
 }
 
+/* Few enough for the descriptor table, with names long enough to outgrow a message. */
+#define KTEST_PAGED_OBJECTS 400U
+#define KTEST_PAGED_NAME "/test/ktool-pages/object%04u-" \
+	"padding-padding-padding-padding-padding-padding-padding-padding-" \
+	"padding-padding-padding-padding-padding-padding-padding-padding"
+
+/* A subtree too big for one List message is still listed in full, page by page. */
+static void test_ktool_ipcbus_paged(void){
+	ipcbus_result single={0};
+	ipcbus_value*value=ipcbus_value_int(1);
+	char path[IPCBUS_PATH_MAX],last[IPCBUS_PATH_MAX],**paths=NULL;
+	size_t count=0;
+	bool made=value!=NULL;
+	int bus=ipcbus_create();
+	check(bus>=0&&value,"open a bus for a large listing");
+	if(bus<0||!value)goto out;
+	for(unsigned i=0;made&&i<KTEST_PAGED_OBJECTS;i++){
+		snprintf(path,sizeof(path),KTEST_PAGED_NAME,i);
+		made=ipcbus_create_property(bus,path,"Value",0,value,NULL,NULL)>=0;
+	}
+	snprintf(last,sizeof(last),KTEST_PAGED_NAME,KTEST_PAGED_OBJECTS-1);
+	check(made,"publish a subtree of many objects");
+	if(!made)goto out;
+	check(ipcbus_list(bus,"/test/ktool-pages",&single)<0,
+		"one List message cannot hold the whole subtree");
+	if(single.value.at)ipcbus_result_release(bus,&single);
+	check(!ktool_ipcbus_paths(bus,"/test/ktool-pages",&paths,&count)&&
+		count==KTEST_PAGED_OBJECTS&&!strncmp(paths[0],"/test/ktool-pages/object0000-",29)&&
+		!strcmp(paths[count-1],last),
+		"ktools list every object of a subtree that takes several pages");
+	ktool_ipcbus_free_paths(paths,count);
+out:
+	ipcbus_value_free(value);
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
 static void test_ktools_block_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/ktools-block; mkdir -p /tmp/ktools-block/dev || exit 1; "
@@ -13702,6 +13738,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_gpio_dev);
 	RUN_TEST(test_ktools_block_applets);
 	RUN_TEST(test_ktool_ipcbus_listing);
+	RUN_TEST(test_ktool_ipcbus_paged);
 	RUN_TEST(test_ktools_sysfs_status);
 	RUN_TEST(test_ktools_sysfs_errors);
 	RUN_TEST(test_ktools_sysfs_write_permission);
