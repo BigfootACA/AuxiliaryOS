@@ -538,6 +538,23 @@ the load only. Logs and tools: `agents/qcs7790/y700-kexec/`.
 The SMMU handoff works: apps-smmu kept 95 firmware stream maps, kgsl 4. UFS
 read-only discovery works on the first kexec boot.
 
+**USB** (P20–P26, `-R`):
+
+- The kernel must be built with `CONFIG_PHY_NXP_EUSB2`, which
+  `configs/qcs8750_defconfig` now sets. The tablet's eUSB2 PHY gets its
+  repeater from an NXP part on a shared GENI I2C bus. Without that driver
+  the PHY, and with it dwc3, stays deferred with no other sign.
+- dwc3's `memory-region` reserves IOVA below 0x90000000 and from 0xf0000000
+  up. Identity-mapped coherent and bulk buffers outside that window must take
+  a translated address: "dma: avoid reserved IOVAs in coherent allocations"
+  and the dwc3 bounce series.
+- Open: fbdev's 23 MB framebuffer on the DSI controller, which has no
+  IOMMU, needs a contiguous run below 4 GB with 32 MB alignment. Whether
+  Android's low free blocks hold one varies by run ("display client attach
+  failed: ENOMEM"). The console and window server do not depend on it.
+- P26: AuxOS enumerates as its composite gadget, `adb shell` works from the
+  host whose key is in the initramfs (`ADB_KEYS=`), and the desktop is up.
+
 ### 6.4 Revision 4 on the handheld (2026-12-02)
 
 This handheld keeps no DDR across any reset, so it has no RAM log channel:
