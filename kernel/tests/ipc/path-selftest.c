@@ -36,6 +36,13 @@ static int path_selftest(void){
 	ipcbus_entry*entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)){
 		spinlock_lock(&ipcbus_ns_lock);
+		ipcbus_conn*saved_lease=entry->security->lease;
+		entry->security->lease=NULL;
+		spinlock_unlock(&ipcbus_ns_lock);
+		check(ipcbus_path_claim(owner,path)==ECONNRESET,
+			"publication rejects a missing path lease");
+		spinlock_lock(&ipcbus_ns_lock);
+		entry->security->lease=saved_lease;
 		entry->security->owner_generation--;
 		spinlock_unlock(&ipcbus_ns_lock);
 		check(ipcbus_path_claim(owner,path)==EACCES,"publication checks the bound generation");

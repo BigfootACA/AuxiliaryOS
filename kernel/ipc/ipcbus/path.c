@@ -220,6 +220,7 @@ static int authorize(ipcbus_path_security*security,ipcbus_conn*connection,task*c
 	if(__atomic_load_n(&connection->closed,__ATOMIC_ACQUIRE))return ECONNRESET;
 	if(!caller||caller->aux_role!=AUX_ROLE_SERVICE||strcmp(caller->aux_role_unit,security->unit))return EACCES;
 	if(security->owner!=connection||security->owner_generation!=security->generation)return EACCES;
+	if(!security->lease)return ECONNRESET;
 	if(__atomic_load_n(&security->lease->closed,__ATOMIC_ACQUIRE)||
 		__atomic_load_n(&security->manager->closed,__ATOMIC_ACQUIRE))return ECONNRESET;
 	return 0;
