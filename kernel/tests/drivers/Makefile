@@ -305,6 +305,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_DISPLAY_PANEL_NOVATEK_NT36532),$(O)
 target-kernel-tests-drivers += $(if $(CONFIG_DISPLAY_PANEL_NOVATEK_NT36532),$(O)/kernel/tests/drivers/novatek-firmware-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-cleanup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ktz8866-cleanup-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lcd-bias-backlight-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-display-descriptor-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdp-format-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-scanout-selftest.c.o

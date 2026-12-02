@@ -1,0 +1,300 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Downstream LCD bias and backlight nodes ("bias", "i2c-backlight") name no
+ * chip: the vendor display driver tells its candidates apart by an id. On an
+ * I2C register model, the chip with the expected id binds and is programmed,
+ * any other chip at such a node is left unbound and unwritten.
+ */
+#define TAG "lcd-bias-backlight-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/i2c.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/power/regulator.h>
+#include<kernel/interaction/display/backlight.h>
+#include<kernel/tests/selftest.h>
+
+#define CHIPS 4U
+#define BIAS 0U
+#define OTHER_BIAS 1U
+#define BACKLIGHT 2U
+#define OTHER_BACKLIGHT 3U
+
+static const uint16_t chip_addrs[CHIPS]={0x3e,0x3f,0x76,0x11};
+static const char*const chip_names[CHIPS]={"bias@3e","bias@3f","bl@76","bl@11"};
+static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","i2c-backlight"};
+
+/* Pin state events share the write log under this chip number. */
+#define PINS 0xffU
+#define PIN_ENP_ACTIVE 0U
+#define PIN_ENN_ACTIVE 1U
+static const char*const pin_states[]={"enp_active","enn_active","enp_sleep","enn_sleep"};
+
+typedef struct write_entry{
+	uint8_t chip;
+	uint8_t reg;
+	uint8_t val;
+}write_entry;
+
+typedef struct bias_fixture{
+	uint32_t storage[1024];
+	fdt tree;
+	i2c_adapter adapter;
+	device bus_dev;
+	device pins_dev;
+	pinctrl_dev*pins;
+	i2c_client clients[CHIPS];
+	uint8_t regs[CHIPS][256];
+	uint8_t positions[CHIPS];
+	write_entry log[64];
+	unsigned logged;
+}bias_fixture;
+
+static unsigned passed,failed;
+
+static void check(bool good,const char*message){
+	if(good)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",message);
+	}
+}
+
+static int model_chip(uint16_t addr){
+	for(unsigned i=0;i<CHIPS;i++)
+		if(chip_addrs[i]==addr)return (int)i;
+	return -1;
+}
+
+static int model_transfer(i2c_adapter*adapter,i2c_msg*messages,int count,int*done){
+	bias_fixture*f=adapter->algo_data;
+	*done=0;
+	for(int i=0;i<count;i++){
+		i2c_msg*m=&messages[i];
+		int chip=model_chip(m->addr);
+		if(chip<0)return ENXIO;
+		if(m->flags&I2C_M_RD){
+			for(unsigned j=0;j<m->len;j++)
+				m->buf[j]=f->regs[chip][f->positions[chip]++];
+			continue;
+		}
+		if(!m->len)continue;
+		f->positions[chip]=m->buf[0];
+		for(unsigned j=1;j<m->len;j++){
+			uint8_t reg=f->positions[chip]++;
+			f->regs[chip][reg]=m->buf[j];
+			if(f->logged<ARRAY_SIZE(f->log))
+				f->log[f->logged++]=(write_entry){(uint8_t)chip,reg,m->buf[j]};
+		}
+	}
+	*done=count;
+	return 0;
+}
+
+static uint32_t model_functions(i2c_adapter*adapter){
+	(void)adapter;
+	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_BYTE_DATA;
+}
+
+static const i2c_algorithm model_ops={
+	.master_xfer=model_transfer,
+	.functionality=model_functions,
+};
+
+static int pin_state_apply(pinctrl_dev*pins,of_node*node){
+	bias_fixture*f=pinctrl_get_drvdata(pins);
+	uint32_t id;
+	int r=of_read_u32(node,"test-state",&id);
+	if(r)return r;
+	if(f->logged<ARRAY_SIZE(f->log))
+		f->log[f->logged++]=(write_entry){PINS,(uint8_t)id,0};
+	return 0;
+}
+
+static const pinctrl_ops pin_ops={.dt_node_apply=pin_state_apply};
+static const pinctrl_desc pin_desc={.name="lcd-bias-model-pins",.ops=&pin_ops};
+
+/* The enp/enn states a downstream bias names, as children of a pin controller. */
+static int pins_build(fdt tree,const char*name,uint32_t first_phandle){
+	int pins=fdt_add_subnode(tree,0,name);
+	if(pins<0)return EIO;
+	for(unsigned i=0;i<ARRAY_SIZE(pin_states);i++){
+		int state=fdt_add_subnode(tree,pins,pin_states[i]);
+		if(state<0||fdt_setprop_u32(tree,state,"phandle",first_phandle+i))return EIO;
+		if(fdt_setprop_u32(tree,state,"test-state",i))return EIO;
+	}
+	return 0;
+}
+
+static int name_pin_states(fdt tree,int node,uint32_t first_phandle){
+	const char names[]="enp_active\0enn_active\0enp_sleep\0enn_sleep";
+	if(fdt_setprop(tree,node,"pinctrl-names",names,sizeof(names)))return EIO;
+	for(unsigned i=0;i<ARRAY_SIZE(pin_states);i++){
+		char property[16];
+		snprintf(property,sizeof(property),"pinctrl-%u",i);
+		if(fdt_setprop_u32(tree,node,property,first_phandle+i))return EIO;
+	}
+	return 0;
+}
+
+static unsigned writes_to(bias_fixture*f,unsigned chip){
+	unsigned count=0;
+	for(unsigned i=0;i<f->logged;i++)
+		if(f->log[i].chip==chip)count++;
+	return count;
+}
+
+static int fixture_init(bias_fixture*f){
+	int bus;
+	int node;
+	int r;
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))return EIO;
+	/*
+	 * Root nodes first: libfdt adds a subnode ahead of its siblings, so a
+	 * root node added after /bus would move it under the cached offset.
+	 */
+	if(pins_build(f->tree,"pins",10))return EIO;
+	bus=fdt_add_subnode(f->tree,0,"bus");
+	if(bus<0)return EIO;
+	for(unsigned i=0;i<CHIPS;i++){
+		node=fdt_add_subnode(f->tree,bus,chip_names[i]);
+		if(node<0||fdt_setprop_string(f->tree,node,"compatible",chip_compatibles[i]))return EIO;
+		if(fdt_setprop_u32(f->tree,node,"reg",chip_addrs[i]))return EIO;
+		if(strcmp(chip_compatibles[i],"bias"))continue;
+		if(name_pin_states(f->tree,node,10))return EIO;
+	}
+	f->regs[BIAS][0x04]=0x01;
+	f->regs[OTHER_BIAS][0x04]=0x02;
+	f->regs[OTHER_BIAS][0x02]=0xf1;
+	f->regs[BACKLIGHT][0x11]=0x07;
+	f->regs[OTHER_BACKLIGHT][0x11]=0x20;
+	f->regs[OTHER_BACKLIGHT][0x01]=0x20;
+	f->adapter=(i2c_adapter){.nr=-1,.algo=&model_ops,.algo_data=f,.dev=&f->bus_dev};
+	strlcpy(f->adapter.name,"lcd-bias-model-i2c",sizeof(f->adapter.name));
+	r=i2c_add_adapter(&f->adapter);
+	if(r)return r;
+	f->pins_dev=(device){.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pins")}};
+	strlcpy(f->pins_dev.id,"lcd-bias-model-pins",sizeof(f->pins_dev.id));
+	f->pins=pinctrl_register_node(&pin_desc,&f->pins_dev,f,&f->pins_dev.of);
+	if(!f->pins)return errno?:EIO;
+	for(unsigned i=0;i<CHIPS;i++){
+		i2c_client*client=&f->clients[i];
+		char path[32];
+		snprintf(path,sizeof(path),"/bus/%s",chip_names[i]);
+		client->adapter=&f->adapter;
+		client->addr=chip_addrs[i];
+		client->of_node=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,path)};
+		snprintf(client->name,sizeof(client->name),"lcd-bias-model%u",i);
+		r=i2c_register_client(client);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static bool output_on(bias_fixture*f,const char*output){
+	char name[48];
+	regulator*rail;
+	bool on;
+	snprintf(name,sizeof(name),"aw37503-%d-3e-%s",f->adapter.nr,output);
+	rail=regulator_get(NULL,name);
+	if(!rail)return false;
+	on=regulator_is_enabled(rail)>0;
+	regulator_put(rail);
+	return on;
+}
+
+static void bias_cases(bias_fixture*f){
+	static const write_entry table[]={
+		{BIAS,0x00,0x15},{BIAS,0x01,0x12},{BIAS,0x03,0x43},{BIAS,0x04,0x09},
+	};
+	unsigned at=0;
+	bool ordered=true;
+	check(f->clients[BIAS].driver!=NULL,"a downstream bias whose id field matches binds");
+	for(unsigned i=0;i<f->logged&&at<ARRAY_SIZE(table);i++){
+		if(f->log[i].chip!=BIAS)continue;
+		if(f->log[i].reg!=table[at].reg||f->log[i].val!=table[at].val)ordered=false;
+		at++;
+	}
+	check(ordered&&at==ARRAY_SIZE(table)&&writes_to(f,BIAS)==ARRAY_SIZE(table),"the bias gets the vendor voltage table, in order");
+	{
+		unsigned table_end=0;
+		unsigned enp=UINT_MAX;
+		unsigned enn=UINT_MAX;
+		for(unsigned i=0;i<f->logged;i++){
+			if(f->log[i].chip==BIAS)table_end=i;
+			else if(f->log[i].chip==PINS&&f->log[i].reg==PIN_ENP_ACTIVE&&enp==UINT_MAX)enp=i;
+			else if(f->log[i].chip==PINS&&f->log[i].reg==PIN_ENN_ACTIVE&&enn==UINT_MAX)enn=i;
+		}
+		check(enp!=UINT_MAX&&enn!=UINT_MAX&&table_end<enp&&enp<enn,"the outputs turn on after the table, positive before negative");
+	}
+	check(output_on(f,"outp")&&output_on(f,"outn"),"both bias outputs are registered and on");
+	check(f->clients[OTHER_BIAS].driver==NULL&&!writes_to(f,OTHER_BIAS),"another chip at a bias node is left unbound and unwritten");
+}
+
+static void backlight_cases(bias_fixture*f){
+	uint8_t*regs=f->regs[BACKLIGHT];
+	backlight_device*backlight=backlight_find_by_node(&f->clients[BACKLIGHT].of_node);
+	check(f->clients[BACKLIGHT].driver!=NULL&&backlight!=NULL,"a downstream backlight whose chip id matches binds and registers");
+	check(backlight&&backlight->max_brightness==4095,"the backlight spans the chip's 12-bit level");
+	check(regs[0x0c]==0x48&&regs[0x06]==0x99&&regs[0x07]==0x05,"the backlight gets the vendor boost and dimming table");
+	check(regs[0x0d]==0xf8&&regs[0x04]==0x07&&regs[0x05]==0xff,"the backlight is lit at half level with its strings enabled");
+	check(f->clients[OTHER_BACKLIGHT].driver==NULL&&!writes_to(f,OTHER_BACKLIGHT),"another chip at a backlight node is left unbound and unwritten");
+}
+
+static int fixture_cleanup(bias_fixture*f){
+	int r;
+	for(unsigned i=CHIPS;i;i--){
+		if(!f->clients[i-1].registered)continue;
+		r=i2c_unregister_client(&f->clients[i-1]);
+		if(r)return r;
+	}
+	if(f->adapter.registered){
+		r=i2c_del_adapter(&f->adapter);
+		if(r)return r;
+	}
+	if(f->pins){
+		r=pinctrl_unregister(f->pins);
+		if(r)return r;
+		f->pins=NULL;
+	}
+	return 0;
+}
+
+static bias_fixture*retained;
+
+static int lcd_bias_backlight_selftest(void){
+	bias_fixture*f;
+	int r;
+	int cleanup;
+	if(retained)return EBUSY;
+	f=zalloc(sizeof(*f));
+	if(!f)return ENOMEM;
+	passed=failed=0;
+	r=fixture_init(f);
+	if(!r){
+		bias_cases(f);
+		backlight_cases(f);
+	}else log_error("LCD bias fixture setup returned %s",strerror(r));
+	cleanup=fixture_cleanup(f);
+	if(cleanup){
+		retained=f;
+		return cleanup;
+	}
+	free(f);
+	log_info("LCD bias and backlight self test done: %u passed, %u failed",passed,failed);
+	return r?r:(failed?EIO:0);
+}
+
+REGISTER_DRIVER_SELFTEST(lcd_bias_backlight,"lcd-bias-backlight","Downstream LCD bias and backlight chips",lcd_bias_backlight_selftest,SELFTEST_DEFAULT);
