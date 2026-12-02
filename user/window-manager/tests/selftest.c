@@ -609,8 +609,6 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"id",window->id);
 		wm_test_put_int(writer,"desktop",window->desktop_id);
 		wm_test_put_int(writer,"pid",window->owner_pid);
-		wm_test_put_int(writer,"uid",window->owner_uid);
-		wm_test_put_int(writer,"gid",window->owner_gid);
 		wm_test_put_int(writer,"x",window->x);
 		wm_test_put_int(writer,"y",window->y);
 		wm_test_put_int(writer,"z",window->z);
