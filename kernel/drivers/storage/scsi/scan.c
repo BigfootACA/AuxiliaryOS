@@ -352,13 +352,6 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 		r=EOVERFLOW;
 		goto done;
 	}
-	if(unlikely(sector_size!=d->sector_size)){
-		if((r=mutex_lock(&d->disk.raw_io_lock))!=0)goto done;
-		scsi_disk_update_policy(d,true,false);
-		mutex_unlock(&d->disk.raw_io_lock);
-		r=EINVAL;
-		goto done;
-	}
 	ratio=sector_size/BLOCK_SECTOR_SIZE;
 	if(unlikely(capacity>UINT64_MAX/ratio)){
 		r=EOVERFLOW;
@@ -366,7 +359,11 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	}
 	if((r=mutex_lock(&d->disk.partition_lock))!=0)goto done;
 	if((r=mutex_lock(&d->disk.raw_io_lock))!=0)goto unlock_partitions;
-	scsi_disk_update_capacity(d,capacity,sector_size);
+	if(unlikely(sector_size!=d->sector_size)){
+		scsi_disk_update_policy(d,true,false);
+		r=EINVAL;
+		goto unlock_raw_io;
+	}
 	r=d->boot_lun?0:scsi_mode_sense_write_protected(d,&write_protected);
 	if(r)write_protected=true;
 	if(d->boot_lun)write_protected=true;
@@ -414,6 +411,8 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	d->disk.lun=(uint8_t)d->lun;
 	spinlock_unlock(&d->disk.lifetime_lock);
 	scsi_disk_update_policy(d,write_protected,known);
+	scsi_disk_update_capacity(d,capacity,sector_size);
+unlock_raw_io:
 	mutex_unlock(&d->disk.raw_io_lock);
 unlock_partitions:
 	mutex_unlock(&d->disk.partition_lock);

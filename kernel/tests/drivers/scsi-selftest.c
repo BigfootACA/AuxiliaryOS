@@ -18,6 +18,7 @@
 #include<stdio.h>
 #include<kernel/core/log.h>
 #include<kernel/core/board-serial.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/storage/scsi.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>

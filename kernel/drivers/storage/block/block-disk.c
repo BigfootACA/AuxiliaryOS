@@ -296,7 +296,7 @@ static int disk_ioctl(
 				transaction.length_bytes/BLOCK_SECTOR_SIZE);
 		}
 		case INSTALL_BLOCK_TXN_END:
-				return blk_transaction_end(d,fo);
+			return blk_transaction_end(d,fo);
 		default:RET(ENOTTY);
 	}
 }
@@ -388,6 +388,8 @@ int blk_prepare_disk(gendisk*d){
 		d->partition_owner_active=false,d->partition_scan=NULL;
 		mutex_init(&d->partition_lock,"block-partitions");
 		mutex_init(&d->raw_io_lock,"block-raw-io");
+		d->transaction_wait=(wait_queue)wait_queue_initiator("block-transaction");
+		d->transaction_generation=0;
 		d->raw_owner=NULL;
 		d->raw_write_claim=false;
 		d->raw_write_unprotected=false;
