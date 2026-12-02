@@ -182,6 +182,8 @@ struct power_supply_desc{
 	int(*property_is_writeable)(
 		power_supply*psy,enum power_supply_property property
 	);
+	/* The bus current a USB device port was granted; called locked, must not sleep. */
+	void(*usb_grant)(power_supply*psy,unsigned milliamps);
 };
 
 struct power_supply_config{
@@ -238,6 +240,13 @@ extern int power_supply_set_property(
 );
 extern int power_supply_property_is_writeable(power_supply*psy,enum power_supply_property property);
 extern void power_supply_changed(power_supply*psy);
+/*
+ * A USB device port was granted milliamps by the host. With a target it sets
+ * that supply's input limit, as Linux usb-psy-name; otherwise every USB
+ * charger's usb_grant decides whether its detection allows the grant.
+ */
+extern void power_supply_usb_grant(const char*target,unsigned milliamps);
+extern unsigned power_supply_usb_grant_get(void);
 extern void*power_supply_get_drvdata(power_supply*psy);
 extern int power_supply_get_battery_info(power_supply*psy,power_supply_battery_info**info);
 extern void power_supply_put_battery_info(power_supply*psy,power_supply_battery_info*info);

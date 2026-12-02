@@ -18,6 +18,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/log.h>
@@ -26,6 +27,56 @@
 
 static spinlock power_supply_lock=spinlock_initiator;
 static power_supply*power_supplies;
+static unsigned usb_granted;
+static char usb_grant_target[64];
+static work_struct usb_grant_work;
+static bool usb_grant_ready;
+
+static bool usb_grant_listens(const power_supply*psy,const char*target){
+	return psy->registered&&!psy->removing&&(!target||!strcmp(psy->desc->name,target));
+}
+
+/* Like Linux dwc3 with usb-psy-name: a named plain supply's input limit follows the grant. */
+static void usb_grant_apply(work_struct*work){
+	power_supply*psy;
+	unsigned milliamps;
+	(void)work;
+	uintn_t flags=spinlock_lock_irqsave(&power_supply_lock);
+	milliamps=usb_granted;
+	for(psy=power_supplies;psy;psy=psy->next)
+		if(usb_grant_target[0]&&usb_grant_listens(psy,usb_grant_target)&&!psy->desc->usb_grant)
+			break;
+	/* The reference keeps an unregister from freeing it under the setter. */
+	if(psy)psy->users++;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	if(!psy)return;
+	union power_supply_propval value={.intval=(int)(milliamps*1000U)};
+	(void)power_supply_set_property(psy,POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,&value);
+	power_supply_put(psy);
+}
+
+/* A charger with usb_grant applies its own policy; a plain named supply only gets a limit. */
+void power_supply_usb_grant(const char*target,unsigned milliamps){
+	bool plain=false;
+	uintn_t flags=spinlock_lock_irqsave(&power_supply_lock);
+	if(!usb_grant_ready){
+		INIT_WORK(&usb_grant_work,usb_grant_apply);
+		usb_grant_ready=true;
+	}
+	__atomic_store_n(&usb_granted,milliamps,__ATOMIC_RELEASE);
+	strlcpy(usb_grant_target,target?target:"",sizeof(usb_grant_target));
+	for(power_supply*psy=power_supplies;psy;psy=psy->next){
+		if(!usb_grant_listens(psy,target))continue;
+		if(psy->desc->usb_grant)psy->desc->usb_grant(psy,milliamps);
+		else if(target)plain=true;
+	}
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	if(plain)schedule_work(&usb_grant_work);
+}
+
+unsigned power_supply_usb_grant_get(void){
+	return __atomic_load_n(&usb_granted,__ATOMIC_ACQUIRE);
+}
 
 static bool power_supply_has_property(const power_supply_desc*desc,enum power_supply_property property){
 	if(!desc)return false;

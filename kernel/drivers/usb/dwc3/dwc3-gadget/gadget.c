@@ -1,6 +1,7 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
 #include<kernel/tty/serial.h>
+#include<kernel/power/power_supply.h>
 
 static uint32_t dwc3_set_run_stop_locked(dwc3_gadget*g,bool run){
 	uint32_t dctl;
@@ -122,8 +123,16 @@ static int dwc3_gadget_vbus_session_op(usb_gadget*gadget,bool active){
 	return 0;
 }
 
+/* Like Linux, usb-psy-name names the charger; without it any USB charger may listen. */
 static int dwc3_gadget_vbus_draw_op(usb_gadget*gadget,unsigned milliamps){
-	(void)gadget;(void)milliamps;
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	const char*target=NULL;
+	int length=0;
+	if(unlikely(!g))RET(EINVAL);
+	fdt tree=of_node_get_fdt(&g->dev->of);
+	if(tree)target=fdt_getprop(tree,g->dev->of.node,"usb-psy-name",&length);
+	if(target&&(length<=1||target[length-1]))target=NULL;
+	power_supply_usb_grant(target,milliamps);
 	return 0;
 }
 
