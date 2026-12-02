@@ -524,7 +524,7 @@ static int hold_window_control_lock(void*arg){
 	return 0;
 }
 
-static int call_manager_window(window_client*manager,uint32_t id){
+static int call_manager_window(window_client*manager,uint32_t id,uint64_t birth){
 	window_request request={.device=manager->device,.client=manager};
 	ipcbus_writer args;
 	const void*data;
@@ -534,6 +534,8 @@ static int call_manager_window(window_client*manager,uint32_t id){
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args,"id");
 	ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"birth");
+	ipcbus_write_int(&args,(int64_t)birth);
 	ipcbus_write_map_end(&args);
 	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
 		request.args=ipcbus_view_root(data,length,NULL);
@@ -561,7 +563,7 @@ static void manager_window_busy_snapshot_test(window_client*manager,window_clien
 	}
 	(void)wait_for_completion_uninterruptible(&race.locked);
 	started=timer_read_milliseconds();
-	r=call_manager_window(manager,target->window_id);
+	r=call_manager_window(manager,target->window_id,target->birth);
 	elapsed=timer_read_milliseconds()-started;
 	check(r==EAGAIN&&elapsed<200U,
 		"manager window snapshots return EAGAIN instead of waiting on a client lock");
@@ -789,6 +791,7 @@ static int window_lifecycle_selftest(void){
 	check(!r&&first->manager&&f->windowdev.manager==first&&owner_is(f,first),"first ManagerClaim owns manager and scanout");
 	if((r=call(second,window_method_create,1)))goto out;
 	manager_window_busy_snapshot_test(first,second);
+	if((r=call(second,window_method_destroy,0)))goto out;
 	r=call(second,window_method_manager_claim,0);
 	bool exclusive=r==EBUSY&&!second->manager&&f->windowdev.manager==first&&owner_is(f,first);
 	check(exclusive,"second ManagerClaim is EBUSY without disturbing the first owner");

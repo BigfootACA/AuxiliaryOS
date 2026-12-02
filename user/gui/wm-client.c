@@ -255,7 +255,7 @@ int gui_wm_client_snap_right(const char*path,uint32_t window_id,uint64_t birth){
 int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,uint64_t birth,bool*minimized
 ){
-	ipcbus_result result={0};
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
 	bool value;
 	if(minimized)*minimized=false;
 	if(wm_call_target(path,"RestoreOrMinimize",window_id,birth,&result)<0)return -1;
@@ -483,19 +483,23 @@ void gui_wm_client_test_set_send_key_hook(
 }
 
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
-	ipcbus_result result={0};
-	int64_t id,birth;
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
+	int64_t id,birth=0;
 	int bus;
 	if(!status){errno=EINVAL;return -1;}
 	*status=(gui_wm_ime_status){0};
 	if((bus=gui_bus())<0)return -1;
 	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"ImeStatus",&result)<0)return -1;
-	if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||!wm_number(result.value,"birth",0,INT64_MAX,&birth)||
-		!wm_flag(result.value,"visible",&status->visible)){
+	{
+		ipcbus_view birth_value=ipcbus_view_get(result.value,"birth");
+		if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||
+			(birth_value.at&&!wm_number(result.value,"birth",0,INT64_MAX,&birth))||
+			!wm_flag(result.value,"visible",&status->visible)){
 		wm_release(&result);
 		*status=(gui_wm_ime_status){0};
 		errno=EPROTO;
 		return -1;
+		}
 	}
 	(void)wm_flag(result.value,"touch",&status->touch);
 	if(!wm_flag(result.value,"field",&status->field))status->field=status->visible;
