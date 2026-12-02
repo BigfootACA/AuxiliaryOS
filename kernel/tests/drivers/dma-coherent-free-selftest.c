@@ -1518,6 +1518,35 @@ out:
 	return r;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+extern bool dma_test_no_contiguous;
+
+/* Without a free contiguous run, a translated device takes scattered pages. */
+static int fragmented_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	int r = EIO;
+
+	test->size = 3 * PAGE_SIZE;
+	dma_test_no_contiguous = true;
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	dma_test_no_contiguous = false;
+	require(test, test->cpu && test->dma != UINT64_MAX,
+		"a translated device gets a buffer when no contiguous run is free");
+	for (size_t i = 0; i < test->size; i += PAGE_SIZE)
+		require(test, iommu_iova_to_phys_device(dev, test->dma + i) ==
+			      mm_virt_to_phys((uintn_t)test->cpu + i),
+			"every IOVA page of the scattered buffer translates to its CPU page");
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) &&
+		      !dma_device_has_mappings(dev),
+		"the scattered buffer retires with all of its mappings");
+	test->cpu = NULL;
+	r = 0;
+out:
+	return r;
+}
+#endif
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -1621,6 +1650,12 @@ static int coherent_run(unsigned int mode)
 		r = streaming_shared_base_case(test);
 		goto out;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if (mode == 21) {
+		r = fragmented_case(test);
+		goto out;
+	}
+#endif
 	if (test->scattered) {
 		r = noncontiguous_case(test);
 		goto out;
@@ -1821,7 +1856,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 20; mode++) {
+	for (unsigned int mode = 0; mode <= 21; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

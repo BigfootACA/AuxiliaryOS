@@ -1252,6 +1252,11 @@ static void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir){
 	else mem_barrier();
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* Fail the contiguous attempt, as RAM a kexec hands over can. */
+bool dma_test_no_contiguous;
+#endif
+
 void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 {
 	dma_coherent_mapping *mapping;
@@ -1284,6 +1289,12 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	backing = !translated && mask < UINTN_MAX ? mm_mem_alloc_align_below(alignment, mapped_size,
 							   (uintn_t)mask) :
 		mm_mem_alloc_align(alignment, mapped_size);
+#ifdef CONFIG_FULL_SELFTEST
+	if (backing && dma_test_no_contiguous) {
+		mm_mem_free(backing);
+		backing = NULL;
+	}
+#endif
 	if (!backing)
 		goto fail_mapping;
 	physical = mm_virt_to_phys((uintn_t)backing);
