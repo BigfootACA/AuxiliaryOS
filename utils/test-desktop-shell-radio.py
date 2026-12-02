@@ -101,6 +101,64 @@ def driver_owned_link(guest, link_id, link_name):
     return kernel_present and not software_present
 
 
+def hwsim_removal_error(message):
+    normalized = " ".join(str(message).lower().split())
+    return "org.auxiliary.network.error.notfound: delete link" in normalized
+
+
+def removal_skip_allowed(message, driver_owned):
+    return hwsim_removal_error(message) and driver_owned
+
+
+def check_removal_error_classifier():
+    netd_lookup_error = (
+        "busctl: DeleteLink: "
+        "org.auxiliary.Network.Error.NotFound: link not found")
+    driver_delete_error = (
+        "busctl: DeleteLink: "
+        "org.auxiliary.Network.Error.NotFound: delete link")
+    assert not removal_skip_allowed(netd_lookup_error, True)
+    assert removal_skip_allowed(driver_delete_error, True)
+    assert not removal_skip_allowed(driver_delete_error, False)
+    print("PASS desktop-shell-radio removal classifier: netd link lookup "
+          "errors remain failures", flush=True)
+
+
+def link_event_state(guest, path, desired):
+    output = guest.command("cat /run/wifi-link-events 2>/dev/null || true")
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (event.get("type") == "event" and event.get("path") == path and
+                event.get("name") == "Events"):
+            value = event.get("value")
+            if isinstance(value, dict) and value.get("admin_up") == desired:
+                return value
+    return None
+
+
+def start_link_events_watch(guest, path):
+    guest.command("rm -f /run/wifi-link-events /run/wifi-link-events.pid")
+    guest.command(
+        f"busctl --json watch {shlex.quote(path)} Events "
+        ">/run/wifi-link-events 2>&1 & "
+        "echo $! >/run/wifi-link-events.pid")
+    for _ in Wait("WiFi link Events subscription", timeout=10).poll(
+            guest.wait_diagnostics):
+        output = guest.command(
+            "cat /run/wifi-link-events 2>/dev/null || true")
+        for line in output.splitlines():
+            try:
+                if json.loads(line).get("type") == "watch-ready":
+                    return
+            except json.JSONDecodeError:
+                continue
+        guest.command("true")
+    raise AssertionError("WiFi link Events subscription did not become ready")
+
+
 def accessibility(guest):
     for _ in range(20):
         try:
@@ -281,26 +339,35 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                     "ifname lifetime: WiFi fixture was not published")
             link_id = snapshot["item"].get("link")
             assert link_id, snapshot
-            for desired in (False, True):
-                guest.call(
-                    f"/system/network/Links/{link_id}", "SetLink",
-                    {"up": desired}
-                )
-                current = None
-                for _ in Wait(
-                        f"WiFi link admin_up becomes {desired}",
-                        timeout=30).poll(guest.wait_diagnostics):
-                    current = wifi_state(guest)
-                    if current and current["link"].get("admin_up") == desired:
-                        tree = accessibility(guest)
-                        break
-                    guest.command("true")
-                else:
-                    raise AssertionError(
-                        f"WiFi link state did not report admin_up={desired}")
-                snapshot = current
+            link_path = f"/system/network/Links/{link_id}"
+            start_link_events_watch(guest, link_path)
+            try:
+                for desired in (False, True):
+                    guest.call(link_path, "SetLink", {"up": desired})
+                    current = None
+                    event = None
+                    for _ in Wait(
+                            f"WiFi link admin_up becomes {desired}",
+                            timeout=30).poll(guest.wait_diagnostics):
+                        current = wifi_state(guest)
+                        event = link_event_state(guest, link_path, desired)
+                        if (current and
+                                current["link"].get("admin_up") == desired and
+                                event):
+                            tree = accessibility(guest)
+                            break
+                        guest.command("true")
+                    else:
+                        raise AssertionError(
+                            f"WiFi link property/event did not report "
+                            f"admin_up={desired}")
+                    snapshot = current
+            finally:
+                guest.command(
+                    "kill \"$(cat /run/wifi-link-events.pid 2>/dev/null)\" "
+                    "2>/dev/null || true")
             print("PASS desktop-shell-radio wifi fixture: link state down/up "
-                  "property and event", flush=True)
+                  "property and Events channel", flush=True)
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
@@ -358,9 +425,10 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.call("/system/network", "DeleteLink", {"link": link_id})
             except RuntimeError as error:
                 message = str(error).lower()
-                if ("notfound" in message or "not found" in message or
-                        "not supported" in message) and driver_owned_link(
-                            guest, link_id, current["link"].get("name", "")):
+                if removal_skip_allowed(
+                        message,
+                        driver_owned_link(
+                            guest, link_id, current["link"].get("name", ""))):
                     print("SKIP desktop-shell-radio wifi fixture: hwsim "
                           "interface removal is not exposed by netd", flush=True)
                     return
@@ -432,6 +500,7 @@ def main():
                                             "bluetooth-fixture"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    check_removal_error_classifier()
     Desktop = load_desktop()
     build = args.build.resolve()
     if not args.case or args.case == "no-net":
