@@ -6,7 +6,9 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/power/regulator.h>
 #include<kernel/power/qcom-supply-entries.h>
+#include<kernel/connections/pinctrl.h>
 #include<libfdt.h>
+#include<stdio.h>
 
 struct qcom_dsi_follower_fixture {
 	unsigned int starts, stops;
@@ -359,6 +361,72 @@ out:
 	return r;
 }
 
+struct qcom_dsi_switch_fixture{
+	uint32_t storage[512];
+	fdt tree;
+	device pins_dev,dev;
+	qcom_dsi host;
+	uint32_t applied[8];
+	unsigned count;
+};
+
+static int qcom_dsi_switch_apply(pinctrl_dev*pins,of_node*node){
+	struct qcom_dsi_switch_fixture*f=pinctrl_get_drvdata(pins);
+	uint32_t id;
+	int r=of_read_u32(node,"test-state",&id);
+	if(r)return r;
+	if(f->count<ARRAY_SIZE(f->applied))f->applied[f->count++]=id;
+	return 0;
+}
+
+static const pinctrl_ops qcom_dsi_switch_ops={.dt_node_apply=qcom_dsi_switch_apply};
+static const pinctrl_desc qcom_dsi_switch_desc={.name="dsi-switch-model",.ops=&qcom_dsi_switch_ops};
+
+/*
+ * A display node's <name>_enable/<name>_disable pin states switch a panel
+ * rail: on after the regulators in prepare, off before panel_suspend.
+ */
+static int qcom_dsi_switch_test(void){
+	static const char names[]="panel_active\0rail_enable\0rail_disable\0panel_suspend";
+	struct qcom_dsi_switch_fixture*f=zalloc(sizeof(*f));
+	pinctrl_dev*pins=NULL;
+	int node,r=EIO;
+	if(!f)return ENOMEM;
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage))||(node=fdt_add_subnode(f->tree,0,"pins"))<0)goto out;
+	for(unsigned i=0;i<4;i++){
+		char state[8],property[16];
+		int child;
+		snprintf(state,sizeof(state),"s%u",i);
+		snprintf(property,sizeof(property),"pinctrl-%u",i);
+		if((child=fdt_add_subnode(f->tree,node,state))<0||
+		   fdt_setprop_u32(f->tree,child,"phandle",0x10+i)||
+		   fdt_setprop_u32(f->tree,child,"test-state",i))goto out;
+		if(!i&&(fdt_add_subnode(f->tree,0,"display")<0||fdt_add_subnode(f->tree,0,"panel")<0))goto out;
+		if(fdt_setprop_u32(f->tree,fdt_path_offset(f->tree,"/display"),property,0x10+i))goto out;
+		node=fdt_path_offset(f->tree,"/pins");
+	}
+	if(fdt_setprop(f->tree,fdt_path_offset(f->tree,"/display"),"pinctrl-names",names,sizeof(names)))goto out;
+	f->pins_dev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pins")};
+	strlcpy(f->pins_dev.id,"dsi-switch-pins",sizeof(f->pins_dev.id));
+	if(!(pins=pinctrl_register_node(&qcom_dsi_switch_desc,&f->pins_dev,f,&f->pins_dev.of)))goto out;
+	strlcpy(f->dev.id,"dsi-switch-test",sizeof(f->dev.id));
+	f->host.dev=&f->dev;
+	f->host.downstream=f->host.downstream_active=true;
+	f->host.downstream_display=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/display")};
+	f->host.downstream_panel=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/panel")};
+	r=dsi_downstream_panel_prepare(&f->host);
+	r=!r&&f->count==2&&f->applied[0]==0&&f->applied[1]==1?0:EIO;
+	if(!r){
+		r=dsi_downstream_panel_unprepare(&f->host);
+		r=!r&&f->count==4&&f->applied[2]==2&&f->applied[3]==3?0:EIO;
+	}
+out:
+	if(pins&&pinctrl_unregister(pins))return EBUSY;
+	free(f);
+	return r;
+}
+
 static int qcom_dsi_downstream_binding_selftest(void){
 	void*storage=zalloc(8192);
 	qcom_dsi*d=zalloc(sizeof(*d));
@@ -391,6 +459,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(!qcom_dsi_supply_test(1,1000000,EINVAL,NULL),"reject a known panel voltage outside its range");
 	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER,"avdd-supply"),
 		"take every supply of a display node whose panel lists none");
+	check(!qcom_dsi_switch_test(),"switch a display rail with its enable and disable pin states");
 	check(!qcom_supply_entries_test(0,"vdd",4,1800000,1800000,0),
 		"supply entries skip a rail without selectable voltages");
 	check(!qcom_supply_entries_test(1,"vdd",3,1000000,1000000,0),
