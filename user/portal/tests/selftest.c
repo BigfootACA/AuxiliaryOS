@@ -1242,7 +1242,8 @@ static void file_chooser(void){
 		"chooser descriptor opens the selected file");check(lseek(chooser_result.fd,0,SEEK_SET)==0,
 		"rewind chooser descriptor for URI grant");}
 	if(chooser_result.uri[0]){
-		char grant[GUI_FILE_CHOOSER_URI_MAX],symlink_path[GUI_FILE_CHOOSER_PATH_MAX];
+		static char symlink_path[GUI_FILE_CHOOSER_PATH_MAX];
+		char grant[GUI_FILE_CHOOSER_URI_MAX];
 		char child_document[GUI_FILE_CHOOSER_URI_MAX];
 		int fd=-1,other_source=-1,child_document_fd=-1;
 		uri_child_result child,owner_grant;
