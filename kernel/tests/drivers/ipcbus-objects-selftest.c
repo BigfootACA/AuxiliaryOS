@@ -2458,7 +2458,7 @@ static int log_dyndbg_set(const char*query,size_t*changed){
 	return 0;
 }
 
-static void log_dyndbg_tests(void){
+static __attribute__((noinline)) void log_dyndbg_tests(void){
 	size_t changed=0;
 	int r=log_dyndbg_set("file *dyndbg-selftest.c func dyndbg_* line 123-124 "
 		"module dyndbg-selftest format test =p",&changed);
