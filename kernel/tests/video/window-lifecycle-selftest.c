@@ -39,7 +39,47 @@ static void named_check(bool good,const char*message){
 	if(good)log_debug("PASS: %s",message);
 }
 
+static int call(window_client*client,window_method_fn method,unsigned arguments);
+
 #if CONFIG_FULL_SELFTEST
+static uint64_t close_probe_work_seq;
+
+static void check_closed_probe(window_client*client){
+	/* Keep the client alive while checking even if close queued more work. */
+	bool waited=flush_work(&client->event_work);
+	named_check(client->ui_state==WINDOW_UI_PROBE_CANCELLED&&!waited&&
+		client->event_work.seq==close_probe_work_seq,
+		"close revokes an unacknowledged UI probe without requeuing event work");
+}
+
+static void arm_close_probe(window_client*client){
+	int r=ipcbus_kproperty_create_lazy(
+		"/kernel/test-window-close","UiProbe",IPCBUS_PROP_READONLY,0444,
+		NULL,window_client_ui_probe_read,client,&client->ui_probe_property
+	);
+	if(r){check(false,"close fixture registers a retained UI probe");return;}
+	client->ui_budget_ns=1000000000U;
+	window_client_queue_input_event(client,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.input_type=EV_KEY,.input_code=BTN_LEFT,.input_value=1},
+	},false);
+	(void)flush_work(&client->event_work);
+	named_check(client->ui_state==WINDOW_UI_PROBE_PENDING&&client->event_work.seq,
+		"eligible input arms a retained UI probe before close");
+	close_probe_work_seq=client->event_work.seq;
+	client->close_test_check=check_closed_probe;
+}
+
+static void test_close_with_ui_probe(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int r=window_client_create(&f->windowdev,10,1004,1004,&client);
+	if(!r)r=call(client,window_method_create,1);
+	if(!r)arm_close_probe(client);
+	else check(false,"close fixture creates a window");
+	if(client)window_client_close(client);
+	check(!f->windowdev.client_count,"probe close frees the client");
+}
+
 static unsigned frame_interleave_calls;
 
 static void frame_interleave_hook(window_client*client){
@@ -101,8 +141,6 @@ static void test_frame_request_before_clock_change(window_lifecycle_fixture*f){
 	if(client.frame_listening)display_frame_unlisten(&client.frame_listener);
 }
 
-static int call(window_client*client,window_method_fn method,unsigned arguments);
-
 static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
 	int r=window_client_create(&f->windowdev,9,1003,1003,&client);
@@ -114,6 +152,7 @@ static void test_activity_finish_failure(window_lifecycle_fixture*f){
 		if(client)window_client_close(client);
 		return;
 	}
+	arm_close_probe(client);
 	window_client_set_activity_finish_test_error(EIO);
 	window_client_close(client);
 	named_check(f->windowdev.retired!=NULL,
@@ -295,6 +334,7 @@ static int window_lifecycle_selftest(void){
 	window_device_clipboard_init(&f->windowdev);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#if CONFIG_FULL_SELFTEST
+	test_close_with_ui_probe(f);
 	test_activity_finish_failure(f);
 	test_frame_request_interleave(f);
 	test_frame_request_before_clock_change(f);

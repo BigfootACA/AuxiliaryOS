@@ -242,7 +242,11 @@ static uint64_t window_ui_next(uint64_t value){
 	return value?value:1;
 }
 
-static void window_client_schedule_events(window_client*client);
+/* Serialize every enqueue with close publishing client->closed. */
+static void window_client_schedule_events_locked(window_client*client){
+	if(!client->closed&&client->device&&client->device->events)
+		(void)queue_work(system_wq,&client->event_work);
+}
 
 static void window_client_ui_fail_closed(window_client*client){
 	struct window_event progress;
@@ -272,6 +276,10 @@ void window_client_ui_notify(window_client*client){
 	if(!client||!client->device)return;
 	struct window_event progress;
 	spinlock_lock(&client->event_lock);
+	if(client->closed){
+		spinlock_unlock(&client->event_lock);
+		return;
+	}
 	client->ui_notify_pending=true;
 	progress=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
@@ -280,9 +288,9 @@ void window_client_ui_notify(window_client*client){
 		.ui={.attachment=client->ui_attachment,.serial=client->ui_serial,
 			.revision=client->ui_revision},
 	};
+	if(client->ui_probe_property)(void)queue_work(system_wq,&client->event_work);
 	spinlock_unlock(&client->event_lock);
 	window_device_manager_emit(client->device,&progress);
-	if(client->ui_probe_property)(void)queue_work(system_wq,&client->event_work);
 }
 
 static bool window_client_ui_eligible(const struct window_event*event){
@@ -327,8 +335,8 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		unsigned last=(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 		if(window_event_should_replace(&client->events[last],&event)){
 			client->events[last]=event;
+			window_client_schedule_events_locked(client);
 			spinlock_unlock(&client->event_lock);
-			window_client_schedule_events(client);
 			return;
 		}
 	}
@@ -365,8 +373,8 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		client->events[index]=probe;
 		client->event_count++;
 	}
+	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
-	window_client_schedule_events(client);
 	if(armed)window_client_ui_notify(client);
 }
 
@@ -499,11 +507,6 @@ int window_client_ui_enable(window_client*client,bool enable){
 	spinlock_unlock(&client->event_lock);
 	return 0;
 }
-/* Send what is queued: not for an output with no channel yet, whose events wait in the queue. */
-static void window_client_schedule_events(window_client*client){
-	if(client->device&&client->device->events)(void)queue_work(system_wq,&client->event_work);
-}
-
 void window_client_queue_event_data(window_client*client,const struct window_event*source){
 	struct window_event event;
 	unsigned index;
@@ -519,8 +522,8 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 		unsigned last=(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 		if(window_event_should_replace(&client->events[last],&event)){
 			client->events[last]=event;
+			window_client_schedule_events_locked(client);
 			spinlock_unlock(&client->event_lock);
-			window_client_schedule_events(client);
 			return;
 		}
 	}
@@ -532,8 +535,8 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 	index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 	client->events[index]=event;
 	client->event_count++;
+	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
-	window_client_schedule_events(client);
 }
 
 void window_client_drop_input_events(window_client*client){
@@ -783,6 +786,11 @@ int window_client_watch(window_client*client,ipcbus_kcall*call){
 static void window_client_free(window_client*client){
 	window_device*windowdev=client->device;
 	bool release;
+	/* Both immediate close and retired teardown reach here outside control_lock. */
+	(void)cancel_work_sync(&client->event_work);
+#if CONFIG_FULL_SELFTEST
+	if(client->close_test_check)client->close_test_check(client);
+#endif
 	if(client->frame_listening)display_frame_unlisten(&client->frame_listener);
 	if(client->frame_clock_property)ipcbus_kproperty_destroy(client->frame_clock_property);
 	if(client->activity_property)ipcbus_kproperty_destroy(client->activity_property);
