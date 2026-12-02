@@ -89,6 +89,15 @@ target-user-netd-wifi-selftest += $(O)/user/nettools/tests/netd-wifi-selftest.c.
 $(O)/user/netd-wifi-selftest.elf: $(target-user-netd-wifi-selftest)
 target-user += $(O)/user/netd-wifi-selftest.stripped.elf
 
+# iw's scan built into its test, against a netd radio the test plays.
+target-user-iw-selftest := $(O)/user/nettools/tests/iw-selftest.c.o
+target-user-iw-selftest += $(O)/user/nettools/common.c.o
+target-user-iw-selftest += $(O)/user/nettools/shared/time.c.o
+target-user-iw-selftest += $(O)/user/nettools/shared/values.c.o
+target-user-iw-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so $(O)/user/libcoro.so
+$(O)/user/iw-selftest.elf: $(target-user-iw-selftest)
+target-user += $(O)/user/iw-selftest.stripped.elf
+
 # netctl's Wi-Fi commands built into their test, against a netd snapshot the test plays.
 target-user-netctl-wifi-selftest := $(O)/user/nettools/tests/netctl-wifi-selftest.c.o
 target-user-netctl-wifi-selftest += $(filter-out $(O)/user/nettools/netctl/main.c.o \

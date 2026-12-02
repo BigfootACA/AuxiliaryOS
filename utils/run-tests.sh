@@ -2043,6 +2043,10 @@ run_case "nettools-netctl" 1 yes "loglevel=6 rdinit=/bin/netctl-wifi-selftest po
 expect_in "nettools-netctl" "$LOGDIR/nettools-netctl.log" \
 	'netctl wifi selftest: [1-9][0-9]* checks, 0 failures' \
 	"netctl reads the config revision from the snapshot root"
+run_case "nettools-iw" 1 yes "loglevel=6 rdinit=/bin/iw-selftest poweroff_after_test"
+expect_in "nettools-iw" "$LOGDIR/nettools-iw.log" \
+	'iw selftest: [1-9][0-9]* checks, 0 failures' \
+	"iw scan settles a scan that ended before its cookie"
 run_case "vmmgrd" 2 yes "loglevel=6 rdinit=/bin/vmmgrd-selftest poweroff_after_test"
 expect_in "vmmgrd" "$LOGDIR/vmmgrd.log" \
 	'vmmgrd service: [1-9][0-9]* passed, 0 failed' \

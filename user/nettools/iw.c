@@ -206,6 +206,23 @@ static int iw_link(int bus,const char*name){
 	return 0;
 }
 
+/* The scan may finish before Scan returns its cookie, so its event went unmatched. */
+static void iw_scan_settled(int bus,const char*path,iw_scan_wait*wait){
+	ipcbus_result state;
+	bool scanning=true;
+	int64_t cookie=0,status=0;
+	if(!iw_state(bus,path,&state))
+		return;
+	if(state.status>=0&&ipcbus_view_int(ipcbus_view_get(state.value,"scan_cookie"),&cookie)&&
+		cookie==wait->cookie&&ipcbus_view_bool(ipcbus_view_get(state.value,"scanning"),&scanning)&&
+		!scanning){
+		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_get(state.value,"last_error"),"code"),&status))
+			wait->status=(int)status;
+		wait->done=true;
+	}
+	ipcbus_result_release(bus,&state);
+}
+
 static int iw_scan(int bus,const char*name,const char*ssid){
 	char path[64],phy_path[64];
 	ipcbus_result result={0},shm={0};
@@ -234,6 +251,7 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	if(result.status>=0&&!ipcbus_view_int(ipcbus_view_get(result.value,"scan_cookie"),&wait.cookie))result.status=-EPROTO;
 	if(result.status<0){r=-result.status;ipcbus_result_release(bus,&result);ipcbus_close(subscription);return r;}
 	ipcbus_result_release(bus,&result);
+	iw_scan_settled(bus,path,&wait);
 	{
 		uint64_t deadline=net_now_ms()+IW_SCAN_TIMEOUT_MS;
 		while(!wait.done&&net_now_ms()<deadline){
