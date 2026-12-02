@@ -1241,13 +1241,13 @@ say "booting..."
 # topology, root-filesystem, debug and memtest variations.  This keeps the
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
-FULL="driver_selftest=i2c poweroff_after_test"
+FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after_test"
 
 # Preserve the complete kernel test context while userspace runs separately.
 # The short kernel guest userspace exit follows the normal init handshake.
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
-queue_case "all-smp1" 1 yes "loglevel=6 $FULL" ext-rofs
+queue_case "all-smp1" 1 yes "loglevel=7 $FULL" ext-rofs
 
 run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression kernel_only_test" net
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
