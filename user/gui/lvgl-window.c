@@ -1900,6 +1900,8 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 		window->client.frame_clock_generation,cookie,earliest,NULL);
 	if(r<0&&errno==ESTALE)return 0;
 	if(r<0&&(errno==EALREADY||errno==EAGAIN||errno==ENOTSUP||errno==ENODEV))return 0;
+	/* A busy output answers late; the next turn asks again. */
+	if(r<0&&errno==ETIMEDOUT)return 0;
 	return r;
 }
 

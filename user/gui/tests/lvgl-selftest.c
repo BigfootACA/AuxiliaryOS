@@ -1396,6 +1396,28 @@ static __attribute__((noinline)) void test_active_poll_waits(void){
 	aux_lv_window_destroy(window);
 }
 
+/* A frame request the output does not answer in time is retried, not fatal to the app. */
+static __attribute__((noinline)) void test_frame_request_timeout(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	lv_timer_t*timer;
+
+	mock_reset();
+	window=present_observer_window(&state,true);
+	check(window!=NULL,"a window for the frame request timeout is created");
+	if(!window)return;
+	aux_lv_window_client(window)->activity=WINDOW_ACTIVITY_RESUMED;
+	timer=lv_timer_create(idle_timer,AUX_LV_TEST_IDLE_TIMER_MS,NULL);
+	check(aux_lv_window_poll(window,0)==0,"a window with a timer settles its first frame");
+	mock.fail_method="RequestFrame";
+	mock.fail_errno=ETIMEDOUT;
+	check(aux_lv_window_poll(window,0)==0&&aux_lv_window_alive(window)&&!mock.fail_method,
+		"a timed-out frame request leaves the poll and the window working");
+	check(aux_lv_window_poll(window,0)==0,"the poll after a frame request timeout succeeds");
+	lv_timer_delete(timer);
+	aux_lv_window_destroy(window);
+}
+
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
 	/* As the kernel seat does: Caps Lock presses toggle the lock state every key carries. */
 	static uint32_t locks;
@@ -2173,6 +2195,7 @@ int main(int argc,char**argv){
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_active_poll_waits();
+	test_frame_request_timeout();
 	test_direct_frame();
 	test_render_paths();
 	if(failures){
