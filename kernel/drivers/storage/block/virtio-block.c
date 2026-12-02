@@ -394,30 +394,29 @@ static bool vblk_irq(virtio_queue*vq){
 int virtio_blk_submit_selftest(virtio_queue*vq,struct bio*b,bool polling){
 	virtio_device*vdev=vq?vq->vdev:NULL;
 	virtio_device*saved;
-	virtio_blk blk={
-		.vdev=vdev,
-		.vq=vq,
-		.bounce_size=VIRTIO_BLK_BOUNCE_SIZE,
-		.selftest_polling=polling,
-	};
+	virtio_blk*blk;
 	int r=ENOMEM;
 	if(unlikely(!vdev||!vq||!b))return EINVAL;
-	blk.request=dma_alloc_coherent(vdev->dev,sizeof(*blk.request),&blk.request_dma);
-	blk.status=dma_alloc_coherent(vdev->dev,sizeof(*blk.status),&blk.status_dma);
-	blk.bounce=dma_alloc_coherent(vdev->dev,blk.bounce_size,&blk.bounce_dma);
-	if(unlikely(!blk.request||!blk.status||!blk.bounce))goto out;
-	completion_init(&blk.complete,"virtio-blk-selftest");
-	spinlock_init(&blk.completion_lock);
+	if(unlikely(!(blk=zalloc(sizeof(*blk)))))return ENOMEM;
+	blk->vdev=vdev,blk->vq=vq,blk->bounce_size=VIRTIO_BLK_BOUNCE_SIZE;
+	blk->selftest_polling=polling;
+	blk->request=dma_alloc_coherent(vdev->dev,sizeof(*blk->request),&blk->request_dma);
+	blk->status=dma_alloc_coherent(vdev->dev,sizeof(*blk->status),&blk->status_dma);
+	blk->bounce=dma_alloc_coherent(vdev->dev,blk->bounce_size,&blk->bounce_dma);
+	if(unlikely(!blk->request||!blk->status||!blk->bounce))goto out;
+	completion_init(&blk->complete,"virtio-blk-selftest");
+	spinlock_init(&blk->completion_lock);
 	saved=vdev->driver_data;
-	vdev->driver_data=&blk;
+	vdev->driver_data=blk;
 	virtio_queue_set_callback(vq,vblk_irq);
-	r=vblk_submit_req(&blk,b,VIRTIO_BLK_T_IN);
+	r=vblk_submit_req(blk,b,VIRTIO_BLK_T_IN);
 	virtio_queue_set_callback(vq,NULL);
 	vdev->driver_data=saved;
 out:
-	if(blk.bounce)dma_free_coherent(vdev->dev,blk.bounce_size,blk.bounce,blk.bounce_dma);
-	if(blk.status)dma_free_coherent(vdev->dev,sizeof(*blk.status),blk.status,blk.status_dma);
-	if(blk.request)dma_free_coherent(vdev->dev,sizeof(*blk.request),blk.request,blk.request_dma);
+	if(blk->bounce)dma_free_coherent(vdev->dev,blk->bounce_size,blk->bounce,blk->bounce_dma);
+	if(blk->status)dma_free_coherent(vdev->dev,sizeof(*blk->status),blk->status,blk->status_dma);
+	if(blk->request)dma_free_coherent(vdev->dev,sizeof(*blk->request),blk->request,blk->request_dma);
+	free(blk);
 	return r;
 }
 
