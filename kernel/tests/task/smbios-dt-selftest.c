@@ -199,6 +199,46 @@ static void array_tests(void*dt){
 	free(result.data);
 }
 
+#if defined(CONFIG_FULL_SELFTEST)&&!defined(SMBIOS_HOST)
+extern uint64_t smbios_test_mapped_memory(const void*tree,size_t*count);
+
+/*
+ * A kexec hands over hundreds of 2 MiB-granular /memory ranges: SMBIOS
+ * must read all of them and give every GiB window its own range.
+ */
+static void memory_tests(void){
+	const size_t size=65536;
+	void*tree=malloc(size);
+	fdt64_t*reg=malloc(300*2*sizeof(*reg));
+	size_t count=0;
+	int node=-1;
+	if(!tree||!reg){check(false,"allocate memory range fixtures");goto done;}
+	/* 300 ranges of 2 MiB every 4 MiB from 2 GiB: past the old 256-range limit */
+	for(int i=0;i<300;i++){
+		reg[2*i]=cpu_to_fdt64(0x80000000ULL+(uint64_t)i*0x400000ULL);
+		reg[2*i+1]=cpu_to_fdt64(0x200000ULL);
+	}
+	if(!fdt_create_empty_tree(tree,size)&&!fdt_setprop_u32(tree,0,"#address-cells",2)&&
+		!fdt_setprop_u32(tree,0,"#size-cells",2)&&(node=fdt_add_subnode(tree,0,"memory"))>=0&&
+		(fdt_setprop_string(tree,node,"device_type","memory")||
+		fdt_setprop(tree,node,"reg",reg,300*2*sizeof(*reg))))node=-1;
+	check(node>=0&&smbios_test_mapped_memory(tree,&count)==0x80000000ULL&&count==1,
+		"every /memory range counts, past 256 of them");
+	/* 40 ranges 2 GiB apart: each is its own GiB window, the gaps are no RAM */
+	for(int i=0;i<40;i++){
+		reg[2*i]=cpu_to_fdt64((uint64_t)i*0x80000000ULL);
+		reg[2*i+1]=cpu_to_fdt64(0x200000ULL);
+	}
+	node=fdt_path_offset(tree,"/memory");
+	check(node>=0&&!fdt_setprop(tree,node,"reg",reg,40*2*sizeof(*reg))&&
+		smbios_test_mapped_memory(tree,&count)==40ULL*0x40000000ULL&&count==40,
+		"every GiB window gets its own range and no gap counts");
+	done:
+	free(reg);
+	free(tree);
+}
+#endif
+
 static void match_tests(void*dt){
 	void*root=malloc(4096),*pack=malloc(32768);
 	if(!root||!pack){check(false,"allocate match fixtures");goto done;}
@@ -236,6 +276,9 @@ static int run_tests(void){
 	passed=failed=0;
 	if(!dt)return 1;
 	coverage_tests(dt),rejection_tests(dt),merge_tests(dt),array_tests(dt),match_tests(dt);
+	#if defined(CONFIG_FULL_SELFTEST)&&!defined(SMBIOS_HOST)
+	memory_tests();
+	#endif
 	free(dt);
 	#ifdef SMBIOS_HOST
 	printf("SMBIOS DT self test done: %u passed, %u failed\n",passed,failed);

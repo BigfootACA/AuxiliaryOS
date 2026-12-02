@@ -489,6 +489,17 @@ static size_t mapped_ranges(const void*tree,smbios_range*ranges,size_t capacity)
 	return merged;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* The bytes of RAM machine->memory reports for tree. */
+uint64_t smbios_test_mapped_memory(const void*tree,size_t*count){
+	smbios_range ranges[32];
+	uint64_t total=0;
+	*count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));
+	for(size_t i=0;i<*count;i++)total+=ranges[i].end-ranges[i].base;
+	return total;
+}
+#endif
+
 static int mapped_addresses(smbios_builder*builder,const void*tree){
 	smbios_range ranges[32];
 	size_t count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));
