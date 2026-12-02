@@ -17,10 +17,11 @@ typedef union memory_map_flags memory_map_flags;
  * a couple of dozen on small boards, while large firmware device trees can
  * expose well over 64 reserved and MMIO windows before the allocator exists.
  * The live map and normalization scratch remain static so map construction
- * never depends on the allocator that is built from it. A 256-entry limit
- * keeps their combined storage below 48 KiB on 64-bit targets.
+ * never depends on the allocator that is built from it. 1024 entries: a
+ * kexec from a running Android hands over its free RAM as several hundred
+ * 2 MiB-granular ranges (about 190 KiB of static storage on 64-bit).
  */
-#define MEM_MAP_MAX 256
+#define MEM_MAP_MAX 1024
 
 #if defined(UINT32_MAX)&&!defined(_ASM_FILE)
 enum mem_type{
