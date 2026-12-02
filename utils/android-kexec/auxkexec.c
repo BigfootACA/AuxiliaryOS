@@ -26,9 +26,12 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/page-isolation.h>
+#include <linux/pagemap.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/syscore_ops.h>
 #include <linux/umh.h>
 #include <linux/device.h>
@@ -49,6 +52,7 @@ extern void device_shutdown(void);
 extern void dcache_clean_inval_poc(unsigned long start, unsigned long end);
 extern bool memblock_is_region_memory(phys_addr_t base, phys_addr_t size);
 extern void emergency_restart(void);
+extern void drain_local_pages(struct zone *zone);
 
 /* The trampoline, position independent, from auxkexec-tramp.S. */
 extern const char auxkexec_tramp[], auxkexec_tramp_end[];
@@ -77,6 +81,16 @@ static struct page *tramp_page, *pgd_page, *empty_pgd_page, *zero_page_src;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
+
+/* AUXKEXEC_PLAN_FULL_MEM: where the tree's /memory reg lands, and its runs. */
+struct auxkexec_run {
+	u64 start, end;
+};
+#define FULL_MEM_MAX_RUNS 16384	/* 32 GiB of 2 MiB blocks */
+static bool full_mem;
+static u64 full_mem_reg;	/* destination address of the reg data */
+static u32 full_mem_slots;
+static struct auxkexec_run *full_mem_runs;
 
 static char *trigger = "auxkexec";
 module_param(trigger, charp, 0400);
@@ -170,6 +184,11 @@ static void free_all(void)
 	entry_addr = dtb_addr = 0;
 	armed = false;
 	plan_owner = NULL;
+	kvfree(full_mem_runs);
+	full_mem_runs = NULL;
+	full_mem = false;
+	full_mem_reg = 0;
+	full_mem_slots = 0;
 }
 
 static struct auxkexec_entry *list_slot(void)
@@ -373,6 +392,11 @@ static int set_plan(struct auxkexec_plan *plan)
 	if (!plan->count || plan->count > AUXKEXEC_MAX_SEGMENTS ||
 	    plan->avoid_count > AUXKEXEC_MAX_AVOID)
 		return -EINVAL;
+	/* the full map is found at the jump; claims would only shrink it */
+	if (plan->flags & ~AUXKEXEC_PLAN_FULL_MEM ||
+	    (plan->flags & AUXKEXEC_PLAN_FULL_MEM && plan->ram_want))
+		return -EINVAL;
+	full_mem = plan->flags & AUXKEXEC_PLAN_FULL_MEM;
 	for (unsigned int i = 0; i < plan->count; i++) {
 		u64 dest = plan->range[i].dest, len = plan->range[i].len;
 
@@ -432,6 +456,14 @@ static int add_segment(const struct auxkexec_segment *seg)
 			range = &ranges[i];
 	if (!range || range->filled || !len || PAGE_ALIGN(len) > range->end - range->start)
 		return -EINVAL;
+	if (seg->pad || (seg->mem_slots && (!full_mem || full_mem_slots ||
+	    seg->mem_slots > AUXKEXEC_MEM_SLOTS || seg->mem_reg & 3 ||
+	    seg->mem_reg > len || (len - seg->mem_reg) / 16 < seg->mem_slots)))
+		return -EINVAL;
+	if (seg->mem_slots) {
+		full_mem_reg = seg->dest + seg->mem_reg;
+		full_mem_slots = seg->mem_slots;
+	}
 	range->filled = true;
 	while (done < len) {
 		struct auxkexec_entry *slot;
@@ -728,6 +760,21 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		for (unsigned int i = 0; i < range_count; i++)
 			if (!ranges[i].filled)
 				r = -ENODATA;
+		if (!r && full_mem) {
+			/* the reg must lie in the tree the jump hands over */
+			bool in_tree = false;
+
+			for (unsigned int i = 0; i < range_count; i++)
+				if (req.dtb >= ranges[i].start && req.dtb < ranges[i].end &&
+				    full_mem_reg >= req.dtb &&
+				    full_mem_reg + (u64)full_mem_slots * 16 <= ranges[i].end)
+					in_tree = true;
+			if (!full_mem_slots || !in_tree)
+				r = -EINVAL;
+			else if (!(full_mem_runs = kvmalloc_array(FULL_MEM_MAX_RUNS,
+					sizeof(*full_mem_runs), GFP_KERNEL)))
+				r = -ENOMEM;
+		}
 		if (!r) {
 			find_boot_blocks();
 			r = claim_destinations();
@@ -859,6 +906,255 @@ static void __noreturn restart_now(const char *why)
 }
 
 /*
+ * AUXKEXEC_PLAN_FULL_MEM. On Gunyah, pages Android assigned to TZ or lent to
+ * another VM (secure heaps, mem-buf, guest memory pinned by a VMM) leave its
+ * stage 2, and AuxOS's first clear of one is a fatal SEA. Nothing marks all
+ * of them, so take a page only when its state shows this CPU used it as
+ * ordinary memory and no device can still reach it: free in the buddy
+ * allocator, slab, a page table, or a file page-cache folio held by nothing
+ * but its cache, mappings and private data. Anonymous, shmem and dma-buf
+ * folios (swap-backed) are left out, as is any CMA or isolated pageblock: a
+ * display Android leaves running may still fetch from them. A 2 MiB block
+ * goes to AuxOS only when every page in it qualifies. Run with IRQs off and
+ * only CPU 0 left, right before the jump.
+ */
+#define FULL_MEM_BLOCK_PAGES (SZ_2M >> PAGE_SHIFT)
+
+enum full_mem_kind { FM_FREE, FM_FILE, FM_SLAB, FM_TABLE, FM_FENCED, FM_OTHER, FM_KINDS };
+
+struct full_mem_scan {
+	unsigned int n;
+	unsigned long buddy_left;	/* tail pages of the free block just seen */
+	unsigned long next_pfn;
+	u64 ram, usable;
+	u64 pages[FM_KINDS];
+};
+
+/* A file folio nobody else holds: what the page-migration expected count allows. */
+static bool full_mem_file_quiet(struct folio *folio)
+{
+	long expected;
+
+	if (!folio_test_lru(folio) || folio_test_swapbacked(folio) ||
+	    folio_test_unevictable(folio) || folio_test_mlocked(folio) || !folio_mapping(folio))
+		return false;
+	expected = folio_nr_pages(folio) + folio_mapcount(folio) +
+		   (folio_test_private(folio) ? 1 : 0);
+	return folio_ref_count(folio) == expected;
+}
+
+static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn)
+{
+	struct folio *folio;
+	struct page *page;
+
+	if (sc->buddy_left && sc->next_pfn == pfn) {
+		sc->buddy_left--;
+		return FM_FREE;
+	}
+	sc->buddy_left = 0;
+	if (!pfn_valid(pfn))
+		return FM_OTHER;
+	page = pfn_to_page(pfn);
+	if (PageBuddy(page)) {
+		unsigned long order = page_private(page);
+
+		if (order <= MAX_ORDER)
+			sc->buddy_left = (1UL << order) - 1;
+		return FM_FREE;
+	}
+	if (PageReserved(page))
+		return FM_OTHER;
+	folio = page_folio(page);
+	if (folio_test_slab(folio))
+		return FM_SLAB;
+	if (PageTable(page))
+		return FM_TABLE;
+	return full_mem_file_quiet(folio) ? FM_FILE : FM_OTHER;
+}
+
+/* CMA and isolated pageblocks belong to an allocator Android may lend from. */
+static bool full_mem_block_fenced(unsigned long blk)
+{
+	for (unsigned long pfn = blk; pfn < blk + FULL_MEM_BLOCK_PAGES; pfn += pageblock_nr_pages) {
+		int mt;
+
+		if (!pfn_valid(pfn))
+			return true;
+		mt = get_pageblock_migratetype(pfn_to_page(pfn));
+		if (is_migrate_cma(mt) || is_migrate_isolate(mt))
+			return true;
+	}
+	return false;
+}
+
+/* The scan's runs; the last AUXKEXEC_MAX_SEGMENTS slots stay for the destinations. */
+static void full_mem_add(struct full_mem_scan *sc, u64 start, u64 end)
+{
+	if (sc->n && full_mem_runs[sc->n - 1].end == start) {
+		full_mem_runs[sc->n - 1].end = end;
+		return;
+	}
+	if (sc->n < FULL_MEM_MAX_RUNS - AUXKEXEC_MAX_SEGMENTS)
+		full_mem_runs[sc->n++] = (struct auxkexec_run){ start, end };
+}
+
+static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
+{
+	struct full_mem_scan *sc = arg;
+	unsigned long end_pfn = start_pfn + nr;
+
+	sc->ram += (u64)nr << PAGE_SHIFT;
+	for (unsigned long blk = ALIGN(start_pfn, FULL_MEM_BLOCK_PAGES);
+	     blk + FULL_MEM_BLOCK_PAGES <= end_pfn; blk += FULL_MEM_BLOCK_PAGES) {
+		u64 count[FM_KINDS] = {};
+		bool ok;
+
+		if (full_mem_block_fenced(blk)) {
+			sc->buddy_left = 0;
+			sc->pages[FM_FENCED] += FULL_MEM_BLOCK_PAGES;
+			continue;
+		}
+		/* every page, so a free block's tail is followed across blocks */
+		for (unsigned long pfn = blk; pfn < blk + FULL_MEM_BLOCK_PAGES; pfn++) {
+			count[full_mem_classify(sc, pfn)]++;
+			sc->next_pfn = pfn + 1;
+		}
+		ok = !count[FM_OTHER];
+		for (int k = 0; k < FM_KINDS; k++)
+			sc->pages[k] += ok || k == FM_OTHER ? count[k] : 0;
+		if (ok) {
+			full_mem_add(sc, PFN_PHYS(blk), PFN_PHYS(blk + FULL_MEM_BLOCK_PAGES));
+			sc->usable += SZ_2M;
+		}
+	}
+	return 0;
+}
+
+static int cmp_run_start(const void *a, const void *b)
+{
+	const struct auxkexec_run *x = a, *y = b;
+
+	return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static int cmp_run_size_desc(const void *a, const void *b)
+{
+	const struct auxkexec_run *x = a, *y = b;
+	u64 sx = x->end - x->start, sy = y->end - y->start;
+
+	return sx < sy ? 1 : sx > sy ? -1 : 0;
+}
+
+static bool run_has_destination(const struct auxkexec_run *run)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		if (overlaps(run->start, run->end, ranges[i].start, ranges[i].end))
+			return true;
+	return false;
+}
+
+/* The staged copy of destination page dst: the page the trampoline copies it from. */
+static void *staged_page(u64 dst)
+{
+	struct auxkexec_entry *slots = page_address(list_head_page);
+
+	for (unsigned int i = 0;; i++) {
+		if (slots[i].dst == ENTRY_END)
+			return NULL;
+		if (slots[i].dst == ENTRY_NEXT) {
+			slots = phys_to_virt(slots[i].src);
+			i = -1U;
+			continue;
+		}
+		if (slots[i].dst == dst)
+			return phys_to_virt(slots[i].src);
+	}
+}
+
+static bool staged_write(u64 dst, const void *buf, size_t len)
+{
+	while (len) {
+		size_t off = dst & ~PAGE_MASK, chunk = min_t(size_t, len, PAGE_SIZE - off);
+		void *page = staged_page(dst - off);
+
+		if (!page)
+			return false;
+		memcpy(page + off, buf, chunk);
+		dst += chunk;
+		buf += chunk;
+		len -= chunk;
+	}
+	return true;
+}
+
+/*
+ * Scan, add the destinations exactly (their blocks are allocated, so the scan
+ * leaves them out), keep the runs holding a destination and then the largest
+ * that fit, and write them over the staged /memory reg.
+ */
+static int full_mem_rewrite(void)
+{
+	struct full_mem_scan sc = {};
+	unsigned int keep = 0, merged = 0, scanned;
+	u64 kept = 0;
+
+	drain_local_pages(NULL);
+	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
+	scanned = sc.n;
+	/* full_mem_add() left room for every destination */
+	for (unsigned int i = 0; i < range_count; i++)
+		full_mem_runs[sc.n++] = (struct auxkexec_run){ ranges[i].start, ranges[i].end };
+	sort(full_mem_runs, sc.n, sizeof(*full_mem_runs), cmp_run_start, NULL);
+	for (unsigned int i = 0; i < sc.n; i++) {
+		if (merged && full_mem_runs[i].start <= full_mem_runs[merged - 1].end) {
+			full_mem_runs[merged - 1].end = max(full_mem_runs[merged - 1].end,
+							    full_mem_runs[i].end);
+			continue;
+		}
+		full_mem_runs[merged++] = full_mem_runs[i];
+	}
+	if (merged > full_mem_slots) {
+		for (unsigned int i = 0; i < merged; i++)
+			if (run_has_destination(&full_mem_runs[i]))
+				swap(full_mem_runs[i], full_mem_runs[keep++]);
+		sort(full_mem_runs + keep, merged - keep, sizeof(*full_mem_runs),
+		     cmp_run_size_desc, NULL);
+		merged = full_mem_slots;
+		sort(full_mem_runs, merged, sizeof(*full_mem_runs), cmp_run_start, NULL);
+	}
+	/* AuxOS must find its Image, initramfs and tree inside its own map */
+	for (unsigned int i = 0; i < range_count; i++) {
+		bool covered = false;
+
+		for (unsigned int j = 0; j < merged; j++)
+			if (full_mem_runs[j].start <= ranges[i].start &&
+			    ranges[i].end <= full_mem_runs[j].end)
+				covered = true;
+		if (!covered)
+			return -ENOSPC;
+	}
+	for (unsigned int i = 0; i < full_mem_slots; i++) {
+		__be64 cell[2] = { 0, 0 };
+
+		if (i < merged) {
+			cell[0] = cpu_to_be64(full_mem_runs[i].start);
+			cell[1] = cpu_to_be64(full_mem_runs[i].end - full_mem_runs[i].start);
+			kept += full_mem_runs[i].end - full_mem_runs[i].start;
+		}
+		if (!staged_write(full_mem_reg + i * sizeof(cell), cell, sizeof(cell)))
+			return -EFAULT;
+	}
+	pr_debug("auxkexec: full memory: RAM %llu MiB, %llu MiB ours in %u runs, %llu MiB in %u runs for AuxOS\n",
+		 sc.ram >> 20, sc.usable >> 20, scanned, kept >> 20, merged);
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu slab %llu pgtable %llu; left out: CMA/isolated %llu, other %llu\n",
+		 (sc.pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc.pages[FM_FILE] << PAGE_SHIFT) >> 20,
+		 (sc.pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc.pages[FM_TABLE] << PAGE_SHIFT) >> 20,
+		 (sc.pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc.pages[FM_OTHER] << PAGE_SHIFT) >> 20);
+	return kept ? 0 : -ENOSPC;
+}
+
+/*
  * Drop the shutdown hooks named in skip_shutdown, so device_shutdown() leaves
  * those drivers' hardware as Android runs it. The platform bus calls a
  * driver's shutdown only when the hook is set.
@@ -939,9 +1235,12 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 		restart_now("a destination is no longer ours");
 	if (!retire_its())
 		restart_now("an ITS did not go quiescent");
-	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();
 	local_daif_mask();
+	/* nothing on this CPU can change a page's state while it is classified */
+	if (full_mem && full_mem_rewrite())
+		restart_now("the full memory map could not be written");
+	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	jump();
 }
 

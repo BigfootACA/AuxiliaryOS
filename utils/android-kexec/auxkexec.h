@@ -8,6 +8,18 @@
 #define AUXKEXEC_MAX_SEGMENTS 3
 #define AUXKEXEC_MAX_AVOID 128
 #define AUXKEXEC_MAX_RAM 32
+/*
+ * Slots in the /memory reg a full-memory jump fills; AuxOS's memory map
+ * (MEM_MAP_MAX) also holds the reserved and MMIO entries.
+ */
+#define AUXKEXEC_MEM_SLOTS 600
+
+/*
+ * Give AuxOS every 2 MiB block the running kernel provably owns, found at
+ * the jump once only CPU 0 is left; the tree carries an empty /memory reg
+ * of AUXKEXEC_MEM_SLOTS entries for it (struct auxkexec_segment).
+ */
+#define AUXKEXEC_PLAN_FULL_MEM (1U << 0)
 
 /*
  * Every destination, declared first: physical address (4K aligned), length.
@@ -33,7 +45,7 @@ struct auxkexec_plan {
 	 */
 	__u64 ram_want;
 	__u32 ram_count;	/* out: claimed runs */
-	__u32 ram_pad;
+	__u32 flags;		/* AUXKEXEC_PLAN_* */
 	struct {
 		__u64 start;
 		__u64 end;
@@ -45,6 +57,14 @@ struct auxkexec_segment {
 	__u64 buf;		/* user pointer */
 	__u64 len;
 	__u64 dest;		/* the start of a declared destination */
+	/*
+	 * The tree's segment under AUXKEXEC_PLAN_FULL_MEM: the offset of its
+	 * /memory reg data and its entry count (two 64-bit cells each); 0 in
+	 * every other segment.
+	 */
+	__u64 mem_reg;
+	__u32 mem_slots;
+	__u32 pad;
 };
 
 /* Where to enter: the Image's first byte, and the tree (8 byte aligned). */

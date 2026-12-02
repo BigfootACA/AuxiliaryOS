@@ -248,6 +248,27 @@ it owns:
   runs plus the destinations, sorted and merged. The tree's destination is
   planned with room for that.
 
+`-r` claims leave little contiguous memory below 4 GB: the tablet's 23 MB
+display scanout did not fit. With `-R` (`AUXKEXEC_PLAN_FULL_MEM`), as the
+reference SM8750 port does, AuxOS gets every 2 MiB block Android provably
+owns, found at the jump:
+
+- The loader writes a `/memory` reg of `AUXKEXEC_MEM_SLOTS` (600) entries
+  holding only the destinations (AuxOS skips the zero-size rest) and passes
+  the reg's offset with the tree's segment.
+- After the ITS is retired and IRQs are off on CPU 0, the module walks
+  System RAM. A block counts when every page is free in the buddy allocator,
+  slab, a page table, or a file page-cache folio whose reference count is
+  only its cache, mappings and private data. Anonymous, shmem and dma-buf
+  folios are left out, since a display Android leaves running can still
+  fetch from them, and so is any CMA or isolated pageblock.
+- The destinations are added exactly, the runs merged, and when more than
+  600 remain the ones holding a destination are kept first, then the
+  largest. The jump fails if a destination is missing from the result. The
+  runs are written over the staged reg; `jump()` cleans the page to PoC.
+- AuxOS holds up to 1024 memory-map entries, and its SMBIOS tables read
+  every range.
+
 ## 4. The jump
 
 ### 4.1 Where it hooks and in what order

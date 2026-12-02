@@ -577,6 +577,7 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 
 /* The room a rewritten /memory may take beyond the packed tree. */
 #define RAM_TREE_SLACK ALIGN_UP((AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 16 + 256, SZ_4K)
+#define FULL_TREE_SLACK ALIGN_UP(AUXKEXEC_MEM_SLOTS * 16 + 256, SZ_4K)
 
 static int cmp_region(const void *a, const void *b)
 {
@@ -587,37 +588,21 @@ static int cmp_region(const void *a, const void *b)
 }
 
 /*
- * Give AuxOS only the RAM the module claimed for it plus the placed
- * destinations: replace every memory node with one /memory holding those
- * runs, sorted and merged. Nothing Android lent away can be in them.
+ * Replace every memory node with one /memory holding the merged runs in
+ * set, then slots - merged empty entries (AuxOS skips a zero size). Gives
+ * the reg data's offset in the packed tree.
  */
-static int restrict_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan)
+static int set_memory(void *fdt, const struct region *set, int merged, int slots, size_t *reg_off)
 {
-	struct region set[AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS];
-	uint32_t cells[(AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 4];
-	int ac = fdt_address_cells(fdt, 0);
-	int sc = fdt_size_cells(fdt, 0);
-	int n = 0;
-	int merged = 0;
+	static uint32_t cells[AUXKEXEC_MEM_SLOTS * 4];
+	const void *reg;
 	int len = 0;
 	int node;
 	int mem;
 
-	if (ac != 2 || sc != 2 || fdt_open_into(fdt, fdt, bufsize))
+	if (merged > slots || slots > AUXKEXEC_MEM_SLOTS)
 		return -1;
-	for (unsigned int i = 0; i < plan->ram_count; i++)
-		set[n++] = (struct region){ plan->ram[i].start, plan->ram[i].end };
-	for (unsigned int i = 0; i < plan->count; i++)
-		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
-	qsort(set, n, sizeof(set[0]), cmp_region);
-	for (int i = 0; i < n; i++) {
-		if (merged && set[i].start <= set[merged - 1].end) {
-			if (set[i].end > set[merged - 1].end)
-				set[merged - 1].end = set[i].end;
-			continue;
-		}
-		set[merged++] = set[i];
-	}
+	memset(cells, 0, sizeof(cells));
 	for (int i = 0; i < merged; i++) {
 		uint64_t size = set[i].end - set[i].start;
 
@@ -639,9 +624,74 @@ static int restrict_memory(void *fdt, size_t bufsize, const struct auxkexec_plan
 	}
 	mem = fdt_add_subnode(fdt, 0, "memory");
 	if (mem < 0 || fdt_setprop_string(fdt, mem, "device_type", "memory") ||
-	    fdt_setprop(fdt, mem, "reg", cells, len * sizeof(cells[0])))
+	    fdt_setprop(fdt, mem, "reg", cells, slots * 4 * sizeof(cells[0])))
 		return -1;
 	fdt_pack(fdt);
+	mem = fdt_path_offset(fdt, "/memory");
+	reg = mem < 0 ? NULL : fdt_getprop(fdt, mem, "reg", NULL);
+	if (!reg)
+		return -1;
+	*reg_off = (const char *)reg - (const char *)fdt;
+	return 0;
+}
+
+/* Sort set by start and merge what touches; gives the merged count. */
+static int merge_regions(struct region *set, int n)
+{
+	int merged = 0;
+
+	qsort(set, n, sizeof(set[0]), cmp_region);
+	for (int i = 0; i < n; i++) {
+		if (merged && set[i].start <= set[merged - 1].end) {
+			if (set[i].end > set[merged - 1].end)
+				set[merged - 1].end = set[i].end;
+			continue;
+		}
+		set[merged++] = set[i];
+	}
+	return merged;
+}
+
+/*
+ * The full-memory tree: a /memory reg of AUXKEXEC_MEM_SLOTS entries holding
+ * only the destinations; the module fills in the rest at the jump.
+ */
+static int full_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan, size_t *reg_off)
+{
+	struct region set[AUXKEXEC_MAX_SEGMENTS];
+	int n = 0;
+
+	if (fdt_address_cells(fdt, 0) != 2 || fdt_size_cells(fdt, 0) != 2 ||
+	    fdt_open_into(fdt, fdt, bufsize))
+		return -1;
+	for (unsigned int i = 0; i < plan->count; i++)
+		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
+	return set_memory(fdt, set, merge_regions(set, n), AUXKEXEC_MEM_SLOTS, reg_off);
+}
+
+/*
+ * Give AuxOS only the RAM the module claimed for it plus the placed
+ * destinations: replace every memory node with one /memory holding those
+ * runs, sorted and merged. Nothing Android lent away can be in them.
+ */
+static int restrict_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan)
+{
+	struct region set[AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS];
+	int ac = fdt_address_cells(fdt, 0);
+	int sc = fdt_size_cells(fdt, 0);
+	size_t reg_off;
+	int n = 0;
+	int merged;
+
+	if (ac != 2 || sc != 2 || fdt_open_into(fdt, fdt, bufsize))
+		return -1;
+	for (unsigned int i = 0; i < plan->ram_count; i++)
+		set[n++] = (struct region){ plan->ram[i].start, plan->ram[i].end };
+	for (unsigned int i = 0; i < plan->count; i++)
+		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
+	merged = merge_regions(set, n);
+	if (set_memory(fdt, set, merged, merged, &reg_off))
+		return -1;
 	printf("memory    %d runs for AuxOS:", merged);
 	for (int i = 0; i < merged; i++)
 		printf(" [%#" PRIx64 ", %#" PRIx64 ")", set[i].start, set[i].end);
@@ -661,12 +711,14 @@ int main(int argc, char **argv)
 	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false, skip_checks = false, auto_place = false;
 	uint64_t ram_mb = 0;
+	bool full_mem = false;
+	size_t mem_reg = 0;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, fd, kfd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:r:nfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:r:Rnfd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -687,6 +739,7 @@ int main(int argc, char **argv)
 				keys[key_count++] = optarg;
 			break;
 		case 'r': ram_mb = strtoull(optarg, NULL, 0); break;
+		case 'R': full_mem = true; break;
 		case 'n': dry_run = true; break;
 		case 'f': skip_checks = true; break;
 		case 'd': disarm = true; break;
@@ -705,7 +758,7 @@ int main(int argc, char **argv)
 	if (!tree_path)
 		tree_path = live_path;
 	if (argc - optind != 2 || !cmdline) {
-		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR|auto] [-r RAM_MB] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
+		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
 		return 2;
 	}
 	if ((r = read_file(argv[optind], &image, 0)) || (r = read_file(argv[optind + 1], &initrd, 0)) ||
@@ -846,6 +899,15 @@ int main(int argc, char **argv)
 		plan.range[2].len += RAM_TREE_SLACK;
 		plan.ram_want = ram_mb << 20;
 	}
+	if (full_mem) {
+		if (!auto_place || ram_mb) {
+			fputs("-R needs -a auto and no -r\n", stderr);
+			return 2;
+		}
+		/* room for a /memory reg of AUXKEXEC_MEM_SLOTS entries */
+		plan.range[2].len += FULL_TREE_SLACK;
+		plan.flags |= AUXKEXEC_PLAN_FULL_MEM;
+	}
 	if (auto_place) {
 		/* the module places each range clear of the new tree's reservations */
 		if (reserved_count > AUXKEXEC_MAX_AVOID) {
@@ -889,6 +951,15 @@ int main(int argc, char **argv)
 			ioctl(fd, AUXKEXEC_IOC_DISARM);
 			return 1;
 		}
+		if (full_mem && (full_memory(fdt, tree.len + 64 * 1024, &plan, &mem_reg) ||
+				 ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
+			fputs("cannot make room for the full memory map\n", stderr);
+			ioctl(fd, AUXKEXEC_IOC_DISARM);
+			return 1;
+		}
+		if (full_mem)
+			printf("memory    filled in at the jump: %d slots at tree offset %#zx\n",
+			       AUXKEXEC_MEM_SLOTS, mem_reg);
 		if (check_plan(image_addr, image_size, initrd_addr, initrd.len,
 			       dtb_addr, fdt_totalsize(fdt), skip_checks) ||
 		    (out_path && write_tree(out_path, fdt))) {
@@ -899,7 +970,8 @@ int main(int argc, char **argv)
 	struct auxkexec_segment segs[3] = {
 		{ (uintptr_t)image.data, image.len, image_addr },
 		{ (uintptr_t)initrd.data, initrd.len, initrd_addr },
-		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr },
+		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr,
+		  .mem_reg = mem_reg, .mem_slots = full_mem ? AUXKEXEC_MEM_SLOTS : 0 },
 	};
 	struct auxkexec_arm arm = { image_addr, dtb_addr };
 
