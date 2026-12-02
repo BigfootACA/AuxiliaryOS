@@ -4,7 +4,8 @@
 #include<kernel/bluetooth/hci_vhci.h>
 #include<kernel/tests/selftest.h>
 
-struct endpoint{struct hci_dev*dev;struct endpoint*peer;uint8_t key[16];unsigned requests,rejected,accepted,refused;};
+struct endpoint{struct hci_dev*dev;struct endpoint*peer;uint8_t key[16];unsigned requests,rejected,accepted,refused;
+	uint8_t adv[32];unsigned adv_writes;};
 static unsigned passed,failed;
 static void check(bool ok,const char*text){if(ok)passed++;else failed++,log_error("FAIL: %s",text);}
 
@@ -16,6 +17,9 @@ static int send(struct hci_dev*dev,const struct sk_buff*skb,void*data){
 		return r?:hci_vhci_event(dev,0x13,credit,sizeof(credit));
 	}
 	uint16_t op=bt_get_le16(skb->data);const uint8_t*p=skb->data+3;
+	if(op==0x2008&&skb->len==3+sizeof(e->adv)){
+		memcpy(e->adv,p,sizeof(e->adv));e->adv_writes++;return ENOSYS;
+	}
 	if(op==0x0409||op==0x040a){
 		if(op==0x0409)e->accepted++;else e->refused++;
 		return hci_vhci_cmd_complete(dev,op,1,&ok,1);
@@ -85,8 +89,31 @@ done:
 	for(unsigned i=0;i<2;i++){hci_conn_put(c[i]);if(e[i].dev)check(!hci_vhci_destroy(e[i].dev),"release a peripheral transport");}
 }
 
+/* The advertised name: flags first, then the name, shortened at a UTF-8 boundary. */
+static void adv_name_test(void){
+	struct endpoint e={0};
+	static const struct hci_vhci_ops ops={.send=send};
+	/* 24 ASCII bytes, then a three-byte character that straddles the 26-byte room. */
+	static const char long_name[]="abcdefghijklmnopqrstuvwx\xe6\x9d\xbf-tail";
+	unsigned writes;
+	e.peer=&e;
+	e.dev=hci_vhci_create(&ops,&e);
+	if(!e.dev||hci_set_powered(e.dev,true)){
+		check(false,"power an advertising endpoint");goto done;
+	}
+	check(!hci_set_local_name(e.dev,"piano-test")&&!hci_set_connectable(e.dev,true)&&
+		e.adv[0]==15&&e.adv[1]==2&&e.adv[2]==1&&e.adv[4]==11&&e.adv[5]==9&&
+		!memcmp(e.adv+6,"piano-test",10),"advertising carries the complete local name");
+	writes=e.adv_writes;
+	check(!hci_set_local_name(e.dev,long_name)&&e.adv_writes==writes+1&&
+		e.adv[0]==3+2+24&&e.adv[4]==25&&e.adv[5]==8&&!memcmp(e.adv+6,long_name,24),
+		"a renamed advertiser sends a name shortened before a split character");
+done:
+	if(e.dev)check(!hci_vhci_destroy(e.dev),"release an advertising transport");
+}
+
 static int peripheral_selftest(void){
-	passed=failed=0;pair_test(false);pair_test(true);
+	passed=failed=0;pair_test(false);pair_test(true);adv_name_test();
 	log_info("Bluetooth peripheral self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -68,6 +68,7 @@ int hci_set_local_name(struct hci_dev*hdev,const char*name){
 	if((r=mutex_lock(&hdev->req_lock)))return r;
 	strlcpy(hdev->local_name,name,sizeof(hdev->local_name));
 	if(hdev->powered)r=hci_apply_local_name_sync(hdev);
+	if(!r&&hdev->powered&&hdev->advertising)r=hci_adv_data_sync(hdev);
 	mutex_unlock(&hdev->req_lock);
 	return r;
 }

@@ -123,6 +123,8 @@ extern int hci_apply_public_addr_sync(struct hci_dev*hdev);
 extern int hci_set_public_addr(struct hci_dev*hdev,const bdaddr_t*addr);
 extern int hci_apply_local_name_sync(struct hci_dev*hdev);
 extern int hci_set_local_name(struct hci_dev*hdev,const char*name);
+/* Sends the LE advertising data: flags and as much of the local name as fits. */
+extern int hci_adv_data_sync(struct hci_dev*hdev);
 extern int hci_conn_complete(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le);
 extern int hci_conn_complete_ext(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst,bool le,uint8_t type,uint8_t role);
 extern struct hci_conn*hci_conn_lookup_handle(struct hci_dev*hdev,uint16_t handle);
