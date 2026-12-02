@@ -114,6 +114,10 @@ msgid "WPA2"
 msgstr "WPA2"
 
 #: user/settings/ui.c
+msgid "WPA/WPA2 (legacy TKIP)"
+msgstr "WPA/WPA2（舊式 TKIP）"
+
+#: user/settings/ui.c
 msgid "Open"
 msgstr "開放"
 

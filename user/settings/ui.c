@@ -348,6 +348,8 @@ static const char*settings_wifi_security_label(const char*security){
 	if(!strcmp(security,"sae"))return _("WPA3");
 	if(!strcmp(security,"psk-sha256"))return _("WPA2-SHA256");
 	if(!strcmp(security,"psk"))return _("WPA2");
+	if(!strcmp(security,"psk-tkip"))
+		return _("WPA/WPA2 (legacy TKIP)");
 	if(!strcmp(security,"open"))return _("Open");
 	if(!strcmp(security,"unsupported"))return _("Unsupported security");
 	return _("Unknown");

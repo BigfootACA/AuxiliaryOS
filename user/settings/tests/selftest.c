@@ -883,8 +883,34 @@ static void test_wifi_security(void){
 		1,0,0x00,0x0f,0xac,0x02,48,9,0,0,
 	};
 	static const uint8_t wpa1[]={221,8,0,0x50,0xf2,1,1,0,0,0};
+	static const uint8_t rsn_mixed[]={
+		48,24,1,0,0x00,0x0f,0xac,0x02,2,0,0x00,0x0f,0xac,0x04,0x00,0x0f,0xac,0x02,
+		1,0,0x00,0x0f,0xac,0x02,0,0,
+	};
+	static const uint8_t rsn_tkip[]={
+		48,20,1,0,0x00,0x0f,0xac,0x02,1,0,0x00,0x0f,0xac,0x02,
+		1,0,0x00,0x0f,0xac,0x02,0,0,
+	};
+	static const uint8_t rsn_mixed_pmf[]={
+		48,24,1,0,0x00,0x0f,0xac,0x02,2,0,0x00,0x0f,0xac,0x04,0x00,0x0f,0xac,0x02,
+		1,0,0x00,0x0f,0xac,0x02,0xc0,0,
+	};
 	char security[16];
 	bool open;
+	settings_services_parse_security(0x10,rsn_mixed,sizeof(rsn_mixed),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"psk-tkip")&&!open,
+		"a CCMP network with a TKIP group parses as legacy TKIP");
+	settings_services_parse_security(0x10,rsn_tkip,sizeof(rsn_tkip),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a TKIP-only network stays unsupported");
+	settings_services_parse_security(0x10,rsn_mixed_pmf,sizeof(rsn_mixed_pmf),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a TKIP group with required PMF stays unsupported");
+	check(settings_services_wifi_password_valid("psk-tkip","password",8),
+		"a legacy TKIP network takes a WPA2 passphrase");
 	settings_services_parse_security(0,NULL,0,security,sizeof(security),&open);
 	check(!strcmp(security,"open")&&open,
 		"an open network with no security information parses as open");
@@ -950,8 +976,8 @@ static void test_wifi_security(void){
 		"an RSN profile without a CCMP pairwise cipher is unsupported");
 	settings_services_parse_security(0x10,rsn_tkip_group,sizeof(rsn_tkip_group),security,
 		sizeof(security),&open);
-	check(!strcmp(security,"unsupported")&&!open,
-		"an RSN profile without a CCMP group cipher is unsupported");
+	check(!strcmp(security,"psk-tkip")&&!open,
+		"an RSN profile with a TKIP group over CCMP pairwise is legacy TKIP");
 	settings_services_parse_security(0x10,rsn_version2,sizeof(rsn_version2),security,
 		sizeof(security),&open);
 	check(!strcmp(security,"unsupported")&&!open,

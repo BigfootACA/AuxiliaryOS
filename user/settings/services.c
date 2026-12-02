@@ -194,7 +194,10 @@ void settings_services_parse_security(
 		}
 		at+=length+2U;
 	}
-	if(rsn&&privacy&&rsn_size>=18U&&get_le16(rsn)==1U&&rsn_suite(rsn+2U,4U)){
+	/* A legacy TKIP group is usable under CCMP pairwise, as the kernel allows. */
+	bool tkip_group=rsn&&rsn_size>=18U&&rsn_suite(rsn+2U,2U);
+	bool tkip_psk=false;
+	if(rsn&&privacy&&rsn_size>=18U&&get_le16(rsn)==1U&&(rsn_suite(rsn+2U,4U)||tkip_group)){
 		const uint8_t*p=rsn+8U,*end=rsn+rsn_size;
 		size_t count=get_le16(rsn+6U);
 		bool ccmp=false;
@@ -233,7 +236,9 @@ void settings_services_parse_security(
 							}
 						}
 					}
-					if(valid){
+					if(valid&&tkip_group){
+						tkip_psk=has_psk&&!pmf_required;
+					}else if(valid){
 						sae=has_sae&&mfp_capable;
 						psk_sha256=has_sha256;
 						psk=has_psk;
@@ -245,6 +250,8 @@ void settings_services_parse_security(
 	if(malformed)copy_text(security,string_size,"unsupported",11U);
 	else if(sae)copy_text(security,string_size,"sae",3U);
 	else if(psk_sha256)copy_text(security,string_size,"psk-sha256",10U);
+	else if(tkip_psk)
+		copy_text(security,string_size,"psk-tkip",8U);
 	else if(psk)copy_text(security,string_size,"psk",3U);
 	else if(rsn||wpa||privacy)copy_text(security,string_size,"unsupported",11U);
 	else copy_text(security,string_size,"open",4U);
@@ -387,7 +394,7 @@ bool settings_services_wifi_password_valid(
 	if(length&&!password)return false;
 	if(!strcmp(security,"open"))return !length;
 	if(!strcmp(security,"sae"))return length>=1U&&length<=255U;
-	if(!strcmp(security,"psk")||!strcmp(security,"psk-sha256"))
+	if(!strcmp(security,"psk")||!strcmp(security,"psk-sha256")||!strcmp(security,"psk-tkip"))
 		return (length>=8U&&length<=63U)||hex_psk(password,length,NULL);
 	return false;
 }
@@ -412,8 +419,8 @@ int settings_services_wifi_connect_ap(const settings_wifi_ap*ap,const char*passw
 	}
 	if(!settings_services_wifi_password_valid(ap->security,password,length)){
 		errno=strcmp(ap->security,"open")&&strcmp(ap->security,"sae")&&
-			strcmp(ap->security,"psk")&&strcmp(ap->security,"psk-sha256")?
-			EOPNOTSUPP:EINVAL;
+			strcmp(ap->security,"psk")&&strcmp(ap->security,"psk-sha256")&&
+			strcmp(ap->security,"psk-tkip")?EOPNOTSUPP:EINVAL;
 		return -1;
 	}
 	memset(&request,0,sizeof(request));
@@ -422,7 +429,8 @@ int settings_services_wifi_connect_ap(const settings_wifi_ap*ap,const char*passw
 	ipcbus_write_key(&request.writer,"ssid");
 	ipcbus_write_blob(&request.writer,ap->ssid,ap->ssid_length);
 	ipcbus_write_key(&request.writer,"security");
-	ipcbus_write_string(&request.writer,ap->security);
+	/* The kernel negotiates the TKIP group itself under plain PSK. */
+	ipcbus_write_string(&request.writer,strcmp(ap->security,"psk-tkip")?ap->security:"psk");
 	ipcbus_write_key(&request.writer,"reconnect");
 	ipcbus_write_bool(&request.writer,true);
 	if(strcmp(ap->security,"open")){
