@@ -11,6 +11,7 @@
 #include<libfdt.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/of.h>
+#include<kernel/connections/i2c.h>
 #include<kernel/soc/phy.h>
 
 static char dsi_display_selection[160];
@@ -654,6 +655,9 @@ int dsi_downstream_resolve(qcom_dsi*d){
 		if(!found)
 			return ENODEV;
 	}
+	r=dsi_downstream_bias_ready(d);
+	if(r)
+		return r;
 	if((r=dsi_downstream_parse_link(d))!=0)return r;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;
@@ -686,6 +690,33 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_command_config(d),"command config");
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_commands(d),"commands");
 #undef DSI_DOWNSTREAM_STEP
+	return 0;
+}
+
+/*
+ * A downstream panel's AVDD/AVEE can come from an LCD bias chip ("bias") that
+ * the panel node does not reference: the vendor display driver powers it by
+ * name. Like a supply, it has to be up before the panel's cold start, so the
+ * host waits until every enabled bias in the tree has probed.
+ */
+int dsi_downstream_bias_ready(qcom_dsi*d){
+	fdt tree;
+	int node;
+	int r;
+	if(unlikely(!d||!d->dev))return EINVAL;
+	tree=of_node_get_fdt(&d->dev->of);
+	if(!tree)return 0;
+	for(node=fdt_node_offset_by_compatible(tree,-1,"bias");node>=0;node=fdt_node_offset_by_compatible(tree,node,"bias")){
+		of_node bias=d->dev->of;
+		of_node bus=d->dev->of;
+		bias.node=node;
+		bias.match=NULL;
+		bus.node=fdt_parent_offset(tree,node);
+		bus.match=NULL;
+		if(bus.node<0||!of_is_enabled(&bias)||!of_is_enabled(&bus))continue;
+		r=i2c_client_probe_settled(&bias);
+		if(r)return r;
+	}
 	return 0;
 }
 

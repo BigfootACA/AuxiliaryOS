@@ -402,6 +402,7 @@ extern int dsi_acquire_resources(qcom_dsi*d);
 extern int dsi_alloc_command_buffer(qcom_dsi *d);
 extern int dsi_release_resources(qcom_dsi *d);
 extern int dsi_downstream_resolve(qcom_dsi*d);
+extern int dsi_downstream_bias_ready(qcom_dsi*d);
 extern bool dsi_downstream_panel_owner(qcom_dsi*d);
 extern int dsi_splash_clock_specs(of_node*panel,const char*cmdline,of_phandle_args**specs,unsigned*count);
 extern int dsi_splash_clock_init(of_node*panel,const char*cmdline,fdt*framebuffer);

@@ -170,7 +170,7 @@ static int qcom_dsi_probe(device *dev)
 	if ((d->bond_master || d->sync_dual) && !d->bonded)
 		return EINVAL;
 	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0){
-		if(r!=ENODEV)
+		if(r!=ENODEV&&r!=EPROBE_DEFER)
 			dev_err(dev,"cannot resolve the downstream display: %s",strerror(r));
 		return r;
 	}
