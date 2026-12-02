@@ -16,6 +16,7 @@
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-buffer.h>
 #include <kernel/soc/iommu.h>
+#include <kernel/interaction/display/display-pipeline.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/task/task-api.h>
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
@@ -1520,13 +1521,37 @@ out:
 
 #ifdef CONFIG_FULL_SELFTEST
 extern bool dma_test_no_contiguous;
+extern device *display_test_output_dma_device(device *dev, display_plane *plane);
+
+static device *fragmented_scanner;
+
+static device *fragmented_plane_device(display_plane *plane)
+{
+	(void)plane;
+	return fragmented_scanner;
+}
 
 /* Without a free contiguous run, a translated device takes scattered pages. */
 static int fragmented_case(struct coherent_test *test)
 {
+	static const display_plane_ops scanner_ops = { .dma_device = fragmented_plane_device };
+	static const display_plane_ops plain_ops = { 0 };
 	device *dev = test->consumer_dev;
+	device output = { .id = "dma-scanout-output" }, untranslated = { .id = "dma-scanout-plain" };
+	display_plane plane = { .ops = &scanner_ops };
 	int r = EIO;
 
+	fragmented_scanner = dev;
+	require(test, display_test_output_dma_device(&output, &plane) == dev,
+		"an output takes its scanout from the translated device that scans it out");
+	fragmented_scanner = &untranslated;
+	require(test, display_test_output_dma_device(&output, &plane) == &output,
+		"an untranslated scanning device keeps the output's own device");
+	plane.ops = &plain_ops;
+	require(test, display_test_output_dma_device(&output, &plane) == &output &&
+		      display_test_output_dma_device(&output, NULL) == &output,
+		"a plane without a scanning device keeps the output's own device");
+	fragmented_scanner = NULL;
 	test->size = 3 * PAGE_SIZE;
 	dma_test_no_contiguous = true;
 	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);

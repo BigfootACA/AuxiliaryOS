@@ -1140,6 +1140,15 @@ struct display_link_modes {
 	size_t selected;
 };
 
+#ifdef CONFIG_FULL_SELFTEST
+/* The device an output allocates its scanout with. */
+device *display_test_output_dma_device(device *dev, display_plane *plane)
+{
+	(void)plane;
+	return dev;
+}
+#endif
+
 static void display_link_modes_free(device *dev, struct display_link_modes *modes)
 {
 	if (modes->scanout)

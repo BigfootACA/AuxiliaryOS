@@ -100,6 +100,8 @@ struct display_plane_ops{
 	int (*disable_checked)(display_plane *plane, display_crtc *crtc);
 	/* commit synchronizes every scanout address that it programs. */
 	bool syncs_scanout;
+	/* The device that scans this plane's buffers out; NULL: the output's. */
+	device*(*dma_device)(display_plane*plane);
 };
 
 struct display_crtc_ops{
