@@ -460,6 +460,7 @@ typedef struct block_probe_test{
 static int block_test_probe_submit(gendisk*disk,bio*b){
 	block_probe_test*test=disk->private;
 	size_t offset=(size_t)b->sector*BLOCK_SECTOR_SIZE;
+	bool probe_active=false;
 	if(b->op!=BIO_READ)return EINVAL;
 	if(test->hold){
 		if(!test->entered_ms){
@@ -467,6 +468,11 @@ static int block_test_probe_submit(gendisk*disk,bio*b){
 			test->holder_pid=task_current()->pid;
 			strlcpy(test->holder_name,task_current()->name,sizeof(test->holder_name));
 		}
+		spinlock_lock(&disk->lifetime_lock);
+		probe_active=disk->probe_users!=0;
+		spinlock_unlock(&disk->lifetime_lock);
+	}
+	if(probe_active){
 		complete(&test->entered);
 		while(wait_for_completion(&test->release))task_yield();
 	}
@@ -500,7 +506,7 @@ static void block_test_probe_lifetime(void){
 	block_probe_test*test=zalloc(sizeof(*test));
 	task*worker=NULL;
 	bool started=false;
-	int code;
+	int code,wait_result;
 	if(!test){
 		check(false,"allocate a metadata probe lifetime fixture");
 		return;
@@ -532,7 +538,11 @@ static void block_test_probe_lifetime(void){
 		goto out;
 	}
 	started=true;
-	check(wait_for_completion_timeout(&test->done,30)==ETIMEDOUT,
+	wait_result=wait_for_completion_timeout(&test->done,30);
+	if(wait_result!=ETIMEDOUT)
+		log_error("metadata probe removal completed early: wait=%d removal=%d",
+			wait_result,test->removed);
+	check(wait_result==ETIMEDOUT,
 		"disk removal waits for the active metadata probe");
 	complete_all(&test->release);
 	check(task_join(worker,&code)==0&&!code&&!test->removed,
@@ -1407,32 +1417,36 @@ static void block_selftest(void){
 				"reject a null owner while a transaction is active");
 				check(blk_raw_write_begin_owner(range_disk,&range_disk,&token,&took_lock)==EBUSY,
 				"reject a transaction owner with the wrong raw token");
-			check(!blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock),"transaction owner passes its claim token");
-				{
-					block_transaction_writer writer={.disk=range_disk,.owner=&token};
-					task*writer_task;
-					completion_init(&writer.entered,"block-transaction-writer-entered");
-					completion_init(&writer.release,"block-transaction-writer-release");
-					writer_task=task_create_kernel_ex("block-transaction-writer",
-						block_transaction_writer_task,&writer,TASK_PRIORITY_DEFAULT,false);
-					check(writer_task&&task_start(writer_task)==0,"start a nested transaction writer");
-					check(writer_task&&selftest_wait_completion(&writer.entered)==0,
-						"nested transaction writer enters before transaction end");
+			if(blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock)==0){
+				check(!took_lock,"transaction owner reuses its raw lock");
 				blk_raw_write_end_owner(range_disk,&token,&token,took_lock);
+			}else check(false,"transaction owner passes its claim token");
+			{
+				block_transaction_writer writer={.disk=range_disk,.owner=&token};
+				task*writer_task;
+				completion_init(&writer.entered,"block-transaction-writer-entered");
+				completion_init(&writer.release,"block-transaction-writer-release");
+				writer_task=task_create_kernel_ex("block-transaction-writer",
+					block_transaction_writer_task,&writer,TASK_PRIORITY_DEFAULT,false);
+				if(writer_task&&task_start(writer_task)==0){
+					check(selftest_wait_completion(&writer.entered)==0,
+						"nested writer enters before transaction end");
 					check(blk_transaction_end(range_disk,&token)==EBUSY,
-						"transaction end rejects nested writer");
+						"transaction end rejects a live nested writer");
 					complete_all(&writer.release);
-					check(writer_task&&task_join(writer_task,NULL)==0,"join the nested transaction writer");
-					check(writer.result==0&&!range_disk->raw_io_lock.held&&
-						!range_disk->raw_owner&&!range_disk->transaction_owner,
-						"transaction end waits for nested writer before releasing ownership");
-				}
+					check(task_join(writer_task,NULL)==0&&writer.result==0,
+						"nested transaction writer drains");
+					check(range_disk->raw_io_lock.held&&!range_disk->raw_owner&&
+						range_disk->transaction_owner==&token,
+						"draining a writer preserves the active transaction");
+				}else check(false,"start a nested transaction writer");
+			}
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
 			check(blk_write_owner(range_disk,0,data,sizeof(data),&token)==EBUSY,"reject transaction writes outside its range");
 			check(!blk_write_owner(range_disk,9U,data,sizeof(data),&token),"allow transaction writes inside its range");
-				blk_raw_write_end_owner(range_disk,&token,&token,took_lock);
-				check(blk_transaction_end(range_disk,&token)==0,
-					"transaction end completes after nested writer");
+				check(blk_transaction_end(range_disk,&token)==0&&
+					!range_disk->raw_io_lock.held&&!range_disk->transaction_owner,
+					"transaction end releases ownership after the writer drains");
 				check(blk_transaction_end(range_disk,&token)==EBUSY,
 					"second transaction end rejects stale ownership");
 			{
