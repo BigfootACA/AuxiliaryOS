@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include"transport-internal.h"
 #include<kernel/core/cmdline.h>
+#include<kernel/task/task.h>
 #include<kernel/mm/memory.h>
 #include<kernel/soc/iommu.h>
 #ifdef __aarch64__
@@ -513,6 +514,28 @@ static int tx(struct ath12k_pci*ar,unsigned bank,const struct ath12k_tx_request*
 	if(r&&r!=EAGAIN&&r!=EBUSY&&r!=EINVAL&&r!=EMSGSIZE&&r!=ENOTCONN)t->failed=true,t->running=false;
 	mutex_unlock(&t->lock);
 	return r;
+}
+
+int ath12k_transport_flush(struct ath12k_pci*ar,unsigned timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	if(!ar)
+		return EINVAL;
+	for(;;){
+		struct ath12k_transport*t=__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE);
+		unsigned posted=0;
+		if(!t)
+			return 0;
+		mutex_lock_uninterruptible(&t->lock);
+		if(t->running&&t->dp)
+			posted=t->dp->tx_posted;
+		mutex_unlock(&t->lock);
+		if(!posted)
+			return 0;
+		if(timer_read_milliseconds()>=deadline)
+			return ETIMEDOUT;
+		/* Completions are reaped by the transport worker, which takes the same lock. */
+		task_msleep(2);
+	}
 }
 
 int ath12k_transport_tx_bank(struct ath12k_pci*ar,unsigned bank){

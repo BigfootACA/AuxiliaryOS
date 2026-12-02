@@ -415,11 +415,20 @@ static int set_indoor(struct ieee80211_hw*hw,bool indoor){
 	return domain.status?EREMOTEIO:domain.generation==r->reg_generation?0:EAGAIN;
 }
 
+/* A replaced PTK must not encrypt frames, such as M4, that are still in the TX ring. */
+static int flush_tx(struct ieee80211_hw*hw){
+	struct ath12k_radio*r=hw->priv;
+	int error=ath12k_transport_flush(r->ar,200);
+	if(error)
+		dev_warn(r->ar->mhi.cntrl_dev,"ath12k TX flush before key change: %s",strerror(error));
+	return error;
+}
+
 static const struct ieee80211_ops operations={
 	.start=start,.stop=stop,.add_interface=add_interface,.remove_interface=remove_interface,
 	.config=config,.conf_tx=conf_tx,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
 	.prepare_peer=prepare_peer,.bss_info_changed=bss_changed,
-	.set_country=set_country,.set_indoor=set_indoor,.set_key=set_key,
+	.set_country=set_country,.set_indoor=set_indoor,.set_key=set_key,.flush=flush_tx,
 	.set_station_authorized=set_station_authorized,
 };
 

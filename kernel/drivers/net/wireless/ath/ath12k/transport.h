@@ -56,6 +56,8 @@ extern int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct
 extern int ath12k_transport_tx_bank(struct ath12k_pci*ar,unsigned bank);
 extern int ath12k_transport_tx(struct ath12k_pci*ar,const struct ath12k_tx_request*request,
 	const void*data,size_t length);
+/* Waits until every posted data frame has completed, or ETIMEDOUT after timeout_ms. */
+extern int ath12k_transport_flush(struct ath12k_pci*ar,unsigned timeout_ms);
 /* Command waits must run outside the CE worker. UINT_MAX means no status field. */
 extern int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*command,
 	const struct ath12k_wmi_expect*reply);

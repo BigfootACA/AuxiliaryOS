@@ -131,6 +131,11 @@ static int transport_selftest(void){
 	t->dp->ar=&ar,t->dp->config=ar.hw->dp,t->dp->num_banks=1;
 	t->dp->banks=zalloc(sizeof(*t->dp->banks));
 	check(t->dp->banks&&!ath12k_dma_alloc(&dev,t->dp->banks,64));
+	/* A key change waits for frames still in the TX ring. */
+	t->dp->tx_posted=1;
+	check(ath12k_transport_flush(&ar,20)==ETIMEDOUT);
+	t->dp->tx_posted=0;
+	check(!ath12k_transport_flush(&ar,20));
 	packet[0]=htole32(0x00080001),packet[1]=htole32(0xd00);
 	packet[2]=htole32(0x00037d00),packet[3]=htole32(0x00020405);
 	check(!ath12k_htc_receive(t,packet,16)&&t->dp->htt_version&&!t->queued);
