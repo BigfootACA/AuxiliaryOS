@@ -51,6 +51,9 @@ struct window_fake{
 	unsigned buffers;
 	unsigned maps;
 	unsigned unmaps;
+	/* Event waits the client asked for, and the timeout of the last one. */
+	unsigned waits;
+	int wait_timeout_ms;
 	unsigned damages;
 	unsigned presents;
 	unsigned moves;

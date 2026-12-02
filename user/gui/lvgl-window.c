@@ -1913,6 +1913,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	bool paused;
 	bool last_present_valid=false;
 	bool flush;
+	/* An active app host returns after one wait for its tick, not without waiting. */
+	bool wait_once=false;
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	clock_gettime(CLOCK_MONOTONIC,&start);
@@ -1939,7 +1941,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 				timeout_ms=0;
 				continue;
 			}
-			if(timeout_ms<0&&window->client.activity!=WINDOW_ACTIVITY_PAUSED)timeout_ms=0;
+			if(timeout_ms<0&&window->client.activity!=WINDOW_ACTIVITY_PAUSED)wait_once=true;
 		}
 		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED;
 		clock_gettime(CLOCK_MONOTONIC,&now);
@@ -1992,7 +1994,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		 * completions and leave the wait loop so a FRAME flood cannot
 		 * pin this function and drop pointer buttons.
 		 */
-		wait_ms=aux_lv_wait_ms(window,next_timer,timeout_ms<0?-1:remaining);
+		wait_ms=aux_lv_wait_ms(window,next_timer,
+			wait_once?(int)AUX_LV_IDLE_WAIT_MS:timeout_ms<0?-1:remaining);
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
 			if(event.type!=WINDOW_EVENT_FRAME&&
@@ -2002,6 +2005,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			if(aux_lv_dispatch_transient_events(window)<0)return -1;
 			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+		if(wait_once)return 0;
 		if(timeout_ms!=0){
 			clock_gettime(CLOCK_MONOTONIC,&now);
 			pace=8-aux_lv_ms_since(&iter_at,&now);

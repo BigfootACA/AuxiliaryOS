@@ -1357,6 +1357,45 @@ static void test_present_timeouts(void){
 	aux_lv_window_destroy(window);
 }
 
+#define AUX_LV_TEST_IDLE_TIMER_MS 50
+
+static unsigned idle_timer_runs;
+
+static void idle_timer(lv_timer_t*timer){
+	(void)timer;
+	idle_timer_runs++;
+}
+
+/* An active app host polls with -1: it waits for the next timer, never returns without waiting. */
+static __attribute__((noinline)) void test_active_poll_waits(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	gui_window_client*client;
+	lv_timer_t*timer;
+	unsigned waits;
+
+	mock_reset();
+	window=present_observer_window(&state,true);
+	check(window!=NULL,"a window for the active wait is created");
+	if(!window)return;
+	client=aux_lv_window_client(window);
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	timer=lv_timer_create(idle_timer,AUX_LV_TEST_IDLE_TIMER_MS,NULL);
+	/* Settle the first frame so the measured poll has nothing to present. */
+	check(aux_lv_window_poll(window,0)==0,"an active window settles its first frame");
+	lv_timer_ready(timer);
+	idle_timer_runs=0;
+	waits=mock.waits;
+	check(aux_lv_window_poll(window,-1)==0&&idle_timer_runs==1,
+		"an active poll still runs a due timer");
+	/* Event checks poll with no timeout; only the last wait blocks, until the timer. */
+	check(mock.waits>waits&&mock.wait_timeout_ms>0&&
+		mock.wait_timeout_ms<=AUX_LV_TEST_IDLE_TIMER_MS,
+		"an idle active poll ends in a wait for its next timer instead of spinning");
+	lv_timer_delete(timer);
+	aux_lv_window_destroy(window);
+}
+
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
 	/* As the kernel seat does: Caps Lock presses toggle the lock state every key carries. */
 	static uint32_t locks;
@@ -2133,6 +2172,7 @@ int main(int argc,char**argv){
 	test_accessibility_stage1_semantics();
 	test_present_observer_lifetime();
 	test_present_timeouts();
+	test_active_poll_waits();
 	test_direct_frame();
 	test_render_paths();
 	if(failures){

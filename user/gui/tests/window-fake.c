@@ -421,7 +421,9 @@ static int window_fake_unmap(void*opaque,const ipcbus_shm_ref*ref,void*address){
 }
 
 static int window_fake_wait(void*opaque,int timeout_ms){
-	(void)opaque,(void)timeout_ms;
+	window_fake*fake=opaque;
+	fake->waits++;
+	fake->wait_timeout_ms=timeout_ms;
 	return 0;
 }
 
