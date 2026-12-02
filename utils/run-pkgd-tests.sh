@@ -42,6 +42,8 @@ grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
 	fail "package selftest"
 grep -aqE 'pkgd service selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
 	fail "package service selftest"
+grep -aqE 'Car admission selftest: [1-9][0-9]* checks, 0 failures' "$LOGDIR/package.log"||
+	fail "Car admission selftest"
 grep -aqE 'ERROR: pkgd' "$LOGDIR/package.log" &&
 	fail "normal package boot logs a pkgd error"
 grep -aq 'hello-world package launched' "$LOGDIR/package.log"||

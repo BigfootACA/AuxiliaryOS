@@ -506,6 +506,39 @@ static int call_status(const char*path,const char*name,ipcbus_writer*writer){
 	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return status;
 }
 
+static int unit_action_status(const char*action,const char*name){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,name);
+	ipcbus_write_map_end(&writer);
+	int status=call_status("/system/esysmgr",action,&writer);
+	ipcbus_writer_fini(&writer);return status;
+}
+
+static pid_t unit_main_pid(const char*name){
+	int bus=ipcbus_create();pid_t pid=-1;int64_t value;
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,name);
+	ipcbus_write_map_end(&writer);
+	if(bus>=0&&ipcbus_call_method_writer(bus,"/system/esysmgr","Get",&writer,&reply)>=0&&
+	   reply.status>=0&&ipcbus_view_int(ipcbus_view_get(reply.value,"main-pid"),&value)&&value>0)
+		pid=(pid_t)value;
+	ipcbus_writer_fini(&writer);
+	if(bus>=0){ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);}return pid;
+}
+
+static bool service_restart(const char*name){
+	pid_t before=unit_main_pid(name),after;
+	if(before<=0||unit_action_status("Restart",name)<0)return false;
+	for(unsigned i=0;i<100;i++){
+		usleep(50000);
+		after=unit_main_pid(name);
+		if(after>0&&after!=before)return true;
+	}
+	return false;
+}
+
 static int apps_status(const char*name,const char*id,const char*descriptor){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
@@ -802,13 +835,138 @@ static void clear_large_test(void){
 		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
 }
 
-static bool other_key_setup(void){
-	char pem[2048];int fd=open(fixture("other.pem"),O_RDONLY|O_CLOEXEC);
+static bool fixture_key_setup(const char*file,const char*path){
+	char pem[2048];int fd=open(fixture(file),O_RDONLY|O_CLOEXEC);
 	ssize_t length=fd<0?-1:read(fd,pem,sizeof(pem)-1);
 	if(fd>=0)close(fd);
 	if(length<=0)return false;
 	pem[length]=0;ipcbus_value*key=ipcbus_value_string(pem);
-	bool ok=key&&security_set("/keys/other",key)==0;ipcbus_value_free(key);return ok;
+	bool ok=key&&security_set(path,key)==0;ipcbus_value_free(key);return ok;
+}
+
+struct driving_sample{
+	const char*driving;
+	bool active,connected,revoked,restricted;
+	int seat,output;
+};
+
+static int driving_sample_status(const char*activity,const char*hash,const struct driving_sample*state){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"id");ipcbus_write_string(&w,"car-test");
+	ipcbus_write_key(&w,"activity");ipcbus_write_string(&w,activity);
+	ipcbus_write_key(&w,"sha256");ipcbus_write_string(&w,hash);
+	ipcbus_write_key(&w,"seat");ipcbus_write_int(&w,3);
+	ipcbus_write_key(&w,"output");ipcbus_write_int(&w,7);
+	if(state){
+		ipcbus_write_key(&w,"state");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"driving");ipcbus_write_string(&w,state->driving);
+		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,state->active);
+		ipcbus_write_key(&w,"revoked");ipcbus_write_bool(&w,state->revoked);
+		ipcbus_write_key(&w,"connected");ipcbus_write_bool(&w,state->connected);
+		ipcbus_write_key(&w,"restricted");ipcbus_write_bool(&w,state->restricted);
+		ipcbus_write_key(&w,"seat");ipcbus_write_int(&w,state->seat);
+		ipcbus_write_key(&w,"outputs");ipcbus_write_array_begin(&w);
+		ipcbus_write_int(&w,state->output);ipcbus_write_array_end(&w);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int result=call_status(PKGD_PATH,"CheckDrivingActivity",&w);
+	ipcbus_writer_fini(&w);return result;
+}
+
+static int driving_status(const char*activity,const char*hash){
+	return driving_sample_status(activity,hash,NULL);
+}
+
+static void driving_approval_tests(void){
+	unsigned start=checks,failed=failures;
+	const char*name="car-test.main";char hash[65],old[65],path[CONF_PATH_MAX];
+	int fd=open(fixture("car-test.zip"),O_RDONLY|O_CLOEXEC);
+	bool installed=fixture_key_setup("car-test.pem","/keys/car-test")&&fd>=0&&
+		service_install_fd(fd)==0;
+	if(fd>=0)close(fd);
+	check(installed,"install a signed package with a declared Car candidate");
+	if(!installed)return;
+	if(pkgd_test_entry("car-test",NULL,hash)<0){check(0,"load installed activity generation");goto remove;}
+	memcpy(old,hash,sizeof(old));old[0]=hash[0]=='a'?'b':'a';
+	struct driving_sample sample={.driving="parked",.active=true,.connected=true,.seat=3,.output=7};
+	check(driving_status(name,hash)==-EACCES,"a declared candidate cannot self-approve without a driving signal");
+	check(driving_sample_status("car-test.video",hash,&sample)==0,"parked output admits an exported activity");
+	check(driving_sample_status("car-test.missing",hash,&sample)==-EACCES,"parked is not a grant for an absent activity");
+	sample.driving="moving";
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"moving cannot be overridden by a false restricted flag");
+	sample.driving="parked";sample.revoked=true;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"revoked parked signal is restricted");
+	sample.revoked=false;sample.connected=false;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"disconnected parked signal is restricted");
+	sample.connected=true;sample.output++;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"parked state cannot cross outputs");
+	sample.output--;sample.seat++;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"parked state cannot cross seats");
+	sample.seat--;sample.active=false;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,"inactive parked state is restricted");
+	sample.active=true;
+	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
+	snprintf(path,sizeof(path),"/car/allow/%s/%s",old,name);
+	check(yes&&security_set(path,yes)==0&&driving_status(name,hash)==-EACCES,
+		"approval of an older archive does not authorize the installed version");
+	snprintf(path,sizeof(path),"/car/allow/%s/%s",hash,name);
+	ipcbus_value*string=ipcbus_value_string("true");
+	check(string&&security_set(path,string)==0&&driving_status(name,hash)==-EACCES,
+		"an approval has to be a boolean");
+	ipcbus_value_free(string);
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(yes&&security_set(path,yes)<0&&driving_sample_status(name,hash,&sample)==-EACCES?0:1);
+	}
+	check(child>0&&child_exit(child)==0,"ordinary users cannot grant approval or attest a parked state");
+	check(yes&&security_set(path,yes)==0&&driving_status(name,hash)==0,
+		"system approval authorizes the exact installed candidate");
+	check(driving_status(name,old)==-ESTALE,"approval cannot be applied to a different generation");
+	check(service_restart("pkgd"),"restart pkgd with the exact approval in place");
+	int restarted=-1;
+	for(unsigned i=0;i<100&&restarted;i++){
+		restarted=driving_status(name,hash);
+		if(restarted)usleep(50000);
+	}
+	check(restarted==0,"system approval survives a pkgd restart");
+	sample.driving="parked";sample.revoked=true;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override a revoked parked signal");
+	sample.revoked=false;sample.connected=false;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override a disconnected parked signal");
+	sample.connected=true;sample.active=false;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override an inactive parked signal");
+	sample.active=true;sample.restricted=true;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override a restricted parked signal");
+	sample.restricted=false;sample.output++;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override a target output mismatch");
+	sample.output--;sample.seat++;
+	check(driving_sample_status(name,hash,&sample)==-EACCES,
+		"approval cannot override a target seat mismatch");
+	sample.seat--;
+	sample.driving="moving";sample.restricted=true;
+	check(driving_sample_status(name,hash,&sample)==0,"moving admits an approved manifest candidate");
+	check(no&&security_set(path,no)==0&&driving_status(name,hash)==-EACCES,
+		"revoked approval blocks the next request");
+	snprintf(path,sizeof(path),"/car/allow/%s/car-test.video",hash);
+	check(yes&&security_set(path,yes)==0&&driving_status("car-test.video",hash)==-EACCES,
+		"an approval cannot add an undeclared driving activity");
+	snprintf(path,sizeof(path),"/car/allow/%s/%s",hash,name);
+	int bus=ipcbus_create();
+	check(yes&&security_set(path,yes)==0&&bus>=0&&conf_delete(bus,PKGD_SECURITY_NS,"/keys/car-test")==0&&
+		driving_status(name,hash)==-EKEYREJECTED,"approval does not survive withdrawal of signer trust");
+	if(bus>=0)ipcbus_destroy(bus);
+	ipcbus_value_free(yes);ipcbus_value_free(no);
+remove:
+	check(package_status("Remove","car-test")==0,"remove the driving fixture");
+	printf("Car admission selftest: %u checks, %u failures\n",checks-start,failures-failed);
 }
 
 typedef struct install_as_request{
@@ -895,7 +1053,7 @@ static void running_instance_tests(const char*first,const char*hash){
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
 		"the removed owner's application process stays gone after reinstallation");
 	check(pkgd_test_remove("hello-world")==0,"remove the second owner's package");
-	check(other_key_setup(),"trust a different publisher for the override stop test");
+	check(fixture_key_setup("other.pem","/keys/other"),"trust a different publisher for the override stop test");
 	fd=open(first,O_RDONLY|O_CLOEXEC);
 	check(fd>=0&&pkgd_test_install(fd)==0,"install a package before changing its publisher");
 	if(fd>=0)close(fd);
@@ -924,7 +1082,7 @@ done:
 }
 
 static void publisher_tests(const char*first,const char*second){
-	check(other_key_setup()&&authenticate_fixture("other-v2.zip")==0,"trust a second publisher for takeover tests");
+	check(fixture_key_setup("other.pem","/keys/other")&&authenticate_fixture("other-v2.zip")==0,"trust a second publisher for takeover tests");
 	int fd=open(fixture("other-v2.zip"),O_RDONLY|O_CLOEXEC);
 	check(fd>=0&&service_install_fd(fd)<0&&errno==EKEYREJECTED,
 		"root without override cannot replace an ID with another publisher");
@@ -1424,6 +1582,7 @@ static void service_tests(void){
 	publisher_tests(install_path,replacement_path);
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated publisher history before end-to-end tests");
 	running_instance_tests(install_path,hash);
+	driving_approval_tests();
 }
 
 int main(int argc,char**argv){
