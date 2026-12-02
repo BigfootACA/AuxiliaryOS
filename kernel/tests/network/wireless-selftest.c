@@ -527,6 +527,11 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	/* A forged M1 must neither pause the countermeasures nor replace the PTK that signs reports. */
 	CHECK(!wireless_peer_forge_m1(peer));
 	CHECK(!selftest_wait_completion(&peer->late_m2_done)&&peer->late_m2==1);
+	/* The link stays READY under the old PTK, so the AP can still rekey the group. */
+	completion_init(&peer->group_done,"hwsim-group");
+	CHECK(!wireless_peer_group_rekey(peer));
+	CHECK(!selftest_wait_completion(&peer->group_done));
+	CHECK(d->authorized&&local->keys[2].conf.cipher==WLAN_CIPHER_SUITE_TKIP);
 	/* One failure is reported and the link stays. */
 	CHECK(!tkip_mic_failure(hw,tsc+1));
 	CHECK(!wireless_event(bus,"MichaelMicFailure",0));

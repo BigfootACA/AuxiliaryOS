@@ -241,6 +241,16 @@ int wireless_peer_forge_m1(struct wireless_peer*p){
 	return peer_send_eapol(p,0x008a);
 }
 
+int wireless_peer_group_rekey(struct wireless_peer*p){
+	if(!p||!p->handshake)
+		return EINVAL;
+	if(hwrng_read_random(p->gtk,sizeof(p->gtk),false))
+		return EIO;
+	p->group_stage=1;
+	p->replay[7]++;
+	return peer_send_eapol(p,0x1382);
+}
+
 static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,bool protected){
 	const uint8_t*k=frame+18;
 	if(!p->secure||len<113||len>512||k[0]!=2||peer_be16(frame+16)!=len-18||

@@ -47,4 +47,6 @@ extern void wireless_peer_destroy(struct wireless_peer*peer);
 extern int wireless_peer_send(struct wireless_peer*peer,const uint8_t*data,size_t len);
 /* An unauthenticated M1 with a fresh ANonce and a higher replay counter, as an attacker sends it. */
 extern int wireless_peer_forge_m1(struct wireless_peer*peer);
+/* A group key handshake with a fresh GTK; group_done completes on the reply. */
+extern int wireless_peer_group_rekey(struct wireless_peer*peer);
 #endif

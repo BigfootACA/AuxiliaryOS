@@ -26,6 +26,8 @@ struct cfg80211_rsn{
 	/* An unauthenticated M1 only ever yields a pending PTK; M3 commits it. */
 	uint8_t tptk[48];
 	bool ptk_valid;
+	/* An M1 after authorization: the link stays READY while the new PTK is pending. */
+	bool rekey;
 	uint8_t anonce[32],snonce[32],replay[8],m1_replay[8],m3_replay[8];
 	uint8_t ie[64],ap_ie[257],token[256];
 	size_t ie_len,ap_ie_len,token_len;
@@ -52,6 +54,7 @@ static void rsn_secret_clear(struct wireless_dev*d){
 	s->have_replay=s->have_m1=s->pairwise_protected=false;s->token_len=s->tokens=0;
 	crypto_memzero(s->tptk,sizeof(s->tptk));
 	s->ptk_valid=false;
+	s->rekey=false;
 }
 
 void cfg80211_rsn_stop(struct wireless_dev*d){
@@ -566,7 +569,7 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 	if(flags==0x88){
 		if(!rsn_m1_data(s,frame+113,length-113)||rsn_be16(frame+21)!=16||cmp<=0)return;
 		if(s->have_m1&&!memcmp(counter,s->m1_replay,8)){
-			if(s->phase!=RSN_M3||memcmp(frame+31,s->anonce,32))return;
+			if((s->phase!=RSN_M3&&!s->rekey)||memcmp(frame+31,s->anonce,32))return;
 		}else{
 			if(s->have_m1&&memcmp(counter,s->m1_replay,8)<=0)return;
 			uint8_t zero[32]={0};if(crypto_equal(frame+31,zero,32))return;
@@ -575,17 +578,25 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 			memcpy(s->anonce,frame+31,32);memcpy(s->m1_replay,counter,8);s->have_m1=true;
 			if(!r)r=rsn_ptk(d);
 		}
-		if(!r){s->phase=RSN_M3;r=rsn_reply(d,s->tptk,0x108,counter,true);rsn_arm(d,5000);}
+		/* After authorization this is a rekey: no timeout of ours tears the link down. */
+		if(!r&&(s->phase==RSN_READY||s->rekey))
+			s->rekey=true;
+		else if(!r){
+			s->phase=RSN_M3;
+			rsn_arm(d,5000);
+		}
+		if(!r)r=rsn_reply(d,s->tptk,0x108,counter,true);
 	}else if(flags==0x13c8){
 		/* A retransmitted M3 after READY verifies with the committed PTK. */
-		const uint8_t*ptk=s->phase==RSN_M3?s->tptk:s->ptk;
+		bool pending=s->phase==RSN_M3||(s->rekey&&cmp>0);
+		const uint8_t*ptk=pending?s->tptk:s->ptk;
 		if(!s->have_m1||rsn_be16(frame+21)!=16||memcmp(frame+31,s->anonce,32)||
 			memcmp(counter,s->m1_replay,8)<=0||cmp<0||!rsn_verify(s,ptk,frame,length))return;
 		if(!cmp){
 			if(s->phase==RSN_READY&&!memcmp(counter,s->m3_replay,8))r=rsn_reply(d,s->ptk,0x308,counter,false);
 			else return;
 		}else{
-			if(s->phase!=RSN_M3)return;
+			if(!pending)return;
 			r=rsn_key_data(d,s->tptk,frame,length,true);
 			if(!r)r=rsn_reply(d,s->tptk,0x308,counter,false);
 			if(!r)r=d->wiphy->ops->set_station?d->wiphy->ops->set_station(d->wiphy,d,true):EOPNOTSUPP;
@@ -593,6 +604,7 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 				memcpy(s->ptk,s->tptk,sizeof(s->ptk));
 				crypto_memzero(s->tptk,sizeof(s->tptk));
 				s->ptk_valid=true;
+				s->rekey=false;
 				memcpy(s->replay,counter,8);memcpy(s->m3_replay,counter,8);s->have_replay=true;
 				s->phase=RSN_READY;s->attempts=0;s->error=0;d->authorized=true;
 				cancel_delayed_work(&d->rsn_work);cfg80211_event(d,"Connected",0,NULL,0,false);
