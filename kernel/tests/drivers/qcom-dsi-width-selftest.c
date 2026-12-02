@@ -473,6 +473,18 @@ static void width_bonded(struct width_fixture *f)
 	d->lanes = 3;
 	check(width_request_rates(f, 26797500, 16748438, 117239066, 100490625, 16748438),
 	      "bonded CPHY requests use 16-bit byte units and seven symbols per byte");
+	bool downstream = d->downstream;
+
+	d->downstream = true;
+	d->downstream_clockrate = 100000000;
+	check(width_request_rates(f, 26797500, 16748438, 117239066, 100490625, 16748438),
+	      "a panel link rate below what the timing needs is not used");
+	d->downstream_clockrate = 234478132;
+	check(width_request_rates(f, 53595000, 33496876, 234478132, 200981250, 33496876),
+	      "video runs the link at the panel's rate and scales pixel and source clocks with it");
+	/* the cases after this one run a native link again */
+	d->downstream = downstream;
+	d->downstream_clockrate = 0;
 }
 
 /*
