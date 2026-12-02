@@ -59,9 +59,14 @@ int devfreq_main(int argc,char**argv){
 	}else{
 		char**paths=NULL;
 		size_t count=0;
-		if(ktool_ipcbus_paths(bus,"/kernel/devfreq/device",&paths,&count)<0)r=errno;
-		else for(size_t i=0;i<count&&!r;i++)
-			r=devfreq_show(bus,paths[i],headings&&!i);
+		bool first=true;
+		/* A listing prefix must be a whole path; deviceN is matched here. */
+		if(ktool_ipcbus_paths(bus,"/kernel/devfreq",&paths,&count)<0)r=errno;
+		else for(size_t i=0;i<count&&!r;i++){
+			if(!ktool_ipcbus_path_index(paths[i],"/kernel/devfreq/device",NULL))continue;
+			r=devfreq_show(bus,paths[i],headings&&first);
+			first=false;
+		}
 		ktool_ipcbus_free_paths(paths,count);
 		if(r)ktool_error("devfreq: %s",strerror(r));
 	}

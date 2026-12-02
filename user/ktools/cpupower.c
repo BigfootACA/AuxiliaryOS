@@ -66,7 +66,8 @@ static int cpupower_all(int bus,int mode,const char*governor,int64_t minimum,
 	int r=0;
 	if(selected!=UINT_MAX)return mode?cpupower_set(bus,selected,governor,
 		minimum,maximum,have_min,have_max):cpupower_show(bus,selected);
-	if(ktool_ipcbus_paths(bus,"/kernel/cpufreq/policy",&paths,&count)<0)return errno;
+	/* A listing prefix must be a whole path; policyN is matched below. */
+	if(ktool_ipcbus_paths(bus,"/kernel/cpufreq",&paths,&count)<0)return errno;
 	for(size_t i=0;i<count&&!r;i++){
 		unsigned cpu;
 		if(!ktool_ipcbus_path_index(paths[i],"/kernel/cpufreq/policy",&cpu))continue;
