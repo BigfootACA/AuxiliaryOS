@@ -168,6 +168,25 @@ static bool test_info_roles_empty(const char*path){
 		ipcbus_view_count(roles)==0;
 }
 
+static bool test_wait_info_role_state(
+	const char*path,const char*role,bool present
+){
+	uint64_t start=timer_read_milliseconds();
+	uint32_t budget=selftest_wait_budget();
+	for(;;){
+		ipcbus_view info,roles;
+		uint64_t elapsed;
+		if(!test_input_info(path,&info)){
+			roles=ipcbus_view_get(info,"imeRoles");
+			if(ipcbus_view_type(roles)==IPCBUS_TYPE_ARRAY&&
+				test_array_has_string(roles,role)==present)return true;
+		}
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=budget)return false;
+		task_yield();
+	}
+}
+
 static bool test_input_modes_value(ipcbus_view value){
 	int64_t attach_generation,input_revision,seat;
 	return ipcbus_view_type(value)==IPCBUS_TYPE_MAP&&
@@ -204,7 +223,49 @@ static bool test_modes_has_id(const char*path,uint64_t wanted){
 	return false;
 }
 
-static bool test_window_key(ipcbus_kconn*connection,unsigned code){
+static bool test_modes_id_state(const char*path,uint64_t wanted,bool present){
+	ipcbus_view modes,sources;
+	bool found=false;
+	if(test_window_modes(path,&modes))return false;
+	sources=ipcbus_view_get(modes,"sources");
+	for(size_t index=0;index<ipcbus_view_count(sources);index++){
+		int64_t id=0;
+		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(sources,index),"id"),&id)&&
+			id>=0&&(uint64_t)id==wanted){
+			found=true;
+			break;
+		}
+	}
+	return found==present;
+}
+
+static bool test_wait_modes_has_id(const char*path,uint64_t wanted){
+	uint64_t start=timer_read_milliseconds();
+	uint32_t budget=selftest_wait_budget();
+	for(;;){
+		uint64_t elapsed;
+		if(test_modes_has_id(path,wanted))return true;
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=budget)return false;
+		task_yield();
+	}
+}
+
+static bool test_wait_modes_id_state(
+	const char*path,uint64_t wanted,bool present
+){
+	uint64_t start=timer_read_milliseconds();
+	uint32_t budget=selftest_wait_budget();
+	for(;;){
+		uint64_t elapsed;
+		if(test_modes_id_state(path,wanted,present))return true;
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=budget)return false;
+		task_yield();
+	}
+}
+
+static bool test_window_key(ipcbus_kconn*connection,unsigned code,int value){
 	struct ipcbus_recv_ent entry;
 	size_t count=0;
 	uint64_t start=timer_read_milliseconds();
@@ -227,7 +288,7 @@ static bool test_window_key(ipcbus_kconn*connection,unsigned code){
 				for(size_t offset=0;offset<length;offset+=sizeof(struct window_event)){
 					const struct window_event*event=(const struct window_event*)(blob+offset);
 					if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
-						event->input.input_code==code&&event->input.input_value==1){
+						event->input.input_code==code&&event->input.input_value==value){
 						if(entry.off!=IPCBUS_OFF_NONE){
 							uint32_t handle=entry.handle;
 							(void)ipcbus_kconn_recv(connection,&handle,1,NULL,0,0,&count);
@@ -400,7 +461,8 @@ static int window_seat_ime_selftest(void){
 		"an unprivileged userspace claimant is denied ManagerClaim");
 	test_drain(connection);
 
-	test_keyboard=(input_dev){.name="ime-ipc-keyboard",.kind=INPUT_DEVICE_KEYBOARD};
+	test_keyboard.name = "ime-ipc-keyboard";
+	test_keyboard.kind = INPUT_DEVICE_KEYBOARD;
 	r=input_set_capability(&test_keyboard,EV_KEY,KEY_A);
 	if(!r)r=input_set_capability(&test_keyboard,EV_KEY,KEY_SPACE);
 	if(!r)r=input_set_capability(&test_keyboard,EV_KEY,KEY_ENTER);
@@ -414,7 +476,8 @@ static int window_seat_ime_selftest(void){
 	check(!r&&test_info_has_role(keyboard_path,"physical"),
 		"Info marshals the physical IME role");
 
-	test_remote=(input_dev){.name="ime-ipc-remote",.kind=INPUT_DEVICE_REMOTE_CONTROL};
+	test_remote.name = "ime-ipc-remote";
+	test_remote.kind = INPUT_DEVICE_REMOTE_CONTROL;
 	r=input_set_capability(&test_remote,EV_KEY,KEY_LEFT);
 	if(!r)r=input_set_capability(&test_remote,EV_KEY,KEY_RIGHT);
 	if(!r)r=input_set_capability(&test_remote,EV_KEY,KEY_UP);
@@ -427,7 +490,8 @@ static int window_seat_ime_selftest(void){
 	check(!r&&test_info_has_role(remote_path,"remote"),
 		"Info classifies a remote with OK as a remote IME role");
 
-	test_controller=(input_dev){.name="ime-ipc-hat-controller",.kind=INPUT_DEVICE_GENERIC};
+	test_controller.name = "ime-ipc-hat-controller";
+	test_controller.kind = INPUT_DEVICE_GENERIC;
 	r=input_set_capability(&test_controller,EV_KEY,TEST_BTN_SOUTH);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0X,-1,1,0,0,0);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0Y,-1,1,0,0,0);
@@ -440,10 +504,9 @@ static int window_seat_ime_selftest(void){
 	check(!r&&keyboard_id<remote_id&&remote_id<controller_id,
 		"input object IDs are monotonic across role sources");
 
-	test_mouse=(input_dev){
-		.name="ime-ipc-pointer",.kind=INPUT_DEVICE_MOUSE,
-		.properties=INPUT_PROP_POINTER,
-	};
+	test_mouse.name = "ime-ipc-pointer";
+	test_mouse.kind = INPUT_DEVICE_MOUSE;
+	test_mouse.properties = INPUT_PROP_POINTER;
 	r=input_set_capability(&test_mouse,EV_REL,REL_X);
 	if(!r)r=input_set_capability(&test_mouse,EV_REL,REL_Y);
 	if(!r)r=input_register_device(&test_mouse);
@@ -480,9 +543,9 @@ static int window_seat_ime_selftest(void){
 	check(!test_modes_has_id(second_window_path,mouse_id),
 		"pointer departure and unbind revoke the output role");
 
-	test_lifetime=(input_dev){
-		.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD,.detached=true,
-	};
+	test_lifetime.name = "ime-ipc-lifetime";
+	test_lifetime.kind = INPUT_DEVICE_KEYBOARD;
+	test_lifetime.detached = true;
 	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_ENTER);
@@ -499,7 +562,9 @@ static int window_seat_ime_selftest(void){
 		(void)input_unregister_device(&test_lifetime);
 		lifetime_registered=false;
 	}
-	test_lifetime=(input_dev){.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD};
+	memzero(&test_lifetime, sizeof(test_lifetime));
+	test_lifetime.name = "ime-ipc-lifetime";
+	test_lifetime.kind = INPUT_DEVICE_KEYBOARD;
 	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_ENTER);
@@ -515,6 +580,12 @@ static int window_seat_ime_selftest(void){
 		task_yield();
 	check(test_modes_has_id(window_path,lifetime_new_id),
 		"reused-name input is assigned through the production route");
+	check(test_window_key(connection,KEY_A,1),
+		"the reused-name keyboard event reaches the window event stream");
+	input_report_key(&test_lifetime,KEY_A,false);
+	input_sync(&test_lifetime);
+	check(test_window_key(connection,KEY_A,0),
+		"the reused-name keyboard release reaches the window event stream");
 
 	input_report_key(&test_keyboard,KEY_A,true);
 	input_sync(&test_keyboard);
@@ -534,43 +605,56 @@ static int window_seat_ime_selftest(void){
 	test_drain(connection);
 	input_report_key(&test_keyboard,KEY_A,true);
 	input_sync(&test_keyboard);
-	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
-	check(test_window_key(connection,KEY_A),
+	check(test_window_key(connection,KEY_A,1),
 		"a production input event reaches the window IPCBus event stream");
+	input_report_key(&test_keyboard,KEY_A,false);
+	input_sync(&test_keyboard);
+	check(test_window_key(connection,KEY_A,0),
+		"the keyboard release reaches the window IPCBus event stream");
 	input_report_key(&test_remote,KEY_LEFT,true);
 	input_sync(&test_remote);
-	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
-	check(test_window_key(connection,KEY_LEFT),
+	check(test_window_key(connection,KEY_LEFT,1),
 		"a routed remote event reaches the same production event stream");
+	input_report_key(&test_remote,KEY_LEFT,false);
+	input_sync(&test_remote);
+	check(test_window_key(connection,KEY_LEFT,0),
+		"the remote release reaches the production event stream");
 	input_report_key(&test_controller,TEST_BTN_SOUTH,true);
 	input_sync(&test_controller);
-	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
-	check(test_window_key(connection,TEST_BTN_SOUTH),
+	check(test_window_key(connection,TEST_BTN_SOUTH,1),
 		"a generic controller event reaches the production event stream");
+	input_report_key(&test_controller,TEST_BTN_SOUTH,false);
+	input_sync(&test_controller);
+	check(test_window_key(connection,TEST_BTN_SOUTH,0),
+		"the controller release reaches the production event stream");
 
 	for(unsigned index=0;index<TEST_BOUND_COUNT;index++){
 		snprintf(test_bound_names[index],sizeof(test_bound_names[index]),
 			"ime-ipc-bound-%u",index);
-		test_bound[index]=(input_dev){
-			.name=test_bound_names[index],.kind=INPUT_DEVICE_KEYBOARD,
-		};
+		test_bound[index].name = test_bound_names[index];
+		test_bound[index].kind = INPUT_DEVICE_KEYBOARD;
 		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_A);
 		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_SPACE);
 		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_ENTER);
 		if(input_register_device(&test_bound[index]))continue;
 		test_bound_registered[index]=true;
 		bound_registered_count++;
-		if(!test_input_path(test_bound[index].name,keyboard_path,
-			sizeof(keyboard_path),&test_bound_ids[index]))
-			input_report_key(&test_bound[index],KEY_A,true),input_sync(&test_bound[index]);
-		for(unsigned attempt=0;attempt<64&&
-			!test_modes_has_id(window_path,test_bound_ids[index]);attempt++)
-			task_yield();
+		if(index+1U<TEST_BOUND_COUNT&&
+			!test_input_path(test_bound[index].name,keyboard_path,
+				sizeof(keyboard_path),&test_bound_ids[index])){
+			input_report_key(&test_bound[index],KEY_A,true);
+			input_sync(&test_bound[index]);
+			check(test_wait_modes_has_id(window_path,test_bound_ids[index]),
+				"a bounded keyboard source publishes before the next fixture");
+			check(test_window_key(connection,KEY_A,1),
+				"a bounded keyboard event is drained before the next fixture");
+			input_report_key(&test_bound[index],KEY_A,false);
+			input_sync(&test_bound[index]);
+			check(test_window_key(connection,KEY_A,0),
+				"a bounded keyboard release is drained before the next fixture");
+		}
 	}
-	for(unsigned attempt=0;attempt<64&&test_modes_has_id(window_path,
-		test_bound_ids[0])==false;attempt++)task_yield();
-	for(unsigned attempt=0;attempt<64&&test_modes_has_id(window_path,
-		test_bound_ids[TEST_BOUND_COUNT-1U]);attempt++)task_yield();
+	(void)test_wait_modes_has_id(window_path,test_bound_ids[0]);
 	bound_full=bound_registered_count==TEST_BOUND_COUNT&&
 		test_modes_has_id(window_path,test_bound_ids[0])&&
 		test_window_modes(window_path,&reply)==0&&
@@ -592,10 +676,12 @@ static int window_seat_ime_selftest(void){
 	test_drain(connection);
 	input_report_key(&test_bound[TEST_BOUND_COUNT-1U],KEY_A,true);
 	input_sync(&test_bound[TEST_BOUND_COUNT-1U]);
-	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
-	check(test_window_key(connection,KEY_A),
+	check(test_window_key(connection,KEY_A,1),
 		"the 65th source keeps its ordinary production input route");
-	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
+	input_report_key(&test_bound[TEST_BOUND_COUNT-1U],KEY_A,false);
+	input_sync(&test_bound[TEST_BOUND_COUNT-1U]);
+	check(test_window_key(connection,KEY_A,0),
+		"the 65th source releases its ordinary production input route");
 	test_drain(connection);
 
 	check(test_modes_has_role(window_path,"physical")&&
@@ -605,17 +691,19 @@ static int window_seat_ime_selftest(void){
 		"InputModes exposes assigned roles and source IDs through IPCBus");
 
 	input_set_attached(&test_remote,false);
-	check(!test_info_has_role(remote_path,"remote"),
+	check(test_wait_info_role_state(remote_path,"remote",false),
 		"detached input Info withdraws its published IME role");
-	check(!test_modes_has_role(window_path,"remote")&&
-		!test_modes_has_id(window_path,remote_id),
+	check(test_wait_modes_id_state(window_path,remote_id,false)&&
+		!test_modes_has_role(window_path,"remote"),
 		"detached input is removed from the production InputModes snapshot");
+	test_drain(connection);
 	input_set_attached(&test_remote,true);
+	check(test_wait_info_role_state(remote_path,"remote",true),
+		"reattach publishes the input role before its next key report");
 	input_report_key(&test_remote,KEY_LEFT,true);
 	input_sync(&test_remote);
-	for(unsigned attempt=0;attempt<64&&!test_modes_has_role(window_path,"remote");attempt++)
-		task_yield();
-	check(test_info_has_role(remote_path,"remote")&&
+	check(test_window_key(connection,KEY_LEFT,1)&&
+		test_wait_modes_id_state(window_path,remote_id,true)&&
 		test_modes_has_role(window_path,"remote"),
 		"reattached input restores its role after a fresh routed event");
 
