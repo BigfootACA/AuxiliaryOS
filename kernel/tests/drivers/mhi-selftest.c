@@ -258,6 +258,12 @@ static int mhi_selftest(void){
 	if((r=mhi_test_reset(&t->cntrl))||(r=mhi_register_controller(&t->cntrl,&config)))goto out;
 	if((r=mhi_test_boot(t)))goto out;
 	h=t->cntrl.host;
+	{
+		/* The mission mode event in M0 rings the doorbells again. */
+		unsigned wakes=t->wake_writes;
+		if((r=mhi_test_post(t,0,0,MHI_PKT_TYPE_EE_EVENT,0,MHI_EE_AMSS,0)))goto out;
+		if(t->wake_writes==wakes){r=EIO;goto out;}
+	}
 	if(t->regs[(0x100+BHI_INTVEC)/4]||h->num_segments!=3||h->sbl.len!=4||memcmp(h->sbl.buf,image,4)||
 		h->segments[2].len!=2||memcmp(h->segments[2].buf,image+10,2)){r=EIO;goto out;}
 	for(unsigned i=0;i<3;i++){
