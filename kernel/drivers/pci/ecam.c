@@ -285,16 +285,16 @@ static of_match pci_ecam_of_match[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(pci_ecam_acpi,pci_ecam_of_match,false);
+#else
+extern const struct driver_acpi_ops pci_ecam_acpi;
+
 static const acpi_device_id pci_ecam_acpi_match[]={
 	{"PNP0A03",NULL},
 	{"PNP0A08",NULL},
 	{NULL,NULL},
 };
-
-#ifdef ACPI_DT_HOST
-ACPI_DRIVER_HOST(pci_ecam_acpi,pci_ecam_of_match,false);
-#else
-extern const struct driver_acpi_ops pci_ecam_acpi;
 
 static driver pci_ecam_driver={
 	.acpi      = &pci_ecam_acpi,

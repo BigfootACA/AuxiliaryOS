@@ -286,12 +286,12 @@ static int qcom_dwc3_remove(device*dev){
 	return 0;
 }
 
-#endif
 static bool qcom_dwc3_wrapper_of_check(fdt tree,int node,const of_match*match){
 	qcom_dwc3_node_kind kind;
 	(void)match;
 	return qcom_dwc3_node_classify(tree,node,&kind)==0&&kind==QCOM_DWC3_NODE_WRAPPER;
 }
+#endif
 
 static of_match qcom_dwc3_of_match[]={
 	/* SoC compatibles are shared by legacy and flat bindings. */

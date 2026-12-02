@@ -17,6 +17,7 @@ for i in "${!DRIVERS[@]}";do DRIVERS[$i]="$TOPDIR/${DRIVERS[$i]}";done
 ${CC:-cc} -O1 -Wall -Wextra -Wno-unused-parameter -DACPI_DT_HOST \
 	-I"$TOPDIR/include" -I"$FDT" -I"$DT" -o "$WORK/acpi-dt-dump" \
 	"$TOPDIR/utils/acpi-dt-dump.c" $(find "$DT" -maxdepth 1 -name '*.c' ! -name provider.c | sort) "${DRIVERS[@]}" \
-	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$FDT/fdt.c" "$FDT/fdt_ro.c" "$FDT/fdt_strerror.c" \
+	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$TOPDIR/kernel/firmware/acpi/supply-ready.c" \
+	"$FDT/fdt.c" "$FDT/fdt_ro.c" "$FDT/fdt_strerror.c" \
 	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c"
 "$WORK/acpi-dt-dump" "$1" "$2"

@@ -412,7 +412,6 @@ static int dwc3_host_remove(device*dev){
 	return 0;
 }
 
-#endif
 static bool dwc3_host_of_check(fdt tree,int node,const of_match*match){
 	qcom_dwc3_node_kind kind;
 	int r;
@@ -423,6 +422,7 @@ static bool dwc3_host_of_check(fdt tree,int node,const of_match*match){
 	return fdt_node_check_compatible(tree,node,"snps,dwc3")==0||
 		fdt_node_check_compatible(tree,node,"synopsys,dwc3")==0;
 }
+#endif
 
 static of_match dwc3_host_of_match[]={
 	{"qcom,sm8650-dwc3",NULL},
