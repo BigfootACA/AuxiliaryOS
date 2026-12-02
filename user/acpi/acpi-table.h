@@ -8,6 +8,8 @@
 #include<stdint.h>
 
 #define ACPI_TABLE_DIR "/sys/firmware/acpi/tables"
+/* A table the kernel generated: acpi-bus:SIGNATURE/INSTANCE. */
+#define ACPI_TABLE_BUS_PREFIX "acpi-bus:"
 #define ACPI_TABLE_PATH_MAX 512U
 #define ACPI_TABLE_SIGNATURE_MAX 4U
 #define ACPI_TABLE_OEM_ID_MAX 6U
@@ -47,6 +49,12 @@ extern int acpi_table_save(
 );
 extern int acpi_table_read(
 	const char*path,void**data,size_t*size,char*error,size_t length
+);
+/* bus.c: the kernel's generated tables, for a boot without firmware ACPI. */
+extern bool acpi_bus_path(const char*path);
+extern int acpi_bus_read(const char*path,void**data,size_t*size);
+extern int acpi_bus_scan(
+	acpi_table_entry*entries,size_t capacity,size_t*count,size_t*rejected
 );
 
 #endif

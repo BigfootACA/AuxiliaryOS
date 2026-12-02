@@ -1,4 +1,5 @@
 target-user-acpi-core += $(O)/user/acpi/table.c.o
+target-user-acpi-core += $(O)/user/acpi/bus.c.o
 target-user-acpi-core += $(O)/user/acpi/ui.c.o
 target-user-acpi-core += $(O)/user/atomic-write.c.o
 
@@ -20,6 +21,7 @@ target-user += $(O)/user/acpi.stripped.elf
 
 target-user-acpi-selftest += $(O)/user/acpi/tests/selftest.c.o
 target-user-acpi-selftest += $(O)/user/acpi/table.c.o
+target-user-acpi-selftest += $(O)/user/acpi/bus.c.o
 target-user-acpi-selftest += $(O)/user/atomic-write.c.o
 
 $(O)/user/acpi-selftest.elf: $(target-user-acpi-selftest)

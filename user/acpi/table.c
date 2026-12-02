@@ -70,6 +70,13 @@ int acpi_table_read(
 		set_error(error,length,"No table path");
 		return -1;
 	}
+	if(acpi_bus_path(path)){
+		if(acpi_bus_read(path,data,size)<0){
+			set_error(error,length,"Cannot read the generated ACPI table");
+			return -1;
+		}
+		return 0;
+	}
 	if(!(file=fopen(path,"rb"))){
 		set_error(error,length,"Cannot open the ACPI table");
 		return -1;
@@ -126,7 +133,12 @@ int acpi_tables_scan(
 		errno=EINVAL;
 		return -1;
 	}
-	if((descriptor=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	if((descriptor=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
+		/* Without firmware tables, list the ones the kernel generated. */
+		if(errno==ENOENT&&!strcmp(dir,ACPI_TABLE_DIR))
+			return acpi_bus_scan(entries,capacity,count,rejected);
+		return -1;
+	}
 	for(;;){
 		ssize_t length=getdents64(descriptor,buffer,sizeof(buffer));
 		if(length<0){
