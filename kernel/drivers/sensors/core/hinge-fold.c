@@ -489,10 +489,8 @@ static int hinge_rebind_worker(void *data)
 			continue;
 #endif
 		hinge_expire_if_needed(fold);
-		if (fold->watch && sensor_watch_alive(fold->watch) == 0) {
-			(void)hinge_sample(fold);
+		if (fold->watch && sensor_watch_alive(fold->watch) == 0)
 			continue;
-		}
 		now = timer_read_milliseconds();
 		if (fold->rebind_next_ms && now < fold->rebind_next_ms)
 			continue;
