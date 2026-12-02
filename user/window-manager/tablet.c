@@ -332,10 +332,36 @@ int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
 		wm_tablet_minimum_width(frame),WM_MIN_CLIENT_HEIGHT+(uint32_t)border,
 		&layout
 	)<0)return -1;
+	wm_frame_geometry origin,normal;
+	bool normal_valid,maximized,chrome_pending;
+	wm_frame_snap snap;
+	origin=(wm_frame_geometry){
+		.x=frame->client_x,.y=frame->client_y,
+		.width=frame->client_width,.height=frame->client_height,
+	};
+	normal=frame->normal;
+	normal_valid=frame->normal_valid;
+	maximized=frame->maximized;
+	snap=frame->snap;
+	chrome_pending=frame->chrome_pending;
 	if(wm_tablet_rect_geometry(
 		&layout.bounds,frame->client_border_width,&target
 	)<0)return -1;
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
+	if(wm_manager_activate(state,client_id,false)<0||
+		wm_restack_frame(state,frame)<0){
+		int saved=errno;
+		frame->maximized=false;
+		frame->snap=WM_FRAME_SNAP_NONE;
+		(void)wm_frame_apply_geometry(state,frame,&origin);
+		frame->normal=normal;
+		frame->normal_valid=normal_valid;
+		frame->maximized=maximized;
+		frame->snap=snap;
+		frame->chrome_pending=chrome_pending;
+		errno=saved;
+		return -1;
+	}
 	wm_tablet_split_forget(state,client_id);
 	frame->maximized=false;
 	frame->snap=WM_FRAME_SNAP_NONE;
