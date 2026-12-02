@@ -1286,6 +1286,13 @@ static int arm_smmu_selftest(void){
 		smmu_write(hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
 		check(!smmu_program_context(&domain)&&(smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG),
 			"retain the fault policy of a reused firmware context");
+		smmu_write(hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
+		smmu_write(hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+		smmu_write(hw,cb+SMMU_CB_RESUME,0);
+		check(!smmu_program_context(&domain)&&
+			smmu_read(hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE&&
+			(smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG),
+			"terminate a request that stalled before the takeover");
 		domain.handoff_context=false;
 		domain.core.dma_direct=true;
 		check(!smmu_program_context(&domain)&&

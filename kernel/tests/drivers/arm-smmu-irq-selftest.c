@@ -336,6 +336,65 @@ out:
 	return r;
 }
 
+static int smmu_irq_handoff_case(void){
+	static const unsigned numbers[]={1,2,3};
+	smmu_irq_fixture*fixture=zalloc(sizeof(*fixture));
+	arm_lpae_page root={.dma=0x1000};
+	arm_smmu_domain domain={0};
+	irq_type type;
+	unsigned irq=IRQ_SPURIOUS;
+	uint32_t cb;
+	int r=EIO;
+	if(!fixture)return ENOMEM;
+	if(smmu_irq_fixture_init(fixture,2U,1,numbers,ARRAY_SIZE(numbers)))goto out;
+	if(smmu_setup_irqs(&fixture->hw))goto fail;
+	if(of_irq_get(&fixture->dev.of,2,&irq,&type))goto fail;
+	fixture->hw.base=fixture->registers;
+	fixture->hw.size=sizeof(fixture->registers);
+	fixture->hw.pgshift=12U;
+	fixture->hw.numpage=2U;
+	fixture->hw.profile=&smmu_irq_profile_v2;
+	fixture->hw.skip_init=true;
+	fixture->hw.stream_match=true;
+	fixture->hw.streams=fixture->streams;
+	fixture->hw.num_mapping_groups=2U;
+	smmu_write(&fixture->hw,SMMU_GR0_SMR(0U),SMMU_SMR_VALID|0x20U);
+	smmu_write(&fixture->hw,SMMU_GR0_S2CR(0U),1U);
+	if(smmu_preserve_firmware_streams(&fixture->hw)!=1U)goto fail;
+	cb=smmu_context_base(&fixture->hw,1U);
+	smmu_write(&fixture->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
+	domain.hw=&fixture->hw;
+	domain.core.private=&domain;
+	domain.core.dma_direct=true;
+	domain.table.root=&root;
+	domain.table.iova_bits=48U;
+	domain.context_bank=1U;
+	domain.asid=2U;
+	domain.handoff_context=true;
+	if(smmu_program_context(&domain)||fixture->hw.irq_count!=2U||
+	   !(smmu_read(&fixture->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG)){
+		r=smmu_irq_fail("claim the fault IRQ of a reused firmware context");
+		goto out;
+	}
+	fixture->hw.context_active[1]=true;
+	smmu_write(&fixture->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+	smmu_write(&fixture->hw,cb+SMMU_CB_RESUME,0);
+	uintn_t flags=irq_save();
+	bool handled=smmu_fault_irq(irq,&fixture->hw);
+	irq_restore(flags);
+	if(!handled||smmu_read(&fixture->hw,cb+SMMU_CB_RESUME)!=SMMU_RESUME_TERMINATE){
+		r=smmu_irq_fail("terminate a stall on a reused context after its tables change");
+		goto out;
+	}
+	r=0;
+	goto out;
+fail:
+	r=smmu_irq_fail("prepare the reused firmware context fixture");
+out:
+	smmu_irq_fixture_cleanup(fixture);
+	return r;
+}
+
 static int smmu_irq_domain_free_case(void){
 	static const unsigned numbers[]={1,2,3};
 	smmu_irq_fixture*fixture=zalloc(sizeof(*fixture));
@@ -378,6 +437,7 @@ static int smmu_irq_selftest(void){
 	failed+=!!smmu_irq_firmware_context_case();
 	failed+=!!smmu_irq_foreign_case();
 	failed+=!!smmu_irq_program_failure_case();
+	failed+=!!smmu_irq_handoff_case();
 	failed+=!!smmu_irq_domain_free_case();
 	if(failed)return EIO;
 	log_debug("SMMU IRQs honor global, context, firmware and teardown ownership");
