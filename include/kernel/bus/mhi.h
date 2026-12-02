@@ -98,5 +98,7 @@ extern int mhi_prepare_for_transfer(mhi_controller*cntrl,unsigned channel,mhi_xf
 /* Success transfers buffer ownership until its completion/cancellation callback. */
 extern int mhi_queue_buf(mhi_controller*cntrl,unsigned channel,void*buf,size_t len,void*cookie);
 extern unsigned mhi_get_free_desc_count(mhi_controller*cntrl,unsigned channel);
+/* Host and context ring positions, at debug level. */
+extern void mhi_debug_state(mhi_controller*cntrl);
 
 #endif

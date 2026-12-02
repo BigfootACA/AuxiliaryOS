@@ -251,3 +251,31 @@ out:
 	mutex_unlock(&h->lock);
 	return r;
 }
+
+void mhi_debug_state(mhi_controller*c){
+	mhi_host*h=c?c->host:NULL;
+	volatile mhi_context*ctx;
+	if(!h||!h->prepared||mutex_lock(&h->lock))
+		return;
+	dev_debug(c->cntrl_dev,"MHI phase %u ee %u state %u error %d",h->phase,h->ee,h->state,h->error);
+	ctx=h->cmd_ctxt.buf;
+	if(ctx)
+		dev_debug(c->cntrl_dev,"MHI command host rp %u wp %u ctx rp %#llx wp %#llx",
+			h->command.rp,h->command.wp,
+			(unsigned long long)le64toh(ctx->rp),(unsigned long long)le64toh(ctx->wp));
+	ctx=h->event_ctxt.buf;
+	for(unsigned i=0;ctx&&i<h->num_events;i++)
+		dev_debug(c->cntrl_dev,"MHI event %u host rp %u wp %u ctx rp %#llx wp %#llx",
+			i,h->events[i].ring.rp,h->events[i].ring.wp,
+			(unsigned long long)le64toh(ctx[i].rp),(unsigned long long)le64toh(ctx[i].wp));
+	ctx=h->chan_ctxt.buf;
+	for(unsigned i=0;ctx&&i<h->max_chan;i++){
+		mhi_chan*ch=&h->channels[i];
+		if(!ch->state)
+			continue;
+		dev_debug(c->cntrl_dev,"MHI channel %u state %u config %#x host rp %u wp %u ctx rp %#llx wp %#llx",
+			i,ch->state,le32toh(ctx[i].config),ch->ring.rp,ch->ring.wp,
+			(unsigned long long)le64toh(ctx[i].rp),(unsigned long long)le64toh(ctx[i].wp));
+	}
+	mutex_unlock(&h->lock);
+}
