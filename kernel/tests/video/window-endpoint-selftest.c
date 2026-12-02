@@ -557,13 +557,21 @@ void test_window_endpoint_property(void){
 	/* Caller-scoped refreshes do not give up when several foreign buses join. */
 	{
 		enum{CHURN=5};
-		ipcbus_kconn*foreign_bus[CHURN]={0};
-		uint64_t foreign_id[CHURN]={0};
-		window_endpoint_read_task foreign[CHURN]={0},owner={.bus=app_a_id,.uid=0,.gid=0};
-		task*foreign_worker[CHURN]={0},*owner_worker=NULL;
-		window_endpoint_read_gate gate={0};
-		ipcbus_property*property=NULL;
+		static ipcbus_kconn*foreign_bus[CHURN];
+		static uint64_t foreign_id[CHURN];
+		static window_endpoint_read_task foreign[CHURN],owner;
+		static task*foreign_worker[CHURN],*owner_worker;
+		static window_endpoint_read_gate gate;
+		static ipcbus_property*property;
 		unsigned started=0;
+		memzero(foreign_bus,sizeof(foreign_bus));
+		memzero(foreign_id,sizeof(foreign_id));
+		memzero(foreign,sizeof(foreign));
+		memzero(foreign_worker,sizeof(foreign_worker));
+		memzero(&owner,sizeof(owner));
+		memzero(&gate,sizeof(gate));
+		property=NULL,owner_worker=NULL;
+		owner.bus=app_a_id,owner.uid=0,owner.gid=0;
 		strlcpy(owner.path,outputs[0].path,sizeof(owner.path));
 		completion_init(&gate.entered,"window-endpoint-churn-entered");
 		completion_init(&gate.release,"window-endpoint-churn-release");
