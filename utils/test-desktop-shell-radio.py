@@ -350,21 +350,26 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                     guest.call(link_path, "SetLink", {"up": desired})
                     current = None
                     event = None
-                    for _ in Wait(
-                            f"WiFi link admin_up becomes {desired}",
-                            timeout=30).poll(guest.wait_diagnostics):
-                        current = wifi_state(guest)
-                        event = link_event_state(guest, link_path, desired)
-                        if (current and
-                                current["link"].get("admin_up") == desired and
-                                event):
-                            tree = accessibility(guest)
-                            break
-                        guest.command("true")
-                    else:
+                    try:
+                        for _ in Wait(
+                                f"WiFi link admin_up becomes {desired}",
+                                timeout=30).poll(guest.wait_diagnostics):
+                            current = wifi_state(guest)
+                            event = link_event_state(guest, link_path, desired)
+                            if (current and
+                                    current["link"].get("admin_up") == desired and
+                                    event):
+                                tree = accessibility(guest)
+                                break
+                            guest.command("true")
+                        else:
+                            raise AssertionError(
+                                f"WiFi link property/event did not report "
+                                f"admin_up={desired}")
+                    except TimeoutError as error:
                         raise AssertionError(
                             f"WiFi link property/event did not report "
-                            f"admin_up={desired}")
+                            f"admin_up={desired}") from error
                     snapshot = current
             finally:
                 guest.command(
