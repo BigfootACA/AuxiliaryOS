@@ -532,7 +532,7 @@ static __attribute__((noinline)) int tkip_group_test(struct ieee80211_hw*hw,
 	CHECK(!wireless_peer_group_rekey(peer));
 	CHECK(!selftest_wait_completion(&peer->group_done));
 	CHECK(d->authorized&&local->keys[2].conf.cipher==WLAN_CIPHER_SUITE_TKIP);
-	/* A genuine PTK rekey completes, with M4 under the old TK. */
+	/* A genuine PTK rekey below the forged counter completes, with M4 under the old TK. */
 	completion_init(&peer->rekey_done,"hwsim-ptk-rekey");
 	CHECK(!wireless_peer_ptk_rekey(peer));
 	CHECK(!selftest_wait_completion(&peer->rekey_done)&&peer->ptk_rekeys==1);

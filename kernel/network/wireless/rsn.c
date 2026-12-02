@@ -573,10 +573,15 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 	int r=0;
 	if(flags==0x88){
 		if(!rsn_m1_data(s,frame+113,length-113)||rsn_be16(frame+21)!=16||cmp<=0)return;
-		if(s->have_m1&&!memcmp(counter,s->m1_replay,8)){
-			if((s->phase!=RSN_M3&&!s->rekey)||memcmp(frame+31,s->anonce,32))return;
-		}else{
-			if(s->have_m1&&memcmp(counter,s->m1_replay,8)<=0)return;
+		bool rekey=s->phase==RSN_READY||s->rekey;
+		bool repeat=s->have_m1&&(s->phase==RSN_M3||s->rekey)&&
+			!memcmp(counter,s->m1_replay,8)&&!memcmp(frame+31,s->anonce,32);
+		if(!repeat){
+			/*
+			 * After authorization an M1 is unauthenticated, so only the MIC-checked counter
+			 * may judge it; each new one just replaces the pending PTK.
+			 */
+			if(!rekey&&s->have_m1&&memcmp(counter,s->m1_replay,8)<=0)return;
 			uint8_t zero[32]={0};if(crypto_equal(frame+31,zero,32))return;
 			s->pairwise_protected=d->authorized;
 			r=hwrng_read_random(s->snonce,32,false);
@@ -584,7 +589,7 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 			if(!r)r=rsn_ptk(d);
 		}
 		/* After authorization this is a rekey: no timeout of ours tears the link down. */
-		if(!r&&(s->phase==RSN_READY||s->rekey))
+		if(!r&&rekey)
 			s->rekey=true;
 		else if(!r){
 			s->phase=RSN_M3;
