@@ -845,7 +845,7 @@ static int xhci_reset_selftest(void){
 		.dma_quiesced=false,
 	};
 	xhci_controller outcome;
-	pci_dev dummy_pdev={0};
+	pci_dev *dummy_pdev;
 	xhci_reset_fixture fixture={.regs=regs,.xhci=&xhci,.timer_ready=true};
 	xhci_reset_io io={
 		.ctx=&fixture,
@@ -858,6 +858,9 @@ static int xhci_reset_selftest(void){
 		.unlock_commands=xhci_reset_fixture_unlock_commands,
 	};
 	unsigned passed=0,failed=0;
+	dummy_pdev = calloc(1, sizeof(*dummy_pdev));
+	if (!dummy_pdev)
+		RET(ENOMEM);
 	mutex_init(&xhci.submission_lock,"xhci-reset-selftest");
 	mutex_init(&xhci.command_lock,"xhci-reset-selftest");
 	mutex_init(&xhci.event_lock,"xhci-reset-selftest");
@@ -1111,7 +1114,7 @@ static int xhci_reset_selftest(void){
 	for(unsigned i=0;i<ARRAY_SIZE(outcomes);i++){
 		unsigned pci_object_frees=0;
 		memzero(&outcome,sizeof(outcome));
-		outcome.pdev=&dummy_pdev;
+		outcome.pdev = dummy_pdev;
 		outcome.hcd.data=&outcome;
 		fixture.free_calls=0;
 		fixture.dma_frees=0;
@@ -1149,7 +1152,7 @@ static int xhci_reset_selftest(void){
 		xhci_controller retry={
 			.op=(uint8_t*)regs,
 			.runtime=(uint8_t*)regs,
-			.pdev=&dummy_pdev,
+			.pdev = dummy_pdev,
 			.dma_retained=true,
 			.dead=true,
 		};
@@ -1176,6 +1179,7 @@ static int xhci_reset_selftest(void){
 		fixture.xhci=&xhci;
 	}
 	log_info("xHCI reset self test done: %u passed, %u failed",passed,failed);
+	free(dummy_pdev);
 	return failed?EIO:0;
 }
 
