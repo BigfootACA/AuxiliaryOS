@@ -38,6 +38,7 @@ static bool rga_layer_fast(const display_layer_view*layer,color_format output_fo
 	if(!layer||!layer->info.state.visible||!layer->info.state.opacity||!layer->buffer)
 		return false;
 	if(!layer->info.state.opaque||layer->info.state.opacity!=255)return false;
+	if(layer->info.state.corner_radius)return false;
 	if(layer->info.format!=output_format)return false;
 	return true;
 }

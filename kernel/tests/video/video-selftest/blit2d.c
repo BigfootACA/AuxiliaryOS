@@ -3,8 +3,10 @@
 
 void test_blit2d_engine(void){
 	uint8_t buffer[64];
+	uint8_t expected[64];
 	uint8_t source[64];
 	screen scr;
+	screen reference;
 	area dirty={{1,1},{3,3}};
 	area crop_dirty={{0,0},{4,4}};
 	display_layer_view layers[1];
@@ -78,4 +80,26 @@ void test_blit2d_engine(void){
 			i?"the RGA compose copies only a zero-origin source crop":
 			  "the rotator compose copies only a zero-origin source crop");
 	}
+	for(size_t y=0;y<4;y++)for(size_t x=0;x<4;x++){
+		uint32_t pixel=y==3&&(x==0||x==3)?0:0xffff0000U;
+		memcpy(source+y*16+x*4,&pixel,sizeof(pixel));
+	}
+	layers[0].info.state.corner_radius=1;
+	layers[0].info.geometry=(display_layer_geometry){0};
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		engine=blit2d_engine_get(names[i]);
+		int r=engine&&engine->ops&&engine->ops->compose?
+			engine->ops->compose(engine,&scr,layers,1,&crop_dirty):ENODEV;
+		check(r==ENOTSUP,
+			i?"the RGA engine declines rounded fallback composition":
+			  "the rotator engine declines rounded fallback composition");
+	}
+	memset(buffer,0xa5,sizeof(buffer));
+	memset(expected,0xa5,sizeof(expected));
+	screen_init(&reference,expected,sizeof(expected),4,4,16,FORMAT_ARGB8888);
+	int reference_result=display_software_compose(&reference,layers,1,&crop_dirty);
+	int compose_result=blit2d_compose(&scr,layers,1,&crop_dirty);
+	check(!reference_result&&!compose_result&&
+		!memcmp(buffer,expected,sizeof(buffer)),
+		"blit2d rounded fallback matches the software compositor");
 }
