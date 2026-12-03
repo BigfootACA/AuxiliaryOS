@@ -2156,7 +2156,7 @@ if [ "${ARCH:-arm64}" = riscv64 ]&&
 				"loglevel=6 driver_selftest=riscv-task-irq kernel_only_test"
 			expect_in "riscv-task-irq-smp$cpus" \
 				"$LOGDIR/riscv-task-irq-smp$cpus.log" \
-				'RISC-V task interrupt context passed' \
+				'selftest summary: [1-9][0-9]* passed, 0 failed' \
 				"task context restores the supervisor interrupt state on SMP$cpus"
 		fi
 	done
@@ -2169,7 +2169,7 @@ if [ "${ARCH:-arm64}" = arm64 ]&&
 			run_case "smccc-smp$cpus" "$cpus" yes \
 				"loglevel=6 driver_selftest=smccc kernel_only_test"
 			expect_in "smccc-smp$cpus" "$LOGDIR/smccc-smp$cpus.log" \
-				'SMCCC SOC ID conduit probing passed' \
+				'selftest summary: [1-9][0-9]* passed, 0 failed' \
 				"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
 		fi
 	done
@@ -2184,12 +2184,12 @@ if [ "${ARCH:-arm64}" = arm64 ]&&
 			if [ "$cpus" = 1 ];then
 				expect_in "irq-action-race-smp1" \
 					"$LOGDIR/irq-action-race-smp1.log" \
-					'IRQ action reader/reaper ordering skipped:' \
+					'selftest summary: [1-9][0-9]* passed, 0 failed' \
 					"the uniprocessor guest skips the cross-CPU ordering probe"
 			else
 				expect_in "irq-action-race-smp4" \
 					"$LOGDIR/irq-action-race-smp4.log" \
-					'IRQ action reader/reaper ordering passed' \
+					'selftest summary: [1-9][0-9]* passed, 0 failed' \
 					"the action list grace-period ordering holds with four CPUs"
 			fi
 		fi

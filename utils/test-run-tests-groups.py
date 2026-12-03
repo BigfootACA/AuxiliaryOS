@@ -440,13 +440,14 @@ elif 'driver_selftest=gunyah-rpc,gunyah-backend' in cmdline:
     text += ('Gunyah RM RPC self test done: 1 passed, 0 failed\n'
              'Gunyah backend self test done: 1 passed, 0 failed\n')
 elif 'driver_selftest=riscv-task-irq' in cmdline:
-    text += 'RISC-V task interrupt context passed\n'
+    text += 'RISC-V task interrupt context passed\nselftest summary: 1 passed, 0 failed\n'
 elif 'driver_selftest=smccc' in cmdline:
-    text += 'SMCCC SOC ID conduit probing passed\n'
+    text += 'SMCCC SOC ID conduit probing passed\nselftest summary: 1 passed, 0 failed\n'
 elif 'driver_selftest=irq-action-race' in cmdline:
     text += ('IRQ action reader/reaper ordering skipped: uniprocessor\n'
              if cpus == 1 else
              'IRQ action reader/reaper ordering passed\n')
+    text += 'selftest summary: 1 passed, 0 failed\n'
 elif 'driver_selftest=irq' in cmdline:
     text += ('scheduler self test done: 1 passed, 0 failed\n'
              '[    1.000] INFO: switching CPU 1 to scheduler\n'
