@@ -11,8 +11,10 @@
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<kernel/interaction/display/display.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include"../../kernel/log/log-private.h"
 
 typedef struct screen_console_test{
 	display_device display;
@@ -57,7 +59,12 @@ static int screen_console_prints(void*arg){
 	memset(text,'x',sizeof(text)-1);
 	text[sizeof(text)-1]=0;
 	w->cpu=(unsigned)cpu_get_number();
-	for(unsigned i=0;i<128;i++)log_debug("screen-console-stress %u %u %s",w->cpu,i,text);
+	for(unsigned i=0;i<128;i++){
+		char line[256];
+		snprintf(line,sizeof(line),"screen-console-test: screen-console-stress %u %u %s",
+			w->cpu,i,text);
+		(void)log_test_write(LOG_DEBUG,line,strlen(line));
+	}
 	complete(&w->done);
 	return 0;
 }
@@ -126,9 +133,9 @@ static int screen_console_selftest(void){
 	ssize_t bounded=serial->log_write(console,"bounded\n",8);
 	spinlock_unlock(&console->tx_lock);
 	check(bounded==8,"log write bypasses the serial transmit lock");
-	capture=log_register_flush_cb("screen-console-capture",LOG_INFO,screen_console_capture,f);
+	capture=log_register_flush_cb("screen-console-capture",LOG_DEBUG,screen_console_capture,f);
 	if(!capture){r=errno?:ENOMEM;goto out;}
-	if((r=serial_logger_register(console,LOG_INFO))!=0)goto out;
+	if((r=serial_logger_register(console,LOG_DEBUG))!=0)goto out;
 	logger=true;
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map)&&started<ARRAY_SIZE(writers);i++){
 		if(!cpus_virt_map[i]||cpus_virt_map[i]->status!=CPU_RUNNING)continue;

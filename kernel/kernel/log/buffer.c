@@ -725,6 +725,14 @@ bool log_buffer_write(log_level level,const char*str,size_t len){
 	return log_buffer_write_record(level,0,str,len,0,0,0,NULL);
 }
 
+#if CONFIG_FULL_SELFTEST
+bool log_test_write(log_level level,const char*str,size_t len){
+	bool result=log_buffer_write(level,str,len);
+	if(result)log_flush_try();
+	return result;
+}
+#endif
+
 bool log_level_enabled(log_level level){
 	return level<=min_level;
 }

@@ -21,6 +21,7 @@ enum log_test_irq_stage{
 extern void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data);
 #if CONFIG_FULL_SELFTEST
 extern void log_test_fill_records(size_t count,size_t bytes);
+extern bool log_test_write(log_level level,const char*str,size_t len);
 #endif
 
 #endif
