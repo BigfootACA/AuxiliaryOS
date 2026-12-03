@@ -259,9 +259,11 @@ owns, found at the jump:
 - After the ITS is retired and IRQs are off on CPU 0, the module walks
   System RAM. A block counts when every page is free in the buddy allocator,
   slab, a page table, or a file page-cache folio whose reference count is
-  only its cache, mappings and private data. Anonymous, shmem and dma-buf
-  folios are left out, since a display Android leaves running can still
-  fetch from them, and so is any CMA or isolated pageblock.
+  only its cache, mappings and private data, or an anonymous folio whose
+  reference count is only its mappings (and the swap cache). A pinned folio
+  (a VMM's guest memory, a device import) carries extra references and is
+  left out; so are shmem and dma-buf folios, since a display Android leaves
+  running can still fetch from them, and any CMA or isolated pageblock.
 - The destinations are added exactly, the runs merged, and when more than
   600 remain the ones holding a destination are kept first, then the
   largest. The jump fails if a destination is missing from the result. The
@@ -554,6 +556,17 @@ read-only discovery works on the first kexec boot.
   failed: ENOMEM"). The console and window server do not depend on it.
 - P26: AuxOS enumerates as its composite gadget, `adb shell` works from the
   host whose key is in the initramfs (`ADB_KEYS=`), and the desktop is up.
+- Memory, 2026-12-03, `-R` with Android at about 3 GB free, 4.2 GB file cache
+  and 1.5 GB anonymous memory, out of 10.9 GB:
+  - P81 (free, file, slab and page-table pages): AuxOS gets 5.1 GiB.
+  - P82 (also quiet anonymous folios): AuxOS gets 6.8 GiB.
+  - P82 then wrote and read back 6.5 GiB through tmpfs and rootfs, leaving
+    117 MB free, with no SEA or abort.
+  - P85 scan statistics (MiB), of 11447 MiB of RAM:
+    - Given: 6741 in 491 runs (free 4424, file 1072, anon 1061, slab 145).
+    - Left out: CMA or isolated 628, and 1819 pages of other kinds.
+    - About 2300 MiB more qualifies but shares a 2 MiB block with such a
+      page.
 
 ### 6.4 Revision 4 on the handheld (2026-12-02)
 

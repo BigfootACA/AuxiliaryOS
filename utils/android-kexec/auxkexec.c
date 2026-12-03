@@ -912,15 +912,16 @@ static void __noreturn restart_now(const char *why)
  * of them, so take a page only when its state shows this CPU used it as
  * ordinary memory and no device can still reach it: free in the buddy
  * allocator, slab, a page table, or a file page-cache folio held by nothing
- * but its cache, mappings and private data. Anonymous, shmem and dma-buf
- * folios (swap-backed) are left out, as is any CMA or isolated pageblock: a
- * display Android leaves running may still fetch from them. A 2 MiB block
+ * but its cache, mappings and private data, or a process's private folio held
+ * only by its mappings. Shmem and dma-buf folios are left out, as is any CMA
+ * or isolated pageblock: a display Android leaves running may still fetch
+ * from them; so is a pinned folio, by its extra references. A 2 MiB block
  * goes to AuxOS only when every page in it qualifies. Run with IRQs off and
  * only CPU 0 left, right before the jump.
  */
 #define FULL_MEM_BLOCK_PAGES (SZ_2M >> PAGE_SHIFT)
 
-enum full_mem_kind { FM_FREE, FM_FILE, FM_SLAB, FM_TABLE, FM_FENCED, FM_OTHER, FM_KINDS };
+enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_FENCED, FM_OTHER, FM_KINDS };
 
 struct full_mem_scan {
 	unsigned int n;
@@ -940,6 +941,24 @@ static bool full_mem_file_quiet(struct folio *folio)
 		return false;
 	expected = folio_nr_pages(folio) + folio_mapcount(folio) +
 		   (folio_test_private(folio) ? 1 : 0);
+	return folio_ref_count(folio) == expected;
+}
+
+/*
+ * A process's private folio nobody else holds: only its mappings and, while
+ * in the swap cache, that cache. A pinned (GUP) or device-imported folio
+ * carries extra references and is left out.
+ */
+static bool full_mem_anon_quiet(struct folio *folio)
+{
+	long expected;
+
+	if (!folio_test_lru(folio) || !folio_test_anon(folio) ||
+	    folio_test_unevictable(folio) || folio_test_mlocked(folio))
+		return false;
+	expected = folio_mapcount(folio);
+	if (folio_test_swapcache(folio))
+		expected += folio_nr_pages(folio);
 	return folio_ref_count(folio) == expected;
 }
 
@@ -970,7 +989,9 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_SLAB;
 	if (PageTable(page))
 		return FM_TABLE;
-	return full_mem_file_quiet(folio) ? FM_FILE : FM_OTHER;
+	if (full_mem_file_quiet(folio))
+		return FM_FILE;
+	return full_mem_anon_quiet(folio) ? FM_ANON : FM_OTHER;
 }
 
 /* CMA and isolated pageblocks belong to an allocator Android may lend from. */
@@ -1147,8 +1168,9 @@ static int full_mem_rewrite(void)
 	}
 	pr_debug("auxkexec: full memory: RAM %llu MiB, %llu MiB ours in %u runs, %llu MiB in %u runs for AuxOS\n",
 		 sc.ram >> 20, sc.usable >> 20, scanned, kept >> 20, merged);
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu slab %llu pgtable %llu; left out: CMA/isolated %llu, other %llu\n",
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu; left out: CMA/isolated %llu, other %llu\n",
 		 (sc.pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc.pages[FM_FILE] << PAGE_SHIFT) >> 20,
+		 (sc.pages[FM_ANON] << PAGE_SHIFT) >> 20,
 		 (sc.pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc.pages[FM_TABLE] << PAGE_SHIFT) >> 20,
 		 (sc.pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc.pages[FM_OTHER] << PAGE_SHIFT) >> 20);
 	return kept ? 0 : -ENOSPC;
