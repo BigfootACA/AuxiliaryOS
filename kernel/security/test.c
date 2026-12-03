@@ -222,8 +222,8 @@ static void security_test_methods(void)
 {
 	if(!test_enabled)return;
 	ipcbus_kmethod *method;
-	int error=ipcbus_kmethod_create("/ktest/security","Allowed",fixture_method,NULL,&method);
-	if(!error)error=ipcbus_kmethod_create("/ktest/security","Denied",fixture_method,NULL,&method);
+	int error=ipcbus_kmethod_create_group("/ktest/security","Allowed",0,0,0700,fixture_method,NULL,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/ktest/security","Denied",0,0,0700,fixture_method,NULL,&method);
 	PANIC_IF(error,"cannot create security method fixtures");
 }
 REGISTER_TASK_INIT(security_test_methods);

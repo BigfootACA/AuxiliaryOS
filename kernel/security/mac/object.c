@@ -145,10 +145,10 @@ static void mac_object_init(void)
 {
 	ipcbus_kmethod *method;
 	ipcbus_kproperty *property;
-	int error=ipcbus_kmethod_create("/kernel/security","Load",policy_method,NULL,&method);
-	if(!error)error=ipcbus_kmethod_create("/kernel/security","Validate",policy_method,(void*)1,&method);
-	if(!error)error=ipcbus_kmethod_create("/kernel/security","SetBoolean",boolean_method,NULL,&method);
-	if(!error)error=ipcbus_kmethod_create("/kernel/security","Relabel",relabel_method,NULL,&method);
+	int error=ipcbus_kmethod_create_group("/kernel/security","Load",0,0,0700,policy_method,NULL,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/kernel/security","Validate",0,0,0700,policy_method,(void*)1,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/kernel/security","SetBoolean",0,0,0700,boolean_method,NULL,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/kernel/security","Relabel",0,0,0700,relabel_method,NULL,&method);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Mode",IPCBUS_PROP_REVIEW,0644,mode_review,mode_read,NULL,&property);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Serial",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)0,&property);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Generation",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)1,&property);

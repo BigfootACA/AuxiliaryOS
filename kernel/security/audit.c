@@ -500,8 +500,8 @@ static void audit_init(void)
 	ipcbus_kmethod *replay;
 	int error = ipcbus_kchannel_create_cap("/kernel/security","Events",0444,
 		NS_CAP_AUDIT_READ,&channel);
-	if (!error) error = ipcbus_kmethod_create_mode("/kernel/security", "Replay",
-		IPCBUS_REG_SECRET, 0555, audit_replay, NULL, &replay);
+	if (!error) error = ipcbus_kmethod_create_group("/kernel/security", "Replay",
+		IPCBUS_REG_SECRET, 0, 0555, audit_replay, NULL, &replay);
 	PANIC_IF(error,"cannot publish audit events");
 	__atomic_store_n(&audit_channel,channel,__ATOMIC_RELEASE);
 	schedule_work(&audit_work);

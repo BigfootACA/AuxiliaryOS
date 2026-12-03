@@ -59,8 +59,8 @@ static void security_object_init(void)
 	ipcbus_kmethod *method;
 	int error=ipcbus_kproperty_create_lazy("/kernel/security","Modules",IPCBUS_PROP_READONLY,0444,
 		NULL,security_modules_read,NULL,&property);
-	if(!error)error=ipcbus_kmethod_create("/kernel/security","GetSelfAttr",security_attr_method,NULL,&method);
-	if(!error)error=ipcbus_kmethod_create("/kernel/security","SetSelfAttr",security_attr_method,(void*)1,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/kernel/security","GetSelfAttr",0,0,0700,security_attr_method,NULL,&method);
+	if(!error)error=ipcbus_kmethod_create_group("/kernel/security","SetSelfAttr",0,0,0700,security_attr_method,(void*)1,&method);
 	PANIC_IF(error,"cannot publish security interfaces");
 }
 REGISTER_TASK_INIT(security_object_init);
