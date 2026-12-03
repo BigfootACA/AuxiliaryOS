@@ -886,6 +886,12 @@ static bool wm_is_fullscreen(const wm_state*state,wm_window_ref target){
 	return false;
 }
 
+bool wm_state_cutout_extended(const wm_state*state,uint32_t id){
+	for(size_t index=0;state&&index<state->cutout_extend_count;index++)
+		if(state->cutout_extend_ids[index]==id)return true;
+	return false;
+}
+
 bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
@@ -984,6 +990,7 @@ static bool wm_ime_wanted(const wm_state*state){
 }
 
 static void wm_recompute_layout(wm_state*state){
+	uint32_t status,nav,gap;
 	if(!state)return;
 	state->mobile_layout=state->form_factor==WINDOW_FORM_FACTOR_HANDHELD||
 		(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&
@@ -992,16 +999,35 @@ static void wm_recompute_layout(wm_state*state){
 			state->prefs.mode,state->output_width,state->output_height
 		));
 	if(state->mobile_layout){
-		shell_prefs_safe_area(
-			&state->prefs,state->output_width,state->output_height,state->rotation,
-			&state->status_h,&state->nav_h
-		);
+		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
+		nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?
+			shell_prefs_scale(8,state->prefs.dpi):
+			shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,state->prefs.dpi);
+		gap=shell_prefs_scale(4,state->prefs.dpi);
+		state->status_chrome_h=status;
+		state->nav_chrome_h=nav;
+		if(state->safe_area_published){
+			state->status_h=status+(state->safe_top?state->safe_top+gap:0);
+			state->nav_h=nav+(state->safe_bottom?state->safe_bottom+gap:0);
+		}else{
+			/* Keep the persisted override usable until the shell publishes DT data. */
+			shell_prefs_safe_area(
+				&state->prefs,state->output_width,state->output_height,
+				state->rotation,&state->status_h,&state->nav_h
+			);
+		}
+		if(state->status_h+state->nav_h>=state->output_height){
+			state->status_h=state->output_height/5;
+			state->nav_h=state->output_height/6;
+		}
 		if(wm_ime_wanted(state))
 			state->ime_h=shell_prefs_scale(220,state->prefs.dpi);
 		else state->ime_h=0;
 	}else{
 		state->status_h=0;
 		state->nav_h=0;
+		state->status_chrome_h=0;
+		state->nav_chrome_h=0;
 		state->ime_h=0;
 	}
 }
@@ -1063,6 +1089,63 @@ void wm_state_apply_layout(wm_state*state){
 static int wm_manager_restack(wm_state*state,uint32_t id);
 static int wm_sync_all(wm_state*state);
 static int wm_kiosk_enforce(wm_state*state);
+
+int wm_state_set_safe_area(wm_state*state,const gui_safe_insets*insets){
+	gui_safe_insets old;
+	bool old_published;
+	if(!state||!insets){errno=EINVAL;return -1;}
+	if((uint64_t)insets->left+insets->right>=state->output_width||
+		(uint64_t)insets->top+insets->bottom>=state->output_height){
+		errno=ENOSPC;
+		return -1;
+	}
+	if(state->safe_area_published&&
+		state->safe_left==insets->left&&state->safe_top==insets->top&&
+		state->safe_right==insets->right&&state->safe_bottom==insets->bottom)
+		return 0;
+	old=(gui_safe_insets){
+		.left=state->safe_left,.top=state->safe_top,
+		.right=state->safe_right,.bottom=state->safe_bottom,
+	};
+	old_published=state->safe_area_published;
+	state->safe_area_published=true;
+	state->safe_left=insets->left;
+	state->safe_top=insets->top;
+	state->safe_right=insets->right;
+	state->safe_bottom=insets->bottom;
+	wm_recompute_layout(state);
+	if(wm_sync_all(state)<0){
+		int saved=errno;
+		state->safe_area_published=old_published;
+		state->safe_left=old.left;
+		state->safe_top=old.top;
+		state->safe_right=old.right;
+		state->safe_bottom=old.bottom;
+		wm_recompute_layout(state);
+		(void)wm_sync_all(state);
+		errno=saved;
+		return -1;
+	}
+	state->changes|=WM_CHANGE_SAFEAREA;
+	return 0;
+}
+
+int wm_state_set_cutout_extend(wm_state*state,uint32_t id,bool extend){
+	bool current;
+	if(!state||!id){errno=EINVAL;return -1;}
+	current=wm_state_cutout_extended(state,id);
+	if(current==extend)return 0;
+	if(extend){
+		if(state->cutout_extend_count>=WM_CUTOUT_EXTEND_MAX){errno=ENOSPC;return -1;}
+		state->cutout_extend_ids[state->cutout_extend_count++]=id;
+	}else for(size_t index=0;index<state->cutout_extend_count;index++)
+		if(state->cutout_extend_ids[index]==id){
+			state->cutout_extend_ids[index]=
+				state->cutout_extend_ids[--state->cutout_extend_count];
+			break;
+		}
+	return wm_sync_all(state);
+}
 
 static int wm_transient_index(const wm_state*state,wm_window_ref target){
 	for(size_t index=0;state&&index<state->transient_count;index++)
@@ -1347,66 +1430,88 @@ static int wm_manager_set_border(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
 );
 
+int wm_safe_area_window_geometry(
+	const wm_state*state,const gui_window_manager_window*window,bool fullscreen,
+	wm_frame_geometry*geometry
+){
+	uint32_t left,right,top,bottom;
+	bool extend;
+	if(!state||!window||!geometry){errno=EINVAL;return -1;}
+	if(wm_is_shell_chrome(window)||(window->flags&WINDOW_STATE_MANAGER))return 1;
+	if(!fullscreen&&(!state->mobile_layout||wm_transient_index(
+		state,(wm_window_ref){window->id,window->birth}
+	)>=0))
+		return 1;
+	extend=wm_state_cutout_extended(state,window->id);
+	left=0,right=state->output_width,top=0,bottom=state->output_height;
+	if(fullscreen){
+		if(!extend){
+			left=state->safe_left;
+			top=state->safe_top;
+			right=state->output_width>state->safe_right?
+				state->output_width-state->safe_right:0;
+			bottom=state->output_height>state->safe_bottom?
+				state->output_height-state->safe_bottom:0;
+		}
+	}else{
+		uint32_t chrome_top=extend?state->status_chrome_h:state->status_h;
+		uint32_t chrome_bottom=extend?state->nav_chrome_h:state->nav_h;
+		if(!extend){
+			left=state->safe_left;
+			right=state->output_width>state->safe_right?
+				state->output_width-state->safe_right:0;
+		}
+		top=chrome_top;
+		bottom=state->output_height>chrome_bottom+state->ime_h?
+			state->output_height-chrome_bottom-state->ime_h:0;
+		if(top<state->safe_top&&!extend)top=state->safe_top;
+		if(!extend&&state->output_height>state->safe_bottom&&
+			bottom>state->output_height-state->safe_bottom)
+			bottom=state->output_height-state->safe_bottom;
+	}
+	if(right<=left||bottom<=top)return 1;
+	*geometry=(wm_frame_geometry){
+		.x=left,.y=top,.width=right-left,.height=bottom-top,
+	};
+	return 0;
+}
+
 static int wm_apply_mobile_inset(
 	wm_state*state,const gui_window_manager_window*window
 ){
 	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
-	uint32_t bottom,width,height,max_h;
-	int64_t x,y;
-	bool moved=false,resized=false;
-	if(!state->mobile_layout||!window||wm_is_shell_chrome(window)||
-		wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth})||
-		wm_transient_index(state,(wm_window_ref){window->id,window->birth})>=0)return 0;
-	if(window->flags&(WINDOW_STATE_MANAGER|WINDOW_STATE_NO_INPUT))return 0;
-	bottom=state->nav_h+state->ime_h;
-	if(state->output_height<=state->status_h+bottom)return 0;
+	wm_frame_geometry target;
+	bool fullscreen,resized;
+	int r;
+	if(!state||!window)return 0;
+	if(window->flags&WINDOW_STATE_NO_INPUT)return 0;
+	fullscreen=wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth});
+	if((r=wm_safe_area_window_geometry(state,window,fullscreen,&target))!=0)
+		return r<0?-1:0;
 	/*
-	 * A phone app owns the whole workspace, so it is sized to exactly the
-	 * rect left between the status bar and whatever the navigation bar and
-	 * on-screen keyboard reserve. Shrinking alone left the wallpaper showing
-	 * below any client that asked for less than the screen, and left that
-	 * gap behind for good once the keyboard closed again.
-	 *
-	 * Shell chrome is excluded above, so this only ever moves application
-	 * surfaces; the status bar, navigation bar and keyboard place
-	 * themselves.
+	 * Application surfaces take exactly their allocated rectangle. Shell
+	 * chrome places itself, and a transient stays with the parent it belongs to
+	 * instead of being reanchored to the output.
 	 */
-	max_h=state->output_height-state->status_h-bottom;
-	if(max_h<160U)return 0;
-	width=state->output_width;
-	height=max_h;
-	x=(int64_t)((state->output_width-width)/2U);
-	y=(int64_t)state->status_h;
 	if(extra&&(extra->split_ids[0]||extra->split_ids[1])){
-		uint32_t half=state->output_width/2U;
+		uint32_t half=target.width/2U;
 		if(window->id==extra->split_ids[0]){
-			width=half;
-			x=0;
+			target.width=half;
 		}else if(window->id==extra->split_ids[1]){
-			width=state->output_width-half;
-			x=(int64_t)half;
+			target.x+=(int32_t)half;
+			target.width-=half;
 		}
 	}else if(extra&&window->id==extra->float_id){
-		width=extra->float_geometry.width;
-		height=extra->float_geometry.height;
-		x=extra->float_geometry.x;
-		y=extra->float_geometry.y;
+		target=extra->float_geometry;
 	}
-	resized=window->width!=width||window->height!=height;
-	/* Edge to edge has no border: a desktop one would hang past the screen's sides. */
+	resized=window->width!=target.width||window->height!=target.height;
 	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
-	if(resized){
-		if(gui_window_client_manager_resize(
-			&state->manager,window->id,width,height,++state->cookie
-		)<0)return -1;
-	}
-	if(window->x!=x||window->y!=y){
-		if(gui_window_client_manager_move(
-			&state->manager,window->id,x,y,++state->cookie
-		)<0)return -1;
-		moved=true;
-	}
-	(void)moved;
+	if(resized&&gui_window_client_manager_resize(
+		&state->manager,window->id,target.width,target.height,++state->cookie
+	)<0)return -1;
+	if((window->x!=target.x||window->y!=target.y)&&gui_window_client_manager_move(
+		&state->manager,window->id,target.x,target.y,++state->cookie
+	)<0)return -1;
 	return 0;
 }
 
@@ -3037,6 +3142,14 @@ static int wm_sync_all(wm_state*state){
 			if(present)index++;
 			else state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
 		}
+		for(size_t index=0;index<state->cutout_extend_count;){
+			bool present=false;
+			for(uint32_t window_index=0;window_index<count&&!present;window_index++)
+				present=windows[window_index].id==state->cutout_extend_ids[index];
+			if(present)index++;
+			else state->cutout_extend_ids[index]=
+				state->cutout_extend_ids[--state->cutout_extend_count];
+		}
 		if(wm_sync_global_chrome(state,windows,count)<0){
 			free(windows);
 			return -1;
@@ -3392,6 +3505,16 @@ static void wm_bus_workarea(ipcbus_writer*writer,uint32_t top,uint32_t bottom){
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"top",top);
 	wm_bus_int(writer,"bottom",bottom);
+	ipcbus_write_map_end(writer);
+}
+
+static void wm_bus_safe_area(ipcbus_writer*writer,const gui_safe_insets*insets){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"left",insets->left);
+	wm_bus_int(writer,"top",insets->top);
+	wm_bus_int(writer,"right",insets->right);
+	wm_bus_int(writer,"bottom",insets->bottom);
 	ipcbus_write_map_end(writer);
 }
 
@@ -4063,6 +4186,46 @@ static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*
 	if(id!=state->shell_window_id||wm_require_shell_authority(state,message)<0)
 		return wm_bus_error(call,EPERM);
 	return wm_state_set_workarea(state,top,bottom)<0?wm_bus_error(call,errno):0;
+}
+
+static int32_t wm_on_set_safe_area(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_safe_insets insets;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		wm_bus_number(message,"left",UINT32_MAX,&insets.left)<0||
+		wm_bus_number(message,"top",UINT32_MAX,&insets.top)<0||
+		wm_bus_number(message,"right",UINT32_MAX,&insets.right)<0||
+		wm_bus_number(message,"bottom",UINT32_MAX,&insets.bottom)<0)
+		return wm_bus_error(call,errno);
+	if(!state->shell_window_id&&wm_sync_all(state)<0)return wm_bus_error(call,errno);
+	if(id!=state->shell_window_id)return wm_bus_error(call,EPERM);
+	return wm_state_set_safe_area(state,&insets)<0?wm_bus_error(call,errno):0;
+}
+
+static int32_t wm_on_set_cutout_extend(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	uint32_t id;
+	bool extend;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"extend"),&extend))
+		return wm_bus_error(call,EINVAL);
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)<0)return wm_bus_error(call,errno);
+	if(window.owner_pid!=message->tgid||wm_is_shell_chrome(&window)||
+		(window.flags&WINDOW_STATE_MANAGER))return wm_bus_error(call,EPERM);
+	if(wm_state_set_cutout_extend(state,id,extend)<0)
+		return wm_bus_error(call,errno);
+	state->changes|=WM_CHANGE_WINDOWS;
+	return 0;
 }
 
 static int32_t wm_on_set_rotation(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -4745,6 +4908,8 @@ static int wm_bus_open(wm_state*state){
 		{"SendInput",wm_on_send_input,false,false,11},
 		{"HandheldLifecycle",wm_on_handheld_lifecycle,false,false,5},
 		{"HandheldLifecycleAck",wm_on_handheld_lifecycle_ack,false,false,5},
+		{"SetSafeArea",wm_on_set_safe_area,false,true,5},
+		{"SetCutoutExtend",wm_on_set_cutout_extend,false,false,2},
 	};
 	wm_bus_method*bindings;
 	gid_t gid=getegid();
@@ -4760,6 +4925,10 @@ static int wm_bus_open(wm_state*state){
 	))<0)return -1;
 	{
 		ipcbus_writer writer;
+		gui_safe_insets safe_area={
+			.left=state->safe_left,.top=state->safe_top,
+			.right=state->safe_right,.bottom=state->safe_bottom,
+		};
 		wm_state_workarea(state,&state->workarea_shown_top,&state->workarea_shown_bottom);
 		wm_bus_workarea(&writer,state->workarea_shown_top,state->workarea_shown_bottom);
 		state->workarea_property=ipcbus_create_property_writer(
@@ -4767,6 +4936,13 @@ static int wm_bus_open(wm_state*state){
 		);
 		ipcbus_writer_fini(&writer);
 		if(state->workarea_property<0)return -1;
+		wm_bus_safe_area(&writer,&safe_area);
+		state->safe_area_property=ipcbus_create_property_writer(
+			state->bus,state->bus_path,"SafeArea",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+		);
+		ipcbus_writer_fini(&writer);
+		if(state->safe_area_property<0)return -1;
+		state->safe_area_shown=safe_area;
 		wm_bus_activity(&writer,state);
 		state->activity_property=ipcbus_create_property_writer(
 			state->bus,state->bus_path,"Activity",IPCBUS_PROP_READONLY,&writer,NULL,NULL
@@ -4817,6 +4993,10 @@ static int wm_bus_open(wm_state*state){
 static void wm_bus_notify(wm_state*state){
 	ipcbus_writer writer;
 	uint32_t top,bottom;
+	gui_safe_insets safe_area={
+		.left=state->safe_left,.top=state->safe_top,
+		.right=state->safe_right,.bottom=state->safe_bottom,
+	};
 	if(state->activity_property>=0&&
 		state->activity_shown_ms!=state->last_activity_ms){
 		wm_bus_activity(&writer,state);
@@ -4839,6 +5019,16 @@ static void wm_bus_notify(wm_state*state){
 		wm_bus_workarea(&writer,top,bottom);
 		if(ipcbus_property_set_writer(state->workarea_property,&writer)==0)
 			state->workarea_shown_top=top,state->workarea_shown_bottom=bottom;
+		ipcbus_writer_fini(&writer);
+	}
+	if(state->safe_area_property>=0&&
+		(state->safe_area_shown.left!=safe_area.left||
+		 state->safe_area_shown.top!=safe_area.top||
+		 state->safe_area_shown.right!=safe_area.right||
+		 state->safe_area_shown.bottom!=safe_area.bottom)){
+		wm_bus_safe_area(&writer,&safe_area);
+		if(ipcbus_property_set_writer(state->safe_area_property,&writer)==0)
+			state->safe_area_shown=safe_area,state->changes|=WM_CHANGE_SAFEAREA;
 		ipcbus_writer_fini(&writer);
 	}
 	(void)wm_scene_publish(state);
@@ -5179,6 +5369,7 @@ int wm_state_open(
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
 		state->workarea_property=state->activity_property=-1;
+	state->safe_area_property=-1;
 	state->trust.supervisor_fd=state->trust.shell_fd=-1;
 	state->output_event_subscription=-1;
 	length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -5262,6 +5453,7 @@ void wm_state_close(wm_state*state){
 	free(state->bus_methods);
 	free(state->scene);
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
+	state->safe_area_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
