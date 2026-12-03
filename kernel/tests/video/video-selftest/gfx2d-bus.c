@@ -489,6 +489,9 @@ void test_gfx2d_bus(void){
 	bool registered=false;
 	bool display_registered=false;
 	bool profile_registered=false;
+	bool registry_reserved=false;
+	bool registry_published=false;
+	unsigned registry_index=0;
 	int r;
 	if(!t){check(false,"gfx2d allocates bus test state");return;}
 	t->display_state.modes[0]=(display_mode){
@@ -506,7 +509,14 @@ void test_gfx2d_bus(void){
 		t->display_pixels,sizeof(t->display_pixels),t->display_state.modes,1,0);
 	if(!r)display_registered=true,t->dev.display=&t->display_device;
 	strlcpy(t->dev.path,"/kernel/window/gfx2d-test",sizeof(t->dev.path));
-	if(!r)t->dev.registered=true,r=window_bus_register(&t->dev);
+	if(!r)r=window_device_registry_reserve(&registry_index);
+	if(!r){
+		registry_reserved=true;
+		t->dev.index=registry_index;
+		r=window_device_registry_publish(&t->dev);
+		if(!r)registry_published=true;
+	}
+	if(!r)r=window_bus_register(&t->dev);
 	if(!r)registered=true;
 	if(!r)r=ipcbus_kconn_create(0,&t->conn);
 	if(!r)r=ipcbus_kconn_create(0,&other);
@@ -629,6 +639,8 @@ out:
 	if(other)ipcbus_kconn_destroy(other);
 	check(!t->dev.client_count&&!t->dev.clients,"gfx2d disconnect drains queues and releases client state");
 	if(registered)window_bus_unregister(&t->dev);
+	if(registry_published)window_device_registry_remove(&t->dev);
+	else if(registry_reserved)window_device_registry_release(registry_index);
 	if(display_registered)check(!display_device_unregister(&t->display_state.display),
 		"gfx2d bus display fixture unregisters");
 	gfx_bo_put(bo);

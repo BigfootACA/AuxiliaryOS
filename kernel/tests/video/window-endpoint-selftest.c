@@ -440,6 +440,8 @@ void test_window_endpoint_property(void){
 			output_reply,256*sizeof(*output_reply),&output_reply_length,&output_status,0)&&!output_status,
 			"an app may use Outputs for discovery without gaining endpoint identity access");
 		output_list=output_reply?ipcbus_view_root(output_reply,output_reply_length,NULL):(ipcbus_view){0};
+		if(ipcbus_view_type(output_list)==IPCBUS_TYPE_MAP)
+			output_list=ipcbus_view_get(output_list,"outputs");
 		bool listed_b=false;
 		if(ipcbus_view_type(output_list)==IPCBUS_TYPE_ARRAY)
 			for(size_t index=0;index<ipcbus_view_count(output_list);index++){
