@@ -1721,8 +1721,8 @@ static void test_caller_churn(void){
 	const void*data=value_int(0,&length);
 	source=(ipcbus_src){.kptr=data,.len=length};
 	if(ipcbus_pvalue_new(&source,&who,&initial))return;
-	if(!check(!ipcbus_property_create_reader(PATH,"CallerChurn",IPCBUS_PROP_READONLY,0444,0,true,
-		initial,NULL,caller_churn_getter,&state,&property),
+	if(!check(!ipcbus_property_create_reader(PATH,"CallerChurn",IPCBUS_PROP_READONLY,0444,0,
+		initial,NULL,caller_churn_getter,&state,true,&property),
 		"create a per-caller getter for caller churn"))return;
 	state.property=property;
 	property->test_read_wait=caller_churn_wait;
