@@ -2407,7 +2407,7 @@ static void test_replayed_touch_activity(void){
 	static wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.flags=WINDOW_EVENT_GLOBAL|UINT32_C(0x00000020),
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_GESTURE_REPLAY,
 		.window_id=WINDOW_UAPI_ID_AUTO,
 		.input={.timestamp_ms=77,.global_x=400,.global_y=400,
 			.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN},
