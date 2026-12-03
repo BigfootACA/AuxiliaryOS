@@ -59,7 +59,7 @@ static int start_verifier(task **out)
 static int stop_verifier(task *daemon)
 {
 	int code=0;
-	int stopped=signal_send_noinfo(daemon,SIGTERM),joined=task_join(daemon,&code);
+	int stopped=signal_send_process(daemon,SIGTERM,SI_USER,0),joined=task_join(daemon,&code);
 	if(stopped||joined||code)
 		log_info("MAC policy daemon stop=%d join=%d status=%d",stopped,joined,code);
 	return stopped||joined||code?EIO:0;
