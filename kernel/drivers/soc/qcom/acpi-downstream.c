@@ -15,6 +15,7 @@ typedef struct downstream_alias{
 	const char*soc;
 	const char*compatible;
 	const char*property;
+	const char*value;
 	bool absent;
 	const char*upstream;
 	const char*child;
@@ -44,7 +45,9 @@ static const downstream_alias aliases[]={
 	{.compatible="qcom,i2c-geni",.property="qcom,i2c-hub",.absent=true,.upstream="qcom,geni-i2c"},
 	{.compatible="qcom,spi-geni",.upstream="qcom,geni-spi"},
 	{.compatible="qcom,msm-geni-serial-hs",.upstream="qcom,geni-uart"},
-	{.compatible="novatek,NVT-ts-spi",.upstream="novatek,nt36532"},
+	{.compatible="novatek,NVT-ts-spi",.property="pinctrl-names",.value="cs_active",.upstream="novatek,nt36536-ts"},
+	{.compatible="novatek,NVT-ts-spi",.property="pinctrl-names",.value="cs_active",.absent=true,
+		.upstream="novatek,nt36532"},
 	{.compatible="ktz,ktz8866",.upstream="kinetic,ktz8866"},
 	{.compatible="foursemi,fs16xx",.upstream="foursemi,fs19xx"},
 	{.compatible="sc,sc96231-wireless-charger",.upstream="southchip,sc96231"},
@@ -209,7 +212,9 @@ size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int le
 	for(size_t i=0;i<ARRAY_SIZE(aliases)&&count<max;i++){
 		const downstream_alias*alias=aliases+i;
 		if(!lists(list,length,alias->compatible)||lists(list,length,alias->upstream))continue;
-		if(alias->property&&(fdt_getprop(fdt,node,alias->property,NULL)==NULL)!=alias->absent)continue;
+		if(alias->property&&alias->value&&
+			(fdt_stringlist_search(fdt,node,alias->property,alias->value)<0)!=alias->absent)continue;
+		if(alias->property&&!alias->value&&(fdt_getprop(fdt,node,alias->property,NULL)==NULL)!=alias->absent)continue;
 		if(alias->child&&!has_child(fdt,node,alias->child))continue;
 		if(!soc_holds(fdt,alias->soc))continue;
 		upstream[count++]=alias->upstream;
