@@ -81,3 +81,39 @@ void test_hotplug_metadata(void){
 		"unregistered hotplug metadata stays hidden"
 	);
 }
+
+/* A partial online refuses parts outside the range, unaligned or unsorted. */
+void test_hotplug_online_parts(void){
+	mm_page_hotplug_part part;
+	mm_page_hotplug_part twice[2];
+	mm_page_hotplug*range;
+	uintn_t candidate;
+	bool have_phys;
+
+	have_phys=hotplug_test_phys(&candidate);
+	check(have_phys,"partial online fixture finds an unused physical page");
+	if(!have_phys)return;
+	range=mm_page_hotplug_register(candidate,PAGE_SIZE);
+	check(range!=NULL,"partial online fixture registers one page");
+	if(!range)return;
+	check(mm_page_hotplug_online_parts(range,NULL,1)==EINVAL,"partial online needs parts");
+	part.phys=candidate;
+	part.len=PAGE_SIZE;
+	check(mm_page_hotplug_online_parts(range,&part,0)==EINVAL,"partial online needs a part");
+	part.len=PAGE_SIZE/2;
+	check(mm_page_hotplug_online_parts(range,&part,1)==EINVAL,"partial online refuses an unaligned part");
+	part.len=PAGE_SIZE*2;
+	check(mm_page_hotplug_online_parts(range,&part,1)==EINVAL,"partial online refuses a part past the range");
+	part.phys=candidate+PAGE_SIZE;
+	part.len=PAGE_SIZE;
+	check(mm_page_hotplug_online_parts(range,&part,1)==EINVAL,"partial online refuses a part after the range");
+	twice[0].phys=candidate;
+	twice[0].len=PAGE_SIZE;
+	twice[1]=twice[0];
+	check(mm_page_hotplug_online_parts(range,twice,2)==EINVAL,"partial online refuses overlapping parts");
+	check(
+		pfn_to_page(candidate>>PAGE_SIZE_BITS)==NULL,
+		"a refused partial online leaves the range offline"
+	);
+	check(mm_page_hotplug_unregister(range)==0,"partial online fixture unregisters");
+}

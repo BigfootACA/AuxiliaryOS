@@ -66,6 +66,7 @@ extern void test_private_file_fault_recovery(void);
 extern void test_free_null(void);
 extern void test_hashmap(void);
 extern void test_hotplug_metadata(void);
+extern void test_hotplug_online_parts(void);
 extern void test_kmem_cache(void);
 extern void test_large_alloc(void);
 extern void test_list_queue(void);
