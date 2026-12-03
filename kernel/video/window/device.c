@@ -913,8 +913,8 @@ int window_client_create(
 		"%s/client-%u",windowdev->path,client->id)<0||
 		strlen(client->ui_probe_path)>=sizeof(client->ui_probe_path)){
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-		window_client_close(client);
-		return ENAMETOOLONG;
+		r=ENAMETOOLONG;
+		goto fail;
 	}
 	client->birth=++windowdev->next_window_birth;
 	if(!client->birth)client->birth=++windowdev->next_window_birth;
@@ -925,10 +925,7 @@ int window_client_create(
 	if(windowdev->path[0]){
 		if((r=ipcbus_kproperty_create_lazy_bus(client->ui_probe_path,"UiProbe",
 			IPCBUS_PROP_READONLY,0444,client->bus,NULL,window_client_ui_probe_read,client,
-			&client->ui_probe_property))!=0){
-			window_client_close(client);
-			return r;
-		}
+			&client->ui_probe_property))!=0)goto fail;
 	}
 	*result=client;
 	return 0;

@@ -49,6 +49,18 @@ static void named_check(bool good,const char*message){
 static int call(window_client*client,window_method_fn method,unsigned arguments);
 
 #if CONFIG_FULL_SELFTEST
+static void test_ui_probe_create_failure(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	/* IPCBUS rejects the probe path after the constructor lists the client. */
+	strlcpy(f->windowdev.path,"relative",sizeof(f->windowdev.path));
+	log_debug("injecting an invalid UiProbe registration path");
+	int r=window_client_create(&f->windowdev,11,1005,1005,0,1005,AUX_ROLE_NONE,NULL,&client);
+	f->windowdev.path[0]=0;
+	named_check(r==EINVAL&&!client&&!f->windowdev.clients&&!f->windowdev.retired&&
+		!f->windowdev.client_count,"failed UiProbe registration drains the client and returns EINVAL");
+	if(client)window_client_close_held(client);
+}
+
 static uint64_t close_probe_work_seq;
 
 static void check_closed_probe(window_client*client){
@@ -458,6 +470,7 @@ static int window_lifecycle_selftest(void){
 	caps_memory_regression(f);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#if CONFIG_FULL_SELFTEST
+	test_ui_probe_create_failure(f);
 	test_close_with_ui_probe(f);
 	test_activity_finish_failure(f);
 	test_frame_request_interleave(f);
