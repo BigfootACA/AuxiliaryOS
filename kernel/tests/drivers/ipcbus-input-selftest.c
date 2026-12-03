@@ -665,6 +665,16 @@ static void input_tests(void){
 		check(false,"publish the synthetic input object");
 		goto out;
 	}
+	check(!lookup_method("/kernel/input","ListPage",0,NS_CAP_FULL)&&
+		!lookup_method("/kernel/input","ListPage",0,0)&&
+		!lookup_method("/kernel/input","ListPage",1000,0),
+		"input collection ListPage lookup is available to public callers");
+	check(!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+		"Snapshot is restricted to the device owner");
+	check(!lookup_method(path,"Snapshot",0,NS_CAP_FULL)&&
+		!lookup_method(path,"Snapshot",0,0)&&
+		lookup_method(path,"Snapshot",1000,0)==EACCES,
+		"uid 1000 cannot look up Snapshot Axes");
 	check(!get(path,"Device",&value)&&
 		!strcmp(ipcbus_view_string(value,NULL),path),
 		"input Device names its canonical object");

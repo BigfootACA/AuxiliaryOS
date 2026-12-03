@@ -5,10 +5,11 @@
  * Each has an owning user and group, permission bits and maybe an access
  * control list, checked as a file's are (see <kernel/task/perm.h>), all
  * under its entry's lock, which every check takes anyway to find the
- * object. The kernel passes every check, and so does root.
+ * object. CAP_IPC_OWNER bypasses permission checks on existing objects.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/ns/capable.h>
 
 #define PERM_FLAGS (IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL)
 
@@ -26,10 +27,17 @@ void ipcbus_perm_fini(ipcbus_perm*perm){
 }
 
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
+	perm_cred subject;
 	/* Kernel access has no bus credential; only another bus is denied. */
 	if(perm&&perm->peer_bus&&!perm->owner_bus)return false;
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
-	return !cred||!perm||!perm_check(cred,perm->uid,perm->gid,perm->mode,perm->acl,want);
+	if(!cred||!perm)return true;
+	subject = *cred;
+	if (cred->caps & (1ULL << NS_CAP_IPC_OWNER))
+		want &= ~(PERM_READ|PERM_WRITE|PERM_EXEC);
+	subject.caps = 0;
+	return !perm_check(&subject, perm->uid, perm->gid, perm->mode,
+			   perm->acl, want);
 }
 
 bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){

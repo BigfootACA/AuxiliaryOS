@@ -65,6 +65,11 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
+static int identity_method_ctx_caps(uid_t uid, uint64_t caps, const char *path,
+	const char *name, const void *request, size_t request_len,
+	file *const *files, size_t nfiles, const ipcbus_kread *read,
+	size_t *reply_len);
+
 static int trust_read(ipcbus_writer*w,const ipcbus_kread*read,void*data,unsigned id){
 	(void)data;
 	(void)id;
@@ -183,6 +188,8 @@ static void trust_tests(void){
 	};
 	static const kobject_bus_method methods[]={
 		{.name="Act",.call=trust_act,.mode=0555},
+		{.name="ListPage",.call=trust_act,.mode=0555},
+		{.name="Snapshot",.call=trust_act,.mode=0555},
 		{.name="RootAct",.call=trust_act},
 	};
 	static const kobject_bus_desc desc={
@@ -232,8 +239,33 @@ static void trust_tests(void){
 			mode==0444,"public property mode is set at creation");
 		check(!list_mode("/kernel/test/ipcbus-trust","Act",IPCBUS_OBJ_METHOD,&mode)&&
 			mode==0555,"explicit read method mode is published unchanged");
+		check(!list_mode("/kernel/test/ipcbus-trust","ListPage",IPCBUS_OBJ_METHOD,&mode)&&
+			mode==0555,"ListPage publishes execute permission for lookup callers");
+		check(!list_mode("/kernel/test/ipcbus-trust","Snapshot",IPCBUS_OBJ_METHOD,&mode)&&
+			mode==0555,"Snapshot publishes execute permission for lookup callers");
 		check(!list_mode("/kernel/test/ipcbus-trust","RootAct",IPCBUS_OBJ_METHOD,&mode)&&
 			mode==0600,"an unspecified method starts root-only");
+		{
+			size_t response_length=0;
+			check(!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
+				"ListPage",NULL,0,NULL,0,NULL,&response_length)&&
+				!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
+					"Snapshot",NULL,0,NULL,0,NULL,&response_length),
+				"full-cap root can look up read methods");
+			check(!identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust",
+				"ListPage",NULL,0,NULL,0,NULL,&response_length)&&
+				!identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust",
+					"Snapshot",NULL,0,NULL,0,NULL,&response_length),
+				"uid 1000 can look up read methods");
+			check(identity_method_ctx_caps(0,0,"/kernel/test/ipcbus-trust","RootAct",
+				NULL,0,NULL,0,NULL,&response_length)==EACCES&&
+				identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust","RootAct",
+					NULL,0,NULL,0,NULL,&response_length)==EACCES,
+				"root without IPC capability and uid 1000 cannot look up an owner-only method");
+			check(!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust","RootAct",
+				NULL,0,NULL,0,NULL,&response_length),
+				"full-cap root can look up an owner-only method");
+		}
 		check(!ipcbus_entry_get(IPCBUS_KIND_PROPERTY,"/kernel/test/ipcbus-trust","Owner",false,&entry)&&
 			entry&&entry->prop,"find the published property entry");
 		if(entry&&entry->prop){
@@ -292,7 +324,21 @@ static void trust_tests(void){
 }
 
 static int ipcbus_trust_selftest(void){
+	ipcbus_perm permission={.uid=2003,.gid=2003,.mode=0600};
+	perm_cred subject={.uid=0,.gid=0};
 	passed=failed=0;
+	check(!ipcbus_perm_allows_locked(&permission, &subject, PERM_READ),
+	      "root without IPC capability follows object permissions");
+	subject.caps = 1ULL << NS_CAP_DAC_OVERRIDE;
+	check(!ipcbus_perm_allows_locked(&permission, &subject, PERM_READ),
+	      "filesystem DAC capability does not bypass IPC permissions");
+	subject.caps = 1ULL << NS_CAP_IPC_OWNER;
+	check(ipcbus_perm_allows_locked(&permission, &subject, PERM_READ),
+	      "IPC owner capability bypasses object permissions");
+	check(ipcbus_perm_allows_locked(&permission, &subject, PERM_EXEC),
+	      "IPC owner capability bypasses execute permission");
+	check(ipcbus_files_charge(0,IPCBUS_FILES_UID_MAX+1)==ETOOMANYREFS,
+	      "UID zero does not bypass the in-flight descriptor quota");
 	trust_tests();
 	log_info("IPCBUS trust self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
@@ -340,6 +386,26 @@ static device*object_device(const char*id,device*parent){
 static void object_device_free(device*dev){
 	if(!dev)return;
 	if(!dev->bus_registered||!device_unregister(dev))free(dev);
+}
+
+static int identity_method_ctx_caps(uid_t uid,uint64_t caps,const char*path,
+	const char*name,const void*request,size_t request_len,file*const*files,
+	size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
+	perm_cred cred={.uid=uid,.gid=0,.caps=caps};
+	ipcbus_method*method=NULL;
+	ipcbus_kcall call;
+	int32_t status=0;
+	int r=ipcbus_call_lookup(path,name,&cred,&method);
+	if(r)return r;
+	call=(ipcbus_kcall){.req=request,.req_len=request_len,.files=files,
+		.nfiles=nfiles,.kreply=reply,.cap=sizeof(reply),.cred=&cred,
+		.read=read};
+	call.who.uid=uid;
+	r=kmethod_invoke(method,&call,&status);
+	ipcbus_method_put(method);
+	if(r)return r;
+	*reply_len=call.reply_len;
+	return status<0?-status:0;
 }
 
 static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,const void*request,

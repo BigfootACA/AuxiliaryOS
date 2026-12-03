@@ -511,8 +511,16 @@ static int ipcbus_hid_selftest(void){
 		mode==0400,"Changed is restricted to the device owner");
 	check(!list_mode(path,"Open",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
 		"Open requires raw I/O authority");
-	check(!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0400,
-		"Snapshot is a restricted read method");
+	check(!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
+		"Snapshot is restricted to the device owner");
+	check(!lookup_method(path,"Snapshot",0,NS_CAP_FULL)&&
+		!lookup_method(path,"Snapshot",0,0)&&
+		lookup_method(path,"Snapshot",1000,0)==EACCES,
+		"uid 1000 cannot look up Snapshot ReportDescriptor");
+	check(!lookup_method(path,"Open",0,NS_CAP_FULL)&&
+		lookup_method(path,"Open",0,0)==EACCES&&
+		lookup_method(path,"Open",1000,0)==EACCES,
+		"full IPC owner can look up the owner-only Open method");
 	check(!get(path,"Info",&value)&&
 		!strcmp(ipcbus_view_string(ipcbus_view_get(value,"name"),NULL),
 			"HID ipcbus model")&&

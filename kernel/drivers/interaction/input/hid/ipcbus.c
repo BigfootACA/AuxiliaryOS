@@ -957,7 +957,7 @@ static int hid_object_create(hid_device*hid){
 		&object->capabilities);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0400,
 		&object->changed);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Snapshot",0,0400,
+	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Snapshot",0,0500,
 		hid_object_snapshot_call,object,&object->snapshot);
 	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0600,
 		hid_object_open_call,object,&object->open);

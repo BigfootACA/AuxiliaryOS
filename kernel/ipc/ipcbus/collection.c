@@ -145,7 +145,7 @@ int ipcbus_collection_init(ipcbus_collection*c,const char*path){
 	if((r=ipcbus_kproperty_create_lazy(c->path,"Generation",0,0444,
 	   NULL,collection_generation_read,c,&c->generation_prop)))
 		goto fail_count;
-	if((r=ipcbus_kmethod_create_mode(c->path,"ListPage",0,0444,
+	if((r=ipcbus_kmethod_create_mode(c->path,"ListPage",0,0555,
 	   collection_list_page,c,&c->list_page)))goto fail_generation;
 	if((r=ipcbus_kchannel_create_mode(c->path,"Changed",0444,&c->changed)))
 		goto fail_list;
