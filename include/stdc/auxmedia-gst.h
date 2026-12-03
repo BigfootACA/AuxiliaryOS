@@ -80,7 +80,7 @@ typedef struct aux_media_gst_source{
 	uint32_t generation;
 	uint16_t bitstream_slot,frame_slot;
 	uint16_t staging_slot;
-	uint64_t bitstream_size,frame_size;
+	uint64_t bitstream_size,frame_size,bitstream_map_size;
 	uint64_t frame_user_data,frame_token,decode_token,decode_user_data;
 	uint32_t token_sequence;
 	int bitstream_fd,staging_fd;
@@ -92,6 +92,7 @@ typedef struct aux_media_gst_source{
 	bool staging_registered,decode_armed;
 	bool staging_alt_registered,decode_armed_alt;
 	bool bitstream_release_pending,frame_release_pending;
+	bool staging_release_pending,staging_alt_release_pending;
 	uint16_t staging_slot_alt;
 	uint64_t decode_token_alt;
 }aux_media_gst_source;
@@ -102,12 +103,13 @@ typedef struct aux_media_gst_sink{
 	uint32_t generation;
 	uint16_t frame_slot,bitstream_slot;
 	uint16_t staging_slot;
-	uint64_t frame_size,bitstream_size;
+	uint64_t frame_size,bitstream_size,frame_map_size;
 	uint64_t encode_user_data;
 	int frame_fd,staging_fd;
 	void*frame_map,*staging_map;
 	bool opened,configured,frame_registered,bitstream_registered,encode_armed;
 	bool staging_registered,frame_release_pending,bitstream_release_pending;
+	bool staging_release_pending;
 }aux_media_gst_sink;
 
 extern int aux_media_gst_caps_check(const aux_media_gst_caps*caps);

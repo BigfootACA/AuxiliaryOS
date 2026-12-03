@@ -78,6 +78,47 @@ static int source_make_staging(aux_media_gst_source*source){
 	return 0;
 }
 
+static void source_finish_staging(aux_media_gst_source*source,bool alternate){
+	int*fd=alternate?&source->staging_fd_alt:&source->staging_fd;
+	void**map=alternate?&source->staging_map_alt:&source->staging_map;
+	bool*registered=alternate?&source->staging_alt_registered:
+		&source->staging_registered;
+	bool*pending=alternate?&source->staging_alt_release_pending:
+		&source->staging_release_pending;
+	if(*map)munmap(*map,source->bitstream_size);
+	if(*fd>=0)close(*fd);
+	*map=NULL;*fd=-1;*registered=false;*pending=false;
+}
+
+static void source_finish_bitstream(aux_media_gst_source*source){
+	if(source->bitstream_map)munmap(source->bitstream_map,
+		source->bitstream_map_size);
+	source->bitstream_map=NULL;source->bitstream_map_size=0;
+}
+
+static int source_release_staging(aux_media_gst_source*source,bool alternate){
+	uint16_t slot=alternate?source->staging_slot_alt:source->staging_slot;
+	bool*registered=alternate?&source->staging_alt_registered:
+		&source->staging_registered;
+	bool*pending=alternate?&source->staging_alt_release_pending:
+		&source->staging_release_pending;
+	if(!*registered)return 0;
+	if(*pending)return errno=EINPROGRESS,-1;
+	if(aux_media_unregister(&source->session,slot)){
+		if(errno==EINPROGRESS)*pending=true;
+		return -1;
+	}
+	source_finish_staging(source,alternate);
+	return 0;
+}
+
+static int source_release_all_staging(aux_media_gst_source*source){
+	int error=0;
+	if(source_release_staging(source,false)&&!error)error=errno?:EIO;
+	if(source_release_staging(source,true)&&!error)error=errno?:EIO;
+	return error?errno=error,-1:0;
+}
+
 int aux_media_gst_source_open(aux_media_gst_source*source,
 	const char*device,const char*codec,uint32_t width,uint32_t height){
 	if(!source||!device||!*device||!codec||!*codec||!width||!height)
@@ -85,6 +126,7 @@ int aux_media_gst_source_open(aux_media_gst_source*source,
 	if(width<16||height<16||width>MTCODEC_MAX_DIMENSION||
 		height>MTCODEC_MAX_DIMENSION||(width&7U)||(height&7U)||
 		!mtcodec_stream_size_valid(width,height))return errno=EINVAL,-1;
+	if(source->opened)return errno=EBUSY,-1;
 	source_reset(source);
 	if(aux_media_open(&source->session,device,codec,"decode",width,height))
 		return -1;
@@ -116,6 +158,8 @@ int aux_media_gst_source_register(aux_media_gst_source*source,
 	if((slot==source->bitstream_slot&&size<source->bitstream_size)||
 		(slot==source->frame_slot&&size<source->frame_size))
 		return errno=EINVAL,-1;
+	if(slot==source->bitstream_slot&&(source->staging_registered||
+		source->staging_alt_registered))return errno=EBUSY,-1;
 	if(aux_media_register(&source->session,slot,role,fd,size))return -1;
 	if(slot==source->bitstream_slot){
 		source->bitstream_map=mmap(NULL,size,PROT_READ,MAP_SHARED,fd,0);
@@ -124,9 +168,10 @@ int aux_media_gst_source_register(aux_media_gst_source*source,
 			(void)aux_media_unregister(&source->session,slot);
 			return -1;
 		}
+		source->bitstream_map_size=size;
 		if(source_make_staging(source)){
 			munmap(source->bitstream_map,size);
-			source->bitstream_map=NULL;
+			source->bitstream_map=NULL;source->bitstream_map_size=0;
 			(void)aux_media_unregister(&source->session,slot);
 			return -1;
 		}
@@ -136,6 +181,7 @@ int aux_media_gst_source_register(aux_media_gst_source*source,
 }
 
 int aux_media_gst_source_unregister(aux_media_gst_source*source,uint16_t slot){
+	bool pending=false;
 	if(!source||!source->opened||
 		(slot!=source->bitstream_slot&&slot!=source->frame_slot))
 		return errno=EINVAL,-1;
@@ -143,20 +189,22 @@ int aux_media_gst_source_unregister(aux_media_gst_source*source,uint16_t slot){
 		(slot==source->frame_slot&&!source->frame_registered))
 		return errno=EALREADY,-1;
 	if(aux_media_unregister(&source->session,slot)){
-		if(errno==EINPROGRESS){
-			if(slot==source->bitstream_slot)
-				source->bitstream_release_pending=true;
-			else source->frame_release_pending=true;
-		}
-		return -1;
+		if(errno!=EINPROGRESS)return -1;
+		pending=true;
 	}
-	if(slot==source->bitstream_slot&&source->staging_registered){
-		if(aux_media_unregister(&source->session,source->staging_slot)&&
-			errno!=EINPROGRESS)return -1;
-		source->staging_registered=false;
+	if(slot==source->bitstream_slot){
+		if(pending)source->bitstream_release_pending=true;
+		else source->bitstream_registered=false;
+		source_finish_bitstream(source);
+		int error=source_release_all_staging(source);
+		if(pending)return errno=EINPROGRESS,-1;
+		return error;
 	}
-	if(slot==source->bitstream_slot)source->bitstream_registered=false;
-	else source->frame_registered=false;
+	if(pending){
+		source->frame_release_pending=true;
+		return errno=EINPROGRESS,-1;
+	}
+	source->frame_registered=false;
 	return 0;
 }
 
@@ -268,14 +316,21 @@ int aux_media_gst_source_pull(aux_media_gst_source*source,
 			source->frame_registered=false;
 			source->frame_release_pending=false;
 		}
+		if(cqe.slot==source->staging_slot)
+			source_finish_staging(source,false);
+		if(cqe.slot==source->staging_slot_alt)
+			source_finish_staging(source,true);
 	}
+	if(!source->bitstream_registered&&(source->staging_registered||
+		source->staging_alt_registered))
+		(void)source_release_all_staging(source);
 	return 0;
 }
 
 void aux_media_gst_source_close(aux_media_gst_source*source){
 	if(!source)return;
 	if(source->opened)aux_media_close(&source->session);
-	if(source->bitstream_map)munmap(source->bitstream_map,source->bitstream_size);
+	source_finish_bitstream(source);
 	if(source->staging_map)munmap(source->staging_map,source->bitstream_size);
 	if(source->staging_fd>=0)close(source->staging_fd);
 	if(source->staging_map_alt)munmap(source->staging_map_alt,
