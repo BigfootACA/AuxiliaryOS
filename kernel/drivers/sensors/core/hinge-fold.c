@@ -449,6 +449,8 @@ static void hinge_event(struct sensor_watch *watch,
 	(void)watch;
 	if (event && event->kind == SENSOR_EVENT_GONE)
 		hinge_gone(fold);
+	else if (event && event->kind == SENSOR_EVENT_ERROR)
+		hinge_gone(fold);
 	else if (event && event->kind == SENSOR_EVENT_SAMPLE)
 		(void)hinge_apply_sample(fold, event->value);
 }

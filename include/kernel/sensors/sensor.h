@@ -132,6 +132,8 @@ enum sensor_event_kind{
 	SENSOR_EVENT_SAMPLE,
 	SENSOR_EVENT_THRESHOLD,
 	SENSOR_EVENT_GONE,
+	/* A read failed, but the provider is still registered. */
+	SENSOR_EVENT_ERROR,
 };
 
 struct sensor_watch_config{

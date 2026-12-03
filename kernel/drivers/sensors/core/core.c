@@ -13,6 +13,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/system-state.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<kernel/sensors/sensor.h>
 #include<kernel/sensors/thermal.h>
@@ -39,6 +40,7 @@ struct sensor_watch{
 	bool cancelled;
 	bool started;
 	bool completed;
+	bool self_cancelled;
 	bool have_value;
 	bool above;
 };
@@ -739,6 +741,7 @@ static int sensor_watch_worker(void*data){
 	uint64_t period;
 	int64_t value;
 	int r;
+	bool self_cancelled;
 	for(;;){
 		spinlock_lock(&watch->lock);
 		if(watch->cancelled){
@@ -761,7 +764,10 @@ static int sensor_watch_worker(void*data){
 			sensor_watch_emit(watch,SENSOR_EVENT_GONE,0,false);
 			break;
 		}
-		if(r)continue;
+		if(r){
+			sensor_watch_emit(watch,SENSOR_EVENT_ERROR,r,false);
+			continue;
+		}
 		spinlock_lock(&watch->lock);
 		if(watch->config.kind==SENSOR_WATCH_PERIODIC){
 			spinlock_unlock(&watch->lock);
@@ -784,7 +790,12 @@ static int sensor_watch_worker(void*data){
 	}
 	spinlock_lock(&watch->lock);
 	watch->completed = true;
+	self_cancelled = watch->self_cancelled;
 	spinlock_unlock(&watch->lock);
+	if (self_cancelled) {
+		sensor_channel_put(watch->channel);
+		free(watch);
+	}
 	return 0;
 }
 
@@ -974,6 +985,13 @@ void sensor_watch_cancel(struct sensor_watch*watch){
 	mutex_unlock(&watch->channel->core->watch_lock);
 	complete(&watch->changed);
 	if(watch->started){
+		if (watch->task == task_current()) {
+			spinlock_lock(&watch->lock);
+			watch->self_cancelled = true;
+			spinlock_unlock(&watch->lock);
+			(void)task_detach(watch->task);
+			return;
+		}
 		while(task_join(watch->task,NULL))task_yield();
 	}
 	sensor_channel_put(watch->channel);
