@@ -535,17 +535,36 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		ipcbus_value_free(schema_copy);confd_saved_state_fini(&schema_store);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
-		int fd;bool swept;
-		unlink(STATE_FILE);unlink(STATE_FILE ".bak");
-		fd=open(STATE_FILE ".tmp.orphan",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
-		if(fd>=0){(void)write(fd,"orphan",6);close(fd);}
-		{
-			confd_saved_state_store sweep={0};
-			confd_saved_state_init(&sweep,STATE_FILE);confd_saved_state_fini(&sweep);
+		const char*temporary[]={"tmp.orphan","old.orphan","bak.tmp.orphan","bak.old.orphan",
+			"pending.tmp.orphan","pending.old.orphan"};
+		confd_saved_state_store live={0},sweep={0};
+		confd_saved_state_key live_key={1000,9300,2,1};
+		char name[256];int fd;bool live_ok,swept=true;size_t i;
+		unlink(STATE_FILE);unlink(STATE_FILE ".bak");unlink(STATE_FILE ".pending");
+		live_ok=confd_saved_state_init(&live,STATE_FILE)==0&&
+			confd_saved_state_bind(&live,&live_key,1,1,30,1000,700,701,NULL)==0;
+		confd_saved_state_fini(&live);
+		if(rename(STATE_FILE,STATE_FILE ".bak")<0)live_ok=false;
+		fd=open(STATE_FILE ".pending",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+		if(fd>=0){(void)write(fd,"pending",7);close(fd);}
+		for(i=0;i<sizeof(temporary)/sizeof(temporary[0]);i++){
+			snprintf(name,sizeof(name),"%s.%s",STATE_FILE,temporary[i]);
+			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+			if(fd>=0){(void)write(fd,"orphan",6);close(fd);}else swept=false;
 		}
-		swept=access(STATE_FILE ".tmp.orphan",F_OK)<0&&errno==ENOENT;
-		TEST(swept,"startup removes orphan saved-state temporary files");
-		unlink(STATE_FILE);unlink(STATE_FILE ".bak");unlink(STATE_FILE ".tmp.orphan");
+		live_ok=live_ok&&confd_saved_state_init(&sweep,STATE_FILE)==0;
+		confd_saved_state_fini(&sweep);
+		for(i=0;i<sizeof(temporary)/sizeof(temporary[0]);i++){
+			snprintf(name,sizeof(name),"%s.%s",STATE_FILE,temporary[i]);
+			if(access(name,F_OK)==0)swept=false;
+		}
+		TEST(live_ok&&swept&&access(STATE_FILE,F_OK)==0&&access(STATE_FILE ".bak",F_OK)==0&&
+			access(STATE_FILE ".pending",F_OK)==0,
+			"startup removes every orphan checkpoint temporary but preserves live files");
+		unlink(STATE_FILE);unlink(STATE_FILE ".bak");unlink(STATE_FILE ".pending");
+		for(i=0;i<sizeof(temporary)/sizeof(temporary[0]);i++){
+			snprintf(name,sizeof(name),"%s.%s",STATE_FILE,temporary[i]);unlink(name);
+		}
 	}
 	printf("confd savedstate: %u checks, %u failures\n",passed+failed,failed);
 	#undef TEST

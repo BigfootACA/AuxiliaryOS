@@ -327,8 +327,15 @@ static int sweep_temporary(const char*path){
 			if((size_t)(length-off)<header+1||entry->reclen<header+1||entry->reclen>(size_t)(length-off)||
 				!memchr(entry->name,0,entry->reclen-header)){saved=EIO;break;}
 			off+=entry->reclen;
-			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
-				strncmp(entry->name,base,base_len)||strncmp(entry->name+base_len,".tmp.",5))continue;
+			{
+				const char*suffix;
+				if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
+					strncmp(entry->name,base,base_len))continue;
+				suffix=entry->name+base_len;
+				if(strncmp(suffix,".tmp.",5)&&strncmp(suffix,".old.",5)&&
+					strncmp(suffix,".bak.tmp.",9)&&strncmp(suffix,".bak.old.",9)&&
+					strncmp(suffix,".pending.tmp.",13)&&strncmp(suffix,".pending.old.",13))continue;
+			}
 			n=snprintf(candidate,sizeof(candidate),"%s/%s",parent,entry->name);
 			if(n<0||(size_t)n>=sizeof(candidate)){saved=ENAMETOOLONG;break;}
 			if(unlink(candidate)<0&&errno!=ENOENT){saved=errno;break;}
