@@ -1879,7 +1879,11 @@ static int display_device_init_common(
 			(uint32_t)modes[current_mode].height)!=0)
 		display_safe_area_invalidate(&safe_area);
 	dma_dev=display->dma_dev;
+	int (*panel_brightness)(display_device*,unsigned*,unsigned*,bool)=display->panel_brightness;
+	int (*panel_power)(display_device*,bool)=display->panel_power;
 	memzero(display,sizeof(*display));
+	display->panel_brightness=panel_brightness;
+	display->panel_power=panel_power;
 	display->width_mm=width_mm,display->height_mm=height_mm;
 	display->safe_area=safe_area;
 	display->dma_dev=dma_dev;

@@ -261,8 +261,30 @@ static void dsi_bridge_post_disable(display_bridge *bridge)
 		dev_warn(d->dev, "DSI panel or power cleanup retained: %s", strerror(r));
 }
 
+static int dsi_panel_brightness(
+	display_bridge*bridge,unsigned*level,unsigned*maximum,bool write
+){
+	qcom_dsi*d=bridge->private;
+	backlight_device*backlight=d->panel?d->panel->backlight:&d->backlight;
+
+	if(!backlight||!backlight->registered)return ENOTSUP;
+	if(write)return backlight_set_brightness(backlight,*level);
+	*maximum=backlight->max_brightness;
+	return backlight_get_brightness(backlight,level);
+}
+
+static int dsi_panel_power(display_bridge*bridge,bool on){
+	qcom_dsi*d=bridge->private;
+
+	if(d->panel)return on?display_panel_enable(d->panel):display_panel_disable(d->panel);
+	if(!d->downstream)return ENOTSUP;
+	return on?dsi_downstream_panel_enable(d):dsi_downstream_panel_disable(d);
+}
+
 const display_bridge_ops qcom_dsi_bridge_ops={
 	.atomic_post_flush=dsi_downstream_backlight_flush,
+	.panel_brightness=dsi_panel_brightness,
+	.panel_power=dsi_panel_power,
 	.mode_valid=dsi_bridge_valid,
 	.atomic_pre_enable=dsi_bridge_pre_enable,
 	.atomic_enable=dsi_bridge_enable,

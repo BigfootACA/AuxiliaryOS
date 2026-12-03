@@ -429,6 +429,8 @@ extern uint32_t window_color_argb(color value);
 /* --------------------------------------------------------------- methods */
 extern int window_method_caps(window_request*request);
 extern uint32_t window_form_factor_from_output(const of_node*node);
+extern int window_method_panel_brightness(window_request*request);
+extern int window_method_panel_power(window_request*request);
 extern int window_method_create(window_request*request);
 extern int window_method_buffer(window_request*request);
 extern int window_method_destroy(window_request*request);

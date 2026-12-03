@@ -417,6 +417,78 @@ static uint64_t window_next_birth(void){
 	return birth;
 }
 
+#if CONFIG_FULL_SELFTEST
+static unsigned ambient_test_brightness=173;
+static bool ambient_test_power=true;
+
+static bool window_panel_test_enabled(window_request*request){
+	return request->device->index==0&&cmdline_lookup("watch_ambient_panel_fixture")>=0;
+}
+#endif
+
+int window_method_panel_brightness(window_request*request){
+	device*dev=request->device->display;
+	display_device*display;
+	screen*output;
+	uint32_t level=0,maximum=0;
+	uid_t uid;
+	int r=window_arg_u32(request,"level",&level);
+	bool write=r==0;
+
+	if(r&&r!=ENOENT)return r;
+	ipcbus_kcall_creds(request->call,&uid,NULL);
+	if(uid)return EACCES;
+#if CONFIG_FULL_SELFTEST
+	if(window_panel_test_enabled(request)){
+		if(write){
+			if(level>255)return ERANGE;
+			__atomic_store_n(&ambient_test_brightness,level,__ATOMIC_RELAXED);
+		}else{
+			window_reply_uint(request,"level",
+				__atomic_load_n(&ambient_test_brightness,__ATOMIC_RELAXED));
+			window_reply_uint(request,"maximum",255);
+			window_reply_bool(request,"on",
+				__atomic_load_n(&ambient_test_power,__ATOMIC_RELAXED));
+		}
+		return 0;
+	}
+#endif
+	if(!(output=display_get_screen(dev)))return ENODEV;
+	display=display_from_device(dev);
+	r=display&&display->panel_brightness?
+		display->panel_brightness(display,&level,&maximum,write):ENOTSUP;
+	display_put_screen(output);
+	if(!r&&!write){
+		window_reply_uint(request,"level",level);
+		window_reply_uint(request,"maximum",maximum);
+	}
+	return r;
+}
+
+int window_method_panel_power(window_request*request){
+	device*dev=request->device->display;
+	display_device*display;
+	screen*output;
+	bool on;
+	uid_t uid;
+	int r=window_arg_require(window_arg_bool(request,"on",&on));
+
+	if(r)return r;
+	ipcbus_kcall_creds(request->call,&uid,NULL);
+	if(uid)return EACCES;
+#if CONFIG_FULL_SELFTEST
+	if(window_panel_test_enabled(request)){
+		__atomic_store_n(&ambient_test_power,on,__ATOMIC_RELAXED);
+		return 0;
+	}
+#endif
+	if(!(output=display_get_screen(dev)))return ENODEV;
+	display=display_from_device(dev);
+	r=display&&display->panel_power?display->panel_power(display,on):ENOTSUP;
+	display_put_screen(output);
+	return r;
+}
+
 int window_method_create(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;

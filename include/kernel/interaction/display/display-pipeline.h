@@ -152,6 +152,8 @@ struct display_bridge_ops{
 	);
 	int(*atomic_enable)(display_bridge*bridge,const display_timing*timing);
 	int(*atomic_post_flush)(display_bridge*bridge);
+	int(*panel_brightness)(display_bridge*bridge,unsigned*level,unsigned*maximum,bool write);
+	int(*panel_power)(display_bridge*bridge,bool on);
 	void(*atomic_disable)(display_bridge*bridge);
 	void(*atomic_post_disable)(display_bridge*bridge);
 };

@@ -254,6 +254,8 @@ struct display_client{
 #if defined(HAVE_screen)&&defined(HAVE_device)&&defined(HAVE_display_mode)
 struct display_device{
 	screen screen;
+	int(*panel_brightness)(display_device*display,unsigned*level,unsigned*maximum,bool write);
+	int(*panel_power)(display_device*display,bool on);
 	struct display_endpoint*endpoint;
 	struct display_frame_clock*frame_clock;
 	struct display_present_queue*present_queue;

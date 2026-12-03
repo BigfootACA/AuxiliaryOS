@@ -282,6 +282,8 @@ static const window_method window_methods[]={
 	{"Open",window_method_open,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"Close",window_method_close,WINDOW_METHOD_NO_LOCK},
 	{"Caps",window_method_caps,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"PanelBrightness",window_method_panel_brightness,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"PanelPower",window_method_panel_power,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"Create",window_method_create,0},
 	{"Buffer",window_method_buffer,0},
 	{"RequestFrame",window_method_request_frame,0},

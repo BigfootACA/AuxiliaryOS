@@ -394,6 +394,40 @@ int display_output_disable(display_output*output){
 	return r;
 }
 
+static int display_output_panel_brightness(
+	display_device*display,unsigned*level,unsigned*maximum,bool write
+){
+	display_output*output=container_of(display,display_output,display);
+	display_bridge*bridge;
+	int r=ENOTSUP;
+
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(!output->active||output->unregistering||output->link_updating)r=ENODEV;
+	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
+		if(!bridge->ops||!bridge->ops->panel_brightness)continue;
+		r=bridge->ops->panel_brightness(bridge,level,maximum,write);
+		break;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+static int display_output_panel_power(display_device*display,bool on){
+	display_output*output=container_of(display,display_output,display);
+	display_bridge*bridge;
+	int r=ENOTSUP;
+
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(!output->active||output->unregistering||output->link_updating)r=ENODEV;
+	else for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
+		if(!bridge->ops||!bridge->ops->panel_power)continue;
+		r=bridge->ops->panel_power(bridge,on);
+		break;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
 int display_output_enable_locked(display_output*output,size_t index){
 	const display_timing*mode=&output->timings[index];
 	display_bridge*bridge=output->connector->bridge;
@@ -1875,6 +1909,8 @@ route:
 		if((r=display_bridge_attach(encoder,connector->bridge))!=0)goto fail_dma;
 		bridge_attached_here=true;
 	}
+	output->display.panel_brightness=display_output_panel_brightness;
+	output->display.panel_power=display_output_panel_power;
 	if((r=display_output_register(output))!=0)goto fail_dma;
 	if (count && connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
 		r=display_output_set_timing(output,preferred);

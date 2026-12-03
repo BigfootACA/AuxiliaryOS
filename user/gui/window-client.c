@@ -956,6 +956,39 @@ int gui_window_output_caps(unsigned output,gui_window_caps*caps){
 	return gui_window_output_call(output,"Caps",&args,gui_window_parse_caps,caps);
 }
 
+static bool gui_window_parse_brightness(ipcbus_view value,void*result){
+	uint32_t*levels=result;
+	return gui_window_get_u32(value,"level",&levels[0])&&
+		gui_window_get_u32(value,"maximum",&levels[1])&&levels[1]&&levels[0]<=levels[1];
+}
+
+int gui_window_output_panel_brightness(unsigned output,uint32_t*level,uint32_t*maximum){
+	ipcbus_writer args;
+	uint32_t levels[2]={0};
+	if(!level||!maximum){errno=EINVAL;return -1;}
+	gui_window_args(NULL,&args);
+	if(gui_window_output_call(output,"PanelBrightness",&args,gui_window_parse_brightness,levels)<0)
+		return -1;
+	*level=levels[0],*maximum=levels[1];
+	return 0;
+}
+
+int gui_window_output_set_panel_brightness(unsigned output,uint32_t level){
+	ipcbus_writer args;
+	gui_window_args(NULL,&args);
+	ipcbus_write_key(&args,"level");
+	ipcbus_write_int(&args,level);
+	return gui_window_output_call(output,"PanelBrightness",&args,NULL,NULL);
+}
+
+int gui_window_output_set_panel_power(unsigned output,bool on){
+	ipcbus_writer args;
+	gui_window_args(NULL,&args);
+	ipcbus_write_key(&args,"on");
+	ipcbus_write_bool(&args,on);
+	return gui_window_output_call(output,"PanelPower",&args,NULL,NULL);
+}
+
 int gui_window_output_dpi(unsigned output,uint32_t*dpi){
 	gui_window_caps caps;
 	if(!dpi){errno=EINVAL;return -1;}
