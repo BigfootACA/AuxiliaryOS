@@ -471,25 +471,22 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 	mutex_unlock(&state->lock);
 	if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;
 	nic_removal_gate gate={.nic=nic};
-	if(!replace_child)efi_net_test_set_nic_removal_hook(nic_removal_gate_hook,&gate);
+	efi_net_test_set_nic_removal_hook(nic_removal_gate_hook,&gate);
 	removed=!netdev_unregister(dev);
 	check(removed,"unregister the real pending NIC");
-	if(!replace_child){
-		selftest_wait_loop("background EFI NIC removal reaches the test gate"){
-			if(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE))break;
-			task_yield();
-		}
-		check(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE),
-			"background discovery starts removing the pending NIC");
+	selftest_wait_loop("background EFI NIC removal reaches the test gate"){
+		if(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE))break;
+		task_yield();
+	}
+	check(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE),
+		"background discovery starts removing the pending NIC");
+	if(!replace_child)
 		check(efi_net_request_pending(&held->rx_queue)&&completion->status==EFI_NOT_READY&&
 			efi_event_check(domain,event)==EFI_NOT_READY,
 			"gated removal leaves its pending token incomplete");
-	}
 	check(!efi_providers_refresh(domain),"refresh the provider after netdev removal");
-	if(!replace_child){
-		__atomic_store_n(&gate.release,true,__ATOMIC_RELEASE);
-		efi_net_test_set_nic_removal_hook(NULL,NULL);
-	}
+	__atomic_store_n(&gate.release,true,__ATOMIC_RELEASE);
+	efi_net_test_set_nic_removal_hook(NULL,NULL);
 	efi_status removed_status=EFI_NOT_READY;
 	selftest_wait_loop("real NIC removal signals its pending token"){
 		removed_status=efi_event_check(domain,event);
