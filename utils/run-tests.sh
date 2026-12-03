@@ -138,6 +138,7 @@ VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
+VALID_GROUPS="$VALID_GROUPS watch-ambient-shell"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -981,7 +982,7 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac
-	case "$name" in anr-ui-progress)memory=512;;esac
+	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
@@ -3081,6 +3082,11 @@ run_case "gui-cutout-window" 1 yes \
 expect_in "gui-cutout-window" "$LOGDIR/gui-cutout-window.log" \
 	'window-manager selftest: all checks passed' \
 	'window-manager geometry and interaction checks pass'
+run_case "watch-ambient-shell" 1 yes \
+	"loglevel=6 bootlogo=0 watch_ambient_panel_fixture rdinit=/usr/bin/watch-ambient-shell-selftest poweroff_after_test" gpu
+expect_in "watch-ambient-shell" "$LOGDIR/watch-ambient-shell.log" \
+	'watch ambient shell selftest passed' \
+	'the shell locks before ambient and keeps late windows behind the lock'
 
 run_case "desktop-shell-backoff" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-backoff-selftest poweroff_after_test"

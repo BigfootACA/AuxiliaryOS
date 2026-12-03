@@ -23,6 +23,7 @@ target-flags-user-desktop-session-tests-activity-lifecycle.c.o += \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src
 
 $(O)/user/activity-compat-selftest.elf: $(O)/user/desktop-session/tests/activity-compat.c.o $(O)/user/libgui.so
+$(O)/user/watch-ambient-shell-selftest.elf: $(O)/user/desktop-session/tests/watch-ambient-shell.c.o $(O)/user/libgui.so
 
 desktop-session-selftest: $(O)/user/desktop-session-selftest.elf
 .PHONY: desktop-session-selftest

@@ -292,10 +292,18 @@ static void test_watch_ambient_lvgl(void){
 	aux_lv_window_destroy(window);
 }
 
+static void count_ambient_input(void*opaque,aux_lv_window*window,const struct window_event*event){
+	unsigned*count=opaque;
+	(void)window;
+	if(event->type==WINDOW_EVENT_POINTER_BUTTON)(*count)++;
+}
+
 static void test_watch_ambient_owner(void){
+	static unsigned ordinary_input;
 	static struct aux_lv_window_create options={
 		.width=240,.height=240,.title="ambient-owner",
 		.ops=&window_fake_ops,.ops_opaque=&mock,
+		.event_observer=count_ambient_input,.event_opaque=&ordinary_input,
 	};
 	static gui_watch_ambient_policy policy={
 		.width=240,.height=240,.scene_width=80,.scene_height=24,
@@ -343,6 +351,12 @@ static void test_watch_ambient_owner(void){
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&!gui_watch_ambient_active(&state),
 		"the owner converts a real pointer event into a serialized wake");
+	check(!ordinary_input,"the wake press never reaches the ordinary window observer");
+	{
+		bool pressed;
+		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
+		check(!pressed,"the wake press never reaches LVGL");
+	}
 	check(gui_watch_ambient_lvgl_owner_enter(&owner,70000)==0&&
 		gui_watch_ambient_active(&state),"the owner can re-enter after a wake");
 	check(gui_watch_ambient_lvgl_owner_signal(

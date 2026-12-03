@@ -48,6 +48,7 @@ test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
 test-programs += activity-compat-selftest
+test-programs += watch-ambient-shell-selftest
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-programs += uefi-shell-selftest
 test-programs += bootmgrd-firmware-test
