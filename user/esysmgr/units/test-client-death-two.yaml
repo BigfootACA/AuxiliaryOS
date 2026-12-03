@@ -13,3 +13,4 @@ service:
     start:
       user: root
       command: /bin/sleep 1000
+      user: root
