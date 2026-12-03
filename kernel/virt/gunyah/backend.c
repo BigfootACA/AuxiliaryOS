@@ -129,7 +129,7 @@ static void memory_changed(gh_rm_vm*record,const gh_rm_memory_note*note){
 	}else if(note->id==GH_RM_MEM_RELEASED){
 		vm->parcel_accepted=false;vm->parcel_released=true;
 	}else return;
-	log_info("VM %u parcel 0x%x ledger accepted=%u released=%u",record->vmid,vm->parcel,
+	log_debug("VM %u parcel 0x%x ledger accepted=%u released=%u",record->vmid,vm->parcel,
 		vm->parcel_accepted,vm->parcel_released);
 }
 

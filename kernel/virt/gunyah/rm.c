@@ -45,7 +45,7 @@ static int notify(gh_rm*rm){
 	int result=gh_rm_notification(&rm->message,&vmid,&status);
 	if(result==ENOTSUP){
 		rm->dropped++;
-		log_info("drop unknown notification 0x%08x seq=%u bytes=%zu",m->id,m->sequence,m->size);
+		log_debug("drop unknown notification 0x%08x seq=%u bytes=%zu",m->id,m->sequence,m->size);
 		return 0;
 	}
 	if(result){
@@ -54,7 +54,7 @@ static int notify(gh_rm*rm){
 	}
 	for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==vmid){
 		if(rm->message.id==GH_RM_VM_STATUS)log_debug("VM %u status=%u",vmid,status);
-		else log_info("VM %u exited type=%u reason-bytes=%u",vmid,gh_get_le16(m->data+2),gh_get_le32(m->data+4));
+		else log_debug("VM %u exited type=%u reason-bytes=%u",vmid,gh_get_le16(m->data+2),gh_get_le32(m->data+4));
 		if(m->id==GH_RM_VM_EXITED&&vm->status>=GH_VM_RESETTING)continue;
 		vm->status=status;
 		if(vm->changed)vm->changed(vm);

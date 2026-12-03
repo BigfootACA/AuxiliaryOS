@@ -31,6 +31,7 @@ typedef struct gh_device{
 	gh_rm_vm diagnostic_vm;
 	gh_host host;
 	of_node node;
+	of_node bound_node;
 	of_node reported_peer;
 	irq_thread*rx_thread;
 	mbox_chan*mailbox_tx;
@@ -43,6 +44,7 @@ typedef struct gh_device{
 static gh_device*primary;
 static gh_host*test_host;
 static mutex primary_lock=mutex_initiator("gunyah-primary");
+static int remove_device(device*dev);
 
 static bool gh_rm_dt_is_resource_manager(fdt tree,int node){
 	return !fdt_node_check_compatible(tree,node,"gunyah-resource-manager")||
@@ -433,6 +435,19 @@ int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx){
 	return result;
 }
 
+int gh_rm_probe_test_teardown_race(mbox_chan*tx,mbox_chan*rx){
+	gh_device data={.mailbox_tx=tx,.mailbox_rx=rx};
+	device dev={.data=&data};
+	gh_host test={.ops_mask=GH_ABI_PROXY};
+	mutex_init(&data.rm.lock,"gunyah-test-rm");
+	primary=&data;
+	test_host=&test;
+	int result=remove_device(&dev);
+	if(primary==&data)primary=NULL;
+	test_host=NULL;
+	return result;
+}
+
 static int recv_packet(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 	gh_device*dev=data;
 	int result=gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
@@ -454,9 +469,15 @@ static void yield(void*data){
 }
 
 static bool vmid_reserved(void*data,uint16_t vmid){
-	bool reserved=gh_rm_dt_vmid_reserved(&((gh_device*)data)->node,vmid);
+	bool reserved=gh_rm_dt_vmid_reserved(&((gh_device*)data)->bound_node,vmid);
 	if(reserved)log_error("RM returned DT-reserved VMID %u; refusing guest operations",vmid);
 	return reserved;
+}
+
+bool gh_rm_probe_test_vmid_source(device*bound,const of_node*endpoint,uint16_t vmid){
+	gh_device data={.bound_node=bound?bound->of:(of_node){0},
+		.node=endpoint?*endpoint:(of_node){0}};
+	return vmid_reserved(&data,vmid);
 }
 
 static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,
@@ -533,7 +554,7 @@ static int donate_memory(void*data,uint32_t flags,uint64_t from,uint64_t to,uint
 static int create_irq(void*data,uint32_t virq,irq_handler handler,void*arg,gh_irq*out){
 	gh_device*dev=data;
 	of_node parent;
-	if(virq<32||(virq>1019&&virq<4096)||virq>=5120)return EINVAL;
+	if(!gh_rm_virq_valid(virq))return EINVAL;
 	int result=of_irq_get_parent(&dev->node,&parent);
 	if(result)return result;
 	irq_fwspec spec={.fdt=of_node_get_fdt(&parent),.node=parent.node,.param_count=3,
@@ -634,6 +655,7 @@ static int validate_endpoint(device*dev){
 		data->endpoint.tx_cap==data->endpoint.rx_cap)return EPROTO;
 	data->tx=data->endpoint.tx_cap;
 	data->rx=data->endpoint.rx_cap;
+	data->bound_node=dev->of;
 	data->node=data->endpoint_node.fdt?data->endpoint_node:dev->of;
 	data->io=io;
 	data->io.source_tag=data->endpoint.source_tag;
@@ -782,11 +804,13 @@ static int remove_device(device*dev){
 	result=mutex_lock_uninterruptible(&data->rm.lock);
 	if(result){mutex_unlock(&primary_lock);return result;}
 	if(data->rm.vms||data->rm.poisoned||__atomic_load_n(&data->host.refs,__ATOMIC_ACQUIRE))result=EBUSY;
-	else if(primary==data)primary=NULL;
 	mutex_unlock(&data->rm.lock);
+	if(!result){
+		if(data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
+		mailbox_release(data);
+		if(primary==data)primary=NULL;
+	}
 	mutex_unlock(&primary_lock);
-	if(!result&&data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
-	if(!result)mailbox_release(data);
 	return result;
 }
 

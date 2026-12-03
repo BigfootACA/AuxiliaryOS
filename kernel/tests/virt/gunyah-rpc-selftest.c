@@ -723,6 +723,56 @@ static void mailbox_transport(void){
 	check(!mbox_controller_unregister(&controller),"remove mailbox cleanup fixture");
 }
 
+typedef struct teardown_race_test{
+	completion done;
+	bool early;
+}teardown_race_test;
+
+static int teardown_race_worker(void*data){
+	teardown_race_test*test=data;
+	gh_host*host=gh_host_get(VIRT_ENGINE_AUTO);
+	if(host)gh_host_put(host);
+	complete(&test->done);
+	return 0;
+}
+
+static void teardown_race_shutdown(mbox_chan*chan){
+	teardown_race_test*test=chan&&chan->controller?chan->controller->con_priv:NULL;
+	if(!test)return;
+	task*worker=task_create_kernel_ex("gunyah-teardown-get",teardown_race_worker,test,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		test->early=true;
+		return;
+	}
+	if(wait_for_completion_timeout(&test->done,20)!=ETIMEDOUT)test->early=true;
+	int code;
+	task_join(worker,&code);
+}
+
+static void teardown_race(void){
+	static const mbox_chan_ops ops={.send_data=mailbox_test_send,.shutdown=teardown_race_shutdown};
+	static mbox_chan channels[2];
+	static mbox_controller controller;
+	teardown_race_test test={0};
+	mbox_client tx_client={0},rx_client={0};
+	mbox_spec tx_spec={.controller=&controller,.args_count=1,.args={0}};
+	mbox_spec rx_spec={.controller=&controller,.args_count=1,.args={1}};
+	completion_init(&test.done,"gunyah-teardown-get");
+	memzero(channels,sizeof(channels));
+	controller=(mbox_controller){.name="gunyah-teardown-test",.chans=channels,
+		.num_chans=2,.ops=&ops,.con_priv=&test};
+	check(!mbox_controller_register(&controller),"register teardown race mailbox fixture");
+	mbox_chan*tx=mbox_request_channel_by_spec(&tx_client,&tx_spec);
+	mbox_chan*rx=mbox_request_channel_by_spec(&rx_client,&rx_spec);
+	check(tx&&rx,"acquire channels for RM teardown race");
+	if(tx&&rx)check(!gh_rm_probe_test_teardown_race(tx,rx)&&!test.early,
+		"RM teardown keeps host getters out while IRQ and mailbox resources are freed");
+	if(tx)mbox_free_channel(tx);
+	if(rx)mbox_free_channel(rx);
+	check(!mbox_controller_unregister(&controller),"remove teardown race mailbox fixture");
+}
+
 static void probe_deferral(void){
 	uint8_t tree[1024] __attribute__((aligned(8)));
 	if(!check(!fdt_create_empty_tree(tree,sizeof(tree)),"create mailbox deferral fixture"))return;
@@ -788,6 +838,12 @@ static void discovery_codec(void){
 	gh_put_le32(malformed+49,2);gh_put_le32(malformed+53,240);
 	check(gh_rm_parse_info_area(malformed,sizeof(malformed),&endpoint)==EPROTO,
 		"reject an info-area directory end not aligned to descriptor size");
+	for(uint32_t virq=1020;virq<=4095;virq+=3075){
+		gh_put_le32(area+32,virq);
+		check(gh_rm_parse_info_area(area,sizeof(area),&endpoint)==EPROTO,
+			"reject an info-area VIRQ outside the supported ranges");
+	}
+	gh_put_le32(area+32,64);
 	uint8_t boot[88]={0};
 	gh_put_le32(boot,UINT32_C(0xc06b0071));gh_put_le32(boot+4,1);
 	gh_put_le32(boot+8,88);gh_put_le32(boot+20,1);
@@ -1022,6 +1078,10 @@ static void duplicate_nodes(void){
 	of_node root={.fdt=&tree,.node=0};
 	check(gh_rm_dt_vmid_reserved(&root,0x45)&&!gh_rm_dt_vmid_reserved(&root,0x123),
 		"firmware VM exclusions come from DT rather than fixed VMIDs");
+	device bound={.of=root};
+	of_node info_endpoint={0};
+	check(!gh_rm_probe_test_vmid_source(&bound,&info_endpoint,0x123),
+		"production VMID ownership uses the bound driver DT node for info-area endpoints");
 	fdt_setprop_string(tree,secure,"status","disabled");
 	check(gh_rm_dt_vmid_reserved(&root,0x45),"a disabled loader does not establish that its firmware VM is absent");
 	fdt_delprop(tree,secure,"qcom,vmid");
@@ -1051,6 +1111,7 @@ static int rpc_selftest(void){
 	device_tree();
 	transport_selection();
 	mailbox_transport();
+	teardown_race();
 	probe_deferral();
 	identification();
 	abi_policy();

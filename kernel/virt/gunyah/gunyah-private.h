@@ -92,6 +92,8 @@ typedef struct gh_rm_endpoint{
 	uint32_t tx_max_size,rx_max_size;
 }gh_rm_endpoint;
 
+extern bool gh_rm_virq_valid(uint32_t virq);
+
 typedef struct gh_rm_boot_info{
 	uint32_t version,size;
 	unsigned dtbo_count;
@@ -168,6 +170,7 @@ extern int gh_rm_mailbox_queue_push(gh_rm_mailbox_queue*queue,const void*packet,
 extern int gh_rm_mailbox_queue_pop(gh_rm_mailbox_queue*queue,void*packet,size_t*length,bool*ready);
 extern void gh_rm_mailbox_release(mbox_chan**tx,mbox_chan**rx);
 extern int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx);
+extern int gh_rm_probe_test_teardown_race(mbox_chan*tx,mbox_chan*rx);
 
 typedef struct gh_rm_vm gh_rm_vm;
 enum gh_vm_status{
@@ -297,6 +300,7 @@ extern int gh_rm_discover_live_endpoint(of_node*seed,gh_rm_endpoint*out,of_node*
 extern int gh_rm_probe_test_selected_device(device*fallback,device*selected,device**owner);
 extern int gh_rm_probe_test_mailbox_defer(device*consumer,device*selected);
 extern int gh_rm_probe_test_defer_retry(void);
+extern bool gh_rm_probe_test_vmid_source(device*bound,const of_node*endpoint,uint16_t vmid);
 extern const gh_rm_codec gh_rm_codec_common,gh_rm_codec_modern,gh_rm_codec_legacy;
 extern const gh_rm_codec*gh_rm_codec_for_entry(enum gh_entry entry);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);

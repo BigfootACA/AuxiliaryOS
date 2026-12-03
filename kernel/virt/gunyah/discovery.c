@@ -15,6 +15,10 @@ static bool range_ok(size_t offset,size_t length,size_t size){
 	return offset<=size&&length<=size-offset;
 }
 
+bool gh_rm_virq_valid(uint32_t virq){
+	return (virq>=32&&virq<=1019)||(virq>=4096&&virq<=5119);
+}
+
 int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 	const uint8_t*bytes=data;
 	uint64_t caps[2]={0};
@@ -51,8 +55,8 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 		virqs[0]=gh_get_le32(p+16);virqs[1]=gh_get_le32(p+20);
 		depth[0]=gh_get_le32(p+24);depth[1]=gh_get_le32(p+32);
 		max_size[0]=gh_get_le32(p+28);max_size[1]=gh_get_le32(p+36);
-		if(caps[0]==caps[1]||virqs[0]==virqs[1]||!virqs[0]||!virqs[1]||
-			virqs[0]>=4096||virqs[1]>=4096||!depth[0]||!depth[1]||
+		if(caps[0]==caps[1]||virqs[0]==virqs[1]||!gh_rm_virq_valid(virqs[0])||
+			!gh_rm_virq_valid(virqs[1])||!depth[0]||!depth[1]||
 			max_size[0]<GH_RM_PACKET_SIZE||max_size[1]<GH_RM_PACKET_SIZE)return EPROTO;
 		found=1;
 	}
