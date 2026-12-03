@@ -960,6 +960,7 @@ run_case(){
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		compress-kernel|compress-initramfs|httpd|video-memory)memory=256;;
+		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
@@ -2180,7 +2181,7 @@ fi
 run_case "security-core" 1 no \
 	"loglevel=6 driver_selftest=security-core security_test=yes security_blob_test=yes kernel_only_test" none
 expect_in "security-core" "$LOGDIR/security-core.log" \
-	'Security hook core passed' "security hook denial reaches the caller"
+	'security core: blob and denial propagation passed' "security hook denial reaches the caller"
 run_case "security-user" 1 yes \
 	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi" none
 expect_in "security-user" "$LOGDIR/security-user.log" \
