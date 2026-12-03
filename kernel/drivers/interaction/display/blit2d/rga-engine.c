@@ -139,7 +139,6 @@ static int rga_compose(
 		)||required>layers[index].info.buffer_size)RET(ENOTSUP);
 	}
 	hw_ready=rockchip_rga_hw_ready();
-	if(!hw_ready)RET(ENOTSUP);
 	if(hw_ready){
 		uint64_t fill_width=clipped.d.x-clipped.s.x;
 		uint64_t fill_height=clipped.d.y-clipped.s.y;

@@ -69,6 +69,8 @@ void test_blit2d_engine(void){
 		memcpy(&first,buffer,sizeof(first));
 		memcpy(&middle,buffer+20,sizeof(middle));
 		memcpy(&last,buffer+60,sizeof(last));
+		log_info("blit2d crop engine=%s result=%d first=%#x middle=%#x last=%#x",
+			names[i],r,first,middle,last);
 		check(!r&&first==0xffff0000U&&middle==0xffff0000U&&
 			last==0xff000000U,
 			i?"the RGA compose copies only a zero-origin source crop":
