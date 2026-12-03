@@ -28,6 +28,8 @@ $(O)/user/screenshot.elf: $(target-user-screenshot)
 
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/tests/selftest.c.o
+target-flags-user-window-manager-selftest += -Wl,--wrap=wm_state_open,--wrap=wm_state_close
+target-user-window-manager-selftest += $(O)/user/window-manager/main.c.o
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/kiosk-policy.c.o
 target-user-window-manager-selftest += $(O)/user/gui/tests/window-fake.c.o

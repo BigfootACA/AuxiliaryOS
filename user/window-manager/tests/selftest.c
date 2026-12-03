@@ -5,6 +5,7 @@
 #include<gui/wm-client.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
+#include<getopt.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
@@ -1297,6 +1298,62 @@ static void test_runtime_dpi(void){
 	aux_lv_deinit();
 }
 
+static window_fake wm_cli_output;
+static bool wm_cli_closed;
+
+extern int window_manager_main(int argc,char**argv);
+extern void __real_wm_state_close(wm_state*state);
+
+int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once){
+	static wm_action_mock mock;
+	struct aux_lv_window_create options={
+		.width=15,.height=22,.dpi=SHELL_PREFS_DPI_DEFAULT,
+		.title="Pointer Cursor",.transparent=true,.no_input=true,
+		.disable_cursor=true,.ops=&window_fake_ops,.ops_opaque=&wm_cli_output,
+	};
+	(void)output;
+	(void)bus_path;
+	(void)once;
+	if(aux_lv_init()<0)return -1;
+	wm_mock_state_init(state,&mock);
+	state->bus=-1;
+	state->output_width=800;
+	state->output_height=600;
+	shell_prefs_init(&state->prefs);
+	state->prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
+	window_fake_init(&wm_cli_output,800,600);
+	state->cursor_window=aux_lv_window_create(&options);
+	if(!state->cursor_window){
+		__real_wm_state_close(state);
+		window_fake_fini(&wm_cli_output);
+		aux_lv_deinit();
+		return -1;
+	}
+	return 0;
+}
+
+void __wrap_wm_state_close(wm_state*state){
+	lv_display_t*display=aux_lv_window_display(state->cursor_window);
+	check(display&&lv_display_get_dpi(display)==260,
+		"--dpi at manager entry updates the existing cursor display");
+	check(wm_cli_output.info.height==44,
+		"--dpi at manager entry resizes the existing cursor");
+	__real_wm_state_close(state);
+	window_fake_fini(&wm_cli_output);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	aux_lv_deinit();
+	wm_cli_closed=true;
+}
+
+static void test_cli_dpi(void){
+	char *argv[]={"window-manager","--once","--dpi=260",NULL};
+	optind=0;
+	wm_cli_closed=false;
+	check(window_manager_main(3,argv)==0&&wm_cli_closed,
+		"the manager runs with --once and a DPI override");
+}
+
 static void test_visibility_rollback(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -2437,6 +2494,7 @@ int main(void){
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
+	test_cli_dpi();
 	test_visibility_rollback();
 	test_frame_request_dispatch();
 	test_border_input();
