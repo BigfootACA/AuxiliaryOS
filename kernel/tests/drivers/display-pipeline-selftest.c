@@ -13,12 +13,14 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<limits.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
 #include <kernel/interaction/display/display-endpoint.h>
 #include <kernel/soc/dma.h>
@@ -292,7 +294,7 @@ typedef struct fake_rate_state{
 	unsigned wait_calls,cancel_calls,discard_calls;
 	display_rate_safe_boundary boundary;
 	uint32_t latched_rate;
-	int commit_error,wait_error,rollback_error;
+	int commit_error,wait_error,cancel_error,rollback_error;
 	bool commit_stall,wait_stall,disconnect_in_wait;
 	bool release_stall;
 	bool advance_generation_in_wait;
@@ -386,6 +388,7 @@ static int fake_rate_cancel(display_output*output,display_rate_transaction*trans
 	fake_rate_state*state=fake_rate_private(output);
 	if(!state||!transaction||!deadline_ns)return EINVAL;
 	state->cancel_calls++;
+	if(state->cancel_error)return state->cancel_error;
 	state->latched_rate=output->rate_millihz;
 	complete(&state->stall_release);
 	return 0;
@@ -449,6 +452,188 @@ static int rate_stop_worker(void*arg){
 	}
 	race->result=display_output_disable(race->output);
 	return 0;
+}
+
+static int rate_wait_mutex_waiters(mutex*lock,size_t count){
+	uint64_t deadline=display_frame_now_ns()+1000000000ULL;
+	do{
+		sched_lock_acquire();
+		bool ready=lock->wait.waiters.count==count;
+		sched_lock_release();
+		if(ready)return 0;
+		task_msleep(1);
+	}while(display_frame_now_ns()<deadline);
+	return ETIMEDOUT;
+}
+
+static int test_rate_abort_before_commit(display_output*output,fake_rate_state*state){
+	display_rate_transaction transaction;
+	rate_abort_race abort={.output=output,.transaction=&transaction,.start_result=EIO};
+	rate_commit_race commit={.output=output,.transaction=&transaction,.start_result=EIO};
+	unsigned commits=state->commit_calls,discards=state->discard_calls;
+	int r,abort_join=EIO,commit_join=EIO;
+	CHKRET(display_output_rate_begin(output,output->generation,90000,
+		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	transaction.deadline_ns=display_frame_now_ns()+3000000000ULL;
+	r=mutex_lock(&output->commit_lock);
+	if(r){
+		(void)display_output_rate_abort(output,&transaction);
+		return r;
+	}
+	abort.worker=task_create_kernel_ex("rate-abort-first",rate_abort_worker,
+		&abort,TASK_PRIORITY_DEFAULT,false);
+	if(abort.worker)abort.start_result=task_start(abort.worker);
+	r=abort.start_result?:rate_wait_mutex_waiters(&output->commit_lock,1);
+	if(!r){
+		commit.worker=task_create_kernel_ex("rate-commit-second",rate_commit_worker,
+			&commit,TASK_PRIORITY_DEFAULT,false);
+		if(commit.worker)commit.start_result=task_start(commit.worker);
+		r=commit.start_result?:rate_wait_mutex_waiters(&output->commit_lock,2);
+	}
+	mutex_unlock(&output->commit_lock);
+	if(!abort.start_result)abort_join=task_join(abort.worker,NULL);
+	if(!commit.start_result)commit_join=task_join(commit.worker,NULL);
+	if(abort.start_result)(void)display_output_rate_abort(output,&transaction);
+	if(r||abort_join||commit_join)return r?:EIO;
+	if(abort.result||commit.result!=ECANCELED||!transaction.released||
+		transaction.state!=DISPLAY_RATE_TRANSACTION_ABORTED||
+		state->commit_calls!=commits||state->discard_calls!=discards+1||
+		output->rate_millihz!=60000||output->references.counter!=1)
+		return EFAULT;
+	return 0;
+}
+
+static int rate_check_snapshot(device*dev,const char*path,uint32_t rate){
+	static uint8_t buffer[8192] __attribute__((aligned(8)));
+	display_frame_state frame;
+	display_mode mode,advertised;
+	size_t length;
+	int64_t current,allowed,mode_id;
+	CHKRET(display_mode_current(dev,NULL,&mode));
+	CHKRET(display_mode_get(dev,0,&advertised));
+	CHKRET(display_frame_get(dev,&frame));
+	CHKRET(ipcbus_kproperty_get(path,"State",buffer,sizeof(buffer),&length,NULL));
+	ipcbus_view snapshot=ipcbus_view_root(buffer,length,NULL);
+	ipcbus_view rates=ipcbus_view_get(snapshot,"allowed_rates");
+	if(mode.refresh_millihz!=rate||frame.rate_millihz!=rate||
+		advertised.refresh_millihz!=60000||
+		!ipcbus_view_int(ipcbus_view_get(snapshot,"current_rate"),&current)||current!=rate||
+		!ipcbus_view_int(ipcbus_view_get(snapshot,"current_mode"),&mode_id)||mode_id!=mode.id||
+		ipcbus_view_count(rates)!=1||!ipcbus_view_int(ipcbus_view_at(rates,0),&allowed)||allowed!=rate)
+		return EFAULT;
+	return 0;
+}
+
+static int test_rate_publication(display_output*output,const char*path){
+	display_rate_transaction transaction;
+	display_frame_state before,after;
+	CHKRET(display_frame_get(output->dev,&before));
+	CHKRET(rate_check_snapshot(output->dev,path,60000));
+	CHKRET(display_output_rate_begin(output,output->generation,90000,
+		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	transaction.deadline_ns=display_frame_now_ns()+1000000000ULL;
+	CHKRET(display_output_rate_commit(output,&transaction));
+	CHKRET(display_frame_get(output->dev,&after));
+	if(after.generation!=before.generation+1)return EFAULT;
+	return rate_check_snapshot(output->dev,path,90000);
+}
+
+static int test_rate_cancel_failure(display_output*output,fake_rate_state*state){
+	display_rate_transaction transaction;
+	gfx_bo*bo;
+	uint64_t generation=output->generation;
+	uint32_t target=output->rate_millihz==60000?90000:60000;
+	unsigned cancels=state->cancel_calls,rollbacks=state->rollback_calls;
+	int r,present;
+	CHKRET(gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&bo));
+	r=display_pipeline_ops.present_check(output->dev,bo);
+	if(!r)r=display_output_rate_begin(output,generation,target,
+		DISPLAY_RATE_BOUNDARY_TE,&transaction);
+	if(r){gfx_bo_put(bo);return r;}
+	transaction.deadline_ns=display_frame_now_ns()+1000000000ULL;
+	state->wait_error=ETIMEDOUT,state->cancel_error=EIO;
+	r=display_output_rate_commit(output,&transaction);
+	state->wait_error=0,state->cancel_error=0;
+	present=display_pipeline_ops.present_check(output->dev,bo);
+	gfx_bo_put(bo);
+	if(r!=EIO||state->cancel_calls!=cancels+1||state->rollback_calls!=rollbacks||
+		transaction.state!=DISPLAY_RATE_TRANSACTION_FAILED||
+		!transaction.started||!transaction.released||transaction.rolled_back||
+		!output->active||output->stop_error!=EIO||output->generation!=generation+1||
+		present!=EIO)return EFAULT;
+	return 0;
+}
+
+static int rate_fixture_crtc_op(display_crtc*crtc){
+	(void)crtc;
+	return 0;
+}
+
+static int test_rate_review_regressions(void){
+	static fake_rate_state fake;
+	static display_output output,abort_output;
+	static uint8_t pixels[64];
+	static display_timing timing={.id=1,.hdisplay=2,.vdisplay=2};
+	static display_mode mode={.id=1,.width=2,.height=2,.stride=8,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000};
+	static const display_plane_ops plane_ops={
+		.check=plane_check,.commit=plane_commit,.syncs_scanout=true,
+	};
+	static const display_crtc_ops crtc_ops={
+		.atomic_wait=rate_fixture_crtc_op,.atomic_flush=rate_fixture_crtc_op,
+	};
+	display_plane plane={.ops=&plane_ops,.max_layers=1};
+	display_crtc crtc={.ops=&crtc_ops};
+	display_connector connector={0};
+	device dev={.id="pipeline-rate-review",.driver=&pipeline_test_display_driver.driver,
+		.data=&output};
+	display_record record;
+	char path[64];
+	int abort,publish,cancel,r,remove;
+
+	memzero(&fake,sizeof(fake));
+	completion_init(&fake.wait_started,"rate-review-wait");
+	completion_init(&fake.wait_returned,"rate-review-return");
+	completion_init(&fake.stall_release,"rate-review-stall-release");
+	completion_init(&fake.recovery_done,"rate-review-recovery");
+	fake.modes.capability_count=1;
+	fake.modes.vrr_capable=true;
+	fake.modes.allowed_bounds=(display_refresh_bounds){60000,120000,true};
+	fake.modes.capabilities[0]=(display_refresh_capability){
+		.kind=DISPLAY_REFRESH_CONTINUOUS,.bounds={60000,120000,true},
+		.validated=true,.transition_supported=true,.allowed=true};
+	abort_output=(display_output){.registered=true,.active=true,.generation=1,
+		.rate_millihz=60000,.rate_ops=&fake_rate_ops,.rate_private=&fake};
+	mutex_init(&abort_output.commit_lock,"rate-review-abort");
+	atomic_set(&abort_output.references,1);
+	CHKRET(display_output_rate_set_capabilities(&abort_output,&fake.modes));
+	abort=test_rate_abort_before_commit(&abort_output,&fake);
+	free(abort_output.rate_modes);
+	if(abort)log_error("rate review: abort before commit failed: %s",strerror(abort));
+	else log_debug("rate review: abort before commit passed");
+
+	output=(display_output){.registered=true,.active=true,.generation=1,
+		.rate_millihz=60000,.rate_ops=&fake_rate_ops,.rate_private=&fake,
+		.dev=&dev,.plane=&plane,.crtc=&crtc,.connector=&connector,
+		.timings=&timing,.modes=&mode,.mode_count=1};
+	mutex_init(&output.commit_lock,"rate-review-output");
+	atomic_set(&output.references,1);
+	CHKRET(display_device_init(&output.display,&dev,pixels,sizeof(pixels),&mode,1,0));
+	r=display_endpoint_record_get(output.display.endpoint,&record);
+	if(!r)r=display_output_rate_set_capabilities(&output,&fake.modes);
+	if(!r){
+		snprintf(path,sizeof(path),"/kernel/display/output%llu",(unsigned long long)record.id);
+		publish=test_rate_publication(&output,path);
+		if(publish)log_error("rate review: coherent publication failed: %s",strerror(publish));
+		else log_debug("rate review: coherent publication passed");
+		cancel=test_rate_cancel_failure(&output,&fake);
+		if(cancel)log_error("rate review: cancel failure blocks presentation failed: %s",strerror(cancel));
+		else log_debug("rate review: cancel failure blocks presentation passed");
+		r=publish?:cancel;
+	}
+	remove=display_device_unregister(&output.display);
+	free(output.rate_modes);
+	return abort?:r?:remove;
 }
 
 static int test_rate_transaction(void){
@@ -1783,6 +1968,9 @@ static int display_pipeline_selftest(void)
 		goto fail;
 	}
 		log_debug("rate lifetime passed");
+	r = test_rate_review_regressions();
+	if (r)
+		goto fail;
 	r = test_registry_growth();
 	if (!r)
 		r = test_bridge_chain();
