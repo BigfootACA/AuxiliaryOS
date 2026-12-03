@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -15,6 +16,13 @@ source = Path(__file__).with_name("test-confd-desktop.py")
 spec = importlib.util.spec_from_file_location("confd_desktop", source)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
+
+
+class AuditDesktop(desktop.Desktop):
+    COMMAND_FILTER = re.compile(
+        r"\[\s*\d+\.\d+\]\s+(?:TRACE|DEBUG|INFO|NOTICE|WARN|ERROR|CRIT|ALERT|EMERG): [^\r\n]*\r?\n"
+    )
+
 
 build = Path(os.environ["O"]).resolve()
 output = Path(os.environ["AUDIT_TEST_OUTPUT"]).resolve()
@@ -35,8 +43,8 @@ for command in ("mkdir /log", "mkdir /log/security", f"write {seed} /log/securit
 def boot(name):
     directory = output / name
     directory.mkdir()
-    guest = desktop.Desktop(build, directory, disk, cmdline="loglevel=1 security_test=yes",
-                            initrd="test-initramfs-concat.cpio", smp=1)
+    guest = AuditDesktop(build, directory, disk, cmdline="loglevel=6 security_test=yes",
+                         initrd="test-initramfs-concat.cpio", smp=1)
     try:
         guest.command("mkdir -p /data")
         guest.command("mount -t ext2 /dev/vda /data")
@@ -91,7 +99,7 @@ try:
             break
         time.sleep(0.1)
     guest.command("grep -F \"$(cat /tmp/audit-before-flood)\" /data/log/security/events.jsonl /data/log/security/events.jsonl.1 >/dev/null")
-    guest.command("test $(cat /tmp/audit-test-status) = 0")
+    guest.command("test $(cat /tmp/audit-test-status) = 0 || { cat /tmp/audit-test.log; false; }")
     guest.command("test $(stat -c %a /data/log) = 755")
     guest.command("test $(stat -c %a /data/log/security) = 700")
     guest.command("test $(stat -c %a /data/log/security/events.jsonl) = 600")
