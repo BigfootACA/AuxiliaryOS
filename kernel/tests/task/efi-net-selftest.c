@@ -399,7 +399,7 @@ static int test_nic_xmit(net_device*,const void*,size_t){
 	return 0;
 }
 
-static void test_nic_removal(bool fail_tables){
+static void test_nic_removal(bool fail_tables,bool replace_child){
 	static const net_device_ops ops={
 		.start_xmit=test_nic_xmit,
 	};
@@ -408,7 +408,7 @@ static void test_nic_removal(bool fail_tables){
 	efi_net_state*state=NULL;
 	efi_net_child*held=NULL;
 	efi_net_request*request=NULL;
-	uintn_t token=0,event=0,borrowed=0;
+	uintn_t token=0,event=0,borrowed=0,replacement=0;
 	bool removed=false;
 	if(!check(dev!=NULL,"create a removable EFI network test NIC"))return;
 	dev->type=ARPHRD_ETHER;
@@ -451,10 +451,12 @@ static void test_nic_removal(bool fail_tables){
 	check(child->handle == borrowed && *(uintn_t *)mm_phys_to_virt(token) == borrowed,
 		"CreateChild installs its protocol on the requested borrowed handle");
 	uintn_t backing=child->backing;
-	uintn_t replacement=backing+8;
-	check(efi_protocol_modify(
-		domain,borrowed,&gEfiUdp4ProtocolGuid,backing,replacement,false
-	)==EFI_SUCCESS,"replace the Network child interface before NIC removal");
+	if(replace_child){
+		replacement=backing+8;
+		check(efi_protocol_modify(
+			domain,borrowed,&gEfiUdp4ProtocolGuid,backing,replacement,false
+		)==EFI_SUCCESS,"replace the Network child interface before NIC removal");
+	}
 	held=efi_net_child_get(state,backing);
 	if(!check(held!=NULL,"retain the pending child during NIC removal"))goto unregister;
 	if(!check(!efi_event_create(domain,0,0,0,0,&event),"create removal completion event"))goto unregister;
@@ -469,21 +471,25 @@ static void test_nic_removal(bool fail_tables){
 	mutex_unlock(&state->lock);
 	if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;
 	nic_removal_gate gate={.nic=nic};
-	efi_net_test_set_nic_removal_hook(nic_removal_gate_hook,&gate);
+	if(!replace_child)efi_net_test_set_nic_removal_hook(nic_removal_gate_hook,&gate);
 	removed=!netdev_unregister(dev);
 	check(removed,"unregister the real pending NIC");
-	selftest_wait_loop("background EFI NIC removal reaches the test gate"){
-		if(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE))break;
-		task_yield();
+	if(!replace_child){
+		selftest_wait_loop("background EFI NIC removal reaches the test gate"){
+			if(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE))break;
+			task_yield();
+		}
+		check(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE),
+			"background discovery starts removing the pending NIC");
+		check(efi_net_request_pending(&held->rx_queue)&&completion->status==EFI_NOT_READY&&
+			efi_event_check(domain,event)==EFI_NOT_READY,
+			"gated removal leaves its pending token incomplete");
 	}
-	check(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE),
-		"background discovery starts removing the pending NIC");
-	check(efi_net_request_pending(&held->rx_queue)&&completion->status==EFI_NOT_READY&&
-		efi_event_check(domain,event)==EFI_NOT_READY,
-		"gated removal leaves its pending token incomplete");
 	check(!efi_providers_refresh(domain),"refresh the provider after netdev removal");
-	__atomic_store_n(&gate.release,true,__ATOMIC_RELEASE);
-	efi_net_test_set_nic_removal_hook(NULL,NULL);
+	if(!replace_child){
+		__atomic_store_n(&gate.release,true,__ATOMIC_RELEASE);
+		efi_net_test_set_nic_removal_hook(NULL,NULL);
+	}
 	efi_status removed_status=EFI_NOT_READY;
 	selftest_wait_loop("real NIC removal signals its pending token"){
 		removed_status=efi_event_check(domain,event);
@@ -498,10 +504,13 @@ static void test_nic_removal(bool fail_tables){
 	check(efi_protocol_lookup(domain, borrowed, &removal_borrowed_guid,
 		&unrelated_interface) == EFI_SUCCESS && unrelated_interface == token,
 		"NIC removal preserves unrelated protocols on a borrowed child");
-	check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
+	if(replace_child)check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
 		&unrelated_interface) == EFI_SUCCESS&&unrelated_interface==replacement&&
 		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
 		"NIC removal retains a replaced child interface and its backing");
+	else check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
+		&unrelated_interface) == EFI_UNSUPPORTED,
+		"NIC removal withdraws the UDP protocol from a borrowed child");
 	check(completion->status==EFI_ABORTED&&!efi_net_request_pending(&held->rx_queue)&&
 		!efi_event_check(domain,event),"real NIC removal aborts and signals its pending token");
 	efi_net_child*stale=efi_net_child_get(state,backing);
@@ -509,14 +518,16 @@ static void test_nic_removal(bool fail_tables){
 	if(stale)efi_net_child_put(domain,state,stale);
 	efi_net_child_put(domain,state,held);
 	held=NULL;
-	check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+	if(replace_child)check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
 		"replaced child backing remains allocated after NIC removal");
+	else check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)!=EFI_SUCCESS,
+		"removal releases child backing after its last pin");
 unregister:
 	if(domain){
 		if(held)efi_net_child_put(domain,state,held);
 		if(event)(void)efi_event_close(domain,event);
 		if (borrowed)
-			efi_protocol_remove_handle(domain, borrowed);
+		(void)efi_protocol_remove_handle(domain, borrowed);
 		if(token)check(!efi_domain_free_pool(domain,token),
 			"release the removal completion token");
 		destroy_domain(domain);
@@ -723,8 +734,8 @@ static int net_selftest(void){
 	log_debug("EFI network test phase: restricted native fixture");
 	native_test(true);
 	log_info("EFI network test phase: NIC removal");
-	test_nic_removal(true);
-	test_nic_removal(false);
+	test_nic_removal(true,false);
+	test_nic_removal(false,true);
 	log_info("EFI network test phase: child method lifetime");
 	check(test_child_backing_aliases(),
 		"Network child backing rejects same-handle and cross-handle aliases");
