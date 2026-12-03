@@ -29,20 +29,29 @@
 #define AML_LOCAL0 0x60
 #define AML_ARG0 0x68
 #define AML_STORE 0x70
+#define AML_INCREMENT 0x75
 #define AML_SHIFT_RIGHT 0x7a
 #define AML_AND 0x7b
 #define AML_OR 0x7d
+#define AML_DEREF_OF 0x83
 #define AML_NOTIFY 0x86
+#define AML_SIZE_OF 0x87
 #define AML_INDEX 0x88
 #define AML_CREATE_DWORD_FIELD 0x8a
 #define AML_CREATE_BYTE_FIELD 0x8c
+#define AML_OBJECT_TYPE 0x8e
+#define AML_LAND 0x90
 #define AML_LNOT 0x92
 #define AML_LEQUAL 0x93
+#define AML_LGREATER 0x94
 #define AML_TO_INTEGER 0x99
 #define AML_IF 0xa0
 #define AML_ELSE 0xa1
 #define AML_RETURN 0xa4
+#define AML_EXT_MUTEX 0x01
 #define AML_EXT_SLEEP 0x22
+#define AML_EXT_ACQUIRE 0x23
+#define AML_EXT_RELEASE 0x27
 #define AML_EXT_CREATE_FIELD 0x13
 #define AML_EXT_REGION 0x80
 #define AML_EXT_FIELD 0x81
@@ -695,6 +704,79 @@ void aml_gen_to_integer(aml_bytes*bytes,const aml_bytes*source){
 	aml_bytes_append_byte(bytes,AML_TO_INTEGER);
 	aml_bytes_append_bytes(bytes,source);
 	aml_bytes_append_byte(bytes,AML_ZERO);
+}
+
+static void unary(aml_bytes*bytes,uint8_t opcode,const aml_bytes*operand){
+	if(failed(bytes,operand))return;
+	aml_bytes_append_byte(bytes,opcode);
+	aml_bytes_append_bytes(bytes,operand);
+}
+
+void aml_gen_land(aml_bytes*bytes,const aml_bytes*left,const aml_bytes*right){
+	binary(bytes,AML_LAND,left,right);
+}
+
+void aml_gen_lnot(aml_bytes*bytes,const aml_bytes*operand){
+	unary(bytes,AML_LNOT,operand);
+}
+
+void aml_gen_greater(aml_bytes*bytes,const aml_bytes*left,const aml_bytes*right){
+	binary(bytes,AML_LGREATER,left,right);
+}
+
+void aml_gen_increment(aml_bytes*bytes,const aml_bytes*target){
+	unary(bytes,AML_INCREMENT,target);
+}
+
+void aml_gen_object_type(aml_bytes*bytes,const aml_bytes*object){
+	unary(bytes,AML_OBJECT_TYPE,object);
+}
+
+void aml_gen_size_of(aml_bytes*bytes,const aml_bytes*object){
+	unary(bytes,AML_SIZE_OF,object);
+}
+
+void aml_gen_deref_of(aml_bytes*bytes,const aml_bytes*reference){
+	unary(bytes,AML_DEREF_OF,reference);
+}
+
+void aml_gen_byte_at(aml_bytes*bytes,const aml_bytes*source,uint64_t index){
+	aml_bytes position,null,element;
+	aml_bytes_init(&position);
+	aml_bytes_init(&null);
+	aml_bytes_init(&element);
+	aml_gen_integer(&position,index);
+	aml_bytes_append_byte(&null,AML_ZERO);
+	aml_gen_index(&element,source,&position,&null);
+	aml_gen_deref_of(bytes,&element);
+	aml_bytes_free(&element);
+	aml_bytes_free(&null);
+	aml_bytes_free(&position);
+}
+
+void aml_gen_mutex(aml_bytes*bytes,const char*path,uint8_t sync_level){
+	if(sync_level>15){
+		if(!bytes->error)bytes->error=EINVAL;
+		return;
+	}
+	aml_bytes_append_byte(bytes,AML_EXT);
+	aml_bytes_append_byte(bytes,AML_EXT_MUTEX);
+	aml_gen_name_string(bytes,path);
+	aml_bytes_append_byte(bytes,sync_level);
+}
+
+void aml_gen_acquire(aml_bytes*bytes,const char*mutex,uint16_t timeout){
+	aml_bytes_append_byte(bytes,AML_EXT);
+	aml_bytes_append_byte(bytes,AML_EXT_ACQUIRE);
+	aml_gen_name_string(bytes,mutex);
+	aml_bytes_append_byte(bytes,(uint8_t)timeout);
+	aml_bytes_append_byte(bytes,(uint8_t)(timeout>>8));
+}
+
+void aml_gen_release(aml_bytes*bytes,const char*mutex){
+	aml_bytes_append_byte(bytes,AML_EXT);
+	aml_bytes_append_byte(bytes,AML_EXT_RELEASE);
+	aml_gen_name_string(bytes,mutex);
 }
 
 static void create_field(aml_bytes*bytes,uint8_t opcode,const aml_bytes*source,uint32_t index,const char*name){

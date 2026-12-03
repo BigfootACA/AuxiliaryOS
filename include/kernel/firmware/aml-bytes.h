@@ -161,6 +161,17 @@ extern void aml_gen_index(aml_bytes*bytes,const aml_bytes*source,const aml_bytes
 extern void aml_gen_shift_right(aml_bytes*bytes,const aml_bytes*operand,const aml_bytes*count,const aml_bytes*target);
 extern void aml_gen_notify(aml_bytes*bytes,const aml_bytes*object,const aml_bytes*value);
 extern void aml_gen_to_integer(aml_bytes*bytes,const aml_bytes*source);
+extern void aml_gen_land(aml_bytes*bytes,const aml_bytes*left,const aml_bytes*right);
+extern void aml_gen_lnot(aml_bytes*bytes,const aml_bytes*operand);
+extern void aml_gen_greater(aml_bytes*bytes,const aml_bytes*left,const aml_bytes*right);
+extern void aml_gen_increment(aml_bytes*bytes,const aml_bytes*target);
+extern void aml_gen_object_type(aml_bytes*bytes,const aml_bytes*object);
+extern void aml_gen_size_of(aml_bytes*bytes,const aml_bytes*object);
+extern void aml_gen_deref_of(aml_bytes*bytes,const aml_bytes*reference);
+extern void aml_gen_byte_at(aml_bytes*bytes,const aml_bytes*source,uint64_t index);
+extern void aml_gen_mutex(aml_bytes*bytes,const char*path,uint8_t sync_level);
+extern void aml_gen_acquire(aml_bytes*bytes,const char*mutex,uint16_t timeout);
+extern void aml_gen_release(aml_bytes*bytes,const char*mutex);
 extern void aml_gen_create_dword_field(aml_bytes*bytes,const aml_bytes*source,uint32_t index,const char*name);
 extern void aml_gen_create_byte_field(aml_bytes*bytes,const aml_bytes*source,uint32_t index,const char*name);
 extern void aml_gen_create_field(aml_bytes*bytes,const aml_bytes*source,uint32_t bit,uint32_t bits,const char*name);
