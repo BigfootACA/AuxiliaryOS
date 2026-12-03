@@ -128,6 +128,7 @@ VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busct
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
+VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS bootmenu"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
@@ -790,6 +791,7 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 fi
 
 EXT_DISK="$LOGDIR/ext-regression.img"
+DROPBOX_DISK="$LOGDIR/dropbox-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 AUXINSTALL_INITRAMFS="$LOGDIR/auxinstall-initramfs.cpio"
 AUXINSTALL_SERVICE_INITRAMFS="$LOGDIR/auxinstall-service-initramfs.cpio"
@@ -1016,6 +1018,7 @@ run_case(){
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
+		dropbox)memory=1024;;
 		fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
@@ -1132,6 +1135,10 @@ run_case(){
 			extra="$extra -drive if=none,file=$partmgr_prefix-$sector.img,format=raw,id=mbr$sector"
 			extra="$extra -device virtio-blk-pci,drive=mbr$sector,logical_block_size=$sector,physical_block_size=$sector"
 		done
+	fi
+	if [ "$storage" = dropbox ];then
+		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=dropboxdisk"
+		extra="$extra -device virtio-blk-pci,drive=dropboxdisk"
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
@@ -2003,6 +2010,16 @@ if group_selected ext||group_selected efi-storage-passthru||
 fi
 if group_selected rofs;then
 	record_group_check rofs
+	fi
+if group_selected dropbox;then
+	if ! truncate -s 768M "$DROPBOX_DISK" ||
+	   ! mke2fs -q -F -t ext4 \
+		-O '^metadata_csum,^orphan_file,^dir_nlink' \
+		"$DROPBOX_DISK" >"$LOGDIR/dropbox-image.log" 2>&1;then
+		echo "FAIL: create Dropbox ext4 regression disk"
+		tail -30 "$LOGDIR/dropbox-image.log"
+		exit 1
+	fi
 fi
 if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
 	if [ -n "${ROFS_TEST_DISK:-}" ];then
@@ -2944,6 +2961,12 @@ if [ "${ARCH:-arm64}" = arm64 ];then
 		'seccomp binding self test done: 20 passed, 0 failed' \
 		'seccomp classifies binding traps before filtering and dispatch'
 fi
+
+run_case "dropbox" 2 yes \
+	"loglevel=6 poweroff_after_test tombstone_test_allow_tmpfs tombstone_ready_delay_ms=2000 ktest_only=toolbox-dropbox" dropbox
+expect_in "dropbox" "$LOGDIR/dropbox.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"dropbox retains bounded reports and enforces root access"
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \

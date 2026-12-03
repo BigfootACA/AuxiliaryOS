@@ -1368,19 +1368,6 @@ static int dropbox_stage_service_input(int input, const char *type)
 		fsync(fd) < 0 || lseek(fd, 0, SEEK_SET) < 0) {
 		goto fail_fd;
 	}
-	{
-		struct stat staged;
-		if(fstat(fd,&staged)<0){
-			saved=errno;
-			close(fd);
-			errno=saved;
-			return -1;
-		}
-		error_msg("dropbox staged type=%s uid=%u gid=%u mode=%o size=%llu",
-			type,(unsigned)staged.st_uid,(unsigned)staged.st_gid,
-			(unsigned)(staged.st_mode&07777),
-			(unsigned long long)staged.st_size);
-	}
 	return fd;
 fail_fd:
 	saved = errno;
@@ -1895,7 +1882,6 @@ out:
 	if (submit_method >= 0)
 		ipcbus_close(submit_method);
 	/* Stop callbacks before releasing the kernel-owned storage. */
-	if (bus >= 0 && tombstone >= 0 && storage_attached)
 	if (bus >= 0 && tombstone >= 0 && storage_attached)
 		if(dropbox_storage_release(bus)<0&&result==0){result=-1;saved=errno;}
 	if(bus>=0)ipcbus_destroy(bus);

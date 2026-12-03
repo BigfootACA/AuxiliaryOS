@@ -11,7 +11,8 @@ import tempfile
 import time
 import unittest
 
-RUNNER = Path(__file__).with_name('run-tests.sh').resolve()
+RUNNER = Path(os.environ.get(
+    'RUN_TESTS_GROUPS_RUNNER', Path(__file__).with_name('run-tests.sh'))).resolve()
 SOURCE = RUNNER.read_text()
 
 
@@ -338,6 +339,23 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                        'for pair in "${CASE_LOGS[@]}";do '
                        'name=${pair%%:*}; log=${pair#*:}; '
                        '[ -s "$log" ] || exit 1; done', ok=False)
+
+    def test_mainline_coverage_groups(self):
+        groups = ' '.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
+        cases = {
+            'zram': ('zram', 'run_case "zram"'),
+            'wallpaper': ('wallpaper', 'run_case "wallpaperd"',
+                          'run_case "wallpaper-shell"'),
+            'settings': ('gui-shell-prefs', 'run_case "gui-shell-prefs"'),
+            'adb': ('adb', 'test-adb-service-creds.py'),
+        }
+        for group, required in cases.items():
+            with self.subTest(group=group):
+                self.assertIn(group, groups)
+                for item in required[1:]:
+                    self.assertIn(item, SOURCE)
+                self.run_shell(f'RUN_GROUP_LIST=({group}); '
+                               f'group_selected {group}')
 
 
 class Runner(unittest.TestCase):

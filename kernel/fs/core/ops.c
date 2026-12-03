@@ -375,6 +375,7 @@ int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info
 		case FILE_DT_BLK:case FILE_DT_REG:case FILE_DT_LNK:case FILE_DT_SOCK:break;
 		default:info->type=FILE_DT_UNKNOWN;break;
 	}
+	if(!info->ino)info->ino=index+1;
 	if(!name[0]||strnlen(name,len)==len||strchr(name,'/'))RET(EIO);
 	return 0;
 }

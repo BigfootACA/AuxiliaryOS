@@ -699,10 +699,10 @@ static __attribute__((noinline)) int create_directory(char*directory){
 
 static __attribute__((noinline)) int create_output(char**output,const char*requested){
 	int fd;
-	if(!requested)return bugreport_create_default_output(output);
+	if(!requested)return bugreport_create_default_output_legacy(output);
 	if(!*requested){errno=EINVAL;return -1;}
 	if(!(*output=strdup(requested)))return -1;
-	if((fd=bugreport_open_output(requested))<0){
+	if((fd=bugreport_open_output_legacy(requested))<0){
 		free(*output);
 		*output=NULL;
 		return -1;
@@ -798,7 +798,7 @@ out:
 	if(log.fd>=0)manifest_close(&log);
 	if(tar.fd>=0)close(tar.fd);
 	if(dirfd>=0)close(dirfd);
-	if(status&&output)bugreport_unlink_output(output);
+	if(status&&output)bugreport_unlink_output_legacy(output);
 	remove_tree(directory,true);
 	free(output);
 	return status;

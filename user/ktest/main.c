@@ -14048,11 +14048,14 @@ out:
 
 static bool bugreport_output_guards(void){
 	char base[64]="/tmp/ktest-bugreport/output.XXXXXX";
-	char path[256],other[256];
+	char path[256],other[256],prefix_target[512],longpath[512],longleaf[241];
 	char escape[]="/tmp/ktest-bugreport/escape.tar";
 	char *first=NULL,*second=NULL;
 	struct stat st;
 	int fd=-1,second_fd=-1,result=1;
+	bugreport_output out={.fd=-1,.dirfd=-1},other_out={.fd=-1,.dirfd=-1};
+	bugreport_output long_out={.fd=-1,.dirfd=-1};
+	prefix_target[0]=0;
 	if(!mkdtemp(base))return false;
 	if(snprintf(path,sizeof(path),"%s/target",base)>=(int)sizeof(path))goto out;
 	if(mkdir(path,0700)<0)goto out;
@@ -14066,38 +14069,63 @@ static bool bugreport_output_guards(void){
 	fd=-1;
 	if(snprintf(path,sizeof(path),"%s/link/report.tar",base)>=(int)sizeof(path))goto out;
 	errno=0;
-	fd=bugreport_open_output(path);
+	fd=bugreport_open_output(path,&out);
 	if(fd>=0||(errno!=ELOOP&&errno!=ENOTDIR))goto out;
 	if(snprintf(other,sizeof(other),"%s/target/report.tar",base)>=(int)sizeof(other)||
 	   access(other,F_OK)==0)goto out;
 	if(snprintf(path,sizeof(path),"%s/final",base)>=(int)sizeof(path))goto out;
-	fd=bugreport_open_output(path);
+	fd=bugreport_open_output(path,&out);
 	if(fd>=0||(errno!=EEXIST&&errno!=ELOOP))goto out;
 	if(snprintf(other,sizeof(other),"%s/victim",base)>=(int)sizeof(other)||
 	   access(other,F_OK)==0)goto out;
 	if(snprintf(path,sizeof(path),"%s/existing",base)>=(int)sizeof(path))goto out;
-	fd=bugreport_open_output(path);
+	fd=bugreport_open_output(path,&out);
 	if(fd>=0||errno!=EEXIST)goto out;
 	if(snprintf(path,sizeof(path),"%s/../escape.tar",base)>=(int)sizeof(path))goto out;
-	fd=bugreport_open_output(path);
+	fd=bugreport_open_output(path,&out);
 	if(fd>=0||errno!=EINVAL)goto out;
 	if(access(escape,F_OK)==0)goto out;
-	if((fd=bugreport_create_default_output(&first))<0)goto out;
-	if((second_fd=bugreport_create_default_output(&second))<0)goto out;
+	fd = bugreport_create_default_output(&first, &out, false);
+	if (fd < 0)
+		goto out;
+	second_fd = bugreport_create_default_output(&second, &other_out, false);
+	if (second_fd < 0)
+		goto out;
 	if(!first||!second||!strcmp(first,second)||
 	   strncmp(first,"/tmp/bugreport-",15)||strlen(first)!=21||
 	   strncmp(second,"/tmp/bugreport-",15)||strlen(second)!=21)goto out;
 	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||(st.st_mode&0777)!=0600)goto out;
 	if(fstat(second_fd,&st)<0||!S_ISREG(st.st_mode)||(st.st_mode&0777)!=0600)goto out;
+	if(snprintf(prefix_target,sizeof(prefix_target),
+		"%s/.dropbox-export-0000000000000000.pending",base)>=
+		(int)sizeof(prefix_target))goto out;
+	if((fd=open(prefix_target,O_WRONLY|O_CREAT|O_EXCL,0600))<0||
+		write(fd,"keep",4)!=4)goto out;
+	close(fd);fd=-1;
+	fd=bugreport_open_output(prefix_target,&out);
+	if(fd>=0||errno!=EEXIST)goto out;
+	memset(longleaf,'x',sizeof(longleaf)-1);
+	longleaf[sizeof(longleaf)-1]=0;
+	if(snprintf(longpath,sizeof(longpath),"%s/%s",base,longleaf)>=
+		(int)sizeof(longpath))goto out;
+	fd=bugreport_open_output(longpath,&long_out);
+	if(fd<0||strlen(long_out.name)!=40||
+		strncmp(long_out.name,".dropbox-export-",16)||
+		strcmp(long_out.name+32,".pending"))goto out;
+	if(bugreport_close_output(&long_out,true)<0)goto out;
+	fd=-1;
 	result=0;
 out:
-	if(fd>=0)close(fd);
-	if(second_fd>=0)close(second_fd);
+	if(out.fd>=0)bugreport_close_output(&out,true);
+	else if(fd>=0)close(fd);
+	if(other_out.fd>=0)bugreport_close_output(&other_out,true);
+	if(long_out.fd>=0)bugreport_close_output(&long_out,true);
 	if(first){unlink(first);free(first);}
 	if(second){unlink(second);free(second);}
 	if(snprintf(path,sizeof(path),"%s/final",base)<(int)sizeof(path))unlink(path);
 	if(snprintf(path,sizeof(path),"%s/victim",base)<(int)sizeof(path))unlink(path);
 	if(snprintf(path,sizeof(path),"%s/existing",base)<(int)sizeof(path))unlink(path);
+	if(prefix_target[0])unlink(prefix_target);
 	if(snprintf(path,sizeof(path),"%s/link",base)<(int)sizeof(path))unlink(path);
 	if(snprintf(path,sizeof(path),"%s/target/report.tar",base)<(int)sizeof(path))unlink(path);
 	if(snprintf(path,sizeof(path),"%s/target",base)<(int)sizeof(path))rmdir(path);

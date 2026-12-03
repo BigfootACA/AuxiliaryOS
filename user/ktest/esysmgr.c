@@ -2293,6 +2293,27 @@ static void test_gate(void){
 	ipcbus_value_free(value);
 }
 
+static void test_dropbox_startup(void)
+{
+	int mounted;
+	if(access("/dev/vda",F_OK)<0)return;
+	mkdir("/data",0755);
+	mounted=mount("/dev/vda","/data","ext4",0,NULL)==0;
+	check(mounted,"the esysmgr Dropbox startup fixture mounts ext4 storage");
+	if(!mounted)return;
+	check(!call("DaemonReload",NULL)&&!call("Start","dropbox")&&
+		reaches("dropbox","running",10000),
+		"esysmgr starts the deployed Dropbox unit after storage is ready");
+	check(field_is("dropbox", "status", "running"),
+		"Dropbox startup pipe transitions the deployed unit to running");
+	check(!call("Stop","dropbox")&&reaches("dropbox","stopped",3000),
+		"Dropbox releases its storage pin when esysmgr stops it");
+	check(!call("Stop","dropbox-storage-ready")&&
+		reaches("dropbox-storage-ready","stopped",3000)&&
+		umount("/data")==0,
+		"the esysmgr Dropbox startup fixture releases ext4 storage");
+}
+
 static void test_capability_user(void){
 	static const char unit[] =
 	    "name: test-capability-user\ntype: service\n"
@@ -2438,6 +2459,7 @@ void test_esysmgr(void){
 		"production service credentials match their unit declarations");
 	test_roles();
 	test_gate();
+	test_dropbox_startup();
 	test_foreground();
 	test_restart_limit();
 	test_once();

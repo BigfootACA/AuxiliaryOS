@@ -17,3 +17,5 @@ service:
   actions:
     start:
       command: /bin/dropbox --service
+      user: root
+      group: root
