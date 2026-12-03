@@ -837,7 +837,7 @@ static void discovery_codec(void){
 	check(!gh_rm_parse_info_area(area,sizeof(area),&endpoint)&&
 		endpoint.source_tag==GH_RM_IO_SOURCE_INFO_AREA&&endpoint.tx_cap==0x100&&
 		endpoint.rx_virq==65,"parse a bounded info-area RM endpoint");
-	area[44]=0;
+	area[40]=0;
 	check(gh_rm_parse_info_area(area,sizeof(area),&endpoint)==EPROTO,
 		"reject an info-area endpoint with a zero queue depth");
 	uint8_t malformed[80]={0};
@@ -850,6 +850,7 @@ static void discovery_codec(void){
 	gh_put_le32(malformed+49,2);gh_put_le32(malformed+53,240);
 	check(gh_rm_parse_info_area(malformed,sizeof(malformed),&endpoint)==EPROTO,
 		"reject an info-area directory end not aligned to descriptor size");
+	gh_put_le32(area+40,2);
 	for(uint32_t virq=1020;virq<=4095;virq+=3075){
 		gh_put_le32(area+32,virq);
 		check(gh_rm_parse_info_area(area,sizeof(area),&endpoint)==EPROTO,
