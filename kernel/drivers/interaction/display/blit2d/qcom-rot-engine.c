@@ -120,8 +120,7 @@ static int qcom_rot_compose(
 	for(size_t index=0;index<layer_count;index++){
 		display_layer_geometry geometry=layers[index].info.geometry;
 		if(display_layer_geometry_normalize(&geometry,layers[index].info.width,
-			layers[index].info.height)||geometry.source_x||geometry.source_y||
-			geometry.source_width!=geometry.destination_width||
+			layers[index].info.height)||geometry.source_width!=geometry.destination_width||
 			geometry.source_height!=geometry.destination_height)
 			RET(ENOTSUP);
 		if(!qcom_rot_layer_fast(&layers[index],output->format))RET(ENOTSUP);
@@ -132,7 +131,7 @@ static int qcom_rot_compose(
 	}
 	hw_ready=qcom_sde_rotator_hw_ready();
 	if(!hw_ready)RET(ENOTSUP);
-	{
+	if(hw_ready){
 		uint64_t fill_width=clipped.d.x-clipped.s.x;
 		uint64_t fill_height=clipped.d.y-clipped.s.y;
 		output_dma=dma_map_single(
@@ -157,21 +156,32 @@ static int qcom_rot_compose(
 			}
 		}
 	}
-	if(!hw_ready)RET(ENOTSUP);
+	if(!hw_ready){
+		if(output_dma!=UINT64_MAX){
+			dma_unmap_single(rot->dev,output_dma,output->buffer_size,DMA_TO_DEVICE);
+			output_dma=UINT64_MAX;
+		}
+		if((r=qcom_rot_cpu_fill_rect(output,&clipped,color_gen_argb(255,0,0,0)))!=0)
+			return r;
+	}
 	for(size_t index=0;index<layer_count;index++){
 		const display_layer_view*layer=&layers[index];
+		display_layer_geometry geometry=layer->info.geometry;
 		dma_addr_t src_dma=UINT64_MAX;
 		uint64_t source_x,source_y,dest_x,dest_y,width,height;
 		bool x_visible,y_visible;
+		CHKRET(display_layer_geometry_normalize(&geometry,layer->info.width,layer->info.height));
 		x_visible=qcom_rot_axis_clip(
-			layer->info.state.x,layer->info.width,output->width,
+			layer->info.state.x,geometry.destination_width,output->width,
 			clipped.s.x,clipped.d.x,&source_x,&dest_x,&width
 		);
 		y_visible=qcom_rot_axis_clip(
-			layer->info.state.y,layer->info.height,output->height,
+			layer->info.state.y,geometry.destination_height,output->height,
 			clipped.s.y,clipped.d.y,&source_y,&dest_y,&height
 		);
 		if(!x_visible||!y_visible)continue;
+		source_x+=geometry.source_x;
+		source_y+=geometry.source_y;
 		if(hw_ready){
 			src_dma=dma_map_single(
 				rot->dev,(void*)layer->buffer,layer->info.buffer_size,DMA_TO_DEVICE

@@ -129,8 +129,7 @@ static int rga_compose(
 	for(size_t index=0;index<layer_count;index++){
 		display_layer_geometry geometry=layers[index].info.geometry;
 		if(display_layer_geometry_normalize(&geometry,layers[index].info.width,
-			layers[index].info.height)||geometry.source_x||geometry.source_y||
-			geometry.source_width!=geometry.destination_width||
+			layers[index].info.height)||geometry.source_width!=geometry.destination_width||
 			geometry.source_height!=geometry.destination_height)
 			RET(ENOTSUP);
 		if(!rga_layer_fast(&layers[index],output->format))RET(ENOTSUP);
@@ -141,7 +140,7 @@ static int rga_compose(
 	}
 	hw_ready=rockchip_rga_hw_ready();
 	if(!hw_ready)RET(ENOTSUP);
-	{
+	if(hw_ready){
 		uint64_t fill_width=clipped.d.x-clipped.s.x;
 		uint64_t fill_height=clipped.d.y-clipped.s.y;
 		if(rga_hw_region_supported(fill_width,fill_height)){
@@ -152,21 +151,26 @@ static int rga_compose(
 			);
 			if(r==ENOTSUP)hw_ready=false;
 			else if(r!=0)return r;
-		}else hw_ready=false;
 	}
-	if(!hw_ready)RET(ENOTSUP);
+	}
+	if(!hw_ready&&(r=rga_cpu_fill_rect(output,&clipped,color_gen_argb(255,0,0,0)))!=0)
+		return r;
 	for(size_t index=0;index<layer_count;index++){
 		const display_layer_view*layer=&layers[index];
+		display_layer_geometry geometry=layer->info.geometry;
 		bool x_visible,y_visible;
+		CHKRET(display_layer_geometry_normalize(&geometry,layer->info.width,layer->info.height));
 		x_visible=rga_axis_clip(
-			layer->info.state.x,layer->info.width,output->width,
+			layer->info.state.x,geometry.destination_width,output->width,
 			clipped.s.x,clipped.d.x,&source_x,&dest_x,&width
 		);
 		y_visible=rga_axis_clip(
-			layer->info.state.y,layer->info.height,output->height,
+			layer->info.state.y,geometry.destination_height,output->height,
 			clipped.s.y,clipped.d.y,&source_y,&dest_y,&height
 		);
 		if(!x_visible||!y_visible)continue;
+		source_x+=geometry.source_x;
+		source_y+=geometry.source_y;
 		if(hw_ready&&rga_hw_region_supported(width,height)){
 			r=rockchip_rga_hw_copy(
 				output->buffer,output->buffer_size,output->stride,output->format,
@@ -177,7 +181,7 @@ static int rga_compose(
 			if(r==ENOTSUP)hw_ready=false;
 			else if(r!=0)return r;
 		}
-		if(!hw_ready){
+		if(!hw_ready||!rga_hw_region_supported(width,height)){
 			area dest={{dest_x,dest_y},{dest_x+width,dest_y+height}};
 			area src={{source_x,source_y},{source_x+width,source_y+height}};
 			if((r=rga_cpu_copy_rows(output,&dest,layer->buffer,layer->info.stride,layer->info.format,&src))!=0)

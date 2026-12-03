@@ -3,8 +3,10 @@
 
 void test_blit2d_engine(void){
 	uint8_t buffer[64];
+	uint8_t source[64];
 	screen scr;
 	area dirty={{1,1},{3,3}};
+	area crop_dirty={{0,0},{4,4}};
 	display_layer_view layers[1];
 	display_layer_state state={
 		.x=0,
@@ -42,4 +44,34 @@ void test_blit2d_engine(void){
 			buffer[20]==0&&buffer[21]==0&&buffer[22]==0xff&&buffer[23]==0xff,
 		"blit2d compose performs fast opaque same-format blits"
 	);
+	for(size_t y=0;y<4;y++)for(size_t x=0;x<4;x++){
+		uint32_t pixel=x<2&&y<2?0xffff0000U:0xff00ff00U;
+		memcpy(source+y*16+x*4,&pixel,sizeof(pixel));
+	}
+	layers[0].info.width=4;
+	layers[0].info.height=4;
+	layers[0].info.stride=16;
+	layers[0].info.buffer_size=64;
+	layers[0].info.state.x=0;
+	layers[0].info.state.y=0;
+	layers[0].info.geometry=(display_layer_geometry){
+		.source_width=2,.source_height=2,
+		.destination_width=2,.destination_height=2,
+	};
+	layers[0].buffer=source;
+	const char*names[]={BLIT2D_ENGINE_QCOM_ROT,BLIT2D_ENGINE_RGA};
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		uint32_t first,middle,last;
+		engine=blit2d_engine_get(names[i]);
+		memzero(buffer,sizeof(buffer));
+		int r=engine&&engine->ops&&engine->ops->compose?
+			engine->ops->compose(engine,&scr,layers,1,&crop_dirty):ENODEV;
+		memcpy(&first,buffer,sizeof(first));
+		memcpy(&middle,buffer+20,sizeof(middle));
+		memcpy(&last,buffer+60,sizeof(last));
+		check(!r&&first==0xffff0000U&&middle==0xffff0000U&&
+			last==0xff000000U,
+			i?"the RGA compose copies only a zero-origin source crop":
+			  "the rotator compose copies only a zero-origin source crop");
+	}
 }
