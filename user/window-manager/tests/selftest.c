@@ -128,7 +128,7 @@ static int wait_operation(wm_state*state){
 }
 
 static void test_output_event_waits(void){
-	wm_state state={.bus=-1};
+	static wm_state state={.bus=-1};
 	wait_calls=0;
 	wait_busy_count=1;
 	wait_event_count=1;
@@ -475,7 +475,7 @@ static bool wm_mock_resize(
 }
 
 static void test_frame_capacity(void){
-	wm_state state={0};
+	static wm_state state={0};
 	for(size_t index=0;index<64U;index++){
 		check(wm_frame_reserve(&state,index+1U)==0,
 			"frame table grows for every managed window");
@@ -690,7 +690,7 @@ static void test_back_begin_serialization(void){
 }
 
 static void test_activity_tracking(void){
-	wm_state state={0};
+	static wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
 		.flags=WINDOW_EVENT_GLOBAL,
@@ -725,7 +725,7 @@ static void test_activity_tracking(void){
 }
 
 static void test_idle_poll_policy(void){
-	wm_state state={0};
+	static wm_state state={0};
 	wm_frame frame={0};
 	wm_frame*frames[]={&frame};
 	check(wm_state_poll_timeout(&state,-1)==-1,
@@ -754,7 +754,7 @@ static void test_idle_poll_policy(void){
 }
 
 static void test_cursor_restack_contention(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={.client_id=11,.frame_id=22};
 	wm_mock_state_init(&state,&mock);
@@ -773,7 +773,7 @@ static void test_cursor_restack_contention(void){
 }
 
 static void test_claim_restart_race(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_mock_state_init(&state,&mock);
 	mock.claim_state=&state;
@@ -789,7 +789,7 @@ static void test_claim_restart_race(void){
 }
 
 static void test_launcher_restack(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={.client_id=11,.frame_id=22};
 	wm_mock_state_init(&state,&mock);
@@ -812,7 +812,7 @@ static void test_launcher_restack(void){
 }
 
 static void test_snapshot_capture(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_snapshot snapshot;
 	wm_mock_state_init(&state,&mock);
@@ -983,7 +983,7 @@ static void test_frame_state(void){
 }
 
 static void test_workarea_state(void){
-	wm_state state={.output_width=1280,.output_height=720};
+	static wm_state state={.output_width=1280,.output_height=720};
 	wm_frame_geometry workspace;
 	check(wm_state_set_workarea(&state,52,80)==0&&state.workarea_published&&
 		state.workarea_top==52&&state.workarea_bottom==80,
@@ -1006,7 +1006,7 @@ static void test_workarea_state(void){
 }
 
 static void test_workarea_reflow(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1052,7 +1052,7 @@ static void test_workarea_reflow(void){
 }
 
 static void test_frame_move_bounds(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1202,7 +1202,7 @@ static void test_runtime_dpi(void){
 		.ops=&window_fake_ops,
 		.ops_opaque=&output,
 	};
-	wm_state state;
+	static wm_state state;
 	wm_frame frame={
 		.alive=true,
 		.client_id=11,
@@ -1289,7 +1289,7 @@ static void test_runtime_dpi(void){
 }
 
 static void test_visibility_rollback(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={.client_id=11,.frame_id=22,.visible=true};
 	wm_mock_state_init(&state,&mock);
@@ -1316,7 +1316,7 @@ static void test_visibility_rollback(void){
 }
 
 static void test_frame_request_dispatch(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1370,7 +1370,7 @@ static void test_frame_request_dispatch(void){
 }
 
 static void test_border_input(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1547,7 +1547,7 @@ static void test_decorated_maximize(void){
 }
 
 static void test_snap_placement(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1596,7 +1596,7 @@ static void test_snap_placement(void){
 }
 
 static void test_drag_edge_placement(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1649,7 +1649,7 @@ static void test_drag_edge_placement(void){
 }
 
 static void test_maximize_rollback(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -1696,7 +1696,7 @@ static void test_maximize_rollback(void){
 }
 
 static void test_nested_transient_geometry(void){
-	wm_state state={.transients={
+	static wm_state state={.transients={
 		{.id=20,.parent_id=10,.modal=true},
 		{.id=30,.parent_id=20,.modal=true},
 		{.id=40,.parent_id=30,.modal=true},
@@ -1713,7 +1713,7 @@ static void test_nested_transient_geometry(void){
 }
 
 static void test_nested_transient_cleanup(void){
-	wm_state state={.transients={
+	static wm_state state={.transients={
 		{.id=20,.parent_id=10,.modal=true},
 		{.id=30,.parent_id=20,.modal=true},
 		{.id=40,.parent_id=30,.modal=true},
@@ -1723,7 +1723,7 @@ static void test_nested_transient_cleanup(void){
 }
 
 static void test_configuration_retry_path(void){
-	wm_state state={0};
+	static wm_state state={0};
 	gui_window_manager_window window={
 		.id=17,.width=640,.height=480,.flags=WINDOW_STATE_VISIBLE,
 		.owner_uid=4242,.owner_gid=4242,
@@ -1787,7 +1787,7 @@ out:
 
 static void test_kiosk_policy(void){
 	wm_kiosk_policy policy={0};
-	wm_state state={0};
+	static wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
 		.flags=WINDOW_EVENT_GLOBAL,
@@ -2320,7 +2320,7 @@ static void test_gesture_window_layout(void){
 }
 
 static void test_navigation_state_revision(void){
-	wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
+	static wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
 		.navigation_window=11,.navigation_immersive=false,
 		.navigation_handle_visible=true,.navigation_back_handler=false};
 	gui_window_manager_window window={.id=12,.navigation_immersive=true,
@@ -2395,7 +2395,7 @@ static void test_output_physical_revision(void){
 }
 
 static void test_replayed_touch_activity(void){
-	wm_state state={0};
+	static wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
 		.flags=WINDOW_EVENT_GLOBAL|UINT32_C(0x00000020),
