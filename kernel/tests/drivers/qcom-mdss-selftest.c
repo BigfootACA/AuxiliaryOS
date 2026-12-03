@@ -471,6 +471,75 @@ out:
 	return error;
 }
 
+/*
+ * The MDSS's IOMMU has a driver but has not probed: probe waits for it,
+ * as Linux's driver core does, before it touches anything a firmware
+ * scanout may run on. The supply is the probe's first hardware change.
+ */
+static int mdss_iommu_defer_case(void)
+{
+	static const regulator_ops ops = {
+		.enable = supply_enable, .disable = supply_disable,
+	};
+	regulator_desc desc = { .name = "mdss-test-supply", .ops = &ops };
+	struct mdss_fixture *fixture = zalloc(sizeof(*fixture));
+	regulator_config config;
+	const fdt32_t iommus[] = {cpu_to_fdt32(0x300), cpu_to_fdt32(0x800)};
+	device probe = {0};
+	int error = EIO, cleanup, node;
+
+	if (!fixture)
+		return ENOMEM;
+	/* the waited-for IOMMU must have a driver in this kernel */
+	if (!driver_find_by_compatible("qcom,smmu-v2", strlen("qcom,smmu-v2"), &probe.of.match)) {
+		log_info("MDSS IOMMU wait not checked: this kernel has no qcom,smmu-v2 driver");
+		free(fixture);
+		return 0;
+	}
+	memcpy(fixture->dev.id, "mdss-iommu-fixture", sizeof("mdss-iommu-fixture"));
+	if (fixture_tree(fixture, "qcom,sde-kms") ||
+	    fdt_setprop_u32(fixture->tree, fixture->dev.of.node, "sde-vdd-supply", 0x200) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "iommu")) < 0 ||
+	    fdt_setprop_string(fixture->tree, node, "compatible", "qcom,smmu-v2") ||
+	    fdt_setprop_u32(fixture->tree, node, "#iommu-cells", 1) ||
+	    fdt_setprop_u32(fixture->tree, node, "phandle", 0x300))
+		goto out;
+	fixture->dev.of.node = fdt_path_offset(fixture->tree, "/display-controller");
+	if (fdt_setprop(fixture->tree, fixture->dev.of.node, "iommus", iommus, sizeof(iommus)))
+		goto out;
+	fixture->driver = driver_find_by_compatible("qcom,sde-kms", strlen("qcom,sde-kms"),
+						  &fixture->dev.of.match);
+	if (!fixture->driver)
+		goto out;
+	fixture->dev.data = zalloc(fixture->driver->data_size);
+	if (!fixture->dev.data)
+		goto out;
+	config = (regulator_config) {
+		.dev = &fixture->dev, .of_node = &fixture->dev.of, .driver_data = fixture,
+	};
+	fixture->supply = regulator_register(&desc, &config);
+	if (!fixture->supply)
+		goto out;
+	fixture->resource = (device_mem) {
+		.base = (uintptr_t)fixture->regs, .length = sizeof(fixture->regs),
+	};
+	fixture->dev.res = &fixture->resource;
+	check(fixture->driver->probe(&fixture->dev) == EPROBE_DEFER,
+	      "wait for the IOMMU of the MDSS");
+	check(!fixture->enables && !fixture->disables,
+	      "change no hardware state while the IOMMU is missing");
+	error = 0;
+out:
+	cleanup = fixture_cleanup(fixture);
+	if (cleanup) {
+		retained = fixture;
+		return cleanup;
+	}
+	free(fixture->dev.data);
+	free(fixture);
+	return error;
+}
+
 static int split_dsc_panel_case(struct mdss_fixture *fixture)
 {
 	static const display_dsc_config dsc = {
@@ -659,6 +728,8 @@ static int qcom_mdss_selftest(void)
 		error = mdss_supply_case(true, false, false);
 	if (!error)
 		error = mdss_supply_case(false, false, false);
+	if (!error)
+		error = mdss_iommu_defer_case();
 	log_info("MDSS cascade self test done: %u passed, %u failed", passed, failed);
 	return error ?: (failed ? EIO : 0);
 }
