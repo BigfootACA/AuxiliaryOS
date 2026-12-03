@@ -313,7 +313,7 @@ static void test_resize_preview_present_path(void){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
 		.frame=output.info.frame,
 	},1);
-	(void)gui_window_client_next_event(client,&event);
+	(void)gui_window_client_next_event(client, &event);
 	check_named(!client->eink_output->state.pending,
 		"resize preview provider completion retires its request");
 	output.fail_method="Present",output.fail_errno=EAGAIN;
@@ -332,6 +332,15 @@ static void test_resize_preview_present_path(void){
 	check_named(wm_resize_preview_show(&state,&frame,&next)==0&&
 		output.calls>retry_wait_calls,
 		"resize preview automatically retries a deferred Present");
+	window_fake_events(
+		&output, &(struct window_event){
+			.version = WINDOW_ABI_VERSION,
+			.type = WINDOW_EVENT_COMMIT_DONE,
+		}, 1
+	);
+	(void)gui_window_client_next_event(client, &event);
+	check_named(!client->eink_output->state.pending,
+		"resize preview observes completion before the next damage retry");
 	output.fail_method="Damage",output.fail_errno=EBUSY;
 	errno=0;
 	result=wm_resize_preview_show(&state,&frame,&again);
@@ -349,7 +358,7 @@ static void test_resize_preview_present_path(void){
 		"latest resize geometry waits for the same retry deadline");
 	output.fail_method=NULL;
 	calls_before=output.calls;
-	wm_sleep_ms(1000);
+	wm_sleep_ms(1200);
 	check_named(wm_state_poll_timeout(&state,1000)<1000,
 		"deferred resize retry schedules a bounded deadline");
 	check_named(wm_resize_preview_show(&state,&frame,&latest)==0&&
