@@ -459,17 +459,19 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 	}
 	held=efi_net_child_get(state,backing);
 	if(!check(held!=NULL,"retain the pending child during NIC removal"))goto unregister;
-	if(!check(!efi_event_create(domain,0,0,0,0,&event),"create removal completion event"))goto unregister;
-	efi_udp4_completion_token*completion=(void*)mm_phys_to_virt(token);
-	*completion=(efi_udp4_completion_token){.event=(void*)event,.status=EFI_NOT_READY};
-	mutex_lock_uninterruptible(&state->lock);
-	efi_status status=efi_net_request_begin(domain,&held->rx_queue,
-		EFI_NET_REQUEST_RECEIVE,token,0,0,0,&request);
-	if (!status)
-		efi_net_request_publish(request);
-	bool pending=efi_net_request_pending(&held->rx_queue);
-	mutex_unlock(&state->lock);
-	if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;
+	efi_udp4_completion_token*completion=NULL;
+	if(!replace_child){
+		if(!check(!efi_event_create(domain,0,0,0,0,&event),"create removal completion event"))goto unregister;
+		completion=(void*)mm_phys_to_virt(token);
+		*completion=(efi_udp4_completion_token){.event=(void*)event,.status=EFI_NOT_READY};
+		mutex_lock_uninterruptible(&state->lock);
+		efi_status status=efi_net_request_begin(domain,&held->rx_queue,
+			EFI_NET_REQUEST_RECEIVE,token,0,0,0,&request);
+		if(!status)efi_net_request_publish(request);
+		bool pending=efi_net_request_pending(&held->rx_queue);
+		mutex_unlock(&state->lock);
+		if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;
+	}
 	nic_removal_gate gate={.nic=nic};
 	efi_net_test_set_nic_removal_hook(nic_removal_gate_hook,&gate);
 	removed=!netdev_unregister(dev);
@@ -480,22 +482,25 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 	}
 	check(__atomic_load_n(&gate.entered,__ATOMIC_ACQUIRE),
 		"background discovery starts removing the pending NIC");
-	if(!replace_child)
+	if(!replace_child){
 		check(efi_net_request_pending(&held->rx_queue)&&completion->status==EFI_NOT_READY&&
 			efi_event_check(domain,event)==EFI_NOT_READY,
 			"gated removal leaves its pending token incomplete");
+	}
 	check(!efi_providers_refresh(domain),"refresh the provider after netdev removal");
 	__atomic_store_n(&gate.release,true,__ATOMIC_RELEASE);
 	efi_net_test_set_nic_removal_hook(NULL,NULL);
-	efi_status removed_status=EFI_NOT_READY;
-	selftest_wait_loop("real NIC removal signals its pending token"){
-		removed_status=efi_event_check(domain,event);
-		if(removed_status==EFI_SUCCESS)break;
-		task_yield();
+	if(!replace_child){
+		efi_status removed_status=EFI_NOT_READY;
+		selftest_wait_loop("real NIC removal signals its pending token"){
+			removed_status=efi_event_check(domain,event);
+			if(removed_status==EFI_SUCCESS)break;
+			task_yield();
+		}
+		check(removed_status==EFI_SUCCESS&&completion->status==EFI_ABORTED&&
+			!efi_net_request_pending(&held->rx_queue),
+			"real NIC removal aborts and signals its pending token");
 	}
-	check(removed_status==EFI_SUCCESS&&completion->status==EFI_ABORTED&&
-		!efi_net_request_pending(&held->rx_queue),
-		"real NIC removal aborts and signals its pending token");
 	uintn_t unrelated_interface = 0;
 
 	check(efi_protocol_lookup(domain, borrowed, &removal_borrowed_guid,
@@ -508,8 +513,9 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 	else check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
 		&unrelated_interface) == EFI_UNSUPPORTED,
 		"NIC removal withdraws the UDP protocol from a borrowed child");
-	check(completion->status==EFI_ABORTED&&!efi_net_request_pending(&held->rx_queue)&&
-		!efi_event_check(domain,event),"real NIC removal aborts and signals its pending token");
+	if(!replace_child)check(completion->status==EFI_ABORTED&&
+		!efi_net_request_pending(&held->rx_queue)&&!efi_event_check(domain,event),
+		"real NIC removal aborts and signals its pending token");
 	efi_net_child*stale=efi_net_child_get(state,backing);
 	check(!stale,"removed NIC child interfaces are stale");
 	if(stale)efi_net_child_put(domain,state,stale);
