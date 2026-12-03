@@ -234,6 +234,12 @@ typedef void(*window_gfx2d_queue_ref_test_hook)(
 extern void window_gfx2d_set_queue_ref_test_hook(
 	window_gfx2d_queue_ref_test_hook hook,void*data
 );
+extern void window_gfx2d_set_queue_fence_test_hook(
+	window_gfx2d_queue_ref_test_hook hook,void*data
+);
+extern void window_gfx2d_queue_fence_test_hook(
+	window_client*client,gfx2d_queue*queue
+);
 #endif
 extern int window_gfx2d_bo_ref(window_client*client,uint32_t id,gfx_bo**result);
 extern int window_gfx2d_register(window_device*windowdev);

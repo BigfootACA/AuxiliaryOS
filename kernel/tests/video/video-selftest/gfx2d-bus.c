@@ -361,12 +361,16 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		r=wait_for_completion_timeout(&hook.called,1000);
 		check(!r,
 			"a fence lookup reaches the target queue accessor");
-		if(!r)window_gfx2d_close(target_client),hook.closed=true;
+		window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
+		hook.armed=true,hook.defer=false;
+		completion_reinit(&hook.called);
+		window_gfx2d_set_queue_fence_test_hook(gfx2d_bus_close_hook_fn,&hook);
 		complete(&hook.release);
 		r=wait_for_completion_timeout(&fence_call.done,3000);
 		check(!r&&!fence_call.result,
 			"a fence lookup survives target queue teardown");
 		fence=fence_call.fence;
+		window_gfx2d_set_queue_fence_test_hook(NULL,NULL);
 		gate.hold=true;
 		completion_reinit(&gate.entered),completion_reinit(&gate.release);
 		t->client=target;

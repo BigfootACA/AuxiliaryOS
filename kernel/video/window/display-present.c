@@ -44,6 +44,9 @@ int window_display_fence(device*dev,uint64_t bus,const char*path,uint32_t id,uin
 		mutex_lock_uninterruptible(&client->control_lock);
 		queue=window_gfx2d_queue_ref(client);
 		r=queue?gfx2d_queue_fence(queue,sequence,result):ENODEV;
+#ifdef CONFIG_FULL_SELFTEST
+		if(queue)window_gfx2d_queue_fence_test_hook(client,queue);
+#endif
 		mutex_unlock(&client->control_lock);
 		gfx2d_queue_put(queue);
 		window_client_put(client);

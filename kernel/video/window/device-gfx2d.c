@@ -30,12 +30,28 @@ struct window_gfx2d{
 #ifdef CONFIG_FULL_SELFTEST
 static window_gfx2d_queue_ref_test_hook window_gfx2d_queue_ref_hook;
 static void*window_gfx2d_queue_ref_hook_data;
+static window_gfx2d_queue_ref_test_hook window_gfx2d_queue_fence_hook;
+static void*window_gfx2d_queue_fence_hook_data;
 
 void window_gfx2d_set_queue_ref_test_hook(
 	window_gfx2d_queue_ref_test_hook hook,void*data
 ){
 	window_gfx2d_queue_ref_hook=hook;
 	window_gfx2d_queue_ref_hook_data=data;
+}
+
+void window_gfx2d_set_queue_fence_test_hook(
+	window_gfx2d_queue_ref_test_hook hook,void*data
+){
+	window_gfx2d_queue_fence_hook=hook;
+	window_gfx2d_queue_fence_hook_data=data;
+}
+
+void window_gfx2d_queue_fence_test_hook(
+	window_client*client,gfx2d_queue*queue
+){
+	if(window_gfx2d_queue_fence_hook)
+		window_gfx2d_queue_fence_hook(client,queue,window_gfx2d_queue_fence_hook_data);
 }
 #endif
 
