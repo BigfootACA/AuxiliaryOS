@@ -429,9 +429,9 @@ void test_window_endpoint_property(void){
 		app_b_id=app_b_bus?((ipcbus_conn*)app_b_bus)->id:0;
 		window_endpoint_check(app_a_id&&app_b_id&&app_a_id!=app_b_id,
 			"application buses have different identities");
-		window_endpoint_check(!window_client_create(outputs[0].window,app_a_id,11,11,0,AUX_ROLE_NONE,&owner_a),
+		window_endpoint_check(!window_client_create(outputs[0].window,app_a_id,11,11,0,0,AUX_ROLE_NONE,&owner_a),
 			"create the first app window owner");
-		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,22,0,AUX_ROLE_NONE,&owner_b),
+		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,22,0,0,AUX_ROLE_NONE,&owner_b),
 			"create the second app window owner");
 		window_endpoint_real_syscall_test(outputs[0].path);
 		window_endpoint_check(output_reply&&
