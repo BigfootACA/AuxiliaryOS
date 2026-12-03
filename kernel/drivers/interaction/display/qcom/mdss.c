@@ -741,6 +741,53 @@ static int mdss_get_downstream_core(qcom_mdss*mdss){
 	return 0;
 }
 
+/*
+ * Whether the IOMMUs a node names are up. One that has a driver but has
+ * not probed yet makes the caller wait; a disabled one, one without a
+ * driver, and one that failed do not, as nothing would bring them up.
+ */
+static int mdss_iommus_ready(device*dev,fdt tree,int node){
+	of_node owner={.fdt=dev->of.fdt,.node=node};
+	of_phandle_args args;
+	if(node<0||!fdt_is_enabled(tree,node))return 0;
+	for(int i=0;;i++){
+		of_match*match=NULL;
+		device*provider;
+		int r=of_parse_phandle_with_args(&owner,"iommus","#iommu-cells",i,&args);
+		/* the end of the list; a malformed entry fails before any hardware change */
+		if(r==ENOENT)break;
+		if(r)return r;
+		if(!fdt_is_enabled(tree,args.node.node))continue;
+		if(!driver_find_by_node(tree,args.node.node,&match))continue;
+		provider=device_find_by_node(tree,args.node.node);
+		if(provider&&(provider->status==DEVICE_STARTED||provider->status==DEVICE_FAILED))continue;
+		device_defer_supplier(dev,&args.node,"iommu");
+		return EPROBE_DEFER;
+	}
+	return 0;
+}
+
+/*
+ * As Linux's driver core holds back a device whose IOMMU has not probed:
+ * the DPU's DMA goes through the IOMMU named by the MDSS node, one of its
+ * children or, downstream, the SDE DMA context it borrows. Wait for each
+ * before the first hardware change, since undoing that change on a later
+ * defer would cut a firmware scanout off its clocks, votes and power.
+ */
+static int mdss_iommu_suppliers_ready(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int node,r;
+	if(!tree)return 0;
+	if((r=mdss_iommus_ready(dev,tree,dev->of.node))!=0)return r;
+	fdt_for_each_subnode(node,tree,dev->of.node)
+		if((r=mdss_iommus_ready(dev,tree,node))!=0)return r;
+	if(!of_is_compatible(&dev->of,"qcom,sde-kms"))return 0;
+	for(node=fdt_node_offset_by_compatible(tree,-1,"qcom,smmu_sde_unsec");node>=0;
+	    node=fdt_node_offset_by_compatible(tree,node,"qcom,smmu_sde_unsec"))
+		if((r=mdss_iommus_ready(dev,tree,node))!=0)return r;
+	return 0;
+}
+
 static int qcom_mdss_probe(device*dev){
 	qcom_mdss*mdss;
 	device_mem*mdp;
@@ -754,6 +801,7 @@ static int qcom_mdss_probe(device*dev){
 	if(unlikely(!dev||!(mdss=dev->data)||!dev->of.match))return ENODEV;
 	mdss->variant=dev->of.match->data;
 	if(unlikely(!mdss->variant||!dev->res||dev->res->length<MDSS_UBWC_PREDICTION+sizeof(uint32_t)))return ENODEV;
+	if((r=mdss_iommu_suppliers_ready(dev))!=0)return r;
 	mdss->dev=dev,mdss->base=(uint8_t*)(uintptr_t)dev->res->base;
 	mutex_init(&mdss->firmware_lock,"mdss-firmware");
 	INIT_DELAYED_WORK(&mdss->firmware_retire_work,mdss_firmware_retire_work);
