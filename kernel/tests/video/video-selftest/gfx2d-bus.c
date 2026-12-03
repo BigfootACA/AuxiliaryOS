@@ -251,6 +251,8 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	uint64_t target_sequence=0,replacement_sequence=0;
 	bool source_reopened=false,target_reopened=false;
 	int r;
+	bool close_only=cmdline_lookup("gfx2d_close_only")>=0;
+	bool fence_only=cmdline_lookup("gfx2d_fence_only")>=0;
 	completion_init(&gate.entered,"gfx2d-bus-close-entered");
 	completion_init(&gate.release,"gfx2d-bus-close-release");
 	completion_init(&gate.checked,"gfx2d-bus-close-checked");
@@ -283,6 +285,7 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	gfx2d_bus_int(t,"timeout",2000);
 	check(!gfx2d_bus_call(t,"Wait",NULL),
 		"same-bus fence fixture completes its target operation");
+	if(fence_only)goto fence_setup;
 	source_client=window_client_find(&t->dev,source,t->conn->id);
 	check(source_client!=NULL,"source client remains addressable during acquire lookup");
 	if(!source_client)goto out;
@@ -304,12 +307,14 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	check(!r,"an acquire lookup reaches the source queue accessor");
 	if(!r)window_gfx2d_close(source_client),hook.closed=true;
 	gate.hold_check=false;
-	t->client=source;
-	gfx2d_bus_layout(t);
-	r=gfx2d_bus_call(t,"BoCreate",NULL);
-	source_bo=gfx2d_bus_number(t,"bo");
-	check(!r&&source_bo,"source close leaves a client able to create a replacement BO");
-	if(!r&&source_bo){
+	if(!close_only){
+		t->client=source;
+		gfx2d_bus_layout(t);
+		r=gfx2d_bus_call(t,"BoCreate",NULL);
+		source_bo=gfx2d_bus_number(t,"bo");
+		check(!r&&source_bo,"source close leaves a client able to create a replacement BO");
+	}
+	if(!close_only&&!r&&source_bo){
 		struct gfx2d_cmd replacement=command;
 		replacement.dst=source_bo;
 		gfx2d_bus_begin(t);
@@ -337,6 +342,7 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		check(!gfx2d_bus_call(t,"Wait",NULL),
 			"the acquired target submission completes after source close");
 	}
+fence_setup:
 	target_client=window_client_find(&t->dev,target,t->conn->id);
 	check(target_client!=NULL,"target client remains addressable for fence lookup");
 	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
@@ -355,7 +361,7 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		completion_init(&fence_call.done,"gfx2d-bus-fence-done");
 		fence_call.display=&display,fence_call.path=t->dev.path,
 			fence_call.bus=t->conn->id,fence_call.client=target,
-			fence_call.sequence=call.sequence;
+			fence_call.sequence=fence_only?target_sequence:call.sequence;
 		fence_task=gfx2d_bus_start("gfx2d-bus-fence",gfx2d_bus_fence_thread,&fence_call);
 		check(fence_task&&!selftest_wait_completion(&fence_call.started),
 			"a fence lookup starts before target queue teardown");
