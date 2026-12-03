@@ -314,7 +314,7 @@ static void converted_source_test(const driver *driver)
 			result = EINVAL;
 		output = sensor_channel_get_device(
 			&((hinge_fold_test_state *)consumer->data)->sensor, 0);
-		if (!result && (!output || sensor_channel_read_scaled(output, -6,
+		if (!result && (!output || sensor_channel_read_scaled(output, 0,
 							 &scaled) || scaled != 46))
 			result = EINVAL;
 		if (output) {
