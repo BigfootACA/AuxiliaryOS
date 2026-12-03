@@ -16,6 +16,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/boot-memory.h>
