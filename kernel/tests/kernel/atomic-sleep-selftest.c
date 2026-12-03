@@ -38,18 +38,18 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 #endif
 	uintn_t flags;
 	passed=failed=0;
-	log_info("atomic sleep probe: initial-normal");
+	log_debug("atomic sleep probe: initial-normal");
 	might_sleep();
 	check(might_sleep_warning_count()==warnings,
 		"sleeping call outside atomic context is quiet");
-	log_info("atomic sleep probe: spinlock");
+	log_debug("atomic sleep probe: spinlock");
 	spinlock_lock(&lock);
 	might_sleep();
 	spinlock_unlock(&lock);
 	check(might_sleep_warning_count()==warnings+expected,
 		"spinlock diagnostic matches detector configuration");
 	warnings=might_sleep_warning_count();
-	log_info("atomic sleep probe: user-frame-spinlock");
+	log_debug("atomic sleep probe: user-frame-spinlock");
 	task*current=task_current();
 	task_scope scope=current->scope;
 	cpu_context*frame=current->user_frame;
@@ -63,7 +63,7 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 	check(might_sleep_warning_count()==warnings+expected,
 		"a user frame cannot hide a sleeping call under a spinlock");
 	warnings=might_sleep_warning_count();
-	log_info("atomic sleep probe: irq-save");
+	log_debug("atomic sleep probe: irq-save");
 	flags=irq_save();
 	might_sleep();
 	irq_restore(flags);
@@ -78,7 +78,7 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 	mutex_init(&immediate,"atomic-sleep-zero-timeout");
 	warnings=might_sleep_warning_count();
 	flags=irq_save();
-	log_info("atomic sleep probe: zero-timeout-mutex");
+	log_debug("atomic sleep probe: zero-timeout-mutex");
 	int immediate_result=atomic_sleep_mutex_probe(&immediate);
 	irq_restore(flags);
 	check(!immediate_result,"zero-timeout mutex acquires an unlocked mutex");
@@ -86,7 +86,7 @@ static __attribute__((noinline)) int atomic_sleep_selftest_run(void){
 		"zero-timeout mutex acquisition emits one sleep diagnostic");
 	if(!immediate_result)mutex_unlock(&immediate);
 	warnings=might_sleep_warning_count();
-	log_info("atomic sleep probe: final-normal");
+	log_debug("atomic sleep probe: final-normal");
 	might_sleep();
 	check(might_sleep_warning_count()==warnings,
 		"the same call outside the lock does not warn again");

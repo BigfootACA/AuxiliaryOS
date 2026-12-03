@@ -24,57 +24,55 @@ def warning_blocks(lines):
 def validate(log, debug_enabled):
     lines = [TIMESTAMP.sub("", line) for line in log.splitlines()]
     blocks = warning_blocks(lines)
-    matched = set()
+    sources = {
+        "atomic_sleep_selftest_run": 0,
+        "atomic_sleep_mutex_probe": 0,
+        "test_user_fault_sleep_context": 0,
+    }
 
-    def probes(markers, summary, expected_summary, sources):
-        positions = [[index for index, line in enumerate(lines) if marker in line]
-                     for marker in markers]
-        endings = [index for index, line in enumerate(lines) if summary in line]
-        if not any(positions) and not endings:
-            return True
-        if any(len(position) != 1 for position in positions) or len(endings) != 1:
-            return False
-        ending = endings[0]
-        if expected_summary not in lines[ending]:
-            return False
-        starts = [position[0] for position in positions] + [ending]
-        if any(start >= end for start, end in zip(starts, starts[1:])):
-            return False
-        for start, end, source in zip(starts, starts[1:], sources):
-            located = [(index, block) for index, (line, block) in enumerate(blocks)
-                       if start < line < end]
-            expected = int(debug_enabled and source is not None)
-            if len(located) != expected:
-                return False
-            if expected and not re.search(
-                    r"(?m)^EMERG:\s+#\d+\s+.*\b" + re.escape(source)
-                    + r"(?:[.$][\w.$]+)?\+0x[0-9a-fA-F]+\b", located[0][1]):
-                return False
-            matched.update(index for index, _ in located)
-        return True
+    def summary(prefix, expected):
+        entries = [(index, line) for index, line in enumerate(lines) if prefix in line]
+        if not entries:
+            return None
+        if len(entries) != 1 or expected not in entries[0][1]:
+            return -1
+        return entries[0][0]
 
-    if not probes([
-        "atomic sleep probe: initial-normal",
-        "atomic sleep probe: spinlock",
-        "atomic sleep probe: user-frame-spinlock",
-        "atomic sleep probe: irq-save",
-        "atomic sleep probe: zero-timeout-mutex",
-        "atomic sleep probe: final-normal",
-    ], "atomic sleep self test done:",
-            "atomic sleep self test done: 8 passed, 0 failed", [
-                None, "atomic_sleep_selftest_run", "atomic_sleep_selftest_run",
-                "atomic_sleep_selftest_run", "atomic_sleep_mutex_probe", None,
-            ]):
+    atomic_end = summary(
+        "atomic sleep self test done:", "atomic sleep self test done: 8 passed, 0 failed"
+    )
+    if atomic_end == -1:
         return None
-    if not probes([
-        "file fault sleep probe: locked",
-        "file fault sleep probe: unlocked",
-    ], "real user file fault sleep/handoff/resumption verified",
-            "real user file fault sleep/handoff/resumption verified", [
-                "test_user_fault_sleep_context", None,
-            ]):
+    fault_end = summary(
+        "real user file fault sleep/handoff/resumption verified",
+        "real user file fault sleep/handoff/resumption verified",
+    )
+    if fault_end == -1:
         return None
-    return len(blocks) if len(matched) == len(blocks) else None
+
+    if debug_enabled:
+        if atomic_end is not None:
+            sources["atomic_sleep_selftest_run"] = 3
+            sources["atomic_sleep_mutex_probe"] = 1
+        if fault_end is not None:
+            sources["test_user_fault_sleep_context"] = 1
+
+    found = {source: [] for source in sources}
+    for index, (line, block) in enumerate(blocks):
+        source = next((name for name in sources if re.search(
+            r"(?m)^EMERG:\s+#\d+\s+.*\b" + re.escape(name)
+            + r"(?:[.$][\w.$]+)?\+0x[0-9a-fA-F]+\b", block)), None)
+        if source is None:
+            return None
+        found[source].append((index, line))
+
+    for source, expected in sources.items():
+        if len(found[source]) != expected:
+            return None
+        end = atomic_end if source.startswith("atomic_sleep_") else fault_end
+        if found[source] and (end is None or any(line >= end for _, line in found[source])):
+            return None
+    return len(blocks)
 
 
 def self_test():
@@ -82,15 +80,10 @@ def self_test():
         return (f"ALERT: {WARNING}\nEMERG: Stack backtrace:\n"
                 f"EMERG:   #0 0xffff000001000000 kernel+0x100000 {symbol}+0x10\n")
 
-    atomic = ("atomic sleep probe: initial-normal\n"
-              "atomic sleep probe: spinlock\n" + block("atomic_sleep_selftest_run") +
-              "atomic sleep probe: user-frame-spinlock\n" + block("atomic_sleep_selftest_run") +
-              "atomic sleep probe: irq-save\n" + block("atomic_sleep_selftest_run") +
-              "atomic sleep probe: zero-timeout-mutex\n" + block("atomic_sleep_mutex_probe") +
-              "atomic sleep probe: final-normal\n"
+    atomic = (block("atomic_sleep_selftest_run") * 3 +
+              block("atomic_sleep_mutex_probe") +
               "atomic sleep self test done: 8 passed, 0 failed\n")
-    fault = ("file fault sleep probe: locked\n" + block("test_user_fault_sleep_context") +
-             "file fault sleep probe: unlocked\n"
+    fault = (block("test_user_fault_sleep_context") +
              "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n")
     good = atomic + fault
     disabled = good
@@ -119,15 +112,18 @@ def self_test():
         (validate(good.replace(block("test_user_fault_sleep_context"),
                                block("unrelated_bug") + "INFO: test_user_fault_sleep_context+0x10\n"), True) is None,
          "follow-on text cannot stand in for a stack frame"),
-        (validate(good.replace("atomic sleep probe: initial-normal\n",
-                               "atomic sleep probe: initial-normal\n" + block("atomic_sleep_selftest_run"), 1)
-                  .replace("atomic sleep probe: spinlock\n" + block("atomic_sleep_selftest_run"),
-                           "atomic sleep probe: spinlock\n", 1), True) is None,
-         "a correct source outside its negative-control interval fails"),
-        (validate(good.replace("atomic sleep probe: irq-save\n", ""), True) is None,
-         "an incomplete probe sequence fails"),
-        (validate(good + "atomic sleep probe: irq-save\n", True) is None,
-         "duplicate probe markers fail"),
+        (validate(good.replace("atomic sleep self test done: 8 passed, 0 failed\n", ""), True) is None,
+         "atomic warnings require the successful control summary"),
+        (validate(good + "atomic sleep self test done: 8 passed, 0 failed\n", True) is None,
+         "duplicate atomic control summaries fail"),
+        (validate(good.replace(block("atomic_sleep_selftest_run") * 3,
+                               block("atomic_sleep_selftest_run") * 2), True) is None,
+         "each counted atomic control must emit its expected warning"),
+        (validate(good.replace(block("test_user_fault_sleep_context") +
+                               "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n",
+                               "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n" +
+                               block("test_user_fault_sleep_context")), True) is None,
+         "fault warnings after the success summary are rejected"),
         (validate(good.replace("8 passed, 0 failed", "7 passed, 1 failed"), True) is None,
          "failed controls cannot authorize warnings"),
         (validate(good + block("sysfs_attribute_publish") +

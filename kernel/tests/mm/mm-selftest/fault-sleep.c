@@ -89,11 +89,11 @@ __attribute__((noinline)) void test_user_fault_sleep_context(void){
 		!mm_write_user(fixture->mm,0x31000000,program,sizeof(program)),
 		"map a nonresident file and an executable userspace load/exit probe"))goto out;
 	before=might_sleep_warning_count();
-	log_info("file fault sleep probe: locked");
+	log_debug("file fault sleep probe: locked");
 	spinlock_lock(&fixture->mm->lock);
 	might_sleep();
 	spinlock_unlock(&fixture->mm->lock);
-	log_info("file fault sleep probe: unlocked");
+	log_debug("file fault sleep probe: unlocked");
 #if defined(CONFIG_DEBUG_ATOMIC_SLEEP)
 	check(might_sleep_warning_count()==before+1,"locked-I/O context warns exactly once");
 #else
