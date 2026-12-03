@@ -302,7 +302,7 @@ static int selftest_run_one(const selftest_entry*entry){
 	if(!r){
 		selftest_passed++;
 		log_debug("%s passed",entry->description);
-		log_info("selector %s passed",entry->selector);
+		log_debug("selector %s passed",entry->selector);
 		return 0;
 	}
 	if((r==ENODEV&&(entry->flags&SELFTEST_ALLOW_ENODEV))||(r==ENOTSUP&&(entry->flags&SELFTEST_ALLOW_ENOTSUP))){

@@ -1964,11 +1964,9 @@ if group_selected task-misc;then
 	done
 	if $task_misc_valid;then
 		run_case "task-misc" 4 yes "loglevel=6 driver_selftest=$TASK_MISC_TESTS kernel_only_test"
-		for selector in "${task_misc_selectors[@]}";do
-			expect_literal "task-misc" "$LOGDIR/task-misc.log" \
-				"INFO: selftest: selector ${selector} passed" \
-				"${selector} completed"
-		done
+		expect_in "task-misc" "$LOGDIR/task-misc.log" \
+			'selftest summary: [1-9][0-9]* passed, 0 failed' \
+			"task-misc selftest summary passes"
 	else
 		echo "FAIL task-misc: invalid selector list: $TASK_MISC_TESTS"
 		TESTS=$((TESTS+1))

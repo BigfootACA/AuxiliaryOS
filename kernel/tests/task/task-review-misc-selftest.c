@@ -44,7 +44,7 @@ typedef struct futex_timeout_state{
 }futex_timeout_state;
 
 static int misc_result(const char*name,unsigned checks,unsigned failures){
-	log_info("%s: %u checks, %u failures",name,checks,failures);
+	log_debug("%s: %u checks, %u failures",name,checks,failures);
 	return failures?EIO:0;
 }
 
