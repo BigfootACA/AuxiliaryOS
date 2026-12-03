@@ -56,6 +56,22 @@ const toolbox_help toolbox_help_d[]={
 		"BYTES accepts c, w, b, kB, K, MB, M, GB, G and binary IEC suffixes.\n"
 		"A trailing B selects byte units for count, skip, and seek."
 	},{
+		"dropbox","[-l] [-L N] [-g FILE] [-d FILE]\n"
+		"       dropbox -a [-t TYPE] --source FILE\n"
+		"       dropbox --submit [-t TYPE] --source FILE\n"
+		"       dropbox --service",
+		"Store and inspect recent error reports.",
+		"  -l, --list               list reports\n"
+		"  -L, --limit=N            set the retained report limit\n"
+		"  -g, --get=FILE           copy a report to FILE\n"
+		"  -d, --delete=FILE        delete a report\n"
+		"  -a, --add                add a report to the store\n"
+		"      --type=TYPE          bugreport, tombstone, or anr\n"
+		"      --source=FILE        source report path\n",
+		"Reports are stored under /data/auxiliaryos/dropbox. Only real root may\n"
+		"list, read, or delete reports; other users are denied.\n"
+		"The store keeps a bounded number of newest reports."
+	},{
 		"mount","[-hV]\n"
 		"       mount -a [options]\n"
 		"       mount [options] [--source] SOURCE | [--target] DIRECTORY\n"

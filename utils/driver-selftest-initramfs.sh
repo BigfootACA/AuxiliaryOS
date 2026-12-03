@@ -56,5 +56,5 @@ if [ -n "${USB_DT_FIXTURES:-}" ]&&[ -d "$BUILD_DIR/usb-fixtures" ];then
 	mkdir -p "$root/usb-fixtures"
 	cp -a "$BUILD_DIR/usb-fixtures/." "$root/usb-fixtures/"
 fi
-(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) >"$output"
+(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$output"
 rm -rf "$root"

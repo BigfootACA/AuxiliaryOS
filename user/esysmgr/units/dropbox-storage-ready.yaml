@@ -1,0 +1,9 @@
+name: dropbox-storage-ready
+type: gate
+description: Persistent report storage is mounted and writable
+requires: [confd]
+after: [confd]
+gate:
+  path: /system/storage
+  property: State
+  value: ready

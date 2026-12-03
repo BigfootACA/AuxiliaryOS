@@ -13,6 +13,7 @@
 #include"esysmgr.h"
 
 #define CONFIG_BUS "/system/config"
+#define STORAGE_BUS "/system/storage"
 #define CONFIG_MOUNT "/data"
 #define CONFIG_DIR CONFIG_MOUNT "/auxiliaryos"
 #define CONFIG_FILE CONFIG_DIR "/config.json"
@@ -29,6 +30,9 @@ static bool volatile_live,volatile_failed;
 /* A failed move of the volatile store is tried again from this time on. */
 #define SECRET_RETRY_MS 5000U
 static uint64_t secret_retry;
+static int storage_property=-1;
+static bool storage_state;
+static bool storage_state_known;
 static uint64_t due;
 static dev_t device;
 static mgr_timer tick;
@@ -109,6 +113,19 @@ fail:
 	mgr_log(LOG_ERR,"config: volatile secret store unavailable: %s",strerror(errno));
 }
 
+static void storage_publish(bool available){
+	ipcbus_value*value;
+	if(config_bus<0||(storage_state_known&&storage_state==available))return;
+	if(!(value=ipcbus_value_string(available?"ready":"unavailable")))return;
+	if(storage_property<0)
+		storage_property=ipcbus_create_property(config_bus,STORAGE_BUS,"State",
+			IPCBUS_PROP_READONLY,value,NULL,NULL);
+	else if(ipcbus_property_set(storage_property,value)<0)
+		mgr_log(LOG_WARN,"config: publish storage state: %s",strerror(errno));
+	if(storage_property>=0)storage_state=available,storage_state_known=true;
+	ipcbus_value_free(value);
+}
+
 static int config_call(const char*method,const char*path,bool wait){
 	ipcbus_writer w;
 	ipcbus_result reply={.timeout_ms=10000};
@@ -187,7 +204,9 @@ static void config_tick(mgr_timer*t){
 	(void)t;
 	if(config_bus>=0)(void)ipcbus_poll(config_bus,0);
 	if(!shutting_down()&&booted&&ready&&!busy){
-		if(!storage()){
+		bool available=storage();
+		storage_publish(available);
+		if(!available){
 			attached=false;
 			/* A volatile store whose move failed stays open for the next attach. */
 			if(volatile_live)secret_attempted=false;
@@ -226,7 +245,12 @@ void config_unit_changed(unit*u){
 		volatile_live=false;
 		volatile_failed=false;
 	}
-	if(u->status==STAT_STOPPED){ready=false;attached=false;secret_attempted=false;return;}
+	if(u->status==STAT_STOPPED){
+		ready=false;attached=false;secret_attempted=false;
+		if(config_bus>=0){ipcbus_destroy(config_bus);config_bus=-1;}
+		storage_property=-1;storage_state_known=false;
+		return;
+	}
 	if(u->status!=STAT_RUNNING)return;
 	ready=true;attached=false;dirty=true;
 	/* A new confd has no store open: attach, and move a volatile one, again. */

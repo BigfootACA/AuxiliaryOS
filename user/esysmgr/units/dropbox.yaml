@@ -1,0 +1,19 @@
+name: dropbox
+type: service
+description: Persistent kernel diagnostic report consumer
+requires: [base, dropbox-storage-ready]
+wanted-by: [daemon]
+after: [base, dropbox-storage-ready]
+timeout:
+  starting: infinity
+restart:
+  mode: always
+  delay: 2
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/dropbox --service
