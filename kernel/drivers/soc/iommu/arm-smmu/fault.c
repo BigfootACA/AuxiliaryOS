@@ -112,3 +112,8 @@ out:
 	spinlock_unlock_irqrestore(&hw->fault_lock,flags);
 	return handled;
 }
+
+/* Summaries of the suppressed faults; filled in by the rate limit. */
+void smmu_fault_flush(arm_smmu_hw*hw){
+	(void)hw;
+}

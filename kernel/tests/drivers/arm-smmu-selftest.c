@@ -872,9 +872,183 @@ static int smmu_fault_selftest(void){
 	return failed?EIO:0;
 }
 
+/*
+ * The storm tests' console: counts the lines it takes, refuses storm_runs
+ * lines from write number storm_refuse_at, and while a storm's total is
+ * written raises a fault on storm_raise's context 0.
+ */
+static unsigned storm_written,storm_refused,storm_refuse_at,storm_runs,storm_raised;
+static smmu_fault_fixture*storm_raise;
+static workqueue*storm_queue;
+static bool storm_pending;
+
+static bool smmu_storm_write(const char*line,size_t length){
+	unsigned index=storm_written+storm_refused+1U;
+	(void)length;
+	if(storm_raise&&strstr(line,"fault storm over,")){
+		smmu_fault_fixture*f=storm_raise;
+		uint32_t cb=smmu_context_base(&f->hw,0);
+		storm_raise=NULL;
+		storm_raised++;
+		smmu_write(&f->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
+		smmu_write(&f->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+		mmio_write64(f->hw.base+cb+SMMU_CB_FAR,UINT64_C(0x50000000));
+		/*
+		 * The fault arrives while the total is written. With fault_lock
+		 * free here, handle it now, as the IRQ would; with it held, the
+		 * IRQ would wait for the line, so it stays pending until then.
+		 */
+		storm_pending=spinlock_trylock(&f->hw.fault_lock)!=0;
+		if(!storm_pending){
+			spinlock_unlock(&f->hw.fault_lock);
+			uintn_t flags=irq_save();
+			(void)smmu_fault_irq(0,&f->hw);
+			irq_restore(flags);
+			flush_workqueue(storm_queue);
+		}
+	}
+	if(storm_refuse_at&&index>=storm_refuse_at&&index<storm_refuse_at+(storm_runs?storm_runs:1U)){
+		storm_refused++;
+		return false;
+	}
+	storm_written++;
+	return true;
+}
+
+static smmu_fault_fixture*smmu_storm_fixture(workqueue*queue,unsigned period_ms){
+	static const arm_smmu_profile profile={.version=ARM_SMMU_V2};
+	smmu_fault_fixture*f=zalloc(sizeof(*f));
+	if(!f)return NULL;
+	/* f is zeroed; a compound literal of the whole hw would sit on the stack */
+	f->hw.dev=&f->dev;
+	f->hw.profile=&profile;
+	f->hw.base=(void*)f->registers;
+	f->hw.size=sizeof(f->registers);
+	f->hw.num_context_banks=1;
+	f->hw.pgshift=12;
+	f->hw.numpage=2;
+	strlcpy(f->dev.id,"smmu-storm-test",sizeof(f->dev.id));
+	f->hw.context_active[0]=true;
+	smmu_fault_init(&f->hw);
+	f->hw.fault_queue=queue;
+	f->hw.fault_period_ms=period_ms;
+	f->hw.fault_write=smmu_storm_write;
+	storm_written=storm_refused=storm_refuse_at=storm_runs=storm_raised=0;
+	storm_raise=NULL;
+	storm_queue=queue;
+	storm_pending=false;
+	return f;
+}
+
+/* count faults on context 0, each handled by the IRQ path and its worker; how many were terminated */
+static unsigned smmu_storm_flood(smmu_fault_fixture*f,workqueue*queue,unsigned count){
+	uint32_t cb=smmu_context_base(&f->hw,0);
+	unsigned terminated=0;
+	for(unsigned i=0;i<count;i++){
+		smmu_write(&f->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
+		smmu_write(&f->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+		smmu_write(&f->hw,cb+SMMU_CB_RESUME,0);
+		mmio_write64(f->hw.base+cb+SMMU_CB_FAR,UINT64_C(0x40000000)+i*0x1000U);
+		uintn_t flags=irq_save();
+		(void)smmu_fault_irq(0,&f->hw);
+		irq_restore(flags);
+		terminated+=smmu_read(&f->hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE;
+		flush_workqueue(queue);
+	}
+	return terminated;
+}
+
+/*
+ * A storm on one context: the first SMMU_FAULT_LINES faults in full, the
+ * rest counted into one summary per flush, and a total once a flush finds
+ * the context quiet. Every fault is still terminated, and a line the
+ * console refuses keeps its count for a later line.
+ */
+static int smmu_fault_storm_selftest(void){
+	const unsigned faults=SMMU_FAULT_LINES+24U;
+	unsigned passed=0,failed=0;
+	smmu_fault_fixture*f;
+	arm_smmu_fault_storm*storm;
+	#define storm_check(c) do{if(c)passed++;else{failed++;log_error("FAIL: fault storm: %s",#c);}}while(0)
+	workqueue*queue=alloc_ordered_workqueue("smmu-storm-test",WQ_HIGHPRI);
+	if(!queue)return ENOMEM;
+	if(!(f=smmu_storm_fixture(queue,0))){
+		destroy_workqueue(queue);
+		return ENOMEM;
+	}
+	/* the third full line is refused: its fault goes into the summary */
+	storm_refuse_at=3;
+	storm_check(smmu_storm_flood(f,queue,faults)==faults);
+	storm=f->hw.fault_storms?&f->hw.fault_storms->context[0]:NULL;
+	storm_check(storm_written==SMMU_FAULT_LINES&&storm_refused==1U);
+	storm_check(storm&&storm->quiet==24U&&storm->total==faults);
+	storm_check(storm&&storm->last_far==UINT64_C(0x40000000)+(faults-1U)*0x1000U);
+	/* a refused summary keeps its count */
+	storm_refuse_at=storm_written+storm_refused+1U;
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_written==SMMU_FAULT_LINES&&storm_refused==2U&&storm&&storm->quiet==24U);
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_written==SMMU_FAULT_LINES+1U&&storm&&!storm->quiet);
+	/* so does a refused total */
+	storm_refuse_at=storm_written+storm_refused+1U;
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_refused==3U&&storm&&storm->total==faults);
+	/* a fault raised while the total is written belongs to the next storm */
+	storm_raise=f;
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_raised==1U);
+	storm_check(storm_written==SMMU_FAULT_LINES+2U&&storm&&!storm->total&&!storm->reported);
+	if(storm_pending){
+		uintn_t irq_flags=irq_save();
+		storm_check(smmu_fault_irq(0,&f->hw));
+		irq_restore(irq_flags);
+		flush_workqueue(queue);
+	}
+	storm_check(storm_written==SMMU_FAULT_LINES+3U&&storm&&storm->total==1U&&storm->reported==1U&&!storm->quiet);
+	smmu_fault_flush(&f->hw);
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_written==SMMU_FAULT_LINES+3U&&storm&&!storm->total&&!storm->reported);
+	/* a short storm is shown in full and ends without a summary or total */
+	storm_check(smmu_storm_flood(f,queue,5U)==5U);
+	smmu_fault_flush(&f->hw);
+	smmu_fault_flush(&f->hw);
+	storm_check(storm_written==SMMU_FAULT_LINES+8U&&storm&&!storm->total&&!storm->reported);
+	smmu_fault_stop(&f->hw);
+	free(f);
+	/* a period: the delayed flush runs, queues itself again, and is cancelled by a stop */
+	if(!(f=smmu_storm_fixture(queue,60000U))){
+		destroy_workqueue(queue);
+		return ENOMEM;
+	}
+	storm_check(smmu_storm_flood(f,queue,faults)==faults);
+	arm_smmu_fault_storms*storms=f->hw.fault_storms;
+	storm_check(storms&&delayed_work_pending(&storms->flush));
+	storm_check(storms&&flush_delayed_work(&storms->flush));
+	storm_check(storm_written==SMMU_FAULT_LINES+1U&&storms&&delayed_work_pending(&storms->flush));
+	storm_check(storms&&flush_delayed_work(&storms->flush));
+	storm_check(storm_written==SMMU_FAULT_LINES+2U&&storms&&!delayed_work_pending(&storms->flush));
+	storm_check(smmu_storm_flood(f,queue,faults)==faults);
+	storm_check(storm_written==2U*SMMU_FAULT_LINES+2U&&storms&&delayed_work_pending(&storms->flush));
+	/* the total at stop is retried while the console refuses it */
+	storm_refuse_at=storm_written+storm_refused+1U;
+	storm_runs=SMMU_FAULT_STOP_TRIES-1U;
+	smmu_fault_stop(&f->hw);
+	storm_check(storm_written==2U*SMMU_FAULT_LINES+3U&&!f->hw.fault_storms);
+	storm_check(storm_refused==SMMU_FAULT_STOP_TRIES-1U);
+	free(f);
+	destroy_workqueue(queue);
+	log_info("ARM SMMU fault storm self test: %u passed, %u failed",passed,failed);
+	#undef storm_check
+	return failed?EIO:0;
+}
+
 static __attribute__((noinline)) int arm_smmu_qcom_count_selftest(void){
 	device dev={0};
-	arm_smmu_hw hw={.dev=&dev,.profile=&arm_smmu_profile_msm8998_v2};
+	/* static: the hw state outgrows a 4 KiB selftest stack frame */
+	static arm_smmu_hw hw;
+	memzero(&hw,sizeof(hw));
+	hw.dev=&dev;
+	hw.profile=&arm_smmu_profile_msm8998_v2;
 	strlcpy(dev.id,"smmu-count-test",sizeof(dev.id));
 	hw.num_context_banks=13U;
 	hw.num_s2_context_banks=3U;
@@ -1136,6 +1310,7 @@ static int arm_smmu_selftest(void){
 	check(arm_smmu_lifecycle_selftest()==0,"page-table cache invalidation and destroy lifecycle");
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
+	check(smmu_fault_storm_selftest()==0,"a fault storm prints a bounded number of lines per context");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

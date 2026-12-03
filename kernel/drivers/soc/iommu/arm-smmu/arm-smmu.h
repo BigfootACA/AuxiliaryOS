@@ -156,6 +156,8 @@
 
 #define SMMU_MAX_IRQS             256U
 #define SMMU_MAX_CONTEXTS         256U
+#define SMMU_FAULT_LINES          16U
+#define SMMU_FAULT_STOP_TRIES     8U
 #define SMMU_IRQ_GLOBAL           0xffffU
 #define SMMU_MAIR                 ARM_LPAE_MAIR
 #define SMMU_QCOM_ACTLR_SHAREABLE (BIT(30)|BIT(29)|BIT(28))
@@ -236,6 +238,21 @@ typedef struct arm_smmu_fault{
 	uint32_t fsr,sid,synr;
 	uint64_t far;
 }arm_smmu_fault;
+
+/* One context's faults since its last quiet period. */
+typedef struct arm_smmu_fault_storm{
+	unsigned reported,quiet,total;
+	bool active;
+	uint32_t last_sid;
+	uint64_t last_far;
+}arm_smmu_fault_storm;
+
+/* The storm state and its summary timer, allocated by the first report. */
+typedef struct arm_smmu_fault_storms{
+	delayed_work flush;
+	arm_smmu_hw*hw;
+	arm_smmu_fault_storm context[SMMU_MAX_CONTEXTS];
+}arm_smmu_fault_storms;
 
 typedef struct arm_smmu_domain{
 	iommu_domain core;
@@ -319,6 +336,16 @@ struct arm_smmu_hw{
 	uint32_t global_fault,global_syn[3];
 	bool fault_masked[SMMU_MAX_CONTEXTS];
 	bool global_fault_masked,fault_stopping;
+	/*
+	 * A fault storm on one context: SMMU_FAULT_LINES faults in full, then a
+	 * count per context every fault_period_ms (0: the caller runs
+	 * smmu_fault_flush()), and a total when it stops. A line the console
+	 * refuses stays counted until a later one gets through. fault_write is
+	 * the console (ramoops_write_atomic() when NULL); selftests observe it.
+	 */
+	unsigned fault_period_ms;
+	bool(*fault_write)(const char*line,size_t length);
+	arm_smmu_fault_storms*fault_storms;
 };
 
 extern void smmu_fault_init(arm_smmu_hw*hw);
@@ -328,6 +355,7 @@ extern bool smmu_context_irq_owned(arm_smmu_hw*hw,unsigned context);
 extern void smmu_release_context_irq(arm_smmu_hw*hw,unsigned context);
 extern void smmu_release_irqs(arm_smmu_hw*hw);
 extern void smmu_fault_stop(arm_smmu_hw*hw);
+extern void smmu_fault_flush(arm_smmu_hw*hw);
 extern bool smmu_fault_irq(unsigned irq,void*arg);
 
 extern unsigned smmu_size_bits(unsigned value);
