@@ -44,25 +44,35 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 	uint32_t mask=(mode>>3)&ACL_PERMS;
 	bool run=(want&(PERM_RUN|PERM_EXEC))==(PERM_RUN|PERM_EXEC);
 	bool member=false;
+	int r;
 	want&=ACL_PERMS;
-	if(perm_capable(cred,NS_CAP_DAC_OVERRIDE)&&(!run||(mode&0111)))return 0;
-	if(perm_capable(cred,NS_CAP_DAC_READ_SEARCH)&&!run&&!(want&PERM_WRITE))return 0;
-	if(cred->uid==uid)return granted(mode>>6,ACL_PERMS,want);
-	if(acl){
+	if(cred->uid==uid)r=granted(mode>>6,ACL_PERMS,want);
+	else if(acl){
+		r=EACCES;
 		for(uint32_t i=0;i<acl->count;i++)
-			if(acl->ent[i].e_tag==ACL_USER&&acl->ent[i].e_id==cred->uid)
-				return granted(acl->ent[i].e_perm,mask,want);
+			if(acl->ent[i].e_tag==ACL_USER&&acl->ent[i].e_id==cred->uid){
+				r=granted(acl->ent[i].e_perm,mask,want);
+				goto decided;
+			}
 		for(uint32_t i=0;i<acl->count;i++){
 			const struct posix_acl_xattr_entry*e=&acl->ent[i];
 			uint32_t id=e->e_tag==ACL_GROUP_OBJ?gid:e->e_id;
 			if(e->e_tag!=ACL_GROUP_OBJ&&e->e_tag!=ACL_GROUP)continue;
 			if(!perm_cred_in_group(cred,id))continue;
-			if(!granted(e->e_perm,mask,want))return 0;
+			if(!granted(e->e_perm,mask,want)){
+				r=0;
+				goto decided;
+			}
 			member=true;
 		}
-		if(member)return EACCES;
-	}else if(perm_cred_in_group(cred,gid))return granted(mode>>3,ACL_PERMS,want);
-	return granted(mode,ACL_PERMS,want);
+		if(!member)r=granted(mode,ACL_PERMS,want);
+	}else if(perm_cred_in_group(cred,gid))r=granted(mode>>3,ACL_PERMS,want);
+	else r=granted(mode,ACL_PERMS,want);
+decided:
+	if(!r)return 0;
+	if(perm_capable(cred,NS_CAP_DAC_OVERRIDE)&&(!run||(mode&0111)))return 0;
+	if(perm_capable(cred,NS_CAP_DAC_READ_SEARCH)&&!run&&!(want&PERM_WRITE))return 0;
+	return r;
 }
 
 bool perm_is_owner(const perm_cred*cred,uint32_t uid){

@@ -49,7 +49,6 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	if((drv=file_driver(fo))&&drv->fs_permission)return drv->fs_permission(fo,cred,want);
 	want&=~(PERM_ACCESS|PERM_CHDIR);
 	if(!want)return 0;
-	if(!(want&PERM_RUN)&&perm_capable(cred,NS_CAP_DAC_OVERRIDE))return 0;
 	if((r=file_get_perm(fo,&perm)))return r;
 	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,want);
 	file_perm_fini(&perm);

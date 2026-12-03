@@ -5,6 +5,7 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<sched.h>
+#include<stdint.h>
 #include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/mount.h>
@@ -13,7 +14,10 @@
 #include<sys/statfs.h>
 #include<sys/syscall.h>
 #include<sys/wait.h>
+#include<sys/xattr.h>
 #include<syscall.h>
+#include<linux/posix_acl_xattr.h>
+#include<string.h>
 #include<unistd.h>
 
 #ifndef RENAME_NOREPLACE
@@ -37,6 +41,27 @@ static bool open_denied(int dir,const char*path,int flags,int error){
 static bool make_file(int dir,const char*path){
 	int fd=openat(dir,path,O_WRONLY|O_CREAT|O_EXCL,0600);
 	return fd>=0&&!close(fd);
+}
+
+static bool acl_deny_file(int dir,const char*path){
+	static const struct posix_acl_xattr_entry ent[]={
+		{ACL_USER_OBJ,ACL_READ|ACL_WRITE,ACL_UNDEFINED_ID},
+		{ACL_USER,0,1000},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_MASK,0,ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	struct posix_acl_xattr_header h={POSIX_ACL_XATTR_VERSION};
+	uint8_t buf[sizeof(h)+sizeof(ent)];
+	int fd=openat(dir,path,O_RDONLY);
+	int r;
+	if(fd<0)return false;
+	memcpy(buf,&h,sizeof(h));
+	memcpy(buf+sizeof(h),ent,sizeof(ent));
+	r=fsetxattr(fd,XATTR_NAME_POSIX_ACL_ACCESS,buf,
+		posix_acl_xattr_size(sizeof(ent)/sizeof(ent[0])),0);
+	close(fd);
+	return !r;
 }
 
 static bool can_open(int fd,const char*path,int flags);
@@ -229,6 +254,20 @@ static bool dac_read_search(int fd){
 		denied(faccessat(fd,"execute",X_OK,AT_EACCESS),EACCES);
 }
 
+static bool acl_override(int fd){
+	return can_open(fd,"acl-denied",O_RDWR)&&
+		denied(faccessat(fd,"acl-denied",X_OK,AT_EACCESS),EACCES)&&
+		!faccessat(fd,"acl-exec",X_OK,AT_EACCESS);
+}
+
+static bool acl_read_search(int fd){
+	return can_open(fd,"acl-denied",O_RDONLY)&&
+		open_denied(fd,"acl-denied",O_WRONLY,EACCES)&&
+		can_open(fd,"acl-dir",O_RDONLY|O_DIRECTORY)&&
+		!faccessat(fd,"acl-dir",X_OK,AT_EACCESS)&&
+		open_denied(fd,"acl-dir/new",O_CREAT|O_WRONLY,EACCES);
+}
+
 static bool fowner(int fd){
 	return !fchmodat(fd,"foreign",0644,0)&&!unlinkat(fd,"sticky/victim",0);
 }
@@ -244,7 +283,11 @@ static void capabilities(int fd){
 		make_file(fd,"foreign")&&!fchownat(fd,"foreign",1001,1001,0)&&
 		!mkdirat(fd,"sticky",0700)&&make_file(fd,"sticky/victim")&&
 		!fchownat(fd,"sticky/victim",1002,1002,0)&&
-		!fchownat(fd,"sticky",1001,1001,0)&&!fchmodat(fd,"sticky",01777,0);
+		!fchownat(fd,"sticky",1001,1001,0)&&!fchmodat(fd,"sticky",01777,0)&&
+		make_file(fd,"acl-denied")&&acl_deny_file(fd,"acl-denied")&&
+		make_file(fd,"acl-exec")&&acl_deny_file(fd,"acl-exec")&&
+		!fchmodat(fd,"acl-exec",0700,0)&&!mkdirat(fd,"acl-dir",0700)&&
+		acl_deny_file(fd,"acl-dir")&&!fchmodat(fd,"acl-dir",0700,0);
 	ktest_check(ready,"capability fixtures");
 	if(ready){
 		ktest_check(with_caps(fd,0,0,no_caps),"root without capabilities obeys DAC, owner and sticky permissions");
@@ -252,6 +295,10 @@ static void capabilities(int fd){
 		ktest_check(with_caps(fd,1000,1U<<CAP_DAC_READ_SEARCH,dac_read_search),"CAP_DAC_READ_SEARCH grants read and directory search");
 		ktest_check(with_caps(fd,1000,1U<<CAP_FOWNER,fowner),"CAP_FOWNER permits chmod and sticky deletion");
 		ktest_check(with_caps(fd,1000,1U<<CAP_CHOWN,chown_cap),"CAP_CHOWN permits changing ownership");
+		ktest_check(with_caps(fd,1000,1U<<CAP_DAC_OVERRIDE,acl_override),
+			"CAP_DAC_OVERRIDE grants ACL-denied access but needs an execute bit");
+		ktest_check(with_caps(fd,1000,1U<<CAP_DAC_READ_SEARCH,acl_read_search),
+			"CAP_DAC_READ_SEARCH grants ACL-denied reads and search but never writes");
 	}
 	unlinkat(fd,"sticky/victim",0);
 	unlinkat(fd,"sticky",AT_REMOVEDIR);
@@ -259,6 +306,9 @@ static void capabilities(int fd){
 	unlinkat(fd,"closed",AT_REMOVEDIR);
 	unlinkat(fd,"foreign",0);
 	unlinkat(fd,"execute",0);
+	unlinkat(fd,"acl-denied",0);
+	unlinkat(fd,"acl-exec",0);
+	unlinkat(fd,"acl-dir",AT_REMOVEDIR);
 }
 
 static int rename2(int fd,const char*from,const char*to,unsigned flags){
