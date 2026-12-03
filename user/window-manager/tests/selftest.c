@@ -374,6 +374,10 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(!strcmp(method,"ManagerWindow")){
 		id=(uint32_t)wm_mock_number(args,"id");
 		(void)window_fake_arg_int(args,"birth",&requested_birth);
+		if(mock->windows_valid&&(id==mock->client.id||id==mock->frame.id))
+			return wm_mock_window_answer(
+				id==mock->client.id?&mock->client:&mock->frame,answer
+			);
 		if(mock->sync_count){
 			uint32_t index=(uint32_t)wm_mock_number(args,"index");
 			const gui_window_manager_window*window=NULL;
