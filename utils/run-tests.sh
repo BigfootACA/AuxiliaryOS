@@ -1693,7 +1693,7 @@ for uas_fault in cancel error malformed reset status-timeout wrap hotremove-io h
 done
 
 run_case "gesture-seat-ownership" 1 yes \
-	"loglevel=6 driver_selftest=gesture-seat-ownership kernel_only_test"
+	"loglevel=7 driver_selftest=gesture-seat-ownership kernel_only_test"
 expect_in "gesture-seat-ownership" "$LOGDIR/gesture-seat-ownership.log" \
 	'window seat gesture ownership and retained-prefix routing passed' \
 	'gesture candidate ownership preserves touch delivery and cancellation order'
