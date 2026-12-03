@@ -161,6 +161,8 @@ typedef struct ipcbus_perm{
 	uint32_t gid;
 	// nonzero: only this bus may use the object, whatever its uid
 	uint64_t owner_bus;
+	// an explicitly delegated read bus, in addition to owner_bus
+	uint64_t peer_bus;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;
@@ -926,7 +928,9 @@ extern int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cr
 
 // channel.c
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out);
+extern int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t mode,uint64_t owner_bus,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
+extern void ipcbus_channel_revoke(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
 /*
  * kind is IPCBUS_KIND_CHANNEL, or the property or method to watch: EACCES
@@ -998,6 +1002,7 @@ extern int ipcbus_property_set_reader(ipcbus_property*prop,task*reader,uint64_t 
  * cred, NULL for the kernel, may do want to it, else EACCES.
  */
 extern int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value);
+extern int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*cred,uint32_t want,const ipcbus_kread*read,ipcbus_property**prop,ipcbus_pvalue**value);
 /*
  * Write a value: by the owner, or by someone else, cred, NULL for the
  * kernel, which the owner may have forbidden (EACCES) or kept to review:

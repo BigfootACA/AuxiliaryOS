@@ -578,7 +578,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 	return EAGAIN;
 }
 
-int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
+int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*cred,uint32_t want,const ipcbus_kread*read,ipcbus_property**prop,ipcbus_pvalue**value){
 	ipcbus_property*found=NULL;
 	ipcbus_entry*e;
 	int r;
@@ -594,7 +594,7 @@ int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,
 		if(value)*value=ipcbus_pvalue_get(found->value);
 	}
 	spinlock_unlock(&e->lock);
-	if(found&&value)r=ipcbus_property_refresh(found,value,NULL);
+	if(found&&value)r=ipcbus_property_refresh(found,value,read);
 	/* A caller's access can change while a lazy getter runs. */
 	if(!r&&found&&cred){
 		spinlock_lock(&e->lock);
@@ -607,6 +607,10 @@ int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,
 	ipcbus_property_put(found);
 	ipcbus_entry_put(e);
 	return r;
+}
+
+int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
+	return ipcbus_property_lookup_read(path,name,cred,want,NULL,prop,value);
 }
 
 // by entry address, the order several wlocks are taken in, values going along
