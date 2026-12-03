@@ -124,19 +124,6 @@ typedef struct gui_wm_navigation_state{
 extern int gui_wm_client_navigation_state(
 	const char*path,gui_wm_navigation_state*state
 );
-typedef struct gui_wm_navigation_state{
-	uint32_t schema;
-	uint64_t epoch;
-	uint64_t revision;
-	uint32_t action;
-	uint32_t window_id;
-	bool immersive;
-	bool handle_visible;
-	bool back_handler;
-}gui_wm_navigation_state;
-extern int gui_wm_client_navigation_state(
-	const char*path,gui_wm_navigation_state*state
-);
 /*
  * Ask the manager for an icon. On success *fd is a read-only descriptor for
  * the shared pixels, which the caller maps and closes when done with it.

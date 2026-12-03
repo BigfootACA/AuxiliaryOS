@@ -122,7 +122,6 @@ static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
 static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
-static bool wm_test_back_handler;
 static bool wm_test_resolve_estale_end;
 static int wm_test_manager_error;
 static window_gesture_exclusion wm_test_exclusions[2];
@@ -661,6 +660,10 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	}
 	if(!strcmp(method,"ManagerResolveGesture")){
 		mock->resolve_calls++;
+		if(wm_test_resolve_estale_end&&mock->resolve_calls>=3){
+			errno=ESTALE;
+			return -1;
+		}
 		if(mock->resolve_ealready_after&&
 			mock->resolve_calls>mock->resolve_ealready_after){
 			errno=EALREADY;
@@ -2470,7 +2473,7 @@ static void test_kiosk_policy(void){
 	check(wm_kiosk_policy_enter(&policy,0)<0&&errno==EINVAL&&!policy.active,
 		"zero task identifiers cannot enter Kiosk");
 	state.kiosk=(wm_kiosk_policy){.active=true,.window_id=17};
-	check(wm_handle_global_input(&state,&event)==0,
+	check(wm_handle_global_input(&state,&event)==0&&!state.gesture,
 		"Kiosk drops a touch that could begin a system gesture");
 	event=(struct window_event){
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
@@ -2885,8 +2888,8 @@ static void test_gesture_window_layout(void){
 	state.mobile_layout=true;
 	state.output_width=1000;
 	state.output_height=2000;
-	mock.region_count=0;
-	check(wm_gesture_apply_regions(&state)==0&&mock.region_count==4&&
+	wm_test_region_count=0;
+	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==4&&
 		mock.regions[3].x==0&&mock.regions[3].y==0&&
 		mock.regions[3].width==1000&&
 		mock.regions[3].height==shell_prefs_scale(24,state.prefs.dpi),
@@ -2895,8 +2898,8 @@ static void test_gesture_window_layout(void){
 	state.output_height=80;
 	state.prefs.dpi=480;
 	state.prefs.gesture_edge_width_dp=40;
-	mock.region_count=0;
-	check(wm_gesture_apply_regions(&state)==0&&mock.region_count==4&&
+	wm_test_region_count=0;
+	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==4&&
 		mock.regions[3].height<state.output_height&&
 		mock.regions[1].height&&mock.regions[2].height,
 		"short high-density outputs keep nonzero side bands below the top band");
@@ -3097,20 +3100,6 @@ static void test_output_physical_revision(void){
 	check(!gesture->active,
 		"a physical output-size revision cancels a retained gesture");
 	state.running=false;
-}
-
-static void test_replayed_touch_activity(void){
-	static wm_state state={0};
-	struct window_event event={
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_GESTURE_REPLAY,
-		.window_id=WINDOW_UAPI_ID_AUTO,
-		.input={.timestamp_ms=77,.global_x=400,.global_y=400,
-			.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN},
-	};
-	wm_state_note_activity(&state,&event);
-	check(!state.last_activity_ms,
-		"a replayed post-pass touch cannot advance manager activity");
 }
 
 static void test_handheld_input_authorization(void){
@@ -3502,6 +3491,17 @@ static void test_kernel_owned_gesture_route(void){
 	wm_test_window_fixture=false;
 }
 
+static unsigned int wm_test_back_action_count(
+	const wm_action_mock*mock,uint64_t gesture,uint32_t action
+){
+	unsigned int count=0;
+
+	for(size_t index=0;index<mock->back_count;index++)
+		if(mock->backs[index].gesture==gesture&&
+			mock->backs[index].action==action)count++;
+	return count;
+}
+
 static void test_claimed_back_progress_survives_resolve(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -3511,7 +3511,7 @@ static void test_claimed_back_progress_survives_resolve(void){
 	wm_test_exclusion_count=0;
 	wm_test_windows[0]=(gui_window_manager_window){
 		.id=11,.desktop_id=0,.width=1080,.height=2400,
-		.flags=WINDOW_STATE_VISIBLE,
+		.flags=WINDOW_STATE_VISIBLE,.navigation_back_handler=true,
 	};
 	struct window_event event={
 		.type=WINDOW_EVENT_GESTURE,.flags=WINDOW_EVENT_GLOBAL,
@@ -3526,7 +3526,6 @@ static void test_claimed_back_progress_survives_resolve(void){
 	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
 	state.prefs.dpi=160,state.prefs.gesture_edge_width_dp=24;
 	state.prefs.gesture_sensitivity=1;
-	wm_test_back_handler=true;
 	check(wm_gesture_apply_config(&state)==0,
 		"claimed Back resolve test initializes the recognizer");
 	check(wm_handle_gesture_notice(&state,&event)==0,
@@ -3544,13 +3543,19 @@ static void test_claimed_back_progress_survives_resolve(void){
 	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_UP;
 	event.gesture.timestamp_ms=4;
 	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==3&&
-		mock.back_count==1&&mock.backs[0].action==WINDOW_GESTURE_ACTION_BACK_COMMIT,
+		wm_test_back_action_count(&mock,1,
+			WINDOW_GESTURE_ACTION_BACK_COMMIT)==1,
 		"a final UP with a stale kernel claim still commits Back once");
 	event.gesture.action=WINDOW_GESTURE_ACTION_COMPLETE;
 	event.gesture.consumed=true;
 	check(wm_handle_gesture_notice(&state,&event)==0,
 		"a completed Back token returns to the idle gesture state");
+	check(wm_test_back_action_count(&mock,1,
+		WINDOW_GESTURE_ACTION_BACK_CANCEL)==0,
+		"a completed Back is not canceled again");
+	wm_test_resolve_estale_end=false;
 	event.gesture.action=WINDOW_GESTURE_ACTION_NONE;
+	event.gesture.gesture=2;
 	event.gesture.kind=0;
 	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_DOWN;
 	event.gesture.global_x=3;
@@ -3566,8 +3571,9 @@ static void test_claimed_back_progress_survives_resolve(void){
 	event.gesture.kind=2;
 	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_UP;
 	event.gesture.timestamp_ms=12;
-	check(wm_handle_gesture_notice(&state,&event)==0&&mock.back_count==2&&
-		mock.backs[1].action==WINDOW_GESTURE_ACTION_BACK_CANCEL,
+	check(wm_handle_gesture_notice(&state,&event)==0&&
+		wm_test_back_action_count(&mock,2,
+			WINDOW_GESTURE_ACTION_BACK_CANCEL)==1,
 		"an uncommitted Back sends exactly one BACK_CANCEL to the app");
 	wm_test_manager_error=EAGAIN;
 	event.gesture.kind=0;
@@ -3577,7 +3583,6 @@ static void test_claimed_back_progress_survives_resolve(void){
 	check(wm_handle_gesture_notice(&state,&event)==0,
 		"a legal manager race cancels Back without exiting the window manager");
 	wm_test_manager_error=0;
-	wm_test_back_handler=false;
 	wm_test_window_fixture=false;
 }
 

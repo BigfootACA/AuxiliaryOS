@@ -194,7 +194,6 @@ struct window_client{
 	char title[WINDOW_TITLE_MAX];
 	char application[WINDOW_APPLICATION_ID_MAX];
 	window_gesture_exclusion gesture_exclusions[WINDOW_GESTURE_EXCLUSION_MAX];
-	window_gesture_exclusion gesture_effective_exclusions[WINDOW_GESTURE_EXCLUSION_MAX];
 	size_t gesture_exclusion_count;
 	window_gesture_exclusion gesture_exclusion_effective[WINDOW_GESTURE_EXCLUSION_MAX];
 	size_t gesture_exclusion_effective_count;

@@ -157,7 +157,8 @@ static int wm_gesture_send_back_cancel(
 		!extra->back_wait_revision||!extra->back_wait_edge||
 		!state->manager.manager_claimed)return 0;
 	if(gui_window_client_manager_back(
-		&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+		&state->manager,extra->back_wait_window?:extra->back_id,
+		extra->back_wait_gesture,extra->back_wait_revision,
 		WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
 	)<0){
 		error=errno;
@@ -293,7 +294,7 @@ int wm_gesture_apply_config(wm_state*state){
 
 int wm_gesture_apply_regions(wm_state*state){
 	wm_gesture_rect regions[4];
-	uint32_t edge,bottom;
+	uint32_t edge,bottom,top;
 	if(!state){errno=EINVAL;return -1;}
 	if(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)
 		return gui_window_client_manager_gesture_regions(&state->manager,NULL,0,false);
@@ -314,7 +315,7 @@ int wm_gesture_apply_regions(wm_state*state){
 	regions[2]=(wm_gesture_rect){.x=(int64_t)(state->output_width-edge),.y=0,
 		.width=edge,.height=state->output_height-bottom};
 	regions[3]=(wm_gesture_rect){.x=0,.y=0,.width=state->output_width,
-		.height=edge};
+		.height=top};
 	return gui_window_client_manager_gesture_regions(
 		&state->manager,regions,4,false
 	);
@@ -602,8 +603,6 @@ int wm_gesture_split_windows(wm_state*state){
 	half=state->output_width/2U; height=state->output_height-state->status_h-bottom;
 	if(half<160U||height<160U)return 0;
 	ids[0]=focused.id; ids[1]=candidate.id;
-	confirm=extra->layout_pending==1U&&extra->layout_pending_ids[0]==ids[0]&&
-		extra->layout_pending_ids[1]==ids[1];
 	borders[0]=focused.border_width; borders[1]=candidate.border_width;
 	saved[0]=(wm_frame_geometry){focused.x,focused.y,focused.width,focused.height};
 	saved[1]=(wm_frame_geometry){candidate.x,candidate.y,candidate.width,candidate.height};
@@ -708,6 +707,7 @@ static int wm_gesture_back(
 ){
 	wm_gesture_extra*extra=wm_gesture_extra_get(state,true);
 	uint32_t id=event->window_id;
+	int error;
 	if(!extra)return -1;
 	if(result->action==WM_GESTURE_BACK_BEGIN&&
 		extra->back_wait_gesture&&extra->back_wait_gesture!=result->gesture){
@@ -783,8 +783,8 @@ static int wm_gesture_back(
 			(uint8_t)(extra->back_opacity-drop);
 		if(wm_manager_set_opacity(state,id,opacity)<0)return wm_gesture_race(state);
 	}
-	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_wait_gesture&&
-		gui_window_client_manager_back(
+	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_wait_gesture){
+		error=gui_window_client_manager_back(
 			&state->manager,extra->back_wait_window?:id,
 			extra->back_wait_gesture,extra->back_wait_revision,
 			WINDOW_GESTURE_ACTION_BACK_PROGRESS,result->progress_milli,
@@ -983,11 +983,12 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 			if(gui_window_client_manager_resolve_gesture(
 			&state->manager,event->gesture.gesture,true
 			)<0){
-				if(errno==ESTALE||errno==EPERM){
+				if(errno!=EALREADY&&!(errno==ESTALE&&
+					event->gesture.kind==WM_GESTURE_NOTICE_END)){
+					if(!wm_gesture_recoverable_error(errno))return -1;
 					wm_gesture_abort(state);
 					return 0;
 				}
-				if(errno!=EALREADY)return -1;
 			}
 	return wm_gesture_dispatch(state,&touch,&result);
 }

@@ -675,17 +675,22 @@ bool window_client_queue_event_data_checked(
 		return false;
 	}
 	event.serial=++client->next_serial;
-	/* RESET is the terminal fence for a passed candidate.  It must survive a
-	 * full manager queue, otherwise the manager could consume replayed input.
-	 * Keep already queued manager/border/commit events ahead of that fence. */
+	/*
+	 * RESET fences passed input from replay. Keep it queued behind existing
+	 * manager and border events.
+	 */
 	if(source->type==WINDOW_EVENT_GESTURE&&
 		source->gesture.kind==WINDOW_SEAT_GESTURE_RESET){
-		client->event_tail=client->event_count=0;
-		client->event_overflow=false;
-		client->events[0]=event;
-		client->event_count=1;
-		window_client_schedule_events_locked(client);
+		window_client_drop_reset_victim(client);
+		if(client->event_overflow){
+			event.flags|=WINDOW_EVENT_OVERFLOW;
+			client->event_overflow=false;
+		}
+		index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
+		client->events[index]=event;
+		client->event_count++;
 		spinlock_unlock(&client->event_lock);
+		window_client_schedule_events_locked(client);
 		return true;
 	}
 	if(client->event_count){

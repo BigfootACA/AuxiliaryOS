@@ -900,7 +900,6 @@ int window_method_set_gesture_exclusion(window_request*request){
 			rect->height>info.config.height-(uint64_t)rect->y)RET(EINVAL);
 	}
 	memset(client->gesture_exclusions,0,sizeof(client->gesture_exclusions));
-	memset(client->gesture_effective_exclusions,0,sizeof(client->gesture_effective_exclusions));
 	if(length)memcpy(client->gesture_exclusions,blob,length);
 	client->gesture_exclusion_count=count;
 	window_client_update_effective(client,&info);

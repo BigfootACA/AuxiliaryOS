@@ -596,45 +596,6 @@ int gui_wm_client_navigation_state(
 	return 0;
 }
 
-int gui_wm_client_navigation_state(
-	const char*path,gui_wm_navigation_state*state
-){
-	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
-	int64_t schema,epoch,revision,action,window;
-	int64_t mode,changes;
-	const char*mode_name;
-	size_t mode_length;
-	int bus;
-	if(!state){errno=EINVAL;return -1;}
-	*state=(gui_wm_navigation_state){0};
-	if((bus=gui_bus())<0)return -1;
-	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"NavigationState",&result)<0)return -1;
-	if(!wm_number(result.value,"schema",0,UINT32_MAX,&schema)||
-		!wm_number(result.value,"epoch",0,INT64_MAX,&epoch)||
-		!wm_number(result.value,"revision",0,INT64_MAX,&revision)||
-		!wm_number(result.value,"action",0,UINT32_MAX,&action)||
-		!wm_number(result.value,"window",0,UINT32_MAX,&window)||
-		!wm_number(result.value,"changes",0,UINT32_MAX,&changes)||
-		!(mode_name=ipcbus_view_string(ipcbus_view_get(result.value,"mode"),&mode_length))||
-		!wm_flag(result.value,"immersive",&state->immersive)||
-		!wm_flag(result.value,"handleVisible",&state->handle_visible)||
-		!wm_flag(result.value,"backHandler",&state->back_handler)){
-		wm_release(&result);errno=EPROTO;return -1;
-	}
-	wm_release(&result);
-	state->schema=(uint32_t)schema;
-	state->epoch=(uint64_t)epoch;
-	state->revision=(uint64_t)revision;
-	state->action=(uint32_t)action;
-	state->window_id=(uint32_t)window;
-	state->changes=(uint32_t)changes;
-	if(mode_length==7&&!memcmp(mode_name,"buttons",7))mode=WINDOW_NAVIGATION_MODE_BUTTONS;
-	else if(mode_length==8&&!memcmp(mode_name,"gestures",8))mode=WINDOW_NAVIGATION_MODE_GESTURES;
-	else {errno=EPROTO;return -1;}
-	state->mode=(uint32_t)mode;
-	return 0;
-}
-
 int gui_wm_client_set_workarea(
 	const char*path,uint32_t window_id,uint32_t top,uint32_t bottom
 ){
