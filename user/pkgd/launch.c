@@ -119,14 +119,17 @@ static void remove_legacy_nodes(mxml_node_t*parent){
 	}
 }
 static int convert_layout(const char*source,char**output,size_t*length,package_ui*ui){
-	mxml_node_t*tree,*root,*view,*node;char*text;size_t count=0,capacity=0;
+	mxml_node_t*tree,*root,*view,*node,*next;char*text;size_t count=0,capacity=0;
 	if(!(tree=mxmlLoadString(NULL,source,MXML_OPAQUE_CALLBACK)))return -1;
 	root=mxmlFindElement(tree,tree,"SimpleInitGUI",NULL,NULL,MXML_DESCEND_FIRST);if(!root){mxmlDelete(tree);return -1;}
 	collect_scripts(root,ui,&count,&capacity);
 	mxmlSetElement(root,"component");
 	mxmlElementDeleteAttr(root,"compatible");
 	view=mxmlNewElement(root,"view");mxmlElementSetAttr(view,"extends","lv_obj");mxmlElementSetAttr(view,"name","root");
-	for(node=mxmlGetFirstChild(root);node;node=mxmlGetNextSibling(node))if(node!=view)mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+	for(node=mxmlGetFirstChild(root);node;node=next){
+		next=mxmlGetNextSibling(node);
+		if(node!=view)mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+	}
 	remove_legacy_nodes(view);
 	convert_events(view);
 	text=mxmlSaveAllocString(tree,NULL);mxmlDelete(tree);if(!text)return -1;*output=text;*length=strlen(text);return 0;
