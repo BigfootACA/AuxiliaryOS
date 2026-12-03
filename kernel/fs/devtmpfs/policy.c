@@ -30,7 +30,7 @@ static const devfs_policy_rule default_rules[]={
 	{"/dev/random",0666,0,0,"misc","random_device_t",true,false,false},
 	{"/dev/urandom",0666,0,0,"misc","random_device_t",true,false,false},
 	{"/dev/fuse",0666,0,0,"fuse","fuse_device_t",true,false,false},
-	{"/dev/input/event*",0660,0,DEVICE_GID_INPUT,"input","input_device_t",true,false,true},
+	{"/dev/input/event*",0,0,DEVICE_GID_INPUT,"input","input_device_t",false,false,true},
 	{"/dev/hidraw*",0600,0,0,"hidraw","hidraw_device_t",true,false,false},
 	{"/dev/block/*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
 	{"/dev/vd*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
