@@ -12,6 +12,7 @@
 #include<sys/stat.h>
 #include<sys/socket.h>
 #include<sys/param.h>
+#include<sys/capability.h>
 #include<cJSON.h>
 
 void logd_put_int(ipcbus_writer*w,const char*key,int64_t value){
@@ -122,7 +123,7 @@ static int on_read(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque){
 	uint64_t end,oldest=d->next,present=0;
 	ipcbus_writer w;
 	(void)bus;
-	if(m->uid)return answer(call,-EACCES);
+	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
 	if(number(m->value,"cursor",&cursor,0,INT64_MAX)<0||number(m->value,"epoch",&epoch,0,INT64_MAX)<0||
 		number(m->value,"level",&level,0,AUX_LOG_VERBOSE)<0||number(m->value,"pid",&pid,-1,INT_MAX)<0||
 		number(m->value,"since",&since,0,INT64_MAX)<0||number(m->value,"until",&until,0,INT64_MAX)<0)
@@ -175,7 +176,7 @@ static int on_clear(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque)
 	logd*d=opaque;
 	int64_t buffers=7;
 	(void)bus;
-	if(m->uid)return answer(call,-EACCES);
+	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
 	if(number(m->value,"buffers",&buffers,1,7)<0)return answer(call,-EINVAL);
 	for(unsigned i=0;i<LOGD_RECORDS;i++){
 		logd_slot*s=&d->ring[i];
@@ -201,7 +202,7 @@ static int on_stream(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque
 	logd_pipe*p;
 	ipcbus_writer w;
 	(void)bus;
-	if(m->uid||m->tgid!=1)return answer(call,-EACCES);
+	if(!ipcbus_peer_capable(m,CAP_SYSLOG)||m->tgid!=1)return answer(call,-EACCES);
 	if(!unit||!unit[0]||!stream||(strcmp(stream,"stdout")&&strcmp(stream,"stderr"))||
 		number(m->value,"level",&level,0,AUX_LOG_VERBOSE)<0)return answer(call,-EINVAL);
 	if(!(p=calloc(1,sizeof(*p))))return answer(call,-ENOMEM);
@@ -241,7 +242,7 @@ static int on_level(int bus,int prop,ipcbus_call*call,const ipcbus_message*m,voi
 	int64_t level;
 	(void)bus;(void)prop;
 	if(!call)return 0;
-	if(m->uid)return answer(call,-EACCES);
+	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
 	if(!ipcbus_view_int(m->value,&level)||level< -1||level>AUX_LOG_VERBOSE)return answer(call,-EINVAL);
 	if(ipcbus_property_set_view(prop,m->value)<0)return answer(call,-errno);
 	*(int*)opaque=(int)level;
@@ -266,12 +267,14 @@ int logd_open(logd*d){
 	if(logd_boot(d)<0)return -1;
 	if((d->bus=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0||
 		(d->writes=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0)return -1;
-	if(ipcbus_set_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0700)<0||
+	if(ipcbus_set_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0600)<0||
 		ipcbus_set_mode(d->writes,0111)<0)return -1;
-	if((d->channel=ipcbus_create_channel(d->bus,AUX_LOG_PATH,"Follow"))<0||
+	d->channel=ipcbus_create_channel(d->bus,AUX_LOG_PATH,"Follow");
+	if(d->channel<0||ipcbus_set_mode(d->bus,0700)<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Read",on_read,d)<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Clear",on_clear,d)<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"OpenStream",on_stream,d)<0||
+		ipcbus_set_mode(d->bus,0600)<0||
 		property(d,"Level",d->level,IPCBUS_PROP_REVIEW,&d->level)<0||
 		property(d,"ConsoleLevel",d->console_level,IPCBUS_PROP_REVIEW,&d->console_level)<0||
 		property(d,"Capacity",LOGD_RECORDS,IPCBUS_PROP_READONLY,NULL)<0||

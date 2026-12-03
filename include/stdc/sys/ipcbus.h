@@ -190,6 +190,8 @@ struct ipcbus_msg_hdr{
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
 	char role_unit[64];
+	// the sender's effective capabilities, captured at send time
+	uint64_t caps;
 };
 
 struct ipcbus_recv_ent{

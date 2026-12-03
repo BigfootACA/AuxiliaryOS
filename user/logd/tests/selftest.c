@@ -13,9 +13,14 @@
 #include<sys/socket.h>
 #include<sys/un.h>
 #include<sys/prctl.h>
+#include<sys/capability.h>
 #include<poll.h>
 #include<cJSON.h>
 #include"../logcat.h"
+
+#ifndef CAP_SYSLOG
+#define CAP_SYSLOG 34
+#endif
 
 extern void logd_test_unix(void(*check)(bool,const char*));
 extern void logd_test_fair_writers(void(*check)(bool,const char*));
@@ -91,6 +96,15 @@ static int write_log(int b,const char*tag,int level,const char*text){
 	int r=call(b,AUX_LOG_PATH,"Write",v);
 	ipcbus_value_free(v);
 	return r;
+}
+
+static bool drop_effective_cap(unsigned cap){
+	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(capget(&header,caps)<0||cap>=64)return false;
+	if(cap<32)caps[0].effective&=~(1U<<cap);
+	else caps[1].effective&=~(1U<<(cap-32));
+	return capset(&header,caps)==0;
 }
 
 typedef struct collected{
@@ -278,6 +292,23 @@ static __attribute__((noinline)) void test_credentials(void){
 	int status=0;
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"unprivileged clients can write but cannot read, clear or attach");
+	child=fork();
+	if(!child){
+		int b;
+		ipcbus_value*level;
+		if(!drop_effective_cap(CAP_SYSLOG)||(b=ipcbus_create())<0)_exit(6);
+		if(call(b,AUX_LOG_PATH,"Read",NULL)!=-EACCES||
+			call(b,AUX_LOG_PATH,"Clear",NULL)!=-EACCES||
+			call(b,AUX_LOG_PATH,"OpenStream",NULL)!=-EACCES)_exit(7);
+		level=ipcbus_value_int(-1);
+		if(ipcbus_write_property(b,AUX_LOG_PATH,"Level",level)>=0||errno!=EACCES)_exit(8);
+		if(ipcbus_write_property(b,AUX_LOG_PATH,"ConsoleLevel",level)>=0||errno!=EACCES)_exit(9);
+		ipcbus_value_free(level);
+		ipcbus_destroy(b);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"root without CAP_SYSLOG cannot read, clear or attach");
 	static collected c;
 	c=find("unprivileged");
 	check(c.count==1&&c.first.pid==child&&c.first.uid==1000&&!strcmp(c.first.source,"client"),

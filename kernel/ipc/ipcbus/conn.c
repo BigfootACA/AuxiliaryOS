@@ -242,6 +242,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.gid=msg->who.gid;
 	hdr.role=msg->who.role;
 	strlcpy(hdr.role_unit,msg->who.role_unit,sizeof(hdr.role_unit));
+	hdr.caps=msg->who.caps;
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
 	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);

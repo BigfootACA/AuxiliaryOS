@@ -522,6 +522,11 @@ void ipcbus_set_timeout(int bus,int timeout_ms){
 	if(lib)lib->timeout_ms=timeout_ms?(timeout_ms<0?0:timeout_ms):IPCBUS_DEFAULT_TIMEOUT_MS;
 }
 
+int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap){
+	if(!message||cap>=64)return 0;
+	return (message->caps&(UINT64_C(1)<<cap))!=0;
+}
+
 int ipcbus_set_mode(int bus,int mode){
 	ipcbus_lib*lib=find_bus(bus);
 	if(!lib)return -1;
@@ -1434,6 +1439,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->uid=h->uid;
 	msg->gid=h->gid;
 	msg->role=h->role;
+	msg->caps=h->caps;
 	msg->flags=h->flags;
 	msg->call_id=h->call_id;
 	if(h->name_len){

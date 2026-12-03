@@ -149,6 +149,8 @@ typedef struct ipcbus_sender{
 	// effective ids
 	uint32_t uid;
 	uint32_t gid;
+	// effective capabilities captured at send time
+	uint64_t caps;
 	// the bus it came from, 0 for the kernel
 	uint64_t bus;
 }ipcbus_sender;

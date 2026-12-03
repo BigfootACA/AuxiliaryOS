@@ -71,6 +71,8 @@ typedef struct ipcbus_message{
 	gid_t gid;
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
+	// the sender's effective capabilities, captured at send time
+	uint64_t caps;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
 	// CALL and REPLY: the call's id on the bus that serves it, by which a monitor pairs the two
@@ -294,6 +296,9 @@ extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*na
 	ipcbus_writer*w,int timeout_ms,ipcbus_done_cb cb,void*userdata);
 // for later asynchronous calls on this bus, as ipcbus_result.timeout_ms
 extern void ipcbus_set_timeout(int bus,int timeout_ms);
+
+// True when the message's send-time effective capability includes cap.
+extern int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap);
 
 /*
  * A property owned by this bus, holding value to begin with (NULL for a
