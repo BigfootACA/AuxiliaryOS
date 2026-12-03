@@ -361,6 +361,8 @@ typedef struct qcom_dsi{
 	bool transfer_poll_reported;
 	bool video_fifo_reported;
 	uint32_t video_fifo_status;
+	/* Non-zero only for a bounded refresh transaction transfer. */
+	uint64_t command_deadline_ns;
 }qcom_dsi;
 
 extern const display_mipi_dsi_host_ops qcom_dsi_host_ops;
@@ -392,6 +394,7 @@ extern unsigned dsi_format_bpp(uint32_t format);
 extern unsigned dsi_video_format(uint32_t format);
 extern unsigned dsi_command_format(uint32_t format);
 extern bool dsi_wide_bus_enabled(const qcom_dsi *d);
+extern uint32_t dsi_timing_hdisplay(const qcom_dsi *d, const display_timing *mode);
 extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
 extern void dsi_output_kick(qcom_dsi*d);
@@ -435,6 +438,7 @@ extern int dsi_preflight_adoption(qcom_dsi *d, qcom_dsi *peer, const display_tim
 extern bool dsi_preserve_video(const qcom_dsi *d);
 extern int dsi_bridge_stop(qcom_dsi *d);
 extern int dsi_bridge_cleanup(qcom_dsi *d);
+extern int qcom_dsi_refresh_init(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);
 extern void dsi_reprogram_controller(qcom_dsi*d);
 extern bool dsi_irq_handler(unsigned irq,void*arg);

@@ -54,6 +54,8 @@ extern void display_frame_cancel(display_frame_listener*listener,uint64_t cookie
 extern int display_frame_get(device*dev,display_frame_state*state);
 /* Publish the output-specific panel/backlight power state without touching scanout. */
 extern int display_frame_power_set(device*dev,bool on);
+/* Notify present clients that the active output rate changed at a safe boundary. */
+extern void display_frame_rate_changed(device*dev,uint32_t rate_millihz);
 /* IRQ-safe; a timing pulse and completed consumption are separate inputs. */
 extern void display_frame_tick(device*dev,display_frame_source source,uint64_t timestamp_ns);
 extern void display_frame_done(device*dev,uint64_t timestamp_ns,int error);

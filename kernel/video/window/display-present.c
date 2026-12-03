@@ -5,12 +5,18 @@
 #include<kernel/video/window-present.h>
 
 bool window_display_manager(device*dev,uint64_t bus){
+	uint64_t epoch;
+	return window_display_manager_token(dev,bus,&epoch);
+}
+
+bool window_display_manager_token(device*dev,uint64_t bus,uint64_t*epoch){
 	window_device*output=window_device_acquire_display(dev);
 	if(!output)return false;
 	uintn_t flags=spinlock_lock_irqsave(&output->clients_lock);
 	window_client*manager=output->manager;
 	bool allowed=manager&&manager->bus==bus&&manager->manager&&manager->listed&&
 		!manager->closing&&!manager->closed;
+	if(epoch)*epoch=allowed?output->manager_epoch:0;
 	spinlock_unlock_irqrestore(&output->clients_lock,flags);
 	window_device_release_output(output);
 	return allowed;

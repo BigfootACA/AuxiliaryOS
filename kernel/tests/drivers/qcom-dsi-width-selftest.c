@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-dsi-width-test"
 #include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include "../../drivers/interaction/display/core/display/frame-private.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/task/task-api.h>
 #include <stdio.h>
 
 enum width_clock_id { WIDTH_BYTE, WIDTH_PIXEL, WIDTH_INTF, WIDTH_SRC, WIDTH_ESC, WIDTH_CLOCKS };
@@ -485,6 +487,140 @@ static void width_piano(struct width_fixture *f)
 	check(rates, "piano link clocks run each lane at 1.1975 Gbps");
 }
 
+struct rollback_fixture {
+	qcom_dsi *dsi;
+	completion sent;
+	uint32_t total;
+	unsigned int status_reads;
+};
+
+static int rollback_modes(device *dev, display_refresh_modes *modes)
+{
+	static const uint8_t commands[][8] = {
+		{ 0x05, 0, 0, 0, 0, 0, 1, 0x60 },
+		{ 0x05, 0, 0, 0, 0, 0, 1, 0x61 },
+	};
+	qcom_dsi *d = container_of(dev->data, qcom_dsi, output);
+
+	memset(modes, 0, sizeof(*modes));
+	modes->count = modes->rate_count = 2;
+	modes->rates[0] = 60000;
+	/* Both rates accept the test TE cadence, isolating the totals check. */
+	modes->rates[1] = 61000;
+	for (unsigned int i = 0; i < 2; i++) {
+		modes->modes[i].timing = d->timing;
+		modes->modes[i].timing.htotal += i * 40U;
+		modes->modes[i].timing.vtotal += i * 30U;
+		modes->modes[i].refresh_millihz = modes->rates[i];
+		modes->modes[i].command.data = commands[i];
+		modes->modes[i].command.length = sizeof(commands[i]);
+	}
+	return 0;
+}
+
+static int rollback_transfer(display_mipi_dsi_host *host, uint8_t channel,
+	uint8_t type, const void *tx, size_t tx_len, void *rx, size_t rx_len, uint32_t flags)
+{
+	struct rollback_fixture *f = host->private;
+	const uint8_t *cmd = tx;
+
+	(void)channel;
+	(void)flags;
+	if (tx_len != 1)
+		return -EINVAL;
+	if (type == MIPI_DSI_DCS_READ && *cmd == 0x0a && rx_len == 1) {
+		*(uint8_t *)rx = BIT(2);
+		f->status_reads++;
+		return 1;
+	}
+	if (type != 0x05 || *cmd != 0x60 || rx_len)
+		return -EINVAL;
+	dsi_write(f->dsi, DSI_TOTAL, f->total);
+	f->dsi->transfer_sequence++;
+	complete(&f->sent);
+	return 1;
+}
+
+static int rollback_te(void *arg)
+{
+	struct rollback_fixture *f = arg;
+	int r = wait_for_completion_timeout(&f->sent, 500);
+	uint64_t timestamp = display_frame_now_ns();
+
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < 6; i++) {
+		task_msleep(20);
+		timestamp += 16666666;
+		display_frame_tick(f->dsi->dev, DISPLAY_FRAME_TE, timestamp);
+	}
+	return 0;
+}
+
+static void width_rate_rollback(struct width_fixture *f)
+{
+	static const display_ops display_ops = { .get_refresh_modes = rollback_modes };
+	static display_driver driver = {
+		.driver = { .type = DRIVER_DISPLAY },
+		.ops = &display_ops,
+	};
+	static const display_mipi_dsi_host_ops host_ops = { .transfer_flags = rollback_transfer };
+	display_mode mode = { .refresh_millihz = 60000 };
+	qcom_dsi *d = &f->host;
+	struct rollback_fixture rollback = { .dsi = d };
+	display_rate_transaction t = {
+		.previous_rate_millihz = 60000, .target_rate_millihz = 61000,
+	};
+	const display_rate_ops *ops = NULL;
+	int r;
+
+	width_configure(f, 8, true);
+	d->dsc = NULL;
+	d->bonded = true;
+	d->downstream_te_external = true;
+	d->host.ops = &host_ops;
+	d->host.private = &rollback;
+	d->output_initialized = true;
+	d->output.registered = true;
+	d->output.display = (display_device){ .registered = true, .dev = &f->dev,
+		.modes = &mode, .mode_count = 1 };
+	f->dev.data = &d->output;
+	f->dev.driver = &driver.driver;
+	spinlock_init(&d->irq_lock);
+	mutex_init(&d->output.commit_lock, "dsi-rollback");
+	atomic_set(&d->output.references, 1);
+	completion_init(&rollback.sent, "dsi-rollback-sent");
+	r = display_frame_init(&d->output.display);
+	if (!r)
+		r = qcom_dsi_refresh_init(d);
+	if (!r) {
+		ops = d->output.rate_ops;
+		r = ops->prepare(&d->output, &t);
+	}
+	check(!r, "DSI rollback prepares distinct video modes");
+	if (!r) {
+		int result, joined, te_result = EIO;
+		task *te;
+
+		rollback.total = (1124U << 16) | 1099U;
+		te = task_create_kernel_ex("dsi-rollback-te", rollback_te, &rollback,
+			TASK_PRIORITY_DEFAULT, false);
+		result = te ? task_start(te) : ENOMEM;
+		if (!result)
+			result = ops->rollback(&d->output, &t, display_frame_now_ns() + 1000000000);
+		joined = te ? task_join(te, &te_result) : ENOMEM;
+		log_debug("DSI rollback result=%d status reads=%u", result, rollback.status_reads);
+		check(!result && !joined && !te_result && rollback.status_reads == 1 &&
+			t.target_rate_millihz == 61000, "DSI rollback verifies the restored video totals");
+		ops->release(&d->output, &t);
+	}
+	display_frame_destroy(&d->output.display);
+	free(d->output.rate_modes);
+	f->dev.data = NULL;
+	f->dev.driver = NULL;
+	d->host = (display_mipi_dsi_host){0};
+}
+
 static int qcom_dsi_width_selftest(void)
 {
 	struct width_fixture *f;
@@ -498,6 +634,7 @@ static int qcom_dsi_width_selftest(void)
 	passed = failed = 0;
 	r = width_clocks_init(f);
 	if (!r) {
+		width_rate_rollback(f);
 		width_matrix(f);
 		width_command_transfer(f);
 		width_clock_lane(f);

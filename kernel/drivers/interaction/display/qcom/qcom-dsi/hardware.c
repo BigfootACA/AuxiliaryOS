@@ -292,31 +292,30 @@ static void dsi_program_compression(qcom_dsi*d){
 	}
 }
 
+uint32_t dsi_timing_hdisplay(const qcom_dsi *d, const display_timing *mode)
+{
+	uint32_t bits_per_clock = 24U;
+	uint32_t bytes;
+
+	if (!d->dsc)
+		return mode->hdisplay / (d->bonded ? 2U : 1U);
+	bytes = d->dsc->slice_chunk_size * d->dsc->slice_count;
+	if (dsi_wide_bus_enabled(d))
+		bits_per_clock = d->mode_flags & MIPI_DSI_MODE_VIDEO ?
+			d->dsc->bits_per_component * 3U : 48U;
+	return (bytes * 8U + bits_per_clock - 1U) / bits_per_clock;
+}
+
 static void dsi_program_timing(qcom_dsi*d,const display_timing*m){
 	uint32_t divider=d->bonded?2U:1U;
-	uint32_t htotal=m->htotal/divider;
-	uint32_t hdisplay=m->hdisplay/divider;
+	uint32_t hdisplay = dsi_timing_hdisplay(d, m);
+	uint32_t htotal = m->htotal / divider - m->hdisplay / divider + hdisplay;
 	uint32_t hs_end=(m->hsync_end-m->hsync_start)/divider;
 	uint32_t vs_end=m->vsync_end-m->vsync_start;
 	uint32_t ha_start=(m->htotal-m->hsync_start)/divider;
 	uint32_t ha_end=ha_start+hdisplay;
 	uint32_t va_start=m->vtotal-m->vsync_start;
 	uint32_t va_end=va_start+m->vdisplay;
-	if(d->dsc){
-		uint32_t bits_per_clock = 24U;
-		uint32_t bytes=d->dsc->slice_chunk_size*d->dsc->slice_count;
-
-		if (dsi_wide_bus_enabled(d)) {
-			if (d->mode_flags & MIPI_DSI_MODE_VIDEO)
-				bits_per_clock = d->dsc->bits_per_component * 3U;
-			else
-				bits_per_clock = 48U;
-		}
-		htotal-=hdisplay;
-		hdisplay=(bytes*8U+bits_per_clock-1U)/bits_per_clock;
-		htotal+=hdisplay;
-		ha_end=ha_start+hdisplay;
-	}
 	dsi_program_compression(d);
 	dsi_write(d,DSI_HS_TIMER_CTRL,DSI_HS_TIMER_DEFAULT);
 	if(d->mode_flags&MIPI_DSI_MODE_VIDEO){

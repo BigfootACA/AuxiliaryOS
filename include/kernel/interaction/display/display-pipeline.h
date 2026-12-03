@@ -7,6 +7,7 @@
 
 #define DISPLAY_PIPELINE_LEGACY_ROUTE_BITS 32U
 #define DISPLAY_PIPELINE_MAX_PLANES 8
+#define DISPLAY_RATE_DEFAULT_TIMEOUT_NS 100000000ULL
 
 #define DISPLAY_TIMING_PHSYNC BIT(0)
 #define DISPLAY_TIMING_NHSYNC BIT(1)
@@ -32,6 +33,10 @@ typedef struct display_encoder_ops display_encoder_ops;
 typedef struct display_connector_ops display_connector_ops;
 typedef struct display_bridge_ops display_bridge_ops;
 typedef struct display_output_info display_output_info;
+typedef enum display_rate_safe_boundary display_rate_safe_boundary;
+typedef struct display_rate_transaction display_rate_transaction;
+typedef struct display_rate_ops display_rate_ops;
+typedef enum display_rate_transaction_state display_rate_transaction_state;
 
 typedef enum display_connector_type{
 	DISPLAY_CONNECTOR_UNKNOWN,
@@ -206,6 +211,68 @@ struct display_connector{
 	void*private;
 };
 
+enum display_rate_transaction_state{
+	DISPLAY_RATE_TRANSACTION_EMPTY,
+	DISPLAY_RATE_TRANSACTION_PREPARED,
+	DISPLAY_RATE_TRANSACTION_NO_CHANGE,
+	DISPLAY_RATE_TRANSACTION_COMMITTED,
+	DISPLAY_RATE_TRANSACTION_FAILED,
+	DISPLAY_RATE_TRANSACTION_ABORTED,
+};
+
+enum display_rate_safe_boundary{
+	DISPLAY_RATE_BOUNDARY_TE,
+	DISPLAY_RATE_BOUNDARY_VBLANK,
+};
+
+struct display_rate_transaction{
+	display_output*output;
+	uint64_t generation;
+	uint64_t rate_id;
+	uint64_t owner_bus,owner_epoch;
+	uint32_t previous_rate_millihz,target_rate_millihz;
+	display_rate_safe_boundary boundary;
+	int error,rollback_error;
+	void*private;
+	uint64_t deadline_ns,timeout_ns;
+	display_rate_transaction_state state;
+	bool prepared,committed,rolled_back,no_change,rollback_attempted;
+	/* A live transaction pins the output against unregister/deinit. */
+	bool held_reference,released,started;
+	/* Set while an owned backend operation is completing outside the lock. */
+	void *owner;
+	volatile bool *cancel_requested;
+	bool operation_pending,discarded;
+};
+
+struct display_rate_ops{
+	/* Check capabilities without changing clocks, links or panel state. */
+	int(*check)(display_output*output,uint32_t current_rate_millihz,
+		uint32_t target_rate_millihz);
+	/* Prepare resources while the output commit lock is held. */
+	int(*prepare)(display_output*output,display_rate_transaction*transaction);
+	/* Start a non-blocking latch operation at transaction->boundary. */
+	int(*commit_at_boundary)(display_output*output,
+		display_rate_transaction*transaction);
+	/* Wait until deadline_ns; this callback must return by that deadline. */
+	int(*wait)(display_output*output,display_rate_transaction*transaction,
+		uint64_t deadline_ns);
+	/* Cancel a started latch operation before rollback; it is bounded too. */
+	int(*cancel)(display_output*output,display_rate_transaction*transaction,
+		uint64_t deadline_ns);
+	/* Restore the previous rate before deadline_ns after a failed transaction. */
+	int(*rollback)(display_output*output,display_rate_transaction*transaction,
+		uint64_t deadline_ns);
+	/* Release resources that never started a latch. */
+	void(*discard)(display_output*output,display_rate_transaction*transaction);
+	void(*release)(display_output*output,display_rate_transaction*transaction);
+	/* Optional selftest barriers; hardware backends leave these NULL. */
+	void(*collect_window)(display_output*output,
+		display_rate_transaction*transaction);
+	void(*abort_window)(display_output*output,
+		display_rate_transaction*transaction);
+};
+
 struct display_bridge{
 	display_pipeline*pipeline;
 	device*dev;
@@ -293,6 +360,21 @@ struct display_output{
 	bool link_updating;
 	bool active;
 	bool hardware_composed;
+	uint32_t rate_millihz;
+	const display_rate_ops*rate_ops;
+	void*rate_private;
+	struct display_refresh_modes*rate_modes;
+	/* Private owner for one asynchronous rate transaction. */
+	void *rate_operation;
+	uint64_t rate_id_next,rate_id;
+	uint64_t rate_owner_bus,rate_owner_epoch;
+	uint32_t requested_rate_millihz;
+	int rate_error;
+	bool rate_request_pending;
+	bool rate_owner_cancel;
+	char rate_status[8];
+	/* Teardown handoff is pending before recovery callbacks claim the lock. */
+	volatile bool rate_recovery_pending;
 	bool route_owned;
 	bool owns_modes;
 };
@@ -355,6 +437,26 @@ extern int display_output_update_link(display_output *output,
 /* Rebuild modes and clients from the current connector after stopping scanout. */
 extern int display_output_refresh_link(display_output *output,
 				      int (*update)(void *private), void *private);
+extern int display_output_rate_get(display_output *output,uint32_t*rate_millihz,
+		uint64_t*generation);
+/* Install the validated sink/controller/link intersection for this output. */
+extern int display_output_rate_set_capabilities(display_output *output,
+		const struct display_refresh_modes *modes);
+extern int display_output_rate_begin(display_output *output,uint64_t generation,
+		uint32_t target_rate_millihz,display_rate_safe_boundary boundary,
+		display_rate_transaction*transaction);
+extern int display_output_rate_commit(display_output *output,
+		display_rate_transaction*transaction);
+extern int display_output_rate_abort(display_output *output,
+		display_rate_transaction*transaction);
+extern int display_pipeline_request_rate(device *dev,uint64_t owner_bus,
+	uint64_t owner_epoch,uint64_t generation,uint32_t target_rate_millihz,
+	display_rate_safe_boundary boundary,uint64_t *rate_id,
+	uint64_t *accepted_generation);
+extern int display_pipeline_rate_state(device *dev,uint64_t *rate_id,
+	uint32_t *requested_rate_millihz,const char **status,int *error);
+extern void display_pipeline_rate_abort_owner(device *dev,uint64_t owner_bus,
+	uint64_t owner_epoch);
 extern int display_bridge_attach(
 	display_encoder*encoder,display_bridge*bridge
 );

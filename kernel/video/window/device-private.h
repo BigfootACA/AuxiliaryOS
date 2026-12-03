@@ -48,6 +48,7 @@ struct window_device{
 	window_client*retired;
 	delayed_work retired_reap_work;
 	window_client*manager;
+	uint64_t manager_epoch;
 	window_client*accessibility_owner;
 	window_client*clipboard_owner;
 	void*clipboard_data;

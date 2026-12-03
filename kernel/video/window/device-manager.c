@@ -261,6 +261,7 @@ int window_method_manager_claim(window_request*request){
 		windowdev->manager=client,client->manager=true;
 		windowdev->gesture_generation++;
 		if(!windowdev->gesture_generation)windowdev->gesture_generation++;
+		if(++windowdev->manager_epoch==0)windowdev->manager_epoch=1;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
@@ -278,6 +279,7 @@ int window_method_manager_claim(window_request*request){
 			.identity=NULL,.generation=windowdev->gesture_generation,
 		};
 		revoke_owner=true;
+		if(++windowdev->manager_epoch==0)windowdev->manager_epoch=1;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r){
@@ -306,6 +308,7 @@ int window_method_manager_release(window_request*request){
 		revoke=(window_seat_gesture_owner){
 			.identity=NULL,.generation=windowdev->gesture_generation,
 		};
+		if(++windowdev->manager_epoch==0)windowdev->manager_epoch=1;
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);

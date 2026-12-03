@@ -9,13 +9,60 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include"output-private.h"
 #include"../core/bridge-chain.h"
 #include<kernel/core/log.h>
 #include<kernel/interaction/display/display-handoff.h>
+#include<kernel/video/window-present.h>
+#include<kernel/task/task-api.h>
 
 #define DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY 16U
+
+typedef struct display_rate_operation display_rate_operation;
+
+struct display_rate_operation{
+	display_output*output;
+	display_rate_transaction transaction;
+	completion done;
+	atomic_t references;
+	task*worker;
+	volatile bool cancel_requested;
+	volatile bool teardown;
+	volatile bool recovery_pending;
+	volatile bool finished;
+};
+
+static uint64_t display_output_rate_deadline(uint64_t timeout_ns);
+
+static bool display_output_rate_expired(uint64_t deadline_ns){
+	return deadline_ns&&display_frame_now_ns()>=deadline_ns;
+}
+
+static void display_output_rate_status_locked(display_output*output,
+	const char*status,int error,bool pending){
+	if(!output)return;
+	output->rate_request_pending=pending;
+	output->rate_error=error;
+	memzero(output->rate_status,sizeof(output->rate_status));
+	if(status)strlcpy(output->rate_status,status,sizeof(output->rate_status));
+}
+
+static bool display_output_rate_owner_valid_locked(display_output*output,
+	display_rate_transaction*transaction){
+	uint64_t epoch=0;
+	if(!transaction||!transaction->owner_bus||!transaction->owner_epoch)return true;
+	return window_display_manager_token(output->dev,transaction->owner_bus,&epoch)&&
+		epoch==transaction->owner_epoch&&!output->rate_owner_cancel;
+}
+
+static void display_output_rate_operation_put(display_rate_operation*operation){
+	if(operation&&atomic_dec_and_test(&operation->references)){
+		display_output_put(operation->output);
+		free(operation);
+	}
+}
 
 const display_timing display_default_timings[]={
 	{
@@ -196,6 +243,13 @@ static void display_bridge_disable(display_bridge*bridge){
 	}
 }
 
+static void display_output_rate_invalidate_capabilities_locked(
+	display_output*output){
+	if(!output)return;
+	free(output->rate_modes);
+	output->rate_modes=NULL;
+}
+
 static int display_output_stop_locked(display_output *output, bool checked)
 {
 	display_bridge *bridge;
@@ -242,6 +296,21 @@ static int display_output_stop_locked(display_output *output, bool checked)
 		output->encoder->ops->atomic_disable(output->encoder);
 	output->active = false;
 	output->hardware_composed = false;
+	output->rate_millihz = 0;
+	if(output->rate_operation){
+		display_rate_operation*operation=output->rate_operation;
+		operation->teardown=true;
+		operation->cancel_requested=true;
+		if(operation->recovery_pending){
+			operation->recovery_pending=false;
+			output->rate_recovery_pending=false;
+		}
+	}
+	else if(output->rate_request_pending){
+		display_output_rate_status_locked(output,"failed",ENODEV,false);
+		output->rate_owner_bus=0,output->rate_owner_epoch=0;
+	}
+	display_output_rate_invalidate_capabilities_locked(output);
 	output->stop_error = 0;
 	if (output->crtc)
 		output->crtc->enabled = false;
@@ -343,6 +412,7 @@ int display_output_enable_locked(display_output*output,size_t index){
 	output->crtc->enabled=true;
 	if((r=display_bridge_enable(bridge,mode))!=0)goto fail_crtc;
 	output->current_mode=index;
+	output->rate_millihz=output->modes[index].refresh_millihz;
 	output->active=true;
 	output->generation++;
 	return 0;
@@ -426,6 +496,575 @@ int display_output_set_timing(display_output*output,size_t index){
 out:
 	mutex_unlock(&output->commit_lock);
 	return r;
+}
+
+static uint32_t display_output_rate_locked(display_output*output){
+	if(!output->active)return 0;
+	if(output->rate_millihz)return output->rate_millihz;
+	if(output->modes&&output->current_mode<output->mode_count)
+		return output->modes[output->current_mode].refresh_millihz;
+	return 0;
+}
+
+static uint64_t display_output_rate_deadline(uint64_t timeout_ns){
+	uint64_t now=display_frame_now_ns();
+	if(!timeout_ns)timeout_ns=DISPLAY_RATE_DEFAULT_TIMEOUT_NS;
+	if(now>UINT64_MAX-timeout_ns)return UINT64_MAX;
+	return now+timeout_ns;
+}
+
+static bool display_output_rate_supported_locked(display_output*output,
+	uint32_t current,uint32_t target){
+	if(current==target)return true;
+	return output->rate_modes&&display_refresh_rate_supported(
+		output->rate_modes,target);
+}
+
+static void display_output_rate_release_locked(display_rate_transaction*transaction){
+	display_output*output=transaction?transaction->output:NULL;
+	if(!output||transaction->released)return;
+	transaction->released=true;
+	if(transaction->prepared&&output->rate_ops){
+		if(transaction->discarded&&output->rate_ops->discard)
+			output->rate_ops->discard(output,transaction);
+		else if(output->rate_ops->release)
+			output->rate_ops->release(output,transaction);
+	}
+	if(transaction->held_reference){transaction->held_reference=false;display_output_put(output);}
+}
+
+static int display_output_rate_rollback_locked(display_output*output,
+	display_rate_transaction*transaction){
+	int r;
+	if(!transaction->prepared||transaction->rollback_attempted)
+		return transaction->rollback_error;
+	transaction->rollback_attempted=true;
+	transaction->deadline_ns=display_output_rate_deadline(transaction->timeout_ns);
+	if(!output->rate_ops||!output->rate_ops->rollback)r=ENOTSUP;
+	else if(transaction->started&&output->rate_ops->cancel)
+		r=output->rate_ops->cancel(output,transaction,
+		transaction->deadline_ns);
+	else r=0;
+	if(!r)
+		r=output->rate_ops->rollback(output,transaction,transaction->deadline_ns);
+	if(r){
+		transaction->rollback_error=r;
+		output->stop_error=r;
+		if(output->generation!=UINT64_MAX)output->generation++;
+		return r;
+	}
+	transaction->rolled_back=true;
+	return 0;
+}
+
+static bool display_output_rate_can_restore_locked(display_output*output,
+	display_rate_transaction*transaction){
+	return transaction->started&&!transaction->discarded&&
+		output->registered&&!output->unregistering&&output->active&&
+		output->generation==transaction->generation&&
+		display_output_rate_locked(output)==transaction->previous_rate_millihz;
+}
+
+static int display_output_rate_fail_locked(display_output*output,
+	display_rate_transaction*transaction,int error,bool aborted){
+	int rollback=0;
+	transaction->error=error;
+	if(transaction->prepared){
+		if(display_output_rate_can_restore_locked(output,transaction))
+			rollback=display_output_rate_rollback_locked(output,transaction);
+		else transaction->discarded=true;
+	}
+	if(rollback)transaction->error=rollback;
+	transaction->state=aborted&&!rollback?DISPLAY_RATE_TRANSACTION_ABORTED:
+		DISPLAY_RATE_TRANSACTION_FAILED;
+	if(transaction->rate_id&&output->rate_id==transaction->rate_id)
+		display_output_rate_status_locked(output,aborted?"aborted":"failed",
+			transaction->error,false);
+	display_output_rate_release_locked(transaction);
+	return transaction->error;
+}
+
+static int display_output_rate_operation_worker(void*arg){
+	display_rate_operation*operation=arg;
+	display_output*output=operation->output;
+	const display_rate_ops*ops=output->rate_ops;
+	device*notify_dev=NULL;
+	uint32_t notify_rate=0;
+	bool started=false,teardown=false,can_restore=false;
+	bool owner_valid;
+	int error=EINVAL,recovery;
+	(void)mutex_lock_uninterruptible(&output->commit_lock);
+	owner_valid=!operation->teardown&&display_output_rate_owner_valid_locked(
+		output,&operation->transaction);
+	mutex_unlock(&output->commit_lock);
+	if(operation->cancel_requested||display_output_rate_expired(
+		operation->transaction.deadline_ns))
+		error=operation->cancel_requested?ECANCELED:ETIMEDOUT;
+	else if(owner_valid)
+		error=ops->commit_at_boundary(output,&operation->transaction);
+	else{
+		operation->cancel_requested=true;
+		error=ECANCELED;
+	}
+	/* A backend may have latched hardware before returning an error. */
+	started=operation->transaction.started;
+	if(!error){
+		started=true;
+		operation->transaction.started=true;
+		if(operation->cancel_requested)error=ECANCELED;
+		else if(display_output_rate_expired(operation->transaction.deadline_ns))
+			error=ETIMEDOUT;
+		else error=ops->wait(output,&operation->transaction,
+			operation->transaction.deadline_ns);
+	}
+	if(!error&&operation->cancel_requested)error=ECANCELED;
+	if(!error&&display_output_rate_expired(operation->transaction.deadline_ns))
+		error=ETIMEDOUT;
+	if(error==EINPROGRESS)error=ETIMEDOUT;
+	(void)mutex_lock_uninterruptible(&output->commit_lock);
+	if(!error&&(operation->cancel_requested||display_output_rate_expired(
+		operation->transaction.deadline_ns)))
+		error=operation->cancel_requested?ECANCELED:ETIMEDOUT;
+	teardown=operation->teardown||!output->registered||!output->active;
+	can_restore=started&&!teardown&&
+		output->generation==operation->transaction.generation&&
+		display_output_rate_locked(output)==
+			operation->transaction.previous_rate_millihz;
+	if(!error&&(teardown||!can_restore))
+		error=teardown?ENODEV:ESTALE;
+	if(error&&started&&!teardown){
+		/*
+		 * Give stop a handoff point.  If it wins this pending phase, it
+		 * tears the sink down and this operation never calls into it.
+		 */
+		operation->recovery_pending=true;
+		output->rate_recovery_pending=true;
+		mutex_unlock(&output->commit_lock);
+		for(unsigned handoff=0;handoff<50U&&!operation->teardown;handoff++){
+			if(display_output_rate_expired(operation->transaction.deadline_ns))break;
+			task_msleep(1);
+		}
+		(void)mutex_lock_uninterruptible(&output->commit_lock);
+		if(!error&&(operation->cancel_requested||display_output_rate_expired(
+			operation->transaction.deadline_ns)))
+			error=operation->cancel_requested?ECANCELED:ETIMEDOUT;
+		operation->recovery_pending=false;
+		output->rate_recovery_pending=false;
+		teardown=operation->teardown||!output->registered||!output->active;
+		can_restore=started&&!teardown&&
+			output->generation==operation->transaction.generation&&
+			display_output_rate_locked(output)==
+				operation->transaction.previous_rate_millihz;
+		if(teardown){
+			error=ENODEV;
+			goto recovery_done;
+		}
+		recovery=0;
+		if(ops->cancel){
+			uint64_t cancel_deadline=display_output_rate_deadline(
+				operation->transaction.timeout_ns);
+			recovery=ops->cancel(output,&operation->transaction,
+				cancel_deadline);
+			if(recovery)error=recovery;
+		}
+		if(!recovery&&can_restore&&ops->rollback){
+			uint64_t rollback_deadline=display_output_rate_deadline(
+				operation->transaction.timeout_ns);
+			operation->transaction.rollback_attempted=true;
+			recovery=ops->rollback(output,&operation->transaction,
+				rollback_deadline);
+			if(recovery){
+				error=recovery;
+				output->stop_error=recovery;
+				if(output->generation!=UINT64_MAX)output->generation++;
+			}
+			else operation->transaction.rolled_back=true;
+		}
+	}
+	recovery_done:
+	operation->recovery_pending=false;
+	output->rate_recovery_pending=false;
+	if(!error&&(operation->cancel_requested||display_output_rate_expired(
+		operation->transaction.deadline_ns)))
+		error=operation->cancel_requested?ECANCELED:ETIMEDOUT;
+	operation->transaction.error=error;
+	/* A started latch must be released/reconciled, never discarded. */
+	operation->transaction.discarded=!started;
+	if(!error){
+		output->rate_millihz=operation->transaction.target_rate_millihz;
+		if(output->generation!=UINT64_MAX)output->generation++;
+		operation->transaction.committed=true;
+		operation->transaction.state=DISPLAY_RATE_TRANSACTION_COMMITTED;
+		if(operation->transaction.rate_id&&output->rate_id==operation->transaction.rate_id)
+			display_output_rate_status_locked(output,"applied",0,false);
+		notify_dev=output->dev;
+		notify_rate=output->rate_millihz;
+	}else{
+		operation->transaction.state=operation->cancel_requested&&error!=ETIMEDOUT?
+			DISPLAY_RATE_TRANSACTION_ABORTED:DISPLAY_RATE_TRANSACTION_FAILED;
+		if(operation->transaction.rate_id&&output->rate_id==operation->transaction.rate_id)
+			display_output_rate_status_locked(output,
+				operation->cancel_requested&&error!=ETIMEDOUT?"aborted":"failed",
+				error,false);
+	}
+	display_output_rate_release_locked(&operation->transaction);
+	if(notify_dev){
+		/* Leave the operation pending to serialize rate notifications. */
+		mutex_unlock(&output->commit_lock);
+		display_frame_rate_changed(notify_dev,notify_rate);
+		(void)mutex_lock_uninterruptible(&output->commit_lock);
+	}
+	operation->transaction.operation_pending=false;
+	if(output->rate_operation==operation)output->rate_operation=NULL;
+	/* Publish the terminal transaction before dropping the serialization lock. */
+	__atomic_store_n(&operation->finished,true,__ATOMIC_RELEASE);
+	complete_all(&operation->done);
+	mutex_unlock(&output->commit_lock);
+	display_output_rate_operation_put(operation);
+	return 0;
+}
+
+static int display_output_rate_operation_start(display_output*output,
+	display_rate_transaction*transaction,display_rate_operation**result){
+	display_rate_operation*operation;
+	task*worker;
+	int r;
+	if(!output||!transaction||!result)return EINVAL;
+	operation=calloc(1,sizeof(*operation));
+	if(!operation)return ENOMEM;
+	operation->output=output;
+	operation->transaction=*transaction;
+	operation->transaction.owner=operation;
+	operation->transaction.cancel_requested=&operation->cancel_requested;
+	operation->transaction.operation_pending=true;
+	operation->transaction.held_reference=false;
+	completion_init(&operation->done,"display-rate-operation");
+	atomic_set(&operation->references,2);
+	/* Keep the output pinned until both the worker and collector finish. */
+	atomic_inc(&output->references);
+	worker=task_create_kernel_ex("display-rate-rate",
+		display_output_rate_operation_worker,operation,
+		TASK_PRIORITY_DEFAULT,true);
+	if(!worker){
+		display_output_rate_operation_put(operation);
+		display_output_rate_operation_put(operation);
+		return ENOMEM;
+	}
+	operation->worker=worker;
+	output->rate_operation=operation;
+	r=task_start(worker);
+	if(r){
+		output->rate_operation=NULL;
+		display_output_rate_operation_put(operation);
+		display_output_rate_operation_put(operation);
+		return r;
+	}
+	*result=operation;
+	return 0;
+}
+
+static int display_output_rate_operation_collect(display_rate_transaction*transaction,
+	display_rate_operation*operation){
+	display_output*output;
+	uint64_t now,delta,ms;
+	bool wait_completed=false;
+	int r;
+	if(!transaction||!operation)return EINVAL;
+	output=transaction->output;
+	now=display_frame_now_ns();
+	if(now>=transaction->deadline_ns)r=ETIMEDOUT;
+	else{
+		delta=transaction->deadline_ns-now;
+		ms=delta/1000000ULL+(delta%1000000ULL!=0);
+		r=wait_for_completion_timeout(&operation->done,ms);
+		wait_completed=r==0;
+	}
+	if(wait_completed||__atomic_load_n(&operation->finished,__ATOMIC_ACQUIRE)){
+		if(output&&output->rate_ops&&output->rate_ops->collect_window)
+			output->rate_ops->collect_window(output,transaction);
+	}
+	if(!output||mutex_lock_uninterruptible(&output->commit_lock)){
+		display_output_rate_operation_put(operation);
+		return EIO;
+	}
+	*transaction=operation->transaction;
+	bool terminal=__atomic_load_n(&operation->finished,__ATOMIC_ACQUIRE)||
+		!transaction->operation_pending||
+		transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_FAILED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED;
+	if(!terminal){
+		operation->cancel_requested=true;
+		output->rate_owner_cancel=true;
+		transaction->error=r?:ETIMEDOUT;
+		transaction->state=DISPLAY_RATE_TRANSACTION_FAILED;
+	}
+	transaction->owner=NULL;
+	transaction->operation_pending=false;
+	if(terminal&&transaction->error==0)r=0;
+	mutex_unlock(&output->commit_lock);
+	display_output_rate_operation_put(operation);
+	return transaction->error?:r;
+}
+
+int display_output_rate_set_capabilities(display_output*output,
+	const struct display_refresh_modes*modes){
+	struct display_refresh_modes*copy,*old;
+	if(!output||!modes)return EINVAL;
+	if(modes->capability_count>DISPLAY_REFRESH_MAX_CAPABILITIES)return E2BIG;
+	if(!(copy=malloc(sizeof(*copy))))return ENOMEM;
+	memcpy(copy,modes,sizeof(*copy));
+	{
+		int r=mutex_lock(&output->commit_lock);
+		if(r){free(copy);return r;}
+	}
+	if(!output->registered||output->unregistering||
+		__atomic_load_n(&output->references.counter,__ATOMIC_ACQUIRE)!=1){
+		mutex_unlock(&output->commit_lock);
+		free(copy);
+		return output->registered?EBUSY:ENODEV;
+	}
+	old=output->rate_modes;
+	output->rate_modes=copy;
+	mutex_unlock(&output->commit_lock);
+	free(old);
+	return 0;
+}
+
+int display_output_rate_get(display_output*output,uint32_t*rate_millihz,
+	uint64_t*generation){
+	int r=0;
+	if(!output||(!rate_millihz&&!generation))return EINVAL;
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(!output->registered)r=ENODEV;
+	else if(output->stop_error)r=output->stop_error;
+	else{
+		if(rate_millihz)*rate_millihz=display_output_rate_locked(output);
+		if(generation)*generation=output->generation;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_rate_begin(display_output*output,uint64_t generation,
+	uint32_t target_rate_millihz,display_rate_safe_boundary boundary,
+	display_rate_transaction*transaction){
+	uint32_t current;
+	int r=0;
+	if(!output||!transaction||!target_rate_millihz||
+		(boundary!=DISPLAY_RATE_BOUNDARY_TE&&boundary!=DISPLAY_RATE_BOUNDARY_VBLANK))
+		return EINVAL;
+	memzero(transaction,sizeof(*transaction));
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(!output->registered||!output->active)r=ENODEV;
+	else if(output->stop_error)r=output->stop_error;
+	else if(generation!=output->generation)r=ESTALE;
+	else{
+		current=display_output_rate_locked(output);
+		if(!display_output_rate_supported_locked(output,current,
+			target_rate_millihz))r=ENOTSUP;
+		if(r){
+			mutex_unlock(&output->commit_lock);
+			return r;
+		}
+		*transaction=(display_rate_transaction){
+			.output=output,.generation=generation,
+			.previous_rate_millihz=current,
+			.target_rate_millihz=target_rate_millihz,.boundary=boundary,
+			.timeout_ns=DISPLAY_RATE_DEFAULT_TIMEOUT_NS,
+			.deadline_ns=display_output_rate_deadline(
+				DISPLAY_RATE_DEFAULT_TIMEOUT_NS),
+			.state=current==target_rate_millihz?DISPLAY_RATE_TRANSACTION_NO_CHANGE:
+				DISPLAY_RATE_TRANSACTION_EMPTY,
+		};
+		if(current==target_rate_millihz)transaction->no_change=true;
+		else if(!output->rate_ops||!output->rate_ops->check||
+			!output->rate_ops->prepare||!output->rate_ops->commit_at_boundary||
+			!output->rate_ops->wait||!output->rate_ops->cancel||
+			!output->rate_ops->rollback)r=ENOTSUP;
+		else if((r=output->rate_ops->check(output,current,target_rate_millihz))==0){
+			r=output->rate_ops->prepare(output,transaction);
+			if(!r)transaction->prepared=true,
+				transaction->state=DISPLAY_RATE_TRANSACTION_PREPARED;
+		}
+		if(!r){atomic_inc(&output->references);transaction->held_reference=true;}
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_rate_commit(display_output*output,
+	display_rate_transaction*transaction){
+	display_rate_operation*operation=NULL;
+	int r;
+	if(!transaction)return EINVAL;
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED)return 0;
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)
+		return transaction->error?:EINVAL;
+	if(!output||transaction->output!=output)return EINVAL;
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(transaction->no_change){
+		if(!output->registered||!output->active)
+			r=display_output_rate_fail_locked(output,transaction,ENODEV,false);
+		else if(output->generation!=transaction->generation||
+			display_output_rate_locked(output)!=transaction->previous_rate_millihz)
+			r=display_output_rate_fail_locked(output,transaction,ESTALE,false);
+		else{
+			transaction->committed=true;
+			transaction->state=DISPLAY_RATE_TRANSACTION_COMMITTED;
+			if(transaction->rate_id&&output->rate_id==transaction->rate_id)
+				display_output_rate_status_locked(output,"applied",0,false);
+			display_output_rate_release_locked(transaction);
+			r=0;
+		}
+	}
+	else if(!transaction->prepared)r=EINVAL;
+	else if(!output->rate_ops||!output->rate_ops->commit_at_boundary||
+		!output->rate_ops->wait||!output->rate_ops->cancel||
+		!output->rate_ops->rollback)
+		r=display_output_rate_fail_locked(output,transaction,ENOTSUP,false);
+	else if(!output->registered||!output->active)
+		r=display_output_rate_fail_locked(output,transaction,ENODEV,false);
+	else if(output->generation!=transaction->generation||
+		display_output_rate_locked(output)!=transaction->previous_rate_millihz){
+		r=display_output_rate_fail_locked(output,transaction,ESTALE,false);
+	}else if(!display_output_rate_supported_locked(output,
+		transaction->previous_rate_millihz,transaction->target_rate_millihz)){
+		r=display_output_rate_fail_locked(output,transaction,ENOTSUP,false);
+	}else if(output->rate_operation)
+		r=display_output_rate_fail_locked(output,transaction,EBUSY,false);
+	else{
+		if(!transaction->deadline_ns)transaction->deadline_ns=
+			display_output_rate_deadline(transaction->timeout_ns);
+		if(display_frame_now_ns()>=transaction->deadline_ns)
+			r=display_output_rate_fail_locked(output,transaction,ETIMEDOUT,false);
+		else if((r=display_output_rate_operation_start(output,transaction,&operation))!=0)
+			r=display_output_rate_fail_locked(output,transaction,r,false);
+		else{
+			/* The worker owns the prepared state and its output reference. */
+			transaction->prepared=false;
+			transaction->held_reference=false;
+			transaction->owner=operation;
+			transaction->operation_pending=true;
+			display_output_put(output);
+			mutex_unlock(&output->commit_lock);
+			return display_output_rate_operation_collect(transaction,operation);
+		}
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_rate_abort(display_output*output,
+	display_rate_transaction*transaction){
+	display_rate_operation*operation;
+	int r;
+	if(!transaction)return EINVAL;
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)return 0;
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED)
+		return transaction->error?:EINVAL;
+	if(!output||transaction->output!=output)return EINVAL;
+	CHKRET(mutex_lock(&output->commit_lock));
+	operation=transaction->operation_pending?transaction->owner:NULL;
+	if(operation){
+		if(output->rate_ops&&output->rate_ops->abort_window)
+			output->rate_ops->abort_window(output,transaction);
+		/* Pin the operation before publishing cancellation beyond this lock. */
+		atomic_inc(&operation->references);
+		operation->cancel_requested=true;
+		transaction->error=ECANCELED;
+		transaction->state=DISPLAY_RATE_TRANSACTION_ABORTED;
+		transaction->owner=NULL;
+		transaction->operation_pending=false;
+		mutex_unlock(&output->commit_lock);
+		display_output_rate_operation_put(operation);
+		return 0;
+	}else if(transaction->no_change){
+		transaction->state=DISPLAY_RATE_TRANSACTION_ABORTED;
+		display_output_rate_release_locked(transaction);
+		r=0;
+	}else if(!transaction->prepared)r=EINVAL;
+	else{
+		r=display_output_rate_fail_locked(output,transaction,ECANCELED,true);
+		/* Cancellation succeeds when the prepared state was restored. */
+		if(transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)r=0;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_pipeline_request_rate(device*dev,uint64_t owner_bus,
+	uint64_t owner_epoch,uint64_t generation,uint32_t target_rate_millihz,
+	display_rate_safe_boundary boundary,uint64_t*rate_id,
+	uint64_t*accepted_generation){
+	display_output*output=dev?dev->data:NULL;
+	display_rate_transaction transaction;
+	uint64_t id,epoch=0;
+	int r;
+	if(!output||!owner_bus||!owner_epoch||!target_rate_millihz||!rate_id||
+		!accepted_generation)return EINVAL;
+	if(!window_display_manager_token(dev,owner_bus,&epoch)||epoch!=owner_epoch)
+		return EPERM;
+	r=display_output_rate_begin(output,generation,target_rate_millihz,boundary,
+		&transaction);
+	if(r)return r;
+	transaction.owner_bus=owner_bus,transaction.owner_epoch=owner_epoch;
+	if(mutex_lock(&output->commit_lock)){
+		(void)display_output_rate_abort(output,&transaction);
+		return EBUSY;
+	}
+	if(output->rate_request_pending||output->rate_operation||!output->rate_id_next){
+		mutex_unlock(&output->commit_lock);
+		(void)display_output_rate_abort(output,&transaction);
+		return output->rate_request_pending||output->rate_operation?EBUSY:EOVERFLOW;
+	}
+	id=output->rate_id_next++;
+	output->rate_id=id;
+	output->rate_owner_bus=owner_bus,output->rate_owner_epoch=owner_epoch;
+	output->rate_owner_cancel=false;
+	output->requested_rate_millihz=target_rate_millihz;
+	output->rate_error=0;
+	display_output_rate_status_locked(output,"pending",0,true);
+	transaction.rate_id=id;
+	mutex_unlock(&output->commit_lock);
+	r=display_output_rate_commit(output,&transaction);
+	if(r)display_pipeline_rate_abort_owner(dev,owner_bus,owner_epoch);
+	*rate_id=id;
+	if(display_output_rate_get(output,NULL,accepted_generation))
+		*accepted_generation=generation;
+	return r;
+}
+
+int display_pipeline_rate_state(device*dev,uint64_t*rate_id,
+	uint32_t*requested_rate_millihz,const char**status,int*error){
+	display_output*output=dev?dev->data:NULL;
+	int r=0;
+	if(!output||(!rate_id&&!requested_rate_millihz&&!status&&!error))return EINVAL;
+	if(mutex_lock(&output->commit_lock))return EBUSY;
+	if(!output->registered)r=ENODEV;
+	else{
+		if(rate_id)*rate_id=output->rate_id;
+		if(requested_rate_millihz)*requested_rate_millihz=output->requested_rate_millihz;
+		if(status)*status=output->rate_status;
+		if(error)*error=output->rate_error;
+	}
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+void display_pipeline_rate_abort_owner(device*dev,uint64_t owner_bus,
+	uint64_t owner_epoch){
+	display_output*output=dev?dev->data:NULL;
+	if(!output||!owner_bus||!owner_epoch||mutex_lock(&output->commit_lock))return;
+	if(output->rate_request_pending&&output->rate_owner_bus==owner_bus&&
+		output->rate_owner_epoch==owner_epoch){
+		output->rate_owner_cancel=true;
+		if(output->rate_operation)
+			((display_rate_operation*)output->rate_operation)->cancel_requested=true;
+	}
+	mutex_unlock(&output->commit_lock);
 }
 
 int display_output_update_link(display_output *output,
@@ -975,6 +1614,7 @@ int display_output_deinit(display_output*output){
 	void*scanout;
 	display_timing*timings;
 	display_mode*modes;
+	struct display_refresh_modes*rate_modes;
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
 	bool display_registered,route_owned,owns_modes;
@@ -1015,6 +1655,7 @@ int display_output_deinit(display_output*output){
 	if(route_owned)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX,output->scanout_size=0;
 	output->timings=NULL,output->modes=NULL,output->owns_modes=false;
+	rate_modes=output->rate_modes,output->rate_modes=NULL;
 	output->mode_count=0,output->current_mode=0;
 	output->registered=false,output->unregistering=false;
 	output->route_owned=false;
@@ -1028,6 +1669,7 @@ int display_output_deinit(display_output*output){
 		free(timings);
 		free(modes);
 	}
+	free(rate_modes);
 out:
 	mutex_unlock(&output->commit_lock);
 	return r;
@@ -1095,6 +1737,14 @@ initialize:
 	output->stop_error = 0;
 	output->link_updating = false;
 	output->active=false,output->hardware_composed=false;
+	output->rate_millihz=0;
+	output->rate_id_next=1,output->rate_id=0;
+	output->rate_owner_bus=0,output->rate_owner_epoch=0;
+	output->requested_rate_millihz=0,output->rate_error=0;
+	output->rate_request_pending=false,output->rate_owner_cancel=false;
+	memcpy(output->rate_status,"idle",5);
+	output->rate_modes=NULL;
+	output->rate_operation=NULL;
 	output->composition_logged=false;
 	output->registered=false,output->unregistering=false,output->route_owned=false,output->owns_modes=true;
 	atomic_set(&output->references,0);
@@ -1143,6 +1793,7 @@ initialize:
 	}
 	output->mode_count=count,output->scanout_size=max_size;
 	output->current_mode=preferred;
+	output->rate_millihz=count?owned_modes[preferred].refresh_millihz:0;
 	if (!count)
 		goto route;
 	output->scanout=dma_alloc_coherent(dev,max_size,&output->scanout_dma);

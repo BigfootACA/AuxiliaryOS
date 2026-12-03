@@ -8,12 +8,15 @@
 #include<string.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/interaction/display/display-frame.h>
 #include<kernel/soc/dma.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 
 static int dsi_wait_idle(qcom_dsi*d,unsigned timeout_us){
 	while(timeout_us){
+		if(d->command_deadline_ns&&display_frame_now_ns()>=d->command_deadline_ns)
+			return ETIMEDOUT;
 		unsigned delay=MIN(timeout_us,5U);
 		if(!(dsi_read(d,DSI_STATUS0)&DSI_STATUS_CMD_BUSY))return 0;
 		usleep(delay);
@@ -30,6 +33,8 @@ static int dsi_wait_lanes_idle(qcom_dsi*d,unsigned timeout_us){
 		stop_mask|=DSI_LANE_STOP_STATE(lane);
 	}
 	while(timeout_us){
+		if(d->command_deadline_ns&&display_frame_now_ns()>=d->command_deadline_ns)
+			return ETIMEDOUT;
 		uint32_t fifo=dsi_read(d,DSI_FIFO_STATUS);
 		uint32_t lanes=dsi_read(d,DSI_LANE_STATUS);
 		unsigned delay=MIN(timeout_us,DSI_TRANSFER_POLL_DELAY_US);
@@ -141,10 +146,11 @@ static void dsi_reset_command_fifo(qcom_dsi*d){
 int dsi_quiesce_commands(qcom_dsi *d)
 {
 	int r;
+	uintn_t flags;
 
 	if (!d || !d->base)
 		return EINVAL;
-	if (!d->dma_dirty)
+	if (!d->dma_dirty && !__atomic_load_n(&d->transfer_active,__ATOMIC_ACQUIRE))
 		return 0;
 	dsi_write(d, DSI_CTRL, 0);
 	mem_barrier();
@@ -154,6 +160,10 @@ int dsi_quiesce_commands(qcom_dsi *d)
 		return r;
 	dsi_reset_command_fifo(d);
 	dsi_clear_pending_errors(d);
+	flags=spinlock_lock_irqsave(&d->irq_lock);
+	d->transfer_active=false;
+	d->transfer_result=ECANCELED;
+	spinlock_unlock_irqrestore(&d->irq_lock,flags);
 	d->dma_dirty = false;
 	return 0;
 }
@@ -268,6 +278,10 @@ static int dsi_wait_command(qcom_dsi*d,bool*polled){
 	*polled=false;
 	deadline=timer_read_milliseconds()+DSI_TRANSFER_TIMEOUT_MS;
 	for(;;){
+		if(d->command_deadline_ns&&display_frame_now_ns()>=d->command_deadline_ns){
+			r=ETIMEDOUT;
+			break;
+		}
 		if(dsi_command_status(d,&observed_result)){
 			observed=true;
 			*polled=true;

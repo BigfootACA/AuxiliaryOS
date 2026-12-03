@@ -140,7 +140,8 @@ VALID_GROUPS="$VALID_GROUPS ipcbus"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
-VALID_GROUPS="$VALID_GROUPS nomap"
+VALID_GROUPS="$VALID_GROUPS nomap display-present"
+VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
@@ -1359,6 +1360,23 @@ fi
 # ---------------------------------------------------------------- boots
 say ""
 say "booting..."
+
+if group_selected display-present;then
+	run_case "display-present" 1 yes "loglevel=7 driver_selftest=display-present kernel_only_test"
+	expect_in "display-present" "$LOGDIR/display-present.log" \
+		'PASS: fenced present rejects an unfinished GFX2D writer without acquire' \
+		"the production present path rejects an unfinished writer without acquire"
+fi
+
+if group_selected display-rate;then
+	run_case "display-rate" 1 yes "loglevel=7 driver_selftest=display,qcom-dsi-width kernel_only_test"
+	expect_in "display-rate" "$LOGDIR/display-rate.log" \
+		'Display pipeline self test passed' \
+		'the bounded rate transaction and pipeline selftests pass'
+	expect_in "display-rate" "$LOGDIR/display-rate.log" \
+		'Qualcomm DSI width self test done: [1-9][0-9]* passed, 0 failed' \
+		"DSI rollback verifies the restored mode timing"
+fi
 
 # The complete userspace suite currently takes about 170 seconds under TCG.
 # Run it once at the most verbose level, then use the kernel-only fast path for

@@ -77,6 +77,23 @@ static int call(frame_test*test,const char*path,const char*method,ipcbus_result*
 	return r;
 }
 
+static bool request_rate_rejected(frame_test*test,const char*path,uint64_t generation){
+	uint64_t storage[64];
+	ipcbus_writer w;
+	ipcbus_result result={.timeout_ms=1000};
+	ipcbus_writer_init(&w,storage,sizeof(storage));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"client");ipcbus_write_int(&w,(int64_t)test->client);
+	ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,(int64_t)generation);
+	ipcbus_write_key(&w,"rate_millihz");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_call_method_writer(test->bus,path,"RequestRate",&w,&result);
+	bool rejected=r<0||result.status<0;
+	ipcbus_result_release(test->bus,&result);
+	ipcbus_writer_fini(&w);
+	return rejected;
+}
+
 int main(int argc,char**argv){
 	frame_test test={.bus=-1};
 	ipcbus_result result={0};
@@ -113,7 +130,18 @@ int main(int argc,char**argv){
 			!read_number(item,"source",&source))goto out;
 		printf("mode: id=%"PRIu64" rate=%"PRIu64" source=%"PRIu64"\n",id,hz,source);
 	}
+	if(require_hardware){
+		ipcbus_view allowed=ipcbus_view_get(result.value,"allowed_rates");
+		if(ipcbus_view_count(allowed)<2){
+			test.errors++;
+			errno=ENOTSUP;
+		}
+	}
 	ipcbus_result_release(test.bus,&result);
+	if(!request_rate_rejected(&test,path,test.generation)){
+		test.errors++;
+		fprintf(stderr,"RequestRate accepted an unsupported rate\n");
+	}
 	for(unsigned i=0;i<8&&!test.errors;i++){
 		test.cookie++;
 		unsigned before=test.frames;

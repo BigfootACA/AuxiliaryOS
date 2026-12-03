@@ -1,6 +1,7 @@
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/common.c.o
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/bonding.c.o
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/rates.c.o
+target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/refresh.c.o
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/resources.c.o
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/downstream-binding.c.o
 target-kernel-drivers-interaction-display-qcom-qcom-dsi += $(O)/kernel/drivers/interaction/display/qcom/qcom-dsi/downstream-splash.c.o

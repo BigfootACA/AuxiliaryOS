@@ -5,6 +5,7 @@
 #include<kernel/interaction/display/display-endpoint.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/video/window-present.h>
 
 typedef struct frame_bus frame_bus;
 typedef struct frame_bus_client frame_bus_client;
@@ -29,6 +30,7 @@ struct frame_bus_client{
 	display_present_bus*presents;
 	ipcbus_kwatch*watch;
 	uint64_t bus,id;
+	uint64_t rate_owner_epoch;
 	unsigned refs;
 	bool closing;
 };
@@ -43,7 +45,7 @@ struct frame_bus{
 	unsigned client_users;
 	completion clients_idle;
 	ipcbus_kchannel*events;
-	ipcbus_kmethod*open,*close,*state,*mode,*watch,*request,*cancel;
+	ipcbus_kmethod*open,*close,*state,*mode,*watch,*request,*cancel,*rate;
 	ipcbus_kproperty*state_property;
 	frame_bus_property*properties;
 	frame_present_method*present_methods;
@@ -121,8 +123,14 @@ static int frame_bus_state_write(ipcbus_writer*w,
 	display_frame_state state;
 	display_mode current;
 	display_refresh_modes*modes;
+	uint64_t rate_id=0;
+	uint32_t requested_rate=0;
+	const char*rate_status="idle";
+	int rate_error=0;
 	int r=display_frame_get(output->dev,&state);
 	if(r)return r;
+	(void)display_pipeline_rate_state(output->dev,&rate_id,&requested_rate,
+		&rate_status,&rate_error);
 	modes=malloc(sizeof(*modes));
 	if(!modes)return ENOMEM;
 	r=display_refresh_get(output->dev,modes);
@@ -134,6 +142,11 @@ static int frame_bus_state_write(ipcbus_writer*w,
 	if(r){free(modes);return r;}
 	ipcbus_write_map_begin(w);
 	frame_bus_timing(w,&state);
+	frame_bus_number(w,"rate_id",rate_id);
+	frame_bus_number(w,"requested_rate",requested_rate);
+	ipcbus_write_key(w,"rate_status");
+	ipcbus_write_string(w,rate_status);
+	frame_bus_number(w,"rate_error",(uint64_t)(int64_t)rate_error);
 	frame_bus_number(w,"current_mode",current.id);
 	frame_bus_number(w,"update_method",modes->update);
 	frame_bus_number(w,"link_count",modes->link_count);
@@ -265,6 +278,9 @@ static void frame_client_close(frame_bus_client*client){
 	}
 	mutex_unlock(&output->lock);
 	display_frame_unlisten(&client->listener);
+	if(client->rate_owner_epoch)
+		display_pipeline_rate_abort_owner(output->dev,client->bus,
+			client->rate_owner_epoch);
 	ipcbus_kwatch_cancel(client->watch);
 	frame_client_put(client);
 }
@@ -423,6 +439,32 @@ static int frame_bus_cancel(ipcbus_kcall*call,void*private){
 	return r?-r:0;
 }
 
+static int frame_bus_rate(ipcbus_kcall*call,void*private){
+	frame_bus*output=private;
+	frame_bus_client*client=frame_client_get(output,call);
+	ipcbus_view args=ipcbus_kcall_request(call);
+	ipcbus_writer w;
+	uint64_t generation,rate,id,accepted,owner_epoch=0;
+	int r;
+	if(!client)return -ENOENT;
+	if(!window_display_manager_token(output->dev,client->bus,&owner_epoch))r=EPERM;
+	else if((r=frame_bus_uint(args,"generation",&generation))==0&&
+		(r=frame_bus_uint(args,"rate_millihz",&rate))==0&&rate>UINT32_MAX)r=EINVAL;
+	if(!r)r=display_pipeline_request_rate(output->dev,client->bus,owner_epoch,
+		generation,(uint32_t)rate,DISPLAY_RATE_BOUNDARY_TE,&id,&accepted);
+	if(!r)client->rate_owner_epoch=owner_epoch;
+	if(!r){
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		frame_bus_number(&w,"rate_id",id);
+		frame_bus_number(&w,"generation",accepted);
+		ipcbus_write_map_end(&w);
+	}
+	frame_client_put(client);
+	if(r)return -r;
+	return frame_bus_reply(call,&w);
+}
+
 static int frame_bus_outputs(ipcbus_kcall*call,void*private){
 	ipcbus_writer w;
 	(void)private;
@@ -474,6 +516,7 @@ static void frame_bus_release(frame_bus*output){
 	ipcbus_kmethod_destroy(output->watch);
 	ipcbus_kmethod_destroy(output->request);
 	ipcbus_kmethod_destroy(output->cancel);
+	ipcbus_kmethod_destroy(output->rate);
 	ipcbus_kproperty_destroy(output->state_property);
 	while(output->properties){
 		frame_bus_property*property=output->properties;
@@ -517,6 +560,8 @@ static int frame_bus_add(device*dev){
 	METHOD(watch,"Watch",frame_bus_state);
 	METHOD(request,"RequestFrame",frame_bus_request);
 	METHOD(cancel,"CancelFrame",frame_bus_cancel);
+	if(!r)r=ipcbus_kmethod_create_mode(output->path,"RequestRate",0,0700,
+		frame_bus_rate,output,&output->rate);
 #undef METHOD
 #define PRESENT(_name) do{if(!r)r=frame_present_add(output,_name);}while(0)
 	PRESENT("ImportBuffer");

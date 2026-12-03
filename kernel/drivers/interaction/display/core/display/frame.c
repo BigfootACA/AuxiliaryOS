@@ -221,6 +221,23 @@ void display_frame_mode_changed(display_device*display){
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 }
 
+void display_frame_rate_changed(device*dev,uint32_t rate_millihz){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	if(!clock)return;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!clock->stopping){
+		clock->state.generation++;
+		clock->state.source=DISPLAY_FRAME_NONE;
+		clock->state.error=0;
+		clock->state.rate_millihz=rate_millihz;
+		for(display_frame_listener*l=clock->listeners;l;l=l->next)l->pending=false;
+		frame_advance(clock);
+		queue_work(system_wq,&clock->work);
+	}
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+}
+
 int display_frame_get(device*dev,display_frame_state*state){
 	display_device*display=display_from_device(dev);
 	struct display_frame_clock*clock=display?display->frame_clock:NULL;

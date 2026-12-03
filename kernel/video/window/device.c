@@ -895,6 +895,7 @@ void window_client_close(window_client*client){
 		revoke=(window_seat_gesture_owner){
 			.identity=NULL,.generation=windowdev->gesture_generation,
 		};
+		if(++windowdev->manager_epoch==0)windowdev->manager_epoch=1;
 		released=true;
 	}
 	client->manager=false;
@@ -1012,6 +1013,7 @@ static int window_device_attach(device*display){
 	delayed_work_init(&windowdev->retired_reap_work,window_device_retired_reap_work);
 	windowdev->manager_generation=1;
 	windowdev->gesture_generation=1;
+	windowdev->manager_epoch=1;
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
 	mutex_init(&windowdev->endpoint_lifetime_lock,"window-endpoint-lifetime");

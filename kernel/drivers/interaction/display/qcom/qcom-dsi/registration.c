@@ -353,6 +353,8 @@ static int dsi_output_start(qcom_dsi*d){
 	);
 	if(r)return r;
 	d->output_initialized=true;
+	r=qcom_dsi_refresh_init(d);
+	if(r&&r!=ENOTSUP&&r!=ENOENT)return r;
 	if(!(output=display_get_screen(dev)))r=ENODEV;
 	else{
 		/* The boot logo may be flushing this screen already, which takes up to a frame. */
