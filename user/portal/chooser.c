@@ -715,8 +715,8 @@ int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)for(size_t i=0;i<count;i++){
 			fds[i]=portal_chooser_open_choice(item,&c->selected[i]);
 			if(fds[i]<0){int saved=errno;count=i;errno=saved;goto fail_fds;}
-			if(portal_uri_document_add(s,item->bus,item->uid,item->task,fds[i],
-				uris[i],sizeof(uris[i]))<0){count=i+1;goto fail_fds;}
+			if(item->package[0]&&portal_uri_document_add(s,item->bus,item->uid,item->package,
+				item->task,fds[i],uris[i],sizeof(uris[i]))<0){count=i+1;goto fail_fds;}
 			portal_chooser_recent_add(c,c->selected[i].path);
 		}
 	}

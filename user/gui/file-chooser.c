@@ -112,6 +112,12 @@ gui_file_chooser_call*gui_file_chooser_request(
 		}
 		ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,options->task);
 	}
+	if(options->package&&options->package[0]){
+		if(strlen(options->package)>=GUI_FILE_CHOOSER_URI_MAX){
+			ipcbus_writer_fini(&writer);free(call);return NULL;
+		}
+		ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,options->package);
+	}
 	ipcbus_write_key(&writer,"multiple");ipcbus_write_bool(&writer,options->multiple&&options->mode==GUI_FILE_CHOOSER_OPEN);
 	ipcbus_write_key(&writer,"filters");ipcbus_write_array_begin(&writer);
 	for(size_t i=0;i<options->filter_count;i++){

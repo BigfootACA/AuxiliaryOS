@@ -14,11 +14,15 @@
 #define PORTAL_USER_GROUPS_MAX 32
 #define PORTAL_URI_MAX 64U
 #define PORTAL_URI_TASK_MAX 128U
+#define PORTAL_URI_PACKAGE_MAX 128U
+#define PORTAL_URI_CONTEXT_MAX 64U
 #define PORTAL_URI_TOKEN_MAX GUI_FILE_CHOOSER_URI_MAX
 #define PORTAL_URI_LIFETIME_MAX 120000U
 #define PORTAL_URI_DEFAULT_LIFETIME 60000U
 #define PORTAL_URI_ACCESS_READ 1U
 #define PORTAL_URI_ACCESS_WRITE 2U
+#define PORTAL_URI_PACKAGE_PATH "/system/pkgd/packages"
+#define PORTAL_URI_TASK_PATH "/desktop/tasks"
 
 typedef struct portal_user_credential{
 	uid_t uid;
@@ -47,6 +51,7 @@ typedef struct portal_item{
 	portal_user_credential credential;
 	char current_folder[GUI_FILE_CHOOSER_PATH_MAX],current_name[256];
 	char origin[IPCBUS_PATH_MAX],key[1025];
+	char package[PORTAL_URI_PACKAGE_MAX];
 	char task[PORTAL_URI_TASK_MAX];
 }portal_item;
 
@@ -55,8 +60,15 @@ typedef struct portal_uri_document{
 	uint64_t id,owner_bus,expires;
 	uid_t owner_uid;
 	int fd;
-	char uri[PORTAL_URI_TOKEN_MAX],task[PORTAL_URI_TASK_MAX];
+	char uri[PORTAL_URI_TOKEN_MAX],package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
 }portal_uri_document;
+
+typedef struct portal_uri_context{
+	bool used,live,test_identity;
+	uint64_t bus,revision;
+	uid_t uid;
+	char package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
+}portal_uri_context;
 
 typedef struct portal_uri_grant{
 	bool used,revoked;
@@ -64,7 +76,9 @@ typedef struct portal_uri_grant{
 	uid_t owner_uid,target_uid;
 	uint32_t access;
 	int fd;
-	char uri[PORTAL_URI_TOKEN_MAX],task[PORTAL_URI_TASK_MAX];
+	uint64_t owner_revision,target_revision;
+	char uri[PORTAL_URI_TOKEN_MAX],package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
+	char owner_package[PORTAL_URI_PACKAGE_MAX],owner_task[PORTAL_URI_TASK_MAX];
 }portal_uri_grant;
 
 typedef struct portal{
@@ -81,8 +95,11 @@ typedef struct portal{
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
 	uint64_t next_uri_id;
+	int package_events,task_events;
+	bool uri_recovery;
 	portal_uri_document documents[PORTAL_URI_MAX];
 	portal_uri_grant grants[PORTAL_URI_MAX];
+	portal_uri_context contexts[PORTAL_URI_CONTEXT_MAX];
 }portal;
 
 extern uint64_t portal_now(void);
@@ -119,9 +136,16 @@ extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);
 extern int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
-	const char*task,int fd,char*uri,size_t uri_size);
+	const char*package,const char*task,int fd,char*uri,size_t uri_size);
 extern void portal_uri_close(portal*s);
 extern void portal_uri_expire(portal*s,uint64_t now);
+extern int portal_uri_register_task(portal*s,uint64_t bus,uid_t uid,
+	const char*package,const char*task);
+extern void portal_uri_package_event(int bus,int handle,const ipcbus_message*msg,void*opaque);
+extern void portal_uri_task_event(int bus,int handle,const ipcbus_message*msg,void*opaque);
+extern int portal_uri_test_identity(portal*s,uid_t uid,const char*package);
+extern int portal_uri_test_package_remove(portal*s,const char*package);
+extern int portal_uri_test_task_exit(portal*s,const char*package,const char*task);
 extern int portal_uri_grant_method(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque);
 extern int portal_uri_open_method(int bus,ipcbus_call*call,

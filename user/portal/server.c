@@ -10,6 +10,20 @@
 #include<unistd.h>
 #include<gui/wm-client.h>
 
+static int server_string_field(ipcbus_view value,const char*name,char*out,size_t size,bool required){
+	const char*text;size_t length;
+	text=ipcbus_view_string(ipcbus_view_get(value,name),&length);
+	if(!text&&!required){out[0]=0;return 0;}
+	if(!text||!length||length>=size||memchr(text,0,length))return -EINVAL;
+	memcpy(out,text,length);out[length]=0;return 0;
+}
+
+static int server_integer_field(ipcbus_view value,const char*name,int64_t*out,bool required){
+	ipcbus_view field=ipcbus_view_get(value,name);
+	if(!field.at&&!required)return 0;
+	return ipcbus_view_int(field,out)?0:-EINVAL;
+}
+
 void portal_announce(portal*s,const portal_item*item,const char*state){
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
@@ -119,6 +133,12 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		text=ipcbus_view_string(field,&length);
 		if(!text||length>=sizeof(item->task)||memchr(text,0,length))return -EINVAL;
 		memcpy(item->task,text,length);item->task[length]=0;
+	}
+	field=ipcbus_view_get(msg->value,"package");
+	if(field.at){
+		text=ipcbus_view_string(field,&length);
+		if(!text||!length||length>=sizeof(item->package)||memchr(text,0,length))return -EINVAL;
+		memcpy(item->package,text,length);item->package[length]=0;
 	}
 	field=ipcbus_view_get(msg->value,"multiple");
 	if(field.at&&!ipcbus_view_bool(field,&multiple))return -EINVAL;
@@ -314,6 +334,58 @@ static void adb_event(int bus,int handle,const ipcbus_message*msg,void*opaque){
 	s->adb_dirty=true;
 }
 
+static int32_t register_task(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
+	(void)bus;(void)call;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY||
+		server_string_field(msg->value,"package",package,sizeof(package),true)<0||
+		server_string_field(msg->value,"task",task,sizeof(task),true)<0)return -EINVAL;
+	return portal_uri_register_task(s,msg->bus,msg->uid,package,task);
+}
+
+static int32_t test_identity(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;int64_t uid;char package[PORTAL_URI_PACKAGE_MAX];
+	(void)bus;(void)call;
+	if(msg->uid||server_string_field(msg->value,"package",package,sizeof(package),true)<0||
+		server_integer_field(msg->value,"uid",&uid,true)<0||uid<0||uid>UINT32_MAX)return -EACCES;
+	return portal_uri_test_identity(s,(uid_t)uid,package);
+}
+
+static int32_t test_package_event(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX];
+	(void)bus;(void)call;
+	if(msg->uid||server_string_field(msg->value,"package",package,sizeof(package),true)<0)return -EACCES;
+	portal_uri_test_identity(s,0,package);
+	/* The callback path is shared with pkgd's PackageEvents channel. */
+	portal_uri_package_event(s->bus,0,&(ipcbus_message){.type=IPCBUS_MSG_EVENT,
+		.value=msg->value},s);
+	return 0;
+}
+
+static int32_t test_task_event(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	(void)bus;(void)call;
+	if(msg->uid)return -EACCES;
+	portal_uri_task_event(s->bus,0,&(ipcbus_message){.type=IPCBUS_MSG_EVENT,
+		.value=msg->value},s);
+	return 0;
+}
+
+static int32_t test_package_remove(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX];
+	(void)bus;(void)call;
+	if(msg->uid||server_string_field(msg->value,"package",package,sizeof(package),true)<0)return -EACCES;
+	return portal_uri_test_package_remove(s,package);
+}
+
+static int32_t test_task_exit(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX];
+	(void)bus;(void)call;
+	if(msg->uid||server_string_field(msg->value,"package",package,sizeof(package),true)<0||
+		server_string_field(msg->value,"task",task,sizeof(task),true)<0)return -EACCES;
+	return portal_uri_test_task_exit(s,package,task);
+}
+
 static bool test_enabled(void){
 	FILE*file=fopen("/proc/cmdline","r");
 	char*line=NULL,*save=NULL;
@@ -375,6 +447,8 @@ int portal_open(portal*s,const char*path){
 	int method,grant,open,revoke,finish;
 	s->path=path?:PORTAL_PATH;
 	s->backend=-1;
+	s->package_events=s->task_events=-1;
+	s->uri_recovery=true;
 	s->bus=ipcbus_create();
 	if(s->bus<0)return -1;
 	if((s->backend=ipcbus_create())<0)goto fail;
@@ -396,7 +470,13 @@ int portal_open(portal*s,const char*path){
 	finish=ipcbus_create_method(s->bus,s->path,"FinishTask",portal_uri_finish_task_method,s);
 	if(grant<0||open<0||revoke<0||finish<0||ipcbus_chmod(grant,0555)<0||
 		ipcbus_chmod(open,0555)<0||ipcbus_chmod(revoke,0555)<0||
-		ipcbus_chmod(finish,0555)<0)goto fail;
+		ipcbus_chmod(finish,0555)<0||
+		(method=ipcbus_create_method(s->bus,s->path,"RegisterTask",register_task,s))<0||
+		ipcbus_chmod(method,0555)<0)goto fail;
+	if((s->package_events=ipcbus_subscribe_prefix(s->bus,PORTAL_URI_PACKAGE_PATH,
+		portal_uri_package_event,s))<0||
+		(s->task_events=ipcbus_subscribe_prefix(s->bus,PORTAL_URI_TASK_PATH,
+		portal_uri_task_event,s))<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
 		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
 	if(test_enabled()){
@@ -404,12 +484,24 @@ int portal_open(portal*s,const char*path){
 			ipcbus_chmod(method,0600)<0)goto fail;
 		if((method=ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s))<0||
 			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestIdentity",test_identity,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestPackageEvent",test_package_event,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestTaskEvent",test_task_event,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestPackageRemove",test_package_remove,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestTaskExit",test_task_exit,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
 	}
 	s->adb_dirty=true;
 	s->last_tick=portal_now();
 	return 0;
 fail:
 	int saved=errno;
+	if(s->package_events>=0)(void)ipcbus_close(s->package_events);
+	if(s->task_events>=0)(void)ipcbus_close(s->task_events);
 	if(s->backend>=0)ipcbus_destroy(s->backend);
 	ipcbus_destroy(s->bus);s->bus=-1;errno=saved;
 	return -1;
@@ -419,6 +511,8 @@ void portal_close(portal*s){
 	while(s->count)portal_finish(s,0,0,false,"shutdown");
 	portal_ui_close(s);
 	portal_uri_close(s);
+	if(s->package_events>=0)(void)ipcbus_close(s->package_events);
+	if(s->task_events>=0)(void)ipcbus_close(s->task_events);
 	if(s->bus>=0)ipcbus_destroy(s->bus);
 	if(s->backend>=0)ipcbus_destroy(s->backend);
 	s->bus=-1;

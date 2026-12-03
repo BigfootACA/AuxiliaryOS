@@ -90,6 +90,8 @@ static int namespace_reconcile_error;
 static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
+static int package_events_channel=-1;
+static uint64_t package_events_revision;
 static uint64_t active_call;
 static bool request_canceled;
 static bool prompt_pending;
@@ -1350,6 +1352,7 @@ done:
 static int remove_id(int bus,uid_t uid,const char*id){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0,index=0;
 	char root_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];int result=-1,failure=0;
+	uint64_t generation=0;
 	bool begun=false;
 	pkgd_transaction transaction={0};
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
@@ -1376,12 +1379,27 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(FAULT(PKGD_FAULT_REMOVE_UNMOUNT)||unmount_root(record)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_RENAME)||rename(root_path,trash)<0)goto done;
 	index=(size_t)(record-records);
+	generation=record->manifest.code;
 	memmove(records+index,records+index+1,(count-index-1U)*sizeof(*records));
 	if(index_store(records,count-1U,NULL)<0)goto done;
 	if(transaction_mark_committed(&transaction)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
-	if(!result)app_namespaces_kick(bus);
+	if(!result){
+		app_namespaces_kick(bus);
+		if(package_events_channel>=0){
+			ipcbus_writer event;ipcbus_writer_init(&event,NULL,0);
+			ipcbus_write_map_begin(&event);
+			ipcbus_write_key(&event,"epoch");ipcbus_write_int(&event,package_events_revision);
+			ipcbus_write_key(&event,"revision");ipcbus_write_int(&event,++package_events_revision);
+			ipcbus_write_key(&event,"kind");ipcbus_write_string(&event,"package-removed");
+			ipcbus_write_key(&event,"package");ipcbus_write_string(&event,id);
+			ipcbus_write_key(&event,"generation");ipcbus_write_int(&event,(int64_t)generation);
+			ipcbus_write_map_end(&event);
+			if(!event.error)(void)ipcbus_send_channel_writer(package_events_channel,&event);
+			ipcbus_writer_fini(&event);
+		}
+	}
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -1721,6 +1739,7 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 		ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,record->manifest.name);
 		ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,record->manifest.version_text);
 		ipcbus_write_key(&writer,"code");ipcbus_write_int(&writer,record->manifest.code);
+		ipcbus_write_key(&writer,"runtime");ipcbus_write_int(&writer,record->runtime);
 		ipcbus_write_key(&writer,"sha256");ipcbus_write_string(&writer,record->hash);
 		ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,pkgd_config_type_name(app?PKGD_CONFIG_APP:(record->manifest.config_count?record->manifest.configs[0].type:PKGD_CONFIG_NONE)));
 		ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,record->manifest.icon);
@@ -2023,8 +2042,11 @@ int pkgd_service(volatile int*stop){
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_set_policy(bus,PKGD_PATH,0,-1)<0||ipcbus_set_policy(bus,PKGD_APPS_PATH,0,-1)<0||
-	   ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
+	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	if((package_events_channel=ipcbus_create_channel(bus,PKGD_PACKAGES_PATH,"PackageEvents"))<0){
+		ipcbus_destroy(bus);return -1;
+	}
 	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
 	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
 	namespace_reconcile_startup=true;
@@ -2062,5 +2084,5 @@ int pkgd_service(volatile int*stop){
 	for(size_t i=0;i<child_count;i++)(void)kill(children[i].pid,SIGTERM);
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
-	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;return 0;
+	ipcbus_destroy(bus);service_bus=-1;package_events_channel=-1;service_stop=NULL;return 0;
 }

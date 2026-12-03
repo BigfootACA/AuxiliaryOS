@@ -2097,7 +2097,7 @@ expect_in "gui-xml" "$LOGDIR/gui-xml.log" \
 	'gui-xml-selftest: [1-9][0-9]* passed, 0 failed' \
 	'XML subjects, display bindings and restricted script UI pass'
 
-run_case "portal" 1 yes "loglevel=6 rdinit=/bin/portal-selftest poweroff_after_test"
+run_case "portal" 1 yes "loglevel=6 portal_test=1 rdinit=/bin/portal-selftest poweroff_after_test"
 expect_in "portal" "$LOGDIR/portal.log" \
 	'portal selftest: [1-9][0-9]* checks, 0 failures' \
 	'portal chooser and task-scoped URI grant checks pass'

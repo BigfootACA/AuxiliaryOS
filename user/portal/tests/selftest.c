@@ -992,6 +992,7 @@ static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t 
 	ipcbus_write_key(&writer,"targetUid");ipcbus_write_int(&writer,target);
 	ipcbus_write_key(&writer,"targetBus");ipcbus_write_int(&writer,(int64_t)target_bus);
 	ipcbus_write_key(&writer,"targetTask");ipcbus_write_string(&writer,task);
+	ipcbus_write_key(&writer,"targetPackage");ipcbus_write_string(&writer,"test-package");
 	ipcbus_write_key(&writer,"access");ipcbus_write_int(&writer,access);
 	ipcbus_write_key(&writer,"lifetime");ipcbus_write_int(&writer,lifetime);
 	ipcbus_write_map_end(&writer);
@@ -1065,6 +1066,37 @@ static int uri_finish_task(int bus,const char*task){
 	return uri_finish_task_mode(bus,task,true);
 }
 
+static int uri_register_task(int bus,const char*package,const char*task){
+	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
+	ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"RegisterTask",&writer,&reply,true);
+	ipcbus_writer_fini(&writer);return error;
+}
+
+static int uri_test_identity(int bus,uid_t uid,const char*package){
+	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
+	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"TestIdentity",&writer,&reply,true);
+	ipcbus_writer_fini(&writer);return error;
+}
+
+static int uri_test_lifetime_event(int bus,const char*method,const char*package,const char*task){
+	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"kind");ipcbus_write_string(&writer,
+		!strcmp(method,"TestPackageEvent")?"package-removed":"task-exit");
+	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
+	if(task){ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);}
+	ipcbus_write_map_end(&writer);error=uri_call_result(bus,method,&writer,&reply,true);
+	ipcbus_writer_fini(&writer);return error;
+}
+
 typedef struct uri_child_result{
 	int error;
 	char data[8],uri[GUI_FILE_CHOOSER_URI_MAX];
@@ -1122,6 +1154,17 @@ static int uri_child_start(uri_child_session*s,int bus){
 			}
 			if(request.operation==5)
 				reply.error=uri_finish_task_mode(client,request.uri,false);
+			if(request.operation==6){
+				ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+				ipcbus_write_map_begin(&writer);
+				ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,"test-package");
+				ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,request.task);
+				ipcbus_write_map_end(&writer);
+				uri_wait_result wait={.fd=-1};
+				reply.error=uri_call_result(client,"RegisterTask",&writer,&wait,false);
+				if(!reply.error)strlcpy(reply.uri,wait.uri,sizeof(reply.uri));
+				ipcbus_writer_fini(&writer);
+			}
 			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
 				reply.error=errno;
 			if(fd>=0)close(fd);
@@ -1168,6 +1211,17 @@ static uri_child_result uri_child_action(uri_child_session*s,const char*uri,
 	return result;
 }
 
+static uri_child_result uri_child_register(uri_child_session*s,const char*task,int bus){
+	uri_child_request request={.operation=6};uri_child_result result={.error=ETIMEDOUT};
+	struct pollfd ready;strlcpy(request.task,task,sizeof(request.task));
+	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
+	for(unsigned i=0;i<500;i++){
+		ready=(struct pollfd){.fd=s->result,.events=POLLIN};pump(bus);
+		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+	}
+	return result;
+}
+
 static uri_child_result uri_child_grant_task(uri_child_session*s,const char*uri,
 	uint64_t target_bus,const char*task,int bus){
 	uri_child_request request={.operation=4,.target_bus=target_bus};
@@ -1198,8 +1252,10 @@ static void uri_child_stop(uri_child_session*s){
 }
 
 static void file_chooser(void){
-	int fd,bus;
-	gui_file_chooser_call*call;
+	static int fd,bus;
+	static gui_file_chooser_call*call;
+	static struct gui_file_chooser_options options;
+	static const struct window_accessibility_node*file,*open_button;
 	static char other_path[GUI_FILE_CHOOSER_PATH_MAX];
 	static char save_path[GUI_FILE_CHOOSER_PATH_MAX];
 	memset(&chooser_result,0,sizeof(chooser_result));
@@ -1213,23 +1269,26 @@ static void file_chooser(void){
 	fd=open(other_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	if(fd>=0)close(fd);
 	bus=ipcbus_create();
+	check(!uri_test_identity(bus,0,"test-package"),"bind authenticated test package identity");
+	check(!uri_test_identity(bus,1001,"test-package"),"bind recipient package identity");
+	check(!uri_register_task(bus,"test-package","source-task"),"register owner task context");
 	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
-	struct gui_file_chooser_options options={
+	options=(struct gui_file_chooser_options){
 		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
-		.current_folder=chooser_directory,.task="source-task",
+		.current_folder=chooser_directory,.package="test-package",.task="source-task",
 		.filters=chooser_filters,.filter_count=1,
 	};
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	check(call,"queue a file chooser request");
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
 	pump(bus);
-	const struct window_accessibility_node*file=window_fake_accessibility_find(
+	file=window_fake_accessibility_find(
 		&display,"example.txt",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(file!=NULL,"chooser lists files through accessibility");
 	if(file)window_fake_accessibility_action(&display,file->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	pump(bus);
-	const struct window_accessibility_node*open_button=window_fake_accessibility_find(
+	open_button=window_fake_accessibility_find(
 		&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(open_button!=NULL,"chooser exposes an Open action");
 	if(open_button)window_fake_accessibility_action(&display,open_button->id,
@@ -1238,24 +1297,33 @@ static void file_chooser(void){
 	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
 		!strcmp(chooser_result.path,chooser_path),"chooser returns the selected path and descriptor");
 	check(chooser_result.uri[0],"chooser returns a temporary document URI");
-	if(chooser_result.fd>=0){char data[8]={0};check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
+	if(chooser_result.fd>=0){static char data[8];memset(data,0,sizeof(data));check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
 		"chooser descriptor opens the selected file");check(lseek(chooser_result.fd,0,SEEK_SET)==0,
 		"rewind chooser descriptor for URI grant");}
 	if(chooser_result.uri[0]){
 		static char symlink_path[GUI_FILE_CHOOSER_PATH_MAX];
-		char grant[GUI_FILE_CHOOSER_URI_MAX];
-		char child_document[GUI_FILE_CHOOSER_URI_MAX];
-		int fd=-1,other_source=-1,child_document_fd=-1;
-		uri_child_result child,owner_grant;
-		uri_child_session recipient={0},sibling={0};
+		static char grant[GUI_FILE_CHOOSER_URI_MAX];
+		static char child_document[GUI_FILE_CHOOSER_URI_MAX];
+		static int other_source=-1,child_document_fd=-1;
+		static uri_child_result child,owner_grant;
+		static uri_child_session recipient={0},sibling={0};
 		check(!uri_child_start(&recipient,bus),"start recipient app lease");
+		check(uri_child_register(&recipient,"child-source",bus).error==0,"register recipient task context");
+		check(uri_child_register(&recipient,"task-child",bus).error==0,"register recipient grant context");
+		check(uri_child_register(&recipient,"task-wrong",bus).error==0,"register recipient wrong-task context");
+		check(uri_child_register(&recipient,"task-expire",bus).error==0,"register recipient expiry context");
+		check(uri_child_register(&recipient,"task-finish",bus).error==0,"register recipient finish context");
+		check(uri_child_register(&recipient,"task-restart",bus).error==0,"register recipient restart context");
+		check(uri_child_register(&recipient,"exit-task",bus).error==0,"register recipient exit context");
 		child_document_fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
 		check(child_document_fd>=0&&
-			!portal_uri_document_add(&service,recipient.bus,1001,"child-source",
+			!portal_uri_document_add(&service,recipient.bus,1001,"test-package","child-source",
 				child_document_fd,child_document,sizeof(child_document)),
 			"register a child-owned document fixture");
 		if(child_document_fd>=0)close(child_document_fd),child_document_fd=-1;
 		check(!uri_child_start(&sibling,bus),"start same-uid sibling app lease");
+		check(uri_child_register(&sibling,"child-source",bus).error==0,"register sibling task context");
+		check(uri_child_register(&sibling,"task-child",bus).error==0,"register sibling grant context");
 		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
 			"child-source",bus);
 		check(!owner_grant.error&&owner_grant.uri[0],
@@ -1276,7 +1344,8 @@ static void file_chooser(void){
 		check(!owner_grant.error,"same-uid sibling FinishTask cannot clear an owner document");
 		check(uri_finish_task(bus,"child-source")==0,
 			"system clears the child-owned URI fixture");
-		int grant_error=uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
+		static int grant_error;
+		grant_error=uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant));
 		check(!grant_error,"grant chooser document to another app");
 		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
@@ -1290,6 +1359,7 @@ static void file_chooser(void){
 			"recipient app cannot revoke a URI grant");
 		check(uri_child_action(&recipient,grant,3,bus).error==EACCES,
 			"recipient app cannot re-grant a URI grant");
+		check(uri_child_register(&recipient,"other-task",bus).error==0,"register recipient alternate context");
 		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"other-task",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
 			"grant to a different recipient");
@@ -1317,6 +1387,23 @@ static void file_chooser(void){
 		check(!uri_finish_task(bus,"task-finish"),"task finish revokes task URI grants");
 		child=uri_child_open(&recipient,grant,"task-finish",PORTAL_URI_ACCESS_READ,bus);
 		check(child.error==EACCES,"finished task cannot open its URI grant");
+		static int exit_document_fd;
+		exit_document_fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+		static char exit_document[GUI_FILE_CHOOSER_URI_MAX]={0};
+		check(exit_document_fd>=0&&
+			!portal_uri_document_add(&service,recipient.bus,1001,"test-package","exit-task",
+				exit_document_fd,exit_document,sizeof(exit_document)),
+			"register a second granter task document");
+		if(exit_document_fd>=0)close(exit_document_fd);
+		owner_grant=uri_child_grant_task(&recipient,exit_document,sibling.bus,"task-child",bus);
+		check(!owner_grant.error&&owner_grant.uri[0]&&strcpy(grant,owner_grant.uri),
+			"grant from the task that will exit");
+		child=uri_child_open(&sibling,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(!child.error,"recipient opens grant before granter exit");
+		check(!uri_test_lifetime_event(bus,"TestTaskEvent","test-package","exit-task"),
+			"publish authenticated granter task exit");
+		child=uri_child_open(&sibling,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"granter task exit revokes the URI grant");
 		check(uri_grant(bus,recipient.bus,"/tmp/not-a-document",1001,"task-invalid",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant))==EACCES,
 			"pathnames cannot be used as document grants");
@@ -1334,13 +1421,25 @@ static void file_chooser(void){
 		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-restart",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
 			"grant a lifecycle-bound URI");
-		uint64_t old_recipient_bus=recipient.bus;
+		static uint64_t old_recipient_bus;
+		old_recipient_bus=recipient.bus;
 		uri_child_stop(&recipient);
 		uri_child_stop(&sibling);
 		check(!uri_child_start(&recipient,bus)&&recipient.bus!=old_recipient_bus,
 			"restart recipient app with a new bus lease");
+		check(uri_child_register(&recipient,"task-child",bus).error==0,
+			"rebind recipient task context after restart");
 		child=uri_child_open(&recipient,grant,"task-restart",PORTAL_URI_ACCESS_READ,bus);
 		check(child.error==EACCES,"restarted app cannot use an old URI grant");
+		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
+			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
+			"grant a package-removal lifetime URI");
+		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(!child.error,"recipient opens package lifetime grant before removal");
+		check(!uri_test_lifetime_event(bus,"TestPackageEvent","test-package",NULL),
+			"publish authenticated package removal");
+		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"package removal revokes the URI grant");
 		uri_child_stop(&recipient);
 		unlink(symlink_path);
 	}

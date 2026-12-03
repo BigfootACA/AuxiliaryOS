@@ -47,6 +47,7 @@ struct gui_file_chooser_options{
 	const char*title;
 	const char*current_folder;
 	const char*current_name;
+	const char*package;
 	const char*task;
 	bool multiple;
 	/*

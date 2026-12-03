@@ -12,6 +12,7 @@
 #define PKGD_DATA "/var/lib/auxiliaryos/app-data"
 #define PKGD_MAX 128
 #define PKGD_APPS_PATH "/system/apps"
+#define PKGD_PACKAGES_PATH "/system/pkgd/packages"
 #define PKGD_ARCHIVE_MAX (32U*1024U*1024U)
 #define PKGD_ENTRY_MAX (8U*1024U*1024U)
 #define PKGD_EXPANDED_MAX (64U*1024U*1024U)
