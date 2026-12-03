@@ -91,6 +91,12 @@ static bool full_mem;
 static u64 full_mem_reg;	/* destination address of the reg data */
 static u32 full_mem_slots;
 static struct auxkexec_run *full_mem_runs;
+/* the page-granular runs, and the hotplug list made of what /memory leaves */
+#define FULL_MEM_MAX_FINE 65536
+static struct auxkexec_run *full_mem_fine;
+static __be64 *full_mem_extra;
+static u64 full_mem_extra_reg;	/* destination address of the list's data */
+static u32 full_mem_extra_slots;
 
 static char *trigger = "auxkexec";
 module_param(trigger, charp, 0400);
@@ -186,9 +192,15 @@ static void free_all(void)
 	plan_owner = NULL;
 	kvfree(full_mem_runs);
 	full_mem_runs = NULL;
+	kvfree(full_mem_fine);
+	full_mem_fine = NULL;
+	kvfree(full_mem_extra);
+	full_mem_extra = NULL;
 	full_mem = false;
 	full_mem_reg = 0;
 	full_mem_slots = 0;
+	full_mem_extra_reg = 0;
+	full_mem_extra_slots = 0;
 }
 
 static struct auxkexec_entry *list_slot(void)
@@ -456,13 +468,21 @@ static int add_segment(const struct auxkexec_segment *seg)
 			range = &ranges[i];
 	if (!range || range->filled || !len || PAGE_ALIGN(len) > range->end - range->start)
 		return -EINVAL;
-	if (seg->pad || (seg->mem_slots && (!full_mem || full_mem_slots ||
+	if (seg->mem_slots && (!full_mem || full_mem_slots ||
 	    seg->mem_slots > AUXKEXEC_MEM_SLOTS || seg->mem_reg & 3 ||
-	    seg->mem_reg > len || (len - seg->mem_reg) / 16 < seg->mem_slots)))
+	    seg->mem_reg > len || (len - seg->mem_reg) / 16 < seg->mem_slots))
+		return -EINVAL;
+	if (seg->extra_slots && (!seg->mem_slots ||
+	    seg->extra_slots > AUXKEXEC_EXTRA_SLOTS || seg->extra_reg & 3 ||
+	    seg->extra_reg > len || (len - seg->extra_reg) / 16 < seg->extra_slots))
 		return -EINVAL;
 	if (seg->mem_slots) {
 		full_mem_reg = seg->dest + seg->mem_reg;
 		full_mem_slots = seg->mem_slots;
+	}
+	if (seg->extra_slots) {
+		full_mem_extra_reg = seg->dest + seg->extra_reg;
+		full_mem_extra_slots = seg->extra_slots;
 	}
 	range->filled = true;
 	while (done < len) {
@@ -763,16 +783,27 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		if (!r && full_mem) {
 			/* the reg must lie in the tree the jump hands over */
 			bool in_tree = false;
+			bool extra_in_tree = !full_mem_extra_slots;
 
-			for (unsigned int i = 0; i < range_count; i++)
-				if (req.dtb >= ranges[i].start && req.dtb < ranges[i].end &&
-				    full_mem_reg >= req.dtb &&
+			for (unsigned int i = 0; i < range_count; i++) {
+				if (req.dtb < ranges[i].start || req.dtb >= ranges[i].end)
+					continue;
+				if (full_mem_reg >= req.dtb &&
 				    full_mem_reg + (u64)full_mem_slots * 16 <= ranges[i].end)
 					in_tree = true;
-			if (!full_mem_slots || !in_tree)
+				if (full_mem_extra_reg >= req.dtb &&
+				    full_mem_extra_reg + (u64)full_mem_extra_slots * 16 <= ranges[i].end)
+					extra_in_tree = true;
+			}
+			if (!full_mem_slots || !in_tree || !extra_in_tree)
 				r = -EINVAL;
 			else if (!(full_mem_runs = kvmalloc_array(FULL_MEM_MAX_RUNS,
 					sizeof(*full_mem_runs), GFP_KERNEL)))
+				r = -ENOMEM;
+			else if (full_mem_extra_slots &&
+				 (!(full_mem_fine = kvmalloc_array(FULL_MEM_MAX_FINE,
+						sizeof(*full_mem_fine), GFP_KERNEL)) ||
+				  !(full_mem_extra = kvcalloc(full_mem_extra_slots, 16, GFP_KERNEL))))
 				r = -ENOMEM;
 		}
 		if (!r) {
@@ -926,6 +957,8 @@ enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_FENCED, FM
 
 struct full_mem_scan {
 	unsigned int n;
+	unsigned int fine_n;	/* page-granular runs, when full_mem_fine is set */
+	u64 fine_lost;		/* bytes of them past FULL_MEM_MAX_FINE */
 	unsigned long buddy_left;	/* tail pages of the free block just seen */
 	unsigned long next_pfn;
 	u64 ram, usable;
@@ -1021,6 +1054,23 @@ static void full_mem_add(struct full_mem_scan *sc, u64 start, u64 end)
 		full_mem_runs[sc->n++] = (struct auxkexec_run){ start, end };
 }
 
+/* One more usable page in the page-granular runs. */
+static void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
+{
+	u64 start = PFN_PHYS(pfn);
+
+	if (!full_mem_fine)
+		return;
+	if (sc->fine_n && full_mem_fine[sc->fine_n - 1].end == start) {
+		full_mem_fine[sc->fine_n - 1].end = start + PAGE_SIZE;
+		return;
+	}
+	if (sc->fine_n < FULL_MEM_MAX_FINE)
+		full_mem_fine[sc->fine_n++] = (struct auxkexec_run){ start, start + PAGE_SIZE };
+	else
+		sc->fine_lost += PAGE_SIZE;
+}
+
 static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 {
 	struct full_mem_scan *sc = arg;
@@ -1039,7 +1089,11 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 		}
 		/* every page, so a free block's tail is followed across blocks */
 		for (unsigned long pfn = blk; pfn < blk + FULL_MEM_BLOCK_PAGES; pfn++) {
-			count[full_mem_classify(sc, pfn)]++;
+			enum full_mem_kind kind = full_mem_classify(sc, pfn);
+
+			count[kind]++;
+			if (kind != FM_OTHER)
+				full_mem_fine_add(sc, pfn);
 			sc->next_pfn = pfn + 1;
 		}
 		ok = !count[FM_OTHER];
@@ -1111,9 +1165,46 @@ static bool staged_write(u64 dst, const void *buf, size_t len)
 }
 
 /*
+ * The hotplug list: every page-granular run less what the kept /memory runs
+ * (sorted by start) hold, up to the list's slots, written over its staged
+ * data. Gives the bytes listed.
+ */
+static int full_mem_write_extra(unsigned int fine_n, unsigned int kept_n, u64 *listed,
+				unsigned int *count)
+{
+	unsigned int n = 0, k = 0;
+
+	*listed = 0;
+	for (unsigned int i = 0; i < fine_n && n < full_mem_extra_slots; i++) {
+		u64 start = full_mem_fine[i].start, end = full_mem_fine[i].end;
+
+		while (start < end && n < full_mem_extra_slots) {
+			u64 stop = end;
+
+			while (k < kept_n && full_mem_runs[k].end <= start)
+				k++;
+			if (k < kept_n && full_mem_runs[k].start <= start) {
+				start = min(end, full_mem_runs[k].end);
+				continue;
+			}
+			if (k < kept_n && full_mem_runs[k].start < end)
+				stop = full_mem_runs[k].start;
+			full_mem_extra[n * 2] = cpu_to_be64(start);
+			full_mem_extra[n * 2 + 1] = cpu_to_be64(stop - start);
+			*listed += stop - start;
+			n++;
+			start = stop;
+		}
+	}
+	*count = n;
+	return staged_write(full_mem_extra_reg, full_mem_extra,
+			    (size_t)full_mem_extra_slots * 16) ? 0 : -EFAULT;
+}
+
+/*
  * Scan, add the destinations exactly (their blocks are allocated, so the scan
  * leaves them out), keep the runs holding a destination and then the largest
- * that fit, and write them over the staged /memory reg.
+ * that fit, and write them over the staged /memory reg; then the hotplug list.
  */
 static int full_mem_rewrite(void)
 {
@@ -1166,6 +1257,15 @@ static int full_mem_rewrite(void)
 		}
 		if (!staged_write(full_mem_reg + i * sizeof(cell), cell, sizeof(cell)))
 			return -EFAULT;
+	}
+	if (full_mem_extra_slots) {
+		unsigned int extra_n;
+		u64 extra;
+
+		if (full_mem_write_extra(sc.fine_n, merged, &extra, &extra_n))
+			return -EFAULT;
+		pr_debug("auxkexec: hotplug list: %llu MiB in %u runs (%llu MiB past the scan's room)\n",
+			 extra >> 20, extra_n, sc.fine_lost >> 20);
 	}
 	pr_debug("auxkexec: full memory: RAM %llu MiB, %llu MiB ours in %u runs, %llu MiB in %u runs for AuxOS\n",
 		 sc.ram >> 20, sc.usable >> 20, scanned, kept >> 20, merged);

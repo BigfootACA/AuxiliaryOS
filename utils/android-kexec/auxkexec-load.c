@@ -577,7 +577,10 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 
 /* The room a rewritten /memory may take beyond the packed tree. */
 #define RAM_TREE_SLACK ALIGN_UP((AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 16 + 256, SZ_4K)
-#define FULL_TREE_SLACK ALIGN_UP(AUXKEXEC_MEM_SLOTS * 16 + 256, SZ_4K)
+#define FULL_TREE_SLACK ALIGN_UP((AUXKEXEC_MEM_SLOTS + AUXKEXEC_EXTRA_SLOTS) * 16 + 512, SZ_4K)
+/* The tree's working buffer: what the loader's edits may add to it. */
+#define TREE_ROOM (64 * 1024 + AUXKEXEC_EXTRA_SLOTS * 16)
+#define EXTRA_PROP "auxiliaryos,hotplug-memory"
 
 static int cmp_region(const void *a, const void *b)
 {
@@ -654,19 +657,38 @@ static int merge_regions(struct region *set, int n)
 
 /*
  * The full-memory tree: a /memory reg of AUXKEXEC_MEM_SLOTS entries holding
- * only the destinations; the module fills in the rest at the jump.
+ * only the destinations, and an empty /chosen hotplug list of
+ * AUXKEXEC_EXTRA_SLOTS entries; the module fills in both at the jump. Gives
+ * both data offsets in the packed tree.
  */
-static int full_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan, size_t *reg_off)
+static int full_memory(void *fdt, size_t bufsize, const struct auxkexec_plan *plan,
+		       size_t *reg_off, size_t *extra_off)
 {
 	struct region set[AUXKEXEC_MAX_SEGMENTS];
+	const void *extra;
+	void *cells;
+	int chosen;
 	int n = 0;
 
 	if (fdt_address_cells(fdt, 0) != 2 || fdt_size_cells(fdt, 0) != 2 ||
 	    fdt_open_into(fdt, fdt, bufsize))
 		return -1;
+	chosen = fdt_path_offset(fdt, "/chosen");
+	if (chosen < 0 ||
+	    fdt_setprop_placeholder(fdt, chosen, EXTRA_PROP, AUXKEXEC_EXTRA_SLOTS * 16, &cells))
+		return -1;
+	memset(cells, 0, AUXKEXEC_EXTRA_SLOTS * 16);
 	for (unsigned int i = 0; i < plan->count; i++)
 		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
-	return set_memory(fdt, set, merge_regions(set, n), AUXKEXEC_MEM_SLOTS, reg_off);
+	if (set_memory(fdt, set, merge_regions(set, n), AUXKEXEC_MEM_SLOTS, reg_off))
+		return -1;
+	/* set_memory() packed the tree: look the list up again */
+	chosen = fdt_path_offset(fdt, "/chosen");
+	extra = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, EXTRA_PROP, NULL);
+	if (!extra)
+		return -1;
+	*extra_off = (const char *)extra - (const char *)fdt;
+	return 0;
 }
 
 /*
@@ -713,6 +735,7 @@ int main(int argc, char **argv)
 	uint64_t ram_mb = 0;
 	bool full_mem = false;
 	size_t mem_reg = 0;
+	size_t extra_reg = 0;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, fd, kfd;
@@ -799,8 +822,8 @@ int main(int argc, char **argv)
 	}
 
 	/* the tree: /chosen gets this boot's command line and initramfs */
-	fdt = calloc(1, tree.len + 64 * 1024);
-	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + 64 * 1024)) {
+	fdt = calloc(1, tree.len + TREE_ROOM);
+	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + TREE_ROOM)) {
 		fputs("the tree is not a valid FDT\n", stderr);
 		return 1;
 	}
@@ -868,6 +891,28 @@ int main(int argc, char **argv)
 	} else if (!auto_place && check_plan(image_addr, image_size, initrd_addr, initrd.len,
 					     dtb_addr, fdt_totalsize(fdt), skip_checks)) {
 		return 1;
+	}
+	/*
+	 * A dry run at a fixed placement writes the full-memory tree the jump
+	 * would fill in, so it can be checked; with -a auto the module places
+	 * the destinations and only the sizes are known here.
+	 */
+	if (dry_run && full_mem && !auto_place) {
+		static struct auxkexec_plan dry;	/* large: not on the stack */
+
+		dry.count = 3;
+		dry.range[0].dest = image_addr;
+		dry.range[0].len = ALIGN_UP(image_size, SZ_4K);
+		dry.range[1].dest = initrd_addr;
+		dry.range[1].len = ALIGN_UP(initrd.len, SZ_4K);
+		dry.range[2].dest = dtb_addr;
+		dry.range[2].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K) + FULL_TREE_SLACK;
+		if (full_memory(fdt, tree.len + TREE_ROOM, &dry, &mem_reg, &extra_reg)) {
+			fputs("cannot make room for the full memory map\n", stderr);
+			return 1;
+		}
+		printf("memory    filled in at the jump: %d slots at tree offset %#zx, hotplug %d at %#zx\n",
+		       AUXKEXEC_MEM_SLOTS, mem_reg, AUXKEXEC_EXTRA_SLOTS, extra_reg);
 	}
 	if (out_path && write_tree(out_path, fdt))
 		return 1;
@@ -945,21 +990,21 @@ int main(int argc, char **argv)
 			ioctl(fd, AUXKEXEC_IOC_DISARM);
 			return 1;
 		}
-		if (ram_mb && (restrict_memory(fdt, tree.len + 64 * 1024, &plan) ||
+		if (ram_mb && (restrict_memory(fdt, tree.len + TREE_ROOM, &plan) ||
 			       ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot rewrite /memory to the claimed RAM\n", stderr);
 			ioctl(fd, AUXKEXEC_IOC_DISARM);
 			return 1;
 		}
-		if (full_mem && (full_memory(fdt, tree.len + 64 * 1024, &plan, &mem_reg) ||
+		if (full_mem && (full_memory(fdt, tree.len + TREE_ROOM, &plan, &mem_reg, &extra_reg) ||
 				 ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot make room for the full memory map\n", stderr);
 			ioctl(fd, AUXKEXEC_IOC_DISARM);
 			return 1;
 		}
 		if (full_mem)
-			printf("memory    filled in at the jump: %d slots at tree offset %#zx\n",
-			       AUXKEXEC_MEM_SLOTS, mem_reg);
+			printf("memory    filled in at the jump: %d slots at tree offset %#zx, hotplug %d at %#zx\n",
+			       AUXKEXEC_MEM_SLOTS, mem_reg, AUXKEXEC_EXTRA_SLOTS, extra_reg);
 		if (check_plan(image_addr, image_size, initrd_addr, initrd.len,
 			       dtb_addr, fdt_totalsize(fdt), skip_checks) ||
 		    (out_path && write_tree(out_path, fdt))) {
@@ -971,7 +1016,8 @@ int main(int argc, char **argv)
 		{ (uintptr_t)image.data, image.len, image_addr },
 		{ (uintptr_t)initrd.data, initrd.len, initrd_addr },
 		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr,
-		  .mem_reg = mem_reg, .mem_slots = full_mem ? AUXKEXEC_MEM_SLOTS : 0 },
+		  .mem_reg = mem_reg, .mem_slots = full_mem ? AUXKEXEC_MEM_SLOTS : 0,
+		  .extra_slots = full_mem ? AUXKEXEC_EXTRA_SLOTS : 0, .extra_reg = extra_reg },
 	};
 	struct auxkexec_arm arm = { image_addr, dtb_addr };
 

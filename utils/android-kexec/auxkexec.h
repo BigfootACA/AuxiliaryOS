@@ -13,6 +13,12 @@
  * (MEM_MAP_MAX) also holds the reserved and MMIO entries.
  */
 #define AUXKEXEC_MEM_SLOTS 600
+/*
+ * Entries in the tree's /chosen auxiliaryos,hotplug-memory: the pages the
+ * scan found free page by page that the /memory reg did not take, for
+ * AuxOS to add once its allocator runs.
+ */
+#define AUXKEXEC_EXTRA_SLOTS 32768
 
 /*
  * Give AuxOS every 64 KiB block the running kernel provably owns, found at
@@ -64,7 +70,9 @@ struct auxkexec_segment {
 	 */
 	__u64 mem_reg;
 	__u32 mem_slots;
-	__u32 pad;
+	/* likewise for its auxiliaryos,hotplug-memory data; 0 for none */
+	__u32 extra_slots;
+	__u64 extra_reg;
 };
 
 /* Where to enter: the Image's first byte, and the tree (8 byte aligned). */

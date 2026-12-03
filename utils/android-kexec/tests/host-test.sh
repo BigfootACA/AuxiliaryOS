@@ -165,5 +165,33 @@ check "an Image over a reserved carve-out is refused" sh -c "! \"\$0\" -n -t '$w
 check "-f skips the loader's range check" run base good -a 0xb0000000 -f
 check "-f says the module decides" has "the module alone decides"
 
+# -R: the full-memory tree the module fills in at the jump
+check "-R plans the full-memory tree at a fixed placement" run base good -a 0xa8200000 -R
+check "-R names the slots and their offsets" has "memory    filled in at the jump: 600 slots at tree offset"
+cat >"$work/fullmem.py" <<'EOF'
+import re, struct, subprocess, sys
+out, dtb = sys.argv[1], sys.argv[2]
+m = re.search(r"(\d+) slots at tree offset (0x[0-9a-f]+), hotplug (\d+) at (0x[0-9a-f]+)", open(out).read())
+slots, reg_off, extra, extra_off = int(m[1]), int(m[2], 16), int(m[3]), int(m[4], 16)
+blob = open(dtb, "rb").read()
+def cells(path, prop):
+    words = subprocess.run(["fdtget", "-t", "x", dtb, path, prop], capture_output=True, text=True, check=True).stdout.split()
+    return [int(w, 16) for w in words]
+reg = cells("/memory", "reg")
+assert len(reg) == slots * 4, "reg holds %d slots" % (len(reg) // 4)
+pairs = [((reg[i] << 32) | reg[i + 1], (reg[i + 2] << 32) | reg[i + 3]) for i in range(0, len(reg), 4)]
+used = [p for p in pairs if p[1]]
+assert all(p == (0, 0) for p in pairs[len(used):]), "unused slots are zero and last"
+assert used[0] == (0xa8200000, 0x400000), "first run is the Image: %r" % (used[0],)
+assert all(a[0] + a[1] <= b[0] for a, b in zip(used, used[1:])), "runs sorted and apart"
+assert all(b % 4096 == 0 and s % 4096 == 0 for b, s in used), "runs page aligned"
+assert blob[reg_off:reg_off + 16] == struct.pack(">QQ", *used[0]), "reg offset points at the reg data"
+hot = blob[extra_off:extra_off + extra * 16]
+assert len(hot) == extra * 16 and hot == bytes(extra * 16), "hotplug list is zeroed, whole, at its offset"
+assert len(cells("/chosen", "auxiliaryos,hotplug-memory")) == extra * 4, "hotplug property size"
+EOF
+check "-R tree: /memory slots, offsets and the hotplug list" python3 "$work/fullmem.py" "$work/out" "$work/out.dtb"
+check "-R with -a auto leaves the placement to the module" run base good -a auto -R
+
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
