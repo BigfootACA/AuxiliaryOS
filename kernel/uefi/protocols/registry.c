@@ -194,6 +194,34 @@ static efi_protocol_retired_range*find_retired_range_locked(
 	return NULL;
 }
 
+efi_status efi_protocol_retire_locked(
+	efi_domain*domain,efi_protocol_retired_range*range,uintn_t address,size_t pages
+){
+	if(!domain||!range||!address||!pages)return EFI_INVALID_PARAMETER;
+	if(find_retired_range_locked(domain,address,pages)||
+		efi_protocol_interface_retiring_locked(domain,address))return EFI_ACCESS_DENIED;
+	range->address=address;
+	range->pages=pages;
+	range->deferred=false;
+	range->releasing=false;
+	list_obj_add(&domain->protocol_retired,&range->node);
+	return EFI_SUCCESS;
+}
+
+static efi_status release_retired_range(efi_domain*domain,efi_protocol_retired_range*range){
+	efi_status status=EFI_ABORTED;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(efi_protocol_live(domain))status=efi_release_owned_locked(
+		domain,range->address,range->pages
+	);
+	mutex_unlock(&domain->lock);
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	list_obj_strip(&domain->protocol_retired,&range->node);
+	mutex_unlock(&domain->protocol_lock);
+	free(range);
+	return status;
+}
+
 void efi_protocol_release_deferred(efi_domain*domain){
 	for(;;){
 		efi_protocol_retired_range*ready=NULL;
@@ -207,54 +235,55 @@ void efi_protocol_release_deferred(efi_domain*domain){
 		}
 		mutex_unlock(&domain->protocol_lock);
 		if(!ready)return;
-		mutex_lock_uninterruptible(&domain->lock);
-		if(efi_protocol_live(domain))(void)efi_release_owned_locked(
-			domain,ready->address,ready->pages
-		);
-		mutex_unlock(&domain->lock);
-		mutex_lock_uninterruptible(&domain->protocol_lock);
-		list_obj_strip(&domain->protocol_retired,&ready->node);
-		mutex_unlock(&domain->protocol_lock);
-		free(ready);
+		(void)release_retired_range(domain,ready);
 	}
 }
 
 efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages){
 	if(!domain||!address||!pages)return EFI_INVALID_PARAMETER;
-	efi_protocol_retired_range*range=zalloc(sizeof(*range));
-	if(!range)return EFI_OUT_OF_RESOURCES;
-	range->address=address;
-	range->pages=pages;
-	efi_status status=EFI_SUCCESS;
+	efi_protocol_retired_range*allocated=zalloc(sizeof(*allocated));
+	if(!allocated)return EFI_OUT_OF_RESOURCES;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
-	if(find_retired_range_locked(domain,address,pages)){
+	efi_protocol_retired_range*range=find_retired_range_locked(domain,address,pages);
+	if(range){
+		if(range->releasing){
+			mutex_unlock(&domain->protocol_lock);
+			free(allocated);
+			return EFI_ACCESS_DENIED;
+		}
+		if(retired_range_busy_locked(domain,range)){
+			range->deferred=true;
+			mutex_unlock(&domain->protocol_lock);
+			free(allocated);
+			return EFI_ACCESS_DENIED;
+		}
+		range->releasing=true;
 		mutex_unlock(&domain->protocol_lock);
-		free(range);
-		efi_protocol_release_deferred(domain);
-		return EFI_SUCCESS;
+		free(allocated);
+		return release_retired_range(domain,range);
 	}
-	if(!efi_protocol_live(domain))status=EFI_ABORTED;
-	else if(efi_protocol_backing_alias_locked(domain,address,pages,NULL,0)){
-		range->deferred=true;
-		list_obj_add(&domain->protocol_retired,&range->node);
+	if(!efi_protocol_live(domain)){
+		mutex_unlock(&domain->protocol_lock);
+		free(allocated);
+		return EFI_ABORTED;
 	}
-	else{
-		list_obj_add(&domain->protocol_retired,&range->node);
+	if(efi_protocol_interface_retiring_locked(domain,address)){
+		mutex_unlock(&domain->protocol_lock);
+		free(allocated);
+		return EFI_ACCESS_DENIED;
 	}
+	allocated->address=address;
+	allocated->pages=pages;
+	if(efi_protocol_backing_alias_locked(domain,address,pages,NULL,0)){
+		allocated->deferred=true;
+		list_obj_add(&domain->protocol_retired,&allocated->node);
+		mutex_unlock(&domain->protocol_lock);
+		return EFI_ACCESS_DENIED;
+	}
+	allocated->releasing=true;
+	list_obj_add(&domain->protocol_retired,&allocated->node);
 	mutex_unlock(&domain->protocol_lock);
-	if(status!=EFI_SUCCESS){
-		free(range);
-		return status;
-	}
-	if(range->deferred)return EFI_SUCCESS;
-	mutex_lock_uninterruptible(&domain->lock);
-	status=efi_release_owned_locked(domain,address,pages);
-	mutex_unlock(&domain->lock);
-	mutex_lock_uninterruptible(&domain->protocol_lock);
-	list_obj_strip(&domain->protocol_retired,&range->node);
-	mutex_unlock(&domain->protocol_lock);
-	free(range);
-	return status;
+	return release_retired_range(domain,allocated);
 }
 
 efi_status efi_protocol_defer_owned_free(
@@ -270,6 +299,12 @@ efi_status efi_protocol_defer_owned_free(
 	range->guard_pages=guard_pages;
 	range->deferred=true;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(find_retired_range_locked(domain,address,pages)||
+		efi_protocol_interface_retiring_locked(domain,address)){
+		mutex_unlock(&domain->protocol_lock);
+		free(range);
+		return EFI_ACCESS_DENIED;
+	}
 	if(!efi_protocol_live(domain)){
 		mutex_unlock(&domain->protocol_lock);
 		free(range);
@@ -373,11 +408,13 @@ efi_status efi_protocol_remove_binding_guarded(
 	uintn_t backing, size_t pages
 ){
 	efi_protocol_entry *entry, *remaining;
+	efi_protocol_retired_range*retirement=NULL;
 	bool owned = false;
 	efi_status status;
 
 	if (!domain || !handle || !pair || (backing && !pages) || (!backing && pages))
 		return EFI_INVALID_PARAMETER;
+	if(backing&&!(retirement=zalloc(sizeof(*retirement))))return EFI_OUT_OF_RESOURCES;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	entry = efi_protocol_find_locked(domain, handle, &pair->guid);
 	if (!entry) {
@@ -396,6 +433,13 @@ efi_status efi_protocol_remove_binding_guarded(
 		status = EFI_ACCESS_DENIED;
 		goto done;
 	}
+	if(backing&&efi_protocol_retire_locked(
+		domain,retirement,backing,pages
+	)!=EFI_SUCCESS){
+		status=EFI_ACCESS_DENIED;
+		goto done;
+	}
+	if(backing)retirement=NULL;
 	{
 		efi_protocol_unlink_locked(domain, entry);
 		domain->protocol_count--;
@@ -417,6 +461,7 @@ efi_status efi_protocol_remove_binding_guarded(
 	}
 done:
 	mutex_unlock(&domain->protocol_lock);
+	free(retirement);
 	if (status == EFI_SUCCESS && owned && efi_protocol_live(domain))
 		efi_protocol_free_owned_guarded(domain, handle, 1);
 	if (status == EFI_SUCCESS) {

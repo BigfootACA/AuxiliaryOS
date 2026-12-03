@@ -366,7 +366,10 @@ static bool test_parent_backing_alias(void){
 	alias_installed=false;
 	(void)efi_protocol_remove_handle(domain,child_handle);
 	efi_status freed=efi_protocol_remove_handle(domain,parent);
-	if(freed==EFI_SUCCESS)freed=efi_protocol_free_owned_guarded(domain,backing,1);
+	if(freed==EFI_SUCCESS){
+		efi_status free_status=efi_protocol_free_owned_guarded(domain,backing,1);
+		if(free_status!=EFI_SUCCESS&&free_status!=EFI_NOT_FOUND)freed=free_status;
+	}
 	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&alias_valid&&
 		freed==EFI_SUCCESS&&efi_domain_protect_owned(
 			domain,backing,1,efi_bs_data,VM_READ|VM_WRITE

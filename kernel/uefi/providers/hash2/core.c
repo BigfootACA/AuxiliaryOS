@@ -7,9 +7,10 @@ static void destroy_hash2(efi_domain*domain,void*data){
 	efi_hash2_clear_children(domain,state);
 	efi_status removed=EFI_SUCCESS;
 	if(state->handle)removed=efi_protocol_remove_handle(domain,state->handle);
-	if(state->backing)(void)efi_protocol_free_owned_guarded(domain,state->backing,1);
+	efi_status backing_free=state->backing?
+		efi_protocol_free_owned_guarded(domain,state->backing,1):EFI_SUCCESS;
 	if(state->stubs){
-		if(removed!=EFI_SUCCESS&&state->backing)efi_protocol_defer_owned_free(
+		if(backing_free!=EFI_SUCCESS&&state->backing)efi_protocol_defer_owned_free(
 			domain,state->stubs,1,state->backing,1
 		);
 		else efi_protocol_free_owned_guarded(domain,state->stubs,1);

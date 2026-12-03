@@ -138,12 +138,17 @@ efi_status efi_protocol_uninstall_many_guarded(
 	if(!domain||!pairs_valid(pairs,count)||(backing&&!pages)||(!backing&&pages))
 		return EFI_INVALID_PARAMETER;
 	efi_protocol_entry**entries=NULL;
+	efi_protocol_retired_range*retirement=NULL;
 	efi_status status=EFI_SUCCESS;
 	bool owned=false;
 	/* Allocate before the lock and lookup so failure cannot follow a match. */
 	if(count&&!(entries=uninstall_entries_alloc(
 		domain,count*sizeof(*entries)
 	)))return EFI_OUT_OF_RESOURCES;
+	if(backing&&!(retirement=zalloc(sizeof(*retirement)))){
+		free(entries);
+		return EFI_OUT_OF_RESOURCES;
+	}
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(!efi_protocol_live(domain)){
 		status=EFI_ABORTED;
@@ -178,6 +183,13 @@ efi_status efi_protocol_uninstall_many_guarded(
 		status=EFI_ACCESS_DENIED;
 		goto done;
 	}
+	if(backing&&efi_protocol_retire_locked(
+		domain,retirement,backing,pages
+	)!=EFI_SUCCESS){
+		status=EFI_ACCESS_DENIED;
+		goto done;
+	}
+	if(backing)retirement=NULL;
 	for(size_t i=0;i<count;i++){
 		efi_protocol_open_clear_locked(domain,entries[i]);
 		efi_protocol_unlink_locked(domain,entries[i]);
@@ -193,6 +205,7 @@ efi_status efi_protocol_uninstall_many_guarded(
 	}else efi_protocol_drop_opens_locked(domain,handle);
 done:
 	mutex_unlock(&domain->protocol_lock);
+	free(retirement);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
 	free(entries);
 	if(owned)efi_protocol_free_owned_guarded(domain,handle,1);

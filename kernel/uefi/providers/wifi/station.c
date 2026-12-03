@@ -163,9 +163,10 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);
-	if(station->backing)efi_protocol_free_owned_guarded(domain,station->backing,1);
+	efi_status backing_free=station->backing?
+		efi_protocol_free_owned_guarded(domain,station->backing,1):EFI_SUCCESS;
 	if(station->stubs){
-		if(removed!=EFI_SUCCESS&&station->backing)efi_protocol_defer_owned_free(
+		if(backing_free!=EFI_SUCCESS&&station->backing)efi_protocol_defer_owned_free(
 			domain,station->stubs,1,station->backing,1
 		);
 		else efi_protocol_free_owned_guarded(domain,station->stubs,1);
