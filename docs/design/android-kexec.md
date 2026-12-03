@@ -270,6 +270,11 @@ Android provably owns, found at the jump:
   runs are written over the staged reg; `jump()` cleans the page to PoC.
 - AuxOS holds up to 1024 memory-map entries, and its SMBIOS tables read
   every range.
+- Turn Wi-Fi off in Android before the jump (`svc wifi disable`). Its
+  firmware keeps receiving into RX buffers the driver has freed by then, so
+  the scan hands them over as free pages. A fill test in AuxOS found LAN
+  broadcast packets in its files, with 2 MiB and 64 KiB blocks alike;
+  with Wi-Fi off, 10.5 GiB read back intact (2026-12-04).
 
 ## 4. The jump
 
