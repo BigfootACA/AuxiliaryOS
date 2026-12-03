@@ -124,6 +124,8 @@ def main():
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         if args.multi_output:
             # Exercise client revoke before desktop-session subscribes to outputs.
+            guest.command("esysctl stop desktop-session")
+            guest.command("while pidof desktop-session >/dev/null; do sleep 1; done")
             before_hotplug = output_snapshot(guest)
             guest.call("/test/window-output", "Add")
             added = output_snapshot(guest)
@@ -138,6 +140,7 @@ def main():
             assert len(readded) == len(before_hotplug) + 1, readded
             guest.call("/test/window-output", "Remove")
             assert readded[-1]["connectorKey"] == "hotplug:test", readded
+            guest.command("esysctl start desktop-session")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
         failures = []
