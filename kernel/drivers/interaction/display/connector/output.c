@@ -897,14 +897,18 @@ int display_output_rate_commit(display_output*output,
 	display_rate_transaction*transaction){
 	display_rate_operation*operation=NULL;
 	int r;
-	if(!transaction)return EINVAL;
-	if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED)return 0;
-	if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED||
-		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)
-		return transaction->error?:EINVAL;
-	if(!output||transaction->output!=output)return EINVAL;
+	if(!output||!transaction)return EINVAL;
 	CHKRET(mutex_lock(&output->commit_lock));
-	if(transaction->no_change){
+	if(transaction->output!=output)r=EINVAL;
+	else if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED)r=0;
+	else if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)
+		r=transaction->error?:EINVAL;
+	else if(transaction->operation_pending||transaction->owner)r=EBUSY;
+	else if(transaction->released||!transaction->held_reference)r=EINVAL;
+	else if(output->stop_error)
+		r=display_output_rate_fail_locked(output,transaction,output->stop_error,false);
+	else if(transaction->no_change){
 		if(!output->registered||!output->active)
 			r=display_output_rate_fail_locked(output,transaction,ENODEV,false);
 		else if(output->generation!=transaction->generation||
@@ -960,13 +964,15 @@ int display_output_rate_abort(display_output*output,
 	display_rate_transaction*transaction){
 	display_rate_operation*operation;
 	int r;
-	if(!transaction)return EINVAL;
-	if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED||
-		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)return 0;
-	if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED)
-		return transaction->error?:EINVAL;
-	if(!output||transaction->output!=output)return EINVAL;
+	if(!output||!transaction)return EINVAL;
 	CHKRET(mutex_lock(&output->commit_lock));
+	if(transaction->output!=output){r=EINVAL;goto out;}
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_COMMITTED||
+		transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED){r=0;goto out;}
+	if(transaction->state==DISPLAY_RATE_TRANSACTION_FAILED){
+		r=transaction->error?:EINVAL;
+		goto out;
+	}
 	operation=transaction->operation_pending?transaction->owner:NULL;
 	if(operation){
 		if(output->rate_ops&&output->rate_ops->abort_window)
@@ -981,7 +987,9 @@ int display_output_rate_abort(display_output*output,
 		mutex_unlock(&output->commit_lock);
 		display_output_rate_operation_put(operation);
 		return 0;
-	}else if(transaction->no_change){
+	}else if(transaction->released||!transaction->held_reference)r=EINVAL;
+	else if(transaction->no_change){
+		transaction->error=ECANCELED;
 		transaction->state=DISPLAY_RATE_TRANSACTION_ABORTED;
 		display_output_rate_release_locked(transaction);
 		r=0;
@@ -991,6 +999,7 @@ int display_output_rate_abort(display_output*output,
 		/* Cancellation succeeds when the prepared state was restored. */
 		if(transaction->state==DISPLAY_RATE_TRANSACTION_ABORTED)r=0;
 	}
+out:
 	mutex_unlock(&output->commit_lock);
 	return r;
 }
