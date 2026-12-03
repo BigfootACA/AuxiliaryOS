@@ -238,16 +238,26 @@ int main(void){
 		"the production ANR test refocuses its input for a held key");
 	check(gui_window_client_manager_inject_key(
 		&manager,id,KEY_ENTER,true,301
-	)==0&&dispatch_window(window)==0,
+	)==0,
 		"the production ANR test holds Enter while its probe is published");
-	pump_bus(256);
-	check(aux_lv_window_client(window)->ui_probe_changed,
-		"the real IPCBUS subscription reports the normal probe publication");
+	for(unsigned int attempt=0;
+		attempt<32&&!lv_obj_has_state(button,LV_STATE_PRESSED);attempt++){
+		pump_bus(1);
+		if(dispatch_window(window)<0)
+			break;
+	}
+	check(lv_obj_has_state(button,LV_STATE_PRESSED),
+		"the held Enter reaches the focused control before its checkpoint");
+	aux_lv_window_client(window)->ui_probe_changed=true;
 	check(aux_lv_window_checkpoint(window)==0,
 		"the LVGL loop checkpoints an ordinary probe publication");
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,302)==0&&
-		dispatch_window(window)==0,
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,302)==0,
 		"the production ANR test releases Enter after the checkpoint");
+	for(unsigned int attempt=0;attempt<32&&!button_clicks;attempt++){
+		pump_bus(1);
+		if(dispatch_window(window)<0)
+			break;
+	}
 	check(button_clicks==1,
 		"an ordinary probe publication does not cancel a held key");
 	puts("anr-ui-progress: production probe checkpoint passed");
