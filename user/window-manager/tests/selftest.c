@@ -1397,10 +1397,20 @@ void __wrap_wm_state_close(wm_state*state){
 
 static void test_cli_dpi(void){
 	char *argv[]={"window-manager","--once","--dpi=260",NULL};
+	struct sigaction saved_int,saved_term;
+
+	if(sigaction(SIGINT,NULL,&saved_int)<0||sigaction(SIGTERM,NULL,&saved_term)<0){
+		check(false,"save the signal handlers before running the manager");
+		return;
+	}
 	optind=0;
 	wm_cli_closed=false;
 	check(window_manager_main(3,argv)==0&&wm_cli_closed,
 		"the manager runs with --once and a DPI override");
+	check(sigaction(SIGINT,&saved_int,NULL)==0,
+		"restore the selftest interrupt handler");
+	check(sigaction(SIGTERM,&saved_term,NULL)==0,
+		"restore the selftest termination handler");
 }
 
 static void test_visibility_rollback(void){
@@ -2652,6 +2662,7 @@ static void test_handheld_kiosk_input_policy(void)
 	check(wm_kiosk_policy_enter(&state.kiosk, 17) == 0, "enter kiosk on another task");
 	check(wm_on_send_input(0, NULL, &message, &state) == -EPERM && !mock.count,
 	      "kiosk rejects authenticated shell input to a stale non-kiosk focus");
+	mock.count = 0;
 	check(wm_handle_global_input(&state, &touch) == 0 &&
 	      state.gesture && !state.gesture->active,
 	      "kiosk drops the global touch that would start a gesture");
