@@ -398,6 +398,7 @@ static bool shell_desktop_shortcuts_dirty=true;
 static size_t shell_launcher_selected_app(const shell_state*state);
 static void shell_start_app(const char*program);
 static void shell_poll_kiosk(shell_state*state);
+static void shell_launch_taskbar_app(const char*program);
 static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
@@ -2413,9 +2414,8 @@ static void shell_launch(lv_event_t*event){
 	shell_start_app(lv_event_get_user_data(event));
 }
 
-static void shell_launch_taskbar(lv_event_t*event){
+static void shell_launch_taskbar_app(const char*program){
 	char title[WINDOW_TITLE_MAX];
-	const char*program=lv_event_get_user_data(event);
 	uint32_t open;
 	if(!program)return;
 	open=shell_open_app_window(program,title,sizeof(title));
@@ -2423,6 +2423,10 @@ static void shell_launch_taskbar(lv_event_t*event){
 	if(desktop_shell_taskbar_launch_pending(
 		&shell_main.taskbar_launches,program,shell_now_ms()))return;
 	shell_start_app(program);
+}
+
+static void shell_launch_taskbar(lv_event_t*event){
+	shell_launch_taskbar_app(lv_event_get_user_data(event));
 }
 
 static int shell_panel_axis_steps(const struct window_event*event){
@@ -6372,12 +6376,7 @@ static int shell_execute_accessibility_command(
 		return shell_activate_task_id((uint32_t)command->value,NULL);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_APP:
 		if(command->value>=state->apps.count){errno=ENOENT;return -1;}
-		{
-			char title[WINDOW_TITLE_MAX];
-			const char*program=state->apps.items[command->value].program;
-			uint32_t open=shell_open_app_window(program,title,sizeof(title));
-			if(!open||shell_activate_task_id(open,title)<0)shell_start_app(program);
-		}
+		shell_launch_taskbar_app(state->apps.items[command->value].program);
 		return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_WINDOW:
 		return shell_taskbar_activate_or_minimize_id(
