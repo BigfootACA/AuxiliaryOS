@@ -165,6 +165,7 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"border",2);
 	put_int(writer,"format",WINDOW_FORMAT_ARGB8888);
 	put_int(writer,"opacity",220);
+	put_int(writer, "capabilities", WINDOW_WINDOW_CAPABILITY_RESIZE);
 	put_int(writer,"generation",7);
 	put_int(writer,"capabilities",WINDOW_WINDOW_CAPABILITY_RESIZE);
 	put_int(writer,"frame",9);
