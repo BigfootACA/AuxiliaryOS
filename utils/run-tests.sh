@@ -312,7 +312,7 @@ group_runs_case(){
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		gesture-seat-ownership)group_runs_case gesture;;
-		gesture2)group_runs_case gesture2;;
+		gesture2)group_runs_case gesture;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		efi-nv-smp1)group_runs_case efi-nv;;
