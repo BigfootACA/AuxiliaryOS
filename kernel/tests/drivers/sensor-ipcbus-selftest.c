@@ -688,6 +688,14 @@ static int sensor_ipcbus_test(void)
 		      receive_event(events[2], id + 1, "add") == 0 &&
 		      receive_event(events[3], id + 1, "add") == 0,
 	      "sensor live uevents hide identity from unprivileged subscribers");
+	r = kernel_uevent("change", "/kernel/test/public-audience", "test",
+			  "public-audience", "sensor-test", 0, NULL, 0);
+	kernel_uevent_flush();
+	check(!r && receive_event(events[0], "public-audience", "change") == 1 &&
+		      receive_event(events[1], "public-audience", "change") == 1 &&
+		      receive_event(events[0], "public-audience", "change") == 0 &&
+		      receive_event(events[1], "public-audience", "change") == 0,
+	      "public uevents reach each audience exactly once");
 	int64_t privileged_before, privileged_after, public_before,
 		public_after;
 	bool sequences = uevent_sequence_as(0, &privileged_before) &&

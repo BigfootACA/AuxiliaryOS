@@ -40,6 +40,12 @@ struct cancel_state{
 	completion done;
 };
 
+struct self_cancel_state{
+	completion entered;
+	completion done;
+	bool returned;
+};
+
 struct update_state{
 	struct sensor_watch*watch;
 	struct sensor_watch_config config;
@@ -75,6 +81,16 @@ static void blocked_watch_event(struct sensor_watch*watch,const struct sensor_ev
 	(void)selftest_wait_completion(&state->release);
 }
 
+static void self_cancel_watch_event(struct sensor_watch*watch,
+	const struct sensor_event*event,void*private){
+	struct self_cancel_state*state=private;
+	if(!event||event->kind!=SENSOR_EVENT_SAMPLE)return;
+	complete(&state->entered);
+	sensor_watch_cancel(watch);
+	state->returned=true;
+	complete(&state->done);
+}
+
 static int cancel_watch_worker(void*private){
 	struct cancel_state*state=private;
 	complete(&state->started);
@@ -105,6 +121,7 @@ static int sensor_threshold_test(void){
 	struct sensor_watch*other_watch=NULL;
 	struct watch_state state;
 	struct cancel_state cancel={0};
+	struct self_cancel_state self_cancel={0};
 	struct update_state update={0};
 	task*canceller=NULL;
 	task*updater=NULL;
@@ -214,6 +231,20 @@ static int sensor_threshold_test(void){
 	(void)selftest_wait_completion(&cancel.done);
 	check(!task_join(canceller,NULL),"join cancellation after callback completes");
 	canceller=NULL;
+	completion_init(&self_cancel.entered,"sensor-self-cancel-entered");
+	completion_init(&self_cancel.done,"sensor-self-cancel-done");
+	config.kind=SENSOR_WATCH_PERIODIC;
+	config.period_ns=1000000;
+	if(!check(!sensor_channel_watch(channel,&config,self_cancel_watch_event,
+				       &self_cancel,&watch),
+			"start a watch whose callback cancels itself"))
+		goto out;
+	check(!wait_for_completion_timeout(&self_cancel.entered,500) &&
+		      !wait_for_completion_timeout(&self_cancel.done,500) &&
+		      self_cancel.returned,
+	      "a watch callback can cancel its own watch");
+	watch=NULL;
+	task_msleep(20);
 	config.kind=SENSOR_WATCH_THRESHOLD;
 	completion_init(&cancel.entered,"sensor-update-entered");
 	completion_init(&cancel.release,"sensor-update-release");

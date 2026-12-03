@@ -106,6 +106,30 @@ static void hinge_downstream_event(struct sensor_watch *watch,
 		__atomic_add_fetch(&test->gone, 1, __ATOMIC_RELAXED);
 }
 
+static bool wait_hinge_posture(device *consumer, int64_t angle,
+				       const char *posture)
+{
+	ipcbus_view state;
+	int64_t observed;
+	bool available;
+	const char *observed_posture;
+
+	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+		if (!property(consumer, "HingeState", &state) &&
+		    ipcbus_view_bool(ipcbus_view_get(state, "available"),
+				     &available) && available &&
+		    ipcbus_view_int(ipcbus_view_get(state, "angle"), &observed) &&
+		    observed == angle) {
+			observed_posture = ipcbus_view_string(
+				ipcbus_view_get(state, "posture"), NULL);
+			if (observed_posture && !strcmp(observed_posture, posture))
+				return true;
+		}
+		task_msleep(10);
+	}
+	return false;
+}
+
 static void hinge_snapshot_pause(void *data)
 {
 	struct hinge_snapshot_test *test = data;
@@ -265,9 +289,11 @@ static void converted_source_test(const driver *driver)
 		.offset = 1,
 	};
 	device *consumer = NULL;
+	struct sensor_channel *output = NULL;
 	ipcbus_view angle_view;
 	int result = ENOMEM;
 	int64_t angle = -1;
+	int scaled = -1;
 
 	if (sensor_sim_init(&source, &channel, 1) ||
 	    sensor_sim_dt_init(&fixture, &source, false))
@@ -286,11 +312,20 @@ static void converted_source_test(const driver *driver)
 		result = property(consumer, "Angle", &angle_view);
 		if (!result && !ipcbus_view_int(angle_view, &angle))
 			result = EINVAL;
+		output = sensor_channel_get_device(
+			&((hinge_fold_test_state *)consumer->data)->sensor, 0);
+		if (!result && (!output || sensor_channel_read_scaled(output, -6,
+							 &scaled) || scaled != 46))
+			result = EINVAL;
+		if (output) {
+			sensor_channel_put(output);
+			output = NULL;
+		}
 		hinge_fold_provider_remove(consumer);
 	}
 out:
-	check(!result && angle == 46,
-	      "accept a raw source converted by scale and offset");
+	check(!result && angle == 46 && scaled == 46,
+	      "apply scale and offset through the standard scaled read");
 	if (consumer) {
 		device_mem_free_all(consumer);
 		free(consumer->data);
@@ -622,6 +657,24 @@ static int hinge_fold_selftest(void)
 				      &after) &&
 		      after == before,
 	      "lower endpoint jitter does not change the revision");
+	{
+		static const struct {
+			int64_t angle;
+			const char *posture;
+		} boundaries[] = {
+			{ 15, "folded" },
+			{ 30, "tabletop" },
+			{ 155, "tabletop" },
+			{ 170, "flat" },
+		};
+
+		for (unsigned int i = 0; i < ARRAYLEN(boundaries); i++) {
+			source.raw[0] = boundaries[i].angle * 1000000;
+			check(wait_hinge_posture(consumer, boundaries[i].angle,
+						 boundaries[i].posture),
+			      "posture uses the exact boundary threshold");
+		}
+	}
 	source.raw[0] = 180000000;
 	task_msleep(120);
 	{
@@ -633,6 +686,41 @@ static int hinge_fold_selftest(void)
 		      "hinge output uses micro degree units");
 		if (channel)
 			sensor_channel_put(channel);
+	}
+	{
+		int64_t eio_before = 0, eio_after = 0;
+		bool eio_available = true;
+		bool state_valid = false;
+		const char *eio_posture = NULL;
+
+		if (!property(consumer, "HingeState", &state)) {
+			state_valid = true;
+			(void)ipcbus_view_int(ipcbus_view_get(state, "revision"),
+					     &eio_before);
+		}
+		source.error = EIO;
+		for (unsigned int attempt = 0; attempt < 100; attempt++) {
+			if (!property(consumer, "HingeState", &state) &&
+			    ipcbus_view_bool(ipcbus_view_get(state, "available"),
+					     &eio_available) && !eio_available)
+				break;
+			task_msleep(10);
+		}
+		if (!property(consumer, "HingeState", &state)) {
+			state_valid = true;
+			(void)ipcbus_view_int(ipcbus_view_get(state, "revision"),
+					     &eio_after);
+			eio_posture = ipcbus_view_string(
+				ipcbus_view_get(state, "posture"), NULL);
+		}
+		check(!eio_available && eio_after == eio_before + 1 &&
+			      state_valid &&
+			      ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
+			      eio_posture && !strcmp(eio_posture, "unknown"),
+			      "a persistent source error clears the hinge snapshot");
+		source.error = 0;
+		check(wait_hinge_posture(consumer, 180, "flat"),
+		      "the hinge snapshot recovers after a source error");
 	}
 	for (unsigned int cycle = 0; cycle < 2; cycle++) {
 		task *reader = NULL;
