@@ -136,19 +136,15 @@ static int tmpfs_truncate(file*fo,size_t size){
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	file_perm_change*change=file_perm_change_begin(fo);
-	if(!change)RET(ENOMEM);
 	spinlock_lock(&sb->lock);
 	size_t old_size=n->size;
 	if(size>old_size&&size-old_size>sb->size_limit-sb->bytes){
 		spinlock_unlock(&sb->lock);
-		file_perm_change_end(change);
 		RET(ENOSPC);
 	}
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	file_perm_change_end(change);
 	if(size<old_size){
 		(void)mm_invalidate_file_mappings(same_tmpfs_mapping,fo);
 		uint64_t boundary=round_up((uint64_t)size,(uint64_t)PAGE_SIZE);
