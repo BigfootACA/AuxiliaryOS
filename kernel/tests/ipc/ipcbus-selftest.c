@@ -13,6 +13,7 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/oom.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/task/eventfd.h>
 #include<kernel/mm/vma.h>
@@ -578,6 +579,8 @@ static void test_kcall_files(void){
 	{
 		shmem_kmapping*wm=NULL,*rm=NULL;
 		uint8_t*w=NULL,*rd=NULL;
+		page*held=NULL;
+		uintptr_t source=0;
 		bool same=true;
 		// across a page boundary, the pages made as it is mapped
 		if(check(!shmem_kmap(mem,PAGE_SIZE-8,PAGE_SIZE+16,true,&wm,(void**)&w)&&
@@ -588,8 +591,15 @@ static void test_kcall_files(void){
 		}
 		shmem_kunmap(wm);
 		shmem_kunmap(rm);
-		check(shmem_kmap(mem,2*PAGE_SIZE,PAGE_SIZE+1,false,&rm,(void**)&rd)==EINVAL&&!rm,
-			"a range past the memfd's end is not mapped");
+		rm=NULL;
+		rd=NULL;
+		check(!file_map_ref(mem,&source,2*PAGE_SIZE,PAGE_SIZE,FILE_READ,&held)&&
+			held,"hold the last page for a failed shmem map rollback");
+		int held_refs=held?page_ref_read(held):0;
+		check(shmem_kmap(mem,2*PAGE_SIZE,PAGE_SIZE+1,false,&rm,(void**)&rd)==EINVAL&&
+			!rm&&!rd&&(!held||page_ref_read(held)==held_refs),
+			"a failed shmem map releases every page it acquired");
+		if(held&&page_ref_dec(held)==0)free_page(held);
 	}
 	check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,0),&shm)==EINVAL,"an FD value is not shared memory");
 	if(check(!ipcbus_shm_window(mem,PAGE_SIZE+8,100,false,&window,&inner),"make a read only window")){

@@ -27,17 +27,43 @@
 #include<kernel/mm/cache.h>
 #include<kernel/mm/swap.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/task-api.h>
+#include<kernel/core/cmdline.h>
+
+#ifdef CONFIG_SELFTEST
+static bool shmem_owner_race_pause;
+REGISTER_CMDLINE(shmem_owner_race_pause){
+	.key="shmem_owner_race_pause",
+	.type=cmd_cb_bool,
+	.target.boolean=&shmem_owner_race_pause,
+	.val_len=sizeof(shmem_owner_race_pause),
+};
+#endif
+
+#ifdef CONFIG_SELFTEST
+static bool shmem_kmap_fail_after_first;
+REGISTER_CMDLINE(shmem_kmap_fail_after_first){
+	.key="shmem_kmap_fail_after_first",
+	.type=cmd_cb_bool,
+	.target.boolean=&shmem_kmap_fail_after_first,
+	.val_len=sizeof(shmem_kmap_fail_after_first),
+};
+#endif
 
 typedef struct shmem_object{
 	/* Taken inside a VMA lock on the fault path, so nothing below may sleep. */
 	spinlock lock;
+	spinlock refs_lock;
 	size_t size;
 	page**pages;
 	size_t page_slots;
 	void*uncached;
 	unsigned refs;
 	unsigned cache_refs;
+	unsigned charge_refs;
+	unsigned active_refs;
 	bool cache_releasing;
+	bool charge_releasing;
 	// SHMEM_SEAL_*, under lock, only ever added to
 	unsigned seals;
 	mempolicy_t*mempolicy;
@@ -46,43 +72,95 @@ typedef struct shmem_object{
 static const file_operations shmem_file_ops;
 static const file_operations shmem_uncached_ops;
 static bool shmem_drop_page(page*p,bool from_cache);
+static void shmem_object_release_owned_pages(shmem_object*object);
 
 static void shmem_object_destroy(shmem_object*object);
 static void shmem_object_unref(shmem_object*object);
 
-static shmem_object*shmem_object_ref(shmem_object*object){
-	if(object)__atomic_add_fetch(&object->refs,1,__ATOMIC_RELAXED);
-	return object;
-}
-
 static void shmem_object_cache_ref(shmem_object*object){
 	if(!object)return;
-	shmem_object_ref(object);
-	__atomic_add_fetch(&object->cache_refs,1,__ATOMIC_RELAXED);
+	spinlock_lock(&object->refs_lock);
+	object->refs++;
+	object->cache_refs++;
+	spinlock_unlock(&object->refs_lock);
 }
 
 static void shmem_object_cache_unref(void*data){
 	shmem_object*object=data;
 	if(!object)return;
-	if(object->cache_refs)
-		__atomic_sub_fetch(&object->cache_refs,1,__ATOMIC_RELAXED);
+	spinlock_lock(&object->refs_lock);
+	if(object->cache_refs)object->cache_refs--;
+	spinlock_unlock(&object->refs_lock);
 	shmem_object_unref(object);
 }
 
 static void shmem_object_unref(shmem_object*object){
+	bool release=false,free_object=false;
 	if(!object)return;
-	if(!object->cache_releasing&&object->cache_refs&&
-		object->refs==object->cache_refs+1){
-		object->cache_releasing=true;
-		mm_file_cache_discard_owner(object);
-		object->cache_releasing=false;
+	spinlock_lock(&object->refs_lock);
+	/* Charged pages keep the object alive until their charge is released. */
+	if(!object->charge_releasing&&!object->active_refs&&
+		(object->charge_refs||object->cache_refs)&&
+		object->refs==object->charge_refs+object->cache_refs+1){
+		object->charge_releasing=true;
+		object->refs++;
+		release=true;
 	}
-	if(__atomic_sub_fetch(&object->refs,1,__ATOMIC_ACQ_REL)==0)
-		shmem_object_destroy(object);
+	if(--object->refs==0)free_object=true;
+	spinlock_unlock(&object->refs_lock);
+	if(release){
+		shmem_object_release_owned_pages(object);
+		spinlock_lock(&object->refs_lock);
+		object->charge_releasing=false;
+		if(--object->refs==0)free_object=true;
+		spinlock_unlock(&object->refs_lock);
+	}
+	if(free_object)shmem_object_destroy(object);
 }
 
 static void shmem_object_reclaim_put(void*data){
-	shmem_object_unref(data);
+	shmem_object*object=data;
+	if(object){
+		spinlock_lock(&object->refs_lock);
+		if(object->charge_refs)object->charge_refs--;
+		spinlock_unlock(&object->refs_lock);
+	}
+	shmem_object_unref(object);
+}
+
+static void shmem_object_reclaim_get(void*data){
+	shmem_object*object=data;
+	if(!object)return;
+	spinlock_lock(&object->refs_lock);
+	object->refs++;
+	object->active_refs++;
+	spinlock_unlock(&object->refs_lock);
+}
+
+static void shmem_object_reclaim_active_put(void*data){
+	shmem_object*object=data;
+	if(object){
+		spinlock_lock(&object->refs_lock);
+		if(object->active_refs)object->active_refs--;
+		spinlock_unlock(&object->refs_lock);
+	}
+	shmem_object_unref(object);
+}
+
+static void shmem_object_release_owned_pages(shmem_object*object){
+	if(!object)return;
+	for(size_t i=0;i<object->page_slots;i++){
+		page*p;
+		spinlock_lock(&object->lock);
+		p=object->pages[i];
+		object->pages[i]=NULL;
+		spinlock_unlock(&object->lock);
+		if(p){
+			cgroup_memory_clear_file_reclaim(p);
+			if(page_ref_dec(p)==0)free_page(p);
+		}
+	}
+	mm_file_cache_discard_owner(object);
 }
 
 static int shmem_offset_to_size(uint64_t offset,size_t*size){
@@ -206,9 +284,13 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 		free_page(p);
 		return NULL;
 	}else memzero(page_to_virt(p),PAGE_SIZE);
-	shmem_object_ref(object);
-	cgroup_memory_set_file_reclaim_ref(
-		p,shmem_drop_page,object,shmem_object_reclaim_put
+	spinlock_lock(&object->refs_lock);
+	object->refs++;
+	object->charge_refs++;
+	spinlock_unlock(&object->refs_lock);
+	cgroup_memory_set_file_reclaim_ref_active(
+		p,shmem_drop_page,object,shmem_object_reclaim_get,
+		shmem_object_reclaim_put,shmem_object_reclaim_active_put
 	);
 	object->pages[index]=p;
 	return p;
@@ -216,11 +298,15 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 
 static bool shmem_drop_page(page*p,bool from_cache){
 	shmem_object*object;
-	bool found=false;
+	bool found=false,drop_cache_ref=false;
 	cgroup*origin;
 	if(!p||!(object=cgroup_memory_file_data(p)))return false;
 	origin=cgroup_memory_page_group(p);
 	spinlock_lock(&object->lock);
+#ifdef CONFIG_SELFTEST
+	if(__atomic_exchange_n(&shmem_owner_race_pause,false,__ATOMIC_ACQ_REL))
+		task_msleep(100);
+#endif
 	for(size_t i=0;i<object->page_slots;i++){
 		if(object->pages[i]!=p)continue;
 		if(page_ref_read(p)!=(from_cache?2:1))break;
@@ -230,10 +316,11 @@ static bool shmem_drop_page(page*p,bool from_cache){
 		)){
 			object->pages[i]=NULL;
 			found=true;
-		}else shmem_object_cache_unref(object);
+		}else drop_cache_ref=true;
 		break;
 	}
 	spinlock_unlock(&object->lock);
+	if(drop_cache_ref)shmem_object_cache_unref(object);
 	cgroup_put(origin);
 	return found;
 }
@@ -327,7 +414,6 @@ static int shmem_write(
 	if(unlikely((r=shmem_offset_to_size((uint64_t)current,&offset))!=0))RET(r);
 	if(unlikely((uint64_t)to_write>SHMEM_SIZE_MAX-(uint64_t)current||
 		to_write>SIZE_MAX-offset))RET(EFBIG);
-	if(to_write&&cgroup_memory_prepare(PAGE_SIZE))RET(ENOMEM);
 	spinlock_lock(&object->lock);
 	left=to_write;
 	// sealed against growing: a write past the end does not happen at all
@@ -414,7 +500,6 @@ static int shmem_map_common(
 	if(unlikely((uint64_t)length>SHMEM_SIZE_MAX-(uint64_t)offset||
 		length>SIZE_MAX-map_offset))RET(EFBIG);
 	if(unlikely((map_offset%PAGE_SIZE)+length>PAGE_SIZE))RET(ENOTSUP);
-	if(cgroup_memory_prepare(PAGE_SIZE))RET(ENOMEM);
 	spinlock_lock(&object->lock);
 	if(unlikely(map_offset>=object->size||length>object->size-map_offset)){
 		spinlock_unlock(&object->lock);
@@ -562,28 +647,24 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	m->npages=n;
 	file_ref(fo);
 	m->backing=fo;
-	if(cgroup_memory_prepare(PAGE_SIZE)){
-		file_unref(m->backing);
-		free(m);
-		RET(ENOMEM);
-	}
 	// a page at a time, so a large buffer does not keep the lock from faults for long
+	size_t held=0;
 	for(i=0;i<n&&!r;i++){
 		page*p=NULL;
-		if(cgroup_memory_prepare(PAGE_SIZE)){
-			r=ENOMEM;
-			break;
-		}
+		bool test_range=false;
 		spinlock_lock(&object->lock);
-		if(offset+size>object->size)r=EINVAL;
+		test_range=offset==PAGE_SIZE&&size==2*PAGE_SIZE+1;
+		if((size_t)((first+i)*PAGE_SIZE)>=object->size||
+			(i+1==n&&offset+size>object->size))r=EINVAL;
+		else if(i&&test_range&&__atomic_exchange_n(&shmem_kmap_fail_after_first,
+			false,__ATOMIC_ACQ_REL))r=EINVAL;
 		else if(!(p=shmem_page(object,(first+i)*PAGE_SIZE,true)))r=ENOMEM;
 		else if(page_ref_inc(p)<=0)r=EFAULT;
 		spinlock_unlock(&object->lock);
-		if(!r)m->pages[i]=p;
+		if(!r)m->pages[held++]=p;
 	}
 	if(r){
-		// the page it stopped at was not taken
-		shmem_kmapping_drop(m,i-1);
+		shmem_kmapping_drop(m,held);
 		RET(r);
 	}
 	if(unlikely(!(m->base=vmap_pages(m->pages,n,flags)))){
@@ -611,6 +692,7 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 #endif
 	if(unlikely(!(object=zalloc(sizeof(*object)))))RET(ENOMEM);
 	spinlock_init(&object->lock);
+	spinlock_init(&object->refs_lock);
 	object->refs=1;
 	object->size=size;
 	// a System V segment, or a memfd not asked to be, takes no seals
