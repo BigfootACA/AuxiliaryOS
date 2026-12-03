@@ -186,6 +186,33 @@ static void wm_test_put_bool(ipcbus_writer*writer,const char*key,bool value){
 	ipcbus_write_bool(writer,value);
 }
 
+static void wm_mock_window_gestures(
+	ipcbus_writer*writer,const gui_window_manager_window*window,
+	const window_gesture_exclusion*rects,size_t count
+){
+	ipcbus_write_key(writer,"GestureExclusion");
+	ipcbus_write_map_begin(writer);
+	wm_test_put_int(writer,"schema",1);
+	wm_test_put_int(writer,"epoch",17);
+	wm_test_put_int(writer,"revision",1);
+	ipcbus_write_key(writer,"requestedRects");
+	ipcbus_write_blob(writer,rects,count*sizeof(*rects));
+	ipcbus_write_key(writer,"effectiveRects");
+	ipcbus_write_blob(writer,rects,count*sizeof(*rects));
+	ipcbus_write_map_end(writer);
+	ipcbus_write_key(writer,"Navigation");
+	ipcbus_write_map_begin(writer);
+	wm_test_put_int(writer,"schema",1);
+	wm_test_put_int(writer,"epoch",17);
+	wm_test_put_int(writer,"revision",window->navigation_revision?:1);
+	ipcbus_write_key(writer,"mode");
+	ipcbus_write_string(writer,"buttons");
+	wm_test_put_bool(writer,"immersive",window->navigation_immersive);
+	wm_test_put_bool(writer,"handleVisible",window->navigation_handle_visible);
+	wm_test_put_bool(writer,"backHandler",window->navigation_back_handler);
+	ipcbus_write_map_end(writer);
+}
+
 static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answer*answer){
 	ipcbus_writer*writer;
 	ipcbus_shm_ref ref;
@@ -313,6 +340,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,window->id);
 		ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,window->desktop_id);
 		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
+		wm_test_put_int(writer,"uid",window->owner_uid);
+		wm_test_put_int(writer,"gid",window->owner_gid);
 		ipcbus_write_key(writer,"x");ipcbus_write_int(writer,window->x);
 		ipcbus_write_key(writer,"y");ipcbus_write_int(writer,window->y);
 		ipcbus_write_key(writer,"z");ipcbus_write_int(writer,window->z);
@@ -329,29 +358,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
 		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
-		ipcbus_write_key(writer,"GestureExclusion");ipcbus_write_map_begin(writer);
-		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
-		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"requestedRects");
-		ipcbus_write_blob(writer,wm_test_exclusions,
-			wm_test_exclusion_count*sizeof(wm_test_exclusions[0]));
-		ipcbus_write_key(writer,"effectiveRects");
-		ipcbus_write_blob(writer,wm_test_exclusions,
-			wm_test_exclusion_count*sizeof(wm_test_exclusions[0]));
-		ipcbus_write_map_end(writer);
-		ipcbus_write_key(writer,"Navigation");ipcbus_write_map_begin(writer);
-		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
-		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"mode");ipcbus_write_string(writer,"buttons");
-		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,
-			window->navigation_immersive);
-		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,
-			window->navigation_handle_visible);
-		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,
-			window->navigation_back_handler);
-		ipcbus_write_map_end(writer);
+		wm_mock_window_gestures(writer,window,wm_test_exclusions,wm_test_exclusion_count);
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerWindow")){
@@ -376,6 +383,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"format",window->format);
 		wm_test_put_int(writer,"opacity",window->opacity);
 		wm_test_put_int(writer,"generation",(int64_t)window->generation);
+		wm_test_put_int(writer,"capabilities",window->capabilities);
 		wm_test_put_int(writer,"frame",(int64_t)window->frame);
 		ipcbus_write_key(writer,"title");
 		ipcbus_write_string(writer,window->title);
@@ -385,6 +393,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_bool(writer,"visible",visible);
 		wm_test_put_bool(writer,"focused",focused);
 		wm_test_put_bool(writer,"manager",manager);
+		wm_mock_window_gestures(writer,window,NULL,0);
 		return gui_window_answer_finish(answer);
 	}
 	if(strcmp(method,"ManagerAction"))return WINDOW_FAKE_UNHANDLED;
