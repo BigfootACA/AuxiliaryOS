@@ -36,7 +36,7 @@
 #include<kernel/task/cgroup.h>
 
 #define MM_SWAP_SLOTS 256
-#define MM_FILE_CACHE_SLOTS 256
+#define MM_FILE_CACHE_SLOTS 512
 
 struct swap_slot{
 	mm_struct*mm;

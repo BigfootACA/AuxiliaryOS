@@ -20,6 +20,7 @@
 #include<unistd.h>
 #include<sys/stat.h>
 #include<sys/mman.h>
+#include<sys/mount.h>
 #include<syscall.h>
 #include<sys/syscall.h>
 #include<sys/wait.h>
@@ -229,6 +230,50 @@ static int memory_file_member(void){
 		"/tmp/ktest-memory-residual");
 }
 
+static int memory_tmpfs_member(int fd,int ready){
+	static const unsigned char page[64]={
+		[0]=0xb2,[1]=0x48,[2]=0x91,[63]=0x7e
+	};
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page))return 2;
+	return write(ready,"r",1)==1?0:3;
+}
+
+static void test_memory_cached_restore_error(void){
+	static const char dir[]="/tmp/ktest-memory-tmpfs";
+	static const char path[]="/tmp/ktest-memory-tmpfs/data";
+	int fd,ready[2],status=0;
+	char data[64];
+	pid_t child;
+	(void)umount2(dir,MNT_DETACH);
+	(void)rmdir(dir);
+	check(mkdir(dir,0755)==0&&mount("tmpfs",dir,"tmpfs",0,NULL)==0,
+		"mount a tmpfs for cached restore checks");
+	fd=open(path,O_CREAT|O_RDWR,0600);
+	check(fd>=0&&pipe(ready)==0,"open a tmpfs file for cached restore");
+	child=fork();
+	if(!child)_exit(memory_tmpfs_member(fd,ready[1]));
+	close(ready[1]);
+	check(child>0&&read(ready[0],data,1)==1&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"charge a tmpfs page in the memory cgroup");
+	check(umount2(dir,MNT_DETACH)==0,
+		"unmount tmpfs before reclaiming its charged page");
+	check(write_file(GROUP "/memory.reclaim","4096")==0,
+		"reclaim the unmounted tmpfs page into the file cache");
+	check(write_file(GROUP "/memory.max","0")==0,
+		"deny the cache origin cgroup before restore");
+	lseek(fd,0,SEEK_SET);
+	check(read(fd,data,sizeof(data))<0&&errno==ENOMEM,
+		"cached tmpfs restore reports a charge failure instead of zero data");
+	check(write_file(GROUP "/memory.max","max")==0,
+		"restore the cache origin limit after the denied read");
+	close(fd);
+	check(rmdir(dir)==0,
+		"remove the tmpfs mountpoint after its cached page is retired");
+	close(ready[0]);
+}
+
 static bool memory_file_contents(void){
 	unsigned char page[64]={0};
 	int fd=open("/tmp/ktest-memory-residual",O_RDONLY);
@@ -259,6 +304,21 @@ static int memory_shmem_member(int ready,int go){
 		munmap(map,PAGE_SIZE);
 		close(fd);
 		return 7;
+	}
+	munmap(map,PAGE_SIZE);
+	if(write(ready,"s",1)!=1||read(go,&value,1)!=1){
+		close(fd);
+		return 8;
+	}
+	map=mmap(NULL,PAGE_SIZE,PROT_READ,MAP_SHARED,fd,0);
+	if(map==MAP_FAILED){
+		close(fd);
+		return 9;
+	}
+	if(map[0]!=0x6b||map[PAGE_SIZE-1]!=0xd4){
+		munmap(map,PAGE_SIZE);
+		close(fd);
+		return 10;
 	}
 	munmap(map,PAGE_SIZE);
 	close(fd);
@@ -456,14 +516,14 @@ static int memory_oom_contender(int ready,int go,int done){
 	return 0;
 }
 
-static int memory_limit_member(int ready){
+static int memory_limit_member(int ready,unsigned pages){
 	static unsigned char page[PAGE_SIZE];
 	void*anon;
 	int fd;
 	if(write_file(GROUP "/cgroup.procs","0"))return 1;
 	fd=open("/tmp/ktest-memory-limit-race",O_CREAT|O_RDWR|O_TRUNC,0600);
 	if(fd<0)return 2;
-	for(unsigned i=0;i<320;i++)
+	for(unsigned i=0;i<pages;i++)
 		if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
 			close(fd);
 			return 3;
@@ -484,7 +544,7 @@ static void test_memory_large_reclaim(void){
 	pid_t child;
 	check(pipe(ready)==0,"prepare a reclaim scan over 256 file pages");
 	child=fork();
-	if(!child)_exit(memory_limit_member(ready[1]));
+	if(!child)_exit(memory_limit_member(ready[1],320));
 	close(ready[1]);
 	check(child>0&&read(ready[0],text,1)==1&&
 		write_file(GROUP "/memory.reclaim","1310720")==0,
@@ -517,7 +577,7 @@ static void test_memory_limit_race(void){
 	uint64_t before,after;
 	check(pipe(ready)==0,"prepare a concurrent memory.max update");
 	child=fork();
-	if(!child)_exit(memory_limit_member(ready[1]));
+	if(!child)_exit(memory_limit_member(ready[1],64));
 	close(ready[1]);
 	check(child>0&&read(ready[0],text,1)==1,
 		"a file and anonymous charge is ready for a limit race");
@@ -779,6 +839,7 @@ static void test_memory(void){
 		"memory.reclaim drops an unmapped file page");
 	check(memory_file_contents(),
 		"tmpfs file data survives an unmapped page reclaim");
+	test_memory_cached_restore_error();
 	check(pipe(ready)==0&&pipe(go)==0,
 		"synchronize a shmem cache reclaim");
 	child=fork();
@@ -787,9 +848,13 @@ static void test_memory(void){
 	close(go[0]);
 	check(child>0&&read(ready[0],buf,1)==1&&
 		write_file(GROUP "/memory.reclaim","4096")==0&&
+		write(go[1],"x",1)==1,
+		"shmem data and owner lifetime survive file reclaim");
+	check(read(ready[0],buf,1)==1&&
+		write_file(GROUP "/memory.reclaim","4096")==0&&
 		write(go[1],"x",1)==1&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&!WEXITSTATUS(status),
-		"shmem data and owner lifetime survive file reclaim");
+		"shmem cache references retire across a second reclaim cycle");
 	close(ready[0]);
 	close(go[1]);
 	child=fork();
