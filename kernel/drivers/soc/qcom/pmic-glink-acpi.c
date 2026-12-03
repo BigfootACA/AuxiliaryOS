@@ -56,9 +56,18 @@ static const char*const mca_other_pumps[]={"sc8585_master","southchip,sc8585"};
 
 #define UCSI_DEVICE_NAME "UCSI"
 #define UCSI_PATH "\\_SB.UCSI"
-#define UCSI_LOADED_NAME "UCLD"
-#define UCSI_LOADED_PATH "\\_SB.UCLD"
 #define UCSI_HID "USBC000"
+#define UCSI_STA_PRESENT 0x0f
+#define UCSI_STA_ABSENT 0x00
+#define UCSI_GENERATION_NAME "LGEN"
+#define UCSI_LOCK_NAME "LMTX"
+#define UCSI_LOCK_WAIT 0xffff
+#define UCSI_READ_REPLY_METHOD "RDMB"
+#define UCSI_READ_REPLY_PATH "\\_SB.PMGK.RDMB"
+#define UCSI_MESSAGE_SIZE 0x10
+#define UCSI_STATUS_INDEX 0
+#define UCSI_DATA_LENGTH_INDEX 7
+#define AML_OBJECT_TYPE_BUFFER 3
 #define UCSI_CID "PNP0CA0"
 #define UCSI_CONNECTOR_NAME "UCN0"
 #define UCSI_DSM_UUID "6f8398c2-7ca4-11e4-ad36-631042b5008f"
@@ -165,9 +174,171 @@ static void ucsi_add_transfer_buffer(aml_bytes*device,const char*name){
 	}
 }
 
+static void ucsi_return_integer(aml_bytes*body,uint64_t value){
+	aml_bytes result;
+	aml_bytes_init(&result);
+	aml_gen_integer(&result,value);
+	aml_gen_return(body,&result);
+	aml_bytes_free(&result);
+}
+
+static void ucsi_store_integer(aml_bytes*body,uint64_t value,const char*target){
+	aml_bytes from,to;
+	aml_bytes_init(&from);
+	aml_gen_integer(&from,value);
+	aml_bytes_init(&to);
+	aml_gen_name_ref(&to,target);
+	aml_gen_store(body,&from,&to);
+	aml_bytes_free(&to);
+	aml_bytes_free(&from);
+}
+
+static void ucsi_store_empty_message(aml_bytes*body,const char*target){
+	aml_bytes from,to;
+	aml_bytes_init(&from);
+	aml_gen_sized_buffer(&from,UCSI_MESSAGE_SIZE);
+	aml_bytes_init(&to);
+	aml_gen_name_ref(&to,target);
+	aml_gen_store(body,&from,&to);
+	aml_bytes_free(&to);
+	aml_bytes_free(&from);
+}
+
+static void ucsi_store_name_local(aml_bytes*body,const char*source,uint8_t local){
+	aml_bytes from,to;
+	aml_bytes_init(&from);
+	aml_gen_name_ref(&from,source);
+	aml_bytes_init(&to);
+	aml_gen_local(&to,local);
+	aml_gen_store(body,&from,&to);
+	aml_bytes_free(&to);
+	aml_bytes_free(&from);
+}
+
+static void ucsi_store_local_name(aml_bytes*body,uint8_t local,const char*target){
+	aml_bytes from,to;
+	aml_bytes_init(&from);
+	aml_gen_local(&from,local);
+	aml_bytes_init(&to);
+	aml_gen_name_ref(&to,target);
+	aml_gen_store(body,&from,&to);
+	aml_bytes_free(&to);
+	aml_bytes_free(&from);
+}
+
+static void ucsi_return_zero_unless(aml_bytes*body,const aml_bytes*predicate){
+	aml_bytes then;
+	aml_bytes_init(&then);
+	ucsi_return_integer(&then,0);
+	aml_gen_if_else(body,predicate,&then,NULL);
+	aml_bytes_free(&then);
+}
+
+static void ucsi_reject_local(aml_bytes*body,void(*probe)(aml_bytes*,const aml_bytes*),uint64_t expected,bool greater){
+	aml_bytes local,measured,limit,predicate;
+	aml_bytes_init(&local);
+	aml_gen_local(&local,0);
+	aml_bytes_init(&measured);
+	probe(&measured,&local);
+	aml_bytes_init(&limit);
+	aml_gen_integer(&limit,expected);
+	aml_bytes_init(&predicate);
+	if(greater)aml_gen_greater(&predicate,&measured,&limit);
+	else aml_gen_not_equal(&predicate,&measured,&limit);
+	ucsi_return_zero_unless(body,&predicate);
+	aml_bytes_free(&predicate);
+	aml_bytes_free(&limit);
+	aml_bytes_free(&measured);
+	aml_bytes_free(&local);
+}
+
+static void ucsi_status_byte(aml_bytes*bytes,const aml_bytes*source){
+	aml_gen_byte_at(bytes,source,UCSI_STATUS_INDEX);
+}
+
+static void ucsi_data_length_byte(aml_bytes*bytes,const aml_bytes*source){
+	aml_gen_byte_at(bytes,source,UCSI_DATA_LENGTH_INDEX);
+}
+
+/* Publishes a mailbox reply only if the link stayed up and unchanged while the bus read ran. */
+static void ucsi_add_read_reply(aml_bytes*device){
+	aml_bytes body,predicate,link,local,arg,generation,same,then,notify,object,value;
+	aml_bytes_init(&body);
+	aml_gen_acquire(&body,UCSI_LOCK_NAME,UCSI_LOCK_WAIT);
+	ucsi_store_name_local(&body,UCSI_GENERATION_NAME,1);
+	ucsi_store_name_local(&body,PMGK_LINK_NAME,2);
+	aml_gen_release(&body,UCSI_LOCK_NAME);
+	aml_bytes_init(&local);
+	aml_gen_local(&local,2);
+	aml_bytes_init(&predicate);
+	aml_gen_lnot(&predicate,&local);
+	ucsi_return_zero_unless(&body,&predicate);
+	aml_bytes_free(&predicate);
+	aml_bytes_free(&local);
+	ucsi_store_name_local(&body,UCSI_ABD_FIELD,0);
+	ucsi_reject_local(&body,aml_gen_object_type,AML_OBJECT_TYPE_BUFFER,false);
+	ucsi_reject_local(&body,aml_gen_size_of,UCSI_TRANSFER_SIZE,false);
+	ucsi_reject_local(&body,ucsi_status_byte,0,false);
+	ucsi_reject_local(&body,ucsi_data_length_byte,UCSI_MESSAGE_SIZE,true);
+	aml_gen_acquire(&body,UCSI_LOCK_NAME,UCSI_LOCK_WAIT);
+	aml_bytes_init(&then);
+	aml_bytes_init(&arg);
+	aml_gen_arg(&arg,0);
+	aml_bytes_init(&predicate);
+	aml_gen_lnot(&predicate,&arg);
+	aml_bytes_init(&notify);
+	ucsi_store_local_name(&notify,0,UCSI_PATH "." UCSI_DEVICE_BUFFER);
+	aml_gen_if_else(&then,&predicate,&notify,NULL);
+	aml_bytes_free(&notify);
+	aml_bytes_free(&predicate);
+	ucsi_store_local_name(&then,0,UCSI_PMGK_BUFFER);
+	ucsi_store_name(&then,"BVER",UCSI_PATH ".VERS");
+	ucsi_store_name(&then,"BMGI",UCSI_PATH ".MSGI");
+	ucsi_store_name(&then,"BCCI",UCSI_PATH ".CCI_");
+	aml_bytes_init(&notify);
+	aml_bytes_init(&object);
+	aml_gen_name_ref(&object,UCSI_PATH);
+	aml_bytes_init(&value);
+	aml_gen_arg(&value,1);
+	aml_gen_notify(&notify,&object,&value);
+	aml_gen_if_else(&then,&arg,&notify,NULL);
+	aml_bytes_free(&value);
+	aml_bytes_free(&object);
+	aml_bytes_free(&notify);
+	aml_bytes_free(&arg);
+	aml_bytes_init(&link);
+	aml_gen_name_ref(&link,PMGK_LINK_NAME);
+	aml_bytes_init(&local);
+	aml_gen_local(&local,1);
+	aml_bytes_init(&generation);
+	aml_gen_name_ref(&generation,UCSI_GENERATION_NAME);
+	aml_bytes_init(&same);
+	aml_gen_equal(&same,&local,&generation);
+	aml_bytes_init(&predicate);
+	aml_gen_land(&predicate,&link,&same);
+	aml_gen_if_else(&body,&predicate,&then,NULL);
+	aml_bytes_free(&predicate);
+	aml_bytes_free(&same);
+	aml_bytes_free(&generation);
+	aml_bytes_free(&local);
+	aml_bytes_free(&link);
+	aml_bytes_free(&then);
+	aml_gen_release(&body,UCSI_LOCK_NAME);
+	ucsi_return_integer(&body,0);
+	aml_gen_method(device,UCSI_READ_REPLY_METHOD,2,true,&body);
+	aml_bytes_free(&body);
+}
+
+static void ucsi_call_read_reply(aml_bytes*bytes,bool notify,bool pass_argument){
+	aml_gen_name_ref(bytes,UCSI_READ_REPLY_PATH);
+	aml_gen_integer(bytes,notify?1:0);
+	if(pass_argument)aml_gen_arg(bytes,0);
+	else aml_gen_integer(bytes,0);
+}
+
 /* The PMGK side of UCSI: the charger's mailbox over the ABD I2C region. */
 static void ucsi_add_pmic_glink_part(aml_bytes*device){
-	aml_bytes connection,body,object,value;
+	aml_bytes connection,body,call;
 	aml_bytes_init(&connection);
 	aml_gen_rd_i2c(&connection,UCSI_ABD_PORT,0,UCSI_ABD_CONTROLLER);
 	aml_gen_connection_field(
@@ -177,47 +348,56 @@ static void ucsi_add_pmic_glink_part(aml_bytes*device){
 	);
 	aml_bytes_free(&connection);
 	ucsi_add_transfer_buffer(device,UCSI_PMGK_BUFFER);
+	ucsi_add_read_reply(device);
 	aml_bytes_init(&body);
-	ucsi_store_name(&body,UCSI_ABD_FIELD,UCSI_PMGK_BUFFER);
-	ucsi_store_name(&body,"BVER",UCSI_PATH ".VERS");
-	ucsi_store_name(&body,"BMGI",UCSI_PATH ".MSGI");
-	ucsi_store_name(&body,"BCCI",UCSI_PATH ".CCI_");
-	aml_bytes_init(&object);
-	aml_gen_name_ref(&object,UCSI_PATH);
-	aml_bytes_init(&value);
-	aml_gen_arg(&value,0);
-	aml_gen_notify(&body,&object,&value);
-	aml_bytes_free(&value);
-	aml_bytes_free(&object);
-	aml_bytes_init(&value);
-	aml_gen_integer(&value,0);
-	aml_gen_return(&body,&value);
-	aml_bytes_free(&value);
+	aml_bytes_init(&call);
+	ucsi_call_read_reply(&call,true,true);
+	aml_gen_return(&body,&call);
+	aml_bytes_free(&call);
 	aml_gen_method(device,UCSI_NOTIFY_METHOD,1,false,&body);
 	aml_bytes_free(&body);
 }
 
 static void ucsi_add_transfer_method(aml_bytes*device,const char*name,bool write){
-	aml_bytes body,value;
+	aml_bytes body,link,predicate,call;
 	aml_bytes_init(&body);
 	if(write){
+		aml_bytes_init(&link);
+		aml_gen_name_ref(&link,PMGK_LINK_PATH);
+		aml_bytes_init(&predicate);
+		aml_gen_lnot(&predicate,&link);
+		ucsi_return_zero_unless(&body,&predicate);
+		aml_bytes_free(&predicate);
+		aml_bytes_free(&link);
 		ucsi_store_name(&body,"CTRL","BCTL");
 		ucsi_store_name(&body,"MSGO","BMGO");
 		ucsi_store_name(&body,UCSI_DEVICE_BUFFER,UCSI_ABD_PATH);
+		ucsi_return_integer(&body,0);
 	}else{
-		ucsi_store_name(&body,UCSI_ABD_PATH,UCSI_DEVICE_BUFFER);
-		ucsi_store_name(&body,"BVER","VERS");
-		ucsi_store_name(&body,"BCCI","CCI_");
-		ucsi_store_name(&body,"BMGI","MSGI");
+		aml_bytes_init(&call);
+		ucsi_call_read_reply(&call,false,false);
+		aml_gen_return(&body,&call);
+		aml_bytes_free(&call);
 	}
-	aml_bytes_init(&value);
-	aml_gen_integer(&value,0);
-	aml_gen_return(&body,&value);
-	aml_bytes_free(&value);
 	aml_gen_method(device,name,0,false,&body);
 	aml_bytes_free(&body);
 }
 
+/* Present only while the PMIC link is up. */
+static void ucsi_add_status(aml_bytes*device){
+	aml_bytes body,link,then;
+	aml_bytes_init(&body);
+	aml_bytes_init(&link);
+	aml_gen_name_ref(&link,PMGK_LINK_PATH);
+	aml_bytes_init(&then);
+	ucsi_return_integer(&then,UCSI_STA_PRESENT);
+	aml_gen_if_else(&body,&link,&then,NULL);
+	ucsi_return_integer(&body,UCSI_STA_ABSENT);
+	aml_gen_method(device,"_STA",0,false,&body);
+	aml_bytes_free(&then);
+	aml_bytes_free(&link);
+	aml_bytes_free(&body);
+}
 static bool ucsi_reserve_mailbox(acpi_dt_context*context,uint64_t*mailbox){
 	int error=context->services.reserve_page?context->services.reserve_page(context->services.context,mailbox):ENOSYS;
 	if(!error&&*mailbox>UINT32_MAX)error=ERANGE;
@@ -239,7 +419,7 @@ static void ucsi_add(aml_bytes*scope,uint64_t mailbox){
 	aml_gen_name_string8(&device,"_CID",UCSI_CID);
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependency(&device,UCSI_DEPENDENCY);
-	pmic_glink_add_link_gated_status(&device,UCSI_LOADED_PATH);
+	ucsi_add_status(&device);
 	aml_bytes_init(&connector);
 	aml_gen_name_integer(&connector,"_ADR",0);
 #if defined(CONFIG_USB_DWC3)
@@ -257,7 +437,6 @@ static void ucsi_add(aml_bytes*scope,uint64_t mailbox){
 	ucsi_add_transfer_method(&device,UCSI_WRITE_METHOD,true);
 	ucsi_add_transfer_method(&device,UCSI_READ_METHOD,false);
 	aml_gen_dsm(&device,UCSI_DSM_UUID,functions,ARRAY_SIZE(functions));
-	aml_gen_name_integer(scope,UCSI_LOADED_NAME,0);
 	aml_gen_device(scope,UCSI_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
 	acpi_dt_info("%s is %s, mailbox 0x%llx",UCSI_DEVICE_NAME,UCSI_HID,(unsigned long long)mailbox);
@@ -408,6 +587,66 @@ static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter,const c
 	aml_bytes_free(&body);
 }
 
+/* Link changes bump LGEN under LMTX; a lost link drops the last PPM reply first. */
+static void ucsi_add_link_state(aml_bytes*device){
+	aml_bytes body,arg,zero,up,local,was,changed,then,lost,generation,link,object,check;
+	aml_gen_name_integer(device,UCSI_GENERATION_NAME,0);
+	aml_gen_mutex(device,UCSI_LOCK_NAME,0);
+	aml_bytes_init(&body);
+	aml_gen_acquire(&body,UCSI_LOCK_NAME,UCSI_LOCK_WAIT);
+	aml_bytes_init(&arg);
+	aml_gen_arg(&arg,0);
+	aml_bytes_init(&zero);
+	aml_gen_integer(&zero,0);
+	aml_bytes_init(&up);
+	aml_gen_not_equal(&up,&arg,&zero);
+	aml_bytes_init(&local);
+	aml_gen_local(&local,0);
+	aml_gen_store(&body,&up,&local);
+	aml_bytes_init(&link);
+	aml_gen_name_ref(&link,PMGK_LINK_NAME);
+	aml_bytes_init(&was);
+	aml_gen_not_equal(&was,&link,&zero);
+	aml_bytes_init(&changed);
+	aml_gen_not_equal(&changed,&was,&local);
+	aml_bytes_init(&then);
+	aml_bytes_init(&generation);
+	aml_gen_name_ref(&generation,UCSI_GENERATION_NAME);
+	aml_gen_increment(&then,&generation);
+	aml_bytes_init(&lost);
+	ucsi_store_integer(&lost,0,UCSI_PATH ".CCI_");
+	ucsi_store_empty_message(&lost,UCSI_PATH ".MSGI");
+	ucsi_store_integer(&lost,0,UCSI_PATH ".BCCI");
+	ucsi_store_empty_message(&lost,UCSI_PATH ".BMGI");
+	aml_bytes_free(&up);
+	aml_bytes_init(&up);
+	aml_gen_lnot(&up,&local);
+	aml_gen_if_else(&then,&up,&lost,NULL);
+	aml_gen_if_else(&body,&changed,&then,NULL);
+	aml_gen_store(&body,&arg,&link);
+	aml_gen_release(&body,UCSI_LOCK_NAME);
+	aml_bytes_init(&object);
+	aml_gen_name_ref(&object,UCSI_PATH);
+	aml_bytes_init(&check);
+	aml_gen_integer(&check,ACPI_DEVICE_CHECK);
+	aml_gen_notify(&body,&object,&check);
+	ucsi_return_integer(&body,0);
+	aml_gen_method(device,PMGK_LINK_METHOD,1,false,&body);
+	aml_bytes_free(&check);
+	aml_bytes_free(&object);
+	aml_bytes_free(&lost);
+	aml_bytes_free(&generation);
+	aml_bytes_free(&then);
+	aml_bytes_free(&changed);
+	aml_bytes_free(&was);
+	aml_bytes_free(&link);
+	aml_bytes_free(&local);
+	aml_bytes_free(&up);
+	aml_bytes_free(&zero);
+	aml_bytes_free(&arg);
+	aml_bytes_free(&body);
+}
+
 static int pmic_glink_node;
 
 static bool pmic_glink_has_child(const void*fdt,int node,const char*compatible){
@@ -493,8 +732,8 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	aml_bytes device,resources;
 	const char*dependencies[PMGK_MAX_DEPS];
 	size_t count;
-	bool gauges=false,buck_only=false,ucsi,altmode;
 	uint64_t mailbox=0;
+	bool gauges=false,buck_only=false,ucsi=false,altmode=false;
 	int node=pmic_glink_node;
 	if(node<0)return;
 	ucsi=pmic_glink_has_child(context->fdt,node,UCSI_GLINK_COMPATIBLE);

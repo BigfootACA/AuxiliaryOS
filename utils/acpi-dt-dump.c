@@ -36,6 +36,18 @@ static int write_table(const char*dir,const char*signature,uint8_t revision,cons
 	return error;
 }
 
+static int reserve_page(void*context,uint64_t*address){
+	const char*value=getenv("ACPI_DT_RESERVE_PAGE");
+	char*end;
+	if(!value||!*value)return ENOSYS;
+	unsigned long long page=strtoull(value,&end,0);
+	if(*end||!page||page&0xfff)return EINVAL;
+	*address=page;
+	return 0;
+}
+
+static const acpi_dt_services services={.reserve_page=reserve_page};
+
 int main(int argc,char**argv){
 	if(argc!=3){
 		fprintf(stderr,"usage: %s <dtb> <output directory>\n",argv[0]);
@@ -57,7 +69,7 @@ int main(int argc,char**argv){
 	}
 	fclose(file);
 	acpi_dt_context context;
-	int error=acpi_dt_context_create(&context,fdt,NULL);
+	int error=acpi_dt_context_create(&context,fdt,&services);
 	if(error){
 		fprintf(stderr,"context: %s\n",strerror(error));
 		return 1;
