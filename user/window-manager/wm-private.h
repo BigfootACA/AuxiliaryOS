@@ -426,6 +426,9 @@ extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
 extern bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 );
+extern int32_t wm_on_send_input(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+);
 extern bool wm_is_global_chrome(const gui_window_manager_window*window);
 
 /* Validate and return an application's process group before stopping it. */

@@ -3637,7 +3637,7 @@ static int32_t wm_on_choose_layout(
 	return 0;
 }
 
-static int32_t wm_on_send_input(
+int32_t wm_on_send_input(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
@@ -3672,6 +3672,7 @@ static int32_t wm_on_send_input(
 		if(!wm_send_input_authorized(&shell,message->tgid,message->role))
 			return wm_bus_error(call,EACCES);
 	}
+	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
 		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)return wm_bus_error(call,EINVAL);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)

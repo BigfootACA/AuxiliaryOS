@@ -56,6 +56,7 @@ enum wm_test_action{
 	WM_TEST_CLOSE,
 	WM_TEST_INJECT_KEY,
 	WM_TEST_SET_BORDER,
+	WM_TEST_INJECT_INPUT,
 };
 
 /* An action as the output received it: value is its flag, desktop, key or colour. */
@@ -208,6 +209,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_SET_DESKTOP]="setDesktop",[WM_TEST_RAISE]="raise",[WM_TEST_LOWER]="lower",
 		[WM_TEST_SET_VISIBLE]="setVisible",[WM_TEST_CLOSE]="close",
 		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
+		[WM_TEST_INJECT_INPUT] = "injectInput",
 	};
 	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
 		if(!strcmp(names[index],name))return index;
@@ -388,6 +390,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
 		wm_test_put_int(writer,"uid",window->owner_uid);
 		wm_test_put_int(writer,"gid",window->owner_gid);
+		wm_test_put_int(writer, "birth", window->birth);
+		wm_test_put_int(writer, "role", window->role);
 		ipcbus_write_key(writer,"x");ipcbus_write_int(writer,window->x);
 		ipcbus_write_key(writer,"y");ipcbus_write_int(writer,window->y);
 		ipcbus_write_key(writer,"z");ipcbus_write_int(writer,window->z);
@@ -2554,6 +2558,118 @@ static void test_handheld_input_authorization(void){
 		"a non-service process renamed to the service cannot send raw input");
 }
 
+static void test_handheld_kiosk_input_policy(void)
+{
+	static wm_state state;
+
+	static wm_action_mock mock;
+	wm_frame frame = { .client_id = 18, .alive = true, .visible = true };
+	wm_frame *frames[] = { &frame };
+	ipcbus_message message = { .tgid = getpid(), .role = AUX_ROLE_SERVICE };
+	ipcbus_writer writer;
+	const void *data;
+	size_t length;
+	uint64_t navigation_revision;
+	struct window_event touch = gesture_event(WINDOW_EVENT_TOUCH_DOWN,
+		100, 400, 590, 1, WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	struct window_event key = {
+		.type = WINDOW_EVENT_KEYBOARD_KEY,
+		.flags = WINDOW_EVENT_GLOBAL | WINDOW_EVENT_HAS_TARGET,
+		.window_id = 18,
+		.input = { .input_code = KEY_Q, .input_value = 1 },
+	};
+
+	wm_mock_state_init(&state, &mock);
+	wm_test_window_fixture = true;
+	wm_test_window_count = 2;
+	wm_test_focused_id = frame.client_id;
+	state.shell_window_id = 7;
+	wm_test_windows[0] = (gui_window_manager_window) {
+		.id = state.shell_window_id, .owner_pid = getpid(), .birth = 1,
+		.flags = WINDOW_STATE_VISIBLE, .role = WINDOW_ROLE_SHELL,
+		.title = "Desktop Shell",
+		.width = 800, .height = 600, .format = WINDOW_FORMAT_BGRA8888,
+	};
+	wm_test_windows[1] = (gui_window_manager_window) {
+		.id = frame.client_id, .flags = WINDOW_STATE_VISIBLE,
+		.width = 800, .height = 600, .format = WINDOW_FORMAT_BGRA8888,
+	};
+	state.frames = frames;
+	state.frame_count = 1;
+	state.output_width = 800;
+	state.output_height = 600;
+	state.mobile_layout = true;
+	state.prefs.nav = SHELL_PREFS_NAV_GESTURES;
+	state.prefs.dpi = 160;
+	state.prefs.gesture_edge_width_dp = 24;
+	state.meta_pressed = true;
+	touch.flags = WINDOW_EVENT_GLOBAL | WINDOW_EVENT_HAS_TARGET;
+	touch.window_id = frame.client_id;
+
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	wm_test_put_int(&writer, "id", frame.client_id);
+	wm_test_put_int(&writer, "sourceKind", WINDOW_INPUT_SOURCE_GAMEPAD);
+	wm_test_put_int(&writer, "sourceBustype", 3);
+	wm_test_put_int(&writer, "sourceVendor", 1);
+	wm_test_put_int(&writer, "sourceProduct", 1);
+	wm_test_put_int(&writer, "sourceVersion", 1);
+	wm_test_put_int(&writer, "inputType", EV_KEY);
+	wm_test_put_int(&writer, "inputCode", BTN_SOUTH);
+	wm_test_put_int(&writer, "inputValue", 1);
+	wm_test_put_int(&writer, "timestampMs", 100);
+	wm_test_put_int(&writer, "sequence", 1);
+	ipcbus_write_map_end(&writer);
+	if (ipcbus_writer_finish(&writer, &data, &length) < 0) {
+		check(false, "build the handheld input request");
+		goto out;
+	}
+	message.value = ipcbus_view_root(data, length, NULL);
+	message.role = AUX_ROLE_NONE;
+	check(wm_on_send_input(0, NULL, &message, &state) == -EACCES && !mock.count,
+	      "raw input requires a service caller even when the PID matches");
+	message.role = AUX_ROLE_SERVICE;
+	check(wm_on_send_input(0, NULL, &message, &state) == 0 &&
+	      wm_mock_action(&mock, 0, WM_TEST_INJECT_INPUT, frame.client_id, 0),
+	      "the authenticated shell submits raw input to the focused app");
+	mock.count = 0;
+	check(wm_gesture_apply_config(&state) == 0 && state.gesture &&
+	      wm_handle_global_input(&state, &touch) == 0 && state.gesture->active,
+	      "a touch in the navigation region starts a gesture outside kiosk");
+	wm_gesture_abort(&state);
+	check(wm_handle_global_input(&state, &key) == 0 &&
+	      wm_mock_action(&mock, 0, WM_TEST_CLOSE, frame.client_id, 0),
+	      "the global window shortcut closes the target outside kiosk");
+	key.input.input_code = KEY_MENU;
+	navigation_revision = state.navigation_revision;
+	check(wm_handle_global_input(&state, &key) == 0 &&
+	      state.navigation_revision != navigation_revision &&
+	      state.navigation_action == WM_NAV_ACTION_HOME,
+	      "the global launcher shortcut requests the launcher outside kiosk");
+	navigation_revision = state.navigation_revision;
+	mock.count = 0;
+
+	check(wm_kiosk_policy_enter(&state.kiosk, 17) == 0, "enter kiosk on another task");
+	check(wm_on_send_input(0, NULL, &message, &state) == -EPERM && !mock.count,
+	      "kiosk rejects authenticated shell input to a stale non-kiosk focus");
+	check(wm_handle_global_input(&state, &touch) == 0 &&
+	      state.gesture && !state.gesture->active,
+	      "kiosk drops the global touch that would start a gesture");
+	check(wm_handle_global_input(&state, &key) == 0 &&
+	      state.navigation_revision == navigation_revision,
+	      "kiosk drops the global launcher shortcut");
+	key.input.input_code = KEY_Q;
+	check(wm_handle_global_input(&state, &key) == 0 && !mock.count,
+	      "kiosk drops the global window shortcut without closing the target");
+out:
+	ipcbus_writer_fini(&writer);
+	free(state.gesture);
+	free(state.gesture_extra);
+	state.gesture = NULL;
+	state.gesture_extra = NULL;
+	wm_test_window_fixture = false;
+}
+
 static void test_handheld_pause_groups(void){
 	pid_t child,shell;
 	pid_t group=0;
@@ -2737,6 +2853,7 @@ int main(void){
 	test_output_physical_revision();
 	test_replayed_touch_activity();
 	test_handheld_input_authorization();
+	test_handheld_kiosk_input_policy();
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
