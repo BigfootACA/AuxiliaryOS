@@ -1960,6 +1960,8 @@ int display_device_unregister(display_device*display){
 	display->client_work_stopping=true;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
 	cancel_work_sync(&display->client_work);
+	/* Revoke consumers before waiting for endpoint access to quiesce. */
+	display_notify(dev,DISPLAY_NOTIFY_ENDPOINT_REVOKED);
 	if((r=display_endpoint_suspend(display->endpoint)))goto cancel;
 	if((r=display_present_stop(display)))goto cancel;
 	if((r=display_clients_remove(dev))!=0)goto cancel;
