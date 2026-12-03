@@ -17,6 +17,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 static unsigned passed,failed;
 static uint64_t reply[16384];

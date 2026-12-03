@@ -14,6 +14,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/interaction/input/hid/hid.h"
 
 
