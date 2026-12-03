@@ -110,14 +110,6 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 		if(copied<chunk){r=EFAULT;break;}
 	}
 	spinlock_lock(&sb->lock);
-	// written by a user other than root, a set-id program runs as nobody else after
-	if(done&&(n->mode&(S_ISUID|S_ISGID))){
-		task*t=task_current();
-		if(t&&t->mm&&t->euid){
-			n->mode&=~(mode_t)S_ISUID;
-			if((n->mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP))n->mode&=~(mode_t)S_ISGID;
-		}
-	}
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
 	file_io_advance(fo,pos,done);
