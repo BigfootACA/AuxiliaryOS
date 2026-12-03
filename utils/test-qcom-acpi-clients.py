@@ -65,7 +65,7 @@ def device_block(dsl, name):
     return match[2] if match else None
 
 
-def check(source, directory, dtb, expected, resources=None, warnings=()):
+def check(source, directory, dtb, expected, resources=None, warnings=(), absent=(), tables=()):
     log, dsl = generate(source, directory, dtb)
     paths = [f"\\_SB.{name}" for name in expected]
     output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths),
@@ -84,6 +84,12 @@ def check(source, directory, dtb, expected, resources=None, warnings=()):
     for text in warnings:
         if not any(line.startswith("W ") and text in line for line in log.splitlines()):
             problems.append(f"no warning containing {text!r}")
+    for text in absent:
+        if any(line.startswith(("W ", "E ")) and text in line for line in log.splitlines()):
+            problems.append(f"unexpected diagnostic containing {text!r}")
+    for pattern in tables:
+        if not re.search(pattern, dsl):
+            problems.append(f"no table text matching {pattern!r}")
     problems += [f"compiler: {line}" for line in log.splitlines() if re.search(r"\b(warning|error):", line)]
     if problems:
         print(f"FAIL {directory.name}: " + "; ".join(problems))
@@ -119,6 +125,16 @@ def touchscreen(source, output):
     cases.add("nt36536", None, {"NTVT._HID": "CLFN0009", "NTVT.PWMM": 118, "NTVT.PHMM": 190},
               resources={"NTVT": (r'SpiSerialBusV2 \(0x0000,(?s:.*?)0x00989680,(?s:.*?)"\\\\_SB_\.SPI5"',
                                   r"GpioInt \(Edge, ActiveHigh,(?s:.*?)0x00A2")})
+
+    cases.add("spi-se4-clock", None, {"NTVT._HID": "CLFN0009"},
+              absent=("which this table does not map",),
+              tables=(r"Offset \(0x52008\),\s*\n\s*B000,\s*32", r"B000 \|= 0x04000000"))
+
+    def unmapped_clock(dtb):
+        fdtput(dtb, "-t", "u", "/soc/geniqup@ac0000/spi@a90000", "clocks",
+               str(phandle(dtb, "/soc/clock-controller@100000")), "999")
+    cases.add("spi-unmapped-clock", unmapped_clock, {"NTVT._HID": "CLFN0009"},
+              warnings=("wants qcom,sm8750-gcc clock 999, which this table does not map",))
 
     def nt36532(dtb):
         fdtput(dtb, "-t", "s", TOUCH_NODE, "pinctrl-names", "default")
