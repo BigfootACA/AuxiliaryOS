@@ -322,15 +322,18 @@ static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const
 	return true;
 }
 
-static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t count,
-	const area*clip,bool clear){
+static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
+	const display_layer_view*layers,size_t count,const area*clip,bool clear,
+	gfx_bo*destination,uint64_t*release){
 	gfx_bo*source=NULL;
 	gfx2d_op*ops=NULL;
-	gfx_bo destination={.cpu=output->buffer,.size=output->buffer_size,
+	gfx_bo local_destination={.cpu=output->buffer,.size=output->buffer_size,
 		.width=output->width,.height=output->height,.stride=output->stride,
 		.format=output->format,.writable=true};
 	size_t used=0,start=SIZE_MAX;
 	int r=ENOTSUP;
+	if(!destination)destination=&local_destination;
+	if(release)*release=0;
 	if(count>(GFX2D_MAX_OPS-1U)/2U||output->width>UINT32_MAX||output->height>UINT32_MAX)return ENOTSUP;
 	if(!(ops=calloc(count*2U+1U,sizeof(*ops))))return ENOMEM;
 	if(count&&!(source=calloc(count,sizeof(*source)))){r=ENOMEM;goto out;}
@@ -339,7 +342,7 @@ static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t
 		if(compositor_layer_opaque(&layers[i-1])&&compositor_layer_cover(output,&layers[i-1],clip,&cover)&&
 			compositor_area_contains(&cover,clip)){start=i-1;break;}
 	}
-	if(clear&&start==SIZE_MAX)ops[used++]=(gfx2d_op){.dst=&destination,.cmd={
+	if(clear&&start==SIZE_MAX)ops[used++]=(gfx2d_op){.dst=destination,.cmd={
 		.op=GFX2D_FILL,.argb=0xff000000,.to={clip->s.x,clip->s.y,clip->d.x-clip->s.x,clip->d.y-clip->s.y}}};
 	if(start==SIZE_MAX)start=0;
 	for(size_t i=start;i<count;i++){
@@ -354,25 +357,61 @@ static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t
 		}
 		if(hidden)continue;
 		if(layer->info.width>UINT32_MAX||layer->info.height>UINT32_MAX||
-			compositor_buffers_overlap(layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size))goto out;
+			compositor_buffers_overlap(layer->buffer,layer->info.buffer_size,
+				destination->cpu,destination->size))goto out;
 		source[i]=(gfx_bo){.cpu=(void*)layer->buffer,.size=layer->info.buffer_size,
 			.width=layer->info.width,.height=layer->info.height,.stride=layer->info.stride,.format=layer->info.format};
 		gfx_bo*bo=layer->bo?:&source[i];
+		if(queue){
+			if(!layer->bo||layer->bo->cpu!=layer->buffer||
+				layer->bo->width!=layer->info.width||layer->bo->height!=layer->info.height||
+				layer->bo->stride!=layer->info.stride||layer->bo->format!=layer->info.format||
+				gfx_bo_alias(layer->bo,destination))goto out;
+			bo=layer->bo;
+		}
 		if(opaque&&layer->info.state.corner_radius){
 			uint64_t edge;
 			if(compositor_geometry(layer,&geometry))goto out;
 			edge=(uint64_t)layer->info.state.y+geometry.destination_height;
 			edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
 			body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
-			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,&destination,true,&ops[used]))used++;
-			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,&destination,false,&ops[used]))used++;
-		}else if(compositor_gfx_op(output,layer,clip,bo,&destination,opaque,&ops[used]))used++;
+			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,destination,true,&ops[used]))used++;
+			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,destination,false,&ops[used]))used++;
+		}else if(compositor_gfx_op(output,layer,clip,bo,destination,opaque,&ops[used]))used++;
 	}
 	for(size_t i=0;i<used;i++)if(gfx2d_validate(&ops[i]))goto out;
-	r=used?gfx2d_accelerate_batch(ops,used):0;
+	if(!used)r=0;
+	else if(queue)r=gfx2d_submit(queue,ops,used,NULL,0,release);
+	else r=gfx2d_accelerate_batch(ops,used);
 out:
 	free(source);free(ops);
 	return r;
+}
+
+static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t count,
+	const area*clip,bool clear){
+	return compositor_gfx2d_submit(NULL,output,layers,count,clip,clear,NULL,NULL);
+}
+
+int display_gfx2d_compose_queue(gfx2d_queue*queue,
+	const display_layer_view*layers,size_t layer_count,const area*dirty,
+	gfx_bo*destination,uint64_t*release){
+	screen output;
+	area clipped;
+	int r;
+	if(!queue||!destination||!dirty||
+		(layer_count&&!layers)||!destination->cpu)return EINVAL;
+	r=screen_init(&output,destination->cpu,destination->size,destination->width,
+		destination->height,destination->stride,destination->format);
+	if(r)return r;
+	clipped=*dirty;
+	area_fix(&clipped);
+	if(clipped.s.x>=output.width||clipped.s.y>=output.height)return ERANGE;
+	clipped.d.x=MIN(clipped.d.x,output.width);
+	clipped.d.y=MIN(clipped.d.y,output.height);
+	if(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y)return EINVAL;
+	return compositor_gfx2d_submit(queue,&output,layers,layer_count,&clipped,true,
+		destination,release);
 }
 
 static int compositor_copy_opaque(

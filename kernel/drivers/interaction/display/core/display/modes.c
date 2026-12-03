@@ -76,6 +76,11 @@ int display_mode_set(device*dev,size_t index){
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!switch_mode)return r;
+	r=display_fenced_invalidate(display);
+	if(r){
+		display->screen.changing=false;
+		return r;
+	}
 	r=driver->ops->set_mode(dev,mode);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);

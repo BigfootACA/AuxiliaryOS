@@ -7,6 +7,123 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/cache.h>
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/interaction/display/display-present.h>
+
+struct gfx_bo_reservation{
+	struct gfx_bo_reservation*next;
+	spinlock lock;
+	unsigned refs;
+	file*memfd;
+	dma_buffer_view*dma_owner;
+	uint64_t offset,size;
+	page**pages;
+	size_t npages,page_offset;
+	struct gfx2d_queue*writer_queue;
+	uint64_t writer_sequence;
+	bool present_held;
+};
+
+static mutex gfx_bo_reservations_lock=mutex_initiator("gfx2d-reservations");
+static gfx_bo_reservation*gfx_bo_reservations;
+
+static file*gfx_bo_reservation_file(file*file){
+	while(file&&file->alias_of)file=file->alias_of;
+	return file;
+}
+
+static bool gfx_bo_page_ranges_overlap(page*const*left,size_t left_count,
+	size_t left_offset,size_t left_size,page*const*right,size_t right_count,
+	size_t right_offset,size_t right_size){
+	uint64_t left_end=(uint64_t)left_offset+left_size;
+	uint64_t right_end=(uint64_t)right_offset+right_size;
+	if(!left||!right||!left_count||!right_count||left_end<left_offset||
+		right_end<right_offset)return false;
+	for(size_t i=0;i<left_count;i++){
+		uint64_t page_start=(uint64_t)i*PAGE_SIZE;
+		uint64_t page_end=page_start+PAGE_SIZE;
+		uint64_t begin=MAX((uint64_t)left_offset,page_start);
+		uint64_t end=MIN(left_end,page_end);
+		if(begin>=end)continue;
+		for(size_t j=0;j<right_count;j++){
+			uint64_t other_start=(uint64_t)j*PAGE_SIZE;
+			uint64_t other_end=other_start+PAGE_SIZE;
+			uint64_t other_begin=MAX((uint64_t)right_offset,other_start);
+			uint64_t other_finish=MIN(right_end,other_end);
+			if(left[i]!=right[j]||other_begin>=other_finish)continue;
+			if(MAX(begin-page_start,other_begin-other_start)<
+				MIN(end-page_start,other_finish-other_start))return true;
+		}
+	}
+	return false;
+}
+
+static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
+	dma_buffer_view*dma_owner,uint64_t offset,uint64_t size,
+	page*const*pages,size_t npages,size_t page_offset){
+	gfx_bo_reservation*reservation;
+	file*key=gfx_bo_reservation_file(memfd);
+	mutex_lock_uninterruptible(&gfx_bo_reservations_lock);
+	for(reservation=gfx_bo_reservations;reservation;reservation=reservation->next){
+		bool match;
+
+		if (dma_owner)
+			match = reservation->dma_owner &&
+				reservation->dma_owner->owner == dma_owner->owner;
+		else
+			match = !reservation->dma_owner && reservation->memfd == key &&
+				reservation->offset < size + offset &&
+				offset < reservation->offset + reservation->size;
+		/* Pinned pages are the exporter contract shared by DMA and SHM. */
+		if(!match&&pages)
+			match=gfx_bo_page_ranges_overlap(
+				reservation->pages,reservation->npages,reservation->page_offset,
+				reservation->size,pages,npages,page_offset,size);
+		if(match){
+			reservation->refs++;
+			mutex_unlock(&gfx_bo_reservations_lock);
+			return reservation;
+		}
+	}
+	reservation=zalloc(sizeof(*reservation));
+	if(reservation){
+		spinlock_init(&reservation->lock);
+		reservation->refs = 1;
+		reservation->memfd = key;
+		reservation->dma_owner = dma_owner;
+		reservation->offset = offset;
+		reservation->size = size;
+		reservation->page_offset = page_offset;
+		reservation->npages = npages;
+		reservation->next = gfx_bo_reservations;
+		dma_buffer_get(dma_owner);
+		if(npages){
+			reservation->pages=calloc(npages,sizeof(*reservation->pages));
+			if(!reservation->pages){
+				dma_buffer_put(dma_owner);
+				free(reservation);
+				reservation=NULL;
+			}else memcpy(reservation->pages,pages,npages*sizeof(*pages));
+		}
+		if(reservation)gfx_bo_reservations=reservation;
+	}
+	mutex_unlock(&gfx_bo_reservations_lock);
+	return reservation;
+}
+
+static void gfx_bo_reservation_put(gfx_bo_reservation*reservation){
+	if(!reservation)return;
+	mutex_lock_uninterruptible(&gfx_bo_reservations_lock);
+	if(!--reservation->refs){
+		for(gfx_bo_reservation**at=&gfx_bo_reservations;*at;at=&(*at)->next)
+			if(*at==reservation){*at=reservation->next;break;}
+		mutex_unlock(&gfx_bo_reservations_lock);
+		free(reservation->pages);
+		if(reservation->dma_owner)dma_buffer_put(reservation->dma_owner);
+		free(reservation);
+		return;
+	}
+	mutex_unlock(&gfx_bo_reservations_lock);
+}
 
 static int gfx_bo_size(uint32_t w,uint32_t h,size_t stride,color_format fmt,size_t*size){
 	size_t bytes;
@@ -199,6 +316,9 @@ int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,colo
 	bo->backing_valid=true;
 	file_ref(shm->file);
 	bo->memfd=shm->file;
+	bo->reservation=gfx_bo_reservation_get(bo->memfd,NULL,bo->offset,bo->size,
+		bo->pages,bo->npages,bo->offset%PAGE_SIZE);
+	if(!bo->reservation){r=ENOMEM;goto fail;}
 	*out=bo;
 	return 0;
 fail:
@@ -280,6 +400,9 @@ int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,
 	bo->cpu=bo->dma->cpu,bo->pages=bo->dma->pages,bo->npages=bo->dma->npages;
 	bo->dma_address=dma,bo->dma_device=dev;
 	bo->uncached=bo->dma->uncached,bo->backing_valid=true;
+	bo->reservation=gfx_bo_reservation_get(NULL,bo->dma,0,bo->size,
+		bo->pages,bo->npages,0);
+	if(!bo->reservation){r=ENOMEM;gfx_bo_put(bo);return r;}
 	*out=bo;
 	return 0;
 }
@@ -319,6 +442,7 @@ void gfx_bo_put(gfx_bo*bo){
 		while (bo->dma_mapping)
 			gfx_bo_dma_unmap(bo, bo->dma_mapping->dev);
 	}
+	gfx_bo_reservation_put(bo->reservation);
 	gfx_bo_release_mappings(bo);
 	if(bo->mapping)shmem_kunmap(bo->mapping);
 	if(bo->memfd)file_unref(bo->memfd);
@@ -330,7 +454,106 @@ void gfx_bo_put(gfx_bo*bo){
 bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b){
 	if(!a||!b)return false;
 	if(a==b)return true;
+	if(gfx_bo_page_ranges_overlap(a->pages,a->npages,a->offset%PAGE_SIZE,
+		a->size,b->pages,b->npages,b->offset%PAGE_SIZE,b->size))return true;
 	if(a->dma&&b->dma&&a->dma->owner==b->dma->owner)return true;
-	return a->memfd&&b->memfd&&a->memfd->private==b->memfd->private&&
+	return a->memfd&&b->memfd&&gfx_bo_reservation_file(a->memfd)==
+		gfx_bo_reservation_file(b->memfd)&&
 		a->offset<b->offset+b->size&&b->offset<a->offset+a->size;
+}
+
+static int gfx_bo_present_claim_locked(gfx_bo*bo,display_fence*acquire,
+	bool legacy){
+	gfx_bo_reservation *reservation;
+	int r=0;
+	if(!bo||!bo->reservation)return 0;
+	reservation = bo->reservation;
+	if(reservation->present_held)r=EBUSY;
+	else if(reservation->writer_queue&&(!acquire||
+		(!legacy&&!display_fence_covers_writer(acquire,
+			reservation->writer_queue,reservation->writer_sequence))))r=EINVAL;
+	else reservation->present_held=true;
+	return r;
+}
+
+int gfx_bo_present_claim_fence(gfx_bo*bo,display_fence*acquire){
+	uintn_t flags;
+	if(!bo||!bo->reservation)return 0;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	int r=gfx_bo_present_claim_locked(bo,acquire,false);
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+	return r;
+}
+
+int gfx_bo_present_claim(gfx_bo*bo,bool has_acquire){
+	uintn_t flags;
+	if(!bo||!bo->reservation)return 0;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	int r=gfx_bo_present_claim_locked(bo,NULL,false);
+	if(r==0&&has_acquire&&bo->reservation->writer_queue)r=EINVAL;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+	return r;
+}
+
+void gfx_bo_present_release(gfx_bo*bo){
+	uintn_t flags;
+	if(!bo||!bo->reservation)return;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	bo->reservation->present_held=false;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+}
+
+int gfx_bo_write_reserve(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence){
+	int r=0;
+	uintn_t flags;
+	if(!bo||!queue||!sequence)return EINVAL;
+	if(!bo->reservation)return 0;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	if(bo->reservation->present_held)r=EBUSY;
+	else if(bo->reservation->writer_queue&&bo->reservation->writer_queue!=queue)r=EINVAL;
+	else bo->reservation->writer_queue=queue,bo->reservation->writer_sequence=sequence;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+	return r;
+}
+
+void gfx_bo_write_complete(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence){
+	uintn_t flags;
+	if(!bo||!bo->reservation)return;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	if(bo->reservation->writer_queue==queue&&bo->reservation->writer_sequence==sequence)
+		bo->reservation->writer_queue=NULL,bo->reservation->writer_sequence=0;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+}
+
+void gfx_bo_write_snapshot(gfx_bo*bo,gfx2d_write_reservation*state){
+	uintn_t flags;
+	if(!state){return;}
+	*state=(gfx2d_write_reservation){0};
+	if(!bo||!bo->reservation)return;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	state->queue=bo->reservation->writer_queue;
+	state->sequence=bo->reservation->writer_sequence;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+}
+
+void gfx_bo_write_restore(gfx_bo*bo,const gfx2d_write_reservation*state){
+	uintn_t flags;
+	if(!bo||!bo->reservation||!state)return;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	bo->reservation->writer_queue=state->queue;
+	bo->reservation->writer_sequence=state->sequence;
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
+}
+
+void gfx_bo_write_restore_if(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence,
+	const gfx2d_write_reservation*state){
+	uintn_t flags;
+	if(!bo||!bo->reservation||!state)return;
+	flags=spinlock_lock_irqsave(&bo->reservation->lock);
+	if(bo->reservation->writer_queue==queue&&
+		bo->reservation->writer_sequence==sequence){
+		bo->reservation->writer_queue=state->queue;
+		bo->reservation->writer_sequence=state->sequence;
+	}
+	spinlock_unlock_irqrestore(&bo->reservation->lock,flags);
 }

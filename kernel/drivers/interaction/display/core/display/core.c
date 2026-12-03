@@ -7,6 +7,8 @@
 #include"endpoint-private.h"
 #include"frame-private.h"
 #include"present-private.h"
+#include<kernel/interaction/display/display-present.h>
+#include<kernel/interaction/display/gfx2d.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
@@ -25,6 +27,84 @@ typedef struct display_layer_snapshot{
 	bool owns_flushing;
 	bool dirty_valid;
 }display_layer_snapshot;
+
+typedef struct display_snapshot_hold{
+	display_fence_callback callback;
+	work_struct work;
+	display_fence*fence;
+	display_device*display;
+	display_layer_snapshot*snapshots;
+	size_t count;
+	area composed;
+	atomic_t refs;
+	atomic_t released;
+	volatile bool tearing_down;
+}display_snapshot_hold;
+
+static void display_snapshot_hold_get(display_snapshot_hold*hold){
+	if(hold)atomic_inc(&hold->refs);
+}
+
+static void display_snapshot_release(display_device*display,
+	display_layer_snapshot*snapshots,size_t count,bool committed,
+	const area*composed);
+
+static bool display_snapshot_hold_release_once(display_snapshot_hold*hold,
+	bool committed,const area*composed){
+	if(atomic_test_and_set(&hold->released,1))return false;
+	display_snapshot_release(hold->display,hold->snapshots,hold->count,
+		committed,composed);
+	free(hold->snapshots);
+	hold->snapshots=NULL;
+	return true;
+}
+
+static void display_snapshot_hold_put(display_snapshot_hold*hold){
+	if(hold&&atomic_dec_and_test(&hold->refs)){
+		display_fence_put(hold->fence);
+		free(hold);
+	}
+}
+
+static bool display_snapshot_hold_detach(display_snapshot_hold*hold){
+	display_device*display=hold?hold->display:NULL;
+	bool owned=false;
+	uintn_t flags;
+	if(!hold||!display)return false;
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_snapshot_hold);i++)
+		if(display->fenced_snapshot_hold[i]==hold){
+			display->fenced_snapshot_hold[i]=NULL;
+			owned=true;
+		}
+	if(owned)__atomic_store_n(&hold->tearing_down,true,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return owned;
+}
+
+static void display_snapshot_hold_work(work_struct*work){
+	display_snapshot_hold*hold=container_of(work,display_snapshot_hold,work);
+	bool owned=display_snapshot_hold_detach(hold);
+	display_snapshot_hold_release_once(hold,true,&hold->composed);
+	if(owned)display_snapshot_hold_put(hold);
+	display_snapshot_hold_put(hold);
+}
+
+static void display_snapshot_hold_signal(display_fence_callback*callback){
+	display_snapshot_hold*hold=container_of(callback,display_snapshot_hold,callback);
+	display_device*display=hold->display;
+	bool queued=false,work_ref=false;
+	uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(!__atomic_load_n(&hold->tearing_down,__ATOMIC_ACQUIRE)){
+		atomic_inc(&hold->refs);
+		work_ref=true;
+		queued=queue_work(system_wq,&hold->work);
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	if(work_ref&&!queued)
+		display_snapshot_hold_put(hold);
+	display_snapshot_hold_put(hold);
+}
 
 static void display_screen_release(screen*scr){
 	display_device*display;
@@ -700,7 +780,10 @@ static void display_snapshot_release(
 		gfx_bo_put(snapshots[i].bo);
 	}
 	flags=spinlock_lock_irqsave(&display->layer_lock);
-	display->composing=false;
+	bool held=false;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_snapshot_hold);i++)
+		if(display->fenced_snapshot_hold[i])held=true;
+	if(!held)display->composing=false;
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	display_clients_schedule(display);
 }
@@ -814,6 +897,210 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 	clipped.d.y=MIN(clipped.d.y,display->screen.height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
 	return driver->ops->flush(display->dev,&clipped);
+}
+
+static void display_fenced_release_completed(display_device*display){
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
+		display_present*present=display->fenced_present[i];
+		display_fence*fence;
+		display_fence_state state;
+		if(!present)continue;
+		fence=display_present_fence(present,true);
+		display_fence_get_state(fence,&state);
+		display_fence_put(fence);
+		if(state.complete){
+			display_snapshot_hold*hold;
+			uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
+			hold=display->fenced_snapshot_hold[i];
+			if(hold)display_snapshot_hold_get(hold);
+			spinlock_unlock_irqrestore(&display->layer_lock,flags);
+			if(hold){
+				bool owned=display_snapshot_hold_detach(hold);
+				flush_work(&hold->work);
+				display_snapshot_hold_release_once(hold,false,NULL);
+				if(owned)display_snapshot_hold_put(hold);
+				display_snapshot_hold_put(hold);
+			}
+			display_present_put(present);
+			display->fenced_present[i]=NULL;
+		}
+	}
+}
+
+static void display_fenced_destroy(display_device*display);
+
+static int display_fenced_prepare(display_device*display){
+	screen*scr=&display->screen;
+	if(display->fenced_gfx_queue&&display->fenced_bo[0]&&display->fenced_bo[1]&&
+		display->fenced_generation==scr->generation&&
+		display->fenced_width==scr->width&&display->fenced_height==scr->height&&
+		display->fenced_stride==scr->stride&&display->fenced_format==scr->format)
+		return 0;
+	if(display->fenced_gfx_queue||display->fenced_bo[0]||display->fenced_bo[1]){
+		display_fenced_release_completed(display);
+		for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
+			if(display->fenced_present[i])return ENOTSUP;
+		display_fenced_destroy(display);
+	}
+	display->fenced_gfx_queue=gfx2d_queue_create();
+	if(!display->fenced_gfx_queue)return ENOMEM;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_bo);i++){
+		int r=gfx_bo_create_private(scr->width,scr->height,scr->stride,
+			scr->format,&display->fenced_bo[i]);
+		if(r){
+			for(unsigned j=0;j<i;j++)gfx_bo_put(display->fenced_bo[j]);
+			display->fenced_bo[0]=display->fenced_bo[1]=NULL;
+			gfx2d_queue_destroy(display->fenced_gfx_queue);
+			display->fenced_gfx_queue=NULL;
+			return r;
+		}
+	}
+	display->fenced_slot=0;
+	display->fenced_generation=scr->generation;
+	display->fenced_width=scr->width,display->fenced_height=scr->height;
+	display->fenced_stride=scr->stride,display->fenced_format=scr->format;
+	return 0;
+}
+
+static int display_fenced_flush(display_device*display,
+	const display_layer_view*views,size_t count,
+	display_layer_snapshot**snapshots,size_t snapshot_count,area*composed){
+	display_frame_state clock;
+	display_present_queue*queue;
+	display_present*present=NULL;
+	display_fence*acquire=NULL;
+	area full;
+	screen target;
+	gfx_bo*bo=NULL;
+	display_snapshot_hold*hold=NULL;
+	bool hold_installed=false;
+	uint64_t sequence=0;
+	unsigned slot=0;
+	int r;
+	const display_driver*driver=(const display_driver*)display->dev->driver;
+	if(!driver||!driver->ops||!driver->ops->present||!driver->ops->present_check)
+		return ENOTSUP;
+	if(!gfx2d_hardware_available())return ENOTSUP;
+	if(!display->dev||!display->dev->of.fdt)return ENOTSUP;
+	if(!display->endpoint)return ENOTSUP;
+	CHKRET(display_fenced_prepare(display));
+	display_fenced_release_completed(display);
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
+		unsigned candidate=(display->fenced_slot+i)%ARRAYLEN(display->fenced_present);
+		if(!display->fenced_present[candidate]){slot=candidate;bo=display->fenced_bo[slot];break;}
+	}
+	if(!bo)return EBUSY;
+	hold=calloc(1,sizeof(*hold));
+	if(!hold)return ENOMEM;
+	full=(area){{0,0},{display->screen.width,display->screen.height}};
+	r=display_gfx2d_compose_queue(display->fenced_gfx_queue,views,count,&full,bo,&sequence);
+	if(r==ENOTSUP){
+		r=screen_init(&target,bo->cpu,bo->size,bo->width,bo->height,bo->stride,bo->format);
+		if(!r)r=display_software_compose(&target,views,count,&full);
+		if(!r){
+			acquire=display_fence_create();
+			if(!acquire)r=ENOMEM;
+			else{
+				display_fence_state ready={0};
+				(void)display_fence_signal(acquire,&ready);
+			}
+		}
+	}else if(!r)r=gfx2d_queue_fence(display->fenced_gfx_queue,sequence,&acquire);
+	if(r)goto out;
+	queue=display_present_queue_get(display->endpoint);
+	if(!queue){r=errno?:ENODEV;goto out;}
+	r=display_frame_get(display->dev,&clock);
+	if(!r)r=display_present_submit_scene(queue,clock.generation,bo,&full,acquire,0,
+		clock.sequence,&present);
+	display_present_queue_put(queue);
+	if(r){
+		if(sequence)r=gfx2d_wait(display->fenced_gfx_queue,sequence,-1);
+		if(r==0)r=EBUSY;
+		goto out;
+	}
+	display->fenced_present[slot]=present;
+	display->fenced_slot=(slot+1)%ARRAYLEN(display->fenced_present);
+	if(composed)*composed=full;
+	if(snapshots&&*snapshots){
+		hold->display=display,hold->snapshots=*snapshots,
+			hold->count=snapshot_count,hold->composed=full;
+		atomic_set(&hold->refs,2);
+		atomic_set(&hold->released,0);
+		hold->fence=acquire;
+		display_fence_get(acquire);
+		INIT_WORK(&hold->work,display_snapshot_hold_work);
+		hold->callback.signal=display_snapshot_hold_signal;
+		uintn_t hold_flags=spinlock_lock_irqsave(&display->layer_lock);
+		display->fenced_snapshot_hold[slot]=hold;
+		hold_installed=true;
+		spinlock_unlock_irqrestore(&display->layer_lock,hold_flags);
+		int callback=display_fence_add_callback(acquire,&hold->callback);
+		if(callback&&callback!=EALREADY){
+			(void)display_snapshot_hold_detach(hold);
+			display_snapshot_hold_put(hold);
+			display_snapshot_hold_put(hold);
+			hold=NULL;
+			hold_installed=false;
+			(void)display_fence_wait(acquire,-1);
+			goto out;
+		}
+		if(callback==EALREADY){
+			/* The reserved callback reference becomes the work reference. */
+			bool queued;
+			hold_flags=spinlock_lock_irqsave(&display->layer_lock);
+			queued=!__atomic_load_n(&hold->tearing_down,__ATOMIC_ACQUIRE)&&
+				queue_work(system_wq,&hold->work);
+			spinlock_unlock_irqrestore(&display->layer_lock,hold_flags);
+			if(!queued)
+				display_snapshot_hold_put(hold);
+		}
+		*snapshots=NULL;
+	}
+	/* A submitted queue job owns all layer BO references before snapshots drop. */
+	present=NULL;
+	r=0;
+out:
+	if(hold&&!hold_installed)free(hold);
+	if(r&&acquire)(void)display_fence_wait(acquire,-1);
+	display_fence_put(acquire);
+	display_present_put(present);
+	return r;
+}
+
+static void display_fenced_destroy(display_device*display){
+	if(!display)return;
+	if(display->fenced_gfx_queue){
+		gfx2d_queue_destroy(display->fenced_gfx_queue);
+		display->fenced_gfx_queue=NULL;
+	}
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_snapshot_hold);i++){
+		uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
+		display_snapshot_hold*hold=display->fenced_snapshot_hold[i];
+		if(hold)display_snapshot_hold_get(hold);
+		spinlock_unlock_irqrestore(&display->layer_lock,flags);
+		if(!hold)continue;
+		bool owned=display_snapshot_hold_detach(hold);
+		flush_work(&hold->work);
+		display_snapshot_hold_release_once(hold,false,NULL);
+		if(owned)display_snapshot_hold_put(hold);
+		display_snapshot_hold_put(hold);
+	}
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
+		display_present_put(display->fenced_present[i]);
+		display->fenced_present[i]=NULL;
+		gfx_bo_put(display->fenced_bo[i]);
+		display->fenced_bo[i]=NULL;
+	}
+	display->fenced_generation=0;
+}
+
+int display_fenced_invalidate(display_device*display){
+	int r;
+	if(!display)return EINVAL;
+	r=display_present_stop(display);
+	if(r)return r;
+	display_fenced_destroy(display);
+	return 0;
 }
 
 static bool display_overlay_map(const display_device*display,const display_layer*layer,area*rect){
@@ -1178,6 +1465,18 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			display,&composed,&snapshots,&views,&count,
 			hardware
 		));
+		if(hardware&&driver->ops&&driver->ops->present&&driver->ops->present_check){
+			r=display_fenced_flush(display,views,count,&snapshots,count,
+				&composed);
+			if(r!=ENOTSUP){
+				if(snapshots)
+					display_snapshot_release(display,snapshots,count,!r,&composed);
+				free(views);
+				free(snapshots);
+				return r;
+			}
+			r=0;
+		}
 		if(begin)prepared=timer_read_tick();
 		if(!hardware)
 			(void)mutex_lock_uninterruptible(&display->overlay_lock);
@@ -1413,6 +1712,7 @@ int display_device_unregister(display_device*display){
 		display_frame_disconnect(display);
 		display_frame_bus_remove(dev);
 		display_present_destroy(display);
+		display_fenced_destroy(display);
 		display_frame_destroy(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();

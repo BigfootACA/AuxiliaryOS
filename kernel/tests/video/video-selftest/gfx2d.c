@@ -5,6 +5,8 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/mm/cache.h>
+#include<kernel/mm/shmem.h>
+#include<kernel/soc/dma.h>
 #include"../../../video/window/window-private.h"
 #include<stdlib.h>
 
@@ -258,6 +260,12 @@ static void gfx2d_test_import(gfx2d_queue*q,gfx_bo*src){
 	shm.writable=true;
 	r=gfx_bo_import(&shm,8,5,40,src->format,&alias);
 	if(!r){
+		int reserve=gfx_bo_write_reserve(src,q,77);
+		int claim=reserve?reserve:gfx_bo_present_claim(alias,false);
+		check(reserve==0&&claim==EINVAL,
+			"imported aliases share the backing writer reservation");
+		if(!reserve)gfx_bo_write_complete(src,q,77);
+		if(!claim)gfx_bo_present_release(alias);
 		uint8_t before[240];
 		memcpy(before,src->cpu,src->size);
 		op=(gfx2d_op){.src=src,.dst=alias,.cmd={.op=GFX2D_COPY,.from={0,0,8,4},.to={0,0,8,4}}};
@@ -273,21 +281,98 @@ static void gfx2d_test_import(gfx2d_queue*q,gfx_bo*src){
 	check(gfx_bo_import(&shm,8,5,40,src->format,&bo)==EINVAL,"gfx2d rejects a short shm window");
 }
 
+static void gfx2d_test_dma_shm_alias(gfx2d_queue*q){
+	device dev={.id="gfx2d-dma-alias"};
+	file*file=NULL;
+	gfx_bo*dma_bo=NULL,*old_bo=NULL,*shm_bo=NULL;
+	void*cpu=NULL;
+	dma_addr_t dma=UINT64_MAX;
+	page*old_page=NULL;
+	page*shared_page=NULL;
+	bool dma_page_ref=false;
+	ipcbus_kshm shm={0};
+	int r;
+	cpu=dma_alloc_coherent(&dev,PAGE_SIZE,&dma);
+	r=cpu?0:ENOMEM;
+	if(!r)r=gfx_bo_import_dma(&dev,cpu,dma,PAGE_SIZE,16,16,64,
+		FORMAT_ARGB8888,&dma_bo);
+	if(!r)r=shmem_file_create("gfx2d-dma-alias",PAGE_SIZE,
+		FILE_READ|FILE_WRITE,&file);
+	if(!r){
+		shmem_allow_sealing(file);
+		r=shmem_add_seals(file,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW);
+	}
+	if(!r){
+		shm=(ipcbus_kshm){.file=file,.size=PAGE_SIZE,.writable=true};
+		r=gfx_bo_import(&shm,16,16,64,FORMAT_ARGB8888,&old_bo);
+		if(!r)old_page=old_bo->pages[0];
+	}
+	if(!r&&page_ref_inc(dma_bo->pages[0])<=0)r=EFAULT;
+	if(!r)dma_page_ref=true,shared_page=dma_bo->pages[0];
+	if(!r){
+		r=shmem_file_exchange_page(file,old_page,dma_bo->pages[0])==1?0:EFAULT;
+		if(!r)dma_page_ref=false;
+	}
+	if(!r){
+		gfx_bo_put(old_bo),old_bo=NULL;
+		r=gfx_bo_import(&shm,16,16,64,FORMAT_ARGB8888,&shm_bo);
+	}
+	check(!r&&shm_bo&&gfx_bo_alias(dma_bo,shm_bo),
+		"DMA and later SHM imports recognize an overlapping page alias");
+	if(!r){
+		r=gfx_bo_write_reserve(dma_bo,q,1);
+		check(!r&&gfx_bo_present_claim(shm_bo,false)==EINVAL,
+			"a DMA writer reservation blocks a present through its SHM alias");
+		gfx_bo_write_complete(dma_bo,q,1);
+	}
+	if(dma_page_ref&&shared_page&&page_ref_dec(shared_page)==0)free_page(shared_page);
+	gfx_bo_put(shm_bo),gfx_bo_put(old_bo),gfx_bo_put(dma_bo);
+	if(file)file_unref(file);
+	if(cpu)dma_free_coherent(&dev,PAGE_SIZE,cpu,dma);
+}
+
 static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	gfx2d_queue*a=gfx2d_queue_create(),*b=gfx2d_queue_create();
 	gfx2d_op fill={.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff13579b}};
 	gfx2d_op copy={.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}};
-	uint64_t first=0,second=0,last=0;
+	uint64_t first=0,second=0,last=0,queued=0;
 	display_fence*producer=NULL,*failed_fence=NULL;
 	if(!a||!b){check(false,"gfx2d creates independent queues");goto out;}
 	completion_reinit(&t->entered),completion_reinit(&t->release);
 	__atomic_store_n(&t->gate,true,__ATOMIC_RELEASE);
 	int r=gfx2d_submit(a,&fill,1,NULL,0,&first);
 	if(!r)r=selftest_wait_completion(&t->entered);
+	check(!r&&gfx_bo_present_claim(src,false)==EINVAL,
+		"native present rejects a BO with an unfinished writer when no acquire is supplied");
+	if(!r&&gfx_bo_present_claim(src,true)==0)gfx_bo_present_release(src);
+	{
+		display_fence*old=NULL;
+		gfx2d_op rollback_ops[3]={
+			{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,2,2},.argb=0xff010203}},
+			{.dst=src,.cmd={.op=GFX2D_FILL,.to={2,0,2,2},.argb=0xff040506}},
+			{.dst=dst,.cmd={.op=GFX2D_FILL,.to={0,0,2,2},.argb=0xff070809}},
+		};
+		if(!r)r=gfx2d_queue_fence(a,first,&old);
+		if(!r)r=gfx_bo_present_claim(dst,false);
+		int failed=r? r:gfx2d_submit(a,rollback_ops,ARRAY_SIZE(rollback_ops),
+			NULL,0,&queued);
+		check(failed==EBUSY&&gfx_bo_present_claim(src,false)==EINVAL,
+			"multi-destination rollback preserves the prior writer token");
+		if(failed==EBUSY)gfx_bo_present_release(dst);
+		display_fence_put(old);
+	}
+	{
+		display_fence*old=NULL;
+		if(!r)r=gfx2d_queue_fence(a,first,&old);
+		if(!r)r=gfx2d_submit(a,&fill,1,NULL,0,&queued);
+		check(!r&&gfx_bo_present_claim_fence(src,old)==EINVAL,
+			"present rejects an acquire fence that predates the newest writer");
+		display_fence_put(old);
+	}
 	if(!r)r=gfx2d_submit(b,&copy,1,a,first,&second);
 	fill.cmd.argb=0xff2468ac;
 	if(!r)r=gfx2d_submit(a,&fill,1,b,second,&last);
-	check(!r&&first==1&&second==1&&last==2&&
+	check(!r&&first==1&&second==1&&last==3&&
 		gfx2d_wait(a,first,0)==ETIMEDOUT&&gfx2d_wait(b,second,1)==ETIMEDOUT,
 		"gfx2d asynchronous submit and cross-queue waits do not signal early");
 	check(!r&&!gfx2d_queue_fence(a,first,&producer)&&
@@ -781,6 +866,7 @@ void test_gfx2d(void){
 	check(lazy&&gfx2d_test_workers()==workers+1,"gfx2d creates one worker only after its first valid submit");
 	gfx2d_test_convert(q,src);
 	gfx2d_test_import(q,src);
+	gfx2d_test_dma_shm_alias(q);
 	completion_init(&state.entered,"gfx2d-entered");
 	completion_init(&state.release,"gfx2d-release");
 	r=gfx2d_engine_register(&engine);

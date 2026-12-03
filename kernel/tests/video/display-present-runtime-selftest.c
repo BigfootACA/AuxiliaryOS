@@ -7,6 +7,180 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-present.h>
+#include<kernel/interaction/display/gfx2d.h>
+#include<kernel/task/wait-event.h>
+
+typedef struct native_present_fixture{
+	display_device display;
+	device dev;
+	display_mode mode;
+	uint32_t pixels[4];
+	delayed_work tick;
+	bool ticking;
+}native_present_fixture;
+
+static void native_present_tick(work_struct*work){
+	native_present_fixture*fixture=container_of(to_delayed_work(work),
+		native_present_fixture,tick);
+	if(!fixture->ticking)return;
+	display_frame_tick(&fixture->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	queue_delayed_work(system_wq,&fixture->tick,1);
+}
+
+static int native_present_check(device*dev,const gfx_bo*bo){
+	native_present_fixture*fixture=dev?dev->data:NULL;
+	if(!fixture||!bo)return EINVAL;
+	return bo->width==fixture->mode.width&&bo->height==fixture->mode.height&&
+		bo->stride==fixture->mode.stride?0:EINVAL;
+}
+
+static int native_present(device*dev,gfx_bo*bo,const area*damage,
+	display_frame_state*state,bool*retained){
+	uint64_t now;
+	(void)bo;
+	(void)damage;
+	if(!retained||!state||native_present_check(dev,bo))return EINVAL;
+	*retained=true;
+	now=display_frame_now_ns();
+	display_frame_tick(dev,DISPLAY_FRAME_TE,now);
+	display_frame_done(dev,now,0);
+	return display_frame_get(dev,state);
+}
+
+static int native_present_stop(device*dev){
+	return dev&&dev->data?0:EINVAL;
+}
+
+static const display_ops native_present_ops={
+	.present_check=native_present_check,
+	.present=native_present,
+	.present_stop=native_present_stop,
+};
+
+static display_driver native_present_driver={
+	.driver={
+		.id="display-native-fixture",
+		.name="Native display fixture",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&native_present_ops,
+};
+
+static int native_present_fixture_register(native_present_fixture*fixture);
+
+typedef struct present_writer_state{
+	completion entered,release;
+	bool gate;
+}present_writer_state;
+
+static int present_writer_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
+	present_writer_state*state=engine?engine->private_data:NULL;
+	if(!state||dst!=op->dst->cpu||(op->src&&src!=op->src->cpu))return EFAULT;
+	if(__atomic_exchange_n(&state->gate,false,__ATOMIC_ACQ_REL)){
+		complete(&state->entered);
+		while(wait_for_completion(&state->release)==EINTR);
+	}
+	return gfx2d_cpu_exec(op);
+}
+
+static int present_writer_map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**mapping){
+	(void)engine;
+	(void)write;
+	if(!bo||!mapping)return EINVAL;
+	*mapping=bo->cpu;
+	return 0;
+}
+
+static void present_writer_unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*mapping){
+	(void)engine;
+	(void)bo;
+	(void)write;
+	(void)mapping;
+}
+
+static const gfx2d_ops present_writer_ops={
+	.exec=present_writer_exec,
+	.map=present_writer_map,
+	.unmap=present_writer_unmap,
+};
+
+static int present_writer_reservation_selftest(void){
+	native_present_fixture fixture={0};
+	present_writer_state state={0};
+	gfx2d_engine engine={
+		.name="present-writer-fixture",
+		.ops=&present_writer_ops,
+		.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,
+		.private_data=&state,
+	};
+	gfx2d_queue*queue=NULL;
+	display_present_queue*present_queue=NULL;
+	gfx_bo*bo=NULL;
+	display_present*present=NULL;
+	display_frame_state clock;
+	area full={{0,0},{2,2}};
+	gfx2d_op op;
+	uint64_t sequence=0;
+	int r=native_present_fixture_register(&fixture);
+	if(r)return r;
+	completion_init(&state.entered,"present-writer-entered");
+	completion_init(&state.release,"present-writer-release");
+	state.gate=true;
+	if(!r)r=gfx2d_engine_register(&engine);
+	if(!r)queue=gfx2d_queue_create();
+	if(!r&&!queue)r=ENOMEM;
+	if(!r)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&bo);
+	op=(gfx2d_op){.dst=bo,.cmd={.op=GFX2D_FILL,.to={0,0,2,2},.argb=0xff13579b}};
+	if(!r)r=gfx2d_submit(queue,&op,1,NULL,0,&sequence);
+	if(!r)r=selftest_wait_completion(&state.entered);
+	if(!r)present_queue=display_present_queue_get(fixture.display.endpoint);
+	if(!r&&!present_queue)r=errno?:ENOMEM;
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(present_queue,clock.generation,bo,&full,NULL,0,1,&present);
+	if(r!=EINVAL){
+		log_error("FAIL: fenced present rejects an unfinished GFX2D writer without acquire (got %d)",r);
+		r=EIO;
+	}else{
+		log_debug("PASS: fenced present rejects an unfinished GFX2D writer without acquire");
+		r=0;
+	}
+	if(present){
+		(void)display_present_cancel(present);
+		display_present_put(present);
+	}
+	complete(&state.release);
+	if(queue&&sequence)(void)gfx2d_wait(queue,sequence,2000);
+	if(present_queue)display_present_queue_put(present_queue);
+	if(queue)gfx2d_queue_destroy(queue);
+	if(engine.registered)gfx2d_engine_unregister(&engine);
+	gfx_bo_put(bo);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+static int native_present_fixture_register(native_present_fixture*fixture){
+	fixture->mode=(display_mode){
+		.id=0,.width=2,.height=2,.stride=8,.buffer_length=16,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000,
+	};
+	fixture->dev=(device){
+		.id="display-native-fixture-output",
+		.driver=&native_present_driver.driver,
+		.data=&fixture->display,
+	};
+	INIT_DELAYED_WORK(&fixture->tick,native_present_tick);
+	int r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,
+		sizeof(fixture->pixels),&fixture->mode,1,0);
+	if(!r){
+		fixture->ticking=true;
+		queue_delayed_work(system_wq,&fixture->tick,1);
+	}
+	return r;
+}
 
 static int present_runtime_output(display_endpoint*endpoint){
 	display_access access;
@@ -57,12 +231,23 @@ static int present_runtime_output(display_endpoint*endpoint){
 }
 
 static int display_present_runtime_selftest(void){
+	native_present_fixture fixture={0};
 	display_record*records;
 	size_t written=0,total=0,checked=0;
-	int r=display_inventory_snapshot(NULL,0,&written,&total);
-	if(r&&r!=ENOSPC)return r;
-	if(!total)return ENODEV;
-	if(!(records=calloc(total,sizeof(*records))))return ENOMEM;
+	int r=present_writer_reservation_selftest();
+	if(r)return r;
+	r=native_present_fixture_register(&fixture);
+	if(r)return r;
+	r=display_inventory_snapshot(NULL,0,&written,&total);
+	if(r&&r!=ENOSPC)goto out_fixture;
+	if(!total){
+		r=ENODEV;
+		goto out_fixture;
+	}
+	if(!(records=calloc(total,sizeof(*records)))){
+		r=ENOMEM;
+		goto out_fixture;
+	}
 	r=display_inventory_snapshot(records,total,&written,&total);
 	for(size_t i=0;!r&&i<written;i++){
 		display_endpoint*endpoint=display_endpoint_get_by_id(records[i].id);
@@ -74,7 +259,12 @@ static int display_present_runtime_selftest(void){
 	}
 	log_info("native fenced presentation self test: %zu passed, %u failed",checked,r?1U:0U);
 	free(records);
-	return r?:checked?0:ENOTSUP;
+	r=r?:checked?0:ENOTSUP;
+out_fixture:
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
 }
 
 REGISTER_DRIVER_SELFTEST(display_present_runtime,"display-present",

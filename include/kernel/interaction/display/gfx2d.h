@@ -21,7 +21,12 @@ typedef struct gfx2d_ops gfx2d_ops;
 typedef struct gfx2d_binding gfx2d_binding;
 typedef struct gfx_bo_mapping gfx_bo_mapping;
 typedef struct gfx_bo_dma_mapping gfx_bo_dma_mapping;
+typedef struct gfx_bo_reservation gfx_bo_reservation;
 struct display_fence;
+typedef struct gfx2d_write_reservation{
+	struct gfx2d_queue*queue;
+	uint64_t sequence;
+}gfx2d_write_reservation;
 
 struct gfx_bo{
 	uint32_t width,height;
@@ -50,6 +55,8 @@ struct gfx_bo{
 	/* Private aliases require CPU acquire under the buffer's owner lock. */
 	bool cpu_managed,gpu_dirty;
 	int cpu_error;
+	/* Reservation state is shared by GFX2D writers and native presents. */
+	gfx_bo_reservation*reservation;
 };
 
 struct gfx2d_op{
@@ -125,6 +132,15 @@ extern void gfx_bo_release_mappings(gfx_bo*bo);
 extern void gfx2d_engine_release_mappings(gfx2d_engine*engine);
 extern bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*rect);
 extern bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b);
+extern int gfx_bo_present_claim(gfx_bo*bo,bool has_acquire);
+extern int gfx_bo_present_claim_fence(gfx_bo*bo,struct display_fence*acquire);
+extern void gfx_bo_present_release(gfx_bo*bo);
+extern int gfx_bo_write_reserve(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence);
+extern void gfx_bo_write_complete(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence);
+extern void gfx_bo_write_snapshot(gfx_bo*bo,gfx2d_write_reservation*state);
+extern void gfx_bo_write_restore(gfx_bo*bo,const gfx2d_write_reservation*state);
+extern void gfx_bo_write_restore_if(gfx_bo*bo,gfx2d_queue*queue,uint64_t sequence,
+	const gfx2d_write_reservation*state);
 extern int gfx2d_validate(const gfx2d_op*op);
 extern int gfx2d_paint_validate(const gfx2d_op*op);
 extern int gfx2d_paint_exec(const gfx2d_op*op);
@@ -144,6 +160,7 @@ extern int gfx2d_engine_register(gfx2d_engine*engine);
 extern void gfx2d_engine_unregister(gfx2d_engine*engine);
 extern void gfx2d_engines_write(ipcbus_writer*writer);
 extern void gfx2d_profiles_write(ipcbus_writer*writer);
+extern bool gfx2d_hardware_available(void);
 extern void gfx2d_engines_changed(void);
 extern gfx2d_queue*gfx2d_queue_create(void);
 /* References pin a queue while its owner detaches or seals it. */
@@ -157,5 +174,10 @@ extern int gfx2d_submit(gfx2d_queue*queue,const gfx2d_op*ops,size_t count,
 extern int gfx2d_wait(gfx2d_queue*queue,uint64_t seq,int timeout);
 extern int gfx2d_queue_fence(gfx2d_queue*queue,uint64_t seq,struct display_fence**fence);
 extern void gfx2d_queue_stats(gfx2d_queue*queue,uint64_t*hardware,uint64_t*software);
+
+/* Queue a complete display scene into a retained destination BO. */
+extern int display_gfx2d_compose_queue(gfx2d_queue*queue,
+	const display_layer_view*layers,size_t layer_count,const area*dirty,
+	gfx_bo*destination,uint64_t*release);
 
 #endif

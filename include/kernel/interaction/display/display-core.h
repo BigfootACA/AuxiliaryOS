@@ -53,6 +53,8 @@ struct display_frame_clock;
 struct display_present_queue;
 struct display_frame_state;
 struct gfx_bo;
+struct gfx2d_queue;
+struct display_present;
 typedef struct display_ops display_ops;
 struct display_handoff_ops;
 typedef struct display_driver display_driver;
@@ -208,6 +210,15 @@ struct display_device{
 	struct display_endpoint*endpoint;
 	struct display_frame_clock*frame_clock;
 	struct display_present_queue*present_queue;
+	/* Two retained scanout buffers used by the native fenced compositor. */
+	struct gfx2d_queue*fenced_gfx_queue;
+	struct gfx_bo*fenced_bo[2];
+	struct display_present*fenced_present[2];
+	void*fenced_snapshot_hold[2];
+	unsigned fenced_slot;
+	uint64_t fenced_generation;
+	size_t fenced_width,fenced_height,fenced_stride;
+	color_format fenced_format;
 	spinlock layer_lock;
 	mutex overlay_lock;
 	atomic_t screen_references;

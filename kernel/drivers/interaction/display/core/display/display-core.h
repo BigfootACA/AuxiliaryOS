@@ -78,5 +78,6 @@ extern int display_layer_screen_flush(screen*scr,const area*dirty);
 extern void display_layer_screen_release(screen*scr);
 extern int display_layer_set_overlay_position(display_layer*layer,int64_t x,int64_t y);
 extern void display_clients_schedule(display_device*display);
+extern int display_fenced_invalidate(display_device*display);
 
 #endif

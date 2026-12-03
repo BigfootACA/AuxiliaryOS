@@ -65,6 +65,7 @@ int gfx2d_queue_fence(gfx2d_queue*q,uint64_t sequence,display_fence**out){
 		(void)display_fence_signal(fence,&state);
 		free(wait);
 	}
+	display_fence_set_producer(fence,q,sequence);
 	*out=fence;
 	return 0;
 }
@@ -118,6 +119,7 @@ static void gfx2d_run(work_struct*work){
 			__atomic_add_fetch(&q->software,software,__ATOMIC_RELAXED);
 		}
 		for(size_t i=0;i<job->count;i++){
+			gfx_bo_write_complete(job->ops[i].dst,q,job->seq);
 			gfx_bo_put(job->ops[i].src);
 			gfx_bo_put(job->ops[i].dst);
 		}
@@ -178,11 +180,18 @@ int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
 	gfx2d_queue*acquire,uint64_t point,uint64_t*release){
 	gfx2d_job*job;
 	uintn_t flags;
+	size_t reserved=0;
+	gfx2d_write_reservation*old_reservations=NULL;
+	bool acquire_ref=false;
 	int r=0;
 	if(!q||!ops||!count||count>GFX2D_MAX_OPS||!release||(!acquire&&point))return EINVAL;
 	/* Only already submitted points are legal, so dependency cycles cannot form. */
 	if(acquire&&point>__atomic_load_n(&acquire->submitted,__ATOMIC_ACQUIRE))return EINVAL;
 	if(!(job=malloc(sizeof(*job)+count*sizeof(*ops))))return ENOMEM;
+	if(!(old_reservations=calloc(count,sizeof(*old_reservations)))){
+		free(job);
+		return ENOMEM;
+	}
 	*job=(gfx2d_job){.count=count,.acquire=acquire,.point=point};
 	memcpy(job->ops,ops,count*sizeof(*ops));
 	for(size_t i=0;i<count;i++){
@@ -204,8 +213,17 @@ int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
 		flags=spinlock_lock_irqsave(&q->lock);
 		if(r)goto unlock;
 	}
-	if(acquire)__atomic_add_fetch(&acquire->refs,1U,__ATOMIC_RELAXED);
+	if(acquire){
+		__atomic_add_fetch(&acquire->refs,1U,__ATOMIC_RELAXED);
+		acquire_ref=true;
+	}
 	job->seq=q->submitted+1;
+	for(size_t i=0;i<count;i++){
+		gfx_bo_write_snapshot(job->ops[i].dst,&old_reservations[i]);
+		r=gfx_bo_write_reserve(job->ops[i].dst,q,job->seq);
+		if(r)goto unlock;
+		reserved++;
+	}
 	if(q->tail)q->tail->next=job;
 	else q->head=job;
 	q->tail=job;
@@ -216,9 +234,18 @@ int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
 unlock:
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	mutex_unlock(&q->submit_lock);
-	if(r)goto fail;
+	if(r){
+		for(size_t i=reserved;i>0;i--)
+			gfx_bo_write_restore_if(job->ops[i-1].dst,q,job->seq,
+				&old_reservations[i-1]);
+		goto fail;
+	}
+	free(old_reservations);
+	old_reservations=NULL;
 	return 0;
 fail:
+	free(old_reservations);
+	if(acquire_ref)gfx2d_queue_put(acquire);
 	for(size_t i=0;i<count;i++){
 		gfx_bo_put(job->ops[i].src);
 		gfx_bo_put(job->ops[i].dst);

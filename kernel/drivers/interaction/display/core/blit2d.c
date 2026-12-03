@@ -146,6 +146,19 @@ static size_t gfx2d_engines_get(gfx2d_engine**engines){
 	return count;
 }
 
+bool gfx2d_hardware_available(void){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	size_t count=gfx2d_engines_get(engines);
+	bool available=false;
+	for(size_t i=0;i<count;i++){
+		gfx2d_engine*engine=engines[i];
+		available|=engine->validated&&engine->ops&&
+			(engine->ops->batch||engine->ops->exec);
+		blit2d_engine_callback_put(engine);
+	}
+	return available;
+}
+
 void gfx2d_engines_write(ipcbus_writer*writer){
 	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
 	size_t count=gfx2d_engines_get(engines);

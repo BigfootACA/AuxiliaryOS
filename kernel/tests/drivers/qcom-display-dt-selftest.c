@@ -51,7 +51,7 @@ static int qcom_display_dt_selftest(void)
 	const unsigned char *start = _binary_sm8550_downstream_dtb_start;
 	const unsigned char *end = _binary_sm8550_downstream_dtb_end;
 	qcom_dsi_supply_config supply = {0};
-	qcom_dsi d = {0};
+	static qcom_dsi d = {0};
 	device dev = {0}, mdss_dev = {0};
 	display_timing mode = {0};
 	of_phandle_args *specs = NULL;
@@ -80,6 +80,7 @@ static int qcom_display_dt_selftest(void)
 		log_error("display fixture is not a valid FDT");
 		return EINVAL;
 	}
+	memset(&d, 0, sizeof(d));
 	ctrl0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl0@ae94000");
 	ctrl1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	display = fdt_path_offset(tree, "/soc/qcom,dsi-display-primary");

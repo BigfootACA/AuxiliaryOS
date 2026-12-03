@@ -8,6 +8,7 @@
 
 typedef struct display_fence display_fence;
 typedef struct display_fence_callback display_fence_callback;
+typedef struct gfx2d_queue gfx2d_queue;
 struct display_fence_callback{
 	display_fence_callback*next;
 	void(*signal)(display_fence_callback*callback);
@@ -30,6 +31,10 @@ extern int display_fence_wait(display_fence*fence,int timeout_ms);
 extern int display_fence_signal(display_fence*fence,const display_fence_state*state);
 /* EALREADY means the caller must observe the already completed fence. */
 extern int display_fence_add_callback(display_fence*fence,display_fence_callback*callback);
+extern void display_fence_set_producer(display_fence*fence,gfx2d_queue*queue,
+	uint64_t sequence);
+extern bool display_fence_covers_writer(display_fence*fence,gfx2d_queue*queue,
+	uint64_t sequence);
 
 typedef struct display_present_queue display_present_queue;
 typedef struct display_present display_present;
@@ -38,6 +43,10 @@ typedef struct display_present display_present;
 extern display_present_queue*display_present_queue_get(display_endpoint*endpoint);
 extern void display_present_queue_put(display_present_queue*queue);
 extern int display_present_submit(display_present_queue*queue,uint64_t generation,
+	gfx_bo*bo,const area*damage,display_fence*acquire,uint64_t target_sequence,
+	uint64_t cookie,display_present**present);
+/* Kernel compositor submits use the same FIFO and credits without an IPC owner. */
+extern int display_present_submit_scene(display_present_queue*queue,uint64_t generation,
 	gfx_bo*bo,const area*damage,display_fence*acquire,uint64_t target_sequence,
 	uint64_t cookie,display_present**present);
 extern void display_present_get(display_present*present);

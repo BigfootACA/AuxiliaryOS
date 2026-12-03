@@ -8,6 +8,8 @@ struct display_fence{
 	unsigned refs;
 	display_fence_state state;
 	display_fence_callback*callbacks;
+	gfx2d_queue*producer_queue;
+	uint64_t producer_sequence;
 };
 
 display_fence*display_fence_create(void){
@@ -60,6 +62,29 @@ int display_fence_add_callback(display_fence*fence,display_fence_callback*callba
 	}
 	spinlock_unlock_irqrestore(&fence->lock,flags);
 	return r;
+}
+
+void display_fence_set_producer(display_fence*fence,gfx2d_queue*queue,
+	uint64_t sequence){
+	uintn_t flags;
+	if(!fence||!queue||!sequence)return;
+	flags=spinlock_lock_irqsave(&fence->lock);
+	if(!fence->producer_queue){
+		fence->producer_queue=queue;
+		fence->producer_sequence=sequence;
+	}
+	spinlock_unlock_irqrestore(&fence->lock,flags);
+}
+
+bool display_fence_covers_writer(display_fence*fence,gfx2d_queue*queue,
+	uint64_t sequence){
+	uintn_t flags;
+	bool covered;
+	if(!fence||!queue||!sequence)return false;
+	flags=spinlock_lock_irqsave(&fence->lock);
+	covered=fence->producer_queue==queue&&fence->producer_sequence>=sequence;
+	spinlock_unlock_irqrestore(&fence->lock,flags);
+	return covered;
 }
 
 int display_fence_signal(display_fence*fence,const display_fence_state*state){

@@ -14,7 +14,7 @@ struct display_present{
 	uint64_t id,cookie,generation,target,eligible;
 	unsigned refs;
 	int cancel_error;
-	bool submitted,missed,debt;
+	bool submitted,missed,debt,kernel_scene;
 };
 
 struct display_present_queue{
@@ -70,6 +70,7 @@ static void present_signal(display_present*p,bool release,int error,const displa
 	}
 	if(!display_fence_signal(release?p->release:p->present,&state)&&release){
 		gfx_bo*bo=__atomic_exchange_n(&p->bo,NULL,__ATOMIC_ACQ_REL);
+		gfx_bo_present_release(bo);
 		gfx_bo_put(bo);
 	}
 }
@@ -159,7 +160,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	const display_driver*driver=(const display_driver*)access.device->driver;
 	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
 	if(display->unregistering)r=ENODEV;
-	else if(access.screen->changing||access.screen->flushing||display->composing)r=EAGAIN;
+	else if(access.screen->changing||
+		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
 	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;
 	else access.screen->flushing=true,access.screen->flush_nonblocking=false;
 	spinlock_unlock_irqrestore(&access.screen->lock,flags);
@@ -309,20 +311,25 @@ out:
 	return q;
 }
 
-int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo,const area*damage,
-	display_fence*acquire,uint64_t target_sequence,uint64_t cookie,display_present**out){
+static int display_present_submit_int(display_present_queue*q,uint64_t generation,gfx_bo*bo,
+	const area*damage,display_fence*acquire,uint64_t target_sequence,uint64_t cookie,
+	display_present**out,bool kernel_scene){
 	if(!q||!bo||!damage||!out)return EINVAL;
 	int r=present_validate(q,generation,bo,damage);
 	if(r)return r;
+	r=gfx_bo_present_claim_fence(bo,acquire);
+	if(r)return r;
 	display_present*p=zalloc(sizeof(*p));
-	if(!p)return ENOMEM;
+	if(!p){gfx_bo_present_release(bo);return ENOMEM;}
 	p->present=display_fence_create(),p->release=display_fence_create();
 	if(!p->present||!p->release){
 		display_fence_put(p->present),display_fence_put(p->release);
+		gfx_bo_present_release(bo);
 		free(p);
 		return ENOMEM;
 	}
 	p->refs=1,p->queue=q,p->generation=generation,p->cookie=cookie,p->damage=*damage;
+	p->kernel_scene=kernel_scene;
 	p->bo=bo,p->acquire=acquire;
 	gfx_bo_get(bo),display_fence_get(acquire);
 	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
@@ -355,8 +362,25 @@ int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo
 		queue_work(q->wq,&q->work);
 	}
 	spinlock_unlock_irqrestore(&q->lock,flags);
-	if(r)display_present_put(p);
+	if(r){
+		gfx_bo_present_release(bo);
+		display_present_put(p);
+	}
 	return r;
+}
+
+int display_present_submit(display_present_queue*q,uint64_t generation,gfx_bo*bo,
+	const area*damage,display_fence*acquire,uint64_t target_sequence,uint64_t cookie,
+	display_present**out){
+	return display_present_submit_int(q,generation,bo,damage,acquire,target_sequence,
+		cookie,out,false);
+}
+
+int display_present_submit_scene(display_present_queue*q,uint64_t generation,gfx_bo*bo,
+	const area*damage,display_fence*acquire,uint64_t target_sequence,uint64_t cookie,
+	display_present**out){
+	return display_present_submit_int(q,generation,bo,damage,acquire,target_sequence,
+		cookie,out,true);
 }
 
 int display_present_cancel(display_present*p){
