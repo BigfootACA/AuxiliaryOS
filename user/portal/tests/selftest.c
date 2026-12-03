@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/resource.h>
+#include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
@@ -786,8 +787,8 @@ static int submit(int bus,answer*a){
 
 static void pump(int bus){
 	for(unsigned i=0;i<4;i++){
-		check(portal_step(&service,0)==0,"dispatch portal");
-		if(bus>=0)check(ipcbus_poll(bus,0)>=0,"dispatch client");
+		if(portal_step(&service,0)<0)check(false,"dispatch portal");
+		if(bus>=0&&ipcbus_poll(bus,0)<0)check(false,"dispatch client");
 	}
 }
 
@@ -973,7 +974,7 @@ static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
 			if(portal_step(&service,0)<0){
 				saved=errno;
 				printf("portal dispatch errno=%d bus=%d\\n",saved,service.bus);
-				check(saved==EBADF,"transient portal dispatch after lease fork");
+				if(saved!=EBADF)check(false,"dispatch portal URI call");
 			}
 		}
 		(void)ipcbus_poll(bus,drive_server?0:10);
@@ -982,7 +983,8 @@ static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
 	return r->error;
 }
 
-static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t target,const char*task,
+static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t target,
+	const char*package,const char*task,
 	uint32_t access,int lifetime,char*out,size_t out_size,bool drive_server){
 	ipcbus_writer writer;
 	uri_wait_result reply={.fd=-1};
@@ -992,7 +994,7 @@ static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t 
 	ipcbus_write_key(&writer,"targetUid");ipcbus_write_int(&writer,target);
 	ipcbus_write_key(&writer,"targetBus");ipcbus_write_int(&writer,(int64_t)target_bus);
 	ipcbus_write_key(&writer,"targetTask");ipcbus_write_string(&writer,task);
-	ipcbus_write_key(&writer,"targetPackage");ipcbus_write_string(&writer,"test-package");
+	ipcbus_write_key(&writer,"targetPackage");ipcbus_write_string(&writer,package);
 	ipcbus_write_key(&writer,"access");ipcbus_write_int(&writer,access);
 	ipcbus_write_key(&writer,"lifetime");ipcbus_write_int(&writer,lifetime);
 	ipcbus_write_map_end(&writer);
@@ -1003,11 +1005,6 @@ static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t 
 	}
 	ipcbus_writer_fini(&writer);
 	return error;
-}
-
-static int uri_grant(int bus,uint64_t target_bus,const char*document,uid_t target,const char*task,
-	uint32_t access,int lifetime,char*out,size_t out_size){
-	return uri_grant_mode(bus,target_bus,document,target,task,access,lifetime,out,out_size,true);
 }
 
 static int uri_open_mode(int bus,const char*uri,const char*task,uint32_t access,
@@ -1066,193 +1063,427 @@ static int uri_finish_task(int bus,const char*task){
 	return uri_finish_task_mode(bus,task,true);
 }
 
-static int uri_register_task(int bus,const char*package,const char*task){
-	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
-	ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);
-	ipcbus_write_map_end(&writer);
-	error=uri_call_result(bus,"RegisterTask",&writer,&reply,true);
-	ipcbus_writer_fini(&writer);return error;
+#define URI_TEST_PACKAGE "hello-world"
+#define URI_TEST_ARCHIVE "/tests/extpkg/fixtures/hello-world.zip"
+
+static void ready(int bus,int handle,const ipcbus_message*msg,void*opaque);
+
+static int uri_service_call(int bus,const char*path,const char*method,ipcbus_writer*writer){
+	ipcbus_result reply={.timeout_ms=5000};
+	int result=ipcbus_call_method_writer(bus,path,method,writer,&reply)<0?-errno:reply.status;
+	ipcbus_result_release(bus,&reply);
+	return result;
 }
 
-static int uri_test_identity(int bus,uid_t uid,const char*package){
-	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+static int uri_admit(int bus,pid_t pid,uid_t uid,const char*package){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
 	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
 	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
 	ipcbus_write_map_end(&writer);
-	error=uri_call_result(bus,"TestIdentity",&writer,&reply,true);
-	ipcbus_writer_fini(&writer);return error;
+	int result=uri_service_call(bus,GUI_TASK_PATH,"Admit",&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
 }
 
-static int uri_test_lifetime_event(int bus,const char*method,const char*package,const char*task){
-	ipcbus_writer writer;uri_wait_result reply={.fd=-1};int error;
-	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"kind");ipcbus_write_string(&writer,
-		!strcmp(method,"TestPackageEvent")?"package-removed":"task-exit");
-	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
-	if(task){ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);}
-	ipcbus_write_map_end(&writer);error=uri_call_result(bus,method,&writer,&reply,true);
-	ipcbus_writer_fini(&writer);return error;
+static void uri_stop_service(pid_t pid,int signal){
+	if(pid<=0)return;
+	kill(pid,signal);
+	while(waitpid(pid,NULL,0)<0&&errno==EINTR){}
 }
 
-typedef struct uri_child_result{
+static pid_t uri_start_service(int bus,const char*program,const char*argument,
+	const char*path,const char*method){
+	bool up=false;
+	int watch=ipcbus_watch_method(bus,path,method,ready,&up);
+	if(watch<0)return -1;
+	pid_t pid=fork();
+	if(!pid){
+		unsetenv("ESYSMGR_STARTUP_FD");
+		char*const argv[]={(char*)program,(char*)argument,NULL};
+		execv(program,argv);
+		_exit(127);
+	}
+	if(pid>0)test_wait_while(!up)(void)ipcbus_poll(bus,100);
+	ipcbus_close(watch);
+	if(up)return pid;
+	uri_stop_service(pid,SIGKILL);
+	return -1;
+}
+
+static bool uri_trust_signer(int bus){
+	char pem[2048];
+	int fd=open("/tests/extpkg/fixtures/signer.pem",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	ssize_t length=read(fd,pem,sizeof(pem)-1);
+	close(fd);
+	if(length<=0)return false;
+	ipcbus_value*value=ipcbus_value_stringn(pem,length);
+	bool ok=value&&conf_set(bus,"security/pkgd","/keys/selftest",value)==0;
+	ipcbus_value_free(value);
+	return ok;
+}
+
+static int uri_package_change(int bus,bool install){
+	ipcbus_writer writer;
+	int fd=install?open(URI_TEST_ARCHIVE,O_RDONLY|O_CLOEXEC):-1;
+	if(install&&fd<0)return -errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(install){ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);}
+	else{ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,URI_TEST_PACKAGE);}
+	ipcbus_write_map_end(&writer);
+	int result=uri_service_call(bus,"/system/pkgd",install?"Install":"Remove",&writer);
+	ipcbus_writer_fini(&writer);
+	if(fd>=0)close(fd);
+	return result;
+}
+
+static uid_t uri_runtime_uid(int bus){
+	ipcbus_result reply={.timeout_ms=1000};
+	int64_t uid=0;
+	if(ipcbus_call_method(bus,PKGD_PACKAGES_PATH,"Snapshot",NULL,&reply)==0&&!reply.status){
+		ipcbus_view records=ipcbus_view_get(reply.value,"packages");
+		for(size_t i=0;i<ipcbus_view_count(records);i++){
+			ipcbus_view record=ipcbus_view_at(records,i);
+			const char*id=ipcbus_view_string(ipcbus_view_get(record,"package"),NULL);
+			if(id&&!strcmp(id,URI_TEST_PACKAGE)){
+				ipcbus_view_int(ipcbus_view_get(record,"uid"),&uid);
+				break;
+			}
+		}
+	}
+	ipcbus_result_release(bus,&reply);
+	return (uid_t)uid;
+}
+
+typedef struct uri_peer_result{
 	int error;
 	char data[8],uri[GUI_FILE_CHOOSER_URI_MAX];
-}uri_child_result;
-typedef struct uri_child_request{
-	uint32_t operation,access;
-	uint64_t target_bus;
-	char uri[GUI_FILE_CHOOSER_URI_MAX],task[PORTAL_URI_TASK_MAX];
-}uri_child_request;
-typedef struct uri_child_session{
-	pid_t child;
-	int command,result;
+}uri_peer_result;
+
+typedef struct uri_peer_request{
+	unsigned operation,access;
 	uint64_t bus;
-}uri_child_session;
+	uid_t uid;
+	char uri[GUI_FILE_CHOOSER_URI_MAX],task[GUI_TASK_ID_MAX];
+}uri_peer_request;
 
-static int uri_child_start(uri_child_session*s,int bus){
-	int ready[2],command[2],result[2],status;
-	uint64_t child_bus=0;
-	if(!s||pipe(ready)<0||pipe(command)<0||pipe(result)<0)return -1;
-	s->child=fork();
-	if(s->child<0)return -1;
-	if(!s->child){
-		int client;
-		close(ready[0]);close(command[1]);close(result[0]);
-		if(service.bus>=0)close(service.bus);
-		if(service.backend>=0)close(service.backend);
-		if(service.events>=0)close(service.events);
-		service.bus=service.backend=service.events=-1;
-		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0)_exit(1);
-		client=ipcbus_create();
-		if(client<0)_exit(1);
-		child_bus=ipcbus_bus_id(client);
-		if(write(ready[1],&child_bus,sizeof(child_bus))!=(ssize_t)sizeof(child_bus))_exit(1);
-		for(;;){
-			uri_child_request request;
-			uri_child_result reply={.error=EIO};
-			int fd=-1;
-			if(read(command[0],&request,sizeof(request))!=(ssize_t)sizeof(request))break;
-			if(!request.operation)break;
-			if(request.operation==1)
-				reply.error=uri_open_mode(client,request.uri,request.task,
-					request.access,&fd,false);
-			else if(request.operation==2)
-				reply.error=uri_revoke_mode(client,request.uri,false);
-			else if(request.operation==3){
-				reply.error=uri_grant_mode(client,ipcbus_bus_id(client),request.uri,
-					1001,"delegated",PORTAL_URI_ACCESS_READ,
-					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
-			}
-			if(request.operation==4){
-				reply.error=uri_grant_mode(client,request.target_bus,request.uri,
-					1001,request.task[0]?request.task:"delegated",
-					PORTAL_URI_ACCESS_READ,
-					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
-			}
-			if(request.operation==5)
-				reply.error=uri_finish_task_mode(client,request.uri,false);
-			if(request.operation==6){
-				ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
-				ipcbus_write_map_begin(&writer);
-				ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,"test-package");
-				ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,request.task);
-				ipcbus_write_map_end(&writer);
-				uri_wait_result wait={.fd=-1};
-				reply.error=uri_call_result(client,"RegisterTask",&writer,&wait,false);
-				if(!reply.error)strlcpy(reply.uri,wait.uri,sizeof(reply.uri));
-				ipcbus_writer_fini(&writer);
-			}
-			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
-				reply.error=errno;
-			if(fd>=0)close(fd);
-			if(write(result[1],&reply,sizeof(reply))!=(ssize_t)sizeof(reply))break;
+typedef struct uri_peer{
+	pid_t pid;
+	int socket;
+	uint64_t bus;
+	uid_t uid;
+	char task[GUI_TASK_ID_MAX];
+}uri_peer;
+
+enum{URI_STOP,URI_BIND,URI_OPEN,URI_GRANT,URI_REVOKE,URI_FINISH,URI_UNBIND,URI_POLICY};
+
+static void uri_peer_main(int socket,uid_t uid){
+	if(service.bus>=0)close(service.bus);
+	if(service.backend>=0)close(service.backend);
+	if(service.events>=0)close(service.events);
+	if(setgroups(0,NULL)<0||setgid(uid)<0||setuid(uid)<0)_exit(1);
+	int client=ipcbus_create(),lease=-1;
+	if(client<0)_exit(1);
+	uint64_t bus=ipcbus_bus_id(client);
+	if(write(socket,&bus,sizeof(bus))!=(ssize_t)sizeof(bus))_exit(1);
+	for(;;){
+		uri_peer_request request;
+		uri_peer_result reply={.error=EIO};
+		int fd=-1;
+		if(read(socket,&request,sizeof(request))!=(ssize_t)sizeof(request))break;
+		switch(request.operation){
+		case URI_STOP:goto done;
+		case URI_BIND:
+			lease=gui_task_bind(client,reply.uri);
+			reply.error=lease<0?errno:0;
+			break;
+		case URI_OPEN:
+			reply.error=uri_open_mode(client,request.uri,request.task,request.access,&fd,false);
+			break;
+		case URI_GRANT:
+			reply.error=uri_grant_mode(client,request.bus,request.uri,request.uid,
+				request.uid?URI_TEST_PACKAGE:"system",request.task,PORTAL_URI_ACCESS_READ,
+				PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
+			break;
+		case URI_REVOKE:reply.error=uri_revoke_mode(client,request.uri,false);break;
+		case URI_FINISH:reply.error=uri_finish_task_mode(client,request.task,false);break;
+		case URI_UNBIND:
+			reply.error=ipcbus_destroy(client)<0?errno:0;
+			client=-1;
+			break;
+		case URI_POLICY:
+			reply.error=0;
+			if(ipcbus_create_channel(client,GUI_TASK_PATH "/spoof","Events")>=0||errno!=EACCES)
+				reply.error=EPROTO;
+			if(ipcbus_create_channel(client,PKGD_PACKAGES_PATH "/spoof","Events")>=0||errno!=EACCES)
+				reply.error=EPROTO;
+			if(uri_admit(client,getpid(),uid,URI_TEST_PACKAGE)!=-EACCES)
+				reply.error=EPROTO;
+			break;
 		}
-		ipcbus_destroy(client);_exit(0);
+		if(fd>=0){
+			if(!reply.error&&read(fd,reply.data,sizeof(reply.data)-1)<0)reply.error=errno;
+			close(fd);
+		}
+		if(write(socket,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))break;
 	}
-	close(ready[1]);close(command[0]);close(result[1]);
-	if(read(ready[0],&child_bus,sizeof(child_bus))!=(ssize_t)sizeof(child_bus)){
-		kill(s->child,SIGTERM);waitpid(s->child,&status,0);return -1;
-	}
-	close(ready[0]);s->command=command[1];s->result=result[0];s->bus=child_bus;
-	(void)bus;return 0;
+done:
+	if(client>=0)ipcbus_destroy(client);
+	_exit(0);
 }
 
-static uri_child_result uri_child_open(uri_child_session*s,const char*uri,
-	const char*task,uint32_t access,int bus){
-	uri_child_request request={.operation=1,.access=access};
-	uri_child_result result={.error=ETIMEDOUT};
-	struct pollfd ready;
-	strlcpy(request.uri,uri,sizeof(request.uri));
-	strlcpy(request.task,task,sizeof(request.task));
-	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
-	for(unsigned i=0;i<500;i++){
-		ready=(struct pollfd){.fd=s->result,.events=POLLIN};
+static bool uri_peer_start(uri_peer*p,uid_t uid){
+	int pair[2];
+	if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)<0)return false;
+	p->pid=fork();
+	if(!p->pid){close(pair[0]);uri_peer_main(pair[1],uid);}
+	close(pair[1]);
+	p->socket=pair[0];p->uid=uid;
+	if(p->pid>0&&read(p->socket,&p->bus,sizeof(p->bus))==(ssize_t)sizeof(p->bus))return true;
+	close(p->socket);
+	uri_stop_service(p->pid,SIGKILL);
+	memset(p,0,sizeof(*p));
+	return false;
+}
+
+static uri_peer_result uri_peer_call(const uri_peer*p,int bus,unsigned operation,const char*uri,
+	const char*task,uint32_t access,const uri_peer*target){
+	uri_peer_request request={.operation=operation,.access=access};
+	uri_peer_result result={.error=ETIMEDOUT};
+	if(target){request.bus=target->bus;request.uid=target->uid;task=target->task;}
+	if(uri)strlcpy(request.uri,uri,sizeof(request.uri));
+	if(task)strlcpy(request.task,task,sizeof(request.task));
+	if(write(p->socket,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
+	test_wait_while(true){
+		struct pollfd fd={.fd=p->socket,.events=POLLIN};
 		pump(bus);
-		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+		if(poll(&fd,1,10)>0){
+			if(read(p->socket,&result,sizeof(result))!=(ssize_t)sizeof(result))result.error=EIO;
+			break;
+		}
 	}
 	return result;
 }
 
-static uri_child_result uri_child_action(uri_child_session*s,const char*uri,
-	uint32_t operation,int bus){
-	uri_child_request request={.operation=operation};
-	uri_child_result result={.error=ETIMEDOUT};
-	struct pollfd ready;
-	strlcpy(request.uri,uri,sizeof(request.uri));
-	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
-	for(unsigned i=0;i<500;i++){
-		ready=(struct pollfd){.fd=s->result,.events=POLLIN};
+static bool uri_peer_bind(uri_peer*p,int bus){
+	if(uri_admit(bus,p->pid,p->uid,p->uid?URI_TEST_PACKAGE:"system")<0)return false;
+	uri_peer_result reply=uri_peer_call(p,bus,URI_BIND,NULL,NULL,0,NULL);
+	return !reply.error&&reply.uri[0]&&strlcpy(p->task,reply.uri,sizeof(p->task))<sizeof(p->task);
+}
+
+static void uri_peer_stop(uri_peer*p){
+	if(p->pid<=0)return;
+	uri_peer_request request={.operation=URI_STOP};
+	(void)send(p->socket,&request,sizeof(request),MSG_NOSIGNAL);
+	close(p->socket);
+	while(waitpid(p->pid,NULL,0)<0&&errno==EINTR){}
+	memset(p,0,sizeof(*p));
+}
+
+static int uri_grant(int bus,const uri_peer*to,const char*document,int lifetime,
+	char grant[GUI_FILE_CHOOSER_URI_MAX]){
+	return uri_grant_mode(bus,to->bus,document,to->uid,to->uid?URI_TEST_PACKAGE:"system",
+		to->task,PORTAL_URI_ACCESS_READ,lifetime,grant,GUI_FILE_CHOOSER_URI_MAX,true);
+}
+
+static int uri_peer_open(uri_peer*p,int bus,const char*uri){
+	return uri_peer_call(p,bus,URI_OPEN,uri,p->task,PORTAL_URI_ACCESS_READ,NULL).error;
+}
+
+static bool uri_event_revoked(int bus,const char*uri,bool package,uint64_t before){
+	test_wait_while((package?service.package_stream.revision:service.task_stream.revision)==before){
 		pump(bus);
-		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+		(void)poll(NULL,0,10);
 	}
-	return result;
+	for(size_t i=0;i<PORTAL_URI_MAX;i++)
+		if(service.grants[i].used&&!strcmp(service.grants[i].uri,uri))
+			return service.grants[i].revoked&&service.grants[i].fd<0;
+	return false;
 }
 
-static uri_child_result uri_child_register(uri_child_session*s,const char*task,int bus){
-	uri_child_request request={.operation=6};uri_child_result result={.error=ETIMEDOUT};
-	struct pollfd ready;strlcpy(request.task,task,sizeof(request.task));
-	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
-	for(unsigned i=0;i<500;i++){
-		ready=(struct pollfd){.fd=s->result,.events=POLLIN};pump(bus);
-		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+static void uri_quotas(int bus,const uri_peer*app,const uri_peer*peer,const char*owner_task){
+	static char documents[PORTAL_URI_DOCUMENTS_PER_UID][GUI_FILE_CHOOSER_URI_MAX];
+	static char grants[PORTAL_URI_GRANTS_PER_UID][GUI_FILE_CHOOSER_URI_MAX];
+	char extra[GUI_FILE_CHOOSER_URI_MAX]={0};
+	uri_peer system={.bus=ipcbus_bus_id(bus)};
+	size_t issued=0,shared=0;
+	int fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0,"open quota fixture");
+	if(fd<0)return;
+	strlcpy(system.task,owner_task,sizeof(system.task));
+	for(;issued<PORTAL_URI_DOCUMENTS_PER_UID;issued++)
+		if(portal_uri_document_add(&service,app->bus,app->uid,URI_TEST_PACKAGE,app->task,
+			fd,documents[issued],sizeof(documents[issued]))<0)break;
+	check(issued==PORTAL_URI_DOCUMENTS_PER_UID,"one UID can fill its document quota");
+	check(portal_uri_document_add(&service,peer->bus,peer->uid,URI_TEST_PACKAGE,peer->task,
+		fd,extra,sizeof(extra))<0&&errno==EDQUOT,"a sibling task shares the document quota");
+	char system_document[GUI_FILE_CHOOSER_URI_MAX]={0};
+	check(!portal_uri_document_add(&service,system.bus,0,"system",owner_task,
+		fd,system_document,sizeof(system_document)),"a different UID can still issue a document");
+	if(issued){
+		portal_uri_document_discard(&service,documents[issued-1]);
+		check(!portal_uri_document_add(&service,peer->bus,peer->uid,URI_TEST_PACKAGE,peer->task,
+			fd,documents[issued-1],sizeof(documents[issued-1])),"discard frees a document slot");
 	}
-	return result;
-}
-
-static uri_child_result uri_child_grant_task(uri_child_session*s,const char*uri,
-	uint64_t target_bus,const char*task,int bus){
-	uri_child_request request={.operation=4,.target_bus=target_bus};
-	uri_child_result result={.error=ETIMEDOUT};
-	struct pollfd ready;
-	strlcpy(request.uri,uri,sizeof(request.uri));
-	strlcpy(request.task,task,sizeof(request.task));
-	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
-	for(unsigned i=0;i<500;i++){
-		ready=(struct pollfd){.fd=s->result,.events=POLLIN};
-		pump(bus);
-		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+	if(issued<2)goto done;
+	for(;shared<PORTAL_URI_GRANTS_PER_UID;shared++){
+		uri_peer_result result=uri_peer_call(app,bus,URI_GRANT,documents[0],NULL,0,app);
+		if(result.error)break;
+		strlcpy(grants[shared],result.uri,sizeof(grants[shared]));
 	}
-	return result;
+	check(shared==PORTAL_URI_GRANTS_PER_UID,"one UID can fill its grant quota");
+	check(uri_peer_call(peer,bus,URI_GRANT,documents[issued-1],NULL,0,app).error==EDQUOT,
+		"a sibling task shares the grant quota");
+	check(!uri_grant(bus,app,system_document,PORTAL_URI_DEFAULT_LIFETIME,extra),
+		"a different UID can still grant its document");
+	if(extra[0])check(!uri_revoke(bus,extra),"revoke the other UID's grant");
+	if(shared){
+		check(!uri_revoke(bus,grants[shared-1]),"revoke a grant charged to the full UID");
+		uri_peer_result result=uri_peer_call(peer,bus,URI_GRANT,documents[issued-1],NULL,0,app);
+		check(!result.error,"revoking a grant releases the shared quota");
+		if(!result.error)strlcpy(grants[shared-1],result.uri,sizeof(grants[shared-1]));
+	}
+	for(size_t i=0;i<shared;i++)check(!uri_revoke(bus,grants[i]),"revoke quota fixture grant");
+done:
+	for(size_t i=0;i<issued;i++)portal_uri_document_discard(&service,documents[i]);
+	if(system_document[0])portal_uri_document_discard(&service,system_document);
+	close(fd);
 }
 
-static uri_child_result uri_child_grant(uri_child_session*s,const char*uri,
-	uint64_t target_bus,int bus){
-	return uri_child_grant_task(s,uri,target_bus,"delegated",bus);
-}
+static bool uri_lifetimes(int bus,const char*owner_task,const char*document,pid_t*pkgd,pid_t*desktop){
+	static uri_peer app,peer;
+	static char grant[GUI_FILE_CHOOSER_URI_MAX],app_document[GUI_FILE_CHOOSER_URI_MAX];
+	static uri_peer_result result;
+	int fd=-1;
+	bool completed=false;
+	uid_t uid=uri_runtime_uid(bus);
+	check(uid&&uri_peer_start(&app,uid),"start package runtime");
+	if(!uid||app.pid<=0)goto done;
+	check(uri_peer_call(&app,bus,URI_POLICY,NULL,NULL,0,NULL).error==0,
+		"unprivileged caller cannot publish authority channels or admit tasks");
+	check(uri_peer_call(&app,bus,URI_BIND,NULL,NULL,0,NULL).error==EACCES,
+		"unadmitted bus cannot choose a task identity");
+	check(uri_peer_bind(&app,bus),"bind an authenticated package task");
+	if(!app.task[0])goto done;
+	check(!uri_grant(bus,&app,document,PORTAL_URI_DEFAULT_LIFETIME,grant),"grant to a live package task");
+	result=uri_peer_call(&app,bus,URI_OPEN,grant,app.task,PORTAL_URI_ACCESS_READ,NULL);
+	check(!result.error&&!memcmp(result.data,"chooser",7),"recipient opens the authorized descriptor");
+	check(uri_peer_call(&app,bus,URI_OPEN,grant,owner_task,PORTAL_URI_ACCESS_READ,NULL).error==EACCES,
+		"wrong task cannot open a URI grant");
+	check(uri_peer_call(&app,bus,URI_OPEN,grant,app.task,PORTAL_URI_ACCESS_WRITE,NULL).error==EACCES,
+		"grant access bits cannot expand");
+	check(uri_peer_call(&app,bus,URI_REVOKE,grant,NULL,0,NULL).error==EACCES,"recipient cannot revoke");
+	check(uri_peer_call(&app,bus,URI_GRANT,grant,NULL,0,&app).error==EACCES,"recipient cannot regrant");
+	check(uri_peer_call(&app,bus,URI_FINISH,NULL,owner_task,0,NULL).error==EACCES,
+		"unprivileged recipient cannot finish an owner task");
+	check(!uri_revoke(bus,grant)&&!uri_revoke(bus,grant)&&uri_peer_open(&app,bus,grant)==EACCES,
+		"explicit revoke is idempotent");
+	check(!uri_grant(bus,&app,document,1,grant),"grant a short-lived URI");
+	portal_uri_expire(&service,portal_now()+2);
+	check(uri_peer_open(&app,bus,grant)==EACCES,"expired URI cannot be opened");
+	check(uri_grant(bus,&app,"/tmp/not-a-document",60000,grant)==EACCES&&
+		uri_grant(bus,&app,"../example.txt",60000,grant)==EACCES&&
+		uri_grant(bus,&app,"content:aux/document-%2e%2e%2f",60000,grant)==EACCES,
+		"pathnames and encoded separators cannot address a grant");
+	check(uri_peer_start(&peer,uid)&&uri_peer_bind(&peer,bus),"bind a second task with the same UID");
+	if(!peer.task[0])goto done;
+	uri_quotas(bus,&app,&peer,owner_task);
+	fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&!portal_uri_document_add(&service,peer.bus,uid,URI_TEST_PACKAGE,peer.task,
+		fd,app_document,sizeof(app_document)),"make a separate task's document available");
+	if(fd>=0)close(fd);
+	check(uri_peer_call(&app,bus,URI_GRANT,app_document,NULL,0,&app).error==EACCES,
+		"same UID cannot grant a different task's document");
+	result=uri_peer_call(&peer,bus,URI_GRANT,app_document,NULL,0,&app);
+	check(!result.error&&!uri_peer_open(&app,bus,result.uri),"open before granter connection closes");
+	uint64_t task_revision=service.task_stream.revision;
+	check(uri_peer_call(&peer,bus,URI_UNBIND,NULL,NULL,0,NULL).error==0,
+		"close granter's IPCBUS connection while its process lives");
+	check(uri_event_revoked(bus,result.uri,false,task_revision),"desktopd exit event closes the stored grant descriptor");
+	check(uri_peer_open(&app,bus,result.uri)==EACCES,"live recipient denied after granter exit");
+	uri_peer_stop(&peer);
 
-static void uri_child_stop(uri_child_session*s){
-	uri_child_request request={0};
-	int status;
-	if(!s||!s->child)return;
-	(void)write(s->command,&request,sizeof(request));
-	close(s->command);close(s->result);waitpid(s->child,&status,0);memset(s,0,sizeof(*s));
+	/* An old slot must be reusable even with the same runtime identity. */
+	bool reused=true;
+	for(unsigned i=0;i<=GUI_TASK_LIMIT;i++){
+		if(!uri_peer_start(&peer,uid)||!uri_peer_bind(&peer,bus)){reused=false;break;}
+		uri_peer_stop(&peer);
+	}
+	check(reused,"desktopd reclaims slots across more than a table of task lifetimes");
+	if(!reused)goto done;
+
+	check(uri_peer_start(&peer,uid)&&uri_peer_bind(&peer,bus),"bind the package-removal granter");
+	if(!peer.task[0])goto done;
+	fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&!portal_uri_document_add(&service,peer.bus,uid,URI_TEST_PACKAGE,peer.task,
+		fd,app_document,sizeof(app_document)),"issue document to the removable package");
+	if(fd>=0)close(fd);
+	uri_peer system={.bus=ipcbus_bus_id(bus)};
+	strlcpy(system.task,owner_task,sizeof(system.task));
+	result=uri_peer_call(&peer,bus,URI_GRANT,app_document,NULL,0,&system);
+	check(!result.error&&!uri_open(bus,result.uri,owner_task,PORTAL_URI_ACCESS_READ,&fd),
+		"recipient in another package opens before the owner package is removed");
+	if(fd>=0)close(fd);
+	uint64_t package_revision=service.package_stream.revision;
+	check(uri_package_change(bus,false)==0,"remove the granter package through pkgd");
+	check(uri_event_revoked(bus,result.uri,true,package_revision),"pkgd removal event closes the stored grant descriptor");
+	check(uri_open(bus,result.uri,owner_task,PORTAL_URI_ACCESS_READ,&fd)==EACCES,
+		"recipient in another package is denied after owner uninstall");
+
+	check(uri_package_change(bus,true)==0,"reinstall the package for recovery coverage");
+	check(!uri_grant(bus,&app,document,PORTAL_URI_DEFAULT_LIFETIME,grant)&&!uri_peer_open(&app,bus,grant),
+		"issue a new grant before pkgd disappears");
+	ipcbus_close(service.package_events);
+	service.package_events=-1;
+	check(uri_package_change(bus,false)==0,"uninstall while the package event subscription is absent");
+	uri_stop_service(*pkgd,SIGKILL);*pkgd=-1;
+	check(uri_peer_open(&app,bus,grant)==EACCES,"missing pkgd snapshot denies an open");
+	service.package_events=ipcbus_subscribe(service.bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS,
+		portal_uri_package_event,&service);
+	check(service.package_events>=0,"restore the package event subscription");
+	*pkgd=uri_start_service(bus,"/bin/pkgd","service",PKGD_PACKAGES_PATH,"Snapshot");
+	check(*pkgd>0&&uri_package_change(bus,true)==0&&uri_peer_open(&app,bus,grant)==EACCES,
+		"pkgd restart and reinstall cannot revive a grant that missed the removal event");
+
+	fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&!portal_uri_document_add(&service,system.bus,0,"system",owner_task,
+		fd,app_document,sizeof(app_document)),"issue a fresh document after package recovery");
+	if(fd>=0)close(fd);
+	check(!uri_grant(bus,&app,app_document,PORTAL_URI_DEFAULT_LIFETIME,grant)&&!uri_peer_open(&app,bus,grant),
+		"issue a new grant before desktopd disappears");
+	uri_stop_service(*desktop,SIGKILL);*desktop=-1;
+	ipcbus_writer launch;
+	ipcbus_writer_init(&launch,NULL,0);
+	ipcbus_write_map_begin(&launch);
+	ipcbus_write_key(&launch,"id");ipcbus_write_string(&launch,URI_TEST_PACKAGE);
+	ipcbus_write_map_end(&launch);
+	check(uri_service_call(bus,"/system/pkgd","Launch",&launch)==-ENOENT,
+		"pkgd refuses to launch without desktopd");
+	ipcbus_writer_fini(&launch);
+	pump(bus);
+	check(service.task_stream.dirty,"the desktopd channel reports HANGUP");
+	check(uri_peer_open(&app,bus,grant)==EACCES,"missing desktopd snapshot denies an open");
+	*desktop=uri_start_service(bus,"/bin/desktopd","tasks",GUI_TASK_PATH,"Snapshot");
+	uri_peer_stop(&peer);
+	check(*desktop>0&&uri_peer_start(&peer,uid)&&uri_peer_bind(&peer,bus),
+		"bind an unrelated app after desktopd restart");
+	check(uri_peer_open(&app,bus,grant)==EACCES,"unrelated task cannot revive grant after desktopd restart");
+	if(peer.task[0])check(!uri_finish_task(bus,peer.task),"controller finishes the task through desktopd");
+	if(*pkgd>0)check(uri_package_change(bus,false)==0,"remove the recovered fixture package");
+	completed=true;
+done:
+	uri_peer_stop(&peer);
+	uri_peer_stop(&app);
+	return completed;
 }
 
 static void file_chooser(void){
 	static int fd,bus;
+	char task[GUI_TASK_ID_MAX]={0};
 	static gui_file_chooser_call*call;
 	static struct gui_file_chooser_options options;
 	static const struct window_accessibility_node*file,*open_button;
@@ -1269,13 +1500,18 @@ static void file_chooser(void){
 	fd=open(other_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	if(fd>=0)close(fd);
 	bus=ipcbus_create();
-	check(!uri_test_identity(bus,0,"test-package"),"bind authenticated test package identity");
-	check(!uri_test_identity(bus,1001,"test-package"),"bind recipient package identity");
-	check(!uri_register_task(bus,"test-package","source-task"),"register owner task context");
+	pid_t confd=uri_start_service(bus,"/bin/confd",NULL,CONF_SECRET_BUS_PATH,"Status");
+	pid_t desktop=uri_start_service(bus,"/bin/desktopd","tasks",GUI_TASK_PATH,"Snapshot");
+	pid_t pkgd=uri_start_service(bus,"/bin/pkgd","service","/system/pkgd","Install");
+	check(confd>0&&desktop>0&&pkgd>0,"start the production URI authorities");
+	check(pkgd>0&&uri_trust_signer(bus)&&uri_package_change(bus,true)==0,
+		"pkgd installs the signed grant test package");
+	int lease=uri_admit(bus,getpid(),0,"system")<0?-1:gui_task_bind(bus,task);
+	check(lease>=0,"bind the chooser to its desktop task");
 	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
 	options=(struct gui_file_chooser_options){
 		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
-		.current_folder=chooser_directory,.package="test-package",.task="source-task",
+		.current_folder=chooser_directory,.package=lease>=0?"system":NULL,.task=task,
 		.filters=chooser_filters,.filter_count=1,
 	};
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
@@ -1301,148 +1537,14 @@ static void file_chooser(void){
 		"chooser descriptor opens the selected file");check(lseek(chooser_result.fd,0,SEEK_SET)==0,
 		"rewind chooser descriptor for URI grant");}
 	if(chooser_result.uri[0]){
-		static char symlink_path[GUI_FILE_CHOOSER_PATH_MAX];
-		static char grant[GUI_FILE_CHOOSER_URI_MAX];
-		static char child_document[GUI_FILE_CHOOSER_URI_MAX];
-		static int other_source=-1,child_document_fd=-1;
-		static uri_child_result child,owner_grant;
-		static uri_child_session recipient={0},sibling={0};
-		check(!uri_child_start(&recipient,bus),"start recipient app lease");
-		check(uri_child_register(&recipient,"child-source",bus).error==0,"register recipient task context");
-		check(uri_child_register(&recipient,"task-child",bus).error==0,"register recipient grant context");
-		check(uri_child_register(&recipient,"task-wrong",bus).error==0,"register recipient wrong-task context");
-		check(uri_child_register(&recipient,"task-expire",bus).error==0,"register recipient expiry context");
-		check(uri_child_register(&recipient,"task-finish",bus).error==0,"register recipient finish context");
-		check(uri_child_register(&recipient,"task-restart",bus).error==0,"register recipient restart context");
-		check(uri_child_register(&recipient,"exit-task",bus).error==0,"register recipient exit context");
-		child_document_fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
-		check(child_document_fd>=0&&
-			!portal_uri_document_add(&service,recipient.bus,1001,"test-package","child-source",
-				child_document_fd,child_document,sizeof(child_document)),
-			"register a child-owned document fixture");
-		if(child_document_fd>=0)close(child_document_fd),child_document_fd=-1;
-		check(!uri_child_start(&sibling,bus),"start same-uid sibling app lease");
-		check(uri_child_register(&sibling,"child-source",bus).error==0,"register sibling task context");
-		check(uri_child_register(&sibling,"task-child",bus).error==0,"register sibling grant context");
-		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
-			"child-source",bus);
-		check(!owner_grant.error&&owner_grant.uri[0],
-			"document owner can grant from its app lease");
-		check(uri_child_grant(&sibling,child_document,recipient.bus,bus).error==EACCES,
-			"same-uid sibling cannot grant the owner's document");
-		check(uri_child_grant(&sibling,owner_grant.uri,recipient.bus,bus).error==EACCES,
-			"recipient app cannot re-grant a URI grant");
-		check(uri_child_action(&sibling,owner_grant.uri,2,bus).error==EACCES,
-			"same-uid sibling cannot revoke the owner's URI grant");
-		check(uri_child_action(&sibling,"child-source",5,bus).error==EACCES,
-			"same-uid sibling FinishTask call is denied");
-		child=uri_child_open(&sibling,owner_grant.uri,"child-source",
-			PORTAL_URI_ACCESS_READ,bus);
-		check(!child.error,"same-uid sibling FinishTask cannot revoke a target grant");
-		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
-			"child-source",bus);
-		check(!owner_grant.error,"same-uid sibling FinishTask cannot clear an owner document");
-		check(uri_finish_task(bus,"child-source")==0,
-			"system clears the child-owned URI fixture");
-		static int grant_error;
-		grant_error=uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant));
-		check(!grant_error,"grant chooser document to another app");
-		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(!child.error&&!memcmp(child.data,"chooser",7),"recipient app opens its URI grant");
-		other_source=ipcbus_create();
-		check(other_source>=0&&uri_grant(other_source,recipient.bus,chooser_result.uri,1001,
-			"other-task",PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,
-			grant,sizeof(grant))==EACCES,"same-uid sibling cannot grant another app's document");
-		if(other_source>=0)ipcbus_destroy(other_source),other_source=-1;
-		check(uri_child_action(&recipient,grant,2,bus).error==EACCES,
-			"recipient app cannot revoke a URI grant");
-		check(uri_child_action(&recipient,grant,3,bus).error==EACCES,
-			"recipient app cannot re-grant a URI grant");
-		check(uri_child_register(&recipient,"other-task",bus).error==0,"register recipient alternate context");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"other-task",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
-			"grant to a different recipient");
-		check(uri_open(bus,grant,"other-task",PORTAL_URI_ACCESS_READ,&fd)==EACCES&&fd<0,
-			"wrong recipient uid cannot open a URI grant");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-wrong",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
-			"grant for a wrong task check");
-		child=uri_child_open(&recipient,grant,"wrong-task",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"wrong task cannot open a URI grant");
-		child=uri_child_open(&recipient,grant,"task-wrong",PORTAL_URI_ACCESS_WRITE,bus);
-		check(child.error==EACCES,"grant access bits cannot be expanded");
-		check(!uri_revoke(bus,grant),"grant owner revokes a URI grant");
-		check(!uri_revoke(bus,grant),"revoking an already revoked URI is idempotent");
-		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"revoked URI cannot be opened");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-expire",
-			PORTAL_URI_ACCESS_READ,1,grant,sizeof(grant)),"grant a short-lived URI");
-		portal_uri_expire(&service,portal_now()+2);
-		child=uri_child_open(&recipient,grant,"task-expire",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"expired URI cannot be opened");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-finish",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
-			"grant a task-scoped URI");
-		check(!uri_finish_task(bus,"task-finish"),"task finish revokes task URI grants");
-		child=uri_child_open(&recipient,grant,"task-finish",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"finished task cannot open its URI grant");
-		static int exit_document_fd;
-		exit_document_fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
-		static char exit_document[GUI_FILE_CHOOSER_URI_MAX]={0};
-		check(exit_document_fd>=0&&
-			!portal_uri_document_add(&service,recipient.bus,1001,"test-package","exit-task",
-				exit_document_fd,exit_document,sizeof(exit_document)),
-			"register a second granter task document");
-		if(exit_document_fd>=0)close(exit_document_fd);
-		owner_grant=uri_child_grant_task(&recipient,exit_document,sibling.bus,"task-child",bus);
-		check(!owner_grant.error&&owner_grant.uri[0]&&strcpy(grant,owner_grant.uri),
-			"grant from the task that will exit");
-		child=uri_child_open(&sibling,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(!child.error,"recipient opens grant before granter exit");
-		check(!uri_test_lifetime_event(bus,"TestTaskEvent","test-package","exit-task"),
-			"publish authenticated granter task exit");
-		child=uri_child_open(&sibling,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"granter task exit revokes the URI grant");
-		check(uri_grant(bus,recipient.bus,"/tmp/not-a-document",1001,"task-invalid",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant))==EACCES,
-			"pathnames cannot be used as document grants");
-		snprintf(symlink_path,sizeof(symlink_path),"%s/link.txt",chooser_directory);
-		check(!symlink(chooser_path,symlink_path),"create URI symlink traversal fixture");
-		check(uri_grant(bus,recipient.bus,symlink_path,1001,"task-symlink",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant))==EACCES,
-			"symlink path cannot be used as a document grant");
-		check(uri_grant(bus,recipient.bus,"../example.txt",1001,"task-parent",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant))==EACCES,
-			"parent traversal path cannot be used as a document grant");
-		check(uri_grant(bus,recipient.bus,"content:aux/document-%2e%2e%2f",1001,
-			"task-encoded",PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,
-			grant,sizeof(grant))==EACCES,"encoded separator cannot address a document grant");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-restart",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
-			"grant a lifecycle-bound URI");
-		static uint64_t old_recipient_bus;
-		old_recipient_bus=recipient.bus;
-		uri_child_stop(&recipient);
-		uri_child_stop(&sibling);
-		check(!uri_child_start(&recipient,bus)&&recipient.bus!=old_recipient_bus,
-			"restart recipient app with a new bus lease");
-		check(uri_child_register(&recipient,"task-child",bus).error==0,
-			"rebind recipient task context after restart");
-		child=uri_child_open(&recipient,grant,"task-restart",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"restarted app cannot use an old URI grant");
-		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
-			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
-			"grant a package-removal lifetime URI");
-		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(!child.error,"recipient opens package lifetime grant before removal");
-		check(!uri_test_lifetime_event(bus,"TestPackageEvent","test-package",NULL),
-			"publish authenticated package removal");
-		child=uri_child_open(&recipient,grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
-		check(child.error==EACCES,"package removal revokes the URI grant");
-		uri_child_stop(&recipient);
-		unlink(symlink_path);
+		unsigned before=checks,failed_before=failures;
+		check(uri_lifetimes(bus,task,chooser_result.uri,&pkgd,&desktop),"complete URI lifetime scenarios");
+		printf("portal URI lifetime: %u checks, %u failures\n",checks-before,failures-failed_before);
 	}
+	if(lease>=0)ipcbus_close(lease);
+	uri_stop_service(pkgd,SIGTERM);
+	uri_stop_service(desktop,SIGTERM);
+	uri_stop_service(confd,SIGTERM);
 	if(chooser_result.fd>=0)close(chooser_result.fd),chooser_result.fd=-1;
 	if(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(bus);

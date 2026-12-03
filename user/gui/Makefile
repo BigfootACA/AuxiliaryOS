@@ -2,6 +2,7 @@
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-dialog.c.o
 target-user-gui-lvgl += $(O)/user/gui/file-chooser.c.o
+target-user-gui-lvgl += $(O)/user/gui/task-context.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-gfx2d.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o

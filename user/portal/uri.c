@@ -11,92 +11,6 @@
 static void document_clear(portal_uri_document*d);
 static void grant_revoke(portal_uri_grant*g);
 
-static portal_uri_context*context_find(portal*s,uint64_t bus,uid_t uid,
-	const char*package,const char*task){
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++){
-		portal_uri_context*c=&s->contexts[i];
-		if(c->used&&c->live&&c->bus==bus&&c->uid==uid&&
-			!strcmp(c->package,package)&&!strcmp(c->task,task))return c;
-	}
-	return NULL;
-}
-
-static portal_uri_context*context_find_package(portal*s,const char*package,
-	const char*task){
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++){
-		portal_uri_context*c=&s->contexts[i];
-		if(c->used&&c->live&&!strcmp(c->package,package)&&!strcmp(c->task,task))return c;
-	}
-	return NULL;
-}
-
-static void revoke_context(portal*s,portal_uri_context*c){
-	if(!c||!c->live)return;
-	c->live=false;c->revision++;
-	for(size_t i=0;i<PORTAL_URI_MAX;i++){
-		portal_uri_grant*g=&s->grants[i];
-		portal_uri_document*d=&s->documents[i];
-		if(g->used&&!g->revoked&&
-			((g->owner_bus==c->bus&&g->owner_uid==c->uid&&
-				 g->owner_revision<c->revision&&
-				 !strcmp(g->owner_package,c->package)&&
-				 !strcmp(g->owner_task,c->task))||
-			(g->target_bus==c->bus&&g->target_uid==c->uid&&
-				 g->target_revision<c->revision&&
-				 !strcmp(g->package,c->package)&&
-				 !strcmp(g->task,c->task))))grant_revoke(g);
-		if(d->used&&d->owner_bus==c->bus&&d->owner_uid==c->uid&&
-			!strcmp(d->package,c->package)&&!strcmp(d->task,c->task))document_clear(d);
-	}
-}
-
-static void revoke_package(portal*s,const char*package){
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++){
-		portal_uri_context*c=&s->contexts[i];
-		if(c->used&&c->live&&!strcmp(c->package,package))revoke_context(s,c);
-	}
-	for(size_t i=0;i<PORTAL_URI_MAX;i++){
-		portal_uri_grant*g=&s->grants[i];
-		portal_uri_document*d=&s->documents[i];
-		if(g->used&&!g->revoked&&(!strcmp(g->package,package)||
-			!strcmp(g->owner_package,package)))grant_revoke(g);
-		if(d->used&&!strcmp(d->package,package))document_clear(d);
-	}
-}
-
-static void revoke_task(portal*s,const char*package,const char*task){
-	portal_uri_context*c=context_find_package(s,package,task);
-	if(c)revoke_context(s,c);
-	for(size_t i=0;i<PORTAL_URI_MAX;i++){
-		portal_uri_grant*g=&s->grants[i];
-		portal_uri_document*d=&s->documents[i];
-		if(g->used&&!g->revoked&&
-			((!strcmp(g->package,package)&&!strcmp(g->task,task))||
-			 (!strcmp(g->owner_package,package)&&!strcmp(g->owner_task,task))))
-			grant_revoke(g);
-		if(d->used&&!strcmp(d->package,package)&&!strcmp(d->task,task))document_clear(d);
-	}
-}
-
-static bool package_uid_matches(portal*s,uid_t uid,const char*package){
-	/* Test identities are inserted only by the root-only TestIdentity method. */
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++)
-		if(s->contexts[i].used&&s->contexts[i].live&&s->contexts[i].test_identity&&
-			s->contexts[i].uid==uid&&
-			!strcmp(s->contexts[i].package,package))return true;
-	if(uid==0&&!strcmp(package,"system"))return true;
-	int bus=ipcbus_create();ipcbus_result reply={.timeout_ms=1000};bool found=false;
-	if(bus<0)return false;
-	if(ipcbus_call_method(bus,"/system/pkgd","List",NULL,&reply)>=0&&reply.status>=0)
-		for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
-			ipcbus_view item=ipcbus_view_at(reply.value,i);int64_t runtime=0;
-			const char*id=ipcbus_view_string(ipcbus_view_get(item,"id"),NULL);
-			if(id&&ipcbus_view_int(ipcbus_view_get(item,"runtime"),&runtime)&&
-				runtime==(int64_t)uid&&!strcmp(id,package)){found=true;break;}
-		}
-	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return found;
-}
-
 static int string_field(ipcbus_view value,const char*name,char*out,size_t size,bool required){
 	const char*text;
 	size_t length;
@@ -176,95 +90,162 @@ static bool fd_allows(int fd,uint32_t access){
 	}
 }
 
-int portal_uri_register_task(portal*s,uint64_t bus,uid_t uid,
-	const char*package,const char*task){
-	portal_uri_context*c;
-	if(!s||!bus||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX||
-		!task||!task[0]||strlen(task)>=PORTAL_URI_TASK_MAX)return -EINVAL;
-	if(!package_uid_matches(s,uid,package))return -EACCES;
-	c=context_find(s,bus,uid,package,task);
-	if(c){c->live=true;c->revision++;s->uri_recovery=false;return 0;}
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++)if(!s->contexts[i].used){
-		c=&s->contexts[i];memset(c,0,sizeof(*c));c->used=c->live=true;
-		c->bus=bus;c->uid=uid;c->revision=1;
-		strlcpy(c->package,package,sizeof(c->package));
-		strlcpy(c->task,task,sizeof(c->task));s->uri_recovery=false;return 0;
+typedef struct uri_snapshot{
+	ipcbus_value*value;
+	uint64_t epoch,revision;
+	bool done;
+}uri_snapshot;
+
+static void snapshot_reply(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	uri_snapshot*snapshot=opaque;
+	int64_t epoch,revision;
+	(void)bus;(void)handle;
+	snapshot->done=true;
+	if(msg->error||msg->status||msg->uid||
+		integer_field(msg->value,"epoch",&epoch,true)<0||epoch<=0||
+		(uint64_t)epoch!=msg->bus||
+		integer_field(msg->value,"revision",&revision,true)<0||revision<0)return;
+	snapshot->value=ipcbus_value_from_view(msg->value);
+	snapshot->epoch=(uint64_t)epoch;
+	snapshot->revision=(uint64_t)revision;
+}
+
+static const ipcbus_value*snapshot_records(int bus,const char*path,const char*key,
+	size_t limit,uri_snapshot*snapshot){
+	int handle=ipcbus_call_method_async(bus,path,"Snapshot",NULL,500,snapshot_reply,snapshot);
+	if(handle<0)return NULL;
+	while(!snapshot->done){
+		if(ipcbus_poll(bus,500)>=0||errno==EINTR)continue;
+		ipcbus_close(handle);
+		return NULL;
 	}
-	return -ENOSPC;
+	const ipcbus_value*records=ipcbus_value_get(snapshot->value,key);
+	if(ipcbus_value_type(records)!=IPCBUS_TYPE_ARRAY||ipcbus_value_count(records)>limit)return NULL;
+	return records;
 }
 
-int portal_uri_test_identity(portal*s,uid_t uid,const char*package){
-	if(!s||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX)return -EINVAL;
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++)if(!s->contexts[i].used){
-		portal_uri_context*c=&s->contexts[i];memset(c,0,sizeof(*c));
-		c->used=c->live=c->test_identity=true;c->uid=uid;c->revision=1;
-		strlcpy(c->package,package,sizeof(c->package));
-		s->uri_recovery=false;return 0;
+static bool value_string_eq(const ipcbus_value*item,const char*key,const char*expected){
+	size_t length;
+	const char*value=ipcbus_value_as_string(ipcbus_value_get(item,key),&length);
+	return value&&length==strlen(expected)&&!memcmp(value,expected,length);
+}
+
+static bool identity_live(const ipcbus_value*tasks,const ipcbus_value*packages,
+	uint64_t bus,uid_t uid,const char*package,const char*task){
+	bool installed=!uid&&!strcmp(package,"system");
+	for(size_t i=0;!installed&&i<ipcbus_value_count(packages);i++){
+		const ipcbus_value*record=ipcbus_value_at(packages,i);
+		int64_t runtime;
+		installed=value_string_eq(record,"package",package)&&
+			ipcbus_value_as_int(ipcbus_value_get(record,"uid"),&runtime)&&runtime==(int64_t)uid;
 	}
-	return -ENOSPC;
+	if(!installed)return false;
+	for(size_t i=0;i<ipcbus_value_count(tasks);i++){
+		const ipcbus_value*record=ipcbus_value_at(tasks,i);
+		int64_t runtime,lease;
+		if(value_string_eq(record,"task",task)&&value_string_eq(record,"package",package)&&
+			ipcbus_value_as_int(ipcbus_value_get(record,"uid"),&runtime)&&runtime==(int64_t)uid&&
+			ipcbus_value_as_int(ipcbus_value_get(record,"bus"),&lease)&&lease==(int64_t)bus)
+			return true;
+	}
+	return false;
 }
 
-int portal_uri_test_package_remove(portal*s,const char*package){
-	if(!s||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX)return -EINVAL;
-	revoke_package(s,package);return 0;
+static bool uri_refresh(portal*s,uint64_t bus,uid_t uid,const char*package,const char*task,
+	uint64_t target,uid_t target_uid,const char*target_package,const char*target_task){
+	uri_snapshot ts={0},ps={0};
+	const ipcbus_value*tasks=snapshot_records(s->backend,GUI_TASK_PATH,"tasks",GUI_TASK_LIMIT,&ts);
+	const ipcbus_value*packages=tasks?snapshot_records(s->backend,PKGD_PACKAGES_PATH,
+		"packages",PKGD_PACKAGE_LIMIT,&ps):NULL;
+	bool live=false;
+	if(!packages)goto done;
+
+	/* An unseen uninstall may have been followed by a reinstall. */
+	bool unseen_removal=s->package_stream.epoch&&
+		(s->package_stream.epoch!=ps.epoch||s->package_stream.revision!=ps.revision);
+	for(size_t i=0;i<PORTAL_URI_MAX;i++){
+		portal_uri_document*d=&s->documents[i];
+		portal_uri_grant*g=&s->grants[i];
+		if(d->used&&(unseen_removal||
+			!identity_live(tasks,packages,d->owner_bus,d->owner_uid,d->package,d->task)))
+			document_clear(d);
+		if(g->used&&!g->revoked&&(unseen_removal||
+			!identity_live(tasks,packages,g->owner_bus,g->owner_uid,g->owner_package,g->owner_task)||
+			!identity_live(tasks,packages,g->target_bus,g->target_uid,g->package,g->task)))
+			grant_revoke(g);
+	}
+	s->task_stream=(portal_uri_stream){.epoch=ts.epoch,.revision=ts.revision};
+	s->package_stream=(portal_uri_stream){.epoch=ps.epoch,.revision=ps.revision};
+	live=identity_live(tasks,packages,bus,uid,package,task)&&
+		(!target||identity_live(tasks,packages,target,target_uid,target_package,target_task));
+done:
+	ipcbus_value_free(ts.value);
+	ipcbus_value_free(ps.value);
+	return live;
 }
 
-int portal_uri_test_task_exit(portal*s,const char*package,const char*task){
-	if(!s||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX||
-		!task||!task[0]||strlen(task)>=PORTAL_URI_TASK_MAX)return -EINVAL;
-	revoke_task(s,package,task);return 0;
+static bool next_event(portal_uri_stream*stream,const ipcbus_message*msg){
+	int64_t epoch,revision;
+	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP){
+		stream->dirty=true;
+		return false;
+	}
+	if(msg->type!=IPCBUS_MSG_EVENT||msg->uid)return false;
+	if(integer_field(msg->value,"epoch",&epoch,true)<0||epoch<=0||
+		(uint64_t)epoch!=msg->bus||
+		integer_field(msg->value,"revision",&revision,true)<0||revision<=0)return false;
+	if(stream->epoch==(uint64_t)epoch&&(uint64_t)revision<=stream->revision)return false;
+	if(stream->epoch!=(uint64_t)epoch||(uint64_t)revision!=stream->revision+1){
+		stream->dirty=true;
+		return false;
+	}
+	return !stream->dirty;
 }
 
-static void event_text(ipcbus_view value,const char*name,char*out,size_t size){
-	size_t length;const char*text=ipcbus_view_string(ipcbus_view_get(value,name),&length);
-	if(!text||!length||length>=size||memchr(text,0,length)){out[0]=0;return;}
-	memcpy(out,text,length);out[length]=0;
+static void revoke_package(portal*s,const char*package){
+	for(size_t i=0;i<PORTAL_URI_MAX;i++){
+		portal_uri_grant*g=&s->grants[i];
+		portal_uri_document*d=&s->documents[i];
+		if(g->used&&!g->revoked&&(!strcmp(g->package,package)||
+			!strcmp(g->owner_package,package)))grant_revoke(g);
+		if(d->used&&!strcmp(d->package,package))document_clear(d);
+	}
+}
+
+static int64_t revoke_task(portal*s,const char*task){
+	int64_t count=0;
+	for(size_t i=0;i<PORTAL_URI_MAX;i++){
+		portal_uri_grant*g=&s->grants[i];
+		portal_uri_document*d=&s->documents[i];
+		if(g->used&&!g->revoked&&(!strcmp(g->task,task)||!strcmp(g->owner_task,task))){
+			grant_revoke(g);
+			count++;
+		}
+		if(d->used&&!strcmp(d->task,task))document_clear(d);
+	}
+	return count;
 }
 
 void portal_uri_package_event(int bus,int handle,const ipcbus_message*msg,void*opaque){
-	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX],kind[32];
+	portal*s=opaque;
+	char package[PORTAL_URI_PACKAGE_MAX],kind[32];
 	(void)bus;(void)handle;
-	if(!s||!msg)return;
-	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP){
-		s->uri_recovery=true;
-		for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++)if(s->contexts[i].used&&s->contexts[i].live)revoke_context(s,&s->contexts[i]);
-		return;
-	}
-	if(msg->type!=IPCBUS_MSG_EVENT&&msg->type!=IPCBUS_MSG_UP)return;
-	event_text(msg->value,"kind",kind,sizeof(kind));event_text(msg->value,"package",package,sizeof(package));
-	if(!strcmp(kind,"package-removed")&&package[0])revoke_package(s,package);
-	if(package[0])s->uri_recovery=false;
+	if(!next_event(&s->package_stream,msg))return;
+	if(string_field(msg->value,"kind",kind,sizeof(kind),true)<0||strcmp(kind,"package-removed")||
+		string_field(msg->value,"package",package,sizeof(package),true)<0)return;
+	revoke_package(s,package);
+	s->package_stream.revision++;
 }
 
 void portal_uri_task_event(int bus,int handle,const ipcbus_message*msg,void*opaque){
-	portal*s=opaque;char package[PORTAL_URI_PACKAGE_MAX],task[PORTAL_URI_TASK_MAX],kind[32];
+	portal*s=opaque;
+	char task[PORTAL_URI_TASK_MAX],kind[32];
 	(void)bus;(void)handle;
-	if(!s||!msg)return;
-	if(msg->type==IPCBUS_MSG_LOST){s->uri_recovery=true;return;}
-	if(msg->type==IPCBUS_MSG_HANGUP){
-		/* A grant-context member is owned by the task bus; HANGUP is its exit. */
-		const char*path=msg->path;size_t base=strlen(PORTAL_URI_TASK_PATH);
-		if(path&&strlen(path)>base&&path[base]=='/'){
-			const char*start=path+base+1,*slash=strchr(start,'/');
-			if(slash){
-				const char*task_start=slash+1,*end=strrchr(task_start,'/');
-				size_t n=(size_t)(slash-start),task_length;
-				if(end&&(!strcmp(end+1,"grant-context")||!strcmp(end+1,"GrantContext")))
-					task_length=(size_t)(end-task_start);
-				else task_length=strlen(task_start);
-				if(n&&n<sizeof(package)&&task_length&&task_length<sizeof(task)){
-					memcpy(package,start,n);package[n]=0;
-					memcpy(task,task_start,task_length);task[task_length]=0;
-					revoke_task(s,package,task);
-				}
-			}
-		}
-		return;
-	}
-	if(msg->type!=IPCBUS_MSG_EVENT)return;
-	event_text(msg->value,"kind",kind,sizeof(kind));event_text(msg->value,"package",package,sizeof(package));
-	event_text(msg->value,"task",task,sizeof(task));
-	if(!strcmp(kind,"task-exit")&&package[0]&&task[0])revoke_task(s,package,task);
+	if(!next_event(&s->task_stream,msg))return;
+	if(string_field(msg->value,"kind",kind,sizeof(kind),true)<0||strcmp(kind,"task-exit")||
+		string_field(msg->value,"task",task,sizeof(task),true)<0)return;
+	revoke_task(s,task);
+	s->task_stream.revision++;
 }
 
 static int reply_map(ipcbus_call*call,const char*uri,uint64_t expires,
@@ -290,14 +271,23 @@ int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
 	const char*package,const char*task,int fd,char*uri,size_t uri_size){
 	portal_uri_document*d=NULL;
 	struct stat status;
+	size_t owned=0;
 	int copy;
 	if(!s||fd<0||!uri||!uri_size||!package||!package[0]||strlen(package)>=PORTAL_URI_PACKAGE_MAX||
 		!task||strlen(task)>=PORTAL_URI_TASK_MAX){errno=EINVAL;return -1;}
-	if(!(owner_uid==0&&!strcmp(package,"system"))&&
-		!context_find(s,owner_bus,owner_uid,package,task)){errno=EACCES;return -1;}
+	if(!uri_refresh(s,owner_bus,owner_uid,package,task,0,0,NULL,NULL)){
+		errno=EACCES;return -1;
+	}
 	if(fstat(fd,&status)<0)return -1;
 	if(!S_ISREG(status.st_mode)){errno=EISDIR;return -1;}
-	for(size_t i=0;i<PORTAL_URI_MAX;i++)if(!s->documents[i].used){d=&s->documents[i];break;}
+	portal_uri_expire(s,portal_now());
+	for(size_t i=0;i<PORTAL_URI_MAX;i++){
+		portal_uri_document*entry=&s->documents[i];
+		if(entry->used){
+			if(entry->owner_uid==owner_uid)owned++;
+		}else if(!d)d=entry;
+	}
+	if(owned>=PORTAL_URI_DOCUMENTS_PER_UID){errno=EDQUOT;return -1;}
 	if(!d){errno=ENOSPC;return -1;}
 	if((copy=fcntl(fd,F_DUPFD_CLOEXEC,3))<0)return -1;
 	memset(d,0,sizeof(*d));d->fd=copy;d->used=true;
@@ -310,6 +300,11 @@ int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
 	if(strlen(d->uri)>=uri_size){document_clear(d);errno=ENOSPC;return -1;}
 	strcpy(uri,d->uri);
 	return 0;
+}
+
+void portal_uri_document_discard(portal*s,const char*uri){
+	portal_uri_document*d=document_find(s,uri);
+	if(d)document_clear(d);
 }
 
 static int parse_access(ipcbus_view value,uint32_t*access){
@@ -340,29 +335,31 @@ int portal_uri_grant_method(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		(integer_field(msg->value,"request",&request,false)<0) || request<0)
 		return -EINVAL;
 	if(lifetime<1||lifetime>PORTAL_URI_LIFETIME_MAX)return -EINVAL;
-	if(s->uri_recovery)return -EAGAIN;
 	if(!document_token_valid(document))return -EACCES;
 	if(!(d=document_find(s,document))||d->expires<=portal_now()||
 		d->owner_uid!=msg->uid||d->owner_bus!=msg->bus)return -EACCES;
-	portal_uri_context*owner=context_find(s,msg->bus,msg->uid,d->package,d->task);
-	portal_uri_context*target_context=context_find(s,(uint64_t)target_bus,(uid_t)target,package,task);
-	if((d->owner_uid||strcmp(d->package,"system"))&&!owner)return -EACCES;
-	if(!target_context)return -EACCES;
+	if(!uri_refresh(s,d->owner_bus,d->owner_uid,d->package,d->task,
+		(uint64_t)target_bus,(uid_t)target,package,task)||!d->used)return -EACCES;
 	flags=fcntl(d->fd,F_GETFL);
 	if(flags<0)return -errno;
 	if(!fd_allows(d->fd,access))return -EACCES;
-	for(size_t i=0;i<PORTAL_URI_MAX;i++)if(!s->grants[i].used||s->grants[i].revoked){
-		if(s->grants[i].used)grant_clear(&s->grants[i]);
-		g=&s->grants[i];break;
+	portal_uri_expire(s,portal_now());
+	if(!d->used)return -EACCES;
+	size_t owned=0;
+	for(size_t i=0;i<PORTAL_URI_MAX;i++){
+		portal_uri_grant*entry=&s->grants[i];
+		if(entry->used&&!entry->revoked){
+			if(entry->owner_uid==d->owner_uid)owned++;
+		}else if(!g)g=entry;
 	}
+	if(owned>=PORTAL_URI_GRANTS_PER_UID)return -EDQUOT;
 	if(!g)return -ENOSPC;
-	memset(g,0,sizeof(*g));
+	grant_clear(g);
 	g->fd=fd_reopen(d->fd);
 	if(g->fd<0){g->fd=-1;return -errno;}
 	g->used=true;g->id=++s->next_uri_id;g->owner_bus=d->owner_bus;
 	g->target_bus=(uint64_t)target_bus;
 	g->owner_uid=msg->uid;g->target_uid=(uid_t)target;g->access=access;
-	g->owner_revision=owner?owner->revision:0;g->target_revision=target_context->revision;
 	strlcpy(g->package,package,sizeof(g->package));
 	strlcpy(g->task,task,sizeof(g->task));
 	strlcpy(g->owner_package,d->package,sizeof(g->owner_package));
@@ -384,10 +381,11 @@ int portal_uri_open_method(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 		string_field(msg->value,"uri",uri,sizeof(uri),true)<0||
 		string_field(msg->value,"task",task,sizeof(task),true)<0||
 		parse_access(ipcbus_view_get(msg->value,"access"),&access)<0)return -EINVAL;
-	if(s->uri_recovery)return -EAGAIN;
 	if(!(g=grant_find(s,uri))||g->revoked||g->expires<=portal_now()||
 		g->target_bus!=msg->bus||g->target_uid!=msg->uid||strcmp(g->task,task)||
-		(access&~g->access)||!context_find(s,g->target_bus,g->target_uid,g->package,g->task))return -EACCES;
+		(access&~g->access))return -EACCES;
+	if(!uri_refresh(s,g->owner_bus,g->owner_uid,g->owner_package,g->owner_task,
+		g->target_bus,g->target_uid,g->package,g->task)||g->revoked)return -EACCES;
 	copy=fd_reopen(g->fd);
 	if(copy<0)return -errno;
 	return reply_map(call,NULL,0,-1,-1,copy);
@@ -410,27 +408,19 @@ int portal_uri_revoke_method(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 int portal_uri_finish_task_method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	portal*s=opaque;
 	char task[PORTAL_URI_TASK_MAX];
-	int64_t count=0;
 	(void)bus;
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP||
 		string_field(msg->value,"task",task,sizeof(task),true)<0)return -EINVAL;
 	if(msg->uid)return -EACCES;
-	for(size_t i=0;i<PORTAL_URI_CONTEXT_MAX;i++)
-		if(s->contexts[i].used&&s->contexts[i].live&&!strcmp(s->contexts[i].task,task))
-			revoke_context(s,&s->contexts[i]);
-	for(size_t i=0;i<PORTAL_URI_MAX;i++){
-		portal_uri_grant*g=&s->grants[i];
-		if(g->used&&!g->revoked&&!strcmp(g->task,task)){
-			grant_revoke(g);count++;
-		}
-	}
-	for(size_t i=0;i<PORTAL_URI_MAX;i++){
-		portal_uri_document*d=&s->documents[i];
-		if(d->used&&!strcmp(d->task,task))
-			document_clear(d);
-	}
-	return reply_map(call,NULL,0,-1,count,-1);
+	ipcbus_value*id=ipcbus_value_string(task);
+	if(!id)return -ENOMEM;
+	ipcbus_result reply={.timeout_ms=500};
+	int error=ipcbus_call_method(s->backend,GUI_TASK_PATH,"Finish",id,&reply)<0?-errno:reply.status;
+	ipcbus_result_release(s->backend,&reply);
+	ipcbus_value_free(id);
+	if(error&&error!=-ENOENT)return error;
+	return reply_map(call,NULL,0,-1,revoke_task(s,task),-1);
 }
 
 void portal_uri_expire(portal*s,uint64_t now){
@@ -447,5 +437,6 @@ void portal_uri_close(portal*s){
 		grant_clear(&s->grants[i]);
 		document_clear(&s->documents[i]);
 	}
-	memset(s->contexts,0,sizeof(s->contexts));s->uri_recovery=true;
+	s->package_stream=(portal_uri_stream){0};
+	s->task_stream=(portal_uri_stream){0};
 }

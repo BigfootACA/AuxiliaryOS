@@ -746,13 +746,19 @@ int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
 	int result=writer->error?-1:ipcbus_reply_writer(item->call,0,writer);
 	int saved=writer->error?:errno;
 	ipcbus_writer_fini(writer);free(writer);
-	for(size_t i=0;i<count;i++)close(fds[i]);
-	free(uris);
 	errno=saved;
-	return result;
-
-fail_fds:
+	if(result<0)goto fail_fds;
 	for(size_t i=0;i<count;i++)close(fds[i]);
 	free(uris);
+	return 0;
+
+fail_fds:;
+	int error=errno;
+	for(size_t i=0;i<count;i++){
+		if(uris&&uris[i][0])portal_uri_document_discard(s,uris[i]);
+		close(fds[i]);
+	}
+	free(uris);
+	errno=error;
 	return -1;
 }
