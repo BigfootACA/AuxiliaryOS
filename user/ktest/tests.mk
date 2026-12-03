@@ -15,17 +15,22 @@ ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/topology.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/policy.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/input.c.o
 
+# The main dependency list does not include objects inside test aggregates.
+ktests-dependency-files := $(shell if test -d "$(O)/user/ktests/obj"; then \
+	find "$(O)/user/ktests/obj" -name '*.d' -type f; fi)
+-include $(ktests-dependency-files)
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.c.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -c $< -o $@
+	$(CC) -MMD -MP $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -c $< -o $@
 
 $(O)/user/ktests/obj/%.S.o: $(TOPDIR)/%.S $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.S.o),$(target-flags-$(var)))";\
-	$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -D_ASM_FILE -c $< -o $@
+	$(CC) -MMD -MP $(default-incs) $(default-ccflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -D_ASM_FILE -c $< -o $@
 
 $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/string-selftest.c.o
 	@mkdir -p $(@D)
@@ -764,7 +769,6 @@ window-manager-selftest-src := $(addprefix user/window-manager/, \
 	tests/selftest.c manager.c frame-state.c border-input.c gesture-input.c \
 	resize-preview.c snapshot.c icon-pool.c kiosk-policy.c) user/gui/tests/window-fake.c
 window-manager-selftest-objects := $(addprefix $(O)/user/ktests/obj/,$(addsuffix .o,$(window-manager-selftest-src)))
--include $(window-manager-selftest-objects:.o=.d)
 
 $(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
