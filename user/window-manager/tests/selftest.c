@@ -1576,6 +1576,8 @@ static void test_runtime_dpi(void){
 		.alive=true,
 		.client_id=11,
 		.frame_id=22,
+		.client_birth=1,
+		.frame_birth=1,
 		.client_x=100,
 		.client_y=200,
 		.client_width=400,
@@ -1612,13 +1614,13 @@ static void test_runtime_dpi(void){
 	}
 	frame.window=window;
 	mock.client=(gui_window_manager_window){
-		.id=11,.desktop_id=0,.width=400,.height=300,.x=100,.y=200,
+		.id=11,.birth=1,.desktop_id=0,.width=400,.height=300,.x=100,.y=200,
 		.border_width=WM_BORDER_WIDTH,
 		.format=WINDOW_FORMAT_ARGB8888,.opacity=UINT8_MAX,
 		.flags=WINDOW_STATE_VISIBLE,.title="Client",
 	};
 	mock.frame=(gui_window_manager_window){
-		.id=22,.desktop_id=0,.width=404,.height=34,.x=100,.y=168,
+		.id=22,.birth=1,.desktop_id=0,.width=404,.height=34,.x=100,.y=168,
 		.border_width=0,.format=WINDOW_FORMAT_ARGB8888,.opacity=UINT8_MAX-1U,
 		.flags=WINDOW_STATE_VISIBLE,.title="Window Frame",
 	};
