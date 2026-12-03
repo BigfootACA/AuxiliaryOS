@@ -287,8 +287,12 @@ bool tcp_bind_conflict_locked(
 			continue;
 		}
 		overlaps=tcp_binding_overlap(address,endpoint->v6_only,&other->bind_address,other->v6_only);
+		uid_t endpoint_uid = endpoint->owner ?
+			endpoint->owner->creator_uid:endpoint->creator_uid;
+		uid_t other_uid = other->owner ?
+			other->owner->creator_uid:other->creator_uid;
 		bool reuse_port=endpoint->reuse_port&&other->reuse_port&&
-			endpoint->creator_uid == other->creator_uid;
+			endpoint_uid == other_uid;
 		bool reuse=allow_reuse&&(reuse_port||(endpoint->reuse_address&&
 			other->reuse_address&&other->state!=TCP_LISTEN));
 		if(
