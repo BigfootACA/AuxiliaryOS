@@ -17,6 +17,20 @@ typedef struct mm_page_hotplug mm_page_hotplug;
  */
 extern mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len);
 extern int mm_page_hotplug_online(mm_page_hotplug*range);
+
+/* A page-aligned stretch of a registered range that holds usable memory. */
+typedef struct mm_page_hotplug_part{
+	uintn_t phys;
+	size_t len;
+}mm_page_hotplug_part;
+
+/*
+ * Online a range of which only the parts are usable memory, sorted and
+ * apart: they go to the allocator, and every other page keeps its unused
+ * descriptor and is never handed out. Such a range cannot go offline, so
+ * its parts serve kernel allocations as boot memory does.
+ */
+extern int mm_page_hotplug_online_parts(mm_page_hotplug*range,const mm_page_hotplug_part*parts,size_t count);
 extern int mm_page_hotplug_offline(mm_page_hotplug*range);
 extern int mm_page_hotplug_unregister(mm_page_hotplug*range);
 #endif

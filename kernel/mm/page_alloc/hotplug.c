@@ -21,7 +21,8 @@
 #include "page-allocator-private.h"
 #include<kernel/mm/inventory.h>
 
-#define MM_HOTPLUG_MAX_RANGES 1024U
+/* a kexec's boot banks plus the ranges its hotplug list needs */
+#define MM_HOTPLUG_MAX_RANGES 2048U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
 #define MM_HOTPLUG_METADATA_MAX (UL(64)*1024U*1024U)
 
@@ -435,6 +436,40 @@ int mm_page_hotplug_online(mm_page_hotplug*range){
 	}
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINING,__ATOMIC_RELEASE);
 	mm_page_add_range(range->phys,range->len);
+	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	spinlock_unlock(&hotplug_lock);
+	return 0;
+}
+
+int mm_page_hotplug_online_parts(mm_page_hotplug*range,const mm_page_hotplug_part*parts,size_t count){
+	mm_page_section*section;
+	uintn_t end;
+	if(unlikely(!range||!parts||!count))RET(EINVAL);
+	end=range->phys;
+	for(size_t i=0;i<count;i++){
+		if(unlikely(!parts[i].len||parts[i].phys%PAGE_SIZE||parts[i].len%PAGE_SIZE))RET(EINVAL);
+		if(unlikely(parts[i].phys<end||parts[i].phys>=range->phys+range->len))RET(EINVAL);
+		if(unlikely(parts[i].len>range->phys+range->len-parts[i].phys))RET(EINVAL);
+		end=parts[i].phys+parts[i].len;
+	}
+	spinlock_lock(&hotplug_lock);
+	if(unlikely(!(section=hotplug_section_locked(range)))){
+		spinlock_unlock(&hotplug_lock);
+		RET(EINVAL);
+	}
+	if(unlikely(section->state!=MM_PAGE_SECTION_REGISTERED)){
+		spinlock_unlock(&hotplug_lock);
+		RET(section->state==MM_PAGE_SECTION_ONLINE?EALREADY:ENODEV);
+	}
+	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINING,__ATOMIC_RELEASE);
+	for(size_t i=0;i<count;i++){
+		size_t first=(parts[i].phys-range->phys)>>PAGE_SIZE_BITS;
+		size_t pages=parts[i].len>>PAGE_SIZE_BITS;
+		/* never going offline, the parts serve kernel allocations too */
+		for(size_t n=0;n<pages;n++)
+			hotplug_page(range,first+n)->properties&=~PAGE_PROP_HOTPLUG;
+		mm_page_add_range(parts[i].phys,parts[i].len);
+	}
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
 	return 0;
