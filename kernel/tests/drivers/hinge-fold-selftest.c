@@ -1284,7 +1284,7 @@ out:
 	}
 	sensor_sim_unregister(&source);
 	sensor_sim_destroy(&source, &fixture);
-	log_debug("hinge fold self test done: %u passed, %u failed", passed,
+	log_info("hinge fold self test done: %u passed, %u failed", passed,
 		 failed);
 	return failed ? EIO : 0;
 }
