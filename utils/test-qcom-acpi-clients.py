@@ -15,6 +15,8 @@ TOUCH = TOP / "tests/acpi/qcom-touchscreen.dts"
 TOUCH_NODE = "/soc/geniqup@ac0000/spi@a90000/touchscreen@0"
 BACKLIGHT = TOP / "tests/acpi/qcom-backlight.dts"
 BACKLIGHT_BUS = "/soc/geniqup@8c0000/i2c@888000"
+AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
+AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
 DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
 DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
 LIBFDT = ("fdt.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
@@ -198,6 +200,41 @@ def backlight(source, output):
     return cases.run()
 
 
+def amplifier(source, output):
+    cases = Cases(source, output, AMPLIFIER)
+    cases.add("aw882xx", None, {"AWPA._HID": "CLFN000A", "AWPA.CHNL": 0x4},
+              resources={"AWPA": (r'I2cSerialBusV2 \(0x0034,(?s:.*?)I2cSerialBusV2 \(0x0037,'
+                                  r'(?s:.*?)GpioIo \((?s:.*?)0x0078(?s:.*?)GpioIo \((?s:.*?)0x0080',)})
+
+    def no_reset(dtb):
+        fdtput(dtb, "-d", f"{AMPLIFIER_BUS}/amplifier@37", "reset-gpio")
+    cases.add("aw882xx-missing-reset", no_reset, {"AWPA._HID": None},
+              warnings=("amplifier@37 has no usable reset GPIO", "AWPA is not published"))
+
+    def wide_channel(dtb):
+        fdtput(dtb, "-t", "u", f"{AMPLIFIER_BUS}/amplifier@34", "sound-channel", "4")
+    cases.add("aw882xx-wide-channel", wide_channel, {"AWPA._HID": None},
+              warnings=("amplifier@34 has no 2-bit sound-channel", "AWPA is not published"))
+
+    def no_channel(dtb):
+        fdtput(dtb, "-d", f"{AMPLIFIER_BUS}/amplifier@37", "sound-channel")
+    cases.add("aw882xx-missing-channel", no_channel, {"AWPA._HID": None},
+              warnings=("amplifier@37 has no 2-bit sound-channel", "AWPA is not published"))
+
+    def five(dtb):
+        tlmm = str(phandle(dtb, "/soc/pinctrl@f100000"))
+        for address, pin in ((0x35, 121), (0x36, 122), (0x38, 123)):
+            node = f"{AMPLIFIER_BUS}/amplifier@{address:x}"
+            fdtput(dtb, "-c", node)
+            fdtput(dtb, "-t", "s", node, "compatible", "awinic,aw882xx_smartpa")
+            fdtput(dtb, "-t", "u", node, "reg", str(address))
+            fdtput(dtb, "-t", "u", node, "reset-gpio", tlmm, str(pin), "0")
+            fdtput(dtb, "-t", "u", node, "sound-channel", "0")
+    cases.add("aw882xx-five-parts", five, {"AWPA._HID": None},
+              warnings=("is past the 4 amplifiers CHNL holds", "AWPA is not published"))
+    return cases.run()
+
+
 def dispatch(source, output):
     directory = output / "dispatch"
     directory.mkdir(parents=True, exist_ok=True)
@@ -236,7 +273,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight):
+    for group in (dispatch, touchscreen, backlight, amplifier):
         failed, run = group(source, output)
         failures += failed
         checks += run

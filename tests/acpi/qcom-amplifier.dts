@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	compatible = "qcom,sun-qrd", "qcom,sun";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0 0x17000000 0 0x10000>, <0 0x170a0000 0 0x100000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0 0 0xffffffff>;
+
+		tlmm: pinctrl@f100000 {
+			compatible = "qcom,sun-tlmm";
+			reg = <0x0f100000 0x300000>;
+			interrupts = <0 208 4>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		geniqup@8c0000 {
+			compatible = "qcom,qupv3-geni-se";
+			reg = <0x008c0000 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			i2c@884000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x00884000 0x4000>;
+				interrupts = <0 583 4>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				amplifier@34 {
+					compatible = "awinic,aw882xx_smartpa";
+					reg = <0x34>;
+					reset-gpio = <&tlmm 120 0>;
+					irq-gpio = <&tlmm 96 0x2008>;
+					sound-channel = <0>;
+				};
+
+				amplifier@37 {
+					compatible = "awinic,aw882xx_smartpa";
+					reg = <0x37>;
+					reset-gpio = <&tlmm 128 0>;
+					irq-gpio = <&tlmm 163 0x2008>;
+					sound-channel = <1>;
+				};
+			};
+		};
+	};
+};
