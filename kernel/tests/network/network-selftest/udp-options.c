@@ -7,6 +7,7 @@
 #include<sys/socket.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/inet.h>
+#include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/udp.h>
 #include"network-selftest-private.h"
@@ -68,12 +69,15 @@ static int udp_autoport_test(void){
 	return failed?EIO:0;
 }
 
-static int udp_released_reuseport_test(void)
+static int udp_released_fanout_test(void)
 {
 	int failed = 0, one = 1;
 	file *live = NULL, *released = NULL;
+	udp_endpoint *retired = NULL;
+	net_device *loop = NULL;
 	struct sockaddr_in local = {
 		.sin_family = AF_INET,
+		.sin_addr = { .s_addr = htonl(INADDR_ANY) },
 		.sin_port = htons(40126),
 	};
 	socket_address address = { .length = sizeof(local) };
@@ -81,80 +85,95 @@ static int udp_released_reuseport_test(void)
 		.address = (uintn_t)&one,
 		.length = sizeof(one),
 	};
-	inet_packet_info info = { 0 };
-	struct udphdr header = {
-		.dest = htons(40126),
-		.len = htons(sizeof(header)),
+	struct ip_mreq membership = {
+		.imr_multiaddr = { .s_addr = htonl(0xef010126U) },
+		.imr_interface = { .s_addr = htonl(INADDR_LOOPBACK) },
 	};
 	#define check(condition, message) NETWORK_SELFTEST_CHECK(failed, condition, message)
 	memcpy(address.data, &local, sizeof(local));
+	loop = netdev_get_by_name("lo");
 	check(
 		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0, &live) == 0 &&
 		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0, &released) == 0,
-		"create UDP detached reuseport fixtures"
+		"create UDP release fanout fixtures"
 	);
-	if (!live || !released)
+	if (!loop || !live || !released)
 		goto out;
-	socket_from_file(live)->creator_uid = 1003;
-	socket_from_file(released)->creator_uid = 1003;
 	check(
-		socket_setsockopt(socket_from_file(live), SOL_SOCKET, SO_REUSEPORT, &option) == 0 &&
+		socket_setsockopt(socket_from_file(live), SOL_SOCKET, SO_REUSEADDR, &option) == 0 &&
 		socket_setsockopt(
-			socket_from_file(released), SOL_SOCKET, SO_REUSEPORT, &option
+			socket_from_file(released), SOL_SOCKET, SO_REUSEADDR, &option
 		) == 0 &&
 		socket_bind(socket_from_file(live), &address) == 0 &&
 		socket_bind(socket_from_file(released), &address) == 0,
-		"bind same-UID UDP reuseport fixtures"
+		"bind UDP fanout fixtures before release"
 	);
-	if (socket_from_file(live)->private && socket_from_file(released)->private) {
-		udp_endpoint *live_endpoint = socket_from_file(live)->private;
-		udp_endpoint *released_endpoint = socket_from_file(released)->private;
-
-		check(
-			live_endpoint->reuse_group &&
-			released_endpoint->reuse_group == live_endpoint->reuse_group,
-			"attach UDP reuseport fixtures to one group before detaching"
-		);
-		socket_from_file(released)->creator_uid = 1004;
-		spinlock_lock(&udp_table_lock);
-		spinlock_lock(&released_endpoint->lock);
-		released_endpoint->owner = NULL;
-		spinlock_unlock(&released_endpoint->lock);
-		spinlock_unlock(&udp_table_lock);
+	check(
+		socket_setsockopt(socket_from_file(live), SOL_IP, IP_ADD_MEMBERSHIP,
+			&(socket_buffer){
+				.address = (uintn_t)&membership,
+				.length = sizeof(membership),
+			}) == 0 &&
+		socket_setsockopt(socket_from_file(released), SOL_IP, IP_ADD_MEMBERSHIP,
+			&(socket_buffer){
+				.address = (uintn_t)&membership,
+				.length = sizeof(membership),
+			}) == 0,
+		"join the UDP multicast fanout group"
+	);
+	retired = udp_endpoint_get(socket_from_file(released)->private);
+	check(retired != NULL, "retain the released UDP endpoint for fanout checks");
+	file_unref(released);
+	released = NULL;
+	if (!retired)
+		goto out;
+	{
+		struct udphdr header = {
+			.source = htons(41000),
+			.dest = htons(40126),
+			.len = htons(sizeof(header)),
+		};
+		inet_packet_info info = {
+			.dev = loop,
+			.ifindex = loop->ifindex,
+			.hop_limit = 64,
+		};
 		inet_address_set_ipv4(&info.source, htonl(0x7f000002U));
 		inet_address_set_ipv4(&info.destination, htonl(0x7f000001U));
-		inet_flow flow = {
-			.local = {
-				.address = info.destination,
-				.port = header.dest,
-			},
-			.remote = {
-				.address = info.source,
-			},
-		};
-		for (unsigned int i = 0; i < UINT16_MAX; i++) {
-			header.source = htons((in_port_t)(41000 + i));
-			flow.remote.port = header.source;
-			if (udp_flow_hash(&flow, info.ifindex) % 2)
-				continue;
-			check(
-				udp_receive(&info, &header, sizeof(header)) == 0,
-				"deliver UDP traffic through the detached reuseport fixture"
-			);
-			break;
-		}
-		spinlock_lock(&released_endpoint->lock);
+		inet_address_set_ipv4(&info.local_address, htonl(0x7f000001U));
 		check(
-			released_endpoint->queued_records == 0,
-			"a detached different-UID UDP reuseport member receives no traffic"
+			udp_receive(&info, &header, sizeof(header)) == 0,
+			"discard unicast traffic after udp_release"
 		);
-		spinlock_unlock(&released_endpoint->lock);
+		info.broadcast = true;
+		inet_address_set_ipv4(&info.destination, htonl(INADDR_BROADCAST));
+		check(
+			udp_receive(&info, &header, sizeof(header)) == 0,
+			"discard broadcast traffic after udp_release"
+		);
+		info.broadcast = false;
+		info.multicast = true;
+		inet_address_set_ipv4(&info.destination, htonl(0xef010126U));
+		check(
+			udp_receive(&info, &header, sizeof(header)) == 0,
+			"discard multicast traffic after udp_release"
+		);
 	}
+	spinlock_lock(&retired->lock);
+	check(
+		retired->owner == NULL && !retired->bound && retired->queued_records == 0,
+		"udp_release detaches the endpoint before all fanout modes"
+	);
+	spinlock_unlock(&retired->lock);
 out:
 	if (released)
 		file_unref(released);
 	if (live)
 		file_unref(live);
+	if (retired)
+		udp_endpoint_put(retired);
+	if (loop)
+		netdev_put(loop);
 	#undef check
 	return failed ? EIO : 0;
 }
@@ -167,7 +186,7 @@ int network_selftest_udp_options(void){
 	int value=0,failed=0;
 #ifdef CONFIG_FULL_SELFTEST
 	if(udp_autoport_test())failed++;
-	if (udp_released_reuseport_test())
+	if (udp_released_fanout_test())
 		failed++;
 #endif
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)

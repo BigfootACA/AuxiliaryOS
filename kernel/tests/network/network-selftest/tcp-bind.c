@@ -3,9 +3,11 @@
 #undef TAG
 #define TAG "network-selftest"
 #include"network-selftest-private.h"
+#include<kernel/fs/filesystem.h>
 #include<kernel/net/ipv4.h>
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/task/task-api.h>
 
 static int tcp_bind_test_xmit(net_device*dev,const void*packet,size_t length){
 	(void)dev;(void)packet;(void)length;
@@ -148,56 +150,126 @@ static int tcp_listen_autoport_test(void){
 }
 #endif
 
-static int tcp_reuseport_identity_test(void){
-	static const int states[]={TCP_ESTABLISHED,TCP_FIN_WAIT1,TCP_FIN_WAIT2,
-		TCP_CLOSE_WAIT,TCP_CLOSING,TCP_LAST_ACK,TCP_TIME_WAIT};
-	int failed=0,one=1;
-	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
-	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
-	for(int family=AF_INET;family<=AF_INET6;family+=AF_INET6-AF_INET){
-		file*old=NULL,*fresh=NULL;
-		socket_address address={0};
-		struct sockaddr_in ipv4={.sin_family=AF_INET};
-		struct sockaddr_in6 ipv6={.sin6_family=AF_INET6};
-		address.length=family==AF_INET?sizeof(ipv4):sizeof(ipv6);
-		memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
-		check(!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&old)&&
-			!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&fresh),"create TCP retained-identity test sockets");
-		if(!old||!fresh)goto next;
-		socket*owner=socket_from_file(old),*new_owner=socket_from_file(fresh);
-		if(socket_setsockopt(owner,SOL_SOCKET,SO_REUSEPORT,&option)||
-		   socket_setsockopt(new_owner,SOL_SOCKET,SO_REUSEPORT,&option)||socket_bind(owner,&address)){
-			check(false,"bind the retained-identity fixture");
-			goto next;
-		}
-		tcp_endpoint*retired=owner->private,*candidate=new_owner->private;
-		spinlock_lock(&tcp_table_lock);
-		for(size_t i=0;i<ARRAY_SIZE(states);i++)
-			for(int orphan=0;orphan<2;orphan++)
-				for(int different=0;different<2;different++){
-					spinlock_lock(&retired->lock);
-					retired->state=states[i];
-					retired->creator_uid=owner->creator_uid=1003;
-					retired->owner=orphan?NULL:owner;
-					spinlock_unlock(&retired->lock);
-					spinlock_lock(&candidate->lock);
-					candidate->creator_uid=new_owner->creator_uid=different?1004:1003;
-					bool conflict=tcp_bind_conflict_locked(candidate,&retired->bind_address,
-						retired->flow.local.port,0,true);
-					spinlock_unlock(&candidate->lock);
-					check(conflict == different,
-						"TCP reuse compares retained UIDs in every endpoint state");
-				}
-		spinlock_lock(&retired->lock);
-		retired->state=TCP_CLOSE;
-		retired->owner=owner;
-		spinlock_unlock(&retired->lock);
-		spinlock_unlock(&tcp_table_lock);
-		next:
-		file_unref(fresh);file_unref(old);
+static int tcp_reuseport_released_time_wait_test(void)
+{
+	task *current = task_current();
+	uid_t saved_uid = current ? current->euid : 0;
+	int failed = 0, one = 1;
+	file *listener = NULL, *client = NULL, *accepted = NULL;
+	file *same_uid = NULL, *different_uid = NULL;
+	tcp_endpoint *retired = NULL;
+	struct sockaddr_in local = {
+		.sin_family = AF_INET,
+		.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+	};
+	socket_address address = { .length = sizeof(local) };
+	socket_address retired_address = { .length = sizeof(local) };
+	socket_buffer option = {
+		.address = (uintn_t)&one,
+		.length = sizeof(one),
+	};
+	#define check(condition, message) NETWORK_SELFTEST_CHECK(failed, condition, message)
+	memcpy(address.data, &local, sizeof(local));
+	if (!current)
+		goto out;
+	current->euid = 1003;
+	check(
+		socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &listener) == 0 &&
+		socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &client) == 0,
+		"create uid A TCP listener and client"
+	);
+	if (!listener || !client)
+		goto out;
+	check(
+		socket_setsockopt(
+			socket_from_file(listener), SOL_SOCKET, SO_REUSEPORT, &option
+		) == 0 &&
+		socket_setsockopt(
+			socket_from_file(client), SOL_SOCKET, SO_REUSEPORT, &option
+		) == 0 &&
+		socket_bind(socket_from_file(listener), &address) == 0 &&
+		socket_listen(socket_from_file(listener), 1) == 0 &&
+		socket_getname(socket_from_file(listener), &address, false) == 0,
+		"bind and listen with TCP reuse ownership from uid A"
+	);
+	check(
+		socket_connect(socket_from_file(client), &address, SOCK_NONBLOCK) == 0 &&
+		socket_accept(socket_from_file(listener), SOCK_NONBLOCK, NULL, &accepted) == 0,
+		"connect and accept the uid A TCP flow"
+	);
+	check(
+		accepted &&
+		socket_getname(socket_from_file(client), &retired_address, false) == 0,
+		"record the active uid A local endpoint"
+	);
+	if (client && socket_from_file(client)->private) {
+		retired = tcp_endpoint_get(socket_from_file(client)->private);
+		file_unref(client);
+		client = NULL;
 	}
+	if (accepted) {
+		file_unref(accepted);
+		accepted = NULL;
+	}
+	if (listener) {
+		file_unref(listener);
+		listener = NULL;
+	}
+	if (!retired)
+		goto out;
+	spinlock_lock(&retired->lock);
+	check(
+		retired->state == TCP_TIME_WAIT && retired->owner == NULL,
+		"tcp_release leaves the active uid A flow in orphan TIME_WAIT"
+	);
+	spinlock_unlock(&retired->lock);
+	check(
+		socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &same_uid) == 0,
+		"create a same-UID replacement TCP socket"
+	);
+	if (same_uid) {
+		check(
+			socket_setsockopt(
+				socket_from_file(same_uid), SOL_SOCKET, SO_REUSEPORT, &option
+			) == 0 &&
+			socket_bind(socket_from_file(same_uid), &retired_address) == 0,
+			"allow uid A to reuse its orphan TIME_WAIT endpoint"
+		);
+		file_unref(same_uid);
+		same_uid = NULL;
+	}
+	current->euid = 1004;
+	check(
+		socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &different_uid) == 0,
+		"create a uid B replacement TCP socket"
+	);
+	if (different_uid)
+		check(
+			socket_setsockopt(
+				socket_from_file(different_uid), SOL_SOCKET, SO_REUSEPORT, &option
+			) == 0 &&
+			socket_bind(
+				socket_from_file(different_uid), &retired_address
+			) == EADDRINUSE,
+			"reject uid B from reusing uid A's orphan TIME_WAIT endpoint"
+		);
+out:
+	if (different_uid)
+		file_unref(different_uid);
+	if (same_uid)
+		file_unref(same_uid);
+	if (accepted)
+		file_unref(accepted);
+	if (client)
+		file_unref(client);
+	if (listener)
+		file_unref(listener);
+	if (retired)
+		tcp_endpoint_put(retired);
+	if (current)
+		current->euid = saved_uid;
 	#undef check
-	return failed?EIO:0;
+	return failed ? EIO : 0;
 }
 
 int network_selftest_tcp_bind(void){
@@ -244,7 +316,8 @@ int network_selftest_tcp_bind(void){
 #ifdef CONFIG_FULL_SELFTEST
 	if(tcp_listen_autoport_test())failed++;
 #endif
-	if(tcp_reuseport_identity_test())failed++;
+	if (tcp_reuseport_released_time_wait_test())
+		failed++;
 	if(tcp_bind_device_test())failed++;
 	return failed?EIO:0;
 }
