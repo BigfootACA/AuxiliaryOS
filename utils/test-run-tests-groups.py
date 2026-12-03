@@ -356,6 +356,12 @@ class Runner(unittest.TestCase):
             RUNNER.with_name('run-tests-isolate.py'))
         (self.runner.parent / 'atomic-warning-check.py').symlink_to(
             RUNNER.with_name('atomic-warning-check.py'))
+        for name in ('test-ipcbus-method-policy-checker.py',
+                     'test-ipcbus-window-policy.py',
+                     'test-ipcbus-session-policy.py',
+                     'test-ipcbus-vm-policy.py',
+                     'test-ipcbus-method-policy.py'):
+            (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
