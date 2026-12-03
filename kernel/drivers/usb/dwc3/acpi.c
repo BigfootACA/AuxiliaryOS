@@ -15,6 +15,7 @@
 #define USB_VENDOR_GLUE_WINDOW "core_base"
 #define USB_HUB_NAME "RHUB"
 #define USB_PORT_NAME "PRT1"
+#define USB_SUPER_SPEED_PORT_NAME "PRT2"
 #define USB_S0_WAKE_D3HOT 3
 #define USB_STA_PRESENT 0x0f
 #define USB_MAX 16
@@ -69,17 +70,32 @@ void usb_add_port_capabilities(aml_bytes*port){
 	aml_bytes_free(&elements);
 }
 
-static void usb_add_root_hub(aml_bytes*device){
-	aml_bytes hub,port;
+static bool usb_has_super_speed(const void*fdt,int node){
+	int length;
+	const char*speed=fdt_getprop(fdt,node,"maximum-speed",&length);
+	if(speed&&length>0)return !strncmp(speed,"super-speed",strlen("super-speed"));
+	if(fdt_getprop(fdt,node,"phy-names",NULL))return fdt_stringlist_search(fdt,node,"phy-names","usb3-phy")>=0;
+	const fdt32_t*phys=fdt_getprop(fdt,node,"usb-phy",&length);
+	return phys&&length>=(int)(2*sizeof(*phys));
+}
+
+static void usb_add_root_port(aml_bytes*hub,const char*name,uint64_t address){
+	aml_bytes port;
 	aml_bytes_init(&port);
-	aml_gen_name_integer(&port,"_ADR",1);
+	aml_gen_name_integer(&port,"_ADR",address);
 	usb_add_port_capabilities(&port);
+	aml_gen_device(hub,name,&port);
+	aml_bytes_free(&port);
+}
+
+static void usb_add_root_hub(aml_bytes*device,bool super_speed){
+	aml_bytes hub;
 	aml_bytes_init(&hub);
 	aml_gen_name_integer(&hub,"_ADR",0);
-	aml_gen_device(&hub,USB_PORT_NAME,&port);
+	usb_add_root_port(&hub,USB_PORT_NAME,1);
+	if(super_speed)usb_add_root_port(&hub,USB_SUPER_SPEED_PORT_NAME,2);
 	aml_gen_device(device,USB_HUB_NAME,&hub);
 	aml_bytes_free(&hub);
-	aml_bytes_free(&port);
 }
 
 static void usb_add_compatible_ids(aml_bytes*device){
@@ -460,14 +476,14 @@ static int usb_add_registers(aml_bytes*resources,const void*fdt,int node){
 	return dsdt_add_registers(resources,fdt,node);
 }
 
-static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool function_role,const aml_bytes*interrupts){
+static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool function_role,const aml_bytes*interrupts,bool super_speed){
 	aml_bytes role;
 	aml_bytes_init(&role);
 	aml_gen_name_integer(&role,"_ADR",address);
 	aml_gen_name_integer(&role,"_S0W",USB_S0_WAKE_D3HOT);
 	usb_add_role_methods(&role,function_role);
 	aml_gen_current_resources(&role,interrupts);
-	usb_add_root_hub(&role);
+	usb_add_root_hub(&role,super_speed);
 	aml_gen_device(device,name,&role);
 	aml_bytes_free(&role);
 }
@@ -508,8 +524,9 @@ static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	if(role_switch){
 		aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 		aml_gen_current_resources(&device,&registers);
-		usb_add_role(&device,USB_HOST_NAME,0,false,&host_interrupts);
-		usb_add_role(&device,USB_FUNCTION_NAME,1,true,&function_interrupts);
+		bool super_speed=usb_has_super_speed(context->fdt,node);
+		usb_add_role(&device,USB_HOST_NAME,0,false,&host_interrupts,super_speed);
+		usb_add_role(&device,USB_FUNCTION_NAME,1,true,&function_interrupts,super_speed);
 	}else{
 		aml_bytes_append_bytes(&registers,&host_interrupts);
 		aml_gen_current_resources(&device,&registers);

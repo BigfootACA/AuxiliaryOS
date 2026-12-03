@@ -19,6 +19,8 @@ BACKLIGHT = TOP / "tests/acpi/qcom-backlight.dts"
 BACKLIGHT_BUS = "/soc/geniqup@8c0000/i2c@888000"
 AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
 AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
+USB_UCSI = TOP / "tests/acpi/qcom-usb-ucsi.dts"
+USB_NODE = "/soc/usb@a600000"
 DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
 DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
 WCN_KIWI = TOP / "tests/acpi/qcom-wcn-kiwi.dts"
@@ -1016,6 +1018,31 @@ def wcn(source, output):
     return failed, checked
 
 
+def usb(source, output):
+    cases = Cases(source, output, USB_UCSI)
+    ports = ("URS0.USB0.RHUB.PRT1._ADR", "URS0.USB0.RHUB.PRT2._ADR", "URS0.UFN0.RHUB.PRT2._ADR")
+
+    def high_speed(dtb):
+        fdtput(dtb, "-t", "s", USB_NODE, "maximum-speed", "high-speed")
+
+    def phy_names(*names):
+        def edit(dtb):
+            subprocess.run(["fdtput", "-d", str(dtb), USB_NODE, "maximum-speed"], check=True)
+            fdtput(dtb, "-t", "s", USB_NODE, "phy-names", *names)
+        return edit
+
+    def two_phys(dtb):
+        subprocess.run(["fdtput", "-d", str(dtb), USB_NODE, "maximum-speed"], check=True)
+        fdtput(dtb, "-t", "u", USB_NODE, "usb-phy", "1", "2")
+
+    cases.add("usb-super-speed", None, dict(zip(ports, (1, 2, 2))))
+    cases.add("usb-high-speed", high_speed, dict(zip(ports, (1, None, None))))
+    cases.add("usb-usb3-phy", phy_names("usb2-phy", "usb3-phy"), dict(zip(ports, (1, 2, 2))))
+    cases.add("usb-usb2-phy-only", phy_names("usb2-phy"), dict(zip(ports, (1, None, None))))
+    cases.add("usb-two-phys", two_phys, dict(zip(ports, (1, 2, 2))))
+    return cases.run()
+
+
 def dispatch(source, output):
     directory = output / "dispatch"
     directory.mkdir(parents=True, exist_ok=True)
@@ -1054,7 +1081,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn):
+    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn, usb):
         failed, run = group(source, output)
         failures += failed
         checks += run
