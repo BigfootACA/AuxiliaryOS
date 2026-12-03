@@ -203,7 +203,8 @@ of-api-high-blob-smp1 of-api-high-blob-smp4'
 case_group(){
 	local name="$1"
 	case "$name" in
-		all-smp1|all-kernel-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
+		all-kernel-smp1) echo all-kernel;;
+		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
 		irq|irq-smp1|irq-smp4) echo irq;;
 		all-smp4|sched|serial|verbose) echo all-smp4;;
@@ -299,11 +300,19 @@ VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
 case_dependencies(){
+	local group
 	case "$1" in
-		irq-smp1)printf '%s\n' all-smp1;;
-		irq-smp4)printf '%s\n' all-smp4;;
-		all-smp1)printf '%s\n' all-kernel-smp1;;
-		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;;
+		irq)printf '%s\n' all-smp1 all-smp4;return;;
+		irq-smp1)printf '%s\n' all-smp1;return;;
+		irq-smp4)printf '%s\n' all-smp4;return;;
+		all-smp1)printf '%s\n' all-kernel-smp1;return;;
+		all-smp4)return;;
+		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;return;;
+		*)
+			group=$(case_group "$1")
+			case "$group" in
+				all-smp1|all-smp4)printf '%s\n' "$group";;
+		esac;;
 	esac
 }
 
@@ -583,6 +592,8 @@ group_runs_case(){
 			done;;
 		irq-smp1|irq-smp4)
 			group_selected irq&&return 0;;
+		gunyah-rpc-smp4|gunyah-backend-smp4)
+			group_selected gunyah-smp4&&return 0;;
 	esac
 	return 1
 }
@@ -599,11 +610,11 @@ fi
 expected_log(){
 	local name="$1" log="$2" base
 case "$name" in
-		all-smp1|initrd|bare|user|socket|init|drivers|fat|ext)
+		all-smp1|irq-smp1|initrd|bare|user|socket|init|drivers|fat|ext)
 			base=all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger)
 			base=all-smp1;;
-		all-smp4|sched|serial)
+		all-smp4|irq-smp4|sched|serial)
 			base=all-smp4;;
 		*)
 			printf '%s\n' "$log"
@@ -1450,7 +1461,7 @@ run_uefi_case(){
 	local name="$1" args="$2" cpus="${3:-1}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
 	register_case "$name"
-	group_selected "$name"||return 0
+	group_runs_case "$name"||return 0
 	record_case_log "$name" "$log"
 	record_group_case "$name"
 	TESTS=$((TESTS+1))
@@ -2585,6 +2596,7 @@ expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
 	"DHCP, netd, applet and telnetd checks pass"
 
 if group_selected early-userspace;then
+	record_group_check early-userspace
 	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
@@ -3098,7 +3110,7 @@ expect_in "initrd" "$LOGDIR/verbose.log" \
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'mounted rootfs \(tmpfs\) on /' \
 	"the unpacked archive becomes the root filesystem"
-expect_in "bare" "$LOGDIR/bare-smp1.log" \
+expect_in "bare-smp1" "$LOGDIR/bare-smp1.log" \
 	'mounted kifs \(kifs\) on /kifs' \
 	"the built in programs are mounted without an archive"
 expect_in "user" "$LOGDIR/plain.log" \
@@ -3304,19 +3316,21 @@ expect_in "memtest" "$LOGDIR/memtest.log" \
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'testing 524288 bytes' \
 	"the memtester tests the size it was asked for"
-expect_in "memtest" "$LOGDIR/memtestdbg.log" \
+expect_in "memtestdbg" "$LOGDIR/memtestdbg.log" \
 	'testing 262144 bytes' \
 	"a bare memtest uses the default size"
 # every pattern has to actually run, not be skipped into a vacuous pass
 for pattern in "stuck address" "walking ones" "walking zeroes" \
 	"bit spread" "bit flip" "checkerboard" "narrow stores";do
-	expect_in "memtest" "$LOGDIR/memtestdbg.log" \
+		expect_in "memtestdbg" "$LOGDIR/memtestdbg.log" \
 		"memtest: $pattern: ok" \
 		"the $pattern pattern runs"
 done
-expect_in "memtest" "$LOGDIR/debug.log" \
-	'the memory tester rejects a corrupted word' \
-	"the memtester's own fault detection is verified"
+if group_runs_case all-smp1;then
+	expect_in "memtestdbg" "$LOGDIR/debug.log" \
+		'the memory tester rejects a corrupted word' \
+		"the memtester's own fault detection is verified"
+fi
 
 if [ -f "$LOGDIR/uefi.log" ];then
 	expect_in "uefi" "$LOGDIR/uefi.log" \
@@ -3407,15 +3421,16 @@ fi
 # ---------------------------------------------------------------- summary
 for selection in "${GROUP_SELECTIONS[@]}";do
 	found=0
-	for name in "${SELECTED_CASES[@]}";do
-		group_runs_case "$name"&&{ found=1;break; }
+	for pair in "${GROUP_CASES[@]}";do
+		group=${pair%%:*}
+		[ "$group" = "$selection" ]&&{ found=1;break; }
 	done
 	[ "$found" = 1 ]&&continue
 	for name in "${EXECUTED_CASES[@]}";do
-		case "$selection" in
-			"$name"|all)found=1;break;;
-			"$name"-*)found=1;break;;
+		case "$name" in
+			"$selection"|"$selection"-*)found=1;break;;
 		esac
+		[ "$selection" = all ]&&{ found=1;break; }
 	done
 	[ "$found" = 1 ]||{
 		echo "FAIL: requested group '$selection' selected no cases"

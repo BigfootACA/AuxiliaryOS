@@ -69,8 +69,9 @@ def process_fds(pid):
 
 def definitions():
     groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
-    known = re.search(r'^KNOWN_CASE_NAMES=.*?^bootmgrd-writer\'',
-                      SOURCE, re.M | re.S)[0]
+    known_start = SOURCE.index('KNOWN_CASE_NAMES=')
+    known_end = SOURCE.index('\nOF_CASES=', known_start)
+    known = SOURCE[known_start:known_end]
     names = ('case_group', 'case_groups', 'case_is_registered',
              'case_dependencies', 'group_dependency_runs_case',
              'of_case_baseline', 'validate_of_selection',
@@ -109,6 +110,19 @@ class Groups(unittest.TestCase):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); '
                                f'group_runs_case {case} && '
                                '! group_runs_case kconf')
+
+    def test_unselected_group_alias_does_not_recurse(self):
+        self.run_shell('RUN_GROUP_LIST=(gesture2); group_runs_case gesture2')
+        result = subprocess.run(
+            ['bash', '-c', definitions() +
+             '\nRUN_GROUP_LIST=(dvfs); ! group_runs_case gesture2', str(RUNNER)],
+            capture_output=True, text=True, timeout=2)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_gesture_group_pulls_gesture2_without_reverse_recursion(self):
+        self.run_shell('RUN_GROUP_LIST=(gesture); group_runs_case gesture2')
+        self.run_shell('RUN_GROUP_LIST=(gesture2); group_runs_case gesture2; '
+                       '! group_runs_case gesture')
 
     def test_all_smp1_does_not_select_bare(self):
         self.run_shell('RUN_GROUP_LIST=(all-smp1); '
@@ -158,6 +172,24 @@ class Groups(unittest.TestCase):
     def test_bootmem_group_pulls_kernel_producers(self):
         self.run_shell('RUN_TEST_GROUPS=bootmem; select_groups; '
                        'group_runs_case all-kernel-smp1 && group_runs_case all-smp1')
+
+    def test_every_registered_exact_name_selects_a_case(self):
+        self.run_shell('for name in $KNOWN_CASE_NAMES; do '
+                       'RUN_GROUP_LIST=("$name"); CASE_REGISTRY=(); '
+                       'SELECTED_CASES=(); register_case "$name"; '
+                       '[ "${#SELECTED_CASES[@]}" -gt 0 ] || exit 1; '
+                       'done')
+        self.run_shell('RUN_GROUP_LIST=(all-kernel-smp1); '
+                       'CASE_REGISTRY=(); SELECTED_CASES=(); '
+                       'register_case all-kernel-smp1; register_case all-smp1; '
+                       '[ "${#SELECTED_CASES[@]}" = 1 ] && '
+                       '[ "${SELECTED_CASES[0]}" = all-kernel-smp1 ]')
+
+    def test_new_group_cases_use_open_registration(self):
+        self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
+                       'SELECTED_CASES=(); '
+                       'register_case ff-handheld-smoke; register_case window-caps; '
+                       '[ "${#SELECTED_CASES[@]}" = 2 ]')
 
     def test_irq_checks_have_matching_logs_for_each_selection(self):
         script = r'''
@@ -291,8 +323,10 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
 
 class Runner(unittest.TestCase):
     def setUp(self):
+        scratch_dir = os.environ.get(
+            'RUNNER_TEST_TMPDIR', os.environ.get('O', RUNNER.parent.parent))
         self.scratch = tempfile.TemporaryDirectory(
-            prefix='runner-groups-', dir=os.environ.get('O', RUNNER.parent.parent))
+            prefix='runner-groups-', dir=scratch_dir)
         self.addCleanup(self.scratch.cleanup)
         self.directory = Path(self.scratch.name)
         # Keep nested host checks away from the staged tree and build output.
@@ -448,6 +482,16 @@ elif 'driver_selftest=irq-action-race' in cmdline:
              if cpus == 1 else
              'IRQ action reader/reaper ordering passed\n')
     text += 'selftest summary: 1 passed, 0 failed\n'
+elif 'memtest=512K' in cmdline:
+    text += ('kernel memory test done: 1 passed, 0 failed, 0 bad words\n'
+             'testing 524288 bytes\n')
+elif 'memtest' in cmdline:
+    text += ('kernel memory test done: 1 passed, 0 failed, 0 bad words\n'
+             'testing 262144 bytes\n'
+             'memtest: stuck address: ok\nmemtest: walking ones: ok\n'
+             'memtest: walking zeroes: ok\nmemtest: bit spread: ok\n'
+             'memtest: bit flip: ok\nmemtest: checkerboard: ok\n'
+             'memtest: narrow stores: ok\n')
 elif 'driver_selftest=irq' in cmdline:
     text += ('scheduler self test done: 1 passed, 0 failed\n'
              '[    1.000] INFO: switching CPU 1 to scheduler\n'
@@ -671,6 +715,20 @@ if os.environ.get('FAKE_OMIT_LOG'):
                 self.assertTrue((logs / 'gunyah-smp4.log').is_file())
                 self.assertIn(marker, (logs / 'gunyah-smp4.log').read_text())
 
+    def test_real_runner_exact_gunyah_producer_runs_both_assertions(self):
+        result = self.run_runner('gunyah-smp4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Gunyah RM parsing and transaction ownership pass', result.stdout)
+        self.assertIn('Gunyah lifecycle and ownership fault injection pass', result.stdout)
+
+    def test_real_runner_exact_bare_and_memtest_cases_run_assertions(self):
+        result = self.run_runner('bare-smp1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('the built in programs are mounted without an archive', result.stdout)
+        result = self.run_runner('memtestdbg')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('the walking ones pattern runs', result.stdout)
+
     def test_real_runner_bootmem_selects_kernel_producers(self):
         result = self.run_runner('bootmem')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -714,6 +772,14 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('5 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
+
+    def test_real_runner_records_early_userspace_host_group(self):
+        fixture = self.runner.parent / 'test-early-userspace.py'
+        fixture.write_text('import sys\nsys.exit(0)\n')
+        result = self.run_runner('early-userspace')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('bare and resource boots reach core and a working shell',
+                      result.stdout)
 
     def test_real_runner_checks_wallpaper_unit(self):
         unit_path = Path('user/esysmgr/units/wallpaperd.yaml')
