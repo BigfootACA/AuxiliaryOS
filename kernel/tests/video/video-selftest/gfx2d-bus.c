@@ -573,7 +573,8 @@ void test_gfx2d_bus(void){
 	seq=gfx2d_bus_number(t,"seq");
 	check(!r&&seq==1,"gfx2d Submit returns the first release sequence");
 	if(r)goto out;
-	gfx2d_bus_test_wait_lifetime(t,cmd,seq);
+	bool close_only=cmdline_lookup("gfx2d_close_only")>=0;
+	if(!close_only)gfx2d_bus_test_wait_lifetime(t,cmd,seq);
 	size_t bytes=GFX2D_MAX_OPS*sizeof(cmd);
 	r=shmem_file_create("gfx2d-commands",bytes,FILE_READ|FILE_WRITE,&commands);
 	if(!r)shmem_allow_sealing(commands);
@@ -589,7 +590,8 @@ void test_gfx2d_bus(void){
 		seq=gfx2d_bus_number(t,"seq");
 		memset(data,0xff,bytes);
 	}
-	check(!r&&seq==4,"gfx2d snapshots a shared command list larger than an IPC payload");
+	check(!r&&seq==(close_only?2:4),
+		"gfx2d snapshots a shared command list larger than an IPC payload");
 	if(r)goto out;
 	gfx2d_bus_begin(t);
 	gfx2d_bus_int(t,"bo",id);
