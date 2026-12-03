@@ -363,12 +363,12 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample,
 	now = system_sample_ns();
 	fold->error_active = false;
 	fold->error_since_ns = 0;
-	fold->last_valid_ns = now;
 	if (fold->have_previous) {
 		int64_t delta = angle - fold->previous;
 		if (delta < 0)
 			delta = -delta;
 		if (delta < (int64_t)fold->deadband) {
+			fold->last_valid_ns = now;
 			mutex_unlock(&fold->state_lock);
 			mutex_unlock(&fold->update_lock);
 			return 0;
@@ -393,6 +393,7 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample,
 					     __ATOMIC_RELAXED));
 	}
 #endif
+	fold->last_valid_ns = system_sample_ns();
 	fold->revision++;
 	fold->angle = angle;
 	fold->posture = posture_for_angle(fold, angle);
