@@ -292,6 +292,7 @@ static __attribute__((noinline)) void test_credentials(void){
 	int status=0;
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"unprivileged clients can write but cannot read, clear or attach");
+	pid_t unprivileged=child;
 	child=fork();
 	if(!child){
 		int b;
@@ -311,10 +312,10 @@ static __attribute__((noinline)) void test_credentials(void){
 		"root without CAP_SYSLOG cannot read, clear or attach");
 	static collected c;
 	c=find("unprivileged");
-	check(c.count==1&&c.first.pid==child&&c.first.uid==1000&&!strcmp(c.first.source,"client"),
+	check(c.count==1&&c.first.pid==unprivileged&&c.first.uid==1000&&!strcmp(c.first.source,"client"),
 		"payload cannot forge pid, uid or source");
 	c=find("helper-child");
-	check(c.count==1&&c.first.pid==child&&c.first.uid==1000,"the libc helper reconnects after fork with new credentials");
+	check(c.count==1&&c.first.pid==unprivileged&&c.first.uid==1000,"the libc helper reconnects after fork with new credentials");
 	int fd=open("/dev/kmsg",O_RDONLY|O_NONBLOCK);
 	bool echoed=false;
 	static char line[1024];
