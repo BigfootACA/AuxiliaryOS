@@ -152,6 +152,7 @@ static int window_endpoint_property_read_as(
 	size_t length=0;
 	perm_cred cred={.uid=uid,.gid=gid,.bus=bus};
 	ipcbus_view root;
+	ipcbus_view endpoint;
 	int64_t number;
 	int count=0,r;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -161,9 +162,9 @@ static int window_endpoint_property_read_as(
 	if(!r)r=ipcbus_writer_finish(&writer,&data,&length);
 	if(!r){
 		root=ipcbus_view_root(data,length,NULL);
-		if(!count)r=EACCES;
-		else if(!ipcbus_view_int(ipcbus_view_get(root,"DisplayEndpointId"),&number)||number<=0)
-			r=EPROTO;
+		endpoint=ipcbus_view_get(root,"DisplayEndpointId");
+		if(!count||!endpoint.at)r=EACCES;
+		else if(!ipcbus_view_int(endpoint,&number)||number<=0)r=EPROTO;
 		else *id=(uint64_t)number;
 	}
 	ipcbus_writer_fini(&writer);

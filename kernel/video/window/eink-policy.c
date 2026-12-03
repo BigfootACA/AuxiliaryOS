@@ -235,7 +235,7 @@ bool window_eink_commit_done(
 
 void window_eink_cancel_client(window_device*windowdev,window_client*client){
 	uint64_t cookie=0,generation=0;
-	if(!windowdev||!client)return;
+	if(!windowdev||!client||!windowdev->eink_capable)return;
 	mutex_lock_uninterruptible(&windowdev->eink_lock);
 	if(windowdev->eink_pending&&windowdev->eink_pending_bus==client->bus&&
 		windowdev->eink_pending_client_id==client->id){

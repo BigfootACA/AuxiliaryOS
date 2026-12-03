@@ -263,7 +263,7 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 	}else if(arguments==2){
 		ipcbus_write_key(&args,"nodes");ipcbus_write_blob(&args,&node,sizeof(node));
 		ipcbus_write_key(&args,"text");ipcbus_write_blob(&args,"press",5);
-	}else if(arguments==3){
+	}else if(arguments==5){
 		ipcbus_write_key(&args,"full");ipcbus_write_bool(&args,true);
 		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
 	}
@@ -551,6 +551,7 @@ static int window_lifecycle_selftest(void){
 	spinlock_init(&f->windowdev.clients_lock);
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
+	mutex_init(&f->windowdev.eink_lock,"window-lifecycle-eink");
 	window_device_clipboard_init(&f->windowdev);
 	caps_memory_regression(f);
 	f->windowdev.eink_capable=true;

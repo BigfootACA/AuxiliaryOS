@@ -10,6 +10,7 @@
 #include<gui/utf8.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<stdio.h>
 #include<signal.h>
 #include<stdlib.h>
@@ -947,7 +948,7 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	before=mock.accessibility_sets;
 	mock.fail_method="AccessibilitySet";
 	mock.fail_errno=EAGAIN;
-	mock.fail_count=100U;
+	mock.fail_count=UINT_MAX;
 	(void)aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS);
 	check(mock.accessibility_sets==before&&
 		!window_fake_accessibility_find(&mock,"Retry",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),

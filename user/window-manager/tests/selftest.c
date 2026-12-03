@@ -364,6 +364,12 @@ static void test_resize_preview_present_path(void){
 	check_named(wm_resize_preview_show(&state,&frame,&latest)==0&&
 		output.presents==3,
 		"deferred resize retry eventually presents the latest geometry");
+	window_fake_events(&output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+	},1);
+	check_named(gui_window_client_next_event(client,&event)==1&&
+		!client->eink_output->state.pending,
+		"resize preview completion retires its last request before close");
 	wm_resize_preview_close(&state);
 	window_fake_fini(&output);
 }
