@@ -147,3 +147,22 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	strlcpy(f->name,name,sizeof(f->name));
 	return f;
 }
+
+file*file_new_mount_view(file*source,struct mount_entry*mount){
+	file*f;
+	if(unlikely(!source))return NULL;
+	if(unlikely(!(f=file_new())))return NULL;
+	f->alias_of=file_ref(source);
+	f->parent=source->parent?file_ref(source->parent):NULL;
+	f->fs=source->fs?filesystem_ref(source->fs):NULL;
+	f->userdata=source->userdata;
+	f->type=source->type;
+	f->mode=source->mode;
+	f->url_view=source->url_view;
+	f->rdev=source->rdev;
+	f->ino=source->ino;
+	f->flags=source->flags;
+	strlcpy(f->name,source->name,sizeof(f->name));
+	file_set_mount(f,mount);
+	return f;
+}

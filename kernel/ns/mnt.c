@@ -13,6 +13,7 @@
 #include<kernel/ns/mnt.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/mount-generation.h>
+#include<kernel/task/fs.h>
 #include"../task/task.h"
 #undef TAG
 #define TAG "ns"
@@ -54,11 +55,33 @@ static int mnt_create(ns_common*parent,ns_common**out){
 		free(ns);
 		return r;
 	}
-	if(src->root)ns->root=file_ref(src->root);
+	file*root=src->root?src->root:filesystem_get_root();
+	if(root&&!(ns->root=file_mount_namespace_rebind(root,ns))){
+		filesystem_mount_namespace_release(ns);
+		filesystem_mount_path_end();
+		free(ns);
+		return ENOENT;
+	}
 	mnt_track(ns);
 	filesystem_mount_path_end();
 	*out=&ns->ns;
 	return 0;
+}
+
+int mnt_ns_rebind_fs(mnt_namespace*ns,fs_context*ctx){
+	file*root=fs_context_get_root(ctx),*cwd=fs_context_get_cwd(ctx);
+	file*newroot=NULL,*newcwd=NULL;
+	int r=0;
+	if(!root&&filesystem_get_root())root=file_ref(filesystem_get_root());
+	if(root&&!(newroot=file_mount_namespace_rebind(root,ns)))r=ENOENT;
+	if(!r&&cwd&&!(newcwd=file_mount_namespace_rebind(cwd,ns)))r=ENOENT;
+	if(!r&&newroot)fs_context_set_root(ctx,newroot);
+	if(!r&&newcwd)fs_context_set_cwd(ctx,newcwd);
+	if(newroot)file_unref(newroot);
+	if(newcwd)file_unref(newcwd);
+	if(root)file_unref(root);
+	if(cwd)file_unref(cwd);
+	return r;
 }
 
 static void mnt_release(ns_common*common){

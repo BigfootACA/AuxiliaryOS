@@ -4,6 +4,7 @@
 #include<fcntl.h>
 #include<stdbool.h>
 #include<stdio.h>
+#include<sched.h>
 #include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/mount.h>
@@ -37,6 +38,9 @@ static bool make_file(int dir,const char*path){
 	int fd=openat(dir,path,O_WRONLY|O_CREAT|O_EXCL,0600);
 	return fd>=0&&!close(fd);
 }
+
+static bool can_open(int fd,const char*path,int flags);
+static bool child_ok(pid_t pid);
 
 static void final_components(int fd){
 	ktest_check(!mkdirat(fd,"dir",0700)&&make_file(fd,"file")&&
@@ -112,9 +116,84 @@ out:
 	unlinkat(fd,"other",AT_REMOVEDIR);
 }
 
+static bool namespace_root_ro(const char*path){
+	struct statfs st;
+	int fd;
+	if(unshare(CLONE_NEWNS))return false;
+	if(mount(NULL,"/",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY,NULL))return false;
+	if(statfs("/",&st)||!(st.f_flags&ST_RDONLY))return false;
+	fd=open(path,O_WRONLY);
+	if(fd>=0){close(fd);return false;}
+	return errno==EROFS;
+}
+
+static bool cwd_rename_after_unshare(const char*mount,const char*to){
+	if(chdir(mount))return false;
+	if(unshare(CLONE_NEWNS))return false;
+	return !renameat(AT_FDCWD,"a",AT_FDCWD,to);
+}
+
+static void mount_namespaces(int fd,const char*path){
+	char rootfile[256],cwd[256],cwd_to[256],src[256],alias[256];
+	struct statfs st;
+	pid_t pid;
+	int writer;
+	bool ready;
+	snprintf(rootfile,sizeof(rootfile),"%s/root-ro",path);
+	ready=!mkdirat(fd,"cwd-mount",0700)&&
+		!mkdirat(fd,"plain",0700)&&!mkdirat(fd,"plain-alias",0700);
+	snprintf(cwd,sizeof(cwd),"%s/cwd-mount",path);
+	snprintf(cwd_to,sizeof(cwd_to),"%s/cwd-mount/b",path);
+	snprintf(src,sizeof(src),"%s/plain",path);
+	snprintf(alias,sizeof(alias),"%s/plain-alias",path);
+	ready=ready&&!mount(NULL,cwd,"tmpfs",0,NULL)&&make_file(fd,"cwd-mount/a")&&
+		!mount(NULL,src,"tmpfs",0,NULL)&&make_file(fd,"plain/file")&&
+		!mount(src,alias,NULL,MS_BIND,NULL);
+	int probe=open(rootfile,O_WRONLY|O_CREAT|O_EXCL,0600);
+	ready=ready&&probe>=0;
+	if(probe>=0)close(probe);
+	ktest_check(ready,"mount namespace fixtures");
+	if(!ready)goto out;
+	pid=fork();
+	if(!pid)_exit(namespace_root_ro(rootfile)?0:1);
+	writer=open(rootfile,O_WRONLY);
+	ktest_check(child_ok(pid)&&writer>=0&&!close(writer)&&
+		!statfs("/",&st)&&!(st.f_flags&ST_RDONLY),
+		"a bind read-only remount of / stays in its mount namespace");
+	pid=fork();
+	if(!pid)_exit(cwd_rename_after_unshare(cwd,cwd_to)?0:1);
+	ktest_check(child_ok(pid)&&!faccessat(fd,"cwd-mount/b",F_OK,0)&&
+		denied(faccessat(fd,"cwd-mount/a",F_OK,0),ENOENT),
+		"rename through a mount-point cwd survives unshare");
+	writer=openat(fd,"plain-alias/file",O_WRONLY);
+	ktest_check(writer>=0&&mount(NULL,src,NULL,MS_REMOUNT|MS_RDONLY,NULL)==-1&&
+		errno==EBUSY,"a plain read-only remount waits for every writer");
+	if(writer>=0)close(writer);
+	ready=!mount(NULL,src,NULL,MS_REMOUNT|MS_RDONLY,NULL)&&
+		!statfs(src,&st)&&(st.f_flags&ST_RDONLY)&&
+		!statfs(alias,&st)&&(st.f_flags&ST_RDONLY)&&
+		open_denied(fd,"plain-alias/file",O_WRONLY,EROFS)&&
+		!mount(NULL,src,NULL,MS_REMOUNT,NULL)&&can_open(fd,"plain-alias/file",O_WRONLY);
+	ktest_check(ready,"a plain read-only remount covers every bind mount");
+out:
+	umount2(alias,MNT_DETACH);
+	umount2(src,MNT_DETACH);
+	umount2(cwd,MNT_DETACH);
+	unlinkat(fd,"plain-alias",AT_REMOVEDIR);
+	unlinkat(fd,"plain",AT_REMOVEDIR);
+	unlinkat(fd,"cwd-mount",AT_REMOVEDIR);
+	unlink(rootfile);
+}
+
 static bool can_open(int fd,const char*path,int flags){
 	int opened=openat(fd,path,flags);
 	return opened>=0&&!close(opened);
+}
+
+static bool child_ok(pid_t pid){
+	int status;
+	return pid>0&&waitpid(pid,&status,0)==pid&&
+		WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
 static bool with_caps(int fd,uid_t uid,unsigned mask,bool(*test)(int)){
@@ -335,6 +414,7 @@ void test_vfs_parity(void){
 	final_components(fd);
 	exclusive_create(fd);
 	bind_mounts(fd,path);
+	mount_namespaces(fd,path);
 	capabilities(fd);
 	rename_flags(fd);
 	noexec_mapping(fd,path);

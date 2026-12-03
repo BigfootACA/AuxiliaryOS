@@ -157,9 +157,11 @@ void file_mount_put(mount_entry*e){
 
 uint64_t file_mount_flags(const file*fo){
 	if(!fo||!fo->fs)return 0;
-	if(!fo->mount)return fo->fs->mount_flags;
+	if(!fo->mount)return fo->fs->mount_flags|
+		(__atomic_load_n(&fo->fs->fs_readonly,__ATOMIC_RELAXED)?MS_RDONLY:0);
 	return __atomic_load_n(&fo->mount->flags,__ATOMIC_RELAXED)|
-		(fo->fs->mount_readonly?MS_RDONLY:0);
+		(fo->fs->mount_readonly?MS_RDONLY:0)|
+		(__atomic_load_n(&fo->fs->fs_readonly,__ATOMIC_RELAXED)?MS_RDONLY:0);
 }
 
 static spinlock mount_lock=spinlock_initiator;
@@ -244,22 +246,42 @@ static mount_entry*mount_lookup_locked(mnt_namespace*ns,const char*path){
 	return NULL;
 }
 
+/* Move a handle onto the copied edge with the same path in a new namespace. */
+file*file_mount_namespace_rebind(file*fo,mnt_namespace*to){
+	mount_entry*e=NULL;
+	file*view;
+	char path[FILE_PATH_MAX];
+	if(unlikely(!fo||!to))return NULL;
+	if(!fo->mount&&!file_get_path(fo,path,sizeof(path)))return NULL;
+	spinlock_lock(&mount_lock);
+	if(fo->mount)e=mount_lookup_locked(to,fo->mount->path);
+	else e=mount_lookup_locked(to,path);
+	if(e&&!e->mounting&&!e->unmounting)e=file_mount_ref(e);
+	else e=NULL;
+	spinlock_unlock(&mount_lock);
+	if(!e)return NULL;
+	view=file_new_mount_view(fo,e);
+	file_mount_put(e);
+	return view;
+}
+
 int file_mount_writer_get(file*fo){
 	mount_entry*e=fo->mount;
 	int r=0;
-	if(!e)return 0;
+	if(!e||!fo->fs)return 0;
 	spinlock_lock(&mount_lock);
 	if(file_mount_flags(fo)&MS_RDONLY)r=EROFS;
-	else e->writers++;
+	else e->writers++,fo->fs->fs_writers++;
 	spinlock_unlock(&mount_lock);
 	return r;
 }
 
 void file_mount_writer_put(file*fo){
 	mount_entry*e=fo->mount;
-	if(!e)return;
+	if(!e||!fo->fs)return;
 	spinlock_lock(&mount_lock);
 	e->writers--;
+	fo->fs->fs_writers--;
 	spinlock_unlock(&mount_lock);
 }
 
@@ -1293,10 +1315,19 @@ int filesystem_remount(file*at,uint64_t flags){
 	}
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting)r=EINVAL;
-	else if((flags&MS_RDONLY)&&e->writers)r=EBUSY;
+	else if(flags&MS_BIND){
+		if((flags&MS_RDONLY)&&e->writers)r=EBUSY;
+		else{
+			uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
+			if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
+			__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
+			mount_generation++;
+			r=0;
+		}
+	}else if((flags&MS_RDONLY)&&e->fs->fs_writers)r=EBUSY;
 	else{
-		uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
-		if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
+		uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND|MS_RDONLY);
+		__atomic_store_n(&e->fs->fs_readonly,(flags&MS_RDONLY)!=0,__ATOMIC_RELAXED);
 		__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
 		mount_generation++;
 		r=0;

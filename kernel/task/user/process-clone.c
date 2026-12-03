@@ -6,6 +6,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/ns/mnt.h>
 #include<kernel/ns/capable.h>
 #include<kernel/task/fs.h>
 #include<kernel/task/task-api.h>
@@ -210,6 +211,15 @@ intn_t task_clone(
 	if(unlikely(!child->fs)){
 		r=ENOMEM;
 		goto fail;
+	}
+	if(flags&CLONE_NEWNS){
+		mnt_namespace*ns=child->nsproxy&&child->nsproxy->ns[NS_MNT]?
+			container_of(child->nsproxy->ns[NS_MNT],mnt_namespace,ns):NULL;
+		if(!ns)r=ENOENT;
+		else r=mnt_ns_rebind_fs(ns,child->fs);
+		if(r){
+			goto fail;
+		}
 	}
 	child->sched_policy=parent->sched_policy;
 	child->personality=parent->personality;

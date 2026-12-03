@@ -12,6 +12,7 @@ extern "C"{
 #endif
 typedef struct mnt_namespace mnt_namespace;
 struct file;
+struct fs_context;
 
 struct mnt_namespace{
 	ns_common ns;
@@ -31,6 +32,7 @@ extern int mnt_ns_snapshot(mnt_namespace***out,size_t*count);
 
 /* Filesystem-side table copy and teardown for namespace lifetime. */
 extern int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to);
+extern int mnt_ns_rebind_fs(mnt_namespace*ns,struct fs_context*ctx);
 extern void filesystem_mount_namespace_release(mnt_namespace*ns);
 extern uint32_t filesystem_mount_namespace_count(mnt_namespace*ns);
 #ifdef __cplusplus

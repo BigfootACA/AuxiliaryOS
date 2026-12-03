@@ -19,6 +19,7 @@
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/capable.h>
 #include<kernel/ns/pid.h>
+#include<kernel/ns/mnt.h>
 #include<kernel/task/fs.h>
 #include"../task/task.h"
 #undef TAG
@@ -33,6 +34,8 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!tsk||!tsk->mm)return -ESRCH;
+	/* Linux shares no fs_context across a new mount namespace. */
+	if(flags&CLONE_NEWNS)flags|=CLONE_FS;
 	if(flags&~(uintn_t)(CLONE_FS|CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|
 		CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWTIME))
 		return -EINVAL;
@@ -48,6 +51,17 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	if((r=nsproxy_prepare(tsk->nsproxy,nsflags,&proxy))!=0){
 		fs_context_put(fsc);
 		return -r;
+	}
+	if(fsc&&(nsflags&CLONE_NEWNS)){
+		mnt_namespace*ns=proxy->ns[NS_MNT]?
+			container_of(proxy->ns[NS_MNT],mnt_namespace,ns):NULL;
+		if(!ns)r=ENOENT;
+		else r=mnt_ns_rebind_fs(ns,fsc);
+		if(r){
+			fs_context_put(fsc);
+			nsproxy_put(proxy);
+			return -r;
+		}
 	}
 	if(fsc&&(r=task_fs_install(tsk,fsc))!=0){
 		fs_context_put(fsc);

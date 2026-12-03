@@ -337,6 +337,10 @@ struct filesystem{
 	dev_t dev;
 	uint64_t mount_flags;
 	bool mount_readonly;
+	/* A plain remount made the superblock read-only for every mount. */
+	bool fs_readonly;
+	/* Writable descriptions across every mount of this filesystem. */
+	unsigned fs_writers;
 	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
 	char name[FILE_NAME_MAX];
@@ -396,6 +400,7 @@ struct file{
 #define HAVE_file
 
 extern uint64_t file_mount_flags(const file*fo);
+extern struct file*file_mount_namespace_rebind(struct file*fo,mnt_namespace*to);
 
 header_func bool file_same_mount(const file*left,const file*right){
 	return left&&right&&left->fs==right->fs&&left->mount==right->mount;
