@@ -1960,7 +1960,7 @@ if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
 	run_case "adb-reboot" 1 yes \
 		"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"
 	expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
-		'ADB reboot self test done: 2 passed, 0 failed' \
+			'ADB reboot self test done: 4 passed, 0 failed' \
 		"a reboot request is not lost with its ADB session"
 fi
 

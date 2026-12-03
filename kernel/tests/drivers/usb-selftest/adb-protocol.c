@@ -346,8 +346,12 @@ void test_usb_adb_protocol(void)
 	spinlock_init(&state->tx_lock);
 	adb_reverse_init(state);
 	state->configured = state->connected = true;
+	check(!adb_protocol_test_unroot_reservation(state),
+	      "reserve a finished root slot while unroot joins it");
 	check(!adb_reverse_test_spec_limits(state),
 	      "reverse accepts a full socket name independently of the spec limit");
+	check(!adb_reverse_test_setup_cleanup(state),
+	      "reverse setup failures release rule-owned shutdown events");
 	check(!adb_reverse_test_accept_error(state),
 	      "a reverse accept error disables its rule");
 	check(!adb_reverse_test_idle_cpu(state),

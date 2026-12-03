@@ -333,8 +333,9 @@ int adb_shell_service(adb_session *s)
 				goto done;
 		}
 	}
-	/* A reboot already handed to userspace must not die with this session. */
-	r = adb_session_stopped(s) && !reboot ? ESHUTDOWN : 0;
+	/* Only unroot cancels a root reboot after it reaches userspace. */
+	r = adb_session_stopped(s) &&
+		(!reboot || adb_session_stopped_by_unroot(s)) ? ESHUTDOWN : 0;
 	while (child && !r) {
 		bool exited;
 
@@ -344,7 +345,8 @@ int adb_shell_service(adb_session *s)
 		sched_lock_release();
 		if (exited)
 			break;
-		if (adb_session_stopped(s) && !reboot)
+		if (adb_session_stopped(s) &&
+		    (!reboot || adb_session_stopped_by_unroot(s)))
 			r = ESHUTDOWN;
 		else
 			task_msleep(2);

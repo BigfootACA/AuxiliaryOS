@@ -22,6 +22,14 @@ static adb_session *adb_find_session(adb_state *state, uint32_t local,
 	return NULL;
 }
 
+#ifdef CONFIG_SELFTEST
+static bool adb_unroot_test_hook_active;
+static int adb_unroot_test_result;
+static void adb_unroot_test_hook(adb_state *state, adb_session *account,
+					 unsigned int index);
+static void adb_unroot_test_notify(adb_state *state);
+#endif
+
 int adb_protocol_authorized(adb_state *state)
 {
 	static const char banner[] =
@@ -45,6 +53,16 @@ bool adb_session_stopped(adb_session *s)
 	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
 	bool stopped = s->stopped || !state->configured ||
 		       state->transport_error;
+
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return stopped;
+}
+
+bool adb_session_stopped_by_unroot(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	bool stopped = s->stopped_by_unroot;
 
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	return stopped;
@@ -296,7 +314,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	s->root = state->root && (!strncmp(destination, "shell:", 6) ||
 				!strncmp(destination, "shell,", 6) ||
 				!strncmp(destination, "exec:", 5) ||
-				!strcmp(destination, "sync:"));
+				!strcmp(destination, "sync:") ||
+				!strncmp(destination, "reboot:", 7));
 #endif
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
@@ -466,7 +485,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	return r;
 }
 
-#ifndef CONFIG_AUXINSTALL_ENFORCING
+#if !defined(CONFIG_AUXINSTALL_ENFORCING) || defined(CONFIG_SELFTEST)
 static int adb_account_service(adb_session *s, bool root)
 {
 	adb_state *state = s->state;
@@ -488,13 +507,17 @@ static int adb_account_service(adb_session *s, bool root)
 		reply = "adb root requires an authenticated transport\n";
 		return adb_stream_write(s, reply, strlen(reply));
 	}
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 	state->root = root;
+#endif
 	if (!root) {
 		for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 			adb_session *other = &state->sessions[i];
 
 			if (!other->root || !other->active || other->finished || other->stopped)
 				continue;
+			other->reserved = true;
+			other->stopped_by_unroot = true;
 			other->stopped = true;
 			closing[count].local = other->local_id;
 			closing[count++].remote = other->remote_id;
@@ -502,15 +525,106 @@ static int adb_account_service(adb_session *s, bool root)
 		}
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+#ifdef CONFIG_SELFTEST
+	if (adb_unroot_test_hook_active && count)
+		adb_unroot_test_hook(state, s, closing_indices[0]);
+#endif
 	if (count)
 		wait_queue_wake_all(&state->changed);
 	for (unsigned int i = 0; i < count; i++)
 		(void)adb_queue_message(state, ADB_COMMAND_CLSE, closing[i].local,
 					closing[i].remote, NULL, 0);
-	for (unsigned int i = 0; i < count; i++)
-		adb_session_stop(&state->sessions[closing_indices[i]]);
+	for (unsigned int i = 0; i < count; i++) {
+		adb_session *other = &state->sessions[closing_indices[i]];
+		uintn_t stop_flags;
+
+		adb_session_stop(other);
+		stop_flags = spinlock_lock_irqsave(&state->tx_lock);
+		other->reserved = false;
+		spinlock_unlock_irqrestore(&state->tx_lock, stop_flags);
+	}
 	reply = root ? "adbd is running as root\n" : "adbd is running as shell\n";
 	return adb_stream_write(s, reply, strlen(reply));
+}
+#endif
+
+#ifdef CONFIG_SELFTEST
+static void adb_unroot_test_hook(adb_state *state, adb_session *account,
+					 unsigned int index)
+{
+	adb_session *slot = &state->sessions[index];
+	adb_message message = {
+		.command = usb_cpu_to_le32(ADB_COMMAND_OPEN),
+		.arg0 = usb_cpu_to_le32(31),
+	};
+
+	/* Simulate the worker finishing between collection and stop/join. */
+	slot->finished = true;
+	adb_unroot_test_result = adb_protocol_receive(state, &message,
+						      "shell:id", 9);
+	account->stopped = true;
+}
+
+static void adb_unroot_test_notify(adb_state *state)
+{
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+
+	if (state->tx_count) {
+		state->tx_head = (state->tx_head + 1U) % ADB_TX_QUEUE_DEPTH;
+		state->tx_count--;
+	}
+	state->tx_active = false;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+}
+
+int adb_protocol_test_unroot_reservation(adb_state *source)
+{
+	adb_state *state = zalloc(sizeof(*state));
+	adb_session *slot;
+	adb_session account = { 0 };
+	int r;
+
+	(void)source;
+	if (!state)
+		return ENOMEM;
+	state->changed = (wait_queue)wait_queue_initiator("adbd-unroot-test");
+	state->tx_notify = adb_unroot_test_notify;
+	state->configured = state->connected = state->no_auth = true;
+	state->peer_version = ADB_PROTOCOL_VERSION;
+	state->peer_payload = 1024;
+	spinlock_init(&state->tx_lock);
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+		state->sessions[i].state = state;
+		state->sessions[i].reserved = true;
+	}
+	slot = &state->sessions[0];
+	slot->reserved = false;
+	slot->active = true;
+	slot->root = true;
+	slot->local_id = 23;
+	slot->remote_id = 29;
+	slot->destination = strdup("exec:old");
+	if (!slot->destination) {
+		free(state);
+		return ENOMEM;
+	}
+	account.state = state;
+	account.active = true;
+	account.local_id = 41;
+	account.remote_id = 43;
+	account.destination = "unroot:";
+	adb_unroot_test_result = EIO;
+	adb_unroot_test_hook_active = true;
+	r = adb_account_service(&account, false);
+	adb_unroot_test_hook_active = false;
+	if (r != ESHUTDOWN || adb_unroot_test_result || slot->active ||
+	    slot->reserved)
+		r = EIO;
+	else
+		r = 0;
+	adb_sessions_stop(state);
+	free(state);
+	return r;
 }
 #endif
 

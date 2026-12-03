@@ -28,6 +28,8 @@ struct adb_reverse_connection {
 
 #ifdef CONFIG_SELFTEST
 static unsigned int adb_reverse_test_accept_failures;
+static unsigned int adb_reverse_test_create_failures;
+static enum adb_shell_identity_failure adb_reverse_test_identity_failure;
 #endif
 
 static void adb_reverse_reap_stale(adb_state *state);
@@ -537,6 +539,19 @@ static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 	mutex_unlock(&rule->state->reverse_lock);
 }
 
+static task *adb_reverse_create_listener_worker(struct adb_reverse_rule *rule)
+{
+#ifdef CONFIG_SELFTEST
+	if (adb_reverse_test_create_failures) {
+		adb_reverse_test_create_failures--;
+		return NULL;
+	}
+#endif
+	return task_create_kernel_ex("adbd-reverse-listener",
+				     adb_reverse_listener_worker, rule,
+				     TASK_PRIORITY_DEFAULT, false);
+}
+
 static int adb_reverse_add(struct adb_state *state, const char *device,
 				   const char *host, bool norebind)
 {
@@ -596,9 +611,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	rule->listener = listener;
 	rule->shutdown_event = shutdown_event;
 	rule->active = true;
-	worker = task_create_kernel_ex("adbd-reverse-listener",
-					       adb_reverse_listener_worker, rule,
-					       TASK_PRIORITY_DEFAULT, false);
+	worker = adb_reverse_create_listener_worker(rule);
 	if (!worker) {
 		rule->active = false;
 		rule->listener = NULL;
@@ -608,15 +621,26 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 		file_unref(listener);
 		return ENOMEM;
 	}
-	r = adb_set_shell_identity(worker);
+	{
+		enum adb_shell_identity_failure failure =
+			ADB_SHELL_IDENTITY_FAIL_NONE;
+
+#ifdef CONFIG_SELFTEST
+		failure = adb_reverse_test_identity_failure;
+		adb_reverse_test_identity_failure = ADB_SHELL_IDENTITY_FAIL_NONE;
+#endif
+		r = adb_set_shell_identity_with_failure(worker, failure);
+	}
 	if (!r && !adb_shell_identity_valid(worker))
 		r = EPERM;
 	if (r) {
 		rule->active = false;
 		rule->listener = NULL;
+		rule->shutdown_event = NULL;
 		mutex_unlock(&state->reverse_lock);
 		task_free(worker);
 		file_unref(listener);
+		file_unref(shutdown_event);
 		return r;
 	}
 	rule->worker = worker;
@@ -626,14 +650,12 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 		(void)mutex_lock_uninterruptible(&state->reverse_lock);
 		rule->active = false;
 		rule->worker = NULL;
+		rule->listener = NULL;
+		rule->shutdown_event = NULL;
 		mutex_unlock(&state->reverse_lock);
 		task_free(worker);
 		file_unref(shutdown_event);
 		file_unref(listener);
-		(void)mutex_lock_uninterruptible(&state->reverse_lock);
-		rule->listener = NULL;
-		rule->shutdown_event = NULL;
-		mutex_unlock(&state->reverse_lock);
 	}
 	return r;
 }
@@ -821,6 +843,52 @@ static struct adb_reverse_rule *adb_reverse_test_find(adb_state *state,
 	}
 	mutex_unlock(&state->reverse_lock);
 	return rule;
+}
+
+static struct adb_reverse_rule *adb_reverse_test_slot(adb_state *state,
+						      const char *device)
+{
+	struct adb_reverse_rule *rule = NULL;
+
+	(void)mutex_lock_uninterruptible(&state->reverse_lock);
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
+		struct adb_reverse_rule *candidate = &state->reverse_rules[i];
+
+		if (!strcmp(candidate->device, device)) {
+			rule = candidate;
+			break;
+		}
+	}
+	mutex_unlock(&state->reverse_lock);
+	return rule;
+}
+
+int adb_reverse_test_setup_cleanup(adb_state *state)
+{
+	static const char device[] = "localabstract:adb-setup-cleanup";
+	struct adb_reverse_rule *rule;
+	int r;
+
+	adb_reverse_test_create_failures = 1;
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	rule = adb_reverse_test_slot(state, device);
+	if (r != ENOMEM || !rule || rule->shutdown_event)
+		return EIO;
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
+
+	adb_reverse_test_identity_failure = ADB_SHELL_IDENTITY_FAIL_SETGROUPS;
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	rule = adb_reverse_test_slot(state, device);
+	if (r != EIO || !rule || rule->shutdown_event)
+		return EIO;
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
+	return 0;
 }
 
 int adb_reverse_test_spec_limits(adb_state *state)

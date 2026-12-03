@@ -228,6 +228,7 @@ struct adb_session {
 	char *destination;
 	bool active;
 	bool stopped;
+	bool stopped_by_unroot;
 	bool finished;
 	bool waiting_ack;
 	uint8_t *next_write;
@@ -358,6 +359,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 void adb_protocol_reset(adb_state *state);
 void adb_sessions_stop(adb_state *state);
 bool adb_session_stopped(adb_session *session);
+bool adb_session_stopped_by_unroot(adb_session *session);
 int adb_stream_read(adb_session *session, void *data, size_t capacity,
 		    size_t *used, bool wait);
 int adb_stream_write(adb_session *session, const void *data, size_t length);
@@ -379,12 +381,14 @@ bool adb_worker_join(adb_state *state, task *worker, const char *name);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
 #ifdef CONFIG_SELFTEST
+int adb_protocol_test_unroot_reservation(adb_state *state);
 int adb_forward_test_timeout_cleanup(void);
 int adb_reverse_test_accept_error(adb_state *state);
 int adb_reverse_test_idle_cpu(adb_state *state);
 int adb_reverse_test_idle_wait(adb_state *state);
 int adb_reverse_test_shutdown_event(adb_state *state);
 int adb_reverse_test_spec_limits(adb_state *state);
+int adb_reverse_test_setup_cleanup(adb_state *state);
 #endif
 int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);

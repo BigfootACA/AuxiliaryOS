@@ -21,7 +21,7 @@ static bool check(bool success, const char *description)
 	return success;
 }
 
-static int run_reboot_request(bool stopped)
+static int run_reboot_request(bool stopped, bool root, bool stopped_by_unroot)
 {
 	adb_state *state = zalloc(sizeof(*state));
 	adb_session *session = zalloc(sizeof(*session));
@@ -32,6 +32,8 @@ static int run_reboot_request(bool stopped)
 	state->configured = true;
 	session->state = state;
 	session->stopped = stopped;
+	session->stopped_by_unroot = stopped_by_unroot;
+	session->root = root;
 	session->destination = strdup("reboot:--wtmp-only");
 	if (!session->destination)
 		goto done;
@@ -49,9 +51,13 @@ static int selftest(void)
 	if (cmdline_lookup("adb_reboot_test") < 0)
 		return ENOTSUP;
 	passed = failed = 0;
-	check(!run_reboot_request(true),
-	      "a reboot request survives its ADB session going away");
-	check(!run_reboot_request(false),
+	check(!run_reboot_request(true, false, false),
+	      "an unrooted reboot request survives its ADB session going away");
+	check(!run_reboot_request(true, true, false),
+	      "a root reboot request survives a transport disconnect");
+	check(run_reboot_request(true, true, true) == ESHUTDOWN,
+	      "a root reboot request closes when adb unroot stops its session");
+	check(!run_reboot_request(false, false, false),
 	      "a reboot request still completes with a live ADB session");
 	log_info("ADB reboot self test done: %u passed, %u failed", passed,
 		 failed);
