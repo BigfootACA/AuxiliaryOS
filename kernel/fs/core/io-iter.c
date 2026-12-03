@@ -99,6 +99,7 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		io_pos=&append_pos;
 		appending=true;
 	}
+	if(write&&!fo->ops&&(r=file_drop_privs_locked(fo)))goto done;
 	if(fo->ops){
 		if(write&&fo->ops->write_iter)r=fo->ops->write_iter(fo,iter,io_pos);
 		else if(!write&&fo->ops->read_iter)r=fo->ops->read_iter(fo,iter,io_pos);

@@ -13,6 +13,7 @@
 #include<sys/stat.h>
 #include<sys/statfs.h>
 #include<sys/syscall.h>
+#include<sys/uio.h>
 #include<sys/wait.h>
 #include<sys/xattr.h>
 #include<syscall.h>
@@ -414,6 +415,15 @@ static bool write_setid(int fd){
 	return !close(fo)&&ok;
 }
 
+static bool writev_setid(int fd){
+	char first='x',second='y';
+	struct iovec vec[]={{.iov_base=&first,.iov_len=1},{.iov_base=&second,.iov_len=1}};
+	int fo=openat(fd,"setid",O_WRONLY);
+	if(fo<0)return false;
+	bool ok=writev(fo,vec,2)==2;
+	return !close(fo)&&ok;
+}
+
 static bool truncate_setid(int fd){
 	int fo=openat(fd,"setid",O_WRONLY);
 	if(fo<0)return false;
@@ -441,10 +451,14 @@ static void setid(int fd){
 	if(ready){
 		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,0,write_setid)&&
 			!setid_mode(fd,"setid"),"write clears setuid and non-executable setgid for a nonmember");
+		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,0,writev_setid)&&
+			!setid_mode(fd,"setid"),"writev clears setuid and setgid bits for a nonmember");
 		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,0,truncate_setid)&&
 			!setid_mode(fd,"setid"),"truncate clears setuid and non-executable setgid for a nonmember");
 		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,1U<<CAP_FSETID,write_setid)&&
 			setid_mode(fd,"setid")==06000,"CAP_FSETID preserves set-id bits on write");
+		ktest_check(!fchmodat(fd,"setid",06666,0)&&with_caps(fd,1000,1U<<CAP_FSETID,writev_setid)&&
+			setid_mode(fd,"setid")==06000,"CAP_FSETID preserves set-id bits on tmpfs writev");
 		ktest_check(with_caps(fd,1000,0,chown_setid)&&!setid_mode(fd,"setid"),
 			"chown clears setgid without group membership or CAP_FSETID");
 		ktest_check(with_caps(fd,1000,0,chmod_setid)&&!setid_mode(fd,"setdir")&&

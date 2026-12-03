@@ -11,8 +11,10 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/mount.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
 #include<sys/uio.h>
@@ -584,6 +586,19 @@ static void write_privileges(void){
 		check(fstat(b,&st)==0&&(st.st_mode&07777)==(modes[i]&~06000),
 			"writes clear SUID and SGID for a nonmember");
 	}
+	check(fchmod(b,06666)==0,"prepare FUSE set-id bits for a capable writer");
+	pid_t capable=fork();
+	if(!capable){
+		struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+		struct __user_cap_data_struct caps[2]={
+			{.effective=1U<<CAP_FSETID,.permitted=1U<<CAP_FSETID},{0}};
+		if(prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL)||setgroups(0,NULL)||
+			setresgid(1001,1001,1001)||setresuid(1001,1001,1001)||
+			capset(&header,caps))_exit(1);
+		_exit(write(a,"x",1)==1?0:2);
+	}
+	check(child_ok(capable)&&fstat(b,&st)==0&&(st.st_mode&07777)==06666,
+		"CAP_FSETID preserves set-id bits on a FUSE write");
 	if(a>=0)close(a);
 	if(b>=0)close(b);
 	stop(&p);
