@@ -140,6 +140,7 @@ static int qcom_rot_compose(
 			hw_ready=false;
 		}else if(output_dma>UINT32_MAX){
 			dma_unmap_single(rot->dev,output_dma,output->buffer_size,DMA_TO_DEVICE);
+			output_dma=UINT64_MAX;
 			hw_ready=false;
 		}else{
 			r=qcom_rot_hw_fill(
@@ -205,12 +206,18 @@ static int qcom_rot_compose(
 		if(!hw_ready){
 			area dest={{dest_x,dest_y},{dest_x+width,dest_y+height}};
 			area src={{source_x,source_y},{source_x+width,source_y+height}};
-			if((r=qcom_rot_cpu_copy_rows(
+			r=qcom_rot_cpu_copy_rows(
 				output,&dest,layer->buffer,layer->info.stride,layer->info.format,&src
-			))!=0)return r;
+			);
+			if(r!=0){
+				if(output_dma!=UINT64_MAX)
+					dma_unmap_single(rot->dev,output_dma,output->buffer_size,
+						DMA_TO_DEVICE);
+				return r;
+			}
 		}
 	}
-	if(hw_ready&&output_dma!=UINT64_MAX)
+	if(output_dma!=UINT64_MAX)
 		dma_unmap_single(rot->dev,output_dma,output->buffer_size,DMA_TO_DEVICE);
 	RET(0);
 }
