@@ -468,6 +468,7 @@ static int mdss_supply_case(bool has_supply, bool voltage_controlled, bool provi
 	error = 0;
 out:
 	cleanup = fixture_cleanup(fixture);
+	check(!cleanup, "retire the supply fixture");
 	if (cleanup) {
 		retained = fixture;
 		return cleanup;
@@ -554,6 +555,7 @@ static int mdss_iommu_defer_case(unsigned int mode)
 	error = 0;
 out:
 	cleanup = fixture_cleanup(fixture);
+	check(!cleanup, "retire the IOMMU wait fixture");
 	if (cleanup) {
 		retained = fixture;
 		return cleanup;
@@ -697,6 +699,7 @@ out:
 	if (registered && power_domain_provider_unregister(&fixture->gdsc_provider))
 		error = EIO;
 	cleanup = fixture_cleanup(fixture);
+	check(!cleanup, "retire the failed takeover fixture");
 	if (cleanup) {
 		retained = fixture;
 		return cleanup;
