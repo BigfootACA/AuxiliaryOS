@@ -25,10 +25,42 @@
 #define SCSI_SENSE_KEY_UNIT_ATTENTION 0x06U
 
 #ifdef CONFIG_FULL_SELFTEST
-static unsigned scsi_scan_state_allocations;
+static unsigned int scsi_scan_state_allocations;
+static unsigned int scsi_scan_live_states;
+static unsigned int scsi_scan_live_inquiries;
+static scsi_host *scsi_scan_fail_next_lock_host;
+static scsi_host *scsi_scan_live_host;
 
-unsigned scsi_test_scan_state_allocations(void){
+unsigned int scsi_test_scan_state_allocations(void)
+{
 	return __atomic_load_n(&scsi_scan_state_allocations,__ATOMIC_RELAXED);
+}
+
+static bool scsi_scan_is_test_host(scsi_host *host)
+{
+	return host == __atomic_load_n(&scsi_scan_live_host, __ATOMIC_RELAXED);
+}
+
+unsigned int scsi_test_scan_live_states(scsi_host *host)
+{
+	if (!scsi_scan_is_test_host(host))
+		return 0;
+	return __atomic_load_n(&scsi_scan_live_states, __ATOMIC_RELAXED);
+}
+
+unsigned int scsi_test_scan_live_inquiries(scsi_host *host)
+{
+	if (!scsi_scan_is_test_host(host))
+		return 0;
+	return __atomic_load_n(&scsi_scan_live_inquiries, __ATOMIC_RELAXED);
+}
+
+void scsi_test_fail_next_scan_lock(scsi_host *host)
+{
+	__atomic_store_n(&scsi_scan_live_host, host, __ATOMIC_RELAXED);
+	__atomic_store_n(&scsi_scan_live_states, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&scsi_scan_live_inquiries, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&scsi_scan_fail_next_lock_host, host, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -111,9 +143,33 @@ typedef struct scsi_scan_target_state{
 	int r;
 }scsi_scan_target_state;
 
+static void scsi_scan_free_inquiry(scsi_scan_target_state *state)
+{
+	if (!state->inquiry)
+		return;
+	free(state->inquiry);
+	state->inquiry = NULL;
+#ifdef CONFIG_FULL_SELFTEST
+	if (scsi_scan_is_test_host(state->host))
+		__atomic_sub_fetch(&scsi_scan_live_inquiries, 1, __ATOMIC_RELAXED);
+#endif
+}
+
+static void scsi_scan_free_state(scsi_scan_target_state *state)
+{
+#ifdef CONFIG_FULL_SELFTEST
+	bool tracked = scsi_scan_is_test_host(state->host);
+#endif
+	free(state);
+#ifdef CONFIG_FULL_SELFTEST
+	if (tracked)
+		__atomic_sub_fetch(&scsi_scan_live_states, 1, __ATOMIC_RELAXED);
+#endif
+}
+
 static void scsi_scan_target_done(scsi_scan_target_state*state){
 	mutex_unlock(&state->host->scan_lock);
-	free(state->inquiry);
+	scsi_scan_free_inquiry(state);
 }
 
 static void scsi_scan_target_fail(scsi_scan_target_state*state){
@@ -123,10 +179,19 @@ static void scsi_scan_target_fail(scsi_scan_target_state*state){
 
 static int scsi_scan_target_do(scsi_scan_target_state*state){
 	scsi_device*d;
+#ifdef CONFIG_FULL_SELFTEST
+	scsi_host *fail_host = state->host;
+
+	if (__atomic_compare_exchange_n(&scsi_scan_fail_next_lock_host, &fail_host, NULL,
+					false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		state->r = EINTR;
+	else
+		state->r = mutex_lock(&state->host->scan_lock);
+#else
 	state->r=mutex_lock(&state->host->scan_lock);
+#endif
 	if(state->r){
-		free(state->inquiry);
-		state->inquiry=NULL;
+		scsi_scan_free_inquiry(state);
 		return state->r;
 	}
 	if(!state->host->registered||!state->host->online){state->r=ENODEV;goto done;}
@@ -201,15 +266,24 @@ int scsi_scan_target(scsi_host*h,unsigned target,unsigned lun,scsi_device**out){
 	if(unlikely(!state))RET(ENOMEM);
 #ifdef CONFIG_FULL_SELFTEST
 	__atomic_add_fetch(&scsi_scan_state_allocations,1,__ATOMIC_RELAXED);
+	if (scsi_scan_is_test_host(h))
+		__atomic_add_fetch(&scsi_scan_live_states, 1, __ATOMIC_RELAXED);
 #endif
 	memzero(state,sizeof(*state));
 	state->host=h,state->target=target,state->lun=lun,state->out=out;
 	state->probe.host=h,state->probe.target=target,state->probe.lun=lun;
 	state->probe.online=true;
 	state->inquiry=malloc(36);
-	if(!state->inquiry){free(state);return ENOMEM;}
+#ifdef CONFIG_FULL_SELFTEST
+	if (state->inquiry && scsi_scan_is_test_host(h))
+		__atomic_add_fetch(&scsi_scan_live_inquiries, 1, __ATOMIC_RELAXED);
+#endif
+	if (!state->inquiry) {
+		scsi_scan_free_state(state);
+		RET(ENOMEM);
+	}
 	r=scsi_scan_target_do(state);
-	free(state);
+	scsi_scan_free_state(state);
 	return r;
 }
 

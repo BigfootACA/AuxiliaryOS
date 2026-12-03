@@ -27,6 +27,9 @@ extern void scsi_put_be32(void*value,uint32_t data);
 extern void scsi_put_be64(void*value,uint64_t data);
 #ifdef CONFIG_FULL_SELFTEST
 extern unsigned scsi_test_scan_state_allocations(void);
+unsigned int scsi_test_scan_live_states(scsi_host *host);
+unsigned int scsi_test_scan_live_inquiries(scsi_host *host);
+void scsi_test_fail_next_scan_lock(scsi_host *host);
 #endif
 
 #endif

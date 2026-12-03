@@ -736,6 +736,22 @@ static int scsi_selftest(void){
 	if(!h)goto done;
 	h->max_id=2,h->max_lun=1,h->max_sectors=8;
 	check(scsi_add_host(h,NULL)==0,"register host");
+#ifdef CONFIG_FULL_SELFTEST
+	{
+		scsi_device *scan_out = (scsi_device *)(uintptr_t)1;
+		unsigned int live_states, live_inquiries;
+		int scan_result;
+		bool buffers_released;
+
+		scsi_test_fail_next_scan_lock(h);
+		scan_result = scsi_scan_target(h, 1, 0, &scan_out);
+		live_states = scsi_test_scan_live_states(h);
+		live_inquiries = scsi_test_scan_live_inquiries(h);
+		buffers_released = scan_result == EINTR && !scan_out && !live_states &&
+			!live_inquiries;
+		check(buffers_released, "free scan buffers on lock failure");
+	}
+#endif
 	check(scsi_scan_host(h)==0&&h->device_count==1,"scan one present target");
 	d=scsi_device_lookup(h,0,0),absent=scsi_device_lookup(h,1,0);
 	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS,"read inquiry and capacity");
