@@ -371,7 +371,12 @@ static void test_resize_preview_present_path(void){
 		!client->eink_output->state.pending,
 		"resize preview completion retires its last request before close");
 	wm_resize_preview_close(&state);
+	check_named(!state.resize_preview_window&&!state.resize_preview_visible&&
+		output.live_windows==0,
+		"resize preview closes its fake window before freeing its buffer");
 	window_fake_fini(&output);
+	check_named(!output.pixels&&!output.pixels_size,
+		"resize preview releases its fake buffer before later tests");
 }
 
 static uint32_t wm_mock_action_number(const char*name){

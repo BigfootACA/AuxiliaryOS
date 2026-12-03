@@ -638,10 +638,15 @@ static int window_lifecycle_selftest(void){
 			"a non-owner CompleteBack is rejected without side effects");
 	}
 	f->flushed=(area){{0,0},{0,0}};
+	f->windowdev.eink_capable=true;
 	r=call(second,window_method_present,4);
 	check_named(!r&&f->flushed.s.x==0&&f->flushed.s.y==0&&
 		f->flushed.d.x==16&&f->flushed.d.y==16,
 		"a full Present commits the complete output scene");
+	window_eink_cancel_client(&f->windowdev,second);
+	check_named(!f->windowdev.eink_pending,
+		"the lifecycle fixture cancels its synthetic E-ink Present");
+	f->windowdev.eink_capable=false;
 	if((r=call(second,window_method_accessibility_set,2)))goto out;
 	if((r=window_client_resize(second,8,8,1)))goto out;
 	check(second->staging.memfd&&second->staging.mapping&&second->retired_staging.memfd&&
