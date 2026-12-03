@@ -1408,9 +1408,15 @@ run_case "qcom-scm-dload-default-smp1" 1 yes \
 expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
 	'Qualcomm SCM download mode self test: [1-9][0-9]* passed, 0 failed' \
 	"SCM download mode default policy fixture executes"
-expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
-	'qcom-scm dload probe fixture source=0 requested=1 mode=1' \
-	"SCM default policy reaches a verified full-mode probe"
+if [ "${CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY:-n}" = y ];then
+	expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
+		'qcom-scm dload probe fixture source=0 requested=1 mode=0' \
+		"SCM off-only policy clears the rejected default probe"
+else
+	expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
+		'qcom-scm dload probe fixture source=0 requested=1 mode=1' \
+		"SCM default policy reaches a verified full-mode probe"
+fi
 run_case "qcom-scm-dload-off-smp1" 1 yes \
 	"loglevel=7 qcom_scm.download_mode=0 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
 expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \

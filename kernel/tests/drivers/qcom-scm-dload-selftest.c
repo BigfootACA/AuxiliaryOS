@@ -184,8 +184,21 @@ static bool qcom_scm_dload_tcsr_tests(void){
 	bool success=true;
 	for(unsigned index=0;index<ARRAY_SIZE(modes);index++){
 		uint32_t expected=(old&~QCOM_SCM_DLOAD_MASK)|(modes[index]<<4);
+		int r;
 		qcom_scm_dload_fixture_reset(&fixture,old);
-		if(qcom_scm_set_download_mode_state_with_transport(&scm,modes[index],&fixture.transport,NULL)||
+		r=qcom_scm_set_download_mode_state_with_transport(&scm,modes[index],
+			&fixture.transport,NULL);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+		if(modes[index]){
+			if(r!=EPERM||fixture.count){
+				log_error("off-only TCSR mode %u returned %d with %u calls",
+					modes[index],r,fixture.count);
+				success=false;
+			}
+			continue;
+		}
+#endif
+		if(r||
 			fixture.count!=3U||fixture.tcsr!=expected||
 			fixture.calls[0][0]!=qcom_scm_dload_smc_id(QCOM_SCM_SVC_IO,QCOM_SCM_IO_READ)||
 			fixture.calls[0][1]!=QCOM_SCM_ARGS(1)||fixture.calls[0][2]!=address||
@@ -199,33 +212,63 @@ static bool qcom_scm_dload_tcsr_tests(void){
 	}
 	qcom_scm_dload_fixture_reset(&fixture,old);
 	fixture.write_error=QCOM_SCM_ERROR;
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count)
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
 		&fixture.transport,NULL)!=EIO||fixture.count!=2U)
+#endif
 		success=false;
 	qcom_scm_dload_fixture_reset(&fixture,old);
 	fixture.final_read_error=QCOM_SCM_ERROR;
 	{
 		uint32_t bits=UINT32_MAX;
-		if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
-			&fixture.transport,&bits)!=EIO||fixture.count!=3U||bits!=UINT32_MAX)
+		int r=qcom_scm_set_download_mode_state_with_transport(&scm,
+			QCOM_SCM_DLOAD_FULLDUMP,&fixture.transport,&bits);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+		if(r!=EPERM||fixture.count||bits!=UINT32_MAX)
+#else
+		if(r!=EIO||fixture.count!=3U||bits!=UINT32_MAX)
+#endif
 			success=false;
 	}
 	qcom_scm_dload_fixture_reset(&fixture,old);
 	fixture.write_noop=true;
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count||fixture.tcsr!=old)
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
 		&fixture.transport,NULL)!=EIO||fixture.count!=3U||fixture.tcsr!=old)
+#endif
 		success=false;
 	qcom_scm_dload_fixture_reset(&fixture,old);
 	fixture.read_error=QCOM_SCM_ERROR;
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count)
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_FULLDUMP,
 		&fixture.transport,NULL)!=EIO||fixture.count!=1U)
+#endif
 		success=false;
 	qcom_scm_dload_fixture_reset(&fixture,old);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_BOTHDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count)
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_BOTHDUMP,
 		&fixture.transport,NULL)!=0)
+#endif
 		success=false;
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,4U,&fixture.transport,NULL)!=EINVAL||
+		fixture.count){
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,4U,&fixture.transport,NULL)!=EINVAL||
 		fixture.count!=3U){
+#endif
 		log_error("invalid mode sent IO: count %u",fixture.count);
 		success=false;
 	}
@@ -509,8 +552,9 @@ static bool qcom_scm_dload_guard_tests(void){
 		"off-only setter rejects non-zero mode before SCM IO");
 	qcom_scm_dload_fixture_reset(&fixture,0x8000000fU);
 	qcom_scm_probe_download_mode(&scm,"",&fixture.transport);
-	success&=check(fixture.tcsr==0x8000000fU&&scm.dload_panic_mode==0,
-		"off-only probe leaves an unsafe default unarmed");
+	success&=check(fixture.dload_count==3U&&
+		(fixture.tcsr&QCOM_SCM_DLOAD_MASK)==0&&scm.dload_panic_mode==0,
+		"off-only probe clears rejected default before leaving it unarmed");
 #else
 	success&=check(!qcom_scm_set_download_mode_state_with_transport(&scm,
 		QCOM_SCM_DLOAD_FULLDUMP,&fixture.transport,NULL)&&fixture.count==3U&&
@@ -534,14 +578,26 @@ static bool qcom_scm_dload_cmdline_probe_tests(void){
 	qcom_scm_dload_fixture_reset(&fixture,0x8000000fU);
 	qcom_scm_probe_download_mode(&scm,cmdline_get(),&fixture.transport);
 	if(source==QCOM_SCM_DLOAD_INVALID)expected_mode=QCOM_SCM_DLOAD_NODUMP;
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	success&=check(fixture.dload_count==3U&&
+		(fixture.tcsr&QCOM_SCM_DLOAD_MASK)==0,
+		"off-only primary probe clears rejected non-zero policy");
+#else
 	success&=check(fixture.dload_count == 3U && fixture.tcsr ==
 		((0x8000000fU&~QCOM_SCM_DLOAD_MASK)|(expected_mode<<4)),
 		"primary probe applies the exact command-line policy");
+#endif
 	success&=check(fixture.sdi_count==(expected_mode==QCOM_SCM_DLOAD_NODUMP),
 		"primary probe applies the matching independent SDI policy");
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	success&=check(scm.dload_source==source&&scm.dload_requested==expected_mode&&
+		scm.dload_panic_mode==QCOM_SCM_DLOAD_NODUMP,
+		"off-only primary probe records rejected mode without arming panic");
+#else
 	success&=check(scm.dload_source==source&&scm.dload_requested==expected_mode&&
 		scm.dload_panic_mode==expected_mode,
 		"primary probe records source and verified mode");
+#endif
 	log_debug("qcom-scm dload probe fixture source=%u requested=%u mode=%u tcsr=%#x calls=%u",
 		source,scm.dload_requested,scm.dload_panic_mode,fixture.tcsr,fixture.count);
 	return check(success,"command-line driven primary download mode probe");
@@ -601,6 +657,13 @@ static bool qcom_scm_dload_fallback_tests(void){
 	qcom_scm_dload_fixture fixture={0};
 	bool success=true;
 	qcom_scm_dload_fixture_reset(&fixture,0);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_MINIDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count){
+		log_error("off-only BOOT fallback accepted a non-zero mode");
+		success=false;
+	}
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_MINIDUMP,&fixture.transport,NULL)||
 		fixture.count!=1U||
 		fixture.calls[0][0]!=qcom_scm_dload_smc_id(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE)||
@@ -610,6 +673,7 @@ static bool qcom_scm_dload_fallback_tests(void){
 		log_error("BOOT_SET_DLOAD_MODE used the wrong arguments");
 		success=false;
 	}
+#endif
 	qcom_scm_dload_fixture_reset(&fixture,0);
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_NODUMP,&fixture.transport,NULL)||
 		fixture.count!=1U||fixture.calls[0][2]!=QCOM_SCM_BOOT_SET_DLOAD_MODE||
@@ -631,8 +695,13 @@ static bool qcom_scm_dload_absent_tests(void){
 		success=false;
 	}
 	qcom_scm_dload_fixture_reset(&fixture,0);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_BOTHDUMP,
+		&fixture.transport,NULL)!=EPERM||fixture.count)
+#else
 	if(qcom_scm_set_download_mode_state_with_transport(&scm,QCOM_SCM_DLOAD_BOTHDUMP,
 		&fixture.transport,NULL)!=EOPNOTSUPP||fixture.count)
+#endif
 		success=false;
 	if(qcom_scm_set_download_mode_state_with_transport(NULL,QCOM_SCM_DLOAD_NODUMP,NULL,NULL)!=EINVAL)
 		success=false;
@@ -661,14 +730,25 @@ static bool qcom_scm_dload_notifier_tests(void){
 	scm.dload_panic_mode=QCOM_SCM_DLOAD_MINIDUMP;
 	qcom_scm_dload_fixture_reset(&fixture,0x8000000fU);
 	qcom_scm_panic_state(&scm,&fixture.transport);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+		success&=check(fixture.count==0U&&
+			(fixture.tcsr&QCOM_SCM_DLOAD_MASK)==0,
+			"off-only guard rejects panic reassert without IO");
+#else
 	if(fixture.count!=3U||fixture.tcsr!=0x8000002fU){
 		log_error("panic did not re-assert minidump: count %u tcsr %#x",fixture.count,fixture.tcsr);
 		success=false;
 	}
+#endif
 	qcom_scm_dload_fixture_reset(&fixture,0x8000000fU);
 	fixture.read_error=QCOM_SCM_ERROR;
 	qcom_scm_panic_state(&scm,&fixture.transport);
+#ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+		success&=check(fixture.count==0U,
+			"off-only guard rejects panic read path before IO");
+#else
 	success&=check(fixture.count==1U,"panic reassert reports a failed read");
+#endif
 	{
 		kern_reboot_notify_data data={
 			.mode=REBOOT_REBOOT_WARM,
