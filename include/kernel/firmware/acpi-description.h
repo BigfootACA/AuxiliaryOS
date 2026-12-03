@@ -180,6 +180,7 @@ typedef enum driver_acpi_phase{
 	ACPI_DT_FINGERPRINT, /* Fingerprint uses GPIO and supply paths. */
 	ACPI_DT_SC96231, /* Charger client uses I2C and GPIO paths. */
 	ACPI_DT_KTZ8866, /* Backlight clients use I2C paths. */
+	ACPI_DT_AW99706,
 	ACPI_DT_PMIC_GLINK, /* PMIC clients use completed serial-bus paths. */
 	ACPI_DT_MDSS, /* Display consumes IOMMU and power paths. */
 	ACPI_DT_GPU, /* Combined graphics ownership follows display. */

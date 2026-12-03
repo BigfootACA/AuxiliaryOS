@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		lent@11 {
+			compatible = "i2c-backlight";
+			reg = <0x11>;
+		};
+
+		own@20 {
+			compatible = "ktz,ktz8866";
+			reg = <0x20>;
+		};
+
+		elsewhere@2c {
+			compatible = "i2c-backlight";
+			reg = <0x2c>;
+		};
+
+		none@30 {
+			compatible = "vendor,unknown";
+			reg = <0x30>;
+		};
+	};
+};

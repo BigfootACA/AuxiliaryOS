@@ -20,6 +20,7 @@ driver-acpi-sources := \
 	kernel/drivers/soc/mailbox/qcom-ipcc-acpi.c \
 	kernel/drivers/soc/mailbox/qcom-cpucp-acpi.c \
 	kernel/drivers/interaction/display/backlight/ktz8866-acpi.c \
+	kernel/drivers/interaction/display/backlight/aw99706-acpi.c \
 	kernel/drivers/interaction/input/button/gpio-keys-acpi.c \
 	kernel/drivers/soc/qcom/llcc/acpi.c \
 	kernel/drivers/soc/qcom/smem/acpi.c \
@@ -117,6 +118,7 @@ driver-acpi-$(CONFIG_I2C_QCOM_GENI) += kernel/drivers/connections/i2c/qcom-geni-
 driver-acpi-$(CONFIG_MAILBOX_QCOM) += kernel/drivers/soc/mailbox/qcom-ipcc-acpi.c
 driver-acpi-$(CONFIG_MAILBOX_QCOM) += kernel/drivers/soc/mailbox/qcom-cpucp-acpi.c
 driver-acpi-$(CONFIG_BACKLIGHT_KTZ8866) += kernel/drivers/interaction/display/backlight/ktz8866-acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/interaction/display/backlight/aw99706-acpi.c
 driver-acpi-$(CONFIG_INPUT_BUTTONS) += kernel/drivers/interaction/input/button/gpio-keys-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/llcc/acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi.c

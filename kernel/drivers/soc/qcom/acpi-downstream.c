@@ -17,6 +17,7 @@ typedef struct downstream_alias{
 	const char*property;
 	const char*value;
 	bool absent;
+	uint32_t address;
 	const char*upstream;
 	const char*child;
 }downstream_alias;
@@ -49,6 +50,8 @@ static const downstream_alias aliases[]={
 	{.compatible="novatek,NVT-ts-spi",.property="pinctrl-names",.value="cs_active",.absent=true,
 		.upstream="novatek,nt36532"},
 	{.compatible="ktz,ktz8866",.upstream="kinetic,ktz8866"},
+	{.compatible="i2c-backlight",.address=0x11,.upstream="kinetic,ktz8866"},
+	{.compatible="i2c-backlight",.address=0x76,.upstream="awinic,aw99706"},
 	{.compatible="foursemi,fs16xx",.upstream="foursemi,fs19xx"},
 	{.compatible="sc,sc96231-wireless-charger",.upstream="southchip,sc96231"},
 	{.compatible="sc8541_master",.upstream="southchip,sc8541"},
@@ -207,8 +210,23 @@ static bool lists(const char*list,int length,const char*compatible){
 	return false;
 }
 
+static int bus_address(const void*fdt,int node,uint32_t*address){
+	int length,parent=fdt_parent_offset(fdt,node);
+	const fdt32_t*reg=fdt_getprop(fdt,node,"reg",&length);
+	if(!reg)return -FDT_ERR_NOTFOUND;
+	int sizes=parent>=0?fdt_size_cells(fdt,parent):-1;
+	if(parent<0||fdt_address_cells(fdt,parent)!=1||sizes<0||length!=(int)sizeof(*reg)*(1+sizes))
+		return -FDT_ERR_BADVALUE;
+	*address=fdt32_to_cpu(reg[0]);
+	return 0;
+}
+
 size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int length,const char**upstream,size_t max){
 	size_t count=0;
+	const char*addressed=NULL;
+	bool placed=false;
+	int located=1;
+	uint32_t address=0;
 	for(size_t i=0;i<ARRAY_SIZE(aliases)&&count<max;i++){
 		const downstream_alias*alias=aliases+i;
 		if(!lists(list,length,alias->compatible)||lists(list,length,alias->upstream))continue;
@@ -217,7 +235,18 @@ size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int le
 		if(alias->property&&!alias->value&&(fdt_getprop(fdt,node,alias->property,NULL)==NULL)!=alias->absent)continue;
 		if(alias->child&&!has_child(fdt,node,alias->child))continue;
 		if(!soc_holds(fdt,alias->soc))continue;
+		if(alias->address){
+			if(!addressed)located=bus_address(fdt,node,&address);
+			addressed=alias->compatible;
+			if(located||address!=alias->address)continue;
+			placed=true;
+		}
 		upstream[count++]=alias->upstream;
 	}
+	if(!addressed||placed)return count;
+	const char*name=fdt_get_name(fdt,node,NULL);
+	if(located==-FDT_ERR_NOTFOUND)acpi_dt_warn("%s: %s has no reg; not published",name,addressed);
+	else if(located)acpi_dt_warn("%s: %s reg is not one single-cell address; not published",name,addressed);
+	else acpi_dt_warn("%s: no %s part is known at address 0x%x; not published",name,addressed,(unsigned)address);
 	return count;
 }

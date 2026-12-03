@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	compatible = "qcom,sun-qrd", "qcom,sun";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0 0x17000000 0 0x10000>, <0 0x170a0000 0 0x100000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0 0 0xffffffff>;
+
+		geniqup@8c0000 {
+			compatible = "qcom,qupv3-geni-se";
+			reg = <0x008c0000 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			i2c@888000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x00888000 0x4000>;
+				interrupts = <0 584 4>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				backlight@11 {
+					compatible = "i2c-backlight";
+					reg = <0x11>;
+				};
+
+				backlight@76 {
+					compatible = "i2c-backlight";
+					reg = <0x76>;
+				};
+			};
+		};
+	};
+};

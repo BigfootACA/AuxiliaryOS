@@ -13,6 +13,11 @@ import subprocess
 TOP = Path(__file__).resolve().parents[1]
 TOUCH = TOP / "tests/acpi/qcom-touchscreen.dts"
 TOUCH_NODE = "/soc/geniqup@ac0000/spi@a90000/touchscreen@0"
+BACKLIGHT = TOP / "tests/acpi/qcom-backlight.dts"
+BACKLIGHT_BUS = "/soc/geniqup@8c0000/i2c@888000"
+DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
+DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
+LIBFDT = ("fdt.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
 
 
 def aml_object(lines):
@@ -140,6 +145,88 @@ def touchscreen(source, output):
     return cases.run()
 
 
+def backlight(source, output):
+    cases = Cases(source, output, BACKLIGHT)
+    cases.add("i2c-backlight", None, {"BKLT._HID": "CLFN0006", "BKLA._HID": "CLFN0008"},
+              resources={"BKLT": (r'I2cSerialBusV2 \(0x0011,(?s:.*?)"\\\\_SB_\.I2C\d"',),
+                         "BKLA": (r'I2cSerialBusV2 \(0x0076,(?s:.*?)"\\\\_SB_\.I2C\d"',)})
+
+    def unknown(dtb):
+        fdtput(dtb, "-t", "x", f"{BACKLIGHT_BUS}/backlight@11", "reg", "2c")
+    cases.add("i2c-backlight-unknown-address", unknown, {"BKLT._HID": None, "BKLA._HID": "CLFN0008"},
+              warnings=("no i2c-backlight part is known at address 0x2c",))
+
+    def no_reg(dtb):
+        fdtput(dtb, "-d", f"{BACKLIGHT_BUS}/backlight@11", "reg")
+    cases.add("i2c-backlight-no-reg", no_reg, {"BKLT._HID": None, "BKLA._HID": "CLFN0008"},
+              warnings=("backlight@11: i2c-backlight has no reg",))
+
+    def two_cells(dtb):
+        fdtput(dtb, "-t", "u", BACKLIGHT_BUS, "#address-cells", "2")
+        fdtput(dtb, "-t", "u", f"{BACKLIGHT_BUS}/backlight@11", "reg", "0", "17")
+        fdtput(dtb, "-t", "u", f"{BACKLIGHT_BUS}/backlight@76", "reg", "0", "118")
+    cases.add("i2c-backlight-two-cell-address", two_cells, {"BKLT._HID": None, "BKLA._HID": None},
+              warnings=("backlight@11: i2c-backlight reg is not one single-cell address",
+                        "backlight@76: i2c-backlight reg is not one single-cell address"))
+
+    def two_entries(dtb):
+        fdtput(dtb, "-t", "u", f"{BACKLIGHT_BUS}/backlight@11", "reg", "17", "118")
+    cases.add("i2c-backlight-two-reg-entries", two_entries, {"BKLT._HID": None, "BKLA._HID": "CLFN0008"},
+              warnings=("backlight@11: i2c-backlight reg is not one single-cell address",))
+
+    def second_bus(dtb, compatible="qcom,i2c-geni"):
+        bus = "/soc/geniqup@8c0000/i2c@88c000"
+        fdtput(dtb, "-c", bus, f"{bus}/backlight@76")
+        fdtput(dtb, "-t", "s", bus, "compatible", compatible)
+        fdtput(dtb, "-t", "u", bus, "reg", str(0x88c000), str(0x4000))
+        fdtput(dtb, "-t", "u", bus, "interrupts", "0", "585", "4")
+        fdtput(dtb, "-t", "u", bus, "#address-cells", "1")
+        fdtput(dtb, "-t", "u", bus, "#size-cells", "0")
+        fdtput(dtb, "-t", "s", f"{bus}/backlight@76", "compatible", "i2c-backlight")
+        fdtput(dtb, "-t", "u", f"{bus}/backlight@76", "reg", str(0x76))
+    cases.add("aw99706-second-part", second_bus, {"BKLT._HID": "CLFN0006", "BKLA._HID": "CLFN0008"},
+              resources={"BKLA": (r'I2cSerialBusV2 \(0x0076,(?s:.*?)"\\\\_SB_\.I2C1"',
+                                  r'_STR, Unicode \("/soc/geniqup@8c0000/i2c@88c000/backlight@76"\)')},
+              warnings=("backlight@76 is a second CLFN0008; not published",))
+
+    def first_unpublished(dtb):
+        second_bus(dtb, "vendor,unknown-i2c")
+    cases.add("aw99706-first-bus-unpublished", first_unpublished, {"BKLT._HID": "CLFN0006", "BKLA._HID": "CLFN0008"},
+              resources={"BKLA": (r'I2cSerialBusV2 \(0x0076,(?s:.*?)"\\\\_SB_\.I2C0"',
+                                  r'_STR, Unicode \("/soc/geniqup@8c0000/i2c@888000/backlight@76"\)')},
+              warnings=("backlight@76 has no published I2C bus",))
+    return cases.run()
+
+
+def dispatch(source, output):
+    directory = output / "dispatch"
+    directory.mkdir(parents=True, exist_ok=True)
+    dt = source / "kernel/drivers/base/acpi/dt"
+    fdt = source / "libs/libfdt/upstream/libfdt"
+    drivers = subprocess.check_output(["make", "-s", "-f", source / "kernel/drivers/acpi.mk", "ACPI_DT_HOST=1",
+                                       "acpi-sources"], cwd=source, text=True).split()
+    sources = [DISPATCH, *sorted(p for p in dt.glob("*.c") if p.name not in ("provider.c", "dispatch.c")),
+               *(source / driver for driver in drivers), source / "kernel/firmware/acpi/aml/bytes.c",
+               source / "kernel/firmware/acpi/supply-ready.c", *(fdt / name for name in LIBFDT)]
+    binary = directory / "dispatch-selftest"
+    build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                            "-DACPI_DT_HOST", f"-I{source / 'include'}", f"-I{fdt}", f"-I{dt}", "-o", binary,
+                            *sources], text=True, capture_output=True)
+    (directory / "build.log").write_text(build.stdout + build.stderr)
+    if build.returncode:
+        print(f"FAIL dispatch: build failed, see {directory / 'build.log'}")
+        return 1, 1
+    tree = directory / "dispatch.dtb"
+    subprocess.run(["dtc", "-q", "-o", tree, DISPATCH_TREE], check=True)
+    run = subprocess.run([binary, tree], text=True, capture_output=True)
+    (directory / "run.log").write_text(run.stdout + run.stderr)
+    results = [line for line in run.stdout.splitlines() if line.startswith(("PASS ", "FAIL "))]
+    for line in results:
+        print(f"{line.split(':')[0].replace(' ', ' dispatch-', 1)}{line[line.index(':'):]}")
+    failures = sum(line.startswith("FAIL ") for line in results) + (run.returncode not in (0, 1))
+    return failures, max(len(results), 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -149,7 +236,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (touchscreen,):
+    for group in (dispatch, touchscreen, backlight):
         failed, run = group(source, output)
         failures += failed
         checks += run
