@@ -344,6 +344,7 @@ static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t
 	if(start==SIZE_MAX)start=0;
 	for(size_t i=start;i<count;i++){
 		const display_layer_view*layer=&layers[i];
+		display_layer_geometry geometry;
 		area dest,cover,body=*clip,strip=*clip;
 		bool hidden=false,opaque=compositor_layer_opaque(layer);
 		if(!compositor_layer_dest(output,layer,clip,&dest))continue;
@@ -358,7 +359,9 @@ static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t
 			.width=layer->info.width,.height=layer->info.height,.stride=layer->info.stride,.format=layer->info.format};
 		gfx_bo*bo=layer->bo?:&source[i];
 		if(opaque&&layer->info.state.corner_radius){
-			uint64_t edge=(uint64_t)layer->info.state.y+layer->info.height;
+			uint64_t edge;
+			if(compositor_geometry(layer,&geometry))goto out;
+			edge=(uint64_t)layer->info.state.y+geometry.destination_height;
 			edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
 			body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
 			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,&destination,true,&ops[used]))used++;

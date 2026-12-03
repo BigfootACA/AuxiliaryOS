@@ -441,12 +441,13 @@ static void gfx2d_test_compositor(void){
 	screen_init(&output,actual,sizeof(buffers->actual),8,6,36,FORMAT_BGRA8888);
 	screen_init(&reference,expected,sizeof(buffers->expected),8,6,36,FORMAT_BGRA8888);
 	bool same=true;
+	int r;
 	for(unsigned variant=0;variant<4;variant++){
 		layers[2].info.state.opaque=variant&1;
 		layers[2].info.format=variant&2?FORMAT_BGRA8888:FORMAT_RGBA8888;
 		memset(actual,0xa5,sizeof(buffers->actual));
 		memset(expected,0xa5,sizeof(buffers->expected));
-		int r=display_software_compose(&reference,layers,ARRAY_SIZE(buffers->layers),&dirty);
+		r=display_software_compose(&reference,layers,ARRAY_SIZE(buffers->layers),&dirty);
 		if(!r)r=gfx2d_engine_register(&engine);
 		if(r){same=false;break;}
 		r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
@@ -455,9 +456,38 @@ static void gfx2d_test_compositor(void){
 	}
 	check(same&&state.batches==4&&state.maps==state.unmaps,
 		"gfx2d compositor preserves clips, padding, opacity, corners and format conversion in one batch");
+	memset(source[0],0xa5,sizeof(buffers->source[0]));
+	for(unsigned y=0;y<4;y++)for(unsigned x=0;x<5;x++){
+		uint32_t pixel=y<2?0xff0000ffU:0xff00ff00U;
+		memcpy(source[0]+y*20+x*4,&pixel,sizeof(pixel));
+	}
+	uint32_t transparent=0x000000ffU;
+	memcpy(source[0]+1*20+0*4,&transparent,sizeof(transparent));
+	memcpy(source[0]+1*20+4*4,&transparent,sizeof(transparent));
+	layers[0]=(display_layer_view){.info={.state={
+			.visible=true,.opaque=true,.opacity=255,.x=1,.y=1,.corner_radius=1},
+		.width=5,.height=4,.stride=20,.buffer_size=80,.format=FORMAT_BGRA8888,
+		.geometry={.source_width=5,.source_height=2,
+			.destination_width=5,.destination_height=2}},
+		.buffer=source[0]};
+	memset(actual,0xa5,sizeof(buffers->actual));
+	memset(expected,0xa5,sizeof(buffers->expected));
+	state.calls=state.maps=state.unmaps=state.batches=0;
+	r=display_software_compose(&reference,layers,1,&dirty);
+	if(!r)r=gfx2d_engine_register(&engine);
+	if(!r){
+		r=display_software_compose(&output,layers,1,&dirty);
+		gfx2d_engine_unregister(&engine);
+	}
+	uint32_t corner,outside;
+	memcpy(&corner,actual+2*36+1*4,sizeof(corner));
+	memcpy(&outside,actual+3*36+1*4,sizeof(outside));
+	check(!r&&!memcmp(actual,expected,sizeof(buffers->actual))&&state.batches==1&&
+		corner==0xff000000U&&outside==0xff000000U,
+		"gfx2d compositor confines rounded corners to a cropped destination height");
 	memset(actual,0xa5,sizeof(buffers->actual));
 	state.batch_error=EIO;
-	int r=gfx2d_engine_register(&engine);
+	r=gfx2d_engine_register(&engine);
 	if(!r){
 		r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
 		gfx2d_engine_unregister(&engine);
