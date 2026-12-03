@@ -29,7 +29,12 @@ int display_mode_current(device*dev,size_t*index,display_mode*mode){
 	if(unlikely(!display->registered||display->current_mode>=display->mode_count))r=ENODEV;
 	else{
 		if(index)*index=display->current_mode;
-		if(mode)*mode=display->modes[display->current_mode];
+		if(mode){
+			display_frame_state frame;
+			*mode=display->modes[display->current_mode];
+			if(!display_frame_get(dev,&frame)&&frame.mode_id==mode->id)
+				mode->refresh_millihz=frame.rate_millihz;
+		}
 	}
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
@@ -112,13 +117,11 @@ int display_mode_set(device*dev,size_t index){
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	display->screen.changing=false;
+	if(mode_generation)display_frame_mode_changed(display);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
-	if(mode_generation){
-		display_frame_mode_changed(display);
-		display_endpoint_mode_changed(display,index,mode_generation);
-	}
+	if(mode_generation)display_endpoint_mode_changed(display,index,mode_generation);
 	display_clients_schedule(display);
 	return r;
 }
