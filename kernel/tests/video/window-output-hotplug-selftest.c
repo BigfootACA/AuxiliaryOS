@@ -180,7 +180,8 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 				hotplug_index = windowdev->index;
 				if(hotplug_previous_index!=UINT_MAX&&hotplug_index!=hotplug_previous_index)
 					r=EFAULT;
-				if(!r)r = window_client_create(windowdev, 99, 0, &hotplug_client);
+				if(!r)r = window_client_create(windowdev, 99, 0, 0, 0, 0,
+					AUX_ROLE_NONE, &hotplug_client);
 				if(!r)r=hotplug_call(hotplug_client,window_method_create,true);
 				if(!r)r=hotplug_call(hotplug_client,window_method_manager_claim,false);
 				if(!r&&hotplug_client->staging.buffer)
@@ -290,9 +291,12 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=ENODEV;
 		goto out;
 	}
-	if((r=window_client_create(source,source_bus,0,&source_client))!=0||
-		(r=window_client_create(source,source_bus,0,&source_observer))!=0||
-		(r=window_client_create(target,target_bus,0,&target_client))!=0){
+	if((r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
+		&source_client))!=0||
+		(r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
+		&source_observer))!=0||
+		(r=window_client_create(target,target_bus,0,0,0,0,AUX_ROLE_NONE,
+		&target_client))!=0){
 		log_error("window-output-move: clients r=%d",r);
 		goto out;
 	}

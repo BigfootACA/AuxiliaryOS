@@ -814,7 +814,7 @@ static int window_lifecycle_selftest(void){
 		window_client *revoked=NULL,*racer_ref=NULL,*watcher=NULL;
 		task *revoker=NULL,*racer=NULL;
 
-		r=window_client_create(&f->windowdev,4,1003,&revoked);
+		r=window_client_create(&f->windowdev,4,1003,1003,0,0,AUX_ROLE_NONE,&revoked);
 		if(!r)racer_ref=window_client_find(&f->windowdev,revoked->id,4);
 		if(!r)watcher=window_client_find(&f->windowdev,revoked->id,4);
 		if(!r&&(!racer_ref||!watcher))
