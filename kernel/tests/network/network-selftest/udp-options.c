@@ -67,6 +67,97 @@ static int udp_autoport_test(void){
 	#undef check
 	return failed?EIO:0;
 }
+
+static int udp_released_reuseport_test(void)
+{
+	int failed = 0, one = 1;
+	file *live = NULL, *released = NULL;
+	struct sockaddr_in local = {
+		.sin_family = AF_INET,
+		.sin_port = htons(40126),
+	};
+	socket_address address = { .length = sizeof(local) };
+	socket_buffer option = {
+		.address = (uintn_t)&one,
+		.length = sizeof(one),
+	};
+	inet_packet_info info = { 0 };
+	struct udphdr header = {
+		.dest = htons(40126),
+		.len = htons(sizeof(header)),
+	};
+	#define check(condition, message) NETWORK_SELFTEST_CHECK(failed, condition, message)
+	memcpy(address.data, &local, sizeof(local));
+	check(
+		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0, &live) == 0 &&
+		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0, &released) == 0,
+		"create UDP detached reuseport fixtures"
+	);
+	if (!live || !released)
+		goto out;
+	socket_from_file(live)->creator_uid = 1003;
+	socket_from_file(released)->creator_uid = 1003;
+	check(
+		socket_setsockopt(socket_from_file(live), SOL_SOCKET, SO_REUSEPORT, &option) == 0 &&
+		socket_setsockopt(
+			socket_from_file(released), SOL_SOCKET, SO_REUSEPORT, &option
+		) == 0 &&
+		socket_bind(socket_from_file(live), &address) == 0 &&
+		socket_bind(socket_from_file(released), &address) == 0,
+		"bind same-UID UDP reuseport fixtures"
+	);
+	if (socket_from_file(live)->private && socket_from_file(released)->private) {
+		udp_endpoint *live_endpoint = socket_from_file(live)->private;
+		udp_endpoint *released_endpoint = socket_from_file(released)->private;
+
+		check(
+			live_endpoint->reuse_group &&
+			released_endpoint->reuse_group == live_endpoint->reuse_group,
+			"attach UDP reuseport fixtures to one group before detaching"
+		);
+		socket_from_file(released)->creator_uid = 1004;
+		spinlock_lock(&udp_table_lock);
+		spinlock_lock(&released_endpoint->lock);
+		released_endpoint->owner = NULL;
+		spinlock_unlock(&released_endpoint->lock);
+		spinlock_unlock(&udp_table_lock);
+		inet_address_set_ipv4(&info.source, htonl(0x7f000002U));
+		inet_address_set_ipv4(&info.destination, htonl(0x7f000001U));
+		inet_flow flow = {
+			.local = {
+				.address = info.destination,
+				.port = header.dest,
+			},
+			.remote = {
+				.address = info.source,
+			},
+		};
+		for (unsigned int i = 0; i < UINT16_MAX; i++) {
+			header.source = htons((in_port_t)(41000 + i));
+			flow.remote.port = header.source;
+			if (udp_flow_hash(&flow, info.ifindex) % 2)
+				continue;
+			check(
+				udp_receive(&info, &header, sizeof(header)) == 0,
+				"deliver UDP traffic through the detached reuseport fixture"
+			);
+			break;
+		}
+		spinlock_lock(&released_endpoint->lock);
+		check(
+			released_endpoint->queued_records == 0,
+			"a detached different-UID UDP reuseport member receives no traffic"
+		);
+		spinlock_unlock(&released_endpoint->lock);
+	}
+out:
+	if (released)
+		file_unref(released);
+	if (live)
+		file_unref(live);
+	#undef check
+	return failed ? EIO : 0;
+}
 #endif
 
 int network_selftest_udp_options(void){
@@ -76,6 +167,8 @@ int network_selftest_udp_options(void){
 	int value=0,failed=0;
 #ifdef CONFIG_FULL_SELFTEST
 	if(udp_autoport_test())failed++;
+	if (udp_released_reuseport_test())
+		failed++;
 #endif
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	check(

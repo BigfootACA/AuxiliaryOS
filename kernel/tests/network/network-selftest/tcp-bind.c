@@ -185,8 +185,8 @@ static int tcp_reuseport_identity_test(void){
 					bool conflict=tcp_bind_conflict_locked(candidate,&retired->bind_address,
 						retired->flow.local.port,0,true);
 					spinlock_unlock(&candidate->lock);
-					check(conflict==(different&&states[i]!=TCP_TIME_WAIT),
-						"only TCP TIME_WAIT exempts an owned or orphan endpoint's retained UID");
+					check(conflict == different,
+						"TCP reuse compares retained UIDs in every endpoint state");
 				}
 		spinlock_lock(&retired->lock);
 		retired->state=TCP_CLOSE;
