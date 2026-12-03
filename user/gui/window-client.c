@@ -1928,10 +1928,12 @@ static int gui_window_client_apply_event(
 		client->eink_output->enabled&&client->eink_output->state.pending){
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		if(client->eink_output->pending_owner!=client)return 0;
-		if(event->cookie!=client->eink_output->state.pending_cookie||
-			event->serial!=client->eink_output->state.pending_generation||
-				event->frame!=client->eink_output->state.submitted)return 0;
+		if (client->eink_output->pending_owner != client)
+			return 1;
+		if (event->cookie != client->eink_output->state.pending_cookie ||
+			event->serial != client->eink_output->state.pending_generation ||
+			event->frame != client->eink_output->state.submitted)
+			return 1;
 		else if(event->flags&WINDOW_EVENT_COMMIT_FAILED)
 			gui_window_client_eink_retire_state(client);
 		else if(gui_eink_complete_event(&client->eink_output->policy,
