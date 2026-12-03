@@ -760,7 +760,13 @@ $(O)/user/ktests/gui-activity-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/a
 	@$(call objcopy-applet,gui_activity_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-activity-selftest.o
 
-$(O)/user/ktests/window-manager-selftest.o:  $(O)/user/ktests/obj/user/window-manager/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/window-manager/manager.c.o $(O)/user/ktests/obj/user/window-manager/frame-state.c.o $(O)/user/ktests/obj/user/window-manager/border-input.c.o $(O)/user/ktests/obj/user/window-manager/gesture-input.c.o $(O)/user/ktests/obj/user/window-manager/resize-preview.c.o $(O)/user/ktests/obj/user/window-manager/snapshot.c.o $(O)/user/ktests/obj/user/window-manager/icon-pool.c.o $(O)/user/ktests/obj/user/window-manager/kiosk-policy.c.o
+window-manager-selftest-src := $(addprefix user/window-manager/, \
+	tests/selftest.c manager.c frame-state.c border-input.c gesture-input.c \
+	resize-preview.c snapshot.c icon-pool.c kiosk-policy.c) user/gui/tests/window-fake.c
+window-manager-selftest-objects := $(addprefix $(O)/user/ktests/obj/,$(addsuffix .o,$(window-manager-selftest-src)))
+-include $(window-manager-selftest-objects:.o=.d)
+
+$(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
