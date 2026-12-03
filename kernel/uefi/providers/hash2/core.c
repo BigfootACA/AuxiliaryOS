@@ -5,8 +5,7 @@
 static void destroy_hash2(efi_domain*domain,void*data){
 	efi_hash2_state*state=data;
 	efi_hash2_clear_children(domain,state);
-	efi_status removed=EFI_SUCCESS;
-	if(state->handle)removed=efi_protocol_remove_handle(domain,state->handle);
+	if(state->handle)(void)efi_protocol_remove_handle(domain,state->handle);
 	efi_status backing_free=state->backing?
 		efi_protocol_free_owned_guarded(domain,state->backing,1):EFI_SUCCESS;
 	if(state->stubs){
