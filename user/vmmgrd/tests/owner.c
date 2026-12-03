@@ -745,6 +745,99 @@ out:
 	check(!vmmgr_server_close(&manager), "close deferred Create FD manager");
 }
 
+static void deferred_owner_error_test(int bus)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	struct deferred_answer answer = { 0 };
+	char service[128];
+	int image = -1;
+	uint64_t end;
+	unsigned int lookups = 0;
+	unsigned int prepared_before = prepared;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-eagain/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish manager for repeated owner error test");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	manager.platform.generation = 1;
+	manager.platform.max_vcpus = 1;
+	manager.platform.max_memory_size = 2 * VMMGR_MIB;
+	image = memfd_create("owner-eagain-image", MFD_CLOEXEC);
+	check(image >= 0 && write(image, &(uint32_t){ 0 }, sizeof(uint32_t)) ==
+		      sizeof(uint32_t),
+	      "prepare repeated owner error image descriptor");
+	if (image < 0)
+		goto out;
+	after_prepare = false;
+	pause_initial = false;
+	lookup_outcome = 1;
+	delayed_count = 0;
+	injected = HELD;
+	ipcbus_value *args = create_args(image);
+
+	vmmgr_string(args, "request", "repeated-owner-error");
+	int call = ipcbus_call_method_async(bus, service, "Create", args, 4000,
+					    deferred_answered, &answer);
+	ipcbus_value_free(args);
+	end = millis() + 3500;
+	while (call >= 0 && !answer.done && millis() < end) {
+		ipcbus_poll(bus, 0);
+		ipcbus_poll(manager.bus, 0);
+		vmmgr_runtime_sweep(&manager);
+		if (delayed_count) {
+			answer_lookup(bus);
+			lookups++;
+			if (!answer.done) {
+				int link = -1;
+
+				for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++)
+					if (manager.workers[i].lease)
+						link = manager.workers[i].link;
+				if (link >= 0) {
+					injected = HELD;
+					(void)ipcbus_death_refresh(link);
+				}
+			}
+		}
+	}
+	if (delayed_count) {
+		lookup_outcome = 0;
+		answer_lookup(bus);
+	}
+	check(answer.done && answer.status == -EAGAIN && lookups > 1,
+	      "repeated unknown owner lookups end with a bounded EAGAIN reply");
+	if (answer.done && answer.status == -EAGAIN) {
+		ipcbus_value *retry = create_args(image);
+
+		injected = NONE;
+		lookup_outcome = 0;
+		vmmgr_string(retry, "request", "repeated-owner-error");
+		int result = invoke(bus, service, "Create", retry);
+		uint64_t instance = created;
+
+		check(result == 0 && instance && prepared == prepared_before + 1,
+		      "bounded deferred Create retries after owner recovery");
+		if (instance)
+			(void)vmmgr_destroy(&manager.manager, 0,
+					    manager.manager.epoch, instance);
+		ipcbus_value_free(retry);
+	}
+	if (image >= 0)
+		close(image);
+out:
+	after_prepare = false;
+	pause_initial = false;
+	delayed_count = 0;
+	injected = NONE;
+	check(!vmmgr_server_close(&manager),
+	      "close repeated owner error manager");
+}
+
 int main(void)
 {
 	int bus = ipcbus_create();
@@ -761,6 +854,7 @@ int main(void)
 		goto out;
 	create_tests(bus);
 	deferred_create_fd_test(bus);
+	deferred_owner_error_test(bus);
 out:
 	injected = NONE;
 	ipcbus_destroy(bus);

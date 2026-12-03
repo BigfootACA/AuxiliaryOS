@@ -117,11 +117,17 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 		for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++)
 			if (server->workers[j].lease == op->lease)
 				worker = &server->workers[j];
-		int error = worker ? ipcbus_death_status(worker->link) : ESRCH;
+		bool expired = op->resume_deadline_ns &&
+			       vmmgr_now_ns() >= op->resume_deadline_ns;
+		int error = EAGAIN;
+
+		if (!expired) {
+			error = worker ? ipcbus_death_status(worker->link) : ESRCH;
 #ifdef CONFIG_SELFTEST
-		if (server->test_force_owner_live && worker)
-			error = 0;
+			if (server->test_force_owner_live && worker)
+				error = 0;
 #endif
+		}
 
 		if (error == EINPROGRESS)
 			continue;
@@ -132,27 +138,32 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 		/* A deferred Create must recheck its full setup budget before it
 		 * enters prepare/publish.  The initial admission check cannot
 		 * account for other Creates that resume in the same dispatch. */
-		if (!error)
-			error = operation_fd_headroom(server, VMMGR_CREATE_FD_RESERVE);
-		if (!error && instance) {
-			error = vmmgr_recheck(&server->manager, op->uid,
-					       server->manager.epoch, instance);
+		if (!error && op->resumes >= VMMGR_CREATE_RESUME_LIMIT) {
+			error = EAGAIN;
 		} else if (!error) {
-			struct create_arguments *args = op->arguments;
-			struct vmmgr_caller caller = {
-				.uid = op->uid, .process = op->lease,
-				.connection = op->connection,
-				.initial_userns = true,
-			};
+			op->resumes++;
+			error = operation_fd_headroom(server, VMMGR_CREATE_FD_RESERVE);
+			if (!error && instance) {
+				error = vmmgr_recheck(&server->manager, op->uid,
+						      server->manager.epoch, instance);
+			} else if (!error) {
+				struct create_arguments *args = op->arguments;
+				struct vmmgr_caller caller = {
+					.uid = op->uid, .process = op->lease,
+					.connection = op->connection,
+					.initial_userns = true,
+				};
 
-			args->config.image_fd = op->image;
-			error = vmmgr_create(&server->manager, &caller, &args->config,
-					     &instance);
-			args->config.image_fd = -1;
+				args->config.image_fd = op->image;
+				error = vmmgr_create(&server->manager, &caller,
+						     &args->config, &instance);
+				args->config.image_fd = -1;
+			}
 		}
 		if (error == EAGAIN || error == EINPROGRESS) {
 			op->instance = instance;
-			if (worker && worker->lease == op->lease &&
+			if (!expired && worker &&
+			    worker->lease == op->lease &&
 			    ipcbus_death_status(worker->link) == EINPROGRESS)
 				continue;
 			error = EAGAIN;
@@ -226,6 +237,8 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 			return -EAGAIN;
 		if (operation->error != EAGAIN)
 			return vmmgr_operation_reply(operation, call, true);
+		operation->resumes = 0;
+		operation->resume_deadline_ns = 0;
 		error = 0;
 	}
 	if (error)
@@ -254,6 +267,9 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 		return -error;
 	}
 	operation->waiting = ipcbus_defer(call);
+	if (operation->waiting)
+		operation->resume_deadline_ns = vmmgr_now_ns() +
+					      VMMGR_CREATE_RESUME_TIMEOUT_NS;
 	if (!operation->waiting) {
 		error = retryable_fd_error(errno);
 		vmmgr_operation_finish(operation, operation->instance, error);
@@ -714,6 +730,7 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 					       "Console" };
 	struct vmmgr_server *server = data;
 	struct vmmgr_binding *binding = NULL;
+	unsigned int uid_count = 0;
 	char path[192];
 	int error;
 
@@ -722,10 +739,12 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 	for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
 		if (!server->bindings[i].instance) {
 			binding = &server->bindings[i];
-			break;
+			continue;
 		}
+		if (server->bindings[i].uid == vm->creator.uid)
+			uid_count++;
 	}
-	if (!binding)
+	if (!binding || uid_count >= VMMGR_HISTORY_PER_UID)
 		return ENOSPC;
 	binding->server = server;
 	binding->instance = vm->instance;

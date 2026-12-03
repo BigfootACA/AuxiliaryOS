@@ -118,7 +118,8 @@ int vmmgr_operation_begin(struct vmmgr_server *s, const ipcbus_message *msg,
 			return EALREADY;
 		}
 	}
-	if (!slot || uid_count >= 32 || s->next_operation == INT64_MAX)
+	if (!slot || uid_count >= VMMGR_HISTORY_PER_UID ||
+	    s->next_operation == INT64_MAX)
 		return ENOSPC;
 	*slot = (struct vmmgr_operation){
 		.server = s,
@@ -254,6 +255,9 @@ int vmmgr_poll_timeout(struct vmmgr_server *server)
 
 		if (op->id && op->done && expires < next)
 			next = expires;
+		if (op->waiting && op->resume_deadline_ns &&
+		    op->resume_deadline_ns < next)
+			next = op->resume_deadline_ns;
 		if (binding->destroyed && binding->expires_ns < next)
 			next = binding->expires_ns;
 	}

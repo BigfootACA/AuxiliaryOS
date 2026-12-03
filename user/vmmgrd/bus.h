@@ -16,6 +16,11 @@ struct vmmgr_control {
 
 /* Bounded history retains only Status/Destroy and Status/Cancel handles. */
 #define VMMGR_HISTORY 128
+/* Keep one uid from consuming every retained history slot. */
+#define VMMGR_HISTORY_PER_UID 32
+/* Bound repeated unknown owner results for a deferred Create. */
+#define VMMGR_CREATE_RESUME_LIMIT 8
+#define VMMGR_CREATE_RESUME_TIMEOUT_NS UINT64_C(1000000000)
 /* Keep room for one Create's object publication, worker setup and rollback. */
 #define VMMGR_CREATE_FD_RESERVE 32
 /* Leave room for one terminal operation and group-drain bus/subscription. */
@@ -28,7 +33,8 @@ struct vmmgr_operation {
 	size_t arguments_size;
 	char request[65], method[16], vm[192];
 	int status, cancel, error, image;
-	uint64_t lease;
+	uint64_t lease, resume_deadline_ns;
+	unsigned int resumes;
 	ipcbus_call *waiting;
 	bool done;
 };

@@ -352,6 +352,85 @@ static void publication_failure(const struct vmmgr_caller *who,
 		ipcbus_close(collision);
 }
 
+static unsigned int retained_bindings(struct vmmgr_server *server, uid_t uid)
+{
+	unsigned int count = 0;
+
+	for (unsigned int i = 0; i < VMMGR_HISTORY; i++)
+		if (server->bindings[i].instance &&
+		    server->bindings[i].uid == uid &&
+		    server->bindings[i].destroyed)
+			count++;
+	return count;
+}
+
+static void binding_uid_cap(void)
+{
+	static struct vmmgr_server bounded;
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = live,
+		.prepare = prepare, .release = release, .data = &bounded,
+	};
+	struct vmmgr_caller owner = {
+		.uid = 1001, .process = 7001, .connection = 7002,
+		.initial_userns = true,
+	};
+	struct vmmgr_caller other = {
+		.uid = 1002, .process = 7003, .connection = 7004,
+		.initial_userns = true,
+	};
+	struct vmmgr_request req = {
+		.name = "retained", .ram = 2 * VMMGR_MIB,
+		.memory = 68 * VMMGR_MIB, .cpus = 1,
+		.pids = 32, .quota_us = 100000,
+	};
+	unsigned int before = resources;
+	char service[128];
+	uint64_t instance = 0;
+	bool filled = true;
+
+	snprintf(service, sizeof(service), "%s/bindings/%d", server.path, getpid());
+	check(!vmmgr_server_open(&bounded, service, &hooks),
+	      "publish manager for retained binding cap test");
+	if (bounded.bus < 0)
+		return;
+	bounded.runtime = true;
+	bounded.manager.allowed[1] = owner.uid;
+	bounded.manager.allowed[2] = other.uid;
+	bounded.manager.allowed_count = 3;
+	for (unsigned int i = 0; i < VMMGR_HISTORY_PER_UID; i++) {
+		int error = vmmgr_create(&bounded.manager, &owner, &req, &instance);
+
+		if (!error)
+			error = vmmgr_destroy(&bounded.manager, owner.uid,
+					      bounded.manager.epoch, instance);
+		if (error || !instance) {
+			filled = false;
+			break;
+		}
+	}
+	check(filled && retained_bindings(&bounded, owner.uid) ==
+		      VMMGR_HISTORY_PER_UID && resources == before,
+	      "fill one uid's retained binding budget");
+	instance = 0;
+	int error = vmmgr_create(&bounded.manager, &owner, &req, &instance);
+
+	check(error == ENOSPC && !instance && resources == before,
+	      "one uid cannot exceed its retained binding budget");
+	if (!error && instance)
+		(void)vmmgr_destroy(&bounded.manager, owner.uid,
+				    bounded.manager.epoch, instance);
+	instance = 0;
+	error = vmmgr_create(&bounded.manager, &other, &req, &instance);
+	check(!error && instance && retained_bindings(&bounded, other.uid) == 0,
+	      "a full uid binding history does not block another uid");
+	if (!error && instance)
+		(void)vmmgr_destroy(&bounded.manager, other.uid,
+				    bounded.manager.epoch, instance);
+	check(!vmmgr_server_close(&bounded),
+	      "close retained binding cap manager");
+}
+
 int main(void)
 {
 	struct vmmgr_hooks hooks = {
@@ -408,6 +487,7 @@ int main(void)
 	run_client(0, instance);
 	check(!vmmgr_revoke(&server.manager, who.process, 0) && !resources,
 	      "common teardown drops private objects and fake resources");
+	binding_uid_cap();
 	publication_failure(&who, &req);
 	static char *const tests[] = {
 		"/bin/ipcbus-death-selftest", "/bin/vmmgrd-owner-selftest",
