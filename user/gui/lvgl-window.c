@@ -1842,8 +1842,11 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 	int r;
 	if(!window||!window->alive||!window->ui_monitor)return 0;
 	if(window->ui_probe_resync||window->client.ui_probe_changed){
-		aux_lv_pointer_cancel(window,window->pointer_pressed);
-		aux_lv_keyboard_reset(window);
+		/* A probe notification only reports the probe; lost input cancels holds. */
+		if(window->ui_probe_resync){
+			aux_lv_pointer_cancel(window,window->pointer_pressed);
+			aux_lv_keyboard_reset(window);
+		}
 		if((r=gui_window_client_ui_probe(&window->client,&probe))<0){
 			if(errno==ENOTSUP||errno==EACCES)return 0;
 			return -1;

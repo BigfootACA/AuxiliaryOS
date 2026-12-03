@@ -233,6 +233,23 @@ int main(void){
 		named_check(!pressed,
 			"the LVGL loop releases a held pointer after real LOST resync");
 	}
+	button_clicks=0;
+	check(gui_window_client_manager_focus(&manager,id,true,300)==0,
+		"the production ANR test refocuses its input for a held key");
+	check(gui_window_client_manager_inject_key(
+		&manager,id,KEY_ENTER,true,301
+	)==0&&dispatch_window(window)==0,
+		"the production ANR test holds Enter while its probe is published");
+	pump_bus(256);
+	check(aux_lv_window_client(window)->ui_probe_changed,
+		"the real IPCBUS subscription reports the normal probe publication");
+	check(aux_lv_window_checkpoint(window)==0,
+		"the LVGL loop checkpoints an ordinary probe publication");
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,302)==0&&
+		dispatch_window(window)==0,
+		"the production ANR test releases Enter after the checkpoint");
+	check(button_clicks==1,
+		"an ordinary probe publication does not cancel a held key");
 	puts("anr-ui-progress: production probe checkpoint passed");
 
 out:
