@@ -283,11 +283,16 @@ Android provably owns, found at the jump:
   - On a 15.5 GiB tablet: /memory held 11.5 GiB in 600 runs, the list
     1.26 GiB in 20771 parts, and AuxOS got 12.5 GiB. That took 616 ranges
     (AuxOS now allows 2048) and 55 MiB of descriptors.
-- Turn Wi-Fi off in Android before the jump (`svc wifi disable`). Its
-  firmware keeps receiving into RX buffers the driver has freed by then, so
-  the scan hands them over as free pages. A fill test in AuxOS found LAN
-  broadcast packets in its files, with 2 MiB and 64 KiB blocks alike;
-  with Wi-Fi off, 10.5 GiB read back intact (2026-12-04).
+- PCI DMA stops at the shutdown, as on a kexec. `pci_device_shutdown()`
+  clears bus mastering only under `kexec_in_progress`, which a GKI without
+  kexec never sets. So a PCIe WLAN card kept writing received packets into
+  RX buffers its driver had freed, and the scan handed them over as free
+  pages.
+  - A fill test in AuxOS found LAN broadcast packets in its files, with
+    2 MiB and 64 KiB blocks alike.
+  - The module wraps the PCI bus's shutdown to clear bus mastering after
+    each driver's own shutdown, as `pci_device_shutdown()` does on a kexec.
+    With Wi-Fi on, 11.5 GiB then read back intact (2026-12-04).
 
 ## 4. The jump
 

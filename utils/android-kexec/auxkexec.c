@@ -28,6 +28,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/page-isolation.h>
 #include <linux/pagemap.h>
+#include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
@@ -1310,6 +1311,36 @@ static void drop_shutdown_hooks(void)
 	kfree(list);
 }
 
+#ifdef CONFIG_PCI
+static void (*pci_shutdown_orig)(struct device *dev);
+
+/*
+ * pci_device_shutdown() stops a device's DMA only when kexec_in_progress,
+ * which a kernel without kexec never sets: a PCIe WLAN card kept writing
+ * received packets into freed pages after the jump. Do what it does on a
+ * kexec, after each driver's own shutdown and before its bridge's.
+ */
+static void auxkexec_pci_shutdown(struct device *dev)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+
+	pci_shutdown_orig(dev);
+	if (pdev->current_state <= PCI_D3hot)
+		pci_clear_master(pdev);
+}
+
+static void stop_pci_dma_at_shutdown(void)
+{
+	pci_shutdown_orig = pci_bus_type.shutdown;
+	if (pci_shutdown_orig)
+		pci_bus_type.shutdown = auxkexec_pci_shutdown;
+}
+#else
+static void stop_pci_dma_at_shutdown(void)
+{
+}
+#endif
+
 static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
@@ -1324,6 +1355,7 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	}
 	pr_emerg("auxkexec: shutting Android down\n");
 	drop_shutdown_hooks();
+	stop_pci_dma_at_shutdown();
 	/*
 	 * kernel_kexec()'s order. Reboot notifiers run first thing in
 	 * kernel_restart_prepare(), the last of them being this one: do the
