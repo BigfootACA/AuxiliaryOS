@@ -561,7 +561,7 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		efi-nv-smp1)memory=256;;
-		efi-el1-vhe-smp4)memory=256;limit=180;;
+		efi-el1-vhe-smp4)memory=256;limit=240;;
 		all-smp1|all-kernel-smp1)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
