@@ -121,7 +121,23 @@ def main():
         guest.__init__(args.build.resolve(), args.output.resolve(),
                        qemu_args=qemu_args,
                        initrd="test-initramfs.cpio",
-                       cmdline="loglevel=7 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
+                       cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
+        if args.multi_output:
+            # Exercise client revoke before desktop-session subscribes to outputs.
+            before_hotplug = output_snapshot(guest)
+            guest.call("/test/window-output", "Add")
+            added = output_snapshot(guest)
+            assert len(added) == len(before_hotplug) + 1, added
+            guest.call("/test/window-output", "Remove")
+            assert output_snapshot(guest) == before_hotplug
+            hotplug_log = guest.command(
+                "logctl -j -t window-output-hotplug-test")
+            assert "stale Present and input rejected" in hotplug_log, hotplug_log
+            guest.call("/test/window-output", "Add")
+            readded = output_snapshot(guest)
+            assert len(readded) == len(before_hotplug) + 1, readded
+            guest.call("/test/window-output", "Remove")
+            assert readded[-1]["connectorKey"] == "hotplug:test", readded
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
         failures = []
@@ -199,20 +215,6 @@ def main():
                     pass
             assert len(host_heads) >= 2, host_heads
             assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
-            before_hotplug = output_snapshot(guest)
-            guest.call("/test/window-output", "Add")
-            added = output_snapshot(guest)
-            assert len(added) == len(before_hotplug) + 1, added
-            guest.call("/test/window-output", "Remove")
-            assert output_snapshot(guest) == before_hotplug
-            hotplug_log = guest.command(
-                "logctl -j -t window-output-hotplug-test")
-            assert "stale Present and input rejected" in hotplug_log, hotplug_log
-            guest.call("/test/window-output", "Add")
-            readded = output_snapshot(guest)
-            assert len(readded) == len(before_hotplug) + 1, readded
-            guest.call("/test/window-output", "Remove")
-            assert readded[-1]["connectorKey"] == "hotplug:test", readded
             if failures:
                 raise AssertionError("; ".join(failures))
             print(f"PASS: QEMU has {len(initial)} active independent heads, two WMs, "

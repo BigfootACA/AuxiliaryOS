@@ -246,14 +246,14 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	if(!present_result||hotplug_event_count(stale)!=event_count){
 		log_error("window-output-hotplug: stale client was not revoked");
 		r=EFAULT;
-	} else log_debug("window-output-hotplug: stale Present and input rejected (input-status=%d)",
+	} else log_info("window-output-hotplug: stale Present and input rejected (input-status=%d)",
 		input_result);
 	window_client_put(stale);
 	hotplug_client=NULL;
 	if (window_device_find(&hotplug_device))
 		r = EFAULT;
 	hotplug_previous_index=hotplug_index;
-	log_debug("window-output-hotplug: revoke stale client and index reuse passed");
+	log_info("window-output-hotplug: revoke stale client and index reuse passed");
 	free(hotplug_pixels);
 	hotplug_pixels = NULL;
 out:
@@ -266,7 +266,7 @@ static void window_output_move_report(
 	uint32_t source_window_id,uint32_t target_window_id,
 	bool source_revoked,uint64_t source_events,uint64_t target_events
 ){
-	log_debug("window-output-move: moved source=%u target=%u window=%u/%u revoked=%u source-events=%llu target-events=%llu",
+	log_info("window-output-move: moved source=%u target=%u window=%u/%u revoked=%u source-events=%llu target-events=%llu",
 		source->index,target->index,source_window_id,target_window_id,
 		source_revoked?1U:0U,(unsigned long long)source_events,
 		(unsigned long long)target_events);
