@@ -428,11 +428,11 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 	size_t size;
 	int r;
 	if(unlikely(!fs||!root||!description||!length))RET(EINVAL);
-	/* A mount-point lookup can provide a fresh root object on every walk. */
+	/* Cross-mount lookups supply a fresh root file object. */
 	if(fs->userdata&&fs->source){
 		state=fs->userdata;
-		root->userdata=state->root,root->type=FILE_FOLDER;
-		root->mode=state->root->mode,root->ino=state->root->ino;
+		root->userdata=state->root;root->type=FILE_FOLDER;
+		root->mode=state->root->mode;root->ino=state->root->ino;
 		return 0;
 	}
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
