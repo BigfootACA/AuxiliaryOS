@@ -25,8 +25,8 @@ def validate(log, debug_enabled):
     lines = [TIMESTAMP.sub("", line) for line in log.splitlines()]
     blocks = warning_blocks(lines)
     sources = {
-        "atomic_sleep_selftest_run": 0,
         "atomic_sleep_mutex_probe": 0,
+        "atomic_sleep_selftest_run": 0,
         "test_user_fault_sleep_context": 0,
     }
 
@@ -81,21 +81,22 @@ def self_test():
                 f"EMERG:   #0 0xffff000001000000 kernel+0x100000 {symbol}+0x10\n")
 
     atomic = (block("atomic_sleep_selftest_run") * 3 +
-              block("atomic_sleep_mutex_probe") +
+              "ALERT: " + WARNING + "\nEMERG: Stack backtrace:\n"
+              "EMERG:   #0 0xffff000001000000 kernel+0x100000 mutex_lock_uninterruptible+0x10\n"
+              "EMERG:   #1 0xffff000001000000 kernel+0x100000 atomic_sleep_mutex_probe+0x10\n"
+              "EMERG:   #2 0xffff000001000000 kernel+0x100000 atomic_sleep_selftest_run+0x10\n"
               "atomic sleep self test done: 8 passed, 0 failed\n")
     fault = (block("test_user_fault_sleep_context") +
              "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n")
     good = atomic + fault
-    disabled = good
-    for symbol in ("atomic_sleep_selftest_run", "atomic_sleep_mutex_probe",
-                   "test_user_fault_sleep_context"):
-        disabled = disabled.replace(block(symbol), "")
+    disabled = ("atomic sleep self test done: 8 passed, 0 failed\n"
+                "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n")
     cases = [
         (validate(good, True) == 5, "explicit negative controls pass"),
         (validate("", True) == 0, "a selected group need not run negative controls"),
         (validate("INFO: EFI network self test done: 82 passed, 0 failed\n", True) == 0,
          "a quiet EFI network group passes"),
-        (validate(atomic, True) == 4, "atomic controls can run alone"),
+        (validate(atomic, True) == 4, "mutex probe is counted separately from its caller"),
         (validate(fault, True) == 1, "fault controls can run alone"),
         (validate(disabled, False) == 0, "disabled controls require no warnings"),
         (validate(good, False) is None, "disabled controls reject warnings"),
