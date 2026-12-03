@@ -981,10 +981,13 @@ static void window_client_finish_close(window_client*client,bool released,
 	/* A request may be asleep in Gfx2D Wait(-1); wake it before draining users. */
 	window_gfx2d_cancel(client);
 	(void)cancel_work_sync(&client->event_work);
+	/* Let competing close paths drop any references they own. */
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 	while(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE)>owned_users){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
+	(void)mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock);
 	/* Requests hold a client reference while they use the accessibility tree. */
 	window_device_accessibility_destroy(client,true);
 	if((r=mutex_lock_uninterruptible(&client->control_lock))==0){

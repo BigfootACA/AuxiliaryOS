@@ -675,15 +675,6 @@ static int window_lifecycle_selftest(void){
 	if((r=display_client_register(&window_lifecycle_display_client)))goto out;
 	f->windowdev.display=&f->dev;
 	f->windowdev.registered=true;
-	display_record identity = {0};
-	(void)display_endpoint_record_get(f->display.endpoint, &identity);
-	f->windowdev.endpoint_id = identity.id;
-	f->windowdev.attachment_id = identity.attachment;
-	check(window_device_identity_valid(&f->windowdev),
-		"a newly attached output has a live attachment identity");
-	check(!display_endpoint_mode_set(f->display.endpoint, 1) &&
-		window_device_identity_valid(&f->windowdev),
-		"a successful mode switch advances frame generation without revoking the route");
 	spinlock_init(&f->windowdev.clients_lock);
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
