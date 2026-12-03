@@ -384,35 +384,37 @@ static void evdev_test_irq_safe_locks(void){
 }
 
 static void evdev_test_ioctl_capabilities(void){
-	evdev_device device={0};
-	evdev_client client={0};
-	input_dev*input;
-	file fo={0};
-	input=malloc(sizeof(*input));
-	if(unlikely(!input)){
+	evdev_device*device=zalloc(sizeof(*device));
+	evdev_client*client=zalloc(sizeof(*client));
+	input_dev*input=zalloc(sizeof(*input));
+	file*fo=zalloc(sizeof(*fo));
+	if(unlikely(!device||!client||!input||!fo)){
 		evdev_test_check(false,"allocate the evdev ioctl capability test device");
-		return;
+		goto out;
 	}
-	memzero(input,sizeof(*input));
 	spinlock_init(&input->event_lock);
-	spinlock_init(&device.lock);
-	device.input=input;
-	client.device=&device;
-	fo.private=&client;
+	spinlock_init(&device->lock);
+	device->input=input;
+	client->device=device;
+	fo->private=client;
 	evdev_test_check(
-		evdev_ioctl(&fo,EVIOCGBIT(EV_REP,0),0,NULL,NULL)==EINVAL,
+		evdev_ioctl(fo,EVIOCGBIT(EV_REP,0),0,NULL,NULL)==EINVAL,
 		"reject EVIOCGBIT for the Linux-unsupported EV_REP code bitmap"
 	);
 	evdev_test_check(
-		evdev_ioctl(&fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EINVAL,
+		evdev_ioctl(fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EINVAL,
 		"reject absolute-axis ioctls on a device without EV_ABS"
 	);
 	input->evbit[EV_ABS/64U]|=BIT(EV_ABS%64U);
 	evdev_test_check(
-		evdev_ioctl(&fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EFAULT,
+		evdev_ioctl(fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EFAULT,
 		"recognize absolute-axis ioctls once the device advertises EV_ABS"
 	);
+	out:
 	free(input);
+	free(fo);
+	free(client);
+	free(device);
 }
 
 typedef struct evdev_inject_handler_state{
