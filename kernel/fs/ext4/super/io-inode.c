@@ -131,6 +131,12 @@ int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node){
 	memzero(node,sizeof(*node));
 	node->sb=sb,node->ino=ino;
 	node->mode=ext_get_le16(raw);
+	node->uid=ext_get_le16(raw+2);
+	node->gid=ext_get_le16(raw+24);
+	if(sb->inode_size>=128){
+		node->uid|=(uid_t)ext_get_le16(raw+120)<<16;
+		node->gid|=(gid_t)ext_get_le16(raw+122)<<16;
+	}
 	node->size=ext_get_le32(raw+4);
 	if(S_ISREG(node->mode))node->size|=(uint64_t)ext_get_le32(raw+108)<<32;
 	node->map_blocks=(node->size+sb->block_size-1)/sb->block_size;
@@ -166,11 +172,19 @@ int ext_inode_sync(ext_node*node){
 	int r;
 	if(unlikely(!sb||!node->ino))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
+	if(sb->inode_size<128&&(node->uid>UINT16_MAX||node->gid>UINT16_MAX))
+		RET(EOVERFLOW);
 	if(unlikely((r=ext_inode_location(sb,node->ino,&off,NULL,NULL))!=0))RET(r);
 	if(unlikely(!(raw=malloc(sb->inode_size))))RET(ENOMEM);
 	r=ext_raw_read(sb,off,raw,sb->inode_size);
 	if(r)goto out;
 	ext_put_le16(raw,node->mode);
+	ext_put_le16(raw+2,(uint16_t)node->uid);
+	ext_put_le16(raw+24,(uint16_t)node->gid);
+	if(sb->inode_size>=128){
+		ext_put_le16(raw+120,(uint16_t)(node->uid>>16));
+		ext_put_le16(raw+122,(uint16_t)(node->gid>>16));
+	}
 	ext_put_le32(raw+4,(uint32_t)node->size);
 	ext_put_le16(raw+26,node->links);
 	blocks=node->sectors;
@@ -294,7 +308,11 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 				r=ENOMEM;
 				goto rollback_bit;
 			}
-			n->sb=sb,n->ino=ino,n->refs=1,n->mode=mode;
+				n->sb=sb,n->ino=ino,n->refs=1,n->mode=mode;
+				if(task_current()){
+					n->uid=task_current()->euid;
+					n->gid=task_current()->egid;
+				}
 			n->links=S_ISDIR(mode)?2:1,n->parent_ino=parent;
 			if(name)strlcpy(n->name,name,sizeof(n->name));
 			if(sb->has_extents){

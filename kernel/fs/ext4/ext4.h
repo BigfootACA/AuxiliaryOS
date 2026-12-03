@@ -122,6 +122,8 @@ struct ext_node{
 	ext_node*next;
 	ext_super*sb;
 	uint32_t ino;
+	uid_t uid;
+	gid_t gid;
 	unsigned refs;
 	bool unlinked;
 	uint16_t mode;
@@ -333,6 +335,8 @@ extern int ext_file_get_size(file*fo,size_t*size);
 extern int ext_file_get_metadata(file*fo,file_metadata*metadata);
 extern int ext_file_check_metadata(file*fo,const file_metadata*metadata);
 extern int ext_file_set_metadata(file*fo,const file_metadata*metadata);
+extern int ext_file_get_perm(file*fo,file_perm*perm);
+extern int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_get_label(filesystem*fs,char*label,size_t capacity);
 extern int ext_set_label(filesystem*fs,const char*label);
 extern void ext_inode_initialize_times(ext_super*sb,uint8_t*raw);

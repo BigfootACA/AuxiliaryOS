@@ -336,6 +336,8 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_get_metadata=ext_file_get_metadata, \
 	.fs_check_metadata=ext_file_check_metadata, \
 	.fs_set_metadata=ext_file_set_metadata, \
+	.fs_get_perm=ext_file_get_perm, \
+	.fs_set_perm=ext_file_set_perm, \
 	.fs_get_label=ext_get_label, \
 	.fs_set_label=ext_set_label, \
 	.fs_getxattr=_getxattr, \

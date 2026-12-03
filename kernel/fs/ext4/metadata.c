@@ -476,6 +476,62 @@ out:
 	return r;
 }
 
+int ext_file_get_perm(file*fo,file_perm*perm)
+{
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	if(!node||!sb||!perm)RET(EINVAL);
+	mutex_lock(&sb->lock);
+	perm->uid=node->uid;
+	perm->gid=node->gid;
+	perm->mode=node->mode&07777;
+	perm->owned=true;
+	perm->acl=NULL;
+	mutex_unlock(&sb->lock);
+	return 0;
+}
+
+int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm)
+{
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	uid_t uid;
+	gid_t gid;
+	uid_t old_uid;
+	gid_t old_gid;
+	mode_t mode;
+	mode_t old_mode;
+	int r;
+	if(!node||!sb||!perm)RET(EINVAL);
+	if(what&FILE_PERM_ACL)RET(ENOTSUP);
+	mutex_lock(&sb->lock);
+	if(sb->read_only){
+		mutex_unlock(&sb->lock);
+		RET(EROFS);
+	}
+	old_uid=uid=node->uid;
+	old_gid=gid=node->gid;
+	old_mode=mode=node->mode;
+	if(what&FILE_PERM_OWNER)uid=perm->uid;
+	if(what&FILE_PERM_GROUP)gid=perm->gid;
+	if(what&FILE_PERM_MODE)mode=(mode&S_IFMT)|(perm->mode&07777);
+	if(sb->inode_size<128&&(uid>UINT16_MAX||gid>UINT16_MAX)){
+		mutex_unlock(&sb->lock);
+		RET(EOVERFLOW);
+	}
+	node->uid=uid;
+	node->gid=gid;
+	node->mode=mode;
+	r=ext_inode_sync(node);
+	if(r){
+		node->uid=old_uid;
+		node->gid=old_gid;
+		node->mode=old_mode;
+	}else fo->mode=mode&07777;
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
 int ext_get_label(filesystem*fs,char*label,size_t capacity){
 	ext_super*sb=fs?fs->userdata:NULL;
 	size_t length;

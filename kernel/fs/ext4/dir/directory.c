@@ -85,8 +85,9 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 	blocks=(dir->size+sb->block_size-1)/sb->block_size;
 	for(logical=0;logical<blocks;logical++){
 		if(unlikely((r=dir_block(dir,logical,raw,&physical))!=0))goto done;
-		for(offset=0;offset<sb->block_size;offset+=loc.rec_len){
+		for(offset=0;offset<sb->block_size;){
 			if(unlikely((r=dir_entry_parse(dir,raw,logical,offset,&loc))!=0))goto done;
+			offset+=loc.rec_len;
 			if(!loc.ino)continue;
 			/* A metadata-csum tail is not a visible directory entry. */
 			if(loc.file_type==0xde&&loc.name_len==0)continue;
