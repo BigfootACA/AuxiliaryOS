@@ -598,7 +598,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerRelease"))return 0;
-	if(!strcmp(method,"ManagerWindow")){
+	if (!wm_test_window_fixture &&
+		!strcmp(method, "ManagerWindow")) {
 		uint32_t id=(uint32_t)wm_mock_number(args,"id");
 		bool visible,focused,manager;
 		if(!mock->windows_valid||
