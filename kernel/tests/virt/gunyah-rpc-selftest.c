@@ -5,6 +5,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/task-api.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -727,11 +728,13 @@ typedef struct teardown_race_test{
 	completion done;
 	bool early;
 	bool shutdown_seen;
+	task*worker;
 }teardown_race_test;
 
 static int teardown_race_worker(void*data){
 	teardown_race_test*test=data;
 	gh_host*host=gh_host_get(VIRT_ENGINE_AUTO);
+	if(host)test->early=true;
 	if(host)gh_host_put(host);
 	complete(&test->done);
 	return 0;
@@ -748,8 +751,7 @@ static void teardown_race_shutdown(mbox_chan*chan){
 		return;
 	}
 	if(wait_for_completion_timeout(&test->done,20)!=ETIMEDOUT)test->early=true;
-	int code;
-	task_join(worker,&code);
+	test->worker=worker;
 }
 
 static void teardown_race(void){
@@ -768,8 +770,16 @@ static void teardown_race(void){
 	mbox_chan*tx=mbox_request_channel_by_spec(&tx_client,&tx_spec);
 	mbox_chan*rx=mbox_request_channel_by_spec(&rx_client,&rx_spec);
 	check(tx&&rx,"acquire channels for RM teardown race");
-	if(tx&&rx)check(!gh_rm_probe_test_teardown_race(tx,rx)&&!test.early,
-		"RM teardown keeps host getters out while IRQ and mailbox resources are freed");
+	if(tx&&rx){
+		int result=gh_rm_probe_test_teardown_race(tx,rx);
+		check(!result&&!test.early,
+			"RM teardown keeps host getters out while IRQ and mailbox resources are freed");
+		if(test.worker){
+			int code;
+			check(!wait_for_completion_timeout(&test.done,20)&&!task_join(test.worker,&code)&&!code,
+				"RM host getter completes after teardown releases the primary lock");
+		}
+	}
 	if(tx)mbox_free_channel(tx);
 	if(rx)mbox_free_channel(rx);
 	check(!mbox_controller_unregister(&controller),"remove teardown race mailbox fixture");

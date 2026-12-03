@@ -425,13 +425,17 @@ static int probe_fail(gh_device*dev,int result){
 }
 
 int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx){
-	gh_device dev={.mailbox_tx=tx?*tx:NULL,.mailbox_rx=rx?*rx:NULL};
-	int result = probe_fail(&dev, EIO);
+	gh_device*dev=zalloc(sizeof(*dev));
+	if(!dev)return ENOMEM;
+	dev->mailbox_tx=tx?*tx:NULL;
+	dev->mailbox_rx=rx?*rx:NULL;
+	int result=probe_fail(dev,EIO);
 
 	if (tx)
-		*tx = dev.mailbox_tx;
+		*tx = dev->mailbox_tx;
 	if (rx)
-		*rx = dev.mailbox_rx;
+		*rx = dev->mailbox_rx;
+	free(dev);
 	return result;
 }
 
@@ -441,10 +445,10 @@ int gh_rm_probe_test_teardown_race(mbox_chan*tx,mbox_chan*rx){
 	data->mailbox_tx=tx;
 	data->mailbox_rx=rx;
 	device dev={.data=data};
-	gh_host test={.ops_mask=GH_ABI_PROXY};
+	data->abi.ops_mask=GH_ABI_PROXY;
+	data->host.ops_mask=GH_ABI_PROXY;
 	mutex_init(&data->rm.lock,"gunyah-test-rm");
 	primary=data;
-	test_host=&test;
 	int result=remove_device(&dev);
 	if(primary==data)primary=NULL;
 	test_host=NULL;
