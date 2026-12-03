@@ -137,7 +137,7 @@ static void qcom_adc_succeeded(qcom_spmi_adc*adc){
 	adc->timeout_warn_at=0;
 }
 
-static int qcom_adc_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
+int qcom_adc_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
 	uint8_t data[2],status;
 	bool attempted=false;
 	int r;

@@ -211,6 +211,7 @@ extern int32_t qcom_adc_map_inverse(const qcom_adc_map_point*points,unsigned cou
 extern qcom_adc_channel*qcom_adc_find_channel(qcom_spmi_adc*adc,unsigned virtual_channel);
 extern int qcom_adc_parse_channels(qcom_spmi_adc*adc);
 extern int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value);
+extern int qcom_adc_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result);
 extern int qcom_adc_probe(device*dev);
 extern int qcom_adc_remove(device*dev);
 extern int qcom_adc_gen3_wait_handshake(qcom_spmi_adc*adc);
