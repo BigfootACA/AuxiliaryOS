@@ -1265,6 +1265,7 @@ static void test_frame_state(void){
 	static wm_state state={.output_width=1280,.output_height=720};
 	wm_frame frame={.client_x=120,.client_y=140,.client_width=640,.client_height=400};
 	wm_frame_geometry workspace;
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
 	check(wm_frame_size_allows_decoration(
