@@ -2,6 +2,7 @@
 #ifndef AUXILIARYOS_PKGD_H
 #define AUXILIARYOS_PKGD_H
 #include<pkgd/manifest.h>
+#include<pkgd/package-events.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/types.h>
@@ -10,9 +11,8 @@
 #define PKGD_STORE "/var/lib/auxiliaryos/packages"
 #define PKGD_INDEX PKGD_STORE "/index.json"
 #define PKGD_DATA "/var/lib/auxiliaryos/app-data"
-#define PKGD_MAX 128
+#define PKGD_MAX PKGD_PACKAGE_LIMIT
 #define PKGD_APPS_PATH "/system/apps"
-#define PKGD_PACKAGES_PATH "/system/pkgd/packages"
 #define PKGD_ARCHIVE_MAX (32U*1024U*1024U)
 #define PKGD_ENTRY_MAX (8U*1024U*1024U)
 #define PKGD_EXPANDED_MAX (64U*1024U*1024U)

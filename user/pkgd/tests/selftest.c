@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<tests/wait.h>
 #include<pkgd/manifest.h>
+#include<gui/task-context.h>
 #include"../pkgd.h"
 #include<conf.h>
 #include<errno.h>
@@ -832,6 +833,42 @@ static int package_status(const char*method,const char*id){
 	ipcbus_writer_fini(&writer);return result;
 }
 
+static void launch_admission_tests(void){
+	pid_t holders[GUI_TASKS_PER_UID]={0};
+	uid_t uid=pkgd_test_runtime();
+	size_t admitted=0;
+	int gate[2];
+	if(pipe(gate)<0){check(0,"create desktop task admission fixture");return;}
+	for(size_t i=0;i<GUI_TASKS_PER_UID;i++){
+		holders[i]=fork();
+		if(!holders[i]){
+			char byte;
+			close(gate[1]);
+			(void)read(gate[0],&byte,1);
+			_exit(0);
+		}
+		if(holders[i]>0){
+			ipcbus_writer writer;
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,holders[i]);
+			ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
+			ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,"hello-world");
+			ipcbus_write_map_end(&writer);
+			int status=call_status(GUI_TASK_PATH,"Admit",&writer);
+			ipcbus_writer_fini(&writer);
+			if(!status)admitted++;
+		}
+	}
+	close(gate[0]);
+	check(admitted==GUI_TASKS_PER_UID,"fill the desktop task quota for the package UID");
+	check(launch_status("hello-world","")==-ENOSPC,"Launch returns the desktop admission refusal");
+	close(gate[1]);
+	for(size_t i=0;i<GUI_TASKS_PER_UID;i++)if(holders[i]>0)child_exit(holders[i]);
+	check(launch_status("hello-world","")==0&&package_status("Stop","hello-world")==0,
+		"Launch succeeds after the desktop task quota is released");
+}
+
 static void authorization_tests(const char*source,bool installed){
 	pid_t child=fork();
 	if(!child){
@@ -1202,6 +1239,7 @@ static void publisher_tests(const char*first,const char*second){
 	if(fd>=0)close(fd);
 	check(pkgd_test_runtime()>=PKGD_APP_UID_BASE&&pkgd_test_launch()==0,
 		"root installations launch under an unprivileged application identity");
+	launch_admission_tests();
 	app_identity_tests(first);
 	check(package_status("Remove","hello-world")==0,"clean up the publisher test package");
 	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
