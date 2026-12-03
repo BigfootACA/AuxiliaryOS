@@ -121,7 +121,7 @@ static int pipe_wait(struct pipe*p,wait_queue*wq){
 
 static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume){
 	int r=0;
-	size_t got=0,chunk;
+	size_t got=0,chunk,tail,available;
 	char*dst=buff;
 	struct pipe*p;
 	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
@@ -137,18 +137,21 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 		}
 		if((r=pipe_wait(p,&p->rwait))!=0)goto done;
 	}
+	tail=p->tail;
+	available=p->used;
 	/*
 	 * A read takes whatever is there rather than waiting for the full
 	 * request, which is what makes a pipe usable as a stream.
 	 */
-	while(got<to_read&&p->used>0){
-		chunk=MIN(to_read-got,p->capacity-p->tail);
-		if(chunk>p->used)chunk=p->used;
-		memcpy(dst+got,p->buf+p->tail,chunk);
+	while(got<to_read&&got<available){
+		chunk=MIN(to_read-got,p->capacity-tail);
+		if(chunk>available-got)chunk=available-got;
+		memcpy(dst+got,p->buf+tail,chunk);
 		if(consume){
 			p->tail=(p->tail+chunk)%p->capacity;
 			p->used-=chunk;
 		}
+		tail=(tail+chunk)%p->capacity;
 		got+=chunk;
 	}
 	done:

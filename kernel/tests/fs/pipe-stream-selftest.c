@@ -28,6 +28,25 @@ struct stream_case {
 static struct stream_case *retained;
 static unsigned int passed, failed;
 
+struct dual_reader_case;
+
+struct dual_reader_arg {
+	struct dual_reader_case *test;
+	unsigned int index;
+};
+
+struct dual_reader_case {
+	struct file *read, *write;
+	struct task *readers[2];
+	struct dual_reader_arg args[2];
+	bool started[2], read_refs[2];
+	uint8_t source[2], received[2], ordered[2];
+	volatile unsigned int completed;
+	int status[2];
+};
+
+static struct dual_reader_case *dual_retained;
+
 static bool check(bool good, const char *message)
 {
 	if (good)
@@ -174,6 +193,181 @@ static bool wait_for_reader(struct stream_case *test)
 	return false;
 }
 
+static int dual_reader(void *context)
+{
+	struct dual_reader_arg *arg = context;
+	struct dual_reader_case *test = arg->test;
+	size_t count = 0;
+	int r = file_read(test->read, &test->received[arg->index], 1, &count);
+
+	if (!r && count != 1)
+		r = EIO;
+	test->status[arg->index] = r;
+	if (!r) {
+		unsigned int order = __atomic_fetch_add(&test->completed, 1,
+			__ATOMIC_SEQ_CST);
+		test->ordered[order] = test->received[arg->index];
+	}
+	file_unref(test->read);
+	return r;
+}
+
+static int start_dual_reader(struct dual_reader_case *test, unsigned int index)
+{
+	task *thread = task_create_kernel_ex("pipe-stream-rx2", dual_reader,
+		&test->args[index], TASK_PRIORITY_DEFAULT, false);
+
+	if (!thread)
+		return ENOMEM;
+	thread->signals = signal_state_new();
+	if (!thread->signals) {
+		task_free(thread);
+		return ENOMEM;
+	}
+	if (task_start(thread)) {
+		task_free(thread);
+		return EIO;
+	}
+	test->readers[index] = thread;
+	test->started[index] = true;
+	return 0;
+}
+
+static bool wait_for_dual_readers(struct dual_reader_case *test)
+{
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when blocked",__FILE__,__LINE__);
+		do {
+			bool blocked = true;
+
+			for (unsigned int i = 0; i < 2; i++) {
+				bool sleeping;
+				sched_lock_acquire();
+				sleeping = test->readers[i]->state == TASK_SLEEP &&
+					test->readers[i]->waiting && test->readers[i]->waiting->name &&
+					!strcmp(test->readers[i]->waiting->name, "pipe-read");
+				sched_lock_release();
+				if (!sleeping)
+					blocked = false;
+			}
+			if (blocked)
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	return false;
+}
+
+static bool wait_for_dual_readers_finished(struct dual_reader_case *test)
+{
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when done",__FILE__,__LINE__);
+		do {
+			bool done = true;
+
+			for (unsigned int i = 0; i < 2; i++)
+				if (test->started[i] && !terminal(test->readers[i]))
+					done = false;
+			if (done)
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	return false;
+}
+
+static int release_dual_readers(struct dual_reader_case *test, bool cancel)
+{
+	if (!test)
+		return 0;
+	if (test->write) {
+		file_unref(test->write);
+		test->write = NULL;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		if (!test->started[i]) {
+			if (test->read_refs[i])
+				file_unref(test->read), test->read_refs[i] = false;
+		} else if (cancel && !terminal(test->readers[i])) {
+			int r = signal_send(test->readers[i], SIGUSR1, SI_KERNEL, 0);
+
+			check(!r || r == ESRCH, "interrupt an unfinished pipe reader for bounded cleanup");
+		}
+	}
+	if (!check(wait_for_dual_readers_finished(test),
+		"both concurrent pipe readers exit before any join")) {
+		dual_retained = test;
+		return ETIMEDOUT;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		int code = 0, r;
+
+		if (!test->started[i])
+			continue;
+		r = task_join(test->readers[i], &code);
+		check(!r && code == test->status[i],
+			"join the concurrent pipe reader with its original I/O status");
+		if (r) {
+			dual_retained = test;
+			return r;
+		}
+		test->started[i] = false;
+		test->read_refs[i] = false;
+	}
+	free(test);
+	return 0;
+}
+
+static int dual_reader_stream(void)
+{
+	struct dual_reader_case *test = zalloc(sizeof(*test));
+	size_t count = 0;
+	bool done = false;
+	int r;
+
+	if (!test)
+		return ENOMEM;
+	test->source[0] = 0x35;
+	test->source[1] = 0xa7;
+	if (!check(!pipe_create(&test->read, &test->write, 0),
+		"create a pipe shared by concurrent readers"))
+		goto out;
+	for (unsigned int i = 0; i < 2; i++) {
+		test->args[i].test = test;
+		test->args[i].index = i;
+		if (i)
+			file_ref(test->read);
+		test->read_refs[i] = true;
+		if (!check(!start_dual_reader(test, i),
+			"start a concurrent kernel pipe reader"))
+			goto out;
+	}
+	if (!check(wait_for_dual_readers(test),
+		"both pipe readers sleep before the writer releases data"))
+		goto out;
+	check(!file_write(test->write, test->source, 1, &count) && count == 1,
+		"release the first byte to the blocked readers");
+	selftest_wait_while(__atomic_load_n(&test->completed, __ATOMIC_SEQ_CST) != 1)
+		task_msleep(1);
+	count = 0;
+	check(!file_write(test->write, test->source + 1, 1, &count) && count == 1,
+		"release the second byte after one reader completes");
+	file_unref(test->write);
+	test->write = NULL;
+	done = wait_for_dual_readers_finished(test);
+	check(done, "both concurrent pipe readers complete");
+	if (done) {
+		check(!test->status[0] && !test->status[1] && test->completed == 2,
+			"both readers return one byte without an I/O error");
+		check(test->ordered[0] == test->source[0] && test->ordered[1] == test->source[1],
+			"concurrent readers preserve pipe byte order without loss or duplication");
+	}
+out:
+	r = release_dual_readers(test, !done);
+	check(!r, "release concurrent pipe readers and owned pipe references");
+	return r;
+}
+
 static int release_case(struct stream_case *test, bool cancel)
 {
 	if (!test)
@@ -250,6 +444,7 @@ out:
 static int nonblocking_stream(void)
 {
 	struct stream_case *test = new_case(PAGE_SIZE + 37);
+	file *copy[2] = {0};
 	size_t count = 0;
 	int r;
 
@@ -266,6 +461,16 @@ static int nonblocking_stream(void)
 	      "a partial read frees space while leaving an unread tail");
 	check(!file_write(test->ends[1], test->source + PAGE_SIZE, 37, &count) && count == 37,
 	      "the remaining write resumes through the wrapped ring");
+	if (check(!pipe_create(&copy[0], &copy[1], FILE_NONBLOCK), "create a pipe for a wrapped copy")) {
+		check(!file_tee(test->ends[0], copy[1], 50, &count) && count == 50 &&
+		      !file_read(copy[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50 &&
+		      !memcmp(test->source + PAGE_SIZE - 13, test->received + PAGE_SIZE - 13, 50),
+		      "tee copies both sides of the wrapped pipe in order");
+		check(!file_tee(test->ends[0], copy[1], 100, &count) && count == 50 &&
+		      !file_read(copy[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50 &&
+		      !memcmp(test->source + PAGE_SIZE - 13, test->received + PAGE_SIZE - 13, 50),
+		      "tee limits a wrapped peek to the bytes currently available");
+	}
 	check(!file_read(test->ends[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50,
 	      "read the preserved tail and newly appended bytes in order");
 	check(!memcmp(test->source, test->received, test->length), "partial nonblocking I/O preserves binary order");
@@ -276,6 +481,10 @@ static int nonblocking_stream(void)
 	check(!file_read(test->ends[0], test->received, 1, &count) && !count,
 	      "last-writer close changes nonblocking empty reads to EOF");
 out:
+	if (copy[0])
+		file_unref(copy[0]);
+	if (copy[1])
+		file_unref(copy[1]);
 	r = release_case(test, false);
 	check(!r, "release nonblocking pipe references");
 	return r;
@@ -341,12 +550,14 @@ static int pipe_stream_selftest(void)
 {
 	int r;
 
-	if (retained)
+	if (retained || dual_retained)
 		return EBUSY;
 	passed = failed = 0;
 	r = blocking_stream();
 	if (!r)
 		r = nonblocking_stream();
+	if (!r)
+		r = dual_reader_stream();
 	if (!r)
 		r = atomic_nonblocking_write();
 	if (!r)
