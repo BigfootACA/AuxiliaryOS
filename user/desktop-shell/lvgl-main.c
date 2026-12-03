@@ -220,6 +220,7 @@ typedef struct shell_state{
 	aux_lv_window*window;
 	lv_obj_t*ambient_backdrop;
 	lv_obj_t*ambient_scene;
+	lv_obj_t*ambient_clock;
 	uint32_t ambient_brightness,ambient_brightness_max,ambient_brightness_percent;
 	gui_watch_ambient_state ambient_state;
 	gui_watch_ambient_lvgl_owner ambient_owner;
@@ -2616,6 +2617,7 @@ static int shell_ambient_draw(
 		lv_obj_del(state->ambient_backdrop);
 		state->ambient_backdrop=NULL;
 		state->ambient_scene=NULL;
+		state->ambient_clock=NULL;
 		return 0;
 	}
 	if(!state->ambient_backdrop){
@@ -2632,17 +2634,27 @@ static int shell_ambient_draw(
 		state->ambient_scene=lv_obj_create(state->ambient_backdrop);
 		if(!state->ambient_scene){errno=ENOMEM;return -1;}
 		lv_obj_remove_flag(state->ambient_scene,LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_set_style_bg_opa(state->ambient_scene,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(state->ambient_scene,0,0);
+		lv_obj_set_style_shadow_width(state->ambient_scene,0,0);
+		lv_obj_set_style_pad_all(state->ambient_scene,0,0);
 	}
+	if(!state->ambient_clock){
+		state->ambient_clock=lv_label_create(state->ambient_scene);
+		if(!state->ambient_clock){errno=ENOMEM;return -1;}
+		lv_obj_set_style_text_font(state->ambient_clock,aux_lv_font_normal(),0);
+		lv_obj_set_style_text_color(state->ambient_clock,lv_color_hex(0x99a3aa),0);
+		lv_obj_set_style_text_align(state->ambient_clock,LV_TEXT_ALIGN_CENTER,0);
+	}
+	shell_refresh_clock_text();
+	lv_label_set_text(state->ambient_clock,shell_clock_text);
 	lv_obj_set_size(state->ambient_scene,
 		(int32_t)state->ambient_state.policy.scene_width,
 		(int32_t)state->ambient_state.policy.scene_height);
 	lv_obj_set_pos(state->ambient_scene,
 		event?(int32_t)event->x:(int32_t)state->ambient_state.policy.safe_inset_px,
 		event?(int32_t)event->y:(int32_t)state->ambient_state.policy.safe_inset_px);
-	lv_obj_set_style_bg_color(
-		state->ambient_scene,lv_color_hex(background_argb&UINT32_C(0x00ffffff)),0
-	);
-	lv_obj_set_style_bg_opa(state->ambient_scene,LV_OPA_COVER,0);
+	lv_obj_center(state->ambient_clock);
 	lv_obj_move_foreground(state->ambient_backdrop);
 	lv_obj_move_foreground(state->ambient_scene);
 	return 0;

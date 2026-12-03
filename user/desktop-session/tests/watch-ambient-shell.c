@@ -10,6 +10,7 @@
 #include <linux/input-event-codes.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +21,14 @@
 #define WM "/desktop/wm/0"
 
 static unsigned failures;
+
+typedef struct ambient_pixel_bounds{
+	uint32_t count;
+	uint32_t min_x;
+	uint32_t min_y;
+	uint32_t max_x;
+	uint32_t max_y;
+}ambient_pixel_bounds;
 
 static void check(bool ok,const char *what)
 {
@@ -98,6 +107,77 @@ static bool panel_is(int64_t expected,bool powered)
 	return ok;
 }
 
+static bool ambient_pixels(ambient_pixel_bounds*bounds)
+{
+	struct wm_snapshot_info info;
+	uint32_t scale=1,snapshot_width,snapshot_height,left,right,top,bottom;
+	int64_t id=window_field("Lock Screen","id");
+	int64_t width=window_field("Lock Screen","width");
+	int64_t height=window_field("Lock Screen","height");
+	void *pixels;
+	if(!bounds||id<=0||width<=0||height<=0)return false;
+	while((uint64_t)width/scale>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
+		(uint64_t)height/scale>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT)scale++;
+	snapshot_width=(uint32_t)((uint64_t)width/scale);
+	snapshot_height=(uint32_t)((uint64_t)height/scale);
+	if(!snapshot_width||!snapshot_height||
+		(uint64_t)snapshot_width*snapshot_height>SIZE_MAX/sizeof(uint32_t))return false;
+	if(!(pixels=malloc((size_t)snapshot_width*snapshot_height*sizeof(uint32_t))))return false;
+	if(gui_wm_client_snapshot(WM,(uint32_t)id,snapshot_width,snapshot_height,
+		pixels,(size_t)snapshot_width*snapshot_height*sizeof(uint32_t),&info)<0){
+		free(pixels);
+		return false;
+	}
+	*bounds=(ambient_pixel_bounds){
+		.min_x=info.width,.min_y=info.height,.max_x=0,.max_y=0,
+	};
+	/* The clock sits near the center of the inset upper-left scene. */
+	left=info.width/4U-info.width/16U;
+	right=info.width/4U+info.width/16U;
+	top=info.height/4U-info.height/16U;
+	bottom=info.height/4U+info.height/16U;
+	for(uint32_t y=0;y<info.height;y++){
+		const uint32_t *row=(const uint32_t*)((const uint8_t*)pixels+
+			(size_t)y*info.stride);
+		for(uint32_t x=0;x<info.width;x++){
+			uint32_t rgb=row[x]&UINT32_C(0x00ffffff);
+			if(x<left||x>=right||y<top||y>=bottom||
+				rgb<=UINT32_C(0x00080808))continue;
+			bounds->count++;
+			if(x<bounds->min_x)bounds->min_x=x;
+			if(y<bounds->min_y)bounds->min_y=y;
+			if(x>bounds->max_x)bounds->max_x=x;
+			if(y>bounds->max_y)bounds->max_y=y;
+		}
+	}
+	free(pixels);
+	return bounds->count>0;
+}
+
+static bool wait_ambient_pixels(ambient_pixel_bounds*bounds)
+{
+	for(unsigned i=0;i<30;i++){
+		if(ambient_pixels(bounds))return true;
+		usleep(50000);
+	}
+	return false;
+}
+
+static bool wait_ambient_movement(
+	const ambient_pixel_bounds*before,ambient_pixel_bounds*after
+){
+	for(unsigned i=0;i<30;i++){
+		if(ambient_pixels(after)&&after->count&&
+			(after->min_x!=before->min_x||after->min_y!=before->min_y))return true;
+		usleep(50000);
+	}
+	if(after->count)printf(
+		"ambient lit-pixel bounds stayed at %u,%u after %u,%u (%u pixels)\n",
+		after->min_x,after->min_y,before->min_x,before->min_y,after->count
+	);
+	return false;
+}
+
 static bool notification_ready(void)
 {
 	ipcbus_result result={.timeout_ms=250};
@@ -163,6 +243,7 @@ int main(void)
 	shell_prefs prefs;
 	pid_t confd=-1,wm=-1,notification=-1,shell=-1;
 	int64_t generation=0,desktop_frame;
+	ambient_pixel_bounds first_ambient={0},resumed_ambient={0};
 	uint32_t id;
 	bool ready=false;
 
@@ -190,6 +271,8 @@ int main(void)
 	ready=wait_ambient(true,&generation);
 	check(ready&&lock_visible(),"idle ambient starts on the focused lock surface");
 	check(panel_is(41,true),"the shell applies ambient brightness to the panel");
+	check(wait_ambient_pixels(&first_ambient),
+		"ambient draws lit pixels for its redacted clock");
 	ready=gui_window_output_caps(0,&caps)==0;
 	options.format=caps.preferred_format;
 	ready=ready&&gui_window_client_open(&late,0)==0&&
@@ -206,6 +289,8 @@ int main(void)
 	(void)wait_ambient(true,&generation);
 	check(ambient_action(GUI_WATCH_AMBIENT_SCREEN_ON_METHOD,generation)==0&&panel_is(41,true),
 		"screen on powers the panel back on");
+	check(first_ambient.count&&wait_ambient_movement(&first_ambient,&resumed_ambient),
+		"burn-in movement shifts the lit clock pixels");
 	desktop_frame=window_field("Desktop Shell","frame");
 	check(submit_notification()==0&&wait_ambient(false,&generation)&&
 		lock_visible()&&window_field("Desktop Shell","frame")==desktop_frame,
@@ -216,6 +301,13 @@ int main(void)
 		gui_wm_client_inject_key(WM,KEY_ENTER,false)==0&&
 		wait_ambient(false,&generation)&&lock_visible(),
 		"a key wakes ambient while the lock keeps focus");
+	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
+		wait_ambient(true,&generation)&&panel_is(41,true),
+		"ambient re-enters before ordinary shell teardown");
+	stop(shell);
+	shell=-1;
+	check(panel_is(173,true),
+		"ordinary shell teardown restores saved brightness and panel power");
 out:
 	gui_window_client_close(&late);
 	stop(shell);

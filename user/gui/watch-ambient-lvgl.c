@@ -473,6 +473,25 @@ static void ambient_owner_clear_observers(gui_watch_ambient_lvgl_owner*owner){
 	(void)aux_lv_window_set_destroy_observer(owner->window,NULL,NULL);
 }
 
+static int ambient_owner_restore(gui_watch_ambient_state*state){
+	gui_watch_ambient_event event;
+	uint64_t generation;
+	if(!state||(!state->active&&!state->suspended&&!state->locked&&
+		!state->force_pending))return 0;
+	if(state->force_pending)return gui_watch_ambient_force_stop(state);
+	if(state->screen_off||state->suspended){
+		generation=gui_watch_ambient_generation(state);
+		if(gui_watch_ambient_signal(state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
+			generation,&event)<0)return -1;
+	}
+	generation=gui_watch_ambient_generation(state);
+	if(state->locked)
+		return gui_watch_ambient_signal(state,GUI_WATCH_AMBIENT_SIGNAL_UNLOCK,
+			generation,&event);
+	if(state->active)return gui_watch_ambient_leave(state,generation);
+	return 0;
+}
+
 int gui_watch_ambient_lvgl_owner_start(
 	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_state*state,
 	aux_lv_window*window,gui_watch_ambient_draw_fn draw,
@@ -571,9 +590,7 @@ int gui_watch_ambient_lvgl_owner_stop(gui_watch_ambient_lvgl_owner*owner){
 			gui_watch_ambient_ipc_stop(&owner->ipc);
 			owner->ipc_started=false;
 		}
-			if(owner->state&&(owner->state->active||owner->state->suspended||
-				owner->state->locked||owner->state->force_pending))
-			if(gui_watch_ambient_force_stop(owner->state)<0)result=-1;
+		if(ambient_owner_restore(owner->state)<0)result=-1;
 		if(result<0)return result;
 		ambient_owner_clear_observers(owner);
 		if(owner->state&&gui_watch_ambient_unbind(owner->state)<0)result=-1;
@@ -581,10 +598,7 @@ int gui_watch_ambient_lvgl_owner_stop(gui_watch_ambient_lvgl_owner*owner){
 		owner->magic=0;
 			(void)pthread_mutex_destroy(&owner->command_lock);
 	}else if(owner->magic==GUI_WATCH_AMBIENT_LVGL_OWNER_MAGIC&&owner->state){
-		if(owner->state->active||owner->state->suspended||
-			owner->state->locked||owner->state->force_pending){
-			if(gui_watch_ambient_force_stop(owner->state)<0)return -1;
-		}
+		if(ambient_owner_restore(owner->state)<0)return -1;
 		if(gui_watch_ambient_unbind(owner->state)<0)return -1;
 		owner->state=NULL;
 		owner->magic=0;

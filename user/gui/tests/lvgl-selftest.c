@@ -56,6 +56,32 @@ static int ambient_test_panel_power(void*opaque,bool on){
 	return 0;
 }
 
+typedef struct ambient_owner_power_probe{
+	uint32_t brightness;
+	bool panel_on;
+}ambient_owner_power_probe;
+
+static int ambient_owner_get_brightness(void*opaque,uint32_t*level){
+	ambient_owner_power_probe*probe=opaque;
+	if(!probe||!level){errno=EINVAL;return -1;}
+	*level=probe->brightness;
+	return 0;
+}
+
+static int ambient_owner_set_brightness(void*opaque,uint32_t level){
+	ambient_owner_power_probe*probe=opaque;
+	if(!probe||level>100U){errno=EINVAL;return -1;}
+	probe->brightness=level;
+	return 0;
+}
+
+static int ambient_owner_set_panel(void*opaque,bool on){
+	ambient_owner_power_probe*probe=opaque;
+	if(!probe){errno=EINVAL;return -1;}
+	probe->panel_on=on;
+	return 0;
+}
+
 typedef struct ambient_ipc_reply{
 	bool done;
 	int status;
@@ -600,6 +626,43 @@ static void test_watch_ambient_retire_failure(void){
 	fail_panel=false;
 	check(gui_watch_ambient_lvgl_owner_stop(&owner)==0&&!state.force_pending,
 		"a detached retirement failure can retry fail-safe teardown");
+}
+
+static void test_watch_ambient_owner_stop_restore(void){
+	static struct aux_lv_window_create options={
+		.width=160,.height=160,.title="ambient-stop-restore",
+		.ops=&window_fake_ops,.ops_opaque=&mock,
+	};
+	static gui_watch_ambient_policy policy={
+		.width=160,.height=160,.scene_width=64,.scene_height=32,
+		.update_period_ms=60000,.movement_period_ms=120000,
+		.movement_step_px=4,.safe_inset_px=8,.ambient_brightness=16,
+	};
+	gui_watch_ambient_state state;
+	gui_watch_ambient_lvgl_owner owner={0};
+	ambient_owner_power_probe power={.brightness=73,.panel_on=true};
+	aux_lv_window*window;
+	mock_reset();
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"ordinary ambient teardown test creates its window");
+	if(!window)return;
+	check(gui_watch_ambient_init(&state,&policy,0)==0&&
+		gui_watch_ambient_lvgl_owner_start(
+			&owner,&state,window,NULL,ambient_owner_set_panel,&power,-1,
+			(uid_t)-1)==0&&
+		gui_watch_ambient_lvgl_set_power_hooks(&owner.binding,
+			ambient_owner_get_brightness,ambient_owner_set_brightness,
+			ambient_owner_set_panel,&power)==0&&
+		gui_watch_ambient_lvgl_owner_enter(&owner,10)==0&&
+		power.brightness==16&&power.panel_on,
+		"ordinary ambient teardown test enters with dimmed panel resources");
+	check(gui_watch_ambient_lvgl_owner_stop(&owner)==0,
+		"normal LVGL owner stop completes resource restoration");
+	check(power.brightness==73&&state.resources.brightness==73,
+		"normal LVGL owner stop restores saved brightness");
+	check(power.panel_on&&state.resources.panel_on&&state.resources.screen_on,
+		"normal LVGL owner stop restores panel power");
+	aux_lv_window_destroy(window);
 }
 
 static void button_clicked(lv_event_t*event){
@@ -2734,6 +2797,7 @@ int main(int argc,char**argv){
 	test_watch_ambient_owner();
 	test_watch_ambient_bus_owner();
 	test_watch_ambient_retire_failure();
+	test_watch_ambient_owner_stop_restore();
 	test_watch_ambient_animation_scope();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
