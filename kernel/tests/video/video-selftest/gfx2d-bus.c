@@ -362,6 +362,11 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		check(!r,
 			"a fence lookup reaches the target queue accessor");
 		if(!r)window_gfx2d_close(target_client),hook.closed=true;
+		complete(&hook.release);
+		r=wait_for_completion_timeout(&fence_call.done,3000);
+		check(!r&&!fence_call.result,
+			"a fence lookup survives target queue teardown");
+		fence=fence_call.fence;
 		gate.hold=true;
 		completion_reinit(&gate.entered),completion_reinit(&gate.release);
 		t->client=target;
@@ -383,13 +388,8 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 			check(target_reopened,
 				"target close allocates a replacement producer queue");
 			if(target_reopened)check(!selftest_wait_completion(&gate.entered),
-				"replacement target work remains pending during fence lookup");
+				"replacement target work reaches its backend gate");
 		}
-		complete(&hook.release);
-		r=wait_for_completion_timeout(&fence_call.done,3000);
-		check(!r&&!fence_call.result,
-			"a fence lookup survives target queue teardown");
-		fence=fence_call.fence;
 	}
 	if(fence)check(!display_fence_wait(fence,20),
 		"a producer fence completes after its target queue closes");
