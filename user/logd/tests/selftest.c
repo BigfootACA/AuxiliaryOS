@@ -764,6 +764,18 @@ static __attribute__((noinline)) void test_streams(void){
 
 int main(int argc,char**argv){
 	if(argc==2){
+		if(!strcmp(argv[1],"--credentials")){
+			setvbuf(stdout,NULL,_IONBF,0);
+			bus=ipcbus_create();
+			check(bus>=0,"open a test IPCBUS connection");
+			if(bus>=0){
+				ipcbus_set_timeout(bus,TEST_WAIT_MS);
+				test_credentials();
+				ipcbus_destroy(bus);
+			}
+			printf("logd credentials selftest: %u passed, %u failed\n",passed,failed);
+			return failed?1:0;
+		}
 		if(!strcmp(argv[1],"--lines"))return logd_test_line_writer();
 		if(!strcmp(argv[1],"--fork-output")){
 			write(1,"parent writer\n",14);
