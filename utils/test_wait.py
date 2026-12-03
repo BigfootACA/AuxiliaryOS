@@ -151,13 +151,13 @@ class GuestWaitMixin:
             raise RuntimeError(f"invalid QMP greeting; last state={greeting!r}")
         self.control("qmp_capabilities")
 
-    def control(self, command, arguments=None):
+    def control(self, command, arguments=None, timeout=None):
         self.qmp_sequence += 1
         identifier = self.qmp_sequence
         request = {"execute": command, "id": identifier}
         if arguments is not None:
             request["arguments"] = arguments
-        wait = Wait(f"QMP {command} reply id={identifier}")
+        wait = Wait(f"QMP {command} reply id={identifier}", timeout)
         self.qmp_connection.settimeout(wait.check(self.wait_diagnostics()))
         try:
             self.qmp_connection.sendall(json.dumps(request).encode() + b"\n")
