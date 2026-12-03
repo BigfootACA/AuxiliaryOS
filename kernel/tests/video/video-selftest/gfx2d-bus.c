@@ -347,8 +347,10 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		if(!window_device_registry_publish(&t->dev))registry_published=true;
 	}
 	if(target_client&&registry_published){
-		hook.client=target_client,hook.closed=false,hook.armed=true,hook.defer=true;
+		hook.client=target_client,hook.closed=false,hook.armed=true,hook.defer=false;
 		completion_reinit(&hook.called),completion_reinit(&hook.release);
+		window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
+		window_gfx2d_set_queue_fence_test_hook(gfx2d_bus_close_hook_fn,&hook);
 		completion_init(&fence_call.started,"gfx2d-bus-fence-started");
 		completion_init(&fence_call.done,"gfx2d-bus-fence-done");
 		fence_call.display=&display,fence_call.path=t->dev.path,
@@ -360,12 +362,7 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		if(!fence_task)goto unregister;
 		r=wait_for_completion_timeout(&hook.called,1000);
 		check(!r,
-			"a fence lookup reaches the target queue accessor");
-		window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
-		hook.armed=true,hook.defer=false;
-		completion_reinit(&hook.called);
-		window_gfx2d_set_queue_fence_test_hook(gfx2d_bus_close_hook_fn,&hook);
-		complete(&hook.release);
+			"a fence lookup registers before target queue teardown");
 		r=wait_for_completion_timeout(&fence_call.done,3000);
 		check(!r&&!fence_call.result,
 			"a fence lookup survives target queue teardown");
