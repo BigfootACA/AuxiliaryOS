@@ -473,6 +473,7 @@ static int adb_account_service(adb_session *s, bool root)
 	struct {
 		uint32_t local, remote;
 	} closing[ADB_MAX_SESSIONS];
+	unsigned int closing_indices[ADB_MAX_SESSIONS];
 	unsigned int count = 0;
 	const char *reply;
 	uintn_t flags;
@@ -497,6 +498,7 @@ static int adb_account_service(adb_session *s, bool root)
 			other->stopped = true;
 			closing[count].local = other->local_id;
 			closing[count++].remote = other->remote_id;
+			closing_indices[count - 1] = i;
 		}
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -505,6 +507,8 @@ static int adb_account_service(adb_session *s, bool root)
 	for (unsigned int i = 0; i < count; i++)
 		(void)adb_queue_message(state, ADB_COMMAND_CLSE, closing[i].local,
 					closing[i].remote, NULL, 0);
+	for (unsigned int i = 0; i < count; i++)
+		adb_session_stop(&state->sessions[closing_indices[i]]);
 	reply = root ? "adbd is running as root\n" : "adbd is running as shell\n";
 	return adb_stream_write(s, reply, strlen(reply));
 }

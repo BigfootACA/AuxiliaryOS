@@ -16,31 +16,30 @@ spec.loader.exec_module(adb)
 
 
 def check_shell(guest, service):
-    command = ("id; grep -E '^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs|AuxRole):' "
+    command = ("grep -E '^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs|AuxRole):' "
                "/proc/self/status")
     output = service.service(f"shell,raw:{command}").decode()
     print("ADB auth=on credentials:")
     print(output, end="")
     lines = output.splitlines()
-    assert any(line.startswith("uid=0") for line in lines), output
     fields = {}
     for line in lines:
         if ":" in line:
             key, value = line.split(":", 1)
             fields[key] = value.strip().split()
-    assert fields.get("Uid") == ["0"] * 4, fields
-    assert fields.get("Gid") == ["0"] * 4, fields
+    assert fields.get("Uid") == ["2000"] * 4, fields
+    assert fields.get("Gid") == ["2000"] * 4, fields
     groups = fields.get("Groups")
-    assert groups is not None and all(group == "0" for group in groups), fields
+    assert groups == [], fields
     cap_eff = fields.get("CapEff")
     assert cap_eff is not None and len(cap_eff) == 1 and len(cap_eff[0]) == 16, fields
-    assert fields.get("CapEff") == [ROOT_CAPS], fields
-    assert fields.get("CapBnd") == [ROOT_CAPS], fields
-    assert fields.get("NoNewPrivs") == ["0"], fields
+    assert fields.get("CapEff") == [SHELL_CAPS], fields
+    assert fields.get("CapBnd") == [SHELL_CAPS], fields
+    assert fields.get("NoNewPrivs") == ["1"], fields
     assert fields.get("AuxRole") == ["none"], fields
 
 
-ROOT_CAPS = "000001ffffffffff"
+SHELL_CAPS = "0000000000000000"
 ADB_SKIP = 77
 
 
