@@ -2058,7 +2058,14 @@ run_case "ff-handheld-smoke" 1 yes \
 	"loglevel=6 desktop_smoke_test poweroff_after_test" gpu
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'DESKTOP_SMOKE_OK' \
+	'desktop smoke completes successfully'
+expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
+	'DESKTOP_SMOKE_SUPERVISOR_OK' \
+	'the desktop supervisor starts a shell that creates its role-stamped surface'
+expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'DESKTOP_SMOKE_UNAUTHORIZED_WM_REJECTED' \
+	'the window manager rejects calls from outside the shell service'
+expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1 ack=1' \
 	'desktop smoke executes the real handheld app, fullscreen, input and lifecycle path'
 
