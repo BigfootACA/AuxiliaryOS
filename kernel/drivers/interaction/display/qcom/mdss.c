@@ -116,6 +116,8 @@ struct qcom_mdss{
 	bool firmware_quiesced;
 	/* Interfaces the firmware left scanning out, until the native output takes them over. */
 	uint32_t firmware_scanout;
+	/* Release leaves the power a kept firmware scanout runs on. */
+	bool keep_firmware_power;
 	/* A failed probe left bus vote, clocks, GDSC and supply held for the next. */
 	bool power_held;
 	bool bus_voted;
@@ -607,6 +609,17 @@ static int mdss_release_resources(qcom_mdss*mdss){
 		if(r!=0&&r!=ENOENT)return r;
 		mdss->domain=NULL;
 	}
+	/*
+	 * A failed probe that kept a firmware scanout: the scanout runs on the
+	 * bus vote, clocks, GDSC and core supply. Releasing any of them, even a
+	 * bare put, can power it off or move a voltage, so they stay held here,
+	 * untouched, for the next probe to continue with.
+	 */
+	if(mdss->keep_firmware_power){
+		mdss->power_held=true;
+		if(mdss->reset)reset_control_put(mdss->reset),mdss->reset=NULL;
+		return 0;
+	}
 	if((r=qcom_mdss_set_bus_vote(mdss,false))!=0)return r;
 	mdss_disable_clocks(mdss);
 	if(mdss->gdsc){
@@ -633,9 +646,17 @@ resume:
 	return r;
 }
 
-/* What a failed probe gives back. */
+/*
+ * What a failed probe gives back. Once a firmware scanout was kept, now
+ * or by an earlier attempt, the power it runs on stays held (see
+ * mdss_release_resources()) and the next probe continues with it.
+ */
 static int mdss_release_failed_probe(qcom_mdss*mdss){
-	return mdss_release_resources(mdss);
+	int r;
+	mdss->keep_firmware_power=mdss->firmware_scanout!=0||mdss->power_held;
+	r=mdss_release_resources(mdss);
+	mdss->keep_firmware_power=false;
+	return r;
 }
 
 /*
@@ -846,6 +867,8 @@ static int qcom_mdss_probe(device*dev){
 	mdss->firmware_quiesced = false;
 	mdss->firmware_scanout = 0;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
+	/* An earlier attempt kept a firmware scanout: its power is still held. */
+	if(mdss->power_held)goto power_held;
 	if((r=mdss_get_clocks(mdss))!=0)goto fail;
 	if((r=mdss_get_paths(mdss))!=0)goto fail;
 	if(mdss->variant->embedded_dpu){
@@ -870,6 +893,7 @@ static int qcom_mdss_probe(device*dev){
 		mdss->core_supply_enabled=true;
 		if((r=mdss_get_downstream_core(mdss))!=0)goto fail;
 	}
+power_held:
 	mdss->reset=reset_control_get_optional(dev,NULL);
 	if(!mdss->reset&&errno){
 		r=errno;
@@ -972,6 +996,7 @@ static int qcom_mdss_probe(device*dev){
 		dev,"%s MDSS v%u.%u on IRQ %u",mdss->variant->name,
 		mdss_read(mdss,MDSS_HW_VERSION)>>28,(mdss_read(mdss,MDSS_HW_VERSION)>>16)&0xfffU,irq
 	);
+	mdss->power_held=false;
 	return 0;
 fail:
 	{
