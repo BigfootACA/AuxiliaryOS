@@ -51,6 +51,7 @@ static int zlib_open(void**out,compressor_operation op,int window,int level,
 	size_t window_limit,size_t memory_limit,
 	const void*dictionary,size_t dictionary_size
 ){
+	static const Byte empty_dictionary;
 	zlib_context*context;
 	int r;
 	(void)window_limit;
@@ -79,13 +80,14 @@ static int zlib_open(void**out,compressor_operation op,int window,int level,
 	}else{
 		r=inflateInit2(&context->stream,-window);
 		if(r!=Z_OK){free(context);return zlib_open_status(r);}
-		if(dictionary&&dictionary_size){
-			r=inflateSetDictionary(&context->stream,dictionary,(uInt)dictionary_size);
-			if(r!=Z_OK){
-				inflateEnd(&context->stream);
-				free(context);
-				return zlib_open_status(r);
-			}
+		r=inflateSetDictionary(&context->stream,
+			dictionary?dictionary:&empty_dictionary,(uInt)dictionary_size);
+		if(r==Z_OK&&!dictionary)
+			r=inflateReset(&context->stream);
+		if(r!=Z_OK){
+			inflateEnd(&context->stream);
+			free(context);
+			return zlib_open_status(r);
 		}
 	}
 	*out=context;
