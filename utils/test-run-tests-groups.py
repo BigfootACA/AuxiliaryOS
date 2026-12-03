@@ -146,6 +146,19 @@ class Groups(unittest.TestCase):
                        'group_runs_case all-smp4 && '
                        '! group_runs_case all-smp1')
 
+    def test_exact_arch_cases_pull_their_producers(self):
+        self.run_shell('RUN_GROUP_LIST=(smccc-smp1); group_runs_case smccc-smp1')
+        self.run_shell('RUN_GROUP_LIST=(riscv-task-irq-smp4); group_runs_case riscv-task-irq-smp4')
+        self.run_shell('RUN_GROUP_LIST=(irq-action-race-smp1); group_runs_case irq-action-race-smp1')
+
+    def test_exact_gunyah_cases_pull_smp4_producer(self):
+        self.run_shell('RUN_GROUP_LIST=(gunyah-rpc-smp4); group_runs_case gunyah-smp4')
+        self.run_shell('RUN_GROUP_LIST=(gunyah-backend-smp4); group_runs_case gunyah-smp4')
+
+    def test_bootmem_group_pulls_kernel_producers(self):
+        self.run_shell('RUN_TEST_GROUPS=bootmem; select_groups; '
+                       'group_runs_case all-kernel-smp1 && group_runs_case all-smp1')
+
     def test_irq_checks_have_matching_logs_for_each_selection(self):
         script = r'''
 LOGDIR="${0%/*}/.irq-check.$$"
@@ -423,6 +436,17 @@ elif 'driver_selftest=of-policy' in cmdline:
     text += ('OF boot inventory: 1 devices, 0 failed\n'
              f'of-tree: {backend}: fake\n'
              'boot device: fake\n')
+elif 'driver_selftest=gunyah-rpc,gunyah-backend' in cmdline:
+    text += ('Gunyah RM RPC self test done: 1 passed, 0 failed\n'
+             'Gunyah backend self test done: 1 passed, 0 failed\n')
+elif 'driver_selftest=riscv-task-irq' in cmdline:
+    text += 'RISC-V task interrupt context passed\n'
+elif 'driver_selftest=smccc' in cmdline:
+    text += 'SMCCC SOC ID conduit probing passed\n'
+elif 'driver_selftest=irq-action-race' in cmdline:
+    text += ('IRQ action reader/reaper ordering skipped: uniprocessor\n'
+             if cpus == 1 else
+             'IRQ action reader/reaper ordering passed\n')
 elif 'driver_selftest=irq' in cmdline:
     text += ('scheduler self test done: 1 passed, 0 failed\n'
              '[    1.000] INFO: switching CPU 1 to scheduler\n'
@@ -432,8 +456,12 @@ elif 'rdinit=/bin/boot-config-selftest' in cmdline:
     text += 'boot-config selftest: all checks passed\n'
     if os.environ.get('FAKE_OMIT_LOG'):
         text = ''
+elif 'rdinit=/bin/boot-linux-selftest' in cmdline:
+    text += 'boot-linux selftest: all checks passed\n'
 elif 'rdinit=/bin' in cmdline:
     text += 'all checks passed\n'
+elif 'driver_selftest=all' in cmdline:
+    text += 'page metadata covers pfn 0-1023\nmemory management self test done: 1 passed, 0 failed\n'
 elif 'kernel_only_test' in cmdline and 'memtest' not in cmdline:
     text += 'mounted kifs (kifs) on /kifs\n'
 else:
@@ -463,10 +491,13 @@ if os.environ.get('FAKE_OMIT_LOG'):
         (self.directory / 'AAVMF_CODE.fd').write_text('firmware\n')
         (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
-    def run_runner(self, group, missing=False, zero_passed=False, omit_log=False):
+    def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
+                   arch=None):
         env = dict(self.env)
         if group is not None:
             env['RUN_TEST_GROUPS'] = group
+        if arch is not None:
+            env['ARCH'] = arch
         if missing:
             env['FAKE_MISSING_SUITE'] = '1'
         if zero_passed:
@@ -604,6 +635,47 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(logs), 1)
         self.assertTrue((logs[0] / 'all-smp4.log').is_file())
         self.assertFalse((logs[0] / 'all-smp1.log').exists())
+
+    def test_real_runner_exact_smccc_cases_run_their_producers(self):
+        for case in ('smccc-smp1', 'smccc-smp4'):
+            with self.subTest(case=case):
+                result = self.run_runner(case)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                logs = list(self.output.glob('kernel-tests.*'))[-1]
+                self.assertTrue((logs / f'{case}.log').is_file())
+
+    def test_real_runner_exact_riscv_cases_run_their_producers(self):
+        for case in ('riscv-task-irq-smp1', 'riscv-task-irq-smp4'):
+            with self.subTest(case=case):
+                result = self.run_runner(case, arch='riscv64')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                logs = list(self.output.glob('kernel-tests.*'))[-1]
+                self.assertTrue((logs / f'{case}.log').is_file())
+
+    def test_real_runner_exact_irq_action_cases_run_their_producers(self):
+        for case in ('irq-action-race-smp1', 'irq-action-race-smp4'):
+            with self.subTest(case=case):
+                result = self.run_runner(case)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                logs = list(self.output.glob('kernel-tests.*'))[-1]
+                self.assertTrue((logs / f'{case}.log').is_file())
+
+    def test_real_runner_exact_gunyah_cases_run_their_producer(self):
+        for case, marker in (('gunyah-rpc-smp4', 'Gunyah RM RPC'),
+                             ('gunyah-backend-smp4', 'Gunyah backend')):
+            with self.subTest(case=case):
+                result = self.run_runner(case)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                logs = list(self.output.glob('kernel-tests.*'))[-1]
+                self.assertTrue((logs / 'gunyah-smp4.log').is_file())
+                self.assertIn(marker, (logs / 'gunyah-smp4.log').read_text())
+
+    def test_real_runner_bootmem_selects_kernel_producers(self):
+        result = self.run_runner('bootmem')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs = list(self.output.glob('kernel-tests.*'))[-1]
+        self.assertTrue((logs / 'all-kernel-smp1.log').is_file())
+        self.assertTrue((logs / 'all-smp1.log').is_file())
 
     def test_real_runner_reports_zero_group_alongside_working_group(self):
         result = self.run_runner('boot,of-api')

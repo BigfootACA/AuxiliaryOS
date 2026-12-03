@@ -184,6 +184,16 @@ memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
+multiuser-catalog gui-shell-prefs wallpaperd wallpaper-shell product-programs
+media-gst crypto-user gesture-seat-ownership
+review-b1-smp1 review-b1-smp4 of-api-smp1 of-api-smp4
+of-api-unflattened-smp1 of-api-unflattened-smp4 of-api-blob-smp1 of-api-blob-smp4
+of-api-fallback-smp1 of-api-fallback-smp4 of-api-high-auto-smp1
+of-api-high-auto-smp4 of-api-high-index-smp1 of-api-high-index-smp4
+of-api-high-fallback-smp1 of-api-high-fallback-smp4 of-api-high-blob-smp1
+of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
+arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -200,6 +210,11 @@ case_group(){
 		bare-smp1|bare-smp4) echo bare;;
 		of-api|of-api-*) echo of-api;;
 		bluetooth|bluetooth-backend) echo bluetooth;;
+		media-gst) echo media;;
+		crypto-user) echo crypto;;
+		gesture-seat-ownership) echo gesture;;
+		gui-xml) echo gui;;
+		uas-*) echo uas;;
 		memtest|memtestdbg) echo memtest;;
 		multiuser-catalog) echo multiuser;;
 		dmabuf-smp*) echo dmabuf;;
@@ -288,6 +303,7 @@ case_dependencies(){
 		irq-smp1)printf '%s\n' all-smp1;;
 		irq-smp4)printf '%s\n' all-smp4;;
 		all-smp1)printf '%s\n' all-kernel-smp1;;
+		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;;
 	esac
 }
 
@@ -307,6 +323,8 @@ case_is_registered(){
 	case "$name" in
 		nomap-smp\$cpus|arm64-register-smp\$cpus|riscv-task-irq-smp\$cpus|smccc-smp\$cpus|irq-action-race-smp\$cpus|dvfs-smp\$cpus)
 			return 0;;
+		uas-*)
+			for group in $VALID_GROUPS;do [ "$group" = uas ]&&return 0;done;;
 		of-api-*smp\$cpus)return 0;;
 	esac
 	for group in $VALID_GROUPS;do
@@ -559,7 +577,7 @@ group_runs_case(){
 	# for producer cases, so an assertion group such as mm does not acquire
 	# unrelated irq assertions merely because it shares all-smp1.
 	case "$name" in
-		all-kernel-smp1|all-smp1|all-smp4)
+		all-kernel-smp1|all-smp1|all-smp4|gunyah-smp4)
 			for selected in "${RUN_GROUP_LIST[@]}";do
 				group_dependency_runs_case "$selected" "$name"&&return 0
 			done;;
@@ -2133,41 +2151,47 @@ expect_in "all-smp4" "$LOGDIR/all-smp4.log" \
 if [ "${ARCH:-arm64}" = riscv64 ]&&
 	(group_runs_case riscv-task-irq-smp1||group_runs_case riscv-task-irq-smp4);then
 	for cpus in 1 4;do
-		run_case "riscv-task-irq-smp$cpus" "$cpus" yes \
-			"loglevel=6 driver_selftest=riscv-task-irq kernel_only_test"
-		expect_in "riscv-task-irq-smp$cpus" \
-			"$LOGDIR/riscv-task-irq-smp$cpus.log" \
-			'RISC-V task interrupt context passed' \
-			"task context restores the supervisor interrupt state on SMP$cpus"
+		if group_runs_case "riscv-task-irq-smp$cpus";then
+			run_case "riscv-task-irq-smp$cpus" "$cpus" yes \
+				"loglevel=6 driver_selftest=riscv-task-irq kernel_only_test"
+			expect_in "riscv-task-irq-smp$cpus" \
+				"$LOGDIR/riscv-task-irq-smp$cpus.log" \
+				'RISC-V task interrupt context passed' \
+				"task context restores the supervisor interrupt state on SMP$cpus"
+		fi
 	done
 fi
 
 if [ "${ARCH:-arm64}" = arm64 ]&&
 	(group_runs_case smccc-smp1||group_runs_case smccc-smp4);then
 	for cpus in 1 4;do
-		run_case "smccc-smp$cpus" "$cpus" yes \
-			"loglevel=6 driver_selftest=smccc kernel_only_test"
-		expect_in "smccc-smp$cpus" "$LOGDIR/smccc-smp$cpus.log" \
-			'selftest summary: [1-9][0-9]* passed, 0 failed' \
-			"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
+		if group_runs_case "smccc-smp$cpus";then
+			run_case "smccc-smp$cpus" "$cpus" yes \
+				"loglevel=6 driver_selftest=smccc kernel_only_test"
+			expect_in "smccc-smp$cpus" "$LOGDIR/smccc-smp$cpus.log" \
+				'SMCCC SOC ID conduit probing passed' \
+				"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
+		fi
 	done
 fi
 
 if [ "${ARCH:-arm64}" = arm64 ]&&
 	(group_runs_case irq-action-race-smp1||group_runs_case irq-action-race-smp4);then
 	for cpus in 1 4;do
-		run_case "irq-action-race-smp$cpus" "$cpus" yes \
-			"loglevel=6 driver_selftest=irq-action-race kernel_only_test"
-		if [ "$cpus" = 1 ];then
+		if group_runs_case "irq-action-race-smp$cpus";then
+			run_case "irq-action-race-smp$cpus" "$cpus" yes \
+				"loglevel=6 driver_selftest=irq-action-race kernel_only_test"
+			if [ "$cpus" = 1 ];then
 				expect_in "irq-action-race-smp1" \
-				"$LOGDIR/irq-action-race-smp1.log" \
-					'selftest summary: [1-9][0-9]* passed, 0 failed' \
-				"the uniprocessor guest skips the cross-CPU ordering probe"
-		else
+					"$LOGDIR/irq-action-race-smp1.log" \
+					'IRQ action reader/reaper ordering skipped:' \
+					"the uniprocessor guest skips the cross-CPU ordering probe"
+			else
 				expect_in "irq-action-race-smp4" \
-				"$LOGDIR/irq-action-race-smp4.log" \
-					'selftest summary: [1-9][0-9]* passed, 0 failed' \
-				"the action list grace-period ordering holds with four CPUs"
+					"$LOGDIR/irq-action-race-smp4.log" \
+					'IRQ action reader/reaper ordering passed' \
+					"the action list grace-period ordering holds with four CPUs"
+			fi
 		fi
 	done
 fi
