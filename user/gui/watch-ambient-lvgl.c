@@ -117,6 +117,7 @@ static int ambient_lv_period(void*opaque,uint32_t period_ms){
 static int ambient_lv_screen(void*opaque,bool on){
 	gui_watch_ambient_lvgl_binding*binding=opaque;
 	if(!binding||!binding->window){errno=EINVAL;return -1;}
+	if(binding->keep_window_visible)return 0;
 	return aux_lv_window_set_screen_on(binding->window,on);
 }
 
@@ -392,8 +393,9 @@ static bool ambient_owner_wake_event(const struct window_event*event){
 	if(!event)return false;
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_BUTTON:
-	case WINDOW_EVENT_TOUCH_DOWN:
 		return event->input.input_value!=0;
+	case WINDOW_EVENT_TOUCH_DOWN:
+		return true;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return event->input.input_value!=0;
 	default:

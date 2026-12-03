@@ -289,8 +289,9 @@ void shell_lock_close(shell_lock*lock){
 }
 
 int shell_lock_show(shell_lock*lock){
-	char path[GUI_WINDOW_PATH_MAX];
 	if(!lock||!lock->window){errno=EINVAL;return -1;}
+	if(aux_lv_window_set_screen_on(lock->window,true)<0)return -1;
+	lock->active=true;
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
 	shell_lock_set_hint(lock,_("Enter PIN"),false);
@@ -302,13 +303,17 @@ int shell_lock_show(shell_lock*lock){
 	aux_lv_tick(16);
 	aux_lv_timer_handler();
 	(void)aux_lv_window_present(lock->window);
-	if(gui_wm_client_path(lock->output,path,sizeof(path))<0||
-		gui_wm_client_show_modal(path,aux_lv_window_id(lock->window))<0){
-		aux_lv_window_set_refresh(lock->window,false);
-		return -1;
-	}
-	lock->active=true;
 	return 0;
+}
+
+void shell_lock_hide(shell_lock*lock){
+	if(!lock||!lock->window)return;
+	lock->active=false;
+	(void)aux_lv_window_set_screen_on(lock->window,false);
+	(void)gui_window_client_restack(
+		aux_lv_window_client(lock->window),WINDOW_RESTACK_LOWER,6
+	);
+	aux_lv_window_set_refresh(lock->window,false);
 }
 
 int shell_lock_poll(shell_lock*lock,int timeout_ms){
@@ -317,13 +322,8 @@ int shell_lock_poll(shell_lock*lock,int timeout_ms){
 }
 
 bool shell_lock_consume_unlock(shell_lock*lock){
-	char path[GUI_WINDOW_PATH_MAX];
 	if(!lock||!lock->window||!lock->unlocked_pending)return false;
-	if(gui_wm_client_path(lock->output,path,sizeof(path))<0||
-		gui_wm_client_hide_modal(path,aux_lv_window_id(lock->window))<0)return false;
 	lock->unlocked_pending=false;
-	lock->active=false;
-	aux_lv_window_set_refresh(lock->window,false);
 	return true;
 }
 

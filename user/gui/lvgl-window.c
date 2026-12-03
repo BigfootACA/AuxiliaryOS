@@ -126,6 +126,8 @@ struct aux_lv_window{
 	bool needs_present;
 	bool refresh_requested;
 	bool input_enabled;
+	bool wake_pointer_held;
+	bool wake_keys[KEY_MAX+1U];
 	bool frame_authority;
 	bool gpu_enabled;
 	bool screen_on;
@@ -1263,6 +1265,21 @@ void aux_lv_window_inject_pointer(
 	aux_lv_window*window,int32_t x,int32_t y,bool pressed
 ){
 	if(!window||!window->alive)return;
+	if(window->wake_pointer_held){
+		window->wake_pointer_held=pressed;
+		return;
+	}
+	if(!window->input_enabled){
+		if(pressed&&window->input_observer){
+			struct window_event event={
+				.type=WINDOW_EVENT_POINTER_BUTTON,
+				.input={.input_code=BTN_LEFT,.input_value=1},
+			};
+			window->wake_pointer_held=true;
+			window->input_observer(window->input_opaque,window,&event);
+		}
+		return;
+	}
 	if(x<0)x=0;
 	else if((uint32_t)x>=window->width)x=(int32_t)window->width-1;
 	if(y<0)y=0;
@@ -1543,6 +1560,24 @@ static bool aux_lv_window_inject_key_result(
 	uint32_t key;
 	if(!window||!window->alive||!window->keypad)return false;
 	if(value<0||value>2)return false;
+	if(code<=KEY_MAX&&window->wake_keys[code]){
+		if(value!=1){
+			if(!value)window->wake_keys[code]=false;
+			return true;
+		}
+		window->wake_keys[code]=false;
+	}
+	if(!window->input_enabled){
+		if(value==1&&window->input_observer){
+			struct window_event event={
+				.type=WINDOW_EVENT_KEYBOARD_KEY,
+				.input={.input_code=code,.input_value=value},
+			};
+			if(code<=KEY_MAX)window->wake_keys[code]=true;
+			window->input_observer(window->input_opaque,window,&event);
+		}
+		return true;
+	}
 	if((modifier=aux_lv_modifier_for_key(code))){
 		if(value)window->modifiers|=modifier;
 		else window->modifiers&=(uint8_t)~modifier;
@@ -2055,11 +2090,16 @@ static int aux_lv_dispatch_input_event(
 	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
+	if(!window->input_enabled&&(aux_lv_event_is_input(event->type)||
+		event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)&&!aux_lv_event_is_reset(event->type)){
+		if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_code<=KEY_MAX)
+			window->wake_keys[event->input.input_code]=event->input.input_value!=0;
+		if(window->input_observer)
+			window->input_observer(window->input_opaque,window,event);
+		return 0;
+	}
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
-	if(window->input_observer)
-		window->input_observer(window->input_opaque,window,event);
-	if(!window->input_enabled&&aux_lv_event_is_input(event->type))return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)

@@ -224,6 +224,18 @@ int gui_wm_client_hide_modal(const char*path,uint32_t window_id){
 	return wm_call_window(path,"HideModal",window_id,NULL);
 }
 
+int gui_wm_client_lock_surface(const char*path,uint32_t window_id,bool enabled){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"enabled");
+	ipcbus_write_bool(&writer,enabled);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"LockSurface",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_minimize(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"Minimize",window_id,birth,NULL);
 }

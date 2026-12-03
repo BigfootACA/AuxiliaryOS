@@ -36,6 +36,7 @@ extern int gui_wm_client_set_transient(
 );
 extern int gui_wm_client_show_modal(const char*path,uint32_t window_id);
 extern int gui_wm_client_hide_modal(const char*path,uint32_t window_id);
+extern int gui_wm_client_lock_surface(const char*path,uint32_t window_id,bool enabled);
 extern int gui_wm_client_minimize(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_toggle_maximize(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_snap_left(const char*path,uint32_t window_id,uint64_t birth);

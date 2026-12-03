@@ -28,6 +28,7 @@ struct gui_watch_ambient_lvgl_binding{
 	void*power_opaque;
 	uint32_t brightness;
 	bool panel_on;
+	bool keep_window_visible;
 	bool image_scope_entered;
 };
 

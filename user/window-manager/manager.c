@@ -4108,6 +4108,61 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	return 0;
 }
 
+static int32_t wm_on_lock_surface(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	gui_window_manager_status status;
+	uint32_t id;
+	bool enabled;
+	(void)bus;
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	if(message->uid)return wm_bus_error(call,EACCES);
+	if(wm_bus_window(message,&id)<0||
+		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
+		return wm_bus_error(call,errno);
+	if(!wm_owner_matches(message,&window)||strcmp(window.title,"Lock Screen")||
+		!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"enabled"),&enabled))
+		return wm_bus_error(call,EINVAL);
+	wm_pin_target(state,&window);
+	if(enabled){
+		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
+		if(state->lock_id==id)return 0;
+		if(gui_window_client_manager_status(&state->manager,&status)<0)
+			return wm_bus_error(call,errno);
+		if(wm_manager_set_visible(state,id,true)<0||
+			(!state->modal_id&&gui_window_client_manager_set_modal(
+				&state->manager,id,true,++state->cookie
+			)<0)){
+			int saved=errno;
+			(void)wm_manager_set_visible(state,id,false);
+			return wm_bus_error(call,saved);
+		}
+		state->locked=true;
+		state->lock_id=id;
+		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
+		state->changes|=WM_CHANGE_WINDOWS;
+		wm_border_resize_cancel(state,state->border_drag.slot);
+		return 0;
+	}
+	if(state->lock_id!=id||state->modal_id)return wm_bus_error(call,EINVAL);
+	if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)
+		return wm_bus_error(call,errno);
+	if(wm_manager_set_visible(state,id,false)<0){
+		int saved=errno;
+		(void)gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie);
+		return wm_bus_error(call,saved);
+	}
+	state->lock_id=0;
+	state->locked=false;
+	if(state->lock_return_id)(void)wm_manager_activate(state,state->lock_return_id,false);
+	state->lock_return_id=0;
+	state->changes|=WM_CHANGE_WINDOWS;
+	return 0;
+}
+
 static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
@@ -4883,6 +4938,7 @@ static int wm_bus_open(wm_state*state){
 		{"SetTransient",wm_on_set_transient,true,false,3},
 		{"ShowModal",wm_on_show_modal,false,false,1},
 		{"HideModal",wm_on_hide_modal,false,false,1},
+		{"LockSurface",wm_on_lock_surface,false,false,2},
 		{"Minimize",wm_on_minimize,true,false,1},
 		{"ToggleMaximize",wm_on_toggle_maximize,false,true,2},
 		{"SnapLeft",wm_on_snap_left,false,true,2},

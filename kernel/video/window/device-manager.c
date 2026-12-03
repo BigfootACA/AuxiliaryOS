@@ -630,7 +630,10 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	if(!strcmp(action,"setModal")){
 		if((r=window_arg_require(window_arg_bool(request,"modal",&flag))))return r;
 		if((r=window_set_modal(target->win,flag)))return r;
-		if(flag)return window_seat_set_keyboard_focus(target->device->seat,target->win);
+		if(flag&&(r=window_seat_set_keyboard_focus(target->device->seat,target->win))){
+			(void)window_set_modal(target->win,false);
+			return r;
+		}
 		return 0;
 	}
 	if(!strcmp(action,"setCursor")){

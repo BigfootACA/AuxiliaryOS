@@ -220,9 +220,7 @@ typedef struct shell_state{
 	aux_lv_window*window;
 	lv_obj_t*ambient_backdrop;
 	lv_obj_t*ambient_scene;
-	uint32_t*ambient_hidden_windows;
-	size_t ambient_hidden_count;
-	size_t ambient_hidden_capacity;
+	uint32_t ambient_brightness,ambient_brightness_max,ambient_brightness_percent;
 	gui_watch_ambient_state ambient_state;
 	gui_watch_ambient_lvgl_owner ambient_owner;
 	bool ambient_ready;
@@ -530,17 +528,11 @@ static size_t shell_launcher_tile_count;
 static bool shell_launcher_painted;
 static shell_state shell_main;
 
-static void shell_ambient_stop(shell_state*state){
-	if(!state||!state->ambient_ready)return;
-	(void)gui_watch_ambient_lvgl_owner_stop(&state->ambient_owner);
-	for(size_t index=0;index<state->ambient_hidden_count;index++)
-		(void)gui_wm_client_restore_or_minimize(
-			state->wm_path,state->ambient_hidden_windows[index],NULL
-		);
-	free(state->ambient_hidden_windows);
-	state->ambient_hidden_windows=NULL;
-	state->ambient_hidden_count=state->ambient_hidden_capacity=0;
+static int shell_ambient_stop(shell_state*state){
+	if(!state||!state->ambient_ready)return 0;
+	if(gui_watch_ambient_lvgl_owner_stop(&state->ambient_owner)<0)return -1;
 	state->ambient_ready=false;
+	return 0;
 }
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
@@ -2428,13 +2420,26 @@ static int shell_ensure_lock(shell_state*state){
 	return 0;
 }
 
+static int shell_show_lock(shell_state*state){
+	if(state->locked)return 0;
+	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
+	if(gui_wm_client_lock_surface(state->wm_path,
+		aux_lv_window_id(state->lock.window),true)<0){
+		int saved=errno;
+		shell_lock_hide(&state->lock);
+		errno=saved;
+		return -1;
+	}
+	state->locked=true;
+	return 0;
+}
+
 static int shell_handle_session_action(void*opaque,shell_session_action action){
 	shell_state*state=opaque;
 	if(!state){errno=EINVAL;return -1;}
 	switch(action){
 	case SHELL_SESSION_ACTION_LOCK:
-		if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
-		state->locked=true;
+		if(shell_show_lock(state)<0)return -1;
 		state->last_input_ms=shell_now_ms();
 		return 0;
 	case SHELL_SESSION_ACTION_BOOT_MENU:
@@ -2576,59 +2581,29 @@ static int shell_build_ui(shell_state*state);
 static int shell_save_prefs(const shell_state*state);
 static int shell_toggle_rotation_lock(shell_state*state);
 
-static int shell_ambient_hide_windows(shell_state*state){
-	struct wm_window_info*windows=NULL;
-	size_t count=0;
-	size_t candidates=0;
-	if(!state||shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
-	for(size_t index=0;index<count;index++){
-		const struct wm_window_info*window=&windows[index];
-		if(shell_is_shell_surface(window->title)||
-			!(window->flags&WINDOW_STATE_VISIBLE)||
-			(window->id==aux_lv_window_id(state->window)))continue;
-		candidates++;
-	}
-	if(candidates){
-		if(candidates> (SIZE_MAX-state->ambient_hidden_count)/sizeof(*state->ambient_hidden_windows)){
-			free(windows);
-			errno=EOVERFLOW;
-			return -1;
-		}
-		uint32_t*resized=realloc(state->ambient_hidden_windows,
-			(state->ambient_hidden_count+candidates)*sizeof(*resized));
-		if(!resized){free(windows);return -1;}
-		state->ambient_hidden_windows=resized;
-		state->ambient_hidden_capacity=state->ambient_hidden_count+candidates;
-	}
-	for(size_t index=0;index<count;index++){
-		const struct wm_window_info*window=&windows[index];
-		if(shell_is_shell_surface(window->title)||
-			!(window->flags&WINDOW_STATE_VISIBLE)||
-			(window->id==aux_lv_window_id(state->window)))continue;
-		if(gui_wm_client_minimize(state->wm_path,window->id)<0){
-			for(size_t restore=0;restore<state->ambient_hidden_count;restore++)
-				(void)gui_wm_client_restore_or_minimize(
-					state->wm_path,state->ambient_hidden_windows[restore],NULL
-				);
-			state->ambient_hidden_count=0;
-			free(windows);
-			return -1;
-		}
-		state->ambient_hidden_windows[state->ambient_hidden_count++]=window->id;
-	}
-	free(windows);
+static int shell_ambient_get_brightness(void*opaque,uint32_t*level){
+	shell_state*state=opaque;
+	if(gui_window_output_panel_brightness(state->output,
+		&state->ambient_brightness,&state->ambient_brightness_max)<0)return -1;
+	if(!state->ambient_brightness_max){errno=ERANGE;return -1;}
+	state->ambient_brightness_percent=(uint64_t)state->ambient_brightness*100U/
+		state->ambient_brightness_max;
+	*level=state->ambient_brightness_percent;
 	return 0;
 }
 
-static void shell_ambient_restore_windows(shell_state*state){
-	if(!state)return;
-	for(size_t index=0;index<state->ambient_hidden_count;index++)
-		(void)gui_wm_client_restore_or_minimize(
-			state->wm_path,state->ambient_hidden_windows[index],NULL
-		);
-	free(state->ambient_hidden_windows);
-	state->ambient_hidden_windows=NULL;
-	state->ambient_hidden_count=state->ambient_hidden_capacity=0;
+static int shell_ambient_set_brightness(void*opaque,uint32_t level){
+	shell_state*state=opaque;
+	uint32_t raw;
+	if(!state||level>100U){errno=EINVAL;return -1;}
+	raw=level==state->ambient_brightness_percent?state->ambient_brightness:
+		((uint64_t)level*state->ambient_brightness_max+50U)/100U;
+	return gui_window_output_set_panel_brightness(state->output,raw);
+}
+
+static int shell_ambient_panel_power(void*opaque,bool on){
+	shell_state*state=opaque;
+	return gui_window_output_set_panel_power(state->output,on);
 }
 
 static int shell_ambient_draw(
@@ -7857,37 +7832,6 @@ static int shell_open(shell_state*state){
 		desktop_shell_desktop_list_clear(&state->desktop_scratch);
 		goto fail_saved;
 	}
-	{
-		uint32_t inset=8U;
-		uint32_t usable_width,usable_height;
-		if(caps.width<inset*4U)inset=caps.width/4U;
-		if(caps.height<inset*4U&&caps.height/4U<inset)inset=caps.height/4U;
-		usable_width=caps.width>inset*2U?caps.width-inset*2U:caps.width;
-		usable_height=caps.height>inset*2U?caps.height-inset*2U:caps.height;
-		gui_watch_ambient_policy policy={
-			.width=caps.width,.height=caps.height,
-			.scene_width=usable_width>4U?usable_width-(usable_width/4U):usable_width,
-			.scene_height=usable_height>4U?usable_height-(usable_height/4U):usable_height,
-			.update_period_ms=GUI_WATCH_AMBIENT_DEFAULT_UPDATE_MS,
-			.movement_period_ms=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_MS,
-			.movement_step_px=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_STEP,
-			.safe_inset_px=inset,
-			.ambient_brightness=GUI_WATCH_AMBIENT_DEFAULT_BRIGHTNESS,
-		};
-		if(gui_watch_ambient_init(&state->ambient_state,&policy,shell_now_ms())<0||
-			gui_watch_ambient_lvgl_owner_start(
-				&state->ambient_owner,&state->ambient_state,state->window,
-				shell_ambient_draw,NULL,state,gui_bus(),geteuid())<0){
-			saved=errno;
-			aux_lv_window_destroy(state->window);
-			state->window=NULL;
-			desktop_shell_desktop_list_clear(&state->desktops);
-			desktop_shell_desktop_list_clear(&state->desktop_scratch);
-			errno=saved;
-			goto fail_saved;
-		}
-		state->ambient_ready=true;
-	}
 	shell_take_screen(state);
 	state->running=true;
 	return 0;
@@ -8138,6 +8082,42 @@ static void shell_check_prefs_reload(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
+static void shell_enter_locked_ambient(shell_state*state,uint64_t ms){
+	gui_watch_ambient_policy policy;
+	gui_window_info info;
+	uint32_t inset=8U;
+	if(!state||!state->lock.window||
+		gui_window_client_get_info(aux_lv_window_client(state->lock.window),&info)<0)
+		return;
+	if(info.width<4U*inset)inset=info.width/4U;
+	if(info.height<4U*inset)inset=info.height/4U;
+	policy=(gui_watch_ambient_policy){
+		.width=info.width,.height=info.height,
+		.scene_width=(info.width-2U*inset)/2U,
+		.scene_height=(info.height-2U*inset)/2U,
+		.update_period_ms=GUI_WATCH_AMBIENT_DEFAULT_UPDATE_MS,
+		.movement_period_ms=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_MS,
+		.movement_step_px=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_STEP,
+		.safe_inset_px=inset,
+		.ambient_brightness=GUI_WATCH_AMBIENT_DEFAULT_BRIGHTNESS,
+	};
+	if(gui_watch_ambient_init(&state->ambient_state,&policy,ms)<0||
+		gui_watch_ambient_lvgl_owner_start(
+			&state->ambient_owner,&state->ambient_state,state->lock.window,
+			shell_ambient_draw,shell_ambient_panel_power,state,gui_bus(),geteuid()
+		)<0)return;
+	state->ambient_ready=true;
+	state->ambient_owner.binding.keep_window_visible=true;
+	if(aux_lv_window_register_scene_timer(state->lock.window,state->lock.ticker)<0||
+		gui_watch_ambient_lvgl_set_power_hooks(&state->ambient_owner.binding,
+			shell_ambient_get_brightness,shell_ambient_set_brightness,
+			shell_ambient_panel_power,state)<0||
+		gui_watch_ambient_lvgl_owner_enter(&state->ambient_owner,ms)<0){
+		if(!gui_watch_ambient_active(&state->ambient_state))
+			(void)shell_ambient_stop(state);
+	}
+}
+
 static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	uint64_t manager_activity_ms,timeout_ms;
 	if(state->locked||!state->prefs.lock_enabled||!state->prefs.idle_lock_sec)
@@ -8159,17 +8139,8 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	ms=shell_now_ms();
 	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))
 		return;
-	if(state->ambient_ready){
-		if(gui_watch_ambient_active(&state->ambient_state))return;
-		if(shell_ambient_hide_windows(state)<0)return;
-		if(gui_watch_ambient_lvgl_owner_enter(&state->ambient_owner,ms)==0){
-			state->last_input_ms=ms;
-			return;
-		}
-		shell_ambient_restore_windows(state);
-	}
-	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return;
-	state->locked=true;
+	if(shell_show_lock(state)<0)return;
+	shell_enter_locked_ambient(state,ms);
 }
 
 static int shell_invalid_options(const char*name){
@@ -8422,6 +8393,13 @@ int desktop_shell_main(int argc,char**argv){
 			shell_watch_wm(&shell_main,shell_now_ms());
 			shell_attach_wm(&shell_main,shell_now_ms());
 			if(shell_lock_consume_unlock(&shell_main.lock)){
+				if(shell_ambient_stop(&shell_main)<0||
+					gui_wm_client_lock_surface(shell_main.wm_path,
+						aux_lv_window_id(shell_main.lock.window),false)<0){
+					shell_main.lock.unlocked_pending=true;
+					continue;
+				}
+				shell_lock_hide(&shell_main.lock);
 				shell_main.locked=false;
 				shell_main.last_input_ms=shell_now_ms();
 			}
@@ -8432,15 +8410,6 @@ int desktop_shell_main(int argc,char**argv){
 			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
 			break;
 		}
-		if(!gui_watch_ambient_active(&shell_main.ambient_state)&&
-			shell_main.ambient_hidden_count){
-			shell_ambient_restore_windows(&shell_main);
-		}
-			/* While ambient owns the constrained scene, ordinary shell work has
-			 * no frame authority; the owner poll above is the only renderer. */
-		if(shell_main.ambient_ready&&
-			gui_watch_ambient_active(&shell_main.ambient_state))
-				continue;
 		ms=shell_now_ms();
 		aux_lv_tick(16);
 		shell_poll_wallpaper_power(&shell_main,ms);
@@ -8482,9 +8451,6 @@ int desktop_shell_main(int argc,char**argv){
 		(void)shell_refresh_live_wallpaper(&shell_main,ms);
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
-			if(shell_main.ambient_ready&&
-				gui_watch_ambient_active(&shell_main.ambient_state))
-				continue;
 		if(shell_main.locked){
 			result=0;
 			continue;
@@ -8533,10 +8499,10 @@ int desktop_shell_main(int argc,char**argv){
 	if(shell_main.wallpaper_state_watch>=0)(void)ipcbus_close(shell_main.wallpaper_state_watch);
 	if(shell_main.wallpaper_events_watch>=0)(void)ipcbus_close(shell_main.wallpaper_events_watch);
 	shell_ime_close(&shell_main.ime);
+	(void)shell_ambient_stop(&shell_main);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);
 	shell_destroy_desktop_launcher(&shell_main);
-	shell_ambient_stop(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
 	desktop_shell_task_preview_cache_destroy(&shell_main.task_previews);
 	desktop_shell_production_accessibility_destroy(&shell_main.accessibility);
