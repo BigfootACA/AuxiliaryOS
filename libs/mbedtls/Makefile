@@ -6,7 +6,6 @@ mbedtls-upstream-includes := \
 mbedtls-config-file := \
 	$(TOPDIR)/libs/mbedtls/config/include/mbedtls/mbedtls_config.h
 mbedtls-user-flags := \
-	-Wno-undef \
 	-DMBEDTLS_CONFIG_FILE=<$(mbedtls-config-file)> \
 	-I$(TOPDIR)/libs/mbedtls/config/include \
 	$(mbedtls-upstream-includes)
@@ -90,8 +89,8 @@ target-flags-libs-mbedtls += \
 	-U__ARM_NEON \
 	-U__ARM_NEON__ \
 	-Wno-unused-function \
-	-Wno-unused-parameter \
-	-Wno-undef
+	-Wno-unused-parameter
+target-flags-libs-mbedtls-upstream-library += -Wno-undef
 
 $(O)/libs/mbedtls/builtin.a: $(target-libs-mbedtls)
 

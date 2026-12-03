@@ -154,11 +154,12 @@ riscv64|riscv32) asm_instruction='addi x0, x0, 0';;
 arm) asm_instruction='mov r0, r0';;
 *) die "unsupported architecture for assembler probe: $arch";;
 esac
-if [ "$cc_family" = clang ]; then
-	asm_options='-c -x assembler'
-else
-	asm_options=''
-fi
+asm_version=$(sh -c "set -- $as_cmd; exec \"\$@\" --version" \
+	2>/dev/null | head -n 1 || true)
+case $asm_version in
+*clang*|*LLVM*) asm_options='-c -x assembler';;
+*) asm_options='';;
+esac
 printf '%s\n' '.text' '.global compiler_asm_probe' 'compiler_asm_probe:' "$asm_instruction" \
 	| sh -c "set -- $as_cmd; \"\$@\" $asm_options -o '$probe/asm.o' -" \
 	>/dev/null 2>"$probe/asm.err" || \
@@ -214,6 +215,44 @@ tool_version()
 	printf '%s\t%s\t%s\n' "$name" "$path" "$version"
 }
 
+runtime_library=''
+if [ "$cc_family" = clang ]; then
+	runtime=''
+	set -- $cc_cmd
+	for option in "$@"; do
+		case $option in
+		--rtlib=*) runtime=${option#--rtlib=};;
+		esac
+	done
+	if [ -n "$runtime" ]; then
+		runtimes=$runtime
+	else
+		runtimes='compiler-rt libgcc'
+	fi
+	for runtime in $runtimes; do
+		candidate=$(sh -c "set -- $cc_cmd; exec \"\$@\" \
+			--rtlib=$runtime -print-libgcc-file-name" 2>/dev/null || true)
+		if [ -f "$candidate" ]; then
+			runtime_library=$candidate
+			break
+		fi
+	done
+else
+	runtime_library=$(sh -c "set -- $cc_cmd; exec \"\$@\" \
+		-print-libgcc-file-name" 2>/dev/null || true)
+fi
+half_float_stubs=1
+if [ -n "$runtime_library" ] && [ -f "$runtime_library" ]; then
+	set -- $nm_cmd
+	if [ "$#" -gt 0 ]; then
+		runtime_symbols=$("$@" -g --defined-only "$runtime_library" 2>/dev/null || true)
+		if printf '%s\n' "$runtime_symbols" | grep -qw '__extendhfsf2' &&
+			printf '%s\n' "$runtime_symbols" | grep -qw '__truncsfhf2'; then
+			half_float_stubs=0
+		fi
+	fi
+fi
+
 {
 	printf 'CC_FAMILY=%s\n' "$cc_family"
 	printf 'CC_VERSION=%s\n' "$cc_dotted"
@@ -227,6 +266,7 @@ tool_version()
 		printf 'LTO_MODE=none\n'
 	fi
 	printf 'CC=%s\nCXX=%s\nCCLD=%s\n' "$cc_cmd" "$cxx_cmd" "$ccld_cmd"
+	printf 'HALF_FLOAT_STUBS=%s\n' "$half_float_stubs"
 	tool_version AS "$as_cmd"
 	tool_version AR "$ar_cmd"
 	tool_version RANLIB "$ranlib_cmd"

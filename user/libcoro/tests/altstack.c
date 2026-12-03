@@ -39,9 +39,9 @@ static void handler(int sig,siginfo_t*info,void*context){
 	if(sigaltstack(&off,NULL)!=-1||errno!=EPERM)failed=1;
 	handled++;
 	if(!nested){nested=1;raise(SIGUSR1);}
-#if __riscv_flen == 64
+#if defined(__riscv_flen) && __riscv_flen == 64
 	__asm__ volatile("fcvt.d.w f0,zero;fcvt.d.w f31,zero":::"f0","f31");
-#elif __riscv_flen == 32
+#elif defined(__riscv_flen) && __riscv_flen == 32
 	__asm__ volatile("fcvt.s.w f0,zero;fcvt.s.w f31,zero":::"f0","f31");
 #endif
 }

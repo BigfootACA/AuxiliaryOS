@@ -227,7 +227,7 @@ $(toolchain-stamp): $(toolchain-input)
 
 $(toolchain-info-mk): $(toolchain-stamp)
 	@{ printf '%s\n' '# generated from .toolchain-info'; \
-		awk -F= '/^(LTO_COMPILE_FLAGS|LTO_LINK_FLAGS|LTO_PLUGIN|AR_PLUGIN_FLAGS|RANLIB_PLUGIN_FLAGS|NM_PLUGIN_FLAGS)=/ { key=$$1; sub(/^[^=]*=/, ""); printf "TOOLCHAIN_%s := %s\n", key, $$0 }' \
+		awk -F= '/^(HALF_FLOAT_STUBS|LTO_COMPILE_FLAGS|LTO_LINK_FLAGS|LTO_PLUGIN|AR_PLUGIN_FLAGS|RANLIB_PLUGIN_FLAGS|NM_PLUGIN_FLAGS)=/ { key=$$1; sub(/^[^=]*=/, ""); printf "TOOLCHAIN_%s := %s\n", key, $$0 }' \
 			$(O)/.toolchain-info; } >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 

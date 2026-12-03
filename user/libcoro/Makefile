@@ -13,7 +13,7 @@ target-user-libcoro += $(O)/user/libcoro/process.c.o
 target-user-libcoro += $(O)/user/libcoro/http.c.o
 target-user-libcoro += $(O)/user/libcoro/blocking.c.o
 target-user-libcoro += $(O)/user/libcoro/$(ARCH).S.o
-target-flags-user-libcoro += -fPIC -fno-lto -Wno-undef
+target-flags-user-libcoro += -fPIC -fno-lto
 $(O)/user/libcoro.so: $(target-user-libcoro) $(O)/user/libc.so
 target-flags-user-libcoro.so += -Wl,-soname,libcoro.so
 target-user += $(O)/user/libcoro.stripped.so

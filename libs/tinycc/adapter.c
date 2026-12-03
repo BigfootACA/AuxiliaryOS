@@ -24,7 +24,14 @@ static char*tcc_file_key(const char*path,char*buffer){
 static void tcc_cache_published(void*begin,void*end){ (void)begin;(void)end; }
 #define __clear_cache tcc_cache_published
 #define tcc_new tcc_native_new
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wundef"
+#endif
 #include"upstream/libtcc.c"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #undef tcc_new
 
 TCCState*tcc_new(void){

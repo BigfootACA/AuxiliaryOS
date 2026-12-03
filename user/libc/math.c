@@ -5,8 +5,8 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
-#if defined(__riscv) || defined(__x86_64__)
 static void libc_unsupported_ld(void){__builtin_trap();}
+#if defined(__riscv) || defined(__x86_64__)
 void __addtf3(void){libc_unsupported_ld();}
 void __divtf3(void){libc_unsupported_ld();}
 void __eqtf2(void){libc_unsupported_ld();}
@@ -26,9 +26,12 @@ void __trunctfdf2(void){libc_unsupported_ld();}
 void __trunctfsf2(void){libc_unsupported_ld();}
 void __unordtf2(void){libc_unsupported_ld();}
 void __fixunstfdi(void){libc_unsupported_ld();}
+void __floatunditf(void){libc_unsupported_ld(); }
+#endif
+
+#if defined(TOOLCHAIN_HALF_FLOAT_STUBS)
 void __extendhfsf2(void){libc_unsupported_ld();}
 void __truncsfhf2(void){libc_unsupported_ld();}
-void __floatunditf(void){libc_unsupported_ld();}
 #endif
 
 long double floorl(long double value){

@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,16 +116,32 @@ def main() -> int:
 			"" ]))
 		fake_git.chmod(0o755)
 		calls: list[tuple[list[str], Path]] = []
+		active = 0
+		max_active = 0
+		active_lock = threading.Lock()
 
 		real_command = runner.command
 
 		def recording_command(argv, *, cwd, env, log):
+			nonlocal active, max_active
 			calls.append((list(argv), Path(log)))
-			return real_command(argv, cwd=cwd, env=env, log=log)
+			with active_lock:
+				active += 1
+				max_active = max(max_active, active)
+			try:
+				time.sleep(0.02)
+				return real_command(argv, cwd=cwd, env=env, log=log)
+			finally:
+				with active_lock:
+					active -= 1
 
 		runner.command = recording_command
 		old_path = os.environ.get("PATH", "")
+		old_jobs = os.environ.get("MATRIX_JOBS")
+		old_cell_jobs = os.environ.get("MATRIX_CELL_JOBS")
 		os.environ["PATH"] = f"{fake_bin}{os.pathsep}{old_path}"
+		os.environ["MATRIX_JOBS"] = "3"
+		os.environ["MATRIX_CELL_JOBS"] = "1"
 		old_argv = sys.argv
 		sys.argv = [
 			str(RUNNER_PATH), "--phase", "candidate",
@@ -135,7 +153,16 @@ def main() -> int:
 		finally:
 			sys.argv = old_argv
 			os.environ["PATH"] = old_path
+			if old_jobs is None:
+				os.environ.pop("MATRIX_JOBS", None)
+			else:
+				os.environ["MATRIX_JOBS"] = old_jobs
+			if old_cell_jobs is None:
+				os.environ.pop("MATRIX_CELL_JOBS", None)
+			else:
+				os.environ["MATRIX_CELL_JOBS"] = old_cell_jobs
 		assert status == 0
+		assert max_active >= 2
 
 		expected = {(arch, lto) for arch in ("arm64", "x86_64", "riscv64")
 			for lto in (0, 1)}

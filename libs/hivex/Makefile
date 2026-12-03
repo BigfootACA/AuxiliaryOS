@@ -14,8 +14,10 @@ target-flags-libs-hivex += \
 	-include $(TOPDIR)/libs/hivex/config.h \
 	-Wno-unused-parameter \
 	-Wno-sign-compare \
-	-Wno-strict-overflow \
-	-Wno-undef
+	-Wno-strict-overflow
+
+target-flags-libs-hivex-lib += -Wno-undef
+target-flags-libs-hivex-gnulib-lib += -Wno-undef
 
 target-flags-user-libhivex.so += \
 	-Wl,-soname,libhivex.so \

@@ -963,7 +963,7 @@ static void window_client_free(window_client*client){
 	bool release;
 	/* Both immediate close and retired teardown reach here outside control_lock. */
 	(void)cancel_work_sync(&client->event_work);
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	if(client->close_test_check)client->close_test_check(client);
 #endif
 	if(client->frame_listening)display_frame_unlisten(&client->frame_listener);
@@ -1108,7 +1108,7 @@ static void window_device_detach_reap(window_device*windowdev){
 	window_device_retry_retired_reap(windowdev);
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 void window_device_reap_retired_test(window_device*windowdev){
 	/* The fixture is not attached through the display registry. */
 	if(windowdev&&!windowdev->retired_reap_work.work.func)

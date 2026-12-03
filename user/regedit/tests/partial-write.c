@@ -3,7 +3,7 @@
 #include"../regedit.h"
 #include"../../gui/tests/hive-fixture.h"
 #include"../../../user/libbcdedit/bcd-internal.h"
-#include"../../../libs/hivex/lib/hivex-internal.h"
+#include<hivex-internal.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>

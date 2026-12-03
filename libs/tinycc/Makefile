@@ -11,11 +11,12 @@ target-libs-tinycc := $(O)/libs/tinycc/adapter.c.o
 tinycc-src := $(O)/libs/tinycc/src
 tinycc-patches := $(sort $(wildcard $(TOPDIR)/libs/tinycc/patches/*.patch))
 target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
-	-std=gnu11 -Wno-error -Wno-undef -Wno-strict-prototypes -Wno-unused-parameter -Wno-unused-function \
+	-std=gnu11 -Wno-error -Wno-strict-prototypes -Wno-unused-parameter -Wno-unused-function \
 	-Wno-implicit-fallthrough -Wno-missing-field-initializers \
 	-Wno-missing-braces -Wno-unused-variable $(stack-unlimited) \
 	$(tcc-target-flag) -I$(TOPDIR)/kernel/lib/math/include \
 	-iquote $(TOPDIR)/libs/tinycc -include $(TOPDIR)/libs/tinycc/compat.h
+target-flags-libs-tinycc-upstream += -Wno-undef
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
 $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
 	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \

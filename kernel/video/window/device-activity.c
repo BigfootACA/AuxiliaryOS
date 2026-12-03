@@ -11,7 +11,7 @@
 static void window_client_frame_notify(display_frame_listener*listener,
 	display_frame_event event,const display_frame_state*state,uint64_t cookie);
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 static void(*window_frame_request_test_hook)(window_client*client);
 static int window_activity_finish_test_error;
 void window_client_set_frame_request_test_hook(void(*hook)(window_client*client)){
@@ -267,7 +267,7 @@ int window_client_activity_update(window_client*client,bool visible,bool focused
 
 int window_client_activity_finish(window_client*client){
 	int r;
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	if(window_activity_finish_test_error)return window_activity_finish_test_error;
 #endif
 	if(!client->activity)return 0;
@@ -321,7 +321,7 @@ int window_method_request_frame(window_request*request){
 	client->frame_display_generation=state.generation;
 	mutex_unlock(&client->frame_lock);
 	/* A display callback may run here and invalidate the request. */
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	if(window_frame_request_test_hook)window_frame_request_test_hook(client);
 #endif
 	mutex_lock_uninterruptible(&client->frame_lock);

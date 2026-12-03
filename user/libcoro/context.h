@@ -19,15 +19,15 @@ typedef struct coro_context{
 	uint64_t gpr[6],sp;
 	uint32_t mxcsr,pad;
 	uint8_t x87[32];
-#elif defined(__riscv)&&__riscv_xlen==64
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64
 	uint64_t s[12],sp,ra,fs[12];
 	uint32_t fcsr,pad;
-#elif defined(__riscv)&&__riscv_xlen==32
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 32
 	uint32_t s[12],sp,ra;
-#if __riscv_flen == 64
+#if defined(__riscv_flen) && __riscv_flen == 64
 	uint64_t fs[12];
 	uint32_t fcsr;
-#elif __riscv_flen == 32
+#elif defined(__riscv_flen) && __riscv_flen == 32
 	uint32_t fs[12],fcsr;
 #endif
 #else
@@ -53,10 +53,10 @@ _Static_assert(offsetof(coro_context,fpscr)==104,"context FPSCR offset");
 #elif defined(__x86_64__)
 _Static_assert(offsetof(coro_context,sp)==48,"context SP offset");
 _Static_assert(offsetof(coro_context,x87)==64,"context x87 offset");
-#elif __riscv_xlen == 64
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64
 _Static_assert(offsetof(coro_context,sp)==96,"context SP offset");
 _Static_assert(offsetof(coro_context,fcsr)==208,"context FCSR offset");
-#elif __riscv_xlen == 32
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 32
 _Static_assert(offsetof(coro_context,sp)==48,"context SP offset");
 _Static_assert(offsetof(coro_context,ra)==52,"context RA offset");
 #ifdef __riscv_flen

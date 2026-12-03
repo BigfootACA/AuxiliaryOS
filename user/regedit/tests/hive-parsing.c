@@ -2,7 +2,7 @@
 
 #include"hivex.h"
 #include"../../gui/tests/hive-fixture.h"
-#include"../../../libs/hivex/lib/hivex-internal.h"
+#include<hivex-internal.h>
 #include<errno.h>
 #include<stdint.h>
 #include<stdlib.h>

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -85,6 +86,11 @@ def main() -> int:
 		print("run-gcc-matrix: MATRIX_JOBS must be a decimal value from 1 to 32",
 			file=sys.stderr)
 		return 2
+	cell_jobs = os.environ.get("MATRIX_CELL_JOBS", "1")
+	if not cell_jobs.isdigit() or int(cell_jobs) < 1 or int(cell_jobs) > int(jobs):
+		print("run-gcc-matrix: MATRIX_CELL_JOBS must be between 1 and MATRIX_JOBS",
+			file=sys.stderr)
+		return 2
 	try:
 		toolchains = validate_toolchains(json.loads(args.toolchains.read_text(encoding="utf-8")))
 	except (OSError, ValueError, json.JSONDecodeError) as error:
@@ -100,104 +106,110 @@ def main() -> int:
 	warning_policy_sha = digest(ROOT / "scripts/Makefile.warn")
 	args.work_dir.mkdir(parents=True, exist_ok=True)
 	args.results_dir.mkdir(parents=True, exist_ok=True)
-	failed = False
 	ltos = (0,) if args.phase == "branch" else (0, 1)
-	for toolchain in toolchains:
+	cells = [(toolchain, lto) for toolchain in toolchains for lto in ltos]
+	max_workers = min(len(cells), max(1, int(jobs) // int(cell_jobs)))
+
+	def run_cell(item: tuple[dict[str, str], int]) -> bool:
+		toolchain, lto = item
 		arch = toolchain["arch"]
-		for lto in ltos:
-			started = utc()
-			cell = args.results_dir / arch / toolchain["version"] / f"lto{lto}"
-			o_dir = args.work_dir / arch / toolchain["version"] / f"lto{lto}"
-			shutil.rmtree(o_dir, ignore_errors=True)
-			cell.mkdir(parents=True, exist_ok=True)
-			log = cell / "build.log"
-			log.write_text(
-				f"HEAD={commit}\nTREE={tree}\nARCH={arch}\nLTO={lto}\n"
-				f"JOBS={jobs}\nHOST={socket.gethostname()}\nUTC={utc()}\n"
-				f"MATRIX_TEST_SHA256={matrix_test_sha}\n"
-				f"POLICY_TEST_SHA256={policy_test_sha}\n"
-				f"WARNING_POLICY_SHA256={warning_policy_sha}\n",
-				encoding="utf-8")
-			env = dict(os.environ, ARCH=arch,
-				CROSS_COMPILE=toolchain["cross_compile"], CC=toolchain["cc"],
-				CXX=toolchain["cxx"], CCLD=toolchain["ccld"], LTO=str(lto),
-				TEST_FIXTURES="1", TEST_PROVIDERS="1", LC_ALL="C")
-			common = ["make", f"-j{jobs}", f"O={o_dir}", f"ARCH={arch}",
-				f"CROSS_COMPILE={toolchain['cross_compile']}",
-				f"CC={toolchain['cc']}", f"CXX={toolchain['cxx']}",
-				f"CCLD={toolchain['ccld']}", f"LTO={lto}"]
-			steps: dict[str, str] = {}
-			status = command(common + ["full_defconfig"], cwd=ROOT, env=env, log=log)
-			steps["full_defconfig"] = "pass" if status == 0 else "fail"
-			if status == 0:
-				status = command(common + ["toolchain-check"], cwd=ROOT,
-					env=env, log=log)
-				steps["toolchain-check"] = "pass" if status == 0 else "fail"
-			else:
-				steps["toolchain-check"] = "skipped"
-			if status == 0:
-				status = command(common + ["all", "test-initramfs-concat.cpio"],
-					cwd=ROOT, env=env, log=log)
-				steps["all"] = "pass" if status == 0 else "fail"
-			else:
-				steps["all"] = "skipped"
-			policy_log = cell / "diagnostics.log"
-			policy_log.write_text(
-				f"HEAD={commit}\nTREE={tree}\nARCH={arch}\nLTO={lto}\n"
-				f"POLICY_TEST_SHA256={policy_test_sha}\n"
-				f"WARNING_POLICY_SHA256={warning_policy_sha}\n",
-				encoding="utf-8")
-			if status == 0:
-				status = command([
-					sys.executable, str(ROOT / "utils/test-compiler-policy.py"),
-					"--cc", toolchain["cc"], "--cxx", toolchain["cxx"],
-					"--ccld", toolchain["ccld"],
-					"--cross-compile", toolchain["cross_compile"],
-					"--arch", arch, "--work-dir", str(o_dir)],
-					cwd=ROOT, env=env, log=policy_log)
-				steps["compiler-policy"] = "pass" if status == 0 else "fail"
-			else:
-				steps["compiler-policy"] = "skipped"
-			artifacts: dict[str, str] = {}
-			expected_artifacts = (
-				o_dir / "kernel.elf", o_dir / "kernel.kern",
-				o_dir / "test-initramfs-concat.cpio",
-			)
-			for path in expected_artifacts:
-				if path.is_file():
-					artifacts[str(path.relative_to(o_dir))] = digest(path)
-			missing = [str(path.relative_to(o_dir)) for path in expected_artifacts
-				if not path.is_file()]
-			if status == 0 and missing:
-				status = 1
-			if missing:
-				steps["artifacts"] = "fail"
-			else:
-				steps["artifacts"] = "pass"
-			result = {
-				"commit": commit, "tree": tree, "started_utc": started,
-				"host": socket.gethostname(), "arch": arch,
-				"package_id": toolchain["package_id"],
-				"version": toolchain["version"], "lto": lto,
-				"artifacts": artifacts,
-				"tests": {
-					"matrix_sha256": matrix_test_sha,
-					"policy_sha256": policy_test_sha,
-					"warning_policy_sha256": warning_policy_sha,
-				},
-				"diagnostics": {
-					"compiler-policy": steps["compiler-policy"],
-					"missing-artifacts": missing,
-				},
-				"cases": steps,
-				"missing_artifacts": missing,
-				"status": "pass" if status == 0 else "fail",
-			}
-			(cell / "result.json").write_text(
-				json.dumps(result, indent=2, sort_keys=True) + "\n",
-				encoding="utf-8")
-			failed |= status != 0
-			shutil.rmtree(o_dir, ignore_errors=True)
+		started = utc()
+		cell = args.results_dir / arch / toolchain["version"] / f"lto{lto}"
+		o_dir = args.work_dir / arch / toolchain["version"] / f"lto{lto}"
+		shutil.rmtree(o_dir, ignore_errors=True)
+		cell.mkdir(parents=True, exist_ok=True)
+		log = cell / "build.log"
+		log.write_text(
+			f"HEAD={commit}\nTREE={tree}\nARCH={arch}\nLTO={lto}\n"
+			f"MATRIX_JOBS={jobs}\nMATRIX_CELL_JOBS={cell_jobs}\n"
+			f"HOST={socket.gethostname()}\nUTC={utc()}\n"
+			f"MATRIX_TEST_SHA256={matrix_test_sha}\n"
+			f"POLICY_TEST_SHA256={policy_test_sha}\n"
+			f"WARNING_POLICY_SHA256={warning_policy_sha}\n",
+			encoding="utf-8")
+		env = dict(os.environ, ARCH=arch,
+			CROSS_COMPILE=toolchain["cross_compile"], CC=toolchain["cc"],
+			CXX=toolchain["cxx"], CCLD=toolchain["ccld"], LTO=str(lto),
+			TEST_FIXTURES="1", TEST_PROVIDERS="1", LC_ALL="C")
+		common = ["make", f"-j{cell_jobs}", f"O={o_dir}", f"ARCH={arch}",
+			f"CROSS_COMPILE={toolchain['cross_compile']}",
+			f"CC={toolchain['cc']}", f"CXX={toolchain['cxx']}",
+			f"CCLD={toolchain['ccld']}", f"LTO={lto}"]
+		steps: dict[str, str] = {}
+		status = command(common + ["full_defconfig"], cwd=ROOT, env=env, log=log)
+		steps["full_defconfig"] = "pass" if status == 0 else "fail"
+		if status == 0:
+			status = command(common + ["toolchain-check"], cwd=ROOT,
+				env=env, log=log)
+			steps["toolchain-check"] = "pass" if status == 0 else "fail"
+		else:
+			steps["toolchain-check"] = "skipped"
+		if status == 0:
+			status = command(common + ["all", "test-initramfs-concat.cpio"],
+				cwd=ROOT, env=env, log=log)
+			steps["all"] = "pass" if status == 0 else "fail"
+		else:
+			steps["all"] = "skipped"
+		policy_log = cell / "diagnostics.log"
+		policy_log.write_text(
+			f"HEAD={commit}\nTREE={tree}\nARCH={arch}\nLTO={lto}\n"
+			f"POLICY_TEST_SHA256={policy_test_sha}\n"
+			f"WARNING_POLICY_SHA256={warning_policy_sha}\n",
+			encoding="utf-8")
+		if status == 0:
+			status = command([
+				sys.executable, str(ROOT / "utils/test-compiler-policy.py"),
+				"--cc", toolchain["cc"], "--cxx", toolchain["cxx"],
+				"--ccld", toolchain["ccld"],
+				"--cross-compile", toolchain["cross_compile"],
+				"--arch", arch, "--work-dir", str(o_dir)],
+				cwd=ROOT, env=env, log=policy_log)
+			steps["compiler-policy"] = "pass" if status == 0 else "fail"
+		else:
+			steps["compiler-policy"] = "skipped"
+		artifacts: dict[str, str] = {}
+		expected_artifacts = (
+			o_dir / "kernel.elf", o_dir / "kernel.kern",
+			o_dir / "test-initramfs-concat.cpio",
+		)
+		for path in expected_artifacts:
+			if path.is_file():
+				artifacts[str(path.relative_to(o_dir))] = digest(path)
+		missing = [str(path.relative_to(o_dir)) for path in expected_artifacts
+			if not path.is_file()]
+		if status == 0 and missing:
+			status = 1
+		if missing:
+			steps["artifacts"] = "fail"
+		else:
+			steps["artifacts"] = "pass"
+		result = {
+			"commit": commit, "tree": tree, "started_utc": started,
+			"host": socket.gethostname(), "arch": arch,
+			"package_id": toolchain["package_id"],
+			"version": toolchain["version"], "lto": lto,
+			"artifacts": artifacts,
+			"tests": {
+				"matrix_sha256": matrix_test_sha,
+				"policy_sha256": policy_test_sha,
+				"warning_policy_sha256": warning_policy_sha,
+			},
+			"diagnostics": {
+				"compiler-policy": steps["compiler-policy"],
+				"missing-artifacts": missing,
+			},
+			"cases": steps,
+			"missing_artifacts": missing,
+			"status": "pass" if status == 0 else "fail",
+		}
+		(cell / "result.json").write_text(
+			json.dumps(result, indent=2, sort_keys=True) + "\n",
+			encoding="utf-8")
+		shutil.rmtree(o_dir, ignore_errors=True)
+		return status == 0
+
+	with ThreadPoolExecutor(max_workers=max_workers) as executor:
+		failed = any(not result for result in executor.map(run_cell, cells))
 	return 1 if failed else 0
 
 

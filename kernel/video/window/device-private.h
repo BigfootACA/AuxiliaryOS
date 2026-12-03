@@ -360,7 +360,7 @@ extern int window_client_activity_update(window_client*client,bool visible,bool 
 extern int window_client_activity_finish(window_client*client);
 extern int window_method_activity_ack(window_request*request);
 extern int window_method_request_frame(window_request*request);
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 extern void window_client_frame_test_init(window_client*client);
 extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*client));
 extern void window_client_set_activity_finish_test_error(int error);

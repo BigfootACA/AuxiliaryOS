@@ -1,5 +1,5 @@
 target-user-regedit-core += $(O)/user/regedit/core.c.o
-target-flags-user-regedit += -I$(TOPDIR)/libs/hivex/include
+target-flags-user-regedit += -isystem$(TOPDIR)/libs/hivex/include
 
 target-user-regedit += $(O)/user/regedit/main.c.o $(O)/user/regedit/dispatch.c.o
 target-user-regedit += $(O)/user/bcdedit/main.c.o $(O)/user/multicall.c.o
@@ -13,12 +13,12 @@ target-user-regedit-selftest += $(target-user-regedit-core)
 target-user-regedit-selftest += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-regedit-selftest += $(O)/user/libhivex.so
 target-flags-user-regedit-tests-selftest.c.o += \
-	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
-	-I$(TOPDIR)/libs/hivex/compat -Wno-undef
-target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
+	-isystem$(TOPDIR)/libs/hivex/include -isystem$(TOPDIR)/libs/hivex/lib \
+	-isystem$(TOPDIR)/libs/hivex/compat
+target-flags-user-gui-tests-hive-fixture.c.o += -isystem$(TOPDIR)/libs/hivex/include
 target-user-hive-parsing += $(O)/user/regedit/tests/hive-parsing.c.o
 target-user-hive-parsing += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-hive-parsing += $(O)/user/libhivex.so
 target-flags-user-regedit-tests-hive-parsing.c.o += \
-	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
-	-I$(TOPDIR)/libs/hivex/compat -Wno-undef
+	-isystem$(TOPDIR)/libs/hivex/include -isystem$(TOPDIR)/libs/hivex/lib \
+	-isystem$(TOPDIR)/libs/hivex/compat
