@@ -197,6 +197,7 @@ done:
 	free(entries);
 	if(owned)efi_protocol_free_owned_guarded(domain,handle,1);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
+	if(status==EFI_SUCCESS)efi_protocol_release_deferred(domain);
 	return status;
 }
 

@@ -125,12 +125,13 @@ static void failure_tests(efi_domain*domain,uintn_t instance,uintn_t memory,uint
 	);
 }
 
-static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state){
+static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state,bool include_stub_alias){
 	uintn_t alias=0,parent_handle=state->handle,backing=state->backing,stubs=state->stubs,observed=0;
 	efi_protocol_binding pairs[]={
 		{hash2_parent_alias_guid,backing},{hash2_stub_alias_guid,stubs},
 	};
-	if(efi_protocol_install_many(domain,&alias,pairs,ARRAY_SIZE(pairs),true,false,NULL,NULL)!=EFI_SUCCESS)
+	size_t pair_count=include_stub_alias?ARRAY_SIZE(pairs):1;
+	if(efi_protocol_install_many(domain,&alias,pairs,pair_count,true,false,NULL,NULL)!=EFI_SUCCESS)
 		return false;
 	efi_providers_clear(domain);
 	efi_status parent=efi_protocol_remove_handle(domain,parent_handle);
@@ -142,7 +143,7 @@ static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state){
 	);
 	bool alias_valid=efi_protocol_lookup(domain,alias,
 		&hash2_parent_alias_guid,&observed)==EFI_SUCCESS&&observed==backing;
-	(void)efi_protocol_uninstall_many(domain,alias,pairs,ARRAY_SIZE(pairs));
+	(void)efi_protocol_uninstall_many(domain,alias,pairs,pair_count);
 	(void)efi_protocol_remove_handle(domain,alias);
 	parent=efi_protocol_remove_handle(domain,parent_handle);
 	return parent==EFI_SUCCESS&&retained_backing==EFI_SUCCESS&&
@@ -201,7 +202,11 @@ static void protocol_tests(void){
 	(void)mm_copy_from_user(a->mm,&handle,memory+256,sizeof(handle));
 	if(!efi_protocol_lookup(a,handle,&gEfiHash2ProtocolGuid,&instance))
 		check(!invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0),"teardown also owns an unfinished incremental digest");
-	check(provider_parent_alias_test(a,state),
+	check(provider_parent_alias_test(a,state,false),
+		"Hash2 teardown retains stubs while a parent alias exists");
+	check(!efi_providers_refresh(a),"recreate Hash2 provider after parent alias teardown");
+	state=efi_provider_state(a,EFI_PROVIDER_HASH2);
+	check(state&&provider_parent_alias_test(a,state,true),
 		"Hash2 teardown retains parent backing and stubs while aliases exist");
 done:
 	destroy_domain(b);

@@ -62,6 +62,32 @@ static void remove_handle_alias_test(void){
 	efi_domain_unref(domain);
 }
 
+static void retired_alias_install_test(void){
+	static const efi_guid owner_guid={0x9FB909C3,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
+	static const efi_guid alias_guid={0x9FB909C4,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	uintn_t backing=0,holder=0,alias=0;
+	check(domain&&efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&backing),
+		"create a backing page for the retirement race fixture");
+	if(!domain||!backing)goto done;
+	check(efi_protocol_install(domain,&holder,&owner_guid,0,true)==EFI_SUCCESS,
+		"create a holder handle beside the retiring page");
+	check(efi_protocol_defer_owned_free(domain,backing,1,backing,1)==EFI_SUCCESS,
+		"publish a retirement barrier before the backing free");
+	check(efi_protocol_install(domain,&alias,&alias_guid,backing,true)==EFI_ACCESS_DENIED,
+		"reject an alias installed during the check/free retirement window");
+	check(efi_protocol_free_owned_guarded(domain,backing,1)==EFI_SUCCESS&&
+		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND,
+		"release the retired backing after the blocked alias attempt");
+done:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(holder)efi_protocol_remove_handle(domain,holder);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
 static void registry_tests(void){
 	static const efi_guid protocols[]={
 		{0x9FB909BA,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
@@ -545,6 +571,7 @@ static void native_test(void){
 static int efi_controller_selftest(void){
 	passed=failed=0;
 	remove_handle_alias_test();
+	retired_alias_install_test();
 #if defined(HAVE_cpu_context_aarch64)
 	provider_callback_lifetime_test();
 	stall_callback_bounds_test();

@@ -157,13 +157,19 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 					 station->handle, child->handle);
 		efi_wifi_child_put(domain,station->state,child);
 	}
-	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
+	efi_status removed=EFI_SUCCESS;
+	if(station->handle)removed=efi_protocol_remove_handle(domain,station->handle);
 	if(station->bus)release_claim(domain,station,true);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);
 	if(station->backing)efi_protocol_free_owned_guarded(domain,station->backing,1);
-	if(station->stubs)efi_protocol_free_owned_guarded(domain,station->stubs,1);
+	if(station->stubs){
+		if(removed!=EFI_SUCCESS&&station->backing)efi_protocol_defer_owned_free(
+			domain,station->stubs,1,station->backing,1
+		);
+		else efi_protocol_free_owned_guarded(domain,station->stubs,1);
+	}
 	efi_wifi_credential_clear(station);
 	crypto_memzero(station,sizeof(*station));
 	free(station);
@@ -256,7 +262,12 @@ release:
 fail:
 	if(station->handle)(void)efi_protocol_remove_handle(domain,station->handle);
 	if(station->backing)efi_protocol_free_owned_guarded(domain,station->backing,1);
-	if(station->stubs)efi_protocol_free_owned_guarded(domain,station->stubs,1);
+	if(station->stubs){
+		if(removed!=EFI_SUCCESS&&station->backing)efi_protocol_defer_owned_free(
+			domain,station->stubs,1,station->backing,1
+		);
+		else efi_protocol_free_owned_guarded(domain,station->stubs,1);
+	}
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);

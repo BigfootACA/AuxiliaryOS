@@ -65,6 +65,9 @@ extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi
 extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove);
 extern efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
 extern efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages);
+extern efi_status efi_protocol_defer_owned_free(
+	efi_domain*domain,uintn_t address,size_t pages,uintn_t guard_address,size_t guard_pages
+);
 extern efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 					const efi_protocol_binding *pair);
 extern efi_status efi_protocol_remove_binding_guarded(
