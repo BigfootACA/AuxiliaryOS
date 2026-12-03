@@ -94,15 +94,18 @@ bool signal_group_has_unblocked(task_group*group,int sig){
 	uintn_t flags;
 	bool found=false;
 	list*node;
+	signal_state*signals;
 	if(unlikely(!group||sig<=0||sig>NSIG))return false;
 	flags=spinlock_lock_irqsave(&group->lock);
 	for(node=list_first(group->members.head);node;node=list_next(node)){
 		container_val(m,node,task,group_node);
 		task_state state=__atomic_load_n(&m->state,__ATOMIC_ACQUIRE);
-		if(state==TASK_ZOMBIE||state==TASK_DEAD||!m->signals||m->exiting)continue;
-		blocked=spinlock_lock_irqsave(&m->signals->lock);
-		found=!(m->signals->blocked&sigmask(sig));
-		spinlock_unlock_irqrestore(&m->signals->lock,blocked);
+		if(state==TASK_ZOMBIE||state==TASK_DEAD)continue;
+		signals=m->signals;
+		if(!signals)continue;
+		blocked=spinlock_lock_irqsave(&signals->lock);
+		if(!m->exiting)found=!(signals->blocked&sigmask(sig));
+		spinlock_unlock_irqrestore(&signals->lock,blocked);
 		if(found)break;
 	}
 	spinlock_unlock_irqrestore(&group->lock,flags);
@@ -128,20 +131,22 @@ struct task*signal_group_pick(task_group*group,int sig){
 	uintn_t flags;
 	list*node;
 	task_state state;
+	signal_state*signals;
 	if(unlikely(!group||sig<=0||sig>NSIG))return NULL;
 	flags=spinlock_lock_irqsave(&group->lock);
 	for(node=list_first(group->members.head);node;node=list_next(node)){
 		container_val(m,node,task,group_node);
 		state=__atomic_load_n(&m->state,__ATOMIC_ACQUIRE);
-		if(state==TASK_ZOMBIE||state==TASK_DEAD||m->exiting)continue;
+		if(state==TASK_ZOMBIE||state==TASK_DEAD)continue;
 		if(sig!=SIGKILL&&state==TASK_STOPPED)continue;
-		if(!m->signals)continue;
-		blocked=spinlock_lock_irqsave(&m->signals->lock);
-		if(m->signals->blocked&sigmask(sig)){
-			spinlock_unlock_irqrestore(&m->signals->lock,blocked);
+		signals=m->signals;
+		if(!signals)continue;
+		blocked=spinlock_lock_irqsave(&signals->lock);
+		if(m->exiting||signals->blocked&sigmask(sig)){
+			spinlock_unlock_irqrestore(&signals->lock,blocked);
 			continue;
 		}
-		spinlock_unlock_irqrestore(&m->signals->lock,blocked);
+		spinlock_unlock_irqrestore(&signals->lock,blocked);
 		/*
 		 * The group lock keeps task_destroy() out of task_group_leave(), so
 		 * m remains valid while its signal state is inspected. Take the
