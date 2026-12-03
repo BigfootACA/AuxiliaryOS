@@ -73,6 +73,7 @@ static int display_layer_check_allocation(
 	if(!display||!state)return EINVAL;
 	(void)owner;
 	if(primary||(layer&&layer->primary))return 0;
+	if(display_safe_area_empty(&display->safe_area))return 0;
 	if(width>UINT32_MAX||height>UINT32_MAX)return EOVERFLOW;
 	if(display_safe_area_content_rect(&display->safe_area,
 		(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0)return ENOSPC;
