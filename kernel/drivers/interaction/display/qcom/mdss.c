@@ -665,6 +665,8 @@ static int mdss_release_failed_probe(qcom_mdss*mdss){
  * check(arg, held) runs, and what was held is released as a later remove
  * would. The handles are taken.
  */
+static int mdss_acquire_power(qcom_mdss*mdss);
+
 int qcom_mdss_failed_probe_selftest(regulator*supply,power_domain_handle*gdsc,bool kept_scanout,
 	int(*check)(void*arg,bool held),void*arg){
 	qcom_mdss*mdss=zalloc(sizeof(*mdss));
@@ -677,8 +679,11 @@ int qcom_mdss_failed_probe_selftest(regulator*supply,power_domain_handle*gdsc,bo
 	mdss->gdsc_on=gdsc!=NULL;
 	mdss->firmware_scanout=kept_scanout?BIT(1):0;
 	r=mdss_release_failed_probe(mdss);
+	/* the next probe continues with what is held, as qcom_mdss_probe() does */
+	if(!r&&mdss->power_held)r=mdss_acquire_power(mdss);
 	if(!r&&check)r=check(arg,mdss->power_held);
 	if(mdss->power_held){
+		/* that probe succeeds; its remove releases everything once */
 		mdss->power_held=false;
 		cleanup=mdss_release_resources(mdss);
 	}
@@ -804,13 +809,17 @@ static int mdss_get_downstream_core(qcom_mdss*mdss){
 static int mdss_iommus_ready(device*dev,fdt tree,int node){
 	of_node owner={.fdt=dev->of.fdt,.node=node};
 	of_phandle_args args;
+	int count;
 	if(node<0||!fdt_is_enabled(tree,node))return 0;
-	for(int i=0;;i++){
+	if(!fdt_getprop(tree,node,"iommus",NULL))return 0;
+	/* a present list must parse whole: a bad or dangling entry fails before any hardware change */
+	count=of_count_phandle_with_args(&owner,"iommus","#iommu-cells");
+	/* an empty list is malformed too, as the IOMMU core treats it */
+	if(count<=0)return count?-count:EINVAL;
+	for(int i=0;i<count;i++){
 		of_match*match=NULL;
 		device*provider;
 		int r=of_parse_phandle_with_args(&owner,"iommus","#iommu-cells",i,&args);
-		/* the end of the list; a malformed entry fails before any hardware change */
-		if(r==ENOENT)break;
 		if(r)return r;
 		if(!fdt_is_enabled(tree,args.node.node))continue;
 		if(!driver_find_by_node(tree,args.node.node,&match))continue;
@@ -843,6 +852,42 @@ static int mdss_iommu_suppliers_ready(device*dev){
 	return 0;
 }
 
+/*
+ * The power a probe needs: clocks, interconnect paths and, for an embedded
+ * DPU, the core supply with its GDSC and core clock. An earlier attempt that
+ * kept a firmware scanout still holds them, and this one continues with them.
+ */
+static int mdss_acquire_power(qcom_mdss*mdss){
+	device*dev=mdss->dev;
+	int r;
+	if(mdss->power_held)return 0;
+	if((r=mdss_get_clocks(mdss))!=0)return r;
+	if((r=mdss_get_paths(mdss))!=0)return r;
+	if(mdss->variant->embedded_dpu){
+		const char*name=mdss_downstream_supply_name(dev);
+
+		mdss->core_supply=name?regulator_get(dev,name):regulator_get_optional(dev,"sde-vdd");
+		if(!mdss->core_supply&&(name||errno!=ENODEV)){
+			r=errno?:EPROBE_DEFER;
+			return r;
+		}
+	}
+	if(mdss->core_supply){
+		/* Only supplies with voltage selectors support level voting. */
+		if(regulator_count_voltages(mdss->core_supply)>0){
+			int voltage=regulator_get_voltage(mdss->core_supply);
+
+			if(voltage<=0){r=voltage?:EINVAL;return r;}
+			r=regulator_set_voltage(mdss->core_supply,voltage,INT_MAX);
+			if(r)return r;
+		}
+		if((r=regulator_enable(mdss->core_supply))!=0)return r;
+		mdss->core_supply_enabled=true;
+		if((r=mdss_get_downstream_core(mdss))!=0)return r;
+	}
+	return 0;
+}
+
 static int qcom_mdss_probe(device*dev){
 	qcom_mdss*mdss;
 	device_mem*mdp;
@@ -867,33 +912,7 @@ static int qcom_mdss_probe(device*dev){
 	mdss->firmware_quiesced = false;
 	mdss->firmware_scanout = 0;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
-	/* An earlier attempt kept a firmware scanout: its power is still held. */
-	if(mdss->power_held)goto power_held;
-	if((r=mdss_get_clocks(mdss))!=0)goto fail;
-	if((r=mdss_get_paths(mdss))!=0)goto fail;
-	if(mdss->variant->embedded_dpu){
-		const char*name=mdss_downstream_supply_name(dev);
-
-		mdss->core_supply=name?regulator_get(dev,name):regulator_get_optional(dev,"sde-vdd");
-		if(!mdss->core_supply&&(name||errno!=ENODEV)){
-			r=errno?:EPROBE_DEFER;
-			goto fail;
-		}
-	}
-	if(mdss->core_supply){
-		/* Only supplies with voltage selectors support level voting. */
-		if(regulator_count_voltages(mdss->core_supply)>0){
-			int voltage=regulator_get_voltage(mdss->core_supply);
-
-			if(voltage<=0){r=voltage?:EINVAL;goto fail;}
-			r=regulator_set_voltage(mdss->core_supply,voltage,INT_MAX);
-			if(r)goto fail;
-		}
-		if((r=regulator_enable(mdss->core_supply))!=0)goto fail;
-		mdss->core_supply_enabled=true;
-		if((r=mdss_get_downstream_core(mdss))!=0)goto fail;
-	}
-power_held:
+	if((r=mdss_acquire_power(mdss))!=0)goto fail;
 	mdss->reset=reset_control_get_optional(dev,NULL);
 	if(!mdss->reset&&errno){
 		r=errno;

@@ -480,25 +480,38 @@ out:
 /*
  * The MDSS's IOMMU has a driver but has not probed: probe waits for it,
  * as Linux's driver core does, before it touches anything a firmware
- * scanout may run on. The supply is the probe's first hardware change.
+ * scanout may run on (mode 0). An iommus entry that does not resolve
+ * (mode 1) or an empty iommus list (mode 2) fails probe, equally early.
+ * The supply is the probe's first hardware change.
  */
-static int mdss_iommu_defer_case(void)
+static int mdss_iommu_defer_case(unsigned int mode)
 {
 	static const regulator_ops ops = {
 		.enable = supply_enable, .disable = supply_disable,
 	};
+	static const char *const iommu_compatibles[] = {
+		"qcom,smmu-v2", "arm,mmu-500", "arm,smmu-v3",
+	};
 	regulator_desc desc = { .name = "mdss-test-supply", .ops = &ops };
 	struct mdss_fixture *fixture = zalloc(sizeof(*fixture));
 	regulator_config config;
-	const fdt32_t iommus[] = {cpu_to_fdt32(0x300), cpu_to_fdt32(0x800)};
+	const fdt32_t iommus[] = {
+		cpu_to_fdt32(0x300), cpu_to_fdt32(0x800), cpu_to_fdt32(mode == 1 ? 0x999 : 0x300),
+		cpu_to_fdt32(0x801),
+	};
+	const char *compatible = NULL;
 	device probe = {0};
-	int error = EIO, cleanup, node;
+	int error = EIO, cleanup, node, r;
 
 	if (!fixture)
 		return ENOMEM;
-	/* the waited-for IOMMU must have a driver in this kernel */
-	if (!driver_find_by_compatible("qcom,smmu-v2", strlen("qcom,smmu-v2"), &probe.of.match)) {
-		log_info("MDSS IOMMU wait not checked: this kernel has no qcom,smmu-v2 driver");
+	/* the waited-for IOMMU needs a driver this kernel has */
+	for (unsigned int i = 0; i < ARRAY_SIZE(iommu_compatibles) && !compatible; i++)
+		if (driver_find_by_compatible(iommu_compatibles[i], strlen(iommu_compatibles[i]),
+					      &probe.of.match))
+			compatible = iommu_compatibles[i];
+	if (!compatible) {
+		log_info("MDSS IOMMU wait not checked: this kernel has no IOMMU driver");
 		free(fixture);
 		return 0;
 	}
@@ -506,12 +519,12 @@ static int mdss_iommu_defer_case(void)
 	if (fixture_tree(fixture, "qcom,sde-kms") ||
 	    fdt_setprop_u32(fixture->tree, fixture->dev.of.node, "sde-vdd-supply", 0x200) ||
 	    (node = fdt_add_subnode(fixture->tree, 0, "iommu")) < 0 ||
-	    fdt_setprop_string(fixture->tree, node, "compatible", "qcom,smmu-v2") ||
+	    fdt_setprop_string(fixture->tree, node, "compatible", compatible) ||
 	    fdt_setprop_u32(fixture->tree, node, "#iommu-cells", 1) ||
 	    fdt_setprop_u32(fixture->tree, node, "phandle", 0x300))
 		goto out;
 	fixture->dev.of.node = fdt_path_offset(fixture->tree, "/display-controller");
-	if (fdt_setprop(fixture->tree, fixture->dev.of.node, "iommus", iommus, sizeof(iommus)))
+	if (fdt_setprop(fixture->tree, fixture->dev.of.node, "iommus", iommus, mode == 2 ? 0 : sizeof(iommus)))
 		goto out;
 	fixture->driver = driver_find_by_compatible("qcom,sde-kms", strlen("qcom,sde-kms"),
 						  &fixture->dev.of.match);
@@ -530,10 +543,14 @@ static int mdss_iommu_defer_case(void)
 		.base = (uintptr_t)fixture->regs, .length = sizeof(fixture->regs),
 	};
 	fixture->dev.res = &fixture->resource;
-	check(fixture->driver->probe(&fixture->dev) == EPROBE_DEFER,
-	      "wait for the IOMMU of the MDSS");
+	r = fixture->driver->probe(&fixture->dev);
+	if (mode)
+		check(r && r != EPROBE_DEFER && r != ERANGE,
+		      "fail probe on an iommus list that is empty or does not resolve");
+	else
+		check(r == EPROBE_DEFER, "wait for the IOMMU of the MDSS");
 	check(!fixture->enables && !fixture->disables,
-	      "change no hardware state while the IOMMU is missing");
+	      "change no hardware state before the IOMMUs are known");
 	error = 0;
 out:
 	cleanup = fixture_cleanup(fixture);
@@ -566,7 +583,10 @@ static const power_domain_ops gdsc_ops = {
 	.power_on = gdsc_power_on, .power_off = gdsc_power_off,
 };
 
-/* Between the failed probe and the later remove: what the scanout still has. */
+/*
+ * After the failed probe and the next probe's power acquisition, before
+ * the later remove: what the scanout still has, and nothing taken twice.
+ */
 static int takeover_held(void *arg, bool held)
 {
 	struct mdss_fixture *fixture = arg;
@@ -574,10 +594,13 @@ static int takeover_held(void *arg, bool held)
 
 	check(held == kept, kept ? "a failed probe holds a kept scanout's power" :
 	      "a failed probe without a kept scanout holds nothing");
-	if (kept)
+	if (kept) {
 		check(!fixture->gdsc_offs && !fixture->disables &&
 		      fixture->voltage_writes == fixture->voltage_writes_kept,
 		      "the held GDSC, supply and core voltage stay as they were");
+		check(fixture->gdsc_ons == 1 && fixture->enables == 1,
+		      "the next probe continues with the held power instead of taking it again");
+	}
 	else
 		check(fixture->gdsc_offs == 1 && fixture->disables == 1,
 		      "a failed probe without a kept scanout powers its votes off");
@@ -865,7 +888,11 @@ static int qcom_mdss_selftest(void)
 	if (!error)
 		error = mdss_supply_case(false, false, false);
 	if (!error)
-		error = mdss_iommu_defer_case();
+		error = mdss_iommu_defer_case(0);
+	if (!error)
+		error = mdss_iommu_defer_case(1);
+	if (!error)
+		error = mdss_iommu_defer_case(2);
 	if (!error)
 		error = mdss_failed_takeover_case(false);
 	if (!error)
