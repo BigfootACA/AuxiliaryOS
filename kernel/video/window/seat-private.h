@@ -185,6 +185,9 @@ struct window_seat{
 	window_seat_source*sources;
 	window_seat_gesture gesture;
 	ktimer gesture_timer;
+#ifdef CONFIG_FULL_SELFTEST
+	uint64_t gesture_test_clock_ms;
+#endif
 	size_t source_capacity;
 	window_info keyboard_focus_info;
 	window_info pointer_focus_info;

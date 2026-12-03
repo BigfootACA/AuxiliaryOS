@@ -320,6 +320,21 @@ void window_seat_gesture_reset_locked(
 	window_seat_gesture_clear_locked(seat);
 }
 
+static uint64_t window_seat_gesture_now(const window_seat*seat){
+#ifdef CONFIG_FULL_SELFTEST
+	if(seat->gesture_test_clock_ms)return seat->gesture_test_clock_ms;
+#endif
+	(void)seat;
+	return timer_read_milliseconds();
+}
+
+static void window_seat_gesture_arm(window_seat*seat,uint64_t deadline){
+#ifdef CONFIG_FULL_SELFTEST
+	if(seat->gesture_test_clock_ms)return;
+#endif
+	ktimer_arm(&seat->gesture_timer,deadline);
+}
+
 static bool window_seat_gesture_append_locked(
 	window_seat*seat,window_seat_source*source,window_seat_touch*touch,
 	const window_seat_event*input,uint32_t kind,window_seat_batch*batch
@@ -339,9 +354,9 @@ static bool window_seat_gesture_append_locked(
 		seat->gesture.claimed=false;
 		seat->gesture.provisional=seat->gesture.provisional_mode;
 		seat->gesture.stream_owner=seat->gesture.owner;
-		seat->gesture.deadline_ms=timer_read_milliseconds()+120U;
+		seat->gesture.deadline_ms=window_seat_gesture_now(seat)+120U;
 		seat->gesture.claimed_deadline_ms=0;
-		ktimer_arm(&seat->gesture_timer,seat->gesture.deadline_ms);
+		window_seat_gesture_arm(seat,seat->gesture.deadline_ms);
 	}
 	index=window_seat_gesture_contact_index_locked(seat,source,slot,true);
 	if(index<0){
@@ -845,7 +860,7 @@ void window_seat_gesture_expire_locked(
 ){
 	uint64_t now;
 	if(!seat||!batch||!seat->gesture.active)return;
-	now=timer_read_milliseconds();
+	now=window_seat_gesture_now(seat);
 	if(!seat->gesture.claimed&&seat->gesture.deadline_ms&&
 		now>=seat->gesture.deadline_ms)
 		window_seat_gesture_pass_locked(seat,batch);
@@ -884,7 +899,7 @@ int window_seat_resolve_gesture(
 		!window_seat_gesture_owner_equal(&seat->gesture.stream_owner,owner))r=EPERM;
 	else if(!seat->gesture.active||seat->gesture.stream!=gesture)r=ESTALE;
 	else if(seat->gesture.claimed)r=EALREADY;
-	else if(timer_read_milliseconds()>=seat->gesture.deadline_ms){
+	else if(window_seat_gesture_now(seat)>=seat->gesture.deadline_ms){
 		if(claim){
 			window_seat_gesture_pass_locked(seat,&batch);
 			r=ESTALE;
@@ -893,8 +908,8 @@ int window_seat_resolve_gesture(
 	else if(claim){
 		window_seat_gesture_cancel_prefix_locked(seat,&batch);
 		seat->gesture.claimed=true;
-		seat->gesture.claimed_deadline_ms=timer_read_milliseconds()+5000U;
-		ktimer_arm(&seat->gesture_timer,seat->gesture.claimed_deadline_ms);
+		seat->gesture.claimed_deadline_ms=window_seat_gesture_now(seat)+5000U;
+		window_seat_gesture_arm(seat,seat->gesture.claimed_deadline_ms);
 		seat->gesture.prefix_count=0;
 		seat->gesture.delivered_slots=0;
 		if(!seat->gesture.slots)window_seat_gesture_clear_locked(seat);

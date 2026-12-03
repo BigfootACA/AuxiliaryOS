@@ -40,11 +40,9 @@ static unsigned window_gesture_failures;
 typedef struct window_gesture_destroy_race{
 	window_seat*seat;
 	completion entered;
-	completion release;
+	completion destroy_started;
 	completion destroyed;
 	spinlock*lock;
-	bool destroy_started;
-	bool callback_saw_lock_busy;
 	int result;
 }window_gesture_destroy_race;
 
@@ -52,18 +50,19 @@ static window_gesture_destroy_race*window_gesture_destroy_active;
 
 static void window_gesture_destroy_timer(ktimer*timer){
 	window_gesture_destroy_race*race=window_gesture_destroy_active;
+	uintn_t flags;
 	(void)timer;
 	if(!race)return;
 	complete(&race->entered);
-	(void)selftest_wait_completion(&race->release);
-	while(!__atomic_load_n(&race->destroy_started,__ATOMIC_ACQUIRE))task_yield();
-	if(spinlock_trylock(race->lock))race->callback_saw_lock_busy=true;
-	else spinlock_unlock(race->lock);
+	(void)selftest_wait_completion(&race->destroy_started);
+	flags=spinlock_lock_irqsave(race->lock);
+	spinlock_unlock_irqrestore(race->lock,flags);
 }
 
 static int window_gesture_destroy_worker(void*data){
 	window_gesture_destroy_race*race=data;
-	__atomic_store_n(&race->destroy_started,true,__ATOMIC_RELEASE);
+	(void)selftest_wait_completion(&race->entered);
+	complete(&race->destroy_started);
 	race->result=window_seat_destroy(race->seat);
 	complete(&race->destroyed);
 	return 0;
@@ -243,6 +242,8 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	if((r=window_create_on_desktop(desktop,&focus_config,&focus_win))!=0)goto out;
 	if((r=window_compositor_commit(compositor))!=0)goto out;
 	if((r=window_seat_create(compositor,window_gesture_event,&state,&seat))!=0)goto out;
+	/* The scripted contacts advance the gesture clock explicitly. */
+	seat->gesture_test_clock_ms=1;
 	if((r=input_set_capability(&touch,EV_ABS,ABS_MT_SLOT))!=0)goto out;
 	if((r=input_set_capability(&touch,EV_ABS,ABS_MT_TRACKING_ID))!=0)goto out;
 	if((r=input_set_capability(&touch,EV_ABS,ABS_MT_POSITION_X))!=0)goto out;
@@ -355,7 +356,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		"deadline candidate retains the initial contact");
 	manager_client.event_tail=manager_client.event_count=0;
 	other_client.event_tail=other_client.event_count=0;
-	seat->gesture.deadline_ms=1;
+	seat->gesture_test_clock_ms=seat->gesture.deadline_ms;
 	window_seat_gesture_timer_fn(&seat->gesture_timer);
 	window_gesture_check(state.reset==1&&app_client.event_count==1&&
 		app_client.events[app_client.event_tail].type==WINDOW_EVENT_TOUCH_DOWN&&
@@ -598,40 +599,34 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	}
 	{
 		window_gesture_destroy_race race={.seat=seat,.lock=&compositor->lock};
-		task*worker=NULL;
-		uintn_t flags;
+		task*worker;
 		completion_init(&race.entered,"gesture-destroy-timer-entered");
-		completion_init(&race.release,"gesture-destroy-timer-release");
+		completion_init(&race.destroy_started,"gesture-destroy-worker-started");
 		completion_init(&race.destroyed,"gesture-destroy-worker-done");
-		window_gesture_destroy_active=&race;
-		seat->gesture_timer.fn=window_gesture_destroy_timer;
-		ktimer_arm(&seat->gesture_timer,timer_read_milliseconds());
-		window_gesture_check(
-			!selftest_wait_completion(&race.entered),
-			"gesture timer callback enters before seat destruction"
-		);
-		flags=spinlock_lock_irqsave(&compositor->lock);
 		worker=task_create_kernel_ex(
 			"gesture-destroy-worker",window_gesture_destroy_worker,&race,
 			TASK_PRIORITY_HIGHEST,false
 		);
-		if(worker&&task_start(worker))task_free(worker),worker=NULL;
-		spinlock_unlock_irqrestore(&compositor->lock,flags);
-		task_yield();
-		complete(&race.release);
-		if(worker){
-			window_gesture_check(
-				!selftest_wait_completion(&race.destroyed)&&race.result==0,
-				"seat destroy completes while a timer callback is waiting"
-			);
-			window_gesture_check(
-				!race.callback_saw_lock_busy,
-				"timer callback never waits on compositor lock during seat destroy"
-			);
-			(void)task_join(worker,NULL);
-			seat=NULL;
-			window_gesture_destroy_active=NULL;
+		if(!worker){
+			r=ENOMEM;
+			goto out;
 		}
+		r=task_start(worker);
+		if(r){
+			task_free(worker);
+			goto out;
+		}
+		window_gesture_destroy_active=&race;
+		seat->gesture_timer.fn=window_gesture_destroy_timer;
+		ktimer_arm(&seat->gesture_timer,timer_read_milliseconds());
+		window_gesture_check(
+			!selftest_wait_completion(&race.destroyed)&&race.result==0,
+			"seat destroy completes while the timer callback takes the compositor lock"
+		);
+		(void)task_join(worker,NULL);
+		if(!race.result)seat=NULL;
+		else ktimer_cancel(&seat->gesture_timer);
+		window_gesture_destroy_active=NULL;
 	}
 	out:
 	if(win)(void)window_destroy(win);
