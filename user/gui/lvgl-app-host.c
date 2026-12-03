@@ -297,7 +297,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_build(host,screen,pack);
 	fprintf(stdout,"lvgl-app: built %s\n",host->title);
 	client=aux_lv_window_client(window);
-	{
+	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
+	if(client->mapping){
 		int present=aux_lv_app_present_now(window,screen);
 		if(present<0){
 			int saved=errno;
@@ -314,11 +315,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			goto done;
 		}
 	}
-	rendered_generation=client->mapped_info.generation;
-	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
-	fprintf(stdout,"lvgl-app: first present %s\n",host->title);
+	if(client->mapping)rendered_generation=client->mapped_info.generation;
 	aux_lv_window_set_refresh(window,true);
-	if(host->once){
+	if(host->once&&observer.presented){
 		result=0;
 	}else{
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */

@@ -319,7 +319,7 @@ static int wm_mock_window_answer(
 	WM_MOCK_INT("ownerUid",window->owner_uid);
 	WM_MOCK_INT("ownerGid",window->owner_gid);
 	WM_MOCK_INT("ownerBus",window->owner_bus);
-	WM_MOCK_INT("birth",window->birth);
+	WM_MOCK_INT("birth",window->birth?:1);
 	WM_MOCK_INT("x",window->x);
 	WM_MOCK_INT("y",window->y);
 	WM_MOCK_INT("z",window->z);
@@ -329,6 +329,7 @@ static int wm_mock_window_answer(
 	WM_MOCK_INT("format",window->format);
 	WM_MOCK_INT("opacity",window->opacity);
 	WM_MOCK_INT("generation",window->generation);
+	WM_MOCK_INT("capabilities",window->capabilities);
 	WM_MOCK_INT("frame",window->frame);
 	ipcbus_write_key(writer,"title");
 	ipcbus_write_string(writer,window->title);
@@ -338,6 +339,7 @@ static int wm_mock_window_answer(
 	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_FOCUSED)!=0);
 	ipcbus_write_key(writer,"manager");
 	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+	wm_mock_window_gestures(writer,window,NULL,0);
 	#undef WM_MOCK_INT
 	return gui_window_answer_finish(answer);
 }
@@ -351,7 +353,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	uint32_t id;
 	int64_t requested_birth=0;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
-	if(!strcmp(method,"ManagerStatus")){
+	if(!strcmp(method,"ManagerStatus")&&!wm_test_window_fixture){
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");
 		ipcbus_write_bool(writer,true);
@@ -371,7 +373,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_bool(writer,false);
 		return gui_window_answer_finish(answer);
 	}
-	if(!strcmp(method,"ManagerWindow")){
+	if(!strcmp(method,"ManagerWindow")&&!wm_test_window_fixture){
 		id=(uint32_t)wm_mock_number(args,"id");
 		(void)window_fake_arg_int(args,"birth",&requested_birth);
 		if(mock->windows_valid&&(id==mock->client.id||id==mock->frame.id))
@@ -391,54 +393,13 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 			return wm_mock_window_answer(window,answer);
 		}
 		if(mock->sync_window)return wm_mock_window_answer(&mock->sync_info,answer);
-		writer=gui_window_answer_begin(answer);
-		ipcbus_write_key(writer,"index");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"id");
-		ipcbus_write_int(writer,id);
-		ipcbus_write_key(writer,"desktop");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"pid");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"ownerTgid");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"ownerUid");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"ownerGid");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"ownerBus");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"birth");
-		ipcbus_write_int(writer,requested_birth>0?requested_birth:1);
-		ipcbus_write_key(writer,"x");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"y");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"z");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"width");
-		ipcbus_write_int(writer,800);
-		ipcbus_write_key(writer,"height");
-		ipcbus_write_int(writer,600);
-		ipcbus_write_key(writer,"border");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"format");
-		ipcbus_write_int(writer,WINDOW_FORMAT_ARGB8888);
-		ipcbus_write_key(writer,"opacity");
-		ipcbus_write_int(writer,255);
-		ipcbus_write_key(writer,"generation");
-		ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"frame");
-		ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"title");
-		ipcbus_write_string(writer,"mock");
-		ipcbus_write_key(writer,"visible");
-		ipcbus_write_bool(writer,true);
-		ipcbus_write_key(writer,"focused");
-		ipcbus_write_bool(writer,false);
-		ipcbus_write_key(writer,"manager");
-		ipcbus_write_bool(writer,false);
-		return gui_window_answer_finish(answer);
+		return wm_mock_window_answer(&(gui_window_manager_window){
+			.id=id,.birth=requested_birth>0?(uint64_t)requested_birth:1,
+			.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,.owner_bus=1,
+			.width=800,.height=600,.opacity=255,.generation=1,
+			.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,
+			.title="mock",
+		},answer);
 	}
 	if(!strcmp(method,"ManagerClaim")){
 		mock->claim_calls++;
@@ -526,9 +487,11 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,window->id);
 		ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,window->desktop_id);
 		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
-		wm_test_put_int(writer,"uid",window->owner_uid);
-		wm_test_put_int(writer,"gid",window->owner_gid);
-		wm_test_put_int(writer, "birth", window->birth);
+		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
+		wm_test_put_int(writer,"ownerUid",window->owner_uid);
+		wm_test_put_int(writer,"ownerGid",window->owner_gid);
+		wm_test_put_int(writer,"ownerBus",window->owner_bus);
+		wm_test_put_int(writer,"birth",window->birth?:window->id);
 		wm_test_put_int(writer, "role", window->role);
 		ipcbus_write_key(writer,"x");ipcbus_write_int(writer,window->x);
 		ipcbus_write_key(writer,"y");ipcbus_write_int(writer,window->y);
@@ -560,8 +523,11 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"id",window->id);
 		wm_test_put_int(writer,"desktop",window->desktop_id);
 		wm_test_put_int(writer,"pid",window->owner_pid);
-		wm_test_put_int(writer,"uid",window->owner_uid);
-		wm_test_put_int(writer,"gid",window->owner_gid);
+		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
+		wm_test_put_int(writer,"ownerUid",window->owner_uid);
+		wm_test_put_int(writer,"ownerGid",window->owner_gid);
+		wm_test_put_int(writer,"ownerBus",window->owner_bus);
+		wm_test_put_int(writer,"birth",window->birth?:window->id);
 		wm_test_put_int(writer,"x",window->x);
 		wm_test_put_int(writer,"y",window->y);
 		wm_test_put_int(writer,"z",window->z);
@@ -1344,10 +1310,14 @@ static void test_output_refresh_reflow(void){
 	state.output_check_ms=0;
 	state.frames=frames;
 	state.frame_count=1;
+	shell_prefs_init(&state.prefs);
+	if((state.bus=ipcbus_create())<0)abort();
 	check(wm_refresh_output(&state)==0&&frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
 		frame.client_width==796&&frame.client_height==420&&
 		mock.sync_info.width==796&&mock.sync_info.height==420,
 		"output shrink refresh preserves maximized placement through manager sync");
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
 }
 
 static void test_output_refresh_mobile_hotplug(void){
@@ -1370,8 +1340,12 @@ static void test_output_refresh_mobile_hotplug(void){
 	state.output_check_ms=0;
 	state.frames=frames;
 	state.frame_count=1;
+	shell_prefs_init(&state.prefs);
+	if((state.bus=ipcbus_create())<0)abort();
 	check(wm_refresh_output(&state)==0&&state.mobile_layout&&state.frame_count==0,
 		"mobile output hotplug removes desktop chrome before reflow can reject its workspace");
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
 }
 
 static void test_output_refresh_stale_refs(void){
@@ -1418,10 +1392,14 @@ static void test_output_refresh_stale_refs(void){
 	state.frame_count=2;
 	state.fullscreen_refs[0]=(wm_window_ref){33,9};
 	state.fullscreen_count=1;
+	shell_prefs_init(&state.prefs);
+	if((state.bus=ipcbus_create())<0)abort();
 	check(wm_refresh_output(&state)==0&&state.frame_count==1&&state.frames[0]==&live&&
 		live.maximized&&live.client_width==796&&live.client_height==420&&
 		state.fullscreen_count==0,
 		"stale frame and fullscreen refs are removed before output reflow preserves live maximized geometry");
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
 }
 
 static void test_frame_move_bounds(void){

@@ -218,6 +218,7 @@ static __attribute__((noinline)) void test_buffer(void){
 	};
 	ipcbus_shm_ref first={.fd=-1},second={.fd=-1},unexpected={.fd=-1};
 	ipcbus_writer args;
+	gui_window_info info;
 	char path[64];
 	uint32_t id;
 	int64_t recreated;
@@ -236,11 +237,15 @@ static __attribute__((noinline)) void test_buffer(void){
 	}
 	check(action(&client,"Buffer",&unexpected)==-EAGAIN,"created has no drawing buffer");
 	if(unexpected.fd>=0)close(unexpected.fd),unexpected.fd=-1;
+	if(!check(gui_window_client_get_info(&client,&info)==0&&info.birth,
+		"read the live activity birth"))goto out;
 	args_begin(&args,&client);
 	arg_int(&args,"id",id);
+	arg_int(&args,"birth",(int64_t)info.birth);
 	ipcbus_write_key(&args,"action");
 	ipcbus_write_string(&args,"activity");
-	check(call("ManagerAction",&args,NULL,NULL)==-EPERM,"only the manager can change lifecycle");
+	r=call("ManagerAction",&args,NULL,NULL);
+	check(r==-EACCES||r==-EPERM,"only the manager can change lifecycle");
 	check(gui_wm_client_show(MANAGER,(uint32_t)id)==0&&wait_state(path,WINDOW_ACTIVITY_RESUMED),
 		"show resumes the focused activity");
 	(void)wait_activity_drawable(&client);
@@ -570,7 +575,12 @@ static void test_delivery(gui_window_client*manager,bool bus_loss,unsigned bound
 	}
 	if(!check(manager_activity(manager,id,false,false),"queue pause and stop without dispatch"))goto out;
 	if(bus_loss){
+		gui_window_info info;
 		unsigned i=0,pulses=boundary?(WINDOW_ACTIVITY_HISTORY-2U)/2U:LOST_PULSES;
+		if(!check(gui_window_client_get_info(&client,&info)==0&&info.birth,
+			"pin the activity identity for the notification flood"))goto out;
+		manager->manager_target_id=id;
+		manager->manager_target_birth=info.birth;
 		for(;i<pulses;i++)
 			if(!manager_activity(manager,id,true,false)||!manager_activity(manager,id,false,false))break;
 		if(!check(i==pulses,"send the entire notification flood"))goto out;
@@ -604,6 +614,8 @@ static void test_delivery(gui_window_client*manager,bool bus_loss,unsigned bound
 		!(last.flags&WINDOW_EVENT_OVERFLOW)&&stale_ack(&client,&last),
 		"the last revision of a full replay has one completion receipt");
 out:
+	manager->manager_target_id=0;
+	manager->manager_target_birth=0;
 	if(watch>=0)ipcbus_close(watch);
 	gui_window_client_close(&client);
 }
