@@ -30,8 +30,12 @@
 #define HV_HAP_SC_BIT BIT(2)
 #define HV_HAP_AUTO_RES_ERR_BIT BIT(1)
 #define HV_HAP_HPRW_RDY_FAULT_BIT BIT(0)
+#define HV_HAP_EN_CTL_REG 0x46U /* kernel_platform/msm-kernel/drivers/input/misc/qcom-hv-haptics.c:94 */
+#define HV_HAP_ENABLE_BIT BIT(7)
 #define HV_HAP_VMAX_REG 0x48U /* kernel_platform/msm-kernel/drivers/input/misc/qcom-hv-haptics.c:101-108 */
 #define HV_HAP_VMAX_STEP_MV 50U
+#define HV_HAP_DRV_WF_SEL_REG 0x49U /* kernel_platform/msm-kernel/drivers/input/misc/qcom-hv-haptics.c:110 */
+#define HV_HAP_SINE_SHAPE 1U
 #define HV_HAP_SPMI_PLAY_REG 0x4cU /* kernel_platform/msm-kernel/drivers/input/misc/qcom-hv-haptics.c:120-124 */
 #define HV_HAP_PLAY_BIT BIT(7)
 #define HV_HAP_DIRECT_SOURCE 1U
@@ -192,20 +196,28 @@ int qcom_hv_hap_validate_module(qcom_hv_haptics*h){
 static int hv_stop_locked(qcom_hv_haptics*h){
 	int first=0,r;
 	uint8_t status=0;
+	/* Preserve the first error while attempting every available cutoff. */
 	if((r=hv_write(&h->cfg,HV_HAP_SPMI_PLAY_REG,0))&&!first)first=r;
-	if(!first){
-		for(unsigned tries=0;tries<HV_HAP_STOP_POLLS;tries++){
-			r=hv_read(&h->cfg,HV_HAP_SPMI_PLAY_REG,&status);
-			if(r){first=r;break;}
-			if(!(status&HV_HAP_PLAY_BIT))break;
-			task_msleep(HV_HAP_STOP_POLL_MS);
-		}
-		if(!first&&(status&HV_HAP_PLAY_BIT))first=EIO;
+	for(unsigned tries=0;tries<HV_HAP_STOP_POLLS;tries++){
+		r=hv_read(&h->cfg,HV_HAP_SPMI_PLAY_REG,&status);
+		if(r){if(!first)first=r;break;}
+		if(!(status&HV_HAP_PLAY_BIT))break;
+		if(tries+1==HV_HAP_STOP_POLLS&&!first)first=EIO;
+		task_msleep(HV_HAP_STOP_POLL_MS);
 	}
-	if(!first){
+	if((r=hv_write(&h->cfg,HV_HAP_EN_CTL_REG,0))&&!first)first=r;
+	for(unsigned tries=0;tries<HV_HAP_STOP_POLLS;tries++){
+		r=hv_read(&h->cfg,HV_HAP_HPWR_INTF_REG,&status);
+		if(r){if(!first)first=r;break;}
+		if((status&HV_HAP_HPWR_READY_MASK)==0)break;
+		if(tries+1==HV_HAP_STOP_POLLS&&!first)first=EIO;
+		task_msleep(HV_HAP_STOP_POLL_MS);
+	}
+	if(first)h->fault=true;
+	else{
 		h->playing=false;
 		h->cooldown_until_ms=timer_read_milliseconds()+HV_HAP_MIN_OFF_MS;
-	}else h->fault=true;
+	}
 	return first;
 }
 
@@ -220,6 +232,7 @@ static int hv_configure_direct_locked(qcom_hv_haptics*h){
 	period_bytes[1]=(uint8_t)period;
 	if((r=hv_write(&h->cfg,HV_HAP_VMAX_REG,
 		(uint8_t)(vmax_mv/HV_HAP_VMAX_STEP_MV)))||
+		(r=hv_write(&h->cfg,HV_HAP_DRV_WF_SEL_REG,HV_HAP_SINE_SHAPE))||
 		(r=spmi_write(&h->cfg,HV_HAP_TLRA_MSB_REG,period_bytes,2))||
 		(r=hv_write(&h->ptn,HV_HAP_DIRECT_AMP_REG,h->amplitude)))return r;
 	return 0;
@@ -241,13 +254,17 @@ static int hv_start_locked(qcom_hv_haptics*h){
 	}
 	/* Establish the absolute cutoff before any enable/play write. */
 	h->deadline_ms=now+h->duration_ms;
-	if((r=hv_write(&h->cfg,HV_HAP_SPMI_PLAY_REG,
-		HV_HAP_PLAY_BIT|HV_HAP_DIRECT_SOURCE))){
+	/* Keep playback active until cleanup proves cutoff and power-down. */
+	h->playing=true;
+	r=hv_write(&h->cfg,HV_HAP_EN_CTL_REG,HV_HAP_ENABLE_BIT);
+	if(!r)r=hv_write(&h->cfg,HV_HAP_SPMI_PLAY_REG,
+		HV_HAP_PLAY_BIT|HV_HAP_DIRECT_SOURCE);
+	if(r){
+		/* The first start error is returned even if a later cutoff fails. */
 		(void)hv_stop_locked(h);
 		h->fault=true;
 		return r;
 	}
-	h->playing=true;
 	complete(&h->wake);
 	return 0;
 }

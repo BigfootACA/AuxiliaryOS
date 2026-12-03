@@ -17,9 +17,11 @@
 
 typedef struct hv_fake{
 	uint8_t regs[0x120];
-	unsigned starts,stops;
+	unsigned starts,stops,play_enables,play_disables;
+	unsigned module_enables,module_disables;
 	unsigned fail_addr;
-	bool busy_sticky;
+	bool busy_sticky,hpwr_stuck;
+	bool fail_module_write,fail_start_write,fail_stop_write;
 }hv_fake;
 
 static int hv_fake_read(spmi_controller*controller,uint8_t opcode,
@@ -28,6 +30,10 @@ static int hv_fake_read(spmi_controller*controller,uint8_t opcode,
 	(void)opcode;(void)sid;
 	if((unsigned)address+length>sizeof(f->regs))return ERANGE;
 	if(address==f->fail_addr)return EIO;
+	if(address==0x0b&&f->hpwr_stuck){
+		buffer[0]=3;
+		return 0;
+	}
 	if(f->busy_sticky&&(address==0x4c||address==0x0a)){
 		buffer[0]=BIT(7);
 		return 0;
@@ -42,9 +48,17 @@ static int hv_fake_write(spmi_controller*controller,uint8_t opcode,
 	(void)opcode;(void)sid;
 	if((unsigned)address+length>sizeof(f->regs))return ERANGE;
 	if(address==f->fail_addr)return EIO;
+	if(address==0x46&&(buffer[0]&BIT(7))&&f->fail_module_write)return EIO;
+	if(address==0x4c&&(buffer[0]&BIT(7))&&f->fail_start_write)return EIO;
+	if(address==0x4c&&!(buffer[0]&BIT(7))&&f->fail_stop_write)return EIO;
 	memcpy(f->regs+address,buffer,length);
-	if((address==0x4c||address==0x70)&&(buffer[0]&BIT(7)))f->starts++;
-	if((address==0x4c||address==0x70)&&!(buffer[0]&BIT(7)))f->stops++;
+	if(address==0x4c&&(buffer[0]&BIT(7)))f->starts++,f->play_enables++;
+	if(address==0x4c&&!(buffer[0]&BIT(7)))f->stops++,f->play_disables++;
+	if(address==0x46){
+		if(buffer[0]&BIT(7))f->module_enables++;
+		else f->module_disables++;
+		f->regs[0x0b]=(buffer[0]&BIT(7))?3:0;
+	}
 	return 0;
 }
 
@@ -227,7 +241,6 @@ static __attribute__((noinline)) void hv_probe_path_checks(unsigned*passed,unsig
 	probe_check(!r,"publish the HAP530 device for production evdev checks");
 	if(r)goto out;
 	r=driver_call_probe(fixture->hap);
-	log_info("HAP PMIC lookup %p",(void*)qcom_pmic_get(fixture->hap));
 	if(r)log_error("HAP probe returned %s",strerror(r));
 	probe_check(!r,"bind the HAP530 backend after hardware validation");
 	if(r)goto out;
@@ -340,13 +353,34 @@ static int qcom_hv_haptics_selftest(void){
 		h->input.ff->playback=qcom_hv_hap_playback;
 		check(!input_ff_upload(&h->input,&effect,h)&&effect.id==0);
 		check(!qcom_hv_hap_playback(&h->input,0,1)&&h->playing&&
-			fake.starts==1&&h->amplitude==127&&fake.regs[0x48]==133&&
-			fake.regs[0x5c]==5&&fake.regs[0x5d]==0x35&&fake.regs[0x26]==127,
-			"program HAP530 VMAX, LRA period and direct amplitude before play");
+			fake.starts==1&&fake.module_enables==1&&h->amplitude==127&&
+			fake.regs[0x46]==BIT(7)&&fake.regs[0x48]==133&&
+			fake.regs[0x49]==1&&fake.regs[0x5c]==5&&
+			fake.regs[0x5d]==0x35&&fake.regs[0x26]==127,
+			"program and enable the HAP530 sine direct-drive path");
 		check(qcom_hv_hap_step(h,timer_read_milliseconds()+20)==0&&
-			!h->playing&&fake.stops==1,
-			"stop clears HAP530 PLAY and observes the stopped state");
+			!h->playing&&!fake.regs[0x4c]&&!fake.regs[0x46]&&
+			!(fake.regs[0x0b]&3)&&fake.play_disables==1&&
+			fake.module_disables==1,
+			"stop clears PLAY, disables the module and confirms power-down");
 		check(qcom_hv_hap_playback(&h->input,0,1)==EAGAIN);
+		h->cooldown_until_ms=0;
+		fake.fail_module_write=true;
+		check(qcom_hv_hap_playback(&h->input,0,1)==EIO&&!h->playing&&
+			h->fault&&fake.starts==1&&fake.module_disables==2,
+			"return a module-enable failure after proving cutoff");
+		fake.fail_module_write=false;
+		h->fault=false;
+		h->cooldown_until_ms=0;
+		fake.fail_start_write=true;
+		fake.fail_stop_write=true;
+		check(qcom_hv_hap_playback(&h->input,0,1)==EIO&&h->playing&&h->fault,
+			"retain cutoff retry state when start and cleanup both fail");
+		fake.fail_stop_write=false;
+		check(!qcom_hv_hap_playback(&h->input,0,0)&&!h->playing,
+			"retry the cleanup cutoff after a failed start");
+		fake.fail_start_write=false;
+		h->fault=false;
 		h->cooldown_until_ms=0;
 		check(!qcom_hv_hap_playback(&h->input,0,1));
 		fake.regs[0x0c]=BIT(2);
@@ -363,9 +397,19 @@ static int qcom_hv_haptics_selftest(void){
 		check(qcom_hv_hap_playback(&h->input,0,0)==EIO&&h->playing&&h->fault,
 			"sticky busy stop returns an error and retains the fault state");
 		fake.busy_sticky=false;
-		fake.regs[0x4c]=0;
-		fake.regs[0x0c]=0;
+		check(!qcom_hv_hap_playback(&h->input,0,0)&&!h->playing,
+			"retry stop after PLAY reports quiescent");
 		h->playing=false;
+		h->fault=false;
+		h->cooldown_until_ms=0;
+		fake.regs[0x0c]=0;
+		check(!qcom_hv_hap_playback(&h->input,0,1));
+		fake.hpwr_stuck=true;
+		check(qcom_hv_hap_playback(&h->input,0,0)==EIO&&h->playing&&h->fault,
+			"retain the active latch until module power-down is confirmed");
+		fake.hpwr_stuck=false;
+		check(!qcom_hv_hap_playback(&h->input,0,0)&&!h->playing,
+			"retry stop after module power-down recovers");
 		h->fault=false;
 		h->cooldown_until_ms=0;
 		h->quiescing=true;
