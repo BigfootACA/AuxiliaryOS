@@ -249,8 +249,8 @@ static int stream_probe(device *dev)
 		goto fail;
 	stream->connector_registered = true;
 	stage = "output initialization";
-	if((r=stream_set_identity(stream,&data->output.display))!=0)
-		goto fail;
+	r=stream_set_identity(stream,&data->output.display);
+	if(r)goto fail;
 	r = display_output_init(&data->output, dev, pipeline, stream->plane, stream->crtc,
 				&stream->encoder, &stream->connector, NULL, 0);
 	if (r)

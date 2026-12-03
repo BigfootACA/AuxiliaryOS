@@ -247,7 +247,8 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		r=ENOMEM;
 		goto release_stale;
 	}
-	if((r=task_start(worker))!=0){
+	r=task_start(worker);
+	if(r){
 		task_free(worker);
 		worker=NULL;
 		goto release_stale;
@@ -317,12 +318,13 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=ENODEV;
 		goto out;
 	}
-	if((r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
-		&source_client))!=0||
-		(r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
-		&source_observer))!=0||
-		(r=window_client_create(target,target_bus,0,0,0,0,AUX_ROLE_NONE,
-		&target_client))!=0){
+	r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
+		&source_client);
+	if(!r)r=window_client_create(source,source_bus,0,0,0,0,AUX_ROLE_NONE,
+		&source_observer);
+	if(!r)r=window_client_create(target,target_bus,0,0,0,0,AUX_ROLE_NONE,
+		&target_client);
+	if(r){
 		log_error("window-output-move: clients r=%d",r);
 		goto out;
 	}
@@ -357,14 +359,16 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	/* Commit the handoff by closing the source grant before target input. */
 	window_client_close(source_client);
 	source_client=NULL;
-	if((found=window_client_find(source,source_id,source_bus))!=NULL){
+	found=window_client_find(source,source_id,source_bus);
+	if(found){
 		log_error("window-output-move: source grant still found");
 		window_client_put(found);
 		r=EFAULT;
 		goto out;
 	}
 	source_revoked=true;
-	if((r=window_seat_set_pointer_position(target->seat,8,8))!=0){
+	r=window_seat_set_pointer_position(target->seat,8,8);
+	if(r){
 		log_error("window-output-move: target input r=%d",r);
 		goto move_error;
 	}
@@ -378,7 +382,8 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=EFAULT;
 		goto move_error;
 	}
-	if(!(found=window_client_find(target,target_id,target_bus))){
+	found=window_client_find(target,target_id,target_bus);
+	if(!found){
 		r=EFAULT;
 		goto move_error;
 	}

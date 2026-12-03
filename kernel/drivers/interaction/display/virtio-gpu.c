@@ -811,8 +811,8 @@ int vgpu_output_stop(virtio_gpu_output*output){
 	if(output->display.registered){
 		/* A pinned client keeps the backing allocation alive until reconnect
 		 * can retry the teardown. The host scanout is already disabled. */
-		if((r=display_device_unregister(&output->display))==EBUSY&&
-			output->display.endpoint){
+		r=display_device_unregister(&output->display);
+		if(r==EBUSY&&output->display.endpoint){
 			/* Revoke routes before retrying a client-busy unregister. */
 			(void)display_endpoint_invalidate(output->display.endpoint);
 			r=display_device_unregister(&output->display);

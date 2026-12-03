@@ -71,8 +71,8 @@ display_endpoint_fixture*display_endpoint_test_create_identity(
 	fixture->dev.res=&fixture->resource;
 	fixture->modes[0]=(display_mode){.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,.format=FORMAT_BGRA8888};
 	fixture->modes[1]=(display_mode){.id=1,.width=2,.height=2,.stride=8,.buffer_length=16,.format=FORMAT_RGBA8888};
-	if((r=display_device_set_identity(&fixture->display,connector_key,role,scanout))!=0)
-		goto fail;
+	r=display_device_set_identity(&fixture->display,connector_key,role,scanout);
+	if(r)goto fail;
 	r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),fixture->modes,2,0);
 	if(r){
 		goto fail;
