@@ -533,6 +533,13 @@ static void display_output_rate_release_locked(display_rate_transaction*transact
 	if(transaction->held_reference){transaction->held_reference=false;display_output_put(output);}
 }
 
+static void display_output_rate_recovery_failed(display_output*output,
+	display_rate_transaction*transaction,int error){
+	transaction->rollback_error=error;
+	output->stop_error=error;
+	if(output->generation!=UINT64_MAX)output->generation++;
+}
+
 static int display_output_rate_rollback_locked(display_output*output,
 	display_rate_transaction*transaction){
 	int r;
@@ -548,9 +555,7 @@ static int display_output_rate_rollback_locked(display_output*output,
 	if(!r)
 		r=output->rate_ops->rollback(output,transaction,transaction->deadline_ns);
 	if(r){
-		transaction->rollback_error=r;
-		output->stop_error=r;
-		if(output->generation!=UINT64_MAX)output->generation++;
+		display_output_rate_recovery_failed(output,transaction,r);
 		return r;
 	}
 	transaction->rolled_back=true;
@@ -665,7 +670,6 @@ static int display_output_rate_operation_worker(void*arg){
 				operation->transaction.timeout_ns);
 			recovery=ops->cancel(output,&operation->transaction,
 				cancel_deadline);
-			if(recovery)error=recovery;
 		}
 		if(!recovery&&can_restore&&ops->rollback){
 			uint64_t rollback_deadline=display_output_rate_deadline(
@@ -673,12 +677,11 @@ static int display_output_rate_operation_worker(void*arg){
 			operation->transaction.rollback_attempted=true;
 			recovery=ops->rollback(output,&operation->transaction,
 				rollback_deadline);
-			if(recovery){
-				error=recovery;
-				output->stop_error=recovery;
-				if(output->generation!=UINT64_MAX)output->generation++;
-			}
-			else operation->transaction.rolled_back=true;
+			if(!recovery)operation->transaction.rolled_back=true;
+		}
+		if(recovery){
+			error=recovery;
+			display_output_rate_recovery_failed(output,&operation->transaction,recovery);
 		}
 	}
 	recovery_done:
@@ -700,12 +703,13 @@ static int display_output_rate_operation_worker(void*arg){
 		notify_dev=output->dev;
 		notify_rate=output->rate_millihz;
 	}else{
-		operation->transaction.state=operation->cancel_requested&&error!=ETIMEDOUT?
+		bool aborted=operation->cancel_requested&&error!=ETIMEDOUT&&
+			!operation->transaction.rollback_error;
+		operation->transaction.state=aborted?
 			DISPLAY_RATE_TRANSACTION_ABORTED:DISPLAY_RATE_TRANSACTION_FAILED;
 		if(operation->transaction.rate_id&&output->rate_id==operation->transaction.rate_id)
 			display_output_rate_status_locked(output,
-				operation->cancel_requested&&error!=ETIMEDOUT?"aborted":"failed",
-				error,false);
+				aborted?"aborted":"failed",error,false);
 	}
 	display_output_rate_release_locked(&operation->transaction);
 	if(notify_dev){
