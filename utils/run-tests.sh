@@ -2815,8 +2815,9 @@ expect_in "vmmgrd" "$LOGDIR/vmmgrd.log" \
 if group_selected vmmgr-runtime;then
 	record_group_check vmmgr-runtime
 	TESTS=$((TESTS+1))
+	RUNTIME_RUN_ROOT="${VMMGR_RUNTIME_RUN_ROOT:-$BUILD_DIR}"
 	RUNTIME_LOG="$LOGDIR/vmmgr-runtime-oom.log"
-	RUNTIME_RUN="$LOGDIR/vmmgr-runtime-oom-run"
+	RUNTIME_RUN="$RUNTIME_RUN_ROOT/vmrt-oom"
 	if env -u QEMU_CPU -u AUX_SLOTS O="$BUILD_DIR" \
 		VMMGR_RUN_DIR="$RUNTIME_RUN" VMMGR_RUNTIME_CASE=oom \
 		VMMGR_TEST_DEADLINE_SECONDS=300 \
@@ -2829,7 +2830,7 @@ if group_selected vmmgr-runtime;then
 	for OVERLAP_CASE in overlap-waitpid overlap-failed; do
 		TESTS=$((TESTS+1))
 		RUNTIME_LOG="$LOGDIR/vmmgr-runtime-$OVERLAP_CASE.log"
-		RUNTIME_RUN="$LOGDIR/vmmgr-runtime-$OVERLAP_CASE-run"
+		RUNTIME_RUN="$RUNTIME_RUN_ROOT/vmrt-${OVERLAP_CASE#overlap-}"
 		if env -u QEMU_CPU -u AUX_SLOTS O="$BUILD_DIR" \
 			VMMGR_RUN_DIR="$RUNTIME_RUN" VMMGR_RUNTIME_CASE="$OVERLAP_CASE" \
 			VMMGR_TEST_DEADLINE_SECONDS=300 \
