@@ -102,7 +102,6 @@ int bootmgrd_main(int argc,char**argv){
 		if(test<0){bootmgrd_close(&state);return 1;}
 		if(!test)_exit(bootmgrd_firmware_test());
 		/* Keep the official callbacks and default backend running as a service. */
-		if(seteuid(65534)<0){kill(test,SIGTERM);waitpid(test,NULL,0);bootmgrd_close(&state);return 1;}
 	}
 #endif
 	bootmgrd_ready();

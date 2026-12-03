@@ -81,6 +81,26 @@ static int daemon_set(int bus,const char*name,int64_t attrs,const void*data,size
 	return daemon_call(1,"EfiSetVariable",name,attrs,data,size);
 }
 
+static int euid_drop_revokes_role(void){
+	pid_t child=fork();
+	if(child<0)return -errno;
+	if(!child){
+		int child_bus=-1;
+		ipcbus_result result={0};
+		int r=seteuid(65534);
+		if(!r&&(child_bus=ipcbus_create())<0)r=-errno;
+		if(!r)r=operation(child_bus,"Get","BootF1A7",0,NULL,0,&result);
+		if(child_bus>=0){
+			ipcbus_result_release(child_bus,&result);
+			ipcbus_destroy(child_bus);
+		}
+		_exit(r==-EACCES?0:1);
+	}
+	int status;
+	while(waitpid(child,&status,0)<0)if(errno!=EINTR)return -errno;
+	return WIFEXITED(status)&&WEXITSTATUS(status)==0?0:EIO;
+}
+
 static int set(int bus,const char*name,int64_t attrs,const void*data,size_t size){
 	ipcbus_result result={0};
 	int r=operation(bus,"Set",name,attrs,data,size,&result);
@@ -108,8 +128,10 @@ int bootmgrd_firmware_test(void){
 		goto denied;
 	}
 	if(r!=-ENOENT)goto done;
-	check(!seteuid(65534),"service authorization does not depend on uid zero");
-	check(!daemon_set(bus,"BootF1A7",7,option,sizeof(option)),"real firmware write");
+	r=operation(bus,"Set","BootF1A7",7,option,sizeof(option),&result);
+	check(!r,"real firmware write");
+	ipcbus_result_release(bus,&result);
+	check(!euid_drop_revokes_role(),"an euid change revokes the service role");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
 	size_t size=0;
 	const void*data=ipcbus_view_blob(ipcbus_view_get(result.value,"Data"),&size);
