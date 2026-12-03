@@ -150,7 +150,7 @@ static int rga_compose(
 			);
 			if(r==ENOTSUP)hw_ready=false;
 			else if(r!=0)return r;
-	}
+		}else hw_ready=false;
 	}
 	if(!hw_ready&&(r=rga_cpu_fill_rect(output,&clipped,color_gen_argb(255,0,0,0)))!=0)
 		return r;
