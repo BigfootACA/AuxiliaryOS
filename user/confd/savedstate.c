@@ -536,7 +536,7 @@ static int saved_state_bind(confd_saved_state_store*store,const confd_saved_stat
 	else if(takeover){if(record->runtime_epoch==UINT64_MAX){errno=EOVERFLOW;return -1;}record->runtime_epoch++;}
 	else if(epoch>record->runtime_epoch)record->runtime_epoch=epoch;
 	record->writer_epoch=epoch;record->writer_bus=bus;record->writer_uid=uid;record->writer_tgid=tgid;record->armed=false;
-	if(takeover)fence_append(record,old_epoch,old_bus,old_uid,old_tgid);
+	if(takeover)fence_append(record,old_writer_epoch,old_bus,old_uid,old_tgid);
 	if(reset){record->revision=0;record->save_command=0;record->payload=NULL;}
 	if(store_write(store)<0){
 		saved=errno;

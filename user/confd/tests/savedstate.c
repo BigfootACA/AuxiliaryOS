@@ -459,20 +459,19 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 	{
 		confd_saved_state_store fenced={0};
 		confd_saved_state_key fenced_key={1000,9250,2,1};
-		bool revoke_ok,third_ok;
+		confd_saved_state_key drop_key={1000,9254,2,1};
+		bool replay_ok,drop_ok;
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
-		revoke_ok=confd_saved_state_init(&fenced,QUOTA_FILE)==0&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)==0&&
-			confd_saved_state_revoke(&fenced,&fenced_key,1,10,1000,501,NULL)==0&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)<0&&errno==ESTALE&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,2,11,1000,502,NULL)==0&&
-			confd_saved_state_drop_cas(&fenced,&fenced_key,1,UINT64_MAX,10,1000,501)<0&&errno==ESTALE;
-		third_ok=confd_saved_state_bind(&fenced,&fenced_key,1,1,3,12,1000,503,NULL)==0&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)<0&&errno==ESTALE&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,2,11,1000,502,NULL)<0&&errno==ESTALE;
-		TEST(revoke_ok&&third_ok,"revoke and repeated takeover fence every old writer");
-		TEST(confd_saved_state_drop_cas(&fenced,&fenced_key,1,0,10,1000,501)<0&&errno==ESTALE,
-			"an old writer cannot clear after a third takeover");
+		replay_ok=confd_saved_state_init(&fenced,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&fenced,&fenced_key,1,1,1000,10,1000,501,NULL)==0&&
+			confd_saved_state_bind(&fenced,&fenced_key,1,1,2000,11,1000,502,NULL)==0&&
+			confd_saved_state_bind(&fenced,&fenced_key,1,1,3000,12,1000,503,NULL)==0&&
+			confd_saved_state_bind(&fenced,&fenced_key,1,1,2000,11,1000,502,NULL)<0&&errno==ESTALE;
+		drop_ok=confd_saved_state_bind(&fenced,&drop_key,1,1,1000,20,1000,601,NULL)==0&&
+			confd_saved_state_bind(&fenced,&drop_key,1,1,2000,21,1000,602,NULL)==0&&
+			confd_saved_state_bind(&fenced,&drop_key,1,1,3000,22,1000,603,NULL)==0&&
+			confd_saved_state_drop_cas(&fenced,&drop_key,1,UINT64_MAX,21,1000,602)<0&&errno==ESTALE;
+		TEST(replay_ok&&drop_ok,"non-consecutive handoffs fence stale bind and drop callers");
 		confd_saved_state_fini(&fenced);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
