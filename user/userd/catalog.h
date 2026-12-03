@@ -35,6 +35,7 @@ extern void user_store_close(struct user_store*s);
 extern int user_store_create(struct user_store*s,uint64_t expect,uint32_t parent,
 	const char*label,uint32_t*id);
 extern int user_store_remove(struct user_store*s,uint64_t expect,uint32_t id);
+extern int user_store_domain_ready(struct user_store*s,uint32_t id);
 extern int user_store_quiet(struct user_store*s,uint64_t expect,uint32_t id,int quiet);
 extern const struct user_domain*user_catalog_find(const struct user_catalog*c,uint32_t id);
 #endif

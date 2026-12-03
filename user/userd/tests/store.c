@@ -47,6 +47,34 @@ static int denied_create(struct user_store*s,uint32_t own){
 	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+static int owner_chmod(const char*base,uint32_t own,mode_t mode){
+	char path[128];
+	snprintf(path,sizeof(path),"%s/home/users/%u",base,own);
+	pid_t pid=fork();
+	if(!pid){
+		uid_t uid=USER_UID_BASE+own;
+		if(close_range(3,~0U,0)||setgroups(0,NULL)||setresgid(uid,uid,uid)||
+		   setresuid(uid,uid,uid)||chmod(path,mode))_exit(1);
+		_exit(0);
+	}
+	int status;
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static int owner_unlink(const char*base,uint32_t own,const char*name){
+	char path[128];
+	snprintf(path,sizeof(path),"%s/home/users/%u/%s",base,own,name);
+	pid_t pid=fork();
+	if(!pid){
+		uid_t uid=USER_UID_BASE+own;
+		if(close_range(3,~0U,0)||setgroups(0,NULL)||setresgid(uid,uid,uid)||
+		   setresuid(uid,uid,uid)||unlink(path))_exit(1);
+		_exit(0);
+	}
+	int status;
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 void test_user_store(void){
 	char base[64],marker[128];
 	struct user_store s={.metadata=-1,.homes=-1};
@@ -98,19 +126,20 @@ void test_user_store(void){
 	ktest_check(!r,"interrupt retirement of the middle domain after its intent is durable");
 	if(r)goto out;
 	user_store_close(&s);
-	fd=openat(home,"users/3",DIR);
-	if(fd<0||fchmod(fd,0755)<0){ktest_check(false,"change the later READY home mode");goto out;}
+	if(!owner_chmod(base,b,0755)){ktest_check(false,"managed user changes its HOME mode");goto out;}
 	r=user_store_open(&s,var,home,0);
-	ktest_check(r==-EACCES&&s.metadata<0&&s.homes<0&&
-		!fstatat(home,"users/2",&after,AT_SYMLINK_NOFOLLOW)&&after.st_ino==next.domains[1].ino,
-		"a later invalid READY home prevents replay of the middle retirement");
-	if(r!=-EACCES)goto out;
-	if(fchmod(fd,0700)<0){ktest_check(false,"restore the later READY home mode");goto out;}
-	close(fd);fd=-1;
+	rev=s.catalog.rev;
+	ktest_check(!r&&s.catalog.count==2&&s.catalog.rev==next.rev+1&&
+		fstatat(home,"users/2",&after,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT&&
+		user_store_create(&s,rev,b,"Blocked",&replacement)==-EACCES&&s.catalog.rev==rev,
+		"a permissive HOME quarantines only its domain and does not block recovery");
+	if(r)goto out;
+	user_store_close(&s);
+	if(!owner_chmod(base,b,0700)){ktest_check(false,"managed user restores its HOME mode");goto out;}
 	r=user_store_open(&s,var,home,0);
 	ktest_check(!r&&s.catalog.count==2&&s.catalog.rev==next.rev+1&&!user_catalog_find(&s.catalog,w)&&
 		fstatat(home,"users/2",&after,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT&&as_owner(base,b,a,0),
-		"repairing the later home allows the middle retirement to replay exactly once");
+		"repairing HOME restores the quarantined domain");
 	if(!r)r=user_store_create(&s,s.catalog.rev,a,"Work",&replacement);
 	ktest_check(!r&&replacement>w&&!stat(marker,&after)&&before.st_ino==after.st_ino&&
 		as_owner(base,a,b,0),"retired serial stays retired and its parent's marker survives");
@@ -147,6 +176,31 @@ void test_user_store(void){
 	ktest_check(!r&&s.catalog.high==next.high&&!user_catalog_find(&s.catalog,next.high)&&
 		as_owner(base,a,b,0),"restart finishes an interrupted retirement without touching another owner");
 	if(r)goto out;
+	uint32_t bad=0,fresh=0;
+	r=user_store_create(&s,s.catalog.rev,0,"Guarded",&bad);
+	ktest_check(!r&&as_owner(base,bad,b,1),"prepare a nonempty guarded HOME");
+	if(r)goto out;
+	rev=s.catalog.rev;
+	ktest_check(user_store_remove(&s,rev,bad)==-ENOTEMPTY&&s.catalog.rev==rev&&
+		user_catalog_find(&s.catalog,bad)->state==DOMAIN_READY,
+		"nonempty removal is rejected before publishing deletion intent");
+	user_store_close(&s);
+	r=user_store_open(&s,var,home,0);
+	ktest_check(!r&&user_catalog_find(&s.catalog,bad)->state==DOMAIN_READY,
+		"a rejected nonempty removal leaves the store openable");
+	if(r)goto out;
+	if(!owner_chmod(base,bad,0711)){ktest_check(false,"guarded user changes HOME mode");goto out;}
+	rev=s.catalog.rev;
+	ktest_check(user_store_create(&s,rev,bad,"Work",&replacement)==-EACCES&&s.catalog.rev==rev,
+		"a permissive HOME rejects work in its domain without changing the catalog");
+	r=user_store_create(&s,rev,0,"Fresh",&fresh);
+	ktest_check(!r&&fresh>bad,"another domain remains manageable after HOME quarantine");
+	if(r)goto out;
+	snprintf(name,sizeof(name),"%u",bad);
+	ktest_check(owner_unlink(base,bad,"marker")&&user_store_remove(&s,s.catalog.rev,bad)==0&&
+		!user_catalog_find(&s.catalog,bad)&&fstatat(home,name,&after,AT_SYMLINK_NOFOLLOW)<0,
+		"root removes an empty HOME after its owner changes the mode");
+	if(user_store_remove(&s,s.catalog.rev,fresh))goto out;
 	int meta=dup(s.metadata);
 	if(meta<0||renameat(meta,"catalog",meta,"held")<0){ktest_check(false,"set aside catalog");if(meta>=0)close(meta);goto out;}
 	user_store_close(&s);

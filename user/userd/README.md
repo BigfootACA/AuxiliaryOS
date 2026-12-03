@@ -21,8 +21,10 @@ authorization. Serial d owns /home/users/<d> as UID and GID 30000+d, mode
 these UIDs and pkgd's runtime UIDs.
 
 The bounded version-one catalog contains the high-water mark, revision and
-pending create/delete intent. Validate it and the home identities on every
-open. Publish each revision by syncing a mode-0600 temporary file, renaming
+pending create/delete intent. Validate its root-controlled home identity on
+every open. A user-controlled mode mismatch quarantines that domain; it does
+not prevent the store, other domains or its removal from being managed.
+Publish each revision by syncing a mode-0600 temporary file, renaming
 within the metadata directory and syncing that directory. A failed commit
 can be indeterminate: reopen and inspect the durable revision before
 retrying. The caller must also reopen after an interrupted home operation.
@@ -30,9 +32,11 @@ Do not replace a missing, damaged or mismatched store with an empty catalog.
 Partial initialization requires offline recovery of the matched pair. The
 checksum detects accidental corruption, not malicious rollback of storage.
 
-Removal currently accepts empty homes. It never follows user-controlled
-entries to erase data. A nonempty home stays under deletion intent until its
-data has been evacuated offline; re-opening then completes removal. This is
-not yet a general recursive purge, and the storage API must not be exposed
-as an online Remove endpoint. A production Switch also requires a verified
-empty old scope, private mount/IPC views and fenced desktop I/O.
+Removal currently accepts empty homes. It checks the home identity and
+emptiness before publishing deletion intent, without requiring mode 0700.
+It never follows user-controlled entries to erase data. A pre-existing
+deletion intent with entries remains pending until its data has been
+evacuated offline; re-opening then completes removal. This is not yet a
+general recursive purge, and the storage API must not be exposed as an
+online Remove endpoint. A production Switch also requires a verified empty
+old scope, private mount/IPC views and fenced desktop I/O.
