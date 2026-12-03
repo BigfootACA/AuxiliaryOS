@@ -218,5 +218,7 @@ extern int qcom_adc_gen3_wait_handshake(qcom_spmi_adc*adc);
 extern int qcom_adc_gen3_status_clear(qcom_spmi_adc*adc,unsigned offset,uint8_t value);
 extern int qcom_adc_gen3_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel);
 extern int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result);
+extern int qcom_adc_read_raw(qcom_spmi_adc *adc, unsigned int channel,
+				     uint32_t *value);
 
 #endif

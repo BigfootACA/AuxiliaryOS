@@ -45,19 +45,9 @@ static void reset_checks(void){
 	passed=failed=0;
 }
 
-static int gen3_read_code(qcom_spmi_adc*adc,unsigned channel,uint32_t*value){
-	qcom_adc_channel*property;
-	uint16_t result;
-	int r;
-	if(!value||!(property=qcom_adc_find_channel(adc,channel)))return EINVAL;
-	if((r=qcom_adc_convert(adc,property,&result))!=0)return r;
-	*value=result;
-	return 0;
-}
-
 static int gen3_read_job_worker(void*arg){
 	gen3_read_job*job=arg;
-	job->result=gen3_read_code(job->adc,job->channel,&job->value);
+	job->result = qcom_adc_read_raw(job->adc, job->channel, &job->value);
 	__atomic_store_n(&job->done,true,__ATOMIC_RELEASE);
 	return 0;
 }
@@ -306,23 +296,23 @@ static int gen3_test_transport(void){
 	sim.drop_while_latched=true;
 	sim.eoc_clears=0;
 	sim.requests=0;
-	check(gen3_read_code(&adc,channels[0].virtual_channel,&raw)==ETIMEDOUT,
+	check(qcom_adc_read_raw(&adc, channels[0].virtual_channel, &raw) == ETIMEDOUT,
 		"time out once when a conversion leaves the EOC latch set");
 	requests=sim.requests;
 	check(sim.eoc_clears==1&&!sim.eoc_latched,
 		"abort the timed-out conversion and clear its EOC latch");
 	start=timer_read_milliseconds();
-	check(gen3_read_code(&adc,channels[0].virtual_channel,&raw)==ETIMEDOUT,
+	check(qcom_adc_read_raw(&adc, channels[0].virtual_channel, &raw) == ETIMEDOUT,
 		"keep failing while the ADC is backed off");
 	elapsed=timer_read_milliseconds()-start;
 	check(elapsed<100&&sim.requests==requests,
 		"return a backed-off failure without starting another conversion");
 	task_msleep(1500);
-	check(gen3_read_code(&adc,channels[0].virtual_channel,&raw)==0&&
-		raw==0x1234,
+	check(qcom_adc_read_raw(&adc, channels[0].virtual_channel, &raw) == 0 &&
+		raw == 0x1234,
 		"recover the ADC for the next conversion after the backoff");
-	check(gen3_read_code(&adc,channels[1].virtual_channel,&raw)==0&&
-		raw==0x1234,
+	check(qcom_adc_read_raw(&adc, channels[1].virtual_channel, &raw) == 0 &&
+		raw == 0x1234,
 		"keep serving the following channel after a timeout");
 	{
 		gen3_read_job job={

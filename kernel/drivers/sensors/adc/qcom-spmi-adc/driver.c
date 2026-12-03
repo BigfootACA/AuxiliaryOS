@@ -177,6 +177,24 @@ done:
 	return r;
 }
 
+int qcom_adc_read_raw(qcom_spmi_adc *adc, unsigned int channel,
+			      uint32_t *value)
+{
+	qcom_adc_channel *property;
+	uint16_t result;
+	int r;
+
+	if (!adc || !value)
+		return EINVAL;
+	property = qcom_adc_find_channel(adc, channel);
+	if (!property)
+		return EINVAL;
+	r = qcom_adc_convert(adc, property, &result);
+	if (!r)
+		*value = result;
+	return r;
+}
+
 int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,unsigned factor){
 	const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
 	int64_t value;
