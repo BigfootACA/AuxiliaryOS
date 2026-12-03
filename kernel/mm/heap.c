@@ -109,6 +109,7 @@ void mm_mem_init(void){
 	}while(add>0);
 	PANIC_IF(size<MIN_MEMORY,"Memory too small to run kernel");
 	mm_slab_init();
+	mm_fdt_add_hotplug_memory();
 	log_info("initialized %"FMT_S" bytes (%s) memory",size,readable_float(buff,size));
 }
 

@@ -9,10 +9,15 @@
  */
 
 #define TAG "mm-fdt"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/hotplug.h>
 #include<kernel/core/sections.h>
 
 static void mm_fdt_add_avail_mem(fdt fdt){
@@ -255,4 +260,96 @@ void mm_scan_memory_fdt(void){
 	if(unlikely(fdt_check_header(fdt_address)!=0))return;
 	mm_fdt_add_avail_mem(fdt_address);
 	mm_fdt_add_reserved_mem(fdt_address);
+}
+
+/*
+ * /chosen auxiliaryos,hotplug-memory: <base size> pairs of free RAM the
+ * /memory node left out, from a kexec that could describe only so many
+ * banks. Neighbouring parts share one hotplug range when the hole between
+ * them is small and nothing in the physical map lies there; the holes keep
+ * unused descriptors and are never mapped or touched.
+ */
+#define HOTPLUG_PROP "auxiliaryos,hotplug-memory"
+#define HOTPLUG_SPAN_GAP SIZE_2MB
+
+static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	mm_page_hotplug*range;
+	uintn_t base=parts[0].phys;
+	uintn_t end=parts[count-1].phys+parts[count-1].len;
+	size_t mapped=0;
+	size_t bytes=0;
+	int r;
+	range=mm_page_hotplug_register(base,end-base);
+	if(unlikely(!range)){
+		log_debug("cannot register hotplug memory 0x%"FMT_HN" - 0x%"FMT_HN": %s",base,end,strerr);
+		return 0;
+	}
+	for(size_t i=0;i<count;i++){
+		if(!mm_map_kernel_phy_block(parts[i].phys,parts[i].len,MEM_HEAP,flags)){
+			log_debug("cannot map hotplug memory 0x%"FMT_HN": %s",parts[i].phys,strerr);
+			continue;
+		}
+		parts[mapped]=parts[i];
+		bytes+=parts[i].len;
+		mapped++;
+	}
+	r=mapped?mm_page_hotplug_online_parts(range,parts,mapped):ENOENT;
+	if(unlikely(r!=0)){
+		log_debug("cannot online hotplug memory 0x%"FMT_HN": %s",base,strerror(r));
+		mm_page_hotplug_unregister(range);
+		return 0;
+	}
+	return bytes;
+}
+
+void mm_fdt_add_hotplug_memory(void){
+	const fdt64_t*cells;
+	mm_page_hotplug_part*parts;
+	size_t count=0;
+	size_t spans=0;
+	size_t added=0;
+	size_t listed=0;
+	int chosen;
+	int len;
+	if(unlikely(!fdt_address))return;
+	if(unlikely(fdt_check_header(fdt_address)!=0))return;
+	chosen=fdt_path_offset(fdt_address,"/chosen");
+	if(chosen<0)return;
+	cells=fdt_getprop(fdt_address,chosen,HOTPLUG_PROP,&len);
+	if(!cells||len<16)return;
+	parts=malloc((size_t)(len/16)*sizeof(*parts));
+	if(unlikely(!parts)){
+		log_warn("no memory for %d hotplug memory entries",len/16);
+		return;
+	}
+	for(int i=0;i<len/16;i++){
+		uint64_t base=fdt64_to_cpu(cells[i*2]);
+		uint64_t size=fdt64_to_cpu(cells[i*2+1]);
+		if(!size)continue;
+		listed+=size;
+		if(base%PAGE_SIZE||size%PAGE_SIZE||base>=VIRT_MEMORY_SIZE||size>VIRT_MEMORY_SIZE-base)continue;
+		if(count&&base<parts[count-1].phys+parts[count-1].len)continue;
+		if(mm_phy_range_conflicts((uintn_t)base,(size_t)size))continue;
+		parts[count].phys=(uintn_t)base;
+		parts[count].len=(size_t)size;
+		count++;
+	}
+	for(size_t i=0;i<count;){
+		size_t j=i+1;
+		while(j<count){
+			uintn_t gap=parts[j-1].phys+parts[j-1].len;
+			if(parts[j].phys-gap>HOTPLUG_SPAN_GAP)break;
+			if(parts[j].phys>gap&&mm_phy_range_conflicts(gap,parts[j].phys-gap))break;
+			j++;
+		}
+		added+=mm_fdt_hotplug_span(parts+i,j-i);
+		spans++;
+		i=j;
+	}
+	free(parts);
+	log_debug(
+		"hotplug memory: added %"FMT_S" of %"FMT_S" bytes listed, %"FMT_S" parts in %"FMT_S" ranges",
+		added,listed,count,spans
+	);
 }

@@ -176,6 +176,8 @@ extern int mm_add_phy_mem(memory_map*item);
 extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
 #endif
 extern void mm_scan_memory_fdt(void);
+/* Add the tree's /chosen auxiliaryos,hotplug-memory once the slab runs. */
+extern void mm_fdt_add_hotplug_memory(void);
 #if defined(HAVE_fdt)&&defined(HAVE_uintn_t)&&defined(HAVE_size_t)
 extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
 #endif
