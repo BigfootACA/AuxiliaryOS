@@ -13,6 +13,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/ns/capable.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
@@ -25,6 +26,14 @@ static bool check(bool good,const char*message){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",message);}
 	return good;
+}
+
+static int lookup_method(const char*path,const char*name,uid_t uid,uint64_t caps){
+	ipcbus_method*m=NULL;
+	perm_cred cred={.uid=uid,.caps=caps};
+	int r=ipcbus_call_lookup(path,name,&cred,&m);
+	if(!r)ipcbus_method_put(m);
+	return r;
 }
 
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
