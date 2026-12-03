@@ -83,7 +83,8 @@ static void test_notify_path(const char*event,const char*path){
 }
 
 static void test_render(void){
-	struct wm_window_info windows[32];
+	struct wm_window_info *windows;
+	size_t capacity=32;
 	size_t count=0,limit;
 	unsigned long long frame=0;
 	bool found=false;
@@ -91,14 +92,16 @@ static void test_render(void){
 	test_revision++;
 	test_refresh_pending=true;
 	if(confmgr.screen)lv_obj_invalidate(confmgr.screen);
-	if(gui_wm_client_list(confmgr.socket_path,windows,
-		sizeof(windows)/sizeof(windows[0]),&count)==0){
-		limit=count<sizeof(windows)/sizeof(windows[0])?count:
-			sizeof(windows)/sizeof(windows[0]);
+	windows=malloc(capacity*sizeof(*windows));
+	if(windows&&gui_wm_client_list(confmgr.socket_path,windows,
+		capacity,&count)==0){
+		limit=count<capacity?count:capacity;
 		for(size_t i=0;i<limit;i++)if(windows[i].id==confmgr.window_id){
 			frame=(unsigned long long)windows[i].frame;found=true;break;
 		}
 	}
+	if(!windows)test_notify("window snapshot allocation failed");
+	free(windows);
 	if(found)fprintf(stderr,"confmgr-test: render revision=%u frame=%llu\n",
 		test_revision,frame);
 	else fprintf(stderr,"confmgr-test: render revision=%u frame=unavailable\n",
