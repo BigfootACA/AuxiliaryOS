@@ -2348,7 +2348,7 @@ done
 run_case "gesture-seat-ownership" 1 yes \
 	"loglevel=7 driver_selftest=gesture-seat-ownership kernel_only_test"
 expect_in "gesture-seat-ownership" "$LOGDIR/gesture-seat-ownership.log" \
-	'window seat gesture ownership and retained-prefix routing passed' \
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	'gesture candidate ownership preserves touch delivery and cancellation order'
 
 run_case "gesture2" 1 yes \
