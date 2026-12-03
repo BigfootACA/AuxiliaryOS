@@ -219,7 +219,7 @@ static int window_endpoint_frame_call(
 	return r;
 }
 
-static void window_endpoint_frame_path_test(
+static __attribute__((noinline)) void window_endpoint_frame_path_test(
 	window_endpoint_test_output*output,device*display,
 	ipcbus_kconn*owner,ipcbus_kconn*foreign
 ){
