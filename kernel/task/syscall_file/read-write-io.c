@@ -9,8 +9,11 @@
 #include<kernel/task/fd.h>
 #include<kernel/fs/pipe.h>
 #include<kernel/fs/uio.h>
+#include<kernel/core/iovec.h>
+#include"syscall-file-private.h"
 
 #define MAX_RW_COUNT ((size_t)INT_MAX&~(PAGE_SIZE-1))
+#define SYSCALL_IOV_MAX_BYTES ((size_t)INT32_MAX & ~(size_t)(PAGE_SIZE-1))
 
 static int direct_check(file*fo,uintn_t address,size_t length){
 	size_t alignment;
@@ -167,6 +170,52 @@ static off_t syscall_offset(uintn_t offset,uintn_t low,uintn_t high){
 #else
 	(void)low;(void)high;return (off_t)offset;
 #endif
+}
+
+int syscall_file_import_iov(
+	mm_struct*mm,uintn_t vec,size_t count,
+	kernel_iovec*stack,size_t stack_count,kernel_iovec**out,size_t*total
+){
+	struct{uintn_t base,len;}user_iov;
+	kernel_iovec*iovecs=stack;
+	size_t i,sum=0;
+	int r=0;
+	*out=NULL;
+	*total=0;
+	if(unlikely(count>1024))return EINVAL;
+	if(!count){
+		*out=stack;
+		return 0;
+	}
+	if(count>stack_count&&!(iovecs=malloc(count*sizeof(*iovecs))))return ENOMEM;
+	for(i=0;i<count;i++){
+		size_t at=i*sizeof(user_iov),len;
+		if(unlikely(vec>UINTN_MAX-at-sizeof(user_iov))||
+			mm_copy_from_user(mm,&user_iov,vec+at,sizeof(user_iov))){
+			r=EFAULT;
+			break;
+		}
+		if(unlikely(user_iov.len>(uintn_t)INTN_MAX)){
+			r=EINVAL;
+			break;
+		}
+		len=(size_t)user_iov.len;
+		if(!syscall_file_user_range(mm,user_iov.base,len)){
+			r=EFAULT;
+			break;
+		}
+		if(sum>=SYSCALL_IOV_MAX_BYTES)len=0;
+		else if(len>SYSCALL_IOV_MAX_BYTES-sum)len=SYSCALL_IOV_MAX_BYTES-sum;
+		iovecs[i]=(kernel_iovec){.base=user_iov.base,.length=len};
+		sum+=len;
+	}
+	if(r){
+		if(iovecs!=stack)free(iovecs);
+		return r;
+	}
+	*out=iovecs;
+	*total=sum;
+	return 0;
 }
 
 static intn_t sys_pread64(uintn_t fd,uintn_t buffer,uintn_t length,uintn_t offset,uintn_t low,uintn_t high){
