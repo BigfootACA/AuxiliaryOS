@@ -35,7 +35,7 @@ for command in ("mkdir /log", "mkdir /log/security", f"write {seed} /log/securit
 def boot(name):
     directory = output / name
     directory.mkdir()
-    guest = desktop.Desktop(build, directory, disk, cmdline="loglevel=6 security_test=yes",
+    guest = desktop.Desktop(build, directory, disk, cmdline="loglevel=1 security_test=yes",
                             initrd="test-initramfs-concat.cpio", smp=1)
     try:
         guest.command("mkdir -p /data")
