@@ -1819,7 +1819,7 @@ static void test_kiosk_policy(void){
 		.window_id=18,
 		.input={.input_code=KEY_MENU,.input_value=1},
 	};
-	check(wm_handle_global_input(&state,&event)==0&&!state.launcher_requests,
+	check(wm_handle_global_input(&state,&event)==0&&!state.changes,
 		"Kiosk drops a global launcher shortcut");
 }
 
