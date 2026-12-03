@@ -251,8 +251,7 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
 static void exec_image_set_ids(file*f,exec_image*image,bool no_set_id){
 	task*t=task_current();
 	file_perm perm;
-	// nor for a process that gave up gaining privileges
-	if(t&&t->no_new_privs)return;
+	// Record set-id bits even when privilege gain will be suppressed.
 	if(f->url_view||(f->fs&&(f->fs->mount_flags&MS_NOSUID))||
 		file_get_perm(f,&perm))return;
 	if(!perm.owned){

@@ -81,7 +81,7 @@ int file_write_at(
 		if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
 		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
-		r=to_write?file_remove_caps_locked(fo):0;
+		r=to_write?file_drop_privs_locked(fo):0;
 		if(!r)r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
 		file_perm_change_end(change);
 	}
@@ -192,7 +192,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
-	if(unlikely((ret=file_remove_caps_locked(fo))!=0)){
+	if(unlikely((ret=file_drop_privs_locked(fo))!=0)){
 		file_perm_change_end(change);
 		return ret;
 	}

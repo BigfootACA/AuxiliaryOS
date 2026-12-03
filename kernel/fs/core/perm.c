@@ -193,7 +193,8 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	if(gid==(gid_t)-1)gid=cur.gid;
 	if(!perm_capable(&cred,NS_CAP_CHOWN)&&
 		(uid!=cur.uid||cred.uid!=cur.uid||(gid!=cur.gid&&!perm_cred_in_group(&cred,gid))))r=EPERM;
-	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm)r=0;
+	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm)
+		r=file_remove_caps_locked(fo);
 	else if(!drv->fs_set_perm)r=EPERM;
 	else{
 		if(fo->type!=FILE_FOLDER&&(r=file_remove_caps_locked(fo)))goto out;
