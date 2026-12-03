@@ -1719,8 +1719,10 @@ static void test_window(void){
 		"the home page publishes its rows, each named by its headline and value");
 	check(press(window,"Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
-		window_fake_accessibility_find(&window_mock,"Back",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
-		"a row opens its page of choices");
+		window_fake_accessibility_find(
+			&window_mock,"Back",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		focused_contains("Back"),
+		"a row opens its page of choices with Back focused");
 	check(press(window,"Material 3 Light")&&settings_ui_prefs()->theme==SHELL_PREFS_THEME_LIGHT&&
 		!strcmp(settings_ui_prefs()->theme_pack,"material3-light")&&
 		preferences_mock.saves==1&&preferences_mock.notifications==1&&

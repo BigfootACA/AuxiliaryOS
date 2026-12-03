@@ -1813,6 +1813,7 @@ static lv_obj_t*settings_focus_find(lv_group_t*group,const char*name){
 static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	lv_group_t*group=lv_group_get_default();
 	lv_obj_t*first,*restore=NULL;
+	bool page_changed=settings_main.shown!=settings_main.page;
 	settings_bt_clear();
 	settings_main.content=NULL;
 	settings_main.clock_label=NULL;
@@ -1841,8 +1842,11 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		lv_group_focus_obj(restore);
 		if(lv_obj_check_type(restore,&lv_textarea_class))
 			lv_textarea_set_cursor_pos(restore,settings_main.focus_cursor);
-	}else if(!lv_group_get_focused(group)&&(first=lv_group_get_obj_by_index(group,0)))
-		lv_group_focus_obj(first);
+	}else if(page_changed||!lv_group_get_focused(group)){
+		first=lv_group_get_obj_by_index(group,0);
+		if(first)
+			lv_group_focus_obj(first);
+	}
 	explicit_bzero(settings_main.focus_name,sizeof(settings_main.focus_name));
 }
 
