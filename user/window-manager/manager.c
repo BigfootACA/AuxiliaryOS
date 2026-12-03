@@ -638,7 +638,6 @@ int wm_state_reload_prefs(wm_state*state){
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
 	state->configured_dpi=state->prefs.dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
 	wm_chrome_m3_ready=true;
 	wm_state_apply_layout(state);
@@ -780,6 +779,7 @@ static int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
 	uint32_t output_dpi=0;
 	uint64_t now=wm_now_ms();
+	bool was_mobile=state->mobile_layout;
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
@@ -795,9 +795,7 @@ static int wm_refresh_output(wm_state*state){
 	state->output_width_mm=caps.width_mm;
 	state->output_height_mm=caps.height_mm;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_state_apply_layout(state);
-	bool was_mobile=state->mobile_layout;
 	if(was_mobile&&!state->mobile_layout&&wm_gesture_clear_layout(state)<0)return -1;
 	if(wm_gesture_apply_config(state)<0)return -1;
 	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
@@ -3774,7 +3772,6 @@ int wm_state_open(
 	(void)shell_prefs_load(&state->prefs,NULL);
 	state->configured_dpi=state->prefs.dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
-	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_state_apply_layout(state);
 	if(wm_gesture_apply_config(state)<0)goto fail;
 	if(wm_bus_open(state)<0)goto fail;
