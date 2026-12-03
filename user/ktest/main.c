@@ -2402,7 +2402,7 @@ static int test_tcp_retired_reuseport(int pattern,bool time_wait,bool orphan,boo
 	int family=pattern?AF_INET6:AF_INET,peer_family=pattern<2?family:AF_INET;
 	socklen_t length=family==AF_INET?sizeof(*ipv4):sizeof(*ipv6),peer_length;
 	int listener=-1,client=-1,accepted=-1,rebind=-1,error=0,result=1,r;
-	bool reached=false,allowed=time_wait||!cross_uid;
+	bool reached=false,allowed=!cross_uid;
 
 	if(seteuid(1003))goto out;
 	if(family==AF_INET){
@@ -2482,7 +2482,7 @@ static void test_tcp_reuseport_retired(void){
 					snprintf(what,sizeof(what),"reuseport %s %s %s %s creator euid %s",
 						pattern==0?"IPv4":pattern==1?"IPv6":pattern==2?"dual-stack":"mapped",
 						time_wait?"TIME_WAIT":"FIN_WAIT2",orphan?"orphan":"owned",
-						cross_uid?"different":"same",time_wait||!cross_uid?"allows sharing":"rejects sharing");
+						cross_uid?"different":"same",!cross_uid?"allows sharing":"rejects sharing");
 					check(pid>0&&waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),what);
 				}
 }
