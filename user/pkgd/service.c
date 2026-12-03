@@ -20,6 +20,7 @@
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<sys/window.h>
 #include<sys/wait.h>
 #include<poll.h>
 #include<time.h>
@@ -2039,9 +2040,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(child<0)goto done;
 	if(!child){
 		char byte;
+		gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
 		char*const empty_env[]={NULL};
+
 		close(ready[1]);close(dropped[0]);
-		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||setgroups(0,NULL)<0||
+		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||setgroups(1,&gui_gid)<0||
 		   setgid(gid)<0||setuid(uid)<0||signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);

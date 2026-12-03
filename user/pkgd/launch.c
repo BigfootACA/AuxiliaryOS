@@ -11,6 +11,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<sys/window.h>
 #include<unistd.h>
 #include<script/script.h>
 #define LAUNCH_MAX (2U*1024U*1024U)
@@ -139,7 +140,8 @@ static void package_cleanup(void*opaque){
 }
 static void package_build(lv_obj_t*screen,void*opaque){
 	package_ui*ui=opaque;aux_lv_script_ui_diag diag;size_t count=0;
-	aux_lv_script_ui_apis host={.apis=pkgd_app_api_table(&count),.count=count,.data=ui->app};
+	const script_api*apis=pkgd_app_api_table(&count);
+	aux_lv_script_ui_apis host={.apis=apis,.count=count,.data=ui->app};
 	ui->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&ui->engine)<0){ui->failed=true;return;}
 	ui->ui=aux_lv_script_ui_load_with_apis(&ui->engine,screen,ui->xml,ui->length,
@@ -151,6 +153,15 @@ static void package_build(lv_obj_t*screen,void*opaque){
 			ui->scripts[i].id,false)<0){ui->failed=true;return;}
 }
 static int package_tick(void*opaque){package_ui*ui=opaque;if(ui->failed)return -1;if(aux_lv_script_ui_dispatch(ui->ui,8)<0||script_step(&ui->engine,&script_lua,0,8)<0)return -1;if(aux_lv_script_ui_closed(ui->ui))aux_lv_app_request_quit();return 0;}
+static bool apphost_gui_group(void){
+	gid_t groups[32];int count=getgroups(0,NULL);
+
+	if(count<0||count>(int)(sizeof(groups)/sizeof(*groups))){errno=EACCES;return false;}
+	if(count&&getgroups(count,groups)<0){errno=EACCES;return false;}
+	for(int i=0;i<count;i++)if(groups[i]==WINDOW_GUI_CLIENT_GID)return true;
+	errno=EACCES;
+	return false;
+}
 static int run_activity(int package_root,const char*activity_path,const char*requested,
 	const char*package_id,const char*allowed,bool network){
 	char*layout,*app_xml,*converted;size_t layout_len,app_len,converted_len;
@@ -193,7 +204,7 @@ int apphost_main(int argc,char**argv){uid_t uid,gid;bool network;
 	int zipfs=atoi(argv[1]);
 	uid=(uid_t)strtoul(argv[5],NULL,10);gid=(gid_t)strtoul(argv[6],NULL,10);
 	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||getuid()!=uid||geteuid()!=uid||
-	   getgid()!=gid||getegid()!=gid)return 1;
+	   getgid()!=gid||getegid()!=gid||!apphost_gui_group())return 1;
 	network=argv[8][0]=='1';
 	return run_activity(zipfs,argv[2],argv[4],argv[3],argv[7],network)<0?1:0;
 }
