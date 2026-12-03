@@ -151,6 +151,27 @@ static void display_safe_area_mode_test(void){
 		"a layer allocation rejects stale safe geometry after a mode change");
 	if(layer)(void)display_layer_destroy_owned(layer,&fixture);
 	(void)display_device_unregister(&fixture.display);
+	memzero(&fixture,sizeof(fixture));
+	fixture.dev=(device){.driver=&display_safe_area_layer_driver.driver};
+	fixture.dev.data=&fixture;
+	r=display_device_init_private(
+		&fixture.display,&fixture.dev,fixture.output,sizeof(fixture.output),
+		modes,ARRAY_SIZE(modes),0
+	);
+	check(!r,"initialize an unrestricted two-mode output");
+	if(r)return;
+	r=display_mode_set(&fixture.dev,1);
+	check(!r&&display_safe_area_empty(&fixture.display.safe_area),
+		"empty safe geometry remains unrestricted across a mode size change");
+	if(!r){
+		r=display_layer_create_owned_with_state(
+			&fixture.dev,&layer,4,fixture.ordinary,sizeof(fixture.ordinary),
+			16,16,16U*4U,FORMAT_RGBA8888,&state,&fixture
+		);
+		check(!r,"an empty safe area permits a layer after a mode size change");
+	}
+	if(layer)(void)display_layer_destroy_owned(layer,&fixture);
+	(void)display_device_unregister(&fixture.display);
 }
 
 static int display_safe_area_selftest(void){
@@ -223,7 +244,7 @@ static int display_safe_area_selftest(void){
 		display_safe_area_pixel_allowed(&area,240,240,0,120)&&
 		display_safe_area_pixel_allowed(&area,240,240,10,10)&&
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==6&&content.s.y==6&&content.d.x==234&&content.d.y==234,
+		content.s.x==6&&content.s.y==5&&content.d.x==234&&content.d.y==235,
 		"rounded corners reject the outer quarter and keep the largest rectangle");
 	display_safe_area_clear(&area);
 	area.corner_radius[0]=20,area.corner_radius[1]=0;
@@ -234,11 +255,18 @@ static int display_safe_area_selftest(void){
 		display_safe_area_pixel_allowed(&area,240,240,20,0),
 		"asymmetric adjacent corner radii select each pixel's own quadrant");
 	display_safe_area_clear(&area);
+	area.corner_radius[0]=90,area.corner_radius[1]=20;
+	area.corner_radius[2]=2,area.corner_radius[3]=20;
+	check(display_safe_area_validate(&area,240,240)==0&&
+		display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==27&&content.s.y==25&&content.d.x==240&&content.d.y==239,
+		"asymmetric corners keep the largest per-column safe rectangle");
+	display_safe_area_clear(&area);
 	area.corner_radius[0]=20,area.corner_radius[1]=90;
 	area.corner_radius[2]=20,area.corner_radius[3]=2;
 	check(display_safe_area_validate(&area,240,240)==0&&
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==0&&content.s.y==26&&content.d.x==214&&content.d.y==239,
+		content.s.x==0&&content.s.y==25&&content.d.x==213&&content.d.y==239,
 		"four different rounded corners keep their own largest rectangle boundaries");
 	display_safe_area_invalidate(&area);
 	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
@@ -260,7 +288,7 @@ static int display_safe_area_selftest(void){
 	area.corner_radius[0]=20,area.corner_radius[1]=20;
 	area.corner_radius[2]=20,area.corner_radius[3]=20;
 	check(display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==6&&content.s.y==6&&content.d.x==234&&content.d.y==234,
+		content.s.x==6&&content.s.y==5&&content.d.x==234&&content.d.y==235,
 		"four radius-20 corners keep the largest 228 pixel rectangle");
 	display_safe_area_clear(&area);
 	area.corner_radius[0]=90,area.corner_radius[1]=90;
