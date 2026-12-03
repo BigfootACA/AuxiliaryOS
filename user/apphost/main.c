@@ -44,7 +44,7 @@ static void apphost_event_log(
 	const apphost_runtime*runtime,const char*event,const char*detail
 ){
 	if(!runtime||!event)return;
-	(void)aux_log(AUX_LOG_INFO,"apphost","activity=%s event=%s%s%s",
+	(void)aux_log(AUX_LOG_DEBUG,"apphost","activity=%s event=%s%s%s",
 		runtime->manifest.id,event,detail?" ":"",detail?:"");
 }
 
@@ -197,7 +197,7 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	apphost_runtime*runtime=opaque;aux_lv_script_ui_diag diag;
 	bool rebuilding;
 	if(!runtime||!screen){errno=EINVAL;return;}
-	rebuilding = runtime->ui != NULL;
+	rebuilding=runtime->ui!=NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&runtime->engine)<0){runtime->failed=true;return;}
@@ -218,9 +218,7 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	if(script_lua.eval(&runtime->engine,runtime->script_source,
 		runtime->script_length,runtime->script_name,false)<0){
 		runtime->failed=true;apphost_runtime_reset(runtime);
-	} else if (rebuilding) {
-		apphost_event_log(runtime, "rebuild", NULL);
-	}
+	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 }
 
 static int apphost_tick(void*opaque){
@@ -235,7 +233,6 @@ static int apphost_tick(void*opaque){
 	   script_step(&runtime->engine,&script_lua,0,8)<0)return -1;
 	if(aux_lv_script_ui_closed(runtime->ui)){
 		apphost_report_close(runtime);
-		printf("apphost: closed %s\n",runtime->manifest.id);
 		aux_lv_app_request_quit();return 0;
 	}
 	if(aux_lv_script_ui_take_redraw(runtime->ui)&&
@@ -314,7 +311,6 @@ int main(int argc,char**argv){
 		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
 		return 1;
 	}
-	setvbuf(stdout,NULL,_IONBF,0);
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,

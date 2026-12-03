@@ -44,16 +44,20 @@ grep -aqE 'pkgd service selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.lo
 	fail "package service selftest"
 grep -aqE 'Car admission selftest: [1-9][0-9]* checks, 0 failures' "$LOGDIR/package.log"||
 	fail "Car admission selftest"
+grep -aqE 'apphost window ACL: [1-9][0-9]* checks, 0 failures' "$LOGDIR/package.log"||
+	fail "apphost window ACL"
 grep -aqE 'ERROR: pkgd' "$LOGDIR/package.log" &&
 	fail "normal package boot logs a pkgd error"
 grep -aq 'hello-world package launched' "$LOGDIR/package.log"||
 	fail "hello-world launch"
 grep -aq 'signed apphost package install launch first-frame close passed' "$LOGDIR/package.log"||
 	fail "signed apphost package launch"
-grep -aq 'activity=apphost-test event=first-present' "$LOGDIR/package.log"||
-	fail "apphost first present assertion"
-grep -aq 'activity=apphost-test event=close source=script-input' "$LOGDIR/package.log"||
-	fail "apphost script close assertion"
+grep -aq 'PASS: executing the shipped apphost reaches its identity guard' "$LOGDIR/package.log"||
+	fail "apphost image exec"
+for event in first-present rebuild input-enter 'close source=script-input';do
+	grep -aqE " DEBUG: apphost\\[[0-9]+\\]: activity=apphost-test event=$event([[:space:]]|$)" \
+		"$LOGDIR/package.log"||fail "apphost DEBUG event $event"
+done
 grep -aq 'PACKAGE_TEST_OK' "$LOGDIR/package.log"||
 	fail "package end-to-end test"
 ! grep -aqE 'PANIC|Unhandled CPU Exception|recursive exception|FAIL:' "$LOGDIR/package.log"||

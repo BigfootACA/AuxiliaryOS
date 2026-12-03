@@ -14,6 +14,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<sys/window.h>
 #include<poll.h>
 #include<time.h>
 #include<unistd.h>
@@ -1683,14 +1684,85 @@ static void service_tests(void){
 	driving_approval_tests();
 }
 
+static int window_call(int bus,const char*method,uint32_t client,uint32_t*opened){
+	static const char path[]="/kernel/window/0";
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	ipcbus_writer writer;
+	int status;
+	int64_t id;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(client){
+		ipcbus_write_key(&writer,"client");
+		ipcbus_write_int(&writer,client);
+	}
+	ipcbus_write_map_end(&writer);
+	status=ipcbus_call_method_writer(bus,path,method,&writer,&reply)<0?-errno:reply.status;
+	if(!status&&opened){
+		if(ipcbus_view_int(ipcbus_view_get(reply.value,"client"),&id)&&id>0&&id<=UINT32_MAX)
+			*opened=(uint32_t)id;
+		else status=-EPROTO;
+	}
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	return status;
+}
+
+static void window_acl_test(void){
+	uint32_t foreign=0;
+	int owner=ipcbus_create();
+	if(owner<0||window_call(owner,"Open",0,&foreign)){
+		check(0,"open a real window client on the fixture bus");
+		if(owner>=0)ipcbus_destroy(owner);
+		return;
+	}
+	for(int supervised=0;supervised<=1;supervised++){
+		pid_t child=fork();
+		if(!child){
+			const gid_t group=WINDOW_GUI_CLIENT_GID;
+			const uid_t uid=PKGD_APP_UID_BASE;
+			uint32_t own=0;
+			int bus,result=0;
+			close(owner);
+			if(setgroups(supervised,supervised?&group:NULL)<0||
+			   setgid(uid)<0||setuid(uid)<0||(bus=ipcbus_create())<0)_exit(4);
+			int status=window_call(bus,"Open",0,&own);
+			if(!supervised){
+				if(status!=-EACCES)result|=1;
+				if(window_call(bus,"Create",foreign,NULL)!=-EACCES)result|=2;
+			}else{
+				if(status)result|=1;
+				if(window_call(bus,"Create",foreign,NULL)!=-ENOENT)result|=2;
+				if(own&&window_call(bus,"Close",own,NULL))result|=4;
+			}
+			ipcbus_destroy(bus);
+			_exit(result);
+		}
+		int status=child_exit(child);
+		check(status>=0&&status<=3&&!(status&1),supervised?
+			"the supervised package UID can open its own window client":
+			"the package UID without the GUI group gets EACCES from Open");
+		check(status>=0&&status<=3&&!(status&2),supervised?
+			"the GUI group gets ENOENT when naming a different bus's client":
+			"the package UID without the GUI group gets EACCES from Create");
+	}
+	check(window_call(owner,"Close",foreign,NULL)==0,"close the fixture window client");
+	ipcbus_destroy(owner);
+}
+
 int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--window-acl")){
+		window_acl_test();
+		printf("apphost window ACL: %u checks, %u failures\n",checks,failures);
+		return failures?1:0;
+	}
 	if(argc==2&&!strcmp(argv[1],"--boot")){
 		service_tests();
 		printf("pkgd service selftest: %u checks, %u failures\n",checks,failures);
 		return failures?1:0;
 	}
 	if(argc!=1&&(argc!=2||strcmp(argv[1],"--test"))){
-		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot]\n");return 2;
+		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl]\n");return 2;
 	}
 	manifest_tests();
 	fixture_tests();

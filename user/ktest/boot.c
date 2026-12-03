@@ -357,6 +357,7 @@ static char*const package_test_argv[]={
 	"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
 	"shell_pid=$!; "
 	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
+	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "
 	"/bin/sh /tests/extpkg/apphost-lifecycle.sh || exit 90; "
 	"test $service_status -eq 0 || exit 86; "

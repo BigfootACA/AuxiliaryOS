@@ -10,7 +10,8 @@ fail()
 
 events()
 {
-	logctl -t apphost | grep -F "activity=apphost-test event=$1"
+	pattern=" DEBUG: apphost\[[0-9]+\]: activity=apphost-test event=$1( |$)"
+	logctl -l 7 -t apphost | grep -E "$pattern"
 }
 
 wait_event()
@@ -22,6 +23,15 @@ wait_event()
 		sleep 1
 	done
 }
+
+exec_status=0
+exec_output=$(/bin/apphost 3 apphost-test.main 3</ 2>&1) || exec_status=$?
+if [ "$exec_status" -ne 1 ] || [ "$exec_output" != "apphost: identity rejected" ]; then
+	printf '%s\n' "$exec_output"
+	fail "executing the shipped apphost did not reach its identity guard (exit $exec_status)"
+fi
+echo 'PASS: executing the shipped apphost reaches its identity guard'
+if [ "$#" -gt 0 ] && [ "$1" = --exec-only ]; then exit 0; fi
 
 confctl --ns system set /desktop/shell/theme_pack '"material3-dark"'
 # Let the package traverse the fixture directories and read only the theme.
