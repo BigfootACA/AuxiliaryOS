@@ -1,0 +1,19 @@
+name: desktop-tasks
+type: service
+description: Desktop task identities and lifetime events
+require-by: [core]
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate: [/desktop/tasks]
+  actions:
+    start:
+      command: /bin/desktopd tasks
+      user: root

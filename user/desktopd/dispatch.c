@@ -2,6 +2,7 @@
 #include"../multicall.h"
 
 int desktop_session_main(int argc,char**argv);
+int desktop_tasks_main(int argc,char**argv);
 int window_manager_main(int argc,char**argv);
 int screenshot_main(int argc,char**argv);
 int desktop_shell_main(int argc,char**argv);
@@ -17,6 +18,7 @@ int live_wallpaperd_main(int argc,char**argv);
 
 static const multicall_applet applets[]={
 	{"desktop-session",desktop_session_main},
+	{"tasks",desktop_tasks_main},
 	{"window-manager",window_manager_main},
 	{"screenshot",screenshot_main},
 	{"desktop-shell",desktop_shell_main},

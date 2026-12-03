@@ -1,4 +1,4 @@
-target-user-desktopd += $(O)/user/desktopd/dispatch.c.o $(O)/user/multicall.c.o
+target-user-desktopd += $(O)/user/desktopd/dispatch.c.o $(O)/user/desktopd/tasks.c.o $(O)/user/multicall.c.o
 target-user-desktopd += $(sort \
 	$(target-user-desktop-session) $(target-user-window-manager) \
 	$(target-user-screenshot) $(target-user-desktop-shell) \
