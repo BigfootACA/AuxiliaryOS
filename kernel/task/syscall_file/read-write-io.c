@@ -137,7 +137,7 @@ static intn_t vector_io(uintn_t fd,uintn_t vector,size_t count,off_t*pos,bool wr
 			if(r){result=-r;goto done;}
 		}
 	}
-	if(write&&!pos){
+	if(write&&!pos&&total){
 		if(fo&&has_bit(fo->flags,FILE_WRITE)&&fo->ops&&!fo->ops->write_iter&&
 			fo->ops->writev_user&&total<MAX_RW_COUNT){
 			size_t used=0;
@@ -178,7 +178,7 @@ int syscall_file_import_iov(
 ){
 	struct{uintn_t base,len;}user_iov;
 	kernel_iovec*iovecs=stack;
-	size_t i,sum=0;
+	size_t i,requested=0,sum=0;
 	int r=0;
 	*out=NULL;
 	*total=0;
@@ -200,13 +200,22 @@ int syscall_file_import_iov(
 			break;
 		}
 		len=(size_t)user_iov.len;
-		if(!syscall_file_user_range(mm,user_iov.base,len)){
+		if(len>(size_t)INTN_MAX-requested){
+			r=EINVAL;
+			break;
+		}
+		iovecs[i]=(kernel_iovec){.base=user_iov.base,.length=len};
+		requested+=len;
+	}
+	if(!r)for(i=0;i<count;i++){
+		size_t len=iovecs[i].length;
+		if(!syscall_file_user_range(mm,iovecs[i].base,len)){
 			r=EFAULT;
 			break;
 		}
 		if(sum>=SYSCALL_IOV_MAX_BYTES)len=0;
 		else if(len>SYSCALL_IOV_MAX_BYTES-sum)len=SYSCALL_IOV_MAX_BYTES-sum;
-		iovecs[i]=(kernel_iovec){.base=user_iov.base,.length=len};
+		iovecs[i].length=len;
 		sum+=len;
 	}
 	if(r){
