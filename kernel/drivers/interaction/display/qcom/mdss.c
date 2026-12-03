@@ -116,6 +116,8 @@ struct qcom_mdss{
 	bool firmware_quiesced;
 	/* Interfaces the firmware left scanning out, until the native output takes them over. */
 	uint32_t firmware_scanout;
+	/* A failed probe left bus vote, clocks, GDSC and supply held for the next. */
+	bool power_held;
 	bool bus_voted;
 	bool parent_registered;
 	bool pd_registered;
@@ -631,6 +633,38 @@ resume:
 	return r;
 }
 
+/* What a failed probe gives back. */
+static int mdss_release_failed_probe(qcom_mdss*mdss){
+	return mdss_release_resources(mdss);
+}
+
+/*
+ * Selftest: a failed probe's release with a core supply and a GDSC handle
+ * the caller got and switched on, the firmware scanout kept or not; then
+ * check(arg, held) runs, and what was held is released as a later remove
+ * would. The handles are taken.
+ */
+int qcom_mdss_failed_probe_selftest(regulator*supply,power_domain_handle*gdsc,bool kept_scanout,
+	int(*check)(void*arg,bool held),void*arg){
+	qcom_mdss*mdss=zalloc(sizeof(*mdss));
+	int r,cleanup=0;
+	if(!mdss)return ENOMEM;
+	spinlock_init(&mdss->firmware_retire_lock);
+	mdss->core_supply=supply;
+	mdss->core_supply_enabled=supply!=NULL;
+	mdss->gdsc=gdsc;
+	mdss->gdsc_on=gdsc!=NULL;
+	mdss->firmware_scanout=kept_scanout?BIT(1):0;
+	r=mdss_release_failed_probe(mdss);
+	if(!r&&check)r=check(arg,mdss->power_held);
+	if(mdss->power_held){
+		mdss->power_held=false;
+		cleanup=mdss_release_resources(mdss);
+	}
+	free(mdss);
+	return r?:cleanup;
+}
+
 static int mdss_firmware_retire_test_fail(qcom_mdss*mdss,clk*const*owned,unsigned count){
 	(void)owned;
 	(void)count;
@@ -941,7 +975,7 @@ static int qcom_mdss_probe(device*dev){
 	return 0;
 fail:
 	{
-		int cleanup=mdss_release_resources(mdss);
+		int cleanup=mdss_release_failed_probe(mdss);
 		if(cleanup){
 			dev->remove_pending=true;
 			return cleanup;

@@ -78,6 +78,10 @@ extern int qcom_mdss_retire_firmware(qcom_mdss *mdss, struct clk *const *owned, 
 extern int qcom_mdss_queue_firmware_retire(qcom_mdss *mdss, struct clk *const *owned, unsigned int count);
 extern int qcom_mdss_firmware_retire_selftest(void);
 extern int qcom_mdss_firmware_retire_teardown_selftest(void);
+struct regulator;
+struct power_domain_handle;
+extern int qcom_mdss_failed_probe_selftest(struct regulator *supply, struct power_domain_handle *gdsc,
+	bool kept_scanout, int (*check)(void *arg, bool held), void *arg);
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 

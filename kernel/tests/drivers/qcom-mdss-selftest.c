@@ -46,6 +46,12 @@ struct mdss_fixture {
 	display_pipeline pipeline;
 	unsigned int dpu_irq;
 	bool dpu_registered;
+	/* a GDSC model for the failed takeover case */
+	device gdsc_dev, gdsc_user;
+	power_domain gdsc;
+	power_domain *gdsc_domains[1];
+	power_domain_provider gdsc_provider;
+	unsigned int gdsc_ons, gdsc_offs, voltage_writes_kept;
 };
 
 static struct mdss_fixture *retained;
@@ -540,6 +546,136 @@ out:
 	return error;
 }
 
+static int gdsc_power_on(power_domain *domain)
+{
+	struct mdss_fixture *fixture = domain->private;
+
+	fixture->gdsc_ons++;
+	return 0;
+}
+
+static int gdsc_power_off(power_domain *domain)
+{
+	struct mdss_fixture *fixture = domain->private;
+
+	fixture->gdsc_offs++;
+	return 0;
+}
+
+static const power_domain_ops gdsc_ops = {
+	.power_on = gdsc_power_on, .power_off = gdsc_power_off,
+};
+
+/* Between the failed probe and the later remove: what the scanout still has. */
+static int takeover_held(void *arg, bool held)
+{
+	struct mdss_fixture *fixture = arg;
+	bool kept = fixture->voltage_writes_kept != UINT_MAX;
+
+	check(held == kept, kept ? "a failed probe holds a kept scanout's power" :
+	      "a failed probe without a kept scanout holds nothing");
+	if (kept)
+		check(!fixture->gdsc_offs && !fixture->disables &&
+		      fixture->voltage_writes == fixture->voltage_writes_kept,
+		      "the held GDSC, supply and core voltage stay as they were");
+	else
+		check(fixture->gdsc_offs == 1 && fixture->disables == 1,
+		      "a failed probe without a kept scanout powers its votes off");
+	return 0;
+}
+
+/*
+ * A probe that fails after keeping a firmware scanout leaves the power it
+ * runs on as firmware left it: the GDSC stays on, the voltage-controlled
+ * core supply stays enabled at its voltage, and the next probe continues
+ * with them; a later remove releases each exactly once. Without a kept
+ * scanout the failed probe releases everything as before.
+ */
+static int mdss_failed_takeover_case(bool kept)
+{
+	static const regulator_ops ops = {
+		.enable = supply_enable, .disable = supply_disable,
+		.get_voltage_sel = supply_voltage_get,
+		.set_voltage_sel = supply_voltage_set,
+	};
+	regulator_desc desc = {
+		.name = "mdss-test-supply", .ops = &ops, .n_voltages = 2,
+		.min_uV = 600000, .uV_step = 100000,
+	};
+	struct mdss_fixture *fixture = zalloc(sizeof(*fixture));
+	regulator_config config;
+	regulator *supply = NULL;
+	power_domain_handle *gdsc = NULL;
+	bool registered = false;
+	int error = EIO, cleanup, node, voltage;
+
+	if (!fixture)
+		return ENOMEM;
+	memcpy(fixture->dev.id, "mdss-takeover-fixture", sizeof("mdss-takeover-fixture"));
+	if (fixture_tree(fixture, "qcom,sde-kms") ||
+	    fdt_setprop_u32(fixture->tree, fixture->dev.of.node, "sde-vdd-supply", 0x200) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "gdsc")) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "#power-domain-cells", 0) ||
+	    fdt_setprop_u32(fixture->tree, node, "phandle", 0x500) ||
+	    (node = fdt_add_subnode(fixture->tree, 0, "gdsc-user")) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "power-domains", 0x500))
+		goto out;
+	fixture->dev.of.node = fdt_path_offset(fixture->tree, "/display-controller");
+	config = (regulator_config) {
+		.dev = &fixture->dev, .of_node = &fixture->dev.of, .driver_data = fixture,
+	};
+	fixture->supply = regulator_register(&desc, &config);
+	if (!fixture->supply || !(supply = regulator_get(&fixture->dev, "sde-vdd")))
+		goto out;
+	/* as probe does: hold the boot voltage, then enable */
+	voltage = regulator_get_voltage(supply);
+	if (voltage <= 0 || regulator_set_voltage(supply, voltage, INT_MAX) || regulator_enable(supply))
+		goto out;
+	strlcpy(fixture->gdsc_dev.id, "mdss-test-gdsc", sizeof(fixture->gdsc_dev.id));
+	fixture->gdsc = (power_domain) {
+		.name = "mdss-test-gdsc", .ops = &gdsc_ops, .private = fixture,
+	};
+	fixture->gdsc_domains[0] = &fixture->gdsc;
+	fixture->gdsc_provider = (power_domain_provider) {
+		.dev = &fixture->gdsc_dev, .domains = fixture->gdsc_domains, .num_domains = 1,
+		.of_fdt = fixture->tree, .of_node = fdt_path_offset(fixture->tree, "/gdsc"),
+		.of_node_valid = true,
+	};
+	if (power_domain_provider_register(&fixture->gdsc_provider))
+		goto out;
+	registered = true;
+	strlcpy(fixture->gdsc_user.id, "mdss-test-gdsc-user", sizeof(fixture->gdsc_user.id));
+	fixture->gdsc_user.of = (of_node) {
+		.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/gdsc-user"),
+	};
+	if (!(gdsc = power_domain_get_index(&fixture->gdsc_user, 0)) || power_domain_power_on(gdsc))
+		goto out;
+	fixture->voltage_writes_kept = kept ? fixture->voltage_writes : UINT_MAX;
+	check(fixture->gdsc_ons == 1 && fixture->enables == 1, "power the model GDSC and supply");
+	check(!qcom_mdss_failed_probe_selftest(supply, gdsc, kept, takeover_held, fixture),
+	      "release a failed probe, then remove");
+	supply = NULL;
+	gdsc = NULL;
+	check(fixture->gdsc_offs == 1 && fixture->disables == 1 && fixture->enables == 1,
+	      "each held power is released exactly once");
+	error = 0;
+out:
+	if (gdsc)
+		power_domain_put(gdsc);
+	if (supply)
+		regulator_put(supply);
+	if (registered && power_domain_provider_unregister(&fixture->gdsc_provider))
+		error = EIO;
+	cleanup = fixture_cleanup(fixture);
+	if (cleanup) {
+		retained = fixture;
+		return cleanup;
+	}
+	free(fixture->dev.data);
+	free(fixture);
+	return error;
+}
+
 static int split_dsc_panel_case(struct mdss_fixture *fixture)
 {
 	static const display_dsc_config dsc = {
@@ -730,6 +866,10 @@ static int qcom_mdss_selftest(void)
 		error = mdss_supply_case(false, false, false);
 	if (!error)
 		error = mdss_iommu_defer_case();
+	if (!error)
+		error = mdss_failed_takeover_case(false);
+	if (!error)
+		error = mdss_failed_takeover_case(true);
 	log_info("MDSS cascade self test done: %u passed, %u failed", passed, failed);
 	return error ?: (failed ? EIO : 0);
 }
