@@ -26,14 +26,6 @@ int bootmenu_backend_register(const bootmenu_backend*backend){
 	return 0;
 }
 
-static bool bootmenu_volume_used(const bootmenu_volume*volume,const bootmenu_list*list){
-	size_t length=strlen(volume->root);
-	for(size_t index=0;index<list->count;index++)
-		if(!strncmp(list->entries[index].path,volume->root,length)&&
-			list->entries[index].path[length]=='/')return true;
-	return false;
-}
-
 int bootmenu_scan(bootmenu_list*list){
 	bootmenu_volume*volumes;
 	size_t count;
@@ -48,12 +40,12 @@ int bootmenu_scan(bootmenu_list*list){
 		}
 	}
 	/*
-	 * Looking at a volume through its URL mounts it until it is unmounted;
-	 * one with nothing to boot is let go again.
+	 * Looking at a volume through its URL mounts it until it is unmounted.
+	 * Every volume is let go again, so a long-lived scanner does not keep a
+	 * shared claim that refuses read-write mounts; booting remounts by URL.
 	 */
 	for(size_t index=0;index<count;index++){
 		char root[sizeof(volumes[index].root)+1U];
-		if(bootmenu_volume_used(&volumes[index],list))continue;
 		snprintf(root,sizeof(root),"%s/",volumes[index].root);
 		(void)umount(root);
 	}
