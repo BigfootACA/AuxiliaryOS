@@ -7,7 +7,24 @@
 #include<kernel/task/task.h>
 #include<errno.h>
 
+extern void sensor_test_set_watch_start_hook(struct sensor_device *target,
+					    void (*hook)(struct sensor_watch *));
+
 static unsigned passed,failed;
+static struct sensor_sim *start_race_sim;
+static bool start_race_finished;
+
+static void unregister_during_watch_start(struct sensor_watch *watch)
+{
+	sensor_sim_unregister(start_race_sim);
+	for (unsigned int attempt = 0; attempt < 500; attempt++) {
+		if (sensor_watch_alive(watch) == ENODEV) {
+			start_race_finished = true;
+			return;
+		}
+		task_msleep(1);
+	}
+}
 
 struct watch_state{
 	completion rising;
@@ -242,6 +259,28 @@ static int sensor_threshold_test(void){
 		"join cancellation after watch update");
 	canceller=NULL;
 	sim.block_threshold=false;
+	config.kind = SENSOR_WATCH_PERIODIC;
+	config.period_ns = 1000000;
+	start_race_sim = &sim;
+	start_race_finished = false;
+	sensor_test_set_watch_start_hook(&sim.sensor, unregister_during_watch_start);
+	int start_race_result = sensor_channel_watch(channel, &config, watch_event,
+						    &state, &watch);
+	sensor_test_set_watch_start_hook(NULL, NULL);
+	check(!start_race_result && start_race_finished &&
+	      sensor_watch_alive(watch) == ENODEV,
+	      "watch remains completed when its provider disappears during start");
+	if (watch)
+		sensor_watch_cancel(watch);
+	watch = NULL;
+	sensor_channel_put(channel);
+	channel = NULL;
+	if (!check(!sensor_sim_register(&sim), "re-register provider after watch start race"))
+		goto out;
+	channel = sensor_channel_get_index(&consumer, 0);
+	if (!check(channel != NULL, "reacquire provider after watch start race"))
+		goto out;
+	completion_init(&state.gone, "sensor-threshold-gone-again");
 	config.period_ns=60000000000ULL;
 	if(!check(!sensor_channel_watch(channel,&config,watch_event,&state,&watch),
 		"start a long-period watch before provider removal"))goto out;
@@ -256,6 +295,7 @@ static int sensor_threshold_test(void){
 	check(!sensor_channel_get_index(&consumer,0)&&errno==EPROBE_DEFER,
 		"reject new channels after provider removal");
 out:
+	sensor_test_set_watch_start_hook(NULL, NULL);
 	complete_all(&cancel.release);
 	if(updater)task_join(updater,NULL);
 	if(canceller)task_join(canceller,NULL);

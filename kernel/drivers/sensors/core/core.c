@@ -38,6 +38,7 @@ struct sensor_watch{
 	unsigned int updates;
 	bool cancelled;
 	bool started;
+	bool completed;
 	bool have_value;
 	bool above;
 };
@@ -57,6 +58,17 @@ typedef struct sensor_core{
 }sensor_core;
 
 static spinlock sensor_lock=spinlock_initiator;
+#ifdef CONFIG_SELFTEST
+static void (*sensor_watch_start_test_hook)(struct sensor_watch *);
+static struct sensor_device *sensor_watch_start_test_target;
+
+void sensor_test_set_watch_start_hook(struct sensor_device *target,
+				      void (*hook)(struct sensor_watch *))
+{
+	__atomic_store_n(&sensor_watch_start_test_target, target, __ATOMIC_RELAXED);
+	__atomic_store_n(&sensor_watch_start_test_hook, hook, __ATOMIC_RELEASE);
+}
+#endif
 static struct sensor_device*sensor_devices;
 static void(*sensor_register_test_hook)(struct sensor_device*);
 
@@ -741,6 +753,9 @@ static int sensor_watch_worker(void*data){
 		}
 		spinlock_unlock(&watch->lock);
 	}
+	spinlock_lock(&watch->lock);
+	watch->completed = true;
+	spinlock_unlock(&watch->lock);
 	return 0;
 }
 
@@ -836,6 +851,7 @@ int sensor_channel_watch(struct sensor_channel*channel,
 		free(watch);
 		return errno?:ENOMEM;
 	}
+	watch->completed = false;
 	if((r=task_start(watch->task))!=0){
 		task_free(watch->task);
 		sensor_watch_unlink(watch);
@@ -845,6 +861,13 @@ int sensor_channel_watch(struct sensor_channel*channel,
 		free(watch);
 		return r;
 	}
+#ifdef CONFIG_SELFTEST
+	void (*hook)(struct sensor_watch *) =
+		__atomic_load_n(&sensor_watch_start_test_hook, __ATOMIC_ACQUIRE);
+	if (hook && held->sensor == __atomic_load_n(&sensor_watch_start_test_target,
+						    __ATOMIC_RELAXED))
+		hook(watch);
+#endif
 	watch->started=true;
 	*out=watch;
 	mutex_unlock(&held->core->watch_lock);
@@ -926,6 +949,17 @@ void sensor_watch_cancel(struct sensor_watch*watch){
 	}
 	sensor_channel_put(watch->channel);
 	free(watch);
+}
+
+int sensor_watch_alive(struct sensor_watch *watch)
+{
+	bool alive;
+	if (!watch)
+		return EINVAL;
+	spinlock_lock(&watch->lock);
+	alive = !watch->cancelled && !watch->completed;
+	spinlock_unlock(&watch->lock);
+	return alive ? 0 : ENODEV;
 }
 
 int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value){

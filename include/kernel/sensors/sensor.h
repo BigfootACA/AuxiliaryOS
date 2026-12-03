@@ -203,6 +203,7 @@ extern int sensor_channel_watch(struct sensor_channel*channel,
 extern int sensor_watch_update(struct sensor_watch*watch,
 	const struct sensor_watch_config*config);
 extern void sensor_watch_cancel(struct sensor_watch*watch);
+extern int sensor_watch_alive(struct sensor_watch *watch);
 /* Conversion truncates toward zero, matching integer division. */
 extern int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value);
 
