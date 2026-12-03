@@ -446,6 +446,11 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_remove_input(seat,gamepad)==0,
+		"the controller gamepad source detaches after IME release suppression"
+	);
+	window_seat_test_reset(routed);
+	check(
 		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,0)==0&&
 		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
 		routed->count==3&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&

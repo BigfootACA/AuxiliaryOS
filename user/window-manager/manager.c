@@ -935,7 +935,7 @@ static bool wm_kiosk_window_allowed(
 	if(!state||!state->kiosk.active||!window)return true;
 	if(window->id==state->kiosk.window_id||(window->flags&WINDOW_STATE_MANAGER))return true;
 	/* The focused kiosk app may still use the system keyboard. */
-	if(!strcmp(window->title,WM_IME_TITLE)||!strcmp(window->title,"Pointer Cursor"))return true;
+	if(window->role==WINDOW_ROLE_IME||!strcmp(window->title,"Pointer Cursor"))return true;
 	return false;
 }
 
@@ -3219,8 +3219,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		state->apps_launcher_id=0;
 		state->launcher_restack_pending=false;
 	}
-	if(window.role==WINDOW_ROLE_IME||!strcmp(window.title,WM_IME_TITLE))
-		wm_note_ime_window(state,&window);
+	if(window.role==WINDOW_ROLE_IME)wm_note_ime_window(state,&window);
 	if(state->kiosk.active&&window.id==state->kiosk.window_id){
 		if(wm_kiosk_enforce(state)<0&&errno!=ENOENT)return -1;
 	}else if(wm_should_decorate(state,&window)){
