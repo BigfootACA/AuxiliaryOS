@@ -12,4 +12,5 @@ service:
   bus-lease: true
   actions:
     start:
+      user: root
       command: /bin/sleep 1000

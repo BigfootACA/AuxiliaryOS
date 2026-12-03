@@ -17,4 +17,5 @@ service:
     - /system/vmmgrd
   actions:
     start:
+      user: root
       command: /bin/vmmgrd
