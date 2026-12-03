@@ -16,10 +16,15 @@ mkdir -p "$output"
 runtime_source="$output/runtime.c"
 runtime_object="$output/runtime.o"
 runtime_archive="$output/runtime.a"
-cat >"$runtime_source" <<'EOF'
-void __extendhfsf2(void) {}
-void __truncsfhf2(void) {}
-EOF
+tf_symbols='__addtf3 __divtf3 __eqtf2 __extenddftf2 __extendsftf2
+__fixtfdi __floatditf __floatsitf __getf2 __gttf2 __letf2 __lttf2
+__multf3 __netf2 __subtf3 __trunctfdf2 __trunctfsf2 __unordtf2
+__fixunstfdi __floatunditf'
+: >"$runtime_source"
+for symbol in $tf_symbols __extendhfsf2 __truncsfhf2; do
+	printf 'void %s(void) {}\n' "$symbol" >>"$runtime_source"
+done
+printf 'unsigned long __stack_chk_guard;\n' >>"$runtime_source"
 cc -c "$runtime_source" -o "$runtime_object"
 ar rcs "$runtime_archive" "$runtime_object"
 wrapper="$output/runtime-cc"
@@ -54,6 +59,26 @@ if [ "$stub" = 1 ] && [ "$defined" = 0 ]; then
 	echo "production libc omitted required half-float stubs" >&2
 	exit 1
 fi
+caller_source="$output/tf-runtime.c"
+caller_binary="$output/tf-runtime"
+{
+	for symbol in $tf_symbols; do
+		printf 'extern void %s(void);\n' "$symbol"
+	done
+	printf 'int main(void){'
+	for symbol in $tf_symbols; do
+		printf '%s();' "$symbol"
+	done
+	printf 'return 0;}\n'
+} >"$caller_source"
+"$wrapper" "$caller_source" "$target" "$runtime_object" -o "$caller_binary"
+"$caller_binary"
+for symbol in $tf_symbols; do
+	if $nm_cmd -g --defined-only "$target" | grep -qw "$symbol"; then
+		echo "production libc defines a runtime long-double helper: $symbol" >&2
+		exit 1
+	fi
+done
 gcc_output="$output/gcc-x86_64"
 gcc_cc=${GCC_X86_64_CC:-gcc}
 gcc_cxx=${GCC_X86_64_CXX:-g++}
@@ -75,4 +100,13 @@ gcc_defined=$($nm_cmd -g --defined-only "$gcc_target" |
 	echo "GCC x86_64 libc output defines a runtime half-float helper" >&2
 	exit 1
 }
+	"$gcc_cc" "$caller_source" "$gcc_target" "$runtime_object" -o \
+	"$gcc_output/tf-runtime"
+"$gcc_output/tf-runtime"
+for symbol in $tf_symbols; do
+	if $nm_cmd -g --defined-only "$gcc_target" | grep -qw "$symbol"; then
+		echo "GCC x86_64 libc output defines a runtime long-double helper: $symbol" >&2
+		exit 1
+	fi
+done
 echo "production libc matches the probed runtime; GCC x86_64 output is unchanged"

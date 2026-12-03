@@ -154,16 +154,24 @@ riscv64|riscv32) asm_instruction='addi x0, x0, 0';;
 arm) asm_instruction='mov r0, r0';;
 *) die "unsupported architecture for assembler probe: $arch";;
 esac
-asm_version=$(sh -c "set -- $as_cmd; exec \"\$@\" --version" \
-	2>/dev/null | head -n 1 || true)
-case $asm_version in
-*clang*|*LLVM*) asm_options='-c -x assembler';;
-*) asm_options='';;
-esac
-printf '%s\n' '.text' '.global compiler_asm_probe' 'compiler_asm_probe:' "$asm_instruction" \
-	| sh -c "set -- $as_cmd; \"\$@\" $asm_options -o '$probe/asm.o' -" \
-	>/dev/null 2>"$probe/asm.err" || \
-		die "assembler target probe failed: $(cat "$probe/asm.err")"
+assembler_probe()
+{
+	printf '%s\n' '.text' '.global compiler_asm_probe' \
+		'compiler_asm_probe:' "$asm_instruction" |
+		sh -c "set -- $as_cmd; \"\$@\" -c -x assembler \
+			-o '$probe/asm.o' -" \
+		>/dev/null 2>"$probe/asm-llvm.err" && return 0
+
+	printf '%s\n' '.text' '.global compiler_asm_probe' \
+		'compiler_asm_probe:' "$asm_instruction" |
+		sh -c "set -- $as_cmd; \"\$@\" -o '$probe/asm.o' -" \
+		>/dev/null 2>"$probe/asm-gnu.err"
+}
+
+if ! assembler_probe; then
+	cat "$probe/asm-llvm.err" "$probe/asm-gnu.err" >"$probe/asm.err"
+	die "assembler target probe failed: $(cat "$probe/asm.err")"
+fi
 
 printf '%s\n' 'void compiler_link_probe(void) {}' \
 	| sh -c "set -- $cc_cmd; exec \"\$@\" -std=gnu23 -Werror -x c -c -o '$probe/link.o' -" \

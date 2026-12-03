@@ -11,7 +11,7 @@
 #include<kernel/connections/pinctrl.h>
 #include<kernel/firmware/machine.h>
 #include<kernel/time/timer.h>
-#if IS_ENABLED(QCOM_SOC)
+#if defined(CONFIG_QCOM_SOC) && CONFIG_QCOM_SOC
 #include<kernel/soc/qcom/acpi.h>
 #endif
 
@@ -661,7 +661,7 @@ static driver qca_driver={
 	.id="hci-qca",.name="Qualcomm Bluetooth UART",.type=DRIVER_GENERIC,
 	.data_size=sizeof(struct qca_device),.of=(of_match*)qca_matches,
 	.probe=qca_probe,.remove=qca_remove,
-#if IS_ENABLED(QCOM_SOC)
+#if defined(CONFIG_QCOM_SOC) && CONFIG_QCOM_SOC
 	/* A bound driver without ACPI ops hides the description-only one. */
 	.acpi=&qcom_bluetooth_acpi,
 #endif

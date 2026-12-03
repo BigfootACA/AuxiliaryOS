@@ -44,10 +44,6 @@ $(shell printf 'int compiler_warning_probe;\n' | \
 endef
 cc-disable-warning = $(call __cc-disable-warning,$(1),$(2))
 
-gcc-version-in = $(shell if [ "$(cc-family)" = gcc ] && \
-	test "$(cc-version-num)" -ge "$(1)" 2>/dev/null && \
-	test "$(cc-version-num)" -lt "$(2)" 2>/dev/null; then printf y; fi)
-
 ifeq ($(cc-family),gcc)
 cc-is-gcc := y
 else ifeq ($(cc-family),clang)

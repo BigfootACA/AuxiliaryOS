@@ -1,13 +1,13 @@
 # Keep this list aligned with mbedtls_config.h.  Compiling every upstream
 # module roughly doubles clean-build work despite most modules being disabled.
 mbedtls-upstream-includes := \
-	-I$(TOPDIR)/libs/mbedtls/upstream/include \
-	-I$(TOPDIR)/libs/mbedtls/upstream/library
+	-isystem$(TOPDIR)/libs/mbedtls/upstream/include \
+	-isystem$(TOPDIR)/libs/mbedtls/upstream/library
 mbedtls-config-file := \
 	$(TOPDIR)/libs/mbedtls/config/include/mbedtls/mbedtls_config.h
 mbedtls-user-flags := \
 	-DMBEDTLS_CONFIG_FILE=<$(mbedtls-config-file)> \
-	-I$(TOPDIR)/libs/mbedtls/config/include \
+	-isystem$(TOPDIR)/libs/mbedtls/config/include \
 	$(mbedtls-upstream-includes)
 
 mbedtls-library-source-names := \
@@ -86,6 +86,8 @@ target-flags-libs-mbedtls += \
 	-include $(TOPDIR)/include/defines.h \
 	-include $(TOPDIR)/include/stdc/assert.h \
 	$(mbedtls-user-flags) \
+	-isystem$(TOPDIR)/libs/mbedtls/upstream/include \
+	-isystem$(TOPDIR)/libs/mbedtls/upstream/library \
 	-U__ARM_NEON \
 	-U__ARM_NEON__ \
 	-Wno-unused-function \

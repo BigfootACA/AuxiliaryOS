@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -22,6 +24,7 @@ REQUIRED_KEYS = {
 	"arch", "version", "package_id", "cross_compile", "cc", "cxx", "ccld",
 }
 SUPPORTED_ARCHES = {"arm64", "x86_64", "riscv64", "riscv32", "arm"}
+VERSION_PATTERN = re.compile(r"(?<![0-9])([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])")
 
 
 def utc() -> str:
@@ -46,6 +49,24 @@ def command(argv: list[str], *, cwd: Path, env: dict[str, str], log: Path) -> in
 	return process.returncode
 
 
+def parsed_version(value: str) -> str:
+	match = VERSION_PATTERN.search(value)
+	if match is None:
+		raise ValueError(f"compiler version is not numeric: {value}")
+	return match.group(1)
+
+
+def compiler_identity(command_line: str) -> tuple[str, str, str]:
+	argv = shlex.split(command_line)
+	if not argv:
+		raise ValueError("compiler command is empty")
+	version = subprocess.check_output(argv + ["--version"], text=True,
+		stderr=subprocess.STDOUT).splitlines()[0]
+	target = subprocess.check_output(argv + ["-dumpmachine"], text=True,
+		stderr=subprocess.STDOUT).strip()
+	return version, target, parsed_version(version)
+
+
 def validate_toolchains(value: object) -> list[dict[str, str]]:
 	if not isinstance(value, list) or not value:
 		raise ValueError("toolchains must be a non-empty UTF-8 array")
@@ -57,6 +78,7 @@ def validate_toolchains(value: object) -> list[dict[str, str]]:
 		if any(not isinstance(item[key], str) or not item[key]
 			for key in REQUIRED_KEYS if key != "cross_compile"):
 			raise ValueError("toolchain fields except cross_compile must be non-empty strings")
+		parsed_version(item["version"])
 		if not isinstance(item["cross_compile"], str):
 			raise ValueError("cross_compile must be a string")
 		if item["arch"] not in SUPPORTED_ARCHES:
@@ -91,16 +113,34 @@ def main() -> int:
 		print("run-gcc-matrix: MATRIX_CELL_JOBS must be between 1 and MATRIX_JOBS",
 			file=sys.stderr)
 		return 2
+	lto_jobs = os.environ.get("MATRIX_LTO_JOBS", "1")
+	if not lto_jobs.isdigit() or int(lto_jobs) < 1:
+		print("run-gcc-matrix: MATRIX_LTO_JOBS must be a positive decimal value",
+			file=sys.stderr)
+		return 2
+	cell_budget = int(cell_jobs) + int(lto_jobs)
+	if cell_budget > int(jobs):
+		print("run-gcc-matrix: cell jobs plus LTO jobs exceed MATRIX_JOBS",
+			file=sys.stderr)
+		return 2
 	try:
 		toolchains = validate_toolchains(json.loads(args.toolchains.read_text(encoding="utf-8")))
 	except (OSError, ValueError, json.JSONDecodeError) as error:
 		print(f"run-gcc-matrix: {error}", file=sys.stderr)
 		return 2
 
-	commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
-		text=True).strip()
-	tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
-		cwd=ROOT, text=True).strip()
+	try:
+		commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+			text=True).strip()
+		tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
+			cwd=ROOT, text=True).strip()
+	except (OSError, subprocess.CalledProcessError):
+		commit = os.environ.get("MATRIX_COMMIT")
+		tree = os.environ.get("MATRIX_TREE")
+		if not commit or not tree:
+			print("run-gcc-matrix: source is not a git tree and MATRIX_COMMIT/TREE are missing",
+				file=sys.stderr)
+			return 2
 	matrix_test_sha = digest(ROOT / "utils/test-gcc-matrix.py")
 	policy_test_sha = digest(ROOT / "utils/test-compiler-policy.py")
 	warning_policy_sha = digest(ROOT / "scripts/Makefile.warn")
@@ -108,11 +148,33 @@ def main() -> int:
 	args.results_dir.mkdir(parents=True, exist_ok=True)
 	ltos = (0,) if args.phase == "branch" else (0, 1)
 	cells = [(toolchain, lto) for toolchain in toolchains for lto in ltos]
-	max_workers = min(len(cells), max(1, int(jobs) // int(cell_jobs)))
+	max_workers = min(len(cells), max(1, int(jobs) // cell_budget))
 
 	def run_cell(item: tuple[dict[str, str], int]) -> bool:
 		toolchain, lto = item
 		arch = toolchain["arch"]
+		identity: dict[str, str] = {}
+		identity_status = "fail"
+		try:
+			version, target, actual_version = compiler_identity(toolchain["cc"])
+			expected_prefix = {
+				"arm64": "aarch64-", "x86_64": "x86_64-",
+				"riscv64": "riscv64-", "riscv32": "riscv32-",
+				"arm": "arm-",
+			}[arch]
+			if not target.startswith(expected_prefix):
+				raise ValueError(
+					f"compiler target {target} does not match {arch}")
+			expected_version = parsed_version(toolchain["version"])
+			if actual_version != expected_version:
+				raise ValueError(
+					f"compiler version {actual_version} does not match "
+					f"configured {toolchain['version']}")
+			identity = {"version": version, "parsed_version": actual_version,
+				"target": target}
+			identity_status = "pass"
+		except (OSError, ValueError, subprocess.CalledProcessError) as error:
+			identity = {"error": str(error)}
 		started = utc()
 		cell = args.results_dir / arch / toolchain["version"] / f"lto{lto}"
 		o_dir = args.work_dir / arch / toolchain["version"] / f"lto{lto}"
@@ -122,6 +184,11 @@ def main() -> int:
 		log.write_text(
 			f"HEAD={commit}\nTREE={tree}\nARCH={arch}\nLTO={lto}\n"
 			f"MATRIX_JOBS={jobs}\nMATRIX_CELL_JOBS={cell_jobs}\n"
+			f"MATRIX_LTO_JOBS={lto_jobs}\n"
+			f"MATRIX_CELL_BUDGET={cell_budget}\nMATRIX_MAX_WORKERS={max_workers}\n"
+			"MATRIX_CHECK_IDENTITY=1\n"
+			f"COMPILER_VERSION={identity.get('version', '')}\n"
+			f"COMPILER_TARGET={identity.get('target', '')}\n"
 			f"HOST={socket.gethostname()}\nUTC={utc()}\n"
 			f"MATRIX_TEST_SHA256={matrix_test_sha}\n"
 			f"POLICY_TEST_SHA256={policy_test_sha}\n"
@@ -132,11 +199,15 @@ def main() -> int:
 			CXX=toolchain["cxx"], CCLD=toolchain["ccld"], LTO=str(lto),
 			TEST_FIXTURES="1", TEST_PROVIDERS="1", LC_ALL="C")
 		common = ["make", f"-j{cell_jobs}", f"O={o_dir}", f"ARCH={arch}",
+			f"LTO_JOBS={lto_jobs}",
 			f"CROSS_COMPILE={toolchain['cross_compile']}",
 			f"CC={toolchain['cc']}", f"CXX={toolchain['cxx']}",
 			f"CCLD={toolchain['ccld']}", f"LTO={lto}"]
 		steps: dict[str, str] = {}
-		status = command(common + ["full_defconfig"], cwd=ROOT, env=env, log=log)
+		steps["compiler-identity"] = identity_status
+		status = 0 if identity_status != "fail" else 1
+		if status == 0:
+			status = command(common + ["full_defconfig"], cwd=ROOT, env=env, log=log)
 		steps["full_defconfig"] = "pass" if status == 0 else "fail"
 		if status == 0:
 			status = command(common + ["toolchain-check"], cwd=ROOT,
@@ -188,6 +259,7 @@ def main() -> int:
 			"host": socket.gethostname(), "arch": arch,
 			"package_id": toolchain["package_id"],
 			"version": toolchain["version"], "lto": lto,
+			"compiler_identity": identity,
 			"artifacts": artifacts,
 			"tests": {
 				"matrix_sha256": matrix_test_sha,
@@ -196,6 +268,7 @@ def main() -> int:
 			},
 			"diagnostics": {
 				"compiler-policy": steps["compiler-policy"],
+				"compiler-identity": identity_status,
 				"missing-artifacts": missing,
 			},
 			"cases": steps,

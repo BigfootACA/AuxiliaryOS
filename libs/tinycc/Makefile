@@ -16,7 +16,6 @@ target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sec
 	-Wno-missing-braces -Wno-unused-variable $(stack-unlimited) \
 	$(tcc-target-flag) -I$(TOPDIR)/kernel/lib/math/include \
 	-iquote $(TOPDIR)/libs/tinycc -include $(TOPDIR)/libs/tinycc/compat.h
-target-flags-libs-tinycc-upstream += -Wno-undef
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
 $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
 	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \
