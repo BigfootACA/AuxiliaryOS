@@ -436,15 +436,19 @@ int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx){
 }
 
 int gh_rm_probe_test_teardown_race(mbox_chan*tx,mbox_chan*rx){
-	gh_device data={.mailbox_tx=tx,.mailbox_rx=rx};
-	device dev={.data=&data};
+	gh_device*data=zalloc(sizeof(*data));
+	if(!data)return ENOMEM;
+	data->mailbox_tx=tx;
+	data->mailbox_rx=rx;
+	device dev={.data=data};
 	gh_host test={.ops_mask=GH_ABI_PROXY};
-	mutex_init(&data.rm.lock,"gunyah-test-rm");
-	primary=&data;
+	mutex_init(&data->rm.lock,"gunyah-test-rm");
+	primary=data;
 	test_host=&test;
 	int result=remove_device(&dev);
-	if(primary==&data)primary=NULL;
+	if(primary==data)primary=NULL;
 	test_host=NULL;
+	free(data);
 	return result;
 }
 
@@ -475,9 +479,13 @@ static bool vmid_reserved(void*data,uint16_t vmid){
 }
 
 bool gh_rm_probe_test_vmid_source(device*bound,const of_node*endpoint,uint16_t vmid){
-	gh_device data={.bound_node=bound?bound->of:(of_node){0},
-		.node=endpoint?*endpoint:(of_node){0}};
-	return vmid_reserved(&data,vmid);
+	gh_device*data=zalloc(sizeof(*data));
+	if(!data)return true;
+	if(bound)data->bound_node=bound->of;
+	if(endpoint)data->node=*endpoint;
+	bool reserved=vmid_reserved(data,vmid);
+	free(data);
+	return reserved;
 }
 
 static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,

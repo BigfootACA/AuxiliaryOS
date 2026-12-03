@@ -726,6 +726,7 @@ static void mailbox_transport(void){
 typedef struct teardown_race_test{
 	completion done;
 	bool early;
+	bool shutdown_seen;
 }teardown_race_test;
 
 static int teardown_race_worker(void*data){
@@ -738,7 +739,8 @@ static int teardown_race_worker(void*data){
 
 static void teardown_race_shutdown(mbox_chan*chan){
 	teardown_race_test*test=chan&&chan->controller?chan->controller->con_priv:NULL;
-	if(!test)return;
+	if(!test||test->shutdown_seen)return;
+	test->shutdown_seen=true;
 	task*worker=task_create_kernel_ex("gunyah-teardown-get",teardown_race_worker,test,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker)){
