@@ -1712,6 +1712,8 @@ int gui_window_client_present(
 			client->eink_damage_full=true;
 		}
 		requested_frame=client->info.frame+1;
+		if (requested_frame <= client->eink_output->state.submitted)
+			requested_frame = client->eink_output->state.submitted + 1;
 		if(gui_eink_begin(&client->eink_output->policy,&client->eink_output->state,
 			client->eink_damage.x,client->eink_damage.y,client->eink_damage.width,
 			client->eink_damage.height,force_full,requested_frame,

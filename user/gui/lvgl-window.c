@@ -1997,8 +1997,6 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	int dt,wait_ms;
 	uint32_t next_timer;
 	bool paused;
-	bool last_present_valid=false;
-	bool flush;
 	/* An active app host returns after one wait for its tick, not without waiting. */
 	bool wait_once=false;
 
