@@ -87,11 +87,11 @@ static const dma_fence_ops media_fence_ops={
 	.release=fence_release,
 };
 
-static dma_fence*media_fence_new(uint64_t seq){
+static dma_fence*media_fence_new(uint64_t context,uint64_t seq){
 	media_timeline_fence*f=zalloc(sizeof(*f));
 	if(!f)return NULL;
 	spinlock_init(&f->lock);
-	dma_fence_init(&f->base,&media_fence_ops,&f->lock,0,seq);
+	dma_fence_init(&f->base,&media_fence_ops,&f->lock,context,seq);
 	return &f->base;
 }
 
@@ -246,7 +246,7 @@ static media_job*job_new(media_session*session,const aux_media_sqe*sqe){
 		job->param_len=sqe->param_size;
 	}
 	uint64_t seq=session->accepted_seq+1;
-	dma_fence*fence=media_fence_new(seq);
+	dma_fence*fence=media_fence_new(session->fence_context,seq);
 	if(!fence){
 		if(job->param_accounted)media_unaccount_bytes(
 			&media_account_params,job->param_len);
@@ -1335,6 +1335,7 @@ int media_session_create(media_device*device,const char*codec,
 		return EBUSY;
 	}
 	*session=(media_session){.device=device,.refs=1,.generation=1,
+		.fence_context=dma_fence_context_alloc(1),
 		.owner_bus=owner_bus,.owner_pid=owner_pid,.owner_tgid=owner_tgid,
 		.owner_mm=owner_mm,.in_fence_timeout_ms=2000,
 		.global_accounted=true};

@@ -82,6 +82,7 @@ struct media_session{
 	bool closed;
 	int error;
 	uint64_t generation;
+	uint64_t fence_context;
 	uint64_t accepted_seq,completed_seq;
 	uint64_t*done_seqs;           /* completed, out of timeline order */
 	unsigned ndone_seqs,cap_done_seqs;

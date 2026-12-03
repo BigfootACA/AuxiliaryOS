@@ -7,6 +7,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<linux/sync_file.h>
 #include<kernel/core/log.h>
 #include<kernel/dma/fence.h>
 #include<kernel/dma/sync-file.h>
@@ -457,6 +458,147 @@ static bool check_in_fence_timeout(media_session*session,file*ring,
 	return check(good,"an in-fence timeout fails only its own job");
 }
 
+static int export_fence_fd(media_session*session,uint64_t seq){
+	static uint8_t reply[256];
+	static ipcbus_writer writer;
+	const void*data;
+	size_t len=0;
+	int32_t status=0;
+	ipcbus_khandle handles[1];
+	size_t nhandles=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"seq");
+	ipcbus_write_int(&writer,(int64_t)seq);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_writer_finish(&writer,&data,&len);
+	if(!r)r=ipcbus_kconn_call_handles(NULL,session->path,"ExportFence",
+		data,len,NULL,0,reply,sizeof(reply),&len,&status,0,handles,1,
+		&nhandles);
+	ipcbus_writer_fini(&writer);
+	if(r||status||nhandles!=1||!handles[0].file)return -1;
+	int fd=fd_install(handles[0].file,0,FD_CLOEXEC);
+	if(fd<0)file_unref(handles[0].file);
+	return fd;
+}
+
+static media_job*hold_out_fence_job(media_session*session,file*ring,
+	mm_struct*mm,uintn_t count_address,uint64_t user_data){
+	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_DECODE,.generation=1,
+		.flags=AUX_SQE_OUT_FENCE,.user_data=user_data};
+	if(submit_sqe(session,ring,mm,count_address,&sqe))return NULL;
+	selftest_wait_while(!__atomic_load_n(&held_ready,__ATOMIC_ACQUIRE))
+		task_msleep(1);
+	mutex_lock_uninterruptible(&held_lock);
+	media_job*job=held_job;
+	held_job=NULL;
+	held_ready=false;
+	mutex_unlock(&held_lock);
+	return job;
+}
+
+static bool check_cross_session_fences(media_session*first,file*ring,
+	mm_struct*mm,uintn_t count_address){
+	const char*stage="create second session";
+	static ipcbus_writer config_writer;
+	static uint8_t reply[256];
+	const void*config;
+	size_t config_len=0;
+	media_session*second=NULL;
+	media_job*error_job=NULL,*pending_job=NULL;
+	file*pending_file=NULL,*merged_file=NULL,*info_file=NULL;
+	int error_fd=-1,pending_fd=-1,merged_fd=-1;
+	intn_t ioctl_result=0;
+	bool good=false;
+	ipcbus_writer_init(&config_writer,NULL,0);
+	ipcbus_write_map_begin(&config_writer);
+	ipcbus_write_key(&config_writer,"codec");
+	ipcbus_write_string(&config_writer,"test");
+	ipcbus_write_key(&config_writer,"direction");
+	ipcbus_write_string(&config_writer,"decode");
+	ipcbus_write_map_end(&config_writer);
+	int r=ipcbus_writer_finish(&config_writer,&config,&config_len);
+	if(!r)r=media_session_create(test_dev,"test","decode",config,config_len,0,
+		task_current()->pid,task_current()->tgid,mm,&second);
+	ipcbus_writer_fini(&config_writer);
+	if(r||!second)goto out;
+	if(!check(first->fence_context!=second->fence_context,
+		"sessions allocate distinct fence contexts"))goto out;
+	stage="configure second session";
+	{
+		static ipcbus_writer configure_writer;
+		const void*data;
+		size_t len=0;
+		int32_t status=0;
+		build_generation_request(&configure_writer,&data,&len);
+		r=ipcbus_kconn_call(NULL,second->path,"Configure",data,len,reply,
+			sizeof(reply),&len,&status,0);
+		ipcbus_writer_fini(&configure_writer);
+		if(r||status)goto out;
+	}
+	stage="hold error job";
+	error_job=hold_out_fence_job(first,ring,mm,count_address,0x4600100);
+	if(!error_job||error_job->out_fd<0)goto out;
+	stage="export error fence";
+	error_fd=export_fence_fd(first,error_job->seq);
+	if(error_fd<0)goto out;
+	stage="complete error fence";
+	uint64_t error_pts=error_job->sqe.pts;
+	media_job_complete(error_job,-EIO,0,error_pts,AUX_MEDIA_SLOT_NONE,0,0);
+	error_job=NULL;
+	aux_media_cqe cqe;
+	if(!pop_cqe(first,&cqe)||cqe.result!=-EIO)goto out;
+
+	stage="hold pending job";
+	pending_job=hold_out_fence_job(second,second->ring,mm,count_address,
+		0x4600200);
+	if(!pending_job||pending_job->out_fd<0)goto out;
+	stage="export pending fence";
+	pending_fd=export_fence_fd(second,pending_job->seq);
+	if(pending_fd<0)goto out;
+	pending_file=fd_get(pending_fd);
+	if(!pending_file)goto out;
+	stage="merge fences";
+	struct sync_merge_data merge={.fd2=error_fd,.name="media-sessions"};
+	if(mm_copy_to_user(mm,count_address,&merge,sizeof(merge))||
+		file_ioctl(pending_file,SYNC_IOC_MERGE,count_address,mm,
+			&ioctl_result)||
+		mm_copy_from_user(mm,&merge,count_address,sizeof(merge)))goto out;
+	merged_fd=merge.fence;
+	merged_file=fd_get(merged_fd);
+	if(!merged_file)goto out;
+	info_file=fd_get(merged_fd);
+	if(!info_file)goto out;
+	stage="inspect merged fence";
+	struct sync_file_info info={0};
+	if(mm_copy_to_user(mm,count_address,&info,sizeof(info))||
+		file_ioctl(info_file,SYNC_IOC_FILE_INFO,count_address,mm,
+			&ioctl_result)||
+		mm_copy_from_user(mm,&info,count_address,sizeof(info))||
+		info.num_fences!=2||sync_file_status(merged_file)!=0)goto out;
+	stage="complete pending fence";
+	uint64_t pending_pts=pending_job->sqe.pts;
+	media_job_complete(pending_job,0,0,pending_pts,AUX_MEDIA_SLOT_NONE,0,0);
+	pending_job=NULL;
+	if(!pop_cqe(second,&cqe)||cqe.result||sync_file_status(merged_file)!=-EIO)
+		goto out;
+	good=true;
+out:
+	if(!good)log_error("FAIL: media-core: cross-session fence stopped at %s: r=%d errno=%d",stage,r,errno);
+	if(error_job)media_job_complete(error_job,-ECANCELED,0,
+		error_job->sqe.pts,AUX_MEDIA_SLOT_NONE,0,0);
+	if(pending_job)media_job_complete(pending_job,-ECANCELED,0,
+		pending_job->sqe.pts,AUX_MEDIA_SLOT_NONE,0,0);
+	file_unref(pending_file);
+	file_unref(merged_file);
+	file_unref(info_file);
+	if(error_fd>=0)fd_close(error_fd);
+	if(pending_fd>=0)fd_close(pending_fd);
+	if(merged_fd>=0)fd_close(merged_fd);
+	if(second)media_session_close(second);
+	return check(good,"fences from two media sessions keep both job states");
+}
+
 static bool check_out_fence(media_session*session,file*ring,mm_struct*mm,
 	uintn_t count_address){
 	static uint8_t reply[256];
@@ -511,7 +653,8 @@ static bool check_out_fence(media_session*session,file*ring,mm_struct*mm,
 		accepted&&sync_file_status(accepted)==1;
 	if(accepted)file_unref(accepted);
 	fd_close(out_fd);
-	return check(good,"out-fence signals at completion and exports by timeline");
+	good=check(good,"out-fence signals at completion and exports by timeline")&&good;
+	return check_cross_session_fences(session,ring,mm,count_address)&&good;
 }
 
 static bool flush_now(media_session*session){
