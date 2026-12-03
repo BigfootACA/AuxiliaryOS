@@ -17,11 +17,15 @@ void test_blit2d_engine(void){
 		.opaque=true,
 	};
 	blit2d_engine*engine;
+	uint32_t background;
 	check(blit2d_engine_available(),"the built-in RGA-style blit2d engine registers at boot");
 	engine=blit2d_engine_get(BLIT2D_ENGINE_RGA);
 	check(engine&&engine->ops&&engine->ops->compose&&engine->ops->fill,"the RGA engine exposes compose and fill ops");
 	memzero(buffer,sizeof(buffer));
 	screen_init(&scr,buffer,sizeof(buffer),4,4,16,FORMAT_ARGB8888);
+	int background_result=color_gen_pixel(
+		scr.format,color_gen_argb(255,0,0,0),&background
+	);
 	check(
 		blit2d_fill(&scr,&dirty,color_gen_argb(255,255,0,0))==0&&
 			buffer[20]==0xff&&buffer[21]==0xff&&buffer[22]==0&&buffer[23]==0,
@@ -71,8 +75,8 @@ void test_blit2d_engine(void){
 		memcpy(&last,buffer+60,sizeof(last));
 		log_info("blit2d crop engine=%s result=%d first=%#x middle=%#x last=%#x",
 			names[i],r,first,middle,last);
-		check(!r&&first==0xffff0000U&&middle==0xffff0000U&&
-			last==0xff000000U,
+		check(!background_result&&!r&&first==0xffff0000U&&middle==0xffff0000U&&
+			last==background,
 			i?"the RGA compose copies only a zero-origin source crop":
 			  "the rotator compose copies only a zero-origin source crop");
 	}
