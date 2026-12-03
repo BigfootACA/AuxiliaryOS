@@ -171,6 +171,10 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	spinlock_lock(&udp_table_lock);
 	for(endpoint=udp_table[udp_port_hash(header.dest)];endpoint;endpoint=endpoint->hash_next){
 		spinlock_lock(&endpoint->lock);
+		if (!endpoint->owner) {
+			spinlock_unlock(&endpoint->lock);
+			continue;
+		}
 		score=udp_match_score_locked(
 			endpoint,&flow,info->dev,false
 		);
@@ -194,6 +198,10 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 		count=0;
 		for(endpoint=udp_table[udp_port_hash(header.dest)];endpoint;endpoint=endpoint->hash_next){
 			spinlock_lock(&endpoint->lock);
+			if (!endpoint->owner) {
+				spinlock_unlock(&endpoint->lock);
+				continue;
+			}
 			score=udp_match_score_locked(
 				endpoint,&flow,info->dev,false
 			);
