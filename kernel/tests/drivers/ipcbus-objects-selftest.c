@@ -439,7 +439,7 @@ static void ipcbus_admin_capability_tests(void)
 	subject.caps = NS_CAP_FULL;
 	check(!ipcbus_policy_may_hold(entry, &subject),
 		"no capability may claim a kernel namespace method");
-	check(!ipcbus_policy_may_see(entry, &subject),
+	check(!ipcbus_policy_may_see_path(entry->key, &subject),
 		"no capability bypasses kernel namespace monitoring policy");
 	check(ipcbus_policy_path_allowed(entry->key, true),
 		"kernel callers may access the kernel namespace");
