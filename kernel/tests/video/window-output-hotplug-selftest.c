@@ -131,6 +131,10 @@ static int hotplug_flush(device*dev,const area*dirty){
 	return 0;
 }
 
+static int hotplug_unregister_worker(void*arg){
+	return display_device_unregister(arg);
+}
+
 static const display_ops hotplug_ops={.flush=hotplug_flush};
 static display_driver hotplug_driver={
 	.driver={.id="window-output-hotplug-test",.type=DRIVER_DISPLAY},
@@ -221,9 +225,11 @@ out:
 static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	window_device *windowdev;
 	window_client *stale;
+	task *worker=NULL;
 	unsigned event_count;
 	int present_result;
 	int input_result;
+	int join_result;
 	int r;
 	(void)call,(void)opaque;
 	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
@@ -235,11 +241,20 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		goto out;
 	}
 	event_count=hotplug_event_count(stale);
-	r=display_device_unregister(&hotplug_display);
-	if(r){
-		window_client_put(stale);
-		hotplug_client=NULL;
-		goto out;
+	worker=task_create_kernel_ex("window-output-unregister",
+		hotplug_unregister_worker,&hotplug_display,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){
+		r=ENOMEM;
+		goto release_stale;
+	}
+	if((r=task_start(worker))!=0){
+		task_free(worker);
+		worker=NULL;
+		goto release_stale;
+	}
+	selftest_wait_loop("output revoke disables its window registry"){
+		if(!window_device_registry_is_registered(windowdev))break;
+		task_yield();
 	}
 	present_result=hotplug_call(stale,window_method_present,false);
 	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
@@ -249,14 +264,24 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	} else log_info("window-output-hotplug: stale Present and input rejected (input-status=%d)",
 		input_result);
 	window_client_put(stale);
-	hotplug_client=NULL;
+	stale=NULL;
+	join_result=task_join(worker,NULL);
+	worker=NULL;
+	if(join_result&&!r)r=join_result;
 	if (window_device_find(&hotplug_device))
 		r = EFAULT;
 	hotplug_previous_index=hotplug_index;
-	log_info("window-output-hotplug: revoke stale client and index reuse passed");
+	hotplug_client=NULL;
+	if(!r)log_info("window-output-hotplug: revoke stale client and index reuse passed");
 	free(hotplug_pixels);
 	hotplug_pixels = NULL;
+	goto out;
+release_stale:
+	window_client_put(stale);
+	stale=NULL;
+	hotplug_client=NULL;
 out:
+	if(worker)(void)task_join(worker,NULL);
 	mutex_unlock(&hotplug_lock);
 	return -r;
 }

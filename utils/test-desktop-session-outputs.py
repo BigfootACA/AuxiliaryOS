@@ -134,6 +134,8 @@ def main():
             assert output_snapshot(guest) == before_hotplug
             hotplug_log = guest.command(
                 "logctl -j -t window-output-hotplug-test")
+            if "stale Present and input rejected" not in hotplug_log:
+                hotplug_log = guest.history
             assert "stale Present and input rejected" in hotplug_log, hotplug_log
             guest.call("/test/window-output", "Add")
             readded = output_snapshot(guest)

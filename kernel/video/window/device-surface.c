@@ -772,6 +772,7 @@ int window_method_present(window_request*request){
 	bool eink_reserved=false;
 	area dirty;
 	int r;
+	if(unlikely(client->closing||client->closed))RET(ENODEV);
 	if((r=window_arg_bool(request,"full",&full))&&r!=ENOENT)return r;
 	if(unlikely(!client->win))RET(ENODEV);
 	if(!client->staging.memfd)RET(EAGAIN);
