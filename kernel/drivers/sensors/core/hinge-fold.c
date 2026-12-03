@@ -1,0 +1,564 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "hinge-fold"
+#include <defines.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <kernel/core/sections.h>
+#include <kernel/core/initdata.h>
+#include <kernel/core/driver.h>
+#include <kernel/core/log.h>
+#include <kernel/core/of.h>
+#include <kernel/ipc/ipcbus.h>
+#include <kernel/sensors/sensor.h>
+#include <kernel/task/sync.h>
+#include <kernel/task/task.h>
+
+typedef struct hinge_snapshot {
+	bool available;
+	uint64_t revision;
+	int64_t angle;
+	const char *posture;
+} hinge_snapshot;
+
+typedef struct hinge_fold {
+	struct sensor_channel *source;
+	device *dev;
+	struct sensor_device sensor;
+	struct sensor_channel_spec channels[1];
+	ipcbus_kproperty *state_property;
+	ipcbus_kproperty *posture_property;
+	ipcbus_kproperty *angle_property;
+	ipcbus_kchannel *changed;
+	struct sensor_watch *watch;
+	task *rebind_worker;
+	mutex state_lock;
+	mutex update_lock;
+	bool rebind_started;
+	bool stop_rebind;
+	bool available;
+	bool have_previous;
+	uint64_t revision;
+	int64_t angle;
+	int64_t previous;
+	const char *posture;
+} hinge_fold;
+
+extern int hinge_fold_provider_probe(device *dev);
+extern int hinge_fold_provider_remove(device *dev);
+extern int hinge_fold_provider_rebind(device *dev);
+
+#ifdef CONFIG_SELFTEST
+static device *hinge_fold_test_fail_start;
+static bool hinge_fold_test_start_failed;
+static device *hinge_fold_test_update_target;
+static void (*hinge_fold_test_update_hook)(void *);
+static void *hinge_fold_test_update_data;
+
+void hinge_fold_test_set_update_hook(device *target, void (*hook)(void *),
+				     void *data)
+{
+	if (!hook) {
+		__atomic_store_n(&hinge_fold_test_update_hook, NULL, __ATOMIC_RELEASE);
+		return;
+	}
+	__atomic_store_n(&hinge_fold_test_update_target, target, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_update_data, data, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_update_hook, hook, __ATOMIC_RELEASE);
+}
+
+void hinge_fold_test_set_fail_start(device *target)
+{
+	__atomic_store_n(&hinge_fold_test_start_failed, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&hinge_fold_test_fail_start, target, __ATOMIC_RELEASE);
+}
+
+bool hinge_fold_test_did_fail_start(void)
+{
+	return __atomic_load_n(&hinge_fold_test_start_failed, __ATOMIC_ACQUIRE);
+}
+
+task *hinge_fold_test_rebind_worker(device *dev)
+{
+	hinge_fold *fold = dev ? dev->data : NULL;
+	return fold ? task_get(fold->rebind_worker) : NULL;
+}
+#endif
+
+static const char *posture_for_angle(int64_t angle)
+{
+	if (angle <= 15)
+		return "folded";
+	if (angle >= 170)
+		return "flat";
+	if (angle >= 30 && angle <= 155)
+		return "tabletop";
+	return "book";
+}
+
+static hinge_snapshot hinge_snapshot_locked(hinge_fold *fold)
+{
+	return (hinge_snapshot){
+		.available = fold->available,
+		.revision = fold->revision,
+		.angle = fold->angle,
+		.posture = fold->posture,
+	};
+}
+
+static hinge_snapshot hinge_get_snapshot(hinge_fold *fold)
+{
+	hinge_snapshot snapshot;
+
+	mutex_lock_uninterruptible(&fold->state_lock);
+	snapshot = hinge_snapshot_locked(fold);
+	mutex_unlock(&fold->state_lock);
+	return snapshot;
+}
+
+static int hinge_read(struct sensor_device *sensor, unsigned channel,
+		      int64_t *value)
+{
+	hinge_fold *fold = sensor ? sensor->private : NULL;
+	hinge_snapshot snapshot;
+	if (!fold || channel || !value)
+		return ENODEV;
+	snapshot = hinge_get_snapshot(fold);
+	if (!snapshot.available)
+		return ENODEV;
+	*value = snapshot.angle * 1000000;
+	return 0;
+}
+
+static const struct sensor_ops hinge_ops = { .read = hinge_read };
+
+static void hinge_gone(hinge_fold *fold);
+
+static int hinge_state_read(ipcbus_writer *writer, const ipcbus_kread *read,
+			    void *priv)
+{
+	hinge_fold *fold = priv;
+	hinge_snapshot snapshot;
+	if (sensor_access_check(read))
+		return EACCES;
+	snapshot = hinge_get_snapshot(fold);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer, "available");
+	ipcbus_write_bool(writer, snapshot.available);
+	ipcbus_write_key(writer, "angle");
+	if (snapshot.available)
+		ipcbus_write_int(writer, snapshot.angle);
+	else
+		ipcbus_write_null(writer);
+	ipcbus_write_key(writer, "posture");
+	ipcbus_write_string(writer, snapshot.posture);
+	ipcbus_write_key(writer, "revision");
+	ipcbus_write_int(writer, snapshot.revision);
+	ipcbus_write_map_end(writer);
+	return writer->error;
+}
+
+static int hinge_posture_read(ipcbus_writer *writer, const ipcbus_kread *read,
+			      void *priv)
+{
+	hinge_fold *fold = priv;
+	hinge_snapshot snapshot;
+	if (sensor_access_check(read))
+		return EACCES;
+	snapshot = hinge_get_snapshot(fold);
+	return ipcbus_write_string(writer, snapshot.posture);
+}
+
+static int hinge_angle_read(ipcbus_writer *writer, const ipcbus_kread *read,
+			    void *priv)
+{
+	hinge_fold *fold = priv;
+	hinge_snapshot snapshot;
+	if (sensor_access_check(read))
+		return EACCES;
+	snapshot = hinge_get_snapshot(fold);
+	if (!snapshot.available)
+		return ipcbus_write_null(writer);
+	return ipcbus_write_int(writer, snapshot.angle);
+}
+
+static void hinge_publish(hinge_fold *fold, const hinge_snapshot *snapshot)
+{
+	ipcbus_writer writer;
+	const void *data;
+	size_t length;
+	if (!fold || !fold->changed)
+		return;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "available");
+	ipcbus_write_bool(&writer, snapshot->available);
+	ipcbus_write_key(&writer, "angle");
+	if (snapshot->available)
+		ipcbus_write_int(&writer, snapshot->angle);
+	else
+		ipcbus_write_null(&writer);
+	ipcbus_write_key(&writer, "posture");
+	ipcbus_write_string(&writer, snapshot->posture);
+	ipcbus_write_key(&writer, "revision");
+	ipcbus_write_int(&writer, snapshot->revision);
+	ipcbus_write_map_end(&writer);
+	if (!ipcbus_writer_finish(&writer, &data, &length))
+		(void)ipcbus_kchannel_send_checked(fold->changed, data, length,
+						   sensor_access_check);
+	ipcbus_writer_fini(&writer);
+}
+
+static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
+{
+	hinge_snapshot snapshot;
+	int64_t angle;
+	if (sample < 0 || sample > 180000000)
+		return ERANGE;
+	angle = (sample + 500000) / 1000000;
+	if (angle < 0)
+		angle = 0;
+	if (angle > 180)
+		angle = 180;
+	mutex_lock_uninterruptible(&fold->update_lock);
+	mutex_lock_uninterruptible(&fold->state_lock);
+	if (fold->have_previous) {
+		int64_t delta = angle - fold->previous;
+		if (delta < 0)
+			delta = -delta;
+		if (delta < 3) {
+			mutex_unlock(&fold->state_lock);
+			mutex_unlock(&fold->update_lock);
+			return 0;
+		}
+	}
+	fold->have_previous = true;
+	fold->previous = angle;
+	if (fold->available && fold->angle == angle) {
+		mutex_unlock(&fold->state_lock);
+		mutex_unlock(&fold->update_lock);
+		return 0;
+	}
+	fold->available = true;
+#ifdef CONFIG_SELFTEST
+	if (__atomic_load_n(&hinge_fold_test_update_hook, __ATOMIC_ACQUIRE) &&
+	    fold->dev == __atomic_load_n(&hinge_fold_test_update_target,
+					 __ATOMIC_RELAXED)) {
+		void (*hook)(void *) = __atomic_exchange_n(
+			&hinge_fold_test_update_hook, NULL, __ATOMIC_ACQ_REL);
+		if (hook)
+			hook(__atomic_load_n(&hinge_fold_test_update_data,
+					     __ATOMIC_RELAXED));
+	}
+#endif
+	fold->revision++;
+	fold->angle = angle;
+	fold->posture = posture_for_angle(angle);
+	snapshot = hinge_snapshot_locked(fold);
+	mutex_unlock(&fold->state_lock);
+	hinge_publish(fold, &snapshot);
+	mutex_unlock(&fold->update_lock);
+	return 0;
+}
+
+static int hinge_sample(hinge_fold *fold)
+{
+	int64_t sample;
+	int r;
+
+	if (!fold || !fold->source)
+		return ENODEV;
+	r = sensor_channel_read(fold->source, &sample);
+	if (r == ENODEV)
+		hinge_gone(fold);
+	if (r)
+		return r;
+	return hinge_apply_sample(fold, sample);
+}
+
+static void hinge_event(struct sensor_watch *watch,
+			const struct sensor_event *event, void *private);
+
+static int hinge_rebind_worker(void *data)
+{
+	hinge_fold *fold = data;
+	for (;;) {
+		task_msleep(20);
+		if (__atomic_load_n(&fold->stop_rebind, __ATOMIC_ACQUIRE))
+			return 0;
+		if (fold->watch && sensor_watch_alive(fold->watch) == 0)
+			continue;
+		(void)hinge_fold_provider_rebind(fold->dev);
+	}
+}
+
+static void hinge_gone(hinge_fold *fold)
+{
+	hinge_snapshot snapshot;
+
+	if (!fold)
+		return;
+	mutex_lock_uninterruptible(&fold->update_lock);
+	mutex_lock_uninterruptible(&fold->state_lock);
+	if (!fold->available) {
+		mutex_unlock(&fold->state_lock);
+		mutex_unlock(&fold->update_lock);
+		return;
+	}
+	fold->available = false;
+	fold->have_previous = false;
+	fold->posture = "unknown";
+	fold->angle = 0;
+	fold->previous = 0;
+	fold->revision++;
+	snapshot = hinge_snapshot_locked(fold);
+	mutex_unlock(&fold->state_lock);
+	hinge_publish(fold, &snapshot);
+	mutex_unlock(&fold->update_lock);
+}
+
+static int hinge_source_validate(struct sensor_channel *source)
+{
+	enum sensor_type type;
+	uint32_t flags;
+	int r = sensor_channel_get_info(source, &type, &flags);
+
+	if (r)
+		return r;
+	if (type != SENSOR_TYPE_HINGE_ANGLE || !(flags & SENSOR_CH_PROCESSED))
+		return EINVAL;
+	return 0;
+}
+
+static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
+{
+	struct sensor_watch *watch = NULL;
+	hinge_snapshot snapshot;
+	int r;
+	if (fold->watch)
+		sensor_watch_cancel(fold->watch);
+	fold->watch = NULL;
+	if (fold->source)
+		sensor_channel_put(fold->source);
+	fold->source = source;
+	mutex_lock_uninterruptible(&fold->update_lock);
+	mutex_lock_uninterruptible(&fold->state_lock);
+	fold->available = false;
+	fold->have_previous = false;
+	fold->posture = "unknown";
+	fold->revision++;
+	snapshot = hinge_snapshot_locked(fold);
+	mutex_unlock(&fold->state_lock);
+	hinge_publish(fold, &snapshot);
+	mutex_unlock(&fold->update_lock);
+	r = hinge_sample(fold);
+	if (r) {
+		sensor_channel_put(fold->source);
+		fold->source = NULL;
+		hinge_gone(fold);
+		return r;
+	}
+	r = sensor_channel_watch(source,
+				 &(struct sensor_watch_config){
+					 .kind = SENSOR_WATCH_PERIODIC,
+					 .period_ns = 20000000ULL,
+				 },
+				 hinge_event, fold, &watch);
+	if (r) {
+		sensor_channel_put(fold->source);
+		fold->source = NULL;
+		hinge_gone(fold);
+		return r;
+	}
+	fold->watch = watch;
+	return 0;
+}
+
+int hinge_fold_provider_rebind(device *dev)
+{
+	hinge_fold *fold = dev ? dev->data : NULL;
+	struct sensor_channel *source;
+	int r;
+	if (!fold)
+		return EINVAL;
+	source = sensor_channel_get_index(dev, 0);
+	if (!source)
+		return errno ?: EPROBE_DEFER;
+	r = hinge_source_validate(source);
+	if (r) {
+		sensor_channel_put(source);
+		return r;
+	}
+	return hinge_rebind_source(fold, source);
+}
+
+static void hinge_event(struct sensor_watch *watch,
+			const struct sensor_event *event, void *private)
+{
+	hinge_fold *fold = private;
+	(void)watch;
+	if (event && event->kind == SENSOR_EVENT_GONE)
+		hinge_gone(fold);
+	else if (event && event->kind == SENSOR_EVENT_SAMPLE)
+		(void)hinge_apply_sample(fold, event->value);
+}
+
+static void hinge_cleanup(hinge_fold *fold)
+{
+	if (!fold)
+		return;
+	__atomic_store_n(&fold->stop_rebind, true, __ATOMIC_RELEASE);
+	if (fold->rebind_worker) {
+		if (fold->rebind_started)
+			(void)task_join(fold->rebind_worker, NULL);
+		else
+			task_free(fold->rebind_worker);
+		fold->rebind_worker = NULL;
+		fold->rebind_started = false;
+	}
+	if (fold->watch)
+		sensor_watch_cancel(fold->watch);
+	fold->watch = NULL;
+	if (fold->angle_property)
+		ipcbus_kproperty_destroy(fold->angle_property);
+	if (fold->posture_property)
+		ipcbus_kproperty_destroy(fold->posture_property);
+	if (fold->state_property)
+		ipcbus_kproperty_destroy(fold->state_property);
+	fold->angle_property = fold->posture_property = fold->state_property =
+		NULL;
+	mutex_lock_uninterruptible(&fold->update_lock);
+	if (fold->changed)
+		ipcbus_kchannel_destroy(fold->changed);
+	fold->changed = NULL;
+	mutex_unlock(&fold->update_lock);
+	sensor_device_unregister(&fold->sensor);
+	if (fold->source)
+		sensor_channel_put(fold->source);
+	fold->source = NULL;
+}
+
+int hinge_fold_provider_probe(device *dev)
+{
+	hinge_fold *fold;
+	hinge_snapshot snapshot;
+	int r;
+	if (!dev || !dev->data)
+		return EINVAL;
+	fold = dev->data;
+	fold->dev = dev;
+	mutex_init(&fold->state_lock, "hinge-state");
+	mutex_init(&fold->update_lock, "hinge-update");
+	__atomic_store_n(&fold->stop_rebind, false, __ATOMIC_RELEASE);
+	fold->available = false;
+	fold->have_previous = false;
+	fold->revision = 0;
+	fold->angle = 0;
+	fold->previous = 0;
+	fold->posture = "unknown";
+	fold->channels[0] = (struct sensor_channel_spec){
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+		.min = 0,
+		.max = 180,
+		.label = "hinge-angle",
+	};
+	fold->sensor = (struct sensor_device){
+		.name = "hinge-fold",
+		.dev = dev,
+		.ops = &hinge_ops,
+		.private = fold,
+		.channels = fold->channels,
+		.nchannels = 1,
+		.class = SENSOR_CLASS_POSITION,
+	};
+	fold->source = sensor_channel_get_index(dev, 0);
+	if (!fold->source)
+		return errno ?: EPROBE_DEFER;
+	r = hinge_source_validate(fold->source);
+	if (r)
+		goto fail;
+	r = hinge_sample(fold);
+	if (r)
+		goto fail;
+	r = sensor_channel_watch(fold->source,
+				 &(struct sensor_watch_config){
+					 .kind = SENSOR_WATCH_PERIODIC,
+					 .period_ns = 20000000ULL,
+				 },
+				 hinge_event, fold, &fold->watch);
+	if (r)
+		goto fail;
+	r = sensor_device_register(&fold->sensor);
+	if (r)
+		goto fail;
+	r = sensor_ipcbus_publish(&fold->sensor, "HingeState", hinge_state_read,
+				   fold, &fold->state_property);
+	if (r)
+		goto fail;
+	r = sensor_ipcbus_publish(&fold->sensor, "Posture", hinge_posture_read,
+				   fold, &fold->posture_property);
+	if (r)
+		goto fail;
+	r = sensor_ipcbus_publish(&fold->sensor, "Angle", hinge_angle_read, fold,
+				   &fold->angle_property);
+	if (r)
+		goto fail;
+	mutex_lock_uninterruptible(&fold->update_lock);
+	r = ipcbus_kchannel_create_mode(sensor_ipcbus_path(&fold->sensor),
+					"Changed", 0400, &fold->changed);
+	if (r) {
+		mutex_unlock(&fold->update_lock);
+		goto fail;
+	}
+	snapshot = hinge_get_snapshot(fold);
+	hinge_publish(fold, &snapshot);
+	mutex_unlock(&fold->update_lock);
+	fold->rebind_worker =
+		task_create_kernel_ex("hinge-rebind", hinge_rebind_worker, fold,
+				      TASK_PRIORITY_DEFAULT, false);
+	if (!fold->rebind_worker) {
+		r = ENOMEM;
+		goto fail;
+	}
+#ifdef CONFIG_SELFTEST
+	if (__atomic_load_n(&hinge_fold_test_fail_start, __ATOMIC_ACQUIRE) == dev) {
+		__atomic_store_n(&hinge_fold_test_start_failed, true, __ATOMIC_RELEASE);
+		log_info("selftest: injecting rebind worker start failure");
+		r = EBUSY;
+	} else
+#endif
+		r = task_start(fold->rebind_worker);
+	if (r)
+		goto fail;
+	fold->rebind_started = true;
+	return 0;
+fail:
+	hinge_cleanup(fold);
+	return r;
+}
+
+int hinge_fold_provider_remove(device *dev)
+{
+	hinge_fold *fold = dev ? dev->data : NULL;
+	hinge_cleanup(fold);
+	return 0;
+}
+
+static of_match hinge_matches[] = {
+	{ "hinge-angle-provider", NULL },
+	{ NULL, NULL },
+};
+
+static driver hinge_driver = {
+	.id = "hinge-fold",
+	.name = "Hinge angle fold provider",
+	.type = DRIVER_GENERIC,
+	.data_size = sizeof(hinge_fold),
+	.probe = hinge_fold_provider_probe,
+	.remove = hinge_fold_provider_remove,
+	.of = hinge_matches,
+};
+REGISTER_DRIVER(hinge_driver);

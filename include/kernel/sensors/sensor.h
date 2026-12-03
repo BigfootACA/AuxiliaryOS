@@ -167,6 +167,8 @@ struct sensor_device{
 };
 
 struct ipcbus_kread;
+struct ipcbus_writer;
+typedef struct ipcbus_property ipcbus_kproperty;
 extern int sensor_access_check(const struct ipcbus_kread*read);
 
 extern int sensor_device_register(struct sensor_device*sensor);
@@ -174,6 +176,12 @@ extern void sensor_device_unregister(struct sensor_device*sensor);
 extern void sensor_ipcbus_register(struct sensor_device*sensor);
 extern void sensor_ipcbus_unregister(struct sensor_device*sensor);
 extern void sensor_ipcbus_scale_changed(struct sensor_device*sensor);
+extern const char *sensor_ipcbus_path(struct sensor_device *sensor);
+extern int sensor_ipcbus_publish(struct sensor_device *sensor, const char *name,
+				 int (*read)(struct ipcbus_writer *,
+					     const struct ipcbus_kread *,
+					     void *),
+				 void *priv, ipcbus_kproperty **out);
 extern uint64_t sensor_device_generation(struct sensor_device*sensor);
 extern int sensor_device_snapshot_scales(struct sensor_device*sensor,
 	struct sensor_scale*scales,unsigned int count,uint64_t*generation);

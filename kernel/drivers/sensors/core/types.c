@@ -60,7 +60,7 @@ const struct sensor_type_info sensor_type_table[SENSOR_TYPE_COUNT] = {
 					    "STATIONARY_DETECT", "motion" },
 	[SENSOR_TYPE_TILT] = { "tilt", "event", "in_activity_tilt", "", "TILT",
 			       "motion" },
-	[SENSOR_TYPE_HINGE_ANGLE] = { "hinge_angle", "rad", "in_angl", "",
+	[SENSOR_TYPE_HINGE_ANGLE] = { "hinge_angle", "deg", "in_angl", "",
 				      "HINGE_ANGLE", "position" },
 	[SENSOR_TYPE_HEART_RATE] = { "heart_rate", "BPM", "", "", "HEART_RATE",
 				     "biometric" },

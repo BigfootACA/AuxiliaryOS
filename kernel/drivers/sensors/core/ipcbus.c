@@ -689,4 +689,23 @@ void sensor_ipcbus_unregister(struct sensor_device *sensor)
 	sensor_bus_destroy(object);
 }
 
+const char *sensor_ipcbus_path(struct sensor_device *sensor)
+{
+	sensor_bus_object *object = sensor ? sensor->ipcbus : NULL;
+	return object ? object->path : NULL;
+}
+
+int sensor_ipcbus_publish(struct sensor_device *sensor, const char *name,
+			  int (*read)(struct ipcbus_writer *,
+				      const struct ipcbus_kread *, void *),
+			  void *priv, ipcbus_kproperty **out)
+{
+	sensor_bus_object *object = sensor ? sensor->ipcbus : NULL;
+	if (!object || !name || !read || !priv || !out)
+		return EINVAL;
+	return ipcbus_kproperty_create_lazy_per_caller(
+		object->path, name, IPCBUS_PROP_READONLY, 0400,
+		NULL, read, priv, out);
+}
+
 REGISTER_IPCBUS_NAMESPACE(sensor, SENSOR_BUS_PATH, sensor_bus_root_prepare);

@@ -304,6 +304,11 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 	}
 	if(!device_bus_get(dev))return ENODEV;
 	spinlock_lock(&dev->lock);
+	if (!dev->bus_object || dev->bus_object != object) {
+		spinlock_unlock(&dev->lock);
+		device_bus_put(dev);
+		return ENODEV;
+	}
 	int probe_errno=dev->probe_errno;
 	const char*probe_step=dev->probe_step,*defer_reason=dev->defer_reason;
 	of_node defer_node=dev->defer_node;
@@ -774,7 +779,13 @@ static const kobject_bus_property driver_properties[]={
 static const kobject_bus_desc driver_desc={.properties=driver_properties,.nproperties=ARRAY_SIZE(driver_properties)};
 
 static int publish_driver(const driver*drv){
-	for(driver_bus_object*p=drivers;p;p=p->next)if(!strcmp(p->id,drv->id))return 0;
+	driver_bus_object *entry;
+
+	if (!drv || !drv->id[0])
+		return EINVAL;
+	for (entry = drivers; entry; entry = entry->next)
+		if (entry->id[0] && !strcmp(entry->id, drv->id))
+			return 0;
 	char path[256];
 	publish_progress("/kernel/driver",drv->id,"driver-metadata",0,0);
 	int r=kobject_bus_path(path,sizeof(path),"/kernel/driver",drv->id);
@@ -958,12 +969,15 @@ static void publish_devices(work_struct*work){
 }
 
 void device_bus_remove(device*dev){
-	while(__atomic_load_n(&dev->bus_users,__ATOMIC_ACQUIRE))task_yield();
 	mutex_lock_uninterruptible(&bus_lock);
 	device_bus_object*object=dev->bus_object;
 	dev->bus_object=NULL;
-	if(object){kobject_bus_unregister(object->bus);free(object);}
 	mutex_unlock(&bus_lock);
+	if (object)
+		kobject_bus_unregister(object->bus);
+	while (__atomic_load_n(&dev->bus_users, __ATOMIC_ACQUIRE))
+		task_yield();
+	free(object);
 	if(ready)publish_schedule();
 }
 
