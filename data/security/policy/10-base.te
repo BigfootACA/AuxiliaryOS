@@ -78,6 +78,7 @@ neverallow user_t security_t:security *;
 
 allow user_t file_t:file { open read getattr execute execute_no_trans };
 allow user_t exec_t:file { open read getattr execute execute_no_trans };
+allow user_t confd_exec_t:file { open read getattr execute execute_no_trans };
 allow user_t file_t:dir { open read getattr search };
 allow user_t exec_t:dir { open read getattr search };
 allow user_t user_file_t:file *;
