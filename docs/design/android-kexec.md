@@ -250,8 +250,8 @@ it owns:
 
 `-r` claims leave little contiguous memory below 4 GB: the tablet's 23 MB
 display scanout did not fit. With `-R` (`AUXKEXEC_PLAN_FULL_MEM`), as the
-reference SM8750 port does, AuxOS gets every 2 MiB block Android provably
-owns, found at the jump:
+reference SM8750 port does with 2 MiB blocks, AuxOS gets every 64 KiB block
+Android provably owns, found at the jump:
 
 - The loader writes a `/memory` reg of `AUXKEXEC_MEM_SLOTS` (600) entries
   holding only the destinations (AuxOS skips the zero-size rest) and passes
@@ -567,6 +567,14 @@ read-only discovery works on the first kexec boot.
     - Left out: CMA or isolated 628, and 1819 pages of other kinds.
     - About 2300 MiB more qualifies but shares a 2 MiB block with such a
       page.
+  - Finer blocks, measured at the jump on a 15.5 GiB tablet, 2026-12-04:
+    2 MiB gives 10.5 GiB in 533 runs, and 4 KiB gives 13.2 GiB in about
+    20000 runs. The largest 600 runs of 64 KiB blocks hold 11149 MiB, and
+    of 4 KiB blocks 11170 MiB: past 64 KiB the gain is in runs the reg has
+    no slot for, so the scan uses 64 KiB blocks.
+  - With them AuxOS got 11.4–11.5 GiB there, against 10.5 GiB with 2 MiB
+    blocks; with Wi-Fi off, 10.5 GiB of it was written and read back
+    intact.
 
 ### 6.4 Revision 4 on the handheld (2026-12-02)
 

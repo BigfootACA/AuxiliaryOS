@@ -15,7 +15,7 @@
 #define AUXKEXEC_MEM_SLOTS 600
 
 /*
- * Give AuxOS every 2 MiB block the running kernel provably owns, found at
+ * Give AuxOS every 64 KiB block the running kernel provably owns, found at
  * the jump once only CPU 0 is left; the tree carries an empty /memory reg
  * of AUXKEXEC_MEM_SLOTS entries for it (struct auxkexec_segment).
  */

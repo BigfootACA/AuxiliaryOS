@@ -86,7 +86,7 @@ static struct file *plan_owner;	/* the open file a plan was declared through */
 struct auxkexec_run {
 	u64 start, end;
 };
-#define FULL_MEM_MAX_RUNS 16384	/* 32 GiB of 2 MiB blocks */
+#define FULL_MEM_MAX_RUNS 16384	/* merged runs; a scan finds a few thousand */
 static bool full_mem;
 static u64 full_mem_reg;	/* destination address of the reg data */
 static u32 full_mem_slots;
@@ -915,11 +915,12 @@ static void __noreturn restart_now(const char *why)
  * but its cache, mappings and private data, or a process's private folio held
  * only by its mappings. Shmem and dma-buf folios are left out, as is any CMA
  * or isolated pageblock: a display Android leaves running may still fetch
- * from them; so is a pinned folio, by its extra references. A 2 MiB block
- * goes to AuxOS only when every page in it qualifies. Run with IRQs off and
+ * from them; so is a pinned folio, by its extra references. A 64 KiB block
+ * goes to AuxOS only when every page in it qualifies: finer blocks give
+ * more, but in runs too many for the reg's slots. Run with IRQs off and
  * only CPU 0 left, right before the jump.
  */
-#define FULL_MEM_BLOCK_PAGES (SZ_2M >> PAGE_SHIFT)
+#define FULL_MEM_BLOCK_PAGES (SZ_64K >> PAGE_SHIFT)
 
 enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_FENCED, FM_OTHER, FM_KINDS };
 
@@ -1046,7 +1047,7 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 			sc->pages[k] += ok || k == FM_OTHER ? count[k] : 0;
 		if (ok) {
 			full_mem_add(sc, PFN_PHYS(blk), PFN_PHYS(blk + FULL_MEM_BLOCK_PAGES));
-			sc->usable += SZ_2M;
+			sc->usable += SZ_64K;
 		}
 	}
 	return 0;
