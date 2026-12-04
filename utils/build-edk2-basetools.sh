@@ -67,9 +67,10 @@ git -C "$edk2_dir" archive "$edk2_commit" BaseTools/Source/C MdePkg/Include |
 	tar -x -C "$work"
 git -C "$edk2_dir/$brotli" archive "$brotli_commit" | tar -x -C "$work/$brotli"
 mkdir "$work/tmp"
-# The pinned sources predate GCC's switch to C23.
+# The pinned sources predate GCC's switch to C23. They also build with -Werror, so warnings that newer compilers add
+# must not fail the build; EXTRA_OPTFLAGS is placed after -Werror.
 env -u MAKEFLAGS -u MFLAGS TMPDIR="$work/tmp" make -C "$work/BaseTools/Source/C" \
-	HOST_ARCH="$edk2_arch" CC="$host_cc -std=gnu17" CXX="$host_cxx" AR=ar all >&2
+	HOST_ARCH="$edk2_arch" CC="$host_cc -std=gnu17" CXX="$host_cxx" AR=ar EXTRA_OPTFLAGS=-Wno-error all >&2
 check_tools "$work/BaseTools/Source/C/bin"
 rm -f "$tool_dir/stamp"
 rm -rf "$tool_dir/bin"
