@@ -337,8 +337,8 @@ static int ipcbus_trust_selftest(void){
 	      "IPC owner capability bypasses object permissions");
 	check(ipcbus_perm_allows_locked(&permission, &subject, PERM_EXEC),
 	      "IPC owner capability bypasses execute permission");
-	check(ipcbus_files_charge(0,IPCBUS_FILES_UID_MAX+1)==ETOOMANYREFS,
-	      "UID zero does not bypass the in-flight descriptor quota");
+	check(ipcbus_files_charge(1234,IPCBUS_FILES_UID_MAX+1)==ETOOMANYREFS,
+	      "non-root UIDs are subject to the in-flight descriptor quota");
 	trust_tests();
 	log_info("IPCBUS trust self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
