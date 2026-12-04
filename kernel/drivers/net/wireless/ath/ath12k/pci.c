@@ -106,7 +106,7 @@ int ath12k_pci_mhi_reset(mhi_controller*c){
 static bool ath12k_irq(unsigned irq,void*arg){
 	struct ath12k_pci*ar=arg;
 	(void)irq;
-	if(!__atomic_load_n(&ar->stopping,__ATOMIC_ACQUIRE))
+	if(!__atomic_load_n(&ar->stopping,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&ar->failed,__ATOMIC_ACQUIRE))
 		mod_delayed_work(ar->queue,&ar->work,0);
 	return true;
 }
@@ -194,7 +194,8 @@ again:
 			(ath12k_radio||ar->qmi.state!=ATH12K_QMI_FW_READY)?5:100);
 	return;
 fail:
-	ar->failed=true;
+	__atomic_store_n(&ar->failed,true,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<ar->handlers;i++)irq_disable(pci_irq_vector(ar->pdev,i));
 	dev_error(ar->mhi.cntrl_dev,"ath12k startup failed at %s: %s (WLFW state %u)",
 		ar->stage?:"initialization",strerror(r),ar->qmi.state);
 	ath12k_pci_diagnose(ar);
