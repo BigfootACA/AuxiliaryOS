@@ -3408,8 +3408,17 @@ static void test_output_physical_revision(void){
 	wm_gesture_state*gesture;
 	struct window_event event;
 	window_fake*output;
+	const char*path="/test/window-manager/outputs";
+	int source=ipcbus_create(),channel;
 	wm_mock_state_init(&state,&mock);
-	state.running=true;
+	if(source<0||(state.bus=ipcbus_create())<0)abort();
+	if((channel=ipcbus_create_channel(source,path,"OutputsChanged"))<0||
+		wm_state_watch_outputs(&state,path)<0)abort();
+	/* Drain the initial UP so only the mode notification can trigger this refresh. */
+	if(ipcbus_poll(state.bus,0)<0)abort();
+	state.output_check_pending=false;
+	shell_prefs_init(&state.prefs);
+	state.configured_dpi=160;
 	state.output_width=800;
 	state.output_height=600;
 	state.output_generation=1;
@@ -3426,10 +3435,17 @@ static void test_output_physical_revision(void){
 	output=(window_fake*)state.manager.opaque;
 	output->caps.width_mm=120;
 	output->caps.height_mm=70;
-	(void)wm_state_step(&state,0);
+	if(wm_state_refresh_pending_output(&state)<0)abort();
+	check(gesture->active,"without an output notice the retained gesture is unchanged");
+	if(ipcbus_send_channel(channel,NULL)<0)abort();
+	check(ipcbus_poll(state.bus,0)>0,"the output notice arrives at the manager");
+	check(wm_state_refresh_pending_output(&state)==0,"the manager applies the new output caps");
 	check(!gesture->active,
-		"a physical output-size revision cancels a retained gesture");
-	state.running=false;
+		"an output notice refreshes caps and cancels a retained gesture");
+	check(state.output_width_mm==120&&state.output_height_mm==70,
+		"an output notice updates both physical dimensions");
+	ipcbus_destroy(state.bus);
+	ipcbus_destroy(source);
 }
 
 static void test_handheld_input_authorization(void){
@@ -3976,6 +3992,12 @@ static void test_safe_area_geometry(void){
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
+	if(argc==2&&!strcmp(argv[1],"--output-change")){
+		test_output_physical_revision();
+		if(failures)return 1;
+		puts("window-manager output change: all checks passed");
+		return 0;
+	}
 	test_scene_owner();
 	test_pidfd_liveness();
 	test_frame_capacity();

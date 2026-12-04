@@ -307,6 +307,7 @@ struct wm_state{
 	bool rotation_pending;
 	uint32_t rotation_requested;
 	uint64_t output_check_ms;
+	bool output_check_pending;
 	/* A manager snapshot taken during output reflow may still carry old geometry. */
 	bool output_reflow_pending;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
@@ -508,6 +509,8 @@ extern int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*));
 /* Claim the output, waiting for a previous manager's release if it is still closing. */
 extern int wm_claim_output(wm_state*state);
 extern int wm_refresh_output(wm_state*state);
+extern int wm_state_watch_outputs(wm_state*state,const char*path);
+extern int wm_state_refresh_pending_output(wm_state*state);
 extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
 /* Retry an E-ink preview after the output's provider completion event. */
 extern int wm_resize_preview_retry(wm_state*state);

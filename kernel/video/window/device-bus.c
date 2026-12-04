@@ -15,7 +15,7 @@
  *
  * /kernel/window Outputs lists the outputs: [{index, path}, ...]. The list
  * is discovery-only; DisplayEndpointId is owner-scoped by the lazy reader.
- * OutputsChanged invalidates that list after output publication or removal.
+ * OutputsChanged reports output publication, removal and mode changes.
  *
  * Every status is 0 or a negative errno. A client belongs to the bus that
  * opened it, which alone may name it, and goes when that bus closes.

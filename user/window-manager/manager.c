@@ -1328,13 +1328,10 @@ static int wm_prepare_output_reflow(wm_state*state){
 int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
 	uint32_t output_dpi=0;
-	uint64_t now=wm_now_ms();
 	bool was_mobile=state->mobile_layout;
 	uint32_t old_width,old_height,old_dpi,old_prefs_dpi;
 	uint64_t old_generation;
 	bool old_mobile;
-	if(now<state->output_check_ms)return 0;
-	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
 	if(gui_window_caps_dpi(&caps,&output_dpi)<0)output_dpi=0;
 	if(caps.output_generation==state->output_generation&&
@@ -4934,6 +4931,22 @@ static void wm_output_event(
 	wm_state_note_output_event(state,&event);
 }
 
+static void wm_outputs_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus,(void)subscription;
+	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_LOST||
+		message->type==IPCBUS_MSG_UP){
+		state->output_check_pending=true;
+		state->output_check_ms=0;
+	}
+}
+
+int wm_state_watch_outputs(wm_state*state,const char*path){
+	return ipcbus_subscribe(state->bus,path,"OutputsChanged",wm_outputs_changed,state);
+}
+
 typedef struct wm_bus_method{
 	wm_state*state;
 	ipcbus_method_cb callback;
@@ -5023,6 +5036,7 @@ int wm_bus_open(wm_state*state){
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
+	if(wm_state_watch_outputs(state,"/kernel/window")<0)return -1;
 	{
 		ipcbus_writer writer;
 		gui_safe_insets safe_area={
@@ -5497,7 +5511,7 @@ int wm_state_open(
 			state->form_factor=WINDOW_FORM_FACTOR_TABLET;
 	}
 	state->output_generation=caps.output_generation;
-	state->output_check_ms=wm_now_ms()+250U;
+	state->output_check_pending=true;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	state->output_width_mm=caps.width_mm;
 	state->output_height_mm=caps.height_mm;
@@ -5575,10 +5589,16 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 		if(frame&&frame->alive&&frame->window&&frame->chrome_pending&&
 			(limit<0||limit>16))limit=16;
 	}
-	if(state->output_check_ms){
+	if(state->output_check_pending||(state->gesture_extra&&state->gesture_extra->back_waiting)){
 		uint64_t now=wm_now_ms();
-		int output_due=state->output_check_ms>now?(int)(state->output_check_ms-now):0;
-		if(limit<0||output_due<limit)limit=output_due;
+		uint64_t due=state->output_check_pending?state->output_check_ms:UINT64_MAX;
+		uint64_t delay;
+		if(state->gesture_extra&&state->gesture_extra->back_waiting&&
+			state->gesture_extra->back_wait_deadline_ms<due)
+			due=state->gesture_extra->back_wait_deadline_ms;
+		delay=due>now?due-now:0;
+		if(delay>INT_MAX)delay=INT_MAX;
+		if(limit<0||delay<(uint64_t)limit)limit=(int)delay;
 	}
 	if(state->resize_preview_pending_present){
 		uint64_t now=wm_now_ms();
@@ -5587,6 +5607,17 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 		if(limit<0||retry_due<limit)limit=retry_due;
 	}
 	return limit;
+}
+
+int wm_state_refresh_pending_output(wm_state*state){
+	if(!state->output_check_pending||wm_now_ms()<state->output_check_ms)return 0;
+	state->output_check_pending=false;
+	if(wm_refresh_output(state)==0)return 0;
+	if(errno==EAGAIN||errno==ESTALE){
+		state->output_check_pending=true;
+		state->output_check_ms=wm_now_ms()+16U;
+	}else if(!wm_target_gone(errno))return -1;
+	return 0;
 }
 
 int wm_state_step(wm_state*state,int timeout_ms){
@@ -5601,8 +5632,6 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	bool touch_typing_before;
 	bool pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
-	wm_gesture_back_timeout(state);
-	if(wm_refresh_output(state)<0&&errno!=EAGAIN&&!wm_target_gone(errno))return -1;
 	started=wm_now_ms();
 	touch_typing_before=state->touch_typing;
 	/* Every window's events come on the process's bus; the calls the manager serves, on its own. */
@@ -5620,6 +5649,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	if(ready<0)return -1;
 	if(fds[0].fd>=0&&fds[0].revents&POLLIN&&gui_bus_dispatch()<0&&errno!=EINTR)return -1;
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	wm_gesture_back_timeout(state);
+	if(wm_state_refresh_pending_output(state)<0)return -1;
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array

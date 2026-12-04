@@ -1408,6 +1408,8 @@ static void window_device_display_notify(device*display,uint32_t event){
 		window_device_publish_event(windowdev,WINDOW_EVENT_COMMIT_DONE);
 	if(event&DISPLAY_NOTIFY_FIRMWARE_RETIRED)
 		window_device_publish_event(windowdev,WINDOW_EVENT_FIRMWARE_RETIRED);
+	if(event&DISPLAY_NOTIFY_MODE_CHANGED)
+		window_bus_outputs_changed();
 	window_device_release_output(windowdev);
 }
 

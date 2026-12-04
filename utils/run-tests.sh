@@ -139,6 +139,7 @@ VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell"
+VALID_GROUPS="$VALID_GROUPS desktop-idle"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -3844,6 +3845,20 @@ fi
 
 if group_selected poweroff;then
 	record_group_check poweroff
+fi
+
+if group_selected desktop-idle;then
+	TESTS=$((TESTS+1))
+	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-desktop-idle.py" --build "$BUILD_DIR" \
+		--mode desktop --mode mobile --mode handheld \
+		--output "$LOGDIR/desktop-idle" >"$LOGDIR/desktop-idle.log" 2>&1;then
+		say "  ok   desktop-idle: no process or kernel worker accumulated CPU ticks"
+	else
+		echo "FAIL desktop-idle: desktop did not stay idle"
+		tail -30 "$LOGDIR/desktop-idle.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 TESTS=$((TESTS+1))
 if ! group_selected poweroff;then

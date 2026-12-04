@@ -236,6 +236,7 @@ struct display_driver{
 #define DISPLAY_NOTIFY_COMMIT_DONE          0x1U
 #define DISPLAY_NOTIFY_FIRMWARE_RETIRED     0x2U
 #define DISPLAY_NOTIFY_ENDPOINT_REVOKED     0x4U
+#define DISPLAY_NOTIFY_MODE_CHANGED         0x8U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
