@@ -1254,6 +1254,7 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 	wifi_child_fixture fixture={0};
 	efi_wifi_state*state;
 	uintn_t parent=0,backing=0,stubs=0,observed=0;
+	efi_status child_removed=EFI_INVALID_PARAMETER;
 	bool aliases_installed=false,result=false;
 	if(!create_test_child(&fixture))return false;
 	state=fixture.state;
@@ -1286,12 +1287,13 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 		&parent_backing_wifi_guid,&observed)==EFI_SUCCESS&&observed==backing;
 	(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
 	aliases_installed=false;
-	(void)efi_protocol_remove_handle(domain,fixture.handle);
+	child_removed=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
 	efi_status parent_removed=efi_protocol_remove_handle(domain,parent);
 	efi_status backing_freed=efi_protocol_free_owned_guarded(domain,backing,1);
 	efi_status stubs_freed=efi_protocol_free_owned_guarded(domain,stubs,1);
 	result=blocked==EFI_ACCESS_DENIED&&retained_backing==EFI_SUCCESS&&
 		retained_stubs==EFI_SUCCESS&&observed_alias&&parent_removed==EFI_SUCCESS&&
+		child_removed==EFI_SUCCESS&&
 		(backing_freed==EFI_SUCCESS||backing_freed==EFI_NOT_FOUND)&&
 		(stubs_freed==EFI_SUCCESS||stubs_freed==EFI_NOT_FOUND)&&
 		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
@@ -1303,6 +1305,8 @@ done:
 			(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
 	}
 	if(fixture.station){
+		if(fixture.child&&child_removed!=EFI_SUCCESS)
+			(void)efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
 		mutex_lock_uninterruptible(&state->lock);
 		list_obj_strip(&state->stations,&fixture.station->node);
 		mutex_unlock(&state->lock);
