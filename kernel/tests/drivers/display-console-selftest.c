@@ -91,7 +91,7 @@ static int display_console_selftest(void){
 	static const display_mode small_mode={
 		.width=32,.height=64,.stride=128,.buffer_length=8192,.format=FORMAT_BGRA8888,
 	};
-	display_device display={0},small={0},missing={0};
+	static display_device display,small,missing;
 	device dev={.id="display-console-test",.driver=&console_test_driver.driver,.data=&display,.status=DEVICE_STARTED};
 	device small_dev={.id="display-console-small",.driver=&console_test_driver.driver,.data=&small,.status=DEVICE_STARTED};
 	device missing_dev={
@@ -103,6 +103,9 @@ static int display_console_selftest(void){
 	char child_id[64]={0};
 	area dirty={{0,0},{1,1}};
 	int passed=0,failed=0,r;
+	memzero(&display,sizeof(display));
+	memzero(&small,sizeof(small));
+	memzero(&missing,sizeof(missing));
 	#define check(_condition,_message) do{ \
 		if(_condition)passed++; \
 		else failed++,log_error("FAIL: %s",_message); \
