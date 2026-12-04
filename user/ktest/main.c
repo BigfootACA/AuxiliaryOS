@@ -6086,6 +6086,16 @@ static bool exec_rejects_file_caps(const char *path){
 	return exec_rejects_file_caps_with(path,EINVAL);
 }
 
+static bool ext_nonroot_io(int fd,bool truncate){
+	int status;
+	pid_t pid=fork();
+	if(!pid){
+		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))_exit(2);
+		_exit(truncate?ftruncate(fd,0)==0:write(fd,"x",1)==1?0:1);
+	}
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 static void test_ext_filesystems(void){
 	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
 	static const char*const types[]={"ext2","ext3","ext4"};
@@ -6188,6 +6198,22 @@ static void test_ext_filesystems(void){
 		check(setxattr(from, "security.auxlabel", "x", 1, 0) < 0 &&
 			      errno == EOPNOTSUPP,
 		      "ext security xattr writes are not supported");
+		check(chmod(from,06777)==0,"set ext4 write set-id bits");
+		fd=open(from,O_WRONLY|O_APPEND);
+		check(fd >= 0 && ext_nonroot_io(fd,false) && stat(from,&st)==0 &&
+		      !(st.st_mode & (S_ISUID|S_ISGID)),
+			"ext4 write clears set-id bits without fs_set_perm");
+		if(fd >= 0)close(fd);
+		check(chmod(from,06777)==0,"reset ext4 truncate set-id bits");
+		fd=open(from,O_WRONLY);
+		check(fd >= 0 && ext_nonroot_io(fd,true) && stat(from,&st)==0 &&
+		      !(st.st_mode & (S_ISUID|S_ISGID)),
+			"ext4 truncate clears set-id bits without fs_set_perm");
+		if(fd >= 0)close(fd);
+		snprintf(from,sizeof(from),"%s/caps-chown-same",target);
+		check(chmod(from,06777)==0 && chown(from,0,0)==0 && stat(from,&st)==0 &&
+		      !(st.st_mode & (S_ISUID|S_ISGID)),
+			"ext4 same-owner chown clears set-id bits without fs_set_perm");
 		snprintf(from, sizeof(from), "%s/caps-exec", target);
 		check(getxattr(from, "security.capability", buffer, sizeof(buffer)) == 20 &&
 		      ktest_execute_file_caps(from, false) == 0 &&

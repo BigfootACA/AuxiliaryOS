@@ -115,24 +115,48 @@ static mode_t drop_sgid(const perm_cred*cred,gid_t gid,mode_t mode){
 	return !perm_capable(cred,NS_CAP_FSETID)&&!perm_cred_in_group(cred,gid)?S_ISGID:0;
 }
 
+static int file_set_mode_locked(file*fo,fs_driver*drv,mode_t mode){
+	file_perm perm={.mode=mode};
+	file_metadata metadata={.fields=FILE_METADATA_MODE,.mode=mode};
+	int r;
+	if(drv->fs_set_perm)r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm);
+	else if(drv->fs_set_metadata){
+		r=drv->fs_check_metadata?drv->fs_check_metadata(fo,&metadata):0;
+		if(!r)r=drv->fs_set_metadata(fo,&metadata);
+	}else return 0;
+	if(!r)fo->mode=mode;
+	return r;
+}
+
+static int file_drop_mode_locked(
+	file*fo,fs_driver*drv,mode_t mode,gid_t gid,const perm_cred*cred
+){
+	mode_t drop=(mode&S_ISUID)|drop_sgid(cred,gid,mode);
+	return drop?file_set_mode_locked(fo,drv,mode&~drop):0;
+}
+
 int file_drop_privs_locked(file*fo){
 	task*t=task_current();
 	perm_cred cred;
 	fs_driver*drv;
-	file_perm cur,perm={0};
-	mode_t drop;
+	file_perm cur={0};
+	file_metadata metadata={0};
+	mode_t mode;
 	int r;
 	if((r=file_remove_caps_locked(fo)))return r;
 	if(!t||task_capable(t,NS_CAP_FSETID)||fo->type!=FILE_NORMAL||
-		!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return 0;
-	if(!(r=file_get_perm(fo,&cur))){
-		perm_cred_current(&cred);
-		drop=(cur.mode&S_ISUID)|drop_sgid(&cred,cur.gid,cur.mode);
-		perm.mode=cur.mode&~drop;
-		if(drop&&!(r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm)))fo->mode=perm.mode;
+		!(drv=file_driver(fo)))return 0;
+	perm_cred_current(&cred);
+	if(drv->fs_get_perm){
+		if((r=file_get_perm(fo,&cur)))return r;
+		mode=cur.mode;
+		r=file_drop_mode_locked(fo,drv,mode,cur.gid,&cred);
 		file_perm_fini(&cur);
+		return r;
 	}
-	return r;
+	if(!drv->fs_get_metadata)return 0;
+	if((r=drv->fs_get_metadata(fo,&metadata)))return r;
+	return file_drop_mode_locked(fo,drv,metadata.mode,0,&cred);
 }
 
 // a driver that can change owners or lists, on a filesystem that may be written
@@ -193,8 +217,11 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	if(gid==(gid_t)-1)gid=cur.gid;
 	if(!perm_capable(&cred,NS_CAP_CHOWN)&&
 		(uid!=cur.uid||cred.uid!=cur.uid||(gid!=cur.gid&&!perm_cred_in_group(&cred,gid))))r=EPERM;
-	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm)
-		r=file_remove_caps_locked(fo);
+	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm){
+		if(fo->type==FILE_FOLDER)r=0;
+		else if(!(r=file_remove_caps_locked(fo)))
+			r=file_drop_mode_locked(fo,drv,cur.mode,cur.gid,&cred);
+	}
 	else if(!drv->fs_set_perm)r=EPERM;
 	else{
 		if(fo->type!=FILE_FOLDER&&(r=file_remove_caps_locked(fo)))goto out;

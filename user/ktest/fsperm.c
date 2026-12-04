@@ -769,7 +769,9 @@ static void test_file_caps(void)
 	      execute_with_ambient(path, false, true) == 1,
 	      "shared exec clears ambient capabilities for nonempty file capabilities");
 	check(removexattr(path, "security.capability") == 0 &&
-	      chmod(path, 04755) == 0 && execute_with_ambient(path, true, false) == 1,
+	      chmod(path, 0755) == 0 && execute_with_ambient(path, true, false) == 0,
+	      "no_new_privs preserves ambient capabilities for an unprivileged executable");
+	check(chmod(path, 04755) == 0 && execute_with_ambient(path, true, false) == 1,
 	      "ignored setuid clears ambient capabilities with no_new_privs");
 	check(execute_with_ambient(path, false, true) == 1,
 	      "ignored setuid clears ambient capabilities with shared state");

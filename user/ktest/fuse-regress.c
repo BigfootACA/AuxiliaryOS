@@ -573,16 +573,18 @@ static void write_privileges(void){
 	int a=open(TARGET "/file",O_RDWR),b=open(TARGET "/file",O_RDWR);struct stat st;
 	mode_t modes[]={04777,06777,02777,02666};
 	check(a>=0&&b>=0&&fchown(b,0,0)==0,"use root-owned writable files for killpriv checks");
-	for(unsigned method=0;method<3;method++)for(unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);i++){
+	for(unsigned method=0;method<4;method++)for(unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);i++){
 		check(fchmod(b,modes[i])==0&&fstat(a,&st)==0,"prime cached set-id attributes before non-root I/O");
 		pid_t child=fork();
 		if(!child){
 			if(setgid(1001)||setuid(1001))_exit(1);
 			struct iovec vec[2]={{.iov_base="a",.iov_len=1},{.iov_base="b",.iov_len=1}};
-			ssize_t n=method==0?write(a,"x",1):method==1?pwrite(a,"x",1,3):writev(a,vec,2);
-			_exit(n==(method==2?2:1)?0:2);
+			ssize_t n=method==0?write(a,"x",1):method==1?pwrite(a,"x",1,3):
+				method==2?writev(a,vec,2):ftruncate(a,0);
+			ssize_t expected=method==2?2:method==3?0:1;
+			_exit(n==expected?0:2);
 		}
-		check(child_ok(child),"non-root write pwrite and writev complete after permission preparation");
+		check(child_ok(child),"non-root write pwrite writev and truncate complete after permission preparation");
 		check(fstat(b,&st)==0&&(st.st_mode&07777)==(modes[i]&~06000),
 			"writes clear SUID and SGID for a nonmember");
 	}
