@@ -124,4 +124,7 @@ static int console_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_console,"efi-console","EFI console and actual serial RX self test",console_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_console,"efi-console","EFI console and actual serial RX self test",
+	console_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

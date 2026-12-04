@@ -974,6 +974,7 @@ selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 selectors+=',kexec'
 selectors+=',kexec-native-core,boot-fdt,sysfs-attributes,file-read-guard'
+selectors="${EFI_SELECTORS:-$selectors}"
 if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2

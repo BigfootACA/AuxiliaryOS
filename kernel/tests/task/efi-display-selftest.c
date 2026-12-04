@@ -403,4 +403,7 @@ static int display_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_display,"efi-display","EFI GOP framebuffer and native display services",display_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_display,"efi-display","EFI GOP framebuffer and native display services",
+	display_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

@@ -143,4 +143,7 @@ static int image_ex_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_image_ex,"efi-image-ex","Native ImageEx and resident decoder lifecycle",image_ex_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_image_ex,"efi-image-ex","Native ImageEx and resident decoder lifecycle",
+	image_ex_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

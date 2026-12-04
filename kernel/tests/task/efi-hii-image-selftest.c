@@ -147,4 +147,7 @@ static int image_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_hii_image,"efi-hii-image","Native HII Image, compressed codecs and GOP callbacks",image_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_hii_image,"efi-hii-image","Native HII Image, compressed codecs and GOP callbacks",
+	image_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

@@ -152,4 +152,7 @@ static int serial_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_serial,"efi-serial","EFI SerialIo and actual raw UART self test",serial_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_serial,"efi-serial","EFI SerialIo and actual raw UART self test",
+	serial_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

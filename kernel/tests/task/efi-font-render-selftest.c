@@ -231,4 +231,7 @@ static int font_render_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_font_render,"efi-font-render","Native HII Font selection and rendering",font_render_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_font_render,"efi-font-render","Native HII Font selection and rendering",
+	font_render_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

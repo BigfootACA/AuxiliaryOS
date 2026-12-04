@@ -537,4 +537,4 @@ static int net_selftest(void){
 
 REGISTER_DRIVER_SELFTEST(efi_net,"efi-net",
 	"SNP, AdapterInformation, Ip4Config2, IP4, UDP4, TCP4, ARP and VLAN",
-	net_selftest,SELFTEST_ALLOW_ENODEV);
+	net_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT);

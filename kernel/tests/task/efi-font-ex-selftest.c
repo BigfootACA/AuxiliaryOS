@@ -119,4 +119,7 @@ static int font_ex_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_font_ex,"efi-font-ex","Native FontEx and resident glyph generator lifecycle",font_ex_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_font_ex,"efi-font-ex","Native FontEx and resident glyph generator lifecycle",
+	font_ex_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

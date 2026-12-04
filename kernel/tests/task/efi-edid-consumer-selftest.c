@@ -221,4 +221,7 @@ static int edid_consumer_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_edid_consumer,"efi-edid-consumer","Native resident EFI EDID Override consumer",edid_consumer_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_edid_consumer,"efi-edid-consumer","Native resident EFI EDID Override consumer",
+	edid_consumer_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);

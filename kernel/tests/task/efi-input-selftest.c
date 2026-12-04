@@ -57,4 +57,7 @@ static int input_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_input,"efi-input","EFI physical input protocol and actual event stream self test",input_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(
+	efi_input,"efi-input","EFI physical input protocol and actual event stream self test",
+	input_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
+);
