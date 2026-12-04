@@ -530,7 +530,7 @@ static int test_rate_abort_before_commit(display_output*output,fake_rate_state*s
 	const char*status=NULL;
 	int r,error=0;
 	if(!windowdev)return ENODEV;
-	r=window_client_create(windowdev,bus,1000,1000,0,0,AUX_ROLE_NONE,&client);
+	r=window_client_create(windowdev,bus,1000,1000,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(r)goto out;
 	window_request claim={.device=windowdev,.client=client};
 	r=window_method_manager_claim(&claim);
