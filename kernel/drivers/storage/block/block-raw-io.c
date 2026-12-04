@@ -103,7 +103,7 @@ static int raw_begin(
 				if(current_nested)root->transaction_raw_writers++;
 				r=0;
 			}
-		}else if(allowed){
+		}else if(!current_nested&&allowed){
 			root->raw_owner=token;
 			root->raw_claim_token=token;
 			root->raw_write_claim=false;
@@ -116,7 +116,7 @@ static int raw_begin(
 			if(!current_nested)root->raw_claim_token=token;
 			else root->transaction_raw_token=token;
 			root->raw_write_claim=root->partition_editor!=token;
-			root->raw_write_unprotected=allowed;
+			root->raw_write_unprotected=allowed&&!current_nested;
 			if(current_nested)root->transaction_raw_writers=1;
 			r=0;
 		}
@@ -177,9 +177,11 @@ void blk_raw_write_end_owner(
 		root->raw_owner=NULL;
 		root->raw_claim_token=NULL;
 	}
-	root->raw_owner=NULL;
-	root->raw_write_claim=false;
-	root->raw_write_unprotected=false;
+	if(!transaction_writer||!root->transaction_raw_writers){
+		root->raw_owner=NULL;
+		root->raw_write_claim=false;
+		root->raw_write_unprotected=false;
+	}
 	spinlock_unlock(&root->claim_lock);
 	if(wake_writers)wait_queue_wake_one(&root->transaction_wait);
 	if(took_lock)mutex_unlock(&root->raw_io_lock);
@@ -303,7 +305,7 @@ int blk_transaction_end_wait(gendisk*disk,void*owner){
 		spinlock_unlock(&root->claim_lock);
 		if(r){
 			if(blk_transaction_end(disk,owner)){
-				warning("block transaction %s could not end after a failed wait",
+				log_debug("block transaction %s could not end after a failed wait",
 					root->raw_io_lock.wait.name);
 				return r;
 			}

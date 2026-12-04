@@ -71,11 +71,14 @@ static int transaction_close_file_task(void*argument){
 static int block_transaction_close_selftest(void){
 	gendisk*disk=NULL;
 	file*handle=NULL;
-	task*writer_task=NULL,*close_task=NULL;
-	transaction_close_writer writer={0};
+	task*writer_tasks[2]={NULL,NULL},*close_task=NULL;
+	transaction_close_writer writers[2]={{0},{0}};
 	transaction_close_file closer={0};
+	bool previous_allowed=blk_raw_write_while_mounted_allowed();
+	bool writer_started[2]={false,false};
+	uint8_t block[BLOCK_SECTOR_SIZE]={0};
 	unsigned passed=0,failed=0;
-	int writer_code=0,close_code=0;
+	int writer_codes[2]={0,0},close_code=0;
 	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
 	check(!ramdisk_create("txn-close",makedev(241,220),16U*BLOCK_SECTOR_SIZE,&disk),
 		"create the transaction close disk");
@@ -85,15 +88,24 @@ static int block_transaction_close_selftest(void){
 	if(!handle)goto done;
 	check(!blk_transaction_begin(disk,handle,2U,2U),
 		"start a transaction owned by the block file");
-	writer.disk=disk,writer.owner=handle;
-	completion_init(&writer.entered,"txn-close-writer-entered");
-	completion_init(&writer.release,"txn-close-writer-release");
-	writer_task=task_create_kernel_ex("txn-close-writer",
-		transaction_close_writer_task,&writer,TASK_PRIORITY_DEFAULT,false);
-	check(writer_task&&!task_start(writer_task),
-		"start a nested transaction writer");
-	check(writer_task&&!selftest_wait_completion(&writer.entered)&&!writer.result,
-		"nested transaction writer is counted");
+	blk_raw_write_set_while_mounted_allowed(true);
+	for(unsigned i=0;i<2U;i++){
+		writers[i].disk=disk,writers[i].owner=handle;
+		completion_init(&writers[i].entered,"txn-close-writer-entered");
+		completion_init(&writers[i].release,"txn-close-writer-release");
+		writer_tasks[i]=task_create_kernel_ex("txn-close-writer",
+			transaction_close_writer_task,&writers[i],TASK_PRIORITY_DEFAULT,false);
+		if(writer_tasks[i]&&!task_start(writer_tasks[i]))writer_started[i]=true;
+		check(writer_started[i],"start a nested transaction writer");
+		if(writer_started[i])check(!selftest_wait_completion(&writers[i].entered)&&
+			!writers[i].result,"nested transaction writer is counted");
+	}
+	check(writer_started[0]&&writer_started[1]&&
+		disk->transaction_raw_writers==2U&&disk->raw_owner==handle&&
+		!blk_raw_write_is_unprotected(disk,handle),
+		"two nested writers retain the protected transaction owner");
+	check(file_pwrite(handle,0,block,sizeof(block))==EBUSY,
+		"mounted-write opt-in keeps the transaction range check");
 	closer.handle=handle;
 	completion_init(&closer.entered,"txn-close-file-entered");
 	completion_init(&closer.done,"txn-close-file-done");
@@ -108,9 +120,15 @@ static int block_transaction_close_selftest(void){
 		check(wait_for_completion_timeout(&closer.done,20)==ETIMEDOUT,
 			"close waits for the counted nested writer");
 	}
-	complete_all(&writer.release);
-	check(writer_task&&!task_join(writer_task,&writer_code)&&!writer_code&&!writer.result,
-		"nested writer completes cleanly");
+	complete_all(&writers[0].release);
+	check(writer_started[0]&&!task_join(writer_tasks[0],&writer_codes[0])&&
+		!writer_codes[0]&&!writers[0].result&&disk->transaction_raw_writers==1U&&
+		disk->raw_owner!=NULL,
+		"the first nested writer leaves the second owner intact");
+	complete_all(&writers[1].release);
+	check(writer_started[1]&&!task_join(writer_tasks[1],&writer_codes[1])&&
+		!writer_codes[1]&&!writers[1].result,
+		"the second nested writer completes cleanly");
 	check(close_task&&!task_join(close_task,&close_code)&&!close_code,
 		"close completes after the nested writer");
 	check(closer.done.done,"close completion was published");
@@ -118,6 +136,7 @@ static int block_transaction_close_selftest(void){
 		!disk->raw_owner&&!disk->claim_holder&&!disk->raw_io_lock.held,
 		"close drains and clears the transaction ownership");
 done:
+	blk_raw_write_set_while_mounted_allowed(previous_allowed);
 	if(handle)file_unref(handle);
 	if(disk)del_disk(disk);
 	log_info("=== block transaction close self test: %u passed, %u failed ===",

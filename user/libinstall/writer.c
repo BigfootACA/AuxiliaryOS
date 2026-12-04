@@ -351,7 +351,8 @@ static install_writer_status prepare_source(const install_writer_options*options
 	if(!source||options->source_fd<0)return INSTALL_WRITER_INVALID;
 	memset(source,0,sizeof(*source));
 	if(fstat(options->source_fd,&st)<0)return INSTALL_WRITER_SOURCE;
-	if(S_ISREG(st.st_mode)){
+	if(S_ISREG(st.st_mode)&&
+		!(options->have_source_sha256&&!options->verify_readback)){
 		if(st.st_size<0)return INSTALL_WRITER_INVALID;
 		source->length=(uint64_t)st.st_size;
 		if(options->have_source_length&&options->source_length!=source->length)

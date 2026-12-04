@@ -99,7 +99,7 @@ static int scsi_rescan_partition_selftest(void){
 		"partition lengths start at their GPT sizes");
 	backend.blocks=RESCAN_BLOCKS,backend.sector_size=BLOCK_SECTOR_SIZE;
 	check(!scsi_rescan_target(h,0,0),"rescan without a media change");
-	if(p0&&p1)log_info("rescan capacities p0=%llu p1=%llu",
+	if(p0&&p1)log_debug("rescan capacities p0=%llu p1=%llu",
 		(unsigned long long)p0->capacity,(unsigned long long)p1->capacity);
 	check(p0&&p1&&p0->capacity==4U&&p1->capacity==4U,
 		"a no-op rescan preserves every partition length");
