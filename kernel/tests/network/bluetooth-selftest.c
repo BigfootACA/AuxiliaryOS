@@ -243,6 +243,7 @@ static int bluetooth_selftest(void){
 		static const char *const methods[] = {"SetPowered", "Connect"};
 		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
 
+		security_subject_capture(NULL,&cred.security);
 		for (size_t index = 0; index < ARRAY_SIZE(methods); index++) {
 			ipcbus_method *method = NULL;
 			int result = ipcbus_call_lookup(hdev->path, methods[index], &cred, &method);

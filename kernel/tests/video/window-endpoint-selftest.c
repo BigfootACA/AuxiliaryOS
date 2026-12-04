@@ -155,6 +155,7 @@ static int window_endpoint_property_read_as(
 	ipcbus_view endpoint;
 	int64_t number;
 	int count=0,r;
+	security_subject_capture(NULL,&cred.security);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	r=ipcbus_property_read_path(path,&cred,&read,&writer,&count);

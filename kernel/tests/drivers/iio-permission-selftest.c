@@ -25,6 +25,7 @@ static int iio_permission_selftest(void)
 	static const iio_info info = {.read_raw = iio_test_read};
 	static const iio_channel channel = {.type = IIO_CHAN_TEMP};
 	perm_cred cred = {.uid = 1000, .gid = 1000};
+	security_subject_capture(NULL,&cred.security);
 	device *dev = zalloc(sizeof(*dev));
 	iio_device sensor = {.name = "iio-permission-selftest", .dev = dev,
 			     .info = &info, .channels = &channel, .num_channels = 1};

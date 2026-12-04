@@ -55,6 +55,8 @@ static void test_mode(void){
 		  member = user(1001, 200, 100), other = user(1004, 300, 0);
 	perm_cred limited = { .uid = 0, .gid = 0 };
 
+	security_subject_capture(NULL,&root.security);
+	limited.security=root.security;
 	check(perm_check(&limited, 1000, 100, 0600, NULL, PERM_READ) == EACCES,
 	      "root without capabilities follows DAC");
 	check(!perm_check(&limited, 0, 100, 0600, NULL, PERM_READ),

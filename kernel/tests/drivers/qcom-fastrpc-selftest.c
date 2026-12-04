@@ -33,6 +33,8 @@ static bool fastrpc_node_permissions(void)
 	file_perm perm;
 	bool valid;
 
+	security_subject_capture(NULL,&unprivileged.security);
+	member.security=unprivileged.security;
 	if (fastrpc_test_register_node(name, devt, false))
 		return false;
 	valid = file_open(NULL, &node, "/dev/fastrpc-permission-selftest", FILE_PATH) == 0;

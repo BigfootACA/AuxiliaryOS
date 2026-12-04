@@ -420,6 +420,7 @@ static void ipcbus_admin_capability_tests(void)
 	};
 	int r = ipcbus_entry_get(IPCBUS_KIND_PROPERTY, "/test/rootcaps-admin",
 		"Value", true, &entry);
+	security_subject_capture(NULL,&subject.security);
 	if (!check(!r, "create IPC administrative permission fixture"))
 		return;
 	for (size_t index = 0; index < ARRAY_SIZE(changes); index++)
@@ -467,6 +468,7 @@ static void ipcbus_root_quota_tests(void)
 static int ipcbus_trust_selftest(void){
 	ipcbus_perm permission = { .uid = 2003, .gid = 2003, .mode = 0600 };
 	perm_cred subject = { .uid = 0, .gid = 0 };
+	security_subject_capture(NULL,&subject.security);
 	passed=failed=0;
 	check(!ipcbus_perm_allows_locked(&permission, &subject, PERM_READ),
 	      "root without IPC capability follows object permissions");

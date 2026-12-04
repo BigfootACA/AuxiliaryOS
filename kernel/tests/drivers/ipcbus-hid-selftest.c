@@ -33,6 +33,7 @@ static bool check(bool good,const char*message){
 static int lookup_method(const char*path,const char*name,uid_t uid,uint64_t caps){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid,.caps=caps};
+	security_subject_capture(NULL,&cred.security);
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
 	if(!r)ipcbus_method_put(m);
 	return r;
@@ -328,6 +329,7 @@ static bool hidraw_nodes_private(void)
 {
 	perm_cred cred = {.uid = 1000, .gid = 1000};
 	bool found = false, good = true;
+	security_subject_capture(NULL,&cred.security);
 	for (unsigned minor = 0; minor < 64; minor++) {
 		char path[32];
 		file *node = NULL;
