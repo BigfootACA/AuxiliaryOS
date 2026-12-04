@@ -390,7 +390,6 @@ int adb_connect_stream(adb_session *session, struct file *stream,
 bool adb_worker_join(adb_state *state, task *worker, const char *name);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
-#ifdef CONFIG_SELFTEST
 int adb_protocol_test_unroot_reservation(adb_state *state);
 int adb_forward_test_timeout_cleanup(void);
 int adb_reverse_test_accept_error(adb_state *state);
@@ -399,7 +398,6 @@ int adb_reverse_test_idle_wait(adb_state *state);
 int adb_reverse_test_shutdown_event(adb_state *state);
 int adb_reverse_test_spec_limits(adb_state *state);
 int adb_reverse_test_setup_cleanup(adb_state *state);
-#endif
 int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);
 int adb_auth_init(adb_state *state);

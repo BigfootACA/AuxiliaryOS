@@ -422,6 +422,7 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 		private_node = perm.uid == 0 && perm.gid == 0 && (perm.mode & 0777) == 0600;
 		file_perm_fini(&perm);
 	}
+	security_subject_capture(NULL, &cred.security);
 	check(private_node && file_permission_cred(fo, &cred, PERM_READ) == EACCES &&
 		file_permission_cred(fo, &cred, PERM_WRITE) == EACCES,
 		"deny unprivileged access to a synthetic raw USB node");

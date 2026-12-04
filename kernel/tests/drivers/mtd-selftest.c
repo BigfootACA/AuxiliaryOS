@@ -38,6 +38,7 @@ static bool mtd_node_private(const char *path)
 		valid = perm.uid == 0 && perm.gid == 0 && (perm.mode & 0777) == 0600;
 		file_perm_fini(&perm);
 	}
+	security_subject_capture(NULL, &cred.security);
 	valid = valid && file_permission_cred(node, &cred, PERM_READ) == EACCES &&
 		file_permission_cred(node, &cred, PERM_WRITE) == EACCES;
 	file_unref(node);

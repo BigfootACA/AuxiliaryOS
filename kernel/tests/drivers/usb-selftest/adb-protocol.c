@@ -284,6 +284,7 @@ static void adb_test_portal(adb_state *state)
 	{
 		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
 		ipcbus_method *method = NULL;
+		security_subject_capture(NULL, &cred.security);
 		int result = ipcbus_call_lookup(state->auth_path, "Authorize", &cred, &method);
 
 		if (!result) {
