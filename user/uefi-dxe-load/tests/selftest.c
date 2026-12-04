@@ -215,11 +215,12 @@ static void test_live(int bus){
 		!uefi_dxe_add_argument(&config,"",error,sizeof(error)),
 		"name the success fixture with its load options");
 	(void)unlink("/efi/dxe-escape.efi");
-	if(check(!symlink("/efi/uefi-app-result.efi","/efi/dxe-escape.efi"),
-		"stage a symlink boundary fixture")){
+	bool staged=!symlink("/efi/uefi-app-result.efi","/efi/dxe-escape.efi");
+	check(staged,"stage a symlink boundary fixture");
+	if(staged){
 		check(!uefi_dxe_set_path(&config,"/efi/dxe-escape.efi",error,sizeof(error)),
 			"name the symlink boundary fixture");
-		check(uefi_dxe_load(bus,&config,&result)<0&&errno==ELOOP,
+		check(uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0&&errno==ELOOP,
 			"the loader refuses an EFI-root symlink image");
 		(void)unlink("/efi/dxe-escape.efi");
 	}
