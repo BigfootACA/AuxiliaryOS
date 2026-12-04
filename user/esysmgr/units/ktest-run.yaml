@@ -15,4 +15,5 @@ service:
   console: path
   actions:
     start:
+      user: root
       command: /usr/bin/ktest --boot
