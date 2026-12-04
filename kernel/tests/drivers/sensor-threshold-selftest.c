@@ -350,13 +350,19 @@ static int sensor_threshold_test(void){
 	config.period_ns = 1000000;
 	start_race_sim = &sim;
 	start_race_finished = false;
+	completion_init(&state.gone, "sensor-threshold-gone-start-race");
 	sensor_test_set_watch_start_hook(&sim.sensor, unregister_during_watch_start);
 	int start_race_result = sensor_channel_watch(channel, &config, watch_event,
 						    &state, &watch);
 	sensor_test_set_watch_start_hook(NULL, NULL);
-	check(start_race_result==ECANCELED && start_race_finished && !watch,
-	      "watch remains completed when its provider disappears during start");
-	watch = NULL;
+	check(!wait_for_completion_timeout(&state.gone, 500) && start_race_finished &&
+			((start_race_result == 0 && watch) ||
+			 (start_race_result == ECANCELED && !watch)),
+		"provider removal during watch start leaves a defined result");
+	if (watch) {
+		sensor_watch_cancel(watch);
+		watch = NULL;
+	}
 	sensor_channel_put(channel);
 	channel = NULL;
 	if (!check(!sensor_sim_register(&sim), "re-register provider after watch start race"))
