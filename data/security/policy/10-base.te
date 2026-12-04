@@ -123,6 +123,7 @@ domain_transition init_t storaged_exec_t storaged_t;
 domain_transition test_exec_source_t exec_t init_t;
 allow test_exec_source_t object_type:file { open read getattr execute };
 allow test_exec_source_t object_type:dir { open read getattr search };
+allow test_exec_source_t file_t:lnk_file read;
 allow test_exec_source_t object_type:chr_file { open read write getattr ioctl };
 allow test_exec_source_t { init_t sysadm_t }:process transition;
 allow test_exec_source_t sysadm_t:process noatsecure;
