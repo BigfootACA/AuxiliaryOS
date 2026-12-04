@@ -2890,9 +2890,9 @@ static void test_gesture_window_layout(void){
 	state.output_height=2000;
 	wm_test_region_count=0;
 	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==4&&
-		mock.regions[3].x==0&&mock.regions[3].y==0&&
-		mock.regions[3].width==1000&&
-		mock.regions[3].height==shell_prefs_scale(24,state.prefs.dpi),
+		wm_test_regions[3].x==0&&wm_test_regions[3].y==0&&
+		wm_test_regions[3].width==1000&&
+		wm_test_regions[3].height==shell_prefs_scale(24,state.prefs.dpi),
 		"mobile gesture regions include the top-edge float band");
 	state.output_width=240;
 	state.output_height=80;
@@ -2900,8 +2900,8 @@ static void test_gesture_window_layout(void){
 	state.prefs.gesture_edge_width_dp=40;
 	wm_test_region_count=0;
 	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==4&&
-		mock.regions[3].height<state.output_height&&
-		mock.regions[1].height&&mock.regions[2].height,
+		wm_test_regions[3].height<state.output_height&&
+		wm_test_regions[1].height&&wm_test_regions[2].height,
 		"short high-density outputs keep nonzero side bands below the top band");
 	first->x=0,first->y=0,first->width=240,first->height=80;
 	wm_test_exclusions[0]=(window_gesture_exclusion){.x=0,.y=0,.width=240,.height=80};
