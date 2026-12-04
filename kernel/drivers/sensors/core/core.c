@@ -37,13 +37,12 @@ struct sensor_watch{
 	mutex update_lock;
 	completion changed;
 	unsigned int updates;
+	unsigned int refs;
 	bool cancelled;
 	bool started;
 	bool completed;
-	bool self_cancelled;
-	bool creator_active;
-	bool deferred_free;
-	bool destroyed;
+	bool published;
+	bool caller_released;
 	bool have_value;
 	bool above;
 };
@@ -739,12 +738,13 @@ static void sensor_watch_emit(struct sensor_watch*watch,enum sensor_event_kind k
 	if(watch->callback)watch->callback(watch,&event,watch->private);
 }
 
+static void sensor_watch_put(struct sensor_watch*watch);
+
 static int sensor_watch_worker(void*data){
 	struct sensor_watch*watch=data;
 	uint64_t period;
 	int64_t value;
 	int r;
-	bool self_cancelled,free_now=false;
 	for(;;){
 		spinlock_lock(&watch->lock);
 		if(watch->cancelled){
@@ -793,19 +793,20 @@ static int sensor_watch_worker(void*data){
 	}
 	spinlock_lock(&watch->lock);
 	watch->completed = true;
-	self_cancelled = watch->self_cancelled;
-	if(self_cancelled&&watch->creator_active)
-		watch->deferred_free=true;
-	if(self_cancelled&&!watch->creator_active&&!watch->destroyed){
-		watch->destroyed=true;
-		free_now=true;
-	}
 	spinlock_unlock(&watch->lock);
-	if (free_now) {
+	sensor_watch_put(watch);
+	return 0;
+}
+
+static void sensor_watch_put(struct sensor_watch*watch){
+	bool free_now=false;
+	spinlock_lock(&watch->lock);
+	if(--watch->refs==0)free_now=true;
+	spinlock_unlock(&watch->lock);
+	if(free_now){
 		sensor_channel_put(watch->channel);
 		free(watch);
 	}
-	return 0;
 }
 
 static void sensor_watch_unlink(struct sensor_watch*watch){
@@ -849,9 +850,9 @@ int sensor_channel_watch(struct sensor_channel*channel,
 	struct sensor_watch*watch;
 	struct sensor_channel*held;
 	int r;
-	bool free_now;
 	if(!channel||!config||!callback||!out||config->kind>SENSOR_WATCH_THRESHOLD)
 		return EINVAL;
+	*out=NULL;
 	if(config->kind==SENSOR_WATCH_THRESHOLD&&
 		(config->low>config->high||config->hysteresis<0))return EINVAL;
 	watch=zalloc(sizeof(*watch));
@@ -868,6 +869,7 @@ int sensor_channel_watch(struct sensor_channel*channel,
 	watch->config=*config;
 	watch->callback=callback;
 	watch->private=private;
+	watch->refs=1;
 	spinlock_init(&watch->lock);
 	mutex_init(&watch->update_lock,"sensor-watch-update");
 	completion_init(&watch->changed,"sensor-watch");
@@ -887,8 +889,7 @@ int sensor_channel_watch(struct sensor_channel*channel,
 		(r=sensor_watch_program(held,NULL,NULL))!=0){
 		sensor_watch_unlink(watch);
 		mutex_unlock(&held->core->watch_lock);
-		sensor_channel_put(held);
-		free(watch);
+		sensor_watch_put(watch);
 		return r;
 	}
 	watch->task=task_create_kernel_ex("sensor-watch",sensor_watch_worker,watch,
@@ -897,28 +898,25 @@ int sensor_channel_watch(struct sensor_channel*channel,
 		sensor_watch_unlink(watch);
 		(void)sensor_watch_program(held,NULL,NULL);
 		mutex_unlock(&held->core->watch_lock);
-		sensor_channel_put(held);
-		free(watch);
+		sensor_watch_put(watch);
 		return errno?:ENOMEM;
 	}
 	spinlock_lock(&watch->lock);
+	watch->refs++;
 	watch->completed = false;
 	watch->started = true;
-	watch->creator_active = true;
 	spinlock_unlock(&watch->lock);
 	if((r=task_start(watch->task))!=0){
 		spinlock_lock(&watch->lock);
 		watch->started=false;
-		watch->creator_active=false;
 		watch->completed=true;
-		watch->destroyed=true;
 		spinlock_unlock(&watch->lock);
 		task_free(watch->task);
 		sensor_watch_unlink(watch);
 		(void)sensor_watch_program(held,NULL,NULL);
 		mutex_unlock(&held->core->watch_lock);
-		sensor_channel_put(held);
-		free(watch);
+		sensor_watch_put(watch);
+		sensor_watch_put(watch);
 		return r;
 	}
 	mutex_unlock(&held->core->watch_lock);
@@ -930,15 +928,15 @@ int sensor_channel_watch(struct sensor_channel*channel,
 		hook(watch);
 #endif
 	spinlock_lock(&watch->lock);
-	watch->creator_active=false;
-	*out=watch;
-	free_now=watch->deferred_free&&watch->completed&&
-		!watch->destroyed;
-	if(free_now)watch->destroyed=true;
+	bool cancelled=watch->cancelled;
+	if(!cancelled){
+		watch->published=true;
+		*out=watch;
+	}
 	spinlock_unlock(&watch->lock);
-	if(free_now){
-		sensor_channel_put(watch->channel);
-		free(watch);
+	if(cancelled){
+		sensor_watch_put(watch);
+		return ECANCELED;
 	}
 	return 0;
 }
@@ -991,19 +989,16 @@ done:
 }
 
 void sensor_watch_cancel(struct sensor_watch*watch){
-	bool program,free_now=false;
+	bool program,drop_caller=false;
 	if(!watch)return;
 	spinlock_lock(&watch->lock);
 	if(watch->cancelled){
-		if(watch->deferred_free&&!watch->creator_active&&!watch->destroyed){
-			watch->destroyed=true;
-			free_now=true;
+		if(watch->published&&!watch->caller_released){
+			watch->caller_released=true;
+			drop_caller=true;
 		}
 		spinlock_unlock(&watch->lock);
-		if(free_now){
-			sensor_channel_put(watch->channel);
-			free(watch);
-		}
+		if(drop_caller)sensor_watch_put(watch);
 		return;
 	}
 	watch->cancelled=true;
@@ -1023,26 +1018,18 @@ void sensor_watch_cancel(struct sensor_watch*watch){
 	complete(&watch->changed);
 	if(watch->started){
 		if (watch->task == task_current()) {
-			spinlock_lock(&watch->lock);
-			watch->self_cancelled = true;
-			spinlock_unlock(&watch->lock);
 			(void)task_detach(watch->task);
 			return;
 		}
 		while(task_join(watch->task,NULL))task_yield();
 	}
 	spinlock_lock(&watch->lock);
-	if(watch->creator_active)
-		watch->deferred_free=true;
-	else if(!watch->destroyed){
-		watch->destroyed=true;
-		free_now=true;
+	if(watch->published&&!watch->caller_released){
+		watch->caller_released=true;
+		drop_caller=true;
 	}
 	spinlock_unlock(&watch->lock);
-	if(free_now){
-		sensor_channel_put(watch->channel);
-		free(watch);
-	}
+	if(drop_caller)sensor_watch_put(watch);
 }
 
 int sensor_watch_alive(struct sensor_watch *watch)

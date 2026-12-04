@@ -16,14 +16,9 @@ static bool start_race_finished;
 
 static void unregister_during_watch_start(struct sensor_watch *watch)
 {
+	(void)watch;
 	sensor_sim_unregister(start_race_sim);
-	for (unsigned int attempt = 0; attempt < 500; attempt++) {
-		if (sensor_watch_alive(watch) == ENODEV) {
-			start_race_finished = true;
-			return;
-		}
-		task_msleep(1);
-	}
+	start_race_finished = true;
 }
 
 struct watch_state{
@@ -46,7 +41,15 @@ struct self_cancel_state{
 	bool returned;
 };
 
+struct ordered_cancel_state{
+	completion entered;
+	completion release;
+	completion done;
+	bool returned;
+};
+
 static struct self_cancel_state *start_self_cancel_state;
+static struct ordered_cancel_state *ordered_start_state;
 
 struct update_state{
 	struct sensor_watch*watch;
@@ -99,6 +102,23 @@ static void wait_for_start_self_cancel(struct sensor_watch*watch){
 		(void)wait_for_completion_timeout(&start_self_cancel_state->done,500);
 }
 
+static void wait_for_ordered_start(struct sensor_watch*watch){
+	(void)watch;
+	if(ordered_start_state)
+		(void)wait_for_completion_timeout(&ordered_start_state->entered,500);
+}
+
+static void ordered_self_cancel_watch_event(struct sensor_watch*watch,
+	const struct sensor_event*event,void*private){
+	struct ordered_cancel_state*state=private;
+	if(!event||event->kind!=SENSOR_EVENT_SAMPLE)return;
+	complete(&state->entered);
+	(void)selftest_wait_completion(&state->release);
+	sensor_watch_cancel(watch);
+	state->returned=true;
+	complete(&state->done);
+}
+
 static int cancel_watch_worker(void*private){
 	struct cancel_state*state=private;
 	complete(&state->started);
@@ -131,6 +151,7 @@ static int sensor_threshold_test(void){
 	struct cancel_state cancel={0};
 	struct self_cancel_state self_cancel={0};
 	struct self_cancel_state start_cancel={0};
+	struct ordered_cancel_state ordered_start={0};
 	struct update_state update={0};
 	task*canceller=NULL;
 	task*updater=NULL;
@@ -252,18 +273,32 @@ static int sensor_threshold_test(void){
 		      !wait_for_completion_timeout(&self_cancel.done,500) &&
 		      self_cancel.returned,
 	      "a watch callback can cancel its own watch");
+	if(watch)sensor_watch_cancel(watch);
 	watch=NULL;
 	completion_init(&start_cancel.entered,"sensor-start-self-cancel-entered");
 	completion_init(&start_cancel.done,"sensor-start-self-cancel-done");
 	start_self_cancel_state=&start_cancel;
 	sensor_test_set_watch_start_hook(&sim.sensor,wait_for_start_self_cancel);
-	check(!sensor_channel_watch(channel,&config,self_cancel_watch_event,
-			&start_cancel,&watch) && watch && start_cancel.returned &&
-			sensor_watch_alive(watch)==ENODEV,
+	check(sensor_channel_watch(channel,&config,self_cancel_watch_event,
+			&start_cancel,&watch)==ECANCELED && !watch && start_cancel.returned,
 		"a callback can cancel before watch creation returns");
 	sensor_test_set_watch_start_hook(NULL,NULL);
 	start_self_cancel_state=NULL;
-	if(watch)sensor_watch_cancel(watch);
+	completion_init(&ordered_start.entered,"sensor-ordered-start-entered");
+	completion_init(&ordered_start.release,"sensor-ordered-start-release");
+	completion_init(&ordered_start.done,"sensor-ordered-start-done");
+	ordered_start_state=&ordered_start;
+	sensor_test_set_watch_start_hook(&sim.sensor,wait_for_ordered_start);
+	check(!sensor_channel_watch(channel,&config,ordered_self_cancel_watch_event,
+			&ordered_start,&watch) && watch && !ordered_start.returned,
+		"creator publishes before a callback finishes");
+	sensor_test_set_watch_start_hook(NULL,NULL);
+	ordered_start_state=NULL;
+	complete(&ordered_start.release);
+	check(!selftest_wait_completion(&ordered_start.done) &&
+			ordered_start.returned,
+		"a published watch callback completes its self-cancel");
+	sensor_watch_cancel(watch);
 	watch=NULL;
 	task_msleep(20);
 	config.kind=SENSOR_WATCH_THRESHOLD;
@@ -319,11 +354,8 @@ static int sensor_threshold_test(void){
 	int start_race_result = sensor_channel_watch(channel, &config, watch_event,
 						    &state, &watch);
 	sensor_test_set_watch_start_hook(NULL, NULL);
-	check(!start_race_result && start_race_finished &&
-	      sensor_watch_alive(watch) == ENODEV,
+	check(start_race_result==ECANCELED && start_race_finished && !watch,
 	      "watch remains completed when its provider disappears during start");
-	if (watch)
-		sensor_watch_cancel(watch);
 	watch = NULL;
 	sensor_channel_put(channel);
 	channel = NULL;
