@@ -200,6 +200,7 @@ static int geni_spi_transfer_gpi(
 	if(!sched_can_block())return EAGAIN;
 	if(!dma_dev)return ENODEV;
 	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
+	if(__atomic_load_n(&d->handoff_draining,__ATOMIC_ACQUIRE))return ESHUTDOWN;
 	if((r=geni_spi_gpi_recover(d))!=0)return r;
 	r=geni_spi_clock_config(d,speed,&index,&divider);
 	if(r)goto out;

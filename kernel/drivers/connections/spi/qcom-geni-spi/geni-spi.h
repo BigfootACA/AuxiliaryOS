@@ -31,6 +31,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/soc/qcom/geni-se.h>
 #include<kernel/soc/qcom/gpi_dma.h>
+#include<kernel/core/device-handoff.h>
 #include<platform.h>
 
 #define SE_SPI_CPHA             0x224U
@@ -82,6 +83,9 @@ typedef struct geni_spi{
 	void*gpi_rx;
 	size_t gpi_length;
 	bool gpi_active;
+	device_handoff_participant handoff;
+	bool handoff_registered;
+	bool handoff_draining;
 	unsigned irq;
 	irq_type irq_type;
 	unsigned tx_fifo_depth;
