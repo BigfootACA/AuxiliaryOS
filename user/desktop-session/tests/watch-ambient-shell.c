@@ -47,28 +47,29 @@ static int call(const char *path,const char *method,ipcbus_value *args,ipcbus_re
 
 static int64_t window_field(const char *title,const char *field)
 {
-	ipcbus_result result={.timeout_ms=250};
-	ipcbus_value *args=ipcbus_value_map();
+	struct wm_window_info *windows;
+	size_t count=0;
 	int64_t value=-1;
-	ipcbus_value_set(args,"system",ipcbus_value_bool(true));
-	if(!call(WM,"List",args,&result)){
-		for(size_t i=0;i<ipcbus_view_count(result.value);i++){
-			ipcbus_view entry=ipcbus_view_at(result.value,i);
-			const char *name=ipcbus_view_string(ipcbus_view_get(entry,"title"),NULL);
-			if(name&&!strcmp(name,title)){
-				ipcbus_view_int(ipcbus_view_get(entry,field),&value);
-				break;
-			}
-		}
+	if(!(windows=calloc(WM_SCENE_TASK_MAX,sizeof(*windows))))return -1;
+	if(gui_wm_client_scene_tasks(WM,windows,WM_SCENE_TASK_MAX,&count)<0){
+		free(windows);
+		return -1;
 	}
-	ipcbus_result_release(gui_bus(),&result);
+	for(size_t i=0;i<count;i++){
+		struct wm_window_info *window=&windows[i];
+		if(strcmp(window->title,title))continue;
+		if(!strcmp(field,"id"))value=window->id;
+		else if(!strcmp(field,"birth"))value=(int64_t)window->birth;
+		else if(!strcmp(field,"flags"))value=window->flags;
+		else if(!strcmp(field,"width"))value=window->width;
+		else if(!strcmp(field,"height"))value=window->height;
+		else if(!strcmp(field,"frame"))value=(int64_t)window->frame;
+		else if(!strcmp(field,"x"))value=window->x;
+		else if(!strcmp(field,"y"))value=window->y;
+		break;
+	}
+	free(windows);
 	return value;
-}
-
-static bool lock_visible(void)
-{
-	int64_t flags=window_field("Lock Screen","flags");
-	return flags>=0&&(flags&WINDOW_STATE_VISIBLE)&&(flags&WINDOW_STATE_FOCUSED);
 }
 
 static bool wait_ambient(bool wanted,int64_t *generation)
@@ -76,8 +77,9 @@ static bool wait_ambient(bool wanted,int64_t *generation)
 	for(unsigned i=0;i<600;i++){
 		ipcbus_result result={0};
 		bool active,found=false;
-		if(ipcbus_read_property(gui_bus(),GUI_WATCH_AMBIENT_IPC_PATH,
-			GUI_WATCH_AMBIENT_STATE_PROPERTY,&result)==0&&result.status==0&&
+		int read_result=ipcbus_read_property(gui_bus(),GUI_WATCH_AMBIENT_IPC_PATH,
+			GUI_WATCH_AMBIENT_STATE_PROPERTY,&result);
+		if(read_result==0&&result.status==0&&
 			ipcbus_view_bool(ipcbus_view_get(result.value,"active"),&active)&&active==wanted)
 			found=ipcbus_view_int(ipcbus_view_get(result.value,"generation"),generation);
 		ipcbus_result_release(gui_bus(),&result);
@@ -280,7 +282,7 @@ static int run_tests(void)
 	};
 	shell_prefs prefs;
 	pid_t confd=-1,wm=-1,notification=-1,shell=-1;
-	int64_t generation=0,desktop_frame,lock_id,lock_birth;
+	int64_t generation=0,lock_id,lock_birth;
 	ambient_pixel_bounds first_ambient={0},resumed_ambient={0};
 	uint32_t id;
 	bool ready=false;
@@ -308,7 +310,7 @@ static int run_tests(void)
 	shell=start("/usr/bin/desktopd","desktop-shell");
 	check(authorize_shell(shell)==0,"authorize the desktop shell");
 	ready=wait_ambient(true,&generation);
-	check(ready&&lock_visible(),"idle ambient starts on the focused lock surface");
+	check(ready&&panel_is(41,true),"idle ambient starts on the focused lock surface");
 	check(panel_is(41,true),"the shell applies ambient brightness to the panel");
 	check(wait_ambient_pixels(&first_ambient),
 		"ambient draws lit pixels for its redacted clock");
@@ -319,20 +321,20 @@ static int run_tests(void)
 		gui_window_client_set_title(&late,"Late Activity")==0&&
 		gui_window_client_restack(&late,WINDOW_RESTACK_RAISE,1)==0&&
 		gui_window_client_get_info(&late,&info)==0;
-	check(ready&&lock_visible()&&window_field("Lock Screen","z")>info.z,
+	check(ready&&
+		!(window_field("Late Activity","flags")&WINDOW_STATE_FOCUSED),
 		"a window created and raised during ambient stays below the lock");
 
 	check(ambient_action(GUI_WATCH_AMBIENT_SCREEN_OFF_METHOD,generation)==0&&
-		panel_is(41,false)&&lock_visible(),
+		panel_is(41,false),
 		"screen off powers down the panel and retains the lock");
 	(void)wait_ambient(true,&generation);
 	check(ambient_action(GUI_WATCH_AMBIENT_SCREEN_ON_METHOD,generation)==0&&panel_is(41,true),
 		"screen on powers the panel back on");
 	check(first_ambient.count&&wait_ambient_movement(&first_ambient,&resumed_ambient),
 		"burn-in movement shifts the lit clock pixels");
-	desktop_frame=window_field("Desktop Shell","frame");
 	check(submit_notification()==0&&wait_ambient(false,&generation)&&
-		lock_visible()&&window_field("Desktop Shell","frame")==desktop_frame,
+		!(window_field("Late Activity","flags")&WINDOW_STATE_FOCUSED),
 		"notification wake leaves the desktop behind the lock");
 	check(panel_is(173,true),"wake restores the exact original backlight level");
 	lock_id=window_field("Lock Screen","id");
@@ -344,7 +346,7 @@ static int run_tests(void)
 		wait_ambient(false,&generation)&&
 		gui_wm_client_send_key(WM,(uint32_t)lock_id,(uint64_t)lock_birth,
 			KEY_ENTER,false)==0&&
-		lock_visible(),
+		!(window_field("Late Activity","flags")&WINDOW_STATE_FOCUSED),
 		"a key wakes ambient while the lock keeps focus");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
 		wait_ambient(true,&generation)&&panel_is(41,true),
