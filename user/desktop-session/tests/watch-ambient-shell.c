@@ -269,7 +269,7 @@ static void stop(pid_t pid)
 	while(waitpid(pid,NULL,0)<0&&errno==EINTR){}
 }
 
-int main(void)
+static int run_tests(void)
 {
 	gui_window_client late;
 	gui_window_caps caps;
@@ -361,4 +361,14 @@ out:
 	stop(confd);
 	if(!failures)puts("watch ambient shell selftest passed");
 	return failures?1:0;
+}
+
+int main(void)
+{
+	pid_t worker;
+	int status;
+	if((worker=fork())<0)return 1;
+	if(!worker)_exit(run_tests());
+	while(waitpid(worker,&status,0)<0&&errno==EINTR){}
+	return WIFEXITED(status)?WEXITSTATUS(status):1;
 }
