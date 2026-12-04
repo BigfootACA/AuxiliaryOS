@@ -581,7 +581,6 @@ void test_window_borders(void){
 		.opacity=255,
 		.visible=true,
 	};
-	static uint8_t rounded_upload[6*6*4];
 	area origin={{0,0},{1,1}};
 	area upload_pixel={{1,0},{2,1}};
 	area last={{2,1},{3,2}};
