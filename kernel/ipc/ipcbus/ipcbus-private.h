@@ -1116,6 +1116,7 @@ extern int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*un
 extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint64_t generation);
 extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);
 extern int ipcbus_path_claim(ipcbus_conn*connection,const char*path);
+extern bool ipcbus_path_allows_pool(ipcbus_conn*connection);
 extern mutex ipcbus_publication_lock;
 #ifdef CONFIG_FULL_SELFTEST
 extern void(*ipcbus_path_revoke_test_hook)(void);

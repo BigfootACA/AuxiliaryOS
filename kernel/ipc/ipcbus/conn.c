@@ -803,16 +803,18 @@ static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t leng
 	ipcbus_conn*conn=fo->private;
 	perm_cred cred;
 	size_t size;
+	bool creator;
 	if(!conn)return EBADF;
 	if(conn->closed)return EPIPE;
 	perm_cred_current(&cred);
 	if(!conn->kernel&&__atomic_load_n(&conn->sensitive,__ATOMIC_ACQUIRE)&&
 		(cred.uid!=conn->pool_uid||cred.gid!=conn->pool_gid))return EACCES;
-	if(!conn->kernel&&(cred.uid!=conn->ceiling.uid||
-		(cred.caps&conn->ceiling.caps)!=conn->ceiling.caps||
-		!perm_cred_in_group(&cred,conn->ceiling.gid)))return EACCES;
-	for(uint32_t i=0;!conn->kernel&&i<conn->ceiling.ngroups;i++)
-		if(!perm_cred_in_group(&cred,conn->ceiling.groups[i]))return EACCES;
+	creator=conn->kernel||(
+		cred.uid==conn->ceiling.uid&&(cred.caps&conn->ceiling.caps)==conn->ceiling.caps&&
+		perm_cred_in_group(&cred,conn->ceiling.gid));
+	for(uint32_t i=0;creator&&i<conn->ceiling.ngroups;i++)
+		creator=perm_cred_in_group(&cred,conn->ceiling.groups[i]);
+	if(!creator&&!ipcbus_path_allows_pool(conn))return EACCES;
 	size=round_up(length,PAGE_SIZE);
 	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))return EINVAL;
 	if(prot&(VM_WRITE|VM_EXEC))return EACCES;

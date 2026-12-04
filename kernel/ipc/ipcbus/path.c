@@ -260,6 +260,21 @@ static int authorize(ipcbus_path_security*security,ipcbus_conn*connection,task*c
 	return 0;
 }
 
+bool ipcbus_path_allows_pool(ipcbus_conn*connection){
+	task*caller=task_current();
+	bool allowed=false;
+	spinlock_lock(&ipcbus_ns_lock);
+	for(list*node=connection->anchors.head;node;node=list_next(node)){
+		ipcbus_path_security*security=container_of(node,ipcbus_path_security,owner_edge.node);
+		if(!authorize(security,connection,caller)){
+			allowed=true;
+			break;
+		}
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	return allowed;
+}
+
 static int path_claim(ipcbus_conn*connection,const char*path,bool publish){
 	task*caller=task_current();
 	ipcbus_entry*entry;
