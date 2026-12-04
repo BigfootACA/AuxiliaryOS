@@ -347,5 +347,10 @@ extern void gpi_trace(gpi_instance*instance,const char*phase);
 extern void gpi_probe_log(const char*line);
 extern void gpi_probe_step(gpi_channel*channel,const char*phase,int value);
 extern void gpi_probe_dump_events(gpi_instance*instance);
+#ifdef CONFIG_FULL_SELFTEST
+extern unsigned gpi_test_mmio;
+extern int gpi_test_probe(device*dev,const char*compatible);
+extern int gpi_test_remove(device*dev);
+#endif
 
 #endif

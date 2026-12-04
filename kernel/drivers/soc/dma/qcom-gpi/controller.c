@@ -768,6 +768,22 @@ static const of_match gpi_of_match[]={
 #ifdef ACPI_DT_HOST
 ACPI_DRIVER_HOST(qcom_gpi_acpi,gpi_of_match,false);
 #else
+#ifdef CONFIG_FULL_SELFTEST
+/* Probe dev as the given compatible, so a test can watch what probe touches. */
+int gpi_test_probe(device*dev,const char*compatible){
+	for(const of_match*match=gpi_of_match;match->compatible;match++){
+		if(strcmp(match->compatible,compatible))continue;
+		dev->of.match=(of_match*)match;
+		return gpi_probe(dev);
+	}
+	return ENOENT;
+}
+
+int gpi_test_remove(device*dev){
+	return gpi_remove(dev);
+}
+#endif
+
 extern const struct driver_acpi_ops qcom_gpi_acpi;
 
 static driver gpi_driver={

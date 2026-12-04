@@ -27,13 +27,22 @@ static uint8_t*gpi_address(const gpi_device*gpi,unsigned offset){
 	return gpi->base+(offset-gpi->ee_offset);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* Every GPI register access, so a test can prove a path makes none. */
+unsigned gpi_test_mmio;
+#endif
+
 uint32_t gpi_read(const gpi_device*gpi,unsigned offset){
+#ifdef CONFIG_FULL_SELFTEST
+	__atomic_add_fetch(&gpi_test_mmio,1,__ATOMIC_RELAXED);
+#endif
 	return mmio_read32(gpi_address(gpi,offset));
 }
 
 void gpi_write(const gpi_device*gpi,unsigned offset,uint32_t value){
 	mmio_write32(gpi_address(gpi,offset),value);
 #ifdef CONFIG_FULL_SELFTEST
+	__atomic_add_fetch(&gpi_test_mmio,1,__ATOMIC_RELAXED);
 	if(gpi->test_write)gpi->test_write(gpi,offset,value,gpi->test_data);
 #endif
 }

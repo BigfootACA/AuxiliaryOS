@@ -31,6 +31,118 @@ static void gpi_test_reset_command(const gpi_device*gpi,unsigned offset,uint32_t
 	complete(&instance->command_completion);
 }
 
+static int gpi_test_set_type(irq_data*data,irq_type type){
+	(void)data;
+	(void)type;
+	return 0;
+}
+
+static irq_chip gpi_test_chip={
+	.name="gpi-test-intc",
+	.set_type=gpi_test_set_type,
+};
+
+static int gpi_test_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
+	(void)domain;
+	if(!spec||!hwirq||!type||spec->param_count!=2)return EINVAL;
+	*hwirq=spec->param[0];
+	*type=(irq_type)spec->param[1];
+	return *hwirq<64?0:ERANGE;
+}
+
+static const irq_domain_ops gpi_test_irq_ops={
+	.translate=gpi_test_translate,
+};
+
+/* A GPI node for two GPIIs, GPII 1 public; with_irqs gives both an interrupt. */
+static int gpi_test_node(fdt tree,const char*name,bool with_irqs){
+	fdt32_t irqs[]={cpu_to_fdt32(10),cpu_to_fdt32(4),cpu_to_fdt32(11),cpu_to_fdt32(4)};
+	int node=fdt_add_subnode(tree,0,name);
+	if(node<0)return node;
+	if(fdt_setprop_string(tree,node,"compatible","qcom,sm8750-gpi-dma")||
+		fdt_setprop_u32(tree,node,"dma-channels",2)||fdt_setprop_u32(tree,node,"dma-channel-mask",2))return -1;
+	if(with_irqs&&(fdt_setprop_u32(tree,node,"interrupt-parent",1)||
+		fdt_setprop(tree,node,"interrupts",irqs,sizeof(irqs))))return -1;
+	return node;
+}
+
+/*
+ * Probe and remove touch no GPI register, read or write: after a kexec the
+ * QUP wrapper's clocks can be off until a client engine turns them on. One
+ * node probes fully through a test interrupt controller and is removed; one
+ * without interrupts fails at the first GPII and takes the release path.
+ */
+static void gpi_probe_mmio_test(unsigned*passed,unsigned*failed){
+	const size_t window=0x18000,tree_size=1024;
+	fdt tree=malloc(tree_size);
+	device*probed=zalloc(sizeof(*probed));
+	device*failing=zalloc(sizeof(*failing));
+	gpi_device*fresh=zalloc(sizeof(*fresh));
+	device_mem*mem=zalloc(sizeof(*mem));
+	uint8_t*registers=malloc(window);
+	irq_domain*domain=NULL;
+	bool untouched=true;
+	unsigned before;
+	int intc=-1,node=-1,bare=-1,probe_r=EINVAL,remove_r=EINVAL;
+	#define check(test,message) do{ \
+		if(test)(*passed)++; \
+		else{(*failed)++;log_error("GPI self test: %s",message);} \
+	}while(0)
+	if(!tree||!probed||!failing||!fresh||!mem||!registers){
+		check(false,"allocate the probe fixture");
+		goto out;
+	}
+	memset(registers,0xa5,window);
+	if(!fdt_create_empty_tree(tree,tree_size)&&(intc=fdt_add_subnode(tree,0,"intc"))>=0&&
+		(fdt_setprop_string(tree,intc,"compatible","test,intc")||
+		fdt_setprop(tree,intc,"interrupt-controller",NULL,0)||
+		fdt_setprop_u32(tree,intc,"#interrupt-cells",2)||fdt_setprop_u32(tree,intc,"phandle",1)))intc=-1;
+	if(intc>=0&&(gpi_test_node(tree,"dma-controller@0",true)<0||
+		gpi_test_node(tree,"dma-controller@1",false)<0))intc=-1;
+	/* Adding nodes moves offsets: look every node up again. */
+	if(intc>=0){
+		intc=fdt_path_offset(tree,"/intc");
+		node=fdt_path_offset(tree,"/dma-controller@0");
+		bare=fdt_path_offset(tree,"/dma-controller@1");
+	}
+	if(intc>=0)domain=irq_domain_create("gpi-test-intc",tree,intc,64,&gpi_test_chip,&gpi_test_irq_ops,NULL,NULL,0);
+	mem->base=mem->real=(uintptr_t)registers;
+	mem->length=window;
+	strlcpy(probed->id,"gpi-probe-test",sizeof(probed->id));
+	probed->of.fdt=&tree;
+	probed->of.node=node;
+	probed->res=mem;
+	probed->data=fresh;
+	before=__atomic_load_n(&gpi_test_mmio,__ATOMIC_ACQUIRE);
+	if(domain&&node>=0)probe_r=gpi_test_probe(probed,"qcom,sm8750-gpi-dma");
+	if(!probe_r)remove_r=gpi_test_remove(probed);
+	check(domain&&!probe_r&&!remove_r,"probe and remove a GPI with its interrupts");
+	check(__atomic_load_n(&gpi_test_mmio,__ATOMIC_ACQUIRE)==before,
+		"probe and remove make no GPI register access");
+	memzero(fresh,sizeof(*fresh));
+	strlcpy(failing->id,"gpi-probe-fail",sizeof(failing->id));
+	failing->of.fdt=&tree;
+	failing->of.node=bare;
+	failing->res=mem;
+	failing->data=fresh;
+	before=__atomic_load_n(&gpi_test_mmio,__ATOMIC_ACQUIRE);
+	check(bare>=0&&gpi_test_probe(failing,"qcom,sm8750-gpi-dma")!=0,
+		"probe without the GPII's interrupt fails");
+	check(__atomic_load_n(&gpi_test_mmio,__ATOMIC_ACQUIRE)==before,
+		"a failed probe and its release make no GPI register access");
+	for(size_t at=0;at<window;at++)if(registers[at]!=0xa5)untouched=false;
+	check(untouched,"the register window is unchanged");
+	out:
+	if(domain)irq_domain_remove(domain);
+	free(registers);
+	free(mem);
+	free(fresh);
+	free(failing);
+	free(probed);
+	free(tree);
+	#undef check
+}
+
 static void gpi_test_callback(void*arg){
 	gpi_callback_test*test=arg;
 	uintn_t flags=gpi_irq_lock(test->instance);
@@ -417,6 +529,7 @@ static int qcom_gpi_selftest(void){
 		memzero(events,sizeof(*events));
 		free(gpi.base);
 	}
+	gpi_probe_mmio_test(&passed,&failed);
 	r=failed?EIO:0;
 	log_info("=== Qualcomm GPI self test: %u passed, %u failed ===",passed,failed);
 	#undef check
