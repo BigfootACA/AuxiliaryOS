@@ -204,7 +204,9 @@ static void protocol_tests(void){
 		check(!invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0),"teardown also owns an unfinished incremental digest");
 	check(provider_parent_alias_test(a,state,false),
 		"Hash2 teardown retains stubs while a parent alias exists");
-	check(!efi_providers_refresh(a),"recreate Hash2 provider after parent alias teardown");
+	int refresh=efi_providers_refresh(a);
+	if(refresh)log_error("Hash2 provider refresh returned %d",refresh);
+	check(!refresh,"recreate Hash2 provider after parent alias teardown");
 	state=efi_provider_state(a,EFI_PROVIDER_HASH2);
 	check(state&&provider_parent_alias_test(a,state,true),
 		"Hash2 teardown retains parent backing and stubs while aliases exist");

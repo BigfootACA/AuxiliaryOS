@@ -2325,7 +2325,9 @@ static int wifi_selftest(void){
 		"station removal retains provider stubs while a parent alias exists");
 	check(station_removal_aliases_rejected(true),
 		"station removal retains parent and provider stub pages while aliases exist");
-	check(!efi_providers_refresh(domain),
+	int refresh=efi_providers_refresh(domain);
+	if(refresh)log_error("Wi-Fi provider refresh returned %d",refresh);
+	check(!refresh,
 		"wireless discovery recreates a station after alias teardown");
 	(void)wait_wifi_protocols();
 	borrowed_for_removal = supplicant_borrowed_for_removal();
