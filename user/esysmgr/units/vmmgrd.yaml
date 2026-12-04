@@ -19,3 +19,4 @@ service:
     start:
       user: root
       command: /bin/vmmgrd
+      user: root
