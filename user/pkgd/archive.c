@@ -216,8 +216,8 @@ int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*ma
 	if(entry_find(&entries,"manifest.json",true)==0){
 		if(manifest_read(archive,"manifest.json",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
 		if(pkgd_manifest_parse_context(manifest,manifest_data,manifest_length,context)<0)goto done;
-		if(!manifest->desktop_entry[0]||desktop_read(archive,manifest->desktop_entry,&manifest->desktop)<0||
-		   desktop_fallback(manifest)<0)goto done;
+		if(manifest->desktop_entry[0]&&(desktop_read(archive,manifest->desktop_entry,
+		   &manifest->desktop)<0||desktop_fallback(manifest)<0))goto done;
 		for(size_t i=0;i<manifest->activity_count;i++)if(manifest->activities[i].desktop_entry[0]){
 			gui_desktop_entry entry={0};
 			if(desktop_read(archive,manifest->activities[i].desktop_entry,&entry)<0)goto done;
