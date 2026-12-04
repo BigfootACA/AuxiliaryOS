@@ -262,8 +262,8 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 			cpu_relax();
 		}
 	}else{
-		do r=wait_for_completion(&blk->complete);
-		while(r==EINTR);
+		/* The device owns the request buffers until completion. */
+		r=wait_for_completion_uninterruptible(&blk->complete);
 		if(unlikely(r!=0)){
 			log_debug("request completion failed: %s",strerror(r));
 			goto out;
