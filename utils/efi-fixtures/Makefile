@@ -604,8 +604,8 @@ $(O)/utils/efi-fixtures/config-browser-probe.elf: $(O)/utils/efi-fixtures/config
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
-$(O)/utils/efi-fixtures/config-browser-probe.efi: $(O)/utils/efi-fixtures/config-browser-probe.elf
-	$(EFI_GENFW) -e BS_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/config-browser-probe.efi: $(O)/utils/efi-fixtures/config-browser-probe.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e BS_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/hii-image-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-image-probe.c \
 	$(TOPDIR)/utils/efi-fixtures/image-codec-data.h
@@ -993,8 +993,8 @@ $(O)/utils/efi-fixtures/storage-passthru-probe.elf: $(O)/utils/efi-fixtures/stor
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 \
 		-Wl,-z,common-page-size=4096 -Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
-$(O)/utils/efi-fixtures/storage-passthru-probe.efi: $(O)/utils/efi-fixtures/storage-passthru-probe.elf
-	$(EFI_GENFW) -e UEFI_APPLICATION -o $@ $<
+$(O)/utils/efi-fixtures/storage-passthru-probe.efi: $(O)/utils/efi-fixtures/storage-passthru-probe.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_APPLICATION -o $@ $<
 
 $(O)/utils/efi-fixtures/discovery-driver.c.o: $(TOPDIR)/utils/efi-fixtures/discovery-driver.c $(TOPDIR)/utils/efi-fixtures/discovery-contract.h
 	@mkdir -p $(@D)
