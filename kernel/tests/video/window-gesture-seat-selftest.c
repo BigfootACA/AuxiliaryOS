@@ -584,6 +584,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	);
 	region.width=100;
 	/* Growing the source table must revoke a stream before its old array dies. */
+	(void)window_seat_remove_input(seat,&touch2);
 	(void)window_seat_set_gesture_owner(seat,&owner_b);
 	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
 	for(unsigned index=0;index<15;index++){
