@@ -4,6 +4,8 @@
 #else
 #include"geni-spi.h"
 
+#define GENI_SPI_HANDOFF_BUS_LOCK_TIMEOUT_MS 100U
+
 static int geni_spi_setup_gpi(geni_spi*d){
 	int r;
 	if((r=geni_se_select_mode(&d->se,GENI_GPI_DMA))!=0)return r;
@@ -29,8 +31,10 @@ static int geni_spi_handoff_drain(device_handoff_participant*participant,void*pr
 	int r;
 	(void)participant;
 	__atomic_store_n(&d->handoff_draining,true,__ATOMIC_RELEASE);
-	if((r=mutex_lock(&d->controller.bus_lock))!=0){
+	if((r=mutex_lock_timeout(&d->controller.bus_lock,
+		GENI_SPI_HANDOFF_BUS_LOCK_TIMEOUT_MS))!=0){
 		__atomic_store_n(&d->handoff_draining,false,__ATOMIC_RELEASE);
+		dev_warn(d->dev,"GPI handoff could not drain the controller: %s",strerror(r));
 		return r;
 	}
 	if(!(r=geni_spi_gpi_recover(d)))r=geni_spi_gpi_free_buffers(d);

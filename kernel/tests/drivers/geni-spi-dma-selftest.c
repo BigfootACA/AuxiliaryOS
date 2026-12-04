@@ -6,6 +6,7 @@
 #define TAG "geni-spi-dma-test"
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/task/handoff.h>
 
 static unsigned passed,failed;
 static bool block_unmap;
@@ -119,6 +120,120 @@ static const dma_device_ops geni_handoff_dma_ops={
 	.issue_pending=geni_handoff_dma_issue,.tx_status=geni_handoff_dma_status,
 };
 
+typedef struct geni_spi_bus_holder{
+	mutex*lock;
+	completion locked,release,done;
+	int lock_result,wait_result;
+}geni_spi_bus_holder;
+
+static int geni_spi_bus_holder_task(void*context){
+	geni_spi_bus_holder*holder=context;
+	if(!(holder->lock_result=mutex_lock(holder->lock))){
+		complete(&holder->locked);
+		holder->wait_result=wait_for_completion_handoff(&holder->release);
+		mutex_unlock(holder->lock);
+	}else complete(&holder->locked);
+	complete(&holder->done);
+	return holder->lock_result;
+}
+
+typedef struct geni_spi_drain_call{
+	device_handoff_plan*plan;
+	completion done;
+	int result;
+}geni_spi_drain_call;
+
+static int geni_spi_drain_task(void*context){
+	geni_spi_drain_call*call=context;
+	call->result=device_handoff_drain(call->plan);
+	complete(&call->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void geni_spi_handoff_frozen_bus_test(
+	geni_spi*d,geni_wrapper*wrapper
+){
+	geni_spi_bus_holder holder={.lock=&d->controller.bus_lock};
+	geni_spi_drain_call call={.result=-1};
+	task*holder_task=NULL,*drain_task=NULL;
+	sched_handoff*scheduler=NULL;
+	device_handoff_plan*plan=NULL;
+	bool holder_started=false,holder_done=false;
+	bool drain_started=false,drain_done=false,scheduler_active=false;
+	int r=0,holder_code=0,drain_code=0,cleanup;
+	completion_init(&holder.locked,"geni-spi-bus-held");
+	completion_init(&holder.release,"geni-spi-bus-release");
+	completion_init(&holder.done,"geni-spi-bus-done");
+	completion_init(&call.done,"geni-spi-drain-done");
+	holder_task=task_create_kernel_ex("geni-spi-bus-holder",geni_spi_bus_holder_task,
+		&holder,TASK_PRIORITY_DEFAULT,false);
+	check(holder_task!=NULL,"create a GENI SPI bus lock holder");
+	if(!holder_task)goto out;
+	holder_started=!task_start(holder_task);
+	bool bus_held=holder_started&&!wait_for_completion_timeout(&holder.locked,1000);
+	check(bus_held,"hold the GENI SPI bus lock before freezing");
+	if(!bus_held)goto out;
+	scheduler=sched_handoff_prepare();
+	plan=device_handoff_prepare();
+	check(scheduler&&plan,"prepare the frozen bus lock handoff");
+	if(!scheduler||!plan)goto out;
+	if((r=sched_handoff_begin(scheduler,1000)))goto begin_failed;
+	scheduler_active=true;
+	if((r=sched_handoff_freeze(scheduler,1000)))goto freeze_failed;
+	check(holder_task->handoff_frozen&&mutex_is_locked(holder.lock),
+		"handoff freeze preserves the SPI bus lock owner");
+	if((r=sched_handoff_cancel(scheduler)))goto cancel_failed;
+	scheduler_active=false;
+	call.plan=plan;
+	drain_task=task_create_kernel_ex("geni-spi-drain",geni_spi_drain_task,
+		&call,TASK_PRIORITY_DEFAULT,false);
+	check(drain_task!=NULL,"create the bounded GENI SPI drain caller");
+	if(drain_task){
+		drain_started=!task_start(drain_task);
+		check(drain_started,"start the bounded GENI SPI drain caller");
+	}
+	if(drain_started){
+		drain_done=!wait_for_completion_timeout(&call.done,1000);
+		check(drain_done,"frozen SPI drain returns within the one-second test deadline");
+	}
+	if(!drain_done&&drain_started){
+		complete_all(&holder.release);
+		drain_done=!wait_for_completion_timeout(&call.done,1000);
+	}
+	goto out;
+begin_failed:
+	check(false,"begin the frozen bus lock handoff");
+	goto out;
+freeze_failed:
+	check(false,"freeze the SPI bus lock holder");
+cancel_failed:
+	check(false,"cancel the machine freeze before the bounded drain");
+out:
+	if(scheduler){
+		if(scheduler_active&&(cleanup=sched_handoff_cancel(scheduler)))
+			check(false,"roll back the frozen bus lock handoff");
+		if((cleanup=sched_handoff_destroy(scheduler)))
+			check(false,"release the frozen bus lock handoff");
+	}
+	if(holder_started){
+		complete_all(&holder.release);
+		holder_done=!wait_for_completion_timeout(&holder.done,1000);
+		int joined=task_join(holder_task,&holder_code);
+		check(holder_done&&!joined&&!holder_code&&!holder.lock_result&&!holder.wait_result,
+			"rollback resumes and releases the frozen SPI bus lock holder");
+	}else if(holder_task)task_free(holder_task);
+	if(drain_started){
+		int joined=task_join(drain_task,&drain_code);
+		check(drain_done&&!joined&&!drain_code,"join the bounded GENI SPI drain caller");
+	}else if(drain_task)task_free(drain_task);
+	check(call.result==ETIMEDOUT,"a frozen SPI bus lock holder makes handoff drain time out");
+	check(call.result==ETIMEDOUT&&!d->handoff_draining&&(d->gpi_tx||d->gpi_rx)&&
+		dma_device_has_mappings(wrapper->dev),
+		"a timed-out drain rolls back and retains DMA coverage");
+	if(plan&&(cleanup=device_handoff_destroy(plan)))
+		check(false,"destroy the frozen bus lock handoff");
+}
+
 static __attribute__((noinline)) int geni_spi_handoff_test(geni_wrapper*wrapper,device*dma_dev){
 	const driver*drv=driver_find_by_id("qcom-geni-spi");
 	if(!drv)return ENODEV;
@@ -153,6 +268,7 @@ static __attribute__((noinline)) int geni_spi_handoff_test(geni_wrapper*wrapper,
 	check(!r&&spi.gpi_tx&&spi.gpi_rx&&dma_device_has_mappings(wrapper->dev),
 		"GPI transfer leaves both payloads mapped on the wrapper");
 	if(r)goto out;
+	geni_spi_handoff_frozen_bus_test(&spi,wrapper);
 	plan=device_handoff_prepare();
 	check(plan!=NULL,"handoff accepts the wrapper with retained GPI payloads");
 	if(!plan){r=errno;goto out;}
