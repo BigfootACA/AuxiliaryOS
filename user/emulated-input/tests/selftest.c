@@ -150,6 +150,7 @@ static void test_ui(void){
 		.height=480,
 		.title="Emulated Input",
 		.fullscreen=true,
+		.no_keyboard_focus = true,
 		.ops=&window_fake_ops,
 		.ops_opaque=&window_mock,
 	};
@@ -161,6 +162,8 @@ static void test_ui(void){
 	check(aux_lv_init()==0,"LVGL initializes");
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"open the emulated input window");
+	check((window_mock.info.flags & WINDOW_CREATE_NO_KEYBOARD_FOCUS) != 0,
+		"the emulated input window ignores keyboard focus");
 	if(!window){
 		window_fake_fini(&window_mock);
 		return;
@@ -386,6 +389,15 @@ static void test_rate_limit(const char*device){
 	check(!open_session(bus,device,path,sizeof(path)),
 		"open an injection limit session");
 	if(!path[0])goto out;
+	events[0] = (emulated_input_event) { .type = EV_REL, .code = REL_X, .value = 1 };
+	errno = 0;
+	check(inject_raw(bus, path, events, 1) < 0 && errno == EINVAL,
+		"a keyboard injection session rejects non-key event types");
+	for (size_t index = 0; index < ARRAY_SIZE(events); index++) {
+		events[index] = (emulated_input_event) {
+			.type = EV_SYN, .code = SYN_REPORT, .value = 0,
+		};
+	}
 	check(inject_raw(bus,path,events,sizeof(events)/sizeof(events[0]))<0&&errno==E2BIG,
 		"one Inject carries at most 64 events");
 	for(unsigned index=0;index<8&&burst;index++)
@@ -515,6 +527,41 @@ static bool service_role_active(void){
 	return false;
 }
 
+static bool start_emulated_input_unit(void)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result result = { 0 };
+	int bus, r;
+	bool started = false;
+
+	if (!args)
+		return false;
+	bus = ipcbus_create();
+	if (bus < 0) {
+		ipcbus_value_free(args);
+		return false;
+	}
+	ipcbus_value_set(args, "name", ipcbus_value_string("emulated-input"));
+	r = ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &result);
+	started = r >= 0 && result.status >= 0 &&
+		!(result.flags & IPCBUS_MSGF_ERROR);
+	ipcbus_result_release(bus, &result);
+	ipcbus_value_free(args);
+	if (started) {
+		args = ipcbus_value_map();
+		if (args) {
+			ipcbus_value_set(args, "name",
+				ipcbus_value_string("emulated-input"));
+			(void)ipcbus_call_method(bus, "/system/esysmgr", "Stop", args,
+				&result);
+			ipcbus_result_release(bus, &result);
+			ipcbus_value_free(args);
+		}
+	}
+	ipcbus_destroy(bus);
+	return started;
+}
+
 int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--service")){
 		if(!service_role_active()){
@@ -523,6 +570,10 @@ int main(int argc,char**argv){
 		}
 	}else{
 		char*arguments[]={(char*)"emulated-input-selftest","--service",NULL};
+		if (!start_emulated_input_unit()) {
+			printf("emulated-input selftest: esysmgr Start failed\n");
+			return 1;
+		}
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"emulated-input",0,0)<0){
 			printf("emulated-input selftest: cannot request its service role: %s\n",
 				strerror(errno));

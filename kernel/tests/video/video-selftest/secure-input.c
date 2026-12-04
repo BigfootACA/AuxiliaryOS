@@ -165,9 +165,10 @@ void test_window_input_secure_tag(void){
 		.secure_input=true,
 	};
 	if((r=window_create_on_desktop(f->desktop,&config,&f->win))!=0)goto out;
+	check(f->win->secure_input,
+		"window creation stores secure input before event delivery");
 	window_client_bind_surface(f->client,f->win->id);
 	f->client->win=f->win;
-	f->client->secure_input=true;
 	if((r=window_compositor_commit(f->windowdev.compositor))!=0)goto out;
 	if((r=window_seat_set_keyboard_focus(f->windowdev.seat,f->win))!=0)goto out;
 	flags=spinlock_lock_irqsave(&f->client->event_lock);
@@ -213,6 +214,31 @@ void test_window_input_secure_tag(void){
 		!(event_flags&WINDOW_EVENT_SYNTHETIC)&&event_code==KEY_A&&
 		event_value==1,
 		"window input keeps the injected event's synthetic tag and delivers only the physical event to a secure window");
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	f->client->event_tail=f->client->event_count=0;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	r=window_seat_inject_key_to_window(f->windowdev.seat,f->win,KEY_A,true);
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	count=f->client->event_count;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	check(!r&&count==0,
+		"ManagerAction injectKey is synthetic and is dropped by a secure window");
+	{
+		input_event_data manager_input=window_secure_input_event(KEY_A,1,103,false);
+		input_id source={.bustype=BUS_VIRTUAL,.vendor=1,.product=1,.version=1};
+		flags=spinlock_lock_irqsave(&f->client->event_lock);
+		f->client->event_tail=f->client->event_count=0;
+		spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+		r=window_seat_inject_device_input(
+			f->windowdev.seat,f->win,&manager_input,
+			WINDOW_INPUT_SOURCE_GAMEPAD,&source
+		);
+		flags=spinlock_lock_irqsave(&f->client->event_lock);
+		count=f->client->event_count;
+		spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+		check(!r&&count==0,
+			"ManagerAction injectInput is synthetic and is dropped by a secure window");
+	}
 out:
 	if(r)check(false,"window secure input fixture setup");
 	window_secure_input_close(f);

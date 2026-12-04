@@ -287,6 +287,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT),
 			.ops=host->window_ops,
 			.ops_opaque=host->window_ops_opaque,
+		.no_keyboard_focus=host->no_keyboard_focus,
 		.disable_cursor=true,
 			.monitor_ui=true,
 		.start_hidden=true,

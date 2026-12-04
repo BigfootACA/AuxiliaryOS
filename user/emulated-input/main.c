@@ -63,6 +63,7 @@ int main(int argc,char**argv){
 		.domain="emulated-input",
 		.title=N_("Emulated Input"),
 		.fullscreen=true,
+		.no_keyboard_focus = true,
 		.build=emulated_input_ui_build,
 		.event=emulated_input_ui_event,
 		.back=emulated_input_back,

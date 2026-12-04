@@ -16,3 +16,4 @@ service:
   actions:
     start:
       command: /bin/emulated-input --display 0
+      user: root

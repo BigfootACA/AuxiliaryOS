@@ -711,7 +711,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		};
 		input=(input_event_data){
 			.timestamp_ms=timestamp,.sequence=sequence,.type=(uint16_t)type,
-			.code=(uint16_t)code,.value=(int32_t)input_value,
+			.code=(uint16_t)code,.value=(int32_t)input_value,.synthetic=true,
 		};
 		return window_seat_inject_device_input(
 			target->device->seat,target->win,&input,source_kind,&source_id

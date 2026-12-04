@@ -62,6 +62,8 @@ struct aux_lv_app_host{
 	/* Optional window transport override; NULL uses the normal IPC transport. */
 	const gui_window_client_ops*window_ops;
 	void*window_ops_opaque;
+	/* A touch-only fullscreen surface must not take keyboard focus. */
+	bool no_keyboard_focus;
 	/* Makes the widgets on screen; LVGL draws them and runs their input and timers. */
 	aux_lv_app_build_fn build;
 	aux_lv_app_event_fn event;

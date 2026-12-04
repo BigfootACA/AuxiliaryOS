@@ -984,6 +984,10 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 			r=EINVAL;
 			break;
 		}
+		if (type != EV_KEY && type != EV_SYN) {
+			r = EINVAL;
+			break;
+		}
 		if((r=input_inject_event_owned(dev,&session->handler,session,
 			(unsigned)type,(unsigned)code,(int)value)))break;
 		if(type==EV_KEY&&(value==0||value==1)&&

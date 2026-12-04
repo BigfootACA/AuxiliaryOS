@@ -599,6 +599,7 @@ int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed){
 		.type=EV_KEY,
 		.code=(uint16_t)keycode,
 		.value=pressed?1:0,
+		.synthetic=true,
 	};
 	window_seat_event event;
 	uintn_t flags;
@@ -637,8 +638,10 @@ int window_seat_inject_device_input(
 	else if(!window_valid_locked(target,compositor))r=ENOENT;
 	else if(!seat->keyboard_focus_valid||seat->keyboard_focus_id!=target->id)r=EACCES;
 	else if((r=window_seat_window_info_locked(seat,target->id,&target_info))==0){
+		input_event_data injected=*input;
+		injected.synthetic=true;
 		event=window_seat_event_create(
-			seat,WINDOW_SEAT_EVENT_DEVICE_INPUT,NULL,input
+			seat,WINDOW_SEAT_EVENT_DEVICE_INPUT,NULL,&injected
 		);
 		event.input.synthetic=true;
 		event.source_id=*source_id;

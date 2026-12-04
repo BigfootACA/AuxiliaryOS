@@ -520,7 +520,7 @@ void test_window_seat_routing(void){
 		window_seat_test_input(seat,keyboard,routed,EV_KEY,KEY_A,0)==0&&
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
 		routed->events[0].target.config.id==602,
-		"keyboard events remain routed to the application while the no-focus window has a pointer grab"
+		"a key tap on the no-keyboard-focus emulated-input window reaches the target application"
 	);
 	window_seat_test_reset(routed);
 	check(
