@@ -7498,7 +7498,6 @@ static int shell_open(shell_state*state){
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.role=shell_ime_window_role_allowed()?WINDOW_ROLE_SHELL:WINDOW_ROLE_NONE,
 		.title="Desktop Shell",
-		.role=WINDOW_ROLE_SHELL,
 		.fullscreen=shell_is_handheld(state),
 		.disable_keypad=!shell_is_handheld(state),
 		.disable_cursor=shell_is_handheld(state),
