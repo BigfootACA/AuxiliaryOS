@@ -660,6 +660,19 @@ int gh_host_test_install(gh_host*host){
 	return result;
 }
 
+int gh_host_test_remove(gh_host*host){
+	if(!host)return EINVAL;
+	int result=mutex_lock(&primary_lock);
+	if(result)return result;
+	if(test_host!=host)result=ENOENT;
+	else{
+		test_host=NULL;
+		__atomic_sub_fetch(&host->refs,1,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&primary_lock);
+	return result;
+}
+
 static int validate_endpoint(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data||!data->endpoint.tx_cap||!data->endpoint.rx_cap||

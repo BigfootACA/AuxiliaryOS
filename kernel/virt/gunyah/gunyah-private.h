@@ -283,6 +283,7 @@ extern int gh_hyp_decode(gh_hyp*hyp,uint64_t api,const uint64_t features[3],bool
 extern gh_host*gh_host_get(virt_engine_kind kind);
 extern void gh_host_put(gh_host*host);
 extern int gh_host_test_install(gh_host*host);
+extern int gh_host_test_remove(gh_host*host);
 extern int gh_vm_create_host(gh_host*host,unsigned ipa_bits,void**backend);
 extern size_t gh_vm_owned_memory(void*backend);
 extern const virt_engine_ops gh_engine_ops;

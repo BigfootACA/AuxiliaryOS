@@ -648,7 +648,7 @@ static void failures(void){
 		model*m=new_model(fault);
 		if(!check(!!m,"allocate independent fault model"))return;
 		void*vm=NULL,*cpu=NULL;
-		size_t bytes=(fault==FAULT_ASSIGN_N||fault==FAULT_ASSIGN_ROLLBACK)?
+		size_t bytes=(fault==FAULT_ASSIGN_N||fault==FAULT_ASSIGN_ROLLBACK||fault==FAULT_RESTORE)?
 			2*1024*1024+4096:FAULT_BYTES;
 		int result=prepare(m,&vm,&cpu,true,bytes);
 		if(fault==FAULT_ASSIGN_N){
@@ -1171,6 +1171,7 @@ static void teardown_quarantine(void){
 	result=vm?virt_vm_alloc_memory(vm,FAULT_BYTES):ENOMEM;
 	if(!check(!result,"create a core VM for close-after-failed-teardown")){
 		if(vm)virt_vm_unref(vm);
+		if(!model_requested)gh_host_test_remove(&m->host);
 		return;
 	}
 	virt_vm_unref(vm);
@@ -1189,7 +1190,7 @@ static void teardown_quarantine(void){
 		spinlock_unlock_irqrestore(&m->queue_lock,flags);
 		m->dtb_offset=AUX_VIRT_TINY_DTB_OFFSET;m->dtb_size=AUX_VIRT_TINY_DTB_SIZE;
 		log_debug("QEMU Gunyah logic model enabled; no hypervisor guest executes");
-	}
+	}else check(!gh_host_test_remove(&m->host),"remove the temporary host after quarantine coverage");
 }
 
 static int selftest(void){
