@@ -20,6 +20,9 @@ initramfs-deps := $(initramfs-icons) \
 		$(wildcard $(TOPDIR)/user/*/*.desktop)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 initramfs-deps += $(kifs-userspace-deps)
+ifeq ($(TEST_FIXTURES),1)
+initramfs-deps += $(O)/kernel/tests/task/smbios-external.dtb
+endif
 ifneq ($(strip $(ADB_KEYS)),)
 initramfs-adb-keys-deps := $(ADB_KEYS) $(TOPDIR)/utils/validate-adb-keys.py
 endif
@@ -198,6 +201,9 @@ endif
 ifneq ($(strip $(ADB_KEYS)),)
 	@mkdir -m 0700 -p "$(INITRAMFS_DIR)/etc/adb"
 	@install -m 0600 "$(ADB_KEYS)" "$(INITRAMFS_DIR)/etc/adb/adb_keys"
+endif
+ifeq ($(TEST_FIXTURES),1)
+	@cp $(O)/kernel/tests/task/smbios-external.dtb $(INITRAMFS_DIR)/smbios-test.dtb
 endif
 ifeq ($(CONFIG_KIFS_BUILTIN),y)
 else
