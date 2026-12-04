@@ -4039,13 +4039,6 @@ static bool wm_target_matches(
 		((window->flags&WINDOW_STATE_FOCUSED)||state->ime_focus_active);
 }
 
-bool wm_ime_show_allowed(
-	const gui_window_manager_window*window,int32_t caller_pid
-){
-	return window&&caller_pid>0&&window->owner_pid==caller_pid&&
-		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_FOCUSED);
-}
-
 static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birth){
 	uint32_t restore=0;
 	uint64_t restore_birth=0;

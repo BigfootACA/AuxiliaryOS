@@ -237,15 +237,6 @@ static void test_send_key_authorization(void){
 		"the active IME owner cannot target a different window ID");
 	check(!wm_send_key_allowed(&state,&target,0),
 		"a missing caller identity cannot use the IME broker role");
-	check(wm_ime_show_allowed(&target,1234)&&
-		!wm_ime_show_allowed(&target,4321),
-		"ImeShow accepts only a caller-owned focused target");
-	{
-		gui_window_manager_window stale=target;
-		stale.flags=WINDOW_STATE_VISIBLE;
-		check(!wm_ime_show_allowed(&stale,1234),
-			"ImeShow rejects a target that is no longer focused");
-	}
 	{
 		gui_window_manager_window forged=target;
 		strcpy(forged.title,"System IME");
