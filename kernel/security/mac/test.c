@@ -292,7 +292,8 @@ static bool snapshot_capability_test(struct mac_cred *cred,uint32_t denied)
 {
 	unsigned actions=0;
 	ipcbus_kmethod *method=NULL;
-	int error=ipcbus_kmethod_create("/kernel/mac-test","Capability",capability_fixture,&actions,&method);
+	int error=ipcbus_kmethod_create_group("/kernel/mac-test","Capability",0,0,0700,
+		capability_fixture,&actions,&method);
 	if(!expect(!error,"create capability fixture"))return false;
 
 	uint32_t saved=cred->sid;

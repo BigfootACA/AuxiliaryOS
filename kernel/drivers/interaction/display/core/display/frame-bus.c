@@ -561,7 +561,7 @@ static int frame_bus_add(device*dev){
 	METHOD(watch,"Watch",frame_bus_state);
 	METHOD(request,"RequestFrame",frame_bus_request);
 	METHOD(cancel,"CancelFrame",frame_bus_cancel);
-	if(!r)r=ipcbus_kmethod_create_mode(output->path,"RequestRate",0,0700,
+	if(!r)r=ipcbus_kmethod_create_group(output->path,"RequestRate",0,0,0700,
 		frame_bus_rate,output,&output->rate);
 #undef METHOD
 #define PRESENT(_name) do{if(!r)r=frame_present_add(output,_name);}while(0)
