@@ -67,6 +67,10 @@ void sched_account_busy(sched_cpu*sc,uint64_t now,bool busy){
 	__atomic_add_fetch(&sc->busy_seq,1,__ATOMIC_RELEASE);
 }
 
+bool sched_cpu_is_busy(size_t index){
+	return index<SCHED_MAX_CPUS&&__atomic_load_n(&sched_cpus[index].busy,__ATOMIC_ACQUIRE);
+}
+
 bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy){
 	sched_cpu*sc;
 	uint64_t at,total,time;

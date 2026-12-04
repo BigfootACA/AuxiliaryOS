@@ -5,6 +5,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
@@ -12,6 +13,7 @@
 
 static char default_governor[24]="schedutil";
 static unsigned next_id;
+static void sugov_update_idle_state(cpufreq_domain*d);
 
 REGISTER_EARLY_CMDLINE(cpufreq_governor){
 	.key="cpufreq.default_governor=",
@@ -28,13 +30,14 @@ static dvfs_status status(cpufreq_domain*d){
 void cpufreq_policy_publish(cpufreq_domain*d){
 	uint64_t actual;
 	if(!d->policy_live)return;
+	sugov_update_idle_state(d);
 	if(d->ops->read_rate&&!d->ops->read_rate(d,&actual)&&actual&&actual<=INT64_MAX)
 		d->policy.cur=actual;
 	dvfs_status s=status(d);
 	(void)dvfs_interface_update(&d->bus,&s);
 }
 
-static int target(cpufreq_policy*p,uint64_t freq){
+static size_t target_opp(cpufreq_policy*p,uint64_t freq){
 	cpufreq_domain*d=p->domain;
 	size_t best=SIZE_MAX;
 	freq=MAX(p->min,MIN(freq,p->max));
@@ -45,7 +48,12 @@ static int target(cpufreq_policy*p,uint64_t freq){
 		best=i;
 		if(hz>=freq)break;
 	}
-	return best==SIZE_MAX?ERANGE:cpufreq_set_opp_locked(d,best);
+	return best;
+}
+
+static int target(cpufreq_policy*p,uint64_t freq){
+	size_t index=target_opp(p,freq);
+	return index==SIZE_MAX?ERANGE:cpufreq_set_opp_locked(p->domain,index);
 }
 
 int cpufreq_policy_recompute(cpufreq_domain*d){
@@ -72,11 +80,7 @@ int cpufreq_policy_recompute(cpufreq_domain*d){
 
 static int performance(cpufreq_policy*p){return target(p,p->max);}
 static int powersave(cpufreq_policy*p){return target(p,p->min);}
-static void stop(cpufreq_policy*p){
-	__atomic_store_n(&p->domain->policy_schedutil,false,__ATOMIC_RELEASE);
-	if(cancel_delayed_work(&p->domain->policy_work))
-		__atomic_store_n(&p->domain->policy_pending,false,__ATOMIC_RELEASE);
-}
+static void stop(cpufreq_policy*p){(void)p;}
 
 unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
 	if(s->valid&&now>s->time&&busy>=s->busy){
@@ -91,12 +95,16 @@ unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
 	return s->util;
 }
 
-static int sugov_limits(cpufreq_policy*p){
+static uint64_t sugov_frequency(cpufreq_policy*p){
 	unsigned util=0;
 	for(size_t i=0;i<p->domain->cpu_count;i++)
 		util=MAX(util,p->domain->samples[i].util);
 	/* Busy-time utilisation needs current frequency plus headroom to ramp. */
-	return target(p,dvfs_scale(p->cur+p->cur/4,util,1024));
+	return dvfs_scale(p->cur+p->cur/4,util,1024);
+}
+
+static int sugov_limits(cpufreq_policy*p){
+	return target(p,sugov_frequency(p));
 }
 
 int sugov_update_shared(cpufreq_policy*p,uint64_t now){
@@ -116,8 +124,7 @@ static int sugov_start(cpufreq_policy*p){
 			sugov_update_single(&d->samples[i],now,busy);
 	}
 	p->last_update=timer_read_milliseconds();
-	__atomic_store_n(&d->policy_queued,p->last_update,__ATOMIC_RELAXED);
-	__atomic_store_n(&d->policy_schedutil,true,__ATOMIC_RELEASE);
+	d->policy_sampled=p->last_update;
 	return target(p,p->cur);
 }
 
@@ -133,40 +140,108 @@ static const cpufreq_governor*find_governor(const char*name){
 	return NULL;
 }
 
+static size_t sugov_floor(cpufreq_policy*p){
+	return cpufreq_effective_opp(p->domain,target_opp(p,p->min));
+}
+
+static void sugov_update_idle_state(cpufreq_domain*d){
+	bool needed=d->policy.governor->update&&d->ops->fast_switch&&!d->icc_count&&
+		d->current_opp>sugov_floor(&d->policy);
+	__atomic_store_n(&d->policy_idle_needed,needed,__ATOMIC_RELEASE);
+}
+
+static bool sugov_domain_idle(cpufreq_domain*d,const cpu*except){
+	for(size_t i=0;i<d->cpu_count;i++)
+		if(d->cpus[i]!=except&&sched_cpu_is_busy(d->cpus[i]->index))return false;
+	return true;
+}
+
+static bool sugov_fast_switch(cpufreq_domain*d,size_t requested,size_t effective,uint64_t now){
+	const cpufreq_opp*opp=&d->opps[effective];
+	if(d->ops->fast_switch(d,opp->driver_index))return false;
+	d->current_driver_index=opp->driver_index;
+	d->current_opp=effective;
+	d->requested_opp=requested;
+	d->policy.cur=opp->frequency_hz;
+	d->policy.last_update=now;
+	sugov_update_idle_state(d);
+	return true;
+}
+
+static void sugov_apply_idle(cpufreq_domain*d){
+	cpufreq_policy*p=&d->policy;
+	size_t requested=target_opp(p,p->min),floor=cpufreq_effective_opp(d,requested);
+	if(floor!=SIZE_MAX&&d->current_opp>floor&&
+		sugov_fast_switch(d,requested,floor,timer_read_milliseconds())){
+		for(size_t i=0;i<d->cpu_count;i++)d->samples[i]=(sugov_cpu){0};
+	}
+}
+
 static void policy_work(work_struct*w){
 	cpufreq_domain*d=container_of(to_delayed_work(w),cpufreq_domain,policy_work);
 	cpufreq_policy*p=&d->policy;
-	__atomic_store_n(&d->policy_task,task_current(),__ATOMIC_RELEASE);
 	mutex_lock_uninterruptible(&d->lock);
+	bool idle=__atomic_exchange_n(&d->policy_idle_requested,false,__ATOMIC_ACQ_REL);
 	if(d->policy_live&&p->governor->update){
-		for(size_t i=0;i<d->cpu_count;i++){
-			uint64_t now,busy;
-			if(sched_cpu_busy_time(d->cpus[i]->index,&now,&busy))
-				sugov_update_single(&d->samples[i],now,busy);
-			else d->samples[i]=(sugov_cpu){0};
-		}
-		(void)p->governor->update(p,timer_read_milliseconds());
+		if(!d->ops->fast_switch||d->icc_count)
+			(void)p->governor->update(p,timer_read_milliseconds());
+		/* This worker can itself be running on a CPU that was idle. */
+		else if(idle&&sugov_domain_idle(d,cpu_get_current()))
+			sugov_apply_idle(d);
 		cpufreq_policy_publish(d);
 	}
+	d->policy_pending=false;
 	mutex_unlock(&d->lock);
-	__atomic_store_n(&d->policy_task,NULL,__ATOMIC_RELEASE);
-	__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
+}
+
+static void sugov_sample(cpufreq_domain*d,uint64_t now){
+	cpufreq_policy*p=&d->policy;
+	size_t requested,effective;
+	if(!p->governor->update||d->policy_pending||
+		__atomic_load_n(&d->policy_idle_requested,__ATOMIC_ACQUIRE)||
+		now<d->policy_sampled||now<p->last_update||
+		now-d->policy_sampled<p->rate_limit_ms||
+		now-p->last_update<p->rate_limit_ms)return;
+	d->policy_sampled=now;
+	for(size_t i=0;i<d->cpu_count;i++){
+		uint64_t time,busy;
+		if(sched_cpu_busy_time(d->cpus[i]->index,&time,&busy))
+			sugov_update_single(&d->samples[i],time,busy);
+	}
+	requested=target_opp(p,sugov_frequency(p));
+	effective=cpufreq_effective_opp(d,requested);
+	if(effective==SIZE_MAX)return;
+	if(effective==d->current_opp){
+		d->requested_opp=requested;
+		return;
+	}
+	if(d->ops->fast_switch&&!d->icc_count&&
+		!sugov_fast_switch(d,requested,effective,now))return;
+	/* Publishing a transition to IPCBUS requires task context. */
+	d->policy_pending=true;
+	(void)schedule_delayed_work(&d->policy_work,0);
 }
 
 void cpufreq_sched_update(cpu*processor){
 	cpufreq_domain*d=cpufreq_domain_acquire_cpu(processor);
-	uint64_t now=timer_read_milliseconds(),last;
-	bool expected=false;
+	uintn_t flags;
 	if(!d)return;
-	last=__atomic_load_n(&d->policy_queued,__ATOMIC_RELAXED);
-	if(__atomic_load_n(&d->policy_schedutil,__ATOMIC_ACQUIRE)&&
-		task_current()!=__atomic_load_n(&d->policy_task,__ATOMIC_ACQUIRE)&&
-		now>=last&&now-last>=d->policy.rate_limit_ms&&
-		__atomic_compare_exchange_n(&d->policy_pending,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
-		__atomic_store_n(&d->policy_queued,now,__ATOMIC_RELAXED);
-		if(!schedule_delayed_work(&d->policy_work,0))
-			__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
+	flags=irq_save();
+	if(!mutex_trylock(&d->lock)){
+		if(d->policy_live)sugov_sample(d,timer_read_milliseconds());
+		mutex_unlock(&d->lock);
 	}
+	cpufreq_domain_release_cpu(d);
+	irq_restore(flags);
+}
+
+void cpufreq_sched_idle(cpu*processor){
+	cpufreq_domain*d=cpufreq_domain_acquire_cpu(processor);
+	if(!d)return;
+	if(__atomic_load_n(&d->policy_idle_needed,__ATOMIC_ACQUIRE)&&
+		sugov_domain_idle(d,NULL)&&
+		!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
+		(void)schedule_delayed_work(&d->policy_work,0);
 	cpufreq_domain_release_cpu(d);
 }
 
@@ -386,11 +461,9 @@ int cpufreq_policy_exit(cpufreq_domain*d){
 	int r,error=0;
 	mutex_lock_uninterruptible(&d->lock);
 	__atomic_store_n(&d->policy_live,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&d->policy_schedutil,false,__ATOMIC_RELEASE);
 	mutex_unlock(&d->lock);
 	cpufreq_domain_sync_cpu(d);
 	cancel_delayed_work_sync(&d->policy_work);
-	__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
 	for(size_t i=d->cpu_count;d->cooling&&i>0;i--)
 		if(d->cooling[i-1].cooling.registered&&
 			(r=thermal_cooling_device_unregister(&d->cooling[i-1].cooling))!=0&&!error)error=r;

@@ -82,6 +82,7 @@ static int qcom_cpufreq_read_rate(cpufreq_domain*frequency,uint64_t*rate_hz){
 const cpufreq_domain_ops qcom_cpufreq_domain_ops={
 	.get_driver_index=qcom_cpufreq_get_driver_index,
 	.set_driver_index=qcom_cpufreq_set_driver_index,
+	.fast_switch=qcom_cpufreq_set_driver_index,
 	.read_rate=qcom_cpufreq_read_rate,
 };
 

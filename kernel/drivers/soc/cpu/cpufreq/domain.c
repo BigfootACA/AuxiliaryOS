@@ -117,21 +117,25 @@ fail:
 	return r;
 }
 
-int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t target){
-	const cpufreq_opp*opp,*old_opp;
-	unsigned old_driver;
-	size_t old;
-	bool scale_up;
-	int r,rollback;
-	if(unlikely(target>=domain->opp_count||domain->firmware_limit>=domain->opp_count))return ERANGE;
-	size_t requested=target;
+size_t cpufreq_effective_opp(cpufreq_domain*domain,size_t target){
+	if(unlikely(target>=domain->opp_count||domain->firmware_limit>=domain->opp_count))return SIZE_MAX;
 	target=MIN(target,MIN(domain->hw_limit,domain->firmware_limit));
 	if(domain->cooling)for(size_t i=0;i<domain->cpu_count;i++)
 		target=MIN(target,domain->opp_count-1-domain->cooling[i].state);
 	while(domain->opps[target].boost&&!domain->boost_enabled){
-		if(!target)return ERANGE;
+		if(!target)return SIZE_MAX;
 		target--;
 	}
+	return target;
+}
+
+int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t requested){
+	const cpufreq_opp*opp,*old_opp;
+	unsigned old_driver;
+	size_t old,target=cpufreq_effective_opp(domain,requested);
+	bool scale_up;
+	int r,rollback;
+	if(target==SIZE_MAX)return ERANGE;
 	opp=&domain->opps[target];
 	if((r=domain->ops->get_driver_index(domain,&old_driver))!=0)return r;
 	old=cpufreq_driver_opp(domain,old_driver);

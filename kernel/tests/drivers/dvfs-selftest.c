@@ -6,6 +6,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
+#include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/devfreq.h>
@@ -286,11 +287,21 @@ static void cpu_tests(void){
 	log_debug("schedutil idle: %u firmware reads in 100 ms",test.gets-gets);
 	check(!delayed_work_pending(&d->policy_work)&&test.gets==gets,
 		"idle CPU domain has no periodically armed governor work");
-	uint64_t queued=d->policy_queued;
 	cpufreq_sched_update(test.members[0]);
 	flush_delayed_work(&d->policy_work);
-	check(d->policy_queued>queued&&!delayed_work_pending(&d->policy_work),
-		"a busy scheduler update restarts one rate-limited governor job");
+	check(test.gets==gets,
+		"scheduler updates at the floor with zero utilization do not queue work");
+	size_t index=test.members[0]->index;
+	test.members[0]->index=cpu_get_current()->index;
+	for(unsigned i=0;i<8&&test.index==0;i++){
+		uint64_t start=timer_read_milliseconds();
+		while(timer_read_milliseconds()-start<25)cpu_relax();
+		cpufreq_sched_update(test.members[0]);
+		flush_delayed_work(&d->policy_work);
+	}
+	test.members[0]->index=index;
+	check(test.index!=0,"busy scheduler updates raise the CPU frequency");
+	check(!cpufreq_domain_set_opp(d,0),"restore the floor after scheduler updates");
 	cancel_delayed_work_sync(&d->policy_work);
 	mutex_lock_uninterruptible(&d->lock);
 	d->samples[0]=(sugov_cpu){0};d->samples[1]=(sugov_cpu){.util=512};
@@ -919,6 +930,55 @@ static void firmware_limit_tests(void){
 	if(domain)(void)cpufreq_domain_unregister(domain);
 }
 
+static unsigned fast_index;
+
+static int fast_get(cpufreq_domain*d,unsigned*index){
+	(void)d;
+	*index=__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE);
+	return 0;
+}
+
+static int fast_set(cpufreq_domain*d,unsigned index){
+	(void)d;
+	__atomic_store_n(&fast_index,index,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void fast_idle_test(void){
+	static const cpufreq_domain_ops ops={
+		.get_driver_index=fast_get,.set_driver_index=fast_set,.fast_switch=fast_set,
+	};
+	static const cpufreq_opp table[]={
+		{.frequency_hz=LOW,.driver_index=0},
+		{.frequency_hz=MID,.driver_index=1},
+	};
+	task*self=task_current();
+	cpu*processor=cpu_get_current();
+	cpumask_t saved,mask;
+	cpufreq_domain*domain;
+	cpufreq_domain_config config={
+		.name="fast-idle-test",.dev=&test.dev,.cpus=&processor,.cpu_count=1,
+		.opps=table,.opp_count=ARRAY_SIZE(table),.ops=&ops,
+	};
+	cpumask_zero(&mask);
+	cpumask_set(&mask,processor->index);
+	if(!check(!sched_task_get_affinity(self,&saved)&&!sched_task_set_affinity(self,&mask),
+		"pin fast-switch load to its policy CPU"))return;
+	domain=cpufreq_domain_register(&config);
+	if(check(domain!=NULL,"register fast-switch domain on a scheduler CPU")){
+		uint64_t start=timer_read_milliseconds();
+		while(!__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()-start<250)cpu_relax();
+		check(__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)==1,
+			"busy scheduler CPU raises the fast-switch frequency");
+		task_msleep(80);
+		check(!__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE),
+			"fast-switch domain returns to its floor after its CPU goes idle");
+		check(!cpufreq_domain_unregister(domain),"unregister the fast-switch domain");
+	}
+	(void)sched_task_set_affinity(self,&saved);
+}
+
 static int dvfs_selftest(void){
 	char cpu_path[64],df_path[64];
 	unsigned id=0;
@@ -938,6 +998,7 @@ static int dvfs_selftest(void){
 	check(ipcbus_kproperty_get(cpu_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT&&
 		ipcbus_kproperty_get(df_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT,"unregister removes IPCBUS properties");
 	task_msleep(40);
+	fast_idle_test();
 	init_failure_tests(id+1);
 	boost_tests();
 	firmware_limit_tests();

@@ -17,6 +17,7 @@ typedef struct cpufreq_policy cpufreq_policy;
 typedef struct cpufreq_governor cpufreq_governor;
 typedef struct thermal_cooling_device thermal_cooling_device;
 extern void cpufreq_sched_update(cpu*processor);
+extern void cpufreq_sched_idle(cpu*processor);
 
 struct cpufreq_governor{
 	const char*name;
@@ -59,6 +60,8 @@ struct cpufreq_opp_parse_config{
 struct cpufreq_domain_ops{
 	int(*get_driver_index)(cpufreq_domain*domain,unsigned*index);
 	int(*set_driver_index)(cpufreq_domain*domain,unsigned index);
+	/* Optional scheduler-context transition for domains without ICC votes. */
+	int(*fast_switch)(cpufreq_domain*domain,unsigned index);
 	/* Optional actual rate, for hardware throttling independent of the vote. */
 	int(*read_rate)(cpufreq_domain*domain,uint64_t*rate_hz);
 };

@@ -38,7 +38,7 @@ void mutex_init(mutex*m,const char*name){
 int mutex_trylock(mutex*m){
 	int ret=EBUSY;
 	if(unlikely(!m))return EINVAL;
-	spinlock_lock(&m->lock);
+	if(spinlock_trylock(&m->lock))return EBUSY;
 	if(!m->held){
 		m->held=true;
 #ifdef CONFIG_DEBUG_MUTEX
