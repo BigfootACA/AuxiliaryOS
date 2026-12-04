@@ -137,7 +137,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 efi-configaccess bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
@@ -972,7 +972,7 @@ run_case(){
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
-	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru)extra="-initrd $DRIVER_INITRAMFS";;esac
+	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru|efi-configaccess)extra="-initrd $DRIVER_INITRAMFS";;esac
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
@@ -1621,7 +1621,8 @@ if group_selected driver;then
 fi
 if group_selected driver||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||
-	group_selected efi-el1||group_selected efi-storage-passthru;then
+	group_selected efi-el1||group_selected efi-storage-passthru||
+	group_selected efi-configaccess;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -3133,6 +3134,20 @@ if group_selected efi-storage-passthru;then
 	expect_in "efi-storage-passthru" "$LOGDIR/efi-storage-passthru.log" \
 		'EFI storage pass-through probe passed' \
 		"whole-disk protocols pass INQUIRY and Identify on partitioned media"
+fi
+
+if group_selected efi-configaccess;then
+	run_case "efi-configaccess" 1 no \
+		"loglevel=6 driver_selftest=efi-configaccess kernel_only_test"
+	expect_in "efi-configaccess" "$LOGDIR/efi-configaccess.log" \
+		'testing ConfigAccess request n' \
+		"NameValue routing mode runs through the production ConfigAccess path"
+	expect_in "efi-configaccess" "$LOGDIR/efi-configaccess.log" \
+		'testing ConfigAccess request f' \
+		"failed first-stage NameValue routing runs through the production path"
+	expect_in "efi-configaccess" "$LOGDIR/efi-configaccess.log" \
+		'EFI ConfigAccess self test done: [1-9][0-9]* passed, 0 failed' \
+		"all ConfigAccess modes, including NameValue routing, pass"
 fi
 
 # Without an initrd, which is a different root filesystem entirely. One and

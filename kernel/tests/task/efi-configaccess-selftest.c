@@ -296,7 +296,7 @@ static void native(const char*mode){
 					(void)efi_hii_browser_key(browser,&cancel);
 				}
 				if(timer)(void)efi_event_close(domain,timer);
-				}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||
+			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||
 					mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||
 					mode[0]=='H'||mode[0]=='I')){
 				if(mode[0]=='A'){

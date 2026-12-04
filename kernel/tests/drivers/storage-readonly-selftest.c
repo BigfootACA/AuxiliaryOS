@@ -233,7 +233,9 @@ static int storage_readonly_selftest(void){
 		if(cdb[0]==0x88)cdb[9]=9,cdb[13]=2;
 		unsigned direction=cases[i].bytes?SCSI_DATA_FROM_DEVICE:SCSI_DATA_NONE;
 		check(!scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks),"exact discovery and read CDB shape");
-		check(scsi_readonly_validate(cdb,cases[i].size,SCSI_DATA_TO_DEVICE,cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,"a read CDB cannot forge an output direction");
+		check(scsi_readonly_validate(cdb,cases[i].size,SCSI_DATA_TO_DEVICE,
+			cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,
+			"a read CDB cannot forge an output direction");
 		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes+1,4096,&lba,&blocks)==ENOTSUP,"allocation mismatch refused");
 		cdb[cases[i].size-1]=1;
 		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,"CDB control bytes refused");
