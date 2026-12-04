@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include "../../notification/protocol.h"
@@ -203,6 +204,9 @@ static pid_t start(const char *path,const char *applet)
 	pid_t pid=fork();
 	if(!pid){
 		char *args[]={(char *)path,(char *)applet,"--mode","mobile",NULL};
+		if(applet&&!strcmp(applet,"desktop-shell")&&
+			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"desktop-session",0,0)<0)
+			_exit(127);
 		if(applet)execv(path,args);
 		else{
 			args[1]=NULL;
