@@ -157,6 +157,7 @@ __attribute__((weak)) bool wm_handheld_pause_recovery_keep(
 }
 
 static void check(bool condition,const char*message){
+	printf("CHECK: %s\\n",message);
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
