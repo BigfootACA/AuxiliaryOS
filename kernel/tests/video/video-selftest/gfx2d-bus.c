@@ -352,6 +352,7 @@ fence_setup:
 	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
 	check(registry_reserved,"fence fixture publishes a routable window output");
 	if(registry_reserved){
+		t->fence_display.data=&t->display_state;
 		t->dev.display=display,t->dev.seat=(window_seat*)(uintptr_t)1;
 		t->dev.index=registry_index;
 		if(!window_device_registry_publish(&t->dev))registry_published=true;
