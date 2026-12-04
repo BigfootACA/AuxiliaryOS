@@ -3,5 +3,6 @@ Type=Application
 Name=Settings
 Name[zh_CN]=配置
 Name[zh_TW]=設定
-Exec=/kifs/bin/settings
+Exec=/bin/settings
 Icon=settings
+X-AuxiliaryOS-Capabilities=net_admin
