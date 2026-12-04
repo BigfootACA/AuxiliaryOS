@@ -140,6 +140,7 @@ extern mm_pinned_region*efi_arm64_patch_shadow(efi_arm64_cpu_state*state,uintn_t
  * identity mapping of its original page; prot receives the original access. */
 extern bool efi_arm64_patch_identity_locked(efi_arm64_cpu_state*state,const vm_area*area,uint32_t*prot);
 extern void efi_arm64_patch_release_locked(efi_arm64_cpu_state*state);
+extern void efi_arm64_patch_flush_locked(efi_arm64_cpu_state*state);
 /* domain->lock is held: reverts the patched pages handed out again. */
 extern void efi_arm64_patch_reused_locked(efi_arm64_cpu_state*state,uintn_t physical,size_t pages);
 extern void efi_arm64_serial_release_locked(efi_arm64_cpu_state*state);

@@ -265,6 +265,9 @@ int efi_arm64_cpu_write_level_frame(
 	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->warning_owner->mmu_warned;
 	if(warn)state->warning_owner->mmu_warned=true;
 	uint64_t id=domain->id;
+	bool mmu_was_enabled=!!(
+		state->translation.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M
+	);
 	/* The firmware PFR0 view advertises AArch64-only EL0. These reserved
 	 * fields read as one and ignore attempts to clear them before EBS too. */
 	if(reg==ARM64_STAGE1_SCTLR&&level==ARM64_STAGE1_EL1)value|=ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1;
@@ -284,6 +287,11 @@ int efi_arm64_cpu_write_level_frame(
 			state->translation=candidate;
 			state->native_active=native_regime(state);
 			spinlock_unlock_irqrestore(&state->translation_lock,flags);
+			/* Physical stores bypass shadows, so none may survive a regime change. */
+			if(mmu_was_enabled!=!!(
+				candidate.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M
+			))
+				efi_arm64_patch_flush_locked(state);
 		}
 	}
 	/* The shared model drives EL0 shadows or the isolated EL1 bank; only

@@ -104,6 +104,13 @@ static void revert_page(efi_arm64_cpu_state*state,efi_arm64_patch_page*entry){
 	entry->shadow=entry->original=NULL;
 }
 
+void efi_arm64_patch_flush_locked(efi_arm64_cpu_state*state){
+	for(unsigned i=0;state->patch_pages&&i<state->patch_page_count;i++){
+		efi_arm64_patch_page*entry=&state->patch_pages[i];
+		if(entry->active)revert_page(state,entry);
+	}
+}
+
 static efi_arm64_patch_page*shadow_page(efi_arm64_cpu_state*state,uint64_t page){
 	efi_arm64_patch_page*entry=find_page(state,page);
 	if(entry)return entry;
