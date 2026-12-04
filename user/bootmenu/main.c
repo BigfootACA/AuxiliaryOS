@@ -106,7 +106,7 @@ int main(int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
-	bootmenu_ui ui={
+	static bootmenu_ui ui = {
 		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
 		.default_id=BOOTMENU_ID_AUXILIARYOS,
 		.entries_watch=-1,
