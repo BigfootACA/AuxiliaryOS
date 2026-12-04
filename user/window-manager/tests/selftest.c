@@ -3395,6 +3395,8 @@ int main(int argc,char**argv){
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
 	test_window_reference_lifetime();
+	test_resize_preview_deferred_present();
+	test_resize_preview_present_path();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

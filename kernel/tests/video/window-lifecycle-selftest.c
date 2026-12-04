@@ -29,7 +29,6 @@ typedef struct window_lifecycle_fixture{
 	display_mode mode;
 	device dev;
 	window_device windowdev;
-<<<<<<< HEAD
 	area flushed;
 	fdt32_t of_storage[256];
 	fdt of_tree;
