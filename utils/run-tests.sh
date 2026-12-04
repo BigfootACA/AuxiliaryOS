@@ -237,7 +237,8 @@ case_groups(){
 		irq)printf '%s\n' all-smp1 all-smp4;;
 		irq-smp1)printf '%s\n' irq all-smp1;;
 		irq-smp4)printf '%s\n' irq all-smp4;;
-		bare-smp1|bare-smp4)printf '%s\n' bare;;
+		bare|bare-smp1|bare-smp4)printf '%s\n' bare;;
+		gesture2)printf '%s\n' gesture2;;
 		of-api-*)printf '%s\n' of-api;;
 		bluetooth-backend)printf '%s\n' bluetooth;;
 		*)
@@ -308,11 +309,9 @@ case_dependencies(){
 		all-smp1)printf '%s\n' all-kernel-smp1;return;;
 		all-smp4)return;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;return;;
-		*)
-			group=$(case_group "$1")
-			case "$group" in
-				all-smp1|all-smp4)printf '%s\n' "$group";;
-		esac;;
+		bootmem|initrd|user|socket|init|drivers|fat|ext|exec|fd|signal|pipe|mmap|mm|logger|plain|debug)
+			printf '%s\n' all-smp1;return;;
+		*)return;;
 	esac
 }
 
@@ -342,6 +341,19 @@ case_is_registered(){
 			"$group"-*)return 0;;
 		esac
 	done
+	return 1
+}
+
+case_is_selectable(){
+	local name="$1" known
+	for known in $KNOWN_CASE_NAMES;do
+		[ "$known" = "$name" ]&&return 0
+	done
+	case "$name" in
+		nomap-smp[14]|arm64-register-smp[14]|riscv-task-irq-smp[14]|smccc-smp[14]|irq-action-race-smp[14]|dvfs-smp[14]|qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1|uas-*)
+			return 0;;
+		of-api-*-smp[14])return 0;;
+	esac
 	return 1
 }
 
@@ -432,7 +444,7 @@ select_groups(){
 		IFS=$oldifs
 		if case " $VALID_GROUPS " in
 			*" $run_group "*)true;;
-			*)case_is_registered "$run_group";;
+			*)case_is_selectable "$run_group";;
 		 esac
 		then
 			RUN_GROUP_LIST+=("$run_group")
@@ -536,6 +548,9 @@ group_dependency_runs_case(){
 group_runs_case(){
 	local name="$1" group selected
 	group_matches_case "$name"&&return 0
+	case "$name" in
+		gesture2)group_matches_case gesture; return;;
+	esac
 	for group in $(case_groups "$name");do
 		if group_selected "$group";then
 			return 0
@@ -571,7 +586,8 @@ group_runs_case(){
 		compress-user|compress-kernel|compress-initramfs)group_matches_case compress;;
 		anr-ui-progress)group_matches_case anr-ui;;
 		adb-usb|adb-reboot)group_matches_case adb;;
-		gesture-seat-ownership|gesture2)group_matches_case gesture;;
+		gesture-seat-ownership)group_matches_case gesture;;
+		gesture2)group_matches_case gesture; return;;
 		memtestdbg)group_matches_case memtest;;
 		uefi-smp4)group_matches_case uefi;;
 		efi-nv-smp1)group_matches_case efi-nv;;
@@ -1771,6 +1787,7 @@ if group_selected runner-groups;then
 fi
 
 if group_selected efi-grub;then
+	record_group_check efi-grub
 	TESTS=$((TESTS+1))
 	if python3 -B utils/test-efi-grub-console.py >"$LOGDIR/efi-grub-console.log" 2>&1;then
 		say "  ok   efi-grub-console: echo alone cannot prove shell execution"

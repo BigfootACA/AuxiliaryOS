@@ -75,9 +75,9 @@ def definitions():
     names = ('case_group', 'case_groups', 'case_is_registered',
              'case_dependencies', 'group_dependency_runs_case',
              'of_case_baseline', 'validate_of_selection',
-             'validate_group_registry', 'select_groups', 'register_case',
-             'group_selected', 'group_matches_case', 'group_runs_case',
-             'expected_log',
+             'validate_group_registry', 'select_groups', 'case_is_selectable',
+             'register_case', 'group_selected', 'group_matches_case',
+             'group_runs_case', 'expected_log',
              'record_case_log', 'record_group_case', 'record_group_check',
              'expect_in')
     return groups + '\n' + known + '\n' + '\n'.join(
@@ -337,6 +337,8 @@ class Runner(unittest.TestCase):
             RUNNER.with_name('qemu-dumpdtb.sh'))
         (self.runner.parent / 'run-tests-isolate.py').symlink_to(
             RUNNER.with_name('run-tests-isolate.py'))
+        (self.runner.parent / 'atomic-warning-check.py').symlink_to(
+            RUNNER.with_name('atomic-warning-check.py'))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
@@ -428,6 +430,13 @@ elif 'driver_selftest=kconf' in cmdline:
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
     text += 'nettools self test done: 16 suites passed, 0 failed\n'
+elif ('kernel_only_test' in cmdline and 'driver_selftest=' not in cmdline
+      and 'memtest' not in cmdline):
+    text += ('iov_iter self test done: 1 passed, 0 failed\n'
+             'cache sync self test done: 1 passed, 0 failed (rwsem loops=20)\n'
+             'xarray self test done: 1 passed, 0 failed\n'
+             'filemap self test done: 1 passed, 0 failed\n'
+             'mounted kifs (kifs) on /kifs\n')
 elif 'rdinit=/bin/wallpaperd-selftest' in cmdline:
     text += 'wallpaperd selftest: all checks passed\n'
 elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
@@ -435,6 +444,7 @@ elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
 elif 'driver_selftest=all ' in cmdline:
     failed = int(os.environ.get('FAKE_KERNEL_FAILURE', '0'))
     text += f'Driver self test done: 1 passed, {failed} failed\n'
+    text += 'memory management self test done: 1 passed, 0 failed\n'
     text += 'EFI FormBrowser2 self test done: 1 passed, 0 failed\n'
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
@@ -506,7 +516,9 @@ elif 'rdinit=/bin/boot-linux-selftest' in cmdline:
 elif 'rdinit=/bin' in cmdline:
     text += 'all checks passed\n'
 elif 'driver_selftest=all' in cmdline:
-    text += 'page metadata covers pfn 0-1023\nmemory management self test done: 1 passed, 0 failed\n'
+    text += ('page metadata covers pfn 0-1023\n'
+             'memory management self test done: 1 passed, 0 failed\n'
+             'EFI FormBrowser2 self test done: 1 passed, 0 failed\n')
 elif 'kernel_only_test' in cmdline and 'memtest' not in cmdline:
     text += 'mounted kifs (kifs) on /kifs\n'
 else:
@@ -770,7 +782,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
             self.runner.with_name(name).symlink_to(RUNNER.with_name(name))
         result = self.run_runner('efi-grub')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('5 checks, 0 failures', result.stdout)
+        self.assertIn('7 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
 
     def test_real_runner_records_early_userspace_host_group(self):
@@ -800,7 +812,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('11 checks, 1 failures', result.stdout)
+        self.assertIn('19 checks, 6 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
