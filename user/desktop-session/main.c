@@ -244,6 +244,7 @@ static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t chi
 
 static void desktop_session_outputs_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)watch,(void)userdata;
+	aux_log(AUX_LOG_DEBUG,"desktop-session","output event type=%d",message->type);
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_EVENT||
 		message->type==IPCBUS_MSG_LOST)desktop_session_outputs_pending=true;
 }
@@ -366,6 +367,8 @@ int desktop_session_main(int argc,char**argv){
 			desktop_session_menu_continued=0;
 		}
 		if(!session.stopping&&desktop_session_outputs_pending){
+			aux_log(AUX_LOG_DEBUG,"desktop-session","refreshing outputs before=%zu",
+				options.display_count);
 			desktop_session_outputs_pending=false;
 			if(desktop_session_refresh_displays(&options,NULL,NULL)<0||
 				desktop_session_update_displays(&session)<0){
@@ -373,6 +376,8 @@ int desktop_session_main(int argc,char**argv){
 				desktop_session_request_stop(&session,SIGTERM);
 				break;
 			}
+			aux_log(AUX_LOG_DEBUG,"desktop-session","refreshed outputs after=%zu",
+				options.display_count);
 		}
 		if(desktop_session_step(&session)<0){
 			aux_log(AUX_LOG_ERR,"desktop-session","supervise: %s",strerror(errno));

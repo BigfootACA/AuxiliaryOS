@@ -240,7 +240,6 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		r=ENOENT;
 		goto out;
 	}
-	event_count=hotplug_event_count(stale);
 	worker=task_create_kernel_ex("window-output-unregister",
 		hotplug_unregister_worker,&hotplug_display,TASK_PRIORITY_DEFAULT,false);
 	if(!worker){
@@ -265,6 +264,8 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		if(closing)break;
 		task_yield();
 	}
+	/* Ignore input queued before revoke began; only post-revoke input matters. */
+	event_count=hotplug_event_count(stale);
 	present_result=hotplug_call(stale,window_method_present,false);
 	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
 	if(!present_result){

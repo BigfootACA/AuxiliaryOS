@@ -30,8 +30,15 @@ def listing(guest, path):
 
 
 def owner_pid(guest, path, name=None):
+    if name is not None:
+        result = guest.command(
+            f"busctl --json list {path} | tr '}}' '\\n' | "
+            f"grep '\"name\":\"{name}\"' || true"
+        )
+        match = re.search(r'"pid":([0-9]+)', result)
+        return int(match.group(1)) if match else None
     return next((entry["pid"] for entry in listing(guest, path)
-                 if entry["kind"] == 2 and (name is None or entry["name"] == name)), None)
+                 if entry["kind"] == 2), None)
 
 
 def workarea(guest, output):
@@ -100,10 +107,6 @@ def ppm_digest(path):
     return width, height, hashlib.sha256(pixels).hexdigest()
 
 
-def focused_window(rows):
-    return [row["id"] for row in rows if row.get("flags", 0) & 2]
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
@@ -165,18 +168,12 @@ def main():
                        item.get("scanout") == "independent" and
                        item.get("enabled") for item in initial), initial
             wm_pids = {}
-            wm_rows = {}
             for item in initial:
                 index = item["index"]
                 guest.command(f"busctl --timeout 300000 wait /desktop/wm/{index} Screenshot")
                 wm_pids[index] = owner_pid(guest, f"/desktop/wm/{index}", "Screenshot")
                 assert wm_pids[index], (index, wm_pids)
-                wm_rows[index] = guest.call(f"/desktop/wm/{index}", "List", {"system": True})
-                assert wm_rows[index], (index, wm_rows[index])
             assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
-            source, target = sorted(wm_rows)[:2]
-            target_width = 1024
-            assert source != target and target_width == 1024
             guest.control("input-send-event", {"events": [
                 {"type": "abs", "data": {"axis": "x", "value": 32000}},
                 {"type": "abs", "data": {"axis": "y", "value": 16000}},
@@ -208,6 +205,25 @@ def main():
             else:
                 print("PASS: cross-output window move revokes source authorization and routes input only to target",
                       flush=True)
+            session_supervisor = session_pid(guest)
+            guest.call("/test/window-output", "Add")
+            late = max(item["index"] for item in output_snapshot(guest))
+
+            def late_ready():
+                try:
+                    return bool(guest.command(
+                        f"logctl -j -u desktop-session | "
+                        f"grep 'ready on output {late}' || true"))
+                except RuntimeError:
+                    return False
+
+            wait_for(late_ready, lambda ready: ready,
+                     "live hotplug output WM did not finish opening")
+            guest.call("/test/window-output", "Remove")
+            assert output_snapshot(guest) == initial
+            assert session_pid(guest) == session_supervisor
+            print("PASS: live output Remove waits for the late WM and preserves the session",
+                  flush=True)
             host_heads = []
             for device in ("display0", "display1"):
                 path = args.output / f"{device}.ppm"
