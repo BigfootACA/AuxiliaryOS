@@ -99,7 +99,7 @@ static void test_protocol(void){
 	};
 	static ipcbus_writer writer;
 	ipcbus_view value;
-	const void*data;
+	const void *data;
 	size_t length;
 	uint32_t output;
 	source=test_message("Protocol title");
@@ -384,6 +384,14 @@ static void test_channels(void){
 			summaries[0].importance==NOTIFICATION_IMPORTANCE_HIGH,
 			"List still carries DND-suppressed and low notifications");
 	}
+	for (unsigned int index = 0; index < NOTIFICATION_CHANNEL_MAX + 8U; index++) {
+		message = test_message("Auto channel");
+		snprintf(message.category, sizeof(message.category), "auto.%u", index);
+		check(notification_model_submit(&model, &message, 8 + index, NULL) == 0,
+			"auto-discovered categories do not consume persisted channel slots");
+	}
+	check(model.policy.count == 1,
+		"auto-discovered channels stay out of persisted notification policy");
 }
 
 static int test_daemon_clock(void*opaque,uint64_t*milliseconds){

@@ -111,22 +111,17 @@ static void notification_model_delivery(
 		/* A channel starts no higher than the app asks; only the user raises it. */
 		channel.importance=message->urgency==NOTIFICATION_URGENCY_LOW?
 			NOTIFICATION_IMPORTANCE_LOW:NOTIFICATION_IMPORTANCE_NORMAL;
-		if(notification_policy_set_channel(&model->policy,&channel)==1)known=
-			notification_policy_find_channel(
-				&model->policy,message->app,message->category
-			);
-		else{
-			*importance=channel.importance;
-			*heads_up=channel.importance==NOTIFICATION_IMPORTANCE_HIGH||
-				(channel.importance==NOTIFICATION_IMPORTANCE_NORMAL&&
-				 message->urgency==NOTIFICATION_URGENCY_CRITICAL);
-			*popup=channel.importance!=NOTIFICATION_IMPORTANCE_LOW&&
-				(!model->policy.dnd||
-				 (model->policy.dnd_allow_critical&&
-				  message->urgency==NOTIFICATION_URGENCY_CRITICAL));
-			if(!*popup)*heads_up=false;
-			return;
-		}
+		*importance = channel.importance;
+		*heads_up = channel.importance == NOTIFICATION_IMPORTANCE_HIGH ||
+			(channel.importance == NOTIFICATION_IMPORTANCE_NORMAL &&
+			 message->urgency == NOTIFICATION_URGENCY_CRITICAL);
+		*popup = channel.importance != NOTIFICATION_IMPORTANCE_LOW &&
+			(!model->policy.dnd ||
+			 (model->policy.dnd_allow_critical &&
+			  message->urgency == NOTIFICATION_URGENCY_CRITICAL));
+		if (!*popup)
+			*heads_up = false;
+		return;
 	}
 	*importance=known->importance,bypass=known->bypass_dnd;
 	*heads_up=*importance==NOTIFICATION_IMPORTANCE_HIGH||
