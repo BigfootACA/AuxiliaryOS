@@ -4,6 +4,7 @@
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/domain/event-private.h"
 #include"../../uefi/protocols/protocol-private.h"
+#include"../../uefi/providers/discovery.h"
 #include"../../uefi/providers/wifi/wifi-private.h"
 #include"../network/wireless-peer.h"
 #include<kernel/tests/selftest.h>
@@ -2149,6 +2150,8 @@ static int wifi_selftest(void){
 #ifdef CONFIG_FULL_SELFTEST
 	bool run_removal = false;
 #endif
+	efi_domain*default_domain=NULL;
+	bool default_discovery_stopped=false;
 
 	passed=failed=0;
 	domain=NULL;
@@ -2156,6 +2159,11 @@ static int wifi_selftest(void){
 	efi_wifi_peer=NULL;
 	check(retire_default_runtime(),"no earlier Runtime keeps WiFi discovery running");
 	if(!check(create_peer(false,false),"create a plain hwsim access point fixture"))goto out;
+	default_domain=efi_domain_default_get();
+	if(default_domain){
+		efi_provider_discovery_stop(default_domain);
+		default_discovery_stopped=true;
+	}
 	if(!check((domain=efi_domain_create(10,EFI_EXECUTION_EL0))!=NULL,"create an EFI Runtime for wireless protocols"))goto out;
 	if(!check(!efi_execution_tables_create(domain),"publish the EFI wireless protocols"))goto out;
 	if(!check((hw=mac80211_hwsim_create(station))!=NULL,"create an hwsim wireless station"))goto out;
@@ -2362,6 +2370,8 @@ out:
 	}
 	if(hw)mac80211_hwsim_destroy(hw);
 	if(efi_wifi_peer)wireless_peer_destroy(efi_wifi_peer);
+	if(default_discovery_stopped)efi_provider_discovery_start(default_domain);
+	if(default_domain)efi_domain_unref(default_domain);
 #ifdef CONFIG_FULL_SELFTEST
 	domain = NULL;
 	hw = NULL;
