@@ -7,10 +7,12 @@
 #include<string.h>
 
 typedef struct app_host_test{
-	window_fake fake;
+	window_fake*fake;
 	bool sent,committed,completed,back_called,tick,consumed;
 	unsigned complete_count;
 }app_host_test;
+
+static window_fake app_host_fake;
 
 static void build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
@@ -22,13 +24,13 @@ static void present(uint64_t frame,void*opaque){
 	(void)frame;
 	if(test->sent)return;
 	test->sent=true;
-	window_fake_events(&test->fake,&(struct window_event){
+	window_fake_events(test->fake,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_GESTURE,
 		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
-		.window_id=test->fake.info.id,
+		.window_id=test->fake->info.id,
 		.gesture={
-			.gesture=9,.revision=test->fake.info.navigation_revision?:1,
+			.gesture=9,.revision=test->fake->info.navigation_revision?:1,
 			.action=WINDOW_GESTURE_ACTION_BACK_COMMIT,
 		},
 	},1);
@@ -71,15 +73,16 @@ static int hook(
 int main(void){
 	app_host_test test={0};
 	int r;
-	window_fake_init(&test.fake,192,128);
-	test.fake.hook=hook;
-	test.fake.hook_opaque=&test;
+	test.fake=&app_host_fake;
+	window_fake_init(test.fake,192,128);
+	test.fake->hook=hook;
+	test.fake->hook_opaque=&test;
 	r=aux_lv_app_run(&(struct aux_lv_app_host){
 		.title="Gesture apphost",.width=192,.height=128,.fullscreen=true,
 		.build=build,.present=present,.event=event,.back=back,.tick=tick,
-		.window_ops=&window_fake_ops,.window_ops_opaque=&test.fake,.opaque=&test,
+		.window_ops=&window_fake_ops,.window_ops_opaque=test.fake,.opaque=&test,
 	});
-	window_fake_fini(&test.fake);
+	window_fake_fini(test.fake);
 	if(r<0||!test.sent||!test.committed||!test.back_called||
 		test.complete_count!=1||!test.consumed){
 		printf("FAIL: apphost Back fixture (run=%d, sent=%d, commit=%d, back=%d, complete=%u, consumed=%d)\n",
