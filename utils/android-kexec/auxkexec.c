@@ -92,6 +92,19 @@ static bool full_mem;
 static u64 full_mem_reg;	/* destination address of the reg data */
 static u32 full_mem_slots;
 static struct auxkexec_run *full_mem_runs;
+/* the new tree's reservations, from the plan: what AuxOS keeps reserved */
+static struct auxkexec_run full_mem_avoid[AUXKEXEC_MAX_AVOID];
+static unsigned int full_mem_avoid_n;
+/*
+ * What the running kernel keeps under /reserved-memory, static or dynamic:
+ * a carve-out the new tree leaves out (a dump region, say) is still not
+ * the kernel's own. Taken when the plan is set, since the jump cannot walk
+ * the tree; past the table no reserved page is handed over at all.
+ */
+#define FULL_MEM_MAX_LIVE 256
+static struct auxkexec_run full_mem_live[FULL_MEM_MAX_LIVE];
+static unsigned int full_mem_live_n;
+static bool full_mem_live_full;
 /* the page-granular runs, and the hotplug list made of what /memory leaves */
 #define FULL_MEM_MAX_FINE 65536
 static struct auxkexec_run *full_mem_fine;
@@ -202,6 +215,7 @@ static void free_all(void)
 	full_mem_slots = 0;
 	full_mem_extra_reg = 0;
 	full_mem_extra_slots = 0;
+	full_mem_avoid_n = 0;
 }
 
 static struct auxkexec_entry *list_slot(void)
@@ -261,6 +275,41 @@ static bool in_reserved_memory(u64 start, u64 end)
 	}
 	of_node_put(rm);
 	return hit;
+}
+
+static void full_mem_live_add(u64 start, u64 end)
+{
+	if (end <= start)
+		return;
+	if (full_mem_live_n >= FULL_MEM_MAX_LIVE) {
+		full_mem_live_full = true;
+		return;
+	}
+	full_mem_live[full_mem_live_n++] = (struct auxkexec_run){ start, end };
+}
+
+/* Every placement and reg under the running /reserved-memory. */
+static void full_mem_collect_live(void)
+{
+	struct device_node *rm = of_find_node_by_path("/reserved-memory"), *np;
+
+	full_mem_live_n = 0;
+	full_mem_live_full = false;
+	/* without the node nothing tells a carve-out from the kernel's own */
+	if (!rm) {
+		full_mem_live_full = true;
+		return;
+	}
+	for_each_child_of_node(rm, np) {
+		struct reserved_mem *rmem = of_reserved_mem_lookup(np);
+		struct resource res;
+
+		if (rmem && rmem->size)
+			full_mem_live_add(rmem->base, rmem->base + rmem->size);
+		for (int i = 0; !of_address_to_resource(np, i, &res); i++)
+			full_mem_live_add(res.start, res.end + 1);
+	}
+	of_node_put(rm);
 }
 
 static bool overlaps_ranges(u64 start, u64 end)
@@ -410,6 +459,11 @@ static int set_plan(struct auxkexec_plan *plan)
 	    (plan->flags & AUXKEXEC_PLAN_FULL_MEM && plan->ram_want))
 		return -EINVAL;
 	full_mem = plan->flags & AUXKEXEC_PLAN_FULL_MEM;
+	full_mem_avoid_n = full_mem ? plan->avoid_count : 0;
+	for (unsigned int i = 0; i < full_mem_avoid_n; i++)
+		full_mem_avoid[i] = (struct auxkexec_run){ plan->avoid[i].start, plan->avoid[i].end };
+	if (full_mem)
+		full_mem_collect_live();
 	for (unsigned int i = 0; i < plan->count; i++) {
 		u64 dest = plan->range[i].dest, len = plan->range[i].len;
 
@@ -956,7 +1010,28 @@ static void __noreturn restart_now(const char *why)
  */
 #define FULL_MEM_BLOCK_PAGES (SZ_64K >> PAGE_SHIFT)
 
-enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_FENCED, FM_OTHER, FM_KINDS };
+enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_KERNEL, FM_FENCED, FM_OTHER, FM_KINDS };
+
+/*
+ * A reserved page that neither the new tree nor the running kernel's
+ * /reserved-memory reserves is the running kernel's own: its image,
+ * memmap, early page tables and memblock allocations. Either tree naming
+ * it keeps it: a carve-out the new tree omits is still a device's.
+ */
+static bool full_mem_reserved_ours(unsigned long pfn)
+{
+	u64 start = PFN_PHYS(pfn);
+
+	if (!full_mem_avoid_n || full_mem_live_full)
+		return false;
+	for (unsigned int i = 0; i < full_mem_avoid_n; i++)
+		if (overlaps(start, start + PAGE_SIZE, full_mem_avoid[i].start, full_mem_avoid[i].end))
+			return false;
+	for (unsigned int i = 0; i < full_mem_live_n; i++)
+		if (overlaps(start, start + PAGE_SIZE, full_mem_live[i].start, full_mem_live[i].end))
+			return false;
+	return true;
+}
 
 struct full_mem_scan {
 	unsigned int n;
@@ -1032,6 +1107,8 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_FREE;
 	}
 	if (PageReserved(page)) {
+		if (full_mem_reserved_ours(pfn))
+			return FM_KERNEL;
 		sc->other[FM_OTHER_RESERVED]++;
 		return FM_OTHER;
 	}
@@ -1309,10 +1386,11 @@ static int full_mem_rewrite(void)
 /* What a scan found, by kind, and what the pages it left out are. */
 static void full_mem_print_kinds(const struct full_mem_scan *sc)
 {
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu; left out: isolated %llu, other %llu\n",
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu; left out: isolated %llu, other %llu\n",
 		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
 	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
 		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
