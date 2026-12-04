@@ -246,7 +246,7 @@ int main(void)
 	};
 	shell_prefs prefs;
 	pid_t confd=-1,wm=-1,notification=-1,shell=-1;
-	int64_t generation=0,desktop_frame;
+	int64_t generation=0,desktop_frame,lock_id,lock_birth;
 	ambient_pixel_bounds first_ambient={0},resumed_ambient={0};
 	uint32_t id;
 	bool ready=false;
@@ -300,10 +300,15 @@ int main(void)
 		lock_visible()&&window_field("Desktop Shell","frame")==desktop_frame,
 		"notification wake leaves the desktop behind the lock");
 	check(panel_is(173,true),"wake restores the exact original backlight level");
+	lock_id=window_field("Lock Screen","id");
+	lock_birth=window_field("Lock Screen","birth");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
-		gui_wm_client_inject_key(WM,KEY_ENTER,true)==0&&
+		lock_id>0&&lock_birth>0&&
+		gui_wm_client_send_key(WM,(uint32_t)lock_id,(uint64_t)lock_birth,
+			KEY_ENTER,true)==0&&
 		wait_ambient(false,&generation)&&
-		gui_wm_client_inject_key(WM,KEY_ENTER,false)==0&&
+		gui_wm_client_send_key(WM,(uint32_t)lock_id,(uint64_t)lock_birth,
+			KEY_ENTER,false)==0&&
 		lock_visible(),
 		"a key wakes ambient while the lock keeps focus");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
