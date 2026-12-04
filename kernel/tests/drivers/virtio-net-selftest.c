@@ -1411,14 +1411,21 @@ int virtio_net_selftest(void){
 	}
 	test->vdev.features|=BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR);
 	check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
+	bool allmulti_owned=(info.flags&NETDEV_F_ALLMULTI)!=0;
 	{
 		unsigned commands=test->ctrl_commands;
 		test->reject_once=true;
 		test->reject_class=TEST_CTRL_RX;
 		test->reject_command=TEST_CTRL_RX_ALLMULTI;
-		check(netdev_set_flags(dev,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==EIO);
-		check(test->ctrl_commands==commands+3&&!test->device_promisc&&!test->device_allmulti);
-		check(netdev_get_info(dev,&info)==0&&!(info.flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)));
+		/* Exercise driver rollback even when IPv6 holds ALLMULTI. */
+		if(allmulti_owned)
+			check(dev->ops->set_rx_mode(dev,NETDEV_F_PROMISC)==EIO);
+		else
+			check(netdev_set_flags(dev,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI,
+				NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==EIO);
+		check(test->ctrl_commands==commands+3&&!test->device_promisc&&test->device_allmulti==allmulti_owned);
+		check(netdev_get_info(dev,&info)==0&&!(info.flags&NETDEV_F_PROMISC)&&
+			!!(info.flags&NETDEV_F_ALLMULTI)==allmulti_owned);
 	}
 	check(netdev_set_flags(dev,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==0);
 	check(test->device_promisc&&test->device_allmulti);
@@ -1431,8 +1438,10 @@ int virtio_net_selftest(void){
 			(info.flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI))==NETDEV_F_ALLMULTI);
 	}
 	test->vdev.features|=BIT(TEST_VIRTIO_NET_F_CTRL_RX);
+	if(allmulti_owned)
+		check(netdev_set_flags(dev,NETDEV_F_PROMISC,NETDEV_F_PROMISC)==0);
 	check(netdev_set_flags(dev,0,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==0);
-	check(!test->device_promisc&&!test->device_allmulti);
+	check(!test->device_promisc&&test->device_allmulti==allmulti_owned);
 	check(netdev_vlan_rx_add_vid(dev,ETH_P_8021Q,42)==0);
 	check(test->device_vlan_present&&test->device_vlan==42&&test->vlan_commands==1);
 	test->reject_once=true;

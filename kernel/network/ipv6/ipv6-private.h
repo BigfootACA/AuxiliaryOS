@@ -36,9 +36,7 @@
 #define IPV6_DAD_RETRANS_MS 1000U
 #define IPV6_RS_TRANSMITS 3U
 #define IPV6_RS_INTERVAL_MS 4000U
-#define IPV6_CONFIG_SCAN_MS 500U
 #define IPV6_INTERFACE_MAX 128U
-#define IPV6_MAINTENANCE_MS 100U
 #define IPV6_MAINTENANCE_ACTION_MAX 32U
 #define IPV6_INFINITE_DEADLINE UINT64_MAX
 #define IPV6_FRAGMENT_TIMEOUT_MS 30000U
@@ -235,7 +233,6 @@ extern size_t ipv6_route_count;
 extern size_t ipv6_interface_count;
 extern size_t ipv6_dns_count;
 extern size_t ipv6_pmtu_count;
-extern uint64_t ipv6_last_device_scan_ms;
 
 extern spinlock ipv6_neighbor_lock;
 extern ipv6_neighbor_entry*ipv6_neighbors;
@@ -243,11 +240,9 @@ extern ipv6_resolution*ipv6_resolutions;
 extern size_t ipv6_neighbor_count;
 extern size_t ipv6_resolution_count;
 extern size_t ipv6_pending_count;
-// ndp.c: configuration and neighbour discovery kept up, every IPV6_MAINTENANCE_MS
-struct work_struct;
 struct delayed_work;
-extern void ipv6_maintenance(struct work_struct*work);
 extern struct delayed_work ipv6_maintenance_work;
+extern void ipv6_maintenance_schedule(uint64_t deadline);
 
 extern spinlock ipv6_fragment_lock;
 extern ipv6_fragment_queue*ipv6_fragments;
@@ -280,7 +275,6 @@ extern int ipv6_interface_ensure(net_device*dev);
 extern ipv6_interface_entry*ipv6_interface_find_locked(net_device*dev);
 extern ipv6_address_entry*ipv6_address_find_locked(net_device*dev,const struct in6_addr*address);
 extern ipv6_address_entry*ipv6_source_for_target_locked(net_device*dev,const struct in6_addr*target);
-extern int ipv6_autoconfigure_snapshot_devices(void);
 extern void ipv6_address_fill(const ipv6_address_entry*entry,ipv6_address_info*info);
 extern void ipv6_route_clear_source_locked(net_device*dev,const struct in6_addr*address);
 extern ipv6_pmtu_entry*ipv6_pmtu_find_locked(net_device*dev,const struct in6_addr*destination,uint64_t now);
@@ -293,6 +287,10 @@ extern int ipv6_route_lookup(
 extern int ipv6_pmtu_update(
 	const struct in6_addr*source,const struct in6_addr*destination,
 	uint32_t advertised,uint32_t*effective,uint32_t*ifindex
+);
+extern int ipv6_pmtu_update_lifetime(
+	const struct in6_addr*source,const struct in6_addr*destination,
+	uint32_t advertised,uint64_t lifetime,uint32_t*effective,uint32_t*ifindex
 );
 extern int ipv6_neighbor_lookup_internal(
 	net_device*dev,const struct in6_addr*address,uint8_t hardware[ETH_ALEN],
@@ -339,8 +337,9 @@ extern int ipv6_ndp_send_request(net_device*dev,const struct in6_addr*source,con
 extern int ipv6_ndp_send_router_solicitation(net_device*dev,const struct in6_addr*source);
 extern bool ipv6_dad_mark_duplicate(net_device*dev,const struct in6_addr*address);
 extern bool ipv6_address_tentative_on_device(net_device*dev,const struct in6_addr*address);
-extern void ipv6_fragment_expire(uint64_t now);
+extern uint64_t ipv6_fragment_expire(uint64_t now);
 extern void ipv6_config_maintenance(void);
+extern uint64_t ipv6_config_next_deadline(void);
 extern int ipv6_ndp_input(
 	net_device*dev,const struct ipv6hdr*ip,const void*packet,size_t length,
 	const net_packet_info*packet_info
@@ -405,6 +404,5 @@ extern void ipv6_inet_store_address(socket_address*address,const inet_endpoint_a
 extern bool ipv6_inet_address_is_local(const inet_address*address,uint32_t ifindex);
 extern bool ipv6_inet_address_is_multicast(const inet_address*address);
 extern bool ipv6_inet_address_is_broadcast(const inet_address*address,uint32_t ifindex);
-extern int ipv6_unregister_notifier_register(void);
 
 #endif

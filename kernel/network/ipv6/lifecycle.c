@@ -11,6 +11,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<net/if_arp.h>
 #include<netinet/in.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -162,35 +163,48 @@ static void ipv6_loopback_add(net_device*dev){
 	if(r&&r!=EEXIST)log_warn("configure IPv6 loopback failed: %s",strerror(r));
 }
 
-static void ipv6_device_added(const netdev_event*event){
+static void ipv6_device_event(const netdev_event*event){
 	net_device_info info;
-	net_device*dev;
-	if(!event||event->type!=NETDEV_EVENT_ADD||!event->dev)return;
-	if(netdev_get_info(event->dev,&info)||!(info.flags&NETDEV_F_LOOPBACK))return;
-	if(!(dev=netdev_get(event->dev)))return;
-	ipv6_loopback_add(dev);
-	netdev_put(dev);
+	net_device*dev=event->dev;
+	if(!dev)return;
+	switch(event->type){
+		case NETDEV_EVENT_REMOVE:
+			ipv6_device_cleanup(dev);
+			return;
+		case NETDEV_EVENT_ADD:
+		case NETDEV_EVENT_ADMIN:
+		case NETDEV_EVENT_MAC:
+		case NETDEV_EVENT_CHANGE:
+			break;
+		default:
+			return;
+	}
+	if(netdev_get_info(dev,&info))return;
+	if(info.flags&NETDEV_F_LOOPBACK){
+		if(event->type==NETDEV_EVENT_ADD)ipv6_loopback_add(dev);
+	}else if(info.type==ARPHRD_ETHER){
+		if((info.flags&NETDEV_F_UP)&&event->type!=NETDEV_EVENT_CHANGE)
+			(void)ipv6_link_local_ensure(dev);
+		ipv6_maintenance_schedule(ipv6_config_next_deadline());
+	}
 }
 
-static netdev_event_observer ipv6_loopback_observer={
-	.name="ipv6-loopback",
-	.event=ipv6_device_added,
+static netdev_event_observer ipv6_observer={
+	.name="ipv6",
+	.event=ipv6_device_event,
 };
-REGISTER_NETDEV_EVENT_OBSERVER(ipv6_loopback,ipv6_loopback_observer);
+REGISTER_NETDEV_EVENT_OBSERVER(ipv6,ipv6_observer);
 
 static void ipv6_init(void){
 	net_device*lo;
 	int r;
 	r=inet_network_register(&ipv6_inet_ops);
 	if(r&&r!=EEXIST)log_warn("register IPv6 INET backend failed: %s",strerror(r));
-	r=ipv6_unregister_notifier_register();
-	if(r&&r!=EEXIST)log_warn("register IPv6 netdevice notifier failed: %s",strerror(r));
 	r=net_packet_handler_register(&ipv6_packet_handler);
 	if(r&&r!=EEXIST)log_warn("register IPv6 packet handler failed: %s",strerror(r));
 	if((lo=netdev_get_loopback())){
 		ipv6_loopback_add(lo);
 		netdev_put(lo);
 	}
-	(void)schedule_delayed_work(&ipv6_maintenance_work,IPV6_MAINTENANCE_MS);
 }
 KERNEL_CONSTRUCTOR(ipv6_init);

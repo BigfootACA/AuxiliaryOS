@@ -197,6 +197,7 @@ static int ipv6_pending_queue(
 		allocated=NULL;
 		resolution->retries=1;
 		resolution->next_retry_ms=ipv6_now_ms()+IPV6_NDP_RETRANS_MS;
+		ipv6_maintenance_schedule(resolution->next_retry_ms);
 		resolution->next=ipv6_resolutions;
 		ipv6_resolutions=resolution;
 		ipv6_resolution_count++;

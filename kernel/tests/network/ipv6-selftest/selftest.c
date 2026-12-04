@@ -15,6 +15,7 @@
 #include<netinet/udp.h>
 #include<linux/if_ether.h>
 #include<linux/ipv6.h>
+#include<linux/ipv6_route.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/ethernet.h>
 #include<kernel/net/inet.h>
@@ -22,6 +23,10 @@
 #include<kernel/core/log.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/tests/selftest.h>
+#include"../../../network/ipv6/ipv6-private.h"
 #include"ipv6-selftest-private.h"
 
 static int ipv6_ref_xmit(net_device*dev,const void*packet,size_t length){
@@ -34,6 +39,140 @@ static int ipv6_ref_xmit(net_device*dev,const void*packet,size_t length){
 static const net_device_ops ipv6_ref_ops={
 	.start_xmit=ipv6_ref_xmit,
 };
+
+typedef struct ipv6_idle_counts{
+	unsigned rs,dad;
+}ipv6_idle_counts;
+
+static int ipv6_count_discovery(net_device*dev,const void*packet,size_t length){
+	const uint8_t*bytes=packet;
+	ipv6_idle_counts*counts=netdev_priv(dev);
+	struct ipv6hdr ip;
+	if(length<=ETH_HLEN+sizeof(ip))return 0;
+	memcpy(&ip,bytes+ETH_HLEN,sizeof(ip));
+	if(ip.nexthdr!=IPPROTO_ICMPV6)return 0;
+	unsigned type=bytes[ETH_HLEN+sizeof(ip)];
+	if(type==ND_ROUTER_SOLICIT)__atomic_add_fetch(&counts->rs,1,__ATOMIC_RELEASE);
+	if(type==ND_NEIGHBOR_SOLICIT&&ipv6_address_unspecified(&ip.saddr))
+		__atomic_add_fetch(&counts->dad,1,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static const net_device_ops ipv6_idle_ops={.start_xmit=ipv6_count_discovery};
+
+static int ipv6_idle_receive_ra(net_device*dev,const struct in6_addr*peer){
+	struct{
+		struct ipv6hdr ip;
+		struct nd_router_advert ra;
+		uint8_t dns[24];
+	}packet={0};
+	packet.ip.version=6;
+	packet.ip.payload_len=htons(sizeof(packet)-sizeof(packet.ip));
+	packet.ip.nexthdr=IPPROTO_ICMPV6;
+	packet.ip.hop_limit=255;
+	packet.ip.saddr=*peer;
+	packet.ip.daddr=(struct in6_addr){.s6_addr={0xff,2,0,0,0,0,0,0,0,0,0,0,0,0,0,1}};
+	packet.ra.nd_ra_type=ND_ROUTER_ADVERT;
+	packet.ra.nd_ra_router_lifetime=htons(1);
+	packet.dns[0]=ND_OPT_RDNSS;
+	packet.dns[1]=3;
+	ipv6_test_store_be32(packet.dns+4,1);
+	memcpy(packet.dns+8,peer,sizeof(*peer));
+	packet.ra.nd_ra_cksum=ipv6_test_checksum(&packet.ip.saddr,&packet.ip.daddr,
+		&packet.ra,sizeof(packet)-sizeof(packet.ip));
+	return netdev_receive(dev,ETH_P_IPV6,&packet,sizeof(packet));
+}
+
+static unsigned ipv6_idle_resources(net_device*dev){
+	unsigned resources=0;
+	spinlock_lock(&ipv6_config_lock);
+	for(ipv6_route_entry*r=ipv6_routes;r;r=r->next)
+		if(r->dev==dev&&(r->flags&RTF_EXPIRES))resources|=BIT(0);
+	for(ipv6_dns_entry*d=ipv6_dns_servers;d;d=d->next)
+		if(d->dev==dev)resources|=BIT(1);
+	for(ipv6_pmtu_entry*p=ipv6_pmtus;p;p=p->next)
+		if(p->dev==dev)resources|=BIT(2);
+	spinlock_unlock(&ipv6_config_lock);
+	spinlock_lock(&ipv6_fragment_lock);
+	for(ipv6_fragment_queue*f=ipv6_fragments;f;f=f->next)
+		if(f->dev==dev)resources|=BIT(3);
+	spinlock_unlock(&ipv6_fragment_lock);
+	return resources;
+}
+
+static int ipv6_maintenance_test(void){
+	static const struct in6_addr timed={
+		.s6_addr={0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1},
+	};
+	static const uint8_t mac[ETH_ALEN]={0x02,0,0,0,0,1};
+	static const struct in6_addr local={.s6_addr={0xfe,0x80,0,0,0,0,0,0,0,0,0,0xff,0xfe,0,0,1}};
+	static const struct in6_addr peer={.s6_addr={0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,2}};
+	static const uint8_t fragment[8]={0};
+	net_device*dev;
+	ipv6_address_info address;
+	ipv6_idle_counts*counts;
+	unsigned failed=0;
+	#define check_maintenance(expr,desc) do{ \
+		if(!(expr)){log_error("FAIL: %s",desc);failed++;} \
+	}while(0)
+	check_maintenance(!delayed_work_pending(&ipv6_maintenance_work),
+		"IPv6 maintenance sleeps with only loopback");
+	dev=netdev_alloc(sizeof(*counts),"ip6idle%d",&ipv6_idle_ops);
+	if(!dev)return ENOMEM;
+	counts=netdev_priv(dev);
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=ETH_ALEN;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+	memcpy(dev->dev_addr,mac,ETH_ALEN);
+	if(netdev_register(dev)||netdev_set_up(dev,true)){
+		failed++;
+		goto out;
+	}
+	uint64_t now=ipv6_now_ms();
+	check_maintenance(!ipv6_address_get_exact(dev,&local,&address)&&
+		(address.flags&IPV6_ADDRESS_F_TENTATIVE),"IPv6 link-local address begins DAD");
+	check_maintenance(!ipv6_address_add_owned(dev,&timed,64,0,0,now+1400,now+4000),
+		"add an IPv6 address with finite lifetimes");
+	task_msleep(1700);
+	check_maintenance(ipv6_address_on_device(dev,&local)&&
+		__atomic_load_n(&counts->dad,__ATOMIC_ACQUIRE)>=IPV6_DAD_TRANSMITS,
+		"IPv6 DAD transmits and clears tentative at its deadline");
+	spinlock_lock(&ipv6_config_lock);
+	ipv6_address_entry*entry=ipv6_address_find_locked(dev,&timed);
+	bool deprecated=entry&&(entry->flags&IPV6_ADDRESS_F_DEPRECATED);
+	spinlock_unlock(&ipv6_config_lock);
+	check_maintenance(deprecated,"IPv6 deprecates an address at its preferred deadline");
+	for(unsigned i=0;i<500;i++){
+		if(__atomic_load_n(&counts->rs,__ATOMIC_ACQUIRE)>=IPV6_RS_TRANSMITS)break;
+		task_msleep(20);
+	}
+	check_maintenance(__atomic_load_n(&counts->rs,__ATOMIC_ACQUIRE)==IPV6_RS_TRANSMITS,
+		"IPv6 sends and retransmits router solicitations");
+	check_maintenance(!ipv6_address_add(dev,&timed,64,0),
+		"IPv6 removes an expired address without a lookup");
+	(void)ipv6_address_delete(dev,&timed);
+	uint32_t mtu,ifindex;
+	check_maintenance(!ipv6_pmtu_update_lifetime(&local,&peer,IPV6_MIN_MTU,1000,&mtu,&ifindex)&&
+		mtu==IPV6_MIN_MTU&&ifindex==dev->ifindex,"IPv6 learns a finite PMTU");
+	check_maintenance(!ipv6_idle_receive_ra(dev,&peer),"IPv6 accepts finite router and DNS lifetimes");
+	check_maintenance(!ipv6_test_fragment_receive(dev,&peer,&local,1,IPPROTO_UDP,0,true,
+		fragment,sizeof(fragment)),"IPv6 queues an incomplete fragment");
+	check_maintenance(ipv6_idle_resources(dev)==0xf,"IPv6 queues all four finite resource types");
+	task_msleep(1400);
+	check_maintenance(ipv6_idle_resources(dev)==BIT(3),"IPv6 expires route, DNS and PMTU without lookups");
+	for(unsigned i=0;i<32&&ipv6_idle_resources(dev);i++)task_msleep(1000);
+	check_maintenance(!ipv6_idle_resources(dev),"IPv6 discards an incomplete fragment at timeout");
+	task_msleep(150);
+	check_maintenance(!delayed_work_pending(&ipv6_maintenance_work),
+		"IPv6 maintenance sleeps once an up interface has no deadlines");
+out:
+	if(dev->registered)(void)netdev_unregister(dev);
+	netdev_put(dev);
+	return failed?EIO:0;
+	#undef check_maintenance
+}
+REGISTER_DRIVER_SELFTEST(ipv6_idle,"ipv6-idle","IPv6 idle maintenance self test",
+	ipv6_maintenance_test,SELFTEST_EXPLICIT);
 
 int ipv6_selftest(void){
 	static const struct in6_addr loopback=IN6ADDR_LOOPBACK_INIT;

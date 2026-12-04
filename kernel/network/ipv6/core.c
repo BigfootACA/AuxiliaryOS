@@ -56,7 +56,6 @@ size_t ipv6_route_count;
 size_t ipv6_interface_count;
 size_t ipv6_dns_count;
 size_t ipv6_pmtu_count;
-uint64_t ipv6_last_device_scan_ms;
 
 spinlock ipv6_neighbor_lock=spinlock_initiator;
 ipv6_neighbor_entry*ipv6_neighbors;
@@ -70,14 +69,6 @@ ipv6_fragment_queue*ipv6_fragments;
 size_t ipv6_fragment_queue_count;
 size_t ipv6_fragment_count;
 size_t ipv6_fragment_memory;
-
-static netdev_unregister_notifier ipv6_unregister_notifier={
-	.notify=ipv6_device_cleanup,
-};
-
-int ipv6_unregister_notifier_register(void){
-	return netdev_register_unregister_notifier(&ipv6_unregister_notifier);
-}
 
 uint64_t ipv6_now_ms(void){
 	return timer_read_milliseconds();

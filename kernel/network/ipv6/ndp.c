@@ -26,10 +26,22 @@
 #include<kernel/task/workqueue.h>
 #include "ipv6-private.h"
 
+static void ipv6_maintenance(work_struct*work);
 DECLARE_DELAYED_WORK(ipv6_maintenance_work,ipv6_maintenance);
+static spinlock maintenance_lock=spinlock_initiator;
+static uint64_t maintenance_deadline=IPV6_INFINITE_DEADLINE;
 
-// what is due of the configuration and of neighbour discovery, then again in IPV6_MAINTENANCE_MS
-void ipv6_maintenance(work_struct*work){
+void ipv6_maintenance_schedule(uint64_t deadline){
+	uintn_t flags=spinlock_lock_irqsave(&maintenance_lock);
+	if(deadline<maintenance_deadline){
+		uint64_t now=ipv6_now_ms();
+		maintenance_deadline=deadline;
+		mod_delayed_work(system_wq,&ipv6_maintenance_work,deadline>now?deadline-now:0);
+	}
+	spinlock_unlock_irqrestore(&maintenance_lock,flags);
+}
+
+static void ipv6_maintenance(work_struct*work){
 	// a work item runs once at a time, so these need not be on the stack
 	static struct ipv6_retry_request{
 		net_device*dev;
@@ -37,12 +49,17 @@ void ipv6_maintenance(work_struct*work){
 		struct in6_addr address;
 	}requests[IPV6_NDP_RESOLUTION_MAX];
 	ipv6_resolution*resolution,*completed=NULL,*expired=NULL;
-	uint64_t now;
+	uint64_t now,next;
 	size_t count;
 	(void)work;
+	uintn_t flags=spinlock_lock_irqsave(&maintenance_lock);
+	if(!delayed_work_pending(&ipv6_maintenance_work))
+		maintenance_deadline=IPV6_INFINITE_DEADLINE;
+	spinlock_unlock_irqrestore(&maintenance_lock,flags);
 	{
 		ipv6_config_maintenance();
 		now=ipv6_now_ms();
+		next=ipv6_fragment_expire(now);
 		count=0;
 		spinlock_lock(&ipv6_neighbor_lock);
 		for(ipv6_resolution**at=&ipv6_resolutions;*at;){
@@ -58,6 +75,7 @@ void ipv6_maintenance(work_struct*work){
 				continue;
 			}
 			if(resolution->next_retry_ms>now){
+				next=MIN(next,resolution->next_retry_ms);
 				at=&resolution->next;
 				continue;
 			}
@@ -71,6 +89,7 @@ void ipv6_maintenance(work_struct*work){
 			}
 			resolution->retries++;
 			resolution->next_retry_ms=now+IPV6_NDP_RETRANS_MS;
+			next=MIN(next,resolution->next_retry_ms);
 			if(count<ARRAY_SIZE(requests)){
 				requests[count].dev=netdev_get(resolution->dev);
 				requests[count].source=resolution->source;
@@ -98,7 +117,7 @@ void ipv6_maintenance(work_struct*work){
 			netdev_put(requests[i].dev);
 		}
 	}
-	(void)schedule_delayed_work(&ipv6_maintenance_work,IPV6_MAINTENANCE_MS);
+	ipv6_maintenance_schedule(MIN(next,ipv6_config_next_deadline()));
 }
 
 static int ipv6_ndp_option_hardware(const uint8_t*options,size_t length,uint8_t type,const uint8_t**hardware){

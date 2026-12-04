@@ -330,6 +330,7 @@ group_runs_case(){
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
 		multiuser-catalog)group_matches_case multiuser;;
 		nettools-smp2)group_matches_case nettools;;
+		netdevice-ipv6-idle)group_matches_case netdevice;;
 		virtio-gpu)group_matches_case virtio;;
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
@@ -757,6 +758,9 @@ run_case(){
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"
+	fi
+	if [ "$name" = netdevice-ipv6-idle ];then
+		extra="$extra -nic none"
 	fi
 	boot_args=$(gadget_cmdline "$args")||{
 		echo "FAIL $name: cannot assemble a boot command line"
@@ -2277,6 +2281,9 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	"the vm-host layout self test passes"
 
 run_case "netdevice" 1 yes "loglevel=7 driver_selftest=network kernel_only_test"
+run_case "netdevice-ipv6-idle" 1 yes "loglevel=7 driver_selftest=ipv6-idle kernel_only_test"
+expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
+	'IPv6 idle maintenance self test passed' "IPv6 idle and lifetime checks pass"
 expect_in "netdevice" "$LOGDIR/netdevice.log" \
 	'network framework self test passed' \
 	"the network interface and socket core selftest passes"

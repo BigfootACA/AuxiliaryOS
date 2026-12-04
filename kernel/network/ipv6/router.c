@@ -78,10 +78,12 @@ static int ipv6_default_router_update(
 		entry->mtu=mtu;
 		entry->flags=allocated->flags;
 		entry->expires_at_ms=allocated->expires_at_ms;
+		ipv6_maintenance_schedule(entry->expires_at_ms);
 	}else if(ipv6_route_count<IPV6_ROUTE_MAX){
 		allocated->next=ipv6_routes;
 		ipv6_routes=allocated;
 		ipv6_route_count++;
+		ipv6_maintenance_schedule(allocated->expires_at_ms);
 		allocated=NULL;
 	}else{
 		spinlock_unlock(&ipv6_config_lock);
@@ -135,11 +137,15 @@ static int ipv6_dns_update(
 			ipv6_dns_count--;
 			removed=entry;
 		}
-	}else if(entry)entry->expires_at_ms=allocated->expires_at_ms;
+	}else if(entry){
+		entry->expires_at_ms=allocated->expires_at_ms;
+		ipv6_maintenance_schedule(entry->expires_at_ms);
+	}
 	else if(ipv6_dns_count<IPV6_DNS_MAX){
 		allocated->next=ipv6_dns_servers;
 		ipv6_dns_servers=allocated;
 		ipv6_dns_count++;
+		ipv6_maintenance_schedule(allocated->expires_at_ms);
 		allocated=NULL;
 	}else{
 		spinlock_unlock(&ipv6_config_lock);

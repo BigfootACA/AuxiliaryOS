@@ -66,7 +66,7 @@ static void netdev_callback_end(net_device*dev){
 }
 
 int netdev_set_up(net_device*dev,bool up){
-	bool current,pending,need_stop,was_running;
+	bool current,pending,need_stop,was_running,changed;
 	uintn_t dev_flags,tx_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
@@ -152,6 +152,7 @@ int netdev_set_up(net_device*dev,bool up){
 	if(r<0)r=-r;
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	pending=dev->stop_pending;
+	changed=current!=has_bit(dev->flags,NETDEV_F_UP);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	if(r&&!pending){
 		tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
@@ -163,6 +164,7 @@ int netdev_set_up(net_device*dev,bool up){
 	}
 	mutex_unlock(&dev->lifecycle_lock);
 	netdev_tx_queue_kick(dev);
+	if(changed)netdev_event_raise(dev,NETDEV_EVENT_ADMIN,"link");
 	if(r)return SETERR(r);
 	return 0;
 }
@@ -440,7 +442,7 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	if(r)return SETERR(r);
 	if(registered&&changed){
 		netdev_notify_changed(dev);
-		netdev_event_raise(dev,NETDEV_EVENT_CHANGE,"link");
+		netdev_event_raise(dev,NETDEV_EVENT_MAC,"link");
 	}
 	return 0;
 }

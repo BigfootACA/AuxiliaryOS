@@ -198,9 +198,9 @@ int ipv6_route_resolve(
 	return 0;
 }
 
-int ipv6_pmtu_update(
+int ipv6_pmtu_update_lifetime(
 	const struct in6_addr*source,const struct in6_addr*destination,
-	uint32_t advertised,uint32_t*effective,uint32_t*ifindex
+	uint32_t advertised,uint64_t lifetime,uint32_t*effective,uint32_t*ifindex
 ){
 	ipv6_address_entry*address;
 	ipv6_pmtu_entry*entry,*allocated=NULL;
@@ -245,19 +245,21 @@ int ipv6_pmtu_update(
 	}
 	allocated->destination=*destination;
 	allocated->mtu=mtu;
-	allocated->expires_at_ms=now+IPV6_PMTU_LIFETIME_MS;
+	allocated->expires_at_ms=now+lifetime;
 	spinlock_lock(&ipv6_config_lock);
 	entry=ipv6_pmtu_find_locked(route.device,destination,now);
 	if(entry){
 		if(mtu<entry->mtu){
 			entry->mtu=mtu;
 			entry->expires_at_ms=allocated->expires_at_ms;
+			ipv6_maintenance_schedule(entry->expires_at_ms);
 			*effective=mtu;
 		}
 	}else if(ipv6_pmtu_count<IPV6_PMTU_MAX){
 		allocated->next=ipv6_pmtus;
 		ipv6_pmtus=allocated;
 		ipv6_pmtu_count++;
+		ipv6_maintenance_schedule(allocated->expires_at_ms);
 		*effective=mtu;
 		allocated=NULL;
 	}else r=ENOSPC;
@@ -271,6 +273,14 @@ int ipv6_pmtu_update(
 	netdev_put(route.device);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+int ipv6_pmtu_update(
+	const struct in6_addr*source,const struct in6_addr*destination,
+	uint32_t advertised,uint32_t*effective,uint32_t*ifindex
+){
+	return ipv6_pmtu_update_lifetime(source,destination,advertised,
+		IPV6_PMTU_LIFETIME_MS,effective,ifindex);
 }
 
 ipv6_neighbor_entry*ipv6_neighbor_find_locked(

@@ -26,22 +26,51 @@ typedef struct ipv6_maintenance_action{
 	bool router_solicitation;
 }ipv6_maintenance_action;
 
+static const struct in6_addr all_routers={
+	.s6_addr={0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,2},
+};
+
+static bool ipv6_device_up(const net_device*dev){
+	return __atomic_load_n(&dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_UP;
+}
+
+static bool ipv6_dad_pending(const ipv6_address_entry*address){
+	return (address->flags&(IPV6_ADDRESS_F_TENTATIVE|IPV6_ADDRESS_F_DADFAILED))==
+		IPV6_ADDRESS_F_TENTATIVE&&ipv6_device_up(address->dev);
+}
+
+static bool ipv6_rs_pending(const ipv6_interface_entry*interface){
+	return !interface->ra_received&&interface->rs_probes<IPV6_RS_TRANSMITS&&
+		ipv6_device_up(interface->dev);
+}
+
+uint64_t ipv6_config_next_deadline(void){
+	uint64_t next=IPV6_INFINITE_DEADLINE;
+	spinlock_lock(&ipv6_config_lock);
+	for(ipv6_address_entry*a=ipv6_addresses;a;a=a->next){
+		next=MIN(next,a->valid_until_ms);
+		if(!(a->flags&IPV6_ADDRESS_F_DEPRECATED))next=MIN(next,a->preferred_until_ms);
+		if(ipv6_dad_pending(a))next=MIN(next,a->dad_next_ms);
+	}
+	for(ipv6_route_entry*r=ipv6_routes;r;r=r->next)
+		if(r->flags&RTF_EXPIRES)next=MIN(next,r->expires_at_ms);
+	for(ipv6_dns_entry*d=ipv6_dns_servers;d;d=d->next)next=MIN(next,d->expires_at_ms);
+	for(ipv6_pmtu_entry*p=ipv6_pmtus;p;p=p->next)next=MIN(next,p->expires_at_ms);
+	for(ipv6_interface_entry*i=ipv6_interfaces;i;i=i->next)
+		if(ipv6_rs_pending(i)&&ipv6_source_for_target_locked(i->dev,&all_routers))
+			next=MIN(next,i->next_rs_ms);
+	spinlock_unlock(&ipv6_config_lock);
+	return next;
+}
+
 void ipv6_config_maintenance(void){
-	static const struct in6_addr all_routers={
-		.s6_addr={0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,2},
-	};
 	ipv6_maintenance_action actions[IPV6_MAINTENANCE_ACTION_MAX];
 	ipv6_address_entry*addresses=NULL,*address;
 	ipv6_route_entry*routes=NULL,*route;
 	ipv6_dns_entry*dns_servers=NULL,*dns;
 	uint64_t now=ipv6_now_ms();
 	size_t action_count=0;
-	if(now-ipv6_last_device_scan_ms>=IPV6_CONFIG_SCAN_MS){
-		ipv6_last_device_scan_ms=now;
-		(void)ipv6_autoconfigure_snapshot_devices();
-	}
 	ipv6_pmtu_expire(now);
-	ipv6_fragment_expire(now);
 	spinlock_lock(&ipv6_config_lock);
 	for(ipv6_address_entry**at=&ipv6_addresses;*at;){
 		net_device*dev;
@@ -56,11 +85,7 @@ void ipv6_config_maintenance(void){
 		}
 		if(ipv6_deadline_expired(address->preferred_until_ms,now))
 			address->flags|=IPV6_ADDRESS_F_DEPRECATED;
-		if(
-			(address->flags&IPV6_ADDRESS_F_TENTATIVE)&&
-			!(address->flags&IPV6_ADDRESS_F_DADFAILED)&&
-			address->dad_next_ms<=now
-		){
+		if(ipv6_dad_pending(address)&&address->dad_next_ms<=now){
 			if(address->dad_probes>=IPV6_DAD_TRANSMITS)
 				address->flags&=~IPV6_ADDRESS_F_TENTATIVE;
 			else if(action_count<ARRAY_SIZE(actions)&&(dev=netdev_get(address->dev))){
@@ -98,11 +123,7 @@ void ipv6_config_maintenance(void){
 	for(ipv6_interface_entry*interface=ipv6_interfaces;interface;interface=interface->next){
 		ipv6_address_entry*source;
 		net_device*dev;
-		if(
-			interface->ra_received||interface->rs_probes>=IPV6_RS_TRANSMITS||
-			interface->next_rs_ms>now||
-			!(__atomic_load_n(&interface->dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_UP)
-		)continue;
+		if(!ipv6_rs_pending(interface)||interface->next_rs_ms>now)continue;
 		source=ipv6_source_for_target_locked(interface->dev,&all_routers);
 		if(!source)continue;
 		if(action_count<ARRAY_SIZE(actions)&&(dev=netdev_get(interface->dev))){

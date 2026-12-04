@@ -183,12 +183,14 @@ static ipv6_fragment_queue*ipv6_fragment_queue_new(
 	return queue;
 }
 
-void ipv6_fragment_expire(uint64_t now){
+uint64_t ipv6_fragment_expire(uint64_t now){
 	ipv6_fragment_queue*expired=NULL,*queue;
+	uint64_t next=IPV6_INFINITE_DEADLINE;
 	spinlock_lock(&ipv6_fragment_lock);
 	for(ipv6_fragment_queue**at=&ipv6_fragments;*at;){
 		queue=*at;
 		if(queue->expires_at_ms>now){
+			next=MIN(next,queue->expires_at_ms);
 			at=&queue->next;
 			continue;
 		}
@@ -203,6 +205,7 @@ void ipv6_fragment_expire(uint64_t now){
 		queue->next=NULL;
 		ipv6_fragment_queue_destroy(queue);
 	}
+	return next;
 }
 
 static int ipv6_fragment_build(
@@ -340,6 +343,7 @@ int ipv6_fragment_reassemble(
 		ipv6_fragments=queue;
 		ipv6_fragment_queue_count++;
 		ipv6_fragment_memory+=base_charge;
+		ipv6_maintenance_schedule(queue->expires_at_ms);
 	} else {
 		ipv6_fragment_touch_locked(queue);
 	}

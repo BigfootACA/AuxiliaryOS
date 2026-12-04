@@ -87,6 +87,7 @@ int ipv6_slaac_address_update(
 			entry->onlink=onlink;
 			if(ipv6_deadline_expired(entry->preferred_until_ms,now))entry->flags|=IPV6_ADDRESS_F_DEPRECATED;
 			else entry->flags&=~IPV6_ADDRESS_F_DEPRECATED;
+			ipv6_maintenance_schedule(MIN(entry->valid_until_ms,entry->preferred_until_ms));
 		}
 		spinlock_unlock(&ipv6_config_lock);
 		netdev_put(allocated->dev);
@@ -108,6 +109,7 @@ int ipv6_slaac_address_update(
 	allocated->next=ipv6_addresses;
 	ipv6_addresses=allocated;
 	ipv6_address_count++;
+	ipv6_maintenance_schedule(now);
 	spinlock_unlock(&ipv6_config_lock);
 	return 0;
 }
@@ -171,12 +173,14 @@ int ipv6_prefix_route_update(
 		}
 	}else if(entry){
 		entry->expires_at_ms=allocated->expires_at_ms;
+		ipv6_maintenance_schedule(entry->expires_at_ms);
 		entry->mtu=mtu;
 		entry->flags=allocated->flags;
 	}else if(ipv6_route_count<IPV6_ROUTE_MAX){
 		allocated->next=ipv6_routes;
 		ipv6_routes=allocated;
 		ipv6_route_count++;
+		ipv6_maintenance_schedule(allocated->expires_at_ms);
 		allocated=NULL;
 	}else{
 		spinlock_unlock(&ipv6_config_lock);
