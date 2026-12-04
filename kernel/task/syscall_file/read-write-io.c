@@ -145,6 +145,13 @@ static intn_t vector_io(uintn_t fd,uintn_t vector,size_t count,off_t*pos,bool wr
 			result=used>total?-EIO:used?(intn_t)used:-r;
 			goto done;
 		}
+	} else if (!pos && fo && fo->ops && !fo->ops->read_iter &&
+		   fo->ops->readv_user && total < MAX_RW_COUNT) {
+		size_t used = 0;
+
+		r = fo->ops->readv_user(fo, mm, imported, count, &used);
+		result = used > total ? -EIO : used ? (intn_t)used : -r;
+		goto done;
 	}
 	result=user_io(fo,&iter,pos);
 done:
