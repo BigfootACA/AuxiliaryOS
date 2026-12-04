@@ -1159,7 +1159,6 @@ void wm_state_forget_window(wm_state*state,wm_window_ref target){
 	}
 	if(wm_ref_removed((wm_window_ref){state->ime_last_target,state->ime_last_birth},target))
 		state->ime_last_target=0,state->ime_last_birth=0;
-	if(wm_ref_removed(state->edge_back.window,target))state->edge_back=(wm_edge_back){0};
 }
 
 static int wm_transient_recenter_depth(wm_state*state,wm_window_ref parent_ref,unsigned depth){
@@ -3124,8 +3123,6 @@ static int wm_sync_all(wm_state*state){
 		))wm_state_forget_window(
 			state,(wm_window_ref){state->ime_last_target,state->ime_last_birth}
 		);
-		if(!wm_window_list_has_ref(windows,count,state->edge_back.window))
-			wm_state_forget_window(state,state->edge_back.window);
 		free(windows);
 		for(size_t index=0;index<state->transient_count;index++){
 			wm_window_ref parent=state->transients[index].parent;
@@ -3932,7 +3929,6 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
 		state->changes|=WM_CHANGE_WINDOWS;
 		wm_border_resize_cancel(state,state->border_drag.slot);
-		state->edge_back.active=false;
 		return 0;
 	}
 	if(strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
