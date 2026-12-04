@@ -614,6 +614,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
 
 	window_gesture_check(window_seat_remove_input(seat,&touch)==0,"touch source detaches cleanly");
+	(void)window_seat_add_input(seat,&touch);
 	{
 		static input_dev expansion[16];
 		memzero(expansion,sizeof(expansion));
