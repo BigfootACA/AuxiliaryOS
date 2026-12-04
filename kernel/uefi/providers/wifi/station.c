@@ -8,6 +8,7 @@
 
 /* Bumped when a netdev comes or goes, or a held station is released:
  * every Runtime's discovery gets a fresh retry budget. */
+#define EFI_WIFI_DISCOVERY_REPLY_WORDS 4096U
 static uint64_t wifi_netdev_generation;
 
 #if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
@@ -293,7 +294,7 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	if(stopping)return ECANCELED;
 	r=ipcbus_kconn_create(65536,&bus);
 	if(r)return r;
-	reply=zalloc(2048*sizeof(*reply));
+	reply=zalloc(EFI_WIFI_DISCOVERY_REPLY_WORDS*sizeof(*reply));
 	if(!reply){
 		ipcbus_kconn_destroy(bus);
 		return ENOMEM;
@@ -306,7 +307,8 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	ipcbus_write_map_end(&w);
 	if((r=ipcbus_writer_finish(&w,&data,&length)))goto out;
 	int status=0;
-	if((r=ipcbus_kconn_call(bus,"/bus","List",data,length,reply,2048*sizeof(*reply),&reply_len,&status,1000)))goto out;
+	if((r=ipcbus_kconn_call(bus,"/bus","List",data,length,reply,
+		EFI_WIFI_DISCOVERY_REPLY_WORDS*sizeof(*reply),&reply_len,&status,1000)))goto out;
 	if(status<0){r=-status;goto out;}
 	netdev_generation=__atomic_load_n(&wifi_netdev_generation,__ATOMIC_ACQUIRE);
 	mutex_lock_uninterruptible(&state->lock);
