@@ -270,7 +270,8 @@ $(O)/user/gui-anr-ui-selftest.elf: $(target-user-gui-anr-ui-selftest)
 gui-anr-ui-selftest: $(O)/user/gui-anr-ui-selftest.elf
 .PHONY: gui-anr-ui-selftest
 
-$(O)/user/gui-app-host-selftest.elf: $(O)/user/gui/tests/app-host-selftest.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
+$(O)/user/gui-app-host-selftest.elf: $(O)/user/gui/tests/app-host-selftest.c.o \
+	$(O)/user/gui/tests/window-fake.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
 target-flags-user-gui-tests-app-host-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \

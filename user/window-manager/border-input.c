@@ -211,8 +211,6 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		if(state->kiosk.active)return 0;
-		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
-			return wm_handle_gesture(state,event);
 		return wm_border_drag_start(state,event);
 	case WINDOW_EVENT_TOUCH_MOTION:
 		if(state->border_drag.active&&

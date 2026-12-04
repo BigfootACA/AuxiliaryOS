@@ -1,57 +1,20 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-app-host.h>
+#include"window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
-#include<linux/input.h>
-#include<poll.h>
-#include<pthread.h>
-#include<signal.h>
 #include<stdio.h>
-#include<sys/ioctl.h>
-#include<unistd.h>
+#include<string.h>
 
 typedef struct app_host_test{
-	bool sent,input,tick;
-	int input_error;
+	window_fake fake;
+	bool sent,committed,completed,back_called,tick,consumed;
+	unsigned complete_count;
 }app_host_test;
-
-typedef struct app_host_deadline{
-	pthread_t app;
-	int done;
-}app_host_deadline;
-
-static int tablet_press(void){
-	for(unsigned i=0;i<16;i++){
-		struct input_absinfo x,y;
-		char path[32];
-		snprintf(path,sizeof(path),"/dev/input/event%u",i);
-		int fd=open(path,O_WRONLY);
-		if(fd<0)continue;
-		if(ioctl(fd,EVIOCGABS(ABS_X),&x)==0&&ioctl(fd,EVIOCGABS(ABS_Y),&y)==0){
-			/* Put the pointer inside the window near the output's top left. */
-			struct input_event events[]={
-				{.type=EV_ABS,.code=ABS_X,.value=x.minimum+(x.maximum-x.minimum)/32},
-				{.type=EV_ABS,.code=ABS_Y,.value=y.minimum+(y.maximum-y.minimum)/32},
-				{.type=EV_SYN,.code=SYN_REPORT},
-				{.type=EV_KEY,.code=BTN_LEFT,.value=1},
-				{.type=EV_SYN,.code=SYN_REPORT},
-				{.type=EV_KEY,.code=BTN_LEFT,.value=0},
-				{.type=EV_SYN,.code=SYN_REPORT},
-			};
-			ssize_t written=write(fd,events,sizeof(events));
-			int error=written==(ssize_t)sizeof(events)?0:written<0?errno:EIO;
-			close(fd);
-			return error;
-		}
-		close(fd);
-	}
-	return ENODEV;
-}
 
 static void build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
-	lv_label_set_text(lv_label_create(screen),"Standalone apphost");
+	lv_label_set_text(lv_label_create(screen),"Gesture apphost");
 }
 
 static void present(uint64_t frame,void*opaque){
@@ -59,60 +22,71 @@ static void present(uint64_t frame,void*opaque){
 	(void)frame;
 	if(test->sent)return;
 	test->sent=true;
-	test->input_error=tablet_press();
-	if(test->input_error)aux_lv_app_request_quit();
+	window_fake_events(&test->fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=test->fake.info.id,
+		.gesture={
+			.gesture=9,.revision=test->fake.info.navigation_revision?:1,
+			.action=WINDOW_GESTURE_ACTION_BACK_COMMIT,
+		},
+	},1);
 }
 
 static int event(const struct window_event*event,void*opaque){
 	app_host_test*test=opaque;
-	if(event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_code==BTN_LEFT&&
-		event->input.input_value==1)test->input=true;
+	if(event->type==WINDOW_EVENT_GESTURE&&
+		event->gesture.action==WINDOW_GESTURE_ACTION_BACK_COMMIT)
+		test->committed=true;
 	return AUX_LV_APP_EVENT_NONE;
 }
 
 static int tick(void*opaque){
 	app_host_test*test=opaque;
 	test->tick=true;
-	if(test->input)aux_lv_app_request_quit();
+	if(test->completed)aux_lv_app_request_quit();
 	return 0;
 }
 
-static void timeout(int signal_number){
-	(void)signal_number;
-	aux_lv_app_request_quit();
+static enum aux_lv_app_back_result back(void*opaque){
+	app_host_test*test=opaque;
+	test->back_called=true;
+	return AUX_LV_APP_BACK_HANDLED;
 }
 
-static void*watchdog(void*opaque){
-	app_host_deadline*deadline=opaque;
-	struct pollfd done={.fd=deadline->done,.events=POLLIN};
-	if(poll(&done,1,8000)==0)(void)pthread_kill(deadline->app,SIGALRM);
-	return NULL;
+static int hook(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
+){
+	app_host_test*test=fake->hook_opaque;
+	bool consumed;
+	(void)answer;
+	if(strcmp(method,"CompleteBack"))return WINDOW_FAKE_UNHANDLED;
+	test->complete_count++;
+	test->consumed=window_fake_arg_bool(args,"consumed",&consumed)&&consumed;
+	test->completed=true;
+	return 0;
 }
 
 int main(void){
 	app_host_test test={0};
-	app_host_deadline deadline={.app=pthread_self()};
-	pthread_t timer;
-	int r,done[2];
-	/* This is the guest's init: no desktop or window manager is started. */
-	if(signal(SIGALRM,timeout)==SIG_ERR||pipe(done)<0)return 1;
-	deadline.done=done[0];
-	if(pthread_create(&timer,NULL,watchdog,&deadline)!=0)return 1;
+	int r;
+	window_fake_init(&test.fake,192,128);
+	test.fake.hook=hook;
+	test.fake.hook_opaque=&test;
 	r=aux_lv_app_run(&(struct aux_lv_app_host){
-		.title="Standalone apphost",.width=192,.height=128,.fullscreen=true,
-		.build=build,.present=present,.event=event,.tick=tick,.opaque=&test,
+		.title="Gesture apphost",.width=192,.height=128,.fullscreen=true,
+		.build=build,.present=present,.event=event,.back=back,.tick=tick,
+		.window_ops=&window_fake_ops,.window_ops_opaque=&test.fake,.opaque=&test,
 	});
-	close(done[1]);
-	pthread_join(timer,NULL);
-	close(done[0]);
-	if(r<0||!test.sent||test.input_error){
-		printf("FAIL: standalone apphost fixture (run=%d, present=%d, evdev=%d)\n",
-			r,test.sent,test.input_error);
+	window_fake_fini(&test.fake);
+	if(r<0||!test.sent||!test.committed||!test.back_called||
+		test.complete_count!=1||!test.consumed){
+		printf("FAIL: apphost Back fixture (run=%d, sent=%d, commit=%d, back=%d, complete=%u, consumed=%d)\n",
+			r,test.sent,test.committed,test.back_called,test.complete_count,test.consumed);
 		return 1;
 	}
-	if(!test.input)puts("FAIL: standalone apphost receives pointer input");
-	if(!test.tick)puts("FAIL: standalone apphost runs its tick callback");
-	if(!test.input||!test.tick)return 1;
-	puts("gui-app-host selftest: standalone input and tick passed");
+	if(!test.tick){puts("FAIL: apphost runs its tick callback");return 1;}
+	puts("gui-app-host selftest: Back gesture completes through the host");
 	return 0;
 }

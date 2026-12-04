@@ -2767,8 +2767,8 @@ expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
 run_case "gui-app-host" 1 yes \
 	"loglevel=6 bootlogo=0 rdinit=/usr/bin/gui-app-host-selftest poweroff_after_test" gpu
 expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \
-	'gui-app-host selftest: standalone input and tick passed' \
-	'a visible apphost accepts input and ticks without a window manager'
+	'gui-app-host selftest: Back gesture completes through the host' \
+	'the production apphost completes a handled Back gesture'
 
 run_case "anr-ui-progress" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-anr-ui-selftest poweroff_after_test" gpu

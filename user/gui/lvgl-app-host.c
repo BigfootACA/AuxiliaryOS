@@ -282,6 +282,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.capabilities=host->capabilities?host->capabilities:
 			(host->fullscreen?0U:WINDOW_WINDOW_CAPABILITY_RESIZE|
 			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT),
+			.ops=host->window_ops,
+			.ops_opaque=host->window_ops_opaque,
 		.disable_cursor=true,
 			.monitor_ui=true,
 		.start_hidden=true,
@@ -357,22 +359,22 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			(void)gui_bus_dispatch();
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
-				if(observer.back_commit){
-					enum aux_lv_app_back_result back_result;
-					bool consumed;
-					observer.back_commit=false;
-					back_result=aux_lv_app_back(host,window,&prefs);
-					consumed=back_result!=AUX_LV_APP_BACK_UNHANDLED;
-					if(gui_window_client_complete_back(
-						client,client->info.navigation_epoch,observer.back_gesture,
-						observer.back_revision,consumed
-					)<0&&errno!=ESTALE&&errno!=EAGAIN){
-						result=-1;break;
-					}
-					if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
+			if(observer.back_commit){
+				enum aux_lv_app_back_result back_result;
+				bool consumed;
+				observer.back_commit=false;
+				back_result=aux_lv_app_back(host,window,&prefs);
+				consumed=back_result!=AUX_LV_APP_BACK_UNHANDLED;
+				if(gui_window_client_complete_back(
+					client,client->info.navigation_epoch,observer.back_gesture,
+					observer.back_revision,consumed
+				)<0&&errno!=ESTALE&&errno!=EAGAIN){
+					result=-1;break;
 				}
-				if(observer.error){errno=observer.error;result=-1;break;}
-				if(observer.quit||(host->once&&observer.presented)){result=0;break;}
+				if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
+			}
+			if(observer.error){errno=observer.error;result=-1;break;}
+			if(observer.quit||(host->once&&observer.presented)){result=0;break;}
 			if(!client->mapping)continue;
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
@@ -385,7 +387,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(aux_lv_app_redrawing){
 				aux_lv_app_redrawing=0;observer.redraw=true;
 			}
-				if(observer.quit){result=0;break;}
+			if(observer.quit){result=0;break;}
 			if(observer.back){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)==AUX_LV_APP_BACK_QUIT){result=0;break;}
