@@ -28,6 +28,8 @@
 #include<kernel/mm/hotplug.h>
 
 #define HOTPLUG_PROP "auxiliaryos,hotplug-memory"
+/* the name mm gives a /reserved-memory reg in the physical map */
+#define RESERVED_NAME "fdt-rsv-reg"
 
 typedef struct reusable_span{
 	uint64_t base;
@@ -175,17 +177,33 @@ static int pool_pieces(fdt tree,int pool,int rsv,const reusable_set*ram,uint64_t
 	return 0;
 }
 
-/* a few dozen pieces at most: an insertion sort by address */
-static void sort_parts(mm_page_hotplug_part*parts,size_t count){
-	for(size_t i=1;i<count;i++){
-		mm_page_hotplug_part part=parts[i];
-		size_t j=i;
-		while(j&&parts[j-1].phys>part.phys){
-			parts[j]=parts[j-1];
-			j--;
-		}
-		parts[j]=part;
-	}
+#ifdef CONFIG_FULL_SELFTEST
+static bool test_fail_add;
+
+void of_reserved_memory_test_fail_add(bool fail){
+	__atomic_store_n(&test_fail_add,fail,__ATOMIC_RELAXED);
+}
+#endif
+
+/*
+ * Give one page-aligned piece of a pool's reservation to the allocator, or
+ * leave it reserved as it was: a piece the allocator cannot take whole
+ * (no range, no descriptors, no mapping) is reserved again.
+ */
+int of_reserved_memory_release(uintn_t base,size_t len){
+	mm_page_hotplug_part part={.phys=base,.len=len};
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t added=0;
+	int r;
+	if((r=mm_phy_release_reserved(base,len,RESERVED_NAME))!=0)return r;
+#ifdef CONFIG_FULL_SELFTEST
+	if(!__atomic_load_n(&test_fail_add,__ATOMIC_RELAXED))
+#endif
+		added=mm_hotplug_add_parts(&part,1,NULL);
+	if(added==len)return 0;
+	r=mm_add_phy_mem_simple(RESERVED_NAME,MEM_RESERVED,base,len,flags.num);
+	if(r)log_error("pool piece 0x%"FMT_HN" lost: neither reserved nor RAM: %s",base,strerror(r));
+	return ENOSPC;
 }
 
 /* Pages of given RAM inside reusable pools drivers keep. */
@@ -195,11 +213,18 @@ size_t of_reserved_memory_held_pages(void){
 	return __atomic_load_n(&held_pages,__ATOMIC_RELAXED);
 }
 
+static void reclaim_reusable_pools(void);
+
+/* Once, after the first probe round; a selftest may run it first. */
+void of_reserved_memory_reclaim(void){
+	static bool done;
+	if(__atomic_exchange_n(&done,true,__ATOMIC_ACQ_REL))return;
+	reclaim_reusable_pools();
+}
+
 static void reclaim_reusable_pools(void){
 	reusable_set ram={0};
 	reusable_set pieces={0};
-	mm_page_hotplug_part*parts=NULL;
-	size_t count=0;
 	size_t pools=0;
 	size_t added=0;
 	fdt tree=fdt_address;
@@ -228,22 +253,16 @@ static void reclaim_reusable_pools(void){
 		if(pieces.count>first)pools++;
 		log_debug("reusable pool %s: %"FMT_S" pieces nothing holds",fdt_get_name(tree,pool,NULL),pieces.count-first);
 	}
-	if(!pieces.count||!(parts=malloc(pieces.count*sizeof(*parts))))goto out;
 	for(size_t i=0;i<pieces.count;i++){
 		uint64_t base=round_up(pieces.spans[i].base,PAGE_SIZE);
 		uint64_t end=round_down(pieces.spans[i].end,PAGE_SIZE);
 		if(base>=end||end>VIRT_MEMORY_SIZE)continue;
-		if(mm_phy_release_reserved((uintn_t)base,(size_t)(end-base)))continue;
-		parts[count].phys=(uintn_t)base;
-		parts[count].len=(size_t)(end-base);
-		count++;
+		if(!of_reserved_memory_release((uintn_t)base,(size_t)(end-base)))
+			added+=(size_t)(end-base);
 	}
-	sort_parts(parts,count);
-	added=mm_hotplug_add_parts(parts,count,NULL);
 	log_debug("reusable pools: %"FMT_S" bytes from %"FMT_S" pools nothing holds",added,pools);
 out:
-	free(parts);
 	free(pieces.spans);
 	free(ram.spans);
 }
-REGISTER_PROBE_INIT(reclaim_reusable_pools);
+REGISTER_PROBE_INIT(of_reserved_memory_reclaim);

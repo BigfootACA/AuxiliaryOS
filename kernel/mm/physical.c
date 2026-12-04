@@ -426,14 +426,17 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 /*
  * Take [base,base+len) out of MEM_RESERVED again, so the caller can hand it
  * to the allocator: a reusable reserved-memory pool no device uses. Every
- * map entry the range touches has to be a reservation that is not no-map;
+ * map entry the range touches has to be a reservation named name that is
+ * not no-map, with no hole: another subsystem's reservation is never
+ * released, nor RAM given already;
  * nothing is changed otherwise.
  */
-int mm_phy_release_reserved(uintn_t base,size_t len){
+int mm_phy_release_reserved(uintn_t base,size_t len,const char*name){
 	uint64_t end;
+	uint64_t covered=0;
 	size_t splits=0;
 	int r=0;
-	if(unlikely(!len||base%PAGE_SIZE||len%PAGE_SIZE||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))RET(EINVAL);
+	if(unlikely(!name||!len||base%PAGE_SIZE||len%PAGE_SIZE||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))RET(EINVAL);
 	end=(uint64_t)base+len;
 	spinlock_lock(&map_lock);
 	mm_inventory_write_begin();
@@ -441,12 +444,17 @@ int mm_phy_release_reserved(uintn_t base,size_t len){
 	for(size_t i=0;i<phy_map_count;i++){
 		memory_map*item=&phy_map[i];
 		if(item->base+item->size<=base||item->base>=end)continue;
-		if(item->type!=MEM_RESERVED||item->flags.bits.nomap){
+		/* another subsystem's reservation in the range is not ours to release */
+		if(item->type!=MEM_RESERVED||item->flags.bits.nomap||
+			strncmp(item->name,name,sizeof(item->name))){
 			r=EBUSY;
 			break;
 		}
 		if(item->base<base&&item->base+item->size>end)splits++;
+		covered+=MIN(item->base+item->size,end)-MAX(item->base,(uint64_t)base);
 	}
+	/* a hole in the range is not a reservation: it may be RAM given already */
+	if(!r&&covered!=len)r=EBUSY;
 	if(!r&&phy_map_count+splits>MEM_MAP_MAX)r=ENOSPC;
 	for(size_t i=0,n=phy_map_count;!r&&i<n;i++){
 		memory_map*item=&phy_map[i];

@@ -16,6 +16,7 @@
 #include<kernel/core/boot.h>
 #include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/hotplug.h>
 #include<kernel/mm/fault.h>
 #include<kernel/core/log.h>
 #include<libfdt.h>
@@ -299,6 +300,37 @@ static void boot_reservations(void){
 	}
 }
 
+/*
+ * Releasing a reusable pool's piece: another reservation is never freed, a
+ * piece the allocator refuses is reserved again, and a piece is given once.
+ * Uses the fixture's mapped page; runs after the boot checks need it.
+ */
+static void reusable_release(void){
+	const uintn_t base=0x70004000;
+	const size_t len=PAGE_SIZE;
+	mm_page_hotplug_part part={.phys=base,.len=len};
+	memory_map item;
+	bool reserved;
+	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+	check(mm_phy_release_reserved(base,len,"other")==EBUSY,
+	      "a release names the reservation it frees");
+	check(of_reserved_memory_release(base-PAGE_SIZE,2*len)==EBUSY,
+	      "a release refuses RAM outside the reservation");
+	of_reserved_memory_test_fail_add(true);
+	check(of_reserved_memory_release(base,len)==ENOSPC,
+	      "a piece the allocator refuses reports the failure");
+	of_reserved_memory_test_fail_add(false);
+	reserved=mm_lookup_phy_map_item(&item,base)&&item.type==MEM_RESERVED;
+	check(reserved&&!mm_physical_managed(base,len),
+	      "a refused piece is reserved again, not lost");
+	check(of_reserved_memory_release(base,len)==0&&mm_physical_managed(base,len),
+	      "a released piece goes to the allocator");
+	check(of_reserved_memory_release(base,len)==EBUSY,
+	      "a released piece is not released twice");
+	check(mm_hotplug_add_parts(&part,1,NULL)==0,
+	      "an online piece is not onlined twice");
+}
+
 static int reserved_selftest(void){
 	fdt tree=zalloc(4096);
 	uint64_t base,size;
@@ -368,6 +400,7 @@ static int reserved_selftest(void){
 	if(!r)r=reservation_mapping();
 	if(!r)linear_mapping();
 	if(!r)boot_reservations();
+	if(!r)reusable_release();
 	if(!r&&failed)r=EIO;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct reserved-memory fixture");

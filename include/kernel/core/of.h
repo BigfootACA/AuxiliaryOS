@@ -98,6 +98,18 @@ extern bool of_is_enabled(of_node*node);
 extern void of_reserved_memory_claim(of_node*pool);
 /* Pages of RAM inside reusable pools drivers keep: counted in total memory, as used. */
 extern size_t of_reserved_memory_held_pages(void);
+/*
+ * Give a piece of a pool's own reservation to the allocator; it stays
+ * reserved when the allocator cannot take it whole, or when another
+ * reservation covers part of it (EBUSY).
+ */
+extern int of_reserved_memory_release(uintn_t base,size_t len);
+/* Give back the pools nothing uses: once, after the first probe round. */
+extern void of_reserved_memory_reclaim(void);
+#ifdef CONFIG_FULL_SELFTEST
+/* test: make the allocator refuse every released piece */
+extern void of_reserved_memory_test_fail_add(bool fail);
+#endif
 extern bool of_is_compatible(of_node*node,const char*compatible);
 extern bool of_is_child_enabled(of_node*node,const char*child);
 extern bool of_is_child_compatible(of_node*node,const char*child,const char*compatible);
