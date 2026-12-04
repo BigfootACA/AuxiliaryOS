@@ -577,7 +577,7 @@ static void write_privileges(void){
 		check(fchmod(b,modes[i])==0&&fstat(a,&st)==0,"prime cached set-id attributes before non-root I/O");
 		pid_t child=fork();
 		if(!child){
-			if(setgid(1001)||setuid(1001))_exit(1);
+			if(setgroups(0,NULL)||setgid(1001)||setuid(1001))_exit(1);
 			struct iovec vec[2]={{.iov_base="a",.iov_len=1},{.iov_base="b",.iov_len=1}};
 			ssize_t n=method==0?write(a,"x",1):method==1?pwrite(a,"x",1,3):
 				method==2?writev(a,vec,2):ftruncate(a,0);
