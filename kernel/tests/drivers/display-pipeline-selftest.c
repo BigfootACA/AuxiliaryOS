@@ -549,7 +549,7 @@ static int test_rate_abort_before_commit(display_output*output,fake_rate_state*s
 		r=EFAULT;
 	else r=0;
 out:
-	if(client)window_client_close(client);
+	if(client)window_client_close_held(client);
 	window_device_release_output(windowdev);
 	return r;
 }
