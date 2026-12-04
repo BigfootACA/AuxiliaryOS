@@ -1139,7 +1139,7 @@ out:
 
 static __attribute__((noinline)) void test_manager_controls(void){
 	static gui_window_client manager;
-	gui_window_client client;
+	static gui_window_client client;
 	gui_window_manager_status status;
 	int64_t id;
 	int r;
@@ -1222,8 +1222,8 @@ out:
 
 static int run_tests(void){
 	pid_t manager;
-	gui_window_caps caps={0};
-	gui_window_client shell;
+	static gui_window_caps caps;
+	static gui_window_client shell;
 	gui_window_client_init(&shell);
 	for(unsigned i=0;i<300&&gui_window_output_caps(0,&caps)<0;i++)usleep(10000);
 	manager=fork();
