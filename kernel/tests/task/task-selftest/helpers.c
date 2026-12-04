@@ -51,7 +51,8 @@ bool wait_task_gone(pid_t pid){
 int worker_yield(void*arg){
 	int n=(int)(intptr_t)arg;
 	for(int i=0;i<5;i++){
-		log_debug("yield worker %d round %d counter %d",n,i,bump_counter());
+		int count=bump_counter();
+		log_debug("yield worker %d round %d counter %d",n,i,count);
 		task_yield();
 	}
 	return n*10;
