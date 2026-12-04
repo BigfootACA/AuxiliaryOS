@@ -2281,9 +2281,14 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	"the vm-host layout self test passes"
 
 run_case "netdevice" 1 yes "loglevel=7 driver_selftest=network kernel_only_test"
-run_case "netdevice-ipv6-idle" 1 yes "loglevel=7 driver_selftest=ipv6-idle kernel_only_test"
+run_case "netdevice-ipv6-idle" 1 yes \
+	"loglevel=7 driver_selftest=ipv6-idle,net-bus-expiry,task-view-idle kernel_only_test"
 expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
 	'IPv6 idle maintenance self test passed' "IPv6 idle and lifetime checks pass"
+expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
+	'Network IPCBUS expiry self test passed' "finite and infinite network resource expiry passes"
+expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
+	'Task view idle self test passed' "task views skip refresh and serve late subscribers"
 expect_in "netdevice" "$LOGDIR/netdevice.log" \
 	'network framework self test passed' \
 	"the network interface and socket core selftest passes"

@@ -18,6 +18,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/tests/selftest.h>
 #include<kernel/soc/cpu.h>
 
 #define TASK_PATH "/kernel/task"
@@ -1000,10 +1001,12 @@ static int task_view_register_locked(task*t){
 }
 
 static void task_view_update_locked(task_view*view,task*t){
-	if(view->published_generation==t->generation)return;
+	uint64_t generation=task_generation(t);
+	if(view->published_generation==generation)return;
 	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
-		(void)kobject_bus_update(view->bus,id);
-	view->published_generation=t->generation;
+		if(kobject_bus_listening(view->bus,id))
+			(void)kobject_bus_update(view->bus,id);
+	view->published_generation=generation;
 }
 
 /*
@@ -1082,6 +1085,17 @@ static void task_observer(task_event_kind kind,task*t){
 	if(kind!=TASK_EVENT_CHANGE){
 		__atomic_add_fetch(&task_root_generation,1,__ATOMIC_ACQ_REL);
 		task_event_send(kind,t);
+	}else if(!mutex_trylock(&task_views_lock)){
+		task_view*view=find_view_locked(t->pid,t->start_ns);
+		bool listening=false;
+		for(unsigned id=0;view&&id<ARRAY_SIZE(task_properties);id++)
+			if(kobject_bus_listening(view->bus,id)){
+				listening=true;
+				break;
+			}
+		mutex_unlock(&task_views_lock);
+		/* Lazy properties read the task directly. Only subscribers need work. */
+		if(!listening)return;
 	}
 	(void)queue_delayed_work(system_wq,&task_views_work,0);
 }
@@ -1102,3 +1116,67 @@ static void task_objects_init(void){
 	task_views_sync();
 }
 REGISTER_TASK_INIT(task_objects_init);
+
+#ifdef CONFIG_FULL_SELFTEST
+static bool task_view_watch_generation(ipcbus_kconn*conn,uint64_t generation){
+	struct ipcbus_recv_ent event;
+	size_t count;
+	for(unsigned i=0;i<3;i++){
+		int64_t value;
+		if(ipcbus_kconn_recv(conn,NULL,0,&event,1,250,&count)||!count)break;
+		bool found=event.type==IPCBUS_MSG_CHANGED&&
+			ipcbus_view_int(ipcbus_kconn_value(conn,&event),&value)&&
+			(uint64_t)value==generation;
+		if(event.off!=IPCBUS_OFF_NONE)
+			(void)ipcbus_kconn_recv(conn,&event.handle,1,NULL,0,0,&count);
+		if(found)return true;
+	}
+	return false;
+}
+
+static int task_view_idle_selftest(void){
+	task*self=task_current();
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*watch=NULL;
+	task_view*view;
+	char path[64];
+	uint64_t published;
+	int r=0;
+	(void)flush_delayed_work(&task_views_work);
+	mutex_lock_uninterruptible(&task_views_lock);
+	view=find_view_locked(self->pid,self->start_ns);
+	published=view?view->published_generation:0;
+	mutex_unlock(&task_views_lock);
+	if(!view)return ENODEV;
+	task_note_change(self);
+	(void)flush_delayed_work(&task_views_work);
+	mutex_lock_uninterruptible(&task_views_lock);
+	view=find_view_locked(self->pid,self->start_ns);
+	bool skipped=view&&view->published_generation==published;
+	mutex_unlock(&task_views_lock);
+	if(!skipped){
+		log_error("FAIL: task view omits refresh with no property subscribers");
+		r=EIO;
+	}
+	snprintf(path,sizeof(path),TASK_PATH"/%d",(int)self->pid);
+	int error=ipcbus_kconn_create(65536,&conn);
+	if(!error)error=ipcbus_kconn_watch(conn,path,"Generation",1,&watch);
+	if(!error&&!task_view_watch_generation(conn,task_generation(self))){
+		log_error("FAIL: late task view subscriber receives the current generation");
+		error=EIO;
+	}
+	if(!error){
+		task_note_change(self);
+		if(!task_view_watch_generation(conn,task_generation(self))){
+			log_error("FAIL: task view subscriber receives the next change");
+			error=EIO;
+		}
+	}
+	if(watch)ipcbus_ksub_destroy(watch);
+	if(conn)ipcbus_kconn_destroy(conn);
+	return r?r:error;
+}
+
+REGISTER_DRIVER_SELFTEST(task_view_idle,"task-view-idle","Task view idle self test",
+	task_view_idle_selftest,SELFTEST_EXPLICIT);
+#endif

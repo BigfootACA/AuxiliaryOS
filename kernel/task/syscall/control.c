@@ -174,6 +174,11 @@ static intn_t set_name(task*t,uintn_t addr){
 	memcpy(copy,name,len+1);
 	sched_lock_acquire();
 	old=t->name;
+	if(old&&!strcmp(old,copy)){
+		sched_lock_release();
+		free(copy);
+		return 0;
+	}
 	t->name=copy;
 	sched_lock_release();
 	free(old);
