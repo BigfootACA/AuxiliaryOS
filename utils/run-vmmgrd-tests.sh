@@ -6,6 +6,10 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${O:?O must name the built images}"
 RUN_DIR="${VMMGR_RUN_DIR:?VMMGR_RUN_DIR must name the session run directory}"
 QEMU="${QEMU:-qemu-system-aarch64}"
+if ! grep -qx 'CONFIG_SELFTEST=y' "$BUILD_DIR/.config" 2>/dev/null;then
+	echo "FAIL: vmmgrd runtime selftest needs a CONFIG_SELFTEST=y build in $BUILD_DIR" >&2
+	exit 1
+fi
 mkdir -p "$RUN_DIR"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu max
