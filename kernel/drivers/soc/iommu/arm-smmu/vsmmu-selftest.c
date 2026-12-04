@@ -15,6 +15,12 @@ static const uint32_t incoming_smr[]={SMMU_SMR_VALID|5U,SMMU_SMR_VALID,SMMU_SMR_
 static const uint32_t incoming_s2cr[]={4U,2U,3U};
 static const uint32_t incoming_scr0=SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE;
 
+static bool firmware_cb(unsigned cb){
+	for(unsigned i=0;i<ARRAY_SIZE(incoming_s2cr);i++)
+		if(cb==(incoming_s2cr[i]&SMMU_S2CR_CBNDX_MASK))return true;
+	return false;
+}
+
 struct vsmmu{
 	arm_smmu_hw hw;
 	device provider,gpu,gmu;
@@ -27,8 +33,9 @@ struct vsmmu{
 	bool restore_rejected,restore_to_disabled_cb;
 	uint32_t reject_restore_reg;
 	uint32_t read_smr,read_s2cr,readonly_cbs;
+	uint32_t restore_smr_attempted,restore_s2cr_attempted;
 	bool read_scr0,changed_before_save,unknown_slot_access;
-	bool wrote_firmware_cb,read_slot_at_handoff,clientpd;
+	bool wrote_firmware_cb,unexpected_handoff_read,clientpd;
 	unsigned sequence,route_write,invalidate,sync;
 };
 
@@ -118,7 +125,11 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 	uint32_t value;
 
 	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
-	if(slot>=0&&f->handoff)f->read_slot_at_handoff=true;
+	if(slot>=0&&f->handoff){
+		uint32_t attempted=s2cr_offset(offset)?f->restore_s2cr_attempted:f->restore_smr_attempted;
+
+		if(!(attempted&BIT(slot)))f->unexpected_handoff_read=true;
+	}
 	if(read_reg(f,offset,&value))return UINT32_MAX;
 	if(slot>=0&&slot<(int)ARRAY_SIZE(incoming_smr)){
 		if(s2cr_offset(offset)&&value==incoming_s2cr[slot])f->read_s2cr|=BIT(slot);
@@ -130,20 +141,25 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 
 static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	int slot=stream_index(offset),cb=cb_index(offset);
-	bool restore_s2cr=f->handoff&&s2cr_offset(offset)&&slot<(int)ARRAY_SIZE(incoming_smr)&&
-		value==incoming_s2cr[slot];
+	bool s2cr=s2cr_offset(offset);
 
 	f->sequence++;
 	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
 	if((slot>=0||cb>=0||offset==SMMU_GR0_SCR0)&&
 	   REG(f,offset)!=value&&!saved_routes(f))f->changed_before_save=true;
-	if(cb>=2&&cb<=4)f->wrote_firmware_cb=true;
-	if(f->handoff&&offset==f->reject_restore_reg&&
-	   (restore_s2cr||(offset==SMMU_GR0_SMR(1)&&value==incoming_smr[1]))){
-		f->restore_rejected=true;
-		return;
+	if(cb>=0&&firmware_cb((unsigned)cb))f->wrote_firmware_cb=true;
+	if(f->handoff&&slot>=0&&slot<(int)ARRAY_SIZE(incoming_smr)&&
+	   value==(s2cr?incoming_s2cr[slot]:incoming_smr[slot])){
+		/* Readback can detect a dropped restore write. */
+		if(s2cr)f->restore_s2cr_attempted|=BIT(slot);
+		else f->restore_smr_attempted|=BIT(slot);
+		if(offset==f->reject_restore_reg){
+			f->restore_rejected=true;
+			return;
+		}
+		if(s2cr&&!(REG(f,CB(value&SMMU_S2CR_CBNDX_MASK)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))
+			f->restore_to_disabled_cb=true;
 	}
-	if(restore_s2cr&&!(REG(f,CB(value)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))f->restore_to_disabled_cb=true;
 	if(write_reg(f,offset,value))return;
 	if(slot>=0)f->route_write=f->sequence;
 	if(offset==SMMU_GR0_TLBIALLNSNH)f->invalidate=f->sequence;
@@ -238,6 +254,33 @@ static bool windows_scan(struct vsmmu*f){
 	return true;
 }
 
+static void model_restore_readback(struct results*r,struct vsmmu*f){
+	const uint32_t smr1=SMMU_GR0_SMR(1),s2cr1=SMMU_GR0_S2CR(1);
+	const uint32_t changed_smr=SMMU_SMR_VALID|2U;
+
+	f->handoff=true;
+	f->reject_restore_reg=smr1;
+	REG(f,smr1)=changed_smr;
+	mmio_write_word(f,smr1,incoming_smr[1]);
+	check(r,f->restore_rejected&&mmio_read(f,smr1)==changed_smr&&!f->unexpected_handoff_read,
+	      "readback exposes a rejected SMR1 restore");
+	(void)mmio_read(f,s2cr1);
+	check(r,f->unexpected_handoff_read,"handoff rejects a read of a register without a restore attempt");
+	f->unexpected_handoff_read=false;
+	f->restore_rejected=false;
+	f->reject_restore_reg=s2cr1;
+	REG(f,s2cr1)=0U;
+	mmio_write_word(f,s2cr1,incoming_s2cr[1]);
+	check(r,f->restore_rejected&&!mmio_read(f,s2cr1)&&!f->unexpected_handoff_read,
+	      "readback exposes a rejected S2CR1 restore");
+	mmio_write_word(f,SMMU_GR0_SMR(3),REG(f,SMMU_GR0_SMR(3)));
+	check(r,f->unknown_slot_access,"handoff detects a write to an unknown slot even without a value change");
+	f->handoff=false;
+	f->reject_restore_reg=0;
+	REG(f,smr1)=incoming_smr[1];
+	REG(f,s2cr1)=incoming_s2cr[1];
+}
+
 static int model_selftest(void){
 	struct vsmmu*f=fixture();
 	struct results r={0};
@@ -256,6 +299,7 @@ static int model_selftest(void){
 	check(&r,write_reg(f,SMMU_GR0_SMR(1),SMMU_SMR_VALID|2U)==EACCES&&
 	      !read_reg(f,SMMU_GR0_SMR(1),&value)&&value==incoming_smr[1],
 	      "Windows SID 2 write can fault at SMR1 after GPU use");
+	model_restore_readback(&r,f);
 	f->table_mode=true;
 	f->slots[0]=3;
 	f->slots[1]=2;
@@ -330,7 +374,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		check(r,REG(f,SMMU_GR0_SMR(0))==incoming_smr[0]&&
 		      REG(f,SMMU_GR0_SMR(1))==incoming_smr[1]&&
 		      REG(f,SMMU_GR0_SMR(2))==incoming_smr[2]&&
-		      gpu_cb!=gmu_cb&&(gpu_cb<2||gpu_cb>4)&&(gmu_cb<2||gmu_cb>4)&&
+		      gpu_cb!=gmu_cb&&!firmware_cb(gpu_cb)&&!firmware_cb(gmu_cb)&&
 		      REG(f,SMMU_GR0_S2CR(0))==gmu_cb&&
 		      REG(f,SMMU_GR0_S2CR(1))==gpu_cb&&REG(f,SMMU_GR0_S2CR(2))==gpu_cb,
 		      "GPU user, LPAC and GMU borrow their original slots with OS CBs");
@@ -365,7 +409,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		check(r,!stop_error&&routes_restored(f)&&!f->restore_to_disabled_cb,
 		      "handoff restores all three indexed routes to live firmware CBs");
 		check(r,!f->wrote_firmware_cb,"firmware context banks and TTBRs stay untouched");
-		check(r,!f->read_slot_at_handoff,"handoff does not read slots after GPU use");
+		check(r,!f->unexpected_handoff_read,"handoff reads slots only to verify a restore attempt");
 		check(r,!f->clientpd&&REG(f,SMMU_GR0_SCR0)==incoming_scr0,
 		      "handoff restores SCR0 without a CLIENTPD overwrite");
 		check(r,!(REG(f,CB(gpu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
