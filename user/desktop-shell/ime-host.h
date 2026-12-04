@@ -37,6 +37,7 @@ struct shell_ime{
 	lv_display_t*test_display;
 	void*test_buffer;
 	uint32_t target_window;
+	uint64_t target_birth;
 	unsigned char consumed[KEY_MAX+1U];
 	const desktop_shell_controller_profile*controller_profile;
 	desktop_shell_controller_session controller_session;

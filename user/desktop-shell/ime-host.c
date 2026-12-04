@@ -20,16 +20,16 @@ static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 	if(!ime||!ime->target_window||!keycode)return;
 	if(ime->controller){
 		if(shift)(void)gui_wm_client_send_key(
-			ime->wm_path,ime->target_window,KEY_LEFTSHIFT,true
+			ime->wm_path,ime->target_window,ime->target_birth,KEY_LEFTSHIFT,true
 		);
 		(void)gui_wm_client_send_key(
-			ime->wm_path,ime->target_window,keycode,true
+			ime->wm_path,ime->target_window,ime->target_birth,keycode,true
 		);
 		(void)gui_wm_client_send_key(
-			ime->wm_path,ime->target_window,keycode,false
+			ime->wm_path,ime->target_window,ime->target_birth,keycode,false
 		);
 		if(shift)(void)gui_wm_client_send_key(
-			ime->wm_path,ime->target_window,KEY_LEFTSHIFT,false
+			ime->wm_path,ime->target_window,ime->target_birth,KEY_LEFTSHIFT,false
 		);
 		return;
 	}
@@ -57,7 +57,7 @@ bool shell_ime_window_role_allowed(void){
 static void shell_ime_send_raw(shell_ime*ime,uint32_t keycode,bool pressed){
 	if(!ime||!ime->target_window||!keycode)return;
 	if(ime->controller)(void)gui_wm_client_send_key(
-		ime->wm_path,ime->target_window,keycode,pressed
+		ime->wm_path,ime->target_window,ime->target_birth,keycode,pressed
 	);
 	else (void)gui_wm_client_inject_key(ime->wm_path,keycode,pressed);
 }
@@ -65,7 +65,7 @@ static void shell_ime_send_raw(shell_ime*ime,uint32_t keycode,bool pressed){
 static void shell_ime_cancel(shell_ime*ime){
 	if(ime->window){
 		(void)gui_wm_client_ime_request(ime->wm_path,false);
-		(void)gui_wm_client_ime_hide(ime->wm_path);
+		(void)gui_wm_client_ime_hide(ime->wm_path,ime->target_window);
 	}
 	shell_ime_hide(ime);
 }
@@ -471,7 +471,7 @@ void shell_ime_set_geometry(
 
 void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	if(!ime||!ime->window)return;
-	if(ime->visible&&ime->target_window==target_window)return;
+	if(ime->visible&&ime->target_window==target_window&&ime->target_birth==birth)return;
 	if(ime->visible&&ime->target_window!=target_window)
 		desktop_shell_controller_session_neutralize(&ime->controller_session);
 	if(ime->controller&&!desktop_shell_controller_session_show(
@@ -485,6 +485,7 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	}
 	ime->visible=true;
 	ime->target_window=target_window;
+	ime->target_birth=birth;
 	if(target_window&&!ime->controller)
 		(void)gui_wm_client_activate(ime->wm_path,target_window,birth);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
@@ -497,7 +498,7 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	aux_lv_timer_handler();
 	(void)aux_lv_window_present(ime->window);
 	if(ime->controller)(void)gui_wm_client_activate(
-		ime->wm_path,aux_lv_window_id(ime->window)
+		ime->wm_path,aux_lv_window_id(ime->window),0
 	);
 }
 
@@ -509,6 +510,7 @@ void shell_ime_hide(shell_ime*ime){
 	}
 	ime->visible=false;
 	ime->target_window=0;
+	ime->target_birth=0;
 	if(!ime->window)return;
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,14);
 	(void)gui_window_client_restack(
