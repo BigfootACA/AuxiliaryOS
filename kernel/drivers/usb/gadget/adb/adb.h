@@ -230,6 +230,7 @@ struct adb_session {
 	bool stopped;
 	bool stopped_by_unroot;
 	bool close_requested;
+	bool close_sent;
 	bool finished;
 	bool waiting_ack;
 	uint8_t *next_write;

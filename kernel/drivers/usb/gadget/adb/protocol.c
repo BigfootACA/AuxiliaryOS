@@ -515,8 +515,12 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		s->waiting_ack = false;
 		cancelled = s->next_write;
 		s->next_write = NULL;
-		if (s->worker && !s->finished && s->destination &&
-		    (!strncmp(s->destination, "shell", 5) ||
+		if (s->close_sent) {
+			s->stopped = true;
+			defer_close_reply = true;
+		} else if (!s->finished && s->destination &&
+		    (!strncmp(s->destination, "shell:", 6) ||
+		     !strncmp(s->destination, "shell,", 6) ||
 		     !strncmp(s->destination, "exec:", 5))) {
 			s->close_requested = true;
 			defer_close_reply = true;
@@ -728,6 +732,7 @@ int adb_service_worker(void *argument)
 	adb_session *s = argument;
 	adb_state *state = s->state;
 	uintn_t flags;
+	bool send_close;
 	int r;
 
 	if (adb_session_stopped(s))
@@ -753,14 +758,17 @@ int adb_service_worker(void *argument)
 		r = adb_sync_service(s);
 	else
 		r = adb_shell_service(s);
-	if (!adb_session_stopped(s)) {
-		flags = spinlock_lock_irqsave(&state->tx_lock);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	send_close = !s->stopped && state->configured && !state->transport_error;
+	if (send_close) {
 		s->close_requested = true;
 		s->input_closed = true;
-		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		s->close_sent = true;
+	}
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if (send_close)
 		(void)adb_queue_message(state, ADB_COMMAND_CLSE, s->local_id,
 					s->remote_id, NULL, 0);
-	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->finished = true;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);

@@ -1485,7 +1485,7 @@ static bool model_adb_wait_close(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 	}
 }
 
-static bool model_adb_wait_input_closed(adb_state*state,uint32_t host_id){
+static bool model_adb_wait_state(adb_state*state,uint32_t host_id,bool finished){
 	uint64_t deadline=timer_read_milliseconds()+500;
 	for(;;){
 		bool closed=false;
@@ -1493,7 +1493,7 @@ static bool model_adb_wait_input_closed(adb_state*state,uint32_t host_id){
 		for(unsigned int i=0;i<ADB_MAX_SESSIONS;i++){
 			adb_session*s=&state->sessions[i];
 			if(s->active&&s->remote_id==host_id){
-				closed=s->input_closed;
+				closed=finished?s->finished:s->input_closed;
 				break;
 			}
 		}
@@ -1556,6 +1556,8 @@ static int adb_close_drain_selftest(void){
 	static const char closed_command[]="exec:exec 1>&- 2>&-; cat > /tmp/adb-close-drain-selftest";
 	static const char output_command[]="exec:printf x; sleep 1; cat > /tmp/adb-close-drain-selftest";
 	static const char early_command[]="exec:sleep 1; exit 0";
+	static const char early_output_command[]=
+		"exec:sleep 1; printf x; printf done > /tmp/adb-close-drain-selftest";
 	static const char stdin_closed_command[]="shell,v2,raw:sleep 1; exit 0";
 	static const uint8_t close_stdin[]={4,0,0,0,0};
 	static const char descendant_command[]="exec:sleep 2 & exit 0";
@@ -1601,6 +1603,18 @@ static int adb_close_drain_selftest(void){
 		r=EIO;
 		goto detach;
 	}
+	scenario="early CLSE before shell output";
+	if(!model_adb_open(m,out,in,51,early_output_command,&device_id)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,51,device_id,NULL,0)||
+	   !model_adb_wait_close(m,out,in,51,device_id,false)||
+	   !model_adb_file_matches(path,(const uint8_t*)"done",4)||
+	   !model_adb_wait_state(state,51,true)||
+	   !model_adb_send(m,out,ADB_COMMAND_CLSE,51,device_id,NULL,0)||
+	   !model_adb_open(m,out,in,52,early_command,&device_id)||
+	   !model_adb_wait_close(m,out,in,52,device_id,false)){
+		r=EIO;
+		goto detach;
+	}
 	scenario="input after completed close";
 	uint64_t late_before=model_adb_late_writes(state);
 	if(!model_adb_open(m,out,in,47,early_command,&device_id)){
@@ -1621,7 +1635,7 @@ static int adb_close_drain_selftest(void){
 	late_before=model_adb_late_writes(state);
 	if(!model_adb_open(m,out,in,49,stdin_closed_command,&device_id) ||
 	   !model_adb_send(m,out,ADB_COMMAND_WRTE,49,device_id,close_stdin,sizeof(close_stdin)) ||
-	   !model_adb_wait_input_closed(state,49) ||
+	   !model_adb_wait_state(state,49,false) ||
 	   !model_adb_send(m,out,ADB_COMMAND_WRTE,49,device_id,payload+4,4) ||
 	   !model_adb_wait_late_writes(state,late_before+1) ||
 	   !model_adb_wait_close(m,out,in,49,device_id,false) ||
