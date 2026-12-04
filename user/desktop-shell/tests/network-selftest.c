@@ -3,6 +3,7 @@
 #include "../network.h"
 #include <ipcbus.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #define ROOT "/test/desktop-shell-network"
@@ -25,7 +26,21 @@ static int radio(int bus,const char *path,bool authorized){
 	return property;
 }
 
-int main(void){
+static int mock_radio(void){
+	int bus=ipcbus_create();
+	int property;
+	if(bus<0||(property=radio(bus,DESKTOP_SHELL_WIFI_ROOT "/idle-test",true))<0||
+		ipcbus_chmod(property,0444)<0){
+		perror("desktop-shell mock radio");
+		return 1;
+	}
+	puts("desktop-shell mock radio: ready");
+	fflush(stdout);
+	return ipcbus_poll(bus,-1)<0;
+}
+
+int main(int argc,char **argv){
+	if(argc==2&&!strcmp(argv[1],"mock-radio"))return mock_radio();
 	desktop_shell_network network;
 	int bus=ipcbus_create(),idle=-1,joined=-1;
 	check(bus>=0,"open a bus");

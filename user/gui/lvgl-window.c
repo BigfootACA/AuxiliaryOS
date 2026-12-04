@@ -2335,18 +2335,23 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 	return 0;
 }
 
-/*
- * How long a live window may sleep: until LVGL's next timer, which an
- * invalidation or a running animation brings within a refresh period. A held
- * pointer and a flick still scrolling are read every frame instead.
- */
+int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
+	if(!window||!window->alive)return timeout_ms;
+	if(window->needs_present&&window->present_timeouts&&
+		(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS))
+		timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
+	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&
+		(timeout_ms<0||timeout_ms>16))timeout_ms=16;
+	if(aux_lv_accessibility_pending(window->accessibility)&&
+		(timeout_ms<0||timeout_ms>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS))
+		timeout_ms=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
+	return timeout_ms;
+}
+
 static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
 	int wait=next_timer==LV_NO_TIMER_READY?-1:(int)next_timer;
 	if(!window->client.activity&&wait<0)wait=AUX_LV_IDLE_WAIT_MS;
-	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&wait>16)
-		wait=16;
-	if(aux_lv_accessibility_pending(window->accessibility)&&wait>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS)
-		wait=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
+	wait=aux_lv_window_wait_limit(window,wait);
 	if(remaining>=0&&(wait<0||wait>remaining))wait=remaining;
 	if(window->needs_present&&window->present_interval_ms&&window->present_at_valid){
 		struct timespec now;

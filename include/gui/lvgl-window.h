@@ -113,6 +113,7 @@ extern void*aux_lv_window_screen(aux_lv_window*window);
  * negative errno on failure. Otherwise zero.
  */
 extern int aux_lv_window_poll(aux_lv_window*window,int timeout_ms);
+extern int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_idle(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_dispatch(aux_lv_window*window);
 extern int aux_lv_window_dispatch_input(aux_lv_window*window);

@@ -29,11 +29,9 @@
 #include<gui/session.h>
 #include<gui/utf8.h>
 #include<gui/lvgl-window.h>
-#include<gui/watch-ambient-lvgl.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
-#include<gui/rotation-lock.h>
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/eink.h>
@@ -50,6 +48,7 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -74,10 +73,8 @@
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
 /* Room for the wifi glyph and battery level ahead of the time. */
 #define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(176U)
-#define SHELL_BATTERY_POLL_MS 10000U
 #define SHELL_WALLPAPER_POWER_POLL_MS 1000U
 #define SHELL_TASKBAR_PENDING_TIMEOUT_MS 5000U
-#define SHELL_NETWORK_POLL_MS 3000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -135,8 +132,6 @@
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
 #define SHELL_IME_POLL_MS 100U
-/* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
-#define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
 
 /* What the manager's change notices tell each of the shell's pollers to look at again. */
@@ -218,13 +213,6 @@ typedef struct shell_state{
 	/* Changed on the notification service, or the service coming or going: List again. */
 	bool notifications_due;
 	aux_lv_window*window;
-	lv_obj_t*ambient_backdrop;
-	lv_obj_t*ambient_scene;
-	lv_obj_t*ambient_clock;
-	uint32_t ambient_brightness,ambient_brightness_max,ambient_brightness_percent;
-	gui_watch_ambient_state ambient_state;
-	gui_watch_ambient_lvgl_owner ambient_owner;
-	bool ambient_ready;
 	aux_lv_window*launcher_window;
 	shell_prefs prefs;
 	/* Density the output reports, 0 when unknown. */
@@ -232,22 +220,13 @@ typedef struct shell_state{
 	/* Firmware form-factor policy; preferences may only refine this policy. */
 	uint32_t form_factor;
 	bool eink_mode;
-	/* The panel's native cutout geometry; the current rotation turns it into insets. */
-	gui_safe_area output_safe_area;
-	gui_safe_insets safe_insets;
 	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
 	bool dpi_auto;
 	uint32_t status_h;
 	uint32_t nav_h;
-	uint32_t published_safe_left;
-	uint32_t published_safe_top;
-	uint32_t published_safe_right;
-	uint32_t published_safe_bottom;
-	bool safe_area_published;
 	shell_lock lock;
 	shell_session_menu session_menu;
 	shell_ime ime;
-	gui_rotation_lock rotation_lock;
 	/* The window manager has the current rotation lock preference. */
 	/* The rotation the window manager shows the shell in. */
 	uint32_t rotation;
@@ -348,12 +327,10 @@ typedef struct shell_state{
 	bool qs_wifi;
 	bool qs_bt;
 	bool qs_mute;
-	/* The last battery reading and when to take the next one. */
 	desktop_shell_battery battery;
-	uint64_t battery_poll_ms;
-	/* What the network service last said about wifi, and when to ask again. */
+	bool battery_due;
 	desktop_shell_network network;
-	uint64_t network_poll_ms;
+	bool network_due;
 	bool shade_open;
 	/*
 	 * Over an application the shade opens in a window of its own: shade_window,
@@ -371,6 +348,7 @@ typedef struct shell_state{
 	int32_t shade_height;
 	aux_lv_evdev*inputs;
 	size_t input_count;
+	struct pollfd*wait_fds;
 	uint32_t width;
 	uint32_t height;
 	uint32_t published_workarea_top;
@@ -386,7 +364,6 @@ typedef struct shell_state{
 	int wallpaper_events_watch;
 	bool wallpaper_due;
 	uint64_t wallpaper_watch_retry_ms;
-	uint64_t wallpaper_poll_after_ms;
 	uint64_t wallpaper_power_poll_ms;
 	bool wallpaper_thermal_throttled;
 	bool wallpaper_display_on;
@@ -409,6 +386,7 @@ typedef struct shell_state{
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
 	int wm_watch;
 	bool wm_watching;
+	bool wm_available;
 	uint32_t wm_watch_pending;
 	uint64_t wm_watch_retry_ms;
 	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
@@ -440,7 +418,8 @@ typedef struct shell_state{
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
-static volatile int shell_stopping;
+static volatile sig_atomic_t shell_stopping;
+static volatile sig_atomic_t shell_child_event;
 static bool shell_need_ttf_apply;
 static uint64_t shell_restack_cookie=2;
 static bool shell_launcher_needs_refresh;
@@ -529,13 +508,6 @@ static size_t shell_launcher_tile_count;
 static bool shell_launcher_painted;
 static shell_state shell_main;
 
-static int shell_ambient_stop(shell_state*state){
-	if(!state||!state->ambient_ready)return 0;
-	if(gui_watch_ambient_lvgl_owner_stop(&state->ambient_owner)<0)return -1;
-	state->ambient_ready=false;
-	return 0;
-}
-
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static void shell_observe_window_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
@@ -574,13 +546,9 @@ static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
 static void shell_stock_refresh(aux_lv_window*window);
 static uint64_t shell_now_ms(void);
+static uint32_t shell_lv_tick(void);
 static void shell_publish_workarea(shell_state*state,bool force);
 static void shell_rotation_lock_changed(shell_state*state);
-
-static int shell_ambient_draw(
-	void*opaque,lv_obj_t*screen,const gui_watch_ambient_event*event,
-	uint32_t background_argb
-);
 
 /* The applications pinned to the desktop's dock, in its order; the rest are found in Apps. */
 static const char*const shell_dock_programs[]={
@@ -1105,11 +1073,10 @@ static void shell_battery_text(const desktop_shell_battery*battery,char*text,siz
 	);
 }
 
-/* Reads the batteries every SHELL_BATTERY_POLL_MS; true when what is shown changed. */
-static bool shell_poll_battery(shell_state*state,uint64_t now){
+static bool shell_read_battery(shell_state*state){
 	desktop_shell_battery battery;
-	if(!state||(state->battery_poll_ms&&now<state->battery_poll_ms))return false;
-	state->battery_poll_ms=now+SHELL_BATTERY_POLL_MS;
+	if(!state->battery_due)return false;
+	state->battery_due=false;
 	if(desktop_shell_battery_read(NULL,&battery)<0)battery=(desktop_shell_battery){0};
 	if(battery.present==state->battery.present&&battery.charging==state->battery.charging&&
 		battery.percent==state->battery.percent)return false;
@@ -1118,19 +1085,20 @@ static bool shell_poll_battery(shell_state*state,uint64_t now){
 }
 
 static void shell_poll_wallpaper_power(shell_state*state,uint64_t now){
-	if(!state||(state->wallpaper_power_poll_ms&&
-		now<state->wallpaper_power_poll_ms))return;
+	if(state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE){
+		state->wallpaper_power_poll_ms=0;
+		return;
+	}
+	if(now<state->wallpaper_power_poll_ms)return;
 	state->wallpaper_power_poll_ms=now+SHELL_WALLPAPER_POWER_POLL_MS;
 	state->wallpaper_thermal_throttled=shell_wallpaper_thermal_throttled(NULL);
 	state->wallpaper_display_on=shell_wallpaper_display_on_bus(gui_bus(),state->output);
 }
 
-/* Asks the network service every SHELL_NETWORK_POLL_MS; true when what is shown changed. */
-static bool shell_poll_network(shell_state*state,uint64_t now){
+static bool shell_read_network(shell_state*state){
 	desktop_shell_network network;
-	if(!state||(state->network_poll_ms&&now<state->network_poll_ms))
-		return false;
-	state->network_poll_ms=now+SHELL_NETWORK_POLL_MS;
+	if(!state->network_due)return false;
+	state->network_due=false;
 	if(desktop_shell_network_read(gui_bus(),NULL,&network)<0)
 		network=(desktop_shell_network){0};
 	if(network.wifi_present==state->network.wifi_present&&
@@ -1138,6 +1106,14 @@ static bool shell_poll_network(shell_state*state,uint64_t now){
 		return false;
 	state->network=network;
 	return true;
+}
+
+static void shell_status_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	bool*due=userdata;
+	(void)bus,(void)subscription,(void)message;
+	*due=true;
 }
 
 static void shell_refresh_clock_text(void){
@@ -1620,8 +1596,8 @@ static lv_color_t shell_app_color(const char*program,lv_color_t fallback){
 }
 
 static void shell_signal(int signal_number){
-	(void)signal_number;
-	shell_stopping=1;
+	if(signal_number==SIGCHLD)shell_child_event=1;
+	else shell_stopping=1;
 }
 
 static void shell_usage(const char*name){
@@ -1753,7 +1729,7 @@ static uint64_t shell_now_ms(void){
 static void shell_publish_workarea(shell_state*state,bool force){
 	uint32_t top=0,bottom=0,window_id;
 	uint64_t now;
-	if(!state||!state->window)return;
+	if(!state||!state->window||(state->wm_watching&&!state->wm_available))return;
 	if(state->ui_mode==SHELL_MODE_DESKTOP){
 		int32_t workspace_y=state->desktop_shortcut_layout.workspace.y;
 		top=workspace_y>0?(uint32_t)workspace_y:SHELL_PANEL_HEIGHT;
@@ -1791,8 +1767,17 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	uint32_t changes=gui_wm_client_changes(message);
 	(void)bus,(void)subscription;
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP){
+		state->wm_available=message->type==IPCBUS_MSG_UP;
 		state->wm_attached=false;
 		state->wm_attach_after=0;
+		if(state->kiosk_window_id){
+			state->kiosk_window_id=0;
+			state->kiosk_pending=true;
+		}
+	}
+	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP||message->type==IPCBUS_MSG_LOST){
+		state->task_signature_valid=false;
+		state->navigation_state_valid=false;
 		state->wm_scene_epoch=state->wm_scene_rev=0;
 		state->workarea_published=false;
 		shell_rotation_lock_changed(state);
@@ -1802,6 +1787,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		shell_chrome_dirty=true;
 	}
 	if(message->type==IPCBUS_MSG_EVENT){
+		state->wm_available=true;
 		int64_t epoch,rev;
 		if(ipcbus_view_int(ipcbus_view_get(message->value,"epoch"),&epoch)&&epoch>0&&
 			ipcbus_view_int(ipcbus_view_get(message->value,"rev"),&rev)&&rev>0){
@@ -1811,7 +1797,8 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 			state->wm_scene_rev=rev;
 		}else changes|=WM_CHANGE_SCENE;
 	}
-	if(changes&WM_CHANGE_SCENE)state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
+	if(changes&(WM_CHANGE_SCENE|WM_CHANGE_WINDOWS|WM_CHANGE_KIOSK))
+		state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS|SHELL_WM_WATCH_IME;
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
 	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
@@ -1980,7 +1967,8 @@ static void shell_watch_wm(shell_state*state,uint64_t now){
 static void shell_attach_wm(shell_state*state,uint64_t now){
 	gui_window_client*client;
 	gui_window_info info;
-	if(!state->window||state->wm_attached||state->supervisor_pid<=1||now<state->wm_attach_after)return;
+	if(!state->window||state->wm_attached||state->supervisor_pid<=1||now<state->wm_attach_after||
+		(state->wm_watching&&!state->wm_available))return;
 	state->wm_attach_after=now+250;
 	client=aux_lv_window_client(state->window);
 	if(gui_window_client_get_info(client,&info)<0)return;
@@ -1989,17 +1977,16 @@ static void shell_attach_wm(shell_state*state,uint64_t now){
 		(void)gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window));
 }
 
-/*
- * Whether a poller asks the manager now: when a notice said so or now and then
- * in case one went astray, and at the poller's own pace while unsubscribed.
- */
 static bool shell_wm_due(
 	shell_state*state,uint32_t watch,uint64_t now,uint64_t*after,uint64_t pace_ms
 ){
-	bool told=state->wm_watching&&(state->wm_watch_pending&watch);
-	if(!told&&*after&&now<*after)return false;
-	state->wm_watch_pending&=~watch;
-	*after=now+(state->wm_watching?SHELL_WM_FALLBACK_MS:pace_ms);
+	if(state->wm_watching){
+		if(!(state->wm_watch_pending&watch))return false;
+		state->wm_watch_pending&=~watch;
+		return true;
+	}
+	if(*after&&now<*after)return false;
+	*after=now+pace_ms;
 	return true;
 }
 
@@ -2331,61 +2318,17 @@ static void shell_read_rotation(shell_state*state){
 	state->rotation=configuration.rotation;
 }
 
-static void shell_publish_safe_area(shell_state*state){
-	uint32_t id;
-	if(!state||!state->window)return;
-	id=aux_lv_window_id(state->window);
-	if(!id)return;
-	if(state->safe_area_published&&
-		state->published_safe_left==state->safe_insets.left&&
-		state->published_safe_top==state->safe_insets.top&&
-		state->published_safe_right==state->safe_insets.right&&
-		state->published_safe_bottom==state->safe_insets.bottom)return;
-	if(gui_wm_client_set_safe_area(
-		state->wm_path,id,state->safe_insets.left,state->safe_insets.top,
-		state->safe_insets.right,state->safe_insets.bottom
-	)<0)return;
-	state->published_safe_left=state->safe_insets.left;
-	state->published_safe_top=state->safe_insets.top;
-	state->published_safe_right=state->safe_insets.right;
-	state->published_safe_bottom=state->safe_insets.bottom;
-	state->safe_area_published=true;
-}
-
 static void shell_update_safe_area(shell_state*state){
-	gui_safe_area area;
-	uint32_t status,nav,gap;
-	if(!state)return;
-	area=state->output_safe_area;
-	if(gui_safe_area_empty(&area)&&state->prefs.cutout_w&&state->prefs.cutout_h&&
-		state->prefs.cutout_x>=0&&state->prefs.cutout_y>=0)
-		(void)gui_safe_area_add_cutout(
-			&area,(uint32_t)state->prefs.cutout_x,(uint32_t)state->prefs.cutout_y,
-			state->prefs.cutout_w,state->prefs.cutout_h
-		);
-	if(gui_safe_area_insets(
-		&area,state->rotation_lock.rotation,state->width,state->height,
-		&state->safe_insets
-	)<0)memset(&state->safe_insets,0,sizeof(state->safe_insets));
-	status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
-	nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?
-		shell_prefs_scale(8,state->prefs.dpi):
-		shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,state->prefs.dpi);
-	gap=shell_prefs_scale(4,state->prefs.dpi);
-	state->status_h=status+(state->safe_insets.top?state->safe_insets.top+gap:0);
-	state->nav_h=nav+(state->safe_insets.bottom?state->safe_insets.bottom+gap:0);
-	if(state->status_h+state->nav_h>=state->height){
-		state->status_h=state->height/5;
-		state->nav_h=state->height/6;
-		memset(&state->safe_insets,0,sizeof(state->safe_insets));
-	}
-	shell_read_rotation(state);
-	(void)gui_rotation_lock_event(&state->rotation_lock,state->rotation);
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
+		return;
 	}
-	shell_publish_safe_area(state);
+	shell_read_rotation(state);
+	shell_prefs_safe_area(
+		&state->prefs,state->width,state->height,state->rotation,
+		&state->status_h,&state->nav_h
+	);
 }
 
 static uint32_t shell_ime_height(const shell_state*state){
@@ -2421,26 +2364,13 @@ static int shell_ensure_lock(shell_state*state){
 	return 0;
 }
 
-static int shell_show_lock(shell_state*state){
-	if(state->locked)return 0;
-	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
-	if(gui_wm_client_lock_surface(state->wm_path,
-		aux_lv_window_id(state->lock.window),true)<0){
-		int saved=errno;
-		shell_lock_hide(&state->lock);
-		errno=saved;
-		return -1;
-	}
-	state->locked=true;
-	return 0;
-}
-
 static int shell_handle_session_action(void*opaque,shell_session_action action){
 	shell_state*state=opaque;
 	if(!state){errno=EINVAL;return -1;}
 	switch(action){
 	case SHELL_SESSION_ACTION_LOCK:
-		if(shell_show_lock(state)<0)return -1;
+		if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
+		state->locked=true;
 		state->last_input_ms=shell_now_ms();
 		return 0;
 	case SHELL_SESSION_ACTION_BOOT_MENU:
@@ -2535,11 +2465,6 @@ static void shell_notifications_changed(int bus,int subscription,const ipcbus_me
 	shell_state*state=userdata;
 	(void)bus,(void)subscription,(void)message;
 	state->notifications_due=true;
-	if(state->ambient_ready&&gui_watch_ambient_active(&state->ambient_state)){
-		gui_watch_ambient_event event;
-		(void)gui_watch_ambient_lvgl_owner_signal(
-			&state->ambient_owner,GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION,&event);
-	}
 }
 
 static int shell_watch_notifications(shell_state*state){
@@ -2581,84 +2506,6 @@ static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
 static int shell_build_ui(shell_state*state);
 static int shell_save_prefs(const shell_state*state);
 static int shell_toggle_rotation_lock(shell_state*state);
-
-static int shell_ambient_get_brightness(void*opaque,uint32_t*level){
-	shell_state*state=opaque;
-	if(gui_window_output_panel_brightness(state->output,
-		&state->ambient_brightness,&state->ambient_brightness_max)<0)return -1;
-	if(!state->ambient_brightness_max){errno=ERANGE;return -1;}
-	state->ambient_brightness_percent=(uint64_t)state->ambient_brightness*100U/
-		state->ambient_brightness_max;
-	*level=state->ambient_brightness_percent;
-	return 0;
-}
-
-static int shell_ambient_set_brightness(void*opaque,uint32_t level){
-	shell_state*state=opaque;
-	uint32_t raw;
-	if(!state||level>100U){errno=EINVAL;return -1;}
-	raw=level==state->ambient_brightness_percent?state->ambient_brightness:
-		((uint64_t)level*state->ambient_brightness_max+50U)/100U;
-	return gui_window_output_set_panel_brightness(state->output,raw);
-}
-
-static int shell_ambient_panel_power(void*opaque,bool on){
-	shell_state*state=opaque;
-	return gui_window_output_set_panel_power(state->output,on);
-}
-
-static int shell_ambient_draw(
-	void*opaque,lv_obj_t*screen,const gui_watch_ambient_event*event,
-	uint32_t background_argb
-){
-	shell_state*state=opaque;
-	if(!state||!screen){errno=EINVAL;return -1;}
-	if(!event&&state->ambient_backdrop){
-		lv_obj_del(state->ambient_backdrop);
-		state->ambient_backdrop=NULL;
-		state->ambient_scene=NULL;
-		state->ambient_clock=NULL;
-		return 0;
-	}
-	if(!state->ambient_backdrop){
-		state->ambient_backdrop=lv_obj_create(screen);
-		if(!state->ambient_backdrop){errno=ENOMEM;return -1;}
-		lv_obj_remove_flag(state->ambient_backdrop,LV_OBJ_FLAG_SCROLLABLE);
-		lv_obj_set_size(state->ambient_backdrop,LV_PCT(100),LV_PCT(100));
-		lv_obj_set_pos(state->ambient_backdrop,0,0);
-		lv_obj_set_style_bg_color(state->ambient_backdrop,
-			lv_color_hex(background_argb&UINT32_C(0x00ffffff)),0);
-		lv_obj_set_style_bg_opa(state->ambient_backdrop,LV_OPA_COVER,0);
-	}
-	if(!state->ambient_scene){
-		state->ambient_scene=lv_obj_create(state->ambient_backdrop);
-		if(!state->ambient_scene){errno=ENOMEM;return -1;}
-		lv_obj_remove_flag(state->ambient_scene,LV_OBJ_FLAG_SCROLLABLE);
-		lv_obj_set_style_bg_opa(state->ambient_scene,LV_OPA_TRANSP,0);
-		lv_obj_set_style_border_width(state->ambient_scene,0,0);
-		lv_obj_set_style_shadow_width(state->ambient_scene,0,0);
-		lv_obj_set_style_pad_all(state->ambient_scene,0,0);
-	}
-	if(!state->ambient_clock){
-		state->ambient_clock=lv_label_create(state->ambient_scene);
-		if(!state->ambient_clock){errno=ENOMEM;return -1;}
-		lv_obj_set_style_text_font(state->ambient_clock,aux_lv_font_normal(),0);
-		lv_obj_set_style_text_color(state->ambient_clock,lv_color_hex(0x99a3aa),0);
-		lv_obj_set_style_text_align(state->ambient_clock,LV_TEXT_ALIGN_CENTER,0);
-	}
-	shell_refresh_clock_text();
-	lv_label_set_text(state->ambient_clock,shell_clock_text);
-	lv_obj_set_size(state->ambient_scene,
-		(int32_t)state->ambient_state.policy.scene_width,
-		(int32_t)state->ambient_state.policy.scene_height);
-	lv_obj_set_pos(state->ambient_scene,
-		event?(int32_t)event->x:(int32_t)state->ambient_state.policy.safe_inset_px,
-		event?(int32_t)event->y:(int32_t)state->ambient_state.policy.safe_inset_px);
-	lv_obj_center(state->ambient_clock);
-	lv_obj_move_foreground(state->ambient_backdrop);
-	lv_obj_move_foreground(state->ambient_scene);
-	return 0;
-}
 
 static int shell_show_session_menu(shell_state*state){
 	bool main_changed=false;
@@ -3085,12 +2932,7 @@ static void shell_observe_launcher_event(
 }
 
 static int shell_dispatch_launcher(aux_lv_window*window){
-	int result;
-	if(!window)return 0;
-	if((result=aux_lv_window_dispatch_input(window))<0)return result;
-	aux_lv_tick(1);
-	aux_lv_timer_handler();
-	return aux_lv_window_present(window);
+	return window?aux_lv_window_poll(window,0):0;
 }
 
 static void shell_raise_overlay_window(aux_lv_window*window){
@@ -4691,13 +4533,9 @@ static int shell_toggle_rotation_lock(shell_state*state){
 	bool previous=state->prefs.rotation_locked;
 	int saved;
 	state->prefs.rotation_locked=!previous;
-	(void)gui_rotation_lock_set_locked(
-		&state->rotation_lock,state->prefs.rotation_locked
-	);
 	if(shell_save_prefs(state)<0){
 		saved=errno;
 		state->prefs.rotation_locked=previous;
-		(void)gui_rotation_lock_set_locked(&state->rotation_lock,previous);
 		errno=saved;
 		return -1;
 	}
@@ -6188,18 +6026,8 @@ static void shell_build_status_chrome(shell_state*state){
 	lv_obj_t*bar=state->mobile_status,*trail;
 	bool cutout_left=shell_prefs_cutout_left(&state->prefs,state->width,state->height,
 		state->rotation);
-	uint32_t gap=shell_prefs_scale(4,dpi);
-	lv_obj_set_style_pad_left(
-		bar,(int32_t)(shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi)+state->safe_insets.left),0
-	);
-	lv_obj_set_style_pad_right(
-		bar,(int32_t)(shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi)+
-			state->safe_insets.right),0
-	);
-	lv_obj_set_style_pad_top(
-		bar,(int32_t)(state->safe_insets.top?state->safe_insets.top+gap:0),0
-	);
-	lv_obj_set_style_pad_bottom(bar,0,0);
+	lv_obj_set_style_pad_hor(bar,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi),0);
+	lv_obj_set_style_pad_ver(bar,0,0);
 	lv_obj_set_flex_flow(bar,cutout_left?LV_FLEX_FLOW_ROW_REVERSE:LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_SPACE_BETWEEN,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	state->clock_label=lv_label_create(bar);
@@ -6241,25 +6069,20 @@ static void shell_build_mobile_nav_buttons(shell_state*state){
 }
 
 static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
-	uint32_t workspace_x,workspace_y,workspace_w;
+	uint32_t workspace_y;
 	uint32_t workspace_h,shade_height,shade_limit;
 	shell_update_safe_area(state);
 	if(shell_is_handheld(state)){
-		workspace_x=state->safe_insets.left;
-		workspace_y=state->safe_insets.top;
-		workspace_w=state->width>workspace_x+state->safe_insets.right?
-			state->width-workspace_x-state->safe_insets.right:1;
-		workspace_h=state->height>workspace_y+state->safe_insets.bottom?
-			state->height-workspace_y-state->safe_insets.bottom:1;
+		state->status_h=0;
+		state->nav_h=0;
 		state->mobile_status=NULL;
 		state->mobile_nav=NULL;
 		state->mobile_workspace=lv_obj_create(screen);
 		if(!state->mobile_workspace)return;
 		lv_obj_set_size(
-			state->mobile_workspace,(int32_t)workspace_w,(int32_t)workspace_h
+			state->mobile_workspace,(int32_t)state->width,(int32_t)state->height
 		);
-		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,
-			(int32_t)workspace_x,(int32_t)workspace_y);
+		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,0);
 		lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 		lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(state->mobile_workspace,0,0);
@@ -6270,8 +6093,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_add_flag(state->mobile_workspace,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(state->mobile_workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
 		shell_harden_chrome(state->mobile_workspace);
-		state->shade_limit=(int32_t)workspace_h;
-		state->shade_height=(int32_t)workspace_h;
+		state->shade_limit=(int32_t)state->height;
+		state->shade_height=(int32_t)state->height;
 		state->mobile_shade=shell_create_shade_panel(state,screen);
 		shell_filter_apps(state);
 		shell_refresh_mobile_workspace(state);
@@ -6283,10 +6106,7 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		shell_refresh_handheld_overlay(state);
 		return;
 	}
-	workspace_x=state->safe_insets.left;
 	workspace_y=state->status_h;
-	workspace_w=state->width>state->safe_insets.left+state->safe_insets.right?
-		state->width-state->safe_insets.left-state->safe_insets.right:1;
 	workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1;
 	shade_limit=state->height>workspace_y?state->height-workspace_y:0;
@@ -6327,24 +6147,14 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_clear_flag(indicator,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(indicator);
 	}else shell_build_mobile_nav_buttons(state);
-	lv_obj_set_style_pad_left(state->mobile_nav,(int32_t)state->safe_insets.left,0);
-	lv_obj_set_style_pad_right(state->mobile_nav,(int32_t)state->safe_insets.right,0);
-	lv_obj_set_style_pad_bottom(
-		state->mobile_nav,
-		(int32_t)(state->safe_insets.bottom?
-			state->safe_insets.bottom+shell_prefs_scale(4,state->prefs.dpi):0),0
-	);
 	/* Off the bar's row, at its right end as Android places its keyboard switch. */
 	if((state->ime_button=shell_create_ime_button(state->mobile_nav,(int32_t)state->nav_h))){
 		lv_obj_add_flag(state->ime_button,LV_OBJ_FLAG_IGNORE_LAYOUT);
 		lv_obj_align(state->ime_button,LV_ALIGN_RIGHT_MID,0,0);
 	}
 	state->mobile_workspace=lv_obj_create(screen);
-	lv_obj_set_size(state->mobile_workspace,(int32_t)workspace_w,(int32_t)workspace_h);
-	lv_obj_align(
-		state->mobile_workspace,LV_ALIGN_TOP_LEFT,
-		(int32_t)workspace_x,(int32_t)workspace_y
-	);
+	lv_obj_set_size(state->mobile_workspace,(int32_t)state->width,(int32_t)workspace_h);
+	lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,(int32_t)workspace_y);
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(state->mobile_workspace,0,0);
@@ -7799,11 +7609,8 @@ static int shell_open(shell_state*state){
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
-	if(gui_window_caps_safe_area(&caps,&state->output_safe_area)<0)
-		gui_safe_area_clear(&state->output_safe_area);
 	shell_resolve_dpi(state);
 	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
-	gui_rotation_lock_init(&state->rotation_lock,0,state->prefs.rotation_locked);
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=0,
@@ -7826,6 +7633,8 @@ static int shell_open(shell_state*state){
 		.event_observer=shell_observe_window_event,
 		.event_opaque=state,
 	};
+	if(aux_lv_init()<0)goto fail_accessibility;
+	lv_tick_set_cb(shell_lv_tick);
 	state->window=aux_lv_window_create(&options);
 	if(!state->window){
 		fprintf(stderr,"desktop-shell: main window create: %s\n",strerror(errno));
@@ -7954,9 +7763,10 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	return total;
 }
 
-static int shell_wait(shell_state*state,int timeout_ms){
-	int count,result,bus;
+static int shell_dispatch(shell_state*state){
+	int count,result;
 	aux_lv_window*target=state->window;
+	if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
 	if(state->locked&&state->lock.window)target=state->lock.window;
 	else if(state->session_menu.active&&state->session_menu.window)
 		target=state->session_menu.window;
@@ -7969,9 +7779,9 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	if(count>0)state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,shell_now_ms()
 	);
-	if(state->locked)return shell_lock_poll(&state->lock,timeout_ms);
+	if(state->locked)return shell_lock_poll(&state->lock,0);
 	if(state->session_menu.active)
-		return shell_session_menu_poll(&state->session_menu,timeout_ms);
+		return shell_session_menu_poll(&state->session_menu,0);
 	if(state->ime.visible)(void)shell_ime_poll(&state->ime,0);
 	else aux_lv_window_become_default(state->window);
 	if(state->launcher_window&&state->launcher_open)
@@ -7980,19 +7790,119 @@ static int shell_wait(shell_state*state,int timeout_ms){
 		state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE)
 		(void)shell_dispatch_launcher(state->handheld_overlay_window);
 	if(state->shade_overlay&&state->shade_window)(void)shell_dispatch_launcher(state->shade_window);
-	/* All IPCBUS callbacks, including ambient actions, run on the LVGL owner
-	 * thread before window dispatch. */
-	bus=gui_bus();
-	if(bus>=0&&(result=ipcbus_poll(bus,0))<0&&errno!=EAGAIN)return -1;
 	if(shell_shade_close_pending){
 		shell_shade_close_pending=false;
 		shell_set_shade_open(state,false);
 		(void)shell_present_blit(state->window);
 	}
-	result=aux_lv_window_poll(state->window,timeout_ms);
+	result=aux_lv_window_poll(state->window,0);
 	if(result<0)return result;
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_chrome_dirty)
 		return shell_present_desktop_chrome(false);
+	return result;
+}
+
+static uint32_t shell_lv_tick(void){
+	return (uint32_t)shell_now_ms();
+}
+
+static uint64_t shell_clock_deadline(uint64_t now){
+	struct timespec real;
+	if(clock_gettime(CLOCK_REALTIME,&real)<0)return now+60000U;
+	return now+(uint64_t)(60-real.tv_sec%60)*1000U-(uint64_t)real.tv_nsec/1000000U;
+}
+
+static void shell_limit_wait(int*timeout,uint64_t now,uint64_t deadline){
+	int wait;
+	if(!deadline)return;
+	wait=deadline<=now?0:deadline-now>INT_MAX?INT_MAX:(int)(deadline-now);
+	if(*timeout<0||wait<*timeout)*timeout=wait;
+}
+
+static bool shell_window_ready(aux_lv_window*window){
+	return window&&gui_window_client_has_events(aux_lv_window_client(window));
+}
+
+static int shell_wait(shell_state*state,uint64_t clock_due){
+	struct pollfd*fds=state->wait_fds;
+	size_t count=0;
+	struct timespec time;
+	sigset_t set,previous;
+	int result,timeout=-1,saved;
+	uint32_t next_timer,watched;
+	uint64_t now;
+	/* Window clients and status subscriptions share the GUI bus. */
+	fds[count++]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+	next_timer=aux_lv_timer_handler();
+	now=shell_now_ms();
+	if(next_timer!=LV_NO_TIMER_READY)
+		shell_limit_wait(&timeout,now,now+next_timer);
+	if(state->locked){
+		if(shell_window_ready(state->lock.window))return 0;
+		timeout=aux_lv_window_wait_limit(state->lock.window,timeout);
+	}else if(state->session_menu.active){
+		if(shell_window_ready(state->session_menu.window))return 0;
+		timeout=aux_lv_window_wait_limit(state->session_menu.window,timeout);
+	}else{
+		aux_lv_window*windows[]={
+			state->window,state->ime.visible?state->ime.window:NULL,
+			state->launcher_open?state->launcher_window:NULL,
+			state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE?state->handheld_overlay_window:NULL,
+			state->shade_overlay?state->shade_window:NULL,
+		};
+		for(size_t i=0;i<sizeof(windows)/sizeof(windows[0]);i++){
+			if(shell_window_ready(windows[i]))return 0;
+			timeout=aux_lv_window_wait_limit(windows[i],timeout);
+		}
+	}
+	for(size_t i=0;i<state->input_count;i++){
+		aux_lv_evdev*input=&state->inputs[i];
+		if(input->fd>=0)
+			fds[count++]=(struct pollfd){.fd=input->fd,.events=POLLIN};
+		else shell_limit_wait(&timeout,now,input->retry_after_ms);
+	}
+	if(!state->wm_watching)
+		shell_limit_wait(&timeout,now,state->wm_watch_retry_ms);
+	if(!state->wm_attached&&state->supervisor_pid>1&&(!state->wm_watching||state->wm_available))
+		shell_limit_wait(&timeout,now,state->wm_attach_after);
+	if(!state->locked){
+		shell_limit_wait(&timeout,now,clock_due);
+		shell_limit_wait(&timeout,now,state->wallpaper_power_poll_ms);
+		shell_limit_wait(&timeout,now,state->wallpaper_runtime.next_frame_ms);
+		if(state->wallpaper_state_watch<0)
+			shell_limit_wait(&timeout,now,state->wallpaper_watch_retry_ms);
+		if(state->prefs.lock_enabled&&state->prefs.idle_lock_sec){
+			uint64_t expiry=state->last_input_ms+(uint64_t)state->prefs.idle_lock_sec*1000U;
+			uint64_t retry=state->last_activity_query_ms+SHELL_ACTIVITY_RETRY_MS;
+			shell_limit_wait(&timeout,now,expiry>retry?expiry:retry);
+		}
+		if(!state->workarea_published&&(!state->wm_watching||state->wm_available))
+			shell_limit_wait(&timeout,now,state->workarea_retry_after_ms);
+		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
+		if(state->ui_mode==SHELL_MODE_DESKTOP)
+			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
+		else if(!state->shade_open&&
+			(state->mobile_view==SHELL_MOBILE_APP||state->mobile_view==SHELL_MOBILE_TASKS))
+			watched|=SHELL_WM_WATCH_TASKS;
+		for(size_t i=0;i<state->taskbar_launches.count;i++)
+			shell_limit_wait(&timeout,now,state->taskbar_launches.entries[i].deadline_ms);
+		if((state->wm_watch_pending&watched)||state->prefs_due||state->wallpaper_due||
+			state->notifications_due||state->battery_due||state->network_due)return 0;
+	}
+	timeout=gui_bus_wait_limit(timeout);
+	time=(struct timespec){.tv_sec=timeout/1000,.tv_nsec=(timeout%1000)*1000000L};
+	/* A signal must wake us even if it arrives just before the wait. */
+	sigemptyset(&set);
+	sigaddset(&set,SIGCHLD);
+	sigaddset(&set,SIGINT);
+	sigaddset(&set,SIGTERM);
+	if(sigprocmask(SIG_BLOCK,&set,&previous)<0)return -1;
+	result=(shell_stopping||shell_child_event)?0:
+		ppoll(fds,count,timeout<0?NULL:&time,&previous);
+	saved=errno;
+	if(sigprocmask(SIG_SETMASK,&previous,NULL)<0)return -1;
+	if(result<0&&saved==EINTR)return 0;
+	errno=saved;
 	return result;
 }
 
@@ -8003,7 +7913,10 @@ static int shell_wait(shell_state*state,int timeout_ms){
 static void shell_update_ime(shell_state*state,uint64_t now){
 	gui_wm_ime_status status;
 	if(!shell_wm_due(state,SHELL_WM_WATCH_IME,now,&state->ime_poll_after_ms,SHELL_IME_POLL_MS))return;
-	if(gui_wm_client_ime_status(state->wm_path,&status)<0)return;
+	if(gui_wm_client_ime_status(state->wm_path,&status)<0){
+		if(state->wm_watching&&!state->wm_available&&state->ime.window)shell_ime_hide(&state->ime);
+		return;
+	}
 	if(state->ui_mode!=SHELL_MODE_MOBILE&&!status.touch)status.visible=false;
 	if(state->ime_button){
 		bool offered=status.field&&status.keyboard;
@@ -8070,9 +7983,6 @@ static void shell_check_prefs_reload(shell_state*state){
 	shade_open=state->shade_open;
 	state->prefs=fresh;
 	state->dpi_auto=fresh_auto;
-	(void)gui_rotation_lock_set_locked(
-		&state->rotation_lock,state->prefs.rotation_locked
-	);
 	shell_rotation_lock_changed(state);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
@@ -8096,44 +8006,6 @@ static void shell_check_prefs_reload(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
-static void shell_enter_locked_ambient(shell_state*state,uint64_t ms){
-	gui_watch_ambient_policy policy;
-	gui_window_info info;
-	uint32_t inset=8U;
-	if(!state||!state->lock.window||
-		gui_window_client_get_info(aux_lv_window_client(state->lock.window),&info)<0)
-		return;
-	if(info.width<4U*inset)inset=info.width/4U;
-	if(info.height<4U*inset)inset=info.height/4U;
-	policy=(gui_watch_ambient_policy){
-		.width=info.width,.height=info.height,
-		.scene_width=(info.width-2U*inset)/2U,
-		.scene_height=(info.height-2U*inset)/2U,
-		.update_period_ms=GUI_WATCH_AMBIENT_DEFAULT_UPDATE_MS,
-		.movement_period_ms=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_MS,
-		.movement_step_px=GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_STEP,
-		.safe_inset_px=inset,
-		.ambient_brightness=GUI_WATCH_AMBIENT_DEFAULT_BRIGHTNESS,
-	};
-	if(gui_watch_ambient_init(&state->ambient_state,&policy,ms)<0||
-		gui_watch_ambient_lvgl_owner_start(
-			&state->ambient_owner,&state->ambient_state,state->lock.window,
-			shell_ambient_draw,shell_ambient_panel_power,state,gui_bus(),geteuid()
-		)<0)return;
-	state->ambient_state.surface_id=info.id;
-	state->ambient_state.surface_birth=info.birth;
-	state->ambient_ready=true;
-	state->ambient_owner.binding.keep_window_visible=true;
-	if(aux_lv_window_register_scene_timer(state->lock.window,state->lock.ticker)<0||
-		gui_watch_ambient_lvgl_set_power_hooks(&state->ambient_owner.binding,
-			shell_ambient_get_brightness,shell_ambient_set_brightness,
-			shell_ambient_panel_power,state)<0||
-		gui_watch_ambient_lvgl_owner_enter(&state->ambient_owner,ms)<0){
-		if(!gui_watch_ambient_active(&state->ambient_state))
-			(void)shell_ambient_stop(state);
-	}
-}
-
 static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	uint64_t manager_activity_ms,timeout_ms;
 	if(state->locked||!state->prefs.lock_enabled||!state->prefs.idle_lock_sec)
@@ -8155,8 +8027,8 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	ms=shell_now_ms();
 	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))
 		return;
-	if(shell_show_lock(state)<0)return;
-	shell_enter_locked_ambient(state,ms);
+	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return;
+	state->locked=true;
 }
 
 static int shell_invalid_options(const char*name){
@@ -8203,8 +8075,9 @@ int desktop_shell_main(int argc,char**argv){
 	shell_theme_kind theme=SHELL_THEME_DARK;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
 	shell_prefs cutout_prefs;
-	int option,result=1,saved;
-	uint64_t last_refresh=0;
+	int option,result=1,saved,battery_watch=-1,network_watch=-1;
+	int battery_names=-1,network_names=-1;
+	uint64_t clock_due=0;
 	memset(&shell_main,0,sizeof(shell_main));
 	shell_main.wallpaper_display_on=true;
 	shell_main.prefs_watch=-1;
@@ -8334,7 +8207,8 @@ int desktop_shell_main(int argc,char**argv){
 		errno=saved;
 		return 1;
 	}
-	if(signal(SIGINT,shell_signal)==SIG_ERR||signal(SIGTERM,shell_signal)==SIG_ERR){
+	if(signal(SIGINT,shell_signal)==SIG_ERR||signal(SIGTERM,shell_signal)==SIG_ERR||
+		signal(SIGCHLD,shell_signal)==SIG_ERR){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: signal: %s\n",strerror(errno));
 		shell_close_inputs(&shell_main);
@@ -8391,7 +8265,25 @@ int desktop_shell_main(int argc,char**argv){
 		return 1;
 	}
 	shell_main.last_input_ms=shell_now_ms();
+	shell_main.wait_fds=calloc(shell_main.input_count+1,sizeof(*shell_main.wait_fds));
+	if(!shell_main.wait_fds){
+		fprintf(stderr,"desktop-shell: poll descriptors: %s\n",strerror(errno));
+		goto close_shell;
+	}
 	shell_main.prefs_watch=shell_prefs_watch(gui_bus(),shell_prefs_event,&shell_main);
+	battery_watch=ipcbus_subscribe_prefix(
+		gui_bus(),"/kernel/power/supply",shell_status_changed,&shell_main.battery_due
+	);
+	network_watch=ipcbus_watch_properties(
+		gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,&shell_main.network_due
+	);
+	battery_names=ipcbus_watch_names(
+		gui_bus(),"/kernel/power/supply",shell_status_changed,&shell_main.battery_due
+	);
+	network_names=ipcbus_watch_names(
+		gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,&shell_main.network_due
+	);
+	shell_main.battery_due=shell_main.network_due=true;
 	shell_main.prefs_due=true;
 	shell_wallpaper_watch(&shell_main,shell_now_ms());
 	if(once){
@@ -8399,57 +8291,44 @@ int desktop_shell_main(int argc,char**argv){
 		result=0;
 	}else while(shell_main.running&&!shell_stopping){
 		uint64_t ms;
-		if(shell_main.locked){
-			if(shell_wait(&shell_main,50)<0){
-				fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
-				break;
-			}
-			aux_lv_tick(16);
-			aux_lv_timer_handler();
-			shell_watch_wm(&shell_main,shell_now_ms());
-			shell_attach_wm(&shell_main,shell_now_ms());
-			if(shell_lock_consume_unlock(&shell_main.lock)){
-				if(shell_ambient_stop(&shell_main)<0||
-					gui_wm_client_lock_surface(shell_main.wm_path,
-						aux_lv_window_id(shell_main.lock.window),false)<0){
-					shell_main.lock.unlocked_pending=true;
-					continue;
-				}
-				shell_lock_hide(&shell_main.lock);
-				shell_main.locked=false;
-				shell_main.last_input_ms=shell_now_ms();
-			}
-			result=0;
-			continue;
-		}
-		if(shell_wait(&shell_main,50)<0){
+		bool battery_changed,network_changed,clock_changed,tasks_changed;
+		if(shell_dispatch(&shell_main)<0){
 			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
 			break;
 		}
 		ms=shell_now_ms();
-		aux_lv_tick(16);
-		shell_poll_wallpaper_power(&shell_main,ms);
 		shell_watch_wm(&shell_main,ms);
 		shell_attach_wm(&shell_main,ms);
-		shell_poll_kiosk(&shell_main);
-		shell_publish_workarea(&shell_main,false);
-		shell_publish_rotation_lock(&shell_main);
-		shell_update_dock_occlusion(&shell_main,ms);
-		shell_poll_launcher_requests(&shell_main,ms);
-		/* Reap the applications launched from here so they leave no zombies, and say how one failed. */
-		{
+		if(shell_child_event){
 			pid_t child;
 			int status;
+			shell_child_event=0;
 			while((child=waitpid(-1,&status,WNOHANG))>0){
-				desktop_shell_taskbar_launch_reap(
-					&shell_main.taskbar_launches,child
-				);
+				desktop_shell_taskbar_launch_reap(&shell_main.taskbar_launches,child);
 				if(WIFSIGNALED(status))
 					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
 				else if(WIFEXITED(status)&&WEXITSTATUS(status))
 					fprintf(stderr,"desktop-shell: pid %d exited with status %d\n",(int)child,WEXITSTATUS(status));
 			}
 		}
+		if(shell_main.locked){
+			if(shell_lock_consume_unlock(&shell_main.lock)){
+				shell_main.locked=false;
+				shell_main.last_input_ms=ms;
+				continue;
+			}
+			if(shell_wait(&shell_main,0)<0){
+				fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
+				break;
+			}
+			result=0;
+			continue;
+		}
+		shell_poll_wallpaper_power(&shell_main,ms);
+		shell_publish_workarea(&shell_main,false);
+		shell_publish_rotation_lock(&shell_main);
+		shell_update_dock_occlusion(&shell_main,ms);
+		shell_poll_launcher_requests(&shell_main,ms);
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main,ms);
 		if(shell_main.prefs_due||shell_main.prefs_watch<0||
@@ -8458,12 +8337,12 @@ int desktop_shell_main(int argc,char**argv){
 			shell_check_prefs_reload(&shell_main);
 		}
 		shell_wallpaper_watch(&shell_main,ms);
-		if(shell_main.wallpaper_due||
-			(shell_main.wallpaper_state_watch<0&&ms>=shell_main.wallpaper_poll_after_ms)){
+		if(shell_main.wallpaper_due){
 			shell_main.wallpaper_due=false;
-			shell_main.wallpaper_poll_after_ms=ms+SHELL_WM_FALLBACK_MS;
 			(void)shell_refresh_wallpaper(&shell_main);
 		}
+		battery_changed=shell_read_battery(&shell_main);
+		network_changed=shell_read_network(&shell_main);
 		(void)shell_refresh_live_wallpaper(&shell_main,ms);
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
@@ -8477,45 +8356,57 @@ int desktop_shell_main(int argc,char**argv){
 			if(shell_main.shade_open)shell_refresh_shade(&shell_main);
 			(void)shell_present_blit(shell_main.window);
 		}
-		if(ms&&ms-last_refresh>=500){
-			bool battery_changed=shell_poll_battery(&shell_main,ms);
-			bool network_changed=shell_poll_network(&shell_main,ms);
-			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-				bool changed=shell_update_clock(&shell_main);
-				/* An application that went to the background or quit leaves home showing. */
-				if(shell_main.mobile_view==SHELL_MOBILE_APP&&!shell_main.shade_open&&
-					shell_mobile_app_gone(&shell_main)){
+		clock_changed=ms>=clock_due;
+		if(clock_changed)clock_due=shell_clock_deadline(ms);
+		tasks_changed=shell_wm_due(
+			&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0
+		);
+		if(tasks_changed||!shell_main.wm_watching)shell_poll_kiosk(&shell_main);
+		size_t launches=shell_main.taskbar_launches.count;
+		desktop_shell_taskbar_launch_reconcile(&shell_main.taskbar_launches,NULL,0,ms);
+		if(shell_main.ui_mode==SHELL_MODE_DESKTOP&&launches!=shell_main.taskbar_launches.count)
+			shell_chrome_dirty=true;
+		if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+			bool changed=clock_changed&&shell_update_clock(&shell_main);
+			if(tasks_changed&&!shell_main.shade_open){
+				if(shell_main.mobile_view==SHELL_MOBILE_APP&&shell_mobile_app_gone(&shell_main)){
 					shell_go_home(&shell_main);
 					changed=false;
-				}else if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
-					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
+				}else if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;
-				}else if(battery_changed||network_changed){
-					shell_refresh_status_bar(&shell_main);
-					changed=true;
 				}
-				if(changed)(void)shell_present_blit(shell_main.window);
-			}else{
-				if(shell_wm_due(&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0))
-					(void)shell_refresh_tasks(&shell_main);
-				shell_refresh_clock_text();
-				if(shell_chrome_dirty)
-					(void)shell_present_desktop_chrome(false);
-				else if(strcmp(shell_clock_shown,shell_clock_text)!=0)
-					(void)shell_present_desktop_clock(&shell_main);
 			}
-			last_refresh=ms;
+			if(battery_changed||network_changed){
+				shell_refresh_status_bar(&shell_main);
+				changed=true;
+			}
+			if(changed)(void)shell_present_blit(shell_main.window);
+		}else{
+			if(tasks_changed)(void)shell_refresh_tasks(&shell_main);
+			if(clock_changed||battery_changed||network_changed)shell_refresh_clock_text();
+			if(shell_chrome_dirty)(void)shell_present_desktop_chrome(false);
+			else if(strcmp(shell_clock_shown,shell_clock_text)!=0)
+				(void)shell_present_desktop_clock(&shell_main);
+		}
+		if(shell_wait(&shell_main,clock_due)<0){
+			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
+			break;
 		}
 		result=0;
 	}
+close_shell:
+	free(shell_main.wait_fds);
+	if(battery_watch>=0)(void)ipcbus_close(battery_watch);
+	if(network_watch>=0)(void)ipcbus_close(network_watch);
+	if(battery_names>=0)(void)ipcbus_close(battery_names);
+	if(network_names>=0)(void)ipcbus_close(network_names);
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
 	if(shell_main.wallpaper_state_watch>=0)(void)ipcbus_close(shell_main.wallpaper_state_watch);
 	if(shell_main.wallpaper_events_watch>=0)(void)ipcbus_close(shell_main.wallpaper_events_watch);
 	shell_ime_close(&shell_main.ime);
-	(void)shell_ambient_stop(&shell_main);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);
 	shell_destroy_desktop_launcher(&shell_main);
