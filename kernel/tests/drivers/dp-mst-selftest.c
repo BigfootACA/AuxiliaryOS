@@ -1033,11 +1033,11 @@ static int mst_selftest(void)
 	      "discover two independent terminal ports with distinct GUIDs");
 	fixture->unplug_first = true;
 	check(!display_dp_mst_discover(&fixture->mst) &&
-		      !display_dp_mst_port_plugged(&fixture->mst, 1),
+		      !fixture->mst.root.ports[1].plugged,
 	      "retain a boot-disconnected terminal as unavailable");
 	fixture->unplug_first = false;
 	check(!display_dp_mst_discover(&fixture->mst) &&
-		      display_dp_mst_port_plugged(&fixture->mst, 1),
+		      fixture->mst.root.ports[1].plugged,
 	      "rediscover a terminal after it is replugged");
 	check(!display_dp_mst_port_power(&fixture->mst, 1, true),
 	      "power the selected downstream PHY through its branch request");
