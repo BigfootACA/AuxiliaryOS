@@ -1188,7 +1188,7 @@ run_case(){
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
-		storage)memory=512;;
+		storage|device-policy)memory=512;;
 	# The bugreport group collects the diagnostics of the whole system
 	# and then forks a toolbox that runs a few dozen helpers over them.
 	# The default guest leaves the kernel a heap of about 59 MiB once
