@@ -801,7 +801,8 @@ int window_method_present(window_request*request){
 		 * dirty; that is a full-scene present, not a window flip.
 		 */
 		screen*scr=window_surface_screen(client->win);
-		if(client->activity&&(r=window_set_content_pending(client->win,false))!=0)return r;
+		if(client->activity&&(r=window_set_content_pending(client->win,false))!=0)
+			goto fail_eink;
 		if(scr&&screen_get_dirty(scr,&dirty))r=window_present(client->win,&dirty);
 		else r=window_present(client->win,NULL);
 	}
