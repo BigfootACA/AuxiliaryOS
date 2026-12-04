@@ -20,10 +20,19 @@ int smmu_check(arm_smmu_hw*hw,uint32_t offset,size_t bytes){
 }
 
 uint32_t smmu_read(arm_smmu_hw*hw,uint32_t offset){
+#ifdef CONFIG_FULL_SELFTEST
+	if(hw->test_mmio)return hw->test_mmio->read(hw->test_data,offset);
+#endif
 	return mmio_read32(hw->base+offset);
 }
 
 void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(hw->test_mmio){
+		hw->test_mmio->write(hw->test_data,offset,value,sizeof(value));
+		return;
+	}
+#endif
 	mmio_write32(hw->base+offset,value);
 }
 
@@ -36,6 +45,12 @@ uint32_t smmu_context_base(arm_smmu_hw*hw,unsigned context){
 }
 
 static void smmu_writeq(arm_smmu_hw*hw,uint32_t offset,uint64_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(hw->test_mmio){
+		hw->test_mmio->write(hw->test_data,offset,value,sizeof(value));
+		return;
+	}
+#endif
 	mmio_write64(hw->base+offset,value);
 }
 

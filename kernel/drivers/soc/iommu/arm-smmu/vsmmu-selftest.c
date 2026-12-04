@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#define TAG "arm-smmu-vsmmu"
+#include"arm-smmu.h"
+#include<kernel/tests/selftest.h>
+
+#define SLOTS 24U
+#define CBS 21U
+#define PAGE 0x1000U
+#define CB(n) ((2U+(n))*PAGE)
+#define REG(f,offset) ((f)->regs[(offset)/sizeof(uint32_t)])
+
+/* Indexed HLOS routes captured before the GPU SMMU was used. */
+static const uint32_t incoming_smr[]={SMMU_SMR_VALID|5U,SMMU_SMR_VALID,SMMU_SMR_VALID|1U};
+static const uint32_t incoming_s2cr[]={4U,2U,3U};
+static const uint32_t incoming_scr0=SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE;
+
+struct vsmmu{
+	arm_smmu_hw hw;
+	device provider,gpu,gmu;
+	fdt tree;
+	uint64_t dt[128];
+	uint32_t regs[CB(25)/sizeof(uint32_t)];
+	int slots[SLOTS],banks[CBS];
+	bool table_mode,handoff,sync_stuck;
+	bool deny_smr1,deny_s2cr1;
+	bool reject_restore,restore_rejected,restore_to_disabled_cb;
+	uint32_t read_smr,read_s2cr,readonly_cbs;
+	bool read_scr0,changed_before_save,unknown_slot_access;
+	bool wrote_firmware_cb,read_slot_at_handoff,clientpd;
+	unsigned sequence,route_write,invalidate,sync;
+};
+
+/* IDR counts do not imply that every virtual slot has a backing entry. */
+static int slot_offset(struct vsmmu*f,uint32_t offset,uint32_t*physical){
+	unsigned base,index;
+	int slot;
+
+	*physical=offset;
+	if(offset>=SMMU_GR0_SMR(0)&&offset<SMMU_GR0_SMR(SLOTS))base=SMMU_GR0_SMR(0);
+	else if(offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(SLOTS))base=SMMU_GR0_S2CR(0);
+	else return 0;
+	index=(offset-base)/4U;
+	if(index>=(REG(f,SMMU_GR0_ID0)&SMMU_ID0_NUMSMRG))return ERANGE;
+	slot=f->table_mode?f->slots[index]:(int)index;
+	if(slot<0)return ENOENT;
+	*physical=base+(unsigned)slot*4U;
+	return 0;
+}
+
+static bool s2cr_offset(uint32_t offset){
+	return offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(SLOTS);
+}
+
+static int read_reg(struct vsmmu*f,uint32_t offset,uint32_t*value){
+	uint32_t raw,physical;
+	int error=slot_offset(f,offset,&physical);
+
+	if(error)return error;
+	raw=REG(f,physical);
+	if(f->table_mode&&s2cr_offset(offset)&&!(raw&SMMU_S2CR_TYPE_MASK)){
+		unsigned cb=raw&SMMU_S2CR_CBNDX_MASK,bank=0;
+
+		while(bank<CBS&&f->banks[bank]!=(int)cb)bank++;
+		if(bank==CBS)return ENOENT;
+		raw=(raw&~SMMU_S2CR_CBNDX_MASK)|bank;
+	}
+	if(offset==SMMU_GR0_TLBGSTATUS&&f->sync_stuck)raw|=SMMU_TLB_ACTIVE;
+	*value=raw;
+	return 0;
+}
+
+static int cb_index(uint32_t offset){
+	if(offset>=CB(0))return (int)(offset/PAGE)-2;
+	if(offset>=PAGE+SMMU_GR1_CBAR(0)&&offset<PAGE+SMMU_GR1_CBAR(CBS))
+		return (int)((offset-PAGE-SMMU_GR1_CBAR(0))/4U);
+	if(offset>=PAGE+SMMU_GR1_CBA2R(0)&&offset<PAGE+SMMU_GR1_CBA2R(CBS))
+		return (int)((offset-PAGE-SMMU_GR1_CBA2R(0))/4U);
+	return -1;
+}
+
+static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
+	uint32_t physical;
+	int cb=cb_index(offset),error=slot_offset(f,offset,&physical);
+
+	if(error)return error;
+	if(s2cr_offset(offset)&&!(value&SMMU_S2CR_TYPE_MASK)&&f->table_mode){
+		unsigned bank=value&SMMU_S2CR_CBNDX_MASK;
+
+		if(bank>=CBS||f->banks[bank]<0)return ENOENT;
+		value=(value&~SMMU_S2CR_CBNDX_MASK)|(unsigned)f->banks[bank];
+	}
+	/* The firmware policy is independent of index and CB resolution. */
+	if((offset==SMMU_GR0_SMR(1)&&value==(SMMU_SMR_VALID|2U)&&f->deny_smr1)||
+	   (offset==SMMU_GR0_S2CR(1)&&value!=REG(f,physical)&&f->deny_s2cr1)||
+	   (cb>=0&&(f->readonly_cbs&BIT(cb))))return EACCES;
+	REG(f,physical)=value;
+	return 0;
+}
+
+static int stream_index(uint32_t offset){
+	if(s2cr_offset(offset))return (int)((offset-SMMU_GR0_S2CR(0))/4U);
+	if(offset>=SMMU_GR0_SMR(0)&&offset<SMMU_GR0_SMR(SLOTS))
+		return (int)((offset-SMMU_GR0_SMR(0))/4U);
+	return -1;
+}
+
+static bool saved_routes(struct vsmmu*f){
+	uint32_t all=BIT(ARRAY_SIZE(incoming_smr))-1U;
+
+	return f->read_scr0&&f->read_smr==all&&f->read_s2cr==all;
+}
+
+static uint32_t mmio_read(void*data,uint32_t offset){
+	struct vsmmu*f=data;
+	int slot=stream_index(offset);
+	uint32_t value;
+
+	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
+	if(slot>=0&&f->handoff)f->read_slot_at_handoff=true;
+	if(read_reg(f,offset,&value))return UINT32_MAX;
+	if(slot>=0&&slot<(int)ARRAY_SIZE(incoming_smr)){
+		if(s2cr_offset(offset)&&value==incoming_s2cr[slot])f->read_s2cr|=BIT(slot);
+		if(!s2cr_offset(offset)&&value==incoming_smr[slot])f->read_smr|=BIT(slot);
+	}
+	if(offset==SMMU_GR0_SCR0&&value==incoming_scr0)f->read_scr0=true;
+	return value;
+}
+
+static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
+	int slot=stream_index(offset),cb=cb_index(offset);
+	bool restore=f->handoff&&s2cr_offset(offset)&&slot<(int)ARRAY_SIZE(incoming_smr)&&
+		value==incoming_s2cr[slot];
+
+	f->sequence++;
+	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
+	if((slot>=0||cb>=0||offset==SMMU_GR0_SCR0)&&
+	   REG(f,offset)!=value&&!saved_routes(f))f->changed_before_save=true;
+	if(cb>=2&&cb<=4)f->wrote_firmware_cb=true;
+	if(restore&&f->reject_restore&&slot==1){
+		f->restore_rejected=true;
+		return;
+	}
+	if(restore&&!(REG(f,CB(value)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))f->restore_to_disabled_cb=true;
+	if(write_reg(f,offset,value))return;
+	if(slot>=0)f->route_write=f->sequence;
+	if(offset==SMMU_GR0_TLBIALLNSNH)f->invalidate=f->sequence;
+	if(offset==SMMU_GR0_TLBGSYNC)f->sync=f->sequence;
+	if(offset==SMMU_GR0_SCR0&&f->handoff&&(value&SMMU_SCR0_CLIENTPD))f->clientpd=true;
+}
+
+static void mmio_write(void*data,uint32_t offset,uint64_t value,size_t size){
+	struct vsmmu*f=data;
+
+	mmio_write_word(f,offset,(uint32_t)value);
+	if(size==sizeof(uint64_t))mmio_write_word(f,offset+4U,(uint32_t)(value>>32));
+}
+
+static const struct smmu_test_mmio mmio={.read=mmio_read,.write=mmio_write};
+static const driver client_driver={.features.private_iommu=true};
+
+static struct vsmmu*fixture(void){
+	struct vsmmu*f=zalloc(sizeof(*f));
+	int node;
+
+	if(!f)return NULL;
+	f->tree=f->dt;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->dt))||
+	   fdt_setprop_string(f->tree,0,"compatible","qcom,adreno-smmu")||
+	   (node=fdt_add_subnode(f->tree,0,"gpu"))<0||
+	   fdt_setprop_string(f->tree,node,"compatible","qcom,adreno")){
+		free(f);
+		return NULL;
+	}
+	f->provider.of=(of_node){.fdt=&f->tree,.node=0};
+	f->gpu.of=(of_node){.fdt=&f->tree,.node=node};
+	f->gpu.driver=f->gmu.driver=&client_driver;
+	memcpy(f->provider.id,"gpu-smmu",sizeof("gpu-smmu"));
+	memcpy(f->gpu.id,"gpu",sizeof("gpu"));
+	memcpy(f->gmu.id,"gmu",sizeof("gmu"));
+	f->provider.data=&f->hw;
+	f->hw.dev=&f->provider;
+	f->hw.profile=&arm_smmu_profile_qcom_v2;
+	f->hw.base=(uint8_t*)f->regs;
+	f->hw.size=sizeof(f->regs);
+	f->hw.test_mmio=&mmio;
+	f->hw.test_data=f;
+	f->hw.provider.private=&f->hw;
+	mutex_init(&f->hw.lock,"vsmmu");
+	REG(f,SMMU_GR0_ID0)=SMMU_ID0_S1TS|SMMU_ID0_SMS|SMMU_ID0_EXIDS|SLOTS;
+	REG(f,SMMU_GR0_ID1)=CBS;
+	REG(f,SMMU_GR0_ID2)=SMMU_ID2_PTFS_4K|(5U<<8)|(5U<<4);
+	REG(f,SMMU_GR0_SCR0)=incoming_scr0;
+	for(unsigned i=0;i<SLOTS;i++){
+		f->slots[i]=-1;
+		REG(f,SMMU_GR0_S2CR(i))=SMMU_S2CR_TYPE_BYPASS;
+	}
+	REG(f,SMMU_GR0_S2CR(3))=0x03000018U;
+	for(unsigned i=0;i<CBS;i++)f->banks[i]=-1;
+	for(unsigned i=0;i<ARRAY_SIZE(incoming_smr);i++){
+		unsigned cb=incoming_s2cr[i];
+
+		REG(f,SMMU_GR0_SMR(i))=incoming_smr[i];
+		REG(f,SMMU_GR0_S2CR(i))=cb;
+		REG(f,CB(cb)+SMMU_CB_SCTLR)=SMMU_SCTLR_M;
+		REG(f,CB(cb)+SMMU_CB_TTBR0)=cb*PAGE;
+	}
+	return f;
+}
+
+struct results{unsigned passed,failed;};
+
+static void check(struct results*r,bool pass,const char*name){
+	if(pass){
+		r->passed++;
+		log_info("PASS: %s",name);
+	}else{
+		r->failed++;
+		log_error("FAIL: %s",name);
+	}
+}
+
+static bool windows_scan(struct vsmmu*f){
+	uint32_t value;
+	unsigned count=REG(f,SMMU_GR0_ID0)&SMMU_ID0_NUMSMRG;
+
+	if(count!=SLOTS)return false;
+	for(unsigned i=0;i<count;i++)
+		if(read_reg(f,SMMU_GR0_SMR(i),&value)||
+		   read_reg(f,SMMU_GR0_S2CR(i),&value))return false;
+	return true;
+}
+
+static int model_selftest(void){
+	struct vsmmu*f=fixture();
+	struct results r={0};
+	uint32_t value;
+
+	if(!f)return ENOMEM;
+	check(&r,windows_scan(f)&&!read_reg(f,SMMU_GR0_SMR(3),&value)&&!value&&
+	      !read_reg(f,SMMU_GR0_S2CR(3),&value)&&value==0x03000018U,
+	      "identity scan reads invalid SMR and physical CB above the guest count");
+	check(&r,!write_reg(f,SMMU_GR0_SMR(1),SMMU_SMR_VALID|2U)&&
+	      !read_reg(f,SMMU_GR0_SMR(1),&value)&&value==(SMMU_SMR_VALID|2U),
+	      "Windows SID 2 write can succeed at SMR1");
+	REG(f,SMMU_GR0_SMR(1))=incoming_smr[1];
+	/* The observed SMR1 fault supplies the outcome, not the EL2 predicate. */
+	f->deny_smr1=true;
+	check(&r,write_reg(f,SMMU_GR0_SMR(1),SMMU_SMR_VALID|2U)==EACCES&&
+	      !read_reg(f,SMMU_GR0_SMR(1),&value)&&value==incoming_smr[1],
+	      "Windows SID 2 write can fault at SMR1 after GPU use");
+	f->table_mode=true;
+	f->slots[0]=3;
+	f->slots[1]=2;
+	f->banks[0]=3;
+	REG(f,SMMU_GR0_ID0)--;
+	check(&r,!read_reg(f,SMMU_GR0_SMR(0),&value)&&!value&&
+	      read_reg(f,SMMU_GR0_S2CR(0),&value)==ENOENT&&
+	      read_reg(f,SMMU_GR0_SMR(2),&value)==ENOENT&&
+	      write_reg(f,SMMU_GR0_SMR(2),SMMU_SMR_VALID)==ENOENT&&
+	      read_reg(f,SMMU_GR0_S2CR(SLOTS-1U),&value)==ERANGE,
+	      "table misses reject access and an S2CR CB miss can follow a readable SMR");
+	check(&r,!read_reg(f,SMMU_GR0_S2CR(1),&value)&&!value&&
+	      !write_reg(f,SMMU_GR0_S2CR(0),0U)&&REG(f,SMMU_GR0_S2CR(3))==3U&&
+	      write_reg(f,SMMU_GR0_S2CR(0),1U)==ENOENT&&
+	      !write_reg(f,SMMU_GR0_S2CR(0),SMMU_S2CR_TYPE_FAULT|24U)&&
+	      !read_reg(f,SMMU_GR0_S2CR(0),&value)&&value==(SMMU_S2CR_TYPE_FAULT|24U),
+	      "table mode translates CBs in both directions only for translate S2CRs");
+	f->deny_s2cr1=true;
+	f->readonly_cbs=BIT(3);
+	check(&r,!write_reg(f,SMMU_GR0_S2CR(1),0U)&&
+	      write_reg(f,SMMU_GR0_S2CR(1),SMMU_S2CR_TYPE_BYPASS)==EACCES&&
+	      write_reg(f,CB(3)+SMMU_CB_SCTLR,0U)==EACCES&&
+	      !write_reg(f,CB(0)+SMMU_CB_SCTLR,SMMU_SCTLR_M),
+	      "policy can reject changed S2CRs and firmware CB writes");
+	free(f);
+	log_info("Virtual SMMU model: %u passed, %u failed",r.passed,r.failed);
+	return r.failed?EIO:0;
+}
+
+static bool routes_restored(struct vsmmu*f){
+	for(unsigned i=0;i<ARRAY_SIZE(incoming_smr);i++)
+		if(REG(f,SMMU_GR0_SMR(i))!=incoming_smr[i]||
+		   REG(f,SMMU_GR0_S2CR(i))!=incoming_s2cr[i])return false;
+	return true;
+}
+
+enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_RESTORE};
+
+static int contract_run(struct results*r,enum stop_fault fault){
+	const iommu_fwspec gpu_specs[]={{.args={0},.args_count=1},{.args={1},.args_count=1}};
+	const iommu_fwspec gmu_spec={.args={5},.args_count=1};
+	struct vsmmu*f=fixture();
+	iommu_domain *gpu=NULL,*gmu=NULL;
+	unsigned gpu_cb,gmu_cb;
+	int error,stop_error;
+	bool gpu_attached=false,gmu_attached=false;
+
+	if(!f)return ENOMEM;
+	error=smmu_test_probe_config(&f->hw);
+	if(fault==STOP_OK){
+		check(r,saved_routes(f)&&!f->changed_before_save,
+		      "probe captures incoming SMR/S2CR and SCR0 before destructive writes");
+		check(r,!f->unknown_slot_access,"probe does not touch unknown slots");
+	}
+	if(error)goto out;
+	gmu=smmu_ops.domain_alloc(&f->hw.provider,&f->gmu,&gmu_spec,1U);
+	gpu=smmu_ops.domain_alloc(&f->hw.provider,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	if(!gmu||!gpu){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	error=smmu_ops.attach_dev(gmu,&f->gmu,&gmu_spec,1U);
+	if(error)goto out;
+	gmu_attached=true;
+	error=smmu_ops.attach_dev(gpu,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	if(error)goto out;
+	gpu_attached=true;
+	if((error=smmu_ops.context_bank(gpu,&gpu_cb))!=0||
+	   (error=smmu_ops.context_bank(gmu,&gmu_cb))!=0)goto out;
+	if(fault==STOP_OK){
+		check(r,REG(f,SMMU_GR0_SMR(0))==incoming_smr[0]&&
+		      REG(f,SMMU_GR0_SMR(1))==incoming_smr[1]&&
+		      REG(f,SMMU_GR0_SMR(2))==incoming_smr[2]&&
+		      gpu_cb!=gmu_cb&&(gpu_cb<2||gpu_cb>4)&&(gmu_cb<2||gmu_cb>4)&&
+		      REG(f,SMMU_GR0_S2CR(0))==gmu_cb&&
+		      REG(f,SMMU_GR0_S2CR(1))==gpu_cb&&REG(f,SMMU_GR0_S2CR(2))==gpu_cb,
+		      "GPU user, LPAC and GMU borrow their original slots with OS CBs");
+	}
+	/* The producer phase has drained both DMA masters before the translator runs. */
+	f->gmu.dma_stopped=f->gpu.dma_stopped=true;
+	f->handoff=true;
+	f->sync_stuck=fault==STOP_SYNC_TIMEOUT;
+	f->reject_restore=fault==STOP_REJECT_RESTORE;
+	f->sync=0;
+	stop_error=smmu_test_handoff_stop(&f->hw);
+	if(fault==STOP_SYNC_TIMEOUT){
+		check(r,f->sync&&stop_error==ETIMEDOUT,"handoff propagates failed TLB sync");
+	}else if(fault==STOP_REJECT_RESTORE){
+		check(r,f->restore_rejected&&stop_error,"handoff propagates a rejected firmware route restore");
+	}else{
+		check(r,!stop_error&&routes_restored(f)&&!f->restore_to_disabled_cb,
+		      "handoff restores all three indexed routes to live firmware CBs");
+		check(r,!f->wrote_firmware_cb,"firmware context banks and TTBRs stay untouched");
+		check(r,!f->read_slot_at_handoff,"handoff does not read slots after GPU use");
+		check(r,!f->clientpd&&REG(f,SMMU_GR0_SCR0)==incoming_scr0,
+		      "handoff restores SCR0 without a CLIENTPD overwrite");
+		check(r,!(REG(f,CB(gpu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+		      !(REG(f,CB(gmu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+		      f->route_write<f->invalidate&&f->invalidate<f->sync,
+		      "handoff retires OS contexts and invalidates before syncing");
+		check(r,windows_scan(f)&&REG(f,SMMU_GR0_S2CR(3))==0x03000018U,
+		      "next OS reads all advertised pairs with the foreign slot intact");
+	}
+out:
+	f->sync_stuck=false;
+	f->reject_restore=false;
+	if(gpu_attached)(void)smmu_ops.detach_dev(gpu,&f->gpu);
+	if(gmu_attached)(void)smmu_ops.detach_dev(gmu,&f->gmu);
+	if(gpu)smmu_ops.domain_free(gpu);
+	if(gmu)smmu_ops.domain_free(gmu);
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int contract_selftest(void){
+	struct results r={0};
+	int error=contract_run(&r,STOP_OK);
+
+	if(!error)error=contract_run(&r,STOP_SYNC_TIMEOUT);
+	if(!error)error=contract_run(&r,STOP_REJECT_RESTORE);
+	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
+	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
+REGISTER_DRIVER_SELFTEST(vsmmu_model,"vsmmu-model","Virtual SMMU register model",
+	model_selftest,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(vsmmu_contract,"vsmmu-contract","Virtual SMMU handoff contract",
+	contract_selftest,SELFTEST_EXPLICIT);

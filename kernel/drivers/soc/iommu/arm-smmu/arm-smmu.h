@@ -272,12 +272,26 @@ typedef struct arm_smmu_domain{
 	bool has_actlr;
 }arm_smmu_domain;
 
+#ifdef CONFIG_FULL_SELFTEST
+struct smmu_test_mmio{
+	uint32_t(*read)(void*data,uint32_t offset);
+	void(*write)(void*data,uint32_t offset,uint64_t value,size_t size);
+};
+
+extern int smmu_test_probe_config(arm_smmu_hw*hw);
+extern int smmu_test_handoff_stop(arm_smmu_hw*hw);
+#endif
+
 struct arm_smmu_hw{
 	device*dev;
 	device_dma_handoff handoff;
 	const arm_smmu_profile*profile;
 	uint8_t*base;
 	size_t size;
+#ifdef CONFIG_FULL_SELFTEST
+	const struct smmu_test_mmio*test_mmio;
+	void*test_data;
+#endif
 	unsigned pgshift;
 	unsigned numpage;
 	unsigned iova_bits;

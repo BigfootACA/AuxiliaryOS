@@ -772,6 +772,16 @@ static int smmu_handoff_stop(device *dev)
 	return 0;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+int smmu_test_probe_config(arm_smmu_hw*hw){
+	return smmu_probe_config(hw);
+}
+
+int smmu_test_handoff_stop(arm_smmu_hw*hw){
+	return smmu_handoff_stop(hw->dev);
+}
+#endif
+
 static int arm_smmu_probe(device*dev){
 	arm_smmu_hw*hw;
 	fdt tree;
