@@ -191,6 +191,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation"
+VALID_GROUPS="$VALID_GROUPS gui-cutout-window"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
@@ -682,7 +683,7 @@ run_background(){
 register_case(){
 	local name="$1" group group_name
 	case "$name" in
-			''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
+		''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
 	esac
 	case_is_registered "$name"||{
 		echo "test case '$name' has no entry in VALID_GROUPS" >&2
@@ -5509,7 +5510,6 @@ run_case "watch-ambient-shell" 1 yes \
 expect_in "watch-ambient-shell" "$LOGDIR/watch-ambient-shell.log" \
 	'watch ambient shell selftest passed' \
 	'the shell locks before ambient and keeps late windows behind the lock'
-
 run_case "desktop-shell-backoff" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-backoff-selftest poweroff_after_test"
 expect_in "desktop-shell-backoff" "$LOGDIR/desktop-shell-backoff.log" \
@@ -6535,6 +6535,7 @@ if group_selected poweroff;then
 fi
 
 if group_explicit desktop-idle;then
+	record_group_check desktop-idle
 	TESTS=$((TESTS+1))
 	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
