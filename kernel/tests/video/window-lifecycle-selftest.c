@@ -268,6 +268,42 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 	return r;
 }
 
+static void test_manager_window_reply_shape(window_client*manager){
+	window_request request={.device=manager->device,.client=manager};
+	ipcbus_writer args;
+	const void*data=NULL;
+	size_t length=0;
+	ipcbus_view reply;
+	int64_t birth,role;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");
+	ipcbus_write_int(&args,manager->window_id);
+	ipcbus_write_key(&args,"birth");
+	ipcbus_write_int(&args,(int64_t)manager->birth);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_manager_window(&request);
+	}
+	if(!r&&!request.replying)r=EIO;
+	if(!r){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&data,&length);
+	}
+	reply=ipcbus_view_root(data,length,NULL);
+	check(!r&&ipcbus_value_check(data,length,NULL)==0&&
+		ipcbus_view_type(reply)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(reply,"birth"),&birth)&&
+		ipcbus_view_int(ipcbus_view_get(reply,"role"),&role)&&
+		birth==(int64_t)manager->birth&&role==(int64_t)manager->role,
+		"ManagerWindow replies contain one valid birth and role field each");
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+}
+
 static bool layer_composited(window_client*client){
 	display_layer_info info;
 	return client->win&&!display_layer_get_info(client->win->layer,&info)&&info.state.visible;
@@ -527,6 +563,9 @@ static int window_lifecycle_selftest(void){
 	(void)call(second,window_method_manager_release,0);
 	if((r=concurrent_close(f)))goto out;
 	if((r=call(second,window_method_create,1)))goto out;
+	if((r=call(second,window_method_manager_claim,0)))goto out;
+	test_manager_window_reply_shape(second);
+	(void)call(second,window_method_manager_release,0);
 	{
 		uint64_t navigation_revision=second->navigation_revision;
 		uint64_t exclusion_revision=second->gesture_exclusion_revision;

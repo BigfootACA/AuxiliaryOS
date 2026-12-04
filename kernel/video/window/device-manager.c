@@ -536,8 +536,6 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"generation",generation);
 		window_reply_uint(request,"capabilities",target->capabilities);
 		window_reply_uint(request,"frame",info.frame);
-		window_reply_uint(request,"birth",target->birth);
-		window_reply_uint(request,"role",target->role);
 		window_reply_key(request,"GestureExclusion");
 		ipcbus_write_map_begin(&request->reply);
 		window_reply_uint(request,"schema",1);

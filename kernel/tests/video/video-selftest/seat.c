@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"video-selftest-private.h"
-#include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
 #include<sys/window.h>
 #include<stdlib.h>
@@ -17,22 +16,6 @@ typedef struct window_seat_test_state{
 	bool destroy_on_event;
 	bool reenter_on_event;
 }window_seat_test_state;
-
-void test_window_role_authorization(void){
-	static char forged_name[]="desktop-session";
-	static char forged_cmdline[]="/bin/desktopd\0desktop-session\0--no-assistive\0";
-	static task forged={.euid=0,.name=forged_name,.cmdline=forged_cmdline};
-	static task trusted={.aux_role=AUX_ROLE_SERVICE};
-	static bool initialized;
-	if(!initialized){
-		strcpy(trusted.aux_role_unit,"desktop-session");
-		initialized=true;
-	}
-	check(!window_role_parent_allowed(&forged),
-		"a root process with a forged desktop-session name and argv cannot mint a role");
-	check(window_role_parent_allowed(&trusted),
-		"only the PID-1 granted desktop-session service can mint a role");
-}
 
 static void window_seat_test_event(
 	window_seat*seat,const window_seat_event*event,void*data

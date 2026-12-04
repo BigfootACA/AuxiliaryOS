@@ -229,8 +229,6 @@ static void test_send_key_authorization(void){
 		.id=78,.birth=780,.owner_pid=1234,
 		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED
 	};
-	check(wm_send_key_allowed(&state,&target,1234),
-		"SendKey permits an application to send only to its own window");
 	check(!wm_send_key_allowed(&state,&target,4321),
 		"SendKey rejects a normal caller targeting another application");
 	check(wm_send_key_allowed(&state,&target,9001),

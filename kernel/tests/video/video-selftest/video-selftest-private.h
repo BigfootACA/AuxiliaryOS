@@ -100,6 +100,5 @@ extern void test_window_device_input(void);
 extern void test_window_seat_routing(void);
 extern void test_kiosk_guard(void);
 extern void test_window_safe_area(void);
-extern void test_window_role_authorization(void);
 
 #endif

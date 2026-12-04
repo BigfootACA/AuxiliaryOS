@@ -4201,7 +4201,6 @@ bool wm_send_key_allowed(
 	int32_t caller_pid
 ){
 	if(!state||!window||!caller_pid)return false;
-	if(window->owner_pid==caller_pid)return true;
 	if(wm_live_ime_broker(state,caller_pid)&&wm_target_matches(state,window))return true;
 	return wm_live_shell_broker(state,caller_pid)&&
 		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_FOCUSED);

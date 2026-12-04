@@ -58,17 +58,6 @@
 #define WINDOW_CREATE_RETRY_LIMIT 2000U
 #define WINDOW_INFO_RETRY_LIMIT 250U
 
-/*
- * Desktop shell and its IME are direct children of the trusted session
- * service.  Their exec intentionally drops the service role, so authorize
- * only that launch edge when they request a kernel window role.  A later
- * application child cannot inherit this authority through its shell parent.
- */
-bool window_role_parent_allowed(const task*parent){
-	return parent&&parent->aux_role==AUX_ROLE_SERVICE&&
-		!strcmp(parent->aux_role_unit,"desktop-session");
-}
-
 int window_client_window_info_retry(window*win,window_info*result){
 	unsigned retries=0;
 	int r,sleep_result;
