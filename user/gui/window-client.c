@@ -875,13 +875,14 @@ static int gui_window_client_read_output_policy(gui_window_client*client){
 	uint32_t refresh=0,update=0,limit=0;
 	if(!client||client->ops!=&gui_window_default_ops||!client->eink_output)return 0;
 	if((bus=gui_bus())<0)return -1;
-	if(ipcbus_read_property(bus,client->path,"Capabilities",&result)<0)return -1;
-	if(result.status<0){int saved=-result.status;ipcbus_result_release(bus,&result);errno=saved;return -1;}
+	/* Older display outputs have no E-ink policy property. */
+	if(ipcbus_read_property(bus,client->path,"Capabilities",&result)<0)return 0;
+	if(result.status<0){ipcbus_result_release(bus,&result);return 0;}
 	if(!ipcbus_view_bool(ipcbus_view_get(result.value,"eink"),&capable)||
 		!gui_window_get_u32(result.value,"refreshHz",&refresh)||
 		!gui_window_get_u32(result.value,"updateMs",&update)||
 		!gui_window_get_u32(result.value,"partialLimit",&limit)){
-		ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
+		ipcbus_result_release(bus,&result);return 0;
 	}
 	ipcbus_result_release(bus,&result);
 	if(!client->eink_output->policy.width&&gui_eink_output_init(client->eink_output,client->caps.width,client->caps.height,capable)<0)return -1;
