@@ -10,7 +10,10 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 EDK2_DIR="${EDK2_DIR:-/home/bigfoot/code/edk2}"
+basetools_bin="$(bash "$TOPDIR/utils/build-edk2-basetools.sh" "$BUILD_DIR" "$EDK2_DIR")"
 mkdir -p "$BUILD_DIR/edk2-conf" "$BUILD_DIR/compiler-tmp"
+exec {efi_build_lock}>"$BUILD_DIR/.agent-build.lock"
+flock "$efi_build_lock"
 cp "$EDK2_DIR/BaseTools/Conf/target.template" "$BUILD_DIR/edk2-conf/target.txt"
 cp "$EDK2_DIR/BaseTools/Conf/tools_def.template" "$BUILD_DIR/edk2-conf/tools_def.txt"
 if [ -f "$EDK2_DIR/Conf/tools_def.txt" ];then
@@ -51,9 +54,9 @@ export EDK_TOOLS_PATH="$EDK2_DIR/BaseTools"
 export GCC5_AARCH64_PREFIX=aarch64-linux-gnu-
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 export PYTHONDONTWRITEBYTECODE=1
-export PATH="$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_PATH/Source/C/bin:$PATH"
+export PATH="$basetools_bin:$EDK_TOOLS_PATH/BinWrappers/PosixLike:$PATH"
 cd "$TOPDIR"
-flock "$BUILD_DIR/.agent-build.lock" build --conf "$BUILD_DIR/edk2-conf" \
+build --conf "$BUILD_DIR/edk2-conf" \
 	-a AARCH64 -b RELEASE -t GCC5 -n 8 -p utils/efi-fixtures/shell.dsc \
 	-D "EFI_BUILD_DIR=$BUILD_DIR/edk2-shell" \
 	-y "$BUILD_DIR/edk2-shell-report.txt" -Y BUILD_FLAGS

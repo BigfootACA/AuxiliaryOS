@@ -441,7 +441,12 @@ def build_linux(args):
 def build_chainloader(args):
     edk2 = Path(os.environ.get("EDK2_DIR", "/home/bigfoot/code/edk2"))
     args.edk2_submodules = verify_edk2_inputs(edk2)
-    genfw = edk2 / "BaseTools/Source/C/bin/GenFw"
+    basetools_bin = subprocess.check_output(
+        ["bash", str(TOP / "utils/build-edk2-basetools.sh"),
+         str(args.build), str(edk2)],
+        cwd=TOP, text=True,
+    ).strip()
+    genfw = Path(basetools_bin) / "GenFw"
     args.genfw_metadata = validate_genfw(genfw)
     expected_chain = (args.build /
                      "edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi")

@@ -8,8 +8,8 @@ $(efi-timer-dir)/timer-arch-driver.c.o: $(TOPDIR)/utils/efi-fixtures/timer-arch-
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(efi-timer-dir)/timer-arch-driver.efi: $(efi-timer-dir)/timer-arch-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(efi-timer-dir)/timer-arch-driver.efi: $(efi-timer-dir)/timer-arch-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(efi-timer-dir)/timer-arch-driver.bin.o: $(efi-timer-dir)/timer-arch-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)

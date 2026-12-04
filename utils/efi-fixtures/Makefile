@@ -1,5 +1,11 @@
 EDK2_DIR ?= /home/bigfoot/code/edk2
-EFI_GENFW ?= $(EDK2_DIR)/BaseTools/Source/C/bin/GenFw
+efi-basetools := $(O)/host/edk2-basetools/$(shell uname -m)
+efi-basetools-stamp := $(efi-basetools)/stamp
+
+.PHONY: efi-basetools-force
+$(efi-basetools-stamp): efi-basetools-force
+	@HOSTCC="$(HOSTCC)" HOSTCXX="$(HOSTCXX)" bash $(TOPDIR)/utils/build-edk2-basetools.sh \
+		"$(O)" "$(EDK2_DIR)" >/dev/null
 efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 -Wall -Wextra -Werror
@@ -192,8 +198,8 @@ $(O)/utils/efi-fixtures/fv2-fault.c.o: $(TOPDIR)/utils/efi-fixtures/fv2-probe.c 
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_FV2_FAULT -c $< -o $@
 
-$(O)/utils/efi-fixtures/fv2-hook.efi: $(O)/utils/efi-fixtures/fv2-hook.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/fv2-hook.efi: $(O)/utils/efi-fixtures/fv2-hook.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/fv2-hook.bin.o: $(O)/utils/efi-fixtures/fv2-hook.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -381,65 +387,65 @@ $(O)/utils/efi-fixtures/cache-fault.c.o: $(TOPDIR)/utils/efi-fixtures/cache-prob
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_CACHE_OPERAND_FAULT -c $< -o $@
 
-$(O)/utils/efi-fixtures/fv-child.pe32.sec: $(O)/utils/efi-fixtures/fv-child.efi
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_PE32 -o $@ $<
+$(O)/utils/efi-fixtures/fv-child.pe32.sec: $(O)/utils/efi-fixtures/fv-child.efi $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_PE32 -o $@ $<
 
-$(O)/utils/efi-fixtures/fv-child.compression.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_COMPRESSION -c PI_NONE -o $@ $<
+$(O)/utils/efi-fixtures/fv-child.compression.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_COMPRESSION -c PI_NONE -o $@ $<
 
-$(O)/utils/efi-fixtures/fv-child.ui.sec: $(O)/utils/efi-fixtures/fv-child.efi
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_USER_INTERFACE -n 'Firmware volume fixture' -o $@
+$(O)/utils/efi-fixtures/fv-child.ui.sec: $(O)/utils/efi-fixtures/fv-child.efi $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_USER_INTERFACE -n 'Firmware volume fixture' -o $@
 
-$(O)/utils/efi-fixtures/fv-child.ffs: $(O)/utils/efi-fixtures/fv-child.compression.sec $(O)/utils/efi-fixtures/fv-child.ui.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 103c17ea-9e53-42be-aba7-f15384a6a739 -s \
+$(O)/utils/efi-fixtures/fv-child.ffs: $(O)/utils/efi-fixtures/fv-child.compression.sec $(O)/utils/efi-fixtures/fv-child.ui.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_APPLICATION -g 103c17ea-9e53-42be-aba7-f15384a6a739 -s \
 		-i $(O)/utils/efi-fixtures/fv-child.compression.sec -i $(O)/utils/efi-fixtures/fv-child.ui.sec -o $@
 
-$(O)/utils/efi-fixtures/fv-sample.fv: $(O)/utils/efi-fixtures/fv-child.ffs
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+$(O)/utils/efi-fixtures/fv-sample.fv: $(O)/utils/efi-fixtures/fv-child.ffs $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFv" -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
 		--FvNameGuid d29e730c-cf34-44fb-9c79-1090e6927576 -F FALSE -f $< -o $@
 
 $(O)/utils/efi-fixtures/codec-reference.bin: $(O)/utils/efi-fixtures/fv-sample.fv
 	cp $< $@
 
-$(O)/utils/efi-fixtures/codec-uefi.bin: $(O)/utils/efi-fixtures/codec-reference.bin
-	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e --uefi $< -o $@
+$(O)/utils/efi-fixtures/codec-uefi.bin: $(O)/utils/efi-fixtures/codec-reference.bin $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/TianoCompress" -e --uefi $< -o $@
 
-$(O)/utils/efi-fixtures/codec-tiano.bin: $(O)/utils/efi-fixtures/codec-reference.bin
-	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e $< -o $@
+$(O)/utils/efi-fixtures/codec-tiano.bin: $(O)/utils/efi-fixtures/codec-reference.bin $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/TianoCompress" -e $< -o $@
 
-$(O)/utils/efi-fixtures/extract-standard.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_COMPRESSION -c PI_STD -o $@ $<
+$(O)/utils/efi-fixtures/extract-standard.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_COMPRESSION -c PI_STD -o $@ $<
 
-$(O)/utils/efi-fixtures/extract-crc.sec: $(O)/utils/efi-fixtures/extract-standard.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -o $@ $< $<
+$(O)/utils/efi-fixtures/extract-crc.sec: $(O)/utils/efi-fixtures/extract-standard.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_GUID_DEFINED -o $@ $< $<
 
-$(O)/utils/efi-fixtures/extract-tiano.bin: $(O)/utils/efi-fixtures/fv-child.pe32.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e $< -o $@
+$(O)/utils/efi-fixtures/extract-tiano.bin: $(O)/utils/efi-fixtures/fv-child.pe32.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/TianoCompress" -e $< -o $@
 
-$(O)/utils/efi-fixtures/extract-tiano.sec: $(O)/utils/efi-fixtures/extract-tiano.bin
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -g a31280ad-481e-41b6-95e8-127f4c984779 \
+$(O)/utils/efi-fixtures/extract-tiano.sec: $(O)/utils/efi-fixtures/extract-tiano.bin $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_GUID_DEFINED -g a31280ad-481e-41b6-95e8-127f4c984779 \
 		-r PROCESSING_REQUIRED -o $@ $<
 
-$(O)/utils/efi-fixtures/extract-custom.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -g 9396acbc-ef4f-40d4-a43a-d0c7a3ddb5e1 \
+$(O)/utils/efi-fixtures/extract-custom.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_GUID_DEFINED -g 9396acbc-ef4f-40d4-a43a-d0c7a3ddb5e1 \
 		-r PROCESSING_REQUIRED -r AUTH_STATUS_VALID -o $@ $<
 
-$(O)/utils/efi-fixtures/extract-standard.ffs: $(O)/utils/efi-fixtures/extract-standard.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec11 -s -i $< -o $@
+$(O)/utils/efi-fixtures/extract-standard.ffs: $(O)/utils/efi-fixtures/extract-standard.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec11 -s -i $< -o $@
 
-$(O)/utils/efi-fixtures/extract-crc.ffs: $(O)/utils/efi-fixtures/extract-crc.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec12 -s -i $< -o $@
+$(O)/utils/efi-fixtures/extract-crc.ffs: $(O)/utils/efi-fixtures/extract-crc.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec12 -s -i $< -o $@
 
-$(O)/utils/efi-fixtures/extract-tiano.ffs: $(O)/utils/efi-fixtures/extract-tiano.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec13 -s -i $< -o $@
+$(O)/utils/efi-fixtures/extract-tiano.ffs: $(O)/utils/efi-fixtures/extract-tiano.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec13 -s -i $< -o $@
 
-$(O)/utils/efi-fixtures/extract-custom.ffs: $(O)/utils/efi-fixtures/extract-custom.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec14 -s -i $< -o $@
+$(O)/utils/efi-fixtures/extract-custom.ffs: $(O)/utils/efi-fixtures/extract-custom.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec14 -s -i $< -o $@
 
 efi-extract-ffs := $(addprefix $(O)/utils/efi-fixtures/extract-,$(addsuffix .ffs,standard crc tiano custom))
-$(O)/utils/efi-fixtures/fv-extract.fv: $(efi-extract-ffs)
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
-		--FvNameGuid 7eb5a8b2-4432-49b7-a283-9bbf9f4720be -F FALSE $(foreach f,$^,-f $(f)) -o $@
+$(O)/utils/efi-fixtures/fv-extract.fv: $(efi-extract-ffs) $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFv" -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+		--FvNameGuid 7eb5a8b2-4432-49b7-a283-9bbf9f4720be -F FALSE $(foreach f,$(filter %.ffs,$^),-f $(f)) -o $@
 
 $(O)/utils/efi-fixtures/extraction-driver.c.o: $(TOPDIR)/utils/efi-fixtures/extraction-driver.c $(TOPDIR)/utils/efi-fixtures/extraction-contract.h
 	@mkdir -p $(@D)
@@ -457,8 +463,8 @@ $(O)/utils/efi-fixtures/extraction-removed.c.o: $(TOPDIR)/utils/efi-fixtures/ext
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_EXTRACTION_REMOVE -c $< -o $@
 
-$(O)/utils/efi-fixtures/extraction-driver.efi: $(O)/utils/efi-fixtures/extraction-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/extraction-driver.efi: $(O)/utils/efi-fixtures/extraction-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/extraction-driver.bin.o: $(O)/utils/efi-fixtures/extraction-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -526,8 +532,8 @@ $(O)/utils/efi-fixtures/font-generator-driver.c.o: $(TOPDIR)/utils/efi-fixtures/
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/font-generator-driver.efi: $(O)/utils/efi-fixtures/font-generator-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/font-generator-driver.efi: $(O)/utils/efi-fixtures/font-generator-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/font-generator-driver.bin.o: $(O)/utils/efi-fixtures/font-generator-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 font-generator-driver.efi font-generator-driver.bin.o
@@ -556,8 +562,8 @@ $(O)/utils/efi-fixtures/config-access-driver.c.o: $(TOPDIR)/utils/efi-fixtures/c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/config-access-driver.efi: $(O)/utils/efi-fixtures/config-access-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/config-access-driver.efi: $(O)/utils/efi-fixtures/config-access-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/config-access-driver.bin.o: $(O)/utils/efi-fixtures/config-access-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 config-access-driver.efi config-access-driver.bin.o
@@ -605,8 +611,8 @@ $(O)/utils/efi-fixtures/image-decoder-driver.c.o: $(TOPDIR)/utils/efi-fixtures/i
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/image-decoder-driver.efi: $(O)/utils/efi-fixtures/image-decoder-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/image-decoder-driver.efi: $(O)/utils/efi-fixtures/image-decoder-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/image-decoder-driver.bin.o: $(O)/utils/efi-fixtures/image-decoder-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 image-decoder-driver.efi image-decoder-driver.bin.o
@@ -656,8 +662,8 @@ $(efi-hii-child-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
-$(O)/utils/efi-fixtures/hii-driver.efi: $(O)/utils/efi-fixtures/hii-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/hii-driver.efi: $(O)/utils/efi-fixtures/hii-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/hii-app.bin.o: $(O)/utils/efi-fixtures/hii-app.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 hii-app.efi hii-app.bin.o
@@ -710,8 +716,8 @@ $(O)/utils/efi-fixtures/edid-unload.c.o: $(TOPDIR)/utils/efi-fixtures/edid-probe
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_EDID_FIXTURE_UNLOAD -c $< -o $@
 
-$(O)/utils/efi-fixtures/edid-driver.efi: $(O)/utils/efi-fixtures/edid-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/edid-driver.efi: $(O)/utils/efi-fixtures/edid-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/edid-driver.bin.o: $(O)/utils/efi-fixtures/edid-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -792,11 +798,11 @@ $(O)/utils/efi-fixtures/image-rt-driver.c.o: $(TOPDIR)/utils/efi-fixtures/image-
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_CHILD_KIND=IMAGE_FIXTURE_RUNTIME_DRIVER -c $< -o $@
 
-$(O)/utils/efi-fixtures/image-bs-driver.efi: $(O)/utils/efi-fixtures/image-bs-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/image-bs-driver.efi: $(O)/utils/efi-fixtures/image-bs-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
-$(O)/utils/efi-fixtures/image-rt-driver.efi: $(O)/utils/efi-fixtures/image-rt-driver.elf
-	$(EFI_GENFW) -e DXE_RUNTIME_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/image-rt-driver.efi: $(O)/utils/efi-fixtures/image-rt-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e DXE_RUNTIME_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/image-child.bin.o: $(O)/utils/efi-fixtures/image-child.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -845,8 +851,8 @@ $(O)/utils/efi-fixtures/binding-driver.c.o: $(TOPDIR)/utils/efi-fixtures/binding
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -mno-outline-atomics -c $< -o $@
 
-$(O)/utils/efi-fixtures/binding-driver.efi: $(O)/utils/efi-fixtures/binding-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/binding-driver.efi: $(O)/utils/efi-fixtures/binding-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/binding-driver.bin.o: $(O)/utils/efi-fixtures/binding-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -896,8 +902,8 @@ $(O)/utils/efi-fixtures/dispatch-fault-producer.c.o: $(TOPDIR)/utils/efi-fixture
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_DISPATCH_FIXTURE_MODE=DISPATCH_FIXTURE_FAULT_PRODUCER -c $< -o $@
 
-$(O)/utils/efi-fixtures/dispatch-driver.efi: $(O)/utils/efi-fixtures/dispatch-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/dispatch-driver.efi: $(O)/utils/efi-fixtures/dispatch-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/dispatch-driver.bin.o: $(O)/utils/efi-fixtures/dispatch-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -972,8 +978,8 @@ $(O)/utils/efi-fixtures/discovery-consumer.c.o: $(TOPDIR)/utils/efi-fixtures/dis
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/discovery-driver.efi: $(O)/utils/efi-fixtures/discovery-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/discovery-driver.efi: $(O)/utils/efi-fixtures/discovery-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
 $(O)/utils/efi-fixtures/discovery-driver.bin.o: $(O)/utils/efi-fixtures/discovery-driver.efi
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
@@ -1140,12 +1146,12 @@ $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseToo
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
-$(O)/utils/efi-fixtures/%.efi: $(O)/utils/efi-fixtures/%.elf
-	$(EFI_GENFW) -e UEFI_APPLICATION -o $@ $<
+$(O)/utils/efi-fixtures/%.efi: $(O)/utils/efi-fixtures/%.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_APPLICATION -o $@ $<
 
 $(O)/utils/efi-fixtures/shell-load-driver.c.o: $(TOPDIR)/utils/efi-fixtures/shell-load-driver.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/shell-load-driver.efi: $(O)/utils/efi-fixtures/shell-load-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(O)/utils/efi-fixtures/shell-load-driver.efi: $(O)/utils/efi-fixtures/shell-load-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<

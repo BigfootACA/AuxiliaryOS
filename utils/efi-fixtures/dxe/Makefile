@@ -12,20 +12,20 @@ $(efi-dxe-dir)/dxe-fault.c.o: $(TOPDIR)/utils/efi-fixtures/dxe-probe.c $(TOPDIR)
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_DXE_FAULT -c $< -o $@
 
-$(efi-dxe-dir)/dxe-driver.efi: $(efi-dxe-dir)/dxe-driver.elf
-	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+$(efi-dxe-dir)/dxe-driver.efi: $(efi-dxe-dir)/dxe-driver.elf $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
 
-$(efi-dxe-dir)/dxe-driver.pe32.sec: $(efi-dxe-dir)/dxe-driver.efi
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_PE32 -o $@ $<
+$(efi-dxe-dir)/dxe-driver.pe32.sec: $(efi-dxe-dir)/dxe-driver.efi $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_PE32 -o $@ $<
 
-$(efi-dxe-dir)/dxe-driver.te: $(efi-dxe-dir)/dxe-driver.efi
-	$(EFI_GENFW) -t -o $@ $<
+$(efi-dxe-dir)/dxe-driver.te: $(efi-dxe-dir)/dxe-driver.efi $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -t -o $@ $<
 
-$(efi-dxe-dir)/dxe-driver.te.sec: $(efi-dxe-dir)/dxe-driver.te
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_TE -o $@ $<
+$(efi-dxe-dir)/dxe-driver.te.sec: $(efi-dxe-dir)/dxe-driver.te $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_TE -o $@ $<
 
-$(efi-dxe-dir)/dxe-te.ffs: $(efi-dxe-dir)/dxe-driver.te.sec $(efi-dxe-dir)/dxe-te.depex.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-55667788990c -s \
+$(efi-dxe-dir)/dxe-te.ffs: $(efi-dxe-dir)/dxe-driver.te.sec $(efi-dxe-dir)/dxe-te.depex.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-55667788990c -s \
 		-i $(word 1,$^) -i $(word 2,$^) -o $@
 
 $(efi-dxe-dir)/dxe-%.depex.bin: dxe-depex = \006\010
@@ -38,8 +38,8 @@ $(efi-dxe-dir)/dxe-%.depex.bin:
 	@mkdir -p $(@D)
 	printf '%b' '$(dxe-depex)' > $@
 
-$(efi-dxe-dir)/dxe-%.depex.sec: $(efi-dxe-dir)/dxe-%.depex.bin
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_DXE_DEPEX -o $@ $<
+$(efi-dxe-dir)/dxe-%.depex.sec: $(efi-dxe-dir)/dxe-%.depex.bin $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_DXE_DEPEX -o $@ $<
 
 $(efi-dxe-dir)/dxe-consumer.ffs: dxe-id = 01
 $(efi-dxe-dir)/dxe-before.ffs: dxe-id = 02
@@ -51,38 +51,38 @@ $(efi-dxe-dir)/dxe-denied.ffs: dxe-id = 07
 $(efi-dxe-dir)/dxe-failure.ffs: dxe-id = 08
 $(efi-dxe-dir)/dxe-child.ffs: dxe-id = 09
 $(efi-dxe-dir)/dxe-apriori.ffs: dxe-id = 0a
-$(efi-dxe-dir)/dxe-%.ffs: $(efi-dxe-dir)/dxe-driver.pe32.sec $(efi-dxe-dir)/dxe-%.depex.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-5566778899$(dxe-id) -s \
+$(efi-dxe-dir)/dxe-%.ffs: $(efi-dxe-dir)/dxe-driver.pe32.sec $(efi-dxe-dir)/dxe-%.depex.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-5566778899$(dxe-id) -s \
 		-i $(word 1,$^) -i $(word 2,$^) -o $@
 
-$(efi-dxe-dir)/dxe-barrier.ffs: $(efi-dxe-dir)/dxe-driver.pe32.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-556677889906 -s -i $< -o $@
+$(efi-dxe-dir)/dxe-barrier.ffs: $(efi-dxe-dir)/dxe-driver.pe32.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-556677889906 -s -i $< -o $@
 
-$(efi-dxe-dir)/dxe-child.fv: $(efi-dxe-dir)/dxe-child.ffs
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+$(efi-dxe-dir)/dxe-child.fv: $(efi-dxe-dir)/dxe-child.ffs $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFv" -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
 		--FvNameGuid 8b464d82-a8de-4c52-88da-a20c6a2c3fef -F FALSE -f $< -o $@
 
-$(efi-dxe-dir)/dxe-nested.sec: $(efi-dxe-dir)/dxe-child.fv
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_FIRMWARE_VOLUME_IMAGE -o $@ $<
+$(efi-dxe-dir)/dxe-nested.sec: $(efi-dxe-dir)/dxe-child.fv $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_FIRMWARE_VOLUME_IMAGE -o $@ $<
 
-$(efi-dxe-dir)/dxe-nested.ffs: $(efi-dxe-dir)/dxe-nested.sec $(efi-dxe-dir)/dxe-nested.depex.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE -g 53a1de00-1111-2222-3344-55667788990b -s \
+$(efi-dxe-dir)/dxe-nested.ffs: $(efi-dxe-dir)/dxe-nested.sec $(efi-dxe-dir)/dxe-nested.depex.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE -g 53a1de00-1111-2222-3344-55667788990b -s \
 		-i $(word 1,$^) -i $(word 2,$^) -o $@
 
 $(efi-dxe-dir)/dxe-apriori-list.bin:
 	@mkdir -p $(@D)
 	printf '%b' '\000\336\241\123\021\021\042\042\063\104\125\146\167\210\231\012' > $@
 
-$(efi-dxe-dir)/dxe-apriori-list.sec: $(efi-dxe-dir)/dxe-apriori-list.bin
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_RAW -o $@ $<
+$(efi-dxe-dir)/dxe-apriori-list.sec: $(efi-dxe-dir)/dxe-apriori-list.bin $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenSec" -s EFI_SECTION_RAW -o $@ $<
 
-$(efi-dxe-dir)/dxe-apriori-list.ffs: $(efi-dxe-dir)/dxe-apriori-list.sec
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_FREEFORM -g fc510ee7-ffdc-11d4-bd41-0080c73c8881 -s -i $< -o $@
+$(efi-dxe-dir)/dxe-apriori-list.ffs: $(efi-dxe-dir)/dxe-apriori-list.sec $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFfs" -t EFI_FV_FILETYPE_FREEFORM -g fc510ee7-ffdc-11d4-bd41-0080c73c8881 -s -i $< -o $@
 
 efi-dxe-files := consumer before provider after sor barrier denied failure apriori nested apriori-list te
-$(efi-dxe-dir)/dxe-root.fv: $(addprefix $(efi-dxe-dir)/dxe-,$(addsuffix .ffs,$(efi-dxe-files)))
-	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 64 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
-		--FvNameGuid e27de531-5ab3-483d-8ba0-c28984734877 -F FALSE $(foreach f,$^,-f $(f)) -o $@
+$(efi-dxe-dir)/dxe-root.fv: $(addprefix $(efi-dxe-dir)/dxe-,$(addsuffix .ffs,$(efi-dxe-files))) $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFv" -b 0x1000 -n 64 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+		--FvNameGuid e27de531-5ab3-483d-8ba0-c28984734877 -F FALSE $(foreach f,$(filter %.ffs,$^),-f $(f)) -o $@
 
 $(efi-dxe-dir)/dxe-root.bin.o: $(efi-dxe-dir)/dxe-root.fv
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)

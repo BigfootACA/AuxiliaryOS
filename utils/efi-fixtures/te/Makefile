@@ -8,8 +8,8 @@ $(efi-te-dir)/te-parent.c.o: $(TOPDIR)/utils/efi-fixtures/te-parent.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(efi-te-dir)/te-native.te: $(efi-te-dir)/te-native.efi
-	$(EFI_GENFW) -t -e UEFI_APPLICATION -o $@ $<
+$(efi-te-dir)/te-native.te: $(efi-te-dir)/te-native.efi $(efi-basetools-stamp)
+	"$(efi-basetools)/bin/GenFw" -t -e UEFI_APPLICATION -o $@ $<
 
 $(efi-te-dir)/te-native.bin.o: $(efi-te-dir)/te-native.te
 	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)

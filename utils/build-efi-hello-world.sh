@@ -36,11 +36,8 @@ if ! git -C "$EDK2_DIR" diff --quiet "$EDK2_COMMIT" -- \
 	echo "EDK2 HelloWorld input sources are modified" >&2
 	exit 1
 fi
-GENFW="$EDK2_DIR/BaseTools/Source/C/bin/GenFw"
-[ -x "$GENFW" ]||{
-	echo "missing EDK2 GenFw: build BaseTools first" >&2
-	exit 1
-}
+basetools_bin="$(bash "$TOPDIR/utils/build-edk2-basetools.sh" "$BUILD_DIR" "$EDK2_DIR")"
+GENFW="$basetools_bin/GenFw"
 genfw_version="$("$GENFW" --version 2>&1)"||{
 	echo "EDK2 GenFw is not executable" >&2
 	exit 1
@@ -57,6 +54,7 @@ gcc_path="$(command -v "${GCC5_AARCH64_PREFIX}gcc")"
 gcc_version="$("$gcc_path" --version|awk 'NR==1 {print}')"
 toolchain_stamp="$BUILD_DIR/edk2-hello-toolchain.txt"
 stamp_value="edk2=$EDK2_COMMIT\ngcc=$gcc_version\ndsc=$(sha256sum "$TOPDIR/utils/efi-fixtures/hello-world.dsc"|awk '{print $1}')\nhelper=$(sha256sum "$TOPDIR/utils/build-efi-hello-world.sh"|awk '{print $1}')\ninputs=$(sha256sum "$TOPDIR/utils/efi-fixtures/hello-world-inputs.sha256"|awk '{print $1}')\nedk2_inputs=$(sha256sum "$TOPDIR/utils/efi-fixtures/edk2-hello-world-inputs.sha256"|awk '{print $1}')\n"
+stamp_value+="basetools=$(sha256sum <"$basetools_bin/../stamp")\n"
 if [ ! -s "$toolchain_stamp" ]||
 	[ "$(cat "$toolchain_stamp")" != "$(printf '%b' "$stamp_value")" ]||
 	[ ! -s "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" ];then
@@ -98,7 +96,7 @@ export PACKAGES_PATH="$EDK2_DIR"
 export EDK_TOOLS_PATH="$EDK2_DIR/BaseTools"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 export PYTHONDONTWRITEBYTECODE=1
-export PATH="$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_PATH/Source/C/bin:$PATH"
+export PATH="$basetools_bin:$EDK_TOOLS_PATH/BinWrappers/PosixLike:$PATH"
 cd "$TOPDIR"
 build --conf "$BUILD_DIR/edk2-conf" \
 	-a AARCH64 -b RELEASE -t GCC5 -n 8 -p utils/efi-fixtures/hello-world.dsc \
