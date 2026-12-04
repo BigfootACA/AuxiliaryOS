@@ -241,11 +241,15 @@ int live_wallpaperd_main(int argc, char **argv) {
 	(void)argc; (void)argv;
 	if (signal(SIGTERM, stop) == SIG_ERR || signal(SIGINT, stop) == SIG_ERR ||
 		signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
-	if (pipe2(watchdog_pipe, O_CLOEXEC) < 0)
+	if (pipe2(watchdog_pipe, O_CLOEXEC) < 0) {
+		perror("live-wallpaperd: watchdog pipe");
 		return 1;
+	}
 	renderer.watchdog_pid = fork();
-	if (renderer.watchdog_pid < 0)
+	if (renderer.watchdog_pid < 0) {
+		perror("live-wallpaperd: watchdog fork");
 		return 1;
+	}
 	if (!renderer.watchdog_pid) {
 		close(watchdog_pipe[1]);
 		if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() == 1)
@@ -255,10 +259,16 @@ int live_wallpaperd_main(int argc, char **argv) {
 	close(watchdog_pipe[0]);
 	renderer.watchdog_fd = watchdog_pipe[1];
 	bus_text = getenv("ESYSMGR_BUS_FD");
-	if (!bus_text || !*bus_text) return 1;
+	if (!bus_text || !*bus_text) {
+		fprintf(stderr, "live-wallpaperd: missing publication bus\n");
+		return 1;
+	}
 	errno = 0; source_fd = strtol(bus_text, &end, 10);
 	if (errno || *end || source_fd < 0 || source_fd > INT_MAX) return 1;
-	if ((bus = ipcbus_import((source = (int)source_fd))) < 0) return 1;
+	if ((bus = ipcbus_import((source = (int)source_fd))) < 0) {
+		perror("live-wallpaperd: import publication bus");
+		return 1;
+	}
 	(void)close(source);
 	if (ipcbus_set_mode(bus, 0500) < 0) {
 		fprintf(stderr, "live-wallpaperd: set mode: %s\n", strerror(errno));

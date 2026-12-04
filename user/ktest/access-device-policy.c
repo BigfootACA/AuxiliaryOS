@@ -167,6 +167,8 @@ static void test_device_policy(void)
 		goto out;
 	error = load_policy(bus, policy, length);
 	loaded = error == 0;
+	if (!loaded)
+		printf("  compiled device policy load returned %s\n", strerror(error));
 	applied = !stat(node, &st) && (st.st_mode & 07777) == 0660;
 	ktest_check(loaded, "load the compiled device policy");
 	ktest_check(applied, "the compiled device policy sets the TPM mode");
