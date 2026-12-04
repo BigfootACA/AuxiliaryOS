@@ -69,23 +69,6 @@ bool window_role_parent_allowed(const task*parent){
 		!strcmp(parent->aux_role_unit,"desktop-session");
 }
 
-static bool window_role_request_allowed(const ipcbus_kcall*call){
-	task*caller=NULL,*parent=NULL;
-	pid_t pid=0,tgid=0,sid=0;
-	bool allowed=false;
-	(void)pid,(void)sid;
-	if(!call)return false;
-	ipcbus_kcall_sender(call,&pid,&tgid,&sid);
-	if(tgid<=0||(caller=task_find_get(tgid))==NULL)goto out;
-	if(caller->aux_role!=AUX_ROLE_NONE||caller->ppid<=0)goto out;
-	parent=task_find_get(caller->ppid);
-	allowed=window_role_parent_allowed(parent);
-out:
-	if(parent)task_put(parent);
-	if(caller)task_put(caller);
-	return allowed;
-}
-
 int window_client_window_info_retry(window*win,window_info*result){
 	unsigned retries=0;
 	int r,sleep_result;
