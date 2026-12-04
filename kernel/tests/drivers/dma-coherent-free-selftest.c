@@ -1484,8 +1484,9 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	request = NULL;
 	coherent_check(test, gadget->dma_deferred == retained &&
 		retained->dma_bounce && retained->bounce_size == 2 * PAGE_SIZE &&
-		dma_is_coherent_allocation(dev, dma, 2 * PAGE_SIZE) &&
-		iommu_iova_to_phys_device(dev, dma + PAGE_SIZE) != UINT64_MAX,
+		dma_is_coherent_allocation(dev, retained->bounce_dma, 2 * PAGE_SIZE) &&
+		iommu_iova_to_phys_device(dev, retained->bounce_dma + PAGE_SIZE) !=
+		UINT64_MAX,
 		"a short unmap retains the request and full bounce allocation");
 	test->fail_unmap_at = 0;
 	test->short_result = 0;
