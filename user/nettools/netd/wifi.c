@@ -228,15 +228,15 @@ static int wifi_method_SetBlocked(int bus,ipcbus_call*call,
 static int wifi_create_objects(netd*n,netd_wifi*w){
 	const struct{const char*name;ipcbus_method_cb callback;
 		uint32_t flags;mode_t mode;int*handle;}methods[]={
-		{"Scan",wifi_method_Scan,0,0500,&w->scan},
-		{"ScanResults",wifi_method_ScanResults,0,0500,&w->scan_results},
-		{"Join",wifi_method_Join,IPCBUS_REG_SECRET,0500,&w->join},
-		{"Connect",wifi_method_Connect,0,0500,&w->connect},
-		{"Disconnect",wifi_method_Disconnect,0,0500,&w->disconnect},
-		{"Forget",wifi_method_Forget,0,0500,&w->forget},
-		{"SetCredential",wifi_method_SetCredential,IPCBUS_REG_SECRET,0500,
+		{"Scan",wifi_method_Scan,0,0555,&w->scan},
+		{"ScanResults",wifi_method_ScanResults,0,0555,&w->scan_results},
+		{"Join",wifi_method_Join,IPCBUS_REG_SECRET,0555,&w->join},
+		{"Connect",wifi_method_Connect,0,0555,&w->connect},
+		{"Disconnect",wifi_method_Disconnect,0,0555,&w->disconnect},
+		{"Forget",wifi_method_Forget,0,0555,&w->forget},
+		{"SetCredential",wifi_method_SetCredential,IPCBUS_REG_SECRET,0555,
 			&w->set_credential},
-		{"SetBlocked",wifi_method_SetBlocked,0,0500,&w->set_blocked},
+		{"SetBlocked",wifi_method_SetBlocked,0,0555,&w->set_blocked},
 	};
 	char path[NETD_PATH_MAX];
 	cJSON*value=NULL;
@@ -828,7 +828,7 @@ int netd_wifi_method(netd*n,netd_wifi*w,const char*name,ipcbus_call*call,
 	ipcbus_result answer={0};
 	int r;
 	if(!w||!w->present)return wifi_error(call,ENOENT,"radio");
-	if(!netd_admin(msg))return wifi_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return wifi_error(call,EACCES,"network administration required");
 	if(!strcmp(name,"ScanResults")){
 		if(ipcbus_call_method(n->bus,w->path,"ScanResults",NULL,&answer)<0)
 			return wifi_error(call,errno,"scan results");

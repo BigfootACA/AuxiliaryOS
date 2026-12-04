@@ -4,6 +4,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/mman.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
@@ -60,7 +61,12 @@ int netd_call_error(ipcbus_call*call,int error,const char*message){
 }
 
 bool netd_admin(const ipcbus_message*msg){
-	return msg&&msg->uid==0;
+	return msg&&ipcbus_peer_capable(msg,CAP_NET_ADMIN);
+}
+
+/* Other users' processes need CAP_SYS_PTRACE on top, as ss -p asks. */
+bool netd_process_viewer(const ipcbus_message*msg){
+	return netd_admin(msg)&&ipcbus_peer_capable(msg,CAP_SYS_PTRACE);
 }
 
 static int create_method(netd*n,const char*path,const char*name,
@@ -216,7 +222,7 @@ int netd_method_snapshot(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	int fd=-1,r;
 	void*map=NULL;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	value=root_snapshot(n);
 	if(!value)return netd_call_error(call,ENOMEM,"snapshot");
 	ipcbus_writer_init(&snapshot,NULL,0);
@@ -437,7 +443,7 @@ static int root_method(netd*n,const char*name,ipcbus_call*call,
 	ipcbus_view request=msg->value;
 	cJSON*value;
 	int r;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!strcmp(name,"Reload")){
 		if((r=netd_config_load(n)))return netd_call_error(call,r,"reload");
 		netd_profiles_reload(n);
@@ -686,7 +692,7 @@ int netd_link_method(netd*netd,netd_link*link,const char*name,
 	if(!link||!link->present)return netd_call_error(call,ENOENT,"link not found");
 	if(!strcmp(name,"Neighbours"))
 		return link_neighbours(netd,call,link,msg->value);
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!strcmp(name,"SetLink"))r=link_set(netd,call,link,msg->value);
 	else if(!strcmp(name,"SetNeighbour"))
 		r=link_neighbour_set(netd,call,link,msg->value,false);
@@ -705,7 +711,7 @@ int netd_connection_method(netd*netd,netd_connection*c,const char*name,
 	cJSON*value;
 	int r;
 	if(!c)return netd_call_error(call,ENOENT,"connection not found");
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!strcmp(name,"Disconnect"))
 		r=netd_stop_connection(netd,c,view_bool(msg->value,
 			"inhibit_autoconnect",true),operation,sizeof(operation));

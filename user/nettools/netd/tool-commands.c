@@ -82,7 +82,7 @@ int netd_method_EditLink(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	char operation[NETD_PATH_MAX];
 	int r;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(net_bus_to_json(msg->value,&request)||!cJSON_IsObject(request))
 		{r=EINVAL;goto done;}
 	if(!net_view_key_allowed(msg->value,keys,ARRAY_SIZE(keys))){
@@ -143,7 +143,7 @@ int netd_method_CreateLink(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	netd_link*link;
 	int r;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	kind=ipcbus_view_string(ipcbus_view_get(msg->value,"kind"),NULL);
 	name=ipcbus_view_string(ipcbus_view_get(msg->value,"name"),NULL);
 	if(!kind||!name||!*name)return netd_call_error(call,EINVAL,"create link");
@@ -169,7 +169,7 @@ int netd_method_DeleteLink(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	netd_connection*c;
 	int r;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!link)return netd_call_error(call,ENOENT,"link not found");
 	if((c=netd_connection_by_link(n,link->id)))
 		(void)netd_stop_connection(n,c,true,NULL,0);
@@ -196,7 +196,7 @@ int netd_method_SetMaster(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	cJSON*args=NULL;
 	int r;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!link||(master_id&&!master))
 		return netd_call_error(call,ENOENT,"link not found");
 	args=cJSON_CreateObject();
@@ -303,13 +303,13 @@ int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
 	if(ipcbus_view_get(msg->value,"processes").at&&
 	   !ipcbus_view_bool(ipcbus_view_get(msg->value,"processes"),&processes))
 		return netd_call_error(call,EINVAL,"sockets");
-	if(processes&&!netd_admin(msg))return netd_call_error(call,EACCES,
-		"process data requires root");
+	if(processes&&!netd_process_viewer(msg))return netd_call_error(call,EACCES,
+		"process data requires CAP_SYS_PTRACE");
 	args=cJSON_CreateObject();
 	if(!args)return netd_call_error(call,ENOMEM,"sockets");
 	cJSON_AddNumberToObject(args,"family",(double)family);
 	cJSON_AddStringToObject(args,"protocol",protocol?: "all");
-	cJSON_AddBoolToObject(args,"processes",processes&&netd_admin(msg));
+	cJSON_AddBoolToObject(args,"processes",processes&&netd_process_viewer(msg));
 	cJSON_AddNumberToObject(args,"uid",(double)msg->uid);
 	r=kernel_call(n,"Sockets",args,&result);
 	cJSON_Delete(args);
@@ -430,7 +430,7 @@ int netd_method_SetRfkill(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	char path[256]={0},type[32]={0},name[64]={0};
 	int r=ENODEV;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||
 	   id>UINT_MAX||!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),
 		&blocked))return netd_call_error(call,EINVAL,"rfkill");

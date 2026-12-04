@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../netd/netd.h"
 #include"tests.h"
+#include<sys/capability.h>
 
 static void init_netd(netd*n){
 	memset(n,0,sizeof(*n));
@@ -157,6 +158,22 @@ static int test_ephemeral_profile(void){
 	return (int)r.failed;
 }
 
+/* Network administration follows CAP_NET_ADMIN as the kernel stamped it, not the uid. */
+static int test_admin_capability(void){
+	struct test_result r={0};
+	ipcbus_message app={.uid=989,.caps=UINT64_C(1)<<CAP_NET_ADMIN};
+	ipcbus_message root={.uid=0,.caps=0};
+	ipcbus_message plain={.uid=989,.caps=0};
+	test_check(&r,netd_admin(&app),"a caller holding CAP_NET_ADMIN administers the network");
+	test_check(&r,!netd_admin(&root)&&!netd_admin(&plain),
+		"a caller without CAP_NET_ADMIN cannot, root included");
+	ipcbus_message tracer={.uid=989,
+		.caps=UINT64_C(1)<<CAP_NET_ADMIN|UINT64_C(1)<<CAP_SYS_PTRACE};
+	test_check(&r,!netd_process_viewer(&app)&&netd_process_viewer(&tracer),
+		"socket owners' processes need CAP_SYS_PTRACE as well");
+	return (int)r.failed;
+}
+
 int test_owner(void){
 	int failed=0;
 	failed+=test_owner_identity();
@@ -164,6 +181,7 @@ int test_owner(void){
 	failed+=test_owner_hangup();
 	failed+=test_autoconnect_hangup();
 	failed+=test_ephemeral_profile();
+	failed+=test_admin_capability();
 	printf("nettools owner test: %s\n",failed?"failed":"passed");
 	return failed;
 }
