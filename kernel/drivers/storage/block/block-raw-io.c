@@ -2,6 +2,7 @@
 
 #include<kernel/storage/block-registry.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
 
 static bool allow_while_mounted;
 
