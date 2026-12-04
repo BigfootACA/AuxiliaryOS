@@ -4782,6 +4782,22 @@ static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_write_map_end(writer);
 }
 
+static bool wm_ambient_snapshot_authorized(
+	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
+	gui_window_manager_window*window
+){
+	gui_window_desktop desktop;
+	if(!state||!message||!window||!state->locked||state->lock_id!=id||
+		message->uid||!message->bus||message->tgid!=state->trust.supervisor_tgid||
+		(state->trust.supervisor_bus&&message->bus!=state->trust.supervisor_bus))return false;
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,window
+	)<0||window->birth!=birth||gui_window_client_desktop_get(
+		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop
+	)<0||window->desktop_id!=desktop.id)return false;
+	return true;
+}
+
 static int32_t wm_on_snapshot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
@@ -4790,14 +4806,22 @@ static int32_t wm_on_snapshot(int bus,ipcbus_call*call,const ipcbus_message*mess
 	uint32_t id,width,height;
 	int64_t birth;
 	int32_t result;
+	bool shell;
 	(void)bus;
 	if(wm_bus_window(message,&id)<0||wm_bus_number(message,"width",UINT32_MAX,&width)<0||
 		wm_bus_number(message,"height",UINT32_MAX,&height)<0)return wm_bus_error(call,errno);
 	if(!ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&birth)||birth<=0)return wm_bus_error(call,EINVAL);
-	if(wm_user_target(state,message,id,true,&window)<0||
-		gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0)return wm_bus_error(call,errno);
-	if(window.desktop_id!=desktop.id||!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
-	if(window.birth!=(uint64_t)birth)return wm_bus_error(call,ESTALE);
+	shell=wm_trust_shell(state,message);
+	if(!shell){
+		if(!wm_ambient_snapshot_authorized(state,message,id,(uint64_t)birth,&window))
+			return wm_bus_error(call,EPERM);
+	}else if(wm_user_target(state,message,id,true,&window)<0||
+		gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0)
+		return wm_bus_error(call,errno);
+	if(window.birth!=(uint64_t)birth||
+		(shell&&window.desktop_id!=desktop.id))
+		return wm_bus_error(call,window.birth!=(uint64_t)birth?ESTALE:EPERM);
+	if(shell&&!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
 	if(wm_snapshot_capture(userdata,id,width,height,&snapshot)<0)return wm_bus_error(call,errno);
 	result=wm_bus_reply_pixels(
 		call,snapshot.fd,snapshot.info.width,snapshot.info.height,snapshot.info.stride,snapshot.info.frame
@@ -4952,7 +4976,7 @@ static int wm_bus_open(wm_state*state){
 		{"ImeStatus",wm_on_ime_status,false,true,0},
 		{"InjectKey",wm_on_inject_key,false,true,2},
 		{"SendKey",wm_on_send_key,false,true,4},
-		{"Snapshot",wm_on_snapshot,false,true,4},
+		{"Snapshot",wm_on_snapshot,false,false,4},
 		{"Screenshot",wm_on_screenshot,false,false,0},
 		{"Icon",wm_on_icon,false,false,2},
 		{"SetRotation",wm_on_set_rotation,false,false,1},
