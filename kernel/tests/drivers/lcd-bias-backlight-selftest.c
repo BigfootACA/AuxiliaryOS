@@ -63,6 +63,8 @@ typedef struct bias_fixture{
 	uint8_t positions[CHIPS];
 	write_entry log[64];
 	unsigned logged;
+	/* an always-on bias stays bound, and with it the bus and pins */
+	bool kept;
 }bias_fixture;
 
 static unsigned passed,failed;
@@ -419,6 +421,32 @@ static void dsi_cases(bias_fixture*f){
 	check(dsi_resolve(f)!=EPROBE_DEFER,"once the bias has probed, the panel goes on");
 }
 
+/*
+ * Removal must keep what a user or an always-on rail still holds: the chip
+ * data those point into would otherwise be freed under them.
+ */
+static void teardown_cases(bias_fixture*f){
+	backlight_device*held=backlight_get_by_node(&f->clients[BACKLIGHT].of_node);
+	check(held&&i2c_unregister_client(&f->clients[BACKLIGHT])==EBUSY&&
+		f->clients[BACKLIGHT].registered&&f->clients[BACKLIGHT].data,
+		"a backlight a user holds is not removed");
+	check(held&&!backlight_put(held)&&!i2c_unregister_client(&f->clients[BACKLIGHT]),
+		"once its user lets go the backlight is removed");
+	check(i2c_unregister_client(&f->clients[BIAS])==EBUSY&&
+		f->clients[BIAS].registered&&f->clients[BIAS].data,
+		"an always-on bias stays bound with its rails");
+}
+
+/* An always-on bias refuses removal by design: keep it and what it sits on. */
+static int unregister_or_keep(bias_fixture*f,i2c_client*client,bool always_on){
+	int r=i2c_unregister_client(client);
+	if(r==EBUSY&&always_on){
+		f->kept=true;
+		return 0;
+	}
+	return r;
+}
+
 static int fixture_cleanup(bias_fixture*f){
 	int r;
 	if(f->probing.registered){
@@ -430,14 +458,15 @@ static int fixture_cleanup(bias_fixture*f){
 		if(r)return r;
 	}
 	if(f->late.registered){
-		r=i2c_unregister_client(&f->late);
+		r=unregister_or_keep(f,&f->late,true);
 		if(r)return r;
 	}
 	for(unsigned i=CHIPS;i;i--){
 		if(!f->clients[i-1].registered)continue;
-		r=i2c_unregister_client(&f->clients[i-1]);
+		r=unregister_or_keep(f,&f->clients[i-1],i-1==BIAS);
 		if(r)return r;
 	}
+	if(f->kept)return 0;
 	if(f->adapter.registered){
 		r=i2c_del_adapter(&f->adapter);
 		if(r)return r;
@@ -467,13 +496,15 @@ static int lcd_bias_backlight_selftest(void){
 		settled_cases(f);
 		waiting_bias_cases(f);
 		dsi_cases(f);
+		teardown_cases(f);
 	}else log_error("LCD bias fixture setup returned %s",strerror(r));
 	cleanup=fixture_cleanup(f);
 	if(cleanup){
 		retained=f;
 		return cleanup;
 	}
-	free(f);
+	if(f->kept)retained=f;
+	else free(f);
 	log_info("LCD bias and backlight self test done: %u passed, %u failed",passed,failed);
 	return r?r:(failed?EIO:0);
 }
