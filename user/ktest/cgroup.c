@@ -26,6 +26,7 @@
 #include<sys/wait.h>
 
 extern void ktest_check(bool ok,const char*what);
+extern int ktest_failed_count(void);
 #define check ktest_check
 
 #define CG "/sys/fs/cgroup"
@@ -34,6 +35,7 @@ extern void ktest_check(bool ok,const char*what);
 #define MEMORY_OOM_VICTIM_PAGES 1024
 #define MEMORY_SCOPE_FAULT_PAGES 16
 #define MEMORY_SWAP_GROUP CG "/ktest-swap"
+#define MEMORY_OWNER_GROUP CG "/ktest-owner"
 #define MLOCK_ONFAULT 1
 
 #define MPOL_BIND 2
@@ -230,6 +232,80 @@ static int memory_file_member(void){
 		"/tmp/ktest-memory-residual");
 }
 
+static int memory_existing_page_member(int ready,int go){
+	unsigned char*map,*keep,*again;
+	char token;
+	int fd;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	fd=memfd_create("ktest-memory-existing",0);
+	if(fd<0||ftruncate(fd,PAGE_SIZE))return 2;
+	map=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(map==MAP_FAILED)return 3;
+	map[0]=0x4d;
+	keep=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(keep==MAP_FAILED){munmap(map,PAGE_SIZE);close(fd);return 4;}
+	keep[0]=0x5e;
+	if(write(ready,"r",1)!=1||read(go,&token,1)!=1)return 5;
+	again=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(again==MAP_FAILED){munmap(keep,PAGE_SIZE);munmap(map,PAGE_SIZE);close(fd);return 6;}
+	again[0]=0x6e;
+	munmap(again,PAGE_SIZE);
+	munmap(keep,PAGE_SIZE);
+	munmap(map,PAGE_SIZE);
+	close(fd);
+	return 0;
+}
+
+static void test_memory_existing_page_at_limit(void){
+	int ready[2],go[2],status=0;
+	char current[64];
+	pid_t child;
+	check(pipe(ready)==0&&pipe(go)==0,
+		"prepare a resident-page limit check");
+	child=fork();
+	if(!child)_exit(memory_existing_page_member(ready[1],go[0]));
+	close(ready[1]);
+	close(go[0]);
+	check(child>0&&read(ready[0],current,1)==1&&
+		read_file(GROUP "/memory.current",current,sizeof(current))>0&&
+		write_file(GROUP "/memory.max",current)==0,
+		"install a hard limit at the resident page charge");
+	check(write(go[1],"x",1)==1&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"existing file pages remain writable at the hard limit");
+	check(write_file(GROUP "/memory.max","max")==0,
+		"restore the limit after the resident-page check");
+	close(ready[0]);
+	close(go[1]);
+}
+
+static void test_memory_owner_release(void){
+	static const char dir[]="/tmp/ktest-memory-owner";
+	static const char path[]="/tmp/ktest-memory-owner/data";
+	char current[64];
+	int status=0;
+	pid_t child;
+	(void)umount2(dir,MNT_DETACH);
+	(void)rmdir(dir);
+	(void)rmdir(MEMORY_OWNER_GROUP);
+	check(mkdir(MEMORY_OWNER_GROUP,0755)==0&&
+		mkdir(dir,0755)==0&&mount("tmpfs",dir,"tmpfs",0,NULL)==0,
+		"prepare an unlinked tmpfs owner lifetime check");
+	child=fork();
+	if(!child)_exit(memory_file_member_at(
+		MEMORY_OWNER_GROUP "/cgroup.procs",path));
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"charge a page before its last tmpfs close");
+	check(umount2(dir,MNT_DETACH)==0&&rmdir(dir)==0,
+		"unmount tmpfs after its last charged handle closes");
+	check(read_file(MEMORY_OWNER_GROUP "/memory.current",current,sizeof(current))>0&&
+		strtoull(current,NULL,10)==0,
+		"last tmpfs close releases its page charge without reclaim");
+	check(rmdir(MEMORY_OWNER_GROUP)==0,
+		"remove the empty owner lifetime cgroup");
+	(void)unlink(path);
+}
+
 static int memory_tmpfs_member(int fd,int ready){
 	static const unsigned char page[64]={
 		[0]=0xb2,[1]=0x48,[2]=0x91,[63]=0x7e
@@ -373,7 +449,7 @@ static int memory_scope_fault(const char*group,int ready,int go,int done){
 	return 0;
 }
 
-static void memory_parent_scope_body(void){
+static int memory_parent_scope_body(void){
 	static const char parent[]="/sys/fs/cgroup/ktest-scope";
 	static const char child_a[]="/sys/fs/cgroup/ktest-scope/a";
 	static const char child_b[]="/sys/fs/cgroup/ktest-scope/b";
@@ -381,6 +457,7 @@ static void memory_parent_scope_body(void){
 	static const char parent_current[]="/sys/fs/cgroup/ktest-scope/memory.current";
 	static const char parent_max[]="/sys/fs/cgroup/ktest-scope/memory.max";
 	int vr[2],fr[2],go[2],done[2],status=0,status_f=0;
+	int before=ktest_failed_count();
 	char limit[64];
 	pid_t victim,fault;
 	(void)rmdir(child_a);
@@ -427,6 +504,7 @@ static void memory_parent_scope_body(void){
 	(void)rmdir(child_a);
 	(void)rmdir(child_b);
 	(void)rmdir(parent);
+	return ktest_failed_count()!=before;
 }
 
 static void test_memory_parent_scope(void){
@@ -434,11 +512,10 @@ static void test_memory_parent_scope(void){
 	pid_t child=fork();
 	bool done;
 	if(!child){
-		memory_parent_scope_body();
-		_exit(0);
+		_exit(memory_parent_scope_body()?1:0);
 	}
 	done=child>0&&wait_child_for(child,&status,60000);
-	check(done&&WIFEXITED(status),
+	check(done&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"parent-scoped OOM test worker exits without a hang");
 	if(!done){
 		(void)kill(child,SIGKILL);
@@ -506,13 +583,12 @@ static void test_memory_swap_kind(void){
 
 static int memory_oom_contender(int ready,int go,int done){
 	void*map;
-	if(write_file(GROUP "/cgroup.procs","0"))return 1;
-	if(write(ready,"c",1)!=1)return 2;
-	if(read(go,&map,1)!=1)return 3;
+	if(write(ready,"c",1)!=1)return 1;
+	if(read(go,&map,1)!=1)return 2;
 	map=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-	if(map==MAP_FAILED)return 4;
+	if(map==MAP_FAILED)return 3;
 	*(volatile unsigned char*)map=0x37;
-	if(write(done,"c",1)!=1)return 5;
+	if(write(done,"c",1)!=1)return 4;
 	return 0;
 }
 
@@ -812,6 +888,7 @@ static void test_memory(void){
 		"a charged child releases its memory on exit");
 	close(ready[0]);
 	close(go[1]);
+	test_memory_existing_page_at_limit();
 	check(pipe(ready)==0&&pipe(go)==0,"synchronize a swap charge owner");
 	child=fork();
 	if(!child)_exit(memory_swap_member(ready[1],go[0]));
@@ -840,6 +917,7 @@ static void test_memory(void){
 	check(memory_file_contents(),
 		"tmpfs file data survives an unmapped page reclaim");
 	test_memory_cached_restore_error();
+	test_memory_owner_release();
 	check(pipe(ready)==0&&pipe(go)==0,
 		"synchronize a shmem cache reclaim");
 	child=fork();

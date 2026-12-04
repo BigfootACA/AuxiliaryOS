@@ -652,6 +652,19 @@ bool mm_user_fault(fault_info*fi){
 		if (fi->kind == FAULT_TRANSLATION && !fi->write && !fi->exec &&
 		    !area_has_permissions(a, VM_READ))
 			goto out;
+		/* A resident shared file page needs no new charge. */
+		if(fi->kind==FAULT_TRANSLATION&&a->backing&&
+			has_bit(a->flags,VM_SHARED)&&!read.prepared){
+			r=populate_shared_file_page_locked(mm,a,fi->addr);
+			if(!r){
+				handled=true;
+				goto out;
+			}
+			if(r!=ENOTSUP&&r!=ENOSYS){
+				handled=r==ENOMEM;
+				goto out;
+			}
+		}
 		if((fi->kind==FAULT_TRANSLATION||
 			(fi->kind==FAULT_PERMISSION&&fi->write&&has_bit(a->flags,VM_COW)))&&
 			!read.prepared&&!prepared){

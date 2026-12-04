@@ -278,6 +278,10 @@ void ktest_skip(const char*what){
 	skipped++;
 	printf("  skip: %s\n",what);
 }
+
+int ktest_failed_count(void){
+	return failed;
+}
 extern void test_ipcbus(void);
 extern void test_links(void);
 extern void test_shell_cmdsubst(void);
