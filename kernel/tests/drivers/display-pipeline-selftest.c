@@ -653,16 +653,21 @@ static int test_rate_review_regressions(bool stop){
 	static const display_crtc_ops crtc_ops={
 		.atomic_wait=rate_fixture_crtc_op,.atomic_flush=rate_fixture_crtc_op,
 	};
-	display_plane plane={.ops=&plane_ops,.max_layers=1};
-	display_crtc crtc={.ops=&crtc_ops};
-	display_connector connector={0};
-	device dev={.id="pipeline-rate-review",.driver=&pipeline_test_display_driver.driver,
-		.data=&output,.status=DEVICE_STARTED};
-	display_record record;
+	static display_plane plane;
+	static display_crtc crtc;
+	static display_connector connector;
+	static device dev;
+	static display_record record;
 	char path[64];
 	int abort,publish,cancel,r,remove;
 
 	memzero(&fake,sizeof(fake));
+	plane=(display_plane){.ops=&plane_ops,.max_layers=1};
+	crtc=(display_crtc){.ops=&crtc_ops};
+	memzero(&connector,sizeof(connector));
+	dev=(device){.id="pipeline-rate-review",.driver=&pipeline_test_display_driver.driver,
+		.data=&output,.status=DEVICE_STARTED};
+	memzero(&record,sizeof(record));
 	completion_init(&fake.wait_started,"rate-review-wait");
 	completion_init(&fake.wait_returned,"rate-review-return");
 	completion_init(&fake.stall_release,"rate-review-stall-release");
