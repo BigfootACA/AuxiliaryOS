@@ -18,6 +18,7 @@ static char path[128];
 static unsigned int passed, failed;
 static struct vmmgr_server manager;
 static unsigned int prepared, released;
+static bool release_saw_guest_exit;
 static bool after_prepare, replied;
 static int response;
 static uint64_t created;
@@ -132,6 +133,7 @@ static int release(void *data, const struct vmmgr_vm *vm)
 	struct vmmgr_server *server = data;
 
 	released++;
+	release_saw_guest_exit = !strcmp(vm->last_exit_kind, "guest-exit");
 	if (fd_release_fault) {
 		release_failures++;
 		return EIO;
@@ -303,7 +305,6 @@ static void pending_exit_after_stop_test(void)
 	struct vmmgr_worker *slot;
 	struct vmmgr_vm *vm;
 	unsigned int released_before;
-	uint64_t revision;
 	char service[128];
 
 	snprintf(service, sizeof(service), "/test/vmmgrd-overlap/%d", getpid());
@@ -315,6 +316,7 @@ static void pending_exit_after_stop_test(void)
 	slot = &manager.workers[0];
 	vm = &manager.manager.vms[0];
 	released_before = released;
+	release_saw_guest_exit = false;
 	*slot = (struct vmmgr_worker){
 		.lease = 91, .instance = 9001, .link = -1,
 		.dead = true, .stopped = true, .guest_exit = true,
@@ -324,21 +326,14 @@ static void pending_exit_after_stop_test(void)
 		.creator = { .process = slot->lease },
 		.state = VMMGR_STOPPED, .prepared = true,
 	};
-	revision = vm->revision;
-
 	/* Stop committed first; the worker's terminal fact is still pending. */
-	vmmgr_runtime_sweep(&manager);
-	check(vm->state == VMMGR_STOPPED &&
-		      !strcmp(vm->last_exit_kind, "guest-exit") &&
-		      !strcmp(vm->last_exit_reason, "guest-shutdown") &&
-		      vm->revision == revision + 1 && !slot->stopped &&
-		      !slot->guest_exit,
-	      "Stop state consumes one pending guest-exit fact");
-
+	check(vmmgr_poll_timeout(&manager) == 0,
+	      "dead owner keeps the manager pollable before terminal cleanup");
 	vmmgr_runtime_sweep(&manager);
 	check(!slot->lease && vm->state == VMMGR_EMPTY &&
-		      released == released_before + 1,
-	      "settled guest-exit releases its lease and group on the next sweep");
+		      released == released_before + 1 && release_saw_guest_exit &&
+		      !slot->stopped && !slot->guest_exit,
+	      "Stop state consumes guest-exit and releases its dead owner lease");
 	check(!vmmgr_server_close(&manager),
 	      "close isolated Stop and guest-exit race fixture");
 }
@@ -383,6 +378,7 @@ static void pending_exit_after_waitpid_test(void)
 	check(info.si_pid == child,
 	      "observe worker exit without consuming the production waitpid");
 	released_before = released;
+	release_saw_guest_exit = false;
 	*slot = (struct vmmgr_worker){
 		.lease = 92, .instance = 9002, .pid = child,
 		.gate = -1, .link = -1, .pidfd = -1,
@@ -394,12 +390,9 @@ static void pending_exit_after_waitpid_test(void)
 		.state = VMMGR_STOPPED, .prepared = true,
 	};
 	vmmgr_runtime_sweep(&manager);
-	check(slot->pid == 0 && vm->state == VMMGR_STOPPED &&
+	check(slot->pid == 0 && !slot->lease && vm->state == VMMGR_EMPTY &&
+		      released == released_before + 1 && release_saw_guest_exit &&
 		      !slot->stopped && !slot->guest_exit,
-	      "waitpid-first sweep consumes the pending guest-exit fact");
-	vmmgr_runtime_sweep(&manager);
-	check(!slot->lease && vm->state == VMMGR_EMPTY &&
-		      released == released_before + 1,
 	      "waitpid-first terminal fact releases its lease and VM");
 	check(!vmmgr_server_close(&manager),
 	      "close real waitpid guest-exit regression fixture");
@@ -437,6 +430,157 @@ static void dead_worker_unknown_stop_test(void)
 	      "dead owner with an unknown stop reason releases a creating VM");
 	check(!vmmgr_server_close(&manager),
 	      "close unknown WorkerStopped cleanup fixture");
+}
+
+static void busy_guest_fact_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	char service[128];
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-busy-fact/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish busy guest-fact cleanup fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	*slot = (struct vmmgr_worker){
+		.lease = 94, .instance = 9004, .link = -1,
+		.stopped = true, .guest_exit = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_RUNNING, .busy = true, .prepared = true,
+	};
+	release_saw_guest_exit = false;
+	/* The owner dies while the VM operation is already busy. */
+	slot->dead = true;
+	vmmgr_runtime_sweep(&manager);
+	check(slot->lease && slot->guest_exit && vm->busy && vm->retired,
+	      "busy VM retains its guest-exit fact until the operation settles");
+	check(vmmgr_poll_timeout(&manager) < 0,
+	      "busy dead lease blocks without spinning");
+	vm->busy = false;
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY &&
+		      release_saw_guest_exit,
+		  "settled busy VM applies its guest-exit fact before revoke");
+	check(!vmmgr_server_close(&manager),
+	      "close busy guest-fact cleanup fixture");
+}
+
+static void quarantined_dead_worker_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	char service[128];
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-quarantine/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish quarantined dead-worker fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	*slot = (struct vmmgr_worker){
+		.lease = 95, .instance = 9005, .link = -1,
+		.stopped = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_RUNNING, .prepared = true,
+	};
+	/* The owner dies while release is parked behind the quarantine. */
+	slot->dead = true;
+	fd_release_fault = true;
+	vmmgr_runtime_sweep(&manager);
+	check(slot->lease && slot->dead &&
+		      vm->state == VMMGR_QUARANTINED,
+	      "failed release parks a dead quarantined lease");
+	check(vmmgr_poll_timeout(&manager) < 0,
+	      "quarantined dead lease blocks without spinning");
+	manager.operations[0].id = 1;
+	manager.operations[0].waiting = (ipcbus_call *)(uintptr_t)1;
+	manager.operations[0].resume_deadline_ns = vmmgr_now_ns() + 50;
+	check(vmmgr_poll_timeout(&manager) >= 0 &&
+		      vmmgr_poll_timeout(&manager) <= 50,
+	      "parked quarantine preserves a waiting Create deadline");
+	manager.operations[0].resume_deadline_ns = vmmgr_now_ns() - 1;
+	check(vmmgr_poll_timeout(&manager) == 0,
+	      "parked quarantine wakes an expired Create deadline");
+	memset(&manager.operations[0], 0, sizeof(manager.operations[0]));
+	fd_release_fault = false;
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY,
+	      "quarantined lease recovers on a later event");
+	check(!vmmgr_server_close(&manager),
+	      "close quarantined dead-worker fixture");
+}
+
+static void owner_death_during_quarantine_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	char service[128];
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-quarantine-park/%d",
+		 getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish owner-death quarantine fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	*slot = (struct vmmgr_worker){
+		.lease = 96, .instance = 9006, .link = -1,
+		.stopped = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_RUNNING, .prepared = true,
+	};
+	fd_release_fault = true;
+	check(vmmgr_revoke(&manager.manager, slot->lease, 0) == EIO &&
+		      slot->lease && !slot->dead &&
+		      vm->state == VMMGR_QUARANTINED,
+	      "failed release parks a live owner's VM");
+	/* The owner dies after the VM is parked in quarantine. */
+	slot->dead = true;
+	manager.operations[0].id = 1;
+	manager.operations[0].waiting = (ipcbus_call *)(uintptr_t)1;
+	manager.operations[0].resume_deadline_ns = vmmgr_now_ns() + 50;
+	check(vmmgr_poll_timeout(&manager) >= 0 &&
+		      vmmgr_poll_timeout(&manager) <= 50,
+	      "owner death during quarantine keeps a waiting Create deadline");
+	manager.operations[0].resume_deadline_ns = vmmgr_now_ns() - 1;
+	check(vmmgr_poll_timeout(&manager) == 0,
+	      "owner death during quarantine wakes an expired Create deadline");
+	memset(&manager.operations[0], 0, sizeof(manager.operations[0]));
+	fd_release_fault = false;
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY,
+	      "owner death during quarantine recovers its parked lease");
+	check(!vmmgr_server_close(&manager),
+	      "close owner-death quarantine fixture");
 }
 
 static void create_tests(int bus)
@@ -1005,6 +1149,9 @@ int main(void)
 	pending_exit_after_stop_test();
 	pending_exit_after_waitpid_test();
 	dead_worker_unknown_stop_test();
+	busy_guest_fact_test();
+	quarantined_dead_worker_test();
+	owner_death_during_quarantine_test();
 out:
 	injected = NONE;
 	ipcbus_destroy(bus);

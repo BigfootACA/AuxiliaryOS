@@ -447,7 +447,7 @@ static void worker_process(struct vmmgr_server *server,
 						error = errno;
 					ipcbus_value_free(args);
 				}
-	#ifdef CONFIG_SELFTEST
+#ifdef CONFIG_SELFTEST
 					if (!error && w->test_guest_exit_notify >= 0) {
 						char marker = 'F', proceed;
 						struct pollfd exit_gate = {
@@ -781,7 +781,7 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 		struct vmmgr_worker *slot = &server->workers[i];
 		int status;
 		bool exited = false;
-		bool defer_revoke = false;
+		bool fact_pending = false;
 
 		if (slot->lease && slot->pid > 0) {
 			pid_t waited;
@@ -808,13 +808,16 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 		}
 		if (slot->stopped) {
 			struct vmmgr *mgr = &server->manager;
-			bool had_guest_fact = slot->guest_exit || slot->guest_oom;
 
 			for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++) {
 				struct vmmgr_vm *vm = &mgr->vms[j];
 
-				if (vm->instance != slot->instance || vm->busy)
+				if (vm->instance != slot->instance)
 					continue;
+				if (vm->busy) {
+					fact_pending = true;
+					continue;
+				}
 				if (slot->guest_oom) {
 					vm->state = VMMGR_FAILED;
 					vm->revision++;
@@ -825,14 +828,11 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 					mgr->hooks.update(mgr->hooks.objects, vm);
 					if (mgr->hooks.event)
 						mgr->hooks.event(mgr->hooks.data, vm, "oom", NULL);
-					defer_revoke = true;
 				} else if (slot->guest_exit &&
 					   (vm->state == VMMGR_RUNNING ||
 					    vm->state == VMMGR_STOPPED ||
 					    vm->state == VMMGR_FAILED)) {
-					/* Stop may have committed before the worker fact arrived.
-					 * Preserve the terminal fact and let the next sweep
-					 * finish lease/group teardown. */
+					/* Stop may have committed before the worker fact arrived. */
 					vm->state = VMMGR_STOPPED;
 					vm->revision++;
 					strcpy(vm->last_exit_kind, "guest-exit");
@@ -842,31 +842,34 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 					mgr->hooks.update(mgr->hooks.objects, vm);
 					if (mgr->hooks.event)
 						mgr->hooks.event(mgr->hooks.data, vm, "guest-exit", NULL);
-					defer_revoke = true;
 				}
 			}
-			/* Preserve a committed terminal event for the next sweep to tear
-			 * down its lease and group. Unknown or in-progress states revoke now.
-			 */
-			if (!had_guest_fact)
-				defer_revoke = false;
 		}
-		slot->guest_exit = false;
-		slot->guest_oom = false;
-		slot->stopped = false;
-		if (slot->lease && (slot->dead || exited) && !defer_revoke) {
+		if (!fact_pending) {
+			slot->guest_exit = false;
+			slot->guest_oom = false;
+			slot->stopped = false;
+		}
+		if (slot->lease && (slot->dead || exited)) {
 			uint64_t lease = slot->lease;
 			bool unprepared = !slot->instance;
+			bool retained = false;
 
 			slot->dead = true;
 			(void)vmmgr_revoke(&server->manager, lease, 0);
-			if (slot->lease == lease && unprepared)
+			pthread_mutex_lock(&server->manager.lock);
+			for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++)
+				if (server->manager.vms[j].state != VMMGR_EMPTY &&
+				    server->manager.vms[j].creator.process == lease)
+					retained = true;
+			pthread_mutex_unlock(&server->manager.lock);
+			if (slot->lease == lease && !retained && unprepared)
 				vmmgr_lease_release(server, lease);
-			else if (slot->lease == lease) {
+			else if (slot->lease == lease && !retained) {
 				ipcbus_unlink_to_death(slot->link);
 				memset(slot, 0, sizeof(*slot));
 			}
-			}
+		}
 	}
 	vmmgr_creates_resume(server);
 }

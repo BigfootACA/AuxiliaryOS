@@ -247,7 +247,28 @@ void vmmgr_operations_prune(struct vmmgr_server *server)
 int vmmgr_poll_timeout(struct vmmgr_server *server)
 {
 	uint64_t next = UINT64_MAX, now = vmmgr_now_ns();
+	bool deferred = false;
 
+	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++) {
+		struct vmmgr_worker *worker = &server->workers[i];
+		bool retained = false;
+
+		if (!worker->lease || !worker->dead)
+			continue;
+		for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++) {
+			struct vmmgr_vm *vm = &server->manager.vms[j];
+
+			if (vm->state == VMMGR_EMPTY ||
+			    vm->creator.process != worker->lease)
+				continue;
+			retained = true;
+			if (!vm->busy && vm->state != VMMGR_QUARANTINED)
+				return 0;
+			deferred = true;
+		}
+		if (!retained)
+			return 0;
+	}
 	for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
 		struct vmmgr_operation *op = &server->operations[i];
 		struct vmmgr_binding *binding = &server->bindings[i];
@@ -261,6 +282,8 @@ int vmmgr_poll_timeout(struct vmmgr_server *server)
 		if (binding->destroyed && binding->expires_ns < next)
 			next = binding->expires_ns;
 	}
+	if (deferred && next == UINT64_MAX)
+		return -1;
 	if (next == UINT64_MAX)
 		return -1;
 	if (next <= now)
