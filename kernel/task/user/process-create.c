@@ -57,7 +57,7 @@ task*user_task_create_image(const char*name,exec_image*image){
 static task*user_task_create_args_common(
 	const char*name,const char*path,char*const argv[],char*const envp[],
 	bool is_init,const char*format,void*context,void(*release_context)(void*),
-	uint32_t file_flags
+	uint32_t file_flags,uint32_t format_flags
 ){
 	task*t;
 	user_start_info*info;
@@ -73,6 +73,7 @@ static task*user_task_create_args_common(
 	info->context=context;
 	info->release_context=release_context;
 	info->file_flags=file_flags;
+	info->format_flags=format_flags;
 	info->environ=task_environment_new(envp);
 	if(!info->environ)goto fail;
 	if(format){
@@ -122,13 +123,13 @@ fail:
 task*user_task_create_args(
 	const char*name,const char*path,char*const argv[],char*const envp[]
 ){
-	return user_task_create_args_common(name,path,argv,envp,false,NULL,NULL,NULL,0);
+	return user_task_create_args_common(name,path,argv,envp,false,NULL,NULL,NULL,0,0);
 }
 
 task*user_task_create_init_args(
 	const char*name,const char*path,char*const argv[],char*const envp[]
 ){
-	return user_task_create_args_common(name,path,argv,envp,true,NULL,NULL,NULL,0);
+	return user_task_create_args_common(name,path,argv,envp,true,NULL,NULL,NULL,0,0);
 }
 
 task*user_task_create_format_args(
@@ -136,17 +137,17 @@ task*user_task_create_format_args(
 	const char*format,void*context,void(*release_context)(void*)
 ){
 	return user_task_create_args_common(
-		name,path,argv,envp,false,format,context,release_context,0
+		name,path,argv,envp,false,format,context,release_context,0,0
 	);
 }
 
 task*user_task_create_format_args_with_flags(
 	const char*name,const char*path,char*const argv[],char*const envp[],
 	const char*format,void*context,void(*release_context)(void*),
-	uint32_t file_flags
+	uint32_t file_flags,uint32_t format_flags
 ){
 	return user_task_create_args_common(
-		name,path,argv,envp,false,format,context,release_context,file_flags
+		name,path,argv,envp,false,format,context,release_context,file_flags,format_flags
 	);
 }
 

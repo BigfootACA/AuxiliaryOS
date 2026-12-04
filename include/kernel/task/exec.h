@@ -97,6 +97,7 @@ struct exec_request{
 	const char*format;
 	void*context;
 	uint32_t file_flags;
+	uint32_t format_flags;
 	/*
 	 * The process shares its state with others that go on as before: its
 	 * set-user-id and set-group-id bits are not honoured, and what the
@@ -145,7 +146,7 @@ extern struct task*user_task_create_format_args(
 extern struct task*user_task_create_format_args_with_flags(
 	const char*name,const char*path,char*const argv[],char*const envp[],
 	const char*format,void*context,void(*release_context)(void*),
-	uint32_t file_flags
+	uint32_t file_flags,uint32_t format_flags
 );
 /* Transfer a prepared image on success; failure leaves the caller's ownership intact. */
 extern struct task*user_task_create_image(const char*name,exec_image*image);

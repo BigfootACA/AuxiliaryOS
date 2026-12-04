@@ -135,14 +135,25 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 	ipcbus_writer w;
 	ipcbus_result result={.timeout_ms=-1};
 	size_t at=0,argc=0;
+	const char*mode=NULL;
 	if(!request||!streams||!request->path[0]||!memchr(request->path,0,sizeof(request->path))||
 		request->arguments_size>sizeof(request->arguments)){errno=EINVAL;return -1;}
+	switch(request->dma_handoff){
+		case AUX_EFI_DMA_HANDOFF_DEFAULT:break;
+		case AUX_EFI_DMA_HANDOFF_IDENTITY:mode="identity";break;
+		case AUX_EFI_DMA_HANDOFF_UNMAP:mode="unmap";break;
+		default:errno=EINVAL;return -1;
+	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	write_integer(&w,"id",request->id);
 	write_integer(&w,"generation",request->generation);
 	ipcbus_write_key(&w,"path");
 	ipcbus_write_string(&w,request->path);
+	if(mode){
+		ipcbus_write_key(&w,"dma_handoff");
+		ipcbus_write_string(&w,mode);
+	}
 	ipcbus_write_key(&w,"stdio");
 	ipcbus_write_array_begin(&w);
 	for(int fd=0;fd<3;fd++){

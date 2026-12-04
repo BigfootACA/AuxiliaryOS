@@ -8,8 +8,6 @@
 
 #define BOOTMGRD_BASIC_DATA_GUID "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 #define BOOTMGRD_DRIVER_STORE "Windows/System32/DriverStore/FileRepository"
-#define BOOTMGRD_DMA_UNMAP "unmap"
-#define BOOTMGRD_DMA_IDENTITY "identity"
 
 static const char*const bootmgrd_dma_packages[]={
 	"qcsmmu",
@@ -67,13 +65,6 @@ int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey){
 	return r;
 }
 
-static const char*bootmgrd_dma_handoff_mode(const bootmgrd_dma_survey*survey){
-	if(!survey->stores)return NULL;
-	if(survey->mapping==survey->stores)return BOOTMGRD_DMA_UNMAP;
-	if(!survey->mapping)return BOOTMGRD_DMA_IDENTITY;
-	return NULL;
-}
-
 static bool bootmgrd_windows_loader(const char*path){
 	static const char suffix[]="/efi/microsoft/boot/bootmgfw.efi";
 	size_t len=path?strlen(path):0;
@@ -88,48 +79,18 @@ static bool bootmgrd_windows_loader(const char*path){
 	return true;
 }
 
-static const char*bootmgrd_dma_current_mode(int bus,const char*path){
-	ipcbus_result result={0};
-	const char*mode,*current=NULL;
-	size_t length;
-	if(ipcbus_read_property(bus,path,"DmaHandoff",&result)<0)return NULL;
-	mode=ipcbus_view_string(result.value,&length);
-	if(mode&&length==sizeof(BOOTMGRD_DMA_UNMAP)-1U&&!memcmp(mode,BOOTMGRD_DMA_UNMAP,length))
-		current=BOOTMGRD_DMA_UNMAP;
-	else if(mode&&length==sizeof(BOOTMGRD_DMA_IDENTITY)-1U&&!memcmp(mode,BOOTMGRD_DMA_IDENTITY,length))
-		current=BOOTMGRD_DMA_IDENTITY;
-	ipcbus_result_release(bus,&result);
-	return current;
-}
-
-bool bootmgrd_dma_set_mode(int bus,const char*path,const char*mode){
-	ipcbus_value*value;
-	int r;
-	if(!(value=ipcbus_value_string(mode)))return false;
-	r=ipcbus_write_property(bus,path,"DmaHandoff",value);
-	if(r<0)aux_log(AUX_LOG_WARN,"bootmgrd","cannot set the DMA handoff to %s: %s",mode,strerror(errno));
-	ipcbus_value_free(value);
-	return r==0;
-}
-
-const char*bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,int bus,const char*path){
+aux_efi_dma_handoff bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,const char*path){
 	bootmgrd_dma_survey survey={0};
-	const char*mode,*previous;
 	int r;
-	if(!bootmgrd_windows_loader(path)||!ops||!ops->dma_survey||!ops->efi)return NULL;
+	if(!bootmgrd_windows_loader(path)||!ops||!ops->dma_survey)return AUX_EFI_DMA_HANDOFF_DEFAULT;
 	if((r=ops->dma_survey(&survey))<0){
 		aux_log(AUX_LOG_WARN,"bootmgrd","cannot survey the Windows installs: %s",strerror(-r));
-		return NULL;
+		return AUX_EFI_DMA_HANDOFF_DEFAULT;
 	}
-	if(!(mode=bootmgrd_dma_handoff_mode(&survey))){
-		aux_log(AUX_LOG_DEBUG,"bootmgrd",
-			"DMA handoff left at the kernel default: %zu Windows install(s), %zu mapping DMA engine streams",
-			survey.stores,survey.mapping);
-		return NULL;
-	}
-	aux_log(AUX_LOG_DEBUG,"bootmgrd","DMA handoff %s: %zu Windows install(s), %zu mapping DMA engine streams",
-		mode,survey.stores,survey.mapping);
-	previous=bootmgrd_dma_current_mode(bus,ops->efi);
-	if(!previous||!strcmp(previous,mode))return NULL;
-	return bootmgrd_dma_set_mode(bus,ops->efi,mode)?previous:NULL;
+	aux_log(AUX_LOG_DEBUG,"bootmgrd","DMA handoff survey: %zu Windows install(s), %zu mapping DMA engine streams",
+		survey.stores,survey.mapping);
+	if(!survey.stores)return AUX_EFI_DMA_HANDOFF_DEFAULT;
+	if(survey.mapping==survey.stores)return AUX_EFI_DMA_HANDOFF_UNMAP;
+	if(!survey.mapping)return AUX_EFI_DMA_HANDOFF_IDENTITY;
+	return AUX_EFI_DMA_HANDOFF_DEFAULT;
 }

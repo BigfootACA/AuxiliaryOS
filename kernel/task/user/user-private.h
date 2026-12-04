@@ -26,6 +26,7 @@ typedef struct user_start_info{
 	void(*release_context)(void*);
 	bool inherit_stdio;
 	uint32_t file_flags;
+	uint32_t format_flags;
 	file*stdio[3];
 	file*cwd;
 	bool prepared;

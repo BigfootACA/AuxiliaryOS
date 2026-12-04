@@ -62,8 +62,15 @@ typedef struct aux_efi_list_request{
 	aux_efi_domain_info domains[AUX_EFI_LIST_MAX];
 }aux_efi_list_request;
 
+typedef enum aux_efi_dma_handoff{
+	AUX_EFI_DMA_HANDOFF_DEFAULT,
+	AUX_EFI_DMA_HANDOFF_IDENTITY,
+	AUX_EFI_DMA_HANDOFF_UNMAP,
+}aux_efi_dma_handoff;
+
 typedef struct aux_efi_run_request{
 	uint32_t arguments_size;
+	aux_efi_dma_handoff dma_handoff;
 	uint64_t id;
 	uint64_t generation;
 	uint64_t status;

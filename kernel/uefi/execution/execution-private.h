@@ -13,6 +13,7 @@
 #include<kernel/core/initdata.h>
 #include"../domain/domain-private.h"
 #include<kernel/task/exec.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/task/pe-load.h>
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
@@ -141,6 +142,7 @@ typedef struct efi_execution{
 	list node;
 	efi_domain*domain;
 	task*owner;
+	device_dma_handoff_mode dma_handoff;
 	efi_image_record*root;
 	efi_image_record*current;
 	uint64_t handle_key;

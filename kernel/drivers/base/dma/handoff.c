@@ -16,6 +16,7 @@
 static mutex handoff_lock = mutex_initiator("dma-handoff");
 static device_dma_handoff *handoffs;
 static bool engine_identity;
+static device_dma_handoff_mode handoff_mode;
 
 REGISTER_CMDLINE(dma_handoff_engine_identity) {
 	.key = "dma_handoff.engine_identity=",
@@ -24,14 +25,22 @@ REGISTER_CMDLINE(dma_handoff_engine_identity) {
 	.val_len = sizeof(engine_identity),
 };
 
-bool device_dma_handoff_engine_identity(void)
+device_dma_handoff_mode device_dma_handoff_get_mode(void)
 {
-	return __atomic_load_n(&engine_identity, __ATOMIC_ACQUIRE);
+	return __atomic_load_n(&handoff_mode, __ATOMIC_ACQUIRE);
 }
 
-void device_dma_handoff_set_engine_identity(bool identity)
+void device_dma_handoff_set_mode(device_dma_handoff_mode mode)
 {
-	__atomic_store_n(&engine_identity, identity, __ATOMIC_RELEASE);
+	__atomic_store_n(&handoff_mode, mode, __ATOMIC_RELEASE);
+}
+
+bool device_dma_handoff_engine_identity(void)
+{
+	device_dma_handoff_mode mode = device_dma_handoff_get_mode();
+
+	return mode == DEVICE_DMA_HANDOFF_IDENTITY ||
+	       (mode == DEVICE_DMA_HANDOFF_DEFAULT && engine_identity);
 }
 
 static int dma_handoff_prepare(device_handoff_participant *participant, void **prepared)

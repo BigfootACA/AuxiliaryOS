@@ -264,6 +264,7 @@ int user_task_entry(void*arg){
 		.path=info->path,.argv=info->argv,.envp=info->envp,
 		.format=info->format,.context=info->context,
 		.file_flags=info->file_flags,
+		.format_flags=info->format_flags,
 	};
 	if(info->prepared){
 		image=info->image;

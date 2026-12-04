@@ -133,6 +133,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
+VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
@@ -1500,6 +1501,12 @@ FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
 queue_case "all-smp1" 1 yes "loglevel=7 $FULL" ext-rofs
+
+if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
+	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
+	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
+		'ARM SMMU handoff self test done: 3 passed, 0 failed' "stream handoff preserves the selected policy"
+fi
 
 for cpus in 1 4;do
 	run_case "dmabuf-smp$cpus" "$cpus" yes \

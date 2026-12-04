@@ -124,6 +124,8 @@ static void commit(kexec_plan*plan,void*context){
 	PANIC_IF(efi_providers_handoff_commit(exit->providers),"EFI handoff failed to commit retained device protocols");
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_COMMIT_PROVIDERS,
 		EFI_SUCCESS,0,exit->key);
+	if(exit->image->dma_handoff!=DEVICE_DMA_HANDOFF_DEFAULT)
+		device_dma_handoff_set_mode(exit->image->dma_handoff);
 	if(device_handoff_stop(exit->devices)){
 		int error;
 		const char*failed=device_handoff_stop_failure(exit->devices,&error);

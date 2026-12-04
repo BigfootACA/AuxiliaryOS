@@ -32,7 +32,15 @@ extern int device_dma_handoff_register_after(device_dma_handoff *handoff, struct
 extern int device_dma_handoff_register_translator(device_dma_handoff *handoff, struct device *dev,
 						  int (*stop)(struct device *dev));
 extern int device_dma_handoff_unregister(device_dma_handoff *handoff);
+
+typedef enum device_dma_handoff_mode {
+	DEVICE_DMA_HANDOFF_DEFAULT,
+	DEVICE_DMA_HANDOFF_IDENTITY,
+	DEVICE_DMA_HANDOFF_UNMAP,
+} device_dma_handoff_mode;
+
+extern device_dma_handoff_mode device_dma_handoff_get_mode(void);
+extern void device_dma_handoff_set_mode(device_dma_handoff_mode mode);
 extern bool device_dma_handoff_engine_identity(void);
-extern void device_dma_handoff_set_engine_identity(bool identity);
 
 #endif

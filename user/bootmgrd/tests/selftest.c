@@ -302,6 +302,12 @@ static void test_kernel_dma_handoff(void){
 	}
 	check(!strcmp(initial,"unmap")||!strcmp(initial,"identity"),"read a valid initial DMA handoff mode");
 	printf("bootmgrd selftest: initial DMA handoff %s\n",initial);
+	aux_efi_run_request request={
+		.id=1,.path="/no-such-dma-handoff-test.efi",
+		.dma_handoff=!strcmp(initial,"identity")?AUX_EFI_DMA_HANDOFF_UNMAP:AUX_EFI_DMA_HANDOFF_IDENTITY,
+	};
+	check(aux_efi_run(client,&request)<0&&errno==ENOENT,"an EFI run accepts the scoped DMA mode");
+	check(read_dma_handoff(path,mode)&&!strcmp(mode,initial),"a failed EFI run keeps the global DMA mode");
 	check(write_dma_handoff(path,"identity")==0&&read_dma_handoff(path,mode)&&!strcmp(mode,"identity"),
 		"root can select identity DMA handoff");
 	check(write_dma_handoff(path,"unmapped")<0&&errno==EINVAL,"reject an unknown DMA handoff mode");
@@ -316,7 +322,6 @@ static void test_kernel_dma_handoff(void){
 	check(restore_root(),"restore root after testing DMA handoff permissions");
 	check(write_dma_handoff(path,"unmap")==0&&read_dma_handoff(path,mode)&&!strcmp(mode,"unmap"),
 		"root can select unmapped DMA handoff");
-	check(write_dma_handoff(path,initial)==0,"restore the initial DMA handoff mode");
 }
 
 /* Calls a method of the daemon and runs both ends until it answers. */
@@ -685,48 +690,29 @@ static bool make_driver_store(const char*root,const char*package){
 	return mkdir(path,0700)==0;
 }
 
-static bool dma_handoff_is(const char*want){
-	char mode[9];
-	return read_dma_handoff(TEST_EFI,mode)&&!strcmp(mode,want);
-}
-
 static void test_windows_dma_handoff(void){
 	static const char windows[]="fat://[block:partlabel:esp]/EFI/Microsoft/Boot/bootmgfw.efi";
 	static const char other[]="fat://[block:partlabel:esp]/EFI/BOOT/BOOTAA64.EFI";
-	bootmgrd_ops ops={.dma_survey=fake_dma_survey,.efi=TEST_EFI};
+	bootmgrd_ops ops={.dma_survey=fake_dma_survey};
 	char first[]="/tmp/bootmgrd-dma-XXXXXX",second[]="/tmp/bootmgrd-dma-XXXXXX";
-	const char*previous;
-	ipcbus_value*value;
-	int property;
 	dma_roots[0]=mkdtemp(first);
 	dma_roots[1]=mkdtemp(second);
 	check(dma_roots[0]&&dma_roots[1],"make two scratch volumes for the DriverStore survey");
 	if(!dma_roots[0]||!dma_roots[1])return;
-	value=ipcbus_value_string("unmap");
-	property=value?ipcbus_create_property(client,TEST_EFI,"DmaHandoff",0,value,NULL,NULL):-1;
-	ipcbus_value_free(value);
-	check(property>=0,"publish a DMA handoff property for the loader policy");
-	if(property<0)return;
-	check(!bootmgrd_windows_dma_handoff(&ops,client,windows)&&dma_handoff_is("unmap"),
-		"no DriverStore leaves the initial DMA mode alone");
+	check(bootmgrd_windows_dma_handoff(&ops,windows)==AUX_EFI_DMA_HANDOFF_DEFAULT,
+		"no DriverStore uses the kernel DMA mode");
 	check(make_driver_store(first,"qcspi8750.inf_arm64_1"),"create a DriverStore without a mapping driver");
 	check(make_driver_store(second,"qcsmmu8750.cat"),"create a DriverStore with a non-INF entry");
-	previous=bootmgrd_windows_dma_handoff(&ops,client,windows);
-	check(previous&&!strcmp(previous,"unmap")&&dma_handoff_is("identity"),
+	check(bootmgrd_windows_dma_handoff(&ops,windows)==AUX_EFI_DMA_HANDOFF_IDENTITY,
 		"Windows installs without a mapping driver select identity DMA handoff");
-	check(previous&&bootmgrd_dma_set_mode(client,TEST_EFI,previous)&&dma_handoff_is("unmap"),
-		"returning from the loader restores the previous DMA mode");
-	check(!bootmgrd_windows_dma_handoff(&ops,client,other)&&dma_handoff_is("unmap"),
-		"a non-Windows loader leaves the initial DMA mode alone");
+	check(bootmgrd_windows_dma_handoff(&ops,other)==AUX_EFI_DMA_HANDOFF_DEFAULT,
+		"a non-Windows loader uses the kernel DMA mode");
 	check(make_driver_store(first,"QCSMMU8750.INF_ARM64_1"),"add an uppercase mapping package");
-	check(write_dma_handoff(TEST_EFI,"identity")==0,"select an identity default for the remaining policy checks");
-	check(!bootmgrd_windows_dma_handoff(&ops,client,windows)&&dma_handoff_is("identity"),
-		"mixed Windows installs leave the initial DMA mode alone");
+	check(bootmgrd_windows_dma_handoff(&ops,windows)==AUX_EFI_DMA_HANDOFF_DEFAULT,
+		"mixed Windows installs use the kernel DMA mode");
 	check(make_driver_store(second,"qcsmmu8750.inf_arm64_2"),"add another mapping package");
-	previous=bootmgrd_windows_dma_handoff(&ops,client,windows);
-	check(previous&&!strcmp(previous,"identity")&&dma_handoff_is("unmap"),
-		"Windows installs with mapping drivers select unmapped DMA handoff");
-	ipcbus_close(property);
+	check(bootmgrd_windows_dma_handoff(&ops,windows)==AUX_EFI_DMA_HANDOFF_UNMAP,
+		"Windows installs with mapping drivers select explicit unmap");
 }
 
 int main(void){

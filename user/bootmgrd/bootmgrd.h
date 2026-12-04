@@ -4,6 +4,7 @@
 #define USER_BOOTMGRD_H
 
 #include"../bootmenu/bootmenu-private.h"
+#include<aux/efi.h>
 #include<ipcbus.h>
 #include<signal.h>
 #include<stdbool.h>
@@ -37,8 +38,7 @@ extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
 extern int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey);
-extern const char*bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,int bus,const char*path);
-extern bool bootmgrd_dma_set_mode(int bus,const char*path,const char*mode);
+extern aux_efi_dma_handoff bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,const char*path);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
 /* Keep only what the boot menu needs from the kernel's variable database. */
 extern int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer);

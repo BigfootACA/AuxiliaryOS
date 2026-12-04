@@ -172,8 +172,21 @@ static bool run_finished(void*priv){
 	return child->state==TASK_ZOMBIE||child->state==TASK_DEAD;
 }
 
+static int parse_dma_handoff(ipcbus_view value,device_dma_handoff_mode*out){
+	size_t length;
+	const char*mode=ipcbus_view_string(value,&length);
+	if(mode&&length==sizeof(EFI_DMA_HANDOFF_IDENTITY)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_IDENTITY,length))
+		*out=DEVICE_DMA_HANDOFF_IDENTITY;
+	else if(mode&&length==sizeof(EFI_DMA_HANDOFF_UNMAP)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_UNMAP,length))
+		*out=DEVICE_DMA_HANDOFF_UNMAP;
+	else return EINVAL;
+	return 0;
+}
+
 static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
+	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
+	device_dma_handoff_mode mode=DEVICE_DMA_HANDOFF_DEFAULT;
 	char*argv[65]={0};
 	char*envp[]={"PATH=/bin:/sbin","TERM=linux",NULL};
 	uint64_t id,generation;
@@ -188,6 +201,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
+	if(dma.at&&(r=parse_dma_handoff(dma,&mode)))return -r;
 	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
 	argv[0]=(char*)path;
 	for(size_t i=0;i<argc;i++){
@@ -202,7 +216,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	efi_domain_query(domain,&info);
 	child=user_task_create_format_args_with_flags(
 		"efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),
-		domain_context_release,file_path_is_url(path)?FILE_URL:0
+		domain_context_release,file_path_is_url(path)?FILE_URL:0,mode
 	);
 	if(!child){r=errno?:ENOMEM;goto done;}
 	ipcbus_view streams=ipcbus_view_get(request,"stdio");
@@ -262,22 +276,17 @@ static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ip
 }
 
 static int set_dma_handoff(ipcbus_kproperty*property,ipcbus_view value,pid_t pid,void*priv){
-	size_t length;
-	const char*mode=ipcbus_view_string(value,&length);
+	device_dma_handoff_mode mode;
+	int r=parse_dma_handoff(value,&mode);
 	(void)property;(void)pid;(void)priv;
-	if(!mode)return -EINVAL;
-	if(length==sizeof(EFI_DMA_HANDOFF_IDENTITY)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_IDENTITY,length))
-		device_dma_handoff_set_engine_identity(true);
-	else if(length==sizeof(EFI_DMA_HANDOFF_UNMAP)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_UNMAP,length))
-		device_dma_handoff_set_engine_identity(false);
-	else return -EINVAL;
+	if(r)return -r;
+	device_dma_handoff_set_mode(mode);
 	return 0;
 }
 
 static int read_dma_handoff(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
-	const char*mode=device_dma_handoff_engine_identity()?EFI_DMA_HANDOFF_IDENTITY:EFI_DMA_HANDOFF_UNMAP;
 	(void)read;(void)priv;
-	return ipcbus_write_string(w,mode);
+	return ipcbus_write_string(w,device_dma_handoff_engine_identity()?EFI_DMA_HANDOFF_IDENTITY:EFI_DMA_HANDOFF_UNMAP);
 }
 
 static int control_prepare(void){

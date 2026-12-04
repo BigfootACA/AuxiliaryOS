@@ -191,7 +191,7 @@ static void execute_url(void){
 	task_put(denied_pin);
 	task*child=user_task_create_format_args_with_flags(
 		"efi-load-source-url",path,argv,NULL,"efi-arm64",
-		efi_domain_ref(domain),context_release,FILE_URL
+		efi_domain_ref(domain),context_release,FILE_URL,0
 	);
 	if(!check(child!=NULL,"prepare an EFI image from a FAT URL"))goto done;
 	task*pin=task_get(child);

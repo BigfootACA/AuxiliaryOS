@@ -7,6 +7,9 @@
 #include"../qcom-tbu.h"
 #include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
+#ifdef CONFIG_FULL_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 static const arm_smmu_profile profile_v1 = {
 	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
@@ -143,6 +146,7 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	arm_smmu_hw*hw;
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
+	if(device_dma_handoff_get_mode()==DEVICE_DMA_HANDOFF_UNMAP)return 0;
 	if(unlikely((r=smmu_lock(hw))!=0))return r;
 	for(attachment=hw->attachments;attachment&&attachment->consumer!=consumer;attachment=attachment->next);
 	if(!attachment){
@@ -742,39 +746,44 @@ static void smmu_disable(arm_smmu_hw*hw){
 	hw->configured=false;
 }
 
-static int smmu_handoff_stop(device *dev)
+static void smmu_handoff_keep_active(arm_smmu_hw *hw)
 {
-	arm_smmu_hw *hw = dev->data;
-
-	/*
-	 * Every producer has stopped before this. A consumer that no longer
-	 * masters, such as a PCI function with bus mastering cleared, gets its
-	 * stream back as before it attached: no mapping, for the next OS to
-	 * make its own. One that may still master, such as QUP, translates
-	 * through host tables the next OS will reuse, so it gets the context a
-	 * handed-over stream gets.
-	 */
 	for (arm_smmu_attachment *attachment = hw->attachments; attachment; attachment = attachment->next) {
 		bool coherent = dma_is_coherent(attachment->consumer);
 		bool stopped = __atomic_load_n(&attachment->consumer->dma_stopped, __ATOMIC_ACQUIRE);
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
+			unsigned int slot = attachment->slots[index];
 			int error;
 
 			if (stopped) {
-				smmu_unmap_stream(hw, attachment->slots[index]);
+				smmu_unmap_stream(hw, slot);
 				continue;
 			}
-			error = smmu_firmware_stream(hw, attachment->slots[index], coherent);
-
+			error = smmu_firmware_stream(hw, slot, coherent);
 			if (error)
 				dev_warn(hw->dev, "%s keeps a plain bypass: %s", attachment->consumer->id,
 					 strerror(error));
 		}
 	}
-	/* A boot stream no driver claimed, such as a scanout, may still master. */
+}
+
+static int smmu_handoff_stop(device *dev)
+{
+	arm_smmu_hw *hw = dev->data;
+	bool next_owns_smmu = device_dma_handoff_get_mode() == DEVICE_DMA_HANDOFF_UNMAP;
+
+	/* Leave bypass contexts for consumers that may still master. */
+	if (!next_owns_smmu)
+		smmu_handoff_keep_active(hw);
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
-		int error = smmu_firmware_stream(hw, index, false);
+		int error;
+
+		if (next_owns_smmu && !hw->streams[index].firmware) {
+			smmu_unmap_stream(hw, index);
+			continue;
+		}
+		error = smmu_firmware_stream(hw, index, false);
 
 		if (error)
 			dev_warn(hw->dev, "stream %#x keeps a plain bypass: %s",
@@ -796,6 +805,94 @@ int smmu_test_probe_config(arm_smmu_hw*hw){
 int smmu_test_handoff_stop(arm_smmu_hw*hw){
 	return smmu_handoff_stop(hw->dev);
 }
+
+static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name)
+{
+	const uint32_t firmware_s2cr = 0;
+	const uint32_t firmware_smr = SMMU_SMR_VALID | 0x21U;
+	arm_smmu_stream streams[] = {
+		{.valid = true, .id = 0x20},
+		{.valid = true, .id = 0x21, .firmware = true, .saved_s2cr = firmware_s2cr},
+		{.valid = true, .id = 0x22},
+	};
+	unsigned slots[] = {0, 1};
+	arm_smmu_attachment attachment = {.slots = slots, .count = ARRAY_SIZE(slots)};
+	bool unmap = mode == DEVICE_DMA_HANDOFF_UNMAP;
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	device *dev = zalloc(sizeof(*dev));
+	int error = ENOMEM;
+
+	if (!hw || !dev)
+		goto out;
+	hw->size = 5U << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	dev->data = hw;
+	attachment.consumer = dev;
+	hw->dev = dev;
+	hw->profile = &profile_v2;
+	hw->configured = true;
+	hw->stream_match = true;
+	hw->streams = streams;
+	hw->attachments = &attachment;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = 3;
+	hw->context_owned[0] = true;
+	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i++)
+		smmu_write_smr(hw, i, streams[i].id, 0, true);
+	/* The firmware stream is still matched, but its context was repointed. */
+	smmu_write(hw, SMMU_GR0_S2CR(1), 2U);
+	device_dma_handoff_set_mode(mode);
+	error = smmu_handoff_stop(dev);
+	if (error)
+		goto out;
+	if (smmu_read(hw, SMMU_GR0_SMR(1)) != firmware_smr ||
+	    smmu_read(hw, SMMU_GR0_S2CR(1)) != firmware_s2cr) {
+		log_error("%s: firmware stream was not restored", name);
+		error = EIO;
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i += 2) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+		uint32_t expected = unmap ? 0 : SMMU_SMR_VALID | streams[i].id;
+		uint32_t type = unmap ? SMMU_S2CR_TYPE_BYPASS : 0;
+		unsigned int context = s2cr & SMMU_S2CR_CBNDX_MASK;
+
+		if (smr != expected || (s2cr & SMMU_S2CR_TYPE_MASK) != type ||
+		    (!unmap && (context >= hw->num_context_banks ||
+		       (smmu_read(hw, smmu_context_base(hw, context) + SMMU_CB_SCTLR) & SMMU_SCTLR_M)))) {
+			log_error("%s: non-firmware stream %#x has SMR %#x S2CR %#x", name, streams[i].id, smr, s2cr);
+			error = EIO;
+		}
+	}
+	if (!error)
+		log_debug("%s: stream handoff checks passed", name);
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(dev);
+	return error;
+}
+
+static int smmu_handoff_selftest(void)
+{
+	device_dma_handoff_mode saved = device_dma_handoff_get_mode();
+	unsigned failed = 0;
+
+	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_DEFAULT, "default") != 0;
+	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_IDENTITY, "identity") != 0;
+	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_UNMAP, "explicit unmap") != 0;
+	device_dma_handoff_set_mode(saved);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 3U - failed, failed);
+	return failed ? EIO : 0;
+}
+
+REGISTER_DRIVER_SELFTEST(arm_smmu_handoff, "arm-smmu-handoff", "ARM SMMU stream handoff modes",
+	smmu_handoff_selftest, SELFTEST_EXPLICIT);
 #endif
 
 static int arm_smmu_probe(device*dev){
