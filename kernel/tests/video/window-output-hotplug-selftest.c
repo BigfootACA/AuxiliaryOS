@@ -257,8 +257,20 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		if(!window_device_registry_is_registered(windowdev))break;
 		task_yield();
 	}
+	selftest_wait_loop("output revoke closes its stale window client"){
+		bool closing;
+		uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		closing=stale->closing;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		if(closing)break;
+		task_yield();
+	}
 	present_result=hotplug_call(stale,window_method_present,false);
 	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
+	check(present_result!=0,"stale Present is rejected after output revoke");
+	check(input_result==ENODEV,"stale input is rejected after output revoke");
+	check(hotplug_event_count(stale)==event_count,
+		"stale input does not publish an event after output revoke");
 	if(!present_result||input_result!=ENODEV||hotplug_event_count(stale)!=event_count){
 		log_error("window-output-hotplug: stale client was not revoked (present=%d input=%d events=%u/%u)",
 			present_result,input_result,hotplug_event_count(stale),event_count);
