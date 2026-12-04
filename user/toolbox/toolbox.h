@@ -110,6 +110,7 @@ int dd_main(int argc,char**argv);
 int dir_main(int argc,char**argv);
 int dirname_main(int argc,char**argv);
 int dmesg_main(int argc,char**argv);
+int dropbox_main(int argc,char**argv);
 int du_main(int argc,char**argv);
 int echo_main(int argc,char**argv);
 int env_main(int argc,char**argv);

@@ -36,6 +36,7 @@ static const applet applets[]={
 	{"dir",dir_main},
 	{"dirname",dirname_main},
 	{"dmesg",dmesg_main},
+	{"dropbox",dropbox_main},
 	{"du",du_main},
 	{"echo",echo_main},
 	{"env",env_main},
@@ -189,7 +190,7 @@ static bool owns_argument_boundary(const char*name){
 		!strcmp(name,"bugreport")||
 		!strcmp(name,"cal")||!strcmp(name,"cksum")||!strcmp(name,"colrm")||
 		!strcmp(name,"column")||!strcmp(name,"cp")||!strcmp(name,"date")||
-		!strcmp(name,"dmesg")||!strcmp(name,"echo")||
+		!strcmp(name,"dmesg")||!strcmp(name,"dropbox")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
 		!strcmp(name,"dd")||!strcmp(name,"dir")||!strcmp(name,"du")||
 		!strcmp(name,"expand")||!strcmp(name,"factor")||!strcmp(name,"fio")||

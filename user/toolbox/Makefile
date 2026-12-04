@@ -19,6 +19,7 @@ target-user-toolbox += $(O)/user/toolbox/seq.c.o
 target-user-toolbox += $(O)/user/toolbox/encoding.c.o
 target-user-toolbox += $(O)/user/toolbox/bugreport.c.o
 target-user-toolbox += $(O)/user/toolbox/bugreport-file.c.o
+target-user-toolbox += $(O)/user/toolbox/dropbox.c.o
 target-user-toolbox += $(O)/user/toolbox/checksum_extra.c.o
 target-user-toolbox += $(O)/user/toolbox/core_more.c.o
 target-user-toolbox += $(O)/user/toolbox/text_more.c.o
