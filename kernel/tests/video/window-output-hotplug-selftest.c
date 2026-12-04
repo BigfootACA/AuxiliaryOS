@@ -259,8 +259,9 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	}
 	present_result=hotplug_call(stale,window_method_present,false);
 	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
-	if(!present_result||hotplug_event_count(stale)!=event_count){
-		log_error("window-output-hotplug: stale client was not revoked");
+	if(!present_result||input_result!=ENODEV||hotplug_event_count(stale)!=event_count){
+		log_error("window-output-hotplug: stale client was not revoked (present=%d input=%d events=%u/%u)",
+			present_result,input_result,hotplug_event_count(stale),event_count);
 		r=EFAULT;
 	} else log_info("window-output-hotplug: stale Present and input rejected (input-status=%d)",
 		input_result);

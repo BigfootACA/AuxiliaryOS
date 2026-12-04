@@ -41,6 +41,7 @@ struct mst_fixture {
 	bool valid_edid;
 	bool unplug_first;
 	bool no_mst_cap;
+	uint8_t guid_seed;
 	uint8_t edid_port;
 	uint8_t powered_port;
 	unsigned int power_ups;
@@ -108,7 +109,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			port[0] = 0x40 | (i + 1);
 			port[1] = fixture->unplug_first && !i ? 0 : 0x60;
 			port[2] = 0x12;
-			port[19] = 0x11;
+			port[19] = 0x11 + i + fixture->guid_seed;
 		}
 		fixture->response_size = 60;
 		break;
@@ -1027,6 +1028,17 @@ static int mst_selftest(void)
 	      fixture->mst.root.ports[1].number == 1 &&
 	      fixture->mst.root.ports[1].available_pbn == 2520,
 	      "discover multiple branch ports through fragmented LINK_ADDRESS replies");
+	check(memcmp(fixture->mst.root.ports[1].guid,
+		      fixture->mst.root.ports[2].guid, sizeof(fixture->mst.root.ports[1].guid)) != 0,
+	      "discover two independent terminal ports with distinct GUIDs");
+	fixture->unplug_first = true;
+	check(!display_dp_mst_discover(&fixture->mst) &&
+		      !display_dp_mst_port_plugged(&fixture->mst, 1),
+	      "retain a boot-disconnected terminal as unavailable");
+	fixture->unplug_first = false;
+	check(!display_dp_mst_discover(&fixture->mst) &&
+		      display_dp_mst_port_plugged(&fixture->mst, 1),
+	      "rediscover a terminal after it is replugged");
 	check(!display_dp_mst_port_power(&fixture->mst, 1, true),
 	      "power the selected downstream PHY through its branch request");
 	check(!display_dp_mst_read_edid(&fixture->mst, 1, 0, edid) && fixture->reads == 1,
@@ -1145,6 +1157,28 @@ static int mst_port_selftest(void)
 		if (error)
 			goto out;
 		dp->aux_registered = false;
+	}
+	{
+		qcom_dp_stream *stream = &dp->streams[0];
+
+		dp->mst_only = true;
+		dp->mst_port_powered = true;
+		dp->mst_port = 1;
+		dp->mst.root.port_count = 3;
+		dp->mst.root.ports[0] = (struct display_dp_mst_port) { .input = true };
+		dp->mst.root.ports[1] = (struct display_dp_mst_port) {
+			.number = 1, .peer_type = 4, .plugged = true,
+		};
+		dp->mst.root.ports[2] = (struct display_dp_mst_port) {
+			.number = 2, .peer_type = 4, .plugged = true,
+		};
+		stream->dev = &fixture->dev;
+		stream->mst_port = 1;
+		stream->requested_port = 0;
+		stream->identity_dirty = false;
+		check(!qcom_dp_mst_probe(dp) && stream->mst_port == 2 &&
+			      stream->identity_dirty,
+		      "reassign a stream to the other terminal after port topology changes");
 	}
 	{
 		char first[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
