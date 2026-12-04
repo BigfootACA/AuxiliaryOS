@@ -630,6 +630,7 @@ static int mdss_failed_takeover_case(bool kept)
 	regulator *supply = NULL;
 	power_domain_handle *gdsc = NULL;
 	bool registered = false;
+	bool supply_enabled = false;
 	int error = EIO, cleanup, node, voltage;
 
 	if (!fixture)
@@ -654,7 +655,9 @@ static int mdss_failed_takeover_case(bool kept)
 	voltage = regulator_get_voltage(supply);
 	if (voltage <= 0 || regulator_set_voltage(supply, voltage, INT_MAX) || regulator_enable(supply))
 		goto out;
+	supply_enabled = true;
 	strlcpy(fixture->gdsc_dev.id, "mdss-test-gdsc", sizeof(fixture->gdsc_dev.id));
+	fixture->gdsc_dev.status = DEVICE_STARTED;
 	fixture->gdsc = (power_domain) {
 		.name = "mdss-test-gdsc", .ops = &gdsc_ops, .private = fixture,
 	};
@@ -685,8 +688,12 @@ static int mdss_failed_takeover_case(bool kept)
 out:
 	if (gdsc)
 		power_domain_put(gdsc);
-	if (supply)
-		regulator_put(supply);
+	if (supply) {
+		if (supply_enabled && regulator_disable(supply))
+			error = EIO;
+		if (regulator_put_checked(supply))
+			error = EIO;
+	}
 	if (registered && power_domain_provider_unregister(&fixture->gdsc_provider))
 		error = EIO;
 	cleanup = fixture_cleanup(fixture);
