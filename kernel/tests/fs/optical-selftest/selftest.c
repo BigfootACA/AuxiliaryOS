@@ -193,7 +193,7 @@ static void iso_rock_type_suite(void){
 	optical_extent extent={0};
 	optical_entry*entry=NULL;
 	optical_format format={.next=iso_next,.load=iso_load};
-	fs_driver driver={.name="iso-rock-type-test",.fs_close=optical_close};
+	static fs_driver driver={.name="iso-rock-type-test",.fs_close=optical_close};
 	filesystem*fs=NULL;
 	file*parent=NULL,*opened=NULL;
 	uint64_t cursor=0;
