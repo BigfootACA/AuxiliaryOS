@@ -568,7 +568,8 @@ static int gpi_handoff_stop(device*dev){
 			r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
 			if(r&&!error)error=r;
 		}
-		gpi_disable_interrupts(instance);
+		/* A GPII no client set up was never touched: its clocks may be off. */
+		if(instance->interrupts_configured)gpi_disable_interrupts(instance);
 	}
 	return error;
 }
@@ -581,7 +582,7 @@ static void gpi_release(gpi_device*gpi){
 	if(gpi->instances)for(unsigned i=0;i<gpi->max_instances;i++){
 		gpi_instance*instance=&gpi->instances[i];
 		if(!instance->enabled)continue;
-		gpi_disable_interrupts(instance);
+		if(instance->interrupts_configured)gpi_disable_interrupts(instance);
 		if(instance->irq_registered){
 			if(instance->irq_line_enabled)irq_disable(instance->irq);
 			instance->irq_line_enabled=false;
@@ -687,15 +688,17 @@ static int gpi_probe(device*dev){
 			core->name=chid?"gpi-rx":"gpi-tx";
 			core->private=channel;
 		}
-		gpi_disable_interrupts(instance);
+		/*
+		 * As Linux, probe touches no GPI register: they need the QUP
+		 * wrapper's clocks, which only a client engine turns on. The line
+		 * is enabled when a client sets up its first channel.
+		 */
 		if((r=of_irq_get(&dev->of,(int)i,&instance->irq,&type))!=0)goto fail;
 		if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_LEVEL_HIGH;
 		if((r=irq_register(instance->irq,gpi_irq,instance,"qcom-gpi-dma"))!=0)
 			goto fail;
 		instance->irq_registered=true;
 		if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(instance->irq,type))!=0&&r!=ENOTSUP)goto fail;
-		irq_enable(instance->irq);
-		instance->irq_line_enabled=true;
 	}
 	gpi->engine=(dma_device){
 		.name=dev->id,

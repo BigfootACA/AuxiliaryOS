@@ -428,23 +428,91 @@ static bool gpi_has_resources(const gpi_instance*instance){
 	return false;
 }
 
+/*
+ * A previous OS (one that started this one by kexec) can leave this GPII
+ * allocated or started. Free it before our first ring, as Linux frees a
+ * channel: stop, reset, deallocate, then the event ring. This runs when a
+ * client sets up its channels and holds the QUP wrapper's resources; a
+ * GPII nobody left behind costs three reads and no write.
+ */
+static int gpi_free_leftover(gpi_instance*instance){
+	bool leftover=false;
+	int r;
+	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+		instance->channel_state[chid]=gpi_channel_hw_state(instance,chid);
+		if(instance->channel_state[chid]!=GPI_STATE_NOT_ALLOCATED)leftover=true;
+	}
+	instance->event_state=gpi_event_hw_state(instance);
+	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)leftover=true;
+	if(!leftover)return 0;
+	dev_dbg(instance->gpi->dev,"GPI%u left allocated: TX %u RX %u EV %u",instance->id,
+		instance->channel_state[GPI_TX_CHANNEL],instance->channel_state[GPI_RX_CHANNEL],
+		instance->event_state);
+	gpi_disable_interrupts(instance);
+	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+		gpi_channel*channel=&instance->channels[chid];
+		if(instance->channel_state[chid]==GPI_STATE_NOT_ALLOCATED)continue;
+		r=0;
+		if(instance->channel_state[chid]==GPI_STATE_STARTED)
+			r=gpi_channel_command(instance,channel,GPI_CH_CMD_STOP,GPI_STATE_STOPPED,false);
+		if(!r)r=gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
+		if(!r)r=gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
+		if(r)goto fail;
+	}
+	r=0;
+	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)
+		r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	if(!r)return 0;
+	fail:
+	dev_warn(instance->gpi->dev,"GPI%u: cannot free the GPII a previous OS left: %s",
+		instance->id,strerror(r));
+	return r;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+int gpi_test_free_leftover(gpi_instance*instance){
+	return gpi_free_leftover(instance);
+}
+#endif
+
+/*
+ * The line is on only while a client holds an event ring, and so the QUP
+ * wrapper's resources: a cause left pending after that would keep entering
+ * a handler that may not read the GPII any more.
+ */
+static void gpi_irq_line(gpi_instance*instance,bool on){
+	if(instance->irq_line_enabled==on)return;
+	if(on)irq_enable(instance->irq);
+	else irq_disable(instance->irq);
+	instance->irq_line_enabled=on;
+}
+
 static int gpi_event_ring_init(gpi_instance*instance){
+	bool freed;
 	int r;
 	if(instance->event_ring.configured)return 0;
+	if((r=gpi_free_leftover(instance))!=0)return r;
+	/*
+	 * Nothing may interrupt before the ring is programmed: mask what a
+	 * previous OS left enabled, allocate by polling the state register,
+	 * drop a stale IEOB, and only then take interrupts.
+	 */
+	gpi_disable_interrupts(instance);
 	if((r=gpi_ring_alloc(instance->gpi,&instance->event_ring,GPI_EVENT_ELEMENTS))!=0)return r;
-	if(!instance->irq_line_enabled){
-		irq_enable(instance->irq);
-		instance->irq_line_enabled=true;
-	}
 	instance->state=GPI_SW_PREPARE;
-	gpi_enable_interrupts(instance);
 	if((r=gpi_event_command(instance,GPI_EV_CMD_ALLOCATE,GPI_STATE_ALLOCATED))!=0)goto fail;
 	gpi_program_event_ring(instance);
+	gpi_write(instance->gpi,GPI_IEOB_IRQ_CLEAR(instance->id),BIT(0));
+	gpi_enable_interrupts(instance);
+	gpi_irq_line(instance,true);
 	return 0;
 	fail:
-	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED&&
-		gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED))return r;
+	freed=instance->event_state==GPI_STATE_NOT_ALLOCATED||
+		!gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	/* Even when the hardware keeps the ring, nothing may interrupt for it. */
 	gpi_disable_interrupts(instance);
+	gpi_irq_line(instance,false);
+	if(!freed)return r;
 	(void)mutex_lock_uninterruptible(&instance->event_lock);
 	gpi_ring_free(instance->gpi,&instance->event_ring);
 	mutex_unlock(&instance->event_lock);
@@ -454,11 +522,14 @@ static int gpi_event_ring_init(gpi_instance*instance){
 }
 
 static int gpi_event_ring_deinit(gpi_instance*instance){
-	int r;
+	int r=0;
 	if(!instance->event_ring.configured)return 0;
-	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED&&
-		(r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED)))return r;
+	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)
+		r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	/* Even when the hardware keeps the ring, nothing may interrupt for it. */
 	gpi_disable_interrupts(instance);
+	gpi_irq_line(instance,false);
+	if(r)return r;
 	gpi_ring_free(instance->gpi,&instance->event_ring);
 	return 0;
 }

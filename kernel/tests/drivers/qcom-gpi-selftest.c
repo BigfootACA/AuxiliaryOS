@@ -143,6 +143,139 @@ static void gpi_probe_mmio_test(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+/*
+ * A GPII as a previous OS left it: commands move the state the way the
+ * hardware does and raise their source, unless the opcode is refused.
+ */
+typedef struct gpi_leftover_model{
+	gpi_instance*instance;
+	uint8_t log[16];
+	unsigned count;
+	int refuse;
+}gpi_leftover_model;
+
+#define GPI_TEST_EVENT 0x80U
+
+static void gpi_test_set_state(const gpi_device*gpi,unsigned config,uint8_t state){
+	uint32_t value=gpi_read(gpi,config)&~(uint32_t)GPI_CH_STATE_MASK;
+	gpi_write(gpi,config,value|(uint32_t)state<<20);
+}
+
+static uint8_t gpi_test_next_state(uint8_t opcode){
+	if(opcode==GPI_CH_CMD_STOP)return GPI_STATE_STOPPED;
+	if(opcode==GPI_CH_CMD_RESET)return GPI_STATE_ALLOCATED;
+	return GPI_STATE_NOT_ALLOCATED;
+}
+
+static void gpi_test_leftover_write(const gpi_device*gpi,unsigned offset,uint32_t value,void*data){
+	gpi_leftover_model*model=data;
+	unsigned id=model->instance->id;
+	uint8_t opcode=(uint8_t)(value>>24);
+	if(offset==GPI_CH_IRQ_CLEAR(id)){
+		gpi_write(gpi,GPI_CH_IRQ_SOURCE(id),gpi_read(gpi,GPI_CH_IRQ_SOURCE(id))&~value);
+		return;
+	}
+	if(offset==GPI_EV_IRQ_CLEAR(id)){
+		gpi_write(gpi,GPI_EV_IRQ_SOURCE(id),gpi_read(gpi,GPI_EV_IRQ_SOURCE(id))&~value);
+		return;
+	}
+	if(offset==GPI_CH_COMMAND(id)){
+		unsigned chid=value&0xffU;
+		if(model->count<ARRAYLEN(model->log))model->log[model->count++]=(uint8_t)(opcode|chid<<4);
+		if((int)opcode==model->refuse)return;
+		gpi_test_set_state(gpi,GPI_CH_CONTEXT(id,chid)+GPI_CONTEXT_CONFIG,gpi_test_next_state(opcode));
+		gpi_write(gpi,GPI_CH_IRQ_SOURCE(id),gpi_read(gpi,GPI_CH_IRQ_SOURCE(id))|BIT(chid));
+		return;
+	}
+	if(offset==GPI_EV_COMMAND(id)){
+		if(model->count<ARRAYLEN(model->log))model->log[model->count++]=(uint8_t)(opcode|GPI_TEST_EVENT);
+		if((int)(opcode|GPI_TEST_EVENT)==model->refuse)return;
+		gpi_test_set_state(gpi,GPI_EV_CONTEXT(id)+GPI_CONTEXT_CONFIG,GPI_STATE_NOT_ALLOCATED);
+		gpi_write(gpi,GPI_EV_IRQ_SOURCE(id),gpi_read(gpi,GPI_EV_IRQ_SOURCE(id))|BIT(0));
+	}
+}
+
+/* Seed the two channels and the event ring, free them, return the result. */
+static int gpi_leftover_case(gpi_instance*instance,gpi_leftover_model*model,
+	uint8_t tx,uint8_t rx,uint8_t event,int refuse){
+	gpi_device*gpi=instance->gpi;
+	memzero(gpi->base,gpi->size);
+	model->count=0;
+	model->refuse=refuse;
+	gpi->test_write=NULL;
+	gpi_test_set_state(gpi,GPI_CH_CONTEXT(instance->id,GPI_TX_CHANNEL)+GPI_CONTEXT_CONFIG,tx);
+	gpi_test_set_state(gpi,GPI_CH_CONTEXT(instance->id,GPI_RX_CHANNEL)+GPI_CONTEXT_CONFIG,rx);
+	gpi_test_set_state(gpi,GPI_EV_CONTEXT(instance->id)+GPI_CONTEXT_CONFIG,event);
+	gpi->test_data=model;
+	gpi->test_write=gpi_test_leftover_write;
+	int r=gpi_test_free_leftover(instance);
+	gpi->test_write=NULL;
+	gpi->test_data=NULL;
+	return r;
+}
+
+static bool gpi_leftover_freed(gpi_instance*instance){
+	return gpi_channel_hw_state(instance,GPI_TX_CHANNEL)==GPI_STATE_NOT_ALLOCATED&&
+		gpi_channel_hw_state(instance,GPI_RX_CHANNEL)==GPI_STATE_NOT_ALLOCATED&&
+		gpi_event_hw_state(instance)==GPI_STATE_NOT_ALLOCATED;
+}
+
+static void gpi_leftover_test(unsigned*passed,unsigned*failed){
+	/* the GPI structures are too large for the stack */
+	struct{device dev;gpi_device gpi;gpi_instance instance;}*fixture=zalloc(sizeof(*fixture));
+	device*dev=fixture?&fixture->dev:NULL;
+	gpi_device*gpi=fixture?&fixture->gpi:NULL;
+	gpi_instance*instance=fixture?&fixture->instance:NULL;
+	gpi_leftover_model model={.instance=instance};
+	#define tx(_chid,_opcode) (uint8_t)((_opcode)|(_chid)<<4)
+	#define check(test,message) do{ \
+		if(test)(*passed)++; \
+		else{(*failed)++;log_error("GPI self test: %s",message);} \
+	}while(0)
+	if(!fixture||!(fixture->gpi.base=zalloc(0x28000U))){
+		check(false,"allocate the leftover fixture");
+		free(fixture);
+		return;
+	}
+	gpi->dev=dev;
+	gpi->size=0x28000U;
+	instance->gpi=gpi;
+	instance->id=1;
+	strlcpy(dev->id,"gpi-leftover",sizeof(dev->id));
+	completion_init(&instance->command_completion,"gpi-leftover-command");
+	spinlock_init(&instance->irq_lock);
+	for(unsigned i=0;i<GPI_CHANNELS_PER_INSTANCE;i++){
+		instance->channels[i].instance=instance;
+		instance->channels[i].chid=i;
+	}
+	check(!gpi_leftover_case(instance,&model,GPI_STATE_NOT_ALLOCATED,GPI_STATE_NOT_ALLOCATED,
+		GPI_STATE_NOT_ALLOCATED,-1)&&model.count==0,
+		"a GPII nobody left behind takes no command");
+	check(!gpi_leftover_case(instance,&model,GPI_STATE_STARTED,GPI_STATE_STOPPED,
+		GPI_STATE_ALLOCATED,-1)&&gpi_leftover_freed(instance)&&model.count==6&&
+		model.log[0]==tx(0,GPI_CH_CMD_STOP)&&model.log[1]==tx(0,GPI_CH_CMD_RESET)&&
+		model.log[2]==tx(0,GPI_CH_CMD_DEALLOCATE)&&model.log[3]==tx(1,GPI_CH_CMD_RESET)&&
+		model.log[4]==tx(1,GPI_CH_CMD_DEALLOCATE)&&
+		model.log[5]==(GPI_EV_CMD_DEALLOCATE|GPI_TEST_EVENT),
+		"stop a started channel, reset and free both, then free the event ring");
+	check(!gpi_leftover_case(instance,&model,GPI_STATE_NOT_ALLOCATED,GPI_STATE_NOT_ALLOCATED,
+		GPI_STATE_ALLOCATED,-1)&&gpi_leftover_freed(instance)&&model.count==1,
+		"an event ring left alone is freed alone");
+	check(gpi_leftover_case(instance,&model,GPI_STATE_ALLOCATED,GPI_STATE_ALLOCATED,
+		GPI_STATE_ALLOCATED,GPI_CH_CMD_RESET)==ETIMEDOUT&&model.count==1&&
+		gpi_event_hw_state(instance)==GPI_STATE_ALLOCATED,
+		"a reset that never completes stops the clean-up before the event ring");
+	check(gpi_leftover_case(instance,&model,GPI_STATE_ALLOCATED,GPI_STATE_ALLOCATED,
+		GPI_STATE_ALLOCATED,GPI_EV_CMD_DEALLOCATE|GPI_TEST_EVENT)==ETIMEDOUT&&model.count==5&&
+		gpi_channel_hw_state(instance,GPI_TX_CHANNEL)==GPI_STATE_NOT_ALLOCATED&&
+		gpi_channel_hw_state(instance,GPI_RX_CHANNEL)==GPI_STATE_NOT_ALLOCATED,
+		"a partial clean-up reports the event ring it could not free");
+	#undef check
+	#undef tx
+	free(gpi->base);
+	free(fixture);
+}
+
 static void gpi_test_callback(void*arg){
 	gpi_callback_test*test=arg;
 	uintn_t flags=gpi_irq_lock(test->instance);
@@ -530,6 +663,7 @@ static int qcom_gpi_selftest(void){
 		free(gpi.base);
 	}
 	gpi_probe_mmio_test(&passed,&failed);
+	gpi_leftover_test(&passed,&failed);
 	r=failed?EIO:0;
 	log_info("=== Qualcomm GPI self test: %u passed, %u failed ===",passed,failed);
 	#undef check

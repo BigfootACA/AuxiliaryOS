@@ -351,6 +351,7 @@ extern void gpi_probe_dump_events(gpi_instance*instance);
 extern unsigned gpi_test_mmio;
 extern int gpi_test_probe(device*dev,const char*compatible);
 extern int gpi_test_remove(device*dev);
+extern int gpi_test_free_leftover(gpi_instance*instance);
 #endif
 
 #endif
