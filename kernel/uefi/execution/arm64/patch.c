@@ -38,6 +38,7 @@ struct efi_arm64_patch_page{
 	mm_pinned_region*original;
 	size_t offset;
 	uint32_t prot;
+	uint32_t firmware_prot;
 	bool active;
 };
 
@@ -96,7 +97,7 @@ static int remap(efi_arm64_cpu_state*state,uint64_t page,mm_pinned_region*region
 static void revert_page(efi_arm64_cpu_state*state,efi_arm64_patch_page*entry){
 	/* Translated views may map the read-only shadow; the store must retry
 	 * against the original, so drop them, as a TLB may at any time. */
-	if(remap(state,entry->physical,entry->original,entry->offset,entry->prot,true))return;
+	if(remap(state,entry->physical,entry->original,entry->offset,entry->firmware_prot,true))return;
 	entry->active=false;
 	mm_pinned_unref(entry->shadow);
 	mm_pinned_unref(entry->original);
@@ -108,9 +109,20 @@ static efi_arm64_patch_page*shadow_page(efi_arm64_cpu_state*state,uint64_t page)
 	if(entry)return entry;
 	if(state->patch_page_count==PATCH_PAGES)return NULL;
 	size_t offset=0;
-	uint32_t prot=0;
-	mm_pinned_region*original=efi_arm64_physical_pin(state,page,&offset,&prot);
+	uint32_t maximum=0;
+	mm_pinned_region*original=efi_arm64_physical_pin(state,page,&offset,&maximum);
 	if(!original)return NULL;
+	mm_struct*mm=state->domain->mm;
+	uint32_t firmware=0;
+	spinlock_lock(&mm->lock);
+	vm_area*area=mm_find_area_locked(mm,page);
+	if(area&&(area->flags&VM_PINNED)&&area->pinned&&area->start<=page&&page<area->end)
+		firmware=area->prot&maximum;
+	spinlock_unlock(&mm->lock);
+	if(!(firmware&VM_READ)){
+		mm_pinned_unref(original);
+		return NULL;
+	}
 	mm_pinned_region*shadow=mm_pinned_alloc(0);
 	if(!shadow){
 		mm_pinned_unref(original);
@@ -120,8 +132,8 @@ static efi_arm64_patch_page*shadow_page(efi_arm64_cpu_state*state,uint64_t page)
 	/* The copy is fetched as code from a new physical page. */
 	cache_inv_ins(mm_pinned_data(shadow),PAGE_SIZE);
 	/* Read-only: a guest store reverts the page instead of diverging from it. */
-	if(remap(state,page,shadow,0,(prot&~VM_WRITE)|VM_READ,false)){
-		(void)remap(state,page,original,offset,prot,false);
+	if(remap(state,page,shadow,0,(firmware&~VM_WRITE)|VM_READ,false)){
+		(void)remap(state,page,original,offset,firmware,false);
 		mm_pinned_unref(shadow);
 		mm_pinned_unref(original);
 		return NULL;
@@ -132,7 +144,8 @@ static efi_arm64_patch_page*shadow_page(efi_arm64_cpu_state*state,uint64_t page)
 		.shadow=shadow,
 		.original=original,
 		.offset=offset,
-		.prot=prot,
+		.prot=maximum,
+		.firmware_prot=firmware,
 		.active=true,
 	};
 	return entry;
