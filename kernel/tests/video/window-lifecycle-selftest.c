@@ -265,6 +265,8 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 	}else if(arguments==5){
 		ipcbus_write_key(&args,"full");ipcbus_write_bool(&args,true);
 		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
+	}else if(arguments==6){
+		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
 	}
 	ipcbus_write_map_end(&args);
 	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
@@ -368,6 +370,60 @@ static void test_first_present_gate(window_lifecycle_fixture*f){
 	window_client_close_held(client);
 }
 
+static void test_partial_present_content_failure(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int r,second;
+	f->windowdev.eink_capable=true;
+	f->windowdev.eink_refresh_hz=1;
+	f->windowdev.eink_update_ms=120;
+	r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,NULL,&client);
+	if(!r)r=call(client,window_method_create,3);
+	if(!r)r=show_activity(client,true);
+	if(!r)r=call(client,window_method_buffer,0);
+	if(r){
+		named_check(false,"partial Present failure fixture creates an activity window");
+		if(client)window_client_close_held(client);
+		f->windowdev.eink_capable=false;
+		return;
+	}
+	/* Let Info succeed, then make the content-pending visibility transition busy. */
+	f->windowdev.compositor->committing=true;
+	r=call(client,window_method_present,6);
+	f->windowdev.compositor->committing=false;
+	second=call(client,window_method_present,6);
+	named_check(r==EBUSY&&!f->windowdev.eink_pending&&second==0,
+		"a failed partial Present releases its provider token before the next request");
+	window_eink_cancel_client(&f->windowdev,client);
+	named_check(!f->windowdev.eink_pending,
+		"partial Present cleanup releases the provider token after content failure");
+	window_client_close_held(client);
+	f->windowdev.eink_capable=false;
+}
+
+static void test_hidden_partial_present_token(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int first,second;
+	f->windowdev.eink_capable=true;
+	f->windowdev.eink_refresh_hz=1;
+	f->windowdev.eink_update_ms=120;
+	first=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,NULL,&client);
+	if(!first)first=call(client,window_method_create,1);
+	if(!first)first=call(client,window_method_buffer,0);
+	if(first){
+		named_check(false,"hidden partial Present fixture creates a window");
+		if(client)window_client_close_held(client);
+		f->windowdev.eink_capable=false;
+		return;
+	}
+	first=call(client,window_method_present,6);
+	second=call(client,window_method_present,6);
+	named_check(first==0&&second!=EBUSY,
+		"a hidden partial Present does not strand the output token");
+	window_eink_cancel_client(&f->windowdev,client);
+	window_client_close_held(client);
+	f->windowdev.eink_capable=false;
+}
+
 /* Invoke an owner-only method with a different sender, without a user bus. */
 static int call_as_nonowner(window_client*client,window_method_fn method,pid_t pid){
 	ipcbus_kcall kernel_call={.who={.pid=pid,.tgid=pid}};
@@ -420,7 +476,7 @@ static void check_eink_capability_snapshot(window_lifecycle_fixture*f){
 	const void*args_data,*reply_data;
 	size_t args_length,reply_length;
 	ipcbus_view value;
-	int64_t waveform_modes;
+	int64_t features,waveform_modes;
 	bool temperature_supported;
 	int r;
 	ipcbus_writer_init(&args,NULL,0);
@@ -436,6 +492,9 @@ static void check_eink_capability_snapshot(window_lifecycle_fixture*f){
 		r=ipcbus_writer_finish(&request.reply,&reply_data,&reply_length);
 	}
 	value=!r?ipcbus_view_root(reply_data,reply_length,NULL):(ipcbus_view){0};
+	check_named(!r&&ipcbus_view_int(ipcbus_view_get(value,"features"),&features)&&
+		(features&WINDOW_FEATURE_EINK)&&!(features&WINDOW_FEATURE_SAFE_AREA),
+		"E-ink capabilities do not alias the safe-area feature bit");
 	check_named(!r&&ipcbus_view_int(ipcbus_view_get(value,"waveformModes"),&waveform_modes)&&
 		waveform_modes==0,"E-ink capabilities advertise no unsupported waveform modes");
 	check_named(!r&&ipcbus_view_bool(ipcbus_view_get(value,"temperatureSupported"),&temperature_supported)&&
@@ -567,6 +626,8 @@ static int window_lifecycle_selftest(void){
 	test_frame_request_before_clock_change(f);
 	#endif
 	test_first_present_gate(f);
+	test_partial_present_content_failure(f);
+	test_hidden_partial_present_token(f);
 	if((r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first)))goto out;
 	window_client*found=window_client_find(&f->windowdev,first->id,1);
 	if(!found){

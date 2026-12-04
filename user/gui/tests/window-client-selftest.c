@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
 #define WINDOW_CLIENT_HIGH_OUTPUT_INDEX 49U
@@ -49,6 +50,12 @@ static void named_check(bool condition,const char*message){
 	if(condition)printf("PASS: %s\n",message);
 }
 #define check_named named_check
+
+static void test_feature_bits(void){
+	check_named((WINDOW_FEATURE_EINK&WINDOW_FEATURE_SAFE_AREA)==0&&
+		WINDOW_FEATURE_EINK==UINT32_C(0x00080000),
+		"E-ink and safe-area capability bits remain independent");
+}
 
 /* An argument of the last call the hook saw. */
 static int64_t arg_int(const char*key){
@@ -1103,6 +1110,76 @@ static void test_output_wide_overlap(gui_window_client*client){
 	test.output.primary_listener=client;
 }
 
+typedef struct window_client_cross_process_result{
+	int result;
+	int error;
+}window_client_cross_process_result;
+
+static void test_cross_process_present(gui_window_client*client){
+	gui_window_create_options options={
+		.id=WINDOW_UAPI_ID_AUTO,.width=4,.height=4,
+		.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
+	};
+	gui_window_client peer;
+	gui_eink_output local_output={0};
+	window_client_cross_process_result report={.result=-1,.error=EIO};
+	int channel[2]={-1,-1};
+	pid_t child;
+	int status;
+	gui_rect damage={0,0,1,1};
+	uint64_t frame=0;
+	test.output.caps.eink=true;
+	test.output.eink.capable=true;
+	check_named(gui_window_client_set_output_eink(client,true)==0&&
+		gui_window_client_damage(client,&damage,801)==0&&sleep(2)==0&&
+		gui_window_client_present(client,false,802,&frame)<0&&errno==EINPROGRESS,
+		"the first process owns a pending shared-output Present");
+	if(!client->eink_output||!client->eink_output->state.pending)return;
+	check_named(pipe(channel)==0,"the cross-process Present fixture creates a result pipe");
+	if(channel[0]<0)return;
+	test.output.fail_method="Present";
+	test.output.fail_errno=EBUSY;
+	test.output.cancel_present_errno=ENOENT;
+	child=fork();
+	if(child==0){
+		int result=-1,error=EIO;
+		gui_window_client_init(&peer);
+		if(gui_window_client_set_ops(&peer,&window_fake_ops,&test.output)==0&&
+			gui_window_client_open(&peer,0)==0){
+			peer.eink_output=&local_output;
+			if(gui_eink_output_init(&local_output,peer.caps.width,peer.caps.height,true)==0&&
+				gui_window_client_create(&peer,&options,NULL)==0&&
+				gui_window_client_map(&peer)==0&&
+				gui_window_client_set_output_eink(&peer,true)==0&&
+				gui_window_client_damage(&peer,&damage,803)==0){
+				errno=0;
+				result=gui_window_client_present(&peer,false,804,NULL);
+				error=errno;
+			}
+		}
+		report=(window_client_cross_process_result){.result=result,.error=error};
+		(void)write(channel[1],&report,sizeof(report));
+		(void)gui_window_client_close(&peer);
+		_exit(result<0&&error==EBUSY?0:1);
+	}
+	close(channel[1]),channel[1]=-1;
+	if(child>0){
+		ssize_t received=read(channel[0],&report,sizeof(report));
+		(void)waitpid(child,&status,0);
+		check_named(received==(ssize_t)sizeof(report)&&WIFEXITED(status)&&!WEXITSTATUS(status)&&
+			report.result<0&&report.error==EBUSY,
+			"a second process defers shared-output EBUSY after foreign CancelPresent returns ENOENT");
+	}else check_named(false,"fork the second shared-output window process");
+	close(channel[0]);
+	test.output.fail_method=NULL;
+	test.output.cancel_present_errno=0;
+	gui_window_client_eink_cancel(client);
+	check_named(!client->eink_output->state.pending,
+		"the original process can cancel its own shared-output Present");
+	check(gui_window_client_set_output_eink(client,false)==0,
+		"cross-process Present fixture retires the output policy");
+}
+
 static void test_destroy_close(gui_window_client*client){
 	unsigned closes=test.output.closes;
 	check(gui_window_client_destroy(client)==0&&!client->created&&!client->mapping&&
@@ -1235,6 +1312,7 @@ int main(int argc,char**argv){
 	static gui_window_client client;
 	gui_window_client_init(&client);
 	test_reset();
+	test_feature_bits();
 	check(gui_window_client_set_ops(&client,&window_fake_ops,&test.output)==0,"window client takes a transport");
 	test_open_create(&client);
 	test_resize(&client);
@@ -1242,6 +1320,7 @@ int main(int argc,char**argv){
 	test_eink_present_lifecycle(&client);
 	test_present_completion_boundary(&client);
 	test_output_wide_overlap(&client);
+	test_cross_process_present(&client);
 	test_external_resize_after_map(&client);
 	test_desktops(&client);
 	test_clipboard(&client);

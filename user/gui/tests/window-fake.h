@@ -85,6 +85,8 @@ struct window_fake{
 	const char*fail_method;
 	int fail_errno;
 	unsigned fail_count;
+	/* A cross-process owner can reject a cleanup for a token it does not own. */
+	int cancel_present_errno;
 	bool fail_map;
 	/* The id a window gets, and the bytes each row of its buffer has past its pixels. */
 	uint32_t create_id;

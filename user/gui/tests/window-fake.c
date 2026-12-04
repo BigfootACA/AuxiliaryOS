@@ -424,6 +424,7 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"CancelPresent")){
+		if(fake->cancel_present_errno){errno=fake->cancel_present_errno;return -1;}
 		fake->pending_frame=0,fake->pending_cookie=0,fake->pending_generation=0;
 		return 0;
 	}
