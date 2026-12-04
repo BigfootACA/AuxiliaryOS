@@ -32,5 +32,7 @@ extern int device_dma_handoff_register_after(device_dma_handoff *handoff, struct
 extern int device_dma_handoff_register_translator(device_dma_handoff *handoff, struct device *dev,
 						  int (*stop)(struct device *dev));
 extern int device_dma_handoff_unregister(device_dma_handoff *handoff);
+extern bool device_dma_handoff_engine_identity(void);
+extern void device_dma_handoff_set_engine_identity(bool identity);
 
 #endif

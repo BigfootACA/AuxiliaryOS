@@ -5,6 +5,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/dma.h>
@@ -14,6 +15,24 @@
 
 static mutex handoff_lock = mutex_initiator("dma-handoff");
 static device_dma_handoff *handoffs;
+static bool engine_identity;
+
+REGISTER_CMDLINE(dma_handoff_engine_identity) {
+	.key = "dma_handoff.engine_identity=",
+	.type = cmd_cb_bool,
+	.target.boolean = &engine_identity,
+	.val_len = sizeof(engine_identity),
+};
+
+bool device_dma_handoff_engine_identity(void)
+{
+	return __atomic_load_n(&engine_identity, __ATOMIC_ACQUIRE);
+}
+
+void device_dma_handoff_set_engine_identity(bool identity)
+{
+	__atomic_store_n(&engine_identity, identity, __ATOMIC_RELEASE);
+}
 
 static int dma_handoff_prepare(device_handoff_participant *participant, void **prepared)
 {
@@ -64,7 +83,8 @@ static int dma_handoff_stop(device_handoff_participant *participant, void *prepa
 	 * IOMMU's stop returns its streams unmapped.
 	 */
 	tree = of_node_get_fdt(&handoff->dev->of);
-	if (tree && fdt_getprop(tree, handoff->dev->of.node, "#dma-cells", NULL))
+	if (!device_dma_handoff_engine_identity() && tree &&
+	    fdt_getprop(tree, handoff->dev->of.node, "#dma-cells", NULL))
 		return 0;
 	/*
 	 * The next owner programs this device with physical addresses: give its

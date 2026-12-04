@@ -266,6 +266,57 @@ static bool restore_root(void){
 	return !seteuid(0)&&!setgid(0)&&!setgroups(0,NULL);
 }
 
+static bool read_dma_handoff(const char*path,char mode[9]){
+	ipcbus_result result={0};
+	const char*text;
+	size_t length;
+	if(ipcbus_read_property(client,path,"DmaHandoff",&result)<0)return false;
+	text=ipcbus_view_string(result.value,&length);
+	bool valid=text&&length<9;
+	if(valid){
+		memcpy(mode,text,length);
+		mode[length]=0;
+	}
+	ipcbus_result_release(client,&result);
+	return valid;
+}
+
+static int write_dma_handoff(const char*path,const char*mode){
+	ipcbus_value*value=mode?ipcbus_value_string(mode):ipcbus_value_int(1);
+	if(!value)return -1;
+	int r=ipcbus_write_property(client,path,"DmaHandoff",value);
+	int saved=errno;
+	ipcbus_value_free(value);
+	errno=saved;
+	return r;
+}
+
+static void test_kernel_dma_handoff(void){
+	const char*path="/kernel/efi";
+	char initial[9],mode[9];
+	if(!read_dma_handoff(path,initial)){
+		check(false,"read the kernel DMA handoff mode");
+		return;
+	}
+	check(!strcmp(initial,"unmap")||!strcmp(initial,"identity"),"read a valid initial DMA handoff mode");
+	printf("bootmgrd selftest: initial DMA handoff %s\n",initial);
+	check(write_dma_handoff(path,"identity")==0&&read_dma_handoff(path,mode)&&!strcmp(mode,"identity"),
+		"root can select identity DMA handoff");
+	check(write_dma_handoff(path,"unmapped")<0&&errno==EINVAL,"reject an unknown DMA handoff mode");
+	check(write_dma_handoff(path,NULL)<0&&errno==EINVAL,"reject a nonstring DMA handoff mode");
+	check(read_dma_handoff(path,mode)&&!strcmp(mode,"identity"),"rejected writes leave the mode intact");
+	bool dropped=drop_to(BOOTMGRD_BOOT_GID,true);
+	check(dropped,"drop to the boot group for the DMA handoff permission test");
+	if(dropped){
+		check(read_dma_handoff(path,mode)&&!strcmp(mode,"identity"),"unprivileged callers can read the DMA mode");
+		check(write_dma_handoff(path,"unmap")<0&&errno==EACCES,"only root can change the DMA mode");
+	}
+	check(restore_root(),"restore root after testing DMA handoff permissions");
+	check(write_dma_handoff(path,"unmap")==0&&read_dma_handoff(path,mode)&&!strcmp(mode,"unmap"),
+		"root can select unmapped DMA handoff");
+	check(write_dma_handoff(path,initial)==0,"restore the initial DMA handoff mode");
+}
+
 /* Calls a method of the daemon and runs both ends until it answers. */
 static call_reply call(const char*method,const char*id){
 	call_reply reply={0};
@@ -620,6 +671,7 @@ int main(void){
 		printf("FAIL: open a bus: %s\n",strerror(errno));
 		return 1;
 	}
+	test_kernel_dma_handoff();
 	efi_changed=ipcbus_create_channel(client,TEST_EFI,"Changed");
 	if(efi_changed<0)printf("FAIL: create the kernel's EFI channel: %s\n",strerror(errno));
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));

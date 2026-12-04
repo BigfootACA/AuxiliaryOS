@@ -5,14 +5,17 @@
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/file-url.h>
 
 #define EFI_BUS_PATH "/kernel/efi"
 #define EFI_CONTROL_PATH_MAX 1024U
 #define EFI_CONTROL_ARGUMENT_BYTES 2048U
+#define EFI_DMA_HANDOFF_UNMAP "unmap"
+#define EFI_DMA_HANDOFF_IDENTITY "identity"
 
-static ipcbus_kproperty*runtimes;
+static ipcbus_kproperty*runtimes,*dma_handoff;
 static ipcbus_kchannel*changed;
 static ipcbus_kmethod*create_method,*destroy_method,*terminate_method,*run_method;
 static mutex control_lock=mutex_initiator("efi-control");
@@ -258,6 +261,25 @@ static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ip
 	return r;
 }
 
+static int set_dma_handoff(ipcbus_kproperty*property,ipcbus_view value,pid_t pid,void*priv){
+	size_t length;
+	const char*mode=ipcbus_view_string(value,&length);
+	(void)property;(void)pid;(void)priv;
+	if(!mode)return -EINVAL;
+	if(length==sizeof(EFI_DMA_HANDOFF_IDENTITY)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_IDENTITY,length))
+		device_dma_handoff_set_engine_identity(true);
+	else if(length==sizeof(EFI_DMA_HANDOFF_UNMAP)-1U&&!memcmp(mode,EFI_DMA_HANDOFF_UNMAP,length))
+		device_dma_handoff_set_engine_identity(false);
+	else return -EINVAL;
+	return 0;
+}
+
+static int read_dma_handoff(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	const char*mode=device_dma_handoff_engine_identity()?EFI_DMA_HANDOFF_IDENTITY:EFI_DMA_HANDOFF_UNMAP;
+	(void)read;(void)priv;
+	return ipcbus_write_string(w,mode);
+}
+
 static int control_prepare(void){
 	int r=0;
 	if(sizeof(uintn_t)!=8)return ENOTSUP;
@@ -271,7 +293,11 @@ static int control_prepare(void){
 	if(!r)r=publish_method("Run",run_image,NULL,&run_method);
 	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"Runtimes",IPCBUS_PROP_READONLY,0400,
 		NULL,read_runtimes,NULL,&runtimes);
+	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"DmaHandoff",IPCBUS_PROP_REVIEW,0644,
+		set_dma_handoff,read_dma_handoff,NULL,&dma_handoff);
 	if(r){
+		ipcbus_kproperty_destroy(dma_handoff);dma_handoff=NULL;
+		ipcbus_kproperty_destroy(runtimes);runtimes=NULL;
 		ipcbus_kmethod_destroy(run_method);run_method=NULL;
 		ipcbus_kmethod_destroy(terminate_method);terminate_method=NULL;
 		ipcbus_kmethod_destroy(destroy_method);destroy_method=NULL;

@@ -2916,6 +2916,14 @@ run_case "bootmgrd-selftest" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test"
 expect_in "bootmgrd-selftest" "$LOGDIR/bootmgrd-selftest.log" \
 	'bootmgrd selftest: all checks passed' "runtime validation and EFI permissions pass"
+expect_in "bootmgrd-selftest" "$LOGDIR/bootmgrd-selftest.log" \
+	'bootmgrd selftest: initial DMA handoff unmap' "DMA engines default to unmapped streams"
+run_case "bootmgrd-dma-identity" 1 yes \
+	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test dma_handoff.engine_identity=1"
+expect_in "bootmgrd-dma-identity" "$LOGDIR/bootmgrd-dma-identity.log" \
+	'bootmgrd selftest: initial DMA handoff identity' "the command line selects identity DMA handoff"
+expect_in "bootmgrd-dma-identity" "$LOGDIR/bootmgrd-dma-identity.log" \
+	'bootmgrd selftest: all checks passed' "DMA handoff validation and permissions pass"
 run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
