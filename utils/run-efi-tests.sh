@@ -558,6 +558,14 @@ run_case(){
 		grep -aE '(display endpoint|display handoff|EFI display|EFI EDID consumer) self test done:' "$log"
 		return
 	fi
+	if [ "$checks" = font_image ];then
+		grep -aEq 'EFI ImageEx self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI Font rendering self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI FontEx self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE '(EFI ImageEx|EFI Font rendering|EFI FontEx) self test done:' "$log"
+		return
+	fi
 	if [ "$checks" = execution ];then
 		grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI boot exit validation and cancellation probe passed' "$log"
@@ -1097,6 +1105,10 @@ fi
 if [ "${EFI_FOUNDATION_ONLY:-0}" = 1 ];then
 	run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
 	grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"
+	exit
+fi
+if [ "${EFI_FONT_IMAGE_ONLY:-0}" = 1 ];then
+	run_case font-image-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-image-ex,efi-font-render,efi-font-ex kernel_only_test" font_image
 	exit
 fi
 if [ "${EFI_USERSPACE_ONLY:-0}" = 1 ];then
