@@ -168,10 +168,12 @@ static void test_device_policy(void)
 	error = load_policy(bus, policy, length);
 	loaded = error == 0;
 	applied = !stat(node, &st) && (st.st_mode & 07777) == 0660;
-	labelled = list_has_label(bus, "Rules", "rules", "/dev/tpm*", "tpm_device_t");
-	labelled = labelled && list_has_label(bus, "Devices", "devices", node, "tpm_device_t");
-	ktest_check(loaded && applied && labelled,
-		    "the compiled device policy is loaded, applied and labelled");
+	ktest_check(loaded, "load the compiled device policy");
+	ktest_check(applied, "the compiled device policy sets the TPM mode");
+	ktest_check(list_has_label(bus, "Rules", "rules", "/dev/tpm*", "tpm_device_t"),
+		    "the compiled policy contains the TPM label");
+	ktest_check(list_has_label(bus, "Devices", "devices", node, "tpm_device_t"),
+		    "the TPM node carries the compiled policy label");
 
 	loaded = load_policy(bus, locked_policy, sizeof(locked_policy) - 1) == 0;
 	applied = !stat(node, &st) && (st.st_mode & 07777) == 0600;
