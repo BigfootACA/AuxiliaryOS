@@ -24,6 +24,10 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out){
 	/* Reclaim can recurse into the filesystem under invalidate_lock. */
 	folio*f=alloc_pages_flags(0,0);
 	if(!f)return ENOMEM;
+#ifdef CONFIG_FULL_SELFTEST
+	if(m->test_folio_fill)memset(page_to_virt(f),m->test_folio_fill,PAGE_SIZE);
+#endif
+	memzero(page_to_virt(f),PAGE_SIZE);
 	f->flags|=PAGE_FLAG_FILECACHE;
 	f->mapping=m;
 	f->index=index;

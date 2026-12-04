@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "filemap-test"
 #include<kernel/mm/filemap.h>
+#include"../../mm/filemap-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
@@ -28,6 +29,32 @@ static int fill(struct address_space*m,folio*f){
 }
 
 static const struct address_space_operations ops={.read_folio=fill};
+
+static void published_folio_is_zeroed(struct backing*b){
+	struct address_space*m=&b->mapping;
+	folio*added=NULL,*pin=NULL;
+	uint8_t*data;
+	int r;
+	filemap_init(m,&ops,PAGE_SIZE);
+	m->test_folio_fill=0xa5;
+	r=filemap_add_folio(m,0,&added);
+	expect(b,!r&&added,"publish a new file folio for a cache-only lookup");
+	if(r)goto out;
+	data=page_to_virt(added);
+	expect(b,!folio_test_uptodate(added),"a new folio starts without valid file data");
+	r=filemap_get_folio(m,0,&pin);
+	expect(b,!r&&pin&&data==(uint8_t*)page_to_virt(pin)&&
+		!memchr(data,0xa5,PAGE_SIZE),
+		"a pinned cache lookup never exposes recycled folio contents");
+out:
+	m->test_folio_fill=0;
+	if(pin)folio_put(pin);
+	if(added){
+		folio_unlock(added);
+		folio_put(added);
+	}
+	filemap_destroy(m);
+}
 
 static int read_at(struct address_space*m,struct file_ra_state*ra,uint64_t pos,uint8_t*data,size_t count,size_t*done){
 	struct kvec v={data,count};
@@ -137,6 +164,8 @@ static int shrink_pinned(struct backing*b,folio*pin){
 static int cache_test(void){
 	struct backing b={.bad=UINT64_MAX};
 	struct address_space*m=&b.mapping;
+	filemap_init(m,&ops,4*PAGE_SIZE);
+	published_folio_is_zeroed(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	failed_readahead(&b);
 	b.reads=0;

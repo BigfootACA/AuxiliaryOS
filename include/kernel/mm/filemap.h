@@ -30,6 +30,7 @@ struct address_space{
 	size_t nrpages;
 #ifdef CONFIG_FULL_SELFTEST
 	bool test_fail_folio;
+	uint8_t test_folio_fill;
 #endif
 };
 
