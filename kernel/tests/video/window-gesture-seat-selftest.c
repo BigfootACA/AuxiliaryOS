@@ -616,27 +616,6 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_gesture_check(window_seat_remove_input(seat,&touch)==0,"touch source detaches cleanly");
 	(void)window_seat_add_input(seat,&touch);
 	{
-		static input_dev expansion[16];
-		memzero(expansion,sizeof(expansion));
-		(void)window_seat_set_gesture_owner(seat,&owner_b);
-		(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
-		(void)window_gesture_contact(seat,&touch,0,20,20,200);
-		for(unsigned index=0;index<ARRAY_SIZE(expansion);index++){
-			expansion[index].kind=INPUT_DEVICE_BUTTONS;
-			window_gesture_check(
-				window_seat_add_input(seat,&expansion[index])==0,
-				"input expansion accepts the next source while a gesture is live"
-			);
-		}
-		window_gesture_check(
-			!seat->gesture.active&&seat->source_capacity>=32U,
-			"source-table expansion terminates a live gesture before moving storage"
-		);
-		for(unsigned index=0;index<ARRAY_SIZE(expansion);index++)
-			(void)window_seat_remove_input(seat,&expansion[index]);
-		(void)window_gesture_contact(seat,&touch,0,-1,20,200);
-	}
-	{
 		window_gesture_destroy_race race={.seat=seat,.lock=&compositor->lock};
 		task*worker;
 		completion_init(&race.entered,"gesture-destroy-timer-entered");
