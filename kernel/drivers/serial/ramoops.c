@@ -254,11 +254,13 @@ int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
 	node=dev->of.node;
 	if(of_is_compatible(&dev->of,"qcom,ramoops")){
 		if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&region)))return r;
-		of_reserved_memory_claim(&region.node);
+		if((r=of_reserved_memory_claim(&region.node)))return r;
 		tree=of_node_get_fdt(&region.node);
 		node=region.node.node;
 	}
 	if(tree&&fdt_parent_offset(tree,node)==fdt_path_offset(tree,"/reserved-memory")){
+		/* a ramoops node in /reserved-memory is its own pool */
+		if(node==dev->of.node&&(r=of_reserved_memory_claim(&dev->of)))return r;
 		if(!fdt_get_reserved_reg(tree,node,0,physical,total)){
 			if(fdt_get_reserved_alloc(tree,node,0,NULL,NULL,NULL,NULL))return EPROBE_DEFER;
 			return ENODEV;

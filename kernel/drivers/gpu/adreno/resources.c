@@ -97,7 +97,7 @@ int adreno_zap_resources(adreno_platform*gpu){
 		gpu->zap_name=strdup(gpu->config.info->firmware[ADRENO_FW_ZAP]);
 	if(!gpu->zap_name)return 0;
 	if((error=of_parse_phandle_with_fixed_args(&node,"memory-region",0,0,&args))!=0)return error;
-	of_reserved_memory_claim(&args.node);
+	if((error=of_reserved_memory_claim(&args.node))!=0)return error;
 	if(!of_get_reg(&args.node,0,&physical,&size)||!size||size>SIZE_MAX||physical>UINTN_MAX)return ERANGE;
 	gpu->zap_memory=vmap_phys((uintn_t)physical,(size_t)size,MEM_RESERVED,(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
 	if(!gpu->zap_memory)return errno?:ENOMEM;

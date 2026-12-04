@@ -21,3 +21,9 @@ fdtput "$tree" /reserved-memory/dynamic no-map
 fdtput -p -c "$tree" /reserved-memory/anywhere
 fdtput -t x "$tree" /reserved-memory/anywhere size 0 2000
 fdtput "$tree" /reserved-memory/anywhere no-map
+fdtput -p -c "$tree" /reserved-memory/reusable@70010000
+fdtput -t x "$tree" /reserved-memory/reusable@70010000 reg 0 70010000 0 2000
+fdtput "$tree" /reserved-memory/reusable@70010000 reusable
+fdtput -p -c "$tree" /reserved-memory/claimed@70020000
+fdtput -t x "$tree" /reserved-memory/claimed@70020000 reg 0 70020000 0 2000
+fdtput "$tree" /reserved-memory/claimed@70020000 reusable

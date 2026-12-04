@@ -122,7 +122,7 @@ int smem_resolve_region(
 	uint64_t physical,length;
 	int r;
 	if((r=of_parse_phandle_with_fixed_args(&smem->dev->of,property,0,0,&args))!=0)return r;
-	of_reserved_memory_claim(&args.node);
+	if((r=of_reserved_memory_claim(&args.node)))return r;
 	if(!of_get_reg(&args.node,0,&physical,&length))return EINVAL;
 	return smem_map_physical(region,physical,length);
 }

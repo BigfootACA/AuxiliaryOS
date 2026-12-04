@@ -526,7 +526,9 @@ static int fastrpc_config_region_parse(const of_node *node,
 	    of_parse_phandle_with_fixed_args(
 		(of_node *)node, "memory-region", 0, 0, &args))
 		return EINVAL;
-	of_reserved_memory_claim(&args.node);
+	r = of_reserved_memory_claim(&args.node);
+	if (r)
+		return r;
 	r = fastrpc_region_parse(&args.node, config);
 	if (r)
 		return r;

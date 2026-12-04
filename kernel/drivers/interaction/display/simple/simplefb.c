@@ -228,7 +228,7 @@ static int simplefb_get_memory(device*dev,simplefb_device*fb){
 	uint64_t physical,length;
 	int r;
 	if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&args))==0){
-		of_reserved_memory_claim(&args.node);
+		if((r=of_reserved_memory_claim(&args.node)))return r;
 		if(unlikely(of_address_to_resource(&args.node,0,&physical,&length)!=0||!length))return EINVAL;
 		if(unlikely(of_get_reg(&args.node,1,NULL,NULL)))return EINVAL;
 		if(!(fb->memory=simplefb_find_memory(dev,physical,length)))return errno?:ENOMEM;

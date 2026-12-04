@@ -36,6 +36,11 @@ static void early_mapping(cmdline_argument*argument){
 	(void)argument;
 	int parent,node;
 	memory_map item;
+	if(early_enabled&&fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL)){
+		/* a driver that claims its pool before the reclaim */
+		of_node pool={.fdt=&fdt_address,.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000")};
+		(void)of_reserved_memory_claim(&pool);
+	}
 	if(!early_enabled||mm_phy_is_initialized()||
 	   !fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return;
@@ -261,6 +266,8 @@ static void boot_reservations(void){
 	if(parent<0){check(false,"find boot reservation fixture");return;}
 	fdt_for_each_subnode(node,fdt_address,parent){
 		memory_map expected,actual;
+		/* reusable pools may be given back already: reusable_claims() checks them */
+		if(fdt_getprop(fdt_address,node,"reusable",NULL))continue;
 		if(!mm_fdt_reserved_map(fdt_address,node,0,&expected)){
 			check(false,"resolve boot reservation fixture placement");
 			continue;
@@ -329,6 +336,33 @@ static void reusable_release(void){
 	      "a released piece is not released twice");
 	check(mm_hotplug_add_parts(&part,1,NULL)==0,
 	      "an online piece is not onlined twice");
+}
+
+/*
+ * The reclaim keeps a pool claimed before it and gives back one nobody
+ * claims; a claim coming after that (a module loaded late) is refused.
+ */
+static void reusable_claims(void){
+	of_node unused={.fdt=&fdt_address};
+	of_node claimed={.fdt=&fdt_address};
+	of_node fixed={.fdt=&fdt_address};
+	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+	unused.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable@70010000");
+	claimed.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000");
+	fixed.node=fdt_path_offset(fdt_address,"/reserved-memory/mapped@70004000");
+	check(unused.node>=0&&claimed.node>=0&&fixed.node>=0,"find the reusable pool fixtures");
+	if(unused.node<0||claimed.node<0||fixed.node<0)return;
+	of_reserved_memory_reclaim();
+	check(!mm_physical_managed(0x70020000,0x2000)&&of_reserved_memory_held_pages()>=2,
+	      "a pool claimed before the reclaim stays reserved and counts as held");
+	check(mm_physical_managed(0x70010000,0x2000),
+	      "a pool nobody claims goes to the allocator");
+	check(of_reserved_memory_claim(&unused)==EBUSY,
+	      "a claim after the pool was given back is refused");
+	check(of_reserved_memory_claim(&claimed)==0,
+	      "a kept pool can be claimed again");
+	check(of_reserved_memory_claim(&fixed)==0,
+	      "a pool that is not reusable is never refused");
 }
 
 static int reserved_selftest(void){
@@ -400,6 +434,7 @@ static int reserved_selftest(void){
 	if(!r)r=reservation_mapping();
 	if(!r)linear_mapping();
 	if(!r)boot_reservations();
+	if(!r)reusable_claims();
 	if(!r)reusable_release();
 	if(!r&&failed)r=EIO;
 out:

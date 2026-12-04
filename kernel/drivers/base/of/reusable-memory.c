@@ -84,27 +84,69 @@ static int claims[CLAIMS_MAX];
 static unsigned claim_count;
 static spinlock claim_lock=spinlock_initiator;
 
-void of_reserved_memory_claim(of_node*pool){
+/*
+ * Pools given to the allocator: their RAM is no longer the pool's, so a
+ * driver claiming one later (a module loaded after the reclaim) is refused.
+ * Past the table every reusable pool not claimed counts as given.
+ */
+static int released[CLAIMS_MAX];
+static unsigned released_count;
+static bool released_overflow;
+
+static bool pool_claimed_locked(int pool){
+	for(unsigned i=0;i<claim_count;i++)
+		if(claims[i]==pool)return true;
+	/* a full table can no longer tell: keep every pool */
+	return claim_count>=CLAIMS_MAX;
+}
+
+static bool pool_released_locked(fdt tree,int pool){
+	for(unsigned i=0;i<released_count;i++)
+		if(released[i]==pool)return true;
+	return released_overflow&&fdt_getprop(tree,pool,"reusable",NULL)&&
+		!fdt_getprop(tree,pool,"no-map",NULL);
+}
+
+int of_reserved_memory_claim(of_node*pool){
 	fdt tree=pool?of_node_get_fdt(pool):NULL;
-	if(!tree||tree!=fdt_address||pool->node<0)return;
+	bool known;
+	int r=0;
+	/* only the boot tree's pools are ever given away */
+	if(!tree||tree!=fdt_address||pool->node<0)return 0;
 	spinlock_lock(&claim_lock);
-	bool known=false;
+	known=false;
 	for(unsigned i=0;i<claim_count;i++)
 		if(claims[i]==pool->node)known=true;
-	if(!known&&claim_count<CLAIMS_MAX)claims[claim_count++]=pool->node;
+	if(!known&&pool_released_locked(tree,pool->node))r=EBUSY;
+	else if(!known&&claim_count<CLAIMS_MAX)claims[claim_count++]=pool->node;
 	else if(!known)log_warn("too many reserved-memory claims, %s kept anyway",fdt_get_name(tree,pool->node,NULL));
 	spinlock_unlock(&claim_lock);
+	if(r)log_warn("reserved-memory %s went to the allocator before its driver came",fdt_get_name(tree,pool->node,NULL));
+	return r;
 }
 
 static bool pool_claimed(int pool){
-	bool claimed=false;
+	bool claimed;
 	spinlock_lock(&claim_lock);
-	for(unsigned i=0;i<claim_count;i++)
-		if(claims[i]==pool)claimed=true;
-	/* a full table can no longer tell: keep every pool */
-	if(claim_count>=CLAIMS_MAX)claimed=true;
+	claimed=pool_claimed_locked(pool);
 	spinlock_unlock(&claim_lock);
 	return claimed;
+}
+
+/*
+ * Decide to give a pool back under the claim lock, so a claim lands either
+ * before (the pool is kept) or after (the claim is refused).
+ */
+static bool pool_give_back(int pool){
+	bool give=false;
+	spinlock_lock(&claim_lock);
+	if(!pool_claimed_locked(pool)){
+		give=true;
+		if(released_count<CLAIMS_MAX)released[released_count++]=pool;
+		else released_overflow=true;
+	}
+	spinlock_unlock(&claim_lock);
+	return give;
 }
 
 /*
@@ -238,7 +280,7 @@ static void reclaim_reusable_pools(void){
 		size_t first=pieces.count;
 		if(!fdt_getprop(tree,pool,"reusable",NULL)||fdt_getprop(tree,pool,"no-map",NULL))continue;
 		phandle=fdt_get_phandle(tree,pool);
-		if(pool_in_use(tree,pool,phandle)){
+		if(pool_in_use(tree,pool,phandle)||!pool_give_back(pool)){
 			reusable_set kept={0};
 			/* RAM a driver holds: in MemTotal and used, as Linux counts a CMA pool */
 			for(int i=0;mm_fdt_reserved_map(tree,pool,i,&item);i++)

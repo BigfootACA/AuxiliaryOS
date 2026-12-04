@@ -93,9 +93,10 @@ extern bool of_is_enabled(of_node*node);
 /*
  * A driver that uses a /reserved-memory pool through memory-region says so:
  * a reusable pool nobody claims goes to the allocator after the first
- * probe round.
+ * probe round. EBUSY: the pool went to the allocator already, its RAM
+ * must not be used.
  */
-extern void of_reserved_memory_claim(of_node*pool);
+extern int of_reserved_memory_claim(of_node*pool);
 /* Pages of RAM inside reusable pools drivers keep: counted in total memory, as used. */
 extern size_t of_reserved_memory_held_pages(void);
 /*
