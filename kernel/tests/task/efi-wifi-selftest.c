@@ -5,6 +5,7 @@
 #include"../../uefi/domain/event-private.h"
 #include"../../uefi/protocols/protocol-private.h"
 #include"../../uefi/providers/discovery.h"
+#include"../../uefi/providers/provider-private.h"
 #include"../../uefi/providers/wifi/wifi-private.h"
 #include"../network/wireless-peer.h"
 #include<kernel/tests/selftest.h>
@@ -51,7 +52,10 @@ static efi_domain**pause_discovery(size_t*count){
 		if(!next||got<ARRAY_SIZE(page))break;
 		cursor=next;
 	}
-	for(size_t i=0;i<used;i++)efi_provider_discovery_stop(domains[i]);
+	for(size_t i=0;i<used;i++){
+		efi_provider_discovery_stop(domains[i]);
+		efi_providers_clear(domains[i]);
+	}
 	*count=used;
 	return domains;
 }
