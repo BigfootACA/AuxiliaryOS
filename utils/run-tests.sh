@@ -4359,7 +4359,7 @@ expect_in "bootmgrd-no-runtime" "$LOGDIR/bootmgrd-no-runtime.log" \
 	'firmware variables: unsupported runtime passed' "absent runtime returns unsupported to the service"
 
 run_case "tombstone" 1 yes \
-	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_reentry_test tombstone_test_limit=16"
+	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_test_allow_tmpfs tombstone_reentry_test tombstone_test_limit=16 tombstone_test_rate_limit=32"
 expect_in "tombstone" "$LOGDIR/tombstone.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"a fatal user fault leaves an owner-readable tombstone"
