@@ -576,6 +576,9 @@ static ipcbus_value*ambient_ipc_state_value(const gui_watch_ambient_state*state)
 	ipcbus_value_set(value,"screenOff",ipcbus_value_bool(state->screen_off));
 	ipcbus_value_set(value,"x",ipcbus_value_int(state->x));
 	ipcbus_value_set(value,"y",ipcbus_value_int(state->y));
+	ipcbus_value_set(value,"sceneWidth",ipcbus_value_int(state->policy.scene_width));
+	ipcbus_value_set(value,"sceneHeight",ipcbus_value_int(state->policy.scene_height));
+	ipcbus_value_set(value,"safeInset",ipcbus_value_int(state->policy.safe_inset_px));
 	ipcbus_value_set(value,"surfaceId",ipcbus_value_int(state->surface_id));
 	ipcbus_value_set(value,"surfaceBirth",ipcbus_value_int((int64_t)state->surface_birth));
 	ipcbus_value_set(value,"generation",ipcbus_value_int((int64_t)state->generation));

@@ -24,6 +24,11 @@
 #include<sys/prctl.h>
 #include<sys/stat.h>
 
+static bool wm_supervisor_lock_target(
+	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
+	gui_window_manager_window*window
+);
+
 #define WM_CHROME_BUTTON_WIDTH shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_STEP ((int32_t)shell_prefs_px(30U))
@@ -4493,23 +4498,32 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	uint32_t id,code;
+	int64_t birth;
 	bool pressed;
+	bool shell,supervisor;
 	(void)bus;
-	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
 	if(wm_bus_number(message,"id",UINT32_MAX,&id)<0||
-		wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
+		wm_bus_number(message,"code",UINT16_MAX,&code)<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"birth"),&birth)||birth<=0)
+		return wm_bus_error(call,EINVAL);
 	if(!id)return wm_bus_error(call,EINVAL);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
-	if(wm_user_target(state,message,id,true,&window)<0)return wm_bus_error(call,errno);
-	if(!wm_send_key_allowed(state,&window,message->tgid))
+	shell=wm_trust_shell(state,message);
+	supervisor=!shell&&wm_supervisor_lock_target(
+		state,message,id,(uint64_t)birth,&window);
+	if(!shell&&!supervisor&&wm_require_shell_authority(state,message)<0)
+		return wm_bus_error(call,errno);
+	if(!supervisor&&wm_user_target(state,message,id,true,&window)<0)
+		return wm_bus_error(call,errno);
+	if(!supervisor&&(!wm_send_key_allowed(state,&window,message->tgid)||
+		(wm_live_shell_broker(state,message->tgid)&&
+		!wm_live_ime_broker(state,message->tgid)&&code!=KEY_BACK)))
 		return wm_bus_error(call,EPERM);
-	if(wm_live_shell_broker(state,message->tgid)&&
-		!wm_live_ime_broker(state,message->tgid)&&code!=KEY_BACK)
-		return wm_bus_error(call,EPERM);
-	if(gui_window_client_manager_inject_key(
-		&state->manager,id,code,pressed,++state->cookie
-	)<0)
+	if((pressed&&gui_window_client_manager_activate(&state->manager,id,false,++state->cookie)<0)||
+		gui_window_client_manager_inject_key(
+			&state->manager,id,code,pressed,++state->cookie
+		)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -4782,7 +4796,7 @@ static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_write_map_end(writer);
 }
 
-static bool wm_ambient_snapshot_authorized(
+static bool wm_supervisor_lock_target(
 	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
 	gui_window_manager_window*window
 ){
@@ -4796,6 +4810,13 @@ static bool wm_ambient_snapshot_authorized(
 		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop
 	)<0||window->desktop_id!=desktop.id)return false;
 	return true;
+}
+
+static bool wm_ambient_snapshot_authorized(
+	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
+	gui_window_manager_window*window
+){
+	return wm_supervisor_lock_target(state,message,id,birth,window);
 }
 
 static int32_t wm_on_snapshot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -4975,7 +4996,7 @@ static int wm_bus_open(wm_state*state){
 		{"ImeRequest",wm_on_ime_request,false,true,1},
 		{"ImeStatus",wm_on_ime_status,false,true,0},
 		{"InjectKey",wm_on_inject_key,false,true,2},
-		{"SendKey",wm_on_send_key,false,true,4},
+		{"SendKey",wm_on_send_key,false,false,4},
 		{"Snapshot",wm_on_snapshot,false,false,4},
 		{"Screenshot",wm_on_screenshot,false,false,0},
 		{"Icon",wm_on_icon,false,false,2},
