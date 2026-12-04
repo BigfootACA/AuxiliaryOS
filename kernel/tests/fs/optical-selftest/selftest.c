@@ -187,7 +187,7 @@ out:
 }
 
 static void iso_rock_type_suite(void){
-	optical_fixture fixture={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
 	iso_volume volume={.rock_ridge=true};
 	optical_super super={0};
 	optical_extent extent={0};
@@ -199,13 +199,14 @@ static void iso_rock_type_suite(void){
 	uint64_t cursor=0;
 	static const mode_t modes[]={S_IFREG,S_IFDIR,S_IFLNK,S_IFCHR,S_IFBLK,S_IFIFO,S_IFSOCK};
 	static const unsigned types[]={FILE_DT_REG,FILE_DT_DIR,FILE_DT_LNK,FILE_DT_CHR,FILE_DT_BLK,FILE_DT_FIFO,FILE_DT_SOCK};
-	if(!check(!optical_fixture_init(&fixture,2048),"initialize a Rock Ridge type fixture"))return;
+	if(!check(fixture&&!optical_fixture_init(fixture,2048),"initialize a Rock Ridge type fixture"))goto out;
 	entry=calloc(1,sizeof(*entry));
 	if(!check(entry!=NULL,"allocate Rock Ridge directory entry")){
-		optical_fixture_destroy(&fixture);
+		if(fixture)optical_fixture_destroy(fixture);
+		free(fixture);
 		return;
 	}
-	uint8_t*data=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	uint8_t*data=fixture->data+300U*OPTICAL_TEST_BLOCK;
 	size_t offset=0;
 	for(size_t index=0;index<ARRAYLEN(modes);index++){
 		const uint8_t*name=(const uint8_t*)(index==3?"D":index==4?"B":"X");
@@ -221,7 +222,7 @@ static void iso_rock_type_suite(void){
 		data[offset]=(uint8_t)(length+56);
 		offset+=length+56;
 	}
-	super.disk=&fixture.disk,super.bytes=fixture.size,super.blocks=OPTICAL_TEST_BLOCKS;
+	super.disk=&fixture->disk,super.bytes=fixture->size,super.blocks=OPTICAL_TEST_BLOCKS;
 	super.block_size=OPTICAL_TEST_BLOCK,super.private=&volume,super.format=&format;
 	optical_node directory={.super=&super,.type=FILE_FOLDER,.size=OPTICAL_TEST_BLOCK,.extents=&extent,.extent_count=1};
 	extent.offset=300U*OPTICAL_TEST_BLOCK,extent.length=OPTICAL_TEST_BLOCK;
@@ -261,8 +262,10 @@ static void iso_rock_type_suite(void){
 	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK+3U*(ISO_RECORD_HEADER+1U+56U),&malformed)==EIO,
 		"reject a truncated Rock Ridge device record");
 	optical_node_put(malformed);
+out:
 	free(entry);
-	optical_fixture_destroy(&fixture);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(fixture);
 }
 
 static void iso_continuation_suite(void){
@@ -451,17 +454,17 @@ static __attribute__((noinline)) int iso_suite(unsigned logical_block,bool jolie
 	const char*name=joliet?"\xe6\xb5\x8b\xe8\xaf\x95.bin":"normal.bin";
 	mounted_suite(fixture,mount,name,2048+173,false,!joliet);
 	char entry[FILE_NAME_MAX];
-	check(!file_readdir(mount.root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
+	check(!file_readdir(mount->root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
 	file_dirent_info info;
 	file*listed=NULL;
-	int listed_error=file_readdir_info(mount.root,0,entry,sizeof(entry),&info);
-	int open_error=file_open(mount.root,&listed,name,FILE_READ);
+	int listed_error=file_readdir_info(mount->root,0,entry,sizeof(entry),&info);
+	int open_error=file_open(mount->root,&listed,name,FILE_READ);
 	check(!listed_error&&!open_error&&info.ino==listed->ino&&info.type==FILE_DT_REG,
 		"optical readdir returns the child inode and type");
 	if(listed)file_unref(listed);
-	check(file_readdir(mount.root,1,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
-	check(!optical_test_mount_open(fixture,"iso9660",&other),"concurrent readonly mounts share the medium claim");
-	optical_test_mount_close(&other);
+	check(file_readdir(mount->root,1,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
+	check(!optical_test_mount_open(fixture,"iso9660",other),"concurrent readonly mounts share the medium claim");
+	optical_test_mount_close(other);
 	check(blk_claimed(&fixture->disk),"releasing one mount preserves the other claim");
 	optical_test_mount_close(mount);
 	check(!blk_claimed(&fixture->disk),"the last ISO mount releases the shared claim");
