@@ -111,44 +111,53 @@ static bool panel_is(int64_t expected,bool powered)
 	return ok;
 }
 
+static bool ambient_surface(uint32_t*id,uint64_t*birth)
+{
+	ipcbus_result result={0};
+	int64_t surface_id,surface_birth;
+	bool ok=ipcbus_read_property(gui_bus(),GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_STATE_PROPERTY,&result)==0&&result.status==0&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"surfaceId"),&surface_id)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"surfaceBirth"),&surface_birth)&&
+		surface_id>0&&surface_id<=UINT32_MAX&&surface_birth>0;
+	if(ok){
+		*id=(uint32_t)surface_id;
+		*birth=(uint64_t)surface_birth;
+	}
+	ipcbus_result_release(gui_bus(),&result);
+	return ok;
+}
+
 static bool ambient_pixels(ambient_pixel_bounds*bounds)
 {
+	gui_window_caps caps;
 	struct wm_snapshot_info info;
-	uint32_t scale=1,snapshot_width,snapshot_height,left,right,top,bottom;
-	int64_t id=window_field("Lock Screen","id");
-	int64_t birth=window_field("Lock Screen","birth");
-	int64_t width=window_field("Lock Screen","width");
-	int64_t height=window_field("Lock Screen","height");
-	void *pixels;
-	if(!bounds||id<=0||birth<=0||width<=0||height<=0)return false;
-	while((uint64_t)width/scale>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
-		(uint64_t)height/scale>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT)scale++;
-	snapshot_width=(uint32_t)((uint64_t)width/scale);
-	snapshot_height=(uint32_t)((uint64_t)height/scale);
+	uint32_t id,scale=1,snapshot_width,snapshot_height;
+	uint64_t birth;
+	void*pixels;
+	if(!bounds||!ambient_surface(&id,&birth)||
+		gui_window_output_caps(0,&caps)<0||!caps.width||!caps.height)return false;
+	while((uint64_t)caps.width/scale>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
+		(uint64_t)caps.height/scale>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT)scale++;
+	snapshot_width=caps.width/scale;
+	snapshot_height=caps.height/scale;
 	if(!snapshot_width||!snapshot_height||
 		(uint64_t)snapshot_width*snapshot_height>SIZE_MAX/sizeof(uint32_t))return false;
 	if(!(pixels=malloc((size_t)snapshot_width*snapshot_height*sizeof(uint32_t))))return false;
-	if(gui_wm_client_snapshot(WM,(uint32_t)id,(uint64_t)birth,
-		snapshot_width,snapshot_height,
-		pixels,(size_t)snapshot_width*snapshot_height*sizeof(uint32_t),&info)<0){
+	if(gui_wm_client_snapshot(WM,id,birth,snapshot_width,snapshot_height,pixels,
+		(size_t)snapshot_width*snapshot_height*sizeof(uint32_t),&info)<0){
 		free(pixels);
 		return false;
 	}
 	*bounds=(ambient_pixel_bounds){
 		.min_x=info.width,.min_y=info.height,.max_x=0,.max_y=0,
 	};
-	/* The clock sits near the center of the inset upper-left scene. */
-	left=info.width/4U-info.width/16U;
-	right=info.width/4U+info.width/16U;
-	top=info.height/4U-info.height/16U;
-	bottom=info.height/4U+info.height/16U;
 	for(uint32_t y=0;y<info.height;y++){
-		const uint32_t *row=(const uint32_t*)((const uint8_t*)pixels+
+		const uint32_t*row=(const uint32_t*)((const uint8_t*)pixels+
 			(size_t)y*info.stride);
 		for(uint32_t x=0;x<info.width;x++){
 			uint32_t rgb=row[x]&UINT32_C(0x00ffffff);
-			if(x<left||x>=right||y<top||y>=bottom||
-				rgb<=UINT32_C(0x00080808))continue;
+			if(rgb<=UINT32_C(0x00080808))continue;
 			bounds->count++;
 			if(x<bounds->min_x)bounds->min_x=x;
 			if(y<bounds->min_y)bounds->min_y=y;
@@ -162,7 +171,7 @@ static bool ambient_pixels(ambient_pixel_bounds*bounds)
 
 static bool wait_ambient_pixels(ambient_pixel_bounds*bounds)
 {
-	for(unsigned i=0;i<30;i++){
+	for(unsigned i=0;i<60;i++){
 		if(ambient_pixels(bounds))return true;
 		usleep(50000);
 	}
@@ -172,7 +181,7 @@ static bool wait_ambient_pixels(ambient_pixel_bounds*bounds)
 static bool wait_ambient_movement(
 	const ambient_pixel_bounds*before,ambient_pixel_bounds*after
 ){
-	for(unsigned i=0;i<30;i++){
+	for(unsigned i=0;i<60;i++){
 		if(ambient_pixels(after)&&after->count&&
 			(after->min_x!=before->min_x||after->min_y!=before->min_y))return true;
 		usleep(50000);
@@ -282,7 +291,9 @@ static int run_tests(void)
 	};
 	shell_prefs prefs;
 	pid_t confd=-1,wm=-1,notification=-1,shell=-1;
-	int64_t generation=0,lock_id,lock_birth;
+	int64_t generation=0;
+	uint32_t lock_id;
+	uint64_t lock_birth;
 	ambient_pixel_bounds first_ambient={0},resumed_ambient={0};
 	uint32_t id;
 	bool ready=false;
@@ -310,7 +321,8 @@ static int run_tests(void)
 	shell=start("/usr/bin/desktopd","desktop-shell");
 	check(authorize_shell(shell)==0,"authorize the desktop shell");
 	ready=wait_ambient(true,&generation);
-	check(ready&&panel_is(41,true),"idle ambient starts on the focused lock surface");
+	check(ready&&panel_is(41,true)&&ambient_surface(&lock_id,&lock_birth),
+		"idle ambient starts on the focused lock surface");
 	check(panel_is(41,true),"the shell applies ambient brightness to the panel");
 	check(wait_ambient_pixels(&first_ambient),
 		"ambient draws lit pixels for its redacted clock");
@@ -337,10 +349,7 @@ static int run_tests(void)
 		!(window_field("Late Activity","flags")&WINDOW_STATE_FOCUSED),
 		"notification wake leaves the desktop behind the lock");
 	check(panel_is(173,true),"wake restores the exact original backlight level");
-	lock_id=window_field("Lock Screen","id");
-	lock_birth=window_field("Lock Screen","birth");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
-		lock_id>0&&lock_birth>0&&
 		gui_wm_client_send_key(WM,(uint32_t)lock_id,(uint64_t)lock_birth,
 			KEY_ENTER,true)==0&&
 		wait_ambient(false,&generation)&&

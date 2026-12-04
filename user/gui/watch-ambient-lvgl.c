@@ -288,6 +288,7 @@ static int ambient_owner_signal_local(
 		if(gui_watch_ambient_ipc_signal(&owner->ipc,signal,generation,event)<0)return -1;
 	}else if(gui_watch_ambient_signal(owner->state,signal,generation,event)<0)
 		return -1;
+	if(owner->ipc_started&&gui_watch_ambient_ipc_sync(&owner->ipc)<0)return -1;
 	ambient_owner_deadline(owner);
 	return 0;
 }
@@ -366,8 +367,10 @@ int gui_watch_ambient_lvgl_owner_poll(
 	}
 	result=gui_watch_ambient_tick(owner->state,generation,now_ms,&event);
 	if(result<0)return -1;
-	if(owner->ipc_started&&event.update)
+	if(owner->ipc_started&&(event.update||event.moved)){
 		(void)gui_watch_ambient_ipc_frame(&owner->ipc,&event);
+		(void)gui_watch_ambient_ipc_sync(&owner->ipc);
+	}
 	ambient_owner_deadline(owner);
 	return 0;
 }

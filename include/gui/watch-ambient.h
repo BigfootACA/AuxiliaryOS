@@ -108,6 +108,8 @@ struct gui_watch_ambient_state{
 	uint32_t phase;
 	int32_t x;
 	int32_t y;
+	uint32_t surface_id;
+	uint64_t surface_birth;
 	bool initialized;
 	bool active;
 	bool locked;

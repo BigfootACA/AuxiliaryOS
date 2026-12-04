@@ -574,6 +574,10 @@ static ipcbus_value*ambient_ipc_state_value(const gui_watch_ambient_state*state)
 	ipcbus_value_set(value,"locked",ipcbus_value_bool(state->locked));
 	ipcbus_value_set(value,"suspended",ipcbus_value_bool(state->suspended));
 	ipcbus_value_set(value,"screenOff",ipcbus_value_bool(state->screen_off));
+	ipcbus_value_set(value,"x",ipcbus_value_int(state->x));
+	ipcbus_value_set(value,"y",ipcbus_value_int(state->y));
+	ipcbus_value_set(value,"surfaceId",ipcbus_value_int(state->surface_id));
+	ipcbus_value_set(value,"surfaceBirth",ipcbus_value_int((int64_t)state->surface_birth));
 	ipcbus_value_set(value,"generation",ipcbus_value_int((int64_t)state->generation));
 	ipcbus_value_set(value,"refresh",ipcbus_value_bool(state->resources.refresh_enabled));
 	ipcbus_value_set(value,"damageSkipped",ipcbus_value_bool(state->resources.damage_skipped));

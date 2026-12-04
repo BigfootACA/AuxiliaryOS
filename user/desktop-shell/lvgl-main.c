@@ -8118,6 +8118,8 @@ static void shell_enter_locked_ambient(shell_state*state,uint64_t ms){
 			&state->ambient_owner,&state->ambient_state,state->lock.window,
 			shell_ambient_draw,shell_ambient_panel_power,state,gui_bus(),geteuid()
 		)<0)return;
+	state->ambient_state.surface_id=info.id;
+	state->ambient_state.surface_birth=info.birth;
 	state->ambient_ready=true;
 	state->ambient_owner.binding.keep_window_visible=true;
 	if(aux_lv_window_register_scene_timer(state->lock.window,state->lock.ticker)<0||
