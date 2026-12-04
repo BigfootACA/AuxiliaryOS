@@ -269,12 +269,16 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 }
 
 static void test_manager_window_reply_shape(window_client*manager){
-	window_request request={.device=manager->device,.client=manager};
+	ipcbus_kcall owner_call={.who={.bus=manager->bus}};
+	window_request request={
+		.call=&owner_call,.device=manager->device,.client=manager,
+	};
 	ipcbus_writer args;
 	const void*data=NULL;
 	size_t length=0;
 	ipcbus_view reply;
 	int64_t birth,role;
+	size_t births=0,roles=0;
 	int r;
 	ipcbus_writer_init(&args,NULL,0);
 	ipcbus_write_map_begin(&args);
@@ -294,8 +298,14 @@ static void test_manager_window_reply_shape(window_client*manager){
 		r=ipcbus_writer_finish(&request.reply,&data,&length);
 	}
 	reply=ipcbus_view_root(data,length,NULL);
+	for(size_t index=0;index<ipcbus_view_count(reply);index++){
+		const char*key=ipcbus_view_key_at(reply,index,NULL);
+		if(key&&!strcmp(key,"birth"))births++;
+		if(key&&!strcmp(key,"role"))roles++;
+	}
 	check(!r&&ipcbus_value_check(data,length,NULL)==0&&
 		ipcbus_view_type(reply)==IPCBUS_TYPE_MAP&&
+		births==1&&roles==1&&
 		ipcbus_view_int(ipcbus_view_get(reply,"birth"),&birth)&&
 		ipcbus_view_int(ipcbus_view_get(reply,"role"),&role)&&
 		birth==(int64_t)manager->birth&&role==(int64_t)manager->role,
