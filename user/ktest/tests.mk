@@ -631,13 +631,6 @@ $(O)/user/ktests/gui-rotation-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/r
 	@$(call objcopy-applet,gui_rotation_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-rotation-selftest.o
 
-$(O)/user/ktests/gui-cutout-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/cutout-selftest.c.o $(O)/user/ktests/obj/user/gui/safe-area.c.o
-	@mkdir -p $(@D)
-	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
-	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
-	@$(call objcopy-applet,gui_cutout_selftest_main)
-ktests-aggregates += $(O)/user/ktests/gui-cutout-selftest.o
-
 $(O)/user/ktests/gui-css-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/css-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
@@ -743,6 +736,7 @@ ktests-aggregates += $(O)/user/ktests/confd-selftest.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmgrd/items.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/entry.c.o
 $(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/wire.c.o
+$(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/confd/savedstate.c.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so
 
 $(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/httpd.c.o $(O)/user/ktests/obj/user/nettools/tests/httpd-server.c.o $(O)/user/ktests/obj/user/nettools/httpd-script.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-http.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-bus.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-conf.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-log.c.o

@@ -69,12 +69,12 @@ static int qcom_display_dt_selftest(void)
 			log_error("FAIL: %s", _message);                       \
 		}                                                              \
 	} while (0)
-	memzero(&d, sizeof(d));
+	memzero(&fixture, sizeof(fixture));
 	if (!start || !end || end <= start) {
 		log_error("display fixture has invalid bounds");
 		return EINVAL;
 	}
-	memset(&d, 0, sizeof(d));
+	memset(&fixture, 0, sizeof(fixture));
 	snprintf(selection, sizeof(selection), "msm_drm.dsi_display0=%s:",
 		 "qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
 	tree = (void *)start;
@@ -82,7 +82,7 @@ static int qcom_display_dt_selftest(void)
 		log_error("display fixture is not a valid FDT");
 		return EINVAL;
 	}
-	memset(&d, 0, sizeof(d));
+	memset(&fixture, 0, sizeof(fixture));
 	ctrl0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl0@ae94000");
 	ctrl1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	display = fdt_path_offset(tree, "/soc/qcom,dsi-display-primary");
@@ -212,7 +212,7 @@ static int qcom_display_dt_selftest(void)
 	      "retain selected display clocks without duplicate providers");
 out:
 	free(specs);
-	memset(&d, 0, sizeof(d));
+	memset(&fixture, 0, sizeof(fixture));
 	log_info("=== Qualcomm display DT self test: %u passed, %u failed ===",
 		 passed, failed);
 	return failed ? EIO : 0;
