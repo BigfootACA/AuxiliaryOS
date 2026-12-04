@@ -328,7 +328,11 @@ static bool test_parent_backing_alias(void){
 	efi_net_state*state=NULL;
 	efi_net_nic*nic=NULL;
 	uintn_t token=0,child_handle=0,parent=0,backing=0;
-	bool alias_installed=false,nic_removed=false,result=false;
+	bool alias_installed=false,nic_held=false,nic_detached=false;
+	bool nic_destroyed=false,nic_removed=false,result=false;
+	bool alias_valid=false;
+	efi_status blocked=EFI_NOT_READY,retained=EFI_NOT_READY;
+	efi_status freed=EFI_NOT_READY,final=EFI_NOT_READY;
 	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
 	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
 	nic=state&&state->nics?
@@ -347,33 +351,42 @@ static bool test_parent_backing_alias(void){
 	efi_protocol_binding alias={parent_backing_alias_guid,parent};
 	if(efi_protocol_install_many(domain,&child_handle,&alias,1,false,false,NULL,NULL)!=EFI_SUCCESS)
 		goto done;
+	__atomic_add_fetch(&nic->refs,1,__ATOMIC_RELAXED);
+	nic_held=true;
 	alias_installed=true;
 	mutex_lock_uninterruptible(&state->lock);
 	list_obj_strip(&state->nics,&nic->node);
 	mutex_unlock(&state->lock);
+	nic_detached=true;
+	if(efi_net_destroy_child(domain,nic,child_handle)!=EFI_SUCCESS)goto done;
 	efi_net_nic_destroy(domain,state,nic);
-	nic=NULL;
+	nic_destroyed=true;
 	nic_removed=true;
 	uintn_t observed=0;
-	efi_status blocked=efi_protocol_remove_handle(domain,parent);
-	efi_status retained=efi_domain_protect_owned(
+	blocked=efi_protocol_remove_handle(domain,parent);
+	retained=efi_domain_protect_owned(
 		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
 	);
-	bool alias_valid=efi_protocol_lookup(
+	alias_valid=efi_protocol_lookup(
 		domain,child_handle,&parent_backing_alias_guid,&observed
 	)==EFI_SUCCESS&&observed==parent;
 	(void)efi_protocol_uninstall_many(domain,child_handle,&alias,1);
 	alias_installed=false;
 	(void)efi_protocol_remove_handle(domain,child_handle);
-	efi_status freed=efi_protocol_remove_handle(domain,parent);
+	freed=efi_protocol_remove_handle(domain,parent);
+	efi_net_nic_put(domain,state,nic);
+	nic_held=false;
+	nic=NULL;
+	(void)efi_protocol_free_owned_guarded(domain,backing,1);
 	if(freed==EFI_SUCCESS){
 		efi_status free_status=efi_protocol_free_owned_guarded(domain,backing,1);
 		if(free_status!=EFI_SUCCESS&&free_status!=EFI_NOT_FOUND)freed=free_status;
 	}
+	final=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
 	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&alias_valid&&
-		freed==EFI_SUCCESS&&efi_domain_protect_owned(
-			domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
-		)==EFI_NOT_FOUND;
+		freed==EFI_SUCCESS&&final==EFI_NOT_FOUND;
 done:
 	if(alias_installed){
 		(void)efi_protocol_uninstall_many(domain,child_handle,
@@ -382,13 +395,15 @@ done:
 	if(child_handle) (void)efi_protocol_remove_handle(domain,child_handle);
 	if(parent){
 		(void)efi_protocol_remove_handle(domain,parent);
-		(void)efi_protocol_free_owned_guarded(domain,backing,1);
 	}
 	if(nic&&state){
-		mutex_lock_uninterruptible(&state->lock);
-		list_obj_strip(&state->nics,&nic->node);
-		mutex_unlock(&state->lock);
-		efi_net_nic_destroy(domain,state,nic);
+		if(!nic_detached){
+			mutex_lock_uninterruptible(&state->lock);
+			list_obj_strip(&state->nics,&nic->node);
+			mutex_unlock(&state->lock);
+		}
+		if(!nic_destroyed)efi_net_nic_destroy(domain,state,nic);
+		if(nic_held)efi_net_nic_put(domain,state,nic);
 	}
 	if(token)(void)efi_domain_free_pool(domain,token);
 	if(domain){
