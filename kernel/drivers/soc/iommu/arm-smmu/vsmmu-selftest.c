@@ -5,6 +5,7 @@
 #include<kernel/tests/selftest.h>
 
 #define SLOTS 24U
+#define SLOT_REGS (SMMU_ID0_NUMSMRG+1U)
 #define CBS 21U
 #define PAGE 0x1000U
 #define CB(n) ((2U+(n))*PAGE)
@@ -39,25 +40,33 @@ struct vsmmu{
 	unsigned sequence,route_write,invalidate,sync;
 };
 
-/* IDR counts do not imply that every virtual slot has a backing entry. */
-static int slot_offset(struct vsmmu*f,uint32_t offset,uint32_t*physical){
-	unsigned base,index;
-	int slot;
-
-	*physical=offset;
-	if(offset>=SMMU_GR0_SMR(0)&&offset<SMMU_GR0_SMR(SLOTS))base=SMMU_GR0_SMR(0);
-	else if(offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(SLOTS))base=SMMU_GR0_S2CR(0);
-	else return 0;
-	index=(offset-base)/4U;
-	if(index>=(REG(f,SMMU_GR0_ID0)&SMMU_ID0_NUMSMRG))return ERANGE;
-	slot=f->table_mode?f->slots[index]:(int)index;
-	if(slot<0)return ENOENT;
-	*physical=base+(unsigned)slot*4U;
-	return 0;
+static unsigned guest_slot_count(struct vsmmu*f){
+	return REG(f,SMMU_GR0_ID0)&SMMU_ID0_NUMSMRG;
 }
 
 static bool s2cr_offset(uint32_t offset){
-	return offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(SLOTS);
+	return offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(SLOT_REGS);
+}
+
+static int stream_index(uint32_t offset){
+	if(s2cr_offset(offset))return (int)((offset-SMMU_GR0_S2CR(0))/4U);
+	if(offset>=SMMU_GR0_SMR(0)&&offset<SMMU_GR0_SMR(SLOT_REGS))
+		return (int)((offset-SMMU_GR0_SMR(0))/4U);
+	return -1;
+}
+
+/* IDR counts do not imply that every virtual slot has a backing entry. */
+static int slot_offset(struct vsmmu*f,uint32_t offset,uint32_t*physical){
+	int index=stream_index(offset);
+	int slot;
+
+	*physical=offset;
+	if(index<0)return 0;
+	if((unsigned)index>=guest_slot_count(f))return ERANGE;
+	if(!f->table_mode)return 0;
+	if((unsigned)index>=ARRAY_SIZE(f->slots)||(slot=f->slots[index])<0)return ENOENT;
+	*physical=s2cr_offset(offset)?SMMU_GR0_S2CR((unsigned)slot):SMMU_GR0_SMR((unsigned)slot);
+	return 0;
 }
 
 static int read_reg(struct vsmmu*f,uint32_t offset,uint32_t*value){
@@ -106,13 +115,6 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 	return 0;
 }
 
-static int stream_index(uint32_t offset){
-	if(s2cr_offset(offset))return (int)((offset-SMMU_GR0_S2CR(0))/4U);
-	if(offset>=SMMU_GR0_SMR(0)&&offset<SMMU_GR0_SMR(SLOTS))
-		return (int)((offset-SMMU_GR0_SMR(0))/4U);
-	return -1;
-}
-
 static bool saved_routes(struct vsmmu*f){
 	uint32_t all=BIT(ARRAY_SIZE(incoming_smr))-1U;
 
@@ -124,11 +126,12 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 	int slot=stream_index(offset);
 	uint32_t value;
 
-	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
+	if(slot>=(int)guest_slot_count(f))f->unknown_slot_access=true;
 	if(slot>=0&&f->handoff){
 		uint32_t attempted=s2cr_offset(offset)?f->restore_s2cr_attempted:f->restore_smr_attempted;
 
-		if(!(attempted&BIT(slot)))f->unexpected_handoff_read=true;
+		if(slot>=(int)ARRAY_SIZE(incoming_smr)||!(attempted&BIT(slot)))
+			f->unexpected_handoff_read=true;
 	}
 	if(read_reg(f,offset,&value))return UINT32_MAX;
 	if(slot>=0&&slot<(int)ARRAY_SIZE(incoming_smr)){
@@ -144,7 +147,10 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	bool s2cr=s2cr_offset(offset);
 
 	f->sequence++;
-	if(slot>=(int)ARRAY_SIZE(incoming_smr))f->unknown_slot_access=true;
+	if(slot>=(int)guest_slot_count(f)){
+		f->unknown_slot_access=true;
+		return;
+	}
 	if((slot>=0||cb>=0||offset==SMMU_GR0_SCR0)&&
 	   REG(f,offset)!=value&&!saved_routes(f))f->changed_before_save=true;
 	if(cb>=0&&firmware_cb((unsigned)cb))f->wrote_firmware_cb=true;
@@ -177,21 +183,50 @@ static void mmio_write(void*data,uint32_t offset,uint64_t value,size_t size){
 static const struct smmu_test_mmio mmio={.read=mmio_read,.write=mmio_write};
 static const driver client_driver={.features.private_iommu=true};
 
-static struct vsmmu*fixture(void){
-	struct vsmmu*f=zalloc(sizeof(*f));
+static int fixture_tree(struct vsmmu*f){
+	const fdt32_t gpu_specs[]={cpu_to_fdt32(1),0,0,cpu_to_fdt32(1),cpu_to_fdt32(1),0};
+	const fdt32_t gmu_spec[]={cpu_to_fdt32(1),cpu_to_fdt32(5),0};
 	int node;
 
-	if(!f)return NULL;
 	f->tree=f->dt;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->dt))||
-	   fdt_setprop_string(f->tree,0,"compatible","qcom,adreno-smmu")||
+	   (node=fdt_add_subnode(f->tree,0,"iommu"))<0||
+	   fdt_setprop_string(f->tree,node,"compatible","qcom,adreno-smmu")||
+	   fdt_setprop_u32(f->tree,node,"phandle",1)||
+	   fdt_setprop_u32(f->tree,node,"#iommu-cells",2)||
 	   (node=fdt_add_subnode(f->tree,0,"gpu"))<0||
-	   fdt_setprop_string(f->tree,node,"compatible","qcom,adreno")){
+	   fdt_setprop_string(f->tree,node,"compatible","qcom,adreno")||
+	   fdt_setprop(f->tree,node,"iommus",gpu_specs,sizeof(gpu_specs))||
+	   (node=fdt_add_subnode(f->tree,0,"gmu"))<0||
+	   fdt_setprop_string(f->tree,node,"compatible","qcom,adreno-gmu")||
+	   fdt_setprop(f->tree,node,"iommus",gmu_spec,sizeof(gmu_spec)))return EINVAL;
+	f->provider.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/iommu")};
+	f->gpu.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/gpu")};
+	f->gmu.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/gmu")};
+	return 0;
+}
+
+static int fixture_specs(struct vsmmu*f,device*consumer,iommu_fwspec*specs,unsigned count){
+	if(of_count_phandle_with_args(&consumer->of,"iommus","#iommu-cells")!=(int)count)return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		of_phandle_args ref;
+		int error=of_parse_phandle_with_args(&consumer->of,"iommus","#iommu-cells",(int)i,&ref);
+
+		if(error)return error;
+		if(ref.node.node!=f->provider.of.node||ref.args_count!=2)return EINVAL;
+		specs[i]=(iommu_fwspec){.args_count=2,.args={ref.args[0],ref.args[1]}};
+	}
+	return 0;
+}
+
+static struct vsmmu*fixture(void){
+	struct vsmmu*f=zalloc(sizeof(*f));
+
+	if(!f)return NULL;
+	if(fixture_tree(f)){
 		free(f);
 		return NULL;
 	}
-	f->provider.of=(of_node){.fdt=&f->tree,.node=0};
-	f->gpu.of=(of_node){.fdt=&f->tree,.node=node};
 	f->gpu.driver=f->gmu.driver=&client_driver;
 	memcpy(f->provider.id,"gpu-smmu",sizeof("gpu-smmu"));
 	memcpy(f->gpu.id,"gpu",sizeof("gpu"));
@@ -203,7 +238,7 @@ static struct vsmmu*fixture(void){
 	f->hw.size=sizeof(f->regs);
 	f->hw.test_mmio=&mmio;
 	f->hw.test_data=f;
-	f->hw.provider.private=&f->hw;
+	f->hw.provider=(iommu_provider){.dev=&f->provider,.iommu_cells=2,.private=&f->hw};
 	mutex_init(&f->hw.lock,"vsmmu");
 	REG(f,SMMU_GR0_ID0)=SMMU_ID0_S1TS|SMMU_ID0_SMS|SMMU_ID0_EXIDS|SLOTS;
 	REG(f,SMMU_GR0_ID1)=CBS;
@@ -243,9 +278,15 @@ static void check_unknown_slots(struct results*r,struct vsmmu*f,const char*name)
 	f->unknown_slot_access=false;
 }
 
+static void check_handoff_access(struct results*r,struct vsmmu*f,const char*name){
+	check(r,!f->unknown_slot_access&&!f->unexpected_handoff_read,name);
+	f->unknown_slot_access=f->unexpected_handoff_read=false;
+	f->restore_smr_attempted=f->restore_s2cr_attempted=0;
+}
+
 static bool windows_scan(struct vsmmu*f){
 	uint32_t value;
-	unsigned count=REG(f,SMMU_GR0_ID0)&SMMU_ID0_NUMSMRG;
+	unsigned count=guest_slot_count(f);
 
 	if(count!=SLOTS)return false;
 	for(unsigned i=0;i<count;i++)
@@ -273,10 +314,11 @@ static void model_restore_readback(struct results*r,struct vsmmu*f){
 	mmio_write_word(f,s2cr1,incoming_s2cr[1]);
 	check(r,f->restore_rejected&&!mmio_read(f,s2cr1)&&!f->unexpected_handoff_read,
 	      "readback exposes a rejected S2CR1 restore");
-	mmio_write_word(f,SMMU_GR0_SMR(3),REG(f,SMMU_GR0_SMR(3)));
+	mmio_write_word(f,SMMU_GR0_SMR(SLOTS),REG(f,SMMU_GR0_SMR(SLOTS)));
 	check(r,f->unknown_slot_access,"handoff detects a write to an unknown slot even without a value change");
 	f->handoff=false;
 	f->reject_restore_reg=0;
+	f->unknown_slot_access=false;
 	REG(f,smr1)=incoming_smr[1];
 	REG(f,s2cr1)=incoming_s2cr[1];
 }
@@ -284,9 +326,25 @@ static void model_restore_readback(struct results*r,struct vsmmu*f){
 static int model_selftest(void){
 	struct vsmmu*f=fixture();
 	struct results r={0};
+	iommu_fwspec gpu_specs[2],gmu_spec;
 	uint32_t value;
 
 	if(!f)return ENOMEM;
+	check(&r,!fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs))&&
+	      !fixture_specs(f,&f->gmu,&gmu_spec,1U)&&
+	      !gpu_specs[0].args[0]&&gpu_specs[1].args[0]==1U&&gmu_spec.args[0]==5U&&
+	      !gpu_specs[0].args[1]&&!gpu_specs[1].args[1]&&!gmu_spec.args[1],
+	      "GPU and GMU bindings resolve to the three firmware stream IDs");
+	check(&r,!mmio_read(f,SMMU_GR0_SMR(SLOTS-1U))&&
+	      mmio_read(f,SMMU_GR0_S2CR(SLOTS-1U))==SMMU_S2CR_TYPE_BYPASS&&!f->unknown_slot_access,
+	      "reads below NUMSMRG are guest-visible");
+	check(&r,mmio_read(f,SMMU_GR0_SMR(SLOTS))==UINT32_MAX&&f->unknown_slot_access,
+	      "read at NUMSMRG faults and is recorded as unknown");
+	f->unknown_slot_access=false;
+	mmio_write_word(f,SMMU_GR0_S2CR(SLOTS),SMMU_S2CR_TYPE_FAULT);
+	check(&r,f->unknown_slot_access&&!REG(f,SMMU_GR0_S2CR(SLOTS)),
+	      "write at NUMSMRG is rejected and recorded as unknown");
+	f->unknown_slot_access=false;
 	check(&r,windows_scan(f)&&!read_reg(f,SMMU_GR0_SMR(3),&value)&&!value&&
 	      !read_reg(f,SMMU_GR0_S2CR(3),&value)&&value==0x03000018U,
 	      "identity scan reads invalid SMR and physical CB above the guest count");
@@ -339,8 +397,7 @@ static bool routes_restored(struct vsmmu*f){
 enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_SMR1,STOP_REJECT_S2CR1};
 
 static int contract_run(struct results*r,enum stop_fault fault){
-	const iommu_fwspec gpu_specs[]={{.args={0},.args_count=1},{.args={1},.args_count=1}};
-	const iommu_fwspec gmu_spec={.args={5},.args_count=1};
+	iommu_fwspec gpu_specs[2],gmu_spec;
 	struct vsmmu*f=fixture();
 	iommu_domain *gpu=NULL,*gmu=NULL;
 	unsigned gpu_cb,gmu_cb;
@@ -348,6 +405,8 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	bool gpu_attached=false,gmu_attached=false,smr1_needs_restore;
 
 	if(!f)return ENOMEM;
+	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0||
+	   (error=fixture_specs(f,&f->gmu,&gmu_spec,1U))!=0)goto out;
 	error=smmu_test_probe_config(&f->hw);
 	if(fault==STOP_OK){
 		check(r,saved_routes(f)&&!f->changed_before_save,
@@ -395,6 +454,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	if(fault==STOP_REJECT_S2CR1)f->reject_restore_reg=SMMU_GR0_S2CR(1);
 	f->sync=0;
 	stop_error=smmu_test_handoff_stop(&f->hw);
+	check_handoff_access(r,f,"handoff only accesses guest slots and permitted readbacks");
 	if(fault==STOP_SYNC_TIMEOUT){
 		check(r,f->sync&&stop_error==ETIMEDOUT,"handoff propagates failed TLB sync");
 	}else if(fault==STOP_REJECT_SMR1){
@@ -405,11 +465,9 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	}else if(fault==STOP_REJECT_S2CR1){
 		check(r,f->restore_rejected&&stop_error,"handoff propagates a rejected S2CR1 restore");
 	}else{
-		check_unknown_slots(r,f,"handoff does not touch unknown slots");
 		check(r,!stop_error&&routes_restored(f)&&!f->restore_to_disabled_cb,
 		      "handoff restores all three indexed routes to live firmware CBs");
 		check(r,!f->wrote_firmware_cb,"firmware context banks and TTBRs stay untouched");
-		check(r,!f->unexpected_handoff_read,"handoff reads slots only to verify a restore attempt");
 		check(r,!f->clientpd&&REG(f,SMMU_GR0_SCR0)==incoming_scr0,
 		      "handoff restores SCR0 without a CLIENTPD overwrite");
 		check(r,!(REG(f,CB(gpu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
@@ -426,6 +484,7 @@ out:
 	if(gmu_attached)(void)smmu_ops.detach_dev(gmu,&f->gmu);
 	if(gpu)smmu_ops.domain_free(gpu);
 	if(gmu)smmu_ops.domain_free(gmu);
+	check_handoff_access(r,f,"teardown only accesses guest slots and permitted readbacks");
 	free(f->hw.streams);
 	free(f);
 	return error;
