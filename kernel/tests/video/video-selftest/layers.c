@@ -518,9 +518,12 @@ void test_window_compositor(void){
 }
 
 void test_window_borders(void){
-	uint8_t output[400]={0};
-	uint8_t upload[24]={0};
-	uint8_t preserved[18];
+	static uint8_t output[400];
+	static uint8_t upload[24];
+	static uint8_t preserved[18];
+	static uint8_t rounded_upload[6 * 6 * 4];
+	static display_test_state test;
+
 	uint8_t*pixel;
 	screen*content=NULL,*layer_screen=NULL;
 	void*frame_storage,*content_storage,*layer_storage;
@@ -533,17 +536,6 @@ void test_window_borders(void){
 	window_info info;
 	window_hit_info hit;
 	display_layer_info layer_info;
-	display_test_state test={
-		.modes={{
-			.id=0,
-			.width=10,
-			.height=10,
-			.stride=40,
-			.buffer_length=400,
-			.format=FORMAT_RGBA8888,
-			.flags=DISPLAY_MODE_PREFERRED,
-		}},
-	};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
 	window_config first_config={
 		.id=301,
@@ -581,11 +573,24 @@ void test_window_borders(void){
 		.opacity=255,
 		.visible=true,
 	};
-	uint8_t rounded_upload[6*6*4];
 	area origin={{0,0},{1,1}};
 	area upload_pixel={{1,0},{2,1}};
 	area last={{2,1},{3,2}};
 	area rounded_full={{0,0},{6,6}};
+	memset(output, 0, sizeof(output));
+	memset(upload, 0, sizeof(upload));
+	memset(preserved, 0, sizeof(preserved));
+	memset(rounded_upload, 0, sizeof(rounded_upload));
+	memset(&test, 0, sizeof(test));
+	test.modes[0] = (display_mode) {
+		.id = 0,
+		.width = 10,
+		.height = 10,
+		.stride = 40,
+		.buffer_length = 400,
+		.format = FORMAT_RGBA8888,
+		.flags = DISPLAY_MODE_PREFERRED,
+	};
 	check(
 		display_device_init(
 			&test.display,&dev,output,sizeof(output),test.modes,1,0
