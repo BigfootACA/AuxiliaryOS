@@ -332,9 +332,6 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		return mm_populate_user(mm,addr);
 	}
 	spinlock_unlock(&mm->lock);
-	if(cgroup_memory_prepare(PAGE_SIZE)!=0){
-		return ENOMEM;
-	}
 	return 0;
 }
 
@@ -752,7 +749,11 @@ read_done:
 			handled=true;
 			prepared=false;
 			goto retry_fault;
-		}else handled=false;
+			}else{
+				/* A failed OOM decision is still a memory failure. */
+				signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+				handled=true;
+			}
 	}
 	cgroup_put(prepared_limit);
 	return handled;
