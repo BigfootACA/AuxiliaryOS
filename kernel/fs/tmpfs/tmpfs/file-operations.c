@@ -1,6 +1,11 @@
 #include"tmpfs-private.h"
 #include<kernel/fs/tmpfs.h>
 #include<kernel/mm/vma.h>
+#include<kernel/fs/uio.h>
+#include<kernel/fs/perm.h>
+#include<kernel/task/signal.h>
+
+static const char zero_page[PAGE_SIZE];
 
 static fs_driver devtmpfs_driver;
 
@@ -18,67 +23,62 @@ static int tmpfs_close(file*fo){
 	return 0;
 }
 
-static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
+static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	size_t off,left,chunk,done=0;
+	int r=0;
 	page*p;
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
-	if(unlikely(!fo||!buff||!reads))RET(EINVAL);
+	if(unlikely(!fo||!iter))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
-	spinlock_lock(&sb->lock);
 	off=(size_t)file_io_offset(fo,pos);
-	// reading at or past the end is an end of file, not an error
-	if(off>=n->size){
-		spinlock_unlock(&sb->lock);
-		*reads=0;
-		return 0;
-	}
-	left=MIN(to_read,n->size-off);
-	while(left>0){
+	while(iov_iter_count(iter)){
+		if(signal_pending_fatal(task_current())){r=EINTR;break;}
+		spinlock_lock(&sb->lock);
+		if(off>=n->size){spinlock_unlock(&sb->lock);break;}
+		left=MIN(iov_iter_count(iter),n->size-off);
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
-		bool cached=mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
-		// a hole reads as zeroes rather than allocating a page
-		if((p=tmpfs_node_page(n,off,false))||
-			cached)
-			p=p?:tmpfs_node_page(n,off,true);
+		p=tmpfs_node_page(n,off,false);
+		bool cached=!p&&mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
+		if(!p&&cached)p=tmpfs_node_page(n,off,true);
 		if(!p&&cached){
 			spinlock_unlock(&sb->lock);
-			RET(ENOMEM);
+			r=ENOMEM;
+			break;
 		}
-		if(p)
-			memcpy(buff+done,page_to_virt(p)+(off%PAGE_SIZE),chunk);
-		else memzero(buff+done,chunk);
-		off+=chunk,done+=chunk,left-=chunk;
+		if(p)page_ref_inc(p);
+		spinlock_unlock(&sb->lock);
+		size_t copied=copy_to_iter(p?page_to_virt(p)+(off%PAGE_SIZE):zero_page,chunk,iter);
+		if(p&&page_ref_dec(p)==0)free_page(p);
+		off+=copied,done+=copied;
+		if(copied<chunk){r=EFAULT;break;}
 	}
-	spinlock_unlock(&sb->lock);
 	file_io_advance(fo,pos,done);
-	tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
-	*reads=done;
-	return 0;
+	spinlock_lock(&sb->lock);
+	if(!has_bit(fo->flags,FILE_NOATIME))tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
+	spinlock_unlock(&sb->lock);
+	return r;
 }
 
-static int tmpfs_write(
-	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
-){
+static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	size_t off,left,chunk,done=0;
+	int r=0;
 	page*p;
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
-	if(unlikely(!fo||!buff||!writes))RET(EINVAL);
+	if(unlikely(!fo||!iter))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
-	spinlock_lock(&sb->lock);
 	off=(size_t)file_io_offset(fo,pos);
-	if(unlikely(to_write>SIZE_MAX-off)){
-		spinlock_unlock(&sb->lock);
-		RET(EFBIG);
-	}
-	left=to_write;
+	left=iov_iter_count(iter);
+	if(unlikely(left>SIZE_MAX-off||left>(uint64_t)INT64_MAX-off))RET(EFBIG);
 	while(left>0){
+		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+		spinlock_lock(&sb->lock);
 		if(off+chunk>n->size){
 			size_t available=sb->size_limit>sb->bytes?
 				sb->size_limit-sb->bytes:0;
@@ -89,34 +89,38 @@ static int tmpfs_write(
 				chunk=off<permitted?MIN(chunk,permitted-off):0;
 			}
 			if(!chunk){
-				if(!done){
-					spinlock_unlock(&sb->lock);
-					RET(ENOSPC);
-				}
+				spinlock_unlock(&sb->lock);
+				r=ENOSPC;
 				break;
 			}
 		}
 		if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
-			// out of memory part way through, report the short write
-			if(done==0){
-				spinlock_unlock(&sb->lock);
-				RET(ENOSPC);
-			}
+			spinlock_unlock(&sb->lock);
+			r=ENOSPC;
 			break;
 		}
-		memcpy(page_to_virt(p)+(off%PAGE_SIZE),buff+done,chunk);
-		off+=chunk,done+=chunk,left-=chunk;
+		page_ref_inc(p);
+		size_t reserved=off+chunk>n->size?off+chunk-n->size:0;
+		sb->bytes+=reserved;
+		spinlock_unlock(&sb->lock);
+		/* User faults may map this file, so no filesystem spinlock is held. */
+		size_t copied=copy_from_iter(page_to_virt(p)+(off%PAGE_SIZE),chunk,iter);
+		if(page_ref_dec(p)==0)free_page(p);
+		off+=copied,done+=copied,left-=copied;
+		spinlock_lock(&sb->lock);
+		sb->bytes-=reserved;
+		if(copied&&off>n->size){
+			sb->bytes+=off-n->size;
+			n->size=off;
+		}
+		spinlock_unlock(&sb->lock);
+		if(copied<chunk){r=EFAULT;break;}
 	}
-	// writing past the end extends the file
-	if(off>n->size){
-		sb->bytes+=off-n->size;
-		n->size=off;
-	}
+	spinlock_lock(&sb->lock);
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
 	file_io_advance(fo,pos,done);
-	*writes=done;
-	return 0;
+	return done?0:r;
 }
 
 static bool same_tmpfs_mapping(const file*mapped,const void*data){
@@ -164,7 +168,7 @@ static int tmpfs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
+static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	list*l;
 	size_t i;
 	tmpfs_node*n;
@@ -193,6 +197,8 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
 			continue;
 		}
 		strlcpy(name,c->name,len);
+		info->ino=c->ino;
+		info->type=file_type_to_dtype(c->type);
 		// remember this position for the next index along
 		n->iter_at=l;
 		n->iter_index=i;
@@ -476,6 +482,7 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 
 static fs_driver tmpfs_driver={
 	.name="tmpfs",
+	.buffered_direct_io=true,
 	.sign=0x01021994,
 	.accepts_options=true,
 	.fs_mount=tmpfs_mount,
@@ -487,8 +494,8 @@ static fs_driver tmpfs_driver={
 	.fs_symlink=tmpfs_symlink,
 	.fs_readlink=tmpfs_readlink,
 	.fs_close=tmpfs_close,
-	.fs_read=tmpfs_read,
-	.fs_write=tmpfs_write,
+	.fs_read_iter=tmpfs_read_iter,
+	.fs_write_iter=tmpfs_write_iter,
 	.fs_truncate=tmpfs_truncate,
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
@@ -525,8 +532,8 @@ static fs_driver devtmpfs_driver={
 	.fs_symlink=tmpfs_symlink,
 	.fs_readlink=tmpfs_readlink,
 	.fs_close=tmpfs_close,
-	.fs_read=tmpfs_read,
-	.fs_write=tmpfs_write,
+	.fs_read_iter=tmpfs_read_iter,
+	.fs_write_iter=tmpfs_write_iter,
 	.fs_truncate=tmpfs_truncate,
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
