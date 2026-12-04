@@ -26,6 +26,7 @@ const bootmgrd_ops bootmgrd_default_ops={
 	.boot=bootmgrd_boot_efi,
 	.efi_variables=bootmgrd_efi_variables,
 	.efi_set_variable=bootmgrd_efi_set_variable,
+	.dma_survey=bootmgrd_dma_survey_disks,
 	.efi=BOOTMGRD_EFI_PATH,
 	.devices=BOOTMGRD_DEVICES_PATH,
 };

@@ -263,7 +263,7 @@ $(O)/user/ktests/wallpaperd-selftest.o:  $(O)/user/ktests/obj/user/wallpaperd/te
 	@$(call objcopy-applet,wallpaperd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/wallpaperd-selftest.o
 
-$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmgrd/efi.c.o $(O)/user/ktests/obj/user/bootmgrd/boot.c.o $(O)/user/ktests/obj/user/efi/client.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
+$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmgrd/efi.c.o $(O)/user/ktests/obj/user/bootmgrd/boot.c.o $(O)/user/ktests/obj/user/bootmgrd/dma.c.o $(O)/user/ktests/obj/user/efi/client.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

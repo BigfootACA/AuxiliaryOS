@@ -16,6 +16,11 @@
 /* The group allowed to choose the next image and read boot variables. */
 #define BOOTMGRD_BOOT_GID 900
 
+typedef struct bootmgrd_dma_survey{
+	size_t stores;
+	size_t mapping;
+}bootmgrd_dma_survey;
+
 /* How entries are found and started, and where devices are counted; a test swaps in its own. */
 typedef struct bootmgrd_ops{
 	int(*scan)(bootmenu_list*list);
@@ -23,12 +28,17 @@ typedef struct bootmgrd_ops{
 	/* EFI variables as the kernel reports them, and a checked write for the hardware; 0 or -errno. */
 	int(*efi_variables)(int bus,ipcbus_writer*writer);
 	int(*efi_set_variable)(int bus,ipcbus_writer*writer);
+	int(*dma_survey)(bootmgrd_dma_survey*survey);
 	const char*efi;
 	const char*devices;
 }bootmgrd_ops;
 
 extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
+extern int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey);
+extern const char*bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,int bus,const char*path);
+extern bool bootmgrd_dma_set_mode(int bus,const char*path,const char*mode);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
 /* Keep only what the boot menu needs from the kernel's variable database. */
 extern int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer);

@@ -63,6 +63,7 @@ static void bootmgrd_efi_destroy(int fd,const aux_efi_domain_request*domain){
 int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
 	aux_efi_domain_request domain;
 	aux_efi_run_request*request;
+	const char*previous_dma_mode;
 	bool owned;
 	int fd,r,saved;
 	if(!entry||entry->action!=BOOTMENU_ACTION_EFI||!entry->path[0]||
@@ -83,8 +84,10 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	strlcpy(request->path,entry->path,sizeof(request->path));
 	memcpy(request->arguments,entry->arguments,entry->arguments_size);
 	request->arguments_size=(uint32_t)entry->arguments_size;
+	previous_dma_mode=bootmgrd_windows_dma_handoff(&bootmgrd_default_ops,fd,request->path);
 	r=aux_efi_run(fd,request);
 	saved=errno;
+	if(previous_dma_mode)bootmgrd_dma_set_mode(fd,bootmgrd_default_ops.efi,previous_dma_mode);
 	if(owned)bootmgrd_efi_destroy(fd,&domain);
 	ipcbus_destroy(fd);
 	if(!r){

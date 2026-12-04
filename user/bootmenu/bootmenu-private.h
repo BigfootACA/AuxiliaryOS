@@ -132,6 +132,7 @@ extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);
+extern int bootmenu_scan_partitions(const char*type_guid,char(**names)[BOOTMENU_DEVICE_MAX],size_t*count);
 extern int bootmenu_volume_path(const bootmenu_volume*volume,const char*path,char*out,size_t size);
 extern bool bootmenu_volume_has_file(const bootmenu_volume*volume,const char*path);
 /* True when both files on the volume hold the same bytes. */

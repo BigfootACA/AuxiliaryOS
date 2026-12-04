@@ -5,8 +5,10 @@
 #include<efi/efi_types.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/stat.h>
 #include<unistd.h>
 
 #define TEST_PATH "/test/bootmgr"
@@ -661,6 +663,72 @@ static void test_missing_watch(void){
 	check(server.runtimes_watch>=0,"bootmgrd retries the Changed subscription");
 }
 
+static const char*dma_roots[2];
+
+static int fake_dma_survey(bootmgrd_dma_survey*survey){
+	for(size_t i=0;i<sizeof(dma_roots)/sizeof(*dma_roots);i++){
+		int r=bootmgrd_dma_survey_store(dma_roots[i],survey);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static bool make_driver_store(const char*root,const char*package){
+	char path[256];
+	snprintf(path,sizeof(path),"%s/Windows/System32/DriverStore/FileRepository/%s",root,package);
+	for(char*at=path+1;*at;at++){
+		if(*at!='/')continue;
+		*at=0;
+		if(mkdir(path,0700)<0&&errno!=EEXIST)return false;
+		*at='/';
+	}
+	return mkdir(path,0700)==0;
+}
+
+static bool dma_handoff_is(const char*want){
+	char mode[9];
+	return read_dma_handoff(TEST_EFI,mode)&&!strcmp(mode,want);
+}
+
+static void test_windows_dma_handoff(void){
+	static const char windows[]="fat://[block:partlabel:esp]/EFI/Microsoft/Boot/bootmgfw.efi";
+	static const char other[]="fat://[block:partlabel:esp]/EFI/BOOT/BOOTAA64.EFI";
+	bootmgrd_ops ops={.dma_survey=fake_dma_survey,.efi=TEST_EFI};
+	char first[]="/tmp/bootmgrd-dma-XXXXXX",second[]="/tmp/bootmgrd-dma-XXXXXX";
+	const char*previous;
+	ipcbus_value*value;
+	int property;
+	dma_roots[0]=mkdtemp(first);
+	dma_roots[1]=mkdtemp(second);
+	check(dma_roots[0]&&dma_roots[1],"make two scratch volumes for the DriverStore survey");
+	if(!dma_roots[0]||!dma_roots[1])return;
+	value=ipcbus_value_string("unmap");
+	property=value?ipcbus_create_property(client,TEST_EFI,"DmaHandoff",0,value,NULL,NULL):-1;
+	ipcbus_value_free(value);
+	check(property>=0,"publish a DMA handoff property for the loader policy");
+	if(property<0)return;
+	check(!bootmgrd_windows_dma_handoff(&ops,client,windows)&&dma_handoff_is("unmap"),
+		"no DriverStore leaves the initial DMA mode alone");
+	check(make_driver_store(first,"qcspi8750.inf_arm64_1"),"create a DriverStore without a mapping driver");
+	check(make_driver_store(second,"qcsmmu8750.cat"),"create a DriverStore with a non-INF entry");
+	previous=bootmgrd_windows_dma_handoff(&ops,client,windows);
+	check(previous&&!strcmp(previous,"unmap")&&dma_handoff_is("identity"),
+		"Windows installs without a mapping driver select identity DMA handoff");
+	check(previous&&bootmgrd_dma_set_mode(client,TEST_EFI,previous)&&dma_handoff_is("unmap"),
+		"returning from the loader restores the previous DMA mode");
+	check(!bootmgrd_windows_dma_handoff(&ops,client,other)&&dma_handoff_is("unmap"),
+		"a non-Windows loader leaves the initial DMA mode alone");
+	check(make_driver_store(first,"QCSMMU8750.INF_ARM64_1"),"add an uppercase mapping package");
+	check(write_dma_handoff(TEST_EFI,"identity")==0,"select an identity default for the remaining policy checks");
+	check(!bootmgrd_windows_dma_handoff(&ops,client,windows)&&dma_handoff_is("identity"),
+		"mixed Windows installs leave the initial DMA mode alone");
+	check(make_driver_store(second,"qcsmmu8750.inf_arm64_2"),"add another mapping package");
+	previous=bootmgrd_windows_dma_handoff(&ops,client,windows);
+	check(previous&&!strcmp(previous,"identity")&&dma_handoff_is("unmap"),
+		"Windows installs with mapping drivers select unmapped DMA handoff");
+	ipcbus_close(property);
+}
+
 int main(void){
 	boot_calls=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
 	if(boot_calls==MAP_FAILED){
@@ -680,6 +748,7 @@ int main(void){
 	test_efi_api();
 	test_namespace();
 	test_missing_watch();
+	test_windows_dma_handoff();
 	bootmgrd_close(&server);
 	(void)ipcbus_destroy(client);
 	if(failures){

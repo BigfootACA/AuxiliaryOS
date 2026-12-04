@@ -197,25 +197,34 @@ static int bootmenu_add_partition(
 }
 
 /* header is a scratch sector-sized buffer. */
+static int bootmenu_gpt_entries(
+	int fd,unsigned sector,uint8_t*header,uint8_t**entries,uint32_t*count,uint32_t*entry_size
+){
+	uint64_t entry_lba;
+	size_t bytes;
+	*entries=NULL;
+	if(bootmenu_read_at(fd,sector,header,sector)<0||memcmp(header,"EFI PART",8))return 0;
+	entry_lba=bootmenu_le64(header+72),*count=bootmenu_le32(header+80),*entry_size=bootmenu_le32(header+84);
+	if(*entry_size<128U||*entry_size>1024U||(*entry_size&7U)||!*count)return 1;
+	if(*count>BOOTMENU_GPT_ENTRIES_MAX)*count=BOOTMENU_GPT_ENTRIES_MAX;
+	bytes=(size_t)*count * *entry_size;
+	bytes=(bytes+sector-1U)/sector*sector;
+	if(entry_lba>UINT64_MAX/sector||!(*entries=malloc(bytes)))return 1;
+	if(bootmenu_read_at(fd,entry_lba*sector,*entries,bytes)<0){
+		free(*entries);
+		*entries=NULL;
+	}
+	return 1;
+}
+
 static int bootmenu_scan_gpt(
 	int fd,unsigned sector,uint8_t*header,const char*disk,
 	bootmenu_device_set*devices,bootmenu_volume_set*set
 ){
 	uint8_t*entries;
-	uint64_t entry_lba;
-	uint32_t count,entry_size;
-	size_t bytes;
-	if(bootmenu_read_at(fd,sector,header,sector)<0||memcmp(header,"EFI PART",8))return 0;
-	entry_lba=bootmenu_le64(header+72),count=bootmenu_le32(header+80),entry_size=bootmenu_le32(header+84);
-	if(entry_size<128U||entry_size>1024U||(entry_size&7U)||!count)return 1;
-	if(count>BOOTMENU_GPT_ENTRIES_MAX)count=BOOTMENU_GPT_ENTRIES_MAX;
-	bytes=(size_t)count*entry_size;
-	bytes=(bytes+sector-1U)/sector*sector;
-	if(entry_lba>UINT64_MAX/sector||!(entries=malloc(bytes)))return 1;
-	if(bootmenu_read_at(fd,entry_lba*sector,entries,bytes)<0){
-		free(entries);
-		return 1;
-	}
+	uint32_t count=0,entry_size=0;
+	if(!bootmenu_gpt_entries(fd,sector,header,&entries,&count,&entry_size))return 0;
+	if(!entries)return 1;
 	for(uint32_t index=0;index<count;index++){
 		const uint8_t*entry=entries+(size_t)index*entry_size;
 		bootmenu_volume_role role=BOOTMENU_VOLUME_OTHER;
@@ -358,6 +367,57 @@ fail:
 	free(devices.names);
 	free(devices.covered);
 	free(set.volumes);
+	return -1;
+}
+
+int bootmenu_scan_partitions(const char*type_guid,char(**names)[BOOTMENU_DEVICE_MAX],size_t*count){
+	bootmenu_device_set devices;
+	char(*found)[BOOTMENU_DEVICE_MAX]=NULL;
+	size_t used=0,capacity=0;
+	uint8_t*sector,guid[16];
+	if(!type_guid||!names||!count){errno=EINVAL;return -1;}
+	*names=NULL,*count=0;
+	if(bootmenu_guid_parse(type_guid,guid)<0)return -1;
+	if(bootmenu_list_block_devices(&devices)<0)return -1;
+	if(!(sector=malloc(BOOTMENU_SECTOR_MAX)))goto fail;
+	for(size_t disk=0;disk<devices.count;disk++){
+		uint8_t*entries;
+		uint32_t entry_count=0,entry_size=0;
+		unsigned size;
+		int fd;
+		if((fd=bootmenu_open_device(devices.names[disk]))<0)continue;
+		size=bootmenu_sector_size(fd);
+		(void)bootmenu_gpt_entries(fd,size,sector,&entries,&entry_count,&entry_size);
+		close(fd);
+		if(!entries)continue;
+		for(uint32_t index=0;index<entry_count;index++){
+			char name[BOOTMENU_DEVICE_MAX];
+			if(memcmp(entries+(size_t)index*entry_size,guid,sizeof(guid)))continue;
+			if(snprintf(name,sizeof(name),"%s%u",devices.names[disk],index+1U)>=(int)sizeof(name))continue;
+			if(bootmenu_device_index(&devices,name)<0)continue;
+			if(used==capacity){
+				size_t next_capacity=capacity?capacity*2U:4U;
+				char(*next)[BOOTMENU_DEVICE_MAX]=realloc(found,next_capacity*sizeof(*next));
+				if(!next){
+					free(entries);
+					goto fail;
+				}
+				found=next,capacity=next_capacity;
+			}
+			strlcpy(found[used++],name,BOOTMENU_DEVICE_MAX);
+		}
+		free(entries);
+	}
+	free(sector);
+	free(devices.names);
+	free(devices.covered);
+	*names=found,*count=used;
+	return 0;
+fail:
+	free(sector);
+	free(found);
+	free(devices.names);
+	free(devices.covered);
 	return -1;
 }
 
