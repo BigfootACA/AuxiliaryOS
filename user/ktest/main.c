@@ -6252,6 +6252,19 @@ static void test_ext_filesystems(void){
 		      chown(from, owner_before.st_uid, owner_before.st_gid) == 0 &&
 		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA,
 		      "ext4 same-owner chown clears capabilities");
+		snprintf(from, sizeof(from), "%s/caps-dir-chown-same", target);
+		check(stat(from, &st) == 0 && S_ISDIR(st.st_mode) &&
+		      (st.st_mode & S_ISGID) &&
+		      getxattr(from, "security.capability", capability,
+			       sizeof(capability)) == sizeof(capability),
+		      "ext4 directory starts with setgid and capabilities");
+		check(stat(from, &owner_before) == 0 &&
+		      chown(from, owner_before.st_uid, owner_before.st_gid) == 0 &&
+		      stat(from, &st) == 0 && (st.st_mode & S_ISGID) &&
+		      getxattr(from, "security.capability", shared_capability,
+			       sizeof(shared_capability)) == sizeof(capability) &&
+		      !memcmp(capability, shared_capability, sizeof(capability)),
+		      "ext4 same-owner directory chown preserves setgid and capabilities");
 		snprintf(from, sizeof(from), "%s/caps-duplicate", target);
 		duplicate_size = getxattr(from, "security.capability", capability, sizeof(capability));
 		duplicate_error = errno;

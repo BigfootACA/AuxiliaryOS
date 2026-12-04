@@ -35,6 +35,7 @@ extract_partition(){
 
 create_disk(){
 	local disk="$1" work cleanup payload image index type features block blocksize sectors
+	local capdir
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
@@ -81,6 +82,12 @@ create_disk(){
 					debugfs -w -R "write $payload $file" "$image" >/dev/null 2>&1
 					debugfs -w -R "ea_set -f $work/capability $file security.capability" "$image" >/dev/null 2>&1
 				done
+				capdir=caps-dir-chown-same
+				debugfs -w -R "mkdir $capdir" "$image" >/dev/null 2>&1
+				debugfs -w -R "sif $capdir mode 0042775" "$image" >/dev/null 2>&1
+				debugfs -w -R \
+					"ea_set -f $work/capability $capdir security.capability" \
+					"$image" >/dev/null 2>&1
 				debugfs -w -R 'ea_set caps-write security.auxlabel keep' "$image" >/dev/null 2>&1
 				debugfs -w -R "write $payload caps-external" "$image" >/dev/null 2>&1
 				debugfs -w -R "ea_set -f $work/padding caps-external security.padding" "$image" >/dev/null 2>&1
