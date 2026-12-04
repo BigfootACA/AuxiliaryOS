@@ -642,13 +642,16 @@ static void test_watch_ambient_owner_stop_restore(void){
 	gui_watch_ambient_lvgl_owner owner={0};
 	ambient_owner_power_probe power={.brightness=73,.panel_on=true};
 	aux_lv_window*window;
+	gui_watch_ambient_event event;
+	int bus=-1;
 	mock_reset();
+	bus=ipcbus_create();
 	window=aux_lv_window_create(&options);
-	check(window!=NULL,"ordinary ambient teardown test creates its window");
+	check(window!=NULL&&bus>=0,"ordinary ambient teardown test creates its window");
 	if(!window)return;
 	check(gui_watch_ambient_init(&state,&policy,0)==0&&
 		gui_watch_ambient_lvgl_owner_start(
-			&owner,&state,window,NULL,ambient_owner_set_panel,&power,-1,
+			&owner,&state,window,NULL,ambient_owner_set_panel,&power,bus,
 			(uid_t)-1)==0&&
 		gui_watch_ambient_lvgl_set_power_hooks(&owner.binding,
 			ambient_owner_get_brightness,ambient_owner_set_brightness,
@@ -662,7 +665,26 @@ static void test_watch_ambient_owner_stop_restore(void){
 		"normal LVGL owner stop restores saved brightness");
 	check(power.panel_on&&state.resources.panel_on&&state.resources.screen_on,
 		"normal LVGL owner stop restores panel power");
+	check(gui_watch_ambient_init(&state,&policy,0)==0&&
+		gui_watch_ambient_lvgl_owner_start(
+			&owner,&state,window,NULL,ambient_owner_set_panel,&power,bus,
+			(uid_t)-1)==0&&
+		gui_watch_ambient_lvgl_set_power_hooks(&owner.binding,
+			ambient_owner_get_brightness,ambient_owner_set_brightness,
+			ambient_owner_set_panel,&power)==0&&
+		gui_watch_ambient_lvgl_owner_enter(&owner,20)==0&&
+		gui_watch_ambient_lvgl_owner_signal(
+			&owner,GUI_WATCH_AMBIENT_SIGNAL_LOCK,&event)==0&&state.locked&&
+			power.brightness==16&&power.panel_on,
+		"locked ambient teardown test enters with dimmed panel resources");
+	check(gui_watch_ambient_lvgl_owner_stop(&owner)==0,
+		"locked LVGL owner stop completes resource restoration");
+	check(power.brightness==73&&state.resources.brightness==73,
+		"locked LVGL owner stop restores saved brightness");
+	check(power.panel_on&&state.resources.panel_on&&state.resources.screen_on,
+		"locked LVGL owner stop restores panel power");
 	aux_lv_window_destroy(window);
+	if(bus>=0)ipcbus_destroy(bus);
 }
 
 static void button_clicked(lv_event_t*event){

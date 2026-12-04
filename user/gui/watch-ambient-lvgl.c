@@ -14,6 +14,7 @@ static int ambient_owner_action_local(
 	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
 	uint64_t generation
 );
+static int ambient_owner_restore(gui_watch_ambient_state*state);
 static int ambient_owner_queue(
 	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
 	uint64_t now_ms,uint64_t generation
@@ -426,7 +427,10 @@ static void ambient_owner_destroy_observer(void*opaque){
 	if(!owner||!owner->attached)return;
 	if(owner->state&&(owner->state->active||owner->state->suspended||
 		owner->state->locked||owner->state->force_pending)){
-		result=gui_watch_ambient_force_stop(owner->state);
+		result=ambient_owner_restore(owner->state);
+		if(result<0){
+			result=gui_watch_ambient_force_stop(owner->state);
+		}
 		if(result<0){
 			if(owner->ipc_started){
 				gui_watch_ambient_ipc_stop(&owner->ipc);
@@ -450,7 +454,10 @@ static void ambient_owner_retire_observer(void*opaque){
 	if(!owner||!owner->attached)return;
 	if(owner->state&&(owner->state->active||owner->state->suspended||
 		owner->state->locked||owner->state->force_pending)){
-		result=gui_watch_ambient_force_stop(owner->state);
+		result=ambient_owner_restore(owner->state);
+		if(result<0){
+			result=gui_watch_ambient_force_stop(owner->state);
+		}
 		if(result<0){
 			if(owner->ipc_started){
 				gui_watch_ambient_ipc_stop(&owner->ipc);
@@ -589,12 +596,11 @@ int gui_watch_ambient_lvgl_owner_stop(gui_watch_ambient_lvgl_owner*owner){
 	int result=0;
 	if(!owner)return 0;
 	if(owner->attached){
+		if(ambient_owner_restore(owner->state)<0)return -1;
 		if(owner->ipc_started){
 			gui_watch_ambient_ipc_stop(&owner->ipc);
 			owner->ipc_started=false;
 		}
-		if(ambient_owner_restore(owner->state)<0)result=-1;
-		if(result<0)return result;
 		ambient_owner_clear_observers(owner);
 		if(owner->state&&gui_watch_ambient_unbind(owner->state)<0)result=-1;
 		owner->attached=false;
