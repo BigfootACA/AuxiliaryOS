@@ -46,21 +46,25 @@ static int uefi_dxe_parse_unsigned(const char*text,unsigned maximum,unsigned*res
 }
 
 static int uefi_dxe_cli_load(const char*path){
-	uefi_dxe_config config;
+	uefi_dxe_config*config;
 	uefi_dxe_result result;
 	char error[UEFI_DXE_ERROR_MAX];
 	int bus=ipcbus_create();
 	if(bus<0){fprintf(stderr,"%s\n",strerror(errno));return 1;}
-	uefi_dxe_config_init(&config);
-	if(uefi_dxe_set_path(&config,path,error,sizeof(error))<0||
-	   uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0){
+	config=malloc(sizeof(*config));
+	if(!config){fprintf(stderr,"%s\n",strerror(ENOMEM));ipcbus_destroy(bus);return 1;}
+	uefi_dxe_config_init(config);
+	if(uefi_dxe_set_path(config,path,error,sizeof(error))<0||
+	   uefi_dxe_load(bus,config,&result,error,sizeof(error))<0){
 		fprintf(stderr,"%s\n",error);
+		free(config);
 		ipcbus_destroy(bus);
 		return 1;
 	}
 	char text[UEFI_DXE_RESULT_MAX];
 	uefi_dxe_format_result(&result,text,sizeof(text));
 	printf("%s\n",text);
+	free(config);
 	ipcbus_destroy(bus);
 	return result.status?1:0;
 }
