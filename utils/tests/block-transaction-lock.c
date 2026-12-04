@@ -2,6 +2,7 @@
 
 #include<kernel/storage/block-registry.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/dyndbg.h>
 #include<stdio.h>
 
 static gendisk root,part;
@@ -27,6 +28,18 @@ int log_trace_errno(int err,const char*file,int line,const char*func){
 	(void)line;
 	(void)func;
 	return err;
+}
+
+void might_sleep(void){}
+
+bool dyndbg_site_enabled(dyndbg_site*site){
+	(void)site;
+	return false;
+}
+
+void dyndbg_log_printf(dyndbg_site*site,const char*format,...){
+	(void)site;
+	(void)format;
 }
 
 void spinlock_lock(spinlock*s){
