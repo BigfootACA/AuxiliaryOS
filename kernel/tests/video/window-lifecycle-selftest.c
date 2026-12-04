@@ -35,6 +35,27 @@ typedef struct window_lifecycle_fixture{
 	uint8_t pixels[16*16*4];
 }window_lifecycle_fixture;
 
+static window_lifecycle_fixture*window_lifecycle_commit_fixture;
+
+static int window_lifecycle_display_added(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static void window_lifecycle_display_commit_done(
+	device*dev,uint64_t cookie,uint64_t generation,int status
+){
+	window_lifecycle_fixture*f=window_lifecycle_commit_fixture;
+	struct window_event event={.type=WINDOW_EVENT_COMMIT_DONE};
+	if(f&&dev==&f->dev)
+		(void)window_eink_commit_done(&f->windowdev,&event,cookie,generation,status);
+}
+
+static display_client window_lifecycle_display_client={
+	.added=window_lifecycle_display_added,
+	.commit_done=window_lifecycle_display_commit_done,
+};
+
 static unsigned passed,failed;
 
 static void check(bool good,const char*message){
@@ -397,6 +418,9 @@ static void test_partial_present_content_failure(window_lifecycle_fixture*f){
 	named_check(!f->windowdev.eink_pending,
 		"partial Present cleanup releases the provider token after content failure");
 	window_client_close_held(client);
+	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
+	f->windowdev.eink_last_complete_ms=0;
+	mutex_unlock(&f->windowdev.eink_lock);
 	f->windowdev.eink_capable=false;
 }
 
@@ -406,6 +430,9 @@ static void test_hidden_partial_present_token(window_lifecycle_fixture*f){
 	f->windowdev.eink_capable=true;
 	f->windowdev.eink_refresh_hz=1;
 	f->windowdev.eink_update_ms=120;
+	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
+	f->windowdev.eink_last_complete_ms=0;
+	mutex_unlock(&f->windowdev.eink_lock);
 	first=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(!first)first=call(client,window_method_create,1);
 	if(!first)first=call(client,window_method_buffer,0);
@@ -421,6 +448,9 @@ static void test_hidden_partial_present_token(window_lifecycle_fixture*f){
 		"a hidden partial Present does not strand the output token");
 	window_eink_cancel_client(&f->windowdev,client);
 	window_client_close_held(client);
+	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
+	f->windowdev.eink_last_complete_ms=0;
+	mutex_unlock(&f->windowdev.eink_lock);
 	f->windowdev.eink_capable=false;
 }
 
@@ -604,6 +634,8 @@ static int window_lifecycle_selftest(void){
 	f->dev=(device){.driver=&window_lifecycle_driver.driver,.data=&f->display,.status=DEVICE_STARTED};
 	f->mode=(display_mode){.width=16,.height=16,.stride=64,.buffer_length=sizeof(f->pixels),.format=FORMAT_RGBA8888};
 	if((r=display_device_init_private(&f->display,&f->dev,f->pixels,sizeof(f->pixels),&f->mode,1,0)))goto out;
+	window_lifecycle_commit_fixture=f;
+	if((r=display_client_register(&window_lifecycle_display_client)))goto out;
 	f->windowdev.display=&f->dev;
 	f->windowdev.registered=true;
 	spinlock_init(&f->windowdev.clients_lock);
@@ -725,6 +757,9 @@ static int window_lifecycle_selftest(void){
 	check(!f->windowdev.clients&&!f->windowdev.retired&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),
 		"close drains clients, retired buffers and all output ownership");
 out:
+	if(window_lifecycle_display_client.registered)
+		display_client_unregister(&window_lifecycle_display_client);
+	window_lifecycle_commit_fixture=NULL;
 	if(first){clear_failed_claim(first);window_client_put(first);if(first!=closing)window_client_close(first);}
 	if(second){clear_failed_claim(second);window_client_put(second);if(second!=closing)window_client_close(second);}
 	if(closer)(void)task_join(closer,NULL);
