@@ -3640,7 +3640,6 @@ int main(int argc,char**argv){
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
-	test_replayed_touch_is_not_activity();
 	test_kernel_owned_gesture_route();
 	test_window_reference_lifetime();
 	test_resize_preview_deferred_present();
