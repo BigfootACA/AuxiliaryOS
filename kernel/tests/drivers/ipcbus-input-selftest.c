@@ -33,6 +33,7 @@ static bool check(bool good,const char*message){
 static int lookup_method(const char*path,const char*name,uid_t uid,uint64_t caps){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid,.caps=caps};
+	security_subject_capture(NULL,&cred.security);
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
 	if(!r)ipcbus_method_put(m);
 	return r;
@@ -113,16 +114,6 @@ static int list_mode(const char*path,const char*name,unsigned kind,
 	return ENOENT;
 }
 
-static bool method_allows(const char*path,const char*name,uid_t uid){
-	perm_cred cred={.uid=uid,.gid=uid,
-		.caps=uid?0:1ULL<<NS_CAP_IPC_OWNER};
-	security_subject_capture(task_current(),&cred.security);
-	ipcbus_method*method=NULL;
-	int r=ipcbus_call_lookup(path,name,&cred,&method);
-	if(!r)ipcbus_method_put(method);
-	return !r;
-}
-
 static bool acl_denies_outside_uid(const char*path){
 	struct{
 		struct posix_acl_xattr_header header;
@@ -137,22 +128,20 @@ static bool acl_denies_outside_uid(const char*path){
 			{ACL_OTHER,0,ACL_UNDEFINED_ID},
 		},
 	};
-	perm_cred root={.uid=0,.caps=1ULL<<NS_CAP_IPC_OWNER};
-	security_subject_capture(task_current(),&root.security);
 	ipcbus_method*method=NULL;
-	bool allowed,denied,good;
+	bool allowed,denied;
 	int restore;
-	int r=ipcbus_call_lookup(path,"Open",&root,&method);
+	int r=ipcbus_call_lookup(path,"Open",NULL,&method);
 	if(r)return false;
 	r=ipcbus_perm_change(method->entry,&method->perm,NULL,IPCBUS_PERM_ACL,
 		0,0,0,&acl,sizeof(acl));
-	allowed=!r&&method_allows(path,"Open",1234);
-	denied=!method_allows(path,"Open",1235);
+	allowed=!r&&!lookup_method(path,"Open",1234,0);
+	denied=lookup_method(path,"Open",1235,0)==EACCES;
 	restore=ipcbus_perm_change(method->entry,&method->perm,NULL,
 		IPCBUS_PERM_ACL|IPCBUS_PERM_MODE,0,0,0600,NULL,0);
 	ipcbus_method_put(method);
-	good=allowed&&denied&&!restore&&method_allows(path,"Open",0);
-	return good;
+	return allowed&&denied&&!restore&&
+		!lookup_method(path,"Open",0,1ULL<<NS_CAP_IPC_OWNER);
 }
 
 typedef struct input_event_row{
