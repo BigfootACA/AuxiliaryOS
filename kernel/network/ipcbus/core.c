@@ -9,7 +9,6 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
-#include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<net/if_arp.h>
 #include<stdio.h>
@@ -44,15 +43,6 @@ static ipcbus_kmethod*net_bus_release_method;
 static ipcbus_kmethod*net_bus_route_method;
 static bool net_bus_prepared;
 static mutex net_bus_prepare_lock=mutex_initiator("net-bus-prepare");
-
-static void net_bus_expire_worker(work_struct*work);
-static DECLARE_DELAYED_WORK(net_bus_expire_work,net_bus_expire_worker);
-
-static void net_bus_expire_worker(work_struct*work){
-	(void)work;
-	if(net_bus_ready)net_bus_resources_expire();
-	if(net_bus_ready)schedule_delayed_work(&net_bus_expire_work,1000);
-}
 
 static struct net_bus_link*net_bus_find_dev_locked(net_device*dev){
 	struct net_bus_link*link;
@@ -948,7 +938,6 @@ static int net_bus_init(void){
 	NET_BUS_CREATE("links",net_bus_links_init());
 	net_bus_prepared=true;
 	net_bus_ready=true;
-	schedule_delayed_work(&net_bus_expire_work,1000);
 	mutex_unlock(&net_bus_prepare_lock);
 #undef NET_BUS_CREATE
 	return 0;

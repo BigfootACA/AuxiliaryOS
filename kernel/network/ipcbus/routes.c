@@ -3,6 +3,7 @@
 #include<defines.h>
 #include<kernel/core/log.h>
 #include<kernel/net/event.h>
+#include<kernel/task/workqueue.h>
 #include<net/route.h>
 #include<stdio.h>
 #include"network-bus.h"
@@ -298,6 +299,27 @@ int net_bus_routes_prepare(
 	return r;
 }
 
+static void net_bus_expire_worker(work_struct*work);
+static DECLARE_DELAYED_WORK(net_bus_expire_work,net_bus_expire_worker);
+
+#ifdef CONFIG_FULL_SELFTEST
+bool net_bus_expiry_pending(void){
+	return delayed_work_pending(&net_bus_expire_work);
+}
+#endif
+
+/* net_bus_config_lock serializes resource changes and timer updates. */
+static void net_bus_rearm_expiry(void){
+	uint64_t next=net_bus_addresses_deadline(),now;
+	for(struct net_bus_route*r=net_bus_route_list;r;r=r->next)
+		if(r->valid)next=MIN(next,r->valid);
+	if(next==UINT64_MAX){
+		(void)cancel_delayed_work(&net_bus_expire_work);
+	}else if(net_bus_boot_time_ms(&now)){
+		(void)mod_delayed_work(system_wq,&net_bus_expire_work,next>now?next-now:0);
+	}
+}
+
 static int net_bus_apply(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	struct net_bus_address*addresses=NULL,*old_addresses=NULL;
@@ -342,6 +364,7 @@ static int net_bus_apply(ipcbus_kcall*call,void*priv){
 		addresses=NULL;
 		routes=NULL;
 	}
+	net_bus_rearm_expiry();
 	mutex_unlock(&net_bus_config_lock);
 	if(!r){
 		net_bus_addresses_destroy(old_addresses);
@@ -543,7 +566,7 @@ int net_bus_routes_add(struct net_bus_link*link){
 		&link->apply);
 }
 
-void net_bus_routes_remove_owner(
+static void net_bus_routes_remove_owner(
 	struct net_bus_link*link,const char*owner
 ){
 	struct net_bus_route*removed;
@@ -554,7 +577,7 @@ void net_bus_routes_remove_owner(
 	mutex_unlock(&net_bus_config_lock);
 }
 
-void net_bus_routes_remove_link(struct net_bus_link*link){
+static void net_bus_routes_remove_link(struct net_bus_link*link){
 	struct net_bus_route*removed;
 	mutex_lock_uninterruptible(&net_bus_config_lock);
 	removed=net_bus_routes_detach_link(link);
@@ -563,43 +586,48 @@ void net_bus_routes_remove_link(struct net_bus_link*link){
 	mutex_unlock(&net_bus_config_lock);
 }
 
-void net_bus_routes_expire(void){
-	struct net_bus_route*removed=NULL,*at;
-	uint64_t now;
-	bool changed=false;
-	if(!net_bus_boot_time_ms(&now))return;
-	mutex_lock_uninterruptible(&net_bus_config_lock);
-	at=net_bus_route_list;
-	while(at){
-		struct net_bus_route*route=at;
-		at=at->next;
-		if(!route->valid||route->valid>now)continue;
-		for(struct net_bus_route**link=&net_bus_route_list;*link;
-		    link=&(*link)->next)if(*link==route){
-			*link=route->next;
-			break;
+static bool net_bus_routes_expire(uint64_t now){
+	struct net_bus_route*removed=NULL;
+	for(struct net_bus_route**at=&net_bus_route_list;*at;){
+		struct net_bus_route*route=*at;
+		if(!route->valid||route->valid>now){
+			at=&route->next;
+			continue;
 		}
+		*at=route->next;
 		route->next=removed;
 		removed=route;
-		changed=true;
 	}
+	bool changed=removed!=NULL;
 	net_bus_routes_kernel_remove(removed);
 	net_bus_routes_destroy(removed);
-	mutex_unlock(&net_bus_config_lock);
-	if(changed)net_bus_generation_bump();
+	return changed;
 }
 
 void net_bus_resources_remove(struct net_bus_link*link,const char*owner){
 	net_bus_routes_remove_owner(link,owner);
 	net_bus_addresses_remove_owner(link,owner);
+	mutex_lock_uninterruptible(&net_bus_config_lock);
+	net_bus_rearm_expiry();
+	mutex_unlock(&net_bus_config_lock);
 }
 
 void net_bus_resources_remove_link(struct net_bus_link*link){
 	net_bus_routes_remove_link(link);
 	net_bus_addresses_remove_link(link);
+	mutex_lock_uninterruptible(&net_bus_config_lock);
+	net_bus_rearm_expiry();
+	mutex_unlock(&net_bus_config_lock);
 }
 
-void net_bus_resources_expire(void){
-	net_bus_routes_expire();
-	net_bus_addresses_expire();
+static void net_bus_expire_worker(work_struct*work){
+	uint64_t now;
+	(void)work;
+	if(!net_bus_boot_time_ms(&now))return;
+	mutex_lock_uninterruptible(&net_bus_config_lock);
+	bool changed=net_bus_routes_expire(now);
+	changed|=net_bus_addresses_expire(now);
+	net_bus_rearm_expiry();
+	mutex_unlock(&net_bus_config_lock);
+	if(changed)net_bus_generation_bump();
 }

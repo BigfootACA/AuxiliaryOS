@@ -225,30 +225,29 @@ void net_bus_addresses_remove_link(struct net_bus_link*link){
 	mutex_unlock(&net_bus_config_lock);
 }
 
-void net_bus_addresses_expire(void){
-	struct net_bus_address*removed=NULL,*at;
-	uint64_t now;
-	bool changed=false;
-	if(!net_bus_boot_time_ms(&now))return;
-	mutex_lock_uninterruptible(&net_bus_config_lock);
-	at=net_bus_addresses;
-	while(at){
-		struct net_bus_address*address=at;
-		at=at->next;
-		if(!address->valid||address->valid>now)continue;
-		for(struct net_bus_address**link=&net_bus_addresses;*link;
-		    link=&(*link)->next)if(*link==address){
-			*link=address->next;
-			break;
+uint64_t net_bus_addresses_deadline(void){
+	uint64_t deadline=UINT64_MAX;
+	for(struct net_bus_address*a=net_bus_addresses;a;a=a->next)
+		if(a->valid)deadline=MIN(deadline,a->valid);
+	return deadline;
+}
+
+bool net_bus_addresses_expire(uint64_t now){
+	struct net_bus_address*removed=NULL;
+	for(struct net_bus_address**at=&net_bus_addresses;*at;){
+		struct net_bus_address*address=*at;
+		if(!address->valid||address->valid>now){
+			at=&address->next;
+			continue;
 		}
+		*at=address->next;
 		address->next=removed;
 		removed=address;
-		changed=true;
 	}
+	bool changed=removed!=NULL;
 	net_bus_addresses_kernel_remove(removed);
 	net_bus_addresses_destroy(removed);
-	mutex_unlock(&net_bus_config_lock);
-	if(changed)net_bus_generation_bump();
+	return changed;
 }
 
 void net_bus_write_addresses(

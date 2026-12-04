@@ -80,7 +80,6 @@ extern void net_bus_resources_remove(
 	struct net_bus_link*link,const char*owner
 );
 extern void net_bus_resources_remove_link(struct net_bus_link*link);
-extern void net_bus_resources_expire(void);
 extern int net_bus_owner_check(ipcbus_kcall*call,const char*owner);
 extern bool net_bus_admin(ipcbus_kcall*call);
 extern uint64_t net_bus_owner_token(const char*owner);
@@ -111,13 +110,9 @@ extern void net_bus_routes_attach(struct net_bus_route*list);
 extern void net_bus_addresses_remove_owner(
 	struct net_bus_link*link,const char*owner
 );
-extern void net_bus_addresses_expire(void);
-extern void net_bus_routes_remove_owner(
-	struct net_bus_link*link,const char*owner
-);
-extern void net_bus_routes_expire(void);
+extern bool net_bus_addresses_expire(uint64_t now);
+extern uint64_t net_bus_addresses_deadline(void);
 extern void net_bus_addresses_remove_link(struct net_bus_link*link);
-extern void net_bus_routes_remove_link(struct net_bus_link*link);
 extern int net_bus_route_get(ipcbus_kcall*call,void*priv);
 extern void net_bus_owners_gone(uint64_t bus);
 extern int net_bus_sockets(ipcbus_kcall*call,void*priv);
@@ -153,5 +148,8 @@ extern void net_bus_format_ipv4(uint32_t address,char*text,size_t size);
 extern void net_bus_format_ipv6(const struct in6_addr*address,
 	char*text,size_t size);
 extern bool net_bus_boot_time_ms(uint64_t*value);
+#ifdef CONFIG_FULL_SELFTEST
+extern bool net_bus_expiry_pending(void);
+#endif
 
 #endif
