@@ -270,68 +270,60 @@ register_case(){
 }
 
 group_selected(){
-	local name="$1" group
+	group_matches_case "$1" exact
+}
+
+group_matches_case(){
+	local name="$1" mode="${2:-}" group
 	for group in "${RUN_GROUP_LIST[@]}";do
-		case "$group" in
-			all) return 0;;
-			"$name") return 0;;
+		[ "$group" = all ]&&return 0
+		case "$name" in
+			"$group")return 0;;
+			"$group"-*)[ "$mode" != exact ]&&return 0;;
 		esac
 	done
 	return 1
 }
 
 group_runs_case(){
-	local name="$1" group
-	if group_selected "$name";then
-		return 0
-	fi
-	for group in "${RUN_GROUP_LIST[@]}";do
-		case "$name" in
-			"$group"-*)return 0;;
-		esac
-	done
+	local name="$1"
+	group_matches_case "$name"&&return 0
+	# Resolve aliases against selected groups without following other aliases.
 	case "$name" in
-		video-memory)group_runs_case video;;
-		gui-gfx2d)group_runs_case gui;;
-		window-manager|window-caps)group_runs_case window;;
-		ff-handheld-smoke)group_runs_case ff-handheld;;
-		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
-		multiuser-catalog)group_runs_case multiuser;;
-		nettools-smp2)group_runs_case nettools;;
-		virtio-gpu)group_runs_case virtio;;
-		video-memory)group_runs_case video;;
-		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_runs_case arm64-mitigation;;
-		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
-		nomap-smp1|nomap-smp4)group_runs_case nomap;;
-	gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d)group_runs_case gui;;
-		fork-stress)group_runs_case fork;;
-		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
-		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
-		smccc-smp1|smccc-smp4)group_runs_case smccc;;
-		irq-action-race-smp1|irq-action-race-smp4)group_runs_case irq-action-race;;
-		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
-		dmabuf-smp1|dmabuf-smp4)group_runs_case dmabuf;;
-		image-user)group_runs_case image;;
-		media-gst)group_runs_case media;;
-		ff-stopped-draw)group_runs_case activity-lifecycle||group_runs_case ff;;
-		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
-		wallpaperd)group_runs_case wallpaper;;
-		wallpaper-shell)group_runs_case wallpaper;;
-		gui-shell-prefs)group_runs_case settings;;
-		crypto-user)group_runs_case crypto;;
-		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
-		anr-ui-progress)group_runs_case anr-ui;;
-		gesture-seat-ownership)group_runs_case gesture;;
-		gesture2)group_runs_case gesture;;
-		memtestdbg)group_runs_case memtest;;
-		uefi-smp4)group_runs_case uefi;;
-		efi-nv-smp1)group_runs_case efi-nv;;
-		efi-el1-vhe-smp4)group_runs_case efi-el1;;
-		gui-xml)group_runs_case gui;;
-		uas-*)group_runs_case uas;;
-		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_runs_case qcom-scm-dload;;
-		splitwin-scene-smp1|splitwin-scene-smp4)group_runs_case splitwin;;
-		window-manager)group_runs_case window;;
+		video-memory)group_matches_case video;;
+		window-manager|window-caps)group_matches_case window;;
+		ff-handheld-smoke)group_matches_case ff-handheld;;
+		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
+		multiuser-catalog)group_matches_case multiuser;;
+		nettools-smp2)group_matches_case nettools;;
+		virtio-gpu)group_matches_case virtio;;
+		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
+		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
+		nomap-smp1|nomap-smp4)group_matches_case nomap;;
+		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml)group_matches_case gui;;
+		fork-stress)group_matches_case fork;;
+		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
+		riscv-task-irq-smp1|riscv-task-irq-smp4)group_matches_case riscv-task-irq;;
+		smccc-smp1|smccc-smp4)group_matches_case smccc;;
+		irq-action-race-smp1|irq-action-race-smp4)group_matches_case irq-action-race;;
+		dvfs-smp1|dvfs-smp4)group_matches_case dvfs;;
+		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
+		image-user)group_matches_case image;;
+		media-gst)group_matches_case media;;
+		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
+		wallpaperd|wallpaper-shell)group_matches_case wallpaper;;
+		gui-shell-prefs)group_matches_case settings;;
+		crypto-user)group_matches_case crypto;;
+		compress-user|compress-kernel|compress-initramfs)group_matches_case compress;;
+		anr-ui-progress)group_matches_case anr-ui;;
+		gesture-seat-ownership|gesture2)group_matches_case gesture;;
+		memtestdbg)group_matches_case memtest;;
+		uefi-smp4)group_matches_case uefi;;
+		efi-nv-smp1)group_matches_case efi-nv;;
+		efi-el1-vhe-smp4)group_matches_case efi-el1;;
+		uas-*)group_matches_case uas;;
+		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
+		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		*)return 1;;
 	esac
 }

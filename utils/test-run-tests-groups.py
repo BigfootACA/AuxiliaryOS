@@ -70,10 +70,10 @@ def process_fds(pid):
 def definitions():
     groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
     names = ('validate_group_registry', 'register_case', 'group_selected',
-             'group_runs_case', 'expected_log')
+             'group_matches_case', 'group_runs_case', 'expected_log')
     return groups + '\n' + '\n'.join(
-        re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
-        for name in names)
+        match[0] for name in names
+        if (match := re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)))
 
 
 class Groups(unittest.TestCase):
@@ -114,10 +114,17 @@ class Groups(unittest.TestCase):
                             ('efi-el1', 'efi-el1-vhe-smp4'),
                             ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4'),
                             ('media', 'media-gst'),
+                            ('splitwin', 'splitwin-scene-smp1'),
+                            ('splitwin', 'splitwin-scene-smp4'),
                             ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
                                '! group_runs_case kconf')
+
+    def test_alias_selection_does_not_reenter_lookup(self):
+        self.run_shell('FUNCNEST=2; RUN_GROUP_LIST=(gesture); '
+                       'group_runs_case gesture2 && '
+                       'RUN_GROUP_LIST=(all-kernel) && ! group_runs_case gesture2')
 
     def test_registration_and_logs(self):
         self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
@@ -231,6 +238,10 @@ elif 'rdinit=/bin/wallpaperd-selftest' in cmdline:
     text += 'wallpaperd selftest: all checks passed\n'
 elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
     text += 'desktop-shell-wallpaper-selftest: all checks passed\n'
+elif 'driver_selftest=all ' in cmdline:
+    failed = int(os.environ.get('FAKE_KERNEL_FAILURE', '0'))
+    text += f'Driver self test done: 1 passed, {failed} failed\n'
+    text += 'EFI FormBrowser2 self test done: 1 passed, 0 failed\n'
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
     text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
@@ -284,6 +295,23 @@ output.write_text(text + 'Powering off\n')
             self.assertIn('driver_selftest=dvfs,scmi-cpufreq', args[args.index('-append') + 1])
         self.assertEqual(len(list(self.output.glob('kernel-tests.*/dvfs-smp*.log'))), 2)
 
+    def test_kernel_case_finishes_with_gesture_unselected(self):
+        for name in ('ext-test-image.sh', 'rofs-test-image.sh'):
+            tool = self.runner.with_name(name)
+            tool.write_text('#!/bin/sh\nprintf fixture >"$2"\n')
+            tool.chmod(0o755)
+        # Make an alias loop fail promptly without overflowing Bash's stack.
+        self.env['FUNCNEST'] = '64'
+        for failed, status in ((0, 'PASS'), (1, 'FAIL')):
+            with self.subTest(failed=failed):
+                self.env['FAKE_KERNEL_FAILURE'] = str(failed)
+                result = self.run_runner('all-kernel')
+                self.assertEqual(result.returncode, failed, result.stdout + result.stderr)
+                self.assertNotIn('function nesting level exceeded', result.stderr)
+                self.assertRegex(result.stdout,
+                                 rf'(?m)^{status}: [1-9][0-9]* checks, {failed} failures$')
+        self.assertEqual(len(list(self.output.glob('kernel-tests.*/all-kernel-smp1.log'))), 2)
+
     def test_real_runner_rejects_unknown_group(self):
         result = self.run_runner('unknown-group')
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -315,6 +343,8 @@ output.write_text(text + 'Powering off\n')
         self.assertIn('5 checks, 1 failures', result.stdout)
 
     def test_real_runner_skips_efi_grub_without_kvm(self):
+        for name in ('test-efi-grub-console.py', 'run-efi-grub-compat.py'):
+            self.runner.with_name(name).symlink_to(RUNNER.with_name(name))
         result = self.run_runner('efi-grub')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('5 checks, 0 failures', result.stdout)
