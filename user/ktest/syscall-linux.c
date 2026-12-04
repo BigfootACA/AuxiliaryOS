@@ -35,6 +35,31 @@ static void signal_stop(int sig){
 	(void)sig;
 }
 
+static bool process_sleeping(pid_t pid)
+{
+	char path[64], state[512];
+	int fd, n;
+
+	snprintf(path, sizeof(path), "/proc/%d/status", pid);
+	fd = open(path, O_RDONLY);
+	n = fd >= 0 ? read(fd, state, sizeof(state) - 1) : -1;
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0)
+		return false;
+	state[n] = 0;
+	return strstr(state, "State:\tS") != NULL;
+}
+
+static uint64_t monotonic_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 +
+		(uint64_t)ts.tv_nsec / 1000000;
+}
+
 #define NR_inotify_init1 SYS_inotify_init1
 #define NR_flock SYS_flock
 #define NR_mkdirat SYS_mkdirat
@@ -1203,14 +1228,18 @@ static void time_calls(void){
 		close(handshake[0]),close(handshake[1]);
 	}
 	if(child>0){
-		char path[64],state[512];
-		int fd,n;
-		snprintf(path,sizeof(path),"/proc/%d/status",child);
-		fd=open(path,O_RDONLY);
-		n=fd>=0?read(fd,state,sizeof(state)-1):-1;
-		if(fd>=0)close(fd);
-		if(n>0)state[n]=0;
-		check(n>0&&strstr(state,"State:\tS"),
+		uint64_t deadline = monotonic_ms() + 1000;
+		bool sleeping = false;
+
+		while (child > 0 && !sleeping && monotonic_ms() < deadline) {
+			sleeping = process_sleeping(child);
+			if (sleeping)
+				break;
+			syscall(NR_nanosleep,
+				(uintn_t)&(struct timespec){.tv_nsec = 1000000},
+				0, 0, 0, 0, 0);
+		}
+		check(child > 0 && sleeping,
 			"relative remainder child is sleeping");
 	}
 	req.tv_sec=0,req.tv_nsec=10000000;

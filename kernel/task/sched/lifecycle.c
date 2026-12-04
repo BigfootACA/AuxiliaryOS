@@ -369,31 +369,39 @@ static noreturn void task_exit_common(int code,int sig){
 				continue;
 			}
 			// one that ended already has to be told of to its new parent
-			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE)tell_heir=heir_pid;
-			// and one that asked to hear of its parent ending hears of it, once this is let go
+			if (c->pid == c->tgid && c->state == TASK_ZOMBIE)
+				tell_heir = heir_pid;
+			/* Queue the notification for delivery after reparenting. */
 			else if(c->pdeath_signal)c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
 	pid_ns_put(active);
 	pidfd_task_exit(t);
-	// in batches, however many children there were
+	// deliver orphan notifications in batches, however many children there were
 	while(deaths_due){
 		size_t n=0;
+		bool more = false;
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
-			if(c->pdeath_due&&task_get(c)){
-				c->pdeath_due=false;
-				deaths[n++]=c;
+			if (!c->pdeath_due || !task_get(c))
+				continue;
+			if (n < ARRAY_SIZE(deaths)) {
+				c->pdeath_due = false;
+				deaths[n++] = c;
+			} else {
+				task_put(c);
+				more = true;
 			}
-		}while(n<ARRAY_SIZE(deaths)&&(l=list_next(l)));
+		} while ((l = list_next(l)));
 		sched_lock_release();
 		for(size_t i=0;i<n;i++){
-			(void)signal_send_noinfo(deaths[i],deaths[i]->pdeath_signal);
+			(void)signal_send_noinfo(deaths[i],
+				deaths[i]->pdeath_signal);
 			task_put(deaths[i]);
 		}
-		deaths_due=n==ARRAY_SIZE(deaths);
+		deaths_due = more;
 	}
 	if(tell_heir&&(parent=task_find_get(tell_heir))){
 		task_child_changed(parent);

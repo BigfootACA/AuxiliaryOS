@@ -26,9 +26,11 @@
 #include<sys/resource.h>
 #include<sys/signalfd.h>
 #include<sys/socket.h>
+#include<sys/syscall.h>
 #include<sys/timerfd.h>
 #include<sys/un.h>
 #include<sys/wait.h>
+#include<syscall.h>
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -331,6 +333,54 @@ static int pdeath(void){
 	return 0;
 }
 
+// A child that already exited keeps its ordinary status after reparenting
+static int pdeath_zombie_status(void)
+{
+	int fds[2], mid_status, status;
+	pid_t mid, child;
+
+	if (prctl(PR_SET_CHILD_SUBREAPER, 1) || pipe(fds))
+		return 1;
+	mid = fork();
+	if (mid < 0)
+		return 2;
+	if (!mid) {
+		siginfo_t info = {0};
+		uint64_t end;
+
+		child = fork();
+		if (child < 0)
+			_exit(3);
+		if (!child) {
+			if (prctl(PR_SET_PDEATHSIG, SIGKILL))
+				_exit(4);
+			(void)syscall(SYS_exit, 7, 0, 0, 0, 0, 0);
+			_exit(7);
+		}
+		end = now_ms() + 3000;
+		for (;;) {
+			if (waitid(P_PID, child, &info,
+				WEXITED | WNOHANG | WNOWAIT) == 0 &&
+				info.si_pid == child)
+				break;
+			if (now_ms() >= end)
+				_exit(5);
+			sleep_ms(1);
+		}
+		if (write(fds[1], &child, sizeof(child)) != sizeof(child))
+			_exit(6);
+		_exit(0);
+	}
+	if (read(fds[0], &child, sizeof(child)) != sizeof(child))
+		return 7;
+	if (waitpid(mid, &mid_status, 0) != mid ||
+		!WIFEXITED(mid_status) || WEXITSTATUS(mid_status))
+		return 8;
+	if (waitpid(child, &status, 0) != child)
+		return 9;
+	return WIFEXITED(status) && WEXITSTATUS(status) == 7 ? 0 : 10;
+}
+
 // without a subreaper an orphan goes to init
 static int orphan_to_init(void){
 	int fds[2];
@@ -521,6 +571,9 @@ static int pdeath_many_run(unsigned fail_after){
 		}
 	}
 	if(!supervisor_ok)return 2;
+	if (!(exhausted && reaped == (int)expected && gone == reaped))
+		printf("  pdeath-many: exhausted=%d reaped=%d gone=%d expected=%u\n",
+			exhausted, reaped, gone, expected);
 	return exhausted&&reaped==(int)expected&&gone==reaped?0:3;
 }
 
@@ -596,6 +649,8 @@ void test_procctl(void){
 	prctl(PR_SET_NAME,"ktest");
 	report(in_child(subreaper),"a subreaper takes in the orphans below it");
 	report(in_child(pdeath),"a process hears of its parent ending");
+	report(in_child(pdeath_zombie_status),
+		"an orphaned zombie keeps its normal exit status");
 	report(in_child(orphan_to_init),"an orphan goes to init otherwise");
 	report(in_child(no_new_privs),"no new privileges is set for good, and inherited");
 	report(in_child(limits),"resource limits are kept, and the descriptor one holds");
