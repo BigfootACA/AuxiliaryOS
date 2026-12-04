@@ -890,6 +890,15 @@ int display_damage_layer_locked(display_device*display,display_layer*layer,const
 	return screen_mark_dirty_locked(&display->screen,&mapped);
 }
 
+static void display_layer_complete_hidden(display_device*display){
+	display_commit commit={0};
+	if(display_commit_snapshot(display->dev,&commit)&&
+		display_commit_take(display->dev,&commit)){
+		display_commit_complete(display->dev,&commit,0);
+		display_clients_schedule(display);
+	}
+}
+
 int display_layer_screen_flush(screen*scr,const area*dirty){
 	int r=0;
 	area mapped;
@@ -908,7 +917,11 @@ int display_layer_screen_flush(screen*scr,const area*dirty){
 		visible=true;
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,output_flags);
-	if(r||!visible)return r;
+	if(r)return r;
+	if(!visible){
+		display_layer_complete_hidden(display);
+		return 0;
+	}
 	/*
 	 * Flush only this layer's mapped rect. screen_flush would compose the
 	 * union of leftover output dirty (often the full scanout) and livelock
