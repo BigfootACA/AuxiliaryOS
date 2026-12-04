@@ -119,19 +119,20 @@ static const dma_device_ops geni_handoff_dma_ops={
 	.issue_pending=geni_handoff_dma_issue,.tx_status=geni_handoff_dma_status,
 };
 
-static int geni_spi_handoff_test(geni_wrapper*wrapper,device*dma_dev){
+static __attribute__((noinline)) int geni_spi_handoff_test(geni_wrapper*wrapper,device*dma_dev){
 	const driver*drv=driver_find_by_id("qcom-geni-spi");
 	if(!drv)return ENODEV;
-	uint32_t regs[PAGE_SIZE/sizeof(uint32_t)]={0};
+	uint32_t regs[SE_SPI_DEMUX_SEL/sizeof(uint32_t)+1]={0};
 	clk_fixed_rate fixed;
 	dma_async_tx_descriptor desc;
 	dma_device engine={.dev=dma_dev,.ops=&geni_handoff_dma_ops,.lock=spinlock_initiator};
 	dma_chan tx={.device=&engine,.private=&desc,.allocated=true};
-	geni_spi spi={.gpi_mode=true,.gpi_se_data=true,.tx_channel=&tx,.oversampling=1};
+	static geni_spi spi;
 	device dev={.id="geni-spi-handoff-fixture",.driver=drv,.data=&spi,.status=DEVICE_STARTED,.lock=spinlock_initiator};
 	device_handoff_plan*plan=NULL;
 	uint8_t payload=0x5a;
 	spi_device child={.name="geni-spi-handoff-client",.controller=&spi.controller,.max_speed_hz=1000000,.mode=SPI_CPHA};
+	spi=(geni_spi){.gpi_mode=true,.gpi_se_data=true,.tx_channel=&tx,.oversampling=1};
 	spi.dev=&dev;
 	spi.se=(geni_se){.dev=&dev,.wrapper=wrapper,.base=(void*)regs,.num_clk_levels=1,.clk_perf_tbl={1000000}};
 	if(!(spi.se.clock=zalloc(sizeof(*spi.se.clock))))return ENOMEM;
@@ -206,7 +207,7 @@ static void geni_spi_dma_binding(const char*compatible,bool se_data){
 	free(tree);
 }
 
-static int geni_i2c_dma_stream_test(void){
+static __attribute__((noinline)) int geni_i2c_dma_stream_test(void){
 	static unsigned serial;
 	/* Device tombstones retain the fixture's OF storage. */
 	geni_dma_fixture*f=zalloc(sizeof(*f));
@@ -353,7 +354,8 @@ static int geni_spi_dma_selftest(void){
 	geni_wrapper wrapper={.dev=&wrapper_dev};
 	dma_device engine={.dev=&engine_dev};
 	dma_chan tx={.device=&engine};
-	geni_spi spi={.se={.dev=&se_dev,.wrapper=&wrapper},.tx_channel=&tx};
+	static geni_spi spi;
+	spi=(geni_spi){.se={.dev=&se_dev,.wrapper=&wrapper},.tx_channel=&tx};
 	passed=failed=0;
 	geni_spi_dma_binding("qcom,geni-spi",false);
 	geni_spi_dma_binding("qcom,spi-geni",true);
