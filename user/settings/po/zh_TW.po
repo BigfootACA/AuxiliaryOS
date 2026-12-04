@@ -797,16 +797,8 @@ msgid "Bypass DND"
 msgstr "繞過勿擾"
 
 #: user/settings/ui.c
-msgid "Low"
-msgstr "低"
-
-#: user/settings/ui.c
 msgid "Normal"
 msgstr "一般"
-
-#: user/settings/ui.c
-msgid "High"
-msgstr "高"
 
 #: user/settings/ui.c
 msgid "No"
