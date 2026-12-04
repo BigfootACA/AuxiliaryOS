@@ -15,6 +15,11 @@ target-flags-user-settings += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 
+target-flags-user-settings-tests-selftest.c.o += \
+	-DSETTINGS_KERNEL_ROOT=\"/system/settings-test\"
+target-flags-user-settings-services.c.o += \
+	-DSETTINGS_KERNEL_ROOT=\"/system/settings-test\"
+
 target-user-settings += $(O)/user/settings/main.c.o
 target-user-settings += $(target-user-settings-core)
 target-user-settings += $(O)/user/libconf.so
