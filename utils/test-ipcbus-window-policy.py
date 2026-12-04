@@ -23,14 +23,17 @@ code=r'''
 #include <stddef.h>
 #include <errno.h>
 #include <stdio.h>
-typedef struct {uint32_t uid,tgid;} ipcbus_message;
+typedef struct {uint32_t uid,tgid;uint64_t bus;int value;} ipcbus_message;
 typedef int ipcbus_call;
 typedef int ipcbus_writer;
-typedef struct {uint32_t owner_uid,owner_pid;} gui_window_manager_window;
-typedef struct {uint32_t id;ipcbus_call*call;} wm_show_request;
-typedef struct {int manager;uint32_t ime_target,raised_focus_id;bool ime_visible;
+typedef struct {uint32_t id;uint64_t birth;uint32_t owner_uid,owner_pid,flags,desktop_id;} gui_window_manager_window;
+typedef struct {uint32_t id;uint64_t birth,bus;uint32_t uid,tgid;ipcbus_call*call;} wm_show_request;
+typedef struct {bool active;uint32_t window_id;} wm_kiosk;
+typedef struct {int manager;uint32_t ime_target,raised_focus_id;uint64_t ime_target_birth;
+ bool ime_visible,ime_target_active;
+ wm_kiosk kiosk;
  size_t show_count;wm_show_request shows[4];} wm_state;
-typedef struct {bool visible,minimized;} wm_frame;
+typedef struct {uint32_t client_id;uint64_t client_birth;bool visible,minimized;} wm_frame;
 #define WINDOW_QUERY_BY_ID 1
 #define WM_SHOW_QUEUE_MAX 4U
 #define WM_FRAME_REQUEST_MINIMIZE 1
@@ -47,9 +50,33 @@ static int32_t wm_bus_error(ipcbus_call*c,int error){(void)c;return -error;}
 static int gui_window_client_manager_window(int*m,int f,int i,uint32_t id,int g,gui_window_manager_window*w){
  (void)m;(void)f;(void)i;(void)g;
  if(!id){errno=ENOENT;return -1;}
- *w=(gui_window_manager_window){.owner_uid=id==1?1000:1001,.owner_pid=id+20};return 0;
+ *w=(gui_window_manager_window){.id=id,.birth=(uint64_t)id*10,
+  .owner_uid=id==1?1000:1001,.owner_pid=id+20,.flags=1};return 0;
 }
-static void wm_set_ime(wm_state*s,bool visible,uint32_t id){edits++;s->ime_visible=visible;s->ime_target=id;}
+static bool wm_trust_shell(wm_state*s,const ipcbus_message*m){(void)s;return m->uid==0;}
+static int wm_user_target(wm_state*s,const ipcbus_message*m,uint32_t id,bool shell,gui_window_manager_window*w){
+ (void)s;(void)shell;
+ if(gui_window_client_manager_window(NULL,0,0,id,0,w)<0)return -1;
+ if(m->uid&&m->uid!=w->owner_uid){errno=EACCES;return -1;}
+ return 0;
+}
+static int wm_owned_window(wm_state*s,const ipcbus_message*m,uint32_t id,gui_window_manager_window*w){
+ return wm_user_target(s,m,id,false,w);
+}
+static bool wm_owned_foreground(wm_state*s,const ipcbus_message*m,const gui_window_manager_window*w){
+ (void)s;return !m->uid||m->uid==w->owner_uid;
+}
+static bool wm_kiosk_allows_window(const wm_state*s,uint32_t id){(void)s;(void)id;return true;}
+static bool wm_scene_task_window(wm_state*s,const gui_window_manager_window*w){(void)s;(void)w;return true;}
+static int wm_require_shell_authority(wm_state*s,const ipcbus_message*m){
+ (void)s;if(!m->uid)return 0;errno=EACCES;return -1;
+}
+static bool wm_minimized_remove(wm_state*s,uint32_t id){(void)s;(void)id;return false;}
+static int wm_minimized_add(wm_state*s,uint32_t id){(void)s;(void)id;return 0;}
+static void wm_bus_ime_update(wm_state*s){(void)s;}
+static void wm_set_ime(wm_state*s,bool visible,uint32_t id,uint64_t birth){
+ edits++;s->ime_visible=visible;s->ime_target=id;s->ime_target_birth=birth;
+}
 static wm_frame*wm_find_frame(wm_state*s,uint32_t id){(void)s;(void)id;return NULL;}
 static int wm_frame_restore(wm_state*s,wm_frame*f){(void)s;(void)f;edits++;return 0;}
 static int wm_frame_set_visible(wm_state*s,wm_frame*f,bool v){(void)s;(void)f;(void)v;edits++;return 0;}
@@ -67,6 +94,8 @@ static int wm_show_fullscreen_window(wm_state*s,uint32_t id){(void)s;(void)id;ed
 '''
 if 'wm_bus_owned(' in source:
     code+=function('wm_bus_owned')
+if 'static int wm_authorize_window_control(' in source:
+    code+=function('wm_authorize_window_control')
 for name in ['wm_frame_call','wm_on_ime_show','wm_on_ime_hide','wm_on_activate','wm_on_close',
              'wm_on_show','wm_on_show_fullscreen','wm_on_minimize','wm_on_toggle_maximize',
              'wm_on_snap_left','wm_on_snap_right','wm_on_restore_or_minimize']:
@@ -75,15 +104,15 @@ code+=r'''
 static unsigned failed;
 static void check(bool good,const char*name){if(!good){failed++;fprintf(stderr,"FAIL %s\n",name);}}
 int main(void){
- ipcbus_message owner={.uid=1000},other={.uid=1001},system={0};
+ ipcbus_message owner={.uid=1000,.tgid=21},other={.uid=1001,.tgid=22},system={0};
  int32_t(*handlers[])(int,ipcbus_call*,const ipcbus_message*,void*)={wm_on_ime_show,wm_on_ime_hide,
  wm_on_activate,wm_on_close,wm_on_show,wm_on_show_fullscreen,wm_on_minimize,wm_on_toggle_maximize,
  wm_on_snap_left,wm_on_snap_right,wm_on_restore_or_minimize};
  unsigned count=sizeof(handlers)/sizeof(handlers[0]);
  for(unsigned i=0;i<count;i++){
-  wm_state state={.ime_target=1};target=1;edits=0;
+  wm_state state={.ime_target=1,.ime_target_birth=10};target=1;edits=0;
   check(handlers[i](0,NULL,&owner,&state)==0&&edits,"own UID changes its window");
-  state=(wm_state){.ime_target=1};edits=0;
+  state=(wm_state){.ime_target=1,.ime_target_birth=10};edits=0;
   check(handlers[i](0,NULL,&other,&state)==-EACCES&&!edits&&!state.show_count,"another UID cannot change the window");
   state=(wm_state){.ime_target=2};target=2;edits=0;
   check(handlers[i](0,NULL,&system,&state)==0,"service UID manages windows");
