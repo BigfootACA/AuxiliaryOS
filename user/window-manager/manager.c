@@ -4514,7 +4514,7 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 		state,message,id,(uint64_t)birth,&window);
 	if(!shell&&!supervisor&&wm_require_shell_authority(state,message)<0)
 		return wm_bus_error(call,errno);
-	if(!supervisor&&wm_user_target(state,message,id,true,&window)<0)
+	if(!supervisor&&wm_user_target(state,message,id,shell,&window)<0)
 		return wm_bus_error(call,errno);
 	if(!supervisor&&(!wm_send_key_allowed(state,&window,message->tgid)||
 		(wm_live_shell_broker(state,message->tgid)&&
@@ -4803,7 +4803,8 @@ static bool wm_supervisor_lock_target(
 	gui_window_desktop desktop;
 	if(!state||!message||!window||!state->locked||state->lock_id!=id||
 		message->uid||!message->bus||message->tgid!=state->trust.supervisor_tgid||
-		(state->trust.supervisor_bus&&message->bus!=state->trust.supervisor_bus))return false;
+		(state->trust.supervisor_bus&&message->bus!=state->trust.supervisor_bus)||
+		!wm_pidfd_alive(state->trust.supervisor_fd))return false;
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,window
 	)<0||window->birth!=birth||gui_window_client_desktop_get(

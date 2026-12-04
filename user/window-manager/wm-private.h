@@ -655,6 +655,7 @@ extern int wm_scene_publish(wm_state*state);
 extern void wm_trust_init(wm_state*state);
 extern void wm_trust_fini(wm_state*state);
 extern void wm_trust_check_shell(wm_state*state);
+extern bool wm_pidfd_alive(int fd);
 extern bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window);
 extern bool wm_trust_shell(wm_state*state,const ipcbus_message*message);
 extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window);

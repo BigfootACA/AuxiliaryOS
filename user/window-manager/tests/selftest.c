@@ -12,6 +12,7 @@
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
 #include<signal.h>
+#include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include<stdio.h>
@@ -3444,6 +3445,25 @@ static void test_scene_owner(void){
 	check(!wm_owner_matches(&caller,&surface),"a client without a live surface cannot authorize an action");
 }
 
+static void test_pidfd_liveness(void){
+	pid_t child;
+	int live,dead=-1,status;
+	live=pidfd_open(getpid(),0);
+	check(live>=0&&wm_pidfd_alive(live),
+		"a live supervisor pidfd passes the liveness check");
+	if(live>=0)close(live);
+	child=fork();
+	if(child==0)_exit(0);
+	check(child>0,"the dead supervisor pidfd fixture forks");
+	if(child<=0)return;
+	dead=pidfd_open(child,0);
+	check(dead>=0&&waitpid(child,&status,0)==child&&WIFEXITED(status),
+		"the dead supervisor pidfd fixture exits cleanly");
+	check(dead>=0&&!wm_pidfd_alive(dead),
+		"a dead supervisor pidfd is rejected after POLLHUP/POLLERR");
+	if(dead>=0)close(dead);
+}
+
 static void test_kernel_owned_gesture_route(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -3626,6 +3646,7 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
 	test_scene_owner();
+	test_pidfd_liveness();
 	test_frame_capacity();
 	test_activity_tracking();
 	test_activity_property();

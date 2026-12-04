@@ -13,9 +13,11 @@ bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_wind
 		window->owner_tgid==message->tgid&&window->owner_bus==message->bus;
 }
 
-static bool wm_pidfd_alive(int fd){
+bool wm_pidfd_alive(int fd){
 	struct pollfd watched={.fd=fd,.events=POLLIN};
-	return fd>=0&&poll(&watched,1,0)==0&&pidfd_send_signal(fd,0,NULL,0)==0;
+	if(fd<0||poll(&watched,1,0)!=0||
+		(watched.revents&(POLLHUP|POLLERR|POLLNVAL)))return false;
+	return pidfd_send_signal(fd,0,NULL,0)==0;
 }
 
 void wm_trust_init(wm_state*state){
