@@ -945,9 +945,11 @@ static void __noreturn restart_now(const char *why)
  * ordinary memory and no device can still reach it: free in the buddy
  * allocator, slab, a page table, or a file page-cache folio held by nothing
  * but its cache, mappings and private data, or a process's private folio held
- * only by its mappings. Shmem and dma-buf folios are left out, as is any CMA
- * or isolated pageblock: a display Android leaves running may still fetch
- * from them; so is a pinned folio, by its extra references. A 64 KiB block
+ * only by its mappings. Shmem and dma-buf folios are left out: a display
+ * Android leaves running may still fetch from them; so is a pinned folio, by
+ * its extra references, and any isolated pageblock, which an allocation is
+ * taking apart. CMA pageblocks are judged page by page like the rest: what a
+ * CMA heap lent away is allocated, and its free pages are this CPU's. A 64 KiB block
  * goes to AuxOS only when every page in it qualifies: finer blocks give
  * more, but in runs too many for the reg's slots. Run with IRQs off and
  * only CPU 0 left, right before the jump.
@@ -964,7 +966,17 @@ struct full_mem_scan {
 	unsigned long next_pfn;
 	u64 ram, usable;
 	u64 pages[FM_KINDS];
+	u64 cma_pages;		/* pages that qualify inside CMA pageblocks */
+	u64 fine_pages;		/* pages that qualify, page by page */
+	/* what the pages left out are: no struct page, reserved, shmem, other LRU, kernel */
+	u64 other[5];
 };
+
+enum { FM_OTHER_INVALID, FM_OTHER_RESERVED, FM_OTHER_SHMEM, FM_OTHER_LRU, FM_OTHER_KERNEL };
+
+/* A survey only counts: the runs arrays belong to the jump. */
+static bool survey_running;
+static void full_mem_print_kinds(const struct full_mem_scan *sc);
 
 /* A file folio nobody else holds: what the page-migration expected count allows. */
 static bool full_mem_file_quiet(struct folio *folio)
@@ -1007,8 +1019,10 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_FREE;
 	}
 	sc->buddy_left = 0;
-	if (!pfn_valid(pfn))
+	if (!pfn_valid(pfn)) {
+		sc->other[FM_OTHER_INVALID]++;
 		return FM_OTHER;
+	}
 	page = pfn_to_page(pfn);
 	if (PageBuddy(page)) {
 		unsigned long order = page_private(page);
@@ -1017,8 +1031,10 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 			sc->buddy_left = (1UL << order) - 1;
 		return FM_FREE;
 	}
-	if (PageReserved(page))
+	if (PageReserved(page)) {
+		sc->other[FM_OTHER_RESERVED]++;
 		return FM_OTHER;
+	}
 	folio = page_folio(page);
 	if (folio_test_slab(folio))
 		return FM_SLAB;
@@ -1026,27 +1042,39 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_TABLE;
 	if (full_mem_file_quiet(folio))
 		return FM_FILE;
-	return full_mem_anon_quiet(folio) ? FM_ANON : FM_OTHER;
+	if (full_mem_anon_quiet(folio))
+		return FM_ANON;
+	if (!folio_test_lru(folio))
+		sc->other[FM_OTHER_KERNEL]++;
+	else if (folio_test_swapbacked(folio) && !folio_test_anon(folio))
+		sc->other[FM_OTHER_SHMEM]++;
+	else
+		sc->other[FM_OTHER_LRU]++;
+	return FM_OTHER;
 }
 
-/* CMA and isolated pageblocks belong to an allocator Android may lend from. */
+/* An isolated pageblock is in the middle of a contiguous allocation. */
 static bool full_mem_block_fenced(unsigned long blk)
 {
 	for (unsigned long pfn = blk; pfn < blk + FULL_MEM_BLOCK_PAGES; pfn += pageblock_nr_pages) {
-		int mt;
-
 		if (!pfn_valid(pfn))
 			return true;
-		mt = get_pageblock_migratetype(pfn_to_page(pfn));
-		if (is_migrate_cma(mt) || is_migrate_isolate(mt))
+		if (is_migrate_isolate(get_pageblock_migratetype(pfn_to_page(pfn))))
 			return true;
 	}
 	return false;
 }
 
+static bool full_mem_block_cma(unsigned long blk)
+{
+	return is_migrate_cma(get_pageblock_migratetype(pfn_to_page(blk)));
+}
+
 /* The scan's runs; the last AUXKEXEC_MAX_SEGMENTS slots stay for the destinations. */
 static void full_mem_add(struct full_mem_scan *sc, u64 start, u64 end)
 {
+	if (survey_running)
+		return;
 	if (sc->n && full_mem_runs[sc->n - 1].end == start) {
 		full_mem_runs[sc->n - 1].end = end;
 		return;
@@ -1060,7 +1088,7 @@ static void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
 {
 	u64 start = PFN_PHYS(pfn);
 
-	if (!full_mem_fine)
+	if (!full_mem_fine || survey_running)
 		return;
 	if (sc->fine_n && full_mem_fine[sc->fine_n - 1].end == start) {
 		full_mem_fine[sc->fine_n - 1].end = start + PAGE_SIZE;
@@ -1093,11 +1121,15 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 			enum full_mem_kind kind = full_mem_classify(sc, pfn);
 
 			count[kind]++;
-			if (kind != FM_OTHER)
+			if (kind != FM_OTHER) {
+				sc->fine_pages++;
 				full_mem_fine_add(sc, pfn);
+			}
 			sc->next_pfn = pfn + 1;
 		}
 		ok = !count[FM_OTHER];
+		if (full_mem_block_cma(blk))
+			sc->cma_pages += FULL_MEM_BLOCK_PAGES - count[FM_OTHER];
 		for (int k = 0; k < FM_KINDS; k++)
 			sc->pages[k] += ok || k == FM_OTHER ? count[k] : 0;
 		if (ok) {
@@ -1270,13 +1302,60 @@ static int full_mem_rewrite(void)
 	}
 	pr_debug("auxkexec: full memory: RAM %llu MiB, %llu MiB ours in %u runs, %llu MiB in %u runs for AuxOS\n",
 		 sc.ram >> 20, sc.usable >> 20, scanned, kept >> 20, merged);
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu; left out: CMA/isolated %llu, other %llu\n",
-		 (sc.pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc.pages[FM_FILE] << PAGE_SHIFT) >> 20,
-		 (sc.pages[FM_ANON] << PAGE_SHIFT) >> 20,
-		 (sc.pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc.pages[FM_TABLE] << PAGE_SHIFT) >> 20,
-		 (sc.pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc.pages[FM_OTHER] << PAGE_SHIFT) >> 20);
+	full_mem_print_kinds(&sc);
 	return kept ? 0 : -ENOSPC;
 }
+
+/* What a scan found, by kind, and what the pages it left out are. */
+static void full_mem_print_kinds(const struct full_mem_scan *sc)
+{
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu; left out: isolated %llu, other %llu\n",
+		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
+	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
+		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
+		 (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
+		 (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,
+		 (sc->other[FM_OTHER_LRU] << PAGE_SHIFT) >> 20,
+		 (sc->other[FM_OTHER_KERNEL] << PAGE_SHIFT) >> 20,
+		 (sc->fine_pages << PAGE_SHIFT) >> 20,
+		 (sc->cma_pages << PAGE_SHIFT) >> 20);
+}
+
+/*
+ * debug: writing 1 runs the jump's scan on the live system and prints what
+ * it finds, so the memory AuxOS would miss can be looked at without a jump.
+ * Pages change state meanwhile, so the counts are an estimate.
+ */
+static int survey_set(const char *val, const struct kernel_param *kp)
+{
+	struct full_mem_scan *sc;
+
+	if (!sysfs_streq(val, "1"))
+		return -EINVAL;
+	sc = kzalloc(sizeof(*sc), GFP_KERNEL);
+	if (!sc)
+		return -ENOMEM;
+	mutex_lock(&auxkexec_lock);
+	/* an armed plan's runs are the jump's; the survey only counts */
+	survey_running = true;
+	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), sc, full_mem_walk);
+	survey_running = false;
+	mutex_unlock(&auxkexec_lock);
+	pr_debug("auxkexec: survey: RAM %llu MiB, %llu MiB in 64 KiB blocks\n",
+		 sc->ram >> 20, sc->usable >> 20);
+	full_mem_print_kinds(sc);
+	kfree(sc);
+	return 0;
+}
+
+static const struct kernel_param_ops survey_ops = {
+	.set = survey_set,
+};
+module_param_cb(survey, &survey_ops, NULL, 0200);
+MODULE_PARM_DESC(survey, "debug: write 1 to print what the full-memory scan finds now");
 
 /*
  * Drop the shutdown hooks named in skip_shutdown, so device_shutdown() leaves
