@@ -165,6 +165,7 @@ VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
+VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
@@ -1886,6 +1887,14 @@ run_case "fd-flags" 2 yes "loglevel=6 driver_selftest=fd-flags-race kernel_only_
 expect_in "fd-flags" "$LOGDIR/fd-flags.log" \
 	'descriptor flags race: 16 checks, 0 failures' \
 	'close and dup2 cannot race descriptor flags lookup'
+
+run_case "geni-spi-dma" 1 yes "loglevel=6 driver_selftest=geni-spi-dma,kexec kernel_only_test"
+expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
+	'GENI SPI DMA self test done: [1-9][0-9]* passed, 0 failed' \
+	"GENI SPI DMA mappings stay covered until handoff or removal"
+expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
+	'kexec core self test done: [1-9][0-9]* passed, 0 failed' \
+	"the device handoff transaction selftest passes"
 
 if group_selected qcom-dsi;then
 	run_case "qcom-dsi" 1 yes \

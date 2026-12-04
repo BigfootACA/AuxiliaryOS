@@ -70,13 +70,22 @@ static const device_handoff_ops geni_spi_handoff_ops={
 	.owns_dma=geni_spi_handoff_owns_dma,
 };
 
+int geni_spi_register_handoff(geni_spi*d){
+	int r;
+	if(!d->gpi_mode)return 0;
+	d->handoff=(device_handoff_participant){.name=d->dev->id,.ops=&geni_spi_handoff_ops,.context=d};
+	if((r=device_handoff_register(&d->handoff))!=0)return r;
+	d->handoff_registered=true;
+	return 0;
+}
+
 static int geni_spi_release_probe(geni_spi*d){
 	int r;
-	if(d->handoff_registered&&(r=device_handoff_unregister(&d->handoff))!=0)return r;
-	d->handoff_registered=false;
 	if(d->controller.registered&&(r=spi_unregister_controller(&d->controller))!=0)return r;
 	if((r=geni_spi_gpi_recover(d))!=0)return r;
 	if((r=geni_spi_gpi_free_buffers(d))!=0)return r;
+	if(d->handoff_registered&&(r=device_handoff_unregister(&d->handoff))!=0)return r;
+	d->handoff_registered=false;
 	if(d->irq_claimed){
 		if(d->irq_armed)irq_disable(d->irq);
 		(void)irq_unregister_handler(d->irq,geni_spi_irq_handler,d);
@@ -204,11 +213,7 @@ static int geni_spi_probe(device*dev){
 	d->controller.dev=dev;
 	d->controller.of_node=&dev->of;
 	if((r=spi_register_controller(&d->controller))!=0)goto fail;
-	if(d->gpi_mode){
-		d->handoff=(device_handoff_participant){.name=dev->id,.ops=&geni_spi_handoff_ops,.context=d};
-		if((r=device_handoff_register(&d->handoff))!=0)goto fail;
-		d->handoff_registered=true;
-	}
+	if((r=geni_spi_register_handoff(d))!=0)goto fail;
 	dev_info(
 		dev,"GENI SPI at 0x%"FMT_H64" (%u-word FIFO, %s mode)",
 		dev->res->real,d->tx_fifo_depth,d->gpi_mode?"GPI DMA":"FIFO/SE DMA"

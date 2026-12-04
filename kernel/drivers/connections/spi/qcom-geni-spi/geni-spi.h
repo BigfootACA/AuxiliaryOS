@@ -136,5 +136,6 @@ extern int geni_spi_gpi_free_buffers(geni_spi*d);
 extern int geni_spi_gpi_recover(geni_spi*d);
 extern void geni_spi_unmap_internal(geni_spi*d,int result);
 extern const spi_controller_ops geni_spi_ops;
+extern int geni_spi_register_handoff(geni_spi*d);
 
 #endif

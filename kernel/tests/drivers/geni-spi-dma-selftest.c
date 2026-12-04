@@ -90,6 +90,108 @@ static const driver geni_dma_driver={
 static int geni_dma_stop(dma_chan*chan){return *(int*)chan->private;}
 static const dma_device_ops geni_dma_engine_ops={.terminate_all=geni_dma_stop};
 
+static int geni_handoff_dma_config(dma_chan*chan,const dma_slave_config*config){
+	(void)chan;
+	return config->direction==DMA_MEM_TO_DEV?0:EINVAL;
+}
+
+static dma_async_tx_descriptor*geni_handoff_dma_prep(dma_chan*chan,const dma_sg*sg,
+	unsigned count,dma_transfer_direction direction,unsigned flags){
+	(void)sg;(void)count;(void)direction;(void)flags;
+	dma_async_tx_descriptor*desc=chan->private;
+	*desc=(dma_async_tx_descriptor){.chan=chan,.cookie=DMA_COOKIE_INVALID};
+	return desc;
+}
+
+static void geni_handoff_dma_issue(dma_chan*chan){
+	dma_async_tx_descriptor*desc=chan->private;
+	desc->callback(desc->callback_param);
+}
+
+static dma_status geni_handoff_dma_status(dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state){
+	dma_async_tx_descriptor*desc=chan->private;
+	(void)state;
+	return cookie==desc->cookie?DMA_TX_COMPLETE:DMA_TX_UNKNOWN;
+}
+
+static const dma_device_ops geni_handoff_dma_ops={
+	.config=geni_handoff_dma_config,.prep_slave_sg=geni_handoff_dma_prep,
+	.issue_pending=geni_handoff_dma_issue,.tx_status=geni_handoff_dma_status,
+};
+
+static int geni_spi_handoff_test(geni_wrapper*wrapper,device*dma_dev){
+	const driver*drv=driver_find_by_id("qcom-geni-spi");
+	if(!drv)return ENODEV;
+	uint32_t regs[PAGE_SIZE/sizeof(uint32_t)]={0};
+	clk_fixed_rate fixed;
+	dma_async_tx_descriptor desc;
+	dma_device engine={.dev=dma_dev,.ops=&geni_handoff_dma_ops,.lock=spinlock_initiator};
+	dma_chan tx={.device=&engine,.private=&desc,.allocated=true};
+	geni_spi spi={.gpi_mode=true,.gpi_se_data=true,.tx_channel=&tx,.oversampling=1};
+	device dev={.id="geni-spi-handoff-fixture",.driver=drv,.data=&spi,.status=DEVICE_STARTED,.lock=spinlock_initiator};
+	device_handoff_plan*plan=NULL;
+	uint8_t payload=0x5a;
+	spi_device child={.name="geni-spi-handoff-client",.controller=&spi.controller,.max_speed_hz=1000000,.mode=SPI_CPHA};
+	spi.dev=&dev;
+	spi.se=(geni_se){.dev=&dev,.wrapper=wrapper,.base=(void*)regs,.num_clk_levels=1,.clk_perf_tbl={1000000}};
+	if(!(spi.se.clock=zalloc(sizeof(*spi.se.clock))))return ENOMEM;
+	spi.se.clock->hw=clk_fixed_rate_init(&fixed,"geni-spi-handoff-clock",1000000);
+	spi.controller=(spi_controller){
+		.name="geni-spi-handoff",.bus_num=-1,.num_chipselect=1,.mode_bits=SPI_CPHA,.ops=&geni_spi_ops,.data=&spi,.dev=&dev,
+	};
+	completion_init(&spi.complete,"geni-spi-handoff");
+	int r=spi_register_controller(&spi.controller);
+	if(r||(r=geni_spi_register_handoff(&spi))||(r=spi_register_device(&child)))goto out;
+	r=spi_write(&child,&payload,sizeof(payload));
+	check(!r&&spi.gpi_tx&&spi.gpi_rx&&dma_device_has_mappings(wrapper->dev),
+		"GPI transfer leaves both payloads mapped on the wrapper");
+	if(r)goto out;
+	plan=device_handoff_prepare();
+	check(plan!=NULL,"handoff accepts the wrapper with retained GPI payloads");
+	if(!plan){r=errno;goto out;}
+	r=device_handoff_drain(plan);
+	check(!r&&!spi.gpi_tx&&!spi.gpi_rx&&!dma_device_has_mappings(wrapper->dev),
+		"drain retires both retained payloads and their wrapper mappings");
+	if(r)goto out;
+	geni_spi_write(&spi,SE_SPI_CPHA,0);
+	check(spi_write(&child,&payload,sizeof(payload))==ESHUTDOWN,"draining GPI controller rejects a transfer");
+	check(!geni_spi_read(&spi,SE_SPI_CPHA),"draining GPI controller rejects a message before programming registers");
+	if((r=device_handoff_destroy(plan)))goto out;
+	plan=NULL;
+	r=spi_write(&child,&payload,sizeof(payload));
+	check(!r&&spi.gpi_tx&&spi.gpi_rx,"handoff rollback restores successful GPI transfers");
+	if(r)goto out;
+
+	child.probing=true;
+	r=driver_call_remove(&dev);
+	child.probing=false;
+	check(r==EBUSY&&dev.status==DEVICE_STARTED&&spi.controller.registered,
+		"busy SPI child keeps its controller started after failed removal");
+	plan=device_handoff_prepare();
+	check(plan!=NULL,"failed controller removal leaves the wrapper covered for handoff");
+	if(plan){
+		if((r=device_handoff_destroy(plan)))goto out;
+		plan=NULL;
+	}
+	block_unmap=true;
+	r=driver_call_remove(&dev);
+	block_unmap=false;
+	check(r&&dev.status==DEVICE_STARTED&&dma_device_has_mappings(wrapper->dev),
+		"failed DMA retirement leaves live wrapper mappings for retry");
+	plan=device_handoff_prepare();
+	check(plan!=NULL,"failed DMA retirement leaves the wrapper covered for handoff");
+	r=0;
+out:
+	if(plan){
+		int cleanup=device_handoff_destroy(plan);
+		if(cleanup)return cleanup;
+	}
+	int cleanup=driver_call_remove(&dev);
+	check(!cleanup&&dev.status==DEVICE_STOPPED&&!spi.handoff.registered&&!dma_device_has_mappings(wrapper->dev),
+		"successful remove retires payload mappings and unregisters the participant");
+	return r?:cleanup;
+}
+
 static void geni_spi_dma_binding(const char*compatible,bool se_data){
 	fdt tree=zalloc(1024);
 	of_match*match=NULL;
@@ -223,7 +325,9 @@ static int geni_i2c_dma_stream_test(void){
 	}
 	check(iommu_iova_to_phys_device(engine.dev,ring_dma)==mm_virt_to_phys((uintptr_t)ring),
 		"payload retirement preserves the live GPI ring mapping");
-	r=0;
+	dma_free_coherent(engine.dev,PAGE_SIZE,ring,ring_dma);
+	ring=NULL;
+	r=geni_spi_handoff_test(&wrapper,engine.dev);
 out:
 	block_unmap=false;tx_stop=rx_stop=0;
 	if(i2c.gpi_buffer){int cleanup=geni_i2c_gpi_recover(&i2c);if(cleanup)return cleanup;}

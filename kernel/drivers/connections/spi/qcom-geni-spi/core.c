@@ -111,6 +111,7 @@ int geni_spi_prepare_message(spi_controller*controller,spi_message*message){
 	spi_device*spi=message?message->spi:NULL;
 	uint32_t value;
 	if(!d||!spi||spi->chip_select>=GENI_SPI_MAX_CS)return EINVAL;
+	if(d->gpi_mode&&__atomic_load_n(&d->handoff_draining,__ATOMIC_ACQUIRE))return ESHUTDOWN;
 	geni_spi_write(d,SE_SPI_LOOPBACK,(spi->mode&SPI_LOOP)?GENI_SPI_LOOPBACK:0);
 	geni_spi_write(d,SE_SPI_DEMUX_SEL,spi->chip_select);
 	geni_spi_write(d,SE_SPI_CPHA,(spi->mode&SPI_CPHA)?GENI_SPI_CPHA:0);
