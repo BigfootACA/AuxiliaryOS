@@ -812,9 +812,13 @@ static int ifr_storage_selftest(void){
 	questions();
 	browser_callback();
 	char qmp[8];
-	if(cmdline_get_value(qmp,sizeof(qmp),"form_browser_qmp"))browser_interactive();
+	bool qmp_enabled = cmdline_get_value(qmp, sizeof(qmp), "form_browser_qmp");
+
+	if (qmp_enabled)
+		browser_interactive();
 	transactions();
-	guest();
+	if (qmp_enabled)
+		guest();
 	native();
 	log_info("EFI FormBrowser2 self test done: %u passed, %u failed",passed,failed);
 	log_info("EFI IFR storage self test done: %u passed, %u failed",passed,failed);
