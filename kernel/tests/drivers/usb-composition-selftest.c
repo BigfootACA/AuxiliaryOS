@@ -245,7 +245,7 @@ static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*da
 }
 
 static bool counter_path_readable(const char*path){
-	uint64_t value[64];
+	uint64_t value[256];
 	size_t len;
 	return path&&!ipcbus_kproperty_get(path,"Counters",value,sizeof(value),&len,NULL)&&
 		ipcbus_view_count(ipcbus_view_root(value,len,NULL))>0;
@@ -279,7 +279,7 @@ static void counter_read_wait(int error,void*data){
 
 static int counter_reader(void*data){
 	counter_read_race*race=data;
-	uint64_t value[64];
+	uint64_t value[256];
 	size_t len;
 	race->result=ipcbus_kproperty_get(race->path,"Counters",value,
 		sizeof(value),&len,NULL);
