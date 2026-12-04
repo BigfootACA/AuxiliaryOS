@@ -46,6 +46,8 @@ struct self_cancel_state{
 	bool returned;
 };
 
+static struct self_cancel_state *start_self_cancel_state;
+
 struct update_state{
 	struct sensor_watch*watch;
 	struct sensor_watch_config config;
@@ -91,6 +93,12 @@ static void self_cancel_watch_event(struct sensor_watch*watch,
 	complete(&state->done);
 }
 
+static void wait_for_start_self_cancel(struct sensor_watch*watch){
+	(void)watch;
+	if(start_self_cancel_state)
+		(void)wait_for_completion_timeout(&start_self_cancel_state->done,500);
+}
+
 static int cancel_watch_worker(void*private){
 	struct cancel_state*state=private;
 	complete(&state->started);
@@ -122,6 +130,7 @@ static int sensor_threshold_test(void){
 	struct watch_state state;
 	struct cancel_state cancel={0};
 	struct self_cancel_state self_cancel={0};
+	struct self_cancel_state start_cancel={0};
 	struct update_state update={0};
 	task*canceller=NULL;
 	task*updater=NULL;
@@ -243,6 +252,18 @@ static int sensor_threshold_test(void){
 		      !wait_for_completion_timeout(&self_cancel.done,500) &&
 		      self_cancel.returned,
 	      "a watch callback can cancel its own watch");
+	watch=NULL;
+	completion_init(&start_cancel.entered,"sensor-start-self-cancel-entered");
+	completion_init(&start_cancel.done,"sensor-start-self-cancel-done");
+	start_self_cancel_state=&start_cancel;
+	sensor_test_set_watch_start_hook(&sim.sensor,wait_for_start_self_cancel);
+	check(!sensor_channel_watch(channel,&config,self_cancel_watch_event,
+			&start_cancel,&watch) && watch && start_cancel.returned &&
+			sensor_watch_alive(watch)==ENODEV,
+		"a callback can cancel before watch creation returns");
+	sensor_test_set_watch_start_hook(NULL,NULL);
+	start_self_cancel_state=NULL;
+	if(watch)sensor_watch_cancel(watch);
 	watch=NULL;
 	task_msleep(20);
 	config.kind=SENSOR_WATCH_THRESHOLD;
