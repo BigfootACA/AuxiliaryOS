@@ -422,6 +422,7 @@ typedef struct evdev_inject_handler_state{
 	unsigned last_type;
 	unsigned last_code;
 	int last_value;
+	bool last_synthetic;
 }evdev_inject_handler_state;
 
 typedef struct evdev_inject_device_state{
@@ -441,6 +442,17 @@ static void evdev_test_inject_event(
 	state->last_type=type;
 	state->last_code=code;
 	state->last_value=value;
+}
+
+static void evdev_test_repeat_event_data(
+	input_dev*device,const input_event_data*event,void*data
+){
+	evdev_inject_handler_state*state=data;
+	(void)device;
+	if(event->type==EV_KEY&&event->value==2){
+		state->events++;
+		state->last_synthetic=event->synthetic;
+	}
 }
 
 static int evdev_test_inject_output(input_dev*device,unsigned type,unsigned code,int value){
@@ -780,6 +792,9 @@ static void evdev_test_repeat_keymap(void){
 	uint64_t generation,deadline;
 	size_t repeat_count;
 	bool registered=false,saw_repeat=false;
+	evdev_inject_handler_state injected={0};
+	input_handler injected_handler={.event_data=evdev_test_repeat_event_data,.data=&injected};
+	bool handler_registered=false;
 	int r;
 	device=malloc(sizeof(*device));
 	if(unlikely(!device)){
@@ -848,6 +863,18 @@ static void evdev_test_repeat_keymap(void){
 		!(device->keystate[KEY_A/64U]&BIT(KEY_A%64U));
 	spinlock_unlock(&device->event_lock);
 	evdev_test_check(r,"generate software autorepeat events and cancel them on key release");
+	(void)input_set_repeat(device,5U,10U);
+	if(!input_register_handler(&injected_handler))handler_registered=true;
+	injected.events=0;
+	if(handler_registered){
+		input_flush_events(device);
+		input_inject_event(device,&injected_handler,EV_KEY,KEY_A,1);
+		selftest_wait_while(!injected.events)task_msleep(1);
+		input_inject_event(device,&injected_handler,EV_KEY,KEY_A,0);
+	}
+	evdev_test_check(handler_registered&&injected.last_synthetic,
+		"synthetic key autorepeat remains tagged as injected");
+	if(handler_registered)(void)input_unregister_handler(&injected_handler);
 	evdev_test_check(
 		input_get_keycode(device,&entry)==0&&entry.keycode==KEY_A&&entry.index==KEY_A,
 		"translate a scalar scancode through the generic keymap"

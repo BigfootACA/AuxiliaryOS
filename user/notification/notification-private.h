@@ -58,9 +58,17 @@ struct notification_item{
 	bool popup;
 };
 
+typedef struct notification_heads_up_slot notification_heads_up_slot;
+struct notification_heads_up_slot{
+	char app[NOTIFICATION_APP_MAX+1];
+	uint64_t last_ms;
+	bool valid;
+};
+
 struct notification_model{
 	notification_item items[NOTIFICATION_QUEUE_MAX];
 	notification_policy policy;
+	notification_heads_up_slot heads_up_slots[NOTIFICATION_CHANNEL_MAX];
 	size_t count;
 	uint64_t sequence;
 	uint32_t next_id;

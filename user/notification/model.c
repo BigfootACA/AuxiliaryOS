@@ -94,8 +94,36 @@ static uint64_t notification_expiry(const notification_message*message,uint64_t 
 	return now_ms+timeout;
 }
 
+static bool notification_model_heads_up_allowed(
+	notification_model*model,const char*app,uint64_t now_ms
+){
+	notification_heads_up_slot*free_slot=NULL,*oldest=NULL;
+	if(!model||!app)return false;
+	for(size_t index=0;index<ARRAY_SIZE(model->heads_up_slots);index++){
+		notification_heads_up_slot*slot=&model->heads_up_slots[index];
+		if(!slot->valid){
+			if(!free_slot)free_slot=slot;
+			continue;
+		}
+		if(!strcmp(slot->app,app)){
+			if(now_ms<slot->last_ms||now_ms-slot->last_ms<
+				NOTIFICATION_HEADS_UP_RATE_INTERVAL_MS)return false;
+			slot->last_ms=now_ms;
+			return true;
+		}
+		if(!oldest||slot->last_ms<oldest->last_ms)oldest=slot;
+	}
+	if(!free_slot)free_slot=oldest;
+	if(!free_slot)return false;
+	strlcpy(free_slot->app,app,sizeof(free_slot->app));
+	free_slot->last_ms=now_ms;
+	free_slot->valid=true;
+	return true;
+}
+
 static void notification_model_delivery(
 	notification_model*model,const notification_message*message,
+	uint64_t now_ms,bool rate_limit,
 	notification_importance*importance,bool*heads_up,bool*popup
 ){
 	const notification_channel*known;
@@ -119,19 +147,20 @@ static void notification_model_delivery(
 			(!model->policy.dnd ||
 			 (model->policy.dnd_allow_critical &&
 			  message->urgency == NOTIFICATION_URGENCY_CRITICAL));
-		if (!*popup)
-			*heads_up = false;
-		return;
+	}else{
+		*importance=known->importance,bypass=known->bypass_dnd;
+		*heads_up=*importance==NOTIFICATION_IMPORTANCE_HIGH||
+			(*importance==NOTIFICATION_IMPORTANCE_NORMAL&&
+			 message->urgency==NOTIFICATION_URGENCY_CRITICAL);
+		*popup=*importance!=NOTIFICATION_IMPORTANCE_LOW&&
+			(!model->policy.dnd||bypass||
+			 (model->policy.dnd_allow_critical&&
+			  message->urgency==NOTIFICATION_URGENCY_CRITICAL));
 	}
-	*importance=known->importance,bypass=known->bypass_dnd;
-	*heads_up=*importance==NOTIFICATION_IMPORTANCE_HIGH||
-		(*importance==NOTIFICATION_IMPORTANCE_NORMAL&&
-		 message->urgency==NOTIFICATION_URGENCY_CRITICAL);
-	*popup=*importance!=NOTIFICATION_IMPORTANCE_LOW&&
-		(!model->policy.dnd||bypass||
-		 (model->policy.dnd_allow_critical&&
-		  message->urgency==NOTIFICATION_URGENCY_CRITICAL));
 	if(!*popup)*heads_up=false;
+	if(*heads_up&&rate_limit&&
+		!notification_model_heads_up_allowed(model,message->app,now_ms))
+		*heads_up=false;
 }
 
 int notification_model_submit(
@@ -146,7 +175,7 @@ int notification_model_submit(
 	if(!model||notification_message_validate(message)<0)return -1;
 	if(message->flags&NOTIFICATION_FLAG_WAIT){errno=EINVAL;return -1;}
 	(void)notification_model_expire(model,now_ms);
-	notification_model_delivery(model,message,&importance,&heads_up,&popup);
+	notification_model_delivery(model,message,now_ms,true,&importance,&heads_up,&popup);
 	if(message->replace_id)index=notification_model_find(model,message->replace_id);
 	assigned=index==SIZE_MAX?notification_model_allocate_id(model):message->replace_id;
 	if(!assigned){errno=ENOSPC;return -1;}
@@ -175,7 +204,7 @@ size_t notification_model_reclassify(notification_model*model){
 		notification_item*item=&model->items[index];
 		notification_importance importance;
 		bool heads_up,popup;
-		notification_model_delivery(model,&item->message,&importance,&heads_up,&popup);
+		notification_model_delivery(model,&item->message,0,false,&importance,&heads_up,&popup);
 		if(item->importance!=importance||item->heads_up!=heads_up||item->popup!=popup)changed++;
 		item->importance=importance,item->heads_up=heads_up,item->popup=popup;
 	}

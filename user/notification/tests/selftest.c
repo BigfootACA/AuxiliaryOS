@@ -326,13 +326,14 @@ static void test_snapshot(void){
 
 static void test_channels(void){
 	static notification_model model;
-	notification_message message=test_message("Channel normal");
-	notification_channel channel;
+	static notification_message message;
+	static notification_channel channel;
 	uint32_t normal=0,high=0,low=0,critical=0,bypass=0;
+	message=test_message("Channel normal"),message.timeout_ms=0;
 	check(notification_model_init(&model,49)==0,
 		"the channel test model initializes");
 	check(notification_model_submit(&model,&message,1,&normal)==0&&
-		model.count==1&&model.policy.count==1&&
+		model.count==1&&model.policy.count==0&&
 		!model.items[0].heads_up&&model.items[0].popup,
 		"a normal notification discovers its channel and still pops up");
 	notification_channel_init(&channel);
@@ -341,40 +342,40 @@ static void test_channels(void){
 	channel.importance=NOTIFICATION_IMPORTANCE_HIGH;
 	check(notification_policy_set_channel(&model.policy,&channel)==1,
 		"a known channel can be raised to high importance");
-	message=test_message("Channel high");
-	check(notification_model_submit(&model,&message,2,&high)==0&&
+	message=test_message("Channel high"),message.timeout_ms=0;
+	check(notification_model_submit(&model,&message,2000,&high)==0&&
 		model.count==2&&model.items[1].heads_up&&model.items[1].popup,
 		"a high-importance channel presents a heads-up notification");
 	channel.importance=NOTIFICATION_IMPORTANCE_LOW;
 	check(notification_policy_set_channel(&model.policy,&channel)==1,
 		"a known channel can be silenced");
-	message=test_message("Channel low");
-	check(notification_model_submit(&model,&message,3,&low)==0&&
+	message=test_message("Channel low"),message.timeout_ms=0;
+	check(notification_model_submit(&model,&message,3000,&low)==0&&
 		model.count==3&&!model.items[2].heads_up&&!model.items[2].popup,
 		"a low-importance channel keeps its notification out of the popup stack");
 	channel.importance=NOTIFICATION_IMPORTANCE_NORMAL;
 	check(notification_policy_set_channel(&model.policy,&channel)==1,
 		"a known channel can return to normal importance");
-	message=test_message("Channel critical");
+	message=test_message("Channel critical"),message.timeout_ms=0;
 	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
-	check(notification_model_submit(&model,&message,4,&critical)==0&&
+	check(notification_model_submit(&model,&message,4000,&critical)==0&&
 		model.items[3].heads_up&&model.items[3].popup,
 		"critical urgency on a normal channel is still a heads-up");
 	model.policy.dnd=true,model.policy.dnd_allow_critical=true;
-	message=test_message("DND normal");
-	check(notification_model_submit(&model,&message,5,NULL)==0&&
+	message=test_message("DND normal"),message.timeout_ms=0;
+	check(notification_model_submit(&model,&message,5000,NULL)==0&&
 		!model.items[4].popup&&!model.items[4].heads_up,
 		"DND suppresses a normal notification without losing it");
-	message=test_message("DND critical");
+	message=test_message("DND critical"),message.timeout_ms=0;
 	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
-	check(notification_model_submit(&model,&message,6,NULL)==0&&
+	check(notification_model_submit(&model,&message,6000,NULL)==0&&
 		model.items[5].popup&&model.items[5].heads_up,
 		"DND lets critical urgency through when it is allowed");
 	channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
 	check(notification_policy_set_channel(&model.policy,&channel)==1,
 		"a high channel can bypass DND");
-	message=test_message("DND bypass");
-	check(notification_model_submit(&model,&message,7,&bypass)==0&&
+	message=test_message("DND bypass"),message.timeout_ms=0;
+	check(notification_model_submit(&model,&message,7000,&bypass)==0&&
 		model.items[6].popup&&model.items[6].heads_up,
 		"a channel that bypasses DND still presents its heads-up");
 	{
@@ -386,12 +387,37 @@ static void test_channels(void){
 	}
 	for (unsigned int index = 0; index < NOTIFICATION_CHANNEL_MAX + 8U; index++) {
 		message = test_message("Auto channel");
+		message.timeout_ms=0;
 		snprintf(message.category, sizeof(message.category), "auto.%u", index);
-		check(notification_model_submit(&model, &message, 8 + index, NULL) == 0,
+		check(notification_model_submit(&model, &message, 8000 + index, NULL) == 0,
 			"auto-discovered categories do not consume persisted channel slots");
 	}
 	check(model.policy.count == 1,
 		"auto-discovered channels stay out of persisted notification policy");
+	{
+		static notification_model rate_model;
+		static notification_message first,second,other;
+		first=test_message("Heads-up first");
+		second=test_message("Heads-up second");
+		other=test_message("Heads-up other");
+		check(notification_model_init(&rate_model,49)==0,
+			"the heads-up rate-limit model initializes");
+		first.urgency=NOTIFICATION_URGENCY_CRITICAL;
+		check(notification_model_submit(&rate_model,&first,1000,NULL)==0&&
+			rate_model.items[0].heads_up,
+			"the first high-priority notification gets a heads-up");
+		second.urgency=NOTIFICATION_URGENCY_CRITICAL;
+		strlcpy(second.category,"rate.second",sizeof(second.category));
+		check(notification_model_submit(&rate_model,&second,1100,NULL)==0&&
+			!rate_model.items[1].heads_up&&rate_model.items[1].popup,
+			"one app's rapid heads-ups are rate limited without hiding its card");
+		strlcpy(other.app,"other",sizeof(other.app));
+		other.urgency=NOTIFICATION_URGENCY_CRITICAL;
+		strlcpy(other.category,"rate.other",sizeof(other.category));
+		check(notification_model_submit(&rate_model,&other,1100,NULL)==0&&
+			rate_model.items[2].heads_up,
+			"heads-up rate limiting is isolated per app");
+	}
 }
 
 static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
@@ -744,6 +770,19 @@ static int test_auth_child(void){
 	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=2;
 	strlcpy(channel.app,"selftest",sizeof(channel.app));
 	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)<0)failed|=4;
+	{
+		bool limited=false;
+		for(size_t index=0;index<NOTIFICATION_CHANNEL_PER_APP_MAX+2U;index++){
+			snprintf(channel.category,sizeof(channel.category),"auth.%zu",index);
+			errno=0;
+			if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)<0){
+				if(errno==ENOSPC){limited=true;break;}
+				failed|=4;
+			}
+		}
+		if(!limited)failed|=4;
+	}
+	strlcpy(channel.category,"auth",sizeof(channel.category));
 	channel.bypass_dnd=true;
 	errno=0;
 	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=8;
@@ -808,8 +847,8 @@ static int test_auth_child(void){
 				items[index].heads_up)failed|=1048576;
 		}
 		if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
-			!(known=notification_policy_find_channel(&policy,"selftest","auth.critical"))||
-			known->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=1048576;
+			notification_policy_find_channel(&policy,"selftest","auth.critical"))
+			failed|=1048576;
 		if(notification_client_dismiss(bus,TEST_BUS_PATH,49,id)<0)failed|=1048576;
 	}
 	for(index=0;index<TEST_WAITER_PER_APP;index++){
@@ -880,11 +919,11 @@ static int test_urgency_child(void){
 	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0)failed|=128;
 	else{
 		channel=notification_policy_find_channel(&policy,"selftest","urgency.low");
-		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_LOW)failed|=128;
+		if(channel)failed|=128;
 		channel=notification_policy_find_channel(&policy,"selftest","urgency.normal");
-		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=256;
+		if(channel)failed|=256;
 		channel=notification_policy_find_channel(&policy,"selftest","urgency.critical");
-		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=512;
+		if(channel)failed|=512;
 	}
 	(void)ipcbus_destroy(bus);
 	if(failed)printf("notification urgency child: failed checks %#x\n",failed);
@@ -1083,6 +1122,14 @@ static void test_client_process(void){
 	}
 	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"an app can only touch its own channels and notifications");
+	{
+		notification_channel other_channel;
+		notification_channel_init(&other_channel);
+		strlcpy(other_channel.app,"other",sizeof(other_channel.app));
+		strlcpy(other_channel.category,"after-cap",sizeof(other_channel.category));
+		check(notification_daemon_set_channel(&test_daemon,0,&other_channel)==0,
+			"one app's channel quota leaves policy capacity for another app");
+	}
 	{
 		bool found=false;
 		for(size_t index=0;index<test_daemon.model.count;index++){

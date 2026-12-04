@@ -444,6 +444,16 @@ int notification_daemon_set_channel(
 			return -1;
 		}
 		requested.bypass_dnd=known?known->bypass_dnd:false;
+		if(!known){
+			size_t app_channels=0;
+			for(size_t index=0;index<daemon->model.policy.count;index++)
+				if(!strcmp(daemon->model.policy.channels[index].app,requested.app))
+					app_channels++;
+			if(app_channels>=NOTIFICATION_CHANNEL_PER_APP_MAX){
+				errno=ENOSPC;
+				return -1;
+			}
+		}
 	}
 	if(known)previous=*known;
 	previous_count=daemon->model.policy.count;

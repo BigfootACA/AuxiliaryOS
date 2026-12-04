@@ -586,6 +586,7 @@ struct input_dev{
 	uint64_t repeat_deadline_ms;
 	uint64_t repeat_generation;
 	unsigned repeat_key;
+	bool repeat_synthetic;
 	bool softrepeat;
 	bool repeat_active;
 	void*keycode;
