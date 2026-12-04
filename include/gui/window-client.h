@@ -436,7 +436,6 @@ extern int gui_window_output_caps(unsigned output,gui_window_caps*caps);
 /* Output N's pixel density. */
 extern int gui_window_output_dpi(unsigned output,uint32_t*dpi);
 /* The outputs there are, their indexes into outputs: how many, or -1 and errno. */
-extern int gui_window_outputs(unsigned*outputs,size_t capacity);
 extern int gui_window_client_create(
 	gui_window_client*client,const gui_window_create_options*options,uint32_t*id
 );

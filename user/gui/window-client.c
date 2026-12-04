@@ -963,40 +963,6 @@ int gui_window_output_dpi(unsigned output,uint32_t*dpi){
 	return gui_window_caps_dpi(&caps,dpi);
 }
 
-int gui_window_outputs(unsigned*outputs,size_t capacity){
-	ipcbus_result result={0};
-	size_t count,found=0;
-	int bus;
-	if(!outputs&&capacity){errno=EINVAL;return -1;}
-	if((bus=gui_bus())<0)return -1;
-	if(ipcbus_call_method(bus,GUI_WINDOW_ROOT,"Outputs",NULL,&result)<0)return -1;
-	if(result.status<0){
-		errno=-result.status;
-		ipcbus_result_release(bus,&result);
-		return -1;
-	}
-	ipcbus_view rows = result.value;
-
-	if (ipcbus_view_type(rows) == IPCBUS_TYPE_MAP)
-		rows = ipcbus_view_get(rows, "outputs");
-	if (ipcbus_view_type(rows) != IPCBUS_TYPE_ARRAY) {
-		ipcbus_result_release(bus,&result);
-		errno=EPROTO;
-		return -1;
-	}
-	count = ipcbus_view_count(rows);
-	for (size_t index = 0; index < count; index++) {
-		uint32_t output;
-
-		if (!gui_window_get_u32(ipcbus_view_at(rows, index), "index", &output))
-			continue;
-		if(found<capacity)outputs[found]=output;
-		found++;
-	}
-	ipcbus_result_release(bus,&result);
-	if(found>INT_MAX){errno=EOVERFLOW;return -1;}
-	return (int)found;
-}
 
 static void gui_window_args_boot_logo(ipcbus_writer*args,uint32_t flags,int64_t x,int64_t y,uint32_t size){
 	if(flags&WINDOW_BOOT_LOGO_REVEAL)gui_window_arg_bool(args,"reveal",true);
