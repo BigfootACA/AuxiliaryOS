@@ -585,7 +585,7 @@ void test_display_frame_bus(void){
 	frame_fixture*f=zalloc(sizeof(*f));
 	ipcbus_kconn*conn=NULL,*foreign=NULL;
 	ipcbus_ksub*subscription=NULL;
-	display_record record;
+	static display_record record;
 	uint64_t reply[256];
 	char path[96];
 	size_t length=0,count=0;
@@ -593,6 +593,7 @@ void test_display_frame_bus(void){
 	int64_t client=0,generation=0;
 	check(f!=NULL,"frame bus fixture allocation");
 	if(!f)return;
+	memzero(&record,sizeof(record));
 	f->dev=(device){.driver=&display_test_driver.driver,.data=&f->display};
 	f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
 		.format=FORMAT_BGRA8888,.refresh_millihz=60000};

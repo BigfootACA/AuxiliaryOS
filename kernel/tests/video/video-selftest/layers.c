@@ -544,6 +544,17 @@ void test_window_borders(void){
 	window_info info;
 	window_hit_info hit;
 	display_layer_info layer_info;
+	static display_test_state test;
+	memzero(&test,sizeof(test));
+	test.modes[0]=(display_mode){
+		.id=0,
+		.width=10,
+		.height=10,
+		.stride=40,
+		.buffer_length=400,
+		.format=FORMAT_RGBA8888,
+		.flags=DISPLAY_MODE_PREFERRED,
+	};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
 	window_config first_config={
 		.id=301,
