@@ -94,6 +94,17 @@ static int call_as_app(uint64_t granted){
 	return WEXITSTATUS(status);
 }
 
+/* Entries name /kifs/bin/X; the shell's own lists say /bin/X. */
+static void test_program_names(void){
+	check(desktop_shell_program_is("/kifs/bin/settings","/bin/settings")&&
+		desktop_shell_program_is("/bin/settings","/bin/settings"),
+		"an entry's /kifs program matches the shell's /bin name");
+	check(!desktop_shell_program_is("/kifs/bin/settings-x","/bin/settings")&&
+		!desktop_shell_program_is("/kifs/bin/other","/bin/settings")&&
+		!desktop_shell_program_is("/kifsbin/settings","/bin/settings"),
+		"other programs do not match");
+}
+
 static void test_entries(void){
 	desktop_shell_launcher_apps apps={0};
 	gui_desktop_entry entry;
@@ -150,6 +161,7 @@ int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--probe"))
 		return probe(strtoull(argv[2],NULL,10));
 	self=argv[0];
+	test_program_names();
 	test_entries();
 	check(run_app(NET_ADMIN)==0,
 		"a granted app keeps only CAP_NET_ADMIN, as uid 989 under NO_NEW_PRIVS, across exec");

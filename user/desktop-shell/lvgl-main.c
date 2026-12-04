@@ -575,7 +575,7 @@ static int shell_seed_apps(shell_state*state){
 		fprintf(stderr,"desktop-shell: package registry: %s\n",strerror(errno));
 	for(size_t pin=0;pin<ARRAY_SIZE(shell_dock_programs);pin++)
 		for(size_t index=0;index<shell_entries.count;index++)
-			if(!strcmp(shell_entries.items[index].program,shell_dock_programs[pin])&&
+			if(desktop_shell_program_is(shell_entries.items[index].program,shell_dock_programs[pin])&&
 				desktop_shell_launcher_apps_add_entry(&state->apps,&shell_entries.items[index])<0)return -1;
 	return 0;
 }
@@ -1566,27 +1566,27 @@ static void shell_finish_ttf_apply(shell_state*state){
 
 static const char*shell_app_glyph(const char*program){
 	if(!program)return "?";
-	if(!strcmp(program,"/bin/terminal"))return "T";
-	if(!strcmp(program,"/bin/file-manager"))return "F";
-	if(!strcmp(program,"/bin/settings"))return "S";
-	if(!strcmp(program,"/bin/system-monitor"))return "M";
-	if(!strcmp(program,"/bin/text-editor"))return "E";
-	if(!strcmp(program,"/bin/calculator"))return "C";
-	if(!strcmp(program,"/bin/image-viewer"))return "I";
-	if(!strcmp(program,"/bin/bootmenu"))return "B";
+	if(desktop_shell_program_is(program,"/bin/terminal"))return "T";
+	if(desktop_shell_program_is(program,"/bin/file-manager"))return "F";
+	if(desktop_shell_program_is(program,"/bin/settings"))return "S";
+	if(desktop_shell_program_is(program,"/bin/system-monitor"))return "M";
+	if(desktop_shell_program_is(program,"/bin/text-editor"))return "E";
+	if(desktop_shell_program_is(program,"/bin/calculator"))return "C";
+	if(desktop_shell_program_is(program,"/bin/image-viewer"))return "I";
+	if(desktop_shell_program_is(program,"/bin/bootmenu"))return "B";
 	return "?";
 }
 
 static lv_color_t shell_app_color(const char*program,lv_color_t fallback){
 	if(!program)return fallback;
-	if(!strcmp(program,"/bin/terminal"))return lv_palette_main(LV_PALETTE_GREEN);
-	if(!strcmp(program,"/bin/file-manager"))return lv_palette_main(LV_PALETTE_ORANGE);
-	if(!strcmp(program,"/bin/settings"))return lv_palette_main(LV_PALETTE_DEEP_PURPLE);
-	if(!strcmp(program,"/bin/system-monitor"))return lv_palette_main(LV_PALETTE_TEAL);
-	if(!strcmp(program,"/bin/text-editor"))return lv_palette_main(LV_PALETTE_BLUE);
-	if(!strcmp(program,"/bin/calculator"))return lv_palette_main(LV_PALETTE_RED);
-	if(!strcmp(program,"/bin/image-viewer"))return lv_palette_main(LV_PALETTE_PURPLE);
-	if(!strcmp(program,"/bin/bootmenu"))return lv_palette_main(LV_PALETTE_INDIGO);
+	if(desktop_shell_program_is(program,"/bin/terminal"))return lv_palette_main(LV_PALETTE_GREEN);
+	if(desktop_shell_program_is(program,"/bin/file-manager"))return lv_palette_main(LV_PALETTE_ORANGE);
+	if(desktop_shell_program_is(program,"/bin/settings"))return lv_palette_main(LV_PALETTE_DEEP_PURPLE);
+	if(desktop_shell_program_is(program,"/bin/system-monitor"))return lv_palette_main(LV_PALETTE_TEAL);
+	if(desktop_shell_program_is(program,"/bin/text-editor"))return lv_palette_main(LV_PALETTE_BLUE);
+	if(desktop_shell_program_is(program,"/bin/calculator"))return lv_palette_main(LV_PALETTE_RED);
+	if(desktop_shell_program_is(program,"/bin/image-viewer"))return lv_palette_main(LV_PALETTE_PURPLE);
+	if(desktop_shell_program_is(program,"/bin/bootmenu"))return lv_palette_main(LV_PALETTE_INDIGO);
 	return fallback;
 }
 
@@ -2624,7 +2624,7 @@ static void shell_start_app(const char*program){
 			free(line);
 			_exit(127);
 		}
-		if(!strcmp(program,"/bin/settings")){
+		if(desktop_shell_program_is(program,"/bin/settings")){
 			arguments[3]="--socket";
 			arguments[4]=(char*)shell_main.wm_path;
 		}

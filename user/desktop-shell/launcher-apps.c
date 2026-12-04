@@ -372,3 +372,12 @@ void desktop_shell_launcher_apps_clear(desktop_shell_launcher_apps*apps){
 	free(apps->filtered);
 	*apps=(desktop_shell_launcher_apps){0};
 }
+
+bool desktop_shell_program_is(const char*program,const char*path){
+	static const char kifs[]="/kifs";
+	if(!program||!path)
+		return false;
+	if(!strcmp(program,path))
+		return true;
+	return !strncmp(program,kifs,sizeof(kifs)-1U)&&!strcmp(program+sizeof(kifs)-1U,path);
+}

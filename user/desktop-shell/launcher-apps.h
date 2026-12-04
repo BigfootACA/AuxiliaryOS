@@ -6,6 +6,7 @@
 #include<gui/app-registry.h>
 #include<gui/desktop-entry.h>
 #include<stddef.h>
+#include<stdbool.h>
 #include<stdint.h>
 
 /* Where each application describes itself, one desktop entry apiece. */
@@ -64,5 +65,7 @@ extern void desktop_shell_launcher_apps_filter(
 	desktop_shell_launcher_apps*apps,const char*query
 );
 extern void desktop_shell_launcher_apps_clear(desktop_shell_launcher_apps*apps);
+/* Whether program is path or its copy under /kifs, as entries name /kifs/bin/X. */
+extern bool desktop_shell_program_is(const char*program,const char*path);
 
 #endif
