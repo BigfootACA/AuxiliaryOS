@@ -502,6 +502,37 @@ static int qcom_gcc_sm8650_selftest(void){
 	data.profile=sm8750;
 	check(qcom_gcc_validate(&data)==0,"validate the SM8750 profile through shared PLL code");
 	data.profile=profile;
+	/* the UFS symbol sources pick the PHY clock when on and XO when off, as Linux */
+	for(unsigned i=0;i<3;i++){
+		static const char*const symbols[]={
+			"gcc_ufs_phy_rx_symbol_0_clk_src","gcc_ufs_phy_rx_symbol_1_clk_src",
+			"gcc_ufs_phy_tx_symbol_0_clk_src",
+		};
+		qcom_gcc_bank symbol_bank={.base=fixture,.size=0x100000U};
+		qcom_gcc_data symbol_data={.banks=&symbol_bank,.num_banks=1,.profile=sm8750};
+		const clk_ops*ops;
+		uint32_t*field;
+		bool ok;
+		id=0;
+		while(id<sm8750->num_clocks&&(!sm8750->clocks[id].name||strcmp(sm8750->clocks[id].name,symbols[i])!=0))id++;
+		if(id>=sm8750->num_clocks||sm8750->clocks[id].reg+4U>0x100000U){
+			check(false,"find each SM8750 UFS symbol source");
+			continue;
+		}
+		qcom_gcc_clock symbol={.owner=&symbol_data,.desc=&sm8750->clocks[id]};
+		clk_hw hw={.name=symbols[i],.private=&symbol};
+		ops=qcom_clock_ops(sm8750->clocks[id].type);
+		hw.ops=ops;
+		field=(uint32_t*)(fixture+sm8750->clocks[id].reg);
+		/* a kernel that ran before parked it on XO */
+		*field=2U;
+		ok=ops&&ops->enable&&ops->disable&&ops->is_enabled&&!ops->enable(&hw)&&
+			(*field&3U)==0&&ops->is_enabled(&hw)==1;
+		check(ok,"enabling each SM8750 UFS symbol source selects the PHY clock");
+		if(ok)ops->disable(&hw);
+		check(ok&&(*field&3U)==2U&&ops->is_enabled(&hw)==0,
+			"disabling each SM8750 UFS symbol source parks it on XO");
+	}
 	id=0;
 	while(id<profile->num_clocks&&(!profile->clocks[id].name||strcmp(profile->clocks[id].name,"gcc_ufs_phy_axi_clk_src")!=0))id++;
 	check(id<profile->num_clocks,"find the SM8650 UFS AXI source");
