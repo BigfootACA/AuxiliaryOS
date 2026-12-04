@@ -277,8 +277,8 @@ typedef struct block_nvme_concurrent_state{
 	task*workers[2];
 	completion start;
 	nvme_namespace*invalid;
-	unsigned launched=0;
-	bool identities=true;
+	unsigned launched;
+	bool identities;
 	int r,code;
 }block_nvme_concurrent_state;
 
