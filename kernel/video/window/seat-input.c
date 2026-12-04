@@ -550,13 +550,10 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
 			window_seat_batch_arm_locked(seat,&batch);
 		}else r=EAGAIN;
-		window_seat_batch_arm_locked(seat,&batch);
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
 		window_seat_dispatch(seat,&batch);
 		free(retired);
 		retired=NULL;
-		window_seat_dispatch(seat,&batch);
-		batch=(window_seat_batch){.seat=seat};
 		if(r!=EAGAIN){
 			free(replacement);
 			return r;

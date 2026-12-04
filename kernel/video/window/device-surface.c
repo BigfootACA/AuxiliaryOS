@@ -489,6 +489,7 @@ int window_method_create(window_request*request){
 	client->role=role;
 	client->staging=staging;
 	client->uncached=uncached;
+	client->capabilities=capabilities;
 	strlcpy(client->application,application,sizeof(client->application));
 	if((r=window_client_window_info_retry(win,&info))!=0){
 		(void)window_client_destroy_surface(client,false);
