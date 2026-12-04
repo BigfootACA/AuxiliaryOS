@@ -24,7 +24,11 @@
 /* a kexec's boot banks plus the ranges its hotplug list needs */
 #define MM_HOTPLUG_MAX_RANGES 2048U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
-#define MM_HOTPLUG_METADATA_MAX (UL(64)*1024U*1024U)
+/*
+ * Descriptors for about 7.5 GiB of hotplugged span: a kexec's hotplug list
+ * and the reusable pools given back need some 90 MiB on a 16 GiB tablet.
+ */
+#define MM_HOTPLUG_METADATA_MAX (UL(256)*1024U*1024U)
 
 enum mm_page_section_state{
 	MM_PAGE_SECTION_UNUSED,
