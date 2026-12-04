@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
+#include <sys/pidfd.h>
 #include <unistd.h>
 
 #include "../../notification/protocol.h"
@@ -205,7 +206,13 @@ static pid_t start(const char *path,const char *applet)
 {
 	pid_t pid=fork();
 	if(!pid){
-		char *args[]={(char *)path,(char *)applet,"--mode","mobile",NULL};
+		char supervisor[32];
+		char *args[8]={(char *)path,(char *)applet,"--mode","mobile",NULL};
+		if(applet&&!strcmp(applet,"desktop-shell")){
+			snprintf(supervisor,sizeof(supervisor),"%d",(int)getppid());
+			args[4]="--session-pid";
+			args[5]=supervisor;
+		}
 		if(applet&&!strcmp(applet,"desktop-shell")&&
 			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"desktop-session",0,0)<0)
 			_exit(127);
@@ -217,6 +224,31 @@ static pid_t start(const char *path,const char *applet)
 		_exit(127);
 	}
 	return pid;
+}
+
+static int authorize_shell(pid_t shell)
+{
+	ipcbus_writer writer;
+	ipcbus_result result={.timeout_ms=1000};
+	int fd,r;
+	if((fd=pidfd_open(shell,0))<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"tgid");
+	ipcbus_write_int(&writer,shell);
+	ipcbus_write_key(&writer,"process");
+	ipcbus_write_fd(&writer,fd);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(gui_bus(),WM,"AuthorizeShell",&writer,&result);
+	if(r<0)r=-errno;
+	else{
+		r=result.status;
+		ipcbus_result_release(gui_bus(),&result);
+	}
+	ipcbus_writer_fini(&writer);
+	close(fd);
+	if(r<0){errno=-r;return -1;}
+	return 0;
 }
 
 static pid_t start_notificationd(void)
@@ -274,6 +306,7 @@ int main(void)
 	notification=start_notificationd();
 	for(unsigned i=0;i<250&&!notification_ready();i++)usleep(20000);
 	shell=start("/usr/bin/desktopd","desktop-shell");
+	check(authorize_shell(shell)==0,"authorize the desktop shell");
 	ready=wait_ambient(true,&generation);
 	check(ready&&lock_visible(),"idle ambient starts on the focused lock surface");
 	check(panel_is(41,true),"the shell applies ambient brightness to the panel");
