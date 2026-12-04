@@ -196,9 +196,8 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
 	else r=ipcbus_copy_path(mm,(uintn_t)a.path,path);
 	if(r)return -r;
-	// names made are the policy's to allow, and so are watching everything and starting services
-	if((kind!=REG_SUBSCRIBE||mode==IPCBUS_SUB_ACTIVATOR)?!ipcbus_policy_allows(path):
-		mode==IPCBUS_SUB_MONITOR&&!ipcbus_policy_may_monitor(path))
+	if(kind==REG_SUBSCRIBE&&(mode==IPCBUS_SUB_ACTIVATOR?!ipcbus_policy_allows(path):
+		mode==IPCBUS_SUB_MONITOR&&!ipcbus_policy_may_monitor(path)))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	if(kind!=REG_SUBSCRIBE)r=ipcbus_path_claim(conn,path);
@@ -305,7 +304,6 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	if((r=object_mode(a.flags,a.mode,&perm)))return -r;
 	if(a.len&&!a.data)return -EFAULT;
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
-	if(!ipcbus_policy_allows(path))return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	if((r=ipcbus_path_claim(conn,path))){
 		file_unref(bus);

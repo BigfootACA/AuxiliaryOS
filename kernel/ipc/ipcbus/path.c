@@ -260,7 +260,7 @@ static int authorize(ipcbus_path_security*security,ipcbus_conn*connection,task*c
 	return 0;
 }
 
-int ipcbus_path_claim(ipcbus_conn*connection,const char*path){
+static int path_claim(ipcbus_conn*connection,const char*path,bool publish){
 	task*caller=task_current();
 	ipcbus_entry*entry;
 	char parent[IPCBUS_PATH_MAX];
@@ -279,11 +279,15 @@ int ipcbus_path_claim(ipcbus_conn*connection,const char*path){
 			ipcbus_entry_put(entry);
 			if(reserved)return result;
 		}else if(result!=ENOENT)return result;
-		if(!strcmp(parent,"/"))return 0;
+		if(!strcmp(parent,"/"))return !publish||ipcbus_policy_allows(path)?0:EACCES;
 		char*slash=strrchr(parent,'/');
 		if(slash==parent)parent[1]=0;
 		else *slash=0;
 	}
+}
+
+int ipcbus_path_claim(ipcbus_conn*connection,const char*path){
+	return path_claim(connection,path,true);
 }
 
 int ipcbus_path_observe(ipcbus_conn*connection,const char*path){
@@ -291,7 +295,7 @@ int ipcbus_path_observe(ipcbus_conn*connection,const char*path){
 	int result=0;
 	task*caller=task_current();
 	if(strcmp(path,"/kernel")&&strncmp(path,"/kernel/",8)){
-		result=ipcbus_path_claim(connection,path);
+		result=path_claim(connection,path,false);
 		if(result)return result;
 	}
 	spinlock_lock(&ipcbus_ns_lock);
