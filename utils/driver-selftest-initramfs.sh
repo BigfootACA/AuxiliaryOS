@@ -9,7 +9,20 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 output="$1"
-root="${output%.cpio}.dir"
+case "$output" in
+	/*);;
+	*)output="$BUILD_DIR/$output";;
+esac
+output="$(realpath -m -- "$output")"
+root="$(realpath -m -- "${output%.cpio}.dir")"
+case "$output" in
+	"$BUILD_DIR"/*);;
+	*)echo "driver selftest output is outside O=: $output" >&2;exit 2;;
+esac
+case "$root" in
+	"$BUILD_DIR"/*);;
+	*)echo "driver selftest staging path is outside O=: $root" >&2;exit 2;;
+esac
 fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault conin-probe
 	memory-growth-probe rtc protocol font-package-probe file-probe block-probe
 	storage-passthru-probe watchdog-probe watchdog-cancel watchdog-bad-data load-source-probe
@@ -25,7 +38,7 @@ done
 cd "$TOPDIR"
 make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}"
 O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
-rm -rf "$root"
+rm -rf -- "${root:?}"
 mkdir -p "$root"
 (cd "$root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 mkdir -p "$root/efi"
