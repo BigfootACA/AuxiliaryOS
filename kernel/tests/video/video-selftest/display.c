@@ -375,7 +375,7 @@ static display_client display_test_blocker_client={
 
 static void test_display_client_lifecycle(void){
 	uint8_t output[16],layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -433,7 +433,7 @@ static int display_unregister_worker(void*data){
 
 static void test_display_client_deferred(void){
 	uint8_t output[16],layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -481,7 +481,7 @@ static void test_display_client_deferred(void){
 
 static void test_display_client_unregister_pending(void){
 	uint8_t output[16],layer[16],blocker_layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -542,7 +542,7 @@ static void test_display_client_unregister_pending(void){
 
 static void test_display_client_display_unregister_pending(void){
 	uint8_t output[16],layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -577,7 +577,7 @@ static void test_display_client_display_unregister_pending(void){
 
 static void test_display_client_unregister_worker(void){
 	uint8_t output[16],layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -645,7 +645,7 @@ static void test_display_client_unregister_worker(void){
 
 static void test_display_client_reentrant(void){
 	uint8_t output[16],layer[16],blocker_layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -708,7 +708,7 @@ static void test_display_client_reentrant(void){
 
 static void test_display_client_unregister_callback(void){
 	uint8_t output[16],layer[16],blocker_layer[16];
-	display_test_state state={
+	static display_test_state state={
 		.modes={{
 			.id=0,
 			.width=2,
@@ -774,7 +774,7 @@ void test_display_framework(void){
 		.format=FORMAT_RGBA8888,
 	};
 	display_test_state*state;
-	device dev={.driver=&display_test_driver.driver};
+	device *dev;
 	area first={{1,1},{2,2}},second={{0,0},{8,1}},dirty;
 	screen*short_screen;
 	state=malloc(sizeof(*state));
@@ -786,6 +786,13 @@ void test_display_framework(void){
 	if(unlikely(!short_screen)){
 		free(state);
 		check(false,"display framework test allocates its short screen");
+		return;
+	}
+	dev=calloc(1,sizeof(*dev));
+	if(unlikely(!dev)){
+		free(short_screen);
+		free(state);
+		check(false,"display framework test allocates its device");
 		return;
 	}
 	memzero(state,sizeof(*state));
@@ -814,16 +821,17 @@ void test_display_framework(void){
 		.buffer_length=24,
 		.format=FORMAT_RGBA8888,
 	};
-	dev.data=state;
+	dev->driver=&display_test_driver.driver;
+	dev->data=state;
 	check(
 		screen_init(short_screen,buffer,63,4,4,16,FORMAT_RGBA8888)==ENOSPC&&
 		screen_required_size(4,4,15,FORMAT_RGBA8888,&required)==EINVAL&&display_mode_required_size(&invalid,&required)==EINVAL,
 		"stride and framebuffer length constraints are enforced"
 	);
 	check(display_device_init(
-		&state->display,&dev,buffer,sizeof(buffer),state->modes,3,0
-	)==0&&display_mode_count(&dev)==3&&
-		display_mode_current(&dev,&index,&current)==0&&index==0&&current.id==0,
+		&state->display,dev,buffer,sizeof(buffer),state->modes,3,0
+	)==0&&display_mode_count(dev)==3&&
+		display_mode_current(dev,&index,&current)==0&&index==0&&current.id==0,
 		"display mode enumeration reports the initial mode");
 	check(
 		screen_flush(&state->display.screen)==0&&state->flush_calls==1&&state->flushed.s.x==0&&state->flushed.s.y==0&&
@@ -845,7 +853,7 @@ void test_display_framework(void){
 	check(screen_flush(&state->display.screen)==0&&!screen_get_dirty(&state->display.screen,NULL),"successful retry acknowledges pending damage");
 	generation=state->display.screen.generation;
 	check(
-		display_mode_set(&dev,1)==0&&state->set_calls==1&&display_mode_current(&dev,&index,&current)==0&&index==1&&
+		display_mode_set(dev,1)==0&&state->set_calls==1&&display_mode_current(dev,&index,&current)==0&&index==1&&
 			current.id==1&&state->display.screen.width==2&&
 			state->display.screen.generation==generation+1&&
 			screen_get_dirty(&state->display.screen,&dirty)&&
@@ -854,19 +862,20 @@ void test_display_framework(void){
 	);
 	generation=state->display.screen.generation;
 	check(
-		display_mode_set(&dev,2)==EIO&&state->set_calls==2&&display_mode_current(&dev,&index,&current)==0&&index==1&&
+		display_mode_set(dev,2)==EIO&&state->set_calls==2&&display_mode_current(dev,&index,&current)==0&&index==1&&
 		state->display.screen.generation==generation,
 		"failed mode changes preserve the active mode"
 	);
 	state->display.screen.flushing=true;
-	check(display_mode_set(&dev,0)==EBUSY&&screen_fill_block(&state->display.screen,&first,color_red)==EBUSY,"refresh state serializes mode changes and drawing");
+	check(display_mode_set(dev,0)==EBUSY&&screen_fill_block(&state->display.screen,&first,color_red)==EBUSY,"refresh state serializes mode changes and drawing");
 	state->display.screen.flushing=false;
 	check(
-		display_refresh_area(&dev,&first)==0&&state->flush_calls==4&&state->flushed.s.x==0&&state->flushed.s.y==0&&
+		display_refresh_area(dev,&first)==0&&state->flush_calls==4&&state->flushed.s.x==0&&state->flushed.s.y==0&&
 		state->flushed.d.x==2&&state->flushed.d.y==2,
 		"device refresh consumes accumulated damage through unified ops"
 	);
 	display_test_release(&state->display);
+	free(dev);
 	free(state);
 	free(short_screen);
 	test_display_client_lifecycle();
@@ -1039,7 +1048,7 @@ void test_display_hardware_layers(void){
 	uint8_t output[64],first_buffer[4]={0},second_buffer[4]={0};
 	display_layer*first=NULL,*second=NULL;
 	display_layer_state state={.z=-1,.opacity=255,.visible=true};
-	display_test_state test={
+	static display_test_state test={
 		.modes={{
 			.id=0,
 			.width=4,

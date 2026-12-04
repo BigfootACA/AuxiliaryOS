@@ -160,7 +160,7 @@ static task*gfx2d_bus_start(const char*name,int(*entry)(void*),void*argument){
 	return thread;
 }
 
-static void gfx2d_bus_test_wait_lifetime(gfx2d_bus_test*t,
+static __attribute__((noinline)) void gfx2d_bus_test_wait_lifetime(gfx2d_bus_test*t,
 	struct gfx2d_cmd command,uint64_t first_sequence){
 	gfx2d_bus_gate gate={0};
 	static const gfx2d_ops gate_ops={
@@ -223,8 +223,9 @@ out:
 }
 
 #ifdef CONFIG_FULL_SELFTEST
-static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
+static __attribute__((noinline)) void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	struct gfx2d_cmd command,uint32_t source,uint64_t source_sequence){
+	static display_record record;
 	gfx2d_bus_gate gate={0};
 	static const gfx2d_ops gate_ops={
 		.check_op=gfx2d_bus_gate_check,.batch=gfx2d_bus_gate_batch,
@@ -352,7 +353,7 @@ fence_setup:
 	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
 	check(registry_reserved,"fence fixture publishes a routable window output");
 	if(registry_reserved){
-		display_record record={0};
+		memzero(&record,sizeof(record));
 		if(!display_endpoint_record_get(t->display_state.display.endpoint,&record)){
 			t->dev.endpoint_id=record.id;
 			t->dev.attachment_id=record.attachment;

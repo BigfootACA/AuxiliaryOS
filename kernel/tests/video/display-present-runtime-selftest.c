@@ -106,7 +106,7 @@ static const gfx2d_ops present_writer_ops={
 };
 
 static int present_writer_reservation_selftest(void){
-	native_present_fixture fixture={0};
+	static native_present_fixture fixture;
 	present_writer_state state={0};
 	gfx2d_engine engine={
 		.name="present-writer-fixture",
@@ -123,6 +123,7 @@ static int present_writer_reservation_selftest(void){
 	area full={{0,0},{2,2}};
 	gfx2d_op op;
 	uint64_t sequence=0;
+	memzero(&fixture,sizeof(fixture));
 	int r=native_present_fixture_register(&fixture);
 	if(r)return r;
 	completion_init(&state.entered,"present-writer-entered");
@@ -231,9 +232,10 @@ static int present_runtime_output(display_endpoint*endpoint){
 }
 
 static int display_present_runtime_selftest(void){
-	native_present_fixture fixture={0};
+	static native_present_fixture fixture;
 	display_record*records;
 	size_t written=0,total=0,checked=0;
+	memzero(&fixture,sizeof(fixture));
 	int r=present_writer_reservation_selftest();
 	if(r)return r;
 	r=native_present_fixture_register(&fixture);
