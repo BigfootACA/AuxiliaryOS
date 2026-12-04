@@ -228,16 +228,26 @@ static int aw37503_downstream_switch_on(aw37503_regulator*chip){
 	return 0;
 }
 
-static void aw37503_release(aw37503_regulator*chip){
+/*
+ * A rail that cannot unregister (an always-on output still counts its own
+ * enable) stays with its pin and the chip: its regulator points into them.
+ */
+static int aw37503_release(aw37503_regulator*chip){
+	int first=0;
 	for(int id=AW37503_MAX_REGULATORS-1;id>=0;id--){
 		aw37503_reg_pdata*rpdata=&chip->reg_pdata[id];
-		if(rpdata->rdev)(void)regulator_unregister(rpdata->rdev);
+		int r=rpdata->rdev?regulator_unregister(rpdata->rdev):0;
+		if(r){
+			if(!first)first=r;
+			continue;
+		}
 		rpdata->rdev=NULL;
 		if(rpdata->gpio_requested)gpiod_free(rpdata->en_gpiod);
 		if(rpdata->en_gpiod)gpiod_put(rpdata->en_gpiod);
 		rpdata->en_gpiod=NULL;
 		rpdata->gpio_requested=false;
 	}
+	return first;
 }
 
 static int aw37503_probe(i2c_client*client,const i2c_device_id*id_entry){
@@ -296,15 +306,16 @@ static int aw37503_probe(i2c_client*client,const i2c_device_id*id_entry){
 	dev_info(&chip->dev,"AW37503 LCD bias%s",chip->downstream?", outputs on":"");
 	return 0;
 fail:
-	aw37503_release(chip);
-	free(chip);
+	/* a rail left registered still points into the chip: keep it */
+	if(!aw37503_release(chip))free(chip);
 	return r;
 }
 
 static int aw37503_remove(i2c_client*client){
 	aw37503_regulator*chip=client?client->data:NULL;
+	int r;
 	if(!chip)return 0;
-	aw37503_release(chip);
+	if((r=aw37503_release(chip))!=0)return r;
 	client->data=NULL;
 	free(chip);
 	return 0;
