@@ -302,7 +302,7 @@ static void test_resize_preview_present_path(void){
 	output.caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
 	window=aux_lv_window_create(&options);
 	check_named(window!=NULL,"resize preview creates its production E-ink window");
-	if(!window){window_fake_fini(&output);return;}
+	if(!window){window_fake_fini(&output);aux_lv_deinit();return;}
 	state.resize_preview_window=window;
 	client=aux_lv_window_client(window);
 	errno=0;
@@ -374,6 +374,7 @@ static void test_resize_preview_present_path(void){
 	check_named(!state.resize_preview_window&&!state.resize_preview_visible&&
 		output.live_windows==0,
 		"resize preview closes its fake window before freeing its buffer");
+	aux_lv_deinit();
 	window_fake_fini(&output);
 	check_named(!output.pixels&&!output.pixels_size,
 		"resize preview releases its fake buffer before later tests");
