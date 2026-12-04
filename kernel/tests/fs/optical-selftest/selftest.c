@@ -557,14 +557,31 @@ static void parser_malformed_suite(void){
 	optical_test_le16(record+4,42),optical_test_le16(record+6,2);
 	optical_test_le16(record+42,1),optical_test_le16(record+44,2);
 	optical_test_le16(record+510,1);
-	check(ntfs_fixup(record,512,512)==0,
+	check(ntfs_fixup(record,512)==0,
 		"repair a valid NTFS fixup array");
 	check(!memcmp(record+510,"\x02\x00",2),
 		"restored NTFS sector bytes match the fixup table");
 	optical_test_le16(record+510,3);
-	check(ntfs_fixup(record,512,512)!=0,
+	check(ntfs_fixup(record,512)!=0,
 		"reject malformed NTFS fixup ordering");
 out:
+	free(record);
+}
+
+static void parser_4k_record_suite(void){
+	uint8_t*record=zalloc(4096);
+	if(!check(record,"allocate 4K NTFS record"))return;
+	memcpy(record,"FILE",4);
+	optical_test_le16(record+4,48),optical_test_le16(record+6,9);
+	optical_test_le16(record+48,7);
+	for(unsigned i=1;i<9;i++){
+		optical_test_le16(record+48+2*i,0x100+i);
+		optical_test_le16(record+i*512-2,7);
+	}
+	check(ntfs_fixup(record,4096)==0,
+		"repair a 4K record whose fixups cover every 512 bytes, as on 4K-sector media");
+	check(record[1022]==2&&record[1023]==1&&record[4094]==8&&record[4095]==1,
+		"every 512-byte stride of a 4K record gets its saved bytes back");
 	free(record);
 }
 
@@ -898,6 +915,7 @@ static int run(void){
 	udf_malformed_suite();
 	iso_malformed_suite();
 	parser_malformed_suite();
+	parser_4k_record_suite();
 	exfat_checksum_suite();
 	udf_name_encoding_suite();
 	erofs_malformed_suite();

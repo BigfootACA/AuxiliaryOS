@@ -7,6 +7,7 @@
 
 #define NTFS_MAGIC 0x5346544eU
 #define NTFS_ROOT_INO 1U
+#define NTFS_FIXUP_STRIDE 512U
 #define NTFS_NAME_MAX 255U
 #define NTFS_INDEX_MAX 65536U
 #define NTFS_DIRECTORY_MAX (64U*1024U*1024U)
@@ -124,7 +125,7 @@ header_func uint64_t ntfs_ref_record(const void*data){
 
 extern void ntfs_attr_free(ntfs_attr*attr);
 extern void ntfs_attrs_free(ntfs_attr*attrs,size_t count);
-extern int ntfs_fixup(void*data,size_t bytes,uint32_t sector_size);
+extern int ntfs_fixup(void*data,size_t bytes);
 extern int ntfs_raw_read(optical_super*super,uint64_t offset,void*data,size_t length);
 extern int ntfs_runs_read(optical_super*super,const ntfs_run*runs,size_t count,uint64_t offset,void*data,size_t length,size_t*done);
 extern int ntfs_attr_segments(ntfs_volume*volume,optical_super*super,uint64_t record,const uint8_t*raw,uint32_t type,const uint16_t*name,size_t name_units,ntfs_attr**attrs,size_t*count);

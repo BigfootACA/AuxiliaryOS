@@ -153,16 +153,15 @@ def ntfs_record(path, number):
     assert raw[:4] == b"FILE"
     usa = u16(raw, 4)
     for i in range(1, u16(raw, 6)):
-        pos = i * u16(boot, 11) - 2
+        pos = i * 512 - 2
         raw[pos:pos + 2] = raw[usa + i * 2:usa + i * 2 + 2]
     return at, raw
 
 
 def ntfs_put(path, at, raw):
-    boot = read(path, 0, 512)
     usa = u16(raw, 4)
     for i in range(1, u16(raw, 6)):
-        pos = i * u16(boot, 11) - 2
+        pos = i * 512 - 2
         raw[usa + i * 2:usa + i * 2 + 2] = raw[pos:pos + 2]
         raw[pos:pos + 2] = raw[usa:usa + 2]
     write(path, at, raw)

@@ -108,7 +108,7 @@ static int ntfs_index_read_block(ntfs_index_walk*walk,uint64_t vbn,uint8_t**outp
 		r=EIO;
 		goto fail;
 	}
-	if((r=ntfs_fixup(block,walk->index_size,walk->volume->bytes_per_sector)))goto fail;
+	if((r=ntfs_fixup(block,walk->index_size)))goto fail;
 	if(ntfs_le64(block+16)!=vbn){
 		r=EIO;
 		goto fail;

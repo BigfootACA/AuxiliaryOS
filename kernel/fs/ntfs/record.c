@@ -23,17 +23,17 @@ void ntfs_attrs_free(ntfs_attr*attrs,size_t count){
 	free(attrs);
 }
 
-int ntfs_fixup(void*data,size_t bytes,uint32_t sector_size){
+int ntfs_fixup(void*data,size_t bytes){
 	uint8_t*raw=data;
 	uint16_t fix_off,fix_num,stamp;
-	if(bytes<16U||sector_size<512U||!sector_size||(sector_size&(sector_size-1U)))return EIO;
+	if(bytes<NTFS_FIXUP_STRIDE)return EIO;
 	fix_off=ntfs_le16(raw+4);
 	fix_num=ntfs_le16(raw+6);
 	if(fix_off&1U||fix_off+2U*fix_num>bytes||fix_num<2U)return EIO;
-	if((uint64_t)(fix_num-1U)*sector_size!=bytes)return EIO;
+	if((uint64_t)(fix_num-1U)*NTFS_FIXUP_STRIDE!=bytes)return EIO;
 	stamp=ntfs_le16(raw+fix_off);
 	for(uint16_t i=1;i<fix_num;i++){
-		uint8_t*end=raw+(uint64_t)i*sector_size-2U;
+		uint8_t*end=raw+(uint64_t)i*NTFS_FIXUP_STRIDE-2U;
 		if(ntfs_le16(end)!=stamp)return EIO;
 		memcpy(end,raw+fix_off+2U*i,2U);
 	}
@@ -345,7 +345,7 @@ int ntfs_record_read(ntfs_volume*volume,optical_super*super,uint64_t record,uint
 		r=EIO;
 		goto fail;
 	}
-	if((r=ntfs_fixup(raw,volume->record_size,volume->bytes_per_sector)))goto fail;
+	if((r=ntfs_fixup(raw,volume->record_size)))goto fail;
 	if(ntfs_le16(raw+20)<48U||ntfs_le32(raw+24)>volume->record_size||
 		ntfs_le16(raw+20)>=ntfs_le32(raw+24)){
 		r=EIO;
