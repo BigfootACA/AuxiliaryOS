@@ -675,6 +675,7 @@ run_case(){
 		nettools|nettools-smp2)memory=1024;;
 		settings)memory=256;;
 	esac
+	[ "$storage" = uas ]&&memory=256
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac
 	case "$name" in anr-ui-progress)memory=512;;esac
