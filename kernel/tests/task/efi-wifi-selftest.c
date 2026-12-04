@@ -39,6 +39,32 @@ static uintn_t borrowed_for_removal;
 static uintn_t borrowed_for_removal_backing;
 static uintn_t borrowed_for_removal_replacement;
 
+static efi_domain**pause_discovery(size_t*count){
+	efi_domain**domains=zalloc(256U*sizeof(*domains));
+	if(!domains)return NULL;
+	size_t used=0;
+	uint64_t cursor=0,next=0;
+	for(;;){
+		efi_domain*page[32];
+		size_t got=efi_domain_list_get(page,ARRAY_SIZE(page),cursor,&next);
+		for(size_t i=0;i<got&&used<256U;i++)domains[used++]=page[i];
+		if(!next||got<ARRAY_SIZE(page))break;
+		cursor=next;
+	}
+	for(size_t i=0;i<used;i++)efi_provider_discovery_stop(domains[i]);
+	*count=used;
+	return domains;
+}
+
+static void resume_discovery(efi_domain**domains,size_t count){
+	if(!domains)return;
+	for(size_t i=0;i<count;i++){
+		(void)efi_provider_discovery_start(domains[i]);
+		efi_domain_unref(domains[i]);
+	}
+	free(domains);
+}
+
 static bool check(bool success,const char*description){
 	if(success)passed++;
 	else{
@@ -2150,20 +2176,16 @@ static int wifi_selftest(void){
 #ifdef CONFIG_FULL_SELFTEST
 	bool run_removal = false;
 #endif
-	efi_domain*default_domain=NULL;
-	bool default_discovery_stopped=false;
+	efi_domain**paused_domains=NULL;
+	size_t paused_count=0;
 
 	passed=failed=0;
 	domain=NULL;
 	hw=NULL;
 	efi_wifi_peer=NULL;
 	check(retire_default_runtime(),"no earlier Runtime keeps WiFi discovery running");
+	paused_domains=pause_discovery(&paused_count);
 	if(!check(create_peer(false,false),"create a plain hwsim access point fixture"))goto out;
-	default_domain=efi_domain_default_get();
-	if(default_domain){
-		efi_provider_discovery_stop(default_domain);
-		default_discovery_stopped=true;
-	}
 	if(!check((domain=efi_domain_create(10,EFI_EXECUTION_EL0))!=NULL,"create an EFI Runtime for wireless protocols"))goto out;
 	if(!check(!efi_execution_tables_create(domain),"publish the EFI wireless protocols"))goto out;
 	if(!check((hw=mac80211_hwsim_create(station))!=NULL,"create an hwsim wireless station"))goto out;
@@ -2370,8 +2392,7 @@ out:
 	}
 	if(hw)mac80211_hwsim_destroy(hw);
 	if(efi_wifi_peer)wireless_peer_destroy(efi_wifi_peer);
-	if(default_discovery_stopped)efi_provider_discovery_start(default_domain);
-	if(default_domain)efi_domain_unref(default_domain);
+	resume_discovery(paused_domains,paused_count);
 #ifdef CONFIG_FULL_SELFTEST
 	domain = NULL;
 	hw = NULL;
