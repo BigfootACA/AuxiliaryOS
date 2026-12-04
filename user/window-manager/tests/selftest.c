@@ -3159,6 +3159,7 @@ static void test_handheld_kiosk_input_policy(void)
 	};
 
 	wm_mock_state_init(&state, &mock);
+	shell_prefs_init(&state.prefs);
 	wm_test_window_fixture = true;
 	wm_test_window_count = 2;
 	wm_test_focused_id = frame.client_id;
@@ -3459,6 +3460,7 @@ static void test_kernel_owned_gesture_route(void){
 		.flags=WINDOW_STATE_VISIBLE,
 	};
 	wm_mock_state_init(&state,&mock);
+	shell_prefs_init(&state.prefs);
 	state.mobile_layout=true;
 	state.output_width=1080;
 	state.output_height=2400;
