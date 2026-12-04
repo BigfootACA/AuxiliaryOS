@@ -1,0 +1,5 @@
+name: emulated-input-test
+type: group
+description: Emulated input integration test
+after:
+  - base

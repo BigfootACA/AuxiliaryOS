@@ -153,7 +153,7 @@ void test_window_input_secure_tag(void){
 	if((r=window_compositor_active_desktop(f->windowdev.compositor,
 	   &f->desktop))!=0)goto out;
 	if((r=window_client_create(&f->windowdev,0x5731,9001,9001,0,0,AUX_ROLE_NONE,
-		&f->client))!=0)goto out;
+		NULL,&f->client))!=0)goto out;
 	f->client_created=true;
 	window_config config={
 		.id=WINDOW_ID_AUTO,
@@ -169,6 +169,7 @@ void test_window_input_secure_tag(void){
 		"window creation stores secure input before event delivery");
 	window_client_bind_surface(f->client,f->win->id);
 	f->client->win=f->win;
+	f->client->secure_input=f->win->secure_input;
 	if((r=window_compositor_commit(f->windowdev.compositor))!=0)goto out;
 	if((r=window_seat_set_keyboard_focus(f->windowdev.seat,f->win))!=0)goto out;
 	flags=spinlock_lock_irqsave(&f->client->event_lock);

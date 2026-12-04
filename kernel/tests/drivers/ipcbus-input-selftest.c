@@ -948,12 +948,12 @@ static void input_tests(void){
 			if(uploaded){
 				unsigned plays=ff_plays,erases=ff_erases;
 				check(play_effect(second_conn,second,endpoint,1)==EACCES&&
-					inject_ff(second_conn,second,endpoint,1)==EACCES&&
+					inject_ff(second_conn,second,endpoint,1)==EINVAL&&
 					ff_plays==plays,
-					"another effect owner cannot control this effect through PlayEffect or Inject");
-				check(inject_ff(conn,session,endpoint,1)==0&&
-					ff_plays==plays+1&&ff_last_id==endpoint&&ff_last_value==1,
-					"the effect owner controls it through raw FF Inject");
+					"another effect owner cannot play or inject this effect");
+				check(inject_ff(conn,session,endpoint,1)==EINVAL&&
+					ff_plays==plays,
+					"keyboard sessions reject raw FF Inject even for the effect owner");
 				check(!erase_effect(conn,session,endpoint)&&ff_erases==erases+1,
 					"the endpoint effect is erased after the inject checks");
 			}

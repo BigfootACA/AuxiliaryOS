@@ -23,6 +23,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-role-accessibility test-role-accessibility-other \
 	test-role-missing-user \
 	test-client-death-two test-client-death \
+	emulated-input-test \
 	ktest-run handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold

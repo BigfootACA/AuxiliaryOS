@@ -380,8 +380,9 @@ static bool session_keys_up(int bus,const char*path){
 static void test_rate_limit(const char*device){
 	emulated_input_event events[65];
 	char path[EMULATED_INPUT_PATH_MAX]={0};
+	char invalid_path[EMULATED_INPUT_PATH_MAX]={0};
 	bool burst=true,limited=false;
-	int bus=ipcbus_create();
+	int bus=ipcbus_create(),invalid_bus=-1;
 	for(size_t index=0;index<sizeof(events)/sizeof(events[0]);index++)
 		events[index]=(emulated_input_event){EV_SYN,SYN_REPORT,0};
 	check(bus>=0,"create a bus for injection limits");
@@ -389,10 +390,20 @@ static void test_rate_limit(const char*device){
 	check(!open_session(bus,device,path,sizeof(path)),
 		"open an injection limit session");
 	if(!path[0])goto out;
-	events[0] = (emulated_input_event) { .type = EV_REL, .code = REL_X, .value = 1 };
-	errno = 0;
-	check(inject_raw(bus, path, events, 1) < 0 && errno == EINVAL,
-		"a keyboard injection session rejects non-key event types");
+	invalid_bus=ipcbus_create();
+	check(invalid_bus>=0,"create a bus for invalid event validation");
+	if(invalid_bus>=0){
+		check(!open_session(invalid_bus,device,invalid_path,sizeof(invalid_path)),
+			"open a session for invalid event validation");
+		if(invalid_path[0]){
+			events[0]=(emulated_input_event){EV_REL,REL_X,1};
+			errno=0;
+			check(inject_raw(invalid_bus,invalid_path,events,1)<0&&errno==EINVAL,
+				"a keyboard injection session rejects non-key event types");
+		}
+		ipcbus_destroy(invalid_bus);
+		invalid_bus=-1;
+	}
 	for (size_t index = 0; index < ARRAY_SIZE(events); index++) {
 		events[index] = (emulated_input_event) {
 			.type = EV_SYN, .code = SYN_REPORT, .value = 0,
@@ -407,6 +418,7 @@ static void test_rate_limit(const char*device){
 		if(inject_raw(bus,path,events,64)<0)limited=errno==EAGAIN;
 	check(limited,"injection rate above the sustained limit is refused");
 out:
+	if(invalid_bus>=0)ipcbus_destroy(invalid_bus);
 	ipcbus_destroy(bus);
 }
 

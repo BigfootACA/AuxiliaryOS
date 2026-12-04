@@ -24,16 +24,19 @@
 #include<unistd.h>
 #include<sys/ioctl.h>
 #include<sys/mount.h>
+#include<sys/prctl.h>
 #include<sys/reboot.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include"esysmgr.h"
 
 bool test_mode;
+static bool emulated_input_test_mode;
 uint64_t started_ms;
 char**base_environ;
 
 static void(*bus_hook)(unit*u);
+static pid_t emulated_input_test_pid;
 
 /*
  * The tests a kernel command line asks for: such a boot starts the ktest
@@ -107,11 +110,40 @@ static void test_failed(const char*why){
 	shutdown_begin(SHUTDOWN_POWEROFF);
 }
 
+static void emulated_input_test_done(void*ctx,pid_t pid,int status){
+	int code=WIFEXITED(status)?WEXITSTATUS(status):1;
+	(void)ctx;
+	(void)pid;
+	printf("esysmgr: the emulated input test ended with %d\n",code);
+	shutdown_exit(code);
+}
+
+static int start_emulated_input_test(void){
+	pid_t pid=fork();
+	if(pid<0)return errno;
+	if(!pid){
+		char*argv[]={(char*)"emulated-input-selftest",(char*)"--test",NULL};
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
+			(unsigned long)"emulated-input",0,0)<0)_exit(127);
+		execv("/kifs/bin/emulated-input-selftest",argv);
+		_exit(127);
+	}
+	emulated_input_test_pid=pid;
+	child_watch(pid,emulated_input_test_done,NULL);
+	return 0;
+}
+
 static void boot_completed(mgr_timer*t){
 	(void)t;
 	reload();
 	if (test_boot)
 		start_group("ktest");
+	else if (emulated_input_test_mode) {
+		if (unit_find("emulated-input-test"))
+			start_group("emulated-input-test");
+		else
+			shutdown_exit(1);
+	}
 	else{
 		bus_sync_activators();
 		start_group("default");
@@ -139,6 +171,19 @@ static void on_change(unit*u){
 		ended=true;
 		printf("esysmgr: the test ended with %d\n",code);
 		shutdown_exit(code<0?1:code);
+		return;
+	}
+	if (emulated_input_test_mode && !ended &&
+	    !strcmp(u->name, "emulated-input-test")) {
+		if (u->status == STAT_STARTED && !emulated_input_test_pid) {
+			if (start_emulated_input_test()) {
+				ended = true;
+				shutdown_exit(1);
+			}
+		} else if (u->status == STAT_STOPPED) {
+			ended = true;
+			shutdown_exit(1);
+		}
 		return;
 	}
 	if(!test_mode||ended||strcmp(u->name,"esysmgr-test"))return;
@@ -289,6 +334,7 @@ int esysmgr_applet_main(int argc,char**argv){
 				env[3] = mode_env;
 				env[4] = arg_env;
 			}
+		emulated_input_test_mode = !strcmp(argv[1], "--emulated-input-test");
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
 	base_environ=env;
@@ -307,6 +353,8 @@ int esysmgr_applet_main(int argc,char**argv){
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
 		if(test_mode)test_failed("no units");
 		else if (test_boot)
+			shutdown_exit(1);
+		else if (emulated_input_test_mode)
 			shutdown_exit(1);
 		else emergency();
 	} else if (test_boot) {

@@ -1012,6 +1012,7 @@ run_case(){
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
+		emulated-input)memory=256;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
@@ -3580,7 +3581,7 @@ expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
 	'rotation selftest: all checks passed' \
 	'rotation lock gate keeps the shown orientation while locked'
 run_case "emulated-input" 1 yes \
-	"loglevel=6 rdinit=/bin/emulated-input-selftest poweroff_after_test" input
+	"loglevel=6 emulated_input_test" input
 expect_in "emulated-input" "$LOGDIR/emulated-input.log" \
 	'emulated-input selftest: [1-9][0-9]* passed, 0 failed' \
 	"keyboard events are injected through IPCBUS and non-root callers are refused"

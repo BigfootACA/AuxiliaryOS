@@ -30,6 +30,7 @@ static const struct{
 }kernel_test_modes[]={
 	// the service manager booting as it would, then testing itself and powering off
 	{"esysmgr_test","--esysmgr-test",false,true},
+	{"emulated_input_test","--emulated-input-test",false,true},
 	{"fork_stress_test","--fork-stress",false,true},
 	{"ipcbus_bench_test","--ipcbus-bench",false,true},
 	// ipcbus_stress_test=SECONDS[,SCALE] instead of the default length and size
