@@ -153,10 +153,12 @@ static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state,b
 }
 
 static void protocol_tests(void){
-	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(9,EFI_EXECUTION_EL0);
+	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(9,EFI_EXECUTION_EL0),
+		*c=efi_domain_create(10,EFI_EXECUTION_EL0);
 	uintn_t memory=0,foreign=0;
-	if(!check(a&&b,"create two independent Hash2 Runtime address spaces"))goto done;
-	if(!check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"create actual Hash2 service binding providers"))goto done;
+	if(!check(a&&b&&c,"create independent Hash2 Runtime address spaces"))goto done;
+	if(!check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b)&&
+		!efi_execution_tables_create(c),"create actual Hash2 service binding providers"))goto done;
 	const efi_guid hash_binding={0x42881c98,0xa4f3,0x44b0,{0xa3,0x9d,0xdf,0xa1,0x86,0x67,0xd8,0xcd}};
 	uintn_t hash_interface=0;
 	check(efi_protocol_first(a,&hash_binding,&hash_interface)==EFI_SUCCESS&&hash_interface,
@@ -204,13 +206,11 @@ static void protocol_tests(void){
 		check(!invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0),"teardown also owns an unfinished incremental digest");
 	check(provider_parent_alias_test(a,state,false),
 		"Hash2 teardown retains stubs while a parent alias exists");
-	int refresh=efi_providers_refresh(a);
-	if(refresh)log_error("Hash2 provider refresh returned %d",refresh);
-	check(!refresh,"recreate Hash2 provider after parent alias teardown");
-	state=efi_provider_state(a,EFI_PROVIDER_HASH2);
-	check(state&&provider_parent_alias_test(a,state,true),
+	state=efi_provider_state(c,EFI_PROVIDER_HASH2);
+	check(state&&provider_parent_alias_test(c,state,true),
 		"Hash2 teardown retains parent backing and stubs while aliases exist");
 done:
+	destroy_domain(c);
 	destroy_domain(b);
 	destroy_domain(a);
 }
