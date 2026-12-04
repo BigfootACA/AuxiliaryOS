@@ -55,7 +55,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	calendar-selftest compress-test confd-selftest confmgr-drop \
 	confmgr-selftest crypto-test desktop-session-selftest \
 	desktop-shell-battery-selftest desktop-shell-mobile-history-selftest \
-	desktop-shell-network-selftest \
+	desktop-shell-network-selftest desktop-shell-app-principal-selftest \
 	desktop-shell-notification-selftest \
 	desktop-shell-production-accessibility-selftest desktop-shell-selftest \
 	desktop-shell-task-preview-selftest desktop-shell-wallpaper-selftest \

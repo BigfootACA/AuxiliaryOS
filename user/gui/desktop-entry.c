@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
@@ -106,6 +107,34 @@ static int add_name(gui_desktop_entry*entry,const char*locale,const char*value,s
 	strcpy(item->locale,locale);
 	if(unescape_name(item->name,sizeof(item->name),value,length)<0)return -1;
 	entry->localized_count++;return 0;
+}
+
+/* Only capabilities an app may be given by name; anything else is rejected. */
+static const struct{const char*name;unsigned bit;}desktop_capabilities[]={
+	{"net_admin",CAP_NET_ADMIN},
+};
+
+static int add_capabilities(gui_desktop_entry*entry,const char*value,size_t length){
+	size_t at=0;
+	while(at<length){
+		size_t end=at;
+		size_t index;
+		while(end<length&&value[end]!=';')
+			end++;
+		for(index=0;end>at&&index<sizeof(desktop_capabilities)/sizeof(desktop_capabilities[0]);index++)
+			if(strlen(desktop_capabilities[index].name)==end-at&&
+			   !memcmp(desktop_capabilities[index].name,value+at,end-at))
+				break;
+		if(end>at){
+			if(index==sizeof(desktop_capabilities)/sizeof(desktop_capabilities[0])){
+				errno=EINVAL;
+				return -1;
+			}
+			entry->capabilities|=UINT64_C(1)<<desktop_capabilities[index].bit;
+		}
+		at=end+(end<length);
+	}
+	return 0;
 }
 
 static int add_mime(gui_desktop_entry*entry,const char*value,size_t length){
@@ -215,6 +244,9 @@ int gui_desktop_entry_parse(
 		}else if(key_length==8U&&!memcmp(key,"MimeType",8U)){
 			if(seen_mime||add_mime(entry,value,value_length)<0)return -1;
 			seen_mime=true;
+		}else if(key_length==26U&&!memcmp(key,"X-AuxiliaryOS-Capabilities",26U)){
+			if(entry->capabilities||add_capabilities(entry,value,value_length)<0)
+				return -1;
 		}else if((key_length==6U&&!memcmp(key,"Hidden",6U))||
 			(key_length==9U&&!memcmp(key,"NoDisplay",9U))){
 			if(value_length==4U&&!memcmp(value,"true",4U))hidden=true;

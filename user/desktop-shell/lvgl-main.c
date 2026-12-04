@@ -22,6 +22,7 @@
 #include"taskbar.h"
 #include"battery.h"
 #include"network.h"
+#include"app-principal.h"
 #include<gui/activity.h>
 #include<gui/bus.h>
 #include<gui/session.h>
@@ -579,7 +580,9 @@ static int shell_seed_utilities(shell_state*state){
 		bool present=false;
 		for(size_t app=0;app<state->apps.count&&!present;app++)
 			present=!strcmp(state->apps.items[app].program,shell_entries.items[index].program);
-		if(!present&&desktop_shell_launcher_apps_add_entry(&state->apps,&shell_entries.items[index])<0)result=-1;
+		/* A system entry also takes back its program from an -a application. */
+		if((!present||shell_entries.items[index].system)&&
+			desktop_shell_launcher_apps_add_entry(&state->apps,&shell_entries.items[index])<0)result=-1;
 	}
 	desktop_shell_launcher_apps_clear(&shell_entries);
 	return result;
@@ -2543,17 +2546,8 @@ static uint32_t shell_open_app_window(const char*program,char*title,size_t size,
 	return found;
 }
 
-static int shell_drop_app_privileges(void){
-	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
-	struct __user_cap_data_struct none[2]={0};
-	if(close_range(3,UINT_MAX,0)<0||setgroups(0,NULL)<0||
-		prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
-		prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
-		prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
-		setresgid(WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID)<0||
-		setresuid(WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID)<0||
-		capset(&header,none)<0)return -1;
-	return 0;
+static int shell_drop_app_privileges(uint64_t granted){
+	return desktop_shell_app_principal(granted);
 }
 
 static void shell_start_app(const char*program){
@@ -2576,6 +2570,7 @@ static void shell_start_app(const char*program){
 	if(child==0){
 		char output[16];
 		const char*application=NULL;
+		uint64_t granted=0;
 		int length;
 		char*arguments[]={
 			(char*)program,"--display",output,NULL,NULL,NULL,
@@ -2586,10 +2581,11 @@ static void shell_start_app(const char*program){
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
 				application=shell_main.apps.items[index].id;
+				granted=shell_main.apps.items[index].capabilities;
 				break;
 			}
 		if(application&&setenv("AUXILIARYOS_APPLICATION_ID",application,1)<0)_exit(127);
-		if(shell_drop_app_privileges()<0){
+		if(shell_drop_app_privileges(granted)<0){
 			fprintf(stderr,"desktop-shell: app principal: %s\n",strerror(errno));
 			_exit(126);
 		}

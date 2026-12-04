@@ -139,6 +139,7 @@ VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-principal"
 VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
@@ -2207,6 +2208,12 @@ run_case "desktop-shell-network" 1 yes \
 expect_in "desktop-shell-network" "$LOGDIR/desktop-shell-network.log" \
 	'desktop-shell network selftest: all checks passed' \
 	'the status bar shows wifi only for an authorized radio'
+
+run_case "desktop-shell-principal" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-app-principal-selftest poweroff_after_test"
+expect_in "desktop-shell-principal" "$LOGDIR/desktop-shell-principal.log" \
+	'desktop-shell app principal selftest: all checks passed' \
+	'only system entries grant a declared capability, kept alone across exec'
 
 run_case "esysmgr-config" 1 yes \
 	"loglevel=6 rdinit=/bin/esysmgr-config-selftest poweroff_after_test"

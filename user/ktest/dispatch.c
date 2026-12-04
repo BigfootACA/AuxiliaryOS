@@ -37,6 +37,7 @@ int desktop_session_selftest_main(int argc,char**argv);
 int desktop_shell_battery_selftest_main(int argc,char**argv);
 int desktop_shell_mobile_history_selftest_main(int argc,char**argv);
 int desktop_shell_network_selftest_main(int argc,char**argv);
+int desktop_shell_app_principal_selftest_main(int argc,char**argv);
 int desktop_shell_notification_selftest_main(int argc,char**argv);
 int desktop_shell_production_accessibility_selftest_main(int argc,char**argv);
 int desktop_shell_selftest_main(int argc,char**argv);
@@ -146,6 +147,7 @@ static const multicall_applet applets[]={
 	{"desktop-shell-battery-selftest",desktop_shell_battery_selftest_main},
 	{"desktop-shell-mobile-history-selftest",desktop_shell_mobile_history_selftest_main},
 	{"desktop-shell-network-selftest",desktop_shell_network_selftest_main},
+	{"desktop-shell-app-principal-selftest",desktop_shell_app_principal_selftest_main},
 	{"desktop-shell-notification-selftest",desktop_shell_notification_selftest_main},
 	{"desktop-shell-production-accessibility-selftest",desktop_shell_production_accessibility_selftest_main},
 	{"desktop-shell-selftest",desktop_shell_selftest_main},

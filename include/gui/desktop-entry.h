@@ -29,6 +29,8 @@ typedef struct gui_desktop_entry{
 	gui_desktop_entry_name localized[GUI_DESKTOP_ENTRY_NAMES_MAX];
 	size_t mime_type_count;
 	size_t localized_count;
+	/* Capability bits the app asks for; the shell trusts system entries only. */
+	uint64_t capabilities;
 }gui_desktop_entry;
 
 /* Parses one [Desktop Entry] application file; no Name is valid for a label fallback. */

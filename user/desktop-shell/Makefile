@@ -21,6 +21,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/battery.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/network.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/app-principal.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/mobile-history.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/task-preview.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/taskbar.c.o

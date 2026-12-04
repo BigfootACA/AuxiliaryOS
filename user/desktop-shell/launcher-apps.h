@@ -28,6 +28,10 @@ struct desktop_shell_launcher_app{
 	size_t localized_name_count;
 	char**mime_types;
 	size_t mime_type_count;
+	/* Capabilities granted at launch: declared by a system entry, else none. */
+	uint64_t capabilities;
+	/* Shipped in the system image; nothing else may replace its entry. */
+	bool system;
 };
 
 struct desktop_shell_launcher_apps{

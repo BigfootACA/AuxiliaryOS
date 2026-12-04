@@ -81,6 +81,8 @@ static bool desktop_shell_launcher_app_copy(desktop_shell_launcher_app*copy,cons
 		errno=ENOMEM;
 		return false;
 	}
+	copy->capabilities=entry->capabilities;
+	copy->system=entry->system;
 	if(entry->mime_type_count){
 		if(entry->mime_type_count>SIZE_MAX/sizeof(*copy->mime_types)){
 			desktop_shell_launcher_app_free(copy);errno=EOVERFLOW;return false;
@@ -115,6 +117,10 @@ int desktop_shell_launcher_apps_add_entry(
 	}
 	if(!desktop_shell_launcher_app_copy(&copy,entry))return -1;
 	for(size_t index=0;index<apps->count;index++)if(!strcmp(apps->items[index].program,entry->program)){
+		if(apps->items[index].system&&!entry->system){
+			desktop_shell_launcher_app_free(&copy);
+			return 0;
+		}
 		desktop_shell_launcher_app_free(&apps->items[index]);
 		apps->items[index]=copy;
 		return 0;
@@ -137,6 +143,11 @@ int desktop_shell_launcher_apps_add(
 	for(size_t index=0;index<apps->count;index++)if(
 		(apps->items[index].name&&!strcmp(apps->items[index].name,name))||
 		(apps->items[index].label&&!strcmp(apps->items[index].label,name))){
+		/* A system entry keeps its program and grant. */
+		if(apps->items[index].system){
+			errno=EPERM;
+			return -1;
+		}
 		if(!(program_copy=strdup(program)))return -1;
 		free(apps->items[index].program);
 		apps->items[index].program=program_copy;
@@ -167,12 +178,23 @@ int desktop_shell_launcher_apps_add_spec(
 	return result;
 }
 
+/* Only an entry the system image ships directly in its applications directory. */
+static bool desktop_shell_launcher_system_entry(const char*path){
+	static const char prefix[]=DESKTOP_SHELL_APPLICATIONS_DIR "/";
+	const char*name;
+	if(strncmp(path,prefix,sizeof(prefix)-1U))
+		return false;
+	name=path+sizeof(prefix)-1U;
+	return name[0]&&name[0]!='.'&&!strchr(name,'/');
+}
+
 int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path){
 	gui_desktop_entry*parsed;
 	char*mime_types[GUI_DESKTOP_ENTRY_MIME_MAX];
 	const char*label=NULL;
 	int result,saved;
 	if(!apps||!path){errno=EINVAL;return -1;}
+	bool system=desktop_shell_launcher_system_entry(path);
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
 	if(gui_desktop_entry_load(parsed,path)<0){saved=errno;free(parsed);errno=saved;return -1;}
 	for(size_t index=0;index<parsed->mime_type_count;index++)
@@ -186,6 +208,8 @@ int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char
 		.program=parsed->program,.label=(char*)label,.icon=parsed->icon[0]?parsed->icon:NULL,
 		.localized_names=parsed->localized,.localized_name_count=parsed->localized_count,
 		.mime_types=mime_types,.mime_type_count=parsed->mime_type_count,
+		.capabilities=system?parsed->capabilities:0,
+		.system=system,
 	});
 	saved=errno;free(parsed);errno=saved;
 	return result;
