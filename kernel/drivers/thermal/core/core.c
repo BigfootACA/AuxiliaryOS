@@ -354,8 +354,28 @@ static bool thermal_update_trip(thermal_trip*trip,int temperature,bool low){
 	return trip->tripped;
 }
 
+static bool thermal_zone_arm_trips(thermal_zone*zone){
+	int64_t low=INT64_MIN,high=INT64_MAX;
+	int r;
+	if(!zone->trip_count)return true;
+	for(unsigned i=0;i<zone->trip_count;i++){
+		const thermal_trip*trip=&zone->trips[i];
+		if(zone->tracks_low){
+			if(trip->tripped)
+				high=MIN(high,((int64_t)trip->temperature+trip->hysteresis+1)*1000);
+			else low=MAX(low,(int64_t)trip->temperature*1000);
+		}else{
+			if(trip->tripped)
+				low=MAX(low,((int64_t)trip->temperature-trip->hysteresis-1)*1000);
+			else high=MIN(high,(int64_t)trip->temperature*1000);
+		}
+	}
+	r=sensor_channel_set_thresholds(zone->native_sensor,low,high,0);
+	return !r;
+}
+
 unsigned thermal_update_zone(thermal_zone*zone){
-	bool passive=false;
+	bool passive=false,armed;
 	int temperature,r;
 	unsigned delay;
 	uint64_t now=timer_read_milliseconds();
@@ -366,15 +386,6 @@ unsigned thermal_update_zone(thermal_zone*zone){
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
 			zone->maps[i].cooling->governor_failed=true;
 		return (unsigned)(zone->retry_at-now);
-	}
-	if(zone->trip_count){
-		int64_t low=INT64_MIN,high=INT64_MAX;
-		for(unsigned i=0;i<zone->trip_count;i++){
-			if(zone->tracks_low)low=MAX(low,(int64_t)zone->trips[i].temperature*1000);
-			else high=MIN(high,(int64_t)zone->trips[i].temperature*1000);
-		}
-		r=sensor_channel_set_thresholds(zone->native_sensor,low,high,0);
-		if(r&&r!=ENOTSUP)goto failed;
 	}
 	r=sensor_channel_read_scaled(zone->native_sensor,-3,&temperature);
 	if(r){
@@ -420,7 +431,9 @@ failed:
 		target=MAX(target,map->resolved_lower);
 		cooling->governor_target=MAX(cooling->governor_target,target);
 	}
+	armed=thermal_zone_arm_trips(zone);
 	delay=passive&&zone->passive_delay_ms?zone->passive_delay_ms:zone->polling_delay_ms;
 	if(delay)return delay;
+	if(!passive&&armed)return 0;
 	return THERMAL_POLL_DEFAULT_MS;
 }

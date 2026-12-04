@@ -35,6 +35,7 @@ struct thermal_ops{
 	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
 	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);
 	int(*set_trips)(thermal_device*thermal,unsigned channel,int low,int high);
+	bool(*tracks_low)(thermal_device*thermal,unsigned channel);
 };
 
 struct thermal_device{

@@ -171,9 +171,15 @@ static int bcl_get_value(thermal_device*thermal,unsigned channel,int*value){
 	return 0;
 }
 
+static bool bcl_tracks_low(thermal_device*thermal,unsigned channel){
+	(void)thermal;
+	return channel>=2U&&channel<=4U;
+}
+
 static const thermal_ops bcl_ops={
 	.get_temp=bcl_get_value,
 	.set_trips=bcl_set_trips,
+	.tracks_low=bcl_tracks_low,
 };
 
 static const enum sensor_type bcl_sensor_types[BCL_CHANNELS]={

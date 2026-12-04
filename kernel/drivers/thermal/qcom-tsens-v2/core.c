@@ -141,9 +141,37 @@ static int tsens_set_high_trip(
 	return 0;
 }
 
+static void tsens_clear_uplow(qcom_tsens*tsens,uint32_t bits);
+
+static int tsens_set_trips(thermal_device*thermal,unsigned channel,int low,int high){
+	qcom_tsens*tsens=thermal?thermal->private:NULL;
+	uint32_t value,mask,bit;
+	uintn_t flags;
+	if(unlikely(!tsens||channel<tsens->sensor_base||channel>=tsens->sensor_base+tsens->sensors))return EINVAL;
+	bit=(uint32_t)BIT(channel);
+	flags=spinlock_lock_irqsave(&tsens->lock);
+	value=tsens_tm_read(tsens,TSENS_TM_UPLOW_THRESHOLD(channel));
+	mask=tsens_tm_read(tsens,TSENS_TM_UPLOW_MASK)|TSENS_TM_LOW_MASK(bit)|TSENS_TM_UP_MASK(bit);
+	tsens_tm_write(tsens,TSENS_TM_UPLOW_MASK,mask);
+	if(low>=tsens->variant->trip_min&&low<=tsens->variant->trip_max){
+		value=(value&~TSENS_TM_TEMP_MASK)|((uint32_t)(low/100)&TSENS_TM_TEMP_MASK);
+		mask&=~TSENS_TM_LOW_MASK(bit);
+	}
+	if(high>=tsens->variant->trip_min&&high<=tsens->variant->trip_max){
+		value=(value&~(TSENS_TM_TEMP_MASK<<12))|(((uint32_t)(high/100)&TSENS_TM_TEMP_MASK)<<12);
+		mask&=~TSENS_TM_UP_MASK(bit);
+	}
+	tsens_tm_write(tsens,TSENS_TM_UPLOW_THRESHOLD(channel),value);
+	tsens_clear_uplow(tsens,TSENS_TM_LOW_MASK(bit)|TSENS_TM_UP_MASK(bit));
+	tsens_tm_write(tsens,TSENS_TM_UPLOW_MASK,mask);
+	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	return 0;
+}
+
 const thermal_ops tsens_thermal_ops={
 	.get_temp=tsens_read_temperature,
 	.set_high_trip=tsens_set_high_trip,
+	.set_trips=tsens_set_trips,
 };
 
 static void tsens_clear_uplow(qcom_tsens*tsens,uint32_t bits){
@@ -213,6 +241,7 @@ bool tsens_uplow_irq(unsigned irq,void*arg){
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	handled=tsens_handle_uplow(tsens);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
@@ -225,6 +254,7 @@ bool tsens_critical_irq(unsigned irq,void*arg){
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	handled=tsens_handle_critical(tsens);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
@@ -238,6 +268,7 @@ bool tsens_combined_irq(unsigned irq,void*arg){
 	handled=tsens_handle_critical(tsens);
 	handled=tsens_handle_uplow(tsens)||handled;
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
