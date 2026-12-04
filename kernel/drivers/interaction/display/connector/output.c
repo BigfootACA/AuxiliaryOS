@@ -713,10 +713,15 @@ static int display_output_rate_operation_worker(void*arg){
 	}
 	display_output_rate_release_locked(&operation->transaction);
 	if(notify_dev){
-		/* Leave the operation pending to serialize rate notifications. */
-		mutex_unlock(&output->commit_lock);
-		display_frame_rate_changed(notify_dev,notify_rate);
-		(void)mutex_lock_uninterruptible(&output->commit_lock);
+		if(ops->notify_window){
+			mutex_unlock(&output->commit_lock);
+			ops->notify_window(output);
+			(void)mutex_lock_uninterruptible(&output->commit_lock);
+		}
+		/* Stop can retire the committed rate before it reaches the frame clock. */
+		if(!operation->teardown&&output->registered&&!output->unregistering&&
+			output->active&&!output->stop_error&&output->rate_millihz==notify_rate)
+			display_frame_rate_changed(notify_dev,notify_rate);
 	}
 	operation->transaction.operation_pending=false;
 	if(output->rate_operation==operation)output->rate_operation=NULL;
@@ -1042,6 +1047,8 @@ int display_pipeline_request_rate(device*dev,uint64_t owner_bus,
 	display_output_rate_status_locked(output,"pending",0,true);
 	transaction.rate_id=id;
 	mutex_unlock(&output->commit_lock);
+	if(output->rate_ops&&output->rate_ops->request_ready)
+		output->rate_ops->request_ready(output,&transaction);
 	r=display_output_rate_commit(output,&transaction);
 	if(r)display_pipeline_rate_abort_owner(dev,owner_bus,owner_epoch);
 	*rate_id=id;

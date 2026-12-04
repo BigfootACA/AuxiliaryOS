@@ -271,6 +271,9 @@ struct display_rate_ops{
 		display_rate_transaction*transaction);
 	void(*abort_window)(display_output*output,
 		display_rate_transaction*transaction);
+	void(*request_ready)(display_output*output,
+		display_rate_transaction*transaction);
+	void(*notify_window)(display_output*output);
 };
 
 struct display_bridge{
