@@ -139,6 +139,8 @@ struct window_staging{
 struct window_client{
 	window_device*device;
 	window_client*next;
+	window_client*owner_next;
+	struct task*owner_task;
 	window*win;
 	struct window_gfx2d*gfx;
 	struct gfx2d_queue*gfx_queue;
@@ -217,6 +219,7 @@ struct window_client{
 	bool event_frame_lost;
 	bool event_lost;
 	bool listed;
+	bool owner_listed;
 	bool has_window;
 	bool manager;
 	bool accessibility_owner;
@@ -322,23 +325,34 @@ extern void window_reply_uint(window_request*request,const char*key,uint64_t val
 extern void window_reply_int(window_request*request,const char*key,int64_t value);
 extern void window_reply_bool(window_request*request,const char*key,bool value);
 extern void window_reply_string(window_request*request,const char*key,const char*value);
+extern void window_reply_null(window_request*request,const char*key);
 extern void window_reply_blob(window_request*request,const char*key,const void*data,size_t length);
 extern void window_reply_ui_probe(window_request*request,window_client*client);
 extern void window_reply_ui_probe_direct(window_request*request,window_client*client);
+extern void window_reply_array_begin(window_request*request,const char*key);
+extern void window_reply_array_uint(window_request*request,uint64_t value);
+extern void window_reply_array_end(window_request*request);
+extern void window_reply_map_begin(window_request*request,const char*key);
+extern void window_reply_map_uint(window_request*request,const char*key,uint64_t value);
+extern void window_reply_map_string(window_request*request,const char*key,const char*value);
+extern void window_reply_map_end(window_request*request);
 /* Share a file as an SHM value of the answer: ENOSPC once two are shared. */
 extern int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable);
 
 /* --------------------------------------------------------------- clients */
 extern int window_client_create(
 	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,
-	uint8_t role,window_client**result
+	uint8_t role,ipcbus_kcall*call,window_client**result
 );
 /* A client of windowdev made from nothing, as window_client_create and the self tests make one. */
 extern void window_client_init(window_client*client,window_device*windowdev);
+extern bool window_client_owner_alive(const window_client*client);
+extern bool window_client_called_by(const window_client*client,const ipcbus_kcall*call);
 /* Tie a client to the bus making the call: once that bus closes, so does the client. */
 extern int window_client_watch(window_client*client,ipcbus_kcall*call);
 /* Ends a client: its window, its roles, its buffers; it is freed once nobody holds it. */
 extern void window_client_close(window_client*client);
+extern void window_client_close_held(window_client*client);
 extern void window_client_close_owned(window_client*client);
 /* A client of windowdev by id that bus owns, held: release with window_client_put. */
 extern window_client*window_client_find(window_device*windowdev,uint32_t id,uint64_t bus);
