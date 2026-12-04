@@ -336,6 +336,24 @@ void cgroup_memory_set_file_reclaim_ref(
 	if(!installed&&put)put(data);
 }
 
+void cgroup_memory_clear_file_reclaim(page*page){
+	memory_page_charge*charge;
+	void(*put)(void*)=NULL;
+	void*data=NULL;
+	if(!page)return;
+	spinlock_lock(&cgroup_lock);
+	charge=page_charge_locked(page);
+	if(charge&&charge->kind==CGROUP_MEMORY_FILE){
+		put=charge->reclaim_put;
+		data=charge->reclaim_data;
+		charge->reclaim=NULL;
+		charge->reclaim_data=NULL;
+		charge->reclaim_put=NULL;
+	}
+	spinlock_unlock(&cgroup_lock);
+	if(put)put(data);
+}
+
 bool cgroup_memory_drop_file_cache(page*page,bool from_cache){
 	memory_page_charge*charge;
 	page_memory_reclaim_fn reclaim;
@@ -464,7 +482,7 @@ void cgroup_memory_offline(cgroup*cg,cgroup*parent){
 			sub_locked(cg,PAGE_SIZE,charge->kind);
 			if(!target)target=&cgroup_root;
 			add_locked(target,PAGE_SIZE,charge->kind);
-			cgroup_get_locked(target);
+			if(target!=&cgroup_root)cgroup_get_locked(target);
 			charge->cg=target;
 			moved++;
 		}

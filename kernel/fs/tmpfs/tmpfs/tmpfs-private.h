@@ -63,7 +63,9 @@ struct tmpfs_node{
 	uint64_t ino;
 	int refcnt;
 	unsigned cache_refs;
+	unsigned charge_refs;
 	bool cache_releasing;
+	bool charge_releasing;
 	size_t size;
 	page**pages;
 	char*target;

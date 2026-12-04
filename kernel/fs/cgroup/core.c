@@ -26,7 +26,7 @@ static cgroup*of_locked(const task*t){
 }
 
 cgroup*cgroup_get_locked(cgroup*cg){
-	cg->refs++;
+	if(cg&&cg!=&cgroup_root)cg->refs++;
 	return cg;
 }
 

@@ -71,8 +71,29 @@ static tmpfs_node*node_ref(tmpfs_node*n){
 static void tmpfs_node_reclaim_put(void*data){
 	tmpfs_node*n=data;
 	tmpfs_super*sb=n?n->super:NULL;
+	if(n&&n->charge_refs)
+		__atomic_sub_fetch(&n->charge_refs,1,__ATOMIC_RELAXED);
 	tmpfs_node_unref(n);
 	tmpfs_super_unref(sb);
+}
+
+static void tmpfs_node_release_owned_pages(tmpfs_node*n){
+	bool locked=false;
+	if(!n)return;
+	if(n->super&&!spinlock_locked(&n->super->lock)){
+		spinlock_lock(&n->super->lock);
+		locked=true;
+	}
+	for(size_t i=0;i<n->page_slots;i++){
+		page*p=n->pages[i];
+		n->pages[i]=NULL;
+		if(p){
+			cgroup_memory_clear_file_reclaim(p);
+			if(page_ref_dec(p)==0)free_page(p);
+		}
+	}
+	if(locked)spinlock_unlock(&n->super->lock);
+	mm_file_cache_discard_owner(n);
 }
 
 void tmpfs_super_ref(tmpfs_super*sb){
@@ -123,11 +144,14 @@ static void node_free(tmpfs_node*n){
 
 void tmpfs_node_unref(tmpfs_node*n){
 	if(unlikely(!n))return;
-	if(!n->cache_releasing&&n->cache_refs&&
-		n->refcnt==n->cache_refs+1){
-		n->cache_releasing=true;
-		mm_file_cache_discard_owner(n);
-		n->cache_releasing=false;
+	/* Drop pages when the last tree or handle reference disappears. */
+	if(!n->charge_releasing&&!n->cache_releasing&&
+		n->refcnt==n->charge_refs+n->cache_refs+1){
+		n->charge_releasing=true;
+		tmpfs_node_ref(n);
+		tmpfs_node_release_owned_pages(n);
+		tmpfs_node_unref(n);
+		n->charge_releasing=false;
 	}
 	if (__atomic_sub_fetch(&n->refcnt, 1, __ATOMIC_ACQ_REL) > 0)
 		return;
@@ -309,6 +333,7 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	}else memzero(page_to_virt(p),PAGE_SIZE);
 	tmpfs_node_ref(n);
 	tmpfs_super_ref(n->super);
+	__atomic_add_fetch(&n->charge_refs,1,__ATOMIC_RELAXED);
 	cgroup_memory_set_file_reclaim_ref(
 		p,tmpfs_node_drop_page,n,tmpfs_node_reclaim_put
 	);
