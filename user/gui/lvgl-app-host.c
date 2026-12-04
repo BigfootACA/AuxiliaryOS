@@ -116,13 +116,16 @@ static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*windo
 	gui_window_info info;
 	uint32_t id=aux_lv_window_id(window);
 	int r;
-	if(gui_wm_client_path(host->output,path,sizeof(path))<0)return -1;
-	if(host->fullscreen&&!geteuid())r=gui_wm_client_show_fullscreen(path,id);
+	if(host->window_ops)r=gui_window_client_set_visible(client,true,1);
 	else{
-		r=gui_wm_client_show(path,id);
-		if(!r&&host->fullscreen)r=gui_wm_client_show_fullscreen(path,id);
+		if(gui_wm_client_path(host->output,path,sizeof(path))<0)return -1;
+		if(host->fullscreen&&!geteuid())r=gui_wm_client_show_fullscreen(path,id);
+		else{
+			r=gui_wm_client_show(path,id);
+			if(!r&&host->fullscreen)r=gui_wm_client_show_fullscreen(path,id);
+		}
+		if(r<0)r=gui_window_client_set_visible(client,true,1);
 	}
-	if(r<0)r=gui_window_client_set_visible(client,true,1);
 	if(r==0&&gui_window_client_get_info(client,&info)==0)
 		(void)gui_window_client_set_navigation(client,host->fullscreen,
 			info.navigation_handle_visible,host->back!=NULL,

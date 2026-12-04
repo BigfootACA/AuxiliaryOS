@@ -3214,8 +3214,8 @@ static void test_handheld_kiosk_input_policy(void)
 	      "the authenticated shell submits raw input to the focused app");
 	mock.count = 0;
 	check(wm_gesture_apply_config(&state) == 0 && state.gesture &&
-	      wm_handle_global_input(&state, &touch) == 0 && state.gesture->active,
-	      "a touch in the navigation region starts a gesture outside kiosk");
+	      wm_handle_global_input(&state, &touch) == 0 && !state.gesture->active,
+	      "raw touch outside kiosk does not start a second gesture route");
 	wm_gesture_abort(&state);
 	check(wm_handle_global_input(&state, &key) == 0 &&
 	      wm_mock_action(&mock, 0, WM_TEST_CLOSE, frame.client_id, 0),
