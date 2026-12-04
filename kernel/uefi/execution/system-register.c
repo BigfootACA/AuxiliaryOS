@@ -345,6 +345,8 @@ bool efi_execution_emulate_word(efi_execution*image,cpu_context*context,uint32_t
 			return true;
 		}
 		if(arm64_emulated_pmu_decode(reg,&pmu)){
+			/* The EFI register bridge cannot deliver a PMU interrupt. */
+			if(pmu==ARM64_EMULATED_PMINTENSET&&(value&ARM64_EMULATED_PMU_CYCLE_MASK))return false;
 			if(arm64_emulated_pmu_write(&image->arm64_pmu,pmu,arm_read_cntvct(),value))return false;
 		}else if(thread_register(reg,&thread)){
 			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
