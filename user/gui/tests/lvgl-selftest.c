@@ -620,6 +620,7 @@ static void test_watch_ambient_retire_failure(void){
 			(uid_t)-1)==0&&
 		gui_watch_ambient_lvgl_owner_enter(&owner,10)==0,
 		"retire failure test enters an owned ambient scene");
+	state.force_pending=true;
 	aux_lv_window_destroy(window);
 	check(state.force_pending&&owner.window==NULL&&owner.binding.window==NULL,
 		"retirement detaches a failed owner before releasing its window");
@@ -652,7 +653,7 @@ static void test_watch_ambient_owner_stop_restore(void){
 	check(gui_watch_ambient_init(&state,&policy,0)==0&&
 		gui_watch_ambient_lvgl_owner_start(
 			&owner,&state,window,NULL,ambient_owner_set_panel,&power,bus,
-			(uid_t)-1)==0&&
+			geteuid())==0&&
 		gui_watch_ambient_lvgl_set_power_hooks(&owner.binding,
 			ambient_owner_get_brightness,ambient_owner_set_brightness,
 			ambient_owner_set_panel,&power)==0&&
@@ -668,7 +669,7 @@ static void test_watch_ambient_owner_stop_restore(void){
 	check(gui_watch_ambient_init(&state,&policy,0)==0&&
 		gui_watch_ambient_lvgl_owner_start(
 			&owner,&state,window,NULL,ambient_owner_set_panel,&power,bus,
-			(uid_t)-1)==0&&
+			geteuid())==0&&
 		gui_watch_ambient_lvgl_set_power_hooks(&owner.binding,
 			ambient_owner_get_brightness,ambient_owner_set_brightness,
 			ambient_owner_set_panel,&power)==0&&

@@ -160,6 +160,8 @@ extern int gui_watch_ambient_enter(gui_watch_ambient_state*state);
 extern int gui_watch_ambient_enter_at(gui_watch_ambient_state*state,uint64_t now_ms);
 extern int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation);
 extern int gui_watch_ambient_force_stop(gui_watch_ambient_state*state);
+/* Stop ambient while preserving an already-off screen state. */
+extern int gui_watch_ambient_stop(gui_watch_ambient_state*state);
 /* Serialize screen and wake inputs; stale generations return ESTALE. */
 extern int gui_watch_ambient_signal(
 	gui_watch_ambient_state*state,gui_watch_ambient_input signal,uint64_t generation,

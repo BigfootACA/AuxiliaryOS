@@ -450,6 +450,44 @@ int gui_watch_ambient_force_stop(gui_watch_ambient_state*state){
 	return state->inconsistent?-1:0;
 }
 
+int gui_watch_ambient_stop(gui_watch_ambient_state*state){
+	gui_watch_ambient_resources target;
+	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(state->force_pending)return gui_watch_ambient_force_stop(state);
+	if(!state->active&&!state->suspended&&!state->locked)return 0;
+	if(state->screen_off||state->suspended){
+		if(!state->have_saved){errno=EIO;return -1;}
+		state->transitioning=true;
+		target=state->saved_resources;
+		target.input_enabled=false;
+		target.frame_authority=false;
+		target.screen_on=false;
+		target.panel_on=false;
+		if(ambient_resource_set(state,target)<0){
+			state->transitioning=false;
+			return -1;
+		}
+		state->active=false;
+		state->locked=false;
+		state->suspended=false;
+		state->screen_off=true;
+		state->have_saved=false;
+		state->have_screen_saved=false;
+		state->transitioning=false;
+		ambient_next_generation(state);
+		return 0;
+	}
+	if(state->locked)
+		return gui_watch_ambient_signal(
+			state,GUI_WATCH_AMBIENT_SIGNAL_UNLOCK,state->generation,
+			&(gui_watch_ambient_event){0}
+		);
+	return gui_watch_ambient_leave(state,state->generation);
+}
+
 int gui_watch_ambient_signal(
 	gui_watch_ambient_state*state,gui_watch_ambient_input signal,uint64_t generation,
 	gui_watch_ambient_event*event
