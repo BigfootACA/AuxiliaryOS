@@ -392,7 +392,6 @@ int shell_ime_open(
 		.dpi=ime->dpi,
 		.role=shell_ime_window_role_allowed()?WINDOW_ROLE_IME:WINDOW_ROLE_NONE,
 		.title="System IME",
-		.role=WINDOW_ROLE_IME,
 		.disable_keypad=controller,
 		.no_keyboard_focus=!controller,
 		.start_hidden=true,
