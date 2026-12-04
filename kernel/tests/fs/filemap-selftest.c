@@ -63,6 +63,25 @@ static int read_at(struct address_space*m,struct file_ra_state*ra,uint64_t pos,u
 	return filemap_read(m,ra,pos,&iter,done);
 }
 
+static void interrupted_truncate(struct backing*b){
+	struct address_space*m=&b->mapping;
+	uint8_t byte=0;
+	size_t n=0;
+	int r;
+	filemap_init(m,&ops,2*PAGE_SIZE);
+	r=read_at(m,NULL,PAGE_SIZE,&byte,1,&n);
+	expect(b,!r&&n==1&&byte==2,"cache a boundary folio before truncation");
+	m->test_folio_lock_error=EINTR;
+	r=filemap_truncate(m,PAGE_SIZE);
+	expect(b,r==EINTR&&m->size==PAGE_SIZE,
+		"an interrupted truncate publishes its new EOF");
+	byte=0xa5,n=0;
+	r=read_at(m,NULL,PAGE_SIZE,&byte,1,&n);
+	expect(b,!r&&!n&&byte==0xa5,
+		"an interrupted truncate cannot return cached data past EOF");
+	filemap_destroy(m);
+}
+
 static void failed_readahead(struct backing*b){
 	struct address_space*m=&b->mapping;
 	struct file_ra_state ra={.ra_pages=4};
@@ -167,6 +186,9 @@ static int cache_test(void){
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	published_folio_is_zeroed(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
+	interrupted_truncate(&b);
+	filemap_init(m,&ops,4*PAGE_SIZE);
+	b.reads=0;
 	failed_readahead(&b);
 	b.reads=0;
 	filemap_init(m,&ops,40*PAGE_SIZE+3);

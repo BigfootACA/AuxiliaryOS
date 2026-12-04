@@ -158,7 +158,14 @@ void filemap_destroy(struct address_space*m){
 static int discard_from(struct address_space*m,uint64_t index){
 	folio*f;
 	while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
-		int error=folio_lock(f);
+		int error;
+#ifdef CONFIG_FULL_SELFTEST
+		if(m->test_folio_lock_error){
+			error=m->test_folio_lock_error;
+			m->test_folio_lock_error=0;
+		}else
+#endif
+			error=folio_lock(f);
 		if(error)return error;
 		page_ref_inc(f);
 		filemap_detach_folio(m,f);
@@ -182,8 +189,11 @@ int filemap_truncate(struct address_space*m,uint64_t size){
 	int error=down_write(&m->invalidate_lock);
 	if(error)return error;
 	/* Refill a partial boundary on shrink or extension. */
-	if(size!=m->size)error=discard_from(m,MIN(size,m->size)>>PAGE_SIZE_BITS);
-	if(!error)m->size=size;
+	if(size!=m->size){
+		uint64_t old_size=m->size;
+		m->size=size;
+		error=discard_from(m,MIN(size,old_size)>>PAGE_SIZE_BITS);
+	}
 	up_write(&m->invalidate_lock);
 	return error;
 }

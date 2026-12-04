@@ -31,6 +31,7 @@ struct address_space{
 #ifdef CONFIG_FULL_SELFTEST
 	bool test_fail_folio;
 	uint8_t test_folio_fill;
+	int test_folio_lock_error;
 #endif
 };
 
