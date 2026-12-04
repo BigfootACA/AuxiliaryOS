@@ -131,7 +131,10 @@ static __attribute__((noinline)) int geni_spi_handoff_test(geni_wrapper*wrapper,
 	device dev={.id="geni-spi-handoff-fixture",.driver=drv,.data=&spi,.status=DEVICE_STARTED,.lock=spinlock_initiator};
 	device_handoff_plan*plan=NULL;
 	uint8_t payload=0x5a;
-	spi_device child={.name="geni-spi-handoff-client",.controller=&spi.controller,.max_speed_hz=1000000,.mode=SPI_CPHA};
+	spi_device child={
+		.name="geni-spi-handoff-client",.controller=&spi.controller,
+		.max_speed_hz=1000000,.mode=SPI_CPHA,.bits_per_word=8,
+	};
 	spi=(geni_spi){.gpi_mode=true,.gpi_se_data=true,.tx_channel=&tx,.oversampling=1};
 	spi.dev=&dev;
 	spi.se=(geni_se){.dev=&dev,.wrapper=wrapper,.base=(void*)regs,.num_clk_levels=1,.clk_perf_tbl={1000000}};
@@ -142,7 +145,10 @@ static __attribute__((noinline)) int geni_spi_handoff_test(geni_wrapper*wrapper,
 	};
 	completion_init(&spi.complete,"geni-spi-handoff");
 	int r=spi_register_controller(&spi.controller);
-	if(r||(r=geni_spi_register_handoff(&spi))||(r=spi_register_device(&child)))goto out;
+	if(r||(r=geni_spi_register_handoff(&spi))||(r=spi_register_device(&child))){
+		log_error("GPI handoff fixture setup failed: %s",strerror(r));
+		goto out;
+	}
 	r=spi_write(&child,&payload,sizeof(payload));
 	check(!r&&spi.gpi_tx&&spi.gpi_rx&&dma_device_has_mappings(wrapper->dev),
 		"GPI transfer leaves both payloads mapped on the wrapper");
