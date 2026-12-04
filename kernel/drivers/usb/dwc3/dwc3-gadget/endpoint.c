@@ -122,7 +122,7 @@ void dwc3_report_command_recovery(dwc3_gadget*g,int status,unsigned suppressed){
 		strerror(status),suppressed
 	);
 	else length=snprintf(
-		line,sizeof(line),"NOTICE: dwc3 command recovery succeeded suppressed %u\n",
+		line,sizeof(line),"dwc3 command recovery succeeded suppressed %u\n",
 		suppressed
 	);
 	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
