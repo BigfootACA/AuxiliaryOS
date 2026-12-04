@@ -1269,6 +1269,8 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 		(stubs_freed==EFI_SUCCESS||stubs_freed==EFI_NOT_FOUND)&&
 		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
 		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
+	if(!result)log_error("Wi-Fi alias statuses: blocked=%lx backing=%lx stubs=%lx parent=%lx free=%lx/%lx",
+		blocked,retained_backing,retained_stubs,parent_removed,backing_freed,stubs_freed);
 done:
 	if(aliases_installed){
 			(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
@@ -2323,6 +2325,8 @@ static int wifi_selftest(void){
 	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
 	check(station_removal_aliases_rejected(false),
 		"station removal retains provider stubs while a parent alias exists");
+	check(!efi_providers_refresh(domain),
+		"refresh Wi-Fi provider before the full parent and stub alias case");
 	check(station_removal_aliases_rejected(true),
 		"station removal retains parent and provider stub pages while aliases exist");
 	int refresh=efi_providers_refresh(domain);
