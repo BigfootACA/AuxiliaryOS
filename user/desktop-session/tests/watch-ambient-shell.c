@@ -113,10 +113,11 @@ static bool ambient_pixels(ambient_pixel_bounds*bounds)
 	struct wm_snapshot_info info;
 	uint32_t scale=1,snapshot_width,snapshot_height,left,right,top,bottom;
 	int64_t id=window_field("Lock Screen","id");
+	int64_t birth=window_field("Lock Screen","birth");
 	int64_t width=window_field("Lock Screen","width");
 	int64_t height=window_field("Lock Screen","height");
 	void *pixels;
-	if(!bounds||id<=0||width<=0||height<=0)return false;
+	if(!bounds||id<=0||birth<=0||width<=0||height<=0)return false;
 	while((uint64_t)width/scale>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
 		(uint64_t)height/scale>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT)scale++;
 	snapshot_width=(uint32_t)((uint64_t)width/scale);
@@ -124,7 +125,8 @@ static bool ambient_pixels(ambient_pixel_bounds*bounds)
 	if(!snapshot_width||!snapshot_height||
 		(uint64_t)snapshot_width*snapshot_height>SIZE_MAX/sizeof(uint32_t))return false;
 	if(!(pixels=malloc((size_t)snapshot_width*snapshot_height*sizeof(uint32_t))))return false;
-	if(gui_wm_client_snapshot(WM,(uint32_t)id,snapshot_width,snapshot_height,
+	if(gui_wm_client_snapshot(WM,(uint32_t)id,(uint64_t)birth,
+		snapshot_width,snapshot_height,
 		pixels,(size_t)snapshot_width*snapshot_height*sizeof(uint32_t),&info)<0){
 		free(pixels);
 		return false;
@@ -265,8 +267,8 @@ int main(void)
 	if(!ready)goto out;
 	wm=start("/usr/bin/desktopd","window-manager");
 	for(unsigned i=0;i<250;i++){
-		size_t count;
-		if(gui_wm_client_list(WM,NULL,0,&count)==0)break;
+		uint64_t activity_ms;
+		if(gui_wm_client_activity_status(WM,&activity_ms)==0)break;
 		usleep(20000);
 	}
 	notification=start_notificationd();
