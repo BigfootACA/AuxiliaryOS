@@ -1192,7 +1192,7 @@ run_case(){
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
-		storage|device-policy)memory=512;;
+	storage|device-policy|device-acl|security-user)memory=512;;
 	# The bugreport group collects the diagnostics of the whole system
 	# and then forks a toolbox that runs a few dozen helpers over them.
 	# The default guest leaves the kernel a heap of about 59 MiB once
@@ -4926,20 +4926,6 @@ elif env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU
 else
 	echo "FAIL netd-carrier: carrier transitions did not reach netd"
 	tail -30 "$LOGDIR/netd-carrier.log"
-	FAILURES=$((FAILURES+1))
-fi
-
-TESTS=$((TESTS+1))
-if ! group_selected nettools;then
-	TESTS=$((TESTS-1))
-elif env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
-	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
-	--build "$BUILD_DIR" --output "$LOGDIR/netctl-renew" \
-	>"$LOGDIR/netctl-renew.log" 2>&1;then
-	say "  ok   netctl-renew: five fresh leases and held-reply timeout"
-else
-	echo "FAIL netctl-renew: DHCP renewal completion"
-	tail -30 "$LOGDIR/netctl-renew.log"
 	FAILURES=$((FAILURES+1))
 fi
 

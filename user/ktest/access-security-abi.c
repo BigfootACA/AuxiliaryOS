@@ -29,6 +29,7 @@ static void mac_interfaces(void)
 	ipcbus_write_string(&writer,"disabled");
 	errno=0;
 	int mode=bus>=0?ipcbus_write_property_writer(bus,"/kernel/security","Mode",&writer):-1;
+	if(mode>=0||errno!=EINVAL)printf("MAC Mode write returned %d (errno=%d)\n",mode,errno);
 	ktest_check(mode<0&&errno==EINVAL,"MAC: runtime Mode rejects disabled with an error status");
 	ipcbus_writer_fini(&writer);
 	ipcbus_writer_init(&writer,NULL,0);
