@@ -984,7 +984,10 @@ int window_client_create(
 	return 0;
 
 fail:
-	window_client_close_owned(client);
+	if(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE))
+		window_client_close_owned(client);
+	else
+		window_client_close(client);
 	return r;
 }
 
@@ -1156,7 +1159,10 @@ void window_client_close_owned(window_client*client){
 }
 
 void window_client_close_held(window_client*client){
-	window_client_close_owned(client);
+	if(client&&__atomic_load_n(&client->users,__ATOMIC_ACQUIRE))
+		window_client_close_owned(client);
+	else
+		window_client_close(client);
 }
 
 static void window_device_reap_retired(window_device*windowdev){
