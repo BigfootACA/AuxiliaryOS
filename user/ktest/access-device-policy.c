@@ -105,8 +105,10 @@ static bool list_has_label(int bus, const char *property, const char *list,
 	ipcbus_value *root = NULL;
 	bool found = false;
 
-	if (ipcbus_read_property(bus, "/kernel/security/Devices", property, &result))
+	if (ipcbus_read_property(bus, "/kernel/security/Devices", property, &result)) {
+		printf("  device policy property %s returned %s\n", property, strerror(errno));
 		return false;
+	}
 	root = ipcbus_value_from_view(result.value);
 	const ipcbus_value *rules = root ? ipcbus_value_get(root, list) : NULL;
 
@@ -127,6 +129,9 @@ static bool list_has_label(int bus, const char *property, const char *list,
 			break;
 		}
 	}
+	if (!found)
+		printf("  device policy property %s lacked %s with label %s\n",
+		       property, path, label);
 	ipcbus_value_free(root);
 	ipcbus_result_release(bus, &result);
 	return found;
