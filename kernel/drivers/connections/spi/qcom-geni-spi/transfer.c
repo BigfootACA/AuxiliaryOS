@@ -140,12 +140,30 @@ int geni_spi_gpi_free_buffers(geni_spi*d){
 
 int geni_spi_gpi_recover(geni_spi*d){
 	int tx,rx=0;
-	if(!d->gpi_tx&&!d->gpi_rx)return 0;
+	if(!d->gpi_active)return 0;
 	tx=dmaengine_terminate_all(d->tx_channel);
 	if(d->rx_channel&&!qcom_gpi_channels_paired(d->tx_channel,d->rx_channel))
 		rx=dmaengine_terminate_all(d->rx_channel);
 	if(tx||rx)return tx?:rx;
-	return geni_spi_gpi_free_buffers(d);
+	d->gpi_active=false;
+	return 0;
+}
+
+static int geni_spi_gpi_reserve_buffers(geni_spi*d,device*owner,size_t length){
+	size_t capacity=length>GENI_SPI_GPI_MIN_BUFFER?length:GENI_SPI_GPI_MIN_BUFFER;
+	int r;
+	if(d->gpi_tx&&d->gpi_rx&&d->gpi_length>=length)return 0;
+	if((r=geni_spi_gpi_free_buffers(d))!=0)return r;
+	d->gpi_tx=dma_alloc_coherent(owner,capacity,&d->tx_dma);
+	if(!d->gpi_tx)return errno?:ENOMEM;
+	d->gpi_length=capacity;
+	d->gpi_rx=dma_alloc_coherent(owner,capacity,&d->rx_dma);
+	if(!d->gpi_rx){
+		r=errno?:ENOMEM;
+		int cleanup=geni_spi_gpi_free_buffers(d);
+		return cleanup?:r;
+	}
+	return 0;
 }
 
 int geni_spi_gpi_alloc_buffers(geni_spi*d,spi_transfer*transfer){
@@ -153,24 +171,14 @@ int geni_spi_gpi_alloc_buffers(geni_spi*d,spi_transfer*transfer){
 	int r;
 	if(!owner)return ENODEV;
 	if(!transfer||!transfer->len)return EINVAL;
-	if(d->gpi_tx||d->gpi_rx)return EBUSY;
-	d->gpi_tx=dma_alloc_coherent(owner,transfer->len,&d->tx_dma);
-	if(!d->gpi_tx)return errno?:ENOMEM;
-	d->gpi_length=transfer->len;
+	if(d->gpi_active)return EBUSY;
+	if((r=geni_spi_gpi_reserve_buffers(d,owner,transfer->len))!=0)return r;
 	if(transfer->tx_buf)memcpy(d->gpi_tx,transfer->tx_buf,transfer->len);
-	if(transfer->rx_buf){
-		d->gpi_rx=dma_alloc_coherent(owner,transfer->len,&d->rx_dma);
-		if(!d->gpi_rx){
-			r=errno?:ENOMEM;
-			int cleanup=geni_spi_gpi_free_buffers(d);
-			return cleanup?:r;
-		}
-	}
+	else memset(d->gpi_tx,0,transfer->len);
 	if((r=dma_sync_coherent(owner,d->gpi_tx,d->tx_dma,transfer->len))!=0||
-		(d->gpi_rx&&(r=dma_sync_coherent(owner,d->gpi_rx,d->rx_dma,transfer->len))!=0)){
-		int cleanup=geni_spi_gpi_free_buffers(d);
-		return cleanup?:r;
-	}
+		(transfer->rx_buf&&(r=dma_sync_coherent(owner,d->gpi_rx,d->rx_dma,transfer->len))!=0))
+		return r;
+	d->gpi_active=true;
 	return 0;
 }
 
@@ -292,8 +300,7 @@ out:
 		if(!r&&transfer->rx_buf)r=dma_sync_coherent(
 			dma_dev,d->gpi_rx,d->rx_dma,transfer->len);
 		if(!r&&transfer->rx_buf)memcpy(transfer->rx_buf,d->gpi_rx,transfer->len);
-		int cleanup=geni_spi_gpi_free_buffers(d);
-		if(cleanup)r=cleanup;
+		d->gpi_active=false;
 	}
 	return r;
 }

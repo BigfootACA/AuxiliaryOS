@@ -62,6 +62,7 @@
 #define GENI_SPI_MAX_CS         4U
 #define GENI_SPI_TX_WATERMARK   1U
 #define GENI_SPI_DMA_MIN        32U
+#define GENI_SPI_GPI_MIN_BUFFER 4096U
 #define GENI_SPI_POLL_SPINS     4000000U
 
 typedef struct geni_spi{
@@ -80,6 +81,7 @@ typedef struct geni_spi{
 	void*gpi_tx;
 	void*gpi_rx;
 	size_t gpi_length;
+	bool gpi_active;
 	unsigned irq;
 	irq_type irq_type;
 	unsigned tx_fifo_depth;

@@ -23,6 +23,7 @@ static int geni_spi_release_probe(geni_spi*d){
 	int r;
 	if(d->controller.registered&&(r=spi_unregister_controller(&d->controller))!=0)return r;
 	if((r=geni_spi_gpi_recover(d))!=0)return r;
+	if((r=geni_spi_gpi_free_buffers(d))!=0)return r;
 	if(d->irq_claimed){
 		if(d->irq_armed)irq_disable(d->irq);
 		(void)irq_unregister_handler(d->irq,geni_spi_irq_handler,d);

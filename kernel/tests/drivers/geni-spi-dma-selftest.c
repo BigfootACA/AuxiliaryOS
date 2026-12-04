@@ -202,13 +202,24 @@ static int geni_i2c_dma_stream_test(void){
 		tx_stop=0;rx_stop=EIO;
 		check(geni_spi_gpi_recover(&spi)==EIO&&(read?spi.gpi_rx:spi.gpi_tx)==buffer,
 			"SPI retains its payload when RX cannot stop");
-		rx_stop=0;block_unmap=true;
-		check(geni_spi_gpi_recover(&spi)==EIO&&spi.gpi_tx&&spi.gpi_length==sizeof(payload)&&
+		rx_stop=0;
+		check(geni_spi_gpi_alloc_buffers(&spi,&transfer)==EBUSY,
+			"SPI cannot reuse a payload while DMA may still own it");
+		check(!geni_spi_gpi_recover(&spi)&&!spi.gpi_active&&spi.gpi_tx&&spi.gpi_rx&&
+			spi.gpi_length==GENI_SPI_GPI_MIN_BUFFER&&
+			iommu_iova_to_phys_device(wrapper.dev,address)==mm_virt_to_phys((uintptr_t)buffer),
+			"SPI recovery stops DMA and keeps both payloads mapped for reuse");
+		if((r=geni_spi_gpi_alloc_buffers(&spi,&transfer)))goto out;
+		check(spi.gpi_active&&(read?spi.gpi_rx:spi.gpi_tx)==buffer&&(read?spi.rx_dma:spi.tx_dma)==address,
+			"SPI reuses its payloads for the next transfer");
+		if((r=geni_spi_gpi_recover(&spi)))goto out;
+		block_unmap=true;
+		check(geni_spi_gpi_free_buffers(&spi)&&spi.gpi_length==GENI_SPI_GPI_MIN_BUFFER&&
 			iommu_iova_to_phys_device(wrapper.dev,address)==mm_virt_to_phys((uintptr_t)buffer),
 			"SPI retains its coherent handle when IOMMU retirement fails");
 		block_unmap=false;
-		check(!geni_spi_gpi_recover(&spi)&&!spi.gpi_tx&&!spi.gpi_rx&&!spi.gpi_length,
-			"SPI recovery retires both owned buffers after DMA stops");
+		check(!geni_spi_gpi_free_buffers(&spi)&&!spi.gpi_tx&&!spi.gpi_rx&&!spi.gpi_length,
+			"SPI release retires both owned buffers after DMA stops");
 	}
 	check(iommu_iova_to_phys_device(engine.dev,ring_dma)==mm_virt_to_phys((uintptr_t)ring),
 		"payload retirement preserves the live GPI ring mapping");
@@ -216,7 +227,11 @@ static int geni_i2c_dma_stream_test(void){
 out:
 	block_unmap=false;tx_stop=rx_stop=0;
 	if(i2c.gpi_buffer){int cleanup=geni_i2c_gpi_recover(&i2c);if(cleanup)return cleanup;}
-	if(spi.gpi_tx||spi.gpi_rx){int cleanup=geni_spi_gpi_recover(&spi);if(cleanup)return cleanup;}
+	if(spi.gpi_tx||spi.gpi_rx){
+		int cleanup=geni_spi_gpi_recover(&spi);
+		if(!cleanup)cleanup=geni_spi_gpi_free_buffers(&spi);
+		if(cleanup)return cleanup;
+	}
 	if(ring)dma_free_coherent(engine.dev,PAGE_SIZE,ring,ring_dma);
 	for(unsigned i=3;i>1;i--)if(f->devices[i-1]){
 		int cleanup=device_unregister(f->devices[i-1]);
