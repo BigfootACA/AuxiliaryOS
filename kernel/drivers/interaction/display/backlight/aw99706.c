@@ -277,15 +277,18 @@ static int aw99706_chip_id_read(aw99706_device*aw,uint8_t*id){
 	return aw99706_i2c_read(aw,AW99706_CHIPID_REG,id);
 }
 
-static void aw99706_release(aw99706_device*aw){
+/* A backlight still registered (a user holds it) keeps its data and GPIO. */
+static int aw99706_release(aw99706_device*aw){
 	if(aw->backlight_registered){
-		(void)backlight_device_unregister(&aw->backlight);
+		int r=backlight_device_unregister(&aw->backlight);
+		if(r)return r;
 		aw->backlight_registered=false;
 	}
 	if(aw->gpio_requested)gpiod_free(aw->hwen_gpio);
 	if(aw->hwen_gpio)gpiod_put(aw->hwen_gpio);
 	aw->hwen_gpio=NULL;
 	aw->gpio_requested=false;
+	return 0;
 }
 
 static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
@@ -362,18 +365,24 @@ static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
 	dev_info(&aw->dev,"AW99706 backlight, level %u of %u",brightness,max_brightness);
 	return 0;
 fail:
-	aw99706_release(aw);
-	free(aw);
+	/* a backlight left registered still points into aw: keep it */
+	if(!aw99706_release(aw))free(aw);
 	return r;
 }
 
 static int aw99706_remove(i2c_client*client){
 	aw99706_device*aw=client?client->data:NULL;
+	int r;
 	if(!aw)return 0;
+	/* nothing goes dark while a user still holds the backlight */
+	if(aw->backlight_registered){
+		if((r=backlight_device_unregister(&aw->backlight))!=0)return r;
+		aw->backlight_registered=false;
+	}
 	(void)aw99706_update_brightness(aw,0);
 	msleep(50);
 	if(aw->hwen_gpio)(void)gpiod_direction_output(aw->hwen_gpio,false);
-	aw99706_release(aw);
+	(void)aw99706_release(aw);
 	client->data=NULL;
 	free(aw);
 	return 0;
