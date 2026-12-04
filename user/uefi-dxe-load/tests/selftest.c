@@ -60,6 +60,10 @@ static void test_config(void){
 	check(!uefi_dxe_set_path(&config,"/efi/driver.efi",error,sizeof(error))&&
 		!strcmp(config.path,"/efi/driver.efi"),
 		"a file name is kept as given");
+	check(uefi_dxe_set_path(&config,"/tmp/driver.efi",error,sizeof(error))<0&&errno==EINVAL,
+		"a file outside the EFI root is refused");
+	check(uefi_dxe_set_path(&config,"/efi/../tmp/driver.efi",error,sizeof(error))<0&&errno==EINVAL,
+		"a parent traversal cannot leave the EFI root");
 	check(uefi_dxe_set_runtime(&config,0,0,error,sizeof(error))<0&&errno==EINVAL,
 		"runtime zero is refused");
 	check(!uefi_dxe_set_runtime(&config,7,3,error,sizeof(error))&&
@@ -210,6 +214,17 @@ static void test_live(int bus){
 		!uefi_dxe_add_argument(&config,"名称",error,sizeof(error))&&
 		!uefi_dxe_add_argument(&config,"",error,sizeof(error)),
 		"name the success fixture with its load options");
+	(void)unlink("/efi/dxe-escape.efi");
+	if(check(!symlink("/efi/uefi-app-result.efi","/efi/dxe-escape.efi"),
+		"stage a symlink boundary fixture")){
+		check(!uefi_dxe_set_path(&config,"/efi/dxe-escape.efi",error,sizeof(error)),
+			"name the symlink boundary fixture");
+		check(uefi_dxe_load(bus,&config,&result)<0&&errno==ELOOP,
+			"the loader refuses an EFI-root symlink image");
+		(void)unlink("/efi/dxe-escape.efi");
+	}
+	check(!uefi_dxe_set_path(&config,"/efi/uefi-app-result.efi",error,sizeof(error)),
+		"restore the success fixture after the path boundary test");
 	load_check(!uefi_dxe_load(bus,&config,&result,error,sizeof(error))&&
 		result.status_valid&&result.status==EFI_ABORTED&&result.exit_code==1&&
 		result.exit_data_size==sizeof(u"UEFI-APP-EXIT")&&

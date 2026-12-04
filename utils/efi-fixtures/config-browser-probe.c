@@ -74,7 +74,9 @@ static efi_status run(efi_handle image){
 	contract.mode=mode=='t'?CONFIG_ACCESS_BROWSER_STRING:mode?CONFIG_ACCESS_BROWSER_REQUEST:CONFIG_ACCESS_NORMAL;
 	contract.browser_remove=mode=='p';
 	contract.browser_concurrent=mode=='m'||mode=='k'||mode=='c';
-	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='B'||mode=='F'||mode=='H'||mode=='L'||mode=='K';
+	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||
+		mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='B'||mode=='F'||mode=='H'||
+		mode=='L'||mode=='K';
 	contract.browser_names=mode=='n'||mode=='l'||mode=='f'||mode=='i'||mode=='A'||mode=='G'||mode=='I';
 	contract.browser_empty_names=mode=='I';
 	contract.browser_alias=mode=='A'||mode=='B';
@@ -219,6 +221,8 @@ static efi_status run(efi_handle image){
 		REQUIRE(contract.open_first_value==3);
 		if(contract.browser_route_pause){
 			REQUIRE(contract.routes[0]==2&&contract.routed_values[0]==7&&contract.routed_values[1]==5);
+			if(mode=='i')REQUIRE(contract.routed_first_value==7&&
+				contract.routed_values[0]==7&&contract.routed_values[1]==5);
 			REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 			return EFI_SUCCESS;
 		}

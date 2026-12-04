@@ -14,6 +14,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<linux/input-event-codes.h>
 #include<stdbool.h>
 #include<stdio.h>
@@ -282,7 +283,27 @@ static bool stage_long_path(char*out,size_t length){
 	memcpy(path+used,part,36);
 	used+=36;
 	memcpy(path+used,".efi",5);
-	if(symlink("/efi/args.efi",path)<0&&errno!=EEXIST)return false;
+	int source=open("/efi/args.efi",O_RDONLY|O_CLOEXEC);
+	int destination=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0755);
+	if(source<0||destination<0){
+		if(source>=0)close(source);
+		if(destination>=0)close(destination);
+		return false;
+	}
+	for(;;){
+		char buffer[512];
+		ssize_t got=read(source,buffer,sizeof(buffer));
+		if(got<0){close(source);close(destination);return false;}
+		if(!got)break;
+		ssize_t at=0;
+		while(at<got){
+			ssize_t written=write(destination,buffer+at,(size_t)(got-at));
+			if(written<=0){close(source);close(destination);return false;}
+			at+=written;
+		}
+	}
+	close(source);
+	close(destination);
 	return snprintf(out,length,"%s",path)<(int)length;
 }
 

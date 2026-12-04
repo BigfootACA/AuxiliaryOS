@@ -21,6 +21,7 @@ typedef struct efi_hii_browser_storage{
 	uint8_t*snapshot;
 	browser_storage_revision*revisions;
 	size_t revision_count;
+	size_t snapshot_size;
 	size_t units;
 	bool route;
 }efi_hii_browser_storage;
@@ -78,6 +79,7 @@ static efi_hii_ifr_question*earlier_name(efi_hii_browser_session*session,
 
 static efi_status names_layout(efi_hii_browser_session*session,efi_hii_ifr_store*store){
 	if(store->kind!=EFI_HII_VARSTORE_NAME_VALUE)return EFI_SUCCESS;
+	if(store->data)return EFI_SUCCESS;
 	size_t size=0;
 	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
 		container_val(form,f,efi_hii_ifr_form,node);
@@ -103,6 +105,7 @@ static efi_status names_layout(efi_hii_browser_session*session,efi_hii_ifr_store
 		store->data=zalloc(size);
 		if(!store->data)return EFI_OUT_OF_RESOURCES;
 	}
+	store->loaded=true;
 	return EFI_SUCCESS;
 }
 
@@ -116,7 +119,7 @@ void efi_hii_browser_storage_release(efi_hii_browser_session*session){
 		(void)efi_domain_release_region(domain,operation->outputs);
 	}
 	if(operation->request)(void)efi_domain_release_region(domain,operation->request);
-	if(operation->snapshot&&operation->store)crypto_memzero(operation->snapshot,operation->store->size);
+	if(operation->snapshot)crypto_memzero(operation->snapshot,operation->snapshot_size);
 	free(operation->snapshot);
 	free(operation->revisions);
 	free(operation);
@@ -132,6 +135,7 @@ static efi_status storage_snapshot(efi_hii_browser_session*session,efi_hii_brows
 	if(!store->loaded||!store->data)return EFI_DEVICE_ERROR;
 	operation->snapshot=malloc(store->size);
 	if(!operation->snapshot)return EFI_OUT_OF_RESOURCES;
+	operation->snapshot_size=store->size;
 	memcpy(operation->snapshot,store->data,store->size);
 	size_t count=0,selected_count=0;
 	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
@@ -244,13 +248,21 @@ static efi_status storage_advance(efi_provider_call*call,efi_hii_browser_session
 		operation->store=container_of(operation->cursor,efi_hii_ifr_store,node);
 		operation->cursor=list_next(operation->cursor);
 		if(operation->store->kind==EFI_HII_VARSTORE_EFI)continue;
+		if(operation->store->kind==EFI_HII_VARSTORE_NAME_VALUE){
+			mutex_lock_uninterruptible(&session->lock);
+			efi_status layout=names_layout(session,operation->store);
+			mutex_unlock(&session->lock);
+			if(layout!=EFI_SUCCESS)return layout;
+		}
 		if(operation->route&&!operation->store->size)continue;
 		mutex_lock_uninterruptible(&session->lock);
 		efi_status status=operation->route?storage_snapshot(session,operation):names_layout(session,operation->store);
 		mutex_unlock(&session->lock);
 		if(status==EFI_NOT_FOUND){
+			if(operation->snapshot)crypto_memzero(operation->snapshot,operation->snapshot_size);
 			free(operation->snapshot);
 			operation->snapshot=NULL;
+			operation->snapshot_size=0;
 			continue;
 		}
 		if(status!=EFI_SUCCESS)return status;
@@ -276,7 +288,12 @@ static efi_status storage_parse(efi_hii_browser_session*session,efi_hii_browser_
 			operation->store->data[i]=efi_hii_config_value_byte(text,&range,i);
 	}else if(status==EFI_SUCCESS){
 		size_t fields=0,expected=0;
-		for(size_t i=header.content;i<header.end;i++)if(text[i]=='&')fields++;
+		for(size_t at=header.content;at<header.end;){
+			if(text[at]=='&')at++;
+			if(at>=header.end){status=EFI_INVALID_PARAMETER;break;}
+			fields++;
+			while(at<header.end&&text[at]!='&')at++;
+		}
 		for(list*f=list_first(session->set->forms);status==EFI_SUCCESS&&f;f=list_next(f)){
 			container_val(form,f,efi_hii_ifr_form,node);
 			for(list*q=list_first(form->questions);status==EFI_SUCCESS&&q;q=list_next(q)){
@@ -287,7 +304,9 @@ static efi_status storage_parse(efi_hii_browser_session*session,efi_hii_browser_
 				size_t name=wcslen(question->var_name),at=header.content;
 				bool found=false;
 				while(at<header.end){
-					size_t start=++at;
+					if(text[at]=='&')at++;
+					if(at>=header.end){status=EFI_INVALID_PARAMETER;break;}
+					size_t start=at;
 					while(at<header.end&&text[at]!='=')at++;
 					if(at==header.end){status=EFI_INVALID_PARAMETER;break;}
 					bool match=at-start==name&&!memcmp(text+start,question->var_name,name*sizeof(char16));
@@ -390,9 +409,10 @@ efi_status efi_hii_browser_storage_resume(efi_provider_call*call,efi_hii_browser
 	operation->outputs=NULL;
 	(void)efi_domain_release_region(session->hii->domain,operation->request);
 	operation->request=NULL;
-	if(operation->snapshot)crypto_memzero(operation->snapshot,operation->store->size);
+	if(operation->snapshot)crypto_memzero(operation->snapshot,operation->snapshot_size);
 	free(operation->snapshot);
 	operation->snapshot=NULL;
+	operation->snapshot_size=0;
 	free(operation->revisions);
 	operation->revisions=NULL;
 	operation->revision_count=0;

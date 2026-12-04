@@ -296,7 +296,9 @@ static void native(const char*mode){
 					(void)efi_hii_browser_key(browser,&cancel);
 				}
 				if(timer)(void)efi_event_close(domain,timer);
-			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||mode[0]=='H'||mode[0]=='I')){
+				}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||
+					mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||
+					mode[0]=='H'||mode[0]=='I')){
 				if(mode[0]=='A'){
 					uintn_t local=0;
 					if(check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS,
@@ -444,7 +446,8 @@ wait_child:
 				"failed route preserves committed snapshot");
 			check(question&&question->value.u8==7&&question->changed,
 				"failed route preserves dirty edit");
-			if(mode[0]=='N')check(session&&!session->storage&&!session->active,
+			if(mode[0]=='N'||mode[0]=='f')check(session&&!session->storage&&!session->active,
+				mode[0]=='f'?"failed first NameValue route releases its operation":
 				"EFI_NOT_READY route closes and releases its operation");
 		}
 	}else user_task_discard(child);
@@ -465,7 +468,11 @@ static int configaccess_selftest(void){
 	check(efi_hii_config_body(empty,&header,true,&error)==EFI_SUCCESS,
 		"configuration responses accept empty name/value strings");
 	native(NULL);
-	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","A","B","F","G","H","I","J","K","L"};
+	static const char*const modes[]={
+		"s","x","u","v","a","d","q","r","t","e","p","m","c","k",
+		"b","j","h","n","l","f","o","i","w","g","y","z","E","N",
+		"A","B","F","G","H","I","J","K","L",
+	};
 	for(size_t i=0;i<ARRAY_SIZE(modes);i++)native(modes[i]);
 	log_info("EFI ConfigAccess self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

@@ -280,6 +280,9 @@ static bool exit_tests(const image_blob*app){
 	phase=L"StartImage discards unwanted ExitData and Exit ignores size with NULL data";
 	if(!prepare(app,IMAGE_CHILD_EXIT_DATA,EFI_ABORTED)||
 		!child_complete(boot->start_image(current_child,(uintn_t*)1,NULL),EFI_ABORTED,false)||!free_exit_source())return false;
+	phase=L"Exit(EFI_SUCCESS) ignores an invalid ExitData pointer";
+	if(!prepare(app,IMAGE_CHILD_EXIT_SUCCESS_DATA,EFI_SUCCESS)||
+		!child_complete(boot->start_image(current_child,NULL,NULL),EFI_SUCCESS,false))return false;
 	if(!prepare(app,IMAGE_CHILD_EXIT_NULL,EFI_ABORTED))return false;
 	exit_size=UINTN_MAX;
 	exit_result=(char16*)1;

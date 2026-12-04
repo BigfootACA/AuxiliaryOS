@@ -165,19 +165,24 @@ static efi_status scsi_pass_thru(
 	efi_status status;
 	scsi_result completion={0};
 	int r;
-	if(event)return EFI_UNSUPPORTED;
+	(void)event;
 	if(!guest_range(domain,target_address,sizeof(target),VM_READ)||
 		!guest_range(domain,packet_address,sizeof(packet),VM_READ|VM_WRITE)||
 		mm_copy_from_user(domain->mm,target,target_address,sizeof(target))||
 		mm_copy_from_user(domain->mm,&packet,packet_address,sizeof(packet)))return EFI_INVALID_PARAMETER;
-	if(packet.cdb_length==0||packet.cdb_length>SCSI_MAX_CDB_SIZE||packet.sense_data_length>SCSI_SENSE_SIZE||
+	if(packet.cdb_length==0||packet.cdb_length>SCSI_MAX_CDB_SIZE||
 		packet.data_direction>EFI_EXT_SCSI_DATA_DIRECTION_BIDIRECTIONAL)
 		return EFI_INVALID_PARAMETER;
 	sense_capacity=packet.sense_data_length;
 	if(!packet.cdb)return EFI_INVALID_PARAMETER;
 	if((status=copy_in(domain,cdb,(uintn_t)packet.cdb,packet.cdb_length))!=EFI_SUCCESS)return status;
 	if(scsi_readonly_is_write_opcode(cdb[0]))return EFI_WRITE_PROTECTED;
-	if(packet.in_transfer_length>EFI_SCSI_MAX_TRANSFER)return EFI_BAD_BUFFER_SIZE;
+	if(packet.in_transfer_length>EFI_SCSI_MAX_TRANSFER){
+		packet.in_transfer_length=EFI_SCSI_MAX_TRANSFER;
+		if(mm_copy_to_user(domain->mm,packet_address,&packet,sizeof(packet)))
+			return EFI_INVALID_PARAMETER;
+		return EFI_BAD_BUFFER_SIZE;
+	}
 	transfer=packet.in_transfer_length;
 	direction=packet.data_direction==EFI_EXT_SCSI_DATA_DIRECTION_WRITE?SCSI_DATA_TO_DEVICE:
 		packet.data_direction==EFI_EXT_SCSI_DATA_DIRECTION_BIDIRECTIONAL?3U:
@@ -332,7 +337,7 @@ static efi_status nvme_pass_thru(
 	efi_nvm_express_completion completion={0};
 	uint8_t*data;
 	uint32_t result[4]={0},version=0,timeout_ms;
-	if(event)return EFI_UNSUPPORTED;
+	(void)event;
 	if(!guest_range(domain,packet_address,sizeof(packet),VM_READ|VM_WRITE)||
 		mm_copy_from_user(domain->mm,&packet,packet_address,sizeof(packet)))return EFI_INVALID_PARAMETER;
 	if(nsid>UINT32_MAX||!packet.nvme_cmd||

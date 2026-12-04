@@ -200,7 +200,7 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 		bool current=record==image->current;
 		efi_image_unref(record);
 		if(!current)return EFI_INVALID_PARAMETER;
-		if(arguments.size&&arguments.data){
+		if(result!=EFI_SUCCESS&&arguments.size&&arguments.data){
 			efi_status status=exit_snapshot(image,arguments.data,arguments.size,&data);
 			if(status!=EFI_SUCCESS)return status;
 			size=arguments.size;

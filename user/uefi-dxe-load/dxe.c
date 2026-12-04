@@ -7,7 +7,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/stat.h>
 #include<unistd.h>
 
 static void set_error(char*error,size_t length,const char*text){
@@ -17,6 +16,58 @@ static void set_error(char*error,size_t length,const char*text){
 
 static void set_error_errno(char*error,size_t length,const char*text,int saved){
 	if(error&&length)snprintf(error,length,"%s: %s",text,strerror(saved));
+}
+
+static bool efi_path_valid(const char*path){
+	const char*cursor;
+	if(!path||strncmp(path,"/efi/",5)||!path[5])return false;
+	for(cursor=path+5;*cursor;){
+		const char*slash=strchr(cursor,'/');
+		size_t length=slash?(size_t)(slash-cursor):strlen(cursor);
+		if(!length||(length==1&&cursor[0]=='.')||
+			(length==2&&cursor[0]=='.'&&cursor[1]=='.'))return false;
+		if(!slash)break;
+		cursor=slash+1;
+		if(!*cursor)return false;
+	}
+	return true;
+}
+
+static int open_efi_path(const char*path){
+	int directory=-1;
+	const char*cursor;
+	if(!efi_path_valid(path)){errno=EACCES;return -1;}
+	directory=open("/efi",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(directory<0)return -1;
+	cursor=path+5;
+	for(;;){
+		const char*slash=strchr(cursor,'/');
+		size_t length=slash?(size_t)(slash-cursor):strlen(cursor);
+		char component[UEFI_DXE_PATH_MAX];
+		int next;
+		if(!length||length>=sizeof(component)){
+			errno=EACCES;
+			close(directory);
+			return -1;
+		}
+		memcpy(component,cursor,length);
+		component[length]=0;
+		if(!slash){
+			next=openat(directory,component,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+			close(directory);
+			return next;
+		}
+		next=openat(directory,component,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(next<0){
+			int saved=errno;
+			close(directory);
+			errno=saved;
+			return -1;
+		}
+		close(directory);
+		directory=next;
+		cursor=slash+1;
+	}
 }
 
 void uefi_dxe_config_init(uefi_dxe_config*config){
@@ -34,15 +85,15 @@ int uefi_dxe_set_path(
 		set_error(error,length,"No configuration or file name");
 		return -1;
 	}
-	if(!path[0]){
-		errno=EINVAL;
-		set_error(error,length,"Enter a DXE file to load");
-		return -1;
-	}
 	count=strnlen(path,sizeof(config->path));
 	if(count>=sizeof(config->path)){
 		errno=ENAMETOOLONG;
 		set_error(error,length,"The file path is too long");
+		return -1;
+	}
+	if(!path[0]||!efi_path_valid(path)){
+		errno=EINVAL;
+		set_error(error,length,"EFI images must be under /efi");
 		return -1;
 	}
 	memcpy(config->path,path,count+1U);
@@ -94,14 +145,14 @@ int uefi_dxe_validate(const uefi_dxe_config*config,char*error,size_t length){
 		set_error(error,length,"No configuration");
 		return -1;
 	}
-	if(!config->path[0]){
-		errno=EINVAL;
-		set_error(error,length,"Enter a DXE file to load");
-		return -1;
-	}
 	if(strnlen(config->path,sizeof(config->path))>=sizeof(config->path)){
 		errno=ENAMETOOLONG;
 		set_error(error,length,"The file path is not terminated");
+		return -1;
+	}
+	if(!config->path[0]||!efi_path_valid(config->path)){
+		errno=EINVAL;
+		set_error(error,length,"EFI images must be under /efi");
 		return -1;
 	}
 	if(!config->runtime){
@@ -279,14 +330,7 @@ int uefi_dxe_load(
 	memset(result,0,sizeof(*result));
 	if(uefi_dxe_validate(config,error,length)<0)return -1;
 	{
-		struct stat st;
-		if(stat(config->path,&st)<0){
-			saved=errno;
-			set_error_errno(error,length,"Cannot open the EFI image",saved);
-			errno=saved;
-			return -1;
-		}
-		int image=open(config->path,O_RDONLY|O_CLOEXEC);
+		int image=open_efi_path(config->path);
 		if(image<0){
 			saved=errno;
 			set_error_errno(error,length,"Cannot open the EFI image",saved);
@@ -295,20 +339,17 @@ int uefi_dxe_load(
 		}
 		uint8_t header[64];
 		ssize_t got=read(image,header,sizeof(header));
-		close(image);
 		if(got<0||(size_t)got<sizeof(header)||
 		   (header[0]!='M'||header[1]!='Z')){
+			close(image);
 			errno=ENOEXEC;
 			set_error(error,length,"Not a PE/COFF EFI image");
 			return -1;
 		}
-		if(sizeof(header)<sizeof(uint32_t))return -1;
 		uint32_t pe_offset;
 		memcpy(&pe_offset,header+60,sizeof(pe_offset));
-		image=open(config->path,O_RDONLY|O_CLOEXEC);
-		if(image<0){set_error_errno(error,length,"Cannot inspect the EFI image",errno);return -1;}
 		uint8_t pe_header[8];
-		got=image<0?-1:pread(image,pe_header,sizeof(pe_header),pe_offset);
+		got=pread(image,pe_header,sizeof(pe_header),pe_offset);
 		close(image);
 		if(got!=(ssize_t)sizeof(pe_header)||memcmp(pe_header,"PE\0\0",4)){
 			errno=ENOEXEC;

@@ -156,6 +156,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		case IMAGE_CHILD_EXIT_NULL:
 			(void)boot->exit(image,shared_contract->desired_status,UINTN_MAX,NULL);
 			return fail(IMAGE_CHILD_BAD_EXIT);
+		case IMAGE_CHILD_EXIT_SUCCESS_DATA:
+			if(boot->exit(image,EFI_SUCCESS,UINTN_MAX,(char16*)1)!=EFI_SUCCESS)
+				return fail(IMAGE_CHILD_BAD_EXIT);
+			return fail(IMAGE_CHILD_BAD_EXIT);
 		case IMAGE_CHILD_EXIT_VALIDATION:return exit_validation(image);
 		case IMAGE_CHILD_NESTED:return nested_run(image,system);
 		case IMAGE_CHILD_RESIDENT:

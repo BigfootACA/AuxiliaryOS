@@ -144,7 +144,8 @@ static efi_status scsi_probe(efi_boot_services*boot){
 			continue;
 		}
 		packet.timeout=0;
-		if(protocol->pass_thru(protocol,target,lun,&packet,(efi_event)(uintn_t)1)!=EFI_UNSUPPORTED){
+		if(protocol->pass_thru(protocol,target,lun,&packet,(efi_event)(uintn_t)1)!=EFI_SUCCESS||
+			packet.in_transfer_length!=sizeof(inquiry)){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
@@ -161,13 +162,14 @@ static efi_status scsi_probe(efi_boot_services*boot){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
-		uint8_t sense[33]={0};
+		uint8_t sense[108]={0};
 		packet=(efi_ext_scsi_request_packet){
 			.in_data_buffer=inquiry,.sense_data=sense,.in_transfer_length=sizeof(inquiry),
 			.cdb=cdb,.cdb_length=sizeof(cdb),.data_direction=EFI_EXT_SCSI_DATA_DIRECTION_READ,
 			.sense_data_length=sizeof(sense),
 		};
-		if(protocol->pass_thru(protocol,target,lun,&packet,NULL)!=EFI_INVALID_PARAMETER){
+		if(protocol->pass_thru(protocol,target,lun,&packet,NULL)!=EFI_SUCCESS||
+			packet.sense_data_length>32U){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
@@ -319,7 +321,8 @@ static efi_status scsi_probe(efi_boot_services*boot){
 			.in_data_buffer=inquiry,.in_transfer_length=128U*1024U+1U,.cdb=cdb,
 			.cdb_length=sizeof(cdb),.data_direction=EFI_EXT_SCSI_DATA_DIRECTION_READ,
 		};
-		if(protocol->pass_thru(protocol,target,lun,&packet,NULL)!=EFI_BAD_BUFFER_SIZE){
+		if(protocol->pass_thru(protocol,target,lun,&packet,NULL)!=EFI_BAD_BUFFER_SIZE||
+			packet.in_transfer_length!=128U*1024U){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
