@@ -490,7 +490,10 @@ int main(void)
 	binding_uid_cap();
 	publication_failure(&who, &req);
 	static char *const tests[] = {
-		"/bin/ipcbus-death-selftest", "/bin/vmmgrd-owner-selftest",
+		"/bin/ipcbus-death-selftest",
+#ifdef CONFIG_SELFTEST
+		"/bin/vmmgrd-owner-selftest",
+#endif
 	};
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(tests); i++) {

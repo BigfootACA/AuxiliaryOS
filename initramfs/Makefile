@@ -29,9 +29,11 @@ endif
 test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
 test-programs += gui-anr-ui-selftest gui-app-host-selftest
 test-programs += ipcbus-death-selftest
+ifeq ($(CONFIG_SELFTEST),y)
 test-programs += vmmgrd-owner-selftest
 ifeq ($(ARCH),arm64)
 test-programs += vmmgrd-runtime-selftest
+endif
 endif
 test-programs += auxmedia-gst-selftest
 test-programs += desktop-shell-handheld-selftest
