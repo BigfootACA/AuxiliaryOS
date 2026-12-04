@@ -24,7 +24,8 @@ struct vsmmu{
 	int slots[SLOTS],banks[CBS];
 	bool table_mode,handoff,sync_stuck;
 	bool deny_smr1,deny_s2cr1;
-	bool reject_restore,restore_rejected,restore_to_disabled_cb;
+	bool restore_rejected,restore_to_disabled_cb;
+	uint32_t reject_restore_reg;
 	uint32_t read_smr,read_s2cr,readonly_cbs;
 	bool read_scr0,changed_before_save,unknown_slot_access;
 	bool wrote_firmware_cb,read_slot_at_handoff,clientpd;
@@ -129,7 +130,7 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 
 static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	int slot=stream_index(offset),cb=cb_index(offset);
-	bool restore=f->handoff&&s2cr_offset(offset)&&slot<(int)ARRAY_SIZE(incoming_smr)&&
+	bool restore_s2cr=f->handoff&&s2cr_offset(offset)&&slot<(int)ARRAY_SIZE(incoming_smr)&&
 		value==incoming_s2cr[slot];
 
 	f->sequence++;
@@ -137,11 +138,12 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	if((slot>=0||cb>=0||offset==SMMU_GR0_SCR0)&&
 	   REG(f,offset)!=value&&!saved_routes(f))f->changed_before_save=true;
 	if(cb>=2&&cb<=4)f->wrote_firmware_cb=true;
-	if(restore&&f->reject_restore&&slot==1){
+	if(f->handoff&&offset==f->reject_restore_reg&&
+	   (restore_s2cr||(offset==SMMU_GR0_SMR(1)&&value==incoming_smr[1]))){
 		f->restore_rejected=true;
 		return;
 	}
-	if(restore&&!(REG(f,CB(value)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))f->restore_to_disabled_cb=true;
+	if(restore_s2cr&&!(REG(f,CB(value)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))f->restore_to_disabled_cb=true;
 	if(write_reg(f,offset,value))return;
 	if(slot>=0)f->route_write=f->sequence;
 	if(offset==SMMU_GR0_TLBIALLNSNH)f->invalidate=f->sequence;
@@ -213,11 +215,16 @@ struct results{unsigned passed,failed;};
 static void check(struct results*r,bool pass,const char*name){
 	if(pass){
 		r->passed++;
-		log_info("PASS: %s",name);
+		log_debug("PASS: %s",name);
 	}else{
 		r->failed++;
 		log_error("FAIL: %s",name);
 	}
+}
+
+static void check_unknown_slots(struct results*r,struct vsmmu*f,const char*name){
+	check(r,!f->unknown_slot_access,name);
+	f->unknown_slot_access=false;
 }
 
 static bool windows_scan(struct vsmmu*f){
@@ -285,7 +292,7 @@ static bool routes_restored(struct vsmmu*f){
 	return true;
 }
 
-enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_RESTORE};
+enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_SMR1,STOP_REJECT_S2CR1};
 
 static int contract_run(struct results*r,enum stop_fault fault){
 	const iommu_fwspec gpu_specs[]={{.args={0},.args_count=1},{.args={1},.args_count=1}};
@@ -294,14 +301,14 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	iommu_domain *gpu=NULL,*gmu=NULL;
 	unsigned gpu_cb,gmu_cb;
 	int error,stop_error;
-	bool gpu_attached=false,gmu_attached=false;
+	bool gpu_attached=false,gmu_attached=false,smr1_needs_restore;
 
 	if(!f)return ENOMEM;
 	error=smmu_test_probe_config(&f->hw);
 	if(fault==STOP_OK){
 		check(r,saved_routes(f)&&!f->changed_before_save,
 		      "probe captures incoming SMR/S2CR and SCR0 before destructive writes");
-		check(r,!f->unknown_slot_access,"probe does not touch unknown slots");
+		check_unknown_slots(r,f,"probe does not touch unknown slots");
 	}
 	if(error)goto out;
 	gmu=smmu_ops.domain_alloc(&f->hw.provider,&f->gmu,&gmu_spec,1U);
@@ -319,6 +326,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	if((error=smmu_ops.context_bank(gpu,&gpu_cb))!=0||
 	   (error=smmu_ops.context_bank(gmu,&gmu_cb))!=0)goto out;
 	if(fault==STOP_OK){
+		check_unknown_slots(r,f,"attach does not touch unknown slots");
 		check(r,REG(f,SMMU_GR0_SMR(0))==incoming_smr[0]&&
 		      REG(f,SMMU_GR0_SMR(1))==incoming_smr[1]&&
 		      REG(f,SMMU_GR0_SMR(2))==incoming_smr[2]&&
@@ -326,19 +334,34 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		      REG(f,SMMU_GR0_S2CR(0))==gmu_cb&&
 		      REG(f,SMMU_GR0_S2CR(1))==gpu_cb&&REG(f,SMMU_GR0_S2CR(2))==gpu_cb,
 		      "GPU user, LPAC and GMU borrow their original slots with OS CBs");
+		error=smmu_ops.map(gpu,PAGE,2U*PAGE,PAGE,IOMMU_READ|IOMMU_WRITE);
+		if(error)goto out;
+		if(smmu_ops.unmap(gpu,PAGE,PAGE)!=PAGE){
+			error=EIO;
+			goto out;
+		}
+		check_unknown_slots(r,f,"runtime mapping and unmapping do not touch unknown slots");
 	}
 	/* The producer phase has drained both DMA masters before the translator runs. */
 	f->gmu.dma_stopped=f->gpu.dma_stopped=true;
 	f->handoff=true;
 	f->sync_stuck=fault==STOP_SYNC_TIMEOUT;
-	f->reject_restore=fault==STOP_REJECT_RESTORE;
+	smr1_needs_restore=REG(f,SMMU_GR0_SMR(1))!=incoming_smr[1];
+	if(fault==STOP_REJECT_SMR1)f->reject_restore_reg=SMMU_GR0_SMR(1);
+	if(fault==STOP_REJECT_S2CR1)f->reject_restore_reg=SMMU_GR0_S2CR(1);
 	f->sync=0;
 	stop_error=smmu_test_handoff_stop(&f->hw);
 	if(fault==STOP_SYNC_TIMEOUT){
 		check(r,f->sync&&stop_error==ETIMEDOUT,"handoff propagates failed TLB sync");
-	}else if(fault==STOP_REJECT_RESTORE){
-		check(r,f->restore_rejected&&stop_error,"handoff propagates a rejected firmware route restore");
+	}else if(fault==STOP_REJECT_SMR1){
+		/* An unchanged SMR needs no write. Report any restore that was rejected. */
+		check(r,f->restore_rejected?stop_error!=0:
+		      !smr1_needs_restore&&!stop_error&&REG(f,SMMU_GR0_SMR(1))==incoming_smr[1],
+		      "handoff propagates a rejected SMR1 restore or leaves the original SMR1 intact");
+	}else if(fault==STOP_REJECT_S2CR1){
+		check(r,f->restore_rejected&&stop_error,"handoff propagates a rejected S2CR1 restore");
 	}else{
+		check_unknown_slots(r,f,"handoff does not touch unknown slots");
 		check(r,!stop_error&&routes_restored(f)&&!f->restore_to_disabled_cb,
 		      "handoff restores all three indexed routes to live firmware CBs");
 		check(r,!f->wrote_firmware_cb,"firmware context banks and TTBRs stay untouched");
@@ -354,7 +377,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	}
 out:
 	f->sync_stuck=false;
-	f->reject_restore=false;
+	f->reject_restore_reg=0;
 	if(gpu_attached)(void)smmu_ops.detach_dev(gpu,&f->gpu);
 	if(gmu_attached)(void)smmu_ops.detach_dev(gmu,&f->gmu);
 	if(gpu)smmu_ops.domain_free(gpu);
@@ -369,7 +392,8 @@ static int contract_selftest(void){
 	int error=contract_run(&r,STOP_OK);
 
 	if(!error)error=contract_run(&r,STOP_SYNC_TIMEOUT);
-	if(!error)error=contract_run(&r,STOP_REJECT_RESTORE);
+	if(!error)error=contract_run(&r,STOP_REJECT_SMR1);
+	if(!error)error=contract_run(&r,STOP_REJECT_S2CR1);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
 	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);
 	return error?error:(r.failed?EIO:0);
