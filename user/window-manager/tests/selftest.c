@@ -6336,6 +6336,15 @@ static void test_safe_area_geometry(void){
 	state.mobile_layout=false;
 	check(wm_safe_area_window_geometry(&state,&window,false,&geometry)==1,
 		"desktop windows keep their own placement when no fullscreen policy asks");
+	state.form_factor=GUI_FORM_FACTOR_TABLET;
+	state.output_width=1200;
+	state.output_height=800;
+	state.safe_left=24;
+	state.safe_right=32;
+	state.status_h=state.nav_h=0;
+	check(wm_frame_workspace_geometry(&state,&geometry)==0&&
+		geometry.x==24&&geometry.width==1144,
+		"tablet split and float workspaces honor both horizontal safe insets");
 }
 
 static void test_migration_client_reap(void){

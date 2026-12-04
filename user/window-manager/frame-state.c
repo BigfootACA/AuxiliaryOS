@@ -257,22 +257,27 @@ void wm_frame_observe_client(
 int wm_frame_workspace_geometry(
 	const wm_state*state,wm_frame_geometry*geometry
 ){
-	uint32_t inset_top,inset_bottom,top;
+	uint32_t inset_top,inset_bottom,top,left=0,right=0;
 	uint64_t reserved;
 	if(!state||!geometry){errno=EINVAL;return -1;}
 	inset_top=wm_state_workarea_top(state);
 	inset_bottom=wm_state_workarea_bottom(state);
 	top=inset_top+WM_TITLEBAR_CLIENT_OFFSET;
+	if(state->form_factor==GUI_FORM_FACTOR_TABLET){
+		left=state->safe_left;
+		right=state->safe_right;
+	}
 	reserved=(uint64_t)top+inset_bottom;
-	if(state->mobile_layout||state->output_width<WM_MIN_CLIENT_WIDTH||
+	if(state->mobile_layout||(uint64_t)left+right>=state->output_width||
+		state->output_width-left-right<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
 		errno=ENOSPC;
 		return -1;
 	}
 	*geometry=(wm_frame_geometry){
-		.x=0,
+		.x=(int32_t)left,
 		.y=top,
-		.width=state->output_width,
+		.width=state->output_width-left-right,
 		.height=(uint32_t)((uint64_t)state->output_height-reserved),
 	};
 	return 0;

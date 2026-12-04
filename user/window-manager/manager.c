@@ -1788,7 +1788,7 @@ int wm_safe_area_window_geometry(
 	bool extend;
 	if(!state||!window||!geometry){errno=EINVAL;return -1;}
 	if(wm_is_shell_chrome(window)||(window->flags&WINDOW_STATE_MANAGER))return 1;
-	if(!fullscreen&&(!state->mobile_layout||wm_transient_index(
+	if(!fullscreen&&((!state->mobile_layout&&!state->tablet_layout)||wm_transient_index(
 		state,(wm_window_ref){window->id,window->birth}
 	)>=0))
 		return 1;
