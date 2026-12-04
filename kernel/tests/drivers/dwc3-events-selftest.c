@@ -228,11 +228,18 @@ static int test_stuck_superspeed(dwc3_gadget *g)
 	r = dwc3_start_event_worker(g);
 	if (r)
 		return r;
-	task_msleep(5000);
+	/* Sample several failed attempts without leaving training in one state. */
+	task_msleep(1600);
+	dwc3_writel(g, DWC3_DSTS, DWC3_LINK_STATE_RECOVERY << 18);
+	task_msleep(1250);
+	dwc3_writel(g, DWC3_DSTS, DWC3_LINK_STATE_POLLING << 18);
+	task_msleep(1150);
+	dwc3_writel(g, DWC3_DSTS, DWC3_LINK_STATE_RESET << 18);
+	task_msleep(1250);
 	r = dwc3_stop_event_worker(g);
 	check((dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_HIGHSPEED &&
 	      (dwc3_readl(g, DWC3_DCTL) & DWC3_DCTL_RUN_STOP),
-	      "restart DWC3 at high speed after stuck SuperSpeed training");
+	      "restart DWC3 at high speed after cycling through failed training states");
 	check(!dwc3_gadget_ops.vbus_session(&g->gadget, false) &&
 	      (dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED &&
 	      g->gadget.max_speed == USB_SPEED_SUPER,

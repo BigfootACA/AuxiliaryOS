@@ -252,8 +252,7 @@ static int pmic_ucsi_set_orientation(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_p
 	if(!port->orientation_switch)return 0;
 	if(port->status_length&&port->routed&&port->routed_connected==connected&&
 	   port->orientation==orientation)return 0;
-	r=port->status_length?typec_switch_set_port(port->orientation_switch,connected,orientation):
-		typec_switch_set(port->orientation_switch,TYPEC_ORIENTATION_NONE);
+	r=typec_switch_set_port(port->orientation_switch,connected,orientation);
 	if(r==ENODEV){
 		typec_switch_put(port->orientation_switch);
 		port->orientation_switch=NULL;
@@ -333,7 +332,7 @@ static int pmic_ucsi_query_port(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*p
 	if(r)return r;
 	if(length<sizeof(uint32_t))return EPROTO;
 	if(!port->status_length||((ucsi_get_le32(port->status)^ucsi_get_le32(status))&UCSI_STATUS_CONNECTED))
-		dev_info(ucsi->dev,"UCSI connector %u status: %s (%zu bytes)",port->index+1U,
+		dev_debug(ucsi->dev,"UCSI connector %u status: %s (%zu bytes)",port->index+1U,
 			ucsi_get_le32(status)&UCSI_STATUS_CONNECTED?"connected":"disconnected",length);
 	return pmic_ucsi_store_status(ucsi,port->index,status,length);
 }
@@ -390,7 +389,7 @@ static int pmic_ucsi_process_notification(qcom_pmic_glink_ucsi*ucsi,unsigned hin
 	if(cci&UCSI_CCI_BUSY)return EBUSY;
 	connector=UCSI_CCI_CONNECTOR(cci);
 	if(!connector&&!hint)return 0;
-	dev_info(ucsi->dev,"UCSI connector %u change (CCI %#x, notify %u)",connector?:hint,cci,hint);
+	dev_debug(ucsi->dev,"UCSI connector %u change (CCI %#x, notify %u)",connector?:hint,cci,hint);
 	/* Some PPMs expose the change only in the notification payload. */
 	if(!connector)return hint<=ARRAY_SIZE(ucsi->ports)?
 		pmic_ucsi_query_port(ucsi,&ucsi->ports[hint-1U],true):EPROTO;

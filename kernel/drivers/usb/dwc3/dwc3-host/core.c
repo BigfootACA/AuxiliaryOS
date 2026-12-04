@@ -355,12 +355,12 @@ static int dwc3_stop_host(dwc3_host*host){
 	return 0;
 }
 
-static int dwc3_start_device(dwc3_host*host){
+static int dwc3_start_device(dwc3_host*host,bool retrain){
 	int r;
 	if(unlikely(!host||!host->gadget))RET(ENODEV);
 	if(host->gadget_active)return 0;
 	dev_verbose(host->dev,"enter role: activate DWC3 gadget");
-	if((r=dwc3_gadget_activate(host->gadget))!=0)return r;
+	if((r=dwc3_gadget_activate_retrain(host->gadget,retrain))!=0)return r;
 	host->gadget_active=true;
 	dev_verbose(host->dev,"enter role: DWC3 gadget active");
 	return 0;
@@ -419,7 +419,7 @@ static int dwc3_connector_orientation(dwc3_host*host){
 }
 
 /* Configure and start a role from a state where neither side is active. */
-static int dwc3_enter_role(dwc3_host*host,usb_role role,int orientation){
+static int dwc3_enter_role(dwc3_host*host,usb_role role,int orientation,bool retrain){
 	int r;
 	dev_verbose(host->dev,"enter role %s: begin",usb_role_string(role));
 	/* Linux updates QSCRATCH before GCTL.PRTCAP in its pre-role notifier,
@@ -445,15 +445,8 @@ static int dwc3_enter_role(dwc3_host*host,usb_role role,int orientation){
 	))!=0)return r;
 	dev_verbose(host->dev,"enter role %s: PHY mode ready",usb_role_string(role));
 	if(role==USB_ROLE_HOST)return dwc3_start_host(host);
-	if(role==USB_ROLE_DEVICE)return dwc3_start_device(host);
+	if(role==USB_ROLE_DEVICE)return dwc3_start_device(host,retrain);
 	return 0;
-}
-
-static int dwc3_restore_role(dwc3_host*host,usb_role role,int orientation){
-	int r;
-	if((r=dwc3_quiesce_sides(host))!=0)return r;
-	if((r=dwc3_reset_for_role(host,role))!=0)return r;
-	return dwc3_enter_role(host,role,orientation);
 }
 
 static bool dwc3_role_matches(const dwc3_host*host,usb_role role){
@@ -491,6 +484,7 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 	int old_orientation,orientation;
 	int original,rollback,r;
 	unsigned generations[DWC3_PHY_NAME_COUNT]={0};
+	unsigned staged=0;
 	bool retrain=false;
 	if(unlikely(!host||requested>USB_ROLE_DEVICE))RET(EINVAL);
 	if(host->removing&&requested!=USB_ROLE_NONE)RET(ENODEV);
@@ -518,13 +512,20 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 		if(!lane->usb_orientation_events)continue;
 		r=phy_apply_usb_config(lane,&generations[i],&retry);
 		if(r)break;
+		staged|=BIT(i);
 		retrain|=retry;
 	}
-	if(host->gadget&&retrain)
-		dwc3_gadget_retry_superspeed(host->gadget);
 	if(!r)r=dwc3_reset_for_role(host,requested);
-	if(!r)r=dwc3_enter_role(host,requested,orientation);
+	if(!r)r=dwc3_enter_role(host,requested,orientation,retrain);
 	if(!r){
+		for(unsigned i=0;i<host->resources.phy_count;i++){
+			if(!(staged&BIT(i)))continue;
+			r=phy_finish_usb_config(host->resources.phys[i],true);
+			if(r){
+				host->role_dirty=true;
+				return r;
+			}
+		}
 		host->current_role=requested;
 		host->current_orientation=orientation;
 		memcpy(host->orientation_generations,generations,sizeof(generations));
@@ -537,7 +538,14 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 		return 0;
 	}
 	original=r;
-	rollback=dwc3_restore_role(host,old,old_orientation);
+	rollback=dwc3_quiesce_sides(host);
+	if(!rollback)for(unsigned i=host->resources.phy_count;i>0;i--){
+		if(!(staged&BIT(i-1)))continue;
+		r=phy_finish_usb_config(host->resources.phys[i-1],false);
+		if(r&&!rollback)rollback=r;
+	}
+	if(!rollback)rollback=dwc3_reset_for_role(host,old);
+	if(!rollback)rollback=dwc3_enter_role(host,old,old_orientation,false);
 	if(rollback){
 		host->current_role=USB_ROLE_NONE;
 		host->role_dirty=true;

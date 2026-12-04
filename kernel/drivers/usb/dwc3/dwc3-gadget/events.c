@@ -1,5 +1,6 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
+#include<kernel/time/timer.h>
 
 static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	usb_ctrlrequest control;
@@ -500,6 +501,7 @@ static bool dwc3_worker_recover(dwc3_gadget*g){
 static void dwc3_check_ss_training(dwc3_gadget *g)
 {
 	uintn_t flags = spinlock_lock_irqsave(&g->lock);
+	uint64_t now;
 	unsigned int link;
 	int r = 0;
 
@@ -508,12 +510,17 @@ static void dwc3_check_ss_training(dwc3_gadget *g)
 	    (g->vbus_reported && !g->vbus_active))
 		goto clear;
 	link = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
-	if (link != DWC3_LINK_STATE_POLLING && link != DWC3_LINK_STATE_COMPLIANCE &&
-	    link != DWC3_LINK_STATE_SS_INACTIVE &&
-	    !(link == DWC3_LINK_STATE_RX_DET && g->vbus_active))
+	if (link == DWC3_LINK_STATE_U0)
 		goto clear;
-	g->ss_training_ms += DWC3_SS_TRAINING_POLL_MS;
-	if (g->ss_training_ms < DWC3_SS_TRAINING_LIMIT_MS)
+	now = timer_read_milliseconds();
+	if (!g->ss_training_started) {
+		if (link == DWC3_LINK_STATE_POLLING || link == DWC3_LINK_STATE_COMPLIANCE ||
+		    link == DWC3_LINK_STATE_SS_INACTIVE ||
+		    (link == DWC3_LINK_STATE_RX_DET && g->vbus_active))
+			g->ss_training_started = now;
+		goto out;
+	}
+	if (now - g->ss_training_started < DWC3_SS_TRAINING_LIMIT_MS)
 		goto out;
 
 	r = dwc3_run_stop_locked(g, false);
@@ -523,7 +530,7 @@ static void dwc3_check_ss_training(dwc3_gadget *g)
 		r = dwc3_run_stop_locked(g, true);
 	}
 clear:
-	g->ss_training_ms = 0;
+	g->ss_training_started = 0;
 out:
 	spinlock_unlock_irqrestore(&g->lock, flags);
 	if (r)

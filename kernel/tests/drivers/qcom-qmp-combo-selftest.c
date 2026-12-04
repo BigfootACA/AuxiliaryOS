@@ -147,11 +147,13 @@ static void qmp_test_orientation(bool legacy,unsigned*passed,unsigned*failed){
 	check(!r,"start common QMP registers before connector orientation");
 	if(r)goto out;
 	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_NORMAL,0)&&
-	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&
+	      !qmp_combo_finish_usb_config(&qmp.usb_lane,true)&&retrain&&
 	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&value==SW_PORTSELECT_MUX,
 		"normal PMIC GLINK orientation selects USB3 lane A");
 	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_REVERSE,0)&&
-	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&
+	      !qmp_combo_finish_usb_config(&qmp.usb_lane,true)&&retrain&&
 	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&
 	      value==(SW_PORTSELECT_MUX|SW_PORTSELECT_VAL),
 		"reverse PMIC GLINK orientation selects USB3 lane B");
@@ -164,7 +166,8 @@ static void qmp_test_orientation(bool legacy,unsigned*passed,unsigned*failed){
 	      qmp.usb_lane.usb_orientation_generation==2,
 		"duplicate and unknown orientation do not publish a reconnect");
 	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_NORMAL,0)&&
-	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&
+	      !qmp_combo_finish_usb_config(&qmp.usb_lane,true)&&retrain&&
 	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&value==SW_PORTSELECT_MUX&&
 	      qmp.usb_lane.usb_orientation_generation==3,
 		"reattach in normal orientation restores lane A and notifies DWC3");

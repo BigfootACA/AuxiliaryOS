@@ -616,10 +616,23 @@ int phy_apply_usb_config(phy *lane, unsigned *generation, bool *retrain)
 		return r;
 	if (lane->cleanup_pending)
 		r = EBUSY;
-	else if (!lane->ops || !lane->ops->apply_usb_config)
+	else if (!lane->ops || !lane->ops->apply_usb_config || !lane->ops->finish_usb_config)
 		r = ENOTSUP;
 	else
 		r = lane->ops->apply_usb_config(lane, generation, retrain);
+	phy_end(provider, lane);
+	return r;
+}
+
+int phy_finish_usb_config(phy *lane, bool commit)
+{
+	phy_provider *provider;
+	int r = phy_begin(lane, true, &provider);
+
+	if (r)
+		return r;
+	r = lane->ops && lane->ops->finish_usb_config ?
+		lane->ops->finish_usb_config(lane, commit) : ENOTSUP;
 	phy_end(provider, lane);
 	return r;
 }

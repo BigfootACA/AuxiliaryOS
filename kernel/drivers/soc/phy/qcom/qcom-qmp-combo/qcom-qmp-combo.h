@@ -259,6 +259,11 @@ struct qmp_combo{
 	typec_orientation requested_orientation;
 	enum qmpphy_mode requested_mode;
 	unsigned applied_generation;
+	unsigned staged_generation;
+	unsigned staged_old_limit;
+	enum qmpphy_mode staged_old_mode;
+	bool staged_old_reverse;
+	bool config_staged;
 	bool orientation_pending;
 	bool detach_pending;
 	bool typec_connected;
@@ -302,6 +307,7 @@ extern int qmp_combo_typec_switch_set(typec_switch_dev*sw,typec_orientation orie
 extern int qmp_combo_typec_switch_set_port(typec_switch_dev*sw,bool connected,typec_orientation orientation);
 extern int qmp_combo_typec_set_mode(struct qmp_combo*qmp,enum qmpphy_mode mode);
 extern int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain);
+extern int qmp_combo_finish_usb_config(phy*lane,bool commit);
 extern int qmp_combo_usb_init(phy*lane);
 extern void qmp_combo_usb_exit(phy*lane);
 extern int qmp_combo_usb_power_on(phy*lane);

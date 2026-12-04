@@ -31,6 +31,7 @@ const phy_ops qmp_combo_usb_phy_ops={
 	.power_off=qmp_combo_usb_power_off,
 	.set_mode=qmp_combo_usb_set_mode,
 	.apply_usb_config=qmp_combo_apply_usb_config,
+	.finish_usb_config=qmp_combo_finish_usb_config,
 };
 
 const phy_ops qmp_combo_dp_phy_ops={

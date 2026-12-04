@@ -19,7 +19,7 @@ static void pmic_altmode_trace_rx(qcom_pmic_glink_altmode*altmode,const void*dat
 		raw[2U*i+1U]=hex[bytes[i]&0xfU];
 	}
 	raw[2U*count]=0;
-	dev_info(altmode->dev,"PMIC GLINK altmode RX length=%zu bytes=%s%s",length,raw,count<length?"...":"");
+	dev_debug(altmode->dev,"PMIC GLINK altmode RX length=%zu bytes=%s%s",length,raw,count<length?"...":"");
 }
 
 static void pmic_altmode_receive(const void*data,size_t length,void*private){

@@ -119,7 +119,8 @@ static int dwc3_gadget_vbus_session_op(usb_gadget*gadget,bool active){
 	int r=0;
 	if(unlikely(!g))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
-	if(!active&&(g->vbus_active||!g->vbus_reported))
+	if(!active&&(g->vbus_active||!g->vbus_reported)&&
+	   !g->connected&&!g->disconnecting&&!g->command_fault)
 		r=dwc3_rearm_superspeed_locked(g);
 	g->vbus_active=active;
 	g->vbus_reported=true;
@@ -426,22 +427,11 @@ int dwc3_sync_speed_locked(dwc3_gadget *g, usb_speed speed)
 int dwc3_rearm_superspeed_locked(dwc3_gadget *g)
 {
 	g->ss_fallback = false;
-	g->ss_fallback_enumerated = false;
-	g->ss_training_ms = 0;
+	g->ss_training_started = 0;
 	if (!g->active || !g->running || g->stopping || g->activating ||
 	    g->gadget.max_speed < USB_SPEED_SUPER)
 		return 0;
 	return dwc3_sync_speed_locked(g, USB_SPEED_UNKNOWN);
-}
-
-void dwc3_gadget_retry_superspeed(dwc3_gadget *g)
-{
-	uintn_t flags = spinlock_lock_irqsave(&g->lock);
-
-	g->ss_fallback = false;
-	g->ss_fallback_enumerated = false;
-	g->ss_training_ms = 0;
-	spinlock_unlock_irqrestore(&g->lock, flags);
 }
 
 void dwc3_program_dcfg_locked(dwc3_gadget*g){

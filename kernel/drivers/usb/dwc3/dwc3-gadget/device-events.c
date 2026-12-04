@@ -25,8 +25,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	dwc3_request*done=NULL,*tail=NULL;
 	unsigned callbacks=0;
 	uintn_t flags;
-	bool hibernation=false,unknown=false;
-	int r=0,deferred;
+	bool hibernation=false,unknown=false,disconnect=false;
+	int r=0,deferred=0;
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!g->active||g->stopping){
 		spinlock_unlock_irqrestore(&g->lock,flags);
@@ -35,6 +35,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	switch(event){
 		case DWC3_DEVICE_EVENT_DISCONNECT:{
 			bool preserve_setup=dwc3_pending_setup(g);
+			disconnect=g->disconnecting=true;
 			g->connected=false;
 			r=dwc3_detach_non_ep0_locked(g,ESHUTDOWN,&done,&tail);
 			if(r)break;
@@ -47,8 +48,6 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
-			if(!g->ss_fallback||g->ss_fallback_enumerated)
-				r=dwc3_rearm_superspeed_locked(g);
 			dwc3_state_trace(g,"disconnect");
 			break;
 		}
@@ -119,7 +118,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(!r){
 				g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
 				g->connected=true;
-				if(g->ss_fallback)g->ss_fallback_enumerated=true;
+				g->ss_training_started=0;
 			}else g->connected=false;
 			dwc3_state_trace(g,r?"conndone-fail":"conndone");
 			break;
@@ -129,6 +128,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			unsigned int previous = g->link_state;
 
 			g->link_state = (uint8_t)next;
+			if(next==DWC3_LINK_STATE_U0)g->ss_training_started=0;
 			if (next == DWC3_LINK_STATE_U3 && !g->suspended) {
 				g->suspended=true;
 				callbacks|=DWC3_CALLBACK_SUSPEND;
@@ -192,6 +192,14 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 		usb_gadget_udc_disconnect(&g->gadget);
 		if((deferred=dwc3_retry_deferred_dma(g)))
 			dev_warn(g->dev,"DWC3 disconnect deferred DMA retirement failed: %s",strerror(deferred));
+	}
+	if(disconnect){
+		flags=spinlock_lock_irqsave(&g->lock);
+		g->disconnecting=false;
+		if(!r&&!deferred)
+			r=dwc3_rearm_superspeed_locked(g);
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		if(r)dwc3_report_command_failure(g);
 	}
 	if(callbacks&DWC3_CALLBACK_RESET)usb_gadget_udc_reset(&g->gadget);
 	if(callbacks&DWC3_CALLBACK_SUSPEND)usb_gadget_udc_suspend(&g->gadget);

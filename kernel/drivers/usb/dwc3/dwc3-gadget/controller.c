@@ -1,10 +1,11 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
 
-int dwc3_gadget_activate(dwc3_gadget*g){
+int dwc3_gadget_activate_retrain(dwc3_gadget*g,bool retrain){
 	uint32_t count,dctl;
+	uint64_t old_training;
 	uintn_t flags;
-	bool armed=false;
+	bool armed=false,old_fallback;
 	int cleanup,r;
 	if(unlikely(!g))RET(EINVAL);
 	dev_verbose(g->dev,"DWC3 gadget activation: resolve interrupt");
@@ -20,6 +21,12 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 		return r;
 	}
 	g->command_failure.valid=false;
+	old_fallback=g->ss_fallback;
+	old_training=g->ss_training_started;
+	if(retrain){
+		g->ss_fallback=false;
+		g->ss_training_started=0;
+	}
 	g->active=true;
 	g->activating=true;
 	g->stopping=false;
@@ -86,12 +93,18 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 	}
 fail:
 	flags=spinlock_lock_irqsave(&g->lock);
+	g->ss_fallback=old_fallback;
+	g->ss_training_started=old_training;
 	g->activating=false;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dwc3_report_command_failure(g);
 	cleanup=dwc3_gadget_deactivate(g);
 	if(cleanup)return cleanup;
 	return r;
+}
+
+int dwc3_gadget_activate(dwc3_gadget*g){
+	return dwc3_gadget_activate_retrain(g,false);
 }
 
 int dwc3_gadget_deactivate(dwc3_gadget*g){

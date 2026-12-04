@@ -54,6 +54,7 @@ struct route_fixture {
 	unsigned int reads, asserts, resets_while_running, starts, soft_reset_writes;
 	int gpio_value, restart_event_error;
 	bool inject, role_saw_reverse, clock_registered, soft_reset_healthy;
+	bool fail_mode;
 	typec_orientation role_orientation;
 	uint32_t restart_before, restart_after, lane_at_start;
 };
@@ -338,6 +339,10 @@ static int route_usb2_set_mode(phy *lane, phy_mode mode, unsigned int submode)
 
 	(void)mode;
 	(void)submode;
+	if (f->fail_mode) {
+		f->fail_mode = false;
+		return EIO;
+	}
 	if (f->inject) {
 		f->inject = false;
 		f->restart_before = lane_select(f);
@@ -353,7 +358,8 @@ static void route_gadget_write(dwc3_gadget *g, unsigned int offset, uint32_t val
 {
 	struct route_fixture *f = container_of(g, struct route_fixture, gadget);
 
-	if (offset == DWC3_DEPCMD(0) || offset == DWC3_DEPCMD(1))
+	if (offset == DWC3_DEPCMD(0) || offset == DWC3_DEPCMD(1) ||
+	    offset == DWC3_DEPCMD(2))
 		value = (value & ~DWC3_DEPCMD_CMDACT) | DWC3_DEPCMD_PARAM(1);
 	if (offset == DWC3_DCTL) {
 		if (value & DWC3_DCTL_CSFTRST) {
@@ -404,6 +410,7 @@ static int prepare_controller(struct route_fixture *f)
 	spinlock_init(&g->lock);
 	spinlock_init(&g->event_lock);
 	spinlock_init(&g->gadget.state_lock);
+	g->gadget.callback_wait = (wait_queue)wait_queue_initiator("route-fixture-callbacks");
 	completion_init(&g->event_ready, "route-fixture-events");
 	completion_init(&f->restarted, "route-fixture-restarted");
 	for (unsigned int i = 0; i < g->num_eps; i++) {
@@ -851,17 +858,40 @@ static int route_reset_timeout(struct route_fixture *f)
 	return r == ETIMEDOUT ? 0 : r;
 }
 
+static void route_transfer_done(usb_ep *ep, usb_request *request)
+{
+	dwc3_ep *dep = dwc3_ep_from_usb(ep);
+	unsigned int *status = request->context;
+
+	*status = request->status;
+	if ((dwc3_readl(dep->gadget, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) !=
+	    DWC3_DCFG_HIGHSPEED)
+		*status = EPROTO;
+}
+
 static void route_replug(struct route_fixture *f)
 {
 	dwc3_gadget *g = &f->gadget;
+	dwc3_ep *ep = &g->eps[2];
+	unsigned int completion_status = 0;
+	dwc3_request request = {
+		.request = {
+			.ep = &ep->ep, .complete = route_transfer_done,
+			.context = &completion_status, .allocated = true, .queued = true,
+		},
+	};
 	unsigned int starts = f->starts;
 
 	g->ss_fallback = true;
-	g->ss_fallback_enumerated = false;
 	g->connected = false;
 	dwc3_program_dcfg_locked(g);
-	dwc3_device_event(g, DWC3_DEVICE_EVENT_RESET, 0);
 	dwc3_device_event(g, DWC3_DEVICE_EVENT_DISCONNECT, 0);
+	check(!g->ss_fallback && f->starts == starts + 1 &&
+	      (dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
+	      "detach before enumeration restores the configured speed");
+	starts = f->starts;
+	g->ss_fallback = true;
+	dwc3_program_dcfg_locked(g);
 	for (unsigned int i = 0; i < 3; i++) {
 		dwc3_device_event(g, DWC3_DEVICE_EVENT_RESET, 0);
 		f->dwc_regs[DWC3_DSTS / 4] = DWC3_DSTS_HIGHSPEED;
@@ -869,15 +899,63 @@ static void route_replug(struct route_fixture *f)
 	}
 	check(g->ss_fallback && g->gadget.max_speed == USB_SPEED_SUPER_PLUS && f->starts == starts &&
 	      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_HIGHSPEED,
-	      "HS-only cable keeps one fallback through synthetic disconnect and repeated bus resets");
+	      "HS-only cable keeps one fallback through repeated bus resets");
 
+	g->num_eps = 3;
+	ep->gadget = g;
+	ep->physical = 2;
+	ep->ep.gadget = &g->gadget;
+	ep->active = &request;
+	ep->transfer_started = true;
+	ep->resource_index = 1;
+	dwc3_device_event(g, DWC3_DEVICE_EVENT_RESET, 0);
+	check(completion_status == ECONNRESET && g->ss_fallback && f->starts == starts,
+	      "bus reset retires active data without changing the fallback speed");
+	ep->active = &request;
+	request.request.queued = true;
+	completion_status = 0;
+	g->gadget.controller_data = g;
+	dwc3_gadget_ops.vbus_session(&g->gadget, true);
+	dwc3_gadget_ops.vbus_session(&g->gadget, false);
+	check(g->ss_fallback && f->starts == starts && !completion_status,
+	      "VBUS low cannot re-arm SuperSpeed before disconnect retires data");
 	dwc3_device_event(g, DWC3_DEVICE_EVENT_DISCONNECT, 0);
+	check(completion_status == ESHUTDOWN && !g->ss_fallback && f->starts == starts + 1,
+	      "disconnect re-arms SuperSpeed after request giveback");
+	dwc3_gadget_ops.vbus_session(&g->gadget, true);
 	f->dwc_regs[DWC3_DSTS / 4] = DWC3_DSTS_SUPERSPEED_PLUS;
 	dwc3_device_event(g, DWC3_DEVICE_EVENT_CONNECT_DONE, 0);
 	check(g->connected && !g->ss_fallback && g->gadget.max_speed == USB_SPEED_SUPER_PLUS &&
 	      g->gadget.speed == USB_SPEED_SUPER_PLUS && f->starts == starts + 1 &&
 	      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
 	      "physical replug restores SSP DCFG once after an enumerated HS fallback");
+	g->ss_fallback = true;
+	dwc3_program_dcfg_locked(g);
+	ep->active = &request;
+	request.request.queued = true;
+	completion_status = 0;
+	dwc3_device_event(g, DWC3_DEVICE_EVENT_DISCONNECT, 0);
+	dwc3_gadget_ops.vbus_session(&g->gadget, false);
+	check(completion_status == ESHUTDOWN && !g->ss_fallback && f->starts == starts + 2,
+	      "disconnect before VBUS low retires data and re-arms SuperSpeed once");
+}
+
+static void route_failed_transition(struct route_fixture *f)
+{
+	unsigned int generation = f->host.orientation_generations[1];
+	int r;
+
+	f->host.resources.mode_set = false;
+	f->fail_mode = true;
+	r = dwc3_refresh_orientation(&f->host);
+	check(r == EIO && f->host.gadget_active && f->gadget.running &&
+	      lane_select(f) == (SW_PORTSELECT_MUX | SW_PORTSELECT_VAL) &&
+	      f->host.orientation_generations[1] == generation,
+	      "failed role entry restarts the gadget on the old PHY lanes");
+	r = dwc3_refresh_orientation(&f->host);
+	check(!r && f->host.gadget_active && lane_select(f) == SW_PORTSELECT_MUX &&
+	      f->host.orientation_generations[1] != generation,
+	      "role retry applies the uncommitted orientation");
 }
 
 static int qcom_typec_route_run(enum route_case test)
@@ -978,6 +1056,14 @@ static int qcom_typec_route_run(enum route_case test)
 	      !f->gadget.ss_fallback && f->gadget.running &&
 	      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
 	      "UCSI 1.10 GPIO flip during DWC3 restart stays queued while SuperSpeed reconnects");
+	if (!r && test == ROUTE_STATUS) {
+		route_failed_transition(f);
+		f->gadget.ss_fallback = true;
+		dwc3_program_dcfg_locked(&f->gadget);
+		pmic_ucsi_disconnect_all(&f->ucsi);
+		check(!dwc3_refresh_orientation(&f->host) && !f->gadget.ss_fallback,
+		      "late UCSI detach without orientation re-arms SuperSpeed");
+	}
 out:
 	if (f->gadget.active) {
 		stop = dwc3_gadget_deactivate(&f->gadget);

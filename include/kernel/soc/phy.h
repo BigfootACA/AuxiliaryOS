@@ -149,6 +149,7 @@ struct phy_ops{
 	int(*set_mode)(phy*lane,phy_mode mode,unsigned submode);
 	int(*configure)(phy*lane,const void*options);
 	int(*apply_usb_config)(phy*lane,unsigned*generation,bool*retrain);
+	int(*finish_usb_config)(phy*lane,bool commit);
 	int (*exit_checked)(phy *lane);
 	int (*power_off_checked)(phy *lane);
 };
@@ -213,6 +214,7 @@ extern int phy_set_mode(phy*lane,phy_mode mode,unsigned submode);
 extern int phy_configure(phy*lane,const void*options);
 /* The USB controller must be quiesced before applying a pending PHY change. */
 extern int phy_apply_usb_config(phy*lane,unsigned*generation,bool*retrain);
+extern int phy_finish_usb_config(phy*lane,bool commit);
 #endif
 
 #ifdef __cplusplus

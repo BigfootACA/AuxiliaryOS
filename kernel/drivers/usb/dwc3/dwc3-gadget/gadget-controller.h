@@ -452,9 +452,9 @@ struct dwc3_gadget{
 	bool suspended;
 	bool vbus_active;
 	bool vbus_reported;
+	bool disconnecting;
 	bool ss_fallback;
-	bool ss_fallback_enumerated;
-	unsigned int ss_training_ms;
+	uint64_t ss_training_started;
 	bool ep0_expect_in;
 	bool ep0_three_stage;
 	bool ep0_delayed_status;

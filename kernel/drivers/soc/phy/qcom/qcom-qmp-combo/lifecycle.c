@@ -481,20 +481,16 @@ fail:
 	return r;
 }
 
-int qmp_combo_reconfigure_locked(
+static int qmp_combo_route_locked(
 	struct qmp_combo*qmp,bool reverse,
-	enum qmpphy_mode mode
+	enum qmpphy_mode mode,unsigned limit
 ){
 	unsigned users=qmp->common_users;
 	enum qmpphy_mode old_mode=qmp->qmpphy_mode;
 	unsigned int old_limit = qmp->dp_lane_limit;
-	unsigned int limit = mode == old_mode	     ? old_limit :
-			 mode == QMPPHY_MODE_DP_ONLY ? 4U :
-			 mode == QMPPHY_MODE_USB3DP  ? 2U :
-						       0;
 	bool old_reverse=qmp->reverse;
 	int r,restore;
-	if(old_reverse==reverse&&old_mode==mode)return 0;
+	if(old_reverse==reverse&&old_mode==mode&&old_limit==limit)return 0;
 	if (qmp->dp_powered)
 		return EBUSY;
 	if(!users){
@@ -513,21 +509,26 @@ int qmp_combo_reconfigure_locked(
 	return r;
 }
 
-static int qmp_combo_apply_config_locked(struct qmp_combo*qmp,bool*retrain){
+int qmp_combo_reconfigure_locked(struct qmp_combo*qmp,bool reverse,enum qmpphy_mode mode){
+	unsigned limit=mode==qmp->qmpphy_mode?qmp->dp_lane_limit:
+		mode==QMPPHY_MODE_DP_ONLY?4U:mode==QMPPHY_MODE_USB3DP?2U:0;
+	return qmp_combo_route_locked(qmp,reverse,mode,limit);
+}
+
+static void qmp_combo_commit_config_locked(struct qmp_combo*qmp,unsigned generation){
+	if(generation==qmp->usb_lane.usb_orientation_generation){
+		qmp->orientation_pending=false;
+		qmp->detach_pending=false;
+	}
+	__atomic_store_n(&qmp->applied_generation,generation,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&qmp->config_wait);
+}
+
+static int qmp_combo_apply_config_locked(struct qmp_combo*qmp){
 	typec_orientation orientation=qmp->requested_orientation;
 	bool reverse=qmp->reverse;
-	int r;
 	if(orientation!=TYPEC_ORIENTATION_NONE)reverse=orientation==TYPEC_ORIENTATION_REVERSE;
-	r=qmp_combo_reconfigure_locked(qmp,reverse,qmp->requested_mode);
-	if(r)return r;
-	if(retrain)*retrain=qmp->detach_pending||(qmp->orientation_pending&&orientation!=TYPEC_ORIENTATION_NONE);
-	if(qmp->orientation_pending&&orientation!=TYPEC_ORIENTATION_NONE)
-		dev_info(qmp->dev,"Type-C orientation %s",typec_orientation_string(orientation));
-	qmp->orientation_pending=false;
-	qmp->detach_pending=false;
-	__atomic_store_n(&qmp->applied_generation,qmp->usb_lane.usb_orientation_generation,__ATOMIC_RELEASE);
-	(void)wait_queue_wake_all(&qmp->config_wait);
-	return 0;
+	return qmp_combo_reconfigure_locked(qmp,reverse,qmp->requested_mode);
 }
 
 int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain){
@@ -535,8 +536,33 @@ int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain){
 	int r;
 	if(!qmp||!generation||!retrain)return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
-	r=qmp_combo_apply_config_locked(qmp,retrain);
-	if(!r)*generation=qmp->applied_generation;
+	if(qmp->config_staged)r=EBUSY;
+	else{
+		qmp->staged_old_mode=qmp->qmpphy_mode;
+		qmp->staged_old_reverse=qmp->reverse;
+		qmp->staged_old_limit=qmp->dp_lane_limit;
+		r=qmp_combo_apply_config_locked(qmp);
+		if(!r){
+			qmp->config_staged=true;
+			*generation=qmp->staged_generation=lane->usb_orientation_generation;
+			*retrain=qmp->detach_pending||qmp->orientation_pending;
+		}
+	}
+	mutex_unlock(&qmp->lock);
+	return r;
+}
+
+int qmp_combo_finish_usb_config(phy*lane,bool commit){
+	struct qmp_combo*qmp=lane->private;
+	int r;
+	if((r=mutex_lock_uninterruptible(&qmp->lock))!=0)return r;
+	if(!qmp->config_staged)r=EINVAL;
+	else{
+		if(commit)qmp_combo_commit_config_locked(qmp,qmp->staged_generation);
+		else r=qmp_combo_route_locked(qmp,qmp->staged_old_reverse,
+			qmp->staged_old_mode,qmp->staged_old_limit);
+		qmp->config_staged=false;
+	}
 	mutex_unlock(&qmp->lock);
 	return r;
 }
@@ -547,8 +573,9 @@ int qmp_combo_typec_set_mode(struct qmp_combo*qmp,enum qmpphy_mode mode){
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
 	if(!qmp->usb_initialized){
 		qmp->requested_mode=mode;
-		r=qmp_combo_apply_config_locked(qmp,NULL);
+		r=qmp_combo_apply_config_locked(qmp);
 		if(r)qmp->requested_mode=qmp->qmpphy_mode;
+		else qmp_combo_commit_config_locked(qmp,qmp->usb_lane.usb_orientation_generation);
 		mutex_unlock(&qmp->lock);
 		return r;
 	}
@@ -596,7 +623,11 @@ static int qmp_combo_request_orientation(
 			__atomic_add_fetch(&qmp->usb_lane.usb_orientation_generation,1,__ATOMIC_RELEASE);
 	}
 	/* Once USB is initialized, only its quiesced controller may apply it. */
-	r=qmp->usb_initialized?0:qmp_combo_apply_config_locked(qmp,NULL);
+	r=0;
+	if(!qmp->usb_initialized&&!qmp->config_staged){
+		r=qmp_combo_apply_config_locked(qmp);
+		if(!r)qmp_combo_commit_config_locked(qmp,qmp->usb_lane.usb_orientation_generation);
+	}
 	mutex_unlock(&qmp->lock);
 	return r;
 }
