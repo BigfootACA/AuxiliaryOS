@@ -17,6 +17,7 @@
 #include<errno.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/handoff.h>
@@ -185,7 +186,7 @@ void mutex_unlock(mutex*m){
 	if(m->held){
 #ifdef CONFIG_DEBUG_MUTEX
 		if(m->owner&&m->owner!=task_current())
-			warning("mutex %s unlocked by task %p, owner %p",
+			log_debug("mutex %s unlocked by task %p, owner %p",
 				m->wait.name,task_current(),m->owner);
 		m->owner_mismatch=m->owner&&m->owner!=task_current();
 		m->owner=NULL;
