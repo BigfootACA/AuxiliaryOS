@@ -423,6 +423,55 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	return 0;
 }
 
+/*
+ * Take [base,base+len) out of MEM_RESERVED again, so the caller can hand it
+ * to the allocator: a reusable reserved-memory pool no device uses. Every
+ * map entry the range touches has to be a reservation that is not no-map;
+ * nothing is changed otherwise.
+ */
+int mm_phy_release_reserved(uintn_t base,size_t len){
+	uint64_t end;
+	size_t splits=0;
+	int r=0;
+	if(unlikely(!len||base%PAGE_SIZE||len%PAGE_SIZE||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))RET(EINVAL);
+	end=(uint64_t)base+len;
+	spinlock_lock(&map_lock);
+	mm_inventory_write_begin();
+	normalize_if_dirty_locked();
+	for(size_t i=0;i<phy_map_count;i++){
+		memory_map*item=&phy_map[i];
+		if(item->base+item->size<=base||item->base>=end)continue;
+		if(item->type!=MEM_RESERVED||item->flags.bits.nomap){
+			r=EBUSY;
+			break;
+		}
+		if(item->base<base&&item->base+item->size>end)splits++;
+	}
+	if(!r&&phy_map_count+splits>MEM_MAP_MAX)r=ENOSPC;
+	for(size_t i=0,n=phy_map_count;!r&&i<n;i++){
+		memory_map*item=&phy_map[i];
+		uint64_t start=item->base;
+		uint64_t stop=item->base+item->size;
+		if(stop<=base||start>=end)continue;
+		if(stop>end&&start<base){
+			phy_map[phy_map_count]=*item;
+			phy_map[phy_map_count].base=end;
+			phy_map[phy_map_count].size=stop-end;
+			phy_map_count++;
+		}
+		/* what lies before the range stays; a zero size leaves the map at the sweep */
+		if(start<base)item->size=base-start;
+		else if(stop>end){
+			item->base=end;
+			item->size=stop-end;
+		}else item->size=0;
+	}
+	if(!r)normalize_locked();
+	mm_inventory_write_end();
+	spinlock_unlock(&map_lock);
+	RET(r);
+}
+
 int mm_map_reservation_prepare(mm_map_reserver reserver){
 	if(!reserver)RET(EINVAL);
 	mutex_lock_uninterruptible(&ram_registration_lock);

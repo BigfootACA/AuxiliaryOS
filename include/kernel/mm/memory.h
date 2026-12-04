@@ -128,6 +128,8 @@ extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
 #if defined(HAVE_size_t)
 // true when any live physical-map entry overlaps [base,base+len)
 extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
+// take a reservation back out of the map, for the caller to add as RAM
+extern int mm_phy_release_reserved(uintn_t base,size_t len);
 extern int mm_check_boot_initrd(uintn_t base,size_t len);
 extern bool mm_phy_range_nomap(uintn_t base,size_t len);
 extern bool mm_fdt_range_nomap(uintn_t base,size_t len);

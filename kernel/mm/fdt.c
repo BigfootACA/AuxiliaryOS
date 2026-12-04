@@ -303,6 +303,30 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 	return bytes;
 }
 
+/*
+ * Add RAM given as sorted, apart, page-aligned parts that nothing in the
+ * physical map claims: neighbours share a hotplug range across holes the
+ * map leaves free. The parts are reordered in place. Gives the bytes added.
+ */
+size_t mm_hotplug_add_parts(mm_page_hotplug_part*parts,size_t count,size_t*spans){
+	size_t added=0;
+	size_t ranges=0;
+	for(size_t i=0;i<count;){
+		size_t j=i+1;
+		while(j<count){
+			uintn_t gap=parts[j-1].phys+parts[j-1].len;
+			if(parts[j].phys-gap>HOTPLUG_SPAN_GAP)break;
+			if(parts[j].phys>gap&&mm_phy_range_conflicts(gap,parts[j].phys-gap))break;
+			j++;
+		}
+		added+=mm_fdt_hotplug_span(parts+i,j-i);
+		ranges++;
+		i=j;
+	}
+	if(spans)*spans=ranges;
+	return added;
+}
+
 void mm_fdt_add_hotplug_memory(void){
 	const fdt64_t*cells;
 	mm_page_hotplug_part*parts;
@@ -335,18 +359,7 @@ void mm_fdt_add_hotplug_memory(void){
 		parts[count].len=(size_t)size;
 		count++;
 	}
-	for(size_t i=0;i<count;){
-		size_t j=i+1;
-		while(j<count){
-			uintn_t gap=parts[j-1].phys+parts[j-1].len;
-			if(parts[j].phys-gap>HOTPLUG_SPAN_GAP)break;
-			if(parts[j].phys>gap&&mm_phy_range_conflicts(gap,parts[j].phys-gap))break;
-			j++;
-		}
-		added+=mm_fdt_hotplug_span(parts+i,j-i);
-		spans++;
-		i=j;
-	}
+	added=mm_hotplug_add_parts(parts,count,&spans);
 	free(parts);
 	log_debug(
 		"hotplug memory: added %"FMT_S" of %"FMT_S" bytes listed, %"FMT_S" parts in %"FMT_S" ranges",
