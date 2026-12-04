@@ -1733,7 +1733,9 @@ int gui_window_client_present(
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
 	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_present,&present)<0){
 		/* A rejected request must not leave its merged damage queued. */
+		int saved=errno;
 		gui_window_client_eink_cancel_state(client);
+		errno=saved;
 		return -1;
 	}
 	if(client->eink_output&&client->eink_output->enabled&&present.frame!=requested_frame){
