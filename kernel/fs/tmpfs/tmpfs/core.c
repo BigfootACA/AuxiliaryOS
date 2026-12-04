@@ -19,8 +19,20 @@
 
 #include"tmpfs-private.h"
 #include<kernel/security/security.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/task/task-api.h>
 
 extern size_t total_pages_count;
+
+#ifdef CONFIG_SELFTEST
+static bool tmpfs_owner_race_pause;
+REGISTER_CMDLINE(tmpfs_owner_race_pause){
+	.key="tmpfs_owner_race_pause",
+	.type=cmd_cb_bool,
+	.target.boolean=&tmpfs_owner_race_pause,
+	.val_len=sizeof(tmpfs_owner_race_pause),
+};
+#endif
 
 static int tmpfs_size_limit(const char*options,size_t*out){
 	size_t value=total_pages_count>SIZE_MAX/PAGE_SIZE?SIZE_MAX:
@@ -59,8 +71,11 @@ static int tmpfs_size_limit(const char*options,size_t*out){
 
 tmpfs_node*tmpfs_node_ref(tmpfs_node*n){
 	/* Handle attachment also takes references outside the superblock lock. */
-	if (likely(n))
-		__atomic_add_fetch(&n->refcnt, 1, __ATOMIC_RELAXED);
+	if(likely(n)){
+		spinlock_lock(&n->refs_lock);
+		n->refcnt++;
+		spinlock_unlock(&n->refs_lock);
+	}
 	return n;
 }
 
@@ -71,29 +86,55 @@ static tmpfs_node*node_ref(tmpfs_node*n){
 static void tmpfs_node_reclaim_put(void*data){
 	tmpfs_node*n=data;
 	tmpfs_super*sb=n?n->super:NULL;
-	if(n&&n->charge_refs)
-		__atomic_sub_fetch(&n->charge_refs,1,__ATOMIC_RELAXED);
+	if(n){
+		spinlock_lock(&n->refs_lock);
+		if(n->charge_refs)n->charge_refs--;
+		spinlock_unlock(&n->refs_lock);
+	}
+	tmpfs_node_unref(n);
+	tmpfs_super_unref(sb);
+}
+
+static void tmpfs_node_reclaim_get(void*data){
+	tmpfs_node*n=data;
+	if(!n)return;
+	tmpfs_super_ref(n->super);
+	spinlock_lock(&n->refs_lock);
+	n->refcnt++;
+	n->active_refs++;
+	spinlock_unlock(&n->refs_lock);
+}
+
+static void tmpfs_node_reclaim_active_put(void*data){
+	tmpfs_node*n=data;
+	tmpfs_super*sb=n?n->super:NULL;
+	if(n){
+		spinlock_lock(&n->refs_lock);
+		if(n->active_refs)n->active_refs--;
+		spinlock_unlock(&n->refs_lock);
+	}
 	tmpfs_node_unref(n);
 	tmpfs_super_unref(sb);
 }
 
 static void tmpfs_node_release_owned_pages(tmpfs_node*n){
-	bool locked=false;
+	tmpfs_super*sb;
 	if(!n)return;
-	if(n->super&&!spinlock_locked(&n->super->lock)){
-		spinlock_lock(&n->super->lock);
-		locked=true;
-	}
+	sb=n->super;
+	tmpfs_super_ref(sb);
 	for(size_t i=0;i<n->page_slots;i++){
-		page*p=n->pages[i];
+		page*p;
+		if(sb)spinlock_lock(&sb->lock);
+		p=n->pages[i];
 		n->pages[i]=NULL;
+		if(sb)spinlock_unlock(&sb->lock);
 		if(p){
 			cgroup_memory_clear_file_reclaim(p);
 			if(page_ref_dec(p)==0)free_page(p);
 		}
 	}
-	if(locked)spinlock_unlock(&n->super->lock);
 	mm_file_cache_discard_owner(n);
+	tmpfs_super_unref(sb);
 }
 
 void tmpfs_super_ref(tmpfs_super*sb){
@@ -143,26 +184,35 @@ static void node_free(tmpfs_node*n){
 }
 
 void tmpfs_node_unref(tmpfs_node*n){
+	bool release=false,free_node=false;
 	if(unlikely(!n))return;
+	spinlock_lock(&n->refs_lock);
 	/* Drop pages when the last tree or handle reference disappears. */
-	if(!n->charge_releasing&&!n->cache_releasing&&
+	if(!n->charge_releasing&&!n->cache_releasing&&!n->active_refs&&
 		n->refcnt==n->charge_refs+n->cache_refs+1){
 		n->charge_releasing=true;
-		tmpfs_node_ref(n);
-		tmpfs_node_release_owned_pages(n);
-		tmpfs_node_unref(n);
-		n->charge_releasing=false;
+		n->refcnt++;
+		release=true;
 	}
-	if (__atomic_sub_fetch(&n->refcnt, 1, __ATOMIC_ACQ_REL) > 0)
-		return;
-	node_free(n);
+	if(--n->refcnt==0)free_node=true;
+	spinlock_unlock(&n->refs_lock);
+	if(release){
+		tmpfs_node_release_owned_pages(n);
+		spinlock_lock(&n->refs_lock);
+		n->charge_releasing=false;
+		if(--n->refcnt==0)free_node=true;
+		spinlock_unlock(&n->refs_lock);
+	}
+	if(free_node)node_free(n);
 }
 
 void tmpfs_node_cache_ref(tmpfs_node*n){
 	if(!n)return;
-	tmpfs_node_ref(n);
+	spinlock_lock(&n->refs_lock);
+	n->refcnt++;
+	n->cache_refs++;
+	spinlock_unlock(&n->refs_lock);
 	tmpfs_super_ref(n->super);
-	__atomic_add_fetch(&n->cache_refs,1,__ATOMIC_RELAXED);
 }
 
 void tmpfs_node_cache_unref(void*data){
@@ -170,7 +220,9 @@ void tmpfs_node_cache_unref(void*data){
 	tmpfs_super*sb;
 	if(!n)return;
 	sb=n->super;
-	if(n->cache_refs)__atomic_sub_fetch(&n->cache_refs,1,__ATOMIC_RELAXED);
+	spinlock_lock(&n->refs_lock);
+	if(n->cache_refs)n->cache_refs--;
+	spinlock_unlock(&n->refs_lock);
 	tmpfs_node_unref(n);
 	tmpfs_super_unref(sb);
 }
@@ -201,6 +253,7 @@ tmpfs_node*tmpfs_node_new(
 	n->type=type;
 	n->mode=mode;
 	n->ino=ino;
+	spinlock_init(&n->refs_lock);
 	n->refcnt=1;
 	tmpfs_node_touch(n,TMPFS_TIME_ALL);
 	n->birth=n->times.modify;
@@ -331,11 +384,14 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 		free_page(p);
 		return NULL;
 	}else memzero(page_to_virt(p),PAGE_SIZE);
-	tmpfs_node_ref(n);
 	tmpfs_super_ref(n->super);
-	__atomic_add_fetch(&n->charge_refs,1,__ATOMIC_RELAXED);
-	cgroup_memory_set_file_reclaim_ref(
-		p,tmpfs_node_drop_page,n,tmpfs_node_reclaim_put
+	spinlock_lock(&n->refs_lock);
+	n->refcnt++;
+	n->charge_refs++;
+	spinlock_unlock(&n->refs_lock);
+	cgroup_memory_set_file_reclaim_ref_active(
+		p,tmpfs_node_drop_page,n,tmpfs_node_reclaim_get,
+		tmpfs_node_reclaim_put,tmpfs_node_reclaim_active_put
 	);
 	n->pages[index]=p;
 	return p;
@@ -343,11 +399,15 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 
 bool tmpfs_node_drop_page(page*p,bool from_cache){
 	tmpfs_node*n;
-	bool found=false;
+	bool found=false,drop_cache_ref=false;
 	cgroup*origin;
 	if(!p||!(n=cgroup_memory_file_data(p))||!n->super)return false;
 	origin=cgroup_memory_page_group(p);
 	spinlock_lock(&n->super->lock);
+#ifdef CONFIG_SELFTEST
+	if(__atomic_load_n(&tmpfs_owner_race_pause,__ATOMIC_ACQUIRE))
+		task_msleep(100);
+#endif
 	for(size_t i=0;i<n->page_slots;i++){
 		if(n->pages[i]!=p)continue;
 		if(page_ref_read(p)!=(from_cache?2:1))break;
@@ -355,10 +415,11 @@ bool tmpfs_node_drop_page(page*p,bool from_cache){
 		if(!mm_file_cache_store(n,i,page_to_virt(p),origin,tmpfs_node_cache_unref)){
 			n->pages[i]=NULL;
 			found=true;
-		}else tmpfs_node_cache_unref(n);
+		}else drop_cache_ref=true;
 		break;
 	}
 	spinlock_unlock(&n->super->lock);
+	if(drop_cache_ref)tmpfs_node_cache_unref(n);
 	cgroup_put(origin);
 	return found;
 }
@@ -506,8 +567,8 @@ static int tmpfs_create_typed(
 	n->rdev=rdev;
 	if(target){
 		if(unlikely(!(n->target=strdup(target)))){
-			tmpfs_node_unref(n);
 			spinlock_unlock(&sb->lock);
+			tmpfs_node_unref(n);
 			RET(ENOMEM);
 		}
 		n->size=strlen(target);
@@ -521,15 +582,17 @@ static int tmpfs_create_typed(
 	node_ref(n);
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!(fo=file_new_child(parent,name,type)))){
+		bool removed=false;
 		spinlock_lock(&sb->lock);
 		if(n->parent==dir){
 			tmpfs_dir_del(dir,n);
 			n->parent=NULL;
 			if(sb->nodes>0)sb->nodes--;
 			if(sb->bytes>=n->size)sb->bytes-=n->size;
-			tmpfs_node_unref(n);
+			removed=true;
 		}
 		spinlock_unlock(&sb->lock);
+		if(removed)tmpfs_node_unref(n);
 		tmpfs_node_unref(n);
 		RET(ENOMEM);
 	}

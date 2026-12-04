@@ -19,7 +19,9 @@ typedef struct memory_page_charge{
 	enum cgroup_memory_kind kind;
 	page_memory_reclaim_fn reclaim;
 	void*reclaim_data;
+	void(*reclaim_get)(void*data);
 	void(*reclaim_put)(void*data);
+	void(*reclaim_active_put)(void*data);
 	unsigned reclaim_generation;
 }memory_page_charge;
 
@@ -236,7 +238,9 @@ static int charge_page_to(
 	charge->kind=kind;
 	charge->reclaim=NULL;
 	charge->reclaim_data=NULL;
+	charge->reclaim_get=NULL;
 	charge->reclaim_put=NULL;
+	charge->reclaim_active_put=NULL;
 	charge->reclaim_generation=0;
 	list_queue_push(page_charge_bucket(page),&charge->node);
 	add_locked(cg,PAGE_SIZE,kind);
@@ -318,6 +322,13 @@ void cgroup_memory_set_file_reclaim(
 void cgroup_memory_set_file_reclaim_ref(
 	page*page,page_memory_reclaim_fn reclaim,void*data,void(*put)(void*)
 ){
+	cgroup_memory_set_file_reclaim_ref_active(page,reclaim,data,NULL,put,NULL);
+}
+
+void cgroup_memory_set_file_reclaim_ref_active(
+	page*page,page_memory_reclaim_fn reclaim,void*data,
+	void(*get)(void*),void(*put)(void*),void(*active_put)(void*)
+){
 	memory_page_charge*charge;
 	bool installed=false;
 	if(!page){
@@ -329,7 +340,9 @@ void cgroup_memory_set_file_reclaim_ref(
 	if(charge&&charge->kind==CGROUP_MEMORY_FILE){
 		charge->reclaim=reclaim;
 		charge->reclaim_data=data;
+		charge->reclaim_get=get;
 		charge->reclaim_put=put;
+		charge->reclaim_active_put=active_put;
 		installed=true;
 	}
 	spinlock_unlock(&cgroup_lock);
@@ -348,7 +361,9 @@ void cgroup_memory_clear_file_reclaim(page*page){
 		data=charge->reclaim_data;
 		charge->reclaim=NULL;
 		charge->reclaim_data=NULL;
+		charge->reclaim_get=NULL;
 		charge->reclaim_put=NULL;
+		charge->reclaim_active_put=NULL;
 	}
 	spinlock_unlock(&cgroup_lock);
 	if(put)put(data);
@@ -442,6 +457,8 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 	spinlock_unlock(&cgroup_lock);
 	while(reclaimed<pages){
 		page*p=NULL;
+		void(*active_put)(void*)=NULL;
+		void*active_data=NULL;
 		spinlock_lock(&cgroup_lock);
 		for(unsigned bucket=0;bucket<MEMORY_PAGE_BUCKETS&&!p;bucket++)
 			for(list*l=memory_page_charges[bucket].head;l;l=l->next){
@@ -455,7 +472,12 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 					if(page_ref_read(p)!=2){
 						page_ref_dec(p);
 						p=NULL;
-					}
+						}else if(charge->reclaim_get&&
+							charge->reclaim_active_put){
+							charge->reclaim_get(charge->reclaim_data);
+							active_put=charge->reclaim_active_put;
+							active_data=charge->reclaim_data;
+						}
 				}
 				if(p)break;
 			}
@@ -466,6 +488,7 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 			if(refs>0&&page_ref_dec(p)==0)free_page(p);
 			reclaimed++;
 		}else page_ref_dec(p);
+		if(active_put)active_put(active_data);
 	}
 	return reclaimed;
 }

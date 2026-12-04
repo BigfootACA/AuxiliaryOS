@@ -122,6 +122,10 @@ extern void cgroup_memory_set_file_reclaim_ref(
 	struct page*page,bool(*reclaim)(struct page*page,bool from_cache),void*data,
 	void(*put)(void*data)
 );
+extern void cgroup_memory_set_file_reclaim_ref_active(
+	struct page*page,bool(*reclaim)(struct page*page,bool from_cache),void*data,
+	void(*get)(void*data),void(*put)(void*data),void(*active_put)(void*data)
+);
 extern void cgroup_memory_clear_file_reclaim(struct page*page);
 extern void*cgroup_memory_file_data(struct page*page);
 extern bool cgroup_memory_file_reclaimable(struct page*page);

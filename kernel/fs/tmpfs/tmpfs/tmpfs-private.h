@@ -61,9 +61,11 @@ struct tmpfs_node{
 	size_t xattr_bytes;
 	dev_t rdev;
 	uint64_t ino;
+	spinlock refs_lock;
 	int refcnt;
 	unsigned cache_refs;
 	unsigned charge_refs;
+	unsigned active_refs;
 	bool cache_releasing;
 	bool charge_releasing;
 	size_t size;

@@ -168,6 +168,7 @@ VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
+VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
 VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
@@ -975,7 +976,7 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
+		all-smp1|all-kernel-smp1|ipcbus|cgroup-smp4)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
@@ -2486,6 +2487,14 @@ expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
 run_case "all-smp4"  4 yes "loglevel=7 driver_selftest=irq $KERNEL"
 expect_in "all-smp4" "$LOGDIR/all-smp4.log" \
 	'started 3/3 secondary cpus' "SMP4 kernel tests bring all four CPUs online"
+
+run_case "cgroup-smp4" 4 yes "loglevel=6 poweroff_after_test ktest_only=cgroup"
+expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
+	'started 3/3 secondary cpus' "the cgroup race guest brings up four CPUs"
+expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
+	'ktest: finished cgroup' "memory cgroup assertions run with multiple CPUs"
+expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
+	'ktest: [0-9]+ passed, 0 failed' "SMP4 memory cgroup assertions pass"
 
 if [ "${ARCH:-arm64}" = riscv64 ]&&
 	(group_runs_case riscv-task-irq-smp1||group_runs_case riscv-task-irq-smp4);then

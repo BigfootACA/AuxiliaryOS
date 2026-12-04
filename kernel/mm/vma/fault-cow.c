@@ -5,6 +5,7 @@
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/oom.h>
 #include<kernel/task/exec.h>
+#include<kernel/core/cmdline.h>
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
@@ -24,6 +25,21 @@ static bool area_has_permissions(vm_area *a, uint32_t permissions)
 #define FILE_FAULT_READ_ATTEMPTS 4
 static bool fault_remap_test;
 static task*fault_oom_test_task;
+#ifdef CONFIG_MM_SELFTEST
+static bool mm_populate_test_preflight_fail;
+REGISTER_CMDLINE(mm_populate_test_preflight_fail){
+	.key="mm_populate_test_preflight_fail",
+	.type=cmd_cb_bool,
+	.target.boolean=&mm_populate_test_preflight_fail,
+	.val_len=sizeof(mm_populate_test_preflight_fail),
+};
+static bool mm_populate_test_page_present(mm_struct*mm,uintn_t va){
+	table_desc*d;
+	uint8_t level;
+	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
+	return d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+}
+#endif
 
 static int fault_memory_oom(
 	mm_struct*mm,uintn_t addr,cgroup*prepared_limit,
@@ -267,6 +283,13 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_f
 	return result;
 }
 
+static bool page_present_locked(mm_struct*mm,uintn_t va){
+	table_desc*d;
+	uint8_t level;
+	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
+	return d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+}
+
 static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr){
 	int r;
 	vm_area*current;
@@ -279,7 +302,28 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	else r=0;
 	spinlock_unlock(&mm->lock);
 	if(r)return r;
-	if(unlikely((r=cgroup_memory_prepare(PAGE_SIZE))!=0))return r;
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
+	else if(page_present_locked(mm,va))r=0;
+	spinlock_unlock(&mm->lock);
+	if(r)return r;
+#ifdef CONFIG_MM_SELFTEST
+	spinlock_lock(&mm->lock);
+	bool test_page_present=mm_populate_test_page_present(mm,va)&&current&&
+		current->backing&&has_bit(current->flags,VM_SHARED)&&
+		current->end-current->start==PAGE_SIZE;
+	spinlock_unlock(&mm->lock);
+	if(test_page_present&&__atomic_exchange_n(&mm_populate_test_preflight_fail,
+		false,__ATOMIC_ACQ_REL))return ENOMEM;
+#endif
+	if(unlikely((r=cgroup_memory_prepare(PAGE_SIZE))!=0)){
+		spinlock_lock(&mm->lock);
+		current=find_area_locked(mm,va);
+		if(current&&(!expected||current==expected)&&page_present_locked(mm,va))r=0;
+		spinlock_unlock(&mm->lock);
+		return r;
+	}
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;

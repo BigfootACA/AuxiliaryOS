@@ -11,15 +11,11 @@ static fs_driver devtmpfs_driver;
 
 static int tmpfs_close(file*fo){
 	tmpfs_node*n;
-	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
 	n=tmpfs_file_node(fo);
 	fo->userdata=NULL;
 	if(!n)return 0;
-	// the count is shared with every other handle and with the tree
-	if(sb)spinlock_lock(&sb->lock);
 	tmpfs_node_unref(n);
-	if(sb)spinlock_unlock(&sb->lock);
 	return 0;
 }
 
@@ -290,7 +286,6 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		n->parent=NULL;
 		if(sb->nodes>0)sb->nodes--;
 		if(sb->bytes>=n->size)sb->bytes-=n->size;
-		tmpfs_node_unref(n);
 	}
 	if(!r)for(size_t i=0;i<added;i++){
 		tmpfs_node*n=prepared[i];
@@ -302,6 +297,7 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		prepared[i]=NULL;
 	}
 	spinlock_unlock(&sb->lock);
+	if(!r)for(size_t i=0;i<count;i++)tmpfs_node_unref(tmpfs_file_node(files[i]));
 out:
 	for(size_t i=0;i<added;i++)if(prepared[i])tmpfs_node_unref(prepared[i]);
 	free(prepared);
@@ -401,7 +397,6 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		old->parent=NULL;
 		if(sb->nodes>0)sb->nodes--;
 		if(sb->bytes>=old->size)sb->bytes-=old->size;
-		tmpfs_node_unref(old);
 	}
 	tmpfs_dir_del(n->parent,n);
 	strlcpy(n->name,name,sizeof(n->name));
@@ -409,6 +404,7 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 	tmpfs_dir_add(dir,n);
 	strlcpy(fo->name,name,sizeof(fo->name));
 	spinlock_unlock(&sb->lock);
+	if(old&&old!=n)tmpfs_node_unref(old);
 	return 0;
 }
 

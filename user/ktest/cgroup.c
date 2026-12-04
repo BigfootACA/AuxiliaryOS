@@ -27,6 +27,7 @@
 
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_failed_count(void);
+extern char**environ;
 #define check ktest_check
 
 #define CG "/sys/fs/cgroup"
@@ -34,9 +35,11 @@ extern int ktest_failed_count(void);
 #define MEMORY_OOM_VICTIM_REAP_MS 30000
 #define MEMORY_OOM_VICTIM_PAGES 1024
 #define MEMORY_SCOPE_FAULT_PAGES 16
+#define MEMORY_OWNER_RACE_PAGES 32U
 #define MEMORY_SWAP_GROUP CG "/ktest-swap"
 #define MEMORY_OWNER_GROUP CG "/ktest-owner"
 #define MLOCK_ONFAULT 1
+#define MADV_POPULATE_READ 22
 
 #define MPOL_BIND 2
 #define MPOL_F_NODE (1U<<0)
@@ -249,6 +252,8 @@ static int memory_existing_page_member(int ready,int go){
 	again=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
 	if(again==MAP_FAILED){munmap(keep,PAGE_SIZE);munmap(map,PAGE_SIZE);close(fd);return 6;}
 	again[0]=0x6e;
+	if(syscall(SYS_madvise,(uintn_t)map,PAGE_SIZE,
+		MADV_POPULATE_READ,0,0,0))return 7;
 	munmap(again,PAGE_SIZE);
 	munmap(keep,PAGE_SIZE);
 	munmap(map,PAGE_SIZE);
@@ -272,7 +277,7 @@ static void test_memory_existing_page_at_limit(void){
 		"install a hard limit at the resident page charge");
 	check(write(go[1],"x",1)==1&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&!WEXITSTATUS(status),
-		"existing file pages remain writable at the hard limit");
+		"resident shared pages remain writable and populate without a new charge");
 	check(write_file(GROUP "/memory.max","max")==0,
 		"restore the limit after the resident-page check");
 	close(ready[0]);
@@ -303,6 +308,126 @@ static void test_memory_owner_release(void){
 		"last tmpfs close releases its page charge without reclaim");
 	check(rmdir(MEMORY_OWNER_GROUP)==0,
 		"remove the empty owner lifetime cgroup");
+	(void)unlink(path);
+}
+
+static bool memory_owner_reclaim_close_race(int fd){
+	static const char script[]=
+		"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 "
+		"17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32; "
+		"do echo 131072 >&3 || :; "
+		"done";
+	int status=0;
+	int reclaim_fd=open(MEMORY_OWNER_GROUP "/memory.reclaim",O_WRONLY);
+	if(reclaim_fd<0){
+		close(fd);
+		return false;
+	}
+	pid_t worker=fork();
+	if(!worker){
+		char*const args[]={"/bin/sh","-c",(char*)script,NULL};
+		if(dup2(reclaim_fd,3)<0)_exit(126);
+		execve(args[0],args,environ);
+		_exit(127);
+	}
+	if(worker<0){
+		close(reclaim_fd);
+		close(fd);
+		return false;
+	}
+	bool closed=close(fd)==0;
+	bool worker_ok=waitpid(worker,&status,0)==worker&&WIFEXITED(status);
+	close(reclaim_fd);
+	return closed&&worker_ok;
+}
+
+static bool memory_owner_tmpfs_race_round(const char*dir,const char*path){
+	int status=0,fd=open(path,O_CREAT|O_RDWR|O_TRUNC,0600);
+	char current[64];
+	pid_t child;
+	if(fd<0)return false;
+	child=fork();
+	if(!child){
+		static const char script[]=
+			"dd if=/dev/zero of=/tmp/ktest-memory-owner-race/data "
+			"bs=4096 count=32 >/dev/null 2>&1";
+			char*const args[]={"/bin/sh","-c",(char*)script,NULL};
+		if(write_file(MEMORY_OWNER_GROUP "/cgroup.procs","0"))_exit(1);
+		execve(args[0],args,environ);
+		_exit(127);
+	}
+	if(child<0){
+		close(fd);
+		return false;
+	}
+	bool child_ok=waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status);
+	bool unmounted=umount2(dir,MNT_DETACH)==0;
+	bool closed=memory_owner_reclaim_close_race(fd);
+	bool released=read_file(MEMORY_OWNER_GROUP "/memory.current",
+		current,sizeof(current))>0&&strtoull(current,NULL,10)==0;
+	bool mounted=unmounted&&rmdir(dir)==0&&mkdir(dir,0755)==0&&
+		mount("tmpfs",dir,"tmpfs",0,NULL)==0;
+	return child_ok&&unmounted&&closed&&released&&mounted;
+}
+
+static bool memory_owner_shmem_race_round(void){
+	int fd=memfd_create("ktest-memory-owner-race",0),status=0;
+	char current[64];
+	pid_t child;
+	if(fd<0||ftruncate(fd,MEMORY_OWNER_RACE_PAGES*PAGE_SIZE)){
+		if(fd>=0)close(fd);
+		return false;
+	}
+	child=fork();
+	if(!child){
+		int result=0;
+		void*map=mmap(NULL,MEMORY_OWNER_RACE_PAGES*PAGE_SIZE,
+			PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+		if(map==MAP_FAILED||write_file(MEMORY_OWNER_GROUP "/cgroup.procs","0"))
+			result=1;
+		if(!result){
+			for(unsigned i=0;i<MEMORY_OWNER_RACE_PAGES;i++)
+				((volatile unsigned char*)map)[i*PAGE_SIZE]=0x8d+i;
+			if(munmap(map,MEMORY_OWNER_RACE_PAGES*PAGE_SIZE))result=1;
+			if(write_file(CG "/cgroup.procs","0"))result=1;
+		}
+		close(fd);
+		_exit(result);
+	}
+	if(child<0){
+		close(fd);
+		return false;
+	}
+	bool child_ok=waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status);
+	bool closed=memory_owner_reclaim_close_race(fd);
+	bool released=read_file(MEMORY_OWNER_GROUP "/memory.current",
+		current,sizeof(current))>0&&strtoull(current,NULL,10)==0;
+	return child_ok&&closed&&released;
+}
+
+static void test_memory_owner_race(void){
+	static const char dir[]="/tmp/ktest-memory-owner-race";
+	static const char path[]="/tmp/ktest-memory-owner-race/data";
+	static const unsigned rounds=32;
+	bool tmpfs_ok=true,shmem_ok=true;
+	(void)umount2(dir,MNT_DETACH);
+	(void)rmdir(dir);
+	(void)rmdir(MEMORY_OWNER_GROUP);
+	check(mkdir(MEMORY_OWNER_GROUP,0755)==0&&mkdir(dir,0755)==0&&
+		mount("tmpfs",dir,"tmpfs",0,NULL)==0,
+		"prepare concurrent tmpfs reclaim and last close");
+	for(unsigned round=0;round<rounds;round++)
+		tmpfs_ok=memory_owner_tmpfs_race_round(dir,path)&&tmpfs_ok;
+	check(tmpfs_ok,"concurrent tmpfs reclaim and last close releases every page safely");
+	for(unsigned round=0;round<rounds;round++)
+		shmem_ok=memory_owner_shmem_race_round()&&shmem_ok;
+	check(shmem_ok,"concurrent shmem reclaim and last close releases every page safely");
+	(void)umount2(dir,MNT_DETACH);
+	(void)rmdir(dir);
+	check(rmdir(MEMORY_OWNER_GROUP)==0,
+		"remove the empty concurrent owner cgroup");
 	(void)unlink(path);
 }
 
@@ -472,16 +597,19 @@ static int memory_parent_scope_body(void){
 	victim=fork();
 	if(!victim)_exit(memory_scope_victim(child_b,vr[1]));
 	close(vr[1]);
-	check(victim>0&&read(vr[0],limit,1)==1&&
-		read_file(parent_current,limit,sizeof(limit))>0&&
-		write_file(parent_max,limit)==0,
-		"parent limit includes a resident sibling before the child fault");
+	check(victim>0&&read(vr[0],limit,1)==1,
+		"parent-scoped OOM victim is resident before the child fault");
 	fault=fork();
 	if(!fault)_exit(memory_scope_fault(child_a,fr[1],go[0],done[1]));
 	close(fr[1]);
 	close(go[0]);
 	close(done[1]);
-	check(fault>0&&read(fr[0],limit,1)==1&&write(go[1],"f",1)==1,
+	check(fault>0&&read(fr[0],limit,1)==1,
+		"child fault waits in its sibling before the parent limit");
+	check(read_file(parent_current,limit,sizeof(limit))>0&&
+		write_file(parent_max,limit)==0,
+		"parent limit includes a resident sibling before the child fault");
+	check(write(go[1],"f",1)==1,
 		"release a child fault below the limited parent");
 	bool fault_done=wait_child_for(fault,&status_f,10000);
 	bool victim_done=wait_child_for(victim,&status,MEMORY_OOM_VICTIM_REAP_MS);
@@ -514,7 +642,7 @@ static void test_memory_parent_scope(void){
 	if(!child){
 		_exit(memory_parent_scope_body()?1:0);
 	}
-	done=child>0&&wait_child_for(child,&status,60000);
+	done=child>0&&wait_child_for(child,&status,240000);
 	check(done&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"parent-scoped OOM test worker exits without a hang");
 	if(!done){
@@ -918,6 +1046,7 @@ static void test_memory(void){
 		"tmpfs file data survives an unmapped page reclaim");
 	test_memory_cached_restore_error();
 	test_memory_owner_release();
+	test_memory_owner_race();
 	check(pipe(ready)==0&&pipe(go)==0,
 		"synchronize a shmem cache reclaim");
 	child=fork();

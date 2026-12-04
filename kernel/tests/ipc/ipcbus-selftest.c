@@ -579,8 +579,9 @@ static void test_kcall_files(void){
 	{
 		shmem_kmapping*wm=NULL,*rm=NULL;
 		uint8_t*w=NULL,*rd=NULL;
-		page*held=NULL;
-		uintptr_t source=0;
+		page*held[2]={0};
+		uintptr_t source[2]={0};
+		int held_refs[2]={0};
 		bool same=true;
 		// across a page boundary, the pages made as it is mapped
 		if(check(!shmem_kmap(mem,PAGE_SIZE-8,PAGE_SIZE+16,true,&wm,(void**)&w)&&
@@ -593,13 +594,19 @@ static void test_kcall_files(void){
 		shmem_kunmap(rm);
 		rm=NULL;
 		rd=NULL;
-		check(!file_map_ref(mem,&source,2*PAGE_SIZE,PAGE_SIZE,FILE_READ,&held)&&
-			held,"hold the last page for a failed shmem map rollback");
-		int held_refs=held?page_ref_read(held):0;
-		check(shmem_kmap(mem,2*PAGE_SIZE,PAGE_SIZE+1,false,&rm,(void**)&rd)==EINVAL&&
-			!rm&&!rd&&(!held||page_ref_read(held)==held_refs),
+		bool held_ok=true;
+		for(size_t i=0;i<ARRAY_SIZE(held);i++){
+			if(file_map_ref(mem,source+i,(i+1U)*PAGE_SIZE,
+				PAGE_SIZE,FILE_READ,&held[i])||!held[i])held_ok=false;
+			if(held[i])held_refs[i]=page_ref_read(held[i]);
+		}
+		check(held_ok,"hold both pages acquired before a failed shmem map");
+		check(shmem_kmap(mem,PAGE_SIZE,2*PAGE_SIZE+1,false,&rm,(void**)&rd)==EINVAL&&
+			!rm&&!rd&&held_ok&&page_ref_read(held[0])==held_refs[0]&&
+			page_ref_read(held[1])==held_refs[1],
 			"a failed shmem map releases every page it acquired");
-		if(held&&page_ref_dec(held)==0)free_page(held);
+		for(size_t i=0;i<ARRAY_SIZE(held);i++)if(held[i]&&page_ref_dec(held[i])==0)
+			free_page(held[i]);
 	}
 	check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,0),&shm)==EINVAL,"an FD value is not shared memory");
 	if(check(!ipcbus_shm_window(mem,PAGE_SIZE+8,100,false,&window,&inner),"make a read only window")){

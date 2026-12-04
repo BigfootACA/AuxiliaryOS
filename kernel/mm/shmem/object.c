@@ -304,7 +304,7 @@ static bool shmem_drop_page(page*p,bool from_cache){
 	origin=cgroup_memory_page_group(p);
 	spinlock_lock(&object->lock);
 #ifdef CONFIG_SELFTEST
-	if(__atomic_exchange_n(&shmem_owner_race_pause,false,__ATOMIC_ACQ_REL))
+	if(__atomic_load_n(&shmem_owner_race_pause,__ATOMIC_ACQUIRE))
 		task_msleep(100);
 #endif
 	for(size_t i=0;i<object->page_slots;i++){
