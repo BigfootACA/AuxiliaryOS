@@ -65,12 +65,18 @@ static spinlock sensor_lock=spinlock_initiator;
 #ifdef CONFIG_SELFTEST
 static void (*sensor_watch_start_test_hook)(struct sensor_watch *);
 static struct sensor_device *sensor_watch_start_test_target;
+static void (*sensor_watch_complete_test_hook)(void);
 
 void sensor_test_set_watch_start_hook(struct sensor_device *target,
 				      void (*hook)(struct sensor_watch *))
 {
 	__atomic_store_n(&sensor_watch_start_test_target, target, __ATOMIC_RELAXED);
 	__atomic_store_n(&sensor_watch_start_test_hook, hook, __ATOMIC_RELEASE);
+}
+
+void sensor_test_set_watch_complete_hook(void (*hook)(void))
+{
+	__atomic_store_n(&sensor_watch_complete_test_hook, hook, __ATOMIC_RELEASE);
 }
 #endif
 static struct sensor_device*sensor_devices;
@@ -794,6 +800,12 @@ static int sensor_watch_worker(void*data){
 	spinlock_lock(&watch->lock);
 	watch->completed = true;
 	spinlock_unlock(&watch->lock);
+#ifdef CONFIG_SELFTEST
+	void (*complete_hook)(void) =
+		__atomic_load_n(&sensor_watch_complete_test_hook, __ATOMIC_ACQUIRE);
+	if (complete_hook)
+		complete_hook();
+#endif
 	sensor_watch_put(watch);
 	return 0;
 }

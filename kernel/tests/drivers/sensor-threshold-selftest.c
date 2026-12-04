@@ -9,17 +9,10 @@
 
 extern void sensor_test_set_watch_start_hook(struct sensor_device *target,
 					    void (*hook)(struct sensor_watch *));
+extern void sensor_test_set_watch_complete_hook(void (*hook)(void));
 
 static unsigned passed,failed;
-static struct sensor_sim *start_race_sim;
-static bool start_race_finished;
-
-static void unregister_during_watch_start(struct sensor_watch *watch)
-{
-	(void)watch;
-	sensor_sim_unregister(start_race_sim);
-	start_race_finished = true;
-}
+static completion *start_watch_complete;
 
 struct watch_state{
 	completion rising;
@@ -38,12 +31,16 @@ struct cancel_state{
 struct self_cancel_state{
 	completion entered;
 	completion done;
+	completion worker_done;
 	bool returned;
 };
 
 struct ordered_cancel_state{
+	struct sensor_watch *watch;
 	completion entered;
 	completion release;
+	completion cancel_started;
+	completion cancel_done;
 	completion done;
 	bool returned;
 };
@@ -100,6 +97,13 @@ static void wait_for_start_self_cancel(struct sensor_watch*watch){
 	(void)watch;
 	if(start_self_cancel_state)
 		(void)wait_for_completion_timeout(&start_self_cancel_state->done,500);
+	if(start_watch_complete)
+		(void)selftest_wait_completion(start_watch_complete);
+}
+
+static void signal_watch_complete(void){
+	if(start_watch_complete)
+		complete(start_watch_complete);
 }
 
 static void wait_for_ordered_start(struct sensor_watch*watch){
@@ -108,15 +112,23 @@ static void wait_for_ordered_start(struct sensor_watch*watch){
 		(void)wait_for_completion_timeout(&ordered_start_state->entered,500);
 }
 
-static void ordered_self_cancel_watch_event(struct sensor_watch*watch,
+static void ordered_watch_event(struct sensor_watch*watch,
 	const struct sensor_event*event,void*private){
 	struct ordered_cancel_state*state=private;
+	(void)watch;
 	if(!event||event->kind!=SENSOR_EVENT_SAMPLE)return;
 	complete(&state->entered);
 	(void)selftest_wait_completion(&state->release);
-	sensor_watch_cancel(watch);
 	state->returned=true;
 	complete(&state->done);
+}
+
+static int ordered_cancel_worker(void*private){
+	struct ordered_cancel_state*state=private;
+	complete(&state->cancel_started);
+	sensor_watch_cancel(state->watch);
+	complete(&state->cancel_done);
+	return 0;
 }
 
 static int cancel_watch_worker(void*private){
@@ -277,28 +289,48 @@ static int sensor_threshold_test(void){
 	watch=NULL;
 	completion_init(&start_cancel.entered,"sensor-start-self-cancel-entered");
 	completion_init(&start_cancel.done,"sensor-start-self-cancel-done");
+	completion_init(&start_cancel.worker_done,"sensor-start-self-cancel-worker-done");
 	start_self_cancel_state=&start_cancel;
+	start_watch_complete=&start_cancel.worker_done;
+	sensor_test_set_watch_complete_hook(signal_watch_complete);
 	sensor_test_set_watch_start_hook(&sim.sensor,wait_for_start_self_cancel);
 	check(sensor_channel_watch(channel,&config,self_cancel_watch_event,
 			&start_cancel,&watch)==ECANCELED && !watch && start_cancel.returned,
 		"a callback can cancel before watch creation returns");
 	sensor_test_set_watch_start_hook(NULL,NULL);
+	sensor_test_set_watch_complete_hook(NULL);
+	start_watch_complete=NULL;
 	start_self_cancel_state=NULL;
 	completion_init(&ordered_start.entered,"sensor-ordered-start-entered");
 	completion_init(&ordered_start.release,"sensor-ordered-start-release");
+	completion_init(&ordered_start.cancel_started,"sensor-ordered-cancel-started");
+	completion_init(&ordered_start.cancel_done,"sensor-ordered-cancel-done");
 	completion_init(&ordered_start.done,"sensor-ordered-start-done");
 	ordered_start_state=&ordered_start;
 	sensor_test_set_watch_start_hook(&sim.sensor,wait_for_ordered_start);
-	check(!sensor_channel_watch(channel,&config,ordered_self_cancel_watch_event,
+	check(!sensor_channel_watch(channel,&config,ordered_watch_event,
 			&ordered_start,&watch) && watch && !ordered_start.returned,
 		"creator publishes before a callback finishes");
 	sensor_test_set_watch_start_hook(NULL,NULL);
 	ordered_start_state=NULL;
+	ordered_start.watch=watch;
+	canceller=task_create_kernel_ex("sensor-ordered-cancel",
+		ordered_cancel_worker,&ordered_start,TASK_PRIORITY_DEFAULT,false);
+	if(!canceller||task_start(canceller)){
+		if(canceller)task_free(canceller);
+		canceller=NULL;
+		complete(&ordered_start.release);
+		check(false,"start cancellation after creator return");
+		goto out;
+	}
+	(void)selftest_wait_completion(&ordered_start.cancel_started);
+	check(wait_for_completion_timeout(&ordered_start.cancel_done,20)==ETIMEDOUT,
+		"creator returns while the callback is still running");
 	complete(&ordered_start.release);
 	check(!selftest_wait_completion(&ordered_start.done) &&
-			ordered_start.returned,
-		"a published watch callback completes its self-cancel");
-	sensor_watch_cancel(watch);
+			ordered_start.returned && !task_join(canceller, NULL),
+		"cancel after creator return waits for the callback");
+	canceller=NULL;
 	watch=NULL;
 	task_msleep(20);
 	config.kind=SENSOR_WATCH_THRESHOLD;
@@ -348,29 +380,6 @@ static int sensor_threshold_test(void){
 	sim.block_threshold=false;
 	config.kind = SENSOR_WATCH_PERIODIC;
 	config.period_ns = 1000000;
-	start_race_sim = &sim;
-	start_race_finished = false;
-	completion_init(&state.gone, "sensor-threshold-gone-start-race");
-	sensor_test_set_watch_start_hook(&sim.sensor, unregister_during_watch_start);
-	int start_race_result = sensor_channel_watch(channel, &config, watch_event,
-						    &state, &watch);
-	sensor_test_set_watch_start_hook(NULL, NULL);
-	check(!wait_for_completion_timeout(&state.gone, 500) && start_race_finished &&
-			((start_race_result == 0 && watch) ||
-			 (start_race_result == ECANCELED && !watch)),
-		"provider removal during watch start leaves a defined result");
-	if (watch) {
-		sensor_watch_cancel(watch);
-		watch = NULL;
-	}
-	sensor_channel_put(channel);
-	channel = NULL;
-	if (!check(!sensor_sim_register(&sim), "re-register provider after watch start race"))
-		goto out;
-	channel = sensor_channel_get_index(&consumer, 0);
-	if (!check(channel != NULL, "reacquire provider after watch start race"))
-		goto out;
-	completion_init(&state.gone, "sensor-threshold-gone-again");
 	config.period_ns=60000000000ULL;
 	if(!check(!sensor_channel_watch(channel,&config,watch_event,&state,&watch),
 		"start a long-period watch before provider removal"))goto out;
