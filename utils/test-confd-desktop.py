@@ -20,10 +20,16 @@ SUN_PATH_MAX = 108
 KEYS = {"TAB": "tab"}
 ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
+KERNEL_LOG = re.compile(
+    r"\[[ \t]*[0-9]+\.[0-9]+\][ \t]+"
+    r"(?:TRACE|DEBUG|INFO|NOTICE|WARN|ERROR|CRIT|ALERT|EMERG):"
+    r"[^\r\n]*\r?\n"
+)
 
 
 class Desktop(GuestWaitMixin):
     COMMAND_PREFIX = "CONFD"
+    COMMAND_FILTER = KERNEL_LOG
     def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
                  initrd="initramfs.cpio", memory=512, smp=2):
         self.output = output
