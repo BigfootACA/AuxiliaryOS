@@ -1253,6 +1253,7 @@ done:
 static bool station_removal_aliases_rejected(bool include_stub_alias){
 	wifi_child_fixture fixture={0};
 	efi_wifi_state*state;
+	efi_wifi_station*removed_station=NULL;
 	uintn_t parent=0,backing=0,stubs=0,observed=0;
 	efi_status child_removed=EFI_INVALID_PARAMETER;
 	bool aliases_installed=false,result=false;
@@ -1272,6 +1273,8 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 	if(install!=EFI_SUCCESS)goto done;
 	aliases_installed=true;
 	mutex_lock_uninterruptible(&state->lock);
+	removed_station=fixture.station;
+	removed_station->refs++;
 	list_obj_strip(&state->stations,&fixture.station->node);
 	mutex_unlock(&state->lock);
 	efi_wifi_station_put(fixture.station);
@@ -1287,8 +1290,10 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 		&parent_backing_wifi_guid,&observed)==EFI_SUCCESS&&observed==backing;
 	(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
 	aliases_installed=false;
-	child_removed=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+	child_removed=efi_wifi_destroy_child(domain,removed_station,fixture.handle);
 	efi_status parent_removed=efi_protocol_remove_handle(domain,parent);
+	efi_wifi_station_put(removed_station);
+	removed_station=NULL;
 	efi_status backing_freed=efi_protocol_free_owned_guarded(domain,backing,1);
 	efi_status stubs_freed=efi_protocol_free_owned_guarded(domain,stubs,1);
 	result=blocked==EFI_ACCESS_DENIED&&retained_backing==EFI_SUCCESS&&
@@ -1304,9 +1309,12 @@ done:
 	if(aliases_installed){
 			(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
 	}
-	if(fixture.station){
+	if(removed_station){
 		if(fixture.child&&child_removed!=EFI_SUCCESS)
-			(void)efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+			(void)efi_wifi_destroy_child(domain,removed_station,fixture.handle);
+		efi_wifi_station_put(removed_station);
+	}
+	if(fixture.station){
 		mutex_lock_uninterruptible(&state->lock);
 		list_obj_strip(&state->stations,&fixture.station->node);
 		mutex_unlock(&state->lock);
