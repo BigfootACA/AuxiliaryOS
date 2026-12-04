@@ -2133,8 +2133,8 @@ expect_in "gui-cutout" "$LOGDIR/gui-cutout.log" \
 run_case "gui-cutout-window" 1 yes \
 	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"
 expect_in "gui-cutout-window" "$LOGDIR/gui-cutout-window.log" \
-	'window-manager safe-area checks passed' \
-	'fullscreen and normal windows follow the published safe-area insets'
+	'window-manager selftest: all checks passed' \
+	'window-manager geometry and interaction checks pass'
 
 run_case "desktop-shell-taskbar" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-taskbar-selftest poweroff_after_test"

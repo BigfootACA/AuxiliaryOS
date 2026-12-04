@@ -1331,8 +1331,7 @@ int gui_window_client_sync_mapping(gui_window_client*client){
 	gui_window_info info;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!client->mapping)return 0;
-	if(client->info_valid)info=client->info;
-	else if(gui_window_client_get_info(client,&info)<0)return -1;
+	if(gui_window_client_get_info(client,&info)<0)return -1;
 	if(!client->mapping_stale&&info.width==client->mapped_info.width&&
 		info.height==client->mapped_info.height&&
 		info.stride==client->mapped_info.stride&&
@@ -1993,7 +1992,8 @@ int gui_window_client_set_gesture_exclusion(
 	ipcbus_writer args;
 	if(count>WINDOW_GESTURE_EXCLUSION_MAX||(count&&!rects))return errno=EINVAL,-1;
 	if(gui_window_client_require_window(client)<0)return -1;
-	if(gui_window_client_get_info(client,&info)<0)return -1;
+	if(client->info_valid)info=client->info;
+	else if(gui_window_client_get_info(client,&info)<0)return -1;
 	for(size_t index=0;index<count;index++){
 		const window_gesture_exclusion*rect=&rects[index];
 		if(rect->x<0||rect->y<0||!rect->width||!rect->height||
