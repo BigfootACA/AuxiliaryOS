@@ -73,13 +73,21 @@ static int raw_begin(
 	else if(!blk_disk_media_present(disk))r=ENOMEDIUM;
 	else{
 		bool allowed=blk_raw_write_while_mounted_allowed();
+		bool mounted;
 		bool current_nested;
 		spinlock_lock(&root->claim_lock);
+		mounted=root->claim_holder||root->shared_claim_count||root->range_claims;
 		current_nested=raw_transaction_match(root,disk,owner,token)&&
 			root->transaction_generation==generation;
 		if(nested&&!current_nested)r=EBUSY;
 		else if(!nested&&root->transaction_owner)r=EBUSY;
-		else if(root->rescan_active||root->shared_claim_count)r=EBUSY;
+		else if(root->rescan_active)r=EBUSY;
+		else if(!current_nested&&mounted&&allowed){
+			root->raw_owner=token;
+			root->raw_write_claim=false;
+			root->raw_write_unprotected=true;
+			r=0;
+		}else if(root->shared_claim_count)r=EBUSY;
 		else if(!current_nested&&owner==token&&root->partition_editor==token){
 			root->raw_owner=token;
 			root->raw_claim_token=token;
@@ -162,8 +170,8 @@ void blk_raw_write_end_owner(
 		root->transaction_raw_writers--;
 		wake_writers=!root->transaction_raw_writers;
 	}
-	if(root->claim_count)root->claim_count--;
-	if(!root->claim_count){
+	if((transaction_writer||claim)&&root->claim_count)root->claim_count--;
+	if((transaction_writer||claim)&&!root->claim_count){
 		if(root->partition_editor==token)root->claim_count=1;
 		else root->claim_holder=NULL;
 		root->raw_owner=NULL;
