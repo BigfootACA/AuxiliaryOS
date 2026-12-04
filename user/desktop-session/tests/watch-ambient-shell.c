@@ -302,8 +302,9 @@ int main(void)
 	check(panel_is(173,true),"wake restores the exact original backlight level");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
 		gui_wm_client_inject_key(WM,KEY_ENTER,true)==0&&
+		wait_ambient(false,&generation)&&
 		gui_wm_client_inject_key(WM,KEY_ENTER,false)==0&&
-		wait_ambient(false,&generation)&&lock_visible(),
+		lock_visible(),
 		"a key wakes ambient while the lock keeps focus");
 	check(ambient_action(GUI_WATCH_AMBIENT_ENTER_METHOD,generation)==0&&
 		wait_ambient(true,&generation)&&panel_is(41,true),
