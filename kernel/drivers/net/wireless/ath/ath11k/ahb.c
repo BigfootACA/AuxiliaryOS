@@ -25,6 +25,7 @@ static int memory_resource(device*dev,unsigned index,uint64_t*base,uint64_t*size
 	int r=of_read_u32_index(&dev->of,"memory-region",index,&phandle);
 	if(r)return r;
 	if((r=of_find_node_by_phandle(&dev->of,phandle,&memory)))return r;
+	of_reserved_memory_claim(&memory);
 	if((r=of_address_to_resource(&memory,0,base,size)))return r;
 	return !*size||*base>UINT64_MAX-*size?EINVAL:0;
 }

@@ -33,6 +33,7 @@ static int qcom_pas_get_memory(qcom_pas*pas,unsigned index,uint64_t*physical,siz
 	int r;
 	if(unlikely(!pas||!physical||!size))return EINVAL;
 	if((r=of_parse_phandle_with_fixed_args(&pas->dev->of,"memory-region",0,(int)index,&args))!=0)return r;
+	of_reserved_memory_claim(&args.node);
 	if(unlikely(!of_get_reg(&args.node,0,&base,&length)||!length||of_get_reg(&args.node,1,NULL,NULL)))return EINVAL;
 	if(unlikely(base>UINT64_MAX-length||base>UINTN_MAX||length>SIZE_MAX||(base&(PAGE_SIZE-1U))||(length&(PAGE_SIZE-1U))))return ERANGE;
 	*physical=base,*size=(size_t)length;

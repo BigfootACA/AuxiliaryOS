@@ -254,6 +254,7 @@ int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
 	node=dev->of.node;
 	if(of_is_compatible(&dev->of,"qcom,ramoops")){
 		if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&region)))return r;
+		of_reserved_memory_claim(&region.node);
 		tree=of_node_get_fdt(&region.node);
 		node=region.node.node;
 	}

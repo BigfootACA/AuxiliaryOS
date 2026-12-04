@@ -523,6 +523,7 @@ static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_d
 		if(!region||!(prop=fdt_getprop(region,args.node.node,"iommu-addresses",&len)))continue;
 		/* A region without physical backing only reserves IOVA. */
 		if(!of_get_reg(&args.node,0,&base,&size))continue;
+		of_reserved_memory_claim(&args.node);
 		if(len<=0||len%(int)sizeof(*prop))return iommu_address_invalid(consumer,&args.node);
 		end=prop+len/sizeof(*prop);
 		while(prop<end){

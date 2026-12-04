@@ -10,6 +10,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/core/of.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
@@ -118,7 +119,8 @@ void system_memory_get(system_memory*out){
 	mutex_unlock(&state_lock);
 #endif
 	memzero(out,sizeof(*out));
-	size_t total=mm_page_total_count(),free=mm_page_free_count();
+	/* reusable pools drivers hold count as used memory, as CMA does on Linux */
+	size_t total=mm_page_total_count()+of_reserved_memory_held_pages(),free=mm_page_free_count();
 	out->sample_ns=system_sample_ns();
 	out->total_bytes=(uint64_t)total*PAGE_SIZE;
 	out->free_bytes=(uint64_t)free*PAGE_SIZE;

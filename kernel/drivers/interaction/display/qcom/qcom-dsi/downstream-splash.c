@@ -159,6 +159,7 @@ static bool splash_simplefb(fdt tree, uint32_t *width, uint32_t *height, int *fr
 		length = of_parse_phandle_with_fixed_args(&node, "memory-region", 0, 0,
 								 &memory);
 		if (!length) {
+			of_reserved_memory_claim(&memory.node);
 			if (of_address_to_resource(&memory.node, 0, &base, &size)) {
 				splash_simplefb_reject(tree, offset, "invalid memory-region");
 				continue;

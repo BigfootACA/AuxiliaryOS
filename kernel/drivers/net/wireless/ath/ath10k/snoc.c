@@ -126,6 +126,7 @@ int ath10k_snoc_init(ath10k_snoc*s,device*dev,uint32_t node,uint32_t instance){
 			if(other!=phandle)return EINVAL;
 		}
 		if((r=of_find_node_by_phandle(&dev->of,phandle,&memory)))return r;
+		of_reserved_memory_claim(&memory);
 		if((r=of_address_to_resource(&memory,0,&s->msa_address,&size)))return r;
 		if(!size||size>UINT32_MAX||s->msa_address>UINT64_MAX-size)return EINVAL;
 		s->msa_size=size;
