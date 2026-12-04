@@ -383,7 +383,8 @@ static efi_status nvme_probe(efi_boot_services*boot){
 			failure=status?:EFI_COMPROMISED_DATA;
 			continue;
 		}
-		if(protocol->pass_thru(protocol,0,&packet,(efi_event)(uintn_t)1)!=EFI_UNSUPPORTED){
+		if(protocol->pass_thru(protocol,0,&packet,(efi_event)(uintn_t)1)!=EFI_SUCCESS||
+			packet.transfer_length!=sizeof(identify)){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}

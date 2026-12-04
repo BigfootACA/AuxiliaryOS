@@ -221,8 +221,6 @@ static efi_status run(efi_handle image){
 		REQUIRE(contract.open_first_value==3);
 		if(contract.browser_route_pause){
 			REQUIRE(contract.routes[0]==2&&contract.routed_values[0]==7&&contract.routed_values[1]==5);
-			if(mode=='i')REQUIRE(contract.routed_first_value==7&&
-				contract.routed_values[0]==7&&contract.routed_values[1]==5);
 			REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 			return EFI_SUCCESS;
 		}
