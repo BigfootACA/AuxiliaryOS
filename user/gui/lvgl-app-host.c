@@ -290,7 +290,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.disable_cursor=true,
 			.monitor_ui=true,
 		.start_hidden=true,
-		.activity=true,
+		.activity=host->window_ops==NULL,
 		.event_observer=aux_lv_app_observe,
 		.event_opaque=&observer,
 		.present_observer=aux_lv_app_presented,
