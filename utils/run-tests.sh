@@ -2998,6 +2998,9 @@ expect_in "window-caps" "$LOGDIR/window-caps.log" \
 for splitwin_smp in 1 4;do
 	splitwin_case="splitwin-scene-smp$splitwin_smp"
 	if group_runs_case "$splitwin_case";then
+		record_case_log "$splitwin_case" "$LOGDIR/$splitwin_case.log"
+		record_group_case "$splitwin_case"
+		EXECUTED_CASES+=("$splitwin_case")
 		TESTS=$((TESTS+1))
 		if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 			python3 "$TOPDIR/utils/test-splitwin-scene.py" --build "$BUILD_DIR" \

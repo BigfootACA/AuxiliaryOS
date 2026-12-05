@@ -813,6 +813,19 @@ if os.environ.get('FAKE_OMIT_LOG'):
                     f"requested group '{group}' selected no cases",
                     result.stdout)
 
+    def test_real_runner_records_each_splitwin_case(self):
+        splitwin = self.runner.parent / 'test-splitwin-scene.py'
+        splitwin.write_text(
+            'print("PASS splitwin Scene: fake ownership checks")\n')
+        result = self.run_runner('splitwin')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("requested group 'splitwin' selected no cases",
+                          result.stdout)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        for case in ('splitwin-scene-smp1', 'splitwin-scene-smp4'):
+            self.assertTrue((logs[0] / f'{case}.log').is_file())
+
     def test_real_runner_skips_efi_grub_without_kvm(self):
         for name in ('test-efi-grub-console.py', 'run-efi-grub-compat.py'):
             self.runner.with_name(name).symlink_to(RUNNER.with_name(name))
