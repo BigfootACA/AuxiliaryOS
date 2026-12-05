@@ -67,11 +67,14 @@ static void batch_error(struct cache_fixture*t,int err){
 	t->fo->pos=PAGE_SIZE;
 	memset(t->buf,0xcc,sizeof(t->buf));
 	r=file_read(t->fo,t->buf,sizeof(t->buf),&n);
-	expect(t,!r&&n==PAGE_SIZE&&t->fo->pos==2*PAGE_SIZE&&all_bytes(t->buf,n,'A')&&
-		all_bytes(t->buf+PAGE_SIZE,PAGE_SIZE,0xcc),"cross-extent error delivers exactly the readable page");
-	r=file_read(t->fo,t->buf,1,&n);
-	expect(t,r==err&&!n&&t->fo->pos==2*PAGE_SIZE,"error without a prefix leaves position unchanged");
+	expect(t,r==err&&!n&&t->fo->pos==PAGE_SIZE&&
+		all_bytes(t->buf,sizeof(t->buf),0xcc),
+		"a deferred optical prefix does not hide its fill error");
 	t->disk.fail_after=0;
+	r=file_read(t->fo,t->buf,1,&n);
+	expect(t,!r&&n==1&&t->buf[0]=='A'&&t->fo->pos==PAGE_SIZE+1,
+		"a cached prefix remains retryable after a propagated error");
+	t->fo->pos=2*PAGE_SIZE;
 	r=file_read(t->fo,t->buf,1,&n);
 	expect(t,!r&&n==1&&t->buf[0]=='B'&&t->fo->pos==2*PAGE_SIZE+1,"retry starts at first undelivered byte");
 out:

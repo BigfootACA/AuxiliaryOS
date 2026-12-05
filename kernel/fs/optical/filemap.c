@@ -110,7 +110,7 @@ int optical_cached_read(file*fo,uint64_t offset,void*data,size_t length,size_t*d
 			int err=blk_disk_media_read_lock(node->super->disk,node->super->generation);
 			if(err)r=err;
 			else{
-				if(ready&&(!r||r==EIO||r==ENOMEM)){
+				if(ready&&!r){
 					copy_pins(&pins,offset&(PAGE_SIZE-1),data,ready);
 					*done=ready;
 					r=0;
