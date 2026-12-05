@@ -184,7 +184,7 @@ int ipcbus_collection_init_modes(ipcbus_collection*c,const char*path,
 }
 
 int ipcbus_collection_init(ipcbus_collection*c,const char*path){
-	return ipcbus_collection_init_modes(c,path,0444,0444);
+	return ipcbus_collection_init_modes(c,path,0444,0555);
 }
 
 static void collection_bump_locked(ipcbus_collection*c){

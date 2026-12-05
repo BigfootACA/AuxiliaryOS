@@ -508,6 +508,10 @@ static int ipcbus_hid_selftest(void){
 	   "register the synthetic HID device"))goto out;
 	if(!check(!hid_ipcbus_path(hid,path,sizeof(path)),
 	   "the HID device has a canonical object path"))goto out;
+	check(!lookup_method("/kernel/hid","ListPage",0,NS_CAP_FULL)&&
+		!lookup_method("/kernel/hid","ListPage",0,0)&&
+		!lookup_method("/kernel/hid","ListPage",1000,0),
+		"HID collection ListPage lookup is available to public callers");
 	check(hid->hidraw,"hidraw shares the HID device queue");
 	check(hid->numbered[HID_INPUT_REPORT],
 		"the descriptor declares numbered reports");
