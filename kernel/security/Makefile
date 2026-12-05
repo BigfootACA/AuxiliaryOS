@@ -25,8 +25,7 @@ mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
 	$(TOPDIR)/data/security/policy/10-base.te
 ifeq ($(TEST_FIXTURES),1)
 mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te
-endif
-ifneq ($(strip $(MAC_POLICY_TEST_KEY)),)
+else ifneq ($(strip $(MAC_POLICY_TEST_KEY)),)
 mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te
 endif
 mac-policy-options-stamp := $(O)/.mac-policy-options
