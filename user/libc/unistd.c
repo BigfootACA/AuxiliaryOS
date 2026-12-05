@@ -66,7 +66,11 @@
 #define SYS_symlinkat  331
 #define SYS_linkat     330
 #define SYS_renameat   38
+#if defined(__arm__)
+#define SYS_renameat2  382
+#else
 #define SYS_renameat2  276
+#endif
 #define SYS_chdir      49
 #define SYS_fchdir     50
 #define SYS_chroot     51
