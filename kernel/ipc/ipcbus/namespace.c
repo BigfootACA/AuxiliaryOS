@@ -708,6 +708,8 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->sid=t->sid;
 	who->uid=t->euid;
 	who->gid=t->egid;
+	who->ngroups=MIN(t->ngroups,(uint32_t)IPCBUS_MAX_GROUPS);
+	memcpy(who->groups,t->groups,who->ngroups*sizeof(who->groups[0]));
 	who->caps=t->cap_effective;
 	who->role=t->aux_role;
 	strlcpy(who->role_unit,t->aux_role_unit,sizeof(who->role_unit));

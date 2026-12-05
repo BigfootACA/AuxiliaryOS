@@ -85,6 +85,8 @@
 #define IPCBUS_LIST_PAGE_BYTES 32768U
 // the largest value a property holds
 #define IPCBUS_PROPERTY_MAX 0x10000U
+// supplementary groups carried with a sender's send-time credentials
+#define IPCBUS_MAX_GROUPS 32U
 
 // descriptor flags for every call that returns one, and for passed fds
 #define IPCBUS_CLOEXEC O_CLOEXEC
@@ -197,6 +199,8 @@ struct ipcbus_msg_hdr{
 	// the sender's effective user and group ids, 0 for the kernel
 	uint32_t uid;
 	uint32_t gid;
+	uint32_t ngroups;
+	uint32_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
 	char role_unit[64];

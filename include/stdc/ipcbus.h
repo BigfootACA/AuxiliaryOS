@@ -69,6 +69,8 @@ typedef struct ipcbus_message{
 	// the sender's effective ids, 0 for the kernel
 	uid_t uid;
 	gid_t gid;
+	uint32_t ngroups;
+	gid_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
 	// the sender's effective capabilities, captured at send time
