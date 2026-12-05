@@ -710,6 +710,7 @@ static void assert_invalid_range(uint64_t base, uint64_t size, int expected)
 		assert(ret == expected);
 	}else assert(strstr(panic_message,"physical memory reservation failed"));
 }
+
 static void fdt_reservation_failures(void){
 	for(unsigned injection=0;injection<3;injection++)for(unsigned stopped=0;stopped<2;stopped++){
 		setup(stopped,2);
