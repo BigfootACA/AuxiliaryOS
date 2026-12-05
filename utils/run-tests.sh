@@ -942,6 +942,7 @@ run_case(){
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		fuse)memory=256;;
+		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
