@@ -1284,7 +1284,7 @@ out:
 	}
 	sensor_sim_unregister(&source);
 	sensor_sim_destroy(&source, &fixture);
-	log_info("hinge fold self test done: %u passed, %u failed", passed,
+	log_debug("hinge fold self test done: %u passed, %u failed", passed,
 		 failed);
 	if (!failed)
 		log_info("selftest: Hinge fold posture provider passed");
