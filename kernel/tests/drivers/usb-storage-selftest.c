@@ -694,10 +694,23 @@ static void test_control(void){
 	check(usb_composite_set_functions("ums,uas")==EBUSY,"reject two simultaneous storage transports");
 }
 
-static int storage_selftest(void){
-	file*image=NULL;
+static __attribute__((noinline)) void test_storage_cleanup(void){
 	storage_command command;
 	uint8_t cdb[6]={0x1b,0,0,0,2,0};
+	clear_attention(0);
+	storage_scsi_begin(&command,0,cdb,6);
+	check(!command.status&&storage_luns[0].ejected,"eject the image before removing its LUN");
+	storage_scsi_end(&command);
+	cdb[0]=0x1e;cdb[4]=1;
+	storage_scsi_begin(&command,0,cdb,6);
+	check(!command.status&&storage_luns[0].prevent&&storage_lun_remove(0)==EBUSY,
+		"an active command pins an ejected LUN even with PREVENT");
+	storage_scsi_end(&command);
+	check(!storage_lun_remove(0),"a late PREVENT cannot pin an unused ejected LUN");
+}
+
+static int storage_selftest(void){
+	file*image=NULL;
 	int r;
 	passed=failed=0;
 	log_debug("=== USB storage self test start ===");
@@ -716,16 +729,7 @@ static int storage_selftest(void){
 	test_uas_stream_unsupported();
 	test_block_claim();
 	test_control();
-	clear_attention(0);
-	storage_scsi_begin(&command,0,cdb,6);
-	check(!command.status&&storage_luns[0].ejected,"eject the image before removing its LUN");
-	storage_scsi_end(&command);
-	cdb[0]=0x1e;cdb[4]=1;
-	storage_scsi_begin(&command,0,cdb,6);
-	check(!command.status&&storage_luns[0].prevent&&storage_lun_remove(0)==EBUSY,
-		"an active command pins an ejected LUN even with PREVENT");
-	storage_scsi_end(&command);
-	check(!storage_lun_remove(0),"a late PREVENT cannot pin an unused ejected LUN");
+	test_storage_cleanup();
 out:
 	if(image){(void)file_remove(image);file_close(image);}
 	log_info("=== USB storage self test: %u passed, %u failed ===",passed,failed);
