@@ -191,16 +191,20 @@ static int qcom_pmic_adc_tm_thermal_get_temp(thermal_device*thermal,unsigned ind
 	return tm->ops->read_processed(tm->ops->ctx,channel->common.virtual_channel,value);
 }
 
-static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned index,int low,int high){
-	qcom_pmic_adc_tm*tm=thermal?thermal->private:NULL;
+static int qcom_pmic_adc_tm_program_trips(qcom_pmic_adc_tm*tm,unsigned index,int low,int high,bool require_irq){
 	qcom_pmic_adc_tm_channel_state*channel;
 	int r;
 	if(unlikely(!tm||!(channel=qcom_pmic_adc_tm_find(tm,index))))return ENODEV;
-	if(channel->common.read_only)return 0;
+	if(channel->common.read_only)return require_irq?EOPNOTSUPP:0;
+	if(require_irq&&!tm->irq[channel->sdam])return EOPNOTSUPP;
 	if((r=tm->ops->lock(tm->ops->ctx))!=0)return r;
 	r=qcom_pmic_adc_tm_configure(tm,channel,low,high);
 	tm->ops->unlock(tm->ops->ctx);
 	return r;
+}
+
+static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned index,int low,int high){
+	return qcom_pmic_adc_tm_program_trips(thermal?thermal->private:NULL,index,low,high,true);
 }
 
 static const thermal_ops qcom_pmic_adc_tm_thermal_ops={
@@ -276,8 +280,7 @@ int qcom_pmic_adc_tm_get_temp(void*data,unsigned channel_index,int*value){
 }
 
 int qcom_pmic_adc_tm_set_trips(void*data,unsigned channel_index,int low,int high){
-	return qcom_pmic_adc_tm_thermal_set_trips(
-		data?&((qcom_pmic_adc_tm*)data)->thermal:NULL,channel_index,low,high);
+	return qcom_pmic_adc_tm_program_trips(data,channel_index,low,high,false);
 }
 
 void*qcom_pmic_adc_tm_register(

@@ -174,6 +174,7 @@ static int thermal_zone_parse(fdt tree,fdt*holder,int node,thermal_zone**out){
 	if(zone->sensor_has_channel)zone->sensor_channel=sensor.args[0];
 	zone->name=fdt_get_name(tree,node,&len);
 	zone->tracks_low=of_read_bool(&zone_node,"tracks-low");
+	zone->tracks_low_from_dt=zone->tracks_low;
 	if(!zone->name||len<=0)zone->name="unnamed";
 	if(of_read_u32(&zone_node,"polling-delay",&value)==0)
 		zone->polling_delay_ms=value;
@@ -306,6 +307,18 @@ void thermal_rebind_locked(void){
 		};
 		if(zone->sensor_has_channel)args.args[0]=zone->sensor_channel;
 		zone->native_sensor=sensor_channel_get_of_registered(&args);
+		zone->tracks_low=zone->tracks_low_from_dt;
+		if(zone->native_sensor){
+			struct sensor_device*sensor=sensor_channel_device(zone->native_sensor);
+			thermal_device*thermal=sensor&&sensor->thermal_bridge?sensor->private:NULL;
+			unsigned channel=zone->sensor_has_channel?
+				zone->sensor_channel:thermal?thermal->channel_base:0;
+			if(thermal&&thermal->ops&&thermal->ops->tracks_low&&
+				channel>=thermal->channel_base&&
+				channel-thermal->channel_base<thermal->channels&&
+				thermal->ops->tracks_low(thermal,channel))
+				zone->tracks_low=true;
+		}
 		for(unsigned i=0;i<zone->map_count;i++){
 			thermal_map*map=&zone->maps[i];
 			for(thermal_cooling_device*cooling=thermal_cooling_devices;cooling;cooling=cooling->next){

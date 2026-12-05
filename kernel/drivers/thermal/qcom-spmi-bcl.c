@@ -48,7 +48,7 @@ typedef struct bcl_chip{
 	bool has_ibat;
 	int last_ibat;
 	int last_vbat;
-	unsigned irqs[5],irq_count;
+	unsigned irqs[5],irq_count,trip_irqs;
 	int trips[5];
 }bcl_chip;
 
@@ -61,10 +61,22 @@ static int bcl_set_trips(thermal_device*thermal,unsigned channel,int low,int hig
 	static const unsigned offsets[]={0x78,0x79,0x72,0x75,0x76};
 	static const int voltages[]={2400,2500,2600,2700,2800,2900,3000,3100,3200};
 	int value=channel<2?high:low,r;
+	bool requested;
 	unsigned raw;
-	if(!chip->variant->legacy||channel==5)return 0;
+	if(!chip->variant->legacy||channel==5)return EOPNOTSUPP;
 	if(channel>=ARRAY_SIZE(offsets))return EINVAL;
-	if(value==chip->trips[channel])return 0;
+	/* Legacy alarms have one direction only.  The opposite bound is the
+	 * hysteresis clear point, which this hardware cannot interrupt on. */
+	if(channel<2){
+		if(low!=INT_MIN)return EOPNOTSUPP;
+		requested=high!=INT_MAX;
+	}else{
+		if(high!=INT_MAX)return EOPNOTSUPP;
+		requested=low!=INT_MIN;
+	}
+	if(!requested)return 0;
+	if(value==chip->trips[channel])
+		return chip->trip_irqs&BIT(channel)?0:EOPNOTSUPP;
 	if(channel<2){
 		if(value<0||value>10160)return ERANGE;
 		raw=value/80;
@@ -79,7 +91,7 @@ static int bcl_set_trips(thermal_device*thermal,unsigned channel,int low,int hig
 	}
 	if((r=bcl_write(chip,offsets[channel],raw))!=0)return r;
 	chip->trips[channel]=value;
-	return 0;
+	return chip->trip_irqs&BIT(channel)?0:EOPNOTSUPP;
 }
 
 static int bcl_soc(bcl_chip*chip,int*value){
@@ -252,7 +264,6 @@ static int bcl_probe(device*dev){
 			(r=spmi_write(&chip->spmi,lmh+0x15,&val,1))!=0||
 			(r=bcl_write(chip,0x46,0x80))!=0)return r;
 	}
-	if((r=thermal_device_register(&chip->thermal))!=0)return r;
 	if(chip->variant->legacy){
 		static const char*const names[]={"bcl-high-ibat","bcl-very-high-ibat","bcl-low-vbat","bcl-very-low-vbat","bcl-crit-low-vbat"};
 		for(unsigned i=0;i<ARRAY_SIZE(names);i++){
@@ -265,9 +276,11 @@ static int bcl_probe(device*dev){
 			if((r=irq_set_type(irq,type?:IRQ_TYPE_EDGE_RISING))!=0)goto fail;
 			if((r=irq_register(irq,bcl_irq,chip,names[i]))!=0)goto fail;
 			chip->irqs[chip->irq_count++]=irq;
+			chip->trip_irqs|=BIT(i);
 			irq_enable(irq);
 		}
 	}
+	if((r=thermal_device_register(&chip->thermal))!=0)goto fail;
 	if(chip->has_vbat&&chip->has_ibat&&!bcl_get_value(&chip->thermal,0,&ibat)&&!bcl_get_value(&chip->thermal,2,&vbat))
 		dev_info(dev,"Qualcomm PMIC BCL revision %u: battery %d mV, %d mA",chip->major,vbat,ibat);
 	else dev_info(dev,"Qualcomm PMIC BCL revision %u: level alarms%s%s",chip->major,

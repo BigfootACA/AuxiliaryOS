@@ -49,8 +49,11 @@ static int thermal_native_thresholds(struct sensor_device*sensor,unsigned channe
 	if(!thermal->registered||thermal->unregistering)r=ENODEV;
 	else if(thermal->ops->set_trips)
 		r=thermal->ops->set_trips(thermal,thermal->channel_base+channel,low_mc,high_mc);
-	else if(thermal->ops->set_high_trip)
-		r=thermal->ops->set_high_trip(thermal,thermal->channel_base+channel,high_mc);
+	else if(thermal->ops->set_high_trip){
+		if(low!=INT64_MIN||high==INT64_MAX)r=EOPNOTSUPP;
+		else r=thermal->ops->set_high_trip(thermal,
+			thermal->channel_base+channel,high_mc);
+	}
 	else r=ENOTSUP;
 	mutex_unlock(&thermal->lock);
 	return r;

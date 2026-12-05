@@ -82,6 +82,12 @@ static inline uint32_t tsens_tm_read(qcom_tsens*tsens,unsigned offset){
 }
 
 static inline void tsens_tm_write(qcom_tsens*tsens,unsigned offset,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(tsens->test_tm_write){
+		tsens->test_tm_write(tsens,offset,value);
+		return;
+	}
+#endif
 	mmio_write32(tsens->tm+offset,value);
 }
 
@@ -147,25 +153,31 @@ static int tsens_set_trips(thermal_device*thermal,unsigned channel,int low,int h
 	qcom_tsens*tsens=thermal?thermal->private:NULL;
 	uint32_t value,mask,bit;
 	uintn_t flags;
+	bool arm_low,arm_high;
 	if(unlikely(!tsens||channel<tsens->sensor_base||channel>=tsens->sensor_base+tsens->sensors))return EINVAL;
+	arm_low=low>=tsens->variant->trip_min&&low<=tsens->variant->trip_max;
+	arm_high=high>=tsens->variant->trip_min&&high<=tsens->variant->trip_max;
 	bit=(uint32_t)BIT(channel);
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	value=tsens_tm_read(tsens,TSENS_TM_UPLOW_THRESHOLD(channel));
 	mask=tsens_tm_read(tsens,TSENS_TM_UPLOW_MASK)|TSENS_TM_LOW_MASK(bit)|TSENS_TM_UP_MASK(bit);
 	tsens_tm_write(tsens,TSENS_TM_UPLOW_MASK,mask);
-	if(low>=tsens->variant->trip_min&&low<=tsens->variant->trip_max){
-		value=(value&~TSENS_TM_TEMP_MASK)|((uint32_t)(low/100)&TSENS_TM_TEMP_MASK);
+	tsens_clear_uplow(tsens,TSENS_TM_LOW_MASK(bit)|TSENS_TM_UP_MASK(bit));
+	/* Round toward the samples that can cause each state change. */
+	if(arm_low){
+		int dc=low/100-(low%100<0);
+		value=(value&~TSENS_TM_TEMP_MASK)|((uint32_t)dc&TSENS_TM_TEMP_MASK);
 		mask&=~TSENS_TM_LOW_MASK(bit);
 	}
-	if(high>=tsens->variant->trip_min&&high<=tsens->variant->trip_max){
-		value=(value&~(TSENS_TM_TEMP_MASK<<12))|(((uint32_t)(high/100)&TSENS_TM_TEMP_MASK)<<12);
+	if(arm_high){
+		int dc=high/100+(high%100>0);
+		value=(value&~(TSENS_TM_TEMP_MASK<<12))|(((uint32_t)dc&TSENS_TM_TEMP_MASK)<<12);
 		mask&=~TSENS_TM_UP_MASK(bit);
 	}
 	tsens_tm_write(tsens,TSENS_TM_UPLOW_THRESHOLD(channel),value);
-	tsens_clear_uplow(tsens,TSENS_TM_LOW_MASK(bit)|TSENS_TM_UP_MASK(bit));
 	tsens_tm_write(tsens,TSENS_TM_UPLOW_MASK,mask);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
-	return 0;
+	return (low!=INT_MIN&&!arm_low)||(high!=INT_MAX&&!arm_high)?EOPNOTSUPP:0;
 }
 
 const thermal_ops tsens_thermal_ops={

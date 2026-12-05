@@ -79,6 +79,7 @@ typedef struct thermal_zone{
 	unsigned map_count;
 	bool sensor_has_channel;
 	bool tracks_low;
+	bool tracks_low_from_dt;
 	bool read_error_reported;
 	struct thermal_zone*next;
 }thermal_zone;

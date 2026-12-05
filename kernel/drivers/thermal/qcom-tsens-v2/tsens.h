@@ -61,6 +61,9 @@ typedef struct qcom_tsens{
 	uint16_t version_minor;
 	bool irq_registered[2];
 	bool watchdog;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_tm_write)(struct qcom_tsens*,unsigned,uint32_t);
+#endif
 }qcom_tsens;
 
 extern const qcom_tsens_variant tsens_v2_generic;

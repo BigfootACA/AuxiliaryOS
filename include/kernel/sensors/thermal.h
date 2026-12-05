@@ -34,6 +34,8 @@ struct thermal_ops{
 	bool(*owns_channel)(thermal_device*thermal,unsigned channel);
 	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
 	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);
+	/* INT_MIN/INT_MAX omit the lower/upper bound. Return 0 only if all
+	 * requested bounds can notify the governor, or EOPNOTSUPP otherwise. */
 	int(*set_trips)(thermal_device*thermal,unsigned channel,int low,int high);
 	bool(*tracks_low)(thermal_device*thermal,unsigned channel);
 };
