@@ -21,3 +21,4 @@ service:
   actions:
     start:
       command: /bin/desktopd wallpaperd
+      user: root
