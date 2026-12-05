@@ -360,7 +360,8 @@ class Runner(unittest.TestCase):
                      'test-ipcbus-window-policy.py',
                      'test-ipcbus-session-policy.py',
                      'test-ipcbus-vm-policy.py',
-                     'test-ipcbus-method-policy.py'):
+                     'test-ipcbus-method-policy.py',
+                     'atomic-warning-check.py'):
             (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
