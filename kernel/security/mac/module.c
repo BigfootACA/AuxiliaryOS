@@ -24,6 +24,7 @@ const struct security_operations mac_operations={
 	.file_ioctl=mac_file_ioctl,.file_fcntl=mac_file_fcntl,.file_lock=mac_file_lock,
 	.file_receive=mac_file_receive,.mmap_file=mac_mmap_file,.file_mprotect=mac_file_mprotect,
 	.inode_init_security=mac_inode_init_security,.inode_permission=mac_inode_permission,
+	.inode_readlink=mac_inode_readlink,
 	.inode_create=mac_inode_create,.inode_mkdir=mac_inode_mkdir,.inode_mknod=mac_inode_mknod,
 	.inode_symlink=mac_inode_symlink,.inode_link=mac_inode_link,.inode_unlink=mac_inode_unlink,
 	.inode_rmdir=mac_inode_rmdir,.inode_rename=mac_inode_rename,

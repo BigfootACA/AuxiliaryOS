@@ -769,7 +769,7 @@ void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
 }
 
 bool ipcbus_kcall_capable(const ipcbus_kcall*call,uint32_t cap){
-	return call&&cap<=NS_CAP_LAST&&(!call->cred||(call->cred->caps&(1ULL<<cap)));
+	return call&&cap<=NS_CAP_LAST&&(!call->cred||perm_capable(call->cred,cap));
 }
 
 struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call){

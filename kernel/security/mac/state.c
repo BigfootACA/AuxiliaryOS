@@ -240,11 +240,12 @@ int mac_check_context(uint32_t source,const char *text,const char *class_name,co
 	return error?error:check(source,0,text,class_name,permission,false);
 }
 
-int mac_capable(const struct task *task,unsigned cap)
+int mac_capable(const struct task *task,const struct security_identity *subject,unsigned cap)
 {
 	unsigned class_id=class_index("capability");
 	if(class_id==MAC_NONE||cap>=schema[class_id].count)return EACCES;
-	uint32_t sid=mac_task_sid(task);
+	uint32_t sid=subject?security_identity_value(subject,&mac_operations):mac_task_sid(task);
+	sid=sid?:MAC_SID_UNLABELED;
 	return mac_check(sid,sid,"capability",permissions[class_id][cap]);
 }
 

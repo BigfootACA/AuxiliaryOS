@@ -50,9 +50,11 @@ static bool selected(const struct task *task)
 	return task && task->name && !strcmp(task->name,"lsm-deny");
 }
 
-static int deny_capable(const struct task *task, unsigned cap)
+static int deny_capable(const struct task *task, const struct security_identity *subject, unsigned cap)
 {
+	(void)subject;
 	(void)cap;
+	if (!task) return 0;
 	if (task != denied_task) {
 		return selected(task) ? EACCES : 0;
 	}
@@ -280,10 +282,11 @@ static const struct security_blob_sizes fault_blobs = {
 };
 REGISTER_SECURITY_MODULE(ktest_blob, 1002, &blob_ops, &fault_blobs);
 
-static int before_capable(const struct task *task, unsigned cap)
+static int before_capable(const struct task *task, const struct security_identity *subject, unsigned cap)
 {
+	(void)subject;
 	(void)cap;
-	if (task == denied_task) before_calls++;
+	if (task && task == denied_task) before_calls++;
 	return 0;
 }
 
@@ -297,10 +300,11 @@ static int before_getattr(const struct task *task,unsigned attr,void *value,size
 	return 0;
 }
 
-static int after_capable(const struct task *task, unsigned cap)
+static int after_capable(const struct task *task, const struct security_identity *subject, unsigned cap)
 {
+	(void)subject;
 	(void)cap;
-	if (task == denied_task) after_calls++;
+	if (task && task == denied_task) after_calls++;
 	return 0;
 }
 

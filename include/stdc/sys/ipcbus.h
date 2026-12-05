@@ -13,20 +13,23 @@
  * receive queue), a channel, a subscription, a method, a property and an
  * asynchronous call. A child handle keeps its bus open.
  *
- * Publication requires CAP_IPC_OWNER or an explicit prefix grant:
+ * For paths without a service reservation, publication requires
+ * CAP_SYS_ADMIN or an explicit prefix grant:
  * /kernel/ipcbus Policy delegates prefixes to a user or group, with the
- * longest matching prefix deciding. Missing grants deny publication.
+ * longest matching prefix deciding. Reserved paths require a live
+ * service lease bound to the publishing bus and service identity.
  * /kernel publication, activation and monitoring are reserved for the kernel.
  * Userspace monitors never receive /kernel messages, including monitors
  * of /. Capabilities and prefix grants do not override this boundary.
- * Other monitors require prefix ownership or CAP_IPC_OWNER. Every message
+ * Other monitors require prefix ownership or CAP_SYS_ADMIN. Every message
  * says the sender's effective user and group.
  *
  * Each channel, method and property has an owning user and group, its
  * maker's effective ones, and permission bits: methods default to 0700,
  * properties and channels to 0444, unless overridden by IPCBUS_REG_MODE
  * or the bus mode. A POSIX access control list may further control access.
- * CAP_IPC_OWNER bypasses read/write checks after bus ownership checks;
+ * CAP_IPC_OWNER bypasses read, write and execute mode checks after bus
+ * ownership and subject capability checks.
  * CAP_DAC_OVERRIDE permits method execution only while an execute bit is set.
  * Read permission on a channel is to receive its events, on a property to
  * read its value and watch it; write permission on a property is to write

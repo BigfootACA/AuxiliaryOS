@@ -624,11 +624,13 @@ int file_link(file*source,file*parent,const char*name){
 
 int file_readlink(file*fo,char*target,size_t len,size_t*used){
 	fs_driver*drv;
+	int r;
 	if(unlikely(!fo||!target||len==0))RET(EINVAL);
 	if(used)*used=0;
 	if(unlikely(fo->type!=FILE_SYMLINK))RET(EINVAL);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_readlink))RET(ENOTSUP);
+	if((r=security_inode_readlink(fo)))return r;
 	return drv->fs_readlink(fo,target,len,used);
 }
 

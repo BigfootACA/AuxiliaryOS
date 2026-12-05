@@ -20,10 +20,14 @@ struct security_cred {
 	uint32_t ngroups, groups[TASK_NGROUPS];
 };
 
+static inline int cap_mask_capable(uint64_t effective, unsigned cap)
+{
+	return cap > NS_CAP_LAST || !(effective & (1ULL << cap)) ? EPERM : 0;
+}
+
 static inline int cap_capable(const struct task *task, unsigned cap)
 {
-	return !task || cap > NS_CAP_LAST ||
-		!(task->cap_effective & (1ULL << cap)) ? EPERM : 0;
+	return cap_mask_capable(task ? task->cap_effective : 0, cap);
 }
 
 static inline struct security_cred security_cred_read(const struct task *task)

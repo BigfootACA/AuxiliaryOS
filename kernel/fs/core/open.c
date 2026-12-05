@@ -364,6 +364,7 @@ static int resolve(
 			fs_driver*link_drv=file_driver(next);
 			if(link_drv&&link_drv->fs_open_link){
 				file*handle=NULL;
+				if((r=security_inode_readlink(next)))goto fail;
 				r=link_drv->fs_open_link(next,&handle);
 				if(r!=0&&r!=1)goto fail;
 				if(r==1){

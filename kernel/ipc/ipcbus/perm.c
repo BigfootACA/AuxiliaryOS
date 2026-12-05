@@ -22,6 +22,7 @@ void ipcbus_principal_current(ipcbus_principal*principal){
 static bool credential_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred,task_ptrace_creds*ptrace){
 	if(conn->kernel){
 		*cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL};
+		security_subject_capture(NULL,&cred->security);
 		return true;
 	}
 	if(!perm_cred_lookup(principal->pid,principal->start_ns,cred,ptrace))return false;
@@ -81,9 +82,10 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 		return devfs_acl_allows(perm->device_acl,cred,device_want);
 	}
 	subject = *cred;
-	if(cred->caps&(1ULL<<NS_CAP_IPC_OWNER))
+	if((want&(PERM_READ|PERM_WRITE|PERM_EXEC))&&
+		perm_capable(cred,NS_CAP_IPC_OWNER))
 		want &= ~(PERM_READ|PERM_WRITE|PERM_EXEC);
-	if((cred->caps&(1ULL<<NS_CAP_DAC_OVERRIDE))&&(perm->mode&0111))
+	if((want&PERM_EXEC)&&(perm->mode&0111)&&perm_capable(cred,NS_CAP_DAC_OVERRIDE))
 		want&=~PERM_EXEC;
 	subject.caps = 0;
 	return !perm_check(&subject,perm->uid,perm->gid,perm->mode,

@@ -8,7 +8,7 @@
 #define SECURITY_CAPABLE_HOOK SECURITY_HOOK
 #define SECURITY_CAPABLE_LOCAL
 #endif
-SECURITY_CAPABLE_HOOK(int, capable, (const struct task *task, unsigned cap), (task, cap))
+SECURITY_CAPABLE_HOOK(int, capable, (const struct task *task, const struct security_identity *subject, unsigned cap), (task, subject, cap))
 #ifdef SECURITY_CAPABLE_LOCAL
 #undef SECURITY_CAPABLE_HOOK
 #undef SECURITY_CAPABLE_LOCAL
@@ -61,6 +61,7 @@ SECURITY_HOOK(int, inode_alloc, (struct file *file, void *blob), (file, blob))
 SECURITY_FREE_HOOK(void, inode_free, (void *blob), (blob))
 SECURITY_HOOK(int, inode_init_security, (struct file *file, struct file *parent), (file, parent))
 SECURITY_HOOK(int, inode_permission, (struct file *file, const struct perm_cred *cred, unsigned mask), (file, cred, mask))
+SECURITY_HOOK(int, inode_readlink, (struct file *file), (file))
 SECURITY_HOOK(int, inode_create, (struct file *parent, const char *name, unsigned mode), (parent, name, mode))
 SECURITY_HOOK(int, inode_link, (struct file *file, struct file *parent, const char *name), (file, parent, name))
 SECURITY_HOOK(int, inode_unlink, (struct file *parent, struct file *file), (parent, file))

@@ -125,16 +125,23 @@ extern void security_audit_flush(void);
 #undef SECURITY_DISPATCH_int
 #undef SECURITY_DISPATCH_void
 
+static inline int security_capability_hooks(const struct task *task,
+	const struct security_identity *subject, unsigned cap)
+{
+	if (!security_hook_active(capable)) return 0;
+	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
+		int result = security_audit_errno(security_hooks->capable.hooks[i](task, subject, cap));
+		if (result) return result;
+	}
+	return 0;
+}
+
 static inline int security_capable_audited(const struct task *task, unsigned cap, bool audit)
 {
 	int result = security_audit_errno(cap_capable(task, cap));
-	if (result) { if (audit) security_audit_capable(task,cap,result); return result; }
-	if (!security_hook_active(capable)) return 0;
-	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
-		result = security_audit_errno(security_hooks->capable.hooks[i](task, cap));
-		if (result) { if (audit) security_audit_capable(task,cap,result); return result; }
-	}
-	return 0;
+	if (!result) result = security_capability_hooks(task, NULL, cap);
+	if (result && audit) security_audit_capable(task, cap, result);
+	return result;
 }
 
 static inline int security_capable(const struct task *task, unsigned cap)
@@ -146,6 +153,14 @@ static inline int security_capable(const struct task *task, unsigned cap)
 static inline int security_capable_noaudit(const struct task *task, unsigned cap)
 {
 	return security_capable_audited(task, cap, false);
+}
+
+/* A deferred caller has a captured identity and no live task to audit. */
+static inline int security_cred_capable(const struct security_identity *subject,
+	uint64_t effective, unsigned cap)
+{
+	int result = cap_mask_capable(effective, cap);
+	return result ? result : security_capability_hooks(NULL, subject, cap);
 }
 
 extern void security_init(void);

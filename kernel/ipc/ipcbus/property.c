@@ -258,7 +258,7 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	spinlock_lock(&e->lock);
 	if (e->prop && e->prop->orphaned && conn &&
 		(prop->scoped || (cred.uid != e->prop->perm.uid &&
-		!(cred.caps&(1ULL<<NS_CAP_SYS_ADMIN)) &&
+		!perm_capable(&cred,NS_CAP_SYS_ADMIN) &&
 		!ipcbus_policy_has_grant(path, &cred)))) {
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);

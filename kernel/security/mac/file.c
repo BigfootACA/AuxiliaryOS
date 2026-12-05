@@ -138,6 +138,7 @@ int mac_inode_permission(struct file *file,const struct perm_cred *cred,unsigned
 	return error;
 }
 
+int mac_inode_readlink(struct file *file) { return file_check(file,"read"); }
 int mac_inode_getattr(struct file *file) { return file_check(file,"getattr"); }
 int mac_inode_setattr(struct file *file,unsigned fields) { (void)fields;return file_check(file,"setattr"); }
 int mac_file_ioctl(struct file *file,uint64_t command,uint64_t arg) { (void)command;(void)arg;return file_check(file,"ioctl"); }

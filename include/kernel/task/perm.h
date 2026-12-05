@@ -46,9 +46,9 @@ typedef struct perm_cred{
 	struct security_identity security;
 	uint32_t uid;
 	uint32_t gid;
+	uint64_t caps;
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
-	uint64_t caps;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
 	const struct mm_struct*mm;
@@ -65,9 +65,7 @@ extern void perm_cred_task(perm_cred*cred,const task*t);
 extern bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
 
-header_func bool perm_capable(const perm_cred*cred,unsigned cap){
-	return (cred->caps&(1ULL<<cap))!=0;
-}
+extern bool perm_capable(const perm_cred*cred,unsigned cap);
 
 /*
  * Whether cred may do want (PERM_READ, PERM_WRITE, PERM_EXEC, PERM_RUN) to

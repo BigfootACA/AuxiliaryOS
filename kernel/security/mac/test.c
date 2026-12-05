@@ -281,6 +281,45 @@ static __attribute__((noinline)) int secure_exec_test(unsigned mode)
 	return error?:restored;
 }
 
+static int capability_fixture(ipcbus_kcall *call,void *argument)
+{
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return EACCES;
+	(*(unsigned *)argument)++;
+	return 0;
+}
+
+static bool snapshot_capability_test(struct mac_cred *cred,uint32_t denied)
+{
+	unsigned actions=0;
+	ipcbus_kmethod *method=NULL;
+	int error=ipcbus_kmethod_create("/kernel/mac-test","Capability",capability_fixture,&actions,&method);
+	if(!expect(!error,"create capability fixture"))return false;
+
+	uint32_t saved=cred->sid;
+	perm_cred sender;
+	cred->sid=denied;
+	perm_cred_current(&sender);
+	cred->sid=saved;
+	sender.caps=(1ULL<<NS_CAP_SYS_ADMIN)|(1ULL<<NS_CAP_DAC_READ_SEARCH)|
+		(1ULL<<NS_CAP_DAC_OVERRIDE)|(1ULL<<NS_CAP_FOWNER)|(1ULL<<NS_CAP_CHOWN);
+	sender.uid=sender.gid=1;
+	ipcbus_kcall call={.cred=&sender};
+	int32_t status=0;
+	error=ipcbus_kmethod_invoke(method,&call,&status);
+	bool valid=expect(!error&&status==EACCES&&!actions,"MAC denies the kcall with sys_admin set");
+	valid&=expect(perm_check(&sender,2,2,0,NULL,PERM_READ)==EACCES,
+		"MAC denies DAC overrides in the captured credential");
+	valid&=expect(!perm_is_owner(&sender,2)&&!perm_may_chgrp(&sender,2),
+		"MAC denies owner and group overrides in the captured credential");
+
+	call=(ipcbus_kcall){0};
+	actions=0;
+	error=ipcbus_kmethod_invoke(method,&call,&status);
+	valid&=expect(!error&&!status&&actions==1,"kernel caller retains kcall privilege");
+	ipcbus_kmethod_destroy(method);
+	return valid;
+}
+
 static bool storaged_domain_test(void)
 {
 	uint32_t storaged,executable,init,block,uevent,bus,transitioned=0;
@@ -310,6 +349,48 @@ static bool storaged_domain_test(void)
 	valid&=expect(!mac_check(storaged,MAC_SID_FILE,"filesystem","mount")&&
 		!mac_check(storaged,MAC_SID_FILE,"filesystem","unmount"),
 		"storaged can mount and unmount managed volumes");
+	return valid;
+}
+
+static bool symlink_read_test(struct mac_cred *cred)
+{
+	file *parent=NULL,*link=NULL,*opened=NULL;
+	const char name[]="mac-link";
+	const char target[]="mac-enforcing";
+	char buffer[sizeof(target)];
+	size_t used=0;
+	uint32_t denied=0;
+	int error=mac_context_to_sid("system_u:system_r:test_symlink_reader_t:s0",&denied);
+	if(!expect(!error,"resolve symlink test domain"))return false;
+	error=file_open(NULL,&parent,"/tmp",FILE_READ|FILE_DIR);
+	if(!error)error=file_symlink(parent,&link,name,target);
+	bool valid=expect(!error,"create symlink fixture");
+	if(error)goto out;
+
+	error=file_readlink(link,buffer,sizeof(buffer),&used);
+	valid&=expect(!error&&used==sizeof(target)-1&&!memcmp(buffer,target,used),
+		"authorized caller reads the symlink target");
+	uint32_t saved=cred->sid;
+	cred->sid=denied;
+	error=file_open(parent,&opened,name,FILE_PATH|FILE_NOFOLLOW);
+	valid&=expect(!error&&opened&&opened->type==FILE_SYMLINK,"MAC allows opening the link itself");
+	if(!error){
+		error=file_readlink(opened,buffer,sizeof(buffer),&used);
+		valid&=expect(error==EACCES&&!used,"MAC denies reading the symlink target");
+		file_unref(opened);
+	}
+	opened=NULL;
+	error=file_open(parent,&opened,target,FILE_READ);
+	valid&=expect(!error,"MAC allows opening the destination directly");
+	if(opened)file_unref(opened);
+	opened=NULL;
+	error=file_open(parent,&opened,name,FILE_READ);
+	valid&=expect(error==EACCES,"MAC denies following the symlink");
+	if(opened)file_unref(opened);
+	cred->sid=saved;
+out:
+	if(link){file_remove(link);file_unref(link);}
+	if(parent)file_unref(parent);
 	return valid;
 }
 
@@ -399,6 +480,8 @@ static int mac_enforcement_test(void)
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
 	valid&=expect(mac_denial_count()==denials+21,"only expected denials occurred");
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
+	valid&=snapshot_capability_test(cred,denied);
+	valid&=symlink_read_test(cred);
 out:
 	if(entry){security_ipcbus_entry_free(entry);security_blob_free(entry->lsm_security);free(entry);}
 	security_socket_free(&socket);security_blob_free(socket.security);

@@ -15,6 +15,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 
 #define ACL_PERMS (ACL_READ|ACL_WRITE|ACL_EXECUTE)
 
@@ -49,6 +50,10 @@ bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
 	if(cred->gid==gid)return true;
 	for(uint32_t i=0;i<cred->ngroups;i++)if(cred->groups[i]==gid)return true;
 	return false;
+}
+
+bool perm_capable(const perm_cred*cred,unsigned cap){
+	return !security_cred_capable(&cred->security,cred->caps,cap);
 }
 
 // what a list entry grants of want, under mask
@@ -98,12 +103,12 @@ int perm_check(const perm_cred *cred, uint32_t uid, uint32_t gid, uint32_t mode,
 
 	if (!result)
 		return 0;
-	if ((cred->caps & (1ULL << NS_CAP_DAC_READ_SEARCH)) &&
-	    !(want & PERM_WRITE) &&
-	    (!(want & PERM_EXEC) || (want & PERM_DIRECTORY)))
+	if (!(want & PERM_WRITE) &&
+	    (!(want & PERM_EXEC) || (want & PERM_DIRECTORY)) &&
+	    perm_capable(cred, NS_CAP_DAC_READ_SEARCH))
 		return 0;
-	if ((cred->caps & (1ULL << NS_CAP_DAC_OVERRIDE)) &&
-	    (!(want & PERM_EXEC) || (want & PERM_DIRECTORY) || (mode & 0111)))
+	if ((!(want & PERM_EXEC) || (want & PERM_DIRECTORY) || (mode & 0111)) &&
+	    perm_capable(cred, NS_CAP_DAC_OVERRIDE))
 		return 0;
 	return result;
 }

@@ -407,6 +407,10 @@ VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS bootctrl auxslot"
 VALID_GROUPS="$VALID_GROUPS telegram-bot"
 VALID_GROUPS="$VALID_GROUPS sensor grant"
+VALID_GROUPS="$VALID_GROUPS mac"
+VALID_GROUPS="$VALID_GROUPS device-acl"
+VALID_GROUPS="$VALID_GROUPS device-policy"
+VALID_GROUPS="$VALID_GROUPS devtmpfs-snapshot"
 
 case_dependencies(){
 	local group
