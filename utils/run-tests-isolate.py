@@ -116,6 +116,16 @@ def hold_slot(parent):
                  process_start_time(parent) != parent_start)):
             break
         time.sleep(0.05)
+    # The runner may have been SIGKILLed before its helper supervisors could
+    # forward teardown.  Ask every still-live descendant to leave so the
+    # keeper cannot retain the slot indefinitely.
+    for pid, start in tracked.items():
+        if process_start_time(pid) != start:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     while tracked:
         tracked = {
             pid: start for pid, start in tracked.items()

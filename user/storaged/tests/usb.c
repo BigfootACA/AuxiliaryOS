@@ -78,6 +78,23 @@ static bool find_mount(const char*target,struct toolbox_mount_info*out){
 	return found;
 }
 
+static bool other_uid_cannot_read(const char*path){
+	int status;
+	pid_t child;
+	child=fork();
+	if(child<0)return false;
+	if(!child){
+		int fd;
+		if(setgroups(0,NULL)||setresgid(1235,1235,1235)||
+			setresuid(1235,1235,1235))_exit(2);
+		fd=open(path,O_RDONLY|O_CLOEXEC);
+		if(fd>=0){close(fd);_exit(0);}
+		_exit(errno==EACCES?1:2);
+	}
+	if(waitpid(child,&status,0)<0)return false;
+	return WIFEXITED(status)&&WEXITSTATUS(status)==1;
+}
+
 /* The mount of a device, wherever the service put it. */
 static bool find_mount_of(const char*device,struct toolbox_mount_info*out){
 	struct toolbox_mount_info*entries=NULL;
@@ -231,6 +248,10 @@ static void test_mount(const storaged_volume*volume){
 		check(false,"the owner of the media is named");
 		return;
 	}
+	if(storaged_mode_options(data,sizeof(data))<0){
+		check(false,"the media masks are narrowed by policy");
+		return;
+	}
 	if(storaged_default_ops.mount(
 		volume->device,USB_TEST_MOUNT_POINT,"vfat",flags,data
 	)<0){
@@ -274,6 +295,8 @@ static void test_mount(const storaged_volume*volume){
 		check(status.st_uid==(uid_t)USB_TEST_OWNER,
 			"the file on the mounted media belongs to the one it was mounted for");
 	}else check(false,"the file on the mounted media is there to be looked at");
+	check(other_uid_cannot_read(USB_TEST_FILE),
+		"a different local account cannot read the mounted media");
 }
 
 /* The media is unmounted again, and it is gone from the mount table. */
@@ -459,7 +482,7 @@ static void test_service_mount(int bus,const storaged_volume*volume){
 	}
 	/* What is on the media is not everybody's to write. */
 	if(stat(target,&info)==0)
-		check((info.st_mode&07777)==0755,
+		check((info.st_mode&07777)==0700,
 			"the directory on the media is not everybody's to write");
 	else check(false,"the directory on the media is there to be looked at");
 	snprintf(path,sizeof(path),"%s/service-file",target);
@@ -472,7 +495,7 @@ static void test_service_mount(int bus,const storaged_volume*volume){
 		close(fd);
 	}
 	if(stat(path,&info)==0){
-		check((info.st_mode&07777)==0644,
+		check((info.st_mode&07777)==0600,
 			"the file on the media is not everybody's to write");
 		check(info.st_gid==getgid(),
 			"the file on the media belongs to the group the mount named");

@@ -395,6 +395,27 @@ out:
 	return valid;
 }
 
+static bool rename_policy_test(struct mac_cred *cred, file *source)
+{
+	file *parent=NULL;
+	uint32_t denied=0;
+	int error=mac_context_to_sid("system_u:system_r:test_rename_source_t:s0",&denied);
+	bool valid=expect(!error,"resolve rename test domain");
+	if(error)return false;
+	error=file_open(NULL,&parent,"/tmp",FILE_READ|FILE_WRITE|FILE_DIR);
+	valid&=expect(!error,"open rename test parent");
+	if(error)return false;
+	uint32_t saved=cred->sid;
+	cred->sid=denied;
+	valid&=expect(security_inode_rename(source,parent,"mac-replaced")==EACCES,
+		"MAC denies a protected rename source");
+	valid&=expect(security_inode_unlink(parent,source)==EACCES,
+		"MAC denies replacing a protected rename target");
+	cred->sid=saved;
+	file_unref(parent);
+	return valid;
+}
+
 static int mac_enforcement_test(void)
 {
 	if(!requested)return EOPNOTSUPP;
@@ -483,6 +504,7 @@ static int mac_enforcement_test(void)
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
 	valid&=snapshot_capability_test(cred,denied);
 	valid&=symlink_read_test(cred);
+	valid&=rename_policy_test(cred,opened);
 out:
 	if(entry){security_ipcbus_entry_free(entry);security_blob_free(entry->lsm_security);free(entry);}
 	security_socket_free(&socket);security_blob_free(socket.security);

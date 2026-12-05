@@ -111,7 +111,7 @@ int storaged_mode_options(char*data,size_t size){
 	if(!data||!size){errno=EINVAL;return -1;}
 	used=strlen(data);
 	if(used>=size){errno=ENAMETOOLONG;return -1;}
-	return policy_append(data,size,&used,"fmask=0022,dmask=0022");
+	return policy_append(data,size,&used,"fmask=0077,dmask=0077");
 }
 
 int storaged_parse_options(

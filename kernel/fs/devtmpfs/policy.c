@@ -30,15 +30,16 @@ static const devfs_policy_rule default_rules[]={
 	{"/dev/random",0666,0,0,"misc","random_device_t",true,false,false},
 	{"/dev/urandom",0666,0,0,"misc","random_device_t",true,false,false},
 	{"/dev/fuse",0666,0,0,"fuse","fuse_device_t",true,false,false},
-	{"/dev/input/event*",0,0,DEVICE_GID_INPUT,"input","input_device_t",false,false,true},
+	{"/dev/input/event*",0,0,0,"input","input_device_t",false,false,false},
 	{"/dev/hidraw*",0600,0,0,"hidraw","hidraw_device_t",true,false,false},
-	{"/dev/block/*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
-	{"/dev/vd*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
-	{"/dev/sd*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
-	{"/dev/mmcblk*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
-	{"/dev/nvme*",0660,0,DEVICE_GID_DISK,"block","block_device_t",true,false,true},
+	{"/dev/block/*",0,0,0,"block","block_device_t",false,false,false},
+	{"/dev/vd*",0,0,0,"block","block_device_t",false,false,false},
+	{"/dev/sd*",0,0,0,"block","block_device_t",false,false,false},
+	{"/dev/mmcblk*",0,0,0,"block","block_device_t",false,false,false},
+	{"/dev/nvme*",0,0,0,"block","block_device_t",false,false,false},
 	{"/dev/dri/card*",0660,0,0,"gpu","gpu_device_t",true,false,false},
-	{"/dev/fastrpc-*",0660,0,DEVICE_GID_FASTRPC,"fastrpc","fastrpc_device_t",true,false,true},
+	{"/dev/fastrpc-*-secure",0600,0,0,"fastrpc","fastrpc_device_t",true,true,true},
+	{"/dev/fastrpc-*",0,0,0,"fastrpc","fastrpc_device_t",false,false,false},
 	{"/dev/tpm*",0660,0,0,"tpm","tpm_device_t",true,false,false},
 	{"/dev/kvm",0660,0,0,"kvm","kvm_device_t",true,false,false},
 	{"/dev/rc*",0660,0,0,"input","rc_device_t",true,false,false},
@@ -203,7 +204,8 @@ static int parse_rule(char*line,devfs_policy_rule*rule){
 
 int devfs_policy_load(const void*data,size_t len){
 	devfs_policy_rule*rules=NULL,*old=NULL;
-	bool old_dynamic=false;
+	size_t old_count=0;
+	uint64_t old_generation=0;
 	char*buffer=NULL,*line=NULL,*at=NULL;
 	size_t count=0;
 	int r=0;
@@ -243,16 +245,26 @@ int devfs_policy_load(const void*data,size_t len){
 	devfs_policy_lock();
 	spinlock_lock(&rules_lock);
 	old=dynamic_rules;
-	old_dynamic=old!=NULL;
+	old_count=dynamic_count;
+	old_generation=policy_generation;
 	dynamic_rules=rules;
 	dynamic_count=count;
 	policy_generation++;
-	rules=NULL;
 	spinlock_unlock(&rules_lock);
 	r=devtmpfs_policy_reapply();
-	if(r)log_warn("reapplying %zu device policy rules failed: %s",count,strerror(r));
+	if(r){
+		log_warn("reapplying %zu device policy rules failed: %s",count,strerror(r));
+		spinlock_lock(&rules_lock);
+		dynamic_rules=old;
+		dynamic_count=old_count;
+		policy_generation=old_generation;
+		spinlock_unlock(&rules_lock);
+		(void)devtmpfs_policy_reapply();
+	}else{
+		rules=NULL;
+		if(old)free(old);
+	}
 	devfs_policy_unlock();
-	if(old_dynamic)free(old);
 done:
 	if(rules)free(rules);
 	if(buffer)free(buffer);

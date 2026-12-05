@@ -20,6 +20,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 #include"../../media/core-internal.h"
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 extern void media_test_set_limits(unsigned sessions,uint64_t buffers,
 	uint64_t params);
@@ -406,6 +407,17 @@ static bool check_session_owner(ipcbus_kconn*intruder,
 	ipcbus_writer_fini(&writer);
 	return check(denied&&(r||status),
 		"another bus cannot control a kernel-owned media session");
+}
+
+static bool check_media_method_restriction(media_session*session){
+	ipcbus_perm copy;
+	perm_cred unpriv={.uid=2001,.gid=2001};
+	bool allowed;
+	if(!session||!session->configure_m)return false;
+	ipcbus_perm_copy(session->configure_m->entry,&session->configure_m->perm,&copy);
+	allowed=ipcbus_perm_allows(session->configure_m->entry,&copy,&unpriv,PERM_EXEC);
+	ipcbus_perm_fini(&copy);
+	return check(!allowed,"an unprivileged caller cannot invoke media session methods");
 }
 
 static bool reap_nop(media_session*session,unsigned count,
@@ -903,6 +915,7 @@ static int selftest_run(void){
 	session=test_dev->sessions;
 	check(view.at&&ipcbus_view_type(view)==IPCBUS_TYPE_MAP&&session&&
 		session->ring==ring,"CreateSession answer matches the session ring");
+	check_media_method_restriction(session);
 	check_session_owner(intruder,session);
 	mm=mm_new();
 	if(!check(mm!=NULL,"create an address space for the ring"))goto out;

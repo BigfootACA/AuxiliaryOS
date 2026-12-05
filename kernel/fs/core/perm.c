@@ -442,7 +442,7 @@ int file_may_delete(file*dir,file*fo){
 	// in a sticky folder, only the name's owner or the folder's may take it away
 	if((d.mode&S_ISVTX)&&!(r=file_get_perm(fo,&f))){
 		if(cred.uid!=f.uid&&cred.uid!=d.uid&&
-		   !(cred.caps&(1ULL<<NS_CAP_FOWNER)))r=EPERM;
+			   !perm_capable(&cred,NS_CAP_FOWNER))r=EPERM;
 		file_perm_fini(&f);
 	}
 	file_perm_fini(&d);

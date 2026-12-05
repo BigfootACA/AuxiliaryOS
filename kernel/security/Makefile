@@ -22,11 +22,32 @@ target-kernel-security += $(O)/kernel/security/mac/socket.c.o
 target-kernel-security += $(O)/kernel/security/mac/system.c.o
 target-kernel-security += $(O)/kernel/security/mac/object.c.o
 mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
-	$(sort $(wildcard $(TOPDIR)/data/security/policy/*.te))
-$(O)/security/policy.bin $(O)/include/generated/mac-classes.h &: $(mac-policy-sources) $(O)/utils/secpolc
+	$(TOPDIR)/data/security/policy/10-base.te
+ifeq ($(TEST_FIXTURES),1)
+mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te
+endif
+ifneq ($(strip $(MAC_POLICY_TEST_KEY)),)
+mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te
+endif
+mac-policy-options-stamp := $(O)/.mac-policy-options
+$(mac-policy-options-stamp): .FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
+		'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' > $@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+$(O)/security/policy.bin $(O)/include/generated/mac-classes.h &: $(mac-policy-sources) $(O)/utils/secpolc $(mac-policy-options-stamp)
 	@mkdir -p $(O)/security $(O)/include/generated
 	$(O)/utils/secpolc -o $(O)/security/policy.bin \
 		--header $(O)/include/generated/mac-classes.h $(mac-policy-sources)
+
+production-mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
+	$(TOPDIR)/data/security/policy/10-base.te
+$(O)/security/production-policy.bin: $(production-mac-policy-sources) $(O)/utils/secpolc
+	@mkdir -p $(@D)
+	$(O)/utils/secpolc -o $@ $(production-mac-policy-sources)
+mac-policy-production-selftest: $(O)/security/production-policy.bin
+	@python3 -B $(TOPDIR)/utils/test-mac-policy.py $<
+.PHONY: mac-policy-production-selftest
 $(O)/kernel/security/mac/state.c.o: $(O)/include/generated/mac-classes.h
 ifeq ($(CONFIG_FULL_SELFTEST),y)
 ifeq ($(TEST_FIXTURES),1)

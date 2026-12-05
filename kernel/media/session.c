@@ -1143,20 +1143,20 @@ static int session_objects_create(media_session*session){
 		&session->state_prop);
 	if(!r)r=ipcbus_kchannel_create_mode(session->path,"Events",0444,
 		&session->events);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"Configure",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"Configure",0,0,0700,
 		session->owner_bus,configure_call,session,&session->configure_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"RegisterBuffers",
-		0,0666,session->owner_bus,register_call,session,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"RegisterBuffers",
+		0,0,0700,session->owner_bus,register_call,session,
 		&session->register_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"UnregisterBuffers",
-		0,0666,session->owner_bus,unregister_call,session,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"UnregisterBuffers",
+		0,0,0700,session->owner_bus,unregister_call,session,
 		&session->unregister_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"Flush",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"Flush",0,0,0700,
 		session->owner_bus,flush_call,session,&session->flush_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"Close",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"Close",0,0,0700,
 		session->owner_bus,close_call,session,&session->close_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"ExportFence",0,
-		0666,session->owner_bus,export_fence_call,session,
+	if(!r)r=ipcbus_kmethod_create_group_bus(session->path,"ExportFence",0,0,
+		0700,session->owner_bus,export_fence_call,session,
 		&session->export_m);
 	if(r)session_objects_destroy(session);
 	return r;

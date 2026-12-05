@@ -248,7 +248,8 @@ compiler-policy: $(toolchain-stamp)
 		'$(shell sha256sum $(TOPDIR)/scripts/Makefile.warn | cut -d" " -f1)'
 
 all: $(O)/kernel.kern.gz $(O)/kernel.kern $(O)/initramfs.cpio \
-	$(O)/test-initramfs.cpio $(O)/compile_commands.json
+	$(O)/test-initramfs.cpio $(O)/compile_commands.json \
+	mac-policy-production-selftest
 
 .PHONY: test-libgpt
 test-libgpt:

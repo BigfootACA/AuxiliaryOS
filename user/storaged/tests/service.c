@@ -81,10 +81,10 @@ static bool mount_data_exact(const char*data,uid_t uid,gid_t gid){
 			if(have_gid||strcmp(option+4,group))return false;
 			have_gid=true;
 		}else if(!strncmp(option,"fmask=",6U)){
-			if(have_fmask||strcmp(option+6,"0022"))return false;
+			if(have_fmask||strcmp(option+6,"0077"))return false;
 			have_fmask=true;
 		}else if(!strncmp(option,"dmask=",6U)){
-			if(have_dmask||strcmp(option+6,"0022"))return false;
+			if(have_dmask||strcmp(option+6,"0077"))return false;
 			have_dmask=true;
 		}else return false;
 		if(!comma)break;

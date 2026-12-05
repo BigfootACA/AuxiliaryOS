@@ -532,16 +532,16 @@ static int mtaudio_open(ipcbus_kcall*call,void*priv){
 	r=ipcbus_kproperty_create_lazy_bus(stream->path,"State",
 		IPCBUS_PROP_READONLY,0444,owner_bus,NULL,mtaudio_state_read,stream,
 		&stream->state_prop);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"Start",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(stream->path,"Start",0,0,0700,
 		owner_bus,mtaudio_start,stream,&stream->start_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"Stop",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(stream->path,"Stop",0,0,0700,
 		owner_bus,mtaudio_stop,stream,&stream->stop_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"Prepare",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(stream->path,"Prepare",0,0,0700,
 		owner_bus,mtaudio_prepare,stream,&stream->prepare_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"Drain",0,0666,
+	if(!r)r=ipcbus_kmethod_create_group_bus(stream->path,"Drain",0,0,0700,
 		owner_bus,mtaudio_drain,stream,&stream->drain_m);
-	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"CloseStream",0,
-		0666,owner_bus,mtaudio_close_stream,stream,&stream->close_m);
+	if(!r)r=ipcbus_kmethod_create_group_bus(stream->path,"CloseStream",0,0,
+		0700,owner_bus,mtaudio_close_stream,stream,&stream->close_m);
 	if(r)goto fail;
 	mutex_lock_uninterruptible(&stream->card->lock);
 	stream->next=stream->card->streams;
@@ -654,11 +654,11 @@ static int mtaudio_audio_init(void){
 	if(!r)step=4,r=ipcbus_kproperty_create_lazy("/kernel/audio/mtaudio0/capture0",
 		"Capabilities",IPCBUS_PROP_READONLY,0444,NULL,mtaudio_caps_read,
 		&capture_endpoint,&capture_endpoint.capabilities);
-	if(!r)step=5,r=ipcbus_kmethod_create_mode("/kernel/audio/mtaudio0/playback0",
-		"OpenStream",0,0666,mtaudio_open,&playback_endpoint,
+	if(!r)step=5,r=ipcbus_kmethod_create_group("/kernel/audio/mtaudio0/playback0",
+		"OpenStream",0,0,0700,mtaudio_open,&playback_endpoint,
 		&playback_endpoint.open_m);
-	if(!r)step=6,r=ipcbus_kmethod_create_mode("/kernel/audio/mtaudio0/capture0",
-		"OpenStream",0,0666,mtaudio_open,&capture_endpoint,
+	if(!r)step=6,r=ipcbus_kmethod_create_group("/kernel/audio/mtaudio0/capture0",
+		"OpenStream",0,0,0700,mtaudio_open,&capture_endpoint,
 		&capture_endpoint.open_m);
 	ipcbus_writer_init(&value,NULL,0);
 	ipcbus_write_int(&value,0);

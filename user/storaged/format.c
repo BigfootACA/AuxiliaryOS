@@ -17,6 +17,7 @@
 #define FAT_MAX_SECTORS_PER_CLUSTER 128
 #define FAT_CLUSTERS_16_MIN 4085U
 #define FAT_CLUSTERS_32_MIN 65525U
+#define FAT_CLUSTERS_32_MAX 0x0fffffeFU
 #define FAT_ZERO_CHUNK 512U
 #define FAT_COUNT 2U
 
@@ -47,8 +48,30 @@ static void fat_put_le32(uint8_t*at,uint32_t value){
 	at[3]=(uint8_t)(value>>24);
 }
 
-static uint32_t fat_div_round_up(uint32_t value,uint32_t divisor){
-	return (value+divisor-1U)/divisor;
+static uint32_t fat_div_round_up(uint64_t value,uint32_t divisor){
+	return (uint32_t)((value+divisor-1U)/divisor);
+}
+
+/* Choose a table size that matches the clusters left after reserving it. */
+static uint32_t fat_layout_clusters(uint32_t total,uint32_t reserved,
+	uint32_t root_sectors,uint32_t spc,uint32_t entry_size,uint32_t*spf){
+	uint64_t fixed=(uint64_t)reserved+root_sectors;
+	uint32_t low=1,high;
+	if(fixed>=total)return 0;
+	high=(uint32_t)(((uint64_t)total-fixed)/FAT_COUNT);
+	if(!high)return 0;
+	while(low<high){
+		uint32_t mid=low+(high-low)/2U;
+		uint32_t clusters=(uint32_t)(((uint64_t)total-fixed-
+			(uint64_t)FAT_COUNT*mid)/spc);
+		uint32_t need=fat_div_round_up(((uint64_t)clusters+2U)*entry_size,
+					       FAT_SECTOR_SIZE);
+		if(mid>=need)high=mid;
+		else low=mid+1U;
+	}
+	*spf=low;
+	return (uint32_t)(((uint64_t)total-fixed-
+		(uint64_t)FAT_COUNT*low)/spc);
 }
 
 /*
@@ -58,17 +81,15 @@ static uint32_t fat_div_round_up(uint32_t value,uint32_t divisor){
  */
 /* The smallest cluster size that gives the volume the kind it should have. */
 static int fat_choose_layout(fat_layout*layout,uint64_t bytes){
-	uint32_t total=(uint32_t)(bytes/FAT_SECTOR_SIZE);
-	if(!total){errno=EINVAL;return -1;}
+	uint64_t total64=bytes/FAT_SECTOR_SIZE;
+	uint32_t total;
+	if(!total64){errno=EINVAL;return -1;}
+	if(total64>UINT32_MAX){errno=EFBIG;return -1;}
+	total=(uint32_t)total64;
 	for(uint32_t spc=1;spc<=FAT_MAX_SECTORS_PER_CLUSTER;spc*=2){
 		uint32_t reserved=32,clusters,spf;
-		uint64_t metadata;
-		if((uint64_t)reserved+FAT_COUNT*spc>=total)continue;
-		clusters=(total-(reserved+FAT_COUNT*spc))/spc;
-		if(clusters<FAT_CLUSTERS_32_MIN)continue;
-		spf=fat_div_round_up((clusters+2U)*4U,FAT_SECTOR_SIZE);
-		metadata=(uint64_t)reserved+(uint64_t)FAT_COUNT*spf;
-		if(metadata>=total){errno=ENOSPC;return -1;}
+		clusters=fat_layout_clusters(total,reserved,0,spc,4,&spf);
+		if(clusters<FAT_CLUSTERS_32_MIN||clusters>FAT_CLUSTERS_32_MAX)continue;
 		layout->total_sectors=total;
 		layout->reserved=(uint16_t)reserved;
 		layout->fats=FAT_COUNT;
@@ -86,11 +107,8 @@ static int fat_choose_layout(fat_layout*layout,uint64_t bytes){
 	/* Too small for FAT32: FAT16 with a fixed root directory. */
 	for(uint32_t spc=1;spc<=FAT_MAX_SECTORS_PER_CLUSTER;spc*=2){
 		uint32_t reserved=1,root_sectors=32,clusters,spf;
-		if((uint64_t)reserved+FAT_COUNT*spc+root_sectors>=total)continue;
-		clusters=(total-(reserved+FAT_COUNT*spc+root_sectors))/spc;
+		clusters=fat_layout_clusters(total,reserved,root_sectors,spc,2,&spf);
 		if(clusters<FAT_CLUSTERS_16_MIN||clusters>=FAT_CLUSTERS_32_MIN)continue;
-		spf=fat_div_round_up((clusters+2U)*2U,FAT_SECTOR_SIZE);
-		if((uint64_t)reserved+(uint64_t)FAT_COUNT*spf+root_sectors>=total)continue;
 		layout->total_sectors=total;
 		layout->reserved=(uint16_t)reserved;
 		layout->fats=FAT_COUNT;

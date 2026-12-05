@@ -326,10 +326,12 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 		if((flags&FILE_RENAME_TARGET_DIR)&&target->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
 		if(fo->ino==target->ino&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
 	}
+	if((r=security_inode_rename(fo,folder,name)))goto done;
 	cross=fo->parent->ino!=folder->ino;
 	if((r=file_may_delete(fo->parent,fo)))goto done;
 	if(target){
 		if((r=file_may_delete(folder,target)))goto done;
+		if((r=security_inode_unlink(folder,target)))goto done;
 		if(exchange&&cross&&target->type==FILE_FOLDER&&(r=file_permission(target,PERM_WRITE)))goto done;
 	}else if((r=file_permission(folder,PERM_EXEC|PERM_WRITE)))goto done;
 	if(cross&&fo->type==FILE_FOLDER&&(r=file_permission(fo,PERM_WRITE)))goto done;
