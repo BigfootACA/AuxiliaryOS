@@ -285,8 +285,9 @@ class Desktop(GuestWaitMixin):
                 return
             time.sleep(0.05)
 
-    def desktop(self):
-        self.command("busctl --timeout 300000 wait /desktop/session Continue")
+    def desktop(self, wait_for_continue=True):
+        if wait_for_continue:
+            self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
         for _ in Wait('configuration desktop shown').poll(self.wait_diagnostics):
             result = self.command("busctl --json get /desktop/session DesktopShown")

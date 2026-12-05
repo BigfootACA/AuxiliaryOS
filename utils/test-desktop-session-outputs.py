@@ -126,9 +126,30 @@ def main():
                        initrd="test-initramfs.cpio",
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         if args.multi_output:
-            # Exercise client revoke before desktop-session subscribes to outputs.
-            guest.command("esysctl stop desktop-session")
-            guest.command("while pidof desktop-session >/dev/null; do sleep 1; done")
+            # Exercise client revoke while desktop-session is stopped.
+            guest.command("busctl --timeout 10000 wait /desktop/session Continue")
+            guest.desktop(wait_for_continue=False)
+            initial_outputs = output_snapshot(guest)
+            assert len(initial_outputs) >= 2, initial_outputs
+            for item in initial_outputs:
+                guest.command(
+                    f"busctl --timeout 10000 wait /desktop/wm/{item['index']} Screenshot")
+            guest.command("esysctl status desktop-session; pidof desktop-session || true")
+            stopped = guest.command(
+                "esysctl stop desktop-session >/run/session-stop.log 2>&1 & stop_pid=$!; "
+                "done=0; for i in $(seq 1 100); do "
+                "if ! pidof desktop-session >/dev/null; then "
+                "done=1; printf 'SESSION_STOPPED_%s\\n' READY; break; fi; "
+                "sleep 0.1; done; "
+                "if [ \"$done\" -eq 1 ]; then wait \"$stop_pid\"; "
+                "else printf 'SESSION_STOP_%s\\n' TIMEOUT; "
+                "for p in $(cat /sys/fs/cgroup/esysmgr/desktop-session/cgroup.procs); do "
+                "echo PID=$p; cat /proc/$p/comm /proc/$p/status /proc/$p/syscall 2>&1; "
+                "ps -o pid,ppid,pgid,stat,comm -p $p 2>&1; done; fi; "
+                "cat /run/session-stop.log; esysctl status desktop-session; "
+                "logctl -j -u desktop-session")
+            if "SESSION_STOPPED_READY" not in stopped:
+                raise RuntimeError(f"desktop-session did not stop cleanly: {stopped!r}")
             before_hotplug = output_snapshot(guest)
             guest.call("/test/window-output", "Add")
             added = output_snapshot(guest)
@@ -146,6 +167,17 @@ def main():
             guest.call("/test/window-output", "Remove")
             assert readded[-1]["connectorKey"] == "hotplug:test", readded
             guest.command("esysctl start desktop-session")
+            ready = guest.command(
+                "busctl --timeout 10000 wait /desktop/session Continue; "
+                "echo __CONTINUE_READY__:$?")
+            if "__CONTINUE_READY__:0" not in ready:
+                diagnostics = guest.command(
+                    "esysctl status desktop-session; pidof desktop-session || true; "
+                    "busctl --json list /desktop/session; logctl -j -u desktop-session; "
+                    "busctl --json --timeout 30000 call /kernel/window Outputs")
+                raise RuntimeError(
+                    "desktop-session did not publish Continue after output restart; "
+                    f"wait={ready!r}; state={diagnostics!r}")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
         failures = []
