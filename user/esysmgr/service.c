@@ -127,6 +127,8 @@ typedef struct service{
 	bool has_no_new_privs;
 	uint64_t capabilities;
 	bool has_capabilities;
+	uint64_t bounding;
+	bool has_bounding;
 	struct{
 		int resource;
 		struct rlimit limit;
@@ -354,11 +356,10 @@ static const struct{
 	{"checkpoint_restore",40},
 };
 
-static int parse_capabilities(unit*u,service*s,const cfg*c,char*error,
+static int parse_capabilities(unit*u,uint64_t*mask,const cfg*c,char*error,
 	size_t len){
 	char**names;
 	if(!(names=cfg_strings(c)))FAIL("%s: capabilities is a list of names",u->name);
-	s->has_capabilities=true;
 	for(size_t i=0;names[i];i++){
 		const char*name=names[i];
 		size_t j;
@@ -370,7 +371,7 @@ static int parse_capabilities(unit*u,service*s,const cfg*c,char*error,
 			strv_free(names);
 			FAIL("%s: there is no capability %s",u->name,unknown);
 		}
-		s->capabilities|=1ULL<<capability_names[j].number;
+		*mask|=1ULL<<capability_names[j].number;
 	}
 	strv_free(names);
 	return 0;
@@ -514,7 +515,11 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			else
 				FAIL("%s: unknown test-fail step", u->name);
 		} else if (!strcmp(key, "capabilities")) {
-			if((r=parse_capabilities(u,s,v,error,len)))return r;
+			if((r=parse_capabilities(u,&s->capabilities,v,error,len)))return r;
+			s->has_capabilities=true;
+		} else if (!strcmp(key, "capability-bounding-set")) {
+			if((r=parse_capabilities(u,&s->bounding,v,error,len)))return r;
+			s->has_bounding=true;
 		} else if (!strcmp(key, "limits")) {
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "bus-activate")) {
@@ -598,6 +603,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		if(s->has_capabilities&&s->capabilities&&root)
 			FAIL("%s: capabilities need a non-root user",u->name);
 	}
+	if(s->has_bounding&&(s->capabilities&~s->bounding))
+		FAIL("%s: capabilities exceed the bounding set",u->name);
 	if(s->bus_own&&!s->role_service)FAIL("%s: bus-own requires a trusted service role",u->name);
 	if(s->bus_lease&&(!s->role_service||!s->bus_own))FAIL("%s: bus-lease requires a service-owned path",u->name);
 	if (s->lease_managed && (!s->bus_own || s->bus_lease || s->mode == MODE_ONCE))
@@ -885,10 +892,8 @@ static int apply_securebits(service *s)
  * set is lowered while the manager's child is still root, and a request
  * for anything already outside it fails before the program runs.
  */
-static int prepare_capabilities(service *s)
+static int prepare_capabilities(service *s, uint64_t capabilities)
 {
-	uint64_t capabilities = s->capabilities;
-
 	if (s->test_fail == FAIL_CAPABILITIES)
 		return -EPERM;
 	for (unsigned int cap = 0; cap < 64; cap++) {
@@ -935,6 +940,23 @@ static int apply_capabilities(uint64_t capabilities)
 			return -errno;
 	}
 	return 0;
+}
+
+static int limit_root_caps(uint64_t bound)
+{
+	struct __user_cap_header_struct header = {
+		.version = _LINUX_CAPABILITY_VERSION_3,
+	};
+	struct __user_cap_data_struct caps[2];
+	if (capget(&header, caps) < 0)
+		return errno;
+	for (unsigned i = 0; i < 2; i++) {
+		uint32_t mask = (uint32_t)(bound >> (32 * i));
+		caps[i].permitted &= mask;
+		caps[i].effective &= mask;
+		caps[i].inheritable &= mask;
+	}
+	return capset(&header, caps) < 0 ? errno : 0;
 }
 
 // in the child: become what the action says and run it; on failure the errno goes to err
@@ -1060,13 +1082,15 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 		e=errno;
 		goto fail;
 	}
-	if (nonroot) {
-		e = prepare_capabilities(s);
+	if (nonroot || s->has_bounding) {
+		e = prepare_capabilities(s, nonroot ? s->capabilities : s->bounding);
 		if (e) {
 			e = -e;
 			goto fail;
 		}
 	}
+	if (!nonroot && s->has_bounding && (e = limit_root_caps(s->bounding)))
+		goto fail;
 	if(user||a->group){
 		if (nonroot && s->capabilities &&
 		    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0) {
