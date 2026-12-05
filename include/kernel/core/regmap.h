@@ -40,6 +40,8 @@ struct regmap{
 	size_t mmio_size;
 	regmap_config config;
 	mutex lock;
+	spinlock fast_lock;
+	bool fast;
 	regmap*next;
 	bool registered;
 };

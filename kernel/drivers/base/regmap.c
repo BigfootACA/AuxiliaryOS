@@ -41,7 +41,24 @@ static regmap*regmap_alloc(device*dev,const regmap_config*config){
 	if(unlikely(!(map=zalloc(sizeof(*map)))))EPRET(ENOMEM);
 	map->dev=dev,map->config=*config;
 	mutex_init(&map->lock,"regmap");
+	spinlock_init(&map->fast_lock);
+	map->fast=config->fast_io;
 	return map;
+}
+
+/* MMIO and fast_io maps never sleep, so hardware-lock and IRQ paths may use them. */
+static uintn_t map_lock(regmap*map){
+	if(map->fast)return spinlock_lock_irqsave(&map->fast_lock);
+	mutex_lock(&map->lock);
+	return 0;
+}
+
+static void map_unlock(regmap*map,uintn_t flags){
+	if(map->fast){
+		spinlock_unlock_irqrestore(&map->fast_lock,flags);
+		return;
+	}
+	mutex_unlock(&map->lock);
 }
 
 static int regmap_register(regmap*map){
@@ -81,6 +98,7 @@ regmap*regmap_init_mmio(
 	if(unlikely(!base||!size))EPRET(EINVAL);
 	if(!(map=regmap_alloc(dev,config)))return NULL;
 	map->mmio=base,map->mmio_size=size;
+	map->fast=true;
 	if(!map->config.max_register&&size>=map->config.reg_stride)
 		map->config.max_register=(uint32_t)(size-map->config.reg_stride);
 	if((r=regmap_register(map))!=0){
@@ -145,20 +163,22 @@ static int write_locked(regmap*map,uint32_t reg,uint32_t value){
 }
 
 int regmap_read(regmap*map,uint32_t reg,uint32_t*value){
+	uintn_t flags;
 	int r;
 	if(unlikely(!map))return EINVAL;
-	mutex_lock(&map->lock);
+	flags=map_lock(map);
 	r=read_locked(map,reg,value);
-	mutex_unlock(&map->lock);
+	map_unlock(map,flags);
 	return r;
 }
 
 int regmap_write(regmap*map,uint32_t reg,uint32_t value){
+	uintn_t flags;
 	int r;
 	if(unlikely(!map))return EINVAL;
-	mutex_lock(&map->lock);
+	flags=map_lock(map);
 	r=write_locked(map,reg,value);
-	mutex_unlock(&map->lock);
+	map_unlock(map,flags);
 	return r;
 }
 
@@ -166,18 +186,19 @@ static int update_bits(regmap *map, uint32_t reg, uint32_t mask, uint32_t value,
 		       bool force)
 {
 	uint32_t old, new_value;
+	uintn_t flags;
 	int r;
 
 	if (!map)
 		return EINVAL;
-	mutex_lock(&map->lock);
+	flags = map_lock(map);
 	r = read_locked(map, reg, &old);
 	if (!r) {
 		new_value = (old & ~mask) | (value & mask);
 		if (force || new_value != old)
 			r = write_locked(map, reg, new_value);
 	}
-	mutex_unlock(&map->lock);
+	map_unlock(map, flags);
 	return r;
 }
 
@@ -202,33 +223,35 @@ int regmap_clear_bits(regmap*map,uint32_t reg,uint32_t bits){
 int regmap_bulk_read(regmap*map,uint32_t reg,void*values,size_t count){
 	uint8_t*out=values;
 	uint32_t value;
+	uintn_t flags;
 	size_t i,bytes;
 	int r=0;
 	if(unlikely(!map||(!values&&count)))return EINVAL;
 	bytes=map->config.val_bits/8;
-	mutex_lock(&map->lock);
+	flags=map_lock(map);
 	for(i=0;i<count;i++,reg+=map->config.reg_stride){
 		if((r=read_locked(map,reg,&value))!=0)break;
 		memcpy(out+i*bytes,&value,bytes);
 	}
-	mutex_unlock(&map->lock);
+	map_unlock(map,flags);
 	return r;
 }
 
 int regmap_bulk_write(regmap*map,uint32_t reg,const void*values,size_t count){
 	const uint8_t*in=values;
 	uint32_t value;
+	uintn_t flags;
 	size_t i,bytes;
 	int r=0;
 	if(unlikely(!map||(!values&&count)))return EINVAL;
 	bytes=map->config.val_bits/8;
-	mutex_lock(&map->lock);
+	flags=map_lock(map);
 	for(i=0;i<count;i++,reg+=map->config.reg_stride){
 		value=0;
 		memcpy(&value,in+i*bytes,bytes);
 		if((r=write_locked(map,reg,value))!=0)break;
 	}
-	mutex_unlock(&map->lock);
+	map_unlock(map,flags);
 	return r;
 }
 

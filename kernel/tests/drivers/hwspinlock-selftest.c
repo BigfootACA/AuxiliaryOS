@@ -15,6 +15,9 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/hwspinlock.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/kernel.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/regmap.h>
 
 #define TEST_BASE_ID 0x7f00
 
@@ -37,6 +40,65 @@ static const hwspinlock_ops mock_ops={
 	.trylock=mock_trylock,
 	.unlock=mock_unlock,
 };
+
+/* Like qcom-hwspinlock over a syscon: the lock word is reached through regmap. */
+static int regmap_trylock(hwspinlock*lock){
+	uint32_t owner=0;
+	if(regmap_write(lock->priv,0,1)||regmap_read(lock->priv,0,&owner))return 0;
+	return owner==1;
+}
+
+static void regmap_unlock(hwspinlock*lock){
+	(void)regmap_write(lock->priv,0,0);
+}
+
+static const hwspinlock_ops regmap_ops={
+	.trylock=regmap_trylock,
+	.unlock=regmap_unlock,
+};
+
+static int regmap_lock_selftest(void){
+	static const regmap_config config={.reg_bits=32,.val_bits=32,.reg_stride=4};
+	uint32_t word[1]={0};
+	device dev={0};
+	hwspinlock_device*bank=zalloc(sizeof(*bank)+sizeof(hwspinlock));
+	regmap*map=regmap_init_mmio(&dev,word,sizeof(word),&config);
+	unsigned warnings;
+	int failed=0,r;
+	if(!bank||!map){
+		free(bank);
+		if(map)(void)regmap_exit(map);
+		log_error("failed: regmap lock setup");
+		return 1;
+	}
+	bank->lock[0].priv=map;
+	if(hwspin_lock_register(bank,&dev,&regmap_ops,-1,1)){
+		free(bank);
+		(void)regmap_exit(map);
+		log_error("failed: regmap lock register");
+		return 1;
+	}
+	if(hwspin_lock_request_specific((unsigned)bank->base_id)!=&bank->lock[0]){
+		(void)hwspin_lock_unregister(bank);
+		free(bank);
+		(void)regmap_exit(map);
+		log_error("failed: regmap lock request");
+		return 1;
+	}
+	warnings=might_sleep_warning_count();
+	r=hwspin_lock_timeout(&bank->lock[0],1);
+	if(!r)hwspin_unlock(&bank->lock[0]);
+	if(r||might_sleep_warning_count()!=warnings||word[0]!=0){
+		failed++;
+		log_error("failed: an MMIO regmap must not sleep inside a hardware lock "
+			"(lock %d, warnings %u, word %u)",r,might_sleep_warning_count()-warnings,word[0]);
+	}
+	(void)hwspin_lock_free(&bank->lock[0]);
+	(void)hwspin_lock_unregister(bank);
+	free(bank);
+	(void)regmap_exit(map);
+	return failed;
+}
 
 static int hwspinlock_selftest(void){
 	uint64_t fdt_storage[256];
@@ -130,6 +192,7 @@ static int hwspinlock_selftest(void){
 		check(hwspin_lock_unregister(overlap)==0);
 		overlap_registered=false;
 	}
+	failed+=regmap_lock_selftest();
 	out:
 	if(consumer){
 		consumer->probe_running=false;
