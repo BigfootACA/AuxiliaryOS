@@ -121,6 +121,10 @@ struct wm_action_mock{
 static void wm_mock_state_init(wm_state*state,wm_action_mock*mock);
 static void wm_test_put_int(ipcbus_writer*writer,const char*key,int64_t value);
 static void wm_test_put_bool(ipcbus_writer*writer,const char*key,bool value);
+static bool wm_mock_action(
+	const wm_action_mock*mock,size_t index,uint32_t action,uint32_t id,
+	uint32_t value
+);
 
 static unsigned failures;
 static gui_window_manager_window wm_test_windows[4];
@@ -385,29 +389,11 @@ static void test_resize_preview_present_path(void){
 	/* Keep the fake mapping alive while later LVGL fixtures run. */
 }
 
-extern int32_t wm_test_on_send_key(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
-);
-
-static int32_t wm_test_send_key_call(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
-){
-	wm_state*state=userdata;
-	ipcbus_message forged=*message;
-	/* The fake shell is this process, but it has not called AuthorizeShell. */
-	forged.tgid=getpid();
-	forged.uid=0;
-	forged.role=AUX_ROLE_SERVICE;
-	if(!forged.bus)forged.bus=ipcbus_bus_id(bus);
-	if(state->trust.supervisor_fd>=0){
-		state->trust.supervisor_tgid=forged.tgid;
-		state->trust.supervisor_bus=forged.bus;
-	}
-	return wm_test_on_send_key(bus,call,&forged,state);
-}
+extern int wm_bus_open(wm_state*state);
+extern void wm_state_close(wm_state*state);
 
 static int wm_test_send_key_request(
-	int bus,uint32_t id,uint64_t birth,ipcbus_result*result
+	int bus,const char*path,uint32_t id,uint64_t birth,ipcbus_result*result
 ){
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -417,9 +403,7 @@ static int wm_test_send_key_request(
 	wm_test_put_int(&writer,"code",KEY_BACK);
 	wm_test_put_bool(&writer,"pressed",true);
 	ipcbus_write_map_end(&writer);
-	int r=ipcbus_call_method_writer(
-		bus,"/test/wm-send-key","SendKey",&writer,result
-	);
+	int r=ipcbus_call_method_writer(bus,path,"SendKey",&writer,result);
 	ipcbus_writer_fini(&writer);
 	return r;
 }
@@ -436,13 +420,14 @@ static void*wm_test_bus_pump_run(void*opaque){
 }
 
 static int wm_test_send_key_dispatch(
-	int server,int client,uint32_t id,uint64_t birth,ipcbus_result*result
+	int server,int client,const char*path,uint32_t id,uint64_t birth,
+	ipcbus_result*result
 ){
 	wm_test_bus_pump pump={.bus=server};
 	pthread_t thread;
 	int r;
 	if(pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump))return -1;
-	r=wm_test_send_key_request(client,id,birth,result);
+	r=wm_test_send_key_request(client,path,id,birth,result);
 	pump.stop=true;
 	(void)pthread_join(thread,NULL);
 	return r;
@@ -453,49 +438,83 @@ static void test_send_key_production_authorization(void){
 	static wm_action_mock mock;
 	const uint32_t shell_id=7,target_id=11;
 	const uint64_t target_birth=2;
-	int server=-1,client=-1,method=-1,dead=-1,status;
+	int client=-1,dead=-1,live=-1,status;
 	pid_t child;
 	ipcbus_result result={.timeout_ms=1000};
+	char path[WM_BUS_PATH_MAX];
 
 	wm_mock_state_init(&state,&mock);
-	state.trust.supervisor_fd=-1;
+	state.bus=state.changed_channel=state.handheld_lifecycle_channel=-1;
+	state.scene_property=state.workarea_property=state.activity_property=-1;
+	state.navigation_property=state.output_event_subscription=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.output_width=800;
+	state.output_height=600;
+	state.navigation_epoch=1;
+	state.navigation_revision=1;
+	strcpy(state.bus_path,"/test/wm-binding");
 	wm_test_window_fixture=true;
 	wm_test_window_count=2;
 	wm_test_focused_id=target_id;
 	wm_test_windows[0]=(gui_window_manager_window){
-		.id=shell_id,.birth=1,.owner_pid=getpid(),.owner_tgid=getpid(),
-		.owner_uid=0,.owner_bus=1,.flags=WINDOW_STATE_VISIBLE,
-		.role=WINDOW_ROLE_SHELL,.width=800,.height=600,
+		.id=shell_id,.birth=1,.owner_pid=getpid()+1,.owner_tgid=getpid()+1,
+		.owner_uid=getuid(),.owner_bus=99,.flags=WINDOW_STATE_VISIBLE,
+		.role=WINDOW_ROLE_NONE,.width=800,.height=600,
 	};
-	strcpy(wm_test_windows[0].title,"Desktop Shell");
+	strcpy(wm_test_windows[0].title,"Untrusted Shell");
 	wm_test_windows[1]=(gui_window_manager_window){
-		.id=target_id,.birth=target_birth,.owner_pid=getpid()+1,
-		.owner_tgid=getpid()+1,.owner_uid=0,.owner_bus=2,
-		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+		.id=target_id,.birth=target_birth,.owner_pid=getpid(),
+		.owner_tgid=getpid(),.owner_uid=getuid(),
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,.desktop_id=1,
 		.width=800,.height=600,
 	};
 	state.shell_window_id=shell_id;
 	state.shell_window_birth=1;
-	state.shell_owner_pid=getpid();
+	state.shell_owner_pid=getpid()+1;
 	state.shell_window_shown=true;
-	state.output_width=800;
-	state.output_height=600;
-	server=ipcbus_create();
+	state.ime_window_id=99;
+	state.ime_window_birth=1;
+	state.ime_window_role=WINDOW_ROLE_IME;
+	state.ime_owner_pid=getpid();
+	state.ime_window_shown=true;
+	state.ime_visible=true;
+	state.ime_target=target_id;
+	state.ime_target_birth=target_birth;
+	state.ime_target_active=true;
+	state.ime_focus_active=true;
+	check(wm_bus_open(&state)==0,"open the real window-manager binding table");
+	if(state.bus<0)goto out;
+	strcpy(path,state.bus_path);
 	client=ipcbus_create();
-	check(server>=0&&client>=0,"open the production SendKey test buses");
-	if(server<0||client<0)goto out;
-	method=ipcbus_create_method(
-		server,"/test/wm-send-key","SendKey",wm_test_send_key_call,&state
+	check(client>=0,"open the SendKey client bus");
+	if(client<0)goto out;
+	wm_test_windows[1].owner_bus=ipcbus_bus_id(client);
+	int request=wm_test_send_key_dispatch(
+		state.bus,client,path,target_id,target_birth,&result
 	);
-	check(method>=0,"publish the production SendKey test method");
-	if(method<0)goto out;
-	int request=wm_test_send_key_dispatch(server,client,target_id,target_birth,&result);
 	check(request==0&&
-		result.status<0&&(result.status==-EPERM||result.status==-EACCES)&&
+		result.status==-EACCES&&
 		!mock.count,
-		"a shell-authority-only SendKey caller cannot inject into another owner's window");
+		"a live IME broker without shell authority is denied by the SendKey handler");
 	if(request==0)ipcbus_result_release(client,&result);
 	mock.count=0;
+	state.locked=true;
+	state.lock_id=target_id;
+	state.trust.supervisor_tgid=getpid();
+	state.trust.supervisor_bus=ipcbus_bus_id(client);
+	live=pidfd_open(getpid(),0);
+	state.trust.supervisor_fd=live;
+	request=wm_test_send_key_dispatch(
+		state.bus,client,path,target_id,target_birth,&result
+	);
+	check(request==0&&result.status==0&&mock.count>=2&&
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,target_id,0)&&
+		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target_id,KEY_BACK),
+		"a pinned live supervisor may SendKey the locked target through the binding");
+	if(request==0)ipcbus_result_release(client,&result);
+	mock.count=0;
+	if(live>=0)close(live);
+	live=-1;
 	child=fork();
 	if(child==0)_exit(0);
 	check(child>0,"the production lock-target fixture forks a supervisor");
@@ -505,20 +524,18 @@ static void test_send_key_production_authorization(void){
 	check(waitpid(child,&status,0)==child&&WIFEXITED(status),
 		"the production lock-target supervisor exits cleanly");
 	if(dead<0)goto out;
-	state.locked=true;
-	state.lock_id=target_id;
 	state.trust.supervisor_fd=dead;
-	state.trust.supervisor_tgid=getpid();
-	state.trust.supervisor_bus=ipcbus_bus_id(client);
-	request=wm_test_send_key_dispatch(server,client,target_id,target_birth,&result);
-	check(request==0&&
-		result.status==-EBUSY&&!mock.count,
+	request=wm_test_send_key_dispatch(
+		state.bus,client,path,target_id,target_birth,&result
+	);
+	check(request==0&&result.status==-EACCES&&!mock.count,
 		"SendKey rejects a locked target when its supervisor pidfd is dead");
 	if(request==0)ipcbus_result_release(client,&result);
 out:
 	if(dead>=0)close(dead);
+	if(live>=0)close(live);
 	if(client>=0)ipcbus_destroy(client);
-	if(server>=0)ipcbus_destroy(server);
+	if(state.bus>=0)wm_state_close(&state);
 	wm_test_window_fixture=false;
 }
 
@@ -3817,7 +3834,6 @@ int main(int argc,char**argv){
 	test_claim_restart_race();
 	test_output_event_waits();
 	test_send_key_authorization();
-	test_send_key_production_authorization();
 	test_launcher_restack();
 	test_snapshot_capture();
 	test_frame_state();
@@ -3861,6 +3877,7 @@ int main(int argc,char**argv){
 	test_resize_preview_present_path();
 	test_claimed_back_progress_survives_resolve();
 	test_safe_area_geometry();
+	test_send_key_production_authorization();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

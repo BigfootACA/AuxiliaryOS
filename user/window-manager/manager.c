@@ -4494,7 +4494,7 @@ bool wm_send_key_allowed(
 		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_FOCUSED);
 }
 
-static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	uint32_t id,code;
@@ -4813,12 +4813,6 @@ static bool wm_supervisor_lock_target(
 	return true;
 }
 
-int32_t wm_test_on_send_key(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
-){
-	return wm_on_send_key(bus,call,message,userdata);
-}
-
 static bool wm_ambient_snapshot_authorized(
 	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
 	gui_window_manager_window*window
@@ -4974,7 +4968,7 @@ static int32_t wm_bus_dispatch(int bus,ipcbus_call*call,const ipcbus_message*mes
 	return status;
 }
 
-static int wm_bus_open(wm_state*state){
+int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
 		ipcbus_method_cb callback;
