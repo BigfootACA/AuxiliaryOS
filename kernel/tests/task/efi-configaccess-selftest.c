@@ -478,4 +478,6 @@ static int configaccess_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_configaccess,"efi-configaccess","HII ConfigAccess browser callback flow",configaccess_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(efi_configaccess, "efi-configaccess",
+	"HII ConfigAccess browser callback flow", configaccess_selftest,
+	SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT);
