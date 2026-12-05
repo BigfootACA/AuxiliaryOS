@@ -9,7 +9,7 @@
 typedef struct app_host_test{
 	window_fake*fake;
 	bool sent,committed,completed,back_called,tick,consumed;
-	bool pause_before_tick,quit_on_commit;
+	bool pause_test;
 	unsigned complete_count;
 }app_host_test;
 
@@ -23,10 +23,17 @@ static void build(lv_obj_t*screen,void*opaque){
 static void present(uint64_t frame,void*opaque){
 	app_host_test*test=opaque;
 	(void)frame;
-	if(test->sent)return;
+	if(test->sent){
+		if(test->pause_test&&test->fake->listener&&
+			test->fake->listener->activity==WINDOW_ACTIVITY_PAUSED&&!test->tick)
+			aux_lv_app_request_quit();
+		return;
+	}
 	test->sent=true;
-	if(test->pause_before_tick&&test->fake->listener)
-		test->fake->listener->activity=WINDOW_ACTIVITY_PAUSED;
+	if(test->pause_test){
+		test->fake->listener->activity=WINDOW_ACTIVITY_RESUMED;
+		return;
+	}
 	window_fake_events(test->fake,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_GESTURE,
@@ -44,14 +51,13 @@ static int event(const struct window_event*event,void*opaque){
 	if(event->type==WINDOW_EVENT_GESTURE&&
 		event->gesture.action==WINDOW_GESTURE_ACTION_BACK_COMMIT)
 		test->committed=true;
-	if(test->quit_on_commit)return AUX_LV_APP_EVENT_QUIT;
-	return AUX_LV_APP_EVENT_NONE;
+	return test->pause_test?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
 }
 
 static int tick(void*opaque){
 	app_host_test*test=opaque;
 	test->tick=true;
-	if(test->completed)aux_lv_app_request_quit();
+	if(test->completed||test->pause_test)aux_lv_app_request_quit();
 	return 0;
 }
 
@@ -59,6 +65,24 @@ static enum aux_lv_app_back_result back(void*opaque){
 	app_host_test*test=opaque;
 	test->back_called=true;
 	return AUX_LV_APP_BACK_HANDLED;
+}
+
+static int pause_during_wait(window_fake*fake,int timeout_ms){
+	app_host_test*test=fake->hook_opaque;
+	(void)timeout_ms;
+	fake->wait_hook=NULL;
+	if(fake->listener)fake->listener->activity=WINDOW_ACTIVITY_PAUSED;
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=fake->info.id,
+		.gesture={
+			.gesture=9,.revision=fake->info.navigation_revision?:1,
+			.action=WINDOW_GESTURE_ACTION_BACK_COMMIT,
+		},
+	},1);
+	return test->fake->listener?1:0;
 }
 
 static int hook(
@@ -98,11 +122,11 @@ int main(void){
 		return 1;
 	}
 	if(!test.tick){puts("FAIL: apphost runs its tick callback");return 1;}
-	test=(app_host_test){.fake=&app_host_fake,.pause_before_tick=true,
-		.quit_on_commit=true};
+	test=(app_host_test){.fake=&app_host_fake,.pause_test=true};
 	window_fake_init(test.fake,192,128);
 	test.fake->hook=hook;
 	test.fake->hook_opaque=&test;
+	test.fake->wait_hook=pause_during_wait;
 	r=run_host(&test);
 	window_fake_fini(test.fake);
 	if(r<0||!test.sent||!test.committed||!test.back_called||

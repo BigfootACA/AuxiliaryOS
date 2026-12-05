@@ -38,6 +38,7 @@ enum window_fake_endpoint_property{
 typedef int(*window_fake_hook)(
 	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
 );
+typedef int(*window_fake_wait_hook)(window_fake*fake,int timeout_ms);
 
 struct window_fake{
 	gui_window_caps caps;
@@ -98,6 +99,7 @@ struct window_fake{
 	size_t held_count;
 	window_fake_hook hook;
 	void*hook_opaque;
+	window_fake_wait_hook wait_hook;
 	/* The accessibility tree the window last published, as the output keeps it. */
 	uint32_t accessibility_client;
 	bool restrict_accessibility_client;
