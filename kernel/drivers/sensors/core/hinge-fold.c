@@ -82,6 +82,9 @@ static void *hinge_fold_test_update_data;
 static device *hinge_fold_test_event_target;
 static void (*hinge_fold_test_event_hook)(void *);
 static void *hinge_fold_test_event_data;
+static device *hinge_fold_test_expiry_target;
+static void (*hinge_fold_test_expiry_hook)(void *);
+static void *hinge_fold_test_expiry_data;
 static unsigned int hinge_fold_test_stale_events;
 
 void hinge_fold_test_set_update_hook(device *target, void (*hook)(void *),
@@ -113,6 +116,14 @@ void hinge_fold_test_set_event_hook(device *target, void (*hook)(void *),
 	__atomic_store_n(&hinge_fold_test_event_target, target, __ATOMIC_RELAXED);
 	__atomic_store_n(&hinge_fold_test_event_data, data, __ATOMIC_RELAXED);
 	__atomic_store_n(&hinge_fold_test_event_hook, hook, __ATOMIC_RELEASE);
+}
+
+void hinge_fold_test_set_expiry_hook(device *target, void (*hook)(void *),
+					     void *data)
+{
+	__atomic_store_n(&hinge_fold_test_expiry_target, target, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_expiry_data, data, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_expiry_hook, hook, __ATOMIC_RELEASE);
 }
 
 void hinge_fold_test_reset_stale_events(void)
@@ -229,13 +240,31 @@ static void hinge_expire_if_needed(hinge_fold *fold)
 {
 	hinge_snapshot snapshot;
 	bool expired;
+#ifdef CONFIG_SELFTEST
+	void (*pause)(void *) = NULL;
+	void *pause_data = NULL;
+#endif
 
 	if (!fold)
 		return;
 	mutex_lock_uninterruptible(&fold->update_lock);
 	mutex_lock_uninterruptible(&fold->state_lock);
-	expired = hinge_snapshot_expired_locked(fold, system_sample_ns()) &&
-			hinge_mark_gone_locked(fold, 0, false, &snapshot);
+	expired = hinge_snapshot_expired_locked(fold, system_sample_ns());
+#ifdef CONFIG_SELFTEST
+	if (expired && fold->dev == __atomic_load_n(&hinge_fold_test_expiry_target,
+						    __ATOMIC_RELAXED)) {
+		pause = __atomic_exchange_n(&hinge_fold_test_expiry_hook, NULL,
+						     __ATOMIC_ACQ_REL);
+		pause_data = __atomic_load_n(&hinge_fold_test_expiry_data,
+						       __ATOMIC_RELAXED);
+		if (pause) {
+			mutex_unlock(&fold->state_lock);
+			pause(pause_data);
+			mutex_lock_uninterruptible(&fold->state_lock);
+		}
+	}
+#endif
+	expired = expired && hinge_mark_gone_locked(fold, 0, false, &snapshot);
 	mutex_unlock(&fold->state_lock);
 	if (expired)
 		hinge_publish(fold, &snapshot);

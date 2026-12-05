@@ -26,6 +26,8 @@ extern void hinge_fold_test_set_update_hook(device *target, void (*hook)(void *)
 					    void *data);
 extern void hinge_fold_test_set_event_hook(device *target,
 						   void (*hook)(void *), void *data);
+extern void hinge_fold_test_set_expiry_hook(device *target,
+						   void (*hook)(void *), void *data);
 extern void hinge_fold_test_reset_stale_events(void);
 extern unsigned int hinge_fold_test_stale_event_count(void);
 extern void hinge_fold_test_advance_generation(device *target);
@@ -870,14 +872,44 @@ static int hinge_fold_selftest(void)
 			      angle == 180000000,
 		      "hinge output metadata uses microdegree bounds");
 	}
-	source.error = EIO;
-	available = true;
-	for (unsigned int attempt = 0; attempt < 50; attempt++) {
-		task_msleep(20);
-		if (!property(consumer, "HingeState", &state) &&
-		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
-		    !available)
-			break;
+	source.error = 0;
+	source.raw[0] = 90000000;
+	task_msleep(120);
+	hinge_drain_events(events);
+	{
+		struct hinge_snapshot_test expiry_pause = {
+			.consumer = consumer,
+		};
+		completion_init(&expiry_pause.entered, "hinge-expiry-entered");
+		completion_init(&expiry_pause.release, "hinge-expiry-release");
+		hinge_fold_test_set_expiry_hook(consumer, hinge_snapshot_pause,
+						 &expiry_pause);
+		source.error = EIO;
+		check(!wait_for_completion_timeout(&expiry_pause.entered, 1000),
+		      "watchdog pauses before canonical expiry publication");
+		check(!property(consumer, "HingeState", &state) &&
+		      ipcbus_view_bool(ipcbus_view_get(state, "available"),
+				       &available) && available,
+		      "expired snapshots stay canonical until Changed is ready");
+		complete_all(&expiry_pause.release);
+		hinge_fold_test_set_expiry_hook(NULL, NULL, NULL);
+	}
+	if (events) {
+		struct ipcbus_recv_ent event;
+		size_t count = 0;
+		int result = ipcbus_kconn_recv(events, NULL, 0, &event, 1, 200,
+					       &count);
+		int64_t event_revision = -1;
+		bool expired = !result && count == 1 &&
+			ipcbus_view_int(ipcbus_view_get(
+				ipcbus_kconn_value(events, &event), "revision"),
+				&event_revision);
+		check(expired, "EIO expiry arrives through the Changed notification");
+		if (!result && count)
+			(void)ipcbus_kconn_recv(events, &event.handle, 1, NULL,
+						0, 0, &count);
+	} else {
+		check(false, "EIO expiry arrives through the Changed notification");
 	}
 	check(!property(consumer, "HingeState", &state) &&
 	      ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
@@ -887,7 +919,7 @@ static int hinge_fold_selftest(void)
 	      "sustained EIO expires the valid hinge snapshot");
 	check(ipcbus_view_int(ipcbus_view_get(state, "revision"), &before),
 	      "EIO expiry publishes a revision");
-	task_msleep(140);
+	task_msleep(40);
 	{
 		bool eio_ok = !property(consumer, "HingeState", &state) &&
 	      ipcbus_view_int(ipcbus_view_get(state, "revision"), &after) &&
