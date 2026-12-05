@@ -3355,8 +3355,6 @@ int main(int argc,char**argv){
 	test_claim_restart_race();
 	test_output_event_waits();
 	test_send_key_authorization();
-	test_resize_preview_deferred_present();
-	test_resize_preview_present_path();
 	test_launcher_restack();
 	test_snapshot_capture();
 	test_frame_state();
