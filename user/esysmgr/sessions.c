@@ -24,7 +24,8 @@
 #define SCOPES_PER_OWNER ESYSMGR_SCOPES_PER_OWNER
 #define SCOPES_PER_SERVICE ESYSMGR_SCOPES_PER_SERVICE
 #define SCOPES_TOTAL 1024
-#define SCOPE_RETRY_MS 1000U
+#define SCOPE_CLOSE_MAX_ATTEMPTS 8U
+#define SCOPE_CLOSE_MAX_MS 10000U
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
@@ -38,28 +39,20 @@ typedef struct session_scope{
 	int leader_pidfd;
 	int owner_pidfd;
 	watch*owner_watch;
-	mgr_timer close_retry;
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
 	bool closing;
+	unsigned close_attempts;
+	uint64_t close_deadline_ms;
 }session_scope;
 
 static list_queue scopes=list_queue_initiator;
 static uint64_t next_scope=1;
 static size_t scope_count;
 static int changed=-1;
-static mgr_timer membership_timer;
 
 static void scope_close(session_scope*scope);
 static bool scope_task_gone(int pidfd);
-
-static void scope_retry(mgr_timer*t){
-	scope_close(t->ctx);
-}
-
-static void scope_retry_arm(session_scope*scope){
-	if(!scope->close_retry.armed)timer_arm_in(&scope->close_retry,SCOPE_RETRY_MS);
-}
 
 static void scope_check_all(void){
 	char service[SCOPE_CGROUP_MAX];
@@ -71,11 +64,6 @@ static void scope_check_all(void){
 			strcmp(service,scope->service))scope_close(scope);
 		l=next;
 	}
-}
-
-static void scope_membership_tick(mgr_timer*t){
-	scope_check_all();
-	if(scopes.head)timer_arm_in(t,SCOPE_RETRY_MS);
 }
 
 static void scope_cgroup_event(int bus,int sub,const ipcbus_message*message,void*data){
@@ -200,8 +188,6 @@ static uint64_t new_scope_id(void){
 
 static void scope_drop(session_scope*scope){
 	list_queue_remove(&scopes,&scope->node);
-	timer_cancel(&scope->close_retry);
-	if(!scopes.head)timer_cancel(&membership_timer);
 	cgroup_close(scope->cg);
 	unwatch(scope->owner_watch);
 	if(scope->leader_pidfd>=0)close(scope->leader_pidfd);
@@ -213,18 +199,28 @@ static void scope_drop(session_scope*scope){
 // Kill what is left and remove the scope once its group is empty.
 static void scope_close(session_scope*scope){
 	int error;
-	scope->closing=true;
+	uint64_t now;
+	if(!scope)return;
+	now=now_ms();
+	if(!scope->closing){
+		scope->closing=true;
+		scope->close_attempts=0;
+		scope->close_deadline_ms=now+SCOPE_CLOSE_MAX_MS;
+	}
+	if(scope->close_attempts>=SCOPE_CLOSE_MAX_ATTEMPTS||now>=scope->close_deadline_ms){
+		mgr_log(LOG_ERR,"session %llu: giving up cgroup cleanup after %u attempts",
+			(unsigned long long)scope->id,scope->close_attempts);
+		scope_drop(scope);
+		return;
+	}
+	scope->close_attempts++;
 	if(cgroup_populated(scope->cg)){
 		(void)cgroup_kill_all(scope->cg);
-		if(cgroup_populated(scope->cg)){
-			scope_retry_arm(scope);
-			return;
-		}
+		if(cgroup_populated(scope->cg))return;
 	}
 	if((error=cgroup_remove(scope->cg))&&error!=ENOENT){
 		mgr_log(LOG_WARN,"session %llu: cannot remove its control group: %s",
 			(unsigned long long)scope->id,strerror(error));
-		scope_retry_arm(scope);
 		return;
 	}
 	scope_drop(scope);
@@ -334,7 +330,6 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	scope->owner=msg->tgid;
 	scope->owner_pidfd=owner_pidfd;
 	scope->leader_pidfd=leader_pidfd;
-	scope->close_retry=(mgr_timer){.fn=scope_retry,.ctx=scope};
 	snprintf(scope->service,sizeof(scope->service),"%s",service);
 	snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
 	if(!(scope->cg=cgroup_open(name,&error,scope_changed,scope))){
@@ -364,7 +359,6 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	}
 	list_queue_push(&scopes,&scope->node);
 	scope_count++;
-	if(!membership_timer.armed)timer_arm_in(&membership_timer,SCOPE_RETRY_MS);
 	if(scope->leader)scope_changed(scope);
 	if((r=write_scope(call,scope))<0)scope_close(scope);
 	return r;
@@ -449,7 +443,6 @@ int sessions_init(int bus){
 		{"State",on_state},
 		{"Remove",on_remove},
 	};
-	membership_timer.fn=scope_membership_tick;
 	if(ipcbus_subscribe(bus,"/kernel/cgroup","Events",scope_cgroup_event,NULL)<0||
 	   (changed=ipcbus_create_channel(bus,ESYSMGR_SESSIONS_PATH,"Changed"))<0||
 	   ipcbus_chmod(changed,0400)<0)return errno;

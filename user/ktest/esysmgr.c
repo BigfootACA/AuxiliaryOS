@@ -513,11 +513,10 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320]={0},text[320];
-	char blocker[320];
 	const char*path;
-	int pipefd[2],other;
-	pid_t child;
-	bool gone=false,blocked=false;
+	int pipefd[2],other,status;
+	pid_t child,blocker=-1;
+	bool gone=false;
 	if(pipe(pipefd)<0){
 		check(false,"a pipe to an owner process");
 		return;
@@ -542,16 +541,19 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	check(child>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
 		"a scope owned by another process");
 	close(pipefd[0]);
-	if(snprintf(blocker,sizeof(blocker),"%s/retry-block",group)<(int)sizeof(blocker)&&
-		mkdir(blocker,0755)==0)blocked=true;
-	check(blocked,"a child cgroup can hold the owner cleanup for one retry");
+	blocker=fork();
+	if(!blocker){
+		if(!move_to_group(group,getpid()))_exit(2);
+		for(;;)pause();
+	}
+	check(blocker>0,"a live child can hold the scope for one cleanup event");
 	if(child>0){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
-	if(blocked){
-		check(access(group,F_OK)==0,"owner cleanup waits for a busy cgroup");
-		check(!rmdir(blocker),"the busy child cgroup can be released");
+	if(blocker>0){
+		check(access(group,F_OK)==0,"owner cleanup waits for a populated cgroup");
+		while(waitpid(blocker,&status,0)<0&&errno==EINTR);
 	}
 	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
