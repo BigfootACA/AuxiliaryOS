@@ -55,7 +55,13 @@ static input_event_data window_secure_input_event(unsigned code,int value,
 }
 
 static bool window_secure_input_delivered(window_client*client){
-	return __atomic_load_n(&client->event_count,__ATOMIC_ACQUIRE)!=0;
+	bool ready;
+	uintn_t flags;
+
+	flags = spinlock_lock_irqsave(&client->event_lock);
+	ready = client->event_count != 0;
+	spinlock_unlock_irqrestore(&client->event_lock, flags);
+	return ready;
 }
 
 static void window_secure_input_close(window_secure_input_fixture*f){
@@ -67,7 +73,7 @@ static void window_secure_input_close(window_secure_input_fixture*f){
 	if(f->seat_created&&f->windowdev.seat)
 		(void)window_seat_set_keyboard_focus(f->windowdev.seat,NULL);
 	if(f->client_created&&f->client){
-		window_client_close(f->client);
+		window_client_close_held(f->client);
 		f->client_created=false;
 		f->client=NULL;
 		f->win=NULL;
