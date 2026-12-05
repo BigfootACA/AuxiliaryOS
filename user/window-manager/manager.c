@@ -4813,6 +4813,12 @@ static bool wm_supervisor_lock_target(
 	return true;
 }
 
+int32_t wm_test_on_send_key(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	return wm_on_send_key(bus,call,message,userdata);
+}
+
 static bool wm_ambient_snapshot_authorized(
 	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
 	gui_window_manager_window*window
