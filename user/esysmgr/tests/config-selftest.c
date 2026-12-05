@@ -88,8 +88,13 @@ void mgr_log(int level,const char*fmt,...){
 	(void)level,(void)fmt;
 }
 
+void timer_arm(mgr_timer*t,uint64_t due){
+	t->armed=true;
+	t->due=due;
+}
+
 void timer_arm_in(mgr_timer*t,uint64_t ms){
-	(void)t,(void)ms;
+	timer_arm(t,now_ms()+ms);
 }
 
 bool shutting_down(void){
@@ -131,10 +136,16 @@ int main(void){
 	config_unit_changed(&boot);
 	confd.status=STAT_RUNNING;
 	config_unit_changed(&confd);
+	tick.armed=false;
 	config_tick(&tick);
 	check(volatile_opens==1&&!opens&&!migrations,"without /data the secrets open in a volatile store");
+	check(!tick.armed,"without /data the manager sleeps until a mount change");
 	data_mounted=true;
 	migrate_failures=1;
+	ipcbus_message mount_event={.type=IPCBUS_MSG_CHANGED,.name="Generation"};
+	config_mount_changed(config_bus,0,&mount_event,NULL);
+	check(tick.armed&&tick.due==clock_ms,"a mount change wakes config handling");
+	tick.armed=false;
 	config_tick(&tick);
 	loaded();
 	check(migrations==1&&last_create,"/data appearing moves the volatile store into a new one");

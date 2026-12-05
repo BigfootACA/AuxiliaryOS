@@ -513,10 +513,11 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	ipcbus_value*args;
 	ipcbus_result res;
 	char group[320]={0},text[320];
+	char blocker[320];
 	const char*path;
 	int pipefd[2],other;
 	pid_t child;
-	bool gone=false;
+	bool gone=false,blocked=false;
 	if(pipe(pipefd)<0){
 		check(false,"a pipe to an owner process");
 		return;
@@ -541,9 +542,16 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	check(child>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
 		"a scope owned by another process");
 	close(pipefd[0]);
+	if(snprintf(blocker,sizeof(blocker),"%s/retry-block",group)<(int)sizeof(blocker)&&
+		mkdir(blocker,0755)==0)blocked=true;
+	check(blocked,"a child cgroup can hold the owner cleanup for one retry");
 	if(child>0){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	if(blocked){
+		check(access(group,F_OK)==0,"owner cleanup waits for a busy cgroup");
+		check(!rmdir(blocker),"the busy child cgroup can be released");
 	}
 	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
@@ -805,23 +813,28 @@ static __attribute__((noinline)) void test_session_owner_not_service(void){
 		ipcbus_result_release(other,&res);
 		ipcbus_destroy(other);
 		if(write(pipefd[1],group,strlen(group)+1)!=(ssize_t)(strlen(group)+1))_exit(5);
-		_exit(0);
+		for(;;)pause();
 	}
 	close(pipefd[1]);
 	check(sibling>0&&owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
-		"a scope owned by a process that then exits");
+		"a scope owned by a process that leaves its service");
 	close(pipefd[0]);
+	check(owner>0&&move_to_group("/sys/fs/cgroup",owner),
+		"owner cgroup changes are observed while its service remains populated");
 	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
 		sleep_ms(20);
 	}
 	check(gone&&!kill(sibling,0),"its scope is removed while the service still runs");
 	(void)call("Stop","test-sessions");
+	if(owner>0){
+		kill(owner,SIGKILL);
+		while(waitpid(owner,NULL,0)<0&&errno==EINTR);
+	}
 	if(sibling>0){
 		kill(sibling,SIGKILL);
 		while(waitpid(sibling,NULL,0)<0&&errno==EINTR);
 	}
-	if(owner>0)while(waitpid(owner,NULL,0)<0&&errno==EINTR);
 }
 
 static __attribute__((noinline)) void test_session_name(void){

@@ -9,18 +9,25 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/socket.h>
+#include<sys/epoll.h>
 #include"esysmgr.h"
 
 static struct output{
 	struct output*next;
 	int fd,call,level;
 	bool attached,retired;
+	watch*source;
+	uint64_t retry_due;
 	char unit[AUX_LOG_UNIT_MAX],stream[8],line[AUX_LOG_TEXT_MAX];
 	size_t line_len;
 }*outputs,*tail;
 static int bus=-1;
 static bool available;
 static mgr_timer tick;
+
+static void log_schedule(uint64_t due){
+	if(!tick.armed||due<tick.due)timer_arm(&tick,due);
+}
 
 void mgr_log(int level,const char*fmt,...){
 	va_list ap;
@@ -38,11 +45,14 @@ static void append(struct output*out){
 
 static void on_server(int b,int sub,const ipcbus_message*m,void*opaque){
 	(void)b;(void)sub;(void)opaque;
-	if(m->type==IPCBUS_MSG_UP)available=true;
-	if(m->type==IPCBUS_MSG_HANGUP){
+	if(m->type==IPCBUS_MSG_UP){
+		available=true;
+		for(struct output*out=outputs;out;out=out->next)out->retry_due=0;
+	}else if(m->type==IPCBUS_MSG_HANGUP||m->type==IPCBUS_MSG_LOST){
 		available=false;
 		for(struct output*out=outputs;out;out=out->next)out->attached=false;
-	}
+	}else return;
+	log_schedule(now_ms());
 }
 
 static void on_done(int b,int call,const ipcbus_message*m,void*opaque){
@@ -50,6 +60,8 @@ static void on_done(int b,int call,const ipcbus_message*m,void*opaque){
 	(void)b;(void)call;
 	out->call=-1;
 	out->attached=!m->error&&!m->status;
+	out->retry_due=out->attached?0:now_ms()+500U;
+	log_schedule(now_ms());
 }
 
 static void request(ipcbus_writer*w,const struct output*out,bool recover){
@@ -84,48 +96,81 @@ static void flush(struct output*out){
 
 static void drain(struct output*out);
 
+static void clear_output_watch(struct output*out){
+	if(!out->source)return;
+	unwatch(out->source);
+	out->source=NULL;
+}
+
+static void on_output(void*ctx,uint32_t events){
+	struct output*out=ctx;
+	(void)events;
+	clear_output_watch(out);
+	log_schedule(now_ms());
+}
+
+static void watch_output(struct output*out){
+	uint32_t events=EPOLLRDHUP;
+	if(out->call>=0||out->retired)return;
+	if(!out->attached&&!available)events|=EPOLLIN;
+	out->source=watch_fd(out->fd,events,on_output,out);
+	if(!out->source)log_schedule(now_ms()+500U);
+}
+
+static void reopen_output(struct output*out){
+	ipcbus_writer w;
+	request(&w,out,true);
+	out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,0,on_done,out);
+	ipcbus_writer_fini(&w);
+	if(out->call<0){
+		out->retry_due=now_ms()+500U;
+		log_schedule(out->retry_due);
+	}
+}
+
 static void on_tick(mgr_timer*t){
+	int timeout;
+	(void)t;
 	if(bus>=0)(void)ipcbus_poll(bus,0);
 	if(bus>=0&&!available){
 		ipcbus_result state={0};
 		if(ipcbus_read_property(bus,AUX_LOG_PATH,"BootId",&state)>=0){
-			available=true;
+			available=state.status>=0;
 			ipcbus_result_release(bus,&state);
 		}
 	}
 	struct output*last=tail;
-	for(unsigned i=0;i<64&&outputs;i++){
+	while(outputs){
 		struct output*out=outputs;
 		bool end=out==last,done=false;
 		outputs=out->next;
 		if(!outputs)tail=NULL;
+		clear_output_watch(out);
 		if(out->retired&&out->call>=0)done=false;
-		else if(out->retired&&!out->attached&&available){
-			ipcbus_writer w;
-			request(&w,out,true);
-			out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,0,on_done,out);
-			ipcbus_writer_fini(&w);
-		}
+		else if(out->retired&&!out->attached&&available&&!out->retry_due)
+			reopen_output(out);
 		else if(out->retired)done=true;
 		else if(out->call<0){
 			struct pollfd p={.fd=out->fd,.events=POLLIN|POLLRDHUP};
 			(void)poll(&p,1,0);
 			if(out->attached)done=(p.revents&(POLLHUP|POLLRDHUP|POLLERR|POLLNVAL))!=0;
 			else if(available){
-				ipcbus_writer w;
-				request(&w,out,true);
-				out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,0,on_done,out);
-				ipcbus_writer_fini(&w);
+				if(out->retry_due>now_ms())log_schedule(out->retry_due);
+				else reopen_output(out);
 			}else{
 				char discard[1024];
 				ssize_t n=read(out->fd,discard,sizeof(discard));
 				done=!n||(n<0&&errno!=EAGAIN&&errno!=EINTR);
 			}
 		}
-		if(done){if(!out->attached)drain(out);if(out->fd>=0)close(out->fd);free(out);}else append(out);
+		if(done){if(!out->attached)drain(out);if(out->fd>=0)close(out->fd);free(out);}
+		else{
+			watch_output(out);
+			append(out);
+		}
 		if(end)break;
 	}
-	timer_arm_in(t,100);
+	if(bus>=0&&(timeout=ipcbus_timeout(bus))>=0)log_schedule(now_ms()+(unsigned)timeout);
 }
 
 static void drain(struct output*out){
@@ -155,14 +200,22 @@ static void drain(struct output*out){
 	}
 }
 
+static void on_log_bus(void*ctx,uint32_t events){
+	(void)ctx,(void)events;
+	(void)ipcbus_poll(bus,0);
+}
+
 void log_init(void){
+	tick.fn=on_tick;
 	bus=ipcbus_create();
 	if(bus>=0){
 		ipcbus_set_timeout(bus,500);
-		(void)ipcbus_watch_method(bus,AUX_LOG_PATH,"OpenStream",on_server,NULL);
+		if(ipcbus_watch_method(bus,AUX_LOG_PATH,"OpenStream",on_server,NULL)<0||
+			!watch_fd(bus,EPOLLIN,on_log_bus,NULL)){
+			ipcbus_destroy(bus);
+			bus=-1;
+		}
 	}
-	tick.fn=on_tick;
-	timer_arm_in(&tick,100);
 }
 
 static int open_stream(const char*unit,const char*stream,int level){
@@ -198,6 +251,7 @@ static int open_stream(const char*unit,const char*stream,int level){
 		out->fd=fds[0],writer=fds[1],out->attached=false;
 	}
 	append(out);
+	log_schedule(now_ms());
 	return writer;
 }
 
@@ -218,8 +272,10 @@ void log_service_stopped(const char*unit){
 		if(strcmp(out->unit,unit)){link=&out->next;continue;}
 		if(out->call>=0||!out->attached){out->retired=true;link=&out->next;continue;}
 		*link=out->next;
+		clear_output_watch(out);
 		close(out->fd),free(out);
 	}
 	tail=NULL;
 	for(out=outputs;out;out=out->next)tail=out;
+	if(outputs)log_schedule(now_ms());
 }

@@ -35,6 +35,16 @@ static mgr_timer tick;
 
 static void config_done(int bus,int handle,const ipcbus_message*m,void*userdata);
 
+static void config_schedule(uint64_t deadline){
+	if(!shutting_down()&&(!tick.armed||deadline<tick.due))timer_arm(&tick,deadline);
+}
+
+static void config_wait_reply(void){
+	int timeout;
+	if(busy&&(timeout=ipcbus_timeout(config_bus))>=0)
+		config_schedule(now_ms()+(unsigned)timeout);
+}
+
 /* A key is made only when neither the store nor its key exists. */
 static bool secret_absent(const char*file,const char*key){
 	struct stat st;
@@ -122,9 +132,14 @@ static void config_done(int bus,int handle,const ipcbus_message*m,void*userdata)
 	if(!strcmp(method,"Load")){
 		if(error&&error!=ENOENT){
 			mgr_log(LOG_ERR,"config: load %s: %s",CONFIG_FILE,strerror(error));
-			if(error!=EINVAL&&error!=E2BIG&&error!=ELOOP&&error!=ERANGE&&error!=EOPNOTSUPP)return;
+			if(error!=EINVAL&&error!=E2BIG&&error!=ELOOP&&error!=ERANGE&&error!=EOPNOTSUPP){
+				config_schedule(now_ms()+5000);
+				return;
+			}
 			if(rename(CONFIG_FILE,CONFIG_FILE ".corrupt")<0){
-				mgr_log(LOG_ERR,"config: preserve corrupt store: %s",strerror(errno));return;
+				mgr_log(LOG_ERR,"config: preserve corrupt store: %s",strerror(errno));
+				config_schedule(now_ms()+5000);
+				return;
 			}
 		}
 		attached=true;dirty=true;due=now_ms()+500;
@@ -133,16 +148,29 @@ static void config_done(int bus,int handle,const ipcbus_message*m,void*userdata)
 		dirty=true;due=now_ms()+5000;
 		mgr_log(LOG_ERR,"config: save %s: %s",CONFIG_FILE,strerror(error));
 	}
+	config_schedule(due);
 }
 
 static void config_changed(int bus,int handle,const ipcbus_message*m,void*userdata){
 	(void)bus,(void)handle,(void)userdata;
-	if(m->type==IPCBUS_MSG_EVENT||m->type==IPCBUS_MSG_LOST){dirty=true;due=now_ms()+500;}
+	if(m->type==IPCBUS_MSG_EVENT||m->type==IPCBUS_MSG_LOST){
+		dirty=true;
+		due=now_ms()+500;
+		if(attached&&!busy)config_schedule(due);
+	}
+}
+
+static void config_mount_changed(int bus,int handle,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)handle,(void)userdata;
+	if(m->type==IPCBUS_MSG_LOST||
+		(m->type==IPCBUS_MSG_CHANGED&&m->name&&!strcmp(m->name,"Generation")))
+		config_schedule(now_ms());
 }
 
 static void config_events(void*ctx,uint32_t events){
 	(void)ctx,(void)events;
 	(void)ipcbus_poll(config_bus,0);
+	config_wait_reply();
 }
 
 static bool storage(void){
@@ -170,18 +198,28 @@ static void config_tick(mgr_timer*t){
 			if(mkdir(CONFIG_DIR,0700)==0||errno==EEXIST){
 				secret_attach();
 				if(config_call("Load",CONFIG_FILE,false)==0)busy=true;
+				else config_schedule(now_ms()+5000);
+			}else config_schedule(now_ms()+5000);
+		}else{
+			if(volatile_live&&!secret_attempted){
+				if(now_ms()>=secret_retry)secret_attach();
+				if(!secret_attempted)config_schedule(secret_retry);
 			}
-		}else if(volatile_live&&!secret_attempted&&now_ms()>=secret_retry){
-			secret_attach();
-		}else if(dirty&&now_ms()>=due){
-			if(config_call("Save",CONFIG_FILE,false)==0)busy=true,dirty=false;
+			if(dirty){
+				if(now_ms()<due)config_schedule(due);
+				else if(config_call("Save",CONFIG_FILE,false)==0)busy=true,dirty=false;
+				else config_schedule(now_ms()+5000);
+			}
 		}
 	}
-	if(!shutting_down())timer_arm_in(&tick,100);
+	config_wait_reply();
 }
 
 void config_unit_changed(unit*u){
-	if(!strcmp(u->name,"default")&&unit_active(u))booted=true;
+	if(!strcmp(u->name,"default")&&unit_active(u)){
+		booted=true;
+		if(ready)config_schedule(now_ms());
+	}
 	if(strcmp(u->name,"confd"))return;
 	/* confd forgets an open store when it stops or starts again. */
 	if(u->status==STAT_STOPPED||u->status==STAT_RUNNING){
@@ -197,6 +235,7 @@ void config_unit_changed(unit*u){
 		if((config_bus=ipcbus_create())<0)return;
 		ipcbus_set_timeout(config_bus,10000);
 		if(ipcbus_subscribe(config_bus,CONFIG_BUS,"Changed",config_changed,NULL)<0||
+			ipcbus_watch_properties(config_bus,"/kernel/mounts",config_mount_changed,NULL)<0||
 			!watch_fd(config_bus,EPOLLIN,config_events,NULL)){
 			ipcbus_destroy(config_bus);config_bus=-1;return;
 		}
