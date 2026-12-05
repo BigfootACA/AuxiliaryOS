@@ -381,7 +381,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(!client->mapping)continue;
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
-			if (host->tick && host->tick(host->opaque) < 0) {
+			if ((!client->activity || client->activity == WINDOW_ACTIVITY_RESUMED) &&
+				host->tick && host->tick(host->opaque) < 0) {
 				errno=errno?errno:EIO;
 				result=-1;
 				break;
