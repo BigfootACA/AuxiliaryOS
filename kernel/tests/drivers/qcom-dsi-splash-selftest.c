@@ -144,11 +144,11 @@ static int splash_selftest(void){
 	fdt32_t panels[] = { cpu_to_fdt32(2), cpu_to_fdt32(3) };
 
 	static const display_timing video_mode = { .hdisplay = 1904, .vdisplay = 3040 };
-	display_dsc_config dsc = {
+	static const display_dsc_config dsc = {
 		.bits_per_component = 10, .bits_per_pixel = 160,
 		.slice_count = 2, .slice_chunk_size = 476,
 	};
-	qcom_dsi host = { 0 };
+	static qcom_dsi host;
 	uint32_t interfaces;
 	bool controller_valid;
 	log_backend *warning_backend = NULL;
@@ -157,6 +157,7 @@ static int splash_selftest(void){
 
 	if(!f)return ENOMEM;
 	passed=failed=0;
+	memzero(&host, sizeof(host));
 #define RESET() do{if((r=splash_fixture_build(f))!=0)goto out;}while(0)
 #define SET(_path,_property,_value) do{ \
 	node=fdt_path_offset(f->tree,_path); \
