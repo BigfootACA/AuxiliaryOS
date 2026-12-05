@@ -9,7 +9,8 @@ static uint64_t table_generation;
 
 firmware_table*firmware_table_new(firmware_table_format format,size_t size){
 	firmware_table*table;
-	if((unsigned)format>=ARRAY_SIZE(sources)||!size||size>FIRMWARE_TABLE_MAX_SIZE)EPRET(EINVAL);
+	size_t limit=format==FIRMWARE_TABLE_FDT?FIRMWARE_TABLE_FDT_MAX_SIZE:FIRMWARE_TABLE_MAX_SIZE;
+	if((unsigned)format>=ARRAY_SIZE(sources)||!size||size>limit)EPRET(EINVAL);
 	if(!(table=zalloc(sizeof(*table)+size)))return NULL;
 	table->refs=1;
 	table->format=format;
@@ -100,7 +101,7 @@ uint8_t firmware_checksum(const void*buffer,size_t size){
 
 firmware_table*firmware_table_capture_fdt(const void*data,size_t size){
 	firmware_table*table;
-	if(!data||size<sizeof(struct fdt_header)||size>FIRMWARE_TABLE_MAX_SIZE)EPRET(EINVAL);
+	if(!data||size<sizeof(struct fdt_header)||size>FIRMWARE_TABLE_FDT_MAX_SIZE)EPRET(EINVAL);
 	if(fdt_check_full(data,size))EPRET(EINVAL);
 	size=fdt_totalsize(data);
 	if(!(table=firmware_table_new(FIRMWARE_TABLE_FDT,size)))return NULL;

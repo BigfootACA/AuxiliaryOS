@@ -15,6 +15,8 @@
 #include<kernel/firmware/smbios.h>
 
 #define FIRMWARE_TABLE_MAX_SIZE (1024U*1024U)
+/* Matches Linux arm64 MAX_FDT_SIZE; vendor device trees exceed 1 MiB. */
+#define FIRMWARE_TABLE_FDT_MAX_SIZE (2U*1024U*1024U)
 
 struct firmware_table{
 	unsigned refs;

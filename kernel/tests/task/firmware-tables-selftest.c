@@ -51,6 +51,21 @@ static void fdt_tests(void){
 		check(firmware_table_materialize(table,buffer,4096,UINT64_MAX)==EOVERFLOW,"reject overflowing physical table ranges");
 	}
 	firmware_table_unref(table);
+	{
+		/* Vendor device trees exceed 1 MiB; Linux arm64 accepts up to 2 MiB. */
+		const size_t large=1200U*1024U;
+		uint8_t*tree=malloc(3U*1024U*1024U);
+		firmware_table*big=NULL;
+		if(tree&&!fdt_create_empty_tree(tree,large))big=firmware_table_capture_fdt(tree,large);
+		check(big&&firmware_table_size(big)==large,"capture a vendor FDT larger than 1 MiB");
+		firmware_table_unref(big);
+		big=NULL;
+		if(tree&&!fdt_create_empty_tree(tree,3U*1024U*1024U))
+			big=firmware_table_capture_fdt(tree,3U*1024U*1024U);
+		check(!big,"reject an FDT larger than 2 MiB");
+		firmware_table_unref(big);
+		free(tree);
+	}
 	buffer[0]=0;
 	check(firmware_table_capture_fdt(buffer,4096)==NULL,"reject invalid FDT headers");
 	check(firmware_table_capture_fdt(buffer,1)==NULL,"reject truncated FDT snapshots");
