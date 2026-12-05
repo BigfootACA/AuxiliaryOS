@@ -29,7 +29,8 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
 	memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
 	cred->role=t->aux_role;
-	strlcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
+	memcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
+	cred->role_unit[sizeof(cred->role_unit)-1]=0;
 	cred->service_grants=t->aux_service_grants;
 }
 
@@ -62,10 +63,10 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 				(acl->ent[i].e_id==cred->uid||
 				 (acl->ent[i].e_id==ACL_USER_SERVICE_CAPABILITY&&
 				  cred->role==AUX_ROLE_SERVICE&&
-					  (cred->service_grants&AUX_SERVICE_GRANT_APP_EVENTS)))){
-					r=granted(acl->ent[i].e_perm,mask,want);
-					goto decided;
-				}
+				  (cred->service_grants&AUX_SERVICE_GRANT_APP_EVENTS)))){
+				r=granted(acl->ent[i].e_perm,mask,want);
+				goto decided;
+			}
 		for(uint32_t i=0;i<acl->count;i++){
 			const struct posix_acl_xattr_entry*e=&acl->ent[i];
 			uint32_t id=e->e_tag==ACL_GROUP_OBJ?gid:e->e_id;

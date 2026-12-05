@@ -212,9 +212,15 @@ static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
 
 static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
 	if(!sub||!cred)return;
-	if(sub->maker)
-		perm_cred_task(cred,sub->maker);
-	else
+	if(sub->maker){
+		sched_lock_acquire();
+		if(sub->maker->exiting||sub->maker->state==TASK_ZOMBIE||
+			sub->maker->state==TASK_DEAD)
+			*cred=(perm_cred){.uid=UINT32_MAX,.gid=UINT32_MAX};
+		else
+			perm_cred_task(cred,sub->maker);
+		sched_lock_release();
+	}else
 		*cred=sub->cred;
 	cred->bus=sub->conn->id;
 }
@@ -802,10 +808,12 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 	}
 	if(prefixes){
 		ipcbus_sub*sub;
-		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
-			{ perm_cred cred;
-			  sub_refresh_cred(sub,&cred);
-			if(sends_to(sub,e,perm,&cred,msg))(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)}; }
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));){
+			perm_cred cred;
+			sub_refresh_cred(sub,&cred);
+			if(sends_to(sub,e,perm,&cred,msg))
+				(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+		}
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
 	if(extra)(*to)[n++]=(send_target){.sub=ipcbus_sub_get(extra)};
@@ -874,10 +882,10 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 				continue;
 			}
 			spinlock_lock(&prop->entry->lock);
-				perm_cred cred;
-				sub_refresh_cred(to[i].sub,&cred);
-				bool allowed=prop->entry->prop==prop&&
-					ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(prop->entry),&cred,PERM_READ);
+			perm_cred cred;
+			sub_refresh_cred(to[i].sub,&cred);
+			bool allowed=prop->entry->prop==prop&&
+				ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(prop->entry),&cred,PERM_READ);
 			spinlock_unlock(&prop->entry->lock);
 			if(!allowed){ipcbus_pvalue_put(value);to[i].error=EACCES;continue;}
 			one.data.kptr=value->data;
@@ -926,11 +934,11 @@ bool ipcbus_entry_listening(ipcbus_entry*entry){
 		ipcbus_msg event={.type=IPCBUS_MSG_EVENT};
 		spinlock_lock(&ipcbus_prefix_lock);
 		ipcbus_sub*sub;
-			for(prefix_walk w=prefix_walk_of(&prefix_sending,entry);(sub=prefix_next(&w));){
-				perm_cred cred;
-				sub_refresh_cred(sub,&cred);
-				if(sends_to(sub,entry,perm,&cred,&event)){listening=true;break;}
-			}
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,entry);(sub=prefix_next(&w));){
+			perm_cred cred;
+			sub_refresh_cred(sub,&cred);
+			if(sends_to(sub,entry,perm,&cred,&event)){listening=true;break;}
+		}
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
 	spinlock_unlock(&entry->lock);
@@ -1227,11 +1235,11 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 			// no memory for the list of them: each that would have seen it hears it lost one
 			spinlock_lock(&ipcbus_prefix_lock);
 			for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));){
-					perm_cred cred;
-					sub_refresh_cred(sub,&cred);
-					if(sub->mode==IPCBUS_SUB_MONITOR&&monitor_visible(e,sub)&&
-					    ipcbus_policy_may_see(e,&cred))lose_one_locked(sub);
-				}
+				perm_cred cred;
+				sub_refresh_cred(sub,&cred);
+				if(sub->mode==IPCBUS_SUB_MONITOR&&monitor_visible(e,sub)&&
+				    ipcbus_policy_may_see(e,&cred))lose_one_locked(sub);
+			}
 			spinlock_unlock(&ipcbus_prefix_lock);
 			return;
 		}

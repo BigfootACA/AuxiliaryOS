@@ -1556,7 +1556,6 @@ static bool service_app_events_hold_start(const char *path)
 	unlink("/run/pkgd-app-events-revoked");
 	unlink("/run/pkgd-app-events-done");
 	unlink("/run/pkgd-app-events-event");
-	unlink("/run/pkgd-app-events-fork-event");
 	fd = open("/run/pkgd-app-events-ready",
 		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) < 0)
@@ -1583,14 +1582,6 @@ static bool service_app_events_hold_start(const char *path)
 	}
 	close(fd);
 	fd = open("/run/pkgd-app-events-event",
-		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-	if (fd < 0 || fchmod(fd, 0666) < 0) {
-		if (fd >= 0)
-			close(fd);
-		return false;
-	}
-	close(fd);
-	fd = open("/run/pkgd-app-events-fork",
 		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
 	if (fd < 0 || fchmod(fd, 0666) < 0) {
 		if (fd >= 0)
@@ -1805,29 +1796,29 @@ static void broadcast_tests(void){
 		if(revoked_hold)
 			check(service_app_events_hold_revoke(),
 				"revoke the live app-events grant");
-	if(revoked_hold) {
-		int fork_fd = open("/run/pkgd-app-events-fork", O_RDONLY | O_CLOEXEC);
-		char fork_result[16] = {0};
-		ssize_t fork_length = fork_fd >= 0 ? read(fork_fd, fork_result,
-							 sizeof(fork_result) - 1) : -1;
-
-		if (fork_fd >= 0)
-			close(fork_fd);
-		check(fork_length > 0 && !strncmp(fork_result, "denied", 6),
-			"a role-dropped child cannot prefix-subscribe on an inherited bus");
-	}
+		if(revoked_hold){
+			check(pkgd_test_send_app_event(path)==0,
+				"publish an event after the subscription maker exits");
+		}
 		check(pkgd_test_stop("hello-world")==0,
 			"stop app while private watch is armed");
 		if(revoked_hold){
+			fd=open("/run/pkgd-app-events-revoked",
+				O_WRONLY|O_TRUNC|O_CLOEXEC);
+			if(fd>=0){
+				(void)write(fd,"stop\n",5);
+				close(fd);
+			}
 			struct stat event_stat;
+			bool done=false;
 			for(unsigned int i=0;i<400;i++){
 				int done_fd=open("/run/pkgd-app-events-done",O_RDONLY|O_CLOEXEC);
-				if(done_fd>=0){close(done_fd);break;}
+				if(done_fd>=0){close(done_fd);done=true;break;}
 				usleep(10000);
 			}
-			check(!stat("/run/pkgd-app-events-event",&event_stat)&&
+			check(done&&!stat("/run/pkgd-app-events-event",&event_stat)&&
 				event_stat.st_size==0,
-				"revoked subscriber receives no later app event");
+				"maker-exited child receives no later app event");
 		}
 		check(prefix_child>0&&child_exit(prefix_child)==0,
 			"prefix watcher cannot observe initial or terminal Process");

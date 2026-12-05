@@ -5,6 +5,7 @@
 #include<unistd.h>
 #include<sched.h>
 #include<sys/auxv.h>
+#include<sys/mman.h>
 #include<sys/ipcbus.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
@@ -46,10 +47,9 @@ static void app_events_hold_event(int bus,int sub,const ipcbus_message *msg,
 static int app_events_hold_probe(const char *path_file,const char *ready_file,
 	const char *revoked_file,const char *done_file,const char *event_file)
 {
-	char path[256] = {0}, result[16];
-	int fd, bus, sub, error = 0;
+	char path[256] = {0}, result[32], control[16] = {0};
+	int fd, error = 0;
 	ssize_t length;
-
 	fd = open(path_file, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return 1;
@@ -58,90 +58,138 @@ static int app_events_hold_probe(const char *path_file,const char *ready_file,
 	if (length <= 0)
 		return 1;
 	path[length] = 0;
-	bus = ipcbus_create();
-	if (bus < 0)
-		return 1;
-	app_events_hold_event_file = event_file;
-	sub = ipcbus_subscribe(bus, path, "Events", app_events_hold_event, NULL);
-	if (sub < 0)
+	pid_t maker = fork();
+	if (maker < 0)
 		error = errno;
-	if (!error) {
-		pid_t child = fork();
-
-		if (child == 0) {
-			int prefix = -1, prefix_error = 0, result_fd;
-			const char *prefix_path = "/system/apps/instances";
-			struct ipcbus_reg_args prefix_args = {
-				.flags = IPCBUS_REG_PREFIX,
-				.path = (uintptr_t)prefix_path,
-			};
-
-			app_events_hold_event_file = "/run/pkgd-app-events-fork-event";
-			if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0) < 0 ||
-			    (prefix = ipcbus_sys_subscribe(bus, &prefix_args)) < 0)
-				prefix_error = errno;
-			result_fd = open("/run/pkgd-app-events-fork", O_WRONLY |
-					 O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-			if (result_fd >= 0) {
-				length = snprintf(result, sizeof(result), "%s:%d\n",
-						  prefix < 0 ? "denied" : "allowed",
-						  prefix < 0 ? prefix_error : 0);
-				(void)write(result_fd, result, (size_t)length);
-				close(result_fd);
+	else if (!maker) {
+		int bus = -1, sub = -1, maker_pipe[2] = {-1, -1};
+		pid_t receiver;
+		bus = ipcbus_create();
+		if (bus < 0)
+			_exit(1);
+		app_events_hold_event_file = event_file;
+		sub = ipcbus_subscribe(bus, path, "Events", app_events_hold_event, NULL);
+		if (sub < 0 || pipe(maker_pipe) < 0)
+			_exit(1);
+		receiver = fork();
+		if (receiver < 0)
+			_exit(1);
+		if (!receiver) {
+			struct ipcbus_info info;
+			struct ipcbus_recv_ent entries[16];
+			uint32_t releases[16];
+			unsigned int release_count=0;
+			void *pool=MAP_FAILED;
+			bool stopping = false;
+			char byte;
+			close(maker_pipe[1]);
+			while ((length = read(maker_pipe[0], &byte, 1)) > 0)
+				;
+			if (length < 0)
+				error = errno;
+			close(maker_pipe[0]);
+			if (!error && prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE,
+						   0, 0, 0) < 0)
+				error = errno;
+			if(!error&&ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info)<0)
+				error=errno;
+			if(!error){
+				pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+				if(pool==MAP_FAILED)error=errno;
 			}
-			if (prefix >= 0)
-				ipcbus_close(prefix);
-			ipcbus_destroy(bus);
-			_exit(prefix < 0 && prefix_error == EACCES ? 0 : 1);
+			fd = open(revoked_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
+			if (fd >= 0) {
+				length = snprintf(result, sizeof(result), "%s:%d\n",
+						error ? "error" : "revoked", error);
+				(void)write(fd, result, (size_t)length);
+				close(fd);
+			}
+			if (!error) {
+				app_events_hold_event_file = event_file;
+				for (unsigned int i = 0; i < 300; i++) {
+					struct ipcbus_recv_args args={
+						.release=(uintptr_t)releases,
+						.ents=(uintptr_t)entries,
+						.nrelease=release_count,
+						.ents_cap=sizeof(entries)/sizeof(entries[0]),
+						.timeout_ms=100,
+						.flags=IPCBUS_CLOEXEC,
+					};
+					int control_fd = open(revoked_file, O_RDONLY | O_CLOEXEC);
+					ssize_t control_len = control_fd >= 0 ?
+						read(control_fd, control, sizeof(control) - 1) : -1;
+					if (control_fd >= 0)
+						close(control_fd);
+					if (control_len >= 4 && !strncmp(control, "stop", 4))
+						stopping = true;
+					int count=ipcbus_sys_recv(bus,&args);
+					release_count=0;
+					if(count<0&&errno!=EAGAIN&&errno!=EINTR){error=errno;break;}
+					for(int j=0;j<count;j++){
+						if(entries[j].off!=IPCBUS_OFF_NONE){
+							struct ipcbus_msg_hdr *header=(void*)((uint8_t*)pool+entries[j].off);
+							if(header->type==IPCBUS_MSG_EVENT){
+								int event_fd=open(event_file,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);
+								if(event_fd>=0){(void)write(event_fd,"event\n",6);close(event_fd);}
+							}
+							if(entries[j].handle)releases[release_count++]=entries[j].handle;
+						}
+					}
+					if (stopping)
+						break;
+				}
+			}
+			if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+			fd = open(done_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
+			if (fd >= 0) {
+				(void)write(fd, "done\n", 5);
+				close(fd);
+			}
+			close(sub);
+			close(bus);
+			_exit(error ? 1 : 0);
 		}
-		if (child < 0)
-			error = errno;
-		else {
-			int status;
-
-			if (waitpid(child, &status, 0) != child ||
-				!WIFEXITED(status) || WEXITSTATUS(status))
-				error = EACCES;
+		close(maker_pipe[0]);
+		fd = open(ready_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
+		if (fd >= 0) {
+			char ready[32];
+			length = snprintf(ready, sizeof(ready), "allowed:0\n");
+			(void)write(fd, ready, (size_t)length);
+			close(fd);
 		}
+		close(maker_pipe[1]);
+		_exit(0);
 	}
-	fd = open(ready_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
-	if (fd >= 0) {
-		length = snprintf(result, sizeof(result), "%s:%d\n",
-			error ? "denied" : "allowed", error);
-		(void)write(fd, result, (size_t)length);
-		close(fd);
+	for (unsigned int i = 0; !error && i < 500; i++) {
+		fd = open(ready_file, O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			length = read(fd, result, sizeof(result) - 1);
+			close(fd);
+			if (length > 0 && !strncmp(result, "allowed", 7))
+				break;
+		}
+		usleep(10000);
 	}
-	if (error) {
-		ipcbus_destroy(bus);
+	if (error || maker < 0) {
+		fd = open(ready_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
+		if (fd >= 0) {
+			length = snprintf(result, sizeof(result), "denied:%d\n",
+				error ? error : EIO);
+			(void)write(fd, result, (size_t)length);
+			close(fd);
+		}
 		return 1;
 	}
-	fd = open(revoked_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-	if (fd >= 0) {
-		(void)write(fd, "attempt\n", 8);
-		close(fd);
+	for (unsigned int i = 0; i < 300; i++) {
+		fd = open(revoked_file, O_RDONLY | O_CLOEXEC);
+		length = fd >= 0 ? read(fd, control, sizeof(control) - 1) : -1;
+		if (fd >= 0)
+			close(fd);
+		if (length >= 4 && !strncmp(control, "stop", 4))
+			break;
+		usleep(10000);
 	}
-	if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0) < 0)
-		error = errno;
-	fd = open(revoked_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
-	if (fd >= 0) {
-		length = snprintf(result, sizeof(result), "%s:%d\n",
-			error ? "error" : "revoked", error);
-		(void)write(fd, result, (size_t)length);
-		close(fd);
-	}
-	fd = open(event_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
-	if (fd >= 0)
-		close(fd);
-	for (unsigned int i = 0; i < 300; i++)
-		(void)ipcbus_poll(bus, 100);
-	fd = open(done_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
-	if (fd >= 0) {
-		(void)write(fd, "done\n", 5);
-		close(fd);
-	}
-	ipcbus_close(sub);
-	ipcbus_destroy(bus);
-	return error ? 1 : 0;
+	return 0;
 }
 
 static int app_events_probe(const char *expected,const char *path_file,

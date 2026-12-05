@@ -2375,6 +2375,29 @@ uint64_t pkgd_test_instance(const char*id){
 	for(size_t i=0;i<child_count;i++)if(!strcmp(children[i].id,id))return children[i].instance;
 	errno=ENOENT;return 0;
 }
+int pkgd_test_send_app_event(const char *path){
+	char *end;
+	unsigned long long instance;
+	app_snapshot *snapshot=NULL;
+	ipcbus_value *event=NULL,*detail=NULL;
+	if(!path||strncmp(path,PKGD_APPS_PATH "/instances/i",
+		strlen(PKGD_APPS_PATH "/instances/i")))return EINVAL;
+	errno=0;instance=strtoull(path+strlen(PKGD_APPS_PATH "/instances/i"),&end,10);
+	if(errno||*end||!instance)return EINVAL;
+	for(size_t i=0;i<PKGD_MAX;i++)
+		if(app_snapshots[i].used&&app_snapshots[i].instance==instance)
+			snapshot=&app_snapshots[i];
+	if(!snapshot||snapshot->events<0)return ENOENT;
+	event=ipcbus_value_map();detail=ipcbus_value_map();
+	if(!event||!detail||ipcbus_value_set(detail,"reason",
+		ipcbus_value_string("process-exit"))<0||
+		ipcbus_value_set(event,"kind",ipcbus_value_string("exited"))<0||
+		ipcbus_value_set(event,"detail",detail)<0){
+		ipcbus_value_free(event);ipcbus_value_free(detail);return ENOMEM;
+	}
+	int result=ipcbus_send_channel(snapshot->events,event)<0?errno:0;
+	ipcbus_value_free(event);return result;
+}
 int pkgd_test_stop(const char*id){return package_stop(id,true);}
 int pkgd_test_install_as(uid_t uid,gid_t gid,int fd){
 	if(!admit())return -1;

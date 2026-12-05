@@ -84,6 +84,7 @@ extern int pkgd_test_owner_event_path(uid_t uid, char *path, size_t size);
 extern void pkgd_test_fail_launch_ready(bool fail);
 extern void pkgd_test_exit_launch_ready(bool exit_child);
 extern uint64_t pkgd_test_instance(const char *id);
+extern int pkgd_test_send_app_event(const char *path);
 extern int pkgd_test_stop(const char *id);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
 extern int pkgd_test_running(const char*id);
