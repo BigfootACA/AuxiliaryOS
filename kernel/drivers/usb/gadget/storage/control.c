@@ -220,7 +220,8 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kproperty_create(STORAGE_BUS_PATH,"Composition",IPCBUS_PROP_REVIEW,
 		data,length,set_composition,NULL,&composition_property);
-	if(!r)r=ipcbus_kproperty_set_perm(composition_property,0,0,0644,NULL,0);
+	if(!r)r=ipcbus_kproperty_set_perm(composition_property,0,IPCBUS_GROUP_USBD,
+		0660,NULL,0);
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	if(!r)r=ipcbus_write_map_begin(&w);

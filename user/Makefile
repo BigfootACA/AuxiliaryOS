@@ -119,6 +119,7 @@ include $(TOPDIR)/user/registry-editor/Makefile
 include $(TOPDIR)/user/boot-config/Makefile
 include $(TOPDIR)/user/livewallpaperd/Makefile
 include $(TOPDIR)/user/desktopd/Makefile
+include $(TOPDIR)/user/usbd/Makefile
 include $(TOPDIR)/user/bootd/Makefile
 target-user += $(O)/user/start.c.o
 

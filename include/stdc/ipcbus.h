@@ -43,6 +43,10 @@
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 
+#ifndef IPCBUS_GROUP_USBD
+#define IPCBUS_GROUP_USBD 3006U
+#endif
+
 // how long a call waits for its answer unless told otherwise
 #define IPCBUS_DEFAULT_TIMEOUT_MS 25000
 
