@@ -7,6 +7,8 @@
 #include<kernel/mm/cache.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/soc/dma.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/log.h>
 #include"../../../video/window/window-private.h"
 #include<stdlib.h>
 
@@ -329,6 +331,42 @@ static void gfx2d_test_dma_shm_alias(gfx2d_queue*q){
 	gfx_bo_put(shm_bo),gfx_bo_put(old_bo),gfx_bo_put(dma_bo);
 	if(file)file_unref(file);
 	if(cpu)dma_free_coherent(&dev,PAGE_SIZE,cpu,dma);
+}
+
+/* Scanout-sized buffers are compared on every present, under a spinlock. */
+static void gfx2d_test_alias_scale(void){
+	gfx_bo*a=NULL,*b=NULL,*left=NULL,*right=NULL,*middle=NULL;
+	file*file=NULL;
+	ipcbus_kshm shm={0};
+	uint64_t freq=timer_read_freq(),start,took=0;
+	bool alias=true;
+	int r=gfx_bo_create_cached(1024,2048,4096,FORMAT_ARGB8888,&a);
+	if(!r)r=gfx_bo_create_cached(1024,2048,4096,FORMAT_ARGB8888,&b);
+	if(!r){
+		start=timer_read_tick();
+		alias=gfx_bo_alias(a,b);
+		took=freq?(timer_read_tick()-start)*1000U/freq:0;
+	}
+	if(took>=10U)log_error("gfx2d alias check of two 8 MiB buffers took %llu ms",
+		(unsigned long long)took);
+	check(!r&&!alias&&took<10U,"two 8 MiB buffers are found separate in linear time");
+	r=shmem_file_create("gfx2d-alias-span",PAGE_SIZE,FILE_READ|FILE_WRITE,&file);
+	if(!r){
+		shmem_allow_sealing(file);
+		r=shmem_add_seals(file,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW);
+	}
+	shm=(ipcbus_kshm){.file=file,.size=64,.writable=true};
+	if(!r)r=gfx_bo_import(&shm,16,1,64,FORMAT_ARGB8888,&left);
+	shm.offset=64;
+	if(!r)r=gfx_bo_import(&shm,16,1,64,FORMAT_ARGB8888,&right);
+	shm.offset=32;
+	if(!r)r=gfx_bo_import(&shm,16,1,64,FORMAT_ARGB8888,&middle);
+	check(!r&&!gfx_bo_alias(left,right)&&gfx_bo_alias(left,middle)&&
+		gfx_bo_alias(middle,right),
+		"buffers in one page alias only where their bytes overlap");
+	gfx_bo_put(middle),gfx_bo_put(right),gfx_bo_put(left);
+	if(file)file_unref(file);
+	gfx_bo_put(b),gfx_bo_put(a);
 }
 
 static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
@@ -867,6 +905,7 @@ void test_gfx2d(void){
 	gfx2d_test_convert(q,src);
 	gfx2d_test_import(q,src);
 	gfx2d_test_dma_shm_alias(q);
+	gfx2d_test_alias_scale();
 	completion_init(&state.entered,"gfx2d-entered");
 	completion_init(&state.release,"gfx2d-release");
 	r=gfx2d_engine_register(&engine);

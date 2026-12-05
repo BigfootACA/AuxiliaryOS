@@ -57,6 +57,78 @@ static bool gfx_bo_page_ranges_overlap(page*const*left,size_t left_count,
 	return false;
 }
 
+struct gfx_bo_page_span{
+	page*page;
+	uint32_t begin,end;
+};
+
+static bool gfx_bo_page_span_before(const struct gfx_bo_page_span*left,
+	const struct gfx_bo_page_span*right){
+	uintptr_t l=(uintptr_t)left->page,r=(uintptr_t)right->page;
+	return l!=r?l<r:left->begin<right->begin;
+}
+
+static void gfx_bo_page_span_sift(struct gfx_bo_page_span*spans,size_t root,size_t count){
+	for(;;){
+		size_t child=root*2U+1U;
+		struct gfx_bo_page_span swap;
+		if(child>=count)return;
+		if(child+1U<count&&gfx_bo_page_span_before(&spans[child],&spans[child+1U]))child++;
+		if(!gfx_bo_page_span_before(&spans[root],&spans[child]))return;
+		swap=spans[root],spans[root]=spans[child],spans[child]=swap;
+		root=child;
+	}
+}
+
+/* Heapsort: no allocation, and no worst case beyond n log n. */
+static void gfx_bo_page_span_sort(struct gfx_bo_page_span*spans,size_t count){
+	for(size_t i=count/2U;i>0;i--)gfx_bo_page_span_sift(spans,i-1U,count);
+	for(size_t end=count;end>1U;end--){
+		struct gfx_bo_page_span swap=spans[0];
+		spans[0]=spans[end-1U],spans[end-1U]=swap;
+		gfx_bo_page_span_sift(spans,0,end-1U);
+	}
+}
+
+/* Without an index the slower pairwise check still answers correctly. */
+static void gfx_bo_index_pages(gfx_bo*bo){
+	uint64_t first=bo->offset%PAGE_SIZE,last=first+bo->size;
+	struct gfx_bo_page_span*spans;
+	size_t count=0;
+	if(!bo->pages||!bo->npages)return;
+	spans=calloc(bo->npages,sizeof(*spans));
+	if(!spans)return;
+	for(size_t i=0;i<bo->npages;i++){
+		uint64_t start=(uint64_t)i*PAGE_SIZE;
+		uint64_t begin=MAX(first,start),end=MIN(last,start+PAGE_SIZE);
+		if(begin>=end)continue;
+		spans[count++]=(struct gfx_bo_page_span){
+			.page=bo->pages[i],.begin=(uint32_t)(begin-start),.end=(uint32_t)(end-start),
+		};
+	}
+	gfx_bo_page_span_sort(spans,count);
+	bo->page_index=spans;
+	bo->page_index_count=count;
+}
+
+static bool gfx_bo_page_index_overlap(const gfx_bo*a,const gfx_bo*b){
+	const struct gfx_bo_page_span*left=a->page_index,*right=b->page_index;
+	size_t i=0,j=0;
+	while(i<a->page_index_count&&j<b->page_index_count){
+		uintptr_t l=(uintptr_t)left[i].page,r=(uintptr_t)right[j].page;
+		size_t left_end=i,right_end=j;
+		if(l<r){i++;continue;}
+		if(r<l){j++;continue;}
+		while(left_end<a->page_index_count&&left[left_end].page==left[i].page)left_end++;
+		while(right_end<b->page_index_count&&right[right_end].page==right[j].page)right_end++;
+		for(size_t x=i;x<left_end;x++)
+			for(size_t y=j;y<right_end;y++)
+				if(MAX(left[x].begin,right[y].begin)<MIN(left[x].end,right[y].end))return true;
+		i=left_end,j=right_end;
+	}
+	return false;
+}
+
 static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
 	dma_buffer_view*dma_owner,uint64_t offset,uint64_t size,
 	page*const*pages,size_t npages,size_t page_offset){
@@ -314,6 +386,7 @@ int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,colo
 		if(!pages[i]){r=EFAULT;goto fail;}
 	}
 	bo->backing_valid=true;
+	gfx_bo_index_pages(bo);
 	file_ref(shm->file);
 	bo->memfd=shm->file;
 	bo->reservation=gfx_bo_reservation_get(bo->memfd,NULL,bo->offset,bo->size,
@@ -400,6 +473,7 @@ int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,
 	bo->cpu=bo->dma->cpu,bo->pages=bo->dma->pages,bo->npages=bo->dma->npages;
 	bo->dma_address=dma,bo->dma_device=dev;
 	bo->uncached=bo->dma->uncached,bo->backing_valid=true;
+	gfx_bo_index_pages(bo);
 	bo->reservation=gfx_bo_reservation_get(NULL,bo->dma,0,bo->size,
 		bo->pages,bo->npages,0);
 	if(!bo->reservation){r=ENOMEM;gfx_bo_put(bo);return r;}
@@ -448,13 +522,16 @@ void gfx_bo_put(gfx_bo*bo){
 	if(bo->memfd)file_unref(bo->memfd);
 	if(bo->dma)dma_buffer_put(bo->dma);
 	else free((void*)bo->pages);
+	free(bo->page_index);
 	free(bo);
 }
 
 bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b){
 	if(!a||!b)return false;
 	if(a==b)return true;
-	if(gfx_bo_page_ranges_overlap(a->pages,a->npages,a->offset%PAGE_SIZE,
+	if(a->page_index&&b->page_index){
+		if(gfx_bo_page_index_overlap(a,b))return true;
+	}else if(gfx_bo_page_ranges_overlap(a->pages,a->npages,a->offset%PAGE_SIZE,
 		a->size,b->pages,b->npages,b->offset%PAGE_SIZE,b->size))return true;
 	if(a->dma&&b->dma&&a->dma->owner==b->dma->owner)return true;
 	return a->memfd&&b->memfd&&gfx_bo_reservation_file(a->memfd)==

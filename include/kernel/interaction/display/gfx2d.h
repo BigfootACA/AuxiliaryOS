@@ -28,12 +28,17 @@ typedef struct gfx2d_write_reservation{
 	uint64_t sequence;
 }gfx2d_write_reservation;
 
+struct gfx_bo_page_span;
+
 struct gfx_bo{
 	uint32_t width,height;
 	size_t stride,size;
 	color_format format;
 	page*const*pages;
 	size_t npages;
+	/* The bytes used in each page, sorted by page, so alias checks stay linear. */
+	struct gfx_bo_page_span*page_index;
+	size_t page_index_count;
 	void*cpu;
 	file*memfd;
 	uint64_t offset;
