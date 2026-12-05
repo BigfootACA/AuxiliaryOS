@@ -239,6 +239,7 @@ header_func int mm_add_phy_mem_simple(
 	uint32_t flags
 ){
 	memory_map item;
+	uint64_t end;
 	/*
 	 * mm_add_phy_mem() validates every field and raw_add() copies the whole
 	 * struct, so nothing may be left indeterminate. strncpy() also never
@@ -248,15 +249,24 @@ header_func int mm_add_phy_mem_simple(
 	memzero(&item,sizeof(item));
 	if(name)strlcpy(item.name,name,sizeof(item.name));
 	item.type=type,item.flags.num=flags;
-	/* Clamp before page rounding, including extents whose original end wraps. */
-	if(base<=PHY_ADDR_MAX&&size&&size-1>PHY_ADDR_MAX-base)size=PHY_ADDR_MAX-base+1;
 	item.base=round_down(base,PAGE_SIZE);
 	/*
 	 * Cover the page holding the last byte. Rounding the size alone loses it
 	 * when base is not page aligned, as with an initrd a bootloader placed
-	 * at 0x...800. Wholly unaddressable ranges are empty intersections.
+	 * at 0x...800. A wrapping end becomes empty so mm_add_phy_mem() reports
+	 * it through the normal reservation path.
 	 */
-	item.size=!size?0:base>PHY_ADDR_MAX?PAGE_SIZE:round_up(base+size,PAGE_SIZE)-item.base;
+	if (size > UINT64_MAX - base) {
+		item.size = 0;
+	} else {
+		end = base + size;
+		if (size && end > UINT64_MAX - (PAGE_SIZE - 1U)) {
+			item.size = 0;
+		} else {
+			item.size = !size ? 0 :
+				round_up(end, PAGE_SIZE) - item.base;
+		}
+	}
 	return mm_add_phy_mem(&item);
 }
 

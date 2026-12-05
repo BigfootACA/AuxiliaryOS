@@ -423,12 +423,27 @@ static int reserved_selftest(void){
 	}
 	if((node=reserved_tree(tree,2,4096))<0)goto out;
 	{
-		const fdt64_t overflow[]={cpu_to_fdt64(UINT64_MAX-4095),cpu_to_fdt64(4096)};
-		if(fdt_setprop(tree,node,"reg",overflow,sizeof(overflow)))goto out;
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&!size,"skip an extent entirely above physical memory");
-		if(fdt_setprop_u64(tree,node,"size",4096)||
-		   fdt_setprop(tree,node,"alloc-ranges",overflow,sizeof(overflow))||fdt_delprop(tree,node,"reg"))goto out;
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject overflowing fixed allocations");
+		fdt64_t overflow[] = {
+			cpu_to_fdt64(PHY_ADDR_MAX + 1ULL), cpu_to_fdt64(PAGE_SIZE),
+		};
+		if (fdt_setprop(tree, node, "reg", overflow, sizeof(overflow)))
+			goto out;
+		r = fdt_get_reserved_reg(tree, node, 0, &base, &size);
+		check(r == -FDT_ERR_BADVALUE, "reject a base above physical memory");
+		overflow[0] = cpu_to_fdt64(PHY_ADDR_MAX - PAGE_SIZE + 1);
+		overflow[1] = cpu_to_fdt64(UINT64_MAX);
+		if (fdt_setprop(tree, node, "reg", overflow, sizeof(overflow)))
+			goto out;
+		r = fdt_get_reserved_reg(tree, node, 0, &base, &size);
+		check(r == -FDT_ERR_BADVALUE, "reject a fixed range whose end overflows");
+		overflow[0] = cpu_to_fdt64(UINT64_MAX - 4095);
+		overflow[1] = cpu_to_fdt64(4096);
+		if (fdt_setprop_u64(tree, node, "size", 4096) ||
+		    fdt_setprop(tree, node, "alloc-ranges", overflow, sizeof(overflow)) ||
+		    fdt_delprop(tree, node, "reg"))
+			goto out;
+		r = fdt_get_reserved_reg(tree, node, 0, &base, &size);
+		check(r == -FDT_ERR_BADVALUE, "reject overflowing fixed allocations");
 	}
 	r=many_allocations();
 	if(!r)r=reservation_mapping();

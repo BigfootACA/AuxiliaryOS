@@ -122,27 +122,36 @@ static void assert_unallocatable(uint64_t base,uint64_t size){
 	uintn_t address;size_t count=0;
 	while((address=mm_early_reserve_phys("allocation",PAGE_SIZE,PAGE_SIZE))){
 		assert(address<base||address>=base+size);
-		assert(address!=PHY_ADDR_MAX+1ULL-PAGE_SIZE);count++;
+		count++;
 	}
 	assert(count==4097+(fdt_injection!=0));
+}
+
+static void assert_invalid_range(uint64_t base, uint64_t size)
+{
+	int ret = mm_add_phy_mem_simple("invalid", MEM_RESERVED, base, size,
+		MEM_FLAG_RW);
+	assert(ret == EINVAL);
 }
 static void fdt_reservation_failures(void){
 	for(unsigned injection=0;injection<3;injection++)for(unsigned stopped=0;stopped<2;stopped++){
 		setup(stopped,2);
 		descriptors[0].type=efi_conventional_memory;descriptors[0].pages=4096;
-		/* A wrapping /memreserve/ entry clamps to the last page. */
+		/* A valid reservation overlaps conventional EFI RAM. */
 		uint64_t top=PHY_ADDR_MAX+1ULL-PAGE_SIZE;
+		uint64_t reserved = top - 3 * PAGE_SIZE;
 		descriptors[1]=(efi_memory_descriptor){.type=efi_conventional_memory,
-			.physical_start.uintn=top-3*PAGE_SIZE,.pages=4,.attribute=EFI_MEMORY_WB};
+			.physical_start.uintn = reserved, .pages = 4,
+			.attribute = EFI_MEMORY_WB};
 		assert(!fdt_setprop_u32(tree,0,"#address-cells",2));
 		assert(!fdt_setprop_u32(tree,0,"#size-cells",2));
 		int bank=fdt_add_subnode(tree,0,"memory");assert(bank>=0);
 		assert(!fdt_setprop_string(tree,bank,"device_type","memory"));
 		fdt64_t banks[]={cpu_to_fdt64(0x1000000),cpu_to_fdt64(0x1000000),
-			cpu_to_fdt64(top-3*PAGE_SIZE),cpu_to_fdt64(4*PAGE_SIZE)};
+			cpu_to_fdt64(reserved), cpu_to_fdt64(4 * PAGE_SIZE)};
 		assert(!fdt_setprop(tree,bank,"reg",banks,sizeof(banks)));
 		mm_phy_map_reset();
-		assert(!fdt_add_mem_rsv(tree,top,UINT64_MAX));
+		assert(!fdt_add_mem_rsv(tree, reserved, PAGE_SIZE));
 		/* Conventional EFI RAM overlaps a legal FDT reservation. */
 		assert(!fdt_add_mem_rsv(tree,0x1002000,PAGE_SIZE));
 		assert(!fdt_add_mem_rsv(tree,0x1004000,PAGE_SIZE));
@@ -157,14 +166,18 @@ static void fdt_reservation_failures(void){
 		}
 		scan_fdt_first();
 		memory_map item;
-		assert(mm_lookup_phy_map_item(&item,top)&&item.type==MEM_RESERVED&&
-			item.base==top&&item.size==PAGE_SIZE);
-		assert(mm_add_phy_mem_simple("outside",MEM_RESERVED,PHY_ADDR_MAX+1ULL,PAGE_SIZE,MEM_FLAG_RW)==0);
+		assert(mm_lookup_phy_map_item(&item, reserved));
+		assert(item.type == MEM_RESERVED);
+		assert(item.base == reserved);
+		assert(item.size == PAGE_SIZE);
+		assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE);
+		assert_invalid_range(0x2000000, UINT64_MAX);
+		assert_invalid_range(top, 2 * PAGE_SIZE);
 		/* A failed independent insertion must not discard the earlier legal one. */
 		test_reserver.value=NULL;
 		assert_unallocatable(0x1002000,PAGE_SIZE);
 	}
-	puts("FDT reservation integration: passed (clamp, EINVAL, callback refusal, strict panic, allocator exclusion)");
+	puts("FDT range integration passed (errors, panic, allocator exclusion)");
 }
 static void fdt_reserved_reg(unsigned scenario,unsigned order){
 	const uint64_t top=PHY_ADDR_MAX+1ULL-PAGE_SIZE;
@@ -195,12 +208,15 @@ static void fdt_reserved_reg(unsigned scenario,unsigned order){
 		node=fdt_subnode_offset(tree,parent,"fixture");assert(node>=0);
 		assert(!fdt_setprop_u64(tree,node,"size",0));
 	}else assert(!fdt_setprop(tree,node,"reg",reg,length));
-	if(scenario==3||scenario==5){
+	if (scenario == 0 || scenario == 1 || scenario == 2 ||
+	    scenario == 3 || scenario == 5) {
 		expect_panic(scan_fdt_first,"earlier physical memory reservation failed");
 		mm_phy_map_reset();efi_runtime_fill_fdt();
 		expect_panic(mm_scan_memory_fdt,"physical memory reservation failed");
 		printf("reserved-memory %s: strict panic before and after EFI import\n",
-			scenario==3?"malformed reg":"dynamic zero size");
+			scenario == 0 ? "out-of-range base" : scenario == 1 ? "wrapping reg" :
+			scenario == 2 ? "range beyond physical memory" :
+			scenario == 3 ? "malformed reg" : "dynamic zero size");
 		return;
 	}
 	if(setjmp(failure)){fprintf(stderr,"FAIL: %s\n",panic_message);exit(1);}
@@ -213,7 +229,6 @@ static void fdt_reserved_reg(unsigned scenario,unsigned order){
 		assert(mm_lookup_phy_map_item(&item,at)&&item.type==MEM_RESERVED&&item.flags.bits.nomap);
 		assert(mm_fdt_range_nomap(at,PAGE_SIZE));
 	}
-	if(scenario==1||scenario==2)assert(item.base==reserved&&item.size==PHY_ADDR_MAX-reserved+1);
 	if(scenario==4){
 		uint64_t address,size;
 		assert(!fdt_get_reserved_reg(tree,node,0,&address,&size)&&address==base&&!size);
@@ -236,8 +251,7 @@ static void fdt_reserved_reg(unsigned scenario,unsigned order){
 	}
 	assert(count==4-blocked);
 	printf("reserved-memory %s: inventory, allocator and no-map passed\n",
-		scenario==0?"out-of-range then valid":scenario==1?"wrapping reg":
-		scenario==2?"ordinary clamped reg":order==0?"zero then valid, strict after scan":
+		order == 0 ? "zero then valid, strict after scan" :
 		order==1?"zero then valid, strict before scan":"zero then valid, non-strict");
 }
 static void kernel_reservation_failures(void){

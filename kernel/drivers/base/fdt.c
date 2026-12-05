@@ -301,9 +301,11 @@ int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 		if(alignment&&(address&(alignment-1U)))return -FDT_ERR_BADVALUE;
 	}
 done:
-	/* Clip before adding the raw length: the original end may wrap. */
-	if(address>PHY_ADDR_MAX)length=0;
-	else if(length>PHY_ADDR_MAX-address+1)length=PHY_ADDR_MAX-address+1;
+	if (address > PHY_ADDR_MAX || length > UINT64_MAX - address ||
+	    (length && length - 1 > PHY_ADDR_MAX - address) ||
+	    (length && address + length > UINT64_MAX - (PAGE_SIZE - 1U))) {
+		return -FDT_ERR_BADVALUE;
+	}
 	if(base)*base=address;
 	if(size)*size=length;
 	return 0;
