@@ -195,6 +195,21 @@ void test_display_refresh_modes(void){
 	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
 	check(!fdt_setprop(f->tree,node,"qcom,mdss-dsi-timing-switch-command",command,sizeof(command)-1U)&&
 		refresh_fixture_parse(f)==EINVAL,"truncated command payload is rejected");
+	{
+		/* Downstream panels set message flags in byte 3, e.g. 0x40. */
+		static const uint8_t flagged[]={0x39,0,0,0x40,0,0,2,0xff,0x10,0x39,1,0,0,0,0,2,0xb2,0x91};
+		node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(!fdt_setprop(f->tree,node,"qcom,mdss-dsi-timing-switch-command",command,sizeof(command)),
+			"restore the timing command");
+		node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(!fdt_setprop(f->tree,node,"qcom,mdss-dsi-timing-switch-video-command",
+			flagged,sizeof(flagged))&&!refresh_fixture_parse(f)&&
+			(mode=refresh_fixture_mode(f,60000))&&mode->video_command.length==sizeof(flagged),
+			"command message flags do not reject a timing");
+		node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(!fdt_delprop(f->tree,node,"qcom,mdss-dsi-timing-switch-video-command"),
+			"drop the flagged command");
+	}
 	check(!refresh_fixture_init(f,true),"reset vendor fixture");
 	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@1");
 	check(!fdt_setprop_u32(f->tree,node,"qcom,mdss-dsi-panel-framerate",0)&&

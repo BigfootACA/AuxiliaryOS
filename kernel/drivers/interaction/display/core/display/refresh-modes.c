@@ -84,7 +84,8 @@ static int refresh_command(of_node*node,const char*key,const char*state,
 		size_t bytes;
 		if((size_t)length-offset<7U)return EINVAL;
 		bytes=((size_t)p[offset+5U]<<8)|p[offset+6U];
-		if(p[offset+1U]>1U||p[offset+2U]>3U||p[offset+3U]>1U||
+		/* Byte 3 holds downstream message flags; commands are sent one by one. */
+		if(p[offset+1U]>1U||p[offset+2U]>3U||
 			bytes>(size_t)length-offset-7U)return EINVAL;
 		offset+=7U+bytes;
 	}
