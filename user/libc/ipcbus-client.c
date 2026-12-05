@@ -1496,6 +1496,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->ngroups=h->ngroups;
 	memcpy(msg->groups,h->groups,sizeof(msg->groups));
 	msg->role=h->role;
+	strlcpy(msg->role_unit,h->role_unit,sizeof(msg->role_unit));
 	msg->caps=h->caps;
 	msg->flags=h->flags;
 	msg->call_id=h->call_id;

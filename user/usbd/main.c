@@ -134,6 +134,7 @@ static int32_t storage_action(int bus,ipcbus_call*call,const ipcbus_message*m,vo
 
 static int32_t composition(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	size_t length;
+	(void)call;
 	const char*selection=ipcbus_view_string(m->value,&length);
 	(void)ctx;
 	if(!selection||strlen(selection)!=length)return -EINVAL;
