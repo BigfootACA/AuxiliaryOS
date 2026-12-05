@@ -709,7 +709,26 @@ static bool permission_allowed(const pkgd_manifest*manifest,const pkgd_manifest_
 		return context&&context->system_package&&
 			permission_privapp_read(privapp,entry->name,manifest->id,&allowed)==0&&allowed;
 	}
-	return true;
+	if(!strcmp(level,"dangerous"))return context&&context->dangerous_approved;
+	return !strcmp(level,"normal");
+}
+
+static bool permission_install_allowed(const pkgd_manifest*manifest,
+	const pkgd_manifest_context*context,const pkgd_permission_entry*entry,
+	const char*privapp,const char*group_level){
+	const char*level=group_level&&permission_level_stricter(group_level,entry->level)?
+		group_level:entry->level;
+	return !strcmp(level,"dangerous")||
+		permission_allowed(manifest,context,entry,privapp,group_level);
+}
+
+static bool permission_grant_allowed(const pkgd_manifest*manifest,
+	const pkgd_manifest_context*context,const pkgd_permission_entry*entry,
+	const char*privapp,const char*group_level){
+	const char*level=group_level&&permission_level_stricter(group_level,entry->level)?
+		group_level:entry->level;
+	if(!strcmp(level,"dangerous"))return context&&context->dangerous_approved;
+	return permission_allowed(manifest,context,entry,privapp,group_level);
 }
 
 static int validate_permissions(const pkgd_manifest*out,const pkgd_manifest_context*context){
@@ -748,17 +767,21 @@ static int validate_permissions(const pkgd_manifest*out,const pkgd_manifest_cont
 		for(size_t member=0;member<group->permission_count;member++){
 			const pkgd_permission_entry*entry=
 				permission_find(entries,count,group->permissions[member]);
-			if(entry&&!permission_allowed(out,context,entry,privapp,group->level)){errno=EACCES;goto done;}
+			if(entry&&!permission_install_allowed(out,context,entry,privapp,group->level)){
+				errno=EACCES;goto done;
+			}
 		}
 	}
 	for(size_t i=0;i<out->permission_use_count;i++){
 		const pkgd_permission_entry*entry=permission_find(entries,count,out->permission_uses[i]);
-		if(entry&&permission_allowed(out,context,entry,privapp,NULL))continue;
+		if(entry&&permission_install_allowed(out,context,entry,privapp,NULL))continue;
 		bool declared=false;
 		for(size_t j=0;j<out->permission_declare_count;j++)
 			if(!strcmp(out->permission_declares[j],out->permission_uses[i]))declared=true;
 		if(!entry&&!declared){errno=ENOENT;goto done;}
-		if(entry&&!permission_allowed(out,context,entry,privapp,NULL)){errno=EACCES;goto done;}
+		if(entry&&!permission_install_allowed(out,context,entry,privapp,NULL)){
+			errno=EACCES;goto done;
+		}
 	}
 	result=0;
 done: free(groups);free(entries);return result;
@@ -794,7 +817,7 @@ int pkgd_permission_grants(const pkgd_manifest*manifest,const pkgd_manifest_cont
 			if(strcmp(groups[j].name,manifest->permission_groups[i]))continue;
 			for(size_t k=0;k<groups[j].permission_count;k++){
 				const pkgd_permission_entry*entry=permission_find(entries,ec,groups[j].permissions[k]);
-				if(entry&&permission_allowed(manifest,context,entry,privapp,groups[j].level)&&
+				if(entry&&permission_grant_allowed(manifest,context,entry,privapp,groups[j].level)&&
 				   used<PKGD_PERMISSION_MAX){
 					bool duplicate=false;
 					for(size_t at=0;at<used;at++)if(!strcmp(out[at].name,entry->name)){duplicate=true;break;}
@@ -806,7 +829,7 @@ int pkgd_permission_grants(const pkgd_manifest*manifest,const pkgd_manifest_cont
 	}
 	for(size_t i=0;i<manifest->permission_use_count;i++){
 		const pkgd_permission_entry*entry=permission_find(entries,ec,manifest->permission_uses[i]);
-		if(entry&&permission_allowed(manifest,context,entry,privapp,NULL)&&used<PKGD_PERMISSION_MAX){
+		if(entry&&permission_grant_allowed(manifest,context,entry,privapp,NULL)&&used<PKGD_PERMISSION_MAX){
 			bool duplicate=false;
 			for(size_t at=0;at<used;at++)if(!strcmp(out[at].name,entry->name)){duplicate=true;break;}
 			if(!duplicate){strcpy(out[used].name,entry->name);strcpy(out[used++].level,entry->level);}

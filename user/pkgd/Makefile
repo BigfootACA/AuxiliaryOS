@@ -32,7 +32,8 @@ target-user-pkgd += $(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libs
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
 target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o $(O)/user/pkgd/tests/snapshot.c.o \
 	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \
-	$(O)/user/libcjson.so $(O)/user/libconf.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
+	$(O)/user/libcjson.so $(O)/user/libconf.so $(O)/user/libhttp/http.c.o \
+	$(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
 target-user-pkgd-core += $(pkgd-mxml-objects)
 $(O)/user/pkgd.elf: $(target-user-pkgd)
 target-user += $(O)/user/pkgd.stripped.elf

@@ -165,28 +165,68 @@ static bool apphost_gui_group(void){
 	errno=EACCES;
 	return false;
 }
+
+static bool apphost_network_grant(const char*id){
+	int bus=ipcbus_create();bool granted=false;int64_t cursor=0;
+	if(bus<0)return false;
+	for(;;){
+		ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+		int64_t next=0;
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"cursor");ipcbus_write_int(&writer,cursor);
+		ipcbus_write_map_end(&writer);
+		if(ipcbus_call_method_writer(bus,PKGD_PATH,"Grants",&writer,&reply)>=0&&reply.status>=0){
+			ipcbus_view entries=ipcbus_view_get(reply.value,"entries");
+			(void)ipcbus_view_int(ipcbus_view_get(reply.value,"next"),&next);
+			for(size_t i=0;entries.at&&i<ipcbus_view_count(entries);i++){
+				ipcbus_view entry=ipcbus_view_at(entries,i);
+				const char*entry_id=ipcbus_view_string(ipcbus_view_get(entry,"id"),NULL);
+				ipcbus_view grants;
+				if(!entry_id||strcmp(entry_id,id))continue;
+				grants=ipcbus_view_get(entry,"grants");
+				for(size_t j=0;grants.at&&j<ipcbus_view_count(grants);j++){
+					const char*name=ipcbus_view_string(ipcbus_view_get(
+						ipcbus_view_at(grants,j),"name"),NULL);
+					if(name&&!strcmp(name,PKGD_PERMISSION_NETWORK))granted=true;
+				}
+			}
+		}
+		ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);
+		if(granted||next<=cursor)break;
+		cursor=next;
+	}
+	ipcbus_destroy(bus);
+	return granted;
+}
 static int run_activity(int package_root,const char*activity_path,const char*requested,
 	const char*package_id,const char*allowed,bool network){
 	char*layout,*app_xml,*converted;size_t layout_len,app_len,converted_len;
-	mxml_node_t*tree,*activity,*node;package_ui ui={0};
+	mxml_node_t*tree,*activity,*node;package_ui ui={0};int zipfs=-1;
 	char app_path[PKGD_PATH_MAX],layout_path[PKGD_PATH_MAX];
-	if(snprintf(app_path,sizeof(app_path),"/%s",activity_path)>=(int)sizeof(app_path))return -1;
-	if(read_package(package_root,app_path,&app_xml,&app_len)<0)return -1;
-	tree=mxmlLoadString(NULL,app_xml,MXML_OPAQUE_CALLBACK);free(app_xml);if(!tree)return -1;
+	zipfs=openat(package_root,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(zipfs>=0)package_root=zipfs;
+	else if(errno!=ENOENT)return -1;
+	if(snprintf(app_path,sizeof(app_path),"/%s",activity_path)>=(int)sizeof(app_path))goto fail;
+	if(read_package(package_root,app_path,&app_xml,&app_len)<0)goto fail;
+	tree=mxmlLoadString(NULL,app_xml,MXML_OPAQUE_CALLBACK);free(app_xml);if(!tree)goto fail;
 	activity=mxmlFindElement(tree,tree,"SimpleInitActivity",NULL,NULL,MXML_DESCEND_FIRST);
 	node=activity?mxmlFindElement(activity,activity,"Name",NULL,NULL,MXML_DESCEND_FIRST):NULL;
-	const char*name=node?mxmlGetOpaque(node):NULL;if(requested&&requested[0]&&(!name||strcmp(name,requested))){mxmlDelete(tree);errno=ENOENT;return -1;}
+	const char*name=node?mxmlGetOpaque(node):NULL;
+	if(requested&&requested[0]&&(!name||strcmp(name,requested))){
+		mxmlDelete(tree);errno=ENOENT;goto fail;
+	}
 	node=activity?mxmlFindElement(activity,activity,"LayoutFile",NULL,NULL,MXML_DESCEND_FIRST):NULL;const char*layout_name=node?mxmlGetOpaque(node):NULL;
-	if(!layout_name||layout_name[0]!='/'){mxmlDelete(tree);return -1;}
+	if(!layout_name||layout_name[0]!='/'){mxmlDelete(tree);goto fail;}
 	snprintf(layout_path,sizeof(layout_path),"%s",layout_name);
 	mxmlDelete(tree);
-	if(read_package(package_root,layout_path,&layout,&layout_len)<0)return -1;
-	if(convert_layout(layout,&converted,&converted_len,&ui)<0){free(layout);package_cleanup(&ui);return -1;}
+	if(read_package(package_root,layout_path,&layout,&layout_len)<0)goto fail;
+	if(convert_layout(layout,&converted,&converted_len,&ui)<0){free(layout);package_cleanup(&ui);goto fail;}
 	free(layout);ui.xml=converted;ui.length=converted_len;
 	for(size_t i=0;i<ui.script_count;i++)
 		if(read_package(package_root,ui.scripts[i].path,
-			&ui.scripts[i].source,&ui.scripts[i].length)<0){package_cleanup(&ui);return -1;}
-	if(pkgd_app_open(package_id,network,allowed,&ui.app)<0){package_cleanup(&ui);return -1;}
+			&ui.scripts[i].source,&ui.scripts[i].length)<0){package_cleanup(&ui);goto fail;}
+	if(pkgd_app_open(package_id,network,allowed,&ui.app)<0){package_cleanup(&ui);goto fail;}
 	struct aux_lv_app_host host={.title="Package",.width=360,.height=280,.build=package_build,.tick=package_tick,.cleanup=package_cleanup,.opaque=&ui,.once=true};
 	shell_prefs prefs;
 	gui_window_caps caps;
@@ -200,14 +240,21 @@ static int run_activity(int package_root,const char*activity_path,const char*req
 	host.height=shell_prefs_scale(host.height,dpi);
 	if(caps.width&&host.width>caps.width)host.width=caps.width;
 	if(caps.height&&host.height>caps.height)host.height=caps.height;
-	int result=aux_lv_app_run(&host);return result<0?-1:0;
+	int result=aux_lv_app_run(&host);
+	if(zipfs>=0)close(zipfs);
+	return result<0?-1:0;
+
+fail:
+	if(zipfs>=0)close(zipfs);
+	return -1;
 }
-int apphost_main(int argc,char**argv){uid_t uid,gid;bool network;
-	if(argc!=9){fprintf(stderr,"Usage: pkgd apphost ZIPFS_FD ACTIVITY_PATH ID ACTIVITY UID GID ALLOWED NETWORK\n");return 2;}
+int apphost_main(int argc,char**argv){uid_t uid,gid;bool network=false;struct stat st;
+	if(argc!=8&&argc!=9){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_PATH ID ACTIVITY UID GID ALLOWED\n");return 2;}
 	int zipfs=atoi(argv[1]);
 	uid=(uid_t)strtoul(argv[5],NULL,10);gid=(gid_t)strtoul(argv[6],NULL,10);
 	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||getuid()!=uid||geteuid()!=uid||
 	   getgid()!=gid||getegid()!=gid||!apphost_gui_group())return 1;
-	network=argv[8][0]=='1';
+	if(fstat(zipfs,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=0)return 1;
+	network=apphost_network_grant(argv[3]);
 	return run_activity(zipfs,argv[2],argv[4],argv[3],argv[7],network)<0?1:0;
 }

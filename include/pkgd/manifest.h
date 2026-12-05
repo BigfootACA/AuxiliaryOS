@@ -103,6 +103,7 @@ typedef struct pkgd_manifest_context{
 	const char*privapp_permissions;
 	const char*permission_groups;
 	bool system_package;
+	bool dangerous_approved;
 }pkgd_manifest_context;
 
 typedef struct pkgd_permission_grant{

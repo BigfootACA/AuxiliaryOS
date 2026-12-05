@@ -160,6 +160,9 @@ VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS ipcbus"
+VALID_GROUPS="$VALID_GROUPS security"
+VALID_GROUPS="$VALID_GROUPS sensor grant"
+VALID_GROUPS="$VALID_GROUPS ktools-sensor-native sensor-credential-drop"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
@@ -574,6 +577,8 @@ group_runs_case(){
 		fi
 	done
 	case "$name" in
+		pkgd)group_matches_case grant;;
+		ktools-sensor-native|sensor-credential-drop)group_matches_case sensor;;
 		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
 		all-smp1)group_selected drivers;;
 		video-memory)group_matches_case video;;
@@ -974,6 +979,7 @@ run_case(){
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
+		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 		settings)memory=256;;
 	esac

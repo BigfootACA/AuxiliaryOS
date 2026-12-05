@@ -76,6 +76,8 @@ static int apphost_event(const struct window_event*event,void*opaque){
 	return 0;
 }
 
+extern int apphost_main(int argc,char**argv);
+
 static bool utf8_valid(const char*text,size_t length){
 	for(size_t at=0;at<length;){
 		unsigned char c=(unsigned char)text[at++];
@@ -295,6 +297,7 @@ int main(int argc,char**argv){
 	int root;struct stat st;uid_t uid;gid_t gid;
 	apphost_runtime runtime={.engine={.bus=-1}};
 	struct aux_lv_app_host host;int result;
+	if(argc==8||argc==9)return apphost_main(argc,argv);
 	if(argc!=3){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
 	if(parse_fd(argv[1],&root)<0||!pkgd_identifier_valid(argv[2]))return 2;
 	uid=getuid();gid=getgid();

@@ -559,7 +559,8 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_SUB){
 			ipcbus_subctl*c=container_of(q,ipcbus_subctl,q);
-			if(c->sub&&caller&&!same_subscriber(&c->sub->cred,caller)){
+			if(c->sub&&ipcbus_entry_sensitive(c->sub->entry)&&caller&&
+			   !same_subscriber(&c->sub->cred,caller)){
 				list_queue_pop(&conn->queue);
 				q->queued=false;
 				c->bits=0;
@@ -573,7 +574,8 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		}
 		if(q->kind==IPCBUS_Q_NAME){
 			ipcbus_method*m=container_of(q,ipcbus_method,nctl);
-			if(caller&&!same_subscriber(&m->cred,caller)){
+			if(ipcbus_entry_sensitive(m->entry)&&caller&&
+			   !same_subscriber(&m->cred,caller)){
 				list_queue_pop(&conn->queue);
 				q->queued=false;
 				m->nbits=0;
@@ -600,7 +602,8 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		}
 		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
 		ipcbus_pending*p=d->pending;
-		if(d->sub&&caller&&!same_subscriber(&d->sub->cred,caller)){
+		if(d->sub&&ipcbus_entry_sensitive(d->sub->entry)&&caller&&
+		   !same_subscriber(&d->sub->cred,caller)){
 			ipcbus_conn_discard_locked(conn,d,&trash);
 			continue;
 		}

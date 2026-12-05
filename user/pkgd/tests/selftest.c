@@ -6,6 +6,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<http.h>
 #include<ipcbus.h>
 #include<pthread.h>
 #include<signal.h>
@@ -55,6 +56,7 @@ typedef struct selftest_dirent{
 static unsigned checks,failures;
 static void check(int ok,const char*message){checks++;if(!ok){failures++;printf("FAIL: %s\n",message);}}
 static int child_exit(pid_t child);
+#include "grants-page-cases.h"
 
 static int security_set(const char*path,const ipcbus_value*value){
 	int bus=ipcbus_create(),result=bus<0?-1:conf_set(bus,PKGD_SECURITY_NS,path,value);
@@ -63,6 +65,24 @@ static int security_set(const char*path,const ipcbus_value*value){
 }
 
 static int authenticate_fixture(const char*name);
+
+static void http_blocklist_tests(void){
+	static const char*const urls[]={
+		"http://100.64.0.1/",
+		"http://198.18.0.1/",
+		"http://192.0.0.1/",
+		"http://[64:ff9b::c0a8:101]/",
+		"http://[2002:c0a8:0101::]/",
+	};
+	for(size_t i=0;i<sizeof(urls)/sizeof(*urls);i++){
+		http_request request={.url=urls[i],.timeout_ms=100};
+		http_response response={0};
+		errno=0;
+		check(http_perform(&request,&response)<0&&errno==EACCES,
+			"HTTP rejects a private or special destination before connect");
+		http_response_free(&response);
+	}
+}
 
 static bool trust_key(const char*id,const char*file){
 	char pem[2048],path[80];
@@ -508,8 +528,12 @@ static void manifest_tests(void){
 			check(pkgd_manifest_parse_context(manifest,group_manifest,
 				strlen(group_manifest),&context)==0&&
 				pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==0,
+				"dangerous group permissions wait for explicit approval");
+			context.dangerous_approved=true;
+			check(pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
 				grant_count==1&&!strcmp(grants[0].name,"aux.permission.camera"),
-				"effective grants expose permission group members");
+				"approved dangerous group permissions appear in effective grants");
 		}
 		{
 			static const char group_only[]=
@@ -1351,6 +1375,25 @@ cleanup:
 	if(launchfd>=0)close(launchfd);
 	(void)unlink(script_path);(void)unlink(css_path);(void)unlink(xml_path);
 	(void)unlink(desktop_path);(void)unlink(manifest_path);(void)rmdir(scripts);(void)rmdir(ui);(void)rmdir(root);
+}
+
+static void apphost_launch_failure_test(void){
+	static const char apphost[]="/bin/apphost";
+	static const char hidden[]="/bin/apphost.exec-failure";
+	int result,launch_errno,restored;
+	if(rename(apphost,hidden)<0){
+		check(0,"hide the shipped apphost for the launch failure path");
+		return;
+	}
+	errno=0;result=pkgd_test_launch();launch_errno=errno;
+	restored=rename(hidden,apphost);
+	check(restored==0,"restore the shipped apphost after the launch failure path");
+	check(result<0&&launch_errno==ENOENT,
+		"the real package launch reports an apphost exec failure");
+	check(!pkgd_test_running("hello-world"),
+		"an apphost exec failure is not recorded as a running package");
+	check(namespace_settle()==0,
+		"an apphost exec failure settles namespace reconciliation");
 }
 
 static int reject_prompt(pid_t child,const char*title,const char*body,bool accept,const char*message){
@@ -2695,6 +2738,13 @@ static void service_tests(void){
 	check(!store_state(0),"transaction tests leave an empty store");
 	check(child_exit(spawn(bad_argv))!=0,"privileged service rejects an unsafe archive");
 	check(!store_state(0),"failed install leaves no staged state");
+	int launch_fixture=open(install_path,O_RDONLY|O_CLOEXEC);
+	check(launch_fixture>=0&&pkgd_test_install(launch_fixture)==0,
+		"install a package for the production launch failure path");
+	if(launch_fixture>=0)close(launch_fixture);
+	apphost_launch_failure_test();
+	check(pkgd_test_remove("hello-world")==0,
+		"remove the production launch failure fixture");
 	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash)>=(int)sizeof(subject)){
 		check(0,"format install subject");return;
 	}
@@ -2722,6 +2772,7 @@ static void service_tests(void){
 	clear_large_test();
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
+	grants_page_tests();
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"installing an application creates its configuration namespace");
 	if(lifecycle)check(namespace_delete("app/hello-world")==0&&namespace_settle()==0&&
@@ -2884,6 +2935,7 @@ int main(int argc,char**argv){
 	}
 	manifest_tests();
 	fixture_tests();
+	http_blocklist_tests();
 	apphost_identity_test();
 	printf("pkgd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;

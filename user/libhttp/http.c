@@ -246,6 +246,7 @@ static bool http_v4_blocked(uint32_t address){
 	static const struct{uint32_t base,length;}ranges[]={
 		{0x00000000U,8},{0x0a000000U,8},{0x7f000000U,8},{0xa9fe0000U,16},
 		{0xac100000U,12},{0xc0a80000U,16},{0xe0000000U,4},{0xf0000000U,4},
+		{0x64400000U,10},{0xc6120000U,15},{0xc0000000U,24},
 	};
 	for(size_t index=0;index<sizeof(ranges)/sizeof(*ranges);index++){
 		uint32_t mask=ranges[index].length==32?0xffffffffU:
@@ -256,6 +257,7 @@ static bool http_v4_blocked(uint32_t address){
 }
 
 static bool http_v6_blocked(const unsigned char*address){
+	uint32_t embedded;
 	/* The unspecified address and the loopback. */
 	if(!address[0]&&!address[1]&&!address[2]&&!address[3]&&!address[4]&&
 	   !address[5]&&!address[6]&&!address[7]&&!address[8]&&!address[9]&&
@@ -269,12 +271,25 @@ static bool http_v6_blocked(const unsigned char*address){
 	if((address[0]&0xfe)==0xfc)return true;
 	/* ff00::/8, the multicast addresses. */
 	if(address[0]==0xff)return true;
+	/* NAT64 and 6to4 carry an IPv4 destination in their prefix. */
+	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b&&
+	   !address[4]&&!address[5]&&!address[6]&&!address[7]&&!address[8]&&
+	   !address[9]&&!address[10]&&!address[11]){
+		embedded=((uint32_t)address[12]<<24)|((uint32_t)address[13]<<16)|
+			((uint32_t)address[14]<<8)|(uint32_t)address[15];
+		return http_v4_blocked(embedded);
+	}
+	if(address[0]==0x20&&address[1]==0x02){
+		embedded=((uint32_t)address[2]<<24)|((uint32_t)address[3]<<16)|
+			((uint32_t)address[4]<<8)|(uint32_t)address[5];
+		return http_v4_blocked(embedded);
+	}
 	/* ::ffff:0:0/96 and ::/96 carry an IPv4 address inside. */
 	if(!address[0]&&!address[1]&&!address[2]&&!address[3]&&!address[4]&&
 	   !address[5]&&!address[6]&&!address[7]&&!address[8]&&!address[9]&&
 	   ((!address[10]&&!address[11])||
 	    (address[10]==0xff&&address[11]==0xff))){
-		uint32_t embedded=((uint32_t)address[12]<<24)|((uint32_t)address[13]<<16)|
+		embedded=((uint32_t)address[12]<<24)|((uint32_t)address[13]<<16)|
 			((uint32_t)address[14]<<8)|(uint32_t)address[15];
 		return http_v4_blocked(embedded);
 	}
