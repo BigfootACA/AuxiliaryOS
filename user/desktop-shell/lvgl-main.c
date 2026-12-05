@@ -1028,8 +1028,9 @@ static int shell_taskbar_snapshot(
 	desktop_shell_taskbar_launch_reconcile(
 		&state->taskbar_launches,*windows,*count,shell_now_ms()
 	);
+	/* The taskbar lists open windows only; launching belongs to Apps. */
 	if(desktop_shell_taskbar_build(
-		bar,&state->apps,state->dock_count,*windows,*count,
+		bar,&state->apps,0,*windows,*count,
 		shell_active_desktop_id(state)
 	)<0){
 		int saved=errno;
