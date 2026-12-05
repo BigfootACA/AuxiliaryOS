@@ -7,6 +7,22 @@ import sys
 
 WARNING = "WARNING: Unexpected kernel behavior: might_sleep called from atomic context"
 TIMESTAMP = re.compile(r"^\[\s*\d+(?:\.\d+)?\]\s*")
+FRAME = re.compile(
+    r"(?m)^EMERG:\s+#\d+\s+.*\s+(?P<symbol>[A-Za-z_]\w*(?:[.$]\w+)*)"
+    r"\+0x[0-9a-fA-F]+\b"
+)
+CLONE_SUFFIX = re.compile(
+    r"\.(?:lto_priv|isra|constprop|part)\.\d+$|\.cold$"
+)
+
+
+def clone_base(symbol):
+    return CLONE_SUFFIX.sub("", symbol)
+
+
+def frame_source(block):
+    for match in FRAME.finditer(block):
+        yield clone_base(match.group("symbol"))
 
 
 def warning_blocks(lines):
@@ -28,6 +44,11 @@ def validate(log, debug_enabled):
         "atomic_sleep_mutex_probe": 0,
         "atomic_sleep_selftest_run": 0,
         "test_user_fault_sleep_context": 0,
+    }
+    aliases = {
+        "atomic_sleep_mutex_probe": {"atomic_sleep_mutex_probe"},
+        "atomic_sleep_selftest_run": {"atomic_sleep_selftest_run", "selftest_run_one"},
+        "test_user_fault_sleep_context": {"test_user_fault_sleep_context", "mm_self_test"},
     }
 
     def summary(prefix, expected):
@@ -59,9 +80,9 @@ def validate(log, debug_enabled):
 
     found = {source: [] for source in sources}
     for index, (line, block) in enumerate(blocks):
-        source = next((name for name in sources if re.search(
-            r"(?m)^EMERG:\s+#\d+\s+.*\b" + re.escape(name)
-            + r"(?:[.$][\w.$]+)?\+0x[0-9a-fA-F]+\b", block)), None)
+        source = next((name for symbol in frame_source(block)
+                       for name, candidates in aliases.items()
+                       if symbol in candidates), None)
         if source is None:
             return None
         found[source].append((index, line))
@@ -88,6 +109,21 @@ def self_test():
               "atomic sleep self test done: 8 passed, 0 failed\n")
     fault = (block("test_user_fault_sleep_context") +
              "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n")
+    clone_good = (
+        block("atomic_sleep_selftest_run.lto_priv.0") +
+        block("selftest_run_one.isra.1") +
+        block("atomic_sleep_selftest_run.constprop.2") +
+        block("atomic_sleep_mutex_probe.part.3") +
+        "atomic sleep self test done: 8 passed, 0 failed\n"+
+        block("mm_self_test.cold") +
+        "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n"
+    )
+    no_number = (
+        ("atomic_sleep_selftest_run.lto_priv.0", "atomic_sleep_selftest_run.lto_priv"),
+        ("selftest_run_one.isra.1", "selftest_run_one.isra"),
+        ("atomic_sleep_selftest_run.constprop.2", "atomic_sleep_selftest_run.constprop"),
+        ("atomic_sleep_mutex_probe.part.3", "atomic_sleep_mutex_probe.part"),
+    )
     good = atomic + fault
     disabled = ("atomic sleep self test done: 8 passed, 0 failed\n"
                 "mm-test: real user file fault sleep/handoff/resumption verified on arm64\n")
@@ -104,6 +140,26 @@ def self_test():
          "raw timestamped serial stacks are parsed"),
         (validate(good.replace("test_user_fault_sleep_context+", "test_user_fault_sleep_context.lto_priv.0+"), True) == 5,
          "LTO stack suffixes retain the source identity"),
+        (validate(clone_good, True) == 5,
+         "all GCC LTO and IPA clone suffixes retain the source identity"),
+        (validate(clone_good.replace(
+            "mm_self_test.cold+0x10\n",
+            "mm_self_test.lto_priv.0+0x10\n"
+        ), True) == 5,
+         "a cloned memory-test frame beats its selftest caller"),
+        *[(validate(clone_good.replace(old, new), True) is None,
+           f"a clone suffix without its number is rejected: {new}")
+          for old, new in no_number],
+        (validate(clone_good.replace(
+            "mm_self_test.cold+0x10\n",
+            "mm_self_test_extra.cold+0x10\n"
+        ), True) is None,
+         "a clone suffix cannot match a longer symbol prefix"),
+        (validate(good.replace(
+            "atomic_sleep_selftest_run+0x10\n",
+            "atomic_sleep_selftest_run_helper+0x10\n"
+        ), True) is None,
+         "a clone matcher cannot accept an atomic helper prefix"),
         (validate(good.replace(block("test_user_fault_sleep_context"), ""), True) is None,
          "a missing negative-control warning fails"),
         (validate(good + block("unrelated_helper"), True) is None,
