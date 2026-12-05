@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise the suite's actual Bash selection and alias functions without booting."""
+import hashlib
 from pathlib import Path
 import os
 import re
@@ -436,7 +437,8 @@ class Runner(unittest.TestCase):
                      'test-ipcbus-vm-policy.py',
                      'test-ipcbus-method-policy.py',
                      'atomic-warning-check.py', 'fat-test-image.py',
-					 'klog-logfs-test.py', 'test-userdata-rw-fixture.py'):
+                     'klog-logfs-test.py', 'test-userdata-rw-fixture.py',
+                     'rofs-fixture.py', 'rofs-faketime.c'):
             (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
@@ -456,6 +458,7 @@ class Runner(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('fixture\n')
         (self.output / 'driver-initramfs.cpio').write_text('fixture\n')
+        self.write_fixture_images()
         self.userdata_dir = self.directory / 'userdata-images'
         self.userdata_dir.mkdir()
         for name in ('manifest-ext4-fscrypt.json',
@@ -713,6 +716,26 @@ if os.environ.get('FAKE_OMIT_LOG'):
         (self.directory / 'AAVMF_CODE.fd').write_text('firmware\n')
         (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
+    def write_fixture_images(self):
+        test_images = self.output / 'test-images'
+        test_images.mkdir(exist_ok=True)
+        for kind, names in (
+                ('ext', ('utils/ext-test-image.sh',)),
+                ('rofs', ('utils/rofs-test-image.sh', 'utils/rofs-fixture.py',
+                          'utils/rofs-faketime.c'))):
+            key_parts = [f'fixture-image-key-v1 {kind}\n']
+            for name in names:
+                digest = hashlib.sha256(
+                    (self.runner.parent.parent / name).read_bytes()).hexdigest()
+                key_parts.append(f'{name} {digest}\n')
+            key = hashlib.sha256(''.join(key_parts).encode()).hexdigest()
+            image = test_images / f'{kind}-regression.img'
+            image.write_bytes(b'fixture regression image\n')
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            image.with_name(image.name + '.sha256').write_text(
+                f'{digest}  {image.name}\n')
+            image.with_name(image.name + '.key').write_text(f'{key}\n')
+
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
                    arch=None, timeout=None, **overrides):
         env = dict(self.env, **overrides)
@@ -746,6 +769,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
             tool = self.runner.with_name(name)
             tool.write_text('#!/bin/sh\nprintf fixture >"$2"\n')
             tool.chmod(0o755)
+        self.write_fixture_images()
         # Make an alias loop fail promptly without overflowing Bash's stack.
         self.env['FUNCNEST'] = '64'
         for failed, status in ((0, 'PASS'), (1, 'FAIL')):
@@ -1089,7 +1113,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('19 checks, 6 failures', result.stdout)
+        self.assertIn('18 checks, 5 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
