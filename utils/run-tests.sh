@@ -237,6 +237,8 @@ case_group(){
 		dmabuf-smp*) echo dmabuf;;
 		wallpaperd|wallpaper-shell) echo wallpaper;;
 		gui-shell-prefs) echo settings;;
+		pkgd) echo grant;;
+		ktools-sensor-native|sensor-credential-drop) echo sensor;;
 		*) echo "$name";;
 	esac
 }
@@ -2708,6 +2710,27 @@ expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"ipcbus syscalls release objects only after copy-out succeeds"
 
+run_case "security" 2 yes "loglevel=6 poweroff_after_test ktest_only=security"
+case "${ARCH:-arm64}" in
+	riscv64|riscv32)security_skipped=6;;
+	*)security_skipped=0;;
+esac
+expect_in "security" "$LOGDIR/security.log" \
+	"ktest: [1-9][0-9]* passed, 0 failed, ${security_skipped} skipped" \
+	"privileged calls, capabilities, POSIX ACLs and IPCBUS ACLs allow and deny"
+
+run_case "ktools-sensor-native" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=ktools-sensor-native"
+expect_in "ktools-sensor-native" "$LOGDIR/ktools-sensor-native.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"native sensor tools report fixed point and raw channel values"
+
+run_case "sensor-credential-drop" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=sensor-credential-drop"
+expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"sensor subscriptions stop after credentials change"
+
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
@@ -3819,6 +3842,22 @@ elif QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 else
 	echo "FAIL poweroff-desktop: shutdown failed or stopped making progress"
 	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if ! group_selected telegram-bot;then
+	TESTS=$((TESTS-1))
+	:
+else
+	record_group_check telegram-bot
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		sh "$TOPDIR/utils/run-telegram-bot-tests.sh" >"$LOGDIR/telegram-bot.log" 2>&1;then
+		say "  ok   telegram-bot: the package and the sandbox pass the end-to-end tests"
+	else
+		echo "FAIL telegram-bot: the end-to-end tests of the package failed"
+		tail -40 "$LOGDIR/telegram-bot.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 run_case "bootmgrd-startup" 1 yes "loglevel=6 rdinit=/bin/bootmgrd-startup-test poweroff_after_test"

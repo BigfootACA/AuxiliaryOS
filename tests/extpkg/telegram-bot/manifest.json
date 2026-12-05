@@ -12,7 +12,7 @@
 	"activities": [{
 		"id": "telegram-bot.main",
 		"exported": true,
-		"entry": {"view": "/apps/main.xml"},
+		"entry": {"view": "/apps/main.xml", "script": "/src/main.lua"},
 		"filters": [{"actions": ["org.auxiliaryos.intent.action.MAIN"],
 			"categories": ["org.auxiliaryos.intent.category.LAUNCHER"], "data": []}]
 	}],

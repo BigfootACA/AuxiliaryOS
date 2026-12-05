@@ -11,6 +11,6 @@
 	"activities": [{
 		"id": "telegram-bot-noperm.main",
 		"exported": true,
-		"entry": {"view": "/apps/main.xml"}
+		"entry": {"view": "/apps/main.xml", "script": "/src/main.lua"}
 	}]
 }

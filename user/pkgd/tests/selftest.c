@@ -72,6 +72,7 @@ static void http_blocklist_tests(void){
 		"http://198.18.0.1/",
 		"http://192.0.0.1/",
 		"http://[64:ff9b::c0a8:101]/",
+		"http://[64:ff9b:1::1]/",
 		"http://[2002:c0a8:0101::]/",
 	};
 	for(size_t i=0;i<sizeof(urls)/sizeof(*urls);i++){
@@ -424,19 +425,27 @@ static void manifest_tests(void){
 				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
 				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"groups\":[\"camera-group\"]}}";
 			check(write_test_file(table_path,
-				"aux.permission.camera dangerous gid=camera\n")==0,
+				"aux.permission.camera normal gid=camera\n")==0,
 				"restore table before group level validation");
 			check(write_test_file(group_path,
-				"camera-group signature aux.permission.camera\n")==0,
+				"camera-group dangerous aux.permission.camera\n")==0,
 				"write stricter group level fixture");
 			{
 				pkgd_manifest_context group_context={.permission_table=table_path,
 					.permission_groups=group_path,.privapp_permissions=privapp_path,
 					.signer="publisher"};
 				check(pkgd_manifest_parse_context(manifest,group_level_manifest,
-					strlen(group_level_manifest),&group_context)<0&&errno==EACCES,
-					"a group level stricter than a member is rejected");
+					strlen(group_level_manifest),&group_context)==0,
+					"a group level stricter than a member is accepted");
+				group_context.dangerous_approved=true;
+				check(pkgd_permission_grants(manifest,&group_context,grants,&grant_count,NULL)==0&&
+					grant_count==1&&!strcmp(grants[0].name,"aux.permission.camera")&&
+					!strcmp(grants[0].level,"dangerous"),
+					"effective grants publish the stricter group level");
 			}
+			check(write_test_file(table_path,
+				"aux.permission.camera dangerous gid=camera\n")==0,
+				"restore dangerous member before laxer group test");
 			check(write_test_file(group_path,
 				"camera-group normal aux.permission.camera\n")==0,
 				"write permissive group level fixture");

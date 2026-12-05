@@ -194,9 +194,10 @@ static void test_native_thermal_consumer(void)
 	native_tree = malloc(4096);
 	if (!native_tree || fdt_open_into(fixture.tree, native_tree, 4096))
 		goto bad_tree;
+	*fixture.tree_slot = native_tree;
 	fixture.tree = native_tree;
-	fixture.provider.fdt = &native_tree;
-	fixture.consumer.fdt = &native_tree;
+	fixture.provider.fdt = fixture.tree_slot;
+	fixture.consumer.fdt = fixture.tree_slot;
 	node = fdt_path_offset(fixture.tree, "/sensor-provider");
 	if (node < 0 || fdt_setprop_u32(fixture.tree, node, "#thermal-sensor-cells", 1))
 		goto bad_tree;

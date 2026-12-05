@@ -12,6 +12,6 @@
 	"activities": [{
 		"id": "telegram-bot-nogrant.main",
 		"exported": true,
-		"entry": {"view": "/apps/main.xml"}
+		"entry": {"view": "/apps/main.xml", "script": "/src/main.lua"}
 	}]
 }

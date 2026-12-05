@@ -692,7 +692,9 @@ static int permission_policy_load(const char*table,const char*groups,const char*
 			const pkgd_permission_entry*entry=permission_find(entries,*entry_count,
 				group_entries[group].permissions[member]);
 			if(!entry){errno=EINVAL;return -1;}
-			if(strcmp(group_entries[group].level,entry->level)){errno=EACCES;return -1;}
+			if(permission_level_stricter(entry->level,group_entries[group].level)){
+				errno=EACCES;return -1;
+			}
 		}
 	}
 	return 0;
@@ -821,7 +823,12 @@ int pkgd_permission_grants(const pkgd_manifest*manifest,const pkgd_manifest_cont
 				   used<PKGD_PERMISSION_MAX){
 					bool duplicate=false;
 					for(size_t at=0;at<used;at++)if(!strcmp(out[at].name,entry->name)){duplicate=true;break;}
-					if(!duplicate){strcpy(out[used].name,entry->name);strcpy(out[used++].level,entry->level);}
+					if(!duplicate){
+						const char*level=permission_level_stricter(groups[j].level,entry->level)?
+							groups[j].level:entry->level;
+						strcpy(out[used].name,entry->name);
+						strcpy(out[used++].level,level);
+					}
 				}
 			}
 			break;

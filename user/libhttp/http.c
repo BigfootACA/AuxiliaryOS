@@ -273,6 +273,8 @@ static bool http_v6_blocked(const unsigned char*address){
 	if(address[0]==0xff)return true;
 	/* NAT64 and 6to4 carry an IPv4 destination in their prefix. */
 	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b&&
+	   address[4]==0x00&&address[5]==0x01)return true;
+	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b&&
 	   !address[4]&&!address[5]&&!address[6]&&!address[7]&&!address[8]&&
 	   !address[9]&&!address[10]&&!address[11]){
 		embedded=((uint32_t)address[12]<<24)|((uint32_t)address[13]<<16)|

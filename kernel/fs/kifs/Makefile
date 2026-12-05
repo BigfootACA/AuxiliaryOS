@@ -2,13 +2,16 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux uefi-dxe-load clipboard pointer-test \
+	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl mediactl vmmgrd
+ifeq ($(ARCH),arm64)
+	kifs-programs += virt-vmm
+endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
-	libhivex libbcdedit libinstall libscript libguiscript
+	libhivex libbcdedit libinstall libgpt libbootctrl libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
-	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd
+	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
@@ -69,6 +72,11 @@ kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/hello-world-permissions.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/permission-signer.pem
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.zip
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-noperm.zip
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-nogrant.zip
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.pem
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-mock-tls.pem
 endif
 $(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
