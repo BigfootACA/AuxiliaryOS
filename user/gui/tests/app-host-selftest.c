@@ -9,7 +9,7 @@
 typedef struct app_host_test{
 	window_fake*fake;
 	bool sent,committed,completed,back_called,tick,consumed;
-	bool pause_test;
+	bool pause_test,paused;
 	unsigned complete_count;
 }app_host_test;
 
@@ -69,9 +69,12 @@ static enum aux_lv_app_back_result back(void*opaque){
 
 static int pause_during_wait(window_fake*fake,int timeout_ms){
 	app_host_test*test=fake->hook_opaque;
-	(void)timeout_ms;
+	if(timeout_ms<=0)return 0;
 	fake->wait_hook=NULL;
-	if(fake->listener)fake->listener->activity=WINDOW_ACTIVITY_PAUSED;
+	if(fake->listener){
+		fake->listener->activity=WINDOW_ACTIVITY_PAUSED;
+		test->paused=true;
+	}
 	window_fake_events(fake,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_GESTURE,
@@ -129,10 +132,10 @@ int main(void){
 	test.fake->wait_hook=pause_during_wait;
 	r=run_host(&test);
 	window_fake_fini(test.fake);
-	if(r<0||!test.sent||!test.committed||!test.back_called||
+	if(r<0||!test.sent||!test.paused||!test.committed||!test.back_called||
 		test.complete_count!=1||!test.consumed||test.tick){
-		printf("FAIL: paused apphost tick policy (run=%d, sent=%d, commit=%d, back=%d, complete=%u, consumed=%d, tick=%d)\n",
-			r,test.sent,test.committed,test.back_called,test.complete_count,
+		printf("FAIL: paused apphost tick policy (run=%d, sent=%d, paused=%d, commit=%d, back=%d, complete=%u, consumed=%d, tick=%d)\n",
+			r,test.sent,test.paused,test.committed,test.back_called,test.complete_count,
 			test.consumed,test.tick);
 		return 1;
 	}
