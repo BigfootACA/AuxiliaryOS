@@ -4,6 +4,7 @@
 #define DROPBOX_H
 
 #include<stddef.h>
+#include<stdbool.h>
 #include<stdint.h>
 
 #ifdef CONFIG_SELFTEST
@@ -37,6 +38,7 @@ typedef struct dropbox_record{
 	uint64_t size;
 	uint32_t uid;
 	dropbox_type type;
+	bool kernel;
 	char name[DROPBOX_NAME_MAX];
 }dropbox_record;
 

@@ -26,6 +26,9 @@
 #define DROPBOX_MIN_LIMIT 1
 #define DROPBOX_MAX_LIMIT DROPBOX_MAX_REPORTS
 #define DROPBOX_MAX_RECORDS 256
+#define DROPBOX_SHARE_DIVISOR 4
+#define DROPBOX_SYSTEM_RESERVED 4
+#define DROPBOX_BOOT_ID_SIZE 37
 #define DROPBOX_MAX_ATTEMPTS 16
 #define DROPBOX_LOCK_ATTEMPTS 1000
 #define DROPBOX_COPY_SIZE 65536
@@ -44,13 +47,34 @@ static unsigned dropbox_test_fail_unlink_after;
 static unsigned dropbox_test_unlink_calls;
 static bool dropbox_test_fail_rotation_sync;
 static bool dropbox_test_copy_stall;
+static bool dropbox_test_uid_set,dropbox_test_sequence_set;
+static uint32_t dropbox_test_uid;
+static uint64_t dropbox_test_sequence;
 #endif
 
 typedef struct dropbox_view{
 	size_t used;
 	unsigned limit;
+	uint64_t kernel_sequence;
+	uint64_t policy_drops;
+	char boot_id[DROPBOX_BOOT_ID_SIZE];
 	dropbox_record records[DROPBOX_MAX_RECORDS];
 }dropbox_view;
+
+typedef enum dropbox_admission{
+	DROPBOX_ADMISSION_ERROR=-1,
+	DROPBOX_ADMISSION_STORED,
+	DROPBOX_ADMISSION_SEEN,
+	DROPBOX_ADMISSION_DROPPED,
+}dropbox_admission;
+
+typedef struct dropbox_replay_item{
+	uint64_t sequence;
+	uint32_t uid;
+	bool resolved;
+	bool dropped;
+	char name[DROPBOX_NAME_MAX];
+}dropbox_replay_item;
 
 typedef struct dropbox_transaction{
 	bool committed;
@@ -63,6 +87,7 @@ typedef struct dropbox_transaction{
 
 static char dropbox_entries_buffer[4096];
 static char dropbox_replay_entries_buffer[4096];
+static dropbox_replay_item dropbox_replay_items[DROPBOX_MAX_RECORDS];
 static char dropbox_copy_buffer[DROPBOX_COPY_SIZE];
 static char dropbox_store_line_buffer[DROPBOX_LINE_MAX];
 static char dropbox_view_generated_buffer[DROPBOX_NAME_MAX];
@@ -198,6 +223,20 @@ static bool dropbox_filename(dropbox_type*type,uint64_t*sequence,
 	if(written<0||(size_t)written>=sizeof(expected_name))return false;
 	if(existing&&strcmp(existing,expected_name))return false;
 	memcpy(name,expected_name,(size_t)written+1);
+	return true;
+}
+
+static bool dropbox_kernel_name(const char*name,uint32_t*uid,uint64_t*sequence)
+{
+	int pid;
+	unsigned owner;
+	unsigned long long instance,serial;
+	char extra;
+	if(sscanf(name,"tombstone-%d-%u-%llu-%llx.txt%c",&pid,&owner,
+		&instance,&serial,&extra)!=4||pid<=0||!serial||serial==UINT64_MAX)
+		return false;
+	*uid=owner;
+	*sequence=serial;
 	return true;
 }
 
@@ -437,8 +476,7 @@ static int dropbox_transaction_apply(int store,dropbox_view*view,size_t count,
 	int input,const char*final_name,const char*type,
 	unsigned long long sequence,uint32_t uid,const struct stat*source_stat,
 	const char*name);
-static int dropbox_plan_admission(const dropbox_view*view,uint64_t incoming,
-	uint64_t total_limit,size_t*remove);
+static int dropbox_index_write(int store,const dropbox_view*view);
 
 static bool dropbox_export_temp_name(const char*name)
 {
@@ -522,26 +560,90 @@ static int dropbox_cleanup_temps(int store)
 	return close(fd);
 }
 
-static int dropbox_plan_admission(const dropbox_view*view,uint64_t incoming,
-	uint64_t total_limit,size_t*remove)
+typedef struct dropbox_share{
+	uint64_t bytes;
+	size_t count;
+	uint32_t uid;
+}dropbox_share;
+
+static bool dropbox_plan_admission(dropbox_view*view,uint64_t incoming,
+	bool kernel,uint32_t uid,uint64_t sequence,size_t*remove)
 {
+	const uint64_t total_limit=dropbox_max_total_bytes();
+	const uint64_t share_bytes=total_limit/DROPBOX_SHARE_DIVISOR;
+	const size_t share_count=MAX(1U,view->limit/DROPBOX_SHARE_DIVISOR);
+	const size_t reserved=MIN(DROPBOX_SYSTEM_RESERVED,view->limit);
+	static dropbox_share shares[DROPBOX_MAX_RECORDS+2];
+	unsigned owners[DROPBOX_MAX_RECORDS];
+	bool selected[DROPBOX_MAX_RECORDS]={0};
 	uint64_t total=0;
-	size_t index=0;
-	if(!remove||incoming>total_limit){errno=EFBIG;return -1;}
-	for(;index<view->used;index++){
-		if(view->records[index].size>UINT64_MAX-total){errno=EOVERFLOW;return -1;}
-		total+=view->records[index].size;
+	size_t count=0,used_shares=kernel?2:1;
+	const unsigned owner=kernel?1:0;
+	memset(shares,0,sizeof(shares));
+	shares[owner].uid=uid;
+	if(incoming>total_limit||(kernel&&incoming>share_bytes))
+		return false;
+	for(size_t index=0;index<view->used;index++){
+		const dropbox_record*record=&view->records[index];
+		unsigned bucket=0;
+		if(record->kernel){
+			for(bucket=1;bucket<used_shares;bucket++)
+				if(shares[bucket].uid==record->uid)break;
+			if(bucket==used_shares)shares[used_shares++].uid=record->uid;
+		}
+		owners[index]=bucket;
+		shares[bucket].bytes+=record->size;
+		shares[bucket].count++;
+		total+=record->size;
 	}
-	index=0;
-	while(index<view->used&&
-		(view->used-index+1>view->limit||total>total_limit-incoming))
-		total-=view->records[index++].size;
-	if(view->used-index+1>view->limit||total>total_limit-incoming){
-		errno=EFBIG;
-		return -1;
+	for(;;){
+		size_t kept=view->used-count;
+		bool own_over=kernel&&(shares[owner].count>=share_count||
+			shares[owner].bytes>share_bytes-incoming);
+		bool reserve_count=kernel&&kept-shares[0].count>=view->limit-reserved;
+		bool reserve_bytes=kernel&&total-shares[0].bytes>
+			total_limit-share_bytes-incoming;
+		bool count_over=kept>=view->limit;
+		bool bytes_over=total>total_limit-incoming;
+		size_t victim=SIZE_MAX,peer=SIZE_MAX;
+		if(!own_over&&!reserve_count&&!reserve_bytes&&!count_over&&!bytes_over)
+			break;
+		for(size_t index=0;index<view->used;index++){
+			const dropbox_record*record=&view->records[index];
+			unsigned bucket=owners[index];
+			const dropbox_share*share=&shares[bucket];
+			if(selected[index])continue;
+			if(record->kernel==kernel&&record->sequence>=sequence)continue;
+			if(bucket==owner){victim=index;break;}
+			if(own_over||peer!=SIZE_MAX)continue;
+			if(!bucket){
+				/* Only reclaim the capacity that root reports borrowed. */
+				if(reserve_count||reserve_bytes||share->count<=reserved)
+					continue;
+				if(bytes_over&&share->bytes-record->size<share_bytes)
+					continue;
+			}else if(!((count_over||reserve_count)&&share->count>share_count)&&
+				 !((bytes_over||reserve_bytes)&&share->bytes>share_bytes))
+				continue;
+			peer=index;
+		}
+		if(victim==SIZE_MAX)victim=peer;
+		if(victim==SIZE_MAX)return false;
+		selected[victim]=true;
+		count++;
+		total-=view->records[victim].size;
+		shares[owners[victim]].count--;
+		shares[owners[victim]].bytes-=view->records[victim].size;
 	}
-	*remove=index;
-	return 0;
+	/* Transaction application removes a prefix of the view. */
+	for(size_t index=0,out=0;index<view->used;index++)
+		if(selected[index]){
+			dropbox_record swap=view->records[out];
+			view->records[out++]=view->records[index];
+			view->records[index]=swap;
+		}
+	*remove=count;
+	return true;
 }
 
 static int dropbox_report_header_size(const char*type,
@@ -597,7 +699,7 @@ static int dropbox_add_source(int store,const char*type_name,const char*source,
 	}
 	if(dropbox_view_scan(store,&view)<0)goto out;
 	for(size_t index=0;index<view.used;index++)
-		if(view.records[index].sequence>=next_sequence)
+		if(!view.records[index].kernel&&view.records[index].sequence>=next_sequence)
 			next_sequence=view.records[index].sequence+1;
 	if((unsigned long long)time(NULL)>next_sequence)
 		next_sequence=(uint64_t)time(NULL);
@@ -613,8 +715,10 @@ static int dropbox_add_source(int store,const char*type_name,const char*source,
 			goto out;
 		}
 		incoming=(uint64_t)source_stat.st_size+header_size;
-		if(dropbox_plan_admission(&view,incoming,
-			dropbox_max_total_bytes(),&remove_count)<0)goto out;
+		if(!dropbox_plan_admission(&view,incoming,false,0,report_sequence,&remove_count)){
+			errno=EFBIG;
+			goto out;
+		}
 		if(remove_count)
 			result=dropbox_transaction_apply(store,&view,remove_count,
 				source_fd,report_name,type_name,report_sequence,
@@ -626,7 +730,6 @@ static int dropbox_add_source(int store,const char*type_name,const char*source,
 		if(errno!=EEXIST)goto out;
 	}
 	if(result<0)goto out;
-	if(dropbox_view_scan(store,&view)<0){result=-1;goto out;}
 	*sequence=report_sequence;
 	result=0;
 out:
@@ -641,14 +744,17 @@ out:
 	return result<0?-1:0;
 }
 
-static int dropbox_store_descriptor(int store,int input,const char*type_name,
+
+static dropbox_admission dropbox_store_descriptor(int store,int input,const char*type_name,
 	uint32_t uid, uint64_t sequence, const char *name, bool trusted_metadata,
-	bool validate_tombstone)
+	bool kernel_cursor,bool replay)
 {
 	static dropbox_view view;
 	struct stat source_stat;
 	char report_name[DROPBOX_NAME_MAX];
 	dropbox_type type;
+	bool kernel;
+	dropbox_admission admission=DROPBOX_ADMISSION_STORED;
 	size_t remove_count;
 	int result;
 	if(!dropbox_source_name(name,dropbox_add_name_buffer,
@@ -661,31 +767,21 @@ static int dropbox_store_descriptor(int store,int input,const char*type_name,
 		errno=EFBIG;
 		return -1;
 	}
-	if(type==DROPBOX_TYPE_TOMBSTONE){
+	kernel=type==DROPBOX_TYPE_TOMBSTONE;
+	if(kernel){
 		uint32_t file_uid;
 		uint64_t file_sequence;
 		if(!trusted_metadata){errno=EPERM;return -1;}
-		/* Kernel events and replay may repeat a sequence already published. */
-		if (dropbox_view_scan(store, &view) < 0)
+		if(kernel_cursor&&(!dropbox_kernel_name(name,&file_uid,&file_sequence)||
+		   file_uid!=uid||file_sequence!=sequence)){
+			errno=EPERM;
 			return -1;
-		if (dropbox_filename(&type, &sequence, report_name,
-			dropbox_add_name_buffer, NULL)) {
-			for (size_t index = 0; index < view.used; index++)
-				if (view.records[index].type == type &&
-				    view.records[index].sequence == sequence &&
-				    !strcmp(view.records[index].name, report_name))
-					return 0;
 		}
-		if (validate_tombstone) {
-			if (dropbox_read_tombstone_metadata(input, &file_uid,
-				&file_sequence) < 0)
-				return -1;
-			if (uid != file_uid || sequence != file_sequence) {
-				errno = EPERM;
-				return -1;
-			}
-			uid = file_uid;
-			sequence = file_sequence;
+		if(dropbox_read_tombstone_metadata(input,&file_uid,&file_sequence)<0)
+			return -1;
+		if(uid!=file_uid||sequence!=file_sequence){
+			errno=EPERM;
+			return -1;
 		}
 	}
 	if(!trusted_metadata&&type!=DROPBOX_TYPE_TOMBSTONE){
@@ -705,10 +801,12 @@ static int dropbox_store_descriptor(int store,int input,const char*type_name,
 	}
 	if(lseek(input,0,SEEK_SET)<0)return -1;
 	if(dropbox_view_scan(store,&view)<0)return -1;
+	if(kernel&&replay&&sequence<=view.kernel_sequence)
+		return DROPBOX_ADMISSION_SEEN;
 	if(!sequence){
 		uint64_t next=1,now=(uint64_t)time(NULL);
 		for(size_t index=0;index<view.used;index++)
-			if(view.records[index].sequence>=next)
+			if(!view.records[index].kernel&&view.records[index].sequence>=next)
 				next=view.records[index].sequence+1;
 		sequence=MAX(next,now);
 	}
@@ -717,9 +815,10 @@ static int dropbox_store_descriptor(int store,int input,const char*type_name,
 		return -1;
 	}
 	for(size_t index=0;index<view.used;index++)
-		if(view.records[index].type==type&&
-		   view.records[index].sequence==sequence&&
-		   !strcmp(view.records[index].name,report_name))return 0;
+		if(!strcmp(view.records[index].name,report_name)){
+			admission=DROPBOX_ADMISSION_SEEN;
+			goto finish;
+		}
 	{
 		uint64_t header_size,incoming;
 		if(dropbox_report_header_size(type_name,sequence,uid,
@@ -729,8 +828,10 @@ static int dropbox_store_descriptor(int store,int input,const char*type_name,
 			return -1;
 		}
 		incoming=(uint64_t)source_stat.st_size+header_size;
-		if(dropbox_plan_admission(&view,incoming,
-			dropbox_max_total_bytes(),&remove_count)<0)return -1;
+		if(!dropbox_plan_admission(&view,incoming,kernel,uid,sequence,&remove_count)){
+			admission=DROPBOX_ADMISSION_DROPPED;
+			goto finish;
+		}
 	}
 	if(remove_count)
 		result=dropbox_transaction_apply(store,&view,remove_count,input,
@@ -739,8 +840,36 @@ static int dropbox_store_descriptor(int store,int input,const char*type_name,
 	else result=dropbox_store_report(store,input,report_name,type_name,
 			(unsigned long long)sequence,uid,&source_stat,name);
 	if(result<0)return -1;
-	return 0;
+finish:
+	if(kernel&&kernel_cursor){
+		view.kernel_sequence=MAX(view.kernel_sequence,sequence);
+		if(admission==DROPBOX_ADMISSION_DROPPED&&view.policy_drops<UINT64_MAX)
+			view.policy_drops++;
+		if(dropbox_index_write(store,&view)<0)return -1;
+	}
+	return admission;
 }
+
+#ifdef CONFIG_SELFTEST
+static int dropbox_add_test_source(int store,const char*type_name,
+	const char*source,uint32_t uid,uint64_t sequence)
+{
+	char *copy,*leaf,name[DROPBOX_NAME_MAX];
+	int parent,input,result;
+	if(!dropbox_source_name(source,name,sizeof(name))){errno=EINVAL;return -1;}
+	parent=bugreport_open_parent(source,&copy,&leaf);
+	if(parent<0)return -1;
+	input=openat(parent,leaf,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	result=errno;
+	close(parent);free(copy);errno=result;
+	if(input<0)return -1;
+	result=dropbox_store_descriptor(store,input,type_name,uid,sequence,
+		name,true,false,false);
+	if(close(input)<0&&result>=0)return -1;
+	if(result==DROPBOX_ADMISSION_DROPPED){errno=EFBIG;return -1;}
+	return result;
+}
+#endif
 
 static int dropbox_parse_record(const char*line,dropbox_record*record){
 	unsigned long long sequence,uid,size;
@@ -768,8 +897,61 @@ static int dropbox_parse_limit(const char*line,unsigned*limit){
 	return 0;
 }
 
+static int dropbox_parse_counter(const char*line,const char*key,uint64_t*counter){
+	char*end;
+	unsigned long long value;
+	size_t length=strlen(key);
+	if(strncmp(line,key,length))return -1;
+	value=strtoull(line+length,&end,10);
+	if(end==line+length||(*end!='\n'&&*end)||value>UINT64_MAX)return -1;
+	*counter=(uint64_t)value;
+	return 0;
+}
+
+static int dropbox_index_write(int store,const dropbox_view*view){
+	char text[160];
+	int fd,length;
+	if(!view){errno=EINVAL;return -1;}
+	fd=openat(store,"index.tmp",O_WRONLY|O_CREAT|O_EXCL|
+		O_CLOEXEC|O_NOFOLLOW,0600);
+	if(fd<0)return -1;
+	length=snprintf(text,sizeof(text),
+		"limit=%u\nkernel-sequence=%llu\ntombstones-dropped=%llu\nboot-id=%s\n",
+		view->limit,(unsigned long long)view->kernel_sequence,
+		(unsigned long long)view->policy_drops,view->boot_id);
+	if(length<0||(size_t)length>=sizeof(text)||
+		dropbox_write_line(fd,text)<0||fchmod(fd,0600)<0||fsync(fd)<0){
+		int saved=errno;close(fd);unlinkat(store,"index.tmp",0);errno=saved;
+		return -1;
+	}
+	if(close(fd)<0||renameat(store,"index.tmp",store,"index")<0||fsync(store)<0){
+		int saved=errno;unlinkat(store,"index.tmp",0);errno=saved;return -1;
+	}
+	return 0;
+}
+
+static int dropbox_index_read(int store,dropbox_view*view){
+	char line[DROPBOX_LINE_MAX];
+	int index=openat(store,"index",O_RDONLY|O_CLOEXEC|O_NOFOLLOW),length,saved;
+	if(index<0)return errno==ENOENT?0:-1;
+	while((length=dropbox_read_line(line,sizeof(line),index))>0){
+		(void)dropbox_parse_limit(line,&view->limit);
+		(void)dropbox_parse_counter(line,"kernel-sequence=",&view->kernel_sequence);
+		(void)dropbox_parse_counter(line,"tombstones-dropped=",&view->policy_drops);
+		if(length==8+DROPBOX_BOOT_ID_SIZE&&!strncmp(line,"boot-id=",8)){
+			line[length-1]=0;
+			strlcpy(view->boot_id,line+8,sizeof(view->boot_id));
+		}
+	}
+	saved=errno;
+	if(close(index)<0&&length==0)return -1;
+	errno=saved;
+	return length<0?-1:0;
+}
+
 static int dropbox_compare_sequence(const void*a,const void*b){
 	const dropbox_record*left=a,*right=b;
+	if(left->kernel!=right->kernel)return left->kernel?-1:1;
 	return left->sequence<right->sequence?-1:left->sequence>right->sequence;
 }
 
@@ -802,9 +984,16 @@ static bool dropbox_view_add(int store,dropbox_view*view,const char*path){
 	   dropbox_view_generated_buffer,record.name,expected)){
 		return false;
 	}
+	if(record.type==DROPBOX_TYPE_TOMBSTONE){
+		uint64_t sequence;
+		uint32_t uid;
+		record.kernel=record.uid!=0||
+			(dropbox_kernel_name(record.name,&uid,&sequence)&&
+			 uid==record.uid&&sequence==record.sequence);
+	}
 	strlcpy(record.name,expected,sizeof(record.name));
 	for(size_t index=0;index<view->used;index++)
-		if(view->records[index].sequence==record.sequence)return false;
+		if(!strcmp(view->records[index].name,record.name))return false;
 	view->records[view->used++]=record;
 	return true;
 }
@@ -815,16 +1004,7 @@ static int dropbox_view_scan(int store,dropbox_view*view){
 	ssize_t length;
 	memset(view,0,sizeof(*view));
 	view->limit=DROPBOX_DEFAULT_LIMIT;
-	{
-		int index=openat(store,"index",
-			O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-		if(index>=0){
-			char line[DROPBOX_LINE_MAX];
-			if(dropbox_read_line(line,sizeof(line),index)>0)
-				(void)dropbox_parse_limit(line,&view->limit);
-			close(index);
-		}else if(errno!=ENOENT)return -1;
-	}
+	if(dropbox_index_read(store,view)<0)return -1;
 	if((fd=openat(store,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
 		return -1;
 	while((length=getdents64(fd,entries,4096))>0){
@@ -1210,28 +1390,11 @@ rollback:
 }
 
 static int dropbox_limit_set(int store,unsigned limit){
-	int fd=-1;
-	char limit_text[32];
+	static dropbox_view view;
 	if(limit<DROPBOX_MIN_LIMIT||limit>DROPBOX_MAX_LIMIT){errno=EINVAL;return -1;}
-
-	if((fd=openat(store,"index.tmp",O_WRONLY|O_CREAT|O_EXCL|
-	   O_CLOEXEC|O_NOFOLLOW,0600))<0)return -1;
-	snprintf(limit_text,sizeof(limit_text),"%u\n",limit);
-	if (dropbox_write_line(fd, "limit=") < 0 ||
-	    dropbox_write_line(fd, limit_text) < 0 || fchmod(fd, 0600) < 0 || fsync(fd) < 0) {
-		int saved=errno;
-		close(fd);
-		unlinkat(store,"index.tmp",0);
-		errno=saved;
-		return -1;
-	}
-	if(close(fd)<0||renameat(store,"index.tmp",store,"index")<0||fsync(store)<0){
-		int saved=errno;
-		unlinkat(store,"index.tmp",0);
-		errno=saved;
-		return -1;
-	}
-	return 0;
+	if(dropbox_view_scan(store,&view)<0)return -1;
+	view.limit=limit;
+	return dropbox_index_write(store,&view);
 }
 
 static int dropbox_rotate(int store,dropbox_view*view){
@@ -1316,33 +1479,32 @@ static int dropbox_delete(int store,dropbox_view*view,const char*path){
 
 typedef struct dropbox_service_context{
 	int store,tombstone;
-	bool replay;
+	unsigned replay_count;
 }dropbox_service_context;
 
 static int dropbox_open_service_stage(void)
 {
-	static uint64_t serial;
-	char name[64];
-	int dir,fd=-1,saved;
-	dir=open("/tmp",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-	if(dir<0)return -1;
-	for(unsigned attempt=0;attempt<DROPBOX_MAX_ATTEMPTS;attempt++){
-		int length=snprintf(name,sizeof(name),
-			".dropbox-service-%d-%016llx.pending",(int)getpid(),
-			(unsigned long long)++serial);
-		if(length<0||(size_t)length>=sizeof(name)){
-			close(dir);errno=ENAMETOOLONG;return -1;
-		}
-		fd=openat(dir,name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,
-			0600);
-		if(fd>=0)break;
-		if(errno!=EEXIST){saved=errno;close(dir);errno=saved;return -1;}
-	}
-	if(fd<0){saved=EEXIST;close(dir);errno=saved;return -1;}
-	if(unlinkat(dir,name,0)<0){saved=errno;close(fd);close(dir);errno=saved;return -1;}
-	if(close(dir)<0){saved=errno;close(fd);errno=saved;return -1;}
+	char directory[]="/tmp/dropbox-service.XXXXXX";
+	int dir=-1,fd=-1,saved;
+	if(!mkdtemp(directory))return -1;
+	if(chmod(directory,0700)<0||
+	   (dir=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
+		goto fail;
+	fd=openat(dir,"input",O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+	if(fd<0)goto fail;
+	if(unlinkat(dir,"input",0)<0)goto fail;
+	if(close(dir)<0){dir=-1;goto fail;}
+	dir=-1;
+	if(rmdir(directory)<0)goto fail;
 	if(fchmod(fd,0600)<0){saved=errno;close(fd);errno=saved;return -1;}
 	return fd;
+fail:
+	saved=errno;
+	if(fd>=0)close(fd);
+	if(dir>=0){(void)unlinkat(dir,"input",0);close(dir);}
+	(void)rmdir(directory);
+	errno=saved;
+	return -1;
 }
 
 static int dropbox_stage_service_input(int input, const char *type)
@@ -1377,9 +1539,9 @@ fail_fd:
 	return -1;
 }
 
-static int dropbox_service_submit(dropbox_service_context*context,int input,
+static dropbox_admission dropbox_service_submit(dropbox_service_context*context,int input,
 	const char*type,uint32_t uid,uint64_t sequence,const char*name,
-	bool trusted_metadata, bool validate_tombstone)
+	bool trusted_metadata,bool replay)
 {
 	int lock, staged, result, saved;
 
@@ -1394,13 +1556,13 @@ static int dropbox_service_submit(dropbox_service_context*context,int input,
 		return -1;
 	}
 	result = dropbox_store_descriptor(context->store, staged, type, uid,
-		sequence, name, trusted_metadata, validate_tombstone);
+		sequence, name, trusted_metadata, true,replay);
 	saved=errno;
-	if(unlock_store(lock)<0&&result==0){
+	if(unlock_store(lock)<0&&result>=0){
 		result=-1;
 		saved=errno;
 	}
-	if (close(staged) < 0 && result == 0) {
+	if (close(staged) < 0 && result >= 0) {
 		result = -1;
 		saved = errno;
 	}
@@ -1410,12 +1572,70 @@ static int dropbox_service_submit(dropbox_service_context*context,int input,
 
 static volatile sig_atomic_t dropbox_service_stopping;
 
+static int dropbox_replay_compare(const void*left,const void*right)
+{
+	const dropbox_replay_item*a=left,*b=right;
+	return a->sequence<b->sequence?-1:a->sequence>b->sequence;
+}
+
+static int dropbox_reset_replay(int store,const char*boot_id)
+{
+	static dropbox_view view;
+	size_t count=0;
+	int lock=lock_store(store),result=-1,saved;
+	if(lock<0)return -1;
+	if(dropbox_view_scan(store,&view)<0)goto out;
+	if(boot_id&&!strcmp(boot_id,view.boot_id))goto done;
+	while(count<view.used&&view.records[count].kernel)count++;
+	if(count&&dropbox_remove_oldest(store,&view,count)<0)goto out;
+	if(boot_id||view.kernel_sequence){
+		view.kernel_sequence=0;
+		if(boot_id)strlcpy(view.boot_id,boot_id,sizeof(view.boot_id));
+		if(dropbox_index_write(store,&view)<0)goto out;
+	}
+done:
+	result=0;
+out:
+	saved=errno;
+	if(unlock_store(lock)<0&&result==0)return -1;
+	errno=saved;
+	return result;
+}
+
+static int dropbox_replay_drop(dropbox_service_context*context,
+	uint64_t sequence,size_t count)
+{
+	static dropbox_view view;
+	int lock,result=-1,saved;
+	lock=lock_store(context->store);
+	if(lock<0)return -1;
+	if(dropbox_view_scan(context->store,&view)<0)goto out;
+	view.kernel_sequence=MAX(view.kernel_sequence,sequence);
+	if(count>UINT64_MAX-view.policy_drops)
+		view.policy_drops=UINT64_MAX;
+	else view.policy_drops+=count;
+	result=dropbox_index_write(context->store,&view);
+out:
+	saved=errno;
+	if(unlock_store(lock)<0&&result==0){
+		result=-1;
+		saved=errno;
+	}
+	errno=saved;
+	return result;
+}
+
 static int dropbox_service_replay(dropbox_service_context*context)
 {
+	static dropbox_view checkpoint;
 	char*entries=dropbox_replay_entries_buffer;
 	int dirfd,first_error=0;
-	unsigned records=0;
+	unsigned count=0;
+	bool found=false;
+	uint64_t dropped_sequence=0;
+	size_t dropped_count=0;
 	ssize_t length=0;
+	context->replay_count=0;
 	dirfd=openat(context->tombstone,".",
 		O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
 	if(dirfd<0)return -1;
@@ -1424,10 +1644,8 @@ static int dropbox_service_replay(dropbox_service_context*context)
 		sizeof(dropbox_entries_buffer))) > 0) {
 		for(ssize_t offset=0;offset<length;){
 			struct linux_dirent64*entry=(void*)(entries+offset);
-			int pid,source_fd;
-			unsigned uid;
-			unsigned long long instance,sequence;
-			char extra,name[DROPBOX_NAME_MAX];
+			uint32_t uid;
+			uint64_t sequence;
 			if (dropbox_service_stopping)
 				break;
 			if(entry->reclen<offsetof(struct linux_dirent64,name)+1||
@@ -1444,57 +1662,102 @@ static int dropbox_service_replay(dropbox_service_context*context)
 				break;
 			}
 			offset+=entry->reclen;
-			records++;
-			int parsed=snprintf(name,sizeof(name),"%s",entry->name)<
-				(int)sizeof(name)?sscanf(name,
-				"tombstone-%d-%u-%llu-%llx.txt%c",&pid,&uid,
-				&instance,&sequence,&extra):-1;
-			if(parsed!=4||pid<=0||sequence==UINT64_MAX){
-				if(!strncmp(entry->name,"tombstone",9))
-					error_msg("dropbox ignored tombstone name parse=%d %s",
-						parsed,entry->name);
+			if(strlen(entry->name)>=DROPBOX_NAME_MAX||
+			   !dropbox_kernel_name(entry->name,&uid,&sequence))
+				continue;
+			if(count==ARRAY_SIZE(dropbox_replay_items)){
+				if(!first_error)first_error=E2BIG;
 				continue;
 			}
-			(void)instance;
-			source_fd=openat(dirfd,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-			if(source_fd<0){
-				if(!first_error)first_error=errno;
-				error_msg("dropbox cannot open replay tombstone %s: %s",
-					name,strerror(errno));
-				continue;
-			}
-			{
-				struct stat st;
-				if(fstat(source_fd,&st)<0||st.st_uid||st.st_gid||
-				   (st.st_mode&07777)!=0400){
-					int saved=errno?:EACCES;
-						if(close(source_fd)<0&&saved==EACCES)saved=errno;
-					if(!first_error)first_error=saved;
-					error_msg("dropbox rejects replay tombstone metadata %s",
-						name);
-					continue;
-				}
-			}
-			if (dropbox_service_submit(context, source_fd, "tombstone", uid,
-				(uint64_t)sequence, name, true, true) < 0) {
-				if(!first_error)first_error=errno;
-				error_msg("dropbox cannot store replay tombstone %s: %s",
-					name,strerror(errno));
-			}
-				if(close(source_fd)<0&&!first_error)first_error=errno;
+			dropbox_replay_items[count].sequence=sequence;
+			dropbox_replay_items[count].uid=uid;
+			dropbox_replay_items[count].resolved=false;
+			dropbox_replay_items[count].dropped=false;
+			strlcpy(dropbox_replay_items[count].name,entry->name,
+				sizeof(dropbox_replay_items[count].name));
+			count++;
 		}
 	}
 	if (dropbox_service_stopping) {
 		close(dirfd);
 		return 0;
 	}
-	if(length<0){
-		if(!first_error)first_error=errno;
-		error_msg("dropbox tombstone getdents after %u records: %s",
-			records,strerror(errno));
-	}
+	if(length<0&&!first_error)first_error=errno;
 	close(dirfd);
 	if(first_error){errno=first_error;return -1;}
+	checkpoint.kernel_sequence=0;
+	if(dropbox_index_read(context->store,&checkpoint)<0)return -1;
+	qsort(dropbox_replay_items,count,sizeof(dropbox_replay_items[0]),
+		dropbox_replay_compare);
+	context->replay_count=count;
+	for(unsigned index=0;index<count&&!dropbox_service_stopping;index++){
+		dropbox_replay_item*item=&dropbox_replay_items[index];
+		struct stat st;
+		int source,result,saved;
+#ifdef CONFIG_SELFTEST
+		const char*vanish=getenv("DROPBOX_TEST_REPLAY_VANISH");
+		if(dropbox_test_ext4_allowed()&&vanish&&!strcmp(vanish,item->name))
+			(void)unlinkat(context->tombstone,item->name,0);
+#endif
+		source=openat(context->tombstone,item->name,
+			O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+		if(source<0){
+			saved=errno;
+			if(saved==ENOENT)continue;
+			error_msg("dropbox replay drops unreadable tombstone %s: %s",
+				item->name,strerror(saved));
+			item->dropped=true;
+			dropped_sequence=MAX(dropped_sequence,item->sequence);
+			dropped_count++;
+			continue;
+		}
+		found=true;
+		if(item->sequence<=checkpoint.kernel_sequence){
+			item->resolved=true;
+			if(close(source)<0)return -1;
+			continue;
+		}
+		if(fstat(source,&st)<0){
+			saved=errno;
+			error_msg("dropbox replay drops unreadable tombstone %s: %s",
+				item->name,strerror(saved));
+			close(source);
+			item->dropped=true;
+			dropped_sequence=MAX(dropped_sequence,item->sequence);
+			dropped_count++;
+			continue;
+		}
+		if(!S_ISREG(st.st_mode)||st.st_uid||st.st_gid||(st.st_mode&07777)!=0400){
+			error_msg("dropbox replay drops invalid tombstone %s",
+				item->name);
+			close(source);
+			item->dropped=true;
+			dropped_sequence=MAX(dropped_sequence,item->sequence);
+			dropped_count++;
+			continue;
+		}
+		result=dropbox_service_submit(context,source,"tombstone",
+			item->uid,item->sequence,item->name,true,true);
+		saved=errno;
+		if(close(source)<0)
+			error_msg("dropbox cannot close replay tombstone %s",item->name);
+		if(result<0){
+			error_msg("dropbox replay drops tombstone %s: %s",
+				item->name,strerror(saved));
+			item->dropped=true;
+			dropped_sequence=MAX(dropped_sequence,item->sequence);
+			dropped_count++;
+		}else item->resolved=true;
+	}
+	if(dropped_count){
+		if(dropbox_replay_drop(context,dropped_sequence,dropped_count)<0)
+			return -1;
+		for(unsigned index=0;index<count;index++)
+			if(dropbox_replay_items[index].dropped)
+				dropbox_replay_items[index].resolved=true;
+	}
+	if(first_error){errno=first_error;return -1;}
+	if(!found&&!dropbox_service_stopping)return dropbox_reset_replay(context->store,NULL);
 	return 0;
 }
 
@@ -1516,9 +1779,11 @@ static int32_t dropbox_service_submit_method(int bus,ipcbus_call*call,
 	   !(name=ipcbus_view_string(ipcbus_view_get(value,"name"),NULL))||
 	   parsed_type==DROPBOX_TYPE_TOMBSTONE||!dropbox_name_valid(name)||(input=ipcbus_view_fd(
 		ipcbus_view_get(value,"file")))<0)return -EACCES;
-	if (dropbox_service_submit(context, input, type, 0, 0, name,
-		false, false) < 0)
+	int result=dropbox_service_submit(context,input,type,0,0,name,false,false);
+	if(result<0)
 		return -errno;
+	if(result==DROPBOX_ADMISSION_DROPPED)
+		return -EFBIG;
 	return 0;
 }
 
@@ -1759,6 +2024,14 @@ static void dropbox_service_ready_event(int bus,int sub,
 		*(bool*)userdata=true;
 }
 
+#ifdef CONFIG_SELFTEST
+static void dropbox_test_queue_event(int bus,int sub,
+	const ipcbus_message*message,void*userdata)
+{
+	(void)bus;(void)sub;(void)message;(void)userdata;
+}
+#endif
+
 static void dropbox_service_report_event(int bus,int sub,
 	const ipcbus_message*message,void*userdata){
 	dropbox_service_context*context=userdata;
@@ -1771,7 +2044,12 @@ static void dropbox_service_report_event(int bus,int sub,
 	if (dropbox_service_stopping)
 		return;
 	if (message->type == IPCBUS_MSG_LOST) {
-		context->replay=true;
+#ifdef CONFIG_SELFTEST
+		if(dropbox_test_ext4_allowed()&&getenv("DROPBOX_TEST_SMALL_BUS"))
+			fputs("dropbox test: IPCBUS_MSG_LOST\n",stderr);
+#endif
+		if(dropbox_service_replay(context)<0)
+			error_msg("dropbox tombstone replay after event loss: %s",strerror(errno));
 		return;
 	}
 	if(message->type!=IPCBUS_MSG_EVENT)return;
@@ -1790,9 +2068,38 @@ static void dropbox_service_report_event(int bus,int sub,
 			"valid=%d fd=%d",message->type,message->flags,valid,input);
 		return;
 	}
+	/* Replay may have handled queued events using their directory entries. */
+	if(!strcmp(type,"tombstone")&&context->replay_count){
+		if((uint64_t)sequence>dropbox_replay_items[context->replay_count-1].sequence)
+			context->replay_count=0;
+		else for(unsigned i=0;i<context->replay_count;i++){
+			const dropbox_replay_item*item=&dropbox_replay_items[i];
+			if(item->resolved&&item->sequence==(uint64_t)sequence&&
+			   !strcmp(item->name,name))return;
+		}
+	}
 	if (dropbox_service_submit(context, input, type, (uint32_t)uid,
-		(uint64_t)sequence, name, true, !strcmp(type, "tombstone")) < 0)
-		error_msg("dropbox could not store a kernel report: %s",strerror(errno));
+		(uint64_t)sequence, name, true,false) < 0)
+		error_msg("dropbox could not store kernel report %s uid=%lld "
+			"sequence=%lld: %s",name,(long long)uid,(long long)sequence,
+			strerror(errno));
+}
+
+static int dropbox_check_boot_id(int bus,int store)
+{
+	ipcbus_result reply={.timeout_ms=10000};
+	const char*boot_id;
+	size_t length;
+	int result,saved;
+	if(ipcbus_read_property(bus,"/kernel/boot","BootId",&reply)<0)return -1;
+	boot_id=ipcbus_view_string(reply.value,&length);
+	if(reply.status<0){result=-1;errno=-reply.status;}
+	else if(!boot_id||length!=DROPBOX_BOOT_ID_SIZE-1){result=-1;errno=EBADMSG;}
+	else result=dropbox_reset_replay(store,boot_id);
+	saved=errno;
+	ipcbus_result_release(bus,&reply);
+	errno=saved;
+	return result;
 }
 
 static int dropbox_service(int store){
@@ -1826,8 +2133,20 @@ static int dropbox_service(int store){
 	tombstone=dropbox_open_tombstone_directory();
 	if(tombstone<0){error_msg("dropbox cannot open tombstone storage: %s",strerror(errno));goto out;}
 	context.tombstone=tombstone;
-	if((bus=ipcbus_create())<0)goto out;
+#ifdef CONFIG_SELFTEST
+	bool small_bus=dropbox_test_ext4_allowed()&&getenv("DROPBOX_TEST_SMALL_BUS");
+	if(small_bus)
+		bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MIN);
+	else
+#endif
+		bus=ipcbus_create();
+	if(bus<0)goto out;
 	if(ipcbus_set_mode(bus,0600)<0)goto out;
+	if(dropbox_check_boot_id(bus,store)<0)goto out;
+#ifdef CONFIG_SELFTEST
+	if(small_bus&&ipcbus_subscribe(bus,"/test/dropbox","Fill",
+		dropbox_test_queue_event,NULL)<0)goto out;
+#endif
 	ready_sub=ipcbus_subscribe(bus,DROPBOX_KERNEL_PATH,DROPBOX_READY_CHANNEL,
 		dropbox_service_ready_event,&ready);
 	event_sub=ipcbus_subscribe(bus,DROPBOX_KERNEL_PATH,DROPBOX_EVENT_CHANNEL,
@@ -1854,13 +2173,7 @@ static int dropbox_service(int store){
 		goto out;
 	puts("dropbox: persistent store attached");
 	while(!dropbox_service_stopping){
-		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)goto out;
-		if(context.replay){
-			context.replay=false;
-			if(dropbox_service_replay(&context)<0)
-				error_msg("dropbox tombstone replay after reconnect: %s",
-					strerror(errno));
-		}
+		if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)goto out;
 	}
 	result=0;
 out:
@@ -1908,6 +2221,8 @@ int dropbox_main(int argc,char**argv){
 		{"test-fail-unlink",required_argument,NULL,'u'},
 		{"test-fail-sync",no_argument,NULL,'F'},
 		{"test-copy-stall",no_argument,NULL,'C'},
+		{"test-uid",required_argument,NULL,'U'},
+		{"test-sequence",required_argument,NULL,'Q'},
 #endif
 		{"service",no_argument,NULL,'S'},
 		{"version",no_argument,NULL,'V'},
@@ -1932,7 +2247,7 @@ int dropbox_main(int argc,char**argv){
 		   "source.txt",NULL))return 1;
 		return puts(test_name)<0?1:0;
 	}
-	while((option=getopt_long(argc,argv,"hlL:g:d:aPt:s:T:u:FCSV",options,NULL))!=-1)
+	while((option=getopt_long(argc,argv,"hlL:g:d:aPt:s:T:u:FCSVU:Q:",options,NULL))!=-1)
 		switch(option){
 			case 'h':return dropbox_usage();
 			case 'l':action='l';break;
@@ -1957,6 +2272,18 @@ int dropbox_main(int argc,char**argv){
 				break;
 			case 'F':dropbox_test_fail_rotation_sync=true;break;
 			case 'C':dropbox_test_copy_stall=true;break;
+			case 'U':
+				if(!parse_ull(optarg,&limit_value,10)||limit_value>UINT32_MAX)
+					{error_msg("invalid test uid");return 1;}
+				dropbox_test_uid=(uint32_t)limit_value;
+				dropbox_test_uid_set=true;
+				break;
+			case 'Q':
+				if(!parse_ull(optarg,&limit_value,10)||!limit_value||limit_value==UINT64_MAX)
+					{error_msg("invalid test sequence");return 1;}
+				dropbox_test_sequence=(uint64_t)limit_value;
+				dropbox_test_sequence_set=true;
+				break;
 #endif
 			case 'S':action='S';break;
 			case 'V':return toolbox_print_version("dropbox")<0?1:0;
@@ -2005,7 +2332,21 @@ int dropbox_main(int argc,char**argv){
 	}
 	if(action=='a'){
 		if(!source){error_msg("missing --source");goto out;}
-		if(dropbox_add_source(store,type,source,&sequence)<0){perror_msg("add report");goto out;}
+		{
+			int add_result;
+#ifdef CONFIG_SELFTEST
+			if(type&&!strcmp(type,"tombstone")&&dropbox_test_uid_set&&
+				dropbox_test_sequence_set)
+			{
+				add_result=dropbox_add_test_source(store,type,source,
+					dropbox_test_uid,dropbox_test_sequence);
+				sequence=dropbox_test_sequence;
+			}
+			else
+#endif
+				add_result=dropbox_add_source(store,type,source,&sequence);
+			if(add_result<0){perror_msg("add report");goto out;}
+		}
 		if(printf("%llu\n",(unsigned long long)sequence)<0)goto out;
 		status=0;
 		goto out;

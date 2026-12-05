@@ -52,10 +52,19 @@ any abandoned limit update under the store lock.
   It never accepts owner or sequence values from a caller. Bugreport and ANR
   producers use a root-only submit policy; non-root senders have no submit
   permission.
-- Service delivery is idempotent: an attach to the same persistent directory
-  can be repeated, and startup or a lost IPCBUS batch rescans tombstones by
-  kernel sequence before submitting them. Each submit takes the store lock
-  only for its own copy and publication. A graceful stop calls
+- Startup and IPCBUS loss replay scan the pinned kernel directory in kernel
+  sequence order. The store records the cursor and count of policy drops.
+  The cursor and the stored kernel tombstones are reset when the kernel
+  BootId changes or the scan finds no surviving tombstones, because kernel
+  sequences are only comparable within one kernel epoch. Tombstones still in
+  the kernel directory are imported again after the reset; stored copies
+  whose kernel files are gone are discarded. Root reports are kept. A
+  policy drop, including an invalid or unreadable kernel tombstone, is
+  terminal and counted, so a replay always converges. Live callbacks continue
+  after replay, including when an entry could not be read.
+  Bugreport and ANR reports use the synchronous Submit method, so the caller
+  sees a refused report instead of a silent loss.
+  Each submit takes the store lock for its publication. A graceful stop calls
   `/kernel/dropbox/StorageRelease`; an owner bus disappearing releases the pin
   automatically, so remount and service restart can bind a new directory.
 
@@ -67,10 +76,19 @@ between operations. Closing the descriptor releases the lock. The kernel
 also closes it on process exit, including `SIGKILL`, so another caller can
 proceed automatically. Contending callers retry for up to about ten seconds.
 
-Every read, delete, or list operation scans the
-directory, validates each report file against its index line, sorts by
-sequence, and removes the oldest files above the configured limit. Invalid,
-duplicate-sequence, symlinked, or foreign directory entries are ignored.
+Admission reserves up to four slots and one quarter of the byte limit for
+root reports. Each kernel UID can fill one quarter of the count and byte
+limits, with a count share of at least one. Under pressure a new record can
+replace its owner's oldest eligible record or reclaim unused capacity held
+by an owner above its share. If the record cannot fit, the store keeps its
+existing files. Kernel tombstone and report sequences are ordered separately.
+With a count limit of four or less every slot is reserved for root reports,
+so kernel tombstones are only admitted in place of the same UID's older one.
+
+Read, delete, and list validate files against their headers and enforce a
+lowered count limit by removing the oldest records in sequence order,
+kernel tombstones first. Invalid, duplicate, symlinked, or foreign directory
+entries are ignored.
 
 ## Kernel submit channel
 
