@@ -77,6 +77,10 @@ unsigned shell_wallpaper_runtime_step(
 		SHELL_WALLPAPER_STEP_SCHEDULE;
 }
 
+void shell_wallpaper_runtime_reset(shell_wallpaper_runtime*runtime){
+	if(runtime)runtime->next_frame_ms=0;
+}
+
 typedef struct shell_wallpaper_dirent{
 	uint64_t inode;
 	int64_t offset;

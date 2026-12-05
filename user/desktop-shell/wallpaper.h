@@ -55,6 +55,7 @@ extern unsigned shell_wallpaper_runtime_step(
 	shell_wallpaper_runtime*runtime,uint64_t now_ms,
 	const shell_wallpaper_power_state*power
 );
+extern void shell_wallpaper_runtime_reset(shell_wallpaper_runtime*runtime);
 
 /* Read Linux thermal, framebuffer and backlight state; missing sysfs is benign. */
 extern bool shell_wallpaper_thermal_throttled(const char*root);

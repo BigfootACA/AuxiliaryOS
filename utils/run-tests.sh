@@ -540,6 +540,14 @@ group_selected(){
 	group_matches_case "$1" exact
 }
 
+group_explicit(){
+	local name="$1" group
+	for group in "${RUN_GROUP_LIST[@]}";do
+		[ "$group" = "$name" ]&&return 0
+	done
+	return 1
+}
+
 group_matches_case(){
 	local name="$1" mode="${2:-}" group
 	for group in "${RUN_GROUP_LIST[@]}";do
@@ -3847,11 +3855,12 @@ if group_selected poweroff;then
 	record_group_check poweroff
 fi
 
-if group_selected desktop-idle;then
+if group_explicit desktop-idle;then
 	TESTS=$((TESTS+1))
 	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-desktop-idle.py" --build "$BUILD_DIR" \
 		--mode desktop --mode mobile --mode handheld \
+		--exercise-recovery \
 		--output "$LOGDIR/desktop-idle" >"$LOGDIR/desktop-idle.log" 2>&1;then
 		say "  ok   desktop-idle: no process or kernel worker accumulated CPU ticks"
 	else

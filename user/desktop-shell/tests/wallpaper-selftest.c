@@ -302,6 +302,9 @@ int main(void){
 		actions=shell_wallpaper_runtime_step(&runtime,500,&power);
 		check(actions==SHELL_WALLPAPER_STEP_PAUSED&&draws==2&&presents==2&&timers==2,
 			"low battery remains a negative power gate for drawing and timing");
+		shell_wallpaper_runtime_reset(&runtime);
+		check(runtime.next_frame_ms==0,
+			"switching from live to static clears the stale frame deadline");
 	}
 	{
 		char root[96],path[192];

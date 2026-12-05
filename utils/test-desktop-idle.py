@@ -7,6 +7,7 @@ import json
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
+import shlex
 import time
 
 spec = spec_from_file_location("desktop", Path(__file__).with_name("test-busmgr-desktop.py"))
@@ -43,6 +44,17 @@ class IdleDesktop(desktop.Desktop):
                                y * stride + (self.width - 48) * 3] for y in range(32))
 
     def check_wifi_update(self):
+        self.command("esysctl restart confd")
+        self.command("esysctl restart netd")
+        time.sleep(2)
+        before = self.snapshot()
+        time.sleep(2)
+        after = self.snapshot()
+        for key in before.keys() & after.keys():
+            pid, name, _ = key
+            if name == "desktop-shell" and after[key] - before[key] > 10:
+                raise RuntimeError("desktop-shell spins after service watch recovery")
+        print("PASS desktop service watches recover after owner restart", flush=True)
         self.wait_between_clock_updates()
         before = self.clock_pixels()
         self.command("desktop-shell-network-selftest mock-radio &")
@@ -54,6 +66,52 @@ class IdleDesktop(desktop.Desktop):
                 print("PASS desktop clock updated on Wi-Fi association", flush=True)
                 return
             time.sleep(0.1)
+
+    def wallpaper_state(self):
+        output = self.command("busctl --json get /desktop/wallpaper State")
+        for line in output.splitlines():
+            try:
+                value = json.loads(line).get("value")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict) and isinstance(value.get("id"), str):
+                return value
+        raise RuntimeError(f"wallpaper state was not a map: {output!r}")
+
+    def set_wallpaper(self, preset):
+        state = self.wallpaper_state()
+        request = json.dumps(
+            {"expected_id": state["id"], "preset": preset},
+            separators=(",", ":"),
+        )
+        self.command(
+            "busctl --json call /desktop/wallpaper SetPreset "
+            + shlex.quote(request)
+        )
+
+    def check_wallpaper_idle(self):
+        self.command("esysctl restart wallpaperd")
+        self.command("busctl --timeout 300000 wait /desktop/wallpaper State")
+        try:
+            self.set_wallpaper("live")
+            time.sleep(1)
+            self.set_wallpaper("aurora")
+            time.sleep(3)
+            before = self.snapshot()
+            time.sleep(3)
+            after = self.snapshot()
+            shell_ticks = [
+                after[key] - before[key]
+                for key in before.keys() & after.keys()
+                if key[1] == "desktop-shell"
+            ]
+            if not shell_ticks or any(shell_ticks):
+                raise RuntimeError(
+                    f"desktop-shell ticks after live-to-static transition: {shell_ticks}"
+                )
+            print("PASS live-to-static wallpaper transition reaches idle", flush=True)
+        finally:
+            self.set_wallpaper("aurora")
 
     def snapshot(self):
         output = self.command(
@@ -93,7 +151,8 @@ class IdleDesktop(desktop.Desktop):
         if len(lines) != 1:
             raise RuntimeError(f"cannot read guest clock: {result!r}")
         second = int(lines[0]) % 60
-        if second < 3 or second > 23:
+        # Leave enough room for the 30-second sample and its two snapshots.
+        if second < 3 or second > 15:
             time.sleep((3 - second) % 60)
 
 
@@ -105,6 +164,7 @@ def main():
     parser.add_argument("--mode", choices=("desktop", "mobile", "handheld"),
                         action="append", help="boot this shell mode (repeatable)")
     parser.add_argument("--exercise-shell", action="store_true")
+    parser.add_argument("--exercise-recovery", action="store_true")
     args = parser.parse_args()
     failed = False
     for mode in args.mode or ["desktop"]:
@@ -121,6 +181,11 @@ def measure(args, mode):
             guest.launch_mobile_app()
         time.sleep(15)
         guest.wait_between_clock_updates()
+        # Let the shell consume a deadline that was already due at the boundary.
+        time.sleep(1)
+        time.sleep(2)
+        # Complete the settling interval before taking the baseline.  The
+        # shell may handle a one-off bus request while the guest is settling.
         before = guest.snapshot()
         start = time.monotonic()
         time.sleep(30)
@@ -136,16 +201,17 @@ def measure(args, mode):
         for key in sorted(selected, key=lambda key: (before[key] - after[key], key)):
             ticks = after[key] - before[key]
             pid, name, _ = key
-            print(f"{'FAIL' if ticks else 'OK'} {name} [{pid}]: {ticks:+d} ticks")
-            failures += bool(ticks)
+            print(f"{'OK' if ticks == 0 else 'FAIL'} {name} [{pid}]: {ticks:+d} ticks")
+            failures += ticks != 0
         for pid, name, _ in sorted(before.keys() ^ after.keys()):
             if args.task and name not in args.task:
                 continue
             print(f"FAIL {name} [{pid}]: task appeared or exited while idle")
             failures += 1
         print(f"desktop idle ({mode}): {len(selected)} tasks checked, {failures} failures", flush=True)
-        if args.exercise_shell and mode == "desktop":
+        if args.exercise_recovery and mode == "desktop":
             guest.check_wifi_update()
+            guest.check_wallpaper_idle()
         return bool(failures)
     finally:
         guest.close()

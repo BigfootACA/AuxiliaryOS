@@ -331,6 +331,8 @@ typedef struct shell_state{
 	bool battery_due;
 	desktop_shell_network network;
 	bool network_due;
+	int battery_watch,network_watch,battery_names,network_names;
+	uint64_t status_watch_retry_ms;
 	bool shade_open;
 	/*
 	 * Over an application the shade opens in a window of its own: shade_window,
@@ -359,6 +361,7 @@ typedef struct shell_state{
 	uint64_t tasks_poll_after_ms;
 	uint64_t prefs_poll_after_ms;
 	int prefs_watch;
+	uint64_t prefs_watch_retry_ms;
 	bool prefs_due;
 	int wallpaper_state_watch;
 	int wallpaper_events_watch;
@@ -1111,9 +1114,49 @@ static bool shell_read_network(shell_state*state){
 static void shell_status_changed(
 	int bus,int subscription,const ipcbus_message*message,void*userdata
 ){
-	bool*due=userdata;
-	(void)bus,(void)subscription,(void)message;
-	*due=true;
+	shell_state*state=userdata;
+	(void)bus;
+	if(subscription==state->battery_watch||subscription==state->battery_names)
+		state->battery_due=true;
+	else state->network_due=true;
+	if(message->type==IPCBUS_MSG_HANGUP){
+		if(subscription==state->battery_watch)state->battery_watch=-1;
+		else if(subscription==state->network_watch)state->network_watch=-1;
+		else if(subscription==state->battery_names)state->battery_names=-1;
+		else if(subscription==state->network_names)state->network_names=-1;
+		(void)ipcbus_close(subscription);
+		state->status_watch_retry_ms=shell_now_ms()+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	}
+}
+
+static void shell_status_watch(shell_state*state,uint64_t now){
+	bool complete=true;
+	if(state->status_watch_retry_ms&&now<state->status_watch_retry_ms)return;
+	if(state->battery_watch<0){
+		state->battery_watch=ipcbus_subscribe_prefix(
+			gui_bus(),"/kernel/power/supply",shell_status_changed,state
+		);
+		if(state->battery_watch<0)complete=false;
+	}
+	if(state->network_watch<0){
+		state->network_watch=ipcbus_watch_properties(
+			gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,state
+		);
+		if(state->network_watch<0)complete=false;
+	}
+	if(state->battery_names<0){
+		state->battery_names=ipcbus_watch_names(
+			gui_bus(),"/kernel/power/supply",shell_status_changed,state
+		);
+		if(state->battery_names<0)complete=false;
+	}
+	if(state->network_names<0){
+		state->network_names=ipcbus_watch_names(
+			gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,state
+		);
+		if(state->network_names<0)complete=false;
+	}
+	state->status_watch_retry_ms=complete?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
 }
 
 static void shell_refresh_clock_text(void){
@@ -1807,7 +1850,24 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 static void shell_prefs_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
 	shell_state*state=userdata;
 	(void)bus,(void)subscription;
-	if(shell_prefs_changed(message))state->prefs_due=true;
+	if(shell_prefs_changed(message)||message->type==IPCBUS_MSG_LOST)
+		state->prefs_due=true;
+	if(message->type==IPCBUS_MSG_HANGUP){
+		if(state->prefs_watch==subscription)state->prefs_watch=-1;
+		(void)ipcbus_close(subscription);
+		state->prefs_watch_retry_ms=shell_now_ms()+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	}
+}
+
+static void shell_prefs_watch_retry(shell_state*state,uint64_t now){
+	if(state->prefs_watch>=0||
+		(state->prefs_watch_retry_ms&&now<state->prefs_watch_retry_ms))return;
+	state->prefs_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	state->prefs_watch=shell_prefs_watch(gui_bus(),shell_prefs_event,state);
+	if(state->prefs_watch>=0){
+		state->prefs_watch_retry_ms=0;
+		state->prefs_due=true;
+	}
 }
 
 static void shell_wallpaper_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
@@ -1896,7 +1956,11 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	const lv_image_dsc_t*source;
 	shell_wallpaper_power_state power;
 	unsigned step;
-	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||!state->window)return 0;
+	if(!state)return 0;
+	if(state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||!state->window){
+		shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
+		return 0;
+	}
 	if(state->locked){
 		state->wallpaper_runtime.next_frame_ms=0;
 		shell_teardown_live_wallpaper(state);
@@ -2253,6 +2317,8 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	lv_obj_t*img;
 	if(!state||!screen)return;
 	state->wallpaper_object=NULL;
+	shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
+	shell_wallpaper_release();
 	src=shell_wallpaper_image(
 		state->prefs.wallpaper,state->prefs.theme,state->width,state->height
 	);
@@ -7866,6 +7932,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->wm_attach_after);
 	if(!state->locked){
+		shell_limit_wait(&timeout,now,state->prefs_watch_retry_ms);
+		shell_limit_wait(&timeout,now,state->status_watch_retry_ms);
 		shell_limit_wait(&timeout,now,clock_due);
 		shell_limit_wait(&timeout,now,state->wallpaper_power_poll_ms);
 		shell_limit_wait(&timeout,now,state->wallpaper_runtime.next_frame_ms);
@@ -8075,12 +8143,15 @@ int desktop_shell_main(int argc,char**argv){
 	shell_theme_kind theme=SHELL_THEME_DARK;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
 	shell_prefs cutout_prefs;
-	int option,result=1,saved,battery_watch=-1,network_watch=-1;
-	int battery_names=-1,network_names=-1;
+	int option,result=1,saved;
 	uint64_t clock_due=0;
 	memset(&shell_main,0,sizeof(shell_main));
 	shell_main.wallpaper_display_on=true;
 	shell_main.prefs_watch=-1;
+	shell_main.battery_watch=-1;
+	shell_main.network_watch=-1;
+	shell_main.battery_names=-1;
+	shell_main.network_names=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
 	shell_main.handheld_watch=-1;
@@ -8270,19 +8341,8 @@ int desktop_shell_main(int argc,char**argv){
 		fprintf(stderr,"desktop-shell: poll descriptors: %s\n",strerror(errno));
 		goto close_shell;
 	}
-	shell_main.prefs_watch=shell_prefs_watch(gui_bus(),shell_prefs_event,&shell_main);
-	battery_watch=ipcbus_subscribe_prefix(
-		gui_bus(),"/kernel/power/supply",shell_status_changed,&shell_main.battery_due
-	);
-	network_watch=ipcbus_watch_properties(
-		gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,&shell_main.network_due
-	);
-	battery_names=ipcbus_watch_names(
-		gui_bus(),"/kernel/power/supply",shell_status_changed,&shell_main.battery_due
-	);
-	network_names=ipcbus_watch_names(
-		gui_bus(),DESKTOP_SHELL_WIFI_ROOT,shell_status_changed,&shell_main.network_due
-	);
+	shell_prefs_watch_retry(&shell_main,shell_now_ms());
+	shell_status_watch(&shell_main,shell_now_ms());
 	shell_main.battery_due=shell_main.network_due=true;
 	shell_main.prefs_due=true;
 	shell_wallpaper_watch(&shell_main,shell_now_ms());
@@ -8299,6 +8359,8 @@ int desktop_shell_main(int argc,char**argv){
 		ms=shell_now_ms();
 		shell_watch_wm(&shell_main,ms);
 		shell_attach_wm(&shell_main,ms);
+		shell_prefs_watch_retry(&shell_main,ms);
+		shell_status_watch(&shell_main,ms);
 		if(shell_child_event){
 			pid_t child;
 			int status;
@@ -8331,8 +8393,10 @@ int desktop_shell_main(int argc,char**argv){
 		shell_poll_launcher_requests(&shell_main,ms);
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main,ms);
-		if(shell_main.prefs_due||shell_main.prefs_watch<0||
-			shell_wm_due(&shell_main,SHELL_WM_WATCH_PREFS,ms,&shell_main.prefs_poll_after_ms,0)){
+		if(shell_main.prefs_due||shell_wm_due(
+			&shell_main,SHELL_WM_WATCH_PREFS,ms,
+			&shell_main.prefs_poll_after_ms,SHELL_WM_SUBSCRIBE_RETRY_MS
+		)){
 			shell_main.prefs_due=false;
 			shell_check_prefs_reload(&shell_main);
 		}
@@ -8397,10 +8461,10 @@ int desktop_shell_main(int argc,char**argv){
 	}
 close_shell:
 	free(shell_main.wait_fds);
-	if(battery_watch>=0)(void)ipcbus_close(battery_watch);
-	if(network_watch>=0)(void)ipcbus_close(network_watch);
-	if(battery_names>=0)(void)ipcbus_close(battery_names);
-	if(network_names>=0)(void)ipcbus_close(network_names);
+	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);
+	if(shell_main.network_watch>=0)(void)ipcbus_close(shell_main.network_watch);
+	if(shell_main.battery_names>=0)(void)ipcbus_close(shell_main.battery_names);
+	if(shell_main.network_names>=0)(void)ipcbus_close(shell_main.network_names);
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
