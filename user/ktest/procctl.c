@@ -183,6 +183,47 @@ static int exec_dumpable(void){
 	return exec_mode("--dumpable-probe");
 }
 
+static int exec_name_status(void){
+	static const char path[]="/tmp/ktest-name\nGroups:\t900";
+	static const char expected[]="ktest-name\nGrou";
+	char*argv[]={"sleep","5",NULL};
+	char*envp[]={"PATH=/bin:/sbin",NULL};
+	char proc_path[64],comm_path[64],status[4096]={0},comm[64]={0};
+	pid_t pid;
+	ssize_t n,comm_n;
+	int fd,comm_fd;
+	unlink(path);
+	if(symlink("/bin/sleep",path))return 1;
+	pid=fork();
+	if(!pid){
+		execve(path,argv,envp);
+		_exit(127);
+	}
+	if(pid<0){
+		unlink(path);
+		return 2;
+	}
+	sleep_ms(20);
+	snprintf(proc_path,sizeof(proc_path),"/proc/%d/status",(int)pid);
+	fd=open(proc_path,O_RDONLY|O_CLOEXEC);
+	n=fd>=0?read(fd,status,sizeof(status)-1):-1;
+	if(fd>=0)close(fd);
+	snprintf(comm_path,sizeof(comm_path),"/proc/%d/comm",(int)pid);
+	comm_fd=open(comm_path,O_RDONLY|O_CLOEXEC);
+	comm_n=comm_fd>=0?read(comm_fd,comm,sizeof(comm)-1):-1;
+	if(comm_fd>=0)close(comm_fd);
+	kill(pid,SIGKILL);
+	waitpid(pid,NULL,0);
+	unlink(path);
+	if(n<=0||comm_n<=0)return 3;
+	status[n]=0;
+	comm[comm_n]=0;
+	return !strstr(status,"Name:\tktest-name\\nGrou\n")||
+		strstr(status,"Name:\tktest-name\nGrou")||
+		comm_n!=(ssize_t)sizeof(expected)||
+		memcmp(comm,expected,sizeof(expected)-1)||comm[sizeof(expected)-1]!='\n'?4:0;
+}
+
 #define LARGE_MAPPING ((size_t)1<<30)
 #define LARGE_TOUCHED ((size_t)64<<20)
 #define LARGE_FORKS 20
@@ -646,6 +687,19 @@ void test_procctl(void){
 	test_timerfd();
 	test_signalfd();
 	check(!prctl(PR_SET_NAME,"ktest-renamed")&&!prctl(PR_GET_NAME,name)&&!strcmp(name,"ktest-renamed"),"a process renames itself");
+	check(!prctl(PR_SET_NAME,"bad\nname")&&!prctl(PR_GET_NAME,name)&&!strcmp(name,"bad\nname"),
+		"a process name accepts control characters like Linux");
+	{
+		char status[4096]={0};
+		int fd=open("/proc/self/status",O_RDONLY);
+		ssize_t n=fd>=0?read(fd,status,sizeof(status)-1):-1;
+		if(fd>=0)close(fd);
+		if(n>0)status[n]=0;
+		check(n>0&&strstr(status,"Name:\tbad\\nname\n")&&
+			!strstr(status,"Name:\tbad\nname\n"),
+			"a prctl control name stays one escaped status line");
+	}
+	check(!exec_name_status(),"an exec-derived control name stays one escaped status line");
 	prctl(PR_SET_NAME,"ktest");
 	report(in_child(subreaper),"a subreaper takes in the orphans below it");
 	report(in_child(pdeath),"a process hears of its parent ending");

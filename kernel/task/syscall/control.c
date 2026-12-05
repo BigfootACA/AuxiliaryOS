@@ -63,9 +63,6 @@
 // Linux's default sysctl_nr_open, independent of our smaller fd table
 #define RLIMIT_NOFILE_MAX 1048576U
 
-// what Linux keeps of a name: 15 characters
-#define TASK_COMM_LEN 16
-
 static task*current_user(void){
 	task*t=task_current();
 	return t&&t->mm?t:NULL;

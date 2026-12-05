@@ -88,6 +88,7 @@ enum task_queue_kind{
 };
 
 #define TASK_NGROUPS 32
+#define TASK_COMM_LEN 16
 
 #if defined(HAVE_pid_t)
 struct task_info_snapshot{

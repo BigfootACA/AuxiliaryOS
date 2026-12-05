@@ -458,7 +458,7 @@ intn_t task_execve(
 	}
 	base=strrchr(path,'/');
 	base=base&&base[1]?base+1:path;
-	name=strdup(base);
+	name=strndup(base,TASK_COMM_LEN-1);
 	if(unlikely(!name)){
 		r=SETERR(ENOMEM);
 		goto fail;

@@ -200,6 +200,18 @@ static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
 	return value;
 }
 
+static int append_task_name(text_buffer*b,const char*name,bool escape){
+	if(!escape)return text_puts(b,name);
+	for(const unsigned char*at=(const unsigned char*)name;*at;at++){
+		switch(*at){
+		case '\\':CHKRET(text_puts(b,"\\\\"));break;
+		case '\n':CHKRET(text_puts(b,"\\n"));break;
+		default:CHKRET(text_append(b,at,1));
+		}
+	}
+	return 0;
+}
+
 /* Linux lists IDs from the proc mount namespace down to the active one. */
 static int append_ns_chain(
 	text_buffer*b,const char*field,task*t,pid_namespace*mount_ns,bool thread
@@ -293,11 +305,13 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			r=task_mems_text(n->pid,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;
-			r=text_printf(
-				b,"Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
+			r=text_puts(b,"Name:\t");
+			if(!r)r=append_task_name(b,name,true);
+			if(!r)r=text_printf(
+				b,"\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
 				"Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
-				"FDSize:\t64\nGroups:",name,state,
+				"FDSize:\t64\nGroups:",state,
 				task_state_to_str(info.state,"unknown"),(int)visible_tgid,
 				(int)visible_pid,(int)visible_ppid,(unsigned)info.uid,
 				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.euid,
