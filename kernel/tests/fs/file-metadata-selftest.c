@@ -539,75 +539,93 @@ static int ext_create_watch_submit(gendisk*disk,bio*request){
 
 static const block_device_operations ext_create_watch_ops={.submit=ext_create_watch_submit};
 
-static void ext_create_owner_suite(void){
-		ext_create_watch *watch=zalloc(sizeof(*watch));
-	fat_test_mount mount={0};
-	file*fo=NULL;
-	task*current=task_current();
+static void ext_create_owner_suite(void)
+{
+	ext_create_watch *watch = zalloc(sizeof(*watch));
+	fat_test_mount mount = {0};
+	file *fo = NULL;
+	task *current = task_current();
 	uid_t saved_uid;
 	gid_t saved_gid;
 	int r;
-	if(!check(watch!=NULL,"allocate ext creator fixture"))return;
-	if(!check(current!=NULL,"obtain creator credentials")){free(watch);return;}
-	if(!check(!ext_image(&watch->backing,256),"prepare ext creator fixture"))goto out;
-	if(!check(!mount_open(&ext4_driver,&watch->backing.disk,&mount),"mount ext creator fixture"))goto out;
-	if(!check(!file_chmod(mount.root,0777),"allow unprivileged ext creation"))goto out;
-	watch->backend=watch->backing.disk.ops;
-	watch->backing.disk.ops=&ext_create_watch_ops;
-	saved_uid=current->euid;
-	saved_gid=current->egid;
-	current->euid=1000;
-	current->egid=1001;
-	r=file_create(mount.root,&fo,"atomic-owner",FILE_RW,0644);
-	current->euid=saved_uid;
-	current->egid=saved_gid;
-	watch->backing.disk.ops=watch->backend;
-	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+
+	if (!check(watch != NULL, "allocate ext creator fixture"))
+		return;
+	if (!check(current != NULL, "obtain creator credentials")) {
+		free(watch);
+		return;
+	}
+	if (!check(!ext_image(&watch->backing, 256),
+			"prepare ext creator fixture"))
+		goto out;
+	if (!check(!mount_open(&ext4_driver, &watch->backing.disk, &mount),
+			"mount ext creator fixture"))
+		goto out;
+	if (!check(!file_chmod(mount.root, 0777),
+			"allow unprivileged ext creation"))
+		goto out;
+	watch->backend = watch->backing.disk.ops;
+	watch->backing.disk.ops = &ext_create_watch_ops;
+	saved_uid = current->euid;
+	saved_gid = current->egid;
+	current->euid = 1000;
+	current->egid = 1001;
+	r = file_create(mount.root, &fo, "atomic-owner", FILE_RW, 0644);
+	current->euid = saved_uid;
+	current->egid = saved_gid;
+	watch->backing.disk.ops = watch->backend;
+	check(!r && watch->published && watch->uid == 1000 &&
+		watch->gid == 1001,
 		"ext publishes new inode with final owner and group");
-	if(fo){
-		check(!file_remove(fo),"remove ext creator fixture");
+	if (fo) {
+		check(!file_remove(fo), "remove ext creator fixture");
 		file_unref(fo);
-		fo=NULL;
+		fo = NULL;
 	}
-	watch->published=false;
-	watch->backing.disk.ops=&ext_create_watch_ops;
-	current->euid=1000;
-	current->egid=1001;
-	r=file_symlink(mount.root,&fo,"atomic-owner","target");
-	current->euid=saved_uid;
-	current->egid=saved_gid;
-	watch->backing.disk.ops=watch->backend;
-	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+	watch->published = false;
+	watch->backing.disk.ops = &ext_create_watch_ops;
+	current->euid = 1000;
+	current->egid = 1001;
+	r = file_symlink(mount.root, &fo, "atomic-owner", "target");
+	current->euid = saved_uid;
+	current->egid = saved_gid;
+	watch->backing.disk.ops = watch->backend;
+	check(!r && watch->published && watch->uid == 1000 &&
+		watch->gid == 1001,
 		"ext publishes a symlink with final owner and group");
-	if(fo){
-		check(!file_remove(fo),"remove ext symlink fixture");
+	if (fo) {
+		check(!file_remove(fo), "remove ext symlink fixture");
 		file_unref(fo);
-		fo=NULL;
+		fo = NULL;
 	}
-	watch->published=false;
-	watch->backing.disk.ops=&ext_create_watch_ops;
-	current->euid=1000;
-	current->egid=1001;
-	r=file_create(mount.root,&fo,"atomic-owner",FILE_DIR|FILE_READ,0755);
-	current->euid=saved_uid;
-	current->egid=saved_gid;
-	watch->backing.disk.ops=watch->backend;
-	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+	watch->published = false;
+	watch->backing.disk.ops = &ext_create_watch_ops;
+	current->euid = 1000;
+	current->egid = 1001;
+	r = file_create(mount.root, &fo, "atomic-owner",
+		FILE_DIR | FILE_READ, 0755);
+	current->euid = saved_uid;
+	current->egid = saved_gid;
+	watch->backing.disk.ops = watch->backend;
+	check(!r && watch->published && watch->uid == 1000 &&
+		watch->gid == 1001,
 		"ext publishes a directory with final owner and group");
-	if(fo){
-		check(!file_remove(fo),"remove ext directory fixture");
+	if (fo) {
+		check(!file_remove(fo), "remove ext directory fixture");
 		file_unref(fo);
-		fo=NULL;
+		fo = NULL;
 	}
-	ext_put_le32(ext_file_super(mount.root)->raw_super+72,1);
-	current->euid=70000;
-	r=file_create(mount.root,&fo,"atomic-owner",FILE_RW,0644);
-	current->euid=saved_uid;
-	ext_put_le32(ext_file_super(mount.root)->raw_super+72,0);
-	check(r==EOVERFLOW&&!fo&&file_lookup(mount.root,&fo,"atomic-owner",FILE_READ)==ENOENT,
+	ext_put_le32(ext_file_super(mount.root)->raw_super + 72, 1);
+	current->euid = 70000;
+	r = file_create(mount.root, &fo, "atomic-owner", FILE_RW, 0644);
+	current->euid = saved_uid;
+	ext_put_le32(ext_file_super(mount.root)->raw_super + 72, 0);
+	check(r == EOVERFLOW && !fo &&
+		file_lookup(mount.root, &fo, "atomic-owner", FILE_READ) == ENOENT,
 		"unrepresentable ext owner fails without publishing a name");
 out:
-	if(fo)file_unref(fo);
+	if (fo)
+		file_unref(fo);
 	mount_close(&mount);
 	fat_test_disk_destroy(&watch->backing);
 	free(watch);
