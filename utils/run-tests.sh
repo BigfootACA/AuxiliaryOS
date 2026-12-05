@@ -1470,15 +1470,14 @@ expect_count(){
 # EDK2 for the virt machine describes the hardware with ACPI and publishes no
 # device tree at all, so the loader picks one up from the volume it booted
 # from, along with the initramfs and its command line.
-UEFI_CODE=/usr/share/AAVMF/AAVMF_CODE.fd
-UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
+UEFI_CODE="${UEFI_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}"
+UEFI_VARS="${UEFI_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}"
 
 run_uefi_case(){
 	local name="$1" args="$2" cpus="${3:-1}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
 	register_case "$name"
 	group_runs_case "$name"||return 0
-	record_case_log "$name" "$log"
 	record_group_case "$name"
 	TESTS=$((TESTS+1))
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
@@ -1486,6 +1485,7 @@ run_uefi_case(){
 		TESTS=$((TESTS-1))
 		return
 	fi
+	record_case_log "$name" "$log"
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
@@ -1596,6 +1596,9 @@ if [ "$BACKTRACE_ONLY" = 1 ];then
 	exit $?
 fi
 
+if group_selected driver;then
+	record_group_check driver
+fi
 if group_selected driver||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||group_selected efi-el1;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
@@ -1653,6 +1656,9 @@ if group_selected ext||group_runs_case all-smp1||group_runs_case all-kernel-smp1
 		exit 1
 	fi
 fi
+if group_selected rofs;then
+	record_group_check rofs
+fi
 if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
 	if [ -n "${ROFS_TEST_DISK:-}" ];then
 		if ! (cd "$(dirname "$ROFS_TEST_DISK")"&&
@@ -1698,6 +1704,7 @@ if group_selected ufs-write;then
 fi
 
 if group_selected initramfs;then
+	record_group_check initramfs
 	# the archive has to be a real newc cpio, not just something we produced
 	TESTS=$((TESTS+1))
 	if cpio -itv <"$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
@@ -2172,7 +2179,7 @@ expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
 
 # Run the memory-heavy gate after the dedicated guest-memory cases reserve and
 # release their backing, before later cases fragment the remaining allocator.
-run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
+run_case "all-smp4"  4 yes "loglevel=7 driver_selftest=irq $KERNEL"
 expect_in "all-smp4" "$LOGDIR/all-smp4.log" \
 	'started 3/3 secondary cpus' "SMP4 kernel tests bring all four CPUs online"
 
@@ -3112,7 +3119,7 @@ fi
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
 run_uefi_case "uefi" "loglevel=6 $KERNEL"
-run_uefi_case "uefi-smp4" "loglevel=6 driver_selftest=arm64-secondary kernel_only_test" 4
+run_uefi_case "uefi-smp4" "loglevel=7 driver_selftest=arm64-secondary kernel_only_test" 4
 
 # ---------------------------------------------------------------- behaviour
 say ""
@@ -3370,6 +3377,9 @@ if [ -f "$LOGDIR/uefi-smp4.log" ];then
 		"firmware starts all CPUs through an isolated published handoff"
 fi
 
+if group_selected poweroff;then
+	record_group_check poweroff
+fi
 TESTS=$((TESTS+1))
 if ! group_selected poweroff;then
 	TESTS=$((TESTS-1))
@@ -3410,6 +3420,7 @@ expect_in "tombstone" "$LOGDIR/tombstone.log" \
 	"a fatal user fault leaves an owner-readable tombstone"
 
 if group_selected sshd;then
+	record_group_check sshd
 	for mode in service standalone;do
 		TESTS=$((TESTS+1))
 		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
@@ -3425,6 +3436,7 @@ if group_selected sshd;then
 fi
 
 if group_selected maxcpus;then
+	record_group_check maxcpus
 	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-maxcpus.py" >"$LOGDIR/maxcpus.log" 2>&1;then

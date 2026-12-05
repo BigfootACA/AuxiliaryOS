@@ -410,16 +410,20 @@ with open(os.environ['FAKE_BOOTS'], 'a') as log:
 cpus = int(args[args.index('-smp') + 1])
 output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
 if '-append' not in args:
+    esp = next(Path(arg.split('file=fat:rw:', 1)[1].split(',', 1)[0])
+               for arg in args if 'file=fat:rw:' in arg)
+    cmdline = (esp / 'cmdline.txt').read_text()
     text = (f'Command line: usb_gadget_functions=adb\n'
             'Booting kernel via UEFI Loader\n'
             'loaded test-initramfs.cpio\n'
             'UEFI runtime services: 0x1\n')
-    if cpus == 4:
+    if cpus == 4 and 'loglevel=7' in cmdline:
         text += 'secondary handoff isolated=1 published=1 online=4\n'
     text += 'kernel-only tests finished, powering off\nPowering off\n'
     output.write_text(text)
     sys.exit(0)
 cmdline = args[args.index('-append') + 1]
+debug_enabled = 'loglevel=7' in cmdline
 text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
 if 'driver_selftest=dvfs' in cmdline:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
@@ -505,8 +509,9 @@ elif 'memtest' in cmdline:
 elif 'driver_selftest=irq' in cmdline:
     text += ('scheduler self test done: 1 passed, 0 failed\n'
              '[    1.000] INFO: switching CPU 1 to scheduler\n'
-             'irq-selftest: irq 27/hw 100 arch_sys_timer: 1 interrupts (enabled)\n'
              '100 interrupts serviced, 0 spurious\n')
+    if debug_enabled:
+        text += 'irq-selftest: irq 27/hw 100 arch_sys_timer: 1 interrupts (enabled)\n'
 elif 'rdinit=/bin/boot-config-selftest' in cmdline:
     text += 'boot-config selftest: all checks passed\n'
     if os.environ.get('FAKE_OMIT_LOG'):
@@ -631,6 +636,8 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(logs), 1)
         self.assertTrue((logs[0] / 'uefi.log').is_file())
         self.assertTrue((logs[0] / 'uefi-smp4.log').is_file())
+        self.assertIn('secondary handoff isolated=1 published=1 online=4',
+                      (logs[0] / 'uefi-smp4.log').read_text())
 
     def test_real_runner_uefi_case_name_selects_one_boot(self):
         result = self.run_runner('uefi-smp4')
@@ -639,6 +646,16 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(logs), 1)
         self.assertFalse((logs[0] / 'uefi.log').exists())
         self.assertTrue((logs[0] / 'uefi-smp4.log').is_file())
+
+    def test_real_runner_uefi_missing_firmware_is_a_clean_skip(self):
+        self.env['UEFI_CODE'] = str(self.directory / 'missing-code.fd')
+        self.env['UEFI_VARS'] = str(self.directory / 'missing-vars.fd')
+        result = self.run_runner('uefi')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('no uefi firmware installed'), 2)
+        self.assertNotIn('selected case produced no log', result.stdout)
+        self.assertNotIn('produced no log', result.stdout)
+        self.assertFalse(self.boots.exists())
 
     def test_real_runner_exact_of_case_selects_one_case(self):
         self.env['QEMU_ACCEL'] = 'kvm'
@@ -776,6 +793,25 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
         self.assertIn('7 checks, 1 failures', result.stdout)
+
+    def test_real_runner_records_each_host_only_group(self):
+        # These helpers stand in for the host tools so each selection reaches
+        # the production accounting path without booting an unrelated guest.
+        poweroff = self.runner.parent / 'test-poweroff-desktop.py'
+        poweroff.write_text('print("PASS: desktop poweroff exited QEMU")\n')
+        sshd = self.runner.parent.parent / 'user/sshd/tests/openssh.py'
+        sshd.parent.mkdir(parents=True)
+        sshd.write_text('print("openssh host check passed")\n')
+        maxcpus = self.runner.parent / 'test-maxcpus.py'
+        maxcpus.write_text('print("maxcpus host check passed")\n')
+        for group in ('driver', 'initramfs', 'rofs', 'poweroff', 'sshd', 'maxcpus'):
+            with self.subTest(group=group):
+                result = self.run_runner(group)
+                self.assertEqual(result.returncode, 0,
+                                 result.stdout + result.stderr)
+                self.assertNotIn(
+                    f"requested group '{group}' selected no cases",
+                    result.stdout)
 
     def test_real_runner_skips_efi_grub_without_kvm(self):
         for name in ('test-efi-grub-console.py', 'run-efi-grub-compat.py'):
