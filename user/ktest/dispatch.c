@@ -202,6 +202,7 @@ static const multicall_applet applets[]={
 	{"kexec-test",kexec_test_main},
 	{"ktest",ktest_main},
 	{"tombstone-test",ktest_main},
+	{"tombstone-rate-test",ktest_main},
 #if defined(__aarch64__)
 	{"kvm-linux-test",kvm_linux_test_main},
 	{"kvm-test",kvm_test_main},

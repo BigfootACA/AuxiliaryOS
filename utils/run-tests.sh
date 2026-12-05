@@ -2366,7 +2366,8 @@ FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after
 # The short kernel guest userspace exit follows the normal init handshake.
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
-queue_case "all-smp1" 1 yes "loglevel=7 $FULL" ext-rofs
+queue_case "all-smp1" 1 yes \
+	"loglevel=7 $FULL tombstone_test_allow_tmpfs tombstone_ready_delay_ms=2000" ext-rofs
 
 if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
@@ -4363,6 +4364,11 @@ run_case "tombstone" 1 yes \
 expect_in "tombstone" "$LOGDIR/tombstone.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"a fatal user fault leaves an owner-readable tombstone"
+run_case "tombstone-rate" 1 yes \
+	"loglevel=6 rdinit=/bin/tombstone-rate-test poweroff_after_test tombstone_test_allow_tmpfs" tombstone
+expect_in "tombstone-rate" "$LOGDIR/tombstone-rate.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"the shipped eight-per-minute tombstone rate limits real crashes"
 
 if group_selected sshd;then
 	record_group_check sshd

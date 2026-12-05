@@ -314,6 +314,7 @@ endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/tombstone-test
+	@ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/tombstone-rate-test
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@cp $(O)/user/apphost.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/apphost
 	@for app in pkg pkgd-launch pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done

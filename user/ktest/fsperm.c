@@ -778,7 +778,7 @@ static void test_file_caps(void)
 	check(execute_with_ambient(path, false, true) == 1,
 	      "ignored setuid clears ambient capabilities with shared state");
 	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
-	      chown(path, OWNER, OWNER) == 0 &&
+	      chown(path, OWNER, OWNER) == 0 && owned(path, OWNER, OWNER) &&
 	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA,
 	      "changing ownership clears file capabilities");
 }
