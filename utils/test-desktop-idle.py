@@ -78,8 +78,16 @@ class IdleDesktop(desktop.Desktop):
                 return value
         raise RuntimeError(f"wallpaper state was not a map: {output!r}")
 
+    def wait_wallpaper_state(self):
+        for _ in desktop.Wait("wallpaper service state").poll(self.wait_diagnostics):
+            try:
+                return self.wallpaper_state()
+            except RuntimeError:
+                time.sleep(0.1)
+        raise RuntimeError("wallpaper service did not publish State")
+
     def set_wallpaper(self, preset):
-        state = self.wallpaper_state()
+        state = self.wait_wallpaper_state()
         request = json.dumps(
             {"expected_id": state["id"], "preset": preset},
             separators=(",", ":"),
@@ -91,7 +99,7 @@ class IdleDesktop(desktop.Desktop):
 
     def check_wallpaper_idle(self):
         self.command("esysctl restart wallpaperd")
-        self.command("busctl --timeout 300000 wait /desktop/wallpaper State")
+        self.wait_wallpaper_state()
         try:
             self.set_wallpaper("live")
             time.sleep(1)
