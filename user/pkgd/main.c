@@ -9,10 +9,7 @@
 
 static volatile int stopping;
 static void stop(int signal){(void)signal;stopping=1;}
-extern int apphost_main(int argc,char**argv);
-
 int pkgd_main(int argc,char**argv){
-	if(argc==10&&!strcmp(argv[1],"apphost"))return apphost_main(argc-1,argv+1);
 	if(argc==4&&!strcmp(argv[1],"snapshot")){
 		char*end;long input=strtol(argv[2],&end,10);
 		if(!argv[2][0]||*end||input<0||input>INT_MAX)return 2;

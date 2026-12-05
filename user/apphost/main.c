@@ -10,6 +10,7 @@
 #include<fcntl.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
+#include<mxml.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -22,6 +23,14 @@
 #define APPHOST_CSS_MAX (512U*1024U)
 #define APPHOST_SCRIPT_MAX (256U*1024U)
 #define APPHOST_MANIFEST_MAX (1024U*1024U)
+#define APPHOST_SCRIPT_NAME_MAX 128U
+
+typedef struct apphost_script{
+	char*source;
+	size_t length;
+	char name[APPHOST_SCRIPT_NAME_MAX];
+	char path[PKGD_PATH_MAX];
+}apphost_script;
 
 typedef struct apphost_runtime{
 	char*xml;
@@ -31,11 +40,15 @@ typedef struct apphost_runtime{
 	char*script_source;
 	size_t script_length;
 	char script_name[PKGD_PATH_MAX];
+	apphost_script*scripts;
+	size_t script_count;
 	pkgd_manifest manifest;
 	pkgd_activity activity;
 	aux_lv_script_ui*ui;
+	struct pkgd_app*app;
 	script engine;
-	bool failed,first_present,input_seen,close_logged;
+	char allowed[1024];
+	bool network,failed,first_present,input_seen,close_logged;
 }apphost_runtime;
 
 static void apphost_report_close(apphost_runtime*runtime);
@@ -75,8 +88,6 @@ static int apphost_event(const struct window_event*event,void*opaque){
 	}
 	return 0;
 }
-
-extern int apphost_main(int argc,char**argv);
 
 static bool utf8_valid(const char*text,size_t length){
 	for(size_t at=0;at<length;){
@@ -191,21 +202,30 @@ static void apphost_cleanup(void*opaque){
 	if(!runtime)return;
 	if(runtime->ui&&aux_lv_script_ui_closed(runtime->ui))apphost_report_close(runtime);
 	apphost_runtime_reset(runtime);
+	if(runtime->app){pkgd_app_close(runtime->app);runtime->app=NULL;}
 	free(runtime->xml);free(runtime->css);free(runtime->script_source);
+	for(size_t index=0;index<runtime->script_count;index++)
+		free(runtime->scripts[index].source);
+	free(runtime->scripts);
 	runtime->xml=NULL;runtime->css=NULL;runtime->script_source=NULL;
+	runtime->scripts=NULL;runtime->script_count=0;
 }
 
 static void apphost_build(lv_obj_t*screen,void*opaque){
 	apphost_runtime*runtime=opaque;aux_lv_script_ui_diag diag;
+	const script_api*apis;size_t api_count=0;
+	aux_lv_script_ui_apis host;
 	bool rebuilding;
 	if(!runtime||!screen){errno=EINVAL;return;}
 	rebuilding=runtime->ui!=NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&runtime->engine)<0){runtime->failed=true;return;}
-	runtime->ui=aux_lv_script_ui_load(&runtime->engine,screen,
+	apis=pkgd_app_api_table(&api_count);
+	host=(aux_lv_script_ui_apis){.apis=apis,.count=api_count,.data=runtime->app};
+	runtime->ui=aux_lv_script_ui_load_with_apis(&runtime->engine,screen,
 		runtime->xml,runtime->xml_length,"<package.xml>",runtime->css,
-		runtime->css_length,"<package.css>",&diag);
+		runtime->css_length,"<package.css>",&host,&diag);
 	if(!runtime->ui){runtime->failed=true;apphost_runtime_reset(runtime);return;}
 	{
 		const aux_lv_script_ui_property_source source={
@@ -217,7 +237,15 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 			runtime->failed=true;apphost_runtime_reset(runtime);return;
 		}
 	}
-	if(script_lua.eval(&runtime->engine,runtime->script_source,
+	if(runtime->script_count){
+		for(size_t index=0;index<runtime->script_count;index++){
+			if(script_lua.eval(&runtime->engine,runtime->scripts[index].source,
+				runtime->scripts[index].length,runtime->scripts[index].name,false)<0){
+				runtime->failed=true;apphost_runtime_reset(runtime);return;
+			}
+		}
+		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
+	}else if(script_lua.eval(&runtime->engine,runtime->script_source,
 		runtime->script_length,runtime->script_name,false)<0){
 		runtime->failed=true;apphost_runtime_reset(runtime);
 	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
@@ -232,7 +260,9 @@ static int apphost_tick(void*opaque){
 	dispatched=aux_lv_script_ui_dispatch(runtime->ui,8);
 	if(dispatched<0&&!aux_lv_script_ui_closed(runtime->ui))return -1;
 	if(!aux_lv_script_ui_closed(runtime->ui)&&
-	   script_step(&runtime->engine,&script_lua,0,8)<0)return -1;
+		script_step(&runtime->engine,&script_lua,0,8)<0){
+		return -1;
+	}
 	if(aux_lv_script_ui_closed(runtime->ui)){
 		apphost_report_close(runtime);
 		aux_lv_app_request_quit();return 0;
@@ -250,6 +280,155 @@ static int parse_fd(const char*text,int*result){
 	*result=(int)value;return 0;
 }
 
+static int apphost_script_add(apphost_runtime*runtime,const char*id,
+	const char*path){
+	apphost_script*grown;
+	if(!runtime||!id||!path||!id[0]||!path[0]||
+		strlen(id)>=APPHOST_SCRIPT_NAME_MAX||!pkgd_path_valid(path)){
+		errno=EINVAL;return -1;
+	}
+	if(runtime->script_count>=AUX_LV_XML_OBJECT_MAX){errno=E2BIG;return -1;}
+	grown=realloc(runtime->scripts,
+		(runtime->script_count+1U)*sizeof(*grown));
+	if(!grown)return -1;
+	runtime->scripts=grown;
+	memset(runtime->scripts+runtime->script_count,0,sizeof(*grown));
+	strcpy(runtime->scripts[runtime->script_count].name,id);
+	strcpy(runtime->scripts[runtime->script_count].path,path);
+	runtime->script_count++;
+	return 0;
+}
+
+static int apphost_collect_scripts(mxml_node_t*node,apphost_runtime*runtime){
+	if(!node)return 0;
+	if(mxmlGetType(node)==MXML_ELEMENT&&
+		!strcmp(mxmlGetElement(node),"Code")){
+		const char*id=mxmlElementGetAttr(node,"id");
+		const char*path=mxmlElementGetAttr(node,"src");
+		const char*autorun=mxmlElementGetAttr(node,"autorun");
+		if(autorun&&(!strcmp(autorun,"true")||!strcmp(autorun,"1"))&&
+			apphost_script_add(runtime,id,path)<0)return -1;
+	}
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child))
+		if(apphost_collect_scripts(child,runtime)<0)return -1;
+	return 0;
+}
+
+static int apphost_convert_attrs(mxml_node_t*node){
+	const char*tag=mxmlGetElement(node);
+	if(!tag)return 0;
+	if(!strcmp(tag,"Label"))mxmlSetElement(node,"lv_label");
+	else if(!strcmp(tag,"Button"))mxmlSetElement(node,"lv_button");
+	else if(!strcmp(tag,"Wrapper")||!strcmp(tag,"Container"))
+		mxmlSetElement(node,"lv_obj");
+	for(int index=mxmlElementGetAttrCount(node)-1;index>=0;index--){
+		const char*name=NULL,*value=mxmlElementGetAttrByIndex(node,index,&name);
+		char key[80];
+		if(!name||!value)continue;
+		if(!strcmp(name,"id")){
+			mxmlElementSetAttr(node,"name",value);
+			mxmlElementDeleteAttr(node,name);
+		}else if(!strncmp(name,"attr:",5)){
+			const char*attribute=name+5;
+			if(!strcmp(attribute,"center")&&
+				(!strcmp(value,"true")||!strcmp(value,"1")))
+				attribute="align",value="center";
+			snprintf(key,sizeof(key),"%s",attribute);
+			for(char*at=key;*at;at++)if(*at=='-')*at='_';
+			mxmlElementSetAttr(node,key,value);
+			mxmlElementDeleteAttr(node,name);
+		}else if(!strncmp(name,"style:",6)){
+			const char*style=name+6;
+			if(!strcmp(style,"text-align"))style="text_align";
+			else if(!strcmp(style,"bg-color"))style="bg_color";
+			else if(!strcmp(style,"text-color"))style="text_color";
+			else if(!strcmp(style,"border-width"))style="border_width";
+			else if(!strcmp(style,"pad-all"))style="pad_all";
+			else if(!strcmp(style,"pad-column"))style="pad_column";
+			else if(!strcmp(style,"radius"))style="radius";
+			snprintf(key,sizeof(key),"style_%s",style);
+			for(char*at=key+6;*at;at++)if(*at=='-')*at='_';
+			mxmlElementSetAttr(node,key,value);
+			mxmlElementDeleteAttr(node,name);
+		}
+	}
+	return 0;
+}
+
+static int apphost_convert_events(mxml_node_t*node){
+	struct{char trigger[32];char callback[64];}events[8];
+	unsigned count=0;
+	for(int index=mxmlElementGetAttrCount(node)-1;index>=0;index--){
+		const char*name=NULL,*value=mxmlElementGetAttrByIndex(node,index,&name);
+		if(!name||!value||strncmp(name,"event:",6))continue;
+		if(count>=ARRAY_SIZE(events)||strlen(name+6)>=sizeof(events[0].trigger)||
+			strlen(value)>=sizeof(events[0].callback)){errno=E2BIG;return -1;}
+		snprintf(events[count].trigger,sizeof(events[0].trigger),"%s",name+6);
+		snprintf(events[count].callback,sizeof(events[0].callback),"%s",value);
+		count++;mxmlElementDeleteAttr(node,name);
+	}
+	for(unsigned index=0;index<count;index++){
+		mxml_node_t*event=mxmlNewElement(node,"lv_event-call_function");
+		if(!event)return -1;
+		mxmlElementSetAttr(event,"trigger",events[index].trigger);
+		mxmlElementSetAttr(event,"callback",events[index].callback);
+	}
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child))
+		if(mxmlGetType(child)==MXML_ELEMENT&&apphost_convert_events(child)<0)return -1;
+	return 0;
+}
+
+static int apphost_remove_legacy(mxml_node_t*parent){
+	mxml_node_t*node,*next;
+	for(node=mxmlGetFirstChild(parent);node;node=next){
+		next=mxmlGetNextSibling(node);
+		if(mxmlGetType(node)!=MXML_ELEMENT)continue;
+		if(!strcmp(mxmlGetElement(node),"Code")||
+			!strcmp(mxmlGetElement(node),"Style")){mxmlDelete(node);continue;}
+		if(apphost_convert_attrs(node)<0||apphost_remove_legacy(node)<0)return -1;
+	}
+	return 0;
+}
+
+static int apphost_convert_layout(const char*source,size_t length,
+	apphost_runtime*runtime,char**output,size_t*output_length){
+	mxml_node_t*tree,*root,*view,*node,*next;
+	char*text;
+	if(!(tree=mxmlLoadString(NULL,source,MXML_OPAQUE_CALLBACK))){errno=EINVAL;return -1;}
+	root=mxmlFindElement(tree,tree,"SimpleInitGUI",NULL,NULL,MXML_DESCEND_FIRST);
+	if(!root||apphost_collect_scripts(root,runtime)<0){
+		mxmlDelete(tree);if(!errno)errno=EINVAL;return -1;
+	}
+	mxmlSetElement(root,"component");
+	mxmlElementDeleteAttr(root,"compatible");
+	view=mxmlNewElement(root,"view");
+	if(!view){mxmlDelete(tree);return -1;}
+	mxmlElementSetAttr(view,"extends","lv_obj");
+	mxmlElementSetAttr(view,"name","root");
+	for(node=mxmlGetFirstChild(root);node;node=next){
+		next=mxmlGetNextSibling(node);
+		if(node!=view)mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+	}
+	if(apphost_remove_legacy(view)<0||apphost_convert_events(view)<0){
+		mxmlDelete(tree);return -1;
+	}
+	text=mxmlSaveAllocString(tree,NULL);
+	mxmlDelete(tree);
+	if(!text)return -1;
+	if(strlen(text)>APPHOST_XML_MAX){free(text);errno=E2BIG;return -1;}
+	*output=text;*output_length=strlen(text);
+	(void)length;
+	return 0;
+}
+
+static int apphost_load_script_bundle(zip_t*archive,apphost_script*script){
+	if(read_bundle(archive,script->path,APPHOST_SCRIPT_MAX,
+		&script->source,&script->length)<0)return -1;
+	return 0;
+}
+
 static bool apphost_gui_group(void){
 	gid_t groups[32];int count=getgroups(0,NULL);
 	if(count<0||count>(int)(sizeof(groups)/sizeof(*groups))){errno=EACCES;return false;}
@@ -259,8 +438,19 @@ static bool apphost_gui_group(void){
 	return false;
 }
 
+static bool apphost_exec_ready(void){
+	int error=0;
+	if(write(4,&error,sizeof(error))!=sizeof(error))return false;
+	close(4);
+	return true;
+}
+
 static int load_activity(int root,const char*activity_id,apphost_runtime*runtime){
-	char*manifest_text=NULL;size_t manifest_length=0;int result=-1,saved;
+	char*manifest_text=NULL,*view_text=NULL,*layout_text=NULL,*converted=NULL;
+	size_t manifest_length=0,view_length=0,layout_length=0,converted_length=0;
+	int result=-1,saved;
+	mxml_node_t*tree=NULL,*activity_node,*node;
+	const char*legacy_path;
 	zip_t*archive=open_bundle(root);
 	if(!archive)return -1;
 	if(read_bundle(archive,"/manifest.json",APPHOST_MANIFEST_MAX,&manifest_text,
@@ -272,37 +462,78 @@ static int load_activity(int root,const char*activity_id,apphost_runtime*runtime
 		if(!strcmp(runtime->manifest.activities[i].id,activity_id)){
 			runtime->activity=runtime->manifest.activities[i];break;
 		}
-	if(!runtime->activity.id[0]){errno=ENOENT;goto done;}
-	if(!runtime->activity.view[0]||!runtime->activity.script[0]){errno=EINVAL;goto done;}
+	if(!runtime->activity.id[0]||!runtime->activity.view[0]){errno=ENOENT;goto done;}
 	if(read_bundle(archive,runtime->activity.view,APPHOST_XML_MAX,
-		&runtime->xml,&runtime->xml_length)<0||
-	   read_bundle(archive,runtime->activity.script,APPHOST_SCRIPT_MAX,
-		&runtime->script_source,&runtime->script_length)<0)goto done;
+		&view_text,&view_length)<0)goto done;
+	/* Older packages describe the activity and its layout separately. */
+	tree=mxmlLoadString(NULL,view_text,MXML_OPAQUE_CALLBACK);
+	activity_node=tree?mxmlFindElement(tree,tree,"SimpleInitActivity",NULL,
+		NULL,MXML_DESCEND_FIRST):NULL;
+	if(activity_node){
+		node=mxmlFindElement(activity_node,activity_node,"Name",NULL,NULL,
+			MXML_DESCEND_FIRST);
+		if(!node||!mxmlGetOpaque(node)||strcmp(mxmlGetOpaque(node),activity_id)){
+			errno=ENOENT;goto done;
+		}
+		node=mxmlFindElement(activity_node,activity_node,"LayoutFile",NULL,
+			NULL,MXML_DESCEND_FIRST);
+		legacy_path=node?mxmlGetOpaque(node):NULL;
+		if(!legacy_path||legacy_path[0]!='/'||!pkgd_path_valid(legacy_path)){
+			errno=EINVAL;goto done;
+		}
+		if(read_bundle(archive,legacy_path,APPHOST_XML_MAX,&layout_text,
+			&layout_length)<0||apphost_convert_layout(layout_text,layout_length,
+			runtime,&converted,&converted_length)<0)goto done;
+		runtime->xml=converted;runtime->xml_length=converted_length;converted=NULL;
+		for(size_t index=0;index<runtime->script_count;index++)
+			if(apphost_load_script_bundle(archive,runtime->scripts+index)<0)goto done;
+	}else{
+		runtime->xml=view_text;runtime->xml_length=view_length;view_text=NULL;
+		if(!runtime->activity.script[0]){errno=EINVAL;goto done;}
+		if(read_bundle(archive,runtime->activity.script,APPHOST_SCRIPT_MAX,
+			&runtime->script_source,&runtime->script_length)<0)goto done;
+	}
 	if(runtime->activity.css[0]&&read_bundle(archive,runtime->activity.css,
 		APPHOST_CSS_MAX,&runtime->css,&runtime->css_length)<0)goto done;
 	if(runtime->css&&css_preflight(runtime->css,runtime->css_length)<0)goto done;
-	if(snprintf(runtime->script_name,sizeof(runtime->script_name),"%s",
-		runtime->activity.script)>=(int)sizeof(runtime->script_name)){errno=E2BIG;goto done;}
+	if(runtime->activity.script[0]&&!runtime->script_count&&
+		snprintf(runtime->script_name,sizeof(runtime->script_name),"%s",
+		 runtime->activity.script)>=(int)sizeof(runtime->script_name)){
+		errno=E2BIG;goto done;
+	}
 	result=0;
 done:
 	saved=errno;
+	if(tree)mxmlDelete(tree);
 	zip_discard(archive);
-	free(manifest_text);
+	free(manifest_text);free(view_text);free(layout_text);free(converted);
 	if(result<0)apphost_cleanup(runtime);
 	errno=saved;
 	return result;
 }
 
 int main(int argc,char**argv){
-	int root;struct stat st;uid_t uid;gid_t gid;
+	int root;struct stat st;uid_t uid,gid,supplied_uid=0,supplied_gid=0;
+	const char*activity_id,*package_id=NULL,*allowed="";
 	apphost_runtime runtime={.engine={.bus=-1}};
 	struct aux_lv_app_host host;int result;
-	if(argc==8||argc==9)return apphost_main(argc,argv);
-	if(argc!=3){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
-	if(parse_fd(argv[1],&root)<0||!pkgd_identifier_valid(argv[2]))return 2;
+	if(argc!=3&&argc!=8){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
+	if(parse_fd(argv[1],&root)<0)return 2;
+	activity_id=argc==8?argv[4]:argv[2];
+	if(!pkgd_identifier_valid(activity_id))return 2;
+	if(argc==8){
+		char*end;
+		errno=0;supplied_uid=strtoul(argv[5],&end,10);
+		if(errno||*end||supplied_uid>UINT_MAX)return 2;
+		errno=0;supplied_gid=strtoul(argv[6],&end,10);
+		if(errno||*end||supplied_gid>UINT_MAX)return 2;
+		if(!pkgd_identifier_valid(argv[3]))return 2;
+		package_id=argv[3];
+		allowed=argv[7];
+	}
 	uid=getuid();gid=getgid();
 	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||geteuid()!=uid||getegid()!=gid||
-		!apphost_gui_group()){
+		(argc==8&&(supplied_uid!=uid||supplied_gid!=gid))||!apphost_gui_group()){
 		fprintf(stderr,"apphost: identity rejected\n");
 		return 1;
 	}
@@ -310,8 +541,28 @@ int main(int argc,char**argv){
 		fprintf(stderr,"apphost: bundle root rejected: %s\n",strerror(errno));
 		return 1;
 	}
-	if(load_activity(root,argv[2],&runtime)<0){
+	if(argc==8&&!apphost_exec_ready())return 1;
+	if(load_activity(root,activity_id,&runtime)<0){
 		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
+		return 1;
+	}
+	if(argc==8){
+		if(strcmp(package_id,runtime.manifest.id)){
+			fprintf(stderr,"apphost: package identity mismatch\n");
+			apphost_cleanup(&runtime);
+			return 1;
+		}
+		runtime.network=pkgd_apphost_network_grant(runtime.manifest.id);
+		if(strlen(allowed)>=sizeof(runtime.allowed)){
+			apphost_cleanup(&runtime);errno=E2BIG;
+			fprintf(stderr,"apphost: allowed address list is too long\n");
+			return 1;
+		}
+		strcpy(runtime.allowed,allowed);
+	}
+	if(pkgd_app_open(runtime.manifest.id,runtime.network,runtime.allowed,&runtime.app)<0){
+		fprintf(stderr,"apphost: package API setup failed: %s\n",strerror(errno));
+		apphost_cleanup(&runtime);
 		return 1;
 	}
 	host=(struct aux_lv_app_host){

@@ -2153,7 +2153,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		if(poll(&waiting,1,15000)<=0)launch_fail(executed[1]);
 		if(read(ready[0],&byte,1)!=1)launch_fail(executed[1]);
 		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||
-		   dup2(executed[1],4)<0||fcntl(4,F_SETFD,FD_CLOEXEC)<0)
+		   dup2(executed[1],4)<0||fcntl(4,F_SETFD,0)<0)
 			launch_fail(executed[1]);
 		if(close_range(5,~0U,0)<0)launch_fail(4);
 #ifdef PKGD_TEST
@@ -2192,7 +2192,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
 		errno=EACCES;goto done;
 	}
-	if(exec_read!=0&&(exec_read!=sizeof(exec_error)||exec_error)){
+	if(exec_read!=sizeof(exec_error)||exec_error){
 		int saved=exec_read==sizeof(exec_error)?exec_error:EIO;
 		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
 		errno=saved;goto done;
