@@ -277,11 +277,6 @@ static hinge_snapshot hinge_get_snapshot(hinge_fold *fold)
 
 	mutex_lock_uninterruptible(&fold->state_lock);
 	snapshot = hinge_snapshot_locked(fold);
-	if (hinge_snapshot_expired_locked(fold, system_sample_ns())) {
-		snapshot.available = false;
-		snapshot.angle = 0;
-		snapshot.posture = "unknown";
-	}
 	mutex_unlock(&fold->state_lock);
 	return snapshot;
 }
@@ -788,6 +783,8 @@ static void hinge_event(struct sensor_watch *watch,
 	}
 	if (event && event->kind == SENSOR_EVENT_GONE) {
 		hinge_gone_generation(fold, context->generation);
+	} else if (event && event->kind == SENSOR_EVENT_ERROR) {
+		hinge_record_error(fold);
 	} else if (event && event->kind == SENSOR_EVENT_SAMPLE) {
 		(void)hinge_apply_sample(fold, event->value, context->generation, true);
 	}
