@@ -19,7 +19,7 @@
 #include"../../video/window/window-private.h"
 #include"../../drivers/interaction/display/core/display/frame-private.h"
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 extern void window_client_frame_test_init(window_client*client);
 extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*client));
 #endif
@@ -48,7 +48,7 @@ static void named_check(bool good,const char*message){
 
 static int call(window_client*client,window_method_fn method,unsigned arguments);
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 static void test_ui_probe_create_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
 	/* IPCBUS rejects the probe path after the constructor lists the client. */
@@ -515,7 +515,7 @@ static int window_lifecycle_selftest(void){
 	window_device_clipboard_init(&f->windowdev);
 	caps_memory_regression(f);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
-	#if CONFIG_FULL_SELFTEST
+	#ifdef CONFIG_FULL_SELFTEST
 	test_ui_probe_create_failure(f);
 	test_close_with_ui_probe(f);
 	test_activity_finish_failure(f);

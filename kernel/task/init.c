@@ -39,7 +39,7 @@
 #include<platform.h>
 #include"task.h"
 #include"signal/signal-group.h"
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 #include"task-ref-test.h"
 #endif
 
@@ -49,7 +49,7 @@ static spinlock identity_lock=spinlock_initiator;
 static uint64_t last_start_ns;
 static uint64_t next_instance=1;
 
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 static spinlock task_ref_test_lock=spinlock_initiator;
 static task_ref_test_hook task_ref_test;
 static void*task_ref_test_context;

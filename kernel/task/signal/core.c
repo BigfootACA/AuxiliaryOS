@@ -13,7 +13,7 @@
 
 #include"signal-private.h"
 #include"signal-group.h"
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 #include"signal-lock-test.h"
 #endif
 
@@ -22,7 +22,7 @@ static spinlock signal_handlers_ref_lock=spinlock_initiator;
 #ifdef CONFIG_SCHED_SELFTEST
 signal_state*signal_state_handlers_test_fail_state;
 #endif
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 static spinlock signal_lock_test_lock=spinlock_initiator;
 static signal_lock_test_hook signal_lock_test;
 static void*signal_lock_test_context;

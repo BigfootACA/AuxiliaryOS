@@ -25,6 +25,7 @@ REQUIRED_KEYS = {
 }
 SUPPORTED_ARCHES = {"arm64", "x86_64", "riscv64", "riscv32", "arm"}
 VERSION_PATTERN = re.compile(r"(?<![0-9])([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])")
+SELFTEST_OFF_CONFIG = "sm8750_defconfig"
 
 
 def utc() -> str:
@@ -205,10 +206,27 @@ def main() -> int:
 			f"CCLD={toolchain['ccld']}", f"LTO={lto}"]
 		steps: dict[str, str] = {}
 		steps["compiler-identity"] = identity_status
+		steps["selftest-off-defconfig"] = "skipped"
 		status = 0 if identity_status != "fail" else 1
 		if status == 0:
 			status = command(common + ["full_defconfig"], cwd=ROOT, env=env, log=log)
 		steps["full_defconfig"] = "pass" if status == 0 else "fail"
+		if status == 0 and arch == "arm64":
+			selftest_off_o = o_dir / "selftest-off"
+			selftest_off_common = [
+				"make", f"-j{cell_jobs}", f"O={selftest_off_o}",
+				f"ARCH={arch}", f"LTO_JOBS={lto_jobs}",
+				f"CROSS_COMPILE={toolchain['cross_compile']}",
+				f"CC={toolchain['cc']}", f"CXX={toolchain['cxx']}",
+				f"CCLD={toolchain['ccld']}", f"LTO={lto}",
+			]
+			status = command(selftest_off_common + [SELFTEST_OFF_CONFIG],
+				cwd=ROOT, env=env, log=log)
+			if status == 0:
+				status = command(
+					selftest_off_common + [str(selftest_off_o / "kernel.thin.elf")],
+					cwd=ROOT, env=env, log=log)
+			steps["selftest-off-defconfig"] = "pass" if status == 0 else "fail"
 		if status == 0:
 			status = command(common + ["toolchain-check"], cwd=ROOT,
 				env=env, log=log)
@@ -239,10 +257,12 @@ def main() -> int:
 		else:
 			steps["compiler-policy"] = "skipped"
 		artifacts: dict[str, str] = {}
-		expected_artifacts = (
+		expected_artifacts = [
 			o_dir / "kernel.elf", o_dir / "kernel.kern",
 			o_dir / "test-initramfs-concat.cpio",
-		)
+		]
+		if arch == "arm64":
+			expected_artifacts.append(o_dir / "selftest-off" / "kernel.thin.elf")
 		for path in expected_artifacts:
 			if path.is_file():
 				artifacts[str(path.relative_to(o_dir))] = digest(path)

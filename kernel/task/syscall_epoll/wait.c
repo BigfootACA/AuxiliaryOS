@@ -1,12 +1,12 @@
 #include"epoll-private.h"
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 #include"../signal/signal-lock-test.h"
 #include"epoll-test.h"
 #endif
 
 static void epoll_store_mask(signal_state*signals,uint64_t mask,uint64_t*saved){
 	uintn_t irq_flags=spinlock_lock_irqsave(&signals->lock);
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 	signal_lock_test_notify(NULL,signals);
 #endif
 	if(saved)*saved=signals->blocked;
@@ -14,7 +14,7 @@ static void epoll_store_mask(signal_state*signals,uint64_t mask,uint64_t*saved){
 	spinlock_unlock_irqrestore(&signals->lock,irq_flags);
 }
 
-#if CONFIG_SCHED_SELFTEST
+#ifdef CONFIG_SCHED_SELFTEST
 void epoll_test_store_mask(signal_state*signals,uint64_t mask,uint64_t*saved){
 	epoll_store_mask(signals,mask,saved);
 }

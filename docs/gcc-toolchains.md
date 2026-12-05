@@ -20,3 +20,9 @@ python3 utils/run-gcc-matrix.py \
 Each result records the commit, package ID, compiler identity, build log,
 diagnostic log, and hashes for representative artifacts.  The runner removes
 the cell's private output directory after writing its result.
+
+Every arm64 matrix cell also builds `sm8750_defconfig` in a fresh sibling output
+directory.  This selftest-off build complements `full_defconfig`: the original
+gate only exercised the full configuration, where selftest symbols were present,
+so it could not catch `-Wundef` failures in code compiled with those symbols
+unset.

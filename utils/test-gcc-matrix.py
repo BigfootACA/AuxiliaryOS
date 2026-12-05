@@ -74,6 +74,7 @@ def main() -> int:
 			"output=",
 			"has_all=0",
 			"has_defconfig=0",
+			"has_thin_elf=0",
 			"policy=0",
 			"last=",
 			"for argument in \"$@\"; do",
@@ -82,6 +83,8 @@ def main() -> int:
 			"        O=*) output=${argument#O=} ;;",
 			"        all) has_all=1 ;;",
 			"        full_defconfig) has_defconfig=1 ;;",
+			"        sm8750_defconfig) has_defconfig=1 ;;",
+			"        */kernel.thin.elf|kernel.thin.elf) has_thin_elf=1 ;;",
 			"        compiler-policy) policy=1 ;;",
 			"        esac",
 			"done",
@@ -93,6 +96,8 @@ def main() -> int:
 			"        : >\"$output/kernel.elf\"",
 			"        : >\"$output/kernel.kern\"",
 			"        : >\"$output/test-initramfs-concat.cpio\"",
+			"elif [ \"$has_thin_elf\" = 1 ]; then",
+			"        : >\"$output/kernel.thin.elf\"",
 			"elif [ \"$has_defconfig\" = 1 ]; then",
 			"        mkdir -p \"$output/include/config\"",
 			"        : >\"$output/include/config/auto.conf\"",
@@ -188,6 +193,9 @@ def main() -> int:
 				seen.add((arch, lto))
 				assert "LTO_JOBS=1" in argv
 		assert seen == expected
+		selftest_calls = [argv for argv, _ in calls if argv and
+			"sm8750_defconfig" in argv]
+		assert len(selftest_calls) == 2
 
 		for arch, lto in sorted(expected):
 			cell = results / arch / "1.2.3" / f"lto{lto}"
@@ -201,11 +209,17 @@ def main() -> int:
 			assert result["tests"]["warning_policy_sha256"]
 			assert result["cases"]["compiler-identity"] == "pass"
 			assert set(result["cases"]) == {
-				"compiler-identity", "full_defconfig", "toolchain-check", "all", "compiler-policy",
+				"compiler-identity", "full_defconfig", "selftest-off-defconfig",
+				"toolchain-check", "all", "compiler-policy",
 				"artifacts",
 			}
 			assert all(value == "pass" for key, value in result["cases"].items()
-				if key != "compiler-identity")
+				if key not in ("compiler-identity", "selftest-off-defconfig"))
+			if arch == "arm64":
+				assert result["cases"]["selftest-off-defconfig"] == "pass"
+				assert "selftest-off/kernel.thin.elf" in result["artifacts"]
+			else:
+				assert result["cases"]["selftest-off-defconfig"] == "skipped"
 			build_log = (cell / "build.log").read_text(encoding="utf-8")
 			assert "HEAD=" in build_log and "TREE=" in build_log
 			assert f"ARCH={arch}" in build_log and f"LTO={lto}" in build_log
