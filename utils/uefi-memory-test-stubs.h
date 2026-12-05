@@ -24,6 +24,7 @@ typedef uintptr_t uintn_t;
 #define HAVE_bool
 #define PAGE_SIZE_BITS 12
 #define PHY_ADDR_BITS 48
+#define VIRT_MEMORY_SIZE UINT64_MAX
 #define SIZE_2MB (2U*1024*1024)
 #define memzero(p,n) memset(p,0,n)
 #define FMT_H64 "llx"
@@ -31,6 +32,7 @@ typedef uintptr_t uintn_t;
 #define FMT_UN "lu"
 #define FMT_U64 "llu"
 #define FMT_S "zu"
+#define strerr strerror(errno)
 #define zalloc(n) calloc(1,n)
 #define _KERNEL_H
 #define _KERNEL_LOG_H

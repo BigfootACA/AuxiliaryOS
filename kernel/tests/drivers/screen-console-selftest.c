@@ -232,6 +232,7 @@ static int screen_console_selftest(void){
 	screen_log_writer writers[4]={0};
 	unsigned passed=0,failed=0;
 	unsigned started=0;
+	uint64_t dropped_before;
 	bool initialized=false,probed=false,logger=false;
 	int r=0,cleanup;
 	static const char pending[]="pending output";
@@ -281,6 +282,7 @@ static int screen_console_selftest(void){
 	ssize_t bounded=serial->log_write(console,"bounded\n",8);
 	spinlock_unlock(&console->tx_lock);
 	check(bounded==8,"log write bypasses the serial transmit lock");
+	dropped_before=serial->log_dropped(console);
 	capture=log_register_flush_cb("screen-console-capture",LOG_DEBUG,screen_console_capture,f);
 	if(!capture){r=errno?:ENOMEM;goto out;}
 	if((r=serial_logger_register(console,LOG_DEBUG))!=0)goto out;
@@ -303,9 +305,9 @@ static int screen_console_selftest(void){
 			"log producer finishes while display remains stalled");
 	log_flush_sync();
 	check(f->captured==started*128U,"synchronous capture receives every concurrent producer record");
-	check(serial->log_dropped(console)>0,
-		"stalled display counts skipped records without blocking other backends");
-	log_debug("screen console concurrent writers: %u, display lost records: %llu",started,
+	check(serial->log_dropped(console)==dropped_before,
+		"stalled display retries retained records without counting them lost");
+	log_debug("screen console concurrent writers: %u, display permanently lost records: %llu",started,
 		(unsigned long long)serial->log_dropped(console));
 	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);
 	completion_reinit(&f->flushed);
