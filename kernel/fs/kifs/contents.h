@@ -328,7 +328,8 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"storaged:x:" KIFS_STR(AUX_GROUP_STORAGED_GID) ":\n"
 	"adb:x:" KIFS_STR(AUX_GROUP_ADB_GID) ":\n"
 	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":session-app\n"
-	"thermal:x:1017:\n")
+	"thermal:x:1017:\n"
+	"usbd:x:3006:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")
 KIFS_TEXT(profile,"/etc/profile","PATH=/usr/bin\nHOME=/\nTERM=linux\n")
 KIFS_TEXT(motd,"/etc/motd","Welcome to AuxiliaryOS\n")
