@@ -109,6 +109,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			port[0] = 0x40 | (i + 1);
 			port[1] = fixture->unplug_first && !i ? 0 : 0x60;
 			port[2] = 0x12;
+			port[3] = 0x11 + i + fixture->guid_seed;
 			port[19] = 0x11 + i + fixture->guid_seed;
 		}
 		fixture->response_size = 60;
