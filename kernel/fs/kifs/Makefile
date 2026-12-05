@@ -22,7 +22,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \
 	test-role-pending-service-egid test-role-pending-accessibility-egid \
-	test-role-missing-user \
+	test-role-missing-user test-usbd-caller \
 	test-whoami-service \
 	apphost-input-test \
 	test-client-death-two test-client-death \

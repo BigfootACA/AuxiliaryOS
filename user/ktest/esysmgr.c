@@ -2237,6 +2237,43 @@ static void test_service_accounts(void){
 	call("Stop","ntpd");
 }
 
+static void test_usbd_service_fence(void)
+{
+	char state[32] = "", uid[64] = "", gid[64] = "";
+	pid_t pid = 0;
+	bool started, caps;
+	ipcbus_result result = {0};
+	const char *composition = NULL;
+	char *status;
+
+	get_field("usbd", "status", state, sizeof(state));
+	started = !strcmp(state, "running") ||
+		(!call("Start", "usbd") && reaches("usbd", "running", 2000));
+	if (started)
+		pid = main_pid("usbd");
+	caps = pid > 0 && masks_are(pid, 0, true);
+	check(started && pid > 0 && status_field(pid, "Uid", uid, sizeof(uid)) &&
+		strtoul(uid, NULL, 10) == 0 &&
+		status_field(pid, "Gid", gid, sizeof(gid)) &&
+		strtoul(gid, NULL, 10) == IPCBUS_GROUP_USBD && caps,
+		"production usbd uses its DAC group without capabilities");
+
+	if (ipcbus_call_method(bus, "/system/usb", "Functions", NULL, &result) >= 0 &&
+		result.status >= 0)
+		composition = ipcbus_view_string(result.value, NULL);
+	check(composition && !strcmp(composition, "adb"),
+		"production usbd writes and reads back Composition");
+	ipcbus_result_release(bus, &result);
+
+	(void)unlink("/run/test-usbd-caller.rc");
+	started = !call("Start", "test-usbd-caller") &&
+		reaches("test-usbd-caller", "started", 30000);
+	status = read_file("/run/test-usbd-caller.rc");
+	check(started && status && atoi(status) != 0,
+		"another capless root service cannot call SetComposition");
+	free(status);
+}
+
 static ipcbus_value*live_render_args_frame(int64_t sequence,int64_t frame){
 	ipcbus_value*args=ipcbus_value_map();
 	if(!args)return NULL;
@@ -2824,6 +2861,7 @@ void test_esysmgr(void){
 	test_timer_times();
 	test_netd_ownership();
 	test_service_accounts();
+	test_usbd_service_fence();
 	test_live_wallpaper_service();
 	test_reload_leak();
 	test_scale();
