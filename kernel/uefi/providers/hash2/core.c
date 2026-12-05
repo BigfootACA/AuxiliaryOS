@@ -4,16 +4,30 @@
 
 static void destroy_hash2(efi_domain*domain,void*data){
 	efi_hash2_state*state=data;
-	efi_hash2_clear_children(domain,state);
+	uintn_t*child_guards=calloc(EFI_PROTOCOL_LIMIT,sizeof(*child_guards));
+	size_t child_guard_count=0;
+	bool child_guard_overflow=false;
+	efi_hash2_clear_children(
+		domain,state,child_guards,EFI_PROTOCOL_LIMIT,&child_guard_count,
+		&child_guard_overflow
+	);
 	if(state->handle)(void)efi_protocol_remove_handle(domain,state->handle);
 	efi_status backing_free=state->backing?
 		efi_protocol_free_owned_guarded(domain,state->backing,1):EFI_SUCCESS;
 	if(state->stubs){
-		if(backing_free!=EFI_SUCCESS&&state->backing)efi_protocol_defer_owned_free(
-			domain,state->stubs,1,state->backing,1
-		);
-		else efi_protocol_free_owned_guarded(domain,state->stubs,1);
+		if(backing_free!=EFI_SUCCESS&&state->backing){
+			if(child_guards&&child_guard_count<EFI_PROTOCOL_LIMIT)
+				child_guards[child_guard_count++]=state->backing;
+			else child_guard_overflow=true;
+		}
+		if(child_guards&&child_guard_count&&!child_guard_overflow)
+			(void)efi_protocol_defer_owned_free_many(
+				domain,state->stubs,1,child_guards,child_guard_count
+			);
+		else if(!child_guard_overflow)
+			(void)efi_protocol_free_owned_guarded(domain,state->stubs,1);
 	}
+	free(child_guards);
 	free(state);
 }
 

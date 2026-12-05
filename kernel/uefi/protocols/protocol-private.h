@@ -37,12 +37,17 @@ typedef struct efi_protocol_entry{
 	size_t path_size;
 }efi_protocol_entry;
 
+typedef struct efi_protocol_retired_guard{
+	list node;
+	uintn_t address;
+	size_t pages;
+}efi_protocol_retired_guard;
+
 typedef struct efi_protocol_retired_range{
 	list node;
 	uintn_t address;
 	size_t pages;
-	uintn_t guard_address;
-	size_t guard_pages;
+	list*guards;
 	bool deferred;
 	bool releasing;
 }efi_protocol_retired_range;

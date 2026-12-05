@@ -676,11 +676,22 @@ drain_scan:
 					__atomic_store_n(&scan_drain_held,false,__ATOMIC_RELEASE);
 				}
 				#endif
+				uint64_t drain_deadline=timer_read_milliseconds()+
+					EFI_WIFI_SCAN_DRAIN_TIMEOUT_MS;
 				while(!cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie)){
 					int cancel_status=cancel_scan(operation,(uint64_t)cookie);
 					if(cancel_status&&cancel_status!=EINPROGRESS)result.status=EFI_DEVICE_ERROR;
 					if(cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie))break;
-					(void)event_wait(operation,"ScanDone",NULL,EFI_WIFI_POLL_MS,&event,&second,
+					uint64_t now=timer_read_milliseconds();
+					if(now>=drain_deadline){
+						log_error("wifi: scan cancellation did not complete before timeout");
+						result.status=EFI_TIMEOUT;
+						break;
+					}
+					unsigned wait=(unsigned)MIN(
+						(uint64_t)EFI_WIFI_POLL_MS,drain_deadline-now
+					);
+					(void)event_wait(operation,"ScanDone",NULL,wait,&event,&second,
 						(uint64_t)cookie,true);
 				}
 			}else if(!cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie)){

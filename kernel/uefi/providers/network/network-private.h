@@ -402,12 +402,17 @@ typedef struct efi_net_state{
 	bool quiescing;
 	bool removed;
 	spinlock worker_lock;
+	spinlock teardown_guard_lock;
 	wait_queue worker_wait;
 	task*worker;
 	bool worker_present;
 	bool worker_stopping;
 	bool worker_pending;
 	unsigned ip6_notify_count;
+	uintn_t*teardown_guards;
+	size_t teardown_guard_count;
+	size_t teardown_guard_limit;
+	bool teardown_guard_overflow;
 }efi_net_state;
 
 extern void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic);

@@ -13,10 +13,14 @@ static efi_status emit_child(uintn_t handle,void*context){
 	return EFI_SUCCESS;
 }
 
-static void free_child(efi_domain*domain,efi_hash2_child*child){
+static efi_status free_child(efi_domain*domain,efi_hash2_child*child){
+	efi_status status=EFI_SUCCESS;
 	crypto_hash_free(child->hash);
-	if(child->backing)(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
+	if(child->backing)status=efi_protocol_free_owned_guarded(
+		domain,child->backing,1
+	);
 	free(child);
+	return status;
 }
 
 efi_status efi_hash2_create_child(efi_domain*domain,efi_hash2_state*state,uint64_t address){
@@ -72,12 +76,32 @@ efi_status efi_hash2_destroy_child(efi_domain*domain,efi_hash2_state*state,uint6
 	return efi_protocol_handle_valid(domain, handle) ? EFI_UNSUPPORTED : EFI_INVALID_PARAMETER;
 }
 
-void efi_hash2_clear_children(efi_domain*domain,efi_hash2_state*state){
+static void remember_child_guard(
+	uintn_t*guards,size_t guard_limit,size_t*guard_count,bool*guard_overflow,
+	uintn_t backing
+){
+	if(!backing)return;
+	for(size_t i=0;guards&&guard_count&&i<*guard_count;i++)
+		if(guards[i]==backing)return;
+	if(guards&&guard_count&&*guard_count<guard_limit)
+		guards[(*guard_count)++]=backing;
+	else if(guard_overflow)*guard_overflow=true;
+}
+
+void efi_hash2_clear_children(
+	efi_domain*domain,efi_hash2_state*state,uintn_t*guards,size_t guard_limit,
+	size_t*guard_count,bool*guard_overflow
+){
 	while(state->children){
 		container_val(child,list_first(state->children),efi_hash2_child,node);
 		list_obj_strip(&state->children,&child->node);
 		/* Provider teardown runs only after the Runtime bars new calls. */
-		efi_protocol_remove_handle(domain,child->handle);
-		free_child(domain,child);
+		efi_status handle_status=efi_protocol_remove_handle(domain,child->handle);
+		uintn_t backing=child->backing;
+		efi_status backing_status=free_child(domain,child);
+		if(handle_status!=EFI_SUCCESS||(backing_status!=EFI_SUCCESS&&
+			backing_status!=EFI_NOT_FOUND))remember_child_guard(
+			guards,guard_limit,guard_count,guard_overflow,backing
+		);
 	}
 }

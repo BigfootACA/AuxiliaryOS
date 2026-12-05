@@ -10,6 +10,8 @@
 #include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
 #include<efi/protocols/driver_supported_efi_version.h>
+#include<efi/protocols/device_path.h>
+#include<efi/protocols/hii_package_list.h>
 
 static unsigned passed,failed;
 
@@ -60,6 +62,146 @@ static void remove_handle_alias_test(void){
 		"remove-handle frees backing after the alias is removed");
 	check(!efi_domain_destroy(domain),"destroy the remove-handle alias Runtime");
 	efi_domain_unref(domain);
+}
+
+static void image_detach_alias_test(void){
+	static const efi_guid owner_guid={
+		0x9FB909C7,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	static const efi_guid metadata_alias_guid={
+		0x9FB909C6,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	static const efi_guid details_alias_guid={
+		0x9FB909C8,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	static const efi_guid allocation_alias_guid={
+		0x9FB909C9,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	efi_image_record*record=NULL;
+	uintn_t metadata=0,details=0,allocation=0,handle=0;
+	uintn_t metadata_alias=0,details_alias=0,allocation_alias=0,observed=0;
+	check(domain!=NULL,"create image metadata teardown Runtime");
+	if(!domain)goto done;
+	check(efi_protocol_install(domain,&metadata,&owner_guid,0,true)==EFI_SUCCESS,
+		"allocate image metadata handle for production detach teardown");
+	if(!metadata)goto done;
+	check(efi_domain_allocate_image(domain,efi_loader_code,1,&allocation)==EFI_SUCCESS&&
+		allocation,"allocate image code backing for production detach teardown");
+	check(efi_domain_allocate_owned(domain,efi_rs_data,1,VM_READ|VM_WRITE,&details)==EFI_SUCCESS&&
+		details,"allocate image detail backing for production detach teardown");
+	if(!allocation||!details)goto done;
+	record=zalloc(sizeof(*record));
+	check(record!=NULL,"allocate an image record for production detach teardown");
+	if(!record)goto done;
+	record->domain=domain;
+	record->refs=1;
+	record->state=EFI_IMAGE_RESIDENT;
+	record->metadata=metadata;
+	record->allocation=allocation;
+	record->pages=1;
+	record->details=details;
+	record->detail_pages=1;
+	record->hii_resource=allocation;
+	record->registered=true;
+	mutex_lock_uninterruptible(&domain->lock);
+	list_obj_add(&domain->loaded_images,&record->node);
+	domain->image_count++;
+	mutex_unlock(&domain->lock);
+	handle=metadata;
+	check(efi_protocol_install(
+		domain,&handle,&gEfiLoadedImageProtocolGuid,metadata+8,false
+	)==EFI_SUCCESS,"publish the loaded-image protocol before detach");
+	efi_loaded_image_protocol loaded={
+		.revision=EFI_LOADED_IMAGE_PROTOCOL_REVISION1
+	};
+	memcpy((void*)mm_phys_to_virt(metadata+8),&loaded,sizeof(loaded));
+	efi_device_path end={
+		.type=DEVICE_PATH_TYPE_END,
+		.sub_type=DEVICE_PATH_SUB_TYPE_END,
+		.length=sizeof(end),
+	};
+	memcpy((void*)mm_phys_to_virt(details),&end,sizeof(end));
+	check(efi_protocol_install(
+		domain,&handle,&gEfiLoadedImageDevicePathProtocolGuid,details,false
+	)==EFI_SUCCESS,"publish the image file path before detach");
+	check(efi_protocol_install(
+		domain,&handle,&gEfiDevicePathProtocolGuid,details,false
+	)==EFI_SUCCESS,"publish the image device path before detach");
+	check(efi_protocol_install(
+		domain,&handle,&gEfiHiiPackageListProtocolGuid,allocation,false
+	)==EFI_SUCCESS,"publish the image HII package list before detach");
+	check(efi_protocol_install(
+		domain,&metadata_alias,&metadata_alias_guid,metadata,true
+	)==EFI_SUCCESS,"publish a cross-handle alias to image metadata");
+	check(efi_protocol_install(
+		domain,&details_alias,&details_alias_guid,details,true
+	)==EFI_SUCCESS,"publish a cross-handle alias to image details");
+	check(efi_protocol_install(
+		domain,&allocation_alias,&allocation_alias_guid,allocation,true
+	)==EFI_SUCCESS,"publish a cross-handle alias to image allocation");
+	efi_image_detach(record);
+	record=NULL;
+	bool metadata_retained=efi_domain_protect_owned(
+		domain,metadata,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_SUCCESS;
+	bool details_retained=efi_domain_protect_owned(
+		domain,details,1,efi_rs_data,VM_READ|VM_WRITE
+	)==EFI_SUCCESS;
+	bool allocation_retained=efi_domain_protect_owned(
+		domain,allocation,1,efi_loader_code,VM_READ|VM_WRITE|VM_EXEC
+	)==EFI_SUCCESS;
+	check(efi_protocol_lookup(domain,metadata_alias,&metadata_alias_guid,&observed)==EFI_SUCCESS&&
+		observed==metadata&&metadata_retained&&details_retained&&allocation_retained,
+		"image detach retains all backing pages while aliases remain installed");
+	loaded=(efi_loaded_image_protocol){0};
+	bool loaded_valid=efi_protocol_lookup(
+		domain,handle,&gEfiLoadedImageProtocolGuid,&observed
+	)==EFI_SUCCESS&&observed==metadata+8;
+	if(loaded_valid&&metadata_retained)memcpy(
+		&loaded,(void*)mm_phys_to_virt(observed),sizeof(loaded)
+	);
+	uintn_t path_interface=0,hii_interface=0;
+	bool paths_valid=efi_protocol_lookup(
+		domain,handle,&gEfiDevicePathProtocolGuid,&path_interface
+	)==EFI_SUCCESS&&path_interface==details&&efi_protocol_lookup(
+		domain,handle,&gEfiHiiPackageListProtocolGuid,&hii_interface
+	)==EFI_SUCCESS&&hii_interface==allocation;
+	check(loaded_valid&&metadata_retained&&paths_valid&&
+		loaded.revision==EFI_LOADED_IMAGE_PROTOCOL_REVISION1,
+		"image metadata keeps DevicePath and HII interfaces readable");
+	(void)efi_protocol_remove_handle(domain,details_alias);
+	(void)efi_protocol_remove_handle(domain,allocation_alias);
+	check(efi_domain_protect_owned(domain,details,1,efi_rs_data,VM_READ|VM_WRITE)==EFI_SUCCESS&&
+		efi_domain_protect_owned(domain,allocation,1,efi_loader_code,VM_READ|VM_WRITE|VM_EXEC)==EFI_SUCCESS,
+		"image details and allocation remain while the metadata handle publishes them");
+	(void)efi_protocol_remove_handle(domain,metadata_alias);
+	(void)efi_protocol_remove_handle(domain,metadata);
+	check(efi_domain_protect_owned(domain,metadata,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
+		efi_domain_protect_owned(domain,details,1,efi_rs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
+		efi_domain_protect_owned(domain,allocation,1,efi_loader_code,VM_READ|VM_WRITE|VM_EXEC)==EFI_NOT_FOUND,
+		"image backing pages retire after every published alias is removed");
+done:
+	if(record){
+		mutex_lock_uninterruptible(&domain->lock);
+		if(record->registered){
+			list_obj_strip(&domain->loaded_images,&record->node);
+			domain->image_count--;
+		}
+		mutex_unlock(&domain->lock);
+		efi_image_unref(record);
+	}
+	if(metadata_alias)efi_protocol_remove_handle(domain,metadata_alias);
+	if(details_alias)efi_protocol_remove_handle(domain,details_alias);
+	if(allocation_alias)efi_protocol_remove_handle(domain,allocation_alias);
+	if(handle)efi_protocol_remove_handle(domain,handle);
+	if(metadata)efi_protocol_remove_handle(domain,metadata);
+	if(details)efi_protocol_free_owned_guarded(domain,details,1);
+	if(allocation)efi_protocol_free_owned_guarded(domain,allocation,1);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
 }
 
 static void retired_alias_install_test(void){
@@ -574,6 +716,7 @@ static void native_test(void){
 static int efi_controller_selftest(void){
 	passed=failed=0;
 	remove_handle_alias_test();
+	image_detach_alias_test();
 	retired_alias_install_test();
 #if defined(HAVE_cpu_context_aarch64)
 	provider_callback_lifetime_test();

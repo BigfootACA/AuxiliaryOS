@@ -3,6 +3,7 @@
 #include"domain-private.h"
 #include"memory-arena.h"
 #include"memory-views.h"
+#include<kernel/firmware/efi-protocol.h>
 #include<kernel/mm/memory.h>
 
 bool efi_allocation_type_valid(efi_memory_type type){
@@ -189,12 +190,7 @@ efi_status efi_domain_free_pages(efi_domain*domain,uintn_t address,size_t pages)
 }
 
 efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages){
-	efi_status status;
-	if(!domain)return EFI_INVALID_PARAMETER;
-	mutex_lock_uninterruptible(&domain->lock);
-	status=release_locked(domain,address,pages,EFI_ALLOCATION_OWNED);
-	mutex_unlock(&domain->lock);
-	return status;
+	return efi_protocol_free_owned_guarded(domain,address,pages);
 }
 
 efi_status efi_release_owned_locked(efi_domain*domain,uintn_t address,size_t pages){

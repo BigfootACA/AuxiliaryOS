@@ -168,20 +168,28 @@ bool efi_protocol_interface_retiring_locked(efi_domain*domain,uintn_t interface)
 			range->address<=UINTN_MAX-range->pages*PAGE_SIZE&&
 			interface>=range->address&&interface<range->address+range->pages*PAGE_SIZE)
 			return true;
-		if(range->guard_pages<=UINTN_MAX/PAGE_SIZE&&range->guard_address&&
-			range->guard_address<=UINTN_MAX-range->guard_pages*PAGE_SIZE&&
-			interface>=range->guard_address&&
-			interface<range->guard_address+range->guard_pages*PAGE_SIZE)
-			return true;
+		for(list*g=list_first(range->guards);g;g=list_next(g)){
+			container_val(guard,g,efi_protocol_retired_guard,node);
+			if(guard->pages<=UINTN_MAX/PAGE_SIZE&&
+				guard->address<=UINTN_MAX-guard->pages*PAGE_SIZE&&
+				interface>=guard->address&&
+				interface<guard->address+guard->pages*PAGE_SIZE)
+				return true;
+		}
 	}
 	return false;
 }
 
 static bool retired_range_busy_locked(efi_domain*domain,efi_protocol_retired_range*range){
-	return efi_protocol_backing_alias_locked(domain,range->address,range->pages,NULL,0)||
-		(range->guard_address&&efi_protocol_backing_alias_locked(
-			domain,range->guard_address,range->guard_pages,NULL,0
-		));
+	if(efi_protocol_backing_alias_locked(domain,range->address,range->pages,NULL,0))
+		return true;
+	for(list*g=list_first(range->guards);g;g=list_next(g)){
+		container_val(guard,g,efi_protocol_retired_guard,node);
+		if(efi_protocol_backing_alias_locked(
+			domain,guard->address,guard->pages,NULL,0
+		))return true;
+	}
+	return false;
 }
 
 static efi_protocol_retired_range*find_retired_range_locked(
@@ -192,6 +200,17 @@ static efi_protocol_retired_range*find_retired_range_locked(
 		if(range->address==address&&range->pages==pages)return range;
 	}
 	return NULL;
+}
+
+static void free_retired_guards(efi_protocol_retired_range*range){
+	list*l;
+	while((l=list_first(range->guards))){
+		efi_protocol_retired_guard*guard=container_of(
+			l,efi_protocol_retired_guard,node
+		);
+		list_obj_strip(&range->guards,&guard->node);
+		free(guard);
+	}
 }
 
 efi_status efi_protocol_retire_locked(
@@ -218,6 +237,7 @@ static efi_status release_retired_range(efi_domain*domain,efi_protocol_retired_r
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	list_obj_strip(&domain->protocol_retired,&range->node);
 	mutex_unlock(&domain->protocol_lock);
+	free_retired_guards(range);
 	free(range);
 	return status;
 }
@@ -286,33 +306,77 @@ efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,siz
 	return release_retired_range(domain,allocated);
 }
 
-efi_status efi_protocol_defer_owned_free(
-	efi_domain*domain,uintn_t address,size_t pages,uintn_t guard_address,size_t guard_pages
+efi_status efi_protocol_defer_owned_free_many(
+	efi_domain*domain,uintn_t address,size_t pages,const uintn_t*guards,size_t guard_count
 ){
-	if(!domain||!address||!pages||(!guard_address&&!guard_pages)||
-		(guard_address&&!guard_pages))return EFI_INVALID_PARAMETER;
+	if(!domain||!address||!pages||pages>UINTN_MAX/PAGE_SIZE||
+		address>UINTN_MAX-pages*PAGE_SIZE||(!guards&&guard_count))
+		return EFI_INVALID_PARAMETER;
 	efi_protocol_retired_range*range=zalloc(sizeof(*range));
 	if(!range)return EFI_OUT_OF_RESOURCES;
 	range->address=address;
 	range->pages=pages;
-	range->guard_address=guard_address;
-	range->guard_pages=guard_pages;
 	range->deferred=true;
+	for(size_t i=0;i<guard_count;i++){
+		if(!guards[i])continue;
+		efi_protocol_retired_guard*guard=zalloc(sizeof(*guard));
+		if(!guard){
+			free_retired_guards(range);
+			free(range);
+			return EFI_OUT_OF_RESOURCES;
+		}
+		guard->address=guards[i];
+		guard->pages=1;
+		list_obj_add(&range->guards,&guard->node);
+	}
 	mutex_lock_uninterruptible(&domain->protocol_lock);
-	if(find_retired_range_locked(domain,address,pages)||
-		efi_protocol_interface_retiring_locked(domain,address)){
+	efi_protocol_retired_range*existing=find_retired_range_locked(
+		domain,address,pages
+	);
+	if(existing){
+		if(existing->releasing){
+			mutex_unlock(&domain->protocol_lock);
+			free_retired_guards(range);
+			free(range);
+			return EFI_ACCESS_DENIED;
+		}
+		list*l;
+		while((l=list_first(range->guards))){
+			efi_protocol_retired_guard*guard=container_of(
+				l,efi_protocol_retired_guard,node
+			);
+			list_obj_strip(&range->guards,&guard->node);
+			list_obj_add(&existing->guards,&guard->node);
+		}
+		existing->deferred=true;
 		mutex_unlock(&domain->protocol_lock);
+		free(range);
+		return EFI_SUCCESS;
+	}
+	if(efi_protocol_interface_retiring_locked(domain,address)){
+		mutex_unlock(&domain->protocol_lock);
+		free_retired_guards(range);
 		free(range);
 		return EFI_ACCESS_DENIED;
 	}
 	if(!efi_protocol_live(domain)){
 		mutex_unlock(&domain->protocol_lock);
+		free_retired_guards(range);
 		free(range);
 		return EFI_ABORTED;
 	}
 	list_obj_add(&domain->protocol_retired,&range->node);
 	mutex_unlock(&domain->protocol_lock);
 	return EFI_SUCCESS;
+}
+
+efi_status efi_protocol_defer_owned_free(
+	efi_domain*domain,uintn_t address,size_t pages,uintn_t guard_address,size_t guard_pages
+){
+	if(guard_pages!=1)return EFI_INVALID_PARAMETER;
+	return efi_protocol_defer_owned_free_many(
+		domain,address,pages,&guard_address,guard_address?1:0
+	);
 }
 
 efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create){

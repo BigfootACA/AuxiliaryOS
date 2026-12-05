@@ -43,7 +43,10 @@ typedef struct efi_hash2_state{
 
 extern efi_status efi_hash2_create_child(efi_domain*domain,efi_hash2_state*state,uint64_t address);
 extern efi_status efi_hash2_destroy_child(efi_domain*domain,efi_hash2_state*state,uint64_t handle);
-extern void efi_hash2_clear_children(efi_domain*domain,efi_hash2_state*state);
+extern void efi_hash2_clear_children(
+	efi_domain*domain,efi_hash2_state*state,uintn_t*guards,size_t guard_limit,
+	size_t*guard_count,bool*guard_overflow
+);
 extern efi_status efi_hash2_service(efi_domain*domain,efi_hash2_child*child,efi_hash2_method method,const uint64_t*args);
 
 #endif

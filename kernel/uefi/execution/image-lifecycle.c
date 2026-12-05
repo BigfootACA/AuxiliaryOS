@@ -2,6 +2,7 @@
 
 #include"execution-private.h"
 #include<efi/guids/debug_image_info.h>
+#include<efi/efi_string.h>
 #include"../providers/provider-private.h"
 
 efi_image_record*efi_image_ref(efi_image_record*record){
@@ -12,10 +13,25 @@ efi_image_record*efi_image_ref(efi_image_record*record){
 void efi_image_unref(efi_image_record*record){
 	if(!record||__atomic_sub_fetch(&record->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_domain*domain=record->domain;
-	if(record->metadata)efi_domain_free_owned(domain,record->metadata,1);
-	if(record->details)efi_domain_free_owned(domain,record->details,record->detail_pages);
+	efi_status metadata_free=record->metadata?
+		efi_protocol_free_owned_guarded(domain,record->metadata,1):EFI_SUCCESS;
+	if(record->details){
+		if(record->metadata&&metadata_free!=EFI_SUCCESS)(void)efi_protocol_defer_owned_free(
+			domain,record->details,record->detail_pages,record->metadata,1
+		);
+		else (void)efi_protocol_free_owned_guarded(
+			domain,record->details,record->detail_pages
+		);
+	}
 	if(record->stack)efi_domain_free_owned(domain,record->stack,EFI_IMAGE_STACK_PAGES);
-	if(record->allocation)efi_domain_free_owned(domain,record->allocation,record->pages);
+	if(record->allocation){
+		if(record->metadata&&metadata_free!=EFI_SUCCESS)(void)efi_protocol_defer_owned_free(
+			domain,record->allocation,record->pages,record->metadata,1
+		);
+		else (void)efi_protocol_free_owned_guarded(
+			domain,record->allocation,record->pages
+		);
+	}
 	free(record);
 }
 
@@ -125,7 +141,11 @@ void efi_image_detach(efi_image_record*record){
 	if(!removed)return;
 	efi_providers_image_remove(domain,record);
 	efi_events_remove_image(domain,record->metadata);
-	efi_protocol_remove_handle(domain,record->metadata);
+	efi_status protocol_status=efi_protocol_remove_handle(domain,record->metadata);
+	if(protocol_status!=EFI_SUCCESS)log_warn(
+		"efi-image: retaining metadata handle after teardown: %s",
+		efi_status_to_string(protocol_status)
+	);
 	efi_image_unref(record);
 }
 

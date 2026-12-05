@@ -4,6 +4,7 @@
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/domain/event-private.h"
 #include"../../uefi/protocols/protocol-private.h"
+#include"../../uefi/providers/call-private.h"
 #include"../../uefi/providers/discovery.h"
 #include"../../uefi/providers/provider-private.h"
 #include"../../uefi/providers/wifi/wifi-private.h"
@@ -36,6 +37,8 @@ static const efi_guid backing_alias_wifi_guid = {0x8237a008, 1, 2, {3}};
 static const efi_guid backing_cross_wifi_guid = {0x8237a009, 1, 2, {3}};
 static const efi_guid parent_backing_wifi_guid = {0x8237a00b, 1, 2, {3}};
 static const efi_guid stub_alias_wifi_guid = {0x8237a00c, 1, 2, {3}};
+static const efi_guid child_alias_wifi_guid = {0x8237a00f, 1, 2, {3}};
+static const efi_guid child_alias_wifi_guid2 = {0x8237a010, 1, 2, {3}};
 static uintn_t borrowed_for_removal;
 static uintn_t borrowed_for_removal_backing;
 static uintn_t borrowed_for_removal_replacement;
@@ -76,6 +79,22 @@ static bool check(bool success,const char*description){
 		log_error("FAIL: %s",description);
 	}
 	return success;
+}
+
+static efi_status invoke_protocol_stub(
+	efi_domain*domain,uintn_t function,const uint64_t*args
+){
+	efi_provider_type type;
+	unsigned method;
+	bool background;
+	efi_provider_instance*instance=efi_provider_stub_call_get(
+		domain,function,&type,&method,&background
+	);
+	if(!instance)return EFI_UNSUPPORTED;
+	efi_status status=instance->ops->invoke?
+		instance->ops->invoke(domain,instance->state,method,args):EFI_UNSUPPORTED;
+	efi_provider_stub_call_put(domain,instance,background);
+	return status;
 }
 
 static void*at(unsigned offset){
@@ -1207,6 +1226,8 @@ static bool create_test_child(wifi_child_fixture*fixture){
 	return false;
 }
 
+static bool station_stub_probe(uintn_t parent);
+
 static bool child_backing_aliases_rejected(void){
 	wifi_child_fixture fixture={0};
 	uintn_t binding=0,cross=0,observed=0,observed_cross=0;
@@ -1254,31 +1275,31 @@ done:
 	return result;
 }
 
-static bool station_removal_aliases_rejected(bool include_stub_alias){
+static bool station_removal_aliases_rejected(
+	bool parent_alias,bool stub_alias,bool child_alias
+){
 	wifi_child_fixture fixture={0};
 	efi_wifi_state*state;
-	efi_wifi_station*removed_station=NULL;
-	uintn_t parent=0,backing=0,stubs=0,observed=0;
-	efi_status child_removed=EFI_INVALID_PARAMETER;
-	bool aliases_installed=false,result=false;
+	uintn_t parent=0,backing=0,stubs=0,child_backing=0,observed=0;
+	uintn_t parent_alias_handle=0,stub_alias_handle=0,child_alias_handle=0;
+	bool result=false;
 	if(!create_test_child(&fixture))return false;
 	state=fixture.state;
 	parent=fixture.station->handle;
 	backing=fixture.station->backing;
 	stubs=fixture.station->stubs;
-	if(!parent||!backing||!stubs)goto done;
-	efi_protocol_binding aliases[]={
-		{parent_backing_wifi_guid,backing},
-		{stub_alias_wifi_guid,stubs},
-	};
-	size_t alias_count=include_stub_alias?ARRAY_SIZE(aliases):1;
-	efi_status install=efi_protocol_install_many(domain,&fixture.handle,aliases,alias_count,
-		false,false,NULL,NULL);
-	if(install!=EFI_SUCCESS)goto done;
-	aliases_installed=true;
+	child_backing=fixture.backing;
+	if(!parent||!backing||!stubs||!child_backing)goto done;
+	if(parent_alias&&efi_protocol_install(
+		domain,&parent_alias_handle,&parent_backing_wifi_guid,backing,true
+	)!=EFI_SUCCESS)goto done;
+	if(stub_alias&&efi_protocol_install(
+		domain,&stub_alias_handle,&stub_alias_wifi_guid,stubs,true
+	)!=EFI_SUCCESS)goto done;
+	if(child_alias&&efi_protocol_install(
+		domain,&child_alias_handle,&child_alias_wifi_guid,child_backing,true
+	)!=EFI_SUCCESS)goto done;
 	mutex_lock_uninterruptible(&state->lock);
-	removed_station=fixture.station;
-	removed_station->refs++;
 	list_obj_strip(&state->stations,&fixture.station->node);
 	mutex_unlock(&state->lock);
 	efi_wifi_station_put(fixture.station);
@@ -1290,34 +1311,52 @@ static bool station_removal_aliases_rejected(bool include_stub_alias){
 	efi_status retained_stubs=efi_domain_protect_owned(
 		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
 	);
-	bool observed_alias=efi_protocol_lookup(domain,fixture.handle,
-		&parent_backing_wifi_guid,&observed)==EFI_SUCCESS&&observed==backing;
-	(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
-	aliases_installed=false;
-	child_removed=efi_wifi_destroy_child(domain,removed_station,fixture.handle);
+	bool observed_alias=!parent_alias||(
+		efi_protocol_lookup(domain,parent_alias_handle,
+			&parent_backing_wifi_guid,&observed)==EFI_SUCCESS&&observed==backing
+	);
+	bool child_live=child_alias&&efi_protocol_handle_valid(domain,fixture.handle);
+	if(stub_alias_handle){
+		(void)efi_protocol_remove_handle(domain,stub_alias_handle);
+		stub_alias_handle=0;
+	}
+	if(child_alias_handle){
+		(void)efi_protocol_remove_handle(domain,child_alias_handle);
+		child_alias_handle=0;
+	}
+	efi_status child_removed=EFI_SUCCESS;
+	if(efi_protocol_handle_valid(domain,fixture.handle))child_removed=
+		efi_protocol_remove_handle(domain,fixture.handle);
+	bool child_gone=!efi_protocol_handle_valid(domain,fixture.handle);
+	bool stubs_live=station_stub_probe(parent);
+	if(parent_alias_handle){
+		(void)efi_protocol_remove_handle(domain,parent_alias_handle);
+		parent_alias_handle=0;
+	}
 	efi_status parent_removed=efi_protocol_remove_handle(domain,parent);
-	efi_wifi_station_put(removed_station);
-	removed_station=NULL;
 	efi_status backing_freed=efi_protocol_free_owned_guarded(domain,backing,1);
 	efi_status stubs_freed=efi_protocol_free_owned_guarded(domain,stubs,1);
-	result=blocked==EFI_ACCESS_DENIED&&retained_backing==EFI_SUCCESS&&
-		retained_stubs==EFI_SUCCESS&&observed_alias&&parent_removed==EFI_SUCCESS&&
-		child_removed==EFI_SUCCESS&&
+	result=(parent_alias?blocked==EFI_ACCESS_DENIED:blocked==EFI_SUCCESS)&&
+		retained_backing==(parent_alias?EFI_SUCCESS:EFI_NOT_FOUND)&&
+		retained_stubs==((parent_alias||stub_alias||child_alias)?
+			EFI_SUCCESS:EFI_NOT_FOUND)&&
+		observed_alias&&parent_removed==EFI_SUCCESS&&
+		child_removed==EFI_SUCCESS&&child_gone&&stubs_live&&
 		(backing_freed==EFI_SUCCESS||backing_freed==EFI_NOT_FOUND)&&
 		(stubs_freed==EFI_SUCCESS||stubs_freed==EFI_NOT_FOUND)&&
 		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
 		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
-	if(!result)log_error("Wi-Fi alias statuses: blocked=%lx backing=%lx stubs=%lx parent=%lx free=%lx/%lx",
-		blocked,retained_backing,retained_stubs,parent_removed,backing_freed,stubs_freed);
+	if(!result)log_error(
+		"Wi-Fi aliases p/s/c=%u/%u/%u remove=%lx retain=%lx/%lx "
+		"child-remove=%lx parent-remove=%lx free=%lx/%lx child=%u stubs=%u alias=%u",
+		parent_alias,stub_alias,child_alias,blocked,retained_backing,retained_stubs,
+		child_removed,parent_removed,backing_freed,stubs_freed,child_live,stubs_live,
+		observed_alias
+	);
 done:
-	if(aliases_installed){
-			(void)efi_protocol_uninstall_many(domain,fixture.handle,aliases,alias_count);
-	}
-	if(removed_station){
-		if(fixture.child&&child_removed!=EFI_SUCCESS)
-			(void)efi_wifi_destroy_child(domain,removed_station,fixture.handle);
-		efi_wifi_station_put(removed_station);
-	}
+	if(child_alias_handle)efi_protocol_remove_handle(domain,child_alias_handle);
+	if(stub_alias_handle)efi_protocol_remove_handle(domain,stub_alias_handle);
+	if(parent_alias_handle)efi_protocol_remove_handle(domain,parent_alias_handle);
 	if(fixture.station){
 		mutex_lock_uninterruptible(&state->lock);
 		list_obj_strip(&state->stations,&fixture.station->node);
@@ -1325,6 +1364,100 @@ done:
 		efi_wifi_station_put(fixture.station);
 	}
 	if(!result)log_error("Wi-Fi station parent/stub alias test failed");
+	return result;
+}
+
+static bool station_stub_probe(uintn_t parent){
+	uintn_t interface=0;
+	if(!parent||efi_protocol_lookup(
+		domain,parent,&gEfiSupplicantProtocolGuid,&interface
+	)!=EFI_SUCCESS||!interface)return false;
+	efi_supplicant_protocol protocol={0};
+	memcpy(&protocol,(void*)mm_phys_to_virt(interface),sizeof(protocol));
+	if(!protocol.get_data)return false;
+	uint64_t args[]={
+		interface,efi_supplicant_80211_supported_akm_suites,
+		scratch+OFF_DATA+0x300,scratch+OFF_DATA+0x340};
+	return invoke_protocol_stub(domain,(uintn_t)protocol.get_data,args)==EFI_INVALID_PARAMETER;
+}
+
+static bool station_two_child_aliases_rejected(void){
+	wifi_child_fixture first={0},second={0};
+	efi_wifi_state*state=NULL;
+	uintn_t parent=0,backing=0,stubs=0;
+	uintn_t parent_alias=0,first_alias=0,second_alias=0;
+	bool detached=false,result=false;
+	if(!create_test_child(&first)||!create_test_child(&second)||
+		first.station!=second.station)goto done;
+	state=first.state;
+	parent=first.station->handle;
+	backing=first.station->backing;
+	stubs=first.station->stubs;
+	if(!parent||!backing||!stubs||!first.backing||!second.backing)goto done;
+	if(efi_protocol_install(
+		domain,&parent_alias,&parent_backing_wifi_guid,backing,true
+	)!=EFI_SUCCESS||efi_protocol_install(
+		domain,&first_alias,&child_alias_wifi_guid,first.backing,true
+	)!=EFI_SUCCESS||efi_protocol_install(
+		domain,&second_alias,&child_alias_wifi_guid2,second.backing,true
+	)!=EFI_SUCCESS)goto done;
+	mutex_lock_uninterruptible(&state->lock);
+	list_obj_strip(&state->stations,&first.station->node);
+	mutex_unlock(&state->lock);
+	efi_wifi_station_put(first.station);
+	first.station=NULL;
+	second.station=NULL;
+	detached=true;
+	efi_status blocked=efi_protocol_remove_handle(domain,parent);
+	efi_status parent_retained=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	efi_status stubs_retained=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	);
+	bool first_alias_live=efi_protocol_handle_valid(domain,first_alias);
+	bool second_alias_live=efi_protocol_handle_valid(domain,second_alias);
+	if(first_alias_live){
+		(void)efi_protocol_remove_handle(domain,first_alias);
+		first_alias=0;
+	}
+	efi_status first_removed=efi_protocol_handle_valid(domain,first.handle)?
+		efi_protocol_remove_handle(domain,first.handle):EFI_SUCCESS;
+	bool first_gone=!efi_protocol_handle_valid(domain,first.handle);
+	bool stubs_after_first=station_stub_probe(parent);
+	if(second_alias_live){
+		(void)efi_protocol_remove_handle(domain,second_alias);
+		second_alias=0;
+	}
+	efi_status second_removed=efi_protocol_handle_valid(domain,second.handle)?
+		efi_protocol_remove_handle(domain,second.handle):EFI_SUCCESS;
+	bool second_gone=!efi_protocol_handle_valid(domain,second.handle);
+	bool stubs_after_second=station_stub_probe(parent);
+	(void)efi_protocol_remove_handle(domain,parent_alias);
+	parent_alias=0;
+	efi_status parent_removed=efi_protocol_remove_handle(domain,parent);
+	result=blocked==EFI_ACCESS_DENIED&&parent_retained==EFI_SUCCESS&&
+		stubs_retained==EFI_SUCCESS&&first_removed==EFI_SUCCESS&&first_gone&&
+		second_removed==EFI_SUCCESS&&second_gone&&stubs_after_first&&
+		stubs_after_second&&parent_removed==EFI_SUCCESS&&
+		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
+		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
+	if(!result)log_error(
+		"Wi-Fi two-child aliases remove=%lx retain=%lx/%lx child=%lx/%lx "
+		"gone=%u/%u stubs=%u/%u parent=%lx",
+		blocked,parent_retained,stubs_retained,first_removed,second_removed,
+		first_gone,second_gone,stubs_after_first,stubs_after_second,parent_removed
+	);
+done:
+	if(first_alias)efi_protocol_remove_handle(domain,first_alias);
+	if(second_alias)efi_protocol_remove_handle(domain,second_alias);
+	if(parent_alias)efi_protocol_remove_handle(domain,parent_alias);
+	if(!detached&&first.station&&efi_protocol_handle_valid(domain,first.handle))
+		(void)efi_wifi_destroy_child(domain,first.station,first.handle);
+	if(!detached&&second.station&&second.station==first.station&&
+		efi_protocol_handle_valid(domain,second.handle))
+		(void)efi_wifi_destroy_child(domain,second.station,second.handle);
+	if(detached&&parent)efi_protocol_remove_handle(domain,parent);
 	return result;
 }
 
@@ -2056,6 +2189,59 @@ out:
 	return retained && completed_without_event;
 }
 
+static bool failed_scan_cancel_times_out(void)
+{
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	struct wiphy*wiphy=hw->wiphy;
+	uintn_t event=make_event();
+	uint64_t cookie=0;
+	bool timed_out=false,scan_stopped=false;
+	if(!event||!state||!wait_idle(state))return false;
+	ieee80211_test_hold_hardware_scan(hw);
+	efi_wifi_test_fail_scan_cancel(true);
+	memzero(token,sizeof(*token));
+	token->event=(efi_event)event;
+	token->status=EFI_NOT_READY;
+	uint64_t args[2]={wifi,scratch+OFF_TOKEN};
+	if(invoke(EFI_WIFI_GET_NETWORKS,args)!=EFI_SUCCESS)goto out;
+	selftest_wait_loop("uncancellable hardware scan starts"){
+		mutex_lock_uninterruptible(&wiphy->lock);
+		if(wiphy->scanning)cookie=wiphy->scan_cookie;
+		mutex_unlock(&wiphy->lock);
+		if(cookie)break;
+		task_yield();
+	}
+	selftest_wait_loop("failed scan cancellation reaches its deadline"){
+		mutex_lock_uninterruptible(&state->lock);
+		bool busy=state->operation_count!=0;
+		mutex_unlock(&state->lock);
+		if(!busy){
+			timed_out=token->status==EFI_TIMEOUT&&signaled(event)&&
+				efi_wifi_test_scan_cancel_attempts()>0;
+			break;
+		}
+		task_yield();
+	}
+out:
+	efi_wifi_test_fail_scan_cancel(false);
+	ieee80211_test_hold_hardware_scan(NULL);
+	if(cookie){
+		ieee80211_scan_completed(hw,cookie,true);
+		selftest_wait_loop("timed-out hardware scan is completed for cleanup"){
+			mutex_lock_uninterruptible(&wiphy->lock);
+			bool scanning=wiphy->scanning;
+			mutex_unlock(&wiphy->lock);
+			if(!scanning){scan_stopped=true;break;}
+			task_yield();
+		}
+	}
+	cfg80211_test_drop_scan_event(NULL);
+	(void)wait_idle(state);
+	(void)efi_event_close(domain,event);
+	return timed_out&&scan_stopped&&cookie;
+}
+
 static bool cancelled_hardware_scan_waits_for_completion(void)
 {
 	efi_wifi_state *state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
@@ -2343,6 +2529,8 @@ static int wifi_selftest(void){
 	check(scan_tracker_survives_removal(), "scan completion survives device removal");
 	check(failed_scan_reply_retains_token(), "failed scan reply retains the token");
 	check(failed_scan_cancel_retains_token(), "failed scan cancel retains the token");
+	check(failed_scan_cancel_times_out(),
+		"failed scan cancellation ends with an explicit timeout");
 	check(cancelled_hardware_scan_waits_for_completion(), "cancelled hardware scan waits for firmware completion");
 	check(cancelled_scan_stops_backend(), "cancelled scan stops its held backend");
 #endif
@@ -2369,16 +2557,23 @@ static int wifi_selftest(void){
 	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
 	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
 	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
-	check(station_removal_aliases_rejected(false),
-		"station removal retains provider stubs while a parent alias exists");
+	check(station_removal_aliases_rejected(true,false,false),
+		"station teardown keeps the parent interface callable through a live alias");
 	check(!efi_providers_refresh(domain),
-		"refresh Wi-Fi provider before the full parent and stub alias case");
-	check(station_removal_aliases_rejected(true),
-		"station removal retains parent and provider stub pages while aliases exist");
+		"refresh Wi-Fi provider before the combined alias case");
+	(void)wait_wifi_protocols();
+	check(station_removal_aliases_rejected(true,true,true),
+		"station teardown retains parent, stub and child interfaces while aliased");
 	int refresh=efi_providers_refresh(domain);
 	if(refresh)log_error("Wi-Fi provider refresh returned %d",refresh);
 	check(!refresh,
 		"wireless discovery recreates a station after alias teardown");
+	(void)wait_wifi_protocols();
+	check(station_two_child_aliases_rejected(),
+		"station teardown retains stubs until two retained child handles are gone");
+	refresh=efi_providers_refresh(domain);
+	if(refresh)log_error("Wi-Fi provider refresh returned %d",refresh);
+	check(!refresh,"wireless discovery recreates a station after two-child teardown");
 	(void)wait_wifi_protocols();
 	borrowed_for_removal = supplicant_borrowed_for_removal();
 	check(borrowed_for_removal != 0, "prepare a borrowed Supplicant child for station removal");

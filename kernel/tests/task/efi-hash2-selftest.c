@@ -9,6 +9,7 @@
 static unsigned passed,failed;
 static const efi_guid hash2_parent_alias_guid={0x8237a00d,1,2,{3}};
 static const efi_guid hash2_stub_alias_guid={0x8237a00e,1,2,{3}};
+static const efi_guid hash2_child_alias_guid={0x8237a011,1,2,{3}};
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -152,6 +153,73 @@ static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state,b
 		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
 }
 
+static bool provider_child_alias_test(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	efi_hash2_state*state=NULL;
+	uintn_t token=0,child_handle=0,child_backing=0,stubs=0,alias=0,interface=0;
+	bool result=false;
+	if(!domain||efi_execution_tables_create(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_HASH2);
+	if(!state||!state->handle||!state->stubs||efi_domain_allocate_owned(
+		domain,efi_bs_data,1,VM_READ|VM_WRITE,&token
+	)!=EFI_SUCCESS)goto done;
+	memzero((void*)mm_phys_to_virt(token),sizeof(uintn_t));
+	if(efi_hash2_create_child(domain,state,token)!=EFI_SUCCESS||
+		mm_copy_from_user(
+			domain->mm,&child_handle,token,sizeof(child_handle)
+		))goto done;
+	for(list*l=list_first(state->children);l;l=list_next(l)){
+		container_val(child,l,efi_hash2_child,node);
+		if(child->handle==child_handle)child_backing=child->backing;
+	}
+	stubs=state->stubs;
+	if(!child_handle||!child_backing||!stubs||efi_protocol_install(
+		domain,&alias,&hash2_child_alias_guid,child_backing,true
+	)!=EFI_SUCCESS)goto done;
+	efi_providers_clear(domain);
+	efi_hash2_protocol protocol={0};
+	bool retained=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	)==EFI_SUCCESS;
+	bool alias_live=efi_protocol_lookup(
+		domain,alias,&hash2_child_alias_guid,&interface
+	)==EFI_SUCCESS&&interface==child_backing;
+	bool backing_retained=efi_domain_protect_owned(
+		domain,child_backing,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_SUCCESS;
+	if(alias_live)memcpy(
+		&protocol,(void*)mm_phys_to_virt(interface),sizeof(protocol)
+	);
+	bool methods_live=alias_live&&protocol.get_hash_size==(
+		(efi_hash2_get_size)(stubs+EFI_HASH2_GET_SIZE*EFI_PROVIDER_STUB_SIZE)
+	);
+	(void)efi_protocol_remove_handle(domain,alias);
+	alias=0;
+	(void)efi_protocol_remove_handle(domain,child_handle);
+	result=retained&&backing_retained&&methods_live&&
+		efi_domain_protect_owned(
+			domain,child_backing,1,efi_bs_data,VM_READ|VM_WRITE
+		)==EFI_NOT_FOUND&&efi_domain_protect_owned(
+			domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+		)==EFI_NOT_FOUND;
+	if(!result)log_error(
+		"Hash2 child teardown retained=%u backing=%u alias=%u methods=%u",
+		retained,backing_retained,alias_live,methods_live
+	);
+done:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(child_handle)efi_protocol_remove_handle(domain,child_handle);
+	if(token)(void)efi_domain_free_owned(domain,token,1);
+	if(domain){
+		if(!efi_domain_destroy(domain)){
+			selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)
+				task_msleep(1);
+		}
+		efi_domain_unref(domain);
+	}
+	return result;
+}
+
 static void protocol_tests(void){
 	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(9,EFI_EXECUTION_EL0),
 		*c=efi_domain_create(10,EFI_EXECUTION_EL0);
@@ -206,6 +274,8 @@ static void protocol_tests(void){
 		check(!invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0),"teardown also owns an unfinished incremental digest");
 	check(provider_parent_alias_test(a,state,false),
 		"Hash2 teardown retains stubs while a parent alias exists");
+	check(provider_child_alias_test(),
+		"Hash2 provider teardown retains stubs while a child alias exists");
 	state=efi_provider_state(c,EFI_PROVIDER_HASH2);
 	check(state&&provider_parent_alias_test(c,state,true),
 		"Hash2 teardown retains parent backing and stubs while aliases exist");

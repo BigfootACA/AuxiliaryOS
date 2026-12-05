@@ -4,6 +4,7 @@
 #include"../../uefi/providers/network/network-private.h"
 #include"../../uefi/providers/console/console-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/providers/call-private.h"
 #include"../../uefi/protocols/protocol-private.h"
 #include"../../network/link/link-private.h"
 #include<kernel/core/driver.h>
@@ -19,6 +20,11 @@ static const efi_guid removal_borrowed_guid = {0x8237a004, 1, 2, {3}};
 static const efi_guid backing_alias_guid = {0x8237a006, 1, 2, {3}};
 static const efi_guid backing_cross_alias_guid = {0x8237a007, 1, 2, {3}};
 static const efi_guid parent_backing_alias_guid = {0x8237a00a, 1, 2, {3}};
+static const efi_guid provider_parent_alias_guid = {0x8237a012, 1, 2, {3}};
+static const efi_guid provider_child_alias_guid = {0x8237a013, 1, 2, {3}};
+static const efi_guid provider_refresh_alias_guid = {0x8237a014, 1, 2, {3}};
+
+static int test_nic_xmit(net_device*,const void*,size_t);
 
 typedef struct child_removal_test{
 	efi_domain*domain;
@@ -31,6 +37,22 @@ typedef struct child_removal_test{
 }child_removal_test;
 
 static child_removal_test child_removal;
+
+static efi_status invoke_protocol_stub(
+	efi_domain*domain,uintn_t function,const uint64_t*args
+){
+	efi_provider_type type;
+	unsigned method;
+	bool background;
+	efi_provider_instance*instance=efi_provider_stub_call_get(
+		domain,function,&type,&method,&background
+	);
+	if(!instance)return EFI_UNSUPPORTED;
+	efi_status status=instance->ops->invoke?
+		instance->ops->invoke(domain,instance->state,method,args):EFI_UNSUPPORTED;
+	efi_provider_stub_call_put(domain,instance,background);
+	return status;
+}
 
 typedef struct nic_removal_gate{
 	efi_net_nic*nic;
@@ -261,7 +283,8 @@ static bool test_child_backing_aliases(void){
 	efi_net_nic*nic=NULL;
 	uintn_t token=0,handle=0,cross=0,interface=0,backing=0;
 	bool same_installed=false,cross_installed=false,result=false;
-	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
+	if(!domain||efi_execution_tables_create(domain)||
+		!wait_for_nics(domain))goto done;
 	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
 	nic=state&&state->nics?
 		container_of(list_first(state->nics),efi_net_nic,node):NULL;
@@ -328,8 +351,8 @@ static bool test_parent_backing_alias(void){
 	efi_net_state*state=NULL;
 	efi_net_nic*nic=NULL;
 	uintn_t token=0,child_handle=0,parent=0,backing=0;
-	bool alias_installed=false,nic_held=false,nic_detached=false;
-	bool nic_destroyed=false,nic_removed=false,result=false;
+	bool alias_installed=false,nic_detached=false;
+	bool nic_destroyed=false,result=false;
 	bool alias_valid=false;
 	efi_status blocked=EFI_NOT_READY,retained=EFI_NOT_READY;
 	efi_status freed=EFI_NOT_READY,final=EFI_NOT_READY;
@@ -351,17 +374,13 @@ static bool test_parent_backing_alias(void){
 	efi_protocol_binding alias={parent_backing_alias_guid,parent};
 	if(efi_protocol_install_many(domain,&child_handle,&alias,1,false,false,NULL,NULL)!=EFI_SUCCESS)
 		goto done;
-	__atomic_add_fetch(&nic->refs,1,__ATOMIC_RELAXED);
-	nic_held=true;
 	alias_installed=true;
 	mutex_lock_uninterruptible(&state->lock);
 	list_obj_strip(&state->nics,&nic->node);
 	mutex_unlock(&state->lock);
 	nic_detached=true;
-	if(efi_net_destroy_child(domain,nic,child_handle)!=EFI_SUCCESS)goto done;
 	efi_net_nic_destroy(domain,state,nic);
 	nic_destroyed=true;
-	nic_removed=true;
 	uintn_t observed=0;
 	blocked=efi_protocol_remove_handle(domain,parent);
 	retained=efi_domain_protect_owned(
@@ -370,13 +389,23 @@ static bool test_parent_backing_alias(void){
 	alias_valid=efi_protocol_lookup(
 		domain,child_handle,&parent_backing_alias_guid,&observed
 	)==EFI_SUCCESS&&observed==parent;
+	efi_simple_network_protocol snp={0};
+	uintn_t snp_interface=0;
+	bool parent_valid=efi_protocol_lookup(
+		domain,parent,&gEfiSimpleNetworkProtocolGuid,&snp_interface
+	)==EFI_SUCCESS&&snp_interface;
+	if(parent_valid)memcpy(&snp,(void*)mm_phys_to_virt(snp_interface),sizeof(snp));
+	parent_valid=parent_valid&&
+		snp.revision==EFI_SIMPLE_NETWORK_PROTOCOL_REVISION&&snp.mode;
+	uint64_t status_args[]={snp_interface,0,0};
+	efi_status stub_call=parent_valid?invoke_protocol_stub(
+		domain,(uintn_t)snp.getstatus,status_args
+	):EFI_UNSUPPORTED;
+	parent_valid=parent_valid&&stub_call==EFI_INVALID_PARAMETER;
 	(void)efi_protocol_uninstall_many(domain,child_handle,&alias,1);
 	alias_installed=false;
 	(void)efi_protocol_remove_handle(domain,child_handle);
 	freed=efi_protocol_remove_handle(domain,parent);
-	efi_net_nic_put(domain,state,nic);
-	nic_held=false;
-	nic=NULL;
 	(void)efi_protocol_free_owned_guarded(domain,backing,1);
 	if(freed==EFI_SUCCESS){
 		efi_status free_status=efi_protocol_free_owned_guarded(domain,backing,1);
@@ -386,6 +415,7 @@ static bool test_parent_backing_alias(void){
 		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
 	);
 	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&alias_valid&&
+		parent_valid&&
 		freed==EFI_SUCCESS&&final==EFI_NOT_FOUND;
 done:
 	if(alias_installed){
@@ -403,14 +433,180 @@ done:
 			mutex_unlock(&state->lock);
 		}
 		if(!nic_destroyed)efi_net_nic_destroy(domain,state,nic);
-		if(nic_held)efi_net_nic_put(domain,state,nic);
 	}
 	if(token)(void)efi_domain_free_pool(domain,token);
 	if(domain){
 		if(!result)log_error("network parent backing alias test failed");
 		destroy_domain(domain);
 	}
-	return result&&nic_removed;
+	return result;
+}
+
+static bool test_network_provider_destroy_alias(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	efi_net_state*state=NULL;
+	efi_net_nic*nic=NULL;
+	uintn_t parent=0,backing=0,stubs=0,alias=0,interface=0;
+	bool result=false;
+	if(!domain||efi_execution_tables_create(domain)||
+		!wait_for_nics(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	nic=state&&state->nics?
+		container_of(list_first(state->nics),efi_net_nic,node):NULL;
+	if(!nic||!state->stubs)goto done;
+	parent=nic->handle;
+	backing=nic->backing;
+	stubs=state->stubs;
+	efi_simple_network_protocol snp={0};
+	if(!parent||!backing||efi_protocol_install(
+		domain,&alias,&provider_parent_alias_guid,backing,true
+	)!=EFI_SUCCESS)goto done;
+	efi_providers_clear(domain);
+	bool retained=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	)==EFI_SUCCESS;
+	bool parent_live=efi_protocol_lookup(
+		domain,parent,&gEfiSimpleNetworkProtocolGuid,&interface
+	)==EFI_SUCCESS&&interface;
+	if(parent_live)memcpy(&snp,(void*)mm_phys_to_virt(interface),sizeof(snp));
+	bool methods_live=parent_live&&snp.getstatus==(
+		(efi_simple_network_get_status)(stubs+
+			EFI_NET_SNP_GET_STATUS*EFI_PROVIDER_STUB_SIZE)
+	);
+	(void)efi_protocol_remove_handle(domain,alias);
+	alias=0;
+	efi_status parent_removed=efi_protocol_remove_handle(domain,parent);
+	result=retained&&methods_live&&parent_removed==EFI_SUCCESS&&
+		efi_domain_protect_owned(
+			domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+		)==EFI_NOT_FOUND&&efi_domain_protect_owned(
+			domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+		)==EFI_NOT_FOUND;
+	if(!result)log_error(
+		"network provider teardown retained=%u parent=%u methods=%u remove=%lx",
+		retained,parent_live,methods_live,parent_removed
+	);
+done:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(parent)efi_protocol_remove_handle(domain,parent);
+	if(domain)destroy_domain(domain);
+	return result;
+}
+
+static bool test_network_child_provider_destroy_alias(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	efi_net_state*state=NULL;
+	efi_net_nic*nic=NULL;
+	uintn_t token=0,child_handle=0,child_backing=0,alias=0,interface=0,stubs=0;
+	bool result=false;
+	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	nic=state&&state->nics?
+		container_of(list_first(state->nics),efi_net_nic,node):NULL;
+	if(!nic||!state->stubs||efi_domain_allocate_owned(
+		domain,efi_bs_data,1,VM_READ|VM_WRITE,&token
+	)!=EFI_SUCCESS)goto done;
+	memzero((void*)mm_phys_to_virt(token),sizeof(uintn_t));
+	if(efi_net_create_child(domain,nic,EFI_NET_CHILD_UDP4,token)!=EFI_SUCCESS||
+		mm_copy_from_user(domain->mm,&child_handle,token,sizeof(child_handle)))goto done;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(nic->children);l;l=list_next(l)){
+		container_val(child,l,efi_net_child,node);
+		if(child->handle==child_handle)child_backing=child->backing;
+	}
+	mutex_unlock(&state->lock);
+	stubs=state->stubs;
+	if(!child_handle||!child_backing||efi_protocol_install(
+		domain,&alias,&provider_child_alias_guid,child_backing,true
+	)!=EFI_SUCCESS)goto done;
+	efi_providers_clear(domain);
+	bool retained=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	)==EFI_SUCCESS;
+	bool backing_retained=efi_domain_protect_owned(
+		domain,child_backing,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_SUCCESS;
+	bool alias_live=efi_protocol_lookup(
+		domain,alias,&provider_child_alias_guid,&interface
+	)==EFI_SUCCESS&&interface==child_backing;
+	(void)efi_protocol_remove_handle(domain,alias);
+	alias=0;
+	(void)efi_protocol_remove_handle(domain,child_handle);
+	result=retained&&backing_retained&&alias_live&&efi_domain_protect_owned(
+		domain,child_backing,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_NOT_FOUND&&efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	)==EFI_NOT_FOUND;
+done:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(token)efi_domain_free_owned(domain,token,1);
+	if(domain)destroy_domain(domain);
+	return result;
+}
+
+static bool test_network_refresh_alias(void){
+	static const net_device_ops ops={.start_xmit=test_nic_xmit};
+	net_device*dev=netdev_alloc(0,"efir8",&ops);
+	efi_domain*domain=NULL;
+	efi_net_state*state=NULL;
+	efi_net_nic*nic=NULL;
+	uintn_t alias=0,backing=0,stubs=0,interface=0,parent=0;
+	bool result=false;
+	if(!dev)return false;
+	dev->type=ARPHRD_ETHER;
+	dev->addr_len=6;
+	if(netdev_register(dev))goto out;
+	domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	if(!domain||efi_execution_tables_create(domain)||
+		efi_providers_refresh(domain))goto out;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	if(!state)goto out;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(candidate,l,efi_net_nic,node);
+		if(candidate->ifindex==dev->ifindex){nic=candidate;break;}
+	}
+	mutex_unlock(&state->lock);
+	if(!nic)goto out;
+	backing=nic->backing;
+	parent=nic->handle;
+	stubs=state->stubs;
+	if(efi_protocol_install(
+		domain,&alias,&provider_refresh_alias_guid,backing,true
+	)!=EFI_SUCCESS)goto out;
+	if(netdev_unregister(dev)||efi_providers_refresh(domain))goto out;
+	bool removed=true;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(candidate,l,efi_net_nic,node);
+		if(candidate->ifindex==dev->ifindex){removed=false;break;}
+	}
+	mutex_unlock(&state->lock);
+	if(!removed)goto out;
+	efi_providers_clear(domain);
+	bool retained=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	)==EFI_SUCCESS;
+	bool backing_retained=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_SUCCESS;
+	bool alias_live=efi_protocol_lookup(
+		domain,alias,&provider_refresh_alias_guid,&interface
+	)==EFI_SUCCESS&&interface==backing;
+	(void)efi_protocol_remove_handle(domain,alias);
+	alias=0;
+	bool parent_gone=!efi_protocol_handle_valid(domain,parent);
+	result=retained&&backing_retained&&alias_live&&efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	)==EFI_NOT_FOUND&&efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+		)==EFI_NOT_FOUND&&parent_gone;
+out:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(domain)destroy_domain(domain);
+	if(dev->registered)netdev_unregister(dev);
+	netdev_put(dev);
+	return result;
 }
 
 static int test_nic_xmit(net_device*,const void*,size_t){
@@ -762,6 +958,12 @@ static int net_selftest(void){
 		"Network child backing rejects same-handle and cross-handle aliases");
 	check(test_parent_backing_alias(),
 		"Network removal retains parent backing while a child alias exists");
+	check(test_network_provider_destroy_alias(),
+		"Network provider teardown retains stubs while a NIC alias exists");
+	check(test_network_child_provider_destroy_alias(),
+		"Network provider teardown retains stubs while a child alias exists");
+	check(test_network_refresh_alias(),
+		"Network refresh retains stubs while a removed NIC alias exists");
 	test_child_method_removal_lifetime();
 	log_info("EFI network test phase: route snapshot");
 	test_route_snapshot();

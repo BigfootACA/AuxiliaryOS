@@ -317,9 +317,14 @@ static int create_network(efi_domain*domain,void**output){
 	mutex_init(&state->lock,"efi-network");
 	spinlock_init(&state->nic_lock);
 	spinlock_init(&state->worker_lock);
+	spinlock_init(&state->teardown_guard_lock);
 	state->worker_wait=(wait_queue)wait_queue_initiator("efi-network-worker");
+	state->teardown_guards=calloc(EFI_PROTOCOL_LIMIT,sizeof(*state->teardown_guards));
+	state->teardown_guard_limit=state->teardown_guards?EFI_PROTOCOL_LIMIT:0;
+	state->teardown_guard_overflow=!state->teardown_guards;
 	efi_status status=efi_provider_stubs_create(domain,EFI_PROVIDER_NETWORK,EFI_NET_METHOD_COUNT,&state->stubs);
 	if(status!=EFI_SUCCESS){
+		free(state->teardown_guards);
 		free(state);
 		return ENOMEM;
 	}
@@ -330,6 +335,7 @@ static int create_network(efi_domain*domain,void**output){
 	};
 	if(net_packet_handler_register(&state->handler)){
 		(void)efi_domain_free_owned(domain,state->stubs,1);
+		free(state->teardown_guards);
 		free(state);
 		return EIO;
 	}
@@ -361,7 +367,19 @@ static void quiesce_network(efi_domain*domain,void*data){
 static void destroy_network(efi_domain*domain,void*data){
 	efi_net_state*state=data;
 	quiesce_network(domain,state);
-	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
+	size_t guard_count=state->teardown_guard_count;
+	bool guard_overflow=state->teardown_guard_overflow;
+	uintn_t*guards=state->teardown_guards;
+	state->teardown_guards=NULL;
+	if(state->stubs){
+		if(guards&&guard_count&&!guard_overflow)
+			(void)efi_protocol_defer_owned_free_many(
+				domain,state->stubs,1,guards,guard_count
+			);
+		else if(!guard_overflow)
+			(void)efi_protocol_free_owned_guarded(domain,state->stubs,1);
+	}
+	free(guards);
 	if(state->owner)task_put(state->owner);
 	free(state);
 }

@@ -2,6 +2,8 @@
 
 #define TAG "efi-protocol-open-test"
 #include"../../uefi/protocols/protocol-private.h"
+#include"../../uefi/execution/execution-private.h"
+#include"../../uefi/providers/provider-private.h"
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 
@@ -31,6 +33,120 @@ static efi_status reject_handle(uintn_t handle,void*context){
 	(void)handle;
 	(void)context;
 	return EFI_INVALID_PARAMETER;
+}
+
+static bool owned_alias_free_test(
+	efi_domain*domain,efi_memory_type type,uint32_t prot,unsigned tag
+){
+	efi_guid guid={0xc4c3b8e4,0x0202,(uint16_t)(0x4bc5+tag),
+		{0x89,0xc1,0x32,0x1e,0x7b,0xa3,0x9d,0x30}};
+	efi_guid alias_guid={0xc4c3b8e4,0x0202,(uint16_t)(0x4bc5+tag),
+		{0x89,0xc1,0x32,0x1e,0x7b,0xa3,0x31}};
+	uintn_t backing=0,handle=0,alias=0,interface=0;
+	if(efi_domain_allocate_owned(domain,type,1,prot,&backing)!=EFI_SUCCESS)return false;
+	handle=backing;
+	if(efi_protocol_install(domain,&handle,&guid,backing,false)!=EFI_SUCCESS)goto fail;
+	if(efi_protocol_install(domain,&alias,&alias_guid,backing,true)!=EFI_SUCCESS)goto fail;
+	efi_status blocked=efi_domain_free_owned(domain,backing,1);
+	bool alias_live=efi_protocol_lookup(
+		domain,alias,&alias_guid,&interface
+	)==EFI_SUCCESS&&interface==backing;
+	(void)efi_protocol_remove_handle(domain,alias);
+	alias=0;
+	efi_status removed=efi_protocol_remove_handle(domain,handle);
+	return blocked==EFI_ACCESS_DENIED&&alias_live&&removed==EFI_SUCCESS&&
+		efi_domain_protect_owned(domain,backing,1,type,prot)==EFI_NOT_FOUND;
+fail:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(handle)efi_protocol_remove_handle(domain,handle);
+	return false;
+}
+
+typedef struct provider_alias{
+	uintn_t handle;
+	uintn_t interface;
+	uintn_t alias;
+	efi_guid guid;
+}provider_alias;
+
+static bool provider_interface_allocated(efi_domain*domain,uintn_t address){
+	efi_memory_descriptor*map=NULL;
+	size_t count=0;
+	bool found=false;
+	if(efi_domain_memory_snapshot(domain,NULL,&count,NULL)!=EFI_BUFFER_TOO_SMALL||!count)
+		return false;
+	map=calloc(count,sizeof(*map));
+	if(!map)return false;
+	if(efi_domain_memory_snapshot(domain,map,&count,NULL)!=EFI_SUCCESS)goto done;
+	for(size_t i=0;i<count;i++){
+		uintn_t start=map[i].physical_start.uintn;
+		if(map[i].type==efi_conventional_memory||!map[i].pages||
+			map[i].pages>UINTN_MAX/PAGE_SIZE||
+			start>UINTN_MAX-map[i].pages*PAGE_SIZE)continue;
+		if(address>=start&&address<start+map[i].pages*PAGE_SIZE){
+			found=true;
+			break;
+		}
+	}
+done:
+	free(map);
+	return found;
+}
+
+static bool provider_alias_teardown_test(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	provider_alias aliases[EFI_PROVIDER_COUNT*2];
+	uintn_t handles[ARRAY_SIZE(aliases)];
+	size_t alias_count=0,query_count=0,retained_count=0;
+	bool result=false;
+	if(!domain||efi_execution_tables_create(domain))goto done;
+	size_t handle_count=efi_protocol_handles(
+		domain,NULL,handles,ARRAY_SIZE(handles)
+	);
+	for(size_t i=0;i<handle_count&&alias_count<ARRAY_SIZE(aliases);i++){
+		efi_guid guid;
+		size_t guid_count=0;
+		efi_status guid_status=efi_protocol_guids(
+			domain,handles[i],&guid,1,&guid_count
+		);
+		if(guid_status!=EFI_SUCCESS&&guid_status!=EFI_BUFFER_TOO_SMALL)continue;
+		if(!guid_count)continue;
+		uintn_t interface=0,alias=0;
+		if(efi_protocol_lookup(domain,handles[i],&guid,&interface)||!interface)
+			continue;
+		provider_alias*item=&aliases[alias_count];
+		item->guid=(efi_guid){
+			0xc4c3b8e4,0x0202,(uint16_t)(0x4bc5+alias_count),
+			{0x89,0xc1,0x32,0x1e,0x7b,0xa3,0x9d,0x40}
+		};
+		if(efi_protocol_install(
+			domain,&alias,&item->guid,interface,true
+		)!=EFI_SUCCESS)continue;
+		item->handle=handles[i];
+		item->interface=interface;
+		item->alias=alias;
+		alias_count++;
+	}
+	if(alias_count<EFI_PROVIDER_COUNT)goto done;
+	efi_providers_clear(domain);
+	for(size_t i=0;i<alias_count;i++){
+		uintn_t interface=0;
+		if(efi_protocol_lookup(
+			domain,aliases[i].alias,&aliases[i].guid,&interface
+		)==EFI_SUCCESS&&interface==aliases[i].interface){
+			query_count++;
+			if(provider_interface_allocated(domain,interface))retained_count++;
+		}
+	}
+	result=query_count==alias_count&&retained_count==alias_count;
+done:
+	for(size_t i=0;i<alias_count;i++)
+		(void)efi_protocol_remove_handle(domain,aliases[i].alias);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	return result;
 }
 
 typedef struct open_worker{
@@ -211,6 +327,10 @@ static void backend_tests(void){
 	efi_protocol_remove_handle(domain,agent);
 	agent=0;
 	check(!efi_protocol_open_information(domain,target,&guid,info,ARRAY_SIZE(info),&count)&&!count,"agent teardown removes consuming references");
+	check(owned_alias_free_test(domain,efi_bs_data,VM_READ|VM_WRITE,1),
+		"owned data pages defer release while a cross-handle protocol alias exists");
+	check(owned_alias_free_test(domain,efi_bs_code,VM_READ|VM_EXEC,2),
+		"owned code pages defer release while a cross-handle protocol alias exists");
 done:
 	if(domain){
 		efi_protocol_remove_handle(domain,0);
@@ -243,6 +363,8 @@ static void native_tests(void){
 static int efi_protocol_open_selftest(void){
 	passed=failed=0;
 	backend_tests();
+	check(provider_alias_teardown_test(),
+		"provider teardown defers every aliased owned interface page");
 	native_tests();
 	log_info("EFI protocol open self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

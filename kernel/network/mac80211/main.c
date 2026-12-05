@@ -26,6 +26,11 @@ static int ieee80211_stop(net_device*dev){
 	ieee80211_abort_scan(l->hw.wiphy);
 	if(l->hw.wiphy->scanning){
 		mutex_unlock(&l->hw.wiphy->lock);
+		flush_delayed_work(&l->scan_work);
+		mutex_lock_uninterruptible(&l->hw.wiphy->lock);
+	}
+	if(l->hw.wiphy->scanning){
+		mutex_unlock(&l->hw.wiphy->lock);
 		return EBUSY;
 	}
 	ieee80211_mgd_deauth(l->hw.wiphy,&l->wdev,3);
