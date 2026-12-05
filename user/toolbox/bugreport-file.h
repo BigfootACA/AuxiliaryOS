@@ -19,9 +19,4 @@ int bugreport_open_archive(const char *path, bugreport_output *out);
 int bugreport_close_output(bugreport_output*out,bool remove);
 int bugreport_create_default_output(char **path, bugreport_output *out, bool archive);
 
-/* Compatibility entry points used by the mainline collector. */
-int bugreport_open_output_legacy(const char *path);
-int bugreport_unlink_output_legacy(const char *path);
-int bugreport_create_default_output_legacy(char **path);
-
 #endif

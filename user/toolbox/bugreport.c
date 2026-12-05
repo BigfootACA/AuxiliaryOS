@@ -11,6 +11,7 @@
 #include<limits.h>
 #include<sys/resource.h>
 #include<sys/utsname.h>
+#include<poll.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 1024U
@@ -75,6 +76,7 @@ typedef struct run_result{
 typedef int(*child_fn)(void*);
 
 static_assert(sizeof(tar_header)==TAR_BLOCK,"tar header size mismatch");
+static char run_external_buffer[4096];
 
 static int temp_path(const char*directory,const char*name,char*path,size_t size){
 	if(snprintf(path,size,"%s/%s",directory,name)>=(int)size){
@@ -290,19 +292,166 @@ static int run_function(child_fn fn,void*arg,uint64_t limit,int timeout,run_resu
 	return wait_process(pid,timeout,result);
 }
 
-static int run_external(int fd,char*const argv[],uint64_t limit,int timeout,run_result*result){
+static int run_function_stream(int fd,child_fn fn,uint64_t limit,
+	int timeout,run_result*result){
+	struct rlimit file={limit,limit};
+	int output[2];
+	pid_t pid,waited;
+	bool eof=false,exited=false,killed=false,group=false;
+	uint64_t written=0,deadline;
+	if(!result||pipe2(output,O_CLOEXEC)<0)return -1;
+	pid=fork();
+	if(pid<0){int saved=errno;close(output[0]);close(output[1]);errno=saved;return -1;}
+	if(!pid){
+		int child_fd=output[1];
+		(void)setpgid(0,0);
+		(void)setrlimit(RLIMIT_FSIZE,&file);
+		close(output[0]);
+		int status=fn(&child_fd);
+		_exit(status<0?(-status<256?-status:1):status<256?status:1);
+	}
+	if(setpgid(pid,pid)==0||errno==EACCES||errno==EPERM)group=true;
+	close(output[1]);
+	memzero(result,sizeof(*result));
+	deadline=monotonic_ms()+(uint64_t)timeout;
+	while(!eof||!exited){
+		struct pollfd ready={.fd=output[0],.events=POLLIN};
+		int wait_ms=50;
+		uint64_t now=monotonic_ms();
+		if(!killed&&now>=deadline){
+			if(group)(void)kill(-pid,SIGKILL);
+			(void)kill(pid,SIGKILL);
+			killed=true;result->timed_out=true;result->truncated=true;
+		}else if(!killed&&deadline>now){
+			uint64_t left=deadline-now;
+			if(left<(uint64_t)wait_ms)wait_ms=(int)left;
+		}
+		if(!eof){
+			int ready_result=poll(&ready,1,wait_ms);
+			if(ready_result<0&&errno!=EINTR){
+				if(!killed){if(group)(void)kill(-pid,SIGKILL);(void)kill(pid,SIGKILL);killed=true;}
+				result->truncated=true;
+			}else if(ready_result>0&&(ready.revents&(POLLIN|POLLHUP|POLLERR))){
+				ssize_t got=read(output[0],run_external_buffer,sizeof(run_external_buffer));
+				if(got<0&&errno!=EINTR){result->truncated=true;got=0;}
+				if(got==0)eof=true;
+				else if(got>0){
+					uint64_t room=written<limit?limit-written:0;
+					size_t keep=(uint64_t)got<room?(size_t)got:(size_t)room;
+					if(keep&&full_write(fd,run_external_buffer,keep)<0){result->truncated=true;keep=0;}
+					written+=(uint64_t)keep;
+					if(keep!=(size_t)got||written>=limit){
+						result->truncated=true;
+						if(!killed){if(group)(void)kill(-pid,SIGKILL);(void)kill(pid,SIGKILL);killed=true;}
+					}
+				}
+			}
+		}
+		if(!exited){
+			waited=waitpid(pid,&result->status,WNOHANG);
+			if(waited==pid)exited=true;
+			else if(waited<0&&errno!=EINTR){
+				if(group)(void)kill(-pid,SIGKILL);
+				(void)kill(pid,SIGKILL);
+				killed=true;result->truncated=true;
+				while(waitpid(pid,&result->status,0)<0&&errno==EINTR);
+				exited=true;
+			}
+		}
+	}
+	close(output[0]);
+	return 0;
+}
+
+static __attribute__((noinline)) int run_external(int fd,char*const argv[],uint64_t limit,int timeout,run_result*result){
 	char*envp[]={"PATH=/bin",NULL};
 	struct rlimit file={limit,limit};
-	pid_t pid=fork();
-	if(pid<0)return -1;
+	int output[2];
+	pid_t pid,waited;
+	bool eof=false,exited=false,killed=false,group=false;
+	uint64_t written=0,deadline;
+	if(!result||pipe2(output,O_CLOEXEC)<0)return -1;
+	pid=fork();
+	if(pid<0){int saved=errno;close(output[0]);close(output[1]);errno=saved;return -1;}
 	if(!pid){
+		(void)setpgid(0,0);
 		(void)setrlimit(RLIMIT_FSIZE,&file);
-		if(dup2(fd,STDOUT_FILENO)<0||dup2(fd,STDERR_FILENO)<0)_exit(126);
-		if(fd>STDERR_FILENO)close(fd);
+		close(output[0]);
+		if(dup2(output[1],STDOUT_FILENO)<0||dup2(output[1],STDERR_FILENO)<0)_exit(126);
+		if(output[1]>STDERR_FILENO)close(output[1]);
 		execve(argv[0],argv,envp);
 		_exit(127);
 	}
-	return wait_process(pid,timeout,result);
+	if(setpgid(pid,pid)==0||errno==EACCES||errno==EPERM)group=true;
+	close(output[1]);
+	memzero(result,sizeof(*result));
+	deadline=monotonic_ms()+(uint64_t)timeout;
+	while(!eof||!exited){
+		struct pollfd ready={.fd=output[0],.events=POLLIN};
+		int wait_ms=50;
+		uint64_t now=monotonic_ms();
+		if(!killed&&now>=deadline){
+			if(group)(void)kill(-pid,SIGKILL);
+			(void)kill(pid,SIGKILL);
+			killed=true;
+			result->timed_out=true;
+			result->truncated=true;
+		}else if(!killed&&deadline>now){
+			uint64_t left=deadline-now;
+			if(left<(uint64_t)wait_ms)wait_ms=(int)left;
+		}
+		if(!eof){
+			int ready_result=poll(&ready,1,wait_ms);
+			if(ready_result<0&&errno!=EINTR){
+				if(!killed){
+					if(group)(void)kill(-pid,SIGKILL);
+					(void)kill(pid,SIGKILL);
+					killed=true;
+				}
+				result->truncated=true;
+			}else if(ready_result>0&&(ready.revents&(POLLIN|POLLHUP|POLLERR))){
+				ssize_t got=read(output[0],run_external_buffer,
+					sizeof(run_external_buffer));
+				if(got<0&&errno!=EINTR){
+					result->truncated=true;
+					got=0;
+				}
+				if(got==0){
+					eof=true;
+				}else if(got>0){
+					uint64_t room=written<limit?limit-written:0;
+					size_t keep=(uint64_t)got<room?(size_t)got:(size_t)room;
+					if(keep&&full_write(fd,run_external_buffer,keep)<0){
+						result->truncated=true;
+						keep=0;
+					}
+					written+=(uint64_t)keep;
+					if(keep!=(size_t)got||written>=limit){
+						result->truncated=true;
+						if(!killed){
+							if(group)(void)kill(-pid,SIGKILL);
+							(void)kill(pid,SIGKILL);
+							killed=true;
+						}
+					}
+				}
+			}
+		}
+		if(!exited){
+			waited=waitpid(pid,&result->status,WNOHANG);
+			if(waited==pid)exited=true;
+			else if(waited<0&&errno!=EINTR){
+				if(group)(void)kill(-pid,SIGKILL);
+				(void)kill(pid,SIGKILL);
+				killed=true;
+				result->truncated=true;
+				while(waitpid(pid,&result->status,0)<0&&errno==EINTR);
+				exited=true;
+			}
+		}
+	}
+	close(output[0]);
+	return 0;
 }
 
 static void result_text(const run_result*result,char*text,size_t size){
@@ -438,6 +587,15 @@ static int property_worker(void*opaque){
 	path_list paths={0};
 	FILE*file=fdopen(fd,"w");
 	if(!file)return -errno;
+	/* Keep the property stream unbuffered so RLIMIT_FSIZE caps it live. */
+	if(setvbuf(file,NULL,_IONBF,0)<0){int error=errno;fclose(file);return -error;}
+#ifdef CONFIG_SELFTEST
+	if(getenv("BUGREPORT_TEST_PROPERTY_STREAM")){
+		static char fill[4096];
+		memset(fill,'P',sizeof(fill));
+		for(;;)if(fwrite(fill,1,sizeof(fill),file)!=sizeof(fill))break;
+	}
+#endif
 	if((bus=ipcbus_create())<0){saved=errno;fclose(file);return -saved;}
 	if(collect_bus_paths(bus,&paths)<0){result=-errno;goto out;}
 	for(size_t i=0;i<paths.count;i++){
@@ -475,7 +633,7 @@ static __attribute__((noinline)) int collect_bus_properties(const char*directory
 		return 0;
 	}
 	if((fd=bugreport_open_temp(dirfd,"ipcbus-properties.txt"))<0)return -1;
-	if(run_function(property_worker,&fd,cap,timeout,&result)<0){close(fd);return -1;}
+	if(run_function_stream(fd,property_worker,cap,timeout,&result)<0){close(fd);return -1;}
 	if(budget_file(space,fd,cap,result.truncated,&bytes)<0){close(fd);return -1;}
 	result_text(&result,status,sizeof(status));
 	manifest_add(log,"ipcbus-properties: %s bytes=%llu truncated=%s",status,
@@ -697,17 +855,17 @@ static __attribute__((noinline)) int create_directory(char*directory){
 	return fd;
 }
 
-static __attribute__((noinline)) int create_output(char**output,const char*requested){
-	int fd;
-	if(!requested)return bugreport_create_default_output_legacy(output);
+static __attribute__((noinline)) int create_output(char**output,const char*requested,
+	bugreport_output*out){
+	if(!requested)return bugreport_create_default_output(output,out,true);
 	if(!*requested){errno=EINVAL;return -1;}
 	if(!(*output=strdup(requested)))return -1;
-	if((fd=bugreport_open_output_legacy(requested))<0){
+	if(bugreport_open_archive(requested,out)<0){
 		free(*output);
 		*output=NULL;
 		return -1;
 	}
-	return fd;
+	return out->fd;
 }
 
 static uint64_t manifest_reserve(uint64_t total){
@@ -734,6 +892,9 @@ int bugreport_main(int argc,char**argv){
 	static char*dmesg[]={"/bin/dmesg",NULL};
 	static char*ps[]={"/bin/ps",NULL};
 	static char*busctl[]={"/bin/busctl","--timeout","3000","list","/",NULL};
+#ifdef CONFIG_SELFTEST
+	static char*stream[]={"/bin/yes","stream",NULL};
+#endif
 	const char*requested=NULL;
 	char directory[]="/tmp/bugreport.XXXXXX";
 	char path[PATH_MAX];
@@ -742,6 +903,7 @@ int bugreport_main(int argc,char**argv){
 	struct utsname name;
 	tar_writer tar={.fd=-1};
 	manifest log={.fd=-1};
+	bugreport_output output_handle={.fd=-1,.dirfd=-1};
 	budget space={0};
 	int option,dirfd=-1,status=1;
 	optind=0;
@@ -763,7 +925,7 @@ int bugreport_main(int argc,char**argv){
 	if(optind!=argc){error_msg("unexpected argument '%s'",argv[optind]);return 1;}
 	if(geteuid()!=0){error_msg("permission denied: root is required");return 1;}
 	if((dirfd=create_directory(directory))<0){perror_msg("create temporary directory");return 1;}
-	if((tar.fd=create_output(&output,requested))<0){perror_msg(requested);goto out;}
+	if((tar.fd=create_output(&output,requested,&output_handle))<0){perror_msg(requested);goto out;}
 	space.limit=total-manifest_reserve(total);
 	if(manifest_open(dirfd,&log,manifest_reserve(total),total,(int)timeout)<0){
 		perror_msg("create manifest");
@@ -777,6 +939,11 @@ int bugreport_main(int argc,char**argv){
 	if(capture_add_file(directory,dirfd,"dmesg.txt",dmesg,&tar,&log,&space,(int)timeout)<0)goto out;
 	if(capture_add_file(directory,dirfd,"ps.txt",ps,&tar,&log,&space,(int)timeout)<0)goto out;
 	if(capture_add_file(directory,dirfd,"ipcbus.txt",busctl,&tar,&log,&space,(int)timeout)<0)goto out;
+#ifdef CONFIG_SELFTEST
+	if(getenv("BUGREPORT_TEST_STREAM")&&
+	   capture_add_file(directory,dirfd,"stream.txt",stream,&tar,&log,&space,
+		(int)timeout)<0)goto out;
+#endif
 	if(collect_bus_properties(directory,dirfd,&tar,&log,&space,(int)timeout)<0)goto out;
 	if(copy_add_file(directory,dirfd,"mounts.txt","mounts.txt","/proc/self/mounts",
 	   &tar,&log,&space,(int)timeout)<0)goto out;
@@ -790,15 +957,18 @@ int bugreport_main(int argc,char**argv){
 	if(temp_path(directory,"manifest.txt",path,sizeof(path))<0||
 	   tar_add_file(&tar,"manifest.txt",path)<0)goto out;
 	if(tar_finish(&tar)<0)goto out;
-	close(tar.fd);
 	tar.fd=-1;
+	if(bugreport_close_output(&output_handle,false)<0)goto out;
 	if(printf("%s\n",output)<0)goto out;
 	status=0;
 out:
 	if(log.fd>=0)manifest_close(&log);
-	if(tar.fd>=0)close(tar.fd);
+	if(tar.fd>=0){
+		output_handle.fd=tar.fd;
+		tar.fd=-1;
+	}
+	if(output_handle.fd>=0)bugreport_close_output(&output_handle,true);
 	if(dirfd>=0)close(dirfd);
-	if(status&&output)bugreport_unlink_output_legacy(output);
 	remove_tree(directory,true);
 	free(output);
 	return status;
