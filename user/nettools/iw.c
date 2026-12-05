@@ -93,7 +93,7 @@ static int iw_radios(int bus,unsigned*ids,size_t*count){
 
 static int iw_find_interface(int bus,const char*name,unsigned*number,char*path,size_t size){
 	unsigned ids[IW_MAX];
-	size_t count;
+	size_t count=0;
 	int err=iw_radios(bus,ids,&count);
 	if(err)return err;
 	for(size_t index=0;index<count;index++){
