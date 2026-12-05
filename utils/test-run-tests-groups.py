@@ -354,8 +354,6 @@ class Runner(unittest.TestCase):
             RUNNER.with_name('qemu-dumpdtb.sh'))
         (self.runner.parent / 'run-tests-isolate.py').symlink_to(
             RUNNER.with_name('run-tests-isolate.py'))
-        (self.runner.parent / 'atomic-warning-check.py').symlink_to(
-            RUNNER.with_name('atomic-warning-check.py'))
         for name in ('test-ipcbus-method-policy-checker.py',
                      'test-ipcbus-window-policy.py',
                      'test-ipcbus-session-policy.py',
