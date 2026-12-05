@@ -191,8 +191,12 @@ int filemap_truncate(struct address_space*m,uint64_t size){
 	/* Refill a partial boundary on shrink or extension. */
 	if(size!=m->size){
 		uint64_t old_size=m->size;
-		m->size=size;
-		error=discard_from(m,MIN(size,old_size)>>PAGE_SIZE_BITS);
+		if(size<old_size){
+			m->size=size;
+			error=discard_from(m,size>>PAGE_SIZE_BITS);
+		}else if(!(error=discard_from(m,old_size>>PAGE_SIZE_BITS))){
+			m->size=size;
+		}
 	}
 	up_write(&m->invalidate_lock);
 	return error;

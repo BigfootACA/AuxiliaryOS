@@ -82,6 +82,41 @@ static void interrupted_truncate(struct backing*b){
 	filemap_destroy(m);
 }
 
+static void interrupted_extension(struct backing*b){
+	struct address_space*m=&b->mapping;
+	uint8_t byte=0;
+	size_t n=0;
+	folio*f=NULL;
+	int r;
+	filemap_init(m,&ops,PAGE_SIZE+1);
+	r=read_at(m,NULL,PAGE_SIZE,&byte,1,&n);
+	expect(b,!r&&n==1&&byte==2,"cache a partial boundary before extension");
+	m->test_folio_lock_error=EINTR;
+	r=filemap_truncate(m,2*PAGE_SIZE+1);
+	expect(b,r==EINTR&&m->size==PAGE_SIZE+1,
+		"an interrupted extension keeps the old EOF");
+	byte=0xa5,n=0;
+	r=read_at(m,NULL,PAGE_SIZE+1,&byte,1,&n);
+	expect(b,!r&&!n&&byte==0xa5,
+		"an interrupted extension cannot expose bytes past the old EOF");
+	r=filemap_fault(m,2,&f);
+	expect(b,r==ENXIO&&!f,"an interrupted extension rejects a fault past EOF");
+	r=filemap_truncate(m,2*PAGE_SIZE+1);
+	expect(b,!r&&m->size==2*PAGE_SIZE+1,
+		"retrying an extension discards the old boundary folio");
+	byte=0xa5,n=0;
+	r=read_at(m,NULL,PAGE_SIZE+1,&byte,1,&n);
+	expect(b,!r&&n==1&&byte==2,"an extended boundary refills after discard");
+	r=filemap_fault(m,2,&f);
+	expect(b,!r&&f&&*(uint8_t*)page_to_virt(f)==3,
+		"a fault reaches the newly extended range");
+	if(!r){
+		folio_unlock(f);
+		folio_put(f);
+	}
+	filemap_destroy(m);
+}
+
 static void failed_readahead(struct backing*b){
 	struct address_space*m=&b->mapping;
 	struct file_ra_state ra={.ra_pages=4};
@@ -187,6 +222,8 @@ static int cache_test(void){
 	published_folio_is_zeroed(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	interrupted_truncate(&b);
+	filemap_init(m,&ops,4*PAGE_SIZE);
+	interrupted_extension(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	b.reads=0;
 	failed_readahead(&b);
