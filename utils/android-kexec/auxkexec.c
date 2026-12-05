@@ -37,6 +37,9 @@
 #include <linux/umh.h>
 #include <linux/device.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>
+#include <linux/kallsyms.h>
+#include <linux/bitmap.h>
 #include <asm/cacheflush.h>
 #include <asm/cputype.h>
 #include <asm/daifflags.h>
@@ -105,6 +108,10 @@ static unsigned int full_mem_avoid_n;
 static struct auxkexec_run full_mem_live[FULL_MEM_MAX_LIVE];
 static unsigned int full_mem_live_n;
 static bool full_mem_live_full;
+/* one bit per pfn below max_pfn: a page behind a vmalloc area (full_mem_vm_mark()) */
+static unsigned long *full_mem_vm_bits;
+static unsigned long full_mem_vm_npfn;
+static unsigned long *full_mem_vm_alloc(unsigned long *npfn);
 /* the page-granular runs, and the hotplug list made of what /memory leaves */
 #define FULL_MEM_MAX_FINE 65536
 static struct auxkexec_run *full_mem_fine;
@@ -210,6 +217,9 @@ static void free_all(void)
 	full_mem_fine = NULL;
 	kvfree(full_mem_extra);
 	full_mem_extra = NULL;
+	kvfree(full_mem_vm_bits);
+	full_mem_vm_bits = NULL;
+	full_mem_vm_npfn = 0;
 	full_mem = false;
 	full_mem_reg = 0;
 	full_mem_slots = 0;
@@ -860,6 +870,9 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 						sizeof(*full_mem_fine), GFP_KERNEL)) ||
 				  !(full_mem_extra = kvcalloc(full_mem_extra_slots, 16, GFP_KERNEL))))
 				r = -ENOMEM;
+			/* without it vmalloc pages only stay out of the map */
+			else
+				full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
 		}
 		if (!r) {
 			find_boot_blocks();
@@ -1010,7 +1023,111 @@ static void __noreturn restart_now(const char *why)
  */
 #define FULL_MEM_BLOCK_PAGES (SZ_64K >> PAGE_SHIFT)
 
-enum full_mem_kind { FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_KERNEL, FM_FENCED, FM_OTHER, FM_KINDS };
+enum full_mem_kind {
+	FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_KERNEL, FM_VMALLOC, FM_FENCED, FM_OTHER, FM_KINDS
+};
+
+/*
+ * The pages behind every vmalloc area (VM_ALLOC) the running kernel holds:
+ * its own memory, which no device reads once it shut down, as its slab is.
+ * One bit per pfn below max_pfn, marked right before a scan.
+ */
+extern struct list_head vmap_area_list;
+extern spinlock_t vmap_area_lock;
+
+static unsigned long *full_mem_vm_alloc(unsigned long *npfn)
+{
+	*npfn = max_pfn;
+	return kvcalloc(BITS_TO_LONGS(*npfn), sizeof(unsigned long), GFP_KERNEL);
+}
+
+/*
+ * The vmalloc users whose memory is CPU-only by construction: no device is
+ * given it. Anything else (a driver's or a wrapper's area) stays out, as an
+ * area mapped for DMA looks the same from its pages.
+ */
+static const struct {
+	const char *name;
+	const char *module;	/* NULL: built into the kernel, no " [..]" */
+} full_mem_vm_users[] = {
+	{ "f2fs_build_segment_manager" },	/* in-memory SIT and free bitmaps */
+	{ "kernel_clone" }, { "fork_idle" },	/* task stacks (VMAP_STACK) */
+	{ "disksize_store", "zram" },		/* zram's slot table; data is zsmalloc pages */
+	{ "load_module" },			/* module text, data and bss */
+	{ "__arm64_sys_swapon" },		/* swap_map and cluster info */
+	{ "pcpu_create_chunk" },		/* per-CPU areas */
+	{ "bpf_jit_alloc_exec" }, { "bpf_prog_alloc_no_stats" }, { "htab_map_alloc" },
+};
+
+/*
+ * Whether a kallsyms name is one of the users. The function name is what
+ * comes before a compiler suffix (".cfi", ".lto_priv.0") or the module part
+ * (" [zram]"), and the module must be the user's own: none for a built-in
+ * user, so a same-named function in another module never qualifies.
+ */
+static bool full_mem_vm_listed(const char *sym)
+{
+	size_t len = strcspn(sym, " .");
+	const char *module = strstr(sym, " [");
+	size_t module_len = 0;
+
+	/* the module part is exactly " [name]" at the end */
+	if (module) {
+		module += 2;
+		module_len = strlen(module);
+		if (!module_len || module[module_len - 1] != ']')
+			return false;
+		module_len--;
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(full_mem_vm_users); i++) {
+		const char *want = full_mem_vm_users[i].module;
+
+		if (strlen(full_mem_vm_users[i].name) != len ||
+		    strncmp(sym, full_mem_vm_users[i].name, len))
+			continue;
+		/* a built-in user from a module, or a module user from elsewhere, is not it */
+		if (!want != !module)
+			continue;
+		if (want && (strlen(want) != module_len || strncmp(module, want, module_len)))
+			continue;
+		return true;
+	}
+	return false;
+}
+
+static bool full_mem_vm_core(unsigned long caller)
+{
+	char name[KSYM_SYMBOL_LEN];
+
+	sprint_symbol_no_offset(name, caller);
+	return full_mem_vm_listed(name);
+}
+
+static void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
+{
+	struct vmap_area *va;
+
+	bitmap_zero(bits, npfn);
+	list_for_each_entry(va, &vmap_area_list, list) {
+		struct vm_struct *vm = va->vm;
+
+		/* vm_map_ram areas have no vm; an area being set up is not whole yet */
+		if (!vm || !(vm->flags & VM_ALLOC) || (vm->flags & VM_UNINITIALIZED) || !vm->pages)
+			continue;
+		/*
+		 * Only the CPU-only users above: any other area may be a buffer
+		 * a device reaches through an IOMMU, which nothing here could see.
+		 */
+		if (!full_mem_vm_core((unsigned long)vm->caller))
+			continue;
+		for (unsigned int i = 0; i < vm->nr_pages; i++) {
+			unsigned long pfn = vm->pages[i] ? page_to_pfn(vm->pages[i]) : npfn;
+
+			if (pfn < npfn)
+				__set_bit(pfn, bits);
+		}
+	}
+}
 
 /*
  * A reserved page that neither the new tree nor the running kernel's
@@ -1040,6 +1157,8 @@ struct full_mem_scan {
 	unsigned long buddy_left;	/* tail pages of the free block just seen */
 	unsigned long next_pfn;
 	u64 ram, usable;
+	const unsigned long *vm_bits;	/* full_mem_vm_mark()'s, or NULL */
+	unsigned long vm_npfn;
 	u64 pages[FM_KINDS];
 	u64 cma_pages;		/* pages that qualify inside CMA pageblocks */
 	u64 fine_pages;		/* pages that qualify, page by page */
@@ -1117,6 +1236,14 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_SLAB;
 	if (PageTable(page))
 		return FM_TABLE;
+	/*
+	 * vmalloc holds a page with its one reference and maps it only in the
+	 * kernel: another reference (a pin) or a user mapping (vmalloc_user,
+	 * vm_insert_page) means someone else may still use it.
+	 */
+	if (sc->vm_bits && pfn < sc->vm_npfn && test_bit(pfn, sc->vm_bits) &&
+	    !folio_test_lru(folio) && page_ref_count(page) == 1 && !page_mapped(page))
+		return FM_VMALLOC;
 	if (full_mem_file_quiet(folio))
 		return FM_FILE;
 	if (full_mem_anon_quiet(folio))
@@ -1323,6 +1450,12 @@ static int full_mem_rewrite(void)
 	u64 kept = 0;
 
 	drain_local_pages(NULL);
+	/* only this CPU is left and IRQs are off: the vmap list holds still */
+	if (full_mem_vm_bits) {
+		full_mem_vm_mark(full_mem_vm_bits, full_mem_vm_npfn);
+		sc.vm_bits = full_mem_vm_bits;
+		sc.vm_npfn = full_mem_vm_npfn;
+	}
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
 	scanned = sc.n;
 	/* full_mem_add() left room for every destination */
@@ -1386,11 +1519,11 @@ static int full_mem_rewrite(void)
 /* What a scan found, by kind, and what the pages it left out are. */
 static void full_mem_print_kinds(const struct full_mem_scan *sc)
 {
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu; left out: isolated %llu, other %llu\n",
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
 		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
-		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20, (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
 	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
 		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
@@ -1410,24 +1543,139 @@ static void full_mem_print_kinds(const struct full_mem_scan *sc)
 static int survey_set(const char *val, const struct kernel_param *kp)
 {
 	struct full_mem_scan *sc;
+	unsigned long *bits;
 
 	if (!sysfs_streq(val, "1"))
 		return -EINVAL;
 	sc = kzalloc(sizeof(*sc), GFP_KERNEL);
 	if (!sc)
 		return -ENOMEM;
+	sc->vm_bits = bits = full_mem_vm_alloc(&sc->vm_npfn);
+	if (bits) {
+		spin_lock(&vmap_area_lock);
+		full_mem_vm_mark(bits, sc->vm_npfn);
+		spin_unlock(&vmap_area_lock);
+	}
 	mutex_lock(&auxkexec_lock);
 	/* an armed plan's runs are the jump's; the survey only counts */
 	survey_running = true;
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), sc, full_mem_walk);
 	survey_running = false;
 	mutex_unlock(&auxkexec_lock);
+	kvfree(bits);
 	pr_debug("auxkexec: survey: RAM %llu MiB, %llu MiB in 64 KiB blocks\n",
 		 sc->ram >> 20, sc->usable >> 20);
 	full_mem_print_kinds(sc);
 	kfree(sc);
 	return 0;
 }
+
+/*
+ * Check the vmalloc rule on the running kernel: this module's own buffer
+ * (a module caller) must stay out, and core-kernel VM_ALLOC pages held only
+ * by vmalloc must qualify. Prints one result line at debug level.
+ */
+/* the last result, read back from the parameter: GKI drops pr_debug */
+static char vm_selftest_result[240] = "not run";
+
+static int vm_selftest_get(char *buffer, const struct kernel_param *kp)
+{
+	return scnprintf(buffer, PAGE_SIZE, "%s\n", vm_selftest_result);
+}
+
+static int vm_selftest_set(const char *val, const struct kernel_param *kp)
+{
+	static const struct { const char *sym; bool listed; } names[] = {
+		{ "disksize_store [zram]", true }, { "disksize_store.cfi [zram]", true },
+		{ "load_module", true }, { "f2fs_build_segment_manager.lto_priv.0", true },
+		{ "vcalloc", false }, { "__vmalloc_array", false },
+		{ "my_disksize_store", false }, { "disksize_storex [zram]", false },
+		/* the right name from the wrong module */
+		{ "disksize_store [vendor]", false }, { "disksize_store", false },
+		{ "load_module [vendor]", false }, { "f2fs_build_segment_manager [vendor]", false },
+		{ "disksize_store [zram", false }, { "disksize_store [zramx]", false },
+	};
+	unsigned long npfn, own_marked = 0, listed_pages = 0, handed = 0, other_marked = 0;
+	unsigned int name_errors = 0;
+	unsigned long *bits;
+	struct full_mem_scan *sc;
+	struct vmap_area *va;
+	void *own, *own_array;
+
+	if (!sysfs_streq(val, "1"))
+		return -EINVAL;
+	bits = full_mem_vm_alloc(&npfn);
+	sc = kzalloc(sizeof(*sc), GFP_KERNEL);
+	/* a module's area, directly and through the vcalloc() wrapper */
+	own = vmalloc(4 * PAGE_SIZE);
+	own_array = vcalloc(4, PAGE_SIZE);
+	if (!bits || !sc || !own || !own_array) {
+		vfree(own_array);
+		vfree(own);
+		kfree(sc);
+		kvfree(bits);
+		return -ENOMEM;
+	}
+	sc->vm_bits = bits;
+	sc->vm_npfn = npfn;
+	spin_lock(&vmap_area_lock);
+	full_mem_vm_mark(bits, npfn);
+	list_for_each_entry(va, &vmap_area_list, list) {
+		struct vm_struct *vm = va->vm;
+		bool listed;
+
+		if (!vm || !(vm->flags & VM_ALLOC) || (vm->flags & VM_UNINITIALIZED) || !vm->pages)
+			continue;
+		listed = full_mem_vm_core((unsigned long)vm->caller);
+		for (unsigned int i = 0; i < vm->nr_pages; i++) {
+			unsigned long pfn = vm->pages[i] ? page_to_pfn(vm->pages[i]) : npfn;
+
+			if (pfn >= npfn)
+				continue;
+			/* no page of an unlisted area may be marked */
+			if (!listed) {
+				if (test_bit(pfn, bits))
+					other_marked++;
+				continue;
+			}
+			listed_pages++;
+			sc->buddy_left = 0;
+			if (full_mem_classify(sc, pfn) == FM_VMALLOC)
+				handed++;
+		}
+	}
+	spin_unlock(&vmap_area_lock);
+	for (unsigned int i = 0; i < 4; i++) {
+		unsigned long pfn = vmalloc_to_pfn(own + i * PAGE_SIZE);
+		unsigned long array_pfn = vmalloc_to_pfn(own_array + i * PAGE_SIZE);
+
+		if (pfn < npfn && test_bit(pfn, bits))
+			own_marked++;
+		if (array_pfn < npfn && test_bit(array_pfn, bits))
+			own_marked++;
+	}
+	/* the name matcher: module and compiler suffixes, but no prefix or longer name */
+	for (unsigned int i = 0; i < ARRAY_SIZE(names); i++)
+		if (full_mem_vm_listed(names[i].sym) != names[i].listed)
+			name_errors++;
+	snprintf(vm_selftest_result, sizeof(vm_selftest_result),
+		 "%s: own pages marked %lu of 8, unlisted pages marked %lu, name errors %u (want 0, 0, 0); listed pages %lu, handed %lu (want >0)",
+		 !own_marked && !other_marked && !name_errors && handed ? "PASS" : "FAIL",
+		 own_marked, other_marked, name_errors, listed_pages, handed);
+	pr_debug("auxkexec: vm selftest %s\n", vm_selftest_result);
+	vfree(own_array);
+	vfree(own);
+	kfree(sc);
+	kvfree(bits);
+	return 0;
+}
+
+static const struct kernel_param_ops vm_selftest_ops = {
+	.set = vm_selftest_set,
+	.get = vm_selftest_get,
+};
+module_param_cb(vm_selftest, &vm_selftest_ops, NULL, 0600);
+MODULE_PARM_DESC(vm_selftest, "debug: write 1 to check which vmalloc pages the scan would hand over, read the result");
 
 static const struct kernel_param_ops survey_ops = {
 	.set = survey_set,
