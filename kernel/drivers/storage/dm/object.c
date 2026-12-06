@@ -4,10 +4,12 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include"dm-internal.h"
@@ -185,6 +187,120 @@ static int dm_resize_method(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+static int dm_hex_digit(char value){
+	if(value>='0'&&value<='9')return value-'0';
+	if(value>='a'&&value<='f')return value-'a'+10;
+	if(value>='A'&&value<='F')return value-'A'+10;
+	return -1;
+}
+
+static int dm_decode_key(const char*text,size_t length,uint8_t bytes[64]){
+	if(!text||length!=BLK_CRYPTO_MAX_RAW_KEY_SIZE*2U)return EINVAL;
+	for(size_t index=0;index<BLK_CRYPTO_MAX_RAW_KEY_SIZE;index++){
+		int high=dm_hex_digit(text[index*2]),low=dm_hex_digit(text[index*2+1]);
+		if(high<0||low<0)return EINVAL;
+		bytes[index]=(uint8_t)(high<<4|low);
+	}
+	return 0;
+}
+
+static gendisk*dm_create_backing(const char*name){
+	static const char prefix[]="/dev/block/by-name/";
+	gendisk*disk;
+	if(!name||!*name)return NULL;
+	disk=blk_disk_get_by_name(name);
+	if(!disk&&!strncmp(name,prefix,sizeof(prefix)-1))
+		disk=blk_disk_get_by_partlabel(name+sizeof(prefix)-1);
+	return disk;
+}
+
+static int dm_create_reply(ipcbus_kcall*call,gendisk*disk){
+	ipcbus_writer writer;
+	const void*reply;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,disk->name);
+	ipcbus_write_key(&writer,"length");ipcbus_write_int(&writer,(int64_t)disk->capacity);
+	ipcbus_write_key(&writer,"read_only");ipcbus_write_bool(&writer,disk->read_only);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&reply,&length);
+	if(!r)r=ipcbus_kcall_reply_stage(call,reply,length,NULL,0);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int dm_create_method(ipcbus_kcall*call,void*data){
+	static const char*const fields[]={
+		"cipher","key","iv_offset","backing","start","sector_size",
+		"iv_large_sectors","allow_discards",
+	};
+	ipcbus_view request;
+	const char*cipher,*key_text,*backing;
+	uint64_t iv_offset,start,sector_size;
+	size_t key_length;
+	bool iv_large_sectors,allow_discards;
+	blk_crypto_key*key=NULL;
+	dm_default_key_params params;
+	dm_target target={0};
+	gendisk*device=NULL,*mapped=NULL;
+	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
+	sector_t available,ratio;
+	int r;
+	(void)data;
+	if((r=dm_root(call,&request))!=0)return -r;
+	if(!dm_fields(request,fields,ARRAY_SIZE(fields)))return -EINVAL;
+	cipher=ipcbus_view_string(ipcbus_view_get(request,"cipher"),NULL);
+	key_text=ipcbus_view_string(ipcbus_view_get(request,"key"),&key_length);
+	backing=ipcbus_view_string(ipcbus_view_get(request,"backing"),NULL);
+	if(!cipher||strcmp(cipher,"aes-xts-plain64"))return -ENOTSUP;
+	if(!dm_number(request,"iv_offset",&iv_offset)||
+		!dm_number(request,"start",&start)||!dm_number(request,"sector_size",&sector_size))
+		return -EINVAL;
+	if(!ipcbus_view_bool(ipcbus_view_get(request,"iv_large_sectors"),&iv_large_sectors)||
+		!iv_large_sectors||!ipcbus_view_bool(ipcbus_view_get(request,"allow_discards"),
+		&allow_discards))return -EINVAL;
+	if(sector_size>UINT32_MAX)return -ERANGE;
+	if(!(key=malloc(sizeof(*key))))return -ENOMEM;
+	if((r=dm_decode_key(key_text,key_length,key_bytes))!=0)goto out;
+	if((r=blk_crypto_init_key(key,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_RAW,
+		BLK_ENCRYPTION_MODE_AES_256_XTS,8,(unsigned)sector_size))!=0)goto out;
+	params=(dm_default_key_params){
+		.iv_offset=iv_offset,.sector_size=(uint32_t)sector_size,
+		.iv_large_sectors=iv_large_sectors,.allow_discards=allow_discards,
+	};
+	if(!(device=dm_create_backing(backing))){r=ENODEV;goto out;}
+	if(start>device->capacity){r=ERANGE;goto out;}
+	available=device->capacity-start;
+	ratio=sector_size/BLOCK_SECTOR_SIZE;
+	if(!ratio){r=EINVAL;goto out;}
+	available-=available%ratio;
+	if(!available){r=ERANGE;goto out;}
+	if((r=dm_target_default_key(&target,0,available,device,start,&params,key))!=0)goto out;
+	target.owned_crypto_key=key;
+	key=NULL;
+	if((r=dm_create(NULL,&target,1,blk_disk_read_only(device),&mapped))!=0){
+		dm_target_destroy(&target);
+		device=NULL;
+		goto out;
+	}
+	device=NULL;
+	if((r=dm_create_reply(call,mapped))!=0){
+		(void)dm_remove(mapped);
+		mapped=NULL;
+		goto out;
+	}
+	ipcbus_kcall_reply_commit(call);
+	r=0;
+out:
+	if(device)blk_disk_put(device);
+	if(key){crypto_memzero(key,sizeof(*key));free(key);}
+	crypto_memzero(key_bytes,sizeof(key_bytes));
+	if(r)ipcbus_kcall_reply_discard(call);
+	return r?-r:0;
+}
+
 static int dm_inspect_method(ipcbus_kcall*call,void*data){
 	ipcbus_view request;
 	ipcbus_writer writer;
@@ -207,6 +323,7 @@ static const kobject_bus_property dm_properties[]={
 };
 static const kobject_bus_method dm_methods[]={
 	{.name="Inspect",.call=dm_inspect_method,.mode=0500},
+	{.name="Create",.call=dm_create_method,.mode=0500},
 	{.name="Detach",.call=dm_detach_method,.mode=0500},
 	{.name="Rebind",.call=dm_rebind_method,.mode=0500},
 	{.name="Resize",.call=dm_resize_method,.mode=0500},

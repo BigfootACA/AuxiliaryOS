@@ -494,6 +494,7 @@ extern int blk_partition_edit_claim(gendisk*disk,file*owner,bool acquire);
 extern int blk_rescan_partitions_owner(gendisk*disk,file*owner);
 /* Unpublish a disk and its partitions. EBUSY is retryable after users drain. */
 extern int del_disk(gendisk*disk);
+extern int del_disk_no_notify(gendisk*disk);
 /* kernel/fs/core/url.c: drop the filesystems URL access keeps mounted on disk. */
 extern void file_url_forget_disk(gendisk*disk);
 extern int blk_disk_enter_io(gendisk*disk);

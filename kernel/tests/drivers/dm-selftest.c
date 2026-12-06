@@ -142,6 +142,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	dm_default_key_params wrong_params=*params;
 	dm_target target;
 	gendisk*reference=NULL,*mapped=NULL;
+	dm_default_key_binding binding={0};
 	blk_crypto_key wrong_key;
 	uint8_t wrong_bytes[64]={0},*buffer;
 	int r;
@@ -172,16 +173,67 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 			"keep the default-key slot busy while mapped");
 		verify(!dm_remove(mapped),"release the default-key slot with the mapping");
 		mapped=NULL;
-		fake.evict_error=EIO;
-		verify(blk_crypto_evict_key(&fake.profile,key)==EIO,
-			"retain a slot after an ICE eviction failure");
-		fake.evict_error=0;
-		verify(!blk_crypto_evict_key(&fake.profile,key),
-			"evict and clear the fake ICE slot after retry");
+		verify(fake.evicts==1,"normal mapping removal evicts the ICE slot");
 	}else{
 		verify(false,"create fake ICE default-key mapping");
 		dm_target_destroy(&target);reference=NULL;
 	}
+	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
+		if(!dm_target_default_key(&target,0,32,reference,0,params,key)){
+			if(!dm_create(NULL,&target,1,false,&mapped)){
+				reference=NULL;
+				verify(!dm_default_key_detach(mapped,&binding),
+					"detach a mapping before injecting rebind failure");
+				mapped=NULL;
+			}else{
+				verify(false,"create the rebind-failure mapping");
+				dm_target_destroy(&target);reference=NULL;
+			}
+		}else{
+			verify(false,"construct the rebind-failure mapping");
+			blk_disk_put(reference);reference=NULL;
+		}
+	}
+	if(binding.valid){
+		source->read_only=true;
+		reference=blk_disk_get_by_name("dm-default-key-test");
+		if(reference){
+			r=dm_default_key_rebind(&binding,reference,0,32,0,params,key,&mapped);
+			reference=NULL;
+			verify(r==EROFS,"reject a rebind when the backing disk becomes read-only");
+		}else verify(false,"reference the rebind-failure backing disk");
+		source->read_only=false;
+		verify(!blk_crypto_evict_key(&fake.profile,key),
+			"release the keyslot after dm_create fails during rebind");
+	}
+	fake.evict_error=EIO;
+	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
+		if(!dm_target_default_key(&target,0,32,reference,0,params,key)){
+			if(!dm_create(NULL,&target,1,false,&mapped)){
+				reference=NULL;
+				verify(!dm_remove(mapped),"remove a mapping with an injected eviction failure");
+				mapped=NULL;
+			}else{
+				verify(false,"create the eviction-failure mapping");
+				dm_target_destroy(&target);reference=NULL;
+			}
+		}else{
+			verify(false,"construct the eviction-failure mapping");
+			blk_disk_put(reference);reference=NULL;
+		}
+	}else verify(false,"reference the eviction-failure backing disk");
+	verify(fake.evicts>=2,"normal removal calls ICE eviction");
+	verify(blk_crypto_evict_key(&fake.profile,key)==EIO,
+		"retain failed ICE eviction state for explicit cleanup");
+	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
+		r=dm_target_default_key(&target,0,32,reference,0,params,key);
+		verify(r==EIO,"reject a new mapping while the ICE owner is poisoned");
+		if(!r)dm_target_destroy(&target);
+		blk_disk_put(reference);reference=NULL;
+	}
+	fake.evict_error=0;
+	verify(!blk_crypto_evict_key(&fake.profile,key),
+		"clear failed ICE eviction state after retry");
 	wrong_params.sector_size=512;
 	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
 		verify(!blk_crypto_init_key(&wrong_key,wrong_bytes,sizeof(wrong_bytes),BLK_CRYPTO_KEY_TYPE_RAW,
@@ -223,8 +275,8 @@ static __attribute__((noinline)) void dm_split_skip_test(
 	first=blk_disk_get_by_name("dm-default-key-test");
 	second=blk_disk_get_by_name("dm-default-key-test");
 	if(!data||!first||!second){verify(false,"allocate split skip fixture");goto out;}
-	if(dm_target_default_key(&targets[0],0,16,first,32,params,key)||
-		dm_target_default_key(&targets[1],16,8,second,48,params,key)){
+	if(dm_target_default_key(&targets[0],0,8,first,32,params,key)||
+		dm_target_default_key(&targets[1],8,8,second,40,params,key)){
 		verify(false,"construct split skip targets");goto out;
 	}
 	if(dm_create(NULL,targets,2,false,&disk)){
@@ -235,13 +287,7 @@ static __attribute__((noinline)) void dm_split_skip_test(
 	verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),"authorize fscrypt file context");
 	r=submit_bio(&request);
 	verify(r==EEXIST&&!request.crypt_flags&&!request.crypt_default_key_owner,
-		"reject a second default-key target after consuming the parent marker");
-	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	vec.len=12288;
-	request.bytes=0;
-	r=submit_bio(&request);
-	verify(r==EEXIST&&!request.crypt_flags&&!request.crypt_default_key_owner,
-		"reject a second default-key target after consuming the parent marker");
+		"reject a different default-key target after consuming the parent marker");
 	bio_crypt_free_ctx(&request);
 out:
 	if(disk)dm_remove(disk);
@@ -251,10 +297,51 @@ out:
 	#undef verify
 }
 
+static __attribute__((noinline)) void dm_multiunit_skip_test(gendisk*disk,
+	const blk_crypto_key*file_key,unsigned*passed,unsigned*failed){
+	static int inode;
+	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={123};
+	uint8_t*data=zalloc(12288),*output=zalloc(12288);
+	bio_vec vec;
+	bio request;
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(!data||!output){verify(false,"allocate multi-unit skip fixture");goto out;}
+	for(size_t length=8192;length<=12288;length+=4096){
+		for(size_t index=0;index<length;index++)data[index]=(uint8_t)(index*17U+length/4096U);
+		vec=(bio_vec){.data=data,.len=length};
+		request=(bio){.disk=disk,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
+		verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),
+			"authorize a multi-unit fscrypt write");
+		verify(!submit_bio(&request),length==8192?
+			"write two data units through one default-key target":
+			"write three data units through one default-key target");
+		bio_crypt_free_ctx(&request);
+		vec.data=output;
+		request=(bio){.disk=disk,.op=BIO_READ,.vecs=&vec,.vec_count=1};
+		verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),
+			"authorize a multi-unit fscrypt read");
+		verify(!submit_bio(&request)&&!memcmp(data,output,length),length==8192?
+			"read two data units through one default-key target":
+			"read three data units through one default-key target");
+		bio_crypt_free_ctx(&request);
+	}
+out:
+	free(data);free(output);
+	#undef verify
+}
+
 static void dm_ipcbus_test(gendisk**mapped,unsigned*passed,unsigned*failed){
-	static const char*const methods[]={"Inspect","Detach","Rebind","Resize"};
+	static const char*const methods[]={"Inspect","Create","Detach","Rebind","Resize"};
+	static const char key_hex[]=
+		"000102030405060708090a0b0c0d0e0f"
+		"101112131415161718191a1b1c1d1e1f"
+		"202122232425262728292a2b2c2d2e2f"
+		"303132333435363738393a3b3c3d3e3f";
 	uint64_t request[64],*reply;
 	dm_default_key_state*states;
+	gendisk*created=NULL;
+	gendisk*backing=NULL;
+	uint8_t*probe=NULL;
 	ipcbus_method*method=NULL;
 	ipcbus_property*property=NULL;
 	ipcbus_kconn*connection=NULL;
@@ -279,6 +366,79 @@ static void dm_ipcbus_test(gendisk**mapped,unsigned*passed,unsigned*failed){
 	r=dm_test_call("Inspect",&writer,reply,8192,&length);
 	verify(!r&&ipcbus_view_type(ipcbus_view_root(reply,length,NULL))==IPCBUS_TYPE_ARRAY,
 		"inspect mappings over ipcbus");
+	probe=malloc(4096);
+	backing=blk_disk_get_by_name("dm-default-key-test");
+	verify(probe&&backing&&!blk_read(backing,0,probe,4096)&&probe[0]==0x61&&probe[1]==0xfa,
+		"preserve the metadata ciphertext before ACK Create");
+	if(backing)blk_disk_put(backing),backing=NULL;
+	free(probe);probe=NULL;
+	ipcbus_writer_init(&writer,request,sizeof(request));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"cipher");ipcbus_write_string(&writer,"aes-xts-plain64");
+	ipcbus_write_key(&writer,"key");ipcbus_write_string(&writer,key_hex);
+	ipcbus_write_key(&writer,"iv_offset");ipcbus_write_int(&writer,72);
+	ipcbus_write_key(&writer,"backing");ipcbus_write_string(&writer,"dm-default-key-test");
+	ipcbus_write_key(&writer,"start");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"sector_size");ipcbus_write_int(&writer,4096);
+	ipcbus_write_key(&writer,"iv_large_sectors");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"allow_discards");ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	r=dm_test_call("Create",&writer,reply,8192,&length);
+	verify(!r,"create an ACK default-key mapping over ipcbus");
+	if(!r){
+		ipcbus_view result=ipcbus_view_root(reply,length,NULL);
+		const char*name=ipcbus_view_string(ipcbus_view_get(result,"name"),NULL);
+		int64_t capacity=0;
+		verify(name&&ipcbus_view_int(ipcbus_view_get(result,"length"),&capacity)&&capacity==64,
+			"return the rounded default-key mapping length");
+		if(name)created=blk_disk_get_by_name(name);
+		verify(created!=NULL,"publish the created default-key mapping");
+		{
+			bool geometry=false;
+			ipcbus_writer_init(&writer,request,sizeof(request));
+			ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+			r=dm_test_call("Inspect",&writer,reply,8192,&length);
+			if(!r){
+				ipcbus_view rows=ipcbus_view_root(reply,length,NULL);
+				for(size_t index=0;index<ipcbus_view_count(rows);index++){
+					ipcbus_view row=ipcbus_view_at(rows,index);
+					const char*state_backing=ipcbus_view_string(ipcbus_view_get(row,"backing"),NULL);
+					int64_t iv=0,dun=0;
+					if(state_backing&&!strcmp(state_backing,"dm-default-key-test")&&
+						ipcbus_view_int(ipcbus_view_get(row,"iv_offset"),&iv)&&
+						ipcbus_view_int(ipcbus_view_get(row,"dun_start"),&dun)&&
+						iv==72&&!dun)geometry=true;
+				}
+			}
+			verify(geometry,"publish the ACK default-key DUN geometry");
+		}
+		if(created){
+			uint8_t*data=malloc(4096);
+			int read_r=data?blk_read(created,0,data,4096):ENOMEM;
+			verify(!read_r,"read through the created default-key mapping");
+			verify(!read_r&&data[0]==0x07&&data[1]==0x14,
+				"decrypt the created default-key mapping");
+			free(data);
+		}
+	}
+	if(created){
+		blk_disk_put(created);
+		verify(!dm_remove(created),"remove the created default-key mapping");
+		created=NULL;
+	}
+	ipcbus_writer_init(&writer,request,sizeof(request));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"cipher");ipcbus_write_string(&writer,"aes-128-xts");
+	ipcbus_write_key(&writer,"key");ipcbus_write_string(&writer,key_hex);
+	ipcbus_write_key(&writer,"iv_offset");ipcbus_write_int(&writer,72);
+	ipcbus_write_key(&writer,"backing");ipcbus_write_string(&writer,"dm-default-key-test");
+	ipcbus_write_key(&writer,"start");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"sector_size");ipcbus_write_int(&writer,4096);
+	ipcbus_write_key(&writer,"iv_large_sectors");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"allow_discards");ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	verify(dm_test_call("Create",&writer,reply,8192,&length)==ENOTSUP,
+		"reject an unsupported ACK default-key cipher");
 	r=ipcbus_kconn_create(0,&connection);
 	if(!r)r=ipcbus_kconn_subscribe(connection,"/kernel/storage/default-key","Changed",0,&subscription);
 	verify(!r,"subscribe to default-key changes");
@@ -329,6 +489,16 @@ out:
 	#undef verify
 }
 
+static __attribute__((noinline)) bool dm_test_clone_file_context(bio*request,const void*inode){
+	bio clone={0};
+	bool same=!bio_crypt_clone_ctx(&clone,request)&&clone.crypt_flags==request->crypt_flags&&
+		clone.crypt_ctx&&clone.crypt_ctx!=request->crypt_ctx&&
+		clone.crypt_ctx->fscrypt_inode==inode&&
+		!memcmp(clone.crypt_ctx,request->crypt_ctx,sizeof(*clone.crypt_ctx));
+	bio_crypt_free_ctx(&clone);
+	return same;
+}
+
 static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	static const uint8_t expected[]={
 		0x61,0xfa,0xc5,0x13,0xde,0xcb,0x07,0xc7,0x9e,0xb7,0x49,0xac,0x73,0xcc,0x23,0x41,
@@ -347,7 +517,7 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	gendisk*source=NULL,*reference=NULL,*mapped=NULL,*moved=NULL,*outer=NULL,*nestedref=NULL;
 	dm_target target,nested;
 	bio_vec vec;
-	bio request,clone={0};
+	bio request;
 	int r;
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
 	data=malloc(4096);raw=malloc(4096);output=malloc(4096);
@@ -389,6 +559,7 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	}
 	reference=NULL;
 	blk_disk_probe_stop(mapped);
+	dm_multiunit_skip_test(mapped,&file_key,passed,failed);
 	verify(!blk_write(mapped,0,data,4096),"write encrypted metadata");
 	verify(!blk_read(source,0,raw,4096)&&!memcmp(raw,expected,sizeof(expected)),"match host AES-XTS vector");
 	verify(!blk_read(mapped,0,output,4096)&&!memcmp(data,output,4096),"read metadata plaintext");
@@ -424,11 +595,7 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	request.crypt_flags=0;
 	verify(!fscrypt_bio_set_ctx(&request,&inode,&file_key,file_dun),
 		"attach an fscrypt-owned file context");
-	verify(!bio_crypt_clone_ctx(&clone,&request)&&clone.crypt_flags==request.crypt_flags&&
-		clone.crypt_ctx&&clone.crypt_ctx!=request.crypt_ctx&&
-		clone.crypt_ctx->fscrypt_inode==&inode&&
-		!memcmp(clone.crypt_ctx,request.crypt_ctx,sizeof(*clone.crypt_ctx)),"clone file context and skip flag");
-	bio_crypt_free_ctx(&clone);
+	verify(dm_test_clone_file_context(&request,&inode),"clone file context and skip flag");
 	request.crypt_flags=0;
 	verify(submit_bio(&request)==EEXIST,"reject file context without skip flag");
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
@@ -452,6 +619,14 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 			verify(false,"create nested mapping");dm_target_destroy(&nested);nestedref=NULL;
 		}
 	}else verify(false,"construct nested mapping");
+	blk_disk_probe_stop(source);
+	dm_fake_ice_test(source,&params,&key,passed,failed);
+	{
+		gendisk*busy=blk_disk_get_by_name(mapped->name);
+		verify(busy&&dm_default_key_detach(mapped,&binding)==EBUSY&&!binding.valid,
+			"busy detach returns EBUSY without recursive media locking");
+		if(busy)blk_disk_put(busy);
+	}
 	if((r=dm_default_key_detach(mapped,&binding))!=0){verify(false,"detach mapping");goto out;}
 	verify(binding.key==&key,"detach preserves caller key");
 	verify(blk_read(mapped,0,output,4096)==ENODEV,"reject I/O while detached");
@@ -509,8 +684,6 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 		}
 		if(reference){blk_disk_put(reference);reference=NULL;}
 	}
-	blk_disk_probe_stop(source);
-	dm_fake_ice_test(source,&params,&key,passed,failed);
 out:
 	if(outer)dm_remove(outer);
 	if(nestedref)blk_disk_put(nestedref);

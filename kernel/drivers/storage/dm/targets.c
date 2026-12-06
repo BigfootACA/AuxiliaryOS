@@ -281,7 +281,9 @@ static int default_key_io(dm_target*target,bio*parent,sector_t sector,void*data,
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED&&
 		parent->crypt_default_key_owner!=target))return EEXIST;
 	if(parent->crypt_ctx){
-		if(!(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY))return EEXIST;
+		if(!(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY)&&
+			(!(parent->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED)||
+				parent->crypt_default_key_owner!=target))return EEXIST;
 		return dm_default_key_skip_io(target,parent,sector,data,bytes,bio_offset);
 	}
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY))return EINVAL;
@@ -294,10 +296,22 @@ static int default_key_flush(dm_target*target){
 }
 
 static void default_key_release(dm_target*target){
-	if(target->crypto_keyslot)blk_crypto_put_keyslot(target->crypto_keyslot);
+	blk_crypto_keyslot*slot=target->crypto_keyslot;
+	blk_crypto_profile*profile=target->crypto_profile;
+	const blk_crypto_key*key=target->crypto_key;
+	int r=0;
+	if(slot){
+		blk_crypto_put_keyslot(slot);
+		r=blk_crypto_evict_key(profile,key);
+	}
 	target->crypto_keyslot=NULL,target->crypto_profile=NULL;
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
+	if(!r&&target->owned_crypto_key){
+		crypto_memzero(target->owned_crypto_key,sizeof(*target->owned_crypto_key));
+		free(target->owned_crypto_key);
+	}
+	target->owned_crypto_key=NULL;
 	target->crypto_key=NULL;
 }
 

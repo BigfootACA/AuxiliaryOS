@@ -23,7 +23,7 @@ typedef struct dm_target_type dm_target_type;
 typedef struct dm_default_key_params{
 	uint64_t iv_offset,dun_start;
 	uint32_t sector_size;
-	bool wrapped_key,skip;
+	bool wrapped_key,skip,iv_large_sectors,allow_discards;
 }dm_default_key_params;
 
 typedef struct dm_default_key_binding{
@@ -60,6 +60,7 @@ struct dm_target{
 	sector_t offset;
 	unsigned block_size;
 	const blk_crypto_key*crypto_key;
+	blk_crypto_key*owned_crypto_key;
 	blk_crypto_profile*crypto_profile;
 	blk_crypto_keyslot*crypto_keyslot;
 	dm_default_key_params default_key;

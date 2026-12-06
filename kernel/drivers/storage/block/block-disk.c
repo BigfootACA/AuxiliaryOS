@@ -457,7 +457,7 @@ int add_disk(gendisk*d){
 	return r;
 }
 
-int blk_del_disk_locked(gendisk*d){
+static int del_disk_internal(gendisk*d,bool notify){
 	bool unpublish=false;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
@@ -478,7 +478,7 @@ int blk_del_disk_locked(gendisk*d){
 		completion_reinit(&d->probe_idle);
 		d->remove_active=false;
 		spinlock_unlock(&d->lifetime_lock);
-		blk_registry_removing(d);
+		if(notify)blk_registry_removing(d);
 		RET(EBUSY);
 	}
 	if(d->registered){
@@ -490,7 +490,7 @@ int blk_del_disk_locked(gendisk*d){
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*p=d->partitions[i];
 		if(!p)continue;
-		r=blk_del_disk_locked(p);
+		r=del_disk_internal(p,notify);
 		if(!r){
 			d->partitions[i]=NULL;
 			free(p);
@@ -526,13 +526,25 @@ int blk_del_disk_locked(gendisk*d){
 	return r;
 }
 
-int del_disk(gendisk*d){
+int blk_del_disk_locked(gendisk*d){
+	return del_disk_internal(d,true);
+}
+
+static int del_disk_notify(gendisk*d,bool notify){
 	gendisk*root=d;
 	int r;
 	if(!d)RET(EINVAL);
 	while(root->parent)root=root->parent;
 	if((r=mutex_lock(&root->partition_lock)))return r;
-	r=blk_del_disk_locked(d);
+	r=del_disk_internal(d,notify);
 	mutex_unlock(&root->partition_lock);
 	return r;
+}
+
+int del_disk(gendisk*d){
+	return del_disk_notify(d,true);
+}
+
+int del_disk_no_notify(gendisk*d){
+	return del_disk_notify(d,false);
 }
