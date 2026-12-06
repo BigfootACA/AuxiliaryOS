@@ -23,7 +23,7 @@ static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 	mutex_lock(&sb->lock);
 	r=ext_dir_nth(dir,index,&loc);
 	if(!r){
-		if(strlcpy(name,loc.name,len)>=len)return ENAMETOOLONG;
+		if(strlcpy(name,loc.name,len)>=len){r=ENAMETOOLONG;goto done;}
 		info->ino=loc.ino;
 		switch(loc.file_type){
 			case EXT_FT_REG_FILE:info->type=FILE_DT_REG;break;
@@ -36,6 +36,7 @@ static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 			default:break;
 		}
 	}
+done:
 	mutex_unlock(&sb->lock);
 	return r;
 }
