@@ -225,42 +225,48 @@ static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_id(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)id,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETUID);
+	return SET_IDS(t,set_id(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)id,privileged));
 }
 
 static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_id(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)id,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETGID);
+	return SET_IDS(t,set_id(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)id,privileged));
 }
 
 static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_re(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETUID);
+	return SET_IDS(t,set_re(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,privileged));
 }
 
 static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_re(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETGID);
+	return SET_IDS(t,set_re(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,privileged));
 }
 
 static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_res(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETUID);
+	return SET_IDS(t,set_res(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
 }
 
 static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_res(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
+	bool privileged=task_capable(t,NS_CAP_SETGID);
+	return SET_IDS(t,set_res(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,privileged));
 }
 
 static intn_t sys_getresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -295,7 +301,7 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	if(t->euid)return -EPERM;
+	if(!task_capable(t,NS_CAP_SETGID))return -EPERM;
 	if(size>TASK_NGROUPS)return -EINVAL;
 	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
 	sched_lock_acquire();
