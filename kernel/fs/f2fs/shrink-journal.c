@@ -55,6 +55,26 @@ uint32_t shrink_backup_at(const shrink_log*log,uint32_t block){
 	return log->segments[block/F2FS_BLOCKS_PER_SEG]+block%F2FS_BLOCKS_PER_SEG;
 }
 
+int shrink_raw_io(shrink_log*log,uint32_t block,void*buffer,size_t bytes,bool write){
+	uint8_t*p=buffer;
+	size_t limit=128U*1024U;
+	while(bytes){
+		size_t n=MIN(limit,bytes);
+		int r;
+		if(write)r=blk_write_raw(log->raw,shrink_sector(block),p,n,log->holder);
+		else r=blk_read_raw(log->raw,shrink_sector(block),p,n);
+		if(r==E2BIG&&n>F2FS_BLOCK_SIZE){
+			limit=(n/2/F2FS_BLOCK_SIZE)*F2FS_BLOCK_SIZE;
+			continue;
+		}
+		if(r)return r;
+		block+=n/F2FS_BLOCK_SIZE;
+		p+=n;
+		bytes-=n;
+	}
+	return 0;
+}
+
 static int write_flush(shrink_log*log,uint32_t block,const uint8_t*page){
 	int r=blk_write_raw(log->raw,shrink_sector(block),page,F2FS_BLOCK_SIZE,log->holder);
 	if(!r)r=blk_flush(log->raw);
@@ -240,12 +260,12 @@ int shrink_log_create(shrink_log*log){
 	uint8_t digest[32],readback[32];
 	int r=0;
 	for(uint32_t block=0;!r&&block<log->metadata_blocks;block+=SHRINK_CHUNK_BLOCKS){
-		sector_t backup=shrink_sector(shrink_backup_at(log,block));
-		r=blk_read_raw(log->raw,shrink_sector(block),buf,SHRINK_CHUNK_BYTES);
+		uint32_t backup=shrink_backup_at(log,block);
+		r=shrink_raw_io(log,block,buf,SHRINK_CHUNK_BYTES,false);
 		if(!r)r=shrink_hash(buf,SHRINK_CHUNK_BYTES,digest);
-		if(!r)r=blk_write_raw(log->raw,backup,buf,SHRINK_CHUNK_BYTES,log->holder);
+		if(!r)r=shrink_raw_io(log,backup,buf,SHRINK_CHUNK_BYTES,true);
 		if(!r)r=blk_flush(log->raw);
-		if(!r)r=blk_read_raw(log->raw,backup,buf,SHRINK_CHUNK_BYTES);
+		if(!r)r=shrink_raw_io(log,backup,buf,SHRINK_CHUNK_BYTES,false);
 		if(!r)r=shrink_hash(buf,SHRINK_CHUNK_BYTES,readback);
 		if(!r&&memcmp(digest,readback,sizeof(digest)))r=EUCLEAN;
 		if(!r)r=append(log,SHRINK_REC_BACKUP,block,SHRINK_CHUNK_BLOCKS,digest,false);

@@ -15,7 +15,7 @@ static void set_unknown(shrink_proof*p,uint32_t block,bool value){
 }
 
 static int read_raw(shrink_log*log,uint32_t block,void*buf,size_t bytes){
-	return blk_read_raw(log->raw,shrink_sector(block),buf,bytes);
+	return shrink_raw_io(log,block,buf,bytes,false);
 }
 
 static int match_backup(shrink_log*log,shrink_proof*p,uint32_t block,const uint8_t*expected){
