@@ -83,15 +83,56 @@ The marker is cleared only after the target has validated the context and
 completed its split.  Flush and discard requests never carry the marker.
 This protocol is required before wiring F2FS or ICE to dm.
 
-The software target is constructed with `dm_target_default_key()` using a
-caller-owned `blk_crypto_key`; the key must remain valid until the mapping is
-removed.  A successful constructor takes the caller's source-disk reference.
-After a successful `dm_create()` the mapping owns it; on failure the caller
-releases the constructed target with `dm_target_destroy()`.  Only raw keys
-are implemented; wrapped keys return `ENOTSUP` until a hardware lifecycle is
-implemented.  The observed Android device's actual table and key type remain
-unverified.  Each BIO vector must cover a whole mapped logical block; fragmented
-vectors are rejected before any data is transferred.
+The target is constructed with `dm_target_default_key()`.  A successful
+constructor takes the caller's source-disk reference; after a successful
+`dm_create()` the mapping owns it, and on failure the caller releases the
+constructed target with `dm_target_destroy()`.  A raw-key target borrows the
+caller's `blk_crypto_key`, which must remain valid until the mapping is
+removed.  A wrapped-key target copies the 100-byte descriptor into a
+kernel-owned object during construction, so the caller may zero its copy as
+soon as construction returns.  The observed Android device's actual table and
+key type remain unverified.  Each BIO vector must cover a whole mapped logical
+block; fragmented vectors are rejected before any data is transferred.
+
+### Wrapped-key keyslots and poison terminal state
+
+Every wrapped-key request acquires a reference on the backing profile's
+keyslot for the duration of the request and releases it when the request
+completes.  The mapping itself holds the key descriptor, not a permanent
+keyslot reference, so a skipped or raw-view BIO never waits for a reserved
+slot owned by a mapping.
+
+Normal removal and `dm_default_key_detach()` quiesce the device first.  They
+wait until every request reference has left, call the provider `keyslot_evict`
+exactly once, and only then unregister the disk and release the key copy.  A
+successful Detach transfers the kernel-owned wrapped-key copy to the binding;
+`dm_default_key_binding_close()` erases and frees it.  A raw-key binding still
+refers to the caller's key and the caller keeps ownership.
+
+A provider program or evict failure is a terminal state, not a retryable
+condition:
+
+* The profile is poisoned with the original provider errno.  Every later
+  provider entry point for that profile, including a fresh reservation,
+  acquire, evict, reprogram, wrapped import/generate/prepare, software-secret
+  derivation, and profile destruction, returns that same errno without calling
+  the provider again.
+* The mapping stays registered, keeps its backing reference and remains
+  visible through `dm_default_key_states()` and the ipcbus `Inspect` view, so
+  the failure is diagnosable.  `dm_remove()` and Detach must not unregister the
+  disk, drop the identity, or free the mapping before eviction succeeds.
+* Every later `dm_remove()` or Detach on that mapping returns the same poison
+  errno.  A failed Detach leaves the caller's binding untouched: a binding
+  that was zero before the call stays all-zero, and no key pointer or handle is
+  published.
+* The isolated key copies in the mapping and in the failed slot are retained
+  and are not erased.  The hardware state is unknown, so neither copy may be
+  reused, reprogrammed, or freed.  Both remain until the device reboots.
+
+The upper layer must treat this errno as `shrink.write_policy`/`shrink.key_verify`
+class failure, stop the S4/S10 flow, and require a reboot before opening or
+programming metadata again.  A poisoned profile never becomes usable through
+Rebind or a second Detach.
 
 `dm_default_key_resize()` changes the tail of a single-target default-key
 mapping in 512-byte sectors.  The caller must quiesce I/O and coordinate the
@@ -103,15 +144,16 @@ does not produce an I/O error; consumers must validate the resulting data.
 
 For partition replacement, unmount and quiesce the filesystem, then call
 `dm_default_key_detach()` to unregister the mapping and release the backing
-reference.  It returns a binding containing the caller-owned key pointer and
-the original target, backing start, whole-disk identity, IV and DUN parameters;
-the key remains owned by the caller and is not erased.  After changing GPT and
-rescanning, `dm_default_key_rebind()` checks those values against the new
-partition and the caller's expected parameters before creating a new mapping.
-It accepts a new length within the new partition and consumes the new backing
-reference only on success.  Failed attempts leave the binding and reference
-with the caller.  A detached disk pointer must not be used after a new mapping
-is created, since mapped-device slots may be reused.
+reference.  On success it returns a binding containing the original target,
+backing start, whole-disk identity, IV and DUN parameters, plus the
+kernel-owned wrapped key (or the caller's raw key pointer).  On failure it
+leaves the binding untouched.  After changing GPT and rescanning,
+`dm_default_key_rebind()` checks those values against the new partition and the
+caller's expected parameters before creating a new mapping.  It accepts a new
+length within the new partition and consumes the new backing reference only on
+success.  Failed attempts leave the binding and reference with the caller.  A
+detached disk pointer must not be used after a new mapping is created, since
+mapped-device slots may be reused.
 
 The root-only ipcbus object `/kernel/storage/default-key` exposes `State`
 and `Inspect` as arrays of mappings, including backing disk name and start,

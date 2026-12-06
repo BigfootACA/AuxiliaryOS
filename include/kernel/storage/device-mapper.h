@@ -31,6 +31,7 @@ typedef struct dm_default_key_binding{
 	uint64_t backing_diskseq,backing_media_generation;
 	blk_partition_info backing_partition;
 	dm_default_key_params params;
+	/* Published only by a successful Detach; a failed one leaves it untouched. */
 	const blk_crypto_key*key;
 	blk_crypto_key*owned_key;
 	blk_crypto_profile*crypto_profile;
@@ -44,7 +45,11 @@ struct dm_target_type{
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
 	int(*io)(dm_target*target,bio*bio,sector_t sector,void*data,size_t bytes,size_t bio_offset);
 	int(*flush)(dm_target*target);
-	/* Complete every operation that may fail before the disk is unregistered. */
+	/*
+	 * Complete every operation that may fail before the disk is unregistered.
+	 * A poisoned wrapped profile keeps the mapping registered and queryable;
+	 * dm_remove()/Detach then return the poison errno until reboot.
+	 */
 	int(*prepare_release)(dm_target*target);
 	/* Drop what the target holds; zero only after every resource is released. */
 	int(*release)(dm_target*target);

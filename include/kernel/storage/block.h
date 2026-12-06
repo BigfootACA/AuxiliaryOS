@@ -425,7 +425,12 @@ extern bool blk_crypto_keyslot_matches(const blk_crypto_keyslot*slot,const blk_c
 extern int blk_crypto_evict_key(
 	blk_crypto_profile*profile,const blk_crypto_key*key
 );
-/* Wait for outstanding users, then evict once and return the actual result. */
+/*
+ * Wait for outstanding users, then evict once and return the actual result.
+ * A provider failure poisons the profile with that errno: every later
+ * provider entry returns the same error without calling the provider again,
+ * and the isolated key copy is retained until reboot.
+ */
 extern int blk_crypto_evict_key_sync(
 	blk_crypto_profile*profile,const blk_crypto_key*key
 );
