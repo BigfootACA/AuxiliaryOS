@@ -138,6 +138,14 @@ void userdata_key_source_forget(userdata_key_source*source){
 	source->loaded=0;
 }
 
+void userdata_key_source_forget_role(userdata_key_source*source,userdata_key_role role){
+	if(!source||!role_valid(role))return;
+	if(!(source->loaded&(1U<<role)))return;
+	if(source->ops&&source->ops->release)source->ops->release(source->data,role);
+	crypto_memzero(&source->material[role],sizeof(source->material[role]));
+	source->loaded&=(uint8_t)~(1U<<role);
+}
+
 void userdata_key_source_destroy(userdata_key_source*source){
 	if(!source)return;
 	userdata_key_source_forget(source);

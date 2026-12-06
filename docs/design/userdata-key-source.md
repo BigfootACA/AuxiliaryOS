@@ -104,6 +104,36 @@ attempted at most once while the session is healthy.
   one-conversion enforcement, upgrade/rollback/usage/unknown-TA/RPMB-write
   refusal, malformed output, programming failure, and eviction retention.
 
+## Provision interface
+
+P4 binds one key source to a caller-verified P3 default-key identity.  The
+identity records the stable dm label, backing disk name, backing start, target
+start, and the backing GPT unique GUID.  A different source or a different
+identity cannot claim the same label.
+
+`userdata_keys_provision_super(struct optical_super *super)` is the kernel
+entry point used by P2c while it already holds the temporary F2FS mount and
+exclusive claim.  It does not open a second mount.  It acquires the raw
+system-DE and user-CE materials from the bound source and calls
+`f2fs_fscrypt_key_add()` for each role with a derived 16-byte identifier.
+The raw bytes are wiped immediately after the keyring call.  A CE failure
+rolls back a newly added DE key.  Provisioning is keyed by the superblock,
+not by the binding: every newly mounted superblock calls the F2FS helper
+again.  Repeated calls on one loaded superblock rely on the helper returning
+`EEXIST` for keys already in that superblock's keyring.
+
+The ipcbus wrapper is `/kernel/userdata/Provision`, mode 0600 with an
+additional uid-0 check.  Its request is a map containing
+`mountpoint: "<absolute mounted F2FS path>"`.  It resolves that mount, checks
+the F2FS driver and bound volume, and calls the same kernel entry point.  A
+successful reply is `{"provisioned": 2}`.  Key bytes never enter the request
+or reply, and userspace cannot select a role, identifier, or key container.
+
+If the F2FS key-add helper is not linked in the current integration, the
+kernel entry point returns `ENOTSUP` before acquiring a key.  This keeps the
+P4 branch buildable before P2b is stacked; the final integration uses P2b's
+`f2fs_fscrypt_key_add()` and `f2fs_fscrypt_key_remove()`.
+
 ## Hardware boundary
 
 No real KeyMint, RPMB, ICE, or userdata operation is part of the QEMU test.

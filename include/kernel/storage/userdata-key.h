@@ -47,6 +47,16 @@ typedef struct userdata_key_source{
 	bool poisoned;
 }userdata_key_source;
 
+struct optical_super;
+
+typedef struct userdata_keys_volume_id{
+	char label[FILE_NAME_MAX];
+	char backing[FILE_NAME_MAX];
+	sector_t backing_start,start;
+	uint8_t unique_guid[16];
+	bool gpt;
+}userdata_keys_volume_id;
+
 typedef struct userdata_key_ice{
 	blk_crypto_profile*profile;
 	blk_crypto_key key;
@@ -71,8 +81,18 @@ extern int userdata_key_ice_attach(userdata_key_source*source,userdata_key_role 
 	blk_crypto_profile*profile,userdata_key_ice*ice);
 /* Drop the slot first, then evict. An eviction failure retains the key. */
 extern int userdata_key_ice_detach(userdata_key_source*source,userdata_key_ice*ice);
+/* Drop one role and wipe its material; the boot conversion stays consumed. */
+extern void userdata_key_source_forget_role(userdata_key_source*source,
+	userdata_key_role role);
 /* Release provider state and wipe loaded material; the boot conversion stays used. */
 extern void userdata_key_source_forget(userdata_key_source*source);
 extern void userdata_key_source_destroy(userdata_key_source*source);
+
+/* Bind one source to the verified P3 default-key backing identity. */
+extern int userdata_keys_bind_volume(struct optical_super*super,
+	const userdata_keys_volume_id*identity,userdata_key_source*source);
+extern void userdata_keys_unbind_volume(struct optical_super*super);
+/* Add raw DE and CE master keys to this already-mounted F2FS superblock. */
+extern int userdata_keys_provision_super(struct optical_super*super);
 
 #endif
