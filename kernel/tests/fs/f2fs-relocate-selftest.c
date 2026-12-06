@@ -75,8 +75,10 @@ static int fixture_symlink(file*root,bool create,uint32_t*ino){
 	if(create){
 		f2fs_ns_inode made;
 		r=f2fs_ns_store_bind(&store,root->fs->userdata,&ops);
+		if(r)log_error("symlink bind errno=%d",r);
 		if(!r)r=f2fs_ns_symlink(&ops,((optical_node*)dir->userdata)->location,
 			(const uint8_t*)"alias",5,(const uint8_t*)link_target,sizeof(link_target)-1,&made);
+		if(r)log_error("symlink create errno=%d",r);
 		if(r)goto out;
 		*ino=made.ino;
 	}
