@@ -13,6 +13,10 @@ def validate(path):
     except OSError as error:
         print(f"ADB_KEYS: cannot read {path}: {error}", file=sys.stderr)
         return 1
+    return validate_data(data, path)
+
+
+def validate_data(data, path):
     if len(data) > 32768:
         print(f"ADB_KEYS: {path}: file exceeds the 32768-byte auth limit",
               file=sys.stderr)
