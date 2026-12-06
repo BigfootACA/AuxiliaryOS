@@ -157,7 +157,7 @@ static int run_resize(struct resize_run *run){
 			error=resize_partition_read(run->manager,run->fd,run->index,target_sectors,&part);
 			if(!error&&(!partition_matches(intent,&part)||
 				memcmp(part.target_crc,intent->new_gpt_crc,sizeof(part.target_crc))))error=EUCLEAN;
-			if(!error)error=resize_partition_commit(run->manager);
+			if(!error)error=partmgr_manager_commit(run->manager);
 			break;
 		case USERDATA_RECORD_GPT_GROWN:
 			intent->record.stage=USERDATA_GPT_GROWN;

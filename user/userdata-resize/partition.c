@@ -39,9 +39,15 @@ static int read_range(int fd,void *data,size_t len,uint64_t offset){
 static bool canonical_name(const uint8_t *entry){
 	bool ended=false;
 	for(unsigned off=56;off<GPT_ENTRY_BYTES;off+=2){
-		bool zero=!get_le(entry+off,2);
-		if(ended&&!zero)return false;
-		ended|=zero;
+		uint16_t unit=(uint16_t)get_le(entry+off,2);
+		if(!unit){ended=true;continue;}
+		if(ended||(unit>=0xdc00U&&unit<=0xdfffU))return false;
+		if(unit>=0xd800U&&unit<=0xdbffU){
+			if(off+2>=GPT_ENTRY_BYTES)return false;
+			off+=2;
+			unit=(uint16_t)get_le(entry+off,2);
+			if(unit<0xdc00U||unit>0xdfffU)return false;
+		}
 	}
 	return true;
 }
@@ -131,8 +137,4 @@ int resize_partition_read(struct partmgr_manager *mgr,int fd,size_t index,
 out:
 	if(!target_sectors)gpt_free(table);
 	return error;
-}
-
-int resize_partition_commit(struct partmgr_manager *mgr){
-	return partmgr_manager_commit(mgr);
 }

@@ -18,6 +18,5 @@ struct resize_partition {
  */
 int resize_partition_read(struct partmgr_manager *mgr,int fd,size_t index,
 	uint64_t target_sectors,struct resize_partition *partition);
-int resize_partition_commit(struct partmgr_manager *mgr);
 
 #endif

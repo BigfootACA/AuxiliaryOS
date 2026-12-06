@@ -40,7 +40,7 @@ int main(int argc,char **argv){
 	for(unsigned step=0;step<2;step++){
 		struct resize_partition plan,readback;
 		assert(!resize_partition_read(&manager,fd,0,sizes[step],&plan));
-		assert(!resize_partition_commit(&manager));
+		assert(!partmgr_manager_commit(&manager));
 		assert(!resize_partition_read(&manager,fd,0,0,&readback));
 		assert(readback.sectors==sizes[step]&&readback.start_sector==plan.start_sector);
 		assert(!memcmp(plan.target_crc,readback.crc,sizeof(plan.target_crc)));
