@@ -54,6 +54,7 @@ extern "C"{
 
 #define BIO_CRYPT_SKIP_DEFAULT_KEY BIT(0)
 #define BIO_CRYPT_DEFAULT_KEY_CONSUMED BIT(1)
+#define BIO_CRYPT_RAW_VIEW BIT(2)
 
 typedef uint64_t sector_t;
 typedef struct blk_readonly_policy{
@@ -444,6 +445,8 @@ extern int blk_write_owner_unprotected(
 	gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder,
 	bool unprotected
 );
+extern int blk_read_raw(gendisk*disk,sector_t sector,void*data,size_t bytes);
+extern int blk_write_raw(gendisk*disk,sector_t sector,const void*data,size_t bytes);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);

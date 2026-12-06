@@ -372,7 +372,8 @@ int f2fs_probe_superblock_magic(gendisk *disk)
 	return r;
 }
 
-int f2fs_shrink(gendisk*disk,uint32_t sections,uint64_t*blocks){
+int f2fs_shrink(gendisk*disk,uint32_t sections,uint32_t reserve_root,
+	uint64_t*blocks){
 	filesystem*fs=NULL;
 	file*root=NULL;
 	optical_format recovery=f2fs_format;
@@ -386,7 +387,7 @@ int f2fs_shrink(gendisk*disk,uint32_t sections,uint64_t*blocks){
 	if((error=optical_mount_mode(fs,root,&recovery,true)))goto out;
 	optical_super*super=fs->userdata;
 	f2fs_volume*volume=f2fs_volume_of(super);
-	if(sections)error=f2fs_resize_commit(super,sections);
+	if(sections)error=f2fs_resize_commit(super,sections,reserve_root);
 	if(!error)*blocks=volume->block_count;
 	optical_close(root);
 	optical_umount(fs);

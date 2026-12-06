@@ -86,7 +86,8 @@ static int evacuate_tail(optical_super*super,const f2fs_resize_layout*plan){
 	return 0;
 }
 
-int f2fs_resize_commit(optical_super*super,uint32_t sections){
+int f2fs_resize_commit(optical_super*super,uint32_t sections,
+	uint32_t reserve_root){
 	f2fs_resize_layout planned;
 	f2fs_tx*tx;
 	f2fs_volume*volume;
@@ -95,9 +96,10 @@ int f2fs_resize_commit(optical_super*super,uint32_t sections){
 	volume=f2fs_volume_of(super);
 	if(!volume)return EINVAL;
 	error=f2fs_resize_layout_plan(volume,super->bytes/F2FS_BLOCK_SIZE,
-		sections,&planned);
+		sections,reserve_root,&planned);
 	if(error)return error;
 	if(sections==volume->section_count)return 0;
+	if((error=f2fs_resize_preflight(super,sections,reserve_root)))return error;
 	if((error=evacuate_tail(super,&planned)))return error;
 	error=f2fs_tx_begin(super,planned.main_end,&tx);
 	if(error)return error;

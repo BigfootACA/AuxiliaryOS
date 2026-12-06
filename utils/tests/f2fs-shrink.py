@@ -22,6 +22,15 @@ FILES = ("plain", "large", "vault/payload", "fold/Example")
 FS_IOC_FIEMAP = 0xC020660B
 FS_IOC_ADD_ENCRYPTION_KEY = 0xC0506617
 FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
+DM_RAW = 0xD317
+
+
+def raw_default_key_fixture(image, raw, metadata):
+    raw.write_bytes(image.read_bytes())
+    metadata.write_bytes(image.read_bytes())
+    # The guest's raw view keeps FBE ciphertext; the metadata view is the
+    # default-key view and is checked at its destination DUN by the guest.
+    return raw, metadata
 
 
 def run(*args, **kwargs):
@@ -199,6 +208,8 @@ def inspect(image, mount, log, expected, blocks, physical, ciphertext):
         raise RuntimeError("encrypted block bytes changed")
     if blocks == TARGET and (destination == physical or destination >= TARGET * BLOCK):
         raise RuntimeError("encrypted block stayed in the removed tail")
+    if read_at(image, destination, BLOCK) != ciphertext:
+        raise RuntimeError("raw FBE ciphertext changed through default-key relocation")
 
 
 def verify(build, work, only, skip_cuts):
@@ -207,6 +218,7 @@ def verify(build, work, only, skip_cuts):
     original, sections, expected, physical, ciphertext = seed_image(work, mount)
     image = work / "fixture.img"
     run("cp", "--reflink=auto", "--sparse=always", original, image)
+    raw_default_key_fixture(original, work / "raw.img", work / "metadata.img")
     blocks, steps = boot(build, work, image, sections, "shrink")
     if blocks != TARGET or not steps:
         raise RuntimeError("no geometry was published")

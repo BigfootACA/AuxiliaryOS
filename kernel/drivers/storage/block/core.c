@@ -288,7 +288,11 @@ static int bio_validate(bio*b){
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&
 		b->op!=BIO_RESET&&b->op!=BIO_DISCARD&&b->op!=BIO_SECURE_ERASE))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
-	if(unlikely(b->crypt_flags&~(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED)))RET(EINVAL);
+	if(unlikely(b->crypt_flags&~(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED|
+		BIO_CRYPT_RAW_VIEW)))RET(EINVAL);
+	if(unlikely((b->crypt_flags&BIO_CRYPT_RAW_VIEW)&&
+		(b->crypt_ctx||b->crypt_flags&(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED))))
+		RET(EINVAL);
 	if(unlikely((b->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY)&&
 		(!bio_crypt_fscrypt_inode(b)||(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED))))RET(EINVAL);
 	if(unlikely(!!(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED)!=!!b->crypt_default_key_owner))RET(EINVAL);
@@ -613,6 +617,21 @@ int blk_discard(gendisk*d,sector_t sector,size_t bytes,bool secure){
 	r=submit_bio(&b);
 	blk_raw_write_end(d,&token);
 	return r;
+}
+
+static int blk_rw_raw(gendisk*d,sector_t sector,void*data,size_t bytes,bio_op op){
+	bio_vec vec={.data=data,.len=bytes};
+	bio b={.disk=d,.sector=sector,.op=op,.vecs=&vec,.vec_count=1,.bytes=bytes,
+		.crypt_flags=BIO_CRYPT_RAW_VIEW};
+	return submit_bio(&b);
+}
+
+int blk_read_raw(gendisk*d,sector_t sector,void*data,size_t bytes){
+	return blk_rw_raw(d,sector,data,bytes,BIO_READ);
+}
+
+int blk_write_raw(gendisk*d,sector_t sector,const void*data,size_t bytes){
+	return blk_rw_raw(d,sector,(void*)data,bytes,BIO_WRITE);
 }
 
 int blk_flush(gendisk*d){

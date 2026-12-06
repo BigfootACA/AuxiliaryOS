@@ -200,8 +200,11 @@ int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 		(r=f2fs_tx_allocate(tx,owner,&address)))return tx->error=r;
 	page=f2fs_tx_page(tx,F2FS_TX_DATA,address,true);
 	if(!page)return tx->error=ENOMEM;
-	if((r=f2fs_tx_read_block(tx,block,page->raw)))return tx->error=r;
+	if((r=blk_read_raw(tx->super->disk,
+		(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),page->raw,
+		F2FS_BLOCK_SIZE)))return tx->error=r;
 	page->address=address;
+	page->raw_view=true;
 	f2fs_put32(slot.addr,address);
 	memzero(slot.inode+348,12);
 	return 0;

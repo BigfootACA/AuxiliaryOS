@@ -17,7 +17,7 @@ typedef struct f2fs_write_page {
 	uint32_t address;   /* destination, zero until a dirty node is placed */
 	uint32_t ino;
 	bool removed,new_node;
-	bool encrypted;
+	bool encrypted,raw_view;
 	bio_crypt_ctx crypto;
 	blk_crypto_key file_key;
 	uint8_t raw[F2FS_BLOCK_SIZE];

@@ -38,6 +38,12 @@ encryption belongs to the block-device view and therefore re-encrypts each
 read and write at its DUN. Casefold directory data and encrypted names are
 ordinary node or data blocks and follow the same path.
 
+FBE data relocation uses an explicit raw block view. The block contract marks
+these reads and writes `BIO_CRYPT_RAW_VIEW`; a default-key target forwards
+them to its lower device without applying the metadata key. Metadata and
+non-FBE blocks remain on the ordinary default-key view and therefore follow
+the destination DUN.
+
 ## Checkpoint and superblock recovery
 
 The operation has two durable phases.
@@ -70,12 +76,18 @@ checkpoint's version makes it obsolete.
 geometry publication. A zero section count only recovers the last checkpoint.
 The returned block count is valid on success and may be used to shorten the
 mapping. Partition edits and their journal belong to the caller.
+The caller also supplies the root-reserved block count used by the target
+mount policy. Before moving data, the planner checks the final checkpoint and
+redo record, rejects active orphans, and proves that free segments cover all
+tail evacuation and forced log rotations.
 
 ## QEMU crash matrix
 
 The host fixture is made with `mkfs.f2fs` and contains a plain file, a file
 large enough to place blocks in the tail, an fscrypt directory with a test
-key, and a casefold directory. The host records hashes before the operation.
+key, and a casefold directory. Its guest disk adds a default-key layer model
+that distinguishes raw FBE ciphertext from metadata view writes. The host
+records hashes before the operation.
 After a normal shrink, host `fsck.f2fs --dry-run` must report a clean image and
 all hashes must match. The guest pauses after each write or flush, one cut
 per copy of the fixture. The host kills QEMU at the pause marker. On reboot,

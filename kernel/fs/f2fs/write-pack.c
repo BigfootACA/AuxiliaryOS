@@ -5,7 +5,12 @@
 static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 	for(f2fs_write_page*p=tx->pages;p;p=p->next){
 		if(p->kind!=kind||p->removed)continue;
-		int r=f2fs_tx_crypt_io(tx,BIO_WRITE,p->address,p->raw,p->encrypted?&p->crypto:NULL);
+		int r=p->raw_view?
+			blk_write_raw(tx->super->disk,
+				(uint64_t)p->address*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+				p->raw,F2FS_BLOCK_SIZE):
+			f2fs_tx_crypt_io(tx,BIO_WRITE,p->address,p->raw,
+				p->encrypted?&p->crypto:NULL);
 		if(r)return r;
 	}
 	return 0;
