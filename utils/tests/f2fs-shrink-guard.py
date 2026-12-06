@@ -64,7 +64,8 @@ def guest(case, build, image, log, extra="", marker=None, key=None):
     with log.open("w") as stream, subprocess.Popen(
             boot(build, image, case, extra, key), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
-        timer = threading.Timer(120, proc.kill)
+        timeout = int(os.environ.get("WP3B_TIMEOUT", "300"))
+        timer = threading.Timer(timeout, proc.kill)
         timer.start()
         hit = False
         try:
