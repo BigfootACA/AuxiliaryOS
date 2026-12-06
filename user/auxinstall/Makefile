@@ -46,6 +46,15 @@ $(O)/user/auxinstall-events-selftest.elf: $(target-user-auxinstall-event-selftes
 auxinstall-events-selftest: $(O)/user/auxinstall-events-selftest.elf
 .PHONY: auxinstall-events-selftest
 
+target-user-auxinstall-journal-selftest := \
+	$(O)/user/auxinstall/tests/journal.c.o \
+	$(O)/user/auxinstall/journal.c.o
+$(O)/user/auxinstall-journal-selftest.elf: \
+	$(target-user-auxinstall-journal-selftest) $(O)/user/libauxinstall.a \
+	$(O)/libs/monocypher/builtin.a
+auxinstall-journal-selftest: $(O)/user/auxinstall-journal-selftest.elf
+.PHONY: auxinstall-journal-selftest
+
 target-user-auxinstall-trust-selftest := \
 	$(O)/user/auxinstall/tests/trust.c.o \
 	$(O)/user/auxinstall/trust.c.o
@@ -63,6 +72,22 @@ $(O)/user/auxinstall-mount-selftest.elf: \
 	$(target-user-auxinstall-mount-selftest) $(O)/user/libc.so
 auxinstall-mount-selftest: $(O)/user/auxinstall-mount-selftest.elf
 .PHONY: auxinstall-mount-selftest
+
+target-user-auxinstall-sessions-selftest := \
+	$(O)/user/auxinstall/tests/sessions.c.o \
+	$(O)/user/auxinstall/sessions.c.o
+$(O)/user/auxinstall-sessions-selftest.elf: \
+	$(target-user-auxinstall-sessions-selftest) $(O)/user/libc.so
+auxinstall-sessions-selftest: $(O)/user/auxinstall-sessions-selftest.elf
+.PHONY: auxinstall-sessions-selftest
+
+target-user-auxinstall-relay-selftest := \
+	$(O)/user/auxinstall/tests/relay.c.o \
+	$(O)/user/auxinstall/relay.c.o
+$(O)/user/auxinstall-relay-selftest.elf: \
+	$(target-user-auxinstall-relay-selftest) $(O)/user/libc.so
+auxinstall-relay-selftest: $(O)/user/auxinstall-relay-selftest.elf
+.PHONY: auxinstall-relay-selftest
 
 target-user-auxinstall-wasm-selftest := \
 	$(O)/user/auxinstall/tests/wasm.c.o \

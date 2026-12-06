@@ -777,6 +777,7 @@ say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 AUXINSTALL_INITRAMFS="$LOGDIR/auxinstall-initramfs.cpio"
+AUXINSTALL_SERVICE_INITRAMFS="$LOGDIR/auxinstall-service-initramfs.cpio"
 NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 DXE_INITRAMFS="$LOGDIR/dxe-initramfs.cpio"
@@ -997,6 +998,7 @@ run_case(){
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
 		fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
+		auxinstall|auxinstall-*)memory=512;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
@@ -1029,6 +1031,7 @@ run_case(){
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
 	[ "$initrd" = auxinstall ]&&extra="-initrd $AUXINSTALL_INITRAMFS"
+	[ "$initrd" = auxinstall-service ]&&extra="-initrd $AUXINSTALL_SERVICE_INITRAMFS"
 	case "$name" in
 	ktools-sensor-native|sensor-credential-drop)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
@@ -1800,9 +1803,14 @@ BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
 [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 BUILD_TARGETS="all test-initramfs-concat.cpio"
+AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
 if group_selected auxinstall;then
 	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-selftest.stripped.elf"
 fi
+for selftest in $AUXINSTALL_SELFTESTS;do
+	group_matches_case "auxinstall-$selftest"||continue
+	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
+done
 if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 $BUILD_TARGETS \
 		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
@@ -2898,10 +2906,41 @@ if group_runs_case auxinstall;then
 			cpio --create --quiet --format=newc
 	) >>"$AUXINSTALL_INITRAMFS"
 fi
+auxinstall_service_stage=0
+for selftest in $AUXINSTALL_SELFTESTS;do
+	group_runs_case "auxinstall-$selftest"&&auxinstall_service_stage=1
+done
+if [ "$auxinstall_service_stage" = 1 ];then
+	auxinstall_service_root="$LOGDIR/auxinstall-service-root"
+	mkdir -p "$auxinstall_service_root/usr/bin"
+	for selftest in $AUXINSTALL_SELFTESTS;do
+		cp "$BUILD_DIR/user/auxinstall-$selftest-selftest.stripped.elf" \
+			"$auxinstall_service_root/usr/bin/auxinstall-$selftest-selftest"
+	done
+	cp "$BUILD_DIR/test-initramfs.cpio" "$AUXINSTALL_SERVICE_INITRAMFS"
+	(
+		cd "$auxinstall_service_root"&&find . -mindepth 1|sort|
+			cpio --create --quiet --format=newc
+	) >>"$AUXINSTALL_SERVICE_INITRAMFS"
+fi
 run_case "auxinstall" 1 auxinstall "loglevel=6 rdinit=/bin/auxinstall-selftest poweroff_after_test"
 expect_in "auxinstall" "$LOGDIR/auxinstall.log" \
 	'auxinstall: [1-9][0-9]* checks, 0 failures' \
 	"installer verifies signed records and authenticated file encodings"
+for selftest in $AUXINSTALL_SELFTESTS;do
+	run_case "auxinstall-$selftest" 1 auxinstall-service \
+		"loglevel=6 rdinit=/bin/auxinstall-$selftest-selftest poweroff_after_test"
+	case "$selftest" in
+		journal)description="the version floor recovers from a stale temporary file";;
+		trust)description="manifest trust keys must be root-owned and not writable";;
+		mount)description="the FUSE mount broker serves only root peers";;
+		sessions)description="an idle flood from the shell user leaves sessions for root";;
+		relay)description="the mount relay ends when its client hangs up or its helper exits";;
+		wasm)description="installer modules stay inside the memory and host-call limits";;
+	esac
+	expect_in "auxinstall-$selftest" "$LOGDIR/auxinstall-$selftest.log" \
+		"auxinstall $selftest: [1-9][0-9]* checks, 0 failures" "$description"
+done
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
