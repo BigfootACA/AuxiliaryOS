@@ -20,6 +20,7 @@ struct display_present{
 struct display_present_queue{
 	spinlock lock;
 	display_endpoint*endpoint;
+	device*dev;
 	display_frame_listener listener;
 	display_frame_state clock;
 	workqueue*wq;
@@ -88,27 +89,33 @@ static int present_next_sequence(uint64_t sequence,uint64_t*next){
 	return 0;
 }
 
-static int present_validate(display_present_queue*q,uint64_t generation,const gfx_bo*bo,const area*damage){
+static int present_validate_device(device*dev,uint64_t generation,const gfx_bo*bo){
+	const display_driver*driver=(const display_driver*)dev->driver;
+	display_mode mode;
+	display_frame_state clock;
+	int r=display_frame_get(dev,&clock);
+	if(!r&&generation!=clock.generation)r=ESTALE;
+	if(!r)r=display_mode_current(dev,NULL,&mode);
+	if(!r&&(mode.width!=bo->width||mode.height!=bo->height))r=EINVAL;
+	if(!r){
+		if(!driver->ops||!driver->ops->present||!driver->ops->present_check)r=ENOTSUP;
+		else r=driver->ops->present_check(dev,bo);
+	}
+	return r;
+}
+
+static int present_validate(display_present_queue*q,uint64_t generation,const gfx_bo*bo,const area*damage,bool kernel_scene){
 	if(bo->format<FORMAT_RGB565||bo->format>FORMAT_BGRA1010102)return ENOTSUP;
 	if(!bo->height)return EINVAL;
 	if(bo->stride>SIZE_MAX/bo->height)return EOVERFLOW;
 	struct gfx2d_rect full={.w=bo->width,.h=bo->height};
 	if(!gfx_bo_rect_valid(bo,&full)||damage->d.x<=damage->s.x||damage->d.y<=damage->s.y||
 		damage->d.x>bo->width||damage->d.y>bo->height)return EINVAL;
+	if(kernel_scene)return present_validate_device(q->dev,generation,bo);
 	display_access access;
 	int r=display_endpoint_access_begin(q->endpoint,&access);
 	if(r)return r;
-	const display_driver*driver=(const display_driver*)access.device->driver;
-	display_mode mode;
-	display_frame_state clock;
-	r=display_frame_get(access.device,&clock);
-	if(!r&&generation!=clock.generation)r=ESTALE;
-	if(!r)r=display_mode_current(access.device,NULL,&mode);
-	if(!r&&(mode.width!=bo->width||mode.height!=bo->height))r=EINVAL;
-	if(!r){
-		if(!driver->ops||!driver->ops->present||!driver->ops->present_check)r=ENOTSUP;
-		else r=driver->ops->present_check(access.device,bo);
-	}
+	r=present_validate_device(access.device,generation,bo);
 	display_endpoint_access_end(&access);
 	return r;
 }
@@ -281,32 +288,55 @@ static void present_frame(display_frame_listener*listener,display_frame_event ev
 	spinlock_unlock_irqrestore(&q->lock,flags);
 }
 
+static display_present_queue*present_queue_create(display_device*display){
+	display_present_queue*q=zalloc(sizeof(*q));
+	if(!q){errno=ENOMEM;return NULL;}
+	q->endpoint=display_endpoint_ref(display->endpoint),q->dev=display->dev,q->refs=1,q->next_id=1;
+	spinlock_init(&q->lock);
+	INIT_WORK(&q->work,present_work);
+	q->listener.notify=present_frame,q->listener.private=q;
+	q->wq=alloc_ordered_workqueue("display-present",0);
+	int r=q->wq?display_frame_listen(display->dev,&q->listener):ENOMEM;
+	if(r){
+		if(q->wq)destroy_workqueue(q->wq);
+		display_present_queue_put(q);
+		errno=r;
+		return NULL;
+	}
+	(void)display_frame_get(display->dev,&q->clock);
+	return q;
+}
+
+static void present_queue_discard(display_present_queue*q){
+	display_frame_unlisten(&q->listener);
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	q->closing=true;
+	queue_work(q->wq,&q->work);
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	flush_work(&q->work);
+	destroy_workqueue(q->wq);
+	display_present_queue_put(q);
+}
+
+display_present_queue*display_present_queue_get_display(display_device*display){
+	if(!display||!display->endpoint){errno=ENODEV;return NULL;}
+	display_present_queue*q=__atomic_load_n(&display->present_queue,__ATOMIC_ACQUIRE);
+	if(!q){
+		display_present_queue*created=present_queue_create(display);
+		if(!created)return NULL;
+		if(__atomic_compare_exchange_n(&display->present_queue,&q,created,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+			q=created;
+		else present_queue_discard(created);
+	}
+	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
+	return q;
+}
+
 display_present_queue*display_present_queue_get(display_endpoint*endpoint){
 	display_access access;
 	int r=display_endpoint_access_begin(endpoint,&access);
 	if(r){errno=r;return NULL;}
-	display_device*display=display_from_device(access.device);
-	display_present_queue*q=display->present_queue;
-	if(!q){
-		q=zalloc(sizeof(*q));
-		if(!q)goto out;
-		q->endpoint=display_endpoint_ref(endpoint),q->refs=1,q->next_id=1;
-		spinlock_init(&q->lock);
-		INIT_WORK(&q->work,present_work);
-		q->listener.notify=present_frame,q->listener.private=q;
-		q->wq=alloc_ordered_workqueue("display-present",0);
-		r=q->wq?display_frame_listen(access.device,&q->listener):ENOMEM;
-		if(r){
-			if(q->wq)destroy_workqueue(q->wq);
-			display_present_queue_put(q);
-			q=NULL,errno=r;
-			goto out;
-		}
-		(void)display_frame_get(access.device,&q->clock);
-		display->present_queue=q;
-	}
-	__atomic_add_fetch(&q->refs,1,__ATOMIC_RELAXED);
-out:
+	display_present_queue*q=display_present_queue_get_display(display_from_device(access.device));
 	display_endpoint_access_end(&access);
 	return q;
 }
@@ -315,7 +345,7 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	const area*damage,display_fence*acquire,uint64_t target_sequence,uint64_t cookie,
 	display_present**out,bool kernel_scene){
 	if(!q||!bo||!damage||!out)return EINVAL;
-	int r=present_validate(q,generation,bo,damage);
+	int r=present_validate(q,generation,bo,damage,kernel_scene);
 	if(r)return r;
 	r=gfx_bo_present_claim_fence(bo,acquire);
 	if(r)return r;

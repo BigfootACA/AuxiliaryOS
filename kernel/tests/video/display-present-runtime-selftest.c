@@ -8,7 +8,10 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/display-present.h>
+#include<kernel/interaction/display/display-surface.h>
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
 
 typedef struct native_present_fixture{
@@ -104,6 +107,171 @@ static const gfx2d_ops present_writer_ops={
 	.map=present_writer_map,
 	.unmap=present_writer_unmap,
 };
+
+typedef struct fenced_lock_fixture{
+	display_device display;
+	device dev;
+	display_mode mode;
+	uint32_t pixels[4];
+	uint32_t surface_pixels[4];
+	completion checked,done;
+	display_surface*surface;
+	int result;
+}fenced_lock_fixture;
+
+static int fenced_lock_compose(
+	device*dev,const display_layer_view*views,size_t count,const area*dirty
+){
+	(void)dev;
+	(void)views;
+	(void)count;
+	(void)dirty;
+	return ENOTSUP;
+}
+
+static int fenced_lock_present_check(device*dev,const gfx_bo*bo){
+	fenced_lock_fixture*fixture=dev?dev->data:NULL;
+	if(!fixture||!bo)return EINVAL;
+	complete(&fixture->checked);
+	return bo->width==fixture->mode.width&&bo->height==fixture->mode.height&&
+		bo->stride==fixture->mode.stride?0:EINVAL;
+}
+
+static int fenced_lock_present(device*dev,gfx_bo*bo,const area*damage,
+	display_frame_state*state,bool*retained){
+	(void)bo;
+	(void)damage;
+	if(!state||!retained)return EINVAL;
+	*retained=true;
+	display_frame_tick(dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	display_frame_done(dev,display_frame_now_ns(),0);
+	return display_frame_get(dev,state);
+}
+
+static int fenced_lock_present_stop(device*dev){
+	return dev&&dev->data?0:EINVAL;
+}
+
+static const display_ops fenced_lock_ops={
+	.compose=fenced_lock_compose,
+	.present_check=fenced_lock_present_check,
+	.present=fenced_lock_present,
+	.present_stop=fenced_lock_present_stop,
+};
+
+static display_driver fenced_lock_driver={
+	.driver={
+		.id="display-fenced-lock-fixture",
+		.name="Fenced lock fixture",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&fenced_lock_ops,
+};
+
+static int fenced_lock_worker(void*data){
+	fenced_lock_fixture*fixture=data;
+	area full={{0,0},{2,2}};
+	fixture->result=display_surface_refresh(fixture->surface,&full);
+	complete(&fixture->done);
+	return 0;
+}
+
+static fdt fenced_tree;
+
+static int fenced_lock_teardown(fenced_lock_fixture*fixture){
+	int r=0,error;
+	if(fixture->surface){
+		for(unsigned i=0;(error=display_surface_destroy(fixture->surface))==EBUSY&&i<5000;i++)
+			task_msleep(1);
+		if(error)r=error;
+		else fixture->surface=NULL;
+	}
+	if(fixture->display.registered){
+		for(unsigned i=0;(error=display_device_unregister(&fixture->display))==EBUSY&&i<5000;i++)
+			task_msleep(1);
+		if(error&&!r)r=error;
+	}
+	return r;
+}
+
+static int fenced_present_lock_run(fenced_lock_fixture*f){
+	present_writer_state engine_state={0};
+	gfx2d_engine engine={
+		.name="fenced-lock-engine",
+		.ops=&present_writer_ops,
+		.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,
+		.private_data=&engine_state,
+		.validated=true,
+	};
+	task*worker=NULL;
+	bool interrupted=false;
+	int r=0;
+	f->mode=(display_mode){
+		.id=0,.width=2,.height=2,.stride=8,.buffer_length=16,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000,
+	};
+	f->dev=(device){
+		.id="display-fenced-lock-output",
+		.driver=&fenced_lock_driver.driver,
+		.data=f,
+		.of={.fdt=&fenced_tree},
+	};
+	completion_init(&f->checked,"fenced-lock-checked");
+	completion_init(&f->done,"fenced-lock-done");
+	memset(f->surface_pixels,0x44,sizeof(f->surface_pixels));
+	if((r=display_device_init(&f->display,&f->dev,f->pixels,
+			sizeof(f->pixels),&f->mode,1,0)))return r;
+	if((r=display_surface_create(f->display.endpoint,f->surface_pixels,
+			sizeof(f->surface_pixels),2,2,8,FORMAT_BGRA8888,&f->surface)))goto out;
+	if((r=display_surface_activate(f->surface)))goto out;
+	if((r=gfx2d_engine_register(&engine)))goto out;
+	worker=task_create_kernel_ex("fenced-lock-refresh",fenced_lock_worker,
+			f,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||(r=task_start(worker))){
+		r=worker? r:ENOMEM;
+		goto out;
+	}
+	if(wait_for_completion_timeout(&f->checked,1000)){
+		signal_send(worker,SIGUSR1,SI_KERNEL,0);
+		interrupted=true;
+		r=ETIMEDOUT;
+	}else if(wait_for_completion_timeout(&f->done,1000)){
+		signal_send(worker,SIGUSR1,SI_KERNEL,0);
+		interrupted=true;
+		r=ETIMEDOUT;
+	}
+	{
+		int code=0;
+		if(task_join(worker,&code))r=EIO;
+		else if(!r&&code)r=code;
+	}
+	worker=NULL;
+	if(r||f->result||interrupted){
+		log_error("FAIL: fenced refresh returned %d after present validation (%d)",
+			f->result,r);
+		r=f->result?:r;
+	}
+out:
+	if(engine.registered)gfx2d_engine_unregister(&engine);
+	{
+		int teardown=fenced_lock_teardown(f);
+		if(teardown){
+			log_error("FAIL: fenced lock fixture teardown returned %d",teardown);
+			r=r?:teardown;
+		}
+	}
+	if(!r)log_debug("PASS: fenced refresh completed while endpoint access was held");
+	return r;
+}
+
+static int fenced_present_lock_selftest(void){
+	fenced_lock_fixture*fixture=calloc(1,sizeof(*fixture));
+	if(!fixture)return ENOMEM;
+	int r=fenced_present_lock_run(fixture);
+	if(!fixture->display.registered&&!fixture->surface)free(fixture);
+	return r;
+}
 
 static int present_writer_reservation_selftest(void){
 	static native_present_fixture fixture;
@@ -236,7 +404,9 @@ static int display_present_runtime_selftest(void){
 	display_record*records;
 	size_t written=0,total=0,checked=0;
 	memzero(&fixture,sizeof(fixture));
-	int r=present_writer_reservation_selftest();
+	int r=fenced_present_lock_selftest();
+	if(r)return r;
+	r=present_writer_reservation_selftest();
 	if(r)return r;
 	r=native_present_fixture_register(&fixture);
 	if(r)return r;

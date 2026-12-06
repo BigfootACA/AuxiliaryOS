@@ -1246,7 +1246,7 @@ static int display_fenced_flush(display_device*display,
 		}
 	}else if(!r)r=gfx2d_queue_fence(display->fenced_gfx_queue,sequence,&acquire);
 	if(r)goto out;
-	queue=display_present_queue_get(display->endpoint);
+	queue=display_present_queue_get_display(display);
 	if(!queue){r=errno?:ENODEV;goto out;}
 	r=display_frame_get(display->dev,&clock);
 	if(!r)r=display_present_submit_scene(queue,clock.generation,bo,&full,acquire,0,

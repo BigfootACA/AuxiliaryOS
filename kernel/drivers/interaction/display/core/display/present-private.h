@@ -4,6 +4,7 @@
 
 #include<kernel/interaction/display/display-present.h>
 
+extern display_present_queue*display_present_queue_get_display(display_device*display);
 extern void display_present_destroy(display_device*display);
 extern int display_present_stop(display_device*display);
 
