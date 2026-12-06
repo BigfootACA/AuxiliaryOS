@@ -4,7 +4,7 @@
 static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 	for(f2fs_write_page*p=tx->pages;p;p=p->next){
 		if(p->kind!=kind||p->removed)continue;
-		int r=f2fs_tx_submit_block(tx,p->address,p->raw);
+		int r=f2fs_tx_crypt_io(tx,BIO_WRITE,p->address,p->raw,p->encrypted?&p->crypto:NULL);
 		if(r)return r;
 	}
 	return 0;

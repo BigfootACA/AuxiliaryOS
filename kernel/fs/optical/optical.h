@@ -57,6 +57,7 @@ struct optical_super{
 	uint32_t block_size;
 	char label[FILE_NAME_MAX];
 	const optical_format*format;
+	bool exclusive;
 	void*private;
 	optical_node*root;
 };
@@ -130,8 +131,10 @@ extern int optical_utf8_to_utf16(const char*text,uint16_t*output,size_t capacity
 extern bool optical_option(const char*options,const char*name);
 extern int64_t optical_time(unsigned year,unsigned month,unsigned day,unsigned hour,unsigned minute,unsigned second,int timezone);
 extern int optical_mount(filesystem*fs,file*root,const optical_format*format);
+extern int optical_mount_mode(filesystem*fs,file*root,const optical_format*format,bool exclusive);
 extern int optical_umount(filesystem*fs);
 extern int optical_open(file*parent,file**output,const char*name,file_flag flags);
+extern int optical_lookup(file*parent,optical_node*directory,file**output,const char*name);
 extern int optical_close(file*node);
 extern int optical_readdir(file*directory,size_t index,char*name,size_t capacity,file_dirent_info*info);
 extern int optical_file_read(

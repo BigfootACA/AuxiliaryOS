@@ -114,6 +114,9 @@ typedef struct f2fs_volume{
 	uint32_t segment_count_sit;
 	uint32_t segment_count_nat;
 	uint32_t segment_count_main;
+	uint32_t segs_per_sec;
+	uint32_t section_count;
+	uint32_t root_reserved;
 	uint32_t segment0_blkaddr;
 	uint32_t cp_blkaddr;
 	uint32_t sit_blkaddr;
@@ -202,5 +205,15 @@ extern int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t len
 extern int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_directory_load(optical_node*node,f2fs_inode*inode);
+extern int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags);
+extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);
+extern int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos);
+extern int f2fs_file_size(file*fo,size_t*size);
+extern int f2fs_file_metadata(file*fo,file_metadata*metadata);
+extern int f2fs_file_times(file*fo,file_times*times);
+extern int f2fs_file_perm(file*fo,file_perm*perm);
+extern int f2fs_file_readdir(file*fo,size_t index,char*name,size_t size,file_dirent_info*info);
+extern int f2fs_file_statfs(filesystem*fs,struct statfs*st);
+extern int f2fs_sync_volume(filesystem*fs);
 
 #endif

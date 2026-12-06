@@ -72,7 +72,7 @@ int f2fs_tx_get_sit(f2fs_tx*tx,uint32_t segno,f2fs_sit_entry*entry){
 
 int f2fs_tx_set_sit(f2fs_tx*tx,uint32_t segno,const f2fs_sit_entry*entry){
 	uint8_t*p;
-	if(segno>=tx->v->segment_count_main)return EIO;
+	if(segno>=MAX(tx->v->segment_count_main,tx->geometry.main_segments))return EIO;
 	int r=table_entry(tx,false,segno,true,NULL,&p);
 	if(r)return r;
 	f2fs_put16(p,entry->vblocks);memcpy(p+2,entry->valid,sizeof(entry->valid));

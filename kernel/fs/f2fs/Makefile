@@ -9,5 +9,8 @@ target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-segment.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-node.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-data.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-pack.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-owner.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-geometry.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-vfs.c.o
 $(O)/kernel/fs/f2fs/builtin.a: $(target-kernel-fs-f2fs)
 target-kernel-fs += $(O)/kernel/fs/f2fs/builtin.a

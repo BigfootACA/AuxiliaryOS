@@ -57,7 +57,7 @@ int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
 	if(block_limit<=v->main_blkaddr||block_limit>end){r=EINVAL;goto unlock;}
 	f2fs_tx*tx=zalloc(sizeof(*tx));
 	if(!tx){r=ENOMEM;goto unlock;}
-	tx->v=v;tx->super=super;tx->limit=block_limit;tx->main_segments=v->segment_count_main;
+	tx->v=v;tx->super=super;tx->limit=block_limit;
 	if(!(tx->cp=malloc(v->cp_size))){r=ENOMEM;goto fail;}
 	memcpy(tx->cp,v->cp,v->cp_size);
 	if(v->orphan_count){
@@ -95,7 +95,7 @@ int f2fs_tx_commit(f2fs_tx*tx){
 	if(!tx)return EINVAL;
 	int r=tx->error;
 	if(!r)r=f2fs_tx_place_nodes(tx);
-	if(!r)r=f2fs_tx_pack(tx);
+	if(!r)r=tx->geometry.block_count?f2fs_tx_resize_pack(tx):f2fs_tx_pack(tx);
 	f2fs_tx_abort(tx);
 	return r;
 }
@@ -112,22 +112,6 @@ int f2fs_tx_orphan(f2fs_tx*tx,uint32_t ino,bool add){
 	if(!next)return ENOMEM;
 	tx->orphans=next;tx->orphans[tx->orphan_count++]=ino;
 	return 0;
-}
-
-int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
-	(void)tx;(void)block;(void)owner;
-	return ENOSYS;
-}
-
-int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
-	const f2fs_block_owner*expected,const bio_crypt_ctx*crypto){
-	(void)tx;(void)block;(void)expected;(void)crypto;
-	return ENOSYS;
-}
-
-int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry){
-	(void)tx;(void)geometry;
-	return ENOSYS;
 }
 
 int f2fs_writer_sync(optical_super*super){

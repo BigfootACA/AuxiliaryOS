@@ -73,8 +73,44 @@ static int data_path(f2fs_tx*tx,uint32_t ino,uint32_t logical,bool create,data_s
 }
 
 static int crypto_check(const data_slot*slot,const bio_crypt_ctx*crypto){
-	if(!slot->directory&&(slot->inode[2]&4U))return crypto?EOPNOTSUPP:ENOKEY;
+	if(!slot->directory&&(slot->inode[2]&4U)){
+		if(!crypto||!crypto->bc_key)return ENOKEY;
+#ifdef BIO_CRYPT_SKIP_DEFAULT_KEY
+		return 0;
+#else
+		return EOPNOTSUPP;
+#endif
+	}
 	return crypto?EINVAL:0;
+}
+
+int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
+	void*page,const bio_crypt_ctx*crypto){
+	if(!crypto)return op==BIO_READ?f2fs_tx_read_block(tx,block,page):
+		f2fs_tx_submit_block(tx,block,page);
+#ifdef BIO_CRYPT_SKIP_DEFAULT_KEY
+	int r=optical_check_media(tx->super);
+	if(r)return r;
+	if(block<tx->v->main_blkaddr||block>=tx->v->block_count)return EIO;
+	bio_vec vec={.data=page,.len=F2FS_BLOCK_SIZE};
+	bio_crypt_ctx ctx=*crypto;
+	bio b={.disk=tx->super->disk,.sector=(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+		.vecs=&vec,.vec_count=1,.bytes=F2FS_BLOCK_SIZE,.op=op,.holder=tx->super,
+		.crypt_ctx=&ctx,.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
+	return submit_bio(&b);
+#else
+	return EOPNOTSUPP;
+#endif
+}
+
+int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	uint32_t nid,uint16_t index,uint32_t physical){
+	data_slot slot;
+	int r=data_path(tx,ino,logical,false,&slot);
+	if(r)return r;
+	if(slot.nid!=nid||slot.slot!=index||!slot.addr||
+		optical_le32(slot.addr)!=physical)return EUCLEAN;
+	return 0;
 }
 
 int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
@@ -88,7 +124,7 @@ int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,false);
 	if(p&&!p->removed){memcpy(page,p->raw,F2FS_BLOCK_SIZE);return 0;}
 	if((r=f2fs_valid_block(tx->super,addr)))return r;
-	return f2fs_tx_read_block(tx,addr,page);
+	return f2fs_tx_crypt_io(tx,BIO_READ,addr,page,crypto);
 }
 
 static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
@@ -101,6 +137,12 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	f2fs_write_page*p=old?f2fs_tx_page(tx,F2FS_TX_DATA,old,false):NULL;
 	if(p&&!p->removed&&page){memcpy(p->raw,page,F2FS_BLOCK_SIZE);return 0;}
 	if(old){
+		if(!p){
+			f2fs_block_owner owner;
+			if((r=f2fs_tx_owner(tx,old,&owner)))return r;
+			if(owner.log>=F2FS_HOT_NODE||owner.ino!=ino||owner.nid!=slot.nid||
+				owner.slot!=slot.slot||owner.logical!=logical)return EUCLEAN;
+		}
 		if((r=f2fs_tx_invalidate(tx,old)))return r;
 		if(p)p->removed=true;
 	}
@@ -113,6 +155,8 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 		p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,true);
 		if(!p)return ENOMEM;
 		p->address=addr;p->removed=false;
+		p->encrypted=crypto!=NULL;
+		if(crypto)p->crypto=*crypto;
 		memcpy(p->raw,page,F2FS_BLOCK_SIZE);
 	}
 	f2fs_put32(slot.addr,addr);

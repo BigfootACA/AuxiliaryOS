@@ -97,7 +97,10 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	f2fs_log*log=&tx->logs[type];
 	uint32_t max=(tx->limit-tx->v->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
 	uint64_t count=optical_le64(tx->cp+16);
-	if(count>=optical_le64(tx->cp+8))return ENOSPC;
+	uint64_t usable=optical_le64(tx->cp+8);
+	if(tx->v->root_reserved&&task_current()&&task_current()->euid)
+		usable-=MIN(usable,tx->v->root_reserved);
+	if(count>=usable)return ENOSPC;
 	int r;
 	if(log->segno>=max||log->next==F2FS_BLOCKS_PER_SEG)
 		if((r=rotate(tx,type)))return r;

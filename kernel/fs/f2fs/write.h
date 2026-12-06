@@ -74,7 +74,8 @@ extern int f2fs_tx_orphan(f2fs_tx*tx,uint32_t ino,bool add);
 /* Full data pages. Holes read as zeros. write/punch update the node chain,
  * inode block count and extent hint. Caller sets i_size and timestamps.
  * NULL crypto is for plaintext or directory metadata. A non-NULL context
- * describes this file logical data unit; unsupported crypto fails closed. */
+ * describes this file logical data unit; its key must stay live until
+ * commit/abort. Unsupported crypto fails closed. */
 extern int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,void*page);
 extern int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,

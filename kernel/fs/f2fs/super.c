@@ -2,6 +2,7 @@
 
 #define TAG "f2fs"
 #include"f2fs.h"
+#include "write.h"
 #include<kernel/core/log.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
@@ -37,6 +38,8 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	volume->segment_count_sit=optical_le32(raw+56);
 	volume->segment_count_nat=optical_le32(raw+60);
 	volume->segment_count_main=optical_le32(raw+68);
+	volume->segs_per_sec=optical_le32(raw+24);
+	volume->section_count=optical_le32(raw+44);
 	volume->segment0_blkaddr=segment0;
 	volume->cp_blkaddr=cp;
 	volume->sit_blkaddr=sit;
@@ -68,6 +71,30 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	return 0;
 }
 
+static int writer_options(const char*options,uint32_t*reserve){
+	if(!options||!*options)return 0;
+	char*copy=strdup(options),*save=NULL;
+	if(!copy)return ENOMEM;
+	int r=0;
+	for(const char*p=strtok_r(copy,",",&save);p;p=strtok_r(NULL,",",&save)){
+		if(!strcmp(p,"rw")||!strcmp(p,"clean_checkpoint")||!strcmp(p,"checkpoint=fs")||
+			!strcmp(p,"checkpoint_merge")||!strcmp(p,"inline_data")||
+			!strcmp(p,"inline_xattr")||!strcmp(p,"inline_dentry")||!strcmp(p,"acl"))continue;
+		if(strncmp(p,"reserve_root=",13)){r=EOPNOTSUPP;break;}
+		const char*d=p+13;
+		uint32_t value=0;
+		if(!*d){r=EINVAL;break;}
+		for(;*d;d++){
+			if(*d<'0'||*d>'9'||value>(UINT32_MAX-(unsigned)(*d-'0'))/10){r=EINVAL;break;}
+			value=value*10+(*d-'0');
+		}
+		if(r)break;
+		*reserve=value;
+	}
+	free(copy);
+	return r;
+}
+
 static int f2fs_probe(optical_super*super){
 	uint8_t*raw=NULL,*second=NULL;
 	f2fs_volume*volume;
@@ -76,7 +103,7 @@ static int f2fs_probe(optical_super*super){
 	int r;
 	if(!(raw=malloc(F2FS_SUPER_SIZE)))return ENOMEM;
 	r=f2fs_read_super(super,F2FS_SUPER_OFFSET,raw);
-	if(optical_option(super->mount_options,"clean_checkpoint")){
+	if(super->exclusive||optical_option(super->mount_options,"clean_checkpoint")){
 		if(r)goto out;
 		if(!(second=malloc(F2FS_SUPER_SIZE))){r=ENOMEM;goto out;}
 		r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,second);
@@ -91,11 +118,39 @@ static int f2fs_probe(optical_super*super){
 	}
 	super->private=volume;
 	if((r=f2fs_parse_super(super,raw,volume)))goto fail;
+	mutex_init(&volume->write_lock,"f2fs-writer");
+	if(super->exclusive){
+		if((r=writer_options(super->mount_options,&volume->root_reserved)))goto fail;
+		uint32_t allowed=F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_INODE_CHKSUM|
+			F2FS_FEATURE_FLEXIBLE_INLINE_XATTR|F2FS_FEATURE_INODE_CRTIME|
+			F2FS_FEATURE_SB_CHKSUM|0x0200U; /* lost+found */
+		if((volume->feature&~allowed)||blk_disk_read_only(super->disk)){
+			r=EROFS;goto fail;
+		}
+		if(volume->block_count>=F2FS_COMPRESS_ADDR||
+			volume->main_blkaddr-volume->ssa_blkaddr<volume->segment_count_main||
+			!optical_le32(raw+24)||optical_le32(raw+28)!=1||
+			(uint64_t)optical_le32(raw+44)*optical_le32(raw+24)!=volume->segment_count_main||
+			(super->disk->write_caching&&!super->disk->ops->flush)){r=EROFS;goto fail;}
+	}
 	for(units=0;units<512U&&optical_le16(raw+124U+units*2U);units++);
 	units=MIN(units,(uint32_t)F2FS_NAME_MAX-1U);
 	if(!optical_utf16_to_utf8((const uint16_t*)(raw+124),units,super->label,sizeof(super->label),&used))super->label[used]=0;
 	if(!super->label[0])strlcpy(super->label,"f2fs",sizeof(super->label));
 	if((r=f2fs_load_checkpoint(super)))goto fail;
+	if(super->exclusive){
+		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
+			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
+		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
+			volume->cp_pack_start!=volume->cp_payload+1||
+			volume->user_block_count+(uint64_t)optical_le32(volume->cp+28)*F2FS_BLOCKS_PER_SEG!=
+			(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG){r=EUCLEAN;goto fail;}
+		volume->write_claim=true;
+		volume->root_reserved=MIN(volume->root_reserved,volume->user_block_count>>3);
+		f2fs_tx*tx;
+		if((r=f2fs_tx_begin(super,0,&tx)))goto fail;
+		f2fs_tx_abort(tx);
+	}
 	if((r=f2fs_load_root(super)))goto fail;
 	super->block_size=F2FS_BLOCK_SIZE;
 	super->blocks=volume->block_count>volume->segment0_blkaddr?volume->block_count-volume->segment0_blkaddr:0;
@@ -120,6 +175,7 @@ fail:
 static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	if(!volume)return;
+	free(volume->orphans);
 	f2fs_free(volume->cp,volume->cp_size);
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
@@ -147,11 +203,25 @@ static int f2fs_identify(void*source,bool*match){
 
 static int f2fs_mount(filesystem*fs,file*root){
 	if(!fs)return EINVAL;
-	if(optical_option(fs->mount_options,"rw"))return EROFS;
+	if(fs->userdata)return optical_mount(fs,root,&f2fs_format);
+	bool rw=optical_option(fs->mount_options,"rw");
+	if(rw&&(fs->mount_flags&MS_RDONLY))return EROFS;
+	if(!(fs->mount_flags&MS_RDONLY)&&!optical_option(fs->mount_options,"ro")){
+		int r=optical_mount_mode(fs,root,&f2fs_format,true);
+		if(!r||rw||(r!=EROFS&&r!=EUCLEAN&&r!=ENOTSUP))return r;
+	}
 	return optical_mount(fs,root,&f2fs_format);
 }
 
-static fs_driver f2fs_driver=OPTICAL_DRIVER_OPTIONS("f2fs",F2FS_MAGIC,f2fs_mount,f2fs_identify,true);
+static fs_driver f2fs_driver={
+	.name="f2fs",.sign=F2FS_MAGIC,.requires_device=true,.accepts_options=true,
+	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
+	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
+	.fs_read=f2fs_file_read,.fs_write=f2fs_file_write,.fs_get_size=f2fs_file_size,
+	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,
+	.fs_readlink=optical_readlink,.fs_get_perm=f2fs_file_perm,.fs_statfs=f2fs_file_statfs,
+	.fs_get_label=optical_label,
+};
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
 
 int f2fs_readonly_probe(gendisk*disk){

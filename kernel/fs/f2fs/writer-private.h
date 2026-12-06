@@ -17,6 +17,8 @@ typedef struct f2fs_write_page {
 	uint32_t address;   /* destination, zero until a dirty node is placed */
 	uint32_t ino;
 	bool removed,new_node;
+	bool encrypted;
+	bio_crypt_ctx crypto;
 	uint8_t raw[F2FS_BLOCK_SIZE];
 } f2fs_write_page;
 
@@ -35,7 +37,7 @@ struct f2fs_tx {
 	f2fs_log logs[F2FS_LOG_COUNT];
 	uint32_t*orphans;
 	size_t orphan_count;
-	uint32_t main_segments;
+	f2fs_resize_geometry geometry;
 	int error;
 };
 
@@ -51,6 +53,8 @@ header_func void f2fs_put64(uint8_t*p,uint64_t x){
 extern f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create);
 extern int f2fs_tx_read_block(f2fs_tx*tx,uint32_t block,void*data);
 extern int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data);
+extern int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
+	void*page,const bio_crypt_ctx*crypto);
 extern int f2fs_tx_load_logs(f2fs_tx*tx);
 extern int f2fs_tx_import_journals(f2fs_tx*tx);
 extern int f2fs_tx_get_nat(f2fs_tx*tx,uint32_t nid,f2fs_nat_entry*entry);
@@ -60,5 +64,8 @@ extern int f2fs_tx_set_sit(f2fs_tx*tx,uint32_t segno,const f2fs_sit_entry*entry)
 extern int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address);
 extern int f2fs_tx_invalidate(f2fs_tx*tx,uint32_t address);
 extern int f2fs_tx_pack(f2fs_tx*tx);
+extern int f2fs_tx_resize_pack(f2fs_tx*tx);
 extern int f2fs_tx_place_nodes(f2fs_tx*tx);
+extern int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	uint32_t nid,uint16_t index,uint32_t physical);
 #endif

@@ -39,6 +39,10 @@ static bool optical_ancestor_cycle(file*parent,optical_node*node){
 }
 
 int optical_mount(filesystem*fs,file*root,const optical_format*format){
+	return optical_mount_mode(fs,root,format,false);
+}
+
+int optical_mount_mode(filesystem*fs,file*root,const optical_format*format,bool exclusive){
 	if(!fs||!root||!format)return EINVAL;
 	optical_super*super=fs->userdata;
 	if(super){
@@ -56,7 +60,8 @@ int optical_mount(filesystem*fs,file*root,const optical_format*format){
 	super->generation=blk_disk_media_generation(disk);
 	super->mount_options=fs->mount_options;
 	super->format=format;
-	int error=blk_claim_shared(disk);
+	super->exclusive=exclusive;
+	int error=exclusive?blk_claim_range(disk,super,0,disk->capacity):blk_claim_shared(disk);
 	if(error){
 		free(super);
 		return error;
@@ -67,12 +72,14 @@ int optical_mount(filesystem*fs,file*root,const optical_format*format){
 	if(error){
 		optical_node_put(super->root);
 		if(format->destroy)format->destroy(super);
-		blk_release_shared(disk);
+		if(exclusive)blk_release_range(disk,super,0,disk->capacity);
+		else blk_release_shared(disk);
 		free(super);
 		return error;
 	}
 	fs->dev=disk->dev;
-	fs->mount_flags|=MS_RDONLY|MS_NOSUID|MS_NODEV;
+	fs->mount_flags|=MS_NOSUID|MS_NODEV;
+	if(!exclusive)fs->mount_flags|=MS_RDONLY;
 	fs->userdata=super;
 	attach(root,super->root);
 	return 0;
@@ -85,7 +92,8 @@ int optical_umount(filesystem*fs){
 	fs->userdata=NULL;
 	optical_node_put(super->root);
 	if(super->format->destroy)super->format->destroy(super);
-	blk_release_shared(super->disk);
+	if(super->exclusive)blk_release_range(super->disk,super,0,super->bytes/BLOCK_SECTOR_SIZE);
+	else blk_release_shared(super->disk);
 	explicit_bzero(super,sizeof(*super));
 	free(super);
 	return 0;
@@ -102,7 +110,10 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 	if(!parent||!output||!name||!parent->userdata)return EINVAL;
 	*output=NULL;
 	if(flags&FILE_WRITE)return EROFS;
-	optical_node*directory=parent->userdata;
+	return optical_lookup(parent,parent->userdata,output,name);
+}
+
+int optical_lookup(file*parent,optical_node*directory,file**output,const char*name){
 	if(directory->type!=FILE_FOLDER)return ENOTDIR;
 	optical_super*super=directory->super;
 	uint64_t cursor=0;
