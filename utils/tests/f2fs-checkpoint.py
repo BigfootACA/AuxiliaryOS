@@ -45,8 +45,9 @@ def verify(build, work):
                   "-drive", f"if=none,id=dummy,file={dummy},format=raw",
                   "-device", "virtio-blk-pci,drive=dummy", "-append", cmdline],
                  work / "guest.log", timeout=300)
-    totals = re.search(r"f2fs-write: (\d+) passed, 0 failed", output)
-    if not totals or int(totals[1]) < 10:
+    totals = re.search(r"ktest: (\d+) passed, 0 failed", output)
+    if ("ktest: finished f2fs-write in " not in output or
+            not totals or int(totals[1]) < 10):
         raise RuntimeError(f"guest checks incomplete, see {work / 'guest.log'}")
     report = run(["fsck.f2fs", "-f", "--dry-run", image], work / "guest-fsck.log")
     if "[Fail" in report or "[ASSERT" in report or "other corrupted bugs" not in report:
