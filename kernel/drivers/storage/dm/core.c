@@ -10,10 +10,10 @@
 #include<kernel/crypt/crypto.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/core/log.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/storage/device-mapper.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<stdio.h>
 #include"dm-internal.h"
@@ -28,6 +28,27 @@ typedef struct dm_device{
 
 static mutex dm_lock=mutex_initiator("dm");
 static dm_device dm_devices[DM_DEVICES_MAX];
+#ifdef CONFIG_FULL_SELFTEST
+static void(*dm_teardown_wait_hook)(void);
+
+void dm_test_set_teardown_wait_hook(void(*hook)(void)){
+	dm_teardown_wait_hook=hook;
+}
+#endif
+
+bool dm_disk_is_default_key(gendisk*disk){
+	bool found=false;
+	if(!disk)return false;
+	mutex_lock_uninterruptible(&dm_lock);
+	for(size_t index=0;index<DM_DEVICES_MAX;index++)
+		if(dm_devices[index].used&&&dm_devices[index].disk==disk&&
+			dm_devices[index].count==1&&dm_devices[index].targets[0].type==&dm_default_key_target){
+			found=true;
+			break;
+		}
+	mutex_unlock(&dm_lock);
+	return found;
+}
 
 static int dm_claim_start(const dm_target*target,sector_t*start){
 	gendisk*root;
@@ -140,10 +161,55 @@ static const block_device_operations dm_ops={
 	.reset=dm_reset,
 };
 
-static void dm_release_targets(dm_target*targets,size_t count){
-	for(size_t index=0;index<count;index++)
-		if(targets[index].type&&targets[index].type->release)
-			targets[index].type->release(&targets[index]);
+static int dm_release_targets(dm_target*targets,size_t count){
+	int first=0,r;
+	for(size_t index=0;index<count;index++){
+		if(!targets[index].type||!targets[index].type->release)continue;
+		r=targets[index].type->release(&targets[index]);
+		if(r&&!first)first=r;
+	}
+	return first;
+}
+
+static int dm_prepare_targets(dm_target*targets,size_t count){
+	int first=0,r;
+	for(size_t index=0;index<count;index++){
+		if(!targets[index].type||!targets[index].type->prepare_release)continue;
+		r=targets[index].type->prepare_release(&targets[index]);
+		if(r&&!first)first=r;
+	}
+	return first;
+}
+
+static void dm_wait_disk_idle(gendisk*disk){
+#ifdef CONFIG_FULL_SELFTEST
+	if(dm_teardown_wait_hook)dm_teardown_wait_hook();
+#endif
+	for(;;){
+		unsigned in_flight;
+		spinlock_lock(&disk->lifetime_lock);
+		in_flight=disk->in_flight;
+		spinlock_unlock(&disk->lifetime_lock);
+		if(!in_flight)return;
+		task_yield();
+	}
+}
+
+static int dm_begin_teardown(gendisk*disk){
+	int r=0;
+	spinlock_lock(&disk->lifetime_lock);
+	if(disk->remove_active||disk->openers>disk->probe_users)r=EBUSY;
+	else disk->removing=true;
+	spinlock_unlock(&disk->lifetime_lock);
+	return r;
+}
+
+static void dm_abort_teardown(gendisk*disk){
+	spinlock_lock(&disk->lifetime_lock);
+	disk->removing=false;
+	disk->probe_stopped=false;
+	completion_reinit(&disk->probe_idle);
+	spinlock_unlock(&disk->lifetime_lock);
 }
 
 static void dm_disarm_targets(dm_target*targets,size_t count){
@@ -226,14 +292,15 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	dm->disk.queue=&dm->queue;
 	dm->disk.ops=&dm_ops;
 	dm->disk.private=dm;
-	if(count==1&&targets[0].device&&targets[0].type==&dm_default_key_target){
-		if((r=dm_claim_start(&targets[0],&claim_start))!=0){
+	if(count==1&&dm->targets[0].device&&dm->targets[0].type==&dm_default_key_target){
+		if((r=dm_claim_start(&dm->targets[0],&claim_start))!=0){
+			dm_release_targets(dm->targets,dm->count);
 			free(dm->targets);
 			memset(dm,0,sizeof(*dm));
 			mutex_unlock(&dm_lock);
 			return r;
 		}
-		dm->disk.parent=targets[0].device;
+		dm->disk.parent=dm->targets[0].device;
 		dm->disk.start_sector=claim_start;
 	}
 	dm->used=true;
@@ -333,10 +400,24 @@ static int dm_default_key_detach_locked(dm_device*dm,dm_default_key_binding*bind
 		.read_only=disk->read_only,.valid=true,
 	};
 	strlcpy(saved.label,disk->part_label,sizeof(saved.label));
-	if((r=del_disk_no_notify(disk))!=0)return r;
+	if(target->default_key.wrapped_key){
+		if((r=dm_begin_teardown(disk))!=0)return r;
+		dm_wait_disk_idle(disk);
+		if((r=dm_prepare_targets(dm->targets,dm->count))!=0)return r;
+	}
+	if((r=del_disk_no_notify(disk))!=0){
+		if(target->default_key.wrapped_key)dm_abort_teardown(disk);
+		return r;
+	}
 	if(state)dm_default_key_state_get(dm,state);
-	target->owned_crypto_key=NULL;
-	dm_release_targets(dm->targets,dm->count);
+	if(target->default_key.wrapped_key){
+		saved.crypto_profile=NULL;
+		saved.crypto_keyslot=NULL;
+		dm_target_default_key_transfer(target,&saved);
+	}else{
+		target->owned_crypto_key=NULL;
+		dm_release_targets(dm->targets,dm->count);
+	}
 	free(dm->targets);
 	memset(dm,0,sizeof(*dm));
 	*binding=saved;
@@ -404,13 +485,12 @@ int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	if((r=dm_target_default_key(&target,start,length,backing,offset,params,key))!=0)goto out;
 	*device=NULL;
 	lease_key=binding->owned_key;
-	/* The lease keeps its key until the new mapping is fully published. */
-	target.owned_crypto_key=NULL;
 	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0){
 		dm_target_destroy(&target);
 		goto out;
 	}
-	if(lease_key&&(r=dm_default_key_adopt_owned_key(*out,lease_key))!=0){
+	if(params->wrapped_key)dm_default_key_key_free(&binding->owned_key);
+	else if(lease_key&&(r=dm_default_key_adopt_owned_key(*out,lease_key))!=0){
 		(void)dm_remove(*out);
 		*out=NULL;
 		goto out;
@@ -425,10 +505,19 @@ out:
 	return r;
 }
 
-void dm_target_destroy(dm_target*target){
-	if(!target)return;
-	if(target->type&&target->type->release)target->type->release(target);
+int dm_default_key_binding_close(dm_default_key_binding*binding){
+	if(!binding||!binding->valid)return EINVAL;
+	dm_default_key_binding_release(binding);
+	return 0;
+}
+
+int dm_target_destroy(dm_target*target){
+	int r=0;
+	if(!target)return EINVAL;
+	if(target->type&&target->type->release)r=target->type->release(target);
+	if(r)return r;
 	explicit_bzero(target,sizeof(*target));
+	return 0;
 }
 
 int dm_default_key_adopt_owned_key(gendisk*disk,blk_crypto_key*key){
@@ -461,10 +550,7 @@ void dm_default_key_binding_release(dm_default_key_binding*binding){
 			!blk_crypto_keyslot_take_ownership(binding->crypto_keyslot,binding->owned_key))
 			binding->owned_key=NULL;
 	}
-	if(binding->owned_key){
-		crypto_memzero(binding->owned_key,sizeof(*binding->owned_key));
-		free(binding->owned_key);
-	}
+	dm_default_key_key_free(&binding->owned_key);
 	explicit_bzero(binding,sizeof(*binding));
 }
 
@@ -477,14 +563,24 @@ int dm_remove(gendisk*disk){
 		mutex_unlock(&dm_lock);
 		RET(EINVAL);
 	}
-	if((r=del_disk(disk))!=0){
+	if((r=dm_begin_teardown(disk))!=0){
 		mutex_unlock(&dm_lock);
 		return r;
 	}
-	dm_release_targets(dm->targets,dm->count);
+	dm_wait_disk_idle(disk);
+	if((r=dm_prepare_targets(dm->targets,dm->count))!=0){
+		mutex_unlock(&dm_lock);
+		return r;
+	}
+	if((r=del_disk(disk))!=0){
+		dm_abort_teardown(disk);
+		mutex_unlock(&dm_lock);
+		return r;
+	}
+	r=dm_release_targets(dm->targets,dm->count);
 	free(dm->targets);
 	memset(dm,0,sizeof(*dm));
 	mutex_unlock(&dm_lock);
 	dm_default_key_object_changed();
-	return 0;
+	return r;
 }

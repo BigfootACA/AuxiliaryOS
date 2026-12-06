@@ -169,6 +169,36 @@ out:
 	return r?-r:0;
 }
 
+static int dm_close_method(ipcbus_kcall*call,void*data){
+	static const char*const fields[]={"handle"};
+	ipcbus_view request;
+	dm_default_key_lease*lease;
+	ipcbus_writer writer;
+	const void*value;
+	size_t size;
+	uint64_t handle;
+	int r=dm_root(call,&request);
+	(void)data;
+	if(r)return -r;
+	if(!dm_fields(request,fields,ARRAY_SIZE(fields)))return -EINVAL;
+	if(!dm_number(request,"handle",&handle))return -EINVAL;
+	mutex_lock_uninterruptible(&lease_lock);
+	if(!(lease=dm_find_lease(handle))){r=ESTALE;goto out;}
+	if((r=dm_default_key_binding_close(&lease->binding))!=0){r=ESTALE;goto out;}
+	memset(lease,0,sizeof(*lease));
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"closed");ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&value,&size);
+	if(!r)r=ipcbus_kcall_reply(call,value,size);
+	ipcbus_writer_fini(&writer);
+out:
+	mutex_unlock(&lease_lock);
+	if(!r)dm_default_key_object_changed();
+	return r?-r:0;
+}
+
 static int dm_resize_method(ipcbus_kcall*call,void*data){
 	static const char*const fields[]={"name","length"};
 	ipcbus_view request;
@@ -326,6 +356,7 @@ static const kobject_bus_method dm_methods[]={
 	{.name="Create",.call=dm_create_method,.mode=0500,.flags=IPCBUS_REG_SECRET},
 	{.name="Detach",.call=dm_detach_method,.mode=0500},
 	{.name="Rebind",.call=dm_rebind_method,.mode=0500},
+	{.name="Close",.call=dm_close_method,.mode=0500},
 	{.name="Resize",.call=dm_resize_method,.mode=0500},
 };
 static const kobject_bus_desc dm_desc={

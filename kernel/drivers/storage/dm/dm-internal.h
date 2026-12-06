@@ -7,6 +7,18 @@
 #include<kernel/storage/device-mapper.h>
 
 extern int dm_default_key_check_length(const dm_target*target,sector_t length);
+extern bool dm_disk_is_default_key(gendisk*disk);
+extern int dm_target_default_key_transfer(dm_target*target,dm_default_key_binding*binding);
+extern void dm_default_key_key_free(blk_crypto_key**key);
+#ifdef CONFIG_FULL_SELFTEST
+extern void dm_default_key_test_key_created(void);
+extern void dm_default_key_test_key_stats(unsigned*created,unsigned*freed,unsigned*zeroed);
+extern void dm_default_key_test_key_stats_reset(void);
+extern void dm_test_set_teardown_wait_hook(void(*hook)(void));
+#else
+static inline void dm_default_key_test_key_created(void){}
+static inline void dm_test_set_teardown_wait_hook(void(*hook)(void)){(void)hook;}
+#endif
 
 typedef struct dm_default_key_state{
 	char name[FILE_NAME_MAX],backing[FILE_NAME_MAX];

@@ -163,8 +163,10 @@ struct blk_crypto_profile{
 	unsigned num_slots;
 	unsigned active_users;
 	uint64_t use_sequence;
+	int poison_error;
 	bool initialized;
 	bool destroying;
+	bool poisoned;
 };
 
 struct bio_vec{
@@ -423,6 +425,13 @@ extern bool blk_crypto_keyslot_matches(const blk_crypto_keyslot*slot,const blk_c
 extern int blk_crypto_evict_key(
 	blk_crypto_profile*profile,const blk_crypto_key*key
 );
+/* Wait for outstanding users, then evict once and return the actual result. */
+extern int blk_crypto_evict_key_sync(
+	blk_crypto_profile*profile,const blk_crypto_key*key
+);
+#ifdef CONFIG_FULL_SELFTEST
+extern void blk_crypto_test_set_evict_wait_hook(void(*hook)(void));
+#endif
 extern int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile);
 extern int blk_crypto_derive_sw_secret(
 	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,

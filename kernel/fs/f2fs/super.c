@@ -441,3 +441,11 @@ out:
 	free(root);free(fs);
 	return r;
 }
+
+int f2fs_verify_default_key(gendisk*disk){
+	int r;
+	if(!disk)return EINVAL;
+	r=f2fs_readonly_probe(disk);
+	if(!r||r==ENOMEM||r==EIO||r==ENODEV||r==ENOMEDIUM)return r;
+	return EKEYREJECTED;
+}

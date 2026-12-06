@@ -44,8 +44,10 @@ struct dm_target_type{
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
 	int(*io)(dm_target*target,bio*bio,sector_t sector,void*data,size_t bytes,size_t bio_offset);
 	int(*flush)(dm_target*target);
-	/* Drop what the target holds; called once when its device goes away. */
-	void(*release)(dm_target*target);
+	/* Complete every operation that may fail before the disk is unregistered. */
+	int(*prepare_release)(dm_target*target);
+	/* Drop what the target holds; zero only after every resource is released. */
+	int(*release)(dm_target*target);
 };
 
 /*
@@ -87,9 +89,10 @@ extern void dm_target_zero(dm_target*target,sector_t start,sector_t length);
 extern int dm_target_default_key(dm_target*target,sector_t start,sector_t length,
 	gendisk*device,sector_t offset,const dm_default_key_params*params,
 	const blk_crypto_key*key);
-extern void dm_target_destroy(dm_target*target);
+extern int dm_target_destroy(dm_target*target);
 extern int dm_default_key_resize(gendisk*disk,sector_t length);
 extern int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding);
+extern int dm_default_key_binding_close(dm_default_key_binding*binding);
 extern int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	sector_t start,sector_t length,sector_t offset,const dm_default_key_params*params,
 	const blk_crypto_key*key,gendisk**out);

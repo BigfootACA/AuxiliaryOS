@@ -21,43 +21,25 @@
 struct blk_crypto_keyslot{
 	blk_crypto_profile*profile;
 	const blk_crypto_key*key;
+	blk_crypto_key failed_key;
+	blk_crypto_key*owned_key;
 	unsigned index;
 	unsigned refs;
 	uint64_t last_used;
-	blk_crypto_key*owned_key;
-	blk_crypto_key failed_key;
-	bool programmed,poisoned,failed_key_valid;
+	int evict_result;
+	bool programmed,poisoned,failed_key_valid,evict_on_idle;
 };
 
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned crypto_test_zeroized_key_count;
-#endif
+static void(*crypto_test_evict_wait_hook)(void);
 
-static void clear_keyslot(blk_crypto_keyslot*slot){
-	if(!slot)return;
-	if(slot->owned_key){
-		crypto_memzero(slot->owned_key,sizeof(*slot->owned_key));
-		free(slot->owned_key);
-#ifdef CONFIG_FULL_SELFTEST
-		crypto_test_zeroized_key_count++;
-#endif
-		slot->owned_key=NULL;
-	}
-	if(slot->failed_key_valid){
-		crypto_memzero(&slot->failed_key,sizeof(slot->failed_key));
-#ifdef CONFIG_FULL_SELFTEST
-		crypto_test_zeroized_key_count++;
-#endif
-		slot->failed_key_valid=false;
-	}
-	slot->key=NULL,slot->programmed=false,slot->poisoned=false,slot->refs=0;
+void blk_crypto_test_set_evict_wait_hook(void(*hook)(void)){
+	crypto_test_evict_wait_hook=hook;
 }
-
-static bool slot_matches_key(const blk_crypto_keyslot*slot,const blk_crypto_key*key){
-	return slot&&key&&(slot->key==key||
-		(slot->failed_key_valid&&slot->key==&slot->failed_key&&
-			!memcmp(&slot->failed_key,key,sizeof(*key))));
-}
+#else
+static void crypto_test_evict_wait_hook(void){}
+#endif
 
 static bool is_power_of_two(unsigned value){
 	return value&&!(value&(value-1));
@@ -67,6 +49,68 @@ static unsigned order_base_2(unsigned value){
 	unsigned order=0;
 	while(value>1)value>>=1,order++;
 	return order;
+}
+
+static void clear_keyslot(blk_crypto_keyslot*slot){
+	if(!slot)return;
+	if(slot->owned_key){
+		crypto_memzero(slot->owned_key,sizeof(*slot->owned_key));
+		free(slot->owned_key);
+		slot->owned_key=NULL;
+#ifdef CONFIG_FULL_SELFTEST
+		crypto_test_zeroized_key_count++;
+#endif
+	}
+	if(slot->failed_key_valid){
+		crypto_memzero(&slot->failed_key,sizeof(slot->failed_key));
+#ifdef CONFIG_FULL_SELFTEST
+		crypto_test_zeroized_key_count++;
+#endif
+	}
+	slot->failed_key_valid=false,slot->poisoned=false;
+	slot->evict_on_idle=false,slot->evict_result=0;
+	slot->key=NULL,slot->programmed=false;
+}
+
+static bool keyslot_holds_key(const blk_crypto_keyslot*slot,const blk_crypto_key*key){
+	if(!slot||!key)return false;
+	if(slot->key==key)return true;
+	return slot->failed_key_valid&&slot->key==&slot->failed_key&&
+		!memcmp(&slot->failed_key,key,sizeof(*key));
+}
+
+static void retain_failed_key(blk_crypto_keyslot*slot,const blk_crypto_key*key,bool programmed){
+	if(!slot||!key)return;
+	if(!slot->failed_key_valid){
+		slot->failed_key=*key;
+		slot->failed_key_valid=true;
+	}
+	slot->key=&slot->failed_key;
+	slot->programmed=programmed,slot->poisoned=true;
+}
+
+static int poison_profile(blk_crypto_profile*profile,int error){
+	if(!profile->poisoned){
+		profile->poisoned=true;
+		profile->poison_error=error?error:EIO;
+	}
+	complete_all(&profile->idle_slots);
+	return profile->poison_error;
+}
+
+static int fail_keyslot_program(blk_crypto_profile*profile,const blk_crypto_key*key,
+	blk_crypto_keyslot*slot,int error
+){
+	if(key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_RAW){
+		if(profile->ll_ops.keyslot_evict&&
+			!profile->ll_ops.keyslot_evict(profile,key,slot->index))
+			clear_keyslot(slot);
+		else retain_failed_key(slot,key,false);
+		complete(&profile->idle_slots);
+		return error;
+	}
+	retain_failed_key(slot,key,false);
+	return poison_profile(profile,error);
 }
 
 static bool key_valid(const blk_crypto_key*key){
@@ -285,25 +329,23 @@ int blk_crypto_get_fresh_keyslot(blk_crypto_profile*p,const blk_crypto_key*key,b
 	if(!p||!out||!key_valid(key))return EINVAL;
 	*out=NULL;
 	if((r=mutex_lock(&p->lock)))return r;
+	if(unlikely(p->poisoned)){r=p->poison_error;goto done;}
 	if(!p->initialized||p->destroying||!p->num_slots||p->active_users||!p->ll_ops.keyslot_program||
 		!blk_crypto_config_supported(p,&key->crypto_cfg)){r=ENOTSUP;goto done;}
 	for(unsigned i=0;i<p->num_slots;i++){
-		if(p->slots[i].poisoned||p->slots[i].failed_key_valid){r=EIO;goto done;}
-		if(p->slots[i].key||p->slots[i].owned_key||p->slots[i].refs||p->slots[i].programmed){r=EBUSY;goto done;}
+		if(p->slots[i].poisoned||p->slots[i].failed_key_valid){
+			r=poison_profile(p,EIO);
+			goto done;
+		}
+		if(p->slots[i].key||p->slots[i].refs||p->slots[i].programmed){r=EBUSY;goto done;}
 	}
 	r=p->ll_ops.keyslot_program(p,key,0);
-	if(r){
-		if(p->ll_ops.keyslot_evict&&
-			!p->ll_ops.keyslot_evict(p,key,0))
-			clear_keyslot(&p->slots[0]);
-		else{
-			p->slots[0].failed_key=*key;
-			p->slots[0].failed_key_valid=true;
-			p->slots[0].key=&p->slots[0].failed_key;
-			p->slots[0].poisoned=true;
-		}
-	}else p->slots[0].key=key,p->slots[0].programmed=true;
-	if(!r){p->slots[0].refs=1;p->slots[0].last_used=++p->use_sequence;*out=&p->slots[0];}
+	if(r)r=fail_keyslot_program(p,key,&p->slots[0],r);
+	else{
+		clear_keyslot(&p->slots[0]);
+		p->slots[0].key=key,p->slots[0].programmed=true;
+		p->slots[0].refs=1,p->slots[0].last_used=++p->use_sequence,*out=&p->slots[0];
+	}
 done:
 	mutex_unlock(&p->lock);
 	return r;
@@ -326,6 +368,11 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 		mutex_unlock(&profile->lock);
 		RET(ENODEV);
 	}
+	if(unlikely(profile->poisoned)){
+		r=profile->poison_error;
+		mutex_unlock(&profile->lock);
+		return r;
+	}
 	if(unlikely(profile->active_users==UINT_MAX)){
 		mutex_unlock(&profile->lock);
 		RET(EOVERFLOW);
@@ -334,6 +381,10 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 	for(;;){
 		if(unlikely(!profile->initialized||profile->destroying)){
 			r=ENODEV;
+			goto done;
+		}
+		if(unlikely(profile->poisoned)){
+			r=profile->poison_error;
 			goto done;
 		}
 		if(unlikely(!blk_crypto_config_supported(profile,&key->crypto_cfg))){
@@ -346,11 +397,13 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 		}
 		for(unsigned i=0;i<profile->num_slots;i++){
 			slot=&profile->slots[i];
-			if(slot->programmed&&slot->key==key){
-				if(slot->poisoned){
-					r=EIO;
+			if(keyslot_holds_key(slot,key)){
+				if(slot->poisoned||slot->failed_key_valid){
+					r=key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_HW_WRAPPED?
+						poison_profile(profile,EIO):EIO;
 					goto done;
 				}
+				if(!slot->programmed)continue;
 				if(unlikely(slot->refs==UINT_MAX)){
 					r=EOVERFLOW;
 					goto done;
@@ -365,7 +418,7 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 		for(unsigned i=0;i<profile->num_slots;i++){
 			slot=&profile->slots[i];
 			if(slot->refs)continue;
-				if(slot->poisoned||slot->failed_key_valid){poisoned=true;continue;}
+			if(slot->poisoned||slot->failed_key_valid){poisoned=true;continue;}
 			if(slot->key==key){
 				idle=slot;
 				break;
@@ -388,20 +441,12 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 			goto done;
 		}
 		r=profile->ll_ops.keyslot_program(profile,key,idle->index);
-			if(unlikely(r)){
-				if(profile->ll_ops.keyslot_evict&&
-					!profile->ll_ops.keyslot_evict(profile,key,idle->index))
-					clear_keyslot(idle);
-				else{
-					idle->failed_key=*key;
-					idle->failed_key_valid=true;
-					idle->key=&idle->failed_key;
-					idle->programmed=false,idle->poisoned=true;
-				}
-			complete(&profile->idle_slots);
+		if(unlikely(r)){
+			r=fail_keyslot_program(profile,key,idle,r);
 			goto done;
 		}
-		idle->key=key,idle->programmed=true,idle->poisoned=false,idle->refs=1;
+		clear_keyslot(idle);
+		idle->key=key,idle->programmed=true,idle->refs=1;
 		idle->last_used=++profile->use_sequence,*result=idle;
 		clear_stale_idle_events(profile);
 		r=0;
@@ -424,7 +469,28 @@ void blk_crypto_put_keyslot(blk_crypto_keyslot*slot){
 	}
 	slot->refs--;
 	idle=!slot->refs;
-	if(idle)slot->last_used=++profile->use_sequence;
+	if(idle){
+		slot->last_used=++profile->use_sequence;
+		if(slot->evict_on_idle){
+			int r;
+			if(profile->poisoned){
+				retain_failed_key(slot,slot->key,slot->programmed);
+				r=profile->poison_error;
+			}else if(!profile->ll_ops.keyslot_evict){
+				retain_failed_key(slot,slot->key,slot->programmed);
+				r=poison_profile(profile,ENOTSUP);
+			}else if((r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index))!=0){
+				if(slot->key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_HW_WRAPPED){
+					retain_failed_key(slot,slot->key,slot->programmed);
+					r=poison_profile(profile,r);
+				}else slot->poisoned=true;
+			}else{
+				clear_keyslot(slot);
+				r=0;
+			}
+			slot->evict_result=r;
+		}
+	}
 	if(idle)complete(&profile->idle_slots);
 	mutex_unlock(&profile->lock);
 }
@@ -443,6 +509,10 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 		r=ENODEV;
 		goto out;
 	}
+	if(unlikely(profile->poisoned)){
+		r=profile->poison_error;
+		goto out;
+	}
 	if(!profile->num_slots){
 		if(profile->ll_ops.keyslot_evict)
 			r=profile->ll_ops.keyslot_evict(profile,key,UINT_MAX);
@@ -450,17 +520,23 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 	}
 	for(unsigned i=0;i<profile->num_slots;i++){
 		blk_crypto_keyslot*slot=&profile->slots[i];
-		if(!slot_matches_key(slot,key))continue;
+		if(!keyslot_holds_key(slot,key))continue;
 		if(slot->refs){
+			slot->evict_on_idle=true;
+			slot->evict_result=EBUSY;
 			r=EBUSY;
 			break;
 		}
 		if(!profile->ll_ops.keyslot_evict){
-			r=ENOTSUP;
+			retain_failed_key(slot,key,slot->programmed);
+			r=poison_profile(profile,ENOTSUP);
 			break;
 		}
 		if((r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index))!=0){
-			slot->poisoned=true;
+			if(key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_HW_WRAPPED){
+				retain_failed_key(slot,key,slot->programmed);
+				r=poison_profile(profile,r);
+			}else slot->poisoned=true;
 			break;
 		}
 		clear_keyslot(slot);
@@ -484,12 +560,65 @@ int blk_crypto_keyslot_take_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key
 	return r;
 }
 
+int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*key){
+	int r=0;
+	if(unlikely(!profile||!key))RET(EINVAL);
+	for(;;){
+		bool wait=false,found=false;
+		if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+		if(unlikely(!profile->initialized||profile->destroying)){
+			r=ENODEV;
+			goto out;
+		}
+		if(unlikely(profile->poisoned)){
+			r=profile->poison_error;
+			goto out;
+		}
+		if(!profile->num_slots){
+			if(profile->ll_ops.keyslot_evict)
+				r=profile->ll_ops.keyslot_evict(profile,key,UINT_MAX);
+			goto out;
+		}
+		for(unsigned i=0;i<profile->num_slots;i++){
+			blk_crypto_keyslot*slot=&profile->slots[i];
+			if(!keyslot_holds_key(slot,key))continue;
+			found=true;
+			if(slot->refs){
+				slot->evict_on_idle=true;
+				wait=true;
+				break;
+			}
+			if(!profile->ll_ops.keyslot_evict){
+				retain_failed_key(slot,key,slot->programmed);
+				r=poison_profile(profile,ENOTSUP);
+				goto out;
+			}
+			if((r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index))!=0){
+				retain_failed_key(slot,key,slot->programmed);
+				r=poison_profile(profile,r);
+			}else clear_keyslot(slot);
+			goto out;
+		}
+		if(!found)r=0;
+		else if(!wait)r=EIO;
+	out:
+		mutex_unlock(&profile->lock);
+		if(!wait)return r;
+		if(crypto_test_evict_wait_hook)crypto_test_evict_wait_hook();
+		if((r=wait_for_completion(&profile->idle_slots))!=0)return r;
+	}
+}
+
 int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
 	int first=0,r;
 	if(unlikely(!profile))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
 	if(unlikely(!profile->initialized||profile->destroying)){
 		first=ENODEV;
+		goto out;
+	}
+	if(unlikely(profile->poisoned)){
+		first=profile->poison_error;
 		goto out;
 	}
 	if(profile->num_slots&&!profile->ll_ops.keyslot_program){
@@ -505,14 +634,16 @@ int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
 	for(unsigned i=0;i<profile->num_slots;i++){
 		blk_crypto_keyslot*slot=&profile->slots[i];
 		if(!slot->key)continue;
-		if(slot->poisoned){
+		if(slot->poisoned||slot->failed_key_valid){
 			if(!first)first=EIO;
 			continue;
 		}
 		r=profile->ll_ops.keyslot_program(profile,slot->key,slot->index);
 		if(r){
-			slot->poisoned=true;
+			retain_failed_key(slot,slot->key,slot->programmed);
+			r=poison_profile(profile,r);
 			if(!first)first=r;
+			break;
 		}
 		else slot->programmed=true,slot->poisoned=false;
 	}
@@ -531,7 +662,9 @@ int blk_crypto_profile_destroy(blk_crypto_profile*profile){
 		crypto_software_aes_xts_cache_flush();
 		return r;
 	}
-	if(!profile->initialized){
+	if(!profile->initialized)goto out;
+	if(profile->poisoned){
+		first=profile->poison_error;
 		goto out;
 	}
 	profile->destroying=true;
@@ -550,9 +683,10 @@ int blk_crypto_profile_destroy(blk_crypto_profile*profile){
 		if(!profile->ll_ops.keyslot_evict)r=ENOTSUP;
 		else r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index);
 		if(r){
-			slot->poisoned=true;
+			retain_failed_key(slot,slot->key,slot->programmed);
+			r=poison_profile(profile,r);
 			if(!first)first=r;
-			continue;
+			break;
 		}
 		clear_keyslot(slot);
 	}
@@ -609,6 +743,7 @@ int blk_crypto_derive_sw_secret(
 	if(unlikely(!profile||!eph_key||!eph_key_size||eph_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!secret))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
 	if(unlikely(!profile->initialized||profile->destroying))r=ENODEV;
+	else if(unlikely(profile->poisoned))r=profile->poison_error;
 	else if(!(profile->key_types_supported&BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)||!profile->ll_ops.derive_sw_secret)r=ENOTSUP;
 	else r=profile->ll_ops.derive_sw_secret(profile,eph_key,eph_key_size,secret);
 	mutex_unlock(&profile->lock);
