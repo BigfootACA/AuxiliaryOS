@@ -27,7 +27,7 @@ select the FUSE group because this change does not touch the FUSE path.
 The selftest must report:
 
 ```text
-F2FS read-only self test: 43 passed, 0 failed
+F2FS read-only self test: 52 passed, 0 failed
 ```
 
 The count can increase when unrelated checks are added.  The selftest captures

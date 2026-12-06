@@ -5,6 +5,22 @@
 #include<kernel/core/log.h>
 #include<stdio.h>
 
+#ifndef F2FS_FEATURE_PRJQUOTA
+#define F2FS_FEATURE_PRJQUOTA 0x00000010U
+#endif
+#ifndef F2FS_FEATURE_QUOTA_INO
+#define F2FS_FEATURE_QUOTA_INO 0x00000080U
+#endif
+#ifndef F2FS_FEATURE_VERITY
+#define F2FS_FEATURE_VERITY 0x00000400U
+#endif
+#ifndef F2FS_FEATURE_CASEFOLD
+#define F2FS_FEATURE_CASEFOLD 0x00001000U
+#endif
+#ifndef F2FS_FEATURE_RO
+#define F2FS_FEATURE_RO 0x00004000U
+#endif
+
 typedef struct f2fs_fake{
 	gendisk disk;
 	request_queue queue;
@@ -196,9 +212,25 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"block count below the layout is rejected");
 	fixture(f,1);set_super_u32(f,2180,0x40000800U);
 	check(expect_error(f,&probe,ENOTSUP,&probe.reject_feature),"unknown feature bits are rejected");
-	fixture(f,1);set_super_u32(f,2180,0x1c10U);
+	fixture(f,1);set_super_u32(f,2180,F2FS_FEATURE_PRJQUOTA|F2FS_FEATURE_QUOTA_INO|
+		F2FS_FEATURE_VERITY|F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM);
 	check(!f2fs_readonly_probe(&f->disk),
-		"real Android project quota, verity, casefold and checksum features are accepted");
+		"metadata-safe Android features including quota inode are accepted");
+	static const struct {
+		uint32_t feature;
+		const char*name;
+	} unsafe_features[]={
+		{F2FS_FEATURE_COMPRESSION,"compression"},
+		{F2FS_FEATURE_BLKZONED,"blkzoned"},
+		{F2FS_FEATURE_RO,"read-only"},
+		{F2FS_FEATURE_DEVICE_ALIAS,"device alias"},
+		{F2FS_FEATURE_PACKED_SSA,"packed SSA"}
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(unsafe_features);i++){
+		fixture(f,1);set_super_u32(f,2180,unsafe_features[i].feature);
+		check(expect_error(f,&probe,ENOTSUP,&probe.reject_feature),
+			unsafe_features[i].name);
+	}
 	fixture(f,1);set_checkpoint_u32(f,132,0x8001U);
 	check(expect_error(f,&probe,ENOTSUP,&probe.reject_flags),"unknown checkpoint flags are rejected");
 	fixture(f,1);set_super_u32(f,56,0);
@@ -219,8 +251,8 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero stop counter is rejected");
 	fixture(f,1);set_checkpoint_u32(f,28,UINT32_MAX);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"free segment count overflow is rejected");
-	fixture(f,1);set_checkpoint_u64(f,8,256);
-	check(!f2fs_readonly_probe(&f->disk),"user block count below the main limit is accepted");
+	fixture(f,1);set_checkpoint_u64(f,8,511);
+	check(!f2fs_readonly_probe(&f->disk),"user block count one below the main limit is accepted");
 	fixture(f,1);set_checkpoint_u64(f,8,0);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"zero user block count is rejected");
 	fixture(f,1);set_checkpoint_u64(f,8,512);
