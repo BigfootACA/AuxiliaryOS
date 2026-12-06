@@ -574,6 +574,7 @@ static int ns_xattr_find_visit(uint8_t index,const uint8_t*name,
 	ns_xattr_find*find=arg;
 	if(index==find->index&&name_length==find->name_length&&
 		(!name_length||!memcmp(name,find->name,name_length))){
+		if(find->found)return EUCLEAN;
 		find->value=value;
 		find->value_length=value_length;
 		find->found=true;
@@ -787,8 +788,7 @@ static int ns_xattr_segments_append(ns_xattr_segments_copy*copy,
 		size_t minimum=copy->header[segment]?
 			F2FS_NS_XATTR_HEADER_SIZE:0;
 		if(!copy->output[segment]||capacity<minimum+4U||
-			capacity<offset||offset<minimum||
-			(!copy->header[segment]&&offset!=0)||capacity-offset<4U||
+			capacity<offset||offset<minimum||capacity-offset<4U||
 			size>capacity-offset-4U)continue;
 		copy->output[segment][offset]=index;
 		copy->output[segment][offset+1]=(uint8_t)name_length;
@@ -1595,6 +1595,12 @@ static int ns_xattr_set_hook(void*ctx,uint32_t ino,uint8_t index,
 static int ns_xattr_remove_hook(void*ctx,uint32_t ino,uint8_t index,
 	const uint8_t*name,size_t name_length){
 	return ns_xattr_update(ctx,ino,index,name,name_length,NULL,0,0,true);
+}
+
+static bool ns_is_context_xattr(uint8_t index,const uint8_t*name,
+	size_t name_length){
+	return index==F2FS_NS_XATTR_INDEX_ENCRYPTION&&name&&name_length==1U&&
+		name[0]=='c';
 }
 
 static int ns_prepare_name_hook(void*ctx,uint32_t dir,const uint8_t*name,
@@ -2677,6 +2683,7 @@ int f2fs_ns_set_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,
 	bool transaction=false;
 	int r;
 	if(!ops||!ops->inode_get||!ops->inode_write||!ops->xattr_set)return ENOTSUP;
+	if(ns_is_context_xattr(index,name,name_length))return EPERM;
 	if((r=ns_tx_begin(ops,&transaction)))return r;
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if((r=ops->xattr_set(ops->ctx,ino,index,name,name_length,value,value_length,flags)))goto fail;
@@ -2693,6 +2700,7 @@ int f2fs_ns_remove_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,
 	bool transaction=false;
 	int r;
 	if(!ops||!ops->inode_get||!ops->inode_write||!ops->xattr_remove)return ENOTSUP;
+	if(ns_is_context_xattr(index,name,name_length))return EPERM;
 	if((r=ns_tx_begin(ops,&transaction)))return r;
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if((r=ops->xattr_remove(ops->ctx,ino,index,name,name_length)))goto fail;

@@ -137,6 +137,14 @@ static int f2fs_ns_symlink_test_xattr_set(void*ctx,uint32_t ino,
 	return 0;
 }
 
+static int f2fs_ns_symlink_test_xattr_remove(void*ctx,uint32_t ino,
+	uint8_t index,const uint8_t*name,size_t name_length){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(!fixture||ino!=fixture->child.ino||index!=F2FS_NS_XATTR_INDEX_ENCRYPTION||
+		!name||name_length!=1U||name[0]!='c')return EINVAL;
+	return 0;
+}
+
 static int f2fs_ns_symlink_test_prepare_name(void*ctx,uint32_t dir,
 	const uint8_t*name,size_t length,f2fs_ns_name*prepared){
 	f2fs_ns_symlink_fixture*fixture=ctx;
@@ -221,6 +229,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 	f2fs_ns_name dot,dotdot,committed_name;
 	f2fs_ns_entry entry;
 	f2fs_ns_inode created;
+	uint8_t context_wire[FSCRYPT_CONTEXT_V2_SIZE];
 	int r=ENOMEM;
 	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
 	if(!fixture){check(false,"allocate the encrypted symlink namespace fixture");goto out;}
@@ -260,6 +269,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 		.dir_read=f2fs_ns_symlink_test_dir_read,
 		.dir_write=f2fs_ns_symlink_test_dir_write,
 		.xattr_set=f2fs_ns_symlink_test_xattr_set,
+		.xattr_remove=f2fs_ns_symlink_test_xattr_remove,
 		.prepare_name=f2fs_ns_symlink_test_prepare_name,
 		.prepare_context=f2fs_ns_symlink_test_prepare_context,
 		.prepare_symlink=f2fs_ns_symlink_test_prepare,
@@ -286,6 +296,16 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 	check(!r&&entry.ino==fixture->child.ino&&
 		fixture->payload_size>sizeof(fixture->target),
 		"long encrypted symlink payload and encrypted dentry are committed");
+	r=fscrypt_context_encode(&fixture->child_context,context_wire,
+		sizeof(context_wire));
+	check(!r,"encode an existing fscrypt context for generic xattr rejection");
+	if(!r)r=f2fs_ns_set_xattr(&ops,fixture->child.ino,
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1,context_wire,
+		sizeof(context_wire),F2FS_NS_XATTR_REPLACE);
+	check(r==EPERM,"generic xattr set cannot replace an fscrypt context");
+	r=f2fs_ns_remove_xattr(&ops,fixture->child.ino,
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1);
+	check(r==EPERM,"generic xattr remove cannot remove an fscrypt context");
 	goto out;
 setup_failed:
 	check(false,"prepare an encrypted F2FS symlink parent");
@@ -605,6 +625,9 @@ static int f2fs_ns_namespace_selftest(void){
 	uint8_t split_inline[48]={0},split_external[96]={0};
 	uint8_t split_next_inline[48],split_next_external[96];
 	uint8_t real_inline[48]={0};
+	uint8_t real_inline_full[48]={0},real_external_multi[96]={0};
+	uint8_t real_multi_inline[48],real_multi_external[96];
+	uint8_t duplicate_inline[48]={0},duplicate_external[96]={0};
 	/* Captured from mkfs.f2fs 1.17.0 external xattr nid 6: entries-only. */
 	uint8_t real_external[96]={
 		1,5,34,0,'a','t','t','r','1','v','a','l','u','e','-','1','-',
@@ -615,8 +638,19 @@ static int f2fs_ns_namespace_selftest(void){
 	real_inline[3]=0xf2;real_inline[4]=1;
 	uint8_t value[]={0,1,2,3,0xfe,0xff},output[sizeof(value)],real_output[34];
 	uint8_t split_value[]={7,6,5,4},split_large[12],split_output[16];
+	uint8_t multi_value[]={1,2,3,4},duplicate_a[]={9,8,7,6},
+		duplicate_b[]={5,4,3,2};
 	uint8_t*long_name=NULL;
 	uint8_t replacement[]={9,8,7,6};
+	memcpy(real_external_multi,real_external,sizeof(real_external));
+	real_external_multi[44]=F2FS_NS_XATTR_INDEX_POSIX_ACL_ACCESS;
+	real_external_multi[45]=3;real_external_multi[46]=4;real_external_multi[47]=0;
+	memcpy(real_external_multi+48,"acl",3);
+	memcpy(real_external_multi+51,multi_value,sizeof(multi_value));
+	duplicate_external[0]=F2FS_NS_XATTR_INDEX_ENCRYPTION;
+	duplicate_external[1]=1;duplicate_external[2]=4;
+	memcpy(duplicate_external+4,"c",1);
+	memcpy(duplicate_external+5,duplicate_b,sizeof(duplicate_b));
 	f2fs_ns_dir_view view,inline_view,converted_view;
 	f2fs_ns_name *name=NULL,*dot=NULL,*dotdot=NULL,*long_prepared=NULL,*multi_slot=NULL;
 	f2fs_ns_entry*entry=NULL;
@@ -721,6 +755,31 @@ static int f2fs_ns_namespace_selftest(void){
 		sizeof(real_output),&value_size)&&value_size==34U&&
 		real_output[0]=='v'&&real_output[33]=='z',
 		"entries-only external xattr fixture is parsed without a second header");
+	check(!f2fs_ns_xattr_set(real_inline_full,sizeof(real_inline_full),
+		F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"inline",6,multi_value,
+		sizeof(multi_value),F2FS_NS_XATTR_CREATE,&used)&&
+		!f2fs_ns_xattr_set(duplicate_inline,sizeof(duplicate_inline),
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1,duplicate_a,
+		sizeof(duplicate_a),F2FS_NS_XATTR_CREATE,&used),
+		"prepare full inline and duplicate context fixtures");
+	check(!f2fs_ns_xattr_segments_update(real_inline_full,sizeof(real_inline_full),
+		real_external_multi,sizeof(real_external_multi),real_multi_inline,
+		real_multi_external,F2FS_NS_XATTR_INDEX_SECURITY,
+		(const uint8_t*)"sec",3,multi_value,sizeof(multi_value),
+		F2FS_NS_XATTR_CREATE,false,NULL,NULL)&&
+		!f2fs_ns_xattr_segments_get(real_multi_inline,sizeof(real_multi_inline),
+			real_multi_external,sizeof(real_multi_external),
+			F2FS_NS_XATTR_INDEX_POSIX_ACL_ACCESS,(const uint8_t*)"acl",3,
+			output,sizeof(output),&value_size)&&value_size==sizeof(multi_value)&&
+		!f2fs_ns_xattr_segments_get(real_multi_inline,sizeof(real_multi_inline),
+			real_multi_external,sizeof(real_multi_external),
+			F2FS_NS_XATTR_INDEX_SECURITY,(const uint8_t*)"sec",3,
+			output,sizeof(output),&value_size)&&value_size==sizeof(multi_value),
+		"entries-only external xattr fixture appends a second entry");
+	check(f2fs_ns_xattr_segments_get(duplicate_inline,sizeof(duplicate_inline),
+		duplicate_external,sizeof(duplicate_external),F2FS_NS_XATTR_INDEX_ENCRYPTION,
+		(const uint8_t*)"c",1,output,sizeof(output),&value_size)==EUCLEAN,
+		"duplicate encryption contexts fail closed");
 	memset(split_large,0x5a,sizeof(split_large));
 	memset(split_next_inline,0,sizeof(split_next_inline));
 	memset(split_next_external,0,sizeof(split_next_external));
