@@ -519,10 +519,30 @@ static int block_test_probe_remove(void*data){
 	return 0;
 }
 
+static bool block_test_wait_probe_stop(gendisk *disk)
+{
+	u64 deadline = timer_read_milliseconds() + 1000;
+
+	for (;;) {
+		bool stopped, active;
+
+		spinlock_lock(&disk->lifetime_lock);
+		stopped = disk->probe_stopped;
+		active = disk->probe_users != 0;
+		spinlock_unlock(&disk->lifetime_lock);
+		if (stopped)
+			return active;
+		if (timer_read_milliseconds() >= deadline)
+			return false;
+		task_msleep(1);
+	}
+}
+
 static void block_test_probe_lifetime(void){
 	block_probe_test*test=zalloc(sizeof(*test));
+	gendisk *probe = NULL;
 	task*worker=NULL;
-	bool started=false;
+	bool started=false,stopped;
 	int code,wait_result;
 	if(!test){
 		check(false,"allocate a metadata probe lifetime fixture");
@@ -548,6 +568,10 @@ static void block_test_probe_lifetime(void){
 		check(false,"observe the automatic metadata probe entering I/O");
 		goto out;
 	}
+	probe = blk_disk_probe_get_by_id(test->disk.registry_id);
+	check(probe == &test->disk, "pin the active metadata probe before removal");
+	if (!probe)
+		goto out;
 	worker=task_create_kernel_ex("probe-remove",block_test_probe_remove,test,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker)){
@@ -555,13 +579,17 @@ static void block_test_probe_lifetime(void){
 		goto out;
 	}
 	started=true;
+	stopped=block_test_wait_probe_stop(&test->disk);
+	check(stopped,"disk removal reaches the active metadata probe");
 	wait_result=wait_for_completion_timeout(&test->done,30);
 	if(wait_result!=ETIMEDOUT)
 		log_error("metadata probe removal completed early: wait=%d removal=%d",
 			wait_result,test->removed);
-	check(wait_result==ETIMEDOUT,
+	check(stopped&&wait_result==ETIMEDOUT,
 		"disk removal waits for the active metadata probe");
 	complete_all(&test->release);
+	blk_disk_probe_put(probe);
+	probe = NULL;
 	check(task_join(worker,&code)==0&&!code&&!test->removed,
 		"drain the automatic reader before completing disk removal");
 	started=false;
@@ -570,6 +598,8 @@ static void block_test_probe_lifetime(void){
 		"remove every published reference before releasing the disk backend");
 out:
 	complete_all(&test->release);
+	if (probe)
+		blk_disk_probe_put(probe);
 	if(started)task_join(worker,&code);
 	if(test->disk.registry_registered&&del_disk(&test->disk))return;
 	free(test);
