@@ -180,8 +180,7 @@ static int dm_fake_hwkm_selftest(void){
 		"virtio disk bytes match the raw-key XTS oracle");
 	memzero(file_dun,sizeof(file_dun)),file_dun[0]=skip;
 	request.disk=mapped,request.sector=(sector_t)skip*8U;
-	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach the wrapped file key");
+	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach the wrapped file key");
 	verify(!submit_bio(&request),"write skipped file data with its own wrapped key");
 	bio_crypt_free_ctx(&request);
 	verify(!blk_read_raw(disk,(sector_t)skip*8U,cipher,FAKE_HWKM_BLOCK_SIZE),
