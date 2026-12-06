@@ -25,6 +25,10 @@
 #include<kernel/core/initdata.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
+#ifdef CONFIG_FULL_SELFTEST
+#include<kernel/storage/virtio-block-test.h>
+#include"virtio-block-private.h"
+#endif
 
 #define VIRTIO_ID_BLOCK 2
 #define VIRTIO_BLK_F_SIZE_MAX 1
@@ -180,6 +184,10 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	if(unlikely(range&&(!b->bytes||b->bytes%BLOCK_SECTOR_SIZE||
 		b->bytes/BLOCK_SECTOR_SIZE>UINT32_MAX)))RET(EINVAL);
 	if(type==VIRTIO_BLK_T_OUT)vblk_copy_to_bounce(blk,b);
+#ifdef CONFIG_FULL_SELFTEST
+	if(type==VIRTIO_BLK_T_OUT&&b->crypt_ctx&&
+		(r=virtio_blk_hwkm_transform(&blk->queue,b,blk->bounce,b->bytes,true))!=0)goto out;
+#endif
 	blk->request->type=vblk_le32(type);
 	blk->request->reserved=0;
 	blk->request->sector=vblk_le64(range?0:b->sector);
@@ -295,6 +303,10 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		"request type %u sector %"FMT_U64" failed with device status %u (used %u)",
 		type,b->sector,(unsigned)*blk->status,used
 	);
+#ifdef CONFIG_FULL_SELFTEST
+	if(!r&&type==VIRTIO_BLK_T_IN&&b->crypt_ctx)
+		r=virtio_blk_hwkm_transform(&blk->queue,b,blk->bounce,b->bytes,false);
+#endif
 	if(!r&&(type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID)){
 		vblk_copy_from_bounce(blk,b);
 	}
@@ -363,6 +375,40 @@ static const block_device_operations vblk_ops={
 	.submit=vblk_submit,
 	.flush=vblk_flush,
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+static virtio_blk*vblk_test_owned(gendisk*disk){
+	virtio_blk*blk=disk?disk->private:NULL;
+	if(!blk||&blk->disk!=disk||disk->ops!=&vblk_ops)return NULL;
+	return blk;
+}
+
+int virtio_blk_test_hwkm_enable(gendisk*disk){
+	virtio_blk*blk=vblk_test_owned(disk);
+	if(!blk)return ENODEV;
+	return virtio_blk_hwkm_enable(&blk->queue);
+}
+
+int virtio_blk_test_hwkm_disable(gendisk*disk){
+	virtio_blk*blk=vblk_test_owned(disk);
+	if(!blk)return ENODEV;
+	return virtio_blk_hwkm_disable(&blk->queue);
+}
+
+int virtio_blk_test_hwkm_fail_evict(gendisk*disk,int error){
+	virtio_blk*blk=vblk_test_owned(disk);
+	if(!blk)return ENODEV;
+	return virtio_blk_hwkm_fail_evict(&blk->queue,error);
+}
+
+bool virtio_blk_test_hwkm_stats(gendisk*disk,unsigned*programs,
+	unsigned*duplicates,unsigned*evicts
+){
+	virtio_blk*blk=vblk_test_owned(disk);
+	if(!blk)return false;
+	return virtio_blk_hwkm_stats(&blk->queue,programs,duplicates,evicts);
+}
+#endif
 
 static bool vblk_irq(virtio_queue*vq){
 	virtio_blk*blk=vq&&vq->vdev?vq->vdev->driver_data:NULL;
