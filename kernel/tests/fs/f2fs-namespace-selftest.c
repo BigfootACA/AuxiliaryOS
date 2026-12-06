@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <kernel/fs/f2fs-namespace.h>
 #include "../../fs/f2fs/f2fs.h"
+#include "../../fs/f2fs/write.h"
 #include <kernel/tests/selftest.h>
 #include <kernel/core/log.h>
 #include <kernel/crypt/crypto.h>
@@ -326,8 +327,10 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_selftest(unsigned*passed
 	uint8_t *folded,*other_folded,*ciphertext,*symlink_payload,*symlink_plain;
 	uint8_t *query_cipher,*block,*bad_cipher,*long_plain;
 	char *token;
+	char short_target[5];
 	size_t folded_length=0,other_length=0,ciphertext_length=0;
 	size_t query_length=0,token_length=0,symlink_length=0,symlink_plain_length=0;
+	size_t short_used=0;
 	uint32_t hash,plain_hash;
 	uint64_t siphash;
 	fscrypt_nokey_name nokey;
@@ -390,7 +393,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_selftest(unsigned*passed
 	if(!r)r=f2fs_ns_dir_view_init(&view,block,F2FS_NS_BLOCK_SIZE,false);
 	if(!r)r=f2fs_ns_dir_insert_prepared(&view,29,1,&stored,NULL,NULL,false,NULL);
 	if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&query,NULL,NULL,false,&entry);
-	check(!r&&entry.ino==29&&!(hash&0x80000000U),
+	check(!r&&entry.ino==29&&entry.hash==hash,
 		"encrypted non-casefold directory hashes ciphertext with TEA");
 	r=fscrypt_fname_encrypt(crypto,symlink_target,sizeof(symlink_target)-1U,
 		symlink_payload+2U,F2FS_NS_NAME_MAX-1U,&symlink_length);
@@ -400,11 +403,17 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_selftest(unsigned*passed
 		if(symlink_length<16U||symlink_length>UINT16_MAX)r=EIO;
 	}
 	if(!r&&((size_t)symlink_payload[0]|((size_t)symlink_payload[1]<<8))!=symlink_length)r=EIO;
-	if(!r)r=fscrypt_fname_decrypt(crypto,symlink_payload+2U,symlink_length,
-		symlink_plain,F2FS_NS_NAME_MAX,&symlink_plain_length);
+	if(!r)r=f2fs_ns_decrypt_symlink_target(crypto,symlink_payload,
+		symlink_length+2U,(char*)symlink_plain,F2FS_NS_NAME_MAX,
+		&symlink_plain_length);
 	check(!r&&symlink_plain_length==sizeof(symlink_target)-1U&&
 		!memcmp(symlink_plain,symlink_target,symlink_plain_length),
 		"encrypted symlink target uses length-framed CTS round-trip");
+	if(!r)r=f2fs_ns_decrypt_symlink_target(crypto,symlink_payload,
+		symlink_length+2U,short_target,sizeof(short_target),&short_used);
+	check(!r&&short_used==sizeof(short_target)&&
+		!memcmp(short_target,symlink_target,sizeof(short_target)),
+		"encrypted symlink readlink truncates to a small caller buffer");
 	check(!f2fs_ns_casefold_name(&unicode,(const uint8_t*)"strasse",7U,false,
 		folded,&folded_length)&&
 		!f2fs_ns_casefold_hash(crypto,folded,folded_length,&hash)&&
@@ -533,6 +542,50 @@ out:
 	#undef check
 }
 
+static int f2fs_ns_bind_stale_prepare_name(void*ctx,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_name*prepared){
+	(void)ctx;(void)dir;(void)name;(void)length;(void)prepared;
+	__builtin_trap();
+	return EIO;
+}
+
+static int f2fs_ns_bind_stale_prepare_context(void*ctx,uint32_t parent,
+	uint32_t ino,fscrypt_context_info*context){
+	(void)ctx;(void)parent;(void)ino;(void)context;
+	return EIO;
+}
+
+static int f2fs_ns_bind_stale_prepare_symlink(void*ctx,uint32_t ino,
+	const uint8_t*target,size_t length,uint8_t*out,size_t capacity,size_t*used){
+	(void)ctx;(void)ino;(void)target;(void)length;(void)out;(void)capacity;
+	(void)used;
+	return EIO;
+}
+
+static void f2fs_ns_store_bind_selftest(unsigned*passed,unsigned*failed){
+	f2fs_volume volume={0};
+	optical_super super={.private=&volume};
+	f2fs_ns_store store={0};
+	f2fs_ns_store_ops ops={
+		.prepare_name=f2fs_ns_bind_stale_prepare_name,
+		.prepare_context=f2fs_ns_bind_stale_prepare_context,
+		.prepare_symlink=f2fs_ns_bind_stale_prepare_symlink,
+	};
+	int r=f2fs_ns_store_bind(&store,&super,&ops);
+	int callback_result=ops.prepare_name(&store,1,(const uint8_t*)"x",1,
+		&(f2fs_ns_name){0});
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	check(!r&&store.super==&super&&ops.ctx==&store&&ops.begin&&ops.commit&&
+		ops.inode_get&&ops.dir_read&&ops.xattr_set&&ops.prepare_name&&
+		ops.prepare_context&&ops.prepare_symlink&&
+		ops.prepare_name!=f2fs_ns_bind_stale_prepare_name&&
+		ops.prepare_context!=f2fs_ns_bind_stale_prepare_context&&
+		ops.prepare_symlink!=f2fs_ns_bind_stale_prepare_symlink&&
+		callback_result==EROFS,
+		"namespace bind clears stale callbacks before installing defaults");
+	#undef check
+}
+
 static int f2fs_ns_namespace_selftest(void){
 	uint8_t*block=NULL,*converted=NULL,*inline_data=NULL,*xattrs=NULL;
 	uint8_t value[]={0,1,2,3,0xfe,0xff},output[sizeof(value)];
@@ -644,6 +697,7 @@ static int f2fs_ns_namespace_selftest(void){
 		"hashed directory geometry rejects an out-of-range bucket");
 	check(f2fs_ns_validate_context(value,sizeof(value),&(fscrypt_context_info){0})!=0,
 		"invalid fscrypt context framing is rejected");
+	f2fs_ns_store_bind_selftest(&passed,&failed);
 	f2fs_ns_encrypted_selftest(&passed,&failed);
 	free(block);free(converted);free(inline_data);free(xattrs);
 	free(long_name);free(name);free(dot);free(dotdot);
