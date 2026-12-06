@@ -86,13 +86,16 @@ static int remember_nonce(ext_node*node,const fscrypt_context_info*context){
 	return 0;
 }
 
-void ext_crypt_forget_nonce(ext_node*node){
-	if(!(node->flags&EXT_ENCRYPT_FL))return;
-	ext_nonce*entry=lookup_nonce(node->sb,&node->crypt,NULL,NULL);
+static void forget_nonce(ext_node*node,const fscrypt_context_info*context){
+	ext_nonce*entry=lookup_nonce(node->sb,context,NULL,NULL);
 	if(entry&&entry->ino==node->ino){
 		avl_erase(&node->sb->crypt_nonces,&entry->tree);
 		free(entry);
 	}
+}
+
+void ext_crypt_forget_nonce(ext_node*node){
+	if(node->flags&EXT_ENCRYPT_FL)forget_nonce(node,&node->crypt);
 }
 
 void ext_crypt_clear_nonces(ext_super*sb){
@@ -226,8 +229,9 @@ int ext_crypt_set_policy(ext_node*node,const fscrypt_policy_info*policy,const ui
 	if(node->flags&EXT_ENCRYPT_FL)return EEXIST;
 	if((r=fscrypt_software_policy_supported(policy,&geo)))return r;
 	r=fscrypt_prepare_new_inode(&sb->keys,policy,parent_nonce,&context);
-	if(!r)r=remember_nonce(node,&context);
-	if(!r)r=write_context(node,&context);
+	if(r)return r;
+	if((r=remember_nonce(node,&context)))return r;
+	if((r=write_context(node,&context)))forget_nonce(node,&context);
 	return r;
 }
 

@@ -135,6 +135,8 @@ static int fscrypt_ext4_selftest(void){
 		!memcmp(buffer,"\0\0\0file\0",8)&&!buffer[127],"read the retained plaintext and zeroed EOF tail");
 	check(!file_rename(plain,dir,"renamed"),"rename an encrypted name");
 	check(!file_link(plain,dir,"hardlink"),"add a hardlink with the same policy");
+	check(!file_rename(plain,dir,"hardlink")&&!strcmp(plain->name,"renamed"),
+		"rename onto a hardlink to the same inode keeps both names");
 	check(!file_symlink(dir,&symlink,"sym","renamed")&&
 		!file_readlink(symlink,buffer,sizeof(buffer),&done)&&done==7&&!memcmp(buffer,"renamed",7),
 		"encrypt and decrypt the symlink target");

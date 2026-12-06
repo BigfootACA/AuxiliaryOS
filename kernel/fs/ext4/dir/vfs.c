@@ -175,10 +175,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(!r){
 		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto out;}
 		if((flags&FILE_RENAME_EXCHANGE)&&(!target||dst.ino!=target->ino)){r=ENOENT;goto out;}
-		if(dst.ino==node->ino){
-			r=0;
-			goto success;
-		}
+		if(dst.ino==node->ino)goto out;
 		if((r=ext_node_get(sb,dst.ino,new_dir->ino,name,&victim)))goto out;
 		if(flags&FILE_RENAME_EXCHANGE){
 			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);

@@ -106,6 +106,8 @@ extern char*getcwd(char*buf,size_t len);
 extern int rmdir(const char*path);
 extern int unlink(const char*path);
 extern int unlinkat(int dir,const char*path,int flags);
+extern int link(const char*oldpath,const char*newpath);
+extern int linkat(int olddir,const char*oldpath,int newdir,const char*newpath,int flags);
 extern int symlink(const char*target,const char*path);
 extern ssize_t readlink(const char*path,char*buf,size_t len);
 extern int isatty(int fd);

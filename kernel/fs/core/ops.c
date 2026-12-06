@@ -564,6 +564,7 @@ int file_link(file*source,file*parent,const char*name){
 	if(strlen(name)>=FILE_NAME_MAX)return ENAMETOOLONG;
 	if(parent->type!=FILE_FOLDER)return ENOTDIR;
 	if(source->type==FILE_FOLDER)return EPERM;
+	if(!parent->fs)return EBADF;
 	if(source->fs!=parent->fs)return EXDEV;
 	if(source->url_view||parent->url_view||(parent->fs->mount_flags&MS_RDONLY))return EROFS;
 	drv=file_driver(parent);
