@@ -6,11 +6,12 @@ int f2fs_prepare_contents(optical_super*super,struct f2fs_tx*tx,const uint8_t*ra
 	*ref=NULL;
 	if(!(raw[2]&4U))return 0;
 	if(!(f2fs_volume_of(super)->feature&F2FS_FEATURE_ENCRYPT))return EUCLEAN;
-	if(!S_ISREG(optical_le16(raw))||raw[3]&F2FS_INLINE_DATA||
-		optical_le32(raw+80)&F2FS_COMPR_FL)return EOPNOTSUPP;
+	if(!S_ISREG(optical_le16(raw)))return EOPNOTSUPP;
 	int r=tx?f2fs_inode_crypt_get(super,tx,ino,ref):
 		f2fs_inode_crypt_from_node(super,NULL,ino,raw,ref);
-	return r?r:fscrypt_prepare_blk_key((*ref)->info,key);
+	if(r)return r;
+	if(raw[3]&F2FS_INLINE_DATA||optical_le32(raw+80)&F2FS_COMPR_FL)return EOPNOTSUPP;
+	return fscrypt_prepare_blk_key((*ref)->info,key);
 }
 
 int f2fs_contents_ctx(fscrypt_inode_info*info,const blk_crypto_key*key,
