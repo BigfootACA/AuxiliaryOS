@@ -129,6 +129,17 @@ typedef struct xts_vector{
 	size_t length;
 }xts_vector;
 
+static bool xts_request_equal(const crypto_request*a,const crypto_request*b){
+	return a->algorithm==b->algorithm&&a->encrypt==b->encrypt&&a->key==b->key&&
+		a->key_length==b->key_length&&a->auth_key==b->auth_key&&
+		a->auth_key_length==b->auth_key_length&&a->iv==b->iv&&
+		a->iv_length==b->iv_length&&a->src==b->src&&a->dst==b->dst&&
+		a->length==b->length&&a->associated_data==b->associated_data&&
+		a->associated_data_length==b->associated_data_length&&a->tag==b->tag&&
+		a->tag_length==b->tag_length&&a->output_length==b->output_length&&
+		a->digest==b->digest&&a->digest_length==b->digest_length;
+}
+
 static bool xts_enotsup_probe_supports(crypto_provider*p,crypto_algorithm algorithm){
 	(void)p;
 	return algorithm==CRYPTO_ALGORITHM_AES_XTS;
@@ -155,11 +166,11 @@ static const crypto_provider_ops xts_enotsup_decrypt_ops={
 };
 
 static crypto_provider xts_enotsup_encrypt_probe={
-	.name="xts-enotsup-encrypt",.ops=&xts_enotsup_encrypt_ops,.priority=0,
+	.name="xts-enotsup-encrypt",.ops=&xts_enotsup_encrypt_ops,.priority=100,
 };
 
 static crypto_provider xts_enotsup_decrypt_probe={
-	.name="xts-enotsup-decrypt",.ops=&xts_enotsup_decrypt_ops,.priority=0,
+	.name="xts-enotsup-decrypt",.ops=&xts_enotsup_decrypt_ops,.priority=100,
 };
 
 static void xts_provider_vectors_test(void){
@@ -226,7 +237,6 @@ static void xts_provider_vectors_test(void){
 		"XTS ENOTSUP encrypt probe registers");
 	check(!crypto_provider_register(&xts_enotsup_decrypt_probe),
 		"XTS ENOTSUP decrypt probe registers");
-	count=crypto_provider_names(names,ARRAY_SIZE(names));
 	for(unsigned v=0;v<ARRAY_SIZE(vectors);v++){
 		uint8_t scalar[32],out[32],recovered[32];
 		crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=true,
@@ -234,23 +244,31 @@ static void xts_provider_vectors_test(void){
 			.iv_length=16,.src=vectors[v].plain,.dst=scalar,.length=vectors[v].length};
 		check(!crypto_software_aes_submit(&r)&&!memcmp(scalar,vectors[v].expected,r.length),
 			"IEEE 1619 multi-vector scalar");
+		crypto_request original=r;
+		r.dst=out;original.dst=out;memset(out,0xa5,sizeof(out));
+		check(!crypto_submit(&r)&&!memcmp(out,vectors[v].expected,r.length)&&
+			xts_request_equal(&r,&original),
+			"XTS ENOTSUP fallback preserves request and output");
+		r.encrypt=false;r.src=out;r.dst=recovered;original=r;
+		check(!crypto_submit(&r)&&!memcmp(recovered,vectors[v].plain,r.length)&&
+			xts_request_equal(&r,&original),
+			"XTS decrypt fallback preserves request and output");
 		for(unsigned p=0;p<count;p++){
-			memset(out,0xa5,sizeof(out));r.dst=out;
+			r.encrypt=true;r.src=vectors[v].plain;r.dst=out;original=r;
+			memset(out,0xa5,sizeof(out));
 			int encrypt_ret=crypto_submit_provider(names[p],&r);
 			if(encrypt_ret==ENOTSUP){
-				r.encrypt=true;r.src=vectors[v].plain;r.dst=out;
-				check(r.encrypt&&r.src==vectors[v].plain&&r.dst==out,
-					"XTS encrypt ENOTSUP restores request state");
+				check(xts_request_equal(&r,&original),
+					"XTS named ENOTSUP preserves request state");
 				continue;
 			}
 			check(!encrypt_ret&&!memcmp(out,vectors[v].expected,r.length),
 			"XTS provider matches IEEE 1619 vector");
-			r.encrypt=false;r.src=out;r.dst=recovered;
+			r.encrypt=false;r.src=out;r.dst=recovered;original=r;
 			int decrypt_ret=crypto_submit_provider(names[p],&r);
 			if(decrypt_ret==ENOTSUP){
-				r.encrypt=true;r.src=vectors[v].plain;r.dst=out;
-				check(r.encrypt&&r.src==vectors[v].plain&&r.dst==out,
-					"XTS decrypt ENOTSUP restores request state");
+				check(xts_request_equal(&r,&original),
+					"XTS named ENOTSUP preserves request state");
 				continue;
 			}
 			check(!decrypt_ret&&!memcmp(recovered,vectors[v].plain,r.length),
@@ -343,21 +361,21 @@ static void xts_cache_lifecycle_test(void){
 }
 
 #if defined(__x86_64__)
-static void xts_x86_interrupt_test(void){
+static void xts_x86_irq_masked_preemption_test(void){
 	static const uint8_t key[32]={0};
 	static uint8_t plain[4096],expected[4096],out[4096];
 	crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=true,
 		.key=key,.key_length=sizeof(key),.iv=(uint8_t[16]){0},.iv_length=16,
 		.src=plain,.dst=expected,.length=sizeof(plain)};
 	if(!x86_cpu_has_aes())return;
-	check(!crypto_software_aes_submit(&r),"x86 interrupt reference vector");
+	check(!crypto_software_aes_submit(&r),"x86 AES-NI reference vector");
 	for(unsigned i=0;i<64;i++){
 		uintn_t irq_state=irq_save();
 		r.dst=out;
 		int ret=crypto_x86_aes_submit(&r);
 		irq_restore(irq_state);
 		check(!ret&&!crypto_memneq(out,expected,sizeof(out)),
-			"AES-NI XTS survives timer/preemption stress");
+			"AES-NI XTS remains stable with IRQs masked and task rescheduling");
 		task_yield();
 	}
 }
@@ -375,7 +393,7 @@ static int crypto_ce_selftest(void){
 	xts_data_unit_contract_test();
 	xts_cache_lifecycle_test();
 #if defined(__x86_64__)
-	xts_x86_interrupt_test();
+	xts_x86_irq_masked_preemption_test();
 #endif
 	crypto_memzero(data,8193);free(data);
 	log_info("crypto CE/scalar: %u checks, %u failures",checks,failures);

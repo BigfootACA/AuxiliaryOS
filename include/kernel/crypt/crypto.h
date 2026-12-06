@@ -109,6 +109,7 @@ extern int crypto_provider_register(crypto_provider*provider);
 /* EBUSY is retryable after requests selected before removal have drained. */
 extern int crypto_provider_unregister(crypto_provider*provider);
 extern int crypto_submit(crypto_request*request);
+/* An unnamed submit retries ENOTSUP providers; each provider gets a copy. */
 extern int crypto_submit_provider(const char*name,crypto_request*request);
 extern unsigned crypto_provider_names(char(*names)[64],unsigned capacity);
 extern void crypto_memzero(void*data,size_t len);

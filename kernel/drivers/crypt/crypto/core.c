@@ -230,6 +230,12 @@ int crypto_provider_unregister(crypto_provider*p){
 	return 0;
 }
 
+static bool crypto_provider_matches(crypto_provider*p,const char*name,
+	const crypto_request*r){
+	return p->registered&&!p->removing&&(!name||!strcmp(name,p->name))&&
+		p->ops->supports(p,r->algorithm)&&(!p->ops->accepts||p->ops->accepts(p,r));
+}
+
 unsigned crypto_provider_names(char(*names)[64],unsigned capacity){
 	unsigned n=0;
 	spinlock_lock(&crypto_lock);
@@ -240,13 +246,12 @@ unsigned crypto_provider_names(char(*names)[64],unsigned capacity){
 }
 
 int crypto_submit_provider(const char*name,crypto_request*r){
-	crypto_provider*p;
+	crypto_provider*p,*next;
 	int result;
+	bool retry;
 	if(unlikely((result=crypto_request_validate(r))!=0))return result;
 	spinlock_lock(&crypto_lock);
-	for(p=crypto_providers;p;p=p->next)
-		if(p->registered&&!p->removing&&(!name||!strcmp(name,p->name))&&
-			p->ops->supports(p,r->algorithm)&&(!p->ops->accepts||p->ops->accepts(p,r)))break;
+	for(p=crypto_providers;p&&!crypto_provider_matches(p,name,r);p=p->next);
 	if(!p){
 		spinlock_unlock(&crypto_lock);
 		RET(ENOTSUP);
@@ -257,15 +262,34 @@ int crypto_submit_provider(const char*name,crypto_request*r){
 	}
 	p->users++;
 	spinlock_unlock(&crypto_lock);
-	if((result=mutex_lock(&p->request_lock))==0){
-		result=p->ops->submit(p,r);
-		mutex_unlock(&p->request_lock);
+	for(;;){
+		crypto_request request=*r;
+		if((result=mutex_lock(&p->request_lock))==0){
+			result=p->ops->submit(p,&request);
+			mutex_unlock(&p->request_lock);
+			/* ENOTSUP discards provider request changes before fallback. */
+			if(result!=ENOTSUP)*r=request;
+		}
+		retry=false;
+		spinlock_lock(&crypto_lock);
+		if(result==ENOTSUP&&!name)
+			for(next=p->next;next;next=next->next)
+				if(crypto_provider_matches(next,NULL,r)){
+					if(unlikely(next->users==UINT_MAX)){result=EOVERFLOW;break;}
+					next->users++;
+					WARN_ON(!p->users);
+					if(p->users)p->users--;
+					p=next;retry=true;break;
+				}
+		if(retry){
+			spinlock_unlock(&crypto_lock);
+			continue;
+		}
+		WARN_ON(!p->users);
+		if(p->users)p->users--;
+		spinlock_unlock(&crypto_lock);
+		return result;
 	}
-	spinlock_lock(&crypto_lock);
-	WARN_ON(!p->users);
-	if(p->users)p->users--;
-	spinlock_unlock(&crypto_lock);
-	return result;
 }
 
 int crypto_submit(crypto_request*r){
