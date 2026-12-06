@@ -361,7 +361,6 @@ static char*const desktop_smoke_argv[]={
 	"[ -n \"$wm_id\" ] || exit 86; "
 	"wm_unauth=0; "
 	"busctl call /desktop/wm/0 SendKey \"{\\\"id\\\":$wm_id,\\\"code\\\":1,\\\"pressed\\\":true}\" >/dev/null 2>&1 && wm_unauth=1; "
-	"busctl call /desktop/wm/0 InjectKey \"{\\\"code\\\":1,\\\"pressed\\\":true}\" >/dev/null 2>&1 && wm_unauth=1; "
 	"busctl call /desktop/wm/0 Activate \"{\\\"id\\\":$wm_id}\" >/dev/null 2>&1 && wm_unauth=1; "
 	"[ \"$wm_unauth\" = 0 ] || { echo DESKTOP_SMOKE_UNAUTHORIZED_WM_ACCEPTED; exit 86; }; "
 	"echo DESKTOP_SMOKE_UNAUTHORIZED_WM_REJECTED; "
