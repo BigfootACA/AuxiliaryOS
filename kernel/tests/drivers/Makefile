@@ -119,6 +119,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qtee-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qtee-ram-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-keymint-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-keymint-decrypt-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-key-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o

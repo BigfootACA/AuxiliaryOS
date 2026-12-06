@@ -8,5 +8,6 @@ include $(if $(CONFIG_BLK_DEV_NVME),$(TOPDIR)/kernel/drivers/storage/nvme/Makefi
 include $(TOPDIR)/kernel/drivers/storage/scsi/Makefile
 include $(if $(CONFIG_UFS),$(TOPDIR)/kernel/drivers/storage/ufs/Makefile)
 target-kernel-drivers-storage += $(O)/kernel/drivers/storage/rpmb.c.o
+target-kernel-drivers-storage += $(O)/kernel/drivers/storage/userdata-key.c.o
 $(O)/kernel/drivers/storage/builtin.a: $(target-kernel-drivers-storage)
 target-kernel-drivers += $(O)/kernel/drivers/storage/builtin.a

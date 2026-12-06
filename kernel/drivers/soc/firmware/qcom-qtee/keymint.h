@@ -4,6 +4,8 @@
 
 #include"qcom-qtee.h"
 
+typedef struct file file;
+
 #define QCOM_KEYMINT_LIMIT 1024U
 #define QCOM_KEYMINT_BEGIN 0x310fU
 #define QCOM_KEYMINT_UPDATE 0x3111U
@@ -13,6 +15,7 @@
 #define QCOM_KEYMINT_PLAIN_SIZE 254U
 #define QCOM_KEYMINT_EPHEMERAL_SIZE 100U
 #define QCOM_KEYMINT_TAG_LIMIT 64U
+#define QCOM_KEYMINT_REQUIRES_UPGRADE 62
 
 typedef struct qcom_keymint_input{
 	uint8_t blob[QCOM_KEYMINT_LIMIT],appid[64];
@@ -47,6 +50,7 @@ extern int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_inp
 extern int qcom_keymint_status(const void*buffer,size_t size,int32_t*status);
 extern int qcom_keymint_parse_policy(const void*blob,size_t size,qcom_keymint_policy*policy);
 extern int qcom_keymint_read_input(qcom_keymint_input*input,const struct gendisk*userdata);
+extern int qcom_keymint_read_directory(file*directory,bool decrypt,qcom_keymint_input*input);
 extern int qcom_keymint_unwrap(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
 extern int qcom_keymint_gate(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 

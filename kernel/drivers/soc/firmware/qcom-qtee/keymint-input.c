@@ -29,39 +29,20 @@ out:
 	return r;
 }
 
-int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata)
-{
-	static const char*const path[]={"vold","metadata_encryption","key"};
+int qcom_keymint_read_directory(file*directory,bool decrypt,qcom_keymint_input*input){
 	static const uint8_t prefix[128]="Android secdiscardable SHA512";
-	char binding[16],partuuid[38];
-	gendisk*disk=NULL;
-	fs_driver*driver;
-	file*root=NULL,*directory=NULL,*pending=NULL;
+	char binding[16];
+	file*pending=NULL;
 	crypto_hash*hash=NULL;
 	uint8_t*discardable=NULL,version;
 	size_t size=0;
 	int r;
-	if(!input)return EINVAL;
-	memset(input,0,sizeof(*input));
+	if(!directory||!input)return EINVAL;
+	crypto_memzero(input,sizeof(*input));
+	if(!decrypt||!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||
+		strcmp(binding,"none"))return EPERM;
+	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY))return EROFS;
 	input->decrypt=true;
-	/* An explicit reviewed binding policy is required; there is no default. */
-	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||strcmp(binding,"none"))return EPERM;
-	if(!cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.metadata_partuuid"))return EPERM;
-	disk=blk_disk_get_by_partlabel("metadata");
-	if(!qcom_ufs_readonly_metadata(disk,userdata,partuuid)){r=EROFS;goto out;}
-	driver=fs_driver_lookup("f2fs");
-	if(!driver){r=ENODEV;goto out;}
-	r=file_open_block_volume(driver,disk->registry_id,true,&root);
-	if(r)goto out;
-	if(!root->fs||!(root->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
-	for(unsigned i=0;i<ARRAY_SIZE(path);i++){
-		file*next=NULL;
-		r=file_open(directory?:root,&next,path[i],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
-		if(r)goto out;
-		if(directory)file_close(directory);
-		directory=next;
-		if(directory->fs!=root->fs){r=EXDEV;goto out;}
-	}
 	r=file_open(directory,&pending,"keymaster_key_blob_upgraded",FILE_READ|FILE_NOFOLLOW);
 	if(r!=ENOENT){if(!r)r=EBUSY;goto out;}
 	r=read_file(directory,"version",&version,1,&size);
@@ -84,9 +65,39 @@ out:
 	if(hash)crypto_hash_free(hash);
 	if(discardable){crypto_memzero(discardable,16384);free(discardable);}
 	if(pending)file_close(pending);
+	if(r)crypto_memzero(input,sizeof(*input));
+	return r;
+}
+
+int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata){
+	static const char*const path[]={"vold","metadata_encryption","key"};
+	char partuuid[38];
+	gendisk*disk=NULL;
+	fs_driver*driver;
+	file*root=NULL,*directory=NULL;
+	int r;
+	if(!input)return EINVAL;
+	crypto_memzero(input,sizeof(*input));
+	if(!cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.metadata_partuuid"))return EPERM;
+	disk=blk_disk_get_by_partlabel("metadata");
+	if(!qcom_ufs_readonly_metadata(disk,userdata,partuuid)){r=EROFS;goto out;}
+	driver=fs_driver_lookup("f2fs");
+	if(!driver){r=ENODEV;goto out;}
+	r=file_open_block_volume(driver,disk->registry_id,true,&root);
+	if(r)goto out;
+	if(!root->fs||!(root->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
+	for(unsigned i=0;i<ARRAY_SIZE(path);i++){
+		file*next=NULL;
+		r=file_open(directory?:root,&next,path[i],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
+		if(r)goto out;
+		if(directory)file_close(directory);
+		directory=next;
+		if(directory->fs!=root->fs){r=EXDEV;goto out;}
+	}
+	r=qcom_keymint_read_directory(directory,true,input);
+out:
 	if(directory)file_close(directory);
 	if(root)file_close(root);
 	if(disk)blk_disk_put(disk);
-	if(r)crypto_memzero(input,sizeof(*input));
 	return r;
 }

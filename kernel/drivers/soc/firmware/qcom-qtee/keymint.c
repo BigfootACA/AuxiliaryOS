@@ -231,7 +231,7 @@ static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*r
 	if(!r&&(s->stopped||s->poisoned))r=ECANCELED;
 	log_debug("sendCmd id=%#x transport_r=%d object_result=%d status=%d status_valid=%u",command,r,object,status,status!=INT32_MIN);
 	if(!r)*body_size=qcom_qtee_read32((uint8_t*)response+4);
-	if(!r&&status)r=EREMOTEIO;
+	if(!r&&status)r=status==-QCOM_KEYMINT_REQUIRES_UPGRADE?EKEYREJECTED:EREMOTEIO;
 	if(s->shared_quiesced){
 		scrub(s,&s->in);
 		scrub(s,&s->out);

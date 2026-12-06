@@ -141,6 +141,7 @@ VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
+VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -2994,6 +2995,16 @@ expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
 	"sensor subscriptions stop after credentials change"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
+if group_selected userdata-key;then
+	run_case "userdata-key" 1 yes \
+		"loglevel=6 driver_selftest=userdata-key,qcom-keymint-decrypt kernel_only_test poweroff_after_test"
+	expect_in "userdata-key" "$LOGDIR/userdata-key.log" \
+		'userdata key source self test: [1-9][0-9]* passed, 0 failed' \
+		"the userdata KeyMint and ICE key source selftest passes"
+	expect_in "userdata-key" "$LOGDIR/userdata-key.log" \
+		'Qualcomm KeyMint decrypt self test: [1-9][0-9]* passed, 0 failed' \
+		"the existing-container KeyMint decrypt chain passes"
+fi
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"
@@ -4052,6 +4063,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'block rescan self test: [1-9][0-9]* passed, 0 failed' \
 	"the block partition rescan selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'userdata key source self test: [1-9][0-9]* passed, 0 failed' \
+	"the userdata KeyMint and ICE key source selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'SCSI self test passed' \
 	"the SCSI subsystem selftest passes"
