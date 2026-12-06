@@ -472,7 +472,7 @@ int portal_step(portal*s,int timeout){
 	portal_uri_expire(s,now);
 	struct pollfd fds[2]={{.fd=s->bus,.events=POLLIN}};
 	nfds_t count=1;
-	if(s->adb_dirty||now>=s->adb_check){
+	if(!s->ops&&(s->adb_dirty||now>=s->adb_check)){
 		s->adb_dirty=false;(void)portal_adb_refresh(s);
 		portal_notify_flush(s);
 		now=portal_now();s->adb_check=now+1000;
