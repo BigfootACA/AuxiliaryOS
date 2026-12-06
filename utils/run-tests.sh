@@ -2181,6 +2181,8 @@ if group_selected userdata;then
 	fi
 	if [ "$USERDATA_FIXTURE_READY" = 1 ]&&{
 	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-ext4-fscrypt.json" ]||
+	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-ext4-android-stock.json" ]||
+	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-ext4-android-metadata-csum.json" ]||
 	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-fscrypt.json" ]||
 	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" ];};then
 		if ! python3 "$TOPDIR/utils/userdata-image.py" create \
@@ -2194,6 +2196,8 @@ if group_selected userdata;then
 	fi
 	if [ "$USERDATA_FIXTURE_READY" = 1 ]&&
 	   [ -s "$USERDATA_FIXTURE_DIR/manifest-ext4-fscrypt.json" ]&&
+	   [ -s "$USERDATA_FIXTURE_DIR/manifest-ext4-android-stock.json" ]&&
+	   [ -s "$USERDATA_FIXTURE_DIR/manifest-ext4-android-metadata-csum.json" ]&&
 	   [ -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-fscrypt.json" ]&&
 	   [ -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" ]&&
 	   python3 -B "$TOPDIR/utils/test-userdata-crypto.py" \
@@ -2202,6 +2206,12 @@ if group_selected userdata;then
 		>"$LOGDIR/userdata-p0-fixture.log" 2>&1&&
 	   python3 -B "$TOPDIR/utils/test-userdata-images.py" \
 		>"$LOGDIR/userdata-images.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/userdata-image.py" verify \
+		"$USERDATA_FIXTURE_DIR/manifest-ext4-android-stock.json" \
+		>"$LOGDIR/userdata-ext4-android-stock.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/userdata-image.py" verify \
+		"$USERDATA_FIXTURE_DIR/manifest-ext4-android-metadata-csum.json" \
+		>"$LOGDIR/userdata-ext4-android-metadata-csum.log" 2>&1&&
 	   python3 -B "$TOPDIR/utils/userdata-image.py" verify \
 		"$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" \
 		>"$LOGDIR/userdata-default-key-verify.log" 2>&1&&
@@ -2218,6 +2228,8 @@ if group_selected userdata;then
 				"$LOGDIR/userdata-crypto.log" \
 				"$LOGDIR/userdata-p0-fixture.log" \
 				"$LOGDIR/userdata-images.log" \
+				"$LOGDIR/userdata-ext4-android-stock.log" \
+				"$LOGDIR/userdata-ext4-android-metadata-csum.log" \
 				"$LOGDIR/userdata-default-key-verify.log" \
 				"$LOGDIR/userdata-qemu-fixtures.log";do
 				[ -f "$log" ]&&tail -40 "$log"

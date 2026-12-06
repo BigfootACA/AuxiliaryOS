@@ -14,16 +14,15 @@ SPEC.loader.exec_module(userdata_image)
 
 
 class UserdataImageTest(unittest.TestCase):
-    def test_ext4_image_uses_android_metadata_checksum_profile(self):
-        features = userdata_image.EXT4_PROFILE_FEATURES.split(",")
-        self.assertEqual(userdata_image.EXT4_PROFILE,
-                         "android-metadata-csum")
-        for feature in ("metadata_csum", "64bit", "quota", "encrypt"):
-            with self.subTest(feature=feature):
-                self.assertIn(feature, features)
-        for feature in ("^metadata_csum_seed", "^flex_bg", "^uninit_bg"):
-            with self.subTest(feature=feature):
-                self.assertIn(feature, features)
+    def test_android_ext4_profiles_are_distinct(self):
+        stock = userdata_image.ANDROID_EXT4_PROFILES["android-stock"]
+        metadata = userdata_image.ANDROID_EXT4_PROFILES[
+            "android-metadata-csum"]
+        self.assertIn("uninit_bg", stock["required"])
+        self.assertIn("quota", stock["required"])
+        self.assertIn("metadata_csum", metadata["required"])
+        self.assertIn("64bit", metadata["required"])
+        self.assertIn("uninit_bg", metadata["forbidden"])
 
     def test_fbe_extents_round_up_to_physical_data_units(self):
         manifest = {

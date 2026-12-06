@@ -28,13 +28,41 @@ FILESYSTEM_UUIDS = {
     "ext4": "a24b3bc1-2585-4a29-9d50-7cde6ad72d10",
     "f2fs": "a24b3bc1-2585-4a29-9d50-7cde6ad72d11",
 }
-EXT4_PROFILE = "android-metadata-csum"
-EXT4_PROFILE_FEATURES = (
-    "^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,^uninit_bg,"
-    "metadata_csum,64bit,sparse_super,large_file,filetype,dir_index,"
-    "ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,quota,"
-    "encrypt"
-)
+ANDROID_EXT4_PROFILES = {
+    "android-stock": {
+        "uuid": "a24b3bc1-2585-4a29-9d50-7cde6ad72d12",
+        "features": (
+            "^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,"
+            "^metadata_csum,^resize_inode,sparse_super,large_file,filetype,"
+            "dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,"
+            "extra_isize,uninit_bg,quota"
+        ),
+        "required": (
+            "has_journal", "dir_index", "filetype", "extent", "ext_attr",
+            "sparse_super", "large_file", "huge_file", "dir_nlink",
+            "extra_isize", "uninit_bg", "quota",
+        ),
+        "forbidden": ("metadata_csum", "64bit", "flex_bg", "resize_inode"),
+    },
+    "android-metadata-csum": {
+        "uuid": "a24b3bc1-2585-4a29-9d50-7cde6ad72d13",
+        "features": (
+            "^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,"
+            "^uninit_bg,metadata_csum,64bit,sparse_super,large_file,filetype,"
+            "dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,"
+            "extra_isize,quota"
+        ),
+        "required": (
+            "has_journal", "dir_index", "filetype", "extent", "ext_attr",
+            "sparse_super", "large_file", "huge_file", "dir_nlink",
+            "extra_isize", "metadata_csum", "64bit", "quota",
+        ),
+        "forbidden": (
+            "metadata_csum_seed", "orphan_file", "flex_bg", "resize_inode",
+            "uninit_bg",
+        ),
+    },
+}
 FS_IOC_SET_ENCRYPTION_POLICY = (2 << 30) | (12 << 16) | (ord("f") << 8) | 19
 FS_IOC_ADD_ENCRYPTION_KEY = (3 << 30) | (80 << 16) | (ord("f") << 8) | 23
 FS_IOC_GET_ENCRYPTION_NONCE = (2 << 30) | (16 << 16) | (ord("f") << 8) | 27
@@ -214,12 +242,10 @@ def create_filesystem_image(fs_type, image_path, mountpoint, size):
              uuid, "-T", str(FIXED_EPOCH), "-R", f"{uid}:{gid}",
              str(image_path)])
     elif fs_type == "ext4":
-        run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-I", "512",
-             "-g", "256", "-N", "1024", "-O", EXT4_PROFILE_FEATURES,
+        run(["mkfs.ext4", "-q", "-F", "-O", "encrypt,metadata_csum,64bit",
              "-U", uuid, "-E",
              f"root_owner={uid}:{gid},lazy_itable_init=0,lazy_journal_init=0",
              str(image_path)])
-        run(["tune2fs", "-Q", "usrquota,grpquota", str(image_path)])
     else:
         raise ValueError("unsupported filesystem type")
 
@@ -275,9 +301,6 @@ def create_filesystem_image(fs_type, image_path, mountpoint, size):
             },
             "files": records,
         }
-        if fs_type == "ext4":
-            manifest["ext4_profile"] = EXT4_PROFILE
-            manifest["ext4_profile_extension"] = ["encrypt"]
         return manifest
     finally:
         if mounted:
@@ -358,6 +381,56 @@ def verify_plain_image(image_path, manifest):
         raise RuntimeError("unknown filesystem in manifest")
 
 
+def create_android_ext4_profile_image(output_dir, profile_name, size):
+    profile = ANDROID_EXT4_PROFILES[profile_name]
+    image_name = f"userdata-ext4-{profile_name}.img"
+    image_path = output_dir / image_name
+    with open(image_path, "wb") as image:
+        image.truncate(size)
+    uid, gid = os.getuid(), os.getgid()
+    run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-I", "512",
+         "-g", "256", "-N", "1024", "-O", profile["features"],
+         "-U", profile["uuid"], "-E",
+         f"root_owner={uid}:{gid},lazy_itable_init=0,lazy_journal_init=0",
+         str(image_path)])
+    root(["tune2fs", "-Q", "usrquota,grpquota", str(image_path)])
+    manifest = {
+        "filesystem": "ext4",
+        "filesystem_uuid": profile["uuid"],
+        "image": image_name,
+        "image_sha256": file_sha256(image_path),
+        "image_size": size,
+        "android_profile": profile_name,
+        "fscrypt": False,
+        "master_key_hex": None,
+        "policy": None,
+        "required_features": list(profile["required"]),
+        "forbidden_features": list(profile["forbidden"]),
+        "files": [],
+    }
+    verify_android_ext4_profile(image_path, manifest)
+    return manifest
+
+
+def verify_android_ext4_profile(image_path, manifest):
+    if file_sha256(image_path) != manifest["image_sha256"]:
+        raise RuntimeError("Android ext4 profile image SHA-256 mismatch")
+    run(["e2fsck", "-fn", str(image_path)])
+    result = subprocess.run(["dumpe2fs", "-h", str(image_path)],
+                            check=True, capture_output=True, text=True)
+    line = next((item for item in result.stdout.splitlines()
+                 if item.startswith("Filesystem features:")), None)
+    if line is None:
+        raise RuntimeError("cannot read Android ext4 profile features")
+    features = set(line.partition(":")[2].split())
+    missing = set(manifest["required_features"]) - features
+    unexpected = set(manifest["forbidden_features"]) & features
+    if missing or unexpected:
+        raise RuntimeError(
+            f"Android ext4 profile mismatch: missing={sorted(missing)}, "
+            f"unexpected={sorted(unexpected)}")
+
+
 def create_images(output_dir, requested, size):
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="userdata-image-",
@@ -407,6 +480,13 @@ def create_images(output_dir, requested, size):
                 verify_default_key_image(metadata_path, metadata_manifest)
                 print(f"created {metadata_name} sha256={metadata_manifest['image_sha256']}")
             print(f"created {image_name} sha256={manifest['image_sha256']}")
+        if requested in ("all", "ext4"):
+            for profile_name in ANDROID_EXT4_PROFILES:
+                manifest = create_android_ext4_profile_image(
+                    output_dir, profile_name, size)
+                manifest_path = output_dir / f"manifest-ext4-{profile_name}.json"
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+                print(f"created {manifest['image']} sha256={manifest['image_sha256']}")
     return 0
 
 
@@ -414,7 +494,9 @@ def verify_manifest(manifest_path):
     manifest_path = Path(manifest_path)
     manifest = json.loads(manifest_path.read_text())
     image_path = manifest_path.parent / manifest["image"]
-    if "metadata_key_hex" in manifest:
+    if "android_profile" in manifest:
+        verify_android_ext4_profile(image_path, manifest)
+    elif "metadata_key_hex" in manifest:
         verify_default_key_image(image_path, manifest)
         fs_type = manifest["filesystem"]
         plain_manifest_path = manifest_path.parent / f"manifest-{fs_type}-fscrypt.json"

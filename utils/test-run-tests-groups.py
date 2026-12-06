@@ -383,6 +383,8 @@ class Runner(unittest.TestCase):
         self.userdata_dir = self.directory / 'userdata-images'
         self.userdata_dir.mkdir()
         for name in ('manifest-ext4-fscrypt.json',
+                     'manifest-ext4-android-stock.json',
+                     'manifest-ext4-android-metadata-csum.json',
                      'manifest-f2fs-fscrypt.json',
                      'manifest-f2fs-default-key.json'):
             (self.userdata_dir / name).write_text('fixture\n')

@@ -6,26 +6,31 @@ real userdata images.
 
 ## Images
 
-`utils/userdata-image.py create <directory> --format all` creates three
+`utils/userdata-image.py create <directory> --format all` creates five
 128 MiB images:
 
-* `userdata-ext4-fscrypt.img`: ext4 with an fscrypt v2 encrypted directory,
-  based on the `android-metadata-csum` profile plus ext4's `encrypt` feature.
+* `userdata-ext4-fscrypt.img`: ext4 with an fscrypt v2 encrypted directory.
+* `userdata-ext4-android-stock.img`: the Android stock ext4 feature profile.
+* `userdata-ext4-android-metadata-csum.img`: the Android metadata-checksum
+  ext4 feature profile.
 * `userdata-f2fs-fscrypt.img`: F2FS with an fscrypt v2 encrypted directory
   using `IV_INO_LBLK_64`.
 * `userdata-f2fs-default-key.img`: the F2FS image with the default-key XTS
   layer applied to metadata and non-FBE blocks. FIEMAP extents identify FBE
   file data that must skip the outer layer.
 
-Each image has a JSON manifest containing its hash, synthetic keys, policy,
-file hashes and, for F2FS, physical extents. The generator mounts loop-backed
-images and needs passwordless `sudo -n` for loop setup, mount and unmount. The
-host also needs `mkfs.ext4`, `mkfs.f2fs`, `e2fsck`, `fsck.f2fs`, and a Linux
-kernel with ext4/F2FS fscrypt support.
+Each image has a JSON manifest containing its hash, file list and profile or
+fscrypt policy. Encrypted images include synthetic keys; F2FS includes
+physical extents. The generator mounts loop-backed images and needs
+passwordless `sudo -n` for loop setup, mount and unmount. The host also needs
+`mkfs.ext4`, `mkfs.f2fs`, `tune2fs`, `dumpe2fs`, `e2fsck`, `fsck.f2fs`, and a
+Linux kernel with ext4/F2FS fscrypt support.
 
 ```sh
 python3 utils/userdata-image.py create /path/to/images --format all
 python3 utils/userdata-image.py verify /path/to/images/manifest-ext4-fscrypt.json
+python3 utils/userdata-image.py verify /path/to/images/manifest-ext4-android-stock.json
+python3 utils/userdata-image.py verify /path/to/images/manifest-ext4-android-metadata-csum.json
 python3 utils/userdata-image.py verify /path/to/images/manifest-f2fs-fscrypt.json
 python3 utils/userdata-image.py verify /path/to/images/manifest-f2fs-default-key.json
 python3 -B utils/test-userdata-crypto.py
@@ -33,9 +38,10 @@ python3 -B utils/test-userdata-rw-fixture.py
 python3 -B utils/test-userdata-images.py
 ```
 
-The default-key image is decrypted and hash-checked by the host tool. It is
-not mounted in the Linux guest because the host kernel has no dm-default-key
-target. The guest read/write checks cover the raw ext4 and F2FS fscrypt images.
+The Android profile images are metadata-only profile checks. The default-key
+image is decrypted and hash-checked by the host tool, but not mounted in the
+Linux guest because the host kernel has no dm-default-key target. Guest
+read/write checks cover the raw ext4 and F2FS fscrypt images.
 
 ## QEMU test group
 
