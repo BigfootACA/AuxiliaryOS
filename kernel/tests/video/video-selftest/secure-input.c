@@ -142,6 +142,13 @@ void test_window_input_secure_tag(void){
 	   sizeof(f->pixels),&f->mode,1,0))!=0)goto out;
 	f->display_registered=true;
 	f->windowdev.display=&f->dev;
+	{
+		display_record identity={0};
+		if((r=display_endpoint_record_get(f->display.endpoint,&identity))!=0)
+			goto out;
+		f->windowdev.endpoint_id=identity.id;
+		f->windowdev.attachment_id=identity.attachment;
+	}
 	mutex_init(&f->windowdev.lock,"window-secure-input");
 	spinlock_init(&f->windowdev.clients_lock);
 	window_device_clipboard_init(&f->windowdev);
