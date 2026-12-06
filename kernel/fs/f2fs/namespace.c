@@ -643,6 +643,7 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 	if((r=ns_xattr_header(data,capacity)))return r;
 	initialized=!ns_xattr_zero_header(data);
 	if(!(output=calloc(1,capacity)))return ENOMEM;
+	copy.output=output;
 	ns_put_le32(output,F2FS_NS_XATTR_MAGIC);
 	ns_put_le32(output+4,1U);
 	if(initialized){
