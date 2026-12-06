@@ -483,18 +483,6 @@ int blk_crypto_keyslot_take_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key
 	return r;
 }
 
-int blk_crypto_keyslot_adopt_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key){
-	blk_crypto_profile*profile;
-	int r=0;
-	if(!slot||!key||!(profile=slot->profile))return EINVAL;
-	if((r=mutex_lock(&profile->lock))!=0)return r;
-	if(slot->key!=key||slot->failed_key_valid||
-		(slot->owned_key&&slot->owned_key!=key))r=EINVAL;
-	else slot->owned_key=key;
-	mutex_unlock(&profile->lock);
-	return r;
-}
-
 int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
 	int first=0,r;
 	if(unlikely(!profile))RET(EINVAL);
@@ -603,6 +591,10 @@ unsigned blk_crypto_test_zeroized_keys(void){
 
 void blk_crypto_test_reset_zeroized(void){
 	crypto_test_zeroized_key_count=0;
+}
+
+void blk_crypto_test_note_zeroized(void){
+	crypto_test_zeroized_key_count++;
 }
 #endif
 

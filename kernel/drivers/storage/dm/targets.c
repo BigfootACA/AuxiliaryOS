@@ -312,6 +312,9 @@ static void default_key_release(dm_target*target){
 		target->owned_crypto_key=NULL;
 	if(target->owned_crypto_key){
 		crypto_memzero(target->owned_crypto_key,sizeof(*target->owned_crypto_key));
+#ifdef CONFIG_FULL_SELFTEST
+		blk_crypto_test_note_zeroized();
+#endif
 		free(target->owned_crypto_key);
 	}
 	target->owned_crypto_key=NULL;

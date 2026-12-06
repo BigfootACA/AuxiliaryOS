@@ -421,8 +421,7 @@ int dm_default_key_adopt_owned_key(gendisk*disk,blk_crypto_key*key){
 		target->owned_crypto_key=key,r=0;
 	else if(!target->crypto_keyslot||!target->crypto_profile)
 		r=EINVAL;
-	else if((r=blk_crypto_keyslot_adopt_ownership(target->crypto_keyslot,key))==0)
-		target->owned_crypto_key=key;
+	else target->owned_crypto_key=key,r=0;
 	mutex_unlock(&dm_lock);
 	return r;
 }

@@ -359,12 +359,73 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 		ipcbus_write_map_end(&create_writer);
 		r=dm_test_call("Create",&create_writer,create_reply,64*sizeof(*create_reply),&create_length);
 		verify(r==EIO,"fail Create when ICE programming fails");
-			verify(!blk_crypto_test_slot_key(&fake.profile,0)&&
-				!blk_crypto_test_slot_key_owned(&fake.profile,0),
+		verify(!blk_crypto_test_slot_key(&fake.profile,0)&&
+			!blk_crypto_test_slot_key_owned(&fake.profile,0),
 			"do not retain the freed Create key in a failed ICE slot");
 	}
 	fake.program_error=0;
 	fake.evict_error=0;
+	{
+		static const char create_key_hex[]=
+			"000102030405060708090a0b0c0d0e0f"
+			"101112131415161718191a1b1c1d1e1f"
+			"202122232425262728292a2b2c2d2e2f"
+			"303132333435363738393a3b3c3d3e3f";
+		gendisk*created=NULL;
+		char created_name[FILE_NAME_MAX]={0};
+		int64_t handle;
+		unsigned before_create_zeroized=blk_crypto_test_zeroized_keys();
+		ipcbus_view result;
+		ipcbus_writer create_writer;
+		ipcbus_writer_init(&create_writer,create_request,64*sizeof(*create_request));
+		ipcbus_write_map_begin(&create_writer);
+		ipcbus_write_key(&create_writer,"cipher");ipcbus_write_string(&create_writer,"aes-xts-plain64");
+		ipcbus_write_key(&create_writer,"key");ipcbus_write_string(&create_writer,create_key_hex);
+		ipcbus_write_key(&create_writer,"iv_offset");ipcbus_write_int(&create_writer,16);
+		ipcbus_write_key(&create_writer,"backing");ipcbus_write_string(&create_writer,"dm-default-key-test");
+		ipcbus_write_key(&create_writer,"start");ipcbus_write_int(&create_writer,0);
+		ipcbus_write_key(&create_writer,"sector_size");ipcbus_write_int(&create_writer,4096);
+		ipcbus_write_key(&create_writer,"iv_large_sectors");ipcbus_write_bool(&create_writer,true);
+		ipcbus_write_key(&create_writer,"allow_discards");ipcbus_write_bool(&create_writer,true);
+		ipcbus_write_map_end(&create_writer);
+		r=dm_test_call("Create",&create_writer,create_reply,64*sizeof(*create_reply),&create_length);
+		result=ipcbus_view_root(create_reply,create_length,NULL);
+		if(!r){
+			const char*name=ipcbus_view_string(ipcbus_view_get(result,"name"),NULL);
+			if(name)strlcpy(created_name,name,sizeof(created_name));
+			created=created_name[0]?blk_disk_get_by_name(created_name):NULL;
+		}
+		verify(!r&&created,"create an ICE-backed mapping for ownership adoption");
+		if(created){
+			blk_disk_put(created);created=NULL;
+			ipcbus_writer_init(&create_writer,create_request,64*sizeof(*create_request));
+			ipcbus_write_map_begin(&create_writer);
+			ipcbus_write_key(&create_writer,"name");ipcbus_write_string(&create_writer,created_name);
+			ipcbus_write_map_end(&create_writer);
+			r=dm_test_call("Detach",&create_writer,create_reply,64*sizeof(*create_reply),&create_length);
+			result=ipcbus_view_root(create_reply,create_length,NULL);
+			verify(!r&&ipcbus_view_int(ipcbus_view_get(result,"handle"),&handle),
+				"detach the ICE-backed mapping into a key lease");
+			if(!r){
+				r=dm_test_rebind_ex((uint64_t)handle,"dm-default-key-test",64,16,0);
+				verify(!r,"rebind the ICE-backed key lease");
+				verify(!blk_crypto_test_slot_key_owned(&fake.profile,0),
+					"keep the ICE slot as a borrower after Rebind adoption");
+				created=blk_disk_get_by_name(created_name);
+				verify(created!=NULL,"republish the ICE-backed mapping after Rebind");
+				if(created){
+					blk_disk_put(created);
+					r=dm_remove(created);
+					verify(!r,"remove the ICE-backed mapping after Rebind");
+					created=NULL;
+				}
+				verify(blk_crypto_test_zeroized_keys()==before_create_zeroized+1&&
+					!blk_crypto_test_slot_key(&fake.profile,0),
+					"zero and free the ICE-owned key exactly once");
+			}
+		}
+		if(created)dm_remove(created);
+	}
 	wrong_params.sector_size=512;
 	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
 		verify(!blk_crypto_init_key(&wrong_key,wrong_bytes,sizeof(wrong_bytes),BLK_CRYPTO_KEY_TYPE_RAW,
