@@ -166,6 +166,12 @@ static bool teardown_registered(dm_teardown_fixture*f){
 	return found;
 }
 
+static bool teardown_binding_zero(const dm_default_key_binding*binding){
+	const uint8_t*bytes=(const uint8_t*)binding;
+	for(size_t index=0;index<sizeof(*binding);index++)if(bytes[index])return false;
+	return true;
+}
+
 static bool teardown_lease_evicts_once(unsigned*passed,unsigned*failed){
 	static dm_teardown_fixture fixture;
 	dm_teardown_job job={.fixture=&fixture};
@@ -229,6 +235,8 @@ static bool teardown_delayed_failure(unsigned*passed,unsigned*failed){
 	verify(fixture.evicts==1&&evicts==0,"the delayed clear called the provider once");
 	verify(!fixture.binding.valid&&teardown_registered(&fixture),
 		"a failed Detach leaves a fully registered, queryable mapping");
+	verify(teardown_binding_zero(&fixture.binding),
+		"a failed Detach leaves the binding all-zero");
 	verify(dm_default_key_detach(fixture.mapped,&fixture.binding)==EIO&&fixture.evicts==1,
 		"retrying the failed Detach returns poison without another provider call");
 	teardown_waiting=NULL;
