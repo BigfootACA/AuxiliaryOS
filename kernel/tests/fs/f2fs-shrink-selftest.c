@@ -201,6 +201,52 @@ static const block_device_operations shrink_preflight_ops={
 	.submit=shrink_preflight_submit,.flush=shrink_preflight_flush,
 };
 
+static int shrink_allocator_probe(optical_super*super,f2fs_volume*volume,
+	uint8_t*checkpoint,const f2fs_sit_entry*entries,unsigned type,
+	unsigned allocations,unsigned*completed){
+	uint32_t table=volume->sit_blkaddr+volume->sit_blocks;
+	f2fs_write_page*sit_page=zalloc(sizeof(*sit_page));
+	f2fs_tx*tx=zalloc(sizeof(*tx));
+	int result=ENOMEM;
+	if(!sit_page||!tx)goto out;
+	sit_page->kind=F2FS_TX_TABLE;sit_page->key=table;
+	tx->super=super;tx->v=volume;
+	tx->limit=volume->main_blkaddr+8U*F2FS_BLOCKS_PER_SEG;
+	tx->pages=sit_page;tx->cp=checkpoint;
+	memzero(sit_page->raw,sizeof(sit_page->raw));
+	for(unsigned i=0;i<volume->segment_count_main;i++){
+		size_t offset=(size_t)i*F2FS_SIT_ENTRY_SIZE;
+		f2fs_put16(sit_page->raw+offset,entries[i].vblocks);
+		memcpy(sit_page->raw+offset+2,entries[i].valid,sizeof(entries[i].valid));
+		f2fs_put64(sit_page->raw+offset+66,entries[i].mtime);
+	}
+	f2fs_put64(checkpoint+8,UINT64_MAX);
+	f2fs_put64(checkpoint+16,100);
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		bool node=i>=F2FS_HOT_NODE;
+		tx->logs[i].segno=optical_le32(checkpoint+(node?36:84)+4*(i%3));
+		tx->logs[i].next=optical_le16(checkpoint+(node?68:116)+2*(i%3));
+		tx->logs[i].summary[F2FS_SUM_TYPE]=node;
+	}
+	f2fs_block_owner owner={.log=(f2fs_log_type)type};
+	*completed=0;
+	for(unsigned i=0;i<allocations;i++){
+		uint32_t address;
+		result=f2fs_tx_allocate(tx,&owner,&address);
+		if(result)goto out;
+		(*completed)++;
+	}
+	result=0;
+out:
+	if(tx)while(tx->pages){
+		f2fs_write_page*page=tx->pages;
+		tx->pages=page->next;
+		f2fs_free(page,sizeof(*page));
+	}
+	if(tx)f2fs_free(tx,sizeof(*tx));
+	return result;
+}
+
 static int shrink_preflight(void){
 	uint8_t checkpoint[F2FS_CP_MIN_CHECKSUM]={0};
 	uint8_t sit_bitmap[1]={0};
@@ -298,6 +344,131 @@ static int shrink_preflight(void){
 		failed++;
 	}else log_info("F2FS preflight rotations result=%d writes=%u flushes=%u",
 		result,fixture.writes,fixture.flushes);
+	/* M1: filling the last two HOT_DATA slots rotates after the second
+	 * allocation. The old estimator sees two slots and accepts, but the
+	 * second tail transaction would commit the first move then fail ENOSPC. */
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i]=(f2fs_sit_entry){0};
+		volume.sit_journal[i].entry=entries[i];
+	}
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		uint32_t segment=i;
+		f2fs_put32(checkpoint+(i<3?84:36)+4*(i%3),segment);
+		f2fs_put16(checkpoint+(i<3?116:68)+2*(i%3),1);
+		entries[segment].vblocks=(uint16_t)((i<<10)|1U);
+		entries[segment].valid[0]=0x80;
+	}
+	entries[0].vblocks=(uint16_t)((F2FS_HOT_DATA<<10)|
+		(F2FS_BLOCKS_PER_SEG-2U));
+	memset(entries[0].valid,0xff,sizeof(entries[0].valid));
+	entries[0].valid[sizeof(entries[0].valid)-1]=0xfc;
+	f2fs_put16(checkpoint+116,F2FS_BLOCKS_PER_SEG-2U);
+	for(unsigned i=6;i<8;i++){
+		entries[i].vblocks=1;
+		entries[i].valid[0]=0x80;
+	}
+	for(unsigned i=8;i<10;i++){
+		entries[i].vblocks=1;
+		entries[i].valid[0]=0x80;
+	}
+	for(unsigned i=0;i<volume.segment_count_main;i++)
+		volume.sit_journal[i].entry=entries[i];
+	result=f2fs_resize_preflight(&super,4,0);
+	unsigned completed=0;
+	int relocation=shrink_allocator_probe(&super,&volume,checkpoint,entries,
+		F2FS_HOT_DATA,2,&completed);
+	log_info("M1 red trace next=510 allocations=2 preflight=%d "
+		"allocator-completed=%u allocator-result=%d writes=%u flushes=%u",
+		result,completed,relocation,fixture.writes,fixture.flushes);
+	if(result!=ENOSPC||relocation!=ENOSPC||completed!=1)failed++;
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,4,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("M1 commit result=%d writes=%u flushes=%u",result,
+			fixture.writes,fixture.flushes);
+		failed++;
+	}
+	/* M2: a full current node log must pre-rotate before a node-only tail
+	 * relocation. The old SIT-only scan skips this node entry. */
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i]=(f2fs_sit_entry){0};
+		volume.sit_journal[i].entry=entries[i];
+	}
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		uint32_t segment=i;
+		f2fs_put32(checkpoint+(i<3?84:36)+4*(i%3),segment);
+		f2fs_put16(checkpoint+(i<3?116:68)+2*(i%3),1);
+		entries[segment].vblocks=(uint16_t)((i<<10)|1U);
+		entries[segment].valid[0]=0x80;
+	}
+	entries[3].vblocks=(uint16_t)((F2FS_HOT_NODE<<10)|F2FS_BLOCKS_PER_SEG);
+	memset(entries[3].valid,0xff,sizeof(entries[3].valid));
+	f2fs_put16(checkpoint+68,F2FS_BLOCKS_PER_SEG);
+	for(unsigned i=6;i<8;i++){
+		entries[i].vblocks=1;
+		entries[i].valid[0]=0x80;
+	}
+	entries[8].vblocks=(F2FS_HOT_NODE<<10)|1U;
+	entries[8].valid[0]=0x80;
+	for(unsigned i=0;i<volume.segment_count_main;i++)
+		volume.sit_journal[i].entry=entries[i];
+	result=f2fs_resize_preflight(&super,4,0);
+	completed=0;
+	relocation=shrink_allocator_probe(&super,&volume,checkpoint,entries,
+		F2FS_HOT_NODE,1,&completed);
+	log_info("M2 node-only red trace next=512 allocations=1 preflight=%d "
+		"allocator-completed=%u allocator-result=%d writes=%u flushes=%u",
+		result,completed,relocation,fixture.writes,fixture.flushes);
+	if(result!=ENOSPC||relocation!=ENOSPC||completed)failed++;
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,4,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("M2 node-only commit result=%d writes=%u flushes=%u",result,
+			fixture.writes,fixture.flushes);
+		failed++;
+	}
+	/* M2: a plaintext COLD_DATA source is allocated in WARM_DATA by
+	 * change_data(); charging the source COLD_DATA slots accepts this case. */
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i]=(f2fs_sit_entry){0};
+		volume.sit_journal[i].entry=entries[i];
+	}
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		uint32_t segment=i;
+		f2fs_put32(checkpoint+(i<3?84:36)+4*(i%3),segment);
+		f2fs_put16(checkpoint+(i<3?116:68)+2*(i%3),1);
+		entries[segment].vblocks=(uint16_t)((i<<10)|1U);
+		entries[segment].valid[0]=0x80;
+	}
+	entries[1].vblocks=(uint16_t)((F2FS_WARM_DATA<<10)|F2FS_BLOCKS_PER_SEG);
+	memset(entries[1].valid,0xff,sizeof(entries[1].valid));
+	f2fs_put16(checkpoint+118,F2FS_BLOCKS_PER_SEG);
+	entries[2]=(f2fs_sit_entry){.vblocks=(uint16_t)(F2FS_COLD_DATA<<10)};
+	f2fs_put16(checkpoint+120,0);
+	for(unsigned i=6;i<8;i++){
+		entries[i].vblocks=1;
+		entries[i].valid[0]=0x80;
+	}
+	entries[8].vblocks=(F2FS_COLD_DATA<<10)|1U;
+	entries[8].valid[0]=0x80;
+	for(unsigned i=0;i<volume.segment_count_main;i++)
+		volume.sit_journal[i].entry=entries[i];
+	result=f2fs_resize_preflight(&super,4,0);
+	completed=0;
+	relocation=shrink_allocator_probe(&super,&volume,checkpoint,entries,
+		F2FS_WARM_DATA,1,&completed);
+	log_info("M2 cold-to-warm red trace source=COLD next=0 destination=WARM "
+		"next=512 preflight=%d allocator-completed=%u allocator-result=%d "
+		"writes=%u flushes=%u",result,completed,relocation,fixture.writes,
+		fixture.flushes);
+	if(result!=ENOSPC||relocation!=ENOSPC||completed)failed++;
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,4,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("M2 cold-to-warm commit result=%d writes=%u flushes=%u",result,
+			fixture.writes,fixture.flushes);
+		failed++;
+	}
 	free(volume.sit_journal);volume.sit_journal=NULL;volume.sit_journal_count=0;
 	return failed?EIO:0;
 }

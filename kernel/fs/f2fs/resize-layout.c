@@ -10,47 +10,255 @@ static uint16_t f2fs_resize_log_next(const f2fs_volume*volume,unsigned type){
 	return optical_le16(volume->cp+(type>=F2FS_HOT_NODE?68:116)+2*(type%3));
 }
 
-static bool f2fs_resize_current_log(const f2fs_volume*volume,uint32_t segment){
+typedef struct f2fs_resize_sim_log{
+	uint32_t segno;
+	uint16_t next;
+	f2fs_sit_entry entry;
+}f2fs_resize_sim_log;
+
+typedef struct f2fs_resize_sim{
+	uint32_t limit;
+	uint8_t*available;
+	f2fs_resize_sim_log logs[F2FS_LOG_COUNT];
+}f2fs_resize_sim;
+
+static bool f2fs_resize_sim_current(const f2fs_resize_sim*sim,uint32_t segno){
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
-		if(f2fs_resize_log_segment(volume,i)==segment)return true;
+		if(sim->logs[i].segno==segno)return true;
 	return false;
 }
 
-static int f2fs_resize_log_free_slots(optical_super*super,
-	const f2fs_volume*volume,uint32_t limit,unsigned type,uint64_t*slots){
-	f2fs_sit_entry entry;
-	uint32_t segment=f2fs_resize_log_segment(volume,type);
-	uint16_t next=f2fs_resize_log_next(volume,type);
-	if(next>F2FS_BLOCKS_PER_SEG)return EUCLEAN;
-	if(segment>=limit){*slots=0;return 0;}
-	int error=f2fs_sit_lookup(super,segment,&entry);
-	if(error)return error;
-	*slots=0;
-	for(unsigned offset=next;offset<F2FS_BLOCKS_PER_SEG;offset++)
-		if(!f2fs_test_bit(offset,entry.valid))(*slots)++;
+/* rotate() selects an empty segment below the new main-area limit. The
+ * selected segment becomes a current log; an old empty log below the limit
+ * becomes available again when it is rotated away. */
+static int f2fs_resize_sim_rotate(f2fs_resize_sim*sim,unsigned type){
+	f2fs_resize_sim_log*log=&sim->logs[type];
+	uint32_t selected=sim->limit;
+	for(uint32_t seg=0;seg<sim->limit;seg++)
+		if(sim->available[seg]&&!f2fs_resize_sim_current(sim,seg)){
+			selected=seg;
+			break;
+		}
+	if(selected==sim->limit)return ENOSPC;
+	sim->available[selected]=0;
+	uint32_t old=log->segno;
+	if(old<sim->limit&&!(log->entry.vblocks&F2FS_SIT_VBLOCKS_MASK))
+		sim->available[old]=1;
+	log->segno=selected;
+	log->next=0;
+	memzero(&log->entry,sizeof(log->entry));
+	log->entry.vblocks=(uint16_t)(type<<10);
 	return 0;
 }
 
-static int f2fs_resize_tail_allocations(optical_super*super,
+/* This is deliberately the same state machine as f2fs_tx_allocate(): the
+ * post-fill rotate is part of the allocation's cost even when no later
+ * block uses that log. */
+static int f2fs_resize_sim_allocate(f2fs_resize_sim*sim,unsigned type){
+	f2fs_resize_sim_log*log=&sim->logs[type];
+	int error;
+	if(log->segno>=sim->limit||log->next==F2FS_BLOCKS_PER_SEG){
+		if((error=f2fs_resize_sim_rotate(sim,type)))return error;
+	}
+	if(log->next>=F2FS_BLOCKS_PER_SEG||f2fs_test_bit(log->next,log->entry.valid))
+		return EUCLEAN;
+	if(log->entry.vblocks&F2FS_SIT_VBLOCKS_MASK&&
+		log->entry.vblocks>>10!=type)return EUCLEAN;
+	log->entry.vblocks=(uint16_t)(type<<10)+
+		1+(log->entry.vblocks&F2FS_SIT_VBLOCKS_MASK);
+	log->entry.valid[log->next/8U]|=0x80U>>(log->next%8U);
+	log->next++;
+	while(log->next<F2FS_BLOCKS_PER_SEG&&
+		f2fs_test_bit(log->next,log->entry.valid))log->next++;
+	if(log->next==F2FS_BLOCKS_PER_SEG)
+		return f2fs_resize_sim_rotate(sim,type);
+	return 0;
+}
+
+static int f2fs_resize_sim_init(f2fs_resize_sim*sim,optical_super*super,
+	const f2fs_volume*volume,uint32_t limit){
+	if(!sim||!super||!volume)return EINVAL;
+	*sim=(f2fs_resize_sim){.limit=limit};
+	if(!limit)return EINVAL;
+	if(!(sim->available=calloc(limit,sizeof(*sim->available))))
+		return ENOMEM;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		f2fs_resize_sim_log*log=&sim->logs[i];
+		log->segno=f2fs_resize_log_segment(volume,i);
+		log->next=f2fs_resize_log_next(volume,i);
+		if(log->segno>=volume->segment_count_main||
+			log->next>F2FS_BLOCKS_PER_SEG){
+			f2fs_free(sim->available,limit);
+			sim->available=NULL;
+			return EUCLEAN;
+		}
+		for(unsigned j=0;j<i;j++)if(log->segno==sim->logs[j].segno){
+			f2fs_free(sim->available,limit);
+			sim->available=NULL;
+			return EUCLEAN;
+		}
+		int error=f2fs_sit_lookup(super,log->segno,&log->entry);
+		if(error){
+			f2fs_free(sim->available,limit);
+			sim->available=NULL;
+			return error;
+		}
+	}
+	for(uint32_t seg=0;seg<limit;seg++){
+		if(f2fs_resize_sim_current(sim,seg))continue;
+		f2fs_sit_entry entry;
+		int error=f2fs_sit_lookup(super,seg,&entry);
+		if(error){
+			f2fs_free(sim->available,limit);
+			sim->available=NULL;
+			return error;
+		}
+		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))
+			sim->available[seg]=1;
+	}
+	return 0;
+}
+
+static int f2fs_resize_summary(optical_super*super,const f2fs_volume*volume,
+	uint32_t segment,uint32_t offset,unsigned type,
+	uint8_t summary[F2FS_SUMMARY_SIZE]){
+	uint32_t log_type=F2FS_LOG_COUNT;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
+		if(f2fs_resize_log_segment(volume,i)==segment){log_type=i;break;}
+	uint64_t address;
+	if(log_type<F2FS_LOG_COUNT){
+		if(log_type!=type)return EUCLEAN;
+		if(type<F2FS_HOT_NODE&&(volume->cp_flags&F2FS_CP_COMPACT_SUM))
+			return ENOTSUP;
+		uint64_t end=(uint64_t)volume->cp_start+volume->cp_pack_total;
+		if(!volume->cp_pack_total||end<7U)return EIO;
+		address=end-1U-6U+log_type;
+	}else address=(uint64_t)volume->ssa_blkaddr+segment;
+	uint8_t*block=malloc(F2FS_BLOCK_SIZE);
+	if(!block)return ENOMEM;
+	int error=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE);
+	if(!error&&block[F2FS_SUM_TYPE]!=(type>=F2FS_HOT_NODE))error=EUCLEAN;
+	if(!error)memcpy(summary,block+offset*F2FS_SUMMARY_SIZE,F2FS_SUMMARY_SIZE);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
+	return error;
+}
+
+/* Resolve the destination selected by f2fs_tx_relocate_raw(). A failed
+ * inspection is handled by the caller with all possible destinations, which
+ * keeps preflight conservative when a damaged metadata path cannot be proved. */
+static int f2fs_resize_block_destination(optical_super*super,
+	const f2fs_volume*volume,uint32_t block,unsigned source,
+	f2fs_log_type*destination){
+	uint32_t segment=(block-volume->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
+	uint32_t offset=(block-volume->main_blkaddr)%F2FS_BLOCKS_PER_SEG;
+	uint8_t summary[F2FS_SUMMARY_SIZE];
+	f2fs_nat_entry nat;
+	int error=f2fs_resize_summary(super,volume,segment,offset,source,summary);
+	if(error)return error;
+	uint32_t nid=optical_le32(summary);
+	if((error=f2fs_nat_lookup(super,nid,&nat)))return error;
+	if(!nat.ino||!nat.block)return EIO;
+	if(source>=F2FS_HOT_NODE){
+		if(nat.block!=block)return EIO;
+		uint8_t*node=malloc(F2FS_BLOCK_SIZE);
+		if(!node)return ENOMEM;
+		error=f2fs_node_read(super,nat.ino,node);
+		f2fs_free(node,F2FS_BLOCK_SIZE);
+		if(error)return error;
+		*destination=nat.ino==nid?F2FS_HOT_NODE:F2FS_COLD_NODE;
+		return 0;
+	}
+	uint8_t*inode=malloc(F2FS_BLOCK_SIZE);
+	if(!inode)return ENOMEM;
+	error=f2fs_node_read(super,nat.ino,inode);
+	if(!error){
+		uint16_t mode=optical_le16(inode);
+		bool encrypted=(S_ISREG(mode)||S_ISLNK(mode))&&(inode[2]&4U);
+		*destination=encrypted?(f2fs_log_type)source:
+			(S_ISDIR(mode)?F2FS_HOT_DATA:F2FS_WARM_DATA);
+	}
+	f2fs_free(inode,F2FS_BLOCK_SIZE);
+	return error;
+}
+
+static unsigned f2fs_resize_unknown_destinations(unsigned source,
+	f2fs_log_type destinations[F2FS_LOG_COUNT]){
+	unsigned count=0;
+	if(source>=F2FS_HOT_NODE){
+		destinations[count++]=F2FS_HOT_NODE;
+		destinations[count++]=F2FS_COLD_NODE;
+		return count;
+	}
+	destinations[count++]=(f2fs_log_type)source;
+	if(source!=F2FS_HOT_DATA)destinations[count++]=F2FS_HOT_DATA;
+	if(source!=F2FS_WARM_DATA)destinations[count++]=F2FS_WARM_DATA;
+	return count;
+}
+
+static int f2fs_resize_sim_tail(optical_super*super,
 	const f2fs_volume*volume,const f2fs_resize_layout*plan,
-	uint64_t allocations[F2FS_LOG_COUNT]){
+	f2fs_resize_sim*sim){
+	bool first=true;
 	for(uint32_t segment=plan->main_segments;
 		segment<volume->segment_count_main;segment++){
 		f2fs_sit_entry entry;
 		int error=f2fs_sit_lookup(super,segment,&entry);
 		if(error)return error;
 		uint32_t valid=entry.vblocks&F2FS_SIT_VBLOCKS_MASK;
-		unsigned type=entry.vblocks>>10;
-		if(type>=F2FS_LOG_COUNT)return EUCLEAN;
-		if(type>=F2FS_HOT_NODE||!valid)continue;
-		if(allocations[type]>UINT64_MAX-valid||
-			allocations[F2FS_HOT_NODE]>UINT64_MAX-valid||
-			allocations[F2FS_COLD_NODE]>UINT64_MAX-(uint64_t)valid*3U)
-			return EOVERFLOW;
-		allocations[type]+=valid;
-		/* Each data update can dirty its inode and three indirect nodes. */
-		allocations[F2FS_HOT_NODE]+=valid;
-		allocations[F2FS_COLD_NODE]+=(uint64_t)valid*3U;
+		if(!first&&!valid)continue;
+		if(first){
+			for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
+				if(sim->logs[i].segno>=plan->main_segments&&
+					(error=f2fs_resize_sim_rotate(sim,i)))return error;
+			first=false;
+		}
+		uint64_t data_blocks=0;
+		uint64_t node_hot=0,node_cold=0;
+		for(unsigned offset=0;offset<F2FS_BLOCKS_PER_SEG;offset++){
+			if(!f2fs_test_bit(offset,entry.valid))continue;
+			unsigned source=entry.vblocks>>10;
+			if(source>=F2FS_LOG_COUNT)return EUCLEAN;
+			uint32_t block=volume->main_blkaddr+
+				segment*F2FS_BLOCKS_PER_SEG+offset;
+			f2fs_log_type destination;
+			if(source>=F2FS_HOT_NODE){
+				error=f2fs_resize_block_destination(super,volume,block,
+					source,&destination);
+				if(error){
+					/* A node is placed as either HOT_NODE or COLD_NODE. */
+					if(++node_hot==UINT64_MAX||++node_cold==UINT64_MAX)
+						return EOVERFLOW;
+				}else if(destination==F2FS_HOT_NODE){
+					if(node_hot==UINT64_MAX)return EOVERFLOW;
+					node_hot++;
+				}else if(destination==F2FS_COLD_NODE){
+					if(node_cold==UINT64_MAX)return EOVERFLOW;
+				}else return EUCLEAN;
+				continue;
+			}
+			data_blocks++;
+			error=f2fs_resize_block_destination(super,volume,block,source,
+				&destination);
+			if(error){
+				f2fs_log_type destinations[F2FS_LOG_COUNT];
+				unsigned count=f2fs_resize_unknown_destinations(source,destinations);
+				for(unsigned i=0;i<count;i++)
+					if((error=f2fs_resize_sim_allocate(sim,destinations[i])))return error;
+			}else if((error=f2fs_resize_sim_allocate(sim,destination)))return error;
+		}
+		/* data_path() can load an inode and up to three indirect nodes for
+		 * every data owner. This is an upper bound; duplicate pages only
+		 * reduce the actual placement count. */
+		if(data_blocks>UINT64_MAX/3U)return EOVERFLOW;
+		for(uint64_t i=0;i<data_blocks;i++){
+			if((error=f2fs_resize_sim_allocate(sim,F2FS_HOT_NODE)))return error;
+			for(unsigned j=0;j<3;j++)
+				if((error=f2fs_resize_sim_allocate(sim,F2FS_COLD_NODE)))return error;
+		}
+		for(uint64_t i=0;i<node_hot;i++)
+			if((error=f2fs_resize_sim_allocate(sim,F2FS_HOT_NODE)))return error;
+		for(uint64_t i=0;i<node_cold;i++)
+			if((error=f2fs_resize_sim_allocate(sim,F2FS_COLD_NODE)))return error;
 	}
 	return 0;
 }
@@ -113,8 +321,7 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	uint32_t reserve_root){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	f2fs_resize_layout plan;
-	uint64_t free_segments,required_rotations,log_segments;
-	uint64_t allocations[F2FS_LOG_COUNT]={0};
+	f2fs_resize_sim sim;
 	uint32_t orphan_pages;
 	if(!volume||!super)return EINVAL;
 	if(volume->orphan_count)return ENOSPC;
@@ -127,34 +334,9 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 		&checkpoint_summaries,&checkpoint_pack,&checkpoint_required)))return error;
 	if(checkpoint_required>F2FS_BLOCKS_PER_SEG)
 		return ENOSPC;
-	log_segments=0;
-	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
-		uint32_t segment=f2fs_resize_log_segment(volume,i);
-		if(segment>=volume->segment_count_main)return EUCLEAN;
-		for(unsigned j=0;j<i;j++)
-			if(f2fs_resize_log_segment(volume,j)==segment)return EUCLEAN;
-		if(segment>=plan.main_segments)log_segments++;
-	}
-	if((error=f2fs_resize_tail_allocations(super,volume,&plan,allocations)))
+	if((error=f2fs_resize_sim_init(&sim,super,volume,plan.main_segments)))
 		return error;
-	required_rotations=log_segments;
-	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
-		uint64_t slots,need,rotations;
-		if((error=f2fs_resize_log_free_slots(super,volume,plan.main_segments,
-			i,&slots)))return error;
-		need=allocations[i]>slots?allocations[i]-slots:0;
-		rotations=(need+F2FS_BLOCKS_PER_SEG-1U)/F2FS_BLOCKS_PER_SEG;
-		if(required_rotations>UINT64_MAX-rotations)return EOVERFLOW;
-		required_rotations+=rotations;
-	}
-	free_segments=0;
-	for(uint32_t seg=0;seg<plan.main_segments;seg++){
-		if(f2fs_resize_current_log(volume,seg))continue;
-		f2fs_sit_entry entry;
-		if((error=f2fs_sit_lookup(super,seg,&entry)))return error;
-		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))free_segments++;
-	}
-	if(free_segments<required_rotations)
-		return ENOSPC;
-	return 0;
+	error=f2fs_resize_sim_tail(super,volume,&plan,&sim);
+	f2fs_free(sim.available,plan.main_segments);
+	return error;
 }
