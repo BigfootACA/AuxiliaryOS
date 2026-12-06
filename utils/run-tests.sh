@@ -2789,6 +2789,10 @@ run_case "ipcbus" 1 yes "loglevel=6 poweroff_after_test ktest_only=ipcbus"
 expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"ipcbus syscalls release objects only after copy-out succeeds"
+run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
+expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
+	'devtmpfs snapshot self test: PASS' \
+	"a devtmpfs initialization snapshot keeps removed entries alive"
 
 run_case "security" 2 yes "loglevel=6 poweroff_after_test ktest_only=security"
 case "${ARCH:-arm64}" in

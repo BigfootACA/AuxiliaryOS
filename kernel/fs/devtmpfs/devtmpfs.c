@@ -52,6 +52,7 @@ typedef struct devfs_entry{
 	void*data;
 	void*reservation;
 	bool reservation_active;
+	unsigned refs;
 	unsigned binders;
 	bool unregistering;
 	bool remove_active;
@@ -76,6 +77,82 @@ static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
 static bool valid_device_path(const char*name);
+
+static devfs_entry*entry_get_locked(devfs_entry*e){
+	if(e)e->refs++;
+	return e;
+}
+
+static void entry_put(devfs_entry*e){
+	bool free_entry;
+	if(!e)return;
+	spinlock_lock(&devices_lock);
+	free_entry=!--e->refs;
+	spinlock_unlock(&devices_lock);
+	if(free_entry)devfs_entry_free(e);
+}
+
+static devfs_entry**entry_snapshot(size_t*count){
+	devfs_entry**entries=NULL;
+	size_t capacity=0,used=0;
+	list_ext*l;
+	spinlock_lock(&devices_lock);
+	if((l=list_first_ext(devices)))do{
+		capacity++;
+	}while((l=list_next_ext(l)));
+	spinlock_unlock(&devices_lock);
+	if(!capacity){
+		*count=0;
+		return NULL;
+	}
+	*count=capacity;
+	if(unlikely(!(entries=zalloc(capacity*sizeof(*entries)))))return NULL;
+	spinlock_lock(&devices_lock);
+	if((l=list_first_ext(devices)))do{
+		LIST_DATA_DECLARE(e,l,devfs_entry*);
+		if(e&&used<capacity)entries[used++]=entry_get_locked(e);
+	}while((l=list_next_ext(l)));
+	spinlock_unlock(&devices_lock);
+	*count=used;
+	return entries;
+}
+
+static void entry_snapshot_free(devfs_entry**entries,size_t count){
+	size_t i;
+	if(!entries)return;
+	for(i=0;i<count;i++)entry_put(entries[i]);
+	free(entries);
+}
+
+#ifdef CONFIG_SELFTEST
+int devtmpfs_test_snapshot(int(*visit)(devfs_entry*,void*),void*data);
+unsigned devtmpfs_test_entry_refs(devfs_entry*e);
+const char*devtmpfs_test_entry_name(devfs_entry*e);
+
+int devtmpfs_test_snapshot(int(*visit)(devfs_entry*,void*),void*data){
+	devfs_entry**entries;
+	size_t count=0,i;
+	int r=0;
+	if(!visit)return EINVAL;
+	if(!(entries=entry_snapshot(&count))&&count)return ENOMEM;
+	for(i=0;i<count;i++)if(!r)r=visit(entries[i],data);
+	entry_snapshot_free(entries,count);
+	return r;
+}
+
+unsigned devtmpfs_test_entry_refs(devfs_entry*e){
+	unsigned refs=0;
+	if(!e)return 0;
+	spinlock_lock(&devices_lock);
+	refs=e->refs;
+	spinlock_unlock(&devices_lock);
+	return refs;
+}
+
+const char*devtmpfs_test_entry_name(devfs_entry*e){
+	return e?e->name:NULL;
+}
+#endif
 
 typedef enum devfs_operation{
 	DEVFS_REGISTER,DEVFS_UNREGISTER,DEVFS_UNREGISTER_BATCH,DEVFS_MKDIR,DEVFS_SYMLINK,DEVFS_UNLINK,
@@ -325,6 +402,7 @@ int devfs_register_owned(
 	if(unlikely(!valid_device_path(name)||!ops))RET(EINVAL);
 	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
+	e->refs=1;
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=type,e->rdev=rdev,e->mode=mode,e->ops=ops,e->data=data;
 	e->uid=uid,e->gid=gid;
@@ -335,7 +413,7 @@ int devfs_register_owned(
 	if(!r)devfs_event(e,"add");
 	spinlock_unlock(&devices_lock);
 	if(unlikely(r!=0)){
-		devfs_entry_free(e);
+		entry_put(e);
 		RET(r);
 	}
 	if(dev_root&&unlikely((r=populate_one(e))!=0)){
@@ -344,7 +422,7 @@ int devfs_register_owned(
 		list_obj_del_data(&devices,e,NULL);
 		devfs_event(e,"remove");
 		spinlock_unlock(&devices_lock);
-		devfs_entry_free(e);
+		entry_put(e);
 		RET(r);
 	}
 	return 0;
@@ -425,7 +503,7 @@ int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*own
 	list_obj_del_data(&devices,e,NULL);
 	devfs_event(e,"remove");
 	spinlock_unlock(&devices_lock);
-	devfs_entry_free(e);
+	entry_put(e);
 	return 0;
 fail:
 	spinlock_lock(&devices_lock);
@@ -466,11 +544,13 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		if(!valid_device_path(item->name)||strchr(item->name,'/')||!item->ops||
 		   (item->type!=FILE_BLOCK&&item->type!=FILE_CHAR)){r=EINVAL;goto out;}
 		if(!(entry=fresh[i]=zalloc(sizeof(*entry)))){r=ENOMEM;goto out;}
+		entry->refs=1;
 		strlcpy(entry->name,item->name,sizeof(entry->name));
 		entry->type=item->type,entry->rdev=item->rdev,entry->mode=item->mode;
 		entry->uid=item->uid,entry->gid=item->gid;
 		entry->ops=item->ops,entry->data=item->data;
 		entry->unregistering=entry->remove_active=true;
+		if((r=devfs_entry_init(entry)))goto out;
 		specs[i]=(tmpfs_device_spec){
 			entry->name,entry->type,entry->mode,entry->rdev,entry->uid,entry->gid
 		};
@@ -524,7 +604,7 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		fresh[i]=NULL;
 	}
 	spinlock_unlock(&devices_lock);
-	for(size_t i=0;i<count;i++)free(batch[i].entry);
+	for(size_t i=0;i<count;i++)entry_put(batch[i].entry);
 	marked=0;
 	goto unlock;
 restore:
@@ -536,7 +616,7 @@ unlock:
 	filesystem_mount_path_end();
 out:
 	if(batch)for(size_t i=0;i<count;i++)if(batch[i].node)file_unref(batch[i].node);
-	if(fresh)for(size_t i=0;i<added;i++)free(fresh[i]);
+	if(fresh)for(size_t i=0;i<added;i++)entry_put(fresh[i]);
 	free(specs);
 	free(fresh);
 	free(nodes);
@@ -558,6 +638,7 @@ int devfs_symlink(const char*name,const char*target){
 	if(unlikely(!valid_device_path(name)||!target||!target[0]||
 		strlen(target)>=FILE_PATH_MAX))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
+	e->refs=1;
 	strlcpy(e->name,name,sizeof(e->name));
 	strlcpy(e->target,target,sizeof(e->target));
 	e->type=FILE_SYMLINK,e->mode=S_IRWXU|S_IRWXG|S_IRWXO;
@@ -576,7 +657,7 @@ int devfs_symlink(const char*name,const char*target){
 	}
 	return 0;
 fail:
-	devfs_entry_free(e);
+	entry_put(e);
 	RET(r);
 }
 
@@ -597,6 +678,7 @@ int devfs_mkdir(const char*name){
 	}
 	spinlock_unlock(&devices_lock);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
+	e->refs=1;
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=FILE_FOLDER,e->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
 	if((r=devfs_entry_init(e))){devfs_entry_free(e);return r;}
@@ -606,7 +688,7 @@ int devfs_mkdir(const char*name){
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
 	spinlock_unlock(&devices_lock);
 	if(r||existing){
-		devfs_entry_free(e);
+		entry_put(e);
 		return r;
 	}
 	if(dev_root&&unlikely((r=populate_one(e))!=0)){
@@ -614,7 +696,7 @@ int devfs_mkdir(const char*name){
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
 		spinlock_unlock(&devices_lock);
-		devfs_entry_free(e);
+		entry_put(e);
 	}
 	return r;
 }
@@ -688,7 +770,7 @@ int devfs_unlink(const char*name,const char*target){
 	}
 	list_obj_del_data(&devices,e,NULL);
 	spinlock_unlock(&devices_lock);
-	devfs_entry_free(e);
+	entry_put(e);
 	return 0;
 fail:
 	if(node)file_unref(node);
@@ -733,7 +815,6 @@ int devtmpfs_init(void){
 	size_t count=0,i=0;
 	file*at=NULL,*mounted=NULL;
 	devfs_entry**entries=NULL;
-	list_ext*l;
 	if(dev_root)return 0;
 	if(unlikely((r=file_open(NULL,&at,"/dev",FILE_READ))!=0))RET(r);
 	if(unlikely(at->type!=FILE_FOLDER)){
@@ -747,23 +828,13 @@ int devtmpfs_init(void){
 	file_unref(at);
 	if(unlikely((r=file_open(NULL,&mounted,"/dev",FILE_READ))!=0))RET(r);
 	dev_root=mounted;
-	spinlock_lock(&devices_lock);
-	if((l=list_first_ext(devices)))do{
-		count++;
-	}while((l=list_next_ext(l)));
-	spinlock_unlock(&devices_lock);
-	if(count&&unlikely(!(entries=zalloc(count*sizeof(*entries)))))RET(ENOMEM);
-	spinlock_lock(&devices_lock);
-	if((l=list_first_ext(devices)))do{
-		LIST_DATA_DECLARE(e,l,devfs_entry*);
-		if(e&&i<count)entries[i++]=e;
-	}while((l=list_next_ext(l)));
-	spinlock_unlock(&devices_lock);
+	entries=entry_snapshot(&count);
+	if(count&&unlikely(!entries))RET(ENOMEM);
 	for(i=0;i<count;i++)if(entries[i]&&unlikely((r=populate_one(entries[i]))!=0)){
 		if(!first_error)first_error=r;
 		log_warn("create /dev/%s failed: %s",entries[i]->name,strerror(r));
 	}
-	if(entries)free(entries);
+	entry_snapshot_free(entries,count);
 	if(unlikely(first_error))RET(first_error);
 	log_info("mounted devtmpfs at /dev");
 	return 0;

@@ -145,3 +145,4 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-eltorito-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/role-ptrace-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/role-exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/devtmpfs-worker-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/devtmpfs-snapshot-selftest.c.o
