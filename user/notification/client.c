@@ -244,6 +244,31 @@ int notification_client_set_channel(
 	return 0;
 }
 
+int notification_client_remove_channel(
+	int bus,const char*path,const char*app,const char*category
+){
+	ipcbus_result result={0};
+	ipcbus_writer writer;
+	int saved;
+	if(!path||!app||!category||strlen(app)>NOTIFICATION_APP_MAX||
+		strlen(category)>NOTIFICATION_CATEGORY_MAX){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"app");
+	ipcbus_write_string(&writer,app);
+	ipcbus_write_key(&writer,"category");
+	ipcbus_write_string(&writer,category);
+	ipcbus_write_map_end(&writer);
+	if(notification_call(bus,path,"RemoveChannel",&writer,&result)<0){
+		saved=errno;
+		ipcbus_result_release(bus,&result);
+		errno=saved;
+		return -1;
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
 int notification_client_watch(
 	int bus,const char*path,ipcbus_event_cb callback,void*userdata
 ){

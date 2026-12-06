@@ -59,9 +59,43 @@ int notification_policy_set_channel(
 		*(notification_channel*)known=*channel;
 		return 1;
 	}
-	if(policy->count>=NOTIFICATION_CHANNEL_MAX){errno=ENOSPC;return -1;}
+	if(policy->count>=NOTIFICATION_CHANNEL_MAX){
+		if(!channel->privileged){errno=ENOSPC;return -1;}
+		for(size_t index=0;index<policy->count;index++)
+			if(!policy->channels[index].privileged){
+				if(index+1U<policy->count)memmove(
+					&policy->channels[index],&policy->channels[index+1U],
+					(policy->count-index-1U)*sizeof(policy->channels[0])
+				);
+				policy->count--;
+				break;
+			}
+		if(policy->count>=NOTIFICATION_CHANNEL_MAX){errno=ENOSPC;return -1;}
+	}
 	policy->channels[policy->count++]=*channel;
 	return 1;
+}
+
+int notification_policy_remove_channel(
+	notification_policy*policy,const char*app,const char*category
+){
+	if(!policy||!app||!category||policy->count>NOTIFICATION_CHANNEL_MAX){
+		errno=EINVAL;
+		return -1;
+	}
+	for(size_t index=0;index<policy->count;index++)
+		if(!strcmp(policy->channels[index].app,app)&&
+			!strcmp(policy->channels[index].category,category)){
+			if(index+1U<policy->count)memmove(
+				&policy->channels[index],&policy->channels[index+1U],
+				(policy->count-index-1U)*sizeof(policy->channels[0])
+			);
+			policy->count--;
+			memset(&policy->channels[policy->count],0,sizeof(policy->channels[0]));
+			return 1;
+		}
+	errno=ENOENT;
+	return -1;
 }
 
 static int notification_policy_validate(const notification_policy*policy){
@@ -178,6 +212,10 @@ void notification_channel_write(ipcbus_writer*writer,const notification_channel*
 	notification_write_importance(writer,channel->importance);
 	if(channel->bypass_dnd){
 		ipcbus_write_key(writer,"bypassDnd");
+		ipcbus_write_bool(writer,true);
+	}
+	if(channel->privileged){
+		ipcbus_write_key(writer,"privileged");
 		ipcbus_write_bool(writer,true);
 	}
 	ipcbus_write_map_end(writer);
@@ -329,7 +367,8 @@ int notification_channel_read(ipcbus_view value,notification_channel*channel){
 		notification_read_string(
 			value,"category",channel->category,sizeof(channel->category)
 		)<0||notification_read_importance(value,&importance)<0||
-		notification_read_bool(value,"bypassDnd",&channel->bypass_dnd)<0){
+		notification_read_bool(value,"bypassDnd",&channel->bypass_dnd)<0||
+		notification_read_bool(value,"privileged",&channel->privileged)<0){
 		errno=EINVAL;
 		return -1;
 	}

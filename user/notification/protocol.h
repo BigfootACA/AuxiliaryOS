@@ -24,6 +24,8 @@
  *                              changes global do-not-disturb policy
  *   SetChannel {app, category, importance, bypassDnd}
  *                              changes one channel's policy
+ *   RemoveChannel {app, category}
+ *                              removes an app-owned channel policy
  *   Changed                    a channel: {} whenever what List says changes
  *   Closed                     a channel, to the submitter that waits only:
  *                              {id, reason: "closed" or "action", action}
@@ -61,6 +63,8 @@
 #define NOTIFICATION_SNAPSHOT_MAX 16U
 #define NOTIFICATION_CHANNEL_MAX 32U
 #define NOTIFICATION_CHANNEL_PER_APP_MAX 8U
+/* Present when policy entries carry their persisted privileged ownership. */
+#define NOTIFICATION_CHANNEL_HAS_PRIVILEGED 1
 #define NOTIFICATION_HEADS_UP_RATE_INTERVAL_MS 1000U
 
 #define NOTIFICATION_FLAG_TRANSIENT UINT32_C(0x00000001)
@@ -106,6 +110,8 @@ struct notification_channel{
 	char category[NOTIFICATION_CATEGORY_MAX+1];
 	notification_importance importance;
 	bool bypass_dnd;
+	/* Persisted policy written by root/settings; app declarations are false. */
+	bool privileged;
 };
 
 struct notification_policy{
@@ -155,6 +161,9 @@ extern void notification_channel_init(notification_channel*channel);
 extern void notification_policy_init(notification_policy*policy);
 extern int notification_policy_set_channel(
 	notification_policy*policy,const notification_channel*channel
+);
+extern int notification_policy_remove_channel(
+	notification_policy*policy,const char*app,const char*category
 );
 extern const notification_channel*notification_policy_find_channel(
 	const notification_policy*policy,const char*app,const char*category
@@ -214,6 +223,9 @@ extern int notification_client_set_dnd(
 );
 extern int notification_client_set_channel(
 	int bus,const char*path,const notification_channel*channel
+);
+extern int notification_client_remove_channel(
+	int bus,const char*path,const char*app,const char*category
 );
 /*
  * Hears Changed, and the service coming and going, which changes the list

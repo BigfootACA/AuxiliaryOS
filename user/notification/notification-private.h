@@ -230,6 +230,9 @@ extern int notification_daemon_set_dnd(
 extern int notification_daemon_set_channel(
 	notification_daemon*daemon,uid_t caller,const notification_channel*channel
 );
+extern int notification_daemon_remove_channel(
+	notification_daemon*daemon,uid_t caller,const char*app,const char*category
+);
 extern notification_waiter*notification_waiter_add(notification_daemon*daemon);
 extern notification_waiter*notification_waiter_add_app(
 	notification_daemon*daemon,const char*app

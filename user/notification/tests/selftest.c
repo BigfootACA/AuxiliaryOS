@@ -217,6 +217,9 @@ static void test_protocol(void){
 		strlcpy(channel.app,"selftest",sizeof(channel.app));
 		strlcpy(channel.category,"messages",sizeof(channel.category));
 		channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
+#ifdef NOTIFICATION_CHANNEL_HAS_PRIVILEGED
+		channel.privileged=true;
+#endif
 		check(notification_policy_set_channel(&policy,&channel)==1,
 			"a notification channel is added to a policy");
 		ipcbus_writer_init(&writer,NULL,0);
@@ -228,7 +231,11 @@ static void test_protocol(void){
 			!strcmp(decoded_policy.channels[0].app,"selftest")&&
 			!strcmp(decoded_policy.channels[0].category,"messages")&&
 			decoded_policy.channels[0].importance==NOTIFICATION_IMPORTANCE_HIGH&&
-			decoded_policy.channels[0].bypass_dnd,
+			decoded_policy.channels[0].bypass_dnd
+#ifdef NOTIFICATION_CHANNEL_HAS_PRIVILEGED
+			&&decoded_policy.channels[0].privileged
+#endif
+			,
 			"a notification policy round-trips its DND and channel rules");
 		ipcbus_writer_fini(&writer);
 		check(notification_policy_set_channel(&decoded_policy,&decoded_policy.channels[0])==1&&
@@ -430,9 +437,14 @@ static const notification_clock_ops test_daemon_clock_ops={.now_ms=test_daemon_c
 
 static int test_identity_app(void*opaque,uid_t uid,char*app,size_t size){
 	const char*name;
+	char generated[NOTIFICATION_APP_MAX+1];
 	(void)opaque;
 	if(uid==1234)name="selftest";
 	else if(uid==5678)name="other";
+	else if(uid>=2000&&uid<2004){
+		snprintf(generated,sizeof(generated),"fill%u",(unsigned)(uid-2000));
+		name=generated;
+	}
 	else{errno=EACCES;return -1;}
 	if(strlen(name)>=size){errno=ENAMETOOLONG;return -1;}
 	strcpy(app,name);
@@ -523,6 +535,93 @@ static void test_policy_store(void){
 	test_store_fail_save=false;
 	check(notification_daemon_destroy(&daemon)==0,
 		"the policy store daemon releases its state");
+}
+
+static void test_policy_channel_capacity(void){
+	static notification_daemon daemon,restored;
+	notification_daemon_config config=test_daemon_config;
+	notification_channel channel;
+	const notification_channel*known;
+	bool full=true;
+	notification_policy_init(&test_store_policy);
+	test_store_loads=test_store_saves=0,test_store_fail_save=false;
+	config.policy_store=&test_store_ops;
+	memset(&daemon,0,sizeof(daemon));
+	check(notification_daemon_init(&daemon,&config)==0,
+		"the channel capacity fixture daemon starts");
+	for(unsigned app=0;app<4;app++)
+		for(unsigned category=0;category<NOTIFICATION_CHANNEL_PER_APP_MAX;category++){
+			notification_channel_init(&channel);
+			snprintf(channel.app,sizeof(channel.app),"fill%u",app);
+			snprintf(channel.category,sizeof(channel.category),"cat.%u",category);
+			if(notification_daemon_set_channel(&daemon,2000+app,&channel)<0)full=false;
+		}
+	check(full&&daemon.model.policy.count==NOTIFICATION_CHANNEL_MAX,
+		"four apps can declare eight channels each");
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"failed-save",sizeof(channel.app));
+	strlcpy(channel.category,"preserve",sizeof(channel.category));
+	test_store_fail_save=true;
+	errno=0;
+	check(notification_daemon_set_channel(&daemon,0,&channel)<0&&errno==EIO&&
+		daemon.model.policy.count==NOTIFICATION_CHANNEL_MAX&&
+		notification_policy_find_channel(&daemon.model.policy,"fill0","cat.0")&&
+		!notification_policy_find_channel(&daemon.model.policy,"failed-save","preserve")&&
+		notification_policy_find_channel(&test_store_policy,"fill0","cat.0")&&
+		!notification_policy_find_channel(&test_store_policy,"failed-save","preserve"),
+		"a failed privileged save restores the evicted app channel");
+	test_store_fail_save=false;
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"fifth",sizeof(channel.app));
+	strlcpy(channel.category,"muted",sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_LOW;
+	check(notification_daemon_set_channel(&daemon,0,&channel)==0&&
+		daemon.model.policy.count==NOTIFICATION_CHANNEL_MAX&&
+		notification_policy_find_channel(&daemon.model.policy,"fifth","muted"),
+		"root can mute a new app after app declarations fill the table");
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"auto-only",sizeof(channel.app));
+	strlcpy(channel.category,"first-use",sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_LOW;
+	check(notification_daemon_set_channel(&daemon,0,&channel)==0&&
+		notification_policy_find_channel(&daemon.model.policy,"auto-only","first-use"),
+		"root can configure an auto-only category after the table is full");
+	known=notification_policy_find_channel(&daemon.model.policy,"fill0","cat.0");
+	check(known==NULL,
+		"a privileged insertion evicts an app-declared default");
+#ifdef NOTIFICATION_CHANNEL_HAS_PRIVILEGED
+	check(notification_policy_remove_channel(
+		&daemon.model.policy,"fill1","cat.0"
+	)==1&&daemon.model.policy.count==NOTIFICATION_CHANNEL_MAX-1U,
+		"an app-declared channel can be removed from policy storage");
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"selftest",sizeof(channel.app));
+	strlcpy(channel.category,"removable",sizeof(channel.category));
+	check(notification_daemon_set_channel(&daemon,1234,&channel)==0&&
+		notification_daemon_remove_channel(
+			&daemon,1234,"selftest","removable"
+		)==0,
+		"an app can remove its own channel through the service");
+#endif
+	check(test_store_policy.count==daemon.model.policy.count&&
+		notification_policy_find_channel(
+		&test_store_policy,"fifth","muted"
+		)&&notification_policy_find_channel(
+			&test_store_policy,"auto-only","first-use"
+		),
+		"privileged channels persist after the table is full");
+	check(notification_daemon_destroy(&daemon)==0,
+		"the channel capacity daemon closes");
+	memset(&restored,0,sizeof(restored));
+	check(notification_daemon_init(&restored,&config)==0&&
+		notification_policy_find_channel(
+			&restored.model.policy,"fifth","muted"
+		)&&notification_policy_find_channel(
+			&restored.model.policy,"auto-only","first-use"
+		),
+		"privileged channel writes survive a daemon restart");
+	check(notification_daemon_destroy(&restored)==0,
+		"the restored channel capacity daemon closes");
 }
 
 static bool test_read_policy(int client,notification_policy*policy){
@@ -782,6 +881,17 @@ static int test_auth_child(void){
 		}
 		if(!limited)failed|=4;
 	}
+	errno=0;
+	if(notification_client_remove_channel(
+		bus,TEST_BUS_PATH,"other","auth"
+	)==0||errno!=EACCES)failed|=4194304;
+	if(notification_client_remove_channel(
+		bus,TEST_BUS_PATH,"selftest","auth.0"
+	)<0)failed|=4194304;
+	errno=0;
+	if(notification_client_remove_channel(
+		bus,TEST_BUS_PATH,"selftest","auth.0"
+	)==0||errno!=ENOENT)failed|=4194304;
 	strlcpy(channel.category,"auth",sizeof(channel.category));
 	channel.bypass_dnd=true;
 	errno=0;
@@ -790,6 +900,15 @@ static int test_auth_child(void){
 	errno=0;
 	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=16;
 	channel.importance=NOTIFICATION_IMPORTANCE_NORMAL;
+	strlcpy(channel.category,"auth.locked",sizeof(channel.category));
+	errno=0;
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)
+		failed|=8388608;
+	errno=0;
+	if(notification_client_remove_channel(
+		bus,TEST_BUS_PATH,"selftest","auth.locked"
+	)==0||errno!=EACCES)failed|=8388608;
+	strlcpy(channel.category,"auth",sizeof(channel.category));
 	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
 		!(known=notification_policy_find_channel(&policy,"selftest","auth"))||
 		known->bypass_dnd||known->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=32;
@@ -1108,6 +1227,19 @@ static void test_client_process(void){
 	check(notification_model_submit(
 		&test_daemon.model,&foreign,test_daemon_now,&test_auth_foreign_id
 	)==0,"another app's notification exists for the ownership checks");
+	{
+		notification_channel locked;
+		const notification_channel*known;
+		notification_channel_init(&locked);
+		strlcpy(locked.app,"selftest",sizeof(locked.app));
+		strlcpy(locked.category,"auth.locked",sizeof(locked.category));
+		locked.importance=NOTIFICATION_IMPORTANCE_LOW;
+		check(notification_daemon_set_channel(&test_daemon,0,&locked)==0&&
+			(known=notification_policy_find_channel(
+				&test_daemon.model.policy,"selftest","auth.locked"))&&
+			known->privileged&&known->importance==NOTIFICATION_IMPORTANCE_LOW,
+			"root can mute an app channel before its ownership checks");
+	}
 	finished=false,status=0;
 	fflush(stdout);
 	if((auth_child=fork())==0)_exit(test_auth_child());
@@ -1428,6 +1560,7 @@ int main(void){
 	test_channels();
 	test_waiter_limits();
 	test_policy_store();
+	test_policy_channel_capacity();
 	test_daemon_bus();
 	test_client_process();
 	test_output_registry();

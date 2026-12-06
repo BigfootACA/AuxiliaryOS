@@ -242,6 +242,20 @@ static int notification_request_bool(ipcbus_view request,const char*key,bool*val
 	return 0;
 }
 
+static int notification_request_string(
+	ipcbus_view request,const char*key,char*text,size_t capacity
+){
+	const char*value;
+	size_t length;
+	if(!(value=ipcbus_view_string(ipcbus_view_get(request,key),&length))||
+		!length||length>=capacity||memchr(value,0,length)){
+		errno=EINVAL;
+		return -1;
+	}
+	memcpy(text,value,length),text[length]=0;
+	return 0;
+}
+
 /* The output a request names, the daemon's own for none. */
 static int notification_request_output(
 	const notification_daemon*daemon,ipcbus_view request,uint32_t*output
@@ -398,6 +412,21 @@ static int32_t notification_on_set_channel(
 	return notification_reply_empty(call);
 }
 
+static int32_t notification_on_remove_channel(
+	int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata
+){
+	notification_daemon*daemon=userdata;
+	char app[NOTIFICATION_APP_MAX+1],category[NOTIFICATION_CATEGORY_MAX+1];
+	(void)bus;
+	if(notification_request_string(request->value,"app",app,sizeof(app))<0||
+		notification_request_string(
+		request->value,"category",category,sizeof(category)
+	)<0)return notification_reply_error(call,errno);
+	if(notification_daemon_remove_channel(daemon,request->uid,app,category)<0)
+		return notification_reply_error(call,errno);
+	return notification_reply_empty(call);
+}
+
 int notification_daemon_set_dnd(
 	notification_daemon*daemon,uid_t caller,bool enabled,bool allow_critical
 ){
@@ -425,7 +454,8 @@ int notification_daemon_set_channel(
 	const notification_channel*known;
 	notification_channel requested;
 	notification_channel previous;
-	size_t previous_count;
+	notification_channel evicted;
+	size_t previous_count,evicted_index=NOTIFICATION_CHANNEL_MAX;
 	if(!daemon||!channel||!daemon->initialized){errno=EINVAL;return -1;}
 	requested=*channel;
 	known=notification_policy_find_channel(
@@ -443,7 +473,12 @@ int notification_daemon_set_channel(
 			errno=EACCES;
 			return -1;
 		}
+		if(known&&known->privileged&&requested.importance>known->importance){
+			errno=EACCES;
+			return -1;
+		}
 		requested.bypass_dnd=known?known->bypass_dnd:false;
+		requested.privileged=known?known->privileged:false;
 		if(!known){
 			size_t app_channels=0;
 			for(size_t index=0;index<daemon->model.policy.count;index++)
@@ -454,14 +489,66 @@ int notification_daemon_set_channel(
 				return -1;
 			}
 		}
-	}
+	}else requested.privileged=true;
 	if(known)previous=*known;
 	previous_count=daemon->model.policy.count;
+	if(!caller&&!known&&previous_count>=NOTIFICATION_CHANNEL_MAX)
+		for(size_t index=0;index<previous_count;index++)
+			if(!daemon->model.policy.channels[index].privileged){
+				evicted=daemon->model.policy.channels[index];
+				evicted_index=index;
+				break;
+			}
 	if(notification_policy_set_channel(&daemon->model.policy,&requested)<0)return -1;
 	if(notification_policy_save(daemon,&daemon->model.policy)<0){
 		int saved=errno;
 		if(known)*(notification_channel*)known=previous;
-		else daemon->model.policy.count=previous_count;
+		else if(evicted_index<previous_count){
+			memmove(
+				&daemon->model.policy.channels[evicted_index+1U],
+				&daemon->model.policy.channels[evicted_index],
+				(previous_count-evicted_index-1U)*
+					sizeof(daemon->model.policy.channels[0])
+			);
+			daemon->model.policy.channels[evicted_index]=evicted;
+		}else daemon->model.policy.count=previous_count;
+		errno=saved;
+		return -1;
+	}
+	if(notification_model_reclassify(&daemon->model))daemon->dirty=true;
+	daemon->policy_dirty=true;
+	return 0;
+}
+
+int notification_daemon_remove_channel(
+	notification_daemon*daemon,uid_t caller,const char*app,const char*category
+){
+	const notification_channel*known;
+	notification_channel previous;
+	size_t previous_index;
+	if(!daemon||!app||!category||!daemon->initialized){errno=EINVAL;return -1;}
+	if(caller&&!notification_caller_owns_app(daemon,caller,app)){
+		errno=EACCES;
+		return -1;
+	}
+	known=notification_policy_find_channel(&daemon->model.policy,app,category);
+	if(!known){errno=ENOENT;return -1;}
+	if(caller&&known->privileged){errno=EACCES;return -1;}
+	previous=*known;
+	previous_index=(size_t)(known-daemon->model.policy.channels);
+	if(notification_policy_remove_channel(&daemon->model.policy,app,category)<0)return -1;
+	if(notification_policy_save(daemon,&daemon->model.policy)<0){
+		int saved=errno;
+		if(daemon->model.policy.count<NOTIFICATION_CHANNEL_MAX){
+			memmove(
+				&daemon->model.policy.channels[previous_index+1U],
+				&daemon->model.policy.channels[previous_index],
+				(daemon->model.policy.count-previous_index)*
+					sizeof(daemon->model.policy.channels[0])
+			);
+			daemon->model.policy.channels[previous_index]=previous;
+			daemon->model.policy.count++;
+		}
 		errno=saved;
 		return -1;
 	}
@@ -481,6 +568,7 @@ int notification_daemon_open(notification_daemon*daemon){
 		{"Activate",notification_on_activate},
 		{"SetDnd",notification_on_set_dnd},
 		{"SetChannel",notification_on_set_channel},
+		{"RemoveChannel",notification_on_remove_channel},
 	};
 	int saved;
 	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
