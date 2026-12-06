@@ -39,24 +39,6 @@ static int qcom_sdhci_crypto_derive(
 					 ephemeral_key_size,secret);
 }
 
-static int qcom_sdhci_crypto_import(
-	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,
-	uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	qcom_sdhci*sdhci=profile?profile->private:NULL;
-	if(!sdhci||!sdhci->ice)return ENODEV;
-	return qcom_ice_import_key(sdhci->ice,raw_key,raw_key_size,long_term_key);
-}
-
-static int qcom_sdhci_crypto_generate(
-	blk_crypto_profile*profile,
-	uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	qcom_sdhci*sdhci=profile?profile->private:NULL;
-	if(!sdhci||!sdhci->ice)return ENODEV;
-	return qcom_ice_generate_key(sdhci->ice,long_term_key);
-}
-
 static int qcom_sdhci_ice_prepare_key(
 	blk_crypto_profile*profile,const uint8_t*long_term_key,
 	size_t long_term_key_size,
@@ -72,8 +54,6 @@ static const blk_crypto_ll_ops qcom_sdhci_crypto_ops={
 	.keyslot_program=qcom_sdhci_crypto_program,
 	.keyslot_evict=qcom_sdhci_crypto_evict,
 	.derive_sw_secret=qcom_sdhci_crypto_derive,
-	.import_key=qcom_sdhci_crypto_import,
-	.generate_key=qcom_sdhci_crypto_generate,
 	.prepare_key=qcom_sdhci_ice_prepare_key,
 };
 

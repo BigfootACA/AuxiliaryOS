@@ -604,12 +604,16 @@ int blk_crypto_derive_sw_secret(
 	uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE]
 ){
 	int r;
+	if (secret)
+		crypto_memzero(secret, BLK_CRYPTO_SW_SECRET_SIZE);
 	if(unlikely(!profile||!eph_key||!eph_key_size||eph_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!secret))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
 	if(unlikely(!profile->initialized||profile->destroying))r=ENODEV;
 	else if(!(profile->key_types_supported&BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)||!profile->ll_ops.derive_sw_secret)r=ENOTSUP;
 	else r=profile->ll_ops.derive_sw_secret(profile,eph_key,eph_key_size,secret);
 	mutex_unlock(&profile->lock);
+	if (r)
+		crypto_memzero(secret, BLK_CRYPTO_SW_SECRET_SIZE);
 	return r;
 }
 
@@ -629,36 +633,13 @@ static int wrapped_op_enter(blk_crypto_profile*profile){
 	return 0;
 }
 
-int blk_crypto_import_key(
-	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,
-	uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	int r;
-	if(unlikely(!raw_key||raw_key_size!=BLK_CRYPTO_MAX_RAW_KEY_SIZE||!lt_key))
-		RET(EINVAL);
-	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
-	if(profile->ll_ops.import_key)
-		r=profile->ll_ops.import_key(profile,raw_key,raw_key_size,lt_key);
-	else r=ENOTSUP;
-	mutex_unlock(&profile->lock);
-	return r;
-}
-
-int blk_crypto_generate_key(blk_crypto_profile*profile,uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]){
-	int r;
-	if(unlikely(!lt_key))RET(EINVAL);
-	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
-	if(profile->ll_ops.generate_key)r=profile->ll_ops.generate_key(profile,lt_key);
-	else r=ENOTSUP;
-	mutex_unlock(&profile->lock);
-	return r;
-}
-
 int blk_crypto_prepare_key(
 	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
 	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
 ){
 	int r;
+	if (eph_key)
+		crypto_memzero(eph_key, BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE);
 	if(unlikely(!lt_key||!lt_key_size||lt_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!eph_key))RET(EINVAL);
 	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
 	if(profile->ll_ops.prepare_key)

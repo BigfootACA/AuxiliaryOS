@@ -58,24 +58,6 @@ static int qcom_ufs_crypto_derive(
 	return ENODEV;
 }
 
-static int qcom_ufs_crypto_import(
-	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	qcom_ufs*q=profile?profile->private:NULL;
-	if(q&&q->ice)
-		return qcom_ice_import_key(q->ice,raw_key,raw_key_size,long_term_key);
-	return ENODEV;
-}
-
-static int qcom_ufs_crypto_generate(
-	blk_crypto_profile*profile,uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	qcom_ufs*q=profile?profile->private:NULL;
-	if(q&&q->ice)
-		return qcom_ice_generate_key(q->ice,long_term_key);
-	return ENODEV;
-}
-
 static int qcom_ufs_crypto_prepare(
 	blk_crypto_profile*profile,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
 ){
@@ -89,8 +71,6 @@ static const blk_crypto_ll_ops qcom_ufs_crypto_ops={
 	.keyslot_program=qcom_ufs_crypto_program,
 	.keyslot_evict=qcom_ufs_crypto_evict,
 	.derive_sw_secret=qcom_ufs_crypto_derive,
-	.import_key=qcom_ufs_crypto_import,
-	.generate_key=qcom_ufs_crypto_generate,
 	.prepare_key=qcom_ufs_crypto_prepare,
 };
 

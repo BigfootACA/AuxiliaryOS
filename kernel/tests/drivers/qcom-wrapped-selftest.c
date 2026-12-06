@@ -67,6 +67,17 @@ static int clear(void*data,uint32_t index){
 
 static const qcom_ice_wrapped_ops ice_ops={.set=set,.clear=clear};
 
+static int derive(blk_crypto_profile *profile, const uint8_t *key, size_t size,
+		  uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE])
+{
+	const int *error = profile->private;
+
+	if (size < BLK_CRYPTO_SW_SECRET_SIZE)
+		return EINVAL;
+	memcpy(secret, key, BLK_CRYPTO_SW_SECRET_SIZE);
+	return *error;
+}
+
 static int wrapped_selftest(void){
 	wrapped_fake*f=zalloc(sizeof(*f));
 	qcom_ice*ice=zalloc(sizeof(*ice));
@@ -134,6 +145,24 @@ static int wrapped_selftest(void){
 	check(qcom_ice_enable(ice)==EIO&&!ice->hwkm_initialized,"BIST mismatch fails closed");
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_VERSION,0x03000000);
 	check(qcom_ice_enable(ice)==ENOTSUP&&!ice->hwkm_initialized,"unknown major fails before program");
+	{
+		blk_crypto_profile profile;
+		uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE];
+		int error = EIO;
+		int r;
+
+		check(!blk_crypto_profile_init(&profile, 0), "initialize derivation profile");
+		profile.key_types_supported = BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+		profile.ll_ops.derive_sw_secret = derive;
+		profile.private = &error;
+		r = blk_crypto_derive_sw_secret(&profile, f->key, sizeof(f->key), secret);
+		check(r == EIO && zero(secret, sizeof(secret)), "wipe failed derivation output");
+		error = 0;
+		r = blk_crypto_derive_sw_secret(&profile, f->key, sizeof(f->key), secret);
+		check(!r && !memcmp(secret, f->key, sizeof(secret)), "return successful result");
+		explicit_bzero(secret, sizeof(secret));
+		check(!blk_crypto_profile_destroy(&profile), "destroy the derivation profile");
+	}
 	free(registers);explicit_bzero(f,sizeof(*f));free(f);free(ice);
 	log_info("=== Qualcomm wrapped key self test: %u passed, %u failed ===",passed,failed);
 	#undef check

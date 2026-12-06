@@ -27,12 +27,8 @@ extern unsigned qcom_ice_get_supported_key_type(qcom_ice*ice);
 extern int qcom_ice_derive_sw_secret(
 	qcom_ice*ice,const uint8_t*ephemeral_key,size_t ephemeral_key_size,uint8_t secret[QCOM_ICE_SW_SECRET_SIZE]
 );
-extern int qcom_ice_generate_key(qcom_ice*ice,uint8_t long_term_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]);
 extern int qcom_ice_prepare_key(
 	qcom_ice*ice,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]
-);
-extern int qcom_ice_import_key(
-	qcom_ice*ice,const uint8_t*raw_key,size_t raw_key_size,uint8_t long_term_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]
 );
 
 #endif

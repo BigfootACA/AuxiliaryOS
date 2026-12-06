@@ -38,7 +38,8 @@ out:
 	return r;
 }
 
-int qcom_keymint_read_input(qcom_keymint_input*input,bool decrypt){
+int qcom_keymint_read_input(qcom_keymint_input *input, bool decrypt, bool configure)
+{
 	static const char path[]="f2fs://[block:partlabel:metadata]/vold/metadata_encryption/key";
 	static const uint8_t prefix[128]="Android secdiscardable SHA512";
 	char binding[16];
@@ -52,10 +53,17 @@ int qcom_keymint_read_input(qcom_keymint_input*input,bool decrypt){
 	input->decrypt=decrypt;
 	/* An explicit reviewed binding policy is required; there is no default. */
 	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||strcmp(binding,"none"))return EPERM;
-	if((r=number("qcom_qtee.os_version",&input->os_version))||
-		(r=number("qcom_qtee.os_patch",&input->os_patch))||
-		(r=number("qcom_qtee.vendor_patch",&input->vendor_patch)))goto out;
-	log_debug("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",input->os_version,input->os_patch,input->vendor_patch);
+	if (configure) {
+		r = number("qcom_qtee.os_version", &input->os_version);
+		if (!r)
+			r = number("qcom_qtee.os_patch", &input->os_patch);
+		if (!r)
+			r = number("qcom_qtee.vendor_patch", &input->vendor_patch);
+		if (r)
+			goto out;
+		log_debug("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",
+			 input->os_version, input->os_patch, input->vendor_patch);
+	}
 	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW|FILE_URL);
 	if(r)goto out;
 	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}

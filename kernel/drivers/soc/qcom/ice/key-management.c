@@ -45,60 +45,38 @@ int qcom_ice_derive_sw_secret(
 	qcom_ice*ice,const uint8_t*ephemeral_key,size_t ephemeral_key_size,uint8_t secret[QCOM_ICE_SW_SECRET_SIZE]
 ){
 	int r;
+	if (secret)
+		qcom_ice_secure_clear(secret, QCOM_ICE_SW_SECRET_SIZE);
 	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
 	if(unlikely(!ice->key_programming_available))return ENOTSUP;
 	if(unlikely(!ice->use_hwkm))return ENOTSUP;
 	if(unlikely(!ephemeral_key||!secret))return EINVAL;
+	if (ephemeral_key_size != QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V2)
+		return EBADMSG;
+	if (ice->wrapped_retained)
+		return EBUSY;
 	r=qcom_scm_derive_sw_secret(ephemeral_key,ephemeral_key_size,secret,QCOM_ICE_SW_SECRET_SIZE);
 	if(r==EIO||r==EINVAL)return EBADMSG;
 	return r;
 }
 
-static size_t qcom_ice_wrapped_key_size(const qcom_ice*ice){
-	if(ice&&ice->hwkm_version==QCOM_ICE_HWKM_V1)return QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V1;
-	return QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V2;
-}
-
-int qcom_ice_generate_key(qcom_ice*ice,uint8_t long_term_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]){
-	size_t size;
-	int r;
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
-	if(unlikely(!ice->key_programming_available))return ENOTSUP;
-	if(unlikely(!ice->use_hwkm))return ENOTSUP;
-	if(unlikely(!long_term_key))return EINVAL;
-	size=qcom_ice_wrapped_key_size(ice);
-	r=qcom_scm_generate_ice_key(long_term_key,size);
-	if(r)return r;
-	return (int)size;
-}
-
 int qcom_ice_prepare_key(
 	qcom_ice*ice,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]
 ){
-	size_t size;
+	const size_t size = QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V2;
 	int r;
+	if (ephemeral_key)
+		qcom_ice_secure_clear(ephemeral_key, QCOM_ICE_MAX_WRAPPED_KEY_SIZE);
 	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
 	if(unlikely(!ice->key_programming_available))return ENOTSUP;
 	if(unlikely(!ice->use_hwkm))return ENOTSUP;
 	if(unlikely(!long_term_key||!ephemeral_key))return EINVAL;
-	size=qcom_ice_wrapped_key_size(ice);
+	if (!long_term_key_size || long_term_key_size > QCOM_ICE_MAX_WRAPPED_KEY_SIZE)
+		return EBADMSG;
+	if (ice->wrapped_retained)
+		return EBUSY;
 	r=qcom_scm_prepare_ice_key(long_term_key,long_term_key_size,ephemeral_key,size);
 	if(r==EIO||r==EINVAL)return EBADMSG;
-	if(r)return r;
-	return (int)size;
-}
-
-int qcom_ice_import_key(
-	qcom_ice*ice,const uint8_t*raw_key,size_t raw_key_size,uint8_t long_term_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]
-){
-	size_t size;
-	int r;
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
-	if(unlikely(!ice->key_programming_available))return ENOTSUP;
-	if(unlikely(!ice->use_hwkm))return ENOTSUP;
-	if(unlikely(!raw_key||!raw_key_size||!long_term_key))return EINVAL;
-	size=qcom_ice_wrapped_key_size(ice);
-	r=qcom_scm_import_ice_key(raw_key,raw_key_size,long_term_key,size);
 	if(r)return r;
 	return (int)size;
 }

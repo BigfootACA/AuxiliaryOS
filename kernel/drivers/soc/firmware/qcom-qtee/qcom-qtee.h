@@ -48,6 +48,7 @@ typedef struct qcom_qtee_session{
 	bool object_valid;
 	bool poisoned;
 	bool stopped;
+	bool refuse_listeners;
 }qcom_qtee_session;
 
 extern uint32_t qcom_qtee_read32(const void*buffer);
@@ -63,5 +64,8 @@ extern int qcom_qtee_version_query(qcom_qtee_session*session,uint32_t*version);
 extern int qcom_qtee_keymint_lookup(qcom_qtee_session*session,uint32_t*app_id);
 extern bool qcom_qtee_is_app_query(const char*query);
 extern bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk);
+struct qcom_keymint_input;
+extern int qcom_qtee_metadata_query(qcom_qtee_session *session,
+				   const struct qcom_keymint_input *input);
 
 #endif

@@ -140,7 +140,8 @@ static void qcom_qtee_query_init(void){
 			free(native);return;
 		}
 	}
-	if(app_query&&(r=qcom_keymint_read_input(&native->keymint,decrypt))!=0){
+	r=app_query?qcom_keymint_read_input(&native->keymint,decrypt,!metadata):0;
+	if(r){
 		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
 		crypto_memzero(&native->keymint,sizeof(native->keymint));
 		if(native->metadata.disk)blk_disk_put(native->metadata.disk);
@@ -159,6 +160,10 @@ static void qcom_qtee_query_init(void){
 		query,native->scm->convention,native->scm->shm_bridge_enabled,native->scm->shm_bridge_vmid);
 	r=qcom_qtee_session_open(&native->session,&native_ops,native);
 	if(r)goto out;
+	if (metadata) {
+		r = qcom_qtee_metadata_query(&native->session, &native->keymint);
+		goto out;
+	}
 	if(app_query){
 		native->rpmb.device=rpmb_device_get();
 		if(!native->rpmb.device){r=errno?:ENODEV;goto out;}

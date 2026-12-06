@@ -33,7 +33,7 @@ typedef struct decrypt_mock{
 	enum failure failure;
 	uint32_t commands[8],memory,listener;
 	unsigned sends,releases,replies,physical,pending;
-	bool bad,quarantined,abort_wiped,converted_private;
+	bool bad, quarantined, abort_wiped, converted_private, metadata_query;
 	unsigned continuations;
 	int continuation_error;
 	uint8_t*shared;
@@ -229,6 +229,29 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 		return 0;
 	}
 	if(d->cmd!=2){m->bad=true;return EIO;}
+	if (m->metadata_query) {
+		if (object == QCOM_QTEE_ROOT && op == 5 && counts == 0x1100) {
+			qcom_qtee_write32(p + 20, 11);
+			return 0;
+		}
+		if (object == 11 && op == 0 && counts == 0x1001) {
+			if (qcom_qtee_read32(p + qcom_qtee_read32(p + 12)) != 151)
+				m->bad = true;
+			qcom_qtee_write32(p + 20, 12);
+			return 0;
+		}
+		if (object == 12 && op == 0 && counts == 0x1001) {
+			if (qcom_qtee_read32(p + 16) != 11 ||
+			    memcmp(p + qcom_qtee_read32(p + 12), "keymaster64", 11))
+				m->bad = true;
+			qcom_qtee_write32(p + 20, 77);
+			return 0;
+		}
+		if ((object == 77 || object == 12 || object == 11) && op == 0xffff && !counts) {
+			m->releases++;
+			return 0;
+		}
+	}
 	if(object==77&&op==0&&counts==0x1001){
 		if(qcom_qtee_read32(p+qcom_qtee_read32(p+12))!=150)m->bad=true;
 		qcom_qtee_write32(p+20,9);return 0;
@@ -248,6 +271,18 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 	}
 	if(command==QCOM_KEYMINT_UPDATE&&m->failure==IO_FAIL)return EIO;
 	if(command==QCOM_KEYMINT_UPDATE&&m->failure==WRITE_REQUEST){
+		if (m->metadata_query) {
+			uint8_t *cb = m->session->out.data;
+
+			qcom_qtee_write32(cb + 4, QCOM_QTEE_NS_BIT | 1U);
+			qcom_qtee_write32(cb + 12, 0x4020);
+			qcom_qtee_write32(cb + 16, 64);
+			qcom_qtee_write32(cb + 20, 16);
+			qcom_qtee_write32(cb + 24, 80);
+			qcom_qtee_write32(cb + 28, 4);
+			r->result[0] = 3;
+			return 0;
+		}
 		memset(m->shared,0,QCOM_QTEE_RPMB_SIZE);
 		qcom_qtee_write32(m->shared,0x102);qcom_qtee_write32(m->shared+4,1);
 		qcom_qtee_write32(m->shared+12,24);m->shared[24+507]=1;m->shared[24+511]=3;
@@ -309,10 +344,13 @@ static const qcom_qtee_ram_ops ram_ops={.alloc=ram_alloc,.free=release};
 static int metadata(void*data,const uint8_t*wrapped,size_t size){
 	decrypt_mock*m=data;
 	m->continuations++;
-	if(size!=100||wrapped[0]!=0x7e||!empty(wrapped+1,99)||!m->operation||
-		m->operation->handle||!empty(m->operation->plaintext,sizeof(m->operation->plaintext))||
-		!empty(m->operation->request,sizeof(m->operation->request))||
-		m->sends!=4||m->commands[2]!=QCOM_KEYMINT_FINISH||m->commands[3]!=QCOM_KEYMINT_CONVERT)m->bad=true;
+	if (size != 100 || wrapped[0] != 0x7e || !empty(wrapped + 1, 99) ||
+	    (m->operation && (m->operation->handle ||
+	     !empty(m->operation->plaintext, sizeof(m->operation->plaintext)) ||
+	     !empty(m->operation->request, sizeof(m->operation->request)))) ||
+	    m->sends != 4 || m->commands[2] != QCOM_KEYMINT_FINISH ||
+	    m->commands[3] != QCOM_KEYMINT_CONVERT)
+		m->bad = true;
 	return m->continuation_error;
 }
 
@@ -426,7 +464,7 @@ static int qcom_keymint_decrypt_selftest(void){
 	if(cmdline_get_value(selected,sizeof(selected),"keymint_test_vector")){
 		char*end=NULL;
 		unsigned long n=strtoul(selected,&end,10);
-		if(!n||n>46||*end)return EINVAL;
+		if(!n||n>47||*end)return EINVAL;
 		vector=n;
 	}
 	for(unsigned direct=0;direct<2;direct++)for(unsigned i=0;i<ARRAY_SIZE(convert_cases);i++){
@@ -501,7 +539,38 @@ static int qcom_keymint_decrypt_selftest(void){
 			"metadata install failure has no ABORT, extra KeyMint call or retry");
 		check(!qcom_qtee_session_close(&session),"close metadata continuation mock");
 	}
-	if(vector)log_info("KeyMint vector %u/%u: %u passed, %u failed",vector,index,passed,failed);
+	static const enum failure query_cases[] = { SUCCESS, PARTIAL, WRITE_REQUEST };
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(query_cases); i++) {
+		int r;
+
+		if(query_cases[i]==SUCCESS?vector!=47:vector!=0)continue;
+		input(&in, 0);
+		in.convert = true;
+		in.metadata = metadata;
+		in.metadata_data = &mock;
+		mock = (decrypt_mock){
+			.session = &session, .input = &in, .metadata_query = true,
+			.failure = query_cases[i],
+		};
+		check(!qcom_qtee_session_open(&session, &ops, &mock), "open metadata query mock");
+		r = qcom_qtee_metadata_query(&session, &in);
+		check(!mock.bad && !mock.physical && mock.commands[0] == QCOM_KEYMINT_BEGIN &&
+		      mock.commands[1] == QCOM_KEYMINT_UPDATE,
+		      "metadata query skips RPMB listener registration and KeyMint configure");
+		if (query_cases[i] == SUCCESS)
+			check(!r && mock.sends == 4 && mock.continuations == 1 &&
+			      mock.releases == 4,
+			      "authenticated conversion reaches exactly one continuation");
+		else
+			check(r && !mock.continuations && mock.sends == 2,
+			      "failed UPDATE cannot issue FINISH, CONVERT, or ABORT");
+		if (query_cases[i] == WRITE_REQUEST)
+			check(r == EROFS && session.stopped && mock.replies == 1 && !mock.releases,
+			      "listener refusal stops all later invocations");
+		check(!qcom_qtee_session_close(&session), "close metadata query mock");
+	}
+	if(vector)log_info("KeyMint vector %u/47: %u passed, %u failed",vector,passed,failed);
 	input(&in,0);in.convert=true;in.decrypt=false;
 	mock=(decrypt_mock){.session=&session,.input=&in};
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open invalid conversion mode mock");

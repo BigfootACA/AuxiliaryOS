@@ -91,7 +91,8 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 		session->callbacks++;
 		if((int32_t)qcom_qtee_read32(session->out.data)){
 			session->callback_replies++;
-			if(session->pool)session->stopped=true;
+			if (session->pool || session->refuse_listeners)
+				session->stopped = true;
 		}
 		desc=(qcom_scm_desc){
 			.owner=50,.svc=6,.cmd=1,

@@ -331,6 +331,31 @@ static fs_driver f2fs_driver={
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
 
+int f2fs_probe_superblock_magic(gendisk *disk)
+{
+	uint8_t *block;
+	int r = 0;
+
+	if (!disk)
+		return EINVAL;
+	block = malloc(F2FS_BLOCK_SIZE);
+	if (!block)
+		return ENOMEM;
+	for (unsigned int i = 0; i < 2; i++) {
+		r = blk_read(disk, i * (F2FS_BLOCK_SIZE / BLOCK_SECTOR_SIZE), block,
+			     F2FS_BLOCK_SIZE);
+		if (r)
+			break;
+		if (optical_le32(block + F2FS_SUPER_OFFSET) != F2FS_MAGIC) {
+			r = EBADMSG;
+			break;
+		}
+	}
+	crypto_memzero(block, F2FS_BLOCK_SIZE);
+	free(block);
+	return r;
+}
+
 int f2fs_readonly_probe(gendisk*disk){
 	filesystem*fs=zalloc(sizeof(*fs));
 	file*root=zalloc(sizeof(*root));

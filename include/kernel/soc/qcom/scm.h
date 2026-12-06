@@ -160,9 +160,7 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2    0x05U
 #define QCOM_SCM_ES_CLEAR_ICE_KEY            0x06U
 #define QCOM_SCM_ES_DERIVE_SW_SECRET         0x07U
-#define QCOM_SCM_ES_GENERATE_ICE_KEY         0x08U
 #define QCOM_SCM_ES_PREPARE_ICE_KEY          0x09U
-#define QCOM_SCM_ES_IMPORT_ICE_KEY           0x0aU
 
 #define QCOM_SCM_SVC_LMH                     0x13U
 #define QCOM_SCM_LMH_LIMIT_PROFILE_CHANGE    0x01U
@@ -259,16 +257,9 @@ extern int qcom_scm_derive_sw_secret(
 	const uint8_t*ephemeral_key,size_t ephemeral_key_size,
 	uint8_t*secret,size_t secret_size
 );
-extern int qcom_scm_generate_ice_key(
-	uint8_t*long_term_key,size_t long_term_key_size
-);
 extern int qcom_scm_prepare_ice_key(
 	const uint8_t*long_term_key,size_t long_term_key_size,
 	uint8_t*ephemeral_key,size_t ephemeral_key_size
-);
-extern int qcom_scm_import_ice_key(
-	const uint8_t*raw_key,size_t raw_key_size,
-	uint8_t*long_term_key,size_t long_term_key_size
 );
 extern int qcom_scm_lmh_dcvsh(
 	uint32_t payload_fn,uint32_t payload_reg,uint32_t payload_val,

@@ -130,21 +130,7 @@ int qcom_scm_ice_set_key(
 }
 
 bool qcom_scm_has_wrapped_key_support(void){
-	static const uint32_t commands[]={
-		QCOM_SCM_ES_DERIVE_SW_SECRET,
-		QCOM_SCM_ES_GENERATE_ICE_KEY,
-		QCOM_SCM_ES_PREPARE_ICE_KEY,
-		QCOM_SCM_ES_IMPORT_ICE_KEY,
-	};
-	qcom_scm_state*scm=qcom_scm_state_acquire(true);
-	bool available=true;
-	if(!scm)return false;
-	for(unsigned i=0;i<ARRAY_SIZE(commands);i++)if(!qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_ES,commands[i])){
-		available=false;
-		break;
-	}
-	qcom_scm_state_release(scm);
-	return available;
+	return qcom_scm_is_call_available(QCOM_SCM_SVC_ES, QCOM_SCM_ES_DERIVE_SW_SECRET);
 }
 
 int qcom_scm_ice_transform_state_with_transport(
@@ -218,6 +204,8 @@ free_buffer:
 	}
 release:
 	if(acquired)qcom_scm_state_release(scm);
+	if (r)
+		qcom_scm_secure_clear(output, output_size);
 	return r;
 }
 
@@ -228,23 +216,9 @@ int qcom_scm_derive_sw_secret(const uint8_t*ephemeral_key,size_t ephemeral_key_s
 	);
 }
 
-int qcom_scm_generate_ice_key(uint8_t*long_term_key,size_t long_term_key_size){
-	return qcom_scm_ice_transform_state_with_transport(
-		NULL,QCOM_SCM_ES_GENERATE_ICE_KEY,QCOM_SCM_VAL,NULL,0,long_term_key,
-		long_term_key_size,NULL
-	);
-}
-
 int qcom_scm_prepare_ice_key(const uint8_t*long_term_key,size_t long_term_key_size,uint8_t*ephemeral_key,size_t ephemeral_key_size){
 	return qcom_scm_ice_transform_state_with_transport(
 		NULL,QCOM_SCM_ES_PREPARE_ICE_KEY,QCOM_SCM_RO,long_term_key,
 		long_term_key_size,ephemeral_key,ephemeral_key_size,NULL
-	);
-}
-
-int qcom_scm_import_ice_key(const uint8_t*raw_key,size_t raw_key_size,uint8_t*long_term_key,size_t long_term_key_size){
-	return qcom_scm_ice_transform_state_with_transport(
-		NULL,QCOM_SCM_ES_IMPORT_ICE_KEY,QCOM_SCM_RO,raw_key,raw_key_size,
-		long_term_key,long_term_key_size,NULL
 	);
 }

@@ -185,6 +185,20 @@ static int f2fs_readonly_selftest(void){
 		"f2fs-readonly-probe-test",LOG_INFO,capture_probe,&probe);
 	check(backend!=NULL,"capture f2fs probe records");
 	fixture(f,1);
+	fixture(f, 1);
+	f->cp[1][400] ^= 1;
+	check(!f2fs_probe_superblock_magic(&f->disk) && f->reads == 2 &&
+	      !f->writes && !f->flushes && !f->resets,
+	      "magic probe reads only two superblock units even with a bad checkpoint");
+	fixture(f, 1);
+	f->super[0][1024] ^= 1;
+	check(f2fs_probe_superblock_magic(&f->disk) == EBADMSG && f->reads == 1,
+	      "magic probe stops immediately on a bad first unit");
+	fixture(f, 1);
+	f->super[1][1024] ^= 1;
+	check(f2fs_probe_superblock_magic(&f->disk) == EBADMSG && f->reads == 2,
+	      "magic probe rejects a bad backup superblock");
+	fixture(f, 1);
 	check(!f2fs_readonly_probe(&f->disk),"valid coherent superblocks and clean CRC checkpoints list one root");
 	log_flush_sync();
 	check(probe.super&&probe.geometry&&probe.layout&&probe.checkpoint&&probe.errors&&probe.stop,

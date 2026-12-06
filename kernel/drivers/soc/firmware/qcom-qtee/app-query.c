@@ -30,13 +30,59 @@ static int rpmb_dispatch(void*data,void*buffer,size_t size){
 	return qcom_qtee_rpmb_dispatch(data,buffer,size);
 }
 
+int qcom_qtee_metadata_query(qcom_qtee_session *s,
+			    const qcom_keymint_input *input)
+{
+	static const char name[] = "keymaster64";
+	static const char *const phases[] = {
+		"app-release", "app-client-release", "env-release",
+	};
+	qcom_qtee_arg args[2] = { 0 };
+	uint32_t app = 0, client = 0, env = 0;
+	uint32_t objects[ARRAY_SIZE(phases)];
+	int r, cleanup;
+
+	if (!s || s->pool || !input || !input->metadata || !input->decrypt || !input->convert)
+		return EINVAL;
+	s->refuse_listeners = true;
+	r = invoke(s, "root-register", QCOM_QTEE_ROOT, 5, args, 0x1100);
+	if (r || s->stopped)
+		goto out;
+	env = args[1].object;
+	if (!env)
+		return EPROTO;
+	r = open_service(s, env, 151, &client, "app-client-open");
+	if (r || s->stopped)
+		goto out;
+	memset(args, 0, sizeof(args));
+	args[0].data = (void *)name;
+	args[0].size = sizeof(name) - 1U;
+	r = invoke(s, "get-app-object", client, 0, args, 0x1001);
+	if (r || s->stopped)
+		goto out;
+	app = args[1].object;
+	r = app ? qcom_keymint_gate(s, app, input) : EPROTO;
+out:
+	objects[0] = app;
+	objects[1] = client;
+	objects[2] = env;
+	for (unsigned int i = 0; i < ARRAY_SIZE(objects) && !s->poisoned && !s->stopped; i++) {
+		if (!objects[i])
+			continue;
+		cleanup = invoke(s, phases[i], objects[i], 0xffff, NULL, 0);
+		if (!r)
+			r = cleanup;
+	}
+	return s->stopped ? EROFS : r;
+}
+
 int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb,const qcom_keymint_input*input){
 	static const char name[]="keymaster64";
 	qcom_qtee_arg args[3]={{0}};
 	uint32_t env=0,registrar=0,client=0,app=0,memory=0,listener=0;
 	uint8_t listener_id[4];
 	int r,cleanup;
-	if(!s||!s->pool||!input||!rpmb||rpmb->stopped||s->stopped)return EINVAL;
+	if(!s||!s->pool||!input||!rpmb||rpmb->stopped||s->stopped||input->metadata)return EINVAL;
 	r=invoke(s,"root-register",QCOM_QTEE_ROOT,5,args,0x1100);
 	if(r)goto out;
 	env=args[1].object;
