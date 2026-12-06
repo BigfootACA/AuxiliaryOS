@@ -6,6 +6,9 @@ typedef void(*block_alias_fn)(void*priv,const char*alias);
 
 extern void block_objects_flush(void);
 extern void block_objects_schedule(void);
+#ifdef CONFIG_FULL_SELFTEST
+extern void block_objects_test_pause(bool pause);
+#endif
 extern void block_links_foreach_alias(uint64_t id,block_alias_fn fn,void*priv);
 /* The shared block leaf serializers, for a subsystem object that inherits
  * them. ENODEV when no such disk is published. */

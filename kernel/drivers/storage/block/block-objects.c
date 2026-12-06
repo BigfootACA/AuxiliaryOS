@@ -45,6 +45,14 @@ void block_raw_write_test_set_hook(void(*hook)(void)){
 #endif
 static void block_objects_workfn(work_struct*work);
 static DECLARE_WORK(block_objects_work,block_objects_workfn);
+#ifdef CONFIG_FULL_SELFTEST
+static bool block_objects_test_paused;
+
+void block_objects_test_pause(bool pause){
+	__atomic_store_n(&block_objects_test_paused,pause,__ATOMIC_RELEASE);
+	if(pause)cancel_work_sync(&block_objects_work);
+}
+#endif
 
 static bool block_path(char*path,size_t size,const char*name){
 	return !kobject_bus_path(path,size,BLOCK_PATH,name);
@@ -469,6 +477,14 @@ static void block_objects_reconcile(void){
 	for(block_object*object=block_objects;object;object=object->next)object->seen=false;
 	for(size_t i=0;i<count;i++){
 		block_object*object=block_object_find(records[i].id);
+		if(object)object->seen=true;
+	}
+	for(block_object**slot=&block_objects;*slot;){
+		if((*slot)->seen)slot=&(*slot)->next;
+		else block_objects_remove(slot);
+	}
+	for(size_t i=0;i<count;i++){
+		block_object*object=block_object_find(records[i].id);
 		bool added=false;
 		if(!object){
 			int r=block_objects_register(&records[i],generation);
@@ -481,10 +497,6 @@ static void block_objects_reconcile(void){
 			if(added&&block_path(path,sizeof(path),object->name))
 				(void)kernel_uevent("add",path,"block",object->name,"",object->instance,NULL,0);
 		}
-	}
-	for(block_object**slot=&block_objects;*slot;){
-		if((*slot)->seen)slot=&(*slot)->next;
-		else block_objects_remove(slot);
 	}
 	mutex_unlock(&block_objects_lock);
 	free(records);
@@ -502,6 +514,9 @@ void block_objects_schedule(void){
 
 static void block_objects_workfn(work_struct*work){
 	(void)work;
+#ifdef CONFIG_FULL_SELFTEST
+	if(__atomic_load_n(&block_objects_test_paused,__ATOMIC_ACQUIRE))return;
+#endif
 	if(__atomic_load_n(&block_objects_ready,__ATOMIC_ACQUIRE))block_objects_reconcile();
 }
 

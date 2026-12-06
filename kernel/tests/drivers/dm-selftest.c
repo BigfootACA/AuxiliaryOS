@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<string.h>
+#include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../drivers/storage/dm/dm-internal.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/storage/device-mapper.h>
@@ -35,6 +36,64 @@ static int dm_test_rebind(uint64_t handle,uint64_t dun){
 	ipcbus_write_key(&writer,"dun_start");ipcbus_write_int(&writer,dun);
 	ipcbus_write_map_end(&writer);
 	return dm_test_call("Rebind",&writer,reply,sizeof(reply),&length);
+}
+
+static __attribute__((noinline)) void dm_block_rebind_test(gendisk**mapped,dm_default_key_params*params,
+	blk_crypto_key*key,unsigned*passed,unsigned*failed){
+	uint64_t request[64],*reply,value[64];
+	size_t length,count;
+	int status,r;
+	int64_t instance;
+	ipcbus_writer writer;
+	dm_default_key_binding binding;
+	gendisk*reference;
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(!(reply=malloc(8192))){verify(false,"allocate block object test reply");return;}
+	block_objects_flush();
+	for(unsigned index=0;index<8;index++){
+		uint64_t old_id=(*mapped)->registry_id;
+		block_objects_test_pause(true);
+		binding=(dm_default_key_binding){0};
+		r=dm_default_key_detach(*mapped,&binding);
+		if(!r){
+			*mapped=NULL;
+			reference=blk_disk_get_by_name("dm-default-key-test");
+			if(!reference)r=ENODEV;
+			else{
+				r=dm_default_key_rebind(&binding,reference,0,32,0,params,key,mapped);
+				if(r)blk_disk_put(reference);
+			}
+		}
+		block_objects_test_pause(false);
+		block_objects_flush();
+		verify(!r&&*mapped&&(*mapped)->registry_id!=old_id,"rapid rebind creates a new disk instance");
+		if(r||!*mapped)break;
+		r=ipcbus_kproperty_get("/kernel/block/dm-0","Instance",value,sizeof(value),&length,NULL);
+		verify(!r&&ipcbus_view_int(ipcbus_view_root(value,length,NULL),&instance)&&
+			(uint64_t)instance==(*mapped)->registry_id,"rapid rebind publishes the new block instance");
+		ipcbus_writer_init(&writer,request,sizeof(request));
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"prefix");ipcbus_write_string(&writer,"/kernel/block/dm-0");
+		ipcbus_write_map_end(&writer);
+		const void*data;
+		r=ipcbus_writer_finish(&writer,&data,&length);
+		if(!r)r=ipcbus_kconn_call(NULL,"/bus","List",data,length,reply,8192,&length,&status,0);
+		if(!r&&status<0)r=-status;
+		count=0;
+		if(!r){
+			ipcbus_view rows=ipcbus_view_root(reply,length,NULL);
+			for(size_t row=0;row<ipcbus_view_count(rows);row++){
+				ipcbus_view entry=ipcbus_view_at(rows,row);
+				const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
+				const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
+				if(path&&name&&!strcmp(path,"/kernel/block/dm-0")&&!strcmp(name,"Instance"))count++;
+			}
+		}
+		ipcbus_writer_fini(&writer);
+		verify(!r&&count==1,"rapid rebind leaves one dm-0 object on ipcbus");
+	}
+	free(reply);
+	#undef verify
 }
 
 static void dm_ipcbus_test(gendisk**mapped,unsigned*passed,unsigned*failed){
@@ -259,6 +318,8 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	reference=NULL;
 	verify(!binding.valid&&!blk_read(mapped,0,output,4096)&&!memcmp(data,output,4096),
 		"rebound mapping retains metadata plaintext");
+	dm_block_rebind_test(&mapped,&params,&key,passed,failed);
+	if(!mapped)goto out;
 	dm_ipcbus_test(&mapped,passed,failed);
 	if(!mapped)goto out;
 	verify(!dm_remove(mapped),"remove default-key mapping");mapped=NULL;
