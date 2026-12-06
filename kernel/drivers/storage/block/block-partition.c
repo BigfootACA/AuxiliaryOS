@@ -14,6 +14,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/storage/device-mapper.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
 #include"block-partition-private.h"
@@ -393,6 +394,9 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 		part->partition.number=i+1;
 		scan->added[scan->added_count++]=part;
 		if((r=blk_prepare_disk(part)))goto release;
+		spinlock_init(&part->stat_lock);
+		part->stat_io_depth=0,part->stat_read_depth=0,part->stat_write_depth=0;
+		part->stat_io_ticks=0,part->stat_time_in_queue=0;
 		blk_disk_device(part,&scan->additions[scan->added_count-1]);
 	}
 	if((r=blk_registry_prepare_partitions(scan->added,scan->added_count)))goto release;
@@ -420,6 +424,7 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 	for(size_t i=0;i<count;i++){
 		gendisk*part=removed[i];
 		file_url_forget_disk(part);
+		blk_disk_stats_unpublish(part);
 		free(part);
 	}
 	spinlock_lock(&disk->lifetime_lock);
@@ -438,6 +443,9 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 			blk_disk_notify_policy_change(part);
 		}
 	}
+	for(size_t i=0;i<scan->added_count;i++)
+		if(blk_disk_stats_publish(scan->added[i]))
+			log_debug("%s: statistics were not published",scan->added[i]->name);
 	for(size_t i=0;i<scan->added_count;i++)
 		if(!strcmp(scan->added[i]->part_label,"super"))(void)dm_android_super_scan(scan->added[i]);
 	scan->added_count=0;
