@@ -165,8 +165,9 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	if(r){blk_disk_put(reference);reference=NULL;goto out;}
 	if(!dm_create(NULL,&target,1,false,&mapped)){
 		reference=NULL;
-		verify(!blk_read(mapped,0,buffer,sizeof(buffer))&&!fake.bad,
-			"submit default-key I/O with the programmed slot and DUN");
+		r = blk_read(mapped, 0, buffer, 4096);
+		verify(!r, "submit default-key I/O with the programmed slot and DUN");
+		verify(!fake.bad, "fake ICE receives the programmed slot and DUN");
 		verify(blk_crypto_evict_key(&fake.profile,key)==EBUSY,
 			"keep the default-key slot busy while mapped");
 		verify(!dm_remove(mapped),"release the default-key slot with the mapping");
@@ -195,7 +196,8 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 			"fail closed when ICE key programming fails");
 		blk_disk_put(reference);reference=NULL;
 	}
-	verify(!fake.bad&&fake.evicts>=2,"fake ICE observes stable ownership and cleanup");
+	verify(!fake.bad, "fake ICE observes stable ownership");
+	verify(fake.evicts >= 2, "fake ICE observes keyslot cleanup and retry");
 out:
 	if(mapped)dm_remove(mapped);
 	if(reference)blk_disk_put(reference);
