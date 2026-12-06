@@ -16,7 +16,6 @@ static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 	return 0;
 }
 
-#define ORPHANS_PER_PAGE 1020U
 static int write_orphans(f2fs_tx*tx,uint32_t start,uint32_t pages){
 	if(!pages)return 0;
 	uint8_t*raw=malloc(F2FS_BLOCK_SIZE);
@@ -24,14 +23,27 @@ static int write_orphans(f2fs_tx*tx,uint32_t start,uint32_t pages){
 	int r=0;
 	for(unsigned i=0;i<pages;i++){
 		memzero(raw,F2FS_BLOCK_SIZE);
-		unsigned n=MIN(tx->orphan_count-i*ORPHANS_PER_PAGE,ORPHANS_PER_PAGE);
-		for(unsigned j=0;j<n;j++)f2fs_put32(raw+j*4,tx->orphans[i*ORPHANS_PER_PAGE+j]);
+		unsigned n=MIN(tx->orphan_count-i*F2FS_ORPHANS_PER_PAGE,F2FS_ORPHANS_PER_PAGE);
+		for(unsigned j=0;j<n;j++)f2fs_put32(raw+j*4,tx->orphans[i*F2FS_ORPHANS_PER_PAGE+j]);
 		f2fs_put16(raw+4084,i+1);f2fs_put16(raw+4086,pages);
 		f2fs_put32(raw+4088,n);
 		if((r=f2fs_tx_submit_block(tx,start+i,raw)))break;
 	}
 	f2fs_free(raw,F2FS_BLOCK_SIZE);
 	return r;
+}
+
+int f2fs_checkpoint_pack_size(uint32_t cp_payload,uint32_t orphan_pages,
+	bool redo,uint32_t*summaries,uint32_t*total,uint32_t*required){
+	uint64_t summary=1ULL+cp_payload+orphan_pages;
+	uint64_t packed=summary+7U;
+	uint64_t needed=packed+(redo?1U:0U);
+	if(!summaries||!total||!required)return EINVAL;
+	if(summary>UINT32_MAX||packed>UINT32_MAX||needed>UINT32_MAX)return EOVERFLOW;
+	*summaries=(uint32_t)summary;
+	*total=(uint32_t)packed;
+	*required=(uint32_t)needed;
+	return 0;
 }
 
 static int write_shrink_record(f2fs_tx*tx,uint32_t address,const uint8_t*sb,
@@ -51,10 +63,13 @@ static int write_shrink_record(f2fs_tx*tx,uint32_t address,const uint8_t*sb,
 
 static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 	f2fs_volume*v=tx->v;
-	uint32_t orphan_pages=(tx->orphan_count+ORPHANS_PER_PAGE-1)/ORPHANS_PER_PAGE;
-	uint32_t summaries=1+v->cp_payload+orphan_pages,total=summaries+7;
+	uint32_t orphan_pages=f2fs_orphan_page_count(tx->orphan_count);
+	uint32_t summaries,total,required;
 	uint32_t target=v->cp_blkaddr+(v->cp_start==v->cp_blkaddr?F2FS_BLOCKS_PER_SEG:0);
-	if(total+(sb!=NULL)>F2FS_BLOCKS_PER_SEG)return ENOSPC;
+	int r=f2fs_checkpoint_pack_size(v->cp_payload,orphan_pages,sb!=NULL,
+		&summaries,&total,&required);
+	if(r)return r;
+	if(required>F2FS_BLOCKS_PER_SEG)return ENOSPC;
 	uint32_t flags=(v->cp_flags&F2FS_CP_LARGE_NAT_BITMAP)|F2FS_CP_UMOUNT|0x40U;
 	if(orphan_pages)flags|=2;
 	f2fs_put64(tx->cp,optical_le64(v->cp)+1);
@@ -71,7 +86,7 @@ static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 	crc=f2fs_crc32(crc,tx->cp+at+4,F2FS_CP_CHECKSUM-at);
 	f2fs_put32(tx->cp+at,crc);
 
-	int r=write_pages(tx,F2FS_TX_DATA);
+	r=write_pages(tx,F2FS_TX_DATA);
 	if(!r)r=blk_flush(tx->super->disk);
 	if(!r)r=write_pages(tx,F2FS_TX_NODE);
 	if(!r)r=write_pages(tx,F2FS_TX_TABLE);

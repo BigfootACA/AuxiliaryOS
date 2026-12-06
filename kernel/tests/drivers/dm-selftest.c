@@ -13,6 +13,7 @@
 #include"../../drivers/storage/dm/dm-internal.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/storage/device-mapper.h>
+#include"../../drivers/storage/block/block-partition-private.h"
 
 static int dm_test_call(const char*method,ipcbus_writer*writer,uint64_t*reply,size_t capacity,size_t*length){
 	const void*request;
@@ -959,6 +960,78 @@ out:
 	#undef verify
 }
 
+static void dm_default_key_claim_test(unsigned*passed,unsigned*failed){
+	dm_default_key_params params={.sector_size=4096,.iv_offset=16,.dun_start=7,.skip=true};
+	blk_crypto_key key;
+	uint8_t key_bytes[64],*data=NULL,*raw=NULL;
+	gendisk*source=NULL,*partition=NULL,*mapped=NULL;
+	dm_target target;
+	bio_vec vec;
+	bio request;
+	int r;
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	data=malloc(4096);raw=malloc(4096);
+	if(!data||!raw){verify(false,"allocate translated-claim buffers");goto out;}
+	for(size_t i=0;i<sizeof(key_bytes);i++)key_bytes[i]=(uint8_t)i;
+	for(size_t i=0;i<4096;i++)data[i]=(uint8_t)(i*19U+3U),raw[i]=(uint8_t)(i*23U+5U);
+	verify(!blk_crypto_init_key(&key,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_RAW,
+		BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096),"initialize translated-claim key");
+	if(ramdisk_create("dm-default-key-claim",makedev(243,233),64U*BLOCK_SECTOR_SIZE,&source)){
+		verify(false,"create translated-claim source");goto out;
+	}
+	verify(!blk_partition_add(source,0,8,56,NULL,NULL),"create nonzero backing partition");
+	partition=blk_disk_get_by_name("dm-default-key-claim1");
+	if(!partition){verify(false,"reference nonzero backing partition");goto out;}
+	r=dm_target_default_key(&target,0,48,partition,8,&params,&key);
+	verify(!r,"construct nonzero-offset default-key target");
+	if(r)goto out;
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create translated-claim mapping");
+		dm_target_destroy(&target);
+		goto out;
+	}
+	partition=NULL;
+	log_info("dm translated claim dm_start=%llu backing_start=%llu offset=%llu length=%llu",
+		(unsigned long long)mapped->start_sector,
+		(unsigned long long)source->partitions[0]->start_sector,
+		(unsigned long long)target.offset,(unsigned long long)target.length);
+	vec=(bio_vec){.data=data,.len=4096};
+	request=(bio){.disk=mapped,.sector=0,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+		.bytes=4096};
+	r=submit_bio(&request);
+	if(r)log_error("dm translated metadata before claim errno=%d",r);
+	verify(!r,"write metadata before translated claim");
+	verify(!blk_claim_range(mapped,&target,0,48),"claim translated dm range");
+	request=(bio){.disk=mapped,.sector=40,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+		.bytes=4096,.holder=&target};
+	r=submit_bio(&request);
+	if(r)log_error("dm translated metadata under claim errno=%d",r);
+	verify(!r,"write metadata at mapped tail under claim");
+	vec.data=raw;
+	request=(bio){.disk=mapped,.sector=40,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+		.bytes=4096,.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
+	r=submit_bio(&request);
+	if(r)log_error("dm translated raw under claim errno=%d",r);
+	verify(!r,"write raw view at mapped tail under claim");
+	r=blk_write_owner(source,56,data,4096,&key);
+	if(r!=EBUSY)log_error("dm translated backing metadata errno=%d",r);
+	verify(r==EBUSY,
+		"claim protects backing tail beyond dm-relative range");
+	r=blk_write_raw(source,56,raw,4096,&key);
+	if(r!=EBUSY)log_error("dm translated backing raw errno=%d",r);
+	verify(r==EBUSY,
+		"raw claim protects backing tail beyond dm-relative range");
+	blk_release_range(mapped,&target,0,48);
+	out:
+	if(mapped)dm_remove(mapped);
+	if(partition)blk_disk_put(partition);
+	if(source)del_disk(source);
+	explicit_bzero(&key,sizeof(key));
+	explicit_bzero(key_bytes,sizeof(key_bytes));
+	free(data);free(raw);
+	#undef verify
+}
+
 static int dm_selftest(void){
 	sector_t sectors=(sector_t)1U<<55;
 	size_t chunk=dm_target_chunk_bytes(sectors,BLOCK_SECTOR_SIZE);
@@ -990,6 +1063,7 @@ static int dm_selftest(void){
 	check(dm_default_key_parse_params(NULL,1,&params)==EINVAL,"null default-key text is rejected");
 	check(dm_default_key_parse_params(valid,sizeof(valid)-1,&params)==EINVAL,"unterminated default-key text is rejected");
 	dm_default_key_test(&passed,&failed);
+	dm_default_key_claim_test(&passed,&failed);
 	log_info("=== dm self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

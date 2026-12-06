@@ -1,5 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "resize.h"
+#include "writer-private.h"
+
+static uint32_t f2fs_resize_log_segment(const f2fs_volume*volume,unsigned type){
+	return optical_le32(volume->cp+(type>=F2FS_HOT_NODE?36:84)+4*(type%3));
+}
+
+static bool f2fs_resize_current_log(const f2fs_volume*volume,uint32_t segment){
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
+		if(f2fs_resize_log_segment(volume,i)==segment)return true;
+	return false;
+}
 
 int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
 	uint32_t sections,uint32_t reserve_root,f2fs_resize_layout*out){
@@ -59,31 +70,37 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	uint32_t reserve_root){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	f2fs_resize_layout plan;
-	uint64_t free_segments,target_free_segments,log_segments,tail_segments;
+	uint64_t free_segments,required_rotations,log_segments,tail_segments;
 	uint32_t orphan_pages;
-	uint32_t checkpoint_pack;
 	if(!volume||!super)return EINVAL;
 	if(volume->orphan_count)return ENOSPC;
 	int error=f2fs_resize_layout_plan(volume,super->bytes/F2FS_BLOCK_SIZE,
 		sections,reserve_root,&plan);
 	if(error)return error;
-	orphan_pages=(uint32_t)((volume->orphan_count+1019U)/1020U);
-	checkpoint_pack=1U+volume->cp_payload+orphan_pages+F2FS_LOG_COUNT+1U;
-	if(checkpoint_pack>F2FS_BLOCKS_PER_SEG)
+	orphan_pages=f2fs_orphan_page_count(volume->orphan_count);
+	uint32_t checkpoint_summaries,checkpoint_pack,checkpoint_required;
+	if((error=f2fs_checkpoint_pack_size(volume->cp_payload,orphan_pages,true,
+		&checkpoint_summaries,&checkpoint_pack,&checkpoint_required)))return error;
+	if(checkpoint_required>F2FS_BLOCKS_PER_SEG)
 		return ENOSPC;
+	log_segments=0;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		uint32_t segment=f2fs_resize_log_segment(volume,i);
+		if(segment>=volume->segment_count_main)return EUCLEAN;
+		for(unsigned j=0;j<i;j++)
+			if(f2fs_resize_log_segment(volume,j)==segment)return EUCLEAN;
+		if(segment>=plan.main_segments)log_segments++;
+	}
 	free_segments=0;
 	for(uint32_t seg=0;seg<plan.main_segments;seg++){
+		if(f2fs_resize_current_log(volume,seg))continue;
 		f2fs_sit_entry entry;
 		if((error=f2fs_sit_lookup(super,seg,&entry)))return error;
 		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))free_segments++;
 	}
-	log_segments=0;
-	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
-		if(optical_le32(volume->cp+(i>=F2FS_HOT_NODE?36:84)+4*(i%3))>=
-			plan.main_segments)log_segments++;
 	tail_segments=volume->segment_count_main-plan.main_segments;
-	target_free_segments=log_segments+tail_segments;
-	if(free_segments<target_free_segments)
+	required_rotations=log_segments+tail_segments;
+	if(free_segments<required_rotations)
 		return ENOSPC;
 	return 0;
 }

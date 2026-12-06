@@ -5,6 +5,7 @@
 
 #define F2FS_SUM_JOURNAL (F2FS_ENTRIES_IN_SUM*F2FS_SUMMARY_SIZE)
 #define F2FS_SUM_TYPE (F2FS_BLOCK_SIZE-F2FS_SUM_FOOTER_SIZE)
+#define F2FS_ORPHANS_PER_PAGE 1020U
 
 typedef enum f2fs_page_kind {
 	F2FS_TX_DATA, F2FS_TX_NODE, F2FS_TX_TABLE, F2FS_TX_SSA,
@@ -41,6 +42,14 @@ struct f2fs_tx {
 	f2fs_resize_geometry geometry;
 	int error;
 };
+
+header_func uint32_t f2fs_orphan_page_count(size_t count){
+	uint64_t pages=((uint64_t)count+F2FS_ORPHANS_PER_PAGE-1U)/F2FS_ORPHANS_PER_PAGE;
+	return pages>UINT32_MAX?UINT32_MAX:(uint32_t)pages;
+}
+
+extern int f2fs_checkpoint_pack_size(uint32_t cp_payload,uint32_t orphan_pages,
+	bool redo,uint32_t*summaries,uint32_t*total,uint32_t*required);
 
 header_func void f2fs_put16(uint8_t*p,uint16_t x){
 	p[0]=x;p[1]=x>>8;

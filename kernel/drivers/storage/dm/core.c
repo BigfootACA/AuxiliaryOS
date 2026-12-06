@@ -29,6 +29,17 @@ typedef struct dm_device{
 static mutex dm_lock=mutex_initiator("dm");
 static dm_device dm_devices[DM_DEVICES_MAX];
 
+static int dm_claim_start(const dm_target*target,sector_t*start){
+	gendisk*root;
+	if(!target||!target->device||!start)return EINVAL;
+	root=target->device;
+	while(root->parent)root=root->parent;
+	if(target->device->start_sector>UINT64_MAX-target->offset)return EOVERFLOW;
+	*start=target->device->start_sector+target->offset;
+	if(*start>root->capacity||target->length>root->capacity-*start)return ERANGE;
+	return 0;
+}
+
 /* The target holding sector; the table is sorted and has no gaps. */
 static dm_target*dm_find(dm_device*dm,sector_t sector){
 	size_t low=0,high=dm->count;
@@ -74,7 +85,11 @@ static int dm_submit(gendisk*disk,bio*b){
 			if(b->vecs[vec].len%disk->logical_block_size)error=EINVAL;
 		break;
 	}
-	sector=b->sector;
+	if(unlikely(disk->start_sector>b->sector)){
+		bio_endio(b,EIO);
+		return 0;
+	}
+	sector=b->sector-disk->start_sector;
 	for(size_t index=0;!error&&index<b->vec_count;index++){
 		uint8_t*data=b->vecs[index].data;
 		size_t left=b->vecs[index].len;
@@ -175,7 +190,7 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out){
 	dm_device*dm=NULL;
 	unsigned index,block;
-	sector_t capacity;
+	sector_t capacity,claim_start=0;
 	int r;
 	if(unlikely(!targets||!count||!out))RET(EINVAL);
 	if(label&&strlen(label)>=sizeof(dm->disk.part_label))RET(ENAMETOOLONG);
@@ -211,8 +226,16 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	dm->disk.queue=&dm->queue;
 	dm->disk.ops=&dm_ops;
 	dm->disk.private=dm;
-	if(count==1&&targets[0].device&&targets[0].type==&dm_default_key_target)
+	if(count==1&&targets[0].device&&targets[0].type==&dm_default_key_target){
+		if((r=dm_claim_start(&targets[0],&claim_start))!=0){
+			free(dm->targets);
+			memset(dm,0,sizeof(*dm));
+			mutex_unlock(&dm_lock);
+			return r;
+		}
 		dm->disk.parent=targets[0].device;
+		dm->disk.start_sector=claim_start;
+	}
 	dm->used=true;
 	if((r=add_disk(&dm->disk))!=0){
 		dm_release_targets(dm->targets,dm->count);

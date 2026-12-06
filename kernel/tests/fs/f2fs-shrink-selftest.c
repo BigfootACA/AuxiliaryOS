@@ -193,23 +193,46 @@ static int shrink_preflight(void){
 	*(uint32_t*)(checkpoint+F2FS_CP_RESERVED_SEGS)=1;
 	*(uint32_t*)(checkpoint+F2FS_CP_OVERPROVISION_SEGS)=2;
 	*(uint32_t*)(checkpoint+F2FS_CP_FREE_SEGS)=0;
-	volume.orphan_count=1;
-	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
-	volume.orphan_count=0;
-	for(unsigned i=0;i<volume.segment_count_main;i++){
-		entries[i].vblocks=1;entries[i].valid[0]=0x80;
-	}
 	volume.sit_journal=calloc(volume.segment_count_main,sizeof(*volume.sit_journal));
 	if(!volume.sit_journal)return ENOMEM;
 	volume.sit_journal_count=volume.segment_count_main;
 	for(unsigned i=0;i<volume.segment_count_main;i++)
 		volume.sit_journal[i]=(f2fs_sit_journal){.segno=i,.entry=entries[i]};
-	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
+	unsigned writes=0,failed=0;
+	int result;
+	volume.orphan_count=1;
+	result=f2fs_resize_preflight(&super,2,0);
+	if(result!=ENOSPC||writes){
+		log_error("F2FS preflight orphan result=%d writes=%u",result,writes);
+		failed++;
+	}
+	volume.orphan_count=0;
 	volume.cp_payload=504;
-	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
+	result=f2fs_resize_preflight(&super,2,0);
+	if(result!=ENOSPC||writes){
+		log_error("F2FS preflight redo result=%d writes=%u free=4",result,writes);
+		failed++;
+	}else log_info("F2FS preflight redo result=%d writes=%u free=4",result,writes);
+	volume.cp_payload=0;
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i]=(f2fs_sit_entry){0};
+		volume.sit_journal[i].entry=entries[i];
+	}
+	for(unsigned i=0;i<F2FS_LOG_COUNT/2;i++){
+		f2fs_put32(checkpoint+84+i*4,i);
+		f2fs_put32(checkpoint+36+i*4,i+F2FS_LOG_COUNT/2);
+	}
+	for(unsigned i=F2FS_LOG_COUNT;i<volume.segment_count_main;i++){
+		entries[i].vblocks=1;entries[i].valid[0]=0x80;
+		volume.sit_journal[i].entry=entries[i];
+	}
+	result=f2fs_resize_preflight(&super,3,0);
+	if(result!=ENOSPC||writes){
+		log_error("F2FS preflight current-log result=%d writes=%u free=current",result,writes);
+		failed++;
+	}else log_info("F2FS preflight current-log result=%d writes=%u free=current",result,writes);
 	free(volume.sit_journal);volume.sit_journal=NULL;volume.sit_journal_count=0;
-	log_info("F2FS shrink preflight rejects orphan, redo and zero-free cases");
-	return 0;
+	return failed?EIO:0;
 }
 
 static int shrink_raw_guard(void){
