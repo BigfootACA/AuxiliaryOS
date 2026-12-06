@@ -321,6 +321,7 @@ VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS bootctrl"
 VALID_GROUPS="$VALID_GROUPS telegram-bot"
+VALID_GROUPS="$VALID_GROUPS sensor grant"
 
 case_dependencies(){
 	local group
