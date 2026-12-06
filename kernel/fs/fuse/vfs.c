@@ -313,6 +313,12 @@ static int fuse_umount(filesystem*fs){
 	return 0;
 }
 
+static void fuse_abort_fs(filesystem*fs){
+	fuse_super*super=fs?fs->userdata:NULL;
+	if(super&&super->transport->disconnect)
+		super->transport->disconnect(super->transport);
+}
+
 static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 	const fuse_entry_out*entry,const fuse_open_out*opened,uint64_t version
 ){
@@ -763,7 +769,7 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 }
 
 #define FUSE_DRIVER_OPS \
-	.sign=FUSE_SUPER_MAGIC,.fs_mount=fuse_mount,.fs_umount=fuse_umount,\
+	.sign=FUSE_SUPER_MAGIC,.fs_mount=fuse_mount,.fs_umount=fuse_umount,.fs_abort=fuse_abort_fs,\
 	.fs_open=fuse_open,.fs_open_file=fuse_open_file,.fs_close=fuse_close,.fs_create=fuse_create,\
 	.fs_remove=fuse_remove,.fs_rename=fuse_rename,.fs_move=fuse_move,\
 	.fs_read=fuse_read,.fs_write=fuse_write,.fs_readdir=fuse_readdir,\

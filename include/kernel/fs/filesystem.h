@@ -295,6 +295,8 @@ struct fs_driver{
 	 * necessarily during filesystem_umount().
 	 */
 	int(*fs_umount)(filesystem*fs);
+	/* Abort operations which can outlive detachment, before mount refs drop. */
+	void(*fs_abort)(filesystem*fs);
 	/* Write filesystem metadata and its backing store to stable storage. */
 	int(*fs_sync)(filesystem*fs);
 	int(*fs_fsync)(file*fo,off_t start,off_t end,bool datasync);

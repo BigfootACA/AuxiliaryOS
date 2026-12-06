@@ -2247,6 +2247,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	spinlock_unlock(&mount_lock);
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
 	if(fs){
+		if(release_root&&fs->drv&&fs->drv->fs_abort)
+			fs->drv->fs_abort(fs);
 		// break the cycle the mount point and the filesystem share
 		if(release_root&&fs->mount){
 			file*m=fs->mount;
@@ -2368,6 +2370,8 @@ int filesystem_umount2(file*at,unsigned flags){
 		}
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
+		if(detached&&fs&&fs->drv&&fs->drv->fs_abort)
+			fs->drv->fs_abort(fs);
 		if(detached)file_unref(detached);
 		if(alias)file_unref(alias);
 		if(fs)filesystem_unref(fs);
