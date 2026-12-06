@@ -41,6 +41,24 @@ All replies, including HELLO_REPLY and ERROR, set REPLY. HELLO, FILES and
 operation requests have flags zero. Only READ_REPLY can also set MORE.
 An invalid reply flag or request id is a protocol error and ends the stream.
 
+## Request lifetime
+
+The device assigns increasing request ids starting at 1. An id is used
+once on a connection. The device may send a new request when any of the
+four pending slots becomes free and uses the next id. After sending id
+0xffffffff, drain the pending requests and reconnect before sending
+another. Id 0 is only for handshake traffic, including an ERROR rejecting
+HELLO. An unknown, completed or late id in an operation reply ends
+the stream with a protocol error.
+
+The device starts an absolute monotonic deadline before sending each
+request. The default is 30 seconds. The earliest pending deadline bounds
+the next frame read. Receiving a fragment or a reply to a different request
+does not reset any deadline. Deadline expiry or transport EOF aborts all
+pending requests. The device discards partial reads and reports EIO from
+then on. To cancel an in-flight request locally, close the connection and
+discard all pending work.
+
 ## Request and reply payloads
 
 The following layouts are concatenations of fields.  There is no padding or
@@ -67,20 +85,27 @@ readable, seekable files.  A directory is never readable through READ.
 `READ_REPLY` is limited to the negotiated frame size.  If a response needs
 more than one frame, every frame except the final frame has `MORE` set.  All
 frames carry the same request id and contain only consecutive raw bytes.  The
-last frame has `MORE` clear, including a zero-length final response.  Hosts
-must implement this fragmentation, even when the normal artifact chunk size
-is larger than the negotiated provider frame.
+last frame has `MORE` clear. The total byte count in a successful reply
+equals the requested length clipped to the bytes available at the requested
+offset in the immutable open file. At or beyond EOF this is one empty final
+frame. Each MORE fragment must carry data and leave at least one byte for
+a later fragment. A request may use at most 4096 reply frames. Split larger
+operations into READ requests that fit this bound.
 
-Timeouts are absolute monotonic deadlines supplied by the caller.  A host
-timeout or an EOF while reading either the header or payload permanently maps
-to `AUX_PROVIDER_E_IO`; callers must not retry a request on that connection.
-An error frame is a protocol-level result and does not close the connection.
+After sending part of a read, the host may finish with ERROR carrying the
+same id. The device retires that request and discards its partial data.
+Other requests can continue after a request-level ERROR. Any frame carrying
+an invalid byte count, flag or reply type closes the stream. The device
+only exposes a read to its caller after the final frame validates.
 
 ## FILES JSON
 
 The host sends one UTF-8 JSON object.  Unknown object members are ignored.
 `files` is an array with unique non-empty `name` values and monotonically
-increasing `index` values. `kind` is `plain`, `chunked` or `sealed`.
+increasing unsigned 32-bit `index` values. There are at most 129 entries.
+Names follow the manifest's ASCII identifier syntax. Known keys and
+string values are encoded literally without JSON escapes.
+`kind` is `plain`, `chunked` or `sealed`.
 `AUXINSTALL1.manifest`
 is included as a `plain` file and is required to have role `manifest`.
 
@@ -90,6 +115,8 @@ is included as a `plain` file and is required to have role `manifest`.
 
 `size` is plaintext length, `cipher_size` is the provider file length, and
 `cipher_sha256` is the lowercase hexadecimal SHA-256 of the provider bytes. The
+advertisement is transport metadata. Enforcing mode uses the signed file
+table to authorize access and validate file contents. The
 manifest file itself is verified as an AUXINSTALL1 envelope before any
 artifact is opened.
 

@@ -17,6 +17,9 @@
 #define AUX_INSTALL_SIGNATURE_SIZE 64U
 #define AUX_INSTALL_SHA256_SIZE 32U
 #define AUX_INSTALL_WRAPPED_CEK_SIZE 60U
+#define AUX_INSTALL_VERSION_FLOOR_PATH "/var/lib/auxinstall/version-floor"
+#define AUX_INSTALL_VERSION_FLOOR_MAGIC "AUXFLOOR"
+#define AUX_INSTALL_VERSION_FLOOR_SIZE 48U
 
 struct aux_install_bytes {
 	const uint8_t *data;
@@ -85,9 +88,20 @@ struct aux_install_manifest {
 	size_t artifact_count;
 };
 
-/* On success views borrow the immutable envelope. Floor zero allows version 1. */
+struct aux_install_manifest_resume {
+	uint8_t install_id[AUX_INSTALL_UUID_SIZE];
+	uint64_t version;
+};
+
+/* New installs require version > floor. Views borrow the immutable envelope. */
 int aux_install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
 	aux_install_key_lookup lookup, void *context, struct aux_install_manifest *result);
+/* The caller supplies a validated journal record and checks the envelope hash. */
+int aux_install_manifest_verify_resume(const void *envelope, size_t size, uint64_t floor,
+	const struct aux_install_manifest_resume *resume, aux_install_key_lookup lookup,
+	void *context, struct aux_install_manifest *result);
+int aux_install_version_floor_decode(const void *record, size_t size, uint64_t *floor);
+void aux_install_version_floor_encode(uint8_t record[AUX_INSTALL_VERSION_FLOOR_SIZE], uint64_t floor);
 int aux_install_manifest_artifact(const struct aux_install_manifest *manifest,
 	size_t index, struct aux_install_artifact *artifact);
 int aux_install_artifact_plain_hash(const struct aux_install_artifact *artifact,

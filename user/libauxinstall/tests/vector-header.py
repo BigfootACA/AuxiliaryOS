@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Translate the compact test vectors into arrays for the C tests."""
+import json
+import pathlib
+import sys
+
+vectors = json.loads(pathlib.Path(sys.argv[1]).read_text())
+crypto = vectors["crypto"]
+arrays = {name: value for name, value in vectors["provider_frames"].items()}
+arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_key"],
+              install_id=crypto["hkdf"]["salt"], stage_key=crypto["hkdf"]["stage2"]["okm"],
+              wrap_key=crypto["hkdf"]["cek_wrap"]["okm"],
+              binding_public=crypto["test_keys"]["binding"]["public"],
+              binding_seed=crypto["test_keys"]["binding"]["seed"],
+              manifest_public=crypto["test_keys"]["manifest"]["public"],
+              manifest_seed=crypto["test_keys"]["manifest"]["seed"],
+              bind_record=crypto["binding"]["record"],
+              persistent_record=crypto["binding"]["persistent_record"],
+              manifest=crypto["manifest"]["envelope"],
+              floor_record=crypto["manifest"]["version_policy"]["floor_record"],
+              cipher_sha256=crypto["chunked"]["cipher_sha256"],
+              empty=crypto["chunked"]["empty_chunk"]["cipher"])
+for i, chunk in enumerate(crypto["chunked"]["chunk_sha256"]):
+    arrays[f"chunk_hash_{i}"] = chunk
+for i, item in enumerate(crypto["cek_wrap"]):
+    for key, value in item.items():
+        arrays[f"wrap_{i}_{key}"] = value
+for i, item in enumerate(crypto["seals"], 1):
+    for key in ("artifact_id", "plain", "sealed"):
+        arrays[f"seal_{i}_{key}"] = item[key]
+
+print("/* Test fixtures only. Generated from vectors.json. */")
+for name, value in arrays.items():
+    data = bytes.fromhex(value)
+    print(f"static const uint8_t v_{name}[] = {{")
+    for i in range(0, len(data), 12):
+        print("\t" + ", ".join(f"0x{x:02x}" for x in data[i:i + 12]) + ",")
+    print("};")
+print(f"#define VECTOR_EXPIRES UINT64_C({crypto['binding']['expires']})")
+print(f"#define VECTOR_VERSION UINT64_C({crypto['manifest']['version']})")

@@ -166,6 +166,7 @@ VALID_GROUPS="$VALID_GROUPS sensor grant"
 VALID_GROUPS="$VALID_GROUPS ktools-sensor-native sensor-credential-drop"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
+VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -2876,6 +2877,10 @@ run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest powerof
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
 	"native media source and sink adapters complete a codec round trip"
+run_case "auxinstall" 1 yes "loglevel=6 rdinit=/bin/auxinstall-selftest poweroff_after_test"
+expect_in "auxinstall" "$LOGDIR/auxinstall.log" \
+	'auxinstall: [1-9][0-9]* checks, 0 failures' \
+	"installer verifies signed records and authenticated file encodings"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \

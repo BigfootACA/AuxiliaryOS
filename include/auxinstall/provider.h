@@ -16,6 +16,7 @@
 #define AUX_PROVIDER_MAX_FRAME (16U * 1024U * 1024U)
 #define AUX_PROVIDER_DEFAULT_TIMEOUT_MS 30000U
 #define AUX_PROVIDER_MAX_IN_FLIGHT 4U
+#define AUX_PROVIDER_MAX_FRAGMENTS 4096U
 #define AUX_PROVIDER_HELLO_PAYLOAD_SIZE 16U
 #define AUX_PROVIDER_MANIFEST_NAME "AUXINSTALL1.manifest"
 
@@ -77,7 +78,7 @@ enum aux_provider_status {
 	AUX_PROVIDER_E_BUSY = 12,
 };
 
-/* Every integer in this wire header is little-endian and has no padding. */
+/* Host-order fields. Encode and decode the 16 wire bytes explicitly. */
 struct aux_provider_frame_header {
 	uint8_t magic[4];
 	uint16_t type;
@@ -134,7 +135,7 @@ struct aux_provider_error {
 	size_t detail_length;
 };
 
-/* Wire payloads contain the fields below in declaration order, LE, no pad. */
+/* Payload layouts, little-endian with no padding. */
 /* OPEN: u32 mode followed by name bytes. */
 /* OPEN_REPLY: u64 handle, u64 size, u32 mode. */
 /* READ: u64 handle, u64 offset, u32 length. */
@@ -143,10 +144,10 @@ struct aux_provider_error {
 /* CLOSE: u64 handle.  CLOSE_REPLY: empty.  ERROR: u32 code, detail bytes. */
 
 /*
- * A transport must make one bounded attempt per call.  The deadline is an
- * absolute monotonic time in milliseconds supplied by the caller.  Returning
- * zero with fewer bytes is treated as EOF.  A timeout or EOF is permanently
- * reported as AUX_PROVIDER_E_IO by aux_provider_read_frame().
+ * The callbacks return a provider status and count transferred bytes.
+ * The deadline is absolute monotonic time in milliseconds. A successful
+ * call transferring zero bytes indicates disconnect. Use one transport
+ * instance per stream and initialize failed to zero.
  */
 typedef int (*aux_provider_read_fn)(void *context, void *buffer, size_t length,
 	uint64_t deadline_ms, size_t *read_length);
@@ -161,17 +162,48 @@ struct aux_provider_transport {
 	aux_provider_clock_fn clock;
 	uint32_t timeout_ms;
 	uint32_t max_frame;
+	uint8_t failed;
+};
+
+struct aux_provider_pending {
+	uint64_t deadline_ms;
+	uint32_t id;
+	uint32_t bytes_left;
+	uint16_t reply_type;
+	uint16_t fragments;
+};
+
+/* Zero-initialize once per stream. Only the device tracks pending requests. */
+struct aux_provider_requests {
+	uint32_t last_id;
+	struct aux_provider_pending pending[AUX_PROVIDER_MAX_IN_FLIGHT];
 };
 
 /* Validate a header before allocating or reading its payload. */
 int aux_provider_frame_validate(const struct aux_provider_frame_header *header,
 	uint32_t max_frame);
+void aux_provider_header_encode(const struct aux_provider_frame_header *header,
+	uint8_t bytes[AUX_PROVIDER_HEADER_SIZE]);
+int aux_provider_header_decode(struct aux_provider_frame_header *header,
+	const uint8_t bytes[AUX_PROVIDER_HEADER_SIZE], uint32_t max_frame);
 
 /* Read and write one complete frame.  Payload storage belongs to the caller. */
-int aux_provider_read_frame(const struct aux_provider_transport *transport,
+int aux_provider_read_frame(struct aux_provider_transport *transport,
 	struct aux_provider_frame_header *header, void *payload, size_t capacity);
-int aux_provider_write_frame(const struct aux_provider_transport *transport,
+int aux_provider_write_frame(struct aux_provider_transport *transport,
 	const struct aux_provider_frame_header *header, const void *payload);
+
+/* Call before sending. read_bytes is the exact reply size after clipping to EOF. */
+int aux_provider_request_begin(struct aux_provider_requests *requests,
+	struct aux_provider_transport *transport, uint16_t type, uint32_t read_bytes,
+	uint32_t *id);
+/* On success, complete is one for terminal replies, including ERROR. */
+int aux_provider_read_reply(struct aux_provider_requests *requests,
+	struct aux_provider_transport *transport, struct aux_provider_frame_header *header,
+	void *payload, size_t capacity, int *complete);
+/* Close the stream and discard all unfinished reply data after canceling. */
+void aux_provider_requests_cancel(struct aux_provider_requests *requests,
+	struct aux_provider_transport *transport);
 
 /* Encode/decode the fixed HELLO payload and negotiate common limits/features. */
 int aux_provider_hello_encode(const struct aux_provider_hello *hello,

@@ -3,6 +3,7 @@
 """Verify R1 wire vectors using cryptography. Fixture secrets are test only."""
 import argparse
 import hashlib
+import hmac
 import json
 import pathlib
 import re
@@ -120,9 +121,26 @@ def reference():
         sig = private[0].sign(signed)
         private[0].public_key().verify(sig, signed)
         return (signed + sig).hex()
+
+    report_key = bytes(range(192, 224))
+    board_digest = hashlib.sha256(serial).digest()
+    attest = []
+    for phase, code, journal_seq, seq in ((1, 0, 0, 2), (2, 7, 23, 24)):
+        data = (b"AUXATTEST1" + bytes([phase]) + iid.bytes + board_digest +
+                struct.pack(">iQQ", code, journal_seq, seq))
+        attest.append({
+            "input": data.hex(),
+            "event": {
+                "v": 1, "t": "attest", "phase": ("preflight", "result")[phase - 1],
+                "seq": seq, "install_id": str(iid), "board_serial_sha256": board_digest.hex(),
+                "result_code": code, "journal_seq": journal_seq,
+                "mac": hmac.digest(report_key, data, "sha256").hex(),
+            },
+        })
     return {
         "install_id": str(iid), "board_serial_utf8": serial.hex(),
         "release_key": release_key.hex(),
+        "attest": {"test_report_key": report_key.hex(), "cases": attest},
         "hkdf": {"salt": iid.hex, "stage2": stage_kdf, "cek_wrap": wrap_kdf},
         "test_keys": {
             name: {"seed": key.private_bytes_raw().hex(), "public": pub.hex(),
@@ -144,7 +162,15 @@ def reference():
         },
         "binding": {"record": binding(1, expires), "expires": expires,
                     "persistent_record": binding(2, (1 << 64) - 1)},
-        "manifest": {"envelope": envelope.hex(), "version": 7},
+        "manifest": {
+            "envelope": envelope.hex(), "version": 7,
+            "version_policy": {
+                "new_floor_allows": 6, "new_floor_rejects": 7,
+                "resume": {"install_id": str(iid), "version": 7, "floor": 7},
+                "floor_record": (b"AUXFLOOR" + struct.pack(">Q", 7) +
+                                 hashlib.sha256(b"AUXFLOOR" + struct.pack(">Q", 7)).digest()).hex(),
+            },
+        },
     }, cipher_file
 
 
@@ -191,7 +217,7 @@ def main():
     assert fixture.read_bytes() == chunks
     if args.c_check:
         subprocess.run([args.c_check.resolve(), fixture], check=True)
-    print("Python verified provider, HKDF, CEK, seals, chunked artifact, binding and manifest")
+    print("Python verified provider, HKDF, CEK, seals, chunks, binding, manifest and attestations")
 
 
 if __name__ == "__main__":

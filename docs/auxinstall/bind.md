@@ -36,10 +36,19 @@ installer record and does not establish trusted time.
 One installation can have both a ram-installer record and a persistent
 record with the same install id, stage2.sealed bytes and stage2 artifact id.
 
-Stage1 verifies the signature against its built-in binding keys and compares
-the serial with the local board serial. It verifies the sealed file digest, derives the stage2 key and
-authenticates the seal using the signed stage2 artifact id. A ram-installer
-record selects enforcing mode and a persistent record selects normal
-mode. Stage1 takes the mode only from the verified record and hands it
-along to stage2. The bootloader and kernel command line do not select it.
-A failed check prevents the handoff.
+The current tree has no stage1 consumer for this record. Image production
+therefore records the binding for a future boot verifier but does not claim
+that the kernel or bootloader enforces its signature, serial, expiry, seal,
+or image-kind fields. Until that consumer exists, these checks are outside
+the AuxiliaryOS boot path.
+
+## Per-installation report key
+
+The backend generates a fresh random 32-byte report key for each
+installation and puts the raw bytes at `/etc/auxinstall/report.key`
+inside sealed stage2. The file belongs to `root:root` and has mode 0400.
+Only the root installer service reads it. The ADB shell user and WASM
+modules must have no access to the file or its contents. The service
+uses it for the attest event and keeps it out of events and the journal.
+
+[Report attestation format](events.md#report-attestation)

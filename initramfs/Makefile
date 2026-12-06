@@ -57,7 +57,7 @@ test-programs += partmgr-selftest
 test-programs += libinstall-selftest
 test-programs += bootctrl-selftest
 test-applets := app-launcher-selftest assistive-selftest \
-	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
+	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
 	ff-provider-input ff-provider-reservation ff-lifetime-close \

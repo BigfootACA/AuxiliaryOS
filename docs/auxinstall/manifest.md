@@ -9,7 +9,7 @@ trailing byte.
 | --- | --- |
 | Magic line | ASCII `AUXINSTALL1\n` |
 | Key id line | Exactly 16 lowercase hex digits |
-| Version line | Canonical positive decimal u64 rollback counter |
+| Version line | Canonical positive decimal u64 signing sequence |
 | Manifest length line | Canonical decimal byte count, 1 through 65536 |
 | Signature length line | Literal `64\n` |
 | Manifest body | Exactly the advertised number of bytes |
@@ -19,8 +19,37 @@ The signed message is every byte from the magic through the end of the
 body, including the key id line and fixed signature length line. Key ids
 are the first eight SHA-256 bytes of the raw 32-byte Ed25519 public key.
 In enforcing mode the device uses that id to look up the manifest key
-in its trust.d store. A missing key rejects the envelope. A verified
-version must be strictly greater than the durable version floor.
+in its trust.d store. A missing key rejects the envelope.
+
+## Rollback and recovery
+
+The backend assigns VERSION from one globally increasing u64 sequence
+every time it signs a manifest, across releases, devices and signing keys.
+The server separately enforces the minimum allowed release for the model.
+
+Preflight and a new install require VERSION to exceed the durable floor.
+They only compare the value. Resume can use VERSION at or below the floor
+if both VERSION and the install id match the validated transaction journal.
+The begin record stores the unsigned signing sequence as `manifest_version`.
+The service also checks the exact signed envelope's digest against that
+journal. Without the matching VERSION and install id, the comparison
+requires VERSION to exceed the floor.
+
+The service stores the floor in `/var/lib/auxinstall/version-floor` on
+durable, root-owned storage outside any region the plan can modify.
+Provision the record with a floor of zero on first initialization. Its
+format is eight ASCII bytes `AUXFLOOR`, the u64 big-endian floor and the
+32-byte SHA-256 of those 16 bytes. A bad length, magic or digest, or an
+unexpectedly missing record, rejects new installations with the service
+journal error (exit 9) and a diagnostic identifying the version floor.
+
+After the transaction succeeds, the service advances the floor to the
+maximum of the current floor and the completed VERSION. It first makes
+the successful transaction record durable, then replaces the floor
+atomically, syncing the file and its parent directory before returning
+success. If interrupted between those writes, service recovery reapplies
+the update using the durable successful journal before admitting a new
+install. Failed or aborted transactions leave the floor unchanged.
 
 ## Body
 
