@@ -15,12 +15,12 @@
 #define SECTORS_PER_FS_BLOCK 8U
 
 struct resize_run {
-	const char *disk_path, *partition_path, *mapping_path;
+	const char *disk_path, *partition_path;
 	struct partmgr_manager *manager;
 	struct userdata_resize_intent intent;
 	int bus, fd, dir;
 	size_t index;
-	uint64_t target, lease;
+	uint64_t target;
 };
 
 static bool read_u64(ipcbus_view view,const char *key,uint64_t *value){
@@ -31,20 +31,21 @@ static bool read_u64(ipcbus_view view,const char *key,uint64_t *value){
 }
 
 static int block_check(struct resize_run *run,const struct resize_partition *part,
-	uint64_t *backing){
+	char backing[64]){
 	ipcbus_result result={0};
 	uint64_t start,bytes,number;
 	int error=0;
 	if(ipcbus_read_property(run->bus,run->partition_path,"Info",&result)<0)return errno;
 	ipcbus_view view=result.value;
 	const char *parent=ipcbus_view_string(ipcbus_view_get(view,"parent"),NULL);
+	const char *name=ipcbus_view_string(ipcbus_view_get(view,"name"),NULL);
 	if(result.status<0)error=-result.status;
 	else if(result.flags&IPCBUS_MSGF_ERROR)error=EIO;
-	else if(!parent||strcmp(parent,run->disk_path)||
+	else if(!parent||strcmp(parent,run->disk_path)||!name||!*name||strlen(name)>=64||
 		!read_u64(view,"partition",&number)||number!=run->index+1||
 		!read_u64(view,"start_bytes",&start)||start%512||start/512!=part->start_sector||
-		!read_u64(view,"size_bytes",&bytes)||bytes%512||bytes/512!=part->sectors||
-		!read_u64(view,"instance",backing)||!*backing)error=ESTALE;
+		!read_u64(view,"size_bytes",&bytes)||bytes%512||bytes/512!=part->sectors)error=ESTALE;
+	else strcpy(backing,name);
 	ipcbus_result_release(run->bus,&result);
 	return error;
 }
@@ -80,13 +81,13 @@ static int start_transaction(struct resize_run *run){
 	struct resize_partition part;
 	struct resize_mapping map;
 	struct resize_filesystem fs;
-	uint64_t backing;
+	char backing[64];
 	int error=resize_partition_read(run->manager,run->fd,run->index,
 		run->target*SECTORS_PER_FS_BLOCK,&part);
 	if(error)return error;
-	if((error=block_check(run,&part,&backing))||
-		(error=resize_dm_inspect(run->bus,run->mapping_path,&map)))return error;
-	if(map.backing!=backing||map.start_sector!=part.start_sector||map.sectors!=part.sectors||
+	if((error=block_check(run,&part,backing))||
+		(error=resize_dm_inspect(run->bus,backing,&map)))return error;
+	if(map.detached||map.start_sector!=part.start_sector||map.sectors!=part.sectors||
 		map.sectors%SECTORS_PER_FS_BLOCK)return ESTALE;
 	error=resize_fs_inspect(run->bus,map.instance,run->target,&fs);
 	if(error)return error;
@@ -97,7 +98,7 @@ static int start_transaction(struct resize_run *run){
 	run->intent=(struct userdata_resize_intent){
 		.record={.old_size=fs.blocks,.new_size=run->target,.old_checkpoint=fs.checkpoint},
 		.start_sector=part.start_sector,.iv_offset=map.iv_offset,.dun_start=map.dun_start,
-		.disk_sector_size=part.sector_size,.dm_sector_size=map.sector_size,.dm_flags=map.flags,
+		.disk_sector_size=part.sector_size,.dm_sector_size=map.sector_size,
 	};
 	memcpy(run->intent.disk_guid,part.disk_guid,16);
 	memcpy(run->intent.part_guid,part.guid,16);
@@ -118,22 +119,24 @@ static int run_resize(struct resize_run *run){
 		struct resize_partition part;
 		struct resize_mapping map={0};
 		struct resize_filesystem fs={0};
-		uint64_t backing;
+		char backing[64];
 		enum userdata_resize_action action;
 		error=resize_partition_read(run->manager,run->fd,run->index,0,&part);
 		if(error)return error;
 		if(!partition_matches(intent,&part))return EUCLEAN;
-		if((error=block_check(run,&part,&backing)))return error;
+		if((error=block_check(run,&part,backing)))return error;
 		struct userdata_resize_observation observed={
 			.gpt_size=part.sectors/SECTORS_PER_FS_BLOCK,.gpt_coherent=true,
 			.identity_matches=true,.mapping=USERDATA_DM_DETACHED,
 		};
-		if(!run->lease){
-			if((error=resize_dm_inspect(run->bus,run->mapping_path,&map)))return error;
-			if(map.backing!=backing||map.start_sector!=intent->start_sector||
-				map.iv_offset!=intent->iv_offset||map.dun_start!=intent->dun_start||
-				map.sector_size!=intent->dm_sector_size||map.flags!=intent->dm_flags||
-				map.sectors%SECTORS_PER_FS_BLOCK)return EUCLEAN;
+		error=resize_dm_inspect(run->bus,backing,&map);
+		if(error==ENOKEY)observed.mapping=USERDATA_DM_ABSENT;
+		else if(error)return error;
+		else if(map.start_sector!=intent->start_sector||
+			map.iv_offset!=intent->iv_offset||map.dun_start!=intent->dun_start||
+			map.sector_size!=intent->dm_sector_size||map.sectors%SECTORS_PER_FS_BLOCK)
+			return EUCLEAN;
+		else if(!map.detached){
 			error=resize_fs_inspect(run->bus,map.instance,run->target,&fs);
 			if(error)return error;
 			if(memcmp(fs.uuid,intent->fs_uuid,16)||fs.mapped_blocks!=map.sectors/SECTORS_PER_FS_BLOCK)
@@ -147,7 +150,7 @@ static int run_resize(struct resize_run *run){
 		if((error=userdata_resize_next(&intent->record,&observed,&action)))return error;
 		switch(action){
 		case USERDATA_DETACH_DM:
-			error=resize_dm_detach(run->bus,run->mapping_path,map.instance,&run->lease);
+			error=resize_dm_detach(run->bus,&map);
 			break;
 		case USERDATA_GROW_GPT:
 		case USERDATA_SHRINK_GPT:
@@ -161,12 +164,11 @@ static int run_resize(struct resize_run *run){
 			error=userdata_resize_intent_save(run->dir,intent);
 			break;
 		case USERDATA_REBIND_DM:
-			if(!run->lease)return ENOKEY;
-			error=resize_dm_rebind(run->bus,run->mapping_path,run->lease,backing,target_sectors);
-			if(!error)run->lease=0;
+			if(!map.handle)return ENOKEY;
+			error=resize_dm_rebind(run->bus,&map,backing,target_sectors);
 			break;
 		case USERDATA_SET_DM_LENGTH:
-			error=resize_dm_length(run->bus,run->mapping_path,map.instance,target_sectors);
+			error=resize_dm_length(run->bus,&map,target_sectors);
 			break;
 		case USERDATA_RESIZE_FS:
 			error=resize_fs_apply(run->bus,map.instance,run->target,&fs,false);
@@ -202,17 +204,16 @@ static bool parse_index(const char *text,uint64_t *out){
 int main(int argc,char **argv){
 	struct resize_run run={.fd=-1,.bus=-1,.dir=-1};
 	uint64_t number;
-	if(argc!=8||!parse_index(argv[6],&number)||!parse_index(argv[7],&run.target)){
-		fprintf(stderr,"usage: userdata-resize DISK DISK-OBJECT PARTITION-OBJECT DM-OBJECT JOURNAL-DIR GPT-NUMBER BLOCKS\n");
+	if(argc!=7||!parse_index(argv[5],&number)||!parse_index(argv[6],&run.target)){
+		fprintf(stderr,"usage: userdata-resize DISK DISK-OBJECT PARTITION-OBJECT JOURNAL-DIR GPT-NUMBER BLOCKS\n");
 		return 2;
 	}
 	run.index=(size_t)(number-1);
 	run.disk_path=argv[2];
 	run.partition_path=argv[3];
-	run.mapping_path=argv[4];
 	int error=EACCES;
 	if(geteuid())goto out;
-	run.dir=open(argv[5],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	run.dir=open(argv[4],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(run.dir<0){error=errno;goto out;}
 	if((error=partmgr_manager_open(argv[1],run.disk_path,&run.manager)))goto out;
 	run.fd=open(argv[1],O_RDONLY|O_CLOEXEC);

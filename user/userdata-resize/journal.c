@@ -39,7 +39,7 @@ static void encode(uint8_t *wire,const struct userdata_resize_intent *intent){
 	put_le(wire+8,intent->record.stage,4);
 	put_le(wire+12,intent->disk_sector_size,4);
 	put_le(wire+16,intent->dm_sector_size,4);
-	put_le(wire+20,intent->dm_flags,4);
+	put_le(wire+20,0,4);
 	put_le(wire+24,intent->record.old_size,8);
 	put_le(wire+32,intent->record.new_size,8);
 	put_le(wire+40,intent->record.old_checkpoint,8);
@@ -60,7 +60,6 @@ static void decode(struct userdata_resize_intent *intent,const uint8_t *wire){
 	intent->record.stage=get_le(wire+8,4);
 	intent->disk_sector_size=get_le(wire+12,4);
 	intent->dm_sector_size=get_le(wire+16,4);
-	intent->dm_flags=get_le(wire+20,4);
 	intent->record.old_size=get_le(wire+24,8);
 	intent->record.new_size=get_le(wire+32,8);
 	intent->record.old_checkpoint=get_le(wire+40,8);
@@ -111,7 +110,8 @@ int userdata_resize_intent_load(int dir,struct userdata_resize_intent *intent){
 	else error=file_transfer(fd,wire,sizeof(wire),false);
 	close(fd);
 	if(error)return error;
-	if(memcmp(wire,"AUXRSZ1\0",8)||get_le(wire+INTENT_SIZE,4)!=crc32(wire,INTENT_SIZE))
+	if(memcmp(wire,"AUXRSZ1\0",8)||get_le(wire+20,4)||
+		get_le(wire+INTENT_SIZE,4)!=crc32(wire,INTENT_SIZE))
 		return EUCLEAN;
 	decode(&decoded,wire);
 	if(!valid_intent(&decoded))return EUCLEAN;

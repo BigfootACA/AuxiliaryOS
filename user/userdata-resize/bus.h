@@ -6,8 +6,10 @@
 #include <stdint.h>
 
 struct resize_mapping {
-	uint64_t instance, backing, start_sector, sectors, iv_offset, dun_start;
-	uint32_t sector_size, flags;
+	char name[64];
+	uint64_t instance, start_sector, sectors, iv_offset, dun_start, handle;
+	uint32_t sector_size;
+	bool detached;
 };
 
 struct resize_filesystem {
@@ -15,10 +17,10 @@ struct resize_filesystem {
 	uint8_t uuid[16];
 };
 
-int resize_dm_inspect(int bus,const char *path,struct resize_mapping *mapping);
-int resize_dm_detach(int bus,const char *path,uint64_t instance,uint64_t *lease);
-int resize_dm_rebind(int bus,const char *path,uint64_t lease,uint64_t backing,uint64_t sectors);
-int resize_dm_length(int bus,const char *path,uint64_t instance,uint64_t sectors);
+int resize_dm_inspect(int bus,const char *backing,struct resize_mapping *mapping);
+int resize_dm_detach(int bus,const struct resize_mapping *mapping);
+int resize_dm_rebind(int bus,const struct resize_mapping *mapping,const char *backing,uint64_t sectors);
+int resize_dm_length(int bus,const struct resize_mapping *mapping,uint64_t sectors);
 int resize_fs_inspect(int bus,uint64_t instance,uint64_t target,struct resize_filesystem *fs);
 int resize_fs_apply(int bus,uint64_t instance,uint64_t target,const struct resize_filesystem *fs,
 	bool check_only);

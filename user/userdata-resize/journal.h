@@ -11,7 +11,7 @@
 struct userdata_resize_intent {
 	struct userdata_resize_record record;
 	uint64_t start_sector, iv_offset, dun_start;
-	uint32_t disk_sector_size, dm_sector_size, dm_flags;
+	uint32_t disk_sector_size, dm_sector_size;
 	uint32_t old_gpt_crc[3], new_gpt_crc[3];
 	uint8_t disk_guid[16], part_guid[16], fs_uuid[16];
 };
