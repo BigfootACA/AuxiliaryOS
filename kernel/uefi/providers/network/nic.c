@@ -802,6 +802,8 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 	);
 	if(handle_status!=EFI_SUCCESS){
 		remember_nic_guard(state,nic->backing);
+		if(handle_status==EFI_ACCESS_DENIED)
+			efi_protocol_queue_remove_handle(domain,nic->handle);
 	}
 	if(nic->wait_handle){
 		(void)efi_event_set_readiness(domain,nic->wait_handle,NULL,NULL);

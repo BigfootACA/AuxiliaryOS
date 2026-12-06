@@ -225,6 +225,13 @@ static void queue_pending_remove_locked(efi_domain*domain,uintn_t handle){
 	list_obj_add(&domain->protocol_pending_removes,&pending->node);
 }
 
+void efi_protocol_queue_remove_handle(efi_domain*domain,uintn_t handle){
+	if(!domain||!handle)return;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	queue_pending_remove_locked(domain,handle);
+	mutex_unlock(&domain->protocol_lock);
+}
+
 static void retry_pending_removes(efi_domain*domain){
 	if(domain->protocol_retrying_removes)return;
 	domain->protocol_retrying_removes=true;
@@ -624,7 +631,6 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		list_obj_add(&detached,&entry->node);
 	}while((l=next));
 done:
-	if(status==EFI_ACCESS_DENIED&&handle)queue_pending_remove_locked(domain,handle);
 	mutex_unlock(&domain->protocol_lock);
 	if(status!=EFI_SUCCESS){
 		free(ranges);
