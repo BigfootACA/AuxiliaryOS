@@ -176,6 +176,20 @@ def journal_layout(image, new_blocks, old_blocks):
     }
 
 
+def journal_records(image, new_blocks, old_blocks):
+    layout = journal_layout(image, new_blocks, old_blocks)
+    records = []
+    for index in range(layout["records"]):
+        page_index = 1 + index // 84
+        slot = index % 84
+        segment = layout["segments"][layout["backup"] + layout["copy"] * layout["logs"] +
+                                      page_index // 512]
+        page = read_at(image, (segment + page_index % 512) * BLOCK, BLOCK)
+        sequence, block, length, kind = struct.unpack_from("<QIHH", page, 24 + slot * 48)
+        records.append((sequence, block, length, kind))
+    return layout, records
+
+
 def recovery_tests(build, work, original, shrunk, protected, identity, target, args):
     failures = 0
     old_blocks = struct.unpack_from("<Q", read_at(original, 1024 + 36, 8))[0]
@@ -275,6 +289,31 @@ def recovery_tests(build, work, original, shrunk, protected, identity, target, a
             except Exception as error:
                 report("cut-matrix", False, f" {error}")
 
+    if args.mark_distinction:
+        marked = work / "mark-distinction.img"
+        copy_image(shrunk, marked)
+        try:
+            _, status, _ = transaction(build, marked, work / "mark-recover.log",
+                                       "recover", identity, target=target)
+            if status:
+                raise RuntimeError(f"recover returned {status}")
+            _, status, _ = transaction(build, marked, work / "mark-rollback.log",
+                                       "mark", identity, target=target)
+            if status:
+                raise RuntimeError(f"mark after rollback returned {status}")
+            layout, records = journal_records(marked, target, old_blocks)
+            kinds = {record[3] for record in records}
+            if 4 not in kinds or 5 not in kinds:
+                raise RuntimeError(f"journal kinds do not distinguish verification: {sorted(kinds)}")
+            _, status, _ = transaction(build, marked, work / "mark-again.log",
+                                       "mark", identity, target=target)
+            if status != errno.EALREADY:
+                raise RuntimeError(f"second rollback mark returned {status}")
+            report("mark-distinction", True, f" kinds={sorted(kinds)}")
+        except Exception as error:
+            report("mark-distinction", False, f" {error}")
+        marked.unlink()
+
     return failures
 
 
@@ -314,7 +353,8 @@ def cut_matrix(build, work, original, requested, only_normal, args=None):
     complete.unlink()
     recovery_failures = recovery_tests(build, work, original, shrunk, protected, ident, 20480,
                                         args) if args and (args.only_recovery or args.recover_cut_all or
-                                                           args.recover_cuts or args.recover_double_cuts) else 0
+                                                           args.recover_cuts or args.recover_double_cuts or
+                                                           args.mark_distinction) else 0
     shrunk.unlink()
     if recovery_failures:
         raise RuntimeError(f"{recovery_failures} recovery tests failed")
@@ -395,6 +435,7 @@ def main():
     parser.add_argument("--recover-cuts", type=int, nargs="+")
     parser.add_argument("--recover-cut-all", action="store_true")
     parser.add_argument("--recover-double-cuts", type=int, nargs=2)
+    parser.add_argument("--mark-distinction", action="store_true")
     parser.add_argument("--oracle", type=Path)
     parser.add_argument("--ack-script", type=Path)
     args = parser.parse_args()
