@@ -129,7 +129,8 @@ static int f2fs_probe(optical_super*super){
 	mutex_init(&volume->write_lock,"f2fs-writer");
 	if(super->exclusive){
 		if((r=writer_options(super->mount_options,&volume->root_reserved)))goto fail;
-		uint32_t allowed=F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_INODE_CHKSUM|
+		/* Software fscrypt is linked unconditionally by kernel/fs/Makefile. */
+		uint32_t allowed=F2FS_FEATURE_ENCRYPT|F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_INODE_CHKSUM|
 			F2FS_FEATURE_FLEXIBLE_INLINE_XATTR|F2FS_FEATURE_INODE_CRTIME|
 			F2FS_FEATURE_SB_CHKSUM|0x0200U; /* lost+found */
 		if((volume->feature&~allowed)||blk_disk_read_only(super->disk)){

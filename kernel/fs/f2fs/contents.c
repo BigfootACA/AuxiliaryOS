@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "f2fs.h"
+
+int f2fs_prepare_contents(optical_super*super,struct f2fs_tx*tx,const uint8_t*raw,
+	uint32_t ino,f2fs_inode_crypt_ref**ref,blk_crypto_key*key){
+	*ref=NULL;
+	if(!(raw[2]&4U))return 0;
+	if(!(f2fs_volume_of(super)->feature&F2FS_FEATURE_ENCRYPT))return EUCLEAN;
+	if(!S_ISREG(optical_le16(raw))||raw[3]&F2FS_INLINE_DATA||
+		optical_le32(raw+80)&F2FS_COMPR_FL)return EOPNOTSUPP;
+	int r=tx?f2fs_inode_crypt_get(super,tx,ino,ref):
+		f2fs_inode_crypt_from_node(super,NULL,ino,raw,ref);
+	return r?r:fscrypt_prepare_blk_key((*ref)->info,key);
+}
+
+int f2fs_contents_ctx(fscrypt_inode_info*info,const blk_crypto_key*key,
+	uint32_t logical,bio_crypt_ctx*ctx){
+	uint8_t iv[16];
+	uint64_t first=(uint64_t)logical<<(12-key->data_unit_size_bits);
+	int r=fscrypt_generate_iv(info,first,iv);
+	if(!r)*ctx=(bio_crypt_ctx){.bc_key=key,.bc_dun={optical_le64(iv),optical_le64(iv+8)},
+		.software=true,.fscrypt_inode=info};
+	return r;
+}
+
+int f2fs_crypt_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
+	f2fs_inode_crypt_ref*ref=NULL;
+	blk_crypto_key key={0};
+	uint8_t*page=NULL;
+	int r=f2fs_prepare_contents(inode->super,NULL,inode->raw,inode->ino,&ref,&key);
+	if(!r&&!ref)r=EUCLEAN;
+	if(!r&&!(page=malloc(F2FS_BLOCK_SIZE)))r=ENOMEM;
+	while(!r&&length){
+		uint64_t logical=offset/F2FS_BLOCK_SIZE;
+		size_t inside=offset%F2FS_BLOCK_SIZE,n=MIN(length,F2FS_BLOCK_SIZE-inside);
+		uint32_t block;
+		bio_crypt_ctx ctx;
+		if(logical>UINT32_MAX){r=EFBIG;break;}
+		if((r=f2fs_map_block(inode,logical,&block)))break;
+		if(!block)memzero(data,n);
+		else{
+			if((r=f2fs_valid_block(inode->super,block))||
+				(r=f2fs_contents_ctx(ref->info,&key,logical,&ctx))||
+				(r=f2fs_contents_io(inode->super,BIO_READ,block,page,&ctx)))break;
+			memcpy(data,page+inside,n);
+		}
+		data=(uint8_t*)data+n;offset+=n;length-=n;
+	}
+	f2fs_free(page,F2FS_BLOCK_SIZE);
+	f2fs_inode_crypt_put(ref);
+	f2fs_wipe(&key,sizeof(key));
+	return r;
+}

@@ -53,7 +53,22 @@ int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos){
 	int r=view_open(fo,&view);
 	if(r)return r;
 	off_t off=file_io_offset(fo,pos);
-	r=optical_file_read(&view.handle,data,len,done,&off);
+	optical_node*n=view.handle.userdata;
+	f2fs_inode*inode=n->private;
+	if(n->type==FILE_NORMAL&&inode->encrypted){
+		if(off<0||(!data&&len))r=EINVAL;
+		else if((uint64_t)off<inode->size&&len){
+			size_t want=MIN(len,inode->size-(uint64_t)off);
+			/* Bypass the optical plaintext cache so key removal applies
+			 * immediately, including on an existing read-only handle. */
+			f2fs_volume*v=f2fs_volume_of(n->super);
+			if(view.locked||!(r=mutex_lock(&v->write_lock))){
+				r=f2fs_crypt_read(inode,off,data,want);
+				if(!view.locked)mutex_unlock(&v->write_lock);
+				if(!r)*done=want;
+			}
+		}
+	}else r=optical_file_read(&view.handle,data,len,done,&off);
 	file_io_advance(fo,pos,*done);
 	view_close(&view);
 	return r;
@@ -136,9 +151,11 @@ int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos){
 	int r=f2fs_tx_begin(n->super,0,&tx);
 	if(r)return r;
 	uint8_t*raw,*page=NULL;
+	f2fs_inode_crypt_ref*ref=NULL;
+	blk_crypto_key key={0};
 	if((r=f2fs_tx_node(tx,n->location,&raw)))goto abort;
 	if(!S_ISREG(optical_le16(raw))){r=EINVAL;goto abort;}
-	if(raw[2]&4U){r=ENOKEY;goto abort;}
+	if((r=f2fs_prepare_contents(tx->super,tx,raw,n->location,&ref,&key)))goto abort;
 	if(optical_le32(raw+80)&F2FS_COMPR_FL){r=EOPNOTSUPP;goto abort;}
 	uint64_t size=optical_le64(raw+16),end=(uint64_t)start+len;
 	if((end-1)/F2FS_BLOCK_SIZE>UINT32_MAX){r=EFBIG;goto abort;}
@@ -165,9 +182,11 @@ int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos){
 		uint64_t at=start+written;
 		unsigned logical=at/F2FS_BLOCK_SIZE,inside=at%F2FS_BLOCK_SIZE;
 		size_t count=MIN(len-written,F2FS_BLOCK_SIZE-inside);
-		if(count<F2FS_BLOCK_SIZE&&(r=f2fs_tx_read_data(tx,n->location,logical,NULL,page)))goto abort;
+		bio_crypt_ctx ctx;
+		if(ref&&(r=f2fs_contents_ctx(ref->info,&key,logical,&ctx)))goto abort;
+		if(count<F2FS_BLOCK_SIZE&&(r=f2fs_tx_read_data(tx,n->location,logical,ref?&ctx:NULL,page)))goto abort;
 		memcpy(page+inside,(const uint8_t*)data+written,count);
-		if((r=f2fs_tx_write_data(tx,n->location,logical,NULL,page)))goto abort;
+		if((r=f2fs_tx_write_data(tx,n->location,logical,ref?&ctx:NULL,page)))goto abort;
 		written+=count;
 	}
 update:
@@ -178,10 +197,14 @@ update:
 		f2fs_put32(raw+60,now.tv_nsec);f2fs_put32(raw+64,now.tv_nsec);
 	}
 	f2fs_free(page,F2FS_BLOCK_SIZE);
+	f2fs_inode_crypt_put(ref);
+	f2fs_wipe(&key,sizeof(key));
 	r=f2fs_tx_commit(tx);
 	if(!r){*done=len;file_io_advance(fo,pos,len);}
 	return r;
 abort:
+	f2fs_inode_crypt_put(ref);
+	f2fs_wipe(&key,sizeof(key));
 	f2fs_free(page,F2FS_BLOCK_SIZE);
 	f2fs_tx_abort(tx);
 	return r;

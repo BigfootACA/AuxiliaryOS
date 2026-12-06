@@ -19,6 +19,7 @@ typedef struct f2fs_write_page {
 	bool removed,new_node;
 	bool encrypted;
 	bio_crypt_ctx crypto;
+	blk_crypto_key file_key;
 	uint8_t raw[F2FS_BLOCK_SIZE];
 } f2fs_write_page;
 

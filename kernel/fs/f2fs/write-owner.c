@@ -87,7 +87,7 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 		if((r=logical_start(noffset,direct,&found.logical)))return r;
 		found.logical+=found.slot;
 		if((r=f2fs_tx_check_parent(tx,nat.ino,found.logical,found.nid,found.slot,block)))return r;
-		found.encrypted_data=!S_ISDIR(optical_le16(inode))&&(inode[2]&4U);
+		found.encrypted_data=S_ISREG(optical_le16(inode))&&(inode[2]&4U);
 	}
 	*owner=found;
 	return 0;
@@ -105,8 +105,21 @@ int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
 	if(owner.log>=F2FS_HOT_NODE)return crypto?EINVAL:0; /* node staged by owner lookup */
 	uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
 	if(!buf)return ENOMEM;
+	f2fs_inode_crypt_ref*ref=NULL;
+	blk_crypto_key key={0};
+	bio_crypt_ctx ctx;
+	if(owner.encrypted_data&&!crypto){
+		uint8_t*raw;
+		if((r=f2fs_tx_node(tx,owner.ino,&raw))||
+			(r=f2fs_prepare_contents(tx->super,tx,raw,owner.ino,&ref,&key))||
+			(r=f2fs_contents_ctx(ref->info,&key,owner.logical,&ctx)))goto out;
+		crypto=&ctx;
+	}
 	r=f2fs_tx_read_data(tx,owner.ino,owner.logical,crypto,buf);
 	if(!r)r=f2fs_tx_write_data(tx,owner.ino,owner.logical,crypto,buf);
+out:
+	f2fs_inode_crypt_put(ref);
+	f2fs_wipe(&key,sizeof(key));
 	f2fs_free(buf,F2FS_BLOCK_SIZE);
 	return r;
 }

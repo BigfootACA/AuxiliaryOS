@@ -6,6 +6,7 @@
 #include"../optical/optical.h"
 #include<kernel/crypt/crypto.h>
 #include<kernel/fs/fscrypt.h>
+#include<kernel/fs/f2fs-ns-store.h>
 
 header_func void f2fs_wipe(void*data,size_t size){
 	if(data&&size)crypto_memzero(data,size);
@@ -186,6 +187,16 @@ typedef struct f2fs_inode{
 	bool truncated;
 	bool compressed;
 }f2fs_inode;
+
+extern int f2fs_inode_crypt_from_node(optical_super*super,struct f2fs_tx*tx,uint32_t ino,
+	const uint8_t*raw,f2fs_inode_crypt_ref**out);
+extern int f2fs_prepare_contents(optical_super*super,struct f2fs_tx*tx,const uint8_t*raw,
+	uint32_t ino,f2fs_inode_crypt_ref**ref,blk_crypto_key*key);
+extern int f2fs_contents_ctx(fscrypt_inode_info*info,const blk_crypto_key*key,
+	uint32_t logical,bio_crypt_ctx*ctx);
+extern int f2fs_contents_io(optical_super*super,bio_op op,uint32_t block,
+	void*page,const bio_crypt_ctx*ctx);
+extern int f2fs_crypt_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length);
 
 header_func f2fs_volume*f2fs_volume_of(optical_super*super){
 	return super?super->private:NULL;

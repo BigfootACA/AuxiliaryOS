@@ -73,13 +73,9 @@ static int data_path(f2fs_tx*tx,uint32_t ino,uint32_t logical,bool create,data_s
 }
 
 static int crypto_check(const data_slot*slot,const bio_crypt_ctx*crypto){
-	if(!slot->directory&&(slot->inode[2]&4U)){
+	if(S_ISREG(optical_le16(slot->inode))&&(slot->inode[2]&4U)){
 		if(!crypto||!crypto->bc_key)return ENOKEY;
-#ifdef BIO_CRYPT_SKIP_DEFAULT_KEY
 		return 0;
-#else
-		return EOPNOTSUPP;
-#endif
 	}
 	return crypto?EINVAL:0;
 }
@@ -88,19 +84,22 @@ int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
 	void*page,const bio_crypt_ctx*crypto){
 	if(!crypto)return op==BIO_READ?f2fs_tx_read_block(tx,block,page):
 		f2fs_tx_submit_block(tx,block,page);
-#ifdef BIO_CRYPT_SKIP_DEFAULT_KEY
-	int r=optical_check_media(tx->super);
+	return f2fs_contents_io(tx->super,op,block,page,crypto);
+}
+
+int f2fs_contents_io(optical_super*super,bio_op op,uint32_t block,
+	void*page,const bio_crypt_ctx*crypto){
+	f2fs_volume*v=f2fs_volume_of(super);
+	int r=optical_check_media(super);
 	if(r)return r;
-	if(block<tx->v->main_blkaddr||block>=tx->v->block_count)return EIO;
+	if(block<v->main_blkaddr||block>=v->block_count)return EIO;
+	if(op==BIO_WRITE&&(!v->write_claim||v->write_poisoned))return EROFS;
 	bio_vec vec={.data=page,.len=F2FS_BLOCK_SIZE};
 	bio_crypt_ctx ctx=*crypto;
-	bio b={.disk=tx->super->disk,.sector=(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-		.vecs=&vec,.vec_count=1,.bytes=F2FS_BLOCK_SIZE,.op=op,.holder=tx->super,
+	bio b={.disk=super->disk,.sector=(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+		.vecs=&vec,.vec_count=1,.bytes=F2FS_BLOCK_SIZE,.op=op,.holder=super,
 		.crypt_ctx=&ctx,.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
 	return submit_bio(&b);
-#else
-	return EOPNOTSUPP;
-#endif
 }
 
 int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,
@@ -156,7 +155,12 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 		if(!p)return ENOMEM;
 		p->address=addr;p->removed=false;
 		p->encrypted=crypto!=NULL;
-		if(crypto)p->crypto=*crypto;
+		if(crypto){
+			p->file_key=*crypto->bc_key;
+			p->crypto=*crypto;
+			p->crypto.bc_key=&p->file_key;
+			p->crypto.software=true;
+		}
 		memcpy(p->raw,page,F2FS_BLOCK_SIZE);
 	}
 	f2fs_put32(slot.addr,addr);

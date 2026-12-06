@@ -698,26 +698,31 @@ static int ns_inode_get_hook(void*ctx,uint32_t ino,f2fs_ns_inode*inode){
 	return 0;
 }
 
-static int ns_inode_context_get(f2fs_ns_store*store,uint32_t ino,
+static int ns_inode_context_get(f2fs_ns_store*store,uint32_t ino,const uint8_t*raw,
 	fscrypt_context_info*context){
-	f2fs_ns_inode inode;
-	uint8_t*raw,*xraw=NULL,*xattrs=NULL,wire[FSCRYPT_CONTEXT_V2_SIZE];
+	uint8_t*xraw=NULL,*xattrs=NULL,wire[FSCRYPT_CONTEXT_V2_SIZE];
 	uint32_t xnid;
 	size_t inline_offset,inline_size,total,value_size=0;
 	int r;
-	if((r=ns_inode_get_hook(store,ino,&inode)))return r;
-	if(!inode.encrypted)return ENODATA;
-	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
+	if(ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+4)!=ino)return EUCLEAN;
+	if(!(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED))return ENODATA;
 	if((r=ns_inode_layout(store->super,raw,NULL,NULL,&inline_offset,
 		&inline_size,NULL,NULL)))return r;
 	if(inline_size>SIZE_MAX-NS_XATTR_VALID_SIZE)return EOVERFLOW;
 	total=inline_size+NS_XATTR_VALID_SIZE;
-	if(!(xattrs=calloc(1,total)))return ENOMEM;
+	if(!(xattrs=calloc(1,inline_size+F2FS_BLOCK_SIZE)))return ENOMEM;
 	if(inline_size)memcpy(xattrs,raw+inline_offset,inline_size);
 	xnid=ns_le32(raw+NS_INODE_XATTR_NID);
 	if(xnid){
-		if((r=f2fs_tx_node(store->tx,xnid,&xraw)))goto out;
-		memcpy(xattrs+inline_size,xraw,NS_XATTR_VALID_SIZE);
+		if(store->tx){
+			if((r=f2fs_tx_node(store->tx,xnid,&xraw)))goto out;
+			memcpy(xattrs+inline_size,xraw,NS_XATTR_VALID_SIZE);
+		}else{
+			xraw=xattrs+inline_size;
+			if((r=f2fs_node_read(store->super,xnid,xraw)))goto out;
+		}
+		if(ns_le32(xraw+F2FS_NODE_FOOTER_OFFSET+4)!=ino||
+			(ns_le32(xraw+F2FS_NODE_FOOTER_OFFSET+8)>>3)!=(UINT32_MAX>>3)){r=EUCLEAN;goto out;}
 	}
 	r=f2fs_ns_xattr_get(xattrs,total,F2FS_NS_XATTR_INDEX_ENCRYPTION,
 		(const uint8_t*)NS_XATTR_CONTEXT_NAME,1U,wire,sizeof(wire),&value_size);
@@ -729,8 +734,8 @@ out:
 	return r;
 }
 
-int f2fs_inode_crypt_get(optical_super*super,f2fs_tx*tx,uint32_t ino,
-	f2fs_inode_crypt_ref**out){
+int f2fs_inode_crypt_from_node(optical_super*super,f2fs_tx*tx,uint32_t ino,
+	const uint8_t*raw,f2fs_inode_crypt_ref**out){
 	f2fs_volume*volume;
 	f2fs_ns_store store={.super=super,.tx=tx};
 	fscrypt_context_info context;
@@ -740,16 +745,18 @@ int f2fs_inode_crypt_get(optical_super*super,f2fs_tx*tx,uint32_t ino,
 		.file_dun_bits=32U,
 		.stable_inodes=true,
 		.inodes_32bit=true,
-		.subblock_data_units=false,
+		.subblock_data_units=true,
 		.casefolded=false,
 	};
 	f2fs_inode_crypt_ref*ref=NULL;
 	bool locked=false;
 	int r;
-	if(!super||!tx||!out||!ino)return EINVAL;
+	if(!super||!raw||!out||!ino)return EINVAL;
 	*out=NULL;
 	if(!(volume=f2fs_volume_of(super)))return EINVAL;
-	if((r=ns_inode_context_get(&store,ino,&context)))return r;
+	if((r=ns_inode_context_get(&store,ino,raw,&context)))return r;
+	unsigned bits=context.policy.log2_data_unit_size?:12;
+	if(bits<12)geometry.file_dun_bits+=12-bits;
 	if(!(ref=calloc(1,sizeof(*ref)))){r=ENOMEM;goto out;}
 	if((r=mutex_lock(&volume->fscrypt_lock)))goto out;
 	locked=true;
@@ -769,6 +776,15 @@ out:
 		f2fs_free(ref,sizeof(*ref));
 	}
 	return r;
+}
+
+int f2fs_inode_crypt_get(optical_super*super,f2fs_tx*tx,uint32_t ino,
+	f2fs_inode_crypt_ref**out){
+	uint8_t*raw;
+	if(!tx||!out)return EINVAL;
+	*out=NULL;
+	int r=f2fs_tx_node(tx,ino,&raw);
+	return r?r:f2fs_inode_crypt_from_node(super,tx,ino,raw,out);
 }
 
 void f2fs_inode_crypt_put(f2fs_inode_crypt_ref*ref){

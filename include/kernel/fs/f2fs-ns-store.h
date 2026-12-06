@@ -19,6 +19,10 @@ typedef struct f2fs_inode_crypt_ref{
 	fscrypt_inode_info*info;
 }f2fs_inode_crypt_ref;
 
+/* P4 uses the live F2FS mount's optical_super (filesystem.userdata).
+ * add/remove take volume->fscrypt_lock internally. P2c acquires write_lock
+ * via transaction begin before obtaining any crypto reference. Never begin
+ * a transaction or add/remove a key while holding a crypto reference. */
 extern int f2fs_fscrypt_key_add(struct optical_super*super,const void*raw,
 	size_t raw_size,const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);

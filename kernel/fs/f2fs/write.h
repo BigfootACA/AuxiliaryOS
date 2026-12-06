@@ -91,8 +91,11 @@ extern int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
 extern int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner);
 extern int f2fs_tx_rotate_logs(f2fs_tx*tx);
 /* Revalidate summary and the parent address (or NAT for a node) before
- * moving. The caller supplies the file-data context for the logical page.
- * Pass NULL for metadata. Reject an encrypted page without its context. */
+ * moving. Pass NULL to resolve the verified file's key and logical DUN
+ * from the mount. Missing keys return ENOKEY. A caller that already holds
+ * a P2b f2fs_inode_crypt_ref supplies the context for this exact logical
+ * page and inode so relocation does not reacquire the keyring lock.
+ * Pass NULL for metadata. */
 extern int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*expected,const bio_crypt_ctx*crypto);
 /* Stage new geometry under the same exclusion as tail evacuation.
