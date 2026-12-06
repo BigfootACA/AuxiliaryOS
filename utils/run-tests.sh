@@ -1006,6 +1006,7 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
+		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
