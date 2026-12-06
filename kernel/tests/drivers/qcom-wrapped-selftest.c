@@ -121,6 +121,12 @@ static int wrapped_selftest(void){
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_TZ_KM_STATUS,0x287);
 	check(!qcom_ice_enable(ice)&&ice->hwkm_initialized,"HWKM initializes only after exact BIST status");
 	check(!qcom_ice_translate_slot(ice,0,&translated)&&translated==10,"HWKM 2.0 slot zero translates to ten");
+	key.crypto_cfg.key_type = BLK_CRYPTO_KEY_TYPE_RAW;
+	key.size = BLK_CRYPTO_MAX_RAW_KEY_SIZE;
+	check(qcom_ice_program_key(ice, 0, &key) == ENOTSUP && !f->calls,
+		"HWKM profile rejects raw key before slot programming");
+	key.crypto_cfg.key_type = BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	key.size = QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V2;
 	check(!qcom_ice_program_key(ice,0,&key)&&f->calls==1&&f->desc.args[0]==10&&
 		mmio_read32(registers+QCOM_ICE_REG_CRYPTOCFG(0))==0x80000308U,"ES5 plus AES-XTS4096 CFGE");
 	check(!qcom_ice_evict_key(ice,0)&&f->unshares==1&&f->desc.args[1]==10&&

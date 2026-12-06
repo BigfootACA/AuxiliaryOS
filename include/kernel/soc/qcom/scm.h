@@ -58,13 +58,6 @@ typedef struct qcom_scm_vmperm{
 	uint32_t perm;
 }qcom_scm_vmperm;
 
-typedef enum qcom_scm_ice_cipher{
-	QCOM_SCM_ICE_CIPHER_AES_128_XTS=0,
-	QCOM_SCM_ICE_CIPHER_AES_128_CBC=1,
-	QCOM_SCM_ICE_CIPHER_AES_256_XTS=3,
-	QCOM_SCM_ICE_CIPHER_AES_256_CBC=4,
-}qcom_scm_ice_cipher;
-
 typedef struct qcom_scm_pas_context{
 	device*dev;
 	device*metadata_dev;
@@ -155,12 +148,9 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_MP_ASSIGN                    0x16U
 
 #define QCOM_SCM_SVC_ES                      0x10U
-#define QCOM_SCM_ES_INVALIDATE_ICE_KEY       0x03U
-#define QCOM_SCM_ES_CONFIG_SET_ICE_KEY       0x04U
 #define QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2    0x05U
 #define QCOM_SCM_ES_CLEAR_ICE_KEY            0x06U
 #define QCOM_SCM_ES_DERIVE_SW_SECRET         0x07U
-#define QCOM_SCM_ES_PREPARE_ICE_KEY          0x09U
 
 #define QCOM_SCM_SVC_LMH                     0x13U
 #define QCOM_SCM_LMH_LIMIT_PROFILE_CHANGE    0x01U
@@ -243,23 +233,13 @@ extern int qcom_scm_iommu_set_pt_format(
 	uint32_t secure_id,uint32_t context,uint32_t format
 );
 extern int qcom_scm_qsmmu500_wait_safe_toggle(bool enable);
-extern bool qcom_scm_ice_available(void);
 extern bool qcom_scm_ice_wrapped_available(void);
 extern int qcom_scm_ice_set_wrapped_key(uint32_t index,const uint8_t*key,size_t size,bool*retained);
 extern int qcom_scm_ice_clear_wrapped_key(uint32_t index);
-extern int qcom_scm_ice_invalidate_key(uint32_t index);
-extern int qcom_scm_ice_set_key(
-	uint32_t index,const uint8_t*key,size_t key_size,
-	qcom_scm_ice_cipher cipher,uint32_t data_unit_size
-);
 extern bool qcom_scm_has_wrapped_key_support(void);
 extern int qcom_scm_derive_sw_secret(
 	const uint8_t*ephemeral_key,size_t ephemeral_key_size,
 	uint8_t*secret,size_t secret_size
-);
-extern int qcom_scm_prepare_ice_key(
-	const uint8_t*long_term_key,size_t long_term_key_size,
-	uint8_t*ephemeral_key,size_t ephemeral_key_size
 );
 extern int qcom_scm_lmh_dcvsh(
 	uint32_t payload_fn,uint32_t payload_reg,uint32_t payload_val,

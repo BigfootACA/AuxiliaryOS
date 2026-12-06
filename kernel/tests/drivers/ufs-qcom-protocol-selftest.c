@@ -115,6 +115,40 @@ static int ufs_qcom_protocol_selftest(void){
 		check(qcom_ufs_scsi_template.queuecommand(&probe)==EBUSY,"valid boot read reaches the busy queue");
 		q.online=false,q.mcq_inflight=false;
 	}
+	static gendisk whole,userdata;
+	static blk_disk_identity identity={.scsi_valid=true};
+	static scsi_host clear_host;
+	static blk_crypto_key clear_key;
+	static const char uuid[]="04030201-0605-0807-090a-0b0c0d0e0f10";
+	static const uint8_t guid[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+	whole.capacity=4096;
+	whole.identity=&identity;
+	userdata.parent=&whole;
+	userdata.start_sector=8;
+	userdata.capacity=64;
+	userdata.partition.scheme=BLK_PARTITION_GPT;
+	strlcpy(userdata.part_label,"userdata",sizeof(userdata.part_label));
+	memcpy(userdata.partition.unique_guid,guid,sizeof(guid));
+	check(qcom_ufs_readonly_userdata(&userdata,uuid)&&!qcom_ufs_readonly_userdata(&userdata,""),
+	      "require the verified userdata GPT identity");
+	identity.scsi_lun=1;
+	check(!qcom_ufs_readonly_userdata(&userdata,uuid),"reject a matching UUID on the wrong LUN");
+	identity.scsi_lun=0;
+	userdata.capacity=4096;
+	check(!qcom_ufs_readonly_userdata(&userdata,uuid),"reject a userdata extent outside its LUN");
+	q.host=&clear_host;
+	q.capabilities=UFS_CAP_LEGACY_REMOVED;
+	q.crypto_profile.private=&q;
+	mutex_init(&clear_host.lock,"ufs-clear-test");
+	blk_readonly_init(&q.readonly);
+	q.readonly_bound=true;
+	q.readonly_key=&clear_key;
+	q.readonly_programs=1;
+	check(qcom_ufs_crypto_evict(&q.crypto_profile,&clear_key,0)==ENODEV&&
+	      !q.readonly_clears&&q.readonly_evict_error==ENODEV&&blk_readonly_stopped(&q.readonly)&&
+	      qcom_ufs_crypto_evict(&q.crypto_profile,&clear_key,0)==EBUSY,
+	      "failed ICE clear leaves the keyslot unavailable and never counts as success");
+	memset(&q,0,sizeof(q));
 	check(qcom_ufs_hci_window_valid(0x200U)&&
 	      qcom_ufs_hci_window_valid(0x2000U)&&
 	      !qcom_ufs_hci_window_valid(UFS_REG_UIC_ARG3),

@@ -27,7 +27,7 @@ static int qcom_ufs_crypto_program(
 	return ENODEV;
 }
 
-static int qcom_ufs_crypto_evict(
+int qcom_ufs_crypto_evict(
 	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
 ){
 	qcom_ufs*q=profile?profile->private:NULL;
@@ -35,12 +35,19 @@ static int qcom_ufs_crypto_evict(
 	if(q&&q->readonly.enabled){
 		if((r=mutex_lock(&q->host->lock)))return r;
 		if(!q->readonly_bound||key!=q->readonly_key||slot||q->readonly_programs!=1||
-			q->readonly_clears||q->mcq_inflight||q->readonly_pending||
-			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
+			q->readonly_clears||q->readonly_evict_error){
 			mutex_unlock(&q->host->lock);return EBUSY;
 		}
-		q->readonly_clears++;
-		r=q->ice?qcom_ice_evict_key(q->ice,slot):ENODEV;
+		if(q->mcq_inflight||q->readonly_pending||
+			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))r=EBUSY;
+		else r=q->ice?qcom_ice_evict_key(q->ice,slot):ENODEV;
+		if(!r)q->readonly_clears++;
+		else{
+			q->readonly_evict_error=r;
+			blk_readonly_refuse(&q->readonly);
+			dev_error(q->dev,"RO slot %u clear failed r=%d program=%u clear=%u",
+				slot,r,q->readonly_programs,q->readonly_clears);
+		}
 		mutex_unlock(&q->host->lock);
 		return r;
 	}
@@ -58,20 +65,10 @@ static int qcom_ufs_crypto_derive(
 	return ENODEV;
 }
 
-static int qcom_ufs_crypto_prepare(
-	blk_crypto_profile*profile,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	qcom_ufs*q=profile?profile->private:NULL;
-	if(q&&q->ice)
-		return qcom_ice_prepare_key(q->ice,long_term_key,long_term_key_size,ephemeral_key);
-	return ENODEV;
-}
-
 static const blk_crypto_ll_ops qcom_ufs_crypto_ops={
 	.keyslot_program=qcom_ufs_crypto_program,
 	.keyslot_evict=qcom_ufs_crypto_evict,
 	.derive_sw_secret=qcom_ufs_crypto_derive,
-	.prepare_key=qcom_ufs_crypto_prepare,
 };
 
 qcom_ufs*qcom_ufs_crypto_owner(blk_crypto_profile*profile){

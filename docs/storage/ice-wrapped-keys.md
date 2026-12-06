@@ -31,9 +31,8 @@ client. The design follows Linux 7.3's `drivers/soc/qcom/ice.c`,
 
 The regular block profile exposes `derive_sw_secret` for a caller that has an
 ephemeral wrapped key. The secret is returned in a caller-owned 32-byte buffer
-and is cleared by the caller after use. `prepare_key` can rewrap an existing ICE
-long-term key in memory when SCM supports it. The KeyMint blob uses the separate
-KeyMint conversion described above.
+and is cleared by the caller after use. The KeyMint metadata flow supplies
+the ephemeral key through the authenticated conversion above.
 
 ## SCM calls and ICE programming
 
@@ -50,16 +49,16 @@ reclaimed.
 buffer and returns exactly 32 bytes. The SCM layer validates address width,
 rounds the input span for DMA, synchronizes both directions, and clears all
 shared memory on every exit. Invalid authenticated key material is reported as
-`EBADMSG`. `PREPARE_ICE_KEY` (ES9) has read-only input and separate output.
-HWKM discovery requires ES5, ES6 and ES7. There are no generate or import
-operations in the block profile.
+`EBADMSG`. HWKM discovery requires ES5, ES6 and ES7. Only KeyMint converts
+metadata blobs. The ICE profile exposes program, derive and evict.
 
 The ICE provider accepts mainline `qcom,ice` references and the downstream
 `ufs-qcom-crypto` reference. An inline resource named `ice` is also supported.
 Clock and register resource resolution remain in the shared ICE driver.
 
-The legacy raw-key path remains separate from HWKM mode. A profile in HWKM mode
-advertises only hardware-wrapped keys and never sends a raw key to SCM.
+ICE advertises hardware-wrapped keys only in HWKM mode. Other ICE instances
+advertise no inline crypto key types. An ICE request for a raw key fails with
+`ENOTSUP` before SCM dispatch.
 
 ## Interfaces with dm-default-key and fscrypt
 
@@ -80,32 +79,45 @@ objects are not modified by this flow.
 The KeyMint input blob, application ID, encrypted metadata bytes, CBOR request
 and response, authenticated plaintext, operation handle, converted wrapped key,
 `blk_crypto_key`, and SCM shared buffers are private to one operation. Each is
-cleared as soon as its stage completes. On failure the metadata query stops
-sending KeyMint commands. It may release its volatile QTEE object handles if
-the transport is healthy. Ambiguous transport completion retains the shared
-buffers to avoid freeing memory still owned by firmware.
+cleared as soon as its stage completes. The client scrubs both shared DMA
+buffers after each KeyMint command, including malformed replies and transport
+errors. It retains the cleared allocation if firmware ownership is ambiguous.
+On failure the query stops sending KeyMint commands. It may release volatile
+QTEE object handles if the session is still healthy.
+
+The metadata probe is the only application query. It requires a private
+session that refuses listeners. The client has no `CONFIGURE`,
+`CHARACTERISTICS`, or RPMB registration path.
 
 A successful probe always follows this order: finish all reads, drop the
 keyslot reference, evict the ICE slot, destroy the read-only view, and clear the
-private key state. An eviction or bridge revocation failure leaves the
-associated state retained and the error visible to the operator. Only status,
+private key state. An eviction failure stops the UFS firewall, keeps the
+slot unavailable and does not increment the successful clear count. An eviction
+or bridge revocation failure keeps the associated state retained. Only status,
 slot, DUN and audit counters are logged.
 
 ## Read-only hardware verification
 
-1. Use the read-only boot image and verify the expected userdata and metadata
-   partition identity before starting. Select `qcom_ice.use_wrapped_keys=1`,
-   `qcom_ufs.readonly=1`, `qcom_qtee.binding=none` and
-   `qcom_qtee.query=keymint-ro-metadata`. This mode requires firmware that
-   already provides access to KeyMint and can process the blob without RPMB
-   access. Stop if firmware requests a listener, initialization or a blob
-   upgrade.
-2. Authenticate the existing metadata blob with KeyMint `BEGIN`, `UPDATE`, and
+1. Match the actual loaded KeyMint TA image to a verified build that excludes
+   the S2D RPMB seed path and can process the existing blob without setup or
+   RPMB. In the reference firmware, `aes_export_hwkm()` can call
+   `store_fbe_seed_in_rpmb()` when S2D is enabled. The client's listener refusal
+   cannot stop writes performed inside the TA. Leave the query disabled if
+   the loaded image or its policy cannot be verified.
+2. Verify the expected userdata and metadata partition identities. Use the
+   read-only boot image with `qcom_ice.use_wrapped_keys=1`,
+   `qcom_ufs.readonly=1`, `qcom_qtee.binding=none`,
+   `qcom_qtee.volatile_keymint=1` and
+   `qcom_qtee.query=keymint-ro-metadata`. Supply the verified lowercase GPT
+   PARTUUID as `qcom_ufs.userdata_partuuid=<uuid>`. The probe requires that
+   UUID and the `userdata` label on UFS target 0, LUN 0. Stop if the firmware
+   requests a listener, initialization or a blob upgrade.
+3. Authenticate the existing metadata blob with KeyMint `BEGIN`, `UPDATE`, and
    `FINISH`, convert it to the ephemeral wrapped form, and program ICE slot zero.
-3. Check that the two decrypted 4096-byte units at DUN 0 and 1 have the little
+4. Check that the two decrypted 4096-byte units at DUN 0 and 1 have the little
    endian value `0xf2f52010` at byte offset 1024 within each unit. The log
    reports only the result. A read or magic failure proceeds directly to
    cleanup.
-4. Check that ICE cleared the slot and that the UFS audit reports matching
+5. Check that ICE cleared the slot and that the UFS audit reports matching
    queued, issued and completed counts, one program and one clear, and zero
    writes, unmap and sync commands. Stop after that audit.

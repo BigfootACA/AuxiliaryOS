@@ -33,7 +33,6 @@
 #include<kernel/soc/qcom/scm.h>
 #include<platform.h>
 
-#define QCOM_ICE_AES_256_XTS_KEY_SIZE       64U
 #define QCOM_ICE_HWKM_V1                    1U
 #define QCOM_ICE_HWKM_V2                    2U
 #define QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V1   68U
@@ -56,6 +55,7 @@
 #define QCOM_ICE_REG_CRYPTOCFG_SIZE         0x0080U
 #define QCOM_ICE_REG_CRYPTOCFG(slot) (QCOM_ICE_REG_CRYPTOCFG_BASE+(size_t)QCOM_ICE_REG_CRYPTOCFG_SIZE*(slot))
 #define QCOM_ICE_HWKM_CFG_ENABLE            BIT(31)
+#define QCOM_ICE_HWKM_CFG_AES_256_XTS       (3U<<8)
 
 #define QCOM_ICE_HWKM_OFFSET                0x8000U
 #define QCOM_ICE_REG_HWKM_VERSION           QCOM_ICE_HWKM_OFFSET

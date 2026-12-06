@@ -146,10 +146,6 @@ struct blk_crypto_ll_ops{
 		blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
 		uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]
 	);
-	int(*prepare_key)(
-		blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
-		uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-	);
 };
 
 struct blk_crypto_profile{
@@ -430,11 +426,6 @@ extern int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile);
 extern int blk_crypto_derive_sw_secret(
 	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
 	uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]
-);
-/* Convert an existing long-term blob without changing or persisting it. */
-extern int blk_crypto_prepare_key(
-	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
-	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
 );
 #ifdef CONFIG_FULL_SELFTEST
 extern const blk_crypto_key*blk_crypto_test_slot_key(const blk_crypto_profile*profile,unsigned slot);

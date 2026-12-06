@@ -124,12 +124,14 @@ static int qcom_qtee_selftest(void){
 	unsigned passed=0,failed=0;
 	if(!unarmed)return ENOMEM;
 	#define check(c,w) do{if(c){passed++;}else{failed++;log_error("FAIL: %s",w);}}while(0)
-	static const char*const app_queries[]={"keymint-ro-open","keymint-ro-chars","keymint-ro-decrypt",
-		"keymint-ro-convert","keymint-ro-metadata"};
-	for(unsigned i=0;i<ARRAY_SIZE(app_queries);i++)
-		check(qcom_qtee_is_app_query(app_queries[i])&&
-			!qcom_qtee_app_query_ready(app_queries[i],unarmed),
-			"every application query requires an armed UFS read-only view");
+	static const char*const forbidden_queries[]={"keymint-ro-open","keymint-ro-chars",
+		"keymint-ro-decrypt","keymint-ro-convert"};
+	for(unsigned i=0;i<ARRAY_SIZE(forbidden_queries);i++)
+		check(!qcom_qtee_is_app_query(forbidden_queries[i]),
+			"reject application modes that register RPMB or configure KeyMint");
+	check(qcom_qtee_is_app_query("keymint-ro-metadata")&&
+		!qcom_qtee_app_query_ready("keymint-ro-metadata",unarmed),
+		"metadata query requires an armed UFS read-only view");
 	check(!qcom_qtee_is_app_query("transport")&&!qcom_qtee_is_app_query("qtee")&&
 		!qcom_qtee_app_query_ready("keymint-lookup",unarmed),
 		"non-application diagnostics retain their own policy");

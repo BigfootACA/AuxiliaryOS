@@ -9,18 +9,6 @@
 #include<stdlib.h>
 #include<string.h>
 
-static int number(const char*key,uint32_t*out){
-	char text[32],*end;
-	unsigned long value;
-	if(!cmdline_get_value(text,sizeof(text),key)||!text[0])return EINVAL;
-	for(unsigned i=0;text[i];i++)if(text[i]<'0'||text[i]>'9')return EINVAL;
-	errno=0;
-	value=strtoul(text,&end,10);
-	if(errno||*end||!value||value>UINT32_MAX)return EINVAL;
-	*out=value;
-	return 0;
-}
-
 static int read_file(file*directory,const char*name,void*data,size_t capacity,size_t*size){
 	file*f=NULL;
 	size_t length=0,done=0;
@@ -38,7 +26,7 @@ out:
 	return r;
 }
 
-int qcom_keymint_read_input(qcom_keymint_input *input, bool decrypt, bool configure)
+int qcom_keymint_read_input(qcom_keymint_input *input)
 {
 	static const char path[]="f2fs://[block:partlabel:metadata]/vold/metadata_encryption/key";
 	static const uint8_t prefix[128]="Android secdiscardable SHA512";
@@ -50,20 +38,9 @@ int qcom_keymint_read_input(qcom_keymint_input *input, bool decrypt, bool config
 	int r;
 	if(!input)return EINVAL;
 	memset(input,0,sizeof(*input));
-	input->decrypt=decrypt;
+	input->decrypt=true;
 	/* An explicit reviewed binding policy is required; there is no default. */
 	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||strcmp(binding,"none"))return EPERM;
-	if (configure) {
-		r = number("qcom_qtee.os_version", &input->os_version);
-		if (!r)
-			r = number("qcom_qtee.os_patch", &input->os_patch);
-		if (!r)
-			r = number("qcom_qtee.vendor_patch", &input->vendor_patch);
-		if (r)
-			goto out;
-		log_debug("configure inputs os_version=%u os_patch=%u vendor_patch=%u binding=none",
-			 input->os_version, input->os_patch, input->vendor_patch);
-	}
 	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW|FILE_URL);
 	if(r)goto out;
 	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
@@ -73,10 +50,8 @@ int qcom_keymint_read_input(qcom_keymint_input *input, bool decrypt, bool config
 	if(r||size!=1||version!='1'){if(!r)r=ENOTSUP;goto out;}
 	r=read_file(directory,"keymaster_key_blob",input->blob,sizeof(input->blob),&input->blob_size);
 	if(r)goto out;
-	if(decrypt){
-		r=read_file(directory,"encrypted_key",input->encrypted,sizeof(input->encrypted),&input->encrypted_size);
-		if(r||input->encrypted_size!=sizeof(input->encrypted)){if(!r)r=EINVAL;goto out;}
-	}
+	r=read_file(directory,"encrypted_key",input->encrypted,sizeof(input->encrypted),&input->encrypted_size);
+	if(r||input->encrypted_size!=sizeof(input->encrypted)){if(!r)r=EINVAL;goto out;}
 	discardable=malloc(16384);
 	if(!discardable){r=ENOMEM;goto out;}
 	r=read_file(directory,"secdiscardable",discardable,16384,&size);

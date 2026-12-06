@@ -11,7 +11,6 @@ typedef struct device device;
 typedef struct blk_crypto_key blk_crypto_key;
 typedef struct qcom_ice qcom_ice;
 
-#define QCOM_ICE_MAX_WRAPPED_KEY_SIZE 128U
 #define QCOM_ICE_SW_SECRET_SIZE        32U
 
 /* NULL with errno ENOENT when the consumer describes no ICE at all. */
@@ -26,9 +25,6 @@ extern int qcom_ice_evict_key(qcom_ice*ice,unsigned slot);
 extern unsigned qcom_ice_get_supported_key_type(qcom_ice*ice);
 extern int qcom_ice_derive_sw_secret(
 	qcom_ice*ice,const uint8_t*ephemeral_key,size_t ephemeral_key_size,uint8_t secret[QCOM_ICE_SW_SECRET_SIZE]
-);
-extern int qcom_ice_prepare_key(
-	qcom_ice*ice,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[QCOM_ICE_MAX_WRAPPED_KEY_SIZE]
 );
 
 #endif

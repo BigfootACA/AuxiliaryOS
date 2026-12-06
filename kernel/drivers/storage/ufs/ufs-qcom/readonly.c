@@ -3,6 +3,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/ufs-readonly.h>
+#include<stdio.h>
 
 void qcom_ufs_readonly_init(qcom_ufs*q){
 	char value[8];
@@ -184,11 +185,31 @@ static qcom_ufs*owner(gendisk*d){
 	return q;
 }
 
+bool qcom_ufs_readonly_userdata(const gendisk*d,const char*partuuid){
+	static const uint8_t zero[16]={0};
+	const uint8_t*g;
+	char uuid[37];
+	if(!d||!partuuid||!d->parent||d->parent->parent||!d->parent->identity||
+		!d->parent->identity->scsi_valid||d->parent->identity->scsi_target||d->parent->identity->scsi_lun||
+		d->partition.scheme!=BLK_PARTITION_GPT||strcmp(d->part_label,"userdata")||
+		!d->start_sector||d->start_sector%8U||d->capacity<16U||d->capacity%8U||
+		d->capacity>UINT64_MAX/512U||d->start_sector>d->parent->capacity||
+		d->capacity>d->parent->capacity-d->start_sector)return false;
+	g=d->partition.unique_guid;
+	if(!memcmp(g,zero,sizeof(zero)))return false;
+	snprintf(uuid,sizeof(uuid),"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		g[3],g[2],g[1],g[0],g[5],g[4],g[7],g[6],g[8],g[9],g[10],g[11],g[12],g[13],g[14],g[15]);
+	return !strcmp(uuid,partuuid);
+}
+
 bool qcom_ufs_readonly_ready(gendisk*d){
 	qcom_ufs*q=owner(d);
+	char partuuid[38];
 	blk_crypto_config config={.crypto_mode=BLK_ENCRYPTION_MODE_AES_256_XTS,.data_unit_size=4096,
 		.dun_bytes=8,.key_type=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED};
-	return q&&q->crypto_profile.num_slots&&blk_crypto_config_supported(&q->crypto_profile,&config)&&
+	return q&&cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.userdata_partuuid")&&
+		qcom_ufs_readonly_userdata(d,partuuid)&&
+		q->crypto_profile.num_slots&&blk_crypto_config_supported(&q->crypto_profile,&config)&&
 		!blk_readonly_stopped(&q->readonly)&&!q->readonly_bound&&!q->readonly_finished;
 }
 
@@ -196,15 +217,15 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	scsi_device*s;
 	int r;
-	if(!q||!key||!qcom_ufs_readonly_ready(d)||d->parent->parent||!d->capacity||d->capacity>UINT64_MAX/512U||
-		d->start_sector>d->parent->capacity||d->capacity>d->parent->capacity-d->start_sector)return EROFS;
+	if(!q||!key||!qcom_ufs_readonly_ready(d))return EROFS;
 	if(key->size!=100U||key->crypto_cfg.key_type!=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED||
 		key->crypto_cfg.crypto_mode!=BLK_ENCRYPTION_MODE_AES_256_XTS||key->crypto_cfg.data_unit_size!=4096U||
 		key->crypto_cfg.dun_bytes!=8||!blk_crypto_config_supported(&q->crypto_profile,&key->crypto_cfg))return EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
 	for(s=q->host->devices;s&&&s->disk!=d->parent;s=s->next);
-	if(!s||s->target||s->lun>=SCSI_MAX_LUNS||!s->sector_size||s->sector_size>4096U||
-		4096U%s->sector_size||d->start_sector%8U||!q->crypto_initialized||q->mcq_inflight)r=EROFS;
+	if(!s||s->target||s->lun||!s->sector_size||s->sector_size>4096U||
+		4096U%s->sector_size||!q->crypto_initialized||q->mcq_inflight||
+		q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly))r=EROFS;
 	else{
 		q->readonly_key=key,q->readonly_start=d->start_sector,q->readonly_sectors=d->capacity;
 		q->readonly_lun=s->lun,q->readonly_block_size=s->sector_size,q->readonly_bound=true;
@@ -221,12 +242,13 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	int r;
 	if(!q||!q->readonly_bound||q->readonly_key!=key)return EINVAL;
 	if((r=mutex_lock(&q->host->lock)))return r;
-	r=q->mcq_inflight||q->readonly_pending?EBUSY:0;
+	r=q->mcq_inflight||q->readonly_pending||q->readonly_evict_error||
+		q->readonly_programs!=q->readonly_clears?EBUSY:0;
 	if(!r){
 		q->readonly_finished=true;
-		if(q->readonly_programs==q->readonly_clears)q->readonly_key=NULL;
+		q->readonly_key=NULL;
 		if(q->readonly_queued!=q->readonly_issued||q->readonly_issued!=q->readonly_completed||
-			blk_readonly_stopped(&q->readonly))r=EROFS;
+			q->readonly_lun||blk_readonly_stopped(&q->readonly))r=EROFS;
 		for(unsigned i=0;i<SCSI_MAX_LUNS;i++)if(q->readonly_lun_count[i]){
 			uint64_t*m=q->readonly_mutations[i];
 			if(m[0]||m[1]||m[2]||m[3])r=EROFS;

@@ -141,7 +141,6 @@ int qcom_ice_check_supported(qcom_ice*ice){
 		dev_warn(ice->dev,"ICE fuses disable software key programming");
 		return ENOTSUP;
 	}
-	/* HWKM and legacy key programming are mutually exclusive. */
 	ice->use_hwkm=qcom_ice_use_wrapped_keys&&ice->hwkm_version==QCOM_ICE_HWKM_V2&&
 		qcom_scm_has_wrapped_key_support()&&qcom_scm_ice_wrapped_available();
 	if(ice->use_hwkm&&!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH)){
@@ -295,35 +294,19 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	dev_debug(ice->dev,"wrapped program slot=%u HWKM_slot=%u bytes=%u unit=%u r=%d retained=%u",
 		slot,translated,key->size,key->crypto_cfg.data_unit_size,r,ice->wrapped_retained);
 	if(r||ice->wrapped_retained)return r?:EBUSY;
-	config=QCOM_ICE_HWKM_CFG_ENABLE|(QCOM_SCM_ICE_CIPHER_AES_256_XTS<<8)|data_units;
+	config = QCOM_ICE_HWKM_CFG_ENABLE | QCOM_ICE_HWKM_CFG_AES_256_XTS | data_units;
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),config);
 	mem_barrier();
 	return qcom_ice_read(ice,QCOM_ICE_REG_CRYPTOCFG(slot))==config?0:EIO;
 }
 
 int qcom_ice_program_key(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){
-	union{
-		uint8_t bytes[QCOM_ICE_AES_256_XTS_KEY_SIZE];
-		uint32_t words[QCOM_ICE_AES_256_XTS_KEY_SIZE/sizeof(uint32_t)];
-	}copy;
-	int r;
 	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
-	if(unlikely(!ice->key_programming_available))return ENOTSUP;
 	if(unlikely(!key))return EINVAL;
+	if (!qcom_ice_get_supported_key_type(ice) ||
+	    key->crypto_cfg.key_type != BLK_CRYPTO_KEY_TYPE_HW_WRAPPED ||
+	    key->crypto_cfg.crypto_mode != BLK_ENCRYPTION_MODE_AES_256_XTS)
+		return ENOTSUP;
 	if(unlikely(!ice->clocks_enabled))return EAGAIN;
-	if(key->crypto_cfg.crypto_mode!=BLK_ENCRYPTION_MODE_AES_256_XTS)return ENOTSUP;
-	if(key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)return qcom_ice_program_wrapped(ice,slot,key);
-	if(
-		key->crypto_cfg.key_type!=BLK_CRYPTO_KEY_TYPE_RAW||ice->use_hwkm||key->size!=sizeof(copy.bytes)||
-		key->crypto_cfg.data_unit_size<512U||key->crypto_cfg.data_unit_size%512U
-	)return EINVAL;
-	memcpy(copy.bytes,key->bytes,sizeof(copy.bytes));
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-	for(unsigned i=0;i<ARRAY_SIZE(copy.words);i++)copy.words[i]=__builtin_bswap32(copy.words[i]);
-#endif
-	r=qcom_scm_ice_set_key(
-		slot,copy.bytes,sizeof(copy.bytes),QCOM_SCM_ICE_CIPHER_AES_256_XTS,key->crypto_cfg.data_unit_size/512U
-	);
-	qcom_ice_secure_clear(&copy,sizeof(copy));
-	return r;
+	return qcom_ice_program_wrapped(ice, slot, key);
 }

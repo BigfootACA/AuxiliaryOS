@@ -145,13 +145,8 @@ extern int qcom_scm_assign_mem_state_with_transport(
 	const qcom_scm_vmperm*destination,unsigned destination_count,
 	const qcom_scm_test_transport*transport
 );
-extern int qcom_scm_ice_set_key_state_with_transport(
-	qcom_scm_state*scm,uint32_t index,const uint8_t*key,size_t key_size,
-	qcom_scm_ice_cipher cipher,uint32_t data_unit_size,
-	const qcom_scm_test_transport*transport
-);
-extern int qcom_scm_ice_transform_state_with_transport(
-	qcom_scm_state*scm,uint32_t command,qcom_scm_arg_type input_type,
+extern int qcom_scm_derive_sw_secret_state_with_transport(
+	qcom_scm_state*scm,
 	const uint8_t*input,size_t input_size,uint8_t*output,size_t output_size,
 	const qcom_scm_test_transport*transport
 );

@@ -384,6 +384,7 @@ typedef struct qcom_ufs{
 	uint64_t readonly_start,readonly_sectors;
 	unsigned readonly_lun,readonly_block_size;
 	unsigned readonly_programs,readonly_clears;
+	int readonly_evict_error;
 	uint32_t readonly_rpmb_size,readonly_rpmb_count;
 	bool readonly_rpmb_sense;
 	uint64_t readonly_queued,readonly_issued,readonly_completed;
@@ -437,7 +438,9 @@ typedef struct qcom_ufs{
 }qcom_ufs;
 
 extern void qcom_ufs_readonly_init(qcom_ufs*q);
+extern bool qcom_ufs_readonly_userdata(const gendisk*disk,const char*partuuid);
 extern qcom_ufs*qcom_ufs_crypto_owner(blk_crypto_profile*profile);
+extern int qcom_ufs_crypto_evict(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot);
 extern int qcom_ufs_readonly_queue(qcom_ufs*q,const scsi_command*cmd);
 extern int qcom_ufs_readonly_issue(qcom_ufs*q,unsigned type,unsigned direction,size_t bytes,
 	blk_crypto_keyslot*slot,const uint64_t*dun);

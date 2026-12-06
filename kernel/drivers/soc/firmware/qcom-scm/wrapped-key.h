@@ -5,6 +5,7 @@
 #include<kernel/soc/qcom/scm.h>
 
 #define QCOM_SCM_WRAPPED_KEY_SIZE 100U
+#define QCOM_SCM_SW_SECRET_SIZE 32U
 #define QCOM_SCM_WRAPPED_BUFFER_SIZE 4096U
 
 typedef struct qcom_scm_wrapped_buffer{

@@ -62,6 +62,22 @@ static int qcom_ice_selftest(void){
 	check(qcom_ice_get_reference(&ice)==ENOTSUP&&!ice.users,"reject unsupported ICE hardware");
 	ice.hardware_supported=true;
 	ice.key_programming_available=true;
+	check(!qcom_ice_get_supported_key_type(&ice),
+		"non-HWKM ICE does not advertise a key type");
+	if (!qcom_scm_is_available()) {
+		const uint8_t bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE] = { 0 };
+		blk_crypto_key raw;
+
+		check(!blk_crypto_init_key(&raw, bytes, sizeof(bytes),
+					   BLK_CRYPTO_KEY_TYPE_RAW,
+					   BLK_ENCRYPTION_MODE_AES_256_XTS, 8, 4096),
+			"initialize synthetic raw key");
+		ice.clocks_enabled = true;
+		check(qcom_ice_program_key(&ice, 0, &raw) == ENOTSUP,
+			"non-HWKM ICE rejects raw key before SCM dispatch");
+		ice.clocks_enabled = false;
+		explicit_bzero(&raw, sizeof(raw));
+	}
 	check(qcom_ice_get_reference(&ice)==0&&ice.users==1,"acquire a ready ICE key-programming provider");
 	ice.removing=true;
 	check(qcom_ice_get_reference(&ice)==EPROBE_DEFER&&ice.users==1,"defer new ICE users while the provider is removing");

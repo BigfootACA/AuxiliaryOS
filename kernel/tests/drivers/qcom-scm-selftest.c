@@ -591,7 +591,7 @@ static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
 	qcom_scm_state*scm=NULL;
 	qcom_scm_vmperm destination={QCOM_SCM_VMID_WLAN,QCOM_SCM_PERM_RW};
 	uint64_t owners=BIT(QCOM_SCM_VMID_HLOS);
-	uint8_t key[32],input[16],output[16];
+	uint8_t input[100],output[32];
 	const char*failure="TZ pool setup";
 	int call_r;
 	int r=EIO;
@@ -624,40 +624,28 @@ static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
 		log_error("assign_mem descriptor check failed");
 		goto out;
 	}
-	for(unsigned index=0;index<sizeof(key);index++)key[index]=(uint8_t)(index+0x40U);
-	test->smc_count=0,test->observed_dma_arg=3U,test->observed_size_arg=4U;
-	test->observed_fixed_size=sizeof(key),test->observed_size=0;
-	call_r=qcom_scm_ice_set_key_state_with_transport(
-		scm,7U,key,sizeof(key),QCOM_SCM_ICE_CIPHER_AES_256_XTS,4096U,
-		&test->transport
-	);
-	failure="ICE key call";
-	if(call_r)goto out;
-	failure="ICE key clear and pool reuse";
-	if(test->smc_count!=1U||test->tz_syncs!=3U||test->tz_sync_cpu||
-		test->observed_size!=sizeof(key)||
-		memcmp(test->observed,key,sizeof(key))||test->tz_bridge_creates!=1U||
-		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][3]))goto out;
-	for(unsigned index=0;index<sizeof(input);index++){
-		input[index]=(uint8_t)(0x20U+index);
-		test->write_data[index]=(uint8_t)(0xa0U+index);
-	}
-	memzero(output,sizeof(output));
+	memset(input, 0x20, sizeof(input));
+	memset(test->write_data, 0xa0, sizeof(output));
 	test->smc_count=0,test->observed_dma_arg=UINT_MAX;
+	memset(output,0xa5,sizeof(output));
+	failure="ICE derive rejects malformed input before SCM";
+	if(qcom_scm_derive_sw_secret_state_with_transport(scm,input,sizeof(input)-1,
+		output,sizeof(output),&test->transport)!=EINVAL||test->smc_count||
+		memcmp(output,(uint8_t[32]){0},sizeof(output)))goto out;
 	test->write_dma_arg=4U,test->write_size_arg=5U,test->write_size=sizeof(output);
-	call_r=qcom_scm_ice_transform_state_with_transport(
-		scm,QCOM_SCM_ES_DERIVE_SW_SECRET,QCOM_SCM_RW,input,sizeof(input),
+	call_r=qcom_scm_derive_sw_secret_state_with_transport(
+		scm,input,sizeof(input),
 		output,sizeof(output),&test->transport
 	);
 	failure="ICE transform call";
 	if(call_r)goto out;
 	failure="ICE transform output and clear";
-	if(test->smc_count!=1U||test->tz_syncs!=5U||test->tz_sync_cpu!=1U||
+	if(test->smc_count!=1U||test->tz_syncs!=3U||test->tz_sync_cpu!=1U||
 		memcmp(output,test->write_data,sizeof(output))||
 		test->tz_bridge_creates!=1U||
 		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][2]))goto out;
 	r=0;
-failure=NULL;
+	failure=NULL;
 out:
 	if(failure)log_error("SCM shared payload test failed at %s",failure);
 	if(pool){

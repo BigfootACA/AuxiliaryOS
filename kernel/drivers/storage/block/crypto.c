@@ -616,35 +616,3 @@ int blk_crypto_derive_sw_secret(
 		crypto_memzero(secret, BLK_CRYPTO_SW_SECRET_SIZE);
 	return r;
 }
-
-static int wrapped_op_enter(blk_crypto_profile*profile){
-	int r;
-	if(unlikely(!profile))return EINVAL;
-	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
-	if(unlikely(!profile->initialized||profile->destroying)){
-		mutex_unlock(&profile->lock);
-		return ENODEV;
-	}
-	if(unlikely(!(profile->key_types_supported&
-		BLK_CRYPTO_KEY_TYPE_HW_WRAPPED))){
-		mutex_unlock(&profile->lock);
-		return ENOTSUP;
-	}
-	return 0;
-}
-
-int blk_crypto_prepare_key(
-	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
-	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
-){
-	int r;
-	if (eph_key)
-		crypto_memzero(eph_key, BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE);
-	if(unlikely(!lt_key||!lt_key_size||lt_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!eph_key))RET(EINVAL);
-	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
-	if(profile->ll_ops.prepare_key)
-		r=profile->ll_ops.prepare_key(profile,lt_key,lt_key_size,eph_key);
-	else r=ENOTSUP;
-	mutex_unlock(&profile->lock);
-	return r;
-}
