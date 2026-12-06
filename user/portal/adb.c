@@ -104,7 +104,24 @@ int portal_adb_trust(int bus,const char*key,bool save){
 	return 0;
 }
 
-int portal_adb_answer(portal*s,const portal_item*item,unsigned choice,bool remember){
+static int read_pending(portal*s,uint32_t port,ipcbus_result*reply){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"port");ipcbus_write_int(&w,port);
+	ipcbus_write_map_end(&w);
+	int error=w.error;
+	if(!error){
+		if(ipcbus_call_method_writer(s->backend,PORTAL_ADB_PATH,"Pending",&w,reply)<0)
+			error=errno;
+		else if(reply->status<0)error=-reply->status;
+	}
+	ipcbus_writer_fini(&w);
+	if(error){errno=error;return -1;}
+	return 0;
+}
+
+int portal_adb_answer_to(portal*s,const portal_item*item,unsigned choice,bool remember,const char*backend){
 	ipcbus_writer w;
 	ipcbus_result reply={0};
 	char path[64],pending[64],line[701];
@@ -129,10 +146,11 @@ int portal_adb_answer(portal*s,const portal_item*item,unsigned choice,bool remem
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"port");ipcbus_write_int(&w,item->adb_port);
 	ipcbus_write_key(&w,"id");ipcbus_write_int(&w,item->adb_id);
 	ipcbus_write_key(&w,"allow");ipcbus_write_bool(&w,choice!=0);
 	ipcbus_write_map_end(&w);
-	r=ipcbus_call_method_writer(s->backend,item->origin,"Authorize",&w,&reply);
+	r=ipcbus_call_method_writer(s->backend,backend,"Authorize",&w,&reply);
 	if(!r){
 		int status=reply.status;
 		ipcbus_result_release(s->backend,&reply);
@@ -152,24 +170,28 @@ int portal_adb_answer(portal*s,const portal_item*item,unsigned choice,bool remem
 	return remember?1:0;
 }
 
-static void pending(portal*s,const char*path){
+int portal_adb_answer(portal*s,const portal_item*item,unsigned choice,bool remember){
+	return portal_adb_answer_to(s,item,choice,remember,PORTAL_ADB_PATH);
+}
+
+static void pending(portal*s,uint32_t port){
 	ipcbus_result reply={0};
 	int64_t id,remaining=60000;
 	const char*key;
 	char fingerprint[48];
-	if(ipcbus_call_method(s->backend,path,"Pending",NULL,&reply)<0)return;
+	if(read_pending(s,port,&reply)<0)goto done;
 	if(reply.status||!ipcbus_view_int(ipcbus_view_get(reply.value,"id"),&id)||id<=0)goto done;
 	ipcbus_view lifetime=ipcbus_view_get(reply.value,"remaining");
 	if(lifetime.at&&(!ipcbus_view_int(lifetime,&remaining)||remaining<=0||remaining>60000))goto done;
 	for(size_t i=0;i<s->count;i++)if(s->items[i].adb_id==(uint64_t)id&&
-		!strcmp(s->items[i].origin,path))goto done;
+		s->items[i].adb_port==port)goto done;
 	key=ipcbus_view_string(ipcbus_view_get(reply.value,"key"),NULL);
 	if(!key||strlen(key)>1024||portal_adb_fingerprint(key,fingerprint,sizeof(fingerprint))<0||
 		s->count==PORTAL_QUEUE_MAX)goto done;
 	portal_item*item=&s->items[s->count++];
 	memset(item,0,sizeof(*item));
 	item->id=++s->next_id;item->adb_id=id;item->deadline=portal_now()+remaining;
-	snprintf(item->origin,sizeof(item->origin),"%s",path);
+	item->adb_port=port;
 	snprintf(item->key,sizeof(item->key),"%s",key);
 	if(portal_adb_trust(s->backend,key,false)==0){
 		(void)portal_adb_answer(s,item,1,false);s->count--;goto done;
@@ -194,24 +216,30 @@ done:
 }
 
 int portal_adb_refresh(portal*s){
-	ipcbus_result names={0},reply={0};
+	ipcbus_result ports={0};
 	for(size_t i=s->count;i>0;i--){
 		portal_item*item=&s->items[i-1];
+		ipcbus_result reply={0};
 		int64_t id=0;
-		if(!item->origin[0])continue;
-		if(ipcbus_call_method(s->backend,item->origin,"Pending",NULL,&reply)==0){
+		if(!item->adb_port)continue;
+		int r=read_pending(s,item->adb_port,&reply);
+		int error=r<0?errno:0;
+		if(!error)
 			ipcbus_view_int(ipcbus_view_get(reply.value,"id"),&id);
-			ipcbus_result_release(s->backend,&reply);
+		ipcbus_result_release(s->backend,&reply);
+		if((!error||error==ENOENT)&&(uint64_t)id!=item->adb_id){
+			item->adb_port=0;
+			portal_finish(s,i-1,0,false,"disconnected");
 		}
-		if((uint64_t)id!=item->adb_id){item->origin[0]=0;portal_finish(s,i-1,0,false,"disconnected");}
 	}
-	if(ipcbus_list(s->backend,"/kernel/usb/adb",&names)<0)return -1;
-	for(size_t i=0;i<ipcbus_view_count(names.value);i++){
-		ipcbus_view entry=ipcbus_view_at(names.value,i);
-		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
-		const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
-		if(path&&name&&!strcmp(name,"Pending"))pending(s,path);
+	if(ipcbus_call_method(s->backend,PORTAL_ADB_PATH,"Ports",NULL,&ports)<0)return -1;
+	int status=ports.status;
+	for(size_t i=0;!status&&i<ipcbus_view_count(ports.value);i++){
+		int64_t port;
+		if(ipcbus_view_int(ipcbus_view_at(ports.value,i),&port)&&port>0&&port<=UINT32_MAX)
+			pending(s,port);
 	}
-	ipcbus_result_release(s->backend,&names);
+	ipcbus_result_release(s->backend,&ports);
+	if(status<0){errno=-status;return -1;}
 	return 0;
 }

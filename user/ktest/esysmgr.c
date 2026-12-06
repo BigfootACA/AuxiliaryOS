@@ -2237,13 +2237,57 @@ static void test_service_accounts(void){
 	call("Stop","ntpd");
 }
 
+#define USBD_PROBE "/run/ktest-usbd-result"
+#define USBD_BACKING "/run/ktest-usbd-lun"
+static void test_usbd_proxy(void)
+{
+	const char *steps[]={
+		"read the original Composition","SetComposition accepts the alternate value",
+		"read back the alternate Composition","restore and read back Composition",
+		"AddLun adds the backing file","Eject ejects the test LUN",
+		"RemoveLun removes the test LUN","ConfirmComposition rejects a stale generation",
+	};
+	char what[128],*status=NULL;
+	int errors[ARRAY_SIZE(steps)];
+	int out=open(USBD_PROBE,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	int backing=open(USBD_BACKING,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);
+	bool ready=out>=0&&backing>=0&&!fchown(out,IPCBUS_UID_USBD,IPCBUS_GROUP_USBD)&&
+		!ftruncate(backing,4096);
+	if(out>=0)close(out);
+	if(backing>=0)close(backing);
+	int r=ready?call("Reload","usbd"):-EIO;
+	uint64_t deadline=now_ms()+30000;
+	while(!r&&now_ms()<deadline){
+		status=read_file(USBD_PROBE);
+		if(status&&strchr(status,'\n'))break;
+		free(status);
+		status=NULL;
+		sleep_ms(25);
+	}
+	bool complete=status&&sscanf(status,"%d %d %d %d %d %d %d %d",
+		&errors[0],&errors[1],&errors[2],&errors[3],&errors[4],
+		&errors[5],&errors[6],&errors[7])==ARRAY_SIZE(errors);
+	check(complete,"independent usbd client records the synchronous method results");
+	for(size_t i=0;complete&&i<ARRAY_SIZE(steps);i++){
+		int expected=i==ARRAY_SIZE(steps)-1?ESTALE:0;
+		bool ok=errors[i]==expected;
+		if(i>0&&i<4)ok=ok&&!errors[0]&&(i==1||!errors[1]);
+		if(ok)check(true,steps[i]);
+		else{
+			snprintf(what,sizeof(what),"%s (errno %d)",steps[i],errors[i]);
+			check(false,what);
+		}
+	}
+	free(status);
+	if(out>=0)unlink(USBD_PROBE);
+	if(backing>=0)unlink(USBD_BACKING);
+}
+
 static void test_usbd_service_fence(void)
 {
 	char state[32] = "", uid[64] = "", gid[64] = "";
 	pid_t pid = 0;
 	bool started, caps;
-	ipcbus_result result = {0};
-	const char *composition = NULL;
 	char *status;
 
 	get_field("usbd", "status", state, sizeof(state));
@@ -2253,23 +2297,25 @@ static void test_usbd_service_fence(void)
 		pid = main_pid("usbd");
 	caps = pid > 0 && masks_are(pid, 0, true);
 	check(started && pid > 0 && status_field(pid, "Uid", uid, sizeof(uid)) &&
-		strtoul(uid, NULL, 10) == 0 &&
+		strtoul(uid, NULL, 10) == IPCBUS_UID_USBD &&
 		status_field(pid, "Gid", gid, sizeof(gid)) &&
 		strtoul(gid, NULL, 10) == IPCBUS_GROUP_USBD && caps,
-		"production usbd uses its DAC group without capabilities");
+		"production usbd runs as its DAC account without capabilities");
 
-	if (ipcbus_call_method(bus, "/system/usb", "Functions", NULL, &result) >= 0 &&
-		result.status >= 0)
-		composition = ipcbus_view_string(result.value, NULL);
-	check(composition && !strcmp(composition, "adb"),
-		"production usbd writes and reads back Composition");
-	ipcbus_result_release(bus, &result);
+	test_usbd_proxy();
 
 	(void)unlink("/run/test-usbd-caller.rc");
-	started = !call("Start", "test-usbd-caller") &&
-		reaches("test-usbd-caller", "started", 30000);
+	int start_status = call("Start", "test-usbd-caller");
+	check(!start_status, "the capless root caller service starts");
+	started = !start_status;
+	if (started)
+		started = reaches("test-usbd-caller", "started", 30000);
+	check(started, "the capless root caller reaches started");
 	status = read_file("/run/test-usbd-caller.rc");
-	check(started && status && atoi(status) != 0,
+	check(started && status && (!strcmp(status, "allowed") ||
+		!strcmp(status, "denied")),
+		"the capless root caller records its SetComposition result");
+	check(status && !strcmp(status, "denied"),
 		"another capless root service cannot call SetComposition");
 	free(status);
 }

@@ -1,0 +1,4 @@
+    reload:
+      execute: [/bin/role-probe, --usbd, /run/ktest-usbd-result, /run/ktest-usbd-lun]
+      user: usbd
+      group: usbd

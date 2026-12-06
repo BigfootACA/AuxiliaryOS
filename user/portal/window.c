@@ -118,7 +118,7 @@ int portal_ui_show(portal*s){
 	label=aux_m3_text(card,AUX_M3_TEXT_BODY,item->request.body);lv_obj_set_width(label,LV_PCT(100));
 	if(item->request.remember){
 		s->remember=lv_checkbox_create(card);
-		lv_checkbox_set_text(s->remember,item->origin[0]?"Always allow from this computer":"Remember this choice");
+		lv_checkbox_set_text(s->remember,item->adb_port?"Always allow from this computer":"Remember this choice");
 		lv_obj_set_width(s->remember,LV_PCT(100));
 	}
 	row=lv_obj_create(card);lv_obj_remove_style_all(row);

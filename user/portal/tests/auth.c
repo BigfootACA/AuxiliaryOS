@@ -19,7 +19,9 @@ static void stop(int signal){(void)signal;stopping=1;}
 static int32_t authorize(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	int mode=(uintptr_t)opaque;
 	bool allow=false;
+	int64_t port;
 	(void)call;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"port"),&port)||port!=1)return -EINVAL;
 	ipcbus_view_bool(ipcbus_view_get(msg->value,"allow"),&allow);
 	(void)write(notify_fd,allow?"A":"D",1);
 	if(mode==2)(void)conf_secret_lock(bus);
@@ -66,8 +68,7 @@ void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*c
 	key_store_present=key_store_status==0;
 	check(key_store_present||errno==ENOENT,"ADB key store starts readable or absent");
 	raw[523]=17;
-	memset(&item,0,sizeof(item));item.adb_id=77;
-	strcpy(item.origin,"/test/adb-auth");
+	memset(&item,0,sizeof(item));item.adb_id=77;item.adb_port=1;
 	check(!mbedtls_base64_encode((unsigned char*)item.key,sizeof(item.key),&length,raw,sizeof(raw)),"encode transaction key");
 	portal_adb_fingerprint(item.key,fingerprint,sizeof(fingerprint));
 	at=strlen(path);
@@ -75,11 +76,11 @@ void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*c
 	path[at]=0;at=strlen(pending);
 	for(size_t i=0;fingerprint[i];i++)if(fingerprint[i]!=':')pending[at++]=fingerprint[i];
 	pending[at]=0;
-	check(portal_adb_answer(s,&item,1,true)<0&&errno==ENOENT,"missing Authorize fails after staging trust");
+	check(portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")<0&&errno==ENOENT,"missing Authorize fails after staging trust");
 	check(conf_secret_get(bus,path,&value)<0&&errno==ENOENT&&portal_adb_trust(bus,item.key,false)<0,
 		"missing backend leaves no trusted key for reconnect");
 	pid_t child=backend(1);
-	check(child>0&&portal_adb_answer(s,&item,1,true)<0&&errno==ESTALE,"stale request rejects saved authorization");
+	check(child>0&&portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")<0&&errno==ESTALE,"stale request rejects saved authorization");
 	backend_stop(child);
 	check(conf_secret_get(bus,path,&value)<0&&errno==ENOENT&&conf_secret_get(bus,pending,&value)<0&&errno==ENOENT,
 		"stale authorization rolls back both trust and intent");
@@ -93,22 +94,22 @@ void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*c
 		check(access("/etc/adb/adb_keys",F_OK)<0&&errno==ENOENT,
 			"failed authorization never creates compatibility keys");
 	child=backend(2);
-	check(child>0&&portal_adb_answer(s,&item,1,true)<0,"disconnect with a locked store fails authorization");
+	check(child>0&&portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")<0,"disconnect with a locked store fails authorization");
 	backend_stop(child);
 	check(conf_secret_open(bus,file,master,false)==0,"reopen trust after failed rollback");
 	check(portal_adb_trust(bus,item.key,false)<0&&errno==EAGAIN,"durable intent prevents trust after unavailable rollback");
 	check(conf_secret_get(bus,pending,&value)==0,"failed rollback preserves durable intent");conf_secret_free(&value);
 	child=backend(0);
-	check(child>0&&portal_adb_answer(s,&item,1,true)==1,"fresh approval commits a previously aborted key");
+	check(child>0&&portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")==1,"fresh approval commits a previously aborted key");
 	backend_stop(child);
 	check(portal_adb_trust(bus,item.key,false)==0&&conf_secret_get(bus,pending,&value)<0&&errno==ENOENT,
 		"successful commit clears intent and enables remembered trust");
 	child=backend(1);
-	check(child>0&&portal_adb_answer(s,&item,1,true)<0,"stale request with prior trust still fails");
+	check(child>0&&portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")<0,"stale request with prior trust still fails");
 	backend_stop(child);
 	check(portal_adb_trust(bus,item.key,false)==0,"failed transaction preserves earlier trust");
 	child=backend(0);conf_secret_lock(bus);
-	check(child>0&&portal_adb_answer(s,&item,1,true)<0,"save failure cannot bypass denial through Authorize");
+	check(child>0&&portal_adb_answer_to(s,&item,1,true,"/test/adb-auth")<0,"save failure cannot bypass denial through Authorize");
 	check(backend_stop(child)=='D',"failed persistence sends denial rather than approval");
 	conf_secret_open(bus,file,master,false);
 	conf_secret_delete(bus,path);unlink("/etc/adb/adb_keys");rmdir("/etc/adb");

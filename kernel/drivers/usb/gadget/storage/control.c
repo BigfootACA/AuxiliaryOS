@@ -220,7 +220,8 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kproperty_create(STORAGE_BUS_PATH,"Composition",IPCBUS_PROP_REVIEW,
 		data,length,set_composition,NULL,&composition_property);
-	if(!r)r=ipcbus_kproperty_set_perm(composition_property,0,IPCBUS_GROUP_USBD,
+	if(!r)r=ipcbus_kproperty_set_perm(composition_property,IPCBUS_UID_USBD,
+		IPCBUS_GROUP_USBD,
 		0660,NULL,0);
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
@@ -234,7 +235,10 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",0444,
 		&changed_channel);
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
+		bool proxied=methods[i]!=test_composition;
+
 		r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0700,methods[i],NULL,&objects[i]);
+		if(!r&&proxied)r=ipcbus_kmethod_set_perm(objects[i],IPCBUS_UID_USBD,IPCBUS_GROUP_USBD,0700,NULL,0);
 	}
 	if(!r){usb_composite_switch_notify(publish_switch);publish_switch();return;}
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++)ipcbus_kmethod_destroy(objects[i]);

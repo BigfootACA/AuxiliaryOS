@@ -39,6 +39,8 @@ typedef struct portal_request{
 	bool remember;
 }portal_request;
 
+#define PORTAL_ADB_PATH "/system/usb/adb"
+
 typedef struct portal_item{
 	portal_request request;
 	ipcbus_call*call;
@@ -48,11 +50,12 @@ typedef struct portal_item{
 	bool file_chooser,multiple;
 	unsigned chooser_mode;
 	int chooser_error;
+	uint32_t adb_port;
 	char filters[GUI_FILE_CHOOSER_FILTERS_MAX][GUI_FILE_CHOOSER_FILTER_NAME_MAX];
 	size_t filter_count;
 	portal_user_credential credential;
 	char current_folder[GUI_FILE_CHOOSER_PATH_MAX],current_name[256];
-	char origin[IPCBUS_PATH_MAX],key[1025];
+	char key[1025];
 	char package[PORTAL_URI_PACKAGE_MAX];
 	char task[PORTAL_URI_TASK_MAX];
 }portal_item;
@@ -117,6 +120,7 @@ extern void portal_ui_theme(struct lv_obj_t*screen,const shell_prefs*prefs);
 extern void portal_ui_close(portal*service);
 extern int portal_adb_refresh(portal*service);
 extern int portal_adb_answer(portal*service,const portal_item*item,unsigned choice,bool remember);
+extern int portal_adb_answer_to(portal*service,const portal_item*item,unsigned choice,bool remember,const char*backend);
 extern int portal_adb_fingerprint(const char*key,char*text,size_t size);
 extern int portal_adb_remember(const char*directory,const char*key);
 extern int portal_adb_trust(int bus,const char*key,bool save);

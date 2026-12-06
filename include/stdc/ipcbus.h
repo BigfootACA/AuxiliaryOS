@@ -43,6 +43,10 @@
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 
+#ifndef IPCBUS_UID_USBD
+#define IPCBUS_UID_USBD 3006U
+#endif
+
 #ifndef IPCBUS_GROUP_USBD
 #define IPCBUS_GROUP_USBD 3006U
 #endif

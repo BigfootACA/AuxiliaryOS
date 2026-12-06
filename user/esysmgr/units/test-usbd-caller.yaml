@@ -7,4 +7,4 @@ service:
   capability-bounding-set: []
   actions:
     start:
-      execute: [/bin/sh, -c, "busctl --json call /system/usb SetComposition '\"adb\"' >/run/test-usbd-caller.out 2>&1; echo $? >/run/test-usbd-caller.rc"]
+      execute: [/bin/sh, -c, "if busctl --json call /system/usb SetComposition adb >/run/test-usbd-caller.out 2>&1; then printf allowed; else printf denied; fi >/run/test-usbd-caller.rc; exit 0"]

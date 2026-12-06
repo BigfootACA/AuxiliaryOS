@@ -23,6 +23,7 @@ KIFS_TEST_UNIT(unit_test_role_service_egid,test-role-service-egid,test-role-serv
 KIFS_TEST_UNIT(unit_test_role_accessibility_egid,test-role-accessibility-egid,test-role-accessibility-egid)
 KIFS_TEST_UNIT(unit_test_role_pending_service_egid,test-role-pending-service-egid,test-role-pending-service-egid)
 KIFS_TEST_UNIT(unit_test_role_pending_accessibility_egid,test-role-pending-accessibility-egid,test-role-pending-accessibility-egid)
+KIFS_TEST_UNIT(unit_test_usbd_caller,test-usbd-caller,test-usbd-caller)
 KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
 KIFS_TEST_UNIT(unit_test_whoami_service,test-whoami-service,test-whoami-service)
 KIFS_TEST_UNIT(unit_apphost_input_test, apphost-input-test, apphost-input-test)

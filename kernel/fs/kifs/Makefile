@@ -102,6 +102,10 @@ kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-noperm.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-nogrant.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.pem
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-mock-tls.pem
+kifs-user-files += $(O)/user/ktests.stripped.elf $(O)/kifs-usbd-test.yaml
+$(O)/kifs-usbd-test.yaml: $(TOPDIR)/user/esysmgr/units/usbd.yaml $(TOPDIR)/user/esysmgr/tests/usbd-reload.yaml
+	@mkdir -p $(@D)
+	@cat $^ > $@
 endif
 $(O)/kernel/fs/kifs/builtin.S.o: $(TOPDIR)/kernel/fs/kifs/Makefile \
 	$(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))

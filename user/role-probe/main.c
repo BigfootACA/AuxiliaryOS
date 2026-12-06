@@ -13,6 +13,8 @@
 #include<sys/wait.h>
 #include<ipcbus.h>
 
+extern int role_probe_usbd(const char *result, const char *backing);
+
 static void app_events_probe_event(int bus,int sub,const ipcbus_message *msg,
 	void *userdata)
 {
@@ -289,6 +291,8 @@ static int role_probe(int argc, char **argv)
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
+	if (argc == 4 && !strcmp(argv[1], "--usbd"))
+		return role_probe_usbd(argv[2], argv[3]);
 	if (argc == 5 && !strcmp(argv[1], "--app-events"))
 		return app_events_probe(argv[2], argv[3], argv[4]);
 	if (argc == 7 && !strcmp(argv[1], "--app-events-hold"))

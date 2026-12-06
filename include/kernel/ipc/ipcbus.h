@@ -31,6 +31,7 @@
 /* Service groups shared with the initial account database. */
 #define IPCBUS_GROUP_VIDEO 44U
 #define IPCBUS_GROUP_NETADMIN 3005U
+#define IPCBUS_UID_USBD 3006U
 #define IPCBUS_GROUP_USBD 3006U
 
 typedef struct ipcbus_namespace{

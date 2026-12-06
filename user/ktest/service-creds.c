@@ -248,15 +248,28 @@ static bool capability_number(const char*name,unsigned*number){
 static bool expected_caps(const cfg*service,unsigned long uid,
 	unsigned long long full,unsigned long long*out){
 	const cfg*list=cfg_get(service,"capabilities");
+	const cfg*bound=cfg_get(service,"capability-bounding-set");
 	*out=uid?0:full;
-	if(!list)return true;
-	if(list->kind!=CFG_LIST)return false;
-	*out=0;
-	for(size_t i=0;i<list->count;i++){
-		const char*name=cfg_str(list->items[i]);
-		unsigned number;
-		if(!name||!capability_number(name,&number))return false;
-		*out|=1ULL<<number;
+	if(list){
+		if(list->kind!=CFG_LIST)return false;
+		*out=0;
+		for(size_t i=0;i<list->count;i++){
+			const char*name=cfg_str(list->items[i]);
+			unsigned number;
+			if(!name||!capability_number(name,&number))return false;
+			*out|=1ULL<<number;
+		}
+	}
+	if(bound){
+		unsigned long long mask=0;
+		if(bound->kind!=CFG_LIST)return false;
+		for(size_t i=0;i<bound->count;i++){
+			const char*name=cfg_str(bound->items[i]);
+			unsigned number;
+			if(!name||!capability_number(name,&number))return false;
+			mask|=1ULL<<number;
+		}
+		*out&=mask;
 	}
 	return true;
 }
@@ -268,7 +281,8 @@ static bool valid_unit_type(const char*type){
 }
 
 static bool test_unit_name(const char*name){
-	return !strncmp(name,"test-",5)||!strcmp(name,"role-probe");
+	return !strncmp(name,"test-",5)||!strcmp(name,"role-probe")||
+		!strcmp(name,"ktest-run");
 }
 
 static bool unit_stem(const char*file,char*out,size_t len){

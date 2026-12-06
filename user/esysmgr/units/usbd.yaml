@@ -18,4 +18,5 @@ service:
   actions:
     start:
       command: /bin/usbd
+      user: usbd
       group: usbd

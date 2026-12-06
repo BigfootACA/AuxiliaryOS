@@ -38,7 +38,7 @@ void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const cha
 	}
 	if(choice>=item->request.count)choice=0;
 	remember=choice&&remember&&item->request.remember;
-	if(item->origin[0]){
+	if(item->adb_port){
 		int result=portal_adb_answer(s,item,choice,remember);
 		if(result<0)choice=0,remember=false;
 		else remember=remember&&result>0;
@@ -356,7 +356,10 @@ static int32_t test_inspect(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!i&&s->window);
 		ipcbus_write_key(&w,"uid");ipcbus_write_int(&w,item->uid);
 		ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,item->pid);
-		ipcbus_write_key(&w,"origin");ipcbus_write_string(&w,item->origin);
+		char origin[64]="";
+		if(item->adb_port)
+			snprintf(origin,sizeof(origin),PORTAL_ADB_PATH "/%u",item->adb_port);
+		ipcbus_write_key(&w,"origin");ipcbus_write_string(&w,origin);
 		ipcbus_write_key(&w,"source_id");ipcbus_write_int(&w,item->adb_id);
 		ipcbus_write_key(&w,"remaining");ipcbus_write_int(&w,item->deadline>now?item->deadline-now:0);
 		ipcbus_write_key(&w,"request");portal_request_write(&w,&item->request);
@@ -420,8 +423,8 @@ int portal_open(portal*s,const char*path){
 	/* Notices from system services, which run as root. */
 	if((method=ipcbus_create_method(s->bus,s->path,PORTAL_NOTIFY_METHOD,portal_notify,s))<0||
 		ipcbus_chmod(method,0600)<0)goto fail;
-	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
-		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
+	if(ipcbus_subscribe_prefix(s->bus,PORTAL_ADB_PATH,adb_event,s)<0||
+		ipcbus_watch_names(s->bus,PORTAL_ADB_PATH,adb_event,s)<0)goto fail;
 	if(test_enabled()){
 		if(ipcbus_set_mode(s->bus,0700)<0)goto fail;
 		if(ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s)<0)goto fail;

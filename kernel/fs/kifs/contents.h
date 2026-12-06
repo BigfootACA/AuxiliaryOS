@@ -255,7 +255,11 @@ KIFS_UNIT(unit_logd,logd)
 KIFS_UNIT(unit_vmmgrd, vmmgrd)
 KIFS_UNIT(unit_dropbox,dropbox)
 KIFS_UNIT(unit_dropbox_storage_ready,dropbox-storage-ready)
+#ifdef KIFS_TEST_CONTENTS
+KIFS_FILE(unit_usbd,"/etc/esysmgr/units/usbd.yaml",OUTDIR,/kifs-usbd-test.yaml,0444)
+#else
 KIFS_UNIT(unit_usbd,usbd)
+#endif
 KIFS_UNIT(unit_syslog,syslog)
 KIFS_UNIT(unit_getty,getty)
 KIFS_UNIT(unit_bootmgrd,bootmgrd)
@@ -289,6 +293,7 @@ KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacer
 KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
+	"usbd:x:3006:3006:USB management service:/:/bin/false\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
 	"widgets:x:988:988:Widget activities:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"

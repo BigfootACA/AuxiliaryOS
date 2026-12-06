@@ -218,6 +218,18 @@ int adb_auth_offer(adb_state *state, const void *payload, size_t length)
 	return 0;
 }
 
+/* Only the kernel and the capless usbd service may drive the approval. */
+static bool adb_auth_caller_allowed(const ipcbus_kcall *call)
+{
+	ipcbus_kread caller;
+	const char *unit;
+
+	ipcbus_kcall_read(call, &caller);
+	unit = ipcbus_kcall_role_unit(call);
+	return caller.kernel ||
+	       (caller.uid == IPCBUS_UID_USBD && unit && !strcmp(unit, "usbd"));
+}
+
 static int adb_auth_pending(ipcbus_kcall *call, void *priv)
 {
 	adb_state *state = priv;
@@ -230,7 +242,7 @@ static int adb_auth_pending(ipcbus_kcall *call, void *priv)
 	size_t length;
 	int r;
 
-	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+	if (!adb_auth_caller_allowed(call))
 		return -EACCES;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	expired = state->auth_id && now >= state->auth_deadline;
@@ -270,7 +282,7 @@ static int adb_auth_authorize(ipcbus_kcall *call, void *priv)
 	bool allow;
 	uintn_t flags;
 
-	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+	if (!adb_auth_caller_allowed(call))
 		return -EACCES;
 	if (!ipcbus_view_int(ipcbus_view_get(value, "id"), &id) || id <= 0 ||
 	    !ipcbus_view_bool(ipcbus_view_get(value, "allow"), &allow))
@@ -318,6 +330,14 @@ int adb_auth_init(adb_state *state)
 	if (!r)
 		r = ipcbus_kmethod_create_group(path, "Authorize", 0, 0, 0700, adb_auth_authorize,
 						state, &state->auth_authorize_method);
+	if (!r)
+		r = ipcbus_kmethod_set_perm(state->auth_pending_method,
+					   IPCBUS_UID_USBD, IPCBUS_GROUP_USBD,
+					   0700, NULL, 0);
+	if (!r)
+		r = ipcbus_kmethod_set_perm(state->auth_authorize_method,
+					   IPCBUS_UID_USBD, IPCBUS_GROUP_USBD,
+					   0700, NULL, 0);
 	return r;
 }
 
