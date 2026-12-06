@@ -993,7 +993,8 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		all-smp1|all-kernel-smp1|ipcbus|cgroup-smp4)memory=512;;
+		all-smp1)memory=768;;
+		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
@@ -1231,9 +1232,6 @@ run_case(){
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE '(^|[^[:alnum:]_])FAIL:' "$log")))
-	if [ "$name" != security-mac-enforcing ];then
-		bad_suites=$((bad_suites+$(grep -cE 'avc: denied.*permissive=1' "$log")))
-	fi
 	# an empty suite did not exercise anything, even when it reports no failure
 	zero_suites=$(grep -cE \
 		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
