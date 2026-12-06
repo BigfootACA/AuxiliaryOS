@@ -18,6 +18,7 @@ UUID = uuid.UUID("68925d34-7b66-47c7-8c30-d1fdef1a2152")
 BLOCK = 4096
 SEED = bytes((17 * i + 23) & 255 for i in range(8192))
 PATCH = bytes((37 * i + 9) & 255 for i in range(257))
+XATTR_MAGIC = b"\x11\x20\xf5\xf2"
 
 
 def run(args, log, accepted=(0,), timeout=180):
@@ -39,6 +40,37 @@ def encrypt(ino, logical, data):
     iv = ((ino << 32) + logical).to_bytes(16, "little")
     enc = Cipher(algorithms.AES(key), modes.XTS(iv)).encryptor()
     return enc.update(data) + enc.finalize()
+
+
+def encrypt_fname_cts(key, plain):
+    size = (len(plain) + 3) & ~3
+    padded = plain.ljust(size, b"\0")
+    cipher = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
+    if size == 16:
+        return cipher.update(padded) + cipher.finalize()
+    offset = (size - 1) & ~15
+    prefix = cipher.update(padded[:offset]) + cipher.finalize()
+    stolen = bytearray(prefix[-16:])
+    for index, byte in enumerate(padded[offset:]):
+        stolen[index] ^= byte
+    ecb = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    return (prefix[:-16] + ecb.update(bytes(stolen)) + ecb.finalize() +
+            prefix[-16:-16 + len(padded) - offset])
+
+
+def symlink_nonce(raw, ino):
+    for node in range(0, len(raw) - BLOCK + 1, BLOCK):
+        if struct.unpack_from("<II", raw, node + 4072) != (ino, ino):
+            continue
+        entry = raw.find(XATTR_MAGIC, node + 3500, node + BLOCK)
+        if entry < 0:
+            break
+        name_length, value_length = struct.unpack_from("<BH", raw, entry + 25)
+        value = entry + 28 + name_length
+        context = raw[value:value + value_length]
+        if len(context) == 40:
+            return context[24:40]
+    raise ValueError("symlink encryption context not found")
 
 
 def check_fs(image, log):
@@ -130,12 +162,11 @@ def verify(build, work):
         link = re.search(r"F2FS encrypted symlink ino=(\d+) block=(\d+) readlink verified", output)
         if not link or not int(link[2]):
             raise RuntimeError("guest did not verify the remounted symlink")
+        disk.seek(0)
+        raw = disk.read()
+        nonce = symlink_nonce(raw, int(link[1]))
         target = b"../documents/known-target"
-        padded = target.ljust((len(target) + 3) & ~3, b"\0")
-        key = derive(2, bytes([0x37]) * 16)[:32]
-        cipher = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
-        cbc = cipher.update(padded.ljust(32, b"\0")) + cipher.finalize()
-        cts = cbc[16:] + cbc[:len(padded) - 16]
+        cts = encrypt_fname_cts(derive(2, nonce)[:32], target)
         disk.seek(int(link[2]) * BLOCK)
         if disk.read(2 + len(cts)) != struct.pack("<H", len(cts)) + cts:
             raise RuntimeError("symlink ciphertext differs from independent child-key CTS")
