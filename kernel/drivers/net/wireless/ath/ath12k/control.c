@@ -293,6 +293,12 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		struct ath12k_wmi_reg_domain domain;
 		if((r=ath12k_wmi_reg_decode(data,length,&domain))){
 			t->reg_blocked=true,t->failed=true,t->running=false;
+			dev_warn(t->ar->mhi.cntrl_dev,"ath12k regulatory event 0x%x (%zu bytes) rejected: %s",
+				event,length,strerror(r));
+			for(size_t at=0;at+16<=length;at+=16)
+				dev_warn(t->ar->mhi.cntrl_dev,"ath12k regulatory +%03zx: %08x %08x %08x %08x",at,
+					get32((const uint8_t*)data+at),get32((const uint8_t*)data+at+4),
+					get32((const uint8_t*)data+at+8),get32((const uint8_t*)data+at+12));
 			return r;
 		}
 		domain.generation=t->regulatory[domain.phy].generation+1;

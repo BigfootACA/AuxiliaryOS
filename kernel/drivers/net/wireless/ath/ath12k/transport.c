@@ -321,7 +321,17 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			size_t length;
 			unsigned mode;
 			if(!t->wmi.ready)return EAGAIN;
-			if((r=ath12k_wmi_select_mode(&t->wmi,&mode)))return r;
+			if((r=ath12k_wmi_select_mode(&t->wmi,&mode))){
+				dev_warn(qmi->dev,"ath12k hardware mode selection failed: %s (%u modes, %u MAC/PHY)",
+					strerror(r),t->wmi.num_modes,t->wmi.num_mac);
+				for(unsigned i=0;i<t->wmi.num_modes&&i<ATH12K_WMI_MAX_MODES;i++)
+					dev_warn(qmi->dev,"ath12k mode %u: id %u phys %#x config %#x",
+						i,t->wmi.modes[i].id,t->wmi.modes[i].phys,t->wmi.modes[i].config);
+				for(unsigned i=0;i<t->wmi.num_mac&&i<ARRAY_SIZE(t->wmi.mac);i++)
+					dev_warn(qmi->dev,"ath12k MAC/PHY %u: mode %u pdev %u phy %u bands %#x",
+						i,t->wmi.mac[i].mode,t->wmi.mac[i].pdev,t->wmi.mac[i].phy,t->wmi.mac[i].bands);
+				return r;
+			}
 			if((r=ath12k_wmi_dbs_command(&t->wmi,command,sizeof(command),&length)))return r;
 			if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command,length)))return r;
 			t->state=ATH12K_TRANSPORT_ECHO_PRE;
