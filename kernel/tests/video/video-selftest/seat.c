@@ -251,10 +251,27 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_inject_key_to_window(seat,top,KEY_A,true)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
+		routed->events[0].target.config.id==602&&routed->events[0].input.synthetic,
+		"manager key injection is marked synthetic"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_inject_device_input(seat,top,&(input_event_data){
+			.type=EV_ABS,.code=ABS_MT_POSITION_X,.value=100,
+		},WINDOW_INPUT_SOURCE_TOUCHSCREEN,&(input_id){0})==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_DEVICE_INPUT&&
+		routed->events[0].target.config.id==602&&routed->events[0].input.synthetic,
+		"manager raw input injection is marked synthetic"
+	);
+	window_seat_test_reset(routed);
+	check(
 		window_seat_test_input(seat,gamepad,routed,EV_ABS,ABS_X,20000)==0&&
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
 		routed->events[0].target.config.id==602&&
-		routed->events[0].input.code==ABS_X&&routed->events[0].input.value==20000,
+		routed->events[0].input.code==ABS_X&&routed->events[0].input.value==20000&&
+		!routed->events[0].input.synthetic,
 		"gamepad stick axes reach the focused window with their Linux values"
 	);
 	gamepad_instance=routed->events[0].source_instance;

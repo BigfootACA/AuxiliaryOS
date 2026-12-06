@@ -542,6 +542,7 @@ struct input_event_data{
 	int value;
 	int32_t minimum;
 	int32_t maximum;
+	bool synthetic;
 };
 
 struct touchscreen_properties{

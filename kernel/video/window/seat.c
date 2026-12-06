@@ -640,6 +640,7 @@ int window_seat_inject_device_input(
 		event=window_seat_event_create(
 			seat,WINDOW_SEAT_EVENT_DEVICE_INPUT,NULL,input
 		);
+		event.input.synthetic=true;
 		event.source_id=*source_id;
 		event.source_kind=source_kind;
 		event.has_source=true;
@@ -666,6 +667,7 @@ int window_seat_inject_key_to_window(
 		.type=EV_KEY,
 		.code=(uint16_t)keycode,
 		.value=pressed?1:0,
+		.synthetic=true,
 	};
 	window_seat_event event;
 	uintn_t flags;
