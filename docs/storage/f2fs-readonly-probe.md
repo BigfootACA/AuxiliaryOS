@@ -48,6 +48,9 @@ metadata f2fs counters s_stop_reason=<64 hexadecimal characters>
 and the two fixed-size counter byte arrays are copied from the decoded on-disk
 metadata.  `s_errors` and `s_stop_reason` are 8-bit saturating counters, not
 flag-byte arrays; a non-zero value is unclean and fails the strict probe.
+The final clean tip build and suite evidence is recorded in
+`agents/2026-11-26-round001-wp1a-build-clean-tip.log` and
+`agents/2026-11-25-round006-wp1a-suite52-r3-final7.log`.
 The regular read-only path accepts all known format features that this driver
 can parse, including compression, so existing populated images remain
 mountable. The strict shrink probe uses a separate metadata-safe allowlist
