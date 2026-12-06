@@ -595,6 +595,7 @@ group_runs_case(){
 	local name="$1" group selected
 	group_matches_case "$name"&&return 0
 	case "$name" in
+		userdata-key-vector-*)group_selected userdata-key;return;;
 		gesture2)group_matches_case gesture; return;;
 	esac
 	for group in $(case_groups "$name");do
@@ -3004,6 +3005,17 @@ if group_selected userdata-key;then
 	expect_in "userdata-key" "$LOGDIR/userdata-key.log" \
 		'Qualcomm KeyMint decrypt self test: [1-9][0-9]* passed, 0 failed' \
 		"the existing-container KeyMint decrypt chain passes"
+	# Each wire vector gets its own boot and the actual conversion allowance.
+	for vector in {1..27};do
+		queue_case "userdata-key-vector-$vector" 1 yes \
+			"loglevel=6 driver_selftest=qcom-keymint-decrypt keymint_test_vector=$vector kernel_only_test poweroff_after_test"
+	done
+	flush_cases
+	for vector in {1..27};do
+		expect_in "userdata-key-vector-$vector" "$LOGDIR/userdata-key-vector-$vector.log" \
+			"KeyMint vector $vector/27: [1-9][0-9]* passed, 0 failed" \
+			"conversion vector $vector uses one fresh boot"
+	done
 fi
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"

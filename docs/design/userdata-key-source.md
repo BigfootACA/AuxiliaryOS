@@ -78,7 +78,14 @@ with no RPMB write other than that call's reviewed exception.  A wrapped
 acquisition therefore consumes the boot's conversion budget.  The QTEE
 provider and both conversion probes share one atomic claim immediately before
 the conversion transport call. A failed conversion also consumes the claim.
-All native sessions share the same flag. The first proposed hardware run uses
+The flag belongs to KeyMint itself. Registering a transport or creating a new
+session or source cannot grant another conversion. Wire tests that require
+independent conversions run in separate QEMU boots.
+
+Native Provision requires raw keys. The QTEE provider returns `ENOTSUP`
+for a raw DE request and `ENOKEY` for user 0 CE before any IO or TEE call.
+Only the synthetic raw provider exercises successful DE/CE Provision.
+The first proposed hardware run uses
 metadata. Obtaining a DE
 or CE wrapped key requires a separate boot and separate review/approval, or a
 future reviewed protocol that proves a multi-key conversion is safe.
