@@ -253,14 +253,14 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 		case PR_CAPBSET_DROP:
 			if (a1 > NS_CAP_LAST || a2 || a3 || a4)
 				return -EINVAL;
-			if (!(t->cap_effective & (1ULL << NS_CAP_SETPCAP)))
+			if (!task_capable(t, NS_CAP_SETPCAP))
 				return -EPERM;
 			t->cap_bounding &= ~(1ULL << a1);
 			return 0;
 		case PR_SET_SECUREBITS:
 			if (a2 || a3 || a4 || (a1 & ~SECURE_ALL_BITS))
 				return -EINVAL;
-			if (!(t->cap_effective & (1ULL << NS_CAP_SETPCAP)))
+			if (!task_capable(t, NS_CAP_SETPCAP))
 				return -EPERM;
 			if ((a1 & t->securebits & SECURE_ALL_LOCKS) !=
 			    (t->securebits & SECURE_ALL_LOCKS))

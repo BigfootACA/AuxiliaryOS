@@ -297,6 +297,7 @@ $(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manage
 ktests-aggregates += $(O)/user/ktests/file-manager-selftest.o
 ktests-libs += $(O)/user/file-manager/builtin.a $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmime.so
 
+$(O)/user/ktests/obj/user/logd/tests/store.c.o: $(TOPDIR)/user/logd/store.c
 $(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest.c.o $(O)/user/ktests/obj/user/logd/tests/unix-stream.c.o $(O)/user/ktests/obj/user/logd/tests/fair-writers.c.o $(O)/user/ktests/obj/user/logd/tests/service-lines.c.o $(O)/user/ktests/obj/user/logd/tests/ipcbus-stream.c.o $(O)/user/ktests/obj/user/logd/tests/store.c.o $(O)/user/ktests/obj/user/logd/format.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

@@ -222,6 +222,18 @@ The digest output is the container digest defined above, not the SHA-256 of
 the final file including its nonzero digest field. Failed compilation preserves
 an existing output file; a successful compilation replaces it atomically.
 
+## Audit drafts
+
+`secpolc --audit2allow [-o draft.te] LOG...` reads JSON Lines security logs
+and writes candidate allow rules to the named file or standard output. Use `-`
+to read standard input. It skips malformed records, non-denials, unknown
+contexts and invalid policy identifiers, and removes duplicate rules. The
+result is a draft for human review, not an automatically installed policy.
+AVC records with unknown or invalid contexts are skipped and counted in a
+diagnostic. Review the draft and compile it together with the complete existing
+policy, including all neverallow rules and constraints. A set of declarations
+alone cannot enforce the existing policy's restrictions.
+
 ## Verification
 
 The compiler must reject duplicate and undeclared names, malformed expressions,

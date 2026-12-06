@@ -48,8 +48,10 @@ int security_attr_get(struct task *task,uint64_t id,unsigned attr,
 		size_t length=0;
 		uint64_t context_flags=0;
 		sched_lock_acquire();
-		error=module->ops->getselfattr(task,attr,NULL,&length,&context_flags);
+		error = security_audit_errno(module->ops->getselfattr(task, attr, NULL, &length, &context_flags));
 		sched_lock_release();
+		if (error)
+			security_audit_hook("getselfattr", error);
 		if(error==EOPNOTSUPP)continue;
 		if(error!=E2BIG&&error)break;
 		*size=length;
@@ -58,8 +60,10 @@ int security_attr_get(struct task *task,uint64_t id,unsigned attr,
 		void *buffer=length?malloc(length):NULL;
 		if(length&&!buffer)return ENOMEM;
 		sched_lock_acquire();
-		error=module->ops->getselfattr(task,attr,buffer,&length,&context_flags);
+		error = security_audit_errno(module->ops->getselfattr(task, attr, buffer, &length, &context_flags));
 		sched_lock_release();
+		if (error)
+			security_audit_hook("getselfattr", error);
 		if(!error&&length>allocated)error=EOVERFLOW;
 		if(!error){*value=buffer;*size=length;*flags=context_flags;return 0;}
 		if(error==E2BIG)*size=length;
@@ -78,8 +82,10 @@ int security_attr_set(struct task *task,uint64_t id,unsigned attr,
 		const struct security_module *module=security_module_at(i);
 		if((id&&id!=module->ops->id)||!module->ops->setselfattr)continue;
 		sched_lock_acquire();
-		int error=module->ops->setselfattr(task,attr,value,size,flags);
+		int error = security_audit_errno(module->ops->setselfattr(task, attr, value, size, flags));
 		sched_lock_release();
+		if (error)
+			security_audit_hook("setselfattr", error);
 		if(!id&&error==EOPNOTSUPP)continue;
 		return error;
 	}
@@ -95,7 +101,9 @@ int security_peer_get(struct socket *socket,void **value,size_t *size)
 		const struct security_module *module=security_module_at(i);
 		if(!module->ops->getpeersec)continue;
 		size_t length=0;
-		error=module->ops->getpeersec(socket,NULL,&length);
+		error = security_audit_errno(module->ops->getpeersec(socket, NULL, &length));
+		if (error)
+			security_audit_hook("getpeersec", error);
 		if(error==EOPNOTSUPP||error==ENOPROTOOPT)continue;
 		if(error!=E2BIG&&error)break;
 		*size=length;
@@ -103,7 +111,9 @@ int security_peer_get(struct socket *socket,void **value,size_t *size)
 		size_t allocated=length;
 		void *buffer=length?malloc(length):NULL;
 		if(length&&!buffer)return ENOMEM;
-		error=module->ops->getpeersec(socket,buffer,&length);
+		error = security_audit_errno(module->ops->getpeersec(socket, buffer, &length));
+		if (error)
+			security_audit_hook("getpeersec", error);
 		if(!error&&length>allocated)error=EOVERFLOW;
 		if(!error){*value=buffer;*size=length;return 0;}
 		if(error==E2BIG)*size=length;

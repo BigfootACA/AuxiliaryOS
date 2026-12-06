@@ -26,6 +26,14 @@ int ipcbus_kchannel_create_mode_bus(const char*path,const char*name,uint32_t mod
 	return ipcbus_channel_create_bus(NULL,path,name,mode,owner_bus,out);
 }
 
+int ipcbus_kchannel_create_cap(const char*path,const char*name,uint32_t mode,unsigned cap,ipcbus_kchannel**out){
+	int r;
+	if(!out||cap>=64)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	return ipcbus_channel_create_cap(path,name,mode,cap,out);
+}
+
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
 	return ipcbus_kchannel_send_to(ch,0,data,len);
 }

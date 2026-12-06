@@ -50,12 +50,17 @@ typedef struct logd{
 	logd_source*sources[LOGD_BUCKETS];
 	logd_pipe*pipes,*tail;
 	uint64_t next,epoch,suppressed,notified,console_time,file_retry,maintenance;
+	uint64_t security_seq,security_due;
+	dev_t security_device;
 	uint64_t max_age;
 	int bus,writes,channel,size_prop,level,console_level,console,kmsg,file,syslog;
+	int security_sub,security_file;
 	size_t file_size,max_size;
+	size_t security_size;
 	const char*file_path;
+	const char*security_path;
 	char boot[33];
-	bool dirty;
+	bool dirty, security_pending, security_dirty;
 }logd;
 
 extern uint64_t logd_now(void);
@@ -75,4 +80,8 @@ extern int logd_run(logd*d,volatile sig_atomic_t*stop);
 extern void logd_close(logd*d);
 extern void logd_put_int(ipcbus_writer*w,const char*key,int64_t value);
 extern void logd_put_string(ipcbus_writer*w,const char*key,const char*value);
+extern int logd_security_event(logd*d,ipcbus_view value,uint64_t lost);
+extern bool logd_security_storage(logd*d);
+extern int logd_security_sync(logd *d);
+extern void logd_security_close(logd*d);
 #endif

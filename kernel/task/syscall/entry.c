@@ -17,6 +17,7 @@
 #include<kernel/task/exec.h>
 #include"arm-number.h"
 #include<kernel/security/seccomp.h>
+#include<kernel/security/security.h>
 
 #if defined(HAVE_cpu_context_x86_64)
 static long x86_64_syscall_number(uintn_t nr){
@@ -312,6 +313,7 @@ syscall_result syscall_handle(cpu_context*ctx){
 			return fast==EXEC_FAST_DONE?SYSCALL_FAST:SYSCALL_HANDLED;
 		}
 		if(exec_task_syscall(current,ctx)){
+			security_audit_flush();
 			current->trap_ctx=NULL;
 			return SYSCALL_HANDLED;
 		}
@@ -347,6 +349,7 @@ syscall_result syscall_handle(cpu_context*ctx){
 		cpu->gregs[11],cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],
 		cpu->gregs[15]);
 #endif
+	security_audit_flush();
 	if(current)current->trap_ctx=NULL;
 	return SYSCALL_HANDLED;
 }

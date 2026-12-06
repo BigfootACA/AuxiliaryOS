@@ -169,6 +169,8 @@ typedef struct ipcbus_perm{
 	char service[64];
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
+	uint64_t read_caps;
+	uint64_t read_guard;
 	perm_acl*acl;
 	devfs_acl*device_acl;
 	uint32_t device_want;
@@ -463,6 +465,7 @@ struct ipcbus_sub{
 	uint8_t kind;
 	// kernel subscriptions carry their caller identity here
 	perm_cred cred;
+	uint64_t read_guard;
 	// the caller a per-reader property value is made for
 	ipcbus_kread read_ctx;
 	// under ipcbus_prefix_lock, for one to a prefix
@@ -937,6 +940,7 @@ extern int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cr
 // channel.c
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out);
 extern int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t mode,uint64_t owner_bus,ipcbus_channel**out);
+extern int ipcbus_channel_create_cap(const char*path,const char*name,uint32_t mode,unsigned cap,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
 extern void ipcbus_channel_revoke(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);

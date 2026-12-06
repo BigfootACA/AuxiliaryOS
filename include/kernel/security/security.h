@@ -9,6 +9,7 @@
 #include <kernel/core/initdata.h>
 #include <kernel/security/commoncap.h>
 #include <kernel/security/subject.h>
+#include <kernel/security/audit.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,13 +92,16 @@ extern const struct security_hook_heads *const security_hooks;
 extern struct security_hook_heads security_hook_table __attribute__((visibility("hidden")));
 #include <kernel/security/branch.h>
 
+extern void security_audit_capable(const struct task *task,unsigned cap,int result);
+extern void security_audit_flush(void);
+
 #define SECURITY_DISPATCH_int(name, params, args) \
 	static inline int security_##name params { \
 		if (!security_hook_active(name)) return 0; \
 		const struct security_hook_heads *heads = security_hooks; \
 		for (unsigned i = 0; i < heads->name.count; i++) { \
-			int result = heads->name.hooks[i] args; \
-			if (result) return result; \
+			int result = security_audit_errno(heads->name.hooks[i] args); \
+			if (result) { security_audit_hook(#name,result); return result; } \
 		} \
 		return 0; \
 	}
@@ -123,11 +127,12 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 
 static inline int security_capable(const struct task *task, unsigned cap)
 {
-	int result = cap_capable(task, cap);
-	if (result || !security_hook_active(capable)) return result;
+	int result = security_audit_errno(cap_capable(task, cap));
+	if (result) { security_audit_capable(task,cap,result); return result; }
+	if (!security_hook_active(capable)) return 0;
 	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
-		result = security_hooks->capable.hooks[i](task, cap);
-		if (result) return result;
+		result = security_audit_errno(security_hooks->capable.hooks[i](task, cap));
+		if (result) { security_audit_capable(task,cap,result); return result; }
 	}
 	return 0;
 }

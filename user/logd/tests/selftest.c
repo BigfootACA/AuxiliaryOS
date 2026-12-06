@@ -27,6 +27,8 @@ extern void logd_test_fair_writers(void(*check)(bool,const char*));
 extern void logd_test_lines(void(*check)(bool,const char*));
 extern int logd_test_line_writer(void);
 extern void logd_test_bus_stream(void(*check)(bool,const char*));
+extern void logd_test_security_resume(logd*,void(*check)(bool,const char*));
+extern void logd_test_security_sync(logd *store, void (*check)(bool, const char *));
 
 static unsigned passed,failed;
 static logd store;
@@ -776,6 +778,14 @@ int main(int argc,char**argv){
 			printf("logd credentials selftest: %u passed, %u failed\n",passed,failed);
 			return failed?1:0;
 		}
+		if(!strcmp(argv[1],"--security-resume")){
+			logd_test_security_resume(&store,check);
+			return failed?1:0;
+		}
+		if (!strcmp(argv[1], "--security-sync")) {
+			logd_test_security_sync(&store, check);
+			return failed ? 1 : 0;
+		}
 		if(!strcmp(argv[1],"--lines"))return logd_test_line_writer();
 		if(!strcmp(argv[1],"--fork-output")){
 			write(1,"parent writer\n",14);
@@ -817,6 +827,7 @@ int main(int argc,char**argv){
 	int group=open("/sys/fs/cgroup/logd-tests/cgroup.procs",O_WRONLY);
 	if(group>=0){char pid[32];int n=snprintf(pid,sizeof(pid),"%d",getpid());(void)write(group,pid,n);close(group);}
 	test_store();
+	logd_test_security_resume(&store,check);
 	fixture_time=0;
 	logd_test_unix(check);
 	logd_test_bus_stream(check);

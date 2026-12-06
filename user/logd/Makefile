@@ -20,6 +20,7 @@ target-user-logd-selftest += $(O)/user/logd/tests/ipcbus-stream.c.o
 target-user-logd-selftest += $(O)/user/logd/tests/store.c.o
 target-user-logd-selftest += $(O)/user/logd/format.c.o
 target-user-logd-selftest += $(O)/user/libcjson.so
+$(O)/user/logd/tests/store.c.o: $(TOPDIR)/user/logd/store.c
 $(O)/user/logd-selftest.elf: $(target-user-logd-selftest)
 logd-selftest: $(O)/user/logd-selftest.elf
 .PHONY: logd-selftest

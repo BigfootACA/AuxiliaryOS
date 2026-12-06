@@ -83,6 +83,7 @@ int toolbox_print_version(const char*applet);
 int toolbox_task_list(toolbox_task_info*tasks,size_t capacity);
 
 int sh_main(int argc,char**argv);
+int secaudit_main(int argc,char**argv);
 int arch_main(int argc,char**argv);
 int base32_main(int argc,char**argv);
 int base64_main(int argc,char**argv);

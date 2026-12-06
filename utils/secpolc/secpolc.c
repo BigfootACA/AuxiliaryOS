@@ -1388,8 +1388,12 @@ static bool same_file(const char *left, const char *right)
 	return same;
 }
 
+extern int audit2allow_main(int argc, char **argv);
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && !strcmp(argv[1], "--audit2allow"))
+		return audit2allow_main(argc - 2, argv + 2);
 	const char *output = NULL, *report = NULL, *header = NULL, *digest = NULL;
 	char **paths = allocate((size_t)argc * sizeof(*paths));
 	unsigned int count = 0;

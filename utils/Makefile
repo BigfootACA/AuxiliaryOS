@@ -3,12 +3,16 @@ include $(TOPDIR)/utils/fixtures/fdt-shape/Makefile
 .PHONY: secpolc secpolc-selftest
 
 $(O)/utils/secpolc: $(TOPDIR)/utils/secpolc/secpolc.c \
+	$(TOPDIR)/utils/secpolc/audit2allow.c \
 	$(TOPDIR)/utils/secpolc/mbedtls-config.h \
+	$(TOPDIR)/libs/cjson/upstream/cJSON.c \
+	$(TOPDIR)/libs/cjson/upstream/cJSON.h \
 	$(TOPDIR)/libs/mbedtls/upstream/library/sha256.c \
 	$(TOPDIR)/libs/mbedtls/upstream/library/platform_util.c
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
 	@$(HOSTCC) -std=c11 -Wall -Wextra -Werror \
+		-I$(TOPDIR)/libs/cjson/upstream \
 		-I$(TOPDIR)/libs/mbedtls/upstream/include \
 		-DMBEDTLS_CONFIG_FILE='"$(TOPDIR)/utils/secpolc/mbedtls-config.h"' \
 		$(filter %.c,$^) -o $@

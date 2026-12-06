@@ -1,4 +1,5 @@
 target-kernel-security += $(O)/kernel/security/core.c.o
+target-kernel-security += $(O)/kernel/security/audit.c.o
 target-kernel-security += $(O)/kernel/security/commoncap.c.o
 target-kernel-security += $(O)/kernel/security/cred.c.o
 target-kernel-security += $(O)/kernel/security/inode.c.o

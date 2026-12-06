@@ -109,6 +109,79 @@ class CompilerTest(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_audit2allow_generates_safe_compilable_rules(self):
+        denial = {'type': 'AVC_DENIED', 'scontext': 'system_u:system_r:app_t:s0',
+                  'tcontext': 'system_u:object_r:data_t:s0:c0', 'tclass': 'file',
+                  'perms': 'read open'}
+        records = [denial, denial, dict(denial, type='CAP_DENIED'),
+                   dict(denial, scontext='unknown'),
+                   dict(denial, perms='read }; allow attacker attacker:file write;'),
+                   dict(denial, tclass='file;evil')]
+        audit = self.work / 'audit.jsonl'
+        audit.write_text('\n'.join(map(json.dumps, records)) + '\n{malformed\n')
+        result = subprocess.run([str(COMPILER), '--audit2allow', str(audit)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'allow app_t data_t:file { read open };\n')
+        declarations = 'policy_serial 1;\nclass file { read open }\ntype app_t;\ntype data_t;\n'
+        compiled = self.compile(declarations + result.stdout)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        self.assertTrue(validate_fixture(self.output.read_bytes(), 0))
+
+    def test_audit2allow_file_output_and_source_protection(self):
+        audit = self.work / 'audit.jsonl'
+        content = json.dumps({'type': 'AVC_DENIED', 'scontext': 'u:r:app_t:s0',
+                              'tcontext': 'u:r:data_t:s0', 'tclass': 'file',
+                              'perms': 'read'}) + '\n'
+        audit.write_text(content)
+        draft = self.work / 'draft.te'
+        result = subprocess.run([str(COMPILER), '--audit2allow', '-o', str(draft), str(audit)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(draft.read_text(), 'allow app_t data_t:file { read };\n')
+
+        result = subprocess.run([str(COMPILER), '--audit2allow', '-o', str(audit), str(audit)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(audit.read_text(), content)
+        hardlink = self.work / 'hardlink.jsonl'
+        os.link(audit, hardlink)
+        result = subprocess.run([str(COMPILER), '--audit2allow', '-o', str(hardlink), str(audit)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(audit.read_text(), content)
+        result = subprocess.run([str(COMPILER), '--audit2allow', '-'], input=content,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'allow app_t data_t:file { read };\n')
+        result = subprocess.run([str(COMPILER), '--audit2allow', '-o', str(draft),
+                                 str(self.work / 'missing.jsonl')],
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(draft.read_text(), 'allow app_t data_t:file { read };\n')
+
+    def test_audit2allow_reports_unknown_context_and_preserves_neverallow(self):
+        audit = self.work / 'audit.jsonl'
+        audit.write_text('\n'.join(map(json.dumps, [
+            {'type': 'AVC_DENIED', 'seq': 1, 'scontext': 'unknown',
+             'tcontext': 'unknown', 'tclass': 'security', 'perms': 'task_kill'},
+            {'type': 'CAP_DENIED', 'seq': 2, 'scontext': 'unknown',
+             'tcontext': 'unknown', 'tclass': 'capability', 'perms': 'sys_time'},
+            {'type': 'AVC_DENIED', 'seq': 3, 'scontext': 'u:r:app_t:s0',
+             'tcontext': 'u:r:data_t:s0', 'tclass': 'file', 'perms': 'read'},
+        ])) + '\n')
+        result = subprocess.run([str(COMPILER), '--audit2allow', str(audit)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('skipped 1', result.stderr)
+        self.assertEqual(result.stdout, 'allow app_t data_t:file { read };\n')
+        policy = ('policy_serial 1;\nclass file { read write }\n'
+                  'type app_t;\ntype data_t;\n'
+                  'neverallow app_t data_t:file { read };\n')
+        compiled = self.compile(policy + result.stdout)
+        self.assertNotEqual(compiled.returncode, 0, compiled.stderr)
+        self.assertIn('neverallow', compiled.stderr)
+
     def test_binary_and_reports(self):
         report, header, digest = (self.work / name for name in ('report', 'classes.h', 'digest'))
         result = self.compile(BASE, '--report', report, '--header', header, '--sha256', digest)

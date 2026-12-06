@@ -35,6 +35,8 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
 	if(perm&&perm->service[0]&&cred&&
 		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service)))return false;
+	if(perm&&cred&&(want&PERM_READ)&&
+		(cred->caps&perm->read_caps)!=perm->read_caps)return false;
 	if(!cred||!perm)return true;
 	if(perm->device_acl){
 		uint32_t device_want=want&(PERM_READ|PERM_WRITE);

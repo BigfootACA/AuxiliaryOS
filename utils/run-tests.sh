@@ -2302,13 +2302,25 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 		'MAC enforcement passed' "MAC enforcing objects, replacement and locking"
 fi
 run_case "security-user" 1 yes \
-	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode" none
+	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode,audit-security" none
 expect_in "security-user" "$LOGDIR/security-user.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "security veto reaches userspace"
 run_case "security-capability" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=security-p0,security-p0-ptrace,security-p0-net,creds,role" none
 expect_in "security-capability" "$LOGDIR/security-capability.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "capability and credential regressions"
+if group_selected security;then
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		AUDIT_TEST_OUTPUT="$LOGDIR/audit-persistence" \
+		python3 "$TOPDIR/utils/test-audit-persistence.py" >"$LOGDIR/audit-persistence.log" 2>&1;then
+		say "  ok   security-persistence: audit survives rotation and reboot"
+	else
+		echo "FAIL security-persistence"
+		tail -30 "$LOGDIR/audit-persistence.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
 	"loglevel=7 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"

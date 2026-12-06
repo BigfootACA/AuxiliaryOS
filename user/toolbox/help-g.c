@@ -7,6 +7,11 @@
 
 const toolbox_help toolbox_help_g[]={
 	{
+		"secaudit","[OPTION]...","Read security audit records.",
+		"  -f, --file FILE          read FILE instead of the security log\n"
+		"      --type TYPE          select records of TYPE\n"
+		"      --allow              print candidate policy rules\n",NULL
+	},{
 		"dmesg","[OPTION]...","Display or control the kernel log buffer.",
 		"  -c, --read-clear         display and then clear the log\n"
 		"  -C, --clear              clear the log without displaying it\n"

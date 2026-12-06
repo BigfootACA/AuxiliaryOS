@@ -45,7 +45,6 @@ extern "C"{
 // who asks: effective ids, supplementary groups and capabilities
 typedef struct perm_cred{
 	struct security_identity security;
-	uint64_t effective;
 	uint32_t uid;
 	uint32_t gid;
 	uint32_t ngroups;

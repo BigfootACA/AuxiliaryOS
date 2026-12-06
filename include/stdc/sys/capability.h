@@ -29,6 +29,8 @@ struct __user_cap_data_struct{
 #define CAP_SETFCAP   31
 #define CAP_SYS_ADMIN 21
 #define CAP_SYSLOG 34
+#define CAP_SYS_TIME 25
+#define CAP_AUDIT_READ 37
 
 extern int capget(struct __user_cap_header_struct*header,
 	struct __user_cap_data_struct*data);

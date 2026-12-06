@@ -82,7 +82,7 @@ int mac_ipcbus_name_policy(const char *path,uint32_t uid,int64_t gid)
 int mac_ipcbus_method_call(const struct perm_cred *sender,struct ipcbus_entry *entry)
 {
 	if(!strcmp(entry->key,"/system/config/security")){
-		uint64_t effective=sender?sender->effective:task_current()?task_current()->cap_effective:0;
+		uint64_t effective=sender?sender->caps:task_current()?task_current()->cap_effective:0;
 		if(!(effective&(1ULL<<NS_CAP_MAC_ADMIN)))return EPERM;
 		int error=mac_check(sender_sid(sender),MAC_SID_SECURITY,"security","request_policy");
 		if(error)return error;

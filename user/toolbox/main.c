@@ -100,6 +100,7 @@ static const applet applets[]={
 	{"rm",rm_main},
 	{"rmdir",rmdir_main},
 	{"seq",seq_main},
+	{"secaudit",secaudit_main},
 	{"setfacl",setfacl_main},
 	{"setsid",setsid_main},
 	{"sh",sh_main},

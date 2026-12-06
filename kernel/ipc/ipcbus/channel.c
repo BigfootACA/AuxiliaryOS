@@ -20,10 +20,18 @@
 #include<kernel/crypt/hwrng.h>
 #include<kernel/task/handoff.h>
 #include<kernel/sensors/sensor.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/task-api.h>
 
 #define SEND_STACK 16
 
 unsigned ipcbus_alive_subs;
+static uint64_t read_guard_sequence;
+
+static bool sub_may_read(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_cred*cred){
+	return (!perm||!perm->read_guard||sub->read_guard==perm->read_guard)&&
+		ipcbus_perm_allows_locked(perm,cred,PERM_READ);
+}
 
 /*
  * Subscriptions to prefixes, under ipcbus_prefix_lock, which comes after
@@ -266,7 +274,7 @@ void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 }
 
 static int channel_create(file*bus,const char*path,const char*name,uint32_t mode,
-	uint64_t owner_bus,ipcbus_channel**out){
+	uint64_t owner_bus,uint64_t read_caps,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
 	int r;
@@ -275,6 +283,8 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
 	ch->perm.owner_bus=owner_bus;
+	ch->perm.read_caps=read_caps;
+	if(read_caps)ch->perm.read_guard=__atomic_add_fetch(&read_guard_sequence,1,__ATOMIC_RELAXED);
 	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
 		ipcbus_name_uncharge(&ch->charged);
 		ipcbus_perm_fini(&ch->perm);
@@ -310,7 +320,17 @@ int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t 
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=channel_create(bus,path,name,mode,owner_bus,out);
+	if(!r)r=channel_create(bus,path,name,mode,owner_bus,0,out);
+	mutex_unlock(&ipcbus_publication_lock);
+	return r;
+}
+
+int ipcbus_channel_create_cap(const char*path,const char*name,uint32_t mode,unsigned cap,ipcbus_channel**out){
+	int r;
+	*out=NULL;
+	if(cap>NS_CAP_LAST)return EINVAL;
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	r=channel_create(NULL,path,name,mode,0,UINT64_C(1)<<cap,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
@@ -465,6 +485,7 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->cookie=cookie;
 	sub->mode=IPCBUS_SUB_NAME;
 	sub->cred.bus=conn->id;
+	if(conn->kernel)sub->cred.caps=NS_CAP_FULL;
 	ipcbus_read_current(&sub->read_ctx,conn);
 	if(!conn->kernel){
 		perm_cred_current(&sub->cred);
@@ -485,6 +506,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	ipcbus_sub*sub;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
+	uint64_t read_caps=0,read_guard=0;
 	int r;
 	*out=NULL;
 	if((r=ipcbus_namespace_prepare(path)))return r;
@@ -493,8 +515,17 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 		ipcbus_name_uncharge(&charged);
 		return r;
 	}
+	spinlock_lock(&e->lock);
+	const ipcbus_perm*perm=ipcbus_entry_perm_locked(e);
+	if(perm)read_caps=perm->read_caps,read_guard=perm->read_guard;
+	spinlock_unlock(&e->lock);
 	if((r=security_ipcbus_channel_subscribe(conn,e,0))){
 		ipcbus_entry_put(e);ipcbus_name_uncharge(&charged);return r;
+	}
+	if(!conn->kernel)for(unsigned cap=0;cap<=NS_CAP_LAST;cap++){
+		if((read_caps&(UINT64_C(1)<<cap))&&!task_capable(task_current(),cap)){
+			ipcbus_entry_put(e);ipcbus_name_uncharge(&charged);return EACCES;
+		}
 	}
 	if(!(sub=ipcbus_sub_new(conn,e,cookie))){
 		ipcbus_entry_put(e);
@@ -509,6 +540,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	}
 	// given back with it, whichever way it goes from here
 	sub->charged=charged;
+	sub->read_guard=read_guard;
 	sub->bus=bus?file_ref(bus):NULL;
 	// a watcher's first value goes ahead of every write that follows it
 	if(watch&&(r=mutex_lock(&e->wlock))){
@@ -521,7 +553,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	spinlock_lock(&e->lock);
 	// watching a method only says whether it is there, which anyone may see
 	if((e->prop&&e->prop->scoped)||
-		(kind!=IPCBUS_KIND_METHOD&&!ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(e),&cred,PERM_READ))){
+		(kind!=IPCBUS_KIND_METHOD&&!sub_may_read(sub,ipcbus_entry_perm_locked(e),&cred))){
 		spinlock_unlock(&e->lock);
 		if(watch)mutex_unlock(&e->wlock);
 		ipcbus_sub_put(sub);
@@ -714,6 +746,7 @@ static void target_msg(const ipcbus_msg*msg,const send_target*t,const ipcbus_ent
  * the right to may.
  */
 static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,const ipcbus_msg*msg){
+	if(perm&&perm->read_caps)return false;
 	if(msg->access_check&&msg->access_check(&sub->read_ctx))return false;
 	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e)&&
 		ipcbus_entry_visible(e,&sub->read_ctx)&&ipcbus_policy_may_see(e,cred);
@@ -742,7 +775,7 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
 		sub_refresh_cred(sub,&cred);
 		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&
 		    (!msg->to||sub->conn->id==msg->to)&&
-		    ipcbus_perm_allows_locked(perm,&cred,PERM_READ))lose_one_locked(sub);
+		    sub_may_read(sub,perm,&cred))lose_one_locked(sub);
 	}
 	if(prefixes){
 		ipcbus_sub*sub;
@@ -807,7 +840,7 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 		sub_refresh_cred(sub,&cred);
 		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&
 		    (!msg->to||sub->conn->id==msg->to)&&
-		    ipcbus_perm_allows_locked(perm,&cred,PERM_READ))
+		    sub_may_read(sub,perm,&cred))
 			(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
@@ -932,7 +965,7 @@ bool ipcbus_entry_listening(ipcbus_entry*entry){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
 		perm_cred cred;
 		sub_refresh_cred(sub,&cred);
-		if(ipcbus_perm_allows_locked(perm,&cred,PERM_READ)){listening=true;break;}
+		if(sub_may_read(sub,perm,&cred)){listening=true;break;}
 	}
 	if(!listening&&prefixes){
 		ipcbus_msg event={.type=IPCBUS_MSG_EVENT};

@@ -8,7 +8,9 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<sys/random.h>
+#include<cJSON.h>
 
 uint64_t logd_now(void){
 	struct timespec ts;
@@ -20,8 +22,189 @@ void logd_init(logd*d){
 	memset(d,0,sizeof(*d));
 	d->next=1,d->epoch=logd_now();
 	d->bus=d->writes=d->channel=d->console=d->kmsg=d->file=d->syslog=-1;
+	d->security_sub=d->security_file=-1;
 	d->level=AUX_LOG_VERBOSE,d->console_level=AUX_LOG_WARN;
 	d->max_size=LOGD_FILE_SIZE,d->max_age=LOGD_MAX_AGE;
+	d->security_path="/data/log/security/events.jsonl";
+}
+
+static int security_mkdir(void)
+{
+	struct stat st;
+	if (mkdir("/data/log", 0700) < 0 && errno != EEXIST) return -1;
+	if (lstat("/data/log", &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 0022)) return -1;
+	if (mkdir("/data/log/security", 0700) < 0 && errno != EEXIST) return -1;
+	if (lstat("/data/log/security", &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 0077)) return -1;
+	return 0;
+}
+
+static bool security_resume_line(logd*d,char*line)
+{
+	cJSON*object=cJSON_Parse(line);
+	cJSON*boot=object?cJSON_GetObjectItemCaseSensitive(object,"boot"):NULL;
+	cJSON*seq=object?cJSON_GetObjectItemCaseSensitive(object,"seq"):NULL;
+	bool found=cJSON_IsString(boot)&&!strcmp(boot->valuestring,d->boot)&&cJSON_IsNumber(seq)&&
+		seq->valuedouble>0&&seq->valuedouble<9007199254740992.0;
+	if(found)d->security_seq=(uint64_t)seq->valuedouble;
+	cJSON_Delete(object);
+	return found;
+}
+
+static int security_resume(logd*d)
+{
+	struct stat st;
+	char rotated[128];
+	int fd=open(d->security_path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+	if(fd<0&&errno==ENOENT){
+		if(snprintf(rotated,sizeof(rotated),"%s.1",d->security_path)>=(int)sizeof(rotated))return -1;
+		fd=open(rotated,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+		if(fd<0&&errno==ENOENT)return 0;
+	}
+	if(fd<0)return -1;
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_uid||(st.st_mode&0077)){
+		close(fd);return -1;
+	}
+	size_t capacity=st.st_size>16384?16384:(size_t)st.st_size;
+	char*buffer=malloc(capacity+1);
+	if(!buffer){close(fd);return -1;}
+	size_t start=capacity,scan=capacity,end=capacity;
+	buffer[capacity]=0;
+	while(start){
+		off_t position=st.st_size-(off_t)(capacity-start);
+		size_t amount=(size_t)(position%512);
+		if(!amount)amount=512;
+		if(amount>start)amount=start;
+		start-=amount;
+		ssize_t size=pread(fd,buffer+start,amount,position-(off_t)amount);
+		if(size!=(ssize_t)amount){close(fd);free(buffer);return -1;}
+		while(scan>start){
+			if(buffer[--scan]!='\n')continue;
+			if(end<capacity){
+				buffer[end]=0;
+				if(security_resume_line(d,buffer+scan+1))goto done;
+			}
+			end=scan;
+		}
+	}
+	if(st.st_size==(off_t)capacity&&end<capacity){
+		buffer[end]=0;
+		(void)security_resume_line(d,buffer);
+	}
+done:
+	close(fd);free(buffer);return 0;
+}
+
+bool logd_security_storage(logd*d)
+{
+	struct stat st;
+	struct statfs fs;
+	if(stat("/data",&st)<0||st.st_uid||(st.st_mode&0022)||
+		statfs("/data",&fs)<0||fs.f_type!=0xef53||(fs.f_flags&ST_RDONLY)){
+		logd_security_close(d);
+		d->security_device=0;
+		return false;
+	}
+	if(d->security_device!=st.st_dev){
+		logd_security_close(d);
+		d->security_seq=0;
+		if(security_mkdir()<0||security_resume(d)<0)return false;
+		d->security_device=st.st_dev;
+	}
+	return true;
+}
+
+static int security_write(logd*d,const char*text,size_t length)
+{
+	char rotated[128];
+	struct stat st;
+	if(!logd_security_storage(d)||security_mkdir()<0)return -1;
+	if(d->security_file<0){
+		d->security_file=open(d->security_path,O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+		if(d->security_file<0)return -1;
+		if(fstat(d->security_file,&st)<0||!S_ISREG(st.st_mode)||st.st_uid||(st.st_mode&0077)){
+			close(d->security_file);d->security_file=-1;return -1;
+		}
+		d->security_size=st.st_size;
+	}
+	if(d->security_size+length>LOGD_FILE_SIZE){
+		if (logd_security_sync(d) < 0)
+			return -1;
+		close(d->security_file);d->security_file=-1;
+		if(snprintf(rotated,sizeof(rotated),"%s.1",d->security_path)>=(int)sizeof(rotated)||rename(d->security_path,rotated)<0)return -1;
+		d->security_file=open(d->security_path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+		if(d->security_file<0)return -1;
+		d->security_size=0;
+	}
+	off_t previous=d->security_size;
+	ssize_t written=write(d->security_file,text,length);
+	if(written>0)d->security_size+=(size_t)written;
+	if(written!=(ssize_t)length){
+		(void)ftruncate(d->security_file,previous);
+		close(d->security_file);d->security_file=-1;return -1;
+	}
+	d->security_dirty = true;
+	return 0;
+}
+
+static void security_json_string(cJSON*object,const char*key,ipcbus_view value)
+{
+	const char*text=ipcbus_view_string(value,NULL);
+	if(text)cJSON_AddStringToObject(object,key,text);
+}
+
+int logd_security_event(logd*d,ipcbus_view value,uint64_t lost)
+{
+	cJSON*object=cJSON_CreateObject();
+	if(!object)return -1;
+	if(lost){cJSON_AddStringToObject(object,"type","LOST");cJSON_AddNumberToObject(object,"lost",lost);}
+	else{
+		static const char*const strings[]={"type","comm","exe","scontext","tcontext","tclass","perms","object","arch"};
+		static const char *const numbers[] = {"seq", "time_ns", "count", "first_ns", "last_ns",
+			"pid", "tgid", "uid", "euid", "cap", "result", "syscall_nr"};
+		static const char*const bools[]={"permissive","kmsg"};
+		for(size_t i=0;i<ARRAY_SIZE(strings);i++)security_json_string(object,strings[i],ipcbus_view_get(value,strings[i]));
+		for(size_t i=0;i<ARRAY_SIZE(numbers);i++){
+			int64_t number;
+			if(ipcbus_view_int(ipcbus_view_get(value,numbers[i]),&number))cJSON_AddNumberToObject(object,numbers[i],number);
+		}
+		for(size_t i=0;i<ARRAY_SIZE(bools);i++){
+			bool flag;
+			if(ipcbus_view_bool(ipcbus_view_get(value,bools[i]),&flag))cJSON_AddBoolToObject(object,bools[i],flag);
+		}
+	}
+	cJSON_AddStringToObject(object,"boot",d->boot);
+	char*text=cJSON_PrintUnformatted(object);
+	cJSON_Delete(object);
+	if(!text)return -1;
+	size_t length=strlen(text);
+	char*line=malloc(length+2);
+	if(!line){free(text);return -1;}
+	memcpy(line,text,length);line[length++]='\n';
+	int result=security_write(d,line,length);
+	free(line);
+	free(text);
+	return result;
+}
+
+int logd_security_sync(logd *d)
+{
+	if (!d->security_dirty)
+		return 0;
+	if (d->security_file < 0 || fsync(d->security_file) < 0) {
+		if (d->security_file >= 0)
+			close(d->security_file);
+		d->security_file = -1;
+		d->security_dirty = false;
+		return -1;
+	}
+	d->security_dirty = false;
+	return 0;
+}
+
+void logd_security_close(logd*d)
+{
+	(void)logd_security_sync(d);
+	if(d->security_file>=0){close(d->security_file);d->security_file=-1;}
 }
 
 void logd_clear(logd*d){

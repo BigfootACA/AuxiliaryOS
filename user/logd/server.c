@@ -43,6 +43,58 @@ static int answer(ipcbus_call*call,int status){
 	return 0;
 }
 
+static void on_security_event(int bus,int sub,const ipcbus_message*m,void*opaque)
+{
+	logd*d=opaque;
+	(void)bus;(void)sub;
+	if(m->type==IPCBUS_MSG_EVENT||m->type==IPCBUS_MSG_LOST)d->security_pending=true;
+}
+
+static void security_replay(logd*d)
+{
+	ipcbus_writer writer;
+	if(!logd_security_storage(d))return;
+	int64_t after=d->security_seq;
+	ipcbus_writer_init(&writer,NULL,0);
+	for(unsigned page=0;page<256;page++){
+		ipcbus_result reply={0};
+		uint64_t committed = d->security_seq;
+		ipcbus_writer_reset(&writer);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"after");ipcbus_write_int(&writer,after);
+		ipcbus_write_map_end(&writer);
+		if(ipcbus_call_method_writer(d->bus,"/kernel/security","Replay",&writer,&reply)<0||reply.status!=0){
+			if(reply.value.at)ipcbus_result_release(d->bus,&reply);
+			break;
+		}
+		int64_t lost=0;
+		ipcbus_view_int(ipcbus_view_get(reply.value,"lost"),&lost);
+		if(lost>0&&logd_security_event(d,(ipcbus_view){0},(uint64_t)lost)<0){
+			ipcbus_result_release(d->bus,&reply);break;
+		}
+		if(lost>0)d->security_seq+=(uint64_t)lost;
+		ipcbus_view events=ipcbus_view_get(reply.value,"events");
+		bool written=true;
+		for(size_t i=0;i<ipcbus_view_count(events);i++){
+			ipcbus_view event=ipcbus_view_at(events,i);
+			int64_t seq;
+			if(!ipcbus_view_int(ipcbus_view_get(event,"seq"),&seq)||
+				logd_security_event(d,event,0)<0){written=false;break;}
+			d->security_seq=seq;
+		}
+		int64_t next=after;
+		bool more=ipcbus_view_int(ipcbus_view_get(reply.value,"next"),&next)&&next>after;
+		ipcbus_result_release(d->bus,&reply);
+		if (written && logd_security_sync(d) < 0)
+			written = false;
+		if (!written)
+			d->security_seq = committed;
+		if(!written||!more)break;
+		after=next;
+	}
+	ipcbus_writer_fini(&writer);
+}
+
 static int on_write(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque){
 	logd*d=opaque;
 	int64_t level=AUX_LOG_INFO;
@@ -270,6 +322,7 @@ int logd_open(logd*d){
 	if(ipcbus_set_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0600)<0||
 		ipcbus_set_mode(d->writes,0111)<0)return -1;
 	if((d->channel=ipcbus_create_channel(d->bus,AUX_LOG_PATH,"Follow"))<0||
+		(d->security_sub=ipcbus_subscribe(d->bus,"/kernel/security","Events",on_security_event,d))<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Read",on_read,d)<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Clear",on_clear,d)<0||
 		ipcbus_create_method(d->bus,AUX_LOG_PATH,"OpenStream",on_stream,d)<0||
@@ -279,6 +332,7 @@ int logd_open(logd*d){
 		property(d,"Bytes",sizeof(d->ring),IPCBUS_PROP_READONLY,NULL)<0||
 		(d->size_prop=property(d,"Size",0,IPCBUS_PROP_READONLY,NULL))<0||
 		ipcbus_create_method(d->writes,AUX_LOG_PATH,"Write",on_write,d)<0)return -1;
+	security_replay(d);
 	ipcbus_value*boot=ipcbus_value_string(d->boot);
 	int prop=ipcbus_create_property(d->bus,AUX_LOG_PATH,"BootId",IPCBUS_PROP_READONLY,boot,NULL,NULL);
 	ipcbus_value_free(boot);
@@ -434,6 +488,7 @@ static int wait_sources(logd*d){
 		if(!s->records)due=MIN(due,MAX(s->seen+60000001,d->maintenance+1000000));
 	}
 	if(d->file_path)due=MIN(due,d->maintenance+1000000);
+	due=MIN(due,d->security_due);
 	struct pollfd*fds=calloc(count,sizeof(*fds));
 	if(!fds)return -1;
 	fds[0]=(struct pollfd){.fd=d->bus,.events=POLLIN};
@@ -460,6 +515,11 @@ int logd_run(logd*d,volatile sig_atomic_t*stop){
 		/* Separate queues reserve service time for readers during a Write flood. */
 		if(ipcbus_poll(d->bus,0)<0&&errno!=EAGAIN&&errno!=EINTR){result=-1;break;}
 		if(ipcbus_poll(d->writes,0)<0&&errno!=EAGAIN&&errno!=EINTR){result=-1;break;}
+		if(d->security_pending||logd_now()>=d->security_due){
+			d->security_pending=false;
+			d->security_due=logd_now()+1000000;
+			security_replay(d);
+		}
 		logd_pipe*last=d->tail;
 		for(unsigned i=0;i<64&&d->pipes;i++){
 			logd_pipe*p=d->pipes;
@@ -490,11 +550,13 @@ void logd_close(logd*d){
 		while(p->head)reap_writers(d,p,true);
 		close(p->fd);free(p);
 	}
+	if(d->security_sub>=0)ipcbus_close(d->security_sub);
 	if(d->bus>=0)ipcbus_destroy(d->bus);
 	if(d->writes>=0)ipcbus_destroy(d->writes);
 	if(d->kmsg>=0)close(d->kmsg);
 	if(d->console>=0)close(d->console);
 	if(d->file>=0)close(d->file);
+	logd_security_close(d);
 	if(d->syslog>=0)close(d->syslog);
 	logd_free(d);
 }
