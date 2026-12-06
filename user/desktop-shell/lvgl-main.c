@@ -4,6 +4,7 @@
 #include"handheld-shell.h"
 #include"axis-navigation.h"
 #include"input-options.h"
+#include"touchpad.h"
 #include"desktop-list.h"
 #include"desktop-shortcuts.h"
 #include"desktop-tabs.h"
@@ -416,6 +417,10 @@ typedef struct shell_state{
 	bool launcher_open;
 	bool once;
 	bool exercise_handheld;
+	/* Explicit phone-as-touchpad route to another output's window manager. */
+	const char*touchpad_wm_path;
+	desktop_shell_touchpad touchpad;
+	bool touchpad_kernel_grabbed;
 	bool running;
 	desktop_shell_handheld handheld;
 	lv_group_t*handheld_saved_group;
@@ -1697,6 +1702,7 @@ static void shell_usage(const char*name){
 		"      --dpi=N              display DPI (default from prefs)\n"
 		"      --cutout=X,Y,W,H     punch-hole cutout rectangle\n"
 		"      --session-pid=PID    desktop-session supervisor PID\n"
+		"      --touchpad-wm=PATH   route this screen's touch to a desktop WM\n"
 		"      --kiosk=PROGRAM      start one protected fullscreen program\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
@@ -2261,8 +2267,12 @@ static void shell_session_note_activity(
 	shell_note_window_activity(opaque,event);
 }
 
+static uint64_t shell_handheld_next_input_sequence(shell_state*state);
+static void shell_touchpad_stop(shell_state*state,aux_lv_evdev*input);
+
 static void shell_close_inputs(shell_state*state){
 	if(!state)return;
+	shell_touchpad_stop(state,NULL);
 	for(size_t index=0;index<state->input_count;index++)
 		aux_lv_evdev_close(&state->inputs[index]);
 	free(state->inputs);
@@ -2276,6 +2286,62 @@ static void shell_apply_pointer_scale(shell_state*state){
 	if(!state||!state->inputs)return;
 	for(size_t index=0;index<state->input_count;index++)
 		aux_lv_evdev_set_pointer_scale(&state->inputs[index],state->prefs.pointer_speed);
+}
+
+static aux_lv_evdev* shell_touchpad_input(
+	shell_state*state,aux_lv_evdev*preferred
+){
+	if(preferred&&preferred->is_touchscreen)return preferred;
+	if(!state)return NULL;
+	for(size_t index=0;index<state->input_count;index++)
+		if(state->inputs[index].is_touchscreen)return &state->inputs[index];
+	return NULL;
+}
+
+static int shell_touchpad_set_kernel_grab(
+	shell_state*state,aux_lv_evdev*preferred,bool grabbed
+){
+	aux_lv_evdev*input=shell_touchpad_input(state,preferred);
+	int r;
+	if(!state||!input){errno=ENODEV;return -1;}
+	r=gui_wm_client_touchpad_route(
+		state->wm_path,input->device_id.bustype,input->device_id.vendor,
+		input->device_id.product,input->device_id.version,grabbed
+	);
+	if(!r)state->touchpad_kernel_grabbed=grabbed;
+	return r;
+}
+
+static void shell_touchpad_stop(
+	shell_state*state,aux_lv_evdev*input
+){
+	desktop_shell_touchpad_event events[DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS];
+	size_t count=0;
+	const char*path;
+	if(!state)return;
+	path=state->touchpad_wm_path;
+	input=shell_touchpad_input(state,input);
+	if(path&&input&&desktop_shell_touchpad_release(
+		&state->touchpad,events,ARRAY_SIZE(events),&count
+	)==0){
+		for(size_t index=0;index<count;index++){
+			uint64_t timestamp=shell_now_ms();
+			(void)gui_wm_client_send_input(
+				path,WINDOW_UAPI_ID_AUTO,WINDOW_INPUT_SOURCE_TOUCHPAD,
+				input->device_id.bustype,input->device_id.vendor,
+				input->device_id.product,input->device_id.version,
+				events[index].type,events[index].code,events[index].value,
+				timestamp,shell_handheld_next_input_sequence(state)
+			);
+		}
+	}else (void)desktop_shell_touchpad_set_enabled(&state->touchpad,false);
+	if(state->touchpad_kernel_grabbed){
+		if(shell_touchpad_set_kernel_grab(state,input,false)<0&&
+			errno!=ENODEV&&errno!=ENOENT)
+			fprintf(stderr,"desktop-shell: touchpad restore: %s\n",strerror(errno));
+		state->touchpad_kernel_grabbed=false;
+	}
+	state->touchpad_wm_path=NULL;
 }
 
 static int shell_open_inputs(shell_state*state){
@@ -2309,7 +2375,7 @@ static int shell_open_inputs(shell_state*state){
 		}
 		state->input_count++;
 		aux_lv_evdev_set_key_handler(input,shell_evdev_key,state);
-		if(shell_is_handheld(state))
+		if(shell_is_handheld(state)||state->touchpad_wm_path)
 			aux_lv_evdev_set_event_handler(input,shell_evdev_event,state);
 	}
 	shell_apply_pointer_scale(state);
@@ -4478,6 +4544,11 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 	shell_state*state=opaque;
+	if(state&&state->touchpad_wm_path&&value==1&&
+		(code==KEY_ESC||code==KEY_BACK)){
+		shell_touchpad_stop(state,NULL);
+		return 0;
+	}
 	if(state&&state->session_menu.active&&state->session_menu.window){
 		if(value==1&&(code==KEY_ESC||code==KEY_BACK))
 			shell_session_menu_cancel(&state->session_menu);
@@ -4486,6 +4557,8 @@ static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 	}
 	return shell_handle_key(state,code,value);
 }
+
+static uint64_t shell_handheld_next_input_sequence(shell_state*state);
 
 static uint64_t shell_evdev_timestamp_ms(const struct input_event*event){
 	uint64_t seconds,milliseconds;
@@ -4586,13 +4659,45 @@ static int shell_evdev_event(
 	void*opaque,aux_lv_evdev*input,const struct input_event*raw
 ){
 	shell_state*state=opaque;
+	desktop_shell_touchpad_event touchpad_events[DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS];
 	desktop_shell_handheld_event event;
 	desktop_shell_handheld_route route;
+	size_t touchpad_count;
 	bool touch,controller,app_focused;
 	uint32_t source_kind;
 	uint64_t timestamp;
-	int mapped;
-	if(!shell_is_handheld(state)||!input||!raw)return 0;
+	int mapped,routed;
+	if(!state||!input||!raw)return 0;
+	if(state->touchpad_wm_path&&input->is_touchscreen){
+		routed=desktop_shell_touchpad_feed(
+			&state->touchpad,raw,touchpad_events,
+			ARRAY_SIZE(touchpad_events),&touchpad_count
+		);
+		if(routed<0)return -1;
+		if(routed>0){
+			for(size_t index=0;index<touchpad_count;index++){
+				timestamp=shell_evdev_timestamp_ms(raw);
+				if(!timestamp)timestamp=shell_now_ms();
+				if(gui_wm_client_send_input(
+					state->touchpad_wm_path,WINDOW_UAPI_ID_AUTO,
+					WINDOW_INPUT_SOURCE_TOUCHPAD,input->device_id.bustype,
+					input->device_id.vendor,input->device_id.product,
+					input->device_id.version,touchpad_events[index].type,
+					touchpad_events[index].code,touchpad_events[index].value,
+					timestamp,shell_handheld_next_input_sequence(state)
+				)<0){
+					if(errno==EACCES||errno==EBUSY||errno==ENODEV||
+						errno==ENOENT||errno==ESTALE){
+						shell_touchpad_stop(state,input);
+						return 1;
+					}
+					return -1;
+				}
+			}
+			return 1;
+		}
+	}
+	if(!shell_is_handheld(state))return 0;
 	touch=shell_evdev_is_touch_input(input,raw);
 	/* Side keys may share a touchscreen node; route those through shell semantics. */
 	controller=(input->is_gamepad||(!touch&&raw->type==EV_KEY))&&!touch;
@@ -8321,6 +8426,8 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 		}
 		count=aux_lv_evdev_poll(input,window);
 		if(count<0&&(errno==EPIPE||errno==ENODEV||errno==EIO||errno==ENXIO)){
+			if(state->touchpad_wm_path&&input->is_touchscreen)
+				shell_touchpad_stop(state,input);
 			if(shell_is_handheld(state)){
 				shell_handheld_cancel_disconnected_touch(state,input);
 				shell_handheld_neutralize_controller(state,input);
@@ -8700,6 +8807,7 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_SESSION_PID,
 		SHELL_OPT_KIOSK,
 		SHELL_OPT_EXERCISE_HANDHELD,
+		SHELL_OPT_TOUCHPAD_WM,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -8715,6 +8823,7 @@ int desktop_shell_main(int argc,char**argv){
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
 		{"exercise-handheld",no_argument,NULL,SHELL_OPT_EXERCISE_HANDHELD},
+		{"touchpad-wm",required_argument,NULL,SHELL_OPT_TOUCHPAD_WM},
 		{"once",no_argument,NULL,SHELL_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -8817,6 +8926,11 @@ int desktop_shell_main(int argc,char**argv){
 		break;
 	case SHELL_OPT_ONCE:once=true;break;
 	case SHELL_OPT_EXERCISE_HANDHELD:shell_main.exercise_handheld=true;break;
+	case SHELL_OPT_TOUCHPAD_WM:
+		if(optarg[0]!='/'||strlen(optarg)>=IPCBUS_PATH_MAX)
+			return shell_invalid_options(argv[0]);
+		shell_main.touchpad_wm_path=optarg;
+		break;
 	case 'h':
 		shell_usage(argv[0]);
 		shell_close_inputs(&shell_main);
@@ -8854,6 +8968,17 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.wm_path=wm_path?:WM_BUS_PATH;
 	shell_main.supervisor_pid=(pid_t)supervisor_pid;
 	shell_main.once=once;
+	desktop_shell_touchpad_init(&shell_main.touchpad);
+	if(shell_main.touchpad_wm_path&&desktop_shell_touchpad_set_enabled(
+		&shell_main.touchpad,true
+	)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: touchpad: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
 	if(shell_launcher_tiles_reserve(shell_main.apps.count)<0){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: applications: %s\n",strerror(errno));
@@ -8905,6 +9030,18 @@ int desktop_shell_main(int argc,char**argv){
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
 		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 		desktop_shell_mobile_history_destroy(&shell_main.mobile_history);
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
+	if(shell_main.touchpad_wm_path&&shell_touchpad_set_kernel_grab(
+		&shell_main,NULL,true
+	)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: touchpad grab: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		aux_lv_window_destroy(shell_main.window);
+		shell_main.window=NULL;
 		shell_clear_apps(&shell_main);
 		errno=saved;
 		return 1;

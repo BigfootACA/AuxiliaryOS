@@ -57,6 +57,8 @@ void desktop_session_options_usage(const char*name){
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"
+		"      --touchpad-output DISPLAY\n"
+		"                            route the primary screen touchpad to DISPLAY\n"
 		"  -m, --mode MODE           auto, desktop, mobile, handheld, or eink\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
 		"      --nav MODE            buttons or gestures\n"
@@ -192,6 +194,20 @@ static int session_parse_bootmenu_timeout(
 	return session_copy(options->bootmenu_timeout,sizeof(options->bootmenu_timeout),text);
 }
 
+static int session_parse_touchpad_output(
+	desktop_session_options*options,const char*text
+){
+	char*end;
+	unsigned long value;
+	if(!options||!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end==text||*end||value>WINDOW_OUTPUT_INDEX_MAX||!value){errno=EINVAL;return -1;}
+	options->touchpad_output=(unsigned)value;
+	options->touchpad_output_set=true;
+	return 0;
+}
+
 static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
@@ -217,6 +233,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_kiosk,
 		desktop_session_opt_bootmenu_default,
 		desktop_session_opt_bootmenu_timeout,
+		desktop_session_opt_touchpad_output,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
@@ -230,6 +247,7 @@ int desktop_session_options_parse(
 		{"kiosk",required_argument,NULL,desktop_session_opt_kiosk},
 		{"bootmenu-default",required_argument,NULL,desktop_session_opt_bootmenu_default},
 		{"bootmenu-timeout",required_argument,NULL,desktop_session_opt_bootmenu_timeout},
+		{"touchpad-output",required_argument,NULL,desktop_session_opt_touchpad_output},
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
@@ -270,6 +288,9 @@ int desktop_session_options_parse(
 			break;
 		case desktop_session_opt_bootmenu_timeout:
 			if(session_parse_bootmenu_timeout(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_touchpad_output:
+			if(session_parse_touchpad_output(options,optarg)<0)return -1;
 			break;
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;

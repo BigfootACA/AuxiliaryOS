@@ -249,6 +249,17 @@ void test_window_seat_routing(void){
 		window_seat_set_keyboard_focus(seat,top)==0,
 		"the gamepad source follows the focused application window"
 	);
+	{
+		input_event_data relative={
+			.timestamp_ms=1,.sequence=1,.type=EV_REL,.code=REL_X,.value=2,
+		};
+		window_seat_test_reset(routed);
+		check(
+			window_seat_inject_pointer_input(seat,top,&relative)==0&&
+			window_seat_inject_pointer_input(seat,bottom,&relative)==EACCES,
+			"trusted touchpad injection stays on the focused destination output"
+		);
+	}
 	window_seat_test_reset(routed);
 	check(
 		window_seat_inject_key_to_window(seat,top,KEY_A,true)==0&&

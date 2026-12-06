@@ -156,6 +156,10 @@ extern int window_seat_inject_device_input(
 	window_seat*seat,window*target,const input_event_data*input,
 	uint32_t source_kind,const input_id*source_id
 );
+/* Route a trusted relative touchpad event through the output seat. */
+extern int window_seat_inject_pointer_input(
+	window_seat*seat,window*target,const input_event_data*input
+);
 /* Inject a key to a visible target without changing the seat keyboard focus. */
 extern int window_seat_inject_key_to_window(
 	window_seat*seat,window*target,uint32_t keycode,bool pressed
@@ -177,5 +181,9 @@ extern int window_seat_remove_input(window_seat*seat,input_dev*source);
  */
 extern int window_input_bind_output(input_dev*source,unsigned output_index);
 extern int window_input_unbind_output(input_dev*source);
+/* Keep a touchpad in evdev while temporarily removing it from window seats. */
+extern int window_input_set_touchpad_grab(
+	const input_id*source_id,bool grabbed
+);
 
 #endif

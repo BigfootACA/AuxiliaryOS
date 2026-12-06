@@ -71,6 +71,10 @@ extern int gui_wm_client_send_input(
 	uint16_t source_version,uint16_t input_type,uint16_t input_code,
 	int32_t input_value,uint64_t timestamp_ms,uint64_t sequence
 );
+extern int gui_wm_client_touchpad_route(
+	const char*path,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed
+);
 /* Pause or resume the focused application through the WM lifecycle contract. */
 extern int gui_wm_client_handheld_lifecycle(
 	const char*path,uint32_t window_id,const char*method,uint32_t generation

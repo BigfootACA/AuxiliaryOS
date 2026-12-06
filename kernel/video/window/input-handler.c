@@ -49,6 +49,7 @@ struct window_input_source{
 	bool relative;
 	bool keyboard;
 	bool explicit_binding;
+	bool touchpad_grabbed;
 	bool blocked;
 	bool used;
 };
@@ -537,6 +538,10 @@ void window_input_event_data(
 	if(unlikely(!device||!event))return;
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	if((source=window_input_find_source_locked(device))){
+		if(source->touchpad_grabbed){
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			return;
+		}
 		if(source->relative)wake=window_input_submit_relative_locked(source,event);
 		else wake=window_input_submit_event_locked(source,event);
 	}
@@ -584,7 +589,8 @@ int window_input_add_output(window_device*windowdev){
 			count=0;
 			for(size_t index=0;index<window_input_source_capacity;index++){
 				window_input_source*source=&window_input_sources[index];
-				if(source->used&&input_device_get(source->device)==0)
+				if(source->used&&!source->touchpad_grabbed&&
+					input_device_get(source->device)==0)
 					sources[count++]=source->device;
 			}
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
@@ -756,6 +762,67 @@ int window_input_unbind_output(input_dev*device){
 		(void)window_seat_depart_pointer(old->seat,device,NULL);
 		window_device_release_output(old);
 	}
+	input_device_put(device);
+	return r;
+}
+
+static bool window_input_touchpad_id_equal(
+	const input_dev*device,const input_id*source_id
+){
+	return device&&source_id&&(
+		device->kind==INPUT_DEVICE_TOUCHPAD||
+		device->kind==INPUT_DEVICE_TOUCHSCREEN
+	)&&device->id.bustype==source_id->bustype&&
+		device->id.vendor==source_id->vendor&&
+		device->id.product==source_id->product&&
+		device->id.version==source_id->version;
+}
+
+static int window_input_restore_source(input_dev*device){
+	window_device*target;
+	size_t cursor=0;
+	int r=0;
+	while((target=window_device_acquire_next_output(&cursor))){
+		int current=window_seat_add_input(target->seat,device);
+		window_device_release_output(target);
+		if(current&&!r)r=current;
+	}
+	return r;
+}
+
+int window_input_set_touchpad_grab(
+	const input_id*source_id,bool grabbed
+){
+	input_dev*device=NULL;
+	window_input_source*source;
+	uintn_t flags;
+	int r;
+	if(!source_id)RET(EINVAL);
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	for(size_t index=0;index<window_input_source_capacity;index++){
+		source=&window_input_sources[index];
+		if(source->used&&window_input_touchpad_id_equal(source->device,source_id)){
+			device=source->device;
+			if((r=input_device_get(device))!=0){
+				spinlock_unlock_irqrestore(&window_input_lock,flags);
+				return r;
+			}
+			if(source->touchpad_grabbed==grabbed){
+				spinlock_unlock_irqrestore(&window_input_lock,flags);
+				input_device_put(device);
+				return 0;
+			}
+			source->touchpad_grabbed=grabbed;
+			window_input_generation++;
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	if(!device)RET(ENOENT);
+	if(grabbed){
+		window_input_remove_source_from_outputs(device);
+		r=0;
+	}else r=window_input_restore_source(device);
 	input_device_put(device);
 	return r;
 }

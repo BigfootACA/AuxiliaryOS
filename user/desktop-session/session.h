@@ -83,6 +83,9 @@ struct desktop_session_options{
 	bool no_images;
 	bool exercise_handheld;
 	bool bootmenu;
+	/* Explicitly route the primary phone touch surface to this output. */
+	unsigned touchpad_output;
+	bool touchpad_output_set;
 };
 
 struct desktop_session_process_ops{

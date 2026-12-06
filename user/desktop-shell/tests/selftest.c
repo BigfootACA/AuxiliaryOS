@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../input-options.h"
+#include"../touchpad.h"
 #include"../axis-navigation.h"
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
@@ -17,6 +18,7 @@
 #include<limits.h>
 #include<locale.h>
 #include<linux/input-event-codes.h>
+#include<linux/input.h>
 #include<stdio.h>
 #include<string.h>
 #include<unistd.h>
@@ -106,6 +108,79 @@ static void test_input_options(void){
 	desktop_shell_input_specs_clear(&specs);
 	check(!specs.items&&!specs.count&&!specs.capacity,
 		"input configuration cleanup releases all dynamic storage");
+}
+
+static int touchpad_feed(
+	desktop_shell_touchpad*state,uint16_t type,uint16_t code,int32_t value,
+	desktop_shell_touchpad_event*events,size_t*count
+){
+	struct input_event input={.type=type,.code=code,.value=value};
+	return desktop_shell_touchpad_feed(
+		state,&input,events,DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,count
+	);
+}
+
+static void test_touchpad(void){
+	desktop_shell_touchpad state;
+	desktop_shell_touchpad_event events[DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS];
+	size_t count=0;
+	desktop_shell_touchpad_init(&state);
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,1,events,&count)==0&&
+		!count,"disabled phone touch is not consumed by the desktop route");
+	check(desktop_shell_touchpad_set_enabled(&state,true)==0&&
+		desktop_shell_touchpad_enabled(&state),"touchpad routing enables explicitly");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_SLOT,0,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,1,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,100,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_Y,100,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==0,
+		"a contact starts without pressing the desktop pointer");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,120,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_Y,105,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==3&&
+		events[0].type==EV_REL&&events[0].code==REL_X&&events[0].value==20&&
+		events[1].type==EV_REL&&events[1].code==REL_Y&&events[1].value==5&&
+		events[2].type==EV_SYN,
+		"phone motion moves without holding the desktop button");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,-1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==0,
+		"lifting a moved contact does not synthesize a click");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,2,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,-1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==3&&
+		events[0].type==EV_KEY&&events[0].code==BTN_LEFT&&events[0].value==1&&
+		events[1].type==EV_KEY&&events[1].code==BTN_LEFT&&events[1].value==0&&
+		events[2].type==EV_SYN,"a stationary contact becomes a tap click");
+	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,3,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,100,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==0&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,160,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
+		events[0].type==EV_REL&&events[1].type==EV_SYN&&
+		touchpad_feed(&state,EV_KEY,BTN_LEFT,0,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==0,
+		"an explicit button drag keeps and then releases the desktop button");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_PRESSURE,4,events,&count)==1&&
+		!count&&touchpad_feed(&state,EV_ABS,ABS_MT_TOOL_TYPE,1,events,&count)==1&&
+		!count&&touchpad_feed(&state,EV_KEY,BTN_TOOL_FINGER,1,events,&count)==1&&
+		!count,"touch metadata is consumed without leaking to the phone UI");
+	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&
+		desktop_shell_touchpad_release(&state,events,
+			DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==0&&events[1].type==EV_SYN&&
+		!desktop_shell_touchpad_enabled(&state),
+		"output removal releases a held button and disables routing");
+	check(desktop_shell_touchpad_set_enabled(&state,true)==0&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,4,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&
+		desktop_shell_touchpad_enabled(&state),
+		"a reconnected touch panel starts a fresh route");
 }
 
 static void test_desktop_list(void){
@@ -679,6 +754,7 @@ static void test_ime_status_fetch(void){
 int main(void){
 	test_axis_navigation();
 	test_input_options();
+	test_touchpad();
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();

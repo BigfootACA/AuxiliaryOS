@@ -4249,8 +4249,11 @@ static void test_handheld_kiosk_input_policy(void)
 	wm_frame *frames[] = { &frame };
 	ipcbus_message message = { .tgid = getpid(), .role = AUX_ROLE_SERVICE };
 	ipcbus_writer writer;
+	ipcbus_writer touch_writer;
 	const void *data;
+	const void *touch_data;
 	size_t length;
+	size_t touch_length;
 	uint64_t navigation_revision;
 	struct window_event touch = gesture_event(WINDOW_EVENT_TOUCH_DOWN,
 		100, 400, 590, 1, WINDOW_INPUT_SOURCE_TOUCHSCREEN);
@@ -4317,6 +4320,31 @@ static void test_handheld_kiosk_input_policy(void)
 	check(wm_on_send_input(0, NULL, &message, &state) == 0 &&
 	      wm_mock_action(&mock, 0, WM_TEST_INJECT_INPUT, frame.client_id, 0),
 	      "the authenticated shell submits raw input to the focused app");
+	ipcbus_writer_init(&touch_writer, NULL, 0);
+	ipcbus_write_map_begin(&touch_writer);
+	wm_test_put_int(&touch_writer, "id", WINDOW_UAPI_ID_AUTO);
+	wm_test_put_int(&touch_writer, "sourceKind", WINDOW_INPUT_SOURCE_TOUCHPAD);
+	wm_test_put_int(&touch_writer, "sourceBustype", 3);
+	wm_test_put_int(&touch_writer, "sourceVendor", 1);
+	wm_test_put_int(&touch_writer, "sourceProduct", 1);
+	wm_test_put_int(&touch_writer, "sourceVersion", 1);
+	wm_test_put_int(&touch_writer, "inputType", EV_REL);
+	wm_test_put_int(&touch_writer, "inputCode", REL_X);
+	wm_test_put_int(&touch_writer, "inputValue", 3);
+	wm_test_put_int(&touch_writer, "timestampMs", 101);
+	wm_test_put_int(&touch_writer, "sequence", 2);
+	ipcbus_write_map_end(&touch_writer);
+	check(ipcbus_writer_finish(&touch_writer, &touch_data, &touch_length)==0,
+		"build the cross-output touchpad request");
+	message.value=ipcbus_view_root(touch_data,touch_length,NULL);
+	message.tgid=getpid()+1;
+	mock.count=0;
+	check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
+		"a root service without shell or supervisor authority cannot inject touchpad input");
+	message.tgid=getpid();
+	check(wm_on_send_input(0,NULL,&message,&state)==0&&
+		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
+		"the authorized shell routes touchpad input to the focused target");
 	mock.count = 0;
 	check(wm_gesture_apply_config(&state) == 0 && state.gesture &&
 	      wm_handle_global_input(&state, &touch) == 0 && !state.gesture->active,
@@ -4349,6 +4377,7 @@ static void test_handheld_kiosk_input_policy(void)
 	      "kiosk drops the global window shortcut without closing the target");
 out:
 	ipcbus_writer_fini(&writer);
+	ipcbus_writer_fini(&touch_writer);
 	free(state.gesture);
 	free(state.gesture_extra);
 	state.gesture = NULL;

@@ -7,6 +7,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/interaction/input/input.h>
 #include<kernel/tests/selftest.h>
 #include"../../video/window/seat-private.h"
 
@@ -229,6 +230,49 @@ static void window_touchpad_handoff_test(void){
 	free(device);
 }
 
+static void window_touchpad_grab_test(void){
+	input_dev*device=calloc(1,sizeof(*device));
+	input_event_data event;
+	int r;
+	size_t count;
+	if(!device){
+		window_touchpad_scroll_check(false,"the touchpad grab fixture allocates its input device");
+		return;
+	}
+	device->name="window-touchpad-grab-selftest";
+	device->id=(input_id){
+		.bustype=BUS_VIRTUAL,.vendor=0x4155,.product=0x4752,.version=1,
+	};
+	device->kind=INPUT_DEVICE_TOUCHPAD;
+	if(input_set_capability(device,EV_REL,REL_X)!=0||
+		input_set_capability(device,EV_SYN,SYN_REPORT)!=0){
+		window_touchpad_scroll_check(false,"the touchpad grab fixture exposes relative input");
+		free(device);
+		return;
+	}
+	r=input_register_device(device);
+	window_touchpad_scroll_check(r==0,"the touchpad grab fixture registers with the window input handler");
+	if(!r)r=window_input_set_touchpad_grab(&device->id,true);
+	window_touchpad_scroll_check(
+		r==0,"touchpad mode detaches the source from every phone window seat"
+	);
+	input_event(device,EV_REL,REL_X,4);
+	count=input_fetch_events(device,&event,1);
+	window_touchpad_scroll_check(
+		count==1&&event.code==REL_X&&event.value==4,
+		"detaching the phone seat keeps the shell evdev stream alive"
+	);
+	if(!r)r=window_input_set_touchpad_grab(&device->id,false);
+	window_touchpad_scroll_check(
+		r==0,"leaving touchpad mode restores the source to the phone window seats"
+	);
+	if(device->registered)window_touchpad_scroll_check(
+		input_unregister_device(device)==0,
+		"the touchpad grab fixture unregisters cleanly"
+	);
+	free(device);
+}
+
 static int window_touchpad_scroll_selftest(void){
 	input_dev*touchpad=calloc(1,sizeof(*touchpad));
 	input_dev*routed=calloc(1,sizeof(*routed));
@@ -380,6 +424,7 @@ static int window_touchpad_scroll_selftest(void){
 		"the touchpad integration test seat is released"
 	);
 	window_touchpad_handoff_test();
+	window_touchpad_grab_test();
 	free(compositor);
 	free(source);
 	free(routed);

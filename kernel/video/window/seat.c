@@ -660,6 +660,53 @@ int window_seat_inject_device_input(
 	return r;
 }
 
+int window_seat_inject_pointer_input(
+	window_seat*seat,window*target,const input_event_data*input
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_info info;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!target||!input||(
+		input->type!=EV_REL&&input->type!=EV_KEY&&input->type!=EV_SYN
+	)))RET(EINVAL);
+	if(input->type==EV_REL&&input->code!=REL_X&&input->code!=REL_Y&&
+		input->code!=REL_WHEEL&&input->code!=REL_HWHEEL&&
+		input->code!=REL_WHEEL_HI_RES&&input->code!=REL_HWHEEL_HI_RES)RET(EINVAL);
+	if(input->type==EV_KEY&&(
+		input->code<BTN_LEFT||input->code>BTN_TASK||
+		(input->value!=0&&input->value!=1)
+	))RET(EINVAL);
+	if(input->type==EV_SYN&&(
+		(input->code!=SYN_REPORT&&input->code!=SYN_DROPPED)||input->value
+	))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!window_valid_locked(target,compositor))r=ENOENT;
+	else if(!seat->keyboard_focus_valid||seat->keyboard_focus_id!=target->id)r=EACCES;
+	else if(window_seat_window_info_locked(seat,target->id,&info)!=0)r=EACCES;
+	else if(!seat->injected_pointer_ready){
+		memzero(&seat->injected_pointer,sizeof(seat->injected_pointer));
+		seat->injected_pointer.name="window-seat-touchpad";
+		seat->injected_pointer.kind=INPUT_DEVICE_TOUCHPAD;
+		seat->injected_pointer.properties=INPUT_PROP_POINTER;
+		seat->injected_pointer.id=(input_id){
+			.bustype=BUS_VIRTUAL,.vendor=0x4155,.product=0x5450,.version=1,
+		};
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_X);
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_Y);
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_WHEEL);
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_HWHEEL);
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_WHEEL_HI_RES);
+		(void)input_set_capability(&seat->injected_pointer,EV_REL,REL_HWHEEL_HI_RES);
+		(void)input_set_capability(&seat->injected_pointer,EV_KEY,BTN_LEFT);
+		seat->injected_pointer_ready=true;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)return r;
+	return window_seat_route_input(seat,&seat->injected_pointer,input);
+}
+
 int window_seat_inject_key_to_window(
 	window_seat*seat,window*target,uint32_t keycode,bool pressed
 ){

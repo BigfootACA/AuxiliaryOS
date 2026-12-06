@@ -484,6 +484,7 @@ extern int window_method_manager_resolve_gesture(window_request*request);
 extern int window_method_manager_back(window_request*request);
 extern int window_method_manager_window(window_request*request);
 extern int window_method_manager_action(window_request*request);
+extern int window_method_manager_touchpad(window_request*request);
 extern int window_method_manager_snapshot(window_request*request);
 extern int window_method_manager_capture(window_request*request);
 extern int window_method_clipboard_set(window_request*request);

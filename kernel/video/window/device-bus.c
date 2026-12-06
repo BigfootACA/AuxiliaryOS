@@ -332,6 +332,7 @@ static const window_method window_methods[]={
 	{"ManagerBack",window_method_manager_back,WINDOW_METHOD_OWNER},
 	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_OWNER},
 	{"ManagerAction",window_method_manager_action,WINDOW_METHOD_OWNER},
+	{"ManagerTouchpad",window_method_manager_touchpad,WINDOW_METHOD_OWNER},
 	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_OWNER},
 	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_OWNER},
 	{"ClipboardSet",window_method_clipboard_set,0},

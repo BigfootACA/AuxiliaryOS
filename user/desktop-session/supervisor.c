@@ -46,6 +46,7 @@ static size_t session_build_argv(
 	const desktop_session_options*options=session->options;
 	const char*display=options->displays[service->display_index].text;
 	unsigned display_id=options->displays[service->display_index].id;
+	char touchpad_wm[DESKTOP_SESSION_WM_PATH_MAX];
 	size_t count=0;
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
 		count=session_add_arg(arguments,capacity,count,"/bin/window-manager");
@@ -152,6 +153,17 @@ static size_t session_build_argv(
 			);
 			if(count==SIZE_MAX)return SIZE_MAX;
 			count=session_add_arg(arguments,capacity,count,input->path);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->touchpad_output_set&&service->display_index==0){
+			int length=snprintf(
+				touchpad_wm,sizeof(touchpad_wm),WM_BUS_PREFIX "%u",
+				options->touchpad_output
+			);
+			if(length<0||(size_t)length>=sizeof(touchpad_wm))return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,"--touchpad-wm");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,touchpad_wm);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 		count=session_add_arg(arguments,capacity,count,"--mode");
@@ -366,6 +378,14 @@ static bool session_options_valid(const desktop_session_options*options){
 			options->displays[index].id>WINDOW_OUTPUT_INDEX_MAX)return false;
 		for(size_t previous=0;previous<index;previous++)
 			if(options->displays[previous].id==options->displays[index].id)return false;
+	}
+	if(options->touchpad_output_set){
+		bool primary=false,target=false;
+		for(size_t index=0;index<options->display_count;index++){
+			primary|=options->displays[index].id==0;
+			target|=options->displays[index].id==options->touchpad_output;
+		}
+		if(!primary||!target||options->touchpad_output==0)return false;
 	}
 	for(size_t input=0;input<options->input_count;input++){
 		bool found=false;

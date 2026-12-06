@@ -678,6 +678,10 @@ extern int gui_window_client_manager_send_input(
 );
 /* Cancels the touches on a window, which then sees nothing more of them: a swipe the manager takes for itself. */
 extern int gui_window_client_manager_cancel_touches(gui_window_client*client,uint32_t window_id,uint64_t cookie);
+extern int gui_window_client_manager_touchpad(
+	gui_window_client*client,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed
+);
 extern int gui_window_client_accessibility_set(
 	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation
 );

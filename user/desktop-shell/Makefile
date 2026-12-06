@@ -10,6 +10,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/search-query.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/axis-navigation.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/notification-store.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/touchpad.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-shortcuts.c.o
@@ -75,6 +76,7 @@ $(O)/user/desktop-shell.elf: $(target-user-desktop-shell)
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/axis-navigation.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/input-options.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/touchpad.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-shortcuts.c.o

@@ -3096,8 +3096,10 @@ int gui_window_client_manager_send_input(
 ){
 	ipcbus_writer args;
 	if((source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
-		source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)||
-		(input_type!=EV_SYN&&input_type!=EV_KEY&&input_type!=EV_ABS)||
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD)||
+		(input_type!=EV_SYN&&input_type!=EV_KEY&&input_type!=EV_ABS&&
+			input_type!=EV_REL)||
 		timestamp_ms>INT64_MAX||sequence>INT64_MAX){errno=EINVAL;return -1;}
 	if(input_type==EV_SYN&&(input_code>SYN_MAX||input_value!=0)){
 		errno=EINVAL;
@@ -3108,6 +3110,9 @@ int gui_window_client_manager_send_input(
 		return -1;
 	}
 	if(input_type==EV_ABS&&input_code>ABS_MAX){errno=EINVAL;return -1;}
+	if(input_type==EV_REL&&(
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD||input_code>REL_MAX
+	)){errno=EINVAL;return -1;}
 	if(gui_window_manager_action(client,&args,"injectInput",window_id,cookie)<0)
 		return -1;
 	gui_window_arg_int(&args,"sourceKind",source_kind);
@@ -3127,6 +3132,21 @@ int gui_window_client_manager_cancel_touches(gui_window_client*client,uint32_t w
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"cancelTouches",window_id,cookie)<0)return -1;
 	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_touchpad(
+	gui_window_client*client,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed
+){
+	ipcbus_writer args;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"sourceBustype",source_bustype);
+	gui_window_arg_int(&args,"sourceVendor",source_vendor);
+	gui_window_arg_int(&args,"sourceProduct",source_product);
+	gui_window_arg_int(&args,"sourceVersion",source_version);
+	gui_window_arg_bool(&args,"grabbed",grabbed);
+	return gui_window_call_open(client,"ManagerTouchpad",&args,NULL);
 }
 
 /* --------------------------------------------------- accessibility */

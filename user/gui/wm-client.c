@@ -356,16 +356,21 @@ int gui_wm_client_send_input(
 	int32_t input_value,uint64_t timestamp_ms,uint64_t sequence
 ){
 	ipcbus_writer writer;
-	if(!window_id||timestamp_ms>INT64_MAX||sequence>INT64_MAX||
+	if(timestamp_ms>INT64_MAX||sequence>INT64_MAX||
 		(source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
-		source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)||
-		(input_type!=EV_SYN&&input_type!=EV_KEY&&input_type!=EV_ABS)){
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD)||
+		(input_type!=EV_SYN&&input_type!=EV_KEY&&input_type!=EV_ABS&&
+			input_type!=EV_REL)){
 		errno=EINVAL;
 		return -1;
 	}
 	if((input_type==EV_SYN&&(input_code>SYN_MAX||input_value!=0))||
 		(input_type==EV_KEY&&(input_code>KEY_MAX||input_value<0||input_value>2))||
-		(input_type==EV_ABS&&input_code>ABS_MAX)){
+		(input_type==EV_ABS&&input_code>ABS_MAX)||
+		(input_type==EV_REL&&(
+			source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD||input_code>REL_MAX
+		))){
 		errno=EINVAL;
 		return -1;
 	}
@@ -395,6 +400,22 @@ int gui_wm_client_send_input(
 	ipcbus_write_int(&writer,(int64_t)sequence);
 	ipcbus_write_map_end(&writer);
 	return wm_call(path,"SendInput",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
+}
+
+int gui_wm_client_touchpad_route(
+	const char*path,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed
+){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"sourceBustype");ipcbus_write_int(&writer,source_bustype);
+	ipcbus_write_key(&writer,"sourceVendor");ipcbus_write_int(&writer,source_vendor);
+	ipcbus_write_key(&writer,"sourceProduct");ipcbus_write_int(&writer,source_product);
+	ipcbus_write_key(&writer,"sourceVersion");ipcbus_write_int(&writer,source_version);
+	ipcbus_write_key(&writer,"grabbed");ipcbus_write_bool(&writer,grabbed);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"TouchpadRoute",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
 int gui_wm_client_handheld_lifecycle_state(

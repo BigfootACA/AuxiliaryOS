@@ -925,6 +925,21 @@ bool wm_send_input_authorized(
 		!strcmp(shell->title,"Desktop Shell");
 }
 
+static bool wm_touchpad_input_authorized(
+	const wm_state*state,const gui_window_manager_window*shell,
+	const ipcbus_message*message
+){
+	/* A phone shell is a trusted service broker, but does not own this WM's shell. */
+	if(!state||!shell||!message||message->uid||
+		message->role!=AUX_ROLE_SERVICE||!shell->id||!shell->birth||
+		!(shell->flags&WINDOW_STATE_VISIBLE)||shell->role!=WINDOW_ROLE_SHELL||
+		strcmp(shell->title,"Desktop Shell"))return false;
+	if(wm_send_input_authorized(shell,message->tgid,message->role))return true;
+	return message->bus&&message->tgid==state->trust.supervisor_tgid&&
+		(!state->trust.supervisor_bus||message->bus==state->trust.supervisor_bus)&&
+		wm_pidfd_alive(state->trust.supervisor_fd);
+}
+
 bool wm_is_global_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
@@ -4684,9 +4699,10 @@ int32_t wm_on_send_input(
 		.flags=WINDOW_EVENT_GLOBAL,
 	};
 	uint32_t id,kind,bustype,vendor,product,version,type,code;
-	int64_t value,timestamp,sequence;
+	int64_t input_id,value,timestamp,sequence;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0||
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"id"),&input_id)||
+		input_id<0||input_id>UINT32_MAX||
 		wm_bus_number(message,"sourceKind",WINDOW_INPUT_SOURCE_GAMEPAD,&kind)<0||
 		wm_bus_number(message,"sourceBustype",UINT16_MAX,&bustype)<0||
 		wm_bus_number(message,"sourceVendor",UINT16_MAX,&vendor)<0||
@@ -4701,12 +4717,32 @@ int32_t wm_on_send_input(
 		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
 		sequence<0)return wm_bus_error(call,EINVAL);
 	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
-	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
+	id=input_id==WINDOW_UAPI_ID_AUTO?0:(uint32_t)input_id;
+	{
+		gui_window_manager_window shell={0};
+		if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+		)<0)return wm_bus_error(call,EACCES);
+		/* Raw input is a shell/input-broker capability, not a focus capability. */
+		if((kind==WINDOW_INPUT_SOURCE_TOUCHPAD&&
+			!wm_touchpad_input_authorized(state,&shell,message))||
+			(kind!=WINDOW_INPUT_SOURCE_TOUCHPAD&&
+			!wm_send_input_authorized(&shell,message->tgid,message->role)))
+			return wm_bus_error(call,EACCES);
+	}
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
-		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)return wm_bus_error(call,EINVAL);
+		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
+		kind!=WINDOW_INPUT_SOURCE_TOUCHPAD)return wm_bus_error(call,EINVAL);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)
 		return wm_bus_error(call,errno);
+	if(!id){
+		if(kind!=WINDOW_INPUT_SOURCE_TOUCHPAD||!status.focused_id||
+			status.focused_id==WINDOW_UAPI_ID_AUTO)
+			return wm_bus_error(call,EACCES);
+		id=status.focused_id;
+	}
+	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(status.focused_id!=id)return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_send_input(
 		&state->manager,id,kind,(uint16_t)bustype,(uint16_t)vendor,
@@ -4719,6 +4755,31 @@ int32_t wm_on_send_input(
 	activity.input.input_code=(uint16_t)code;
 	activity.input.input_value=(int32_t)value;
 	wm_state_note_activity(state,&activity);
+	return 0;
+}
+
+static int32_t wm_on_touchpad_route(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window shell={0};
+	uint32_t bustype,vendor,product,version;
+	bool grabbed;
+	(void)bus;
+	if(wm_bus_number(message,"sourceBustype",UINT16_MAX,&bustype)<0||
+		wm_bus_number(message,"sourceVendor",UINT16_MAX,&vendor)<0||
+		wm_bus_number(message,"sourceProduct",UINT16_MAX,&product)<0||
+		wm_bus_number(message,"sourceVersion",UINT16_MAX,&version)<0||
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"grabbed"),&grabbed))
+		return wm_bus_error(call,EINVAL);
+	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0||!wm_touchpad_input_authorized(state,&shell,message))
+		return wm_bus_error(call,EACCES);
+	if(gui_window_client_manager_touchpad(
+		&state->manager,(uint16_t)bustype,(uint16_t)vendor,
+		(uint16_t)product,(uint16_t)version,grabbed
+	)<0)return wm_bus_error(call,errno);
 	return 0;
 }
 
@@ -5148,6 +5209,7 @@ int wm_bus_open(wm_state*state){
 		{"ExitKiosk",wm_on_exit_kiosk,false,false,0},
 		{"KioskStatus",wm_on_kiosk_status,false,false,0},
 		{"SendInput",wm_on_send_input,false,false,11},
+		{"TouchpadRoute",wm_on_touchpad_route,false,false,5},
 		{"HandheldLifecycle",wm_on_handheld_lifecycle,false,false,5},
 		{"HandheldLifecycleAck",wm_on_handheld_lifecycle_ack,false,false,5},
 		{"SetSafeArea",wm_on_set_safe_area,false,true,5},

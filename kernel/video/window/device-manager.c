@@ -687,6 +687,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		uint32_t source_kind,bustype,vendor,product,version,type,code;
 		input_id source_id;
 		input_event_data input;
+		if((r=kiosk_guard_input_check(true)))return r;
 		if((r=window_arg_require(window_arg_u32(request,"sourceKind",&source_kind)))||
 			(r=window_arg_require(window_arg_u32(request,"sourceBustype",&bustype)))||
 			(r=window_arg_require(window_arg_u32(request,"sourceVendor",&vendor)))||
@@ -698,14 +699,16 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			(r=window_arg_uint(request,"timestampMs",INT64_MAX,&timestamp))||
 			(r=window_arg_uint(request,"sequence",INT64_MAX,&sequence)))return r;
 		if((source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
-			source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)||
+			source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
+			source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD)||
 			bustype>UINT16_MAX||vendor>UINT16_MAX||product>UINT16_MAX||
 			version>UINT16_MAX||input_value<INT32_MIN||input_value>INT32_MAX||
 			!sequence)RET(EINVAL);
 		if((type==EV_SYN&&(code>WINDOW_INPUT_SYN_MAX||input_value))||
 			(type==EV_KEY&&(code>KEY_MAX||input_value<0||input_value>2))||
 			(type==EV_ABS&&code>ABS_MAX)||
-			(type!=EV_SYN&&type!=EV_KEY&&type!=EV_ABS))RET(EINVAL);
+			(type==EV_REL&&(code>REL_MAX||source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD))||
+			(type!=EV_SYN&&type!=EV_KEY&&type!=EV_ABS&&type!=EV_REL))RET(EINVAL);
 		if(!target->device||!target->device->seat)RET(ENODEV);
 		source_id=(input_id){
 			.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
@@ -715,6 +718,10 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			.timestamp_ms=timestamp,.sequence=sequence,.type=(uint16_t)type,
 			.code=(uint16_t)code,.value=(int32_t)input_value,.synthetic=true,
 		};
+		if(source_kind==WINDOW_INPUT_SOURCE_TOUCHPAD)
+			return window_seat_inject_pointer_input(
+				target->device->seat,target->win,&input
+			);
 		return window_seat_inject_device_input(
 			target->device->seat,target->win,&input,source_kind,&source_id
 		);
@@ -819,6 +826,23 @@ int window_method_manager_action(window_request*request){
 out:
 	window_client_put(target);
 	return r;
+}
+
+int window_method_manager_touchpad(window_request*request){
+	input_id source_id;
+	uint32_t bustype,vendor,product,version;
+	bool grabbed;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"sourceBustype",&bustype)))||
+		(r=window_arg_require(window_arg_u32(request,"sourceVendor",&vendor)))||
+		(r=window_arg_require(window_arg_u32(request,"sourceProduct",&product)))||
+		(r=window_arg_require(window_arg_u32(request,"sourceVersion",&version)))||
+		(r=window_arg_require(window_arg_bool(request,"grabbed",&grabbed))))return r;
+	source_id=(input_id){
+		.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
+		.product=(uint16_t)product,.version=(uint16_t)version,
+	};
+	return window_input_set_touchpad_grab(&source_id,grabbed);
 }
 
 int window_method_manager_snapshot(window_request*request){

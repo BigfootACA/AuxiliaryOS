@@ -225,6 +225,9 @@ struct window_seat{
 	bool dispatching;
 	bool stopping;
 	bool registered;
+	/* Stable virtual pointer source used by trusted seat brokers. */
+	input_dev injected_pointer;
+	bool injected_pointer_ready;
 };
 
 struct window_seat_batch{
