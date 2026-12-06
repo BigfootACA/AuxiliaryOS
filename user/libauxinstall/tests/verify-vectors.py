@@ -33,7 +33,7 @@ def reference():
     release_key = bytes(range(32))
     serial = "test-測試".encode()
     iid = uuid.UUID("00112233-4455-6677-8899-aabbccddeeff")
-    aids = [bytes(range(start, start + 16)) for start in (32, 48, 64, 80)]
+    aids = [bytes(range(start, start + 16)) for start in (32, 48, 64, 80, 96, 112)]
     ceks = [bytes(range(start, start + 32)) for start in (64, 96)]
     private = [Ed25519PrivateKey.from_private_bytes(bytes(range(start, start + 32)))
                for start in (128, 160)]
@@ -84,6 +84,24 @@ def reference():
     empty = ChaCha20Poly1305(ceks[1]).encrypt(
         bytes(12), b"", b"AUXCHK1" + aids[1] + struct.pack(">QQB", 0, 0, 1))
 
+    def make_hashtree(lengths):
+        parts = [artifact_plain(i, length) for i, length in enumerate(lengths)]
+        leaves = [hashlib.sha256(b"\0" + part).digest() for part in parts]
+        level = leaves
+        while len(level) > 1:
+            level = [hashlib.sha256(b"\1" + level[i] + level[i + 1]).digest()
+                     if i + 1 < len(level) else level[i]
+                     for i in range(0, len(level), 2)]
+        tree = b"AUXHTREE1" + struct.pack(">IQI", CHUNK, sum(lengths), len(leaves))
+        tree += b"".join(leaves)
+        return b"".join(parts), tree, {
+            "plain_sizes": lengths, "plain_generator": "byte[j] = (j + leaf_index) % 251",
+            "root": level[0].hex(), "tree": tree.hex(),
+        }
+
+    _, _, single_leaf = make_hashtree([37])
+    windows, windows_tree, three_leaves = make_hashtree(chunk_lengths)
+
     def file_entry(i, role, name, kind, plain_size, data, target):
         return dict(artifact_id=aids[i].hex(), role=role, name=name, kind=kind,
                     plain_size=plain_size, cipher_size=len(data),
@@ -97,15 +115,24 @@ def reference():
              file_entry(1, "driver-pack", "empty.enc", "chunked", 0, empty, ""),
              file_entry(3, "module", "installer.sealed", "sealed",
                         len(bytes.fromhex(seals[1]["plain"])),
-                        bytes.fromhex(seals[1]["sealed"]), "")]
-    manifest = compact(dict(version=1, install_id=str(iid), release_id=release,
-                            plan=dict(windows_target_bytes=0, userdata_mode="keep",
-                                      default_boot="auxiliaryos"), files=files))
-    signed = b"AUXINSTALL1\n" + kids[1].hex().encode()
-    signed += b"\n7\n%d\n64\n" % len(manifest) + manifest
-    sig = private[1].sign(signed)
-    private[1].public_key().verify(sig, signed)
-    envelope = signed + sig
+                        bytes.fromhex(seals[1]["sealed"]), ""),
+             file_entry(4, "windows-image", "install.wim", "plain", total, windows, ""),
+             file_entry(5, "hash-tree", "install.wim.hashtree", "plain",
+                        len(windows_tree), windows_tree, "")]
+    files[3]["hashtree"] = {"name": files[4]["name"], "leaf_size": CHUNK,
+                            "root": three_leaves["root"]}
+    def envelope(entries):
+        manifest = compact(dict(version=1, install_id=str(iid), release_id=release,
+                                plan=dict(windows_target_bytes=0, userdata_mode="keep",
+                                          default_boot="auxiliaryos"), files=entries))
+        signed = b"AUXINSTALL1\n" + kids[1].hex().encode()
+        signed += b"\n7\n%d\n64\n" % len(manifest) + manifest
+        sig = private[1].sign(signed)
+        private[1].public_key().verify(sig, signed)
+        return (signed + sig).hex()
+
+    orphan = [entry for entry in files if entry["role"] != "windows-image"]
+    overlap = dict(files[3], plain_chunk_sha256=[bytes(32).hex()] * len(chunk_lengths))
 
     def tlv(kind, data):
         return struct.pack(">HH", kind, len(data)) + data
@@ -141,6 +168,7 @@ def reference():
         "install_id": str(iid), "board_serial_utf8": serial.hex(),
         "release_key": release_key.hex(),
         "attest": {"test_report_key": report_key.hex(), "cases": attest},
+        "hashtrees": {"one_leaf": single_leaf, "three_leaves": three_leaves},
         "hkdf": {"salt": iid.hex, "stage2": stage_kdf, "cek_wrap": wrap_kdf},
         "test_keys": {
             name: {"seed": key.private_bytes_raw().hex(), "public": pub.hex(),
@@ -163,7 +191,9 @@ def reference():
         "binding": {"record": binding(1, expires), "expires": expires,
                     "persistent_record": binding(2, (1 << 64) - 1)},
         "manifest": {
-            "envelope": envelope.hex(), "version": 7,
+            "envelope": envelope(files), "version": 7,
+            "orphan_tree": envelope(orphan),
+            "overlapping_tree": envelope(files[:3] + [overlap, files[4]]),
             "version_policy": {
                 "new_floor_allows": 6, "new_floor_rejects": 7,
                 "resume": {"install_id": str(iid), "version": 7, "floor": 7},
@@ -217,7 +247,7 @@ def main():
     assert fixture.read_bytes() == chunks
     if args.c_check:
         subprocess.run([args.c_check.resolve(), fixture], check=True)
-    print("Python verified provider, HKDF, CEK, seals, chunks, binding, manifest and attestations")
+    print("Python verified provider, crypto, binding, manifest, hash trees and attestations")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "internal.h"
 #include <auxinstall/crypto-params.h>
+#include <auxinstall/hashtree.h>
 #include <auxinstall/provider.h>
 #include <string.h>
 
@@ -42,6 +43,8 @@ static enum aux_install_artifact_role artifact_role(struct aux_install_bytes rol
 		return AUX_INSTALL_ROLE_WINDOWS_IMAGE;
 	if (equal_text(role, "local-file"))
 		return AUX_INSTALL_ROLE_LOCAL_FILE;
+	if (equal_text(role, "hash-tree"))
+		return AUX_INSTALL_ROLE_HASH_TREE;
 	return 0;
 }
 
@@ -72,6 +75,35 @@ static bool plan_read(struct aux_cursor *cursor, struct aux_install_plan *plan)
 	else
 		return false;
 	return aux_literal(cursor, "}");
+}
+
+static bool tree_read(struct aux_cursor *cursor, struct aux_install_artifact *artifact)
+{
+	static const char suffix[] = ".hashtree";
+	struct aux_install_bytes name;
+	uint64_t bytes;
+
+	if (aux_literal(cursor, "}"))
+		return true;
+	if (artifact->encoding != AUX_INSTALL_PLAIN || artifact->role == AUX_INSTALL_ROLE_HASH_TREE ||
+	    artifact->plain_chunk_count ||
+	    aux_install_hashtree_size(artifact->plain_size, &bytes) ||
+	    !aux_literal(cursor, ",\"hashtree\":{\"name\":"))
+		return false;
+	name = quoted(cursor);
+	if (name.size != artifact->name.size + sizeof(suffix) - 1 ||
+	    name.size > AUX_INSTALL_NAME_MAX ||
+	    memcmp(name.data, artifact->name.data, artifact->name.size) ||
+	    memcmp(name.data + artifact->name.size, suffix, sizeof(suffix) - 1) ||
+	    !aux_literal(cursor, ",\"leaf_size\":") || !aux_decimal(cursor, &bytes) ||
+	    bytes != AUX_INSTALL_HASHTREE_LEAF_SIZE ||
+	    !aux_literal(cursor, ",\"root\":") ||
+	    !aux_hex(quoted(cursor), artifact->hashtree.root, sizeof(artifact->hashtree.root)) ||
+	    !aux_literal(cursor, "}}"))
+		return false;
+	artifact->hashtree.name = name;
+	artifact->hashtree.leaf_size = (uint32_t)bytes;
+	return true;
 }
 
 static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact *artifact)
@@ -135,9 +167,12 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	     !aux_name(artifact->target_partition, AUX_INSTALL_NAME_MAX)) ||
 	    !aux_literal(cursor, ",\"plain_chunk_sha256\":["))
 		return AUX_INSTALL_E_FORMAT;
+	if (artifact->role == AUX_INSTALL_ROLE_HASH_TREE &&
+	    (artifact->encoding != AUX_INSTALL_PLAIN || artifact->target_partition.size))
+		return AUX_INSTALL_E_FORMAT;
 	if (aux_literal(cursor, "]"))
-		return aux_literal(cursor, "}") ? AUX_INSTALL_OK : AUX_INSTALL_E_FORMAT;
-	if (artifact->encoding != AUX_INSTALL_PLAIN)
+		return tree_read(cursor, artifact) ? AUX_INSTALL_OK : AUX_INSTALL_E_FORMAT;
+	if (artifact->encoding != AUX_INSTALL_PLAIN || artifact->role == AUX_INSTALL_ROLE_HASH_TREE)
 		return AUX_INSTALL_E_FORMAT;
 	artifact->plain_chunk_hashes.data = cursor->data;
 	do {
@@ -153,14 +188,39 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	return AUX_INSTALL_OK;
 }
 
+static bool tree_relation_valid(struct aux_install_bytes list, const struct aux_install_artifact *file)
+{
+	struct aux_cursor cursor = {list.data, list.size};
+	uint64_t size = 0;
+	bool reverse = file->role == AUX_INSTALL_ROLE_HASH_TREE;
+	struct aux_install_bytes name = reverse ? file->name : file->hashtree.name;
+
+	if (!reverse && aux_install_hashtree_size(file->plain_size, &size))
+		return false;
+	do {
+		struct aux_install_artifact candidate;
+		struct aux_install_bytes other;
+
+		if (artifact_read(&cursor, &candidate))
+			return false;
+		other = reverse ? candidate.hashtree.name : candidate.name;
+		if (name.size == other.size && !memcmp(name.data, other.data, name.size))
+			return reverse ||
+			       (candidate.role == AUX_INSTALL_ROLE_HASH_TREE && candidate.plain_size == size);
+	} while (aux_literal(&cursor, ","));
+	return false;
+}
+
 static int body_read(struct aux_cursor *cursor, struct aux_install_manifest *manifest)
 {
 	struct {
 		uint8_t id[AUX_INSTALL_UUID_SIZE];
-		struct aux_install_bytes name;
+		uint16_t name_offset;
+		uint16_t name_size;
 	} seen[AUX_INSTALL_ARTIFACT_MAX];
 	struct aux_install_artifact artifact;
 	const uint8_t *end;
+	const uint8_t *body = cursor->data;
 
 	if (!aux_literal(cursor, "{\"version\":1,\"install_id\":") ||
 	    !aux_uuid(quoted(cursor), manifest->install_id) ||
@@ -182,18 +242,30 @@ static int body_read(struct aux_cursor *cursor, struct aux_install_manifest *man
 			return error;
 		for (size_t i = 0; i < index; i++) {
 			if (!memcmp(seen[i].id, artifact.artifact_id, sizeof(seen[i].id)) ||
-			    (seen[i].name.size == artifact.name.size &&
-			     !memcmp(seen[i].name.data, artifact.name.data, artifact.name.size)))
+			    (seen[i].name_size == artifact.name.size &&
+			     !memcmp(body + seen[i].name_offset, artifact.name.data, artifact.name.size)))
 				return AUX_INSTALL_E_FORMAT;
 		}
 		memcpy(seen[index].id, artifact.artifact_id, sizeof(seen[index].id));
-		seen[index].name = artifact.name;
+		seen[index].name_offset = (uint16_t)(artifact.name.data - body);
+		seen[index].name_size = (uint16_t)artifact.name.size;
 		manifest->artifact_count++;
 	} while (aux_literal(cursor, ","));
 	end = cursor->data;
 	if (!aux_literal(cursor, "]}") || cursor->size)
 		return AUX_INSTALL_E_FORMAT;
 	manifest->artifacts.size = end - manifest->artifacts.data;
+	{
+		struct aux_cursor entries = {manifest->artifacts.data, manifest->artifacts.size};
+
+		do {
+			if (artifact_read(&entries, &artifact))
+				return AUX_INSTALL_E_FORMAT;
+			if ((artifact.hashtree.name.data || artifact.role == AUX_INSTALL_ROLE_HASH_TREE) &&
+			    !tree_relation_valid(manifest->artifacts, &artifact))
+				return AUX_INSTALL_E_FORMAT;
+		} while (aux_literal(&entries, ","));
+	}
 	return AUX_INSTALL_OK;
 }
 

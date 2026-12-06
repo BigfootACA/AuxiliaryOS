@@ -18,6 +18,8 @@ arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_ke
               bind_record=crypto["binding"]["record"],
               persistent_record=crypto["binding"]["persistent_record"],
               manifest=crypto["manifest"]["envelope"],
+              orphan_tree=crypto["manifest"]["orphan_tree"],
+              overlapping_tree=crypto["manifest"]["overlapping_tree"],
               floor_record=crypto["manifest"]["version_policy"]["floor_record"],
               cipher_sha256=crypto["chunked"]["cipher_sha256"],
               empty=crypto["chunked"]["empty_chunk"]["cipher"])
@@ -29,6 +31,9 @@ for i, item in enumerate(crypto["cek_wrap"]):
 for i, item in enumerate(crypto["seals"], 1):
     for key in ("artifact_id", "plain", "sealed"):
         arrays[f"seal_{i}_{key}"] = item[key]
+for name, item in crypto["hashtrees"].items():
+    arrays[f"{name}_tree"] = item["tree"]
+    arrays[f"{name}_root"] = item["root"]
 
 print("/* Test fixtures only. Generated from vectors.json. */")
 for name, value in arrays.items():

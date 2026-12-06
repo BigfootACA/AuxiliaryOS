@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include <auxinstall/bind.h>
 #include <auxinstall/crypto-params.h>
+#include <auxinstall/hashtree.h>
 #include <auxinstall/provider.h>
 #include <auxinstall/service.h>
 #include <monocypher-ed25519.h>
@@ -61,9 +62,10 @@ static void signatures(void)
 	struct aux_install_manifest manifest;
 	struct aux_install_artifact file;
 	struct aux_install_bind binding;
-	uint8_t damaged[sizeof(v_manifest)];
+	static uint8_t damaged[sizeof(v_manifest)];
 	uint8_t bind[sizeof(v_persistent_record)];
-	char forged[2048], body[2048];
+	static char forged[sizeof(v_manifest) + AUX_INSTALL_RELEASE_MAX + 64];
+	static char body[sizeof(forged)];
 	const char *release;
 	size_t prefix, body_size;
 	int n;
@@ -71,7 +73,7 @@ static void signatures(void)
 	check(!VERIFY(v_manifest, sizeof(v_manifest), 6) && manifest.version == 7 &&
 	      manifest.plan.userdata_mode == AUX_INSTALL_USERDATA_KEEP &&
 	      manifest.plan.default_boot == AUX_INSTALL_BOOT_AUXILIARYOS &&
-	      !memcmp(manifest.install_id, v_install_id, 16) && manifest.artifact_count == 3,
+	      !memcmp(manifest.install_id, v_install_id, 16) && manifest.artifact_count == 5,
 	      "signed manifest and plan");
 	check(!aux_install_manifest_artifact(&manifest, 0, &file) &&
 	      !memcmp(file.artifact_id, v_wrap_0_artifact_id, 16) &&
@@ -82,6 +84,18 @@ static void signatures(void)
 	check(!aux_install_manifest_artifact(&manifest, 2, &file) &&
 	      file.role == AUX_INSTALL_ROLE_MODULE && file.encoding == AUX_INSTALL_SEALED,
 	      "signed sealed module");
+	check(!aux_install_manifest_artifact(&manifest, 3, &file) &&
+	      file.role == AUX_INSTALL_ROLE_WINDOWS_IMAGE &&
+	      file.hashtree.leaf_size == AUX_INSTALL_HASHTREE_LEAF_SIZE &&
+	      file.hashtree.name.size == sizeof("install.wim.hashtree") - 1 &&
+	      !memcmp(file.hashtree.root, v_three_leaves_root, 32), "signed hash tree reference");
+	check(!aux_install_manifest_artifact(&manifest, 4, &file) &&
+	      file.role == AUX_INSTALL_ROLE_HASH_TREE && !file.target_partition.size,
+	      "tree artifact has a dedicated non-write role");
+	check(VERIFY(v_orphan_tree, sizeof(v_orphan_tree), 0) == AUX_INSTALL_E_FORMAT,
+	      "signed orphan hash tree rejected");
+	check(VERIFY(v_overlapping_tree, sizeof(v_overlapping_tree), 0) == AUX_INSTALL_E_FORMAT,
+	      "signed file cannot use both kinds of leaf digest");
 	check(VERIFY(v_manifest, sizeof(v_manifest), 7) == AUX_INSTALL_E_ROLLBACK,
 	      "version floor");
 	check(VERIFY(v_manifest, sizeof(v_manifest) - 1, 0) == AUX_INSTALL_E_FORMAT,
@@ -206,6 +220,52 @@ static void key_and_aead(void)
 				      v_empty, sizeof(v_empty)), "empty authenticated chunk");
 	check(aux_install_chunk_layout(UINT64_MAX, NULL, NULL) == AUX_INSTALL_E_LIMIT,
 	      "cipher size overflow");
+}
+
+static void hashtrees(void)
+{
+	const size_t leaf_size = AUX_INSTALL_HASHTREE_LEAF_SIZE;
+	struct aux_install_hashtree_ref ref = {.leaf_size = leaf_size};
+	struct aux_install_hashtree tree;
+	uint8_t damaged[sizeof(v_three_leaves_tree)];
+	uint8_t *data = malloc(leaf_size);
+
+	check(data != NULL, "allocate hash tree leaf fixture");
+	if (!data)
+		return;
+	memcpy(ref.root, v_one_leaf_root, sizeof(ref.root));
+	check(!aux_install_hashtree_open(v_one_leaf_tree, sizeof(v_one_leaf_tree), 37, &ref, &tree) &&
+	      tree.leaf_count == 1, "one-leaf tree uses the leaf as root");
+	for (size_t i = 0; i < 37; i++)
+		data[i] = i % 251;
+	check(!aux_install_hashtree_leaf_verify(&tree, 0, data, 37), "one short leaf authenticates");
+	memcpy(ref.root, v_three_leaves_root, sizeof(ref.root));
+	check(!aux_install_hashtree_open(v_three_leaves_tree, sizeof(v_three_leaves_tree),
+					 leaf_size * 2 + 37, &ref, &tree) &&
+	      tree.leaf_count == 3, "three-leaf tree promotes the odd leaf");
+	for (uint32_t leaf = 0; leaf < 3; leaf++) {
+		size_t size = leaf == 2 ? 37 : leaf_size;
+
+		for (size_t i = 0; i < size; i++)
+			data[i] = (i + leaf) % 251;
+		check(!aux_install_hashtree_leaf_verify(&tree, leaf, data, size), "leaf digest matches");
+	}
+	data[36] ^= 1;
+	check(aux_install_hashtree_leaf_verify(&tree, 2, data, 37) == AUX_INSTALL_E_DIGEST,
+	      "changed short leaf fails verification");
+	check(aux_install_hashtree_leaf_verify(&tree, 2, data, 36) == AUX_INSTALL_E_FORMAT,
+	      "truncated short leaf fails");
+	check(aux_install_hashtree_open(v_three_leaves_tree, sizeof(v_three_leaves_tree) - 1,
+					leaf_size * 2 + 37, &ref, &tree) == AUX_INSTALL_E_FORMAT,
+	      "truncated tree rejected");
+	memcpy(damaged, v_three_leaves_tree, sizeof(damaged));
+	damaged[sizeof(damaged) - 1] ^= 1;
+	check(aux_install_hashtree_open(damaged, sizeof(damaged), leaf_size * 2 + 37, &ref, &tree) ==
+	      AUX_INSTALL_E_DIGEST && !tree.leaves, "corrupt leaf hash changes the root");
+	damaged[24] ^= 1;
+	check(aux_install_hashtree_open(damaged, sizeof(damaged), leaf_size * 2 + 37, &ref, &tree) ==
+	      AUX_INSTALL_E_FORMAT, "hash tree leaf count matches declared size");
+	free(data);
 }
 
 static void chunk_files(const char *path)
@@ -436,6 +496,7 @@ int main(int argc, char **argv)
 	signatures();
 	rollback_policy();
 	key_and_aead();
+	hashtrees();
 	provider();
 	provider_requests();
 	service();

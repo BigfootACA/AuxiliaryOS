@@ -39,6 +39,7 @@ enum aux_install_artifact_role {
 	AUX_INSTALL_ROLE_PARTITION_IMAGE,
 	AUX_INSTALL_ROLE_WINDOWS_IMAGE,
 	AUX_INSTALL_ROLE_LOCAL_FILE,
+	AUX_INSTALL_ROLE_HASH_TREE,
 };
 
 enum aux_install_artifact_encoding {
@@ -64,6 +65,12 @@ struct aux_install_plan {
 	enum aux_install_default_boot default_boot;
 };
 
+struct aux_install_hashtree_ref {
+	struct aux_install_bytes name;
+	uint32_t leaf_size;
+	uint8_t root[AUX_INSTALL_SHA256_SIZE];
+};
+
 struct aux_install_artifact {
 	uint8_t artifact_id[AUX_INSTALL_UUID_SIZE];
 	enum aux_install_artifact_role role;
@@ -76,6 +83,7 @@ struct aux_install_artifact {
 	struct aux_install_bytes target_partition;
 	struct aux_install_bytes plain_chunk_hashes;
 	uint32_t plain_chunk_count;
+	struct aux_install_hashtree_ref hashtree;
 };
 
 struct aux_install_manifest {

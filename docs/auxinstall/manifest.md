@@ -75,7 +75,7 @@ the closing brace without LF.
   with an alphanumeric character. The manifest's own reserved name is
   excluded. Artifact ids are 16 bytes encoded as 32 lowercase hex digits.
 - `role` is `ram-image`, `boot-image`, `module`, `driver-pack`,
-  `partition-image`, `windows-image` or `local-file`.
+  `partition-image`, `windows-image`, `local-file` or `hash-tree`.
 - `kind` is `plain`, `chunked` (AUXCHK1) or `sealed` (AUXSEAL1 module).
   `plain_size` is the plaintext byte count. `cipher_size` and
   `cipher_sha256` describe the exact provider bytes, including every
@@ -90,6 +90,37 @@ the closing brace without LF.
 - `plain_chunk_sha256` is empty or holds one lowercase hex SHA-256 for
   each 1 MiB chunk of a plain file, in ascending chunk order. An
   empty file has zero plain chunks. Other encodings require an empty array.
+- A nonempty plain file may append `"hashtree":{"name":"<filename>.hashtree","leaf_size":1048576,"root":"<64 lowercase hex digits>"}`
+  after `plain_chunk_sha256`. A file with a tree must have an empty
+  `plain_chunk_sha256` array. The named tree is a separate plain artifact
+  with role `hash-tree`, an empty target partition and an empty
+  `plain_chunk_sha256` array. A hash tree cannot declare a tree of its own.
+  The parser requires every tree to have a referring plain file.
+  Auxfs consumes tree bytes internally. Keep these artifacts out of the
+  exposed file list and the partition write plan.
+
+## AUXHTREE1
+
+The table below describes the tree file. Integers are unsigned big-endian.
+
+| Width | Field |
+| ---: | --- |
+| 9 | ASCII `AUXHTREE1` |
+| 4 | Leaf size, 1048576 |
+| 8 | Plain file size in bytes |
+| 4 | Leaf count, the file size divided by the leaf size and rounded up |
+| 32 × leaf count | SHA-256 leaf hashes in file offset order |
+
+Each leaf hash is SHA-256 of byte 0x00 followed by the complete leaf data.
+The last leaf can be short. At each level, pair adjacent hashes and compute
+SHA-256 of byte 0x01 followed by the left and right hashes. Promote an odd
+last hash unchanged. Repeat until one hash remains. A single leaf supplies
+the root itself.
+
+The Windows installer runs wimlib in a separate process with reduced
+privileges. After applying the image, the installer checks SHA-256 of the
+entire provider file against the signed `cipher_sha256`. A mismatch fails
+the transaction before any slot activation.
 
 In enforcing mode, the installer takes operations and file metadata from
 this verified plan. Compare its binary install id and release id to the
