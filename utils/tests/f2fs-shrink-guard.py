@@ -147,38 +147,178 @@ def check_protected(original, image, protected):
             raise RuntimeError(f"block bytes changed in protected region {start}+{count}")
 
 
-def cut_matrix(build, work, original, requested, only_normal):
+def journal_layout(image, new_blocks, old_blocks):
+    best = None
+    for block in range(new_blocks, old_blocks, 512):
+        page = read_at(image, block * BLOCK, BLOCK)
+        if page[:8] != b"F2FSJNL1":
+            continue
+        generation = struct.unpack_from("<Q", page, 16)[0]
+        if best is None or generation > best[0]:
+            best = generation, block, page
+    if best is None:
+        raise RuntimeError("shrink journal not found in tail")
+    generation, block, page = best
+    u32 = lambda offset: struct.unpack_from("<I", page, offset)[0]
+    u64 = lambda offset: struct.unpack_from("<Q", page, offset)[0]
+    backup = u32(124)
+    logs = u32(128)
+    copy = u32(156)
+    segments = [u32(160 + 4 * index) for index in range(backup + 2 * logs)]
+    return {
+        "block": block,
+        "generation": generation,
+        "backup": backup,
+        "logs": logs,
+        "records": u32(136),
+        "copy": copy,
+        "segments": segments,
+    }
+
+
+def recovery_tests(build, work, original, shrunk, protected, identity, target, args):
+    failures = 0
+    old_blocks = struct.unpack_from("<Q", read_at(original, 1024 + 36, 8))[0]
+
+    def report(name, ok, detail=""):
+        nonlocal failures
+        if not ok:
+            failures += 1
+        print(f"WP3b recovery {name} {'PASS' if ok else 'FAIL'}{detail}", flush=True)
+
+    three = work / "recover-three.img"
+    copy_image(shrunk, three)
+    recover_steps = 0
+    try:
+        for index in range(1, 4):
+            _, status, steps = transaction(build, three, work / f"recover-three-{index}.log",
+                                           "recover", identity, target=target)
+            if index == 1:
+                recover_steps = steps
+            if status:
+                raise RuntimeError(f"recover {index} returned {status}")
+            check_protected(original, three, protected)
+        report("three-times", True, f" steps={recover_steps}")
+    except Exception as error:
+        report("three-times", False, f" {error}")
+    three.unlink()
+
+    corrupt = work / "recover-corrupt.img"
+    copy_image(shrunk, corrupt)
+    try:
+        layout = journal_layout(corrupt, target, old_blocks)
+        backup_segment = layout["segments"][0]
+        with corrupt.open("r+b") as stream:
+            stream.seek((backup_segment + 1) * BLOCK + 37)
+            byte = stream.read(1)
+            stream.seek((backup_segment + 1) * BLOCK + 37)
+            stream.write(bytes([byte[0] ^ 0xff]))
+        before = digest(corrupt)
+        _, status, _ = transaction(build, corrupt, work / "recover-corrupt.log",
+                                   "recover", identity, target=target)
+        if status not in (errno.EUCLEAN, errno.ESTALE):
+            raise RuntimeError(f"corrupt backup returned {status}")
+        if digest(corrupt) != before:
+            raise RuntimeError("corrupt backup recovery wrote bytes")
+        report("corrupt-backup", True, f" status={status}, zero writes")
+    except Exception as error:
+        report("corrupt-backup", False, f" {error}")
+    corrupt.unlink()
+
+    if args.recover_double_cuts:
+        twice = work / "recover-twice.img"
+        copy_image(shrunk, twice)
+        cuts = args.recover_double_cuts
+        try:
+            for index, cut in enumerate(cuts, 1):
+                transaction(build, twice, work / f"recover-twice-cut-{index}.log",
+                            "recover", identity, target=target, cut=cut)
+            _, status, _ = transaction(build, twice, work / "recover-twice-final.log",
+                                       "recover", identity, target=target)
+            if status:
+                raise RuntimeError(f"final recover returned {status}")
+            check_protected(original, twice, protected)
+            report("double-cut", True, f" cuts={cuts}, final recover=0")
+        except Exception as error:
+            report("double-cut", False, f" {error}")
+        twice.unlink()
+
+    if args.recover_cut_all or args.recover_cuts:
+        if not recover_steps:
+            report("cut-matrix", False, " recovery probe did not run")
+        else:
+            cuts = list(range(1, recover_steps + 1)) if args.recover_cut_all else args.recover_cuts
+            jobs = int(os.environ.get("WP3B_JOBS", "4"))
+
+            def check(cut):
+                image = work / f"recover-cut-{cut}.img"
+                cut_log = work / f"recover-cut-{cut}.log"
+                final_log = work / f"recover-cut-{cut}-final.log"
+                copy_image(shrunk, image)
+                transaction(build, image, cut_log, "recover", identity, target=target, cut=cut)
+                _, state, _ = transaction(build, image, final_log, "recover", identity, target=target)
+                if state:
+                    raise RuntimeError(f"final recover returned {state}, see {final_log}")
+                check_protected(original, image, protected)
+                image.unlink()
+                if cut not in (cuts[0], cuts[-1]):
+                    cut_log.unlink()
+                    final_log.unlink()
+                return cut
+
+            try:
+                with ThreadPoolExecutor(max_workers=jobs) as pool:
+                    for cut in pool.map(check, cuts):
+                        if cut == 1 or cut == cuts[-1] or cut % 100 == 0:
+                            print(f"WP3b recovery cut {cut}/{recover_steps} PASS", flush=True)
+                report("cut-matrix", True, f" {len(cuts)} cuts")
+            except Exception as error:
+                report("cut-matrix", False, f" {error}")
+
+    return failures
+
+
+def cut_matrix(build, work, original, requested, only_normal, args=None):
     ident = hashlib.sha256(read_at(original, 0, BLOCK)).hexdigest()
     complete = work / "complete.img"
+    shrunk = work / "shrunk.img"
     copy_image(original, complete)
     trace, status, steps = transaction(build, complete, work / "complete.log", "run", ident, trace=True)
     if status or not steps:
         raise RuntimeError(f"guarded shrink failed, see {work / 'complete.log'}")
     protected = protected_regions(trace)
+    copy_image(complete, shrunk)
     print(f"WP3b guarded normal PASS: {steps} writes/flushes; "
           f"{protected[0][1]} metadata and {sum(n for _, n in protected[1:])} original SIT-live blocks", flush=True)
 
-    outside = work / "outside.img"
-    copy_image(complete, outside)
-    with outside.open("r+b") as stream:
-        stream.seek(2 * BLOCK)
-        stream.write(b"foreign metadata")
-    before = digest(outside)
-    _, status, _ = transaction(build, outside, work / "outside.log", "recover", ident)
-    if status != errno.ESTALE or digest(outside) != before:
-        raise RuntimeError("recovery accepted an unproven metadata write")
-    outside.unlink()
-    print("WP3b outsider write PASS: ESTALE and zero recovery writes", flush=True)
-    _, status, _ = transaction(build, complete, work / "recovered-complete.log", "recover", ident)
-    if status:
-        raise RuntimeError("keyless rollback of completed shrink failed")
-    check_protected(original, complete, protected)
-    _, status, _ = transaction(build, complete, work / "recovered-again.log", "recover", ident)
-    if status:
-        raise RuntimeError("keyless rollback was not idempotent")
-    check_protected(original, complete, protected)
+    if not (args and args.skip_baseline_recovery):
+        outside = work / "outside.img"
+        copy_image(complete, outside)
+        with outside.open("r+b") as stream:
+            stream.seek(2 * BLOCK)
+            stream.write(b"foreign metadata")
+        before = digest(outside)
+        _, status, _ = transaction(build, outside, work / "outside.log", "recover", ident)
+        if status != errno.ESTALE or digest(outside) != before:
+            raise RuntimeError("recovery accepted an unproven metadata write")
+        outside.unlink()
+        print("WP3b outsider write PASS: ESTALE and zero recovery writes", flush=True)
+        _, status, _ = transaction(build, complete, work / "recovered-complete.log", "recover", ident)
+        if status:
+            raise RuntimeError("keyless rollback of completed shrink failed")
+        check_protected(original, complete, protected)
+        _, status, _ = transaction(build, complete, work / "recovered-again.log", "recover", ident)
+        if status:
+            raise RuntimeError("keyless rollback was not idempotent")
+        check_protected(original, complete, protected)
     complete.unlink()
-    if only_normal:
+    recovery_failures = recovery_tests(build, work, original, shrunk, protected, ident, 20480,
+                                        args) if args and (args.only_recovery or args.recover_cut_all or
+                                                           args.recover_cuts or args.recover_double_cuts) else 0
+    shrunk.unlink()
+    if recovery_failures:
+        raise RuntimeError(f"{recovery_failures} recovery tests failed")
+    if only_normal or (args and args.only_recovery):
         return
     cuts = requested or list(range(1, steps + 1))
     if any(cut < 1 or cut > steps for cut in cuts):
@@ -249,7 +389,12 @@ def main():
     parser.add_argument("--legacy-restore", action="store_true")
     parser.add_argument("--only-negative", action="store_true")
     parser.add_argument("--only-normal", action="store_true")
+    parser.add_argument("--only-recovery", action="store_true")
+    parser.add_argument("--skip-baseline-recovery", action="store_true")
     parser.add_argument("--cuts", type=int, nargs="+")
+    parser.add_argument("--recover-cuts", type=int, nargs="+")
+    parser.add_argument("--recover-cut-all", action="store_true")
+    parser.add_argument("--recover-double-cuts", type=int, nargs=2)
     parser.add_argument("--oracle", type=Path)
     parser.add_argument("--ack-script", type=Path)
     args = parser.parse_args()
@@ -272,7 +417,7 @@ def main():
     if args.legacy_restore:
         ok = legacy_restore(args.build, args.work, original, disk) and ok
     elif ok and not args.only_negative:
-        cut_matrix(args.build, args.work, original, args.cuts, args.only_normal)
+        cut_matrix(args.build, args.work, original, args.cuts, args.only_normal, args)
     return 0 if ok else 1
 
 
