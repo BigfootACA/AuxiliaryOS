@@ -1645,6 +1645,28 @@ static const display_handoff_ops display_pipeline_handoff_ops={
 	.commit=display_pipeline_handoff_commit,
 };
 
+static void display_refresh_drop_custom(display_refresh_modes*modes,size_t at){
+	uint32_t rate=modes->custom[at].rate;
+	bool kept=false;
+	memmove(&modes->custom[at],&modes->custom[at+1],(modes->custom_count-at-1)*sizeof(modes->custom[0]));
+	modes->custom_count--;
+	for(size_t i=0;i<modes->count;i++)if(modes->modes[i].refresh_millihz==rate)kept=true;
+	for(size_t i=0;i<modes->custom_count;i++)if(modes->custom[i].rate==rate)kept=true;
+	if(kept)return;
+	for(size_t i=0;i<modes->rate_count;)
+		if(modes->rates[i]==rate){
+			memmove(&modes->rates[i],&modes->rates[i+1],(modes->rate_count-i-1)*sizeof(modes->rates[0]));
+			modes->rate_count--;
+		}else i++;
+	for(size_t i=0;i<modes->capability_count;)
+		if(modes->capabilities[i].kind==DISPLAY_REFRESH_DISCRETE&&
+			modes->capabilities[i].bounds.min_millihz==rate){
+			memmove(&modes->capabilities[i],&modes->capabilities[i+1],
+				(modes->capability_count-i-1)*sizeof(modes->capabilities[0]));
+			modes->capability_count--;
+		}else i++;
+}
+
 static int display_pipeline_refresh_modes(device*dev,display_refresh_modes*modes){
 	display_output*output=dev?dev->data:NULL;
 	int r=ENOENT;
@@ -1667,9 +1689,12 @@ static int display_pipeline_refresh_modes(device*dev,display_refresh_modes*modes
 			if(!found&&mode->refresh_millihz)modes->rates[modes->rate_count++]=mode->refresh_millihz;
 		}
 	}
-	if(!r)for(size_t i=0;i<modes->custom_count;i++){
-		r=display_link_mode_valid(output,&modes->custom[i].timing);
-		if(r)break;
+	if(!r)for(size_t i=0;i<modes->custom_count;){
+		int valid=display_link_mode_valid(output,&modes->custom[i].timing);
+		if(!valid){i++;continue;}
+		dev_printf(dev,LOG_DEBUG,"%u mHz dynamic timing is not offered: %s",
+			modes->custom[i].rate,strerror(valid));
+		display_refresh_drop_custom(modes,i);
 	}
 	mutex_unlock(&output->commit_lock);
 	return r;

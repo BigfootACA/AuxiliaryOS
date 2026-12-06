@@ -1816,6 +1816,56 @@ out:
 	return error;
 }
 
+static display_refresh_modes custom_refresh_modes;
+
+static int custom_refresh_get(display_connector *connector,
+			      display_refresh_modes *modes)
+{
+	(void)connector;
+	memzero(modes, sizeof(*modes));
+	modes->link_count = 1;
+	modes->custom_count = 2;
+	modes->custom[0].rate = 60000;
+	modes->custom[0].timing = test_timings[0];
+	modes->custom[1].rate = 90000;
+	modes->custom[1].timing = test_timings[0];
+	modes->custom[1].timing.hdisplay = 8;
+	modes->custom[1].timing.hsync_start = 9;
+	modes->custom[1].timing.hsync_end = 10;
+	modes->custom[1].timing.htotal = 12;
+	modes->rates[0] = 60000;
+	modes->rates[1] = 90000;
+	modes->rate_count = 2;
+	return 0;
+}
+
+static const display_connector_ops custom_refresh_ops = {
+	.detect = connector_detect,
+	.mode_valid = hotplug_mode_valid,
+	.get_refresh_modes = custom_refresh_get,
+};
+
+static int test_custom_timing_link_check(display_output *output)
+{
+	const display_connector_ops *old_ops = output->connector->ops;
+	int error = EFAULT;
+
+	output->connector->ops = &custom_refresh_ops;
+	hotplug_max_width = 4;
+	if (display_pipeline_ops.get_refresh_modes(output->dev, &custom_refresh_modes))
+		goto out;
+	if (custom_refresh_modes.custom_count != 1 ||
+	    custom_refresh_modes.custom[0].rate != 60000 ||
+	    custom_refresh_modes.rate_count != 1 ||
+	    custom_refresh_modes.rates[0] != 60000)
+		goto out;
+	error = 0;
+out:
+	hotplug_max_width = 0;
+	output->connector->ops = old_ops;
+	return error;
+}
+
 static int test_dormant_output(void)
 {
 	device master = { .id = "pipeline-dormant-master" };
@@ -1983,6 +2033,7 @@ static int test_mode_commit(void){
 	CHKRET(test_link_updates(&test_output[1]));
 	CHKRET(test_checked_stops(&test_output[1]));
 	CHKRET(test_mode_catalogues(&test_output[1]));
+	CHKRET(test_custom_timing_link_check(&test_output[1]));
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));
 	if(display_pipeline_output_count(&test_pipeline)||display_pipeline_output_generation(&test_pipeline)!=4)RET(EFAULT);
