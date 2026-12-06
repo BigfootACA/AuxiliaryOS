@@ -6,6 +6,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/storage/block.h>
 
 static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	static const char digits[]="0123456789abcdef";
@@ -18,10 +19,8 @@ static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	out[at]=0;
 }
 
-static int f2fs_read_super(optical_super*super,uint64_t offset,uint8_t*raw){
+static int f2fs_super_valid(const uint8_t*raw){
 	uint32_t feature,checksum;
-	int r;
-	if((r=optical_read(super,offset,raw,F2FS_SUPER_SIZE)))return r;
 	if(optical_le32(raw)!=F2FS_MAGIC)return EINVAL;
 	if(optical_le32(raw+16)!=12U||optical_le32(raw+20)!=9U)return EINVAL;
 	feature=optical_le32(raw+2180);
@@ -31,6 +30,12 @@ static int f2fs_read_super(optical_super*super,uint64_t offset,uint8_t*raw){
 			optical_le32(raw+checksum)!=f2fs_crc32(F2FS_MAGIC,raw,checksum))return EINVAL;
 	}
 	return 0;
+}
+
+static int f2fs_read_super(optical_super*super,uint64_t offset,uint8_t*raw){
+	int r;
+	if((r=optical_read(super,offset,raw,F2FS_SUPER_SIZE)))return r;
+	return f2fs_super_valid(raw);
 }
 
 static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*volume){
@@ -443,9 +448,32 @@ out:
 }
 
 int f2fs_verify_default_key(gendisk*disk){
-	int r;
+	uint8_t*first=NULL,*second=NULL;
+	const uint8_t*super0,*super1;
+	uint64_t block_count,version0,version1;
+	uint32_t cp_blkaddr,payload;
+	int r1,r2,r=0;
 	if(!disk)return EINVAL;
-	r=f2fs_readonly_probe(disk);
-	if(!r||r==ENOMEM||r==EIO||r==ENODEV||r==ENOMEDIUM)return r;
-	return EKEYREJECTED;
+	if(!(first=malloc(F2FS_BLOCK_SIZE))||!(second=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
+	if((r=blk_read(disk,0,first,F2FS_BLOCK_SIZE)))goto out;
+	if((r=blk_read(disk,F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE,second,F2FS_BLOCK_SIZE)))goto out;
+	super0=first+F2FS_SUPER_OFFSET,super1=second+F2FS_SUPER_OFFSET;
+	if(f2fs_super_valid(super0)||f2fs_super_valid(super1)||
+		memcmp(super0,super1,F2FS_SUPER_SIZE)){r=EKEYREJECTED;goto out;}
+	cp_blkaddr=optical_le32(super0+76);
+	payload=optical_le32(super0+1664);
+	block_count=optical_le64(super0+36);
+	if(!cp_blkaddr||!block_count||block_count>disk->capacity/(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE)||
+		cp_blkaddr>=block_count||(uint64_t)cp_blkaddr+F2FS_BLOCKS_PER_SEG>=block_count){
+		r=EKEYREJECTED;
+		goto out;
+	}
+	r1=f2fs_verify_checkpoint_copy(disk,cp_blkaddr,payload,block_count,&version0);
+	r2=f2fs_verify_checkpoint_copy(disk,cp_blkaddr+F2FS_BLOCKS_PER_SEG,payload,block_count,&version1);
+	if(r1&&r1!=EINVAL&&r1!=EBADMSG&&r1!=EUCLEAN){r=r1;goto out;}
+	if(r2&&r2!=EINVAL&&r2!=EBADMSG&&r2!=EUCLEAN){r=r2;goto out;}
+	if(r1||r2){r=EKEYREJECTED;goto out;}
+out:
+	free(first);free(second);
+	return r;
 }

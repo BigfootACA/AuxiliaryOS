@@ -20,6 +20,46 @@ static int f2fs_checkpoint_crc(const uint8_t*block){
 	return optical_le32(block+optical_le32(block+164))==crc?0:EINVAL;
 }
 
+int f2fs_verify_checkpoint_copy(gendisk*disk,uint32_t start,uint32_t payload,
+	uint64_t block_count,uint64_t*version
+){
+	uint8_t*first=NULL,*last=NULL,*scratch=NULL;
+	uint32_t total,start_sum;
+	uint64_t last_address;
+	int r;
+	if(!disk||!version)return EINVAL;
+	if(!(first=malloc(F2FS_BLOCK_SIZE))||!(last=malloc(F2FS_BLOCK_SIZE))){
+		r=ENOMEM;
+		goto out;
+	}
+	if((r=blk_read(disk,(sector_t)start*F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE,first,F2FS_BLOCK_SIZE)))goto out;
+	if((r=f2fs_checkpoint_crc(first))){r=EBADMSG;goto out;}
+	total=optical_le32(first+136);
+	start_sum=optical_le32(first+140);
+	if(total<=2U||total>F2FS_BLOCKS_PER_SEG||payload>=total-2U||
+		start_sum<payload+1U||start_sum>=total-1U||(optical_le32(first+132)&0x8U)){
+		r=EBADMSG;
+		goto out;
+	}
+	last_address=(uint64_t)start+total-1U;
+	if(last_address>=block_count){r=EBADMSG;goto out;}
+	if((r=blk_read(disk,(sector_t)last_address*F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE,last,F2FS_BLOCK_SIZE)))goto out;
+	if(f2fs_checkpoint_crc(last)||optical_le64(last)!=optical_le64(first)||
+		memcmp(first,last,F2FS_BLOCK_SIZE)){r=EBADMSG;goto out;}
+	if(payload){
+		if(!(scratch=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
+		for(uint32_t index=1;index<=payload;index++)
+			if((r=blk_read(disk,((sector_t)start+index)*F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE,
+				scratch,F2FS_BLOCK_SIZE)))goto out;
+	}
+	*version=optical_le64(first);
+out:
+	f2fs_free(first,F2FS_BLOCK_SIZE);
+	f2fs_free(last,F2FS_BLOCK_SIZE);
+	f2fs_free(scratch,F2FS_BLOCK_SIZE);
+	return r;
+}
+
 static int f2fs_checkpoint_copy(optical_super*super,uint32_t start,uint8_t**output,uint64_t*version){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	uint8_t*first=NULL,*last=NULL,*copy=NULL;

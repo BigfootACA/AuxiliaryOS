@@ -253,6 +253,8 @@ header_func bool f2fs_test_bit(unsigned bit,const uint8_t*bitmap){
 }
 
 extern uint32_t f2fs_crc32(uint32_t seed,const void*data,size_t length);
+extern int f2fs_verify_checkpoint_copy(gendisk*disk,uint32_t start,uint32_t payload,
+	uint64_t block_count,uint64_t*version);
 extern int f2fs_load_checkpoint(optical_super*super);
 extern int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry);
 extern int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry);

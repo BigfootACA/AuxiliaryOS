@@ -26,6 +26,8 @@ typedef struct f2fs_fake{
 	request_queue queue;
 	uint8_t super[2][4096],cp[2][4096],summary[4096],inode[4096];
 	unsigned reads,writes,flushes,resets;
+	uint64_t fail_block;
+	int fail_error;
 }f2fs_fake;
 
 typedef struct f2fs_probe_log{
@@ -89,6 +91,7 @@ static int submit(gendisk*d,bio*b){
 	for(size_t i=0;i<b->vec_count&&!r;i++)for(size_t j=0;j<b->vecs[i].len;j+=4096){
 		uint64_t block=offset/4096;
 		const uint8_t*data=NULL;
+		if(f->fail_error&&block==f->fail_block){r=f->fail_error;break;}
 		if(block<2)data=f->super[block];
 		else if(block==512||block==514)data=f->cp[0];
 		else if(block==1024||block==1026)data=f->cp[1];
@@ -208,6 +211,20 @@ static int f2fs_readonly_selftest(void){
 	fixture(f,1);long_name_fixture(f);
 	check(sizeof(((f2fs_dirent*)0)->name)==FILE_NAME_MAX&&!f2fs_readonly_probe(&f->disk)&&!f->writes,
 		"255-byte high-byte root name stays within the bounded escape buffer");
+	fixture(f,1);
+	check(!f2fs_verify_default_key(&f->disk),"metadata verifier accepts valid superblocks and checkpoints");
+	f->fail_block=4096,f->fail_error=EIO;
+	check(!f2fs_verify_default_key(&f->disk),"metadata verifier does not read the root inode");
+	f->fail_block=1024,f->fail_error=EIO;
+	check(f2fs_verify_default_key(&f->disk)==EIO,"metadata verifier preserves a checkpoint read error");
+	f->fail_error=0;
+	{
+		uint8_t saved0=f->cp[0][4092],saved1=f->cp[1][4092];
+		f->cp[0][4092]^=1,f->cp[1][4092]^=1;
+		check(f2fs_verify_default_key(&f->disk)==EKEYREJECTED,
+			"metadata verifier distinguishes checkpoint corruption from read failure");
+		f->cp[0][4092]=saved0,f->cp[1][4092]=saved1;
+	}
 	fixture(f,70);
 	check(!f2fs_readonly_probe(&f->disk)&&!f->writes,"large root listing truncates at 64 entries");
 	fixture(f,1);f->disk.capacity=4096U*8U;
