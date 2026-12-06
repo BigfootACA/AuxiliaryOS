@@ -208,6 +208,11 @@ static void fdt_reserved_reg(unsigned scenario,unsigned order){
 		node=fdt_subnode_offset(tree,parent,"fixture");assert(node>=0);
 		assert(!fdt_setprop_u64(tree,node,"size",0));
 	}else assert(!fdt_setprop(tree,node,"reg",reg,length));
+	if (scenario == 0 || scenario == 1 || scenario == 2) {
+		uint64_t address, size;
+		int ret = fdt_get_reserved_reg(tree, node, 0, &address, &size);
+		assert(ret == -FDT_ERR_BADVALUE);
+	}
 	if (scenario == 0 || scenario == 1 || scenario == 2 ||
 	    scenario == 3 || scenario == 5) {
 		expect_panic(scan_fdt_first,"earlier physical memory reservation failed");
