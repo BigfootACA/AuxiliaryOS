@@ -80,6 +80,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
 #include<kernel/security/security.h>
+#include<kernel/fs/devfs-acl.h>
 #include<kernel/ipc/ipcbus.h>
 
 // queued events a subscription may have before more are dropped as LOST
@@ -169,6 +170,8 @@ typedef struct ipcbus_perm{
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;
+	devfs_acl*device_acl;
+	uint32_t device_want;
 }ipcbus_perm;
 
 // what an object's permission bits are unless it is made with others

@@ -20,10 +20,12 @@
 #include<sys/stat.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/fs/devfs-acl.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/perm.h>
 #include<kernel/task/sync.h>
 #include"tpm-tis.h"
 
@@ -305,6 +307,7 @@ static const file_operations tpm_tis_fops={
 int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 	uint32_t did_vid,tpm_tis_submit_fn submit,void*transport_data){
 	int n,r;
+	devfs_acl*acl=NULL;
 	if(unlikely(!tpm||!transport||!submit))return EINVAL;
 	tpm->dev=dev;
 	tpm->transport=transport;
@@ -331,12 +334,18 @@ int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 	if((r=devfs_register(tpm->name,FILE_CHAR,makedev(TPM_TIS_CHAR_MAJOR,tpm->index),
 		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&tpm_tis_fops,tpm))!=0)goto fail;
 	tpm->published=true;
+	if(!(acl=devfs_acl_find(tpm->name))){
+		r=ENODEV;
+		goto fail;
+	}
 	if((r=ipcbus_kproperty_create_lazy(tpm->path,"State",IPCBUS_PROP_READONLY,
-		0444,NULL,tpm_tis_state_read,tpm,&tpm->state))!=0)goto fail;
-	if((r=ipcbus_kproperty_set_perm(tpm->state,0,0,0444,NULL,0))!=0)goto fail;
-	if((r=ipcbus_kmethod_create(tpm->path,"Command",tpm_tis_command_method,
-		tpm,&tpm->command))!=0)goto fail;
-	if((r=ipcbus_kmethod_set_perm(tpm->command,0,0,0600,NULL,0))!=0)goto fail;
+		0000,NULL,tpm_tis_state_read,tpm,&tpm->state))!=0)goto fail;
+	if((r=ipcbus_kproperty_bind_devfs_acl(tpm->state,acl))!=0)goto fail;
+	r=ipcbus_kmethod_create_mode(tpm->path,"Command",0,0000,tpm_tis_command_method,tpm,&tpm->command);
+	if(r!=0)goto fail;
+	if((r=ipcbus_kmethod_bind_devfs_acl(tpm->command,acl,PERM_READ|PERM_WRITE))!=0)goto fail;
+	devfs_acl_put(acl);
+	acl=NULL;
 	tpm->online=true;
 	if(dev)dev_info(dev,"TCG TIS %s TPM 0x%08x as /dev/%s at %s",transport,did_vid,
 		tpm->name,tpm->path);
@@ -344,6 +353,7 @@ int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 		tpm->name,tpm->path);
 	return 0;
 fail:
+	devfs_acl_put(acl);
 	ipcbus_kmethod_destroy(tpm->command);
 	ipcbus_kproperty_destroy(tpm->state);
 	tpm->command=NULL;

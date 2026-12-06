@@ -25,6 +25,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/initdata.h>
+#include<kernel/fs/devfs-acl.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/fs/tmpfs.h>
@@ -52,6 +53,7 @@ typedef struct devfs_entry{
 	void*data;
 	void*reservation;
 	bool reservation_active;
+	devfs_acl*acl;
 	unsigned refs;
 	unsigned binders;
 	bool unregistering;
@@ -68,6 +70,8 @@ static int devfs_entry_init(devfs_entry*entry){
 }
 
 static void devfs_entry_free(devfs_entry*entry){
+	devfs_acl_retire(entry->acl);
+	devfs_acl_put(entry->acl);
 	security_devfs_node_free(entry);
 	security_blob_free(entry->security);
 	free(entry);
@@ -77,6 +81,8 @@ static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
 static bool valid_device_path(const char*name);
+
+extern devfs_acl*devfs_acl_new(void);
 
 static devfs_entry*entry_get_locked(devfs_entry*e){
 	if(e)e->refs++;
@@ -279,6 +285,17 @@ int devfs_check_name(const char*name){
 	return r;
 }
 
+devfs_acl*devfs_acl_find(const char*name){
+	devfs_acl*acl=NULL;
+	devfs_entry*e;
+	if(!name)return NULL;
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(e&&!e->unregistering)acl=devfs_acl_get(e->acl);
+	spinlock_unlock(&devices_lock);
+	return acl;
+}
+
 static void devfs_event(devfs_entry*e,const char*action){
 	if(!kernel_uevent_listening())return;
 	char path[256],name[FILE_NAME_MAX+8],major_value[32],minor_value[32];
@@ -373,6 +390,7 @@ static int populate_one(devfs_entry*e){
 		r=file_mknod(parent,&node,leaf,e->type,0,e->rdev);
 		if(!r){
 			if(!(r=file_chown(node,e->uid,e->gid)))r=file_chmod(node,e->mode);
+			if(!r)r=devfs_acl_attach(e->acl,node);
 			if(r)(void)file_remove(node);
 			file_unref(node);
 		}
@@ -402,6 +420,10 @@ int devfs_register_owned(
 	if(unlikely(!valid_device_path(name)||!ops))RET(EINVAL);
 	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
+	if(unlikely(!(e->acl=devfs_acl_new()))){
+		free(e);
+		RET(ENOMEM);
+	}
 	e->refs=1;
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=type,e->rdev=rdev,e->mode=mode,e->ops=ops,e->data=data;
@@ -494,6 +516,7 @@ int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*own
 			if(unlikely(r!=0))goto fail;
 		}
 	}
+	devfs_acl_retire(e->acl);
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name)!=e){
 		e->remove_active=false;
@@ -604,7 +627,10 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		fresh[i]=NULL;
 	}
 	spinlock_unlock(&devices_lock);
-	for(size_t i=0;i<count;i++)entry_put(batch[i].entry);
+	for(size_t i=0;i<count;i++){
+		devfs_acl_retire(batch[i].entry->acl);
+		entry_put(batch[i].entry);
+	}
 	marked=0;
 	goto unlock;
 restore:
@@ -762,6 +788,7 @@ int devfs_unlink(const char*name,const char*target){
 		file_unref(node),node=NULL;
 		if(unlikely(r!=0))goto fail;
 	}
+	devfs_acl_retire(e->acl);
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name)!=e){
 		e->remove_active=false;

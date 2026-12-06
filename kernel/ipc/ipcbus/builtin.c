@@ -107,6 +107,7 @@ static bool listed_locked(ipcbus_entry*e,ipcbus_sender*owner,ipcbus_perm*perm,ip
 	}else return false;
 	*perm=*p;
 	perm_acl_get(perm->acl);
+	devfs_acl_get(perm->device_acl);
 	return true;
 }
 

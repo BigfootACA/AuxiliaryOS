@@ -58,6 +58,7 @@ typedef struct ipcbus_namespace{
 		&ipcbus_namespace_##_name)
 
 struct file;
+struct devfs_acl;
 extern bool ipcbus_file_is_bus(struct file*fo);
 typedef struct ipcbus_channel ipcbus_kchannel;
 typedef struct ipcbus_method ipcbus_kmethod;
@@ -193,6 +194,9 @@ extern int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_
 extern int ipcbus_kchannel_set_perm(ipcbus_kchannel*ch,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
 extern int ipcbus_kmethod_set_perm(ipcbus_kmethod*m,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
 extern int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
+extern int ipcbus_kmethod_bind_devfs_acl(ipcbus_kmethod*m,struct devfs_acl*acl,uint32_t want);
+extern int ipcbus_kproperty_bind_devfs_acl(ipcbus_kproperty*prop,struct devfs_acl*acl);
+extern int ipcbus_kchannel_bind_devfs_acl(ipcbus_kchannel*ch,struct devfs_acl*acl);
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);

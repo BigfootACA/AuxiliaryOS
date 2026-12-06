@@ -412,6 +412,7 @@ validate_of_selection(){
 	done
 }
 VALID_GROUPS="$VALID_GROUPS partmgr"
+VALID_GROUPS="$VALID_GROUPS devtmpfs-snapshot"
 
 validate_group_registry(){
 	local name base
@@ -2791,6 +2792,13 @@ expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	"ipcbus syscalls release objects only after copy-out succeeds"
 run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
+run_case "security-device-acl" 2 yes "loglevel=6 driver_selftest=device-acl-fixture poweroff_after_test ktest_only=access-device-acl"
+expect_in "security-device-acl" "$LOGDIR/security-device-acl.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"device and ipcbus access follow grants and revocations"
+
+run_case "devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
+expect_in "devtmpfs-snapshot" "$LOGDIR/devtmpfs-snapshot.log" \
 	'devtmpfs snapshot self test: PASS' \
 	"a devtmpfs initialization snapshot keeps removed entries alive"
 

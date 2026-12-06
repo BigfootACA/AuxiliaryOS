@@ -254,6 +254,35 @@ int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,uint32_t
 	return kernel_perm(prop->entry,&prop->perm,uid,gid,mode,acl,acl_len);
 }
 
+static int kernel_bind_devfs_acl(ipcbus_entry*entry,ipcbus_perm*perm,
+	devfs_acl*acl,uint32_t want){
+	int r=0;
+	if(!entry||!perm||!acl||want&~(PERM_READ|PERM_WRITE))return EINVAL;
+	spinlock_lock(&entry->lock);
+	if(perm->device_acl)r=EBUSY;
+	else{
+		perm->device_acl=devfs_acl_get(acl);
+		perm->device_want=want;
+	}
+	spinlock_unlock(&entry->lock);
+	return r;
+}
+
+int ipcbus_kmethod_bind_devfs_acl(ipcbus_kmethod*m,devfs_acl*acl,uint32_t want){
+	if(!m||!want)return EINVAL;
+	return kernel_bind_devfs_acl(m->entry,&m->perm,acl,want);
+}
+
+int ipcbus_kproperty_bind_devfs_acl(ipcbus_kproperty*prop,devfs_acl*acl){
+	if(!prop)return EINVAL;
+	return kernel_bind_devfs_acl(prop->entry,&prop->perm,acl,0);
+}
+
+int ipcbus_kchannel_bind_devfs_acl(ipcbus_kchannel*ch,devfs_acl*acl){
+	if(!ch)return EINVAL;
+	return kernel_bind_devfs_acl(ch->entry,&ch->perm,acl,0);
+}
+
 int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len){
 	ipcbus_pvalue*value;
 	uint64_t version;

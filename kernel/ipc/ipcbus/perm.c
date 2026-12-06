@@ -24,6 +24,8 @@ void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
 void ipcbus_perm_fini(ipcbus_perm*perm){
 	perm_acl_put(perm->acl);
 	perm->acl=NULL;
+	devfs_acl_put(perm->device_acl);
+	perm->device_acl=NULL;
 }
 
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
@@ -34,6 +36,11 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 	if(perm&&perm->service[0]&&cred&&
 		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service)))return false;
 	if(!cred||!perm)return true;
+	if(perm->device_acl){
+		uint32_t device_want=want&(PERM_READ|PERM_WRITE);
+		if(want&(PERM_EXEC|PERM_RUN))device_want|=perm->device_want;
+		return devfs_acl_allows(perm->device_acl,cred,device_want);
+	}
 	subject = *cred;
 	if (cred->caps & (1ULL << NS_CAP_IPC_OWNER))
 		want &= ~(PERM_READ|PERM_WRITE|PERM_EXEC);
@@ -64,6 +71,7 @@ void ipcbus_perm_copy(ipcbus_entry*e,const ipcbus_perm*perm,ipcbus_perm*out){
 	spinlock_lock(&e->lock);
 	*out=*perm;
 	perm_acl_get(out->acl);
+	devfs_acl_get(out->device_acl);
 	spinlock_unlock(&e->lock);
 }
 
@@ -87,7 +95,8 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 		}
 	}
 	spinlock_lock(&e->lock);
-	if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
+	if(perm->device_acl)r=EPERM;
+	else if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
 	else if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
 	// only root gives an object away, an owner only to a group it is in
 	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&cred->uid&&uid!=perm->uid)r=EPERM;

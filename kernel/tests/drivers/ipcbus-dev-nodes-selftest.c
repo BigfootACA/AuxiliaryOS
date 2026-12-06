@@ -404,6 +404,31 @@ static int tpm_fake_submit(void*data,const uint8_t*command,size_t command_len,
 	return 0;
 }
 
+static tpm_tis acl_fixture_tpm;
+static fake_tpm acl_fixture_fake;
+static ipcbus_kproperty*acl_fixture_index;
+
+static int tpm_acl_fixture_register(void){
+	ipcbus_writer writer;
+	const void*value;
+	size_t length;
+	int r;
+	if(acl_fixture_index)return 0;
+	r=tpm_tis_register(&acl_fixture_tpm,NULL,"fixture",0x12340056,
+		tpm_fake_submit,&acl_fixture_fake);
+	if(r)return r;
+	ipcbus_writer_init(&writer,NULL,0);
+	r=ipcbus_write_int(&writer,acl_fixture_tpm.index);
+	if(!r)r=ipcbus_writer_finish(&writer,&value,&length);
+	if(!r)r=ipcbus_kproperty_create("/kernel/test/device-acl","Index",
+		IPCBUS_PROP_READONLY,value,length,NULL,NULL,&acl_fixture_index);
+	ipcbus_writer_fini(&writer);
+	if(r)(void)tpm_tis_unregister(&acl_fixture_tpm);
+	return r;
+}
+REGISTER_DRIVER_SELFTEST(device_acl_fixture,"device-acl-fixture",
+	"Device ACL test fixture",tpm_acl_fixture_register,SELFTEST_EXPLICIT);
+
 static uint8_t call_request[512] __attribute__((aligned(8)));
 static uint8_t call_reply[4096] __attribute__((aligned(8)));
 
