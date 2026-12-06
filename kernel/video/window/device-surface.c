@@ -417,7 +417,7 @@ static uint64_t window_next_birth(void){
 	return birth;
 }
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 static unsigned ambient_test_brightness=173;
 static bool ambient_test_power=true;
 
@@ -438,7 +438,7 @@ int window_method_panel_brightness(window_request*request){
 	if(r&&r!=ENOENT)return r;
 	ipcbus_kcall_creds(request->call,&uid,NULL);
 	if(uid)return EACCES;
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 	if(window_panel_test_enabled(request)){
 		if(write){
 			if(level>255)return ERANGE;
@@ -476,7 +476,7 @@ int window_method_panel_power(window_request*request){
 	if(r)return r;
 	ipcbus_kcall_creds(request->call,&uid,NULL);
 	if(uid)return EACCES;
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 	if(window_panel_test_enabled(request)){
 		__atomic_store_n(&ambient_test_power,on,__ATOMIC_RELAXED);
 		return 0;
