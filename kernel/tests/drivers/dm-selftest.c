@@ -1270,8 +1270,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"create wrapped skip mapping");dm_target_destroy(&target);goto out;
 	}
 	request.disk=mapped;
-	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach a wrapped file context");
-	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
+	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach a wrapped file context");
 	unsigned skip_first=fake.submits;
 	r=submit_bio(&request);
 	if(r||!dm_wrapped_saw(&fake,skip_first,&input_file,123,UINT_MAX,true))log_info(
@@ -1313,13 +1312,13 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"create second shared-slot mapping");dm_target_destroy(&nested);goto out;
 	}
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach first skip file key");
+	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach first skip file key");
 	unsigned shared_first=fake.submits;
 	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_first,&input_file,123,UINT_MAX,true),
 		"a one-slot profile still serves a skipped file key");
 	bio_crypt_free_ctx(&request);
 	request.disk=outer,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!bio_crypt_set_ctx(&request,&file_key2,file_dun2),"attach second skip file key");
+	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key2,file_dun2),"attach second skip file key");
 	unsigned shared_second=fake.submits;
 	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_second,&input_file2,124,UINT_MAX,true),
 		"two full mappings still serve a different skipped file key");
@@ -1346,7 +1345,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"create one-slot wrapped mapping");dm_target_destroy(&target);goto out;
 	}
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach one-slot skip file key");
+	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach one-slot skip file key");
 	unsigned one_first=one.submits;
 	verify(!submit_bio(&request)&&dm_wrapped_saw(&one,one_first,&input_file,123,UINT_MAX,true),
 		"a one-slot profile serves skip without deadlocking removal");

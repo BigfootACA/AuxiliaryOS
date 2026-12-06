@@ -245,6 +245,7 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,ENOTSUP,&probe.reject_feature),"unknown feature bits are rejected");
 	fixture(f,1);set_super_u32(f,2180,F2FS_FEATURE_PRJQUOTA|F2FS_FEATURE_QUOTA_INO|
 		F2FS_FEATURE_VERITY|F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM);
+	set_super_u32(f,F2FS_SUPER_ENCODING_OFFSET,1);
 	check(!f2fs_readonly_probe(&f->disk),
 		"metadata-safe Android features including quota inode are accepted");
 	static const struct {

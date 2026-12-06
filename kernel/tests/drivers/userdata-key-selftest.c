@@ -182,7 +182,7 @@ static int userdata_key_selftest(void){
 	static userdata_key_source source;
 	static userdata_key_source provision_source;
 	static userdata_key_ice attached;
-	static blk_crypto_profile profile;
+	static blk_crypto_profile profile,program_failed,clear_failed;
 	static gendisk mapped1,mapped2;
 	const userdata_key_material*material=NULL;
 	const uint8_t*software=NULL;
@@ -259,30 +259,31 @@ static int userdata_key_selftest(void){
 	keymint=(fake_keymint){.form=USERDATA_KEY_WRAPPED};
 	ice=(fake_ice){.program_error=EIO};
 	attached=(userdata_key_ice){0};
-	check(!profile_init(&profile,&ice),"initialize failing fake ICE");
+	check(!profile_init(&program_failed,&ice),"initialize failing fake ICE");
 	check(!userdata_key_source_init(&source,&fake_ops,&keymint),
 		"initialize source for ICE failure");
 	check(!userdata_key_source_acquire(&source,USERDATA_KEY_USER_CE,
 		USERDATA_KEY_WRAPPED,&material),
 		"acquire the CE fake blob");
-	check(userdata_key_ice_attach(&source,USERDATA_KEY_USER_CE,&profile,&attached)==EIO&&
+	check(userdata_key_ice_attach(&source,USERDATA_KEY_USER_CE,&program_failed,&attached)==EIO&&
 		!attached.valid&&!attached.slot&&
 		zeroed(&attached.key.bytes,sizeof(attached.key.bytes)),
 		"ICE programming failure leaves no installed or retained key");
 	ice.program_error=0;
-	check(!blk_crypto_profile_destroy(&profile),"destroy failed fake ICE profile");
+	check(blk_crypto_profile_destroy(&program_failed)==EIO&&!ice.evicts,
+		"failed ICE programming prevents cleanup I/O");
 	userdata_key_source_destroy(&source);
 
 	keymint=(fake_keymint){.form=USERDATA_KEY_WRAPPED};
 	ice=(fake_ice){.evict_error=EIO};
 	attached=(userdata_key_ice){0};
-	check(!profile_init(&profile,&ice),"initialize eviction-failing fake ICE");
+	check(!profile_init(&clear_failed,&ice),"initialize eviction-failing fake ICE");
 	check(!userdata_key_source_init(&source,&fake_ops,&keymint),
 		"initialize source for eviction failure");
 	check(!userdata_key_source_acquire(&source,USERDATA_KEY_METADATA,
 		USERDATA_KEY_WRAPPED,&material),
 		"acquire a wrapped key before eviction failure");
-	check(!userdata_key_ice_attach(&source,USERDATA_KEY_METADATA,&profile,&attached),
+	check(!userdata_key_ice_attach(&source,USERDATA_KEY_METADATA,&clear_failed,&attached),
 		"install a key before eviction failure");
 	check(userdata_key_ice_detach(&source,&attached)==EIO&&attached.retained&&source.poisoned&&
 		!zeroed(&attached.key.bytes,sizeof(attached.key.bytes)),
@@ -290,8 +291,8 @@ static int userdata_key_selftest(void){
 	check(userdata_key_ice_detach(&source,&attached)==EBUSY,
 		"a retained key cannot be detached twice");
 	ice.evict_error=0;
-	check(!blk_crypto_profile_destroy(&profile),
-		"cleanup retained fake ICE after fault injection");
+	check(blk_crypto_profile_destroy(&clear_failed)==EIO&&ice.evicts==1,
+		"failed ICE clear prevents cleanup retries");
 	memset(&attached,0,sizeof(attached));
 	userdata_key_source_destroy(&source);
 

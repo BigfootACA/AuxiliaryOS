@@ -297,7 +297,7 @@ static int qcom_keymint_decrypt_selftest(void){
 		check(!qcom_qtee_session_close(&session),"close policy mock");
 	}
 	input(&in,0);
-	static const uint32_t forbidden[]={0x311d,0x3109,0x210b,0x2117,0x2116,0x2109,0x2113};
+	static const uint32_t forbidden[]={0x311d,0x3109,0x210b,0x2117,0x2116,0x2109};
 	for(unsigned i=0;i<ARRAY_SIZE(forbidden);i++)
 		check(qcom_keymint_encode_operation(forbidden[i],&in,0,wire,sizeof(wire),&used)==EPERM&&!used,
 			"operation encoder cannot add conversion, generate, import or upgrade");

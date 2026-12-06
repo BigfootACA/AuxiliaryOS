@@ -275,7 +275,7 @@ static int ufs_staged_write_policy_selftest(void){
 		memcpy(f.write.cdb,cdb,sizeof(cdb));
 		rpmb_frame(frame,RPMB_REQ_READ,1,1),memcpy(f.data,frame,sizeof(frame));
 		blk_readonly_init(&f.q.readonly),f.q.readonly.enabled=true,f.q.readonly_pending=false;
-		f.q.readonly_rpmb_count=0;
+		f.q.readonly_rpmb_count=0,f.q.readonly_rpmb_sense=true;
 		check(!qcom_ufs_readonly_queue(&f.q,&f.write),"R-04/MF-6: RPMB READ frame admitted");
 		f.q.readonly_pending=false;
 		rpmb_frame(frame,1,0,1),memcpy(f.data,frame,sizeof(frame));
