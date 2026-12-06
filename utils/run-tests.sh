@@ -977,7 +977,7 @@ run_case(){
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
-		security-user|security-capability)memory=512;;
+		security|security-user|security-capability)memory=512;;
 		fuse)memory=256;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
@@ -1010,6 +1010,9 @@ run_case(){
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
+	case "$name" in
+	ktools-sensor-native|sensor-credential-drop)extra="-initrd $DRIVER_INITRAMFS";;
+	esac
 	case "$args" in
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
@@ -1817,7 +1820,7 @@ fi
 if group_selected driver;then
 	record_group_check driver
 fi
-if group_selected driver||group_runs_case all-smp1||
+if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||
 	group_selected efi-el1||group_selected efi-storage-passthru||
 	group_selected efi-configaccess;then
@@ -2721,13 +2724,13 @@ expect_in "security" "$LOGDIR/security.log" \
 	"privileged calls, capabilities, POSIX ACLs and IPCBUS ACLs allow and deny"
 
 run_case "ktools-sensor-native" 1 yes \
-	"loglevel=6 poweroff_after_test ktest_only=ktools-sensor-native"
+	"loglevel=6 driver_selftest=sensor-tool-fixture poweroff_after_test ktest_only=ktools-sensor-native"
 expect_in "ktools-sensor-native" "$LOGDIR/ktools-sensor-native.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"native sensor tools report fixed point and raw channel values"
 
 run_case "sensor-credential-drop" 1 yes \
-	"loglevel=6 poweroff_after_test ktest_only=sensor-credential-drop"
+	"loglevel=6 driver_selftest=sensor-tool-fixture poweroff_after_test ktest_only=sensor-credential-drop"
 expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"sensor subscriptions stop after credentials change"
