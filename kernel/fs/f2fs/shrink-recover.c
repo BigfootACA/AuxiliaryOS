@@ -5,7 +5,7 @@ typedef struct shrink_proof{
 	uint8_t*backup,*current,*unknown;
 	uint32_t pending;
 	unsigned super_writes;
-	bool verified;
+	bool verified_shrunk,verified_rolled_back;
 }shrink_proof;
 
 static void set_unknown(shrink_proof*p,uint32_t block,bool value){
@@ -62,8 +62,12 @@ static int check_record(
 		return r;
 	}
 	case SHRINK_REC_FS_VERIFIED:
-		if(block||p->pending!=UINT32_MAX||p->verified)return EUCLEAN;
-		p->verified=true;
+		if(block||p->pending!=UINT32_MAX||p->verified_shrunk)return EUCLEAN;
+		p->verified_shrunk=true;
+		return 0;
+	case SHRINK_REC_FS_ROLLED_BACK:
+		if(block||p->pending!=UINT32_MAX||p->verified_rolled_back)return EUCLEAN;
+		p->verified_rolled_back=true;
 		return 0;
 	default:
 		return EUCLEAN;
@@ -91,9 +95,10 @@ static int restore_metadata(shrink_log*log,shrink_proof*p){
 	}
 	for(uint32_t b=0;!r&&b<log->metadata_blocks;b+=SHRINK_CHUNK_BLOCKS){
 		r=read_raw(log,shrink_backup_at(log,b),p->backup,SHRINK_CHUNK_BYTES);
+		if(!r)r=read_raw(log,b,p->current,SHRINK_CHUNK_BYTES);
 		for(uint32_t i=0;!r&&i<SHRINK_CHUNK_BLOCKS;i++){
 			size_t off=i*F2FS_BLOCK_SIZE;
-			if(b+i==p->pending)continue;
+			if(b+i==p->pending||!memcmp(p->backup+off,p->current+off,F2FS_BLOCK_SIZE))continue;
 			r=restore_block(log,b+i,p->backup+off,p->current+off,false);
 		}
 		if(!r)r=read_raw(log,b,p->current,SHRINK_CHUNK_BYTES);
@@ -102,7 +107,7 @@ static int restore_metadata(shrink_log*log,shrink_proof*p){
 	return r;
 }
 
-int shrink_log_validate(shrink_log*log,bool restore){
+int shrink_log_validate(shrink_log*log,unsigned mode){
 	shrink_proof p={
 		.backup=malloc(SHRINK_CHUNK_BYTES),
 		.current=malloc(SHRINK_CHUNK_BYTES),
@@ -114,13 +119,17 @@ int shrink_log_validate(shrink_log*log,bool restore){
 	r=shrink_log_scan(log,check_record,&p);
 	if(r)goto out;
 	if(p.pending!=UINT32_MAX){
-		if(!restore){r=EUCLEAN;goto out;}
+		if(mode!=SHRINK_VALIDATE_RESTORE){r=EUCLEAN;goto out;}
 		set_unknown(&p,p.pending,false);
 	}
 	for(uint32_t i=0;i<log->metadata_blocks/8;i++)if(p.unknown[i]){r=ESTALE;goto out;}
-	if(restore)r=restore_metadata(log,&p);
-	else if(p.verified)r=EALREADY;
-	else if(p.super_writes!=3)r=EUCLEAN;
+	if(mode==SHRINK_VALIDATE_RESTORE)r=restore_metadata(log,&p);
+	else if(mode==SHRINK_VALIDATE_SHRUNK){
+		if(p.verified_shrunk)r=EALREADY;
+		else if(p.super_writes!=3)r=EUCLEAN;
+	}else if(mode==SHRINK_VALIDATE_ROLLED_BACK){
+		if(p.verified_rolled_back)r=EALREADY;
+	}else r=EINVAL;
 out:
 	free(p.backup);
 	free(p.current);
@@ -128,9 +137,11 @@ out:
 	return r;
 }
 
-static int raw_operation(gendisk*raw,const f2fs_shrink_identity*identity,bool restore){
+static int raw_operation(gendisk*raw,const f2fs_shrink_identity*identity,unsigned mode){
 	int r=shrink_identity_check(raw,identity);
 	if(r)return r;
+	uint8_t digest[32],*page=NULL;
+	bool have_digest=false;
 	shrink_log log={.raw=raw,.identity=*identity};
 	log.holder=&log;
 	log.segments=malloc(SHRINK_MAX_SEGMENTS*sizeof(*log.segments));
@@ -138,17 +149,30 @@ static int raw_operation(gendisk*raw,const f2fs_shrink_identity*identity,bool re
 	r=blk_claim_range(raw,log.holder,0,raw->capacity);
 	if(r)goto out;
 	r=shrink_log_discover(&log);
-	if(!r)r=shrink_log_validate(&log,restore);
-	if(!r&&!restore){
-		uint8_t digest[32],*page=malloc(F2FS_BLOCK_SIZE);
+	if(!r&&mode==SHRINK_VALIDATE_AUTO){
+		page=malloc(F2FS_BLOCK_SIZE);
 		if(!page)r=ENOMEM;
 		else{
 			r=read_raw(&log,0,page,F2FS_BLOCK_SIZE);
 			if(!r)r=shrink_hash(page,F2FS_BLOCK_SIZE,digest);
-			if(!r)r=shrink_log_append(&log,SHRINK_REC_FS_VERIFIED,0,1,digest);
-			free(page);
+			if(!r){
+				mode=memcmp(digest,identity->primary_sha256,sizeof(digest))?SHRINK_VALIDATE_SHRUNK:
+					SHRINK_VALIDATE_ROLLED_BACK;
+				have_digest=true;
+			}
 		}
 	}
+	if(!r)r=shrink_log_validate(&log,mode);
+	if(!r&&mode!=SHRINK_VALIDATE_RESTORE){
+		if(!page&&!(page=malloc(F2FS_BLOCK_SIZE)))r=ENOMEM;
+		if(!r&&!have_digest){
+			r=read_raw(&log,0,page,F2FS_BLOCK_SIZE);
+			if(!r)r=shrink_hash(page,F2FS_BLOCK_SIZE,digest);
+		}
+		if(!r)r=shrink_log_append(&log,mode==SHRINK_VALIDATE_ROLLED_BACK?
+			SHRINK_REC_FS_ROLLED_BACK:SHRINK_REC_FS_VERIFIED,0,1,digest);
+	}
+	free(page);
 	blk_release_range(raw,log.holder,0,raw->capacity);
 out:
 	free(log.segments);
@@ -157,9 +181,9 @@ out:
 }
 
 int f2fs_shrink_guard_recover(gendisk*raw,const f2fs_shrink_identity*identity){
-	return raw_operation(raw,identity,true);
+	return raw_operation(raw,identity,SHRINK_VALIDATE_RESTORE);
 }
 
 int f2fs_shrink_guard_mark_verified(gendisk*raw,const f2fs_shrink_identity*identity){
-	return raw_operation(raw,identity,false);
+	return raw_operation(raw,identity,SHRINK_VALIDATE_AUTO);
 }

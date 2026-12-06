@@ -290,6 +290,7 @@ static int wp3b_transaction(void){
 	blk_crypto_key key={0};
 	fixture_identity(raw,&id);
 	if(!strcmp(action,"recover"))r=f2fs_shrink_guard_recover(raw,&id);
+	else if(!strcmp(action,"mark"))r=f2fs_shrink_guard_mark_verified(raw,&id);
 	else{
 		if(oracle)r=oracle_map(raw,&key,&view);
 		if(!r&&trace)r=trace_protected(view);

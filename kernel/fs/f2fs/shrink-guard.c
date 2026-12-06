@@ -149,10 +149,13 @@ static int layout(optical_super*super,shrink_guard*g,f2fs_resize_layout*plan){
 	}
 	free(cursor.page);
 	if(r)return r;
-	/* Reserve intent/completion pairs for the shrink, two full metadata
-	 * restores and the final FS_VERIFIED record. */
+	/* Each guarded shrink write appends one intent and one completion.
+	 * Restore skips blocks already equal to the backup, so across any
+	 * number of interrupted Recover attempts each changed metadata block
+	 * consumes at most one intent and one completion. A pending intent is
+	 * completed without another intent. Reserve both verification kinds. */
 	uint64_t records=g->log.metadata_blocks/SHRINK_CHUNK_BLOCKS+2*writes+
-		4ULL*g->log.metadata_blocks+1;
+		2ULL*g->log.metadata_blocks+2;
 	uint64_t log_pages=1+(records+SHRINK_LOG_ENTRIES-1)/SHRINK_LOG_ENTRIES;
 	uint64_t log_segs=(log_pages+F2FS_BLOCKS_PER_SEG-1)/F2FS_BLOCKS_PER_SEG;
 	if(g->log.backup_count+2*log_segs>available)return ENOBUFS;

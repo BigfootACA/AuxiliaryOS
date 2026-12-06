@@ -54,13 +54,20 @@ extern int shrink_log_scan(shrink_log*log,shrink_record_fn visit,void*data);
 extern int shrink_log_create(shrink_log*log);
 extern int shrink_log_append(shrink_log*log,unsigned kind,uint32_t block,uint16_t length,const uint8_t*digest);
 extern int shrink_log_discover(shrink_log*log);
-extern int shrink_log_validate(shrink_log*log,bool restore);
+enum shrink_validate_mode{
+	SHRINK_VALIDATE_RESTORE,
+	SHRINK_VALIDATE_AUTO,
+	SHRINK_VALIDATE_SHRUNK,
+	SHRINK_VALIDATE_ROLLED_BACK,
+};
+extern int shrink_log_validate(shrink_log*log,unsigned mode);
 
 enum shrink_record_kind{
 	SHRINK_REC_BACKUP=1,
 	SHRINK_REC_INTENT,
 	SHRINK_REC_COMPLETE,
 	SHRINK_REC_FS_VERIFIED,
+	SHRINK_REC_FS_ROLLED_BACK,
 };
 
 header_func sector_t shrink_sector(uint32_t block){return (sector_t)block*SHRINK_UNIT;}

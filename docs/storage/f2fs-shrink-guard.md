@@ -45,7 +45,9 @@ with magic `F2FSLOG1`, first record sequence u64, record count u32 and
 four reserved bytes. It holds up to 84 records of 48 bytes: sequence u64,
 target block u32, length u16, kind u16, SHA-256 (32 bytes). Sequences start
 at 1. The kinds are backup chunk (1, 256 blocks), metadata intent (2, one
-block), completion (3, one block) and FS_VERIFIED (4, raw primary block).
+block), completion (3, one block), FS_VERIFIED for the shrunken filesystem
+(4, raw primary block) and FS_VERIFIED for the restored filesystem (5, raw
+primary block).
 
 The backup stores the original `[0, main_blkaddr)` bytes in list order.
 Its digest records precede every write intent. Headers are discoverable
@@ -64,12 +66,15 @@ match the backup or a completion for that address; only the last pending
 intent permits an unrecognized page. A mismatch returns `ESTALE`. No valid
 journal returns `ENOENT` for the caller to replan.
 
-Recover writes the whole metadata interval from the backup and verifies the
-full interval by readback. Restore writes reuse the intent protocol, with
-space reserved at Plan for two complete restores, so a cut in rollback also
-leaves at most one unrecognized page. Originally live main-area pages have
-not been written. An installer must stop using this rollback after Android
-takes ownership of the shrunken filesystem.
+Recover converges the whole metadata interval to the backup: a page already
+equal to its backup is neither written nor journaled, and the pending page
+of an interrupted restore is completed first. A changed page needs at most
+one intent and one completion across all attempts; a pending intent is
+completed without another intent. Plan reserves one intent/completion pair
+per metadata page, independent of how many times recovery is interrupted,
+plus the two verification records. Originally live main-area pages have not
+been written. An installer must stop using this rollback after Android takes
+ownership of the shrunken filesystem.
 
 Verify reopens the keyed view exclusively, checks both superblocks and
 checkpoint packs, and scans the selected SIT and NAT with journal overrides.
@@ -77,4 +82,5 @@ Every live node and physical data block must have one matching summary and
 cover every SIT bit. Compressed cluster headers and holes count toward the
 checkpoint's valid-block total like fsck, without occupying SIT bits.
 After Verify passes, the caller removes the mapping and clears its key
-before marking FS_VERIFIED on the raw journal.
+before marking FS_VERIFIED on the raw journal. Marking after a successful
+Recover records the restored kind, separately from a completed shrink.
