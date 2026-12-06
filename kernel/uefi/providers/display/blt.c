@@ -68,8 +68,14 @@ efi_status efi_display_blt(efi_display_state*state,efi_display_device*device,con
 	}
 	if(status==EFI_SUCCESS&&operation!=efi_blt_video_to_blt_buffer){
 		area dirty={{dx,dy},{dx+width,dy+height}};
-		if(display_endpoint_mode_set(device->endpoint,device->current)||display_surface_activate(device->surface)||
-			display_surface_refresh(device->surface,&dirty))status=EFI_DEVICE_ERROR;
+		uint64_t deadline=efi_display_busy_deadline();
+		int r;
+		do{
+			r=display_endpoint_mode_set(device->endpoint,device->current);
+			if(!r)r=display_surface_activate(device->surface);
+			if(!r)r=display_surface_refresh(device->surface,&dirty);
+		}while(efi_display_busy_retry(r,deadline));
+		if(r)status=EFI_DEVICE_ERROR;
 	}
 done:
 	free(bounce);

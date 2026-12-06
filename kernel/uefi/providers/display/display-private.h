@@ -102,6 +102,8 @@ typedef struct efi_display_state{
 	bool stop;
 }efi_display_state;
 
+extern uint64_t efi_display_busy_deadline(void);
+extern bool efi_display_busy_retry(int r,uint64_t deadline);
 extern int efi_display_publish(efi_display_state*state,const display_record*record,efi_display_device**out);
 extern efi_status efi_display_initialize(efi_display_state*state,efi_display_device*device);
 extern void efi_display_mirror(efi_display_device*device);

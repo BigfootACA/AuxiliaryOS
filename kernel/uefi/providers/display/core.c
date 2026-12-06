@@ -149,21 +149,30 @@ static void destroy_display(efi_domain*domain,void*data){
 	free(state);
 }
 
+uint64_t efi_display_busy_deadline(void){
+	return timer_read_milliseconds()+EFI_DISPLAY_FOREGROUND_TIMEOUT_MS;
+}
+
+bool efi_display_busy_retry(int r,uint64_t deadline){
+	if((r!=EBUSY&&r!=EAGAIN)||timer_read_milliseconds()>=deadline)return false;
+	task_msleep(1);
+	return true;
+}
+
 static int foreground_present(efi_domain*domain,efi_display_device*device){
 	area full={{0,0},{device->pixels.width,device->pixels.height}};
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISPLAY_FOREGROUND_TIMEOUT_MS;
-	for(;;){
+	uint64_t deadline=efi_display_busy_deadline();
+	int r;
+	/* Composition can still own the backend after the App attaches.
+	 * Yield while retaining this provider/device lifetime; success must
+	 * activate and present the surface before starting its refresh worker. */
+	do{
 		if(!efi_event_live(domain))return ECANCELED;
-		int r=display_endpoint_mode_set(device->endpoint,device->current);
+		r=display_endpoint_mode_set(device->endpoint,device->current);
 		if(!r)r=display_surface_activate(device->surface);
 		if(!r)r=display_surface_refresh(device->surface,&full);
-		if(r!=EBUSY&&r!=EAGAIN)return r;
-		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
-		/* Composition can still own the backend after the App attaches.
-		 * Yield while retaining this provider/device lifetime; success must
-		 * activate and present the surface before starting its refresh worker. */
-		task_msleep(1);
-	}
+	}while(efi_display_busy_retry(r,deadline));
+	return r==EBUSY||r==EAGAIN?ETIMEDOUT:r;
 }
 
 static int foreground_display(efi_domain*domain,void*data){

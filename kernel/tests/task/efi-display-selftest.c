@@ -21,6 +21,7 @@ typedef struct display_fixture{
 	device dev;
 	uint8_t pixels[64];
 	bool fail_mode;
+	unsigned busy_modes;
 	unsigned busy_flushes;
 	int flush_error;
 	unsigned flushes;
@@ -31,6 +32,10 @@ static int set_mode(device*dev,const display_mode*mode){
 	(void)mode;
 	display_fixture*fixture=container_of(dev->data,display_fixture,display);
 	fixture->mode_calls++;
+	if(fixture->busy_modes){
+		fixture->busy_modes--;
+		return fixture->flush_error;
+	}
 	return fixture->fail_mode?EIO:0;
 }
 
@@ -272,6 +277,33 @@ static void foreground_contention_test(display_fixture*fixture,efi_domain*domain
 	fixture->flush_error=0;
 }
 
+static void composition_retry_test(
+	display_fixture*fixture,efi_domain*domain,efi_display_device*device,uintn_t page
+){
+	efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
+	uint64_t args[10]={device->backing,1};
+	fixture->busy_modes=2;
+	fixture->flush_error=EBUSY;
+	efi_status status=efi_provider_invoke(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_SET_MODE,args);
+	check(status==EFI_SUCCESS&&fixture->busy_modes==0&&device->current==1,
+		"GOP SetMode retries injected composition contention before publishing the new surface");
+	args[1]=page;
+	args[2]=efi_blt_video_fill;
+	args[3]=args[4]=args[5]=args[6]=0;
+	args[7]=args[8]=1;
+	args[9]=0;
+	uint32_t fill=UINT32_C(0x00112233);
+	(void)mm_copy_to_user(domain->mm,page,&fill,sizeof(fill));
+	fixture->busy_flushes=2;
+	status=efi_provider_invoke(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_BLT,args);
+	check(status==EFI_SUCCESS&&fixture->busy_flushes==0,
+		"GOP Blt retries refresh contention before returning success");
+	efi_display_worker_stop(state);
+	fixture->busy_modes=0;
+	fixture->busy_flushes=0;
+	fixture->flush_error=0;
+}
+
 static void isolated_test(void){
 	display_fixture*fixture=zalloc(sizeof(*fixture));
 	efi_domain*a=NULL,*b=NULL;
@@ -305,6 +337,7 @@ static void isolated_test(void){
 	check(!efi_providers_foreground(a)&&display_surface_active(va->surface),"actual App foreground hook activates the initial surface");
 	if(!check(!efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,&page)&&
 		!efi_domain_allocate_owned(b,efi_bs_data,1,VM_READ|VM_WRITE,&other),"allocate isolated protocol argument pages"))goto done;
+	composition_retry_test(fixture,a,va,page);
 	edid_test(a,b,va,vb,page,other);
 	uint64_t args[10]={va->backing,0};
 	check(!efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_SET_MODE,args),"select first Runtime framebuffer");

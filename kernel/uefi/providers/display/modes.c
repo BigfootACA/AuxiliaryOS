@@ -62,14 +62,19 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 	if(!device->shadow&&!(device->shadow=malloc(maximum)))return EFI_OUT_OF_RESOURCES;
 	display_surface*surface=NULL;
 	void*pixels=mm_pinned_data(device->region->memory);
-	int r=display_surface_create(
+	uint64_t deadline=efi_display_busy_deadline();
+	int r;
+	do r=display_surface_create(
 		device->endpoint,pixels,mm_pinned_size(device->region->memory),mode.width,mode.height,mode.width*4,FORMAT_BGRA8888,&surface
 	);
+	while(efi_display_busy_retry(r,deadline));
 	if(r)return r==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_DEVICE_ERROR;
 	display_record previous;
 	(void)display_endpoint_record_get(device->endpoint,&previous);
-	if(foreground)r=display_endpoint_mode_set(device->endpoint,index);
-	if(!r&&foreground)r=display_surface_activate(surface);
+	if(foreground)do{
+		r=display_endpoint_mode_set(device->endpoint,index);
+		if(!r)r=display_surface_activate(surface);
+	}while(efi_display_busy_retry(r,deadline));
 	if(r){
 		(void)display_endpoint_mode_set(device->endpoint,previous.current_mode);
 		while(display_surface_destroy(surface)==EBUSY)task_yield();
@@ -85,7 +90,8 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 	memset(device->shadow,0,size);
 	if(old)while(display_surface_destroy(old)==EBUSY)task_yield();
 	area full={{0,0},{mode.width,mode.height}};
-	if(foreground)r=display_surface_refresh(surface,&full);
+	if(foreground)do r=display_surface_refresh(surface,&full);
+	while(efi_display_busy_retry(r,deadline));
 	if(!r&&foreground)r=efi_display_worker_start(state);
 	return r?EFI_DEVICE_ERROR:EFI_SUCCESS;
 }
