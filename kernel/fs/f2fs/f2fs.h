@@ -25,6 +25,9 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_SUPER_OFFSET 1024U
 #define F2FS_SUPER_SIZE 3072U
 #define F2FS_SUPER_CRC_OFFSET 3068U
+#define F2FS_SUPER_DEVS_OFFSET 2201U
+#define F2FS_SUPER_QUOTA_OFFSET 2745U
+#define F2FS_SUPER_ENCODING_OFFSET 2758U
 #define F2FS_ROOT_INO_DEFAULT 3U
 #define F2FS_NAME_MAX 255U
 #define F2FS_SYMLINK_MAX 4096U
@@ -194,6 +197,7 @@ typedef struct f2fs_volume{
 	mutex write_lock;
 	bool write_claim;
 	bool write_poisoned;
+	bool shrink_recovery;
 	uint32_t*orphans;
 	size_t orphan_count;
 	fscrypt_keyring fscrypt_keys;

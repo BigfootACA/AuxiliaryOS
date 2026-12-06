@@ -4,4 +4,7 @@
 #include<kernel/storage/block.h>
 extern int f2fs_readonly_probe(gendisk*disk);
 extern int f2fs_probe_superblock_magic(gendisk *disk);
+/* Offline only. Zero sections replays a committed shrink. On success the
+ * caller may shorten the mapping to *blocks 4096-byte blocks. */
+extern int f2fs_shrink(gendisk*disk,uint32_t sections,uint64_t*blocks);
 #endif

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
+#include "resize.h"
 
 static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 	for(f2fs_write_page*p=tx->pages;p;p=p->next){
@@ -28,12 +29,27 @@ static int write_orphans(f2fs_tx*tx,uint32_t start,uint32_t pages){
 	return r;
 }
 
-int f2fs_tx_pack(f2fs_tx*tx){
+static int write_shrink_record(f2fs_tx*tx,uint32_t address,const uint8_t*sb,
+	uint32_t old_crc){
+	uint8_t*record=zalloc(F2FS_BLOCK_SIZE);
+	if(!record)return ENOMEM;
+	f2fs_put64(record,F2FS_SHRINK_RECORD);
+	f2fs_put64(record+8,optical_le64(tx->cp));
+	f2fs_put32(record+16,old_crc);
+	f2fs_put32(record+20,optical_le32(tx->cp+optical_le32(tx->cp+164)));
+	memcpy(record+24,sb,F2FS_SUPER_SIZE);
+	f2fs_put32(record+F2FS_CP_CHECKSUM,f2fs_crc32(F2FS_MAGIC,record,F2FS_CP_CHECKSUM));
+	int r=f2fs_tx_submit_block(tx,address,record);
+	free(record);
+	return r;
+}
+
+static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 	f2fs_volume*v=tx->v;
 	uint32_t orphan_pages=(tx->orphan_count+ORPHANS_PER_PAGE-1)/ORPHANS_PER_PAGE;
 	uint32_t summaries=1+v->cp_payload+orphan_pages,total=summaries+7;
 	uint32_t target=v->cp_blkaddr+(v->cp_start==v->cp_blkaddr?F2FS_BLOCKS_PER_SEG:0);
-	if(total>F2FS_BLOCKS_PER_SEG)return ENOSPC;
+	if(total+(sb!=NULL)>F2FS_BLOCKS_PER_SEG)return ENOSPC;
 	uint32_t flags=(v->cp_flags&F2FS_CP_LARGE_NAT_BITMAP)|F2FS_CP_UMOUNT|0x40U;
 	if(orphan_pages)flags|=2;
 	f2fs_put64(tx->cp,optical_le64(v->cp)+1);
@@ -60,6 +76,7 @@ int f2fs_tx_pack(f2fs_tx*tx){
 	if(!r)r=write_orphans(tx,target+1+v->cp_payload,orphan_pages);
 	for(unsigned i=0;!r&&i<F2FS_LOG_COUNT;i++)
 		r=f2fs_tx_submit_block(tx,target+summaries+i,tx->logs[i].summary);
+	if(!r&&sb)r=write_shrink_record(tx,target+total,sb,old_crc);
 	if(!r)r=blk_flush(tx->super->disk);
 	if(r)return r;
 	r=f2fs_tx_submit_block(tx,target+total-1,tx->cp);
@@ -80,4 +97,10 @@ int f2fs_tx_pack(f2fs_tx*tx){
 	tx->super->free_blocks=v->user_block_count-v->valid_block_count;
 	tx->super->free_files=v->max_nid-v->valid_node_count;
 	return 0;
+}
+
+int f2fs_tx_pack(f2fs_tx*tx){return pack(tx,NULL,0);}
+
+int f2fs_tx_pack_shrink(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
+	return pack(tx,sb,old_crc);
 }

@@ -65,8 +65,13 @@ extern int f2fs_tx_set_sit(f2fs_tx*tx,uint32_t segno,const f2fs_sit_entry*entry)
 extern int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address);
 extern int f2fs_tx_invalidate(f2fs_tx*tx,uint32_t address);
 extern int f2fs_tx_pack(f2fs_tx*tx);
+extern int f2fs_tx_pack_shrink(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc);
 extern int f2fs_tx_resize_pack(f2fs_tx*tx);
 extern int f2fs_tx_place_nodes(f2fs_tx*tx);
 extern int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	uint32_t nid,uint16_t index,uint32_t physical);
+extern int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
+	const f2fs_block_owner*owner);
+extern int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,
+	const f2fs_block_owner*owner);
 #endif

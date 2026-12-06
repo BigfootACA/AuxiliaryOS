@@ -183,3 +183,26 @@ int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	if(!tx->error)tx->error=change_data(tx,ino,logical,crypto,NULL);
 	return tx->error;
 }
+
+/* Relocation runs on the decrypted block-device view. File data is already
+ * ciphertext there, so copy it without constructing a file crypto context. */
+int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
+	const f2fs_block_owner*owner){
+	data_slot slot;
+	f2fs_write_page*page;
+	uint32_t address;
+	int r;
+	if(!tx||!owner)return EINVAL;
+	if((r=data_path(tx,owner->ino,owner->logical,false,&slot)))return r;
+	if(!slot.addr||optical_le32(slot.addr)!=block||
+		f2fs_tx_page(tx,F2FS_TX_DATA,block,false))return ESTALE;
+	if((r=f2fs_tx_invalidate(tx,block))||
+		(r=f2fs_tx_allocate(tx,owner,&address)))return tx->error=r;
+	page=f2fs_tx_page(tx,F2FS_TX_DATA,address,true);
+	if(!page)return tx->error=ENOMEM;
+	if((r=f2fs_tx_read_block(tx,block,page->raw)))return tx->error=r;
+	page->address=address;
+	f2fs_put32(slot.addr,address);
+	memzero(slot.inode+348,12);
+	return 0;
+}

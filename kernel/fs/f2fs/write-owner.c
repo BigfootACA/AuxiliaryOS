@@ -93,8 +93,7 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 	return 0;
 }
 
-int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
-	const bio_crypt_ctx*crypto){
+static int check_owner(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected){
 	if(!tx||!expected)return EINVAL;
 	f2fs_block_owner owner;
 	int r=f2fs_tx_owner(tx,block,&owner);
@@ -102,7 +101,21 @@ int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
 	if(owner.ino!=expected->ino||owner.nid!=expected->nid||owner.log!=expected->log||
 		owner.slot!=expected->slot||owner.version!=expected->version||
 		owner.logical!=expected->logical||owner.encrypted_data!=expected->encrypted_data)return ESTALE;
-	if(owner.log>=F2FS_HOT_NODE)return crypto?EINVAL:0; /* node staged by owner lookup */
+	return 0;
+}
+
+int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner){
+	int r=check_owner(tx,block,owner);
+	if(!r&&owner->log<F2FS_HOT_NODE)r=f2fs_tx_relocate_raw_data(tx,block,owner);
+	return r;
+}
+
+int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
+	const bio_crypt_ctx*crypto){
+	int r=check_owner(tx,block,expected);
+	if(r)return r;
+	f2fs_block_owner owner=*expected;
+	if(owner.log>=F2FS_HOT_NODE)return crypto?EINVAL:0;
 	uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
 	if(!buf)return ENOMEM;
 	f2fs_inode_crypt_ref*ref=NULL;

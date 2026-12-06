@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
+#include "resize.h"
 
-/* P2c supplies the durable external intent and retains the larger mapped
- * device throughout this operation. All publications run under write_lock. */
+/* The caller retains the larger mapping throughout publication. */
 int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*g){
 	if(!tx||!g||!g->sections||!g->main_segments)return EINVAL;
 	f2fs_volume*v=tx->v;
@@ -21,16 +21,17 @@ int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*g){
 	return 0;
 }
 
-static int publish_super(f2fs_tx*tx,const uint8_t*raw,unsigned copy){
+int f2fs_write_super(optical_super*super,const uint8_t*raw,unsigned copy){
+	if(!super||!super->exclusive||copy>1)return EINVAL;
 	uint8_t*page=malloc(F2FS_BLOCK_SIZE);
 	if(!page)return ENOMEM;
-	int r=f2fs_tx_read_block(tx,copy,page);
+	int r=optical_read(super,(uint64_t)copy*F2FS_BLOCK_SIZE,page,F2FS_BLOCK_SIZE);
 	if(!r){
 		memcpy(page+F2FS_SUPER_OFFSET,raw,F2FS_SUPER_SIZE);
-		r=optical_check_media(tx->super);
-		if(!r)r=blk_write_owner(tx->super->disk,(uint64_t)copy*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-			page,F2FS_BLOCK_SIZE,tx->super);
-		if(!r)r=blk_flush(tx->super->disk);
+		r=optical_check_media(super);
+		if(!r)r=blk_write_owner(super->disk,(uint64_t)copy*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+			page,F2FS_BLOCK_SIZE,super);
+		if(!r)r=blk_flush(super->disk);
 	}
 	f2fs_free(page,F2FS_BLOCK_SIZE);
 	return r;
@@ -71,9 +72,11 @@ int f2fs_tx_resize_pack(f2fs_tx*tx){
 	if(memcmp(sb,page+F2FS_SUPER_OFFSET,F2FS_SUPER_SIZE)||optical_le32(sb)!=F2FS_MAGIC||
 		optical_le64(sb+36)!=v->block_count||optical_le32(sb+68)!=old||
 		!segs_per_sec||(uint64_t)g->sections*segs_per_sec!=end||
-		g->block_count%((uint64_t)F2FS_BLOCKS_PER_SEG*segs_per_sec)||
+		(end<old&&g->block_count!=v->main_blkaddr+(uint64_t)end*F2FS_BLOCKS_PER_SEG)||
+		(end>=old&&g->block_count%((uint64_t)F2FS_BLOCKS_PER_SEG*segs_per_sec))||
 		g->block_count-(v->main_blkaddr+(uint64_t)end*F2FS_BLOCKS_PER_SEG)>=
 		segs_per_sec*F2FS_BLOCKS_PER_SEG){r=EUCLEAN;goto out;}
+	uint32_t old_crc=f2fs_crc32(F2FS_MAGIC,sb,F2FS_SUPER_CRC_OFFSET);
 	f2fs_put64(sb+36,g->block_count);f2fs_put32(sb+44,g->sections);
 	f2fs_put32(sb+48,end+(v->main_blkaddr-v->segment0_blkaddr)/F2FS_BLOCKS_PER_SEG);
 	f2fs_put32(sb+68,end);
@@ -90,6 +93,15 @@ int f2fs_tx_resize_pack(f2fs_tx*tx){
 	}
 	uint32_t free_segs=optical_le32(tx->cp+32);
 	if(end<old&&free_segs<old-end){r=EUCLEAN;goto out;}
+	if(end<old){
+		f2fs_put32(tx->cp+32,free_segs-(old-end));
+		f2fs_put64(tx->cp+8,g->user_block_count);
+		publishing=true;
+		if((r=f2fs_tx_pack_shrink(tx,sb,old_crc))||
+			(r=f2fs_write_super(tx->super,sb,1))||
+			(r=f2fs_write_super(tx->super,sb,0)))goto out;
+		goto done;
+	}
 	/* Evacuations and sanitized SIT pages are now durable with the old
 	 * capacity. No reader observes the intermediate publication. */
 	if((r=f2fs_tx_pack(tx)))goto out;
@@ -98,15 +110,12 @@ int f2fs_tx_resize_pack(f2fs_tx*tx){
 	}
 	if(end>old&&(r=mirror_growth(tx,old,end,page)))goto out;
 	publishing=true;
-	if(end>=old){
-		if((r=publish_super(tx,sb,1))||(r=publish_super(tx,sb,0)))goto out;
-	}
+	if((r=f2fs_write_super(tx->super,sb,1))||
+		(r=f2fs_write_super(tx->super,sb,0)))goto out;
 	f2fs_put32(tx->cp+32,free_segs+end-old);
 	f2fs_put64(tx->cp+8,g->user_block_count);
 	if((r=f2fs_tx_pack(tx)))goto out;
-	if(end<old){
-		if((r=publish_super(tx,sb,1))||(r=publish_super(tx,sb,0)))goto out;
-	}
+done:
 	v->segment_count_main=end;v->block_count=g->block_count;v->user_block_count=g->user_block_count;
 	v->section_count=g->sections;
 	tx->super->blocks=v->block_count-v->segment0_blkaddr;

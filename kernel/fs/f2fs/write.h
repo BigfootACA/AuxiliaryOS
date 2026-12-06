@@ -105,13 +105,10 @@ extern int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
  * in partially shared table pages. Flush initialization before publishing
  * either superblock. For shrink, the old-geometry checkpoint must already
  * contain all tail evacuations. Keep the device mapping at the larger size
- * until commit succeeds. The caller must persist its resize intent before
- * commit. Grow writes and flushes secondary then primary superblock before
- * the new checkpoint. Shrink commits the checkpoint before secondary then
- * primary superblock. Each boundary requires a successful flush. On an
- * uncertain publication error, poison writes, return EUCLEAN and retain
- * the intent for offline recovery/fsck. Success means both superblocks
- * and the matching checkpoint are durable. Abort consumes only staging. */
+ * until commit succeeds. Grow requires external intent and publishes the
+ * superblocks first. Shrink commits the checkpoint and superblock redo
+ * record first. An uncertain publication poisons writes and returns EUCLEAN.
+ * Success means both superblocks and the checkpoint are durable. */
 extern int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry);
 extern int f2fs_writer_sync(optical_super*super);
 

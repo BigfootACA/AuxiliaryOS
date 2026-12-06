@@ -51,7 +51,8 @@ static int f2fs_checkpoint_copy(optical_super*super,uint32_t start,uint8_t**outp
 		r=EINVAL;
 		goto out;
 	}
-	if(optical_option(super->mount_options,"clean_checkpoint")&&memcmp(first,last,F2FS_BLOCK_SIZE)){
+	if((volume->shrink_recovery||optical_option(super->mount_options,"clean_checkpoint"))&&
+		memcmp(first,last,F2FS_BLOCK_SIZE)){
 		r=EINVAL;
 		goto out;
 	}
@@ -183,6 +184,12 @@ int f2fs_load_checkpoint(optical_super*super){
 	r1=f2fs_checkpoint_copy(super,volume->cp_blkaddr,&cp1,&v1);
 	if(r1&&optical_option(super->mount_options,"clean_checkpoint"))return r1;
 	r2=f2fs_checkpoint_copy(super,volume->cp_blkaddr+F2FS_BLOCKS_PER_SEG,&cp2,&v2);
+	if(volume->shrink_recovery&&((r1&&r1!=EINVAL)||(r2&&r2!=EINVAL))){
+		cp_size=(size_t)(volume->cp_payload+1U)*F2FS_BLOCK_SIZE;
+		f2fs_free(cp1,cp_size);
+		f2fs_free(cp2,cp_size);
+		return r1&&r1!=EINVAL?r1:r2;
+	}
 	if(!r1&&!r2)chosen=(int64_t)(v2-v1)>0?cp2:cp1;
 	else if(!r1)chosen=cp1;
 	else if(!r2)chosen=cp2;

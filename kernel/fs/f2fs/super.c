@@ -2,7 +2,7 @@
 
 #define TAG "f2fs"
 #include"f2fs.h"
-#include "write.h"
+#include "resize.h"
 #include<kernel/core/log.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
@@ -43,8 +43,8 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	uint32_t ssa=optical_le32(raw+88),main=optical_le32(raw+92);
 	int r;
 	volume->feature=optical_le32(raw+2180);
-	volume->encoding=optical_le16(raw+2744);
-	volume->encoding_flags=optical_le16(raw+2746);
+	volume->encoding=optical_le16(raw+F2FS_SUPER_ENCODING_OFFSET);
+	volume->encoding_flags=optical_le16(raw+F2FS_SUPER_ENCODING_OFFSET+2);
 	if(volume->feature&F2FS_FEATURE_CASEFOLD){
 		if(volume->encoding!=F2FS_ENCODING_UTF8_12_1)return ENOTSUP;
 		if((r=fs_unicode_map_init(&volume->encoding_map,FS_UNICODE_VERSION_12_1)))
@@ -164,24 +164,30 @@ static void f2fs_keyring_destroy(f2fs_volume*volume){
 	mutex_unlock(&volume->fscrypt_lock);
 }
 
-static int f2fs_probe(optical_super*super){
+static int f2fs_probe_mode(optical_super*super,bool recovery){
 	uint8_t*raw=NULL,*second=NULL;
 	f2fs_volume*volume;
 	uint32_t units;
 	size_t used=0;
-	int r;
+	int r,primary,secondary=EINVAL;
+	bool different=false;
 	if(!(raw=malloc(F2FS_SUPER_SIZE)))return ENOMEM;
-	r=f2fs_read_super(super,F2FS_SUPER_OFFSET,raw);
+	primary=r=f2fs_read_super(super,F2FS_SUPER_OFFSET,raw);
 	if(super->exclusive||optical_option(super->mount_options,"clean_checkpoint")){
-		if(r)goto out;
+		if(r&&(!recovery||r!=EINVAL))goto out;
 		if(!(second=malloc(F2FS_SUPER_SIZE))){r=ENOMEM;goto out;}
-		r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,second);
-		if(!r&&memcmp(raw,second,F2FS_SUPER_SIZE))r=EBADMSG;
+		secondary=r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,second);
+		if(r&&(!recovery||r!=EINVAL||primary))goto out;
+		different=primary||secondary||memcmp(raw,second,F2FS_SUPER_SIZE);
+		if(different&&!recovery){r=EBADMSG;goto out;}
+		if(primary)memcpy(raw,second,F2FS_SUPER_SIZE);
+		r=0;
 		/* The strict probe supports a single device only. */
-		for(size_t i=2201;i<2744&&!r;i++)if(raw[i])r=ENOTSUP;
+		for(size_t i=F2FS_SUPER_DEVS_OFFSET;i<F2FS_SUPER_QUOTA_OFFSET&&!r;i++)
+			if(raw[i])r=ENOTSUP;
 		uint32_t feature=optical_le32(raw+2180);
-		uint16_t encoding=optical_le16(raw+2744);
-		uint16_t encoding_flags=optical_le16(raw+2746);
+		uint16_t encoding=optical_le16(raw+F2FS_SUPER_ENCODING_OFFSET);
+		uint16_t encoding_flags=optical_le16(raw+F2FS_SUPER_ENCODING_OFFSET+2);
 		if(!r&&(feature&F2FS_FEATURE_CASEFOLD)){
 			if(encoding!=1U||(encoding_flags&~F2FS_SB_ENCODING_STRICT_MODE))r=ENOTSUP;
 		}else if(!r&&(encoding||encoding_flags))r=ENOTSUP;
@@ -193,6 +199,7 @@ static int f2fs_probe(optical_super*super){
 	}
 	mutex_init(&volume->fscrypt_lock,"f2fs-fscrypt");
 	super->private=volume;
+	volume->shrink_recovery=recovery;
 	if((r=f2fs_parse_super(super,raw,volume)))goto fail;
 	mutex_init(&volume->write_lock,"f2fs-writer");
 	if(super->exclusive){
@@ -219,9 +226,14 @@ static int f2fs_probe(optical_super*super){
 		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
 			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
 		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
-			volume->cp_pack_start!=volume->cp_payload+1||
-			volume->user_block_count+(uint64_t)optical_le32(volume->cp+28)*F2FS_BLOCKS_PER_SEG!=
-			(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG){r=EUCLEAN;goto fail;}
+			volume->cp_pack_start!=volume->cp_payload+1){r=EUCLEAN;goto fail;}
+		uint64_t blocks=volume->user_block_count+
+			(uint64_t)optical_le32(volume->cp+28)*F2FS_BLOCKS_PER_SEG;
+		if(different||blocks!=(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG){
+			if(!recovery){r=EUCLEAN;goto fail;}
+			r=f2fs_shrink_replay(super,raw,primary?NULL:raw,secondary?NULL:second,raw);
+			if(r||(r=f2fs_parse_super(super,raw,volume)))goto fail;
+		}
 		volume->write_claim=true;
 		volume->root_reserved=MIN(volume->root_reserved,volume->user_block_count>>3);
 		f2fs_tx*tx;
@@ -273,6 +285,10 @@ fail:
 	super->private=NULL;
 	goto out;
 }
+
+static int f2fs_probe(optical_super*super){return f2fs_probe_mode(super,false);}
+
+static int f2fs_recover_probe(optical_super*super){return f2fs_probe_mode(super,true);}
 
 static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
@@ -354,6 +370,30 @@ int f2fs_probe_superblock_magic(gendisk *disk)
 	crypto_memzero(block, F2FS_BLOCK_SIZE);
 	free(block);
 	return r;
+}
+
+int f2fs_shrink(gendisk*disk,uint32_t sections,uint64_t*blocks){
+	filesystem*fs=NULL;
+	file*root=NULL;
+	optical_format recovery=f2fs_format;
+	int error=ENOMEM;
+	if(!disk||!blocks)return EINVAL;
+	if(!(fs=zalloc(sizeof(*fs)))||!(root=zalloc(sizeof(*root))))goto out;
+	fs->source=disk;
+	fs->drv=&f2fs_driver;
+	fs->anonymous=true;
+	recovery.probe=f2fs_recover_probe;
+	if((error=optical_mount_mode(fs,root,&recovery,true)))goto out;
+	optical_super*super=fs->userdata;
+	f2fs_volume*volume=f2fs_volume_of(super);
+	if(sections)error=f2fs_resize_commit(super,sections);
+	if(!error)*blocks=volume->block_count;
+	optical_close(root);
+	optical_umount(fs);
+out:
+	free(root);
+	free(fs);
+	return error;
 }
 
 int f2fs_readonly_probe(gendisk*disk){

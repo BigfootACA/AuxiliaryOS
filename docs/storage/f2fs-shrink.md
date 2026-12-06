@@ -1,0 +1,85 @@
+# F2FS tail shrink and block evacuation
+
+## Scope
+
+The caller supplies the new number of main-area sections for an offline
+F2FS volume. The volume keeps its start address. The caller keeps the old
+mapping until both F2FS superblocks and the checkpoint are durable. Shrink
+uses the mapping's ordinary reads, writes and flushes.
+
+The planner calculates the new end from the main-area start, sections,
+segments per section and 512 blocks per segment. An exclusive mount
+validates the existing metadata layout and clean checkpoint. The planner
+keeps the SIT, NAT and SSA locations and preserves the reserved and
+overprovisioned segment counts.
+
+## Evacuation
+
+The old main area is divided into sections. For every section at or beyond the
+new main-area end, R2 reads its SIT entry and summary entries. Each valid
+block is resolved through its summary, NAT entry, node footer, and parent
+address. This makes a stale summary or a concurrent change fail closed.
+
+Data and node blocks are relocated through the P2a writer transaction. The
+transaction allocates a destination below the new exclusive main-area limit,
+writes the block, updates the parent address or NAT entry, and stages the old
+block invalidation in SIT. SSA summaries, SIT and NAT changes, and checkpoint
+journals are emitted by the same transaction. Shrink rotates any current log
+in the excluded tail. Each transaction stages at most one tail segment and
+its associated nodes. Until its checkpoint commits, the selected checkpoint
+still refers to the original blocks and selected SIT and NAT copies. The
+transaction only writes SSA for logs that the preceding checkpoint reads
+from its own summaries or for previously free segments.
+
+Encrypted file data is copied as the block bytes returned by the decrypted
+filesystem view. The inode number and logical page stay unchanged, so the
+FBE v2 file IV remains unchanged. R2 never asks for a CE file key. Metadata
+encryption belongs to the block-device view and therefore re-encrypts each
+read and write at its DUN. Casefold directory data and encrypted names are
+ordinary node or data blocks and follow the same path.
+
+## Checkpoint and superblock recovery
+
+The operation has two durable phases.
+
+1. Evacuation alternates checkpoint packs. The writer flushes copied data and
+   then writes the new nodes, inactive table pages and checkpoint body. It
+   flushes those blocks before writing and flushing the checkpoint footer.
+   A cut before the footer leaves the previous pack selected.
+2. After the tail is empty, the geometry checkpoint records the smaller
+   user block and free segment counts. Its redo record occupies the first
+   unused block after the checkpoint pack, within the same segment. This
+   checkpoint clears the NAT bits flag. The redo record stores the new full
+   superblock, a fingerprint of the old copy, and the version and CRC of the
+   checkpoint header. Its own CRC covers the entire record. The writer flushes
+   the record before publishing the footer, then writes and flushes the
+   secondary superblock followed by the primary.
+
+Recovery selects the newest complete checkpoint and verifies both copies of
+its header. If its counts still describe the old geometry, the old
+superblocks remain valid and a caller can retry the shrink. If its counts
+describe the new geometry and the superblocks lag behind, recovery verifies
+the associated redo record and writes whichever superblock copies still
+need repair. This is safe to repeat across another cut. The record lies
+outside the pack's advertised length and needs no clearing. A later
+checkpoint's version makes it obsolete.
+
+## Interface and validation
+
+`f2fs_shrink()` holds an exclusive claim across recovery, evacuation and
+geometry publication. A zero section count only recovers the last checkpoint.
+The returned block count is valid on success and may be used to shorten the
+mapping. Partition edits and their journal belong to the caller.
+
+## QEMU crash matrix
+
+The host fixture is made with `mkfs.f2fs` and contains a plain file, a file
+large enough to place blocks in the tail, an fscrypt directory with a test
+key, and a casefold directory. The host records hashes before the operation.
+After a normal shrink, host `fsck.f2fs --dry-run` must report a clean image and
+all hashes must match. The guest pauses after each write or flush, one cut
+per copy of the fixture. The host kills QEMU at the pause marker. On reboot,
+recovery reports the old or new geometry. The host validates that geometry
+with `fsck.f2fs`, checks every file hash and verifies casefold lookup. The host
+also compares the encrypted block bytes at the original and relocated
+addresses. Only the host uses the file key.
