@@ -3,6 +3,7 @@
 #include"../wm-private.h"
 #include"../kiosk-policy.h"
 #include"../../atomic-write.h"
+#include<adb/service.h>
 #include<gui/wm-client.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
@@ -535,6 +536,122 @@ out:
 	if(dead>=0)close(dead);
 	if(live>=0)close(live);
 	if(client>=0)ipcbus_destroy(client);
+	if(state.bus>=0)wm_state_close(&state);
+	wm_test_window_fixture=false;
+}
+
+static void wm_test_raw_input_args(ipcbus_writer*writer,uint32_t id,uint32_t kind){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_test_put_int(writer,"id",id);
+	wm_test_put_int(writer,"sourceKind",kind);
+	wm_test_put_int(writer,"sourceBustype",3);
+	wm_test_put_int(writer,"sourceVendor",1);
+	wm_test_put_int(writer,"sourceProduct",1);
+	wm_test_put_int(writer,"sourceVersion",1);
+	wm_test_put_int(writer,"inputType",EV_ABS);
+	wm_test_put_int(writer,"inputCode",ABS_MT_POSITION_X);
+	wm_test_put_int(writer,"inputValue",100);
+	wm_test_put_int(writer,"timestampMs",100);
+	wm_test_put_int(writer,"sequence",1);
+	ipcbus_write_map_end(writer);
+}
+
+static int wm_test_input_call(int bus,const char*path,const char*method,ipcbus_writer*args){
+	ipcbus_result result={.timeout_ms=2000};
+	int status;
+	if(ipcbus_call_method_writer(bus,path,method,args,&result)<0)status=-errno;
+	else{
+		status=result.status;
+		ipcbus_result_release(bus,&result);
+	}
+	ipcbus_writer_fini(args);
+	return status;
+}
+
+static void wm_test_input_caller(
+	wm_state*state,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
+	int raw_status,int key_status,const char*phase
+){
+	wm_test_bus_pump pump={.bus=state->bus};
+	int status;
+	pthread_t thread;
+	pid_t child=fork();
+	if(child==0){
+		ipcbus_writer args;
+		int bus,raw,key;
+		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
+			printf("FAIL: input caller %u:%u credentials or bus: %s\n",uid,gid,strerror(errno));
+			fflush(stdout);
+			_exit(1);
+		}
+		wm_test_raw_input_args(&args,id,kind);
+		raw=wm_test_input_call(bus,state->bus_path,"SendInput",&args);
+		ipcbus_writer_init(&args,NULL,0);
+		ipcbus_write_map_begin(&args);
+		wm_test_put_int(&args,"code",KEY_BACK);
+		wm_test_put_bool(&args,"pressed",true);
+		ipcbus_write_map_end(&args);
+		key=wm_test_input_call(bus,state->bus_path,"InjectKey",&args);
+		printf("%s: WM input %s uid=%u gid=%u SendInput=%d InjectKey=%d (want %d %d)\n",
+			raw==raw_status&&key==key_status?"PASS":"FAIL",phase,uid,gid,raw,key,raw_status,key_status);
+		fflush(stdout);
+		(void)ipcbus_destroy(bus);
+		_exit(raw!=raw_status||key!=key_status);
+	}
+	if(child<0){check(false,"fork an input caller with distinct credentials");return;}
+	int started=pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump);
+	bool passed=waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	if(!started){
+		pump.stop=true;
+		(void)pthread_join(thread,NULL);
+	}
+	check(!started&&passed,"WM input caller received the expected method status");
+}
+
+static void test_input_production_authorization(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t target=19;
+	const uint32_t touch=WINDOW_INPUT_SOURCE_TOUCHSCREEN;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.output_width=800;
+	state.output_height=600;
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-input");
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_focused_id=target;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=target,.birth=1,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+		.width=800,.height=600,
+	};
+	int opened=wm_bus_open(&state);
+	check(opened==0,"open the real WM input bindings");
+	if(opened<0)goto out;
+	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,0,0,"focused");
+	check(mock.count==4&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
+		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK)&&
+		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0)&&
+		wm_mock_action(&mock,3,WM_TEST_INJECT_KEY,target,KEY_BACK),
+		"both input methods reach the focused target for root and adb shell");
+	mock.count=0;
+	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EACCES,"session app");
+	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EACCES,"ordinary caller");
+	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"shell group only");
+	state.locked=true;
+	state.lock_id=target;
+	wm_test_input_caller(&state,0,0,target,touch,-EBUSY,-EBUSY,"locked focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EBUSY,-EBUSY,"locked focus");
+	state.locked=false;
+	state.lock_id=0;
+	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
+	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EPERM,-EPERM,"kiosk");
+	check(!mock.count,"denied callers, locked focus and kiosk produce no injected events");
+out:
 	if(state.bus>=0)wm_state_close(&state);
 	wm_test_window_fixture=false;
 }
@@ -3381,8 +3498,10 @@ static void test_handheld_kiosk_input_policy(void)
 	}
 	message.value = ipcbus_view_root(data, length, NULL);
 	message.role = AUX_ROLE_NONE;
+	message.uid = WINDOW_SESSION_APP_UID;
 	check(wm_on_send_input(0, NULL, &message, &state) == -EACCES && !mock.count,
-	      "raw input requires a service caller even when the PID matches");
+	      "a session app cannot send raw input even when the PID matches");
+	message.uid = 0;
 	message.role = AUX_ROLE_SERVICE;
 	check(wm_on_send_input(0, NULL, &message, &state) == 0 &&
 	      wm_mock_action(&mock, 0, WM_TEST_INJECT_INPUT, frame.client_id, 0),
@@ -3878,6 +3997,7 @@ int main(int argc,char**argv){
 	test_claimed_back_progress_survives_resolve();
 	test_safe_area_geometry();
 	test_send_key_production_authorization();
+	test_input_production_authorization();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

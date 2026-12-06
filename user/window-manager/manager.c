@@ -2,6 +2,7 @@
 
 #include"wm-private.h"
 #include"../atomic-write.h"
+#include<adb/service.h>
 #include<aux-log.h>
 #include<gui/activity.h>
 #include<gui/bus.h>
@@ -3467,6 +3468,10 @@ static int wm_require_shell_authority(
 	return 0;
 }
 
+static bool wm_input_uid_authorized(const ipcbus_message*message){
+	return message->uid==0||message->uid==ADB_SHELL_UID;
+}
+
 static int wm_authorize_window_control(
 	wm_state*state,const ipcbus_message*message,uint32_t id
 ){
@@ -4459,7 +4464,7 @@ static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*me
 	uint32_t code;
 	bool pressed;
 	(void)bus;
-	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
+	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
@@ -4569,16 +4574,9 @@ int32_t wm_on_send_input(
 		timestamp<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
 		sequence<0)return wm_bus_error(call,EINVAL);
-	{
-		gui_window_manager_window shell={0};
-		if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
-			&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-		)<0)return wm_bus_error(call,EACCES);
-		/* Raw input is a shell/input-broker capability, not a focus capability. */
-		if(!wm_send_input_authorized(&shell,message->tgid,message->role))
-			return wm_bus_error(call,EACCES);
-	}
+	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
+	if(state->locked)return wm_bus_error(call,EBUSY);
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
 		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)return wm_bus_error(call,EINVAL);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)
@@ -4996,7 +4994,7 @@ int wm_bus_open(wm_state*state){
 		{"ImeHide",wm_on_ime_hide,true,false,1},
 		{"ImeRequest",wm_on_ime_request,false,true,1},
 		{"ImeStatus",wm_on_ime_status,false,true,0},
-		{"InjectKey",wm_on_inject_key,false,true,2},
+		{"InjectKey",wm_on_inject_key,false,false,2},
 		{"SendKey",wm_on_send_key,false,false,4},
 		{"Snapshot",wm_on_snapshot,false,false,4},
 		{"Screenshot",wm_on_screenshot,false,false,0},
@@ -5065,9 +5063,11 @@ int wm_bus_open(wm_state*state){
 	state->bus_methods=bindings;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
+		bool input=methods[index].callback==wm_on_send_input||methods[index].callback==wm_on_inject_key;
+		gid_t method_gid=input?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
-		if(ipcbus_set_mode(state->bus,methods[index].app?0510:0500)<0)return -1;
-		if(methods[index].app&&setegid(WINDOW_GUI_CLIENT_GID)<0)return -1;
+		if(ipcbus_set_mode(state->bus,input?0550:methods[index].app?0510:0500)<0)return -1;
+		if(method_gid!=gid&&setegid(method_gid)<0)return -1;
 		bindings[index]=(wm_bus_method){
 			.state=state,
 			.callback=methods[index].callback,
@@ -5078,7 +5078,7 @@ int wm_bus_open(wm_state*state){
 			state->bus,state->bus_path,methods[index].name,show?IPCBUS_REG_CANCEL:0,wm_bus_dispatch,&bindings[index]
 		);
 		saved=errno;
-		if(methods[index].app&&setegid(gid)<0)return -1;
+		if(method_gid!=gid&&setegid(gid)<0)return -1;
 		errno=saved;
 		if(method<0||(show&&ipcbus_method_on_cancel(method,wm_bus_cancel)<0))return -1;
 	}
