@@ -3,6 +3,18 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/security/security.h>
 
+int security_inode_getsecurity(struct file *file,const char *name,
+	void *value,size_t capacity,size_t *length)
+{
+	for(unsigned i=0;i<security_module_count();i++){
+		const struct security_operations *ops=security_module_at(i)->ops;
+		if(!ops->getsecurity)continue;
+		int error=ops->getsecurity(file,name,value,capacity,length);
+		if(error!=EOPNOTSUPP)return error;
+	}
+	return EOPNOTSUPP;
+}
+
 void *security_inode_blob(struct file *file)
 {
 	fs_driver *driver = file && file->fs ? file->fs->drv : NULL;

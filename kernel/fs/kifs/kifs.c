@@ -11,6 +11,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
+#include<fs-magic.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
 #include<kernel/mm/memory.h>
@@ -30,6 +31,16 @@ static const kifs_node*node_by_path(const char*path){
 	if(primary&&(node=primary->lookup(path)))return node;
 	if(fallback&&(node=fallback->lookup(path)))return node;
 	return NULL;
+}
+
+int kifs_image_file(const char*path,const void**data,size_t*size){
+	const kifs_node*node;
+	if(!path||!data||!size)RET(EINVAL);
+	if(!(node=node_by_path(path)))RET(ENOENT);
+	if(node->type!=FILE_NORMAL)RET(EINVAL);
+	*data=node->data;
+	*size=node_size(node);
+	return 0;
 }
 
 static const kifs_node*node_at(size_t index){
@@ -164,7 +175,7 @@ static int kifs_statfs(filesystem*fs,struct statfs*st){
 	(void)fs;
 	if(!st)RET(EINVAL);
 	bytes=nodes_bytes();
-	st->f_type=0x42494746;
+	st->f_type=KIFS_SUPER_MAGIC;
 	st->f_bsize=PAGE_SIZE;
 	st->f_frsize=PAGE_SIZE;
 	st->f_blocks=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
@@ -184,7 +195,7 @@ static int kifs_mount(filesystem*fs,file*root){
 }
 
 static fs_driver kifs_driver={
-	.name="kifs",.sign=0x42494746,
+	.name="kifs",.sign=KIFS_SUPER_MAGIC,
 	.fs_mount=kifs_mount,
 	.fs_statfs=kifs_statfs,.fs_open=kifs_open,.fs_readlink=kifs_readlink,
 	.fs_close=kifs_close,.fs_read=kifs_read,.fs_readdir=kifs_readdir,

@@ -14,6 +14,8 @@
 #include<kernel/task/syscall.h>
 #include<sys/reboot.h>
 #include<sys/wait.h>
+#include<sys/auxv.h>
+#include<sys/prctl.h>
 #include<unistd.h>
 
 extern void test_reloc_cache(void(*check)(bool,const char*));
@@ -726,6 +728,26 @@ static void test_bare_argv0(void){
 
 int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--dlopen-child"))return child_probe();
+	bool ordinary=argc>1&&!strcmp(argv[1],"--dlopen-ordinary");
+	if(!ordinary&&getauxval(AT_SECURE)){
+		void*home=dlopen(USER_PLUGIN,RTLD_NOW|RTLD_LOCAL);
+		check(!home,"secure exec ignores the HOME library directory");
+		if(home)dlclose(home);
+		fflush(stdout);
+		pid_t pid=fork();
+		int status=0;
+		if(pid==0){
+			char*args[]={"dlopen-selftest","--dlopen-ordinary",NULL};
+			extern char**environ;
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0UL,0UL,0UL))_exit(126);
+			execve("/usr/bin/dlopen-selftest",args,environ);
+			_exit(127);
+		}
+		check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"ordinary exec passes the complete loader suite");
+		goto done;
+	}
+	check(!getauxval(AT_SECURE),"HOME library tests run in an ordinary exec");
 	test_local_lifecycle();
 	test_global_lifecycle();
 	test_home_lifecycle();
@@ -743,8 +765,9 @@ int main(int argc,char**argv){
 	test_threads();
 	test_lookup_unload();
 	test_bare_argv0();
+done:
 	printf("dlopen selftest: %u passed, %u failed\n",passed,failed);
 	fflush(stdout);
-	reboot(RB_POWER_OFF);
+	if(!ordinary)reboot(RB_POWER_OFF);
 	return failed?1:0;
 }

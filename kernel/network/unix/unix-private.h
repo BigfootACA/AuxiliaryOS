@@ -31,6 +31,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
+#include<kernel/security/subject.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/net/socket.h>
@@ -94,6 +95,7 @@ struct unix_endpoint{
 	socket_address peer_name;
 	struct ucred owner_credentials;
 	struct ucred peer_credentials;
+	struct security_identity security,peer_security;
 	size_t queued_bytes;
 	size_t rights_inflight;
 	uint64_t rights_gc_live;

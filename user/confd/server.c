@@ -2,6 +2,7 @@
 
 #include"confd.h"
 #include"secret.h"
+#include"policy.h"
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -601,6 +602,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	for(confd_namespace*ns=s.namespaces.namespaces;ns;ns=ns->next)
 		if(confd_namespace_open_channel(&s.namespaces,ns,bus)<0)goto done;
 	if(confd_secret_register(bus,&secrets,store)<0)goto done;
+	if(confd_policy_register(bus,s.namespaces.directory)<0)goto done;
 	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++){
 		int h;
 		methods[i]=(confd_method){.server=&s,.name=names[i]};

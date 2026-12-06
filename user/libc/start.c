@@ -3,6 +3,7 @@
 #include<pthread.h>
 #include<sys/auxv.h>
 #include<stdbool.h>
+#include<string.h>
 #include<crc.h>
 #include"libc.h"
 #if defined(__aarch64__)
@@ -70,6 +71,14 @@ int user_libc_start_initialize(void*arg){
 	#if defined(__aarch64__)
 	user_libc_implement_init();
 	#endif
+	if(getauxval(AT_SECURE)){
+		char **from=environ,**to=environ;
+		while(from&&*from){
+			if(strncmp(*from,"LD_",3))*to++=*from;
+			from++;
+		}
+		if(to)*to=NULL;
+	}
 	check_linux();
 	__pthread_initialize();
 	return 0;

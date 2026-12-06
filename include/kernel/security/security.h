@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <kernel/core/initdata.h>
 #include <kernel/security/commoncap.h>
+#include <kernel/security/subject.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,7 +29,7 @@ struct perm_cred;
 struct socket_address;
 struct socket_message;
 
-#define SECURITY_MAX_MODULES 8
+#define SECURITY_MAX_MODULES SECURITY_SUBJECT_SLOTS
 
 enum security_blob_kind {
 	SECURITY_BLOB_CRED,
@@ -51,6 +52,7 @@ struct security_blob_sizes {
 struct security_operations {
 	uint64_t id;
 	bool (*enabled)(void);
+	uint64_t (*subject)(const struct task *task);
 	/* size is capacity on entry and required length on success or E2BIG.
 	 * A NULL value with zero capacity queries the length. Attribute callbacks
 	 * run with sched_lock held and must not sleep.
@@ -58,6 +60,7 @@ struct security_operations {
 	int (*getselfattr)(const struct task *task,unsigned attr,void *value,size_t *size,uint64_t *flags);
 	int (*setselfattr)(struct task *task,unsigned attr,const void *value,size_t size,uint64_t flags);
 	int (*getpeersec)(struct socket *socket,void *value,size_t *size);
+	int (*getsecurity)(struct file *file,const char *name,void *value,size_t capacity,size_t *length);
 #define SECURITY_HOOK(ret, name, params, args) ret (*name) params;
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_HOOK
@@ -140,6 +143,8 @@ extern void *security_blob_get(void *blob, enum security_blob_kind kind,
 	const struct security_operations *ops);
 extern int security_inode_ensure(struct file *file);
 extern void *security_inode_blob(struct file *file);
+extern int security_inode_getsecurity(struct file *file,const char *name,
+	void *value,size_t capacity,size_t *length);
 
 /* A failed shared-blob allocation never entered the module alloc hooks.
  * Modules with no storage still receive their matching free callbacks.

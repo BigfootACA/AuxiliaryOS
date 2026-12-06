@@ -14,6 +14,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/ns/capable.h>
+#include<kernel/task/perm.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
@@ -110,6 +111,48 @@ static int list_mode(const char*path,const char*name,unsigned kind,
 		return 0;
 	}
 	return ENOENT;
+}
+
+static bool method_allows(const char*path,const char*name,uid_t uid){
+	perm_cred cred={.uid=uid,.gid=uid,
+		.caps=uid?0:1ULL<<NS_CAP_IPC_OWNER};
+	security_subject_capture(task_current(),&cred.security);
+	ipcbus_method*method=NULL;
+	int r=ipcbus_call_lookup(path,name,&cred,&method);
+	if(!r)ipcbus_method_put(method);
+	return !r;
+}
+
+static bool acl_denies_outside_uid(const char*path){
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[5];
+	}acl={
+		.header={.a_version=POSIX_ACL_XATTR_VERSION},
+		.entries={
+			{ACL_USER_OBJ,ACL_READ|ACL_WRITE,ACL_UNDEFINED_ID},
+			{ACL_USER,ACL_EXECUTE,1234},
+			{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+			{ACL_MASK,ACL_EXECUTE,ACL_UNDEFINED_ID},
+			{ACL_OTHER,0,ACL_UNDEFINED_ID},
+		},
+	};
+	perm_cred root={.uid=0,.caps=1ULL<<NS_CAP_IPC_OWNER};
+	security_subject_capture(task_current(),&root.security);
+	ipcbus_method*method=NULL;
+	bool allowed,denied,good;
+	int restore;
+	int r=ipcbus_call_lookup(path,"Open",&root,&method);
+	if(r)return false;
+	r=ipcbus_perm_change(method->entry,&method->perm,NULL,IPCBUS_PERM_ACL,
+		0,0,0,&acl,sizeof(acl));
+	allowed=!r&&method_allows(path,"Open",1234);
+	denied=!method_allows(path,"Open",1235);
+	restore=ipcbus_perm_change(method->entry,&method->perm,NULL,
+		IPCBUS_PERM_ACL|IPCBUS_PERM_MODE,0,0,0600,NULL,0);
+	ipcbus_method_put(method);
+	good=allowed&&denied&&!restore&&method_allows(path,"Open",0);
+	return good;
 }
 
 typedef struct input_event_row{
@@ -730,6 +773,8 @@ static void input_tests(void){
 		"input change events are restricted");
 	check(!list_mode(path,"Open",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
 		"opening an input session requires Input authority");
+	check(acl_denies_outside_uid(path),
+		"an input session ACL admits its named uid and refuses others");
 	if(!check(!ipcbus_kconn_create(0,&conn),"create input test bus"))goto out;
 	if(!check(!open_session(conn,path,session,sizeof(session)),
 	   "open an input session"))goto out;

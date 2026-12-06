@@ -128,10 +128,10 @@ create_disk(){
 					cmp "$work/capability-$invalid" "$work/capability-verify"
 				done
 			fi
-			debugfs -w -R 'ea_set fixture.txt security.auxlabel ext-label' "$image" >/dev/null 2>&1
+			debugfs -w -R 'ea_set fixture.txt security.auxlabel system_u:object_r:file_t:s0' "$image" >/dev/null 2>&1
 			debugfs -w -R "write $payload external.txt" "$image" >/dev/null 2>&1
-			debugfs -w -R "ea_set -f $work/label external.txt security.auxlabel" "$image" >/dev/null 2>&1
-			debugfs -R "ea_get -f $work/verify external.txt security.auxlabel" "$image" >/dev/null 2>&1
+			debugfs -w -R "ea_set -f $work/label external.txt security.external" "$image" >/dev/null 2>&1
+			debugfs -R "ea_get -f $work/verify external.txt security.external" "$image" >/dev/null 2>&1
 			cmp "$work/label" "$work/verify"
 		fi
 		dd if="$image" of="$disk" bs=512 \

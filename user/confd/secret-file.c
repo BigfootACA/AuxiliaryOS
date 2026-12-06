@@ -83,12 +83,12 @@ done:
 	errno=saved;return r;
 }
 
-int confd_secret_read(const char*path,void**data,size_t*size){
+int confd_private_read(const char*path,size_t maximum,void**data,size_t*size){
 	char*storage=NULL,*name;
 	struct stat st;
 	int dir=-1,fd=-1,r=-1,saved;
 	*data=NULL;*size=0;
-	if((dir=parent(path,&storage,&name))<0||(fd=private_file(dir,name,SECRET_MAX_STORE+48,&st))<0)goto done;
+	if((dir=parent(path,&storage,&name))<0||(fd=private_file(dir,name,maximum,&st))<0)goto done;
 	*size=st.st_size;
 	if(!(*data=malloc(*size?:1)))goto done;
 	r=transfer(fd,*data,*size,false);
@@ -99,6 +99,19 @@ done:
 	free(storage);
 	if(r<0){if(*data)explicit_bzero(*data,*size);free(*data);*data=NULL;*size=0;}
 	errno=saved;return r;
+}
+
+int confd_secret_read(const char*path,void**data,size_t*size){
+	return confd_private_read(path,SECRET_MAX_STORE+48,data,size);
+}
+
+int confd_private_remove(const char*path){
+	char*storage=NULL,*name;
+	int dir=parent(path,&storage,&name),result=-1,saved;
+	if(dir<0)return -1;
+	if(unlinkat(dir,name,0)==0||errno==ENOENT)result=fsync(dir);
+	saved=errno;close(dir);free(storage);errno=saved;
+	return result;
 }
 
 int confd_secret_write(const char*path,const void*data,size_t size,bool create){

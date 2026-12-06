@@ -10,3 +10,7 @@ $(O)/user/ktests.elf: $(target-user-ktests)
 target-user += $(O)/user/ktests.stripped.elf
 ktests: $(O)/user/ktests.elf
 .PHONY: ktests
+
+ifeq ($(TEST_FIXTURES),1)
+$(O)/user/mac-exec-probe.elf: $(O)/user/ktest/mac-exec-probe.c.o
+endif

@@ -154,14 +154,16 @@ static int kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
 	return r;
 }
 
-static int properties_uid(const char*path,const ipcbus_kread*read,int64_t*uid){
+static __attribute__((noinline)) int properties_uid(const char*path,const ipcbus_kread*read,int64_t*uid){
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
 	ipcbus_method*m=NULL;
-	perm_cred cred={.uid=read->uid,.gid=read->gid,.ngroups=read->ngroups};
+	perm_cred cred;
 	ipcbus_kcall kc;
 	int32_t status=0;
+	perm_cred_current(&cred);
+	cred.uid=read->uid;cred.gid=read->gid;cred.ngroups=read->ngroups;
 	memcpy(cred.groups,read->groups,read->ngroups*sizeof(read->groups[0]));
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -271,6 +273,8 @@ static void trust_tests(void){
 		if(entry&&entry->prop){
 			perm_cred cred={.uid=0};
 			perm_cred user={.uid=1234};
+			security_subject_capture(task_current(),&cred.security);
+			security_subject_capture(task_current(),&user.security);
 			check(ipcbus_perm_change(entry,&entry->prop->perm,&cred,IPCBUS_PERM_MODE,0,0,0666,NULL,0)==EPERM,
 				"userspace cannot change permissions on a kernel-owned object");
 			check(!ipcbus_policy_may_hold(entry,&user)&&ipcbus_policy_may_hold(entry,&cred),
@@ -411,6 +415,7 @@ static int identity_method_ctx_caps(uid_t uid,uint64_t caps,const char*path,
 static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,const void*request,
 	size_t request_len,file*const*files,size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
 	perm_cred cred={.uid=uid,.gid=0,.caps=uid?0:NS_CAP_FULL};
+	security_subject_capture(task_current(),&cred.security);
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
@@ -871,6 +876,7 @@ static void system_sysrq_tests(void){
 	size_t done=0,rlen=0;
 	ipcbus_method*method=NULL;
 	perm_cred denied={.uid=1000,.gid=1000};
+	security_subject_capture(task_current(),&denied.security);
 	kern_sysrq_test_override(sysrq_mock_call,&mock);
 	check(kern_sysrq_validate('b')==0&&kern_sysrq_validate('c')==0&&
 		kern_sysrq_validate('x')==EOPNOTSUPP,
@@ -1638,6 +1644,7 @@ static int mount_method_status(
 ){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid};
+	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	task*t=task_current();
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
@@ -1801,6 +1808,7 @@ static int task_method_status(
 ){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid};
+	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	task*t=task_current();
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
@@ -1822,12 +1830,14 @@ static int task_method_identity(const char*path,const char*name,
 	uint64_t bus,size_t*out_len){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid,.bus=bus,.caps=uid?0:NS_CAP_FULL};
+	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
 	ipcbus_kread read={.uid=uid,.pid=pid,.tgid=pid,.bus=bus,.kernel=!pid};
 	read.ptrace=(task_ptrace_creds){.uid=uid,.euid=uid,.tgid=pid,
 		.effective=uid?0:NS_CAP_FULL,.permitted=uid?0:NS_CAP_FULL,.valid=true};
+	read.ptrace.security=cred.security;
 	kc.read=&read;
 	kc.who.uid=uid;
 	kc.who.bus=bus;
@@ -1846,6 +1856,7 @@ static int property_read_as(const char*path,const char*name,
 	ipcbus_property*prop=NULL;
 	ipcbus_pvalue*value=NULL;
 	perm_cred cred={.uid=read->uid,.gid=read->gid,.bus=read->bus};
+	security_subject_capture(task_current(),&cred.security);
 	int r=ipcbus_property_lookup(path,name,&cred,PERM_READ,&prop,NULL);
 	if(r)return r;
 	r=ipcbus_property_refresh(prop,&value,read);
@@ -3991,6 +4002,8 @@ static void gpio_object_tests(void){
 	{
 		perm_cred mine={.uid=0,.bus=((ipcbus_conn*)conn)->id};
 		perm_cred theirs={.uid=0,.bus=((ipcbus_conn*)other)->id};
+		security_subject_capture(task_current(),&mine.security);
+		security_subject_capture(task_current(),&theirs.security);
 		check(!ipcbus_property_lookup(second,"Values",&mine,PERM_READ,
 			NULL,NULL)&&
 			ipcbus_property_lookup(second,"Values",&theirs,PERM_READ,
@@ -4400,6 +4413,7 @@ static int loop_object_call_bus(const char*path,const char*name,
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid,.bus=bus,.caps=uid?0:NS_CAP_FULL};
 	task*t=task_current();
+	security_subject_capture(t,&cred.security);
 	int32_t status=0;
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};

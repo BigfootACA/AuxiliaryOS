@@ -867,11 +867,15 @@ static void parse_context(const char *keyword, struct condition parent)
 		item.kind = 2;
 	else if (!strcmp(keyword, "genfs"))
 		item.kind = 3;
+	else if (!strcmp(keyword, "file_context"))
+		item.kind = 5;
 	else
 		item.kind = 4;
-	if (item.kind <= 2) {
+	if (item.kind <= 2 || item.kind == 5) {
 		item.key = quoted_string();
 		validate_path(item.key, item.kind == 2);
+		if (item.kind == 5 && strpbrk(item.key, "()|+^$\\"))
+			fail("invalid context path '%s'", item.key);
 	} else {
 		char *filesystem = identifier();
 		if (item.kind == 3) {
@@ -932,7 +936,8 @@ static void parse_statements(struct condition parent, bool in_block)
 		else if (!strcmp(keyword, "constrain") || !strcmp(keyword, "mls_constrain"))
 			parse_constraint(parent);
 		else if (!strcmp(keyword, "ipcbus_context") || !strcmp(keyword, "device_context") ||
-			 !strcmp(keyword, "genfs") || !strcmp(keyword, "fs_use_xattr"))
+			 !strcmp(keyword, "genfs") || !strcmp(keyword, "fs_use_xattr") ||
+			 !strcmp(keyword, "file_context"))
 			parse_context(keyword, parent);
 		else if (!strcmp(keyword, "policy_serial") || !strcmp(keyword, "attribute") ||
 			 !strcmp(keyword, "type") || !strcmp(keyword, "class") ||

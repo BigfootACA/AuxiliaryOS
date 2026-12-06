@@ -1031,6 +1031,7 @@ run_case(){
 	esac
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
+	[ "$initrd" = mac ]&&extra="-initrd $BUILD_DIR/test-mac-initramfs.cpio"
 	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
 	[ "$initrd" = auxinstall ]&&extra="-initrd $AUXINSTALL_INITRAMFS"
 	[ "$initrd" = auxinstall-service ]&&extra="-initrd $AUXINSTALL_SERVICE_INITRAMFS"
@@ -1230,6 +1231,9 @@ run_case(){
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE '(^|[^[:alnum:]_])FAIL:' "$log")))
+	if [ "$name" != mac-enforcing ];then
+		bad_suites=$((bad_suites+$(grep -cE 'avc: denied.*permissive=1' "$log")))
+	fi
 	# an empty suite did not exercise anything, even when it reports no failure
 	zero_suites=$(grep -cE \
 		'(self test done|ktest|memory test done): 0( suites)? passed, [0-9]+ failed' \
@@ -1803,6 +1807,8 @@ run_uefi_bootmgr_case(){
 say "building..."
 BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
+MAC_BUILD_OPTIONS=()
+[ "${MAC_ENFORCING_TEST:-0}" != 1 ]||MAC_BUILD_OPTIONS+=(MAC_POLICY_TEST_KEY=1)
 [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 BUILD_TARGETS="all test-initramfs-concat.cpio"
 AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
@@ -1813,7 +1819,7 @@ for selftest in $AUXINSTALL_SELFTESTS;do
 	group_matches_case "auxinstall-$selftest"||continue
 	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
 done
-if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 $BUILD_TARGETS \
+if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
 		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
 	tail -30 "$LOGDIR/build.log"
@@ -1827,6 +1833,9 @@ if [ "${PREBUILT:-0}" = 1 ];then
 else
 	say "  ok   build"
 fi
+[ "${MAC_ENFORCING_TEST:-0}" != 1 ]||[ -s "$BUILD_DIR/test-mac-initramfs.cpio" ]||{
+	echo "missing MAC test initramfs";exit 1;
+}
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
 if group_selected user||group_selected security;then
@@ -2286,6 +2295,12 @@ run_case "security-core" 1 no \
 	"loglevel=6 driver_selftest=security-core security_test=yes security_blob_test=yes kernel_only_test" none
 expect_in "security-core" "$LOGDIR/security-core.log" \
 	'security core: blob and denial propagation passed' "security hook denial reaches the caller"
+if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
+	run_case "security-mac-enforcing" 4 mac \
+		"loglevel=6 driver_selftest=mac-enforcement mac_test=yes kernel_only_test" none
+	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
+		'MAC enforcement passed' "MAC enforcing objects, replacement and locking"
+fi
 run_case "security-user" 1 yes \
 	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode" none
 expect_in "security-user" "$LOGDIR/security-user.log" \

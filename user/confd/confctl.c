@@ -10,6 +10,7 @@
 
 static bool json;
 static const char*namespace_name;
+extern int confctl_policy(int bus,int argc,char **argv);
 
 static void usage(FILE*out){
 	fputs("Usage: confctl [--json|--yaml] [--ns NAME] COMMAND [ARGUMENT...]\n"
@@ -26,6 +27,10 @@ static void usage(FILE*out){
 	      "  ns delete NAME           delete a namespace\n"
 	      "  ns info NAME             show namespace metadata\n"
 	      "  ns readonly NAME on|off  change namespace write protection\n"
+	      "  policy install FILE SIG  verify and install a signed MAC policy\n"
+	      "  policy mode MODE         select permissive or enforcing\n"
+	      "  policy relabel PATH      apply the policy's file context\n"
+	      "  policy set-boolean NAME true|false\n"
 	      "create options: --owner UID --group GID --mode OCTAL --quota BYTES\n"
 	      "                --parent NAME (repeatable) --readonly\n",out);
 }
@@ -295,6 +300,10 @@ int confctl_main(int argc,char**argv){
 	}
 	command=argv[first++];
 	if((bus=ipcbus_create())<0){perror("confctl");return 1;}
+	if(!strcmp(command,"policy")){
+		status=confctl_policy(bus,argc-first,argv+first);
+		goto done;
+	}
 	if(!strcmp(command,"ns")){
 		status=ns_command(bus,argc-first,argv+first);
 		goto done;

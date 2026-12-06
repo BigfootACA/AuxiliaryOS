@@ -1,0 +1,3 @@
+level s1 { c0 c1 };
+auditallow app_t data_t:file read;
+file_context "/tmp/mac-labeled" system_u:object_r:data_t:s0:c0,c1;

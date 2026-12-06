@@ -73,8 +73,10 @@ apply only to level operands. A constraint has at most 64 nodes and requires
 at most 16 stack slots. Compiler and loader independently validate operator
 types, node count, stack bounds, and that exactly one boolean remains.
 
-The `file_context` directive and its matching are outside this task. A source
-construct which cannot be preserved must be rejected, not silently discarded.
+`file_context` assigns a literal absolute path prefix to a context. Matching
+uses the longest complete path component prefix. Wildcards and regular
+expressions are rejected. A source construct which cannot be preserved must
+be rejected, not silently discarded.
 The language declares categories as `category c0;` and levels as, for example,
 `level s0 { c0 c1 };`; an empty category set is permitted. Contexts have the
 form `user:role:type:level` with an optional `:category,...` suffix. Version 1
@@ -181,19 +183,29 @@ access decision. The loader must reject any unsupported expression rather than
 ignoring it.
 
 Section 17 record kinds are 1 `ipcbus_context`, 2 `device_context`, 3 `genfs`,
-and 4 `fs_use_xattr`. The context is the complete context string described
-above. Kind 1 and 2 keys are absolute paths; kind 3 keys are filesystem names
+4 `fs_use_xattr`, and 5 `file_context`. The context is the complete context
+string described above. Kind 1, 2 and 5 keys are absolute paths; kind 3 keys
+are filesystem names
 followed by `:` and an absolute path; kind 4 keys are filesystem names. Paths
 are ASCII, have no `:` or empty, `.` or `..` components, and have no trailing
 slash except for `/`. A kind 2 key may contain `*`, matching zero or more
 bytes other than `/`; other wildcard syntax is rejected. Duplicate keys within
-one kind are errors. For kinds 1 and 3, the most specific matching prefix is
+one kind are errors. For kinds 1, 3 and 5, the most specific matching prefix is
 the longest one ending at the path end or a `/` boundary; `/` matches every
 absolute path. For kind 2, the
 matching pattern with the most non-wildcard bytes wins, with source order
 breaking ties. Kind 4 matches the filesystem name exactly. If no record
 matches, the caller applies the relevant subsystem's documented fallback.
 Unknown kinds, invalid keys and invalid context strings are rejected.
+
+Kind 5 additionally rejects `(`, `)`, `|`, `+`, `^`, `$` and backslash. It is
+used for initial kernel creation, including initramfs extraction, after an
+explicit fscreate label or type transition. Ordinary process creation inherits
+the parent label unless a type transition or fscreate label selects another.
+Existing files change only through an authorized relabel operation. Forced
+mount contexts take precedence; KIFS and other immutable objects use genfs.
+This S4.5 extension preserves the v1 record layout; older loaders reject its
+unknown context kind instead of publishing a label they cannot interpret.
 
 These context matching rules refine a gap in the original S4.2/S4.3 decision;
 the kernel implementation must use these exact rules. Runtime boolean guards

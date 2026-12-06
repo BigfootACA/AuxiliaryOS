@@ -13,6 +13,8 @@ struct mac_policy {
 	uint64_t serial;
 	struct mac_section section[18];
 	bool *booleans;
+	uint32_t *heads,*next;
+	unsigned buckets;
 };
 static inline uint32_t mac_u32(const void *pointer)
 {

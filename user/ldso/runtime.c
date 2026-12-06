@@ -212,10 +212,16 @@ int ldso_find_file(
 
 void ldso_rt_init(void*sp){
 	uintn_t*stack=sp;
-	uintn_t argc=stack?stack[0]:0;
+	home_dir[0]=0;
+	if(!stack)return;
+	uintn_t argc=stack[0];
 	char**argv=(char**)(stack+1);
 	char**envp=argv+argc+1;
 	if(argv&&argv[0])ldso_strlcpy(ldso_program,argv[0],sizeof(ldso_program));
+	char**end=envp;
+	while(*end)end++;
+	for(uintn_t*aux=(uintn_t*)(end+1);aux[0]!=AT_NULL;aux+=2)
+		if(aux[0]==AT_SECURE&&aux[1])return;
 	for(;envp&&*envp;envp++){
 		if(!ldso_starts(*envp,"HOME="))continue;
 		ldso_strlcpy(home_dir,(*envp)+5,sizeof(home_dir));

@@ -5,6 +5,7 @@ include $(TOPDIR)/kernel/video/Makefile
 include $(TOPDIR)/kernel/kernel/Makefile
 include $(TOPDIR)/kernel/kexec/Makefile
 include $(TOPDIR)/kernel/lib/Makefile
+include $(TOPDIR)/kernel/security/mac/fixtures.mk
 include $(TOPDIR)/kernel/fs/Makefile
 include $(TOPDIR)/kernel/tty/Makefile
 include $(TOPDIR)/kernel/task/Makefile

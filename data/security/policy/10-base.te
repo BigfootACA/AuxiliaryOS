@@ -1,0 +1,111 @@
+policy_serial 1;
+attribute domain;
+attribute trusted_domain;
+attribute object_type;
+type kernel_t, domain, trusted_domain, object_type;
+type init_t, domain, trusted_domain, object_type;
+type sysadm_t, domain, trusted_domain, object_type;
+type confd_t, domain, trusted_domain, object_type;
+type sshd_t, domain, trusted_domain, object_type;
+type netd_t, domain, trusted_domain, object_type;
+type httpd_t, domain, trusted_domain, object_type;
+type adbd_t, domain, trusted_domain, object_type;
+type logd_t, domain, trusted_domain, object_type;
+type user_t, domain, object_type;
+type test_denied_t, object_type;
+type test_object_t, object_type;
+type test_exec_source_t, domain, object_type;
+type unlabeled_t, object_type;
+type security_t, object_type;
+type file_t, object_type;
+type exec_t, object_type;
+type confd_exec_t, object_type;
+type user_file_t, object_type;
+type device_t, object_type;
+type null_device_t, object_type;
+type test_device_reader_t, object_type;
+type bus_t, object_type;
+type proc_t, object_type;
+type sysfs_t, object_type;
+category c0;
+category c1;
+level s0 { c0 c1 };
+bool policy_locked false;
+bool permissive_test_denied_t false;
+bool permissive_sshd_t false;
+bool permissive_netd_t false;
+bool permissive_httpd_t false;
+bool permissive_adbd_t false;
+bool permissive_logd_t false;
+
+allow trusted_domain object_type:file *;
+allow trusted_domain object_type:dir *;
+allow trusted_domain object_type:lnk_file *;
+allow trusted_domain object_type:chr_file *;
+allow trusted_domain object_type:blk_file *;
+allow trusted_domain object_type:sock_file *;
+allow trusted_domain object_type:fifo_file *;
+allow trusted_domain object_type:filesystem *;
+allow trusted_domain object_type:process *;
+allow trusted_domain object_type:capability *;
+allow trusted_domain object_type:fd *;
+allow trusted_domain object_type:socket *;
+allow trusted_domain object_type:unix_stream_socket *;
+allow trusted_domain object_type:unix_dgram_socket *;
+allow trusted_domain object_type:tcp_socket *;
+allow trusted_domain object_type:udp_socket *;
+allow trusted_domain object_type:rawip_socket *;
+allow trusted_domain object_type:packet_socket *;
+allow trusted_domain object_type:netlink_socket *;
+allow trusted_domain object_type:vsock_socket *;
+allow trusted_domain object_type:bluetooth_socket *;
+allow trusted_domain object_type:ipcbus_name *;
+allow trusted_domain object_type:ipcbus_method *;
+allow trusted_domain object_type:ipcbus_property *;
+allow trusted_domain object_type:ipcbus_channel *;
+allow trusted_domain object_type:system *;
+allow trusted_domain security_t:security compute_av;
+allow { kernel_t init_t sysadm_t confd_t } security_t:security setenforce;
+allow confd_t security_t:security { load_policy setbool };
+allow { kernel_t init_t sysadm_t } security_t:security request_policy;
+neverallow ~{ confd_t } security_t:security { load_policy setbool };
+neverallow user_t security_t:security *;
+
+allow user_t file_t:file { open read getattr execute execute_no_trans };
+allow user_t exec_t:file { open read getattr execute execute_no_trans };
+allow user_t file_t:dir { open read getattr search };
+allow user_t exec_t:dir { open read getattr search };
+allow user_t user_file_t:file *;
+allow user_t null_device_t:chr_file { open read write getattr ioctl };
+allow test_device_reader_t null_device_t:chr_file { open read };
+allow test_device_reader_t device_t:chr_file { open read write };
+allow user_t self:process { fork signal getattr setexec };
+allow user_t self:tcp_socket *;
+allow user_t self:udp_socket *;
+type_transition user_t file_t:file user_file_t;
+domain_transition kernel_t exec_t init_t;
+domain_transition kernel_t confd_exec_t confd_t;
+domain_transition init_t confd_exec_t confd_t;
+domain_transition test_exec_source_t exec_t init_t;
+allow test_exec_source_t object_type:file { open read getattr execute };
+allow test_exec_source_t object_type:dir { open read getattr search };
+allow test_exec_source_t object_type:chr_file { open read write getattr ioctl };
+allow test_exec_source_t { init_t sysadm_t }:process transition;
+allow test_exec_source_t sysadm_t:process noatsecure;
+
+ipcbus_context "/" system_u:object_r:bus_t:s0
+ipcbus_context "/kernel/security" system_u:object_r:security_t:s0
+ipcbus_context "/system/config/security" system_u:object_r:security_t:s0
+device_context "/dev/*" system_u:object_r:device_t:s0
+device_context "/dev/null" system_u:object_r:null_device_t:s0
+device_context "/dev/block/*" system_u:object_r:device_t:s0
+genfs kifs "/" system_u:object_r:file_t:s0
+genfs kifs "/bin" system_u:object_r:exec_t:s0
+genfs kifs "/bin/confd" system_u:object_r:confd_exec_t:s0
+genfs proc "/" system_u:object_r:proc_t:s0
+genfs sysfs "/" system_u:object_r:sysfs_t:s0
+fs_use_xattr tmpfs system_u:object_r:file_t:s0
+fs_use_xattr ext4 system_u:object_r:file_t:s0
+file_context "/bin" system_u:object_r:exec_t:s0
+file_context "/usr/bin" system_u:object_r:exec_t:s0
+file_context "/tmp/mac-context" system_u:object_r:test_object_t:s0

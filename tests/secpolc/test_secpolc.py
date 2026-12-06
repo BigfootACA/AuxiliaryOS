@@ -158,8 +158,18 @@ class CompilerTest(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = self.output.read_bytes()
-        self.assertEqual(len(records(data, 2, '<IIII')), 10)
+        self.assertEqual(len(records(data, 2, '<IIII')), 27)
         self.assertTrue(validate_fixture(data, 0))
+
+    def test_file_context_prefix_records(self):
+        source = PREFIX + 'level s0 {}; file_context "/tmp/new" system_u:object_r:object:s0;'
+        result = self.compile(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(records(self.output.read_bytes(), 17, '<IIII')[0][0], 5)
+        self.output.unlink()
+        for path in ('/tmp/*', '/tmp/../new', '/tmp/new/', '/tmp/(new|old)'):
+            self.reject(PREFIX + 'level s0 {}; file_context "' + path +
+                        '" system_u:object_r:object:s0;', 'invalid context path')
 
     def test_neverallow_both_boolean_branches(self):
         for body in ('if (switch) { allow subject object:file write; }',
@@ -283,7 +293,7 @@ type late; allow late object:file write;
             (PREFIX + 'mls_constrain file read (u1 dom u2);', 'incompatible constraint'),
             (PREFIX + 'mls_constrain file read (t1 == missing);', 'unknown constraint operand'),
             (PREFIX + 'mls_constrain file read (subject == object);', 'type constraint requires a variable'),
-            (PREFIX + 'file_context "/x" system_u:object_r:object:s0', 'unsupported statement'),
+            (PREFIX + 'file_context "/x" system_u:object_r:object:s0', 'unknown context level'),
             (PREFIX + 'category c0; level s0 { missing };', 'unknown category'),
             (PREFIX + 'category c0; level s0 { c0 c0 };', 'duplicate category'),
             (PREFIX + 'level s0 {}; ipcbus_context "/x" other:object_r:object:s0',

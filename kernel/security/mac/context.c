@@ -59,7 +59,8 @@ int mac_context_parse(const struct mac_policy *p,const char *text,struct mac_con
 
 bool mac_context_key(unsigned kind,const char *key)
 {
-	if(kind<1||kind>4||!key||!*key)return false;
+	if(kind<1||kind>5||!key||!*key)return false;
+	if(kind==5&&strpbrk(key,"()|+^$\\"))return false;
 	const char *path=key;
 	if(kind==3){
 		path=strchr(key,':');

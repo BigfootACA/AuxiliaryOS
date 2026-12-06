@@ -37,6 +37,7 @@ unix_endpoint*unix_endpoint_new(int type){
 	endpoint->pending=(list_queue)list_queue_initiator;
 	endpoint->type=type;
 	endpoint->owner_credentials=unix_current_credentials();
+	security_subject_capture(task_current(),&endpoint->security);
 	unix_address_unnamed(&endpoint->local);
 	unix_address_unnamed(&endpoint->peer_name);
 	return endpoint;

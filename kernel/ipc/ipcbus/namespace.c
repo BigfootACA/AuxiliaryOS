@@ -390,6 +390,7 @@ static ipcbus_entry*find_dir_locked(const char*path,size_t len){
 // x hangs off dir, ipcbus_ns_lock held
 static void hang_locked(ipcbus_entry*x,ipcbus_entry*dir){
 	x->dir=dir;
+	security_ipcbus_entry_parent(x,dir);
 	if(!dir)return;
 	list_queue_push(&dir->below,&x->inode);
 	dir->refs++;

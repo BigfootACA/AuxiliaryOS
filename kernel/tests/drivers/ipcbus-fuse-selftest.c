@@ -39,6 +39,7 @@ static int call_as(const char*path,const char*name,const void*request,
 	size_t request_len,uint32_t uid,size_t*out_len){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid};
+	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	task*t=task_current();
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,

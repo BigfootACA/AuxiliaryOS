@@ -469,7 +469,7 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	if(!conn->kernel){
 		perm_cred_current(&sub->cred);
 		sub->cred.bus=conn->id;
-	}
+	}else security_subject_capture(NULL,&sub->cred.security);
 	if(e&&ipcbus_entry_sensitive(e))__atomic_store_n(&conn->sensitive,true,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;

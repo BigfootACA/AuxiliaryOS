@@ -95,6 +95,7 @@ static int unix_connect_connection(
 	unix_endpoint*server=NULL,*existing;
 	socket_address listener_name,source_name;
 	struct ucred listener_credentials;
+	struct security_identity listener_security;
 	int r=0;
 	if(unlikely(source==listener))RET(EINVAL);
 	existing=unix_peer_get(source);
@@ -161,10 +162,13 @@ static int unix_connect_connection(
 	}
 	listener_name=listener->local;
 	listener_credentials=listener->owner_credentials;
+	listener_security=listener->security;
 	server->local=listener_name;
 	server->owner_credentials=listener_credentials;
+	server->security=listener_security;
 	server->peer_name=source_name;
 	server->peer_credentials=unix_current_credentials();
+	server->peer_security=source->security;
 	server->has_peer_credentials=true;
 	r=unix_peer_link_locked(source,server,true);
 	if(!r){
@@ -181,6 +185,7 @@ static int unix_connect_connection(
 		spinlock_lock(&source->lock);
 		source->peer_name=listener_name;
 		source->peer_credentials=listener_credentials;
+		source->peer_security=listener_security;
 		source->has_peer_credentials=true;
 		spinlock_unlock(&source->lock);
 	}
@@ -240,6 +245,7 @@ static int unix_connect(
 			spinlock_lock(&source->lock);
 			source->peer_name=destination_name;
 			source->peer_credentials=destination_credentials;
+			source->peer_security=destination->security;
 			source->has_peer_credentials=true;
 			spinlock_unlock(&source->lock);
 			unix_peer_replace(source,destination);
@@ -259,10 +265,12 @@ static int unix_socketpair(socket*first,socket*second){
 	if((r=unix_peer_link(a,b,true))!=0)return r;
 	spinlock_lock(&a->lock);
 	a->peer_credentials=credentials;
+	a->peer_security=b->security;
 	a->has_peer_credentials=true;
 	spinlock_unlock(&a->lock);
 	spinlock_lock(&b->lock);
 	b->peer_credentials=credentials;
+	b->peer_security=a->security;
 	b->has_peer_credentials=true;
 	spinlock_unlock(&b->lock);
 	return 0;

@@ -4,8 +4,10 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/types.h>
+#include<kernel/security/subject.h>
 
 typedef struct task_ptrace_creds{
+	struct security_identity security;
 	uid_t uid,euid;
 	gid_t gid,egid;
 	pid_t tgid;

@@ -16,6 +16,7 @@ static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
 		.effective=caller->cap_effective,.permitted=caller->cap_permitted,
 		.role=caller->aux_role,.valid=true};
 	strlcpy(out->unit,caller->aux_role_unit,sizeof(out->unit));
+	security_subject_capture(caller,&out->security);
 }
 
 void task_ptrace_creds_current(task_ptrace_creds*out){

@@ -318,7 +318,7 @@ static int security_empty_bench(void)
 {
 	clocksource *source = clocksource_get_current();
 	if (!source || !source->frequency) return EIO;
-	const unsigned iterations = 1U << 22;
+	const unsigned iterations = security_hook_active(capable)?1U<<12:1U<<22;
 	unsigned result = 0;
 	uintn_t flags = irq_save();
 	uint64_t start = source->read(source);
@@ -328,7 +328,7 @@ static int security_empty_bench(void)
 	start = source->read(source);
 	for (unsigned i = 0; i < iterations; i++) {
 		__asm__ volatile("" ::: "memory");
-		result |= security_locked_down(0);
+		result |= security_mm_alloc(NULL);
 	}
 	uint64_t elapsed = (source->read(source) - start) & source->mask;
 	const struct task *task=task_current();
@@ -382,10 +382,12 @@ static int security_blob_failure_test(void)
 	bool valid=true;
 	blob_test_task=task_current();free_calls=0;
 	security_test_blob_fail_task=task_current();
+	unsigned zero_storage=0;
 	for(unsigned kind=0;kind<SECURITY_BLOB_COUNT;kind++){
 		security_test_blob_fail_kind=kind;
 		int error=security_blob_alloc(kind,blobs[kind]);
 		valid&=security_blob_size(kind)?error==ENOMEM&&!*blobs[kind]:!error;
+		if(!security_blob_size(kind)&&kind!=SECURITY_BLOB_DEVFS)zero_storage++;
 	}
 	static const file_operations operations={0};
 	security_test_blob_fail_kind=SECURITY_BLOB_DEVFS;
@@ -399,7 +401,7 @@ static int security_blob_failure_test(void)
 	security_sb_free(&objects->fs);security_mm_free(&objects->mm); \
 } while(0)
 	FREE_OBJECTS();
-	valid&=review_check(free_calls==1,"blob ENOMEM skips free hooks; zero storage keeps callbacks");
+	valid&=review_check(free_calls==zero_storage,"blob ENOMEM skips free hooks; zero storage keeps callbacks");
 	free_calls=0;
 	for(unsigned kind=0;kind<SECURITY_BLOB_COUNT;kind++)
 		if(security_blob_alloc(kind,blobs[kind]))valid=false;

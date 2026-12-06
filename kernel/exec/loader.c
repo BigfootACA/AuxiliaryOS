@@ -18,6 +18,7 @@
 #include<kernel/ns/file-cap.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/vma.h>
+#include<kernel/security/security.h>
 
 
 exec_loader*exec_loader_new_with(const exec_loader_handler*hand){
@@ -224,7 +225,10 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	}else loader=exec_loader_new_file(f);
 	if(unlikely(!loader)){file_read_guard_release(guard);RET(errno?:ENOEXEC);}
 	if(!loader->hand->prepare)r=ENOEXEC;
-	else r=loader->hand->prepare(loader,request,image);
+	else {
+		r=security_bprm_prepare_image(image,f);
+		if(!r)r=loader->hand->prepare(loader,request,image);
+	}
 	exec_loader_unref(loader);
 	if(r!=0){
 		file_read_guard_release(guard);

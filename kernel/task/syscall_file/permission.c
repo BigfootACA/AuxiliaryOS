@@ -268,9 +268,13 @@ static intn_t get_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size){
 	if(!mm)return -EFAULT;
 	if((r=xattr_name(mm,uname,name,&type)))return -r;
 	if((r=security_inode_getxattr(fo,name)))return -r;
-	if(!type&&(!security_name(name)||!drv||!drv->fs_getxattr))return -EOPNOTSUPP;
+	if(!type&&!security_name(name))return -EOPNOTSUPP;
 	if(cap&&!(buf=malloc(cap)))return -ENOMEM;
-	r=type?file_get_acl(fo,type,buf,cap,&len):drv->fs_getxattr(fo,name,buf,cap,&len);
+	if(type)r=file_get_acl(fo,type,buf,cap,&len);
+	else {
+		r=security_inode_getsecurity(fo,name,buf,cap,&len);
+		if(r==EOPNOTSUPP)r=drv&&drv->fs_getxattr?drv->fs_getxattr(fo,name,buf,cap,&len):EOPNOTSUPP;
+	}
 	if(!r&&cap&&mm_copy_to_user(mm,value,buf,len))r=EFAULT;
 	free(buf);
 	return r?-r:(intn_t)len;

@@ -55,6 +55,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/security/security.h>
+#include<kernel/security/mac.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
@@ -235,6 +236,7 @@ static int kernel_init_task(void*arg){
 	if(acpi_available())
 		PANIC_IF(acpi_namespace_scan()!=0,"enumerate ACPI namespace failed: %s",strerr);
 	kernel_init_root();
+	mac_bootstrap();
 	kernel_boot_state("starting");
 	PANIC_IF((r=ipcbus_kmethod_create("/kernel/boot","CoreReady",kernel_core_ready,NULL,&ready)),
 		"publish core handshake: %s",strerror(r));

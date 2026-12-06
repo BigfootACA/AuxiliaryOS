@@ -38,6 +38,8 @@ $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
 		'TEST_PROVIDERS=$(TEST_PROVIDERS)' > $@.new
+	@printf '%s\n' 'MAC_POLICY_PUBLIC_KEY=$(MAC_POLICY_PUBLIC_KEY)' >> $@.new
+	@printf '%s\n' 'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' >> $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 ifneq ($(strip $(ADB_KEYS)),)
 kifs-adb-keys := $(O)/kifs-adb-keys
@@ -58,6 +60,7 @@ endif
 kifs-user-files := \
 	$(TOPDIR)/data/security/system-packages $(TOPDIR)/data/security/permissions \
 	$(TOPDIR)/data/security/permission-groups $(TOPDIR)/data/security/privapp-permissions \
+	$(O)/security/policy.bin \
 	$(kifs-adb-keys) \
 	$(kifs-desktop-files) $(kifs-icon-files) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
@@ -97,6 +100,16 @@ target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
 
 kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
 	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifneq ($(strip $(MAC_POLICY_PUBLIC_KEY)),)
+$(O)/security/policy.pub: $(MAC_POLICY_PUBLIC_KEY)
+	@mkdir -p $(@D)
+	@test "$$(stat -c %s "$<")" = 32
+	@install -m 0644 "$<" "$@"
+kifs-user-files += $(O)/security/policy.pub
+$(O)/kernel/fs/kifs/builtin.S.o: $(O)/security/policy.pub
+target-flags-kernel-fs-kifs += -DKIFS_MAC_KEY
+kifs-manifest-flags += -DKIFS_MAC_KEY
+endif
 ifeq ($(TEST_PROVIDERS),1)
 kifs-manifest-flags += -DKIFS_TEST_PROVIDERS
 endif

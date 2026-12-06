@@ -18,4 +18,7 @@ policydb-selftest: $(O)/utils/policydb-test $(O)/utils/secpolc
 	$(O)/utils/secpolc -o $(O)/policydb-tests/policy.bin $(TOPDIR)/tests/secpolc/base.te
 	python3 $(TOPDIR)/tests/secpolc/make-corpus.py $(O)/policydb-tests/policy.bin $(O)/policydb-tests/corpus
 	POLICYDB_TEST=$(O)/utils/policydb-test python3 $(TOPDIR)/tests/secpolc/test_policydb.py $(O)/policydb-tests/corpus
+	cat $(TOPDIR)/tests/secpolc/base.te $(TOPDIR)/tests/secpolc/policydb-extra.te > $(O)/policydb-tests/extra.te
+	$(O)/utils/secpolc -o $(O)/policydb-tests/extra.bin $(O)/policydb-tests/extra.te
+	$(O)/utils/policydb-test $(O)/policydb-tests/extra.bin 0
 .PHONY: policydb-selftest

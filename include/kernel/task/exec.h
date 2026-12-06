@@ -7,6 +7,7 @@
 #include<sys/types.h>
 #include<kernel/core/initdata.h>
 #include<kernel/ns/file-cap.h>
+#include<kernel/security/subject.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -77,6 +78,7 @@ enum exec_file_access{
 
 /* A prepared image owns one mm reference until the process adopts it. */
 struct exec_image{
+	struct security_identity executable;
 	struct mm_struct*mm;
 	exec_type type;
 	uintn_t entry;
@@ -95,6 +97,7 @@ struct exec_image{
 	bool has_file_caps;
 	bool caps_secure;
 	file_capabilities file_caps;
+	bool secureexec;
 };
 
 struct exec_request{

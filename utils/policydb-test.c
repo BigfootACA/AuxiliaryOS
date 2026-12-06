@@ -33,7 +33,14 @@ int main(int argc,char **argv)
 			!mac_context_parse(policy,"system_u:object_r:data_t:s0:c0",&object)&&
 			!mac_context_parse(policy,"system_u:system_r:init_t:s0",&init);
 		if(valid){
-			valid=!mac_policy_decide(policy,&app,&object,0,&decision)&&decision.allowed==1;
+			valid=!mac_policy_decide(policy,&app,&object,0,&decision)&&decision.allowed==1&&decision.dontaudit==4;
+			struct mac_context other_level;
+			if(!mac_context_parse(policy,"system_u:object_r:data_t:s1:c0",&other_level)){
+				valid=valid&&!mac_policy_decide(policy,&app,&other_level,0,&decision)&&decision.allowed==1&&decision.auditallow==1;
+				const char *file_label=mac_policy_label(policy,5,"/tmp/mac-labeled/child");
+				valid=valid&&file_label&&!strcmp(file_label,"system_u:object_r:data_t:s0:c0,c1")&&
+					!mac_policy_label(policy,5,"/tmp/mac-labeled-other");
+			}
 			object.categories[0]=2;
 			valid=valid&&!mac_policy_decide(policy,&app,&object,0,&decision)&&!decision.allowed;
 			valid=valid&&!mac_policy_decide(policy,&init,&object,0,&decision)&&decision.allowed==3;

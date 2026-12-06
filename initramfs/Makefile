@@ -377,3 +377,27 @@ test-initramfs-concat.cpio: $(O)/test-initramfs-concat.cpio
 .PHONY: initramfs test-initramfs.cpio test-initramfs-concat.cpio
 
 target += $(O)/initramfs.cpio
+
+ifeq ($(MAC_POLICY_TEST_KEY),1)
+mac-test-dir := $(O)/test-mac-initramfs.dir
+mac-test-files := $(addprefix $(O)/security/,$(filter-out test-policy.pub,$(mac-fixtures)))
+$(O)/test-mac-initramfs.cpio: $(mac-test-files) $(mac-options-stamp) \
+		$(kifs-userspace-deps) $(O)/user/libdlopen-user.so \
+		$(O)/user/mac-exec-probe.stripped.elf $(TOPDIR)/initramfs/Makefile
+	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
+	@[ ! -d $(mac-test-dir) ]||chmod -R u+w $(mac-test-dir)
+	@rm -rf $(mac-test-dir)
+	@mkdir -p $(mac-test-dir)/tmp/mac-fixtures
+	@chmod 1777 $(mac-test-dir)/tmp
+	@chmod 1777 $(mac-test-dir)/tmp
+ifneq ($(CONFIG_KIFS_BUILTIN),y)
+	@python3 $(TOPDIR)/utils/build-kifs-userspace.py \
+		$(kifs-manifest) "$(mac-test-dir)/userspace"
+endif
+	@install -m 0444 $(mac-test-files) $(mac-test-dir)/tmp/mac-fixtures/
+	@install -m 0755 $(O)/user/mac-exec-probe.stripped.elf $(mac-test-dir)/tmp/mac-fixtures/exec-probe
+	@mkdir -p $(mac-test-dir)/tmp/mac-home/.local/lib
+	@install -m 0444 $(O)/user/libdlopen-user.so $(mac-test-dir)/tmp/mac-home/.local/lib/
+	@(cd $(mac-test-dir) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
+all: $(O)/test-mac-initramfs.cpio
+endif

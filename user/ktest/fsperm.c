@@ -35,6 +35,8 @@ extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 
 #define DIR_ "/tmp/ktest-perm"
+#define LABEL_ "system_u:object_r:file_t:s0"
+#define NEW_LABEL_ "system_u:object_r:test_object_t:s0"
 #define OWNER 1000
 #define OTHER 1001
 #define SHARED_GROUP 50
@@ -101,10 +103,10 @@ static bool refused(int r,int error){
 
 static int unprivileged_security_xattr(void)
 {
-	char value[5];
+	char value[sizeof(LABEL_)];
 	if (getxattr(DIR_ "/secret", "security.auxlabel", value,
-		     sizeof(value)) != 5 ||
-	    memcmp(value, "label", 5))
+		     sizeof(value)) != sizeof(LABEL_)-1 ||
+	    memcmp(value,LABEL_,sizeof(LABEL_)-1))
 		return 3;
 	if (!refused(setxattr(DIR_ "/secret", "security.auxlabel", "bad", 3, 0),
 		     EPERM))
@@ -116,10 +118,10 @@ static int unprivileged_security_xattr(void)
 
 static int stranger_reads_security_xattr(void)
 {
-	char value[5];
+	char value[sizeof(LABEL_)];
 	return getxattr(DIR_ "/secret", "security.auxlabel", value,
-			sizeof(value)) != 5 ||
-	       memcmp(value, "label", 5);
+			sizeof(value)) != sizeof(LABEL_)-1 ||
+	       memcmp(value,LABEL_,sizeof(LABEL_)-1);
 }
 
 static int root_without_admin(void)
@@ -936,11 +938,11 @@ void test_fsperm(void){
 	umask(022);
 	check(chmod(DIR_ "/secret",0600)==0&&mode_of(DIR_ "/secret")==0600,"root changes a mode");
 	check(chown(DIR_ "/secret",OWNER,OWNER)==0&&owned(DIR_ "/secret",OWNER,OWNER),"root gives a file away");
-	check(setxattr(DIR_ "/secret", "security.auxlabel", "label", 5, 0) == 0,
+	check(setxattr(DIR_ "/secret", "security.auxlabel",LABEL_,sizeof(LABEL_)-1,0) == 0,
 	      "privileged caller sets a security label");
 	check(getxattr(DIR_ "/secret", "security.auxlabel", names,
-		       sizeof(names)) == 5 &&
-		      !memcmp(names, "label", 5),
+		       sizeof(names)) == sizeof(LABEL_)-1 &&
+		      !memcmp(names,LABEL_,sizeof(LABEL_)-1),
 	      "security label reads back");
 	check_as(OWNER, unprivileged_security_xattr,
 		 "unprivileged owner cannot change a security label");
@@ -948,7 +950,7 @@ void test_fsperm(void){
 		 "security xattrs can be read without file data permission");
 	check(in_child(root_without_admin) == 0,
 	      "root without CAP_SYS_ADMIN cannot change a security label");
-	check(refused(setxattr(DIR_ "/secret", "security.auxlabel", "x", 1,
+	check(refused(setxattr(DIR_ "/secret", "security.auxlabel",LABEL_,sizeof(LABEL_)-1,
 			       XATTR_CREATE),
 		      EEXIST) &&
 		      refused(setxattr(DIR_ "/secret", "security.missing", "x",
@@ -965,7 +967,7 @@ void test_fsperm(void){
 				    1),
 		      ERANGE) &&
 		      getxattr(DIR_ "/secret", "security.auxlabel", NULL, 0) ==
-			      5,
+			      sizeof(LABEL_)-1,
 	      "security xattr size checks");
 	check(refused(setxattr(DIR_ "/secret", "security.auxlabel", "x",
 			       XATTR_SIZE_MAX + 1, 0),
@@ -980,11 +982,11 @@ void test_fsperm(void){
 			      0 &&
 		      removexattr(DIR_ "/secret", "security.empty") == 0,
 	      "empty security xattrs are distinct from absent ones");
-	check(setxattr(DIR_ "/secret", "security.auxlabel", "new", 3,
+	check(setxattr(DIR_ "/secret", "security.auxlabel",NEW_LABEL_,sizeof(NEW_LABEL_)-1,
 		       XATTR_REPLACE) == 0 &&
 		      getxattr(DIR_ "/secret", "security.auxlabel", names,
-			       sizeof(names)) == 3 &&
-		      !memcmp(names, "new", 3),
+		       sizeof(names)) == sizeof(NEW_LABEL_)-1 &&
+		      !memcmp(names,NEW_LABEL_,sizeof(NEW_LABEL_)-1),
 	      "security xattr replacement is visible");
 	len = listxattr(DIR_ "/secret", names, sizeof(names));
 	check(len > 0 && memmem(names, (size_t)len, "security.auxlabel",

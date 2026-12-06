@@ -9,11 +9,84 @@
 #include <stdc/syscall.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/xattr.h>
 #include <linux/lsm.h>
 #include <ipcbus.h>
 #include "access.h"
 
 extern void ktest_check(bool ok,const char *what);
+
+static void mac_interfaces(void)
+{
+	char context[64];
+	const char pending[]="system_u:system_r:init_t:s0";
+	int attribute=open("/proc/self/attr/mac/exec",O_RDWR);
+	ktest_check(attribute>=0&&write(attribute,pending,sizeof(pending)-1)==sizeof(pending)-1,
+		"MAC: proc exec attribute accepts raw context bytes");
+	if(attribute>=0){
+		lseek(attribute,0,SEEK_SET);
+		ktest_check(read(attribute,context,sizeof(context))==sizeof(pending)&&!strcmp(context,pending),
+			"MAC: proc exec attribute returns the normalized context");
+		lseek(attribute,0,SEEK_SET);
+		ktest_check(write(attribute,"\n",1)==1,"MAC: newline clears the pending exec context");
+		close(attribute);
+	}
+	const char executable[]="system_u:object_r:confd_exec_t:s0";
+	ktest_check(getxattr("/kifs/bin/confd","security.auxlabel",context,sizeof(context))==sizeof(executable)-1&&
+		!memcmp(context,executable,sizeof(executable)-1),"MAC: immutable KIFS file exposes its policy label");
+	int policy=open("/kifs/etc/security/policy.bin",O_RDONLY),bus=ipcbus_create();
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_string(&writer,"disabled");
+	errno=0;
+	int mode=bus>=0?ipcbus_write_property_writer(bus,"/kernel/security","Mode",&writer):-1;
+	ktest_check(mode<0&&errno==EINVAL,"MAC: runtime Mode rejects disabled with an error status");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,policy);
+	ipcbus_write_map_end(&writer);
+	int result=policy>=0&&bus>=0?ipcbus_call_method_writer(bus,"/kernel/security","Load",&writer,&reply):-1;
+	ktest_check(result==0&&reply.status==-EACCES,"MAC: privileged caller cannot bypass the trusted policy verifier");
+	if(bus>=0){ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);}
+	ipcbus_writer_fini(&writer);
+	if(policy>=0)close(policy);
+	const char path[]="/tmp/ktest-mac-label";
+	const char label[]="system_u:object_r:test_object_t:s0";
+	const char fallback[]="system_u:object_r:file_t:s0";
+	unlink(path);
+	int first=open(path,O_CREAT|O_EXCL|O_RDWR,0600),second=open(path,O_RDONLY);
+	ktest_check(first>=0&&second>=0&&fsetxattr(first,"security.auxlabel",label,sizeof(label)-1,0)==0&&
+		fgetxattr(second,"security.auxlabel",context,sizeof(context))==sizeof(label)-1&&
+		!memcmp(context,label,sizeof(label)-1),"MAC: relabel is coherent across independent file handles");
+	int removed=unlink(path),replacement=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	ktest_check(!removed&&replacement>=0&&fgetxattr(second,"security.auxlabel",context,sizeof(context))==sizeof(label)-1&&
+		!memcmp(context,label,sizeof(label)-1)&&
+		fgetxattr(replacement,"security.auxlabel",context,sizeof(context))==sizeof(fallback)-1&&
+		!memcmp(context,fallback,sizeof(fallback)-1),"MAC: an unlinked open inode keeps its label when the path is reused");
+	if(first>=0)close(first);
+	if(second>=0)close(second);
+	if(replacement>=0)close(replacement);
+	unlink(path);
+	const char relabel_path[]="/tmp/mac-context";
+	unlink(relabel_path);
+	int relabel=open(relabel_path,O_CREAT|O_EXCL|O_RDWR,0600);
+	bus=ipcbus_create();
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,relabel);
+	ipcbus_write_map_end(&writer);
+	memset(&reply,0,sizeof(reply));
+	bool reset=relabel>=0&&fsetxattr(relabel,"security.auxlabel",fallback,sizeof(fallback)-1,0)==0;
+	result=reset&&bus>=0?ipcbus_call_method_writer(bus,"/kernel/security","Relabel",&writer,&reply):-1;
+	ktest_check(result==0&&reply.status==0&&fgetxattr(relabel,"security.auxlabel",context,sizeof(context))==sizeof(label)-1&&
+		!memcmp(context,label,sizeof(label)-1),"MAC: authorized relabel applies a file context through IPCBUS");
+	if(bus>=0){ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);}
+	ipcbus_writer_fini(&writer);
+	if(relabel>=0)close(relabel);
+	unlink(relabel_path);
+}
 
 static void security_abi(void)
 {
@@ -25,8 +98,11 @@ static void security_abi(void)
 	size=sizeof(ids);
 	intn_t count=syscall(SYS_lsm_list_modules,ids,&size,0,0,0,0);
 	ktest_check(count>=1&&size==(uint32_t)count*8&&ids[0]==LSM_ID_CAPABILITY,"LSM ABI: list begins with capability");
-	bool fixture=false;
-	for(intn_t i=0;i<count;i++)if(ids[i]==0xffff0001)fixture=true;
+	bool fixture=false,mac=false;
+	for(intn_t i=0;i<count;i++){
+		if(ids[i]==0xffff0001)fixture=true;
+		if(ids[i]==0x4155585445ULL)mac=true;
+	}
 	union{uint64_t align;char bytes[256];}storage={0};
 	struct lsm_ctx *context=(struct lsm_ctx*)storage.bytes;
 	size=sizeof(storage);
@@ -40,6 +116,17 @@ static void security_abi(void)
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,4097,0,0,0)==-E2BIG,"LSM ABI: set bounds copied input");
 	context->len=32;context->ctx_len=UINT64_MAX;
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,32,0,0,0)==-EINVAL,"LSM ABI: set rejects overflowing lengths");
+	uint32_t mac_size=0;
+	char mac_context[64]={0};
+	if(mac){
+		size=sizeof(storage);context->id=0x4155585445ULL;
+		intn_t result=syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,LSM_FLAG_SINGLE,0,0);
+		ktest_check(result==1&&context->id==0x4155585445ULL&&context->ctx_len>1&&context->ctx_len<sizeof(mac_context),
+			"LSM ABI: MAC exposes a real context");
+		if(result==1&&context->ctx_len<sizeof(mac_context))memcpy(mac_context,context->ctx,context->ctx_len);
+		mac_size=size;
+		mac_interfaces();
+	}
 	int pair[2];
 	ktest_check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,"LSM ABI: socketpair for peer context");
 	char peer[64]={0};
@@ -50,13 +137,18 @@ static void security_abi(void)
 		ktest_check(result==-1&&errno==ERANGE&&length==sizeof("ktest-peer"),"LSM ABI: peer context reports required size on ERANGE");
 		length=sizeof(peer);
 		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,"ktest-peer"),"LSM ABI: peer context provider invoked");
+	}else if(mac){
+		ktest_check(result==-1&&errno==ERANGE&&length==strlen(mac_context)+1,"LSM ABI: MAC peer context reports its size");
+		length=sizeof(peer);
+		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,mac_context),
+			"LSM ABI: peer carries the creator's MAC context");
 	}else ktest_check(result==-1&&errno==ENOPROTOOPT,"LSM ABI: peer context needs a provider");
 	close(pair[0]);close(pair[1]);
 	if(!fixture)return;
 	size=0;
-	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,NULL,&size,0,0,0)==-E2BIG&&size==40,"LSM ABI: get reports aligned context size");
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,NULL,&size,0,0,0)==-E2BIG&&size==40+mac_size,"LSM ABI: get reports all aligned contexts");
 	size=sizeof(storage);memset(storage.bytes,0xa5,sizeof(storage));
-	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==1&&
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==(mac?2:1)&&
 		context->id==0xffff0001&&context->len==40&&context->ctx_len==6&&!strcmp((char*)context->ctx,"ktest")&&storage.bytes[39]==0,
 		"LSM ABI: get returns context and zero padding");
 	context->len=40;context->ctx_len=6;memcpy(context->ctx,"first",6);
@@ -112,7 +204,7 @@ static void security_abi(void)
 		free(large);
 	}else ktest_check(false,"LSM MF-2: allocate large context");
 	size=0;
-	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_EXEC,NULL,&size,0,0,0)==-E2BIG&&size==4176,
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_EXEC,NULL,&size,0,0,0)==-E2BIG&&size==4176+(mac?40U:0U),
 		"LSM MF-2: provider E2BIG accumulates every aligned context");
 	size=sizeof(storage);
 	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_FSCREATE,context,&size,0,0,0)==-EOVERFLOW,

@@ -31,6 +31,7 @@ struct task;
 #define NS_CAP_SYS_TIME  25U
 #define NS_CAP_SETFCAP   31U
 #define NS_CAP_SYSLOG    34U
+#define NS_CAP_MAC_ADMIN 33U
 #define NS_CAP_LAST      40U
 /* Every capability this kernel models. */
 #define NS_CAP_FULL ((1ULL<<(NS_CAP_LAST+1))-1)

@@ -8,6 +8,7 @@
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-input.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
 
 typedef enum fixture_offset{
 	FIXTURE_RSDP,
@@ -431,6 +432,7 @@ static void export_tests(void){
 	ipcbus_method*read=NULL,*snapshot=NULL;
 	ipcbus_method*denied=NULL;
 	perm_cred stranger={.uid=1000,.gid=1000};
+	security_subject_capture(task_current(),&stranger.security);
 	check(!ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",NULL,&read)&&
 		read->perm.mode==0500,"publish ReadTable as a firmware-reader method");
 	check(ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",&stranger,&denied)==EACCES&&!denied,

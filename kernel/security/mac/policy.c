@@ -227,6 +227,31 @@ static int contexts(const struct mac_policy *p)
 	return 0;
 }
 
+static unsigned rule_bucket(const struct mac_policy *p,unsigned source,unsigned target,unsigned class_id)
+{
+	uint32_t hash=source*0x9e3779b1U^target*0x85ebca6bU^class_id*0xc2b2ae35U;
+	hash^=hash>>16;
+	return hash&(p->buckets-1);
+}
+
+static int index_rules(struct mac_policy *p)
+{
+	unsigned count=p->section[7].count;
+	if(!count)return 0;
+	p->buckets=1;
+	while(p->buckets<count*2)p->buckets*=2;
+	p->heads=malloc(p->buckets*sizeof(*p->heads));
+	p->next=malloc(count*sizeof(*p->next));
+	if(!p->heads||!p->next)return ENOMEM;
+	memset(p->heads,0xff,p->buckets*sizeof(*p->heads));
+	for(unsigned i=0;i<count;i++){
+		const unsigned char *r=mac_record(p,7,i,32);
+		unsigned bucket=rule_bucket(p,mac_u32(r),mac_u32(r+4),mac_u32(r+8));
+		p->next[i]=p->heads[bucket];p->heads[bucket]=i;
+	}
+	return 0;
+}
+
 int mac_policy_parse(const void *data,size_t size,uint64_t previous,
 	const struct mac_class *schema,unsigned count,struct mac_policy **result)
 {
@@ -249,6 +274,7 @@ int mac_policy_parse(const void *data,size_t size,uint64_t previous,
 	if(!error)error=rules(p);
 	if(!error)error=expressions(p);
 	if(!error)error=contexts(p);
+	if(!error)error=index_rules(p);
 	if(!error&&p->section[9].count){
 		p->booleans=calloc(p->section[9].count,sizeof(bool));
 		if(!p->booleans)error=ENOMEM;
@@ -262,7 +288,7 @@ int mac_policy_parse(const void *data,size_t size,uint64_t previous,
 void mac_policy_free(struct mac_policy *p)
 {
 	if(!p)return;
-	free(p->booleans);free(p->data);free(p);
+	free(p->heads);free(p->next);free(p->booleans);free(p->data);free(p);
 }
 
 uint64_t mac_policy_serial(const struct mac_policy *p) { return p?p->serial:0; }
@@ -280,7 +306,8 @@ int mac_policy_decide(const struct mac_policy *p,const struct mac_context *sourc
 {
 	*out=(struct mac_decision){0};
 	if(class_id>=p->section[2].count||source->type>=p->section[4].count||target->type>=p->section[4].count)return EINVAL;
-	for(unsigned i=0;i<p->section[7].count;i++){
+	unsigned first=p->buckets?p->heads[rule_bucket(p,source->type,target->type,class_id)]:MAC_NONE;
+	for(unsigned i=first;i!=MAC_NONE;i=p->next[i]){
 		const unsigned char *r=mac_record(p,7,i,32);
 		if(mac_u32(r)!=source->type||mac_u32(r+4)!=target->type||mac_u32(r+8)!=class_id||!mac_condition(p,mac_u32(r+24)))continue;
 		uint64_t mask=mac_u64(r+16);

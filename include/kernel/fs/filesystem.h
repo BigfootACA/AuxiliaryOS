@@ -819,6 +819,8 @@ extern int procfs_init(void);
 
 // kernel/fs/kifs/kifs.c: register the in kernel filesystem and mount the root
 extern int kifs_init(void);
+/* Immutable image bytes for trusted kernel bootstrap consumers. */
+extern int kifs_image_file(const char*path,const void**data,size_t*size);
 
 #endif
 

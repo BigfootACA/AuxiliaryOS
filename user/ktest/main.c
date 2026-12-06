@@ -32,6 +32,7 @@
 #include<sys/wait.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
+#include<sys/auxv.h>
 #include<sys/capability.h>
 #include <sys/xattr.h>
 #include<sys/shm.h>
@@ -6182,7 +6183,7 @@ static void test_ext_filesystems(void){
 		}
 		if(fd>=0)close(fd);
 		if (index != 2) {
-			check(getxattr(from, "security.auxlabel", buffer,
+			check(getxattr(from, "security.external", buffer,
 				       sizeof(buffer)) < 0 &&
 				      errno == EOPNOTSUPP,
 			      "unsupported ext variants reject security xattr reads");
@@ -6190,25 +6191,25 @@ static void test_ext_filesystems(void){
 		}
 		memset(buffer, 0, sizeof(buffer));
 		check(getxattr(from, "security.auxlabel", buffer,
-			       sizeof(buffer)) == 9 &&
-			      !memcmp(buffer, "ext-label", 9),
+			       sizeof(buffer)) == sizeof("system_u:object_r:file_t:s0")-1 &&
+			      !memcmp(buffer,"system_u:object_r:file_t:s0",sizeof("system_u:object_r:file_t:s0")-1),
 		      "read a host-created ext security xattr");
 		snprintf(from, sizeof(from), "%s/external.txt", target);
-		check(getxattr(from, "security.auxlabel", NULL, 0) == 300,
+		check(getxattr(from, "security.external", NULL, 0) == 300,
 		      "read the length of an external ext security xattr");
 		memset(buffer, 0, sizeof(buffer));
-		check(getxattr(from, "security.auxlabel", buffer,
+		check(getxattr(from, "security.external", buffer,
 			       sizeof(buffer)) == 300 &&
 			      strspn(buffer, "0") == 300,
 		      "read the external ext security xattr value");
 		check(listxattr(from, buffer, sizeof(buffer)) ==
-				      (ssize_t)sizeof("security.auxlabel") &&
-			      !strcmp(buffer, "security.auxlabel"),
+				      (ssize_t)sizeof("security.external") &&
+			      !strcmp(buffer, "security.external"),
 		      "list an external ext security xattr");
 		check(getxattr(from, "security.missing", NULL, 0) < 0 &&
 			      errno == ENODATA,
 		      "an absent external ext security xattr is not an empty value");
-		check(setxattr(from, "security.auxlabel", "x", 1, 0) < 0 &&
+		check(setxattr(from, "security.auxlabel","system_u:object_r:file_t:s0",sizeof("system_u:object_r:file_t:s0")-1,0) < 0 &&
 			      errno == EOPNOTSUPP,
 		      "ext security xattr writes are not supported");
 		check(chmod(from, 06777) == 0, "set ext4 write set-id bits");
@@ -14112,15 +14113,9 @@ static void test_toolbox_bugreport(void){
  * still points into at the start: 0 or 1, 2 when there is none.
  */
 static int secure_probe(void){
-	// the ELF auxiliary vector's AT_NULL and AT_SECURE
-	enum{aux_null=0,aux_secure=23};
-	extern char**environ;
-	char**e=environ;
-	const uintptr_t*aux;
-	if(!e)return 3;
-	while(*e)e++;
-	for(aux=(const uintptr_t*)(e+1);aux[0]!=aux_null;aux+=2)if(aux[0]==aux_secure)return aux[1]?1:0;
-	return 2;
+	errno=0;
+	unsigned long secure=getauxval(AT_SECURE);
+	return errno?2:secure?1:0;
 }
 
 static int cap_bounding_probe(void)
