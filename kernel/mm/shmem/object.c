@@ -651,13 +651,19 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	size_t held=0;
 	for(i=0;i<n&&!r;i++){
 		page*p=NULL;
+#ifdef CONFIG_SELFTEST
 		bool test_range=false;
+#endif
 		spinlock_lock(&object->lock);
+#ifdef CONFIG_SELFTEST
 		test_range=offset==PAGE_SIZE&&size==2*PAGE_SIZE+1;
+#endif
 		if((size_t)((first+i)*PAGE_SIZE)>=object->size||
 			(i+1==n&&offset+size>object->size))r=EINVAL;
+#ifdef CONFIG_SELFTEST
 		else if(i&&test_range&&__atomic_exchange_n(&shmem_kmap_fail_after_first,
 			false,__ATOMIC_ACQ_REL))r=EINVAL;
+#endif
 		else if(!(p=shmem_page(object,(first+i)*PAGE_SIZE,true)))r=ENOMEM;
 		else if(page_ref_inc(p)<=0)r=EFAULT;
 		spinlock_unlock(&object->lock);
