@@ -38,6 +38,14 @@ build_dir="$(realpath -m "${O:-$topdir/build-adbd-tcp}")"
 state="$(realpath -m "${ADBD_TCP_STATE:-$build_dir/adbd-tcp}")"
 keys="${ADB_KEYS:-}"
 [ -z "$keys" ]||keys="$(realpath "$keys")"
+trust_key="${AUXINSTALL_TRUST_KEY:-}"
+[ -z "$trust_key" ]||trust_key="$(realpath "$trust_key")"
+report_key="${AUXINSTALL_REPORT_KEY:-}"
+[ -z "$report_key" ]||report_key="$(realpath "$report_key")"
+fixture_wrap="${AUXINSTALL_FIXTURE_WRAP:-}"
+[ -z "$fixture_wrap" ]||fixture_wrap="$(realpath "$fixture_wrap")"
+fixture_stage="${AUXINSTALL_FIXTURE_STAGE:-}"
+[ -z "$fixture_stage" ]||fixture_stage="$(realpath "$fixture_stage")"
 cd "$topdir"
 qemu="${QEMU:-qemu-system-aarch64}"
 accel="${QEMU_ACCEL:-$("$topdir/utils/qemu-accel.sh" "$qemu")}"
@@ -69,13 +77,48 @@ if [ -z "$keys" ];then
 fi
 [ -s "$keys" ]||fail "missing or empty ADB public-key file: $keys"
 python3 "$topdir/utils/validate-adb-keys.py" "$keys"
+if [ -n "$trust_key" ];then
+	[ "$(stat -c %s "$trust_key")" = 32 ]||fail "invalid AUXINSTALL trust key: $trust_key"
+	trust_id="$(sha256sum "$trust_key"|cut -c1-16)"
+fi
+if [ -n "$report_key" ];then
+	[ "$(stat -c %s "$report_key")" = 32 ]||fail "invalid AUXINSTALL report key: $report_key"
+fi
+if [ -n "$fixture_wrap" ];then
+	[ "$(stat -c %s "$fixture_wrap")" = 32 ]||fail "invalid AUXINSTALL fixture wrap key: $fixture_wrap"
+fi
+if [ -n "$fixture_stage" ];then
+	[ "$(stat -c %s "$fixture_stage")" = 32 ]||fail "invalid AUXINSTALL fixture stage key: $fixture_stage"
+fi
 scratch="$(mktemp -d "$state/image.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 install -D -m 0600 "$keys" "$scratch/etc/adb/adb_keys"
 chmod 0700 "$scratch/etc/adb"
+if [ -n "$trust_key" ];then
+	install -D -m 0644 "$trust_key" "$scratch/etc/trust.d/$trust_id"
+	chmod 0755 "$scratch/etc/trust.d"
+fi
+if [ -n "$report_key" ];then
+	install -D -m 0400 "$report_key" "$scratch/etc/auxinstall/report.key"
+	chmod 0700 "$scratch/etc/auxinstall"
+fi
+if [ -n "$fixture_wrap" ];then
+	install -D -m 0400 "$fixture_wrap" "$scratch/etc/auxinstall-fixture/wrap"
+	chmod 0700 "$scratch/etc/auxinstall-fixture"
+fi
+if [ -n "$fixture_stage" ];then
+	install -D -m 0400 "$fixture_stage" "$scratch/etc/auxinstall-fixture/stage"
+	chmod 0700 "$scratch/etc/auxinstall-fixture"
+fi
 image="$state/adbd-tcp-initramfs.cpio"
 cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
-(cd "$scratch"&&printf '%s\n' etc/adb etc/adb/adb_keys|
+(cd "$scratch"&&{
+	printf '%s\n' etc/adb etc/adb/adb_keys
+	[ -z "$trust_key" ]||printf '%s\n' etc/trust.d "etc/trust.d/$trust_id"
+	[ -z "$report_key" ]||printf '%s\n' etc/auxinstall etc/auxinstall/report.key
+	[ -z "$fixture_wrap" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/wrap
+	[ -z "$fixture_stage" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/stage
+}|
 	cpio --create --quiet --format=newc --owner=0:0) >>"$scratch/initramfs.cpio"
 mv "$scratch/initramfs.cpio" "$image"
 rm -rf -- "$scratch"

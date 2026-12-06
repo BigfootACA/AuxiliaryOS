@@ -61,6 +61,7 @@ def prepare(output, vectors, include, serial=None):
     subprocess.run(["clang", "--target=wasm32", "-Os", "-nostdlib", "-I", str(include),
                     "-Wl,--no-entry,--strip-all,--export=aux_install_main,--export-memory",
                     "-Wl,--initial-memory=65536",
+                    "-Wl,--max-memory=16777216",
                     "-Wl,-z,stack-size=16384",
                     str(HERE / "write.c"), "-o", str(wasm)], check=True)
     plain = wasm.read_bytes()
@@ -76,6 +77,10 @@ def prepare(output, vectors, include, serial=None):
     signed = f"AUXINSTALL1\n{key['key_id']}\n{version}\n{len(body)}\n64\n".encode() + body
     signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key["seed"]))
     (output / "AUXINSTALL1.manifest").write_bytes(signed + signer.sign(signed))
+    (output / "manifest.pub").write_bytes(bytes.fromhex(key["public"]))
+    (output / "report.key").write_bytes(bytes.fromhex(crypto["attest"]["test_report_key"]))
+    (output / "wrap").write_bytes(wrap_key)
+    (output / "stage").write_bytes(stage_key)
 
     disk = output / "seed.raw"
     with disk.open("xb") as stream:
@@ -93,7 +98,8 @@ def prepare(output, vectors, include, serial=None):
         block = bytes((i + index) % 251 for i in range(251))
         digest.update((block * ((length + 250) // 251))[:length])
     case = dict(disk=disk.name, interrupt_file=image["name"], offset=10240 * 512,
-                size=image["plain_size"], sha256=digest.hexdigest())
+                size=image["plain_size"], sha256=digest.hexdigest(),
+                board_serial=serial.decode())
     case["test_attestation"] = dict(test_report_key=crypto["attest"]["test_report_key"],
                                     board_serial_sha256=hashlib.sha256(serial).hexdigest())
     (output / "case.json").write_text(json.dumps(case, indent=2) + "\n")

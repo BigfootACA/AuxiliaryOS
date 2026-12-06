@@ -104,7 +104,7 @@ class Provider:
                     header = first + await reader.readexactly(HEADER.size - 1)
                     magic, kind, flags, request, size = HEADER.unpack(header)
                     if magic != b"AUXP" or flags or size > self.limit:
-                        raise ValueError("invalid AUXP request header")
+                        raise ValueError(f"invalid AUXP request header {header.hex()}")
                     body = await reader.readexactly(size)
                     if not self.ready.is_set():
                         if (kind, request, size) != (1, 0, HELLO.size):

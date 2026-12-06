@@ -73,4 +73,3 @@ $(O)/user/auxinstall-wasm-selftest.elf: \
 	$(target-user-auxinstall-wasm-selftest) $(O)/libs/wamr.a $(O)/user/libc.so
 auxinstall-wasm-selftest: $(O)/user/auxinstall-wasm-selftest.elf
 .PHONY: auxinstall-wasm-selftest
-

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -158,6 +159,11 @@ static int real_attach(void *context, int fuse_fd)
 	gid_t gid = credentials ? credentials->gid : 0;
 	char options[128];
 	int length;
+
+	if (mkdir("/run/auxinstall", 0755) < 0 && errno != EEXIST)
+		return errno;
+	if (mkdir(AUX_INSTALL_AUXFS_MOUNT, 0755) < 0 && errno != EEXIST)
+		return errno;
 
 	length = auxinstall_mount_format_options(options, sizeof(options), fuse_fd,
 		uid, gid);

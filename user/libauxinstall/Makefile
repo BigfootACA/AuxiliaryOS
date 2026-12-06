@@ -20,3 +20,4 @@ $(O)/user/libauxinstall/tests/selftest.c.o: $(auxinstall-vector-header)
 $(O)/user/auxinstall-selftest.elf: $(O)/user/libauxinstall/tests/selftest.c.o \
 	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
 target-user += $(O)/user/auxinstall-selftest.elf
+target-user += $(O)/user/auxinstall-selftest.stripped.elf

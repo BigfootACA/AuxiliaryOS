@@ -19,12 +19,15 @@ import sys
 import tempfile
 import uuid
 
-from auxinstall_provider import Catalog, CHUNK, MANIFEST, Provider, compact, file_name
+from auxinstall_provider import (Catalog, CHUNK, MANIFEST, Provider, ProviderEOF,
+                                 compact, file_name)
 
 
 UTILS = Path(__file__).resolve().parent
 MOUNT = "/run/auxinstall/files"
-AUXFS = "exec:auxfs --mount " + MOUNT
+AUXFS = ("exec:auxfs --mount " + MOUNT +
+        " --cek-key-fd 3 --stage2-key-fd 4 "
+        "3</etc/auxinstall-fixture/wrap 4</etc/auxinstall-fixture/stage")
 STATUS = "localabstract:auxinstall.status.v1"
 
 
@@ -111,11 +114,12 @@ class Events:
 class Adb:
     def __init__(self, state, port):
         self.state = state
+        self.socket = state.parent / "adb.sock"
         self.report = None
         self.serial = f"127.0.0.1:{port}"
         self.exe = os.environ.get("ADB", "adb")
         self.env = dict(os.environ, ANDROID_USER_HOME=str(state), ADB_VENDOR_KEYS=str(state / "adbkey"),
-                        ADB_SERVER_SOCKET="localfilesystem:adb.sock", ADB_MDNS_AUTO_CONNECT="0")
+                        ADB_SERVER_SOCKET=f"localfilesystem:{self.socket}", ADB_MDNS_AUTO_CONNECT="0")
 
     def client(self, *args, check=True):
         return subprocess.run([self.exe, *args], cwd=self.state, env=self.env, check=check,
@@ -124,7 +128,7 @@ class Adb:
     async def connect(self, guest, server):
         async with asyncio.timeout(90):
             while guest.poll() is None and server.poll() is None:
-                if (self.state / "adb.sock").is_socket():
+                if self.socket.is_socket():
                     await asyncio.to_thread(self.client, "connect", self.serial, check=False)
                     state = await asyncio.to_thread(self.client, "-s", self.serial, "get-state", check=False)
                     if state.stdout.strip() == b"device":
@@ -135,7 +139,7 @@ class Adb:
     @asynccontextmanager
     async def stream(self, destination):
         # ADB smart socket: pin every service to this QEMU TCP transport.
-        reader, writer = await asyncio.open_unix_connection(str(self.state / "adb.sock"))
+        reader, writer = await asyncio.open_unix_connection(str(self.socket))
         try:
             async with asyncio.timeout(15):
                 for name in ("host:transport:" + self.serial, destination):
@@ -209,11 +213,23 @@ class Adb:
 
 
 @asynccontextmanager
-async def providing(adb, catalog, before_read=None):
+async def providing(adb, catalog, before_read=None, *, expected_eof=None):
     async with adb.stream(AUXFS) as (reader, writer):
         provider = Provider(catalog, before_read)
+
+        async def serve():
+            try:
+                await provider.serve(reader, writer)
+            except ProviderEOF:
+                if not provider.ready.is_set() and (expected_eof is None or not expected_eof.is_set()):
+                    raise
+            except ValueError as error:
+                if (expected_eof is None or not expected_eof.is_set() or
+                        not str(error).startswith("invalid AUXP request header")):
+                    raise
+
         async with asyncio.TaskGroup() as group:
-            task = group.create_task(provider.serve(reader, writer))
+            task = group.create_task(serve())
             try:
                 async with asyncio.timeout(30):
                     await provider.ready.wait()
@@ -234,7 +250,7 @@ async def transaction(adb, catalog, target, reconnect, abort):
             cut.set()
             await asyncio.Future()  # Hold this READ until the transport closes.
 
-    async with providing(adb, catalog, interrupt):
+    async with providing(adb, catalog, interrupt, expected_eof=cut):
         await adb.command("preflight", ident)
         armed = True
         install = asyncio.create_task(adb.command("install", ident))
@@ -311,16 +327,27 @@ def child(stack, args, log, state, env):
     return proc
 
 
-async def run_guest(args, state, disk, test):
+async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
+                    fixture_wrap=None, fixture_stage=None):
     with ExitStack() as stack:
         with closing(socket.socket()) as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         adb = Adb(state, port)
+        adb.socket.unlink(missing_ok=True)
+        stack.callback(adb.socket.unlink, missing_ok=True)
         adb.client("keygen", str(state / "adbkey"))
         stack.callback((state / "adbkey").unlink, missing_ok=True)
         env = dict(adb.env, O=str(args.build), ADBD_TCP_STATE=str(state),
                    ADB_KEYS=str(state / "adbkey.pub"))
+        if trust_key is not None:
+            env["AUXINSTALL_TRUST_KEY"] = str(trust_key)
+        if report_key is not None:
+            env["AUXINSTALL_REPORT_KEY"] = str(report_key)
+        if fixture_wrap is not None:
+            env["AUXINSTALL_FIXTURE_WRAP"] = str(fixture_wrap)
+        if fixture_stage is not None:
+            env["AUXINSTALL_FIXTURE_STAGE"] = str(fixture_stage)
         if disk:
             env.update(AUXINSTALL_QEMU=env.get("QEMU", "qemu-system-aarch64"),
                        AUXINSTALL_DISK=str(disk).replace(",", ",,"),
@@ -328,7 +355,7 @@ async def run_guest(args, state, disk, test):
         guest = child(stack, [args.launcher, "--no-build", "--port", str(port)],
                       state / "serial.log", state, env)
         server = child(stack, [adb.exe, "--one-device", adb.serial, "-L",
-                               "localfilesystem:adb.sock", "server", "nodaemon"],
+                               f"localfilesystem:{adb.socket}", "server", "nodaemon"],
                        state / "adb.log", state, env)
 
         async def reconnect():
@@ -371,7 +398,8 @@ async def main(args):
                 async def test(adb, reconnect):
                     adb.report = case.get("test_attestation")
                     await transaction(adb, catalog, item, reconnect, abort)
-                await run_guest(args, state, disk, test)
+                await run_guest(args, state, disk, test, root / "manifest.pub",
+                                root / "report.key", root / "wrap", root / "stage")
                 if not abort:
                     actual = digest_region(disk, offset, size)
                     check(actual == expected, f"partition readback mismatch: {actual}")
