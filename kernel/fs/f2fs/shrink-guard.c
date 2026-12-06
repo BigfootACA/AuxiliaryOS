@@ -149,9 +149,10 @@ static int layout(optical_super*super,shrink_guard*g,f2fs_resize_layout*plan){
 	}
 	free(cursor.page);
 	if(r)return r;
-	/* Reserve an extra intent/completion pair for each block rollback may
-	 * restore, plus the final FS_VERIFIED record. */
-	uint64_t records=g->log.metadata_blocks/SHRINK_CHUNK_BLOCKS+4*writes+1;
+	/* Reserve intent/completion pairs for the shrink, two full metadata
+	 * restores and the final FS_VERIFIED record. */
+	uint64_t records=g->log.metadata_blocks/SHRINK_CHUNK_BLOCKS+2*writes+
+		4ULL*g->log.metadata_blocks+1;
 	uint64_t log_pages=1+(records+SHRINK_LOG_ENTRIES-1)/SHRINK_LOG_ENTRIES;
 	uint64_t log_segs=(log_pages+F2FS_BLOCKS_PER_SEG-1)/F2FS_BLOCKS_PER_SEG;
 	if(g->log.backup_count+2*log_segs>available)return ENOBUFS;

@@ -91,11 +91,10 @@ static int restore_metadata(shrink_log*log,shrink_proof*p){
 	}
 	for(uint32_t b=0;!r&&b<log->metadata_blocks;b+=SHRINK_CHUNK_BLOCKS){
 		r=read_raw(log,shrink_backup_at(log,b),p->backup,SHRINK_CHUNK_BYTES);
-		if(!r)r=read_raw(log,b,p->current,SHRINK_CHUNK_BYTES);
 		for(uint32_t i=0;!r&&i<SHRINK_CHUNK_BLOCKS;i++){
 			size_t off=i*F2FS_BLOCK_SIZE;
-			if(memcmp(p->backup+off,p->current+off,F2FS_BLOCK_SIZE))
-				r=restore_block(log,b+i,p->backup+off,p->current+off,false);
+			if(b+i==p->pending)continue;
+			r=restore_block(log,b+i,p->backup+off,p->current+off,false);
 		}
 		if(!r)r=read_raw(log,b,p->current,SHRINK_CHUNK_BYTES);
 		if(!r&&memcmp(p->backup,p->current,SHRINK_CHUNK_BYTES))r=EUCLEAN;

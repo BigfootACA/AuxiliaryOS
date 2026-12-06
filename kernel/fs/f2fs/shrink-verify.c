@@ -8,7 +8,7 @@ typedef struct shrink_scan{
 	f2fs_tx*logs;
 	uint8_t*live,*seen,*types,*nat,*node,*summary,*owner;
 	uint32_t summary_seg,owner_nid,end;
-	uint64_t blocks,nodes,inodes;
+	uint64_t blocks,physical,sit_blocks,nodes,inodes;
 }shrink_scan;
 
 int f2fs_guard_open_view(gendisk*view,f2fs_guard_open*mount){
@@ -70,7 +70,7 @@ int f2fs_guard_sit(optical_super*super,f2fs_sit_cursor*cursor,uint32_t seg,f2fs_
 static int scan_sit(shrink_scan*s){
 	f2fs_sit_cursor cursor={.address=UINT32_MAX,.page=s->node};
 	f2fs_volume*v=s->v;
-	uint64_t slots=(uint64_t)v->sit_blocks*F2FS_SIT_ENTRY_PER_BLOCK,total=0;
+	uint64_t slots=(uint64_t)v->sit_blocks*F2FS_SIT_ENTRY_PER_BLOCK;
 	if(slots>UINT32_MAX||slots<v->segment_count_main)return EUCLEAN;
 	for(uint32_t seg=0;seg<slots;seg++){
 		f2fs_sit_entry entry;
@@ -83,9 +83,9 @@ static int scan_sit(shrink_scan*s){
 		}
 		memcpy(s->live+(size_t)seg*sizeof(entry.valid),entry.valid,sizeof(entry.valid));
 		s->types[seg]=entry.vblocks>>10;
-		total+=count;
+		s->sit_blocks+=count;
 	}
-	return total==v->valid_block_count?0:EUCLEAN;
+	return 0;
 }
 
 static int check_summary(shrink_scan*s,uint32_t block,uint32_t nid,uint32_t slot,uint8_t version,bool node){
@@ -111,8 +111,13 @@ static int check_summary(shrink_scan*s,uint32_t block,uint32_t nid,uint32_t slot
 	if(summary[F2FS_SUM_TYPE]!=node||optical_le32(owner)!=nid)return EUCLEAN;
 	if(!node&&(owner[4]!=version||optical_le16(owner+5)!=slot))return EUCLEAN;
 	s->seen[index/8]|=0x80U>>(index%8);
+	s->physical++;
 	s->blocks++;
 	return 0;
+}
+
+static bool inode_compressed(const uint8_t*node){
+	return S_ISREG(optical_le16(node))&&(optical_le32(node+80)&F2FS_COMPR_FL);
 }
 
 static bool direct_node(uint32_t offset){
@@ -148,6 +153,7 @@ static int check_node(shrink_scan*s,uint32_t nid,uint32_t ino,uint32_t block,uin
 	if(optical_le32(footer)!=nid||optical_le32(footer+4)!=ino)return EUCLEAN;
 	uint32_t offset=optical_le32(footer+8)>>3,start=0,count=F2FS_ADDRS_PER_BLOCK;
 	unsigned cluster=1;
+	bool compressed=false,released=false;
 	s->nodes++;
 	if(nid==ino){
 		if(offset)return EUCLEAN;
@@ -156,6 +162,8 @@ static int check_node(shrink_scan*s,uint32_t nid,uint32_t ino,uint32_t block,uin
 		if((node[3]&(F2FS_INLINE_DATA|F2FS_INLINE_DENTRY))||
 			(!S_ISREG(mode)&&!S_ISDIR(mode)&&!S_ISLNK(mode)))return 0;
 		if((r=inode_slots(s,node,&start,&count,&cluster)))return r;
+		compressed=inode_compressed(node);
+		released=node[3]&0x80U;
 	}else{
 		/* The xattr node offset is the all-ones value of the 29-bit field. */
 		if(!offset)return EUCLEAN;
@@ -166,12 +174,19 @@ static int check_node(shrink_scan*s,uint32_t nid,uint32_t ino,uint32_t block,uin
 		}
 		uint32_t ignored_start,ignored_count;
 		if((r=inode_slots(s,s->owner,&ignored_start,&ignored_count,&cluster)))return r;
+		compressed=inode_compressed(s->owner);
+		released=s->owner[3]&0x80U;
 		count-=count%cluster;
 	}
 	for(uint32_t slot=0;slot<count;slot++){
 		uint32_t addr=optical_le32(node+start+slot*4);
-		if(addr==F2FS_NULL_ADDR||addr==F2FS_NEW_ADDR)continue;
-		if(addr==F2FS_COMPRESS_ADDR&&cluster>1&&!(slot%cluster))continue;
+		if(addr==F2FS_NULL_ADDR)continue;
+		/* fsck counts compressed placeholders that have no SIT bit. */
+		if(addr==F2FS_NEW_ADDR){s->blocks++;continue;}
+		if(addr==F2FS_COMPRESS_ADDR){
+			if(compressed&&!released&&cluster>1&&!((offset+slot)%cluster))s->blocks++;
+			continue;
+		}
 		if((r=check_summary(s,addr,nid,slot,version,false)))return r;
 	}
 	return 0;
@@ -204,7 +219,8 @@ static int scan_nat(shrink_scan*s,const uint8_t*sb){
 			}
 		}
 	}
-	if(s->blocks!=v->valid_block_count||s->nodes!=v->valid_node_count||s->inodes!=v->valid_inode_count)return EUCLEAN;
+	if(s->physical!=s->sit_blocks||s->blocks!=v->valid_block_count||
+		s->nodes!=v->valid_node_count||s->inodes!=v->valid_inode_count)return EUCLEAN;
 	for(unsigned i=0;i<3;i++){
 		uint32_t nid=optical_le32(sb+F2FS_SUPER_QUOTA_OFFSET+i*4);
 		if(!nid)continue;

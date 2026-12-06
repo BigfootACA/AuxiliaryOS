@@ -64,15 +64,17 @@ match the backup or a completion for that address; only the last pending
 intent permits an unrecognized page. A mismatch returns `ESTALE`. No valid
 journal returns `ENOENT` for the caller to replan.
 
-Recover restores the whole metadata interval, eliding writes whose bytes
-already agree, and verifies the full interval by readback. Restore writes
-reuse the intent protocol, with space reserved at Plan, so a cut in
-rollback also leaves at most one unrecognized page. Originally live
-main-area pages have not been written. An installer must stop using this
-rollback after Android takes ownership of the shrunken filesystem.
+Recover writes the whole metadata interval from the backup and verifies the
+full interval by readback. Restore writes reuse the intent protocol, with
+space reserved at Plan for two complete restores, so a cut in rollback also
+leaves at most one unrecognized page. Originally live main-area pages have
+not been written. An installer must stop using this rollback after Android
+takes ownership of the shrunken filesystem.
 
 Verify reopens the keyed view exclusively, checks both superblocks and
-checkpoint packs, and scans the selected SIT and NAT with journal
-overrides. Every live node and data block must have one matching summary.
+checkpoint packs, and scans the selected SIT and NAT with journal overrides.
+Every live node and physical data block must have one matching summary and
+cover every SIT bit. Compressed cluster headers and holes count toward the
+checkpoint's valid-block total like fsck, without occupying SIT bits.
 After Verify passes, the caller removes the mapping and clears its key
 before marking FS_VERIFIED on the raw journal.
