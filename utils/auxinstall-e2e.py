@@ -27,7 +27,8 @@ UTILS = Path(__file__).resolve().parent
 MOUNT = "/run/auxinstall/files"
 AUXFS = ("exec:auxfs --mount " + MOUNT +
         " --cek-key-fd 3 --stage2-key-fd 4 "
-        "3</etc/auxinstall-fixture/wrap 4</etc/auxinstall-fixture/stage")
+        "3</etc/auxinstall-fixture/wrap 4</etc/auxinstall-fixture/stage "
+        "2>/run/auxfs.log")
 STATUS = "localabstract:auxinstall.status.v1"
 
 
