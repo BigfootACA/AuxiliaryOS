@@ -25,21 +25,41 @@ FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
 DM_RAW = 0xD317
 
 
-def default_key_xor(data, unit):
+def default_key_block(data, block):
     result = bytearray(data)
-    for offset in range(0, len(result), BLOCK):
-        dun = offset // unit
-        for index in range(offset, min(offset + unit, len(result))):
-            result[index] ^= (dun + (index - offset) * 17) & 0xff
+    for index in range(len(result)):
+        result[index] ^= (block + index * 17) & 0xff
     return bytes(result)
 
 
-def raw_default_key_fixture(image, raw, metadata):
-    raw.write_bytes(image.read_bytes())
-    metadata.write_bytes(default_key_xor(image.read_bytes(), BLOCK))
-    # The guest's raw view keeps FBE ciphertext; the metadata view is the
-    # default-key view and is checked at its destination DUN by the guest.
-    return raw, metadata
+def super_geometry(image):
+    superblock = read_at(image, 1024, 3072)
+    return (struct.unpack_from("<I", superblock, 92)[0],
+            struct.unpack_from("<Q", superblock, 36)[0])
+
+
+def transform_main(image, skip_blocks=()):
+    main, blocks = super_geometry(image)
+    skip = {block for block in skip_blocks if block is not None}
+    with image.open("r+b") as stream:
+        for block in range(main, blocks):
+            if block in skip:
+                continue
+            stream.seek(block * BLOCK)
+            raw = stream.read(BLOCK)
+            stream.seek(block * BLOCK)
+            stream.write(default_key_block(raw, block))
+
+
+def prepare_default_key_image(image, encrypted_block):
+    transform_main(image, (encrypted_block,))
+
+
+def plaintext_view(image, work, label, encrypted_block=None):
+    view = work / f"{label}-view.img"
+    run("cp", "--reflink=auto", "--sparse=always", image, view)
+    transform_main(view, (encrypted_block,))
+    return view
 
 
 def run(*args, **kwargs):
@@ -135,7 +155,6 @@ def seed_image(work, mount):
     with mounted(image, mount, False):
         run("sudo", "-n", "chown", str(uid), mount)
         (mount / "plain").write_bytes(b"plain data\n")
-        (mount / "plain").write_bytes(b"plain data\n")
         with (mount / "large").open("wb") as stream:
             for _ in range(2):
                 stream.write(pattern)
@@ -211,17 +230,21 @@ def boot(build, work, image, sections, label, cut=0):
     raise RuntimeError(f"guest did not complete {label}, see {path}")
 
 
-def inspect(image, mount, log, expected, blocks, physical, ciphertext):
+def inspect(image, mount, work, log, expected, blocks, physical, ciphertext):
     primary = read_at(image, 1024, 3072)
     secondary = read_at(image, BLOCK + 1024, 3072)
     if primary != secondary or struct.unpack_from("<Q", primary, 36)[0] != blocks:
         raise RuntimeError("geometry or superblock copies differ")
-    check_fs(image, log)
-    with mounted(image, mount, True):
+    probe = plaintext_view(image, work, f"{log.stem}-probe", None)
+    with mounted(probe, mount, True):
+        key(mount)
+        (_, destination, length), = extents(mount / "vault/payload")
+    view = plaintext_view(image, work, f"{log.stem}-final", destination // BLOCK)
+    check_fs(view, log)
+    with mounted(view, mount, True):
         key(mount)
         if hashes(mount) != expected:
             raise RuntimeError("file hashes changed after restart")
-        (_, destination, length), = extents(mount / "vault/payload")
     if length != BLOCK or read_at(image, destination, BLOCK) != ciphertext:
         raise RuntimeError("encrypted block bytes changed")
     if blocks == TARGET and (destination == physical or destination >= TARGET * BLOCK):
@@ -238,23 +261,24 @@ def verify(build, work, only, skip_cuts):
     original, sections, expected, physical, ciphertext = seed_image(work, mount)
     image = work / "fixture.img"
     run("cp", "--reflink=auto", "--sparse=always", original, image)
-    raw_default_key_fixture(original, work / "raw.img", work / "metadata.img")
+    prepare_default_key_image(image, physical // BLOCK)
     blocks, steps = boot(build, work, image, sections, "shrink")
     if blocks != TARGET or not steps:
         raise RuntimeError("no geometry was published")
     os.truncate(image, blocks * BLOCK)
-    inspect(image, mount, work / "shrink-fsck.log", expected, blocks, physical, ciphertext)
+    inspect(image, mount, work, work / "shrink-fsck.log", expected, blocks, physical, ciphertext)
     print(f"normal shrink {OLD} -> {blocks} blocks, {steps} writes and flushes", flush=True)
     cuts = [] if skip_cuts else range(1, steps + 1) if only is None else [only]
     for cut in cuts:
         run("cp", "--reflink=auto", "--sparse=always", original, image)
+        prepare_default_key_image(image, physical // BLOCK)
         boot(build, work, image, sections, f"cut-{cut}", cut)
         recovered, _ = boot(build, work, image, 0, f"recover-{cut}")
         if recovered not in (OLD, TARGET):
             raise RuntimeError("recovery chose a foreign geometry")
         if recovered == TARGET:
             os.truncate(image, recovered * BLOCK)
-        inspect(image, mount, work / f"recover-{cut}-fsck.log",
+        inspect(image, mount, work, work / f"recover-{cut}-fsck.log",
                 expected, recovered, physical, ciphertext)
         print(f"cut {cut}/{steps} recovered {recovered} blocks", flush=True)
     for name, digest in expected.items():

@@ -72,6 +72,7 @@ REGISTER_DRIVER_SELFTEST(f2fs_shrink,"f2fs-shrink",
 
 typedef struct shrink_disk{
 	gendisk*backing;
+	uint32_t main_block;
 	unsigned step,cut;
 	bool raw_reads,raw_writes;
 }shrink_disk;
@@ -94,7 +95,8 @@ static int shrink_submit(gendisk*disk,bio*b){
 	if(b->vec_count==1){
 		if(b->op==BIO_WRITE){
 			if(b->crypt_flags&BIO_CRYPT_RAW_VIEW)fixture->raw_writes=true;
-			if(!(b->crypt_flags&BIO_CRYPT_RAW_VIEW))
+			if(!(b->crypt_flags&BIO_CRYPT_RAW_VIEW)&&
+				b->sector>=(uint64_t)fixture->main_block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE))
 				shrink_view_crypt(b->vecs[0].data,b->sector);
 			r=(b->crypt_flags&BIO_CRYPT_RAW_VIEW?
 				blk_write_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes,fixture):
@@ -105,7 +107,8 @@ static int shrink_submit(gendisk*disk,bio*b){
 			r=(b->crypt_flags&BIO_CRYPT_RAW_VIEW?
 				blk_read_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes):
 				blk_read(fixture->backing,b->sector,b->vecs[0].data,b->bytes));
-			if(!r&&!(b->crypt_flags&BIO_CRYPT_RAW_VIEW))
+			if(!r&&!(b->crypt_flags&BIO_CRYPT_RAW_VIEW)&&
+				b->sector>=(uint64_t)fixture->main_block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE))
 				shrink_view_crypt(b->vecs[0].data,b->sector);
 		}
 	}
@@ -149,6 +152,7 @@ static int shrink_image(void){
 		if(blk_read(fixture.backing,8,page,F2FS_BLOCK_SIZE)||
 			memcmp(page+F2FS_SUPER_OFFSET+108,uuid,sizeof(uuid)))goto out;
 	}
+	fixture.main_block=optical_le32(page+F2FS_SUPER_OFFSET+92);
 	static request_queue queue;
 	static gendisk disk;
 	memzero(&queue,sizeof(queue));
