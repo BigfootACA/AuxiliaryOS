@@ -9031,7 +9031,9 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 		if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&
 			lv_obj_get_child_count(state->mobile_nav)){
 			indicator=lv_obj_get_child(state->mobile_nav,0);
-			if(indicator&&state->navigation_handle_visible)
+			if(indicator&&shell_prefs_gesture_handle_shown(
+				&state->prefs,state->navigation_handle_visible
+			))
 				lv_obj_clear_flag(indicator,LV_OBJ_FLAG_HIDDEN);
 			else if(indicator)lv_obj_add_flag(indicator,LV_OBJ_FLAG_HIDDEN);
 		}
@@ -9547,8 +9549,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(state->mobile_nav,shell_gesture_event,LV_EVENT_ALL,NULL);
 	shell_harden_chrome(state->mobile_nav);
-	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->prefs.gesture_handle_visible){
-		/* The home indicator: a short rounded bar, as iOS and gesture Android draw it. */
+	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES){
+		/* Keep a stable indicator object so hiding it never falls back to buttons. */
 		lv_obj_t*indicator=lv_obj_create(state->mobile_nav);
 		lv_obj_set_size(
 			indicator,
@@ -9560,6 +9562,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_set_style_border_width(indicator,0,0);
 		lv_obj_clear_flag(indicator,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(indicator);
+		if(!state->prefs.gesture_handle_visible)
+			lv_obj_add_flag(indicator,LV_OBJ_FLAG_HIDDEN);
 	}else shell_build_mobile_nav_buttons(state);
 	/* Off the bar's row, at its right end as Android places its keyboard switch. */
 	if((state->ime_button=shell_create_ime_button(state->mobile_nav,(int32_t)state->nav_h))){

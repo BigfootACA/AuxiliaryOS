@@ -42,6 +42,11 @@ target-user-desktop-shell += $(O)/user/liblvgl.so
 target-user-desktop-shell += $(O)/user/libmxml.so
 target-user-desktop-shell += $(O)/user/libmime.so
 
+# shell-prefs-selftest includes lvgl-main.c to exercise its private mobile
+# build and refresh paths; borrow the production shell's remaining objects.
+target-user-gui-shell-prefs-selftest += \
+	$(filter-out $(O)/user/desktop-shell/lvgl-main.c.o,$(target-user-desktop-shell))
+
 target-flags-user-desktop-shell-icons.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \

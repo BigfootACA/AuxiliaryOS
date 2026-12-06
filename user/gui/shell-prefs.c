@@ -642,6 +642,13 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 	return 0;
 }
 
+bool shell_prefs_gesture_handle_shown(
+	const shell_prefs*prefs,bool navigation_handle_visible
+){
+	return prefs&&prefs->nav==SHELL_PREFS_NAV_GESTURES&&
+		prefs->gesture_handle_visible&&navigation_handle_visible;
+}
+
 static int shell_prefs_save_config(const shell_prefs*prefs){
 	ipcbus_value*value;
 	char path[CONF_PATH_MAX];

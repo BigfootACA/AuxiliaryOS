@@ -246,6 +246,10 @@ msgid "High"
 msgstr "高"
 
 #: user/settings/ui.c
+msgid "Gesture edge width"
+msgstr "手势边缘宽度"
+
+#: user/settings/ui.c
 msgid "Gesture bar"
 msgstr "手势条"
 

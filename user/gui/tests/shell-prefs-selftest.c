@@ -1,12 +1,18 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/shell-prefs.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<lvgl.h>
+#include"window-fake.h"
+
+/* Keep this test on the production mobile build and refresh paths. */
+#include"../../desktop-shell/lvgl-main.c"
 
 static unsigned failures;
 
@@ -35,6 +41,8 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs_init(&first);
 	check(first.mode==SHELL_PREFS_MODE_AUTO&&first.theme==SHELL_PREFS_THEME_DARK&&
 		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_AUTO&&
+		first.gesture_sensitivity==1&&first.gesture_edge_width_dp==24&&
+		first.gesture_handle_visible&& !first.gesture_immersive&&
 		!first.rotation_locked,
 		"defaults are stable");
 	check(shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,0)==SHELL_PREFS_DPI_DEFAULT&&
@@ -79,6 +87,13 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs_init(&second);
 	check(shell_prefs_load(&second,path)==0&&
 		!memcmp(&first,&second,sizeof(first)),"preferences round-trip preserves state");
+	check(!shell_prefs_gesture_handle_shown(&first,true)&&
+		!shell_prefs_gesture_handle_shown(&first,false),
+		"a disabled gesture bar stays hidden after every shell refresh");
+	first.gesture_handle_visible=true;
+	check(shell_prefs_gesture_handle_shown(&first,true)&&
+		!shell_prefs_gesture_handle_shown(&first,false),
+		"the gesture bar requires both the preference and manager visibility");
 	check(shell_prefs_parse_mode("handheld",&second.mode)==0&&
 		second.mode==SHELL_PREFS_MODE_HANDHELD&&
 		!strcmp(shell_prefs_mode_name(second.mode),"handheld")&&
@@ -93,6 +108,49 @@ static void test_defaults_and_round_trip(const char*path){
 	errno=0;
 	check(shell_prefs_parse_mode("carriage",&second.mode)<0&&errno==EINVAL,
 		"nearby mode names are rejected");
+}
+
+static void test_gesture_bar_show_paths(void){
+	static window_fake fake;
+	shell_state state={0};
+	aux_lv_window*window;
+	lv_obj_t*screen,*indicator;
+	struct aux_lv_window_create options={
+		.width=1080,.height=2400,.title="shell-prefs-gesture-bar",
+		.ops=&window_fake_ops,.ops_opaque=&fake,
+	};
+	window_fake_fini(&fake);
+	window_fake_init(&fake,1080,2400);
+	check(aux_lv_init()==0,"shell gesture-bar test initializes LVGL");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"shell gesture-bar test creates a fake shell window");
+	if(!window)return;
+	state.window=window;
+	state.width=1080;
+	state.height=2400;
+	state.form_factor=WINDOW_FORM_FACTOR_TABLET;
+	state.ui_mode=SHELL_MODE_MOBILE;
+	state.mobile_view=SHELL_MOBILE_HOME;
+	shell_prefs_init(&state.prefs);
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.gesture_handle_visible=false;
+	state.navigation_handle_visible=true;
+	shell_apply_theme(&state);
+	screen=aux_lv_window_screen(window);
+	shell_build_mobile_ui(&state,screen);
+	indicator=state.mobile_nav?lv_obj_get_child(state.mobile_nav,0):NULL;
+	check(indicator&&lv_obj_get_width(indicator)==
+		(int32_t)shell_prefs_scale(120,state.prefs.dpi)&&
+		lv_obj_has_flag(indicator,LV_OBJ_FLAG_HIDDEN),
+		"mobile build keeps a disabled gesture bar object hidden");
+	shell_refresh_mobile_workspace(&state);
+	indicator=state.mobile_nav?lv_obj_get_child(state.mobile_nav,0):NULL;
+	check(indicator&&lv_obj_get_width(indicator)==
+		(int32_t)shell_prefs_scale(120,state.prefs.dpi)&&
+		lv_obj_has_flag(indicator,LV_OBJ_FLAG_HIDDEN),
+		"mobile workspace refresh keeps a disabled gesture bar hidden");
+	aux_lv_window_destroy(window);
 }
 
 static void test_parser_errors(const char*path){
@@ -116,6 +174,9 @@ static void test_parser_errors(const char*path){
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"out-of-range brightness is rejected");
 	check(write_text(path,"version=1\npointer_speed=5\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"out-of-range pointer speed is rejected");
+	check(write_text(path,"version=1\ngesture_edge_width_dp=11\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),
+		"an edge width below the gesture policy is rejected");
 	check(write_text(path,"version=1\nunknown=value\nmode=mobile\r\n")<0||
 		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE&&
 		 !prefs.rotation_locked),
@@ -183,6 +244,7 @@ int main(void){
 	}
 	(void)close(fd);
 	test_defaults_and_round_trip(path);
+	test_gesture_bar_show_paths();
 	test_parser_errors(path);
 	test_rotated_cutout();
 	test_eink_mode();

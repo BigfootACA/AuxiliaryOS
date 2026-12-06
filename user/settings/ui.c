@@ -651,6 +651,22 @@ static void settings_choose_gesture_sensitivity(uintptr_t value){
 	settings_commit(&previous);
 }
 
+static void settings_shift_gesture_edge(lv_event_t*event){
+	uintptr_t direction=(uintptr_t)lv_event_get_user_data(event);
+	shell_prefs previous=settings_main.prefs;
+	uint32_t value=previous.gesture_edge_width_dp;
+	if(direction){
+		if(value<=SHELL_PREFS_GESTURE_EDGE_MAX-4U)value+=4U;
+		else value=SHELL_PREFS_GESTURE_EDGE_MAX;
+	}else{
+		if(value>=SHELL_PREFS_GESTURE_EDGE_MIN+4U)value-=4U;
+		else value=SHELL_PREFS_GESTURE_EDGE_MIN;
+	}
+	if(value==previous.gesture_edge_width_dp)return;
+	settings_main.prefs.gesture_edge_width_dp=value;
+	settings_commit(&previous);
+}
+
 static void settings_gesture_handle_toggled(lv_event_t*event){
 	lv_obj_t*control=lv_event_get_target(event);
 	shell_prefs previous=settings_main.prefs;
@@ -1401,6 +1417,14 @@ static void settings_page_nav(lv_obj_t*root){
 		list,settings_gesture_sensitivity_label(index),index,
 		settings_main.prefs.gesture_sensitivity==index
 	);
+	{
+		char edge[32];
+		lv_obj_t*edge_item;
+		snprintf(edge,sizeof(edge),"%u dp",(unsigned)settings_main.prefs.gesture_edge_width_dp);
+		edge_item=settings_static_item(list,NULL,_("Gesture edge width"),edge);
+		(void)settings_step_button(edge_item,LV_SYMBOL_MINUS,settings_shift_gesture_edge,NULL);
+		(void)settings_step_button(edge_item,LV_SYMBOL_PLUS,settings_shift_gesture_edge,(void*)1);
+	}
 	item=aux_m3_list_item(list,NULL,_("Gesture bar"),NULL);
 	control=aux_m3_list_item_switch(item,settings_main.prefs.gesture_handle_visible);
 	lv_obj_add_event_cb(control,settings_gesture_handle_toggled,LV_EVENT_VALUE_CHANGED,NULL);

@@ -103,6 +103,10 @@ extern int shell_prefs_load(shell_prefs*prefs,const char*path);
 extern int shell_prefs_save(const shell_prefs*prefs,const char*path);
 extern int shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata);
 extern bool shell_prefs_changed(const ipcbus_message*message);
+/* The bar is shown only when both the preference and the window state allow it. */
+extern bool shell_prefs_gesture_handle_shown(
+	const shell_prefs*prefs,bool navigation_handle_visible
+);
 extern uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi);
 /* The configured dpi, else the output's reported density clamped to the allowed range, else the default. */
 extern uint32_t shell_prefs_resolve_dpi(uint32_t configured,uint32_t detected);

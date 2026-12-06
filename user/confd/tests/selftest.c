@@ -612,8 +612,11 @@ int main(void){
 	unlink(TEST_STORE);child=start_server(bus);
 	if(!up)goto done;
 	check(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&v)<0&&errno==ENOENT,"daemon starts empty and loads nothing by itself");
-	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0&&get_string(bus,"/desktop/shell/theme","dark"),
-		"explicit core Load reads shipped defaults");
+	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0&&
+		get_string(bus,"/desktop/shell/theme","dark")&&
+		get_int(bus,"/desktop/shell/gesture_sensitivity",1)&&
+		get_int(bus,"/desktop/shell/gesture_edge_width_dp",24),
+		"explicit core Load reads shipped navigation defaults");
 	check(shell_prefs_load(&prefs,NULL)==0&&prefs.theme==SHELL_PREFS_THEME_DARK,"GUI reads default directory");
 	prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&

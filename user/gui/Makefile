@@ -287,6 +287,14 @@ target-user-gui-shell-prefs-selftest += \
 	$(O)/user/gui/tests/shell-prefs-selftest.c.o
 target-user-gui-shell-prefs-selftest += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-shell-prefs-selftest += $(O)/user/libconf.so
+
+target-flags-user-gui-tests-shell-prefs-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src \
+	-I$(TOPDIR)/libs/mxml
+
 $(O)/user/gui-shell-prefs-selftest.elf: $(target-user-gui-shell-prefs-selftest)
 
 gui-shell-prefs-selftest: $(O)/user/gui-shell-prefs-selftest.elf
