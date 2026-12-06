@@ -23,6 +23,7 @@ restart:
 service:
   bus-activate: [/desktop/wm]
   mode: foreground
+  session-scopes: true
   environs:
     AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
   security:

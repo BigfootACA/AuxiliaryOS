@@ -48,6 +48,7 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
+#include<ipcbus.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -133,6 +134,8 @@
 #define SHELL_LAUNCHER_POLL_MS 100U
 #define SHELL_IME_POLL_MS 100U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+#define SHELL_APP_SCOPE_MAX 32U
+#define SHELL_ESYSMGR_SESSIONS "/system/esysmgr/sessions"
 
 /* What the manager's change notices tell each of the shell's pollers to look at again. */
 typedef enum shell_wm_watch{
@@ -416,6 +419,11 @@ typedef struct shell_state{
 	bool accessibility_ready;
 	desktop_shell_input_specs pending_inputs;
 	pid_t supervisor_pid;
+	struct{
+		pid_t pid;
+		uint64_t scope;
+	} app_scopes[SHELL_APP_SCOPE_MAX];
+	size_t app_scope_count;
 	bool wm_attached;
 	uint64_t wm_attach_after;
 	int64_t wm_scene_epoch,wm_scene_rev;
@@ -1910,8 +1918,10 @@ static int shell_refresh_wallpaper(shell_state*state){
 	if(!state||(bus=gui_bus())<0||gui_wallpaper_read(bus,&wallpaper)<0)return -1;
 	if(shell_wallpaper_apply_service_state(
 		&state->prefs,wallpaper.image,wallpaper.preset)<0)return -1;
+	/* A static transition must invalidate a live frame deadline even before the
+	 * window has been created. */
+	shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
 	if(!state->window)return 0;
-	state->wallpaper_runtime=(shell_wallpaper_runtime){0};
 	if(state->wallpaper_object){
 		const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
 		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
@@ -2702,6 +2712,110 @@ static int shell_drop_app_privileges(uint64_t granted,uint32_t groups){
 	return desktop_shell_app_principal(granted,groups);
 }
 
+static int shell_esysmgr_scope_call(
+	const char*method,uint64_t scope,pid_t pid,uint64_t*created
+){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	ipcbus_view value;
+	int64_t parsed;
+	int bus,saved;
+	if(!method||(!scope&&!pid&&strcmp(method,"CreateScope"))||
+		(created&&scope)){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(!strcmp(method,"CreateScope")){
+		ipcbus_write_key(&writer,"user");
+		ipcbus_write_int(&writer,WINDOW_SESSION_APP_UID);
+		ipcbus_write_key(&writer,"leader");
+		ipcbus_write_int(&writer,0);
+	}else if(!strcmp(method,"Join")){
+		ipcbus_write_key(&writer,"scope");
+		ipcbus_write_int(&writer,(int64_t)scope);
+		ipcbus_write_key(&writer,"pid");
+		ipcbus_write_int(&writer,pid);
+	}else if(!strcmp(method,"Remove")){
+		ipcbus_write_key(&writer,"scope");
+		ipcbus_write_int(&writer,(int64_t)scope);
+	}else{
+		ipcbus_writer_fini(&writer);
+		errno=EINVAL;
+		return -1;
+	}
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_call_method_writer(
+		bus,SHELL_ESYSMGR_SESSIONS,method,&writer,&result
+	)<0)return -1;
+	if(result.status<0){
+		saved=(int)-result.status;
+		ipcbus_result_release(bus,&result);
+		errno=saved;
+		return -1;
+	}
+	if(created){
+		value=ipcbus_view_get(result.value,"scope");
+		if(!ipcbus_view_int(value,&parsed)||parsed<=0){
+			ipcbus_result_release(bus,&result);
+			errno=EPROTO;
+			return -1;
+		}
+		*created=(uint64_t)parsed;
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
+static int shell_app_scope_add(shell_state*state,pid_t pid,uint64_t scope){
+	if(!state||pid<=0||!scope||state->app_scope_count>=SHELL_APP_SCOPE_MAX){
+		errno=ENOSPC;
+		return -1;
+	}
+	state->app_scopes[state->app_scope_count++]=(typeof(state->app_scopes[0])){
+		.pid=pid,.scope=scope,
+	};
+	return 0;
+}
+
+static void shell_app_scope_remove(shell_state*state,pid_t pid){
+	if(!state||pid<=0)return;
+	for(size_t index=0;index<state->app_scope_count;index++){
+		if(state->app_scopes[index].pid!=pid)continue;
+		(void)shell_esysmgr_scope_call(
+			"Remove",state->app_scopes[index].scope,0,NULL
+		);
+		state->app_scopes[index]=state->app_scopes[--state->app_scope_count];
+		return;
+	}
+}
+
+static void shell_app_scopes_remove_all(shell_state*state){
+	if(!state)return;
+	while(state->app_scope_count)
+		(void)shell_esysmgr_scope_call(
+			"Remove",state->app_scopes[state->app_scope_count-1U].scope,0,NULL
+		),state->app_scope_count--;
+}
+
+static int shell_app_scope_create(shell_state*state,pid_t pid){
+	uint64_t scope=0;
+	if(!state||pid<=0){errno=EINVAL;return -1;}
+	if(shell_esysmgr_scope_call("CreateScope",0,0,&scope)<0)return -1;
+	if(shell_esysmgr_scope_call("Join",scope,pid,NULL)<0){
+		int saved=errno;
+		(void)shell_esysmgr_scope_call("Remove",scope,0,NULL);
+		errno=saved;
+		return -1;
+	}
+	if(shell_app_scope_add(state,pid,scope)<0){
+		int saved=errno;
+		(void)shell_esysmgr_scope_call("Remove",scope,0,NULL);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
 static void shell_start_app(const char*program){
 	pid_t child;
 	char title[WINDOW_TITLE_MAX];
@@ -2766,6 +2880,13 @@ static void shell_start_app(const char*program){
 		if(errno==EACCES||errno==ESRCH)break;
 		(void)kill(child,SIGKILL);
 		break;
+	}
+	if(shell_app_scope_create(&shell_main,child)<0){
+		int saved=errno;
+		(void)kill(child,SIGKILL);
+		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
+		errno=saved;
+		return;
 	}
 	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	shell_main.launch_pid=child;
@@ -8366,6 +8487,7 @@ int desktop_shell_main(int argc,char**argv){
 			int status;
 			shell_child_event=0;
 			while((child=waitpid(-1,&status,WNOHANG))>0){
+				shell_app_scope_remove(&shell_main,child);
 				desktop_shell_taskbar_launch_reap(&shell_main.taskbar_launches,child);
 				if(WIFSIGNALED(status))
 					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
@@ -8460,6 +8582,7 @@ int desktop_shell_main(int argc,char**argv){
 		result=0;
 	}
 close_shell:
+	shell_app_scopes_remove_all(&shell_main);
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);
 	if(shell_main.network_watch>=0)(void)ipcbus_close(shell_main.network_watch);

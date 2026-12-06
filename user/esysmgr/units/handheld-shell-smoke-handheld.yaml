@@ -7,6 +7,7 @@ after:
   - handheld-shell-smoke-wm
 service:
   mode: once
+  session-scopes: true
   security:
     role: service
   console: log

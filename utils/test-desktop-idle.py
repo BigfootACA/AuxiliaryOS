@@ -24,16 +24,32 @@ class IdleDesktop(desktop.Desktop):
         self.desktop()
 
     def launch_mobile_app(self):
-        self.screenshot("mobile-home")
-        # Calculator is the third tile in the 768x1024 home screen.
-        self.click(321, 136)
+        # The dock occupies the first four applications; Calculator is the
+        # second application-grid tile on the 768x1024 mobile layout. Tap its
+        # production LVGL button, which calls shell_start_app().
+        self.click(199, 148)
         for _ in desktop.Wait("mobile shell launches Calculator", 12).poll(self.wait_diagnostics):
             scene = self.command("busctl --json get /desktop/wm/0 Scene")
             for line in scene.splitlines():
                 if line.startswith('{"version":') and any(
                         task["title"] == "Calculator" for task in json.loads(line)["value"]["tasks"]):
+                    for task in json.loads(line)["value"]["tasks"]:
+                        if task["title"] == "Calculator":
+                            self.calculator_pid = task["pid"]
                     return
             time.sleep(0.2)
+
+    def assert_active_scope(self):
+        if not getattr(self, "calculator_pid", None):
+            return
+        output = self.command("cat /proc/%d/cgroup" % self.calculator_pid)
+        groups = [line.split("::", 1)[1].strip() for line in output.splitlines()
+                  if "::/esysmgr/sessions/" in line]
+        if not groups:
+            raise RuntimeError(
+                f"Calculator pid {self.calculator_pid} is not in an esysmgr session scope: {output!r}"
+            )
+        print(f"PASS Calculator pid {self.calculator_pid} in {groups[-1]}", flush=True)
 
     def clock_pixels(self):
         ppm = self.screenshot("panel").read_bytes()
@@ -113,7 +129,7 @@ class IdleDesktop(desktop.Desktop):
                 for key in before.keys() & after.keys()
                 if key[1] == "desktop-shell"
             ]
-            if not shell_ticks or any(shell_ticks):
+            if not shell_ticks or any(ticks != 0 for ticks in shell_ticks):
                 raise RuntimeError(
                     f"desktop-shell ticks after live-to-static transition: {shell_ticks}"
                 )
@@ -149,6 +165,7 @@ class IdleDesktop(desktop.Desktop):
                 raise RuntimeError(f"{name} is missing from guest procfs")
         if not any(name.startswith("kworker/") for name in names):
             raise RuntimeError("no kernel workers in guest procfs")
+        self.assert_active_scope()
         return tasks
 
 
@@ -168,12 +185,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--task", action="append", help="check this task name (repeatable)")
+    parser.add_argument("--task", action="append", nargs="+",
+                        help="check these task names (repeatable)")
     parser.add_argument("--mode", choices=("desktop", "mobile", "handheld"),
                         action="append", help="boot this shell mode (repeatable)")
     parser.add_argument("--exercise-shell", action="store_true")
     parser.add_argument("--exercise-recovery", action="store_true")
     args = parser.parse_args()
+    args.task = [name for group in (args.task or []) for name in group]
     failed = False
     for mode in args.mode or ["desktop"]:
         failed = measure(args, mode) or failed
