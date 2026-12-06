@@ -3744,6 +3744,58 @@ static void test_tablet_split_manager(void){
 	gui_form_factor_policy_init(&state.form_policy,GUI_FORM_FACTOR_TABLET);
 	state.frames=frames;
 	state.frame_count=4;
+	{
+		gui_window_manager_window windows[]={
+			{.id=11,.desktop_id=1,
+				.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+				.capabilities=WINDOW_WINDOW_CAPABILITY_SPLIT,
+				.application="fold-demo"},
+			{.id=12,.desktop_id=2,.flags=WINDOW_STATE_VISIBLE,
+				.capabilities=WINDOW_WINDOW_CAPABILITY_SPLIT,
+				.application="fold-demo"},
+			{.id=13,.desktop_id=1,.flags=WINDOW_STATE_VISIBLE,
+				.capabilities=WINDOW_WINDOW_CAPABILITY_SPLIT,
+				.application="other-app"},
+		};
+		state.hinge_posture=GUI_FOLD_TABLETOP;
+		state.hinge_selection=GUI_FOLD_TABLETOP;
+		wm_state_apply_layout(&state);
+		wm_tabletop_arrange(&state,windows,2,1);
+		check(!state.tablet_split.active,"half-fold does not pair clients across desktops");
+		windows[1].desktop_id=1;
+		wm_tabletop_arrange(&state,windows,3,1);
+		check(state.tablet_split.active&&state.tablet_split.by_hinge&&
+			state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
+			right.client_y>left.client_y,
+			"half-fold pairs the focused app's content and controls, not an unrelated client");
+		wm_tablet_split_forget(&state,11);
+		wm_frame_restore_placement(&state,&left);
+		windows[1].application[0]=0;
+		check(!wm_tabletop_arrange(&state,windows,2,1),
+			"a single non-opt-in app does not get an automatic split");
+		strcpy(windows[1].application,"fold-demo");
+		check(wm_tabletop_arrange(&state,windows,2,1)&&state.tablet_split.active,
+			"adding the second opted-in client retries the pending tabletop pair");
+		state.rotation=90;
+		wm_state_apply_layout(&state);
+		check(!state.tablet_split.active&&state.tablet_hinge_saved.active&&
+			left.snap==WM_FRAME_SNAP_NONE&&right.snap==WM_FRAME_SNAP_NONE&&
+			left.client_x==left.normal.x&&left.client_y==left.normal.y&&
+			right.client_x==right.normal.x&&right.client_y==right.normal.y,
+			"rotating a tabletop pair to book tears it down and restores both placements");
+		state.rotation=0;
+		wm_state_apply_layout(&state);
+		check(state.tablet_split.active&&state.tablet_split.by_hinge&&
+			state.tablet_split.left_id==11&&state.tablet_split.right_id==12&&
+			right.client_y>left.client_y,
+			"returning to horizontal rotation restores the same tabletop pair");
+		state.hinge_posture=GUI_FOLD_FLAT;
+		state.hinge_selection=GUI_FOLD_FLAT;
+		wm_state_apply_layout(&state);
+		check(!state.tablet_split.active&&left.client_x==10&&right.client_x==700,
+			"unfold restores the placements of a pair made by the hinge");
+		mock.count=0;
+	}
 	check(wm_tablet_split_begin(&state,11,12,5000)==0&&
 		state.tablet_split.active&&wm_frame_workspace_geometry(&state,&workspace)==0&&
 		left.snap==WM_FRAME_SNAP_LEFT&&right.snap==WM_FRAME_SNAP_RIGHT&&
@@ -3759,6 +3811,24 @@ static void test_tablet_split_manager(void){
 		left.client_height==workspace.height-left.client_border_width*2U&&
 		right.client_height==workspace.height-right.client_border_width*2U&&mock.count>0,
 		"the manager places both split clients and sends them their new sizes");
+	state.hinge_posture=GUI_FOLD_TABLETOP;
+	state.hinge_selection=GUI_FOLD_TABLETOP;
+	state.hinge_gap=10;
+	wm_state_apply_layout(&state);
+	check(state.tablet_split.active&&left.client_x==right.client_x&&
+		left.client_y+left.client_height+left.client_border_width*2U==395&&
+		right.client_y-WM_TITLEBAR_CLIENT_OFFSET==405&&
+		left.client_width==right.client_width,
+		"half-fold reflows the same clients above and below the physical hinge");
+	check(wm_tablet_split_set_ratio(&state,8000)<0&&errno==ENOTSUP&&
+		state.tablet_split.ratio==5000&&!wm_tablet_split_input(&state,&down),
+		"a pointer or ratio request cannot move the physical hinge");
+	state.hinge_posture=GUI_FOLD_FLAT;
+	state.hinge_selection=GUI_FOLD_FLAT;
+	wm_state_apply_layout(&state);
+	check(state.tablet_split.active&&left.client_y==right.client_y&&left.client_x<right.client_x,
+		"unfolding restores horizontal placement without replacing either client");
+	mock.count=0;
 	check(wm_frame_restore_placement(&state,&left)==0&&
 		!state.tablet_split.active&&left.snap==WM_FRAME_SNAP_NONE&&
 		right.snap==WM_FRAME_SNAP_NONE&&left.client_x==left.normal.x&&
@@ -3856,11 +3926,173 @@ static void test_tablet_split_manager(void){
 		"a removed display tears down the split without dangling panes");
 }
 
+static void hinge_value(ipcbus_writer*w,int angle,const char*posture){
+	ipcbus_writer_init(w,NULL,0);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"available");
+	ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"angle");
+	ipcbus_write_int(w,angle);
+	ipcbus_write_key(w,"posture");
+	ipcbus_write_string(w,posture);
+	ipcbus_write_map_end(w);
+}
+
+static bool fold_layout_is(int bus,const char*path,const char*factor,const char*kind,size_t panes){
+	ipcbus_result layout={0};
+	if(ipcbus_read_property(bus,path,"FoldLayout",&layout)<0)return false;
+	const char*f=ipcbus_view_string(ipcbus_view_get(layout.value,"desktopType"),NULL);
+	const char*k=ipcbus_view_string(ipcbus_view_get(layout.value,"posture"),NULL);
+	ipcbus_view r=ipcbus_view_get(layout.value,"regions");
+	bool match=f&&!strcmp(f,factor)&&k&&!strcmp(k,kind)&&
+		ipcbus_view_type(r)==IPCBUS_TYPE_ARRAY&&ipcbus_view_count(r)==panes;
+	ipcbus_result_release(bus,&layout);
+	return match;
+}
+
+static bool fold_layout_regions_is(
+	int bus,const char*path,const gui_rect expected[2]
+){
+	ipcbus_result layout={0};
+	ipcbus_view regions;
+	bool match=true;
+	if(ipcbus_read_property(bus,path,"FoldLayout",&layout)<0)return false;
+	regions=ipcbus_view_get(layout.value,"regions");
+	if(ipcbus_view_type(regions)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_view_count(regions)!=2)match=false;
+	for(size_t index=0;match&&index<2;index++){
+		ipcbus_view region=ipcbus_view_at(regions,index);
+		int64_t x,y,width,height;
+		match=ipcbus_view_int(ipcbus_view_get(region,"x"),&x)&&
+			ipcbus_view_int(ipcbus_view_get(region,"y"),&y)&&
+			ipcbus_view_int(ipcbus_view_get(region,"width"),&width)&&
+			ipcbus_view_int(ipcbus_view_get(region,"height"),&height)&&
+			x==expected[index].x&&y==expected[index].y&&
+			width==expected[index].width&&height==expected[index].height;
+	}
+	ipcbus_result_release(bus,&layout);
+	return match;
+}
+
+static bool fold_layout_regions_as_app(
+	int bus,const char*path,const gui_rect expected[2]
+){
+	bool match=false;
+	if(seteuid(WINDOW_SESSION_APP_UID)<0)return false;
+	match=fold_layout_regions_is(bus,path,expected);
+	if(seteuid(0)<0)match=false;
+	return match;
+}
+
+static void test_fold_notifications(void){
+	static wm_action_mock mock;
+	wm_state state;
+	ipcbus_writer w;
+	char sensor[64];
+	int owner=ipcbus_create(),property,channel,reader=ipcbus_create();
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(owner<0||reader<0||state.bus<0){check(false,"open hinge test connections");goto out;}
+	state.output_width=800;
+	state.output_height=600;
+	state.display_info.touch=true;
+	snprintf(sensor,sizeof(sensor),"/test/wm-hinge-%d",getpid());
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-fold-%d",getpid());
+	hinge_value(&w,180,"flat");
+	property=ipcbus_create_property_writer(owner,sensor,"HingeState",IPCBUS_PROP_READONLY,&w,NULL,NULL);
+	ipcbus_writer_fini(&w);
+	channel=ipcbus_create_channel(owner,sensor,"Changed");
+	if(property<0||channel<0||wm_state_bind_hinge(&state,sensor,10)<0){
+		check(false,"bind a per-output manager to the hinge channel and snapshot");
+		goto out;
+	}
+	check(fold_layout_is(reader,state.bus_path,"tablet","flat",0),
+		"the initial provider snapshot reaches the display property before any new sample");
+	hinge_value(&w,90,"tabletop");
+	check(ipcbus_property_set_writer(property,&w)==0,"change hinge sensor state");
+	ipcbus_writer_fini(&w);
+	check(ipcbus_send_channel(channel,NULL)==0&&ipcbus_poll(state.bus,1000)>=0,
+		"the manager receives a hinge change");
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","flat",0),
+		"one adjacent tabletop sample does not flap the selected posture");
+	check(wm_state_poll_timeout(&state,1000)<=WM_HINGE_STABILITY_MS,
+		"one tabletop event arms an event-driven stability timer");
+	wm_sleep_ms(WM_HINGE_STABILITY_MS+20U);
+	wm_state_dispatch_hinge(&state);
+	{
+		wm_frame_geometry workspace;
+		gui_rect expected[2];
+		check(wm_frame_workspace_geometry(&state,&workspace)==0&&
+			workspace.y>0&&gui_tabletop_regions(
+				&(gui_rect){
+					.x=(int32_t)workspace.x,.y=(int32_t)workspace.y,
+					.width=workspace.width,.height=workspace.height,
+				},state.output_height,state.hinge_gap,expected)&&
+			fold_layout_regions_as_app(reader,state.bus_path,expected),
+			"an app uid reads FoldLayout regions in the inset workspace coordinates");
+	}
+	hinge_value(&w,157,"book");
+	check(ipcbus_property_set_writer(property,&w)==0&&
+		ipcbus_send_channel(channel,NULL)==0&&ipcbus_poll(state.bus,1000)>=0,
+		"the manager receives an adjacent book sample");
+	ipcbus_writer_fini(&w);
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","tabletop",2),
+		"a tabletop to book jitter keeps the selected split posture");
+	hinge_value(&w,90,"tabletop");
+	check(ipcbus_property_set_writer(property,&w)==0&&
+		ipcbus_send_channel(channel,NULL)==0&&ipcbus_poll(state.bus,1000)>=0,
+		"the manager receives the return tabletop sample");
+	ipcbus_writer_fini(&w);
+	wm_state_dispatch_hinge(&state);
+	hinge_value(&w,180,"flat");
+	check(ipcbus_property_set_writer(property,&w)==0&&
+		ipcbus_send_channel(channel,NULL)==0&&ipcbus_poll(state.bus,1000)>=0,
+		"the manager receives one flat boundary sample");
+	ipcbus_writer_fini(&w);
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","tabletop",2),
+		"one flat boundary sample does not tear down tabletop");
+	hinge_value(&w,90,"tabletop");
+	check(ipcbus_property_set_writer(property,&w)==0&&
+		ipcbus_send_channel(channel,NULL)==0&&ipcbus_poll(state.bus,1000)>=0,
+		"the manager receives a flat boundary reversal");
+	ipcbus_writer_fini(&w);
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","tabletop",2),
+		"a flat/tabletop boundary jitter keeps the split");
+	state.rotation=90;
+	wm_state_apply_layout(&state);
+	state.hinge_dirty=true;
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","book",0),
+		"a vertical output rotation publishes book and suppresses the split");
+	state.rotation=0;
+	wm_state_apply_layout(&state);
+	state.hinge_dirty=true;
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"tablet","tabletop",2),
+		"returning to a horizontal rotation restores tabletop regions");
+	(void)ipcbus_destroy(owner);
+	owner=-1;
+	check(ipcbus_poll(state.bus,1000)>=0,"the manager receives provider hangup");
+	wm_state_dispatch_hinge(&state);
+	check(fold_layout_is(reader,state.bus_path,"phone","unknown",0),
+		"provider removal clears both regions and restores capability policy");
+out:
+	if(owner>=0)(void)ipcbus_destroy(owner);
+	if(reader>=0)(void)ipcbus_destroy(reader);
+	if(state.bus>=0)(void)ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	failures=0;
 	test_tablet_split_layout();
 	test_tablet_split_manager();
+	test_fold_notifications();
 	if(failures){
 		printf("ff-tablet-split: %u failure(s)\n",failures);
 		return 1;

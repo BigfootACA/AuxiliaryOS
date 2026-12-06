@@ -74,9 +74,11 @@ struct desktop_session_options{
 	char nav[16];
 	char dpi[8];
 	char cutout[64];
+	char hinge[16],hinge_gap[16];
 	char kiosk[DESKTOP_SESSION_KIOSK_PATH_MAX];
 	char bootmenu_default[DESKTOP_SESSION_BOOTMENU_ID_MAX];
 	char bootmenu_timeout[16];
+	unsigned hinge_display;
 	size_t display_count;
 	size_t display_capacity;
 	size_t input_count;

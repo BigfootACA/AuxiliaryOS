@@ -79,6 +79,7 @@ enum wm_frame_request{
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TABLET_SPLIT_DIVIDER shell_prefs_px(12U)
 #define WM_TABLET_SPLIT_RATIO_DEFAULT 5000U
+#define WM_HINGE_STABILITY_MS 100U
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
@@ -221,6 +222,8 @@ struct wm_border_drag{
 };
 
 struct wm_tablet_split{
+	bool by_hinge;
+	bool tabletop;
 	uint32_t left_id;
 	uint32_t right_id;
 	uint32_t ratio;
@@ -336,6 +339,18 @@ struct wm_state{
 	uint32_t configured_dpi;
 	shell_prefs prefs;
 	gui_display_info display_info;
+	gui_fold_posture hinge_posture;
+	gui_fold_posture hinge_selection;
+	gui_fold_posture hinge_pending;
+	uint64_t hinge_pending_deadline_ms;
+	char hinge_path[64];
+	bool hinge_dirty;
+	bool arrange_fold;
+	uint32_t hinge_gap;
+	int fold_property;
+	gui_rect fold_regions[2];
+	gui_form_factor fold_factor;
+	gui_fold_posture fold_shown;
 	gui_form_factor form_factor;
 	gui_form_factor_policy form_policy;
 	uint32_t status_h;
@@ -391,6 +406,7 @@ struct wm_state{
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_tablet_split tablet_split;
+	wm_tablet_split tablet_hinge_saved;
 	wm_gesture_state*gesture;
 	aux_lv_window*resize_preview_window;
 	uint32_t resize_preview_id;
@@ -559,6 +575,12 @@ extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
 extern void wm_state_apply_layout(wm_state*state);
+extern int wm_state_bind_hinge(wm_state*state,const char*path,uint32_t gap);
+extern void wm_state_dispatch_hinge(wm_state*state);
+extern gui_fold_posture wm_fold_selected_posture(const wm_state*state);
+extern bool wm_fold_tabletop_active(const wm_state*state);
+extern bool wm_tabletop_arrange(wm_state*state,
+	const gui_window_manager_window*windows,size_t count,uint32_t desktop);
 extern wm_window_ref wm_state_transient_modal_leaf(const wm_state*state,wm_window_ref parent);
 extern void wm_state_transient_remove(wm_state*state,uint32_t id);
 extern void wm_state_forget_window(wm_state*state,wm_window_ref target);

@@ -15,6 +15,7 @@
 #include<fcntl.h>
 #include<ipcbus.h>
 #include<linux/input-event-codes.h>
+#include<linux/posix_acl_xattr.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -603,7 +604,8 @@ static int wm_configuration_value(
 			layout_height=state->output_height-state->status_h-persistent_bottom;
 	}
 	if(gui_layout_measure(layout_width,layout_height,dpi,&metrics)<0)return -1;
-	desktop=state->mobile_layout?"phone":"desktop";
+	desktop=state->mobile_layout?"phone":
+		state->tablet_layout?"tablet":"desktop";
 	*configuration=(gui_window_configuration){
 		.output_generation=state->output_generation,
 		.x=window->x,.y=window->y,
@@ -621,7 +623,8 @@ static int wm_configuration_value(
 	else if(window->width>window->height)
 		snprintf(configuration->orientation,sizeof(configuration->orientation),"landscape");
 	else snprintf(configuration->orientation,sizeof(configuration->orientation),"portrait");
-	snprintf(configuration->posture,sizeof(configuration->posture),"unknown");
+	snprintf(configuration->posture,sizeof(configuration->posture),"%s",
+		gui_fold_posture_name(wm_fold_selected_posture(state)));
 	snprintf(configuration->input,sizeof(configuration->input),"%s",
 		state->touch_typing?"touch":state->keyboards?"keyboard":"pointer");
 	return 0;
@@ -1126,6 +1129,7 @@ static void wm_recompute_layout(wm_state*state){
 	info.width=state->output_width;
 	info.height=state->output_height;
 	info.dpi=state->output_dpi;
+	info.posture=state->hinge_selection;
 	state->display_info=info;
 	state->form_factor=gui_form_factor_select(state->prefs.mode,&state->display_info);
 	gui_form_factor_policy_init(&state->form_policy,state->form_factor);
@@ -3453,6 +3457,16 @@ static int wm_sync_all(wm_state*state){
 			}
 			windows[index]=fresh;
 		}
+		if(state->arrange_fold){
+			gui_window_desktop active={.id=WINDOW_UAPI_DESKTOP_DEFAULT};
+			if(!(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS)||
+				gui_window_client_desktop_get(&state->manager,
+					WINDOW_UAPI_DESKTOP_ACTIVE,&active)==0){
+				if(wm_tabletop_arrange(state,windows,count,active.id)||
+					state->tablet_split.active)
+					state->arrange_fold=false;
+			}
+		}
 		if(gui_window_client_manager_status(&state->manager,&after)<0){
 			free(windows);
 			return -1;
@@ -3508,7 +3522,12 @@ int wm_state_set_rotation(wm_state*state,uint32_t rotation){
 		return -1;
 	}
 	if(state->rotation==rotation)return 0;
-	state->rotation=rotation;
+	{
+		bool was_tabletop=wm_fold_tabletop_active(state);
+		state->rotation=rotation;
+		if(was_tabletop!=wm_fold_tabletop_active(state))
+			state->arrange_fold=wm_fold_tabletop_active(state);
+	}
 	wm_recompute_layout(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
@@ -3594,15 +3613,19 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->ime_focus_active=false;
 		}
 		state->manager_generation=event->manager.generation;
+		state->arrange_fold=wm_fold_tabletop_active(state);
 		if(!removed.birth)return wm_sync_all(state);
 		if(event->window_id==state->shell_window_id){
 			if(wm_select_shell_window(state,0,0,0,false)<0)return -1;
 			return wm_sync_all(state);
 		}
-		return 0;
+		return wm_sync_all(state);
 	}
 	if(event->type==WINDOW_EVENT_MANAGER_ADDED||
-		event->type==WINDOW_EVENT_MANAGER_CHANGED)return wm_sync_all(state);
+		event->type==WINDOW_EVENT_MANAGER_CHANGED){
+		state->arrange_fold=wm_fold_tabletop_active(state);
+		return wm_sync_all(state);
+		}
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,
 		event->manager.generation,&window
@@ -3760,6 +3783,190 @@ static void wm_bus_workarea(ipcbus_writer*writer,uint32_t top,uint32_t bottom){
 	wm_bus_int(writer,"top",top);
 	wm_bus_int(writer,"bottom",bottom);
 	ipcbus_write_map_end(writer);
+}
+
+static int wm_fold_property_access(int property){
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[6];
+	}acl={
+		.header={POSIX_ACL_XATTR_VERSION},
+		.entries={
+			{ACL_USER_OBJ,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_USER,ACL_READ,WINDOW_SESSION_APP_UID},
+			{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+			{ACL_GROUP,ACL_READ,WINDOW_GUI_CLIENT_GID},
+			{ACL_MASK,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_OTHER,0,ACL_UNDEFINED_ID},
+		},
+	};
+	if(ipcbus_set_acl(property,&acl,sizeof(acl))<0||
+		ipcbus_chmod(property,0440)<0)return -1;
+	return 0;
+}
+
+static void wm_fold_publish(wm_state*state){
+	gui_rect panes[2]={0};
+	gui_fold_posture posture;
+	wm_frame_geometry workspace;
+	bool tabletop=false;
+	ipcbus_writer writer;
+	int rc;
+	if(!state->hinge_path[0])return;
+	posture=wm_fold_selected_posture(state);
+	if(posture==GUI_FOLD_TABLETOP&&state->tablet_layout&&
+		wm_frame_workspace_geometry(state,&workspace)==0&&
+		workspace.y>=0&&workspace.y<=INT32_MAX){
+		gui_rect work={
+			.x=(int32_t)workspace.x,.y=(int32_t)workspace.y,
+			.width=workspace.width,.height=workspace.height,
+		};
+		tabletop=gui_tabletop_regions(&work,state->output_height,
+			state->hinge_gap,panes);
+	}
+	if(state->fold_property>=0&&state->fold_shown==posture&&
+		state->fold_factor==state->form_factor&&
+		!memcmp(state->fold_regions,panes,sizeof(panes)))return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"desktopType");
+	ipcbus_write_string(&writer,gui_form_factor_name(state->form_factor));
+	ipcbus_write_key(&writer,"posture");
+	ipcbus_write_string(&writer,gui_fold_posture_name(posture));
+	ipcbus_write_key(&writer,"regions");
+	ipcbus_write_array_begin(&writer);
+	for(unsigned index=0;tabletop&&index<2;index++){
+		ipcbus_write_map_begin(&writer);
+		wm_bus_int(&writer,"x",panes[index].x);
+		wm_bus_int(&writer,"y",panes[index].y);
+		wm_bus_int(&writer,"width",panes[index].width);
+		wm_bus_int(&writer,"height",panes[index].height);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	if(state->fold_property<0){
+		state->fold_property=ipcbus_create_property_writer(state->bus,
+			state->bus_path,"FoldLayout",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+		rc=state->fold_property;
+		if(rc>=0&&wm_fold_property_access(state->fold_property)<0){
+			int saved=errno;
+			(void)ipcbus_close(state->fold_property);
+			state->fold_property=-1;
+			errno=saved;
+			rc=-1;
+		}
+	}else rc=ipcbus_property_set_writer(state->fold_property,&writer);
+	ipcbus_writer_fini(&writer);
+	if(rc<0)return;
+	state->fold_shown=posture;
+	state->fold_factor=state->form_factor;
+	memcpy(state->fold_regions,panes,sizeof(panes));
+	state->changes|=WM_CHANGE_PREFS;
+}
+
+static void wm_hinge_changed(int bus,int handle,const ipcbus_message*message,
+	void*data){
+	wm_state*state=data;
+	(void)bus,(void)handle,(void)message;
+	state->hinge_dirty=true;
+}
+
+gui_fold_posture wm_fold_selected_posture(const wm_state*state){
+	if(!state)return GUI_FOLD_UNKNOWN;
+	if(state->hinge_selection==GUI_FOLD_TABLETOP&&
+		state->rotation!=0&&state->rotation!=180)
+		return GUI_FOLD_BOOK;
+	return state->hinge_selection;
+}
+
+bool wm_fold_tabletop_active(const wm_state*state){
+	return wm_fold_selected_posture(state)==GUI_FOLD_TABLETOP;
+}
+
+static void wm_fold_pending_clear(wm_state*state){
+	state->hinge_pending=GUI_FOLD_UNKNOWN;
+	state->hinge_pending_deadline_ms=0;
+}
+
+static void wm_fold_pending_arm(wm_state*state,gui_fold_posture posture){
+	uint64_t now=wm_now_ms();
+	state->hinge_pending=posture;
+	state->hinge_pending_deadline_ms=now+WM_HINGE_STABILITY_MS;
+	if(state->hinge_pending_deadline_ms<now)
+		state->hinge_pending_deadline_ms=UINT64_MAX;
+}
+
+static gui_fold_posture wm_fold_debounce(wm_state*state,
+	gui_fold_posture posture){
+	gui_fold_posture selected=state->hinge_selection;
+	if(posture==GUI_FOLD_BOOK){
+		wm_fold_pending_clear(state);
+		return gui_fold_selection(selected,posture);
+	}
+	if(posture==GUI_FOLD_UNKNOWN||posture==GUI_FOLD_CLOSED||
+		selected==GUI_FOLD_UNKNOWN||selected==GUI_FOLD_CLOSED||
+		!gui_fold_posture_adjacent(selected,posture)){
+		wm_fold_pending_clear(state);
+		return posture;
+	}
+	if(posture==selected){
+		wm_fold_pending_clear(state);
+		return selected;
+	}
+	/* A new sample restarts the quiet-period timer; no second sample is needed. */
+	wm_fold_pending_arm(state,posture);
+	return selected;
+}
+
+void wm_state_dispatch_hinge(wm_state*state){
+	ipcbus_result sample={0};
+	gui_fold_posture posture=GUI_FOLD_UNKNOWN;
+	gui_fold_posture selection;
+	bool timer_due;
+	if(!state)return;
+	timer_due=state->hinge_pending!=GUI_FOLD_UNKNOWN&&
+		state->hinge_pending_deadline_ms&&
+		wm_now_ms()>=state->hinge_pending_deadline_ms;
+	if(!state->hinge_dirty&&!timer_due)return;
+	if(state->hinge_dirty){
+		state->hinge_dirty=false;
+		if(ipcbus_read_property(state->bus,state->hinge_path,"HingeState",&sample)==0){
+			posture=gui_fold_posture_read(sample.value);
+			ipcbus_result_release(state->bus,&sample);
+		}
+		selection=wm_fold_debounce(state,posture);
+	}else{
+		posture=state->hinge_posture;
+		selection=state->hinge_pending;
+		wm_fold_pending_clear(state);
+	}
+	if(state->hinge_posture!=posture||state->hinge_selection!=selection){
+		state->hinge_selection=selection;
+		state->hinge_posture=posture;
+		state->arrange_fold=wm_fold_tabletop_active(state);
+		state->tablet_split.dragging=false;
+		wm_recompute_layout(state);
+		wm_restyle_all_chrome(state);
+		(void)wm_sync_all(state);
+	}else state->hinge_posture=posture;
+	wm_fold_publish(state);
+}
+
+int wm_state_bind_hinge(wm_state*state,const char*path,uint32_t gap){
+	if(!state||!path||path[0]!='/'||state->hinge_path[0]){errno=EINVAL;return -1;}
+	if(strlen(path)>=sizeof(state->hinge_path)){errno=ENAMETOOLONG;return -1;}
+	memcpy(state->hinge_path,path,strlen(path)+1);
+	if(ipcbus_subscribe(state->bus,state->hinge_path,"Changed",
+		wm_hinge_changed,state)<0){
+		state->hinge_path[0]=0;
+		return -1;
+	}
+	state->hinge_dirty=true;
+	state->hinge_gap=gap;
+	state->fold_property=-1;
+	wm_state_dispatch_hinge(state);
+	return state->fold_property<0?-1:0;
 }
 
 static void wm_bus_safe_area(ipcbus_writer*writer,const gui_safe_insets*insets){
@@ -5561,6 +5768,7 @@ static void wm_bus_notify(wm_state*state){
 			state->navigation_shown_revision=state->navigation_revision;
 		ipcbus_writer_fini(&writer);
 	}
+	wm_fold_publish(state);
 	wm_state_workarea(state,&top,&bottom);
 	if((state->changes&(WM_CHANGE_WINDOWS|WM_CHANGE_IME|WM_CHANGE_PREFS))||
 		top!=state->workarea_shown_top||bottom!=state->workarea_shown_bottom)
@@ -6033,6 +6241,12 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 			(int)(state->resize_preview_retry_ms-now):0;
 		if(limit<0||retry_due<limit)limit=retry_due;
 	}
+	if(state->hinge_pending_deadline_ms){
+		uint64_t now=wm_now_ms();
+		int hinge_due=state->hinge_pending_deadline_ms>now?
+			(int)(state->hinge_pending_deadline_ms-now):0;
+		if(limit<0||hinge_due<limit)limit=hinge_due;
+	}
 	return limit;
 }
 
@@ -6066,7 +6280,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	if(state->bus>=0)
 		fds[count++]=(struct pollfd){.fd=state->bus,.events=POLLIN};
 	/* Events dispatched already wait in their window's queue, where polling does not see them. */
-	pending=gui_window_client_has_events(&state->manager);
+	pending=state->hinge_dirty||gui_window_client_has_events(&state->manager);
 	for(size_t index=0;index<state->frame_count&&!pending;index++){
 		wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive&&frame->window&&
@@ -6078,6 +6292,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_gesture_back_timeout(state);
 	if(wm_state_refresh_pending_output(state)<0)return -1;
+	wm_state_dispatch_hinge(state);
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array

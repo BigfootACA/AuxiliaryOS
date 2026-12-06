@@ -6,6 +6,58 @@
 #include <string.h>
 #include <limits.h>
 
+const char*gui_fold_posture_name(gui_fold_posture posture){
+	switch(posture){
+	case GUI_FOLD_FLAT:return "flat";
+	case GUI_FOLD_CLOSED:return "folded";
+	case GUI_FOLD_TABLETOP:return "tabletop";
+	case GUI_FOLD_BOOK:return "book";
+	default:return "unknown";
+	}
+}
+
+gui_fold_posture gui_fold_selection(gui_fold_posture previous,gui_fold_posture posture){
+	if(posture==GUI_FOLD_BOOK)return previous;
+	return posture;
+}
+
+bool gui_fold_posture_adjacent(gui_fold_posture first,gui_fold_posture second){
+	return first>=GUI_FOLD_TABLETOP&&first<=GUI_FOLD_BOOK&&
+		second>=GUI_FOLD_TABLETOP&&second<=GUI_FOLD_BOOK;
+}
+
+gui_fold_posture gui_fold_posture_read(ipcbus_view sample){
+	bool available;
+	int64_t angle;
+	size_t length;
+	const char*name;
+	if(!ipcbus_view_bool(ipcbus_view_get(sample,"available"),&available)||!available||
+		!ipcbus_view_int(ipcbus_view_get(sample,"angle"),&angle)||angle<0||angle>180||
+		!(name=ipcbus_view_string(ipcbus_view_get(sample,"posture"),&length)))
+		return GUI_FOLD_UNKNOWN;
+	for(gui_fold_posture p=GUI_FOLD_CLOSED;p<=GUI_FOLD_BOOK;p++){
+		const char*expected=gui_fold_posture_name(p);
+		if(length==strlen(expected)&&!memcmp(name,expected,length))return p;
+	}
+	return GUI_FOLD_UNKNOWN;
+}
+
+bool gui_tabletop_regions(const gui_rect*work,uint32_t height,
+	uint32_t gap,gui_rect regions[2]){
+	uint32_t top,bottom,end;
+	if(!work||!regions||!height||height>INT32_MAX||gap>=height||
+		work->x<0||work->y<0||!work->width||
+		(uint64_t)(uint32_t)work->x+work->width>INT32_MAX||
+		(uint64_t)(uint32_t)work->y+work->height>height)return false;
+	top=(height-gap)/2U;
+	bottom=top+gap;
+	end=(uint32_t)work->y+work->height;
+	if((uint32_t)work->y>=top||end<=bottom)return false;
+	regions[0]=(gui_rect){work->x,work->y,work->width,top-(uint32_t)work->y};
+	regions[1]=(gui_rect){work->x,(int32_t)bottom,work->width,end-bottom};
+	return true;
+}
+
 static uint64_t gui_isqrt(uint64_t value){
 	uint64_t root=0;
 	uint64_t bit=UINT64_C(1)<<62;
@@ -48,6 +100,9 @@ gui_form_factor gui_form_factor_select(
 	if(display->firmware_form_factor==WINDOW_FORM_FACTOR_HANDHELD)
 		return GUI_FORM_FACTOR_PHONE;
 	if(display->firmware_form_factor==WINDOW_FORM_FACTOR_TABLET)
+		return GUI_FORM_FACTOR_TABLET;
+	if(display->posture==GUI_FOLD_CLOSED)return GUI_FORM_FACTOR_PHONE;
+	if(display->posture==GUI_FOLD_FLAT||display->posture==GUI_FOLD_TABLETOP)
 		return GUI_FORM_FACTOR_TABLET;
 	if(display->stylus&&display->touch)return GUI_FORM_FACTOR_TABLET;
 	if(display->touch&&gui_display_is_large(display))return GUI_FORM_FACTOR_TABLET;

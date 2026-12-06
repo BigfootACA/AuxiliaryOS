@@ -204,6 +204,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dca
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
+VALID_GROUPS="$VALID_GROUPS ff-foldable"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS auxfs-floor"
@@ -298,7 +299,7 @@ esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
 gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend regedit
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
-bootmgrd-writer'
+bootmgrd-writer ff-fold-session'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
@@ -748,6 +749,7 @@ group_runs_case(){
 		dropbox)group_selected toolbox&&return 0;;
 		userdata-key-vector-*)group_selected userdata-key;return;;
 		gesture2)group_matches_case gesture; return;;
+		ff-fold-session)group_matches_case ff-foldable; return;;
 	esac
 	for group in $(case_groups "$name");do
 		if group_selected "$group";then
@@ -5462,6 +5464,12 @@ run_case "ff-tablet-split" 1 yes \
 expect_in "ff-tablet-split" "$LOGDIR/ff-tablet-split.log" \
 	'ff-tablet-split: all checks passed' \
 	'split placement resizes both applications and narrow panes stay compact'
+
+run_case "ff-fold-session" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"
+expect_in "ff-fold-session" "$LOGDIR/ff-fold-session.log" \
+	'desktop-session selftest: all checks passed' \
+	'the session binds the hinge to the selected output only'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

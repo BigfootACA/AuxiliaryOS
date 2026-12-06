@@ -25,6 +25,7 @@ static gui_display_info display(
 		.physical_size=width_mm&&height_mm,
 		.touch=touch,
 		.stylus=stylus,
+		.posture=GUI_FOLD_UNKNOWN,
 	};
 }
 
@@ -60,7 +61,7 @@ static void test_selection(void){
 		GUI_FORM_FACTOR_PHONE,
 		"Auto honors the output firmware's explicit handheld form factor");
 	tablet.firmware_form_factor=WINDOW_FORM_FACTOR_TABLET;
-	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&tablet)==
 		GUI_FORM_FACTOR_TABLET,
 		"Auto honors the output firmware's explicit Tablet form factor");
 	gui_form_factor_policy_init(&policy,GUI_FORM_FACTOR_TABLET);
@@ -119,7 +120,72 @@ static void test_caps(void){
 		"window capabilities preserve the firmware form-factor policy");
 }
 
+static gui_fold_posture sample(bool available,int angle,const char*posture){
+	uint64_t buf[64];
+	ipcbus_writer w;
+	const void*data;
+	size_t size;
+	gui_fold_posture result=GUI_FOLD_UNKNOWN;
+	ipcbus_writer_init(&w,buf,sizeof(buf));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"available");
+	ipcbus_write_bool(&w,available);
+	ipcbus_write_key(&w,"angle");
+	ipcbus_write_int(&w,angle);
+	ipcbus_write_key(&w,"posture");
+	ipcbus_write_string(&w,posture);
+	ipcbus_write_map_end(&w);
+	if(ipcbus_writer_finish(&w,&data,&size)==0)
+		result=gui_fold_posture_read(ipcbus_view_root(data,size,NULL));
+	ipcbus_writer_fini(&w);
+	return result;
+}
+
+static void test_fold(void){
+	gui_display_info fold=display(800,1200,80,120,true,false);
+	gui_display_info other=fold;
+	gui_rect work={.x=8,.y=30,.width=760,.height=980},regions[2];
+	fold.posture=sample(true,180,"flat");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&fold)==GUI_FORM_FACTOR_TABLET,
+		"the open hinge selects Tablet even on a narrow panel");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&other)==GUI_FORM_FACTOR_PHONE,
+		"another output keeps its own policy");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_MOBILE,&fold)==GUI_FORM_FACTOR_PHONE,
+		"manual Phone wins over the open hinge");
+	fold.width=2000;
+	fold.posture=sample(true,0,"folded");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&fold)==GUI_FORM_FACTOR_PHONE,
+		"a folded hinge selects Phone on a wide panel");
+	fold.width=800;
+	fold.posture=sample(true,90,"tabletop");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&fold)==GUI_FORM_FACTOR_TABLET,
+		"half-fold uses Tablet placement");
+	fold.posture=sample(false,90,"tabletop");
+	check(gui_fold_selection(GUI_FOLD_CLOSED,sample(true,20,"book"))==GUI_FOLD_CLOSED&&
+		gui_fold_selection(GUI_FOLD_FLAT,sample(true,165,"book"))==GUI_FOLD_FLAT&&
+		gui_fold_selection(GUI_FOLD_TABLETOP,sample(true,157,"book"))==GUI_FOLD_TABLETOP&&
+		gui_fold_selection(GUI_FOLD_FLAT,sample(true,29,"book"))==GUI_FOLD_FLAT&&
+		gui_fold_selection(GUI_FOLD_CLOSED,fold.posture)==GUI_FOLD_UNKNOWN,
+		"intermediate angles retain the stable mode and sensor loss clears it");
+	check(fold.posture==GUI_FOLD_UNKNOWN&&sample(true,181,"flat")==GUI_FOLD_UNKNOWN&&
+		sample(true,90,"other")==GUI_FOLD_UNKNOWN,
+		"unavailable, invalid angle or unrecognized posture cannot select a fold layout");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&fold)==GUI_FORM_FACTOR_PHONE,
+		"sensor loss falls back to display capabilities");
+	check(gui_tabletop_regions(&work,1201,7,regions)&&
+		regions[0].x==8&&regions[0].y==30&&regions[0].width==760&&regions[0].height==567&&
+		regions[1].x==8&&regions[1].y==604&&regions[1].width==760&&regions[1].height==406,
+		"asymmetric workarea clips panes without shifting the physical hinge");
+	work.height=100;
+	check(!gui_tabletop_regions(&work,1201,7,regions),
+		"one side hidden by the workarea cannot form two panes");
+	work.height=UINT32_MAX;
+	check(!gui_tabletop_regions(&work,1201,7,regions),
+		"workarea overflow does not manufacture a pane");
+}
+
 int main(void){
+	test_fold();
 	test_selection();
 	test_size_classes();
 	test_caps();

@@ -3,6 +3,7 @@
 #include"wm-private.h"
 #include<errno.h>
 #include<linux/input-event-codes.h>
+#include<string.h>
 
 static wm_frame*wm_tablet_find(wm_state*state,uint32_t client_id){
 	for(size_t index=0;index<state->frame_count;index++){
@@ -60,7 +61,22 @@ int wm_tablet_split_apply(wm_state*state){
 		return -1;
 	}
 	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
-	if(gui_tablet_split_layout_make(
+	state->tablet_split.tabletop=wm_fold_tabletop_active(state)&&state->tablet_layout;
+	if(state->tablet_split.tabletop){
+		gui_rect panes[2];
+		uint32_t title=WM_TITLEBAR_CLIENT_OFFSET;
+		if(!gui_tabletop_regions(&workspace,state->output_height,state->hinge_gap,panes)||
+			(uint64_t)panes[0].height<WM_MIN_CLIENT_HEIGHT+(uint64_t)left->client_border_width*2U||
+			(uint64_t)panes[1].height<title+WM_MIN_CLIENT_HEIGHT+(uint64_t)right->client_border_width*2U||
+			workspace.width<wm_tablet_minimum_width(left)||workspace.width<wm_tablet_minimum_width(right)){
+			errno=ENOSPC;
+			return -1;
+		}
+		layout.left=panes[0];
+		layout.right=panes[1];
+		layout.right.y+=(int32_t)title;
+		layout.right.height-=title;
+	}else if(gui_tablet_split_layout_make(
 		&workspace,WM_TABLET_SPLIT_DIVIDER,state->tablet_split.ratio,
 		wm_tablet_minimum_width(left),wm_tablet_minimum_width(right),
 		&layout
@@ -95,6 +111,8 @@ int wm_tablet_split_begin(
 	if(!state->form_policy.split){errno=ENOTSUP;return -1;}
 	if(!ratio)ratio=WM_TABLET_SPLIT_RATIO_DEFAULT;
 	if(ratio>=GUI_TABLET_SPLIT_RATIO_SCALE){errno=EINVAL;return -1;}
+	if(!state->tablet_split.active)
+		state->tablet_hinge_saved=(wm_tablet_split){0};
 	if(state->tablet_split.active){
 		if(state->tablet_split.left_id==left_id&&
 			state->tablet_split.right_id==right_id)
@@ -176,17 +194,89 @@ static void wm_tablet_split_teardown(wm_state*state){
 	wm_tablet_split_restore(state,right);
 }
 
+static bool wm_tablet_split_restore_hinge(wm_state*state){
+	wm_tablet_split saved;
+	if(!state||!state->tablet_hinge_saved.active)return false;
+	saved=state->tablet_hinge_saved;
+	state->tablet_hinge_saved=(wm_tablet_split){0};
+	if(wm_tablet_split_begin(state,saved.left_id,saved.right_id,saved.ratio)<0){
+		state->tablet_hinge_saved=saved;
+		return false;
+	}
+	state->tablet_split.by_hinge=saved.by_hinge;
+	return true;
+}
+
 void wm_tablet_split_reconcile(wm_state*state){
-	if(!state||!state->tablet_split.active)return;
-	if(state->form_factor!=GUI_FORM_FACTOR_TABLET||
-		!state->form_policy.split||wm_tablet_split_apply(state)<0)
+	bool tabletop;
+	bool suppress;
+	if(!state)return;
+	tabletop=wm_fold_tabletop_active(state)&&state->tablet_layout;
+	suppress=!tabletop&&(state->tablet_split.by_hinge||
+		(state->tablet_split.tabletop&&state->rotation!=0&&state->rotation!=180));
+	if(state->tablet_split.active&&(
+		state->form_factor!=GUI_FORM_FACTOR_TABLET||
+		suppress||
+		!state->form_policy.split||wm_tablet_split_apply(state)<0
+	)){
+		if(suppress)
+			state->tablet_hinge_saved=state->tablet_split;
 		wm_tablet_split_teardown(state);
+	}
+	if(!state->tablet_split.active&&tabletop)
+		(void)wm_tablet_split_restore_hinge(state);
+}
+
+static bool wm_tablet_window_visible(
+	wm_state*state,const gui_window_manager_window*window,uint32_t desktop
+){
+	wm_frame*frame;
+	if(!window||window->desktop_id!=desktop||
+		!(window->flags&WINDOW_STATE_VISIBLE)||
+		!(window->capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)||
+		!window->application[0])return false;
+	frame=wm_tablet_find(state,window->id);
+	return frame&&frame->visible&&!frame->minimized&&
+		!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE;
+}
+
+bool wm_tabletop_arrange(wm_state*state,const gui_window_manager_window*windows,
+	size_t count,uint32_t desktop){
+	const gui_window_manager_window*focused=NULL,*candidate=NULL;
+	if(!state->tablet_layout||!wm_fold_tabletop_active(state)||
+		state->tablet_split.active||state->locked||state->modal_id||state->transient_count)
+		return false;
+	for(size_t i=0;i<count;i++){
+		const gui_window_manager_window*w=&windows[i];
+		if(wm_tablet_window_visible(state,w,desktop)&&
+			(w->flags&WINDOW_STATE_FOCUSED)){
+			focused=w;
+			break;
+		}
+	}
+	if(!focused)return false;
+	for(size_t i=0;i<count;i++){
+		const gui_window_manager_window*w=&windows[i];
+		if(w==focused||!wm_tablet_window_visible(state,w,desktop)||
+			strcmp(w->application,focused->application))continue;
+		if(candidate)return false;
+		candidate=w;
+	}
+	if(!candidate)return false;
+	if(wm_tablet_split_begin(
+		state,focused->id,candidate->id,WM_TABLET_SPLIT_RATIO_DEFAULT
+	)==0){
+		state->tablet_split.by_hinge=true;
+		return true;
+	}
+	return false;
 }
 
 int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio){
 	uint32_t old;
 	if(!state||!state->tablet_split.active){errno=ENOENT;return -1;}
 	if(ratio>=GUI_TABLET_SPLIT_RATIO_SCALE){errno=EINVAL;return -1;}
+	if(wm_fold_tabletop_active(state)&&state->tablet_layout){errno=ENOTSUP;return -1;}
 	old=state->tablet_split.ratio;
 	state->tablet_split.ratio=ratio;
 	if(wm_tablet_split_apply(state)<0){
@@ -202,13 +292,19 @@ int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio){
 void wm_tablet_split_forget(wm_state*state,uint32_t client_id){
 	wm_frame*other;
 	uint32_t other_id;
-	if(!state||!state->tablet_split.active)return;
+	if(!state)return;
+	if(state->tablet_hinge_saved.active&&
+		(state->tablet_hinge_saved.left_id==client_id||
+		 state->tablet_hinge_saved.right_id==client_id))
+		state->tablet_hinge_saved=(wm_tablet_split){0};
+	if(!state->tablet_split.active)return;
 	if(state->tablet_split.left_id!=client_id&&
 		state->tablet_split.right_id!=client_id)return;
 	other_id=state->tablet_split.left_id==client_id?
 		state->tablet_split.right_id:state->tablet_split.left_id;
 	state->tablet_split=(wm_tablet_split){0};
 	state->changes|=WM_CHANGE_WINDOWS;
+	state->arrange_fold=wm_fold_tabletop_active(state);
 	other=wm_tablet_find(state,other_id);
 	wm_tablet_split_restore(state,other);
 }
@@ -241,6 +337,7 @@ bool wm_tablet_split_input(
 	int64_t x,y;
 	bool touch;
 	if(!state||!event||!state->tablet_split.active)return false;
+	if(wm_fold_tabletop_active(state)&&state->tablet_layout)return false;
 	touch=event->type==WINDOW_EVENT_TOUCH_DOWN||
 		event->type==WINDOW_EVENT_TOUCH_MOTION||
 		event->type==WINDOW_EVENT_TOUCH_UP||

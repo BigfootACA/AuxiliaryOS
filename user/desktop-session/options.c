@@ -64,6 +64,7 @@ void desktop_session_options_usage(const char*name){
 		"      --nav MODE            buttons or gestures\n"
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
 		"      --cutout X,Y,W,H      punch-hole cutout rectangle\n"
+		"      --hinge-display DISPLAY:SENSOR[:GAP]   bind a hinge and its gap in pixels\n"
 		"      --kiosk PROGRAM       start one protected fullscreen program\n"
 		"      --bootmenu-default ID default startup-menu entry\n"
 		"      --bootmenu-timeout SEC startup-menu timeout (-1 waits)\n"
@@ -172,6 +173,29 @@ static int session_parse_cutout(desktop_session_options*options,const char*text)
 	return session_copy(options->cutout,sizeof(options->cutout),text);
 }
 
+static int session_parse_hinge(desktop_session_options*options,const char*text){
+	char*end;
+	unsigned long display,sensor,gap=0;
+	if(options->hinge[0]||!text||*text<'0'||*text>'9')goto invalid;
+	errno=0;
+	display=strtoul(text,&end,10);
+	if(errno||display>WINDOW_OUTPUT_INDEX_MAX||*end!=':'||end[1]<'0'||end[1]>'9')goto invalid;
+	sensor=strtoul(end+1,&end,10);
+	if(errno||sensor>UINT32_MAX)goto invalid;
+	if(*end==':'){
+		if(end[1]<'0'||end[1]>'9')goto invalid;
+		gap=strtoul(end+1,&end,10);
+	}
+	if(errno||*end||gap>INT32_MAX)goto invalid;
+	snprintf(options->hinge,sizeof(options->hinge),"%u",(unsigned)sensor);
+	snprintf(options->hinge_gap,sizeof(options->hinge_gap),"%u",(unsigned)gap);
+	options->hinge_display=(unsigned)display;
+	return 0;
+invalid:
+	errno=EINVAL;
+	return -1;
+}
+
 static int session_parse_kiosk(desktop_session_options*options,const char*text){
 	if(!text||text[0]!='/'){errno=EINVAL;return -1;}
 	return session_copy(options->kiosk,sizeof(options->kiosk),text);
@@ -231,6 +255,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_nav,
 		desktop_session_opt_dpi,
 		desktop_session_opt_cutout,
+		desktop_session_opt_hinge_display,
 		desktop_session_opt_kiosk,
 		desktop_session_opt_bootmenu_default,
 		desktop_session_opt_bootmenu_timeout,
@@ -246,6 +271,7 @@ int desktop_session_options_parse(
 		{"nav",required_argument,NULL,desktop_session_opt_nav},
 		{"dpi",required_argument,NULL,desktop_session_opt_dpi},
 		{"cutout",required_argument,NULL,desktop_session_opt_cutout},
+		{"hinge-display",required_argument,NULL,desktop_session_opt_hinge_display},
 		{"kiosk",required_argument,NULL,desktop_session_opt_kiosk},
 		{"bootmenu-default",required_argument,NULL,desktop_session_opt_bootmenu_default},
 		{"bootmenu-timeout",required_argument,NULL,desktop_session_opt_bootmenu_timeout},
@@ -283,6 +309,9 @@ int desktop_session_options_parse(
 		case desktop_session_opt_cutout:
 			if(session_parse_cutout(options,optarg)<0)return -1;
 			break;
+		case desktop_session_opt_hinge_display:
+			if(session_parse_hinge(options,optarg)<0)return -1;
+			break;
 		case desktop_session_opt_kiosk:
 			if(session_parse_kiosk(options,optarg)<0)return -1;
 			break;
@@ -308,6 +337,8 @@ int desktop_session_options_parse(
 		default:errno=EINVAL;return -1;
 		}
 	if(optind!=argc){errno=EINVAL;return -1;}
+	if(options->display_count&&options->hinge[0]&&
+		!session_has_display(options,options->hinge_display)){errno=EINVAL;return -1;}
 	for(size_t index=0;options->display_count&&index<options->input_count;index++)
 		if(options->inputs[index].display_bound&&!session_has_display(
 			options,options->inputs[index].display_id

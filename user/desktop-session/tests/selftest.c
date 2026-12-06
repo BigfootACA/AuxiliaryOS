@@ -310,6 +310,7 @@ static void test_options(void){
 		(char*)"--input=/dev/input/event0",
 		(char*)"--input-display","43:/dev/input/event1",
 		(char*)"--display","043",
+		(char*)"--hinge-display","43:7:9",
 		(char*)"--mode","desktop",
 		(char*)"--theme=high-contrast",
 		(char*)"--no-notifications",
@@ -322,6 +323,7 @@ static void test_options(void){
 		(int)(sizeof(argv)/sizeof(argv[0])),argv,&options
 	)==0&&options.display_count==1&&!strcmp(options.displays[0].text,"043")&&
 		options.displays[0].id==43&&
+		options.hinge_display==43&&!strcmp(options.hinge,"7")&&!strcmp(options.hinge_gap,"9")&&
 		options.input_count==2&&!strcmp(options.inputs[0].path,"/dev/input/event0")&&
 		!options.inputs[0].display_bound&&
 		!strcmp(options.inputs[1].path,"43:/dev/input/event1")&&
@@ -329,6 +331,14 @@ static void test_options(void){
 		!strcmp(options.mode,"desktop")&&!strcmp(options.theme,"high-contrast")&&
 		options.no_notifications&&options.no_assistive&&options.once,
 		"session parser accepts full-range displays, interspersed options, and --");
+	{
+		char*invalid[]={"desktop-session","--display","0","--hinge-display","1:0",NULL};
+		check(desktop_session_options_parse(5,invalid,&options)<0&&errno==EINVAL,
+			"a hinge cannot be assigned to an unselected output");
+		invalid[4]="0:7:-1";
+		check(desktop_session_options_parse(5,invalid,&options)<0&&errno==EINVAL,
+			"a hinge gap cannot be negative");
+	}
 	{
 		char*deferred[]={
 			(char*)"desktop-session",(char*)"--input-display",
@@ -613,6 +623,9 @@ static void test_argv_and_optional_service(void){
 		check(add_fixture_input(&bound,"49:/dev/input/event2",49,true)==0,
 			"bound input fixture allocates its dynamic entry");
 		strcpy(bound.mode,"desktop"),strcpy(bound.theme,"dark");
+		memcpy(bound.hinge,"7",sizeof("7"));
+		memcpy(bound.hinge_gap,"12",sizeof("12"));
+		bound.hinge_display=49;
 		bound.no_notifications=true;
 		bound.no_assistive=true;
 		mock_reset();
@@ -622,6 +635,9 @@ static void test_argv_and_optional_service(void){
 			mock.argument_counts[1]==11&&mock.argument_counts[3]==13&&
 			!strcmp(mock.arguments[2][2],"49")&&
 			!strcmp(mock.arguments[2][4],"/desktop/wm/49")&&
+			mock.argument_counts[0]==9&&mock.argument_counts[2]==13&&
+			!strcmp(mock.arguments[2][9],"--hinge")&&!strcmp(mock.arguments[2][10],"7")&&
+			!strcmp(mock.arguments[2][11],"--hinge-gap")&&!strcmp(mock.arguments[2][12],"12")&&
 			!strcmp(mock.arguments[3][5],"--input-display")&&
 			!strcmp(mock.arguments[3][6],"49:/dev/input/event2"),
 			"session starts a high-index display and forwards its bound input");

@@ -3,7 +3,9 @@
 #ifndef AUXILIARYOS_GUI_FORM_FACTOR_H
 #define AUXILIARYOS_GUI_FORM_FACTOR_H
 
+#include <gui/geometry.h>
 #include <gui/shell-prefs.h>
+#include <ipcbus-value.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -17,6 +19,14 @@ typedef enum gui_form_factor{
 	GUI_FORM_FACTOR_TABLET,
 	GUI_FORM_FACTOR_DESKTOP,
 }gui_form_factor;
+
+typedef enum gui_fold_posture{
+	GUI_FOLD_UNKNOWN,
+	GUI_FOLD_CLOSED,
+	GUI_FOLD_TABLETOP,
+	GUI_FOLD_FLAT,
+	GUI_FOLD_BOOK,
+}gui_fold_posture;
 
 typedef enum gui_size_class{
 	GUI_SIZE_CLASS_COMPACT,
@@ -35,6 +45,7 @@ typedef struct gui_display_info{
 	bool touch;
 	bool stylus;
 	bool keyboard;
+	gui_fold_posture posture;
 }gui_display_info;
 typedef struct gui_layout_metrics{
 	uint32_t width_dp;
@@ -71,5 +82,15 @@ extern int gui_layout_measure(
 extern const char*gui_form_factor_name(gui_form_factor factor);
 extern const char*gui_size_class_name(gui_size_class size_class);
 extern int gui_size_class_parse(const char*name,gui_size_class*size_class);
+extern const char*gui_fold_posture_name(gui_fold_posture posture);
+extern gui_fold_posture gui_fold_posture_read(ipcbus_view sample);
+extern gui_fold_posture gui_fold_selection(
+	gui_fold_posture previous,gui_fold_posture posture
+);
+extern bool gui_fold_posture_adjacent(
+	gui_fold_posture first,gui_fold_posture second
+);
+extern bool gui_tabletop_regions(const gui_rect*work,uint32_t height,
+	uint32_t gap,gui_rect regions[2]);
 
 #endif

@@ -267,6 +267,8 @@ typedef struct shell_state{
 	uint64_t press_ms;
 	bool dragging_gesture;
 	shell_mode_kind requested_mode;
+	shell_prefs_mode fold_mode;
+	bool fold_dirty;
 	shell_mode_kind ui_mode;
 	shell_theme_kind theme_kind;
 	shell_theme theme;
@@ -2000,6 +2002,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	}
 	if(changes&(WM_CHANGE_SCENE|WM_CHANGE_WINDOWS|WM_CHANGE_KIOSK))
 		state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS|SHELL_WM_WATCH_IME;
+	if(changes&WM_CHANGE_PREFS)state->fold_dirty=true;
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
 	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
@@ -2225,6 +2228,7 @@ static void shell_watch_wm(shell_state*state,uint64_t now){
 	state->wm_watching=true;
 	/* Nothing says what changed before the subscription; look at everything once. */
 	state->wm_watch_pending=SHELL_WM_WATCH_ALL;
+	state->fold_dirty=true;
 }
 
 static void shell_touchpad_watch_close(shell_state*state){
@@ -2813,6 +2817,21 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	}
 }
 
+static shell_prefs_mode shell_read_fold_mode(shell_state*state){
+	ipcbus_result layout={0};
+	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
+	const char*type;
+	int bus=gui_bus();
+	if(bus>=0&&ipcbus_read_property(bus,state->wm_path,"FoldLayout",&layout)==0){
+		type=ipcbus_view_string(ipcbus_view_get(layout.value,"desktopType"),NULL);
+		if(type&&!strcmp(type,"phone"))mode=SHELL_PREFS_MODE_MOBILE;
+		else if(type&&!strcmp(type,"tablet"))mode=SHELL_PREFS_MODE_TABLET;
+		else if(type&&!strcmp(type,"desktop"))mode=SHELL_PREFS_MODE_DESKTOP;
+		ipcbus_result_release(bus,&layout);
+	}
+	return mode;
+}
+
 static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 	if(!window)return 0;
 	if(aux_lv_window_set_eink_policy(window,enabled)<0)return -1;
@@ -2823,6 +2842,7 @@ static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 }
 
 static int shell_resolve_mode(shell_state*state){
+	shell_prefs_mode mode;
 	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
 	if(shell_apply_eink_policy(state->window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0||
@@ -2842,9 +2862,10 @@ static int shell_resolve_mode(shell_state*state){
 	if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD&&
 		state->form_factor!=WINDOW_FORM_FACTOR_HANDHELD)
 		state->prefs.mode=SHELL_PREFS_MODE_AUTO;
-	state->ui_mode=shell_prefs_mode_is_mobile(
-		state->prefs.mode,state->width,state->height
-	)?SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
+	mode=state->prefs.mode;
+	if(mode==SHELL_PREFS_MODE_AUTO)mode=state->fold_mode;
+	state->ui_mode=shell_prefs_mode_is_mobile(mode,state->width,state->height)?
+		SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
 	if(state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=SHELL_MOBILE_HOME;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
@@ -9743,6 +9764,7 @@ static int shell_open(shell_state*state){
 		(void)gui_window_client_restack(
 			aux_lv_window_client(state->window),WINDOW_RESTACK_LOWER,1
 		);
+	state->fold_mode=shell_read_fold_mode(state);
 	if(shell_build_ui(state)<0){
 		saved=errno;
 		aux_lv_window_destroy(state->window);
@@ -10382,6 +10404,17 @@ static void shell_check_prefs_reload(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
+static void shell_check_fold(shell_state*state){
+	shell_prefs_mode mode=shell_read_fold_mode(state);
+	state->fold_dirty=false;
+	if(mode==state->fold_mode)return;
+	state->fold_mode=mode;
+	if(state->prefs.mode!=SHELL_PREFS_MODE_AUTO||
+		shell_prefs_mode_is_mobile(mode,state->width,state->height)==
+		(state->ui_mode==SHELL_MODE_MOBILE))return;
+	if(shell_build_ui(state)==0)(void)shell_present_blit(state->window);
+}
+
 static void shell_enter_locked_ambient(shell_state*state,uint64_t ms){
 	gui_watch_ambient_policy policy;
 	gui_window_info info;
@@ -10840,6 +10873,7 @@ int desktop_shell_main(int argc,char**argv){
 			continue;
 		}
 		shell_poll_wallpaper_power(&shell_main,ms);
+		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
 		shell_publish_workarea(&shell_main,false);
 		shell_publish_rotation_lock(&shell_main);
 		shell_update_dock_occlusion(&shell_main,ms);

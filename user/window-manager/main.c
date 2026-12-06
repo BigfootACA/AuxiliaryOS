@@ -27,6 +27,8 @@ static void wm_usage(const char*name){
 		"      --dpi=N           display DPI (default from prefs)\n"
 		"      --nav=MODE        buttons or gestures\n"
 		"      --cutout=X,Y,W,H  punch-hole cutout rectangle\n"
+		"      --hinge=INDEX     bind this display to a hinge sensor\n"
+		"      --hinge-gap=PX    height of its centered horizontal occlusion\n"
 		"      --once            sync once and exit\n"
 		"  -h, --help            display this help and exit\n",
 		name,WM_BUS_PREFIX
@@ -70,6 +72,8 @@ int window_manager_main(int argc,char**argv){
 		WM_OPT_DPI,
 		WM_OPT_NAV,
 		WM_OPT_CUTOUT,
+		WM_OPT_HINGE,
+		WM_OPT_HINGE_GAP,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -78,11 +82,15 @@ int window_manager_main(int argc,char**argv){
 		{"dpi",required_argument,NULL,WM_OPT_DPI},
 		{"nav",required_argument,NULL,WM_OPT_NAV},
 		{"cutout",required_argument,NULL,WM_OPT_CUTOUT},
+		{"hinge",required_argument,NULL,WM_OPT_HINGE},
+		{"hinge-gap",required_argument,NULL,WM_OPT_HINGE_GAP},
 		{"once",no_argument,NULL,WM_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	unsigned output=0,dpi=0;
+	unsigned output=0,dpi=0,hinge=0,gap=0;
+	char hinge_path[64];
+	bool have_hinge=false;
 	const char*bus_path=NULL;
 	bool once=false,have_mode=false,have_nav=false,have_cutout=false;
 	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
@@ -116,11 +124,18 @@ int window_manager_main(int argc,char**argv){
 		if(wm_parse_cutout(&cutout_prefs,optarg)<0){wm_usage(argv[0]);return 2;}
 		have_cutout=true;
 		break;
+	case WM_OPT_HINGE:
+		if(wm_parse_unsigned(optarg,UINT32_MAX,&hinge)<0)return 2;
+		have_hinge=true;
+		break;
+	case WM_OPT_HINGE_GAP:
+		if(wm_parse_unsigned(optarg,INT32_MAX,&gap)<0)return 2;
+		break;
 	case WM_OPT_ONCE:once=true;break;
 	case 'h':wm_usage(argv[0]);return 0;
 	default:wm_usage(argv[0]);return 2;
 	}
-	if(optind!=argc){wm_usage(argv[0]);return 2;}
+	if(optind!=argc||(gap&&!have_hinge)){wm_usage(argv[0]);return 2;}
 	if(signal(SIGINT,wm_signal)==SIG_ERR||signal(SIGTERM,wm_signal)==SIG_ERR){
 		aux_log(AUX_LOG_ERR,"window-manager","signal: %s",strerror(errno));
 		return 1;
@@ -143,6 +158,14 @@ int window_manager_main(int argc,char**argv){
 		wm_main_state.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
 	wm_state_apply_layout(&wm_main_state);
+	if(have_hinge){
+		snprintf(hinge_path,sizeof(hinge_path),"/kernel/sensor/hinge-fold.%u",hinge);
+		if(wm_state_bind_hinge(&wm_main_state,hinge_path,gap)<0){
+			aux_log(AUX_LOG_ERR,"window-manager","bind hinge: %s",strerror(errno));
+			wm_state_close(&wm_main_state);
+			return 1;
+		}
+	}
 	if(wm_gesture_apply_config(&wm_main_state)<0||
 		wm_gesture_apply_regions(&wm_main_state)<0){
 		aux_log(AUX_LOG_ERR,"window-manager","gesture policy: %s",strerror(errno));

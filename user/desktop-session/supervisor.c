@@ -89,6 +89,22 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+		if(options->hinge[0]&&options->hinge_display==display_id){
+			count=session_add_arg(arguments,capacity,count,"--hinge");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->hinge);
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,"--hinge-gap");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->hinge_gap);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->kiosk[0]&&service->display_index==0){
+			count=session_add_arg(arguments,capacity,count,"--kiosk");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->kiosk);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 	}else if(service->id==DESKTOP_SESSION_SERVICE_IMAGES){
 		count=session_add_arg(arguments,capacity,count,"/bin/imaged");
 		if(count==SIZE_MAX)return SIZE_MAX;
