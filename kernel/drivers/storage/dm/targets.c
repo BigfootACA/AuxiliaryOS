@@ -309,6 +309,8 @@ int dm_target_default_key(dm_target*target,sector_t start,sector_t length,
 	if(unlikely(!target||!device||!device->queue||!params||!key||!length))return EINVAL;
 	if(unlikely(offset>device->capacity||length>device->capacity-offset))return ERANGE;
 	if(unlikely(!dm_default_key_type_valid(params,key)))return EINVAL;
+	if(unlikely(device->logical_block_size&&
+		params->sector_size%device->logical_block_size))return ENOTSUP;
 	if(unlikely(bio_crypt_ctx_advance(&context,0)!=0))return EINVAL;
 	if(params->wrapped_key)return ENOTSUP;
 	ratio=params->sector_size/BLOCK_SECTOR_SIZE;

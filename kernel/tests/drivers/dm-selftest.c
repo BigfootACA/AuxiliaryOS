@@ -153,6 +153,16 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 	params.sector_size=512;
 	verify(dm_target_default_key(&target,0,32,reference,0,&params,&key)==EINVAL,"reject mismatched data unit");
 	params.sector_size=4096;
+	moved=zalloc(sizeof(*moved));
+	if(moved){
+		moved->queue=reference->queue;moved->capacity=reference->capacity;moved->logical_block_size=8192;
+		verify(dm_target_default_key(&target,0,32,moved,0,&params,&key)==ENOTSUP,
+			"reject data units smaller than backing blocks");
+		moved->logical_block_size=1536;
+		verify(dm_target_default_key(&target,0,32,moved,0,&params,&key)==ENOTSUP,
+			"reject incompatible backing block geometry");
+		free(moved);moved=NULL;
+	}else verify(false,"allocate incompatible backing fixture");
 	params.dun_start=UINT64_MAX;
 	verify(dm_target_default_key(&target,0,32,reference,0,&params,&key)==ERANGE,"reject DUN overflow");
 	params.dun_start=7;
