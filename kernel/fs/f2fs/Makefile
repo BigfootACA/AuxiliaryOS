@@ -19,6 +19,10 @@ target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/resize.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/unicode.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8-norm.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8data.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-guard.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-journal.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-recover.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-verify.c.o
 # F2FS is linked into the small selftest kernel. Keep its resident image
 # footprint bounded; the full filesystem tests still exercise the same code.
 target-flags-kernel-fs-f2fs += -Os

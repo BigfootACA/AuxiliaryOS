@@ -59,6 +59,7 @@ struct optical_super{
 	const optical_format*format;
 	bool exclusive;
 	void*private;
+	void*write_context;
 	optical_node*root;
 };
 

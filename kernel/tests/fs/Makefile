@@ -15,6 +15,7 @@ target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-names
 target-flags-kernel-tests-fs-f2fs-readonly-selftest.c.o += -Os
 target-flags-kernel-tests-fs-f2fs-relocate-selftest.c.o += -Os
 target-flags-kernel-tests-fs-f2fs-shrink-selftest.c.o += -Os
+target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-shrink-guard-selftest.c.o)
 target-flags-kernel-tests-fs-f2fs-namespace-selftest.c.o += -Os
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-context-selftest.c.o

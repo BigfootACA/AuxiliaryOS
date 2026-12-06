@@ -69,6 +69,7 @@ typedef struct request_queue request_queue;
 typedef struct gendisk gendisk;
 typedef struct blk_partition_scan blk_partition_scan;
 typedef struct blk_range_claim blk_range_claim;
+struct blk_write_fence;
 typedef struct block_device_operations block_device_operations;
 typedef struct blk_crypto_config blk_crypto_config;
 typedef struct blk_crypto_key blk_crypto_key;
@@ -317,6 +318,9 @@ struct gendisk{
 	/* Mount claims cover only the requesting disk's native logical range. */
 	blk_range_claim*range_claims;
 	file*partition_editor;
+	/* A view's fence and the ancestor's count are protected by claim_lock. */
+	const struct blk_write_fence*write_fence;
+	unsigned write_fence_count;
 	mutex raw_io_lock;
 	void* transaction_owner;
 	void* transaction_disk;

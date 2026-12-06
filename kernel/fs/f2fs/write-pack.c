@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
 #include "resize.h"
+#include "shrink-guard.h"
 
 static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 	for(f2fs_write_page*p=tx->pages;p;p=p->next){
 		if(p->kind!=kind||p->removed)continue;
-		int r=p->raw_view?
+		int r=(kind==F2FS_TX_TABLE||kind==F2FS_TX_SSA)?f2fs_guard_write(tx->super,p->address,p->raw):p->raw_view?
 			blk_write_raw(tx->super->disk,
 				(uint64_t)p->address*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
 				p->raw,F2FS_BLOCK_SIZE,tx->super):
@@ -116,7 +117,7 @@ static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 	v->sit_journal=NULL;v->sit_journal_count=0;
 	tx->super->free_blocks=v->user_block_count-v->valid_block_count;
 	tx->super->free_files=v->max_nid-v->valid_node_count;
-	return 0;
+	return f2fs_guard_refresh(tx->super,sb!=NULL);
 }
 
 int f2fs_tx_pack(f2fs_tx*tx){return pack(tx,NULL,0);}

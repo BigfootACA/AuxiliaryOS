@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
 #include "resize.h"
+#include "shrink-guard.h"
 
 /* The caller retains the larger mapping throughout publication. */
 int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*g){
@@ -28,9 +29,7 @@ int f2fs_write_super(optical_super*super,const uint8_t*raw,unsigned copy){
 	int r=optical_read(super,(uint64_t)copy*F2FS_BLOCK_SIZE,page,F2FS_BLOCK_SIZE);
 	if(!r){
 		memcpy(page+F2FS_SUPER_OFFSET,raw,F2FS_SUPER_SIZE);
-		r=optical_check_media(super);
-		if(!r)r=blk_write_owner(super->disk,(uint64_t)copy*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-			page,F2FS_BLOCK_SIZE,super);
+		r=f2fs_guard_write(super,copy,page);
 		if(!r)r=blk_flush(super->disk);
 	}
 	f2fs_free(page,F2FS_BLOCK_SIZE);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "writer-private.h"
+#include "shrink-guard.h"
 #include <kernel/fs/f2fs-ns-store.h>
 
 int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
@@ -26,8 +27,7 @@ int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data){
 	if(r)return r;
 	if(!tx->v->write_claim||tx->v->write_poisoned)return EROFS;
 	if(block<tx->v->cp_blkaddr||block>=tx->v->block_count)return EIO;
-	return blk_write_owner(tx->super->disk,(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-		data,F2FS_BLOCK_SIZE,tx->super);
+	return f2fs_guard_write(tx->super,block,data);
 }
 
 f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create){

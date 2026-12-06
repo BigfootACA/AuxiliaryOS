@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
+#include "shrink-guard.h"
 
 static bool current(f2fs_tx*tx,uint32_t seg){
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)if(tx->logs[i].segno==seg)return true;
@@ -59,6 +60,12 @@ static int rotate(f2fs_tx*tx,unsigned type){
 		if(live.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
 		if((r=f2fs_sit_lookup(tx->super,seg,&stable)))return r;
 		if(stable.vblocks&F2FS_SIT_VBLOCKS_MASK)continue;
+		uint32_t base=v->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
+		if(tx->super->write_context){
+			unsigned off=0;
+			while(off<F2FS_BLOCKS_PER_SEG&&!f2fs_guard_old_live(tx->super,base+off))off++;
+			if(off!=F2FS_BLOCKS_PER_SEG)continue;
+		}
 		uint32_t addr=v->ssa_blkaddr+log->segno;
 		f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_SSA,addr,true);
 		if(!p)return ENOMEM;
@@ -92,6 +99,7 @@ int f2fs_tx_rotate_logs(f2fs_tx*tx){
 }
 
 int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
+	f2fs_volume*v=tx->v;
 	unsigned type=owner->log;
 	if(type>=F2FS_LOG_COUNT)return EINVAL;
 	f2fs_log*log=&tx->logs[type];
@@ -102,6 +110,8 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 		usable-=MIN(usable,tx->v->root_reserved);
 	if(count>=usable)return ENOSPC;
 	int r;
+	while(log->next<F2FS_BLOCKS_PER_SEG&&f2fs_guard_old_live(tx->super,v->main_blkaddr+log->segno*F2FS_BLOCKS_PER_SEG+log->next))
+		log->next++;
 	if(log->segno>=max||log->next==F2FS_BLOCKS_PER_SEG)
 		if((r=rotate(tx,type)))return r;
 	f2fs_sit_entry entry;
@@ -118,7 +128,8 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	f2fs_put32(s,owner->nid);s[4]=owner->version;f2fs_put16(s+5,owner->slot);
 	*address=tx->v->main_blkaddr+log->segno*F2FS_BLOCKS_PER_SEG+log->next++;
 	while(log->next<F2FS_BLOCKS_PER_SEG&&(f2fs_test_bit(log->next,entry.valid)||
-		f2fs_test_bit(log->next,stable.valid)))log->next++;
+		f2fs_test_bit(log->next,stable.valid)||
+		f2fs_guard_old_live(tx->super,v->main_blkaddr+log->segno*F2FS_BLOCKS_PER_SEG+log->next)))log->next++;
 	f2fs_put64(tx->cp+16,count+1);
 	return log->next==F2FS_BLOCKS_PER_SEG?rotate(tx,type):0;
 }

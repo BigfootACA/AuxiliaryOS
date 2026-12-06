@@ -10,6 +10,7 @@
 
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/block-write-fence.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -25,6 +26,32 @@ struct blk_range_claim{
 	sector_t start,end;
 	bool shared;
 };
+
+static gendisk*whole_disk(gendisk*d){
+	while(d&&d->parent)d=d->parent;
+	return d;
+}
+
+static int fence_check(bio*b,sector_t sectors){
+	if(b->op!=BIO_WRITE&&b->op!=BIO_RESET)return 0;
+	gendisk*root=whole_disk(b->disk);
+	int r=0;
+	spinlock_lock(&root->claim_lock);
+	const blk_write_fence*fence=b->disk->write_fence;
+	if(b->op==BIO_RESET){
+		if(root->write_fence_count)r=EROFS;
+	}else if(fence){
+		unsigned unit=fence->unit_sectors;
+		sector_t first=b->sector/unit,count=sectors/unit;
+		if(b->holder!=fence->owner||b->sector%unit||sectors%unit||
+			first>=fence->units||count>fence->units-first||
+			(first<fence->guarded_units&&(count!=1||first!=fence->armed_unit)))r=EROFS;
+		for(sector_t i=first;!r&&i<first+count;i++)
+			if(!(fence->allowed[i/8]&(0x80U>>(i%8))))r=EROFS;
+	}
+	spinlock_unlock(&root->claim_lock);
+	return r;
+}
 
 static void blk_wait_for_completion(completion*done){
 	while(wait_for_completion(done)!=0)task_yield();
@@ -305,7 +332,7 @@ static int bio_validate(bio*b){
 	if(b->op==BIO_FLUSH||b->op==BIO_RESET){
 		if(unlikely(b->vec_count||b->bytes||b->crypt_ctx||b->crypt_keyslot||b->crypt_flags))
 			RET(EINVAL);
-		return 0;
+		return fence_check(b,0);
 	}
 	if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
 		uint64_t maximum=b->op==BIO_DISCARD?b->disk->max_discard_sectors:
@@ -342,6 +369,7 @@ static int bio_validate(bio*b){
 	if(unlikely(total%block))RET(EINVAL);
 	sectors=total/BLOCK_SECTOR_SIZE;
 	if(unlikely(b->sector>b->disk->capacity||sectors>b->disk->capacity-b->sector))RET(EIO);
+	if(unlikely((r=fence_check(b,sectors))))return r;
 	if(unlikely(b->op==BIO_WRITE&&write_protected_range_owner(
 		b->disk,b->sector,sectors,b->holder,
 		b->raw_write_unprotected&&b->holder)))return EBUSY;
@@ -654,11 +682,6 @@ int blk_reset(gendisk*d,bool extended_verify){
 	return submit_bio(&b);
 }
 
-static gendisk*whole_disk(gendisk*d){
-	while(d&&d->parent)d=d->parent;
-	return d;
-}
-
 static int blk_claim_locked(gendisk*d,void*holder){
 	if(d->rescan_active||d->range_claims||d->partition_editor)return EBUSY;
 	if(!d->claim_holder&&!d->shared_claim_count)d->claim_holder=holder,d->claim_count=1;
@@ -754,6 +777,40 @@ bool blk_range_claimed(gendisk*d,sector_t start,sector_t count){
 		if(start<claim->end&&start+count>claim->start)claimed=true;
 	spinlock_unlock(&root->claim_lock);
 	return claimed;
+}
+
+int blk_write_fence_set(gendisk*d,const blk_write_fence*fence){
+	gendisk*root=whole_disk(d);
+	sector_t start=0;
+	if(!root||!fence||!fence->owner||!fence->allowed||!fence->unit_sectors||
+		!fence->units||fence->units>d->capacity/fence->unit_sectors||!range_bounds(d,&start,d->capacity))
+		return EINVAL;
+	int r=EPERM;
+	spinlock_lock(&root->claim_lock);
+	for(blk_range_claim*c=root->range_claims;c;c=c->next)
+		if(!c->shared&&c->holder==fence->owner&&start==c->start&&d->capacity==c->end-start){r=0;break;}
+	if(!r&&d->write_fence&&d->write_fence->owner!=fence->owner)r=EBUSY;
+	if(!r){
+		if(!d->write_fence)root->write_fence_count++;
+		d->write_fence=fence;
+	}
+	spinlock_unlock(&root->claim_lock);
+	return r;
+}
+
+static void fence_clear_locked(gendisk*d,gendisk*root,void*owner){
+	if(d->write_fence&&d->write_fence->owner==owner){
+		d->write_fence=NULL;
+		root->write_fence_count--;
+	}
+}
+
+void blk_write_fence_clear(gendisk*d,void*owner){
+	gendisk*root=whole_disk(d);
+	if(!root)return;
+	spinlock_lock(&root->claim_lock);
+	fence_clear_locked(d,root,owner);
+	spinlock_unlock(&root->claim_lock);
 }
 
 static bool write_protected_range_owner(
@@ -868,6 +925,7 @@ int blk_release_range_checked(gendisk*d,void*holder,sector_t start,sector_t coun
 		if((*link)->holder==holder&&(*link)->start==start&&(*link)->end==end){
 			claim=*link;
 			*link=claim->next;
+			fence_clear_locked(d,root,holder);
 			break;
 		}
 	spinlock_unlock(&root->claim_lock);
