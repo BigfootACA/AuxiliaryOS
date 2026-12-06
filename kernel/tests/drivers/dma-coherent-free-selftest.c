@@ -1420,6 +1420,24 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		goto out;
 	request->buf = buffer;
 	request->length = 24;
+	{
+		uint64_t physical = mm_virt_to_phys((uintptr_t)buffer);
+		dma_addr_t translated = dma_map_single(dev, buffer, request->length,
+			DMA_TO_DEVICE);
+
+		require(test, physical > test->domain->core.aperture_end,
+			"the request buffer lies outside the consumer aperture");
+		require(test, translated != UINT64_MAX && translated != physical &&
+			translated >= test->domain->core.aperture_start &&
+			translated + request->length - 1 <= test->domain->core.aperture_end,
+			"a buffer outside the aperture maps at an IOVA inside it");
+		if (translated != UINT64_MAX)
+			dma_unmap_single(dev, translated, request->length, DMA_TO_DEVICE);
+		test->domain->core.aperture_end =
+			round_up(physical + 2 * PAGE_SIZE, PAGE_SIZE) - 1;
+		test->maps = 0;
+		test->unmaps = 0;
+	}
 	/* a reservation holds the streaming IOVA, as firmware's does on hardware */
 	dma_iommu_test_set_map_hook(dwc3_refuse_map);
 	require(test, dma_map_single(dev, buffer, request->length, DMA_TO_DEVICE) ==
