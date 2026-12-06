@@ -15694,6 +15694,58 @@ static bool dropbox_test_owner_death(void){
 		"dropbox -a --type bugreport --source /tmp/ktest-dropbox-root/source.tar >/dev/null")==0;
 }
 
+static void dropbox_signal_noop(int signo)
+{
+	(void)signo;
+}
+
+static bool dropbox_fsync_signal_storm(void)
+{
+	static const char path[]="/var/log/ktest-fsync-signal";
+	struct sigaction action={.sa_handler=dropbox_signal_noop};
+	int ready[2],status=0;
+	bool result=false;
+	pid_t child;
+	char byte;
+	if(sigemptyset(&action.sa_mask)<0||pipe(ready)<0)return false;
+	child=fork();
+	if(child<0)goto out;
+	if(!child){
+		int fd;
+		if(sigaction(SIGUSR1,&action,NULL)<0)_exit(2);
+		fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);
+		if(fd<0||write(ready[1],"r",1)!=1)_exit(3);
+		for(unsigned i=0;i<64;i++)
+			if(write(fd,"x",1)!=1||(fsync(fd)<0&&errno!=EINTR))_exit(4);
+		_exit(0);
+	}
+	if(read(ready[0],&byte,1)!=1){
+		(void)kill(child,SIGKILL);
+		(void)waitpid(child,&status,0);
+		goto out;
+	}
+	for(unsigned i=0;i<60000;i++){
+		pid_t waited=waitpid(child,&status,WNOHANG);
+		if(waited==child){
+			result=WIFEXITED(status)&&!WEXITSTATUS(status);
+			child=-1;
+			break;
+		}
+		if(waited<0&&errno!=EINTR)break;
+		(void)kill(child,SIGUSR1);
+		usleep(500);
+	}
+	if(child>0){
+		(void)kill(child,SIGKILL);
+		(void)waitpid(child,&status,0);
+	}
+out:
+	close(ready[0]);
+	close(ready[1]);
+	(void)unlink(path);
+	return result;
+}
+
 static void test_toolbox_dropbox(void){
 	static char path[512],list[4096],owner_list[4096];
 	static char rotate_list[4096],forged_list[4096];
@@ -15735,6 +15787,8 @@ static void test_toolbox_dropbox(void){
 		if (ext4_mounted)
 			check(service_isolated,
 				"stop the managed Dropbox service before isolated storage tests");
+		check(!ext4_mounted||dropbox_fsync_signal_storm(),
+			"fsync interrupted by signals completes on the virtio disk");
 		if (service_isolated)
 			/* The kernel bus watch releases the previous owner asynchronously. */
 			usleep(10000000);
