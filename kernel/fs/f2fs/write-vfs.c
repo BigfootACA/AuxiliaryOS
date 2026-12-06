@@ -296,7 +296,12 @@ int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos){
 				if(!r)*done=want;
 			}
 		}
-	}else r=optical_file_read(view.locked?&view.handle:fo,data,len,done,&off);
+	}else if(view.locked){
+		if(off<0)r=EINVAL;
+		else if(n->type==FILE_FOLDER)r=EISDIR;
+		else if(n->type!=FILE_NORMAL)r=EINVAL;
+		else r=optical_node_read(n,off,data,len,done);
+	}else r=optical_file_read(fo,data,len,done,&off);
 	file_io_advance(fo,pos,*done);
 	view_close(&view);
 	return r;
