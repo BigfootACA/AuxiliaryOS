@@ -6,6 +6,10 @@ target-kernel-security += $(O)/kernel/security/read-file.c.o
 target-kernel-security += $(O)/kernel/security/attrs.c.o
 target-kernel-security += $(O)/kernel/security/syscalls.c.o
 target-kernel-security += $(O)/kernel/security/object.c.o
+target-kernel-security += $(O)/kernel/security/mac/policy.c.o
+target-kernel-security += $(O)/kernel/security/mac/context.c.o
+target-kernel-security += $(O)/kernel/security/mac/expression.c.o
+target-kernel-security += $(O)/kernel/security/mac/hash.c.o
 ifeq ($(CONFIG_FULL_SELFTEST),y)
 ifeq ($(TEST_FIXTURES),1)
 target-kernel-security += $(O)/kernel/security/test.c.o

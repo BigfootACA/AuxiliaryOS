@@ -157,6 +157,7 @@ include $(TOPDIR)/utils/launcher-xml/Makefile
 include $(TOPDIR)/utils/zipfs/Makefile
 include $(TOPDIR)/utils/efi-profile/Makefile
 include $(TOPDIR)/utils/security-fuzz/Makefile
+include $(TOPDIR)/utils/policydb.mk
 ifeq ($(ARCH),arm64)
 include $(TOPDIR)/utils/kvm-linux/Makefile
 endif
