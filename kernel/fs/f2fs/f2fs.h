@@ -144,6 +144,11 @@ typedef struct f2fs_volume{
 	size_t nat_journal_count;
 	f2fs_sit_journal*sit_journal;
 	size_t sit_journal_count;
+	mutex write_lock;
+	bool write_claim;
+	bool write_poisoned;
+	uint32_t*orphans;
+	size_t orphan_count;
 }f2fs_volume;
 
 typedef struct f2fs_dirent{

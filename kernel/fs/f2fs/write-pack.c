@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "writer-private.h"
+
+static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
+	for(f2fs_write_page*p=tx->pages;p;p=p->next){
+		if(p->kind!=kind||p->removed)continue;
+		int r=f2fs_tx_submit_block(tx,p->address,p->raw);
+		if(r)return r;
+	}
+	return 0;
+}
+
+#define ORPHANS_PER_PAGE 1020U
+static int write_orphans(f2fs_tx*tx,uint32_t start,uint32_t pages){
+	if(!pages)return 0;
+	uint8_t*raw=malloc(F2FS_BLOCK_SIZE);
+	if(!raw)return ENOMEM;
+	int r=0;
+	for(unsigned i=0;i<pages;i++){
+		memzero(raw,F2FS_BLOCK_SIZE);
+		unsigned n=MIN(tx->orphan_count-i*ORPHANS_PER_PAGE,ORPHANS_PER_PAGE);
+		for(unsigned j=0;j<n;j++)f2fs_put32(raw+j*4,tx->orphans[i*ORPHANS_PER_PAGE+j]);
+		f2fs_put16(raw+4084,i+1);f2fs_put16(raw+4086,pages);
+		f2fs_put32(raw+4088,n);
+		if((r=f2fs_tx_submit_block(tx,start+i,raw)))break;
+	}
+	f2fs_free(raw,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+int f2fs_tx_pack(f2fs_tx*tx){
+	f2fs_volume*v=tx->v;
+	uint32_t orphan_pages=(tx->orphan_count+ORPHANS_PER_PAGE-1)/ORPHANS_PER_PAGE;
+	uint32_t summaries=1+v->cp_payload+orphan_pages,total=summaries+7;
+	uint32_t target=v->cp_blkaddr+(v->cp_start==v->cp_blkaddr?F2FS_BLOCKS_PER_SEG:0);
+	if(total>F2FS_BLOCKS_PER_SEG)return ENOSPC;
+	uint32_t flags=(v->cp_flags&F2FS_CP_LARGE_NAT_BITMAP)|F2FS_CP_UMOUNT|0x40U;
+	if(orphan_pages)flags|=2;
+	f2fs_put64(tx->cp,optical_le64(v->cp)+1);
+	f2fs_put32(tx->cp+132,flags);f2fs_put32(tx->cp+136,total);
+	f2fs_put32(tx->cp+140,summaries);
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		bool node=i>=F2FS_HOT_NODE;
+		f2fs_put32(tx->cp+(node?36:84)+4*(i%3),tx->logs[i].segno);
+		f2fs_put16(tx->cp+(node?68:116)+2*(i%3),tx->logs[i].next);
+	}
+	uint32_t at=optical_le32(tx->cp+164);
+	if(at<F2FS_CP_MIN_CHECKSUM||at>F2FS_CP_CHECKSUM)return EUCLEAN;
+	uint32_t crc=f2fs_crc32(F2FS_MAGIC,tx->cp,at);
+	crc=f2fs_crc32(crc,tx->cp+at+4,F2FS_CP_CHECKSUM-at);
+	f2fs_put32(tx->cp+at,crc);
+
+	int r=write_pages(tx,F2FS_TX_DATA);
+	if(!r)r=blk_flush(tx->super->disk);
+	if(!r)r=write_pages(tx,F2FS_TX_NODE);
+	if(!r)r=write_pages(tx,F2FS_TX_TABLE);
+	if(!r)r=write_pages(tx,F2FS_TX_SSA);
+	for(unsigned i=0;!r&&i<=v->cp_payload;i++)
+		r=f2fs_tx_submit_block(tx,target+i,tx->cp+i*F2FS_BLOCK_SIZE);
+	if(!r)r=write_orphans(tx,target+1+v->cp_payload,orphan_pages);
+	for(unsigned i=0;!r&&i<F2FS_LOG_COUNT;i++)
+		r=f2fs_tx_submit_block(tx,target+summaries+i,tx->logs[i].summary);
+	if(!r)r=blk_flush(tx->super->disk);
+	if(r)return r;
+	r=f2fs_tx_submit_block(tx,target+total-1,tx->cp);
+	if(!r)r=blk_flush(tx->super->disk);
+	if(r){
+		v->write_poisoned=true;
+		return EUCLEAN;
+	}
+	memcpy(v->cp,tx->cp,v->cp_size);
+	v->cp_start=target;v->cp_flags=flags;v->cp_pack_total=total;v->cp_pack_start=summaries;
+	v->valid_block_count=optical_le64(v->cp+16);
+	v->valid_node_count=optical_le32(v->cp+144);v->valid_inode_count=optical_le32(v->cp+148);
+	free(v->orphans);v->orphans=tx->orphans;v->orphan_count=tx->orphan_count;tx->orphans=NULL;
+	f2fs_free(v->nat_journal,v->nat_journal_count*sizeof(*v->nat_journal));
+	v->nat_journal=NULL;v->nat_journal_count=0;
+	f2fs_free(v->sit_journal,v->sit_journal_count*sizeof(*v->sit_journal));
+	v->sit_journal=NULL;v->sit_journal_count=0;
+	tx->super->free_blocks=v->user_block_count-v->valid_block_count;
+	tx->super->free_files=v->max_nid-v->valid_node_count;
+	return 0;
+}

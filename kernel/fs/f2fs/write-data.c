@@ -1,0 +1,136 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "writer-private.h"
+
+typedef struct data_slot{
+	uint8_t*inode,*addr;
+	uint32_t nid;
+	uint16_t slot;
+	bool directory;
+}data_slot;
+
+static int inode_blocks(uint8_t*raw,int delta){
+	uint64_t n=optical_le64(raw+24);
+	if(!n||(delta>0&&n==UINT64_MAX)||(delta<0&&n==1))return EUCLEAN;
+	f2fs_put64(raw+24,n+delta);
+	return 0;
+}
+
+static int data_path(f2fs_tx*tx,uint32_t ino,uint32_t logical,bool create,data_slot*out){
+	const unsigned n=F2FS_ADDRS_PER_BLOCK;
+	uint32_t offsets[3],noffsets[3],depth=0;
+	uint8_t*raw;
+	int r=f2fs_tx_node(tx,ino,&raw);
+	if(r)return r;
+	if(optical_le32(raw+F2FS_NODE_FOOTER_OFFSET+4)!=ino)return EUCLEAN;
+	if(raw[3]&(F2FS_INLINE_DATA|F2FS_INLINE_DENTRY))return EOPNOTSUPP;
+	if(optical_le32(raw+80)&F2FS_COMPR_FL)return EOPNOTSUPP;
+	unsigned extra=raw[3]&F2FS_EXTRA_ATTR?optical_le16(raw+360):0;
+	if(extra>36||extra%4)return EUCLEAN;
+	unsigned xattr=tx->v->feature&F2FS_FEATURE_FLEXIBLE_INLINE_XATTR?
+		(extra?optical_le16(raw+362):0):(raw[3]&F2FS_INLINE_XATTR?50U:0);
+	if(xattr+extra/4>=F2FS_DEF_ADDRS_PER_INODE)return EUCLEAN;
+	unsigned direct=F2FS_DEF_ADDRS_PER_INODE-extra/4-xattr;
+	*out=(data_slot){.inode=raw,.nid=ino,.directory=S_ISDIR(optical_le16(raw))};
+	if(logical<direct){
+		out->slot=logical;
+		out->addr=raw+F2FS_INODE_ADDR_OFFSET+extra+logical*4;
+		return 0;
+	}
+	uint64_t idx=(uint64_t)logical-direct;
+	uint32_t root;
+	if(idx<2*n){
+		root=idx/n;noffsets[depth++]=1+root;
+	}else if((idx-=2*n)<2ULL*n*n){
+		root=2+idx/(n*n);idx%=n*n;
+		noffsets[depth++]=3+(root-2)*(n+1);
+		offsets[1]=idx/n;noffsets[depth++]=noffsets[0]+1+offsets[1];
+	}else{
+		idx-=2ULL*n*n;
+		if(idx>=(uint64_t)n*n*n)return EFBIG;
+		root=4;noffsets[depth++]=5+2*n;
+		offsets[1]=idx/(n*n);noffsets[depth++]=noffsets[0]+1+offsets[1]*(n+1);
+		offsets[2]=(idx/n)%n;noffsets[depth++]=noffsets[1]+1+offsets[2];
+	}
+	offsets[0]=F2FS_INODE_NID_OFFSET/4+root;
+	for(unsigned i=0;i<depth;i++){
+		uint8_t*link=raw+4*offsets[i];
+		uint32_t nid=optical_le32(link);
+		if(nid){
+			if((r=f2fs_tx_node(tx,nid,&raw)))return r;
+			uint8_t*footer=raw+F2FS_NODE_FOOTER_OFFSET;
+			if(optical_le32(footer+4)!=ino||optical_le32(footer+8)>>3!=noffsets[i])return EUCLEAN;
+		}else{
+			if(!create)return 0;
+			if((r=f2fs_tx_new_node(tx,ino,noffsets[i],&nid,&raw)))return r;
+			f2fs_put32(link,nid);
+			if((r=inode_blocks(out->inode,1)))return r;
+		}
+		out->nid=nid;
+	}
+	out->slot=idx%n;
+	out->addr=raw+out->slot*4;
+	return 0;
+}
+
+static int crypto_check(const data_slot*slot,const bio_crypt_ctx*crypto){
+	if(!slot->directory&&(slot->inode[2]&4U))return crypto?EOPNOTSUPP:ENOKEY;
+	return crypto?EINVAL:0;
+}
+
+int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto,void*page){
+	if(!tx||!page)return EINVAL;
+	data_slot slot;
+	int r=data_path(tx,ino,logical,false,&slot);
+	if(r||(r=crypto_check(&slot,crypto)))return r;
+	uint32_t addr=slot.addr?optical_le32(slot.addr):0;
+	if(!addr){memzero(page,F2FS_BLOCK_SIZE);return 0;}
+	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,false);
+	if(p&&!p->removed){memcpy(page,p->raw,F2FS_BLOCK_SIZE);return 0;}
+	if((r=f2fs_valid_block(tx->super,addr)))return r;
+	return f2fs_tx_read_block(tx,addr,page);
+}
+
+static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto,const void*page){
+	data_slot slot;
+	int r=data_path(tx,ino,logical,page!=NULL,&slot);
+	if(r||(r=crypto_check(&slot,crypto)))return r;
+	if(!slot.addr)return 0;
+	uint32_t old=optical_le32(slot.addr),addr=0;
+	f2fs_write_page*p=old?f2fs_tx_page(tx,F2FS_TX_DATA,old,false):NULL;
+	if(p&&!p->removed&&page){memcpy(p->raw,page,F2FS_BLOCK_SIZE);return 0;}
+	if(old){
+		if((r=f2fs_tx_invalidate(tx,old)))return r;
+		if(p)p->removed=true;
+	}
+	if(page){
+		f2fs_nat_entry nat;
+		if((r=f2fs_tx_get_nat(tx,slot.nid,&nat)))return r;
+		f2fs_block_owner owner={.nid=slot.nid,.slot=slot.slot,.version=nat.version,
+			.log=slot.directory?F2FS_HOT_DATA:F2FS_WARM_DATA};
+		if((r=f2fs_tx_allocate(tx,&owner,&addr)))return r;
+		p=f2fs_tx_page(tx,F2FS_TX_DATA,addr,true);
+		if(!p)return ENOMEM;
+		p->address=addr;p->removed=false;
+		memcpy(p->raw,page,F2FS_BLOCK_SIZE);
+	}
+	f2fs_put32(slot.addr,addr);
+	memzero(slot.inode+348,12); /* cached extent no longer describes the map */
+	if(!old&&addr)return inode_blocks(slot.inode,1);
+	if(old&&!addr)return inode_blocks(slot.inode,-1);
+	return 0;
+}
+
+int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto,const void*page){
+	if(!tx||!page)return EINVAL;
+	if(!tx->error)tx->error=change_data(tx,ino,logical,crypto,page);
+	return tx->error;
+}
+
+int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
+	if(!tx)return EINVAL;
+	if(!tx->error)tx->error=change_data(tx,ino,logical,NULL,NULL);
+	return tx->error;
+}

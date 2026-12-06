@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include "write.h"
+#include "writer-private.h"
 #include <kernel/fs/f2fs-ns-store.h>
 
 int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
@@ -16,60 +16,102 @@ int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
 	return 0;
 }
 
-/* The optical mount holds a shared read claim. Keep the write API closed
- * until the writer can acquire its own claim and commit the inactive pack. */
+int f2fs_tx_read_block(f2fs_tx*tx,uint32_t block,void*data){
+	if(block>=tx->v->block_count)return EIO;
+	return optical_read(tx->super,(uint64_t)block*F2FS_BLOCK_SIZE,data,F2FS_BLOCK_SIZE);
+}
+
+int f2fs_tx_submit_block(f2fs_tx*tx,uint32_t block,const void*data){
+	int r=optical_check_media(tx->super);
+	if(r)return r;
+	if(!tx->v->write_claim||tx->v->write_poisoned)return EROFS;
+	if(block<tx->v->cp_blkaddr||block>=tx->v->block_count)return EIO;
+	return blk_write_owner(tx->super->disk,(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+		data,F2FS_BLOCK_SIZE,tx->super);
+}
+
+f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool create){
+	for(f2fs_write_page*p=tx->pages;p;p=p->next)
+		if(p->kind==kind&&p->key==key)return p;
+	if(!create)return NULL;
+	f2fs_write_page*p=zalloc(sizeof(*p));
+	if(p){
+		p->kind=kind;p->key=key;p->next=tx->pages;
+		tx->pages=p;
+	}
+	return p;
+}
+
 int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
-	(void)block_limit;
+	f2fs_volume*v=f2fs_volume_of(super);
 	if(!super||!out)return EINVAL;
 	*out=NULL;
-	return EROFS;
+	if(!v||!v->write_claim)return EROFS;
+	int r=mutex_lock(&v->write_lock);
+	if(r)return r;
+	if(v->write_poisoned){r=EUCLEAN;goto unlock;}
+	if((r=optical_check_media(super)))goto unlock;
+	uint64_t end=(uint64_t)v->main_blkaddr+(uint64_t)v->segment_count_main*F2FS_BLOCKS_PER_SEG;
+	if(end>UINT32_MAX){r=EOVERFLOW;goto unlock;}
+	if(!block_limit)block_limit=end;
+	if(block_limit<=v->main_blkaddr||block_limit>end){r=EINVAL;goto unlock;}
+	f2fs_tx*tx=zalloc(sizeof(*tx));
+	if(!tx){r=ENOMEM;goto unlock;}
+	tx->v=v;tx->super=super;tx->limit=block_limit;tx->main_segments=v->segment_count_main;
+	if(!(tx->cp=malloc(v->cp_size))){r=ENOMEM;goto fail;}
+	memcpy(tx->cp,v->cp,v->cp_size);
+	if(v->orphan_count){
+		tx->orphans=malloc(v->orphan_count*sizeof(*tx->orphans));
+		if(!tx->orphans){r=ENOMEM;goto fail;}
+		memcpy(tx->orphans,v->orphans,v->orphan_count*sizeof(*tx->orphans));
+		tx->orphan_count=v->orphan_count;
+	}
+	if((r=f2fs_tx_load_logs(tx))||(r=f2fs_tx_import_journals(tx)))goto fail;
+	*out=tx;
+	return 0;
+fail:
+	f2fs_tx_abort(tx);
+	return r;
+unlock:
+	mutex_unlock(&v->write_lock);
+	return r;
 }
 
 void f2fs_tx_abort(f2fs_tx*tx){
-	(void)tx;
+	if(!tx)return;
+	f2fs_volume*v=tx->v;
+	while(tx->pages){
+		f2fs_write_page*p=tx->pages;
+		tx->pages=p->next;
+		f2fs_free(p,sizeof(*p));
+	}
+	free(tx->orphans);
+	f2fs_free(tx->cp,v->cp_size);
+	f2fs_free(tx,sizeof(*tx));
+	mutex_unlock(&v->write_lock);
 }
 
 int f2fs_tx_commit(f2fs_tx*tx){
-	(void)tx;
-	return ENOSYS;
-}
-
-int f2fs_tx_node(f2fs_tx*tx,uint32_t nid,uint8_t**raw){
-	(void)tx;(void)nid;(void)raw;
-	return ENOSYS;
-}
-
-int f2fs_tx_new_node(f2fs_tx*tx,uint32_t ino,uint32_t noffset,
-	uint32_t*nid,uint8_t**raw){
-	(void)tx;(void)ino;(void)noffset;(void)nid;(void)raw;
-	return ENOSYS;
-}
-
-int f2fs_tx_drop_node(f2fs_tx*tx,uint32_t nid){
-	(void)tx;(void)nid;
-	return ENOSYS;
+	if(!tx)return EINVAL;
+	int r=tx->error;
+	if(!r)r=f2fs_tx_place_nodes(tx);
+	if(!r)r=f2fs_tx_pack(tx);
+	f2fs_tx_abort(tx);
+	return r;
 }
 
 int f2fs_tx_orphan(f2fs_tx*tx,uint32_t ino,bool add){
-	(void)tx;(void)ino;(void)add;
-	return ENOSYS;
-}
-
-int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
-	const bio_crypt_ctx*crypto,void*page){
-	(void)tx;(void)ino;(void)logical;(void)crypto;(void)page;
-	return ENOSYS;
-}
-
-int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
-	const bio_crypt_ctx*crypto,const void*page){
-	(void)tx;(void)ino;(void)logical;(void)crypto;(void)page;
-	return ENOSYS;
-}
-
-int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
-	(void)tx;(void)ino;(void)logical;
-	return ENOSYS;
+	if(!tx||ino<=tx->v->root_ino||ino>=tx->v->max_nid)return EINVAL;
+	for(size_t i=0;i<tx->orphan_count;i++)if(tx->orphans[i]==ino){
+		if(!add)tx->orphans[i]=tx->orphans[--tx->orphan_count];
+		return 0;
+	}
+	if(!add)return ENOENT;
+	if(tx->orphan_count>=1020U*(F2FS_BLOCKS_PER_SEG-8-tx->v->cp_payload))return ENOSPC;
+	uint32_t*next=realloc(tx->orphans,(tx->orphan_count+1)*sizeof(*next));
+	if(!next)return ENOMEM;
+	tx->orphans=next;tx->orphans[tx->orphan_count++]=ino;
+	return 0;
 }
 
 int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
@@ -83,16 +125,18 @@ int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
 	return ENOSYS;
 }
 
-int f2fs_tx_rotate_logs(f2fs_tx*tx){
-	(void)tx;
-	return ENOSYS;
-}
-
 int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry){
 	(void)tx;(void)geometry;
 	return ENOSYS;
 }
 
 int f2fs_writer_sync(optical_super*super){
-	return super?optical_check_media(super):EINVAL;
+	f2fs_volume*v=f2fs_volume_of(super);
+	if(!v||!v->write_claim)return optical_check_media(super);
+	int r=mutex_lock(&v->write_lock);
+	if(!r){
+		r=v->write_poisoned?EUCLEAN:blk_flush(super->disk);
+		mutex_unlock(&v->write_lock);
+	}
+	return r;
 }
