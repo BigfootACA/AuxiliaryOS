@@ -64,10 +64,7 @@ static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 		.mbr_disk_signature=block_partition_le32(sector+440U),
 	};
 	int first_error=0;
-	spinlock_lock(&d->lifetime_lock);
-	d->partition=disk_info;
-	spinlock_unlock(&d->lifetime_lock);
-	blk_disk_notify_policy_change(d);
+	blk_partition_note(d,&disk_info);
 	for(unsigned i=0;i<4U;i++){
 		const uint8_t*entry=sector+446U+i*16U;
 		uint64_t logical_start=block_partition_le32(entry+8U),logical_count=block_partition_le32(entry+12U);
