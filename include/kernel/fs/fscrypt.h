@@ -21,6 +21,9 @@ struct file;
 #define FSCRYPT_KEY_DESCRIPTOR_SIZE 8U
 #define FSCRYPT_KEY_IDENTIFIER_SIZE 16U
 #define FSCRYPT_FILE_NONCE_SIZE 16U
+#define FSCRYPT_NOKEY_PREFIX_SIZE 149U
+#define FSCRYPT_NOKEY_DIGEST_SIZE 32U
+#define FSCRYPT_NOKEY_NAME_MAX 252U
 
 #define FSCRYPT_MODE_AES_256_XTS 1U
 #define FSCRYPT_MODE_AES_256_CTS 4U
@@ -61,6 +64,15 @@ typedef struct fscrypt_inode_info fscrypt_inode_info;
 typedef struct fscrypt_keyring{
 	fscrypt_master_key*keys;
 }fscrypt_keyring;
+
+typedef struct fscrypt_nokey_name{
+	uint32_t hash,minor_hash;
+	/* The exact ciphertext or the 149-byte prefix of a longer name. */
+	uint8_t prefix[FSCRYPT_NOKEY_PREFIX_SIZE];
+	uint8_t digest[FSCRYPT_NOKEY_DIGEST_SIZE];
+	uint8_t prefix_length;
+	bool abbreviated;
+}fscrypt_nokey_name;
 
 /* Format only; modes, flags, reserved bits and key availability are not validated. */
 /* Input and output must not overlap; errors leave both unchanged. */
@@ -115,8 +127,17 @@ extern int fscrypt_fname_encrypt(const fscrypt_inode_info*info,
 extern int fscrypt_fname_decrypt(const fscrypt_inode_info*info,
 	const void*ciphertext,size_t ciphertext_length,void*plaintext,size_t capacity,
 	size_t*plaintext_length);
+/* Prepare the directory with geometry.casefolded. The filesystem supplies
+ * plaintext folded with its configured Unicode tables, or the original
+ * bytes for invalid Unicode when its policy permits that fallback. */
+extern int fscrypt_fname_siphash(const fscrypt_inode_info*info,
+	const void*name,size_t length,uint64_t*hash);
 extern int fscrypt_fname_to_nokey(const void*ciphertext,size_t ciphertext_length,
 	uint32_t hash,uint32_t minor_hash,char*name,size_t capacity);
+/* No-key lookup uses the saved directory hash and must also match ciphertext. */
+extern int fscrypt_fname_from_nokey(const char*name,size_t length,fscrypt_nokey_name*out);
+extern int fscrypt_fname_match_nokey(const fscrypt_nokey_name*name,
+	const void*ciphertext,size_t length,bool*match);
 
 /* Trusted kernel callers only. The filesystem is pinned by the file handle. */
 #ifdef CONFIG_EXT4_FS

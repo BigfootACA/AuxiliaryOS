@@ -44,6 +44,7 @@ static int fscrypt_software_selftest(void){
 	fscrypt_inode_info*info=NULL;
 	uint8_t raw[32],uuid[16],id[16],*data=malloc(4096);
 	char name[256];
+	fscrypt_nokey_name nokey;
 	size_t used;
 	unsigned passed=0,failed=0;
 	if(!data)return ENOMEM;
@@ -91,6 +92,44 @@ static int fscrypt_software_selftest(void){
 			"overlong filename is rejected");
 		fscrypt_inode_destroy(info);
 	}
+	ctx.policy.flags=0;
+	geo.casefolded=true;
+	int r=fscrypt_inode_setup(&ring,&ctx,0x12345678,uuid,&geo,false,&info);
+	uint64_t hash;
+	check(!r&&!fscrypt_fname_siphash(info,"strasse",7,&hash)&&hash==UINT64_C(0xe5956657cffdc6de),
+		"derive the Linux v2 dirhash key and hash Unicode-folded name bytes");
+	check(!fscrypt_fname_siphash(info,"long normalized filename",24,&hash)&&
+		hash==UINT64_C(0x93ee38f112a69686),"hash a folded name spanning three SipHash words");
+	check(!fscrypt_fname_siphash(info,"\xff""A",2,&hash)&&hash==UINT64_C(0x0ace1faab8d23115),
+		"hash opaque plaintext for the non-strict invalid Unicode fallback");
+	fscrypt_inode_destroy(info);
+	info=NULL;
+	check(fscrypt_fname_siphash(info,"strasse",7,&hash)==ENOKEY,"a missing key cannot hash plaintext");
+
+	for(unsigned j=0;j<255;j++)data[j]=(uint8_t)j;
+	bool matched;
+	check(!fscrypt_fname_to_nokey(data,16,0x89abcdef,0x12345678,name,sizeof(name))&&
+		!strcmp(name,"782riXhWNBIAAQIDBAUGBwgJCgsMDQ4P"),"encode the Linux short nokey name vector");
+	check(!fscrypt_fname_from_nokey(name,strlen(name),&nokey)&&!nokey.abbreviated&&
+		nokey.hash==0x89abcdef&&nokey.minor_hash==0x12345678&&
+		!fscrypt_fname_match_nokey(&nokey,data,16,&matched)&&matched,
+		"recover both hashes and compare the complete short ciphertext");
+	static const char long_token[]=
+		"782riXhWNBIAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYn"
+		"KCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX"
+		"WFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaH"
+		"iImKi4yNjo-QkZKTlImiuSwUMtoEfkeCyftHDMZ2aEw7Y8IN_0wXTdI58HNa";
+	check(!fscrypt_fname_to_nokey(data,255,0x89abcdef,0x12345678,name,sizeof(name))&&
+		!strcmp(name,long_token),"encode the Linux abbreviated nokey name vector");
+	check(!fscrypt_fname_from_nokey(long_token,sizeof(long_token)-1,&nokey)&&nokey.abbreviated&&
+		nokey.hash==0x89abcdef&&nokey.minor_hash==0x12345678&&
+		!fscrypt_fname_match_nokey(&nokey,data,255,&matched)&&matched,
+		"recover hashes and match the prefix and digest of a long ciphertext");
+	data[254]^=1;
+	check(!fscrypt_fname_match_nokey(&nokey,data,255,&matched)&&!matched,
+		"the saved hash and prefix cannot hide changed ciphertext");
+	check(fscrypt_fname_from_nokey("782riXhWNBIAAQIDBAUGBwgJCgsMDQ4PAZ",34,&nokey)==ENOENT,
+		"reject a noncanonical base64url name with nonzero unused bits");
 	check(!fscrypt_keyring_remove(&ring,identifier)&&
 		fscrypt_inode_setup(&ring,&ctx,0x12345678,uuid,&geo,true,&info)==ENOKEY,
 		"key removal prevents further inode preparation");

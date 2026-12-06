@@ -59,7 +59,7 @@ int fscrypt_software_policy_supported(const fscrypt_policy_info*policy,
 	const fscrypt_policy_geometry*geometry){
 	int r=fscrypt_policy_supported(policy,geometry);
 	if(r)return r;
-	if(policy->version!=FSCRYPT_POLICY_V2||geometry->casefolded||
+	if(policy->version!=FSCRYPT_POLICY_V2||
 		policy->contents_mode!=FSCRYPT_MODE_AES_256_XTS||
 		policy->filenames_mode!=FSCRYPT_MODE_AES_256_CTS||
 		geometry->block_bits>16)return ENOTSUP;

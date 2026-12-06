@@ -13,6 +13,7 @@ enum{
 	KEY_IDENTIFIER=1,
 	PER_FILE_KEY=2,
 	IV_INO_LBLK_64_KEY=4,
+	DIRHASH_KEY=5,
 	IV_INO_LBLK_32_KEY=6,
 	INODE_HASH_KEY=7,
 };
@@ -124,25 +125,46 @@ static void sipround(uint64_t v[4]){
 	v[2]+=v[1],v[1]=rol(v[1],17)^v[2],v[2]=rol(v[2],32);
 }
 
-/* SipHash-2-4 of one little-endian u64, as used for IV_INO_LBLK_32. */
-static uint32_t hash_inode(uint64_t ino,const uint8_t key[16]){
-	uint64_t k0=get_le64(key),k1=get_le64(key+8),end=UINT64_C(8)<<56;
+static void siphash_word(uint64_t v[4],uint64_t word){
+	v[3]^=word;
+	sipround(v);
+	sipround(v);
+	v[0]^=word;
+}
+
+static uint64_t siphash(const uint8_t key[16],const uint8_t*data,size_t length){
+	uint64_t k0=get_le64(key),k1=get_le64(key+8),end=(uint64_t)length<<56;
 	uint64_t v[4]={
 		k0^UINT64_C(0x736f6d6570736575),k1^UINT64_C(0x646f72616e646f6d),
 		k0^UINT64_C(0x6c7967656e657261),k1^UINT64_C(0x7465646279746573),
 	};
-	uint32_t hash;
-	v[3]^=ino;
-	sipround(v),sipround(v);
-	v[0]^=ino;
-	v[3]^=end;
-	sipround(v),sipround(v);
-	v[0]^=end;
+	while(length>=8){
+		siphash_word(v,get_le64(data));
+		data+=8;
+		length-=8;
+	}
+	for(size_t i=0;i<length;i++)end|=(uint64_t)data[i]<<(i*8);
+	siphash_word(v,end);
 	v[2]^=0xff;
 	for(unsigned i=0;i<4;i++)sipround(v);
-	hash=(uint32_t)(v[0]^v[1]^v[2]^v[3]);
+	uint64_t hash=v[0]^v[1]^v[2]^v[3];
 	crypto_memzero(v,sizeof(v));
 	return hash;
+}
+
+static uint32_t hash_inode(uint64_t ino,const uint8_t key[16]){
+	uint8_t data[8];
+	fscrypt_put_le32(data,(uint32_t)ino);
+	fscrypt_put_le32(data+4,(uint32_t)(ino>>32));
+	return (uint32_t)siphash(key,data,sizeof(data));
+}
+
+int fscrypt_fname_siphash(const fscrypt_inode_info*info,const void*name,size_t length,uint64_t*hash){
+	if(!name||!length||!hash)return EINVAL;
+	if(!info)return ENOKEY;
+	if(!info->dirhash_key_ready)return EINVAL;
+	*hash=siphash(info->dirhash_key,name,length);
+	return 0;
 }
 
 int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*context,
@@ -178,6 +200,11 @@ int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*co
 		r=expand(master->prk,INODE_HASH_KEY,NULL,0,hash_key,sizeof(hash_key));
 		if(!r)info->hashed_ino=hash_inode(ino,hash_key);
 		crypto_memzero(hash_key,sizeof(hash_key));
+	}
+	if(!r&&!contents&&geometry->casefolded){
+		r=expand(master->prk,DIRHASH_KEY,context->nonce,sizeof(context->nonce),
+			info->dirhash_key,sizeof(info->dirhash_key));
+		if(!r)info->dirhash_key_ready=true;
 	}
 	if(!r&&contents&&crypto_equal(info->key,info->key+32,32))r=EKEYREJECTED;
 	if(r)fscrypt_inode_destroy(info);

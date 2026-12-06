@@ -57,6 +57,7 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 	uint8_t*raw;
 	uint8_t disk_name[255];
 	char display[FILE_NAME_MAX];
+	fscrypt_nokey_name search;
 	fscrypt_inode_info*key=NULL;
 	size_t find_len=find?strlen(find):0;
 	uint64_t blocks,physical;
@@ -74,6 +75,9 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 		else if(r)return r;
 		if(find&&key){
 			r=fscrypt_fname_encrypt(key,find,find_len,disk_name,sizeof(disk_name),&find_len);
+			if(r)goto release;
+		}else if(find&&nokey){
+			r=fscrypt_fname_from_nokey(find,find_len,&search);
 			if(r)goto release;
 		}
 	}
@@ -93,9 +97,8 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 				bool match;
 				if(encrypted&&dot)continue;
 				if(nokey){
-					r=fscrypt_fname_to_nokey(loc.name,loc.name_len,0,0,display,sizeof(display));
+					r=fscrypt_fname_match_nokey(&search,loc.name,loc.name_len,&match);
 					if(r)goto done;
-					match=!strcmp(find,display);
 				}else match=find_len==loc.name_len&&
 					!memcmp(key?(const void*)disk_name:find,loc.name,find_len);
 				if(match){

@@ -5,7 +5,10 @@
 #include<string.h>
 
 #define AES_BLOCK CRYPTO_AES_BLOCK_SIZE
-#define NOKEY_PREFIX 149U
+#define NOKEY_HASH_BYTES 8U
+#define NOKEY_RAW_SIZE (NOKEY_HASH_BYTES+FSCRYPT_NOKEY_PREFIX_SIZE+FSCRYPT_NOKEY_DIGEST_SIZE)
+
+static const char base64url[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 static int aes(const fscrypt_inode_info*info,crypto_algorithm algorithm,
 	uint8_t*data,size_t length,uint8_t*iv,bool encrypt){
@@ -102,24 +105,27 @@ int fscrypt_fname_decrypt(const fscrypt_inode_info*info,const void*ciphertext,si
 	return r;
 }
 
+static int nokey_digest(const uint8_t*ciphertext,size_t length,uint8_t digest[32]){
+	crypto_request request={.algorithm=CRYPTO_ALGORITHM_SHA256,
+		.src=ciphertext+FSCRYPT_NOKEY_PREFIX_SIZE,.length=length-FSCRYPT_NOKEY_PREFIX_SIZE,
+		.digest=digest,.digest_length=FSCRYPT_NOKEY_DIGEST_SIZE};
+	return crypto_submit_provider("software-hmac",&request);
+}
+
 int fscrypt_fname_to_nokey(const void*ciphertext,size_t length,uint32_t hash,
 	uint32_t minor_hash,char*name,size_t capacity){
-	static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	uint8_t raw[8+NOKEY_PREFIX+CRYPTO_SHA256_DIGEST_SIZE];
-	size_t used=0,size=8+MIN(length,(size_t)NOKEY_PREFIX);
+	uint8_t raw[NOKEY_RAW_SIZE];
+	size_t used=0,size=NOKEY_HASH_BYTES+MIN(length,(size_t)FSCRYPT_NOKEY_PREFIX_SIZE);
 	unsigned bits=0;
 	uint32_t acc=0;
 	if(!ciphertext||!name||length<AES_BLOCK)return EINVAL;
 	fscrypt_put_le32(raw,hash);
 	fscrypt_put_le32(raw+4,minor_hash);
-	memcpy(raw+8,ciphertext,size-8);
-	if(length>NOKEY_PREFIX){
-		crypto_request request={.algorithm=CRYPTO_ALGORITHM_SHA256,
-			.src=(const uint8_t*)ciphertext+NOKEY_PREFIX,.length=length-NOKEY_PREFIX,
-			.digest=raw+size,.digest_length=CRYPTO_SHA256_DIGEST_SIZE};
-		int r=crypto_submit_provider("software-hmac",&request);
+	memcpy(raw+NOKEY_HASH_BYTES,ciphertext,size-NOKEY_HASH_BYTES);
+	if(length>FSCRYPT_NOKEY_PREFIX_SIZE){
+		int r=nokey_digest(ciphertext,length,raw+size);
 		if(r)return r;
-		size+=CRYPTO_SHA256_DIGEST_SIZE;
+		size+=FSCRYPT_NOKEY_DIGEST_SIZE;
 	}
 	if(capacity<=(size*8+5)/6)return ENOBUFS;
 	for(size_t i=0;i<size;i++){
@@ -127,10 +133,62 @@ int fscrypt_fname_to_nokey(const void*ciphertext,size_t length,uint32_t hash,
 		bits+=8;
 		while(bits>=6){
 			bits-=6;
-			name[used++]=alphabet[(acc>>bits)&63U];
+			name[used++]=base64url[(acc>>bits)&63U];
 		}
 	}
-	if(bits)name[used++]=alphabet[(acc<<(6-bits))&63U];
+	if(bits)name[used++]=base64url[(acc<<(6-bits))&63U];
 	name[used]=0;
 	return 0;
+}
+
+static uint32_t get_le32(const uint8_t*p){
+	return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+
+int fscrypt_fname_from_nokey(const char*name,size_t length,fscrypt_nokey_name*out){
+	uint8_t raw[NOKEY_RAW_SIZE];
+	uint32_t acc=0;
+	unsigned bits=0;
+	size_t size=0;
+	if(!name||!out)return EINVAL;
+	if(length>FSCRYPT_NOKEY_NAME_MAX||length%4==1)return ENOENT;
+	for(size_t i=0;i<length;i++){
+		const char*p=strchr(base64url,name[i]);
+		if(!p||!name[i])return ENOENT;
+		acc=(acc<<6)|(uint32_t)(p-base64url);
+		bits+=6;
+		if(bits>=8){
+			bits-=8;
+			raw[size++]=(uint8_t)(acc>>bits);
+		}
+	}
+	if((acc&((1U<<bits)-1))||size<NOKEY_HASH_BYTES+AES_BLOCK||
+		(size>NOKEY_HASH_BYTES+FSCRYPT_NOKEY_PREFIX_SIZE&&size!=NOKEY_RAW_SIZE))return ENOENT;
+	memset(out,0,sizeof(*out));
+	out->hash=get_le32(raw);
+	out->minor_hash=get_le32(raw+4);
+	out->abbreviated=size==NOKEY_RAW_SIZE;
+	out->prefix_length=MIN(size-NOKEY_HASH_BYTES,(size_t)FSCRYPT_NOKEY_PREFIX_SIZE);
+	memcpy(out->prefix,raw+NOKEY_HASH_BYTES,out->prefix_length);
+	if(out->abbreviated)memcpy(out->digest,raw+NOKEY_HASH_BYTES+FSCRYPT_NOKEY_PREFIX_SIZE,
+		sizeof(out->digest));
+	return 0;
+}
+
+int fscrypt_fname_match_nokey(const fscrypt_nokey_name*name,const void*ciphertext,
+	size_t length,bool*match){
+	uint8_t digest[FSCRYPT_NOKEY_DIGEST_SIZE];
+	int r;
+	if(!name||!ciphertext||!match||name->prefix_length<AES_BLOCK||
+		name->prefix_length>sizeof(name->prefix))return EINVAL;
+	if(name->abbreviated&&name->prefix_length!=sizeof(name->prefix))return EINVAL;
+	*match=false;
+	if(!name->abbreviated){
+		*match=length==name->prefix_length&&!memcmp(name->prefix,ciphertext,length);
+		return 0;
+	}
+	if(length<=FSCRYPT_NOKEY_PREFIX_SIZE||memcmp(name->prefix,ciphertext,sizeof(name->prefix)))return 0;
+	r=nokey_digest(ciphertext,length,digest);
+	if(!r)*match=!memcmp(name->digest,digest,sizeof(digest));
+	return r;
 }
