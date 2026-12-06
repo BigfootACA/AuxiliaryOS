@@ -51,6 +51,7 @@ def seed_image(work):
     tree = work / "tree"
     tree.mkdir()
     (tree / "relocate").write_bytes(SEED)
+    (tree / "vault").mkdir()
     image = work / "fixture.img"
     with image.open("xb") as disk:
         disk.truncate(96 << 20)
@@ -82,6 +83,19 @@ def seed_image(work):
         attr = struct.pack("<II16xBBH", 0xf2f52011, 1, 9, 1, len(context)) + b"c" + context
         raw[pos:pos + 200] = attr.ljust(200, b"\0")
         raw[node + 2] |= 4
+        dirs = [off for off in range(0, len(raw), BLOCK)
+                if raw[off + 92:off + 97] == b"vault" and
+                struct.unpack_from("<H", raw, off)[0] >> 12 == 4]
+        if len(dirs) != 1 or not raw[dirs[0] + 3] & 1:
+            raise ValueError("expected the vault directory with inline xattrs")
+        directory = dirs[0]
+        # Use a per-inode filename key so using the parent's nonce for the
+        # child symlink cannot pass the host's independent CTS comparison.
+        context = bytes([2, 1, 4, 0, 0, 0, 0, 0]) + derive(1)[:16] + bytes(16)
+        attr = struct.pack("<II16xBBH", 0xf2f52011, 1, 9, 1, len(context)) + b"c" + context
+        pos = directory + 4052 - 50 * 4
+        raw[pos:pos + 200] = attr.ljust(200, b"\0")
+        raw[directory + 2] |= 4
     check_fs(image, work / "seed-fsck.log")
     return image, ino
 
@@ -111,6 +125,18 @@ def verify(build, work):
         disk.seek(int(match[3]) * BLOCK)
         if disk.read(BLOCK) != encrypt(ino, 1, bytes(expected[BLOCK:])):
             raise RuntimeError("relocated ciphertext differs from host calculation")
+        link = re.search(r"F2FS encrypted symlink ino=(\d+) block=(\d+) readlink verified", output)
+        if not link or not int(link[2]):
+            raise RuntimeError("guest did not verify the remounted symlink")
+        target = b"../documents/known-target"
+        padded = target.ljust((len(target) + 3) & ~3, b"\0")
+        key = derive(2, bytes([0x37]) * 16)[:32]
+        cipher = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
+        cbc = cipher.update(padded.ljust(32, b"\0")) + cipher.finalize()
+        cts = cbc[16:] + cbc[:len(padded) - 16]
+        disk.seek(int(link[2]) * BLOCK)
+        if disk.read(2 + len(cts)) != struct.pack("<H", len(cts)) + cts:
+            raise RuntimeError("symlink ciphertext differs from independent child-key CTS")
     check_fs(image, work / "guest-fsck.log")
     print(f"{match[0]}, host ciphertext verified, fsck clean")
 
