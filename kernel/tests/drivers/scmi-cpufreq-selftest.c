@@ -397,8 +397,8 @@ out:
 	for(unsigned i=0;i<ARRAY_SIZE(runtime_sensor_devs);i++)
 		if(runtime_sensor_devs[i].bus_registered)
 			(void)device_unregister(&runtime_sensor_devs[i]);
+	thermal_tree_release(tree);
 	(void)cleanup();
-	/* The thermal registry retains the DT and its holder for zone attributes. */
 }
 
 static int scmi_cpufreq_selftest(void){

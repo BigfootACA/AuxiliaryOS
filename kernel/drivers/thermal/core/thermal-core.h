@@ -101,6 +101,9 @@ extern void thermal_ref_get(unsigned*users);
 extern void thermal_ref_put(unsigned*users);
 extern bool thermal_same_provider(device*dev,fdt tree,int node);
 extern int thermal_parse_tree_locked(device*dev);
+extern void thermal_tree_release(fdt tree);
+/* Caller holds thermal_governor_lock and thermal_registry_lock. */
+extern void thermal_tree_release_locked(fdt tree);
 extern void thermal_parse_test_set_hook(int(*hook)(thermal_zone*));
 extern int thermal_resolve_limits(
 	uint32_t lower,uint32_t upper,unsigned maximum,

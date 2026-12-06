@@ -191,6 +191,14 @@ void thermal_native_sensor_changed(device*dev,bool registered){
 	if(r)log_warn("failed to parse native sensor thermal zones: %s",strerror(r));
 }
 
+void thermal_tree_release(fdt tree){
+	mutex_lock_uninterruptible(&thermal_governor_lock);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_tree_release_locked(tree);
+	mutex_unlock(&thermal_registry_lock);
+	mutex_unlock(&thermal_governor_lock);
+}
+
 int thermal_device_register(thermal_device*thermal){
 	int r;
 	if(

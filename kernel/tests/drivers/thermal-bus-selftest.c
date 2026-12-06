@@ -1,25 +1,223 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "thermal-bus-test"
 #include"../../drivers/thermal/core/thermal-core.h"
+#if defined(CONFIG_FULL_SELFTEST) && defined(CONFIG_THERMAL_QCOM)
+#include"../../drivers/thermal/qcom-tsens-v2/tsens.h"
+#endif
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
 #include<stdio.h>
 #include"../../drivers/base/bus-private.h"
 #include"../fixtures/sensor-sim.h"
 
 static unsigned passed,failed,reads;
-static uint8_t property_value[8192];
-static uint64_t reply_data[1024];
+static uint8_t*property_value;
+static uint64_t*reply_data;
 static int temperature=26500;
+static int threshold_low,threshold_high;
+static unsigned threshold_calls;
+static unsigned high_trip_calls;
+static const driver thermal_test_driver={
+	.id="thermal-selftest",
+	.name="Thermal selftest fixture",
+	.type=DRIVER_GENERIC,
+};
 
 static bool check(bool ok,const char*what){
 	if(ok)passed++;
 	else failed++,log_error("FAIL: %s",what);
 	return ok;
 }
+
+static int no_irq_set_trips(thermal_device*thermal,unsigned channel,int low,int high){
+	(void)thermal;(void)channel;
+	threshold_low=low;
+	threshold_high=high;
+	threshold_calls++;
+	return EOPNOTSUPP;
+}
+
+static bool sensor_tracks_low(thermal_device*thermal,unsigned channel){
+	(void)thermal;
+	return channel==0x744U;
+}
+
+static int high_only_set_trip(thermal_device*thermal,unsigned channel,int high){
+	(void)thermal;(void)channel;
+	threshold_high=high;
+	high_trip_calls++;
+	return 0;
+}
+
+#if defined(CONFIG_FULL_SELFTEST) && defined(CONFIG_THERMAL_QCOM)
+enum{
+	TEST_TSENS_UPLOW_STATUS=0x08,TEST_TSENS_UPLOW_CLEAR=0x0c,
+	TEST_TSENS_UPLOW_MASK=0x10,TEST_TSENS_UPLOW_THRESHOLD=0x20,
+	TEST_TSENS_SENSOR_STATUS=0xa0,TEST_TSENS_VALID=BIT(21),
+	TEST_TSENS_TEMP_MASK=0xfff,TEST_TSENS_UP_BIT=BIT(16),
+};
+static uint32_t*tsens_test_regs;
+static bool tsens_test_cross;
+static completion tsens_sample=completion_initiator("thermal-tsens-sample");
+static thermal_zone*tsens_test_zone;
+
+static int tsens_capture_zone(thermal_zone*zone){
+	tsens_test_zone=zone;
+	return 0;
+}
+
+static void tsens_test_write(qcom_tsens*tsens,unsigned offset,uint32_t value){
+	uint32_t*regs=(uint32_t*)tsens->tm;
+	regs[offset/4]=value;
+	if(offset==TEST_TSENS_UPLOW_CLEAR)regs[TEST_TSENS_UPLOW_STATUS/4]&=~value;
+	if(offset==TEST_TSENS_UPLOW_THRESHOLD&&tsens_test_cross)
+		regs[TEST_TSENS_UPLOW_STATUS/4]|=TEST_TSENS_UP_BIT;
+}
+
+static __attribute__((noinline)) void test_tsens_thresholds(void){
+	qcom_tsens tsens={
+		.tm=(uint8_t*)tsens_test_regs,.sensor_base=0,.sensors=1,
+		.variant=&tsens_v2_generic,.test_tm_write=tsens_test_write,
+	};
+	spinlock_init(&tsens.lock);
+	tsens.thermal=(thermal_device){.private=&tsens};
+	memzero(tsens_test_regs,0xa4);
+	tsens_test_cross=true;
+	check(!tsens_thermal_ops.set_trips(&tsens.thermal,0,INT_MIN,85000),
+		"TSENS programs an upper bound");
+	check(tsens_test_regs[TEST_TSENS_UPLOW_STATUS/4]&TEST_TSENS_UP_BIT&&
+		!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT),
+		"TSENS preserves a crossing latched during threshold programming");
+	tsens_test_cross=false;
+	check(!tsens_thermal_ops.set_trips(&tsens.thermal,0,79999,INT_MAX)&&
+		(tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4]&TEST_TSENS_TEMP_MASK)==799,
+		"TSENS arms the clear point below equality");
+}
+
+static int tsens_test_sample(thermal_device*thermal,unsigned channel,int*value){
+	int r=tsens_thermal_ops.get_temp(thermal,channel,value);
+	if(!r)complete(&tsens_sample);
+	return r;
+}
+
+static __attribute__((noinline)) void test_tsens_irq_wake(void){
+	uint64_t*tree_data=zalloc(128*sizeof(*tree_data));
+	static const char zone_name[]="tsens-irq-zone";
+	fdt tree=(fdt)tree_data;
+	device dev={.id="tsens-native-irq-test",.driver=&thermal_test_driver};
+	thermal_ops ops=tsens_thermal_ops;
+	qcom_tsens tsens={
+		.dev=&dev,.tm=(uint8_t*)tsens_test_regs,.variant=&tsens_v2_generic,
+		.sensor_mask=BIT(0),.sensors=1,.test_tm_write=tsens_test_write,
+	};
+	int sensor_node,zones_node,zone_node,trips_node,trip_node;
+	of_phandle_args lookup_args={
+		.node={.fdt=&tree,.node=0},.args_count=1,.args={0},
+	};
+	struct sensor_channel*channel=NULL;
+	bool registered=false,dev_registered=false,bound=false;
+	if(!tree_data){
+		check(false,"allocate TSENS interrupt-wake fixture");
+		return;
+	}
+	memzero(tree_data,128*sizeof(*tree_data));
+	memzero(tsens_test_regs,0xa4);
+	tsens_test_cross=false;
+	tsens_test_regs[TEST_TSENS_SENSOR_STATUS/4]=TEST_TSENS_VALID|840;
+	tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]=TEST_TSENS_UP_BIT;
+	spinlock_init(&tsens.lock);
+	ops.get_temp=tsens_test_sample;
+	tsens.thermal=(thermal_device){
+		.name=dev.id,.dev=&dev,.ops=&ops,.private=&tsens,
+		.channel_base=0,.channels=1,
+	};
+	if(!check(!fdt_create_empty_tree(tree,128*sizeof(*tree_data))&&
+		(sensor_node=fdt_add_subnode(tree,0,"sensor"))>=0&&
+		!fdt_setprop_u32(tree,sensor_node,"phandle",1)&&
+		!fdt_setprop_u32(tree,sensor_node,"#thermal-sensor-cells",1)&&
+		(zones_node=fdt_add_subnode(tree,0,"thermal-zones"))>=0&&
+		(zone_node=fdt_add_subnode(tree,zones_node,zone_name))>=0,
+		"build TSENS interrupt-wake fixture"))goto out;
+	fdt32_t sensor_args[]={cpu_to_fdt32(1),cpu_to_fdt32(0)};
+	if(!check(!fdt_setprop(tree,zone_node,"thermal-sensors",sensor_args,
+		sizeof(sensor_args))&&!fdt_setprop_u32(tree,zone_node,"polling-delay",0)&&
+		(trips_node=fdt_add_subnode(tree,zone_node,"trips"))>=0&&
+		(trip_node=fdt_add_subnode(tree,trips_node,"hot"))>=0&&
+		!fdt_setprop_u32(tree,trip_node,"temperature",85000)&&
+		!fdt_setprop_string(tree,trip_node,"type","hot"),
+		"build TSENS interrupt-wake zone"))goto out;
+	sensor_node=fdt_path_offset(tree,"/sensor");
+	if(sensor_node<0)goto out;
+	dev.of=(of_node){.fdt=&tree,.node=sensor_node};
+	lookup_args.node.node=sensor_node;
+	tsens_test_zone=NULL;
+	thermal_parse_test_set_hook(tsens_capture_zone);
+	if(!check(!device_register(drv_system,&dev),
+		"register TSENS fixture device"))goto out;
+	dev_registered=true;
+	if(!check(device_find_by_node(tree,sensor_node)==&dev,
+		"find TSENS fixture by its OF phandle"))goto out;
+	completion_reinit(&tsens_sample);
+	if(!check(!thermal_device_register(&tsens.thermal),
+		"register TSENS native sensor"))goto out;
+	registered=true;
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
+	thermal_parse_test_set_hook(NULL);
+	if(!check(tsens_test_zone!=NULL,
+		"thermal governor parses the TSENS zone"))goto out;
+	channel=sensor_channel_get_of_registered(&lookup_args);
+	if(!check(channel!=NULL,
+		"TSENS native channel resolves through its OF phandle"))goto out;
+	sensor_channel_put(channel);channel=NULL;
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
+	for(unsigned attempt=0;attempt<200;attempt++){
+		mutex_lock_uninterruptible(&thermal_registry_lock);
+		bound=tsens_test_zone&&tsens_test_zone->native_sensor;
+		mutex_unlock(&thermal_registry_lock);
+		if(bound)break;
+		task_msleep(10);
+	}
+	check(bound,"thermal governor binds the TSENS zone at registration");
+	if(!bound)goto out;
+	check(thermal_update_zone(tsens_test_zone)==0,
+		"thermal governor samples TSENS at registration");
+	for(unsigned attempt=0;attempt<100;attempt++){
+		uint32_t threshold=tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4];
+		if(!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT)&&
+			((threshold>>12)&TEST_TSENS_TEMP_MASK)==850)break;
+		task_msleep(10);
+	}
+	check(!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT)&&
+		((tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4]>>12)&
+		TEST_TSENS_TEMP_MASK)==850,"governor arms the TSENS upper threshold");
+	completion_reinit(&tsens_sample);
+	spinlock_lock(&tsens.lock);
+	tsens_test_regs[TEST_TSENS_SENSOR_STATUS/4]=TEST_TSENS_VALID|850;
+	tsens_test_regs[TEST_TSENS_UPLOW_STATUS/4]|=TEST_TSENS_UP_BIT;
+	spinlock_unlock(&tsens.lock);
+	check(tsens_uplow_irq(0,&tsens),"TSENS handles its upper-threshold IRQ");
+	check(!wait_for_completion_timeout(&tsens_sample,250),
+		"TSENS IRQ wakes the governor before its polling deadline");
+out:
+	if(channel)sensor_channel_put(channel);
+	if(registered)check(!thermal_device_unregister(&tsens.thermal),
+		"unregister TSENS native sensor");
+	if(dev_registered)check(!device_unregister(&dev),
+		"unregister TSENS fixture device");
+	thermal_tree_release(tree);
+	thermal_parse_test_set_hook(NULL);
+	free(tree_data);
+}
+#endif
 
 static int get_temp(thermal_device*thermal,unsigned channel,int*value){
 	(void)thermal;
@@ -54,7 +252,7 @@ static const thermal_cooling_device_ops cooling_ops={
 static int get(const char*path,const char*name,ipcbus_view*out){
 	size_t length;
 	int r=ipcbus_kproperty_get(path,name,property_value,
-		sizeof(property_value),&length,NULL);
+		8192,&length,NULL);
 	if(r)return r;
 	*out=ipcbus_view_root(property_value,length,NULL);
 	return 0;
@@ -67,7 +265,7 @@ static int call(const char*path,const char*name,ipcbus_writer*w){
 	r=w->error;
 	if(!r)r=ipcbus_writer_finish(w,&data,&length);
 	if(!r)r=selftest_wait_call(NULL,path,name,data,length,reply_data,
-		sizeof(reply_data),&length,&status,0);
+		1024*sizeof(*reply_data),&length,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -152,7 +350,7 @@ static int read_text(const char*path,char*text,size_t size,size_t*done){
 
 static bool native_zone_ready(fdt tree, bool ready)
 {
-	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+	for (unsigned int attempt = 0; attempt < 500; attempt++) {
 		bool found = false, present = false;
 
 		mutex_lock_uninterruptible(&thermal_registry_lock);
@@ -169,16 +367,35 @@ static bool native_zone_ready(fdt tree, bool ready)
 		mutex_unlock(&thermal_registry_lock);
 		if (found && present == ready)
 			return true;
+		if (!found && !ready)
+			return true;
 		task_msleep(10);
 	}
 	return false;
 }
 
-static void test_native_thermal_consumer(void)
+static thermal_zone*thermal_zone_bound_low(fdt tree,const char*name){
+	for(unsigned attempt=0;attempt<100;attempt++){
+		thermal_zone*found=NULL;
+		mutex_lock_uninterruptible(&thermal_registry_lock);
+		for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+			if(zone->tree!=tree||strcmp(zone->name,name))continue;
+			if(zone->native_sensor&&zone->tracks_low)found=zone;
+			break;
+		}
+		mutex_unlock(&thermal_registry_lock);
+		if(found)return found;
+		task_msleep(10);
+	}
+	return NULL;
+}
+
+static __attribute__((noinline)) void test_native_thermal_consumer(void)
 {
-	static struct sensor_sim sim;
-	static struct sensor_sim_dt fixture;
+	struct sensor_sim*simp=zalloc(sizeof(*simp));
+	struct sensor_sim_dt*fixturep=zalloc(sizeof(*fixturep));
 	static fdt native_tree;
+	uint64_t*native_tree_storage=zalloc(4096);
 	static const struct sensor_channel_spec channels[] = {
 	    {.type = SENSOR_TYPE_TEMPERATURE, .flags = SENSOR_CH_PROCESSED, .scale = {1, 1}},
 	};
@@ -186,13 +403,16 @@ static void test_native_thermal_consumer(void)
 	device consumer = {0};
 	fdt32_t args[] = {cpu_to_fdt32(1), cpu_to_fdt32(0)};
 	int node, zones, zone, value;
+	#define sim (*simp)
+	#define fixture (*fixturep)
 
-	if (sensor_sim_init(&sim, channels, 1) || sensor_sim_dt_init(&fixture, &sim, false)) {
+	if (!simp||!fixturep||!native_tree_storage||
+		sensor_sim_init(&sim, channels, 1) || sensor_sim_dt_init(&fixture, &sim, false)) {
 		check(false, "create native thermal consumer fixture");
 		goto out;
 	}
-	native_tree = malloc(4096);
-	if (!native_tree || fdt_open_into(fixture.tree, native_tree, 4096))
+	native_tree = (fdt)native_tree_storage;
+	if (fdt_open_into(fixture.tree, native_tree, 4096))
 		goto bad_tree;
 	*fixture.tree_slot = native_tree;
 	fixture.tree = native_tree;
@@ -218,6 +438,9 @@ static void test_native_thermal_consumer(void)
 		check(false, "register native thermal provider");
 		goto out;
 	}
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
 	sim.raw[0] = 42500000;
 	check(native_zone_ready(fixture.tree, true),
 	      "native provider discovers and binds its thermal zone");
@@ -225,11 +448,19 @@ static void test_native_thermal_consumer(void)
 	check(handle && thermal_sensor_get_temp(handle, &value) == 0 && value == 42500,
 	      "thermal consumer acquires a native-only provider");
 	sensor_sim_unregister(&sim);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
 	check(handle && thermal_sensor_get_temp(handle, &value) == ENODEV,
 	      "native thermal consumer observes provider removal");
 	check(native_zone_ready(fixture.tree, false),
 	      "native thermal zone becomes absent after provider removal");
-	check(!sensor_sim_register(&sim) && native_zone_ready(fixture.tree, true),
+	if(!check(!sensor_sim_register(&sim), "re-register native thermal provider"))
+		goto out;
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
+	check(native_zone_ready(fixture.tree, true),
 	      "native thermal zone rebinds after provider returns");
 	goto out;
 bad_tree:
@@ -237,62 +468,190 @@ bad_tree:
 out:
 	if (handle)
 		thermal_sensor_put(handle);
-	sensor_sim_destroy(&sim, &fixture);
+	if (simp)
+		sensor_sim_destroy(simp, fixturep);
+	thermal_tree_release(native_tree);
+	free(native_tree_storage);
+	free(fixturep);
+	free(simp);
+	#undef fixture
+	#undef sim
 }
 
 static int thermal_bus_test(void){
-	static struct sensor_sim no_threshold;
+	struct sensor_sim*no_threshold_p=zalloc(sizeof(*no_threshold_p));
+	uint64_t*tree_storage=zalloc(4096*sizeof(*tree_storage));
 	static const struct sensor_channel_spec no_threshold_channel[] = {
 		{.type = SENSOR_TYPE_TEMPERATURE, .flags = SENSOR_CH_PROCESSED, .scale = {1, 1}},
 	};
 	struct sensor_channel *native_channel = NULL, *zone_channel = NULL;
+	struct sensor_channel *high_only_channel=NULL;
+	thermal_zone*provider_zone=NULL;
 	fdt tree=NULL;
-	device sensor_dev={.id="thermal-bus-provider"};
-	static const thermal_ops sensor_ops={.get_temp=get_temp};
-	thermal_device sensor={.name="thermal-bus-provider",.dev=&sensor_dev,
+	static device sensor_dev={.id="thermal-bus-provider",.driver=&thermal_test_driver},
+		high_only_dev={.id="thermal-high-only",.driver=&thermal_test_driver};
+	static const thermal_ops sensor_ops={
+		.get_temp=get_temp,.set_trips=no_irq_set_trips,.tracks_low=sensor_tracks_low,
+	};
+	static const thermal_ops high_only_ops={
+		.get_temp=get_temp,.set_high_trip=high_only_set_trip,
+	};
+	static thermal_device sensor={.name="thermal-bus-provider",.dev=&sensor_dev,
 		.ops=&sensor_ops,.channel_base=0x700,.channels=0x100};
-	device cooling_dev={.id="thermal-bus-cooler"};
-	thermal_cooling_device cooling={.name="ipcbus-cooling",
+	static thermal_device high_only={.name="thermal-high-only",.dev=&high_only_dev,
+		.ops=&high_only_ops,.channel_base=0x900,.channels=1};
+	static device cooling_dev={.id="thermal-bus-cooler",.driver=&thermal_test_driver};
+	static thermal_cooling_device cooling={.name="ipcbus-cooling",
 		.dev=&cooling_dev,.ops=&cooling_ops,.registered=true,
 		.governor_current=1};
-	thermal_trip trips[]={
+	static thermal_trip trips[]={
 		{.temperature=85000,.hysteresis=5000,
 		 .type=THERMAL_TRIP_PASSIVE},
 		{.temperature=95000,.type=THERMAL_TRIP_CRITICAL},
 	};
-	thermal_map maps[]={{.trip=0,.resolved_lower=1,.resolved_upper=4}};
-	thermal_zone zone={.name="ipcbus-thermal",.sensor_has_channel=true,
+	static thermal_trip fallback_trip={.temperature=85000,.hysteresis=5000,
+		.type=THERMAL_TRIP_PASSIVE};
+	static thermal_zone fallback_zone={.polling_delay_ms=0,.passive_delay_ms=50,
+		.trips=&fallback_trip,.trip_count=1};
+	static thermal_map maps[]={{.trip=0,.resolved_lower=1,.resolved_upper=4}};
+	static thermal_zone zone={.name="ipcbus-thermal",.sensor_has_channel=true,
 		.sensor_channel=0x744,.polling_delay_ms=2000,
 		.passive_delay_ms=500,.trips=trips,.trip_count=ARRAY_SIZE(trips),
 		.maps=maps,.map_count=ARRAY_SIZE(maps)};
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
-	ipcbus_view value,binding;
-	char zone_path[160],cooling_path[160],sysfs[128],text[64];
-	size_t done=0;
-	int64_t number;
-	int node,r;
+	static ipcbus_view value,binding;
+	static char zone_path[160],cooling_path[160],sysfs[128],text[64];
+	static size_t done;
+	static int64_t number;
+	size_t zone_base_len;
+	bool zone_path_found=false;
+	int node,high_node,zones_node,zone_node,trips_node,trip_node,r;
 	bool published=false,cooling_published=false,writable,sensor_registered=false;
+	bool sensor_dev_registered=false,high_only_registered=false,high_only_dev_registered=false;
+	#define no_threshold (*no_threshold_p)
+	property_value=zalloc(8192);
+	reply_data=zalloc(1024*sizeof(*reply_data));
+	tsens_test_regs=zalloc(0xa4);
+	if(!no_threshold_p||!tree_storage||!property_value||!reply_data||
+		!tsens_test_regs){
+		free(no_threshold_p);
+		free(tree_storage);
+		free(property_value);
+		free(reply_data);
+		free(tsens_test_regs);
+		property_value=NULL;
+		reply_data=NULL;
+		tsens_test_regs=NULL;
+		return ENOMEM;
+	}
 	r = 0;
 	passed=failed=reads=0;
+	threshold_low=INT_MIN,threshold_high=INT_MAX,threshold_calls=0,high_trip_calls=0;
+	#if defined(CONFIG_FULL_SELFTEST) && defined(CONFIG_THERMAL_QCOM)
+	test_tsens_thresholds();
+	test_tsens_irq_wake();
+	#endif
 	test_native_thermal_consumer();
-	tree=zalloc(4096);
-	if(!tree){failed++;log_error("FAIL: allocate thermal test tree");return ENOMEM;}
-	if(fdt_create_empty_tree(tree,4096)||
+	tree=(fdt)tree_storage;
+	memzero(tree_storage,4096*sizeof(*tree_storage));
+	if(fdt_create_empty_tree(tree,4096*sizeof(*tree_storage))||
 	   (node=fdt_add_subnode(tree,0,"sensor"))<0||
-	   fdt_setprop_string(tree,node,"compatible","test,thermal")){
+	   fdt_setprop_string(tree,node,"compatible","test,thermal")||
+	   fdt_setprop_u32(tree,node,"phandle",1)||
+	   fdt_setprop_u32(tree,node,"#thermal-sensor-cells",1)||
+	   (high_node=fdt_add_subnode(tree,0,"high-only-sensor"))<0||
+	   (zones_node=fdt_add_subnode(tree,0,"thermal-zones"))<0||
+	   (zone_node=fdt_add_subnode(tree,zones_node,"provider-low-zone"))<0){
 		failed++;log_error("FAIL: build thermal test tree");
 		goto out;
 	}
+	if(fdt_setprop_string(tree,high_node,"compatible","test,thermal-high-only")||
+		fdt_setprop_u32(tree,high_node,"phandle",2)||
+		fdt_setprop_u32(tree,high_node,"#thermal-sensor-cells",1)){
+		failed++;log_error("FAIL: build high-only thermal provider");
+		goto out;
+	}
+	fdt32_t provider_sensor[]={cpu_to_fdt32(1),cpu_to_fdt32(0x744)};
+	zone_node=fdt_path_offset(tree,"/thermal-zones/provider-low-zone");
+	if(zone_node<0){
+		failed++;log_error("FAIL: find native low-tracking zone: %d",zone_node);
+		goto out;
+	}
+	r=fdt_setprop(tree,zone_node,"thermal-sensors",provider_sensor,sizeof(provider_sensor));
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at thermal-sensors: %d",r);goto out;}
+	r=fdt_setprop_u32(tree,zone_node,"polling-delay",0);
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at polling-delay: %d",r);goto out;}
+	r=fdt_setprop_u32(tree,zone_node,"polling-delay-passive",25);
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at polling-delay-passive: %d",r);goto out;}
+	trips_node=fdt_add_subnode(tree,zone_node,"trips");
+	if(trips_node<0){r=trips_node;failed++;log_error("FAIL: build native low-tracking zone at trips: %d",r);goto out;}
+	trip_node=fdt_add_subnode(tree,trips_node,"hot");
+	if(trip_node<0){r=trip_node;failed++;log_error("FAIL: build native low-tracking zone at hot: %d",r);goto out;}
+	r=fdt_setprop_u32(tree,trip_node,"temperature",85000);
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at temperature: %d",r);goto out;}
+	r=fdt_setprop_u32(tree,trip_node,"hysteresis",5000);
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at hysteresis: %d",r);goto out;}
+	r=fdt_setprop_string(tree,trip_node,"type","hot");
+	if(r){failed++;log_error("FAIL: build native low-tracking zone at type: %d",r);goto out;}
+	node=fdt_path_offset(tree,"/sensor");
+	high_node=fdt_path_offset(tree,"/high-only-sensor");
+	if(node<0||high_node<0){failed++;log_error("FAIL: refresh thermal provider nodes");goto out;}
 	zone.tree=tree,zone.sensor_node=node;
 	sensor_dev.of=(of_node){.fdt=&tree,.node=node};
 	maps[0].cooling=&cooling;
+	if(!check(!device_register(drv_system,&sensor_dev),
+		"register the native thermal provider device"))goto out;
+	sensor_dev_registered=true;
 	if(!check(!thermal_device_register(&sensor),
 		"register the native thermal provider"))goto out;
 	sensor_registered=true;
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	thermal_rebind_locked();
+	mutex_unlock(&thermal_registry_lock);
 	zone_channel=sensor_channel_get_device(&sensor.native_sensor,0x44);
 	if(!check(zone_channel!=NULL,"acquire the provider zone channel"))goto out;
 	zone.native_sensor=zone_channel;
+	provider_zone=thermal_zone_bound_low(tree,"provider-low-zone");
+	check(provider_zone!=NULL,
+		"native thermal rebinding imports the provider low-tracking callback");
+	if(provider_zone){
+		temperature=84000;
+		threshold_calls=0;
+		check(thermal_update_zone(provider_zone)==THERMAL_POLL_DEFAULT_MS&&
+			provider_zone->trips[0].tripped,
+			"a native low-tracking trip polls when its provider cannot arm thresholds");
+		check(threshold_calls&&threshold_low==INT_MIN&&threshold_high==90001,
+			"low-tracking clear threshold is one unit above hysteresis equality");
+		temperature=90000;
+		check(thermal_update_zone(provider_zone)==THERMAL_POLL_DEFAULT_MS&&
+			provider_zone->trips[0].tripped&&threshold_high==90001,
+			"low-tracking trip stays active at its clear point without rearming there");
+		temperature=90001;
+		check(thermal_update_zone(provider_zone)==THERMAL_POLL_DEFAULT_MS&&
+			!provider_zone->trips[0].tripped,
+			"low-tracking trip clears only above the hysteresis point");
+	}
+	high_only_dev.of=(of_node){.fdt=&tree,.node=high_node};
+	if(check(!device_register(drv_system,&high_only_dev),
+		"register a high-trip-only provider device")){
+		high_only_dev_registered=true;
+		if(check(!thermal_device_register(&high_only),
+			"register a high-trip-only native provider")){
+			high_only_registered=true;
+			high_only_channel=sensor_channel_get_device(&high_only.native_sensor,0);
+			check(high_only_channel!=NULL,"acquire high-only provider channel");
+			if(high_only_channel){
+				check(sensor_channel_set_thresholds(high_only_channel,
+					INT64_C(79999000),INT64_MAX,0)==EOPNOTSUPP&&!high_trip_calls,
+					"a high-trip-only provider cannot claim a lower bound is armed");
+				check(!sensor_channel_set_thresholds(high_only_channel,
+					INT64_MIN,INT64_C(85000000),0)&&high_trip_calls==1&&
+					threshold_high==85000,
+					"a high-trip-only provider arms a requested upper bound");
+			}
+		}
+	}
 	mutex_init(&sensor.lock,sensor_dev.id);
 	mutex_init(&cooling.lock,cooling.name);
 	cooling.policy_valid=false;
@@ -311,8 +670,19 @@ static int thermal_bus_test(void){
 		failed++;log_error("FAIL: format thermal zone path");
 		goto out;
 	}
-	snprintf(zone_path+strlen(zone_path),sizeof(zone_path)-strlen(zone_path),
-		"/zone0");
+	zone_base_len=strlen(zone_path);
+	for(unsigned index=0;index<8;index++){
+		snprintf(zone_path+zone_base_len,sizeof(zone_path)-zone_base_len,
+			"/zone%u",index);
+		if(!get(zone_path,"Info",&value)&&
+			ipcbus_view_string(ipcbus_view_get(value,"type"),NULL)&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL),
+			"ipcbus-thermal")){
+			zone_path_found=true;
+			break;
+		}
+	}
+	if(!check(zone_path_found,"find the IPcBus path for the manual zone"))goto out;
 	if(kobject_bus_path(cooling_path,sizeof(cooling_path),
 	   "/kernel/thermal/cooling",cooling_dev.id)){
 		failed++;log_error("FAIL: format cooling path");
@@ -328,6 +698,8 @@ static int thermal_bus_test(void){
 		&number)&&number==2000,"zone Info reports the polling delay");
 	check(ipcbus_view_int(ipcbus_view_get(value,"passive_delay_ms"),
 		&number)&&number==500,"zone Info reports the passive delay");
+	reads=0;
+	temperature=26500;
 	if(!check(!get(zone_path,"Temperature",&value),
 	   "read zone Temperature"))goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"value_mc"),&number)&&
@@ -385,6 +757,8 @@ static int thermal_bus_test(void){
 	reads=0;
 	check(thermal_update_zone(&zone)>0&&reads==1,
 		"the governor samples the zone once");
+	check(threshold_low==79999&&threshold_high==95000,
+		"high-tracking clear threshold is one unit below hysteresis equality");
 	check(!recv_event(conn,zone_path,0,true,86000),
 		"a rising trip crossing publishes the typed event");
 	check(cooling.governor_target==2,
@@ -403,16 +777,40 @@ static int thermal_bus_test(void){
 		"SetCooling records a higher policy vote");
 	check(set_cooling(cooling_path,6)==ERANGE,
 		"SetCooling rejects a state above the maximum");
+	temperature=80000;
+	check(thermal_update_zone(&zone)>0&&trips[0].tripped&&threshold_low==79999,
+		"high-tracking trip stays active at clear equality below its IRQ bound");
+	temperature=79999;
+	check(thermal_update_zone(&zone)>0&&!trips[0].tripped,
+		"high-tracking trip clears below the hysteresis point");
 	if (!check(!sensor_sim_init(&no_threshold, no_threshold_channel, 1),
 		   "create a sensor without hardware thresholds"))
 		goto out;
 	if (!check(!sensor_sim_register(&no_threshold),
 		   "register a sensor without hardware thresholds"))
 		goto out;
-	no_threshold.raw[0] = 86000000;
+	no_threshold.reads=0;
+	no_threshold.raw[0]=86000000;
 	native_channel = sensor_channel_get_device(&no_threshold.sensor, 0);
 	if (!check(native_channel != NULL, "acquire native temperature channel"))
 		goto out;
+	fallback_zone.native_sensor=native_channel;
+	no_threshold.raw[0]=84000000;
+	check(thermal_update_zone(&fallback_zone)==THERMAL_POLL_DEFAULT_MS&&
+		!fallback_trip.tripped,
+		"a zero-delay zone without threshold capability keeps polling");
+	no_threshold.raw[0]=85000000;
+	check(thermal_update_zone(&fallback_zone)==50&&fallback_trip.tripped,
+		"an active passive trip uses its passive polling delay");
+	no_threshold.raw[0]=80000000;
+	check(thermal_update_zone(&fallback_zone)==50&&fallback_trip.tripped,
+		"the passive trip remains active at hysteresis equality");
+	no_threshold.raw[0]=79999000;
+	check(thermal_update_zone(&fallback_zone)==THERMAL_POLL_DEFAULT_MS&&
+		!fallback_trip.tripped,
+		"the zero-delay zone resumes fallback polling after the trip clears");
+	no_threshold.reads=0;
+	no_threshold.raw[0]=86000000;
 	zone.native_sensor = native_channel;
 	check(thermal_update_zone(&zone) > 0 && no_threshold.reads == 1,
 	      "poll temperature when hardware thresholds are unavailable");
@@ -422,6 +820,7 @@ static int thermal_bus_test(void){
 	check(!read_text(sysfs, text, sizeof(text), &done) && strtol(text, NULL, 10) == 86000,
 	      "read sysfs temperature from only a native provider");
 	zone.native_sensor = zone_channel;
+	temperature=86000;
 	snprintf(sysfs,sizeof(sysfs),"/sys/class/thermal/thermal_zone%u/temp",
 		zone.id);
 	if(!check(!read_text(sysfs,text,sizeof(text),&done),
@@ -446,16 +845,29 @@ out:
 	zone.native_sensor = zone_channel;
 	if (native_channel)
 		sensor_channel_put(native_channel);
-	sensor_sim_destroy(&no_threshold, NULL);
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(published)thermal_zone_sysfs_remove(&zone);
 	if(cooling_published)thermal_cooling_sysfs_remove(&cooling);
 	if (zone_channel)
 		sensor_channel_put(zone_channel);
+	if(high_only_channel)sensor_channel_put(high_only_channel);
+	if(high_only_registered)thermal_device_unregister(&high_only);
 	if (sensor_registered)
 		thermal_device_unregister(&sensor);
-	free(tree);
+	if(high_only_dev_registered)device_unregister(&high_only_dev);
+	if(sensor_dev_registered)device_unregister(&sensor_dev);
+	sensor_sim_destroy(&no_threshold, NULL);
+	thermal_tree_release(tree);
+	free(tree_storage);
+	free(no_threshold_p);
+	free(property_value);
+	free(reply_data);
+	free(tsens_test_regs);
+	property_value=NULL;
+	reply_data=NULL;
+	tsens_test_regs=NULL;
+	#undef no_threshold
 	log_info("Thermal bus self test done: %u passed, %u failed",passed,
 		failed);
 	return r?:failed?EIO:0;

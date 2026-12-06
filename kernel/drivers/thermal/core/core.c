@@ -11,6 +11,7 @@ thermal_tree*thermal_trees;
 task*thermal_worker;
 static int(*thermal_parse_test_hook)(thermal_zone*);
 static uint64_t thermal_read_warn_at;
+static void thermal_release_bindings_locked(void);
 
 void thermal_parse_test_set_hook(int(*hook)(thermal_zone*)){
 	thermal_parse_test_hook=hook;
@@ -59,6 +60,38 @@ static void thermal_zone_list_discard(thermal_zone*zones){
 		if(!thermal_zone_sysfs_remove(zones))thermal_zone_free(zones);
 		zones=next;
 	}
+}
+
+static thermal_tree*thermal_tree_find_locked(fdt tree){
+	for(thermal_tree*parsed=thermal_trees;parsed;parsed=parsed->next)
+		if(parsed->tree==tree)return parsed;
+	return NULL;
+}
+
+void thermal_tree_release_locked(fdt tree){
+	thermal_tree*parsed=thermal_tree_find_locked(tree);
+	thermal_tree**tree_link;
+	thermal_zone**zone_link;
+	thermal_zone*discard=NULL;
+	if(!parsed)return;
+	thermal_release_bindings_locked();
+	for(zone_link=&thermal_zones;*zone_link;){
+		thermal_zone*zone=*zone_link;
+		if(zone->tree!=tree){
+			zone_link=&zone->next;
+			continue;
+		}
+		*zone_link=zone->next;
+		zone->next=discard;
+		discard=zone;
+	}
+	for(tree_link=&thermal_trees;*tree_link&&*tree_link!=parsed;
+		tree_link=&(*tree_link)->next);
+	if(*tree_link)*tree_link=parsed->next;
+	free(parsed);
+	mutex_unlock(&thermal_registry_lock);
+	thermal_zone_list_discard(discard);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
 }
 
 static int thermal_zone_parse_trips(thermal_zone*zone,fdt*holder){
