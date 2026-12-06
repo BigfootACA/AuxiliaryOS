@@ -149,6 +149,7 @@ int bio_crypt_set_ctx(bio*b,const blk_crypto_key*key,const uint64_t dun[BLK_CRYP
 	if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
 	memzero(ctx,sizeof(*ctx));
 	ctx->bc_key=key;
+	ctx->software=false;
 	memcpy(ctx->bc_dun,dun,sizeof(ctx->bc_dun));
 	b->crypt_ctx=ctx;
 	return 0;

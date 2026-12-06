@@ -132,6 +132,7 @@ struct bio_crypt_ctx{
 	const blk_crypto_key*bc_key;
 	uint64_t bc_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
 	const void*fscrypt_inode;
+	bool software; /* transient raw key, never retain in a hardware keyslot */
 };
 
 struct blk_crypto_ll_ops{

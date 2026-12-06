@@ -10,6 +10,7 @@
 
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/time/timer.h>
@@ -345,7 +346,7 @@ static int bio_validate(bio*b){
 		bool supported;
 		unsigned unit;
 		if(unlikely(!key))RET(EINVAL);
-		supported=b->disk->queue->crypto_passthrough||
+		supported=b->crypt_ctx->software||b->disk->queue->crypto_passthrough||
 			blk_crypto_config_supported(b->disk->queue->crypto_profile,&key->crypto_cfg);
 		if(unlikely(!supported))RET(ENOTSUP);
 		unit=key->crypto_cfg.data_unit_size;
@@ -416,6 +417,43 @@ static void blk_bio_exit(gendisk*disk){
 	for(;disk;disk=disk->parent)blk_disk_exit_io(disk);
 }
 
+/* File DUNs have reached the leaf queue. Preserve the original vectors
+ * until every unit succeeds and never forward a transient key to ICE. */
+static int software_bio(bio*b){
+	bio_crypt_ctx ctx=*b->crypt_ctx;
+	const blk_crypto_key*key=ctx.bc_key;
+	unsigned unit=key->crypto_cfg.data_unit_size;
+	if(key->crypto_cfg.key_type!=BLK_CRYPTO_KEY_TYPE_RAW||
+		key->crypto_cfg.crypto_mode!=BLK_ENCRYPTION_MODE_AES_256_XTS||
+		key->size!=64||b->crypt_keyslot)return ENOTSUP;
+	uint8_t*buf=malloc(b->bytes);
+	if(!buf)return ENOMEM;
+	bio_vec vec={.data=buf,.len=b->bytes};
+	bio child={.disk=b->disk,.op=b->op,.sector=b->sector,.holder=b->holder,
+		.raw_write_unprotected=b->raw_write_unprotected,
+		.vecs=&vec,.vec_count=1,.bytes=b->bytes};
+	int r=0;
+	if(b->op==BIO_READ)r=submit_bio(&child);
+	else for(size_t i=0,off=0;i<b->vec_count;off+=b->vecs[i++].len)
+		memcpy(buf+off,b->vecs[i].data,b->vecs[i].len);
+	for(size_t off=0;!r&&off<b->bytes;off+=unit){
+		uint8_t iv[16];
+		for(unsigned i=0;i<sizeof(iv);i++)iv[i]=ctx.bc_dun[i/8]>>(8*(i%8));
+		crypto_request request={.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=b->op==BIO_WRITE,
+			.key=key->bytes,.key_length=key->size,.iv=iv,.iv_length=sizeof(iv),
+			.src=buf+off,.dst=buf+off,.length=unit};
+		r=crypto_submit_provider("software-aes",&request);
+		if(!r&&off+unit<b->bytes)r=bio_crypt_ctx_advance(&ctx,unit);
+	}
+	if(!r&&b->op==BIO_WRITE)r=submit_bio(&child);
+	if(!r&&b->op==BIO_READ)
+		for(size_t i=0,off=0;i<b->vec_count;off+=b->vecs[i++].len)
+			memcpy(b->vecs[i].data,buf+off,b->vecs[i].len);
+	crypto_memzero(buf,b->bytes);
+	free(buf);
+	return r;
+}
+
 int submit_bio(bio*b){
 	int r;
 	bool dispatch=false;
@@ -429,6 +467,11 @@ int submit_bio(bio*b){
 	if(unlikely((r=blk_bio_enter(b->disk))!=0))return r;
 	if(unlikely((r=bio_validate(b))!=0))goto done;
 	completion_init(&b->done,"bio");
+	if(b->crypt_ctx&&b->crypt_ctx->software&&!b->disk->queue->crypto_passthrough){
+		r=software_bio(b);
+		bio_endio(b,r);
+		goto done;
+	}
 	completion_init(&req.done,"block-request");
 	req.crypt_ctx=b->crypt_ctx;
 	b->status=EINPROGRESS;
