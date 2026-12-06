@@ -234,7 +234,8 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
     def test_all(self):
         self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '
                        'group_runs_case all-smp1 && group_runs_case memtestdbg && '
-                       'group_selected runner-groups')
+                       'group_selected runner-groups && ! group_selected userdata')
+        self.run_shell('RUN_GROUP_LIST=(all userdata); group_selected userdata')
 
     def test_bootmgrd(self):
         for case in ('startup', 'selftest', 'writer', 'ovmf-mock',

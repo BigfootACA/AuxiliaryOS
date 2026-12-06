@@ -560,7 +560,10 @@ group_explicit(){
 group_matches_case(){
 	local name="$1" mode="${2:-}" group
 	for group in "${RUN_GROUP_LIST[@]}";do
-		[ "$group" = all ]&&return 0
+		if [ "$group" = all ];then
+			case "$name" in userdata|userdata-qemu-fixtures)continue;; esac
+			return 0
+		fi
 		case "$name" in
 			"$group")return 0;;
 			"$group"-*)[ "$mode" != exact ]&&return 0;;
