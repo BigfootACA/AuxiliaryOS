@@ -119,7 +119,8 @@ class Adb:
         self.report = None
         self.serial = f"127.0.0.1:{port}"
         self.exe = os.environ.get("ADB", "adb")
-        self.env = dict(os.environ, ANDROID_USER_HOME=str(state), ADB_VENDOR_KEYS=str(state / "adbkey"),
+        self.env = dict(os.environ, HOME=str(state), ANDROID_USER_HOME=str(state),
+                        ADB_VENDOR_KEYS=str(state / ".android" / "adbkey"),
                         ADB_SERVER_SOCKET=f"localfilesystem:{self.socket}", ADB_MDNS_AUTO_CONNECT="0")
 
     def client(self, *args, check=True):
@@ -134,6 +135,7 @@ class Adb:
                     state = await asyncio.to_thread(self.client, "-s", self.serial, "get-state", check=False)
                     if state.stdout.strip() == b"device":
                         return
+                    await asyncio.to_thread(self.client, "reconnect", "offline", check=False)
                 await asyncio.sleep(0.3)
         raise RuntimeError("guest or private ADB server exited")
 
@@ -221,12 +223,15 @@ class Adb:
 async def providing(adb, catalog, before_read=None, *, expected_eof=None):
     async with adb.stream(AUXFS) as (reader, writer):
         provider = Provider(catalog, before_read)
+        closing = False
 
         async def serve():
+            nonlocal closing
             try:
                 await provider.serve(reader, writer)
             except ProviderEOF:
-                if expected_eof is None or not expected_eof.is_set():
+                if not closing and (expected_eof is None or
+                                    not expected_eof.is_set()):
                     raise
             except ValueError as error:
                 if (expected_eof is None or not expected_eof.is_set() or
@@ -241,6 +246,7 @@ async def providing(adb, catalog, before_read=None, *, expected_eof=None):
                     await adb.wait_manifest(catalog.manifest)
                 yield
             finally:
+                closing = True
                 task.cancel()
 
 
@@ -294,11 +300,12 @@ async def transaction(adb, catalog, target, reconnect, abort):
                 break
             await asyncio.sleep(0.2)
     check(status["state"] == "interrupted" and status["result"] is None, "transaction did not pause")
-    await adb.command("status", ident)
     if abort:
         await adb.command("abort", ident)
     else:
-        async with providing(adb, catalog):
+        resume_done = asyncio.Event()
+        resume_done.set()
+        async with providing(adb, catalog, expected_eof=resume_done):
             await adb.command("resume", ident)
     final = await adb.status(ident)
     check(final["state"] == ("aborted" if abort else "completed"), "wrong terminal state")
@@ -344,10 +351,14 @@ async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         adb = Adb(state, port)
+        (state / ".android").mkdir()
         adb.socket.unlink(missing_ok=True)
         stack.callback(adb.socket.unlink, missing_ok=True)
-        adb.client("keygen", str(state / "adbkey"))
-        stack.callback((state / "adbkey").unlink, missing_ok=True)
+        adb.client("keygen", str(state / ".android" / "adbkey"))
+        shutil.copyfile(state / ".android" / "adbkey.pub", state / "adbkey.pub")
+        stack.callback((state / ".android" / "adbkey").unlink, missing_ok=True)
+        stack.callback((state / ".android" / "adbkey.pub").unlink, missing_ok=True)
+        stack.callback((state / "adbkey.pub").unlink, missing_ok=True)
         env = dict(adb.env, O=str(args.build), ADBD_TCP_STATE=str(state),
                    ADB_KEYS=str(state / "adbkey.pub"))
         if trust_key is not None:

@@ -220,7 +220,7 @@ static int handle_request(struct auxfs_fuse *fuse, const fuse_in_header *input,
 			.minor = FUSE_KERNEL_MINOR_VERSION,
 			.max_readahead = request->max_readahead,
 			.max_write = AUXFS_READ_LIMIT,
-			.max_pages = 256,
+			.max_pages = 16,
 			.time_gran = 1,
 		};
 		return reply(fuse, input->unique, 0, &output, sizeof(output));

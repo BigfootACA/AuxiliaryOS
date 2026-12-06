@@ -123,7 +123,11 @@ class Provider:
                     if not request or kind not in (4, 6, 8, 10):
                         raise ValueError("invalid provider operation or request id")
                     try:
-                        await self.operation(kind, request, body, writer)
+                        if kind == 6 and self.before_read:
+                            await self.read_with_disconnect(kind, request, body,
+                                                           reader, writer)
+                        else:
+                            await self.operation(kind, request, body, writer)
                     except (struct.error, UnicodeError):
                         writer.write(frame(0x7fff, 1, request, struct.pack("<I", 1)))
                     except RequestError as exc:
@@ -133,6 +137,25 @@ class Provider:
         finally:
             writer.close()
             await writer.wait_closed()
+
+    async def read_with_disconnect(self, kind, request, body, reader, writer):
+        operation = asyncio.create_task(
+            self.operation(kind, request, body, writer))
+        closed = asyncio.create_task(reader.read(1))
+        try:
+            done, _ = await asyncio.wait((operation, closed),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if closed in done:
+                data = closed.result()
+                if data:
+                    raise ValueError("unexpected provider frame during READ")
+                raise ProviderEOF("provider transport closed during READ")
+            await operation
+        finally:
+            for task in (operation, closed):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(operation, closed, return_exceptions=True)
 
     async def operation(self, kind, request, body, writer):
         if kind == 4:

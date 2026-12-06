@@ -81,7 +81,8 @@ kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-nogrant.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.pem
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-mock-tls.pem
 endif
-$(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
+$(O)/kernel/fs/kifs/builtin.S.o: $(TOPDIR)/kernel/fs/kifs/Makefile \
+	$(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 ifeq ($(TEST_FIXTURES),1)
 target-flags-kernel-fs-kifs += -DKIFS_TEST_CONTENTS

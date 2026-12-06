@@ -264,7 +264,7 @@ int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	InstantiationArgs args = {
 		.default_stack_size = AUXINSTALL_WASM_STACK,
 		.host_managed_heap_size = AUXINSTALL_WASM_HEAP,
-		.max_memory_pages = AUXINSTALL_WASM_MEMORY / 65536,
+		.max_memory_pages = 0,
 	};
 	wasm_module_t module = NULL;
 	wasm_module_inst_t instance = NULL;

@@ -46,6 +46,7 @@ fixture_wrap="${AUXINSTALL_FIXTURE_WRAP:-}"
 [ -z "$fixture_wrap" ]||fixture_wrap="$(realpath "$fixture_wrap")"
 fixture_stage="${AUXINSTALL_FIXTURE_STAGE:-}"
 [ -z "$fixture_stage" ]||fixture_stage="$(realpath "$fixture_stage")"
+board_serial="${AUXINSTALL_BOARD_SERIAL:-}"
 cd "$topdir"
 qemu="${QEMU:-qemu-system-aarch64}"
 accel="${QEMU_ACCEL:-$("$topdir/utils/qemu-accel.sh" "$qemu")}"
@@ -90,6 +91,9 @@ fi
 if [ -n "$fixture_stage" ];then
 	[ "$(stat -c %s "$fixture_stage")" = 32 ]||fail "invalid AUXINSTALL fixture stage key: $fixture_stage"
 fi
+if [ -n "$board_serial" ];then
+	case "$board_serial" in *$'\n'*|*$'\r'*) fail "invalid AUXINSTALL board serial";; esac
+fi
 scratch="$(mktemp -d "$state/image.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 install -D -m 0600 "$keys" "$scratch/etc/adb/adb_keys"
@@ -100,6 +104,12 @@ if [ -n "$trust_key" ];then
 fi
 if [ -n "$report_key" ];then
 	install -D -m 0400 "$report_key" "$scratch/etc/auxinstall/report.key"
+	chmod 0700 "$scratch/etc/auxinstall"
+fi
+if [ -n "$board_serial" ];then
+	mkdir -p "$scratch/etc/auxinstall"
+	printf '%s' "$board_serial" >"$scratch/etc/auxinstall/board.serial"
+	chmod 0400 "$scratch/etc/auxinstall/board.serial"
 	chmod 0700 "$scratch/etc/auxinstall"
 fi
 if [ -n "$fixture_wrap" ];then
@@ -116,6 +126,7 @@ cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
 	printf '%s\n' etc/adb etc/adb/adb_keys
 	[ -z "$trust_key" ]||printf '%s\n' etc/trust.d "etc/trust.d/$trust_id"
 	[ -z "$report_key" ]||printf '%s\n' etc/auxinstall etc/auxinstall/report.key
+	[ -z "$board_serial" ]||printf '%s\n' etc/auxinstall etc/auxinstall/board.serial
 	[ -z "$fixture_wrap" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/wrap
 	[ -z "$fixture_stage" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/stage
 }|
