@@ -5971,6 +5971,47 @@ static void test_rofs_encrypted(const char*target){
 	check(denied,"encrypted f2fs data is unavailable without a key");
 }
 
+/* The focused runner supplies a disposable F2FS disk containing plain. */
+static void test_f2fs_checkpoint_write(void){
+	const char*dir="/tmp/ktest-f2fs-write";
+	const char*path="/tmp/ktest-f2fs-write/plain";
+	const off_t offset=2048LL*4096;
+	unsigned char*page=malloc(4096),*copy=malloc(4096);
+	int writer=-1,reader=-1;
+	bool mounted=false;
+	check(page&&copy,"allocate F2FS checkpoint test pages");
+	if(!page||!copy)goto out;
+	for(unsigned i=0;i<4096;i++)page[i]=(unsigned char)(i*19U+7U);
+	if(mkdir(dir,0755)&&errno!=EEXIST){check(false,"create F2FS mount point");goto out;}
+	mounted=mount("/dev/vdb",dir,"f2fs",0,"rw")==0;
+	check(mounted,"mount the supplied F2FS image read-write");
+	if(!mounted)goto out;
+	writer=open(path,O_RDWR);
+	reader=open(path,O_RDONLY);
+	check(writer>=0&&reader>=0,"open independent F2FS descriptions");
+	if(writer<0||reader<0)goto out;
+	check(pwrite(writer,page,4096,4096)==4096,"replace an existing F2FS block");
+	check(pwrite(writer,page,4096,offset)==4096,"extend a sparse F2FS file through a direct node");
+	check(fsync(writer)==0,"sync the F2FS file descriptor");
+	check(pread(reader,copy,4096,offset)==4096&&!memcmp(copy,page,4096),
+		"an older F2FS descriptor reads the committed mapping");
+	close(writer);writer=-1;close(reader);reader=-1;
+	if(umount(dir)){check(false,"unmount the written F2FS image");goto out;}
+	mounted=mount("/dev/vdb",dir,"f2fs",MS_RDONLY,"ro")==0;
+	check(mounted,"remount the written F2FS image read-only");
+	if(!mounted)goto out;
+	reader=open(path,O_RDONLY);
+	check(reader>=0&&pread(reader,copy,4096,4096)==4096&&!memcmp(copy,page,4096),
+		"F2FS remount retains the replaced block");
+	check(reader>=0&&pread(reader,copy,4096,offset)==4096&&!memcmp(copy,page,4096),
+		"F2FS remount retains the extended block");
+out:
+	if(reader>=0)close(reader);
+	if(writer>=0)close(writer);
+	if(mounted)check(umount(dir)==0,"release the F2FS test volume");
+	free(copy);free(page);
+}
+
 static void test_readonly_filesystems(void){
 	static const char*const types[]={"exfat","ntfs","f2fs"};
 	static const bool enabled[]={
@@ -14450,6 +14491,7 @@ int main(int argc,char**argv){
 			{"shell-cmdsubst",test_shell_cmdsubst},
 			{"rofs",test_readonly_filesystems},
 			{"tombstone",test_tombstone},
+			{"f2fs-write",test_f2fs_checkpoint_write},
 		};
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);
