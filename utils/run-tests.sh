@@ -412,8 +412,6 @@ validate_of_selection(){
 	done
 }
 VALID_GROUPS="$VALID_GROUPS partmgr"
-VALID_GROUPS="$VALID_GROUPS device-acl"
-VALID_GROUPS="$VALID_GROUPS devtmpfs-snapshot"
 
 validate_group_registry(){
 	local name base
@@ -1233,7 +1231,7 @@ run_case(){
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE '(^|[^[:alnum:]_])FAIL:' "$log")))
-	if [ "$name" != mac-enforcing ];then
+	if [ "$name" != security-mac-enforcing ];then
 		bad_suites=$((bad_suites+$(grep -cE 'avc: denied.*permissive=1' "$log")))
 	fi
 	# an empty suite did not exercise anything, even when it reports no failure
@@ -2307,7 +2305,7 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 		'MAC enforcement passed' "MAC enforcing objects, replacement and locking"
 	for mode in 0 1;do
-		expect_in "mac-enforcing" "$LOGDIR/mac-enforcing.log" \
+		expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 			"avc: denied .*write.*scontext=system_u:system_r:test_denied_t:s0 tcontext=system_u:object_r:test_object_t:s0 tclass=file permissive=$mode" \
 			"MAC denial in kmsg with permissive=$mode"
 	done
@@ -2804,6 +2802,7 @@ if group_selected fileio;then
 		echo "FAIL fileio-initramfs: test archive shadows the trusted confd executable"
 		FAILURES=$((FAILURES+1))
 	fi
+fi
 SECCOMP_ARGS="loglevel=6 poweroff_after_test ktest_only=seccomp"
 if [ "${ARCH:-arm64}" = arm64 ];then
 	SECCOMP_ARGS="$SECCOMP_ARGS driver_selftest=seccomp-binding"
@@ -2846,20 +2845,26 @@ expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	"ipcbus syscalls release objects only after copy-out succeeds"
 run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
+	'devtmpfs snapshot self test: PASS' \
+	"a devtmpfs initialization snapshot keeps removed entries alive"
+
 run_case "security-device-acl" 2 yes "loglevel=6 driver_selftest=device-acl-fixture poweroff_after_test ktest_only=access-device-acl"
 expect_in "security-device-acl" "$LOGDIR/security-device-acl.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"device and ipcbus access follow grants and revocations"
 
 run_case "security-device-policy" 2 yes "loglevel=6 driver_selftest=device-acl-fixture poweroff_after_test ktest_only=access-device-policy"
+run_case "security-device-policy-batch" 2 yes "loglevel=6 driver_selftest=devfs-batch-policy kernel_only_test"
+expect_in "security-device-policy-batch" "$LOGDIR/security-device-policy-batch.log" \
+	'devtmpfs batch policy: mode 0400, expected 0400' \
+	"replacement nodes use current device policy"
+expect_in "security-device-policy-batch" "$LOGDIR/security-device-policy-batch.log" \
+	'devtmpfs batch policy: mode 0440, expected 0440' \
+	"a policy load after publication reaches replacement nodes"
 expect_in "security-device-policy" "$LOGDIR/security-device-policy.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"device policy changes apply to existing nodes and retain labels"
 
-run_case "devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
-expect_in "devtmpfs-snapshot" "$LOGDIR/devtmpfs-snapshot.log" \
-	'devtmpfs snapshot self test: PASS' \
-	"a devtmpfs initialization snapshot keeps removed entries alive"
 
 run_case "security" 2 yes "loglevel=6 poweroff_after_test ktest_only=security"
 case "${ARCH:-arm64}" in
