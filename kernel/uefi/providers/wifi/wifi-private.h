@@ -106,6 +106,7 @@ typedef struct efi_wifi_operation{
 
 typedef struct efi_wifi_child{
 	list node;
+	efi_wifi_station*station;
 	uintn_t handle;
 	uintn_t supplicant;
 	uintn_t backing;

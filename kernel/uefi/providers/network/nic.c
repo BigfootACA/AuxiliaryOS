@@ -17,6 +17,15 @@ done:
 	spinlock_unlock_irqrestore(&state->teardown_guard_lock,flags);
 }
 
+static void defer_nic_stubs(
+	efi_domain*domain,efi_net_state*state,uintn_t backing
+){
+	if(!state||!state->stubs||!backing)return;
+	(void)efi_protocol_defer_owned_free_many(
+		domain,state->stubs,1,&backing,1
+	);
+}
+
 typedef struct child_handle_output{
 	efi_domain*domain;
 	uintn_t address;
@@ -676,8 +685,10 @@ void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child
 			efi_status backing_status=efi_protocol_free_owned_guarded(
 				domain,child->backing,1
 			);
-			if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND)
+			if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND){
+				defer_nic_stubs(domain,state,child->backing);
 				remember_nic_guard(state,child->backing);
+			}
 		}
 		if(child->owner)task_put(child->owner);
 		free(child);
@@ -717,9 +728,10 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 		efi_status binding_status=efi_protocol_remove_binding_guarded(
 			domain,child->handle,&binding,child->backing,1
 		);
-		if(binding_status!=EFI_SUCCESS)remember_nic_guard(
-			nic->state,child->backing
-		);
+		if(binding_status!=EFI_SUCCESS){
+			defer_nic_stubs(domain,nic->state,child->backing);
+			remember_nic_guard(nic->state,child->backing);
+		}
 		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
 					 nic->handle, child->handle);
 		efi_net_child_put(domain,nic->state,child);
@@ -788,7 +800,10 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 		"efi-net: retaining NIC handle after teardown: %s",
 		efi_status_to_string(handle_status)
 	);
-	if(handle_status!=EFI_SUCCESS)remember_nic_guard(state,nic->backing);
+	if(handle_status!=EFI_SUCCESS){
+		defer_nic_stubs(domain,state,nic->backing);
+		remember_nic_guard(state,nic->backing);
+	}
 	if(nic->wait_handle){
 		(void)efi_event_set_readiness(domain,nic->wait_handle,NULL,NULL);
 		(void)efi_event_close(domain,nic->wait_handle);
@@ -800,12 +815,14 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 		efi_status backing_status=efi_protocol_free_owned_guarded(
 			domain,nic->backing,1
 		);
-		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND)log_warn(
-			"efi-net: deferring NIC backing release: %s",
-			efi_status_to_string(backing_status)
-		);
-		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND)
+		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND){
+			log_warn(
+				"efi-net: deferring NIC backing release: %s",
+				efi_status_to_string(backing_status)
+			);
+			defer_nic_stubs(domain,state,nic->backing);
 			remember_nic_guard(state,nic->backing);
+		}
 	}
 	free(nic);
 	(void)state;

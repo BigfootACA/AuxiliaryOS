@@ -149,6 +149,7 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	uintn_t*child_guards=calloc(EFI_PROTOCOL_LIMIT,sizeof(*child_guards));
 	size_t child_guard_count=0;
 	bool child_teardown_blocked=false;
+	bool stub_teardown_blocked=false;
 	while(station->children){
 		container_val(child,list_first(station->children),efi_wifi_child,node);
 		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
@@ -171,6 +172,7 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	}
 	efi_status handle_status=station->handle?
 		efi_protocol_remove_handle(domain,station->handle):EFI_SUCCESS;
+	stub_teardown_blocked=handle_status!=EFI_SUCCESS;
 	if(handle_status!=EFI_SUCCESS)log_warn(
 		"wifi: retaining station handle after teardown: %s",
 		efi_status_to_string(handle_status)
@@ -187,10 +189,10 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 				child_guards[child_guard_count++]=station->backing;
 			else if(!child_guards)child_teardown_blocked=true;
 		}
-		if((child_teardown_blocked||backing_free!=EFI_SUCCESS)&&
-			child_guards&&child_guard_count)
+		if(stub_teardown_blocked||child_teardown_blocked||backing_free!=EFI_SUCCESS)
 			(void)efi_protocol_defer_owned_free_many(
-				domain,station->stubs,1,child_guards,child_guard_count
+				domain,station->stubs,1,child_guards,
+				child_guards?child_guard_count:0
 			);
 		else if(!child_teardown_blocked&&backing_free==EFI_SUCCESS)
 			(void)efi_protocol_free_owned_guarded(domain,station->stubs,1);
@@ -216,7 +218,14 @@ void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*ch
 	bool destroy=--child->refs==0;
 	mutex_unlock(&state->lock);
 	if(destroy){
-		(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
+		efi_status backing_status=efi_protocol_free_owned_guarded(
+			domain,child->backing,1
+		);
+		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND&&
+			child->station&&child->station->stubs)
+			(void)efi_protocol_defer_owned_free_many(
+				domain,child->station->stubs,1,&child->backing,1
+			);
 		crypto_memzero(child,sizeof(*child));
 		free(child);
 	}
@@ -547,6 +556,7 @@ efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint
 		&handle,&gEfiSupplicantProtocolGuid,child->supplicant,emit_child,&emit
 	);
 	if(status==EFI_SUCCESS){
+			child->station=station;
 		child->handle=handle;
 		list_obj_add(&station->children,&child->node);
 	}
