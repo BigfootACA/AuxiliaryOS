@@ -231,7 +231,7 @@ static fs_driver f2fs_driver={
 	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
 	.fs_read=f2fs_file_read,.fs_write=f2fs_file_write,.fs_get_size=f2fs_file_size,
 	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,
-	.fs_readlink=optical_readlink,.fs_get_perm=f2fs_file_perm,.fs_statfs=f2fs_file_statfs,
+	.fs_readlink=f2fs_file_readlink,.fs_get_perm=f2fs_file_perm,.fs_statfs=f2fs_file_statfs,
 	.fs_get_label=optical_label,
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);

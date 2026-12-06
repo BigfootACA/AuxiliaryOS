@@ -761,7 +761,7 @@ int f2fs_inode_crypt_from_node(optical_super*super,f2fs_tx*tx,uint32_t ino,
 	if((r=mutex_lock(&volume->fscrypt_lock)))goto out;
 	locked=true;
 	r=fscrypt_inode_setup(&volume->fscrypt_keys,&context,ino,volume->uuid,
-		&geometry,true,&ref->info);
+		&geometry,S_ISREG(ns_le16(raw+NS_INODE_MODE)),&ref->info);
 	if(r)goto out;
 	ref->ino=ino;
 	ref->super=super;
@@ -1075,7 +1075,7 @@ static int ns_data_write_hook(void*ctx,uint32_t ino,uint64_t offset,
 	if(inode.encrypted)return ENOKEY;
 	if(inode.flags&F2FS_COMPR_FL)return ENOTSUP;
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
-	if((r=ns_inode_layout(store->super,raw,NULL,NULL,NULL,&data_offset,&capacity,NULL)))return r;
+	if((r=ns_inode_layout(store->super,raw,NULL,NULL,NULL,NULL,&data_offset,&capacity)))return r;
 	if(inode.inline_flags&F2FS_INLINE_DATA){
 		if(end<=capacity){
 			if(offset>inode.size)memset(raw+data_offset+inode.size,0,(size_t)(offset-inode.size));
@@ -1086,6 +1086,19 @@ static int ns_data_write_hook(void*ctx,uint32_t ino,uint64_t offset,
 		if((r=ns_inline_data_convert(store,ino,&inode,raw,capacity,data_offset)))return r;
 	}
 	return ns_data_write_range(store,ino,offset,data,bytes);
+}
+
+static int ns_write_encoded_symlink(void*ctx,uint32_t ino,const void*payload,size_t size){
+	f2fs_ns_store*store;
+	uint8_t*raw;
+	int r=ns_store_tx(ctx,&store);
+	if(r)return r;
+	if(!payload||size<18||size>=F2FS_BLOCK_SIZE||ns_le16(payload)!=size-2)return EINVAL;
+	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
+	if(!S_ISLNK(ns_le16(raw))||!(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)||
+		(raw[NS_INODE_INLINE]&F2FS_INLINE_DATA))return EINVAL;
+	/* CTS already encoded the target. The block goes through default-key. */
+	return ns_data_write_range(store,ino,0,payload,size);
 }
 
 static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
@@ -1215,14 +1228,28 @@ static int ns_prepare_context_hook(void*ctx,uint32_t parent,uint32_t ino,
 	return inode.encrypted?ENOKEY:ENODATA;
 }
 
-static int ns_prepare_symlink_hook(void*ctx,uint32_t parent,const uint8_t*target,
+static int ns_prepare_symlink_hook(void*ctx,uint32_t ino,const uint8_t*target,
 	size_t length,uint8_t*out,size_t capacity,size_t*used){
 	f2fs_ns_inode inode;
 	int r;
 	if((length&&!target)||!out||!used)return EINVAL;
 	if(length>capacity)return ENAMETOOLONG;
-	if((r=ns_inode_get_hook(ctx,parent,&inode)))return r;
-	if(inode.encrypted)return ENOKEY;
+	if((r=ns_inode_get_hook(ctx,ino,&inode)))return r;
+	if(!S_ISLNK(inode.mode))return EINVAL;
+	if(inode.encrypted){
+		f2fs_ns_store*store=ctx;
+		f2fs_inode_crypt_ref*ref=NULL;
+		size_t ciphertext=0;
+		if(capacity<19)return ENAMETOOLONG;
+		r=f2fs_inode_crypt_get(store->super,store->tx,ino,&ref);
+		if(!r)r=fscrypt_fname_encrypt(ref->info,target,length,out+2,capacity-3,&ciphertext);
+		if(!r){
+			ns_put_le16(out,ciphertext);
+			*used=2+ciphertext;
+		}
+		f2fs_inode_crypt_put(ref);
+		return r;
+	}
 	if(length)memcpy(out,target,length);
 	*used=length;
 	return 0;
@@ -1278,6 +1305,7 @@ int f2fs_ns_store_bind(f2fs_ns_store*store,optical_super*super,
 	ops->dir_resize=ns_dir_resize_hook;
 	ops->dir_convert_inline=ns_dir_convert_inline_hook;
 	ops->data_write=ns_data_write_hook;
+	ops->write_encoded_symlink=ns_write_encoded_symlink;
 	ops->data_truncate=ns_data_truncate_hook;
 	ops->xattr_set=ns_xattr_set_hook;
 	ops->xattr_remove=ns_xattr_remove_hook;
@@ -1702,14 +1730,20 @@ static int ns_create_common(const f2fs_ns_store_ops*ops,uint32_t parent,
 	inode.parent_ino=parent;
 	inode.mode=mode;
 	inode.links=S_ISDIR(mode)?2U:1U;
+	if(target&&parent_inode.encrypted){
+		inode.encrypted=true;
+		inode.inline_flags&=~(F2FS_INLINE_DATA|F2FS_DATA_EXIST);
+		if((r=ops->inode_write(ops->ctx,&inode)))goto fail;
+	}
 	if((r=ns_write_context(ops,parent,&inode)))goto fail;
 	if(S_ISDIR(mode)&&(r=ns_init_directory(ops,&inode,parent)))goto fail;
 	if(target){
 		if(target_length>4096U){r=ENAMETOOLONG;goto fail;}
 		if(!(encoded=malloc(4096U))){r=ENOMEM;goto fail;}
 		if(ops->prepare_symlink)
-			r=ops->prepare_symlink(ops->ctx,parent,target,target_length,encoded,4096U,
+			r=ops->prepare_symlink(ops->ctx,inode.ino,target,target_length,encoded,4096U,
 				&encoded_length);
+		else if(inode.encrypted)r=ENOTSUP;
 		else{
 			if(target_length>4096U){r=ENAMETOOLONG;goto fail;}
 			memcpy(encoded,target,target_length);
@@ -1717,8 +1751,12 @@ static int ns_create_common(const f2fs_ns_store_ops*ops,uint32_t parent,
 			r=0;
 		}
 		if(r)goto fail;
-		if(!ops->data_write){r=ENOTSUP;goto fail;}
-		if((r=ops->data_write(ops->ctx,inode.ino,0,encoded,encoded_length)))goto fail;
+		if(inode.encrypted){
+			if(!ops->write_encoded_symlink){r=ENOTSUP;goto fail;}
+			r=ops->write_encoded_symlink(ops->ctx,inode.ino,encoded,encoded_length);
+		}else if(ops->data_write)r=ops->data_write(ops->ctx,inode.ino,0,encoded,encoded_length);
+		else r=ENOTSUP;
+		if(r)goto fail;
 		inode.size=encoded_length;
 	}
 	if((r=ops->inode_write(ops->ctx,&inode)))goto fail;

@@ -46,6 +46,42 @@ int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags){
 	return r;
 }
 
+int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used){
+	if(!fo||!target||!used||fo->type!=FILE_SYMLINK)return EINVAL;
+	*used=0;
+	f2fs_view view;
+	int r=view_open(fo,&view);
+	if(r)return r;
+	optical_node*node=view.handle.userdata;
+	f2fs_inode*inode=node->private;
+	if(!inode->encrypted){
+		r=optical_readlink(&view.handle,target,capacity,used);
+		goto out;
+	}
+	if(inode->size<18||inode->size>=F2FS_BLOCK_SIZE){r=EUCLEAN;goto out;}
+	uint8_t*payload=malloc(inode->size);
+	if(!payload){r=ENOMEM;goto out;}
+	f2fs_inode_crypt_ref*ref=NULL;
+	r=f2fs_inode_crypt_from_node(node->super,NULL,inode->ino,inode->raw,&ref);
+	if(!r&&(inode->inline_flags&F2FS_INLINE_DATA)){
+		size_t offset=F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+4;
+		size_t end=F2FS_INODE_NID_OFFSET-inode->inline_xattr*4;
+		if(offset>end||inode->size>end-offset)r=EUCLEAN;
+		else memcpy(payload,inode->raw+offset,inode->size);
+	}else if(!r)r=f2fs_plain_read(inode,0,payload,inode->size);
+	if(!r&&optical_le16(payload)!=inode->size-2)r=EUCLEAN;
+	if(!r){
+		size_t length=0;
+		r=fscrypt_fname_decrypt(ref->info,payload+2,inode->size-2,payload,inode->size,&length);
+		if(!r){*used=MIN(length,capacity);memcpy(target,payload,*used);}
+	}
+	f2fs_inode_crypt_put(ref);
+	f2fs_free(payload,inode->size);
+out:
+	view_close(&view);
+	return r;
+}
+
 int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos){
 	f2fs_view view;
 	if(!done)return EINVAL;

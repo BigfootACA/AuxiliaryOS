@@ -222,6 +222,7 @@ extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size
 extern int f2fs_directory_load(optical_node*node,f2fs_inode*inode);
 extern int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags);
 extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);
+extern int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used);
 extern int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos);
 extern int f2fs_file_size(file*fo,size_t*size);
 extern int f2fs_file_metadata(file*fo,file_metadata*metadata);

@@ -63,7 +63,9 @@ typedef struct f2fs_ns_store_ops{
 		f2fs_ns_name*prepared);
 	int(*prepare_context)(void*ctx,uint32_t parent,uint32_t ino,
 		fscrypt_context_info*context);
-	int(*prepare_symlink)(void*ctx,uint32_t parent,const uint8_t*target,
+	/* Called with the new symlink inode after its context xattr is staged. */
+	int(*prepare_symlink)(void*ctx,uint32_t ino,const uint8_t*target,
 		size_t length,uint8_t*out,size_t capacity,size_t*used);
+	int(*write_encoded_symlink)(void*ctx,uint32_t ino,const void*payload,size_t size);
 }f2fs_ns_store_ops;
 #endif
