@@ -3,6 +3,7 @@
 #include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 #include"../fs/fat-selftest/fat-selftest-private.h"
+#include<kernel/storage/block-registry.h>
 #undef TAG
 #define TAG "efi-block-filesystem-test"
 
@@ -192,6 +193,22 @@ static void anonymous_tests(fat_test_disk*disk,efi_domain*domain){
 	shared_runtime_test(disk,domain,file,scratch);
 	args[0]=interfaces.disk,args[1]=interfaces.media.media_id,args[2]=0,args[3]=1,args[4]=scratch+PAGE_SIZE;
 	efi_block_test_check(efi_block_test_invoke(domain,EFI_DISK_WRITE,args)==EFI_WRITE_PROTECTED,"raw writes cannot bypass an open filesystem's ancestor claim");
+	{
+		uint8_t payload[BLOCK_SECTOR_SIZE];
+		bool previous_allowed=blk_raw_write_while_mounted_allowed();
+		for(size_t i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(0xa0U+i);
+		(void)mm_copy_to_user(domain->mm,scratch+PAGE_SIZE,payload,sizeof(payload));
+		blk_raw_write_set_while_mounted_allowed(true);
+		args[0]=interfaces.block,args[1]=interfaces.media.media_id;
+		args[2]=disk->disk.capacity-1,args[3]=interfaces.media.block_size,args[4]=scratch+PAGE_SIZE;
+		efi_status status=efi_block_test_invoke(domain,EFI_BLOCK_WRITE,args);
+		bool written=false;
+		for(fat_test_sector*sector=disk->sectors;sector;sector=sector->next)
+			if(sector->sector==args[2]&&!memcmp(sector->data,payload,sizeof(payload)))written=true;
+		efi_block_test_check(status==EFI_SUCCESS&&written,
+			"an opted-in mounted BlockIo write reaches the backend through its unprotected owner path");
+		blk_raw_write_set_while_mounted_allowed(previous_allowed);
+	}
 	args[0]=second;
 	efi_block_test_check(!file_call(domain,EFI_FILE_CLOSE,args),"closing one root preserves the remaining file references");
 	second=0;
