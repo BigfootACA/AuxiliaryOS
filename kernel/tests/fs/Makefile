@@ -6,6 +6,7 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/read-write-iter-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fixtures/fs-iter-count.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/filemap-selftest.c.o
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-readonly-selftest.c.o)
+target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-namespace-selftest.c.o)
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-context-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-software-selftest.c.o

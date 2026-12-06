@@ -95,6 +95,13 @@ static int writer_options(const char*options,uint32_t*reserve){
 	return r;
 }
 
+static void f2fs_keyring_destroy(f2fs_volume*volume){
+	if(!volume)return;
+	mutex_lock_uninterruptible(&volume->fscrypt_lock);
+	fscrypt_keyring_destroy(&volume->fscrypt_keys);
+	mutex_unlock(&volume->fscrypt_lock);
+}
+
 static int f2fs_probe(optical_super*super){
 	uint8_t*raw=NULL,*second=NULL;
 	f2fs_volume*volume;
@@ -116,6 +123,7 @@ static int f2fs_probe(optical_super*super){
 		r=ENOMEM;
 		goto out;
 	}
+	mutex_init(&volume->fscrypt_lock,"f2fs-fscrypt");
 	super->private=volume;
 	if((r=f2fs_parse_super(super,raw,volume)))goto fail;
 	mutex_init(&volume->write_lock,"f2fs-writer");
@@ -164,6 +172,8 @@ out:
 fail:
 	optical_node_put(super->root);
 	super->root=NULL;
+	f2fs_keyring_destroy(volume);
+	free(volume->orphans);
 	f2fs_free(volume->cp,volume->cp_size);
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
@@ -176,6 +186,7 @@ static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	if(!volume)return;
 	free(volume->orphans);
+	f2fs_keyring_destroy(volume);
 	f2fs_free(volume->cp,volume->cp_size);
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));

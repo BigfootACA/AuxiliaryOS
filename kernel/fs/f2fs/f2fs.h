@@ -5,6 +5,7 @@
 
 #include"../optical/optical.h"
 #include<kernel/crypt/crypto.h>
+#include<kernel/fs/fscrypt.h>
 
 header_func void f2fs_wipe(void*data,size_t size){
 	if(data&&size)crypto_memzero(data,size);
@@ -58,6 +59,7 @@ header_func void f2fs_free(void*data,size_t size){
 
 #define F2FS_INLINE_XATTR 0x01U
 #define F2FS_INLINE_DATA 0x02U
+#define F2FS_DATA_EXIST 0x08U
 #define F2FS_INLINE_DENTRY 0x04U
 #define F2FS_EXTRA_ATTR 0x20U
 #define F2FS_COMPR_FL 0x00000004U
@@ -152,6 +154,8 @@ typedef struct f2fs_volume{
 	bool write_poisoned;
 	uint32_t*orphans;
 	size_t orphan_count;
+	fscrypt_keyring fscrypt_keys;
+	mutex fscrypt_lock;
 }f2fs_volume;
 
 typedef struct f2fs_dirent{

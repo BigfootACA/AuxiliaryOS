@@ -9,6 +9,29 @@
 typedef struct f2fs_ns_inode f2fs_ns_inode;
 typedef struct f2fs_ns_dir_info f2fs_ns_dir_info;
 typedef struct f2fs_ns_name f2fs_ns_name;
+struct optical_super;
+struct f2fs_tx;
+
+/* A per-inode crypto state prepared from the on-disk context xattr. */
+typedef struct f2fs_inode_crypt_ref{
+	uint32_t ino;
+	struct optical_super*super;
+	fscrypt_inode_info*info;
+}f2fs_inode_crypt_ref;
+
+extern int f2fs_fscrypt_key_add(struct optical_super*super,const void*raw,
+	size_t raw_size,const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+extern int f2fs_fscrypt_key_remove(struct optical_super*super,
+	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+
+/* Requires an active transaction. Plaintext returns ENODATA. A successful
+ * reference holds the per-filesystem crypto lock until put and must be put
+ * before the transaction completes. */
+extern int f2fs_inode_crypt_get(struct optical_super*super,struct f2fs_tx*tx,
+	uint32_t ino,f2fs_inode_crypt_ref**out);
+extern void f2fs_inode_crypt_put(f2fs_inode_crypt_ref*ref);
+
 typedef struct f2fs_ns_store_ops{
 	void*ctx;
 	int(*begin)(void*ctx);
