@@ -7,6 +7,17 @@
 /* Serialized per volume. A transaction owns all returned pages and nids until
  * commit or abort. Readers outside the transaction see the last checkpoint. */
 typedef struct f2fs_tx f2fs_tx;
+struct f2fs_ns_store_ops;
+
+/* One adapter per namespace operation, private to its caller. The adapter
+ * binds P2b's inode, inline directory, xattr and fscrypt preparation hooks.
+ * Its begin/commit/abort callbacks manage tx. super is borrowed. */
+typedef struct f2fs_ns_store {
+	optical_super*super;
+	f2fs_tx*tx;
+} f2fs_ns_store;
+extern int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
+	struct f2fs_ns_store_ops*ops);
 
 typedef enum f2fs_log_type {
 	F2FS_HOT_DATA, F2FS_WARM_DATA, F2FS_COLD_DATA,
@@ -20,6 +31,16 @@ typedef struct f2fs_block_owner {
 	uint8_t version;        /* NAT generation of parent for data */
 	f2fs_log_type log;
 } f2fs_block_owner;
+
+/* Filesystem geometry in filesystem blocks and main-area segments/sections.
+ * Geometry publication must be coordinated with the two superblock copies
+ * by the resize state machine; the checkpoint carries user_block_count. */
+typedef struct f2fs_resize_geometry {
+	uint64_t block_count;
+	uint64_t user_block_count;
+	uint32_t main_segments;
+	uint32_t sections;
+} f2fs_resize_geometry;
 
 /* block_limit is an exclusive filesystem block address, zero for the entire
  * main area. Every new allocation, including nodes, honors it during GC. */
@@ -36,6 +57,8 @@ extern int f2fs_tx_new_node(f2fs_tx*tx,uint32_t ino,uint32_t noffset,
 	uint32_t*nid,uint8_t**raw);
 /* Caller has removed references and released all child pages. */
 extern int f2fs_tx_drop_node(f2fs_tx*tx,uint32_t nid);
+/* Track a zero-link inode until its final close; remove before dropping it. */
+extern int f2fs_tx_orphan(f2fs_tx*tx,uint32_t ino,bool add);
 
 /* Full data pages. Holes read as zeros. write/punch update the node chain,
  * inode block count and extent hint. Caller sets i_size and timestamps.
@@ -51,6 +74,14 @@ extern int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
  * A curseg in the excluded tail can be moved even when it is empty. */
 extern int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner);
 extern int f2fs_tx_rotate_logs(f2fs_tx*tx);
+/* Revalidate summary and the parent address (or NAT for a node) before
+ * moving. The caller supplies the file-data context for the logical page.
+ * Pass NULL for metadata. Reject an encrypted page without its context. */
+extern int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
+	const f2fs_block_owner*expected,const bio_crypt_ctx*crypto);
+/* Stage new geometry under the same exclusion as tail evacuation.
+ * Abort discards it; commit publishes the matching checkpoint. */
+extern int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry);
 extern int f2fs_writer_sync(optical_super*super);
 
 #endif
