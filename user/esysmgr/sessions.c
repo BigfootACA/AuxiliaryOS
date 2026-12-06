@@ -59,9 +59,9 @@ static void scope_check_all(void){
 	for(list*l=scopes.head;l;){
 		list*next=list_next(l);
 		session_scope*scope=container_of(l,session_scope,node);
-		if(scope->closing||scope_task_gone(scope->owner_pidfd)||
+		if(!scope->closing&&(scope_task_gone(scope->owner_pidfd)||
 			service_cgroup_of_pid(scope->owner,service,sizeof(service))||
-			strcmp(service,scope->service))scope_close(scope);
+			strcmp(service,scope->service)))scope_close(scope);
 		l=next;
 	}
 }
@@ -217,6 +217,11 @@ static void scope_close(session_scope*scope){
 	if(cgroup_populated(scope->cg)){
 		(void)cgroup_kill_all(scope->cg);
 		if(cgroup_populated(scope->cg))return;
+	}
+	if((error=cgroup_remove_empty_children(scope->cg))&&error!=ENOENT){
+		mgr_log(LOG_WARN,"session %llu: cannot remove empty child groups: %s",
+			(unsigned long long)scope->id,strerror(error));
+		return;
 	}
 	if((error=cgroup_remove(scope->cg))&&error!=ENOENT){
 		mgr_log(LOG_WARN,"session %llu: cannot remove its control group: %s",

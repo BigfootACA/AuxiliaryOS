@@ -18,6 +18,7 @@
 
 // a group's path and the name of a file in it, a unit's name being 255 at most
 #define CGROUP_PATH_MAX 512
+#define CGROUP_PRUNE_DEPTH_MAX 64U
 
 /*
  * cgroup.events twice over: a read takes what it says as seen by the
@@ -153,6 +154,48 @@ int cgroup_signal(cgroup_watch*cg,int sig){
 	snprintf(path,sizeof(path),"%s/cgroup.signal",cg->path);
 	snprintf(text,sizeof(text),"%d",sig);
 	return write_text(path,text);
+}
+
+static int remove_empty_children(const char*path,unsigned depth){
+	char child[CGROUP_PATH_MAX+256];
+	char**names;
+	int result=0;
+	if(depth>=CGROUP_PRUNE_DEPTH_MAX)return ELOOP;
+	if(!(names=list_dir(path)))return errno==ENOENT?0:errno;
+	for(char**name=names;*name;name++){
+		int fd,r;
+		if(snprintf(child,sizeof(child),"%s/%s",path,*name)>=(int)sizeof(child)){
+			result=ENAMETOOLONG;
+			continue;
+		}
+		fd=open(child,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		if(fd<0){
+			if(errno==ENOTDIR||errno==ENOENT)continue;
+			if(!result)result=errno;
+			continue;
+		}
+		close(fd);
+		r=remove_empty_children(child,depth+1);
+		if(r&&r!=EBUSY){
+			if(!result)result=r;
+			continue;
+		}
+		if(r==EBUSY){
+			result=EBUSY;
+			continue;
+		}
+		if(rmdir(child)<0&&errno!=ENOENT){
+			if(errno==EBUSY)result=EBUSY;
+			else if(!result)result=errno;
+		}
+	}
+	strv_free(names);
+	return result;
+}
+
+int cgroup_remove_empty_children(cgroup_watch*cg){
+	if(!cg)return ESRCH;
+	return remove_empty_children(cg->path,0);
 }
 
 int cgroup_remove(cgroup_watch*cg){

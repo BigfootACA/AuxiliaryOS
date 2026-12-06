@@ -429,6 +429,7 @@ extern int cgroup_join(cgroup_watch*cg,pid_t pid);
 extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
 extern int cgroup_kill_all(cgroup_watch*cg);
 extern int cgroup_signal(cgroup_watch*cg,int sig);
+extern int cgroup_remove_empty_children(cgroup_watch*cg);
 extern int cgroup_remove(cgroup_watch*cg);
 
 // sessions.c: session scopes for services that start user processes

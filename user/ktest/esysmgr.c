@@ -512,11 +512,11 @@ static __attribute__((noinline)) void test_session_quota(void){
 static __attribute__((noinline)) void test_session_owner_death(void){
 	ipcbus_value*args;
 	ipcbus_result res;
-	char group[320]={0},text[320];
+	char group[320]={0},child_group[352],text[320];
 	const char*path;
 	int pipefd[2],other,status;
 	pid_t child,blocker=-1;
-	bool gone=false;
+	bool child_created=false,gone=false;
 	if(pipe(pipefd)<0){
 		check(false,"a pipe to an owner process");
 		return;
@@ -547,6 +547,9 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 		for(;;)pause();
 	}
 	check(blocker>0,"a live child can hold the scope for one cleanup event");
+	if(snprintf(child_group,sizeof(child_group),"%s/empty-child",group)<(int)sizeof(child_group)&&
+		mkdir(child_group,0755)==0)child_created=true;
+	check(child_created,"an empty child cgroup can hold the scope removal");
 	if(child>0){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
@@ -560,6 +563,8 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 		sleep_ms(20);
 	}
 	check(gone,"a scope is removed when its owner exits");
+	if(child_created)check(access(child_group,F_OK)<0&&errno==ENOENT,
+		"empty child cgroups are removed with their scope");
 }
 
 static __attribute__((noinline)) void test_session_cross_owner(void){
