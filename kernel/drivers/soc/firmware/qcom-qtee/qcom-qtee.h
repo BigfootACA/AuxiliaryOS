@@ -51,6 +51,7 @@ typedef struct qcom_qtee_session{
 	bool poisoned;
 	bool stopped;
 	bool refuse_listeners;
+	bool keymint_busy;
 }qcom_qtee_session;
 
 extern uint32_t qcom_qtee_read32(const void*buffer);

@@ -11,6 +11,7 @@ static int invoke(qcom_qtee_session*s,const char*phase,uint32_t object,uint32_t 
 	s->phase=phase;
 	r=qcom_qtee_invoke(s,object,op,args,counts,&result);
 	log_debug("phase=%s transport_r=%d object_valid=%u object_result=%d",phase,r,s->object_valid,result);
+	if(s->stopped)return EROFS;
 	return r?:result?EREMOTEIO:0;
 }
 
@@ -36,26 +37,37 @@ int qcom_qtee_metadata_query(qcom_qtee_session *s,
 	uint32_t objects[ARRAY_SIZE(phases)];
 	int r, cleanup;
 
-	if (!s || s->pool || !input || !input->metadata || !input->decrypt || !input->convert)
-		return EINVAL;
+	r = qcom_keymint_session_enter(s);
+	if (r)
+		return r;
+	if (s->pool || !input || !input->metadata || !input->decrypt || !input->convert) {
+		r = EINVAL;
+		goto done;
+	}
+	if (!qcom_keymint_conversion_available(s)) {
+		r = EALREADY;
+		goto done;
+	}
 	s->refuse_listeners = true;
 	r = invoke(s, "root-register", QCOM_QTEE_ROOT, 5, args, 0x1100);
-	if (r || s->stopped)
+	if (r)
 		goto out;
 	env = args[1].object;
-	if (!env)
-		return EPROTO;
+	if (!env) {
+		r = EPROTO;
+		goto out;
+	}
 	r = open_service(s, env, 151, &client, "app-client-open");
-	if (r || s->stopped)
+	if (r)
 		goto out;
 	memset(args, 0, sizeof(args));
 	args[0].data = (void *)name;
 	args[0].size = sizeof(name) - 1U;
 	r = invoke(s, "get-app-object", client, 0, args, 0x1001);
-	if (r || s->stopped)
+	if (r)
 		goto out;
 	app = args[1].object;
-	r = app ? qcom_keymint_gate(s, app, input) : EPROTO;
+	r = app ? qcom_keymint_gate_locked(s, app, input) : EPROTO;
 out:
 	objects[0] = app;
 	objects[1] = client;
@@ -67,5 +79,7 @@ out:
 		if (!r)
 			r = cleanup;
 	}
-	return s->stopped ? EROFS : r;
+done:
+	qcom_keymint_session_leave(s);
+	return r;
 }

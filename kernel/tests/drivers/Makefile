@@ -120,6 +120,8 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qtee-ram-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-keymint-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-keymint-decrypt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-key-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-keymint-runtime-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/userdata-keymint-oracle-selftest.c.o)
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o

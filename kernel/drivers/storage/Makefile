@@ -1,6 +1,7 @@
 include $(if $(CONFIG_ATA),$(TOPDIR)/kernel/drivers/storage/ata/Makefile)
 include $(TOPDIR)/kernel/drivers/storage/block/Makefile
 include $(TOPDIR)/kernel/drivers/storage/dm/Makefile
+target-kernel-drivers-storage += $(O)/kernel/drivers/storage/userdata-keymint-runtime.c.o
 include $(TOPDIR)/kernel/drivers/storage/eeprom/Makefile
 include $(if $(CONFIG_MMC),$(TOPDIR)/kernel/drivers/storage/mmc/Makefile)
 include $(if $(CONFIG_MTD),$(TOPDIR)/kernel/drivers/storage/mtd/Makefile)

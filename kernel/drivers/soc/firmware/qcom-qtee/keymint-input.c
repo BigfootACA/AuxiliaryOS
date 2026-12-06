@@ -34,10 +34,8 @@ out:
 }
 
 static int init_input(qcom_keymint_input*input,bool decrypt){
-	char binding[16];
 	crypto_memzero(input,sizeof(*input));
-	if(!decrypt||!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||
-		strcmp(binding,"none"))return EPERM;
+	if(!decrypt)return EPERM;
 	input->decrypt=true;
 	return 0;
 }
@@ -91,26 +89,19 @@ out:
 }
 
 int qcom_keymint_read_directory(file*directory,bool decrypt,qcom_keymint_input*input){
+	char binding[16];
+	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||
+		strcmp(binding,"none"))return EPERM;
 	return read_directory(directory,decrypt,true,input);
 }
 
-int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata){
+int qcom_keymint_read_vold_key(qcom_keymint_input*input,file*root){
 	static const char*const path[]={"vold","metadata_encryption","key"};
-	char partuuid[38];
-	gendisk*disk=NULL;
-	fs_driver*driver;
-	file*root=NULL,*directory=NULL;
+	file*directory=NULL;
 	int r;
 	if(!input)return EINVAL;
 	crypto_memzero(input,sizeof(*input));
-	if(!cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.metadata_partuuid"))return EPERM;
-	disk=blk_disk_get_by_partlabel("metadata");
-	if(!qcom_ufs_readonly_metadata(disk,userdata,partuuid)){r=EROFS;goto out;}
-	driver=fs_driver_lookup("f2fs");
-	if(!driver){r=ENODEV;goto out;}
-	r=file_open_block_volume(driver,disk->registry_id,true,&root);
-	if(r)goto out;
-	if(!root->fs||!(root->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
+	if(!root||!root->fs||!(root->fs->mount_flags&MS_RDONLY))return EROFS;
 	for(unsigned i=0;i<ARRAY_SIZE(path);i++){
 		file*next=NULL;
 		r=file_open(directory?:root,&next,path[i],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
@@ -119,10 +110,32 @@ int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata){
 		directory=next;
 		if(directory->fs!=root->fs){r=EXDEV;goto out;}
 	}
-	r=qcom_keymint_read_directory(directory,true,input);
+	r=read_directory(directory,true,true,input);
 out:
 	if(directory)file_close(directory);
+	return r;
+}
+
+int qcom_keymint_read_bound_input(qcom_keymint_input*input,const gendisk*userdata,const char*partuuid){
+	gendisk*disk=blk_disk_get_by_partlabel("metadata");
+	fs_driver*driver;
+	file*root=NULL;
+	int r;
+	if(!qcom_ufs_readonly_metadata(disk,userdata,partuuid)){r=EROFS;goto out;}
+	driver=fs_driver_lookup("f2fs");
+	if(!driver){r=ENODEV;goto out;}
+	r=file_open_block_volume(driver,disk->registry_id,true,&root);
+	if(!r)r=qcom_keymint_read_vold_key(input,root);
+out:
 	if(root)file_close(root);
 	if(disk)blk_disk_put(disk);
 	return r;
+}
+
+int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata){
+	char binding[16],partuuid[38];
+	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||
+		strcmp(binding,"none"))return EPERM;
+	if(!cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.metadata_partuuid"))return EPERM;
+	return qcom_keymint_read_bound_input(input,userdata,partuuid);
 }
