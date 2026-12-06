@@ -605,7 +605,6 @@ typedef struct ns_xattr_copy{
 	size_t capacity;
 	size_t offset;
 	bool found;
-	bool omit;
 }ns_xattr_copy;
 
 static int ns_xattr_copy_visit(uint8_t index,const uint8_t*name,
@@ -614,9 +613,11 @@ static int ns_xattr_copy_visit(uint8_t index,const uint8_t*name,
 	size_t size=ns_xattr_entry_size(name_length,value_length);
 	bool match=index==copy->index&&name_length==copy->name_length&&
 		(!name_length||!memcmp(name,copy->name,name_length));
-	if(match)copy->found=true;
-	if(match&&copy->omit)return 0;
-	if(size>copy->capacity-copy->offset)return ENOSPC;
+	if(match){
+		copy->found=true;
+		return 0;
+	}
+	if(copy->offset>copy->capacity-4U||size>copy->capacity-copy->offset-4U)return ENOSPC;
 	copy->output[copy->offset]=index;
 	copy->output[copy->offset+1]=(uint8_t)name_length;
 	ns_put_le16(copy->output+copy->offset+2,(uint16_t)value_length);
@@ -630,14 +631,15 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 	const uint8_t*name,size_t name_length,const void*value,size_t value_length,
 	unsigned flags,bool remove,size_t*used){
 	ns_xattr_copy copy={.index=index,.name=name,.name_length=name_length,
-		.capacity=capacity,.omit=remove};
+		.capacity=capacity,.offset=F2FS_NS_XATTR_HEADER_SIZE};
 	uint8_t*output;
 	bool initialized;
 	int r;
 	if(!data||!index||(name_length&&!name)||name_length>F2FS_NS_NAME_MAX||
 		(value_length&&!value)||value_length>UINT16_MAX)return EINVAL;
-	if(flags&~(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE))return EINVAL;
-	if(capacity<F2FS_NS_XATTR_HEADER_SIZE)return ENOSPC;
+	if(flags&~(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE)||
+		flags==(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE))return EINVAL;
+	if(capacity<F2FS_NS_XATTR_HEADER_SIZE+4U)return ENOSPC;
 	if((r=ns_xattr_header(data,capacity)))return r;
 	initialized=!ns_xattr_zero_header(data);
 	if(!(output=calloc(1,capacity)))return ENOMEM;
