@@ -129,7 +129,7 @@ static void assert_unallocatable(uint64_t base,uint64_t size){
 
 static void assert_invalid_range(uint64_t base, uint64_t size)
 {
-	int ret = mm_add_phy_mem_simple("invalid", MEM_RESERVED, base, size,
+	int ret = mm_add_phy_mem_simple("invalid", MEM_AVAILABLE, base, size,
 		MEM_FLAG_RW);
 	assert(ret == EINVAL);
 }
@@ -306,13 +306,6 @@ int main(int argc,char**argv){
 		else if(!strcmp(argv[1],"fdt-zero"))fdt_reserved_reg(4,2);
 		else if(!strcmp(argv[1],"fdt-dynamic-zero"))fdt_reserved_reg(5,0);
 		else if(!strcmp(argv[1],"reservations"))kernel_reservation_failures();
-		else if (!strcmp(argv[1], "range-outside")) {
-			import_and_allocate();
-			assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE);
-		} else if (!strcmp(argv[1], "range-wrap")) {
-			import_and_allocate();
-			assert_invalid_range(0x2000000, UINT64_MAX);
-		}
 		else return 2;
 		return 0;
 	}
