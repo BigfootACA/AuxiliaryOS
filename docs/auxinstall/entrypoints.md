@@ -39,6 +39,10 @@ The status endpoint is a localabstract stream named
 one UTF-8 JSON response before closing the connection.  Version one supports
 the following request.
 
+The listener runs as root and checks `SO_PEERCRED` on every accepted socket.
+It accepts uid 0, or the dedicated adb shell identity with uid and gid 2000;
+all other peers are closed before a request is read.
+
 ```json
 {"v":1,"op":"status","install_id":"00000000-0000-0000-0000-000000000000"}
 ```

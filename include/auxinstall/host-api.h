@@ -41,6 +41,57 @@ enum aux_install_host_action {
 	AUX_INSTALL_HOST_WRITE_BOOT_ENTRY = 9,
 };
 
+#define AUX_INSTALL_HOST_ACTION_EXTENSION_MIN AUX_INSTALL_HOST_APPLY_WINDOWS
+
+struct auxinstall_service;
+struct aux_install_host_action_context;
+
+struct aux_install_host_boot_metadata {
+	uint8_t disk_guid[16];
+	uint8_t target_partition_guid[16];
+	uint8_t esp_partition_guid[16];
+	uint32_t esp_partition_number;
+	uint64_t esp_start_lba;
+	uint64_t esp_size_lba;
+	int target_partition_fd;
+};
+
+typedef int (*aux_install_host_boot_metadata_getter)(
+	const struct aux_install_host_action_context *context,
+	struct aux_install_host_boot_metadata *metadata);
+
+typedef int (*aux_install_host_source_getter)(
+	const struct aux_install_host_action_context *context, int *fd,
+	uint64_t *plain_size);
+
+struct aux_install_host_action_context {
+	struct auxinstall_service *service;
+	unsigned item;
+	/* Borrowed directory and partition descriptors; the handler cannot close. */
+	int esp_dir_fd;
+	int target_partition_fd;
+	/* For INSTALL_DRIVERS, this is the signed windows-image target. */
+	int windows_target_partition_fd;
+	aux_install_host_boot_metadata_getter get_boot_metadata;
+	aux_install_host_source_getter get_source_artifact;
+};
+
+/* All descriptors in this context are borrowed and remain service-owned. */
+
+typedef int (*aux_install_host_action_handler)(
+	const struct aux_install_host_action_context *context);
+
+struct aux_install_host_action_registration {
+	unsigned action;
+	aux_install_host_action_handler handler;
+};
+
+int aux_install_host_action_register(
+	const struct aux_install_host_action_registration *registration);
+int aux_install_host_action_registered(unsigned action);
+int aux_install_host_action_dispatch(
+	const struct aux_install_host_action_context *context, unsigned action);
+
 enum aux_install_host_event_kind {
 	AUX_INSTALL_HOST_EVENT_STEP = 1,
 	AUX_INSTALL_HOST_EVENT_PROGRESS = 2,

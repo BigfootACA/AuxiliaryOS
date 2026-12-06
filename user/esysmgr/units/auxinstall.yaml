@@ -1,0 +1,17 @@
+name: auxinstall
+type: service
+description: Privileged installation transaction status service
+wanted-by:
+  - system
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  console: null
+  actions:
+    start:
+      command: /bin/auxinstall --status-daemon

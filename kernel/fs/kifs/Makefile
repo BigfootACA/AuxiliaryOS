@@ -1,5 +1,5 @@
 TEST_FIXTURES ?=
-kifs-programs := adb-shell-guard esysmgr auxfs busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
+kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
 	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test \
@@ -10,7 +10,7 @@ ifeq ($(ARCH),arm64)
 endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
-kifs-units := confd sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
+kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \

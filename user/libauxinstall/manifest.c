@@ -213,7 +213,7 @@ static bool tree_relation_valid(struct aux_install_bytes list, const struct aux_
 
 static int body_read(struct aux_cursor *cursor, struct aux_install_manifest *manifest)
 {
-	struct {
+	static struct {
 		uint8_t id[AUX_INSTALL_UUID_SIZE];
 		uint16_t name_offset;
 		uint16_t name_size;

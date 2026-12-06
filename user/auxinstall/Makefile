@@ -1,0 +1,40 @@
+target-user-auxinstall := \
+	$(O)/user/auxinstall/main.c.o \
+	$(O)/user/auxinstall/actions.c.o \
+	$(O)/user/auxinstall/event-id.c.o \
+	$(O)/user/auxinstall/helper.c.o \
+	$(O)/user/auxinstall/journal.c.o \
+	$(O)/user/auxinstall/service.c.o \
+	$(O)/user/auxinstall/wasm.c.o
+
+target-flags-user-auxinstall += \
+	-I$(TOPDIR)/user/auxinstall \
+	-I$(TOPDIR)/libs/monocypher/upstream/src \
+	-I$(TOPDIR)/libs/monocypher/upstream/src/optional \
+	-I$(TOPDIR)/libs/wamr \
+	-I$(TOPDIR)/libs/wamr/upstream/core/iwasm/include
+target-flags-user-auxinstall-wasm.c.o += \
+	$(addprefix -I$(TOPDIR)/libs/wamr/,$(wamr-includes)) \
+	-I$(TOPDIR)/kernel/lib/math/include \
+	-include $(TOPDIR)/libs/wamr/config.h
+
+auxinstall-libs := $(O)/user/libauxinstall.a \
+	$(O)/libs/monocypher/builtin.a $(O)/libs/wamr.a $(O)/user/libc.so
+$(O)/user/auxinstall.elf: $(target-user-auxinstall) $(auxinstall-libs)
+target-user += $(O)/user/auxinstall.stripped.elf
+
+target-user-auxinstall-helper-selftest := \
+	$(O)/user/auxinstall/tests/helper.c.o \
+	$(O)/user/auxinstall/actions.c.o \
+	$(O)/user/auxinstall/helper.c.o
+$(O)/user/auxinstall-helper-selftest.elf: $(target-user-auxinstall-helper-selftest)
+auxinstall-helper-selftest: $(O)/user/auxinstall-helper-selftest.elf
+.PHONY: auxinstall-helper-selftest
+
+target-user-auxinstall-event-selftest := \
+	$(O)/user/auxinstall/tests/events.c.o \
+	$(O)/user/auxinstall/event-id.c.o
+$(O)/user/auxinstall-events-selftest.elf: $(target-user-auxinstall-event-selftest)
+auxinstall-events-selftest: $(O)/user/auxinstall-events-selftest.elf
+.PHONY: auxinstall-events-selftest
+

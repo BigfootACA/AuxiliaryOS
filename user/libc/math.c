@@ -71,6 +71,30 @@ double floor(double value){ return (double)floorl((long double)value); }
 float floorf(float value){ return (float)floorl((long double)value); }
 #endif
 
+double trunc(double value)
+{
+	if (isnan(value) || isinf(value))
+		return value;
+	if (value >= 4503599627370496.0 || value <= -4503599627370496.0)
+		return value;
+	return value < 0.0 ? ceil(value) : floor(value);
+}
+
+float truncf(float value)
+{
+	return (float)trunc((double)value);
+}
+
+double rint(double value)
+{
+	return round(value);
+}
+
+float rintf(float value)
+{
+	return (float)rint((double)value);
+}
+
 long double roundl(long double value){
 	long long integer;
 	long double fraction;

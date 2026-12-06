@@ -15,6 +15,7 @@ include $(TOPDIR)/user/libboot-fdt/Makefile
 include $(TOPDIR)/user/libpartmgr/Makefile
 include $(TOPDIR)/user/partmgr/Makefile
 include $(TOPDIR)/user/libauxinstall/Makefile
+include $(TOPDIR)/user/auxinstall/Makefile
 include $(TOPDIR)/user/libbcdedit/Makefile
 include $(TOPDIR)/user/libinstall/Makefile
 include $(TOPDIR)/user/libgpt/Makefile

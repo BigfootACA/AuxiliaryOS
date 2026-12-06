@@ -100,6 +100,49 @@ kind 3 uses `subtype` as log level and `text` as the message. Unused arguments
 are zero. The host validates all values and owns the final result event: a
 module cannot claim successful verification or a successful transaction.
 
+## Restricted parser helper
+
+The service uses `aux_install_helper_spawn()` for native parsers such as
+wimlib and ntfs-3g. Its caller supplies an absolute executable path, argv,
+environment, one dedicated non-root uid/gid pair, and every descriptor the
+child is allowed to inherit. The helper rejects uid or gid zero and duplicate
+or invalid descriptors. Before `execve`, the child calls `setgroups(0, NULL)`,
+`setresgid(gid, gid, gid)`, `setresuid(uid, uid, uid)`, and
+`prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`, then closes every descriptor except
+the supplied list. Supplied descriptors have `FD_CLOEXEC` cleared so they are
+available to the parser; no other descriptor survives exec. The spawn call
+waits for the exec handshake and returns the setup or exec errno, while the
+child pid is returned only after a successful exec. The caller reaps it with
+`aux_install_helper_wait()` and must validate its exit status.
+
+Host actions use the same extension point. An extension object registers a
+handler with `aux_install_host_action_register()` from its constructor or
+service setup code. Action numbers below
+`AUX_INSTALL_HOST_ACTION_EXTENSION_MIN` are reserved by the service, and a
+number can be registered only once. The core calls
+`aux_install_host_action_dispatch()` before its built-in write and verify
+handlers; an unregistered action returns `AUX_INSTALL_HOST_E_UNSUPPORTED` and
+the core continues with its built-in dispatch. A registered handler receives
+an `aux_install_host_action_context`, containing the current item, a service
+owned ESP directory fd, and getters for the verified boot metadata and the
+current signed source artifact. The boot getter returns the disk GUID, target
+partition GUID, ESP partition GUID, ESP partition number (the one-based Linux
+partition number), ESP start LBA, ESP size in LBAs, and the already opened
+target partition fd. For `INSTALL_DRIVERS`, `item` remains the signed
+`driver-pack` item and `windows_target_partition_fd` is the separately opened
+target fd for the signed `windows-image` item. The source getter returns the
+current artifact's read-only plaintext fd and its signed `plain_size`. The
+auxfs provider verifies the provider bytes against `cipher_sha256` before the
+mount is exposed, then authenticates or decrypts each plaintext read. All
+returned fds are borrowed service-owned descriptors: handlers must not close
+them, mount from them, or retain them after the callback returns. The handler
+must use `openat()` on the ESP fd and must not mount, open a device, or infer a
+device path. The service accepts the ESP only when the signed plan names the `esp`
+partition, the GPT entry is unique, and the mounted directory is root-owned
+with mode 0700. A non-OK handler result makes the transaction interrupted.
+This lets a Windows action file register `APPLY_WINDOWS`, `WRITE_ESP`,
+driver, and boot handlers without changing the core action switch.
+
 ## Durable transaction journal
 
 The service owns the journal; modules query state through `action_state` and
@@ -110,7 +153,11 @@ again on resume and before
 every mutation. One transaction may mutate a device at a time. The journal must
 live on durable storage outside the regions the plan can alter; if this cannot
 be guaranteed, installation fails before the first mutation. It contains no
-keys, tokens, signed URLs, or serial numbers.
+keys, tokens, signed URLs, or serial numbers. The completed manifest version
+floor is stored in the same durable directory as `version.floor`, as a single
+decimal u64 followed by LF. A missing floor means zero. A malformed,
+truncated, non-canonical, or non-durable floor fails closed and rejects a new
+transaction.
 
 Version 1 is an append-only sequence of records. All integers are unsigned
 little-endian. Each record is a 24-byte header followed by UTF-8 JSON payload:
@@ -132,7 +179,7 @@ Slots are `a` or `b` and must differ. The record types:
 
 | Type | Payload | Meaning |
 | --- | --- | --- |
-| 1 | binding fields above | Begin transaction, exactly once. |
+| 1 | binding fields above | Begin transaction, exactly once. `version` is the signed manifest version. |
 | 2 | `item`, `action` | Intent, durable before a mutation. |
 | 3 | `item`, `action` | Operation completed and storage flushed. |
 | 4 | `item` | Readback against the plan passed and is durable. |
@@ -140,6 +187,21 @@ Slots are `a` or `b` and must differ. The record types:
 | 6 | none | Retired; the record is rejected. |
 | 7 | `item`, `action` | Intent for a non-mutating verification. |
 | 8 | event object | Persist an event with `seq` equal to this record's sequence. |
+
+For a new transaction the service requires `version` to be greater than the
+durable floor before it writes type 1. Preflight and an in-progress install do
+not update the floor. Resume accepts exactly the version in its type-1 record
+when the install id matches; a different transaction must again be greater
+than the floor. After the type 5 `completed` record with its result is durable,
+the service writes the version to `version.floor`, fsyncs it, then fsyncs its
+containing directory. The floor is never lowered by abort, failure, or resume.
+A new install is admitted only when the journal is empty or its transaction is
+terminal; otherwise it fails with the transaction exit code 9 and the
+transaction must be resumed or aborted. For a terminal journal the service
+first applies the floor of a `completed` transaction whose floor update was
+cut short, then writes an empty journal beside the old one, syncs it, renames
+it over the old one and syncs the directory, so a power cut leaves exactly one
+of them.
 
 An intent lacking completion represents an uncertain operation, never a
 completed write. Recovery must revalidate the device, GPT and content and use
