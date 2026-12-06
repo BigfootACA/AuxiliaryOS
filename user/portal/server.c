@@ -456,6 +456,17 @@ void portal_close(portal*s){
 	s->notices=NULL;
 }
 
+static bool portal_can_answer(portal*s){
+	if(s->ops)return true;
+	ipcbus_result scene={0};
+	bool locked=true;
+	bool allowed=ipcbus_read_property(s->backend,WM_BUS_PATH,"Scene",&scene)==0&&
+		scene.status>=0&&ipcbus_view_bool(ipcbus_view_get(scene.value,"locked"),&locked)&&
+		!locked;
+	ipcbus_result_release(s->backend,&scene);
+	return allowed;
+}
+
 int portal_step(portal*s,int timeout){
 	uint64_t now=portal_now();
 	portal_uri_expire(s,now);
@@ -469,8 +480,14 @@ int portal_step(portal*s,int timeout){
 	for(size_t i=s->count;i>0;i--)if(now>=s->items[i-1].deadline)
 		portal_finish(s,i-1,0,false,"timeout");
 	if(s->count&&!s->window&&portal_ui_show(s)<0){
-		if(s->items[0].file_chooser)s->items[0].chooser_error=errno?:EIO;
-		portal_finish(s,0,0,false,"no-display");
+		int error=errno;
+		if(error==EBUSY){
+			/* The manager may still be showing another system modal. */
+			portal_ui_close(s);
+		}else{
+			if(s->items[0].file_chooser)s->items[0].chooser_error=error?:EIO;
+			portal_finish(s,0,0,false,"no-display");
+		}
 	}
 	if(s->window){
 		fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(aux_lv_window_client(s->window)),.events=POLLIN};
@@ -492,18 +509,27 @@ int portal_step(portal*s,int timeout){
 		now=portal_now();aux_lv_tick(now-s->last_tick);s->last_tick=now;
 		aux_lv_timer_handler();
 		if(s->answer){
-			s->answer=false;
 			gui_window_info info;
+			s->answer=false;
 			if(gui_window_client_get_info(aux_lv_window_client(s->window),&info)<0||
-				!(info.flags&WINDOW_CREATE_VISIBLE)||!info.opacity||!info.focused){
-				s->raise=true;return 0;
+				!(info.flags&WINDOW_CREATE_VISIBLE)||!info.opacity||!info.focused||
+				!portal_can_answer(s)){
+				s->raise=true;
+				return 0;
+			}else{
+				portal_finish(s,0,s->choice,s->remember_choice,"choice");return 0;
 			}
-			portal_finish(s,0,s->choice,s->remember_choice,"choice");return 0;
 		}
 		if(s->raise){
-			s->raise=false;
-			if(s->ops)(void)gui_window_client_restack(aux_lv_window_client(s->window),WINDOW_RESTACK_RAISE,0);
-			else (void)gui_wm_client_activate(NULL,aux_lv_window_id(s->window),0);
+			if(s->ops){
+				s->raise=false;
+				(void)gui_window_client_restack(aux_lv_window_client(s->window),WINDOW_RESTACK_RAISE,0);
+			}else{
+				gui_window_info info;
+				(void)gui_wm_client_activate(NULL,aux_lv_window_id(s->window),0);
+				if(gui_window_client_get_info(aux_lv_window_client(s->window),&info)==0&&
+					(info.flags&WINDOW_CREATE_VISIBLE))s->raise=false;
+			}
 		}
 		(void)aux_lv_window_present(s->window);
 	}

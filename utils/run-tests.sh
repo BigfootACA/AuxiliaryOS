@@ -1429,7 +1429,7 @@ run_case(){
 		window-manager|window-caps|window-latency)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
-		charger-mode-policy|fuse)memory=256;;
+		charger-mode-policy|fuse|portal)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan|vdisk)memory=512;;
 		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;

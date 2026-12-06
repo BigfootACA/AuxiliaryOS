@@ -323,6 +323,7 @@ static uint32_t wm_border_argb(bool focused){
 }
 static int wm_present_frame_chrome(wm_frame*frame);
 static void wm_modal_restore(wm_state*state);
+static bool wm_lock_screen_visible(wm_state*state);
 
 void wm_navigation_publish_edge(
 	wm_state*state,uint32_t action,uint32_t window_id,uint32_t edge
@@ -2519,7 +2520,10 @@ static int wm_manager_focus_ref(
 	unsigned spins=0;
 	int r;
 	wm_window_ref current=target;
-	if(state->modal_id&&current.id!=state->modal_id){
+	if(state->locked&&state->lock_id){
+		current=(wm_window_ref){state->lock_id,0};
+		activate_desktop=false;
+	}else if(state->modal_id&&current.id!=state->modal_id){
 		current=(wm_window_ref){state->modal_id,0};
 		activate_desktop=false;
 	}else{
@@ -2542,7 +2546,10 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 	wm_manager_scope saved;
 	unsigned spins=0;
 	int r;
-	if(state->modal_id&&id!=state->modal_id){
+	if(state->locked&&state->lock_id){
+		target=(wm_window_ref){state->lock_id,0};
+		activate_desktop=false;
+	}else if(state->modal_id&&id!=state->modal_id){
 		target=(wm_window_ref){state->modal_id,0};
 		activate_desktop=false;
 	}else if(id&&wm_manager_query_ref(state,target,&window)==0){
@@ -3852,6 +3859,13 @@ static int wm_user_target(
 	return 0;
 }
 
+static bool wm_system_request_locked(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	return wm_lock_screen_visible(state)&&
+		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)==0&&
+		!strcmp(window.title,"System request");
+}
+
 static bool wm_owned_foreground(wm_state*state,const ipcbus_message*message,const gui_window_manager_window*window){
 	gui_window_manager_status status;
 	gui_window_manager_window focus;
@@ -3875,6 +3889,7 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
 	if(wm_authorize_window_control(state,message,id)<0)
 		return wm_bus_error(call,errno);
+	if(wm_system_request_locked(state,id))return wm_bus_error(call,EBUSY);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(wm_user_target(state,message,id,shell,&window)<0)return wm_bus_error(call,errno);
 	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
@@ -3955,6 +3970,7 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
 static int wm_show_window(wm_state*state,uint32_t id){
 	wm_frame*frame;
 	gui_window_manager_window window;
+	if(wm_system_request_locked(state,id)){errno=EBUSY;return -1;}
 	if(!wm_find_frame(state,id)){
 		if(gui_window_client_manager_window(
 			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
@@ -3990,6 +4006,7 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
 	if(wm_bus_window(message,&request.id)<0)return wm_bus_error(call,errno);
 	if(wm_authorize_window_control(state,message,request.id)<0)
 		return wm_bus_error(call,errno);
+	if(wm_system_request_locked(state,request.id))return wm_bus_error(call,EBUSY);
 	if(!wm_kiosk_allows_window(state,request.id))return wm_bus_error(call,EPERM);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(wm_user_target(state,message,request.id,false,&window)<0)return wm_bus_error(call,errno);
@@ -4314,6 +4331,10 @@ static void wm_modal_restore(wm_state*state){
 	if(target)(void)wm_manager_activate(state,target,false);
 }
 
+static bool wm_lock_screen_visible(wm_state*state){
+	return state&&state->locked;
+}
+
 static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
@@ -4332,20 +4353,41 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
 		if(state->lock_id==id)return 0;
 		if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
+		if(state->modal_id&&gui_window_client_manager_set_modal(
+			&state->manager,state->modal_id,false,++state->cookie)<0)
+			return wm_bus_error(call,errno);
 		if(wm_manager_set_visible(state,id,true)<0||
-			(!state->modal_id&&gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0)){
+			gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 			int saved=errno;
 			(void)wm_manager_set_visible(state,id,false);
+			if(state->modal_id)(void)gui_window_client_manager_set_modal(
+				&state->manager,state->modal_id,true,++state->cookie);
 			return wm_bus_error(call,saved);
 		}
 		state->locked=true;
 		state->lock_id=id;
 		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
+		if(wm_manager_activate(state,id,false)<0){
+			int saved=errno;
+			state->locked=false;
+			state->lock_id=0;
+			state->lock_return_id=0;
+			(void)gui_window_client_manager_set_modal(
+				&state->manager,id,false,++state->cookie);
+			(void)wm_manager_set_visible(state,id,false);
+			if(state->modal_id){
+				(void)gui_window_client_manager_set_modal(
+					&state->manager,state->modal_id,true,++state->cookie);
+				(void)wm_manager_activate(state,state->modal_id,false);
+			}
+			return wm_bus_error(call,saved);
+		}
 		state->changes|=WM_CHANGE_WINDOWS;
 		wm_border_resize_cancel(state,state->border_drag.slot);
 		return 0;
 	}
 	if(strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
+	if(state->locked)return wm_bus_error(call,EBUSY);
 	if(state->modal_id&&state->modal_id!=id)return wm_bus_error(call,EBUSY);
 	if(!state->modal_id&&gui_window_client_manager_status(&state->manager,&status)==0)
 		state->modal_return_id=status.focused_id;
@@ -4377,7 +4419,6 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	wm_pin_target(state,&window);
 	if(id==state->lock_id){
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
-		if(state->modal_id)return wm_bus_error(call,EBUSY);
 		if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)return wm_bus_error(call,errno);
 		if(wm_manager_set_visible(state,id,false)<0){
 			int saved=errno;
@@ -4386,7 +4427,20 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		}
 		state->lock_id=0;
 		state->locked=false;
-		if(state->lock_return_id)(void)wm_manager_activate(state,state->lock_return_id,false);
+		if(state->modal_id){
+			if(gui_window_client_manager_set_modal(
+				&state->manager,state->modal_id,true,++state->cookie)<0||
+				wm_manager_activate(state,state->modal_id,false)<0){
+				int saved=errno;
+				state->locked=true;
+				state->lock_id=id;
+				(void)wm_manager_set_visible(state,id,true);
+				(void)gui_window_client_manager_set_modal(
+					&state->manager,id,true,++state->cookie);
+				return wm_bus_error(call,saved);
+			}
+		}else if(state->lock_return_id)
+			(void)wm_manager_activate(state,state->lock_return_id,false);
 		state->lock_return_id=0;
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 0;
@@ -4404,10 +4458,8 @@ static int32_t wm_on_lock_surface(
 ){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
-	gui_window_manager_status status;
 	uint32_t id;
 	bool enabled;
-	(void)bus;
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(message->uid)return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0||
@@ -4417,40 +4469,9 @@ static int32_t wm_on_lock_surface(
 		!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"enabled"),&enabled))
 		return wm_bus_error(call,EINVAL);
-	wm_pin_target(state,&window);
-	if(enabled){
-		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
-		if(state->lock_id==id)return 0;
-		if(gui_window_client_manager_status(&state->manager,&status)<0)
-			return wm_bus_error(call,errno);
-		if(wm_manager_set_visible(state,id,true)<0||
-			(!state->modal_id&&gui_window_client_manager_set_modal(
-				&state->manager,id,true,++state->cookie
-			)<0)){
-			int saved=errno;
-			(void)wm_manager_set_visible(state,id,false);
-			return wm_bus_error(call,saved);
-		}
-		state->locked=true;
-		state->lock_id=id;
-		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
-		state->changes|=WM_CHANGE_WINDOWS;
-		wm_border_resize_cancel(state,state->border_drag.slot);
-		return 0;
-	}
-	if(state->lock_id!=id||state->modal_id)return wm_bus_error(call,EINVAL);
-	if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)
-		return wm_bus_error(call,errno);
-	if(wm_manager_set_visible(state,id,false)<0){
-		int saved=errno;
-		(void)gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie);
-		return wm_bus_error(call,saved);
-	}
-	state->lock_id=0;
-	state->locked=false;
-	if(state->lock_return_id)(void)wm_manager_activate(state,state->lock_return_id,false);
-	state->lock_return_id=0;
-	state->changes|=WM_CHANGE_WINDOWS;
+	if(!enabled&&state->lock_id!=id)return wm_bus_error(call,EINVAL);
+	return enabled?wm_on_show_modal(bus,call,message,userdata):
+		wm_on_hide_modal(bus,call,message,userdata);
 	return 0;
 }
 

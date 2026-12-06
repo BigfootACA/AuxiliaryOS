@@ -27,7 +27,7 @@ def operator(guest, output, port):
         question = guest.until(lambda: guest.call("/system/portal", "TestInspect"), "operator cannot see question")[0]
         request = question["request"]
         assert request["title"] == "Allow network debugging?" and request["choices"] == ["Deny", "Allow"]
-        assert host.fingerprint in request["body"].replace(":", "")
+        assert host.fingerprint.replace(":", "") in request["body"].replace(":", "")
         guest.call("/system/portal", "TestAnswer", {"id": question["id"], "choice": choice})
         if choice:
             assert host.receive(stream)[0] == portal.CNXN

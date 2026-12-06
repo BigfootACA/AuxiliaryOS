@@ -18,7 +18,8 @@ static void choose(lv_event_t*event){
 static void observe(void*opaque,aux_lv_window*window,const struct window_event*event){
 	portal*s=opaque;
 	(void)window;
-	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)s->raise=true;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		event->type==WINDOW_EVENT_KEYBOARD_RESET)s->raise=true;
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_code==KEY_ESC&&event->input.input_value){
 		s->choice=0;s->remember_choice=false;s->answer=true;
 	}
@@ -132,7 +133,7 @@ int portal_ui_show(portal*s){
 		lv_obj_add_event_cb(button,choose,LV_EVENT_CLICKED,s);
 	}
 	if(first)lv_group_focus_obj(first);
-	s->shown=item->id;s->raise=true;s->last_tick=portal_now();
+	s->shown=item->id;s->raise=false;s->last_tick=portal_now();
 	if(aux_lv_window_present(s->window)<0)return -1;
 	return s->ops?0:gui_wm_client_show_modal(NULL,aux_lv_window_id(s->window));
 }

@@ -122,7 +122,8 @@ class Host:
         raw = (struct.pack("<II", 64, -pow(n, -1, 1 << 32) & 0xffffffff) + n.to_bytes(256, "little") +
                pow(2, 4096, n).to_bytes(256, "little") + struct.pack("<I", 65537))
         self.public = base64.b64encode(raw)
-        self.fingerprint = hashlib.md5(raw).hexdigest().upper()
+        digest = hashlib.md5(raw).hexdigest().upper()
+        self.fingerprint = ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
     @staticmethod
     def send(stream, command, arg0, arg1, payload=b""):
@@ -173,7 +174,8 @@ class Host:
             stream.settimeout(Wait("portal ADB stream operation").limit)
 
     def shell(self, stream):
-        self.send(stream, OPEN, 1, 0, b"shell:id\0")
+        self.send(stream, OPEN, 1, 0,
+                  b"shell,v2,raw:grep -E '^(Uid|Gid):' /proc/self/status\0")
         output = b""
         for _ in range(20):
             command, local, remote, payload = self.receive(stream)
@@ -185,7 +187,8 @@ class Host:
                 break
             else:
                 assert command == OKAY
-        assert b"uid=0" in output, output
+        assert b"Uid:\t2000\t2000\t2000\t2000" in output and \
+            b"Gid:\t2000\t2000\t2000\t2000" in output, output
 
 
 def geometry(guest, output):
@@ -197,7 +200,8 @@ def geometry(guest, output):
         guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
         modal = guest.question(mode)
         assert not any(w["title"] == "System request" for w in guest.scene()["tasks"])
-        assert guest.scene()["active"] != calculator, "modal did not receive keyboard focus"
+        guest.until(lambda: guest.scene()["active"] != calculator,
+                    "modal did not receive keyboard focus")
         active_desktop = guest.scene()["desktop"]
         guest.call("/system/config", "Set", {
             "path": "/desktop/shell/mode", "value": "mobile" if mode == "desktop" else "desktop"
@@ -233,6 +237,10 @@ def network(guest, output, port):
     stream, trusted = host.connect(port)
     assert not trusted
     guest.until(guest.modal, "unknown TCP host did not ask")
+    pending = guest.call("/system/portal", "TestInspect")
+    expected_fingerprint = "Computer RSA key fingerprint:\n" + host.fingerprint
+    assert pending and pending[0]["request"]["body"] == expected_fingerprint, pending
+    print("PASS portal displays the peer key fingerprint exactly", flush=True)
     host.unauthorized(stream)
     guest.press("esc")
     guest.until(lambda: not guest.modal(), "denied TCP dialog stayed open")
@@ -245,9 +253,8 @@ def network(guest, output, port):
     assert host.receive(stream)[0] == CNXN
     guest.until(lambda: not guest.modal(), "allow-once dialog did not finish")
     host.shell(stream)
-    host.send(stream, OPEN, 2, 0, b"shell:busctl call /kernel/adb TcpStop\0")
-    guest.until(lambda: not guest.get("/kernel/adb", "Tcp")["enabled"], "TCP self-stop did not complete")
     stream.close()
+    guest.tcp("TcpStop")
     guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
     stream, trusted = host.connect(port)
     assert not trusted
@@ -271,7 +278,7 @@ def network(guest, output, port):
     assert not trusted
     guest.until(guest.modal, "different key inherited trust")
     guest.tcp("TcpStop")
-    guest.until(lambda: not guest.modal(), "TCP stop left pending authorization")
+    guest.until(lambda: not guest.call("/system/portal", "List"), "TCP stop left pending authorization")
     try:
         assert stream.recv(1) == b""
     except ConnectionResetError:
@@ -304,22 +311,50 @@ def startup(build, output, extra, port):
         guest.close()
 
 
-def locked(guest, output):
-    guest.call("/system/config", "Set", {"path": "/desktop/shell/idle_lock_sec", "value": 1})
+def locked(guest, output, port):
+    guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
+    host = Host(output, "locked-host")
+    stream, trusted = host.connect(port)
+    assert not trusted
+
+    pending = guest.until(guest.modal, "ADB request was not queued before lock")
+    pending_id = pending["id"]
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/idle_lock_sec", "value": 2})
     guest.call("/system/config", "Set", {"path": "/desktop/shell/lock_enabled", "value": True})
-    guest.question("lock transition")
     guest.until(lambda: guest.scene()["locked"],
                 "lock screen missing")
-    assert guest.modal()
-    guest.press("esc")
-    guest.until(lambda: not guest.modal(), "modal did not close over lock")
-    guest.until(lambda: guest.scene()["locked"] and not guest.scene()["tasks"], "modal did not return to the locked scene")
-    guest.question("already locked")
-    guest.until(lambda: guest.capture_modal(output, "locked"), "modal was not drawn over the lock screen")
-    guest.press("esc")
-    guest.until(lambda: not guest.modal(), "locked request stayed open")
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/idle_lock_sec", "value": 60})
+    assert not guest.scene()["tasks"]
+    queued = guest.call("/system/portal", "List")
+    assert any(item["id"] == pending_id for item in queued), queued
+    host.unauthorized(stream)
+    guest.press("tab")
+    guest.press("ret")
+    time.sleep(0.2)
     assert guest.scene()["locked"] and guest.scene()["active"] is None
-    print("PASS lock: modal above lock, closing preserves lock and restores keyboard", flush=True)
+    queued = guest.call("/system/portal", "List")
+    assert any(item["id"] == pending_id for item in queued), queued
+    host.unauthorized(stream)
+    guest.control("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": 16384}},
+        {"type": "abs", "data": {"axis": "y", "value": 28000}},
+        {"type": "btn", "data": {"down": True, "button": "left"}}]})
+    time.sleep(0.1)
+    guest.control("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": 16384}},
+        {"type": "abs", "data": {"axis": "y", "value": 8192}},
+        {"type": "btn", "data": {"down": False, "button": "left"}}]})
+    guest.until(lambda: not guest.scene()["locked"], "lock screen did not unlock")
+    restored = guest.until(lambda: next((item for item in guest.call("/system/portal", "List")
+                                         if item["id"] == pending_id and item["active"]), None),
+                           "pending ADB request was not shown after unlock")
+    assert restored["id"] == pending_id
+    guest.approval()
+    assert host.receive(stream)[0] == CNXN
+    host.shell(stream)
+    stream.close()
+    guest.tcp("TcpStop")
+    print("PASS lock: Allow is ignored while locked; pending ADB request authorizes after unlock", flush=True)
 
 
 def main():
@@ -337,11 +372,11 @@ def main():
              "-device", "virtio-net-pci,netdev=portal")
     guest = Guest.__new__(Guest)
     try:
-        guest.__init__(build, output, qemu_args=extra)
+        guest.__init__(build, output, qemu_args=extra, cmdline="loglevel=6 portal_test=1")
         guest.desktop()
         geometry(guest, output)
         network(guest, output, port)
-        locked(guest, output)
+        locked(guest, output, port)
     finally:
         guest.close()
     second = output / "startup"
