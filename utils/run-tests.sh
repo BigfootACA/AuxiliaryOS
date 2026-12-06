@@ -2352,9 +2352,9 @@ fi
 
 if [ "${CONFIG_UFS:-n}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
 	run_case "ufs-policy" 2 yes "loglevel=6 driver_selftest=storage-readonly,ufs-qcom-protocol,ufs-staged-write-policy kernel_only_test"
-	for test in storage-readonly ufs-qcom-protocol ufs-staged-write-policy;do
+	for test in 'Storage read-only' 'Qualcomm UFS protocol' 'UFS staged write policy';do
 		expect_in "ufs-policy" "$LOGDIR/ufs-policy.log" \
-			"finished $test in [0-9]+ ms" "UFS policy selftest $test ran"
+			"$test self test: [1-9][0-9]* passed, 0 failed" "$test selftest passes"
 	done
 elif group_selected ufs-policy;then
 	echo "FAIL ufs-policy: CONFIG_UFS and CONFIG_FULL_SELFTEST are required"
