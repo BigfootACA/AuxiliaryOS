@@ -47,10 +47,15 @@ static void block_objects_workfn(work_struct*work);
 static DECLARE_WORK(block_objects_work,block_objects_workfn);
 #ifdef CONFIG_FULL_SELFTEST
 static bool block_objects_test_paused;
+static void(*block_objects_test_snapshot_hook_fn)(void);
 
 void block_objects_test_pause(bool pause){
 	__atomic_store_n(&block_objects_test_paused,pause,__ATOMIC_RELEASE);
 	if(pause)cancel_work_sync(&block_objects_work);
+}
+
+void block_objects_test_snapshot_hook(void(*hook)(void)){
+	__atomic_store_n(&block_objects_test_snapshot_hook_fn,hook,__ATOMIC_RELEASE);
 }
 #endif
 
@@ -463,16 +468,28 @@ static void block_objects_remove(block_object**slot){
 static void block_objects_reconcile(void){
 	blk_disk_record*records=NULL;
 	size_t count=0,written=0,total=0;
-	uint64_t generation=blk_registry_generation();
-	if(blk_registry_snapshot(NULL,0,&written,&total))return;
-	if(total){
-		if(!(records=malloc(total*sizeof(*records))))return;
-		if(blk_registry_snapshot(records,total,&written,&total)){
-			free(records);
-			return;
+	uint64_t generation=0;
+	int snapshot_error=EAGAIN;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		generation=blk_registry_generation();
+		written=total=0;
+		if(blk_registry_snapshot(NULL,0,&written,&total))return;
+#ifdef CONFIG_FULL_SELFTEST
+		void(*hook)(void)=__atomic_exchange_n(&block_objects_test_snapshot_hook_fn,NULL,__ATOMIC_ACQ_REL);
+		if(hook)hook();
+#endif
+		if(total){
+			if(!(records=malloc(total*sizeof(*records))))return;
+			snapshot_error=blk_registry_snapshot(records,total,&written,&total);
+		}else snapshot_error=0;
+		if(!snapshot_error&&generation==blk_registry_generation()){
+			count=written;
+			break;
 		}
-		count=written;
+		free(records),records=NULL;
+		count=0;
 	}
+	if(snapshot_error||generation!=blk_registry_generation())return;
 	mutex_lock_uninterruptible(&block_objects_lock);
 	for(block_object*object=block_objects;object;object=object->next)object->seen=false;
 	for(size_t i=0;i<count;i++){

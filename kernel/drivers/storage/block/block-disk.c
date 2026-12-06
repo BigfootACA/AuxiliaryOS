@@ -24,6 +24,14 @@ typedef struct disk_claim{
 	sector_t count;
 }disk_claim;
 
+#ifdef CONFIG_FULL_SELFTEST
+static int block_test_add_disk_error;
+
+void blk_disk_test_fail_add_disk(int error){
+	__atomic_store_n(&block_test_add_disk_error,error,__ATOMIC_RELEASE);
+}
+#endif
+
 static int disk_open(file*fo,void*data){
 	gendisk*d=data;
 	int r=0;
@@ -424,6 +432,9 @@ void blk_disk_identity_put(gendisk*disk){
 int add_disk(gendisk*d){
 	int r,partition_result;
 	devfs_register_item item;
+#ifdef CONFIG_FULL_SELFTEST
+	if(d&&(r=__atomic_exchange_n(&block_test_add_disk_error,0,__ATOMIC_ACQ_REL)))return r;
+#endif
 	if((r=blk_prepare_disk(d)))return r;
 	spinlock_init(&d->stat_lock);
 	d->stat_io_depth=0,d->stat_read_depth=0,d->stat_write_depth=0;

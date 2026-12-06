@@ -7,6 +7,7 @@
 #define TAG "dm"
 #include<errno.h>
 #include<defines.h>
+#include<kernel/crypt/crypto.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
@@ -130,6 +131,21 @@ static void dm_release_targets(dm_target*targets,size_t count){
 			targets[index].type->release(&targets[index]);
 }
 
+static void dm_disarm_targets(dm_target*targets,size_t count){
+	for(size_t index=0;index<count;index++){
+		targets[index].device=NULL;
+		targets[index].crypto_key=NULL;
+		targets[index].owned_crypto_key=NULL;
+		targets[index].crypto_profile=NULL;
+		targets[index].crypto_keyslot=NULL;
+	}
+}
+
+static void dm_consume_targets(dm_target*targets,size_t count){
+	dm_release_targets(targets,count);
+	dm_disarm_targets(targets,count);
+}
+
 /* Contiguous from sector 0, aligned to the block size every target can serve. */
 static int dm_check_table(const dm_target*targets,size_t count,bool read_only,unsigned*block,sector_t*capacity){
 	sector_t next=0;
@@ -156,7 +172,7 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 	return 0;
 }
 
-int dm_create(const char*label,const dm_target*targets,size_t count,bool read_only,gendisk**out){
+int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out){
 	dm_device*dm=NULL;
 	unsigned index,block;
 	sector_t capacity;
@@ -167,16 +183,19 @@ int dm_create(const char*label,const dm_target*targets,size_t count,bool read_on
 	mutex_lock_uninterruptible(&dm_lock);
 	for(index=0;index<DM_DEVICES_MAX&&dm_devices[index].used;index++);
 	if(index==DM_DEVICES_MAX){
+		dm_consume_targets(targets,count);
 		mutex_unlock(&dm_lock);
 		RET(ENOSPC);
 	}
 	dm=&dm_devices[index];
 	memset(dm,0,sizeof(*dm));
 	if(!(dm->targets=malloc(count*sizeof(*targets)))){
+		dm_consume_targets(targets,count);
 		mutex_unlock(&dm_lock);
 		RET(ENOMEM);
 	}
 	memcpy(dm->targets,targets,count*sizeof(*targets));
+	dm_disarm_targets(targets,count);
 	dm->count=count;
 	blk_queue_init(&dm->queue);
 	dm->queue.crypto_passthrough=true;
@@ -194,6 +213,7 @@ int dm_create(const char*label,const dm_target*targets,size_t count,bool read_on
 	dm->disk.private=dm;
 	dm->used=true;
 	if((r=add_disk(&dm->disk))!=0){
+		dm_release_targets(dm->targets,dm->count);
 		free(dm->targets);
 		memset(dm,0,sizeof(*dm));
 		mutex_unlock(&dm_lock);
@@ -282,12 +302,15 @@ static int dm_default_key_detach_locked(dm_device*dm,dm_default_key_binding*bind
 		.start=target->start,.offset=target->offset,.backing_start=target->device->start_sector,
 		.backing_diskseq=blk_disk_sequence(root),
 		.backing_media_generation=blk_disk_media_generation(target->device),
-		.backing_partition=target->device->partition,.params=target->default_key,.key=target->crypto_key,
+			.backing_partition=target->device->partition,.params=target->default_key,
+			.key=target->crypto_key,.owned_key=target->owned_crypto_key,
+				.crypto_profile=target->crypto_profile,.crypto_keyslot=target->crypto_keyslot,
 		.read_only=disk->read_only,.valid=true,
 	};
 	strlcpy(saved.label,disk->part_label,sizeof(saved.label));
 	if((r=del_disk_no_notify(disk))!=0)return r;
 	if(state)dm_default_key_state_get(dm,state);
+	target->owned_crypto_key=NULL;
 	dm_release_targets(dm->targets,dm->count);
 	free(dm->targets);
 	memset(dm,0,sizeof(*dm));
@@ -330,20 +353,22 @@ int dm_default_key_detach_name(const char*name,dm_default_key_binding*binding,dm
 	return r;
 }
 
-int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
+int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	sector_t start,sector_t length,sector_t offset,const dm_default_key_params*params,
-	const blk_crypto_key*key,gendisk**out){
+		const blk_crypto_key*key,gendisk**out){
+	gendisk*backing;
 	gendisk*root;
 	dm_target target;
+	blk_crypto_key*lease_key;
 	int r;
-	if(unlikely(!binding||!binding->valid||!device||!params||!key||!out))RET(EINVAL);
-	root=device;
+	if(unlikely(!binding||!binding->valid||!device||!(backing=*device)||!params||!key||!out))RET(EINVAL);
+	root=backing;
 	while(root->parent)root=root->parent;
 	blk_disk_media_transaction_begin(root);
-	if(start!=binding->start||offset!=binding->offset||device->start_sector!=binding->backing_start||
+	if(start!=binding->start||offset!=binding->offset||backing->start_sector!=binding->backing_start||
 		blk_disk_sequence(root)!=binding->backing_diskseq||
-		blk_disk_media_generation(device)!=binding->backing_media_generation||
-		!dm_partition_identity_equal(&device->partition,&binding->backing_partition)||key!=binding->key||
+		blk_disk_media_generation(backing)!=binding->backing_media_generation||
+		!dm_partition_identity_equal(&backing->partition,&binding->backing_partition)||key!=binding->key||
 		params->iv_offset!=binding->params.iv_offset||params->dun_start!=binding->params.dun_start||
 		params->sector_size!=binding->params.sector_size||params->wrapped_key!=binding->params.wrapped_key||
 		params->skip!=binding->params.skip||params->iv_large_sectors!=binding->params.iv_large_sectors||
@@ -351,12 +376,25 @@ int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
 		r=EINVAL;
 		goto out;
 	}
-	if((r=dm_target_default_key(&target,start,length,device,offset,params,key))!=0)goto out;
+	if((r=dm_target_default_key(&target,start,length,backing,offset,params,key))!=0)goto out;
+	*device=NULL;
+	lease_key=binding->owned_key;
+	/* The lease keeps its key until the new mapping is fully published. */
+	target.owned_crypto_key=NULL;
 	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0){
 		dm_target_destroy(&target);
 		goto out;
 	}
+	if(lease_key&&(r=dm_default_key_adopt_owned_key(*out,lease_key))!=0){
+		(void)dm_remove(*out);
+		*out=NULL;
+		goto out;
+	}
+	binding->owned_key=NULL;
+	binding->crypto_keyslot=NULL;
+	binding->crypto_profile=NULL;
 	binding->valid=false;
+	binding->key=NULL;
 out:
 	blk_disk_media_transaction_end(root);
 	return r;
@@ -366,6 +404,44 @@ void dm_target_destroy(dm_target*target){
 	if(!target)return;
 	if(target->type&&target->type->release)target->type->release(target);
 	explicit_bzero(target,sizeof(*target));
+}
+
+int dm_default_key_adopt_owned_key(gendisk*disk,blk_crypto_key*key){
+	dm_device*dm=disk?disk->private:NULL;
+	dm_target*target;
+	int r;
+	if(!dm||!key||dm<dm_devices||dm>=dm_devices+DM_DEVICES_MAX||&dm->disk!=disk)
+		return EINVAL;
+	mutex_lock_uninterruptible(&dm_lock);
+	if(!dm->used||dm->count!=1||
+		(target=&dm->targets[0])->type!=&dm_default_key_target||
+		target->crypto_key!=key||target->owned_crypto_key)
+		r=EINVAL;
+	else if(!target->crypto_keyslot&&!target->crypto_profile)
+		target->owned_crypto_key=key,r=0;
+	else if(!target->crypto_keyslot||!target->crypto_profile)
+		r=EINVAL;
+	else if((r=blk_crypto_keyslot_adopt_ownership(target->crypto_keyslot,key))==0)
+		target->owned_crypto_key=key;
+	mutex_unlock(&dm_lock);
+	return r;
+}
+
+void dm_default_key_binding_release(dm_default_key_binding*binding){
+	if(!binding)return;
+	if(binding->owned_key){
+		int r=0;
+		if(binding->crypto_profile&&binding->crypto_keyslot)
+			r=blk_crypto_evict_key(binding->crypto_profile,binding->owned_key);
+		if(r&&binding->crypto_keyslot&&
+			!blk_crypto_keyslot_take_ownership(binding->crypto_keyslot,binding->owned_key))
+			binding->owned_key=NULL;
+	}
+	if(binding->owned_key){
+		crypto_memzero(binding->owned_key,sizeof(*binding->owned_key));
+		free(binding->owned_key);
+	}
+	explicit_bzero(binding,sizeof(*binding));
 }
 
 int dm_remove(gendisk*disk){

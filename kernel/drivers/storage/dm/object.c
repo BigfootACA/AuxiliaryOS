@@ -160,8 +160,8 @@ static int dm_rebind_method(ipcbus_kcall*call,void*data){
 	if(!(device=blk_disk_get_by_name(backing))){r=ENODEV;goto out;}
 	params=lease->binding.params;params.iv_offset=iv;params.dun_start=dun;
 	if((r=dm_reply_stage(call,handle))!=0){blk_disk_put(device);goto out;}
-	r=dm_default_key_rebind(&lease->binding,device,start,length,offset,&params,lease->binding.key,&mapped);
-	if(r){ipcbus_kcall_reply_discard(call);blk_disk_put(device);}
+	r=dm_default_key_rebind(&lease->binding,&device,start,length,offset,&params,lease->binding.key,&mapped);
+	if(r){ipcbus_kcall_reply_discard(call);if(device)blk_disk_put(device);}
 	else ipcbus_kcall_reply_commit(call);
 out:
 	mutex_unlock(&lease_lock);
@@ -323,7 +323,7 @@ static const kobject_bus_property dm_properties[]={
 };
 static const kobject_bus_method dm_methods[]={
 	{.name="Inspect",.call=dm_inspect_method,.mode=0500},
-	{.name="Create",.call=dm_create_method,.mode=0500},
+	{.name="Create",.call=dm_create_method,.mode=0500,.flags=IPCBUS_REG_SECRET},
 	{.name="Detach",.call=dm_detach_method,.mode=0500},
 	{.name="Rebind",.call=dm_rebind_method,.mode=0500},
 	{.name="Resize",.call=dm_resize_method,.mode=0500},

@@ -32,6 +32,9 @@ typedef struct dm_default_key_binding{
 	blk_partition_info backing_partition;
 	dm_default_key_params params;
 	const blk_crypto_key*key;
+	blk_crypto_key*owned_key;
+	blk_crypto_profile*crypto_profile;
+	blk_crypto_keyslot*crypto_keyslot;
 	bool read_only,valid;
 	char label[FILE_NAME_MAX];
 }dm_default_key_binding;
@@ -87,16 +90,18 @@ extern int dm_target_default_key(dm_target*target,sector_t start,sector_t length
 extern void dm_target_destroy(dm_target*target);
 extern int dm_default_key_resize(gendisk*disk,sector_t length);
 extern int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding);
-extern int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
+extern int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	sector_t start,sector_t length,sector_t offset,const dm_default_key_params*params,
 	const blk_crypto_key*key,gendisk**out);
+extern int dm_default_key_adopt_owned_key(gendisk*disk,blk_crypto_key*key);
+extern void dm_default_key_binding_release(dm_default_key_binding*binding);
 
 /*
  * Create dm-N from count targets that cover the device from sector 0 without
  * gaps. The table is copied; the targets' references move to the device. label
  * may be NULL. A writable device needs every linear target's device writable.
  */
-extern int dm_create(const char*label,const dm_target*targets,size_t count,bool read_only,gendisk**out);
+extern int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out);
 /* Remove a device made by dm_create(); EBUSY while it is open. */
 extern int dm_remove(gendisk*disk);
 

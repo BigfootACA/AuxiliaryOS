@@ -427,6 +427,8 @@ extern int blk_crypto_get_fresh_keyslot(
 	blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**slot
 );
 extern void blk_crypto_put_keyslot(blk_crypto_keyslot*slot);
+extern int blk_crypto_keyslot_take_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key);
+extern int blk_crypto_keyslot_adopt_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key);
 extern unsigned blk_crypto_keyslot_index(const blk_crypto_keyslot*slot);
 extern bool blk_crypto_keyslot_matches(const blk_crypto_keyslot*slot,const blk_crypto_profile*profile,const blk_crypto_key*key);
 extern int blk_crypto_evict_key(
@@ -449,6 +451,14 @@ extern int blk_crypto_prepare_key(
 	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
 	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
 );
+#ifdef CONFIG_FULL_SELFTEST
+extern const blk_crypto_key*blk_crypto_test_slot_key(const blk_crypto_profile*profile,unsigned slot);
+extern bool blk_crypto_test_slot_key_owned(const blk_crypto_profile*profile,unsigned slot);
+extern const blk_crypto_key*blk_crypto_test_owned_key(const blk_crypto_profile*profile,unsigned slot);
+extern unsigned blk_crypto_test_zeroized_keys(void);
+extern void blk_crypto_test_reset_zeroized(void);
+extern void blk_disk_test_fail_add_disk(int error);
+#endif
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
 extern int blk_write_owner(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);

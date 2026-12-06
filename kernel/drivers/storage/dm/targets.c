@@ -307,7 +307,10 @@ static void default_key_release(dm_target*target){
 	target->crypto_keyslot=NULL,target->crypto_profile=NULL;
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
-	if(!r&&target->owned_crypto_key){
+	if(r&&target->owned_crypto_key&&slot&&
+		!blk_crypto_keyslot_take_ownership(slot,target->owned_crypto_key))
+		target->owned_crypto_key=NULL;
+	if(target->owned_crypto_key){
 		crypto_memzero(target->owned_crypto_key,sizeof(*target->owned_crypto_key));
 		free(target->owned_crypto_key);
 	}

@@ -13,6 +13,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/storage/block.h>
 #include<kernel/core/kernel.h>
 #include<kernel/crypt/crypto.h>
@@ -23,8 +24,40 @@ struct blk_crypto_keyslot{
 	unsigned index;
 	unsigned refs;
 	uint64_t last_used;
-	bool programmed,poisoned;
+	blk_crypto_key*owned_key;
+	blk_crypto_key failed_key;
+	bool programmed,poisoned,failed_key_valid;
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned crypto_test_zeroized_key_count;
+#endif
+
+static void clear_keyslot(blk_crypto_keyslot*slot){
+	if(!slot)return;
+	if(slot->owned_key){
+		crypto_memzero(slot->owned_key,sizeof(*slot->owned_key));
+		free(slot->owned_key);
+#ifdef CONFIG_FULL_SELFTEST
+		crypto_test_zeroized_key_count++;
+#endif
+		slot->owned_key=NULL;
+	}
+	if(slot->failed_key_valid){
+		crypto_memzero(&slot->failed_key,sizeof(slot->failed_key));
+#ifdef CONFIG_FULL_SELFTEST
+		crypto_test_zeroized_key_count++;
+#endif
+		slot->failed_key_valid=false;
+	}
+	slot->key=NULL,slot->programmed=false,slot->poisoned=false,slot->refs=0;
+}
+
+static bool slot_matches_key(const blk_crypto_keyslot*slot,const blk_crypto_key*key){
+	return slot&&key&&(slot->key==key||
+		(slot->failed_key_valid&&slot->key==&slot->failed_key&&
+			!memcmp(&slot->failed_key,key,sizeof(*key))));
+}
 
 static bool is_power_of_two(unsigned value){
 	return value&&!(value&(value-1));
@@ -254,11 +287,21 @@ int blk_crypto_get_fresh_keyslot(blk_crypto_profile*p,const blk_crypto_key*key,b
 	if(!p->initialized||p->destroying||!p->num_slots||p->active_users||!p->ll_ops.keyslot_program||
 		!blk_crypto_config_supported(p,&key->crypto_cfg)){r=ENOTSUP;goto done;}
 	for(unsigned i=0;i<p->num_slots;i++){
-		if(p->slots[i].poisoned){r=EIO;goto done;}
-		if(p->slots[i].key||p->slots[i].refs||p->slots[i].programmed){r=EBUSY;goto done;}
+		if(p->slots[i].poisoned||p->slots[i].failed_key_valid){r=EIO;goto done;}
+		if(p->slots[i].key||p->slots[i].owned_key||p->slots[i].refs||p->slots[i].programmed){r=EBUSY;goto done;}
 	}
 	r=p->ll_ops.keyslot_program(p,key,0);
-	p->slots[0].key=key,p->slots[0].programmed=!r,p->slots[0].poisoned=!!r;
+	if(r){
+		if(p->ll_ops.keyslot_evict&&
+			!p->ll_ops.keyslot_evict(p,key,0))
+			clear_keyslot(&p->slots[0]);
+		else{
+			p->slots[0].failed_key=*key;
+			p->slots[0].failed_key_valid=true;
+			p->slots[0].key=&p->slots[0].failed_key;
+			p->slots[0].poisoned=true;
+		}
+	}else p->slots[0].key=key,p->slots[0].programmed=true;
 	if(!r){p->slots[0].refs=1;p->slots[0].last_used=++p->use_sequence;*out=&p->slots[0];}
 done:
 	mutex_unlock(&p->lock);
@@ -321,7 +364,7 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 		for(unsigned i=0;i<profile->num_slots;i++){
 			slot=&profile->slots[i];
 			if(slot->refs)continue;
-			if(slot->poisoned){poisoned=true;continue;}
+				if(slot->poisoned||slot->failed_key_valid){poisoned=true;continue;}
 			if(slot->key==key){
 				idle=slot;
 				break;
@@ -344,8 +387,16 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 			goto done;
 		}
 		r=profile->ll_ops.keyslot_program(profile,key,idle->index);
-		if(unlikely(r)){
-			idle->key=key,idle->programmed=false,idle->poisoned=true;
+			if(unlikely(r)){
+				if(profile->ll_ops.keyslot_evict&&
+					!profile->ll_ops.keyslot_evict(profile,key,idle->index))
+					clear_keyslot(idle);
+				else{
+					idle->failed_key=*key;
+					idle->failed_key_valid=true;
+					idle->key=&idle->failed_key;
+					idle->programmed=false,idle->poisoned=true;
+				}
 			complete(&profile->idle_slots);
 			goto done;
 		}
@@ -398,7 +449,7 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 	}
 	for(unsigned i=0;i<profile->num_slots;i++){
 		blk_crypto_keyslot*slot=&profile->slots[i];
-		if(slot->key!=key)continue;
+		if(!slot_matches_key(slot,key))continue;
 		if(slot->refs){
 			r=EBUSY;
 			break;
@@ -407,16 +458,40 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 			r=ENOTSUP;
 			break;
 		}
-		if((r=profile->ll_ops.keyslot_evict(profile,key,slot->index))!=0){
+		if((r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index))!=0){
 			slot->poisoned=true;
 			break;
 		}
-		slot->key=NULL,slot->programmed=false,slot->poisoned=false;
+		clear_keyslot(slot);
 		break;
 	}
 out:
 	mutex_unlock(&profile->lock);
 	crypto_software_aes_xts_cache_flush();
+	return r;
+}
+
+int blk_crypto_keyslot_take_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key){
+	blk_crypto_profile*profile;
+	int r=0;
+	if(!slot||!key||!(profile=slot->profile))return EINVAL;
+	if((r=mutex_lock(&profile->lock))!=0)return r;
+	if(slot->owned_key==key)r=0;
+	else if(slot->key!=key||slot->failed_key_valid||slot->owned_key||slot->refs)r=EINVAL;
+	else slot->owned_key=key;
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+int blk_crypto_keyslot_adopt_ownership(blk_crypto_keyslot*slot,blk_crypto_key*key){
+	blk_crypto_profile*profile;
+	int r=0;
+	if(!slot||!key||!(profile=slot->profile))return EINVAL;
+	if((r=mutex_lock(&profile->lock))!=0)return r;
+	if(slot->key!=key||slot->failed_key_valid||
+		(slot->owned_key&&slot->owned_key!=key))r=EINVAL;
+	else slot->owned_key=key;
+	mutex_unlock(&profile->lock);
 	return r;
 }
 
@@ -490,7 +565,7 @@ int blk_crypto_profile_destroy(blk_crypto_profile*profile){
 			if(!first)first=r;
 			continue;
 		}
-		slot->key=NULL,slot->programmed=false,slot->poisoned=false;
+		clear_keyslot(slot);
 	}
 	if(first){
 		goto out;
@@ -505,6 +580,31 @@ out:
 	crypto_software_aes_xts_cache_flush();
 	return first;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+const blk_crypto_key*blk_crypto_test_slot_key(const blk_crypto_profile*profile,unsigned index){
+	if(!profile||index>=profile->num_slots)return NULL;
+	return profile->slots[index].key;
+}
+
+bool blk_crypto_test_slot_key_owned(const blk_crypto_profile*profile,unsigned index){
+	if(!profile||index>=profile->num_slots)return false;
+	return profile->slots[index].owned_key||profile->slots[index].failed_key_valid;
+}
+
+const blk_crypto_key*blk_crypto_test_owned_key(const blk_crypto_profile*profile,unsigned index){
+	if(!profile||index>=profile->num_slots)return NULL;
+	return profile->slots[index].owned_key;
+}
+
+unsigned blk_crypto_test_zeroized_keys(void){
+	return crypto_test_zeroized_key_count;
+}
+
+void blk_crypto_test_reset_zeroized(void){
+	crypto_test_zeroized_key_count=0;
+}
+#endif
 
 int blk_crypto_derive_sw_secret(
 	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
