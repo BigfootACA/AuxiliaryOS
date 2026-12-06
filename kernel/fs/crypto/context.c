@@ -50,3 +50,20 @@ int fscrypt_context_decode(const void*data,size_t size,fscrypt_context_info*cont
 	*context=v;
 	return 0;
 }
+
+int fscrypt_context_encode(const fscrypt_context_info*context,void*out,size_t size){
+	uint8_t*data=out;
+	if(!context||!out||size!=FSCRYPT_CONTEXT_V2_SIZE||
+		overlaps(context,sizeof(*context),out,size))return EINVAL;
+	const fscrypt_policy_info*policy=&context->policy;
+	if(policy->version!=FSCRYPT_POLICY_V2)return ENOTSUP;
+	data[0]=FSCRYPT_CONTEXT_V2;
+	data[1]=policy->contents_mode;
+	data[2]=policy->filenames_mode;
+	data[3]=policy->flags;
+	data[4]=policy->log2_data_unit_size;
+	memcpy(data+5,policy->reserved,sizeof(policy->reserved));
+	memcpy(data+8,policy->key_reference,FSCRYPT_KEY_IDENTIFIER_SIZE);
+	memcpy(data+24,context->nonce,FSCRYPT_FILE_NONCE_SIZE);
+	return 0;
+}

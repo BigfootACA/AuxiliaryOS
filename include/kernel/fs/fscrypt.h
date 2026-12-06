@@ -6,6 +6,9 @@
 #include<stddef.h>
 #include<stdint.h>
 
+typedef struct fscrypt_master_key fscrypt_master_key;
+typedef struct blk_crypto_key blk_crypto_key;
+
 #define FSCRYPT_CONTEXT_V1 1U
 #define FSCRYPT_CONTEXT_V2 2U
 #define FSCRYPT_POLICY_V1 0U
@@ -53,6 +56,11 @@ typedef struct fscrypt_policy_geometry{
 	bool stable_inodes,inodes_32bit,subblock_data_units,casefolded;
 }fscrypt_policy_geometry;
 
+typedef struct fscrypt_inode_info fscrypt_inode_info;
+typedef struct fscrypt_keyring{
+	fscrypt_master_key*keys;
+}fscrypt_keyring;
+
 /* Format only; modes, flags, reserved bits and key availability are not validated. */
 /* Input and output must not overlap; errors leave both unchanged. */
 /* The policy decoder takes the payload without an ioctl size envelope. */
@@ -62,10 +70,50 @@ extern int fscrypt_context_decode(const void*data,size_t size,fscrypt_context_in
 /* Unknown modes, flags and versions return ENOTSUP. Malformed v2 reserved
    bits and invalid policy or geometry fields return EINVAL. v1 has no
    data-unit-size or reserved wire fields, so those decoder fields are ignored. */
-/* Policy fields and geometry only; key, cipher and decryption are separate.
-   A future keyring or TEE path must zero key material with memzero_explicit()
-   or kfree_sensitive() and must never log or return it. */
+/* Policy fields and geometry only; key, cipher and decryption are separate. */
 extern int fscrypt_policy_supported(const fscrypt_policy_info*policy,
 	const fscrypt_policy_geometry*geometry);
+
+/* One zero-initialized ring per filesystem. Serialize operations with the
+ * filesystem lock and release prepared inode keys before dropping that lock. */
+extern int fscrypt_keyring_add(fscrypt_keyring*ring,const void*raw,size_t raw_size,
+	const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+extern bool fscrypt_keyring_contains(const fscrypt_keyring*ring,
+	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+extern int fscrypt_keyring_remove(fscrypt_keyring*ring,const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+extern void fscrypt_keyring_destroy(fscrypt_keyring*ring);
+extern int fscrypt_key_identifier(const void*raw,size_t raw_size,
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+
+/* Inode setup and lifecycle. */
+extern int fscrypt_software_policy_supported(const fscrypt_policy_info*policy,
+	const fscrypt_policy_geometry*geometry);
+extern bool fscrypt_policies_equal(const fscrypt_policy_info*a,const fscrypt_policy_info*b);
+extern int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*context,
+	uint64_t ino,const uint8_t fs_uuid[16],const fscrypt_policy_geometry*geometry,
+	bool contents,fscrypt_inode_info**out);
+extern void fscrypt_inode_destroy(fscrypt_inode_info*info);
+extern int fscrypt_prepare_new_inode(const fscrypt_keyring*ring,const fscrypt_policy_info*policy,
+	const uint8_t parent_nonce[FSCRYPT_FILE_NONCE_SIZE],fscrypt_context_info*child);
+extern int fscrypt_context_encode(const fscrypt_context_info*context,void*out,size_t size);
+
+/* Software content and filename operations used by block filesystems. */
+extern int fscrypt_generate_iv(const fscrypt_inode_info*info,uint64_t index,
+	uint8_t iv[16]);
+extern int fscrypt_crypt_data_unit(const fscrypt_inode_info*info,uint64_t index,
+	void*data,size_t length,bool encrypt);
+/* Callers own and must wipe the returned block key after all BIOs complete. */
+extern int fscrypt_prepare_blk_key(const fscrypt_inode_info*info,blk_crypto_key*key);
+extern int fscrypt_fname_encrypted_size(const fscrypt_policy_info*policy,
+	size_t plaintext_length,size_t maximum,size_t*encrypted_length);
+extern int fscrypt_fname_encrypt(const fscrypt_inode_info*info,
+	const void*plaintext,size_t plaintext_length,void*ciphertext,size_t capacity,
+	size_t*encrypted_length);
+extern int fscrypt_fname_decrypt(const fscrypt_inode_info*info,
+	const void*ciphertext,size_t ciphertext_length,void*plaintext,size_t capacity,
+	size_t*plaintext_length);
+extern int fscrypt_fname_to_nokey(const void*ciphertext,size_t ciphertext_length,
+	uint32_t hash,uint32_t minor_hash,char*name,size_t capacity);
 
 #endif

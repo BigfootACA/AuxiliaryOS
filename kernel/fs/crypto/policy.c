@@ -2,6 +2,7 @@
 /* Policy checks follow Linux fs/crypto/policy.c. */
 #include<kernel/fs/fscrypt.h>
 #include<errno.h>
+#include<string.h>
 
 static bool encryption_modes_supported(uint8_t version,uint8_t contents,uint8_t filenames){
 	if(contents==FSCRYPT_MODE_AES_256_XTS&&filenames==FSCRYPT_MODE_AES_256_CTS)return true;
@@ -52,4 +53,22 @@ int fscrypt_policy_supported(const fscrypt_policy_info*policy,
 			(policy->flags&FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32))return ENOTSUP;
 	}
 	return 0;
+}
+
+int fscrypt_software_policy_supported(const fscrypt_policy_info*policy,
+	const fscrypt_policy_geometry*geometry){
+	int r=fscrypt_policy_supported(policy,geometry);
+	if(r)return r;
+	if(policy->version!=FSCRYPT_POLICY_V2||geometry->casefolded||
+		policy->contents_mode!=FSCRYPT_MODE_AES_256_XTS||
+		policy->filenames_mode!=FSCRYPT_MODE_AES_256_CTS||
+		geometry->block_bits>16)return ENOTSUP;
+	return 0;
+}
+
+bool fscrypt_policies_equal(const fscrypt_policy_info*a,const fscrypt_policy_info*b){
+	return a->version==b->version&&a->contents_mode==b->contents_mode&&
+		a->filenames_mode==b->filenames_mode&&a->flags==b->flags&&
+		a->log2_data_unit_size==b->log2_data_unit_size&&
+		!memcmp(a->key_reference,b->key_reference,FSCRYPT_KEY_IDENTIFIER_SIZE);
 }
