@@ -93,7 +93,7 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_DENTRY_PER_BLOCK 214U
 #define F2FS_SLOT_SIZE 8U
 #define F2FS_DIRECTORY_ENTRIES_MAX 65536U
-#define F2FS_HASH_COL_BIT 0x80000000U
+#define F2FS_HASH_COL_BIT (1ULL<<63)
 
 typedef struct f2fs_nat_entry{
 	uint32_t ino;
