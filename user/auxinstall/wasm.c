@@ -56,11 +56,11 @@ static void raw_command(wasm_exec_env_t env, uint64_t *args)
 
 static void raw_file_open(wasm_exec_env_t env, uint64_t *args)
 {
+	native_raw_return_type(int32_t, args);
 	native_raw_get_arg(uint32_t, name, args);
 	native_raw_get_arg(uint32_t, name_len, args);
 	native_raw_get_arg(uint32_t, handle_out, args);
 	native_raw_get_arg(uint32_t, size_out, args);
-	native_raw_return_type(int32_t, args);
 	wasm_module_inst_t instance = wasm_runtime_get_module_inst(env);
 	char copied[AUX_INSTALL_NAME_MAX + 1];
 	void *native;
@@ -112,12 +112,12 @@ argument:
 
 static void raw_file_read(wasm_exec_env_t env, uint64_t *args)
 {
+	native_raw_return_type(int32_t, args);
 	native_raw_get_arg(uint32_t, handle, args);
 	native_raw_get_arg(uint64_t, offset, args);
 	native_raw_get_arg(uint32_t, buffer, args);
 	native_raw_get_arg(uint32_t, capacity, args);
 	native_raw_get_arg(uint32_t, length_out, args);
-	native_raw_return_type(int32_t, args);
 	wasm_module_inst_t instance = wasm_runtime_get_module_inst(env);
 	uint8_t *native;
 	uint32_t *output;
@@ -150,8 +150,8 @@ argument:
 
 static void raw_file_close(wasm_exec_env_t env, uint64_t *args)
 {
-	native_raw_get_arg(uint32_t, handle, args);
 	native_raw_return_type(int32_t, args);
+	native_raw_get_arg(uint32_t, handle, args);
 	(void)env;
 	if (!active_service || !handle || handle > AUXINSTALL_MAX_HANDLES ||
 		active_service->handles[handle - 1] < 0) {
@@ -166,9 +166,9 @@ static void raw_file_close(wasm_exec_env_t env, uint64_t *args)
 
 static void raw_action(wasm_exec_env_t env, uint64_t *args)
 {
+	native_raw_return_type(int32_t, args);
 	native_raw_get_arg(uint32_t, action, args);
 	native_raw_get_arg(uint32_t, item, args);
-	native_raw_return_type(int32_t, args);
 	(void)env;
 	native_raw_set_return(active_service ? auxinstall_host_action(active_service,
 		action, item) : AUX_INSTALL_HOST_E_STATE);
@@ -176,9 +176,9 @@ static void raw_action(wasm_exec_env_t env, uint64_t *args)
 
 static void raw_action_state(wasm_exec_env_t env, uint64_t *args)
 {
+	native_raw_return_type(int32_t, args);
 	native_raw_get_arg(uint32_t, item, args);
 	native_raw_get_arg(uint32_t, state_out, args);
-	native_raw_return_type(int32_t, args);
 	wasm_module_inst_t instance = wasm_runtime_get_module_inst(env);
 	uint32_t *state;
 
@@ -201,13 +201,13 @@ static void raw_set_active(wasm_exec_env_t env, uint64_t *args)
 
 static void raw_event(wasm_exec_env_t env, uint64_t *args)
 {
+	native_raw_return_type(int32_t, args);
 	native_raw_get_arg(uint32_t, kind, args);
 	native_raw_get_arg(uint32_t, subtype, args);
 	native_raw_get_arg(uint32_t, text, args);
 	native_raw_get_arg(uint32_t, text_len, args);
 	native_raw_get_arg(uint64_t, done, args);
 	native_raw_get_arg(uint64_t, total, args);
-	native_raw_return_type(int32_t, args);
 	wasm_module_inst_t instance = wasm_runtime_get_module_inst(env);
 	void *native;
 
@@ -264,7 +264,7 @@ int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	InstantiationArgs args = {
 		.default_stack_size = AUXINSTALL_WASM_STACK,
 		.host_managed_heap_size = AUXINSTALL_WASM_HEAP,
-		.max_memory_pages = 0,
+		.max_memory_pages = AUXINSTALL_MAX_MODULE / 65536U,
 	};
 	wasm_module_t module = NULL;
 	wasm_module_inst_t instance = NULL;
