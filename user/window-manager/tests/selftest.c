@@ -609,11 +609,27 @@ static void wm_test_input_caller(
 	check(!started&&passed,"WM input caller received the expected method status");
 }
 
+static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t id){
+	wm_test_bus_pump pump={.bus=state->bus};
+	ipcbus_writer args;
+	pthread_t thread;
+	if(pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump))return -1;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"id",id);
+	ipcbus_write_map_end(&args);
+	int status=wm_test_input_call(bus,state->bus_path,method,&args);
+	pump.stop=true;
+	(void)pthread_join(thread,NULL);
+	return status;
+}
+
 static void test_input_production_authorization(void){
 	static wm_state state;
 	static wm_action_mock mock;
-	const uint32_t target=19;
+	const uint32_t target=19,modal=20;
 	const uint32_t touch=WINDOW_INPUT_SOURCE_TOUCHSCREEN;
+	int owner=-1;
 	wm_mock_state_init(&state,&mock);
 	state.bus=-1;
 	state.trust.supervisor_fd=state.trust.shell_fd=-1;
@@ -621,11 +637,15 @@ static void test_input_production_authorization(void){
 	state.output_height=600;
 	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-input");
 	wm_test_window_fixture=true;
-	wm_test_window_count=1;
+	wm_test_window_count=2;
 	wm_test_focused_id=target;
 	wm_test_windows[0]=(gui_window_manager_window){
 		.id=target,.birth=1,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
 		.width=800,.height=600,
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=modal,.birth=2,.owner_pid=getpid(),.owner_tgid=getpid(),
+		.title="System request",.width=800,.height=600,
 	};
 	int opened=wm_bus_open(&state);
 	check(opened==0,"open the real WM input bindings");
@@ -647,11 +667,29 @@ static void test_input_production_authorization(void){
 	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EBUSY,-EBUSY,"locked focus");
 	state.locked=false;
 	state.lock_id=0;
+	check(!mock.count,"denied callers and locked focus produce no injected events");
+	owner=ipcbus_create();
+	check(owner>=0,"open the system modal owner's bus");
+	if(owner<0)goto out;
+	wm_test_windows[1].owner_bus=ipcbus_bus_id(owner);
+	int shown=wm_test_modal_call(&state,owner,"ShowModal",modal);
+	check(shown==0&&state.modal_id==modal&&wm_test_focused_id==modal,
+		"the root-owned System request is shown and focused");
+	if(shown<0||state.modal_id!=modal||wm_test_focused_id!=modal)goto out;
+	mock.count=0;
+	wm_test_input_caller(&state,0,0,modal,touch,-EBUSY,-EBUSY,"modal focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EBUSY,-EBUSY,"modal focus");
+	check_named(!mock.count,"focused modal receives no injected events");
+	check(wm_test_modal_call(&state,owner,"HideModal",modal)==0&&
+		!state.modal_id&&wm_test_focused_id==target,
+		"hiding the system modal restores the previous focus");
+	mock.count=0;
 	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
 	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
 	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EPERM,-EPERM,"kiosk");
-	check(!mock.count,"denied callers, locked focus and kiosk produce no injected events");
+	check(!mock.count,"kiosk produces no injected events");
 out:
+	if(owner>=0)(void)ipcbus_destroy(owner);
 	if(state.bus>=0)wm_state_close(&state);
 	wm_test_window_fixture=false;
 }

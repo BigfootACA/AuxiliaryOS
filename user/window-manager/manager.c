@@ -4576,7 +4576,7 @@ int32_t wm_on_send_input(
 		sequence<0)return wm_bus_error(call,EINVAL);
 	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
-	if(state->locked)return wm_bus_error(call,EBUSY);
+	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
 		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)return wm_bus_error(call,EINVAL);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)
