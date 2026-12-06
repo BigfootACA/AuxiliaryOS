@@ -277,3 +277,14 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	mutex_unlock(&q->host->lock);
 	return r;
 }
+
+int qcom_ufs_readonly_open_window(gendisk*d,qcom_ufs_write_window_stage stage,
+	sector_t start,sector_t sectors){
+	(void)d;(void)stage;(void)start;(void)sectors;
+	return ENOTSUP;
+}
+
+int qcom_ufs_readonly_close_window(gendisk*d){
+	(void)d;
+	return ENOTSUP;
+}

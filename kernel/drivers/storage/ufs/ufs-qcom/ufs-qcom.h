@@ -35,6 +35,7 @@
 #include<kernel/soc/reset.h>
 #include<kernel/storage/scsi.h>
 #include<kernel/storage/rpmb.h>
+#include<kernel/storage/ufs-readonly.h>
 #include<kernel/soc/qcom/ice.h>
 #include<platform.h>
 
@@ -390,9 +391,13 @@ typedef struct qcom_ufs{
 	uint64_t readonly_queued,readonly_issued,readonly_completed;
 	uint64_t readonly_lun_count[SCSI_MAX_LUNS];
 	uint64_t readonly_mutations[SCSI_MAX_LUNS][4];
+	qcom_ufs_write_window_stage readonly_window_stage;
+	uint64_t readonly_window_start,readonly_window_sectors;
+	uint64_t readonly_window_writes,readonly_window_syncs,readonly_window_refused;
+	unsigned readonly_window_lun;
 	scsi_command readonly_command;
 	scsi_device readonly_device;
-	bool readonly_pending,readonly_bound,readonly_finished;
+	bool readonly_pending,readonly_bound,readonly_finished,readonly_window_open;
 	rpmb_device rpmb;
 	bool rpmb_sense_done;
 	int rpmb_sense_error;

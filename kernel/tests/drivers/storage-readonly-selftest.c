@@ -234,6 +234,33 @@ static int storage_readonly_selftest(void){
 	int r;
 	if(!f||!q||!descriptors){free(f);free(q);free(descriptors);return ENOMEM;}
 	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
+	{
+		static qcom_ufs staged;
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged};
+		static scsi_device device={.host=&host,.lun=0,.sector_size=512};
+		static gendisk root={.capacity=200000,.logical_block_size=512};
+		static gendisk userdata={.parent=&root,.start_sector=1000,.capacity=100000,
+			.logical_block_size=512,.part_label="userdata",.private=&device};
+		uint8_t data[512],cdb[10]={SCSI_OP_WRITE_10};
+		memzero(&staged,sizeof(staged));
+		staged.host=&host,staged.readonly.enabled=true,staged.readonly.lock=spinlock_initiator;
+		root.readonly_policy=&staged.readonly,root.queue=&device.queue;
+		userdata.readonly_policy=&staged.readonly,userdata.queue=&device.queue;
+		host.devices=&device,device.disk=userdata;
+		cdb[8]=1;
+		check(!qcom_ufs_readonly_open_window(&userdata,QCOM_UFS_WRITE_WINDOW_USERDATA,0,100000),
+			"open a GPT-named userdata write window");
+		scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		memcpy(write.cdb,cdb,sizeof(cdb));
+		check(!qcom_ufs_readonly_queue(&staged,&write),"window permits an in-range WRITE(10)");
+		write.cdb[5]=0x01;
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
+			"window refuses an out-of-range WRITE(10)");
+		check(qcom_ufs_readonly_close_window(&userdata)==0,"close the audited userdata window");
+		write.cdb[5]=0;
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,"closed window refuses writes");
+	}
 	static const struct{uint8_t op,size;unsigned bytes;} cases[]={
 		{0,6,0},{3,6,18},{0x1a,6,4},{0x5a,10,8},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
 		{0x28,10,8192},{0x88,16,8192},
