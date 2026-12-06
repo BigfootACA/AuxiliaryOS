@@ -9,6 +9,7 @@ typedef struct blk_crypto_readonly{
 	gendisk*source;
 	blk_crypto_key key;
 	blk_crypto_keyslot*slot;
+	int teardown_error;
 	bool attempted,started;
 }blk_crypto_readonly;
 
