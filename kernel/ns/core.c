@@ -21,6 +21,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ns/namespace.h>
+#include<kernel/ns/user.h>
 
 static namespace_type*types[NS_INDEX_MAX];
 static bool core_ready;
@@ -30,11 +31,12 @@ static list*registry;
 static uint32_t next_inum=1;
 static uint64_t next_instance=1;
 
-static void assign_identity(ns_common*ns,namespace_type*type,ns_common*parent){
+static void assign_identity(ns_common*ns,namespace_type*type,ns_common*parent,
+	ns_common*owner){
 	ns->type=type;
 	ns->refs=1;
 	ns->state=NS_LIVE;
-	ns->owner=NULL;
+	ns->owner=owner?ns_get(owner):NULL;
 	ns->parent=parent?ns_get(parent):NULL;
 	ns->generation=1;
 	spinlock_init(&ns->lock);
@@ -65,10 +67,15 @@ void ns_core_init(void){
 		}
 		types[type->index]=type;
 		if(type->initial){
-			assign_identity(type->initial,type,NULL);
+			assign_identity(type->initial,type,NULL,NULL);
 			type->initial->refs=INT_MAX;
 		}
 	}
+	/* Every initial non-user namespace is owned by the initial user ns. */
+	if(types[NS_USER]&&types[NS_USER]->initial)
+		for(uint8_t i=0;i<NS_INDEX_MAX;i++)
+			if(i!=NS_USER&&types[i]&&types[i]->initial&&!types[i]->initial->owner)
+				types[i]->initial->owner=ns_get(types[NS_USER]->initial);
 }
 
 namespace_type*ns_type_by_index(uint8_t index){
@@ -117,7 +124,7 @@ ns_common*ns_tryget(ns_common*ns){
 }
 
 void ns_put(ns_common*ns){
-	ns_common*parent;
+	ns_common*parent,*owner;
 	if(!ns||ns->refs==INT_MAX)return;
 	if(__atomic_sub_fetch(&ns->refs,1,__ATOMIC_ACQ_REL))return;
 	spinlock_lock(&registry_lock);
@@ -127,10 +134,12 @@ void ns_put(ns_common*ns){
 	}
 	spinlock_unlock(&registry_lock);
 	parent=ns->parent;
+	owner=ns->owner;
 	if(ns->type&&ns->type->ops&&ns->type->ops->release)
 		ns->type->ops->release(ns);
 	else free(ns);
 	ns_put(parent);
+	ns_put(owner);
 }
 
 ns_common*ns_lookup_inum(uint32_t inum){
@@ -148,7 +157,7 @@ ns_common*ns_lookup_inum(uint32_t inum){
 	return found;
 }
 
-int ns_create(uint8_t index,ns_common*parent,ns_common**out){
+int ns_create(uint8_t index,ns_common*parent,ns_common*owner,ns_common**out){
 	namespace_type*type;
 	ns_common*ns=NULL;
 	int r;
@@ -158,7 +167,7 @@ int ns_create(uint8_t index,ns_common*parent,ns_common**out){
 		RET(EINVAL);
 	if((r=type->ops->create(parent,&ns))!=0)return r;
 	if(!ns)RET(ENOMEM);
-	assign_identity(ns,type,parent);
+	assign_identity(ns,type,parent,owner);
 	if(!ns->inum||!ns->instance){
 		if(type->ops->release)type->ops->release(ns);
 		else free(ns);

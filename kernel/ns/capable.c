@@ -4,17 +4,48 @@
 #include<kernel/ns/capable.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/security/security.h>
+#include<kernel/ns/nsproxy.h>
+#include<kernel/ns/user.h>
 #include"../task/task.h"
 
 bool task_capable(const task*t,uint32_t cap){
+	nsproxy*proxy;
+	bool initial;
 	if(!t||cap>NS_CAP_LAST)return false;
-	return security_capable(t,cap)==0;
+	proxy=task_nsproxy_get((task*)t);
+	initial=proxy?proxy->ns[NS_USER]==ns_initial(NS_USER):!t->mm;
+	nsproxy_put(proxy);
+	return initial&&security_capable(t,cap)==0;
 }
 
 bool ns_capable(const ns_common*ns,uint32_t cap){
 	task*tsk=task_current();
-	if(!tsk||!tsk->mm)return false;
-	/* A namespace owned by another user namespace is not ours to judge. */
-	if(ns&&ns->owner)return false;
-	return task_capable(tsk,cap);
+	ns_common*current,*target;
+	struct user_namespace*current_user;
+	bool allowed=false;
+	if(!tsk||!tsk->mm||cap>NS_CAP_LAST)return false;
+	current_user=current_user_ns();
+	current=current_user?ns_get(&current_user->ns):NULL;
+	ns_put(current_user?&current_user->ns:NULL);
+	if(!current)return false;
+	target=ns&&ns->type&&ns->type->index==NS_USER?(ns_common*)ns:
+		ns?ns->owner:ns_initial(NS_USER);
+	if(!target)goto out;
+	if(security_capable(tsk,cap))goto out;
+	if(target==current){
+		allowed=true;
+		goto out;
+	}
+	/* A caller with this capability may administer a child user namespace
+	 * it created from its current namespace. */
+	for(ns_common*u=target;u&&u->type&&u->type->index==NS_USER;u=u->parent){
+		struct user_namespace*child=container_of(u,struct user_namespace,ns);
+		if(u->parent==current&&child->owner_uid==tsk->euid){
+			allowed=true;
+			break;
+		}
+	}
+out:
+	ns_put(current);
+	return allowed;
 }

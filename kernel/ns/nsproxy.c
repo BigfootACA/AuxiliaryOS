@@ -96,17 +96,18 @@ int nsproxy_prepare(nsproxy*parent,uint64_t flags,nsproxy**out){
 		if(type&&type->index==NS_TIME){
 			fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 			if(flags&CLONE_NEWTIME){
-				if((r=ns_create(i,parent->time_for_children,
+				if((r=ns_create(i,parent->time_for_children,parent->ns[NS_USER],
 					&fresh->time_for_children))!=0)goto fail;
 			}else fresh->time_for_children=ns_get(parent->time_for_children);
 		}else if(type&&type->index==NS_PID){
 			fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 			if(flags&CLONE_NEWPID){
-				if((r=ns_create(i,parent->pid_for_children,
+				if((r=ns_create(i,parent->pid_for_children,parent->ns[NS_USER],
 					&fresh->pid_for_children))!=0)goto fail;
 			}else fresh->pid_for_children=ns_get(parent->pid_for_children);
 		}else if(type&&(flags&type->clone_flag)){
-			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
+			if((r=ns_create(i,parent->ns[i],parent->ns[NS_USER],
+				&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}
 	if(!fresh->time_for_children)
@@ -141,7 +142,8 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 		if(type&&type->index==NS_TIME){
 			ns_common*future,*active;
 			if(flags&CLONE_NEWTIME){
-				if((r=ns_create(i,parent->time_for_children,&active))!=0)goto fail;
+				if((r=ns_create(i,parent->time_for_children,parent->ns[NS_USER],
+					&active))!=0)goto fail;
 				fresh->ns[i]=active;
 				fresh->time_for_children=ns_get(active);
 				time_ns_freeze(container_of(active,time_namespace,ns));
@@ -159,7 +161,8 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 		}else if(type&&type->index==NS_PID){
 			ns_common*future,*active;
 			if(nsflags&CLONE_NEWPID){
-				if((r=ns_create(i,parent->pid_for_children,&active))!=0)goto fail;
+				if((r=ns_create(i,parent->pid_for_children,parent->ns[NS_USER],
+					&active))!=0)goto fail;
 				fresh->ns[i]=active;
 				fresh->pid_for_children=ns_get(active);
 			}else if(flags&CLONE_THREAD){
@@ -178,7 +181,8 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 				fresh->pid_for_children=future?ns_get(future):NULL;
 			}
 		}else if(type&&(nsflags&type->clone_flag)){
-			if((r=ns_create(i,parent->ns[i],&fresh->ns[i]))!=0)goto fail;
+			if((r=ns_create(i,parent->ns[i],parent->ns[NS_USER],
+				&fresh->ns[i]))!=0)goto fail;
 		}else fresh->ns[i]=parent->ns[i]?ns_get(parent->ns[i]):NULL;
 	}
 	if(!fresh->time_for_children)

@@ -84,7 +84,7 @@ struct ns_common{
 	uint64_t instance;
 	uint64_t generation;
 	enum ns_state state;
-	/* Owning user namespace, NULL until the user namespace lands. */
+	/* Owning user namespace; initial non-user objects use the initial user ns. */
 	ns_common*owner;
 	ns_common*parent;
 	/* Links the object into the boot-wide inode registry. */
@@ -109,7 +109,9 @@ extern ns_common*ns_get(ns_common*ns);
 extern ns_common*ns_tryget(ns_common*ns);
 extern void ns_put(ns_common*ns);
 extern int ns_publish(ns_common*ns,ns_common*parent);
-extern int ns_create(uint8_t index,ns_common*parent,ns_common**out);
+extern int ns_create(
+	uint8_t index,ns_common*parent,ns_common*owner,ns_common**out
+);
 extern uint32_t ns_inum(const ns_common*ns);
 extern uint64_t ns_instance(const ns_common*ns);
 

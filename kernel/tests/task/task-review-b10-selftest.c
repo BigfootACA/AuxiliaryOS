@@ -187,7 +187,7 @@ static int b10_pid_depth_test(void){
 	int error=0,r;
 	for(unsigned i=0;i<ARRAY_SIZE(objects);i++){
 		objects[i]=NULL;
-		if((r=ns_create(NS_PID,parent,&objects[i]))==0){
+		if((r=ns_create(NS_PID,parent,ns_initial(NS_USER),&objects[i]))==0){
 			parent=objects[i];
 			created++;
 			continue;

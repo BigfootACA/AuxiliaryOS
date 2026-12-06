@@ -58,10 +58,9 @@ struct task;
 
 /*
  * Whether the caller has cap in ns.  A NULL ns means the initial user
- * namespace, which owns namespaces created from the initial context.
- * User namespaces are not implemented, so capabilities held in the initial
- * namespace are what counts; a namespace owned by another user namespace
- * fails closed.
+ * namespace.  Global callsites use task_capable(); namespace-local callsites
+ * pass their owning namespace to ns_capable().  Both paths fail closed when
+ * the caller lacks the capability.
  */
 extern bool ns_capable(const struct ns_common*ns,uint32_t cap);
 /* Whether t holds cap in its effective set. */
