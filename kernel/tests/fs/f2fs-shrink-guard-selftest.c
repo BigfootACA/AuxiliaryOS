@@ -229,15 +229,19 @@ static int trace_protected(gendisk*disk){
 }
 
 static int oracle_map(gendisk*raw,blk_crypto_key*key,gendisk**view){
-	gendisk*keys=blk_disk_get_by_name("vdb");
+	gendisk*keys=blk_disk_get_by_name(!strcmp(raw->name,"vda")?"vdb":"vda");
 	if(!keys)return ENODEV;
+	if(keys->capacity!=UNIT||!blk_disk_read_only(keys)){
+		blk_disk_put(keys);
+		return EINVAL;
+	}
 	uint8_t*page=malloc(F2FS_BLOCK_SIZE);
 	int r=page?blk_read_raw(keys,0,page,F2FS_BLOCK_SIZE):ENOMEM;
 	blk_disk_put(keys);
 	if(!r)r=blk_crypto_init_key(key,page,64,BLK_CRYPTO_KEY_TYPE_RAW,BLK_ENCRYPTION_MODE_AES_256_XTS,8,F2FS_BLOCK_SIZE);
 	f2fs_free(page,F2FS_BLOCK_SIZE);
 	if(r)return r;
-	gendisk*ref=blk_disk_get_by_name("vda");
+	gendisk*ref=blk_disk_get_by_name(raw->name);
 	if(!ref)return ENODEV;
 	dm_default_key_params params={.sector_size=F2FS_BLOCK_SIZE,.skip=true};
 	dm_target target={0};
@@ -257,11 +261,15 @@ static int wp3b_transaction(void){
 	f2fs_shrink_identity id={.install_id={1},.partuuid={2},.disk_guid={3},.new_blocks=strtoul(value,NULL,10)};
 	int r=read_original_sha(id.primary_sha256);
 	if(r)return r;
+	bool oracle=cmdline_get_value(value,sizeof(value),"wp3b_oracle");
 	wp3b_fault_disk fault={.backing=blk_disk_get_by_name("vda")};
+	if(oracle&&fault.backing&&fault.backing->capacity==UNIT&&blk_disk_read_only(fault.backing)){
+		blk_disk_put(fault.backing);
+		fault.backing=blk_disk_get_by_name("vdb");
+	}
 	if(!fault.backing)return ENODEV;
 	id.old_blocks=fault.backing->capacity/UNIT;
 	if(cmdline_get_value(value,sizeof(value),"wp3b_cut"))fault.cut=strtoul(value,NULL,10);
-	bool oracle=cmdline_get_value(value,sizeof(value),"wp3b_oracle");
 	bool trace=cmdline_get_value(value,sizeof(value),"wp3b_trace");
 	static request_queue queue;
 	static gendisk fake;
