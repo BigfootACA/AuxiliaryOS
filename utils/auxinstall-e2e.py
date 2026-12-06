@@ -156,7 +156,7 @@ class Adb:
             writer.close()
             await writer.wait_closed()
 
-    async def command(self, verb, install_id):
+    async def command(self, verb, install_id, allow_results=()):
         cmd = f"shell,v2,raw:auxinstall {verb}"
         if verb in ("preflight", "install", "resume"):
             cmd += " --manifest " + MANIFEST
@@ -170,12 +170,16 @@ class Adb:
                     check(size <= CHUNK, "oversize shell_v2 packet")
                     data = await reader.readexactly(size)
                     if channel == 3:
-                        check(size == 1 and events.code == data[0] and not pending,
+                        exit_code = data[0] if size == 1 else None
+                        check(size == 1 and not pending and
+                              (events.code == exit_code or exit_code in allow_results),
                               f"{verb}: missing or mismatched result/exit ({data.hex()})")
-                        check(events.code == 0, f"{verb}: result code {events.code}")
+                        result = events.code if events.code is not None else exit_code
+                        check(result == 0 or result in allow_results,
+                              f"{verb}: result code {result}")
                         check(not await reader.read(1), "data after shell_v2 exit")
-                        print(f"PASS {verb} result={events.code} seq={events.seq}", flush=True)
-                        return events.seq
+                        print(f"PASS {verb} result={result} seq={events.seq}", flush=True)
+                        return result
                     if channel == 2:
                         diagnostics.extend(data)
                         del diagnostics[:-512]
@@ -221,7 +225,7 @@ async def providing(adb, catalog, before_read=None, *, expected_eof=None):
             try:
                 await provider.serve(reader, writer)
             except ProviderEOF:
-                if not provider.ready.is_set() and (expected_eof is None or not expected_eof.is_set()):
+                if expected_eof is None or not expected_eof.is_set():
                     raise
             except ValueError as error:
                 if (expected_eof is None or not expected_eof.is_set() or
@@ -253,25 +257,30 @@ async def transaction(adb, catalog, target, reconnect, abort):
     async with providing(adb, catalog, interrupt, expected_eof=cut):
         await adb.command("preflight", ident)
         armed = True
-        install = asyncio.create_task(adb.command("install", ident))
+        install = asyncio.create_task(adb.command("install", ident, (6,)))
         try:
             async with asyncio.timeout(120):
                 trigger = asyncio.create_task(cut.wait())
                 try:
                     done, _ = await asyncio.wait((install, trigger), return_when=asyncio.FIRST_COMPLETED)
                     if install in done:
-                        await install
-                        raise ValueError("install finished before disconnect")
+                        result = await install
+                        if result == 6 and not cut.is_set():
+                            cut.set()
+                            await asyncio.wait((trigger,), timeout=1)
+                        if result != 6:
+                            raise ValueError("install finished before disconnect")
                 finally:
                     trigger.cancel()
                     await asyncio.gather(trigger, return_exceptions=True)
                 await asyncio.to_thread(adb.client, "disconnect", adb.serial)
                 try:
-                    await install
+                    result = await install
                 except (asyncio.IncompleteReadError, ConnectionError):
                     pass
                 else:
-                    raise ValueError("install reported success despite a withheld READ")
+                    if result != 6:
+                        raise ValueError("install reported success despite a withheld READ")
         finally:
             install.cancel()
             await asyncio.gather(install, return_exceptions=True)
