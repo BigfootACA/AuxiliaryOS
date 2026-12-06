@@ -136,6 +136,8 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_recvmsg;
 	case 365:
 		return SYS_compat_recvmmsg_time32;
+	case 330:
+		return SYS_linkat;
 	case 331:
 		return SYS_symlinkat;
 	case 324:

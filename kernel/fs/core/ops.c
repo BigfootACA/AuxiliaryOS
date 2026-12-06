@@ -556,6 +556,31 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	return 0;
 }
 
+int file_link(file*source,file*parent,const char*name){
+	fs_driver*drv;
+	int r;
+	if(!source||!parent||!name||!name[0]||strchr(name,'/')||
+		!strcmp(name,".")||!strcmp(name,".."))return EINVAL;
+	if(strlen(name)>=FILE_NAME_MAX)return ENAMETOOLONG;
+	if(parent->type!=FILE_FOLDER)return ENOTDIR;
+	if(source->type==FILE_FOLDER)return EPERM;
+	if(source->fs!=parent->fs)return EXDEV;
+	if(source->url_view||parent->url_view||(parent->fs->mount_flags&MS_RDONLY))return EROFS;
+	drv=file_driver(parent);
+	if(!drv||!drv->fs_link)return ENOSYS;
+	if((r=file_permission(parent,PERM_WRITE|PERM_EXEC)))return r;
+	file_perm perm={0};
+	perm_cred cred;
+	perm_cred_current(&cred);
+	if((r=file_get_perm(source,&perm)))return r;
+	bool owner=perm_is_owner(&cred,perm.uid);
+	bool ordinary=source->type==FILE_NORMAL&&!(perm.mode&S_ISUID)&&
+		!((perm.mode&S_ISGID)&&(perm.mode&S_IXGRP));
+	file_perm_fini(&perm);
+	if(!owner&&(!ordinary||file_permission(source,PERM_READ|PERM_WRITE)))return EPERM;
+	return drv->fs_link(source,parent,name);
+}
+
 int file_readlink(file*fo,char*target,size_t len,size_t*used){
 	fs_driver*drv;
 	if(unlikely(!fo||!target||len==0))RET(EINVAL);

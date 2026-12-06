@@ -151,7 +151,8 @@ int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node){
 	for(i=0;i<EXT_N_BLOCKS;i++)node->block[i]=ext_get_le32(raw+40+i*4);
 	if(unlikely(!node->mode||(!S_ISREG(node->mode)&&!S_ISDIR(node->mode)&&
 		!S_ISLNK(node->mode))))r=ENOTSUP;
-	if(unlikely(node->flags&(EXT_INLINE_DATA_FL|EXT_ENCRYPT_FL)))r=ENOTSUP;
+	if(unlikely(node->flags&EXT_INLINE_DATA_FL))r=ENOTSUP;
+	if(!r)r=ext_crypt_read_context(node,raw);
 out:
 	free(raw);
 	return r;
@@ -197,23 +198,27 @@ ext_node*ext_node_ref(ext_node*node){
 	return node;
 }
 
-ext_node*ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name){
+int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_node**out){
 	ext_node*n;
+	int r;
 	for(n=sb?sb->nodes:NULL;n;n=n->next)if(n->ino==ino){
 		ext_node_ref(n);
 		if(parent)n->parent_ino=parent;
 		if(name&&name[0])strlcpy(n->name,name,sizeof(n->name));
-		return n;
+		*out=n;
+		return 0;
 	}
-	if(unlikely(!sb||!(n=zalloc(sizeof(*n)))))return NULL;
-	if(unlikely(ext_inode_read(sb,ino,n)!=0)){
+	if(!sb)return EINVAL;
+	if(!(n=zalloc(sizeof(*n))))return ENOMEM;
+	if((r=ext_inode_read(sb,ino,n))){
 		free(n);
-		return NULL;
+		return r;
 	}
 	n->refs=1,n->parent_ino=parent;
 	if(name)strlcpy(n->name,name,sizeof(n->name));
 	n->next=sb->nodes,sb->nodes=n;
-	return n;
+	*out=n;
+	return 0;
 }
 
 void ext_attach(file*fo,ext_node*node){
@@ -371,6 +376,7 @@ int ext_inode_release(ext_node*node){
 	r=ext_raw_write(sb,off,zero,sb->inode_size);
 	free(zero);
 	if(r)RET(r);
+	ext_crypt_forget_nonce(node);
 	if(unlikely((r=ext_bitmap_write_bit(sb,sb->groups[g].inode_bitmap,bit,false))!=0))RET(r);
 	sb->groups[g].free_inodes++,sb->free_inodes++;
 	if(ext_node_is_dir(node)&&sb->groups[g].used_dirs)sb->groups[g].used_dirs--;

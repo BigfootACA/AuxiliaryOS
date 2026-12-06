@@ -320,6 +320,8 @@ struct fs_driver{
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	int(*fs_mknod)(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
 	int(*fs_symlink)(file*parent,file**out,const char*name,const char*target);
+	int(*fs_link)(file*source,file*parent,const char*name);
+	int(*fs_get_nlink)(file*fo,unsigned*links);
 	/*
 	 * A magic symlink may open as an object of its own instead of being
 	 * followed.  Returns 1 when it produced a handle, 0 to follow normally.
@@ -696,6 +698,7 @@ extern int file_sync(file*fo);
 extern int file_fsync(file*fo,off_t start,off_t end,bool datasync);
 extern int file_writeback(file*fo,off_t start,off_t end,unsigned int flags);
 extern bool file_can_direct(file*fo);
+extern int file_link(file*source,file*parent,const char*name);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);

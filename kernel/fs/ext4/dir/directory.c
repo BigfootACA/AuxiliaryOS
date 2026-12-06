@@ -7,6 +7,7 @@
  */
 
 #include"../ext4.h"
+#include<kernel/crypt/crypto.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 
@@ -54,13 +55,29 @@ static int dir_entry_parse(ext_node*dir,const uint8_t*raw,uint32_t logical,uint3
 static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 	ext_super*sb=dir?dir->sb:NULL;
 	uint8_t*raw;
+	uint8_t disk_name[255];
+	char display[FILE_NAME_MAX];
+	fscrypt_inode_info*key=NULL;
+	size_t find_len=find?strlen(find):0;
 	uint64_t blocks,physical;
 	uint32_t logical,offset;
 	size_t visible=0;
 	ext_dirloc loc;
 	int r=ENOENT;
+	bool encrypted,nokey=false;
 	if(unlikely(!sb||!ext_node_is_dir(dir)||!out))RET(ENOTDIR);
-	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	if(find_len>255)return ENAMETOOLONG;
+	encrypted=(dir->flags&EXT_ENCRYPT_FL)&&(!find||(strcmp(find,".")&&strcmp(find,"..")));
+	if(encrypted){
+		r=ext_crypt_prepare(dir,false,&key);
+		if(r==ENOKEY)nokey=true;
+		else if(r)return r;
+		if(find&&key){
+			r=fscrypt_fname_encrypt(key,find,find_len,disk_name,sizeof(disk_name),&find_len);
+			if(r)goto release;
+		}
+	}
+	if(!(raw=malloc(sb->block_size))){r=ENOMEM;goto release;}
 	blocks=(dir->size+sb->block_size-1)/sb->block_size;
 	for(logical=0;logical<blocks;logical++){
 		if(unlikely((r=dir_block(dir,logical,raw,&physical))!=0))goto done;
@@ -69,14 +86,39 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 			if(!loc.ino)continue;
 			/* A metadata-csum tail is not a visible directory entry. */
 			if(loc.file_type==0xde&&loc.name_len==0)continue;
+			bool dot=(loc.name_len==1&&loc.name[0]=='.')||
+				(loc.name_len==2&&!memcmp(loc.name,"..",2));
+			if(encrypted&&!dot&&loc.name_len<16){r=EUCLEAN;goto done;}
 			if(find){
-				if(strlen(find)==loc.name_len&&!memcmp(find,loc.name,loc.name_len)){
+				bool match;
+				if(encrypted&&dot)continue;
+				if(nokey){
+					r=fscrypt_fname_to_nokey(loc.name,loc.name_len,0,0,display,sizeof(display));
+					if(r)goto done;
+					match=!strcmp(find,display);
+				}else match=find_len==loc.name_len&&
+					!memcmp(key?(const void*)disk_name:find,loc.name,find_len);
+				if(match){
 					*out=loc,r=0;goto done;
 				}
 				continue;
 			}
-			if(!strcmp(loc.name,".")||!strcmp(loc.name,".."))continue;
+			if(dot)continue;
 			if(visible++==nth){
+				if(key){
+					size_t size;
+					r=fscrypt_fname_decrypt(key,loc.name,loc.name_len,
+						display,sizeof(display)-1,&size);
+					if(r)goto done;
+					display[size]=0;
+					if(strchr(display,'/')||!strcmp(display,".")||!strcmp(display,"..")){
+						r=EUCLEAN;goto done;
+					}
+					memcpy(loc.name,display,size+1);
+				}else if(nokey){
+					r=fscrypt_fname_to_nokey(loc.name,loc.name_len,0,0,loc.name,sizeof(loc.name));
+					if(r)goto done;
+				}
 				*out=loc,r=0;
 				goto done;
 			}
@@ -85,6 +127,8 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 	r=ENOENT;
 done:
 	free(raw);
+release:
+	fscrypt_inode_destroy(key);
 	return r;
 }
 
@@ -97,8 +141,8 @@ int ext_dir_nth(ext_node*dir,size_t index,ext_dirloc*out){
 	return dir_scan(dir,NULL,index,out);
 }
 
-static void dir_entry_fill(ext_node*dir,uint8_t*at,uint32_t rec,const char*name,uint32_t ino,uint8_t type){
-	size_t len=strlen(name);
+static void dir_entry_fill(ext_node*dir,uint8_t*at,uint32_t rec,const void*name,
+	size_t len,uint32_t ino,uint8_t type){
 	memzero(at,rec);
 	ext_put_le32(at,ino),ext_put_le16(at+4,dir_rec_encode(dir->sb,rec));
 	if(dir->sb->has_filetype)at[6]=(uint8_t)len,at[7]=type;
@@ -129,15 +173,28 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 	uint64_t blocks,physical;
 	uint32_t logical,offset,need,min,space;
 	ext_dirloc loc,existing;
+	uint8_t encrypted[255];
+	const void*disk_name=name;
+	size_t name_len;
 	int r;
 	if(unlikely(!sb||!ext_node_is_dir(dir)||!name||!name[0]||!ino))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
-	if(unlikely(strlen(name)>255))RET(ENAMETOOLONG);
+	name_len=strlen(name);
+	if(unlikely(name_len>255))RET(ENAMETOOLONG);
+	if(dir->flags&EXT_ENCRYPT_FL){
+		fscrypt_inode_info*key;
+		r=ext_crypt_prepare(dir,false,&key);
+		if(r)return r;
+		r=fscrypt_fname_encrypt(key,name,name_len,encrypted,sizeof(encrypted),&name_len);
+		fscrypt_inode_destroy(key);
+		if(r)return r;
+		disk_name=encrypted;
+	}
 	r=ext_dir_find(dir,name,&existing);
 	if(!r)RET(EEXIST);
 	if(unlikely(r!=ENOENT))return r;
 	if(unlikely((r=dir_make_linear(dir))!=0))return r;
-	need=ext_dir_min_rec((unsigned)strlen(name));
+	need=ext_dir_min_rec((unsigned)name_len);
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
 	blocks=(dir->size+sb->block_size-1)/sb->block_size;
 	for(logical=0;logical<blocks;logical++){
@@ -145,7 +202,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 		for(offset=0;offset<sb->block_size;offset+=loc.rec_len){
 			if(unlikely((r=dir_entry_parse(dir,raw,logical,offset,&loc))!=0))goto done;
 			if(!loc.ino&&loc.rec_len>=need){
-				dir_entry_fill(dir,raw+offset,loc.rec_len,name,ino,type);
+				dir_entry_fill(dir,raw+offset,loc.rec_len,disk_name,name_len,ino,type);
 				if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
 				goto found;
 			}
@@ -155,7 +212,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 			if(space<need)continue;
 			ext_put_le16(raw+offset+4,dir_rec_encode(sb,min));
 			offset+=min;
-			dir_entry_fill(dir,raw+offset,space,name,ino,type);
+			dir_entry_fill(dir,raw+offset,space,disk_name,name_len,ino,type);
 			if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
 			goto found;
 		}
@@ -172,7 +229,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 	}
 	memzero(raw,sb->block_size);
 	offset=0;
-	dir_entry_fill(dir,raw,sb->block_size,name,ino,type);
+	dir_entry_fill(dir,raw,sb->block_size,disk_name,name_len,ino,type);
 	if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
 	dir->size=(uint64_t)(logical+1)*sb->block_size;
 	if(unlikely((r=ext_inode_sync(dir))!=0))goto done;
@@ -181,8 +238,8 @@ found:
 		memzero(out,sizeof(*out));
 		out->ino=ino,out->logical=logical,out->offset=offset;
 		out->rec_len=dir_rec_decode(sb,ext_get_le16(raw+offset+4));
-		out->name_len=(uint8_t)strlen(name),out->file_type=type;
-		strlcpy(out->name,name,sizeof(out->name));
+		out->name_len=(uint8_t)name_len,out->file_type=type;
+		memcpy(out->name,disk_name,name_len);
 	}
 	r=0;
 done:
@@ -258,7 +315,9 @@ int ext_dir_empty(ext_node*dir){
 		if(unlikely((r=dir_block(dir,logical,raw,&physical))!=0))goto done;
 		for(offset=0;offset<sb->block_size;offset+=loc.rec_len){
 			if(unlikely((r=dir_entry_parse(dir,raw,logical,offset,&loc))!=0))goto done;
-			if(!loc.ino||!strcmp(loc.name,".")||!strcmp(loc.name,"..")||(loc.file_type==0xde&&!loc.name_len))continue;
+			if(!loc.ino||(loc.name_len==1&&loc.name[0]=='.')||
+				(loc.name_len==2&&!memcmp(loc.name,"..",2))||
+				(loc.file_type==0xde&&!loc.name_len))continue;
 			r=ENOTEMPTY;goto done;
 		}
 	}
@@ -292,12 +351,14 @@ int ext_open_cb(file*parent,file**out,const char*name,file_flag flag){
 	ext_dirloc loc;
 	file*fo=NULL;
 	int r;
-	(void)flag;
 	if(unlikely(!parent||!out||!name||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	if(unlikely((r=ext_dir_find(dir,name,&loc))!=0))goto done;
-	if(unlikely(!(node=ext_node_get(sb,loc.ino,dir->ino,name)))){
-		r=EIO;
+	if((r=ext_node_get(sb,loc.ino,dir->ino,name,&node)))goto done;
+	if((r=ext_crypt_check_child(dir,node)))goto done;
+	if(S_ISREG(node->mode)&&(flag&FILE_ACCESS)&&(node->flags&EXT_ENCRYPT_FL)&&
+		!fscrypt_keyring_contains(&sb->keys,node->crypt.policy.key_reference)){
+		r=ENOKEY;
 		goto done;
 	}
 	if(unlikely(!(fo=file_new_child(parent,name,node_vfs_type(node))))){
@@ -311,11 +372,11 @@ done:
 	return r;
 }
 
-static int ext_symlink_store(ext_node*node,const char*target){
+static int ext_symlink_store(ext_node*node,const void*target,size_t len){
 	ext_super*sb=node->sb;
 	uint8_t raw[sizeof(node->block)];
 	uint64_t physical;
-	size_t len=strlen(target),done=0,chunk;
+	size_t done=0,chunk;
 	uint32_t logical=0;
 	unsigned i;
 	bool unwritten;
@@ -325,7 +386,7 @@ static int ext_symlink_store(ext_node*node,const char*target){
 		memcpy(raw,target,len+1);
 		node->flags&=~EXT_EXTENTS_FL;
 		for(i=0;i<EXT_N_BLOCKS;i++)node->block[i]=ext_get_le32(raw+i*4U);
-		node->size=len,node->map_blocks=0,node->sectors=0;
+		node->size=len,node->map_blocks=0;
 		return ext_inode_sync(node);
 	}
 	while(done<len){
@@ -333,11 +394,30 @@ static int ext_symlink_store(ext_node*node,const char*target){
 			return r;
 		if(unlikely(unwritten))RET(EIO);
 		chunk=MIN(len-done,(size_t)sb->block_size);
-		if(unlikely((r=ext_raw_write(sb,physical*sb->block_size,target+done,chunk))!=0))return r;
+		if((r=ext_raw_write(sb,physical*sb->block_size,(const uint8_t*)target+done,chunk)))return r;
 		done+=chunk;
 	}
 	node->size=len;
 	return ext_inode_sync(node);
+}
+
+static int ext_symlink_encrypt(ext_node*node,const char*target){
+	fscrypt_inode_info*key;
+	size_t capacity=node->sb->block_size,length;
+	uint8_t*disk;
+	int r=ext_crypt_prepare(node,false,&key);
+	if(r)return r;
+	if(!(disk=malloc(capacity))){r=ENOMEM;goto out;}
+	r=fscrypt_fname_encrypt(key,target,strlen(target),disk+2,capacity-3,&length);
+	if(!r){
+		ext_put_le16(disk,length);
+		disk[length+2]=0;
+		r=ext_symlink_store(node,disk,length+2);
+	}
+	free(disk);
+out:
+	fscrypt_inode_destroy(key);
+	return r;
 }
 
 int ext_symlink_cb(file*parent,file**out,const char*name,const char*target){
@@ -355,6 +435,10 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target){
 		r=EROFS;
 		goto done;
 	}
+	if((dir->flags&EXT_ENCRYPT_FL)&&!fscrypt_keyring_contains(&sb->keys,dir->crypt.policy.key_reference)){
+		r=ENOKEY;
+		goto done;
+	}
 	r=ext_dir_find(dir,name,&found);
 	if(!r){
 		r=EEXIST;
@@ -366,7 +450,10 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target){
 		goto done;
 	}
 	if(unlikely((r=ext_inode_alloc(sb,S_IFLNK|0777,dir->ino,name,&node))!=0))goto done;
-	if(unlikely((r=ext_symlink_store(node,target))!=0))goto rollback;
+	if((r=ext_crypt_inherit(dir,node)))goto rollback;
+	r=node->flags&EXT_ENCRYPT_FL?ext_symlink_encrypt(node,target):
+		ext_symlink_store(node,target,strlen(target));
+	if(r)goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,EXT_FT_SYMLINK,NULL))!=0))goto rollback;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
@@ -376,6 +463,45 @@ done:
 	if(fo)file_unref(fo);
 	if(node)ext_node_unref_locked(node);
 	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int ext_symlink_decrypt(ext_node*node,char*target,size_t len,size_t*used){
+	ext_super*sb=node->sb;
+	fscrypt_inode_info*key=NULL;
+	uint8_t*disk;
+	uint64_t physical;
+	size_t length,capacity;
+	bool unwritten;
+	int r;
+	if(node->size<18||node->size>=sb->block_size)return EUCLEAN;
+	capacity=MAX((size_t)node->size+1,(size_t)253);
+	if(!(disk=malloc(capacity)))return ENOMEM;
+	if(ext_node_fast_symlink(node)){
+		for(size_t i=0;i<node->size;i++)disk[i]=(uint8_t)(node->block[i/4]>>(8*(i%4)));
+	}else{
+		r=ext_map_block(node,0,false,&physical,&unwritten);
+		if(r)goto out;
+		if(!physical||unwritten){r=EUCLEAN;goto out;}
+		r=ext_raw_read(sb,physical*sb->block_size,disk,node->size);
+		if(r)goto out;
+	}
+	length=ext_get_le16(disk);
+	if(length<16||length!=node->size-2){r=EUCLEAN;goto out;}
+	r=ext_crypt_prepare(node,false,&key);
+	if(r==ENOKEY){
+		r=fscrypt_fname_to_nokey(disk+2,length,0,0,(char*)disk,capacity);
+		if(!r)length=strlen((const char*)disk);
+	}else if(!r)r=fscrypt_fname_decrypt(key,disk+2,length,disk,capacity,&length);
+	if(!r){
+		length=MIN(length,len);
+		memcpy(target,disk,length);
+		*used=length;
+	}
+out:
+	fscrypt_inode_destroy(key);
+	crypto_memzero(disk,capacity);
+	free(disk);
 	return r;
 }
 
@@ -393,6 +519,10 @@ int ext_readlink_cb(file*fo,char*target,size_t len,size_t*used){
 	mutex_lock(&sb->lock);
 	if(unlikely(!ext_node_is_symlink(node))){
 		r=EINVAL;
+		goto out;
+	}
+	if(node->flags&EXT_ENCRYPT_FL){
+		r=ext_symlink_decrypt(node,target,len,&total);
 		goto out;
 	}
 	copy=MIN(len,(size_t)MIN(node->size,(uint64_t)SIZE_MAX));
@@ -432,10 +562,10 @@ static int init_new_directory(ext_node*node,uint32_t parent){
 	int r;
 	if(unlikely((r=ext_map_block(node,0,true,&physical,&unwritten))!=0))RET(r);
 	if(unlikely(!(raw=zalloc(sb->block_size))))RET(ENOMEM);
-	dir_entry_fill(node,raw,ext_dir_min_rec(1),".",node->ino,EXT_FT_DIR);
+	dir_entry_fill(node,raw,ext_dir_min_rec(1),".",1,node->ino,EXT_FT_DIR);
 	dir_entry_fill(
 		node,raw+ext_dir_min_rec(1),
-		sb->block_size-ext_dir_min_rec(1),"..",parent,EXT_FT_DIR
+		sb->block_size-ext_dir_min_rec(1),"..",2,parent,EXT_FT_DIR
 	);
 	r=ext_block_write(sb,physical,raw);
 	free(raw);
@@ -459,6 +589,10 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mo
 		r=EROFS;
 		goto done;
 	}
+	if((dir->flags&EXT_ENCRYPT_FL)&&!fscrypt_keyring_contains(&sb->keys,dir->crypt.policy.key_reference)){
+		r=ENOKEY;
+		goto done;
+	}
 	r=ext_dir_find(dir,name,&found);
 	if(!r){
 		r=EEXIST;
@@ -473,6 +607,7 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mo
 		r=ENOMEM;goto done;
 	}
 	if(unlikely((r=ext_inode_alloc(sb,disk_mode,dir->ino,name,&node))!=0))goto done;
+	if((r=ext_crypt_inherit(dir,node)))goto rollback;
 	if(directory&&unlikely((r=init_new_directory(node,dir->ino))!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL))!=0))goto rollback;
 	if(directory){

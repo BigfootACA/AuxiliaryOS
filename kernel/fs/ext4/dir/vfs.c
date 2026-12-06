@@ -23,7 +23,7 @@ static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 	mutex_lock(&sb->lock);
 	r=ext_dir_nth(dir,index,&loc);
 	if(!r){
-		strlcpy(name,loc.name,len);
+		if(strlcpy(name,loc.name,len)>=len)return ENAMETOOLONG;
 		info->ino=loc.ino;
 		switch(loc.file_type){
 			case EXT_FT_REG_FILE:info->type=FILE_DT_REG;break;
@@ -94,7 +94,7 @@ static int ext_directory_cycle(ext_node*node,ext_node*target){
 	while(ino!=EXT_ROOT_INO){
 		if(ino==node->ino)RET(EINVAL);
 		if(unlikely(++walked>sb->inode_count))RET(ELOOP);
-		if(unlikely(!(cur=ext_node_get(sb,ino,0,NULL))))RET(EIO);
+		if((r=ext_node_get(sb,ino,0,NULL,&cur)))return r;
 		r=ext_dir_find(cur,"..",&dotdot);
 		ext_node_unref_locked(cur);
 		if(r)return r;
@@ -146,6 +146,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	int r;
 	invalid=!fo||!folder||!name||!name[0]||!sb||!node||!new_dir||node->ino==EXT_ROOT_INO;
 	if(unlikely(invalid))RET(EINVAL);
+	if(new_dir->sb!=sb)RET(EXDEV);
 	mutex_lock(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
@@ -157,6 +158,14 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		r=EIO;
 		goto out;
 	}
+	if(((old_dir->flags&EXT_ENCRYPT_FL)&&
+		!fscrypt_keyring_contains(&sb->keys,old_dir->crypt.policy.key_reference))||
+		((new_dir->flags&EXT_ENCRYPT_FL)&&
+		!fscrypt_keyring_contains(&sb->keys,new_dir->crypt.policy.key_reference))){
+		r=ENOKEY;
+		goto out;
+	}
+	if((r=ext_crypt_check_child(new_dir,node)))goto out;
 	if(unlikely((r=ext_dir_find(old_dir,fo->name,&src))!=0||src.ino!=node->ino)){
 		if(!r)r=ENOENT;
 		goto out;
@@ -170,10 +179,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 			r=0;
 			goto success;
 		}
-		if(unlikely(!(victim=ext_node_get(sb,dst.ino,new_dir->ino,name)))){
-			r=EIO;
-			goto out;
-		}
+		if((r=ext_node_get(sb,dst.ino,new_dir->ino,name,&victim)))goto out;
 		if(flags&FILE_RENAME_EXCHANGE){
 			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);
 			if(r)goto out;
@@ -241,6 +247,39 @@ static int ext_move_cb(file*fo,file*folder){
 	return ext_rename_cb(fo,folder,fo->name,NULL,0);
 }
 
+static int ext_link_cb(file*source,file*parent,const char*name){
+	ext_node*node=ext_file_node(source),*dir=ext_file_node(parent);
+	ext_super*sb=ext_file_super(parent);
+	int r=0;
+	if(!node||!dir||!sb||node->sb!=sb)return EXDEV;
+	mutex_lock(&sb->lock);
+	if(sb->read_only)r=EROFS;
+	else if(!node->links||node->unlinked)r=ENOENT;
+	else if(node->links==UINT16_MAX)r=EMLINK;
+	else if((node->flags&EXT_ENCRYPT_FL)&&
+		!fscrypt_keyring_contains(&sb->keys,node->crypt.policy.key_reference))r=ENOKEY;
+	else if(!(r=ext_crypt_check_child(dir,node))){
+		node->links++;
+		r=ext_inode_sync(node);
+		if(!r)r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL);
+		if(r){
+			node->links--;
+			if(!sb->read_only&&ext_inode_sync(node))sb->read_only=true;
+		}
+	}
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int ext_get_nlink(file*fo,unsigned*links){
+	ext_node*node=ext_file_node(fo);
+	if(!node||!links)return EINVAL;
+	mutex_lock(&node->sb->lock);
+	*links=node->links;
+	mutex_unlock(&node->sb->lock);
+	return 0;
+}
+
 static int ext_sync_cb(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	int r;
@@ -286,6 +325,8 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_close=ext_close_cb, \
 	.fs_remove=ext_remove_cb, \
 	.fs_symlink=ext_symlink_cb, \
+	.fs_link=ext_link_cb, \
+	.fs_get_nlink=ext_get_nlink, \
 	.fs_readlink=ext_readlink_cb, \
 	.fs_move=ext_move_cb, \
 	.fs_rename=ext_rename_cb, \

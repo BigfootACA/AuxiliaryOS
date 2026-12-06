@@ -8,6 +8,7 @@
 
 typedef struct fscrypt_master_key fscrypt_master_key;
 typedef struct blk_crypto_key blk_crypto_key;
+struct file;
 
 #define FSCRYPT_CONTEXT_V1 1U
 #define FSCRYPT_CONTEXT_V2 2U
@@ -101,6 +102,7 @@ extern int fscrypt_context_encode(const fscrypt_context_info*context,void*out,si
 /* Software content and filename operations used by block filesystems. */
 extern int fscrypt_generate_iv(const fscrypt_inode_info*info,uint64_t index,
 	uint8_t iv[16]);
+extern int fscrypt_get_dun(const fscrypt_inode_info*info,uint64_t index,uint64_t*dun);
 extern int fscrypt_crypt_data_unit(const fscrypt_inode_info*info,uint64_t index,
 	void*data,size_t length,bool encrypt);
 /* Callers own and must wipe the returned block key after all BIOs complete. */
@@ -115,5 +117,13 @@ extern int fscrypt_fname_decrypt(const fscrypt_inode_info*info,
 	size_t*plaintext_length);
 extern int fscrypt_fname_to_nokey(const void*ciphertext,size_t ciphertext_length,
 	uint32_t hash,uint32_t minor_hash,char*name,size_t capacity);
+
+/* Trusted kernel callers only. The filesystem is pinned by the file handle. */
+#ifdef CONFIG_EXT4_FS
+extern int ext_fscrypt_add_key(struct file*fo,const void*raw,size_t size,
+	const uint8_t*expected,uint8_t*identifier);
+extern int ext_fscrypt_remove_key(struct file*fo,const uint8_t identifier[16]);
+extern int ext_fscrypt_set_policy(struct file*fo,const fscrypt_policy_info*policy);
+#endif
 
 #endif

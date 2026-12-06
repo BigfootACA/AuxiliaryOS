@@ -138,7 +138,7 @@ VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
-VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata"
+VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
@@ -2697,6 +2697,14 @@ expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 	'ktest: finished cgroup' "memory cgroup assertions run with multiple CPUs"
 expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 	'ktest: [0-9]+ passed, 0 failed' "SMP4 memory cgroup assertions pass"
+
+run_case "fscrypt" 1 yes "loglevel=6 driver_selftest=fscrypt-software,ext4-fscrypt kernel_only_test"
+expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
+	'fscrypt software self test: [1-9][0-9]* passed, 0 failed' \
+	"the software fscrypt v2 ciphertext matches Linux vectors"
+expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
+	'ext4 fscrypt self test: [1-9][0-9]* passed, 0 failed' \
+	"encrypted ext4 names and data survive writes and remount"
 
 if [ "${ARCH:-arm64}" = riscv64 ]&&
 	(group_runs_case riscv-task-irq-smp1||group_runs_case riscv-task-irq-smp4);then

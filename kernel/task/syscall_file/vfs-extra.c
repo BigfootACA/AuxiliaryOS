@@ -559,10 +559,25 @@ static intn_t sys_linkat(
 	uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,
 	uintn_t flags,uintn_t a5
 ){
-	(void)olddir;(void)oldpath;(void)newdir;(void)newpath;(void)flags;(void)a5;
-	/* No filesystem in this kernel stores a second name for one inode yet;
-	 * callers that probe for hard-link support fall back on ENOSYS. */
-	return -ENOSYS;
+	enum{AT_SYMLINK_FOLLOW=0x400};
+	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*leaf;
+	file*base=NULL,*source=NULL,*parent=NULL;
+	mm_struct*mm=syscall_file_mm();
+	int r;
+	(void)a5;
+	if(!mm)return -EFAULT;
+	if(flags&~(uintn_t)AT_SYMLINK_FOLLOW)return -EINVAL;
+	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))||
+		mm_copy_str_from_user(mm,newname,newpath,sizeof(newname)))return -EFAULT;
+	if((r=syscall_file_dirfd_base(olddir,oldname,&base)))return -r;
+	r=syscall_file_open(base,&source,oldname,FILE_PATH|((flags&AT_SYMLINK_FOLLOW)?0:FILE_NOFOLLOW));
+	file_unref(base);
+	if(r)return -r;
+	r=syscall_file_path_parent(newdir,newname,&parent,&leaf);
+	if(!r)r=file_link(source,parent,leaf);
+	if(parent)file_unref(parent);
+	file_unref(source);
+	return r?-r:0;
 }
 
 static intn_t sys_inotify_init1(

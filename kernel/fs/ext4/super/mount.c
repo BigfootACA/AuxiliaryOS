@@ -14,7 +14,7 @@ static int ext_validate_super(ext_super*sb){
 	uint32_t log,rev;
 	const uint32_t supported_incompat=EXT_INCOMPAT_FILETYPE|
 		EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_EXTENTS|EXT_INCOMPAT_64BIT|
-		EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_CSUM_SEED;
+		EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_CSUM_SEED|EXT_INCOMPAT_ENCRYPT;
 	const uint32_t understood_ro=EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|
 		EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|
 		EXT_RO_EXTRA_ISIZE|EXT_RO_QUOTA|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
@@ -116,14 +116,12 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(sb->mounted_dirty)sb->read_only=true;
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
-	if(unlikely(!(sb->root=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"")))){
-		r=EIO;
-		goto fail;
-	}
+	if((r=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"",&sb->root)))goto fail;
 	if(unlikely(!ext_node_is_dir(sb->root)||!sb->root->links||sb->root->size<sb->block_size)){
 		r=EINVAL;
 		goto fail;
 	}
+	if(sb->root->flags&EXT_ENCRYPT_FL){r=EUCLEAN;goto fail;}
 	fs->userdata=sb;
 	ext_attach(root,sb->root);
 	root->type=FILE_FOLDER;
@@ -142,6 +140,7 @@ attached_fail:
 	fs->userdata=NULL;
 fail:
 	ext_release_claim(sb,fs);
+	ext_crypt_clear_nonces(sb);
 	for(n=sb->nodes;n;n=next){
 		next=n->next;
 		free(n);
@@ -181,6 +180,8 @@ int ext_super_umount(filesystem*fs){
 		free(n);
 	}
 	sb->nodes=NULL;
+	fscrypt_keyring_destroy(&sb->keys);
+	ext_crypt_clear_nonces(sb);
 	mutex_unlock(&sb->lock);
 	ext_release_claim(sb,fs);
 	free(sb->groups);

@@ -51,7 +51,8 @@ static int ext_bitmap_change(ext_super*sb,uint64_t bitmap,uint32_t bit,bool set)
 	return r;
 }
 
-int ext_block_alloc(ext_super*sb,uint64_t*block){
+static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
+	uint32_t logical,fscrypt_inode_info*key){
 	uint8_t*bitmap,*zero;
 	uint64_t first,b;
 	uint32_t g,bit,valid;
@@ -62,6 +63,7 @@ int ext_block_alloc(ext_super*sb,uint64_t*block){
 		free(bitmap);
 		RET(ENOMEM);
 	}
+	if(key&&(r=ext_crypt_block(node,key,logical,zero,true)))goto done;
 	for(g=0;g<sb->group_count;g++){
 		if(!sb->groups[g].free_blocks)continue;
 		first=ext_group_first(sb,g);
@@ -92,6 +94,10 @@ int ext_block_alloc(ext_super*sb,uint64_t*block){
 done:
 	free(zero),free(bitmap);
 	return r;
+}
+
+int ext_block_alloc(ext_super*sb,uint64_t*block){
+	return block_alloc(sb,block,NULL,0,NULL);
 }
 
 int ext_block_free(ext_super*sb,uint64_t block){
@@ -158,7 +164,7 @@ static int classic_indices(ext_super*sb,uint32_t logical,unsigned*root,uint32_t 
 	RET(EFBIG);
 }
 
-static int classic_map(ext_node*node,uint32_t logical,bool create,uint64_t*out){
+static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,uint64_t*out){
 	ext_super*sb=node->sb;
 	uint32_t idx[3],next;
 	uint64_t cur,new_block;
@@ -170,7 +176,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,uint64_t*out){
 		cur=node->block[root];
 		if(unlikely(cur&&!ext_data_block(sb,cur)))RET(EIO);
 		if(!cur&&create){
-			if(unlikely((r=ext_block_alloc(sb,&cur))!=0))RET(r);
+			if((r=block_alloc(sb,&cur,node,logical,key)))return r;
 			if(unlikely(cur>UINT32_MAX)){
 				ext_block_free(sb,cur);
 				RET(EFBIG);
@@ -214,7 +220,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,uint64_t*out){
 		}
 		if(level+1==depth){
 			if(!next&&create){
-				if(unlikely((r=ext_block_alloc(sb,&new_block))!=0))goto out;
+				if((r=block_alloc(sb,&new_block,node,logical,key)))goto out;
 				if(unlikely(new_block>UINT32_MAX)){
 					ext_block_free(sb,new_block);r=EFBIG;goto out;
 				}
@@ -386,7 +392,8 @@ static int extent_insert_root(ext_node*node,uint32_t logical,uint64_t physical){
 	return ext_inode_sync(node);
 }
 
-static int extent_map(ext_node*node,uint32_t logical,bool create,uint64_t*out,bool*unwritten){
+static int extent_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,
+	uint64_t*out,bool*unwritten){
 	uint8_t root[60];
 	uint64_t block;
 	int r;
@@ -394,7 +401,7 @@ static int extent_map(ext_node*node,uint32_t logical,bool create,uint64_t*out,bo
 	if(*out||!create)return 0;
 	ext_extent_root_load(node,root);
 	if(unlikely(ext_get_le16(root+6)!=0))RET(ENOTSUP);
-	if(unlikely((r=ext_block_alloc(node->sb,&block))!=0))RET(r);
+	if((r=block_alloc(node->sb,&block,node,logical,key)))return r;
 	node_add_sector(node);
 	if(unlikely((r=extent_insert_root(node,logical,block))!=0)){
 		ext_node_del_sector(node),ext_block_free(node->sb,block);
@@ -404,15 +411,26 @@ static int extent_map(ext_node*node,uint32_t logical,bool create,uint64_t*out,bo
 	return 0;
 }
 
-int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten){
+static int map_block(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,
+	uint64_t*physical,bool*unwritten){
 	int r;
 	if(unlikely(!node||!physical||!unwritten))RET(EINVAL);
 	if(node->flags&EXT_EXTENTS_FL)
-		r=extent_map(node,logical,create,physical,unwritten);
-	else *unwritten=false,r=classic_map(node,logical,create,physical);
+		r=extent_map(node,logical,create,key,physical,unwritten);
+	else *unwritten=false,r=classic_map(node,logical,create,key,physical);
 	if(!r&&create&&*physical&&node->map_blocks<(uint64_t)logical+1)
 		node->map_blocks=(uint64_t)logical+1;
 	return r;
+}
+
+int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten){
+	return map_block(node,logical,create,NULL,physical,unwritten);
+}
+
+int ext_map_file_block(ext_node*node,uint32_t logical,fscrypt_inode_info*key,
+	uint64_t*physical,bool*unwritten){
+	if((node->flags&EXT_ENCRYPT_FL)&&!key)return ENOKEY;
+	return map_block(node,logical,true,key,physical,unwritten);
 }
 
 int ext_classic_clear_one(ext_node*node,uint32_t logical){

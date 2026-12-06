@@ -44,6 +44,11 @@ int syscall_file_stat(file*fo,struct stat*status){
 	status->st_gid=perm.gid;
 	file_perm_fini(&perm);
 	status->st_nlink=1;
+	if(fo->fs&&fo->fs->drv&&fo->fs->drv->fs_get_nlink){
+		unsigned links;
+		if(!(r=fo->fs->drv->fs_get_nlink(fo,&links)))status->st_nlink=links;
+		else return r;
+	}
 	status->st_rdev=fo->rdev;
 	status->st_size=(int64_t)size;
 	status->st_blksize=PAGE_SIZE;

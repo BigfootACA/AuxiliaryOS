@@ -10,6 +10,7 @@
 #define KERNEL_FS_EXT4_EXT4_H
 #define TAG "ext4"
 #include<assert.h>
+#include<avltree.h>
 #include<errno.h>
 #include<defines.h>
 #include<limits.h>
@@ -27,6 +28,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/fscrypt.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
@@ -128,6 +130,7 @@ struct ext_node{
 	uint64_t map_blocks;
 	uint64_t sectors;
 	uint64_t file_acl;
+	fscrypt_context_info crypt;
 	uint32_t block[EXT_N_BLOCKS];
 	uint32_t parent_ino;
 	char name[FILE_NAME_MAX];
@@ -166,6 +169,8 @@ struct ext_super{
 	uint32_t incompat;
 	uint32_t ro_compat;
 	uint8_t raw_super[1024];
+	fscrypt_keyring keys;
+	avl_root crypt_nonces;
 	ext_group*groups;
 	ext_node*nodes;
 	ext_node*root;
@@ -286,7 +291,7 @@ extern int ext_inode_location(ext_super*sb,uint32_t ino,uint64_t*off,uint32_t*gr
 extern int ext_inode_sync(ext_node*node);
 extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,ext_node**out);
 extern int ext_inode_release(ext_node*node);
-extern ext_node*ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name);
+extern int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_node**out);
 extern ext_node*ext_node_ref(ext_node*node);
 extern void ext_node_unref_locked(ext_node*node);
 extern void ext_attach(file*fo,ext_node*node);
@@ -294,6 +299,14 @@ extern int ext_super_mount(filesystem*fs,file*root);
 extern int ext_super_umount(filesystem*fs);
 extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);
 extern int ext_read_groups(ext_super*sb);
+extern int ext_crypt_read_context(ext_node*node,const uint8_t*raw);
+extern int ext_crypt_set_policy(ext_node*node,const fscrypt_policy_info*policy,const uint8_t*parent_nonce);
+extern int ext_crypt_inherit(ext_node*dir,ext_node*node);
+extern int ext_crypt_prepare(ext_node*node,bool contents,fscrypt_inode_info**info);
+extern int ext_crypt_check_child(ext_node*dir,ext_node*node);
+extern size_t ext_crypt_unit_size(const ext_node*node);
+extern void ext_crypt_forget_nonce(ext_node*node);
+extern void ext_crypt_clear_nonces(ext_super*sb);
 
 extern int ext_block_alloc(ext_super*sb,uint64_t*block);
 extern int ext_block_free(ext_super*sb,uint64_t block);
@@ -305,6 +318,8 @@ extern void ext_extent_root_store(ext_node*node,const uint8_t raw[60]);
 extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
 extern int ext_classic_drop_all(ext_node*node);
 extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);
+extern int ext_map_file_block(ext_node*node,uint32_t logical,fscrypt_inode_info*key,uint64_t*physical,bool*unwritten);
+extern int ext_crypt_block(ext_node*node,fscrypt_inode_info*key,uint32_t logical,void*data,bool encrypt);
 extern int ext_drop_blocks(ext_node*node,uint64_t first,bool all);
 extern int ext_file_read(
 	file*fo,void*buff,size_t len,size_t*done,off_t*pos

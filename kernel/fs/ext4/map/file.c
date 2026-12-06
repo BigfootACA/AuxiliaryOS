@@ -1,4 +1,5 @@
 #include"../ext4.h"
+#include<kernel/crypt/crypto.h>
 
 static int extent_free_node(ext_node*node,const uint8_t*raw,size_t bytes,unsigned expected,bool free_children){
 	uint16_t entries,depth,i;
@@ -148,9 +149,38 @@ int ext_drop_blocks(ext_node*node,uint64_t first,bool all){
 	return r;
 }
 
+static int file_block_io(ext_node*node,fscrypt_inode_info*key,uint32_t logical,
+	uint64_t physical,size_t inside,void*data,size_t length,bool write){
+	ext_super*sb=node->sb;
+	uint64_t physical_off=physical*sb->block_size;
+	int r;
+	if(!key){
+		if(write)return ext_raw_write(sb,physical_off+inside,data,length);
+		return ext_raw_read(sb,physical_off+inside,data,length);
+	}
+	uint8_t*bounce=malloc(sb->block_size);
+	if(!bounce)return ENOMEM;
+	if(!write||inside||length!=sb->block_size){
+		r=ext_block_read(sb,physical,bounce);
+		if(r)goto out;
+		r=ext_crypt_block(node,key,logical,bounce,false);
+		if(r)goto out;
+	}
+	if(write){
+		memcpy(bounce+inside,data,length);
+		r=ext_crypt_block(node,key,logical,bounce,true);
+		if(!r)r=ext_block_write(sb,physical,bounce);
+	}else memcpy(data,bounce+inside,length);
+out:
+	crypto_memzero(bounce,sb->block_size);
+	free(bounce);
+	return r;
+}
+
 int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
+	fscrypt_inode_info*key=NULL;
 	uint64_t offset,left,physical;
 	size_t total=0,inside,chunk;
 	bool unwritten;
@@ -161,6 +191,7 @@ int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
 	mutex_lock(&sb->lock);
+	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	offset=(uint64_t)start;
 	if(offset>=node->size)goto out;
 	left=MIN((uint64_t)len,node->size-offset);
@@ -175,7 +206,8 @@ int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 		if(r)break;
 		if(!physical||unwritten)memzero((uint8_t*)buff+total,chunk);
 		else{
-			r=ext_raw_read(sb,physical*sb->block_size+inside,(uint8_t*)buff+total,chunk);
+			r=file_block_io(node,key,(uint32_t)(offset/sb->block_size),physical,
+				inside,(uint8_t*)buff+total,chunk,false);
 			if(r)break;
 		}
 		offset+=chunk;
@@ -183,11 +215,12 @@ int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	}
 	file_io_advance(fo,pos,total),*done=total;
 out:
+	fscrypt_inode_destroy(key);
 	mutex_unlock(&sb->lock);
 	return r;
 }
 
-static int ext_zero_eof_gap(ext_node*node,uint64_t write_pos){
+static int ext_zero_eof_gap(ext_node*node,fscrypt_inode_info*key,uint64_t write_pos){
 	ext_super*sb=node->sb;
 	uint64_t physical,eof=node->size,end;
 	size_t inside,len;
@@ -201,7 +234,7 @@ static int ext_zero_eof_gap(ext_node*node,uint64_t write_pos){
 	if(r||!physical||unwritten)return r;
 	len=(size_t)(end-eof);
 	if(unlikely(!(zero=zalloc(len))))RET(ENOMEM);
-	r=ext_raw_write(sb,physical*sb->block_size+inside,zero,len);
+	r=file_block_io(node,key,(uint32_t)(eof/sb->block_size),physical,inside,zero,len,true);
 	free(zero);
 	return r;
 }
@@ -211,7 +244,8 @@ int ext_file_write(
 ){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	uint64_t offset,physical,end;
+	fscrypt_inode_info*key=NULL;
+	uint64_t offset,physical;
 	size_t total=0,inside,chunk;
 	bool unwritten;
 	off_t start=file_io_offset(fo,pos);
@@ -225,13 +259,14 @@ int ext_file_write(
 		r=EROFS;
 		goto out;
 	}
+	if((r=ext_crypt_prepare(node,true,&key)))goto out;
+	if(!len)goto out;
 	offset=(uint64_t)start;
 	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
 		goto out;
 	}
-	if(unlikely((r=ext_zero_eof_gap(node,offset))!=0))goto out;
-	end=offset+len;
+	if((r=ext_zero_eof_gap(node,key,offset)))goto out;
 	while(total<len){
 		inside=(size_t)(offset%sb->block_size);
 		chunk=MIN(len-total,(size_t)sb->block_size-inside);
@@ -239,23 +274,25 @@ int ext_file_write(
 			r=EFBIG;
 			break;
 		}
-		r=ext_map_block(node,(uint32_t)(offset/sb->block_size),true,&physical,&unwritten);
+		r=ext_map_file_block(node,(uint32_t)(offset/sb->block_size),key,&physical,&unwritten);
 		if(r)break;
 		if(unwritten){
 			r=ENOTSUP;
 			break;
 		}
-		r=ext_raw_write(sb,physical*sb->block_size+inside,(const uint8_t*)buff+total,chunk);
+		r=file_block_io(node,key,(uint32_t)(offset/sb->block_size),physical,
+			inside,(uint8_t*)buff+total,chunk,true);
 		if(r)break;
 		offset+=chunk,total+=chunk;
 	}
-	if(offset>node->size)node->size=offset;
-	if(total||(end==node->size)){
+	if(total){
+		if(offset>node->size)node->size=offset;
 		sync_r=ext_inode_sync(node);
 		if(!r&&sync_r)r=sync_r;
 	}
 	file_io_advance(fo,pos,total),*done=total;
 out:
+	fscrypt_inode_destroy(key);
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -263,7 +300,8 @@ out:
 int ext_file_truncate(file*fo,size_t size){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	uint64_t physical,first,old;
+	fscrypt_inode_info*key=NULL;
+	uint64_t physical,first,old,tail;
 	size_t inside,zero_len;
 	uint8_t*zero=NULL;
 	bool unwritten;
@@ -276,11 +314,22 @@ int ext_file_truncate(file*fo,size_t size){
 		r=EROFS;
 		goto out;
 	}
+	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	old=node->size;
 	if(size==old)goto out;
+	if(size&&(uint64_t)(size-1)/sb->block_size>UINT32_MAX){
+		r=EFBIG;
+		goto out;
+	}
 	if(size>old){
-		if(unlikely((r=ext_zero_eof_gap(node,size))!=0))goto out;
+		if((r=ext_zero_eof_gap(node,key,size)))goto out;
 		node->size=size,r=ext_inode_sync(node);
+		goto out;
+	}
+	tail=size/sb->block_size+(size%sb->block_size!=0);
+	if(size&&tail<node->map_blocks&&(node->flags&EXT_EXTENTS_FL)&&
+		(node->block[1]>>16)){
+		r=ENOTSUP;
 		goto out;
 	}
 	inside=size%sb->block_size;
@@ -298,7 +347,7 @@ int ext_file_truncate(file*fo,size_t size){
 				r=ENOMEM;
 				goto out;
 			}
-			r=ext_raw_write(sb,physical*sb->block_size+inside,zero,zero_len);
+			r=file_block_io(node,key,(uint32_t)first,physical,inside,zero,zero_len,true);
 			free(zero),zero=NULL;
 			if(r)goto out;
 		}
@@ -309,9 +358,9 @@ int ext_file_truncate(file*fo,size_t size){
 		node->size=old;
 		goto out;
 	}
-	first=(size+sb->block_size-1)/sb->block_size;
-	r=ext_drop_blocks(node,first,size==0);
+	if(!size||tail<node->map_blocks)r=ext_drop_blocks(node,tail,size==0);
 out:
+	fscrypt_inode_destroy(key);
 	free(zero);
 	mutex_unlock(&sb->lock);
 	return r;

@@ -205,7 +205,8 @@ int fscrypt_prepare_new_inode(const fscrypt_keyring*ring,const fscrypt_policy_in
 	return 0;
 }
 
-static int generate_dun(const fscrypt_inode_info*info,uint64_t index,uint64_t*out){
+int fscrypt_get_dun(const fscrypt_inode_info*info,uint64_t index,uint64_t*out){
+	if(!info||!out)return EINVAL;
 	uint8_t flags=info->flags;
 	if((flags&(FSCRYPT_POLICY_FLAG_IV_INO_LBLK_64|FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32))&&index>UINT32_MAX)
 		return EFBIG;
@@ -218,7 +219,7 @@ static int generate_dun(const fscrypt_inode_info*info,uint64_t index,uint64_t*ou
 int fscrypt_generate_iv(const fscrypt_inode_info*info,uint64_t index,uint8_t iv[16]){
 	int r;
 	if(!info||!iv)return EINVAL;
-	if((r=generate_dun(info,index,&index)))return r;
+	if((r=fscrypt_get_dun(info,index,&index)))return r;
 	memset(iv,0,16);
 	fscrypt_put_le32(iv,(uint32_t)index);
 	fscrypt_put_le32(iv+4,(uint32_t)(index>>32));
