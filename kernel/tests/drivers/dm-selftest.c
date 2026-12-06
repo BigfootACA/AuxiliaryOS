@@ -6,6 +6,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/storage/block-registry.h>
 #include<string.h>
@@ -524,6 +525,16 @@ out:
 	#undef verify
 }
 
+static int dm_default_key_resize_wait(gendisk*disk,sector_t length,unsigned*waits){
+	for(unsigned attempt=0;attempt<1000;attempt++){
+		int r=dm_default_key_resize(disk,length);
+		if(r!=EBUSY)return r;
+		if(waits)(*waits)++;
+		task_msleep(1);
+	}
+	return EBUSY;
+}
+
 static __attribute__((noinline)) void dm_ipcbus_test(gendisk**mapped,unsigned*passed,unsigned*failed){
 	static const char*const methods[]={"Inspect","Create","Detach","Rebind","Resize"};
 	static const char key_hex[]=
@@ -770,6 +781,7 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	dm_target target,nested;
 	bio_vec vec;
 	bio request;
+	unsigned resize_waits=0;
 	int r;
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
 	data=malloc(4096);raw=malloc(4096);output=malloc(4096);
@@ -845,10 +857,21 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	if(nestedref){blk_disk_put(nestedref);nestedref=NULL;}
 	params.dun_start--;
 	verify(blk_read(mapped,32,output,4096)==EIO,"reject mapping overrun");
-	verify(!dm_default_key_resize(mapped,48)&&mapped->capacity==48,"grow only mapping tail");
+	spinlock_lock(&mapped->lifetime_lock);
+	mapped->in_flight++;
+	spinlock_unlock(&mapped->lifetime_lock);
+	r=dm_default_key_resize(mapped,48);
+	spinlock_lock(&mapped->lifetime_lock);
+	mapped->in_flight--;
+	spinlock_unlock(&mapped->lifetime_lock);
+	verify(r==EBUSY,"reject resize while I/O is in flight");
+	verify(!dm_default_key_resize_wait(mapped,48,&resize_waits)&&mapped->capacity==48,
+		"grow only mapping tail after I/O drains");
 	verify(dm_default_key_resize(mapped,72)==ERANGE&&mapped->capacity==48,"reject resize beyond source");
 	verify(dm_default_key_resize(mapped,17)==EINVAL&&mapped->capacity==48,"reject unaligned resize");
-	verify(!dm_default_key_resize(mapped,32)&&mapped->capacity==32,"shrink only mapping tail");
+	verify(!dm_default_key_resize_wait(mapped,32,&resize_waits)&&mapped->capacity==32,
+		"shrink only mapping tail after I/O drains");
+	if(resize_waits)log_info("dm resize retried EBUSY %u times",resize_waits);
 	vec=(bio_vec){.data=data,.len=4096};
 	request=(bio){.disk=mapped,.sector=8,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
