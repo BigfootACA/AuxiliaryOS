@@ -16,10 +16,6 @@ typedef struct ram_object{
 	ram_kind kind;
 	qcom_qtee_listener listener;
 	qcom_qtee_buffer buffer;
-	size_t length;
-	int(*dispatch)(void*data,void*buffer,size_t size);
-	void*data;
-	bool writable;
 }ram_object;
 
 struct qcom_qtee_pool{
@@ -83,12 +79,12 @@ int qcom_qtee_pool_destroy(qcom_qtee_pool*p){
 	return 0;
 }
 
-static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id,bool writable){
+int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
 	ram_object*o;
 	int r,cleanup;
 	if(!id)return EINVAL;
 	*id=0;
-	if(!p||(!image&&!writable)||!size||size>QCOM_QTEE_RAM_LIMIT)return EINVAL;
+	if(!p||!image||!size||size>QCOM_QTEE_RAM_LIMIT)return EINVAL;
 	if((r=mutex_lock(&p->lock))!=0)return r;
 	o=new_object(p);
 	if(!o){r=ENOSPC;goto out;}
@@ -103,21 +99,12 @@ static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id,
 		goto out;
 	}
 	memset(o->buffer.data,0,o->buffer.size);
-	if(image)memcpy(o->buffer.data,image,size);
+	memcpy(o->buffer.data,image,size);
 	o->kind=RAM_IMAGE;
-	o->length=size,o->writable=writable;
 	*id=o->id;
 out:
 	mutex_unlock(&p->lock);
 	return r;
-}
-
-int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
-	return ram_create(p,image,size,id,false);
-}
-
-int qcom_qtee_ram_create_shared(qcom_qtee_pool*p,size_t size,uint32_t*id){
-	return ram_create(p,NULL,size,id,true);
 }
 
 int qcom_qtee_listener_create(qcom_qtee_pool*p,qcom_qtee_listener listener,uint32_t*id){
@@ -141,19 +128,6 @@ static int retain_object(ram_object*o){
 	return 0;
 }
 
-int qcom_qtee_listener_bind(qcom_qtee_pool*p,uint32_t listener,uint32_t memory,int(*dispatch)(void*,void*,size_t),void*data){
-	ram_object*o,*mem;
-	int r;
-	if(!p||!dispatch)return EINVAL;
-	if((r=mutex_lock(&p->lock))!=0)return r;
-	o=find_object(p,listener),mem=find_object(p,memory);
-	if(!o||!o->refs||o->kind!=RAM_LISTENER||o->listener!=QCOM_QTEE_LISTENER_RPMB||o->parent||
-		!mem||!mem->refs||mem->kind!=RAM_IMAGE||!mem->writable)r=EINVAL;
-	else if(!(r=retain_object(mem))){o->parent=memory;o->dispatch=dispatch;o->data=data;}
-	mutex_unlock(&p->lock);
-	return r;
-}
-
 int qcom_qtee_object_retain(qcom_qtee_pool*p,uint32_t id){
 	int r;
 	if(!p)return EINVAL;
@@ -168,10 +142,7 @@ static int release_object(qcom_qtee_pool*p,ram_object*o){
 	int r=0;
 	if(!o||!o->refs)return EBADF;
 	if(o->refs>1){o->refs--;return 0;}
-	if(o->kind==RAM_LISTENER&&o->parent){
-		r=release_object(p,find_object(p,o->parent));
-		if(r)return r;
-	}else if(o->kind==RAM_MAPPING){
+	if(o->kind==RAM_MAPPING){
 		parent=find_object(p,o->parent);
 		if(!parent||parent->kind!=RAM_IMAGE||!parent->pins)return EPROTO;
 		if(parent->pins==1&&!parent->refs){
@@ -208,7 +179,7 @@ static int map_object(qcom_qtee_pool*p,uint32_t id,uint64_t*address,size_t*size,
 	map->kind=RAM_MAPPING,map->parent=id;
 	o->pins++;
 	*address=o->buffer.address,*size=o->buffer.size,*map_id=map->id;
-	*perms=QCOM_SCM_PERM_READ|(o->writable?QCOM_SCM_PERM_WRITE:0);
+	*perms=QCOM_SCM_PERM_READ;
 	r=0;
 out:
 	mutex_unlock(&p->lock);
@@ -261,22 +232,6 @@ int qcom_qtee_pool_callback(qcom_qtee_pool*p,void*message,size_t size){
 	}
 	if((r=mutex_lock(&p->lock))!=0)return r;
 	o=find_object(p,id);
-	if(o&&o->refs&&o->kind==RAM_LISTENER&&o->dispatch&&op==0&&counts==0x4020&&
-		qcom_qtee_read32(m+28)==4){
-		ram_object*mem=find_object(p,o->parent);
-		if(!mem||!mem->refs||mem->kind!=RAM_IMAGE)r=EPROTO;
-		else{
-			r=o->dispatch(o->data,mem->buffer.data,mem->length);
-			log_debug("listener service=rpmb dispatch_r=%d",r);
-			if(!r){
-				qcom_qtee_refuse_callback(message,size);
-				qcom_qtee_write32(m+28,4);
-				qcom_qtee_write32(m,0);
-			}
-		}
-		mutex_unlock(&p->lock);
-		return r?callback_error(message,size,QCOM_QTEE_UNAVAILABLE):0;
-	}
 	if(o&&o->kind==RAM_LISTENER)log_warn("refused listener service=%s operation=%#x",names[o->listener],op);
 	else log_warn("refused RAM callback object=%#x operation=%#x",id,op);
 	mutex_unlock(&p->lock);

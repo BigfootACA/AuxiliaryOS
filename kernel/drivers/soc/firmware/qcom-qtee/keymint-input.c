@@ -4,7 +4,9 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/crypt/hash.h>
+#include<kernel/fs/block-volume.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/storage/ufs-readonly.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -14,6 +16,7 @@ static int read_file(file*directory,const char*name,void*data,size_t capacity,si
 	size_t length=0,done=0;
 	int r=file_open(directory,&f,name,FILE_READ|FILE_NOFOLLOW);
 	if(r)return r;
+	if(f->fs!=directory->fs){r=EXDEV;goto out;}
 	if(f->type!=FILE_NORMAL){r=EINVAL;goto out;}
 	r=file_get_size(f,&length);
 	if(r)goto out;
@@ -26,12 +29,14 @@ out:
 	return r;
 }
 
-int qcom_keymint_read_input(qcom_keymint_input *input)
+int qcom_keymint_read_input(qcom_keymint_input*input,const gendisk*userdata)
 {
-	static const char path[]="f2fs://[block:partlabel:metadata]/vold/metadata_encryption/key";
+	static const char*const path[]={"vold","metadata_encryption","key"};
 	static const uint8_t prefix[128]="Android secdiscardable SHA512";
-	char binding[16];
-	file*directory=NULL,*pending=NULL;
+	char binding[16],partuuid[38];
+	gendisk*disk=NULL;
+	fs_driver*driver;
+	file*root=NULL,*directory=NULL,*pending=NULL;
 	crypto_hash*hash=NULL;
 	uint8_t*discardable=NULL,version;
 	size_t size=0;
@@ -41,9 +46,22 @@ int qcom_keymint_read_input(qcom_keymint_input *input)
 	input->decrypt=true;
 	/* An explicit reviewed binding policy is required; there is no default. */
 	if(!cmdline_get_value(binding,sizeof(binding),"qcom_qtee.binding")||strcmp(binding,"none"))return EPERM;
-	r=file_open(NULL,&directory,path,FILE_READ|FILE_DIR|FILE_NOFOLLOW|FILE_URL);
+	if(!cmdline_get_value(partuuid,sizeof(partuuid),"qcom_ufs.metadata_partuuid"))return EPERM;
+	disk=blk_disk_get_by_partlabel("metadata");
+	if(!qcom_ufs_readonly_metadata(disk,userdata,partuuid)){r=EROFS;goto out;}
+	driver=fs_driver_lookup("f2fs");
+	if(!driver){r=ENODEV;goto out;}
+	r=file_open_block_volume(driver,disk->registry_id,true,&root);
 	if(r)goto out;
-	if(!directory->fs||!(directory->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
+	if(!root->fs||!(root->fs->mount_flags&MS_RDONLY)){r=EROFS;goto out;}
+	for(unsigned i=0;i<ARRAY_SIZE(path);i++){
+		file*next=NULL;
+		r=file_open(directory?:root,&next,path[i],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
+		if(r)goto out;
+		if(directory)file_close(directory);
+		directory=next;
+		if(directory->fs!=root->fs){r=EXDEV;goto out;}
+	}
 	r=file_open(directory,&pending,"keymaster_key_blob_upgraded",FILE_READ|FILE_NOFOLLOW);
 	if(r!=ENOENT){if(!r)r=EBUSY;goto out;}
 	r=read_file(directory,"version",&version,1,&size);
@@ -61,12 +79,14 @@ int qcom_keymint_read_input(qcom_keymint_input *input)
 	r=crypto_hash_update(hash,prefix,sizeof(prefix));
 	if(!r)r=crypto_hash_update(hash,discardable,size);
 	if(!r)r=crypto_hash_final(hash,input->appid,sizeof(input->appid));
-	if(!r)log_debug("metadata input read-only path=%s blob_bytes=%zu",path,input->blob_size);
+	if(!r)log_debug("verified metadata input read-only blob_bytes=%zu",input->blob_size);
 out:
 	if(hash)crypto_hash_free(hash);
 	if(discardable){crypto_memzero(discardable,16384);free(discardable);}
 	if(pending)file_close(pending);
 	if(directory)file_close(directory);
+	if(root)file_close(root);
+	if(disk)blk_disk_put(disk);
 	if(r)crypto_memzero(input,sizeof(*input));
 	return r;
 }

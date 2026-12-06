@@ -80,10 +80,11 @@ The KeyMint input blob, application ID, encrypted metadata bytes, CBOR request
 and response, authenticated plaintext, operation handle, converted wrapped key,
 `blk_crypto_key`, and SCM shared buffers are private to one operation. Each is
 cleared as soon as its stage completes. The client scrubs both shared DMA
-buffers after each KeyMint command, including malformed replies and transport
-errors. It retains the cleared allocation if firmware ownership is ambiguous.
-On failure the query stops sending KeyMint commands. It may release volatile
-QTEE object handles if the session is still healthy.
+buffers after a terminal firmware reply, including a reply that fails message
+decoding. It synchronizes the zeroes to DMA only after that reply. A transport
+error or an uncompleted callback leaves ownership uncertain. The client wipes
+private scratch, retains both DMA allocations and stops further calls. It
+releases volatile QTEE object handles only while the session is healthy.
 
 The metadata probe is the only application query. It requires a private
 session that refuses listeners. The client has no `CONFIGURE`,
@@ -98,22 +99,32 @@ slot, DUN and audit counters are logged.
 
 ## Read-only hardware verification
 
-1. Match the actual loaded KeyMint TA image to a verified build that excludes
-   the S2D RPMB seed path and can process the existing blob without setup or
-   RPMB. In the reference firmware, `aes_export_hwkm()` can call
-   `store_fbe_seed_in_rpmb()` when S2D is enabled. The client's listener refusal
-   cannot stop writes performed inside the TA. Leave the query disabled if
-   the loaded image or its policy cannot be verified.
-2. Verify the expected userdata and metadata partition identities. Use the
-   read-only boot image with `qcom_ice.use_wrapped_keys=1`,
+1. Record the active firmware slot and identify the loaded KeyMint TA through
+   the vendor's measured-boot record or authenticated firmware inventory. Match
+   its digest to the reviewed, signed firmware package for that slot, including
+   all TA segments if the image is split. Confirm that the package's build
+   manifest excludes `S2D_SUPPORT` and that `get_s2d_support_prop()` returns
+   zero in that build. In the reference firmware, `aes_export_hwkm()` can call
+   `store_fbe_seed_in_rpmb()` when S2D is enabled. The TA name and QTEE object
+   ID do not identify the binary. Leave the query disabled if the loaded digest
+   or its build policy cannot be verified.
+2. Obtain the GPT identities from the device in a read-only Linux environment.
+   Use `lsblk -rp -o NAME,PKNAME,HCTL,PTTYPE,PARTLABEL,PARTUUID,START,SIZE` to
+   identify both entries on the same UFS target 0, LUN 0. Cross-check the GPT
+   names, unique GUIDs and extents with `sgdisk -i <partition-number> <disk>`
+   on the whole LUN. Record the two distinct lowercase PARTUUIDs from GPT.
+   Use the read-only boot image with `qcom_ice.use_wrapped_keys=1`,
    `qcom_ufs.readonly=1`, `qcom_qtee.binding=none`,
    `qcom_qtee.volatile_keymint=1` and
-   `qcom_qtee.query=keymint-ro-metadata`. Supply the verified lowercase GPT
-   PARTUUID as `qcom_ufs.userdata_partuuid=<uuid>`. The probe requires that
-   UUID and the `userdata` label on UFS target 0, LUN 0. Stop if the firmware
-   requests a listener, initialization or a blob upgrade.
-3. Authenticate the existing metadata blob with KeyMint `BEGIN`, `UPDATE`, and
-   `FINISH`, convert it to the ephemeral wrapped form, and program ICE slot zero.
+   `qcom_qtee.query=keymint-ro-metadata`. Set
+   `qcom_ufs.userdata_partuuid=<uuid>` and `qcom_ufs.metadata_partuuid=<uuid>`
+   from those entries. A mismatch stops the query before mounting the metadata
+   filesystem or opening KeyMint.
+3. Confirm that the existing blob meets the supported AES-256-GCM decrypt
+   policy and that `BEGIN`, `UPDATE` and `FINISH` succeed on the actual TA.
+   Record command names, status and lengths only. A policy mismatch, request
+   for configuration or a listener, or upgrade-required status ends the test.
+   A successful `FINISH` permits one ephemeral conversion and ICE slot program.
 4. Check that the two decrypted 4096-byte units at DUN 0 and 1 have the little
    endian value `0xf2f52010` at byte offset 1024 within each unit. The log
    reports only the result. A read or magic failure proceeds directly to
@@ -121,3 +132,11 @@ slot, DUN and audit counters are logged.
 5. Check that ICE cleared the slot and that the UFS audit reports matching
    queued, issued and completed counts, one program and one clear, and zero
    writes, unmap and sync commands. Stop after that audit.
+6. After a timeout, preserve the serial log for the last SCM phase and reply.
+   A terminal completion for that invocation or a vendor-confirmed secure
+   world reset that revokes its DMA access is required to establish that the
+   firmware released the buffers. A normal-world timeout, quiet logs or an
+   unrelated SCM reply cannot establish ownership. With no confirmation,
+   leave the allocation retained and stop. Do not publish a clear, reuse the
+   pages or continue with a firmware handoff. The current driver does not
+   attempt in-place recovery after a timeout.

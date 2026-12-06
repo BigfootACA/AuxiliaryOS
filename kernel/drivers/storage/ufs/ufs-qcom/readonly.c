@@ -185,13 +185,13 @@ static qcom_ufs*owner(gendisk*d){
 	return q;
 }
 
-bool qcom_ufs_readonly_userdata(const gendisk*d,const char*partuuid){
+static bool readonly_partition(const gendisk*d,const char*label,const char*partuuid){
 	static const uint8_t zero[16]={0};
 	const uint8_t*g;
 	char uuid[37];
 	if(!d||!partuuid||!d->parent||d->parent->parent||!d->parent->identity||
 		!d->parent->identity->scsi_valid||d->parent->identity->scsi_target||d->parent->identity->scsi_lun||
-		d->partition.scheme!=BLK_PARTITION_GPT||strcmp(d->part_label,"userdata")||
+		d->partition.scheme!=BLK_PARTITION_GPT||strcmp(d->part_label,label)||
 		!d->start_sector||d->start_sector%8U||d->capacity<16U||d->capacity%8U||
 		d->capacity>UINT64_MAX/512U||d->start_sector>d->parent->capacity||
 		d->capacity>d->parent->capacity-d->start_sector)return false;
@@ -200,6 +200,19 @@ bool qcom_ufs_readonly_userdata(const gendisk*d,const char*partuuid){
 	snprintf(uuid,sizeof(uuid),"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
 		g[3],g[2],g[1],g[0],g[5],g[4],g[7],g[6],g[8],g[9],g[10],g[11],g[12],g[13],g[14],g[15]);
 	return !strcmp(uuid,partuuid);
+}
+
+bool qcom_ufs_readonly_userdata(const gendisk*d,const char*partuuid){
+	return readonly_partition(d,"userdata",partuuid);
+}
+
+bool qcom_ufs_readonly_metadata(const gendisk*metadata,const gendisk*userdata,const char*partuuid){
+	if(!userdata||!readonly_partition(metadata,"metadata",partuuid)||metadata->parent!=userdata->parent||
+		!memcmp(metadata->partition.unique_guid,userdata->partition.unique_guid,sizeof(metadata->partition.unique_guid)))
+		return false;
+	if(metadata->start_sector<userdata->start_sector)
+		return metadata->capacity<=userdata->start_sector-metadata->start_sector;
+	return userdata->capacity<=metadata->start_sector-userdata->start_sector;
 }
 
 bool qcom_ufs_readonly_ready(gendisk*d){

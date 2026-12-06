@@ -46,7 +46,7 @@ typedef struct qcom_keymint_operation{
 extern int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*input,uint64_t handle,void*buffer,size_t capacity,size_t*used);
 extern int qcom_keymint_status(const void*buffer,size_t size,int32_t*status);
 extern int qcom_keymint_parse_policy(const void*blob,size_t size,qcom_keymint_policy*policy);
-extern int qcom_keymint_read_input(qcom_keymint_input *input);
+extern int qcom_keymint_read_input(qcom_keymint_input*input,const struct gendisk*userdata);
 extern int qcom_keymint_unwrap(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
 extern int qcom_keymint_gate(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 

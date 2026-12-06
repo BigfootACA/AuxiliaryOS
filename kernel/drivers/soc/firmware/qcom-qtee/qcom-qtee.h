@@ -46,6 +46,7 @@ typedef struct qcom_qtee_session{
 	unsigned callbacks;
 	qcom_qtee_pool*pool;
 	int32_t object_result;
+	bool shared_quiesced;
 	bool object_valid;
 	bool poisoned;
 	bool stopped;

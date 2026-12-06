@@ -84,8 +84,10 @@ static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	dma_sync_single_for_device(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 	dma_sync_single_for_device(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
 	r=qcom_scm_call_state(native->scm,desc,result,false,true);
-	dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
-	dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	if(!r||!s->refuse_listeners){
+		dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
+		dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	}
 	log_debug("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
 		s->phase?:"unknown",desc->owner,desc->svc,desc->cmd,r,!r,
 		(unsigned long long)result->result[0],(unsigned long long)result->result[1],(unsigned long long)result->result[2]);
@@ -130,7 +132,7 @@ static void qcom_qtee_query_init(void){
 			free(native);return;
 		}
 	}
-	r = metadata ? qcom_keymint_read_input(&native->keymint) : 0;
+	r = metadata ? qcom_keymint_read_input(&native->keymint,native->metadata.disk) : 0;
 	if (r) {
 		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
 		crypto_memzero(&native->keymint,sizeof(native->keymint));

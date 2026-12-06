@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 #include "../../drivers/soc/qcom/ice/qcom-ice.h"
+#include<kernel/storage/ufs-readonly.h>
 #include<kernel/tests/selftest.h>
 
 static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
@@ -115,7 +116,7 @@ static int ufs_qcom_protocol_selftest(void){
 		check(qcom_ufs_scsi_template.queuecommand(&probe)==EBUSY,"valid boot read reaches the busy queue");
 		q.online=false,q.mcq_inflight=false;
 	}
-	static gendisk whole,userdata;
+	static gendisk whole,userdata,metadata,other;
 	static blk_disk_identity identity={.scsi_valid=true};
 	static scsi_host clear_host;
 	static blk_crypto_key clear_key;
@@ -131,6 +132,25 @@ static int ufs_qcom_protocol_selftest(void){
 	memcpy(userdata.partition.unique_guid,guid,sizeof(guid));
 	check(qcom_ufs_readonly_userdata(&userdata,uuid)&&!qcom_ufs_readonly_userdata(&userdata,""),
 	      "require the verified userdata GPT identity");
+	metadata.parent=&whole;
+	metadata.start_sector=72;
+	metadata.capacity=16;
+	metadata.partition=userdata.partition;
+	metadata.partition.unique_guid[15]=17;
+	strlcpy(metadata.part_label,"metadata",sizeof(metadata.part_label));
+	static const char metadata_uuid[]="04030201-0605-0807-090a-0b0c0d0e0f11";
+	check(qcom_ufs_readonly_metadata(&metadata,&userdata,metadata_uuid)&&
+	      !qcom_ufs_readonly_metadata(&metadata,&userdata,uuid),
+	      "metadata must match its own GPT identity");
+	other.capacity=whole.capacity;
+	other.identity=&identity;
+	metadata.parent=&other;
+	check(!qcom_ufs_readonly_metadata(&metadata,&userdata,metadata_uuid),
+	      "metadata cannot come from a different disk");
+	metadata.parent=&whole;
+	metadata.start_sector=64;
+	check(!qcom_ufs_readonly_metadata(&metadata,&userdata,metadata_uuid),
+	      "metadata must not overlap userdata");
 	identity.scsi_lun=1;
 	check(!qcom_ufs_readonly_userdata(&userdata,uuid),"reject a matching UUID on the wrong LUN");
 	identity.scsi_lun=0;

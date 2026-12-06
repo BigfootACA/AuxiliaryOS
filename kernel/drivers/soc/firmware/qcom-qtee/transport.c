@@ -43,6 +43,7 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 	qcom_scm_res response;
 	int r;
 	if(!session||!session->ops||!session->in.data||!session->out.data||session->out.size<16||!result)return EINVAL;
+	session->shared_quiesced=false;
 	if(session->poisoned)return EIO;
 	if(session->stopped)return ECANCELED;
 	session->object_valid=false;
@@ -56,10 +57,13 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 	for(;;){
 		r=session_call(session,&desc,&response);
 		if(r){
-			if(r!=ENOTSUP&&r!=EPROBE_DEFER)session->poisoned=true;
+			if(session->refuse_listeners||(r!=ENOTSUP&&r!=EPROBE_DEFER))
+				session->poisoned=true;
 			return r;
 		}
 		if(!response.result[0]){
+			/* A terminal reply releases the shared request and response. */
+			session->shared_quiesced=true;
 			if(session->pool&&(r=qcom_qtee_pool_receive(session->pool,session->out.data,session->out.size,false))!=0){
 				session->poisoned=true;
 				return r;

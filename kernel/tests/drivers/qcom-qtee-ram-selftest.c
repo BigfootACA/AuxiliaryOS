@@ -62,18 +62,6 @@ static bool zeros(const void*data,size_t size){
 	return true;
 }
 
-typedef struct listener_call{
-	unsigned calls;
-	size_t size;
-}listener_call;
-
-static int listener_dispatch(void*data,void*buffer,size_t size){
-	listener_call*call=data;
-	call->calls++,call->size=size;
-	memset(buffer,0x33,size);
-	return 0;
-}
-
 static void listener_request(uint8_t*wire,uint32_t id){
 	memset(wire,0,128);
 	qcom_qtee_write32(wire+4,id);
@@ -211,16 +199,8 @@ static int qcom_qtee_ram_selftest(void){
 		qcom_qtee_read32(wire+16)==ids[1]&&qcom_qtee_read32(wire+20)==ids[2],"async cleanup failure records only consumed IDs");
 	mock.fail_free=false;
 	check(!qcom_qtee_pool_async(p,wire,sizeof(wire))&&zeros(wire,sizeof(wire)),"async retry never releases consumed IDs twice");
-	listener_call call={0};
-	check(!qcom_qtee_ram_create_shared(p,100,&ram)&&!qcom_qtee_listener_create(p,QCOM_QTEE_LISTENER_RPMB,&map)&&
-		!qcom_qtee_listener_bind(p,map,ram,listener_dispatch,&call),"bind only owned writable memory to RPMB callback");
-	check(qcom_qtee_listener_bind(other,map,ram,listener_dispatch,&call)==EINVAL&&
-		qcom_qtee_listener_bind(p,map,ram,listener_dispatch,&call)==EINVAL,"foreign and repeated listener binding rejected");
-	map_request(wire,ram);
-	check(!qcom_qtee_pool_callback(p,wire,sizeof(wire))&&!qcom_qtee_read32(wire)&&
-		qcom_qtee_read32(wire+56)==(QCOM_SCM_PERM_READ|QCOM_SCM_PERM_WRITE),"explicit shared memory mapping grants read and write");
-	ids[0]=qcom_qtee_read32(wire+32);
-	check(!qcom_qtee_object_release(p,ids[0]),"release shared memory mapping");
+	check(!qcom_qtee_ram_create(p,image,sizeof(image),&ram)&&
+		!qcom_qtee_listener_create(p,QCOM_QTEE_LISTENER_RPMB,&map),"prepare RAM and a listener that refuses access");
 	qcom_qtee_arg args[2]={{.object=map},{.object=ram}};
 	check(qcom_qtee_encode(wire,sizeof(wire),9,0,args,0x200)==EINVAL,"default encoder still rejects NS object exports");
 	check(qcom_qtee_pool_encode(other,wire,sizeof(wire),9,0,args,0x200)==EBADF,"foreign pool cannot export NS objects");
@@ -234,15 +214,13 @@ static int qcom_qtee_ram_selftest(void){
 	check(!qcom_qtee_pool_receive(p,wire,sizeof(wire),false),"async release consumes exported references");
 	listener_request(wire,map);
 	qcom_qtee_write32(wire+24,72);
-	check(qcom_qtee_pool_receive(p,wire,sizeof(wire),true)==EPROTO&&!call.calls,"overlapping callback buffers cannot hide async tail");
+	check(qcom_qtee_pool_receive(p,wire,sizeof(wire),true)==EPROTO,"overlapping callback buffers cannot hide async tail");
 	listener_request(wire,map);
 	check(!qcom_qtee_pool_receive(p,wire,sizeof(wire),true)&&!qcom_qtee_pool_callback(p,wire,sizeof(wire))&&
-		!qcom_qtee_read32(wire)&&call.calls==1&&call.size==100&&zeros(wire+32,32)&&
-		!qcom_qtee_read32(wire+20)&&qcom_qtee_read32(wire+28)==4&&zeros(wire+64,20),
-		"listener dispatch returns zero embedded offsets, is64 and object outputs");
-	unsigned frees=mock.frees;
-	check(!qcom_qtee_object_release(p,ram)&&mock.frees==frees,"bound listener holds shared memory after caller drops reference");
-	check(!qcom_qtee_object_release(p,map)&&mock.frees==frees+1,"listener release drops final memory reference");
+		(int32_t)qcom_qtee_read32(wire)==QCOM_QTEE_UNAVAILABLE&&
+		!qcom_qtee_read32(wire+20)&&!qcom_qtee_read32(wire+28)&&zeros(wire+64,20),
+		"RPMB listener declines the request and clears callback outputs");
+	check(!qcom_qtee_object_release(p,ram)&&!qcom_qtee_object_release(p,map),"release RAM and denial object");
 	check(!qcom_qtee_pool_destroy(p)&&!qcom_qtee_pool_destroy(other)&&mock.frees+1==mock.allocations,"all owned allocations and pool objects released");
 	log_info("=== Qualcomm QTEE RAM self test: %u passed, %u failed ===",passed,failed);
 	#undef check

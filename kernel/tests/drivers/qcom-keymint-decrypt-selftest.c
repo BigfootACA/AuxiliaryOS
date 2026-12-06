@@ -201,7 +201,7 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 	if(command==QCOM_KEYMINT_CONVERT&&m->failure>=CONVERT_BAD_REPLY){
 		uint8_t*cb=m->session->out.data;
 		qcom_qtee_write32(cb+4,QCOM_QTEE_NS_BIT|1U);
-		if(m->failure==CONVERT_IO_FAIL)return EIO;
+		if(m->failure==CONVERT_IO_FAIL)return ETIMEDOUT;
 		if(m->failure==CONVERT_REPEAT_CALLBACK)r->result[0]=3;
 		else qcom_qtee_write32(p+20,UINT32_MAX);
 		return 0;
@@ -359,8 +359,12 @@ static int qcom_keymint_decrypt_selftest(void){
 		check(r&&session.poisoned&&mock.sends==4&&!mock.continuations&&!mock.bad&&
 			mock.replies==(shared_failures[i]==CONVERT_REPEAT_CALLBACK?1U:0U)&&
 			qcom_qtee_session_close(&session)==EBUSY,"failed CONVERT stops without retry or dispatch");
-		check(empty(session.in.data,session.in.size)&&empty(session.out.data,session.out.size)&&mock.published==8,
-			"failed CONVERT scrubs both shared DMA buffers even when retained");
+		check(mock.published==(shared_failures[i]==CONVERT_BAD_REPLY?8U:6U),
+			"publish shared clears only after a terminal firmware reply");
+		if(shared_failures[i]==CONVERT_BAD_REPLY)
+			check(empty(session.in.data,session.in.size)&&empty(session.out.data,session.out.size),
+				"malformed terminal reply still permits clearing shared buffers");
+		check(empty(&operation,sizeof(operation)),"ambiguous ownership does not retain private plaintext");
 		session.poisoned=false;
 		check(!qcom_qtee_session_close(&session),"close fake retained CONVERT buffers");
 	}
