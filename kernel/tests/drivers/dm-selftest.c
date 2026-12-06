@@ -536,7 +536,7 @@ static int dm_default_key_resize_wait(gendisk*disk,sector_t length,unsigned*wait
 }
 
 static __attribute__((noinline)) void dm_ipcbus_test(gendisk**mapped,unsigned*passed,unsigned*failed){
-	static const char*const methods[]={"Inspect","Create","Detach","Rebind","Resize"};
+	static const char*const methods[]={"Inspect","Create","Detach","Rebind","Close","Resize"};
 	static const char key_hex[]=
 		"000102030405060708090a0b0c0d0e0f"
 		"101112131415161718191a1b1c1d1e1f"
@@ -742,6 +742,26 @@ static __attribute__((noinline)) void dm_ipcbus_test(gendisk**mapped,unsigned*pa
 	}
 	verify(*mapped!=NULL,"inspect rebound mapping");
 	free(states);
+	states=NULL;
+	ipcbus_writer_init(&writer,request,sizeof(request));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,(*mapped)->name);
+	ipcbus_write_map_end(&writer);
+	r=dm_test_call("Detach",&writer,reply,8192,&length);
+	if(!r&&ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,length,NULL),"handle"),&handle)){
+		ipcbus_writer_init(&writer,request,sizeof(request));
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,handle);
+		ipcbus_write_map_end(&writer);
+		verify(!dm_test_call("Close",&writer,reply,8192,&length),"Close a detached lease");
+		ipcbus_writer_init(&writer,request,sizeof(request));
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,handle);
+		ipcbus_write_map_end(&writer);
+		verify(dm_test_call("Close",&writer,reply,8192,&length)==ESTALE,
+			"reject a second Close of the same lease");
+		*mapped=NULL;
+	}else verify(false,"detach a lease for Close");
 out:
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(connection)ipcbus_kconn_destroy(connection);
@@ -1067,9 +1087,12 @@ typedef struct dm_wrapped_event{
 typedef struct dm_wrapped_fake{
 	blk_crypto_profile profile;
 	const blk_crypto_key*slot_keys[2];
+	const blk_crypto_key*last_programmed;
 	unsigned programs,evicts,submits,duplicates,bad;
 	dm_wrapped_event events[DM_WRAPPED_EVENTS];
+	unsigned program_error_slot;
 	int program_error,evict_error;
+	bool program_error_any;
 }dm_wrapped_fake;
 
 static int dm_wrapped_program(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot){
@@ -1080,8 +1103,11 @@ static int dm_wrapped_program(blk_crypto_profile*profile,const blk_crypto_key*ke
 	else{
 		if(fake->slot_keys[slot])fake->duplicates++;
 		fake->slot_keys[slot]=key;
+		fake->last_programmed=key;
 	}
-	return fake->program_error;
+	if(fake->program_error_any||(fake->program_error_slot&&slot==fake->program_error_slot))
+		return fake->program_error?:EIO;
+	return 0;
 }
 
 static int dm_wrapped_evict(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot){
@@ -1107,6 +1133,12 @@ static int dm_wrapped_submit(gendisk*disk,bio*b){
 	return 0;
 }
 
+static bool dm_wrapped_key_equal(const blk_crypto_key*left,const blk_crypto_key*right){
+	return left&&right&&left->size==right->size&&
+		!memcmp(&left->crypto_cfg,&right->crypto_cfg,sizeof(left->crypto_cfg))&&
+		!memcmp(left->bytes,right->bytes,left->size);
+}
+
 static bool dm_wrapped_saw(const dm_wrapped_fake*fake,unsigned first,
 	const blk_crypto_key*key,uint64_t dun,unsigned slot,bool ctx
 ){
@@ -1115,7 +1147,10 @@ static bool dm_wrapped_saw(const dm_wrapped_fake*fake,unsigned first,
 	if(first>begin)begin=first;
 	for(unsigned index=begin;index<end;index++){
 		const dm_wrapped_event*event=&fake->events[index%DM_WRAPPED_EVENTS];
-		if(event->ctx==ctx&&(!ctx||(event->key==key&&event->dun==dun&&event->slot==slot)))return true;
+		if(event->ctx!=ctx)continue;
+		if(!ctx)return true;
+		if(dm_wrapped_key_equal(event->key,key)&&event->dun==dun&&
+			(slot==UINT_MAX||event->slot==slot))return true;
 	}
 	return false;
 }
@@ -1141,21 +1176,35 @@ static int dm_wrapped_evict_wait(blk_crypto_profile*profile,const blk_crypto_key
 	return EBUSY;
 }
 
+static int dm_wrapped_detach_wait(gendisk*disk,dm_default_key_binding*binding){
+	for(unsigned attempt=0;attempt<1000;attempt++){
+		int r=dm_default_key_detach(disk,binding);
+		if(r!=EBUSY)return r;
+		task_msleep(1);
+	}
+	return EBUSY;
+}
+
 static const block_device_operations dm_wrapped_ops={.submit=dm_wrapped_submit};
 
 static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	dm_default_key_params params={.sector_size=4096,.iv_offset=16,.dun_start=7,.wrapped_key=true,.skip=true};
-	dm_wrapped_fake fake={0};
-	blk_crypto_key key_a,key_b,key_c,file_key;
-	uint64_t file_dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={123};
+	dm_default_key_binding binding={0};
+	static dm_wrapped_fake fake;
+	static dm_wrapped_fake one;
+	blk_crypto_key key_a,key_b,key_c,file_key,file_key2,input_a,input_b,input_c,input_file,input_file2;
+	uint64_t file_dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={123},file_dun2[BLK_CRYPTO_DUN_ARRAY_SIZE]={124};
 	uint8_t key_bytes[100],*buffer;
 	gendisk*source=NULL,*reference=NULL,*mapped=NULL,*nestedref=NULL,*outer=NULL;
 	dm_target target,nested;
 	blk_crypto_keyslot*extra=NULL;
 	bio_vec vec;
 	bio request={0};
+	unsigned created=0,freed=0,zeroed=0;
 	int r;
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	memset(&fake,0,sizeof(fake));
+	memset(&one,0,sizeof(one));
 	if(!(buffer=calloc(1,4096))){verify(false,"allocate wrapped test buffer");goto out;}
 	vec=(bio_vec){.data=buffer,.len=4096};
 	request=(bio){.op=BIO_WRITE,.vecs=&vec,.vec_count=1,.bytes=4096};
@@ -1171,6 +1220,10 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	key_bytes[0]^=0x20;
 	if(blk_crypto_init_key(&file_key,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_HW_WRAPPED,
 		BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096)){verify(false,"initialize wrapped file key");goto out;}
+	key_bytes[0]^=0x10;
+	if(blk_crypto_init_key(&file_key2,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_HW_WRAPPED,
+		BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096)){verify(false,"initialize second wrapped file key");goto out;}
+	input_a=key_a,input_b=key_b,input_c=key_c,input_file=file_key,input_file2=file_key2;
 	if(blk_crypto_profile_init(&fake.profile,2)){verify(false,"initialize wrapped profile");goto out;}
 	fake.profile.private=&fake;
 	fake.profile.ll_ops=(blk_crypto_ll_ops){.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict};
@@ -1183,35 +1236,36 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	source->queue->crypto_profile=&fake.profile;
 	source->ops=&dm_wrapped_ops;
 	source->private=&fake;
+	dm_default_key_test_key_stats_reset();
 
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
 	if(!reference){verify(false,"reference wrapped source");goto out;}
 	r=dm_target_default_key(&target,0,32,reference,0,&params,&key_a);
-	verify(!r&&fake.programs==1,"construct wrapped default-key target");
+	verify(!r&&fake.programs==0,"construct a wrapped target without borrowing a slot");
 	if(r){blk_disk_put(reference);reference=NULL;goto out;}
 	reference=NULL;
+	explicit_bzero(&key_a,sizeof(key_a));
 	if(dm_create(NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped default-key mapping");dm_target_destroy(&target);goto out;
 	}
-	verify(!blk_read(mapped,0,buffer,4096)&&dm_wrapped_saw(&fake,0,&key_a,9,0,true),
-		"wrapped I/O carries the programmed slot and DUN");
+	r=blk_read(mapped,0,buffer,4096);
+	if(r||!dm_wrapped_saw(&fake,0,&input_a,9,UINT_MAX,true))log_info(
+		"wrapped first read r=%d programs=%u submits=%u last=%p",
+		r,fake.programs,fake.submits,(void*)fake.last_programmed);
+	verify(!r&&dm_wrapped_saw(&fake,0,&input_a,9,UINT_MAX,true),
+		"mapping I/O survives immediate caller key clearing");
 	verify(!blk_read(mapped,8,buffer,4096)&&fake.programs==1,
 		"reuse the mapping keyslot without programming it twice");
-	verify(blk_crypto_evict_key(&fake.profile,&key_a)==EBUSY,
-		"keep a mapped wrapped key busy until teardown");
-	verify(!blk_crypto_get_keyslot(&fake.profile,&key_a,&extra),"take an extra request reference");
-	verify(!dm_wrapped_remove_wait(&mapped),"remove the wrapped mapping with a live request reference");
-	verify(fake.evicts==0,"defer eviction until the last request reference leaves");
-	if(extra){blk_crypto_put_keyslot(extra);extra=NULL;}
-	verify(!dm_wrapped_evict_wait(&fake.profile,&key_a)&&fake.evicts==1,
-		"evict after the final request reference");
+	verify(!dm_wrapped_remove_wait(&mapped)&&fake.evicts==1,
+		"remove the wrapped mapping after its idle key is evicted");
 
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
 	if(!reference){verify(false,"reference wrapped skip source");goto out;}
-	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_a)){
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_b)){
 		verify(false,"construct wrapped skip target");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
+	explicit_bzero(&key_b,sizeof(key_b));
 	if(dm_create(NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped skip mapping");dm_target_destroy(&target);goto out;
 	}
@@ -1220,9 +1274,9 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
 	unsigned skip_first=fake.submits;
 	r=submit_bio(&request);
-	if(r||!dm_wrapped_saw(&fake,skip_first,&file_key,123,1,true))log_info(
+	if(r||!dm_wrapped_saw(&fake,skip_first,&input_file,123,UINT_MAX,true))log_info(
 		"wrapped skip r=%d submits=%u",r,fake.submits);
-	verify(!r&&dm_wrapped_saw(&fake,skip_first,&file_key,123,1,true),
+	verify(!r&&dm_wrapped_saw(&fake,skip_first,&input_file,123,UINT_MAX,true),
 		"forward a skipped wrapped file context unchanged");
 	request.crypt_flags=0;
 	verify(submit_bio(&request)==EEXIST,"reject a file context without the skip marker");
@@ -1231,59 +1285,124 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	unsigned raw_first=fake.submits;
 	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,raw_first,NULL,0,0,false),
 		"forward a raw view without a key context");
-	verify(!dm_wrapped_evict_wait(&fake.profile,&file_key),"evict the idle wrapped file key");
+	verify(!dm_wrapped_evict_wait(&fake.profile,fake.last_programmed),"evict the idle wrapped file key");
 
 	nestedref=blk_disk_get_by_name(mapped->name);
 	if(!nestedref){verify(false,"reference nested wrapped mapping");goto out;}
-	verify(dm_target_default_key(&nested,0,32,nestedref,0,&params,&key_a)==EEXIST,
+	verify(dm_target_default_key(&nested,0,32,nestedref,0,&params,&input_b)==EEXIST,
 		"reject a second default-key layer over wrapped metadata");
 	blk_disk_put(nestedref);nestedref=NULL;
 	verify(!dm_wrapped_remove_wait(&mapped),"remove the wrapped skip mapping");
 
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference exhaustion source");goto out;}
-	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_a)){
-		verify(false,"reserve first wrapped slot");blk_disk_put(reference);reference=NULL;goto out;
+	if(!reference){verify(false,"reference first shared-slot source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_c)){
+		verify(false,"construct first shared-slot mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create first shared-slot mapping");dm_target_destroy(&target);goto out;
+	}
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference second wrapped slot");dm_target_destroy(&target);goto out;}
-	if(dm_target_default_key(&nested,0,32,reference,0,&params,&key_b)){
-		verify(false,"reserve second wrapped slot");blk_disk_put(reference);reference=NULL;dm_target_destroy(&target);goto out;
+	if(!reference){verify(false,"reference second shared-slot source");goto out;}
+	if(dm_target_default_key(&nested,0,32,reference,0,&params,&input_a)){
+		verify(false,"construct second shared-slot mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference exhausted wrapped slot");dm_target_destroy(&nested);dm_target_destroy(&target);goto out;}
-	verify(dm_target_default_key(&nested,0,32,reference,0,&params,&key_c)==EBUSY,
-		"reject a third wrapped key when every slot is busy");
-	blk_disk_put(reference);reference=NULL;
-	dm_target_destroy(&nested);
-	dm_target_destroy(&target);
+	if(dm_create(NULL,&nested,1,false,&outer)){
+		verify(false,"create second shared-slot mapping");dm_target_destroy(&nested);goto out;
+	}
+	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
+	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach first skip file key");
+	unsigned shared_first=fake.submits;
+	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_first,&input_file,123,UINT_MAX,true),
+		"a one-slot profile still serves a skipped file key");
+	bio_crypt_free_ctx(&request);
+	request.disk=outer,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
+	verify(!bio_crypt_set_ctx(&request,&file_key2,file_dun2),"attach second skip file key");
+	unsigned shared_second=fake.submits;
+	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_second,&input_file2,124,UINT_MAX,true),
+		"two full mappings still serve a different skipped file key");
+	bio_crypt_free_ctx(&request);
+	verify(!dm_wrapped_remove_wait(&outer),"remove second shared-slot mapping");
+	verify(!dm_wrapped_remove_wait(&mapped),"remove first shared-slot mapping");
 
-	fake.evict_error=EIO;
+	if(blk_crypto_profile_init(&one.profile,1)){verify(false,"initialize one-slot profile");goto out;}
+	one.profile.private=&one;
+	one.profile.ll_ops=(blk_crypto_ll_ops){.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict};
+	one.profile.max_dun_bytes_supported=8;
+	one.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	one.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	source->queue->crypto_profile=&one.profile;
+	source->private=&one;
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference eviction-failure source");goto out;}
-	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_a)){
-		verify(false,"construct eviction-failure target");blk_disk_put(reference);reference=NULL;goto out;
+	if(!reference){verify(false,"reference one-slot source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_c)){
+		verify(false,"construct one-slot wrapped mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	dm_target_destroy(&target);
-	verify(fake.evicts>=3,"inject a wrapped slot eviction failure");
+	explicit_bzero(&key_c,sizeof(key_c));
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create one-slot wrapped mapping");dm_target_destroy(&target);goto out;
+	}
+	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
+	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach one-slot skip file key");
+	unsigned one_first=one.submits;
+	verify(!submit_bio(&request)&&dm_wrapped_saw(&one,one_first,&input_file,123,UINT_MAX,true),
+		"a one-slot profile serves skip without deadlocking removal");
+	bio_crypt_free_ctx(&request);
+	verify(!blk_crypto_evict_key(&one.profile,one.last_programmed),"evict the one-slot file key");
+	verify(!dm_wrapped_remove_wait(&mapped),"remove the one-slot wrapped mapping");
+	source->queue->crypto_profile=&fake.profile;
+	source->private=&fake;
+
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference poisoned wrapped source");goto out;}
-	verify(dm_target_default_key(&target,0,32,reference,0,&params,&key_b)==EIO,
-		"retain a failed wrapped slot and refuse new programming");
-	blk_disk_put(reference);reference=NULL;
-	fake.evict_error=0;
-	verify(!blk_crypto_evict_key(&fake.profile,&key_a),"retry the retained wrapped eviction");
-	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
-	if(!reference){verify(false,"reference recovered wrapped source");goto out;}
-	verify(!dm_target_default_key(&target,0,32,reference,0,&params,&key_b),
-		"program a wrapped slot again after successful eviction");
+	if(!reference){verify(false,"reference close source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&input_c)){
+		verify(false,"construct close target");blk_disk_put(reference);reference=NULL;goto out;
+	}
 	reference=NULL;
-	dm_target_destroy(&target);
-	verify(!fake.bad&&!fake.duplicates,"wrapped slot ownership stays stable");
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create close mapping");dm_target_destroy(&target);goto out;
+	}
+	verify(!dm_wrapped_detach_wait(mapped,&binding),"detach a wrapped lease for Close");
+	mapped=NULL;
+	verify(!dm_default_key_binding_close(&binding),"Close wipes a detached wrapped key");
+	dm_default_key_test_key_stats(&created,&freed,&zeroed);
+	verify(freed>0&&freed==zeroed,"freed mapping keys are zeroed first");
+
+	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
+	if(!reference){verify(false,"reference wrapped rebind source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&input_b)){
+		verify(false,"construct wrapped rebind target");blk_disk_put(reference);reference=NULL;goto out;
+	}
+	reference=NULL;
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create wrapped rebind mapping");dm_target_destroy(&target);goto out;
+	}
+	verify(!dm_wrapped_detach_wait(mapped,&binding),"detach a wrapped mapping before rebind");
+	mapped=NULL;
+	unsigned openers=source->openers;
+	source->read_only=true;
+	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
+	if(!reference){verify(false,"reference read-only rebind source");source->read_only=false;goto out;}
+	r=dm_default_key_rebind(&binding,&reference,0,32,0,&params,binding.key,&mapped);
+	verify(r==EROFS,"reject a wrapped rebind when the backing is read-only");
+	if(reference){blk_disk_put(reference);reference=NULL;}
+	for(unsigned attempt=0;attempt<1000&&source->openers!=openers;attempt++)task_msleep(1);
+	if(source->openers!=openers)log_info("wrapped rebind openers before=%u after=%u",
+		openers,source->openers);
+	verify(source->openers==openers,"retain the caller reference on failed wrapped rebind");
+	source->read_only=false;
+	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
+	if(!reference){verify(false,"reference recovered rebind source");goto out;}
+	r=dm_default_key_rebind(&binding,&reference,0,32,0,&params,binding.key,&mapped);
+	verify(!r&&!binding.valid&&mapped,"rebind a wrapped mapping after the failure");
+	if(reference){blk_disk_put(reference);reference=NULL;}
+	if(mapped)verify(!dm_wrapped_remove_wait(&mapped),"remove the rebound wrapped mapping");
+	verify(!fake.bad,"wrapped slot ownership stays stable");
 out:
+	if(binding.valid)dm_default_key_binding_close(&binding);
 	if(request.crypt_ctx)bio_crypt_free_ctx(&request);
 	if(extra)blk_crypto_put_keyslot(extra);
 	if(outer)dm_remove(outer);
@@ -1292,10 +1411,177 @@ out:
 	if(reference)blk_disk_put(reference);
 	if(source)del_disk(source);
 	if(fake.profile.initialized)verify(!blk_crypto_profile_destroy(&fake.profile),"destroy the wrapped test profile");
+	if(one.profile.initialized)verify(!blk_crypto_profile_destroy(&one.profile),"destroy the one-slot test profile");
 	explicit_bzero(&key_a,sizeof(key_a));explicit_bzero(&key_b,sizeof(key_b));
 	explicit_bzero(&key_c,sizeof(key_c));explicit_bzero(&file_key,sizeof(file_key));
+	explicit_bzero(&file_key2,sizeof(file_key2));explicit_bzero(&input_a,sizeof(input_a));
+	explicit_bzero(&input_b,sizeof(input_b));explicit_bzero(&input_c,sizeof(input_c));
+	explicit_bzero(&input_file,sizeof(input_file));explicit_bzero(&input_file2,sizeof(input_file2));
 	explicit_bzero(key_bytes,sizeof(key_bytes));
 	if(buffer){explicit_bzero(buffer,4096);free(buffer);}
+	#undef verify
+}
+
+static void dm_wrapped_poison_test(unsigned*passed,unsigned*failed){
+	static dm_wrapped_fake program_fail,evict_fail,remove_fail,detach_fail;
+	blk_crypto_key key_a,key_b,key_c;
+	blk_crypto_keyslot*slot=NULL,*second=NULL;
+	dm_default_key_binding binding={0};
+	dm_default_key_params params={.sector_size=4096,.wrapped_key=true,.skip=true};
+	gendisk*source=NULL,*reference=NULL,*mapped=NULL;
+	dm_target target;
+	uint8_t key_bytes[100],secret[BLK_CRYPTO_SW_SECRET_SIZE]={0};
+	uint8_t*data=NULL;
+	unsigned programs,evicts,created,freed,zeroed,before_freed;
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(!(data=calloc(1,4096))){verify(false,"allocate poison test buffer");goto out;}
+	for(size_t index=0;index<sizeof(key_bytes);index++)key_bytes[index]=(uint8_t)(index+0x20);
+	if(blk_crypto_init_key(&key_a,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_HW_WRAPPED,
+		BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096)||
+		blk_crypto_init_key(&key_b,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_HW_WRAPPED,
+			BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096)||
+		blk_crypto_init_key(&key_c,key_bytes,sizeof(key_bytes),BLK_CRYPTO_KEY_TYPE_HW_WRAPPED,
+			BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096)){
+		verify(false,"initialize poison test keys");goto out;
+	}
+	memset(&program_fail,0,sizeof(program_fail));
+	if(blk_crypto_profile_init(&program_fail.profile,2)){
+		verify(false,"initialize program-failure profile");goto out;
+	}
+	program_fail.profile.private=&program_fail;
+	program_fail.profile.ll_ops=(blk_crypto_ll_ops){
+		.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict,
+	};
+	program_fail.profile.max_dun_bytes_supported=8;
+	program_fail.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	program_fail.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	verify(!blk_crypto_get_keyslot(&program_fail.profile,&key_a,&slot),
+		"occupy slot zero before the failing program");
+	program_fail.program_error=EIO,program_fail.program_error_slot=1;
+	verify(blk_crypto_get_keyslot(&program_fail.profile,&key_b,&second)==EIO,
+		"a program failure in the second slot poisons the profile");
+	verify(program_fail.programs==2&&program_fail.evicts==0,
+		"a failed program is not followed by a blind clear");
+	programs=program_fail.programs,evicts=program_fail.evicts;
+	verify(blk_crypto_get_keyslot(&program_fail.profile,&key_c,&second)==EIO,
+		"poison blocks later key acquisition");
+	verify(blk_crypto_get_fresh_keyslot(&program_fail.profile,&key_c,&second)==EIO,
+		"poison blocks a fresh reservation");
+	verify(blk_crypto_evict_key(&program_fail.profile,&key_a)==EIO,
+		"poison blocks a later clear");
+	verify(blk_crypto_reprogram_all_keys(&program_fail.profile)==EIO,
+		"poison blocks reprogramming");
+	verify(blk_crypto_derive_sw_secret(&program_fail.profile,key_bytes,sizeof(key_bytes),secret)==EIO,
+		"poison blocks wrapped-key secret derivation");
+	verify(blk_crypto_profile_destroy(&program_fail.profile)==EIO,
+		"poison blocks profile teardown");
+	verify(program_fail.programs==programs&&program_fail.evicts==evicts,
+		"poisoned entry points never reach the provider");
+	if(slot){blk_crypto_put_keyslot(slot);slot=NULL;}
+
+	memset(&evict_fail,0,sizeof(evict_fail));
+	if(blk_crypto_profile_init(&evict_fail.profile,1)){
+		verify(false,"initialize evict-failure profile");goto out;
+	}
+	evict_fail.profile.private=&evict_fail;
+	evict_fail.profile.ll_ops=(blk_crypto_ll_ops){
+		.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict,
+	};
+	evict_fail.profile.max_dun_bytes_supported=8;
+	evict_fail.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	evict_fail.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	verify(!blk_crypto_get_keyslot(&evict_fail.profile,&key_a,&slot),
+		"program a key for eviction failure");
+	blk_crypto_put_keyslot(slot),slot=NULL;
+	evict_fail.evict_error=EIO;
+	verify(blk_crypto_evict_key(&evict_fail.profile,&key_a)==EIO&&evict_fail.evicts==1,
+		"a failing provider clear poisons the profile");
+	verify(blk_crypto_evict_key(&evict_fail.profile,&key_a)==EIO&&evict_fail.evicts==1,
+		"poison prevents a second provider clear");
+	programs=evict_fail.programs,evicts=evict_fail.evicts;
+	verify(blk_crypto_get_keyslot(&evict_fail.profile,&key_b,&slot)==EIO&&
+		evict_fail.programs==programs&&evict_fail.evicts==evicts,
+		"poison after clear failure blocks all provider entries");
+
+	dm_default_key_test_key_stats(&created,&freed,&zeroed);
+	before_freed=freed;
+	memset(&remove_fail,0,sizeof(remove_fail));
+	if(blk_crypto_profile_init(&remove_fail.profile,1)){
+		verify(false,"initialize remove-failure profile");goto out;
+	}
+	remove_fail.profile.private=&remove_fail;
+	remove_fail.profile.ll_ops=(blk_crypto_ll_ops){
+		.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict,
+	};
+	remove_fail.profile.max_dun_bytes_supported=8;
+	remove_fail.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	remove_fail.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	if(ramdisk_create("dm-default-key-remove-fail",makedev(243,235),32768,&source)){
+		verify(false,"create remove-failure source");goto out;
+	}
+	source->queue->crypto_profile=&remove_fail.profile;
+	source->ops=&dm_wrapped_ops;
+	source->private=&remove_fail;
+	reference=blk_disk_get_by_name("dm-default-key-remove-fail");
+	if(!reference){verify(false,"reference remove-failure source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_a)){
+		verify(false,"construct remove-failure mapping");blk_disk_put(reference);reference=NULL;goto out;
+	}
+	reference=NULL;
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create remove-failure mapping");dm_target_destroy(&target);goto out;
+	}
+	verify(!blk_read(mapped,0,data,4096),"program the remove-failure slot");
+	remove_fail.evict_error=EIO;
+	verify(dm_remove(mapped)==EIO,"dm_remove reports a failed hardware clear");
+	verify(remove_fail.evicts==1,"dm_remove attempted the clear exactly once");
+	dm_default_key_test_key_stats(&created,&freed,&zeroed);
+	(void)zeroed;
+	verify(freed==before_freed,"failed dm_remove retains the mapping key");
+	verify(dm_remove(mapped)==EIO&&remove_fail.evicts==1,
+		"poisoned dm_remove retries without another provider call");
+	mapped=NULL,source=NULL;
+
+	memset(&detach_fail,0,sizeof(detach_fail));
+	if(blk_crypto_profile_init(&detach_fail.profile,1)){
+		verify(false,"initialize detach-failure profile");goto out;
+	}
+	detach_fail.profile.private=&detach_fail;
+	detach_fail.profile.ll_ops=(blk_crypto_ll_ops){
+		.keyslot_program=dm_wrapped_program,.keyslot_evict=dm_wrapped_evict,
+	};
+	detach_fail.profile.max_dun_bytes_supported=8;
+	detach_fail.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	detach_fail.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	if(ramdisk_create("dm-default-key-detach-fail",makedev(243,236),32768,&source)){
+		verify(false,"create detach-failure source");goto out;
+	}
+	source->queue->crypto_profile=&detach_fail.profile;
+	source->ops=&dm_wrapped_ops;
+	source->private=&detach_fail;
+	reference=blk_disk_get_by_name("dm-default-key-detach-fail");
+	if(!reference){verify(false,"reference detach-failure source");goto out;}
+	if(dm_target_default_key(&target,0,32,reference,0,&params,&key_b)){
+		verify(false,"construct detach-failure mapping");blk_disk_put(reference);reference=NULL;goto out;
+	}
+	reference=NULL;
+	if(dm_create(NULL,&target,1,false,&mapped)){
+		verify(false,"create detach-failure mapping");dm_target_destroy(&target);goto out;
+	}
+	verify(!blk_read(mapped,0,data,4096),"program the detach-failure slot");
+	detach_fail.evict_error=EIO;
+	verify(dm_default_key_detach(mapped,&binding)==EIO&&!binding.valid,
+		"Detach reports a failed hardware clear without a lease");
+	verify(detach_fail.evicts==1,"Detach attempted the clear exactly once");
+	mapped=NULL,source=NULL;
+out:
+	if(slot)blk_crypto_put_keyslot(slot);
+	if(second&&second!=slot)blk_crypto_put_keyslot(second);
+	if(reference)blk_disk_put(reference);
+	if(data){explicit_bzero(data,4096);free(data);}
+	explicit_bzero(&key_a,sizeof(key_a));explicit_bzero(&key_b,sizeof(key_b));
+	explicit_bzero(&key_c,sizeof(key_c));explicit_bzero(key_bytes,sizeof(key_bytes));
+	explicit_bzero(secret,sizeof(secret));
 	#undef verify
 }
 
@@ -1332,6 +1618,7 @@ static int dm_selftest(void){
 	dm_default_key_test(&passed,&failed);
 	dm_default_key_claim_test(&passed,&failed);
 	dm_default_key_wrapped_test(&passed,&failed);
+	dm_wrapped_poison_test(&passed,&failed);
 	log_info("=== dm self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

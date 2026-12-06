@@ -250,6 +250,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-rescan-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-rescan-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-fake-hwkm-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-teardown-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-readonly-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/at24-selftest.c.o
