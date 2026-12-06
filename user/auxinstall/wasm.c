@@ -254,6 +254,7 @@ int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	RuntimeInitArgs init = {0};
 	InstantiationArgs args = {
 		.default_stack_size = AUXINSTALL_WASM_STACK,
+		.host_managed_heap_size = 64U * 1024U,
 		.max_memory_pages = AUXINSTALL_WASM_MEMORY / 65536,
 	};
 	wasm_module_t module = NULL;
@@ -263,6 +264,7 @@ int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	uint32_t result;
 	int error_code = AUX_INSTALL_EXIT_MODULE;
 
+	init.mem_alloc_type = Alloc_With_System_Allocator;
 	if (!service || !data || !size || size > AUXINSTALL_MAX_MODULE || !error ||
 		!error_size)
 		return AUX_INSTALL_HOST_E_ARGUMENT;

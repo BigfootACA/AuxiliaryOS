@@ -14,36 +14,10 @@
 
 #define AUXFS_FUSE_BUFFER (AUXFS_READ_LIMIT + 4096U)
 
-static int write_all(int fd, const void *data, size_t length)
-{
-	size_t offset = 0;
-
-	while (offset < length) {
-		ssize_t result = write(fd, (const char *)data + offset, length - offset);
-
-		if (result < 0 && errno == EINTR)
-			continue;
-		if (result <= 0)
-			return -EIO;
-		offset += (size_t)result;
-	}
-	return 0;
-}
-
 static int reply(struct auxfs_fuse *fuse, uint64_t unique, int error,
 	const void *data, size_t length)
 {
-	struct fuse_out_header header = {
-		.len = sizeof(header) + length,
-		.error = error ? -error : 0,
-		.unique = unique,
-	};
-
-	if (write_all(fuse->fuse_fd, &header, sizeof(header)) < 0)
-		return -EIO;
-	if (length && write_all(fuse->fuse_fd, data, length) < 0)
-		return -EIO;
-	return 0;
+	return auxfs_fuse_reply(fuse->fuse_fd, unique, error, data, length);
 }
 
 static uint64_t node_for_index(size_t index)
@@ -229,6 +203,8 @@ static int readdir(struct auxfs_fuse *fuse, const fuse_in_header *input,
 static int handle_request(struct auxfs_fuse *fuse, const fuse_in_header *input,
 	const void *body, size_t length)
 {
+	if (auxfs_fuse_request_is_oneway(input->opcode))
+		return 0;
 	if ((input->opcode == FUSE_INIT && length < 16) ||
 	    (input->opcode == FUSE_OPEN && length < sizeof(fuse_open_in)) ||
 	    (input->opcode == FUSE_READ && length < sizeof(fuse_read_in)) ||
@@ -271,8 +247,7 @@ static int handle_request(struct auxfs_fuse *fuse, const fuse_in_header *input,
 				auxfs_provider_close(&fuse->provider,
 					((const fuse_release_in *)body)->fh) < 0 ? EIO : 0,
 				NULL, 0) : reply(fuse, input->unique, 0, NULL, 0);
-	if (input->opcode == FUSE_FORGET || input->opcode == FUSE_FLUSH ||
-	    input->opcode == FUSE_FSYNC)
+	if (input->opcode == FUSE_FLUSH || input->opcode == FUSE_FSYNC)
 		return reply(fuse, input->unique, 0, NULL, 0);
 	if (input->opcode == FUSE_ACCESS) {
 		const fuse_access_in *request = body;

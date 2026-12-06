@@ -5,6 +5,7 @@ target-user-auxinstall := \
 	$(O)/user/auxinstall/helper.c.o \
 	$(O)/user/auxinstall/journal.c.o \
 	$(O)/user/auxinstall/service.c.o \
+	$(O)/user/auxinstall/trust.c.o \
 	$(O)/user/auxinstall/wasm.c.o
 
 target-flags-user-auxinstall += \
@@ -37,4 +38,14 @@ target-user-auxinstall-event-selftest := \
 $(O)/user/auxinstall-events-selftest.elf: $(target-user-auxinstall-event-selftest)
 auxinstall-events-selftest: $(O)/user/auxinstall-events-selftest.elf
 .PHONY: auxinstall-events-selftest
+
+target-user-auxinstall-trust-selftest := \
+	$(O)/user/auxinstall/tests/trust.c.o \
+	$(O)/user/auxinstall/trust.c.o
+$(O)/user/auxinstall/tests/trust.c.o: $(auxinstall-vector-header)
+$(O)/user/auxinstall-trust-selftest.elf: \
+	$(target-user-auxinstall-trust-selftest) $(O)/user/libauxinstall.a \
+	$(O)/libs/monocypher/builtin.a
+auxinstall-trust-selftest: $(O)/user/auxinstall-trust-selftest.elf
+.PHONY: auxinstall-trust-selftest
 

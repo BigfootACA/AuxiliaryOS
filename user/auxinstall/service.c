@@ -21,16 +21,6 @@
 #define AUXINSTALL_TEST_SERIAL "test-\xe6\xb8\xac\xe8\xa9\xa6"
 #define AUXINSTALL_ESP_PARTITION "esp"
 
-static const uint8_t manifest_key_id[AUX_INSTALL_KEY_ID_SIZE] = {
-	0xa1, 0x81, 0x12, 0xb0, 0xb7, 0xb4, 0x22, 0x5f,
-};
-static const uint8_t manifest_public_key[AUX_INSTALL_PUBLIC_KEY_SIZE] = {
-	0x4f, 0xd0, 0x99, 0xcc, 0xd4, 0x7d, 0x78, 0x93,
-	0xdf, 0xe9, 0xec, 0x24, 0x41, 0x4e, 0xc0, 0xbd,
-	0x9b, 0x54, 0x20, 0x23, 0x2a, 0xad, 0x30, 0xd9,
-	0x1c, 0x46, 0x5b, 0xe3, 0x3c, 0xbe, 0x65, 0xc4,
-};
-
 static int read_all_fd(int fd, void *data, size_t size, uint64_t offset)
 {
 	uint8_t *bytes = data;
@@ -85,17 +75,6 @@ static void hex_encode(const uint8_t *data, size_t size, char *out)
 		out[index * 2 + 1] = digits[data[index] & 15];
 	}
 	out[size * 2] = 0;
-}
-
-static int key_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
-	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE])
-{
-	(void)context;
-	if (!memcmp(id, manifest_key_id, sizeof(manifest_key_id))) {
-		memcpy(public_key, manifest_public_key, sizeof(manifest_public_key));
-		return AUX_INSTALL_OK;
-	}
-	return AUX_INSTALL_E_KEY;
 }
 
 static int make_install_id(const uint8_t id[AUX_INSTALL_UUID_SIZE], char out[37])
@@ -273,13 +252,15 @@ int auxinstall_load_manifest(struct auxinstall_service *service, const char *nam
 			return EINVAL;
 		}
 		error = aux_install_manifest_verify(service->manifest_bytes,
-			service->manifest_size, 0, key_lookup, NULL, &service->manifest);
+			service->manifest_size, 0, auxinstall_manifest_key_lookup, NULL,
+			&service->manifest);
 		if (!error && (service->manifest.version != service->journal.manifest_version ||
 			memcmp(service->manifest.install_id, binding_id, sizeof(binding_id))))
 			error = AUX_INSTALL_E_ROLLBACK;
 	} else {
 		error = aux_install_manifest_verify(service->manifest_bytes,
-			service->manifest_size, floor, key_lookup, NULL, &service->manifest);
+			service->manifest_size, floor, auxinstall_manifest_key_lookup, NULL,
+			&service->manifest);
 	}
 	if (error) {
 		free(service->manifest_bytes);
@@ -337,12 +318,12 @@ void auxinstall_emit_step(struct auxinstall_service *service, const char *id,
 		return;
 	if (has_item)
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"step\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"step\",\"seq\":%llu,\"install_id\":%s,"
 			"\"id\":\"%s\",\"state\":\"%s\",\"item\":%u}",
 			(unsigned long long)sequence, install_id, id, state, item);
 	else
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"step\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"step\",\"seq\":%llu,\"install_id\":%s,"
 			"\"id\":\"%s\",\"state\":\"%s\"}",
 			(unsigned long long)sequence, install_id, id, state);
 	(void)emit_next(service, event);
@@ -360,13 +341,13 @@ void auxinstall_emit_progress(struct auxinstall_service *service, uint64_t done,
 		return;
 	if (has_item)
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"progress\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"progress\",\"seq\":%llu,\"install_id\":%s,"
 			"\"item\":%u,\"done\":%llu,\"total\":%llu}",
 			(unsigned long long)sequence, install_id, item,
 			(unsigned long long)done, (unsigned long long)total);
 	else
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"progress\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"progress\",\"seq\":%llu,\"install_id\":%s,"
 			"\"done\":%llu,\"total\":%llu}",
 			(unsigned long long)sequence, install_id,
 			(unsigned long long)done, (unsigned long long)total);
@@ -388,7 +369,7 @@ void auxinstall_emit_log(struct auxinstall_service *service, const char *level,
 	if (strlen(message) > AUX_INSTALL_EVENT_TEXT_MAX)
 		message = "diagnostic truncated";
 	snprintf(event, sizeof(event),
-		"{\"v\":1,\"t\":\"log\",\"seq\":%llu,\"install_id\":\"%s\","
+		"{\"v\":1,\"t\":\"log\",\"seq\":%llu,\"install_id\":%s,"
 		"\"level\":\"%s\",\"msg\":\"%s\"}",
 		(unsigned long long)sequence, install_id, level, message);
 	(void)emit_next(service, event);
@@ -406,13 +387,13 @@ void auxinstall_emit_result(struct auxinstall_service *service, bool ok, int cod
 		return;
 	if (message && *message)
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":%s,"
 			"\"ok\":%s,\"code\":%d,\"message\":\"%s\"}",
 			(unsigned long long)sequence, install_id, ok ? "true" : "false", code,
 			message);
 	else
 		snprintf(event, sizeof(event),
-			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":\"%s\","
+			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":%s,"
 			"\"ok\":%s,\"code\":%d}",
 			(unsigned long long)sequence, install_id, ok ? "true" : "false", code);
 	(void)emit_next(service, event);

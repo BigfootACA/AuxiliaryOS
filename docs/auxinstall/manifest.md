@@ -51,6 +51,12 @@ success. If interrupted between those writes, service recovery reapplies
 the update using the durable successful journal before admitting a new
 install. Failed or aborted transactions leave the floor unchanged.
 
+The service trust store is `/etc/trust.d`. Each trusted manifest key is a
+rootfs file named with its 16 lowercase hexadecimal key id and containing
+exactly the raw 32-byte Ed25519 public key, with no newline or other bytes.
+The service rejects symlinks, non-regular files, files writable by group or
+other users, and files whose SHA-256 prefix does not match the filename.
+
 ## Body
 
 The body is the following restricted JSON subset of YAML. Producers emit

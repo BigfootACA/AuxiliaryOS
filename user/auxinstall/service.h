@@ -14,6 +14,7 @@
 #include "journal.h"
 
 #define AUXINSTALL_SOURCE_ROOT "/run/auxinstall/files"
+#define AUXINSTALL_TRUST_DIR "/etc/trust.d"
 #define AUXINSTALL_MAX_MODULE (16U * 1024U * 1024U)
 #define AUXINSTALL_MAX_HANDLES 8U
 #define AUXINSTALL_REPORT_KEY_SIZE 32U
@@ -64,6 +65,9 @@ struct auxinstall_service {
 
 int auxinstall_event_install_id(bool have_install_id,
 	const uint8_t id[AUX_INSTALL_UUID_SIZE], char *out, size_t capacity);
+int auxinstall_manifest_key_lookup(void *context,
+	const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
+	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE]);
 
 int auxinstall_load_manifest(struct auxinstall_service *service,
 	const char *name);

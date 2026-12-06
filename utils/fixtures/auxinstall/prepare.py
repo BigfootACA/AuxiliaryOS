@@ -35,7 +35,7 @@ def prepare(output, vectors, include):
 
     wasm = output / "write.wasm"
     subprocess.run(["clang", "--target=wasm32", "-Os", "-nostdlib", "-I", str(include),
-                    "-Wl,--no-entry,--strip-all,--export=aux_install_main",
+                    "-Wl,--no-entry,--strip-all,--export=aux_install_main,--export-memory,--export=__heap_base,--export=__data_end,--initial-memory=65536",
                     str(HERE / "write.c"), "-o", str(wasm)], check=True)
     plain = wasm.read_bytes()
     wasm.unlink()

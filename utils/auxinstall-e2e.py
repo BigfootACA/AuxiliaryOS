@@ -44,6 +44,7 @@ class Events:
         self.code = None
         self.report = report
         self.attested_code = None
+        self.preflight_code = None
 
     def line(self, raw):
         check(len(raw) + 1 <= 8192, "oversize event")
@@ -71,9 +72,10 @@ class Events:
                   and isinstance(event["msg"], str), "invalid log event")
         elif kind == "attest":
             phase = event["phase"]
-            check(self.command in ("preflight", "install", "resume")
-                  and phase == ("preflight" if self.command == "preflight" else "result")
-                  and ident == self.install_id, "unexpected attestation phase or install id")
+            check(ident == self.install_id and
+                  ((phase == "preflight" and self.command == "preflight" and self.preflight_code is None)
+                   or (phase == "result" and self.command in ("preflight", "install", "resume"))),
+                  "unexpected attestation phase or install id")
             serial, mac = event["board_serial_sha256"], event["mac"]
             check(all(isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s)
                       for s in (serial, mac)), "invalid attestation digest")
@@ -88,12 +90,17 @@ class Events:
                 key = bytes.fromhex(self.report["test_report_key"])
                 check(len(key) == 32 and hmac.compare_digest(hmac.digest(key, message, "sha256"),
                                                               bytes.fromhex(mac)), "bad report MAC")
-            self.attested_code = code
+            if phase == "preflight":
+                self.preflight_code = code
+            else:
+                self.attested_code = code
         elif kind == "result":
             code = event["code"]
             check(uint(code) and code in (0, *range(2, 13)) and event["ok"] is (code == 0),
                   "inconsistent result")
-            if self.attested_code is not None or (code == 0 and self.command in ("preflight", "install", "resume")):
+            if self.preflight_code is not None or (code == 0 and self.command == "preflight"):
+                check(self.preflight_code == code, "missing or inconsistent preflight attestation")
+            if self.attested_code is not None or (code == 0 and self.command in ("install", "resume")):
                 check(self.attested_code == code, "missing or inconsistent result attestation")
             self.code = code
         else:
@@ -167,6 +174,7 @@ class Adb:
                     if channel == 2:
                         diagnostics.extend(data)
                         del diagnostics[:-512]
+                        print(f"{verb} stderr: {data.decode(errors='replace')}", flush=True)
                         continue
                     check(channel == 1, "unexpected shell_v2 channel")
                     pending.extend(data)
