@@ -114,6 +114,7 @@ int bio_crypt_set_ctx(bio*b,const blk_crypto_key*key,const uint64_t dun[BLK_CRYP
 	if(unlikely(b->crypt_ctx))RET(EEXIST);
 	if(unlikely(!dun_fits(&key->crypto_cfg,dun)))RET(EOVERFLOW);
 	if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
+	memzero(ctx,sizeof(*ctx));
 	ctx->bc_key=key;
 	memcpy(ctx->bc_dun,dun,sizeof(ctx->bc_dun));
 	b->crypt_ctx=ctx;
@@ -255,7 +256,7 @@ int blk_crypto_get_fresh_keyslot(blk_crypto_profile*p,const blk_crypto_key*key,b
 	for(unsigned i=0;i<p->num_slots;i++)
 		if(p->slots[i].key||p->slots[i].refs||p->slots[i].programmed){r=EBUSY;goto done;}
 	r=p->ll_ops.keyslot_program(p,key,0);
-	p->slots[0].key=r?NULL:key,p->slots[0].programmed=!r;
+	p->slots[0].key=key,p->slots[0].programmed=!r;
 	if(!r){p->slots[0].refs=1;p->slots[0].last_used=++p->use_sequence;*out=&p->slots[0];}
 done:
 	mutex_unlock(&p->lock);
@@ -332,7 +333,7 @@ int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,b
 		}
 		r=profile->ll_ops.keyslot_program(profile,key,idle->index);
 		if(unlikely(r)){
-			idle->key=NULL,idle->programmed=false;
+			idle->key=key,idle->programmed=false;
 			complete(&profile->idle_slots);
 			goto done;
 		}
