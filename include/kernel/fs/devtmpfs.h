@@ -30,6 +30,8 @@ typedef struct devfs_register_item{
 	file_type type;
 	dev_t rdev;
 	mode_t mode;
+	uid_t uid;
+	gid_t gid;
 	const file_operations*ops;
 	void*data;
 }devfs_register_item;

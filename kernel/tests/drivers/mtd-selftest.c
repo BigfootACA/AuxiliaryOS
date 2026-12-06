@@ -19,8 +19,30 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/storage/mtd.h>
 #include<kernel/mm/vma.h>
+#include<kernel/task/perm.h>
+#include<kernel/core/log.h>
 
 #define BLKRRPART _IO(0x12,95)
+
+static bool mtd_node_private(const char *path)
+{
+	perm_cred cred = {.uid = 1000, .gid = 1000};
+	file_perm perm;
+	file *node = NULL;
+	bool valid;
+
+	if (file_open(NULL, &node, path, FILE_PATH))
+		return false;
+	valid = file_get_perm(node, &perm) == 0;
+	if (valid) {
+		valid = perm.uid == 0 && perm.gid == 0 && (perm.mode & 0777) == 0600;
+		file_perm_fini(&perm);
+	}
+	valid = valid && file_permission_cred(node, &cred, PERM_READ) == EACCES &&
+		file_permission_cred(node, &cred, PERM_WRITE) == EACCES;
+	file_unref(node);
+	return valid;
+}
 
 static int mtd_ioctl_selftest(mtd_info*mtd,const char*path,uint8_t*memory){
 	const uintn_t base=0x10000000;
@@ -182,6 +204,10 @@ static int mtd_selftest(void){
 		file_open(NULL,&fo,ropath,FILE_RW)!=EACCES||fo||file_open(NULL,&fo,ropath,FILE_READ)!=0||!fo
 	))RET(EIO);
 	file_unref(fo),fo=NULL;
+	if (!mtd_node_private(devpath) || !mtd_node_private(ropath)) {
+		log_error("synthetic MTD nodes allow unprivileged access");
+		RET(EACCES);
+	}
 	if(unlikely(mtd_ioctl_selftest(mtd,devpath,memory)!=0))RET(EIO);
 	if(unlikely(file_open(NULL,&fo,devpath,FILE_READ)!=0||!fo))RET(EIO);
 	if(unlikely(mtd_unregister(mtd)!=EBUSY))RET(EIO);

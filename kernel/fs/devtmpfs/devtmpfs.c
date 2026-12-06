@@ -468,9 +468,12 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		if(!(entry=fresh[i]=zalloc(sizeof(*entry)))){r=ENOMEM;goto out;}
 		strlcpy(entry->name,item->name,sizeof(entry->name));
 		entry->type=item->type,entry->rdev=item->rdev,entry->mode=item->mode;
+		entry->uid=item->uid,entry->gid=item->gid;
 		entry->ops=item->ops,entry->data=item->data;
 		entry->unregistering=entry->remove_active=true;
-		specs[i]=(tmpfs_device_spec){entry->name,entry->type,entry->mode,entry->rdev};
+		specs[i]=(tmpfs_device_spec){
+			entry->name,entry->type,entry->mode,entry->rdev,entry->uid,entry->gid
+		};
 	}
 	if((r=filesystem_mount_path_begin()))goto out;
 	spinlock_lock(&devices_lock);

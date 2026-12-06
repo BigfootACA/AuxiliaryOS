@@ -11,6 +11,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/ns/capable.h>
+#include<kernel/task/perm.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
@@ -320,6 +321,33 @@ static bool class_descriptor_nodes_absent(void){
 	return true;
 }
 
+static bool hidraw_nodes_private(void)
+{
+	perm_cred cred = {.uid = 1000, .gid = 1000};
+	bool found = false, good = true;
+	for (unsigned minor = 0; minor < 64; minor++) {
+		char path[32];
+		file *node = NULL;
+		file_perm perm;
+		snprintf(path, sizeof(path), "/dev/hidraw%u", minor);
+		if (file_open(NULL, &node, path, FILE_PATH))
+			continue;
+		found = true;
+		if (file_get_perm(node, &perm))
+			good = false;
+		else {
+			if (perm.uid || perm.gid || (perm.mode & 0777) != 0600)
+				good = false;
+			file_perm_fini(&perm);
+		}
+		if (file_permission_cred(node, &cred, PERM_READ) != EACCES ||
+		    file_permission_cred(node, &cred, PERM_WRITE) != EACCES)
+			good = false;
+		file_unref(node);
+	}
+	return found && good;
+}
+
 static bool report_row(ipcbus_view rows,int64_t id,const char*type,
 	int64_t length){
 	for(size_t i=0;i<ipcbus_view_count(rows);i++){
@@ -513,6 +541,7 @@ static int ipcbus_hid_selftest(void){
 		!lookup_method("/kernel/hid","ListPage",1000,0),
 		"HID collection ListPage lookup is available to public callers");
 	check(hid->hidraw,"hidraw shares the HID device queue");
+	check(hidraw_nodes_private(), "hidraw nodes reject unprivileged access");
 	check(hid->numbered[HID_INPUT_REPORT],
 		"the descriptor declares numbered reports");
 	check(!list_mode(path,"Info",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0444,

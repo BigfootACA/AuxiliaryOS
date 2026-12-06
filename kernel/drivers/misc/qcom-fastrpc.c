@@ -25,6 +25,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
 #include <kernel/fs/devtmpfs.h>
+#include <kernel/fs/device-groups.h>
 #include <kernel/mm/cache.h>
 #include <kernel/mm/genalloc.h>
 #include <kernel/mm/shmem.h>
@@ -1901,6 +1902,21 @@ static const file_operations fastrpc_device_ops = {
 	.ioctl = fastrpc_device_ioctl,
 };
 
+static int fastrpc_register_node(const char *name, dev_t devt, bool secure,
+				 void *data)
+{
+	return devfs_register_owned(name, FILE_CHAR, devt, fastrpc_device_mode(secure),
+				    &fastrpc_device_ops, data, 0,
+				    secure ? 0 : DEVICE_GID_FASTRPC);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+int fastrpc_test_register_node(const char *name, dev_t devt, bool secure)
+{
+	return fastrpc_register_node(name, devt, secure, NULL);
+}
+#endif
+
 static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 {
 	fastrpc_channel *channel;
@@ -1977,9 +1993,8 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		if (r)
 			goto detach;
 	}
-	r = devfs_register(channel->node_name, FILE_CHAR, channel->devt,
-			   fastrpc_device_mode(channel->domain.secure),
-			   &fastrpc_device_ops, channel);
+	r = fastrpc_register_node(channel->node_name, channel->devt,
+				  channel->domain.secure, channel);
 	if (r)
 		goto detach;
 	channel->devfs_registered = true;

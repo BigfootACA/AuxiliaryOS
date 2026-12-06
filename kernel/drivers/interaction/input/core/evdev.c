@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/fs/device-groups.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/context.h>
@@ -237,10 +238,11 @@ static int evdev_connect(input_dev*input,void*data){
 	device->index=evdev_next_index++;
 	spinlock_unlock_irqrestore(&evdev_registry_lock,flags);
 	snprintf(device->name,sizeof(device->name),"input/event%u",device->index);
-	mode = input->evdev_mode ? input->evdev_mode : 0664;
-	r=devfs_register(
+	mode = input->evdev_mode ? input->evdev_mode : 0660;
+	r=devfs_register_owned(
 		device->name,FILE_CHAR,makedev(EVDEV_MAJOR,device->index),
-		mode, &evdev_ops, device
+		mode, &evdev_ops, device, 0,
+		input->evdev_mode ? 0 : DEVICE_GID_INPUT
 	);
 	if(r){
 		free(device);

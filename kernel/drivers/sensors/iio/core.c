@@ -160,7 +160,7 @@ int iio_device_register(iio_device*device){
 	spinlock_unlock(&iio_lock);
 	snprintf(name,sizeof(name),"iio:device%u",device->index);
 	r=devfs_register(name,FILE_CHAR,makedev(IIO_CHAR_MAJOR,device->index),
-		S_IRUSR|S_IRGRP|S_IROTH,&iio_file_operations,device);
+		0600,&iio_file_operations,device);
 	if(r){
 		spinlock_lock(&iio_lock);
 		device->registered=false;

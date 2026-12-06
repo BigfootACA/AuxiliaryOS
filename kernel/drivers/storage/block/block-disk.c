@@ -12,6 +12,7 @@
 #include<kernel/storage/block.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/device-groups.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
 #include"block-registry-private.h"
@@ -404,7 +405,8 @@ int blk_prepare_disk(gendisk*d){
 
 void blk_disk_device(gendisk*d,devfs_register_item*item){
 	*item=(devfs_register_item){.name=d->name,.type=FILE_BLOCK,.rdev=d->dev,
-		.mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,.ops=&disk_fops,.data=d};
+		.mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,
+		.gid=DEVICE_GID_DISK,.ops=&disk_fops,.data=d};
 }
 
 blk_disk_identity*blk_disk_identity_get(gendisk*disk){
@@ -428,8 +430,8 @@ int add_disk(gendisk*d){
 	d->stat_io_ticks=0,d->stat_time_in_queue=0;
 	if((r=blk_disk_stats_publish(d)))return r;
 	blk_disk_device(d,&item);
-	r=devfs_register(
-		item.name,item.type,item.rdev,item.mode,item.ops,item.data
+	r=devfs_register_owned(
+		item.name,item.type,item.rdev,item.mode,item.ops,item.data,item.uid,item.gid
 	);
 	if(unlikely(r!=0)){
 		blk_disk_stats_unpublish(d);

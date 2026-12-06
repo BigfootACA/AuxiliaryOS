@@ -2285,7 +2285,7 @@ run_case "security-core" 1 no \
 expect_in "security-core" "$LOGDIR/security-core.log" \
 	'security core: blob and denial propagation passed' "security hook denial reaches the caller"
 run_case "security-user" 1 yes \
-	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi" none
+	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode" none
 expect_in "security-user" "$LOGDIR/security-user.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "security veto reaches userspace"
 run_case "security-capability" 1 yes \

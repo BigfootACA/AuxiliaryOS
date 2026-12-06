@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Shared by the file table and the assembler embedding its objects. */
 #include <adb/service.h>
+#include <kernel/fs/device-groups.h>
 #ifdef linux
 #undef linux
 #endif
@@ -248,6 +249,11 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"gui-client:x:989:\n"
 	"boot:x:900:\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
+	"disk:x:" DEVICE_GROUP_STRING(DEVICE_GID_DISK) ":\n"
+	"fastrpc:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC) ":\n"
+	"input:x:" DEVICE_GROUP_STRING(DEVICE_GID_INPUT) ":\n"
+	"video:x:44:\n"
+	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")

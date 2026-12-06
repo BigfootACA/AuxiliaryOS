@@ -87,7 +87,6 @@ int mtd_register(mtd_info*mtd){
 	char devname[32],roname[32];
 	mtd_info*cur;
 	int index,r;
-	mode_t mode;
 	if(unlikely(!mtd||!mtd->name||!mtd->name[0]||mtd->size==0))RET(EINVAL);
 	if(unlikely(strlen(mtd->name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
 	if(unlikely(!mtd->_read||!mtd->writesize))RET(EINVAL);
@@ -111,12 +110,11 @@ int mtd_register(mtd_info*mtd){
 		r=EINVAL;
 		goto fail;
 	}
-	mode=S_IRUSR|S_IRGRP|S_IROTH;
-	if(mtd->flags&MTD_WRITEABLE)mode|=S_IWUSR|S_IWGRP;
-	r=devfs_register(devname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,index*2),mode,&mtd_file_operations,mtd);
+	r=devfs_register(devname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,index*2),
+		0600,&mtd_file_operations,mtd);
 	if(unlikely(r))goto fail;
 	r=devfs_register(
-		roname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,index*2+1),S_IRUSR|S_IRGRP|S_IROTH,
+		roname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,index*2+1),0600,
 		&mtd_file_operations,mtd
 	);
 	if(unlikely(r)){
@@ -159,7 +157,7 @@ int mtd_unregister(mtd_info*mtd){
 	else if((r=devfs_unregister(roname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,mtd->index*2+1)))==0){
 		r=devfs_unregister(devname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,mtd->index*2));
 		if(r)(void)devfs_register(
-			roname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,mtd->index*2+1),S_IRUSR|S_IRGRP|S_IROTH,
+			roname,FILE_CHAR,makedev(MTD_CHAR_MAJOR,mtd->index*2+1),0600,
 			&mtd_file_operations,mtd
 		);
 	}

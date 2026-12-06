@@ -604,7 +604,7 @@ static const file_operations usbdev_fops={
 
 int usbdev_register_device(usb_device*udev){
 	char path[FILE_NAME_MAX];
-	mode_t mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH;
+	mode_t mode=0600;
 	if(
 		unlikely(
 			!udev||!udev->bus||udev->bus->busnum<=0||udev->bus->busnum>=USB_MAX_BUSES||

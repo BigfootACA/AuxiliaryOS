@@ -13,6 +13,8 @@ typedef struct tmpfs_device_spec{
 	file_type type;
 	mode_t mode;
 	dev_t rdev;
+	uid_t uid;
+	gid_t gid;
 }tmpfs_device_spec;
 extern int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	const tmpfs_device_spec*devices,size_t added);

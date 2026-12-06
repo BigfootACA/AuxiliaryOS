@@ -676,7 +676,7 @@ int hidraw_connect(hid_device*hid){
 	strlcpy(device->name,device->path,sizeof(device->name));
 	r=devfs_register(
 		device->path,FILE_CHAR,makedev(HIDRAW_MAJOR,device->minor),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH,&hidraw_ops,device
+		S_IRUSR|S_IWUSR,&hidraw_ops,device
 	);
 	if(r){
 		spinlock_lock(&hidraw_lock),hidraw_devices[device->minor]=NULL,spinlock_unlock(&hidraw_lock);

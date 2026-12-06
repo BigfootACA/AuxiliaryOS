@@ -6,16 +6,52 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <libfdt.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/fs/devtmpfs.h>
+#include <kernel/fs/device-groups.h>
 #include <kernel/soc/qcom/fastrpc.h>
+#include <kernel/task/perm.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 
 extern int fastrpc_test_context_lifetime(void);
 extern int fastrpc_test_remove_drain(void);
+extern int fastrpc_test_register_node(const char *name, dev_t devt, bool secure);
+
+static bool fastrpc_node_permissions(void)
+{
+	const char *name = "fastrpc-permission-selftest";
+	dev_t devt = makedev(246, 255);
+	perm_cred unprivileged = {.uid = 1000, .gid = 1000};
+	perm_cred member = {.uid = 1000, .gid = 1000, .ngroups = 1,
+			    .groups = {DEVICE_GID_FASTRPC}};
+	file *node = NULL;
+	file_perm perm;
+	bool valid;
+
+	if (fastrpc_test_register_node(name, devt, false))
+		return false;
+	valid = file_open(NULL, &node, "/dev/fastrpc-permission-selftest", FILE_PATH) == 0;
+	if (valid) {
+		valid = file_get_perm(node, &perm) == 0;
+		if (valid) {
+			valid = !perm.uid && perm.gid == DEVICE_GID_FASTRPC &&
+				(perm.mode & 0777) == 0660;
+			file_perm_fini(&perm);
+		}
+		valid = valid &&
+			file_permission_cred(node, &unprivileged, PERM_READ) == EACCES &&
+			file_permission_cred(node, &unprivileged, PERM_WRITE) == EACCES &&
+			file_permission_cred(node, &member, PERM_READ) == 0 &&
+			file_permission_cred(node, &member, PERM_WRITE) == 0;
+		file_unref(node);
+	}
+	return devfs_unregister(name, FILE_CHAR, devt) == 0 && valid;
+}
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -574,10 +610,12 @@ static int qcom_fastrpc_selftest(void)
 			  !fastrpc_ioctl_supported(_IO('R', 11)) &&
 			  !fastrpc_ioctl_supported(_IO('R', 12)),
 		      "expose no unsupported create or mapping ioctls");
+	check(fastrpc_node_permissions(),
+	      "restrict synthetic FastRPC node to its group");
 	check(fastrpc_device_mode(true) == 0600 &&
 			  !(fastrpc_device_mode(true) & 0077) &&
-			  fastrpc_device_mode(false) == 0666,
-		      "make secure FastRPC channels root-only");
+			  fastrpc_device_mode(false) == 0660,
+		      "restrict FastRPC channel modes");
 	uint32_t info_value, info_length, info_output;
 
 	check(!fastrpc_dsp_info_lengths(FASTRPC_MAX_DSP_ATTRIBUTES,

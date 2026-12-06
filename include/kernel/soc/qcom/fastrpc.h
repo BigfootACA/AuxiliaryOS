@@ -257,7 +257,7 @@ static inline bool fastrpc_ioctl_supported(uint64_t command)
 /* Secure channels use Linux's root-only misc-device permissions. */
 static inline uint32_t fastrpc_device_mode(bool secure)
 {
-	return secure ? 0600 : 0666;
+	return secure ? 0600 : 0660;
 }
 
 static inline int fastrpc_dsp_info_lengths(uint32_t entries,

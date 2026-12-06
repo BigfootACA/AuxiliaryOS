@@ -1,5 +1,6 @@
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hwspinlock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/efi-boot-map-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/iio-permission-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-core-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/kbus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-objects-selftest.c.o

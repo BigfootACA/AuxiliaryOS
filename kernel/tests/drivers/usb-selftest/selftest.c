@@ -19,6 +19,7 @@
 #include<kernel/task/context.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/task.h>
+#include<kernel/task/perm.h>
 #include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
@@ -399,6 +400,9 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 	uint32_t capabilities=0;
 	unsigned number=0;
 	bool descriptors_match;
+	perm_cred cred = {.uid = 1000, .gid = 1000};
+	file_perm perm;
+	bool private_node;
 	int configuration;
 	size_t done=0;
 	intn_t result=-1;
@@ -411,6 +415,14 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 		"publish a Linux usbfs device node"
 	);
 	if(r||!fo)return NULL;
+	private_node = file_get_perm(fo, &perm) == 0;
+	if (private_node) {
+		private_node = perm.uid == 0 && perm.gid == 0 && (perm.mode & 0777) == 0600;
+		file_perm_fini(&perm);
+	}
+	check(private_node && file_permission_cred(fo, &cred, PERM_READ) == EACCES &&
+		file_permission_cred(fo, &cred, PERM_WRITE) == EACCES,
+		"deny unprivileged access to a synthetic raw USB node");
 	memzero(descriptors,sizeof(descriptors));
 	r=file_read(fo,descriptors,sizeof(descriptors),&done);
 	descriptors_match=!memcmp(descriptors,test_device_descriptor,sizeof(test_device_descriptor));
