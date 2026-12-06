@@ -157,6 +157,13 @@ def reference():
                 struct.pack(">iQQ", code, journal_seq, seq))
         attest.append({
             "input": data.hex(),
+            "phase_code": phase,
+            "install_id": str(iid),
+            "board_serial_sha256": board_digest.hex(),
+            "result_code": code,
+            "journal_seq": journal_seq,
+            "seq": seq,
+            "expected_mac": hmac.digest(report_key, data, "sha256").hex(),
             "event": {
                 "v": 1, "t": "attest", "phase": ("preflight", "result")[phase - 1],
                 "seq": seq, "install_id": str(iid), "board_serial_sha256": board_digest.hex(),
@@ -167,7 +174,8 @@ def reference():
     return {
         "install_id": str(iid), "board_serial_utf8": serial.hex(),
         "release_key": release_key.hex(),
-        "attest": {"test_report_key": report_key.hex(), "cases": attest},
+        "attest": {"report_key": report_key.hex(), "test_report_key": report_key.hex(),
+                   "cases": attest},
         "hashtrees": {"one_leaf": single_leaf, "three_leaves": three_leaves},
         "hkdf": {"salt": iid.hex, "stage2": stage_kdf, "cek_wrap": wrap_kdf},
         "test_keys": {

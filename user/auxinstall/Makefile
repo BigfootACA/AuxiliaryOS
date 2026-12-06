@@ -19,7 +19,7 @@ target-flags-user-auxinstall-wasm.c.o += \
 	-include $(TOPDIR)/libs/wamr/config.h
 
 auxinstall-libs := $(O)/user/libauxinstall.a \
-	$(O)/libs/monocypher/builtin.a $(O)/libs/wamr.a $(O)/user/libc.so
+	$(O)/libs/monocypher/builtin.a $(O)/libs/wamr.a $(O)/user/libmath.a $(O)/user/libc.so
 $(O)/user/auxinstall.elf: $(target-user-auxinstall) $(auxinstall-libs)
 target-user += $(O)/user/auxinstall.stripped.elf
 
