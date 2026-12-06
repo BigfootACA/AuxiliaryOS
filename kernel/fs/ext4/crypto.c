@@ -20,7 +20,8 @@ static fscrypt_policy_geometry geometry(ext_super*sb,const fscrypt_policy_info*p
 	return (fscrypt_policy_geometry){
 		.block_bits=block_bits,.page_bits=__builtin_ctzl(PAGE_SIZE),
 		.file_dun_bits=32+(unit_bits&&unit_bits<block_bits?block_bits-unit_bits:0),
-		.stable_inodes=true,.inodes_32bit=true,.subblock_data_units=true,
+		.stable_inodes=!!(sb->compat&EXT_COMPAT_STABLE_INODES),
+		.inodes_32bit=true,.subblock_data_units=true,
 	};
 }
 
