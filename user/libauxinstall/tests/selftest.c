@@ -501,7 +501,7 @@ int main(int argc, char **argv)
 	provider_requests();
 	service();
 	if (argc > 1)
-		chunk_files(argv[1]);
+		chunk_files(!strcmp(argv[1], "--test") ? "/auxinstall-chunks.aead" : argv[1]);
 	printf("auxinstall: %u checks, %u failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

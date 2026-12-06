@@ -1,0 +1,40 @@
+# auxfs device provider
+
+`auxfs` is started with the raw `exec:` stream as its standard input and
+output. It sends the provider `HELLO` frame, validates the host `HELLO_REPLY`
+and `FILES` frame, then verifies `AUXINSTALL1.manifest` before opening the
+FUSE mount. The only accepted mount point is `/run/auxinstall/files`.
+
+The daemon opens `/dev/fuse` directly and implements the Linux FUSE protocol.
+The root contains the manifest and the artifact names from the verified
+manifest. Names are single ASCII components no longer than 255 bytes; empty
+names, separators, dot components, control bytes and names outside the signed
+manifest are rejected. The mount is read-only and uses `nodev`, `nosuid` and
+`noexec`.
+
+Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`. When the
+manifest carries plain chunk hashes, the complete 1 MiB chunk is fetched and
+hashed before any requested bytes are returned. When it carries an `AUXHTREE1`
+reference, auxfs first fetches the complete tree at file open, checks its
+header and Merkle root, then fetches and authenticates every complete leaf
+before returning bytes. A digest mismatch, malformed tree, failed provider
+operation or invalid authentication returns `EIO`.
+
+Chunked artifacts use the content key unwrapped from the manifest and the
+`auxinstall` ChaCha20-Poly1305 implementation. Each requested chunk is
+authenticated before bytes are copied to the FUSE reply. The optional
+`--cek-key-fd` argument supplies the device-side CEK wrapping key through an
+inherited descriptor containing exactly 32 bytes; the key is wiped after all
+content keys are opened. `--stage2-key-fd` supplies the stage2 key for sealed
+module artifacts through another inherited 32-byte descriptor. Both
+descriptors are never logged.
+
+Provider EOF and timeout set a permanent dead state. The daemon keeps the
+mount request loop alive so subsequent FUSE reads receive `EIO`; it never
+retries the failed provider stream. Write, create, remove, rename and metadata
+mutation operations receive `EACCES`.
+
+The manifest trust store is `/etc/trust.d`. A key is accepted only as a raw
+32-byte file named by its lowercase key id, with a `.pub` suffix accepted for
+compatibility. The file must contain no extra bytes. Key lookup and manifest
+verification happen before the mount is made visible.

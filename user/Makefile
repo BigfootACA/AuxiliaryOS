@@ -5,6 +5,7 @@ include $(TOPDIR)/user/libcoro/Makefile
 include $(TOPDIR)/user/libconf/Makefile
 include $(TOPDIR)/user/libhttp/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
+include $(TOPDIR)/user/auxfs/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/libimage/Makefile
 include $(TOPDIR)/user/libauxmedia/Makefile
@@ -213,7 +214,9 @@ $(O)/user/%.elf: $(user-dynamic-deps)
 		$${FLAGS} \
 		-Wl,-e,user_start \
 		$(sort $(filter-out %.a,$(filter-out $(O)/user/libc.so,$(filter-out %.so,$^)))) \
-		$(filter %.a,$^) \
+	-Wl,--start-group \
+	$(sort $(filter %.a,$^)) \
+	-Wl,--end-group \
 		-L$(O)/user -Wl,--rpath-link,$(O)/user \
 		$(foreach so,$(filter-out $(O)/user/libc.so,$(filter $(O)/user/lib%.so,$^)),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
 		$(if $(filter $(O)/user/libc.so,$^),$(O)/user/libc.so) \

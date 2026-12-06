@@ -1,5 +1,5 @@
 TEST_FIXTURES ?=
-kifs-programs := adb-shell-guard esysmgr busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
+kifs-programs := adb-shell-guard esysmgr auxfs busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
 	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test \

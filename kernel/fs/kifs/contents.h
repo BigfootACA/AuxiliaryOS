@@ -78,6 +78,7 @@ KIFS_ICON(distributor_windows,distributor-logo-windows)
 KIFS_BIN(esysmgr,esysmgr)
 KIFS_BIN(mediactl,mediactl)
 KIFS_BIN(adb_shell_guard,adb-shell-guard)
+KIFS_BIN(auxfs, auxfs)
 #ifdef KIFS_TEST_PROVIDERS
 KIFS_BIN(test_provider,test-provider)
 KIFS_UNIT(unit_test_provider_display,test-provider-display)
