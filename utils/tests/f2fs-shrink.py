@@ -25,9 +25,18 @@ FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
 DM_RAW = 0xD317
 
 
+def default_key_xor(data, unit):
+    result = bytearray(data)
+    for offset in range(0, len(result), BLOCK):
+        dun = offset // unit
+        for index in range(offset, min(offset + unit, len(result))):
+            result[index] ^= (dun + (index - offset) * 17) & 0xff
+    return bytes(result)
+
+
 def raw_default_key_fixture(image, raw, metadata):
     raw.write_bytes(image.read_bytes())
-    metadata.write_bytes(image.read_bytes())
+    metadata.write_bytes(default_key_xor(image.read_bytes(), BLOCK))
     # The guest's raw view keeps FBE ciphertext; the metadata view is the
     # default-key view and is checked at its destination DUN by the guest.
     return raw, metadata
@@ -126,6 +135,7 @@ def seed_image(work, mount):
     with mounted(image, mount, False):
         run("sudo", "-n", "chown", str(uid), mount)
         (mount / "plain").write_bytes(b"plain data\n")
+        (mount / "plain").write_bytes(b"plain data\n")
         with (mount / "large").open("wb") as stream:
             for _ in range(2):
                 stream.write(pattern)
@@ -218,6 +228,8 @@ def inspect(image, mount, log, expected, blocks, physical, ciphertext):
         raise RuntimeError("encrypted block stayed in the removed tail")
     if read_at(image, destination, BLOCK) != ciphertext:
         raise RuntimeError("raw FBE ciphertext changed through default-key relocation")
+    for name in ("plain", "fold/Example"):
+        print(f"metadata-view sha256 {name} {expected[name]}")
 
 
 def verify(build, work, only, skip_cuts):

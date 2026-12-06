@@ -192,7 +192,7 @@ int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 	f2fs_write_page*page;
 	uint32_t address;
 	int r;
-	if(!tx||!owner)return EINVAL;
+	if(!tx||!owner||!owner->encrypted_data)return EINVAL;
 	if((r=data_path(tx,owner->ino,owner->logical,false,&slot)))return r;
 	if(!slot.addr||optical_le32(slot.addr)!=block||
 		f2fs_tx_page(tx,F2FS_TX_DATA,block,false))return ESTALE;

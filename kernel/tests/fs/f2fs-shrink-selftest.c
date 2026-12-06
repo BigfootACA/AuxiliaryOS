@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../../fs/f2fs/resize.h"
+#include "../../fs/f2fs/writer-private.h"
 #include <kernel/core/cmdline.h>
 #include <kernel/fs/f2fs.h>
 #include <kernel/tests/selftest.h>
@@ -7,12 +8,16 @@
 
 static int f2fs_shrink_selftest(void){
 	uint8_t checkpoint[F2FS_CP_MIN_CHECKSUM]={0};
+	f2fs_sit_entry sit_entries[8]={0};
+	f2fs_sit_journal sit_journal[8]={0};
 	f2fs_volume volume={
 		.section_count=4,.segs_per_sec=2,.segment_count_main=8,
 		.segment0_blkaddr=512,.ssa_blkaddr=3584,.main_blkaddr=4096,
 		.sit_blocks=512,.block_count=8192,.user_block_count=3072,
 		.valid_block_count=100,.cp=checkpoint,.cp_flags=F2FS_CP_UMOUNT,
+		.sit_journal=sit_journal,.sit_journal_count=8,
 	};
+	for(unsigned i=0;i<8;i++)sit_journal[i].segno=i;
 	f2fs_resize_layout layout={0};
 	unsigned passed=0,failed=0;
 	#define check(condition,message) do{ \
@@ -27,8 +32,11 @@ static int f2fs_shrink_selftest(void){
 	check(!f2fs_resize_layout_plan(&volume,8192,3,0,&layout)&&
 		layout.reserve_root==0,
 		"reserve_root is carried through the layout plan");
-	check(f2fs_resize_layout_plan(&volume,8192,3,1,&layout)==EINVAL,
-		"reserve_root cannot exceed the offline policy");
+	check(!f2fs_resize_layout_plan(&volume,8192,3,1,&layout)&&
+		layout.reserve_root==1,
+		"nonzero reserve_root is usable");
+	check(f2fs_resize_layout_plan(&volume,8192,3,1537,&layout)==ENOSPC,
+		"reserve_root boundary rejects shrink");
 	check(f2fs_resize_layout_plan(&volume,8192,5,0,&layout)==EINVAL,
 		"shrink cannot grow the filesystem");
 	check(f2fs_resize_layout_plan(&volume,7168,3,0,&layout)==EUCLEAN,
@@ -37,15 +45,8 @@ static int f2fs_shrink_selftest(void){
 	check(f2fs_resize_layout_plan(&volume,8192,3,0,&layout)==ENOSPC,
 		"live blocks and reserved segments must fit");
 	volume.valid_block_count=100;
+	for(unsigned i=0;i<8;i++)sit_journal[i].entry=sit_entries[i];
 	volume.orphan_count=1;
-	check(f2fs_resize_preflight(&(optical_super){.bytes=8192*F2FS_BLOCK_SIZE,
-		.private=&volume},3,0)==ENOSPC,
-		"orphan state is rejected before evacuation");
-	volume.orphan_count=0;
-	*(uint32_t*)(volume.cp+F2FS_CP_FREE_SEGS)=0;
-	check(f2fs_resize_preflight(&(optical_super){.bytes=8192*F2FS_BLOCK_SIZE,
-		.private=&volume},3,0)==ENOSPC,
-		"free segments cover tail evacuations and log rotations");
 	volume.cp_flags=F2FS_CP_UMOUNT|0x4000U;
 	check(f2fs_resize_layout_plan(&volume,8192,3,0,&layout)==EUCLEAN,
 		"an upstream resize checkpoint is not accepted");
@@ -56,8 +57,10 @@ static int f2fs_shrink_selftest(void){
 		bio b={0};
 		b.disk=&disk;b.op=BIO_READ;b.vecs=&vec;b.vec_count=1;
 		b.bytes=F2FS_BLOCK_SIZE;b.crypt_flags=BIO_CRYPT_RAW_VIEW;
-		check(!b.crypt_ctx&&(b.crypt_flags&BIO_CRYPT_RAW_VIEW),
-			"FBE relocation requests the raw default-key view");
+		check(!b.crypt_ctx&&!(b.crypt_flags&(BIO_CRYPT_SKIP_DEFAULT_KEY|
+			BIO_CRYPT_DEFAULT_KEY_CONSUMED))&&
+			(b.crypt_flags&BIO_CRYPT_RAW_VIEW),
+			"FBE relocation requests only the raw default-key view");
 	}
 	#undef check
 	log_info("F2FS shrink self test: %u passed, %u failed",passed,failed);
@@ -73,6 +76,12 @@ typedef struct shrink_disk{
 	bool raw_reads,raw_writes;
 }shrink_disk;
 
+static void shrink_view_crypt(uint8_t*data,sector_t sector){
+	uint64_t dun=sector/(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE);
+	for(unsigned i=0;i<F2FS_BLOCK_SIZE;i++)
+		data[i]^=(uint8_t)(dun+i*17U);
+}
+
 static void shrink_step(shrink_disk*fixture){
 	if(++fixture->step!=fixture->cut)return;
 	log_info("F2FS shrink cut %u",fixture->step);
@@ -85,6 +94,8 @@ static int shrink_submit(gendisk*disk,bio*b){
 	if(b->vec_count==1){
 		if(b->op==BIO_WRITE){
 			if(b->crypt_flags&BIO_CRYPT_RAW_VIEW)fixture->raw_writes=true;
+			if(!(b->crypt_flags&BIO_CRYPT_RAW_VIEW))
+				shrink_view_crypt(b->vecs[0].data,b->sector);
 			r=(b->crypt_flags&BIO_CRYPT_RAW_VIEW?
 				blk_write_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes,fixture):
 				blk_write_owner(fixture->backing,b->sector,b->vecs[0].data,b->bytes,fixture));
@@ -94,6 +105,8 @@ static int shrink_submit(gendisk*disk,bio*b){
 			r=(b->crypt_flags&BIO_CRYPT_RAW_VIEW?
 				blk_read_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes):
 				blk_read(fixture->backing,b->sector,b->vecs[0].data,b->bytes));
+			if(!r&&!(b->crypt_flags&BIO_CRYPT_RAW_VIEW))
+				shrink_view_crypt(b->vecs[0].data,b->sector);
 		}
 	}
 	bio_endio(b,r);
@@ -163,23 +176,49 @@ REGISTER_DRIVER_SELFTEST(f2fs_shrink_image,"f2fs-shrink-image",
 
 static int shrink_preflight(void){
 	uint8_t checkpoint[F2FS_CP_MIN_CHECKSUM]={0};
+	uint8_t sit_bitmap[1]={0};
+	f2fs_sit_entry entries[8]={0};
 	f2fs_volume volume={
 		.section_count=4,.segs_per_sec=2,.segment_count_main=8,
 		.segment0_blkaddr=512,.ssa_blkaddr=3584,.main_blkaddr=4096,
 		.sit_blocks=512,.block_count=8192,.user_block_count=3072,
 		.valid_block_count=100,.cp=checkpoint,.cp_flags=F2FS_CP_UMOUNT,
+		.sit_bitmap=sit_bitmap,.sit_bitmap_size=sizeof(sit_bitmap),
 	};
 	optical_super super={.bytes=8192*F2FS_BLOCK_SIZE,.private=&volume};
 	*(uint32_t*)(checkpoint+F2FS_CP_RESERVED_SEGS)=1;
 	*(uint32_t*)(checkpoint+F2FS_CP_OVERPROVISION_SEGS)=2;
 	*(uint32_t*)(checkpoint+F2FS_CP_FREE_SEGS)=0;
 	volume.orphan_count=1;
-	if(f2fs_resize_preflight(&super,3,0)!=ENOSPC)return EIO;
+	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
 	volume.orphan_count=0;
-	if(f2fs_resize_preflight(&super,3,0)!=ENOSPC)return EIO;
-	log_info("F2FS shrink preflight rejects orphan and missing segments");
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i].vblocks=1;entries[i].valid[0]=0x80;
+	}
+	volume.sit_journal=calloc(volume.segment_count_main,sizeof(*volume.sit_journal));
+	if(!volume.sit_journal)return ENOMEM;
+	volume.sit_journal_count=volume.segment_count_main;
+	for(unsigned i=0;i<volume.segment_count_main;i++)
+		volume.sit_journal[i]=(f2fs_sit_journal){.segno=i,.entry=entries[i]};
+	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
+	volume.cp_payload=504;
+	if(f2fs_resize_preflight(&super,2,0)!=ENOSPC)return EIO;
+	free(volume.sit_journal);volume.sit_journal=NULL;volume.sit_journal_count=0;
+	log_info("F2FS shrink preflight rejects orphan, redo and zero-free cases");
 	return 0;
 }
+
+static int shrink_raw_guard(void){
+	f2fs_block_owner owner={.log=F2FS_WARM_DATA,.encrypted_data=false};
+	if(f2fs_tx_relocate_raw_data(NULL,0,&owner)!=EINVAL)return EIO;
+	owner.encrypted_data=true;
+	if(f2fs_tx_relocate_raw_data(NULL,0,&owner)!=EINVAL)return EIO;
+	log_info("F2FS raw guard rejects non-FBE and null transaction");
+	return 0;
+}
+
+REGISTER_DRIVER_SELFTEST(f2fs_shrink_raw_guard,"f2fs-shrink-raw-guard",
+	"F2FS raw relocation owner guard",shrink_raw_guard,SELFTEST_DEFAULT);
 
 REGISTER_DRIVER_SELFTEST(f2fs_shrink_preflight,"f2fs-shrink-preflight",
 	"F2FS shrink capacity preflight",shrink_preflight,SELFTEST_DEFAULT);

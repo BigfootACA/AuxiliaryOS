@@ -87,7 +87,8 @@ int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 		if((r=logical_start(noffset,direct,&found.logical)))return r;
 		found.logical+=found.slot;
 		if((r=f2fs_tx_check_parent(tx,nat.ino,found.logical,found.nid,found.slot,block)))return r;
-		found.encrypted_data=S_ISREG(optical_le16(inode))&&(inode[2]&4U);
+		found.encrypted_data=(S_ISREG(optical_le16(inode))||S_ISLNK(optical_le16(inode)))&&
+			(inode[2]&4U)!=0;
 	}
 	*owner=found;
 	return 0;
@@ -106,8 +107,17 @@ static int check_owner(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected
 
 int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner){
 	int r=check_owner(tx,block,owner);
-	if(!r&&owner->log<F2FS_HOT_NODE)r=f2fs_tx_relocate_raw_data(tx,block,owner);
-	return r;
+	if(r)return r;
+	if(owner->log>=F2FS_HOT_NODE)return 0;
+	if(owner->encrypted_data)return f2fs_tx_relocate_raw_data(tx,block,owner);
+	{
+		uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
+		if(!buf)return ENOMEM;
+		r=f2fs_tx_read_data(tx,owner->ino,owner->logical,NULL,buf);
+		if(!r)r=f2fs_tx_write_data(tx,owner->ino,owner->logical,NULL,buf);
+		f2fs_free(buf,F2FS_BLOCK_SIZE);
+		return r;
+	}
 }
 
 int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,

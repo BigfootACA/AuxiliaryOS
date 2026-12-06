@@ -814,6 +814,18 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	verify(!blk_write(mapped,0,data,4096),"write encrypted metadata");
 	verify(!blk_read(source,0,raw,4096)&&!memcmp(raw,expected,sizeof(expected)),"match host AES-XTS vector");
 	verify(!blk_read(mapped,0,output,4096)&&!memcmp(data,output,4096),"read metadata plaintext");
+	verify(!blk_claim_range(mapped,&target,0,32),"claim mapped default-key range");
+	vec=(bio_vec){.data=raw,.len=4096};
+	request=(bio){.disk=mapped,.sector=0,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+		.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
+	verify(!submit_bio(&request)&&!blk_read(source,0,output,4096)&&
+		!memcmp(raw,output,4096),"write raw view through default-key mapping");
+	request=(bio){.disk=mapped,.sector=0,.op=BIO_READ,.vecs=&vec,.vec_count=1,
+		.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
+	verify(!submit_bio(&request)&&!memcmp(raw,output,4096),"read raw view through default-key mapping");
+	blk_release_range(mapped,&target,0,32);
+	verify(!blk_claim_range(mapped,&target,0,32),"claim mapped default-key range again");
+	blk_release_range(mapped,&target,0,32);
 	key.bytes[0]^=1;
 	verify(!blk_read(mapped,0,output,4096)&&memcmp(data,output,4096),"wrong metadata key produces different plaintext");
 	key.bytes[0]^=1;

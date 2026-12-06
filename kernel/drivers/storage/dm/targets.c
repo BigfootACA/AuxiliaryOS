@@ -288,7 +288,7 @@ static int default_key_io(dm_target*target,bio*parent,sector_t sector,void*data,
 	}
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_RAW_VIEW))
 		return dm_submit_child(target,parent,parent->op,sector,data,bytes,NULL,0,
-			BIO_CRYPT_RAW_VIEW,target);
+			BIO_CRYPT_RAW_VIEW,NULL);
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY))return EINVAL;
 	if(target->crypto_profile)return dm_default_key_hardware_io(target,parent,sector,data,bytes);
 	return dm_default_key_software_io(target,parent,sector,data,bytes);

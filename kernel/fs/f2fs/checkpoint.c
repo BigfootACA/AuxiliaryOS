@@ -312,7 +312,8 @@ int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry){
 	block_offset=segno/F2FS_SIT_ENTRY_PER_BLOCK;
 	if(block_offset>=volume->sit_blocks)return EIO;
 	address=(uint64_t)volume->sit_blkaddr+block_offset;
-	if(f2fs_test_bit(block_offset,volume->sit_bitmap))address+=volume->sit_blocks;
+	if(volume->sit_bitmap&&f2fs_test_bit(block_offset,volume->sit_bitmap))
+		address+=volume->sit_blocks;
 	if(address<volume->sit_blkaddr||address>=volume->sit_blkaddr+(uint64_t)volume->segment_count_sit*F2FS_BLOCKS_PER_SEG)return EIO;
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE))){

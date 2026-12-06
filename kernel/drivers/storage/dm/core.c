@@ -211,8 +211,8 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	dm->disk.queue=&dm->queue;
 	dm->disk.ops=&dm_ops;
 	dm->disk.private=dm;
-	for(size_t target_index=0;target_index<count;target_index++)
-		if(targets[target_index].device)dm->disk.parent=targets[target_index].device;
+	if(count==1&&targets[0].device&&targets[0].type==&dm_default_key_target)
+		dm->disk.parent=targets[0].device;
 	dm->used=true;
 	if((r=add_disk(&dm->disk))!=0){
 		dm_release_targets(dm->targets,dm->count);
