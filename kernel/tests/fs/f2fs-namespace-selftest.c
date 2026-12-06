@@ -306,6 +306,13 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 	r=f2fs_ns_remove_xattr(&ops,fixture->child.ino,
 		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1);
 	check(r==EPERM,"generic xattr remove cannot remove an fscrypt context");
+	r=f2fs_ns_set_xattr(&ops,fixture->child.ino,
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"policy",6,
+		context_wire,sizeof(context_wire),F2FS_NS_XATTR_CREATE);
+	check(r==EPERM,"generic xattr set cannot use the encryption namespace");
+	r=f2fs_ns_remove_xattr(&ops,fixture->child.ino,
+		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"policy",6);
+	check(r==EPERM,"generic xattr remove cannot use the encryption namespace");
 	goto out;
 setup_failed:
 	check(false,"prepare an encrypted F2FS symlink parent");

@@ -1597,10 +1597,8 @@ static int ns_xattr_remove_hook(void*ctx,uint32_t ino,uint8_t index,
 	return ns_xattr_update(ctx,ino,index,name,name_length,NULL,0,0,true);
 }
 
-static bool ns_is_context_xattr(uint8_t index,const uint8_t*name,
-	size_t name_length){
-	return index==F2FS_NS_XATTR_INDEX_ENCRYPTION&&name&&name_length==1U&&
-		name[0]=='c';
+static bool ns_is_encryption_xattr(uint8_t index){
+	return index==F2FS_NS_XATTR_INDEX_ENCRYPTION;
 }
 
 static int ns_prepare_name_hook(void*ctx,uint32_t dir,const uint8_t*name,
@@ -2683,7 +2681,7 @@ int f2fs_ns_set_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,
 	bool transaction=false;
 	int r;
 	if(!ops||!ops->inode_get||!ops->inode_write||!ops->xattr_set)return ENOTSUP;
-	if(ns_is_context_xattr(index,name,name_length))return EPERM;
+	if(ns_is_encryption_xattr(index))return EPERM;
 	if((r=ns_tx_begin(ops,&transaction)))return r;
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if((r=ops->xattr_set(ops->ctx,ino,index,name,name_length,value,value_length,flags)))goto fail;
@@ -2700,7 +2698,7 @@ int f2fs_ns_remove_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,
 	bool transaction=false;
 	int r;
 	if(!ops||!ops->inode_get||!ops->inode_write||!ops->xattr_remove)return ENOTSUP;
-	if(ns_is_context_xattr(index,name,name_length))return EPERM;
+	if(ns_is_encryption_xattr(index))return EPERM;
 	if((r=ns_tx_begin(ops,&transaction)))return r;
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if((r=ops->xattr_remove(ops->ctx,ino,index,name,name_length)))goto fail;
