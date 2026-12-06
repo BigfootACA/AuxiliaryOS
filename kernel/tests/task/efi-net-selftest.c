@@ -601,6 +601,10 @@ static bool test_network_refresh_alias(void){
 	)==EFI_NOT_FOUND&&efi_domain_protect_owned(
 		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
 		)==EFI_NOT_FOUND&&parent_gone;
+	if(!result)log_error(
+		"network refresh details removed=%u retained=%u backing=%u alias=%u parent=%u",
+		removed,retained,backing_retained,alias_live,parent_gone
+	);
 out:
 	if(alias)efi_protocol_remove_handle(domain,alias);
 	if(domain)destroy_domain(domain);

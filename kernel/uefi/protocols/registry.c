@@ -180,14 +180,23 @@ bool efi_protocol_interface_retiring_locked(efi_domain*domain,uintn_t interface)
 	return false;
 }
 
+static bool pending_remove_handle_locked(efi_domain*domain,uintn_t handle);
+
 static bool retired_range_busy_locked(efi_domain*domain,efi_protocol_retired_range*range){
-	if(efi_protocol_backing_alias_locked(domain,range->address,range->pages,NULL,0))
-		return true;
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==range->address&&pending_remove_handle_locked(domain,entry->handle))continue;
+		if(entry->interface>=range->address&&entry->interface<
+			range->address+range->pages*PAGE_SIZE)return true;
+	}
 	for(list*g=list_first(range->guards);g;g=list_next(g)){
 		container_val(guard,g,efi_protocol_retired_guard,node);
-		if(efi_protocol_backing_alias_locked(
-			domain,guard->address,guard->pages,NULL,0
-		))return true;
+		for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+			container_val(entry,l,efi_protocol_entry,node);
+			if(entry->handle==guard->address&&pending_remove_handle_locked(domain,entry->handle))continue;
+			if(entry->interface>=guard->address&&entry->interface<
+				guard->address+guard->pages*PAGE_SIZE)return true;
+		}
 	}
 	return false;
 }
@@ -223,6 +232,24 @@ static void queue_pending_remove_locked(efi_domain*domain,uintn_t handle){
 	if(!pending)return;
 	pending->handle=handle;
 	list_obj_add(&domain->protocol_pending_removes,&pending->node);
+}
+
+static void queue_owned_pending_remove_locked(efi_domain*domain,uintn_t handle){
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==handle&&entry->owned_handle){
+			queue_pending_remove_locked(domain,handle);
+			return;
+		}
+	}
+}
+
+static bool pending_remove_handle_locked(efi_domain*domain,uintn_t handle){
+	for(list*l=list_first(domain->protocol_pending_removes);l;l=list_next(l)){
+		container_val(pending,l,efi_protocol_pending_remove,node);
+		if(pending->handle==handle)return true;
+	}
+	return false;
 }
 
 void efi_protocol_queue_remove_handle(efi_domain*domain,uintn_t handle){
@@ -285,7 +312,6 @@ static efi_status release_retired_range(efi_domain*domain,efi_protocol_retired_r
 }
 
 void efi_protocol_release_deferred(efi_domain*domain){
-	bool released=false;
 	for(;;){
 		efi_protocol_retired_range*ready=NULL;
 		mutex_lock_uninterruptible(&domain->protocol_lock);
@@ -298,10 +324,10 @@ void efi_protocol_release_deferred(efi_domain*domain){
 		}
 		mutex_unlock(&domain->protocol_lock);
 		if(!ready)break;
-		released=true;
 		(void)release_retired_range(domain,ready);
 	}
-	if(released)retry_pending_removes(domain);
+	/* A pending handle may be the last alias keeping a retired page busy. */
+	retry_pending_removes(domain);
 }
 
 efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages){
@@ -595,6 +621,7 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		if(entry->handle!=handle)continue;
 		if(efi_protocol_backing_alias_except_handle_locked(domain,entry->handle,1,handle)){
 			status=EFI_ACCESS_DENIED;
+			queue_owned_pending_remove_locked(domain,handle);
 			goto done;
 		}
 	}

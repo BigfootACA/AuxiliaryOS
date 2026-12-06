@@ -137,6 +137,7 @@ void ieee80211_free_hw(struct ieee80211_hw*hw){
 
 void ieee80211_flush_queues(struct ieee80211_hw*hw){
 	struct ieee80211_local*l=hw_to_local(hw);
+	flush_delayed_work(&l->scan_work);
 	flush_workqueue(l->workqueue);
 }
 

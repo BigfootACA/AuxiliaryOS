@@ -177,6 +177,8 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		"wifi: retaining station handle after teardown: %s",
 		efi_status_to_string(handle_status)
 	);
+	if(handle_status==EFI_ACCESS_DENIED)
+		efi_protocol_queue_remove_handle(domain,station->handle);
 	if(station->bus)release_claim(domain,station,true);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
