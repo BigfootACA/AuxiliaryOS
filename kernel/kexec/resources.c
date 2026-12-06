@@ -12,9 +12,10 @@ size_t kexec_plan_staging_limit(void){
 	return round_down(mm_get_heap_size()/2,PAGE_SIZE);
 }
 
-static bool physical_ram(uint64_t address,size_t size){
+bool kexec_physical_ram(uint64_t address,size_t size){
 	if(!kexec_range_valid(address,size))return false;
 	if(kexec_physical_reserved_range(address,size))return false;
+	if(mm_physical_managed(address,size))return true;
 	uint64_t end=address+size;
 	for(uint64_t at=address;at<end;){
 		memory_map range;
@@ -103,7 +104,7 @@ int kexec_plan_preserve(kexec_plan*plan,mm_pinned_region*memory,size_t offset,si
 	if(!plan||!memory||!permissions_valid(permissions)||!size||(offset|size)%PAGE_SIZE)return EINVAL;
 	if(offset>mm_pinned_size(memory)||size>mm_pinned_size(memory)-offset)return EINVAL;
 	uint64_t start=mm_pinned_phys(memory)+offset;
-	if(!physical_ram(start,size))return EFAULT;
+	if(!kexec_physical_ram(start,size))return EFAULT;
 	mutex_lock_uninterruptible(&plan->lock);
 	int error=0;
 	if(plan->operating||plan->state!=KEXEC_PLAN_BUILDING)error=EBUSY;
@@ -138,7 +139,7 @@ int kexec_plan_stage_read(
 	size_t size,size_t memory_size,uint32_t permissions
 ){
 	if(!plan||(!reader&&size)||size>memory_size||!permissions_valid(permissions)||destination%PAGE_SIZE||!memory_size||memory_size%PAGE_SIZE)return EINVAL;
-	if(!physical_ram(destination,memory_size))return EFAULT;
+	if(!kexec_physical_ram(destination,memory_size))return EFAULT;
 	mutex_lock_uninterruptible(&plan->lock);
 	int error=0;
 	size_t limit=kexec_plan_staging_limit();

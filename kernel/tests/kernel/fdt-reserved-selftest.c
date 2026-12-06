@@ -17,6 +17,7 @@
 #include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/hotplug.h>
+#include<kernel/core/kexec.h>
 #include<kernel/mm/fault.h>
 #include<kernel/core/log.h>
 #include<libfdt.h>
@@ -330,8 +331,15 @@ static void reusable_release(void){
 	reserved=mm_lookup_phy_map_item(&item,base)&&item.type==MEM_RESERVED;
 	check(reserved&&!mm_physical_managed(base,len),
 	      "a refused piece is reserved again, not lost");
+	check(!kexec_physical_ram(base,len),
+	      "a machine handoff does not take a reserved piece for RAM");
 	check(of_reserved_memory_release(base,len)==0&&mm_physical_managed(base,len),
 	      "a released piece goes to the allocator");
+	check(kexec_physical_ram(base,len),
+	      "a machine handoff takes a released piece for RAM it may preserve");
+	check(mm_lookup_phy_map_item(&item,base)&&item.type==MEM_HEAP&&
+	      item.base<=base&&item.base+item.size>=base+len,
+	      "a released piece is RAM in the physical map a loader's memory map is made from");
 	check(of_reserved_memory_release(base,len)==EBUSY,
 	      "a released piece is not released twice");
 	check(mm_hotplug_add_parts(&part,1,NULL)==0,

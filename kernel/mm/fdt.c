@@ -331,6 +331,11 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 		mm_page_hotplug_unregister(range);
 		return 0;
 	}
+	for(size_t i=0;i<mapped;i++){
+		r=mm_add_phy_mem_simple("hotplug",MEM_HEAP,parts[i].phys,parts[i].len,flags.num);
+		if(unlikely(r!=0))
+			log_error("hotplug memory 0x%"FMT_HN" is RAM missing from the physical map: %s",parts[i].phys,strerror(r));
+	}
 	return bytes;
 }
 
