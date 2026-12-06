@@ -52,11 +52,13 @@ static intn_t sys_setpriority(
 	if(unlikely(!(t=priority_target(who,&held))))return -ESRCH;
 	if(t!=task_current()&&t->uid!=task_current()->euid&&
 		t->euid!=task_current()->euid&&
+		/* usersns: global; resource priority is host-wide. */
 		!task_capable(task_current(),NS_CAP_SYS_NICE))
 		r=EPERM;
 	else{
 		int old_nice;
 		r=task_get_nice(t,&old_nice);
+		/* usersns: global; resource priority is host-wide. */
 		if(!r&&nice_value<old_nice&&!task_capable(task_current(),NS_CAP_SYS_NICE))
 			r=EACCES;
 		if(!r)r=task_set_nice(t,nice_value);

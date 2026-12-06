@@ -510,6 +510,7 @@ int socket_bind(socket*sock,const socket_address*address){
 		memcpy(&in,address->data,sizeof(in));
 		if(in.sin_port&&ntohs(in.sin_port)<1024&&
 			(!task_current()||task_current()->scope!=TASK_KERN)&&
+			/* usersns: namespace-local; this port belongs to the net namespace. */
 			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
 			return EACCES;
 	}
@@ -518,6 +519,7 @@ int socket_bind(socket*sock,const socket_address*address){
 		memcpy(&in,address->data,sizeof(in));
 		if(in.sin6_port&&ntohs(in.sin6_port)<1024&&
 			(!task_current()||task_current()->scope!=TASK_KERN)&&
+			/* usersns: namespace-local; this port belongs to the net namespace. */
 			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
 			return EACCES;
 	}

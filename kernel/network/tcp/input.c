@@ -1190,6 +1190,7 @@ int tcp_bind(socket*sock,const socket_address*address){
 	))!=0)return r;
 	if(!tcp_address_bindable(&local.address,ifindex))RET(EADDRNOTAVAIL);
 	if(local.port&&ntohs(local.port)<1024&&
+	   /* usersns: namespace-local; this port belongs to the net namespace. */
 	   !ns_capable(NULL,NS_CAP_NET_BIND_SERVICE))
 		RET(EACCES);
 	CHKRET(mutex_lock(&endpoint->state_lock));

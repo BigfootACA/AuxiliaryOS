@@ -57,6 +57,7 @@ static intn_t sys_settimeofday32(
 	task*current=task_current();
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
+	/* usersns: global; this path changes host realtime. */
 	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(!source&&!timezone)return 0;
 	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
@@ -107,6 +108,7 @@ static intn_t sys_clock_settime(
 	task*current=task_current();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((clockid_t)(intn_t)clock!=CLOCK_REALTIME)return -EINVAL;
+	/* usersns: global; this path changes host realtime. */
 	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(unlikely(!source||!current||!(mm=current->mm)))return -EFAULT;
 	if(mm_copy_from_user(mm,&value,source,sizeof(value))!=0)return -EFAULT;
@@ -226,6 +228,7 @@ static intn_t sys_clock_settime32(
 	task*current=task_current();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((clockid_t)(intn_t)clock!=CLOCK_REALTIME)return -EINVAL;
+	/* usersns: global; this path changes host realtime. */
 	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(unlikely(!source||!current||!(mm=current->mm)))return -EFAULT;
 	if(mm_copy_from_user(mm,&wire,source,sizeof(wire))!=0)return -EFAULT;

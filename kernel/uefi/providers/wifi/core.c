@@ -43,6 +43,7 @@ static efi_status invoke_wifi(efi_domain*domain,void*data,unsigned method,const 
 	if(method>=EFI_WIFI_METHOD_COUNT||!args[0]||args[0]>UINTN_MAX)return EFI_INVALID_PARAMETER;
 	if(method==EFI_WIFI_GET_NETWORKS||method==EFI_WIFI_CONNECT_NETWORK||method==EFI_WIFI_DISCONNECT_NETWORK||
 		method==EFI_WIFI_SUPPLICANT_SET){
+		/* usersns: global; UEFI Wi-Fi state is host firmware state. */
 		if(!state->owner||!task_capable(state->owner,NS_CAP_NET_ADMIN))return EFI_ACCESS_DENIED;
 	}
 	mutex_lock_uninterruptible(&state->lock);

@@ -505,6 +505,7 @@ void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child
 }
 
 bool efi_net_capable(efi_net_state*state,uint32_t capability){
+	/* usersns: global; UEFI network state is host firmware state. */
 	return state&&state->owner&&task_capable(state->owner,capability);
 }
 

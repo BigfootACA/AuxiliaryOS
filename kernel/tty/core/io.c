@@ -242,6 +242,7 @@ static int tty_ioctl(
 			 * getty after the previous login session ends.
 			 */
 			if(port->session&&port->session!=current->sid&&
+				/* usersns: global; controlling terminals are host-wide. */
 				(value!=1||!ns_capable(NULL,NS_CAP_SYS_ADMIN))){
 				spinlock_unlock(&port->lock);
 				RET(EPERM);

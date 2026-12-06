@@ -36,6 +36,7 @@ static bool packet_allowed(void){
 	task*t=task_current();
 	// kernel code creates sockets without a user to judge
 	if(!t||!t->mm)return true;
+	/* usersns: namespace-local; packet sockets belong to the net namespace. */
 	return ns_capable(NULL,NS_CAP_NET_RAW);
 }
 

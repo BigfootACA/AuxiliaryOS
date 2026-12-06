@@ -141,6 +141,7 @@ static int route_ioctl(mm_struct*mm,uint64_t value,bool remove){
 	net_device*dev=NULL;
 	char name[IFNAMSIZ];
 	int r;
+	/* usersns: namespace-local; this is the network namespace check. */
 	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	memzero(&route,sizeof(route));
@@ -185,6 +186,7 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 	uint16_t flags=0;
 	char name[IFNAMSIZ];
 	int r;
+	/* usersns: namespace-local; this is the network namespace check. */
 	if(!query&&mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	request.arp_dev[IFNAMSIZ - 1] = 0;
@@ -229,6 +231,7 @@ static int aux_address_ioctl(
 	net_device*dev;
 	uint32_t address,netmask=0,broadcast=0;
 	int r;
+	/* usersns: namespace-local; this is the network namespace check. */
 	if(!query&&mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	request.ifar_name[IFNAMSIZ-1]=0;
@@ -269,6 +272,7 @@ int netdev_ioctl(
 		case SIOCSIFNAME:case SIOCSIFFLAGS:case SIOCSIFMTU:
 		case SIOCSIFTXQLEN:case SIOCSIFHWADDR:case SIOCSIFMETRIC:
 		case SIOCSIFMAP:
+			/* usersns: namespace-local; this is the network namespace check. */
 			if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 			break;
 		default:RET(ENOTTY);
@@ -371,6 +375,7 @@ int ipv4_ioctl(
 		case SIOCGIFNETMASK:break;
 		case SIOCSIFADDR:case SIOCSIFDSTADDR:
 		case SIOCSIFBRDADDR:case SIOCSIFNETMASK:case SIOCDIFADDR:
+			/* usersns: namespace-local; this is the network namespace check. */
 			if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 			break;
 		default:RET(ENOTTY);

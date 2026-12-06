@@ -24,6 +24,8 @@ static int userns_selftest(void){
 	task*t=task_current();
 	mm_struct*saved_mm=NULL,*test_mm=NULL;
 	uint64_t saved_caps;
+	uid_t saved_uid;
+	gid_t saved_gid;
 	bool fake_parent=false,caps_changed=false;
 	uint64_t flags=CLONE_NEWNS|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWPID|
 		CLONE_NEWCGROUP|CLONE_NEWTIME;
@@ -53,7 +55,6 @@ static int userns_selftest(void){
 	fake_child.ns.refs=1;
 	fake_child.ns.parent=ns_get(init_user);
 	fake_parent=true;
-	fake_child.owner_uid=t->euid;
 	owned.type=ns_type_by_index(NS_MNT);
 	owned.state=NS_LIVE;
 	owned.refs=1;
@@ -67,9 +68,22 @@ static int userns_selftest(void){
 	if(test_mm)t->mm=test_mm;
 	t->cap_effective=NS_CAP_FULL;
 	caps_changed=true;
+	/* An unstamped object cannot manufacture a creator relationship. */
+	if(ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
+	if(!r&&userns_stamp_creator(&fake_child,t)!=0)r=EIO;
+	if(!r&&userns_stamp_creator(&fake_child,t)!=EBUSY)r=EIO;
 	if(!ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
 	t->cap_effective=0;
 	if(ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
+	t->cap_effective=NS_CAP_FULL;
+	saved_uid=t->euid;
+	saved_gid=t->egid;
+	t->euid=saved_uid==UINT32_MAX?0:saved_uid+1;
+	if(ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
+	t->euid=saved_uid;
+	t->egid=saved_gid==UINT32_MAX?0:saved_gid+1;
+	if(ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
+	t->egid=saved_gid;
 out:
 	if(caps_changed)t->cap_effective=saved_caps;
 	if(test_mm){

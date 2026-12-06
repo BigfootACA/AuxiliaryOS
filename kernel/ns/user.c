@@ -3,6 +3,7 @@
  * The initial identity is present while mapped credentials are staged.
  */
 #include<defines.h>
+#include<errno.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/ns/namespace.h>
@@ -22,6 +23,23 @@ static namespace_type namespace_type_user = {
 	.initial = &user_initial.ns,
 };
 REGISTER_NAMESPACE(user);
+
+int userns_stamp_creator(struct user_namespace*child,task*creator){
+	struct user_namespace*parent;
+	if(!child||!creator||creator!=task_current())return EINVAL;
+	if(child->creator_stamped)return EBUSY;
+	if(!(parent=current_user_ns()))return EPERM;
+	if(child->ns.parent!=&parent->ns){
+		ns_put(&parent->ns);
+		return EPERM;
+	}
+	/* owner_uid/owner_gid are the creation-time global credential stamp. */
+	child->owner_uid=creator->euid;
+	child->owner_gid=creator->egid;
+	child->creator_stamped=true;
+	ns_put(&parent->ns);
+	return 0;
+}
 
 struct user_namespace*current_user_ns(void){
 	task*tsk=task_current();

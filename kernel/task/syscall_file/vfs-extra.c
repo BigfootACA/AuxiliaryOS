@@ -105,6 +105,7 @@ static int utimens_permission(file*fo,bool current){
 	file_perm perm;
 	int r=file_get_perm(fo,&perm);
 	if(r)return r;
+	/* usersns: global; inode ownership remains a host capability boundary. */
 	bool owner=task_current()->euid==perm.uid||ns_capable(NULL,NS_CAP_FOWNER);
 	file_perm_fini(&perm);
 	if(owner)return 0;

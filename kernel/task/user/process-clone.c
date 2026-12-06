@@ -101,6 +101,7 @@ intn_t task_clone(
 	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
 	if(unlikely((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER))))return -EINVAL;
+	/* usersns: namespace-local; clone creates the requested namespaces. */
 	if(unlikely(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN)))return -EPERM;
 	if(nsflags&&(r=security_namespace_unshare(nsflags)))return -r;
 	if(unlikely((flags&CLONE_NEWTIME)&&(flags&CLONE_VM)))return -EINVAL;

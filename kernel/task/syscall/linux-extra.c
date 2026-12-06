@@ -156,7 +156,9 @@ static int sched_target_permission(task*t,bool raise_priority){
 	task*cur=task_current();
 	if(t==cur||t->uid==cur->euid||t->euid==cur->euid)
 		return raise_priority?
+			/* usersns: global; scheduler priority is a host resource. */
 			(task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM):0;
+	/* usersns: global; scheduler priority is a host resource. */
 	return task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM;
 }
 
@@ -166,6 +168,7 @@ static int sched_policy_permission(task*t,uint32_t old_policy,uint32_t policy,bo
 	if(error)return error;
 	if(policy==SCHED_IDLE)return sched_target_permission(t,false);
 	if(old_policy==SCHED_IDLE&&policy!=SCHED_IDLE)
+		/* usersns: global; scheduler policy is a host resource. */
 		return task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM;
 	return sched_target_permission(t,raise_priority);
 }

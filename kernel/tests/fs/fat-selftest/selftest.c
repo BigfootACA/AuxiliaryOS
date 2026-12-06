@@ -597,6 +597,7 @@ static int fat_test_request_firmware_as_unprivileged_process(
 	if(test_mm)t->mm=test_mm;
 	saved_caps=t->cap_effective;
 	t->cap_effective=0;
+	/* usersns: global; this test exercises host firmware authorization. */
 	if(!fat_test_check(t->mm&&!task_capable(t,NS_CAP_SYS_ADMIN),
 		"exercise an internal firmware open from an unprivileged process context"))
 		r=EIO;

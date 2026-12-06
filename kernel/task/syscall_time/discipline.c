@@ -108,6 +108,7 @@ static int export_timex32(
 
 static int time_adjust_checked(time_discipline_request*request){
 	if(request->modes&&request->modes!=ADJ_OFFSET_SS_READ&&
+		/* usersns: global; clock discipline changes host time. */
 		!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	return syscall_time_adjust(request);
 }

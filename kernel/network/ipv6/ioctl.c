@@ -34,6 +34,7 @@ static int ipv6_address_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 	struct in6_ifreq request;
 	net_device*dev;
 	int r;
+	/* usersns: namespace-local; this is the network namespace check. */
 	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||ipv6_copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if(request.ifr6_prefixlen>128||request.ifr6_ifindex<=0)RET(EINVAL);
@@ -47,6 +48,7 @@ static int ipv6_address_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 static int ipv6_route_ioctl(struct mm_struct*mm,uint64_t value,bool remove){
 	struct in6_rtmsg request;
 	ipv6_route_info route;
+	/* usersns: namespace-local; this is the network namespace check. */
 	if(mm&&!ns_capable(NULL,NS_CAP_NET_ADMIN))RET(EPERM);
 	if(!value||ipv6_copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if(request.rtmsg_dst_len>128||request.rtmsg_src_len>128||request.rtmsg_ifindex<0)RET(EINVAL);

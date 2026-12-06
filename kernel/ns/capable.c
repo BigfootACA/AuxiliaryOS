@@ -22,7 +22,7 @@ bool ns_capable(const ns_common*ns,uint32_t cap){
 	task*tsk=task_current();
 	ns_common*current,*target;
 	struct user_namespace*current_user;
-	bool allowed=false;
+	bool related=false,allowed=false;
 	if(!tsk||!tsk->mm||cap>NS_CAP_LAST)return false;
 	current_user=current_user_ns();
 	current=current_user?ns_get(&current_user->ns):NULL;
@@ -31,20 +31,26 @@ bool ns_capable(const ns_common*ns,uint32_t cap){
 	target=ns&&ns->type&&ns->type->index==NS_USER?(ns_common*)ns:
 		ns?ns->owner:ns_initial(NS_USER);
 	if(!target)goto out;
-	if(security_capable(tsk,cap))goto out;
 	if(target==current){
-		allowed=true;
-		goto out;
-	}
-	/* A caller with this capability may administer a child user namespace
-	 * it created from its current namespace. */
-	for(ns_common*u=target;u&&u->type&&u->type->index==NS_USER;u=u->parent){
-		struct user_namespace*child=container_of(u,struct user_namespace,ns);
-		if(u->parent==current&&child->owner_uid==tsk->euid){
-			allowed=true;
-			break;
+		related=true;
+	}else{
+		/*
+		 * The creator stamp is a one-time global uid/gid snapshot.  Do
+		 * not infer ancestry from mutable namespace-visible credentials.
+		 */
+		for(ns_common*u=target;u&&u->type&&u->type->index==NS_USER;
+			u=u->parent){
+			struct user_namespace*child=container_of(u,struct user_namespace,ns);
+			if(u->parent==current&&child->creator_stamped&&
+				child->owner_uid==tsk->euid&&
+				child->owner_gid==tsk->egid){
+				related=true;
+				break;
+			}
 		}
 	}
+	/* Check the capability only after target/current/creator relation. */
+	allowed=related&&security_capable(tsk,cap)==0;
 out:
 	ns_put(current);
 	return allowed;

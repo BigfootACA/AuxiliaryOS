@@ -42,6 +42,7 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 		return -EINVAL;
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
 	if((nsflags&CLONE_NEWUSER)&&!task_is_single_threaded(tsk))return -EINVAL;
+	/* usersns: namespace-local; creation is checked in the target namespace. */
 	if(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return -EPERM;
 	if((r=security_namespace_unshare(flags)))return -r;
 	if(flags&CLONE_FS){

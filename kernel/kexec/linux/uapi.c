@@ -17,6 +17,7 @@ static struct mm_struct*caller_mm(void){
 static intn_t sys_kexec_load(uintn_t entry,uintn_t count,uintn_t segments,uintn_t flags,uintn_t unused4,uintn_t unused5){
 	(void)unused4;
 	(void)unused5;
+	/* usersns: global; kexec changes the host boot image. */
 	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	int error=kexec_linux_load(caller_mm(),entry,count,segments,flags);
 	return error?-error:0;
@@ -24,6 +25,7 @@ static intn_t sys_kexec_load(uintn_t entry,uintn_t count,uintn_t segments,uintn_
 
 static intn_t sys_kexec_file_load(uintn_t kernel_fd,uintn_t initrd_fd,uintn_t length,uintn_t commandline,uintn_t flags,uintn_t unused){
 	(void)unused;
+	/* usersns: global; kexec changes the host boot image. */
 	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	int error=kexec_linux_file_load(caller_mm(),(int)kernel_fd,(int)initrd_fd,length,commandline,flags);
 	return error?-error:0;

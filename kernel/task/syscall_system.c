@@ -72,6 +72,7 @@ static intn_t sys_reboot(
 	int r;
 	mm_struct*mm=system_mm();
 	(void)a4;(void)a5;
+	/* usersns: global; reboot changes host state. */
 	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	if(!reboot_magic_valid((uint32_t)magic1,(uint32_t)magic2))return -EINVAL;
 	switch((uint32_t)command){
@@ -177,6 +178,7 @@ static intn_t sys_syslog(
 	if((intn_t)length<0)return -EINVAL;
 	if((int)type!=SYSLOG_ACTION_SIZE_BUFFER&&
 		(int)type!=SYSLOG_ACTION_READ_ALL&&
+		/* usersns: global; the kernel log is host-wide. */
 		!task_capable(task_current(),NS_CAP_SYSLOG))return -EPERM;
 	if((result=security_syslog(type)))return -result;
 	switch((int)type){

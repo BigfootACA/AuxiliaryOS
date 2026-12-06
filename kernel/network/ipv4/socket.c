@@ -532,6 +532,7 @@ static int inet_create(socket*sock,int protocol){
 	transport=sock->type==SOCK_STREAM||(sock->type==SOCK_DGRAM&&protocol!=IPPROTO_ICMP);
 	if(transport)return inet_transport_socket_create(sock,protocol);
 	if(sock->type==SOCK_RAW||(sock->type==SOCK_DGRAM&&protocol==IPPROTO_ICMP)){
+		/* usersns: namespace-local; raw sockets belong to the net namespace. */
 		if(task_current()&&task_current()->mm&&
 			!task_capable(task_current(),NS_CAP_NET_RAW))RET(EPERM);
 	}

@@ -53,6 +53,7 @@ static intn_t sys_settimeofday64(
 	task*current=task_current();
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
+	/* usersns: global; this path changes host realtime. */
 	if(!task_capable(task_current(),NS_CAP_SYS_TIME))return -EPERM;
 	if(!source&&!timezone)return 0;
 	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;

@@ -140,10 +140,12 @@ static bool shm_access(const shm_segment*segment,unsigned int requested){
 	if(!current)return false;
 	if(shm_owner(segment))mode>>=6;
 	else if(task_in_group(current,segment->gid)||task_in_group(current,segment->cgid))mode>>=3;
+	/* usersns: namespace-local; this is the owning IPC namespace check. */
 	return !(requested&~mode&7)||ns_capable(NULL,NS_CAP_IPC_OWNER);
 }
 
 static bool shm_control(const shm_segment*segment){
+	/* usersns: namespace-local; this is the owning IPC namespace check. */
 	return shm_owner(segment)||ns_capable(NULL,NS_CAP_SYS_ADMIN);
 }
 
@@ -411,6 +413,7 @@ static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,ui
 		spinlock_lock(&shm->lock);
 		segment=shm_find_id_locked(shm,(intn_t)id,NULL);
 		r=segment?0:EINVAL;
+		/* usersns: namespace-local; this is the owning IPC namespace check. */
 		if(segment&&!ns_capable(NULL,NS_CAP_IPC_LOCK)){
 			uint64_t limit=current->rlimits[TASK_RLIMIT_MEMLOCK].cur;
 			if(!shm_owner(segment)||(command==SHM_LOCK&&!limit))r=EPERM;

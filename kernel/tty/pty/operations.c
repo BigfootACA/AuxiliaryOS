@@ -127,6 +127,7 @@ static int pty_ioctl(
 			if(!current||current->pid!=current->sid)RET(EPERM);
 			spinlock_lock(&p->lock);
 			if(p->session&&p->session!=current->sid&&
+				/* usersns: global; controlling terminals are host-wide. */
 				(value!=1||!ns_capable(NULL,NS_CAP_SYS_ADMIN)))r=EPERM;
 			else{
 				p->session=current->sid;
