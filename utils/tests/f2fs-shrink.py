@@ -18,7 +18,9 @@ BLOCK = 4096
 OLD = 32768
 TARGET = 20480
 UUID = "3a725871-8540-4b39-aec7-2f487d2ab444"
-FILES = ("plain", "large", "vault/payload", "fold/Example")
+FILES = ("plain", "large", "vault/payload", "fold/Example",
+         "plain-tail", "fold/Tail")
+TAIL_FILES = ("plain-tail", "fold/Tail")
 FS_IOC_FIEMAP = 0xC020660B
 FS_IOC_ADD_ENCRYPTION_KEY = 0xC0506617
 FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
@@ -108,6 +110,8 @@ def hashes(mount):
     result = {name: hash_file(mount / name) for name in FILES}
     if hash_file(mount / "fold/eXAMPLE") != result["fold/Example"]:
         raise RuntimeError("casefolded lookup changed")
+    if hash_file(mount / "fold/tail") != result["fold/Tail"]:
+        raise RuntimeError("casefolded tail lookup changed")
     return result
 
 
@@ -178,6 +182,20 @@ def seed_image(work, mount):
         os.truncate(payload, logical + BLOCK)
         if extents(payload) != [(logical, physical, BLOCK)]:
             raise RuntimeError("encrypted tail block did not retain its mapping")
+        tail_pattern = hashlib.sha256(b"f2fs shrink non-FBE tail").digest() * 32768
+        with (mount / "plain-tail").open("wb") as stream:
+            stream.write(tail_pattern[:512 * 1024])
+        with (mount / "fold/Tail").open("wb") as stream:
+            stream.write(tail_pattern[:512 * 1024])
+        target = TARGET * BLOCK
+        tail_sources = {}
+        for name in TAIL_FILES:
+            candidates = [extent for extent in extents(mount / name)
+                          if extent[1] + extent[2] > target]
+            if not candidates:
+                raise RuntimeError(f"{name} has no data block in removed tail")
+            tail_sources[name] = candidates[0]
+            print(f"tail source {name} extent {candidates[0]}", flush=True)
         expected = hashes(mount)
     check_fs(image, work / "original-fsck.log")
     sb = read_at(image, 1024, 3072)
@@ -186,7 +204,8 @@ def seed_image(work, mount):
     sections, remainder = divmod(TARGET - main, segs * 512)
     if remainder:
         raise RuntimeError("fixture target must end on a section boundary")
-    return image, sections, expected, physical, read_at(image, physical, BLOCK)
+    return (image, sections, expected, physical, read_at(image, physical, BLOCK),
+            tail_sources)
 
 
 def boot(build, work, image, sections, label, cut=0):
@@ -230,7 +249,8 @@ def boot(build, work, image, sections, label, cut=0):
     raise RuntimeError(f"guest did not complete {label}, see {path}")
 
 
-def inspect(image, mount, work, log, expected, blocks, physical, ciphertext):
+def inspect(image, mount, work, log, expected, blocks, physical, ciphertext,
+            tail_sources):
     primary = read_at(image, 1024, 3072)
     secondary = read_at(image, BLOCK + 1024, 3072)
     if primary != secondary or struct.unpack_from("<Q", primary, 36)[0] != blocks:
@@ -245,6 +265,15 @@ def inspect(image, mount, work, log, expected, blocks, physical, ciphertext):
         key(mount)
         if hashes(mount) != expected:
             raise RuntimeError("file hashes changed after restart")
+        if blocks == TARGET:
+            target = TARGET * BLOCK
+            for name, source in tail_sources.items():
+                source_block = max(source[1], target)
+                destinations = extents(mount / name)
+                if any(extent[1] <= source_block < extent[1] + extent[2]
+                       for extent in destinations):
+                    raise RuntimeError(f"{name} tail data block did not move")
+                print(f"tail destination {name} extents {destinations}", flush=True)
     if length != BLOCK or read_at(image, destination, BLOCK) != ciphertext:
         raise RuntimeError("encrypted block bytes changed")
     if blocks == TARGET and (destination == physical or destination >= TARGET * BLOCK):
@@ -256,9 +285,14 @@ def inspect(image, mount, work, log, expected, blocks, physical, ciphertext):
 
 
 def verify(build, work, only, skip_cuts):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
+                                   text=True).strip()
+    print(f"HEAD={head}\nTREE={tree}", flush=True)
     mount = work / "mnt"
     mount.mkdir()
-    original, sections, expected, physical, ciphertext = seed_image(work, mount)
+    original, sections, expected, physical, ciphertext, tail_sources = seed_image(
+        work, mount)
     image = work / "fixture.img"
     run("cp", "--reflink=auto", "--sparse=always", original, image)
     prepare_default_key_image(image, physical // BLOCK)
@@ -266,7 +300,8 @@ def verify(build, work, only, skip_cuts):
     if blocks != TARGET or not steps:
         raise RuntimeError("no geometry was published")
     os.truncate(image, blocks * BLOCK)
-    inspect(image, mount, work, work / "shrink-fsck.log", expected, blocks, physical, ciphertext)
+    inspect(image, mount, work, work / "shrink-fsck.log", expected, blocks,
+            physical, ciphertext, tail_sources)
     print(f"normal shrink {OLD} -> {blocks} blocks, {steps} writes and flushes", flush=True)
     cuts = [] if skip_cuts else range(1, steps + 1) if only is None else [only]
     for cut in cuts:
@@ -279,7 +314,7 @@ def verify(build, work, only, skip_cuts):
         if recovered == TARGET:
             os.truncate(image, recovered * BLOCK)
         inspect(image, mount, work, work / f"recover-{cut}-fsck.log",
-                expected, recovered, physical, ciphertext)
+                expected, recovered, physical, ciphertext, tail_sources)
         print(f"cut {cut}/{steps} recovered {recovered} blocks", flush=True)
     for name, digest in expected.items():
         print(f"{digest}  {name}")

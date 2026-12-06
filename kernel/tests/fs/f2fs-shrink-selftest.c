@@ -178,18 +178,54 @@ out:
 REGISTER_DRIVER_SELFTEST(f2fs_shrink_image,"f2fs-shrink-image",
 	"Offline F2FS shrink fixture",shrink_image,SELFTEST_EXPLICIT);
 
+typedef struct shrink_preflight_fixture{
+	gendisk disk;
+	request_queue queue;
+	unsigned writes,flushes;
+}shrink_preflight_fixture;
+
+static int shrink_preflight_submit(gendisk*disk,bio*b){
+	shrink_preflight_fixture*fixture=disk->private;
+	if(b->op==BIO_WRITE)fixture->writes++;
+	bio_endio(b,b->op==BIO_READ?EIO:0);
+	return 0;
+}
+
+static int shrink_preflight_flush(gendisk*disk){
+	shrink_preflight_fixture*fixture=disk->private;
+	fixture->flushes++;
+	return 0;
+}
+
+static const block_device_operations shrink_preflight_ops={
+	.submit=shrink_preflight_submit,.flush=shrink_preflight_flush,
+};
+
 static int shrink_preflight(void){
 	uint8_t checkpoint[F2FS_CP_MIN_CHECKSUM]={0};
 	uint8_t sit_bitmap[1]={0};
-	f2fs_sit_entry entries[8]={0};
+	static f2fs_sit_entry entries[10];
+	memzero(entries,sizeof(entries));
 	f2fs_volume volume={
-		.section_count=4,.segs_per_sec=2,.segment_count_main=8,
+		.section_count=5,.segs_per_sec=2,.segment_count_main=10,
 		.segment0_blkaddr=512,.ssa_blkaddr=3584,.main_blkaddr=4096,
-		.sit_blocks=512,.block_count=8192,.user_block_count=3072,
+		.sit_blocks=512,.block_count=10239,.user_block_count=4096,
 		.valid_block_count=100,.cp=checkpoint,.cp_flags=F2FS_CP_UMOUNT,
 		.sit_bitmap=sit_bitmap,.sit_bitmap_size=sizeof(sit_bitmap),
 	};
-	optical_super super={.bytes=8192*F2FS_BLOCK_SIZE,.private=&volume};
+	static shrink_preflight_fixture fixture;
+	memzero(&fixture,sizeof(fixture));
+	blk_queue_init(&fixture.queue);
+	fixture.disk=(gendisk){
+		.capacity=10239*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
+		.logical_block_size=BLOCK_SECTOR_SIZE,.registered=true,
+		.write_caching=true,.queue=&fixture.queue,.ops=&shrink_preflight_ops,
+		.private=&fixture,
+	};
+	spinlock_init(&fixture.disk.claim_lock);
+	spinlock_init(&fixture.disk.lifetime_lock);
+	optical_super super={.disk=&fixture.disk,.bytes=10239*F2FS_BLOCK_SIZE,
+		.private=&volume};
 	*(uint32_t*)(checkpoint+F2FS_CP_RESERVED_SEGS)=1;
 	*(uint32_t*)(checkpoint+F2FS_CP_OVERPROVISION_SEGS)=2;
 	*(uint32_t*)(checkpoint+F2FS_CP_FREE_SEGS)=0;
@@ -198,21 +234,25 @@ static int shrink_preflight(void){
 	volume.sit_journal_count=volume.segment_count_main;
 	for(unsigned i=0;i<volume.segment_count_main;i++)
 		volume.sit_journal[i]=(f2fs_sit_journal){.segno=i,.entry=entries[i]};
-	unsigned writes=0,failed=0;
+	unsigned failed=0;
 	int result;
 	volume.orphan_count=1;
-	result=f2fs_resize_preflight(&super,2,0);
-	if(result!=ENOSPC||writes){
-		log_error("F2FS preflight orphan result=%d writes=%u",result,writes);
+	result=f2fs_resize_commit(&super,2,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("F2FS preflight orphan result=%d writes=%u flushes=%u",
+			result,fixture.writes,fixture.flushes);
 		failed++;
 	}
 	volume.orphan_count=0;
 	volume.cp_payload=504;
-	result=f2fs_resize_preflight(&super,2,0);
-	if(result!=ENOSPC||writes){
-		log_error("F2FS preflight redo result=%d writes=%u free=4",result,writes);
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,2,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("F2FS preflight redo result=%d writes=%u flushes=%u free=4",
+			result,fixture.writes,fixture.flushes);
 		failed++;
-	}else log_info("F2FS preflight redo result=%d writes=%u free=4",result,writes);
+	}else log_info("F2FS preflight redo result=%d writes=%u flushes=%u free=4",
+		result,fixture.writes,fixture.flushes);
 	volume.cp_payload=0;
 	for(unsigned i=0;i<volume.segment_count_main;i++){
 		entries[i]=(f2fs_sit_entry){0};
@@ -223,14 +263,41 @@ static int shrink_preflight(void){
 		f2fs_put32(checkpoint+36+i*4,i+F2FS_LOG_COUNT/2);
 	}
 	for(unsigned i=F2FS_LOG_COUNT;i<volume.segment_count_main;i++){
-		entries[i].vblocks=1;entries[i].valid[0]=0x80;
+		entries[i].vblocks=F2FS_BLOCKS_PER_SEG;
+		memset(entries[i].valid,0xff,sizeof(entries[i].valid));
 		volume.sit_journal[i].entry=entries[i];
 	}
-	result=f2fs_resize_preflight(&super,3,0);
-	if(result!=ENOSPC||writes){
-		log_error("F2FS preflight current-log result=%d writes=%u free=current",result,writes);
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,3,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("F2FS preflight current-log result=%d writes=%u flushes=%u free=current",
+			result,fixture.writes,fixture.flushes);
 		failed++;
-	}else log_info("F2FS preflight current-log result=%d writes=%u free=current",result,writes);
+	}else log_info("F2FS preflight current-log result=%d writes=%u flushes=%u free=current",
+		result,fixture.writes,fixture.flushes);
+	for(unsigned i=0;i<volume.segment_count_main;i++){
+		entries[i]=(f2fs_sit_entry){0};
+		volume.sit_journal[i].entry=entries[i];
+	}
+	entries[0].vblocks=F2FS_BLOCKS_PER_SEG-1U;
+	memset(entries[0].valid,0xff,sizeof(entries[0].valid));
+	entries[0].valid[sizeof(entries[0].valid)-1]=0xfe;
+	for(unsigned i=8;i<volume.segment_count_main;i++){
+		entries[i].vblocks=F2FS_BLOCKS_PER_SEG;
+		memset(entries[i].valid,0xff,sizeof(entries[i].valid));
+	}
+	for(unsigned i=1;i<volume.segment_count_main;i++)
+		volume.sit_journal[i].entry=entries[i];
+	volume.sit_journal[0].entry=entries[0];
+	f2fs_put16(checkpoint+116,F2FS_BLOCKS_PER_SEG-1U);
+	fixture.writes=fixture.flushes=0;
+	result=f2fs_resize_commit(&super,4,0);
+	if(result!=ENOSPC||fixture.writes||fixture.flushes){
+		log_error("F2FS preflight rotations result=%d writes=%u flushes=%u",
+			result,fixture.writes,fixture.flushes);
+		failed++;
+	}else log_info("F2FS preflight rotations result=%d writes=%u flushes=%u",
+		result,fixture.writes,fixture.flushes);
 	free(volume.sit_journal);volume.sit_journal=NULL;volume.sit_journal_count=0;
 	return failed?EIO:0;
 }

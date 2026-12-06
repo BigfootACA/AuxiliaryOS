@@ -6,10 +6,53 @@ static uint32_t f2fs_resize_log_segment(const f2fs_volume*volume,unsigned type){
 	return optical_le32(volume->cp+(type>=F2FS_HOT_NODE?36:84)+4*(type%3));
 }
 
+static uint16_t f2fs_resize_log_next(const f2fs_volume*volume,unsigned type){
+	return optical_le16(volume->cp+(type>=F2FS_HOT_NODE?68:116)+2*(type%3));
+}
+
 static bool f2fs_resize_current_log(const f2fs_volume*volume,uint32_t segment){
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++)
 		if(f2fs_resize_log_segment(volume,i)==segment)return true;
 	return false;
+}
+
+static int f2fs_resize_log_free_slots(optical_super*super,
+	const f2fs_volume*volume,uint32_t limit,unsigned type,uint64_t*slots){
+	f2fs_sit_entry entry;
+	uint32_t segment=f2fs_resize_log_segment(volume,type);
+	uint16_t next=f2fs_resize_log_next(volume,type);
+	if(next>F2FS_BLOCKS_PER_SEG)return EUCLEAN;
+	if(segment>=limit){*slots=0;return 0;}
+	int error=f2fs_sit_lookup(super,segment,&entry);
+	if(error)return error;
+	*slots=0;
+	for(unsigned offset=next;offset<F2FS_BLOCKS_PER_SEG;offset++)
+		if(!f2fs_test_bit(offset,entry.valid))(*slots)++;
+	return 0;
+}
+
+static int f2fs_resize_tail_allocations(optical_super*super,
+	const f2fs_volume*volume,const f2fs_resize_layout*plan,
+	uint64_t allocations[F2FS_LOG_COUNT]){
+	for(uint32_t segment=plan->main_segments;
+		segment<volume->segment_count_main;segment++){
+		f2fs_sit_entry entry;
+		int error=f2fs_sit_lookup(super,segment,&entry);
+		if(error)return error;
+		uint32_t valid=entry.vblocks&F2FS_SIT_VBLOCKS_MASK;
+		unsigned type=entry.vblocks>>10;
+		if(type>=F2FS_LOG_COUNT)return EUCLEAN;
+		if(type>=F2FS_HOT_NODE||!valid)continue;
+		if(allocations[type]>UINT64_MAX-valid||
+			allocations[F2FS_HOT_NODE]>UINT64_MAX-valid||
+			allocations[F2FS_COLD_NODE]>UINT64_MAX-(uint64_t)valid*3U)
+			return EOVERFLOW;
+		allocations[type]+=valid;
+		/* Each data update can dirty its inode and three indirect nodes. */
+		allocations[F2FS_HOT_NODE]+=valid;
+		allocations[F2FS_COLD_NODE]+=(uint64_t)valid*3U;
+	}
+	return 0;
 }
 
 int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
@@ -70,7 +113,8 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	uint32_t reserve_root){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	f2fs_resize_layout plan;
-	uint64_t free_segments,required_rotations,log_segments,tail_segments;
+	uint64_t free_segments,required_rotations,log_segments;
+	uint64_t allocations[F2FS_LOG_COUNT]={0};
 	uint32_t orphan_pages;
 	if(!volume||!super)return EINVAL;
 	if(volume->orphan_count)return ENOSPC;
@@ -91,6 +135,18 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 			if(f2fs_resize_log_segment(volume,j)==segment)return EUCLEAN;
 		if(segment>=plan.main_segments)log_segments++;
 	}
+	if((error=f2fs_resize_tail_allocations(super,volume,&plan,allocations)))
+		return error;
+	required_rotations=log_segments;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		uint64_t slots,need,rotations;
+		if((error=f2fs_resize_log_free_slots(super,volume,plan.main_segments,
+			i,&slots)))return error;
+		need=allocations[i]>slots?allocations[i]-slots:0;
+		rotations=(need+F2FS_BLOCKS_PER_SEG-1U)/F2FS_BLOCKS_PER_SEG;
+		if(required_rotations>UINT64_MAX-rotations)return EOVERFLOW;
+		required_rotations+=rotations;
+	}
 	free_segments=0;
 	for(uint32_t seg=0;seg<plan.main_segments;seg++){
 		if(f2fs_resize_current_log(volume,seg))continue;
@@ -98,8 +154,6 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 		if((error=f2fs_sit_lookup(super,seg,&entry)))return error;
 		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))free_segments++;
 	}
-	tail_segments=volume->segment_count_main-plan.main_segments;
-	required_rotations=log_segments+tail_segments;
 	if(free_segments<required_rotations)
 		return ENOSPC;
 	return 0;
