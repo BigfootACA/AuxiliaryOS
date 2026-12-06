@@ -322,6 +322,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if (!r)
 				r = text_printf(b, "NoNewPrivs:\t%d\n",
 						info.no_new_privs ? 1 : 0);
+			if (!r)
+				r = text_printf(b, "Seccomp:\t%u\nSeccomp_filters:\t%u\n",
+					info.seccomp_filters ? 2 : 0, info.seccomp_filters);
 			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
 			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
 			if(!r){

@@ -3,6 +3,7 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<errno.h>
 #if defined(__arm__)||defined(__aarch64__)
 #include<reference/esr.h>
 #endif
@@ -15,6 +16,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 #include"arm-number.h"
+#include<kernel/security/seccomp.h>
 
 #if defined(HAVE_cpu_context_x86_64)
 static long x86_64_syscall_number(uintn_t nr){
@@ -220,6 +222,7 @@ static long x86_64_syscall_number(uintn_t nr){
 		case 311:return SYS_process_vm_writev;
 		case 314:return SYS_sched_setattr;
 		case 316:return SYS_renameat2;
+		case 317:return SYS_seccomp;
 		case 318:return SYS_getrandom;
 		case 319:return SYS_memfd_create;
 		case 320:return SYS_kexec_file_load;
@@ -262,7 +265,21 @@ intn_t syscall_dispatch_arm_eabi(
 	return syscall_dispatch(translated,a0,a1,a2,a3,a4,a5);
 }
 
-bool syscall_handle(cpu_context*ctx){
+static void syscall_set_result(cpu_context*ctx,intn_t result){
+#if defined(HAVE_cpu_context_aarch64)
+	ctx->arm64.x0=(uintn_t)result;
+#elif defined(HAVE_cpu_context_arm)
+	ctx->arm.r0=(uintn_t)result;
+#elif defined(HAVE_cpu_context_x86_64)
+	ctx->x86_64.rax=(uintn_t)result;
+#elif defined(HAVE_cpu_context_riscv)
+	ctx->riscv.gregs[10]=(uintn_t)result;
+#else
+	(void)ctx;(void)result;
+#endif
+}
+
+syscall_result syscall_handle(cpu_context*ctx){
 	task*current;
 	if(unlikely(!ctx))return false;
 #if defined(HAVE_cpu_context_aarch64)
@@ -283,9 +300,25 @@ bool syscall_handle(cpu_context*ctx){
 	return false;
 #endif
 	if((current=task_current()))current->trap_ctx=ctx;
-	if(exec_task_syscall(current,ctx)){
-		if(current)current->trap_ctx=NULL;
-		return true;
+	bool binding_syscall=exec_task_owns_syscall(current,ctx);
+	if(current&&seccomp_reject(current,ctx,binding_syscall)){
+		current->trap_ctx=NULL;
+		return SYSCALL_REJECTED;
+	}
+	if(binding_syscall){
+		exec_fast_result fast=exec_task_fast_trap(current,ctx);
+		if(fast!=EXEC_FAST_NONE){
+			current->trap_ctx=NULL;
+			return fast==EXEC_FAST_DONE?SYSCALL_FAST:SYSCALL_HANDLED;
+		}
+		if(exec_task_syscall(current,ctx)){
+			current->trap_ctx=NULL;
+			return SYSCALL_HANDLED;
+		}
+		/* Classification is final, even if the binding declines execution. */
+		syscall_set_result(ctx,-ENOSYS);
+		current->trap_ctx=NULL;
+		return SYSCALL_REJECTED;
 	}
 #if defined(HAVE_cpu_context_aarch64)
 	cpu->x0=(uint64_t)syscall_dispatch(cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5);
@@ -315,5 +348,5 @@ bool syscall_handle(cpu_context*ctx){
 		cpu->gregs[15]);
 #endif
 	if(current)current->trap_ctx=NULL;
-	return true;
+	return SYSCALL_HANDLED;
 }

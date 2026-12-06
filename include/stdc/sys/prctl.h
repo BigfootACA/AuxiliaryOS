@@ -10,6 +10,8 @@
 #define PR_GET_KEEPCAPS         7
 #define PR_SET_NAME            15
 #define PR_GET_NAME            16
+#define PR_GET_SECCOMP         21
+#define PR_SET_SECCOMP         22
 #define PR_CAPBSET_READ 23
 #define PR_CAPBSET_DROP 24
 #define PR_SET_SECUREBITS 28

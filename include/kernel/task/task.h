@@ -111,6 +111,7 @@ struct task_info_snapshot{
 	uint32_t securebits;
 	bool no_new_privs;
 	uint32_t ngroups;
+	unsigned seccomp_filters;
 	gid_t groups[TASK_NGROUPS];
 	char name[64];
 	uint8_t aux_role;
@@ -383,6 +384,7 @@ struct task{
 #ifdef CONFIG_MM_SELFTEST
 	size_t vmalloc_test_populated,vmalloc_test_released;
 #endif
+	struct seccomp_filter*seccomp;
 	// frames network links made in software are handing on, one within another
 	uint8_t net_nesting;
 	// kthread_stop() asked it to end, which kthread_should_stop() tells it

@@ -15,6 +15,7 @@
 #include<kernel/task/pidfd.h>
 #include<fcntl.h>
 #include<kernel/mm/mempolicy.h>
+#include<kernel/security/seccomp.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -197,6 +198,8 @@ intn_t task_clone(
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
 	if((r=task_creds_copy(child,parent)))goto fail;
+	__atomic_store_n(&child->seccomp,
+		seccomp_filter_get(__atomic_load_n(&parent->seccomp,__ATOMIC_ACQUIRE)),__ATOMIC_RELEASE);
 	if (flags & CLONE_NEWUSER) {
 		child->aux_role = AUX_ROLE_NONE;
 		child->aux_role_instance = 0;

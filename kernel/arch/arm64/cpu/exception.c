@@ -41,6 +41,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 #include<mitigations.h>
 #include<mmu.h>
 #include<reference/mair.h>
@@ -346,32 +347,34 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
  * interrupt after any svc would be read as a repeat of that syscall and
  * execute it a second time.
  */
-static void trap_dispatch(exception_type type,cpu_context*ctx){
+static syscall_result trap_dispatch(exception_type type,cpu_context*ctx){
 	switch(type&EXC_TYPE_MASK){
 		case EXC_TYPE_IRQ:
 		case EXC_TYPE_FIQ:
 			irq_handle(ctx);
-			return;
+			return SYSCALL_NOT_HANDLED;
 		case EXC_TYPE_SYNC:break;
 		// an SError carries no syndrome we can act on
 		default:
 			fatal_exception(type,ctx);
-			return;
+			return SYSCALL_NOT_HANDLED;
 	}
-	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return;
-	if(arm64_handle_break(type,ctx))return;
+	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return SYSCALL_HANDLED;
+	if(arm64_handle_break(type,ctx))return SYSCALL_HANDLED;
 	// an svc from EL0 is a system call
-	if(syscall_handle(ctx))return;
+	syscall_result result=syscall_handle(ctx);
+	if(result!=SYSCALL_NOT_HANDLED)return result;
 	/*
 	 * Give the memory manager a chance before declaring the fault fatal.
 	 * A translation fault in the vmalloc window, or in a region of the
 	 * current process, is resolved by mapping a page and retrying the
 	 * faulting instruction.
 	 */
-	if(mm_handle_fault(ctx))return;
+	if(mm_handle_fault(ctx))return SYSCALL_HANDLED;
 	// anything left that came from user mode kills the task, not the kernel
-	if(proc_user_fault(type,ctx))return;
+	if(proc_user_fault(type,ctx))return SYSCALL_HANDLED;
 	fatal_exception(type,ctx);
+	return SYSCALL_NOT_HANDLED;
 }
 
 /*
@@ -384,13 +387,14 @@ static void trap_dispatch(exception_type type,cpu_context*ctx){
  * an interrupt handler sets need_resched and returns, and by the time we get
  * here the handler has finished and no lock is held.
  */
-static void exception_exit_to_user(cpu_context*ctx){
+static void exception_exit_to_user(cpu_context*ctx,bool resume){
 	task*t;
 	while((t=task_current())&&t->need_resched){
 		t->need_resched=false;
 		schedule();
 	}
-	exec_task_resume(task_current(),ctx);
+	if(resume)exec_task_resume(task_current(),ctx);
+	else sched_handoff_checkpoint();
 	/*
 	 * At most one handler is set up per trip out of the kernel. A second
 	 * pending signal is delivered when the first handler returns through
@@ -438,24 +442,14 @@ void trap_handler(exception_type type,cpu_context*ctx){
 		}
 	}
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
-	if((type&EXC_EL_MASK)==EXC_EL_LOW&&(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC){
-		task*current=task_current();
-		exec_fast_result fast=exec_task_fast_trap(current,ctx);
-		if(fast!=EXEC_FAST_NONE){
-			uint64_t handled=timed?arm_read_cntvct():0;
-			/* Interrupts still reach the full return path, so a busy
-			 * task keeps being scheduled, signalled and frozen. */
-			if(fast==EXEC_FAST_EXIT||current->need_resched||signal_pending(current))
-				exception_exit_to_user(ctx);
-			if(timed)trap_timing_account(start,handled);
-			arch_task_user_vector_return();
-			return;
-		}
-	}
-	trap_dispatch(type,ctx);
+	syscall_result result=trap_dispatch(type,ctx);
 	uint64_t dispatched=timed?arm_read_cntvct():0;
 	// everything below only applies on the way back out to user mode
-	if((type&EXC_EL_MASK)==EXC_EL_LOW)exception_exit_to_user(ctx);
+	if((type&EXC_EL_MASK)==EXC_EL_LOW){
+		task*current=task_current();
+		if(result!=SYSCALL_FAST||!current||current->need_resched||signal_pending(current))
+			exception_exit_to_user(ctx,result!=SYSCALL_REJECTED);
+	}
 	if(timed)trap_timing_account(start,dispatched);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_return();
 }

@@ -24,6 +24,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/security/seccomp.h>
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
@@ -351,6 +352,7 @@ static void task_destroy(task*t){
 	nsproxy_put(t->nsproxy);
 	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
+	seccomp_filter_put(__atomic_load_n(&t->seccomp,__ATOMIC_ACQUIRE));
 	mempolicy_task_release(t);
 	if(t->mm)mm_unref(t->mm);
 	t->files=NULL,t->fs=NULL,t->mm=NULL,t->signals=NULL;

@@ -303,6 +303,7 @@ extern void test_cgroup(void);
 extern void test_namespace(void);
 extern void test_numa(void);
 extern void test_security_p0_priv(void);
+extern void test_seccomp(void);
 extern void test_security_p0_ptrace(void);
 extern void test_security_p0_net(void);
 extern void test_security(void);
@@ -14185,6 +14186,8 @@ int main(int argc,char**argv){
 	extern int ktest_file_caps_limited_probe(void);
 	extern int ktest_file_caps_secure_probe(void);
 	extern int ktest_file_caps_effective_probe(const char *mode);
+	extern int ktest_seccomp_exec_probe(void);
+	if(argc==2&&!strcmp(argv[1],"--seccomp-exec-probe"))return ktest_seccomp_exec_probe();
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
 	extern int ktest_exec_clear_tid_parent(void);
 	extern int ktest_exec_clear_tid_child(const char*path,const char*address);
@@ -14368,6 +14371,7 @@ int main(int argc,char**argv){
 			{"pipe-atomic",test_pipe_atomic_write},
 			{"security",test_security},
 			{"security-p0",test_security_p0_priv},
+			{"seccomp",test_seccomp},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
@@ -14582,6 +14586,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_file_lock);
 	RUN_TEST(test_creds);
 	RUN_TEST(test_security_p0_priv);
+	RUN_TEST(test_seccomp);
 	RUN_TEST(test_security_p0_ptrace);
 	RUN_TEST(test_security_p0_net);
 	ktest_access_run(NULL);

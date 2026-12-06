@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _LINUX_AUDIT_H
+#define _LINUX_AUDIT_H
+#define AUDIT_ARCH_ARM 0x40000028U
+#define AUDIT_ARCH_AARCH64 0xc00000b7U
+#define AUDIT_ARCH_X86_64 0xc000003eU
+#define AUDIT_ARCH_RISCV32 0x400000f3U
+#define AUDIT_ARCH_RISCV64 0xc00000f3U
+#endif

@@ -30,6 +30,13 @@ void exec_task_release(task*owner){
 	binding->ops->release(binding,owner);
 }
 
+bool exec_task_owns_syscall(const task*owner,const cpu_context*context){
+	const exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(!binding)return false;
+	if(binding->ops->owns_syscall)return binding->ops->owns_syscall(binding,owner,context);
+	return binding->ops->syscall||binding->ops->fast_trap;
+}
+
 bool exec_task_syscall(task*owner,cpu_context*context){
 	exec_binding*binding=owner?owner->exec_binding:NULL;
 	if(binding&&binding->ops->syscall)return binding->ops->syscall(binding,owner,context);

@@ -6,11 +6,12 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/kernel.h>
-#include<kernel/task/syscall.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/context.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/task.h>
+#include<kernel/task/syscall.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/signal.h>
 #include<exception.h>
@@ -30,7 +31,6 @@ static void fatal_trap(cpu_context*ctx,uintn_t cause,uintn_t value){
 }
 
 void arch_trap_handler(cpu_context*ctx,uintn_t cause){
-	extern bool syscall_handle(cpu_context*ctx);
 	extern bool mm_handle_fault(cpu_context*ctx);
 	extern void irq_handle(cpu_context*ctx);
 	extern bool clockevent_handle_irq(void);
@@ -42,13 +42,14 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 	}
 	bool user=!!(ctx->riscv.sstatus&RISCV_SSTATUS_SPP)==false;
 	task*t=task_current();
+	syscall_result result=SYSCALL_NOT_HANDLED;
 	if(user&&t)t->user_frame=ctx;
 	if(!(cause&RISCV_SCAUSE_INTR)){
 		#if defined(CONFIG_MM_SELFTEST)&&__riscv_xlen==64
 		extern bool riscv_tlb_test_fault(cpu_context*context);
 		if(riscv_tlb_test_fault(ctx))return;
 		#endif
-		if(syscall_handle(ctx)){
+		if((result=syscall_handle(ctx))!=SYSCALL_NOT_HANDLED){
 			if(ctx->riscv.pc==ctx->riscv.sepc)ctx->riscv.pc+=4;
 		}else if(!mm_handle_fault(ctx)&&!(user&&t&&exec_task_fault(t,ctx))){
 			if(!user)fatal_trap(ctx,cause,ctx->riscv.stval);
@@ -63,7 +64,8 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 		irq_handle(ctx);
 	if(!user)return;
 	while((t=task_current())&&t->need_resched){t->need_resched=false;schedule();}
-	exec_task_resume(task_current(),ctx);
+	if(result!=SYSCALL_REJECTED)exec_task_resume(task_current(),ctx);
+	else sched_handoff_checkpoint();
 	signal_deliver(ctx);
 	signal_restore_deferred_mask(task_current());
 	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||

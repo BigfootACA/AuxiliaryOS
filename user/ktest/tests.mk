@@ -65,6 +65,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/file-lock.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/role-path.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/access.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/vfs-parity.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/seccomp.c.o
 $(O)/user/ktests/ktest.o: $(patsubst $(TOPDIR)/%,$(O)/user/ktests/obj/%.o,$(wildcard $(TOPDIR)/user/ktest/access-*.c))
 
 $(O)/user/ktests/gui-freetype-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/freetype-selftest.c.o

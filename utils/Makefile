@@ -20,6 +20,25 @@ secpolc-selftest: $(O)/utils/secpolc
 	@SECPOLC=$(O)/utils/secpolc TESTDIR=$(O)/secpolc-tests \
 		python3 $(TOPDIR)/tests/secpolc/test_secpolc.py
 
+$(O)/utils/seccomp-filter-test: $(TOPDIR)/utils/seccomp-filter-test.c \
+	$(TOPDIR)/kernel/security/seccomp/filter.c \
+	$(TOPDIR)/kernel/security/seccomp/seccomp-private.h \
+	$(TOPDIR)/include/stdc/linux/filter.h $(TOPDIR)/include/stdc/linux/seccomp.h
+	@mkdir -p $(@D)
+	@$(HOSTCC) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-include $(TOPDIR)/include/stdc/linux/filter.h \
+		-include $(TOPDIR)/include/stdc/linux/seccomp.h \
+		-fno-omit-frame-pointer $(filter %.c,$^) -o $@
+
+seccomp-filter-test: $(O)/utils/seccomp-filter-test
+	$<
+
+$(O)/tests/linux-static/seccomp-probe: $(TOPDIR)/tests/linux-static/seccomp-probe.c
+	@mkdir -p $(@D)
+	@$(CROSS_COMPILE)gcc -static -O2 -Wall -Wextra -Werror $< -o $@
+
+.PHONY: seccomp-filter-test
+
 # The ABI test keeps a value in a fixed register across setjmp and longjmp;
 # GCC cannot prove that it survives and warns although the register is saved.
 target-flags-utils-x86_64-abi.c.o += $(call gcc-only,-Wno-clobbered)

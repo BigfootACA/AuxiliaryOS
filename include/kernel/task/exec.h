@@ -37,7 +37,7 @@ typedef struct exec_memory_access{
 }exec_memory_access;
 
 typedef enum exec_fast_result{
-	/* Not a fast trap: take the general exception path. */
+	/* Not a fast trap: try the binding's syscall handler. */
 	EXEC_FAST_NONE,
 	/* Handled: return to user mode at once. */
 	EXEC_FAST_DONE,
@@ -48,10 +48,12 @@ typedef enum exec_fast_result{
 typedef struct exec_binding_ops{
 	int(*attach)(exec_binding*binding,struct task*owner);
 	void(*release)(exec_binding*binding,struct task*owner);
+	/* Pure classification before filtering; absent means handlers own all calls. */
+	bool(*owns_syscall)(const exec_binding*binding,const struct task*owner,const struct cpu_context*context);
+	/* A claimed trap never falls through to native dispatch. */
 	bool(*syscall)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	bool(*fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
-	/* Optional: synchronous user exceptions the format resolves without the
-	 * general dispatch, before any other handler sees them. */
+	/* Optional shortcut for binding-owned syscall traps after filtering. */
 	exec_fast_result(*fast_trap)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	void(*resume)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	bool(*memory_fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
@@ -163,6 +165,7 @@ extern int exec_task_adopt(struct task*owner,exec_image*image);
 extern void exec_task_release(struct task*owner);
 /* Stage private fd and signal tables, then publish both without failing late. */
 extern int task_exec_unshare(struct task*task);
+extern bool exec_task_owns_syscall(const struct task*owner,const struct cpu_context*context);
 extern bool exec_task_syscall(struct task*owner,struct cpu_context*context);
 extern bool exec_task_fault(struct task*owner,struct cpu_context*context);
 extern exec_fast_result exec_task_fast_trap(struct task*owner,struct cpu_context*context);

@@ -14,6 +14,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/vma.h>
 #include<kernel/soc/cpu.h>
@@ -115,8 +116,9 @@ void x86_trap_handler(cpu_context*ctx){
 			log_debug("x86 context selftest: nested trap preserved %u-byte user frame",X86_CONTEXT_FRAME_SIZE);
 		}
 	}
+	syscall_result result=SYSCALL_NOT_HANDLED;
 	if(r->vector>=32&&r->vector!=0x80)x86_irq_vector(ctx);
-	else if(!syscall_handle(ctx)&&!mm_handle_fault(ctx)){
+	else if((result=syscall_handle(ctx))==SYSCALL_NOT_HANDLED&&!mm_handle_fault(ctx)){
 		if(user){
 			int signal=r->vector==0?SIGFPE:r->vector==6?SIGILL:SIGSEGV;
 			signal_raise(signal,1,r->cr2);
@@ -131,7 +133,8 @@ void x86_trap_handler(cpu_context*ctx){
 	}
 	if(!user)return;
 	while((t=task_current())&&t->need_resched){t->need_resched=false;schedule();}
-	exec_task_resume(task_current(),ctx);
+	if(result!=SYSCALL_REJECTED)exec_task_resume(task_current(),ctx);
+	else sched_handoff_checkpoint();
 	signal_deliver(ctx);
 	signal_restore_deferred_mask(task_current());
 	if(r->rip<VIRT_USER_START||r->rip>=VIRT_USER_END||

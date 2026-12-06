@@ -286,6 +286,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_process_vm_readv 270
 #define SYS_process_vm_writev 271
 #define SYS_renameat2    276
+#define SYS_seccomp      277
 #define SYS_sysinfo      179
 #define SYS_pidfd_send_signal 424
 #define SYS_io_uring_setup 425
@@ -384,11 +385,15 @@ extern uint64_t syscall_count(void);
 #endif
 
 #if defined(HAVE_cpu_context)&&defined(HAVE_bool)
-/*
- * kernel/task/syscall.c: handle an SVC taken from EL0. Returns false when
- * the exception was not a syscall, so the caller can carry on classifying.
- */
-extern bool syscall_handle(cpu_context*ctx);
+typedef enum syscall_result{
+	SYSCALL_NOT_HANDLED,
+	SYSCALL_HANDLED,
+	SYSCALL_FAST,
+	SYSCALL_REJECTED,
+}syscall_result;
+
+/* Rejected calls must return without invoking executable binding resume. */
+extern syscall_result syscall_handle(cpu_context*ctx);
 #endif
 
 #if defined(INITDATA)&&defined(HAVE_syscall_entry)

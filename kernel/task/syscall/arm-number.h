@@ -158,6 +158,8 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_sendmmsg;
 	case 372:
 		return SYS_compat_clock_adjtime32;
+	case 383:
+		return SYS_seccomp;
 	case 384:
 		return SYS_getrandom;
 		// the 32 bit id calls; the 16 bit ones before them are not taken

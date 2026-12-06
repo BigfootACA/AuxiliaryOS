@@ -8,6 +8,7 @@
 #if defined(HAVE_cpu_context_aarch64)
 #include"arm64/thread-state.h"
 #include"arm64/cpu-state.h"
+#include<reference/esr.h>
 #endif
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
@@ -251,6 +252,17 @@ static int memory_access(exec_binding*binding,task*owner,mm_struct*mm,const exec
 #endif
 }
 
+static bool owns_syscall(const exec_binding*binding,const task*owner,const cpu_context*context){
+	(void)binding;(void)owner;
+#if defined(HAVE_cpu_context_aarch64)
+	esr_data esr={.value=context->arm64.esr};
+	return context->arch==ARCH_ARM64&&esr.EC==ESR_EC_SVC_AARCH64;
+#else
+	(void)context;
+	return false;
+#endif
+}
+
 static exec_fast_result fast_trap(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	(void)owner;
@@ -266,6 +278,7 @@ static exec_fast_result fast_trap(exec_binding*binding,task*owner,cpu_context*co
 const exec_binding_ops efi_execution_ops={
 	.attach=attach,
 	.release=release,
+	.owns_syscall=owns_syscall,
 	.syscall=efi_execution_syscall,
 	.fault=fault,
 	.fast_trap=fast_trap,

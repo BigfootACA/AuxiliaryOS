@@ -2763,6 +2763,18 @@ if group_selected fileio;then
 		echo "FAIL fileio-initramfs: test archive shadows the trusted confd executable"
 		FAILURES=$((FAILURES+1))
 	fi
+SECCOMP_ARGS="loglevel=6 poweroff_after_test ktest_only=seccomp"
+if [ "${ARCH:-arm64}" = arm64 ];then
+	SECCOMP_ARGS="$SECCOMP_ARGS driver_selftest=seccomp-binding"
+fi
+run_case "security-seccomp" 2 yes "$SECCOMP_ARGS"
+expect_in "security-seccomp" "$LOGDIR/security-seccomp.log" \
+	'ktest: 10 passed, 0 failed' \
+	'seccomp filter loading, errno and inheritance checks'
+if [ "${ARCH:-arm64}" = arm64 ];then
+	expect_in "security-seccomp" "$LOGDIR/security-seccomp.log" \
+		'seccomp binding self test done: 20 passed, 0 failed' \
+		'seccomp classifies binding traps before filtering and dispatch'
 fi
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"

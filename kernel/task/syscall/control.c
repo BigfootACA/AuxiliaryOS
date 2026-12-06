@@ -17,6 +17,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/security/seccomp.h>
+#include<linux/seccomp.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
@@ -36,6 +38,8 @@
 #define PR_GET_KEEPCAPS         7
 #define PR_SET_NAME            15
 #define PR_GET_NAME            16
+#define PR_GET_SECCOMP         21
+#define PR_SET_SECCOMP         22
 #define PR_CAPBSET_READ 23
 #define PR_CAPBSET_DROP 24
 #define PR_SET_SECUREBITS 28
@@ -297,6 +301,11 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			if(a1!=1||a2||a3||a4)return -EINVAL;
 			t->no_new_privs=true;
 			return 0;
+		case PR_GET_SECCOMP:
+			return seccomp_filter_count(t)?SECCOMP_MODE_FILTER:SECCOMP_MODE_DISABLED;
+		case PR_SET_SECCOMP:
+			if(a1!=SECCOMP_MODE_FILTER)return -EINVAL;
+			return -seccomp_install(t,a2);
 		case PR_GET_NO_NEW_PRIVS:
 			if(a1||a2||a3||a4)return -EINVAL;
 			return t->no_new_privs;

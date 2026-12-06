@@ -9,6 +9,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/security/seccomp.h>
 
 static unsigned task_maps_rows_live;
 
@@ -1227,6 +1228,7 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->cap_ambient=t->cap_ambient;
 		out->securebits = t->securebits;
 		out->no_new_privs = t->no_new_privs;
+		out->seccomp_filters=seccomp_filter_count(t);
 		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
 		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
 		out->aux_role = t->aux_role;
