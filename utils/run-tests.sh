@@ -780,6 +780,7 @@ EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 AUXINSTALL_INITRAMFS="$LOGDIR/auxinstall-initramfs.cpio"
 AUXINSTALL_SERVICE_INITRAMFS="$LOGDIR/auxinstall-service-initramfs.cpio"
+SYNC_FILE_INITRAMFS="$BUILD_DIR/test-sync-file-initramfs.cpio"
 NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 DXE_INITRAMFS="$LOGDIR/dxe-initramfs.cpio"
@@ -1032,6 +1033,7 @@ run_case(){
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	[ "$initrd" = mac ]&&extra="-initrd $BUILD_DIR/test-mac-initramfs.cpio"
+	[ "$initrd" = sync-file ]&&extra="-initrd $SYNC_FILE_INITRAMFS"
 	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
 	[ "$initrd" = auxinstall ]&&extra="-initrd $AUXINSTALL_INITRAMFS"
 	[ "$initrd" = auxinstall-service ]&&extra="-initrd $AUXINSTALL_SERVICE_INITRAMFS"
@@ -1836,6 +1838,10 @@ fi
 [ "${MAC_ENFORCING_TEST:-0}" != 1 ]||[ -s "$BUILD_DIR/test-mac-initramfs.cpio" ]||{
 	echo "missing MAC test initramfs";exit 1;
 }
+if group_selected dmabuf&&[ ! -s "$SYNC_FILE_INITRAMFS" ];then
+	echo "missing sync_file test initramfs: $SYNC_FILE_INITRAMFS"
+	exit 1
+fi
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
 if group_selected user||group_selected security;then
@@ -2248,7 +2254,7 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 fi
 
 for cpus in 1 4;do
-	run_case "dmabuf-smp$cpus" "$cpus" yes \
+	run_case "dmabuf-smp$cpus" "$cpus" sync-file \
 		"loglevel=6 driver_selftest=sync-file,sync-file-linux,sync-file-race kernel_only_test"
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'sync-file self test: [1-9][0-9]* passed, 0 failed' "DMA fence core and sync_file ioctls pass"

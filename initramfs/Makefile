@@ -161,7 +161,6 @@ ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
 linux-static-sync-file := $(O)/tests/linux-static/sync-file-probe
-test-initramfs-deps += $(linux-static-sync-file)
 endif
 ifneq ($(tcc-target),)
 include $(TOPDIR)/libs/tinycc/sdk.mk
@@ -310,7 +309,6 @@ endif
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
-	@cp $(linux-static-sync-file) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-sync-file
 endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
@@ -357,6 +355,20 @@ $(O)/tests/linux-static/sync-file-probe: $(TOPDIR)/tests/linux-static/sync-file-
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
+
+ifneq ($(linux-static-sync-file),)
+ifeq ($(TEST_FIXTURES),1)
+sync-file-root := $(O)/sync-file-initramfs.dir
+$(O)/test-sync-file-initramfs.cpio: $(O)/initramfs.cpio $(linux-static-sync-file) $(TOPDIR)/initramfs/Makefile
+	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
+	@mkdir -p $(sync-file-root)/usr/bin
+	@install -m 0755 $(linux-static-sync-file) $(sync-file-root)/usr/bin/linux-static-sync-file
+	@cp $(O)/initramfs.cpio $@.new
+	@(cd $(sync-file-root) && printf '%s\n' usr usr/bin usr/bin/linux-static-sync-file | cpio --create --quiet --format=newc) >> $@.new
+	@mv $@.new $@
+all: $(O)/test-sync-file-initramfs.cpio
+endif
+endif
 
 $(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
 		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h \

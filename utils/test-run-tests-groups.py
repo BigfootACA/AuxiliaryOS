@@ -372,7 +372,7 @@ class Runner(unittest.TestCase):
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
                      'test-initramfs-concat.cpio', 'test-mac-initramfs.cpio',
-                     'driver-initramfs.cpio',
+                     'driver-initramfs.cpio', 'test-sync-file-initramfs.cpio',
                      'user/esysmgr.elf', 'user/ldso.elf',
                      'utils/efi-fixtures/net-probe.efi'):
             target = self.output / name
