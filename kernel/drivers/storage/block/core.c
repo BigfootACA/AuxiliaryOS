@@ -369,6 +369,14 @@ static int bio_validate(bio*b){
 	if(unlikely(total%block))RET(EINVAL);
 	sectors=total/BLOCK_SECTOR_SIZE;
 	if(unlikely(b->sector>b->disk->capacity||sectors>b->disk->capacity-b->sector))RET(EIO);
+	if(b->op==BIO_WRITE){
+		blk_readonly_policy*policy=NULL;
+		for(gendisk*d=b->disk;d;d=d->parent)if(d->readonly_policy){
+			policy=d->readonly_policy;
+			break;
+		}
+		if(policy&&!blk_readonly_window_contains(policy,b->disk,b->sector,sectors))RET(EROFS);
+	}
 	if(unlikely((r=fence_check(b,sectors))))return r;
 	if(unlikely(b->op==BIO_WRITE&&write_protected_range_owner(
 		b->disk,b->sector,sectors,b->holder,

@@ -35,6 +35,19 @@ typedef struct readonly_fake{
 	uint8_t key[100],buffer[8192];
 }readonly_fake;
 
+static void set_write10(uint8_t*cdb,uint32_t lba,uint16_t blocks){
+	memzero(cdb,10),cdb[0]=SCSI_OP_WRITE_10;
+	cdb[2]=(uint8_t)(lba>>24),cdb[3]=(uint8_t)(lba>>16),cdb[4]=(uint8_t)(lba>>8),
+		cdb[5]=(uint8_t)lba;
+	cdb[7]=(uint8_t)(blocks>>8),cdb[8]=(uint8_t)blocks;
+}
+
+static int block_submit_write(gendisk*disk,bio*bio){
+	(void)disk;bio_endio(bio,0);return 0;
+}
+
+static const block_device_operations write_block_ops={.submit=block_submit_write};
+
 static int program(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
 	readonly_fake*f=p->private;f->programs++;
 	if(slot||key!=&f->view.key||key->size!=100||memcmp(key->bytes,f->key,100))f->bad++;
@@ -173,7 +186,7 @@ static int mcq_submission_test(bool coherent){
 	started=true;
 	check(!cpu_get_current()->atomic_depth&&!cpu_get_current()->irq_frame,"submission begins outside spinlocks and IRQ context");
 	check(!scsi_read_blocks(d,0,1,buffer)&&!q->mcq_inflight,"unguarded real queue and completion return");
-	blk_readonly_init(&q->readonly);
+	blk_readonly_init(&q->readonly),q->readonly.enabled=true;
 	check(!qcom_ufs_board_serial(q,serial,sizeof(serial)),"guarded descriptor queries use the real MCQ path");
 	uint64_t started_ms=timer_read_milliseconds(),log_start=log_stored_bytes();
 	for(unsigned i=0;i<reads;i++){
@@ -236,30 +249,158 @@ static int storage_readonly_selftest(void){
 	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
 	{
 		static qcom_ufs staged;
-		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged};
-		static scsi_device device={.host=&host,.lun=0,.sector_size=512};
-		static gendisk root={.capacity=200000,.logical_block_size=512};
-		static gendisk userdata={.parent=&root,.start_sector=1000,.capacity=100000,
-			.logical_block_size=512,.part_label="userdata",.private=&device};
-		uint8_t data[512],cdb[10]={SCSI_OP_WRITE_10};
 		memzero(&staged,sizeof(staged));
-		staged.host=&host,staged.readonly.enabled=true,staged.readonly.lock=spinlock_initiator;
-		root.readonly_policy=&staged.readonly,root.queue=&device.queue;
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged,
+			.max_lun=SCSI_MAX_LUNS};
+		static scsi_device device={.host=&host,.lun=4,.sector_size=512,.online=true,.users=1};
+		static gendisk userdata={.start_sector=1000,.capacity=100000,
+			.logical_block_size=512,.part_label="userdata",.private=&device,
+			.partition={.scheme=BLK_PARTITION_GPT,.unique_guid={1}}};
+		static uint8_t data[512],cdb[10]={SCSI_OP_WRITE_10};
+		static qcom_ufs_write_window_handle*window_handle;
+		device.disk=(gendisk){.capacity=200000,.logical_block_size=512,.private=&device,
+			.diskseq=0x4004,.media_generation=0x5004};
+		userdata.parent=&device.disk,device.disk.partitions[0]=&userdata;
+		staged.host=&host,mutex_init(&host.lock,"ufs-test");
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		device.disk.readonly_policy=&staged.readonly,device.disk.queue=&device.queue;
 		userdata.readonly_policy=&staged.readonly,userdata.queue=&device.queue;
-		host.devices=&device,device.disk=userdata;
-		cdb[8]=1;
-		check(!qcom_ufs_readonly_open_window(&userdata,QCOM_UFS_WRITE_WINDOW_USERDATA,0,100000),
-			"open a GPT-named userdata write window");
-		scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+		host.devices=&device;
+		check(qcom_ufs_readonly_open_window(&userdata,&staged,QCOM_UFS_WRITE_WINDOW_USERDATA,
+			0,8,&window_handle)==EOPNOTSUPP&&!window_handle,
+			"legacy userdata pre-S11 window is disabled");
+		static scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
 			.direction=SCSI_DATA_TO_DEVICE};
 		memcpy(write.cdb,cdb,sizeof(cdb));
-		check(!qcom_ufs_readonly_queue(&staged,&write),"window permits an in-range WRITE(10)");
-		write.cdb[5]=0x01;
 		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
-			"window refuses an out-of-range WRITE(10)");
-		check(qcom_ufs_readonly_close_window(&userdata)==0,"close the audited userdata window");
-		write.cdb[5]=0;
-		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,"closed window refuses writes");
+			"Writes remain denied without an S11 window");
+	}
+	{
+		static qcom_ufs staged;
+		memzero(&staged,sizeof(staged));
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged};
+		static scsi_device device={.host=&host,.lun=0xc4,.sector_size=512};
+		static gendisk root={.capacity=200000,.logical_block_size=512,.private=&device};
+		static gendisk userdata={.parent=&root,.start_sector=1000,.capacity=100000,
+			.logical_block_size=512,.part_label="userdata",.private=&device,
+			.partition.scheme=BLK_PARTITION_GPT};
+		static uint8_t data[512]={0};
+		static scsi_command write={.device=&device,.cdb_len=12,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		staged.host=&host,host.devices=&device,device.disk=userdata,mutex_init(&host.lock,"ufs-test");
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		root.readonly_policy=&staged.readonly,userdata.readonly_policy=&staged.readonly;
+		write.cdb[0]=0xb5,write.cdb[1]=0xec,write.cdb[3]=1,write.cdb[8]=2;
+		data[507]=1,data[511]=1;
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
+			"RPMB writes remain refused without a write window");
+	}
+	{
+		static qcom_ufs staged;
+		memzero(&staged,sizeof(staged));
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged};
+		static scsi_device device={.host=&host,.lun=0,.sector_size=512};
+		static gendisk root={.capacity=200000,.logical_block_size=512,.private=&device};
+		static gendisk userdata={.parent=&root,.start_sector=1000,.capacity=100000,
+			.logical_block_size=512,.part_label="userdata",.private=&device,
+			.partition.scheme=BLK_PARTITION_GPT};
+		static uint8_t data[512]={0};
+		static scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		staged.host=&host,host.devices=&device,device.disk=userdata,mutex_init(&host.lock,"ufs-test");
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		root.readonly_policy=&staged.readonly,userdata.readonly_policy=&staged.readonly;
+		write.cdb[0]=0x42;
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
+			"UNMAP is refused before the UPIU doorbell");
+	}
+	{
+		static qcom_ufs staged;
+		memzero(&staged,sizeof(staged));
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged};
+		static scsi_device device={.host=&host,.lun=0,.sector_size=512};
+		static gendisk root={.capacity=200000,.logical_block_size=512,.private=&device};
+		static gendisk userdata={.parent=&root,.start_sector=1000,.capacity=100000,
+			.logical_block_size=512,.part_label="userdata",.private=&device,
+			.partition.scheme=BLK_PARTITION_GPT};
+		static uint8_t data[512]={0};
+		static scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		staged.host=&host,host.devices=&device,device.disk=userdata,mutex_init(&host.lock,"ufs-test");
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		root.readonly_policy=&staged.readonly,userdata.readonly_policy=&staged.readonly;
+		write.cdb[0]=SCSI_OP_WRITE_10,write.cdb[3]=3,write.cdb[4]=232,write.cdb[8]=1;
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
+			"writes are refused before a window is opened");
+	}
+	{
+		static qcom_ufs staged;
+		memzero(&staged,sizeof(staged));
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged,
+			.max_lun=SCSI_MAX_LUNS};
+		static scsi_device device={.host=&host,.lun=4,.sector_size=512,.online=true,.users=1};
+		static gendisk userdata={.start_sector=50000,.capacity=10000,
+			.logical_block_size=512,.part_label="userdata",
+			.partition={.scheme=BLK_PARTITION_GPT,.unique_guid={1}}};
+		static uint8_t data[512]={0};
+		static blk_crypto_key key;
+		static uint8_t owner;
+		static qcom_ufs_fs_verifier*fs_verifier;
+		static qcom_ufs_s11_window window={.new_end=50001,.old_end=60000,.target_lun=4,.range_count=4,
+			.ranges={{51000,8},{52000,8},{53000,8},{54000,16}}};
+		static scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		device.disk=(gendisk){.capacity=200000,.logical_block_size=512,.private=&device,
+			.diskseq=0x4004,.media_generation=0x5004,.registered=true};
+		device.users=1,userdata.registered=true;
+		userdata.parent=&device.disk,device.disk.partitions[0]=&userdata;
+		staged.host=&host,host.devices=&device,mutex_init(&host.lock,"ufs-test");
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		device.disk.readonly_policy=&staged.readonly;
+		static qcom_ufs_fs_verified_info info={.fs_end=50001,.target_lun=4,
+			.userdata_name_len=8,.userdata_name="userdata",.userdata_guid={1}};
+		static qcom_ufs_fs_verified_token*fs_token;
+		staged.readonly_bound=true,staged.readonly_key=&key;
+		staged.readonly_lun=device.lun,staged.readonly_start=userdata.start_sector;
+		staged.readonly_sectors=userdata.capacity;
+		check(!qcom_ufs_readonly_arm_fs_verified(&device.disk,&key,&owner,&fs_verifier),"trusted verifier arms S10");
+		check(!qcom_ufs_readonly_begin_fs_verified(&device.disk,fs_verifier,&info,&fs_token),"trusted S10 transition starts");
+		check(!qcom_ufs_readonly_commit_fs_verified(&device.disk,fs_token),"trusted S10 transition commits");
+		check(!qcom_ufs_readonly_open_s11_window(&device.disk,fs_token,&window,&staged.readonly_window_handle),
+			"S11 host window accepts multiple tail ranges");
+		set_write10(write.cdb,51000,1);
+		check(!qcom_ufs_readonly_queue(&staged,&write),"S11 window permits a listed staging range");
+		staged.readonly_pending=false,staged.readonly_window_issued=staged.readonly_window_queued;
+		staged.readonly_window_completed=staged.readonly_window_issued;
+		set_write10(write.cdb,0,1);
+		check(qcom_ufs_readonly_queue(&staged,&write)==EROFS,
+			"S11 keeps the primary GPT read-only");
+	}
+	{
+		static blk_readonly_policy policy;
+		static request_queue queue;
+		static gendisk disk={.capacity=200000,.logical_block_size=512,.queue=&queue,
+			.ops=&write_block_ops,.registered=true};
+		static uint8_t data[512];
+		static bio_vec vec={.data=data,.len=sizeof(data)};
+		static bio bio;
+		static blk_readonly_range ranges[2]={{51000,8},{52000,8}};
+		blk_readonly_init(&policy),disk.readonly_policy=&policy;
+		memzero(&bio,sizeof(bio));
+		bio.disk=&disk,bio.sector=51000,bio.op=BIO_WRITE,bio.vecs=&vec,bio.vec_count=1,
+			bio.bytes=sizeof(data);
+		check(blk_readonly_window_begin_ranges(&policy,&disk,ranges,2)==0,
+			"block policy accepts multiple exact ranges");
+		check(blk_readonly_window_contains(&policy,&disk,51000,1)&&
+			blk_readonly_window_contains(&policy,&disk,52000,1)&&
+			blk_readonly_window_contains(&policy,&disk,51007,1)&&
+			!blk_readonly_window_contains(&policy,&disk,51008,1),
+			"block policy admits only whole listed ranges");
+		check(!submit_bio(&bio),"direct BIO write is admitted only inside the exact block window");
+		memzero(&bio,sizeof(bio));
+		bio.disk=&disk,bio.sector=53000,bio.op=BIO_WRITE,bio.vecs=&vec,bio.vec_count=1,
+			bio.bytes=sizeof(data);
+		check(submit_bio(&bio)==EROFS,"direct BIO write outside the exact block window is refused");
 	}
 	static const struct{uint8_t op,size;unsigned bytes;} cases[]={
 		{0,6,0},{3,6,18},{0x1a,6,4},{0x5a,10,8},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
@@ -391,6 +532,8 @@ static int storage_readonly_selftest(void){
 	f=zalloc(sizeof(*f));
 	if(!f)goto out;
 	check(!init(f),"new fixture after terminal install failure");
+	static scsi_host upiu_host={.template=&qcom_ufs_scsi_template};
+	mutex_init(&upiu_host.lock,"ufs-test"),upiu_host.hostdata=q,q->host=&upiu_host;
 	q->descriptors=descriptors,q->descriptors_dma=0x100000;
 	q->utrd=(void*)descriptors,q->request=descriptors+QCOM_UFS_UCD_OFFSET;
 	q->prd=(void*)(q->request+QCOM_UFS_PRDT_OFFSET);
@@ -402,8 +545,10 @@ static int storage_readonly_selftest(void){
 		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_STRING,1},
 	};
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned i=0;i<=ARRAY_SIZE(queries);i++){
-		blk_readonly_init(&q->readonly);q->mcq_enabled=mcq;
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->mcq_enabled=mcq;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
+		q->readonly_device_init=i<ARRAY_SIZE(queries)&&queries[i].op==UFS_QUERY_SET_FLAG;
+		q->readonly_init_set=false;
 		if(i<ARRAY_SIZE(queries)){
 			if(queries[i].op==UFS_QUERY_READ_DESC){
 				q->request[0]=UFS_UPIU_QUERY_REQ,q->request[5]=UFS_QUERY_FUNC_READ;
@@ -415,17 +560,18 @@ static int storage_readonly_selftest(void){
 			"encode baseline management descriptor");
 		check(!qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)&&
 			!blk_readonly_stopped(&q->readonly),"NOP and startup queries pass both guarded submission paths");
+		q->readonly_device_init=false;
 	}
 	for(unsigned op=0;op<256;op++){
 		if(op==UFS_QUERY_READ_DESC||op==UFS_QUERY_READ_FLAG||op==UFS_QUERY_SET_FLAG)continue;
-		blk_readonly_init(&q->readonly);
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;
 		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed query fixture");
 		q->request[12]=op;
 		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS&&
 			blk_readonly_stopped(&q->readonly),"attribute descriptor and other unsupported query operations stop");
 	}
 	for(unsigned idn=0;idn<256;idn++)if(idn!=UFS_QUERY_FDEVICEINIT){
-		blk_readonly_init(&q->readonly);
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;
 		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed flag fixture");
 		q->request[13]=idn;
 		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS,
@@ -434,7 +580,7 @@ static int storage_readonly_selftest(void){
 	scsi_command c={.device=&f->device,.cdb_len=10,.direction=SCSI_DATA_FROM_DEVICE,.data=f->buffer,.data_len=4096};
 	c.cdb[0]=0x28,c.cdb[8]=1;
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned mutation=0;mutation<10;mutation++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_queued=q->readonly_issued=0;q->mcq_enabled=mcq;
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;q->readonly_queued=q->readonly_issued=0;q->mcq_enabled=mcq;
 		check(!qcom_ufs_readonly_queue(q,&c),"upper read accepted before encoded snapshot");
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_COMMAND,q->request[1]=UFS_UPIU_FLAG_READ;
@@ -452,7 +598,7 @@ static int storage_readonly_selftest(void){
 		r=qcom_ufs_readonly_issue(q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,4096,NULL,NULL);
 		check(mutation?r==EROFS&&!q->readonly_issued:!r&&q->readonly_issued==1,"common pre-doorbell guard stops substitution for both MCQ and legacy");
 	}
-	blk_readonly_init(&q->readonly);q->readonly_pending=false;
+	blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 	check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,4096,NULL,NULL)==EROFS,"raw encoded command cannot bypass queue policy");
 	check(!init(f),"new owned crypto descriptor fixture");
 	check(!blk_crypto_profile_init(&q->crypto_profile,4),"initialize isolated UFS crypto profile");
@@ -463,7 +609,7 @@ static int storage_readonly_selftest(void){
 	c.crypt_key=&f->view.key;c.crypt_keyslot=other;c.cdb[5]=16;
 	q->readonly_bound=true;q->readonly_start=128;q->readonly_sectors=129;q->readonly_lun=0;q->readonly_key=&f->view.key;
 	for(unsigned mutation=0;mutation<5;mutation++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 		c.crypt_dun[0]=0;c.crypt_dun[1]=0;c.cdb[5]=16;c.crypt_key=&f->view.key;
 		if(mutation==1)c.crypt_dun[0]=16;
 		if(mutation==2)c.crypt_dun[1]=1;
@@ -478,7 +624,7 @@ static int storage_readonly_selftest(void){
 	q->readonly_bound=false;
 	f->device.lun=0xc4;c.crypt_key=NULL;c.crypt_keyslot=NULL;
 	for(unsigned type=0;type<7;type++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 		q->readonly_rpmb_size=256;q->readonly_rpmb_sense=true;q->readonly_rpmb_count=0;
 		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=type;
 		memzero(c.cdb,sizeof(c.cdb));c.cdb_len=12;c.cdb[0]=0xb5;c.cdb[1]=0xec;c.cdb[3]=1;c.cdb[8]=2;
@@ -486,11 +632,11 @@ static int storage_readonly_selftest(void){
 		r=qcom_ufs_readonly_queue(q,&c);
 		check(type==4?!r:r!=0,"RPMB firewall allows only authenticated READ requests, never counter key write or result-read");
 	}
-	blk_readonly_init(&q->readonly);q->readonly_pending=false;
+	blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 	memzero(f->buffer,512);f->buffer[504]=1;f->buffer[505]=44;f->buffer[506]=0;f->buffer[507]=34;f->buffer[511]=4;
 	check(!qcom_ufs_readonly_queue(q,&c),"RPMB read address uses 256-byte units in both halves of the device");
 	for(unsigned mutation=0;mutation<4;mutation++){
-		blk_readonly_init(&q->readonly);q->readonly_pending=false;
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=4;
 		if(mutation==0)f->buffer[0]=1;
 		if(mutation==1)f->buffer[507]=0;
@@ -499,7 +645,7 @@ static int storage_readonly_selftest(void){
 		check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB unexpected bytes zero count range overflow or unknown size stop");
 		q->readonly_rpmb_size=256;
 	}
-	blk_readonly_init(&q->readonly);q->readonly_pending=false;
+	blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 	c.cdb[0]=0xa2;c.data_len=34U*512U;c.cdb[8]=0x44;c.direction=SCSI_DATA_FROM_DEVICE;
 	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB IN cannot run without a preceding accepted OUT");
 	q->readonly_finished=true;

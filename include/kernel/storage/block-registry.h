@@ -85,9 +85,11 @@ typedef void(*blk_registry_snapshot_test_hook)(void*context);
 extern void blk_registry_test_set_snapshot_hook(blk_registry_snapshot_test_hook hook,void*context);
 #endif
 extern uint64_t blk_disk_sequence(gendisk*disk);
+extern void blk_disk_bump_partition_generation(gendisk*disk);
 
 /* Every successful lookup owns a temporary disk and parent opener pin. */
 extern gendisk*blk_disk_get_by_id(uint64_t id);
+extern gendisk*blk_disk_get(gendisk*disk);
 extern gendisk*blk_disk_probe_get_by_id(uint64_t id);
 extern void blk_disk_probe_put(gendisk*disk);
 extern void blk_disk_probe_stop(gendisk*disk);

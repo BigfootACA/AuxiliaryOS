@@ -208,6 +208,58 @@ static int ufs_qcom_protocol_selftest(void){
 	q.mcq_cq=ufs_test_mcq_cq;
 	q.mcq_cq_dma=0x301000U;
 	q.hci_version = UFS_HCI_VERSION_10;
+	{
+		static qcom_ufs staged;
+		memzero(&staged,sizeof(staged));
+		static scsi_host host={.template=&qcom_ufs_scsi_template,.hostdata=&staged,
+			.max_lun=SCSI_MAX_LUNS};
+		static scsi_device device={.host=&host,.lun=4,.sector_size=512,.online=true,.users=1};
+		static gendisk userdata={.start_sector=1000,.capacity=10000,
+			.logical_block_size=512,.part_label="userdata",
+			.partition={.scheme=BLK_PARTITION_GPT,.unique_guid={1}}};
+		static uint8_t data[512]={0},cdb[10]={SCSI_OP_WRITE_10};
+		static scsi_command write={.device=&device,.cdb_len=10,.data=data,.data_len=512,
+			.direction=SCSI_DATA_TO_DEVICE};
+		static blk_crypto_key key;
+		static uint8_t owner;
+		static qcom_ufs_fs_verifier*verifier;
+		static qcom_ufs_fs_verified_token*token;
+		static qcom_ufs_s11_window window={.new_end=10001,.old_end=11000,.target_lun=4,.range_count=4,
+			.ranges={{10010,8},{10100,8},{10200,8},{10300,16}}};
+		staged.host=&host,mutex_init(&host.lock,"ufs-test"),staged.request=q.request,staged.utrd=q.utrd,staged.prd=q.prd;
+		staged.response=q.response;
+		staged.descriptors=q.descriptors,staged.descriptors_dma=q.descriptors_dma;
+		staged.bounce=q.bounce,staged.bounce_dma=q.bounce_dma,staged.hci_version=q.hci_version;
+		host.devices=&device,device.disk.capacity=20000,device.disk.logical_block_size=512;
+		device.disk.private=&device,device.disk.diskseq=0x4004,device.disk.media_generation=0x5004;
+		device.disk.readonly_policy=&staged.readonly,device.disk.partitions[0]=&userdata;
+		device.disk.registered=true,userdata.registered=true,device.users=1;
+		userdata.parent=&device.disk;
+		blk_readonly_init(&staged.readonly),staged.readonly.enabled=true;
+		static qcom_ufs_fs_verified_info info={.fs_end=10000,.target_lun=4,
+			.userdata_name_len=8,.userdata_name="userdata",.userdata_guid={1}};
+		staged.readonly_bound=true,staged.readonly_key=&key;
+		staged.readonly_lun=device.lun,staged.readonly_start=userdata.start_sector;
+		staged.readonly_sectors=userdata.capacity;
+		check(!qcom_ufs_readonly_arm_fs_verified(&device.disk,&key,&owner,&verifier),"trusted verifier arms UPIU S10");
+		check(!qcom_ufs_readonly_begin_fs_verified(&device.disk,verifier,&info,&token),"trusted UPIU S10 starts");
+		check(!qcom_ufs_readonly_commit_fs_verified(&device.disk,token),"trusted UPIU S10 commits");
+		check(!qcom_ufs_readonly_open_s11_window(&device.disk,token,&window,&staged.readonly_window_handle),"UPIU S11 opens exact ranges");
+		cdb[2]=0,cdb[3]=0,cdb[4]=0x27,cdb[5]=0x1a,cdb[8]=1,memcpy(write.cdb,cdb,sizeof(cdb));
+		check(!qcom_ufs_readonly_queue(&staged,&write)&&
+			!qcom_ufs_prepare_utrd(&staged,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_HOST_TO_DEVICE,512,NULL,NULL),
+			"UPIU S11 accepts a staging-range WRITE(10)");
+		uint32_t bytes=ufs_be32(512);memzero(staged.request,QCOM_UFS_UPIU_SIZE);
+		staged.request[0]=UFS_UPIU_COMMAND,staged.request[1]=UFS_UPIU_FLAG_WRITE;
+		staged.request[2]=device.lun;
+		memcpy(staged.request+12,&bytes,4),memcpy(staged.request+16,write.cdb,10);
+		check(!qcom_ufs_readonly_issue(&staged,UFS_UTP_CMD_SCSI,
+			UFS_UTP_DIR_HOST_TO_DEVICE,512,NULL,NULL),
+			"UPIU S11 doorbell accepts the encoded staging write");
+		staged.utrd->header[8]=UFS_OCS_SUCCESS,staged.response[6]=UFS_SCSI_STATUS_GOOD;
+		write.resid=0,qcom_ufs_readonly_complete(&staged,&write,0);
+		check(!qcom_ufs_readonly_close_window(staged.readonly_window_handle),"UPIU S11 closes after completion");
+	}
 	check(qcom_ufs_setup_lists(NULL)==EINVAL,"reject missing UFS request-list state");
 	memzero(ufs_test_registers,sizeof(ufs_test_registers));
 	q.capabilities = UFS_CAP_MCQ | UFS_CAP_LEGACY_REMOVED;
@@ -702,14 +754,16 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&key==5&&asc==0x24&&ascq==1,
 		"decode fixed-format key ASC ASCQ without exporting sense payload");
 	command.sense_len=13;
-	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&qcom_ufs_decode_sense(&command,&key,&asc,NULL),
+	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&
+		qcom_ufs_decode_sense(&command,&key,&asc,NULL),
 		"require the ASCQ byte without changing existing shorter sense consumers");
 	command.sense[0]=0x72,command.sense[1]=6,command.sense[2]=0x29,command.sense[3]=2;
 	command.sense_len=4;
 	check(qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&key==6&&asc==0x29&&ascq==2,
 		"decode descriptor-format key ASC ASCQ");
 	command.sense_len=3;
-	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&qcom_ufs_decode_sense(&command,&key,&asc,NULL),
+	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&
+		qcom_ufs_decode_sense(&command,&key,&asc,NULL),
 		"reject truncated descriptor ASCQ but preserve key ASC consumers");
 	command.sense_len=0;
 	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&!qcom_ufs_decode_sense(NULL,&key,&asc,&ascq),

@@ -178,6 +178,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 	p->read_only=d->read_only;
 	p->erase_read_only=d->erase_read_only;
 	p->hardware_read_only=d->hardware_read_only;
+	p->readonly_policy=d->readonly_policy;
 	p->removable=d->removable;
 	p->no_media=d->no_media;
 	p->write_caching=d->write_caching;
@@ -298,6 +299,10 @@ static int parse_partitions_locked(gendisk*disk){
 	ratio=block/BLOCK_SECTOR_SIZE;
 	if(unlikely(block<BLOCK_SECTOR_SIZE||block%BLOCK_SECTOR_SIZE||!ratio))RET(EINVAL);
 	if(unlikely((r=blk_disk_enter_io(disk))))return r;
+	if(disk->readonly_policy&&blk_readonly_window_disk_open(disk->readonly_policy,disk)){
+		r=EBUSY;
+		goto out;
+	}
 	if(unlikely(!(sector=malloc(block)))){
 		r=ENOMEM;
 		goto out;
@@ -305,6 +310,7 @@ static int parse_partitions_locked(gendisk*disk){
 	r=blk_read(disk,0,sector,block);
 	if(!r)r=partition_parse(disk,sector,ratio);
 	if(disk->partition_scan&&disk->partition_scan->error)r=disk->partition_scan->error;
+	if(!r)blk_disk_bump_partition_generation(disk);
 	free(sector);
 out:
 	blk_disk_exit_io(disk);

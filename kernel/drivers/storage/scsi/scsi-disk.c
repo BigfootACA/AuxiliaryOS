@@ -19,6 +19,7 @@
 #include<kernel/core/of.h>
 #include<kernel/storage/scsi.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/ufs-readonly.h>
 #include"scsi-internal.h"
 
 #define SCSI_ROM_MAJOR 11U
@@ -161,6 +162,8 @@ out:
 static int scsi_disk_flush(gendisk*disk){
 	scsi_device*d=disk?disk->private:NULL;
 	if(unlikely(!d||!d->online||!d->host->online))RET(ENODEV);
+	if(d->host->readonly_policy&&blk_readonly_window_open(d->host->readonly_policy)&&
+		!qcom_ufs_readonly_window_allows(disk))RET(EROFS);
 	return scsi_synchronize_cache(d);
 }
 

@@ -179,6 +179,7 @@ VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
+VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
@@ -2346,6 +2347,17 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
 	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
 		'ARM SMMU handoff self test done: 3 passed, 0 failed' "stream handoff preserves the selected policy"
+fi
+
+if [ "${CONFIG_UFS:-n}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
+	run_case "ufs-policy" 2 yes "loglevel=6 driver_selftest=storage-readonly,ufs-qcom-protocol,ufs-staged-write-policy kernel_only_test"
+	for test in storage-readonly ufs-qcom-protocol ufs-staged-write-policy;do
+		expect_in "ufs-policy" "$LOGDIR/ufs-policy.log" \
+			"finished $test in [0-9]+ ms" "UFS policy selftest $test ran"
+	done
+elif group_selected ufs-policy;then
+	echo "FAIL ufs-policy: CONFIG_UFS and CONFIG_FULL_SELFTEST are required"
+	FAILURES=$((FAILURES+1))
 fi
 
 for cpus in 1 4;do

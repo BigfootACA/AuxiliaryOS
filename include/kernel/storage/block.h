@@ -44,6 +44,7 @@ extern "C"{
 #define BLKGETDISKSEQ 0x80081280U
 #define BLKDISCARD 0x1277U
 #define BLKSECDISCARD 0x127DU
+#define BLK_READONLY_MAX_RANGES 10U
 
 #define BLK_CRYPTO_MAX_RAW_KEY_SIZE 64U
 #define BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE 128U
@@ -57,16 +58,23 @@ extern "C"{
 #define BIO_CRYPT_RAW_VIEW BIT(2)
 
 typedef uint64_t sector_t;
+typedef struct gendisk gendisk;
+typedef struct blk_readonly_range{
+	sector_t start,sectors;
+}blk_readonly_range;
 typedef struct blk_readonly_policy{
 	spinlock lock;
 	uint64_t refused;
-	bool enabled,stopped;
+	gendisk*window_disk;
+	sector_t window_start,window_sectors;
+	blk_readonly_range window_ranges[BLK_READONLY_MAX_RANGES];
+	unsigned window_range_count;
+	bool enabled,stopped,window_open;
 }blk_readonly_policy;
 typedef struct bio_vec bio_vec;
 typedef struct bio bio;
 typedef struct request request;
 typedef struct request_queue request_queue;
-typedef struct gendisk gendisk;
 typedef struct blk_partition_scan blk_partition_scan;
 typedef struct blk_range_claim blk_range_claim;
 struct blk_write_fence;
@@ -363,6 +371,7 @@ struct gendisk{
 	/* The whole disk serializes generation changes with cached read delivery. */
 	struct rw_semaphore media_lock;
 	uint64_t media_generation;
+	uint64_t partition_generation;
 	uint64_t read_bytes,write_bytes,read_ops,write_ops,errors;
 	list registry_node;
 };
@@ -372,6 +381,15 @@ extern void blk_readonly_init(blk_readonly_policy*policy);
 extern int blk_readonly_check(blk_readonly_policy*policy,bio_op op);
 extern int blk_readonly_refuse(blk_readonly_policy*policy);
 extern bool blk_readonly_stopped(blk_readonly_policy*policy);
+extern int blk_readonly_window_begin(blk_readonly_policy*policy,gendisk*disk,
+	sector_t start,sector_t sectors);
+extern int blk_readonly_window_begin_ranges(blk_readonly_policy*policy,gendisk*disk,
+	const blk_readonly_range*ranges,unsigned count);
+extern void blk_readonly_window_end(blk_readonly_policy*policy);
+extern bool blk_readonly_window_open(blk_readonly_policy*policy);
+extern bool blk_readonly_window_disk_open(blk_readonly_policy*policy,gendisk*disk);
+extern bool blk_readonly_window_contains(blk_readonly_policy*policy,gendisk*disk,
+	sector_t start,sector_t sectors);
 /* Allocation belongs to the block core; partitions share their parent's. */
 extern blk_disk_identity*blk_disk_identity_get(gendisk*disk);
 extern void blk_disk_identity_put(gendisk*disk);

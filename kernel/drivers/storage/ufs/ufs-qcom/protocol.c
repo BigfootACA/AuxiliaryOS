@@ -15,7 +15,7 @@ static int qcom_ufs_dme_set(qcom_ufs*q,uint32_t attr,uint32_t value){
 static int qcom_ufs_hce_start(qcom_ufs*q){
 	uint32_t enable=UFS_HCE_ENABLE;
 	int r=EIO;
-	if(q->readonly_bound)return blk_readonly_refuse(&q->readonly);
+	if(q->readonly_bound||q->readonly_window_open)return blk_readonly_refuse(&q->readonly);
 	if(q->crypto_initialized)enable|=UFS_HCE_CRYPTO_GENERAL_ENABLE;
 	for(unsigned attempt=0;attempt<3;attempt++){
 		qcom_ufs_write(q,UFS_REG_CONTROLLER_ENABLE,0);
@@ -251,7 +251,7 @@ static int qcom_ufs_issue(
 		if(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0))return EBUSY;
 	}
 	if((r=qcom_ufs_prepare_utrd(q,command_type,direction,length,keyslot,dun))!=0)return r;
-	if((r=qcom_ufs_readonly_issue(q,command_type,direction,length,keyslot,dun))!=0)return r;
+	if((r=qcom_ufs_readonly_issue_locked(q,command_type,direction,length,keyslot,dun))!=0)return r;
 	if(q->mcq_enabled){
 		if (!qcom_ufs_mcq_begin(q))
 			return EBUSY;
@@ -512,7 +512,11 @@ static int qcom_ufs_device_init(qcom_ufs*q){
 	do{
 		r=qcom_ufs_nop(q);
 	}while(qcom_ufs_dev_init_retry(retries--,r));
-	if(r||(r=qcom_ufs_query_flag(q,UFS_QUERY_SET_FLAG,NULL))!=0)return r;
+	if(r)return r;
+	q->readonly_device_init=!q->online&&!q->readonly_init_set;
+	r=qcom_ufs_query_flag(q,UFS_QUERY_SET_FLAG,NULL);
+	q->readonly_device_init=false;
+	if(r)return r;
 	for(unsigned elapsed=0;elapsed<1500;elapsed++){
 		if((r=qcom_ufs_query_flag(q,UFS_QUERY_READ_FLAG,&active))!=0)return r;
 		if(!active)return 0;
@@ -692,7 +696,10 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 	qcom_ufs_bw max=qcom_ufs_bw_table[QCOM_UFS_BW_MAX][0][0];
 	bool was_online=q->online;
 	int r;
-	if(q->readonly_bound)return blk_readonly_refuse(&q->readonly);
+	if(q->readonly.enabled&&(blk_readonly_stopped(&q->readonly)||q->readonly_init_set||
+		q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||
+		q->readonly_s11_used||q->readonly_stage||q->readonly_window_open||
+		q->readonly_window_closing))return blk_readonly_refuse(&q->readonly);
 	q->online=false,q->hs_mode=false;
 	if(q->icc_ddr&&(r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0)
 		return r;
@@ -949,7 +956,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	invalid|=cmd->crypt_key&&(!cmd->data_len||cmd->direction==SCSI_DATA_NONE);
 	invalid|=cmd->data_len>QCOM_UFS_BOUNCE_SIZE;
 	if(unlikely(invalid))return q->readonly.enabled?blk_readonly_refuse(&q->readonly):EINVAL;
-	if((r=qcom_ufs_readonly_queue(q,cmd)))return r;
+	if((r=qcom_ufs_readonly_queue_locked(q,cmd)))return r;
 	cmd->resid=cmd->data_len,cmd->sense_len=0;
 	memzero(cmd->sense,sizeof(cmd->sense));
 	direction=cmd->direction==SCSI_DATA_TO_DEVICE?UFS_UTP_DIR_HOST_TO_DEVICE:
@@ -970,7 +977,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		cmd->crypt_key?cmd->crypt_dun:NULL
 	);
 	if(r){
-		qcom_ufs_readonly_complete(q,cmd,r);
+		qcom_ufs_readonly_complete_locked(q,cmd,r);
 		if(cmd->crypt_key&&!q->mcq_inflight&&
 			((q->capabilities&UFS_CAP_LEGACY_REMOVED)||!qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))
 			explicit_bzero(q->bounce,cmd->data_len);
@@ -981,7 +988,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	}
 	r=qcom_ufs_scsi_complete(q,cmd);
 	if(cmd->crypt_key)explicit_bzero(q->bounce,cmd->data_len);
-	qcom_ufs_readonly_complete(q,cmd,r);
+	qcom_ufs_readonly_complete_locked(q,cmd,r);
 	if(r&&cmd->device->lun!=0xc4&&r!=ENODEV&&
 		(!(r==EIO&&cmd->sense_len)&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
 		 cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10))

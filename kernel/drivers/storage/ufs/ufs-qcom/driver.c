@@ -22,6 +22,7 @@ int qcom_ufs_release(qcom_ufs *q)
 
 	if (!q)
 		return 0;
+	qcom_ufs_readonly_teardown(q);
 	r = rpmb_device_unregister(&q->rpmb);
 	if (r != 0)
 		return r;
@@ -259,7 +260,7 @@ int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
 	int r;
 	if(unlikely(!q))return EINVAL;
-	if(q->readonly_key)return EBUSY;
+	if(q->readonly_key||q->readonly_window_open)return EBUSY;
 	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
 	if(q->mcq_inflight)return EBUSY;
 	if(!(qcom_ufs_read(q,UFS_REG_CAPABILITIES)&UFS_CAP_LEGACY_REMOVED)&&

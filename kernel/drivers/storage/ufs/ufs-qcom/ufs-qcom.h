@@ -388,13 +388,35 @@ typedef struct qcom_ufs{
 	int readonly_evict_error;
 	uint32_t readonly_rpmb_size,readonly_rpmb_count;
 	bool readonly_rpmb_sense;
+	bool readonly_device_init,readonly_init_set;
 	uint64_t readonly_queued,readonly_issued,readonly_completed;
 	uint64_t readonly_lun_count[SCSI_MAX_LUNS];
 	uint64_t readonly_mutations[SCSI_MAX_LUNS][4];
 	qcom_ufs_write_window_stage readonly_window_stage;
 	uint64_t readonly_window_start,readonly_window_sectors;
+	uint64_t readonly_window_queued,readonly_window_issued,readonly_window_completed;
 	uint64_t readonly_window_writes,readonly_window_syncs,readonly_window_refused;
+	qcom_ufs_s11_range*readonly_window_ranges;
+	qcom_ufs_fs_verified_token*readonly_fs_verified_token;
+	qcom_ufs_fs_verifier*readonly_fs_verifier;
+	unsigned readonly_window_range_count;
+	gendisk*readonly_window_disk,*readonly_window_target;
+	gendisk*readonly_window_userdata;
+	scsi_device*readonly_window_device;
+	gendisk*readonly_window_disk_ref,*readonly_window_userdata_ref;
+	scsi_device*readonly_window_device_ref;
 	unsigned readonly_window_lun;
+	uint64_t readonly_window_diskseq,readonly_window_media_generation;
+	uint64_t readonly_window_partition_generation;
+	uint64_t readonly_window_userdata_start,readonly_window_userdata_sectors;
+	uint32_t readonly_window_sector_size;
+	uint64_t readonly_window_token,readonly_window_generation;
+	const void*readonly_window_owner_cookie;
+	bool readonly_fs_verified,readonly_window_closing;
+	bool readonly_s11_used,readonly_policy_finished;
+	qcom_ufs_write_window_stage readonly_stage;
+	qcom_ufs_write_window_handle*readonly_window_handle;
+	qcom_ufs_readonly_reason readonly_last_reason;
 	scsi_command readonly_command;
 	scsi_device readonly_device;
 	bool readonly_pending,readonly_bound,readonly_finished,readonly_window_open;
@@ -444,12 +466,17 @@ typedef struct qcom_ufs{
 
 extern void qcom_ufs_readonly_init(qcom_ufs*q);
 extern bool qcom_ufs_readonly_userdata(const gendisk*disk,const char*partuuid);
+extern void qcom_ufs_readonly_teardown(qcom_ufs*q);
 extern qcom_ufs*qcom_ufs_crypto_owner(blk_crypto_profile*profile);
 extern int qcom_ufs_crypto_evict(blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot);
 extern int qcom_ufs_readonly_queue(qcom_ufs*q,const scsi_command*cmd);
+extern int qcom_ufs_readonly_queue_locked(qcom_ufs*q,const scsi_command*cmd);
 extern int qcom_ufs_readonly_issue(qcom_ufs*q,unsigned type,unsigned direction,size_t bytes,
 	blk_crypto_keyslot*slot,const uint64_t*dun);
+extern int qcom_ufs_readonly_issue_locked(qcom_ufs*q,unsigned type,unsigned direction,size_t bytes,
+	blk_crypto_keyslot*slot,const uint64_t*dun);
 extern void qcom_ufs_readonly_complete(qcom_ufs*q,const scsi_command*cmd,int result);
+extern void qcom_ufs_readonly_complete_locked(qcom_ufs*q,const scsi_command*cmd,int result);
 
 static inline uint16_t ufs_le16(uint16_t value){
 #if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__

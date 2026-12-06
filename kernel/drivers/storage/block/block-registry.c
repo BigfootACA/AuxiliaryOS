@@ -108,6 +108,22 @@ gendisk*blk_disk_get_by_id(uint64_t id){
 	return get_matching(BLK_REGISTRY_ID,NULL,id,false);
 }
 
+gendisk*blk_disk_get(gendisk*disk){
+	bool pinned=false;
+	if(!disk)return NULL;
+	spinlock_lock(&block_disks_lock);
+	if(disk_available(disk)&&pin_disk(disk,false))pinned=true;
+	spinlock_unlock(&block_disks_lock);
+	return pinned?disk:NULL;
+}
+
+void blk_disk_bump_partition_generation(gendisk*disk){
+	if(!disk)return;
+	spinlock_lock(&disk->lifetime_lock);
+	if(disk->partition_generation!=UINT64_MAX)disk->partition_generation++;
+	spinlock_unlock(&disk->lifetime_lock);
+}
+
 gendisk*blk_disk_probe_get_by_id(uint64_t id){
 	if(!id)return NULL;
 	return get_matching(BLK_REGISTRY_ID,NULL,id,true);
@@ -152,6 +168,7 @@ void blk_disk_put(gendisk*disk){
 bool blk_disk_read_only(gendisk*disk){
 	for(gendisk*at=disk;at;at=at->parent){
 		bool read_only;
+		if(at->readonly_policy&&blk_readonly_window_disk_open(at->readonly_policy,disk))continue;
 		spinlock_lock(&at->lifetime_lock);
 		read_only=at->read_only||at->hardware_read_only;
 		spinlock_unlock(&at->lifetime_lock);
