@@ -31,7 +31,7 @@ typedef struct screen_console_test{
 	uint32_t pixels[320*240];
 }screen_console_test;
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 typedef struct screen_hook_test{
 	device*console,*drain_target,*drain_other;
 	completion drain_entered,drain_release,drain_remove_done;
@@ -170,7 +170,7 @@ out:
 }
 #endif
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 REGISTER_DRIVER_SELFTEST(
 	screen_drain_hook,"screen-drain-hook","Drain hook lifetime races",
 	screen_drain_hook_selftest,SELFTEST_DEFAULT

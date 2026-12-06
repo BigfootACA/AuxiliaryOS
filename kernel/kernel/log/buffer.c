@@ -830,7 +830,7 @@ void log_reset(void){
 	if(backends)list_free_all((list*)backends,list_default_free);
 }
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 /* Exercise the real reset without discarding the test runner's UART sinks. */
 int log_test_reset_replay(log_backend**slot){
 	list_ext*saved,*isolated=NULL,*l;

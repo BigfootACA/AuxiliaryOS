@@ -83,7 +83,7 @@ extern int serial_logger_unregister(device*dev);
 extern int serial_call_drain(device*dev);
 extern int serial_call_drain_locked(device*dev);
 extern void serial_drain_all(void);
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 typedef struct serial_drain_test_hook{
 	void(*callback)(device*dev,void*data);
 	void*data;

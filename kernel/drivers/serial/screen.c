@@ -41,7 +41,7 @@
 #include<kernel/interaction/display/display.h>
 #include"../../video/console/scrollback.h"
 #include"screen-private.h"
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 #include"../../kernel/log/log-private.h"
 #endif
 
@@ -253,7 +253,7 @@ static uint64_t screen_vconsole_log_dropped(device*dev){
 	return con?__atomic_load_n(&con->log_dropped,__ATOMIC_RELAXED):0;
 }
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 uintn_t screen_console_test_lock(device*dev,bool*empty){
 	struct screen_vconsole*con=dev->data;
 	uintn_t flags=screen_console_lock(con);
@@ -281,7 +281,7 @@ static int screen_vconsole_worker(void*arg){
 			r=wait_event_timeout(&con->changed,
 				__atomic_load_n(&con->stopping,__ATOMIC_ACQUIRE)||
 				__atomic_load_n(&con->count,__ATOMIC_ACQUIRE),20);
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 			log_test_replay_window(&con->replay_backend,LOG_TEST_REPLAY_TIMEOUT,NULL,r);
 #endif
 			if(r==ETIMEDOUT)r=0;

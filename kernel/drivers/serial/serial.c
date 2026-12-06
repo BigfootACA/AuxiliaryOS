@@ -34,7 +34,7 @@ static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 );
 
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 static const serial_drain_test_hook*serial_drain_test_registration;
 static uint32_t serial_drain_test_active_count;
 
@@ -77,7 +77,7 @@ int serial_call_drain(device*dev){
 	}
 	spinlock_unlock(&dev->lock);
 	/* The caller pins backing, as for RX waits and configuration callbacks. */
-#if CONFIG_FULL_SELFTEST
+#ifdef CONFIG_FULL_SELFTEST
 	const serial_drain_test_hook*hook;
 	while(drain){
 		uint32_t active=__atomic_load_n(&serial_drain_test_active_count,__ATOMIC_RELAXED);
