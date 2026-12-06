@@ -211,6 +211,7 @@ int main(int argc,char **argv){
 	if(geteuid())goto out;
 	run.dir=open(argv[4],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(run.dir<0){error=errno;goto out;}
+	if(flock(run.dir,LOCK_EX|LOCK_NB)<0){error=errno;goto out;}
 	if((error=partmgr_manager_open(argv[1],run.disk_path,&run.manager)))goto out;
 	run.fd=open(argv[1],O_RDONLY|O_CLOEXEC);
 	if(run.fd<0){error=errno;goto out;}

@@ -17,7 +17,7 @@ struct userdata_resize_intent {
 };
 
 /* dir is an open directory on durable media outside the resized volume.
- * The partmgr writer lock must cover all reads and replacement of intent.
+ * Hold the directory and partmgr writer locks across all journal I/O.
  */
 int userdata_resize_intent_load(int dir,struct userdata_resize_intent *intent);
 int userdata_resize_intent_save(int dir,const struct userdata_resize_intent *intent);
