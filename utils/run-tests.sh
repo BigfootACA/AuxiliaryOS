@@ -995,7 +995,7 @@ run_case(){
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus|cgroup-smp4)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
-		security|security-user|security-capability)memory=512;;
+		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
 		fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
@@ -2303,7 +2303,7 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	run_case "security-mac-enforcing" 4 mac \
 		"loglevel=6 driver_selftest=mac-enforcement mac_test=yes kernel_only_test" none
 	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
-		'MAC enforcement passed' "MAC enforcing objects, replacement and locking"
+		'selftest summary: 1 passed, 0 failed' "MAC enforcing objects, replacement and locking"
 	for mode in 0 1;do
 		expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 			"avc: denied .*write.*scontext=system_u:system_r:test_denied_t:s0 tcontext=system_u:object_r:test_object_t:s0 tclass=file permissive=$mode" \

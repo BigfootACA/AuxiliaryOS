@@ -956,8 +956,8 @@ void test_fsperm(void){
 		      refused(setxattr(DIR_ "/secret", "security.missing", "x",
 				       1, XATTR_REPLACE),
 			      ENODATA) &&
-		      refused(setxattr(DIR_ "/secret", "security.auxlabel", "x",
-				       1, XATTR_CREATE | XATTR_REPLACE),
+		      refused(setxattr(DIR_ "/secret", "security.auxlabel", LABEL_,
+				       sizeof(LABEL_)-1, XATTR_CREATE | XATTR_REPLACE),
 			      EEXIST) &&
 		      refused(setxattr(DIR_ "/secret", "security.missing", "x",
 				       1, XATTR_CREATE | XATTR_REPLACE),

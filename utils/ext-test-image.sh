@@ -88,10 +88,10 @@ create_disk(){
 				debugfs -w -R \
 					"ea_set -f $work/capability $capdir security.capability" \
 					"$image" >/dev/null 2>&1
-				debugfs -w -R 'ea_set caps-write security.auxlabel keep' "$image" >/dev/null 2>&1
+				debugfs -w -R 'ea_set caps-write security.external keep' "$image" >/dev/null 2>&1
 				debugfs -w -R "write $payload caps-external" "$image" >/dev/null 2>&1
 				debugfs -w -R "ea_set -f $work/padding caps-external security.padding" "$image" >/dev/null 2>&1
-				debugfs -w -R "ea_set -f $work/label caps-external security.auxlabel" "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/label caps-external security.external" "$image" >/dev/null 2>&1
 				debugfs -w -R "ea_set -f $work/capability caps-external security.capability" "$image" >/dev/null 2>&1
 				block="$(debugfs -R 'stat caps-external' "$image" 2>/dev/null | awk '/File ACL:/ {print $3}')"
 				blocksize="$(dumpe2fs -h "$image" 2>/dev/null | awk '/^Block size:/ {print $3}')"

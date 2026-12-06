@@ -6244,7 +6244,7 @@ static void test_ext_filesystems(void){
 		fd = open(from, O_WRONLY | O_APPEND);
 		check(fd >= 0 && write(fd, "x", 1) == 1 &&
 		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
-		      getxattr(from, "security.auxlabel", buffer, sizeof(buffer)) == 4 &&
+		      getxattr(from, "security.external", buffer, sizeof(buffer)) == 4 &&
 		      !memcmp(buffer, "keep", 4),
 		      "writing ext4 clears capabilities and preserves other xattrs");
 		if (fd >= 0) close(fd);
@@ -6294,7 +6294,7 @@ static void test_ext_filesystems(void){
 						 sizeof(shared_capability))) == duplicate_size &&
 		      (duplicate_after < 0 ? errno == duplicate_error :
 		       !memcmp(capability, shared_capability, (size_t)duplicate_size)) &&
-		      getxattr(from, "security.auxlabel", NULL, 0) == 300,
+		      getxattr(from, "security.external", NULL, 0) == 300,
 		      "ext4 duplicate capability rejects write without changing content or other xattrs");
 		if (fd >= 0) close(fd);
 		check(unlink(from) == 0, "remove corrupt ext4 duplicate capability fixture");
@@ -6305,13 +6305,13 @@ static void test_ext_filesystems(void){
 		fd = open(from, O_WRONLY | O_APPEND);
 		check(fd >= 0 && write(fd, "x", 1) == 1 &&
 		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
-		      getxattr(from, "security.auxlabel", NULL, 0) == 300 &&
+		      getxattr(from, "security.external", NULL, 0) == 300 &&
 		      getxattr(from, "security.padding", NULL, 0) == 48,
 		      "ext4 capability removal preserves external xattrs");
 		if (fd >= 0) close(fd);
 		check(getxattr(to, "security.capability", buffer, sizeof(buffer)) == sizeof(shared_capability) &&
 		      !memcmp(buffer, shared_capability, sizeof(shared_capability)) &&
-		      getxattr(to, "security.auxlabel", NULL, 0) == 300,
+		      getxattr(to, "security.external", NULL, 0) == 300,
 		      "clearing one shared ext4 xattr block preserves the other inode");
 security_xattr_done:
 
@@ -6354,11 +6354,11 @@ security_xattr_done:
 			snprintf(from, sizeof(from), "%s/caps-shared", target);
 			check(getxattr(from, "security.capability", buffer, sizeof(buffer)) == sizeof(shared_capability) &&
 			      !memcmp(buffer, shared_capability, sizeof(shared_capability)) &&
-			      getxattr(from, "security.auxlabel", NULL, 0) == 300,
+			      getxattr(from, "security.external", NULL, 0) == 300,
 			      "shared ext4 xattr block remains intact after remount");
 			snprintf(from, sizeof(from), "%s/caps-write", target);
 			check(getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
-			      getxattr(from, "security.auxlabel", buffer, sizeof(buffer)) == 4 &&
+			      getxattr(from, "security.external", buffer, sizeof(buffer)) == 4 &&
 			      !memcmp(buffer, "keep", 4),
 			      "ext4 capability removal persists after remount");
 		}

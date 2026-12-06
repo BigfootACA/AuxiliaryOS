@@ -485,7 +485,6 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->cookie=cookie;
 	sub->mode=IPCBUS_SUB_NAME;
 	sub->cred.bus=conn->id;
-	if(conn->kernel)sub->cred.caps=NS_CAP_FULL;
 	ipcbus_read_current(&sub->read_ctx,conn);
 	if(!conn->kernel){
 		perm_cred_current(&sub->cred);
@@ -541,6 +540,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	// given back with it, whichever way it goes from here
 	sub->charged=charged;
 	sub->read_guard=read_guard;
+	if(conn->kernel)sub->cred.caps=read_caps;
 	sub->bus=bus?file_ref(bus):NULL;
 	// a watcher's first value goes ahead of every write that follows it
 	if(watch&&(r=mutex_lock(&e->wlock))){
