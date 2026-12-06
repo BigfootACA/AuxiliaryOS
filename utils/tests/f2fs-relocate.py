@@ -96,7 +96,7 @@ def verify(build, work):
                   "-no-reboot", "-nic", "none", "-kernel", build / "kernel.kern",
                   "-drive", f"if=none,id=fixture,file={image},format=raw",
                   "-device", "virtio-blk-pci,drive=fixture", "-append",
-                  "loglevel=6 driver_selftest=f2fs-relocation kernel_only_test"],
+                  "loglevel=6 driver_selftest=f2fs-namespace,f2fs-relocation kernel_only_test"],
                  work / "guest.log", timeout=300)
     if "F2FS encrypted file read/write verified" not in output:
         raise RuntimeError(f"guest failed to verify encrypted file I/O, see {work / 'guest.log'}")

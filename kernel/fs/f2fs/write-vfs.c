@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
+#include <kernel/fs/f2fs-namespace.h>
 #include <kernel/time/timer.h>
 
 /* A VFS handle retains its inode number while another handle can commit a
@@ -34,16 +35,192 @@ static void view_close(f2fs_view*view){
 	}
 }
 
+static int f2fs_file_attach_inode(file*parent,const char*name,uint32_t ino,file**out){
+	optical_node*parent_node=parent?parent->userdata:NULL;
+	optical_node*node=NULL;
+	f2fs_volume*volume;
+	file*child;
+	bool locked=false;
+	int r;
+	if(!parent_node||!out)return EINVAL;
+	*out=NULL;
+	if(!(volume=f2fs_volume_of(parent_node->super)))return EINVAL;
+	if(volume->write_claim){
+		if((r=mutex_lock(&volume->write_lock)))return r;
+		locked=true;
+		if(volume->write_poisoned){r=EUCLEAN;goto out;}
+	}
+	if((r=f2fs_load(parent_node->super,ino,&node)))goto out;
+	if(!(child=file_new_child(parent,name,node->type))){
+		r=ENOMEM;
+		goto out;
+	}
+	child->userdata=optical_node_get(node);
+	child->mode=node->mode;
+	child->ino=node->ino;
+	*out=child;
+	r=0;
+out:
+	if(node)optical_node_put(node);
+	if(locked)mutex_unlock(&volume->write_lock);
+	return r;
+}
+
+static int f2fs_file_namespace_bind(optical_super*super,f2fs_ns_store*store,
+	f2fs_ns_store_ops*ops){
+	return f2fs_ns_store_bind(store,super,ops);
+}
+
+static int f2fs_file_parent_ino(file*parent,optical_node**node,uint32_t*ino){
+	if(!parent||!node||!ino||parent->type!=FILE_FOLDER||!parent->userdata)return EINVAL;
+	*node=parent->userdata;
+	if((*node)->location>UINT32_MAX)return EOVERFLOW;
+	*ino=(uint32_t)(*node)->location;
+	return 0;
+}
+
 int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags){
-	f2fs_view view;
+	optical_node*directory;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	f2fs_ns_entry entry;
+	uint32_t ino;
+	int r;
 	if(!out||!name)return EINVAL;
 	*out=NULL;
-	int r=view_open(parent,&view);
+	if((r=f2fs_file_parent_ino(parent,&directory,&ino)))return r;
+	f2fs_volume*volume=f2fs_volume_of(directory->super);
+	if(!volume||!volume->write_claim){
+		if(flags&FILE_WRITE)return EROFS;
+		return optical_lookup(parent,directory,out,name);
+	}
+	if((r=f2fs_file_namespace_bind(directory->super,&store,&ops)))return r;
+	if((r=f2fs_ns_lookup(&ops,ino,(const uint8_t*)name,strlen(name),&entry)))return r;
+	return f2fs_file_attach_inode(parent,name,entry.ino,out);
+}
+
+int f2fs_file_create(file*parent,file**out,const char*name,file_flag flags,mode_t mode){
+	optical_node*directory;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	f2fs_ns_inode created;
+	uint32_t ino;
+	int r;
+	if(!out||!name)return EINVAL;
+	*out=NULL;
+	if((r=f2fs_file_parent_ino(parent,&directory,&ino)))return r;
+	f2fs_volume*volume=f2fs_volume_of(directory->super);
+	if(!volume||!volume->write_claim)return EROFS;
+	if((r=f2fs_file_namespace_bind(directory->super,&store,&ops)))return r;
+	r=f2fs_ns_create(&ops,ino,(const uint8_t*)name,strlen(name),mode,
+		(flags&FILE_DIR)?F2FS_NS_CREATE_DIRECTORY:0,&created);
 	if(r)return r;
-	if(!view.locked&&(flags&FILE_WRITE))r=EROFS;
-	else r=optical_lookup(parent,view.handle.userdata,out,name);
+	return f2fs_file_attach_inode(parent,name,created.ino,out);
+}
+
+int f2fs_file_symlink(file*parent,file**out,const char*name,const char*target){
+	optical_node*directory;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	f2fs_ns_inode created;
+	uint32_t ino;
+	int r;
+	if(!out||!name||!target)return EINVAL;
+	*out=NULL;
+	if((r=f2fs_file_parent_ino(parent,&directory,&ino)))return r;
+	f2fs_volume*volume=f2fs_volume_of(directory->super);
+	if(!volume||!volume->write_claim)return EROFS;
+	if((r=f2fs_file_namespace_bind(directory->super,&store,&ops)))return r;
+	r=f2fs_ns_symlink(&ops,ino,(const uint8_t*)name,strlen(name),
+		(const uint8_t*)target,strlen(target),&created);
+	if(r)return r;
+	return f2fs_file_attach_inode(parent,name,created.ino,out);
+}
+
+int f2fs_file_link(file*source,file*parent,const char*name){
+	optical_node*source_node=source?source->userdata:NULL;
+	optical_node*directory;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	uint32_t parent_ino;
+	int r;
+	if(!source_node||!name)return EINVAL;
+	if(source->type==FILE_FOLDER)return EPERM;
+	if((r=f2fs_file_parent_ino(parent,&directory,&parent_ino)))return r;
+	if(source_node->super!=directory->super)return EXDEV;
+	if(source_node->location>UINT32_MAX)return EOVERFLOW;
+	f2fs_volume*volume=f2fs_volume_of(directory->super);
+	if(!volume||!volume->write_claim)return EROFS;
+	if((r=f2fs_file_namespace_bind(directory->super,&store,&ops)))return r;
+	return f2fs_ns_link(&ops,parent_ino,(const uint8_t*)name,strlen(name),
+		(uint32_t)source_node->location);
+}
+
+int f2fs_file_remove(file*fo){
+	optical_node*parent_node;
+	optical_node*node;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	int r;
+	if(!fo||!fo->userdata||!fo->parent||!fo->parent->userdata)return EINVAL;
+	parent_node=fo->parent->userdata;
+	node=fo->userdata;
+	if(node->location>UINT32_MAX||parent_node->location>UINT32_MAX)return EOVERFLOW;
+	if((r=f2fs_file_namespace_bind(node->super,&store,&ops)))return r;
+	return f2fs_ns_unlink(&ops,(uint32_t)parent_node->location,
+		(const uint8_t*)fo->name,strlen(fo->name),fo->type==FILE_FOLDER);
+}
+
+int f2fs_file_get_nlink(file*fo,unsigned*links){
+	f2fs_view view;
+	int r;
+	if(!links)return EINVAL;
+	if((r=view_open(fo,&view)))return r;
+	f2fs_inode*inode=((optical_node*)view.handle.userdata)->private;
+	*links=optical_le32(inode->raw+12U);
 	view_close(&view);
-	return r;
+	return 0;
+}
+
+static int f2fs_file_rename_to(file*fo,file*folder,const char*name){
+	optical_node*source,*old_parent,*new_parent;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	int r;
+	if(!fo||!fo->userdata||!fo->parent||!fo->parent->userdata||
+		!folder||!folder->userdata||!name)return EINVAL;
+	source=fo->userdata;
+	old_parent=fo->parent->userdata;
+	new_parent=folder->userdata;
+	if(source->super!=old_parent->super||source->super!=new_parent->super)return EXDEV;
+	if(source->location>UINT32_MAX||old_parent->location>UINT32_MAX||
+		new_parent->location>UINT32_MAX)return EOVERFLOW;
+	if((r=f2fs_file_namespace_bind(source->super,&store,&ops)))return r;
+	return f2fs_ns_rename(&ops,(uint32_t)old_parent->location,
+		(const uint8_t*)fo->name,strlen(fo->name),
+		(uint32_t)new_parent->location,(const uint8_t*)name,strlen(name));
+}
+
+int f2fs_file_move(file*fo,file*folder){
+	return fo?f2fs_file_rename_to(fo,folder,fo->name):EINVAL;
+}
+
+int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
+	if(flags&~FILE_RENAME_NOREPLACE)return ENOTSUP;
+	if(flags&FILE_RENAME_NOREPLACE)return target?EEXIST:ENOTSUP;
+	return f2fs_file_rename_to(fo,folder,name);
+}
+
+int f2fs_file_truncate(file*fo,size_t size){
+	optical_node*node;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	int r;
+	if(!fo||!fo->userdata)return EINVAL;
+	node=fo->userdata;
+	if(node->location>UINT32_MAX)return EOVERFLOW;
+	if((r=f2fs_file_namespace_bind(node->super,&store,&ops)))return r;
+	return f2fs_ns_truncate(&ops,(uint32_t)node->location,size);
 }
 
 int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used){
@@ -58,23 +235,20 @@ int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used){
 		r=optical_readlink(&view.handle,target,capacity,used);
 		goto out;
 	}
-	if(inode->size<18||inode->size>=F2FS_BLOCK_SIZE){r=EUCLEAN;goto out;}
+	if(inode->size<18U||inode->size>=F2FS_BLOCK_SIZE){r=EUCLEAN;goto out;}
 	uint8_t*payload=malloc(inode->size);
 	if(!payload){r=ENOMEM;goto out;}
 	f2fs_inode_crypt_ref*ref=NULL;
-	r=f2fs_inode_crypt_from_node(node->super,NULL,inode->ino,inode->raw,&ref);
+	r=f2fs_inode_crypt_from_node(node->super,NULL,(uint32_t)inode->ino,
+		inode->raw,&ref);
 	if(!r&&(inode->inline_flags&F2FS_INLINE_DATA)){
-		size_t offset=F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+4;
-		size_t end=F2FS_INODE_NID_OFFSET-inode->inline_xattr*4;
+		size_t offset=F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+4U;
+		size_t end=F2FS_INODE_NID_OFFSET-inode->inline_xattr*4U;
 		if(offset>end||inode->size>end-offset)r=EUCLEAN;
 		else memcpy(payload,inode->raw+offset,inode->size);
 	}else if(!r)r=f2fs_plain_read(inode,0,payload,inode->size);
-	if(!r&&optical_le16(payload)!=inode->size-2)r=EUCLEAN;
-	if(!r){
-		size_t length=0;
-		r=fscrypt_fname_decrypt(ref->info,payload+2,inode->size-2,payload,inode->size,&length);
-		if(!r){*used=MIN(length,capacity);memcpy(target,payload,*used);}
-	}
+	if(!r)r=f2fs_ns_decrypt_symlink_target(ref->info,payload,inode->size,
+		target,capacity,used);
 	f2fs_inode_crypt_put(ref);
 	f2fs_free(payload,inode->size);
 out:
@@ -120,12 +294,16 @@ int f2fs_file_size(file*fo,size_t*size){
 }
 
 int f2fs_file_readdir(file*fo,size_t i,char*name,size_t size,file_dirent_info*info){
-	f2fs_view view;
-	int r=view_open(fo,&view);
+	if(!fo||!fo->userdata||!name||!size)return EINVAL;
+	optical_node*node=fo->userdata;
+	f2fs_volume*volume=f2fs_volume_of(node->super);
+	if(!volume||!volume->write_claim)return optical_readdir(fo,i,name,size,info);
+	if(node->location>UINT32_MAX)return EOVERFLOW;
+	f2fs_ns_store store;
+	f2fs_ns_store_ops ops={0};
+	int r=f2fs_file_namespace_bind(node->super,&store,&ops);
 	if(r)return r;
-	r=optical_readdir(&view.handle,i,name,size,info);
-	view_close(&view);
-	return r;
+	return f2fs_ns_readdir(&ops,(uint32_t)node->location,i,name,size,info);
 }
 
 int f2fs_file_metadata(file*fo,file_metadata*metadata){

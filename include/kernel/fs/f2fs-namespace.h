@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/fscrypt.h>
+#include <kernel/fs/unicode.h>
 #include <kernel/fs/f2fs-ns-store.h>
 typedef struct f2fs_ns_store f2fs_ns_store;
 typedef struct optical_super optical_super;
@@ -44,9 +45,12 @@ typedef struct optical_super optical_super;
 
 struct f2fs_ns_name{
 	uint8_t bytes[F2FS_NS_NAME_MAX];
+	uint8_t folded[F2FS_NS_NAME_MAX];
 	size_t length;
+	size_t folded_length;
 	uint32_t hash;
-	bool encrypted;
+	fscrypt_nokey_name nokey;
+	bool encrypted,no_key,casefolded;
 };
 
 typedef struct f2fs_ns_entry{
@@ -94,6 +98,9 @@ struct f2fs_ns_dir_info{
 extern int f2fs_ns_prepare_name(const uint8_t*name,size_t length,
 	f2fs_ns_name*prepared);
 extern int f2fs_ns_hash_name(const uint8_t*name,size_t length,uint32_t*hash);
+extern int f2fs_ns_decrypt_symlink_target(const fscrypt_inode_info*crypto,
+	const void*payload,size_t payload_size,char*target,size_t capacity,
+	size_t*used);
 extern unsigned f2fs_ns_bucket_count(unsigned level,unsigned dir_level);
 extern unsigned f2fs_ns_bucket_blocks(unsigned level);
 extern int f2fs_ns_dir_block_index(unsigned level,unsigned dir_level,
@@ -104,10 +111,16 @@ extern int f2fs_ns_dir_view_init(f2fs_ns_dir_view*view,void*data,size_t bytes,
 	bool inline_dir);
 extern int f2fs_ns_dir_lookup(const f2fs_ns_dir_view*view,
 	const f2fs_ns_name*name,f2fs_ns_entry*entry);
+extern int f2fs_ns_dir_lookup_prepared(const f2fs_ns_dir_view*view,
+	const f2fs_ns_name*name,const fscrypt_inode_info*crypto,
+	const fs_unicode_map*unicode,bool strict,f2fs_ns_entry*entry);
 extern int f2fs_ns_dir_next(const f2fs_ns_dir_view*view,uint16_t*cursor,
 	f2fs_ns_entry*entry);
 extern int f2fs_ns_dir_insert(f2fs_ns_dir_view*view,uint32_t ino,uint8_t type,
 	const f2fs_ns_name*name,uint16_t*slot);
+extern int f2fs_ns_dir_insert_prepared(f2fs_ns_dir_view*view,uint32_t ino,
+	uint8_t type,const f2fs_ns_name*name,const fscrypt_inode_info*crypto,
+	const fs_unicode_map*unicode,bool strict,uint16_t*slot);
 extern int f2fs_ns_dir_remove(f2fs_ns_dir_view*view,const f2fs_ns_name*name,
 	f2fs_ns_entry*removed);
 extern int f2fs_ns_dir_replace(f2fs_ns_dir_view*view,const f2fs_ns_name*name,
@@ -127,16 +140,25 @@ extern int f2fs_ns_xattr_remove(void*data,size_t capacity,uint8_t index,
 	const uint8_t*name,size_t name_length,size_t*used);
 extern int f2fs_ns_validate_context(const void*data,size_t bytes,
 	fscrypt_context_info*context);
+/* Hash the filesystem-folded plaintext name; F2FS stores the low 32 bits. */
+extern int f2fs_ns_casefold_hash(const fscrypt_inode_info*crypto,
+	const void*folded,size_t length,uint32_t*hash);
+extern int f2fs_ns_casefold_name(const fs_unicode_map*unicode,
+	const uint8_t*name,size_t length,bool strict,
+	uint8_t folded[F2FS_NS_NAME_MAX],size_t*folded_length);
 
 /* Build P2b's hook table for one operation and register it with the P2a
  * store. The caller keeps both objects alive until the operation ends. */
-extern int f2fs_ns_store_bind(f2fs_ns_store*store,optical_super*super,
+extern int f2fs_ns_store_bind(struct f2fs_ns_store*store,
+	struct optical_super*super,
 	f2fs_ns_store_ops*ops);
 
 /* Namespace operations.  All names are userspace names; prepare_name is the
  * only place where fscrypt filename encryption and directory hashing enter. */
 extern int f2fs_ns_lookup(const f2fs_ns_store_ops*ops,uint32_t dir,
 	const uint8_t*name,size_t length,f2fs_ns_entry*entry);
+extern int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,
+	size_t index,char*name,size_t capacity,file_dirent_info*dirent);
 extern int f2fs_ns_create(const f2fs_ns_store_ops*ops,uint32_t parent,
 	const uint8_t*name,size_t length,mode_t mode,uint32_t flags,
 	f2fs_ns_inode*created);
@@ -159,6 +181,6 @@ extern int f2fs_ns_remove_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,
 	uint8_t index,const uint8_t*name,size_t name_length);
 extern int f2fs_ns_set_acl(const f2fs_ns_store_ops*ops,uint32_t ino,bool default_acl,
 	const void*value,size_t value_length,unsigned flags);
-extern int f2fs_ns_sync(const f2fs_ns_store*store);
+extern int f2fs_ns_sync(const struct f2fs_ns_store*store);
 
 #endif

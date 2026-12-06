@@ -7,6 +7,7 @@
 #include<kernel/crypt/crypto.h>
 #include<kernel/fs/fscrypt.h>
 #include<kernel/fs/f2fs-ns-store.h>
+#include<kernel/fs/unicode.h>
 
 header_func void f2fs_wipe(void*data,size_t size){
 	if(data&&size)crypto_memzero(data,size);
@@ -53,16 +54,20 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_FEATURE_EXTRA_ATTR 0x00000008U
 #define F2FS_FEATURE_INODE_CHKSUM 0x00000020U
 #define F2FS_FEATURE_FLEXIBLE_INLINE_XATTR 0x00000040U
+#define F2FS_FEATURE_CASEFOLD 0x00001000U
 #define F2FS_FEATURE_INODE_CRTIME 0x00000100U
 #define F2FS_FEATURE_COMPRESSION 0x00002000U
 #define F2FS_FEATURE_DEVICE_ALIAS 0x00008000U
 #define F2FS_FEATURE_PACKED_SSA 0x00010000U
+#define F2FS_ENCODING_UTF8_12_1 1U
 
 #define F2FS_INLINE_XATTR 0x01U
 #define F2FS_INLINE_DATA 0x02U
-#define F2FS_DATA_EXIST 0x08U
 #define F2FS_INLINE_DENTRY 0x04U
+#define F2FS_DATA_EXIST 0x08U
 #define F2FS_EXTRA_ATTR 0x20U
+#define F2FS_CASEFOLD_FL 0x40000000U
+#define F2FS_SB_ENCODING_STRICT_MODE 0x0001U
 #define F2FS_COMPR_FL 0x00000004U
 
 #define F2FS_XATTR_MAGIC 0xf2f52011U
@@ -88,6 +93,7 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_DENTRY_PER_BLOCK 214U
 #define F2FS_SLOT_SIZE 8U
 #define F2FS_DIRECTORY_ENTRIES_MAX 65536U
+#define F2FS_HASH_COL_BIT 0x80000000U
 
 typedef struct f2fs_nat_entry{
 	uint32_t ino;
@@ -113,6 +119,8 @@ typedef struct f2fs_sit_journal{
 
 typedef struct f2fs_volume{
 	uint32_t feature;
+	uint16_t encoding;
+	uint16_t encoding_flags;
 	uint32_t root_ino;
 	uint32_t segment_count_sit;
 	uint32_t segment_count_nat;
@@ -157,6 +165,7 @@ typedef struct f2fs_volume{
 	size_t orphan_count;
 	fscrypt_keyring fscrypt_keys;
 	mutex fscrypt_lock;
+	fs_unicode_map encoding_map;
 }f2fs_volume;
 
 typedef struct f2fs_dirent{
@@ -221,8 +230,16 @@ extern int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_directory_load(optical_node*node,f2fs_inode*inode);
 extern int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags);
-extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);
+extern int f2fs_file_create(file*parent,file**out,const char*name,file_flag flags,mode_t mode);
+extern int f2fs_file_symlink(file*parent,file**out,const char*name,const char*target);
+extern int f2fs_file_remove(file*fo);
+extern int f2fs_file_link(file*source,file*parent,const char*name);
+extern int f2fs_file_get_nlink(file*fo,unsigned*links);
+extern int f2fs_file_move(file*fo,file*folder);
+extern int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned flags);
+extern int f2fs_file_truncate(file*fo,size_t size);
 extern int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used);
+extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);
 extern int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos);
 extern int f2fs_file_size(file*fo,size_t*size);
 extern int f2fs_file_metadata(file*fo,file_metadata*metadata);

@@ -14,5 +14,8 @@ target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-geometry.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/write-vfs.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/namespace.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/contents.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/unicode.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8-norm.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8data.c.o
 $(O)/kernel/fs/f2fs/builtin.a: $(target-kernel-fs-f2fs)
 target-kernel-fs += $(O)/kernel/fs/f2fs/builtin.a

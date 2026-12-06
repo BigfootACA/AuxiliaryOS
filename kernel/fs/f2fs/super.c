@@ -32,7 +32,15 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	uint32_t segment0=optical_le32(raw+72),cp=optical_le32(raw+76);
 	uint32_t sit=optical_le32(raw+80),nat=optical_le32(raw+84);
 	uint32_t ssa=optical_le32(raw+88),main=optical_le32(raw+92);
+	int r;
 	volume->feature=optical_le32(raw+2180);
+	volume->encoding=optical_le16(raw+2744);
+	volume->encoding_flags=optical_le16(raw+2746);
+	if(volume->feature&F2FS_FEATURE_CASEFOLD){
+		if(volume->encoding!=F2FS_ENCODING_UTF8_12_1)return ENOTSUP;
+		if((r=fs_unicode_map_init(&volume->encoding_map,FS_UNICODE_VERSION_12_1)))
+			return r;
+	}
 	if(volume->feature&(F2FS_FEATURE_BLKZONED|F2FS_FEATURE_DEVICE_ALIAS|F2FS_FEATURE_PACKED_SSA))return ENOTSUP;
 	volume->root_ino=optical_le32(raw+96);
 	volume->segment_count_sit=optical_le32(raw+56);
@@ -116,7 +124,13 @@ static int f2fs_probe(optical_super*super){
 		r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,second);
 		if(!r&&memcmp(raw,second,F2FS_SUPER_SIZE))r=EBADMSG;
 		/* The strict probe supports a single device only. */
-		for(size_t i=2201;i<2745&&!r;i++)if(raw[i])r=ENOTSUP;
+		for(size_t i=2201;i<2744&&!r;i++)if(raw[i])r=ENOTSUP;
+		uint32_t feature=optical_le32(raw+2180);
+		uint16_t encoding=optical_le16(raw+2744);
+		uint16_t encoding_flags=optical_le16(raw+2746);
+		if(!r&&(feature&F2FS_FEATURE_CASEFOLD)){
+			if(encoding!=1U||(encoding_flags&~F2FS_SB_ENCODING_STRICT_MODE))r=ENOTSUP;
+		}else if(!r&&(encoding||encoding_flags))r=ENOTSUP;
 		if(r)goto out;
 	}else if(r&&(r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,raw)))goto out;
 	if(!(volume=zalloc(sizeof(*volume)))){
@@ -132,7 +146,7 @@ static int f2fs_probe(optical_super*super){
 		/* Software fscrypt is linked unconditionally by kernel/fs/Makefile. */
 		uint32_t allowed=F2FS_FEATURE_ENCRYPT|F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_INODE_CHKSUM|
 			F2FS_FEATURE_FLEXIBLE_INLINE_XATTR|F2FS_FEATURE_INODE_CRTIME|
-			F2FS_FEATURE_SB_CHKSUM|0x0200U; /* lost+found */
+			F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM|0x0200U; /* lost+found */
 		if((volume->feature&~allowed)||blk_disk_read_only(super->disk)){
 			r=EROFS;goto fail;
 		}
@@ -229,7 +243,11 @@ static fs_driver f2fs_driver={
 	.name="f2fs",.sign=F2FS_MAGIC,.requires_device=true,.accepts_options=true,
 	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
 	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
+	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,
+	.fs_remove=f2fs_file_remove,.fs_link=f2fs_file_link,.fs_get_nlink=f2fs_file_get_nlink,
+	.fs_move=f2fs_file_move,.fs_rename=f2fs_file_rename,
 	.fs_read=f2fs_file_read,.fs_write=f2fs_file_write,.fs_get_size=f2fs_file_size,
+	.fs_truncate=f2fs_file_truncate,
 	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,
 	.fs_readlink=f2fs_file_readlink,.fs_get_perm=f2fs_file_perm,.fs_statfs=f2fs_file_statfs,
 	.fs_get_label=optical_label,
