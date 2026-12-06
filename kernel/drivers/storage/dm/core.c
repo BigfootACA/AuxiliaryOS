@@ -100,6 +100,10 @@ static int dm_submit(gendisk*disk,bio*b){
 			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE,bio_offset+=chunk;
 		}
 	}
+	if(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED){
+		b->crypt_flags&=~BIO_CRYPT_DEFAULT_KEY_CONSUMED;
+		b->crypt_default_key_owner=NULL;
+	}
 	bio_endio(b,error);
 	return 0;
 }
@@ -231,6 +235,23 @@ static void dm_default_key_state_get(dm_device*dm,dm_default_key_state*state){
 	state->backing_start=target->device->start_sector;state->params=target->default_key;
 }
 
+static bool dm_partition_identity_equal(const blk_partition_info*a,const blk_partition_info*b){
+	static const uint8_t zero[16]={0};
+	if(a->scheme!=b->scheme)return false;
+	switch(a->scheme){
+	case BLK_PARTITION_GPT:
+		return memcmp(a->unique_guid,zero,sizeof(zero))&&
+			memcmp(b->unique_guid,zero,sizeof(zero))&&
+			!memcmp(a->unique_guid,b->unique_guid,sizeof(a->unique_guid));
+	case BLK_PARTITION_MBR:
+		return a->mbr_disk_signature&&a->mbr_disk_signature==b->mbr_disk_signature&&
+			a->number==b->number;
+	case BLK_PARTITION_NONE:
+		return true;
+	default:return false;
+	}
+}
+
 size_t dm_default_key_states(dm_default_key_state*states,size_t count){
 	size_t found=0;
 	mutex_lock_uninterruptible(&dm_lock);
@@ -259,7 +280,9 @@ static int dm_default_key_detach_locked(dm_device*dm,dm_default_key_binding*bind
 	while(root->parent)root=root->parent;
 	saved=(dm_default_key_binding){
 		.start=target->start,.offset=target->offset,.backing_start=target->device->start_sector,
-		.backing_diskseq=root->diskseq,.params=target->default_key,.key=target->crypto_key,
+		.backing_diskseq=blk_disk_sequence(root),
+		.backing_media_generation=blk_disk_media_generation(target->device),
+		.backing_partition=target->device->partition,.params=target->default_key,.key=target->crypto_key,
 		.read_only=disk->read_only,.valid=true,
 	};
 	strlcpy(saved.label,disk->part_label,sizeof(saved.label));
@@ -276,9 +299,11 @@ int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding){
 	dm_device*dm=disk?disk->private:NULL;
 	int r;
 	if(unlikely(!binding||!dm||dm<dm_devices||dm>=dm_devices+DM_DEVICES_MAX||&dm->disk!=disk))RET(EINVAL);
+	blk_disk_media_transaction_begin(NULL);
 	mutex_lock_uninterruptible(&dm_lock);
 	r=dm_default_key_detach_locked(dm,binding,NULL);
 	mutex_unlock(&dm_lock);
+	blk_disk_media_transaction_end(NULL);
 	if(!r)dm_default_key_object_changed();
 	return r;
 }
@@ -286,6 +311,7 @@ int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding){
 int dm_default_key_detach_name(const char*name,dm_default_key_binding*binding,dm_default_key_state*state){
 	int r=ENODEV;
 	if(!name||!binding||!state)return EINVAL;
+	blk_disk_media_transaction_begin(NULL);
 	mutex_lock_uninterruptible(&dm_lock);
 	for(size_t index=0;index<DM_DEVICES_MAX;index++){
 		dm_device*dm=&dm_devices[index];
@@ -295,6 +321,7 @@ int dm_default_key_detach_name(const char*name,dm_default_key_binding*binding,dm
 		}
 	}
 	mutex_unlock(&dm_lock);
+	blk_disk_media_transaction_end(NULL);
 	if(!r)dm_default_key_object_changed();
 	return r;
 }
@@ -308,15 +335,23 @@ int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
 	if(unlikely(!binding||!binding->valid||!device||!params||!key||!out))RET(EINVAL);
 	root=device;
 	while(root->parent)root=root->parent;
+	blk_disk_media_transaction_begin(root);
 	if(start!=binding->start||offset!=binding->offset||device->start_sector!=binding->backing_start||
-		root->diskseq!=binding->backing_diskseq||key!=binding->key||
+		blk_disk_sequence(root)!=binding->backing_diskseq||
+		blk_disk_media_generation(device)!=binding->backing_media_generation||
+		!dm_partition_identity_equal(&device->partition,&binding->backing_partition)||key!=binding->key||
 		params->iv_offset!=binding->params.iv_offset||params->dun_start!=binding->params.dun_start||
 		params->sector_size!=binding->params.sector_size||params->wrapped_key!=binding->params.wrapped_key||
-		params->skip!=binding->params.skip)return EINVAL;
-	if((r=dm_target_default_key(&target,start,length,device,offset,params,key))!=0)return r;
-	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0)return r;
+		params->skip!=binding->params.skip){
+		r=EINVAL;
+		goto out;
+	}
+	if((r=dm_target_default_key(&target,start,length,device,offset,params,key))!=0)goto out;
+	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0)goto out;
 	binding->valid=false;
-	return 0;
+out:
+	blk_disk_media_transaction_end(root);
+	return r;
 }
 
 void dm_target_destroy(dm_target*target){

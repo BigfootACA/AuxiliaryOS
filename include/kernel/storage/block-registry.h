@@ -104,6 +104,9 @@ extern int blk_disk_record_get(gendisk*disk,blk_disk_record*record);
  */
 extern void blk_disk_notify_change(gendisk*disk);
 extern void blk_disk_notify_policy_change(gendisk*disk);
+/* Serialize media identity checks with media replacement publication. */
+extern void blk_disk_media_transaction_begin(gendisk*disk);
+extern void blk_disk_media_transaction_end(gendisk*disk);
 extern bool blk_disk_read_only(gendisk*disk);
 extern bool blk_disk_media_present(gendisk*disk);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */

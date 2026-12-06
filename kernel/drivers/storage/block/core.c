@@ -228,6 +228,7 @@ void blk_queue_init(request_queue*q){
 	q->head=q->tail=NULL;
 	q->active=false;
 	q->crypto_profile=NULL;
+	q->crypto_passthrough=false;
 }
 
 static void blk_stat_begin(bio*b){
@@ -288,7 +289,7 @@ static int bio_validate(bio*b){
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->crypt_flags&~(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED)))RET(EINVAL);
 	if(unlikely((b->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY)&&
-		(!b->crypt_ctx||(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED))))RET(EINVAL);
+		(!bio_crypt_fscrypt_inode(b)||(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED))))RET(EINVAL);
 	if(unlikely(!!(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED)!=!!b->crypt_default_key_owner))RET(EINVAL);
 	for(gendisk*d=b->disk;d;d=d->parent)
 		if(d->readonly_policy&&(r=blk_readonly_check(d->readonly_policy,b->op)))return r;

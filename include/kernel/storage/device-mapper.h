@@ -28,7 +28,8 @@ typedef struct dm_default_key_params{
 
 typedef struct dm_default_key_binding{
 	sector_t start,offset,backing_start;
-	uint64_t backing_diskseq;
+	uint64_t backing_diskseq,backing_media_generation;
+	blk_partition_info backing_partition;
 	dm_default_key_params params;
 	const blk_crypto_key*key;
 	bool read_only,valid;
@@ -59,6 +60,8 @@ struct dm_target{
 	sector_t offset;
 	unsigned block_size;
 	const blk_crypto_key*crypto_key;
+	blk_crypto_profile*crypto_profile;
+	blk_crypto_keyslot*crypto_keyslot;
 	dm_default_key_params default_key;
 };
 

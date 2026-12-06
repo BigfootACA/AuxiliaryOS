@@ -131,6 +131,7 @@ struct blk_crypto_key{
 struct bio_crypt_ctx{
 	const blk_crypto_key*bc_key;
 	uint64_t bc_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
+	const void*fscrypt_inode;
 };
 
 struct blk_crypto_ll_ops{
@@ -388,6 +389,11 @@ extern int blk_crypto_init_key(
 extern int bio_crypt_set_ctx(
 	bio*bio,const blk_crypto_key*key,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
 );
+extern int fscrypt_bio_set_ctx(
+	bio*bio,const void*inode,const blk_crypto_key*key,
+	const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
+);
+extern const void*bio_crypt_fscrypt_inode(const bio*bio);
 extern void bio_crypt_free_ctx(bio*bio);
 extern int bio_crypt_clone_ctx(bio*dst,const bio*src);
 extern void blk_crypto_dun_increment(

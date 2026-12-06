@@ -61,8 +61,9 @@ failure.
 ## BIO skip-default-key protocol
 
 `bio` carries an explicit `BIO_CRYPT_SKIP_DEFAULT_KEY` bit alongside its
-`crypt_ctx`.  The bit is metadata, not a request to bypass fscrypt.  The
-protocol is
+`crypt_ctx`.  `fscrypt_bio_set_ctx()` records the owning inode while installing
+the context; `bio_crypt_set_ctx()` alone cannot authorize the skip bit.  The
+bit is metadata, not a request to bypass fscrypt.  The protocol is
 
 1. F2FS asks fscrypt to prepare a file-data bio.  The fscrypt path installs the
    file key and logical-block DUN in `crypt_ctx`, then sets the skip bit.

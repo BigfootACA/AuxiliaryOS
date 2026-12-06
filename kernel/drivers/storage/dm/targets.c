@@ -14,6 +14,23 @@
 
 static int dm_skip_software_io(dm_target*target,bio*parent,sector_t sector,
 	void*data,size_t bytes,size_t bio_offset,uint32_t flags,void*owner);
+static int dm_submit_child(
+	dm_target*target,bio*parent,bio_op op,sector_t sector,void*data,size_t bytes,
+	const bio_crypt_ctx*source,size_t advance,uint32_t crypt_flags,void*owner
+);
+static int dm_default_key_dun(const dm_target*target,sector_t sector,uint64_t*dun);
+
+static int dm_default_key_hardware_io(
+	dm_target*target,bio*parent,sector_t sector,void*data,size_t bytes
+){
+	bio_crypt_ctx context={.bc_key=target->crypto_key};
+	int r;
+	if(unlikely(!target->crypto_profile||!target->crypto_keyslot||
+		!blk_crypto_keyslot_matches(target->crypto_keyslot,target->crypto_profile,
+			target->crypto_key)))return ENODEV;
+	if((r=dm_default_key_dun(target,sector,&context.bc_dun[0]))!=0)return r;
+	return dm_submit_child(target,parent,parent->op,sector,data,bytes,&context,0,0,NULL);
+}
 
 static int dm_submit_child(
 	dm_target*target,bio*parent,bio_op op,sector_t sector,void*data,size_t bytes,
@@ -235,17 +252,25 @@ static int dm_default_key_skip_io(
 	int r;
 	if(unlikely(!target->default_key.skip))return EEXIST;
 	if(unlikely(!parent->crypt_ctx))return EINVAL;
+	if(unlikely(!bio_crypt_fscrypt_inode(parent)))return EINVAL;
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED&&
 		parent->crypt_default_key_owner!=target))return EEXIST;
 	if(unlikely(!(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY)&&
 		!(parent->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED)))return EEXIST;
 	if(unlikely(bio_crypt_ctx_advance(parent->crypt_ctx,0)!=0))return EINVAL;
 	if(!target->device->queue->crypto_passthrough&&!target->device->queue->crypto_profile)
-		return dm_skip_software_io(target,parent,sector,data,bytes,bio_offset,
+		r=dm_skip_software_io(target,parent,sector,data,bytes,bio_offset,
 			BIO_CRYPT_DEFAULT_KEY_CONSUMED,target);
-	context=*parent->crypt_ctx;
-	flags=(parent->crypt_flags|BIO_CRYPT_DEFAULT_KEY_CONSUMED)&~BIO_CRYPT_SKIP_DEFAULT_KEY;
-	r=dm_submit_child(target,parent,parent->op,sector,data,bytes,&context,bio_offset,flags,target);
+	else{
+		context=*parent->crypt_ctx;
+		flags=(parent->crypt_flags|BIO_CRYPT_DEFAULT_KEY_CONSUMED)&~BIO_CRYPT_SKIP_DEFAULT_KEY;
+		r=dm_submit_child(target,parent,parent->op,sector,data,bytes,&context,bio_offset,flags,target);
+	}
+	if(!r){
+		parent->crypt_flags=(parent->crypt_flags|BIO_CRYPT_DEFAULT_KEY_CONSUMED)&
+			~BIO_CRYPT_SKIP_DEFAULT_KEY;
+		parent->crypt_default_key_owner=target;
+	}
 	return r;
 }
 
@@ -255,8 +280,12 @@ static int default_key_io(dm_target*target,bio*parent,sector_t sector,void*data,
 	if(unlikely(sector%(target->block_size/BLOCK_SECTOR_SIZE)||bytes%target->block_size))return EINVAL;
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED&&
 		parent->crypt_default_key_owner!=target))return EEXIST;
-	if(parent->crypt_ctx)return dm_default_key_skip_io(target,parent,sector,data,bytes,bio_offset);
+	if(parent->crypt_ctx){
+		if(!(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY))return EEXIST;
+		return dm_default_key_skip_io(target,parent,sector,data,bytes,bio_offset);
+	}
 	if(unlikely(parent->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY))return EINVAL;
+	if(target->crypto_profile)return dm_default_key_hardware_io(target,parent,sector,data,bytes);
 	return dm_default_key_software_io(target,parent,sector,data,bytes);
 }
 
@@ -265,6 +294,8 @@ static int default_key_flush(dm_target*target){
 }
 
 static void default_key_release(dm_target*target){
+	if(target->crypto_keyslot)blk_crypto_put_keyslot(target->crypto_keyslot);
+	target->crypto_keyslot=NULL,target->crypto_profile=NULL;
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
 	target->crypto_key=NULL;
@@ -312,7 +343,6 @@ int dm_target_default_key(dm_target*target,sector_t start,sector_t length,
 	if(unlikely(device->logical_block_size&&
 		params->sector_size%device->logical_block_size))return ENOTSUP;
 	if(unlikely(bio_crypt_ctx_advance(&context,0)!=0))return EINVAL;
-	if(params->wrapped_key)return ENOTSUP;
 	ratio=params->sector_size/BLOCK_SECTOR_SIZE;
 	if(unlikely(!ratio||params->iv_offset%ratio||start%ratio||length%ratio||offset%ratio))return EINVAL;
 	candidate=(dm_target){
@@ -326,6 +356,13 @@ int dm_target_default_key(dm_target*target,sector_t start,sector_t length,
 		.default_key=*params,
 	};
 	if((r=dm_default_key_check_length(&candidate,length))!=0)return r;
+	candidate.crypto_profile=device->queue->crypto_profile;
+	if(params->wrapped_key&&!candidate.crypto_profile)return ENOTSUP;
+	if(candidate.crypto_profile){
+		if((r=blk_crypto_get_keyslot(candidate.crypto_profile,key,
+			&candidate.crypto_keyslot))!=0)return r;
+		if(!candidate.crypto_keyslot)return ENOTSUP;
+	}
 	*target=candidate;
 	return 0;
 }

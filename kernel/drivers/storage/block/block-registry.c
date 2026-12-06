@@ -5,6 +5,7 @@
 
 static list*block_disks;
 static spinlock block_disks_lock=spinlock_initiator;
+static mutex block_media_lock=mutex_initiator("block-media");
 static uint64_t next_disk_id=1;
 static uint64_t next_diskseq=1;
 static uint64_t registry_generation;
@@ -394,7 +395,13 @@ static void disk_notify(gendisk*disk,blk_registry_event event){
 	if(!disk)return;
 	gendisk*whole=media_owner(disk);
 	bool media=event==BLK_DISK_MEDIA_CHANGED;
-	if(media&&down_write(&whole->media_lock))return;
+	if(media){
+		blk_disk_media_transaction_begin(disk);
+		if(down_write(&whole->media_lock)){
+			blk_disk_media_transaction_end(disk);
+			return;
+		}
+	}
 	spinlock_lock(&block_disks_lock);
 	if(disk->registry_registered&&disk_available(disk)){
 		if(media&&!next_diskseq)goto out;
@@ -411,12 +418,25 @@ static void disk_notify(gendisk*disk,blk_registry_event event){
 	}
 out:
 	spinlock_unlock(&block_disks_lock);
-	if(media)up_write(&whole->media_lock);
+	if(media){
+		up_write(&whole->media_lock);
+		blk_disk_media_transaction_end(disk);
+	}
 	if(generation)notify_observers(generation,disk->registry_id,event);
 }
 
 void blk_registry_removing(gendisk*disk){
 	disk_notify(disk,BLK_DISK_REMOVING);
+}
+
+void blk_disk_media_transaction_begin(gendisk*disk){
+	(void)disk;
+	mutex_lock_uninterruptible(&block_media_lock);
+}
+
+void blk_disk_media_transaction_end(gendisk*disk){
+	(void)disk;
+	mutex_unlock(&block_media_lock);
 }
 
 void blk_disk_notify_change(gendisk*disk){
