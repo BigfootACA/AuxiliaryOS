@@ -20,6 +20,12 @@
 typedef struct dm_target dm_target;
 typedef struct dm_target_type dm_target_type;
 
+typedef struct dm_default_key_params{
+	uint64_t iv_offset,dun_start;
+	uint32_t sector_size;
+	bool wrapped_key,skip;
+}dm_default_key_params;
+
 struct dm_target_type{
 	const char*name;
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
@@ -47,6 +53,10 @@ struct dm_target{
 
 extern const dm_target_type dm_linear_target;
 extern const dm_target_type dm_zero_target;
+
+/* Parse the frozen default-key target parameter string without key material. */
+extern int dm_default_key_parse_params(const char*text,size_t size,
+	dm_default_key_params*params);
 
 /*
  * Fill target with a linear mapping onto device. The target takes over a
