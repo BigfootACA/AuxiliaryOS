@@ -25,10 +25,7 @@ from auxinstall_provider import (Catalog, CHUNK, MANIFEST, Provider, ProviderEOF
 
 UTILS = Path(__file__).resolve().parent
 MOUNT = "/run/auxinstall/files"
-AUXFS = ("exec:auxfs --mount " + MOUNT +
-        " --cek-key-fd 3 --stage2-key-fd 4 "
-        "3</etc/auxinstall-fixture/wrap 4</etc/auxinstall-fixture/stage "
-        "2>/run/auxfs.log")
+AUXFS = "exec:auxfs --mount " + MOUNT
 STATUS = "localabstract:auxinstall.status.v1"
 
 
@@ -57,6 +54,7 @@ class Events:
         check(isinstance(event, dict) and type(event.get("v")) is int and event["v"] == 1,
               "invalid event version")
         check(self.code is None, "event after final result")
+        check("install_id" in event, f"event missing install_id: {event!r}")
         ident = event["install_id"]
         check(ident == self.install_id or (ident is None and self.command == "preflight"),
               "event identifies the wrong transaction")
@@ -345,7 +343,7 @@ def child(stack, args, log, state, env):
 
 
 async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
-                    fixture_wrap=None, fixture_stage=None):
+                    fixture_wrap=None, fixture_stage=None, board_serial=None):
     with ExitStack() as stack:
         with closing(socket.socket()) as probe:
             probe.bind(("127.0.0.1", 0))
@@ -369,6 +367,8 @@ async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
             env["AUXINSTALL_FIXTURE_WRAP"] = str(fixture_wrap)
         if fixture_stage is not None:
             env["AUXINSTALL_FIXTURE_STAGE"] = str(fixture_stage)
+        if board_serial is not None:
+            env["AUXINSTALL_BOARD_SERIAL"] = board_serial
         if disk:
             env.update(AUXINSTALL_QEMU=env.get("QEMU", "qemu-system-aarch64"),
                        AUXINSTALL_DISK=str(disk).replace(",", ",,"),
@@ -420,7 +420,8 @@ async def main(args):
                     adb.report = case.get("test_attestation")
                     await transaction(adb, catalog, item, reconnect, abort)
                 await run_guest(args, state, disk, test, root / "manifest.pub",
-                                root / "report.key", root / "wrap", root / "stage")
+                                root / "report.key", root / "wrap", root / "stage",
+                                case.get("board_serial"))
                 if not abort:
                     actual = digest_region(disk, offset, size)
                     check(actual == expected, f"partition readback mismatch: {actual}")

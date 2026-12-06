@@ -1799,7 +1799,11 @@ say "building..."
 BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
 [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
-if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 all test-initramfs-concat.cpio \
+BUILD_TARGETS="all test-initramfs-concat.cpio"
+if group_selected auxinstall;then
+	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-selftest.stripped.elf"
+fi
+if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 $BUILD_TARGETS \
 		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
 	tail -30 "$LOGDIR/build.log"
@@ -2954,12 +2958,13 @@ if group_selected adb;then
 		echo "FAIL adb service credentials"
 		cat "$LOGDIR/adb-service-creds.log"
 		FAILURES=$((FAILURES+1))
- 	fi
+	fi
 fi
 
 for name in auxinstall-wire auxinstall-e2e;do
 	register_case "$name"
 	group_selected "$name"||continue
+	record_group_case "$name"
 	case "$name" in
 		auxinstall-wire) options=(--wire);;
 		auxinstall-e2e)
