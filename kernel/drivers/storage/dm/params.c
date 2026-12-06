@@ -65,7 +65,8 @@ int dm_default_key_parse_params(const char*text,size_t size,dm_default_key_param
 			if(memcmp(cursor,names[index],(size_t)(equals-cursor)))return EINVAL;
 		}
 		if(index==0){
-			if(field_length!=12||memcmp(field_value,"aes-256-xts",12))return ENOTSUP;
+			if(field_length!=sizeof("aes-256-xts")-1||
+				memcmp(field_value,"aes-256-xts",sizeof("aes-256-xts")-1))return ENOTSUP;
 		}else if(index==1){
 			if((r=number(field_value,field_length,&parsed.iv_offset))!=0)return r;
 		}else if(index==2){
@@ -81,6 +82,7 @@ int dm_default_key_parse_params(const char*text,size_t size,dm_default_key_param
 			if(index+1!=sizeof(names)/sizeof(names[0]))return EINVAL;
 			break;
 		}
+		if(index+1==sizeof(names)/sizeof(names[0]))return EINVAL;
 		cursor=end+1;
 		remaining-=length+1;
 	}
