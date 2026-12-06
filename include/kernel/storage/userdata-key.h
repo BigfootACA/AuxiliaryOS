@@ -48,15 +48,16 @@ typedef struct userdata_key_source{
 }userdata_key_source;
 
 struct optical_super;
+struct file;
 
 typedef struct userdata_keys_volume_id{
 	char label[FILE_NAME_MAX];
 	char backing[FILE_NAME_MAX];
-	sector_t backing_start,start;
+	sector_t backing_start,start,offset;
 	uint64_t iv_offset,dun_start;
 	uint32_t sector_size;
 	uint8_t unique_guid[16];
-	bool gpt;
+	bool gpt,wrapped_key,skip;
 }userdata_keys_volume_id;
 
 typedef struct userdata_key_ice{
@@ -94,6 +95,7 @@ extern void userdata_key_source_destroy(userdata_key_source*source);
 extern int userdata_keys_bind_volume(struct optical_super*super,
 	const userdata_keys_volume_id*identity,userdata_key_source*source);
 extern void userdata_keys_unbind_volume(struct optical_super*super);
+extern int userdata_keys_check_root(struct file*root,userdata_key_source*source);
 /* Add raw DE and CE master keys to this already-mounted F2FS superblock. */
 extern int userdata_keys_provision_super(struct optical_super*super);
 

@@ -326,6 +326,14 @@ static int userdata_key_selftest(void){
 	provision_f2fs=(fake_f2fs){0};
 	check(!userdata_key_source_init(&provision_source,&fake_ops,&keymint),
 		"initialize a fake DE/CE key source");
+	userdata_keys_volume_id invalid=provision_identity;
+	invalid.gpt=false;
+	check(userdata_keys_bind_volume(&provision_super1,&invalid,&provision_source)==EINVAL,
+		"userdata binding requires a GPT partition");
+	invalid.gpt=true;
+	memset(invalid.unique_guid,0,sizeof(invalid.unique_guid));
+	check(userdata_keys_bind_volume(&provision_super1,&invalid,&provision_source)==EINVAL,
+		"userdata binding requires a nonzero unique partition GUID");
 	check(!userdata_keys_bind_volume(&provision_super1,&provision_identity,&provision_source),
 		"bind the source to the mapped userdata backing identity");
 	check(!userdata_keys_provision_super_with_ops(&provision_super1,&fake_f2fs_ops)&&
@@ -372,6 +380,19 @@ static int userdata_key_selftest(void){
 		provision_f2fs.adds==4,"a same-label volume with a different start is rejected");
 	live_states[0].start=0;
 	live_states[1].start=0;
+	unsigned acquired=keymint.acquires;
+	for(unsigned field=0;field<3;field++){
+		userdata_keys_dm_state saved=live_states[1];
+		userdata_keys_volume_id changed=provision_identity;
+		if(field==0)changed.offset=live_states[1].offset=8;
+		if(field==1)changed.wrapped_key=live_states[1].params.wrapped_key=true;
+		if(field==2)changed.skip=live_states[1].params.skip=true;
+		check(userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)==ENOENT&&
+			keymint.acquires==acquired,"changed offset, wrapped or skip cannot select keys");
+		check(userdata_keys_bind_volume(&provision_super2,&changed,&provision_source)==EEXIST,
+			"rebind cannot replace the fixed mapping parameters");
+		live_states[1]=saved;
+	}
 	userdata_keys_unbind_volume(&provision_super2);
 	check(userdata_keys_provision_super_with_ops(&provision_super1,&fake_f2fs_ops)==ENOENT,
 		"an unbound volume cannot be provisioned");

@@ -55,9 +55,9 @@ static bool backing_matches(const userdata_keys_f2fs_ops*ops,
 	if(!ops->get_backing||!ops->put_backing)return false;
 	if(!(backing=ops->get_backing(identity->backing)))return false;
 	if(backing->start_sector==identity->backing_start)
-		match=!identity->gpt||(backing->partition.scheme==BLK_PARTITION_GPT&&
+		match=backing->partition.scheme==BLK_PARTITION_GPT&&
 			!memcmp(backing->partition.unique_guid,identity->unique_guid,
-				sizeof(identity->unique_guid)));
+				sizeof(identity->unique_guid));
 	if(match&&(state->offset>backing->capacity||
 		state->length>backing->capacity-state->offset))match=false;
 	ops->put_backing(backing);
@@ -71,6 +71,7 @@ static int find_binding_live(struct optical_super*super,
 	int r=ENOENT;
 	*out=NULL;
 	if(!super||!super->disk||!ops||!ops->states)return ENOTSUP;
+	if(major(super->disk->dev)!=DM_MAJOR)return ENOENT;
 	if(!(states=calloc(DM_DEVICES_MAX,sizeof(*states))))return ENOMEM;
 	count=ops->states(states,DM_DEVICES_MAX);
 	for(size_t live=0;live<count&&live<DM_DEVICES_MAX;live++){
@@ -78,10 +79,13 @@ static int find_binding_live(struct optical_super*super,
 		for(unsigned index=0;index<USERDATA_KEYS_VOLUME_MAX;index++){
 			userdata_keys_binding*binding=&bindings[index];
 			const userdata_keys_volume_id*identity=&binding->identity;
-			if(!binding->used)continue;
+			if(!binding->used||strcmp(super->disk->part_label,identity->label))continue;
 			if(strcmp(states[live].backing,identity->backing)||
 				states[live].backing_start!=identity->backing_start||
 				states[live].start!=identity->start||
+				states[live].offset!=identity->offset||
+				states[live].params.wrapped_key!=identity->wrapped_key||
+				states[live].params.skip!=identity->skip||
 				states[live].params.iv_offset!=identity->iv_offset||
 				states[live].params.dun_start!=identity->dun_start||
 				states[live].params.sector_size!=identity->sector_size)continue;
@@ -101,9 +105,10 @@ static bool same_identity(const userdata_keys_volume_id*a,
 	const userdata_keys_volume_id*b){
 	return !strcmp(a->label,b->label)&&!strcmp(a->backing,b->backing)&&
 		a->backing_start==b->backing_start&&a->start==b->start&&
+		a->offset==b->offset&&a->wrapped_key==b->wrapped_key&&a->skip==b->skip&&
 		a->iv_offset==b->iv_offset&&a->dun_start==b->dun_start&&
 		a->sector_size==b->sector_size&&a->gpt==b->gpt&&
-		(!a->gpt||!memcmp(a->unique_guid,b->unique_guid,sizeof(a->unique_guid)));
+		!memcmp(a->unique_guid,b->unique_guid,sizeof(a->unique_guid));
 }
 
 int userdata_keys_bind_volume(struct optical_super*super,
@@ -116,6 +121,8 @@ int userdata_keys_bind_volume(struct optical_super*super,
 	if(!memchr(identity->label,0,sizeof(identity->label))||
 		!memchr(identity->backing,0,sizeof(identity->backing)))return EINVAL;
 	if(strcmp(identity->label,super->disk->part_label))return EINVAL;
+	static const uint8_t nil_guid[16]={0};
+	if(!identity->gpt||!memcmp(identity->unique_guid,nil_guid,sizeof(nil_guid)))return EINVAL;
 	if((r=mutex_lock(&bindings_lock)))return r;
 	existing=find_binding_label(super);
 	if(existing){
@@ -224,6 +231,21 @@ static const userdata_keys_f2fs_ops f2fs_ops={
 
 int userdata_keys_provision_super(struct optical_super*super){
 	return userdata_keys_provision_super_with_ops(super,&f2fs_ops);
+}
+
+int userdata_keys_check_root(file*root,userdata_key_source*source){
+	optical_super*super;
+	userdata_keys_binding*binding;
+	int r;
+	if(!root||root->type!=FILE_FOLDER||(root->flags&FILE_RW)!=FILE_READ||
+		!root->fs||!root->fs->drv||strcmp(root->fs->drv->name,"f2fs")||
+		!(super=root->fs->userdata)||!super->root||root->ino!=super->root->ino||
+		!super->disk||strcmp(super->disk->part_label,"userdata"))return EACCES;
+	if((r=mutex_lock(&bindings_lock)))return r;
+	r=find_binding_live(super,&f2fs_ops,&binding);
+	if(!r&&binding->source!=source)r=EACCES;
+	mutex_unlock(&bindings_lock);
+	return r;
 }
 
 static int provision_call(ipcbus_kcall*call,void*data){

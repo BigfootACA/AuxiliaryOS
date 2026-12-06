@@ -11,9 +11,6 @@ typedef struct keymint_capture{
 	unsigned calls;
 }keymint_capture;
 
-/* The approved conversion is a boot-global resource, not a source-local one. */
-static bool conversion_used;
-
 static int capture_wrapped(void*data,const uint8_t*wrapped,size_t size){
 	keymint_capture*capture=data;
 	if(!capture||capture->calls||size!=sizeof(capture->wrapped))return EPROTO;
@@ -37,7 +34,6 @@ static int acquire(void*data,userdata_key_role role,userdata_key_form form,
 	if(!directory)return ENODEV;
 	r=qcom_keymint_read_directory(directory,true,&input);
 	if(r)goto out;
-	if(__atomic_exchange_n(&conversion_used,true,__ATOMIC_ACQ_REL)){r=EBUSY;goto out;}
 	input.convert=true;
 	input.metadata=capture_wrapped;
 	input.metadata_data=&capture;

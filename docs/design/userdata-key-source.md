@@ -8,8 +8,11 @@ without adding key generation, import, deletion, or upgrade paths.
 
 The source consumes only already-existing vold containers.  Each container
 has a `version` byte, `keymaster_key_blob`, `secdiscardable`, and (when the
-caller needs KeyMint decryption) `encrypted_key`.  The caller supplies a
-read-only directory handle for each role.
+caller needs KeyMint decryption) `encrypted_key`. The provider resolves fixed
+role paths. For DE it pins the mounted userdata root, verifies its F2FS root
+inode and live GPT-backed dm binding to this source, then walks the fixed
+directory components on that filesystem. Metadata uses its fixed read-only
+partition URL. Native user 0 CE returns `ENOKEY` before IO or TEE.
 
 | Role | Confirmed location | Availability |
 | --- | --- | --- |
@@ -19,13 +22,17 @@ read-only directory handle for each role.
 | user 0 CE | beneath `/data/misc/vold/user_keys/ce/0` | child name and authenticated state are not verified |
 
 The KeyMint application ID is SHA-512 of the ASCII prefix
-`Android secdiscardable SHA512` followed by the container's 16384-byte
+`Android secdiscardable SHA512` (29 bytes), 99 zero bytes, then the 16384-byte
 `secdiscardable` file.  It is a lookup binding, not a key.
 
-`qcom_keymint_read_directory()` performs the read-only open of all four
-container files and rejects a writable mount, a symlink, a wrong size, a
-missing `version`, or a pending `keymaster_key_blob_upgraded` file.  The
-original metadata URL remains the default for the existing query paths.
+The guarded reader performs the read-only lookup of all four
+container files. Metadata requires a read-only mount. On writable userdata the
+caller pins a trusted container directory opened for reading and serializes
+directory rotation. The reader resolves literal children, checks type, read
+permission and filesystem, and holds VFS read guards on the selected inodes
+through capture. Existing writers prevent capture. The upgrade marker is
+checked before and after copying. Authentication still applies to the copied
+bytes, including the ciphertext. No additional mount is needed.
 
 ## Frozen key material ABI
 
@@ -69,10 +76,10 @@ QEMU fake; it does not remove that hardware dependency for the real device.
 The user approval permits exactly one 0x311d storage-key conversion per boot,
 with no RPMB write other than that call's reviewed exception.  A wrapped
 acquisition therefore consumes the boot's conversion budget.  The QTEE
-provider reserves that budget with a boot-global atomic before entering the
-KeyMint sequence; a second role request is rejected with `EBUSY` even through
-a new source object.  The source is not reset, retried, or re-created to
-bypass the limit.  Metadata is the first role.  Obtaining a DE
+provider and both conversion probes share one atomic claim immediately before
+the conversion transport call. A failed conversion also consumes the claim.
+All native sessions share the same flag. The first proposed hardware run uses
+metadata. Obtaining a DE
 or CE wrapped key requires a separate boot and separate review/approval, or a
 future reviewed protocol that proves a multi-key conversion is safe.
 
@@ -95,10 +102,9 @@ attempted at most once while the session is healthy.
 * `kernel/drivers/storage/userdata-key.c` owns the source state machine,
   material validation, software-key access, and volatile ICE slot lifecycle.
 * `kernel/drivers/soc/firmware/qcom-qtee/keymint-source.c` reads one
-  caller-supplied container directory and drives the existing
+  role-specific container and drives the existing listener-protected
   CONFIGURE/CHARACTERISTICS/BEGIN/UPDATE/FINISH/0x311d chain.
-* `keymint-input.c` now exposes the same read-only container parser for any
-  role instead of only the fixed metadata URL.
+* `keymint-input.c` uses the same guarded parser for metadata and both DE roles.
 * `kernel/tests/drivers/userdata-key-selftest.c` uses a fake KeyMint and fake
   ICE profile to cover raw software delivery, wrapped ICE installation,
   one-conversion enforcement, upgrade/rollback/usage/unknown-TA/RPMB-write
@@ -108,13 +114,14 @@ attempted at most once while the session is healthy.
 
 P4 binds one key source to a caller-verified P3 default-key identity.  The
 identity records the stable dm label, backing disk name, backing start, target
-start, DUN/IV base, and the backing GPT unique GUID.  Mapping length is not
+start, backing-relative target offset, sector size, DUN/IV base, wrapped-key
+and skip flags, and the backing GPT unique GUID. Mapping length is not
 part of the identity, because grow and shrink change it.  A different source
 or a different identity cannot claim the same label.
 
 Every Provision call re-reads P3's live default-key geometry and matches the
-mounted dm disk by name, backing, backing start, target start, and DUN/IV
-parameters.  It then resolves the backing disk and requires the same GPT
+mounted dm disk by major, name, label, backing, backing start, target start,
+offset, and the same crypto parameters and flags. It resolves the backing disk and requires the same GPT
 unique GUID and start sector.  The live mapping length may grow or shrink, but
 must fit inside the backing partition at its offset.  A same-label mapping
 with different backing, GUID, start, or DUN/IV base is rejected before any key
