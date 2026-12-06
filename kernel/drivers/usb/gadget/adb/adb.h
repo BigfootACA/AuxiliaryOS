@@ -360,6 +360,7 @@ void adb_tx_buffers_free(adb_state *state);
 int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		      uint32_t arg1, const void *payload,
 		      size_t payload_length);
+bool adb_destination_allowed(const char *name, size_t length);
 int adb_protocol_receive(adb_state *state, const adb_message *message,
 			 const void *payload, size_t payload_length);
 void adb_protocol_reset(adb_state *state);

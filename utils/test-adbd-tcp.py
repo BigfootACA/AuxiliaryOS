@@ -75,10 +75,14 @@ def check_guest(build, output, state):
             if guest.poll() is not None or server.poll() is not None:
                 raise RuntimeError("QEMU or the private adb server exited")
             if (state / "adb.sock").is_socket():
-                client("connect", serial, timeout=10)
-                result = device("get-state", timeout=10)
-                if result.stdout.strip() == b"device":
-                    break
+                # The forward exists before the guest has a DHCP address.
+                try:
+                    client("connect", serial, timeout=10)
+                    result = device("get-state", timeout=10)
+                    if result.stdout.strip() == b"device":
+                        break
+                except subprocess.TimeoutExpired as error:
+                    result = error
             time.sleep(0.5)
         else:
             raise TimeoutError(f"{serial} did not become an ADB device: {result}")

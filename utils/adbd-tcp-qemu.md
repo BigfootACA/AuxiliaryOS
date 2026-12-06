@@ -1,7 +1,7 @@
 # QEMU ADB TCP test image
 
 Boot the ARM64 fixture with QEMU, cpio, dtc, Python 3 and an ARM64 build
-toolchain installed. With an existing host ADB key, run:
+toolchain installed. You can authorize an existing host ADB key when you launch QEMU.
 
 ```sh
 O=/path/to/arm64-build ADB_KEYS="$HOME/.android/adbkey.pub" \
@@ -16,7 +16,7 @@ base initramfs from the same build directory. QEMU user networking gives
 `adb_tcp_port=5555 adb_tcp_interface=eth0` for this boot, and forwards only
 the host loopback address `127.0.0.1:5555`. Normal boots leave TCP ADB disabled.
 
-After the guest configures its network, run these commands on the QEMU host:
+After the guest configures its network, connect from the QEMU host.
 
 ```sh
 adb connect 127.0.0.1:5555
@@ -28,7 +28,7 @@ adb -s 127.0.0.1:5555 pull /tmp/file ./file.copy
 
 If you omit `ADB_KEYS`, the launcher generates and prints the path to a
 private test key under `$O/adbd-tcp/` and installs its public key in the image.
-Run a dedicated host ADB server with that private key:
+Start a dedicated host ADB server with that private key.
 
 ```sh
 ADB_VENDOR_KEYS=/path/to/arm64-build/adbd-tcp/adbkey adb -P 5038 start-server

@@ -144,6 +144,32 @@ static void adb_test_large_payload(void)
 	      !memcmp(state->sessions[0].destination, data, 8192),
 	      "accept and preserve an OPEN destination larger than four KiB");
 	adb_sessions_stop(state);
+	static const char service[] = "unsupported:";
+
+	check(!adb_protocol_receive(state, &message, service, sizeof(service) - 1) &&
+	      state->sessions[0].destination &&
+	      !strcmp(state->sessions[0].destination, service),
+	      "accept and terminate a modern OPEN destination without a trailing NUL");
+	adb_sessions_stop(state);
+	check(!adb_protocol_receive(state, &message, "x\0y", 3) &&
+	      !state->sessions[0].active,
+	      "reject an embedded NUL in an OPEN destination");
+	{
+		static const char shell[] = "shell:id";
+		static const char status[] = "localabstract:auxinstall.status.v1;extra";
+		size_t exact = sizeof("localabstract:auxinstall.status.v1") - 1;
+
+		check(adb_destination_allowed(shell, 6) && !adb_destination_allowed(shell, 5),
+		      "enforcing allow-list ignores bytes past the OPEN length");
+		check(adb_destination_allowed("shell,v2,raw:id", 15) &&
+		      adb_destination_allowed("exec:id", 7) &&
+		      !adb_destination_allowed("sync:", 5),
+		      "enforcing allow-list accepts only shell and exec destinations");
+		check(adb_destination_allowed(status, exact) &&
+		      !adb_destination_allowed(status, exact - 1) &&
+		      !adb_destination_allowed(status, sizeof(status) - 1),
+		      "enforcing allow-list matches the status endpoint exactly");
+	}
 	adb_session *s = &state->sessions[1];
 
 	s->state = state;

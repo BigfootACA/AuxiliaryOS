@@ -295,25 +295,45 @@ void adb_protocol_reset(adb_state *state)
 	(void)adb_reverse_reset(state);
 }
 
+/* The enforcing OPEN allow-list looks only at the length-delimited destination. */
+bool adb_destination_allowed(const char *name, size_t length)
+{
+	static const char status_name[] = ADB_LOCAL_ABSTRACT AUXINSTALL_STATUS_ENDPOINT;
+	static const char *const prefixes[] = {"shell:", "shell,", "exec:"};
+
+	for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+		size_t size = strlen(prefixes[i]);
+
+		if (length >= size && !memcmp(name, prefixes[i], size))
+			return true;
+	}
+	return length == sizeof(status_name) - 1 && !memcmp(name, status_name, length);
+}
+
 static int adb_handle_open(adb_state *state, uint32_t remote,
 			   const void *payload, size_t length)
 {
+	const char *name = payload;
 	adb_session *s = NULL;
 	char *destination;
 	uintn_t flags;
 	int r;
 
-	if (!remote || !length || !payload)
+	if (!remote || !length || !name)
 		return EPROTO;
-	if (length > ADB_DESTINATION_SIZE ||
-	    ((const char *)payload)[length - 1] ||
-	    memchr(payload, 0, length - 1))
+	if (length > ADB_DESTINATION_SIZE)
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
+	/* Modern peers may omit the trailing NUL in OPEN. */
+	if (!name[length - 1])
+		length--;
+	else if (state->peer_version < ADB_PROTOCOL_VERSION)
+		length = 0;
+	if (!length || memchr(name, 0, length))
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 #ifdef CONFIG_AUXINSTALL_ENFORCING
-	if (strncmp(payload, "shell:", 6) && strncmp(payload, "shell,", 6) &&
-	    strncmp(payload, "exec:", 5) &&
-	    strcmp(payload, ADB_LOCAL_ABSTRACT AUXINSTALL_STATUS_ENDPOINT))
+	if (!adb_destination_allowed(name, length))
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 #endif
@@ -346,7 +366,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	if (!s)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
-	destination = malloc(length);
+	destination = malloc(length + 1);
 
 	if (!destination) {
 		flags = spinlock_lock_irqsave(&state->tx_lock);
@@ -355,7 +375,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	}
-	memcpy(destination, payload, length);
+	memcpy(destination, name, length);
+	destination[length] = '\0';
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	memzero(s, sizeof(*s));
 	s->state = state;
