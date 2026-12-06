@@ -7,6 +7,11 @@
 header_func void x86_cpuid(uint32_t leaf,uint32_t sub,uint32_t*a,uint32_t*b,uint32_t*c,uint32_t*d){
 	asm volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(sub):"memory");
 }
+header_func bool x86_cpu_has_aes(void){
+	uint32_t a,b,c,d;
+	x86_cpuid(1,0,&a,&b,&c,&d);
+	return (c&BIT(25))!=0;
+}
 header_func uint8_t x86_in8(uint16_t port){uint8_t v;asm volatile("inb %1,%0":"=a"(v):"Nd"(port));return v;}
 header_func void x86_out8(uint16_t port,uint8_t value){asm volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 header_func uint16_t x86_in16(uint16_t port){uint16_t v;asm volatile("inw %1,%0":"=a"(v):"Nd"(port));return v;}

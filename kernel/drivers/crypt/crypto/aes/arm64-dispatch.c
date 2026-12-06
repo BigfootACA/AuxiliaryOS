@@ -25,7 +25,8 @@ static bool ce_supports(crypto_provider*p,crypto_algorithm algorithm){
 	if((arm_hwcap()&(HWCAP_AES|HWCAP_ASIMD))!=(HWCAP_AES|HWCAP_ASIMD))return false;
 	if(algorithm==CRYPTO_ALGORITHM_AES_GCM)return (arm_hwcap()&HWCAP_PMULL)!=0;
 	return algorithm==CRYPTO_ALGORITHM_AES_ECB||algorithm==CRYPTO_ALGORITHM_AES_CBC||
-		algorithm==CRYPTO_ALGORITHM_AES_CTR||algorithm==CRYPTO_ALGORITHM_AES_CMAC;
+		algorithm==CRYPTO_ALGORITHM_AES_CTR||algorithm==CRYPTO_ALGORITHM_AES_XTS||
+		algorithm==CRYPTO_ALGORITHM_AES_CMAC;
 }
 
 static const crypto_provider_ops ce_ops={.supports=ce_supports,.submit=ce_submit};

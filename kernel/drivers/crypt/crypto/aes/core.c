@@ -7,6 +7,7 @@
 #include<mbedtls/aes.h>
 #include<mbedtls/ccm.h>
 #include<mbedtls/gcm.h>
+#include<kernel/core/reboot.h>
 
 static void xor_block(uint8_t*out,const uint8_t*a,const uint8_t*b){
 	for(unsigned i=0;i<16;i++)out[i]=a[i]^b[i];
@@ -88,7 +89,7 @@ static int aes_kw(crypto_request*r){
 	}
 	if(r->encrypt){memcpy((uint8_t*)r->dst+8,work,r->length);memcpy(r->dst,a,8);}
 	else{
-		if(memcmp(a,"\xa6\xa6\xa6\xa6\xa6\xa6\xa6\xa6",8)){ret=EBADMSG;goto out;}
+		if(crypto_memneq(a,"\xa6\xa6\xa6\xa6\xa6\xa6\xa6\xa6",8)){ret=EBADMSG;goto out;}
 		memcpy(r->dst,work,r->output_length);
 	}
 out:
@@ -97,22 +98,61 @@ out:
 	return ret;
 }
 
+typedef struct software_xts_cache{
+	spinlock lock;
+	mbedtls_aes_xts_context context;
+	uint8_t key[64];
+	size_t key_length;
+	bool encrypt;
+	bool valid;
+}software_xts_cache;
+
+static software_xts_cache xts_cache={.lock=spinlock_initiator};
+
+static void aes_xts_cache_clear_locked(void){
+	mbedtls_aes_xts_free(&xts_cache.context);
+	crypto_memzero(&xts_cache.context,sizeof(xts_cache.context));
+	crypto_memzero(xts_cache.key,sizeof(xts_cache.key));
+	xts_cache.key_length=0;
+	xts_cache.encrypt=false;
+	xts_cache.valid=false;
+}
+
+void crypto_software_aes_xts_cache_flush(void){
+	spinlock_lock(&xts_cache.lock);
+	aes_xts_cache_clear_locked();
+	spinlock_unlock(&xts_cache.lock);
+}
+
+static int aes_xts_submit_cached(crypto_request*r){
+	int ret=0;
+	spinlock_lock(&xts_cache.lock);
+	if(!xts_cache.valid||xts_cache.key_length!=r->key_length||
+		xts_cache.encrypt!=r->encrypt||crypto_memneq(xts_cache.key,r->key,r->key_length)){
+		aes_xts_cache_clear_locked();
+		mbedtls_aes_xts_init(&xts_cache.context);
+		ret=r->encrypt?mbedtls_aes_xts_setkey_enc(&xts_cache.context,r->key,r->key_length*8):
+			mbedtls_aes_xts_setkey_dec(&xts_cache.context,r->key,r->key_length*8);
+		if(!ret){
+			memcpy(xts_cache.key,r->key,r->key_length);
+			xts_cache.key_length=r->key_length;xts_cache.encrypt=r->encrypt;
+			xts_cache.valid=true;
+		}
+	}
+	if(!ret&&r->length)ret=mbedtls_aes_crypt_xts(&xts_cache.context,
+		r->encrypt?MBEDTLS_AES_ENCRYPT:MBEDTLS_AES_DECRYPT,
+		r->length,r->iv,r->src,r->dst);
+	spinlock_unlock(&xts_cache.lock);
+	return ret?EIO:0;
+}
+
 int crypto_software_aes_submit(crypto_request*r){
 	mbedtls_aes_context aes;
 	int ret;
-	if(!r)return EINVAL;
+	if((ret=crypto_request_validate(r))!=0)return ret;
 	if(r->algorithm==CRYPTO_ALGORITHM_AES_CMAC)return aes_cmac(r);
 	if(r->algorithm==CRYPTO_ALGORITHM_AES_KW)return aes_kw(r);
-	if(r->algorithm==CRYPTO_ALGORITHM_AES_XTS){
-		mbedtls_aes_xts_context xts;
-		mbedtls_aes_xts_init(&xts);
-		ret=r->encrypt?mbedtls_aes_xts_setkey_enc(&xts,r->key,r->key_length*8):
-			mbedtls_aes_xts_setkey_dec(&xts,r->key,r->key_length*8);
-		if(!ret&&r->length)ret=mbedtls_aes_crypt_xts(&xts,r->encrypt?MBEDTLS_AES_ENCRYPT:MBEDTLS_AES_DECRYPT,
-			r->length,r->iv,r->src,r->dst);
-		mbedtls_aes_xts_free(&xts);
-		return ret?EIO:0;
-	}
+	if(r->algorithm==CRYPTO_ALGORITHM_AES_XTS)return aes_xts_submit_cached(r);
 	if(r->algorithm==CRYPTO_ALGORITHM_AES_CCM_RFC4309){
 		uint8_t iv[16]={3};
 		crypto_request request=*r;
@@ -185,5 +225,13 @@ static int aes_submit(crypto_provider*p,crypto_request*r){
 static const crypto_provider_ops aes_ops={.supports=aes_supports,.submit=aes_submit};
 static crypto_provider aes_provider={.name="software-aes",.ops=&aes_ops,.priority=1};
 
-static void aes_init(void){crypto_provider_register(&aes_provider);}
+static void aes_reboot(kern_reboot_notify_data*data){
+	(void)data;
+	crypto_software_aes_xts_cache_flush();
+}
+
+static void aes_init(void){
+	crypto_provider_register(&aes_provider);
+	(void)kern_reboot_notify_register(REBOOT_PRIO_PRE,aes_reboot,NULL);
+}
 KERNEL_CONSTRUCTOR(aes_init);

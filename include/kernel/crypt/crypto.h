@@ -68,6 +68,8 @@ struct crypto_request{
 	size_t auth_key_length;
 	uint8_t*iv;
 	size_t iv_length;
+	/* AES-XTS iv is a little-endian data-unit number; each request is one
+	 * data unit, starts its tweak from that DUN, and rejects CTS lengths. */
 	const void*src;
 	void*dst;
 	size_t length;
@@ -102,6 +104,7 @@ struct crypto_provider{
 
 extern const char*crypto_algorithm_name(crypto_algorithm algorithm);
 extern int crypto_request_validate(const crypto_request*request);
+extern void crypto_software_aes_xts_cache_flush(void);
 extern int crypto_provider_register(crypto_provider*provider);
 /* EBUSY is retryable after requests selected before removal have drained. */
 extern int crypto_provider_unregister(crypto_provider*provider);
@@ -109,5 +112,6 @@ extern int crypto_submit(crypto_request*request);
 extern int crypto_submit_provider(const char*name,crypto_request*request);
 extern unsigned crypto_provider_names(char(*names)[64],unsigned capacity);
 extern void crypto_memzero(void*data,size_t len);
+extern bool crypto_memneq(const void*left,const void*right,size_t len);
 
 #endif

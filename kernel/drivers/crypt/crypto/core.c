@@ -16,6 +16,13 @@ void crypto_memzero(void*data,size_t len){
 	while(len--)*p++=0;
 }
 
+bool crypto_memneq(const void*left,const void*right,size_t len){
+	const uint8_t*a=left,*b=right;
+	volatile uint8_t diff=0;
+	while(len--)diff|=*a++^*b++;
+	return diff!=0;
+}
+
 static spinlock crypto_lock=spinlock_initiator;
 static crypto_provider*crypto_providers;
 
@@ -117,7 +124,7 @@ int crypto_request_validate(const crypto_request*r){
 			break;
 		case CRYPTO_ALGORITHM_AES_XTS:
 			block=16;
-			if(unlikely((r->key_length!=32&&r->key_length!=48&&r->key_length!=64)||!r->iv||r->iv_length!=16))RET(EINVAL);
+			if(unlikely((r->key_length!=32&&r->key_length!=64)||!r->iv||r->iv_length!=16||r->length<16))RET(EINVAL);
 			break;
 		case CRYPTO_ALGORITHM_DES_ECB:
 			block=8;
@@ -200,20 +207,26 @@ int crypto_provider_register(crypto_provider*p){
 
 int crypto_provider_unregister(crypto_provider*p){
 	crypto_provider**at;
-	if(unlikely(!p))RET(EINVAL);
+	if(unlikely(!p)){
+		crypto_software_aes_xts_cache_flush();
+		RET(EINVAL);
+	}
 	spinlock_lock(&crypto_lock);
 	for(at=&crypto_providers;*at&&*at!=p;at=&(*at)->next);
 	if(!*at){
 		spinlock_unlock(&crypto_lock);
+		crypto_software_aes_xts_cache_flush();
 		return p->registered?ENOENT:0;
 	}
 	p->removing=true;
 	if(p->users){
 		spinlock_unlock(&crypto_lock);
+		crypto_software_aes_xts_cache_flush();
 		RET(EBUSY);
 	}
 	*at=p->next,p->next=NULL,p->registered=false;
 	spinlock_unlock(&crypto_lock);
+	crypto_software_aes_xts_cache_flush();
 	return 0;
 }
 

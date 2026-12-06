@@ -15,6 +15,7 @@
 #include<string.h>
 #include<kernel/storage/block.h>
 #include<kernel/core/kernel.h>
+#include<kernel/crypt/crypto.h>
 
 struct blk_crypto_keyslot{
 	blk_crypto_profile*profile;
@@ -344,8 +345,14 @@ void blk_crypto_put_keyslot(blk_crypto_keyslot*slot){
 
 int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 	int r=0;
-	if(unlikely(!profile||!key))RET(EINVAL);
-	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile||!key)){
+		crypto_software_aes_xts_cache_flush();
+		RET(EINVAL);
+	}
+	if(unlikely((r=mutex_lock(&profile->lock))!=0)){
+		crypto_software_aes_xts_cache_flush();
+		return r;
+	}
 	if(unlikely(!profile->initialized||profile->destroying)){
 		r=ENODEV;
 		goto out;
@@ -372,6 +379,7 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 	}
 out:
 	mutex_unlock(&profile->lock);
+	crypto_software_aes_xts_cache_flush();
 	return r;
 }
 
@@ -409,21 +417,26 @@ out:
 
 int blk_crypto_profile_destroy(blk_crypto_profile*profile){
 	int first=0,r;
-	if(!profile)return 0;
-	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
-	if(!profile->initialized){
-		mutex_unlock(&profile->lock);
+	if(!profile){
+		crypto_software_aes_xts_cache_flush();
 		return 0;
+	}
+	if(unlikely((r=mutex_lock(&profile->lock))!=0)){
+		crypto_software_aes_xts_cache_flush();
+		return r;
+	}
+	if(!profile->initialized){
+		goto out;
 	}
 	profile->destroying=true;
 	complete_all(&profile->idle_slots);
 	if(profile->active_users){
-		mutex_unlock(&profile->lock);
-		RET(EBUSY);
+		first=EBUSY;
+		goto out;
 	}
 	for(unsigned i=0;i<profile->num_slots;i++)if(profile->slots[i].refs){
-		mutex_unlock(&profile->lock);
-		RET(EBUSY);
+		first=EBUSY;
+		goto out;
 	}
 	for(unsigned i=0;i<profile->num_slots;i++){
 		blk_crypto_keyslot*slot=&profile->slots[i];
@@ -437,16 +450,17 @@ int blk_crypto_profile_destroy(blk_crypto_profile*profile){
 		slot->key=NULL,slot->programmed=false;
 	}
 	if(first){
-		mutex_unlock(&profile->lock);
-		return first;
+		goto out;
 	}
 	free(profile->slots),profile->slots=NULL,profile->num_slots=0;
 	memzero(&profile->ll_ops,sizeof(profile->ll_ops));
 	memzero(profile->modes_supported,sizeof(profile->modes_supported));
 	profile->max_dun_bytes_supported=0,profile->key_types_supported=0;
 	profile->private=NULL,profile->initialized=false,profile->destroying=false;
+out:
 	mutex_unlock(&profile->lock);
-	return 0;
+	crypto_software_aes_xts_cache_flush();
+	return first;
 }
 
 int blk_crypto_derive_sw_secret(

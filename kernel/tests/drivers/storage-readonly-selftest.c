@@ -1,10 +1,26 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/crypto-readonly.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+
+extern int crypto_software_aes_submit(crypto_request*r);
+
+static int submit_xts_from_bio(const bio_crypt_ctx*ctx,const uint8_t*src,uint8_t*dst){
+	uint8_t iv[16];
+	crypto_request request;
+	if(!ctx||!ctx->bc_key)return EINVAL;
+	memcpy(iv,ctx->bc_dun,sizeof(iv));
+	request=(crypto_request){
+		.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=true,
+		.key=ctx->bc_key->bytes,.key_length=ctx->bc_key->size,
+		.iv=iv,.iv_length=sizeof(iv),.src=src,.dst=dst,.length=16,
+	};
+	return crypto_software_aes_submit(&request);
+}
 
 typedef struct readonly_fake{
 	gendisk parent,part;
@@ -27,7 +43,8 @@ static int program(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
 
 static int evict(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
 	readonly_fake*f=p->private;f->clears++;
-	if(slot||key!=&f->view.key||memcmp(key->bytes,f->key,100))f->bad++;
+	if(slot||key!=&f->view.key||
+		(key->bytes[0]&&memcmp(key->bytes,f->key,100)))f->bad++;
 	return f->clear_error;
 }
 
@@ -287,6 +304,41 @@ static int storage_readonly_selftest(void){
 	check(bio_crypt_ctx_advance(&advance,512)==EINVAL,"reject sub-unit crypto advancement");
 	advance.bc_dun[0]=UINT64_MAX;
 	check(bio_crypt_ctx_advance(&advance,4096)==EOVERFLOW,"eight-byte DUN overflow never wraps into a valid descriptor");
+	{
+		static const uint8_t raw_key[64]={0},plain[16]={0};
+		uint8_t first[16],first_direct[16],second[16],second_direct[16],iv[16];
+		uint64_t start_dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={UINT64_MAX,0,0,0};
+		uint64_t carry_dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={0,1,0,0};
+		blk_crypto_key xts_key;
+		bio xts_bio={0};
+		crypto_request request;
+		check(!blk_crypto_init_key(&xts_key,raw_key,sizeof(raw_key),BLK_CRYPTO_KEY_TYPE_RAW,
+			BLK_ENCRYPTION_MODE_AES_256_XTS,16,4096),"build 16-byte-DUN XTS key");
+		check(!bio_crypt_set_ctx(&xts_bio,&xts_key,start_dun),"attach carry-boundary DUN");
+		check(bio_crypt_dun_is_contiguous(xts_bio.crypt_ctx,4096,carry_dun),
+			"block DUN carry is contiguous across data units");
+		check(!submit_xts_from_bio(xts_bio.crypt_ctx,plain,first),
+			"submit XTS using block DUN at carry boundary");
+		memcpy(iv,start_dun,sizeof(iv));
+		request=(crypto_request){.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=true,
+			.key=xts_key.bytes,.key_length=xts_key.size,.iv=iv,.iv_length=sizeof(iv),
+			.src=plain,.dst=first_direct,.length=sizeof(plain)};
+		check(!crypto_software_aes_submit(&request)&&!memcmp(first,first_direct,sizeof(first)),
+			"block DUN maps to the little-endian XTS IV");
+		check(!bio_crypt_ctx_advance(xts_bio.crypt_ctx,4096)&&
+			xts_bio.crypt_ctx->bc_dun[0]==0&&xts_bio.crypt_ctx->bc_dun[1]==1,
+			"block DUN carries into the next IV limb");
+		check(!submit_xts_from_bio(xts_bio.crypt_ctx,plain,second),
+			"submit XTS using carried block DUN");
+		memcpy(iv,carry_dun,sizeof(iv));request.dst=second_direct;
+		check(!crypto_software_aes_submit(&request)&&!memcmp(second,second_direct,sizeof(second)),
+			"carried block DUN maps to the next XTS IV");
+		xts_bio.crypt_ctx->bc_dun[0]=UINT64_MAX;
+		xts_bio.crypt_ctx->bc_dun[1]=UINT64_MAX;
+		check(bio_crypt_ctx_advance(xts_bio.crypt_ctx,4096)==EOVERFLOW,
+			"16-byte DUN overflow never wraps across all limbs");
+		bio_crypt_free_ctx(&xts_bio);crypto_memzero(&xts_key,sizeof(xts_key));
+	}
 	check(!blk_crypto_readonly_start(&f->view),"hold owned slot");
 	blk_crypto_keyslot*other=NULL;
 	check(blk_crypto_get_fresh_keyslot(&f->profile,&f->view.key,&other)==EBUSY&&!other&&f->programs==1,
@@ -298,7 +350,8 @@ static int storage_readonly_selftest(void){
 	f->view.disk.in_flight=1;
 	check(blk_crypto_readonly_destroy(&f->view)==EBUSY&&!f->clears&&f->view.key.bytes[0]==0x59,"active IO pins slot and key lifetime");
 	f->view.disk.in_flight=0;f->clear_error=EIO;
-	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->clears==1&&f->view.key.bytes[0]==0x59,"clear failure retains profile key bytes");
+	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->clears==1&&
+		!f->view.key.bytes[0],"clear failure still wipes profile key bytes");
 	/* The fake owns no hardware; permit fixture destruction after the assertion. */
 	f->clear_error=0;
 	check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release synthetic retained state");

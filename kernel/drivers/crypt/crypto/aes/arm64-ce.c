@@ -7,16 +7,16 @@
 #include"aesce.h"
 #include<string.h>
 
-static int ce_ecb(const mbedtls_aes_context*ctx,const uint8_t*src,uint8_t*dst,
-	 size_t length,bool encrypt){
-	const uint8_t*keys=(const uint8_t*)(ctx->buf+ctx->rk_offset);
-	uint8_t inverse[240];
-	unsigned rounds=(unsigned)ctx->nr;
-	if(length%16)return EINVAL;
+static void ce_inverse_keys(uint8_t*inverse,const uint8_t*keys,unsigned rounds){
 	memcpy(inverse+rounds*16,keys,16);
 	for(unsigned i=1;i<rounds;i++)
 		vst1q_u8(inverse+i*16,vaesimcq_u8(vld1q_u8(keys+(rounds-i)*16)));
 	memcpy(inverse,keys+rounds*16,16);
+}
+
+static int ce_ecb_keys(const uint8_t*keys,const uint8_t*inverse,unsigned rounds,
+	const uint8_t*src,uint8_t*dst,size_t length,bool encrypt){
+	if(length%16)return EINVAL;
 	for(size_t at=0;at<length;at+=16){
 		uint8x16_t block=vld1q_u8(src+at);
 		if(encrypt){
@@ -36,8 +36,52 @@ static int ce_ecb(const mbedtls_aes_context*ctx,const uint8_t*src,uint8_t*dst,
 		}
 		vst1q_u8(dst+at,block);
 	}
-	crypto_memzero(inverse,sizeof(inverse));
 	return 0;
+}
+
+static int ce_ecb(const mbedtls_aes_context*ctx,const uint8_t*src,uint8_t*dst,
+	 size_t length,bool encrypt){
+	const uint8_t*keys=(const uint8_t*)(ctx->buf+ctx->rk_offset);
+	uint8_t inverse[240]={0};
+	if(!encrypt)ce_inverse_keys(inverse,keys,(unsigned)ctx->nr);
+	int ret=ce_ecb_keys(keys,inverse,(unsigned)ctx->nr,src,dst,length,encrypt);
+	crypto_memzero(inverse,sizeof(inverse));
+	return ret;
+}
+
+static void ce_xts_mul_x(uint8_t*tweak){
+	uint8_t carry=tweak[15]>>7;
+	for(unsigned i=15;i>0;i--)tweak[i]=(uint8_t)(tweak[i]<<1)|(tweak[i-1]>>7);
+	tweak[0]<<=1;
+	if(carry)tweak[0]^=0x87;
+}
+
+static int ce_xts(const crypto_request*r){
+	mbedtls_aes_context crypt,tweak;
+	uint8_t inverse[240]={0},tweak_block[16],work[16];
+	const uint8_t*crypt_keys,*tweak_keys;
+	size_t half=r->key_length/2;
+	int ret;
+	if(r->length<16||r->length%16)return EINVAL;
+	mbedtls_aes_init(&crypt);mbedtls_aes_init(&tweak);
+	ret=mbedtls_aes_setkey_enc(&crypt,r->key,half*8);
+	if(!ret)ret=mbedtls_aes_setkey_enc(&tweak,r->key+half,half*8);
+	if(ret)goto out;
+	crypt_keys=(const uint8_t*)(crypt.buf+crypt.rk_offset);
+	tweak_keys=(const uint8_t*)(tweak.buf+tweak.rk_offset);
+	if(!r->encrypt)ce_inverse_keys(inverse,crypt_keys,(unsigned)crypt.nr);
+	if((ret=ce_ecb_keys(tweak_keys,NULL,(unsigned)tweak.nr,r->iv,tweak_block,16,true)))goto out;
+	for(size_t at=0;at<r->length;at+=16){
+		for(unsigned i=0;i<16;i++)work[i]=((const uint8_t*)r->src)[at+i]^tweak_block[i];
+		ret=ce_ecb_keys(crypt_keys,inverse,(unsigned)crypt.nr,work,work,16,r->encrypt);
+		if(ret)goto out;
+		for(unsigned i=0;i<16;i++)((uint8_t*)r->dst)[at+i]=work[i]^tweak_block[i];
+		ce_xts_mul_x(tweak_block);
+	}
+out:
+	crypto_memzero(inverse,sizeof(inverse));crypto_memzero(tweak_block,sizeof(tweak_block));
+	crypto_memzero(work,sizeof(work));mbedtls_aes_free(&crypt);mbedtls_aes_free(&tweak);
+	return ret;
 }
 
 static void ce_ghash_block(uint8_t*y,const uint8_t*x,const uint8_t*h){
@@ -64,9 +108,7 @@ static void ce_inc32(uint8_t*counter){
 }
 
 static int ce_constant_compare(const uint8_t*a,const uint8_t*b,size_t length){
-	uint8_t result=0;
-	for(size_t i=0;i<length;i++)result|=a[i]^b[i];
-	return result?EBADMSG:0;
+	return crypto_memneq(a,b,length)?EBADMSG:0;
 }
 
 static int ce_gcm(const mbedtls_aes_context*ctx,crypto_request*r){
@@ -108,10 +150,13 @@ out:
 int crypto_arm64_aes_submit(crypto_request*r){
 	mbedtls_aes_context ctx;
 	uint8_t iv[16],stream[16],x[16],k1[16],k2[16],m[16],zero[16]={0};
-	int ret=0;
+	int ret=crypto_request_validate(r);
+	if(ret)return ret;
 	mbedtls_aes_init(&ctx);
-	if((ret=mbedtls_aes_setkey_enc(&ctx,r->key,r->key_length*8)))goto out;
-	if(r->algorithm==CRYPTO_ALGORITHM_AES_ECB)
+	if(r->algorithm==CRYPTO_ALGORITHM_AES_XTS)
+		ret=ce_xts(r);
+	else if((ret=mbedtls_aes_setkey_enc(&ctx,r->key,r->key_length*8)))goto out;
+	else if(r->algorithm==CRYPTO_ALGORITHM_AES_ECB)
 		ret=ce_ecb(&ctx,r->src,r->dst,r->length,r->encrypt);
 	else if(r->algorithm==CRYPTO_ALGORITHM_AES_CBC){
 		memcpy(iv,r->iv,16);

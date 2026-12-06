@@ -67,8 +67,8 @@ int blk_crypto_readonly_destroy(blk_crypto_readonly*v){
 	if(r)return r;
 	v->started=false;
 	if(v->slot){blk_crypto_put_keyslot(v->slot);v->slot=NULL;}
-	if(v->attempted&&(r=blk_crypto_evict_key(v->source->queue->crypto_profile,&v->key)))return r;
+	if(v->attempted)r=blk_crypto_evict_key(v->source->queue->crypto_profile,&v->key);
 	v->attempted=false;
 	crypto_memzero(&v->key,sizeof(v->key));
-	return 0;
+	return r;
 }

@@ -3,6 +3,8 @@ crypto-aes-flags := $(mbedtls-upstream-includes) \
 	-U__ARM_NEON -U__ARM_NEON__
 ifeq ($(ARCH),arm64)
 crypto-aes-flags += -mgeneral-regs-only
+else ifeq ($(ARCH),x86_64)
+crypto-aes-flags += -DMBEDTLS_AESNI_C -maes -mpclmul
 endif
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/core.c.o
 ifeq ($(ARCH),arm64)
@@ -21,6 +23,11 @@ target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/a
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha256.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha1.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha512.c.o
+endif
+ifeq ($(ARCH),x86_64)
+target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/x86-ni.c.o
+target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/x86-dispatch.c.o
+target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aesni.c.o
 endif
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/constant_time.c.o
 
@@ -110,6 +117,27 @@ $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha512.c.o: $(TOPDIR)/libs/mbedt
 		-Dmbedtls_internal_sha512_process_many=ce_internal_sha512_process_many \
 		-Wno-unused-parameter -Wno-missing-braces \
 		-MMD -c $< -o $@
+
+$(O)/kernel/drivers/crypt/crypto/aes/x86-dispatch.c.o: $(TOPDIR)/kernel/drivers/crypt/crypto/aes/x86-dispatch.c \
+	$(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -MMD -c $< -o $@
+
+$(O)/kernel/drivers/crypt/crypto/aes/x86-ni.c.o: $(TOPDIR)/kernel/drivers/crypt/crypto/aes/x86-ni.c \
+	$(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
+		-I$(TOPDIR)/kernel/drivers/crypt/crypto/aes -DMBEDTLS_CONFIG_FILE='"aes-config.h"' \
+		-maes -mpclmul -MMD -c $< -o $@
+
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aesni.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/aesni.c \
+	$(TOPDIR)/kernel/drivers/crypt/crypto/aes/aes-config.h $(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -maes -mpclmul \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
+		-I$(TOPDIR)/kernel/drivers/crypt/crypto/aes -DMBEDTLS_CONFIG_FILE='"aes-config.h"' \
+		-DMBEDTLS_AESNI_C -Wno-constant-conversion -Wno-unused-function -MMD -c $< -o $@
 
 $(O)/kernel/drivers/crypt/crypto/aes/builtin.a: $(target-kernel-drivers-crypt-crypto-aes)
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/aes/builtin.a
