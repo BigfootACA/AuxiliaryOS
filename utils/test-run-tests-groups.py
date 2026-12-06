@@ -527,20 +527,18 @@ elif 'rdinit=/bin/boot-linux-selftest' in cmdline:
     text += 'boot-linux selftest: all checks passed\n'
 elif 'rdinit=/bin' in cmdline:
     text += 'all checks passed\n'
-elif 'driver_selftest=all' in cmdline:
-    text += ('page metadata covers pfn 0-1023\n'
-             'memory management self test done: 1 passed, 0 failed\n'
-             'EFI FormBrowser2 self test done: 1 passed, 0 failed\n')
 elif 'kernel_only_test' in cmdline and 'memtest' not in cmdline:
     text += 'mounted kifs (kifs) on /kifs\n'
 else:
+    if (debug_enabled and
+            'driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu' in cmdline):
+        text += ('page metadata covers pfn 0x0 - 0x3ff '
+                 '(4096 bytes, saved 1000 bytes, 1 zones)\n')
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
     drivers = next((arg.split('=', 1)[1].split(',') for arg in cmdline.split()
                     if arg.startswith('driver_selftest=')), [])
-    if 'all' in drivers:
-        text += 'page metadata covers pfn 0-1023\nmemory management self test done: 1 passed, 0 failed\n'
     if 'i2c' in drivers:
         text += ('interrupt controller: gic-v3\n'
                  'clockevent: arch_sys_timer irq 27 at 100 Hz\n'

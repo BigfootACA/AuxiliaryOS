@@ -3491,8 +3491,8 @@ expect_in "mm" "$LOGDIR/all-smp1.log" \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'selftest: Hinge fold posture provider passed' \
 	"the hinge fold provider selftest passes"
-expect_in "mm" "$LOGDIR/debug.log" \
-	'page metadata covers pfn' \
+expect_in "mm" "$LOGDIR/all-smp1.log" \
+	'page metadata covers pfn 0x[[:xdigit:]]+ - 0x[[:xdigit:]]+ \([0-9]+ bytes, saved [[:xdigit:]]+ bytes, [0-9]+ zones\)' \
 	"the page allocator builds its frame map"
 expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: exec preserves a blocked pending signal and its info' \
