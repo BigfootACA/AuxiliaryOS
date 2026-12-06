@@ -70,6 +70,9 @@ kifs-user-files := \
 ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
+ifeq ($(CONFIG_KIFS_BUILTIN),y)
+kifs-user-files += $(O)/user/ktests.stripped.elf
+endif
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/hello-world-permissions.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/permission-signer.pem
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.zip
