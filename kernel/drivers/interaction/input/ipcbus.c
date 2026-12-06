@@ -1733,7 +1733,8 @@ static int input_root_prepare(void){
 	int r=0;
 	mutex_lock_uninterruptible(&input_root_lock);
 	if(!input_root_ready){
-		if(!(r=ipcbus_collection_init(&input_root,INPUT_BUS_PATH)))
+		if(!(r=ipcbus_collection_init_modes(&input_root,INPUT_BUS_PATH,
+			0444,0555)))
 			input_root_ready=true;
 	}
 	mutex_unlock(&input_root_lock);
