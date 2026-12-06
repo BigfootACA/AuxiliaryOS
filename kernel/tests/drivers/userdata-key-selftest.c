@@ -47,6 +47,8 @@ typedef struct fake_f2fs{
 static fake_f2fs provision_f2fs;
 static optical_super provision_super1,provision_super2;
 static userdata_keys_volume_id provision_identity;
+static userdata_keys_dm_state live_states[2];
+static gendisk live_backing;
 
 static int fake_acquire(void*data,userdata_key_role role,userdata_key_form form,
 	userdata_key_material*material){
@@ -152,9 +154,26 @@ static int fake_f2fs_remove(struct optical_super*super,
 	return 0;
 }
 
+static size_t fake_states(userdata_keys_dm_state*states,size_t count){
+	size_t copied=MIN(count,ARRAY_SIZE(live_states));
+	if(copied)memcpy(states,live_states,copied*sizeof(*states));
+	return copied;
+}
+
+static gendisk*fake_get_backing(const char*name){
+	return name&&!strcmp(name,provision_identity.backing)?&live_backing:NULL;
+}
+
+static void fake_put_backing(gendisk*disk){
+	(void)disk;
+}
+
 static const userdata_keys_f2fs_ops fake_f2fs_ops={
 	.add=fake_f2fs_add,
 	.remove=fake_f2fs_remove,
+	.states=fake_states,
+	.get_backing=fake_get_backing,
+	.put_backing=fake_put_backing,
 };
 
 static int userdata_key_selftest(void){
@@ -278,17 +297,30 @@ static int userdata_key_selftest(void){
 
 	mapped1=(gendisk){.diskseq=0x5678,.start_sector=0};
 	mapped1.dev=makedev(DM_MAJOR,1);
+	memcpy(mapped1.name,"dm-1",sizeof("dm-1"));
 	memcpy(mapped1.part_label,"userdata",sizeof("userdata"));
 	mapped2=(gendisk){.diskseq=0x9abc,.start_sector=0};
 	mapped2.dev=makedev(DM_MAJOR,2);
+	memcpy(mapped2.name,"dm-2",sizeof("dm-2"));
 	memcpy(mapped2.part_label,"userdata",sizeof("userdata"));
 	provision_super1=(optical_super){.disk=&mapped1};
 	provision_super2=(optical_super){.disk=&mapped2};
-	provision_identity=(userdata_keys_volume_id){.backing_start=4096,.start=0,.gpt=true};
+	provision_identity=(userdata_keys_volume_id){
+		.backing_start=4096,.start=0,.length=8192,.gpt=true};
 	memcpy(provision_identity.label,"userdata",sizeof("userdata"));
 	memcpy(provision_identity.backing,"sda16",sizeof("sda16"));
 	for(unsigned index=0;index<sizeof(provision_identity.unique_guid);index++)
 		provision_identity.unique_guid[index]=(uint8_t)(0x80U+index);
+	live_backing=(gendisk){.start_sector=4096};
+	live_backing.partition.scheme=BLK_PARTITION_GPT;
+	memcpy(live_backing.partition.unique_guid,provision_identity.unique_guid,
+		sizeof(live_backing.partition.unique_guid));
+	live_states[0]=(userdata_keys_dm_state){
+		.backing_start=4096,.start=0,.length=8192};
+	memcpy(live_states[0].name,"dm-1",sizeof("dm-1"));
+	memcpy(live_states[0].backing,"sda16",sizeof("sda16"));
+	live_states[1]=live_states[0];
+	memcpy(live_states[1].name,"dm-2",sizeof("dm-2"));
 	keymint=(fake_keymint){.form=USERDATA_KEY_RAW};
 	provision_f2fs=(fake_f2fs){0};
 	check(!userdata_key_source_init(&provision_source,&fake_ops,&keymint),
@@ -313,6 +345,16 @@ static int userdata_key_selftest(void){
 		provision_f2fs.adds==4&&provision_f2fs.seen[2]==&provision_super2&&
 		provision_f2fs.keys[2][0]==0x31&&provision_f2fs.keys[3][0]==0x33,
 		"a new superblock after detach/rebind receives both keys again");
+	live_backing.partition.unique_guid[0]^=0xff;
+	check(userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)==ENOENT&&
+		provision_f2fs.adds==4,"a same-label volume with a different GPT GUID is rejected");
+	live_backing.partition.unique_guid[0]^=0xff;
+	live_states[0].start=1;
+	live_states[1].start=1;
+	check(userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)==ENOENT&&
+		provision_f2fs.adds==4,"a same-label volume with a different start is rejected");
+	live_states[0].start=0;
+	live_states[1].start=0;
 	userdata_keys_unbind_volume(&provision_super2);
 	check(userdata_keys_provision_super_with_ops(&provision_super1,&fake_f2fs_ops)==ENOENT,
 		"an unbound volume cannot be provisioned");
