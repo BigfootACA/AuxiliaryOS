@@ -932,10 +932,13 @@ int main(int argc,char**argv){
 		else if(!strcmp(argv[1],"fdt-dynamic-zero"))fdt_reserved_reg(5,0);
 		else if(!strcmp(argv[1],"reservations"))kernel_reservation_failures();
 		else if(!strcmp(argv[1],"kernel-loader"))kernel_inside_loader_memory();
-		else if (!strcmp(argv[1], "range-outside"))
+		else if (!strcmp(argv[1], "range-outside")) {
+			import_and_allocate();
 			assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE, EINVAL);
-		else if (!strcmp(argv[1], "range-wrap"))
+		} else if (!strcmp(argv[1], "range-wrap")) {
+			import_and_allocate();
 			assert_invalid_range(0x2000000, UINT64_MAX, ERANGE);
+		}
 		else return 2;
 		return 0;
 	}
