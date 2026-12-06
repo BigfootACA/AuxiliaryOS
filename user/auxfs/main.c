@@ -163,8 +163,10 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (geteuid() != 0) {
-		fprintf(stderr, "auxfs: root is required\n");
-		return 1;
+		result = auxfs_mount_proxy_relay();
+		if (result < 0)
+			fprintf(stderr, "auxfs: provider relay failed: %s\n", strerror(-result));
+		return result < 0 ? 1 : 0;
 	}
 	result = auxfs_provider_start(&fuse.provider, STDIN_FILENO, STDOUT_FILENO);
 	if (result < 0) {

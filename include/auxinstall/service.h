@@ -12,6 +12,9 @@
 #define AUX_INSTALL_MANIFEST_NAME "AUXINSTALL1.manifest"
 #define AUX_INSTALL_AUXFS_MOUNT "/run/auxinstall/files"
 #define AUXINSTALL_STATUS_ENDPOINT "auxinstall.status.v1"
+#define AUXINSTALL_MOUNT_ENDPOINT "auxinstall.mount.v1"
+#define AUXINSTALL_CONTROL_ENDPOINT "auxinstall.control.v1"
+#define AUXINSTALL_CONTROL_TRAILER_PREFIX "{\"v\":1,\"control\":true,\"exit\":"
 #define AUX_INSTALL_STATUS_SOCKET AUXINSTALL_STATUS_ENDPOINT
 #define AUX_INSTALL_STATUS_PROTOCOL 1U
 #define AUX_INSTALL_STATUS_MAX 4096U

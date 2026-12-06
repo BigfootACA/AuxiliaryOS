@@ -3,6 +3,7 @@
 #include "wasm.h"
 
 #include <auxinstall/crypto-params.h>
+#include <auxinstall/hashtree.h>
 #include <auxinstall/provider.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,8 +19,22 @@
 #define AUXINSTALL_GPT_ENTRY_SIZE 128U
 #define AUXINSTALL_GPT_TABLE_OFFSET (2U * AUXINSTALL_BLOCK_SIZE)
 #define AUXINSTALL_GPT_HEADER_SIZE AUXINSTALL_BLOCK_SIZE
-#define AUXINSTALL_TEST_SERIAL "test-\xe6\xb8\xac\xe8\xa9\xa6"
 #define AUXINSTALL_ESP_PARTITION "esp"
+static char result_event[AUX_INSTALL_EVENT_LINE_MAX];
+
+void auxinstall_service_init(struct auxinstall_service *service, int output_fd)
+{
+	if (!service)
+		return;
+	memset(service, 0, sizeof(*service));
+	service->device_fd = -1;
+	service->target_partition_fd = -1;
+	service->esp_dir_fd = -1;
+	service->source_artifact_fd = -1;
+	service->output_fd = output_fd;
+	for (unsigned int index = 0; index < AUXINSTALL_MAX_HANDLES; index++)
+		service->handles[index] = -1;
+}
 
 static int read_all_fd(int fd, void *data, size_t size, uint64_t offset)
 {
@@ -201,12 +216,6 @@ static int load_board_serial(struct auxinstall_service *service)
 
 	error = load_regular_file("/etc/auxinstall/board.serial", &data, &size,
 		sizeof(service->board_serial) - 1);
-	if (error == ENOENT) {
-		memcpy(service->board_serial, AUXINSTALL_TEST_SERIAL,
-			sizeof(AUXINSTALL_TEST_SERIAL) - 1);
-		service->board_serial_size = sizeof(AUXINSTALL_TEST_SERIAL) - 1;
-		return 0;
-	}
 	if (error)
 		return error;
 	if (!size || data[size - 1] == '\n' || memchr(data, 0, size)) {
@@ -291,8 +300,28 @@ int auxinstall_load_manifest(struct auxinstall_service *service, const char *nam
 
 static int emit_next(struct auxinstall_service *service, const char *json)
 {
-	(void)service;
-	if (fputs(json, stdout) == EOF || fputc('\n', stdout) == EOF || fflush(stdout))
+	const char *data = json;
+	size_t length = strlen(json);
+	int fd;
+
+	if (!service || service->output_fd < 0)
+		return 0;
+	fd = service->output_fd;
+
+	while (length) {
+		ssize_t written = write(fd, data, length);
+
+		if (written < 0) {
+			if (errno == EINTR)
+				continue;
+			return EIO;
+		}
+		if (!written)
+			return EIO;
+		data += written;
+		length -= (size_t)written;
+	}
+	if (write(fd, "\n", 1) != 1)
 		return EIO;
 	return 0;
 }
@@ -358,7 +387,7 @@ void auxinstall_emit_log(struct auxinstall_service *service, const char *level,
 	const char *message)
 {
 	char install_id[39];
-	static char event[AUX_INSTALL_EVENT_LINE_MAX];
+	char event[512];
 	uint64_t sequence = next_event_sequence(service);
 
 	if (auxinstall_event_install_id(service->have_install_id,
@@ -379,24 +408,23 @@ void auxinstall_emit_result(struct auxinstall_service *service, bool ok, int cod
 	const char *message)
 {
 	char install_id[39];
-	static char event[AUX_INSTALL_EVENT_LINE_MAX];
 	uint64_t sequence = next_event_sequence(service);
 
 	if (auxinstall_event_install_id(service->have_install_id,
 		service->manifest.install_id, install_id, sizeof(install_id)))
 		return;
 	if (message && *message)
-		snprintf(event, sizeof(event),
+		snprintf(result_event, sizeof(result_event),
 			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":%s,"
 			"\"ok\":%s,\"code\":%d,\"message\":\"%s\"}",
 			(unsigned long long)sequence, install_id, ok ? "true" : "false", code,
 			message);
 	else
-		snprintf(event, sizeof(event),
+		snprintf(result_event, sizeof(result_event),
 			"{\"v\":1,\"t\":\"result\",\"seq\":%llu,\"install_id\":%s,"
 			"\"ok\":%s,\"code\":%d}",
 			(unsigned long long)sequence, install_id, ok ? "true" : "false", code);
-	(void)emit_next(service, event);
+	(void)emit_next(service, result_event);
 }
 
 static void hmac_sha256(uint8_t out[AUX_INSTALL_SHA256_SIZE],
@@ -521,79 +549,6 @@ static int open_artifact(const struct aux_install_artifact *artifact, int *fd)
 		*fd = -1;
 		return result;
 	}
-	return 0;
-}
-
-static int find_target(struct auxinstall_service *service)
-{
-	uint8_t header[AUXINSTALL_GPT_HEADER_SIZE], entry[AUXINSTALL_GPT_ENTRY_SIZE];
-	uint64_t table_lba, start, end;
-	unsigned found = 0;
-	struct stat info;
-	char identity[sizeof(service->journal.device_id)];
-	int length;
-
-	if (service->device_fd < 0) {
-		strcpy(service->device_path, "/dev/vda");
-		service->device_fd = open(service->device_path, O_RDWR | O_CLOEXEC |
-			O_NOFOLLOW);
-		if (service->device_fd < 0)
-			return errno;
-	}
-	if (fstat(service->device_fd, &info) || !S_ISBLK(info.st_mode))
-		return ENOTBLK;
-	length = snprintf(identity, sizeof(identity), "vda:%u:%u",
-		major(info.st_rdev), minor(info.st_rdev));
-	if (length < 0 || (size_t)length >= sizeof(identity))
-		return EOVERFLOW;
-	if (service->journal.sequence && strcmp(service->journal.device_id, identity))
-		return EXDEV;
-	memcpy(service->journal.device_id, identity, (size_t)length + 1);
-	if (read_all_fd(service->device_fd, header, sizeof(header), AUXINSTALL_BLOCK_SIZE) ||
-		memcmp(header, "EFI PART", 8))
-		return EINVAL;
-	table_lba = 0;
-	for (unsigned index = 0; index < 8; index++)
-		table_lba |= (uint64_t)header[72 + index] << (index * 8);
-	for (unsigned index = 0; index < AUXINSTALL_GPT_ENTRIES; index++) {
-		char name[37];
-		unsigned length = 0;
-		uint64_t entry_offset = table_lba * AUXINSTALL_BLOCK_SIZE +
-			(uint64_t)index * AUXINSTALL_GPT_ENTRY_SIZE;
-
-		if (read_all_fd(service->device_fd, entry, sizeof(entry), entry_offset))
-			return EIO;
-		if (!memcmp(entry, "\0\0\0\0", 4))
-			continue;
-		for (unsigned character = 0; character < 36; character++) {
-			uint16_t value = (uint16_t)entry[56 + character * 2] |
-				(uint16_t)entry[57 + character * 2] << 8;
-			if (!value)
-				break;
-			if (value > 0x7f || length + 1 >= sizeof(name))
-				return EINVAL;
-			name[length++] = (char)value;
-		}
-		name[length] = 0;
-		if (strcmp(name, "boot_b"))
-			continue;
-		start = 0;
-		end = 0;
-		for (unsigned byte = 0; byte < 8; byte++) {
-			start |= (uint64_t)entry[32 + byte] << (byte * 8);
-			end |= (uint64_t)entry[40 + byte] << (byte * 8);
-		}
-		if (end < start)
-			return EINVAL;
-		service->target_offset = start * AUXINSTALL_BLOCK_SIZE;
-		service->target_size = (end - start + 1) * AUXINSTALL_BLOCK_SIZE;
-		found = 1;
-		break;
-	}
-	if (!found)
-		return ENOENT;
-	service->active_slot = 'a';
-	service->target_slot = 'b';
 	return 0;
 }
 
@@ -839,36 +794,42 @@ fail:
 	return error;
 }
 
-int auxinstall_open_target_partition(struct auxinstall_service *service,
-	const struct aux_install_artifact *artifact, int *fd)
+static int running_slot(void)
 {
-	uint8_t header[AUXINSTALL_GPT_HEADER_SIZE], entry[AUXINSTALL_GPT_ENTRY_SIZE];
-	uint8_t target_guid[16], esp_guid[16];
-	char target_name[37];
-	uint64_t table_lba = 0, disk_last_lba = 0, userdata_end = 0;
-	uint64_t target_start = 0, target_end = 0;
-	unsigned target_index = 0;
-	bool have_userdata = false, have_target = false, have_esp = false;
-	struct stat root_info, partition_info;
-	char path[32];
-	int partition_fd, error;
+	static char cmdline[4096];
+	int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	bool slot_a, slot_b;
+	ssize_t size;
 
-	if (!service || !artifact || !fd || !artifact->target_partition.data ||
-		!artifact->target_partition.size || artifact->target_partition.size >=
-		sizeof(target_name) || !artifact->plain_size ||
-		(artifact->role != AUX_INSTALL_ROLE_WINDOWS_IMAGE &&
-		 artifact->role != AUX_INSTALL_ROLE_PARTITION_IMAGE))
-		return EINVAL;
-	for (size_t index = 0; index < artifact->target_partition.size; index++) {
-		uint8_t value = artifact->target_partition.data[index];
+	if (fd < 0)
+		return -errno;
+	size = read(fd, cmdline, sizeof(cmdline) - 1);
+	close(fd);
+	if (size <= 0)
+		return -EIO;
+	cmdline[size] = 0;
+	slot_a = strstr(cmdline, "androidboot.slot_suffix=_a") != NULL;
+	slot_b = strstr(cmdline, "androidboot.slot_suffix=_b") != NULL;
+	if (slot_a != slot_b)
+		return slot_a ? 'a' : 'b';
+	return slot_a ? -EINVAL : -ENOENT;
+}
 
-		if (value < 0x21 || value > 0x7e)
-			return EINVAL;
-		target_name[index] = (char)value;
-	}
-	target_name[artifact->target_partition.size] = 0;
-	if (strcmp(target_name, "userdata") == 0)
-		return EPERM;
+struct auxinstall_target {
+	uint64_t start;
+	uint64_t end;
+	unsigned index;
+	uint8_t guid[16];
+};
+
+/* A transaction that began and is not over owns the slots it recorded when it started. */
+static bool transaction_bound(const struct auxinstall_service *service)
+{
+	return service->journal.sequence && !auxinstall_journal_over(&service->journal);
+}
+
+static int open_device(struct auxinstall_service *service, struct stat *info)
+{
 	if (service->device_fd < 0) {
 		strcpy(service->device_path, "/dev/vda");
 		service->device_fd = open(service->device_path, O_RDWR | O_CLOEXEC |
@@ -876,18 +837,67 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 		if (service->device_fd < 0)
 			return errno;
 	}
-	if (fstat(service->device_fd, &root_info) || !S_ISBLK(root_info.st_mode))
+	if (fstat(service->device_fd, info) || !S_ISBLK(info->st_mode))
 		return ENOTBLK;
-	{
-		char identity[sizeof(service->journal.device_id)];
-		int length = snprintf(identity, sizeof(identity), "vda:%u:%u",
-			major(root_info.st_rdev), minor(root_info.st_rdev));
+	return 0;
+}
 
-		if (!service->journal.sequence || length < 0 ||
-			(size_t)length >= sizeof(identity) ||
-			strcmp(service->journal.device_id, identity))
-			return EPERM;
+static int device_identity(const struct stat *info, char *identity, size_t capacity)
+{
+	int length = snprintf(identity, capacity, "vda:%u:%u",
+		major(info->st_rdev), minor(info->st_rdev));
+
+	return length < 0 || (size_t)length >= capacity ? EOVERFLOW : 0;
+}
+
+static int target_candidate(const char *name, const char *label, size_t size)
+{
+	if (!strcmp(name, label))
+		return 0;
+	if (!strncmp(name, label, size) && name[size] == '_' &&
+		(name[size + 1] == 'a' || name[size + 1] == 'b') && !name[size + 2])
+		return name[size + 1] == 'a' ? 1 : 2;
+	return -1;
+}
+
+/*
+ * Resolve a manifest partition label against the GPT of the install disk.
+ * A label that has an _a/_b partition pair names the slot which is not
+ * running, any other label must match exactly one partition. The slot of
+ * the running system is never a target and userdata is never overlapped.
+ */
+static int resolve_target(struct auxinstall_service *service,
+	const struct aux_install_artifact *artifact, int slot,
+	struct auxinstall_target *target)
+{
+	static uint8_t header[AUXINSTALL_GPT_HEADER_SIZE], entry[AUXINSTALL_GPT_ENTRY_SIZE];
+	static uint8_t esp_guid[16];
+	static char label[37];
+	struct auxinstall_target found[3] = {{0}};
+	bool present[3] = {false, false, false};
+	uint64_t table_lba = 0, disk_last_lba = 0, userdata_start = 0, userdata_end = 0;
+	bool have_userdata = false, have_esp = false;
+	size_t size;
+	int error, choice;
+
+	if (!service || !artifact || !target || service->device_fd < 0 ||
+		!artifact->target_partition.data || !artifact->target_partition.size ||
+		artifact->target_partition.size >= sizeof(label) || !artifact->plain_size ||
+		(artifact->role != AUX_INSTALL_ROLE_BOOT_IMAGE &&
+		 artifact->role != AUX_INSTALL_ROLE_WINDOWS_IMAGE &&
+		 artifact->role != AUX_INSTALL_ROLE_PARTITION_IMAGE))
+		return EINVAL;
+	size = artifact->target_partition.size;
+	for (size_t index = 0; index < size; index++) {
+		uint8_t value = artifact->target_partition.data[index];
+
+		if (value < 0x21 || value > 0x7e)
+			return EINVAL;
+		label[index] = (char)value;
 	}
+	label[size] = 0;
+	if (strcmp(label, "userdata") == 0)
+		return EPERM;
 	if (read_all_fd(service->device_fd, header, sizeof(header), AUXINSTALL_BLOCK_SIZE) ||
 		memcmp(header, "EFI PART", 8))
 		return EINVAL;
@@ -906,6 +916,7 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 	for (unsigned index = 0; index < AUXINSTALL_GPT_ENTRIES; index++) {
 		char name[37];
 		uint64_t start, end;
+		int candidate;
 
 		error = read_all_fd(service->device_fd, entry, sizeof(entry),
 			table_lba * AUXINSTALL_BLOCK_SIZE +
@@ -923,6 +934,7 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 		if (!strcmp(name, "userdata")) {
 			if (have_userdata)
 				return EINVAL;
+			userdata_start = start;
 			userdata_end = end;
 			have_userdata = true;
 		}
@@ -935,23 +947,141 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 			service->esp_size_lba = end - start + 1;
 			have_esp = true;
 		}
-		if (!strcmp(name, target_name)) {
-			if (have_target)
-				return EEXIST;
-			target_start = start;
-			target_end = end;
-			target_index = index;
-			memcpy(target_guid, entry + 16, sizeof(target_guid));
-			have_target = true;
-		}
+		candidate = target_candidate(name, label, size);
+		if (candidate < 0)
+			continue;
+		if (present[candidate])
+			return EEXIST;
+		found[candidate] = (struct auxinstall_target){
+			.start = start,
+			.end = end,
+			.index = index,
+		};
+		memcpy(found[candidate].guid, entry + 16, sizeof(found[candidate].guid));
+		present[candidate] = true;
 	}
-	if (!have_userdata || !have_target || !gpt_guid_present(target_guid) ||
-		target_start <= userdata_end ||
-		target_end - target_start + 1 > UINT64_MAX / AUXINSTALL_BLOCK_SIZE ||
-		(target_end - target_start + 1) * AUXINSTALL_BLOCK_SIZE <
+	if (!have_userdata)
+		return EPERM;
+	if (present[1] && present[2]) {
+		if (present[0])
+			return EEXIST;
+		if (slot < 0)
+			return EPERM;
+		choice = slot == 'a' ? 2 : 1;
+		if (transaction_bound(service)) {
+			/*
+			 * A started transaction keeps the slot it was bound to. If the board
+			 * booted that slot meanwhile, writing the other one would hit the
+			 * old system, so refuse instead of following the running slot.
+			 */
+			if (service->journal.target_slot == slot)
+				return EPERM;
+			choice = service->journal.target_slot == 'a' ? 1 : 2;
+		}
+	} else if (present[0]) {
+		bool suffixed = size >= 2 && label[size - 2] == '_' &&
+			(label[size - 1] == 'a' || label[size - 1] == 'b');
+
+		choice = 0;
+		if (suffixed) {
+			if (slot < 0)
+				return EPERM;
+			if (label[size - 1] == slot)
+				return EBUSY;
+			if (transaction_bound(service) && label[size - 1] != service->journal.target_slot)
+				return EPERM;
+		} else if (artifact->role == AUX_INSTALL_ROLE_BOOT_IMAGE) {
+			return EPERM;
+		}
+	} else {
+		return EPERM;
+	}
+	*target = found[choice];
+	if (!gpt_guid_present(target->guid) ||
+		target->end - target->start + 1 > UINT64_MAX / AUXINSTALL_BLOCK_SIZE ||
+		(target->end - target->start + 1) * AUXINSTALL_BLOCK_SIZE <
 		artifact->plain_size)
 		return EPERM;
-	if (snprintf(path, sizeof(path), "/dev/vda%u", target_index + 1) < 0)
+	if (artifact->role == AUX_INSTALL_ROLE_BOOT_IMAGE) {
+		if (target->start <= userdata_end && target->end >= userdata_start)
+			return EPERM;
+	} else if (target->start <= userdata_end) {
+		return EPERM;
+	}
+	if (have_esp)
+		memcpy(service->esp_partition_guid, esp_guid,
+			sizeof(service->esp_partition_guid));
+	return 0;
+}
+
+static int find_target(struct auxinstall_service *service)
+{
+	struct aux_install_artifact artifact;
+	struct auxinstall_target target;
+	char identity[sizeof(service->journal.device_id)];
+	struct stat info;
+	int slot, error;
+
+	error = open_device(service, &info);
+	if (error)
+		return error;
+	error = device_identity(&info, identity, sizeof(identity));
+	if (error)
+		return error;
+	if (transaction_bound(service) && strcmp(service->journal.device_id, identity))
+		return EXDEV;
+	memcpy(service->journal.device_id, identity, strlen(identity) + 1);
+	slot = running_slot();
+	if (slot < 0)
+		return EPERM;
+	if (transaction_bound(service)) {
+		if (service->journal.target_slot == slot) {
+			auxinstall_emit_log(service, AUX_INSTALL_LOG_ERROR,
+				"the transaction target slot is the running slot");
+			return EPERM;
+		}
+		service->active_slot = service->journal.active_slot;
+		service->target_slot = service->journal.target_slot;
+	} else {
+		service->active_slot = (char)slot;
+		service->target_slot = slot == 'a' ? 'b' : 'a';
+	}
+	for (size_t index = 0; index < service->manifest.artifact_count; index++) {
+		if (artifact_at(&service->manifest, index, &artifact))
+			return EINVAL;
+		if (artifact.role != AUX_INSTALL_ROLE_BOOT_IMAGE ||
+			!artifact.target_partition.size)
+			continue;
+		error = resolve_target(service, &artifact, slot, &target);
+		if (error)
+			return error;
+	}
+	return 0;
+}
+
+int auxinstall_open_target_partition(struct auxinstall_service *service,
+	const struct aux_install_artifact *artifact, int *fd)
+{
+	static struct stat root_info, partition_info;
+	static char path[32];
+	struct auxinstall_target target;
+	char identity[sizeof(service->journal.device_id)];
+	int partition_fd, error;
+
+	if (!service || !artifact || !fd)
+		return EINVAL;
+	error = open_device(service, &root_info);
+	if (error)
+		return error;
+	error = device_identity(&root_info, identity, sizeof(identity));
+	if (error)
+		return error;
+	if (!service->journal.sequence || strcmp(service->journal.device_id, identity))
+		return EPERM;
+	error = resolve_target(service, artifact, running_slot(), &target);
+	if (error)
+		return error;
+	if (snprintf(path, sizeof(path), "/dev/vda%u", target.index + 1) < 0)
 		return EOVERFLOW;
 	partition_fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
 	if (partition_fd < 0)
@@ -963,12 +1093,54 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 		close(partition_fd);
 		return error;
 	}
-	memcpy(service->target_partition_guid, target_guid,
+	memcpy(service->target_partition_guid, target.guid,
 		sizeof(service->target_partition_guid));
-	if (have_esp)
-		memcpy(service->esp_partition_guid, esp_guid,
-			sizeof(service->esp_partition_guid));
+	service->target_size = (target.end - target.start + 1) * AUXINSTALL_BLOCK_SIZE;
 	*fd = partition_fd;
+	return 0;
+}
+
+static int load_plain_hashtree(const struct auxinstall_service *service,
+	const struct aux_install_artifact *artifact, uint8_t **data,
+	struct aux_install_hashtree *tree)
+{
+	struct aux_install_artifact tree_artifact;
+	int fd = -1, error;
+
+	if (!service || !artifact || !data || !tree)
+		return EINVAL;
+	*data = NULL;
+	*tree = (struct aux_install_hashtree){0};
+	if (!artifact->hashtree.name.data)
+		return 0;
+	for (size_t index = 0; index < service->manifest.artifact_count; index++) {
+		if (artifact_at(&service->manifest, index, &tree_artifact))
+			return EINVAL;
+		if (tree_artifact.role == AUX_INSTALL_ROLE_HASH_TREE &&
+			tree_artifact.name.size == artifact->hashtree.name.size &&
+			!memcmp(tree_artifact.name.data, artifact->hashtree.name.data,
+				tree_artifact.name.size))
+			break;
+		if (index + 1 == service->manifest.artifact_count)
+			return ENOENT;
+	}
+	error = open_artifact(&tree_artifact, &fd);
+	if (error)
+		return error;
+	*data = malloc((size_t)tree_artifact.plain_size);
+	if (!*data) {
+		close(fd);
+		return ENOMEM;
+	}
+	error = read_all_fd(fd, *data, (size_t)tree_artifact.plain_size, 0);
+	close(fd);
+	if (error || aux_install_hashtree_open(*data,
+		(size_t)tree_artifact.plain_size, artifact->plain_size,
+		&artifact->hashtree, tree) != AUX_INSTALL_OK) {
+		free(*data);
+		*data = NULL;
+		return error ? error : EBADMSG;
+	}
 	return 0;
 }
 
@@ -976,12 +1148,17 @@ static int copy_plain(struct auxinstall_service *service,
 	const struct aux_install_artifact *artifact, int source, bool verify)
 {
 	uint8_t *plain;
+	uint8_t *tree_data = NULL;
+	struct aux_install_hashtree tree;
 	uint64_t offset = 0;
 	int error;
 
 	plain = malloc(AUX_INSTALL_CHUNK_SIZE);
 	if (!plain)
 		return ENOMEM;
+	error = load_plain_hashtree(service, artifact, &tree_data, &tree);
+	if (error)
+		goto done;
 	for (; offset < artifact->plain_size;) {
 		uint64_t remain = artifact->plain_size - offset;
 		size_t count = remain > AUX_INSTALL_CHUNK_SIZE ? AUX_INSTALL_CHUNK_SIZE :
@@ -990,22 +1167,54 @@ static int copy_plain(struct auxinstall_service *service,
 		error = read_all_fd(source, plain, count, offset);
 		if (error)
 			break;
+		/*
+		 * Plain content is checked against the manifest. A chunked artifact has
+		 * no plaintext digest there: the root-only auxfs child authenticates each
+		 * chunk with the artifact key before it serves this mount.
+		 */
+		if (tree_data) {
+			if (aux_install_hashtree_leaf_verify(&tree,
+				offset / AUX_INSTALL_HASHTREE_LEAF_SIZE, plain,
+				count) != AUX_INSTALL_OK)
+				error = EBADMSG;
+		} else if (artifact->encoding == AUX_INSTALL_PLAIN) {
+			uint8_t expected[AUX_INSTALL_SHA256_SIZE];
+			uint8_t actual[AUX_INSTALL_SHA256_SIZE];
+			struct aux_install_sha256 hash;
+
+			aux_install_sha256_init(&hash);
+			aux_install_sha256_update(&hash, plain, count);
+			aux_install_sha256_final(&hash, actual);
+			if (!artifact->plain_chunk_count ||
+				aux_install_artifact_plain_hash(artifact,
+					offset / AUX_INSTALL_CHUNK_SIZE, expected) != AUX_INSTALL_OK ||
+				memcmp(expected, actual, sizeof(actual)))
+				error = EBADMSG;
+		}
+		if (error)
+			break;
 		if (verify) {
+			int device = service->target_partition_fd >= 0 ?
+				service->target_partition_fd : service->device_fd;
 			uint8_t *readback = malloc(count);
 			if (!readback)
 				error = ENOMEM;
 			else {
-				error = read_all_fd(service->device_fd, readback, count,
+				error = read_all_fd(device, readback, count,
 					service->target_offset + offset);
 				if (!error && memcmp(plain, readback, count))
 					error = EBADMSG;
 				free(readback);
 			}
-		} else if (service->target_offset > UINT64_MAX - offset ||
-			pwrite(service->device_fd, plain, count,
-				(off_t)(service->target_offset + offset)) !=
-				(ssize_t)count) {
-			error = errno ? errno : EIO;
+		} else {
+			int device = service->target_partition_fd >= 0 ?
+				service->target_partition_fd : service->device_fd;
+
+			if (service->target_offset > UINT64_MAX - offset ||
+				pwrite(device, plain, count,
+					(off_t)(service->target_offset + offset)) !=
+					(ssize_t)count)
+				error = errno ? errno : EIO;
 		}
 		if (error)
 			break;
@@ -1015,8 +1224,14 @@ static int copy_plain(struct auxinstall_service *service,
 	}
 	if (!error && offset != artifact->plain_size)
 		error = EIO;
+	done:
 	aux_install_wipe(plain, AUX_INSTALL_CHUNK_SIZE);
 	free(plain);
+	if (tree_data) {
+		aux_install_wipe(tree_data, (size_t)artifact->hashtree.leaf_size +
+			(size_t)AUX_INSTALL_HASHTREE_HEADER_SIZE);
+		free(tree_data);
+	}
 	return error;
 }
 
@@ -1053,8 +1268,16 @@ int auxinstall_run_module(struct auxinstall_service *service)
 	service->current_item = module_item;
 	error = auxinstall_run_wasm(service, module, (size_t)artifact.plain_size,
 		detail, sizeof(detail));
-	if (error)
-		error = error == AUX_INSTALL_HOST_E_IO ? EIO : EINVAL;
+	if (error) {
+		char message[512];
+
+		snprintf(message, sizeof(message), "wasm error=%d: %s", error,
+			detail[0] ? detail : "no detail");
+		auxinstall_emit_log(service, AUX_INSTALL_LOG_ERROR, message);
+		if (error < AUXINSTALL_WASM_ERROR_RUNTIME ||
+			error > AUXINSTALL_WASM_ERROR_LAST)
+			error = error == AUX_INSTALL_HOST_E_IO ? EIO : EINVAL;
+	}
 out:
 	if (module)
 		aux_install_wipe(module, (size_t)artifact.plain_size);
@@ -1072,11 +1295,18 @@ int auxinstall_write_item(struct auxinstall_service *service, unsigned item)
 		return EINVAL;
 	if (service->journal.item_complete[item])
 		return 0;
-	if (find_target(service))
-		return ENODEV;
-	if (artifact.encoding != AUX_INSTALL_CHUNKED || !artifact.target_partition.size ||
-		artifact.plain_size > service->target_size)
+	if (artifact.encoding != AUX_INSTALL_CHUNKED || !artifact.target_partition.size)
 		return EINVAL;
+	error = auxinstall_open_target_partition(service, &artifact,
+		&service->target_partition_fd);
+	if (error)
+		return error;
+	if (artifact.plain_size > service->target_size) {
+		close(service->target_partition_fd);
+		service->target_partition_fd = -1;
+		return EINVAL;
+	}
+	service->target_offset = 0;
 	error = open_artifact(&artifact, &source);
 	if (error)
 		return error;
@@ -1084,12 +1314,14 @@ int auxinstall_write_item(struct auxinstall_service *service, unsigned item)
 			item, AUX_INSTALL_HOST_WRITE_IMAGE);
 	if (!error)
 		error = copy_plain(service, &artifact, source, false);
-	if (!error && fsync(service->device_fd))
+	if (!error && fsync(service->target_partition_fd))
 		error = errno;
 	if (!error)
 		error = auxinstall_journal_item(&service->journal, AUXINSTALL_JOURNAL_COMPLETE,
 			item, AUX_INSTALL_HOST_WRITE_IMAGE);
 	close(source);
+	close(service->target_partition_fd);
+	service->target_partition_fd = -1;
 	return error;
 }
 
@@ -1103,8 +1335,11 @@ int auxinstall_verify_item(struct auxinstall_service *service, unsigned item)
 		return EINVAL;
 	if (service->journal.item_readback[item])
 		return 0;
-	if (find_target(service))
-		return ENODEV;
+	error = auxinstall_open_target_partition(service, &artifact,
+		&service->target_partition_fd);
+	if (error)
+		return error;
+	service->target_offset = 0;
 	error = open_artifact(&artifact, &source);
 	if (error)
 		return error;
@@ -1124,6 +1359,8 @@ int auxinstall_verify_item(struct auxinstall_service *service, unsigned item)
 	if (!error)
 		service->journal.item_readback[item] = true;
 	close(source);
+	close(service->target_partition_fd);
+	service->target_partition_fd = -1;
 	return error;
 }
 
@@ -1178,7 +1415,12 @@ int auxinstall_host_action(struct auxinstall_service *service, unsigned action,
 	else
 		return AUX_INSTALL_HOST_E_UNSUPPORTED;
 	if (error) {
+		char message[96];
+
+		snprintf(message, sizeof(message), "action %u on item %u failed: error %d",
+			action, item, error);
 		(void)auxinstall_journal_state(&service->journal, AUXINSTALL_TX_INTERRUPTED);
+		auxinstall_emit_log(service, AUX_INSTALL_LOG_ERROR, message);
 		return AUX_INSTALL_HOST_E_IO;
 	}
 	return AUX_INSTALL_HOST_OK;
@@ -1188,6 +1430,7 @@ int auxinstall_preflight(struct auxinstall_service *service)
 {
 	unsigned target;
 	struct aux_install_artifact artifact;
+	int error;
 
 	if (!service || !service->have_manifest)
 		return EINVAL;
@@ -1197,8 +1440,9 @@ int auxinstall_preflight(struct auxinstall_service *service)
 		return EINVAL;
 	if (artifact.plain_size == 0 || artifact.plain_size > AUXINSTALL_GPT_ENTRIES * 1024U * 1024U)
 		return EINVAL;
-	if (find_target(service))
-		return ENODEV;
+	error = find_target(service);
+	if (error)
+		return error == EPERM || error == EBUSY ? error : ENODEV;
 	(void)target;
 	return 0;
 }

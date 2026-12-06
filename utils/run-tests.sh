@@ -776,6 +776,7 @@ say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
+AUXINSTALL_INITRAMFS="$LOGDIR/auxinstall-initramfs.cpio"
 NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 DXE_INITRAMFS="$LOGDIR/dxe-initramfs.cpio"
@@ -1027,6 +1028,7 @@ run_case(){
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
+	[ "$initrd" = auxinstall ]&&extra="-initrd $AUXINSTALL_INITRAMFS"
 	case "$name" in
 	ktools-sensor-native|sensor-credential-drop)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
@@ -2879,7 +2881,20 @@ run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest powerof
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
 	"native media source and sink adapters complete a codec round trip"
-run_case "auxinstall" 1 yes "loglevel=6 rdinit=/bin/auxinstall-selftest poweroff_after_test"
+if group_runs_case auxinstall;then
+	auxinstall_root="$LOGDIR/auxinstall-root"
+	mkdir -p "$auxinstall_root/usr/bin"
+	cp "$BUILD_DIR/user/auxinstall-selftest.stripped.elf" \
+		"$auxinstall_root/usr/bin/auxinstall-selftest"
+	cp "$TOPDIR/user/libauxinstall/tests/chunks.aead" \
+		"$auxinstall_root/auxinstall-chunks.aead"
+	cp "$BUILD_DIR/test-initramfs.cpio" "$AUXINSTALL_INITRAMFS"
+	(
+		cd "$auxinstall_root"&&find . -mindepth 1|sort|
+			cpio --create --quiet --format=newc
+	) >>"$AUXINSTALL_INITRAMFS"
+fi
+run_case "auxinstall" 1 auxinstall "loglevel=6 rdinit=/bin/auxinstall-selftest poweroff_after_test"
 expect_in "auxinstall" "$LOGDIR/auxinstall.log" \
 	'auxinstall: [1-9][0-9]* checks, 0 failures' \
 	"installer verifies signed records and authenticated file encodings"

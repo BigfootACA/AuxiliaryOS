@@ -44,8 +44,10 @@ struct auxinstall_service {
 	char active_slot;
 	char target_slot;
 	int device_fd;
+	int target_partition_fd;
 	int esp_dir_fd;
 	int source_artifact_fd;
+	int output_fd;
 	uint64_t source_artifact_size;
 	uint8_t disk_guid[16];
 	uint8_t target_partition_guid[16];
@@ -63,8 +65,12 @@ struct auxinstall_service {
 	uint64_t handle_sizes[AUXINSTALL_MAX_HANDLES];
 };
 
+void auxinstall_service_init(struct auxinstall_service *service, int output_fd);
+
 int auxinstall_event_install_id(bool have_install_id,
 	const uint8_t id[AUX_INSTALL_UUID_SIZE], char *out, size_t capacity);
+int auxinstall_parse_install_id(const char *text,
+	uint8_t id[AUX_INSTALL_UUID_SIZE]);
 int auxinstall_manifest_key_lookup(void *context,
 	const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
 	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE]);

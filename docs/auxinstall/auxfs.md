@@ -2,12 +2,20 @@
 
 `auxfs` is started with the raw `exec:` stream as its standard input and
 output. It sends the provider `HELLO` frame, validates the host `HELLO_REPLY`
-and `FILES` frame, then verifies `AUXINSTALL1.manifest` before opening the
+and `FILES` frame, then verifies `AUXINSTALL1.manifest` before requesting the
 FUSE mount. The only accepted mount point is `/run/auxinstall/files`.
 
-The daemon opens `/dev/fuse` directly and implements the Linux FUSE protocol.
-The root contains the manifest and the artifact names from the verified
-manifest. Names are single ASCII components no longer than 255 bytes; empty
+The non-root daemon connects to the abstract Unix endpoint
+`auxinstall.mount.v1` and sends `{"v":1,"op":"mount"}` followed by a
+newline. The root `auxinstall` service opens `/dev/fuse`, attaches the fixed
+read-only mount with `ro,nosuid,nodev,noexec`, and returns the FUSE descriptor
+with `SCM_RIGHTS`. The daemon keeps the control connection open for the
+mount lifetime; closing it causes the service to detach the mount. `auxfs`
+does not open `/dev/fuse` or call `mount(2)` itself.
+
+The daemon implements the Linux FUSE protocol on the descriptor supplied by
+the service. The root contains the manifest and the artifact names from the
+verified manifest. Names are single ASCII components no longer than 255 bytes; empty
 names, separators, dot components, control bytes and names outside the signed
 manifest are rejected. The mount is read-only and uses `nodev`, `nosuid` and
 `noexec`.

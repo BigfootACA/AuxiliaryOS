@@ -23,7 +23,8 @@ from auxinstall_provider import Catalog, CHUNK, MANIFEST, Provider, compact, fil
 
 
 UTILS = Path(__file__).resolve().parent
-AUXFS = "exec:auxfs --mount /run/auxinstall/files"
+MOUNT = "/run/auxinstall/files"
+AUXFS = "exec:auxfs --mount " + MOUNT
 STATUS = "localabstract:auxinstall.status.v1"
 
 
@@ -197,6 +198,15 @@ class Adb:
                   "invalid or stale status response")
             return msg
 
+    async def wait_manifest(self, expected):
+        while True:
+            result = await asyncio.to_thread(
+                self.client, "-s", self.serial, "shell", "-T", "cat",
+                f"{MOUNT}/{MANIFEST}", check=False)
+            if result.returncode == 0 and result.stdout == expected:
+                return
+            await asyncio.sleep(0.2)
+
 
 @asynccontextmanager
 async def providing(adb, catalog, before_read=None):
@@ -207,6 +217,7 @@ async def providing(adb, catalog, before_read=None):
             try:
                 async with asyncio.timeout(30):
                     await provider.ready.wait()
+                    await adb.wait_manifest(catalog.manifest)
                 yield
             finally:
                 task.cancel()

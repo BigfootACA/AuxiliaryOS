@@ -46,6 +46,7 @@ class Catalog:
             raise ValueError("invalid manifest envelope")
         plan = json.loads(tail[:-64].decode())
         self.install_id = plan["install_id"]
+        self.manifest = data
         self.files = {}
         self.table = []
 

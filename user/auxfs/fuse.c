@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -40,10 +39,10 @@ static void fill_attr(const struct auxfs_file *file, uint64_t nodeid,
 	attr->ino = nodeid;
 	attr->size = file ? (uint64_t)file->plain_size : 0;
 	attr->blocks = (attr->size + 511) / 512;
-	attr->mode = file ? S_IFREG | 0444 : S_IFDIR | 0555;
+	attr->mode = file ? S_IFREG | 0440 : S_IFDIR | 0550;
 	attr->nlink = file ? 1 : 2;
 	attr->uid = 0;
-	attr->gid = 0;
+	attr->gid = 2000;
 	attr->blksize = 4096;
 }
 
@@ -269,18 +268,14 @@ int auxfs_fuse_run(struct auxfs_fuse *fuse, const char *mountpoint)
 
 	if (!fuse || !mountpoint)
 		return -EINVAL;
-	fuse->fuse_fd = open("/dev/fuse", O_RDWR | O_CLOEXEC);
-	if (fuse->fuse_fd < 0)
-		return -errno;
-	char options[128];
-
-	snprintf(options, sizeof(options),
-		"fd=%d,rootmode=40000,user_id=0,group_id=0,default_permissions",
-		fuse->fuse_fd);
-	if (mount("auxfs", mountpoint, "fuse", MS_RDONLY | MS_NODEV |
-		MS_NOSUID | MS_NOEXEC, options) < 0) {
-		result = -errno;
-		close(fuse->fuse_fd);
+	fuse->mount_control_fd = auxfs_mount_proxy_connect();
+	if (fuse->mount_control_fd < 0)
+		return fuse->mount_control_fd;
+	result = auxfs_mount_proxy_request(fuse->mount_control_fd, mountpoint,
+		&fuse->fuse_fd);
+	if (result < 0) {
+		close(fuse->mount_control_fd);
+		fuse->mount_control_fd = -1;
 		return result;
 	}
 	fuse->mounted = 1;
@@ -307,9 +302,10 @@ int auxfs_fuse_run(struct auxfs_fuse *fuse, const char *mountpoint)
 	}
 	free(buffer);
 	if (fuse->mounted)
-		(void)umount2(mountpoint, MNT_DETACH);
+		fuse->mounted = 0;
 	close(fuse->fuse_fd);
 	fuse->fuse_fd = -1;
-	fuse->mounted = 0;
+	close(fuse->mount_control_fd);
+	fuse->mount_control_fd = -1;
 	return result;
 }

@@ -8,10 +8,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
+import uuid
 
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +23,15 @@ TOP = HERE.parents[2]
 MIB = 1 << 20
 
 
-def prepare(output, vectors, include):
+def fixture_keys(crypto, serial):
+    install_id = uuid.UUID(crypto["install_id"]).bytes
+    release = bytes.fromhex(crypto["release_key"])
+    info = struct.pack(">H", len(serial)) + serial
+    return tuple(HKDF(hashes.SHA512(), 32, install_id, label + info).derive(release)
+                 for label in (b"AUXOS-STAGE2-v1", b"AUXOS-CEK-WRAP-v1"))
+
+
+def prepare(output, vectors, include, serial=None):
     source = json.loads(vectors.read_text())
     if source["test_only"] is not True or source["format"] != "AUXINSTALL1-v1":
         raise ValueError("expected libauxinstall test vectors")
@@ -30,18 +42,31 @@ def prepare(output, vectors, include):
     image, = (f for f in plan["files"] if f["target_partition"] == "boot")
     module, = (f for f in plan["files"] if f["role"] == "module")
     plan["files"] = [image, module]
+    original_serial = bytes.fromhex(crypto["board_serial_utf8"])
+    serial = serial if serial is not None else original_serial
+    if not 1 <= len(serial) <= 255 or b"\0" in serial:
+        raise ValueError("invalid fixture board serial")
+    stage_key, wrap_key = fixture_keys(crypto, serial)
+    if serial != original_serial:
+        envelope = bytes.fromhex(image["wrapped_cek"])
+        nonce = os.urandom(12)
+        info = b"AUXCEK1" + uuid.UUID(plan["install_id"]).bytes + bytes.fromhex(image["artifact_id"])
+        original = bytes.fromhex(crypto["hkdf"]["cek_wrap"]["okm"])
+        cek = ChaCha20Poly1305(original).decrypt(envelope[:12], envelope[12:], info)
+        image["wrapped_cek"] = (nonce + ChaCha20Poly1305(wrap_key).encrypt(nonce, cek, info)).hex()
     chunk = crypto["chunked"]
     shutil.copyfile(vectors.parent / chunk["file"], output / image["name"])
 
     wasm = output / "write.wasm"
     subprocess.run(["clang", "--target=wasm32", "-Os", "-nostdlib", "-I", str(include),
-                    "-Wl,--no-entry,--strip-all,--export=aux_install_main,--export-memory,--export=__heap_base,--export=__data_end,--initial-memory=65536",
+                    "-Wl,--no-entry,--strip-all,--export=aux_install_main,--export-memory",
+                    "-Wl,--initial-memory=65536",
+                    "-Wl,-z,stack-size=16384",
                     str(HERE / "write.c"), "-o", str(wasm)], check=True)
     plain = wasm.read_bytes()
     wasm.unlink()
-    key = bytes.fromhex(crypto["hkdf"]["stage2"]["okm"])
     nonce, artifact = os.urandom(12), os.urandom(16)
-    sealed = nonce + ChaCha20Poly1305(key).encrypt(nonce, plain, b"AUXSEAL1\x02" + artifact)
+    sealed = nonce + ChaCha20Poly1305(stage_key).encrypt(nonce, plain, b"AUXSEAL1\x02" + artifact)
     (output / module["name"]).write_bytes(sealed)
     module.update(artifact_id=artifact.hex(), plain_size=len(plain), cipher_size=len(sealed),
                   cipher_sha256=hashlib.sha256(sealed).hexdigest())
@@ -69,7 +94,6 @@ def prepare(output, vectors, include):
         digest.update((block * ((length + 250) // 251))[:length])
     case = dict(disk=disk.name, interrupt_file=image["name"], offset=10240 * 512,
                 size=image["plain_size"], sha256=digest.hexdigest())
-    serial = bytes.fromhex(crypto["board_serial_utf8"])
     case["test_attestation"] = dict(test_report_key=crypto["attest"]["test_report_key"],
                                     board_serial_sha256=hashlib.sha256(serial).hexdigest())
     (output / "case.json").write_text(json.dumps(case, indent=2) + "\n")
@@ -81,5 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("--vectors", type=Path,
                         default=TOP / "user/libauxinstall/tests/vectors.json")
     parser.add_argument("--include", type=Path, default=TOP / "include")
+    parser.add_argument("--serial", help="override the board serial for a QEMU fixture")
     args = parser.parse_args()
-    prepare(args.output, args.vectors, args.include)
+    prepare(args.output, args.vectors, args.include,
+            args.serial.encode() if args.serial is not None else None)

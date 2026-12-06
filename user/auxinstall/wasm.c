@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "service.h"
+#include "runtime.h"
+#include "wasm.h"
 
 #include <auxinstall/host-api.h>
 #include <errno.h>
@@ -11,12 +13,20 @@
 #include <unistd.h>
 #include "wasm_export.h"
 
-#define AUXINSTALL_WASM_STACK (64U * 1024U)
+#define AUXINSTALL_WASM_STACK (16U * 1024U)
+#define AUXINSTALL_WASM_HEAP (16U * 1024U)
 #define AUXINSTALL_WASM_MEMORY (16U * 1024U * 1024U)
 #define AUXINSTALL_WASM_FUEL 50000000U
 #define AUXINSTALL_WASM_ERROR 256U
 
 static struct auxinstall_service *active_service;
+static char raw_event_copied[AUX_INSTALL_HOST_MAX_TEXT + 1];
+
+static bool wasm_error_mentions_memory(const char *text)
+{
+	return text && (strstr(text, "memory") || strstr(text, "Memory") ||
+		strstr(text, "alloc") || strstr(text, "heap"));
+}
 
 static int32_t app_range(wasm_module_inst_t instance, uint32_t offset,
 	uint32_t size, void **native)
@@ -199,7 +209,6 @@ static void raw_event(wasm_exec_env_t env, uint64_t *args)
 	native_raw_get_arg(uint64_t, total, args);
 	native_raw_return_type(int32_t, args);
 	wasm_module_inst_t instance = wasm_runtime_get_module_inst(env);
-	static char copied[AUX_INSTALL_HOST_MAX_TEXT + 1];
 	void *native;
 
 	if (!active_service || text_len > AUX_INSTALL_HOST_MAX_TEXT ||
@@ -208,8 +217,8 @@ static void raw_event(wasm_exec_env_t env, uint64_t *args)
 		return;
 	}
 	if (text_len) {
-		memcpy(copied, native, text_len);
-		copied[text_len] = 0;
+		memcpy(raw_event_copied, native, text_len);
+		raw_event_copied[text_len] = 0;
 	}
 	if (kind == AUX_INSTALL_HOST_EVENT_PROGRESS && !text_len && !subtype) {
 		auxinstall_emit_progress(active_service, done, total,
@@ -218,7 +227,7 @@ static void raw_event(wasm_exec_env_t env, uint64_t *args)
 		return;
 	}
 	if (kind == AUX_INSTALL_HOST_EVENT_STEP && text_len && subtype >= 1 && subtype <= 4) {
-		auxinstall_emit_step(active_service, copied,
+		auxinstall_emit_step(active_service, raw_event_copied,
 			subtype == 1 ? AUX_INSTALL_STEP_PENDING :
 			subtype == 2 ? AUX_INSTALL_STEP_RUNNING :
 			subtype == 3 ? AUX_INSTALL_STEP_DONE : AUX_INSTALL_STEP_FAILED,
@@ -229,7 +238,8 @@ static void raw_event(wasm_exec_env_t env, uint64_t *args)
 	if (kind == AUX_INSTALL_HOST_EVENT_LOG && text_len && subtype >= 1 && subtype <= 4) {
 		auxinstall_emit_log(active_service,
 			subtype == 1 ? AUX_INSTALL_LOG_DEBUG : subtype == 2 ? AUX_INSTALL_LOG_INFO :
-			subtype == 3 ? AUX_INSTALL_LOG_WARN : AUX_INSTALL_LOG_ERROR, copied);
+				subtype == 3 ? AUX_INSTALL_LOG_WARN : AUX_INSTALL_LOG_ERROR,
+			raw_event_copied);
 		native_raw_set_return(AUX_INSTALL_HOST_OK);
 		return;
 	}
@@ -251,10 +261,9 @@ static NativeSymbol host_symbols[] = {
 int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	size_t size, char *error, size_t error_size)
 {
-	RuntimeInitArgs init = {0};
 	InstantiationArgs args = {
 		.default_stack_size = AUXINSTALL_WASM_STACK,
-		.host_managed_heap_size = 64U * 1024U,
+		.host_managed_heap_size = AUXINSTALL_WASM_HEAP,
 		.max_memory_pages = AUXINSTALL_WASM_MEMORY / 65536,
 	};
 	wasm_module_t module = NULL;
@@ -262,44 +271,80 @@ int auxinstall_run_wasm(struct auxinstall_service *service, const void *data,
 	wasm_exec_env_t env = NULL;
 	wasm_function_inst_t entry;
 	uint32_t result;
+	bool registered = false;
 	int error_code = AUX_INSTALL_EXIT_MODULE;
 
-	init.mem_alloc_type = Alloc_With_System_Allocator;
 	if (!service || !data || !size || size > AUXINSTALL_MAX_MODULE || !error ||
 		!error_size)
 		return AUX_INSTALL_HOST_E_ARGUMENT;
 	error[0] = 0;
-	if (!wasm_runtime_register_natives_raw(AUX_INSTALL_HOST_MODULE, host_symbols,
-		sizeof(host_symbols) / sizeof(host_symbols[0])))
+	if (auxinstall_wasm_runtime_init()) {
+		snprintf(error, error_size, "runtime: initialization failed");
+		error_code = AUXINSTALL_WASM_ERROR_RUNTIME;
 		goto fail;
-	init.running_mode = Mode_Interp;
-	if (!wasm_runtime_full_init(&init))
-		goto unregister;
+	}
+	if (!wasm_runtime_register_natives_raw(AUX_INSTALL_HOST_MODULE, host_symbols,
+		sizeof(host_symbols) / sizeof(host_symbols[0]))) {
+		snprintf(error, error_size, "load: native registration failed");
+		error_code = AUXINSTALL_WASM_ERROR_LOAD;
+		goto fail;
+	}
+	registered = true;
 	module = wasm_runtime_load((uint8_t *)data, (uint32_t)size, error,
 		(uint32_t)error_size);
-	if (!module || wasm_runtime_get_import_count(module) == 0)
+	if (!module) {
+		char detail[256];
+
+		snprintf(detail, sizeof(detail), "%s", error[0] ? error : "invalid module");
+		snprintf(error, error_size, "load: %s", detail);
+		error_code = AUXINSTALL_WASM_ERROR_LOAD;
+		goto unregister;
+	}
+	if (wasm_runtime_get_import_count(module) == 0) {
+		snprintf(error, error_size, "load: module has no host imports");
+		error_code = AUXINSTALL_WASM_ERROR_LOAD;
 		goto destroy;
+	}
 	instance = wasm_runtime_instantiate_ex(module, &args, error,
 		(uint32_t)error_size);
-	if (!instance)
+	if (!instance) {
+		char detail[256];
+
+		snprintf(detail, sizeof(detail), "%s", error[0] ? error : "instantiate failed");
+		snprintf(error, error_size, "%s: %s",
+			wasm_error_mentions_memory(detail) ? "memory" : "instantiate", detail);
+		error_code = wasm_error_mentions_memory(detail) ?
+			AUXINSTALL_WASM_ERROR_MEMORY : AUXINSTALL_WASM_ERROR_INSTANTIATE;
 		goto destroy;
+	}
 	entry = wasm_runtime_lookup_function(instance, "aux_install_main");
 	if (!entry || wasm_func_get_param_count(entry, instance) != 1 ||
-		wasm_func_get_result_count(entry, instance) != 1)
+		wasm_func_get_result_count(entry, instance) != 1) {
+		snprintf(error, error_size, "entry: aux_install_main signature rejected");
+		error_code = AUXINSTALL_WASM_ERROR_ENTRY;
 		goto destroy;
+	}
 	env = wasm_runtime_create_exec_env(instance, AUXINSTALL_WASM_STACK);
-	if (!env)
+	if (!env) {
+		snprintf(error, error_size, "instantiate: execution environment allocation failed");
+		error_code = AUXINSTALL_WASM_ERROR_MEMORY;
 		goto destroy;
+	}
 	active_service = service;
 	wasm_runtime_set_instruction_count_limit(env, AUXINSTALL_WASM_FUEL);
 	result = AUX_INSTALL_HOST_ABI_VERSION;
 	if (!wasm_runtime_call_wasm(env, entry, 1, &result)) {
 		const char *exception = wasm_runtime_get_exception(instance);
-		snprintf(error, error_size, "%s", exception ? exception : "WASM trap");
+		snprintf(error, error_size, "%s: %s",
+			wasm_error_mentions_memory(exception) ? "memory" : "trap",
+			exception ? exception : "WASM trap");
+		error_code = wasm_error_mentions_memory(exception) ?
+			AUXINSTALL_WASM_ERROR_MEMORY : AUXINSTALL_WASM_ERROR_TRAP;
 		goto clear;
 	}
 	if ((int32_t)result) {
-		snprintf(error, error_size, "module returned %d", (int32_t)result);
+		snprintf(error, error_size, "action: host result %d", (int32_t)result);
+		error_code = AUXINSTALL_WASM_ERROR_ACTION;
 		goto clear;
 	}
 	error_code = 0;
@@ -311,9 +356,9 @@ destroy:
 		wasm_runtime_deinstantiate(instance);
 	if (module)
 		wasm_runtime_unload(module);
-	wasm_runtime_destroy();
 unregister:
-	(void)wasm_runtime_unregister_natives(AUX_INSTALL_HOST_MODULE, host_symbols);
+	if (registered)
+		(void)wasm_runtime_unregister_natives(AUX_INSTALL_HOST_MODULE, host_symbols);
 fail:
 	if (error_code && !error[0])
 		snprintf(error, error_size, "WASM module rejected");

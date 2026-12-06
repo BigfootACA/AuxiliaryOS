@@ -92,7 +92,11 @@ the closing brace without LF.
   for `chunked` and the empty string for the other encodings.
 - `target_partition` is a logical partition label using the name
   alphabet, or the empty string if there is no direct partition target.
-  The device resolves targets under its own slot and partition policy.
+  The device resolves targets under its own slot and partition policy: a
+  label that has `<label>_a` and `<label>_b` partitions names the slot that
+  is not running, any other label must match exactly one partition, and the
+  running slot and userdata are never written. A device that cannot tell its
+  running slot refuses slotted targets.
 - `plain_chunk_sha256` is empty or holds one lowercase hex SHA-256 for
   each 1 MiB chunk of a plain file, in ascending chunk order. An
   empty file has zero plain chunks. Other encodings require an empty array.

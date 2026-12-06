@@ -63,6 +63,24 @@ imports, incompatible signatures, unsupported ABI versions, unsupported module
 declarations, and any module which has not passed the applicable manifest,
 signature, decryption and hash checks. Module execution is resource bounded.
 
+The installer service owns the WAMR runtime. It calls
+`wasm_runtime_full_init()` once per process with
+`Alloc_With_Allocator` and `Mode_Interp`, before registering host symbols or
+loading a module. The callbacks receive the WAMR allocation usage: runtime
+objects use `Alloc_For_Runtime`, while linear memory uses
+`Alloc_For_LinearMemory`. Runtime initialization supplies malloc, realloc and
+free callbacks backed by the service allocator; it does not use the platform
+`os_malloc` or `os_realloc` hooks. Linear memory growth calls the realloc
+callback and deallocation calls free with the linear-memory usage. A module
+does not initialize or destroy WAMR. A restricted helper that executes a
+module starts a fresh process and performs the same initialization before
+loading it; it does not reuse the parent's runtime state.
+
+WASM failures retain a phase code and detail. Runtime initialization, module
+loading, memory allocation, instantiation, entry validation, host action and
+execution trap failures are reported in an error log event before the final
+result event; the process exit code remains `10` for module failures.
+
 All pointer arguments are unsigned offsets into the module's single wasm32
 linear memory, never host pointers. The host checks the entire range for
 overflow and bounds before use, copies inputs before side effects, and never

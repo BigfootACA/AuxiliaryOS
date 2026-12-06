@@ -3,6 +3,35 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
+
+int auxinstall_parse_install_id(const char *text,
+	uint8_t id[AUX_INSTALL_UUID_SIZE])
+{
+	unsigned output = 0;
+
+	if (!text || !id || strlen(text) != 36)
+		return EINVAL;
+	for (unsigned index = 0; index < 36; index++) {
+		int value;
+
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (text[index] != '-')
+				return EINVAL;
+			continue;
+		}
+		value = text[index] >= '0' && text[index] <= '9' ? text[index] - '0' :
+			text[index] >= 'a' && text[index] <= 'f' ? text[index] - 'a' + 10 : -1;
+		if (value < 0 || output >= AUX_INSTALL_UUID_SIZE * 2U)
+			return EINVAL;
+		if (!(output & 1))
+			id[output / 2] = (uint8_t)(value << 4);
+		else
+			id[output / 2] |= (uint8_t)value;
+		output++;
+	}
+	return output == 32 ? 0 : EINVAL;
+}
 
 int auxinstall_event_install_id(bool have_install_id,
 	const uint8_t id[AUX_INSTALL_UUID_SIZE], char *out, size_t capacity)
