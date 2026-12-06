@@ -38,6 +38,8 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/numa.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/mm/oom.h>
 #include"page-allocator-private.h"
 
@@ -424,10 +426,28 @@ bool page_is_free_locked(page*p){
 	return (p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL))!=0;
 }
 
-bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t count){
-	uintn_t i;
-	page*p;
-	bool ok=true;
+typedef enum compact_range_state{
+	COMPACT_RANGE_READY,
+	COMPACT_RANGE_BUSY,
+	COMPACT_RANGE_FIXED,
+}compact_range_state;
+
+static compact_range_state compact_range_state_locked(uintn_t start_pfn,size_t count){
+	for(uintn_t i=0;i<count;i++){
+		page*p=mm_pfn_to_page_any(start_pfn+i);
+		if(!p||!(p->properties&PAGE_PROP_MANAGED))return COMPACT_RANGE_FIXED;
+		if(page_is_free_locked(p))continue;
+		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL))
+			return COMPACT_RANGE_BUSY;
+	}
+	return COMPACT_RANGE_READY;
+}
+
+static bool compact_range_owned_locked(uintn_t start_pfn,size_t count){
+	return compact_active&&compact_start_pfn==start_pfn&&compact_end_pfn==start_pfn+count;
+}
+
+bool mm_page_compact_range_isolate(uintn_t start_pfn,size_t count,uint64_t wait_ms){
 	if(!count||count>UINTN_MAX-start_pfn)return false;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	if(compact_active){
@@ -437,24 +457,28 @@ bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t count){
 	compact_active=true;
 	compact_start_pfn=start_pfn;
 	compact_end_pfn=start_pfn+count;
-	for(i=0;i<count;i++){
-		p=mm_pfn_to_page_any(start_pfn+i);
-		if(!p||!(p->properties&PAGE_PROP_MANAGED)){
-			ok=false;
-			break;
+	uint64_t deadline=wait_ms&&timer_is_initialized()?timer_read_milliseconds()+wait_ms:0;
+	compact_range_state state=compact_range_state_locked(start_pfn,count);
+	while(state==COMPACT_RANGE_BUSY&&deadline&&timer_read_milliseconds()<deadline){
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		task_msleep(1);
+		flags=spinlock_lock_irqsave(&page_lock);
+		if(!compact_range_owned_locked(start_pfn,count)){
+			spinlock_unlock_irqrestore(&page_lock,flags);
+			return false;
 		}
-		if(page_is_free_locked(p))continue;
-		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL)){
-			ok=false;
-			break;
-		}
+		state=compact_range_state_locked(start_pfn,count);
 	}
-	if(!ok){
+	if(state!=COMPACT_RANGE_READY){
 		compact_active=false;
 		compact_start_pfn=compact_end_pfn=0;
 	}
 	spinlock_unlock_irqrestore(&page_lock,flags);
-	return ok;
+	return state==COMPACT_RANGE_READY;
+}
+
+bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t count){
+	return mm_page_compact_range_isolate(start_pfn,count,0);
 }
 
 bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){

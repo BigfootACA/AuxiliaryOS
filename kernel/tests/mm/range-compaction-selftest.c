@@ -128,6 +128,42 @@ static void rejection_tests(void){
 	check(!mm_page_range_alloc_compact(NULL)&&errno==EINVAL,"compacting acquisition rejects a missing request");
 }
 
+typedef struct delayed_free{
+	page*page;
+	uint64_t delay_ms;
+}delayed_free;
+
+static int delayed_free_worker(void*data){
+	delayed_free*job=data;
+	task_msleep(job->delay_ms);
+	free_page(job->page);
+	return 0;
+}
+
+static void transient_test(void){
+	page*kernel=alloc_page();
+	if(!check(kernel!=NULL,"allocate a short-lived kernel page inside the requested interval"))return;
+	uintn_t physical=page_to_phys(kernel);
+	delayed_free job={.page=kernel,.delay_ms=MM_COMPACT_EXACT_WAIT_MS/4U};
+	task*worker=task_create_kernel_ex("range-transient",delayed_free_worker,&job,TASK_PRIORITY_DEFAULT,false);
+	if(!check(worker!=NULL,"create the task that frees the short-lived page")){
+		free_page(kernel);
+		return;
+	}
+	if(!check(!task_start(worker),"start the task that frees the short-lived page")){
+		task_free(worker);
+		free_page(kernel);
+		return;
+	}
+	mm_page_range_request request=exact(physical,1);
+	mm_pinned_region*region=mm_pinned_alloc_range_compact(&request);
+	check(region&&mm_pinned_phys(region)==physical,
+		"explicit compaction waits for a kernel page freed shortly after and takes its exact address");
+	int code=-1;
+	check(!task_join(worker,&code)&&!code,"the short-lived page owner exits after freeing it");
+	mm_pinned_unref(region);
+}
+
 static void arbitrary_test(void){
 	page*block=alloc_pages(4);
 	if(!check(block!=NULL,"allocate a bounded physical interval for non-power-of-two acquisition"))return;
@@ -148,6 +184,7 @@ static int selftest(void){
 	passed=failed=0;
 	movable_test();
 	rejection_tests();
+	transient_test();
 	arbitrary_test();
 	log_info("range compaction self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

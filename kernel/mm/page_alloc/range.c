@@ -4,6 +4,8 @@
 #include"page-range-private.h"
 #include<kernel/mm/page-range.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 
 struct mm_page_range{
 	uintn_t start;
@@ -202,8 +204,11 @@ mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 	mm_page_range*range=mm_page_range_alloc(request);
 	if(range||errno==EINVAL)return range;
 	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
-	if(!mm_page_compact_range_candidate(first,request->pages))EPRET(EBUSY);
-	int error=mm_compact_migrate_range(first,request->pages);
+	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
+	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS))EPRET(EBUSY);
+	int error;
+	while((error=mm_compact_migrate_range(first,request->pages))==EBUSY&&timer_read_milliseconds()<deadline)
+		task_msleep(1);
 	struct page_fault_report report={0};
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	bool isolated=compact_active&&compact_start_pfn==first&&compact_end_pfn==first+request->pages;
