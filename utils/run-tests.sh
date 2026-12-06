@@ -140,6 +140,7 @@ VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell"
 VALID_GROUPS="$VALID_GROUPS desktop-idle"
+VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -167,6 +168,7 @@ VALID_GROUPS="$VALID_GROUPS ktools-sensor-native sensor-credential-drop"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
+VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -2937,6 +2939,56 @@ if group_selected adb;then
 		echo "FAIL adb service credentials"
 		cat "$LOGDIR/adb-service-creds.log"
 		FAILURES=$((FAILURES+1))
+ 	fi
+fi
+
+for name in auxinstall-wire auxinstall-e2e;do
+	register_case "$name"
+	group_selected "$name"||continue
+	case "$name" in
+		auxinstall-wire) options=(--wire);;
+		auxinstall-e2e)
+			bundle="${AUXINSTALL_E2E_BUNDLE:-}"
+			options=()
+			if [ -n "$bundle" ];then
+				options=(--bundle "$bundle")
+			elif [ "${RUN_TEST_GROUPS:-all}" = all ]&&
+				{ [ ! -f "$TOPDIR/include/auxinstall/host-api.h" ]||
+				  [ ! -f "$TOPDIR/user/libauxinstall/tests/vectors.json" ]; };then
+				echo "  skip auxinstall-e2e: installer fixture dependencies unavailable"
+				continue
+			fi
+			;;
+	esac
+	TESTS=$((TESTS+1))
+	if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+		python3 "$TOPDIR/utils/auxinstall-e2e.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/$name" "${options[@]}" >"$LOGDIR/$name.log" 2>&1;then
+		say "  ok   $name"
+	else
+		echo "FAIL $name"
+		tail -30 "$LOGDIR/$name.log"
+		FAILURES=$((FAILURES+1))
+	fi
+done
+
+register_case "adb-tcp"
+if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; };then
+	if ! command -v "${ADB:-adb}" >/dev/null 2>&1&&
+		[ "${RUN_TEST_GROUPS:-all}" = all ];then
+		say "  skip adb-tcp: host adb is missing"
+	else
+		TESTS=$((TESTS+1))
+		if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+			QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adbd-tcp.py" \
+			--build "$BUILD_DIR" --output "$LOGDIR/adb-tcp" \
+			>"$LOGDIR/adb-tcp.log" 2>&1;then
+			say "  ok   adb-tcp: shell_v2, exec and 1 MiB sync round trip"
+		else
+			echo "FAIL adb-tcp"
+			tail -30 "$LOGDIR/adb-tcp.log"
+			FAILURES=$((FAILURES+1))
+		fi
 	fi
 	if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
 		TESTS=$((TESTS+1))
