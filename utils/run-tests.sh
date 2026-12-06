@@ -978,6 +978,7 @@ run_case(){
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability)memory=512;;
+		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
 		fuse)memory=256;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
