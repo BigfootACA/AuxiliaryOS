@@ -190,10 +190,14 @@ int f2fs_load_checkpoint(optical_super*super){
 	else return r1;
 	cp_size=(size_t)(volume->cp_payload+1U)*F2FS_BLOCK_SIZE;
 	if(optical_option(super->mount_options,"clean_checkpoint")){
-		uint32_t flags=optical_le32(chosen+132);
-		if(r1||r2||!(flags&F2FS_CP_UMOUNT)||(flags&0x301aU)){
+		uint32_t flags1=cp1?optical_le32(cp1+132):0U,flags2=cp2?optical_le32(cp2+132):0U;
+		if(r1||r2||(flags1&~F2FS_CP_KNOWN_FLAGS)||(flags2&~F2FS_CP_KNOWN_FLAGS)||
+			!(flags1&F2FS_CP_UMOUNT)||!(flags2&F2FS_CP_UMOUNT)||
+			(flags1&F2FS_CP_KNOWN_FLAGS&~(F2FS_CP_SUPPORTED_FLAGS|F2FS_CP_ERROR|F2FS_CP_ORPHAN_PRESENT))||
+			(flags2&F2FS_CP_KNOWN_FLAGS&~(F2FS_CP_SUPPORTED_FLAGS|F2FS_CP_ERROR|F2FS_CP_ORPHAN_PRESENT))){
+			log_error("metadata f2fs reject field=ckpt_flags value=%#x,%#x",flags1,flags2);
 			f2fs_free(cp1,cp_size);f2fs_free(cp2,cp_size);
-			return EUCLEAN;
+			return ((flags1|flags2)&~F2FS_CP_KNOWN_FLAGS)?ENOTSUP:EUCLEAN;
 		}
 	}
 	if(chosen==cp1)f2fs_free(cp2,cp_size);
@@ -214,10 +218,19 @@ int f2fs_load_checkpoint(optical_super*super){
 	nat_size=optical_le32(chosen+160);
 	needed_sit=volume->sit_blocks/8U;
 	needed_nat=volume->nat_blocks/8U;
-	if(volume->user_block_count>volume->block_count||
+	if(volume->user_block_count>(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG||
 		volume->valid_block_count>volume->user_block_count||
+		volume->free_segment_count>volume->segment_count_main||
+		volume->valid_node_count>volume->max_nid||
+		volume->valid_inode_count>volume->valid_node_count||
 		!sit_size||!nat_size||sit_size!=needed_sit||nat_size!=needed_nat||
-		(uint64_t)sit_size*8U<(volume->segment_count_main+F2FS_SIT_ENTRY_PER_BLOCK-1U)/F2FS_SIT_ENTRY_PER_BLOCK)goto invalid;
+		(uint64_t)sit_size*8U<((uint64_t)volume->segment_count_main+F2FS_SIT_ENTRY_PER_BLOCK-1U)/F2FS_SIT_ENTRY_PER_BLOCK){
+		log_error("metadata f2fs reject field=checkpoint_counters value=%"FMT_U64",%"FMT_U64",%u,%u,%u,%u",
+			volume->user_block_count,volume->valid_block_count,volume->free_segment_count,
+			volume->valid_node_count,volume->valid_inode_count,sit_size);
+		r=EUCLEAN;
+		goto fail;
+	}
 	tmp=chosen+F2FS_CP_MIN_CHECKSUM;
 	remain=volume->cp_size-F2FS_CP_MIN_CHECKSUM;
 	if(volume->cp_flags&F2FS_CP_LARGE_NAT_BITMAP){

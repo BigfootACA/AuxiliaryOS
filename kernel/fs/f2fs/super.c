@@ -7,8 +7,6 @@
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
 
-#define F2FS_FEATURE_SB_CHKSUM 0x00000800U
-
 static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	static const char digits[]="0123456789abcdef";
 	size_t at=0;
@@ -53,7 +51,10 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 			return r;
 	}
 	volume->encryption_level=raw[2184];
-	if(volume->feature&(F2FS_FEATURE_BLKZONED|F2FS_FEATURE_DEVICE_ALIAS|F2FS_FEATURE_PACKED_SSA))return ENOTSUP;
+	if(volume->feature&~F2FS_FEATURE_PROBE_SUPPORTED){
+		log_error("metadata f2fs reject field=feature value=%#x",volume->feature);
+		return ENOTSUP;
+	}
 	volume->root_ino=optical_le32(raw+96);
 	volume->segment_count=optical_le32(raw+48);
 	volume->segment_count_ckpt=optical_le32(raw+52);
@@ -79,21 +80,51 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	memcpy(volume->s_stop_reason,raw+2762,sizeof(volume->s_stop_reason));
 	memcpy(volume->s_errors,raw+2794,sizeof(volume->s_errors));
 	if(!volume->root_ino||!volume->segment_count_sit||!volume->segment_count_nat||
-		!volume->segment_count_main||segment_count_ckpt!=2U||log_blocks_per_seg!=9U)return EINVAL;
+		!volume->segment_count_ssa||!volume->segment_count_main||!volume->segs_per_sec||
+		!volume->section_count||segment_count_ckpt!=2U||log_blocks_per_seg!=9U||
+		volume->segment_count_main!=(uint64_t)volume->section_count*volume->segs_per_sec){
+		log_error("metadata f2fs reject field=geometry value=%u,%u,%u,%u,%u,%u",
+			volume->segment_count_sit,volume->segment_count_nat,volume->segment_count_ssa,
+			volume->segment_count_main,volume->segs_per_sec,volume->section_count);
+		return EUCLEAN;
+	}
 	if(segment0!=cp||cp+(uint64_t)segment_count_ckpt*F2FS_BLOCKS_PER_SEG!=sit||
 		sit+(uint64_t)volume->segment_count_sit*F2FS_BLOCKS_PER_SEG!=nat||
 		nat+(uint64_t)volume->segment_count_nat*F2FS_BLOCKS_PER_SEG!=ssa||
-		ssa+(uint64_t)segment_count_ssa*F2FS_BLOCKS_PER_SEG!=main)return EINVAL;
+		ssa+(uint64_t)segment_count_ssa*F2FS_BLOCKS_PER_SEG!=main){
+		log_error("metadata f2fs reject field=blkaddr value=%u,%u,%u,%u,%u,%u",
+			segment0,cp,sit,nat,ssa,main);
+		return EUCLEAN;
+	}
 	main_end=(uint64_t)main+(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG;
 	seg_end=(uint64_t)segment0+(uint64_t)segment_count*F2FS_BLOCKS_PER_SEG;
 	disk_blocks=super->bytes/F2FS_BLOCK_SIZE;
-	if(main_end>seg_end||seg_end>block_count||block_count>disk_blocks)return EINVAL;
+	if(main_end>seg_end||seg_end>block_count||block_count>disk_blocks){
+		log_error("metadata f2fs reject field=segment_count value=%"FMT_U64",%"FMT_U64",%"FMT_U64,
+			main_end,seg_end,block_count);
+		return EUCLEAN;
+	}
 	volume->sit_blocks=volume->segment_count_sit/2U*F2FS_BLOCKS_PER_SEG;
 	volume->nat_blocks=volume->segment_count_nat/2U*F2FS_BLOCKS_PER_SEG;
 	volume->max_nid=(uint64_t)volume->nat_blocks*F2FS_NAT_ENTRY_PER_BLOCK>UINT32_MAX?
 		UINT32_MAX:(uint32_t)(volume->nat_blocks*F2FS_NAT_ENTRY_PER_BLOCK);
 	if(!volume->sit_blocks||!volume->nat_blocks||(volume->segment_count_sit&1U)||
-		(volume->segment_count_nat&1U)||volume->root_ino>=volume->max_nid)return EINVAL;
+		(volume->segment_count_nat&1U)||volume->root_ino>=volume->max_nid){
+		log_error("metadata f2fs reject field=segment_count value=%u,%u,%u,%u",
+			volume->segment_count_sit,volume->segment_count_nat,volume->sit_blocks,volume->nat_blocks);
+		return EUCLEAN;
+	}
+	for(unsigned i=0;i<F2FS_MAX_QUOTAS;i++)if(volume->qf_ino[i]>=volume->max_nid){
+		log_error("metadata f2fs reject field=qf_ino value=%u,%u,%u",volume->qf_ino[0],volume->qf_ino[1],volume->qf_ino[2]);
+		return EUCLEAN;
+	}
+	if(memcmp(volume->s_errors,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",sizeof(volume->s_errors))){
+		log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;
+	}
+	if(memcmp(volume->s_stop_reason,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+		sizeof(volume->s_stop_reason))){
+		log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;
+	}
 	return 0;
 }
 
@@ -212,8 +243,8 @@ static int f2fs_probe(optical_super*super){
 			"valid_node_count=%u free_segment_count=%u",
 			volume->cp_version,volume->cp_flags,volume->user_block_count,volume->valid_block_count,
 			volume->valid_node_count,volume->free_segment_count);
-		log_info("metadata f2fs super flags s_errors=%s",errors);
-		log_info("metadata f2fs super stop_reason=%s",stop);
+		log_info("metadata f2fs counters s_errors=%s",errors);
+		log_info("metadata f2fs counters s_stop_reason=%s",stop);
 	}
 	if((r=f2fs_load_root(super)))goto fail;
 	super->block_size=F2FS_BLOCK_SIZE;
@@ -315,7 +346,7 @@ int f2fs_readonly_probe(gendisk*disk){
 			if(n>16384U-bytes){r=EFBIG;break;}
 			bytes+=n;
 			/* Escape controls so disk names cannot forge audit records. */
-			char name[FILE_NAME_MAX*4U];
+			char name[FILE_NAME_MAX*4U+1U];
 			size_t at=0;
 			static const char hex[]="0123456789abcdef";
 			for(size_t j=0;j<n;j++){
