@@ -1,11 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "write.h"
+#include <kernel/fs/f2fs-ns-store.h>
 
 int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
-	struct f2fs_ns_store_ops*ops){
-	(void)store;(void)super;(void)ops;
-	return -ENOSYS;
+	const struct f2fs_ns_store_ops*ops){
+	if(!store||!super||!ops||!ops->begin||!ops->abort||!ops->commit||
+		!ops->inode_get||!ops->inode_create||!ops->inode_write||
+		!ops->inode_drop||!ops->inode_orphan||!ops->dir_info||
+		!ops->dir_read||!ops->dir_write||!ops->dir_resize||
+		!ops->dir_convert_inline||!ops->data_write||!ops->data_truncate||
+		!ops->xattr_set||!ops->xattr_remove||!ops->prepare_name||
+		!ops->prepare_context||!ops->prepare_symlink)return EINVAL;
+	*store=(f2fs_ns_store){.super=super,.ops=ops};
+	return 0;
 }
 
 /* The optical mount holds a shared read claim. Keep the write API closed

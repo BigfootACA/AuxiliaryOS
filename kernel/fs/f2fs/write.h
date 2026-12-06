@@ -9,15 +9,20 @@
 typedef struct f2fs_tx f2fs_tx;
 struct f2fs_ns_store_ops;
 
-/* One adapter per namespace operation, private to its caller. The adapter
- * binds P2b's inode, inline directory, xattr and fscrypt preparation hooks.
- * Its begin/commit/abort callbacks manage tx. super is borrowed. */
+/* P2b supplies an immutable input hook table and keeps it and its ctx
+ * alive for the lifetime of this store. init only checks and registers it.
+ * All callbacks are required (an unavailable encryption key is reported
+ * by the prepare callback). A missing callback returns EINVAL and leaves
+ * store unchanged. P2b implements its storage operations using the public
+ * f2fs_tx calls below. Give each concurrent namespace operation its own
+ * store. Initialize a fresh store before use, never during a transaction. */
 typedef struct f2fs_ns_store {
 	optical_super*super;
 	f2fs_tx*tx;
+	const struct f2fs_ns_store_ops*ops;
 } f2fs_ns_store;
 extern int f2fs_ns_store_init(f2fs_ns_store*store,optical_super*super,
-	struct f2fs_ns_store_ops*ops);
+	const struct f2fs_ns_store_ops*ops);
 
 typedef enum f2fs_log_type {
 	F2FS_HOT_DATA, F2FS_WARM_DATA, F2FS_COLD_DATA,
