@@ -138,7 +138,7 @@ VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
-VALID_GROUPS="$VALID_GROUPS watch-ambient-shell"
+VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata"
 VALID_GROUPS="$VALID_GROUPS desktop-idle"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
@@ -234,6 +234,7 @@ case_group(){
 		bluetooth|bluetooth-backend) echo bluetooth;;
 		media-gst) echo media;;
 		crypto-user) echo crypto;;
+		userdata-qemu-fixtures) echo userdata;;
 		gesture-seat-ownership) echo gesture;;
 		gui-xml) echo gui;;
 		uas-*) echo uas;;
@@ -494,6 +495,10 @@ select_groups(){
 }
 
 select_groups||exit $?
+HOST_ONLY_USERDATA=0
+if [ "${#RUN_GROUP_LIST[@]}" = 1 ]&&[ "${RUN_GROUP_LIST[0]}" = userdata ];then
+	HOST_ONLY_USERDATA=1
+fi
 
 TESTS=0
 FAILURES=0
@@ -761,18 +766,20 @@ need(){
 	}
 }
 
-need "$QEMU"
-if [ "$QEMU" = qemu-system-riscv64 ]||[ "$QEMU" = qemu-system-riscv32 ];then
-	need clang
-	need ld.lld
-	need llvm-ar
-else
-	need aarch64-linux-gnu-gcc
+if [ "$HOST_ONLY_USERDATA" != 1 ];then
+	need "$QEMU"
+	if [ "$QEMU" = qemu-system-riscv64 ]||[ "$QEMU" = qemu-system-riscv32 ];then
+		need clang
+		need ld.lld
+		need llvm-ar
+	else
+		need aarch64-linux-gnu-gcc
+	fi
+	need dtc
+	need cpio
+	need "$READELF"
+	say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 fi
-need dtc
-need cpio
-need "$READELF"
-say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -1802,34 +1809,38 @@ run_uefi_bootmgr_case(){
 }
 
 # ---------------------------------------------------------------- build
-say "building..."
-BUILD_JOBS="$(nproc)"
-[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
-MAC_BUILD_OPTIONS=()
-[ "${MAC_ENFORCING_TEST:-0}" != 1 ]||MAC_BUILD_OPTIONS+=(MAC_POLICY_TEST_KEY=1)
-[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
-BUILD_TARGETS="all test-initramfs-concat.cpio"
-AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
-if group_selected auxinstall;then
-	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-selftest.stripped.elf"
-fi
-for selftest in $AUXINSTALL_SELFTESTS;do
-	group_matches_case "auxinstall-$selftest"||continue
-	BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
-done
-if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
-		>"$LOGDIR/build.log" 2>&1;then
-	echo "FAIL: build"
-	tail -30 "$LOGDIR/build.log"
-	exit 1
-fi
-if [ "${PREBUILT:-0}" = 1 ];then
-	for artifact in kernel.kern initramfs.cpio test-initramfs.cpio test-initramfs-concat.cpio user/esysmgr.elf user/ldso.elf;do
-		[ -s "$BUILD_DIR/$artifact" ]||{ echo "missing prebuilt artifact: $artifact";exit 1; }
-	done
-	say "  ok   prebuilt artifacts"
+if [ "$HOST_ONLY_USERDATA" = 1 ];then
+	say "  ok   host-only userdata test selection"
 else
-	say "  ok   build"
+	say "building..."
+	BUILD_JOBS="$(nproc)"
+	[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
+	MAC_BUILD_OPTIONS=()
+	[ "${MAC_ENFORCING_TEST:-0}" != 1 ]||MAC_BUILD_OPTIONS+=(MAC_POLICY_TEST_KEY=1)
+	[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
+	BUILD_TARGETS="all test-initramfs-concat.cpio"
+	AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
+	if group_selected auxinstall;then
+		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-selftest.stripped.elf"
+	fi
+	for selftest in $AUXINSTALL_SELFTESTS;do
+		group_matches_case "auxinstall-$selftest"||continue
+		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
+	done
+	if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
+			>"$LOGDIR/build.log" 2>&1;then
+		echo "FAIL: build"
+		tail -30 "$LOGDIR/build.log"
+		exit 1
+	fi
+	if [ "${PREBUILT:-0}" = 1 ];then
+		for artifact in kernel.kern initramfs.cpio test-initramfs.cpio test-initramfs-concat.cpio user/esysmgr.elf user/ldso.elf;do
+			[ -s "$BUILD_DIR/$artifact" ]||{ echo "missing prebuilt artifact: $artifact";exit 1; }
+		done
+		say "  ok   prebuilt artifacts"
+	else
+		say "  ok   build"
+	fi
 fi
 [ "${MAC_ENFORCING_TEST:-0}" != 1 ]||[ -s "$BUILD_DIR/test-mac-initramfs.cpio" ]||{
 	echo "missing MAC test initramfs";exit 1;
@@ -1857,16 +1868,18 @@ if group_selected user||group_selected security;then
 	fi
 fi
 
-TESTS=$((TESTS+1))
-if "$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR" \
-		>"$LOGDIR/network-ownership.log" 2>&1&&
-	"$TOPDIR/utils/check-esysmgr-network-ownership.sh" --self-test \
-		>>"$LOGDIR/network-ownership.log" 2>&1;then
-	say "  ok   esysmgr leaves network ownership to netd, checker self-tested"
-else
-	echo "FAIL: esysmgr still owns network configuration"
-	cat "$LOGDIR/network-ownership.log"
-	FAILURES=$((FAILURES+1))
+if [ "$HOST_ONLY_USERDATA" != 1 ];then
+	TESTS=$((TESTS+1))
+	if "$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR" \
+			>"$LOGDIR/network-ownership.log" 2>&1&&
+		"$TOPDIR/utils/check-esysmgr-network-ownership.sh" --self-test \
+			>>"$LOGDIR/network-ownership.log" 2>&1;then
+		say "  ok   esysmgr leaves network ownership to netd, checker self-tested"
+	else
+		echo "FAIL: esysmgr still owns network configuration"
+		cat "$LOGDIR/network-ownership.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 if group_selected backtrace;then
@@ -2121,34 +2134,103 @@ if group_selected partmgr;then
 	fi
 fi
 
-TESTS=$((TESTS+1))
-if python3 "$TOPDIR/utils/test-kconfig.py" \
-	>"$LOGDIR/kconfig.log" 2>&1;then
-	say "  ok   Kconfig profiles and RPMh supply callers"
-else
-	echo "FAIL kconfig"
-	cat "$LOGDIR/kconfig.log"
-	FAILURES=$((FAILURES+1))
+if [ "$HOST_ONLY_USERDATA" != 1 ];then
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/test-kconfig.py" \
+		>"$LOGDIR/kconfig.log" 2>&1;then
+		say "  ok   Kconfig profiles and RPMh supply callers"
+	else
+		echo "FAIL kconfig"
+		cat "$LOGDIR/kconfig.log"
+		FAILURES=$((FAILURES+1))
+	fi
+
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/test-kconfig-host.py" \
+		>"$LOGDIR/kconfig-host.log" 2>&1;then
+		say "  ok   Kconfig fixtures build host-native tools"
+	else
+		echo "FAIL kconfig-host"
+		cat "$LOGDIR/kconfig-host.log"
+		FAILURES=$((FAILURES+1))
+	fi
+
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/test-dtb-compatibles.py" \
+		>"$LOGDIR/dtb-compatibles.log" 2>&1;then
+		say "  ok   DTB coverage checks skip unavailable and helper nodes"
+	else
+		echo "FAIL dtb-compatibles"
+		cat "$LOGDIR/dtb-compatibles.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
-TESTS=$((TESTS+1))
-if python3 "$TOPDIR/utils/test-kconfig-host.py" \
-	>"$LOGDIR/kconfig-host.log" 2>&1;then
-	say "  ok   Kconfig fixtures build host-native tools"
-else
-	echo "FAIL kconfig-host"
-	cat "$LOGDIR/kconfig-host.log"
-	FAILURES=$((FAILURES+1))
+if group_selected userdata;then
+	local_case="userdata-qemu-fixtures"
+	register_case "$local_case"
+	record_group_case "$local_case"
+	EXECUTED_CASES+=("$local_case")
+	TESTS=$((TESTS+1))
+	USERDATA_FIXTURE_READY=1
+	if [ -z "${USERDATA_FIXTURE_DIR:-}" ]||
+	   [ -z "${USERDATA_QEMU_RUN_DIR:-}" ];then
+		echo "FAIL $local_case: USERDATA_FIXTURE_DIR and USERDATA_QEMU_RUN_DIR are required"
+		USERDATA_FIXTURE_READY=0
+		FAILURES=$((FAILURES+1))
+	fi
+	if [ "$USERDATA_FIXTURE_READY" = 1 ]&&{
+	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-ext4-fscrypt.json" ]||
+	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-fscrypt.json" ]||
+	   [ ! -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" ];};then
+		if ! python3 "$TOPDIR/utils/userdata-image.py" create \
+			"$USERDATA_FIXTURE_DIR" --format all \
+			>"$LOGDIR/userdata-image-create.log" 2>&1;then
+			echo "FAIL $local_case: cannot generate filesystem images"
+			tail -40 "$LOGDIR/userdata-image-create.log"
+			FAILURES=$((FAILURES+1))
+			USERDATA_FIXTURE_READY=0
+		fi
+	fi
+	if [ "$USERDATA_FIXTURE_READY" = 1 ]&&
+	   [ -s "$USERDATA_FIXTURE_DIR/manifest-ext4-fscrypt.json" ]&&
+	   [ -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-fscrypt.json" ]&&
+	   [ -s "$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" ]&&
+	   python3 -B "$TOPDIR/utils/test-userdata-crypto.py" \
+		>"$LOGDIR/userdata-crypto.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/test-userdata-rw-fixture.py" \
+		>"$LOGDIR/userdata-p0-fixture.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/test-userdata-images.py" \
+		>"$LOGDIR/userdata-images.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/userdata-image.py" verify \
+		"$USERDATA_FIXTURE_DIR/manifest-f2fs-default-key.json" \
+		>"$LOGDIR/userdata-default-key-verify.log" 2>&1&&
+	   python3 -B "$TOPDIR/utils/userdata-qemu-test.py" \
+		--images "$USERDATA_FIXTURE_DIR" \
+		--run-dir "$USERDATA_QEMU_RUN_DIR" \
+		--filesystems "${USERDATA_QEMU_FILESYSTEMS:-ext4,f2fs}" \
+		>"$LOGDIR/userdata-qemu-fixtures.log" 2>&1;then
+		say "  ok   $local_case (fscrypt guest read/write)"
+	else
+		if [ "$USERDATA_FIXTURE_READY" = 1 ];then
+			echo "FAIL $local_case"
+			for log in "$LOGDIR/userdata-image-create.log" \
+				"$LOGDIR/userdata-crypto.log" \
+				"$LOGDIR/userdata-p0-fixture.log" \
+				"$LOGDIR/userdata-images.log" \
+				"$LOGDIR/userdata-default-key-verify.log" \
+				"$LOGDIR/userdata-qemu-fixtures.log";do
+				[ -f "$log" ]&&tail -40 "$log"
+			done
+			FAILURES=$((FAILURES+1))
+		fi
+	fi
 fi
 
-TESTS=$((TESTS+1))
-if python3 "$TOPDIR/utils/test-dtb-compatibles.py" \
-	>"$LOGDIR/dtb-compatibles.log" 2>&1;then
-	say "  ok   DTB coverage checks skip unavailable and helper nodes"
-else
-	echo "FAIL dtb-compatibles"
-	cat "$LOGDIR/dtb-compatibles.log"
-	FAILURES=$((FAILURES+1))
+if [ "$HOST_ONLY_USERDATA" = 1 ];then
+	echo "$TESTS checks, $FAILURES failures"
+	[ "$FAILURES" = 0 ]
+	exit $?
 fi
 
 # The nested fixture runs select focused groups, so they do not run this check.

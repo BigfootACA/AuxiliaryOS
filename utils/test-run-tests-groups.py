@@ -254,7 +254,8 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                             ('splitwin', 'splitwin-scene-smp4'),
                             ('boot', 'boot-config'), ('bare', 'bare-smp1'),
                             ('bare', 'bare-smp4'), ('bare-smp4', 'bare-smp4'),
-                            ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4')]:
+                            ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4'),
+                            ('userdata', 'userdata-qemu-fixtures')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
                                '! group_runs_case kconf')
@@ -379,6 +380,14 @@ class Runner(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('fixture\n')
         (self.output / 'driver-initramfs.cpio').write_text('fixture\n')
+        self.userdata_dir = self.directory / 'userdata-images'
+        self.userdata_dir.mkdir()
+        for name in ('manifest-ext4-fscrypt.json',
+                     'manifest-f2fs-fscrypt.json',
+                     'manifest-f2fs-default-key.json'):
+            (self.userdata_dir / name).write_text('fixture\n')
+        self.userdata_qemu = self.directory / 'userdata-qemu'
+        self.userdata_qemu.mkdir()
         binary = self.directory / 'bin'
         binary.mkdir()
         for name in ('aarch64-linux-gnu-gcc', 'cpio', 'dtc', 'readelf'):
@@ -402,8 +411,15 @@ class Runner(unittest.TestCase):
 from pathlib import Path
 import os
 import sys
-name = Path(sys.argv[1]).name
-if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py'):
+arguments = sys.argv[1:]
+while arguments and arguments[0].startswith('-'):
+    arguments = arguments[1:]
+name = Path(arguments[0]).name
+if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py',
+            'test-userdata-crypto.py', 'test-userdata-images.py',
+            'userdata-image.py', 'userdata-qemu-test.py'):
+    if name == 'userdata-qemu-test.py':
+        print('userdata guest QEMU fixture stub')
     sys.exit(0)
 if name in ('test-netctl-renew.py', 'test-netd-carrier.py'):
     sys.exit(1)
@@ -412,7 +428,7 @@ if name == 'test-netd-carrier.py':
 if name == 'test-run-tests-groups.py':
     print('runner fixture host checks')
     sys.exit(int(os.environ.get('FAKE_RUNNER_GROUPS_FAILURE', '0')))
-os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+os.execv(sys.executable, [sys.executable, *arguments])
 ''')
         python.chmod(0o755)
         qemu = binary / 'fake-qemu'
@@ -574,14 +590,16 @@ if os.environ.get('FAKE_OMIT_LOG'):
                         O=str(self.output), ARCH='arm64', QEMU=str(qemu),
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
                         PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots),
+                        USERDATA_FIXTURE_DIR=str(self.userdata_dir),
+                        USERDATA_QEMU_RUN_DIR=str(self.userdata_qemu),
                         UEFI_CODE=str(self.directory / 'AAVMF_CODE.fd'),
                         UEFI_VARS=str(self.directory / 'AAVMF_VARS.fd'))
         (self.directory / 'AAVMF_CODE.fd').write_text('firmware\n')
         (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
-                   arch=None):
-        env = dict(self.env)
+                   arch=None, **overrides):
+        env = dict(self.env, **overrides)
         if group is not None:
             env['RUN_TEST_GROUPS'] = group
         if arch is not None:
@@ -1171,6 +1189,17 @@ while True:
         result = self.run_runner('efi-el1')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL efi-el1-vhe-smp4', result.stdout)
+
+    def test_real_runner_executes_userdata_group(self):
+        result = self.run_runner('userdata', USERDATA_QEMU_FILESYSTEMS='f2fs')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('ok   userdata-qemu-fixtures', result.stdout)
+        logs = list(self.output.glob('kernel-tests.*/userdata-qemu-fixtures.log'))
+        self.assertEqual(len(logs), 1)
+        self.assertIn('userdata guest QEMU fixture stub', logs[0].read_text())
+        p0_logs = list(self.output.glob('kernel-tests.*/userdata-p0-fixture.log'))
+        self.assertEqual(len(p0_logs), 1)
+        self.assertIn('Ran 4 tests', p0_logs[0].read_text())
 
 
 if __name__ == '__main__':
