@@ -286,6 +286,10 @@ static int bio_validate(bio*b){
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&
 		b->op!=BIO_RESET&&b->op!=BIO_DISCARD&&b->op!=BIO_SECURE_ERASE))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
+	if(unlikely(b->crypt_flags&~(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED)))RET(EINVAL);
+	if(unlikely((b->crypt_flags&BIO_CRYPT_SKIP_DEFAULT_KEY)&&
+		(!b->crypt_ctx||(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED))))RET(EINVAL);
+	if(unlikely(!!(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED)!=!!b->crypt_default_key_owner))RET(EINVAL);
 	for(gendisk*d=b->disk;d;d=d->parent)
 		if(d->readonly_policy&&(r=blk_readonly_check(d->readonly_policy,b->op)))return r;
 	if(unlikely(b->op==BIO_WRITE&&blk_disk_read_only(b->disk)))RET(EROFS);
@@ -293,7 +297,7 @@ static int bio_validate(bio*b){
 		if(!blk_disk_media_present(b->disk))RET(ENOMEDIUM);
 	}
 	if(b->op==BIO_FLUSH||b->op==BIO_RESET){
-		if(unlikely(b->vec_count||b->bytes||b->crypt_ctx||b->crypt_keyslot))
+		if(unlikely(b->vec_count||b->bytes||b->crypt_ctx||b->crypt_keyslot||b->crypt_flags))
 			RET(EINVAL);
 		return 0;
 	}
@@ -339,8 +343,9 @@ static int bio_validate(bio*b){
 		const blk_crypto_key*key=b->crypt_ctx->bc_key;
 		bool supported;
 		unsigned unit;
-		if(unlikely(!key||!b->disk->queue->crypto_profile))RET(ENOTSUP);
-		supported=blk_crypto_config_supported(b->disk->queue->crypto_profile,&key->crypto_cfg);
+		if(unlikely(!key))RET(EINVAL);
+		supported=b->disk->queue->crypto_passthrough||
+			blk_crypto_config_supported(b->disk->queue->crypto_profile,&key->crypto_cfg);
 		if(unlikely(!supported))RET(ENOTSUP);
 		unit=key->crypto_cfg.data_unit_size;
 		if(unlikely(!unit||total%unit))RET(EINVAL);
@@ -354,7 +359,7 @@ static void dispatch_one(request*r){
 	int status=0;
 	bio*b=r->bio;
 	sector_t saved=b->sector;
-	if(r->crypt_ctx){
+	if(r->crypt_ctx&&!b->disk->queue->crypto_passthrough){
 		status=blk_crypto_get_keyslot(
 			b->disk->queue->crypto_profile,
 			r->crypt_ctx->bc_key,

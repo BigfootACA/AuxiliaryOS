@@ -54,6 +54,7 @@ static int dm_flush_targets(dm_device*dm){
 static int dm_submit(gendisk*disk,bio*b){
 	dm_device*dm=disk?disk->private:NULL;
 	sector_t sector;
+	size_t bio_offset=0;
 	int error=0;
 	if(unlikely(!dm||!b))RET(EINVAL);
 	if(b->op==BIO_FLUSH){
@@ -65,6 +66,13 @@ static int dm_submit(gendisk*disk,bio*b){
 		return 0;
 	}
 	if(b->op==BIO_WRITE&&disk->read_only)error=EROFS;
+	for(size_t index=0;!error&&index<dm->count;index++){
+		if(dm->targets[index].type!=&dm_default_key_target)continue;
+		if(b->sector%(disk->logical_block_size/BLOCK_SECTOR_SIZE))error=EINVAL;
+		for(size_t vec=0;!error&&vec<b->vec_count;vec++)
+			if(b->vecs[vec].len%disk->logical_block_size)error=EINVAL;
+		break;
+	}
 	sector=b->sector;
 	for(size_t index=0;!error&&index<b->vec_count;index++){
 		uint8_t*data=b->vecs[index].data;
@@ -83,13 +91,13 @@ static int dm_submit(gendisk*disk,bio*b){
 			}
 			inside=sector-target->start;
 			chunk=dm_target_chunk_bytes(target->length-inside,left);
+			if(target->type==&dm_default_key_target)chunk=MIN(chunk,(size_t)target->block_size);
 			if(!chunk){
 				error=EIO;
 				break;
 			}
-			error=target->type->io(target,b->op,inside,data,chunk,
-				b->holder,b->raw_write_unprotected);
-			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE;
+			error=target->type->io(target,b,inside,data,chunk,bio_offset);
+			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE,bio_offset+=chunk;
 		}
 	}
 	bio_endio(b,error);
@@ -125,11 +133,14 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 	for(size_t index=0;index<count;index++){
 		const dm_target*target=&targets[index];
 		if(!target->type||!target->type->io||!target->length||target->start!=next)return EINVAL;
+		if(target->block_size&&
+			(target->block_size<BLOCK_SECTOR_SIZE||target->block_size%BLOCK_SECTOR_SIZE))return EINVAL;
 		if(target->length>UINT64_MAX-next)return EOVERFLOW;
 		if(target->device){
 			if(target->device->logical_block_size>size)size=target->device->logical_block_size;
 			if(!read_only&&blk_disk_read_only(target->device))return EROFS;
 		}
+		if(target->block_size>size)size=target->block_size;
 		next+=target->length;
 	}
 	for(size_t index=0;index<count;index++){
@@ -164,6 +175,7 @@ int dm_create(const char*label,const dm_target*targets,size_t count,bool read_on
 	memcpy(dm->targets,targets,count*sizeof(*targets));
 	dm->count=count;
 	blk_queue_init(&dm->queue);
+	dm->queue.crypto_passthrough=true;
 	(void)snprintf(dm->disk.name,sizeof(dm->disk.name),"dm-%u",index);
 	if(label)strlcpy(dm->disk.part_label,label,sizeof(dm->disk.part_label));
 	dm->disk.dev=makedev(DM_MAJOR,index);
@@ -185,7 +197,132 @@ int dm_create(const char*label,const dm_target*targets,size_t count,bool read_on
 	}
 	*out=&dm->disk;
 	mutex_unlock(&dm_lock);
+	dm_default_key_object_changed();
 	return 0;
+}
+
+int dm_default_key_resize(gendisk*disk,sector_t length){
+	dm_device*dm=disk?disk->private:NULL;
+	int r;
+	if(unlikely(!dm||dm<dm_devices||dm>=dm_devices+DM_DEVICES_MAX||&dm->disk!=disk))RET(EINVAL);
+	mutex_lock_uninterruptible(&dm_lock);
+	if(!dm->used||dm->count!=1||dm->targets[0].type!=&dm_default_key_target){
+		r=EINVAL;
+		goto out;
+	}
+	if((r=dm_default_key_check_length(&dm->targets[0],length))!=0)goto out;
+	spinlock_lock(&disk->lifetime_lock);
+	if(!disk->registered||disk->removing)r=ENODEV;
+	else if(disk->in_flight)r=EBUSY;
+	else dm->targets[0].length=length,disk->capacity=length,r=0;
+	spinlock_unlock(&disk->lifetime_lock);
+out:
+	mutex_unlock(&dm_lock);
+	if(!r)dm_default_key_object_changed();
+	return r;
+}
+
+static void dm_default_key_state_get(dm_device*dm,dm_default_key_state*state){
+	dm_target*target=&dm->targets[0];
+	memzero(state,sizeof(*state));
+	strlcpy(state->name,dm->disk.name,sizeof(state->name));
+	strlcpy(state->backing,target->device->name,sizeof(state->backing));
+	state->start=target->start;state->length=target->length;state->offset=target->offset;
+	state->backing_start=target->device->start_sector;state->params=target->default_key;
+}
+
+size_t dm_default_key_states(dm_default_key_state*states,size_t count){
+	size_t found=0;
+	mutex_lock_uninterruptible(&dm_lock);
+	for(size_t index=0;index<DM_DEVICES_MAX;index++){
+		dm_device*dm=&dm_devices[index];
+		if(!dm->used||dm->count!=1||dm->targets[0].type!=&dm_default_key_target)continue;
+		if(found<count)dm_default_key_state_get(dm,&states[found]);
+		found++;
+	}
+	mutex_unlock(&dm_lock);
+	return found;
+}
+
+static int dm_default_key_detach_locked(dm_device*dm,dm_default_key_binding*binding,
+	dm_default_key_state*state){
+	gendisk*disk=&dm->disk;
+	dm_default_key_binding saved={0};
+	dm_target*target;
+	gendisk*root;
+	int r;
+	if(!dm->used||dm->count!=1||dm->targets[0].type!=&dm_default_key_target){
+		return EINVAL;
+	}
+	target=&dm->targets[0];
+	root=target->device;
+	while(root->parent)root=root->parent;
+	saved=(dm_default_key_binding){
+		.start=target->start,.offset=target->offset,.backing_start=target->device->start_sector,
+		.backing_diskseq=root->diskseq,.params=target->default_key,.key=target->crypto_key,
+		.read_only=disk->read_only,.valid=true,
+	};
+	strlcpy(saved.label,disk->part_label,sizeof(saved.label));
+	if((r=del_disk(disk))!=0)return r;
+	if(state)dm_default_key_state_get(dm,state);
+	dm_release_targets(dm->targets,dm->count);
+	free(dm->targets);
+	memset(dm,0,sizeof(*dm));
+	*binding=saved;
+	return 0;
+}
+
+int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding){
+	dm_device*dm=disk?disk->private:NULL;
+	int r;
+	if(unlikely(!binding||!dm||dm<dm_devices||dm>=dm_devices+DM_DEVICES_MAX||&dm->disk!=disk))RET(EINVAL);
+	mutex_lock_uninterruptible(&dm_lock);
+	r=dm_default_key_detach_locked(dm,binding,NULL);
+	mutex_unlock(&dm_lock);
+	if(!r)dm_default_key_object_changed();
+	return r;
+}
+
+int dm_default_key_detach_name(const char*name,dm_default_key_binding*binding,dm_default_key_state*state){
+	int r=ENODEV;
+	if(!name||!binding||!state)return EINVAL;
+	mutex_lock_uninterruptible(&dm_lock);
+	for(size_t index=0;index<DM_DEVICES_MAX;index++){
+		dm_device*dm=&dm_devices[index];
+		if(dm->used&&!strcmp(dm->disk.name,name)){
+			r=dm_default_key_detach_locked(dm,binding,state);
+			break;
+		}
+	}
+	mutex_unlock(&dm_lock);
+	if(!r)dm_default_key_object_changed();
+	return r;
+}
+
+int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
+	sector_t start,sector_t length,sector_t offset,const dm_default_key_params*params,
+	const blk_crypto_key*key,gendisk**out){
+	gendisk*root;
+	dm_target target;
+	int r;
+	if(unlikely(!binding||!binding->valid||!device||!params||!key||!out))RET(EINVAL);
+	root=device;
+	while(root->parent)root=root->parent;
+	if(start!=binding->start||offset!=binding->offset||device->start_sector!=binding->backing_start||
+		root->diskseq!=binding->backing_diskseq||key!=binding->key||
+		params->iv_offset!=binding->params.iv_offset||params->dun_start!=binding->params.dun_start||
+		params->sector_size!=binding->params.sector_size||params->wrapped_key!=binding->params.wrapped_key||
+		params->skip!=binding->params.skip)return EINVAL;
+	if((r=dm_target_default_key(&target,start,length,device,offset,params,key))!=0)return r;
+	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0)return r;
+	binding->valid=false;
+	return 0;
+}
+
+void dm_target_destroy(dm_target*target){
+	if(!target)return;
+	if(target->type&&target->type->release)target->type->release(target);
+	explicit_bzero(target,sizeof(*target));
 }
 
 int dm_remove(gendisk*disk){
@@ -205,5 +342,6 @@ int dm_remove(gendisk*disk){
 	free(dm->targets);
 	memset(dm,0,sizeof(*dm));
 	mutex_unlock(&dm_lock);
+	dm_default_key_object_changed();
 	return 0;
 }

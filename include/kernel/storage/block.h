@@ -52,6 +52,9 @@ extern "C"{
 #define BLK_CRYPTO_MAX_IV_SIZE 32U
 #define BLK_CRYPTO_DUN_ARRAY_SIZE (BLK_CRYPTO_MAX_IV_SIZE/sizeof(uint64_t))
 
+#define BIO_CRYPT_SKIP_DEFAULT_KEY BIT(0)
+#define BIO_CRYPT_DEFAULT_KEY_CONSUMED BIT(1)
+
 typedef uint64_t sector_t;
 typedef struct blk_readonly_policy{
 	spinlock lock;
@@ -193,6 +196,8 @@ struct bio{
 	/* The originating raw write may pass mounted claims in stacked layers. */
 	bool raw_write_unprotected;
 	bio_crypt_ctx*crypt_ctx;
+	uint32_t crypt_flags;
+	void*crypt_default_key_owner;
 	/* Set by the block core only while the request is dispatched. */
 	blk_crypto_keyslot*crypt_keyslot;
 	/* Meaningful only for BIO_RESET. */
@@ -215,6 +220,7 @@ struct request_queue{
 	request*tail;
 	bool active;
 	blk_crypto_profile*crypto_profile;
+	bool crypto_passthrough;
 };
 
 struct block_device_operations{

@@ -80,8 +80,57 @@ protocol is
 
 The marker is cleared only after the target has validated the context and
 completed its split.  Flush and discard requests never carry the marker.
-This protocol is required before wiring F2FS or ICE to dm.  The current tree
-has only `crypt_ctx` and keyslot fields in `include/kernel/storage/block.h`.
+This protocol is required before wiring F2FS or ICE to dm.
+
+The software target is constructed with `dm_target_default_key()` using a
+caller-owned `blk_crypto_key`; the key must remain valid until the mapping is
+removed.  A successful constructor takes the caller's source-disk reference.
+After a successful `dm_create()` the mapping owns it; on failure the caller
+releases the constructed target with `dm_target_destroy()`.  Only raw keys
+are implemented; wrapped keys return `ENOTSUP` until a hardware lifecycle is
+implemented.  The observed Android device's actual table and key type remain
+unverified.  Each BIO vector must cover a whole mapped logical block; fragmented
+vectors are rejected before any data is transferred.
+
+`dm_default_key_resize()` changes the tail of a single-target default-key
+mapping in 512-byte sectors.  The caller must quiesce I/O and coordinate the
+backing device and filesystem; an active request returns `EBUSY`.  The target
+start, backing offset, IV offset and DUN base stay fixed.  The new length must
+be data-unit aligned and within the current backing capacity and DUN range.
+AES-XTS provides no authentication, so a wrong key or a different valid DUN
+does not produce an I/O error; consumers must validate the resulting data.
+
+For partition replacement, unmount and quiesce the filesystem, then call
+`dm_default_key_detach()` to unregister the mapping and release the backing
+reference.  It returns a binding containing the caller-owned key pointer and
+the original target, backing start, whole-disk identity, IV and DUN parameters;
+the key remains owned by the caller and is not erased.  After changing GPT and
+rescanning, `dm_default_key_rebind()` checks those values against the new
+partition and the caller's expected parameters before creating a new mapping.
+It accepts a new length within the new partition and consumes the new backing
+reference only on success.  Failed attempts leave the binding and reference
+with the caller.  A detached disk pointer must not be used after a new mapping
+is created, since mapped-device slots may be reused.
+
+The root-only ipcbus object `/kernel/storage/default-key` exposes `State`
+and `Inspect` as arrays of mappings, including backing disk name and start,
+target start, length, offset, IV offset, DUN base, data-unit size, and detached
+state.  Its root-only `Changed` channel reports a `State` update.  All sector
+positions and lengths are in 512-byte sectors.  The methods take maps:
+
+* `Inspect`: an empty map.
+* `Detach`: `name` is the mapped disk name.  It returns `handle`, a lease
+  which keeps the binding and caller-owned key available while detached.
+* `Rebind`: `handle`, new `backing` disk name, `start`, `length`, `offset`,
+  `iv_offset`, and `dun_start`.  It returns the handle on success; inspect the
+  new state for the mapped disk name.  A failed rebind retains the lease.
+* `Resize`: mapped disk `name` and new `length`.
+
+Only root can inspect, subscribe, or call these methods.  The caller must
+unmount and quiesce before detach, hold the partition transaction lock through
+the GPT change and rescan, and keep the original key object alive through
+successful rebind.  Lease handles are unique during a boot and
+are invalid after a successful rebind.  No key bytes cross ipcbus.
 
 ## fscrypt v2 ABI
 

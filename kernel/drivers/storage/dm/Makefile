@@ -1,4 +1,5 @@
 target-kernel-drivers-storage-dm += $(O)/kernel/drivers/storage/dm/core.c.o
+target-kernel-drivers-storage-dm += $(O)/kernel/drivers/storage/dm/object.c.o
 target-kernel-drivers-storage-dm += $(O)/kernel/drivers/storage/dm/targets.c.o
 target-kernel-drivers-storage-dm += $(O)/kernel/drivers/storage/dm/params.c.o
 target-kernel-drivers-storage-dm += $(O)/kernel/drivers/storage/dm/android-super.c.o

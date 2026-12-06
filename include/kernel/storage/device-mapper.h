@@ -26,11 +26,19 @@ typedef struct dm_default_key_params{
 	bool wrapped_key,skip;
 }dm_default_key_params;
 
+typedef struct dm_default_key_binding{
+	sector_t start,offset,backing_start;
+	uint64_t backing_diskseq;
+	dm_default_key_params params;
+	const blk_crypto_key*key;
+	bool read_only,valid;
+	char label[FILE_NAME_MAX];
+}dm_default_key_binding;
+
 struct dm_target_type{
 	const char*name;
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
-	int(*io)(dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes,
-		void*holder,bool raw_write_unprotected);
+	int(*io)(dm_target*target,bio*bio,sector_t sector,void*data,size_t bytes,size_t bio_offset);
 	int(*flush)(dm_target*target);
 	/* Drop what the target holds; called once when its device goes away. */
 	void(*release)(dm_target*target);
@@ -49,10 +57,14 @@ struct dm_target{
 	/* linear: the referenced device and the sector the target starts at on it. */
 	gendisk*device;
 	sector_t offset;
+	unsigned block_size;
+	const blk_crypto_key*crypto_key;
+	dm_default_key_params default_key;
 };
 
 extern const dm_target_type dm_linear_target;
 extern const dm_target_type dm_zero_target;
+extern const dm_target_type dm_default_key_target;
 
 /* Parse the frozen default-key target parameter string without key material. */
 extern int dm_default_key_parse_params(const char*text,size_t size,
@@ -65,6 +77,15 @@ extern int dm_default_key_parse_params(const char*text,size_t size,
  */
 extern int dm_target_linear(dm_target*target,sector_t start,sector_t length,gendisk*device,sector_t offset);
 extern void dm_target_zero(dm_target*target,sector_t start,sector_t length);
+extern int dm_target_default_key(dm_target*target,sector_t start,sector_t length,
+	gendisk*device,sector_t offset,const dm_default_key_params*params,
+	const blk_crypto_key*key);
+extern void dm_target_destroy(dm_target*target);
+extern int dm_default_key_resize(gendisk*disk,sector_t length);
+extern int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding);
+extern int dm_default_key_rebind(dm_default_key_binding*binding,gendisk*device,
+	sector_t start,sector_t length,sector_t offset,const dm_default_key_params*params,
+	const blk_crypto_key*key,gendisk**out);
 
 /*
  * Create dm-N from count targets that cover the device from sector 0 without

@@ -121,17 +121,23 @@ int bio_crypt_set_ctx(bio*b,const blk_crypto_key*key,const uint64_t dun[BLK_CRYP
 }
 
 void bio_crypt_free_ctx(bio*b){
-	if(unlikely(!b||!b->crypt_ctx))return;
-	memzero(b->crypt_ctx,sizeof(*b->crypt_ctx));
-	free(b->crypt_ctx),b->crypt_ctx=NULL;
+	if(unlikely(!b))return;
+	if(b->crypt_ctx){
+		memzero(b->crypt_ctx,sizeof(*b->crypt_ctx));
+		free(b->crypt_ctx),b->crypt_ctx=NULL;
+	}
+	b->crypt_flags=0,b->crypt_default_key_owner=NULL;
 }
 
 int bio_crypt_clone_ctx(bio*dst,const bio*src){
 	bio_crypt_ctx*ctx;
 	if(unlikely(!dst||!src||dst->crypt_ctx))RET(EINVAL);
-	if(!src->crypt_ctx)return 0;
-	if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
-	*ctx=*src->crypt_ctx,dst->crypt_ctx=ctx;
+	if(src->crypt_ctx){
+		if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
+		*ctx=*src->crypt_ctx,dst->crypt_ctx=ctx;
+	}
+	dst->crypt_flags=src->crypt_flags;
+	dst->crypt_default_key_owner=src->crypt_default_key_owner;
 	return 0;
 }
 
