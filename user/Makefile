@@ -1,4 +1,8 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
+USERDATA_RESIZE ?=
+ifeq ($(USERDATA_RESIZE),1)
+include $(TOPDIR)/user/userdata-resize/Makefile
+endif
 include $(TOPDIR)/user/libc/Makefile
 include $(TOPDIR)/user/adb-shell-guard/Makefile
 include $(TOPDIR)/user/libcoro/Makefile

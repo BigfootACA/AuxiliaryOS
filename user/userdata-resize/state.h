@@ -13,14 +13,22 @@ enum userdata_resize_stage {
 };
 
 enum userdata_resize_action {
+	USERDATA_DETACH_DM,
 	USERDATA_GROW_GPT,
 	USERDATA_RECORD_GPT_GROWN,
+	USERDATA_REBIND_DM,
 	USERDATA_SET_DM_LENGTH,
 	USERDATA_RESIZE_FS,
 	USERDATA_CHECK_FS,
 	USERDATA_SHRINK_GPT,
 	USERDATA_VERIFY,
 	USERDATA_DONE,
+};
+
+enum userdata_resize_mapping {
+	USERDATA_DM_ATTACHED,
+	USERDATA_DM_DETACHED, /* This run owns the retained key and detach lease. */
+	USERDATA_DM_ABSENT,   /* Rebuild the mapping before continuing recovery. */
 };
 
 /* All sizes use the same units. The checked observations come from both
@@ -34,6 +42,7 @@ struct userdata_resize_record {
 struct userdata_resize_observation {
 	uint64_t gpt_size, dm_size, fs_size, checkpoint;
 	bool gpt_coherent, fs_clean, identity_matches;
+	enum userdata_resize_mapping mapping;
 };
 
 /* Returns EUCLEAN for ambiguous state, leaving action untouched. The
