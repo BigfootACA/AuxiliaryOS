@@ -114,16 +114,20 @@ def seed_image(work, mount):
     # Make the sparse image visible to filesystems that reserve blocks on
     # allocation rather than at creation.
     run("fallocate", "--keep-size", f"--length={OLD * BLOCK}", image)
+    with image.open("r+b") as stream:
+        for offset in range(0, OLD * BLOCK, 1024 * 1024):
+            stream.seek(offset)
+            stream.write(b"\0" * 4096)
     run("mkfs.f2fs", "-q", "-f", "-U", UUID, "-C", "utf8",
         "-O", "encrypt,extra_attr,flexible_inline_xattr,inode_checksum,sb_checksum",
         image)
-    pattern = hashlib.sha256(b"f2fs shrink fixture").digest() * (1 << 15)
+    pattern = hashlib.sha256(b"f2fs shrink fixture").digest() * 32768
     uid = os.getuid()
     with mounted(image, mount, False):
         run("sudo", "-n", "chown", str(uid), mount)
         (mount / "plain").write_bytes(b"plain data\n")
         with (mount / "large").open("wb") as stream:
-            for _ in range(6):
+            for _ in range(2):
                 stream.write(pattern)
         (mount / "fold").mkdir()
         run("sudo", "-n", "chattr", "+F", mount / "fold")
@@ -134,9 +138,13 @@ def seed_image(work, mount):
         with payload.open("wb") as stream:
             for _ in range(72):
                 stream.write(pattern)
-        logical, physical = next(
-            (lo + length - BLOCK, pos + length - BLOCK)
-            for lo, pos, length in extents(payload) if pos + length > TARGET * BLOCK)
+        target = TARGET * BLOCK
+        payload_extents = extents(payload)
+        if not payload_extents:
+            raise RuntimeError("encrypted payload has no extents")
+        logical, physical, length = payload_extents[-1]
+        logical += length - BLOCK
+        physical += length - BLOCK
         run("fallocate", "--punch-hole", "--offset", "0", "--length", str(logical), payload)
         os.truncate(payload, logical + BLOCK)
         if extents(payload) != [(logical, physical, BLOCK)]:

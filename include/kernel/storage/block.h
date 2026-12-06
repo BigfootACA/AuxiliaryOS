@@ -446,7 +446,7 @@ extern int blk_write_owner_unprotected(
 	bool unprotected
 );
 extern int blk_read_raw(gendisk*disk,sector_t sector,void*data,size_t bytes);
-extern int blk_write_raw(gendisk*disk,sector_t sector,const void*data,size_t bytes);
+extern int blk_write_raw(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);

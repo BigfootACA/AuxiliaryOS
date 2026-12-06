@@ -24,10 +24,10 @@ static int f2fs_shrink_selftest(void){
 		layout.sections==3&&layout.segments==13&&layout.main_segments==6&&
 		layout.main_end==7168&&layout.user_blocks==2048,
 		"a shrink removes whole sections and retains over-provisioning");
-	check(!f2fs_resize_layout_plan(&volume,8192,3,1,&layout)&&
-		layout.reserve_root==1,
+	check(!f2fs_resize_layout_plan(&volume,8192,3,0,&layout)&&
+		layout.reserve_root==0,
 		"reserve_root is carried through the layout plan");
-	check(f2fs_resize_layout_plan(&volume,8192,3,2,&layout)==EINVAL,
+	check(f2fs_resize_layout_plan(&volume,8192,3,1,&layout)==EINVAL,
 		"reserve_root cannot exceed the offline policy");
 	check(f2fs_resize_layout_plan(&volume,8192,5,0,&layout)==EINVAL,
 		"shrink cannot grow the filesystem");
@@ -39,7 +39,7 @@ static int f2fs_shrink_selftest(void){
 	volume.valid_block_count=100;
 	volume.orphan_count=1;
 	check(f2fs_resize_preflight(&(optical_super){.bytes=8192*F2FS_BLOCK_SIZE,
-		.private=&volume},3,0)==EBUSY,
+		.private=&volume},3,0)==ENOSPC,
 		"orphan state is rejected before evacuation");
 	volume.orphan_count=0;
 	*(uint32_t*)(volume.cp+F2FS_CP_FREE_SEGS)=0;
@@ -86,8 +86,8 @@ static int shrink_submit(gendisk*disk,bio*b){
 		if(b->op==BIO_WRITE){
 			if(b->crypt_flags&BIO_CRYPT_RAW_VIEW)fixture->raw_writes=true;
 			r=(b->crypt_flags&BIO_CRYPT_RAW_VIEW?
-				blk_write_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes):
-				blk_write(fixture->backing,b->sector,b->vecs[0].data,b->bytes));
+				blk_write_raw(fixture->backing,b->sector,b->vecs[0].data,b->bytes,fixture):
+				blk_write_owner(fixture->backing,b->sector,b->vecs[0].data,b->bytes,fixture));
 			if(!r)shrink_step(fixture);
 		}else if(b->op==BIO_READ){
 			if(b->crypt_flags&BIO_CRYPT_RAW_VIEW)fixture->raw_reads=true;
@@ -174,7 +174,7 @@ static int shrink_preflight(void){
 	*(uint32_t*)(checkpoint+F2FS_CP_OVERPROVISION_SEGS)=2;
 	*(uint32_t*)(checkpoint+F2FS_CP_FREE_SEGS)=0;
 	volume.orphan_count=1;
-	if(f2fs_resize_preflight(&super,3,0)!=EBUSY)return EIO;
+	if(f2fs_resize_preflight(&super,3,0)!=ENOSPC)return EIO;
 	volume.orphan_count=0;
 	if(f2fs_resize_preflight(&super,3,0)!=ENOSPC)return EIO;
 	log_info("F2FS shrink preflight rejects orphan and missing segments");

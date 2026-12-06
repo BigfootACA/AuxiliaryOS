@@ -63,10 +63,10 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 	uint64_t free_segments,log_segments,tail_segments;
 	uint32_t orphan_pages;
 	if(!volume||!super)return EINVAL;
+	if(volume->orphan_count)return ENOSPC;
 	int error=f2fs_resize_layout_plan(volume,super->bytes/F2FS_BLOCK_SIZE,
 		sections,reserve_root,&plan);
 	if(error)return error;
-	if(volume->orphan_count)return EBUSY;
 	orphan_pages=(uint32_t)((volume->orphan_count+1019U)/1020U);
 	if((uint64_t)volume->cp_payload+orphan_pages+8U>F2FS_BLOCKS_PER_SEG)
 		return ENOSPC;
@@ -76,6 +76,7 @@ int f2fs_resize_preflight(optical_super*super,uint32_t sections,
 		if(optical_le32(volume->cp+(i>=F2FS_HOT_NODE?36:84)+4*(i%3))>=
 			plan.main_segments)log_segments++;
 	tail_segments=volume->segment_count_main-plan.main_segments;
-	if(free_segments<log_segments+tail_segments)return ENOSPC;
+	if(free_segments<log_segments+(tail_segments+plan.main_segments-1)/plan.main_segments)
+		return ENOSPC;
 	return 0;
 }

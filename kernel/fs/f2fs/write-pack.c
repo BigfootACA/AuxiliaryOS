@@ -8,7 +8,7 @@ static int write_pages(f2fs_tx*tx,f2fs_page_kind kind){
 		int r=p->raw_view?
 			blk_write_raw(tx->super->disk,
 				(uint64_t)p->address*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-				p->raw,F2FS_BLOCK_SIZE):
+				p->raw,F2FS_BLOCK_SIZE,tx->super):
 			f2fs_tx_crypt_io(tx,BIO_WRITE,p->address,p->raw,
 				p->encrypted?&p->crypto:NULL);
 		if(r)return r;

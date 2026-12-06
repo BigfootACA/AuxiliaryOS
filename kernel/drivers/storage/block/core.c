@@ -630,8 +630,11 @@ int blk_read_raw(gendisk*d,sector_t sector,void*data,size_t bytes){
 	return blk_rw_raw(d,sector,data,bytes,BIO_READ);
 }
 
-int blk_write_raw(gendisk*d,sector_t sector,const void*data,size_t bytes){
-	return blk_rw_raw(d,sector,(void*)data,bytes,BIO_WRITE);
+int blk_write_raw(gendisk*d,sector_t sector,const void*data,size_t bytes,void*holder){
+	bio_vec vec={.data=(void*)data,.len=bytes};
+	bio b={.disk=d,.sector=sector,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,.bytes=bytes,
+		.holder=holder,.crypt_flags=BIO_CRYPT_RAW_VIEW};
+	return submit_bio(&b);
 }
 
 int blk_flush(gendisk*d){
