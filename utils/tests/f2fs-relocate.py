@@ -112,6 +112,8 @@ def verify(build, work):
                   "-device", "virtio-blk-pci,drive=fixture", "-append",
                   "loglevel=6 driver_selftest=f2fs-namespace,f2fs-relocation kernel_only_test"],
                  work / "guest.log", timeout=300)
+    if not re.search(r"F2FS namespace self test: [1-9]\d* passed, 0 failed", output):
+        raise RuntimeError(f"namespace selftest failed, see {work / 'guest.log'}")
     if "F2FS encrypted file read/write verified" not in output:
         raise RuntimeError(f"guest failed to verify encrypted file I/O, see {work / 'guest.log'}")
     match = re.search(r"F2FS relocation ino=(\d+) logical=1 before=(\d+) after=(\d+) sha256=([0-9a-f]{64})", output)
