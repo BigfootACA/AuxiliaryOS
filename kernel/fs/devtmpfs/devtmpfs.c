@@ -36,6 +36,8 @@
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/tests/selftest.h>
+#include"devfs-policy.h"
 #include<kernel/security/security.h>
 
 #define DEVICES_BUS_PATH "/kernel/devices"
@@ -47,15 +49,22 @@ typedef struct devfs_entry{
 	file_type type;
 	dev_t rdev;
 	mode_t mode;
+	mode_t base_mode;
 	uid_t uid;
+	uid_t base_uid;
 	gid_t gid;
+	gid_t base_gid;
 	const file_operations*ops;
 	void*data;
 	void*reservation;
 	bool reservation_active;
 	devfs_acl*acl;
+	char class[DEVFS_POLICY_CLASS_MAX];
+	char label[DEVFS_POLICY_LABEL_MAX];
+	uint64_t policy_generation;
 	unsigned refs;
 	unsigned binders;
+	bool listed;
 	bool unregistering;
 	bool remove_active;
 }devfs_entry;
@@ -83,10 +92,116 @@ static file*dev_root=NULL;
 static bool valid_device_path(const char*name);
 
 extern devfs_acl*devfs_acl_new(void);
+static devfs_entry**entry_snapshot(size_t*count);
+static void entry_snapshot_free(devfs_entry**entries,size_t count);
 
 static devfs_entry*entry_get_locked(devfs_entry*e){
 	if(e)e->refs++;
 	return e;
+}
+
+static void entry_policy(devfs_entry*e){
+	devfs_policy_fields fields;
+	e->mode=e->base_mode;
+	e->uid=e->base_uid;
+	e->gid=e->base_gid;
+	devfs_policy_lookup(e->name,&fields);
+	if(fields.set_mode)e->mode=fields.generation?fields.mode:e->mode&fields.mode;
+	if(fields.set_uid)e->uid=fields.uid;
+	if(fields.set_gid)e->gid=fields.gid;
+	strlcpy(e->class,fields.class,sizeof(e->class));
+	strlcpy(e->label,fields.label,sizeof(e->label));
+	e->policy_generation=fields.generation;
+}
+
+static int entry_apply_node(devfs_entry*e){
+	file*node=devfs_acl_node_ref(e->acl);
+	int r=0;
+	if(!node)return 0;
+	if(!(r=file_chown(node,e->uid,e->gid)))r=file_chmod(node,e->mode);
+	file_unref(node);
+	return r;
+}
+
+int devtmpfs_policy_reapply(void){
+	devfs_entry**entries;
+	size_t count=0;
+	int first_error=0,r;
+	entries=entry_snapshot(&count);
+	if(count&&!entries)return ENOMEM;
+	for(size_t i=0;i<count;i++){
+		devfs_entry*e=entries[i];
+		spinlock_lock(&devices_lock);
+		if(!e->listed||e->unregistering){
+			spinlock_unlock(&devices_lock);
+			continue;
+		}
+		entry_policy(e);
+		spinlock_unlock(&devices_lock);
+		if((r=entry_apply_node(e))&&!first_error)first_error=r;
+	}
+	entry_snapshot_free(entries,count);
+	return first_error;
+}
+
+typedef struct policy_node_copy{
+	char path[FILE_NAME_MAX];
+	char class[DEVFS_POLICY_CLASS_MAX];
+	char label[DEVFS_POLICY_LABEL_MAX];
+	mode_t mode;
+	uid_t uid;
+	gid_t gid;
+}policy_node_copy;
+
+int devtmpfs_policy_nodes_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	devfs_entry**entries;
+	policy_node_copy*copy;
+	size_t count=0,total=0;
+	uint64_t generation=devfs_policy_generation();
+	int n;
+	(void)read;
+	(void)priv;
+	entries=entry_snapshot(&count);
+	if(count&&!entries)return ENOMEM;
+	if(!(copy=zalloc(count*sizeof(*copy)))){
+		entry_snapshot_free(entries,count);
+		return ENOMEM;
+	}
+	for(size_t i=0;i<count;i++){
+		devfs_entry*e=entries[i];
+		spinlock_lock(&devices_lock);
+		if(e->listed&&(e->type==FILE_CHAR||e->type==FILE_BLOCK)){
+			n=snprintf(copy[total].path,sizeof(copy[total].path),"/dev/%s",e->name);
+			if(n>0&&(size_t)n<sizeof(copy[total].path)){
+				copy[total].mode=e->mode;
+				copy[total].uid=e->uid;
+				copy[total].gid=e->gid;
+				strlcpy(copy[total].class,e->class,sizeof(copy[total].class));
+				strlcpy(copy[total].label,e->label,sizeof(copy[total].label));
+				total++;
+			}
+		}
+		spinlock_unlock(&devices_lock);
+	}
+	entry_snapshot_free(entries,count);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"generation");ipcbus_write_int(w,generation);
+	ipcbus_write_key(w,"count");ipcbus_write_int(w,total);
+	ipcbus_write_key(w,"devices");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<total;i++){
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"path");ipcbus_write_string(w,copy[i].path);
+		ipcbus_write_key(w,"mode");ipcbus_write_int(w,copy[i].mode);
+		ipcbus_write_key(w,"uid");ipcbus_write_int(w,copy[i].uid);
+		ipcbus_write_key(w,"gid");ipcbus_write_int(w,copy[i].gid);
+		ipcbus_write_key(w,"class");ipcbus_write_string(w,copy[i].class);
+		ipcbus_write_key(w,"label");ipcbus_write_string(w,copy[i].label);
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+	free(copy);
+	return 0;
 }
 
 static void entry_put(devfs_entry*e){
@@ -428,11 +543,13 @@ int devfs_register_owned(
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=type,e->rdev=rdev,e->mode=mode,e->ops=ops,e->data=data;
 	e->uid=uid,e->gid=gid;
+	e->base_mode=mode,e->base_uid=uid,e->base_gid=gid;
+	entry_policy(e);
 	if((r=devfs_entry_init(e))){devfs_entry_free(e);return r;}
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
-	if(!r)devfs_event(e,"add");
+	if(!r)e->listed=true,devfs_event(e,"add");
 	spinlock_unlock(&devices_lock);
 	if(unlikely(r!=0)){
 		entry_put(e);
@@ -442,10 +559,17 @@ int devfs_register_owned(
 		log_warn("create /dev/%s failed: %s",name,strerror(r));
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
+		e->listed=false;
 		devfs_event(e,"remove");
 		spinlock_unlock(&devices_lock);
 		entry_put(e);
 		RET(r);
+	}
+	if(e->policy_generation!=devfs_policy_generation()){
+		spinlock_lock(&devices_lock);
+		if(e->listed&&!e->unregistering)entry_policy(e);
+		spinlock_unlock(&devices_lock);
+		(void)entry_apply_node(e);
 	}
 	return 0;
 }
@@ -524,6 +648,7 @@ int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*own
 		RET(ENODEV);
 	}
 	list_obj_del_data(&devices,e,NULL);
+	e->listed=false;
 	devfs_event(e,"remove");
 	spinlock_unlock(&devices_lock);
 	entry_put(e);
@@ -542,6 +667,11 @@ typedef struct devfs_batch_entry{
 	devfs_entry*entry;
 	file*node;
 }devfs_batch_entry;
+
+#ifdef CONFIG_FULL_SELFTEST
+static char batch_policy_test_owner;
+static int batch_policy_test_load(void);
+#endif
 
 int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 	const devfs_register_item*adds,size_t added,void*owner,void(*publish)(void*)){
@@ -570,15 +700,26 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		entry->refs=1;
 		strlcpy(entry->name,item->name,sizeof(entry->name));
 		entry->type=item->type,entry->rdev=item->rdev,entry->mode=item->mode;
-		entry->uid=item->uid,entry->gid=item->gid;
+		entry->base_mode=item->mode,entry->base_uid=item->uid,entry->base_gid=item->gid;
+		if(!(entry->acl=devfs_acl_new())){r=ENOMEM;goto out;}
+		entry_policy(entry);
 		entry->ops=item->ops,entry->data=item->data;
 		entry->unregistering=entry->remove_active=true;
 		if((r=devfs_entry_init(entry)))goto out;
+	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(owner==&batch_policy_test_owner&&(r=batch_policy_test_load()))goto out;
+#endif
+	/* Keep the prepared metadata current until the new entries are listed. */
+	devfs_policy_lock();
+	for(size_t i=0;i<added;i++){
+		devfs_entry*entry=fresh[i];
+		entry_policy(entry);
 		specs[i]=(tmpfs_device_spec){
 			entry->name,entry->type,entry->mode,entry->rdev,entry->uid,entry->gid
 		};
 	}
-	if((r=filesystem_mount_path_begin()))goto out;
+	if((r=filesystem_mount_path_begin()))goto unlock_policy;
 	spinlock_lock(&devices_lock);
 	for(size_t i=0;i<count;i++){
 		devfs_entry*entry;
@@ -615,14 +756,23 @@ int devfs_replace_batch(const devfs_unregister_item*items,size_t count,
 		nodes[i]=batch[i].node;
 	}
 	if(dev_root&&(r=tmpfs_replace_devices_atomic(dev_root,nodes,count,specs,added)))goto restore;
+	if(dev_root)for(size_t i=0;i<added;i++){
+		file*node=NULL;
+		if(!file_open(dev_root,&node,fresh[i]->name,FILE_PATH)){
+			(void)devfs_acl_attach(fresh[i]->acl,node);
+			file_unref(node);
+		}
+	}
 	spinlock_lock(&devices_lock);
 	if(publish)publish(owner);
 	for(size_t i=0;i<count;i++){
 		list_obj_del_data(&devices,batch[i].entry,NULL);
+		batch[i].entry->listed=false;
 		devfs_event(batch[i].entry,"remove");
 	}
 	for(size_t i=0;i<added;i++){
 		fresh[i]->unregistering=fresh[i]->remove_active=false;
+		fresh[i]->listed=true;
 		devfs_event(fresh[i],"add");
 		fresh[i]=NULL;
 	}
@@ -640,6 +790,8 @@ restore:
 	spinlock_unlock(&devices_lock);
 unlock:
 	filesystem_mount_path_end();
+unlock_policy:
+	devfs_policy_unlock();
 out:
 	if(batch)for(size_t i=0;i<count;i++)if(batch[i].node)file_unref(batch[i].node);
 	if(fresh)for(size_t i=0;i<added;i++)entry_put(fresh[i]);
@@ -653,6 +805,51 @@ out:
 int devfs_unregister_batch(const devfs_unregister_item*items,size_t count,void*owner){
 	return devfs_replace_batch(items,count,NULL,0,owner,NULL);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+static int batch_policy_test_load(void){
+	const char rules[]="/dev/devtmpfs-batch-test 0400 0 root device_t device\n";
+	return devfs_policy_load(rules,sizeof(rules)-1);
+}
+
+static int batch_policy_test_reload(void){
+	const char rules[]="/dev/devtmpfs-batch-test 0440 0 root device_t device\n";
+	return devfs_policy_load(rules,sizeof(rules)-1);
+}
+
+static int batch_policy_test_mode(file*node,mode_t expected){
+	file_perm perm;
+	int r=file_get_perm(node,&perm);
+	if(r)return r;
+	log_info("devtmpfs batch policy: mode %04o, expected %04o",perm.mode&07777,expected);
+	if((perm.mode&07777)!=expected)r=EIO;
+	file_perm_fini(&perm);
+	return r;
+}
+
+static int devfs_batch_policy_test(void){
+	static const file_operations ops;
+	const devfs_register_item add={
+		.name="devtmpfs-batch-test",.type=FILE_CHAR,
+		.rdev=makedev(511,252),.mode=0600,.ops=&ops,
+	};
+	file*node=NULL;
+	int r,cleanup;
+	if(!dev_root)return ENODEV;
+	r=devfs_replace_batch(NULL,0,&add,1,&batch_policy_test_owner,NULL);
+	if(r)return r;
+	r=file_open(dev_root,&node,add.name,FILE_PATH);
+	if(!r)r=batch_policy_test_mode(node,0400);
+	/* A load after publication reapplies to the nodes the batch created. */
+	if(!r)r=batch_policy_test_reload();
+	if(!r)r=batch_policy_test_mode(node,0440);
+	if(node)file_unref(node);
+	cleanup=devfs_unregister(add.name,add.type,add.rdev);
+	return r?:cleanup;
+}
+REGISTER_DRIVER_SELFTEST(devfs_batch_policy,"devfs-batch-policy",
+	"device batch uses current policy",devfs_batch_policy_test,SELFTEST_EXPLICIT);
+#endif
 
 int devfs_symlink(const char*name,const char*target){
 	devfs_entry*e;
@@ -672,12 +869,14 @@ int devfs_symlink(const char*name,const char*target){
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	if(!r)e->listed=true;
 	spinlock_unlock(&devices_lock);
 	if(unlikely(r!=0))goto fail;
 	if(dev_root&&unlikely((r=populate_one(e))!=0)){
 		log_warn("create /dev/%s failed: %s",name,strerror(r));
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
+		e->listed=false;
 		spinlock_unlock(&devices_lock);
 		goto fail;
 	}
@@ -712,6 +911,7 @@ int devfs_mkdir(const char*name){
 	devfs_entry*existing=lookup_name_locked(name);
 	if(existing)r=existing->type==FILE_FOLDER?0:EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	if(!r&&!existing)e->listed=true;
 	spinlock_unlock(&devices_lock);
 	if(r||existing){
 		entry_put(e);
@@ -721,6 +921,7 @@ int devfs_mkdir(const char*name){
 		log_warn("create /dev/%s failed: %s",name,strerror(r));
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
+		e->listed=false;
 		spinlock_unlock(&devices_lock);
 		entry_put(e);
 	}
@@ -796,6 +997,7 @@ int devfs_unlink(const char*name,const char*target){
 		RET(ENODEV);
 	}
 	list_obj_del_data(&devices,e,NULL);
+	e->listed=false;
 	spinlock_unlock(&devices_lock);
 	entry_put(e);
 	return 0;
@@ -864,5 +1066,7 @@ int devtmpfs_init(void){
 	entry_snapshot_free(entries,count);
 	if(unlikely(first_error))RET(first_error);
 	log_info("mounted devtmpfs at /dev");
+	if((r=devfs_policy_bus_init())!=0)
+		log_error("register device policy failed: %s",strerror(r));
 	return 0;
 }

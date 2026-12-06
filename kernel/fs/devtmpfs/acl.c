@@ -59,6 +59,15 @@ int devfs_acl_attach(devfs_acl*acl,file*node){
 	return 0;
 }
 
+file*devfs_acl_node_ref(devfs_acl*acl){
+	file*node=NULL;
+	if(!acl)return NULL;
+	spinlock_lock(&acl->lock);
+	if(!acl->retired&&acl->node)node=file_ref(acl->node);
+	spinlock_unlock(&acl->lock);
+	return node;
+}
+
 void devfs_acl_retire(devfs_acl*acl){
 	file*node=NULL;
 	if(!acl)return;

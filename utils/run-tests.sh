@@ -412,6 +412,7 @@ validate_of_selection(){
 	done
 }
 VALID_GROUPS="$VALID_GROUPS partmgr"
+VALID_GROUPS="$VALID_GROUPS device-acl"
 VALID_GROUPS="$VALID_GROUPS devtmpfs-snapshot"
 
 validate_group_registry(){
@@ -2796,6 +2797,11 @@ run_case "security-device-acl" 2 yes "loglevel=6 driver_selftest=device-acl-fixt
 expect_in "security-device-acl" "$LOGDIR/security-device-acl.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"device and ipcbus access follow grants and revocations"
+
+run_case "security-device-policy" 2 yes "loglevel=6 driver_selftest=device-acl-fixture poweroff_after_test ktest_only=access-device-policy"
+expect_in "security-device-policy" "$LOGDIR/security-device-policy.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"device policy changes apply to existing nodes and retain labels"
 
 run_case "devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "devtmpfs-snapshot" "$LOGDIR/devtmpfs-snapshot.log" \
