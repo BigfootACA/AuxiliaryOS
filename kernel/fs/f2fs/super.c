@@ -9,6 +9,17 @@
 
 #define F2FS_FEATURE_SB_CHKSUM 0x00000800U
 
+static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
+	static const char digits[]="0123456789abcdef";
+	size_t at=0;
+	if(!out||!capacity)return;
+	for(size_t i=0;i<size&&at+2U<capacity;i++){
+		out[at++]=digits[data[i]>>4];
+		out[at++]=digits[data[i]&15U];
+	}
+	out[at]=0;
+}
+
 static int f2fs_read_super(optical_super*super,uint64_t offset,uint8_t*raw){
 	uint32_t feature,checksum;
 	int r;
@@ -41,10 +52,14 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 		if((r=fs_unicode_map_init(&volume->encoding_map,FS_UNICODE_VERSION_12_1)))
 			return r;
 	}
+	volume->encryption_level=raw[2184];
 	if(volume->feature&(F2FS_FEATURE_BLKZONED|F2FS_FEATURE_DEVICE_ALIAS|F2FS_FEATURE_PACKED_SSA))return ENOTSUP;
 	volume->root_ino=optical_le32(raw+96);
+	volume->segment_count=optical_le32(raw+48);
+	volume->segment_count_ckpt=optical_le32(raw+52);
 	volume->segment_count_sit=optical_le32(raw+56);
 	volume->segment_count_nat=optical_le32(raw+60);
+	volume->segment_count_ssa=optical_le32(raw+64);
 	volume->segment_count_main=optical_le32(raw+68);
 	volume->segs_per_sec=optical_le32(raw+24);
 	volume->section_count=optical_le32(raw+44);
@@ -57,9 +72,12 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 	volume->cp_payload=optical_le32(raw+1664);
 	volume->block_count=block_count;
 	memcpy(volume->uuid,raw+108,sizeof(volume->uuid));
-	segment_count=optical_le32(raw+48);
-	segment_count_ckpt=optical_le32(raw+52);
-	segment_count_ssa=optical_le32(raw+64);
+	segment_count=volume->segment_count;
+	segment_count_ckpt=volume->segment_count_ckpt;
+	segment_count_ssa=volume->segment_count_ssa;
+	for(unsigned i=0;i<F2FS_MAX_QUOTAS;i++)volume->qf_ino[i]=optical_le32(raw+2745+i*4U);
+	memcpy(volume->s_stop_reason,raw+2762,sizeof(volume->s_stop_reason));
+	memcpy(volume->s_errors,raw+2794,sizeof(volume->s_errors));
 	if(!volume->root_ino||!volume->segment_count_sit||!volume->segment_count_nat||
 		!volume->segment_count_main||segment_count_ckpt!=2U||log_blocks_per_seg!=9U)return EINVAL;
 	if(segment0!=cp||cp+(uint64_t)segment_count_ckpt*F2FS_BLOCKS_PER_SEG!=sit||
@@ -173,6 +191,29 @@ static int f2fs_probe(optical_super*super){
 		f2fs_tx*tx;
 		if((r=f2fs_tx_begin(super,0,&tx)))goto fail;
 		f2fs_tx_abort(tx);
+	}
+	if(optical_option(super->mount_options,"clean_checkpoint")){
+		char errors[F2FS_MAX_ERRORS*2U+1U],stop[F2FS_MAX_STOP_REASON*2U+1U];
+		f2fs_hex(volume->s_errors,sizeof(volume->s_errors),errors,sizeof(errors));
+		f2fs_hex(volume->s_stop_reason,sizeof(volume->s_stop_reason),stop,sizeof(stop));
+		log_info("metadata f2fs super feature=%#x encryption=%s level=%u qf_ino=%u,%u,%u",
+			volume->feature,volume->feature&F2FS_FEATURE_ENCRYPT?"fscrypt":"none",
+			volume->encryption_level,volume->qf_ino[0],volume->qf_ino[1],volume->qf_ino[2]);
+		log_info("metadata f2fs geometry block_count=%"FMT_U64" segment_count=%u ckpt=%u sit=%u nat=%u ssa=%u main=%u segs_per_sec=%u section_count=%u",
+			volume->block_count,volume->segment_count,volume->segment_count_ckpt,
+			volume->segment_count_sit,volume->segment_count_nat,volume->segment_count_ssa,
+			volume->segment_count_main,volume->segs_per_sec,volume->section_count);
+		log_info("metadata f2fs layout main_blkaddr=%u ssa_blkaddr=%u nat_blkaddr=%u sit_blkaddr=%u cp_blkaddr=%u segment0_blkaddr=%u",
+			volume->main_blkaddr,volume->ssa_blkaddr,volume->nat_blkaddr,volume->sit_blkaddr,
+			volume->cp_blkaddr,volume->segment0_blkaddr);
+		log_info(
+			"metadata f2fs checkpoint version=%"FMT_U64" ckpt_flags=%#x "
+			"user_block_count=%"FMT_U64" valid_block_count=%"FMT_U64" "
+			"valid_node_count=%u free_segment_count=%u",
+			volume->cp_version,volume->cp_flags,volume->user_block_count,volume->valid_block_count,
+			volume->valid_node_count,volume->free_segment_count);
+		log_info("metadata f2fs super flags s_errors=%s",errors);
+		log_info("metadata f2fs super stop_reason=%s",stop);
 	}
 	if((r=f2fs_load_root(super)))goto fail;
 	super->block_size=F2FS_BLOCK_SIZE;

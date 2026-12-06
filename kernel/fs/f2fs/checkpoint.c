@@ -202,10 +202,12 @@ int f2fs_load_checkpoint(optical_super*super){
 	volume->cp_size=cp_size;
 	volume->cp_start=chosen==cp2?volume->cp_blkaddr+F2FS_BLOCKS_PER_SEG:volume->cp_blkaddr;
 	volume->cp_flags=optical_le32(chosen+132);
+	volume->cp_version=optical_le64(chosen);
 	volume->cp_pack_total=optical_le32(chosen+136);
 	volume->cp_pack_start=optical_le32(chosen+140);
 	volume->user_block_count=optical_le64(chosen+8);
 	volume->valid_block_count=optical_le64(chosen+16);
+	volume->free_segment_count=optical_le32(chosen+28);
 	volume->valid_node_count=optical_le32(chosen+144);
 	volume->valid_inode_count=optical_le32(chosen+148);
 	sit_size=optical_le32(chosen+156);

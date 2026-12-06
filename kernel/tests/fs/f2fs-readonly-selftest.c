@@ -12,6 +12,17 @@ typedef struct f2fs_fake{
 	unsigned reads,writes,flushes,resets;
 }f2fs_fake;
 
+typedef struct f2fs_probe_log{
+	unsigned records;
+}f2fs_probe_log;
+
+static bool capture_probe(log_level level,const char*text,size_t length,void*data){
+	f2fs_probe_log*log=data;
+	(void)level;(void)length;
+	if(strstr(text,"metadata f2fs"))log->records++;
+	return true;
+}
+
 static void le16(void*p,uint16_t v){uint8_t*b=p;b[0]=v;b[1]=v>>8;}
 static void le32(void*p,uint32_t v){
 	uint8_t*b=p;
@@ -59,9 +70,14 @@ static void fixture(f2fs_fake*f,unsigned entries){
 	le32(s+52,2);le32(s+56,2);le32(s+60,2);le32(s+64,1);le32(s+68,1);
 	le32(s+72,512);le32(s+76,512);le32(s+80,1536);le32(s+84,2560);le32(s+88,3584);
 	le32(s+92,4096);le32(s+96,3);le32(s+100,1);le32(s+104,2);
-	le32(s+2180,0x800);le32(s+32,3068);le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,3068));
+	le32(s+2180,0x800);s[2184]=2;
+	le32(s+2745,101);le32(s+2749,102);le32(s+2753,103);
+	s[2762]=1;s[2763]=0x80;s[2794]=2;
+	le32(s+32,3068);le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,3068));
 	memcpy(f->super[1],f->super[0],4096);
 	checkpoint(f->cp[0],1,5);checkpoint(f->cp[1],2,5);
+	le32(f->cp[1]+28,7);
+	le32(f->cp[1]+4092,f2fs_crc32(F2FS_MAGIC,f->cp[1],4092));
 	le16(f->summary,1);le32(f->summary+2,3);le32(f->summary+7,3);le32(f->summary+11,4096);
 	le16(f->summary+F2FS_SUM_JOURNAL_SIZE,1);
 	le16(f->summary+F2FS_SUM_JOURNAL_SIZE+6,1);f->summary[F2FS_SUM_JOURNAL_SIZE+8]=0x80;
@@ -95,7 +111,15 @@ static int f2fs_readonly_selftest(void){
 	check(!scratch[0]&&!scratch[36]&&scratch[37]==0xa5,"secure wipe honors the exact allocation byte count");
 	free(scratch);
 	fixture(f,1);
+	f2fs_probe_log probe={0};
+	log_backend*backend=log_register_flush_cb_no_replay(
+		"f2fs-readonly-probe-test",LOG_INFO,capture_probe,&probe);
+	check(backend!=NULL,"capture f2fs probe records");
 	check(!f2fs_readonly_probe(&f->disk),"valid coherent superblocks and clean CRC checkpoints list one root");
+	log_flush_sync();
+	check(probe.records>=6U,
+		"probe records f2fs geometry, checkpoint and non-secret flags");
+	if(backend)check(!log_unregister_flush_cb(backend),"remove f2fs probe record capture");
 	check(f->reads&&!f->writes&&!f->flushes&&!f->resets&&!f->disk.shared_claim_count,"private mount/unmount uses reads and drops all claims without flush");
 	fixture(f,70);
 	check(!f2fs_readonly_probe(&f->disk)&&!f->writes,"large root listing truncates at 64 entries");

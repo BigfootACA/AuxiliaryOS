@@ -61,6 +61,10 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_FEATURE_PACKED_SSA 0x00010000U
 #define F2FS_ENCODING_UTF8_12_1 1U
 
+#define F2FS_MAX_QUOTAS 3U
+#define F2FS_MAX_STOP_REASON 32U
+#define F2FS_MAX_ERRORS 16U
+
 #define F2FS_INLINE_XATTR 0x01U
 #define F2FS_INLINE_DATA 0x02U
 #define F2FS_INLINE_DENTRY 0x04U
@@ -121,9 +125,13 @@ typedef struct f2fs_volume{
 	uint32_t feature;
 	uint16_t encoding;
 	uint16_t encoding_flags;
+	uint8_t encryption_level;
 	uint32_t root_ino;
+	uint32_t segment_count;
+	uint32_t segment_count_ckpt;
 	uint32_t segment_count_sit;
 	uint32_t segment_count_nat;
+	uint32_t segment_count_ssa;
 	uint32_t segment_count_main;
 	uint32_t segs_per_sec;
 	uint32_t section_count;
@@ -143,6 +151,11 @@ typedef struct f2fs_volume{
 	uint64_t block_count;
 	uint64_t user_block_count;
 	uint64_t valid_block_count;
+	uint64_t cp_version;
+	uint32_t free_segment_count;
+	uint32_t qf_ino[F2FS_MAX_QUOTAS];
+	uint8_t s_errors[F2FS_MAX_ERRORS];
+	uint8_t s_stop_reason[F2FS_MAX_STOP_REASON];
 	uint8_t uuid[16];
 	uint8_t*cp;
 	size_t cp_size;
