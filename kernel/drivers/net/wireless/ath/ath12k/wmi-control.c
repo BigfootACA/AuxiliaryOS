@@ -346,12 +346,23 @@ int ath12k_wmi_mgmt_decode(const void*data,size_t length,struct ath12k_wmi_mgmt_
 
 struct rules{struct ath12k_wmi_reg_domain*domain;unsigned count,keep;bool legacy;};
 
+/* An empty slot is the whole rule zero: frequency, bandwidth and power, flags, and an ext rule's PSD. */
+static bool reg_rule_empty(const void*data,bool legacy){
+	for(unsigned offset=0;offset<(legacy?12U:16U);offset+=4)
+		if(get32(data+offset))return false;
+	return true;
+}
+
 static int reg_rule(unsigned tag,const void*data,size_t length,void*context){
 	struct rules*p=context;
 	unsigned frequency,power;
 	if((tag!=608&&(p->legacy||tag!=0x3a9))||length<(p->legacy?12U:16U)||p->count>=1024)return EBADMSG;
 	frequency=get32(data),power=get32(data+4);
 	unsigned low=frequency&65535,high=frequency>>16,bw=power&65535;
+	if(p->count>=p->keep&&reg_rule_empty(data,p->legacy)){
+		p->count++;
+		return 0;
+	}
 	if(low>=high||!bw||bw>320||bw>high-low)return EBADMSG;
 	if(p->count<p->keep)p->domain->rules[p->count]=(struct ath12k_wmi_rule){
 		.low=low,.high=high,.bandwidth=bw,.power=(power>>16)&255,.flags=get32(data+8)&65535,

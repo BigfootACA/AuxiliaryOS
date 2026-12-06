@@ -359,6 +359,36 @@ static int wmi_selftest(void){
 	packet[2]=htole32(6);
 	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
 	packet[2]=0;
+	static uint32_t holes[64];
+	uint32_t hole_rule[]={2402|(2482U<<16),40|(20U<<16),0,0};
+	unsigned h=tlv(holes,0,0x3a9,hole_rule,sizeof(hole_rule));
+	hole_rule[0]=5170|(5250U<<16),hole_rule[1]=80|(23U<<16);
+	h=tlv(holes,h,0x3a9,hole_rule,sizeof(hole_rule));
+	hole_rule[0]=5925|(6425U<<16),hole_rule[1]=320|(30U<<16);
+	h=tlv(holes,h,0x3a9,hole_rule,sizeof(hole_rule));
+	memset(hole_rule,0,sizeof(hole_rule));
+	h=tlv(holes,h,0x3a9,hole_rule,sizeof(hole_rule));
+	regulatory[63]=2;
+	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+	end=array(packet,end,holes,h*4);
+	check(!ath12k_wmi_reg_decode(packet,end*4,&domain)&&domain.valid&&domain.count==2);
+	check(domain.rules[1].low==5170&&domain.rules[1].high==5250);
+	/* Only a whole zero rule is an empty slot: power, flags or PSD alone make it a rule, and a bad one. */
+	static const uint32_t partly_zero[][2]={{1,30U<<16},{2,BIT(1)},{3,0x50001}};
+	for(unsigned i=0;i<ARRAY_SIZE(partly_zero);i++){
+		holes[16+partly_zero[i][0]]=htole32(partly_zero[i][1]);
+		end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+		end=array(packet,end,holes,h*4);
+		check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
+		holes[16+partly_zero[i][0]]=0;
+	}
+	h=tlv(holes,0,0x3a9,hole_rule,sizeof(hole_rule));
+	hole_rule[0]=5170|(5250U<<16),hole_rule[1]=80|(23U<<16);
+	h=tlv(holes,h,0x3a9,hole_rule,sizeof(hole_rule));
+	regulatory[63]=0;
+	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+	end=array(packet,end,holes,h*4);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
 	static const uint32_t captured_reg[]={
 		0x3a003,0x3aa0138,0,0,0x616e,2,0,0x7006c,
 		0,0,0,0x28,2,0xa0,2,4,
