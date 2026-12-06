@@ -54,6 +54,9 @@ int adb_protocol_authorized(adb_state *state)
 
 	if (!r) {
 		flags = spinlock_lock_irqsave(&state->tx_lock);
+	#ifndef CONFIG_AUXINSTALL_ENFORCING
+		state->root = false;
+	#endif
 		state->connected = true;
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	}
