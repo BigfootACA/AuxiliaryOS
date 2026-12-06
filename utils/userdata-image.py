@@ -28,6 +28,13 @@ FILESYSTEM_UUIDS = {
     "ext4": "a24b3bc1-2585-4a29-9d50-7cde6ad72d10",
     "f2fs": "a24b3bc1-2585-4a29-9d50-7cde6ad72d11",
 }
+EXT4_PROFILE = "android-metadata-csum"
+EXT4_PROFILE_FEATURES = (
+    "^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,^uninit_bg,"
+    "metadata_csum,64bit,sparse_super,large_file,filetype,dir_index,"
+    "ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,quota,"
+    "encrypt"
+)
 FS_IOC_SET_ENCRYPTION_POLICY = (2 << 30) | (12 << 16) | (ord("f") << 8) | 19
 FS_IOC_ADD_ENCRYPTION_KEY = (3 << 30) | (80 << 16) | (ord("f") << 8) | 23
 FS_IOC_GET_ENCRYPTION_NONCE = (2 << 30) | (16 << 16) | (ord("f") << 8) | 27
@@ -207,10 +214,12 @@ def create_filesystem_image(fs_type, image_path, mountpoint, size):
              uuid, "-T", str(FIXED_EPOCH), "-R", f"{uid}:{gid}",
              str(image_path)])
     elif fs_type == "ext4":
-        run(["mkfs.ext4", "-q", "-F", "-O", "encrypt,metadata_csum,64bit",
+        run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-I", "512",
+             "-g", "256", "-N", "1024", "-O", EXT4_PROFILE_FEATURES,
              "-U", uuid, "-E",
              f"root_owner={uid}:{gid},lazy_itable_init=0,lazy_journal_init=0",
              str(image_path)])
+        run(["tune2fs", "-Q", "usrquota,grpquota", str(image_path)])
     else:
         raise ValueError("unsupported filesystem type")
 
@@ -249,7 +258,7 @@ def create_filesystem_image(fs_type, image_path, mountpoint, size):
         root(["sync", "-f", str(mountpoint)])
         root(["umount", str(mountpoint)])
         mounted = False
-        return {
+        manifest = {
             "filesystem": fs_type,
             "filesystem_uuid": uuid,
             "image": image_path.name,
@@ -266,6 +275,10 @@ def create_filesystem_image(fs_type, image_path, mountpoint, size):
             },
             "files": records,
         }
+        if fs_type == "ext4":
+            manifest["ext4_profile"] = EXT4_PROFILE
+            manifest["ext4_profile_extension"] = ["encrypt"]
+        return manifest
     finally:
         if mounted:
             root(["umount", str(mountpoint)])

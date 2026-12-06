@@ -9,7 +9,8 @@ real userdata images.
 `utils/userdata-image.py create <directory> --format all` creates three
 128 MiB images:
 
-* `userdata-ext4-fscrypt.img`: ext4 with an fscrypt v2 encrypted directory.
+* `userdata-ext4-fscrypt.img`: ext4 with an fscrypt v2 encrypted directory,
+  based on the `android-metadata-csum` profile plus ext4's `encrypt` feature.
 * `userdata-f2fs-fscrypt.img`: F2FS with an fscrypt v2 encrypted directory
   using `IV_INO_LBLK_64`.
 * `userdata-f2fs-default-key.img`: the F2FS image with the default-key XTS
