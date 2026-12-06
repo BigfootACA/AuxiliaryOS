@@ -38,8 +38,8 @@ typedef struct fake_ice{
 
 typedef struct fake_f2fs{
 	unsigned attempts,adds,removes,fail_add;
-	optical_super*seen[8];
-	uint8_t keys[8][USERDATA_KEY_RAW_SIZE];
+	optical_super*seen[16];
+	uint8_t keys[16][USERDATA_KEY_RAW_SIZE];
 	uint8_t removed[FSCRYPT_KEY_IDENTIFIER_SIZE];
 	bool bad;
 }fake_f2fs;
@@ -306,17 +306,18 @@ static int userdata_key_selftest(void){
 	provision_super1=(optical_super){.disk=&mapped1};
 	provision_super2=(optical_super){.disk=&mapped2};
 	provision_identity=(userdata_keys_volume_id){
-		.backing_start=4096,.start=0,.length=8192,.gpt=true};
+		.backing_start=4096,.start=0,.sector_size=4096,.gpt=true};
 	memcpy(provision_identity.label,"userdata",sizeof("userdata"));
 	memcpy(provision_identity.backing,"sda16",sizeof("sda16"));
 	for(unsigned index=0;index<sizeof(provision_identity.unique_guid);index++)
 		provision_identity.unique_guid[index]=(uint8_t)(0x80U+index);
-	live_backing=(gendisk){.start_sector=4096};
+	live_backing=(gendisk){.start_sector=4096,.capacity=65536};
 	live_backing.partition.scheme=BLK_PARTITION_GPT;
 	memcpy(live_backing.partition.unique_guid,provision_identity.unique_guid,
 		sizeof(live_backing.partition.unique_guid));
 	live_states[0]=(userdata_keys_dm_state){
-		.backing_start=4096,.start=0,.length=8192};
+		.backing_start=4096,.start=0,.length=8192,
+		.params={.sector_size=4096}};
 	memcpy(live_states[0].name,"dm-1",sizeof("dm-1"));
 	memcpy(live_states[0].backing,"sda16",sizeof("sda16"));
 	live_states[1]=live_states[0];
@@ -345,6 +346,22 @@ static int userdata_key_selftest(void){
 		provision_f2fs.adds==4&&provision_f2fs.seen[2]==&provision_super2&&
 		provision_f2fs.keys[2][0]==0x31&&provision_f2fs.keys[3][0]==0x33,
 		"a new superblock after detach/rebind receives both keys again");
+	live_states[0].length=16384;
+	live_states[1].length=16384;
+	check(!userdata_keys_bind_volume(&provision_super2,&provision_identity,
+		&provision_source)&&
+		!userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)&&
+		provision_f2fs.adds==4,"grow keeps the identity valid and can rebind by length");
+	live_states[0].length=4096;
+	live_states[1].length=4096;
+	check(!userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)&&
+		provision_f2fs.adds==4,"shrink keeps the provisioned identity valid");
+	live_states[0].length=65537;
+	live_states[1].length=65537;
+	check(userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)==ENOENT&&
+		provision_f2fs.adds==4,"a dm length beyond the backing partition is rejected");
+	live_states[0].length=8192;
+	live_states[1].length=8192;
 	live_backing.partition.unique_guid[0]^=0xff;
 	check(userdata_keys_provision_super_with_ops(&provision_super2,&fake_f2fs_ops)==ENOENT&&
 		provision_f2fs.adds==4,"a same-label volume with a different GPT GUID is rejected");

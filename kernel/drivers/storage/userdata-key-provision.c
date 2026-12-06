@@ -49,7 +49,7 @@ static userdata_keys_binding*find_binding_label(struct optical_super*super){
 }
 
 static bool backing_matches(const userdata_keys_f2fs_ops*ops,
-	const userdata_keys_volume_id*identity){
+	const userdata_keys_volume_id*identity,const userdata_keys_dm_state*state){
 	gendisk*backing;
 	bool match=false;
 	if(!ops->get_backing||!ops->put_backing)return false;
@@ -58,6 +58,8 @@ static bool backing_matches(const userdata_keys_f2fs_ops*ops,
 		match=!identity->gpt||(backing->partition.scheme==BLK_PARTITION_GPT&&
 			!memcmp(backing->partition.unique_guid,identity->unique_guid,
 				sizeof(identity->unique_guid)));
+	if(match&&(state->offset>backing->capacity||
+		state->length>backing->capacity-state->offset))match=false;
 	ops->put_backing(backing);
 	return match;
 }
@@ -80,8 +82,10 @@ static int find_binding_live(struct optical_super*super,
 			if(strcmp(states[live].backing,identity->backing)||
 				states[live].backing_start!=identity->backing_start||
 				states[live].start!=identity->start||
-				states[live].length!=identity->length)continue;
-			if(!backing_matches(ops,identity))continue;
+				states[live].params.iv_offset!=identity->iv_offset||
+				states[live].params.dun_start!=identity->dun_start||
+				states[live].params.sector_size!=identity->sector_size)continue;
+			if(!backing_matches(ops,identity,&states[live]))continue;
 			*out=binding;
 			r=0;
 			goto out;
@@ -97,7 +101,8 @@ static bool same_identity(const userdata_keys_volume_id*a,
 	const userdata_keys_volume_id*b){
 	return !strcmp(a->label,b->label)&&!strcmp(a->backing,b->backing)&&
 		a->backing_start==b->backing_start&&a->start==b->start&&
-		a->length==b->length&&a->gpt==b->gpt&&
+		a->iv_offset==b->iv_offset&&a->dun_start==b->dun_start&&
+		a->sector_size==b->sector_size&&a->gpt==b->gpt&&
 		(!a->gpt||!memcmp(a->unique_guid,b->unique_guid,sizeof(a->unique_guid)));
 }
 

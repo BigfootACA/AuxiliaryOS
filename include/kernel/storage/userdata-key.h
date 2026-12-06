@@ -52,7 +52,9 @@ struct optical_super;
 typedef struct userdata_keys_volume_id{
 	char label[FILE_NAME_MAX];
 	char backing[FILE_NAME_MAX];
-	sector_t backing_start,start,length;
+	sector_t backing_start,start;
+	uint64_t iv_offset,dun_start;
+	uint32_t sector_size;
 	uint8_t unique_guid[16];
 	bool gpt;
 }userdata_keys_volume_id;

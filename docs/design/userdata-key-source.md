@@ -108,16 +108,19 @@ attempted at most once while the session is healthy.
 
 P4 binds one key source to a caller-verified P3 default-key identity.  The
 identity records the stable dm label, backing disk name, backing start, target
-start, and the backing GPT unique GUID.  A different source or a different
-identity cannot claim the same label.
+start, DUN/IV base, and the backing GPT unique GUID.  Mapping length is not
+part of the identity, because grow and shrink change it.  A different source
+or a different identity cannot claim the same label.
 
 Every Provision call re-reads P3's live default-key geometry and matches the
-mounted dm disk by name, backing, backing start, target start, and length.  It
-then resolves the backing disk and requires the same GPT unique GUID and start
-sector.  A same-label mapping with different backing, GUID, or start is
-rejected before any key is acquired.  Lookup does not depend on the dm disk
-sequence number, so detach/rebind keeps the binding while a new superblock
-still receives the keys anew.
+mounted dm disk by name, backing, backing start, target start, and DUN/IV
+parameters.  It then resolves the backing disk and requires the same GPT
+unique GUID and start sector.  The live mapping length may grow or shrink, but
+must fit inside the backing partition at its offset.  A same-label mapping
+with different backing, GUID, start, or DUN/IV base is rejected before any key
+is acquired.  Lookup does not depend on the dm disk sequence number, so
+detach/rebind keeps the binding while a new superblock still receives the keys
+anew.
 
 `userdata_keys_provision_super(struct optical_super *super)` is the kernel
 entry point used by P2c while it already holds the temporary F2FS mount and
