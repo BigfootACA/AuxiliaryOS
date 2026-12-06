@@ -132,7 +132,11 @@ static int run_resize(struct resize_run *run){
 			map.iv_offset!=intent->iv_offset||map.dun_start!=intent->dun_start||
 			map.sector_size!=intent->dm_sector_size||map.sectors%SECTORS_PER_FS_BLOCK)
 			return EUCLEAN;
-		else if(!map.detached){
+		else if(map.detached){
+			uint64_t length=intent->record.new_size<intent->record.old_size?
+				intent->record.new_size:intent->record.old_size;
+			if(map.sectors/SECTORS_PER_FS_BLOCK!=length)return EUCLEAN;
+		}else{
 			error=resize_fs_inspect(run->bus,map.instance,run->target,&fs);
 			if(error)return error;
 			if(memcmp(fs.uuid,intent->fs_uuid,16)||fs.mapped_blocks!=map.sectors/SECTORS_PER_FS_BLOCK)
