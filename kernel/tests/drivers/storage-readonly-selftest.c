@@ -352,13 +352,18 @@ static int storage_readonly_selftest(void){
 	f->view.disk.in_flight=0;f->clear_error=EIO;
 	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->clears==1&&
 		!f->view.key.bytes[0],"clear failure still wipes profile key bytes");
-	/* The fake owns no hardware; permit fixture destruction after the assertion. */
 	f->clear_error=0;
-	check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release synthetic retained state");
+	check(blk_crypto_readonly_destroy(&f->view)==EIO&&blk_crypto_profile_destroy(&f->profile)==EIO&&
+		f->clears==1,"poison keeps a failed clear terminal without another provider call");
+	f=zalloc(sizeof(*f));
+	if(!f)goto out;
 	check(!init(f),"new fixture for failed installation");f->program_error=EIO;
 	check(blk_crypto_readonly_start(&f->view)==EIO&&!f->view.started&&!f->view.disk.registered,"failed program publishes no usable view");
-	check(!blk_crypto_readonly_destroy(&f->view)&&f->programs==1&&f->clears==1&&!f->bad&&
-		!blk_crypto_profile_destroy(&f->profile),"partial install has only one scoped clear");
+	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->programs==1&&f->clears==0&&!f->bad&&
+		blk_crypto_profile_destroy(&f->profile)==EIO,"a failed program is terminal without a blind clear");
+	f=zalloc(sizeof(*f));
+	if(!f)goto out;
+	check(!init(f),"new fixture after terminal install failure");
 	q->descriptors=descriptors,q->descriptors_dma=0x100000;
 	q->utrd=(void*)descriptors,q->request=descriptors+QCOM_UFS_UCD_OFFSET;
 	q->prd=(void*)(q->request+QCOM_UFS_PRDT_OFFSET);
@@ -479,6 +484,7 @@ static int storage_readonly_selftest(void){
 		check(!mcq_submission_test(true),"real MCQ submission with coherent DMA");
 		check(!mcq_submission_test(false),"real MCQ submission with uncached DMA");
 	}else log_info("UFS MCQ submission model skipped: needs a second CPU");
+out:
 	free(descriptors);free(q);free(f);
 	log_info("=== Storage read-only self test: %u passed, %u failed ===",passed,failed);
 	#undef check

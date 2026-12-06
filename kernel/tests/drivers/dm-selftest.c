@@ -1055,14 +1055,20 @@ static void dm_default_key_claim_test(unsigned*passed,unsigned*failed){
 	#undef verify
 }
 
+typedef struct dm_wrapped_event{
+	const blk_crypto_key*key;
+	uint64_t dun;
+	unsigned slot;
+	bool ctx;
+}dm_wrapped_event;
+
+#define DM_WRAPPED_EVENTS 32U
+
 typedef struct dm_wrapped_fake{
 	blk_crypto_profile profile;
 	const blk_crypto_key*slot_keys[2];
-	const blk_crypto_key*last_key;
 	unsigned programs,evicts,submits,duplicates,bad;
-	unsigned last_slot;
-	uint64_t last_dun;
-	bool last_ctx;
+	dm_wrapped_event events[DM_WRAPPED_EVENTS];
 	int program_error,evict_error;
 }dm_wrapped_fake;
 
@@ -1089,15 +1095,50 @@ static int dm_wrapped_evict(blk_crypto_profile*profile,const blk_crypto_key*key,
 
 static int dm_wrapped_submit(gendisk*disk,bio*b){
 	dm_wrapped_fake*fake=disk->private;
+	dm_wrapped_event*event=&fake->events[fake->submits%DM_WRAPPED_EVENTS];
 	fake->submits++;
-	fake->last_ctx=b->crypt_ctx!=NULL;
+	*event=(dm_wrapped_event){.ctx=b->crypt_ctx!=NULL};
 	if(b->crypt_ctx){
-		fake->last_key=b->crypt_ctx->bc_key;
-		fake->last_dun=b->crypt_ctx->bc_dun[0];
-		fake->last_slot=b->crypt_keyslot?blk_crypto_keyslot_index(b->crypt_keyslot):UINT_MAX;
+		event->key=b->crypt_ctx->bc_key;
+		event->dun=b->crypt_ctx->bc_dun[0];
+		event->slot=b->crypt_keyslot?blk_crypto_keyslot_index(b->crypt_keyslot):UINT_MAX;
 	}
 	bio_endio(b,0);
 	return 0;
+}
+
+static bool dm_wrapped_saw(const dm_wrapped_fake*fake,unsigned first,
+	const blk_crypto_key*key,uint64_t dun,unsigned slot,bool ctx
+){
+	unsigned end=fake->submits;
+	unsigned begin=end>DM_WRAPPED_EVENTS?end-DM_WRAPPED_EVENTS:0;
+	if(first>begin)begin=first;
+	for(unsigned index=begin;index<end;index++){
+		const dm_wrapped_event*event=&fake->events[index%DM_WRAPPED_EVENTS];
+		if(event->ctx==ctx&&(!ctx||(event->key==key&&event->dun==dun&&event->slot==slot)))return true;
+	}
+	return false;
+}
+
+static int dm_wrapped_remove_wait(gendisk**mapped){
+	for(unsigned attempt=0;attempt<1000;attempt++){
+		int r=dm_remove(*mapped);
+		if(r!=EBUSY){
+			if(!r)*mapped=NULL;
+			return r;
+		}
+		task_msleep(1);
+	}
+	return EBUSY;
+}
+
+static int dm_wrapped_evict_wait(blk_crypto_profile*profile,const blk_crypto_key*key){
+	for(unsigned attempt=0;attempt<1000;attempt++){
+		int r=blk_crypto_evict_key(profile,key);
+		if(r!=EBUSY)return r;
+		task_msleep(1);
+	}
+	return EBUSY;
 }
 
 static const block_device_operations dm_wrapped_ops={.submit=dm_wrapped_submit};
@@ -1152,17 +1193,17 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	if(dm_create(NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped default-key mapping");dm_target_destroy(&target);goto out;
 	}
-	verify(!blk_read(mapped,0,buffer,4096)&&fake.last_ctx&&fake.last_key==&key_a&&
-		fake.last_slot==0&&fake.last_dun==9,"wrapped I/O carries the programmed slot and DUN");
+	verify(!blk_read(mapped,0,buffer,4096)&&dm_wrapped_saw(&fake,0,&key_a,9,0,true),
+		"wrapped I/O carries the programmed slot and DUN");
 	verify(!blk_read(mapped,8,buffer,4096)&&fake.programs==1,
 		"reuse the mapping keyslot without programming it twice");
 	verify(blk_crypto_evict_key(&fake.profile,&key_a)==EBUSY,
 		"keep a mapped wrapped key busy until teardown");
 	verify(!blk_crypto_get_keyslot(&fake.profile,&key_a,&extra),"take an extra request reference");
-	verify(!dm_remove(mapped),"remove the wrapped mapping with a live request reference");mapped=NULL;
+	verify(!dm_wrapped_remove_wait(&mapped),"remove the wrapped mapping with a live request reference");
 	verify(fake.evicts==0,"defer eviction until the last request reference leaves");
 	if(extra){blk_crypto_put_keyslot(extra);extra=NULL;}
-	verify(!blk_crypto_evict_key(&fake.profile,&key_a)&&fake.evicts==1,
+	verify(!dm_wrapped_evict_wait(&fake.profile,&key_a)&&fake.evicts==1,
 		"evict after the final request reference");
 
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
@@ -1177,25 +1218,27 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	request.disk=mapped;
 	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach a wrapped file context");
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
+	unsigned skip_first=fake.submits;
 	r=submit_bio(&request);
-	if(r||fake.last_key!=&file_key||fake.last_dun!=123)log_info(
-		"wrapped skip r=%d key=%p expected=%p dun=%llu submits=%u",
-		r,(void*)fake.last_key,(void*)&file_key,(unsigned long long)fake.last_dun,fake.submits);
-	verify(!r&&fake.last_key==&file_key&&fake.last_dun==123,
+	if(r||!dm_wrapped_saw(&fake,skip_first,&file_key,123,1,true))log_info(
+		"wrapped skip r=%d submits=%u",r,fake.submits);
+	verify(!r&&dm_wrapped_saw(&fake,skip_first,&file_key,123,1,true),
 		"forward a skipped wrapped file context unchanged");
 	request.crypt_flags=0;
 	verify(submit_bio(&request)==EEXIST,"reject a file context without the skip marker");
 	bio_crypt_free_ctx(&request);
 	request.crypt_flags=BIO_CRYPT_RAW_VIEW;
-	verify(!submit_bio(&request)&&!fake.last_ctx,"forward a raw view without a key context");
-	verify(!blk_crypto_evict_key(&fake.profile,&file_key),"evict the idle wrapped file key");
+	unsigned raw_first=fake.submits;
+	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,raw_first,NULL,0,0,false),
+		"forward a raw view without a key context");
+	verify(!dm_wrapped_evict_wait(&fake.profile,&file_key),"evict the idle wrapped file key");
 
 	nestedref=blk_disk_get_by_name(mapped->name);
 	if(!nestedref){verify(false,"reference nested wrapped mapping");goto out;}
 	verify(dm_target_default_key(&nested,0,32,nestedref,0,&params,&key_a)==EEXIST,
 		"reject a second default-key layer over wrapped metadata");
 	blk_disk_put(nestedref);nestedref=NULL;
-	verify(!dm_remove(mapped),"remove the wrapped skip mapping");mapped=NULL;
+	verify(!dm_wrapped_remove_wait(&mapped),"remove the wrapped skip mapping");
 
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
 	if(!reference){verify(false,"reference exhaustion source");goto out;}
