@@ -138,6 +138,16 @@ extern int f2fs_ns_xattr_set(void*data,size_t capacity,uint8_t index,
 	unsigned flags,size_t*used);
 extern int f2fs_ns_xattr_remove(void*data,size_t capacity,uint8_t index,
 	const uint8_t*name,size_t name_length,size_t*used);
+/* F2FS stores inline and external xattrs as separate lists. These helpers
+ * apply one logical update across both lists without crossing a terminator. */
+extern int f2fs_ns_xattr_segments_get(const void*inline_data,size_t inline_size,
+	const void*external_data,size_t external_size,uint8_t index,
+	const uint8_t*name,size_t name_length,void*out,size_t capacity,size_t*used);
+extern int f2fs_ns_xattr_segments_update(const void*inline_data,size_t inline_size,
+	const void*external_data,size_t external_size,void*inline_output,
+	void*external_output,uint8_t index,const uint8_t*name,size_t name_length,
+	const void*value,size_t value_length,unsigned flags,bool remove,
+	size_t*inline_used,size_t*external_used);
 extern int f2fs_ns_validate_context(const void*data,size_t bytes,
 	fscrypt_context_info*context);
 /* Hash the filesystem-folded plaintext name; F2FS stores the low 32 bits. */
@@ -169,9 +179,20 @@ extern int f2fs_ns_link(const f2fs_ns_store_ops*ops,uint32_t parent,
 	const uint8_t*name,size_t length,uint32_t source);
 extern int f2fs_ns_unlink(const f2fs_ns_store_ops*ops,uint32_t parent,
 	const uint8_t*name,size_t length,bool directory);
+/* VFS handles pass the inode identity captured at open time. A non-zero
+ * expected inode makes replacement of a stale path fail with ESTALE. */
+extern int f2fs_ns_unlink_expected(const f2fs_ns_store_ops*ops,uint32_t parent,
+	const uint8_t*name,size_t length,uint32_t expected_ino,bool directory);
 extern int f2fs_ns_rename(const f2fs_ns_store_ops*ops,uint32_t old_parent,
 	const uint8_t*old_name,size_t old_length,uint32_t new_parent,
 	const uint8_t*new_name,size_t new_length);
+extern int f2fs_ns_rename_expected(const f2fs_ns_store_ops*ops,uint32_t old_parent,
+	const uint8_t*old_name,size_t old_length,uint32_t expected_ino,
+	uint32_t new_parent,const uint8_t*new_name,size_t new_length);
+extern int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
+	uint32_t old_parent,const uint8_t*old_name,size_t old_length,
+	uint32_t expected_ino,bool target_present,uint32_t target_ino,
+	uint32_t new_parent,const uint8_t*new_name,size_t new_length);
 extern int f2fs_ns_truncate(const f2fs_ns_store_ops*ops,uint32_t ino,
 	uint64_t size);
 extern int f2fs_ns_set_xattr(const f2fs_ns_store_ops*ops,uint32_t ino,

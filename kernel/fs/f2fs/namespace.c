@@ -532,7 +532,10 @@ static int ns_xattr_scan(const uint8_t*data,size_t bytes,
 	int r;
 	if((r=ns_xattr_header(data,bytes)))return r;
 	if(ns_xattr_zero_header(data)){
-		if(used)*used=F2FS_NS_XATTR_HEADER_SIZE;
+		for(size_t i=F2FS_NS_XATTR_HEADER_SIZE;i<bytes;i++)
+			if(data[i])return EIO;
+		if(used)*used=bytes>=F2FS_NS_XATTR_HEADER_SIZE?
+			F2FS_NS_XATTR_HEADER_SIZE:0;
 		return 0;
 	}
 	while(at+4U<=bytes){
@@ -693,6 +696,182 @@ int f2fs_ns_xattr_remove(void*data,size_t capacity,uint8_t index,
 	return ns_xattr_build(data,capacity,index,name,name_length,NULL,0,0,true,used);
 }
 
+/* Inline xattrs and an external xattr node are two independent F2FS lists.
+ * Their padding and headers must not be treated as one concatenated stream. */
+static int ns_xattr_scan_entries(const uint8_t*data,size_t bytes,
+	ns_xattr_visit_fn visit,void*arg,size_t*used){
+	size_t at=0;
+	int r;
+	if(!data&&bytes)return EINVAL;
+	while(at+4U<=bytes){
+		uint8_t index=data[at],name_length=data[at+1];
+		uint16_t value_length=ns_le16(data+at+2);
+		size_t entry_size;
+		if(!index&&!name_length&&!value_length){
+			for(size_t i=at+4U;i<bytes;i++)if(data[i])return EIO;
+			if(used)*used=at;
+			return 0;
+		}
+		if(!index||name_length>F2FS_NS_NAME_MAX||
+			(size_t)name_length+value_length>SIZE_MAX-4U)return EIO;
+		entry_size=ns_xattr_entry_size(name_length,value_length);
+		if(entry_size<4U||entry_size>bytes-at)return EIO;
+		if(visit){
+			r=visit(index,data+at+4U,name_length,
+				data+at+4U+name_length,value_length,arg);
+			if(r)return r;
+		}
+		at+=entry_size;
+	}
+	return EIO;
+}
+
+static int ns_xattr_scan_segment(const uint8_t*data,size_t bytes,bool header,
+	ns_xattr_visit_fn visit,void*arg,size_t*used){
+	if(!bytes)return 0;
+	if(!data)return EINVAL;
+	if(header)return ns_xattr_scan(data,bytes,visit,arg,used);
+	return ns_xattr_scan_entries(data,bytes,visit,arg,used);
+}
+
+typedef struct ns_xattr_segments_find{
+	ns_xattr_find find;
+}ns_xattr_segments_find;
+
+static int ns_xattr_segments_find_visit(uint8_t index,const uint8_t*name,
+	size_t name_length,const uint8_t*value,size_t value_length,void*arg){
+	ns_xattr_segments_find*find=arg;
+	return ns_xattr_find_visit(index,name,name_length,value,value_length,
+		&find->find);
+}
+
+int f2fs_ns_xattr_segments_get(const void*inline_data,size_t inline_size,
+	const void*external_data,size_t external_size,uint8_t index,
+	const uint8_t*name,size_t name_length,void*out,size_t capacity,size_t*used){
+	ns_xattr_segments_find find={.find={
+		.index=index,.name=name,.name_length=name_length,
+	}};
+	int r;
+	if(!index||(name_length&&!name)||name_length>F2FS_NS_NAME_MAX)
+		return EINVAL;
+	if((r=ns_xattr_scan_segment(inline_data,inline_size,true,
+		ns_xattr_segments_find_visit,&find,NULL)))return r;
+	if((r=ns_xattr_scan_segment(external_data,external_size,inline_size==0,
+		ns_xattr_segments_find_visit,&find,NULL)))return r;
+	if(!find.find.found)return ENODATA;
+	if(used)*used=find.find.value_length;
+	if(capacity<find.find.value_length)return capacity?ERANGE:0;
+	if(find.find.value_length&&!out)return EINVAL;
+	if(find.find.value_length)memcpy(out,find.find.value,find.find.value_length);
+	return 0;
+}
+
+typedef struct ns_xattr_segments_copy{
+	uint8_t index;
+	const uint8_t*name;
+	size_t name_length;
+	uint8_t*output[2];
+	size_t capacity[2];
+	size_t offset[2];
+	bool header[2];
+	bool found;
+}ns_xattr_segments_copy;
+
+static int ns_xattr_segments_append(ns_xattr_segments_copy*copy,
+	uint8_t index,const uint8_t*name,size_t name_length,
+	const uint8_t*value,size_t value_length){
+	size_t size=ns_xattr_entry_size(name_length,value_length);
+	if(!copy||size<4U)return EINVAL;
+	for(unsigned segment=0;segment<2U;segment++){
+		size_t offset=copy->offset[segment],capacity=copy->capacity[segment];
+		size_t minimum=copy->header[segment]?
+			F2FS_NS_XATTR_HEADER_SIZE:0;
+		if(!copy->output[segment]||capacity<minimum+4U||
+			capacity<offset||offset<minimum||
+			(!copy->header[segment]&&offset!=0)||capacity-offset<4U||
+			size>capacity-offset-4U)continue;
+		copy->output[segment][offset]=index;
+		copy->output[segment][offset+1]=(uint8_t)name_length;
+		ns_put_le16(copy->output[segment]+offset+2,(uint16_t)value_length);
+		memcpy(copy->output[segment]+offset+4U,name,name_length);
+		memcpy(copy->output[segment]+offset+4U+name_length,value,value_length);
+		copy->offset[segment]+=size;
+		return 0;
+	}
+	return ENOSPC;
+}
+
+static int ns_xattr_segments_copy_visit(uint8_t index,const uint8_t*name,
+	size_t name_length,const uint8_t*value,size_t value_length,void*arg){
+	ns_xattr_segments_copy*copy=arg;
+	bool match=index==copy->index&&name_length==copy->name_length&&
+		(!name_length||!memcmp(name,copy->name,name_length));
+	if(match){
+		copy->found=true;
+		return 0;
+	}
+	return ns_xattr_segments_append(copy,index,name,name_length,value,value_length);
+}
+
+static int ns_xattr_segment_init(uint8_t*data,size_t bytes,bool header,
+	size_t*offset){
+	if(!offset)return EINVAL;
+	*offset=0;
+	if(!bytes)return 0;
+	if(!data)return EINVAL;
+	memset(data,0,bytes);
+	if(!header)return 0;
+	if(bytes<F2FS_NS_XATTR_HEADER_SIZE+4U)return 0;
+	ns_put_le32(data,F2FS_NS_XATTR_MAGIC);
+	ns_put_le32(data+4,1U);
+	*offset=F2FS_NS_XATTR_HEADER_SIZE;
+	return 0;
+}
+
+int f2fs_ns_xattr_segments_update(const void*inline_data,size_t inline_size,
+	const void*external_data,size_t external_size,void*inline_output,
+	void*external_output,uint8_t index,const uint8_t*name,size_t name_length,
+	const void*value,size_t value_length,unsigned flags,bool remove,
+	size_t*inline_used,size_t*external_used){
+	ns_xattr_segments_copy copy={
+		.index=index,.name=name,.name_length=name_length,
+		.output={inline_output,external_output},
+		.capacity={inline_size,external_size},
+		.header={true,inline_size==0},
+	};
+	int r;
+	if(!index||(name_length&&!name)||name_length>F2FS_NS_NAME_MAX||
+		(value_length&&!value)||value_length>UINT16_MAX)return EINVAL;
+	if(flags&~(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE)||
+		flags==(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE))return EINVAL;
+	if((r=ns_xattr_segment_init(inline_output,inline_size,copy.header[0],
+		&copy.offset[0])))return r;
+	if((r=ns_xattr_segment_init(external_output,external_size,copy.header[1],
+		&copy.offset[1])))return r;
+	if((r=ns_xattr_scan_segment(inline_data,inline_size,copy.header[0],
+		ns_xattr_segments_copy_visit,&copy,NULL)))goto out;
+	if((r=ns_xattr_scan_segment(external_data,external_data?external_size:0,
+		copy.header[1],
+		ns_xattr_segments_copy_visit,&copy,NULL)))goto out;
+	if(remove){
+		if(!copy.found){r=ENODATA;goto out;}
+	}else{
+		if(copy.found&&(flags&F2FS_NS_XATTR_CREATE)){r=EEXIST;goto out;}
+		if(!copy.found&&(flags&F2FS_NS_XATTR_REPLACE)){r=ENODATA;goto out;}
+		if((r=ns_xattr_segments_append(&copy,index,name,name_length,value,
+			value_length)))goto out;
+	}
+	if(inline_used)*inline_used=copy.offset[0];
+	if(external_used)*external_used=copy.offset[1];
+	r=0;
+out:
+	if(r){
+		if(inline_output)memset(inline_output,0,inline_size);
+		if(external_output)memset(external_output,0,external_size);
+	}
+	return r;
+}
+
 int f2fs_ns_validate_context(const void*data,size_t bytes,
 	fscrypt_context_info*context){
 	return fscrypt_context_decode(data,bytes,context);
@@ -774,15 +953,46 @@ static uint32_t ns_inode_checksum(optical_super*super,const uint8_t*raw){
 	return f2fs_crc32(checksum,raw+372U,F2FS_BLOCK_SIZE-372U);
 }
 
+static int ns_inode_node_validate(const uint8_t*raw,uint32_t ino){
+	if(!raw||!ino||ns_le32(raw+F2FS_NODE_FOOTER_OFFSET)!=ino||
+		ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+4U)!=ino||
+		(ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+8U)>>3)!=0)return EUCLEAN;
+	return 0;
+}
+
+static int ns_xattr_node_validate(const uint8_t*raw,uint32_t nid,
+	uint32_t ino){
+	if(!raw||!nid||!ino||ns_le32(raw+F2FS_NODE_FOOTER_OFFSET)!=nid||
+		ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+4U)!=ino||
+		(ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+8U)>>3)!=NS_XATTR_NODE_OFFSET)
+		return EUCLEAN;
+	return 0;
+}
+
+static int ns_inode_context_get(f2fs_ns_store*store,uint32_t ino,
+	const uint8_t*raw,fscrypt_context_info*context);
+
 static int ns_inode_get_hook(void*ctx,uint32_t ino,f2fs_ns_inode*inode){
 	f2fs_ns_store*store;
 	uint8_t*raw;
+	fscrypt_context_info context={0};
 	uint32_t extra=0,xattrs=0;
+	bool context_present;
 	int r;
 	if(!ino||!inode)return EINVAL;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
-	if(ns_le32(raw+F2FS_NODE_FOOTER_OFFSET)!=ino)return EIO;
+	if((r=ns_inode_node_validate(raw,ino)))return r;
+	r=ns_inode_context_get(store,ino,raw,&context);
+	if(r!=0&&r!=ENODATA){
+		crypto_memzero(&context,sizeof(context));
+		return r;
+	}
+	context_present=!r;
+	if(context_present!=((raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)!=0)){
+		crypto_memzero(&context,sizeof(context));
+		return EUCLEAN;
+	}
 	memset(inode,0,sizeof(*inode));
 	inode->ino=ino;
 	inode->mode=ns_le16(raw+NS_INODE_MODE);
@@ -793,58 +1003,63 @@ static int ns_inode_get_hook(void*ctx,uint32_t ino,f2fs_ns_inode*inode){
 	inode->parent_ino=ns_le32(raw+NS_INODE_PARENT);
 	inode->dir_depth=(uint8_t)ns_le32(raw+NS_INODE_DEPTH);
 	inode->dir_level=raw[NS_INODE_DIR_LEVEL];
-	inode->encrypted=(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)!=0;
+	inode->encrypted=context_present;
 	inode->times.access=(int64_t)optical_le64(raw+NS_INODE_ATIME);
 	inode->times.change=(int64_t)optical_le64(raw+NS_INODE_CTIME);
 	inode->times.modify=(int64_t)optical_le64(raw+NS_INODE_MTIME);
 	inode->times.access_nsec=ns_le32(raw+NS_INODE_ATIME_NSEC);
 	inode->times.change_nsec=ns_le32(raw+NS_INODE_CTIME_NSEC);
 	inode->times.modify_nsec=ns_le32(raw+NS_INODE_MTIME_NSEC);
-	if((r=ns_inode_layout(store->super,raw,&extra,&xattrs,NULL,NULL,NULL,NULL)))return r;
-	if(xattrs>UINT8_MAX)return EIO;
+	if((r=ns_inode_layout(store->super,raw,&extra,&xattrs,NULL,NULL,NULL,NULL))){
+		crypto_memzero(&context,sizeof(context));
+		return r;
+	}
+	if(xattrs>UINT8_MAX){
+		crypto_memzero(&context,sizeof(context));
+		return EIO;
+	}
 	inode->inline_xattr_words=(uint8_t)xattrs;
 	if(f2fs_volume_of(store->super)->feature&F2FS_FEATURE_INODE_CHKSUM){
-		if(!(inode->inline_flags&F2FS_EXTRA_ATTR)||extra<12U)return EIO;
-		if(ns_le32(raw+368U)!=ns_inode_checksum(store->super,raw))return EIO;
+		if(!(inode->inline_flags&F2FS_EXTRA_ATTR)||extra<12U){
+			crypto_memzero(&context,sizeof(context));
+			return EIO;
+		}
+		if(ns_le32(raw+368U)!=ns_inode_checksum(store->super,raw)){
+			crypto_memzero(&context,sizeof(context));
+			return EIO;
+		}
 	}
+	crypto_memzero(&context,sizeof(context));
 	return 0;
 }
 
 static int ns_inode_context_get(f2fs_ns_store*store,uint32_t ino,const uint8_t*raw,
 	fscrypt_context_info*context){
-	uint8_t*xraw=NULL,*xattrs=NULL,wire[FSCRYPT_CONTEXT_V2_SIZE];
+	uint8_t*xraw=NULL,wire[FSCRYPT_CONTEXT_V2_SIZE];
 	uint32_t xnid;
-	size_t inline_offset,inline_size,total,alloc_size,value_size=0;
+	size_t inline_offset,inline_size,value_size=0;
 	int r;
-	if(ns_le32(raw+F2FS_NODE_FOOTER_OFFSET+4)!=ino)return EUCLEAN;
-	if(!(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED))return ENODATA;
+	if(!store||!raw||!context)return EINVAL;
+	if((r=ns_inode_node_validate(raw,ino)))return r;
 	if((r=ns_inode_layout(store->super,raw,NULL,NULL,&inline_offset,
 		&inline_size,NULL,NULL)))return r;
-	if(inline_size>SIZE_MAX-F2FS_BLOCK_SIZE)return EOVERFLOW;
-	if(inline_size>SIZE_MAX-NS_XATTR_VALID_SIZE)return EOVERFLOW;
-	total=inline_size+NS_XATTR_VALID_SIZE;
-	alloc_size=inline_size+F2FS_BLOCK_SIZE;
-	if(!(xattrs=calloc(1,alloc_size)))return ENOMEM;
-	if(inline_size)memcpy(xattrs,raw+inline_offset,inline_size);
 	xnid=ns_le32(raw+NS_INODE_XATTR_NID);
 	if(xnid){
 		if(store->tx){
 			if((r=f2fs_tx_node(store->tx,xnid,&xraw)))goto out;
-			memcpy(xattrs+inline_size,xraw,NS_XATTR_VALID_SIZE);
 		}else{
-			xraw=xattrs+inline_size;
+			if(!(xraw=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
 			if((r=f2fs_node_read(store->super,xnid,xraw)))goto out;
 		}
-		if(ns_le32(xraw+F2FS_NODE_FOOTER_OFFSET+4)!=ino||
-			(ns_le32(xraw+F2FS_NODE_FOOTER_OFFSET+8)>>3)!=(UINT32_MAX>>3)){r=EUCLEAN;goto out;}
+		if((r=ns_xattr_node_validate(xraw,xnid,ino)))goto out;
 	}
-	r=f2fs_ns_xattr_get(xattrs,total,F2FS_NS_XATTR_INDEX_ENCRYPTION,
+	r=f2fs_ns_xattr_segments_get(inline_size?raw+inline_offset:NULL,inline_size,
+		xraw, xnid?NS_XATTR_VALID_SIZE:0,F2FS_NS_XATTR_INDEX_ENCRYPTION,
 		(const uint8_t*)NS_XATTR_CONTEXT_NAME,1U,wire,sizeof(wire),&value_size);
-	if(r==ENODATA)r=EIO;
 	if(!r)r=fscrypt_context_decode(wire,value_size,context);
 out:
 	crypto_memzero(wire,sizeof(wire));
-	f2fs_free(xattrs,alloc_size);
+	if(xraw&&!store->tx)f2fs_free(xraw,F2FS_BLOCK_SIZE);
 	return r;
 }
 
@@ -863,9 +1078,20 @@ static int ns_inode_crypt_setup(optical_super*super,f2fs_tx*tx,uint32_t ino,
 	int r;
 	if(!super||!raw||!out||!ino)return EINVAL;
 	*out=NULL;
-	if(!(volume=f2fs_volume_of(super))||!(volume->feature&F2FS_FEATURE_ENCRYPT))return ENOTSUP;
+	if((r=ns_inode_node_validate(raw,ino)))return r;
+	if(!(volume=f2fs_volume_of(super)))return EINVAL;
 	if(casefolded&&!(volume->feature&F2FS_FEATURE_CASEFOLD))return ENOTSUP;
-	if((r=ns_inode_context_get(&store,ino,raw,&context)))return r;
+	if((r=ns_inode_context_get(&store,ino,raw,&context)))
+		return r==ENODATA&&(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)?
+			EUCLEAN:r;
+	if(!(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)){
+		r=EUCLEAN;
+		goto out;
+	}
+	if(!(volume->feature&F2FS_FEATURE_ENCRYPT)){
+		r=ENOTSUP;
+		goto out;
+	}
 	unsigned bits=context.policy.log2_data_unit_size?:12U;
 	if(bits<12U)geometry.file_dun_bits+=12U-bits;
 	if(!(ref=calloc(1,sizeof(*ref)))){r=ENOMEM;goto out;}
@@ -928,12 +1154,23 @@ static int ns_inode_write_hook(void*ctx,const f2fs_ns_inode*inode){
 	f2fs_ns_store*store;
 	f2fs_volume*volume;
 	uint8_t*raw;
+	fscrypt_context_info context={0};
+	bool context_present;
 	int r;
 	if(!inode||!inode->ino||inode->times.access_nsec>=1000000000U||
 		inode->times.change_nsec>=1000000000U||
 		inode->times.modify_nsec>=1000000000U)return EINVAL;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=f2fs_tx_node(store->tx,inode->ino,&raw)))return r;
+	if((r=ns_inode_node_validate(raw,inode->ino)))return r;
+	r=ns_inode_context_get(store,inode->ino,raw,&context);
+	if(r!=0&&r!=ENODATA){
+		crypto_memzero(&context,sizeof(context));
+		return r;
+	}
+	context_present=!r;
+	crypto_memzero(&context,sizeof(context));
+	if(context_present!=inode->encrypted)return EUCLEAN;
 	volume=f2fs_volume_of(store->super);
 	if((inode->flags&F2FS_CASEFOLD_FL)&&
 		(!S_ISDIR(inode->mode)||!(volume->feature&F2FS_FEATURE_CASEFOLD)))
@@ -1049,6 +1286,7 @@ static int ns_dir_info_hook(void*ctx,uint32_t ino,f2fs_ns_dir_info*info){
 		};
 		return 0;
 	}
+	if(inode.size>F2FS_DIRECTORY_MAX)return EFBIG;
 	if(inode.size>UINT32_MAX)return EFBIG;
 	*info=(f2fs_ns_dir_info){
 		.blocks=(uint32_t)((inode.size+F2FS_NS_BLOCK_SIZE-1U)/F2FS_NS_BLOCK_SIZE),
@@ -1108,7 +1346,7 @@ static int ns_dir_resize_hook(void*ctx,uint32_t ino,uint64_t size){
 	f2fs_ns_store*store;
 	f2fs_ns_inode inode;
 	int r;
-	if(size>UINT32_MAX)return EFBIG;
+	if(size>F2FS_DIRECTORY_MAX||size>UINT32_MAX)return EFBIG;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=ns_inode_get_hook(ctx,ino,&inode)))return r;
 	if(!S_ISDIR(inode.mode))return ENOTDIR;
@@ -1201,6 +1439,7 @@ static int ns_data_write_hook(void*ctx,uint32_t ino,uint64_t offset,
 	if((!data&&bytes)||offset>UINT64_MAX-bytes)return EINVAL;
 	if(!bytes)return 0;
 	end=offset+bytes;
+	if(end>(uint64_t)UINT32_MAX*F2FS_NS_BLOCK_SIZE)return EFBIG;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=ns_inode_get_hook(ctx,ino,&inode)))return r;
 	if(!S_ISREG(inode.mode)&&!S_ISLNK(inode.mode))return EISDIR;
@@ -1222,12 +1461,14 @@ static int ns_data_write_hook(void*ctx,uint32_t ino,uint64_t offset,
 
 static int ns_write_encoded_symlink(void*ctx,uint32_t ino,const void*payload,size_t size){
 	f2fs_ns_store*store;
+	f2fs_ns_inode inode;
 	uint8_t*raw;
 	int r=ns_store_tx(ctx,&store);
 	if(r)return r;
 	if(!payload||size<18U||size>=F2FS_BLOCK_SIZE||ns_le16(payload)!=size-2U)return EINVAL;
+	if((r=ns_inode_get_hook(ctx,ino,&inode)))return r;
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
-	if(!S_ISLNK(ns_le16(raw))||!(raw[NS_INODE_ADVISE]&NS_FADVISE_ENCRYPTED)||
+	if(!S_ISLNK(inode.mode)||!inode.encrypted||
 		(raw[NS_INODE_INLINE]&F2FS_INLINE_DATA))return EINVAL;
 	/* The payload has CTS framing already; this write still uses default-key. */
 	return ns_data_write_range(store,ino,0,payload,size);
@@ -1244,14 +1485,15 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 	uint64_t old_size,first,last;
 	int r=0;
 	if(size>UINT64_MAX-F2FS_NS_BLOCK_SIZE)return EFBIG;
+	if(size>(uint64_t)UINT32_MAX*F2FS_NS_BLOCK_SIZE)return EFBIG;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=ns_inode_get_hook(ctx,ino,&inode)))goto out;
 	if(!S_ISREG(inode.mode)&&!S_ISLNK(inode.mode)){r=EISDIR;goto out;}
 	if(inode.encrypted&&!S_ISREG(inode.mode)){r=ENOTSUP;goto out;}
-	if(inode.flags&F2FS_COMPR_FL){r=ENOTSUP;goto out;}
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))goto out;
 	if(inode.encrypted&&
 		(r=f2fs_prepare_contents(store->super,store->tx,raw,ino,&ref,&key)))goto out;
+	if(inode.flags&F2FS_COMPR_FL){r=ENOTSUP;goto out;}
 	if((r=ns_inode_layout(store->super,raw,NULL,NULL,NULL,NULL,&data_offset,
 		&capacity)))goto out;
 	old_size=inode.size;
@@ -1261,6 +1503,7 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 			else if(size>old_size)memset(raw+data_offset+old_size,0,(size_t)(size-old_size));
 			if(size)inode.inline_flags|=F2FS_DATA_EXIST;
 			else inode.inline_flags&=(uint8_t)~F2FS_DATA_EXIST;
+				r=ns_inode_write_hook(ctx,&inode);
 			goto out;
 		}
 		if(ref){r=ENOTSUP;goto out;}
@@ -1282,8 +1525,11 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 		first=(size+F2FS_NS_BLOCK_SIZE-1U)/F2FS_NS_BLOCK_SIZE;
 		last=(old_size+F2FS_NS_BLOCK_SIZE-1U)/F2FS_NS_BLOCK_SIZE;
 		if(last>UINT32_MAX+UINT64_C(1)){r=EFBIG;goto out;}
-		for(uint64_t logical=first;logical<last;logical++)
-			if((r=f2fs_tx_punch_data(store->tx,ino,(uint32_t)logical)))goto out;
+		for(uint64_t logical=first;logical<last;logical++){
+			if(ref&&(r=f2fs_contents_ctx(ref->info,&key,logical,&crypto)))goto out;
+			if((r=f2fs_tx_punch_data(store->tx,ino,(uint32_t)logical,
+				ref?&crypto:NULL)))goto out;
+		}
 	}
 out:
 	if(page)f2fs_free(page,F2FS_NS_BLOCK_SIZE);
@@ -1296,31 +1542,28 @@ static int ns_xattr_update(void*ctx,uint32_t ino,uint8_t index,
 	const uint8_t*name,size_t name_length,const void*value,size_t value_length,
 	unsigned flags,bool remove){
 	f2fs_ns_store*store;
-	f2fs_ns_inode inode;
-	uint8_t*raw,*xraw=NULL,*buffer=NULL;
-	uint32_t xnid,extra;
-	size_t inline_offset,inline_size,total,used=0;
+	uint8_t*raw,*xraw=NULL,*inline_output=NULL,*external_output=NULL;
+	uint32_t xnid;
+	size_t inline_offset,inline_size,inline_used=0,external_used=0;
 	int r;
 	if((r=ns_store_tx(ctx,&store)))return r;
-	if((r=ns_inode_get_hook(ctx,ino,&inode)))return r;
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
-	if((r=ns_inode_layout(store->super,raw,&extra,NULL,&inline_offset,
+	if((r=ns_inode_node_validate(raw,ino)))return r;
+	if((r=ns_inode_layout(store->super,raw,NULL,NULL,&inline_offset,
 		&inline_size,NULL,NULL)))return r;
-	if(inline_size>SIZE_MAX-NS_XATTR_VALID_SIZE)return EOVERFLOW;
-	total=inline_size+NS_XATTR_VALID_SIZE;
-	if(!(buffer=calloc(1,total)))return ENOMEM;
-	if(inline_size)memcpy(buffer,raw+inline_offset,inline_size);
 	xnid=ns_le32(raw+NS_INODE_XATTR_NID);
 	if(xnid){
 		if((r=f2fs_tx_node(store->tx,xnid,&xraw)))goto out;
-		memcpy(buffer+inline_size,xraw,NS_XATTR_VALID_SIZE);
+		if((r=ns_xattr_node_validate(xraw,xnid,ino)))goto out;
 	}
-	if(remove)r=f2fs_ns_xattr_remove(buffer,total,index,name,name_length,&used);
-	else r=f2fs_ns_xattr_set(buffer,total,index,name,name_length,value,
-		value_length,flags,&used);
-	if(r)goto out;
-	if(used==F2FS_NS_XATTR_HEADER_SIZE||used+sizeof(uint32_t)<=inline_size){
-		if(inline_size)memcpy(raw+inline_offset,buffer,inline_size);
+	if(inline_size&&!(inline_output=calloc(1,inline_size))){r=ENOMEM;goto out;}
+	if(!(external_output=calloc(1,NS_XATTR_VALID_SIZE))){r=ENOMEM;goto out;}
+	if((r=f2fs_ns_xattr_segments_update(inline_size?raw+inline_offset:NULL,inline_size,
+		xraw,NS_XATTR_VALID_SIZE,inline_output,external_output,index,
+		name,name_length,value,value_length,flags,remove,&inline_used,
+		&external_used)))goto out;
+	if(inline_size)memcpy(raw+inline_offset,inline_output,inline_size);
+	if(external_used<=(inline_size?0U:F2FS_NS_XATTR_HEADER_SIZE)){
 		if(xnid){
 			if((r=f2fs_tx_drop_node(store->tx,xnid)))goto out;
 			ns_put_le32(raw+NS_INODE_XATTR_NID,0);
@@ -1331,13 +1574,14 @@ static int ns_xattr_update(void*ctx,uint32_t ino,uint8_t index,
 		if((r=f2fs_tx_new_node(store->tx,ino,NS_XATTR_NODE_OFFSET,&xnid,&xraw)))goto out;
 		ns_put_le32(raw+NS_INODE_XATTR_NID,xnid);
 	}
-	if(inline_size)memcpy(raw+inline_offset,buffer,inline_size);
+	if((r=ns_xattr_node_validate(xraw,xnid,ino)))goto out;
 	memset(xraw,0,NS_XATTR_VALID_SIZE);
-	memcpy(xraw,buffer+inline_size,NS_XATTR_VALID_SIZE);
+	memcpy(xraw,external_output,NS_XATTR_VALID_SIZE);
+	(void)inline_used;
 	r=0;
 out:
-	if(buffer)f2fs_free(buffer,total);
-	(void)extra;
+	if(inline_output)f2fs_free(inline_output,inline_size);
+	if(external_output)f2fs_free(external_output,NS_XATTR_VALID_SIZE);
 	return r;
 }
 
@@ -1605,8 +1849,10 @@ static int ns_dir_find_prepared(const f2fs_ns_store_ops*ops,uint32_t dir,
 	unsigned depth;
 	bool strict=false;
 	int r;
+	if(entry)memset(entry,0,sizeof(*entry));
 	if(!ops->dir_info||!ops->dir_read)return ENOTSUP;
 	if((r=ops->dir_info(ops->ctx,dir,&info)))return r;
+	if(!info.inline_dir&&!info.blocks)return EUCLEAN;
 	if((r=ns_name_crypto_ref(ops,dir,name,&ref,&unicode,&strict)))return r;
 	if(info.inline_dir){
 		f2fs_ns_dir_view view;
@@ -1693,6 +1939,7 @@ int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,size_t index,
 	if((r=ops->inode_get(ops->ctx,dir,&inode)))goto out;
 	if(!S_ISDIR(inode.mode)){r=ENOTDIR;goto out;}
 	if((r=ops->dir_info(ops->ctx,dir,&info)))goto out;
+	if(!info.inline_dir&&!info.blocks){r=EUCLEAN;goto out;}
 	if(inode.encrypted){
 		r=ns_inode_crypt_get_mode(store->super,store->tx,dir,false,
 			(inode.flags&F2FS_CASEFOLD_FL)!=0,&ref);
@@ -1706,10 +1953,10 @@ int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,size_t index,
 	uint32_t blocks=info.inline_dir?1U:info.blocks;
 	for(uint32_t block=0;block<blocks;block++){
 		f2fs_ns_dir_view view;
+		f2fs_ns_entry entry;
 		uint16_t cursor=0;
 		if((r=ops->dir_read(ops->ctx,dir,block,raw,bytes)))goto out;
 		if((r=f2fs_ns_dir_view_init(&view,raw,bytes,info.inline_dir)))goto out;
-		f2fs_ns_entry entry;
 		while(!(r=f2fs_ns_dir_next(&view,&cursor,&entry))){
 			if(ordinal++!=index)continue;
 			if((entry.name_length==1U&&entry.name[0]=='.')||
@@ -1723,14 +1970,19 @@ int f2fs_ns_readdir(const f2fs_ns_store_ops*ops,uint32_t dir,size_t index,
 			}else if(inode.encrypted&&!ref){
 				r=fscrypt_fname_to_nokey(entry.name,entry.name_length,
 					entry.hash&~F2FS_HASH_COL_BIT,0,name,capacity);
-			}else if(inode.encrypted){
-				size_t length=0;
-				r=fscrypt_fname_decrypt(ref->info,entry.name,entry.name_length,
-					name,capacity-1U,&length);
-				if(!r){
-					if((r=ns_name_check((const uint8_t*)name,length,false)))r=EUCLEAN;
-					else name[length]=0;
-				}
+				}else if(inode.encrypted){
+					size_t length=0;
+					uint8_t*decoded=malloc(entry.name_length);
+					if(!decoded){r=ENOMEM;goto out;}
+					r=fscrypt_fname_decrypt(ref->info,entry.name,entry.name_length,
+						decoded,entry.name_length,&length);
+					if(!r){
+						if(length>=capacity)r=ENAMETOOLONG;
+						else if((r=ns_name_check(decoded,length,false)))r=EUCLEAN;
+						else{memcpy(name,decoded,length);name[length]=0;}
+					}
+					crypto_memzero(decoded,entry.name_length);
+					free(decoded);
 			}else{
 				if(entry.name_length>=capacity)r=ENAMETOOLONG;
 				else{
@@ -1758,14 +2010,50 @@ out:
 	return r;
 }
 
+static int ns_dir_count_entries(const f2fs_ns_store_ops*ops,uint32_t dir,
+	const f2fs_ns_dir_info*info,size_t*count){
+	uint8_t*raw=NULL;
+	size_t bytes,entries=0;
+	uint32_t blocks;
+	int r=0;
+	if(!ops||!info||!count||!ops->dir_read)return EINVAL;
+	bytes=info->inline_dir?info->inline_bytes:F2FS_NS_BLOCK_SIZE;
+	blocks=info->inline_dir?1U:info->blocks;
+	if(!bytes||!blocks)return EUCLEAN;
+	if(!(raw=malloc(bytes)))return ENOMEM;
+	for(uint32_t block=0;block<blocks;block++){
+		f2fs_ns_dir_view view;
+		f2fs_ns_entry entry;
+		uint16_t cursor=0;
+		if((r=ops->dir_read(ops->ctx,dir,block,raw,bytes)))break;
+		if((r=f2fs_ns_dir_view_init(&view,raw,bytes,info->inline_dir)))break;
+		while(!(r=f2fs_ns_dir_next(&view,&cursor,&entry))){
+			if((entry.name_length==1U&&entry.name[0]=='.')||
+				(entry.name_length==2U&&entry.name[0]=='.'&&entry.name[1]=='.'))
+				continue;
+			entries++;
+			if(entries>F2FS_DIRECTORY_ENTRIES_MAX){r=EFBIG;break;}
+		}
+		if(r!=ENOENT)break;
+		r=0;
+	}
+	memset(raw,0,bytes);
+	free(raw);
+	if(!r)*count=entries;
+	return r;
+}
+
 static int ns_dir_write_new(const f2fs_ns_store_ops*ops,uint32_t dir,
 	f2fs_ns_dir_info*info,const f2fs_ns_name*name,uint32_t ino,uint8_t type){
 	f2fs_inode_crypt_ref*ref=NULL;
 	const fs_unicode_map*unicode=NULL;
 	uint8_t*raw=NULL;
 	size_t inline_bytes=0;
+	size_t entry_count=0;
 	bool strict=false;
 	int r=ENOSPC;
+	if((r=ns_dir_count_entries(ops,dir,info,&entry_count)))return r;
+	if(entry_count>=F2FS_DIRECTORY_ENTRIES_MAX)return EFBIG;
 	if((r=ns_name_crypto_ref(ops,dir,name,&ref,&unicode,&strict)))return r;
 	if(info->inline_dir){
 		f2fs_ns_dir_view view;
@@ -1853,8 +2141,8 @@ static int ns_dir_remove_name(const f2fs_ns_store_ops*ops,uint32_t dir,
 	uint8_t*raw=NULL;
 	bool strict=false;
 	int r;
-	if(name->no_key)return ENOKEY;
 	if((r=ops->dir_info(ops->ctx,dir,&info)))return r;
+	if(!info.inline_dir&&!info.blocks)return EUCLEAN;
 	if((r=ns_name_crypto_ref(ops,dir,name,&ref,&unicode,&strict)))return r;
 	if(info.inline_dir){
 		f2fs_ns_dir_view view;
@@ -1930,6 +2218,7 @@ static int ns_dir_empty_store(const f2fs_ns_store_ops*ops,uint32_t dir,bool*empt
 	if(!empty)return EINVAL;
 	if((r=ops->dir_info(ops->ctx,dir,&info)))return r;
 	*empty=true;
+	if(!info.inline_dir&&!info.blocks)return EUCLEAN;
 	if(info.inline_dir){
 		f2fs_ns_dir_view view;
 		if(!(raw=malloc(info.inline_bytes)))return ENOMEM;
@@ -2104,9 +2393,9 @@ static int ns_create_common(const f2fs_ns_store_ops*ops,uint32_t parent,
 		inode.flags|=F2FS_CASEFOLD_FL;
 	if(!S_ISDIR(mode)&&inode.encrypted){
 		inode.inline_flags&=(uint8_t)~(F2FS_INLINE_DATA|F2FS_DATA_EXIST);
-		if((r=ops->inode_write(ops->ctx,&inode)))goto fail;
 	}
 	if((r=ns_write_context(ops,parent,&inode)))goto fail;
+	if(inode.encrypted&&(r=ops->inode_write(ops->ctx,&inode)))goto fail;
 	if(S_ISDIR(mode)&&(r=ns_init_directory(ops,&inode,parent)))goto fail;
 	if(target){
 		if(target_length>4096U){r=ENAMETOOLONG;goto fail;}
@@ -2176,6 +2465,7 @@ int f2fs_ns_link(const f2fs_ns_store_ops*ops,uint32_t parent,
 	if((r=ops->inode_get(ops->ctx,parent,&parent_inode)))goto fail;
 	if(!S_ISDIR(parent_inode.mode)){r=ENOTDIR;goto fail;}
 	if((r=ops->inode_get(ops->ctx,source,&inode)))goto fail;
+	if(!inode.links){r=ENOENT;goto fail;}
 	if((r=ns_context_permitted(ops,&parent_inode,&inode)))goto fail;
 	if(S_ISDIR(inode.mode)){r=EPERM;goto fail;}
 	if((r=ns_name(ops,parent,name,length,&prepared)))goto fail;
@@ -2197,8 +2487,8 @@ fail:
 	return ns_tx_finish(ops,transaction,r);
 }
 
-int f2fs_ns_unlink(const f2fs_ns_store_ops*ops,uint32_t parent,
-	const uint8_t*name,size_t length,bool directory){
+int f2fs_ns_unlink_expected(const f2fs_ns_store_ops*ops,uint32_t parent,
+	const uint8_t*name,size_t length,uint32_t expected_ino,bool directory){
 	f2fs_ns_inode parent_inode,inode;
 	f2fs_ns_name prepared;
 	f2fs_ns_entry entry;
@@ -2210,6 +2500,7 @@ int f2fs_ns_unlink(const f2fs_ns_store_ops*ops,uint32_t parent,
 	if(!S_ISDIR(parent_inode.mode)){r=ENOTDIR;goto fail;}
 	if((r=ns_name(ops,parent,name,length,&prepared)))goto fail;
 	if((r=ns_dir_find_prepared(ops,parent,&prepared,&entry)))goto fail;
+	if(expected_ino&&entry.ino!=expected_ino){r=ESTALE;goto fail;}
 	if((r=ops->inode_get(ops->ctx,entry.ino,&inode)))goto fail;
 	if(directory!=S_ISDIR(inode.mode)){r=directory?ENOTDIR:EISDIR;goto fail;}
 	if(S_ISDIR(inode.mode)){
@@ -2235,6 +2526,11 @@ fail:
 	return ns_tx_finish(ops,transaction,r);
 }
 
+int f2fs_ns_unlink(const f2fs_ns_store_ops*ops,uint32_t parent,
+	const uint8_t*name,size_t length,bool directory){
+	return f2fs_ns_unlink_expected(ops,parent,name,length,0,directory);
+}
+
 static int ns_parent_cycle(const f2fs_ns_store_ops*ops,uint32_t source,
 	uint32_t parent){
 	f2fs_ns_inode inode;
@@ -2249,9 +2545,10 @@ static int ns_parent_cycle(const f2fs_ns_store_ops*ops,uint32_t source,
 	return ELOOP;
 }
 
-int f2fs_ns_rename(const f2fs_ns_store_ops*ops,uint32_t old_parent,
-	const uint8_t*old_name,size_t old_length,uint32_t new_parent,
-	const uint8_t*new_name,size_t new_length){
+int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
+	uint32_t old_parent,const uint8_t*old_name,size_t old_length,
+	uint32_t expected_ino,bool target_present,uint32_t target_ino,
+	uint32_t new_parent,const uint8_t*new_name,size_t new_length){
 	f2fs_ns_inode old_dir,new_dir,source,victim={0};
 	f2fs_ns_name old_prepared,new_prepared;
 	f2fs_ns_entry source_entry,victim_entry;
@@ -2266,6 +2563,7 @@ int f2fs_ns_rename(const f2fs_ns_store_ops*ops,uint32_t old_parent,
 	if((r=ns_name(ops,old_parent,old_name,old_length,&old_prepared)))goto fail;
 	if((r=ns_name(ops,new_parent,new_name,new_length,&new_prepared)))goto fail;
 	if((r=ns_dir_find_prepared(ops,old_parent,&old_prepared,&source_entry)))goto fail;
+	if(expected_ino&&source_entry.ino!=expected_ino){r=ESTALE;goto fail;}
 	if((r=ops->inode_get(ops->ctx,source_entry.ino,&source)))goto fail;
 	if((r=ns_context_permitted(ops,&new_dir,&source)))goto fail;
 	if(source.ino==0||source.ino==old_dir.ino){r=EINVAL;goto fail;}
@@ -2275,6 +2573,13 @@ int f2fs_ns_rename(const f2fs_ns_store_ops*ops,uint32_t old_parent,
 		!memcmp(old_prepared.bytes,new_prepared.bytes,old_prepared.length))
 		return ns_tx_finish(ops,transaction,0);
 	r=ns_dir_find_prepared(ops,new_parent,&new_prepared,&victim_entry);
+	if(target_present){
+		if(r==ENOENT){r=ESTALE;goto fail;}
+		if(r||victim_entry.ino!=target_ino){r=r? r:ESTALE;goto fail;}
+	}else if(r!=ENOENT){
+		if(!r)r=ESTALE;
+		goto fail;
+	}
 	if(r!=ENOENT){
 		if(r)goto fail;
 		if(victim_entry.ino==source.ino)
@@ -2332,6 +2637,20 @@ fail:
 	return ns_tx_finish(ops,transaction,r);
 }
 
+int f2fs_ns_rename_expected(const f2fs_ns_store_ops*ops,uint32_t old_parent,
+	const uint8_t*old_name,size_t old_length,uint32_t expected_ino,
+	uint32_t new_parent,const uint8_t*new_name,size_t new_length){
+	return f2fs_ns_rename_expected_target(ops,old_parent,old_name,old_length,
+		expected_ino,false,0,new_parent,new_name,new_length);
+}
+
+int f2fs_ns_rename(const f2fs_ns_store_ops*ops,uint32_t old_parent,
+	const uint8_t*old_name,size_t old_length,uint32_t new_parent,
+	const uint8_t*new_name,size_t new_length){
+	return f2fs_ns_rename_expected(ops,old_parent,old_name,old_length,0,
+		new_parent,new_name,new_length);
+}
+
 int f2fs_ns_truncate(const f2fs_ns_store_ops*ops,uint32_t ino,uint64_t size){
 	f2fs_ns_inode inode;
 	bool transaction=false;
@@ -2341,6 +2660,8 @@ int f2fs_ns_truncate(const f2fs_ns_store_ops*ops,uint32_t ino,uint64_t size){
 	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	if(!S_ISREG(inode.mode)&&!S_ISLNK(inode.mode)){r=EISDIR;goto fail;}
 	if((r=ops->data_truncate(ops->ctx,ino,size)))goto fail;
+	/* The data hook may change inline flags while clearing or growing data. */
+	if((r=ops->inode_get(ops->ctx,ino,&inode)))goto fail;
 	inode.size=size;
 	ns_touch(&inode,false,true,true);
 	if((r=ops->inode_write(ops->ctx,&inode)))goto fail;

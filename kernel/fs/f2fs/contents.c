@@ -3,12 +3,17 @@
 
 int f2fs_prepare_contents(optical_super*super,struct f2fs_tx*tx,const uint8_t*raw,
 	uint32_t ino,f2fs_inode_crypt_ref**ref,blk_crypto_key*key){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	bool advised;
+	int r;
+	if(!super||!raw||!ref||!key||!volume)return EINVAL;
 	*ref=NULL;
-	if(!(raw[2]&4U))return 0;
-	if(!(f2fs_volume_of(super)->feature&F2FS_FEATURE_ENCRYPT))return EUCLEAN;
+	advised=(raw[2]&4U)!=0;
 	if(!S_ISREG(optical_le16(raw)))return EOPNOTSUPP;
-	int r=tx?f2fs_inode_crypt_get(super,tx,ino,ref):
+	r=tx?f2fs_inode_crypt_get(super,tx,ino,ref):
 		f2fs_inode_crypt_from_node(super,NULL,ino,raw,ref);
+	if(r==ENODATA)return advised?EUCLEAN:0;
+	if(!(volume->feature&F2FS_FEATURE_ENCRYPT))return EUCLEAN;
 	if(r)return r;
 	if(raw[3]&F2FS_INLINE_DATA||optical_le32(raw+80)&F2FS_COMPR_FL)return EOPNOTSUPP;
 	return fscrypt_prepare_blk_key((*ref)->info,key);

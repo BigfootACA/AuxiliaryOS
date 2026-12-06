@@ -177,8 +177,9 @@ int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	return tx->error;
 }
 
-int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
+int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto){
 	if(!tx)return EINVAL;
-	if(!tx->error)tx->error=change_data(tx,ino,logical,NULL,NULL);
+	if(!tx->error)tx->error=change_data(tx,ino,logical,crypto,NULL);
 	return tx->error;
 }

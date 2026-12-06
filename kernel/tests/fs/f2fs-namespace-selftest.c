@@ -73,7 +73,7 @@ static int f2fs_ns_symlink_test_inode_write(void*ctx,
 	if(inode->ino==fixture->parent.ino)fixture->parent=*inode;
 	else if(inode->ino==fixture->child.ino){
 		fixture->child=*inode;
-		if(!fixture->context_staged&&inode->encrypted)
+		if(inode->encrypted)
 			fixture->inline_data_disabled=!(inode->inline_flags&
 				(F2FS_INLINE_DATA|F2FS_DATA_EXIST));
 	}else return EINVAL;
@@ -81,6 +81,11 @@ static int f2fs_ns_symlink_test_inode_write(void*ctx,
 }
 
 static int f2fs_ns_symlink_test_inode_drop(void*ctx,uint32_t ino){
+	(void)ctx;(void)ino;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_inode_orphan(void*ctx,uint32_t ino){
 	(void)ctx;(void)ino;
 	return 0;
 }
@@ -213,7 +218,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 	f2fs_ns_symlink_fixture*fixture=calloc(1,sizeof(*fixture));
 	f2fs_ns_store_ops ops;
 	f2fs_ns_dir_view view;
-	f2fs_ns_name dot,dotdot;
+	f2fs_ns_name dot,dotdot,committed_name;
 	f2fs_ns_entry entry;
 	f2fs_ns_inode created;
 	int r=ENOMEM;
@@ -250,6 +255,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 		.inode_create=f2fs_ns_symlink_test_inode_create,
 		.inode_write=f2fs_ns_symlink_test_inode_write,
 		.inode_drop=f2fs_ns_symlink_test_inode_drop,
+		.inode_orphan=f2fs_ns_symlink_test_inode_orphan,
 		.dir_info=f2fs_ns_symlink_test_dir_info,
 		.dir_read=f2fs_ns_symlink_test_dir_read,
 		.dir_write=f2fs_ns_symlink_test_dir_write,
@@ -266,9 +272,17 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt
 		fixture->encoded_written&&fixture->committed&&
 		created.ino==fixture->child.ino&&created.size==fixture->payload_size,
 		"encrypted symlink stages child context before encoded target I/O");
+	committed_name=fixture->name;
+	r=f2fs_ns_unlink_expected(&ops,fixture->parent.ino,
+		(const uint8_t*)"encrypted-link",14U,fixture->child.ino+1U,false);
+	check(r==ESTALE,"stale unlink refuses a replacement inode");
+	r=f2fs_ns_rename_expected(&ops,fixture->parent.ino,
+		(const uint8_t*)"encrypted-link",14U,fixture->child.ino+1U,
+		fixture->parent.ino,(const uint8_t*)"moved",5U);
+	check(r==ESTALE,"stale rename refuses a replacement inode");
 	r=f2fs_ns_dir_view_init(&view,fixture->directory,
 		sizeof(fixture->directory),true);
-	if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&fixture->name,NULL,NULL,false,&entry);
+	if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&committed_name,NULL,NULL,false,&entry);
 	check(!r&&entry.ino==fixture->child.ino&&
 		fixture->payload_size>sizeof(fixture->target),
 		"long encrypted symlink payload and encrypted dentry are committed");
@@ -588,7 +602,19 @@ static void f2fs_ns_store_bind_selftest(unsigned*passed,unsigned*failed){
 
 static int f2fs_ns_namespace_selftest(void){
 	uint8_t*block=NULL,*converted=NULL,*inline_data=NULL,*xattrs=NULL;
-	uint8_t value[]={0,1,2,3,0xfe,0xff},output[sizeof(value)];
+	uint8_t split_inline[48]={0},split_external[96]={0};
+	uint8_t split_next_inline[48],split_next_external[96];
+	uint8_t real_inline[48]={0};
+	/* Captured from mkfs.f2fs 1.17.0 external xattr nid 6: entries-only. */
+	uint8_t real_external[96]={
+		1,5,34,0,'a','t','t','r','1','v','a','l','u','e','-','1','-',
+		'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p',
+		'q','r','s','t','u','v','w','x','y','z',
+	};
+	real_inline[0]=0x11;real_inline[1]=0x20;real_inline[2]=0xf5;
+	real_inline[3]=0xf2;real_inline[4]=1;
+	uint8_t value[]={0,1,2,3,0xfe,0xff},output[sizeof(value)],real_output[34];
+	uint8_t split_value[]={7,6,5,4},split_large[12],split_output[16];
 	uint8_t*long_name=NULL;
 	uint8_t replacement[]={9,8,7,6};
 	f2fs_ns_dir_view view,inline_view,converted_view;
@@ -689,6 +715,73 @@ static int f2fs_ns_namespace_selftest(void){
 		f2fs_ns_xattr_get(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"label",5,output,sizeof(output),&value_size)==ENODATA,
 		"xattr removal clears the requested entry");
+	check(!f2fs_ns_xattr_segments_get(real_inline,sizeof(real_inline),
+		real_external,sizeof(real_external),
+		F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"attr1",5,real_output,
+		sizeof(real_output),&value_size)&&value_size==34U&&
+		real_output[0]=='v'&&real_output[33]=='z',
+		"entries-only external xattr fixture is parsed without a second header");
+	memset(split_large,0x5a,sizeof(split_large));
+	memset(split_next_inline,0,sizeof(split_next_inline));
+	memset(split_next_external,0,sizeof(split_next_external));
+	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+		split_external,sizeof(split_external),split_next_inline,
+		split_next_external,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"first",5,split_value,sizeof(split_value),
+		F2FS_NS_XATTR_CREATE,false,NULL,NULL),
+		"split xattrs create the first inline entry");
+	memcpy(split_inline,split_next_inline,sizeof(split_inline));
+	memcpy(split_external,split_next_external,sizeof(split_external));
+	memset(split_next_inline,0,sizeof(split_next_inline));
+	memset(split_next_external,0,sizeof(split_next_external));
+	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+		split_external,sizeof(split_external),split_next_inline,
+		split_next_external,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"second",6,split_large,sizeof(split_large),
+		F2FS_NS_XATTR_CREATE,false,NULL,NULL)&&
+		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+			split_next_external,sizeof(split_next_external),
+			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"first",5,output,
+			sizeof(output),&value_size)&&value_size==sizeof(split_value)&&
+		!memcmp(output,split_value,value_size)&&
+		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+			split_next_external,sizeof(split_next_external),
+			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
+			sizeof(split_output),&value_size)&&value_size==sizeof(split_large)&&
+			!memcmp(split_output,split_large,value_size),
+		"split xattrs find entries across inline and external lists");
+	memcpy(split_inline,split_next_inline,sizeof(split_inline));
+	memcpy(split_external,split_next_external,sizeof(split_external));
+	memset(split_next_inline,0,sizeof(split_next_inline));
+	memset(split_next_external,0,sizeof(split_next_external));
+	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+		split_external,sizeof(split_external),split_next_inline,
+		split_next_external,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"first",5,value,sizeof(value),
+		F2FS_NS_XATTR_REPLACE,false,NULL,NULL)&&
+		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+			split_next_external,sizeof(split_next_external),
+			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
+			sizeof(split_output),&value_size)&&value_size==sizeof(split_large)&&
+			!memcmp(split_output,split_large,value_size),
+		"split xattr replace preserves the external sibling");
+	memcpy(split_inline,split_next_inline,sizeof(split_inline));
+	memcpy(split_external,split_next_external,sizeof(split_external));
+	memset(split_next_inline,0,sizeof(split_next_inline));
+	memset(split_next_external,0,sizeof(split_next_external));
+	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+		split_external,sizeof(split_external),split_next_inline,
+		split_next_external,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"first",5,NULL,0,0,true,NULL,NULL)&&
+		f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+			split_next_external,sizeof(split_next_external),
+			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"first",5,output,
+			sizeof(output),&value_size)==ENODATA&&
+		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+			split_next_external,sizeof(split_next_external),
+			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
+			sizeof(split_output),&value_size),
+		"split xattr removal keeps the external list intact");
 	check(f2fs_ns_bucket_count(0,1)==2U&&f2fs_ns_bucket_blocks(0)==2U&&
 		!f2fs_ns_dir_block_index(0,1,1,&index)&&index==2U&&
 		!f2fs_ns_dir_block_index(1,1,0,&index)&&index==4U,

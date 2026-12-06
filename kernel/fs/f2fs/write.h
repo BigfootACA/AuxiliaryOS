@@ -80,7 +80,8 @@ extern int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,void*page);
 extern int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,const void*page);
-extern int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
+extern int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
+	const bio_crypt_ctx*crypto);
 
 /* Resolve a physical live block for foreground GC. ENOENT means free.
  * For file data verify the node path back to ino, including the slot's

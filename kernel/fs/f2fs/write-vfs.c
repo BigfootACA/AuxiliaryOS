@@ -167,8 +167,9 @@ int f2fs_file_remove(file*fo){
 	node=fo->userdata;
 	if(node->location>UINT32_MAX||parent_node->location>UINT32_MAX)return EOVERFLOW;
 	if((r=f2fs_file_namespace_bind(node->super,&store,&ops)))return r;
-	return f2fs_ns_unlink(&ops,(uint32_t)parent_node->location,
-		(const uint8_t*)fo->name,strlen(fo->name),fo->type==FILE_FOLDER);
+	return f2fs_ns_unlink_expected(&ops,(uint32_t)parent_node->location,
+		(const uint8_t*)fo->name,strlen(fo->name),(uint32_t)node->location,
+		fo->type==FILE_FOLDER);
 }
 
 int f2fs_file_get_nlink(file*fo,unsigned*links){
@@ -184,8 +185,11 @@ int f2fs_file_get_nlink(file*fo,unsigned*links){
 
 static int f2fs_file_rename_to(file*fo,file*folder,const char*name){
 	optical_node*source,*old_parent,*new_parent;
+	file*target=NULL;
 	f2fs_ns_store store;
 	f2fs_ns_store_ops ops={0};
+	uint32_t target_ino=0;
+	bool target_present=false;
 	int r;
 	if(!fo||!fo->userdata||!fo->parent||!fo->parent->userdata||
 		!folder||!folder->userdata||!name)return EINVAL;
@@ -195,10 +199,23 @@ static int f2fs_file_rename_to(file*fo,file*folder,const char*name){
 	if(source->super!=old_parent->super||source->super!=new_parent->super)return EXDEV;
 	if(source->location>UINT32_MAX||old_parent->location>UINT32_MAX||
 		new_parent->location>UINT32_MAX)return EOVERFLOW;
-	if((r=f2fs_file_namespace_bind(source->super,&store,&ops)))return r;
-	return f2fs_ns_rename(&ops,(uint32_t)old_parent->location,
-		(const uint8_t*)fo->name,strlen(fo->name),
-		(uint32_t)new_parent->location,(const uint8_t*)name,strlen(name));
+	r=f2fs_file_open(folder,&target,name,FILE_READ);
+	if(!r){
+		if(!target||!target->userdata){r=EIO;goto out;}
+		if(((optical_node*)target->userdata)->location>UINT32_MAX){r=EOVERFLOW;goto out;}
+		target_present=true;
+		target_ino=(uint32_t)((optical_node*)target->userdata)->location;
+		file_unref(target);
+		target=NULL;
+	}else if(r!=ENOENT)goto out;
+	if((r=f2fs_file_namespace_bind(source->super,&store,&ops)))goto out;
+	r=f2fs_ns_rename_expected_target(&ops,(uint32_t)old_parent->location,
+		(const uint8_t*)fo->name,strlen(fo->name),(uint32_t)source->location,
+		target_present,target_ino,(uint32_t)new_parent->location,
+		(const uint8_t*)name,strlen(name));
+out:
+	if(target)file_unref(target);
+	return r;
 }
 
 int f2fs_file_move(file*fo,file*folder){
