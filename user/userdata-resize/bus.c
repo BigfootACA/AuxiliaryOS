@@ -3,6 +3,7 @@
 #include <ipcbus.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "bus.h"
 
 #define F2FS_PATH "/kernel/fs/f2fs"
@@ -37,17 +38,56 @@ static void string(ipcbus_writer *writer,const char *key,const char *value){
 	ipcbus_write_string(writer,value);
 }
 
+static int block_read(int bus,const char *path,ipcbus_result *result){
+	if(ipcbus_read_property(bus,path,"Info",result)<0)return errno;
+	int error=0;
+	if(result->status<0)error=-result->status;
+	else if(result->flags&IPCBUS_MSGF_ERROR)error=EIO;
+	if(error)ipcbus_result_release(bus,result);
+	return error;
+}
+
+static void block_changed(int bus,int handle,const ipcbus_message *message,void *context){
+	(void)bus;(void)handle;(void)message;(void)context;
+}
+
+static int64_t milliseconds(void){
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return -1;
+	return (int64_t)now.tv_sec*1000+now.tv_nsec/1000000;
+}
+
+int resize_block_info(int bus,const char *path,ipcbus_result *result){
+	int error=block_read(bus,path,result);
+	if(error!=ENOENT&&error!=ENODEV)return error;
+	/* A checked rescan or rebind publishes new block names asynchronously. */
+	int watch=ipcbus_watch_names(bus,path,block_changed,NULL);
+	if(watch<0)return error;
+	int64_t start=milliseconds();
+	if(start>=0){
+		int64_t deadline=start+5000;
+		for(;;){
+			*result=(ipcbus_result){0};
+			error=block_read(bus,path,result);
+			if(error!=ENOENT&&error!=ENODEV)break;
+			int64_t now=milliseconds();
+			if(now<0||now>=deadline)break;
+			if(ipcbus_poll(bus,(int)(deadline-now))<0&&errno!=EINTR)break;
+		}
+	}
+	ipcbus_close(watch);
+	return error;
+}
+
 static int mapping_instance(int bus,struct resize_mapping *mapping){
 	char path[IPCBUS_PATH_MAX];
 	ipcbus_result result={0};
 	uint64_t bytes;
 	int n=snprintf(path,sizeof(path),"/kernel/block/%s",mapping->name);
 	if(n<0||(size_t)n>=sizeof(path))return ENAMETOOLONG;
-	if(ipcbus_read_property(bus,path,"Info",&result)<0)return errno;
-	int error=0;
-	if(result.status<0)error=-result.status;
-	else if(result.flags&IPCBUS_MSGF_ERROR)error=EIO;
-	else if(!read_number(result.value,"instance",&mapping->instance)||!mapping->instance||
+	int error=resize_block_info(bus,path,&result);
+	if(error)return error;
+	if(!read_number(result.value,"instance",&mapping->instance)||!mapping->instance||
 		!read_number(result.value,"size_bytes",&bytes)||bytes%512||bytes/512!=mapping->sectors)
 		error=ESTALE;
 	ipcbus_result_release(bus,&result);

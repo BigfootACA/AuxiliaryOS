@@ -27,7 +27,7 @@ enum userdata_resize_action {
 
 enum userdata_resize_mapping {
 	USERDATA_DM_ATTACHED,
-	USERDATA_DM_DETACHED, /* This run owns the retained key and detach lease. */
+	USERDATA_DM_DETACHED, /* A matching retained lease is available. */
 	USERDATA_DM_ABSENT,   /* Rebuild the mapping before continuing recovery. */
 };
 

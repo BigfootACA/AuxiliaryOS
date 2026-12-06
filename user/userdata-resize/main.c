@@ -34,14 +34,12 @@ static int block_check(struct resize_run *run,const struct resize_partition *par
 	char backing[64]){
 	ipcbus_result result={0};
 	uint64_t start,bytes,number;
-	int error=0;
-	if(ipcbus_read_property(run->bus,run->partition_path,"Info",&result)<0)return errno;
+	int error=resize_block_info(run->bus,run->partition_path,&result);
+	if(error)return error;
 	ipcbus_view view=result.value;
 	const char *parent=ipcbus_view_string(ipcbus_view_get(view,"parent"),NULL);
 	const char *name=ipcbus_view_string(ipcbus_view_get(view,"name"),NULL);
-	if(result.status<0)error=-result.status;
-	else if(result.flags&IPCBUS_MSGF_ERROR)error=EIO;
-	else if(!parent||strcmp(parent,run->disk_path)||!name||!*name||strlen(name)>=64||
+	if(!parent||strcmp(parent,run->disk_path)||!name||!*name||strlen(name)>=64||
 		!read_u64(view,"partition",&number)||number!=run->index+1||
 		!read_u64(view,"start_bytes",&start)||start%512||start/512!=part->start_sector||
 		!read_u64(view,"size_bytes",&bytes)||bytes%512||bytes/512!=part->sectors)error=ESTALE;
@@ -56,11 +54,9 @@ static int check_disk(struct resize_run *run){
 	uint64_t disk_major,disk_minor;
 	if(fstat(run->fd,&st)<0)return errno;
 	if(!S_ISBLK(st.st_mode))return ENOTBLK;
-	if(ipcbus_read_property(run->bus,run->disk_path,"Info",&result)<0)return errno;
-	int error=0;
-	if(result.status<0)error=-result.status;
-	else if(result.flags&IPCBUS_MSGF_ERROR)error=EIO;
-	else if(!read_u64(result.value,"major",&disk_major)||disk_major!=major(st.st_rdev)||
+	int error=resize_block_info(run->bus,run->disk_path,&result);
+	if(error)return error;
+	if(!read_u64(result.value,"major",&disk_major)||disk_major!=major(st.st_rdev)||
 		!read_u64(result.value,"minor",&disk_minor)||disk_minor!=minor(st.st_rdev))error=ESTALE;
 	ipcbus_result_release(run->bus,&result);
 	return error;
