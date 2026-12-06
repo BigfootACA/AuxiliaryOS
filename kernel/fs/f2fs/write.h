@@ -4,6 +4,9 @@
 
 #include "f2fs.h"
 
+/* Every int-returning write API and hook follows the native VFS convention:
+ * zero on success, positive errno on failure, including ENOSYS. */
+
 /* Serialized per volume. A transaction owns all returned pages and nids until
  * commit or abort. Readers outside the transaction see the last checkpoint. */
 typedef struct f2fs_tx f2fs_tx;
@@ -35,6 +38,9 @@ typedef struct f2fs_block_owner {
 	uint16_t slot;          /* address index within parent, zero for node */
 	uint8_t version;        /* NAT generation of parent for data */
 	f2fs_log_type log;
+	uint32_t ino;           /* owning inode, verified against the NAT/footer */
+	uint32_t logical;       /* file-relative 4096-byte page, data logs only */
+	bool encrypted_data;    /* file contents requiring a file crypto context */
 } f2fs_block_owner;
 
 /* Filesystem geometry in filesystem blocks and main-area segments/sections.
@@ -76,6 +82,10 @@ extern int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 extern int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
 
 /* Resolve a physical live block for foreground GC. ENOENT means free.
+ * For file data verify the node path back to ino, including the slot's
+ * physical address. For a data unit of size 1 << unit_bits (9..12) the
+ * first logical unit is (uint64_t)logical << (12 - unit_bits). P1 turns
+ * that index and ino into the policy DUN. Metadata has no file context.
  * A curseg in the excluded tail can be moved even when it is empty. */
 extern int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner);
 extern int f2fs_tx_rotate_logs(f2fs_tx*tx);
@@ -85,7 +95,18 @@ extern int f2fs_tx_rotate_logs(f2fs_tx*tx);
 extern int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*expected,const bio_crypt_ctx*crypto);
 /* Stage new geometry under the same exclusion as tail evacuation.
- * Abort discards it; commit publishes the matching checkpoint. */
+ * Before publishing a grow, initialize newly exposed SIT entries in both
+ * copies and clear the corresponding SSA blocks, preserving other entries
+ * in partially shared table pages. Flush initialization before publishing
+ * either superblock. For shrink, the old-geometry checkpoint must already
+ * contain all tail evacuations. Keep the device mapping at the larger size
+ * until commit succeeds. The caller must persist its resize intent before
+ * commit. Grow writes and flushes secondary then primary superblock before
+ * the new checkpoint. Shrink commits the checkpoint before secondary then
+ * primary superblock. Each boundary requires a successful flush. On an
+ * uncertain publication error, poison writes, return EUCLEAN and retain
+ * the intent for offline recovery/fsck. Success means both superblocks
+ * and the matching checkpoint are durable. Abort consumes only staging. */
 extern int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry);
 extern int f2fs_writer_sync(optical_super*super);
 

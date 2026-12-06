@@ -31,66 +31,66 @@ void f2fs_tx_abort(f2fs_tx*tx){
 
 int f2fs_tx_commit(f2fs_tx*tx){
 	(void)tx;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_node(f2fs_tx*tx,uint32_t nid,uint8_t**raw){
 	(void)tx;(void)nid;(void)raw;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_new_node(f2fs_tx*tx,uint32_t ino,uint32_t noffset,
 	uint32_t*nid,uint8_t**raw){
 	(void)tx;(void)ino;(void)noffset;(void)nid;(void)raw;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_drop_node(f2fs_tx*tx,uint32_t nid){
 	(void)tx;(void)nid;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_orphan(f2fs_tx*tx,uint32_t ino,bool add){
 	(void)tx;(void)ino;(void)add;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_read_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,void*page){
 	(void)tx;(void)ino;(void)logical;(void)crypto;(void)page;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,const void*page){
 	(void)tx;(void)ino;(void)logical;(void)crypto;(void)page;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
 	(void)tx;(void)ino;(void)logical;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_owner(f2fs_tx*tx,uint32_t block,f2fs_block_owner*owner){
 	(void)tx;(void)block;(void)owner;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*expected,const bio_crypt_ctx*crypto){
 	(void)tx;(void)block;(void)expected;(void)crypto;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_rotate_logs(f2fs_tx*tx){
 	(void)tx;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_tx_set_geometry(f2fs_tx*tx,const f2fs_resize_geometry*geometry){
 	(void)tx;(void)geometry;
-	return -ENOSYS;
+	return ENOSYS;
 }
 
 int f2fs_writer_sync(optical_super*super){
