@@ -4,7 +4,7 @@
 
 import argparse
 import asyncio
-from contextlib import ExitStack, asynccontextmanager, closing
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
 import hashlib
 import hmac
 import json
@@ -27,6 +27,10 @@ UTILS = Path(__file__).resolve().parent
 MOUNT = "/run/auxinstall/files"
 AUXFS = "exec:auxfs --mount " + MOUNT
 STATUS = "localabstract:auxinstall.status.v1"
+BUSY = 8
+TRANSACTION = 9  # a transaction that does not allow the command
+BUSY_REPLY = b'{"v":1,"ok":false,"error":16}\n'
+SHELL_SESSIONS = 3  # what the service lets the shell user hold at once
 
 
 def uint(value):
@@ -47,6 +51,7 @@ class Events:
         self.report = report
         self.attested_code = None
         self.preflight_code = None
+        self.notes = []
 
     def line(self, raw):
         check(len(raw) + 1 <= 8192, "oversize event")
@@ -73,6 +78,9 @@ class Events:
         elif kind == "log":
             check(event["level"] in ("debug", "info", "warn", "error")
                   and isinstance(event["msg"], str), "invalid log event")
+            self.notes.append(f"{event['level']}: {event['msg']}")
+            if event["level"] in ("warn", "error"):
+                print(f"{self.command} {event['level']}: {event['msg']}", flush=True)
         elif kind == "attest":
             phase = event["phase"]
             check(ident == self.install_id and
@@ -174,7 +182,8 @@ class Adb:
                         exit_code = data[0] if size == 1 else None
                         check(size == 1 and not pending and
                               (events.code == exit_code or exit_code in allow_results),
-                              f"{verb}: missing or mismatched result/exit ({data.hex()})")
+                              f"{verb}: missing or mismatched result/exit ({data.hex()}), "
+                              f"last log events {events.notes[-4:]}")
                         result = events.code if events.code is not None else exit_code
                         check(result == 0 or result in allow_results,
                               f"{verb}: result code {result}")
@@ -194,6 +203,67 @@ class Adb:
                         events.line(line)
                     check(len(pending) < 8192, "unterminated event")
         raise RuntimeError(f"{verb}: no exit frame, stderr {diagnostics!r}")
+
+    async def busy(self, verb):
+        # One worker at a time: the service refuses a second command with the busy exit code.
+        reply = bytearray()
+        async with self.stream(f"shell,v2,raw:auxinstall {verb} --manifest {MANIFEST} --json") as (reader, _):
+            async with asyncio.timeout(30):
+                while True:
+                    channel, size = struct.unpack("<BI", await reader.readexactly(5))
+                    check(size <= CHUNK, "oversize shell_v2 packet")
+                    data = await reader.readexactly(size)
+                    if channel == 3:
+                        check(size == 1 and data[0] == BUSY, f"{verb}: expected the busy exit code, got {data.hex()}")
+                        break
+                    if channel == 1:
+                        reply.extend(data)
+        check(bytes(reply) == BUSY_REPLY, f"{verb}: unexpected busy reply {bytes(reply)!r}")
+        print(f"PASS {verb} refused while a worker is active", flush=True)
+
+    async def stall_status(self, install_id):
+        # A peer that sends nothing must neither block other clients nor be kept forever.
+        async with self.stream(STATUS) as (reader, _):
+            started = asyncio.get_running_loop().time()
+            msg = await asyncio.wait_for(self.status(install_id), 3)
+            check(msg["install_id"] == install_id, "status answered for another transaction")
+            async with asyncio.timeout(15):
+                data = await reader.read()
+            waited = asyncio.get_running_loop().time() - started
+            check(data == b"" and waited < 12, f"the stalled status client was kept for {waited:.1f}s")
+        print("PASS a stalled status client blocks nobody and is dropped", flush=True)
+
+    async def hang_up(self, install_id, rounds=8):
+        # Clients that leave before the answer is written must not take the service down.
+        request = compact(dict(v=1, op="status", install_id=install_id)) + b"\n"
+        for _ in range(rounds):
+            async with self.stream(STATUS) as (_, writer):
+                writer.write(request)
+                await writer.drain()
+        await asyncio.wait_for(self.status(install_id), 3)
+        print(f"PASS the service survives {rounds} status clients that hang up", flush=True)
+
+    async def flood_status(self, install_id, clients=10):
+        # Idle clients of the shell user hold only their share of the sessions; the others are refused at once.
+        async def idle(reader):
+            try:
+                return await asyncio.wait_for(reader.read(), 3)
+            except TimeoutError:
+                return None
+
+        async with AsyncExitStack() as stack:
+            streams = [await stack.enter_async_context(self.stream(STATUS)) for _ in range(clients)]
+            replies = await asyncio.gather(*(idle(reader) for reader, _ in streams))
+            held = [reader for (reader, _), reply in zip(streams, replies) if reply is None]
+            refused = [reply for reply in replies if reply == BUSY_REPLY]
+            check(len(held) == SHELL_SESSIONS and len(refused) == clients - len(held),
+                  f"{len(held)} idle clients held a session, {len(refused)} were refused: {replies!r}")
+            # The held sessions are dropped by the request timeout and then free again.
+            async with asyncio.timeout(15):
+                dropped = await asyncio.gather(*(reader.read() for reader in held))
+            check(all(data == b"" for data in dropped), "an idle client got data instead of being dropped")
+        await asyncio.wait_for(self.status(install_id), 3)
+        print(f"PASS an idle flood of {clients} clients holds {SHELL_SESSIONS} sessions and is refused beyond", flush=True)
 
     async def status(self, install_id):
         async with asyncio.timeout(15), self.stream(STATUS) as (reader, writer):
@@ -216,11 +286,25 @@ class Adb:
                 return
             await asyncio.sleep(0.2)
 
+    async def wait_mount_idle(self):
+        # The service mounts one provider at a time, through a relay process of its own that reaps its
+        # mount helper. Wait until only the service itself is left; a shell-side client of an older,
+        # disconnected transport may linger without holding anything.
+        async with asyncio.timeout(20):
+            while True:
+                result = await asyncio.to_thread(self.client, "-s", self.serial, "shell", "-T", "ps", check=False)
+                rows = [line.split() for line in result.stdout.decode(errors="replace").splitlines()[1:]]
+                # The service reaps finished children when it next wakes, so zombies do not count.
+                live = [row[2:] for row in rows if len(row) > 2 and row[1] != "Z"]
+                if result.returncode == 0 and live.count(["auxinstall"]) == 1:
+                    return
+                await asyncio.sleep(0.2)
+
 
 @asynccontextmanager
-async def providing(adb, catalog, before_read=None, *, expected_eof=None):
+async def providing(adb, catalog, before_read=None, *, expected_eof=None, tamper=None):
     async with adb.stream(AUXFS) as (reader, writer):
-        provider = Provider(catalog, before_read)
+        provider = Provider(catalog, before_read, tamper)
         closing = False
 
         async def serve():
@@ -248,7 +332,7 @@ async def providing(adb, catalog, before_read=None, *, expected_eof=None):
                 task.cancel()
 
 
-async def transaction(adb, catalog, target, reconnect, abort):
+async def transaction(adb, catalog, target, reconnect, abort, newer=None):
     ident = catalog.install_id
     check(str(uuid.UUID(ident)) == ident, "noncanonical manifest UUID")
     armed = False
@@ -269,15 +353,12 @@ async def transaction(adb, catalog, target, reconnect, abort):
                 try:
                     done, _ = await asyncio.wait((install, trigger), return_when=asyncio.FIRST_COMPLETED)
                     if install in done:
-                        result = await install
-                        if result == 6 and not cut.is_set():
-                            cut.set()
-                            await asyncio.wait((trigger,), timeout=1)
-                        if result != 6:
-                            raise ValueError("install finished before disconnect")
+                        raise ValueError(f"install finished with {await install} before the withheld READ")
                 finally:
                     trigger.cancel()
                     await asyncio.gather(trigger, return_exceptions=True)
+                for verb in ("resume", "install"):
+                    await adb.busy(verb)
                 await asyncio.to_thread(adb.client, "disconnect", adb.serial)
                 try:
                     result = await install
@@ -298,18 +379,55 @@ async def transaction(adb, catalog, target, reconnect, abort):
                 break
             await asyncio.sleep(0.2)
     check(status["state"] == "interrupted" and status["result"] is None, "transaction did not pause")
+    if not abort:
+        await adb.stall_status(ident)
+        await adb.hang_up(ident)
+        await adb.flood_status(ident)
     if abort:
         await adb.command("abort", ident)
     else:
         resume_done = asyncio.Event()
         resume_done.set()
         async with providing(adb, catalog, expected_eof=resume_done):
+            # An unfinished transaction is resumed or aborted, never replaced by a new install.
+            await adb.command("install", ident, (TRANSACTION,))
             await adb.command("resume", ident)
     final = await adb.status(ident)
     check(final["state"] == ("aborted" if abort else "completed"), "wrong terminal state")
     check(type(final["result"]) is int and final["result"] == (11 if abort else 0),
           "wrong durable result")
     check(final["event_seq"] > status["event_seq"], "transaction sequence did not advance")
+    if newer is not None and not abort:
+        await install_again(adb, newer, final, catalog)
+
+
+async def install_again(adb, newer, first, older):
+    ident = newer.install_id
+    done = asyncio.Event()
+    done.set()
+    # The floor stands at the version just installed, so the mount helper refuses that manifest. Its relay
+    # must then end on the guest, whatever the host does with its stream, and leave the slot to the next mount.
+    await adb.wait_mount_idle()
+    async with adb.stream(AUXFS) as (reader, writer):
+        provider = Provider(older)
+        serving = asyncio.create_task(provider.serve(reader, writer))
+        try:
+            async with asyncio.timeout(20):
+                await provider.ready.wait()  # the helper started and asked for the file table
+            await adb.wait_mount_idle()
+        finally:
+            serving.cancel()
+            (outcome,) = await asyncio.gather(serving, return_exceptions=True)
+        check(isinstance(outcome, (asyncio.CancelledError, ProviderEOF)), f"the provider failed: {outcome!r}")
+    print("PASS a manifest below the floor frees the mount relay", flush=True)
+    # A finished transaction must not block the next one: the install above the floor mounts on the
+    # freed relay and gets a journal of its own.
+    async with providing(adb, newer, expected_eof=done):
+        await adb.command("install", ident)
+    second = await adb.status(ident)
+    check(second["state"] == "completed" and second["result"] == 0, "the second install did not complete")
+    check(second["event_seq"] < first["event_seq"], "the second install appended to the finished journal")
+    print("PASS a second install above the floor runs in a new journal", flush=True)
 
 
 def digest_region(disk, offset, size):
@@ -343,7 +461,8 @@ def child(stack, args, log, state, env):
 
 
 async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
-                    fixture_wrap=None, fixture_stage=None, board_serial=None):
+                    fixture_wrap=None, fixture_stage=None, board_serial=None, slot_suffix=None,
+                    journal=None):
     with ExitStack() as stack:
         with closing(socket.socket()) as probe:
             probe.bind(("127.0.0.1", 0))
@@ -369,6 +488,10 @@ async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
             env["AUXINSTALL_FIXTURE_STAGE"] = str(fixture_stage)
         if board_serial is not None:
             env["AUXINSTALL_BOARD_SERIAL"] = board_serial
+        if slot_suffix is not None:
+            env["AUXINSTALL_SLOT_SUFFIX"] = slot_suffix
+        if journal is not None:
+            env["AUXINSTALL_JOURNAL"] = str(journal)
         if disk:
             env.update(AUXINSTALL_QEMU=env.get("QEMU", "qemu-system-aarch64"),
                        AUXINSTALL_DISK=str(disk).replace(",", ",,"),
@@ -383,6 +506,78 @@ async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
             await adb.connect(guest, server)
         await reconnect()
         await test(adb, reconnect)
+
+
+async def refuse_tampered(args, root, case, catalog, item, seed):
+    # A provider that changes bytes after the digest pass must not get them onto the disk.
+    offsets, size = case["offsets"], case["size"]
+    state = Path(tempfile.mkdtemp(prefix="tamper-", dir=args.output))
+    disk = state / "disk.raw"
+    gone = asyncio.Event()
+    gone.set()
+
+    def tamper(name, offset, data):
+        # The digest pass reads on MiB boundaries; this offset is only used by the second chunk.
+        if name == item and offset == CHUNK + 16:
+            return data[:-1] + bytes([data[-1] ^ 1])
+        return data
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog, expected_eof=gone, tamper=tamper):
+            await adb.command("preflight", catalog.install_id)
+            await adb.command("install", catalog.install_id, (6,))
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub", root / "report.key",
+                        root / "wrap", root / "stage", case.get("board_serial"), "_a")
+        first = digest_region(disk, offsets["b"], CHUNK) != digest_region(seed, offsets["b"], CHUNK)
+        rest = digest_region(disk, offsets["b"] + CHUNK, size - CHUNK) == \
+            digest_region(seed, offsets["b"] + CHUNK, size - CHUNK)
+        check(first and rest, "the install did not stop in front of the tampered chunk")
+        print("PASS tampered chunk refused before it reached the disk", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def refuse_other_slot(args, root, case, catalog, seed):
+    # The board booted the slot an install had recorded as its target: resume must not write the other one.
+    offsets, size = case["offsets"], case["size"]
+    state = Path(tempfile.mkdtemp(prefix="bound-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            result = await adb.command("resume", catalog.install_id, (5,))
+            check(result == 5, f"resume was not refused by policy ({result})")
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub", root / "report.key",
+                        root / "wrap", root / "stage", case.get("board_serial"), "_b",
+                        root / case["journal"])
+        for slot in "ab":
+            check(digest_region(disk, offsets[slot], size) == digest_region(seed, offsets[slot], size),
+                  f"slot {slot} was written by a resume of a transaction bound to another slot")
+        print("PASS resume refused to write the slot it was not bound to", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def require_serial(args, root, catalog):
+    # A board without a provisioned serial must refuse the transaction instead of attesting a default one.
+    state = Path(tempfile.mkdtemp(prefix="serial-", dir=args.output))
+
+    async def test(adb, reconnect):
+        async with providing(adb, catalog):
+            await adb.command("preflight", catalog.install_id, (2,))
+    try:
+        await run_guest(args, state, None, test, root / "manifest.pub", root / "report.key",
+                        root / "wrap", root / "stage")
+    finally:
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
 
 
 async def main(args):
@@ -403,14 +598,19 @@ async def main(args):
                            check=True)
         case = json.loads((root / "case.json").read_text())
         catalog = Catalog(root, stack)
+        # The same plan at the next version, when the bundle has one.
+        newer = Catalog(root, stack, root / "newer.manifest") if (root / "newer.manifest").is_file() else None
         item = file_name(case["interrupt_file"])
         check(item in catalog.files and catalog.files[item][1] > CHUNK, "need a multi-chunk target")
         seed = root / file_name(case["disk"])
         check(seed.is_file(), "need a regular QEMU disk fixture")
-        offset, size, expected = (case[k] for k in ("offset", "size", "sha256"))
-        check(uint(offset) and uint(size) and size > 0, "invalid readback range")
-        check(digest_region(seed, offset, size) != expected, "target already contains expected bytes")
+        offsets, size, expected = (case[k] for k in ("offsets", "size", "sha256"))
+        check(all(uint(offsets[slot]) for slot in "ab") and uint(size) and size > 0, "invalid readback range")
+        before = {slot: digest_region(seed, offsets[slot], size) for slot in "ab"}
+        check(expected not in before.values(), "a slot already contains the expected bytes")
+        # The resume run boots from slot a and must fill b, the abort run boots from b and must only touch a.
         for abort in (False, True):
+            running, target = ("b", "a") if abort else ("a", "b")
             state = Path(tempfile.mkdtemp(prefix="abort-" if abort else "resume-", dir=args.output))
             disk = state / "disk.raw"
             try:
@@ -418,17 +618,24 @@ async def main(args):
 
                 async def test(adb, reconnect):
                     adb.report = case.get("test_attestation")
-                    await transaction(adb, catalog, item, reconnect, abort)
+                    await transaction(adb, catalog, item, reconnect, abort, newer)
                 await run_guest(args, state, disk, test, root / "manifest.pub",
                                 root / "report.key", root / "wrap", root / "stage",
-                                case.get("board_serial"))
-                if not abort:
-                    actual = digest_region(disk, offset, size)
-                    check(actual == expected, f"partition readback mismatch: {actual}")
-                    print(f"PASS target readback offset={offset} bytes={size} sha256={actual}", flush=True)
+                                case.get("board_serial"), "_" + running)
+                after = {slot: digest_region(disk, offsets[slot], size) for slot in "ab"}
+                check(after[running] == before[running], f"the running slot {running} was written")
+                if abort:
+                    check(after[target] not in (before[target], expected),
+                          f"the aborted install did not stop in the middle of slot {target}")
+                else:
+                    check(after[target] == expected, f"partition readback mismatch: {after[target]}")
+                    print(f"PASS target readback slot={target} bytes={size} sha256={after[target]}", flush=True)
             finally:
                 disk.unlink(missing_ok=True)
                 (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+        await refuse_tampered(args, root, case, catalog, item, seed)
+        await refuse_other_slot(args, root, case, catalog, seed)
+        await require_serial(args, root, catalog)
 
 
 if __name__ == "__main__":

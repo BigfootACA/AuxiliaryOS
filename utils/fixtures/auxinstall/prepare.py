@@ -31,6 +31,30 @@ def fixture_keys(crypto, serial):
                  for label in (b"AUXOS-STAGE2-v1", b"AUXOS-CEK-WRAP-v1"))
 
 
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 & -(crc & 1))
+    return crc ^ 0xFFFFFFFF
+
+
+def journal_record(kind, sequence, payload):
+    header = b"AUXJ" + struct.pack("<HHIQ", 1, kind, len(payload), sequence)
+    return header + struct.pack("<I", crc32c(header + payload)) + payload
+
+
+def interrupted_journal(install_id, version, manifest, active, target):
+    """A transaction bound to the disk `vda`, interrupted after it began on slot `active`."""
+    binding = json.dumps(dict(install_id=install_id, version=version,
+                              manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+                              active_slot=active, target_slot=target,
+                              device_id="vda:254:0"), separators=(",", ":")).encode()
+    state = json.dumps(dict(state="interrupted"), separators=(",", ":")).encode()
+    return journal_record(1, 1, binding) + journal_record(5, 2, state)
+
+
 def prepare(output, vectors, include, serial=None):
     source = json.loads(vectors.read_text())
     if source["test_only"] is not True or source["format"] != "AUXINSTALL1-v1":
@@ -76,7 +100,14 @@ def prepare(output, vectors, include, serial=None):
     version = crypto["manifest"]["version"] + 1
     signed = f"AUXINSTALL1\n{key['key_id']}\n{version}\n{len(body)}\n64\n".encode() + body
     signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key["seed"]))
-    (output / "AUXINSTALL1.manifest").write_bytes(signed + signer.sign(signed))
+    manifest = signed + signer.sign(signed)
+    (output / "AUXINSTALL1.manifest").write_bytes(manifest)
+    # The same plan signed again with the next version, to install over the first one.
+    signed = f"AUXINSTALL1\n{key['key_id']}\n{version + 1}\n{len(body)}\n64\n".encode() + body
+    (output / "newer.manifest").write_bytes(signed + signer.sign(signed))
+    # The board booted slot B after an install that started on A: B is the recorded target.
+    (output / "bound-journal.auxj").write_bytes(
+        interrupted_journal(plan["install_id"], version, manifest, "a", "b"))
     (output / "manifest.pub").write_bytes(bytes.fromhex(key["public"]))
     (output / "report.key").write_bytes(bytes.fromhex(crypto["attest"]["test_report_key"]))
     (output / "wrap").write_bytes(wrap_key)
@@ -97,9 +128,10 @@ def prepare(output, vectors, include, serial=None):
     for index, length in enumerate(chunk["plain_sizes"]):
         block = bytes((i + index) % 251 for i in range(251))
         digest.update((block * ((length + 250) // 251))[:length])
-    case = dict(disk=disk.name, interrupt_file=image["name"], offset=10240 * 512,
+    case = dict(disk=disk.name, interrupt_file=image["name"],
+                offsets=dict(a=2048 * 512, b=10240 * 512),
                 size=image["plain_size"], sha256=digest.hexdigest(),
-                board_serial=serial.decode())
+                board_serial=serial.decode(), journal="bound-journal.auxj")
     case["test_attestation"] = dict(test_report_key=crypto["attest"]["test_report_key"],
                                     board_serial_sha256=hashlib.sha256(serial).hexdigest())
     (output / "case.json").write_text(json.dumps(case, indent=2) + "\n")

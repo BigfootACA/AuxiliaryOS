@@ -47,6 +47,9 @@ fixture_wrap="${AUXINSTALL_FIXTURE_WRAP:-}"
 fixture_stage="${AUXINSTALL_FIXTURE_STAGE:-}"
 [ -z "$fixture_stage" ]||fixture_stage="$(realpath "$fixture_stage")"
 board_serial="${AUXINSTALL_BOARD_SERIAL:-}"
+slot_suffix="${AUXINSTALL_SLOT_SUFFIX:-}"
+journal="${AUXINSTALL_JOURNAL:-}"
+[ -z "$journal" ]||journal="$(realpath "$journal")"
 cd "$topdir"
 qemu="${QEMU:-qemu-system-aarch64}"
 accel="${QEMU_ACCEL:-$("$topdir/utils/qemu-accel.sh" "$qemu")}"
@@ -94,6 +97,7 @@ fi
 if [ -n "$board_serial" ];then
 	case "$board_serial" in *$'\n'*|*$'\r'*) fail "invalid AUXINSTALL board serial";; esac
 fi
+case "$slot_suffix" in ''|_a|_b);; *) fail "invalid AUXINSTALL slot suffix: $slot_suffix";; esac
 scratch="$(mktemp -d "$state/image.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 install -D -m 0600 "$keys" "$scratch/etc/adb/adb_keys"
@@ -120,6 +124,11 @@ if [ -n "$fixture_stage" ];then
 	install -D -m 0400 "$fixture_stage" "$scratch/etc/auxinstall-fixture/stage"
 	chmod 0700 "$scratch/etc/auxinstall-fixture"
 fi
+if [ -n "$journal" ];then
+	install -D -m 0600 "$journal" "$scratch/var/lib/auxinstall/transaction.auxj"
+	chmod 0755 "$scratch/var" "$scratch/var/lib"
+	chmod 0700 "$scratch/var/lib/auxinstall"
+fi
 image="$state/adbd-tcp-initramfs.cpio"
 cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
 (cd "$scratch"&&{
@@ -129,6 +138,7 @@ cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
 	[ -z "$board_serial" ]||printf '%s\n' etc/auxinstall etc/auxinstall/board.serial
 	[ -z "$fixture_wrap" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/wrap
 	[ -z "$fixture_stage" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/stage
+	[ -z "$journal" ]||printf '%s\n' var var/lib var/lib/auxinstall var/lib/auxinstall/transaction.auxj
 }|
 	cpio --create --quiet --format=newc --owner=0:0) >>"$scratch/initramfs.cpio"
 mv "$scratch/initramfs.cpio" "$image"
@@ -142,5 +152,5 @@ printf 'ADB test initramfs: %s\nADB TCP endpoint: 127.0.0.1:%s\n' "$image" "$por
 exec "$qemu" "${machine[@]}" -no-reboot -dtb "$dtb" \
 	-kernel "$build_dir/kernel.kern" -initrd "$image" \
 	-netdev "user,id=adb,hostfwd=tcp:127.0.0.1:$port-10.0.2.15:5555" \
-	-append 'loglevel=6 adb_tcp_port=5555 adb_tcp_interface=eth0 usb_gadget_functions=adb' \
+	-append "loglevel=6 adb_tcp_port=5555 adb_tcp_interface=eth0 usb_gadget_functions=adb${slot_suffix:+ androidboot.slot_suffix=$slot_suffix}" \
 	-serial mon:stdio

@@ -33,8 +33,9 @@ def file_name(name):
 class Catalog:
     """Pin the advertised files and verify their sizes and digests up front."""
 
-    def __init__(self, root, stack):
-        path = root / MANIFEST
+    def __init__(self, root, stack, manifest=None):
+        # A different signed manifest for the same files, such as a newer version.
+        path = manifest or root / MANIFEST
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 66000:
             raise ValueError("expected a bounded regular manifest envelope")
         data = path.read_bytes()
@@ -50,11 +51,11 @@ class Catalog:
         self.files = {}
         self.table = []
 
-        def add(name, role, kind, plain_size, stored_size, digest):
+        def add(name, role, kind, plain_size, stored_size, digest, path=None):
             file_name(name)
             if name in self.files:
                 raise ValueError(f"duplicate provider file {name}")
-            path = root / name
+            path = path or root / name
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f"expected regular fixture file {name}")
             stream = stack.enter_context(path.open("rb"))
@@ -66,7 +67,7 @@ class Catalog:
                                    kind=kind, size=plain_size, cipher_size=stored_size,
                                    cipher_sha256=digest))
 
-        add(MANIFEST, "manifest", "plain", len(data), len(data), hashlib.sha256(data).hexdigest())
+        add(MANIFEST, "manifest", "plain", len(data), len(data), hashlib.sha256(data).hexdigest(), path)
         for item in plan["files"]:
             if item["kind"] not in ("plain", "chunked", "sealed"):
                 raise ValueError("unknown manifest file kind")
@@ -85,9 +86,10 @@ class ProviderEOF(EOFError):
 
 
 class Provider:
-    def __init__(self, catalog, before_read=None):
+    def __init__(self, catalog, before_read=None, tamper=None):
         self.catalog = catalog
         self.before_read = before_read
+        self.tamper = tamper
         self.handles = {}
         self.next_handle = 1
         self.limit = FRAME_LIMIT
@@ -184,11 +186,15 @@ class Provider:
                     await self.before_read(name, offset, count)
                 remaining = min(count, size - offset)
                 stream.seek(offset)
+                position = offset
                 while True:
                     n = min(self.limit, remaining)
                     data = stream.read(n)
                     if len(data) != n:
                         raise RequestError(7, "short local read")
+                    if self.tamper:
+                        data = self.tamper(name, position, data)
+                    position += n
                     remaining -= n
                     writer.write(frame(7, 3 if remaining else 1, request, data))
                     await writer.drain()
