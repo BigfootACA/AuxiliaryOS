@@ -3,6 +3,7 @@
 #include"../../drivers/soc/firmware/qcom-qtee/keymint.h"
 #include"../../drivers/soc/firmware/qcom-qtee/qcom-qtee-ram.h"
 #include"../../drivers/soc/firmware/qcom-qtee/qcom-qtee-rpmb.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<errno.h>
@@ -420,7 +421,16 @@ static int qcom_keymint_decrypt_selftest(void){
 	}
 	static const unsigned convert_cases[]={SUCCESS,AUTH_FAIL,UPGRADE_BEGIN,CONVERT_WRITE,CONVERT_RESULT,
 		CONVERT_MORE,CONVERT_UPGRADE,CONVERT_BAD,CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL};
+	unsigned vector=0,index=0;
+	char selected[16];
+	if(cmdline_get_value(selected,sizeof(selected),"keymint_test_vector")){
+		char*end=NULL;
+		unsigned long n=strtoul(selected,&end,10);
+		if(!n||n>46||*end)return EINVAL;
+		vector=n;
+	}
 	for(unsigned direct=0;direct<2;direct++)for(unsigned i=0;i<ARRAY_SIZE(convert_cases);i++){
+		if(++index!=vector)continue;
 		unsigned failure=convert_cases[i];
 		bool callback_case=failure==CONVERT_WRITE||failure==CONVERT_RESULT||failure==CONVERT_MORE;
 		bool before=failure==AUTH_FAIL||failure==UPGRADE_BEGIN;
@@ -476,6 +486,7 @@ static int qcom_keymint_decrypt_selftest(void){
 	static const unsigned metadata_cases[]={SUCCESS,AUTH_FAIL,UPGRADE_FINISH,EXTRA_FINISH,TRAIL_FINISH,SHORT_OUTPUT,
 		CONVERT_UPGRADE,CONVERT_BAD,CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT};
 	for(unsigned i=0;i<ARRAY_SIZE(metadata_cases);i++)for(unsigned fail=0;fail<2;fail++){
+		if(++index!=vector)continue;
 		input(&in,0);in.convert=true;in.metadata=metadata;in.metadata_data=&mock;
 		mock=(decrypt_mock){.session=&session,.input=&in,.operation=&operation,
 			.failure=metadata_cases[i],.continuation_error=fail?EIO:0};
@@ -490,6 +501,7 @@ static int qcom_keymint_decrypt_selftest(void){
 			"metadata install failure has no ABORT, extra KeyMint call or retry");
 		check(!qcom_qtee_session_close(&session),"close metadata continuation mock");
 	}
+	if(vector)log_info("KeyMint vector %u/%u: %u passed, %u failed",vector,index,passed,failed);
 	input(&in,0);in.convert=true;in.decrypt=false;
 	mock=(decrypt_mock){.session=&session,.input=&in};
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open invalid conversion mode mock");

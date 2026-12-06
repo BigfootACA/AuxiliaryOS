@@ -299,6 +299,8 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	return 0;
 }
 
+static bool boot_conversion_used;
+
 static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
 	cbor c={.data=op->request,.size=sizeof(op->request),.at=4};
 	const uint8_t*p;
@@ -311,6 +313,7 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	if(!r)r=bytes(&c,23,op->plaintext,op->plaintext_size);
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
+	if(!r&&__atomic_exchange_n(&boot_conversion_used,true,__ATOMIC_ACQ_REL))r=EBUSY;
 	if(!r)r=send_request(s,hal,QCOM_KEYMINT_CONVERT,op->request,c.at,op->response,&size);
 	crypto_memzero(op->request,sizeof(op->request));
 	if(r)return r;

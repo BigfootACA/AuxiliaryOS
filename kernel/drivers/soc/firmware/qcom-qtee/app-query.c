@@ -36,7 +36,7 @@ int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb,const q
 	uint32_t env=0,registrar=0,client=0,app=0,memory=0,listener=0;
 	uint8_t listener_id[4];
 	int r,cleanup;
-	if(!s||!s->pool||!rpmb||rpmb->stopped)return EINVAL;
+	if(!s||!s->pool||!input||!rpmb||rpmb->stopped||s->stopped)return EINVAL;
 	r=invoke(s,"root-register",QCOM_QTEE_ROOT,5,args,0x1100);
 	if(r)goto out;
 	env=args[1].object;

@@ -117,12 +117,17 @@ static void qcom_qtee_query_init(void){
 	bool metadata=!strcmp(query,"keymint-ro-metadata");
 	bool convert=metadata||!strcmp(query,"keymint-ro-convert");
 	bool decrypt=convert||!strcmp(query,"keymint-ro-decrypt");
-	bool gate=decrypt||!strcmp(query,"keymint-ro-chars");
 	bool app_query=qcom_qtee_is_app_query(query);
+	char volatile_keymint[3];
 	int r,cleanup;
 	if(!query[0])return;
 	if(strcmp(query,"qtee")&&strcmp(query,"keymint-lookup")&&strcmp(query,"transport")&&!app_query){
 		log_error("unknown query mode; no TEE call issued");
+		return;
+	}
+	if(app_query&&(!cmdline_get_value(volatile_keymint,sizeof(volatile_keymint),
+		"qcom_qtee.volatile_keymint")||strcmp(volatile_keymint,"1"))){
+		log_error("volatile KeyMint firmware not confirmed; no TEE call issued");
 		return;
 	}
 	native=zalloc(sizeof(*native));
@@ -135,8 +140,9 @@ static void qcom_qtee_query_init(void){
 			free(native);return;
 		}
 	}
-	if(gate&&(r=qcom_keymint_read_input(&native->keymint,decrypt))!=0){
+	if(app_query&&(r=qcom_keymint_read_input(&native->keymint,decrypt))!=0){
 		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
+		crypto_memzero(&native->keymint,sizeof(native->keymint));
 		if(native->metadata.disk)blk_disk_put(native->metadata.disk);
 		free(native);
 		return;
@@ -159,7 +165,7 @@ static void qcom_qtee_query_init(void){
 		r=qcom_qtee_rpmb_init(&native->rpmb,native->rpmb.device);
 		if(r)goto out;
 		r=qcom_qtee_pool_create(&native->session.pool,&ram_ops,native);
-		if(!r)r=qcom_qtee_readonly_app_query(&native->session,&native->rpmb,gate?&native->keymint:NULL);
+		if(!r)r=qcom_qtee_readonly_app_query(&native->session,&native->rpmb,&native->keymint);
 		goto out;
 	}
 	if(strcmp(query,"keymint-lookup")){
