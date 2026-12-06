@@ -153,7 +153,7 @@ static int shrink_image(void){
 	static gendisk disk;
 	memzero(&queue,sizeof(queue));
 	disk=(gendisk){
-		.capacity=fixture.backing->capacity,.logical_block_size=F2FS_BLOCK_SIZE,
+		.capacity=fixture.backing->capacity,.logical_block_size=BLOCK_SECTOR_SIZE,
 		.registered=true,.write_caching=true,.queue=&queue,.ops=&shrink_ops,
 		.private=&fixture,
 	};
