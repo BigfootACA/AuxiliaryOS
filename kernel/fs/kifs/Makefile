@@ -8,6 +8,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 USERDATA_RESIZE ?=
 ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize
+target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE
 endif
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
@@ -113,6 +114,9 @@ kifs-user-files += $(O)/security/policy.pub
 $(O)/kernel/fs/kifs/builtin.S.o: $(O)/security/policy.pub
 target-flags-kernel-fs-kifs += -DKIFS_MAC_KEY
 kifs-manifest-flags += -DKIFS_MAC_KEY
+endif
+ifneq ($(filter userdata-resize,$(kifs-programs)),)
+kifs-manifest-flags += -DKIFS_USERDATA_RESIZE
 endif
 ifeq ($(TEST_PROVIDERS),1)
 kifs-manifest-flags += -DKIFS_TEST_PROVIDERS

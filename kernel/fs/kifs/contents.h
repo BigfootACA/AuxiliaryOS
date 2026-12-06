@@ -102,6 +102,9 @@ KIFS_BIN(scriptd,scriptd)
 KIFS_BIN(partmgr,partmgr)
 KIFS_BIN(confd,confd)
 KIFS_BIN(confctl,confctl)
+#ifdef KIFS_USERDATA_RESIZE
+KIFS_BIN(userdata_resize,userdata-resize)
+#endif
 KIFS_APP(sshd,nettools)
 KIFS_BIN(logd,logd)
 KIFS_BIN(pkgd,pkgd)
