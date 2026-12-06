@@ -686,8 +686,8 @@ void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child
 				domain,child->backing,1
 			);
 			if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND){
-				defer_nic_stubs(domain,state,child->backing);
 				remember_nic_guard(state,child->backing);
+				defer_nic_stubs(domain,state,child->backing);
 			}
 		}
 		if(child->owner)task_put(child->owner);
@@ -729,7 +729,6 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 			domain,child->handle,&binding,child->backing,1
 		);
 		if(binding_status!=EFI_SUCCESS){
-			defer_nic_stubs(domain,nic->state,child->backing);
 			remember_nic_guard(nic->state,child->backing);
 		}
 		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
@@ -796,12 +795,12 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 	}
 	efi_status handle_status=nic->handle?
 		efi_protocol_remove_handle(domain,nic->handle):EFI_SUCCESS;
+	bool stub_blocked=handle_status!=EFI_SUCCESS;
 	if(handle_status!=EFI_SUCCESS)log_warn(
 		"efi-net: retaining NIC handle after teardown: %s",
 		efi_status_to_string(handle_status)
 	);
 	if(handle_status!=EFI_SUCCESS){
-		defer_nic_stubs(domain,state,nic->backing);
 		remember_nic_guard(state,nic->backing);
 	}
 	if(nic->wait_handle){
@@ -815,13 +814,14 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 		efi_status backing_status=efi_protocol_free_owned_guarded(
 			domain,nic->backing,1
 		);
+		if(stub_blocked)defer_nic_stubs(domain,state,nic->backing);
 		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND){
 			log_warn(
 				"efi-net: deferring NIC backing release: %s",
 				efi_status_to_string(backing_status)
 			);
-			defer_nic_stubs(domain,state,nic->backing);
 			remember_nic_guard(state,nic->backing);
+			defer_nic_stubs(domain,state,nic->backing);
 		}
 	}
 	free(nic);

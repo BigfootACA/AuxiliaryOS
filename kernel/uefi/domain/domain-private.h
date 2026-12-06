@@ -212,6 +212,8 @@ struct efi_domain{
 	wait_queue controller_wait;
 	list*protocols;
 	list*protocol_retired;
+	list*protocol_pending_removes;
+	bool protocol_retrying_removes;
 	/* The same entries by handle: loaders open and close per handle. */
 	list*protocol_buckets[EFI_PROTOCOL_BUCKETS];
 	list*variables;

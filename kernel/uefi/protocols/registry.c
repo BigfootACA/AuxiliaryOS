@@ -213,6 +213,41 @@ static void free_retired_guards(efi_protocol_retired_range*range){
 	}
 }
 
+static void queue_pending_remove_locked(efi_domain*domain,uintn_t handle){
+	if(!handle)return;
+	for(list*l=list_first(domain->protocol_pending_removes);l;l=list_next(l)){
+		container_val(pending,l,efi_protocol_pending_remove,node);
+		if(pending->handle==handle)return;
+	}
+	efi_protocol_pending_remove*pending=zalloc(sizeof(*pending));
+	if(!pending)return;
+	pending->handle=handle;
+	list_obj_add(&domain->protocol_pending_removes,&pending->node);
+}
+
+static void retry_pending_removes(efi_domain*domain){
+	if(domain->protocol_retrying_removes)return;
+	domain->protocol_retrying_removes=true;
+	size_t limit=0;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	for(list*l=list_first(domain->protocol_pending_removes);l;l=list_next(l))limit++;
+	mutex_unlock(&domain->protocol_lock);
+	for(size_t attempt=0;attempt<limit;attempt++){
+		efi_protocol_pending_remove*pending=NULL;
+		mutex_lock_uninterruptible(&domain->protocol_lock);
+		if(list_first(domain->protocol_pending_removes)){
+			list*l=list_first(domain->protocol_pending_removes);
+			pending=container_of(l,efi_protocol_pending_remove,node);
+			list_obj_strip(&domain->protocol_pending_removes,&pending->node);
+		}
+		mutex_unlock(&domain->protocol_lock);
+		if(!pending)break;
+		(void)efi_protocol_remove_handle(domain,pending->handle);
+		free(pending);
+	}
+	domain->protocol_retrying_removes=false;
+}
+
 efi_status efi_protocol_retire_locked(
 	efi_domain*domain,efi_protocol_retired_range*range,uintn_t address,size_t pages
 ){
@@ -243,6 +278,7 @@ static efi_status release_retired_range(efi_domain*domain,efi_protocol_retired_r
 }
 
 void efi_protocol_release_deferred(efi_domain*domain){
+	bool released=false;
 	for(;;){
 		efi_protocol_retired_range*ready=NULL;
 		mutex_lock_uninterruptible(&domain->protocol_lock);
@@ -254,9 +290,11 @@ void efi_protocol_release_deferred(efi_domain*domain){
 			break;
 		}
 		mutex_unlock(&domain->protocol_lock);
-		if(!ready)return;
+		if(!ready)break;
+		released=true;
 		(void)release_retired_range(domain,ready);
 	}
+	if(released)retry_pending_removes(domain);
 }
 
 efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages){
@@ -586,6 +624,7 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		list_obj_add(&detached,&entry->node);
 	}while((l=next));
 done:
+	if(status==EFI_ACCESS_DENIED&&handle)queue_pending_remove_locked(domain,handle);
 	mutex_unlock(&domain->protocol_lock);
 	if(status!=EFI_SUCCESS){
 		free(ranges);
@@ -610,6 +649,7 @@ done:
 	}
 	if(removed)efi_protocol_observers_notify(domain,NULL);
 	efi_protocol_release_deferred(domain);
+	retry_pending_removes(domain);
 	return status;
 }
 

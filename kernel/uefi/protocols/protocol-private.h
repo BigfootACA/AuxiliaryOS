@@ -52,6 +52,11 @@ typedef struct efi_protocol_retired_range{
 	bool releasing;
 }efi_protocol_retired_range;
 
+typedef struct efi_protocol_pending_remove{
+	list node;
+	uintn_t handle;
+}efi_protocol_pending_remove;
+
 static_assert(sizeof(efi_open_proto_info)==2*sizeof(efi_handle)+2*sizeof(uint32_t),"UEFI open information ABI");
 
 extern bool efi_protocol_live(efi_domain*domain);
