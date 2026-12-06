@@ -51,7 +51,12 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 			return r;
 	}
 	volume->encryption_level=raw[2184];
-	if(volume->feature&~F2FS_FEATURE_PROBE_SUPPORTED){
+	if(volume->feature&~F2FS_FEATURE_KNOWN){
+		log_error("metadata f2fs reject field=feature value=%#x",volume->feature);
+		return ENOTSUP;
+	}
+	if(optical_option(super->mount_options,"clean_checkpoint")&&
+		(volume->feature&~F2FS_FEATURE_PROBE_SUPPORTED)){
 		log_error("metadata f2fs reject field=feature value=%#x",volume->feature);
 		return ENOTSUP;
 	}

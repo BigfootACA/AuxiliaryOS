@@ -23,7 +23,7 @@ static bool capture_probe(log_level level,const char*text,size_t length,void*dat
 	if(strstr(text,"metadata f2fs super feature=0x800 encryption=none level=2 qf_ino=101,102,103"))log->super=true;
 	if(strstr(text,"metadata f2fs geometry block_count=4608 segment_count=8 ckpt=2 sit=2 nat=2 ssa=1 main=1 segs_per_sec=1 section_count=1"))log->geometry=true;
 	if(strstr(text,"metadata f2fs layout main_blkaddr=4096 ssa_blkaddr=3584 nat_blkaddr=2560 sit_blkaddr=1536 cp_blkaddr=512 segment0_blkaddr=512"))log->layout=true;
-	if(strstr(text,"metadata f2fs checkpoint version=2 ckpt_flags=0x5 user_block_count=512 valid_block_count=1 valid_node_count=1 free_segment_count=1"))log->checkpoint=true;
+	if(strstr(text,"metadata f2fs checkpoint version=2 ckpt_flags=0x5 user_block_count=256 valid_block_count=1 valid_node_count=1 free_segment_count=1"))log->checkpoint=true;
 	if(strstr(text,"metadata f2fs counters s_errors=00000000000000000000000000000000"))log->errors=true;
 	if(strstr(text,"metadata f2fs counters s_stop_reason=0000000000000000000000000000000000000000000000000000000000000000"))log->stop=true;
 	if(strstr(text,"metadata f2fs reject field=feature"))log->reject_feature=true;
@@ -90,7 +90,7 @@ static int reset(gendisk*d,bool verify){f2fs_fake*f=d->private;(void)verify;f->r
 static const block_device_operations ops={.submit=submit,.flush=flush,.reset=reset};
 
 static void checkpoint(uint8_t*p,uint64_t version,uint32_t flags){
-	le64(p,version);le64(p+8,512);le64(p+16,1);
+	le64(p,version);le64(p+8,256);le64(p+16,1);
 	le32(p+132,flags);le32(p+136,3);le32(p+140,1);le32(p+144,1);le32(p+148,1);
 	le32(p+156,64);le32(p+160,64);le32(p+164,4092);
 	le32(p+4092,f2fs_crc32(F2FS_MAGIC,p,4092));
@@ -154,14 +154,6 @@ static bool expect_error(f2fs_fake*f,f2fs_probe_log*probe,int expected,bool*fiel
 		!f->disk.shared_claim_count&&(!field||*field);
 }
 
-static bool expect_rejected(f2fs_fake*f,f2fs_probe_log*probe){
-	unsigned writes=f->writes,flushes=f->flushes,resets=f->resets;
-	memset(probe,0,sizeof(*probe));
-	int r=f2fs_readonly_probe(&f->disk);log_flush_sync();
-	return r&&f->writes==writes&&f->flushes==flushes&&f->resets==resets&&
-		!f->disk.shared_claim_count;
-}
-
 static int f2fs_readonly_selftest(void){
 	f2fs_fake*f=zalloc(sizeof(*f));
 	uint8_t*scratch=malloc(64U);
@@ -204,7 +196,10 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"block count below the layout is rejected");
 	fixture(f,1);set_super_u32(f,2180,0x40000800U);
 	check(expect_error(f,&probe,ENOTSUP,&probe.reject_feature),"unknown feature bits are rejected");
-	fixture(f,1);set_checkpoint_u32(f,132,F2FS_CP_UMOUNT|0x8000U);
+	fixture(f,1);set_super_u32(f,2180,0x1c10U);
+	check(!f2fs_readonly_probe(&f->disk),
+		"real Android project quota, verity, casefold and checksum features are accepted");
+	fixture(f,1);set_checkpoint_u32(f,132,0x8001U);
 	check(expect_error(f,&probe,ENOTSUP,&probe.reject_flags),"unknown checkpoint flags are rejected");
 	fixture(f,1);set_super_u32(f,56,0);
 	check(expect_error(f,&probe,EUCLEAN,NULL),"zero SIT segments are rejected");
@@ -224,18 +219,27 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero stop counter is rejected");
 	fixture(f,1);set_checkpoint_u32(f,28,UINT32_MAX);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"free segment count overflow is rejected");
+	fixture(f,1);set_checkpoint_u64(f,8,256);
+	check(!f2fs_readonly_probe(&f->disk),"user block count below the main limit is accepted");
+	fixture(f,1);set_checkpoint_u64(f,8,0);
+	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"zero user block count is rejected");
+	fixture(f,1);set_checkpoint_u64(f,8,512);
+	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"user block count equal to the main limit is rejected");
 	fixture(f,1);set_checkpoint_u64(f,8,513);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"user block count beyond main area is rejected");
 	fixture(f,1);set_checkpoint_u32(f,144,UINT32_MAX);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"valid node count overflow is rejected");
 	fixture(f,1);le32(super_block(f,0)+2745,UINT32_MAX);le32(super_block(f,1)+2745,UINT32_MAX);refresh_super(f);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"quota inode outside NAT is rejected");
-	static const uint32_t dirty[]={F2FS_CP_ORPHAN_PRESENT,F2FS_CP_ERROR,F2FS_CP_FSCK,
-		F2FS_CP_CRC_RECOVERY,F2FS_CP_TRIMMED,F2FS_CP_NOCRC_RECOVERY,F2FS_CP_DISABLED,F2FS_CP_DISABLED_QUICK};
+	static const uint32_t dirty[]={0x2U,0x8U,0x10U,0x800U,0x1000U,0x2000U,0x4000U};
 	for(unsigned i=0;i<ARRAY_SIZE(dirty);i++){
-		fixture(f,1);set_checkpoint_u32(f,132,F2FS_CP_UMOUNT|dirty[i]);
-		check(expect_rejected(f,&probe), "known unsafe checkpoint flags stop without recovery");
+		fixture(f,1);set_checkpoint_u32(f,132,0x5U|dirty[i]);
+		check(expect_error(f,&probe,EUCLEAN,&probe.reject_flags),
+			"unsafe checkpoint flag is rejected with field=ckpt_flags");
 	}
+	fixture(f,1);set_checkpoint_u32(f,132,0x4U);
+	check(expect_error(f,&probe,EUCLEAN,&probe.reject_flags),
+		"missing checkpoint UMOUNT is rejected with field=ckpt_flags");
 	fixture(f,1);f->super[1][1024]^=1;
 	check(f2fs_readonly_probe(&f->disk)!=0&&f->reads==2,"bad second superblock stops before checkpoint reads");
 	fixture(f,1);f->super[1][1400]^=1;

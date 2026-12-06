@@ -48,5 +48,17 @@ metadata f2fs counters s_stop_reason=<64 hexadecimal characters>
 and the two fixed-size counter byte arrays are copied from the decoded on-disk
 metadata.  `s_errors` and `s_stop_reason` are 8-bit saturating counters, not
 flag-byte arrays; a non-zero value is unclean and fails the strict probe.
+The regular read-only path accepts all known format features that this driver
+can parse, including compression, so existing populated images remain
+mountable. The strict shrink probe uses a separate metadata-safe allowlist
+that accepts features which do not alter block-pointer
+metadata: `ENCRYPT`, `EXTRA_ATTR`, `INODE_CHKSUM`,
+`FLEXIBLE_INLINE_XATTR`, `INODE_CRTIME`, `LOST_FOUND`, `VERITY`,
+`SB_CHKSUM`, `CASEFOLD`, `PRJQUOTA`, and `QUOTA_INO`.  Compression remains
+unsafe until raw block moves preserve its markers; read-only, zoned,
+device-alias and packed-SSA features are rejected.
+An unsafe checkpoint feature is any checkpoint flag outside the supported
+`UMOUNT`, `COMPACT_SUM`, `FASTBOOT`, `NAT_BITS`, and `LARGE_NAT_BITMAP`
+set, including orphan, error, fsck, quota-needs-fsck, resize and disabled.
 The probe does not claim to identify Android's wrapped-key, cipher, or
 dm-default-key parameters; those remain inputs from the Android-side plan.

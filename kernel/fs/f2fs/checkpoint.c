@@ -33,8 +33,7 @@ static int f2fs_checkpoint_copy(optical_super*super,uint32_t start,uint8_t**outp
 	total=optical_le32(first+136);
 	start_sum=optical_le32(first+140);
 	if(total<=2U||total>F2FS_BLOCKS_PER_SEG||payload>=total-2U||
-		start_sum<payload+1U||start_sum>=total-1U||
-		(optical_le32(first+132)&0x8U)){
+		start_sum<payload+1U||start_sum>=total-1U){
 		r=EINVAL;
 		goto out;
 	}
@@ -193,8 +192,8 @@ int f2fs_load_checkpoint(optical_super*super){
 		uint32_t flags1=cp1?optical_le32(cp1+132):0U,flags2=cp2?optical_le32(cp2+132):0U;
 		if(r1||r2||(flags1&~F2FS_CP_KNOWN_FLAGS)||(flags2&~F2FS_CP_KNOWN_FLAGS)||
 			!(flags1&F2FS_CP_UMOUNT)||!(flags2&F2FS_CP_UMOUNT)||
-			(flags1&F2FS_CP_KNOWN_FLAGS&~(F2FS_CP_SUPPORTED_FLAGS|F2FS_CP_ERROR|F2FS_CP_ORPHAN_PRESENT))||
-			(flags2&F2FS_CP_KNOWN_FLAGS&~(F2FS_CP_SUPPORTED_FLAGS|F2FS_CP_ERROR|F2FS_CP_ORPHAN_PRESENT))){
+			(flags1&F2FS_CP_KNOWN_FLAGS&~F2FS_CP_SUPPORTED_FLAGS)||
+			(flags2&F2FS_CP_KNOWN_FLAGS&~F2FS_CP_SUPPORTED_FLAGS)){
 			log_error("metadata f2fs reject field=ckpt_flags value=%#x,%#x",flags1,flags2);
 			f2fs_free(cp1,cp_size);f2fs_free(cp2,cp_size);
 			return ((flags1|flags2)&~F2FS_CP_KNOWN_FLAGS)?ENOTSUP:EUCLEAN;
@@ -218,7 +217,8 @@ int f2fs_load_checkpoint(optical_super*super){
 	nat_size=optical_le32(chosen+160);
 	needed_sit=volume->sit_blocks/8U;
 	needed_nat=volume->nat_blocks/8U;
-	if(volume->user_block_count>(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG||
+	if(!volume->user_block_count||
+		volume->user_block_count>=(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG||
 		volume->valid_block_count>volume->user_block_count||
 		volume->free_segment_count>volume->segment_count_main||
 		volume->valid_node_count>volume->max_nid||
