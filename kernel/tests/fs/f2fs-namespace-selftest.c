@@ -1,11 +1,288 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <kernel/fs/f2fs-namespace.h>
+#include "../../fs/f2fs/f2fs.h"
 #include <kernel/tests/selftest.h>
 #include <kernel/core/log.h>
 #include <kernel/crypt/crypto.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct f2fs_ns_symlink_fixture{
+	fscrypt_keyring*ring;
+	fscrypt_context_info parent_context,child_context;
+	fscrypt_policy_geometry geometry;
+	fscrypt_inode_info*parent_crypto,*child_crypto;
+	uint8_t uuid[16],directory[128],payload[F2FS_NS_BLOCK_SIZE];
+	uint8_t target[257];
+	size_t payload_size;
+	f2fs_ns_inode parent,child;
+	f2fs_ns_name name;
+	bool transaction,context_staged,inline_data_disabled,encoded_written;
+	bool committed;
+}f2fs_ns_symlink_fixture;
+
+static int f2fs_ns_symlink_test_begin(void*ctx){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(fixture->transaction)return EBUSY;
+	fixture->transaction=true;
+	return 0;
+}
+
+static void f2fs_ns_symlink_test_abort(void*ctx){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	fixture->transaction=false;
+}
+
+static int f2fs_ns_symlink_test_commit(void*ctx,uint32_t flags){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(!fixture->transaction||flags!=F2FS_NS_COMMIT_CHECKPOINT||
+		!fixture->context_staged||!fixture->encoded_written)return EIO;
+	fixture->transaction=false;
+	fixture->committed=true;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_inode_get(void*ctx,uint32_t ino,
+	f2fs_ns_inode*inode){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(!inode)return EINVAL;
+	if(ino==fixture->parent.ino)*inode=fixture->parent;
+	else if(ino==fixture->child.ino&&fixture->child.ino)*inode=fixture->child;
+	else return ENOENT;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_inode_create(void*ctx,uint32_t parent,
+	mode_t mode,f2fs_ns_inode*inode){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(parent!=fixture->parent.ino||fixture->child.ino||!inode)return EINVAL;
+	fixture->child=(f2fs_ns_inode){
+		.ino=2,.mode=mode,.links=1,
+		.inline_flags=F2FS_INLINE_DATA|F2FS_DATA_EXIST,
+	};
+	*inode=fixture->child;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_inode_write(void*ctx,
+	const f2fs_ns_inode*inode){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(!inode)return EINVAL;
+	if(inode->ino==fixture->parent.ino)fixture->parent=*inode;
+	else if(inode->ino==fixture->child.ino){
+		fixture->child=*inode;
+		if(!fixture->context_staged&&inode->encrypted)
+			fixture->inline_data_disabled=!(inode->inline_flags&
+				(F2FS_INLINE_DATA|F2FS_DATA_EXIST));
+	}else return EINVAL;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_inode_drop(void*ctx,uint32_t ino){
+	(void)ctx;(void)ino;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_dir_info(void*ctx,uint32_t ino,
+	f2fs_ns_dir_info*info){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(ino!=fixture->parent.ino||!info)return EINVAL;
+	*info=(f2fs_ns_dir_info){.inline_dir=true,.inline_bytes=sizeof(fixture->directory)};
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_dir_read(void*ctx,uint32_t ino,
+	uint32_t block,void*data,size_t bytes){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(ino!=fixture->parent.ino||block||!data||bytes!=sizeof(fixture->directory))
+		return EINVAL;
+	memcpy(data,fixture->directory,bytes);
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_dir_write(void*ctx,uint32_t ino,
+	uint32_t block,const void*data,size_t bytes){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(ino!=fixture->parent.ino||block||!data||bytes!=sizeof(fixture->directory))
+		return EINVAL;
+	memcpy(fixture->directory,data,bytes);
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_xattr_set(void*ctx,uint32_t ino,
+	uint8_t index,const uint8_t*name,size_t name_length,const void*value,
+	size_t value_length,unsigned flags){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	fscrypt_context_info context={0};
+	int r;
+	(void)flags;
+	if(ino!=fixture->child.ino||index!=F2FS_NS_XATTR_INDEX_ENCRYPTION||
+		!name||name_length!=1U||name[0]!='c'||!value||
+		value_length!=FSCRYPT_CONTEXT_V2_SIZE)return EINVAL;
+	if((r=fscrypt_context_decode(value,value_length,&context)))return r;
+	if(context.policy.version!=fixture->child_context.policy.version||
+		memcmp(context.policy.key_reference,
+			fixture->child_context.policy.key_reference,
+			FSCRYPT_KEY_IDENTIFIER_SIZE)||
+		memcmp(context.nonce,fixture->child_context.nonce,
+			FSCRYPT_FILE_NONCE_SIZE))return EIO;
+	fixture->context_staged=true;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_prepare_name(void*ctx,uint32_t dir,
+	const uint8_t*name,size_t length,f2fs_ns_name*prepared){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	uint8_t ciphertext[F2FS_NS_NAME_MAX];
+	size_t ciphertext_length=0;
+	uint32_t hash;
+	int r;
+	if(dir!=fixture->parent.ino||!prepared)return EINVAL;
+	if((r=f2fs_ns_prepare_name(name,length,prepared)))return r;
+	if((r=fscrypt_fname_encrypt(fixture->parent_crypto,name,length,ciphertext,
+		sizeof(ciphertext),&ciphertext_length)))return r;
+	if((r=f2fs_ns_hash_name(ciphertext,ciphertext_length,&hash)))return r;
+	memcpy(prepared->bytes,ciphertext,ciphertext_length);
+	prepared->length=ciphertext_length;
+	prepared->hash=hash;
+	prepared->encrypted=true;
+	fixture->name=*prepared;
+	memset(ciphertext,0,sizeof(ciphertext));
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_prepare_context(void*ctx,uint32_t parent,
+	uint32_t ino,fscrypt_context_info*context){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	if(parent!=fixture->parent.ino||ino!=fixture->child.ino||!context||
+		fixture->context_staged)return EINVAL;
+	fixture->child_context=fixture->parent_context;
+	fixture->child_context.nonce[0]^=0x80U;
+	*context=fixture->child_context;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_prepare(void*ctx,uint32_t ino,
+	const uint8_t*target,size_t length,uint8_t*out,size_t capacity,size_t*used){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	size_t ciphertext_length=0;
+	int r;
+	if(ino!=fixture->child.ino||!fixture->context_staged||
+		!fixture->inline_data_disabled||!S_ISLNK(fixture->child.mode)||
+		(!target&&length)||!out||!used||capacity<19U)return EINVAL;
+	if((r=fscrypt_inode_setup(fixture->ring,&fixture->child_context,
+		fixture->child.ino,fixture->uuid,&fixture->geometry,false,
+		&fixture->child_crypto)))return r;
+	if((r=fscrypt_fname_encrypt(fixture->child_crypto,target,length,out+2U,
+		capacity-3U,&ciphertext_length)))return r;
+	if(ciphertext_length>UINT16_MAX)return EOVERFLOW;
+	out[0]=(uint8_t)ciphertext_length;
+	out[1]=(uint8_t)(ciphertext_length>>8);
+	*used=2U+ciphertext_length;
+	return 0;
+}
+
+static int f2fs_ns_symlink_test_write(void*ctx,uint32_t ino,
+	const void*payload,size_t size){
+	f2fs_ns_symlink_fixture*fixture=ctx;
+	uint8_t plain[sizeof(fixture->target)+16U];
+	size_t plain_length=0;
+	if(ino!=fixture->child.ino||!fixture->context_staged||
+		!fixture->inline_data_disabled||!fixture->child_crypto||!payload||
+		size<18U||size>=F2FS_NS_BLOCK_SIZE||
+		((size_t)((const uint8_t*)payload)[0]|
+		((size_t)((const uint8_t*)payload)[1]<<8))!=size-2U||
+		size>sizeof(fixture->payload))return EINVAL;
+	int r=fscrypt_fname_decrypt(fixture->child_crypto,
+		(const uint8_t*)payload+2U,size-2U,plain,sizeof(plain),&plain_length);
+	if(r)return r;
+	if(plain_length!=sizeof(fixture->target)||
+		memcmp(plain,fixture->target,plain_length))return EIO;
+	memcpy(fixture->payload,payload,size);
+	fixture->payload_size=size;
+	fixture->encoded_written=true;
+	memset(plain,0,sizeof(plain));
+	return 0;
+}
+
+static __attribute__((noinline)) void f2fs_ns_encrypted_symlink_selftest(fscrypt_keyring*ring,
+	const fscrypt_context_info*parent_context,const uint8_t uuid[16],
+	unsigned*passed,unsigned*failed){
+	f2fs_ns_symlink_fixture*fixture=calloc(1,sizeof(*fixture));
+	f2fs_ns_store_ops ops;
+	f2fs_ns_dir_view view;
+	f2fs_ns_name dot,dotdot;
+	f2fs_ns_entry entry;
+	f2fs_ns_inode created;
+	int r=ENOMEM;
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(!fixture){check(false,"allocate the encrypted symlink namespace fixture");goto out;}
+	fixture->ring=ring;
+	fixture->parent_context=*parent_context;
+	fixture->geometry=(fscrypt_policy_geometry){
+		.block_bits=12U,.page_bits=PAGE_SIZE_BITS,.file_dun_bits=32U,
+		.stable_inodes=true,.inodes_32bit=true,
+	};
+	memcpy(fixture->uuid,uuid,sizeof(fixture->uuid));
+	memset(fixture->target,'a',sizeof(fixture->target));
+	fixture->target[sizeof(fixture->target)-1U]='z';
+	fixture->parent=(f2fs_ns_inode){
+		.ino=1U,.mode=S_IFDIR|0700U,.links=2U,.encrypted=true,
+	};
+	if((r=fscrypt_inode_setup(ring,parent_context,fixture->parent.ino,
+		fixture->uuid,&fixture->geometry,false,&fixture->parent_crypto)))
+		goto setup_failed;
+	if((r=f2fs_ns_dir_view_init(&view,fixture->directory,
+		sizeof(fixture->directory),true))||
+		(r=f2fs_ns_prepare_name((const uint8_t*)".",1U,&dot))||
+		(r=f2fs_ns_prepare_name((const uint8_t*)"..",2U,&dotdot))||
+		(r=f2fs_ns_dir_insert(&view,fixture->parent.ino,2U,&dot,NULL))||
+		(r=f2fs_ns_dir_insert(&view,fixture->parent.ino,2U,&dotdot,NULL)))
+		goto setup_failed;
+	ops=(f2fs_ns_store_ops){
+		.ctx=fixture,
+		.begin=f2fs_ns_symlink_test_begin,
+		.abort=f2fs_ns_symlink_test_abort,
+		.commit=f2fs_ns_symlink_test_commit,
+		.inode_get=f2fs_ns_symlink_test_inode_get,
+		.inode_create=f2fs_ns_symlink_test_inode_create,
+		.inode_write=f2fs_ns_symlink_test_inode_write,
+		.inode_drop=f2fs_ns_symlink_test_inode_drop,
+		.dir_info=f2fs_ns_symlink_test_dir_info,
+		.dir_read=f2fs_ns_symlink_test_dir_read,
+		.dir_write=f2fs_ns_symlink_test_dir_write,
+		.xattr_set=f2fs_ns_symlink_test_xattr_set,
+		.prepare_name=f2fs_ns_symlink_test_prepare_name,
+		.prepare_context=f2fs_ns_symlink_test_prepare_context,
+		.prepare_symlink=f2fs_ns_symlink_test_prepare,
+		.write_encoded_symlink=f2fs_ns_symlink_test_write,
+	};
+	r=f2fs_ns_symlink(&ops,fixture->parent.ino,
+		(const uint8_t*)"encrypted-link",14U,fixture->target,
+		sizeof(fixture->target),&created);
+	check(!r&&fixture->context_staged&&fixture->inline_data_disabled&&
+		fixture->encoded_written&&fixture->committed&&
+		created.ino==fixture->child.ino&&created.size==fixture->payload_size,
+		"encrypted symlink stages child context before encoded target I/O");
+	r=f2fs_ns_dir_view_init(&view,fixture->directory,
+		sizeof(fixture->directory),true);
+	if(!r)r=f2fs_ns_dir_lookup_prepared(&view,&fixture->name,NULL,NULL,false,&entry);
+	check(!r&&entry.ino==fixture->child.ino&&
+		fixture->payload_size>sizeof(fixture->target),
+		"long encrypted symlink payload and encrypted dentry are committed");
+	goto out;
+setup_failed:
+	check(false,"prepare an encrypted F2FS symlink parent");
+out:
+	if(fixture){
+		if(fixture->parent_crypto)fscrypt_inode_destroy(fixture->parent_crypto);
+		if(fixture->child_crypto)fscrypt_inode_destroy(fixture->child_crypto);
+		memset(fixture,0,sizeof(*fixture));
+		free(fixture);
+	}
+	#undef check
+}
 
 typedef struct f2fs_ns_encrypted_buffers{
 	uint8_t folded[F2FS_NS_NAME_MAX];
@@ -94,6 +371,7 @@ static __attribute__((noinline)) void f2fs_ns_encrypted_selftest(unsigned*passed
 	r=fscrypt_keyring_add(&ring,raw_key,sizeof(raw_key),key_id,identifier);
 	check(!r&&!memcmp(identifier,key_id,sizeof(key_id)),"load synthetic fscrypt key");
 	if(r)goto out;
+	f2fs_ns_encrypted_symlink_selftest(&ring,&context,uuid,passed,failed);
 	r=fscrypt_inode_setup(&ring,&context,0x12345678U,uuid,&geometry,false,&crypto);
 	check(!r,"prepare the encrypted casefolded directory key");
 	if(r)goto out;
@@ -259,6 +537,7 @@ static int f2fs_ns_namespace_selftest(void){
 	uint8_t*block=NULL,*converted=NULL,*inline_data=NULL,*xattrs=NULL;
 	uint8_t value[]={0,1,2,3,0xfe,0xff},output[sizeof(value)];
 	uint8_t*long_name=NULL;
+	uint8_t replacement[]={9,8,7,6};
 	f2fs_ns_dir_view view,inline_view,converted_view;
 	f2fs_ns_name *name=NULL,*dot=NULL,*dotdot=NULL,*long_prepared=NULL,*multi_slot=NULL;
 	f2fs_ns_entry*entry=NULL;
@@ -345,6 +624,13 @@ static int f2fs_ns_namespace_selftest(void){
 		f2fs_ns_xattr_set(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"missing",7,value,sizeof(value),F2FS_NS_XATTR_REPLACE,&used)==ENODATA,
 		"xattr create and replace flags reject conflicting state");
+	check(!f2fs_ns_xattr_set(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"label",5,replacement,sizeof(replacement),
+		F2FS_NS_XATTR_REPLACE,&used)&&
+		!f2fs_ns_xattr_get(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"label",5,output,sizeof(output),&value_size)&&
+		value_size==sizeof(replacement)&&!memcmp(output,replacement,value_size),
+		"xattr replace removes the old entry before writing the new value");
 	check(!f2fs_ns_xattr_remove(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"label",5,&used)&&
 		f2fs_ns_xattr_get(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,

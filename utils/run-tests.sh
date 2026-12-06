@@ -2698,13 +2698,16 @@ expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 	'ktest: [0-9]+ passed, 0 failed' "SMP4 memory cgroup assertions pass"
 
-run_case "fscrypt" 1 yes "loglevel=6 driver_selftest=fscrypt-software,ext4-fscrypt kernel_only_test"
+run_case "fscrypt" 1 yes "loglevel=6 driver_selftest=fscrypt-software,ext4-fscrypt,f2fs-namespace kernel_only_test"
 expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
 	'fscrypt software self test: [1-9][0-9]* passed, 0 failed' \
 	"the software fscrypt v2 ciphertext matches Linux vectors"
 expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
 	'ext4 fscrypt self test: [1-9][0-9]* passed, 0 failed' \
 	"encrypted ext4 names and data survive writes and remount"
+expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
+	'F2FS namespace self test: [1-9][0-9]* passed, 0 failed' \
+	"encrypted F2FS names, symlinks, and no-key lookups pass"
 
 if [ "${ARCH:-arm64}" = riscv64 ]&&
 	(group_runs_case riscv-task-irq-smp1||group_runs_case riscv-task-irq-smp4);then
