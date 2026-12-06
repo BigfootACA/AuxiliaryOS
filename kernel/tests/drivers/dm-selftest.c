@@ -388,6 +388,7 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 		verify(false,"create default-key mapping");dm_target_destroy(&target);reference=NULL;goto out;
 	}
 	reference=NULL;
+	blk_disk_probe_stop(mapped);
 	verify(!blk_write(mapped,0,data,4096),"write encrypted metadata");
 	verify(!blk_read(source,0,raw,4096)&&!memcmp(raw,expected,sizeof(expected)),"match host AES-XTS vector");
 	verify(!blk_read(mapped,0,output,4096)&&!memcmp(data,output,4096),"read metadata plaintext");
@@ -508,6 +509,7 @@ static void dm_default_key_test(unsigned*passed,unsigned*failed){
 		}
 		if(reference){blk_disk_put(reference);reference=NULL;}
 	}
+	blk_disk_probe_stop(source);
 	dm_fake_ice_test(source,&params,&key,passed,failed);
 out:
 	if(outer)dm_remove(outer);
