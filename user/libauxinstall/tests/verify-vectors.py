@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Verify R1 wire vectors using cryptography. Fixture secrets are test only."""
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import struct
+import subprocess
+import uuid
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+ROOT = pathlib.Path(__file__).resolve().parent
+CHUNK = 1 << 20
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def artifact_plain(index, length):
+    return (bytes((i + index) % 251 for i in range(251)) *
+            ((length + 250) // 251))[:length]
+
+
+def reference():
+    release_key = bytes(range(32))
+    serial = "test-測試".encode()
+    iid = uuid.UUID("00112233-4455-6677-8899-aabbccddeeff")
+    aids = [bytes(range(start, start + 16)) for start in (32, 48, 64, 80)]
+    ceks = [bytes(range(start, start + 32)) for start in (64, 96)]
+    private = [Ed25519PrivateKey.from_private_bytes(bytes(range(start, start + 32)))
+               for start in (128, 160)]
+    public = [key.public_key().public_bytes_raw() for key in private]
+    kids = [hashlib.sha256(key).digest()[:8] for key in public]
+
+    def derive(label):
+        info = label + struct.pack(">H", len(serial)) + serial
+        key = HKDF(algorithm=hashes.SHA512(), length=32, salt=iid.bytes,
+                   info=info).derive(release_key)
+        return key, {"info": info.hex(), "okm": key.hex()}
+
+    stage_key, stage_kdf = derive(b"AUXOS-STAGE2-v1")
+    wrap_key, wrap_kdf = derive(b"AUXOS-CEK-WRAP-v1")
+
+    wraps = []
+    for i, cek in enumerate(ceks):
+        nonce = bytes(range(i * 12, i * 12 + 12))
+        ad = b"AUXCEK1" + iid.bytes + aids[i]
+        aead = ChaCha20Poly1305(wrap_key)
+        cipher = aead.encrypt(nonce, cek, ad)
+        assert aead.decrypt(nonce, cipher, ad) == cek
+        wraps.append(nonce + cipher)
+    assert wraps[0][:12] != wraps[1][:12]
+
+    seals = []
+    for i, plain in enumerate((b"stage2 ramdisk fixture", b"module fixture"), 1):
+        nonce = bytes(range(i * 12 + 24, i * 12 + 36))
+        ad = b"AUXSEAL1" + bytes([i]) + aids[i + 1]
+        aead = ChaCha20Poly1305(stage_key)
+        cipher = aead.encrypt(nonce, plain, ad)
+        assert aead.decrypt(nonce, cipher, ad) == plain
+        seals.append({"kind": i, "artifact_id": aids[i + 1].hex(),
+                      "plain": plain.hex(), "sealed": (nonce + cipher).hex()})
+
+    chunk_lengths = [CHUNK, CHUNK, 37]
+    total = sum(chunk_lengths)
+    chunks = []
+    for i, length in enumerate(chunk_lengths):
+        nonce = struct.pack(">IQ", 0, i)
+        ad = b"AUXCHK1" + aids[0] + struct.pack(">QQB", total, i, i == 2)
+        aead = ChaCha20Poly1305(ceks[0])
+        plain = artifact_plain(i, length)
+        cipher = aead.encrypt(nonce, plain, ad)
+        assert aead.decrypt(nonce, cipher, ad) == plain
+        chunks.append(cipher)
+    cipher_file = b"".join(chunks)
+    empty = ChaCha20Poly1305(ceks[1]).encrypt(
+        bytes(12), b"", b"AUXCHK1" + aids[1] + struct.pack(">QQB", 0, 0, 1))
+
+    def file_entry(i, role, name, kind, plain_size, data, target):
+        return dict(artifact_id=aids[i].hex(), role=role, name=name, kind=kind,
+                    plain_size=plain_size, cipher_size=len(data),
+                    cipher_sha256=hashlib.sha256(data).hexdigest(),
+                    wrapped_cek=wraps[i].hex() if kind == "chunked" else "",
+                    target_partition=target, plain_chunk_sha256=[])
+
+    release = "test-release"
+    files = [file_entry(0, "boot-image", "boot.img.enc", "chunked", total,
+                        cipher_file, "boot"),
+             file_entry(1, "driver-pack", "empty.enc", "chunked", 0, empty, ""),
+             file_entry(3, "module", "installer.sealed", "sealed",
+                        len(bytes.fromhex(seals[1]["plain"])),
+                        bytes.fromhex(seals[1]["sealed"]), "")]
+    manifest = compact(dict(version=1, install_id=str(iid), release_id=release,
+                            plan=dict(windows_target_bytes=0, userdata_mode="keep",
+                                      default_boot="auxiliaryos"), files=files))
+    signed = b"AUXINSTALL1\n" + kids[1].hex().encode()
+    signed += b"\n7\n%d\n64\n" % len(manifest) + manifest
+    sig = private[1].sign(signed)
+    private[1].public_key().verify(sig, signed)
+    envelope = signed + sig
+
+    def tlv(kind, data):
+        return struct.pack(">HH", kind, len(data)) + data
+
+    expires = 1795300000
+    def binding(kind, expiry):
+        assert (kind == 2) == (expiry == (1 << 64) - 1)
+        fields = (b"\x00\x01", kids[0], serial, iid.bytes, release.encode(),
+                  struct.pack(">Q", expiry),
+                  hashlib.sha256(bytes.fromhex(seals[0]["sealed"])).digest(),
+                  bytes([kind]), aids[2])
+        signed = b"AUXBIND1" + b"".join(tlv(i, value) for i, value in enumerate(fields, 1))
+        sig = private[0].sign(signed)
+        private[0].public_key().verify(sig, signed)
+        return (signed + sig).hex()
+    return {
+        "install_id": str(iid), "board_serial_utf8": serial.hex(),
+        "release_key": release_key.hex(),
+        "hkdf": {"salt": iid.hex, "stage2": stage_kdf, "cek_wrap": wrap_kdf},
+        "test_keys": {
+            name: {"seed": key.private_bytes_raw().hex(), "public": pub.hex(),
+                   "key_id": kid.hex()}
+            for name, key, pub, kid in zip(("binding", "manifest"), private, public, kids)
+        },
+        "cek_wrap": [
+            {"artifact_id": aid.hex(), "cek": cek.hex(), "wrapped": wrap.hex()}
+            for aid, cek, wrap in zip(aids, ceks, wraps)
+        ],
+        "seals": seals,
+        "chunked": {
+            "file": "chunks.aead", "artifact_id": aids[0].hex(),
+            "plain_generator": "byte[j] = (j + chunk_index) % 251",
+            "plain_sizes": chunk_lengths, "cipher_sha256": files[0]["cipher_sha256"],
+            "chunk_sha256": [hashlib.sha256(chunk).hexdigest() for chunk in chunks],
+            "empty_chunk": {"artifact_id": aids[1].hex(), "cek": ceks[1].hex(),
+                            "cipher": empty.hex()},
+        },
+        "binding": {"record": binding(1, expires), "expires": expires,
+                    "persistent_record": binding(2, (1 << 64) - 1)},
+        "manifest": {"envelope": envelope.hex(), "version": 7},
+    }, cipher_file
+
+
+def provider_vectors(frames):
+    expected = {
+        "hello": (1, 0, 0), "hello_reply": (2, 1, 0), "files": (3, 0, 0),
+        "open": (4, 0, 7), "read": (6, 0, 7), "read_reply_more": (7, 3, 7),
+        "read_reply_last": (7, 1, 7), "error": (32767, 1, 7),
+    }
+    assert set(frames) == set(expected)
+    bodies = {}
+    for name, header in expected.items():
+        msg = bytes.fromhex(frames[name])
+        magic, kind, flags, rid, length = struct.unpack_from("<4sHHII", msg)
+        assert magic == b"AUXP" and (kind, flags, rid) == header
+        assert length == len(msg) - 16
+        bodies[name] = msg[16:]
+    assert bodies["hello"] == bodies["hello_reply"] == struct.pack("<HHIQ", 1, 0, CHUNK, 7)
+    advert = json.loads(bodies["files"])["files"][0]
+    assert advert["name"] == "AUXINSTALL1.manifest" and advert["kind"] == "plain"
+    assert re.fullmatch("[0-9a-f]{64}", advert["cipher_sha256"])
+    assert bodies["open"] == struct.pack("<I", 1) + b"AUXINSTALL1.manifest"
+    assert bodies["read"] == struct.pack("<QQI", 0x1122334455667788, 0, 10)
+    assert bodies["read_reply_more"] + bodies["read_reply_last"] == b"AUXINSTALL"
+    assert bodies["error"] == struct.pack("<I", 9) + b"missing"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--regenerate", action="store_true")
+    parser.add_argument("--c-check", type=pathlib.Path)
+    args = parser.parse_args()
+    path = ROOT / "vectors.json"
+    vectors = json.loads(path.read_text())
+    assert vectors["test_only"] is True
+    provider_vectors(vectors["provider_frames"])
+    expected, chunks = reference()
+    fixture = ROOT / expected["chunked"]["file"]
+    if args.regenerate:
+        vectors["crypto"] = expected
+        path.write_text(json.dumps(vectors, indent=2) + "\n")
+        fixture.write_bytes(chunks)
+    assert vectors["crypto"] == expected
+    assert fixture.read_bytes() == chunks
+    if args.c_check:
+        subprocess.run([args.c_check.resolve(), fixture], check=True)
+    print("Python verified provider, HKDF, CEK, seals, chunked artifact, binding and manifest")
+
+
+if __name__ == "__main__":
+    main()

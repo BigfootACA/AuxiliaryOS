@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef AUXINSTALL_MANIFEST_H
+#define AUXINSTALL_MANIFEST_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <auxinstall/errors.h>
+
+#define AUX_INSTALL_MANIFEST_MAGIC "AUXINSTALL1\n"
+#define AUX_INSTALL_MANIFEST_MAX (64U * 1024U)
+#define AUX_INSTALL_ARTIFACT_MAX 128U
+#define AUX_INSTALL_NAME_MAX 255U
+#define AUX_INSTALL_RELEASE_MAX 128U
+#define AUX_INSTALL_UUID_SIZE 16U
+#define AUX_INSTALL_KEY_ID_SIZE 8U
+#define AUX_INSTALL_PUBLIC_KEY_SIZE 32U
+#define AUX_INSTALL_SIGNATURE_SIZE 64U
+#define AUX_INSTALL_SHA256_SIZE 32U
+#define AUX_INSTALL_WRAPPED_CEK_SIZE 60U
+
+struct aux_install_bytes {
+	const uint8_t *data;
+	size_t size;
+};
+
+/* Return an aux_install_error and copy the trusted raw Ed25519 key on success. */
+typedef int (*aux_install_key_lookup)(void *context,
+	const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
+	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE]);
+
+enum aux_install_artifact_role {
+	AUX_INSTALL_ROLE_RAM_IMAGE = 1,
+	AUX_INSTALL_ROLE_BOOT_IMAGE,
+	AUX_INSTALL_ROLE_MODULE,
+	AUX_INSTALL_ROLE_DRIVER_PACK,
+	AUX_INSTALL_ROLE_PARTITION_IMAGE,
+	AUX_INSTALL_ROLE_WINDOWS_IMAGE,
+	AUX_INSTALL_ROLE_LOCAL_FILE,
+};
+
+enum aux_install_artifact_encoding {
+	AUX_INSTALL_PLAIN = 1,
+	AUX_INSTALL_CHUNKED,
+	AUX_INSTALL_SEALED,
+};
+
+enum aux_install_userdata_mode {
+	AUX_INSTALL_USERDATA_KEEP = 1,
+	AUX_INSTALL_USERDATA_WIPE,
+	AUX_INSTALL_USERDATA_SHRINK,
+};
+
+enum aux_install_default_boot {
+	AUX_INSTALL_BOOT_AUXILIARYOS = 1,
+	AUX_INSTALL_BOOT_ANDROID,
+};
+
+struct aux_install_plan {
+	uint64_t windows_target_bytes;
+	enum aux_install_userdata_mode userdata_mode;
+	enum aux_install_default_boot default_boot;
+};
+
+struct aux_install_artifact {
+	uint8_t artifact_id[AUX_INSTALL_UUID_SIZE];
+	enum aux_install_artifact_role role;
+	struct aux_install_bytes name;
+	enum aux_install_artifact_encoding encoding;
+	uint64_t plain_size;
+	uint64_t cipher_size;
+	uint8_t cipher_sha256[AUX_INSTALL_SHA256_SIZE];
+	uint8_t wrapped_cek[AUX_INSTALL_WRAPPED_CEK_SIZE];
+	struct aux_install_bytes target_partition;
+	struct aux_install_bytes plain_chunk_hashes;
+	uint32_t plain_chunk_count;
+};
+
+struct aux_install_manifest {
+	uint8_t key_id[AUX_INSTALL_KEY_ID_SIZE];
+	uint64_t version;
+	uint8_t install_id[AUX_INSTALL_UUID_SIZE];
+	struct aux_install_bytes release_id;
+	struct aux_install_plan plan;
+	struct aux_install_bytes artifacts;
+	size_t artifact_count;
+};
+
+/* On success views borrow the immutable envelope. Floor zero allows version 1. */
+int aux_install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
+	aux_install_key_lookup lookup, void *context, struct aux_install_manifest *result);
+int aux_install_manifest_artifact(const struct aux_install_manifest *manifest,
+	size_t index, struct aux_install_artifact *artifact);
+int aux_install_artifact_plain_hash(const struct aux_install_artifact *artifact,
+	uint32_t index, uint8_t hash[AUX_INSTALL_SHA256_SIZE]);
+
+#endif

@@ -1,0 +1,69 @@
+# AUXINSTALL1 v1
+
+The installer obtains the signed envelope from the provider as
+`AUXINSTALL1.manifest`. The envelope retains the #15 line framing. Each
+line ends with one LF byte (0x0a). There is no BOM, CR, NUL terminator or
+trailing byte.
+
+| Field | Encoding |
+| --- | --- |
+| Magic line | ASCII `AUXINSTALL1\n` |
+| Key id line | Exactly 16 lowercase hex digits |
+| Version line | Canonical positive decimal u64 rollback counter |
+| Manifest length line | Canonical decimal byte count, 1 through 65536 |
+| Signature length line | Literal `64\n` |
+| Manifest body | Exactly the advertised number of bytes |
+| Signature | Raw RFC 8032 Ed25519 signature, 64 bytes |
+
+The signed message is every byte from the magic through the end of the
+body, including the key id line and fixed signature length line. Key ids
+are the first eight SHA-256 bytes of the raw 32-byte Ed25519 public key.
+In enforcing mode the device uses that id to look up the manifest key
+in its trust.d store. A missing key rejects the envelope. A verified
+version must be strictly greater than the durable version floor.
+
+## Body
+
+The body is the following restricted JSON subset of YAML. Producers emit
+members in the shown order, with no whitespace outside strings. Strings
+use literal ASCII without escapes. Unsigned decimal integers are
+unquoted, in the range 0 through 2^64 - 1, with no leading zeroes. Unknown,
+missing, repeated and reordered keys cause rejection. The body ends at
+the closing brace without LF.
+
+```json
+{"version":1,"install_id":"00112233-4455-6677-8899-aabbccddeeff","release_id":"release-1","plan":{"windows_target_bytes":0,"userdata_mode":"keep","default_boot":"auxiliaryos"},"files":[{"artifact_id":"00112233445566778899aabbccddeeff","role":"boot-image","name":"boot.img.enc","kind":"chunked","plain_size":1,"cipher_size":17,"cipher_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","wrapped_cek":"<120 lowercase hex digits>","target_partition":"boot","plain_chunk_sha256":[]}]}
+```
+
+- The body version identifies the schema and is always 1.
+  `install_id` is a canonical lowercase UUID. `release_id` is 1–128
+  characters from `[A-Za-z0-9._-]`, starting with an alphanumeric character.
+- `windows_target_bytes` is zero for an AuxiliaryOS-only install.
+  `userdata_mode` is `keep`, `wipe` or `shrink`.
+  `default_boot` is `auxiliaryos` or `android`.
+- `files` has 1–128 entries. Names and artifact ids are unique. Names are
+  1–255 ASCII characters using the release identifier alphabet and start
+  with an alphanumeric character. The manifest's own reserved name is
+  excluded. Artifact ids are 16 bytes encoded as 32 lowercase hex digits.
+- `role` is `ram-image`, `boot-image`, `module`, `driver-pack`,
+  `partition-image`, `windows-image` or `local-file`.
+- `kind` is `plain`, `chunked` (AUXCHK1) or `sealed` (AUXSEAL1 module).
+  `plain_size` is the plaintext byte count. `cipher_size` and
+  `cipher_sha256` describe the exact provider bytes, including every
+  nonce or tag present in the file. For `plain`, both lengths equal
+  `plain_size`. A `chunked` file has one tag per 1 MiB chunk, including
+  one empty chunk for an empty file. A sealed module adds 28 bytes.
+- `wrapped_cek` is the hex encoding of the 60-byte device CEK envelope
+  for `chunked` and the empty string for the other encodings.
+- `target_partition` is a logical partition label using the name
+  alphabet, or the empty string if there is no direct partition target.
+  The device resolves targets under its own slot and partition policy.
+- `plain_chunk_sha256` is empty or holds one lowercase hex SHA-256 for
+  each 1 MiB chunk of a plain file, in ascending chunk order. An
+  empty file has zero plain chunks. Other encodings require an empty array.
+
+In enforcing mode, the installer takes operations and file metadata from
+this verified plan. Compare its binary install id and release id to the
+verified session binding. A FILES advertisement or command-line value
+cannot override any signed field. Before applying a plan, the installer
+also checks current device state, partition policy, and transaction rules.
