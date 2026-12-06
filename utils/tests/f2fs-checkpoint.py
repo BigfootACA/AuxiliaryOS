@@ -52,18 +52,24 @@ def verify(build, work):
     report = run(["fsck.f2fs", "-f", "--dry-run", image], work / "guest-fsck.log")
     if "[Fail" in report or "[ASSERT" in report or "other corrupted bugs" not in report:
         raise RuntimeError(f"fsck reported an inconsistent image, see {work / 'guest-fsck.log'}")
-    dump = work / "dump"
-    dump.mkdir()
-    run(["dump.f2fs", "-r", "-f", "-o", dump, image], work / "dump.log")
+    actual = dumped_digest(image, work / "dump")
     expected = hashlib.sha256()
     pattern = bytes((n * 19 + 7) & 255 for n in range(4096))
     for index in range(2049):
         expected.update(pattern if index in (1, 2048) else bytes(4096))
-    with (dump / "plain").open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if actual != expected.hexdigest():
         raise RuntimeError(f"dumped file SHA-256 {actual}, expected {expected.hexdigest()}")
     print(f"{totals[0]}, fsck clean, SHA-256 {actual}")
+
+
+def dumped_digest(image, dump):
+    dump.mkdir()
+    # sload assigns inode 4 to the only file in this fresh filesystem.
+    with (dump / "dump.log").open("wb") as log:
+        subprocess.run(["dump.f2fs", "-i", "4", image], cwd=dump, input=b"Y\n",
+                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+    with (dump / "lost_found" / "plain").open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 if __name__ == "__main__":
