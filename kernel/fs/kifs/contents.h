@@ -240,6 +240,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"ntpd:x:994:994:Network time service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"gui-client:x:989:\n"
+	"boot:x:900:\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
 	"livewallpaper:x:990:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")

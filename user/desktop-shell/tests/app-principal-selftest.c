@@ -2,6 +2,7 @@
 
 #include"../app-principal.h"
 #include"../launcher-apps.h"
+#include<aux/efi.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -17,6 +18,7 @@
 #include<unistd.h>
 
 #define NET_ADMIN (UINT64_C(1)<<CAP_NET_ADMIN)
+#define BOOT_GROUP UINT32_C(1)
 #define PROBE_PATH "/test/desktop-shell-principal"
 
 static unsigned failures;
@@ -47,11 +49,22 @@ static uint64_t effective_caps(void){
 }
 
 /* What an app sees of itself after exec: exit 0 when it holds exactly want. */
-static int probe(uint64_t want){
+static int probe(uint64_t want,uint32_t groups){
+	uint32_t expected[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	gid_t held[GUI_DESKTOP_ENTRY_GROUPS_MAX+1U];
+	size_t count=gui_desktop_entry_group_ids(groups,expected,GUI_DESKTOP_ENTRY_GROUPS_MAX);
+	int got=getgroups(GUI_DESKTOP_ENTRY_GROUPS_MAX+1U,held);
 	if(getuid()!=WINDOW_SESSION_APP_UID||effective_caps()!=want||
-		prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)
+		prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1||got<0||(size_t)got!=count)
 		return 1;
+	for(size_t index=0;index<count;index++)
+		if(held[index]!=(gid_t)expected[index])return 1;
 	return 0;
+}
+
+static int32_t group_probe(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
+	(void)bus;(void)msg;(void)data;
+	return ipcbus_reply(call,1,NULL)<0?-errno:0;
 }
 
 static int32_t peer_caps(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
@@ -60,15 +73,16 @@ static int32_t peer_caps(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 }
 
 /* Runs an app principal with granted, then execs the probe; its exit status. */
-static int run_app(uint64_t granted){
-	char want[24];
+static int run_app(uint64_t granted,uint32_t groups){
+	char want[24],held[16];
 	int status=0;
 	pid_t child;
 	snprintf(want,sizeof(want),"%llu",(unsigned long long)granted);
+	snprintf(held,sizeof(held),"%u",groups);
 	fflush(stdout);
 	if((child=fork())==0){
-		char*argv[]={(char*)self,"--probe",want,NULL};
-		if(desktop_shell_app_principal(granted)<0)_exit(2);
+		char*argv[]={(char*)self,"--probe",want,held,NULL};
+		if(desktop_shell_app_principal(granted,groups)<0)_exit(2);
 		execv(self,argv);
 		_exit(3);
 	}
@@ -77,15 +91,15 @@ static int run_app(uint64_t granted){
 }
 
 /* Asks the probe method, as an app principal with granted, whether the bus saw CAP_NET_ADMIN. */
-static int call_as_app(uint64_t granted){
+static int call_as_app(uint64_t granted,uint32_t groups,const char*method){
 	int status=0;
 	pid_t child;
 	fflush(stdout);
 	if((child=fork())==0){
 		ipcbus_result result={0};
 		int bus,answer;
-		if(desktop_shell_app_principal(granted)<0||(bus=ipcbus_create())<0)_exit(2);
-		if(ipcbus_call_method(bus,PROBE_PATH,"Probe",NULL,&result)<0)_exit(3);
+		if(desktop_shell_app_principal(granted,groups)<0||(bus=ipcbus_create())<0)_exit(2);
+		if(ipcbus_call_method(bus,PROBE_PATH,method,NULL,&result)<0)_exit(errno==EACCES?4:3);
 		answer=result.status;
 		ipcbus_result_release(bus,&result);
 		_exit(answer==1?0:1);
@@ -112,11 +126,42 @@ static void test_entries(void){
 		"Exec=/bin/probe-app\nX-AuxiliaryOS-Capabilities=net_admin\n";
 	static const char unknown[]="[Desktop Entry]\nType=Application\nName=Probe\n"
 		"Exec=/bin/probe-app\nX-AuxiliaryOS-Capabilities=sys_admin\n";
+	static const char boot[]="[Desktop Entry]\nType=Application\nName=Booter\n"
+		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot\n";
+	static const char wheel[]="[Desktop Entry]\nType=Application\nName=Booter\n"
+		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot;wheel\n";
+	static const char twice[]="[Desktop Entry]\nType=Application\nName=Booter\n"
+		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot\nX-AuxiliaryOS-Groups=boot\n";
 	char path[256];
+	uint32_t ids[GUI_DESKTOP_ENTRY_GROUPS_MAX];
 	check(!gui_desktop_entry_parse(&entry,settings,sizeof(settings)-1U,"probe")&&
-		entry.capabilities==NET_ADMIN,"a desktop entry declares the network capability");
+		entry.capabilities==NET_ADMIN&&!entry.groups,"a desktop entry declares the network capability");
 	check(gui_desktop_entry_parse(&entry,unknown,sizeof(unknown)-1U,"probe")<0&&errno==EINVAL,
 		"a desktop entry asking for any other capability is rejected");
+	check(!gui_desktop_entry_parse(&entry,boot,sizeof(boot)-1U,"booter")&&entry.groups==BOOT_GROUP&&
+		!entry.capabilities&&gui_desktop_entry_group_ids(entry.groups,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX)==1U&&
+		ids[0]==AUX_EFI_BOOT_GID,"a desktop entry declares the boot group");
+	errno=0;
+	check(gui_desktop_entry_parse(&entry,wheel,sizeof(wheel)-1U,"booter")<0&&errno==EINVAL,
+		"a desktop entry asking for any other group is rejected");
+	check(gui_desktop_entry_parse(&entry,twice,sizeof(twice)-1U,"booter")<0,
+		"a desktop entry declares its groups once");
+	snprintf(path,sizeof(path),"%s/principal-booter.desktop",DESKTOP_SHELL_APPLICATIONS_DIR);
+	check((mkdir(DESKTOP_SHELL_APPLICATIONS_DIR,0755)==0||errno==EEXIST)&&!write_file(path,boot)&&
+		!desktop_shell_launcher_apps_load(&apps,path)&&apps.count==1&&
+		apps.items[0].groups==BOOT_GROUP&&apps.items[0].system,
+		"a system entry keeps the group it declares");
+	(void)unlink(path);
+	desktop_shell_launcher_apps_clear(&apps);
+	check(!write_file("/tmp/principal-booter.desktop",boot)&&
+		!desktop_shell_launcher_apps_load(&apps,"/tmp/principal-booter.desktop")&&apps.count==1&&
+		!apps.items[0].groups,
+		"an entry outside the system image gets no group for its declaration");
+	(void)unlink("/tmp/principal-booter.desktop");
+	desktop_shell_launcher_apps_clear(&apps);
+	check(!desktop_shell_launcher_apps_add_spec(&apps,"Booter=/bin/booter-app")&&apps.count==1&&
+		!apps.items[0].groups,"an app named on the command line gets no group");
+	desktop_shell_launcher_apps_clear(&apps);
 	snprintf(path,sizeof(path),"%s/principal-probe.desktop",DESKTOP_SHELL_APPLICATIONS_DIR);
 	check((mkdir(DESKTOP_SHELL_APPLICATIONS_DIR,0755)==0||errno==EEXIST)&&!write_file(path,settings)&&
 		!desktop_shell_launcher_apps_load(&apps,path)&&apps.count==1&&
@@ -158,28 +203,34 @@ int main(int argc,char**argv){
 	int ready[2],status=0;
 	char byte=0;
 	pid_t server=-1;
-	if(argc==3&&!strcmp(argv[1],"--probe"))
-		return probe(strtoull(argv[2],NULL,10));
+	if(argc==4&&!strcmp(argv[1],"--probe"))
+		return probe(strtoull(argv[2],NULL,10),(uint32_t)strtoul(argv[3],NULL,10));
 	self=argv[0];
 	test_program_names();
 	test_entries();
-	check(run_app(NET_ADMIN)==0,
+	check(run_app(NET_ADMIN,0)==0,
 		"a granted app keeps only CAP_NET_ADMIN, as uid 989 under NO_NEW_PRIVS, across exec");
-	check(run_app(0)==0,"an ordinary app keeps no capability across exec");
+	check(run_app(0,0)==0,"an ordinary app keeps no capability and no group across exec");
+	check(run_app(0,BOOT_GROUP)==0,"an app granted the boot group keeps only that group across exec");
 	fflush(stdout);
 	/* A service that answers whether the kernel stamped CAP_NET_ADMIN on the call. */
 	if(pipe(ready)==0&&(server=fork())==0){
-		int bus=ipcbus_create(),method=-1;
+		int bus=ipcbus_create(),method=-1,group=-1;
 		(void)close(ready[0]);
 		if(bus>=0)method=ipcbus_create_method(bus,PROBE_PATH,"Probe",peer_caps,NULL);
-		if(method<0||ipcbus_chmod(method,0555)<0||write(ready[1],"1",1)!=1)_exit(1);
+		if(bus>=0)group=ipcbus_create_method(bus,PROBE_PATH,"Group",group_probe,NULL);
+		if(method<0||ipcbus_chmod(method,0555)<0||group<0||
+			ipcbus_chown(group,(uid_t)-1,AUX_EFI_BOOT_GID)<0||ipcbus_chmod(group,0710)<0||
+			write(ready[1],"1",1)!=1)_exit(1);
 		for(;;)if(ipcbus_poll(bus,1000)<0)_exit(0);
 	}
 	if(server>0)(void)close(ready[1]);
 	check(server>0&&read(ready[0],&byte,1)==1,"publish a probe method");
 	if(server>0){
-		check(call_as_app(NET_ADMIN)==0,"the bus sees CAP_NET_ADMIN on a granted app's call");
-		check(call_as_app(0)==1,"the bus sees no CAP_NET_ADMIN on an ordinary app's call");
+		check(call_as_app(NET_ADMIN,0,"Probe")==0,"the bus sees CAP_NET_ADMIN on a granted app's call");
+		check(call_as_app(0,0,"Probe")==1,"the bus sees no CAP_NET_ADMIN on an ordinary app's call");
+		check(call_as_app(0,BOOT_GROUP,"Group")==0,"an app granted the boot group may call a boot group method");
+		check(call_as_app(0,0,"Group")==4,"an ordinary app may not call a boot group method");
 		(void)close(ready[0]);
 		(void)kill(server,SIGKILL);
 		(void)waitpid(server,&status,0);

@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<aux/efi.h>
 #include<sys/capability.h>
 #include<sys/stat.h>
 #include<unistd.h>
@@ -137,6 +138,46 @@ static int add_capabilities(gui_desktop_entry*entry,const char*value,size_t leng
 	return 0;
 }
 
+static const struct{const char*name;uint32_t gid;}desktop_groups[]={
+	{"boot",AUX_EFI_BOOT_GID},
+};
+
+_Static_assert(sizeof(desktop_groups)/sizeof(desktop_groups[0])<=GUI_DESKTOP_ENTRY_GROUPS_MAX,
+	"every grantable group has a bit");
+
+static int add_groups(gui_desktop_entry*entry,const char*value,size_t length){
+	size_t at=0;
+	while(at<length){
+		size_t end=at;
+		size_t index;
+		while(end<length&&value[end]!=';')
+			end++;
+		for(index=0;end>at&&index<sizeof(desktop_groups)/sizeof(desktop_groups[0]);index++)
+			if(strlen(desktop_groups[index].name)==end-at&&
+			   !memcmp(desktop_groups[index].name,value+at,end-at))
+				break;
+		if(end>at){
+			if(index==sizeof(desktop_groups)/sizeof(desktop_groups[0])){
+				errno=EINVAL;
+				return -1;
+			}
+			entry->groups|=UINT32_C(1)<<index;
+		}
+		at=end+(end<length);
+	}
+	return 0;
+}
+
+size_t gui_desktop_entry_group_ids(uint32_t groups,uint32_t*ids,size_t capacity){
+	size_t count=0;
+	for(size_t index=0;index<sizeof(desktop_groups)/sizeof(desktop_groups[0]);index++)
+		if(groups>>index&1U){
+			if(ids&&count<capacity)ids[count]=desktop_groups[index].gid;
+			count++;
+		}
+	return count;
+}
+
 static int add_mime(gui_desktop_entry*entry,const char*value,size_t length){
 	size_t at=0;
 	while(at<length){
@@ -246,6 +287,9 @@ int gui_desktop_entry_parse(
 			seen_mime=true;
 		}else if(key_length==26U&&!memcmp(key,"X-AuxiliaryOS-Capabilities",26U)){
 			if(entry->capabilities||add_capabilities(entry,value,value_length)<0)
+				return -1;
+		}else if(key_length==20U&&!memcmp(key,"X-AuxiliaryOS-Groups",20U)){
+			if(entry->groups||add_groups(entry,value,value_length)<0)
 				return -1;
 		}else if((key_length==6U&&!memcmp(key,"Hidden",6U))||
 			(key_length==9U&&!memcmp(key,"NoDisplay",9U))){

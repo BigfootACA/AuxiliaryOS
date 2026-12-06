@@ -13,6 +13,7 @@
 #define GUI_DESKTOP_ENTRY_PATH_MAX 512U
 #define GUI_DESKTOP_ENTRY_MIME_MAX 64U
 #define GUI_DESKTOP_ENTRY_NAMES_MAX 16U
+#define GUI_DESKTOP_ENTRY_GROUPS_MAX 32U
 
 typedef struct gui_desktop_entry_name{
 	char locale[GUI_DESKTOP_ENTRY_LOCALE_MAX];
@@ -31,6 +32,7 @@ typedef struct gui_desktop_entry{
 	size_t localized_count;
 	/* Capability bits the app asks for; the shell trusts system entries only. */
 	uint64_t capabilities;
+	uint32_t groups;
 }gui_desktop_entry;
 
 /* Parses one [Desktop Entry] application file; no Name is valid for a label fallback. */
@@ -45,6 +47,7 @@ extern int gui_desktop_entry_id_from_path(
 extern const char*gui_desktop_entry_resolve_name(
 	const gui_desktop_entry*entry,const char*locale
 );
+extern size_t gui_desktop_entry_group_ids(uint32_t groups,uint32_t*ids,size_t capacity);
 extern const char*gui_desktop_entry_name_list(
 	const char*default_name,const gui_desktop_entry_name*names,size_t count,
 	const char*locale

@@ -31,6 +31,7 @@ struct desktop_shell_launcher_app{
 	size_t mime_type_count;
 	/* Capabilities granted at launch: declared by a system entry, else none. */
 	uint64_t capabilities;
+	uint32_t groups;
 	/* Shipped in the system image; nothing else may replace its entry. */
 	bool system;
 };

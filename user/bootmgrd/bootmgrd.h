@@ -17,7 +17,7 @@
 #define BOOTMGRD_DEVICES_PATH "/kernel/devices"
 #define BOOTMGRD_DEVICES_NAME "Blocks"
 /* The group allowed to choose the next image and read boot variables. */
-#define BOOTMGRD_BOOT_GID 900
+#define BOOTMGRD_BOOT_GID AUX_EFI_BOOT_GID
 
 typedef struct bootmgrd_dma_survey{
 	size_t stores;

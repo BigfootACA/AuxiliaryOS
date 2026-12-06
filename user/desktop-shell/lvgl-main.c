@@ -2785,8 +2785,8 @@ static uint32_t shell_open_app_window(const char*program,char*title,size_t size,
 	return found;
 }
 
-static int shell_drop_app_privileges(uint64_t granted){
-	return desktop_shell_app_principal(granted);
+static int shell_drop_app_privileges(uint64_t granted,uint32_t groups){
+	return desktop_shell_app_principal(granted,groups);
 }
 
 static void shell_start_app(const char*program){
@@ -2810,6 +2810,7 @@ static void shell_start_app(const char*program){
 		char output[16];
 		const char*application=NULL;
 		uint64_t granted=0;
+		uint32_t groups=0;
 		int length;
 		char*arguments[]={
 			(char*)program,"--display",output,NULL,NULL,NULL,
@@ -2818,13 +2819,14 @@ static void shell_start_app(const char*program){
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
 		for(size_t index=0;index<shell_main.apps.count;index++)
-			if(!strcmp(shell_main.apps.items[index].program,program)){
+			if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
 				application=shell_main.apps.items[index].id;
 				granted=shell_main.apps.items[index].capabilities;
+				groups=shell_main.apps.items[index].groups;
 				break;
 			}
 		if(application&&setenv("AUXILIARYOS_APPLICATION_ID",application,1)<0)_exit(127);
-		if(shell_drop_app_privileges(granted)<0){
+		if(shell_drop_app_privileges(granted,groups)<0){
 			fprintf(stderr,"desktop-shell: app principal: %s\n",strerror(errno));
 			_exit(126);
 		}

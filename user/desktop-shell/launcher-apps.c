@@ -82,6 +82,7 @@ static bool desktop_shell_launcher_app_copy(desktop_shell_launcher_app*copy,cons
 		return false;
 	}
 	copy->capabilities=entry->capabilities;
+	copy->groups=entry->groups;
 	copy->system=entry->system;
 	if(entry->mime_type_count){
 		if(entry->mime_type_count>SIZE_MAX/sizeof(*copy->mime_types)){
@@ -209,6 +210,7 @@ int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char
 		.localized_names=parsed->localized,.localized_name_count=parsed->localized_count,
 		.mime_types=mime_types,.mime_type_count=parsed->mime_type_count,
 		.capabilities=system?parsed->capabilities:0,
+		.groups=system?parsed->groups:0,
 		.system=system,
 	});
 	saved=errno;free(parsed);errno=saved;

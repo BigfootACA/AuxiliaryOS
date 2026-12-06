@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"app-principal.h"
+#include<errno.h>
+#include<gui/desktop-entry.h>
 #include<limits.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
@@ -15,8 +17,17 @@ static int app_capset(uint64_t granted){
 	return capset(&header,data);
 }
 
-int desktop_shell_app_principal(uint64_t granted){
-	if(close_range(3,UINT_MAX,0)<0||setgroups(0,NULL)<0||
+int desktop_shell_app_principal(uint64_t granted,uint32_t groups){
+	uint32_t ids[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	gid_t list[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	size_t count=gui_desktop_entry_group_ids(groups,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX);
+	if(count>GUI_DESKTOP_ENTRY_GROUPS_MAX){
+		errno=E2BIG;
+		return -1;
+	}
+	for(size_t index=0;index<count;index++)
+		list[index]=(gid_t)ids[index];
+	if(close_range(3,UINT_MAX,0)<0||setgroups(count,count?list:NULL)<0||
 		prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
 		prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
 		prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)
