@@ -142,6 +142,13 @@ void auxfs_catalog_dead(struct auxfs_catalog *catalog)
 				free(catalog->files[index].sealed_plain);
 				catalog->files[index].sealed_plain = NULL;
 			}
+			if (catalog->files[index].chunk_plain) {
+				aux_install_wipe(catalog->files[index].chunk_plain,
+					AUXFS_READ_LIMIT);
+				free(catalog->files[index].chunk_plain);
+				catalog->files[index].chunk_plain = NULL;
+				catalog->files[index].chunk_ready = 0;
+			}
 			if (!catalog->files[index].hashtree_data)
 				continue;
 			aux_install_wipe(catalog->files[index].hashtree_data,

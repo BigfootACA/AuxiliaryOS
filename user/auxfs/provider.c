@@ -164,6 +164,19 @@ static int verify_cipher_digest(struct auxfs_provider *provider,
 	return result;
 }
 
+static bool digest_matches(const uint8_t *data, size_t size,
+	const uint8_t expected[AUX_INSTALL_SHA256_SIZE])
+{
+	struct aux_install_sha256 hash;
+	uint8_t digest[AUX_INSTALL_SHA256_SIZE];
+
+	aux_install_sha256_init(&hash);
+	if (aux_install_sha256_update(&hash, data, size) < 0)
+		return false;
+	aux_install_sha256_final(&hash, digest);
+	return !memcmp(digest, expected, sizeof(digest));
+}
+
 int auxfs_provider_prepare_file(struct auxfs_provider *provider,
 	const struct auxfs_file *file)
 {
@@ -391,7 +404,7 @@ int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 	size_t total = 0;
 
 	if (!provider || provider->started != 1 || !buffer || !received ||
-	    length > AUXFS_READ_LIMIT)
+	    length > AUXFS_PROVIDER_READ_LIMIT)
 		return -EINVAL;
 	if (!length) {
 		*received = 0;
@@ -435,6 +448,13 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 		return -EINVAL;
 	if (!length) {
 		*received = 0;
+		return 0;
+	}
+	if (!strcmp(file->name, AUX_PROVIDER_MANIFEST_NAME) &&
+		provider->manifest_data && offset <= provider->manifest_size &&
+		length <= provider->manifest_size - offset) {
+		memcpy(buffer, provider->manifest_data + offset, length);
+		*received = length;
 		return 0;
 	}
 	if (file->kind == AUXFS_FILE_PLAIN &&
@@ -503,13 +523,13 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 		return 0;
 	}
 	if (file->kind == AUXFS_FILE_CHUNKED) {
+		struct auxfs_file *mutable_file = (struct auxfs_file *)file;
 		uint64_t end = offset + length;
 		uint64_t current = offset;
-		uint8_t *cipher = malloc(AUXFS_READ_LIMIT + AUX_INSTALL_TAG_SIZE);
-		uint8_t *plain = malloc(AUXFS_READ_LIMIT);
+		uint8_t *cipher = NULL;
 		uint32_t output = 0;
 
-		if (end < offset || !file->has_cek || !cipher || !plain)
+		if (end < offset || !file->has_cek)
 			goto chunk_fail;
 		while (current < end) {
 			uint64_t index = current / AUX_INSTALL_CHUNK_SIZE;
@@ -525,31 +545,43 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 			if (index > UINT64_MAX / (AUX_INSTALL_CHUNK_SIZE +
 				AUX_INSTALL_TAG_SIZE))
 				goto chunk_fail;
-			cipher_offset = index * (AUX_INSTALL_CHUNK_SIZE +
-				AUX_INSTALL_TAG_SIZE);
-			cipher_length = (uint32_t)(chunk_size + AUX_INSTALL_TAG_SIZE);
-			if (auxfs_provider_read(provider, handle, cipher_offset, cipher,
-				cipher_length, &cipher_received) < 0 ||
-			    cipher_received != chunk_size + AUX_INSTALL_TAG_SIZE ||
-			    aux_install_chunk_open(plain, (size_t)chunk_size, file->cek,
-				file->artifact_id, file->plain_size, index, cipher,
-				cipher_received) != AUX_INSTALL_OK)
-				goto chunk_fail;
+			if (!mutable_file->chunk_ready || mutable_file->chunk_index != index) {
+				if (!mutable_file->chunk_plain)
+					mutable_file->chunk_plain = malloc(AUXFS_READ_LIMIT);
+				cipher = malloc(AUXFS_READ_LIMIT + AUX_INSTALL_TAG_SIZE);
+				if (!mutable_file->chunk_plain || !cipher)
+					goto chunk_fail;
+				cipher_offset = index * (AUX_INSTALL_CHUNK_SIZE +
+					AUX_INSTALL_TAG_SIZE);
+				cipher_length = (uint32_t)(chunk_size + AUX_INSTALL_TAG_SIZE);
+				if (auxfs_provider_read(provider, handle, cipher_offset, cipher,
+					cipher_length, &cipher_received) < 0 ||
+				    cipher_received != chunk_size + AUX_INSTALL_TAG_SIZE ||
+				    aux_install_chunk_open(mutable_file->chunk_plain,
+					(size_t)chunk_size, file->cek, file->artifact_id,
+					file->plain_size, index, cipher, cipher_received) !=
+				    AUX_INSTALL_OK)
+					goto chunk_fail;
+				mutable_file->chunk_index = index;
+				mutable_file->chunk_ready = 1;
+				free(cipher);
+				cipher = NULL;
+			}
 			copy_start = current > plain_offset ? current : plain_offset;
 			copy_end = end < plain_offset + chunk_size ? end :
 				plain_offset + chunk_size;
-			memcpy((uint8_t *)buffer + output, plain + copy_start - plain_offset,
+			memcpy((uint8_t *)buffer + output,
+				mutable_file->chunk_plain + copy_start - plain_offset,
 				copy_end - copy_start);
 			output += (uint32_t)(copy_end - copy_start);
 			current = copy_end;
 		}
 		free(cipher);
-		free(plain);
 		*received = output;
 		return 0;
 chunk_fail:
 		free(cipher);
-		free(plain);
+		mutable_file->chunk_ready = 0;
 		return provider_dead(provider);
 	}
 	if (file->kind != AUXFS_FILE_PLAIN)
@@ -666,8 +698,6 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 	uint32_t received;
 	int result, closed;
 
-	(void)floor;
-
 	if (!provider || provider->started != 1 || !lookup)
 		return -EINVAL;
 	manifest_file = auxfs_catalog_find(&provider->catalog,
@@ -693,8 +723,10 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 		(uint32_t)provider->manifest_size, &received);
 	closed = auxfs_provider_close(provider, handle);
 	if (result < 0 || closed < 0 || received != provider->manifest_size ||
+		!digest_matches(provider->manifest_data, provider->manifest_size,
+			manifest_file->cipher_sha256) ||
 	    aux_install_manifest_verify(provider->manifest_data,
-		provider->manifest_size, 0, lookup, context, &manifest) !=
+		provider->manifest_size, floor, lookup, context, &manifest) !=
 		AUX_INSTALL_OK)
 		return provider_dead(provider);
 	for (size_t index = 0; index < provider->catalog.count; index++) {
@@ -707,18 +739,20 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 			artifact_index < manifest.artifact_count; artifact_index++) {
 			struct aux_install_artifact artifact;
 
-			if (aux_install_manifest_artifact(&manifest, artifact_index,
-				&artifact) != AUX_INSTALL_OK ||
-			    artifact.name.size != file->name_length ||
-			    memcmp(artifact.name.data, file->name,
-				file->name_length))
-				continue;
-			if ((artifact.encoding == AUX_INSTALL_PLAIN &&
-				file->kind != AUXFS_FILE_PLAIN) ||
-			    (artifact.encoding == AUX_INSTALL_CHUNKED &&
-				file->kind != AUXFS_FILE_CHUNKED) ||
-			    (artifact.encoding == AUX_INSTALL_SEALED &&
-				file->kind != AUXFS_FILE_SEALED) ||
+				if (aux_install_manifest_artifact(&manifest, artifact_index,
+					&artifact) != AUX_INSTALL_OK ||
+				    artifact.name.size != file->name_length ||
+				    memcmp(artifact.name.data, file->name,
+					file->name_length))
+					continue;
+				if ((artifact.encoding == AUX_INSTALL_PLAIN &&
+					file->kind != AUXFS_FILE_PLAIN) ||
+				    (artifact.encoding == AUX_INSTALL_PLAIN &&
+					!artifact.hashtree.name.data && !artifact.plain_chunk_count) ||
+				    (artifact.encoding == AUX_INSTALL_CHUNKED &&
+					file->kind != AUXFS_FILE_CHUNKED) ||
+				    (artifact.encoding == AUX_INSTALL_SEALED &&
+					file->kind != AUXFS_FILE_SEALED) ||
 			    artifact.plain_size != file->plain_size ||
 			    artifact.cipher_size != file->provider_size ||
 			    memcmp(artifact.cipher_sha256, file->cipher_sha256,
