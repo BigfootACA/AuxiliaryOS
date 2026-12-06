@@ -9,6 +9,7 @@
 #include "partition.h"
 
 #define GPT_HEADER_BYTES 92U
+#define GPT_MAX_SECTOR_BYTES 4096U
 #define GPT_ENTRY_BYTES 128U
 #define GPT_LIMIT_BYTES (16U*1024*1024)
 
@@ -53,11 +54,11 @@ static bool canonical_name(const uint8_t *entry){
 }
 
 static int read_copy(int fd,gpt *table,unsigned copy,size_t index,
-	const gpt_entry *entry,uint64_t target_sectors,struct resize_partition *result){
+	const gpt_entry *entry,uint64_t target_sectors,struct resize_partition *result,
+	uint8_t *raw){
 	gpt_region header,entries;
-	uint8_t raw[4096];
 	if(gpt_regions(table,copy,&header,&entries)<0)return errno;
-	if(header.size<512||header.size>sizeof(raw)||header.size%512)return EUCLEAN;
+	if(header.size<512||header.size>GPT_MAX_SECTOR_BYTES||header.size%512)return EUCLEAN;
 	int error=read_range(fd,raw,header.size,header.offset);
 	if(error)return error;
 	uint32_t header_size=(uint32_t)get_le(raw+12,4);
@@ -110,6 +111,7 @@ int resize_partition_read(struct partmgr_manager *mgr,int fd,size_t index,
 	struct resize_partition result={0};
 	gpt_entry entry;
 	gpt *table=NULL;
+	uint8_t *header=NULL;
 	int error=0;
 	if(target_sectors){
 		error=partmgr_manager_load_gpt(mgr,0,NULL);
@@ -117,8 +119,10 @@ int resize_partition_read(struct partmgr_manager *mgr,int fd,size_t index,
 	}else if(gpt_load(fd,0,&table)<0)error=errno;
 	if(error)return error==EILSEQ?EUCLEAN:error;
 	if(gpt_get(table,index,&entry)<0){error=errno;goto out;}
+	header=malloc(GPT_MAX_SECTOR_BYTES);
+	if(!header){error=ENOMEM;goto out;}
 	for(unsigned copy=0;copy<2;copy++){
-		error=read_copy(fd,table,copy,index,&entry,target_sectors,&result);
+		error=read_copy(fd,table,copy,index,&entry,target_sectors,&result,header);
 		if(error)goto out;
 	}
 	uint64_t ratio=result.sector_size/512U;
@@ -135,6 +139,7 @@ int resize_partition_read(struct partmgr_manager *mgr,int fd,size_t index,
 	}
 	*partition=result;
 out:
+	free(header);
 	if(!target_sectors)gpt_free(table);
 	return error;
 }
