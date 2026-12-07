@@ -8,14 +8,22 @@
 #include<kernel/ns/user.h>
 #include"../task/task.h"
 
-bool task_capable(const task*t,uint32_t cap){
+static bool task_capable_audited(const task*t,uint32_t cap,bool audit){
 	nsproxy*proxy;
 	bool initial;
 	if(!t||cap>NS_CAP_LAST)return false;
 	proxy=task_nsproxy_get((task*)t);
 	initial=proxy?proxy->ns[NS_USER]==ns_initial(NS_USER):!t->mm;
 	nsproxy_put(proxy);
-	return initial&&security_capable(t,cap)==0;
+	return initial&&security_capable_audited(t,cap,audit)==0;
+}
+
+bool task_capable(const task*t,uint32_t cap){
+	return task_capable_audited(t,cap,true);
+}
+
+bool task_capable_noaudit(const task*t,uint32_t cap){
+	return task_capable_audited(t,cap,false);
 }
 
 bool ns_capable(const ns_common*ns,uint32_t cap){

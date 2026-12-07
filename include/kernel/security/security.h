@@ -125,16 +125,27 @@ extern void security_audit_flush(void);
 #undef SECURITY_DISPATCH_int
 #undef SECURITY_DISPATCH_void
 
-static inline int security_capable(const struct task *task, unsigned cap)
+static inline int security_capable_audited(const struct task *task, unsigned cap, bool audit)
 {
 	int result = security_audit_errno(cap_capable(task, cap));
-	if (result) { security_audit_capable(task,cap,result); return result; }
+	if (result) { if (audit) security_audit_capable(task,cap,result); return result; }
 	if (!security_hook_active(capable)) return 0;
 	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
 		result = security_audit_errno(security_hooks->capable.hooks[i](task, cap));
-		if (result) { security_audit_capable(task,cap,result); return result; }
+		if (result) { if (audit) security_audit_capable(task,cap,result); return result; }
 	}
 	return 0;
+}
+
+static inline int security_capable(const struct task *task, unsigned cap)
+{
+	return security_capable_audited(task, cap, true);
+}
+
+/* For a probe whose answer only picks a default, so a miss is no denial to record. */
+static inline int security_capable_noaudit(const struct task *task, unsigned cap)
+{
+	return security_capable_audited(task, cap, false);
 }
 
 extern void security_init(void);

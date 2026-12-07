@@ -11,6 +11,7 @@
 #include <sys/capability.h>
 #include <sys/klog.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,7 +30,7 @@ struct audit_test_state {
 	pid_t pid;
 };
 
-static int audit_replay(int bus, pid_t pid)
+static int audit_replay_cap(int bus, pid_t pid, int64_t want)
 {
 	ipcbus_writer writer;
 	ipcbus_result reply = {0};
@@ -58,7 +59,7 @@ static int audit_replay(int bus, pid_t pid)
 						!memcmp(type, "CAP_DENIED", length) &&
 						ipcbus_view_int(ipcbus_view_get(event, "pid"), &event_pid) &&
 						ipcbus_view_int(ipcbus_view_get(event, "cap"), &cap) &&
-						cap == CAP_SYS_TIME &&
+						cap == want &&
 						event_pid == pid) found = 1;
 				}
 				int64_t next = after;
@@ -71,6 +72,11 @@ static int audit_replay(int bus, pid_t pid)
 	}
 	ipcbus_writer_fini(&writer);
 	return result == 2 ? 0 : result;
+}
+
+static int audit_replay(int bus, pid_t pid)
+{
+	return audit_replay_cap(bus, pid, CAP_SYS_TIME);
 }
 
 static int audit_flood_page(int bus, int64_t after, int64_t *newest,
@@ -362,6 +368,26 @@ static void audit_security(void)
 	ktest_check(child > 0 && waitpid(child, &status, 0) == child &&
 		WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		"audit: unprivileged reader cannot replay ring");
+	/* A write clears set-id bits unless its caller has CAP_FSETID; that probe is no denial. */
+	const char *probe = "/tmp/audit-fsetid-probe";
+	int probe_fd = open(probe, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	bool probe_ok = probe_fd >= 0 && fchmod(probe_fd, 0666) == 0;
+	if (probe_fd >= 0) close(probe_fd);
+	child = fork();
+	if (!child) {
+		if (sub >= 0) close(sub);
+		if (bus >= 0) ipcbus_destroy(bus);
+		if (setgid(65531) || setuid(65531)) _exit(2);
+		int fd = open(probe, O_WRONLY);
+		if (fd < 0) _exit(3);
+		_exit(write(fd, "x", 1) == 1 && close(fd) == 0 ? 0 : 4);
+	}
+	status = 0;
+	child_ok = probe_ok && child > 0 && waitpid(child, &status, 0) == child &&
+		WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	ktest_check(child_ok && bus >= 0 && audit_replay_cap(bus, child, CAP_FSETID) == 0,
+		"audit: an unprivileged write that drops set-id bits records no capability denial");
+	unlink(probe);
 	if (sub >= 0) close(sub);
 	if (bus >= 0) ipcbus_destroy(bus);
 }

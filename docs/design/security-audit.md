@@ -12,7 +12,10 @@ Capability checks and security-module access vetoes are audited. A failed
 `PR_CAP_AMBIENT_RAISE` when a capability is absent from the permitted or
 inheritable set is an invariant check on the caller's own capability sets,
 not a capability authorization check. It does not emit a capability denial;
-the securebits prohibition is likewise a local state restriction.
+the securebits prohibition is likewise a local state restriction. A probe
+whose answer only picks a default, such as whether a write clears set-id bits
+for a caller without CAP_FSETID, uses `task_capable_noaudit()` and records no
+denial either; the capability itself is decided as for any other check.
 
 Each MAC policy denial enters the ring with its full source and target
 contexts, class, permission and effective permissive state. A dontaudit

@@ -67,6 +67,11 @@ struct task;
 extern bool ns_capable(const struct ns_common*ns,uint32_t cap);
 /* Whether t holds cap in its effective set. */
 extern bool task_capable(const struct task*t,uint32_t cap);
+/*
+ * The same answer for a probe that only picks a default, such as whether a
+ * write clears set-id bits: a miss is no denial and emits no audit record.
+ */
+extern bool task_capable_noaudit(const struct task*t,uint32_t cap);
 #ifdef __cplusplus
 }
 #endif

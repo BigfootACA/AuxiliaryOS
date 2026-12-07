@@ -144,7 +144,8 @@ int file_drop_privs_locked(file*fo){
 	mode_t mode;
 	int r;
 	if((r=file_remove_caps_locked(fo)))return r;
-	if(!t||task_capable(t,NS_CAP_FSETID)||fo->type!=FILE_NORMAL||
+	/* Every write asks this; a writer without CAP_FSETID is not denied anything, its set-id bits just drop. */
+	if(!t||task_capable_noaudit(t,NS_CAP_FSETID)||fo->type!=FILE_NORMAL||
 		!(drv=file_driver(fo)))return 0;
 	perm_cred_current(&cred);
 	if(drv->fs_get_perm){
