@@ -78,6 +78,7 @@ $(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a \
 	$(target-kernel-bootstrap) $(LDS) $(O)/kernel.sym.cmd \
 	$(O)/kernel/kernel/ksymtab.S.o
 	@mkdir -p $$(dirname $@)
+	@rm -f $@ $@.tmp
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) \
 		$(default-ccflags) \
@@ -89,9 +90,11 @@ $(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a \
 		$(O)/kernel/kernel/ksymtab.S.o \
 		$(O)/kernel.a \
 		$(default-libs) \
-		-o $@
+		-o $@.tmp
 	@python3 $(TOPDIR)/utils/check-symtab-layout.py \
-		$(O)/kernel.thin.elf $@ $(O)/ksymtab.bin
+		$(O)/kernel.thin.elf $@.tmp $(O)/ksymtab.bin
+	@python3 $(TOPDIR)/utils/check-kernel-relocations.py $@.tmp
+	@mv -f $@.tmp $@
 	@size $@
 
 $(O)/kernel.kern: $(O)/kernel.elf
