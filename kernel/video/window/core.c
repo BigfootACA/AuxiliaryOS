@@ -29,11 +29,12 @@
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include"seat-private.h"
 #include"window-private.h"
 
 #define WINDOW_TRANSACTION_RETRY_LIMIT 250U
-#define WINDOW_FLUSH_RETRY_LIMIT 2000U
+#define WINDOW_FLUSH_WAIT_MS 2000U
 
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
@@ -603,18 +604,25 @@ static void window_area_join(area*into,const area*extra){
 
 static int window_flush_area(window_compositor*compositor,const area*mapped){
 	screen*scr;
-	unsigned spins=0;
+	display_device*display;
+	uint64_t deadline;
+	unsigned waits=0,looked=0;
 	int r;
 	if(unlikely(!compositor||!mapped))RET(EINVAL);
 	scr=display_get_screen(compositor->display);
 	if(!scr)RET(ENODEV);
-	do{
+	display=display_from_device(compositor->display);
+	deadline=timer_read_milliseconds()+WINDOW_FLUSH_WAIT_MS;
+	for(;;){
+		uint64_t epoch=display_compose_epoch(display),now;
 		r=screen_refresh_replace(scr,mapped);
-		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_FLUSH_RETRY_LIMIT){
-			task_msleep(1);
-			spins++;
-		}else break;
-	}while(r==EBUSY);
+		if(r!=EBUSY||!sched_is_enabled())break;
+		now=timer_read_milliseconds();
+		if(now>=deadline)break;
+		/* The output says when something that refused a flush ended, or its hardware pulsed. */
+		display_compose_wait_refused(display,epoch,&looked,(unsigned)(deadline-now));
+		waits++;
+	}
 	if(r==EBUSY){
 		uintn_t sflags;
 		bool changing,flushing;
@@ -623,8 +631,8 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 		changing=scr->changing,flushing=scr->flushing;
 		spinlock_unlock_irqrestore(&scr->lock,sflags);
 		if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
-			"window-flush: gave up spins=%u changing=%d flushing=%d",
-			spins,changing?1:0,flushing?1:0
+			"window-flush: gave up waits=%u changing=%d flushing=%d",
+			waits,changing?1:0,flushing?1:0
 		);
 	}
 	display_put_screen(scr);

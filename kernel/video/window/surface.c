@@ -295,7 +295,7 @@ int window_surface_destroy(window*win){
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
 	else{
-		win->content.changing=true;
+		screen_set_changing_locked(&win->content,true);
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
@@ -303,7 +303,7 @@ int window_surface_destroy(window*win){
 	r=display_layer_destroy(win->layer);
 	if(r){
 		flags=spinlock_lock_irqsave(&win->content.lock);
-		win->content.changing=false;
+		screen_set_changing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 		return r;
 	}
@@ -341,7 +341,7 @@ int window_surface_upload(
 	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
 	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
 	if(unlikely(layer_screen->changing||layer_screen->flushing))r=EBUSY;
-	else layer_screen->changing=true;
+	else screen_set_changing_locked(layer_screen,true);
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 	if(r){
 		display_put_screen(layer_screen);
@@ -349,7 +349,7 @@ int window_surface_upload(
 	}
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
-	else win->content.changing=true;
+	else screen_set_changing_locked(&win->content,true);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto out_layer;
 	if(bo&&win->bo){
@@ -372,12 +372,12 @@ int window_surface_upload(
 	);
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(!r)r=screen_mark_dirty_locked(&win->content,&clipped);
-	win->content.changing=false;
+	screen_set_changing_locked(&win->content,false);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	out_layer:
 	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
 	if(!r)r=screen_mark_dirty_locked(layer_screen,&frame);
-	layer_screen->changing=false;
+	screen_set_changing_locked(layer_screen,false);
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 	display_put_screen(layer_screen);
 	return r;
@@ -408,7 +408,7 @@ int window_surface_snapshot(
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
 	else{
-		win->content.flushing=true;
+		screen_set_flushing_locked(&win->content,true);
 		flushing=true;
 		source_buffer=win->content.buffer;
 		source_width=win->content.width;
@@ -457,7 +457,7 @@ int window_surface_snapshot(
 release:
 	if(flushing){
 		flags=spinlock_lock_irqsave(&win->content.lock);
-		win->content.flushing=false;
+		screen_set_flushing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 	}
 out:
@@ -509,7 +509,7 @@ static int window_surface_replace_locked(
 	))!=0)return r;
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
-	else win->content.changing=true;
+	else screen_set_changing_locked(&win->content,true);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)return r;
 	if((r=gfx_bo_cpu_acquire(win->bo)))goto restore;
@@ -565,7 +565,7 @@ static int window_surface_replace_locked(
 	win->content.dirty_valid=false;
 	win->content.generation++;
 	r=screen_mark_dirty_locked(&win->content,&full);
-	win->content.changing=false;
+	screen_set_changing_locked(&win->content,false);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	window_surface_free(old_buffer,old_bo);
 	bo=NULL;
@@ -573,7 +573,7 @@ static int window_surface_replace_locked(
 	goto out;
 restore:
 	flags=spinlock_lock_irqsave(&win->content.lock);
-	win->content.changing=false;
+	screen_set_changing_locked(&win->content,false);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 out:
 	window_surface_free(buffer,bo);
@@ -600,12 +600,12 @@ static int window_surface_recolor_locked(window*win,color border_color){
 		layer_screen->width!=layout.width||layer_screen->height!=layout.height||
 		layer_screen->stride!=layout.stride||layer_screen->format!=win->content.format
 	))r=EFAULT;
-	else layer_screen->changing=true;
+	else screen_set_changing_locked(layer_screen,true);
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 	if(r)goto out;
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
-	else win->content.changing=true;
+	else screen_set_changing_locked(&win->content,true);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto release_layer;
 	r=gfx_bo_cpu_acquire(win->bo);
@@ -618,7 +618,7 @@ static int window_surface_recolor_locked(window*win,color border_color){
 	);
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(!r)win->border_color=border_color;
-	win->content.changing=false;
+	screen_set_changing_locked(&win->content,false);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 release_layer:
 	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
@@ -626,7 +626,7 @@ release_layer:
 		frame=(area){{0,0},{layout.width,layout.height}};
 		r=screen_mark_dirty_locked(layer_screen,&frame);
 	}
-	layer_screen->changing=false;
+	screen_set_changing_locked(layer_screen,false);
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 out:
 	display_put_screen(layer_screen);
@@ -704,7 +704,7 @@ static int window_surface_prepare(window*win){
 	else if(!win->content.dirty_valid)r=ENOENT;
 	else{
 		dirty=win->content.dirty;
-		win->content.flushing=true;
+		screen_set_flushing_locked(&win->content,true);
 	}
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)return r;
@@ -718,7 +718,7 @@ static int window_surface_prepare(window*win){
 	}
 	if(r){
 		flags=spinlock_lock_irqsave(&win->content.lock);
-		win->content.flushing=false;
+		screen_set_flushing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 	}
 	return r;
@@ -776,7 +776,7 @@ void window_surfaces_finish(window**windows,size_t count,bool committed){
 			win->content.dirty_valid=false;
 			win->content.frame++;
 		}
-		win->content.flushing=false;
+		screen_set_flushing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 	}
 }

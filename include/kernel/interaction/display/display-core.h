@@ -294,7 +294,11 @@ struct display_device{
 	uint64_t client_retry_generation;
 	bool client_work_stopping;
 	bool layers_managed;
+	/* Written by display_compose_hold_locked() and display_compose_drop_locked(), layer_lock held. */
 	bool composing;
+	/* Counts what may let a refused compose go through; waiters sleep on compose_wait for it to change. */
+	uint64_t compose_events;
+	wait_queue compose_wait;
 	bool overlay_refreshing;
 	/* A console owner such as a full-screen capture keeps every console writer off the output. */
 	const void*console_owner;
@@ -435,6 +439,31 @@ extern int display_layer_create_owned_primary(
 extern int display_layer_destroy(display_layer*layer);
 extern int display_layer_destroy_owned(display_layer*layer,const void*owner);
 extern size_t display_layer_count(device*dev);
+/*
+ * A compose answered EBUSY waits for the output instead of polling it: read
+ * the epoch before trying, and wait for it to move. It moves whenever
+ * changing, flushing or composing ends (the only way they end), and on every
+ * hardware event the driver signals: a frame pulse, a frame done, a present
+ * retiring. That last one is how a refusal by the driver itself, with no
+ * flag of ours held, is retried when the hardware is done.
+ * Returns 0 once it moved, ETIMEDOUT when timeout_ms passed first.
+ */
+extern uint64_t display_compose_epoch(display_device*display);
+extern int display_compose_wait(display_device*display,uint64_t epoch,unsigned timeout_ms);
+extern void display_compose_event(display_device*display);
+/*
+ * Callers of a refused attempt that began at epoch: the attempt's own flags
+ * move the epoch as well, so an unmoved epoch sleeps until something does,
+ * and a moved one looks again once at once, then sleeps for at most a frame.
+ * Returns when the caller should try again; looked counts the quick looks.
+ */
+extern void display_compose_wait_refused(display_device*display,uint64_t epoch,unsigned*looked,unsigned timeout_ms);
+extern unsigned display_compose_retry_ms;
+extern void display_compose_hold_locked(display_device*display);
+extern void display_compose_drop_locked(display_device*display);
+/* Installed on the output's screen and on every layer's: ends of changing or flushing are events. */
+extern void display_output_idle(screen*scr);
+extern void display_layer_idle(screen*scr);
 /* Acquire a layer screen reference. Release it with display_put_screen(). */
 extern screen*display_layer_get_screen(display_layer*layer);
 extern screen*display_layer_get_owned_screen(

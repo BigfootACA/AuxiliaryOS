@@ -7,6 +7,7 @@
 #include"endpoint-private.h"
 #include"frame-private.h"
 #include"present-private.h"
+#include<kernel/task/wait-event.h>
 #include<kernel/interaction/display/display-present.h>
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/core/cmdline.h>
@@ -452,6 +453,57 @@ static void display_clients_notify(display_device*display){
 		client=next;
 	}
 	display_clients_schedule(display);
+}
+
+uint64_t display_compose_epoch(display_device*display){
+	return display?__atomic_load_n(&display->compose_events,__ATOMIC_ACQUIRE):0;
+}
+
+void display_compose_event(display_device*display){
+	if(!display)return;
+	__atomic_add_fetch(&display->compose_events,1,__ATOMIC_ACQ_REL);
+	wait_queue_wake_all(&display->compose_wait);
+}
+
+int display_compose_wait(display_device*display,uint64_t epoch,unsigned timeout_ms){
+	if(unlikely(!display))RET(EINVAL);
+	return wait_event_timeout(&display->compose_wait,
+		__atomic_load_n(&display->compose_events,__ATOMIC_ACQUIRE)!=epoch,timeout_ms?timeout_ms:1U);
+}
+
+/* How long a retry that keeps moving its own epoch sleeps: about a frame. Settable, for the tests. */
+unsigned display_compose_retry_ms=16U;
+
+void display_compose_wait_refused(display_device*display,uint64_t epoch,unsigned*looked,unsigned timeout_ms){
+	uint64_t now;
+	if(unlikely(!display||!looked))return;
+	now=display_compose_epoch(display);
+	if(now==epoch){
+		*looked=0;
+		(void)display_compose_wait(display,epoch,timeout_ms);
+		return;
+	}
+	if(!(*looked)++)return;
+	(void)display_compose_wait(display,now,MIN(timeout_ms,display_compose_retry_ms));
+}
+
+void display_output_idle(screen*scr){
+	display_compose_event(display_from_device(scr->owner));
+}
+
+void display_layer_idle(screen*scr){
+	display_layer*layer=(display_layer*)scr;
+	display_compose_event(layer->display);
+}
+
+void display_compose_hold_locked(display_device*display){
+	display->composing=true;
+}
+
+/* The one place composing ends: whoever was refused for it is told. */
+void display_compose_drop_locked(display_device*display){
+	display->composing=false;
+	display_compose_event(display);
 }
 
 static void display_screen_flushed(screen*scr,int result){
@@ -1014,7 +1066,7 @@ static void display_snapshot_release(
 			scr->dirty_valid=false;
 			scr->frame++;
 		}
-		if(snapshots[i].owns_flushing)scr->flushing=false;
+		if(snapshots[i].owns_flushing)screen_set_flushing_locked(scr,false);
 		spinlock_unlock_irqrestore(&scr->lock,flags);
 		gfx_bo_put(snapshots[i].bo);
 	}
@@ -1022,7 +1074,7 @@ static void display_snapshot_release(
 	bool held=false;
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_snapshot_hold);i++)
 		if(display->fenced_snapshot_hold[i])held=true;
-	if(!held)display->composing=false;
+	if(!held)display_compose_drop_locked(display);
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	display_clients_schedule(display);
 }
@@ -1045,7 +1097,7 @@ static int display_snapshot_prepare(
 	else if(unlikely(display->composing))r=EBUSY;
 	else{
 		expected=display->layer_count;
-		display->composing=true;
+		display_compose_hold_locked(display);
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	if(r)return r;
@@ -1081,7 +1133,7 @@ static int display_snapshot_prepare(
 			snapshot->owns_flushing=!scr->flushing;
 			snapshot->dirty_valid=scr->dirty_valid;
 			if(scr->dirty_valid)snapshot->dirty=scr->dirty;
-			scr->flushing=true;
+			screen_set_flushing_locked(scr,true);
 			views[prepared]=(display_layer_view){
 				.info={
 					.id=snapshot->layer->id,
@@ -1558,7 +1610,7 @@ static int display_overlay_begin(display_device*display){
 	if(unlikely(!display->registered))r=ENODEV;
 	else if(unlikely(display->composing||display->screen.changing||display->screen.flushing))
 		r=EBUSY;
-	else display->screen.flushing=true;
+	else screen_set_flushing_locked(&display->screen,true);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
@@ -1567,7 +1619,7 @@ static int display_overlay_begin(display_device*display){
 static void display_overlay_end(display_device*display){
 	uintn_t flags;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
-	display->screen.flushing=false;
+	screen_set_flushing_locked(&display->screen,false);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 }
 
@@ -1905,10 +1957,12 @@ static int display_device_init_common(
 	spinlock_init(&display->layer_lock);
 	spinlock_init(&display->commit_lock);
 	mutex_init(&display->overlay_lock,"display-overlay");
+	display->compose_wait=(wait_queue)wait_queue_initiator("display-compose");
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
 	display->current_mode=current_mode,display->registered=true;
 	display->screen.owner=dev,display->screen.flush=display_screen_flush;
 	display->screen.flush_complete=display_screen_flushed;
+	display->screen.idle=display_output_idle;
 	if((r=display_frame_init(display))!=0){
 		display->registered=false;
 		return r;

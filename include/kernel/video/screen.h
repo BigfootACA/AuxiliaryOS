@@ -21,6 +21,7 @@ typedef struct screen_info screen_info;
 typedef int(*screen_flush_fn)(screen*scr,const area*dirty);
 typedef void(*screen_release_fn)(screen*scr);
 typedef void(*screen_flush_complete_fn)(screen*scr,int result);
+typedef void(*screen_idle_fn)(screen*scr);
 typedef int(*screen_prepare_cpu_fn)(screen*scr);
 
 struct screen_info{
@@ -49,8 +50,11 @@ struct screen{
 	screen_flush_fn flush;
 	screen_release_fn release;
 	screen_flush_complete_fn flush_complete;
+	/* Told whenever changing or flushing ends, so what a refusal waited on is never missed. */
+	screen_idle_fn idle;
 	screen_prepare_cpu_fn prepare_cpu;
 	bool dirty_valid;
+	/* Written by screen_set_changing_locked() and screen_set_flushing_locked(), which tell idle when they end. */
 	bool changing;
 	bool flushing;
 	bool flush_nonblocking;
@@ -77,6 +81,9 @@ extern bool screen_check(screen*scr);
 extern bool screen_check_locked(const screen*scr);
 extern int screen_mark_dirty_locked(screen*scr,const area*dirty);
 extern int screen_prepare_cpu_locked(screen*scr);
+/* The only writers of changing and flushing; scr->lock held. Ending either tells scr->idle. */
+extern void screen_set_changing_locked(screen*scr,bool changing);
+extern void screen_set_flushing_locked(screen*scr,bool flushing);
 
 extern int screen_fill_screen(screen*scr,color c);
 extern int screen_move_block(screen*scr,area*src,area*dst);

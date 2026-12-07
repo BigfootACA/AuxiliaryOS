@@ -74,6 +74,8 @@ static void present_signal(display_present*p,bool release,int error,const displa
 		gfx_bo_present_release(bo);
 		gfx_bo_put(bo);
 	}
+	/* A retired present frees one of the compositor's two scanout slots. */
+	if(release)display_compose_event(display_from_device(p->queue->dev));
 }
 
 static bool present_produced(display_present*p,int*error){
@@ -170,7 +172,7 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	else if(access.screen->changing||
 		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
 	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;
-	else access.screen->flushing=true,access.screen->flush_nonblocking=false;
+	else screen_set_flushing_locked(access.screen,true),access.screen->flush_nonblocking=false;
 	spinlock_unlock_irqrestore(&access.screen->lock,flags);
 	if(!r){
 		r=display_frame_get(access.device,state);
@@ -179,7 +181,7 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 			r=driver->ops->present(access.device,p->bo,&p->damage,state,entered);
 		}
 		flags=spinlock_lock_irqsave(&access.screen->lock);
-		access.screen->flushing=false;
+		screen_set_flushing_locked(access.screen,false);
 		spinlock_unlock_irqrestore(&access.screen->lock,flags);
 	}
 	display_endpoint_access_end(&access);

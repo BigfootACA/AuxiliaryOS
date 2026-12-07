@@ -126,6 +126,7 @@ static int display_layer_create_owned_int(
 		layer->storage_changed=storage_changed;
 	}
 	layer->screen.owner=dev,layer->screen.flush=display_layer_screen_flush;
+	layer->screen.idle=display_layer_idle;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
@@ -606,7 +607,7 @@ static int display_layer_replace_surface(
 			}
 		}
 		if(!r)r=display_damage_layer_locked(display,layer,&old_full);
-		if(!r)display->screen.changing=true,layer->screen.changing=true;
+		if(!r)screen_set_changing_locked(&display->screen,true),screen_set_changing_locked(&layer->screen,true);
 	}
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
@@ -635,7 +636,7 @@ static int display_layer_replace_surface(
 	layer->screen.dirty_valid=false,layer->screen.generation++;
 	r=screen_mark_dirty_locked(&layer->screen,&new_full);
 	if(!r)r=display_damage_layer_locked(display,layer,&new_full);
-	layer->screen.changing=false,display->screen.changing=false;
+	screen_set_changing_locked(&layer->screen,false),screen_set_changing_locked(&display->screen,false);
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
@@ -647,7 +648,7 @@ restore:
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
-	layer->screen.changing=false,display->screen.changing=false;
+	screen_set_changing_locked(&layer->screen,false),screen_set_changing_locked(&display->screen,false);
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);

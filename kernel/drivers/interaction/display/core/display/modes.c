@@ -75,7 +75,7 @@ int display_mode_set(device*dev,size_t index){
 		r=display_mode_required_size(mode,&required);
 		if(!r&&required>display->screen.buffer_size)r=ENOSPC;
 		if(!r){
-			display->screen.changing=true;
+			screen_set_changing_locked(&display->screen,true);
 			primary=display_primary_locked(display);
 			if(primary&&primary->direct){
 				uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
@@ -84,7 +84,7 @@ int display_mode_set(device*dev,size_t index){
 				if(!r)detached=true;
 			}
 			if(!r)switch_mode=true;
-			else display->screen.changing=false;
+			else screen_set_changing_locked(&display->screen,false);
 		}
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
@@ -92,7 +92,9 @@ int display_mode_set(device*dev,size_t index){
 	if(!switch_mode)return r;
 	r=display_fenced_invalidate(display);
 	if(r){
-		display->screen.changing=false;
+		flags=spinlock_lock_irqsave(&display->screen.lock);
+		screen_set_changing_locked(&display->screen,false);
+		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 		return r;
 	}
 	r=driver->ops->set_mode(dev,mode);
@@ -126,7 +128,7 @@ int display_mode_set(device*dev,size_t index){
 		primary=NULL;
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
-	display->screen.changing=false;
+	screen_set_changing_locked(&display->screen,false);
 	if(mode_generation)display_frame_mode_changed(display);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(notify&&notify->storage_changed)

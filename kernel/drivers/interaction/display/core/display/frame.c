@@ -363,6 +363,8 @@ void display_frame_tick(device*dev,display_frame_source source,uint64_t timestam
 		}
 	}
 	spinlock_unlock_irqrestore(&clock->lock,flags);
+	/* A flush the driver refused is retried on the next pulse of its hardware. */
+	display_compose_event(display);
 }
 
 void display_frame_done(device*dev,uint64_t timestamp_ns,int error){
@@ -378,4 +380,6 @@ void display_frame_done(device*dev,uint64_t timestamp_ns,int error){
 		if(clock->listeners)queue_work(system_wq,&clock->work);
 	}
 	spinlock_unlock_irqrestore(&clock->lock,flags);
+	/* So is one it refused while a frame was still in flight. */
+	display_compose_event(display);
 }

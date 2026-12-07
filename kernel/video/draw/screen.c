@@ -133,6 +133,20 @@ int screen_init(
 	return screen_mark_dirty_locked(scr,&full);
 }
 
+/*
+ * A refused flush waits on what ends these, so no end may go unannounced:
+ * every writer of the two flags comes through here.
+ */
+void screen_set_changing_locked(screen*scr,bool changing){
+	scr->changing=changing;
+	if(!changing&&scr->idle)scr->idle(scr);
+}
+
+void screen_set_flushing_locked(screen*scr,bool flushing){
+	scr->flushing=flushing;
+	if(!flushing&&scr->idle)scr->idle(scr);
+}
+
 static void screen_flush_completed(screen*scr,int result){
 	screen_flush_complete_fn complete;
 	uintn_t flags;
@@ -156,14 +170,14 @@ static int screen_do_flush(screen*scr,bool nonblocking){
 	else{
 		dirty=scr->dirty;
 		scr->dirty_valid=false;
-		scr->flushing=true;
+		screen_set_flushing_locked(scr,true);
 		scr->flush_nonblocking=nonblocking;
 		flush=scr->flush;
 		began=true;
 		spinlock_unlock_irqrestore(&scr->lock,flags);
 		r=flush?flush(scr,&dirty):0;
 		flags=spinlock_lock_irqsave(&scr->lock);
-		scr->flushing=false;
+		screen_set_flushing_locked(scr,false);
 		scr->flush_nonblocking=false;
 		if(unlikely(r!=0))screen_mark_dirty_locked(scr,&dirty);
 		else scr->frame++;
@@ -207,7 +221,7 @@ int screen_refresh_replace(screen*scr,const area*dirty){
 					had_pending=true;
 				}
 				scr->dirty_valid=false;
-				scr->flushing=true;
+				screen_set_flushing_locked(scr,true);
 				flush=scr->flush;
 			}
 		}
@@ -216,7 +230,7 @@ int screen_refresh_replace(screen*scr,const area*dirty){
 	if(r)return r;
 	r=flush?flush(scr,&clipped):0;
 	flags=spinlock_lock_irqsave(&scr->lock);
-	scr->flushing=false;
+	screen_set_flushing_locked(scr,false);
 	if(r){
 		if(had_pending)(void)screen_mark_dirty_locked(scr,&pending);
 		(void)screen_mark_dirty_locked(scr,&clipped);
