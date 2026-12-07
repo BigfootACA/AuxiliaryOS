@@ -179,6 +179,7 @@ static void settings_sync_ime(void){
 }
 
 static void settings_render_async(void*unused);
+static settings_view_id settings_parent_page(settings_view_id page);
 
 static void settings_password_clear(void){
 	explicit_bzero(settings_main.password,sizeof(settings_main.password));
@@ -229,6 +230,7 @@ static void settings_open(settings_view_id page){
 	if(settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&page!=SETTINGS_VIEW_WIFI_PASSWORD)
 		settings_password_clear();
 	settings_main.page=page;
+	settings_main.back=settings_parent_page(page);
 	if(settings_main.window)(void)aux_lv_window_set_secure_input(
 		settings_main.window,page==SETTINGS_VIEW_WIFI_PASSWORD||
 		page==SETTINGS_VIEW_PIN);
@@ -242,6 +244,19 @@ static void settings_open(settings_view_id page){
 static void settings_go(settings_view_id page){
 	settings_main.status[0]=0;
 	settings_open(page);
+}
+
+static settings_view_id settings_parent_page(settings_view_id page){
+	switch(page){
+	case SETTINGS_VIEW_TIMEZONE:return SETTINGS_VIEW_DATETIME;
+	case SETTINGS_VIEW_PIN:return SETTINGS_VIEW_LOCK;
+	case SETTINGS_VIEW_CUTOUT:return SETTINGS_VIEW_DISPLAY;
+	case SETTINGS_VIEW_WIFI_PASSWORD:return SETTINGS_VIEW_WIFI;
+	case SETTINGS_VIEW_GOVERNOR:return SETTINGS_VIEW_PERFORMANCE;
+	case SETTINGS_VIEW_LOG_LEVEL:return SETTINGS_VIEW_LOGGING;
+	case SETTINGS_VIEW_NOTIFICATION_CHANNEL:return SETTINGS_VIEW_NOTIFICATIONS;
+	default:return SETTINGS_VIEW_HOME;
+	}
 }
 
 static void settings_go_back(void){
