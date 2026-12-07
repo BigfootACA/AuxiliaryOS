@@ -821,8 +821,7 @@ int window_staging_alloc(
 	if(r==ENOTSUP&&uncached)r=shmem_file_create("window",map_size,FILE_READ|FILE_WRITE,&result->memfd);
 	if(r)return r;
 	shmem_allow_sealing(result->memfd);
-	if((r=shmem_add_seals(result->memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=0||
-		(r=shmem_kmap(result->memfd,0,map_size,true,&result->mapping,&result->buffer))!=0){
+	if((r=shmem_add_seals(result->memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=0){
 		file_unref(result->memfd);
 		memzero(result,sizeof(*result));
 		return r;
@@ -833,7 +832,12 @@ int window_staging_alloc(
 	ipcbus_kshm shm={.file=result->memfd,.size=map_size,.writable=true};
 	r=width<=UINT32_MAX&&height<=UINT32_MAX?
 		gfx_bo_import(&shm,width,height,stride,format,&result->bo):EOVERFLOW;
-	if((r==ENOTSUP||r==EOVERFLOW)&&!file_mapping_uncached(result->memfd))r=0;
+	if(!r){
+		/* gfx_bo_import already owns one complete kernel mapping.  Reuse it
+		 * instead of mapping the same full-screen buffer a second time. */
+		result->buffer=result->bo->cpu;
+	}else if((r==ENOTSUP||r==EOVERFLOW)&&!file_mapping_uncached(result->memfd))
+		r=shmem_kmap(result->memfd,0,map_size,true,&result->mapping,&result->buffer);
 	if(r){
 		window_staging_free(result);
 		return r;
