@@ -942,6 +942,15 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(a.flags&~((uint32_t)IPCBUS_CLOEXEC|IPCBUS_RECV_REPLY))return -EINVAL;
 	if(a.nrelease_inline>IPCBUS_RELEASE_INLINE)return -EINVAL;
+	if(a.nrelease>IPCBUS_RELEASE_MAX||
+		a.nrelease>SIZE_MAX/sizeof(release[0]))return -EINVAL;
+	if(a.nrelease){
+		uintn_t release_addr=(uintn_t)a.release;
+		size_t release_bytes=(size_t)a.nrelease*sizeof(release[0]);
+		if(a.release>UINTN_MAX||release_addr<VIRT_USER_START||
+			release_addr>VIRT_USER_END||
+			release_bytes>VIRT_USER_END-release_addr)return -EFAULT;
+	}
 	if(a.ents_cap&&!a.ents)return -EFAULT;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	perm_cred_current(&caller);
@@ -959,7 +968,8 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	}
 	while(done<a.nrelease){
 		size_t n=MIN((size_t)a.nrelease-done,(size_t)RELEASE_CHUNK);
-		if((r=mm_copy_from_user(mm,release,(uintn_t)a.release+done*sizeof(release[0]),n*sizeof(release[0])))){
+		if((r=mm_copy_from_user(mm,release,
+			(uintn_t)a.release+done*sizeof(release[0]),n*sizeof(release[0])))){
 			file_unref(bus);
 			return -r;
 		}

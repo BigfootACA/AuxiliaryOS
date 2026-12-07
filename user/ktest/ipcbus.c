@@ -427,6 +427,17 @@ static void test_pool_mapping(void){
 		a.nrelease_inline=IPCBUS_RELEASE_INLINE+1;
 		errno=0;
 		check(ipcbus_sys_recv(fd,&a)<0&&errno==EINVAL,"no more handles than fit inline are taken from there");
+		a.nrelease_inline=0;
+		a.nrelease=IPCBUS_RELEASE_MAX+1;
+		a.release=1;
+		errno=0;
+		check(ipcbus_sys_recv(fd,&a)<0&&errno==EINVAL,
+			"ipcbus_recv rejects an oversized release array");
+		a.nrelease=2;
+		a.release=UINT64_MAX-1;
+		errno=0;
+		check(ipcbus_sys_recv(fd,&a)<0&&errno==EFAULT,
+			"ipcbus_recv rejects a wrapping release range");
 	}
 	close(fd);
 	errno=0;

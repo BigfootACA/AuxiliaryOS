@@ -434,6 +434,8 @@ struct ipcbus_reply_args{
 #define IPCBUS_RECV_REPLY 0x1U
 // handles ipcbus_recv_args carries in itself
 #define IPCBUS_RELEASE_INLINE 7
+// an ipcbus_recv call releases at most this many queued handles
+#define IPCBUS_RELEASE_MAX 4096U
 
 /*
  * A server's loop is one call: answer the last call, give back what it is
