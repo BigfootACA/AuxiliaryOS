@@ -324,6 +324,7 @@ case_groups(){
 
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
+VALID_GROUPS="$VALID_GROUPS arm64-reloc"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
@@ -1010,7 +1011,7 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		boot-config|boot-linux)memory=256;;
+		boot-config|boot-linux|arm64-reloc)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
@@ -2774,6 +2775,13 @@ if [ "${ARCH:-arm64}" = arm64 ]&&
 				"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
 		fi
 	done
+fi
+
+if [ "${ARCH:-arm64}" = arm64 ]&&group_runs_case arm64-reloc;then
+	run_case "arm64-reloc" 1 yes "loglevel=6 driver_selftest=arm64-reloc kernel_only_test"
+	expect_in "arm64-reloc" "$LOGDIR/arm64-reloc.log" \
+		'relocator self test done: [1-9][0-9]* passed, 0 failed' \
+		"the early relocator resolves undefined weak references and refuses unknown types"
 fi
 
 if [ "${ARCH:-arm64}" = arm64 ]&&
