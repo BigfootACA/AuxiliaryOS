@@ -1051,8 +1051,11 @@ int main(int argc,char**argv){
 		slot = options.slot;
 	if (op == SLOT_CHECK || op == REBOOT_OTHER)
 		slot = -1;
-	if (automatic && (options.disabled || slot < 0))
+	if (automatic && (options.disabled || slot < 0)) {
+		if (options.disabled)
+			puts("bootctrl: automatic completion disabled by bootctrl=off");
 		goto out;
+	}
 	if (op == MARK && slot < 0) {
 		errno = ENOENT;
 		goto failed;
