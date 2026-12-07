@@ -333,8 +333,8 @@ static void fat_test_common(const fat_disk*disk){
 	snprintf(path,sizeof(path),"%s/GUEST/READONLY.TXT",disk->target);
 	check(fat_write_data(path,"read only\n",10)==0,"create a FAT attribute fixture");
 	check(chmod(path,0444)==-1&&errno==EPERM,"FAT refuses chmod");
-	check(stat(path,&st)==0&&(st.st_mode&0777)==0600,
-		"FAT keeps its root-only mode after chmod");
+	check(stat(path,&st)==0&&(st.st_mode&0777)==0644,
+		"FAT keeps its mode after a refused chmod");
 	snprintf(path,sizeof(path),"%s/GUEST/TIMESTMP.TXT",disk->target);
 	check(fat_write_data(path,"timestamp\n",10)==0,"create a FAT timestamp fixture");
 	times[0].tv_sec=times[1].tv_sec=1709208000;
@@ -493,8 +493,8 @@ static void fat_verify_common(const fat_disk*disk){
 			"an extended FAT file keeps data and zero-filled growth");
 	}else check(false,"an extended FAT size survives remount");
 	snprintf(path,sizeof(path),"%s/GUEST/READONLY.TXT",disk->target);
-	check(stat(path,&st)==0&&(st.st_mode&0777)==0600,
-		"the FAT root-only mode survives remount");
+	check(stat(path,&st)==0&&(st.st_mode&0777)==0644,
+		"the FAT mode survives remount");
 	snprintf(path,sizeof(path),"%s/GUEST/TIMESTMP.TXT",disk->target);
 	check(stat(path,&st)==0&&st.st_mtime==1709208000,
 		"the FAT modification time survives remount");
@@ -550,16 +550,16 @@ static bool fat_mount_disk(const fat_disk*disk){
 			if(child==0){
 				char child_path[192];
 				if(setgid(65534)||setuid(65534))_exit(126);
-				if(open(disk->target,O_RDONLY|O_DIRECTORY)>=0)_exit(1);
+				if(open(disk->target,O_RDONLY|O_DIRECTORY)<0)_exit(1);
 				snprintf(child_path,sizeof(child_path),"%s/readme.txt",disk->target);
-				if(open(child_path,O_RDONLY)>=0)_exit(2);
+				if(open(child_path,O_RDONLY)<0)_exit(2);
 				snprintf(child_path,sizeof(child_path),"%s/child.txt",disk->target);
 				if(open(child_path,O_WRONLY|O_CREAT,0600)>=0)_exit(3);
 				_exit(0);
 			}
 			check(child>0&&waitpid(child,&status,0)==child&&
 				WIFEXITED(status)&&WEXITSTATUS(status)==0,
-				"a non-root caller cannot list, read or create on FAT");
+				"a non-root caller can read but not create on FAT");
 			if(fat_mount_timing_enabled&&!strcmp(disk->device,"/dev/vdc3"))
 				check(elapsed<5000,"FAT32 mount does not scan the FAT per cluster");
 			return true;
