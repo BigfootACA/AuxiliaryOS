@@ -256,10 +256,10 @@ static int open_store(void){
 	for(size_t index=0;parent>=0&&index<3;index++){
 		struct stat st;
 		struct statfs fs;
-		mode_t mode=index==2?0700:0755;
 		int child=openat(parent,names[index],flags);
 		if(child<0&&errno==ENOENT){
 		#ifdef CONFIG_SELFTEST
+			mode_t mode=index==2?0700:0755;
 			if(mkdirat(parent,names[index],mode)==0||errno==EEXIST)
 				child=openat(parent,names[index],flags);
 #else
