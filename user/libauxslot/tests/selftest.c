@@ -82,6 +82,13 @@ static int activation_write(void *opaque,
 	return 0;
 }
 
+static int journal_read(void *opaque, struct aux_slot_journal_record *record)
+{
+	(void)opaque;
+	(void)record;
+	return -ENOENT;
+}
+
 static int sync_firmware(void *opaque, unsigned source_slot,
 	unsigned target_slot, unsigned start_index, bool dry_run,
 	unsigned *completed_index)
@@ -355,7 +362,7 @@ static void test_transactions(void)
 		"GPT sector writes require a durable commit phase");
 	fixture = initial_fixture();
 	ops = operations(&fixture);
-	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
+		check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
 		&transaction), "prepare resume fixture");
 	memcpy(fixture.attributes, transaction.new_attributes,
 		sizeof(fixture.attributes));

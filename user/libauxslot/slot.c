@@ -117,6 +117,20 @@ int aux_slot_validate_pair(const uint64_t attributes[AUX_SLOT_COUNT],
 	return 0;
 }
 
+int aux_slot_validate_activation_pair(
+	const uint64_t attributes[AUX_SLOT_COUNT], unsigned active_slot)
+{
+	struct aux_slot_attributes decoded[AUX_SLOT_COUNT];
+	if (aux_slot_validate_pair(attributes, active_slot))
+		return -EPERM;
+	for (unsigned i = 0; i < AUX_SLOT_COUNT; i++) {
+		if (aux_slot_decode_attributes(attributes[i], &decoded[i]) ||
+			!slot_bootable(&decoded[i]))
+			return -EPERM;
+	}
+	return 0;
+}
+
 int aux_slot_plan_reboot_other(const uint64_t current[AUX_SLOT_COUNT],
 	unsigned source_slot, uint8_t old_boot_lun,
 	struct aux_slot_transaction *transaction)
@@ -128,6 +142,12 @@ int aux_slot_plan_reboot_other(const uint64_t current[AUX_SLOT_COUNT],
 	target_slot = source_slot ^ 1U;
 	if (aux_slot_validate_pair(current, source_slot))
 		return -EPERM;
+	{
+		struct aux_slot_attributes target;
+		if (aux_slot_decode_attributes(current[target_slot], &target) ||
+			!slot_bootable(&target))
+			return -EPERM;
+	}
 	*transaction = (struct aux_slot_transaction){
 		.old_attributes = {current[0], current[1]},
 		.source_slot = source_slot,
@@ -142,6 +162,27 @@ int aux_slot_plan_reboot_other(const uint64_t current[AUX_SLOT_COUNT],
 	if (aux_slot_validate_pair(transaction->new_attributes, target_slot))
 		return -EPERM;
 	return 0;
+}
+
+int aux_slot_plan_new_install(const uint64_t current[AUX_SLOT_COUNT],
+	unsigned source_slot, unsigned target_slot, bool make_default,
+	uint64_t staged[AUX_SLOT_COUNT], uint64_t verified[AUX_SLOT_COUNT])
+{
+	if (!current || !staged || !verified || source_slot >= AUX_SLOT_COUNT ||
+		target_slot >= AUX_SLOT_COUNT || source_slot == target_slot ||
+		aux_slot_validate_pair(current, source_slot))
+		return -EINVAL;
+	memcpy(staged, current, sizeof(uint64_t) * AUX_SLOT_COUNT);
+	staged[target_slot] = aux_slot_new_write_attributes(
+		current[target_slot], false);
+	if (aux_slot_validate_pair(staged, source_slot))
+		return -EPERM;
+	verified[source_slot] = aux_slot_set_attributes(current[source_slot],
+		make_default ? 2U : 2U, !make_default, 0, true, false);
+	verified[target_slot] = aux_slot_verified_write_attributes(
+		current[target_slot], make_default, make_default);
+	return aux_slot_validate_activation_pair(verified,
+		make_default ? target_slot : source_slot);
 }
 
 enum aux_slot_firmware_class aux_slot_firmware_classify(const char *name)
@@ -316,7 +357,7 @@ static int write_journal(struct aux_slot_transaction *transaction,
 	memcpy(record.new_attributes, transaction->new_attributes,
 		sizeof(record.new_attributes));
 	if (!ops->journal_write)
-		return 0;
+		return -ENOTSUP;
 	aux_slot_journal_seal(&record);
 	return ops->journal_write(ops->opaque, &record);
 }
@@ -335,27 +376,27 @@ static int recover(struct aux_slot_transaction *transaction,
 {
 	uint64_t attributes[AUX_SLOT_COUNT];
 	uint8_t lun;
-	int error;
+	int error, restore_error = 0;
 	if (write_journal(transaction, ops, AUX_SLOT_STAGE_RECOVERY))
 		return -EUCLEAN;
 	if (gpt_may_have_changed && ops->gpt_write) {
 		error = ops->gpt_write(ops->opaque, transaction->old_attributes);
-		if (error)
-			return -EUCLEAN;
-		if (!ops->gpt_readback)
-			return -EUCLEAN;
-		error = ops->gpt_readback(ops->opaque, attributes);
-		if (error || memcmp(attributes, transaction->old_attributes,
-			sizeof(attributes)))
-			return -EUCLEAN;
+		if (error || !ops->gpt_readback)
+			restore_error = -EUCLEAN;
+		else {
+			error = ops->gpt_readback(ops->opaque, attributes);
+			if (error || memcmp(attributes, transaction->old_attributes,
+				sizeof(attributes)))
+				restore_error = -EUCLEAN;
+		}
 	}
 	if (lun_may_have_changed && ops->boot_lun_write && ops->boot_lun_read) {
 		error = ops->boot_lun_write(ops->opaque,
 			transaction->old_boot_lun);
 		if (error || read_lun(ops, &lun) || lun != transaction->old_boot_lun)
-			return -EUCLEAN;
+			restore_error = -EUCLEAN;
 	}
-	return -EIO;
+	return restore_error ? restore_error : -EIO;
 }
 
 static int commit_boot_lun(struct aux_slot_transaction *transaction,
@@ -382,7 +423,7 @@ static int commit_boot_lun(struct aux_slot_transaction *transaction,
 		goto failure;
 	}
 	if (write_journal(transaction, ops, AUX_SLOT_STAGE_COMPLETE))
-		return -EIO;
+		goto failure;
 	return 0;
 failure:
 	if (recover(transaction, ops, true, true) == -EUCLEAN)
@@ -400,6 +441,17 @@ int aux_slot_transaction_run(struct aux_slot_transaction *transaction,
 	if (!transaction || !ops || !ops->gpt_read || !ops->gpt_readback ||
 		!ops->sync_firmware)
 		return -EINVAL;
+	if (!dry_run && (!ops->journal_write || !ops->gpt_write ||
+		!ops->boot_lun_read || !ops->boot_lun_write))
+		return -ENOTSUP;
+	if (!dry_run && !transaction->generation && ops->journal_read) {
+		struct aux_slot_journal_record previous;
+		error = ops->journal_read(ops->opaque, &previous);
+		if (!error)
+			transaction->generation = previous.generation;
+		else if (error != -ENOENT)
+			return error;
+	}
 	error = ops->gpt_read(ops->opaque, attributes);
 	if (error)
 		return error;
@@ -462,8 +514,6 @@ int aux_slot_transaction_run(struct aux_slot_transaction *transaction,
 	}
 	if (write_journal(transaction, ops, AUX_SLOT_STAGE_FIRMWARE_VERIFY))
 		return -EIO;
-	if (!ops->gpt_write || !ops->boot_lun_write || !ops->boot_lun_read)
-		return -ENOTSUP;
 	error = ops->gpt_read(ops->opaque, attributes);
 	if (error)
 		return error;
@@ -504,6 +554,11 @@ int aux_slot_transaction_resume(struct aux_slot_transaction *transaction,
 	bool old_attributes, new_attributes;
 	if (!transaction || !record || !ops || !aux_slot_journal_valid(record))
 		return -EINVAL;
+	if (record->stage > AUX_SLOT_STAGE_RECOVERY)
+		return -EUCLEAN;
+	if (ops->firmware_count &&
+		record->firmware_index > ops->firmware_count(ops->opaque))
+		return -EUCLEAN;
 	transaction->source_slot = record->source_slot;
 	transaction->target_slot = record->target_slot;
 	transaction->old_boot_lun =

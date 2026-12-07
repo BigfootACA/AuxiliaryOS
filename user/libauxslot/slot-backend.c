@@ -69,6 +69,12 @@ static int backend_journal_write(void *opaque,
 	return 0;
 }
 
+static int backend_journal_read(void *opaque,
+	struct aux_slot_journal_record *record)
+{
+	return aux_slot_backend_read_journal(opaque, record);
+}
+
 int aux_slot_backend_read_journal(struct aux_slot_backend *backend,
 	struct aux_slot_journal_record *record)
 {
@@ -458,6 +464,7 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 
 static const struct aux_slot_transaction_ops backend_ops = {
 	.journal_write = backend_journal_write,
+	.journal_read = backend_journal_read,
 	.firmware_count = backend_firmware_count,
 	.sync_firmware = backend_sync_firmware,
 	.gpt_read = backend_gpt_read,
