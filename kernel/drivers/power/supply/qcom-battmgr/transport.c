@@ -187,7 +187,7 @@ int qcom_battmgr_worker(void *argument){
 		bool enable,stopping;
 		int r;
 		do{
-			r=wait_for_completion(&battmgr->event);
+			r=wait_for_completion_handoff(&battmgr->event);
 		}while(r==EINTR);
 		flags=spinlock_lock_irqsave(&battmgr->state_lock);
 		stopping=battmgr->stopping;

@@ -4,6 +4,7 @@
 #else
 #include"dwc3-host.h"
 #include <kernel/core/cmdline.h>
+#include <kernel/task/handoff.h>
 
 static bool dwc3_role_test_enabled;
 
@@ -118,7 +119,7 @@ static int dwc3_connector_worker(void*arg){
 				dev_warn(host->dev,"failed to reconnect after Type-C orientation change: %s",strerror(r));
 		}
 		if(!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
-			(void)wait_queue_wait_timeout(&host->role_wait,100);
+			(void)sched_handoff_wait(&host->role_wait,NULL,NULL,100);
 	}
 	return 0;
 }
