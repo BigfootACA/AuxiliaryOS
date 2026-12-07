@@ -120,6 +120,7 @@ struct fat_super{
 	bool free_count_valid;
 	bool free_count_recounted;
 	uint8_t rename_crash_stage;
+	uint8_t write_crash_stage;
 	uint32_t free_clusters;
 	bool dirty;
 	bool shared_claim;

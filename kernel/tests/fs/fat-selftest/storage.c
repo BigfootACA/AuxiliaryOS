@@ -63,6 +63,14 @@ static int fat_test_image_io(
 	return 0;
 }
 
+int fat_test_image_read(fat_test_disk*td,uint64_t off,void*data,size_t len){
+	return fat_test_image_io(td,off,data,len,false);
+}
+
+int fat_test_image_write(fat_test_disk*td,uint64_t off,const void*data,size_t len){
+	return fat_test_image_io(td,off,(void*)data,len,true);
+}
+
 static int fat_test_submit(gendisk*disk,bio*b){
 	fat_test_disk*td=disk?disk->private:NULL;
 	uint64_t off;

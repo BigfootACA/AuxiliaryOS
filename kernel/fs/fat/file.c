@@ -191,6 +191,19 @@ static int find_free_clusters(
 	return 0;
 }
 
+static int zero_cluster(fat_super*sb,uint32_t cluster){
+	static const uint8_t zero[256]={0};
+	uint64_t at=fat_cluster_offset(sb,cluster);
+	size_t left=cluster_bytes(sb),part;
+	int r;
+	while(left){
+		part=MIN(left,sizeof(zero));
+		if((r=fat_raw_write(sb,at,zero,part))!=0)return r;
+		at+=part,left-=part;
+	}
+	return 0;
+}
+
 static int write_prepared_range(
 	fat_node*node,uint32_t off,const void*data,uint32_t len,
 	uint32_t old_clusters,const uint32_t*new_clusters,uint32_t new_count,
@@ -239,10 +252,15 @@ static int write_growth(
 	uint32_t old_tail;
 	int r;
 	old_clusters=old_size?(uint32_t)(((uint64_t)old_size+bytes-1)/bytes):0;
+	/* Drop clusters left behind by a crash before extending the chain again. */
+	if((r=fat_chain_resize(node,old_clusters))!=0)return r;
 	if((r=find_free_clusters(
 		sb,(uint32_t)(((uint64_t)new_size+bytes-1)/bytes)-old_clusters,
 		&want,&new_clusters_count
 	))!=0)return r;
+	/* Clear every unpublished cluster before it can become file data. */
+	for(uint32_t i=0;i<new_clusters_count;i++)
+		if((r=zero_cluster(sb,want[i]))!=0)goto fail;
 	if(off>old_size){
 		gap=off-old_size;
 		if((r=write_prepared_range(
@@ -264,6 +282,10 @@ static int write_growth(
 			if((r=fat_chain_nth(sb,node->start,old_clusters-1,&old_tail))!=0)goto fail;
 			if((r=fat_entry_set(sb,old_tail,want[0]))!=0)goto fail;
 		}else node->start=want[0];
+	}
+	if(unlikely(sb->write_crash_stage==1)){
+		r=ECANCELED;
+		goto fail;
 	}
 	node->size=new_size;
 	if((r=fat_dir_update(node))!=0)goto fail;

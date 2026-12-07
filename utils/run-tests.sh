@@ -143,7 +143,7 @@ VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
-VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -2907,6 +2907,11 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
 	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
 		'ARM SMMU handoff self test done: 3 passed, 0 failed' "stream handoff preserves the selected policy"
+fi
+
+if [ "${CONFIG_FULL_SELFTEST:-}" = y ];then
+	run_case "fat-write-crash" 1 yes \
+		"loglevel=6 driver_selftest=fat-write-crash kernel_only_test"
 fi
 
 if [ "${CONFIG_UFS:-n}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
