@@ -156,7 +156,7 @@ static int exec_file_caps(file *f, exec_image *image, file_read_guard **guard)
 	uid_t euid;
 	int r;
 	if (!current || f->type != FILE_NORMAL || f->url_view ||
-	    (f->fs && (f->fs->mount_flags & MS_NOSUID)) || !drv || !drv->fs_getxattr)
+	    (file_mount_flags(f) & MS_NOSUID) || !drv || !drv->fs_getxattr)
 		return 0;
 	r = file_read_guard_acquire(f, guard);
 	if (r)
@@ -256,8 +256,9 @@ static void exec_image_set_ids(file*f,exec_image*image,bool no_set_id){
 	task*t=task_current();
 	file_perm perm;
 	// Record set-id bits even when privilege gain will be suppressed.
-	if(f->url_view||(f->fs&&(f->fs->mount_flags&MS_NOSUID))||
-		file_get_perm(f,&perm))return;
+	if (f->url_view || (file_mount_flags(f) & MS_NOSUID) ||
+		file_get_perm(f, &perm))
+		return;
 	if(!perm.owned){
 		file_perm_fini(&perm);
 		return;

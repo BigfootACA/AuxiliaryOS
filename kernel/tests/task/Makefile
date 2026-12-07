@@ -12,6 +12,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/typec-dp-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/typec-dp-lease-selftest.c.o
 target-kernel-tests-task += $(target-kernel-tests-task-efi-firmware)
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/vfs-perm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/te-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-te-selftest.c.o
