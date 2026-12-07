@@ -37,8 +37,6 @@ static void(*crypto_test_evict_wait_hook)(void);
 void blk_crypto_test_set_evict_wait_hook(void(*hook)(void)){
 	crypto_test_evict_wait_hook=hook;
 }
-#else
-static void crypto_test_evict_wait_hook(void){}
 #endif
 
 static bool is_power_of_two(unsigned value){
@@ -604,7 +602,9 @@ int blk_crypto_evict_key_sync(blk_crypto_profile*profile,const blk_crypto_key*ke
 	out:
 		mutex_unlock(&profile->lock);
 		if(!wait)return r;
+#ifdef CONFIG_FULL_SELFTEST
 		if(crypto_test_evict_wait_hook)crypto_test_evict_wait_hook();
+#endif
 		if((r=wait_for_completion(&profile->idle_slots))!=0)return r;
 	}
 }
