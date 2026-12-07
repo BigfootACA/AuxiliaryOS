@@ -23,6 +23,8 @@ enum failure{
 	CONVERT_UPGRADE,CONVERT_BAD,
 	CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT,
 	CONVERT_BAD_REPLY,CONVERT_REPEAT_CALLBACK,CONVERT_IO_FAIL,
+	VERSION_GET_FAIL,VERSION_GET_SHORT,VERSION_SET_FAIL,VERSION_3121_FAIL,
+	PARAM_TAG_LOOP,PARAM_TAG_DEPTH,
 };
 
 typedef struct decrypt_mock{
@@ -30,9 +32,9 @@ typedef struct decrypt_mock{
 	qcom_keymint_operation*operation;
 	const qcom_keymint_input*input;
 	enum failure failure;
-	uint32_t commands[4];
+	uint32_t commands[12];
 	unsigned sends,releases,replies,published;
-	bool bad, quarantined, converted_private, metadata_query;
+	bool bad, quarantined, converted_private, metadata_query, configured;
 	unsigned continuations;
 	int continuation_error;
 }decrypt_mock;
@@ -116,31 +118,56 @@ static void publish_clear(void*data,qcom_qtee_buffer*b){
 
 static void check_request(decrypt_mock*m,uint32_t command,const uint8_t*p,size_t size){
 	static test_cbor expected;
+	static const uint32_t set_version[]={
+		QCOM_KEYMINT_SET_VERSION,4,5,4,5,0,
+	};
+	static const uint8_t set_keymint_version[]={
+		0x21,0x31,0x00,0x00,0x19,0x01,0x2c,
+	};
 	const qcom_keymint_input*in=m->input;
-	static const uint8_t begin[]={0xa8,0x16,6,
-		0x1a,0x20,0,0,1,1,0x1a,0x20,0,0,4,0x18,0x20,
-		0x1a,0x20,0,0,6,1,0x1a,0x30,0,3,0xeb,0x18,0x80,
-		0x3a,0x6f,0xff,0xfc,0x16,0x4c};
-	static const uint8_t appid[]={0x3a,0x6f,0xff,0xfd,0xa6,0x58,0x40};
-	static const uint8_t handle[]={0x18,0x22,0x1b,0x12,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0};
 	expected=(test_cbor){0};
-	if(command==QCOM_KEYMINT_CONVERT){
+	if(command==QCOM_KEYMINT_GET_VERSION){
+		if(size!=4||qcom_qtee_read32(p)!=QCOM_KEYMINT_GET_VERSION)m->bad=true;
+		return;
+	}else if(command==QCOM_KEYMINT_SET_VERSION){
+		if(size!=sizeof(set_version))m->bad=true;
+		for(unsigned i=0;i<ARRAY_SIZE(set_version);i++)
+			if(qcom_qtee_read32(p+i*4U)!=set_version[i])m->bad=true;
+		return;
+	}else if(command==QCOM_KEYMINT_SET_KEYMINT_VERSION){
+		if(size!=sizeof(set_keymint_version)||
+			memcmp(p,set_keymint_version,sizeof(set_keymint_version)))m->bad=true;
+		return;
+	}else if(command==QCOM_KEYMINT_CONVERT){
 		static const uint8_t prefix[]={0xa1,0x17,0x58,0xfe};
 		memcpy(expected.data,prefix,sizeof(prefix));expected.size=sizeof(prefix);
 		memset(expected.data+expected.size,0x5a,254);expected.size+=254;
 		if(!in->convert||m->sends<2||m->commands[m->sends-2]!=QCOM_KEYMINT_FINISH)m->bad=true;
 		if(m->operation)m->converted_private=!m->operation->handle&&
 			empty(m->operation->plaintext,sizeof(m->operation->plaintext));
+	}else if(command==QCOM_KEYMINT_CONFIGURE){
+		number(&expected,5,4);
+		number(&expected,0,22);number(&expected,0,3);
+		number(&expected,0,0x300002c1);number(&expected,0,in->os_version);
+		number(&expected,0,0x300002c2);number(&expected,0,in->os_patch);
+		number(&expected,0,0x300002ce);number(&expected,0,in->vendor_patch);
+	}else if(command==QCOM_KEYMINT_CHARACTERISTICS){
+		number(&expected,5,2);
+		number(&expected,0,23);blob(&expected,in->blob,in->blob_size);
+		number(&expected,0,29);blob(&expected,in->appid,sizeof(in->appid));
 	}else if(command==QCOM_KEYMINT_BEGIN){
-		memcpy(expected.data,begin,sizeof(begin));expected.size=sizeof(begin);
-		memcpy(expected.data+expected.size,in->encrypted,12);expected.size+=12;
-		memcpy(expected.data+expected.size,appid,sizeof(appid));expected.size+=sizeof(appid);
-		memcpy(expected.data+expected.size,in->appid,64);expected.size+=64;
+		number(&expected,5,8);
+		number(&expected,0,22);number(&expected,0,6);
+		number(&expected,0,0x20000004);number(&expected,0,32);
+		number(&expected,0,0x20000006);number(&expected,0,1);
+		number(&expected,0,0x300003eb);number(&expected,0,128);
+		number(&expected,1,~0x90000259U);blob(&expected,in->appid,sizeof(in->appid));
+		number(&expected,1,~0x900003e9U);blob(&expected,in->encrypted,12);
+		number(&expected,0,0x20000001);number(&expected,0,1);
 		number(&expected,0,23);blob(&expected,in->blob,in->blob_size);
 	}else{
-		expected.data[expected.size++]=command==QCOM_KEYMINT_UPDATE?0xa3:0xa2;
-		memcpy(expected.data+expected.size,handle,sizeof(handle));expected.size+=sizeof(handle);
-		number(&expected,0,22);number(&expected,0,0);
+		number(&expected,5,command==QCOM_KEYMINT_UPDATE?2:1);
+		number(&expected,0,34);number(&expected,0,TEST_HANDLE);
 		if(command==QCOM_KEYMINT_UPDATE){number(&expected,0,35);blob(&expected,in->encrypted+12,270);}
 	}
 	if(size!=expected.size+4||memcmp(p+4,expected.data,expected.size))m->bad=true;
@@ -195,10 +222,39 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 	uint8_t*out=p+qcom_qtee_read32(p+20);
 	if(m->sends>=ARRAY_SIZE(m->commands)){m->bad=true;return EIO;}
 	m->commands[m->sends++]=command;
-	if(command==QCOM_KEYMINT_BEGIN||command==QCOM_KEYMINT_UPDATE||command==QCOM_KEYMINT_FINISH||command==QCOM_KEYMINT_CONVERT)
+	bool version=command==QCOM_KEYMINT_GET_VERSION||command==QCOM_KEYMINT_SET_VERSION||
+		command==QCOM_KEYMINT_SET_KEYMINT_VERSION;
+	if(version)
+		check_request(m,command,request,qcom_qtee_read32(p+16));
+	else if(command==QCOM_KEYMINT_CONFIGURE||command==QCOM_KEYMINT_CHARACTERISTICS||
+		command==QCOM_KEYMINT_BEGIN||command==QCOM_KEYMINT_UPDATE||
+		command==QCOM_KEYMINT_FINISH||command==QCOM_KEYMINT_CONVERT||
+		command==QCOM_KEYMINT_ABORT)
 		check_request(m,command,request,qcom_qtee_read32(p+16));
 	else m->bad=true;
-	if(command==QCOM_KEYMINT_CONVERT&&m->failure>=CONVERT_BAD_REPLY){
+	if(version){
+		int32_t status=0;
+		size_t bytes=4;
+		if(command==QCOM_KEYMINT_GET_VERSION){
+			if(m->failure==VERSION_GET_FAIL)status=-1;
+			else if(m->failure==VERSION_GET_SHORT)bytes=2;
+			else{
+				bytes=24;
+				qcom_qtee_write32(out+4,5);
+				qcom_qtee_write32(out+8,1);
+				qcom_qtee_write32(out+12,300);
+				qcom_qtee_write32(out+16,5);
+			}
+		}else if(command==QCOM_KEYMINT_SET_VERSION&&m->failure==VERSION_SET_FAIL)
+			status=-1;
+		else if(command==QCOM_KEYMINT_SET_KEYMINT_VERSION&&
+			m->failure==VERSION_3121_FAIL)status=-1;
+		qcom_qtee_write32(out,(uint32_t)status);
+		qcom_qtee_write32(p+24,bytes);
+		return 0;
+	}
+	if(command==QCOM_KEYMINT_CONVERT&&m->failure>=CONVERT_BAD_REPLY&&
+		m->failure<=CONVERT_IO_FAIL){
 		uint8_t*cb=m->session->out.data;
 		qcom_qtee_write32(cb+4,QCOM_QTEE_NS_BIT|1U);
 		if(m->failure==CONVERT_IO_FAIL)return ETIMEDOUT;
@@ -222,14 +278,32 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 	if(command==QCOM_KEYMINT_FINISH&&m->failure==AUTH_FAIL)status=-30;
 	if(command==QCOM_KEYMINT_BEGIN&&m->failure==INVALID_BLOB)status=-33;
 	if(command==QCOM_KEYMINT_CONVERT&&m->failure==CONVERT_UPGRADE)status=-62;
+	if(command==QCOM_KEYMINT_CONFIGURE&&!status)m->configured=true;
+	if(command==QCOM_KEYMINT_BEGIN&&m->input->configure&&!m->configured)status=-64;
 	body=(test_cbor){0};
-	if(command==QCOM_KEYMINT_BEGIN){
-		number(&body,5,1);number(&body,0,34);number(&body,0,m->failure==BAD_BEGIN?0:TEST_HANDLE);
-		if(m->failure==BAD_HANDLE){memset(body.data+4,0,8);body.data[11]=1;}
+	if(command==QCOM_KEYMINT_CONFIGURE||command==QCOM_KEYMINT_CHARACTERISTICS||
+		command==QCOM_KEYMINT_ABORT){
+	}else if(command==QCOM_KEYMINT_BEGIN){
+		number(&body,5,2);number(&body,0,22);number(&body,0,0);
+		if(m->failure==PARAM_TAG_LOOP||m->failure==PARAM_TAG_DEPTH){
+			body=(test_cbor){0};
+			number(&body,5,2);number(&body,0,22);number(&body,0,1);
+			number(&body,0,0);
+			if(m->failure==PARAM_TAG_LOOP){
+				number(&body,6,0);number(&body,0,0);
+			}else{
+				for(unsigned i=0;i<32;i++)number(&body,6,0);
+				number(&body,0,0);
+			}
+		}
+		number(&body,0,34);number(&body,0,m->failure==BAD_BEGIN||
+			m->failure==BAD_HANDLE?0:TEST_HANDLE);
 	}else if(command==QCOM_KEYMINT_UPDATE){
 		uint8_t plain[QCOM_KEYMINT_PLAIN_SIZE];
 		memset(plain,0x5a,sizeof(plain));
-		number(&body,5,m->failure==BAD_UPDATE?3:2);number(&body,0,36);
+		number(&body,5,m->failure==BAD_UPDATE?4:3);
+		number(&body,0,22);number(&body,0,0);
+		number(&body,0,36);
 		blob(&body,plain,sizeof(plain)-(m->failure==SHORT_OUTPUT?1U:0U));
 		if(m->failure==BAD_UPDATE){number(&body,0,36);blob(&body,plain,0);}
 		number(&body,0,m->failure==UNKNOWN_UPDATE?35:37);
@@ -240,12 +314,17 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 			for(size_t i=0;i<m->operation->plaintext_size;i++)
 				if(m->operation->plaintext[i]!=0x5a)m->bad=true;
 		}
-		number(&body,5,m->failure==EXTRA_FINISH?1:0);
+		number(&body,5,2+(m->failure==EXTRA_FINISH||
+			m->failure==TRAIL_FINISH?1:0));
+		number(&body,0,22);number(&body,0,0);
+		number(&body,0,36);blob(&body,"",0);
 		if(m->failure==EXTRA_FINISH){number(&body,0,36);blob(&body,"x",1);}
 		if(m->failure==TRAIL_FINISH)number(&body,0,0);
 	}else if(command==QCOM_KEYMINT_CONVERT){
 		static const uint8_t wrapped[100]={0x7e};
-		number(&body,5,1);number(&body,0,m->failure==CONVERT_BAD?35:36);
+		number(&body,5,2+(m->failure==CONVERT_TRAIL?1:0));
+		number(&body,0,22);number(&body,0,0);
+		number(&body,0,m->failure==CONVERT_BAD?35:36);
 		if(m->failure==CONVERT_LONG)number(&body,2,4096);
 		else blob(&body,wrapped,m->failure==CONVERT_EMPTY?0:m->failure==CONVERT_SHORT?99:sizeof(wrapped));
 		if(m->failure==CONVERT_TRAIL)number(&body,0,0);
@@ -261,13 +340,15 @@ static const qcom_qtee_ops ops={.alloc=alloc,.free=release,.call=call,.publish_c
 
 static int metadata(void*data,const uint8_t*wrapped,size_t size){
 	decrypt_mock*m=data;
+	unsigned sends=4;
+	if(m->input->configure)sends+=m->input->legacy?4:5;
 	m->continuations++;
 	if (size != 100 || wrapped[0] != 0x7e || !empty(wrapped + 1, 99) ||
 	    (m->operation && (m->operation->handle ||
 	     !empty(m->operation->plaintext, sizeof(m->operation->plaintext)) ||
 	     !empty(m->operation->request, sizeof(m->operation->request)))) ||
-	    m->sends != 4 || m->commands[2] != QCOM_KEYMINT_FINISH ||
-	    m->commands[3] != QCOM_KEYMINT_CONVERT)
+	    m->sends != sends || m->commands[sends-2] != QCOM_KEYMINT_FINISH ||
+	    m->commands[sends-1] != QCOM_KEYMINT_CONVERT)
 		m->bad = true;
 	return m->continuation_error;
 }
@@ -419,6 +500,82 @@ static int qcom_keymint_decrypt_selftest(void){
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open invalid conversion mode mock");
 	check(qcom_keymint_gate(&session,77,&in)==EINVAL&&!mock.sends,"conversion cannot bypass the authenticated decrypt mode");
 	check(!qcom_qtee_session_close(&session),"close invalid conversion mode mock");
+	static const uint8_t kmkd[]={0x85,0x1a,0x4b,0x4d,0x4b,0x44,
+		0x1b,0x00,0x00,0x00,0x05,0x00,0x00,0x00,0x01};
+	uint8_t changed[sizeof(kmkd)];
+	check(qcom_keymint_blob_legacy(kmkd,sizeof(kmkd)),
+		"detect the legacy KMKD 5.1 key container");
+	memcpy(changed,kmkd,sizeof(changed));changed[2]^=1;
+	check(!qcom_keymint_blob_legacy(changed,sizeof(changed)),
+		"legacy detection rejects a changed magic");
+	memcpy(changed,kmkd,sizeof(changed));changed[13]^=1;
+	check(!qcom_keymint_blob_legacy(changed,sizeof(changed)),
+		"legacy detection rejects a changed version");
+	check(!qcom_keymint_blob_legacy(kmkd,sizeof(kmkd)-1),
+		"legacy detection rejects a truncated container");
+	if(!vector){
+		static const enum failure parse_cases[]={PARAM_TAG_DEPTH,PARAM_TAG_LOOP};
+		for(unsigned i=0;i<ARRAY_SIZE(parse_cases);i++){
+			qcom_keymint_conversion_reset();
+			input(&in,0);
+			in.convert=true,in.metadata=metadata,in.metadata_data=&mock;
+			mock=(decrypt_mock){.session=&session,.input=&in,
+				.operation=&operation,.failure=parse_cases[i]};
+			check(!qcom_qtee_session_open(&session,&ops,&mock),"open malformed reply mock");
+			session.refuse_listeners=true;
+			int r=qcom_keymint_unwrap(&session,9,&in,&operation);
+			if(parse_cases[i]==PARAM_TAG_LOOP)
+				check(!r&&!mock.bad&&mock.sends==4&&
+					mock.commands[0]==QCOM_KEYMINT_BEGIN&&
+					mock.commands[3]==QCOM_KEYMINT_CONVERT,
+					"a tagged params value is consumed and the operation completes");
+			else
+				check(r==EPROTO&&!mock.bad&&mock.sends==1,
+					"a deep tag chain is rejected before it can exhaust the stack");
+			check(!qcom_qtee_session_close(&session),"close malformed reply mock");
+		}
+	}
+	if(!vector){
+		static const struct{
+			enum failure failure;
+			int error;
+			unsigned sends;
+			bool legacy;
+		} h1_cases[]={
+			{SUCCESS,0,9,false},
+			{SUCCESS,0,8,true},
+			{VERSION_GET_FAIL,EREMOTEIO,1,false},
+			{VERSION_GET_SHORT,EPROTO,1,false},
+			{VERSION_SET_FAIL,EREMOTEIO,2,false},
+			{VERSION_3121_FAIL,0,9,false},
+		};
+		for(unsigned i=0;i<ARRAY_SIZE(h1_cases);i++){
+			qcom_keymint_conversion_reset();
+			input(&in,0);
+			in.configure=true,in.legacy=h1_cases[i].legacy;
+			in.convert=true,in.metadata=metadata,in.metadata_data=&mock;
+			in.os_version=170000,in.os_patch=202608,in.vendor_patch=20260201;
+			mock=(decrypt_mock){.session=&session,.input=&in,
+				.failure=h1_cases[i].failure};
+			check(!qcom_qtee_session_open(&session,&ops,&mock),"open H1 gate mock");
+			session.refuse_listeners=true;
+			int r=qcom_keymint_gate(&session,77,&in);
+			check(r==h1_cases[i].error&&!mock.bad&&mock.sends==h1_cases[i].sends&&
+				mock.commands[0]==QCOM_KEYMINT_GET_VERSION&&
+				mock.continuations==(h1_cases[i].error?0U:1U)&&
+				(h1_cases[i].sends<4||mock.commands[3]==QCOM_KEYMINT_CONFIGURE)&&
+				(h1_cases[i].error||h1_cases[i].legacy||
+					mock.commands[4]==QCOM_KEYMINT_CHARACTERISTICS),
+				"H1 gate negotiates versions, configures once, skips legacy characteristics and stops on raw reply errors");
+			if(!h1_cases[i].error){
+				decrypt_mock second={.session=&session,.input=&in};
+				mock=second;
+				check(qcom_keymint_gate(&session,77,&in)==EALREADY&&!mock.sends,
+					"a consumed conversion allowance refuses a second H1 gate");
+			}
+			check(!qcom_qtee_session_close(&session),"close H1 gate mock");
+		}
+	}
 	log_info("=== Qualcomm KeyMint decrypt self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

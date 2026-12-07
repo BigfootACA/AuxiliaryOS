@@ -84,18 +84,17 @@ int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*inpu
 		if(handle||!input->blob_size||input->blob_size>sizeof(input->blob))return EINVAL;
 		r=put(&c,5,8);
 		if(!r)r=pair(&c,22,6);
-		if(!r)r=pair(&c,0x20000001,1);
 		if(!r)r=pair(&c,0x20000004,32);
 		if(!r)r=pair(&c,0x20000006,1);
 		if(!r)r=pair(&c,0x300003eb,128);
-		if(!r)r=bytes(&c,0x900003e9,input->encrypted,12);
 		if(!r)r=bytes(&c,0x90000259,input->appid,sizeof(input->appid));
+		if(!r)r=bytes(&c,0x900003e9,input->encrypted,12);
+		if(!r)r=pair(&c,0x20000001,1);
 		if(!r)r=bytes(&c,23,input->blob,input->blob_size);
 	}else{
 		if(!handle)return EINVAL;
-		r=put(&c,5,command==QCOM_KEYMINT_ABORT?1:command==QCOM_KEYMINT_UPDATE?3:2);
+		r=put(&c,5,command==QCOM_KEYMINT_UPDATE?2:1);
 		if(!r)r=pair(&c,34,handle);
-		if(!r&&command!=QCOM_KEYMINT_ABORT)r=pair(&c,22,0);
 		if(!r&&command==QCOM_KEYMINT_UPDATE)
 			r=bytes(&c,35,input->encrypted+12,QCOM_KEYMINT_ENCRYPTED_SIZE-12U);
 	}
@@ -147,6 +146,16 @@ static int value(cbor*c){
 	if(type!=4||n>32)return EPROTO;
 	for(uint64_t i=0;i<n;i++)if(expect(c,0,&v))return EPROTO;
 	return 0;
+}
+
+bool qcom_keymint_blob_legacy(const void*blob,size_t size){
+	cbor c={.data=(void*)blob,.size=size};
+	uint64_t v;
+	if(!blob||!size||size>QCOM_KEYMINT_LIMIT)return false;
+	if(expect(&c,4,&v)||v!=5)return false;
+	if(expect(&c,0,&v)||v!=QCOM_KEYMINT_LEGACY_MAGIC)return false;
+	if(expect(&c,0,&v)||v!=QCOM_KEYMINT_LEGACY_VERSION)return false;
+	return true;
 }
 
 static int policy_value(cbor c,unsigned level,uint32_t tag,unsigned*required){
@@ -227,6 +236,9 @@ int qcom_keymint_parse_policy(const void*blob,size_t size,qcom_keymint_policy*po
 
 static const char*phase(uint32_t command){
 	switch(command){
+		case QCOM_KEYMINT_GET_VERSION:return "keymint-get-version";
+		case QCOM_KEYMINT_SET_VERSION:return "keymint-set-version";
+		case QCOM_KEYMINT_SET_KEYMINT_VERSION:return "keymint-set-keymint-version";
 		case QCOM_KEYMINT_CONFIGURE:return "keymint-configure";
 		case QCOM_KEYMINT_CHARACTERISTICS:return "keymint-characteristics";
 		case QCOM_KEYMINT_BEGIN:return "keymint-begin";
@@ -244,7 +256,16 @@ static void scrub(qcom_qtee_session*s,qcom_qtee_buffer*buffer){
 	if(s->ops&&s->ops->publish_clear)s->ops->publish_clear(s->data,buffer);
 }
 
-static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*request,size_t used,void*response,size_t*body_size){
+static int version_status(const void*buffer,size_t size,int32_t*status,size_t*body_size){
+	const uint8_t*p=buffer;
+	if(!p||!status||!body_size||size<4U||size>QCOM_KEYMINT_LIMIT)return EPROTO;
+	*status=(int32_t)qcom_qtee_read32(p);
+	*body_size=size-4U;
+	return 0;
+}
+
+static int send_request_internal(qcom_qtee_session*s,uint32_t hal,uint32_t command,
+	void*request,size_t used,void*response,size_t*body_size,bool raw_reply){
 	qcom_qtee_arg args[2]={{.data=request,.size=used},{.data=response,.size=QCOM_KEYMINT_LIMIT}};
 	int32_t object=QCOM_QTEE_UNAVAILABLE,status=INT32_MIN;
 	int r;
@@ -256,16 +277,30 @@ static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*r
 	if(s->stopped)r=EROFS;
 	if(!r&&s->poisoned)r=ECANCELED;
 	if(!r&&object)r=EREMOTEIO;
-	if(!r)r=qcom_keymint_status(response,args[1].size,&status);
+	if(!r&&raw_reply)
+		r=version_status(response,args[1].size,&status,body_size);
+	else if(!r){
+		r=qcom_keymint_status(response,args[1].size,&status);
+		if(!r)*body_size=qcom_qtee_read32((uint8_t*)response+4);
+	}
 	if(!r&&(s->stopped||s->poisoned))r=ECANCELED;
 	log_debug("sendCmd id=%#x transport_r=%d object_result=%d status=%d status_valid=%u",command,r,object,status,status!=INT32_MIN);
-	if(!r)*body_size=qcom_qtee_read32((uint8_t*)response+4);
 	if(!r&&status)r=status==-QCOM_KEYMINT_REQUIRES_UPGRADE?EKEYREJECTED:EREMOTEIO;
 	if(s->shared_quiesced){
 		scrub(s,&s->in);
 		scrub(s,&s->out);
 	}
 	return r;
+}
+
+static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*request,
+	size_t used,void*response,size_t*body_size){
+	return send_request_internal(s,hal,command,request,used,response,body_size,false);
+}
+
+static int send_version_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,
+	void*request,size_t used,void*response,size_t*body_size){
+	return send_request_internal(s,hal,command,request,used,response,body_size,true);
 }
 
 static int send(qcom_qtee_session*s,uint32_t hal,uint32_t command,
@@ -279,32 +314,188 @@ static int send(qcom_qtee_session*s,uint32_t hal,uint32_t command,
 	return r;
 }
 
+static uint32_t version_word(const uint8_t*body,size_t size,unsigned index){
+	return size>index*4U&&size-index*4U>=4U?qcom_qtee_read32(body+index*4U):0;
+}
+
+static int version_negotiate(qcom_qtee_session*s,uint32_t hal){
+	static const uint32_t set_version[]={
+		QCOM_KEYMINT_SET_VERSION,4,5,4,5,0,
+	};
+	static const uint8_t set_keymint_version[]={
+		0x21,0x31,0x00,0x00,0x19,0x01,0x2c,
+	};
+	uint8_t request[QCOM_KEYMINT_LIMIT]={0},response[QCOM_KEYMINT_LIMIT]={0};
+	size_t body_size=0;
+	int r;
+	qcom_qtee_write32(request,QCOM_KEYMINT_GET_VERSION);
+	r=send_version_request(s,hal,QCOM_KEYMINT_GET_VERSION,request,4,response,&body_size);
+	if(!r)
+		log_debug("H1 version v0=%u v1=%u v2=%u v3=%u legacy_hint=%u",
+			version_word(response+4,body_size,0),version_word(response+4,body_size,1),
+			version_word(response+4,body_size,2),version_word(response+4,body_size,3),
+			body_size>=8U&&version_word(response+4,body_size,0)<5U&&
+			!version_word(response+4,body_size,1));
+	crypto_memzero(request,sizeof(request));
+	crypto_memzero(response,sizeof(response));
+	if(r)return r;
+	for(unsigned i=0;i<ARRAY_SIZE(set_version);i++)
+		qcom_qtee_write32(request+i*4U,set_version[i]);
+	r=send_version_request(s,hal,QCOM_KEYMINT_SET_VERSION,request,sizeof(set_version),
+		response,&body_size);
+	crypto_memzero(request,sizeof(request));
+	crypto_memzero(response,sizeof(response));
+	if(r)return r;
+	memcpy(request,set_keymint_version,sizeof(set_keymint_version));
+	r=send_version_request(s,hal,QCOM_KEYMINT_SET_KEYMINT_VERSION,request,
+		sizeof(set_keymint_version),response,&body_size);
+	crypto_memzero(request,sizeof(request));
+	crypto_memzero(response,sizeof(response));
+	if(r){
+		/* Stock configure calls keymint_set_version() and ignores its return. */
+		log_debug("H1 keymint version %#x failed: %s; continuing",
+			QCOM_KEYMINT_SET_KEYMINT_VERSION,strerror(r));
+		r=0;
+	}
+	return r;
+}
+
+typedef struct reply_map{
+	bool indefinite;
+	uint64_t count,index;
+}reply_map;
+
+#define QCOM_KEYMINT_REPLY_DEPTH 8U
+
+static int reply_map_open(cbor*c,reply_map*m){
+	uint8_t ib;
+	uint64_t count;
+	if(!c||!m||c->at>=c->size)return EPROTO;
+	ib=c->data[c->at];
+	if((ib>>5)!=5)return EPROTO;
+	if((ib&31U)==31U){c->at++;*m=(reply_map){.indefinite=true};return 0;}
+	if(expect(c,5,&count))return EPROTO;
+	*m=(reply_map){.count=count};
+	return 0;
+}
+
+static int reply_map_next(cbor*c,reply_map*m,uint64_t*label){
+	if(!m->indefinite&&m->index==m->count)return 1;
+	if(m->indefinite&&c->at<c->size&&c->data[c->at]==0xffU){c->at++;m->index++;return 1;}
+	if(c->at>=c->size)return EPROTO;
+	m->index++;
+	return expect(c,0,label)?EPROTO:0;
+}
+
+static int reply_map_finish(cbor*c,reply_map*m){
+	uint64_t label;
+	int r=reply_map_next(c,m,&label);
+	return r==1&&c->at==c->size?0:EPROTO;
+}
+
+static int skip_reply_value(cbor*c,unsigned depth){
+	unsigned type,ai;
+	uint64_t count;
+	uint8_t header;
+	if(!c||c->at>=c->size)return EPROTO;
+	if(depth>=QCOM_KEYMINT_REPLY_DEPTH)return EPROTO;
+	header=c->data[c->at];
+	type=header>>5;
+	ai=header&31U;
+	if(type==0U||type==1U){
+		if(expect(c,type,&count))return EPROTO;
+		return 0;
+	}
+	if(type==7U){
+		c->at++;
+		if(ai<24U)return 0;
+		c->at--;
+		return expect(c,7,&count)?EPROTO:0;
+	}
+	if(ai==31U){
+		c->at++;
+		if(type==4U){
+			while(c->at<c->size&&c->data[c->at]!=0xffU)
+				if(skip_reply_value(c,depth+1))return EPROTO;
+			if(c->at>=c->size)return EPROTO;
+			c->at++;
+			return 0;
+		}
+		if(type==5U){
+			while(c->at<c->size&&c->data[c->at]!=0xffU)
+				if(skip_reply_value(c,depth+1)||skip_reply_value(c,depth+1))return EPROTO;
+			if(c->at>=c->size)return EPROTO;
+			c->at++;
+			return 0;
+		}
+		return EPROTO;
+	}
+	if(type==2U||type==3U){
+		if(expect(c,type,&count)||count>c->size-c->at)return EPROTO;
+		c->at+=count;
+		return 0;
+	}
+	if(type==4U){
+		if(expect(c,4,&count)||count>64U)return EPROTO;
+		for(uint64_t i=0;i<count;i++)if(skip_reply_value(c,depth+1))return EPROTO;
+		return 0;
+	}
+	if(type==5U){
+		if(expect(c,5,&count)||count>64U)return EPROTO;
+		for(uint64_t i=0;i<count*2U;i++)if(skip_reply_value(c,depth+1))return EPROTO;
+		return 0;
+	}
+	if(type==6U){
+		if(expect(c,6,&count))return EPROTO;
+		return skip_reply_value(c,depth+1);
+	}
+	return EPROTO;
+}
+
+static int reply_params(cbor*c,uint64_t count){
+	uint64_t tag;
+	if(count>64U)return EPROTO;
+	for(uint64_t i=0;i<count;i++)
+		if(expect(c,0,&tag)||skip_reply_value(c,0))return EPROTO;
+	return 0;
+}
+
+static int reply_skip_params(cbor*c,reply_map*m,uint64_t*label){
+	uint64_t count;
+	if(*label!=22U)return 0;
+	if(expect(c,0,&count)||reply_params(c,count))return EPROTO;
+	return reply_map_next(c,m,label)==0?0:EPROTO;
+}
+
 static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t size){
 	cbor c={.data=op->response+8,.size=size};
 	const uint8_t*p;
-	uint64_t count,label,v;
+	reply_map m={0};
+	uint64_t label,v;
 	size_t n;
 	unsigned seen=0;
-	if(expect(&c,5,&count))return EPROTO;
+	if(reply_map_open(&c,&m)||reply_map_next(&c,&m,&label)||
+		reply_skip_params(&c,&m,&label))return EPROTO;
 	if(command==QCOM_KEYMINT_BEGIN){
-		if(count!=1||expect(&c,0,&label)||label!=34||expect(&c,0,&v)||!v||c.at!=c.size)return EPROTO;
+		if(label!=34U||expect(&c,0,&v)||!v||reply_map_finish(&c,&m))return EPROTO;
 		op->handle=v;
 		return 0;
 	}
-	if(count>(command==QCOM_KEYMINT_UPDATE?2U:1U))return EPROTO;
-	for(uint64_t i=0;i<count;i++){
-		if(expect(&c,0,&label))return EPROTO;
-		if(label==36){
-			if((seen&1)||read_bytes(&c,&p,&n)||n>sizeof(op->plaintext))return EPROTO;
+	for(;;){
+		if(label==36U){
+			if((seen&1U)||read_bytes(&c,&p,&n)||n>sizeof(op->plaintext))return EPROTO;
 			if(command==QCOM_KEYMINT_FINISH&&n)return EPROTO;
 			if(command==QCOM_KEYMINT_UPDATE){memcpy(op->plaintext,p,n);op->plaintext_size=n;}
-			seen|=1;
-		}else if(label==37&&command==QCOM_KEYMINT_UPDATE){
-			if((seen&2)||expect(&c,0,&v)||v!=QCOM_KEYMINT_ENCRYPTED_SIZE-12U)return EPROTO;
-			seen|=2;
+			seen|=1U;
+		}else if(label==37U&&command==QCOM_KEYMINT_UPDATE){
+			if((seen&2U)||expect(&c,0,&v)||v!=QCOM_KEYMINT_ENCRYPTED_SIZE-12U)return EPROTO;
+			seen|=2U;
 		}else return EPROTO;
+		int r=reply_map_next(&c,&m,&label);
+		if(r==1)break;
+		if(r)return EPROTO;
 	}
-	if(c.at!=c.size||(command==QCOM_KEYMINT_UPDATE&&!(seen&2)))return EPROTO;
+	if(c.at!=c.size||(command==QCOM_KEYMINT_UPDATE&&!(seen&2U)))return EPROTO;
 	return 0;
 }
 
@@ -315,10 +506,17 @@ bool qcom_keymint_conversion_available(qcom_qtee_session*s){
 	return s&&s->ops&&!__atomic_load_n(&boot_conversion_used,__ATOMIC_ACQUIRE);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+void qcom_keymint_conversion_reset(void){
+	__atomic_store_n(&boot_conversion_used,false,__ATOMIC_RELEASE);
+}
+#endif
+
 static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
 	cbor c={.data=op->request,.size=sizeof(op->request),.at=4};
 	const uint8_t*p;
-	uint64_t count,label;
+	reply_map m={0};
+	uint64_t label;
 	size_t size,n;
 	int r;
 	crypto_memzero(op->request,sizeof(op->request));
@@ -335,8 +533,9 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	crypto_memzero(op->request,sizeof(op->request));
 	if(r)return r;
 	c=(cbor){.data=op->response+8,.size=size};
-	if(expect(&c,5,&count)||count!=1||expect(&c,0,&label)||label!=36||
-		read_bytes(&c,&p,&n)||n!=QCOM_KEYMINT_EPHEMERAL_SIZE||c.at!=c.size)return EPROTO;
+	if(reply_map_open(&c,&m)||reply_map_next(&c,&m,&label)||
+		reply_skip_params(&c,&m,&label)||label!=36||read_bytes(&c,&p,&n)||
+		n!=QCOM_KEYMINT_EPHEMERAL_SIZE||reply_map_finish(&c,&m))return EPROTO;
 	return input->metadata(input->metadata_data,p,n);
 }
 
@@ -418,8 +617,11 @@ int qcom_keymint_gate_locked(qcom_qtee_session*s,uint32_t app,const qcom_keymint
 	hal=args[1].object;
 	if(!hal){r=EPROTO;goto out;}
 	if(input->configure){
+		r=version_negotiate(s,hal);
+		if(r)goto out;
 		r=send(s,hal,QCOM_KEYMINT_CONFIGURE,input);
-		if(!r)r=send(s,hal,QCOM_KEYMINT_CHARACTERISTICS,input);
+		if(!r&&!input->legacy)r=send(s,hal,QCOM_KEYMINT_CHARACTERISTICS,input);
+		else if(!r)log_debug("legacy key container: characteristics skipped");
 	}
 	if(!r&&input->decrypt){
 		operation=malloc(sizeof(*operation));

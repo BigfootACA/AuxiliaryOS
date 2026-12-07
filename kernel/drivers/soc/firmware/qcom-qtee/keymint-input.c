@@ -65,6 +65,7 @@ static int read_directory(file*directory,bool decrypt,bool require_ro,qcom_keymi
 	if(r||size!=1||version!='1'){if(!r)r=ENOTSUP;goto out;}
 	r=read_file(directory,"keymaster_key_blob",input->blob,sizeof(input->blob),&input->blob_size,&guards[1]);
 	if(r)goto out;
+	input->legacy=qcom_keymint_blob_legacy(input->blob,input->blob_size);
 	if(decrypt){
 		r=read_file(directory,"encrypted_key",input->encrypted,sizeof(input->encrypted),&input->encrypted_size,&guards[2]);
 		if(r||input->encrypted_size!=sizeof(input->encrypted)){if(!r)r=EINVAL;goto out;}
@@ -79,7 +80,8 @@ static int read_directory(file*directory,bool decrypt,bool require_ro,qcom_keymi
 	if(!r)r=crypto_hash_update(hash,discardable,size);
 	if(!r)r=crypto_hash_final(hash,input->appid,sizeof(input->appid));
 	if(!r)r=reject_upgrade(directory);
-	if(!r)log_debug("read-only key container blob_bytes=%zu",input->blob_size);
+	if(!r)log_debug("read-only key container blob_bytes=%zu legacy=%u",
+		input->blob_size,input->legacy);
 out:
 	if(hash)crypto_hash_free(hash);
 	if(discardable){crypto_memzero(discardable,16384);free(discardable);}

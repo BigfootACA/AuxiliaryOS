@@ -5,6 +5,9 @@
 #include"qcom-qtee.h"
 
 #define QCOM_KEYMINT_LIMIT 1024U
+#define QCOM_KEYMINT_GET_VERSION 0x200U
+#define QCOM_KEYMINT_SET_VERSION 0x207U
+#define QCOM_KEYMINT_SET_KEYMINT_VERSION 0x3121U
 #define QCOM_KEYMINT_CONFIGURE 0x2116U
 #define QCOM_KEYMINT_CHARACTERISTICS 0x2109U
 #define QCOM_KEYMINT_BEGIN 0x310fU
@@ -17,13 +20,15 @@
 #define QCOM_KEYMINT_EPHEMERAL_SIZE 100U
 #define QCOM_KEYMINT_TAG_LIMIT 64U
 #define QCOM_KEYMINT_REQUIRES_UPGRADE 62
+#define QCOM_KEYMINT_LEGACY_MAGIC 0x4b4d4b44U
+#define QCOM_KEYMINT_LEGACY_VERSION 0x500000001ULL
 
 typedef struct qcom_keymint_input{
 	uint32_t os_version,os_patch,vendor_patch;
 	uint8_t blob[QCOM_KEYMINT_LIMIT],appid[64];
 	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_SIZE];
 	size_t blob_size,encrypted_size;
-	bool decrypt,convert,configure;
+	bool decrypt,convert,configure,legacy;
 	bool*conversion_attempted;
 	int(*metadata)(void*data,const uint8_t*wrapped,size_t size);
 	void*metadata_data;
@@ -54,6 +59,7 @@ typedef struct qcom_keymint_operation{
 extern int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*input,uint64_t handle,void*buffer,size_t capacity,size_t*used);
 extern int qcom_keymint_status(const void*buffer,size_t size,int32_t*status);
 extern int qcom_keymint_parse_policy(const void*blob,size_t size,qcom_keymint_policy*policy);
+extern bool qcom_keymint_blob_legacy(const void*blob,size_t size);
 struct file;
 extern int qcom_keymint_read_directory(struct file*directory,bool decrypt,qcom_keymint_input*input);
 extern int qcom_keymint_read_input(qcom_keymint_input*input,const struct gendisk*userdata);
@@ -66,5 +72,8 @@ extern void qcom_keymint_session_leave(qcom_qtee_session*session);
 extern int qcom_keymint_gate_locked(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 extern int qcom_keymint_unwrap(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
 extern int qcom_keymint_gate(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
+#ifdef CONFIG_FULL_SELFTEST
+extern void qcom_keymint_conversion_reset(void);
+#endif
 
 #endif
