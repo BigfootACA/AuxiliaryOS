@@ -254,6 +254,8 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		}
 		prepared[i]=tmpfs_node_new(device->name,device->type,device->mode,0);
 		if(!prepared[i]){r=ENOMEM;goto out;}
+		prepared[i]->super=sb;
+		tmpfs_super_ref(sb);
 		prepared[i]->rdev=device->rdev;
 		prepared[i]->uid=device->uid;
 		prepared[i]->gid=device->gid;

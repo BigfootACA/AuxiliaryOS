@@ -148,7 +148,9 @@ void tmpfs_super_unref(tmpfs_super*sb){
 static void node_free(tmpfs_node*n){
 	size_t i;
 	list*l,*x;
+	tmpfs_super*sb;
 	if(unlikely(!n))return;
+	sb=n->super;
 	/*
 	 * A directory owns a reference on each child, so releasing it has to
 	 * release them too. Without this, unmounting a filesystem freed only
@@ -181,6 +183,7 @@ static void node_free(tmpfs_node*n){
 		free(attr);
 	}
 	free(n);
+	tmpfs_super_unref(sb);
 }
 
 void tmpfs_node_unref(tmpfs_node*n){
@@ -483,6 +486,7 @@ int tmpfs_mount(filesystem*fs,file*root){
 			RET(ENOMEM);
 		}
 		sb->root->super=sb;
+		tmpfs_super_ref(sb);
 		sb->next_ino=2;
 		sb->nodes=1;
 		sb->nodes_limit=MAX((size_t)2,total_pages_count/2);
@@ -563,6 +567,7 @@ static int tmpfs_create_typed(
 		RET(ENOMEM);
 	}
 	n->super=sb;
+	tmpfs_super_ref(sb);
 	if(unlikely(sb->next_ino==0))sb->next_ino=2;
 	n->rdev=rdev;
 	if(target){
