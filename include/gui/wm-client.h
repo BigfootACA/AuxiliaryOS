@@ -92,6 +92,20 @@ typedef int(*gui_wm_client_send_key_test_hook)(
 extern void gui_wm_client_test_set_send_key_hook(
 	gui_wm_client_send_key_test_hook hook,void*opaque
 );
+typedef int(*gui_wm_client_send_input_test_hook)(
+	const char*path,uint32_t window_id,uint32_t source_kind,
+	uint16_t source_bustype,uint16_t source_vendor,uint16_t source_product,
+	uint16_t source_version,uint16_t input_type,uint16_t input_code,
+	int32_t input_value,void*opaque
+);
+typedef int(*gui_wm_client_touchpad_route_test_hook)(
+	const char*path,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed,void*opaque
+);
+extern void gui_wm_client_test_set_touchpad_hooks(
+	gui_wm_client_send_input_test_hook send_input,
+	gui_wm_client_touchpad_route_test_hook route,void*opaque
+);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	uint64_t birth;

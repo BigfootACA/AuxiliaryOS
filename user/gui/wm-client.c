@@ -24,6 +24,9 @@
 
 static gui_wm_client_send_key_test_hook send_key_test_hook;
 static void*send_key_test_opaque;
+static gui_wm_client_send_input_test_hook send_input_test_hook;
+static gui_wm_client_touchpad_route_test_hook touchpad_route_test_hook;
+static void*touchpad_test_opaque;
 
 /*
  * Calls name with what writer holds, or with nothing for NULL, which it
@@ -374,6 +377,11 @@ int gui_wm_client_send_input(
 		errno=EINVAL;
 		return -1;
 	}
+	if(send_input_test_hook)return send_input_test_hook(
+		path,window_id,source_kind,source_bustype,source_vendor,
+		source_product,source_version,input_type,input_code,input_value,
+		touchpad_test_opaque
+	);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"id");
@@ -407,6 +415,10 @@ int gui_wm_client_touchpad_route(
 	uint16_t source_product,uint16_t source_version,bool grabbed
 ){
 	ipcbus_writer writer;
+	if(touchpad_route_test_hook)return touchpad_route_test_hook(
+		path,source_bustype,source_vendor,source_product,source_version,
+		grabbed,touchpad_test_opaque
+	);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"sourceBustype");ipcbus_write_int(&writer,source_bustype);
@@ -501,6 +513,15 @@ void gui_wm_client_test_set_send_key_hook(
 ){
 	send_key_test_hook=hook;
 	send_key_test_opaque=opaque;
+}
+
+void gui_wm_client_test_set_touchpad_hooks(
+	gui_wm_client_send_input_test_hook send_input,
+	gui_wm_client_touchpad_route_test_hook route,void*opaque
+){
+	send_input_test_hook=send_input;
+	touchpad_route_test_hook=route;
+	touchpad_test_opaque=opaque;
 }
 
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){

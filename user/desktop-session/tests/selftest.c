@@ -51,6 +51,15 @@ struct session_mock{
 	bool terminate_on_term;
 	bool images_ready;
 	unsigned ready_checks;
+	unsigned touchpad_authorize_count;
+	char touchpad_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
+	pid_t touchpad_authorize_pid;
+	const char*touchpad_argv_pointer;
+	unsigned shell_authorize_count;
+	char shell_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
+	pid_t shell_authorize_pid;
+	char first_shell_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
+	pid_t first_shell_authorize_pid;
 };
 
 static session_mock mock;
@@ -96,7 +105,15 @@ static pid_t mock_spawn(
 			return -1;
 		}
 		strcpy(state->arguments[index][argument],argv[argument]);
+		if(!strcmp(argv[argument],"--touchpad-wm")&&
+			argument+1<SESSION_MOCK_ARGUMENTS)
+			state->touchpad_argv_pointer=argv[argument+1];
 		state->argument_counts[index]++;
+	}
+	if(state->touchpad_argv_pointer){
+		volatile unsigned char stack_overwrite[512];
+		for(size_t byte=0;byte<sizeof(stack_overwrite);byte++)
+			stack_overwrite[byte]=0xa5;
 	}
 	state->child_count++,state->spawn_count++;
 	return state->children[index].pid;
@@ -143,6 +160,28 @@ static int mock_signal_group(void*opaque,pid_t pid,int signal_number){
 	return -1;
 }
 
+static int mock_authorize_touchpad(void*opaque,const char*path,pid_t shell){
+	session_mock*state=opaque;
+	state->touchpad_authorize_count++;
+	state->touchpad_authorize_pid=shell;
+	if(strlen(path)>=sizeof(state->touchpad_authorize_path)){errno=ENAMETOOLONG;return -1;}
+	strcpy(state->touchpad_authorize_path,path);
+	return 0;
+}
+
+static int mock_authorize_shell(void*opaque,const char*path,pid_t shell){
+	session_mock*state=opaque;
+	state->shell_authorize_count++;
+	state->shell_authorize_pid=shell;
+	if(strlen(path)>=sizeof(state->shell_authorize_path)){errno=ENAMETOOLONG;return -1;}
+	strcpy(state->shell_authorize_path,path);
+	if(state->shell_authorize_count==1){
+		strcpy(state->first_shell_authorize_path,path);
+		state->first_shell_authorize_pid=shell;
+	}
+	return 0;
+}
+
 static int mock_now(void*opaque,uint64_t*value){
 	session_mock*state=opaque;
 	*value=state->now;
@@ -173,6 +212,14 @@ static const desktop_session_process_ops mock_process_ready={
 	.wait=mock_wait,
 	.signal_group=mock_signal_group,
 	.ready=mock_ready,
+};
+
+static const desktop_session_process_ops mock_process_touchpad={
+	.spawn=mock_spawn,
+	.wait=mock_wait,
+	.signal_group=mock_signal_group,
+	.authorize_shell=mock_authorize_shell,
+	.authorize_touchpad=mock_authorize_touchpad,
 };
 
 static const desktop_session_clock_ops mock_clock={
@@ -479,6 +526,83 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[6][5],"--session-pid")&&
 		!strcmp(mock.arguments[6][6],"42"),
 		"secondary display services isolate their bus path and do not reopen unbound inputs");
+	stop_session();
+	reset_options(&options);
+	options.supervisor_pid=42;
+	options.no_notifications=true;
+	options.no_assistive=true;
+	options.touchpad_output_set=true;
+	options.touchpad_output=7;
+	check(add_fixture_display(&options,"0",0)==0&&
+		add_fixture_display(&options,"7",7)==0,
+		"cross-output touchpad fixture allocates its phone and desktop outputs");
+	strcpy(options.mode,"mobile"),strcpy(options.theme,"light");
+	mock_reset();
+	check(desktop_session_init(
+		&session,&options,&mock_process_touchpad,&mock_clock,&mock
+	)==0&&desktop_session_start(&session)==0&&desktop_session_step(&session)==0&&
+		mock.shell_authorize_count==2&&mock.touchpad_authorize_count==1&&
+		!strcmp(mock.first_shell_authorize_path,"/desktop/wm/0")&&
+		mock.first_shell_authorize_pid==session.services[1].pid&&
+		!strcmp(mock.touchpad_authorize_path,"/desktop/wm/7")&&
+		mock.touchpad_authorize_pid==session.services[1].pid&&
+		!strcmp(session.services[1].touchpad_wm_path,"/desktop/wm/7")&&
+		mock.touchpad_argv_pointer&&
+		!strcmp(mock.touchpad_argv_pointer,"/desktop/wm/7"),
+		"the supervisor authorizes the local and external WMs in one bind pass");
+	check((mock.now+=500,desktop_session_step(&session)==0)&&
+		mock.touchpad_authorize_count==1,
+		"the supervisor does not duplicate the external WM grant");
+	{
+		bool found=false;
+		for(size_t index=0;index<mock.argument_counts[1];index++)
+			if(!strcmp(mock.arguments[1][index],"--touchpad-wm")&&index+1<mock.argument_counts[1]&&
+				!strcmp(mock.arguments[1][index+1],"/desktop/wm/7"))found=true;
+		check(found,"the primary shell receives the selected external WM route");
+	}
+	stop_session();
+	reset_options(&options);
+	options.supervisor_pid=42;
+	options.no_notifications=true;
+	options.no_assistive=true;
+	options.touchpad_output_set=true;
+	options.touchpad_output=7;
+	check(add_fixture_display(&options,"7",7)==0&&
+		add_fixture_display(&options,"0",0)==0&&
+		add_fixture_input(&options,"/dev/input/event0",0,false)==0,
+		"reversed cross-output fixture preserves explicit display order");
+	strcpy(options.mode,"mobile"),strcpy(options.theme,"light");
+	mock_reset();
+	check(desktop_session_init(
+		&session,&options,&mock_process_touchpad,&mock_clock,&mock
+	)==0&&desktop_session_start(&session)==0&&desktop_session_step(&session)==0&&
+		mock.shell_authorize_count==2&&mock.touchpad_authorize_count==1&&
+		!strcmp(mock.first_shell_authorize_path,"/desktop/wm/7")&&
+		mock.first_shell_authorize_pid==session.services[1].pid&&
+		!strcmp(mock.touchpad_authorize_path,"/desktop/wm/7")&&
+		mock.touchpad_authorize_pid==session.services[3].pid&&
+		!session.services[1].touchpad_wm_path[0]&&
+		!strcmp(session.services[3].touchpad_wm_path,"/desktop/wm/7"),
+		"display IDs select the phone shell and external WM when options are reversed");
+	check((mock.now+=500,desktop_session_step(&session)==0)&&
+		mock.touchpad_authorize_count==1&&
+		!strcmp(mock.touchpad_authorize_path,"/desktop/wm/7")&&
+		mock.touchpad_authorize_pid==session.services[3].pid,
+		"reversed display order does not duplicate the external WM grant");
+	{
+		bool shell7_route=false,shell7_input=false;
+		bool shell0_route=false,shell0_input=false;
+		for(size_t index=0;index<mock.argument_counts[1];index++)
+			if(!strcmp(mock.arguments[1][index],"--touchpad-wm"))shell7_route=true;
+			else if(!strcmp(mock.arguments[1][index],"/dev/input/event0"))shell7_input=true;
+		for(size_t index=0;index<mock.argument_counts[3];index++)
+			if(!strcmp(mock.arguments[3][index],"--touchpad-wm")&&
+				index+1<mock.argument_counts[3]&&
+				!strcmp(mock.arguments[3][index+1],"/desktop/wm/7"))shell0_route=true;
+			else if(!strcmp(mock.arguments[3][index],"/dev/input/event0"))shell0_input=true;
+		check(!shell7_route&&!shell7_input&&shell0_route&&shell0_input,
+			"unbound input and external route both follow display ID zero when order is reversed");
+	}
 	stop_session();
 	{
 		static desktop_session_options bound;

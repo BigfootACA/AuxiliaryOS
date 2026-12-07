@@ -20,6 +20,8 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
 #include<sys/window.h>
@@ -64,6 +66,7 @@ struct window_input_frame{
 };
 
 static spinlock window_input_lock=spinlock_initiator;
+static mutex window_input_dispatch_lock=mutex_initiator("window-input-dispatch");
 static wait_queue window_input_wait=wait_queue_initiator("window-input");
 static task*window_input_task;
 static window_input_source*window_input_sources;
@@ -76,6 +79,15 @@ static unsigned window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
 static unsigned window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
 static uint64_t window_input_generation;
 static bool window_input_draining;
+#ifdef CONFIG_FULL_SELFTEST
+static void(*window_input_test_before_route)(input_dev*device);
+
+void window_input_test_set_before_route_hook(
+	void(*hook)(input_dev*device)
+){
+	window_input_test_before_route=hook;
+}
+#endif
 
 static bool window_input_match(input_dev*source,void*data){
 	(void)data;
@@ -293,7 +305,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		window_input_source*source;
 		unsigned index,preferred;
 		uint64_t generation;
-		bool keyboard,blocked;
+		bool keyboard,blocked,grabbed;
 		uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 		source=window_input_find_source_locked(device);
 		if(!source){
@@ -301,6 +313,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			return NULL;
 		}
 		blocked=source->blocked;
+		grabbed=source->touchpad_grabbed;
 		keyboard=source->keyboard;
 		preferred=source->preferred_index;
 		if(keyboard)index=window_input_focus_output;
@@ -309,7 +322,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		else index=source->output_index;
 		generation=window_input_generation;
 		spinlock_unlock_irqrestore(&window_input_lock,flags);
-		if(blocked)return NULL;
+		if(blocked||grabbed)return NULL;
 		target=index!=WINDOW_INPUT_OUTPUT_NONE?window_device_acquire_output(index):NULL;
 		if(!target&&preferred!=WINDOW_INPUT_OUTPUT_NONE)
 			target=window_device_acquire_output(preferred);
@@ -333,6 +346,18 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		window_device_release_output(target);
 	}
 	return NULL;
+}
+
+static bool window_input_touchpad_grabbed(input_dev*device){
+	window_input_source*source;
+	uintn_t flags;
+	bool grabbed=false;
+	if(!device)return false;
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	source=window_input_find_source_locked(device);
+	if(source)grabbed=source->touchpad_grabbed;
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	return grabbed;
 }
 
 static int64_t window_input_add_saturated(int64_t value,int64_t increment){
@@ -429,8 +454,22 @@ static void window_input_process_relative(window_input_frame*frame){
 	bool moved=false;
 	int r;
 	if(unlikely(!(target=window_input_acquire_target(frame->device,true))))return;
+#ifdef CONFIG_FULL_SELFTEST
+	if(window_input_test_before_route)window_input_test_before_route(frame->device);
+#endif
+	if(unlikely(mutex_lock(&window_input_dispatch_lock)!=0)){
+		window_device_release_output(target);
+		return;
+	}
+	if(frame->suppress||window_input_touchpad_grabbed(frame->device)){
+		frame->suppress=true;
+		mutex_unlock(&window_input_dispatch_lock);
+		window_device_release_output(target);
+		return;
+	}
 	if(frame->dropped){
 		window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
+		mutex_unlock(&window_input_dispatch_lock);
 		window_device_release_output(target);
 		return;
 	}
@@ -455,6 +494,7 @@ static void window_input_process_relative(window_input_frame*frame){
 		r=window_seat_route_input(target->seat,frame->device,event);
 		if(r==ENODEV)break;
 	}
+	mutex_unlock(&window_input_dispatch_lock);
 	window_device_release_output(target);
 }
 
@@ -486,7 +526,7 @@ static void window_input_process_touchpad_handoff(
 
 static void window_input_process_frame(window_input_frame*frame){
 	window_device*target;
-	if(unlikely(!frame||!frame->device||!frame->count||frame->suppress))return;
+	if(unlikely(!frame||!frame->device||!frame->count))return;
 	if(frame->relative){
 		window_input_process_relative(frame);
 		return;
@@ -498,10 +538,25 @@ static void window_input_process_frame(window_input_frame*frame){
 				frame->device->name?:"?",frame->events[0].type);
 		return;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(window_input_test_before_route)window_input_test_before_route(frame->device);
+#endif
+	if(unlikely(mutex_lock(&window_input_dispatch_lock)!=0)){
+		window_device_release_output(target);
+		return;
+	}
+	if(frame->suppress||window_input_touchpad_grabbed(frame->device)){
+		frame->suppress=true;
+		mutex_unlock(&window_input_dispatch_lock);
+		window_device_release_output(target);
+		return;
+	}
 	if(frame->dropped)window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
-	else for(unsigned index=0;index<frame->count;index++)
+	else for(unsigned index=0;index<frame->count;index++){
 		(void)window_seat_route_input(target->seat,frame->device,&frame->events[index]);
+	}
 	if(!frame->dropped)window_input_process_touchpad_handoff(&target,frame->device);
+	mutex_unlock(&window_input_dispatch_lock);
 	window_device_release_output(target);
 }
 
@@ -798,6 +853,7 @@ int window_input_set_touchpad_grab(
 	uintn_t flags;
 	int r;
 	if(!source_id)RET(EINVAL);
+	if((r=mutex_lock(&window_input_dispatch_lock))!=0)return r;
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	for(size_t index=0;index<window_input_source_capacity;index++){
 		source=&window_input_sources[index];
@@ -805,25 +861,37 @@ int window_input_set_touchpad_grab(
 			device=source->device;
 			if((r=input_device_get(device))!=0){
 				spinlock_unlock_irqrestore(&window_input_lock,flags);
+				mutex_unlock(&window_input_dispatch_lock);
 				return r;
 			}
 			if(source->touchpad_grabbed==grabbed){
 				spinlock_unlock_irqrestore(&window_input_lock,flags);
 				input_device_put(device);
+				mutex_unlock(&window_input_dispatch_lock);
 				return 0;
 			}
 			source->touchpad_grabbed=grabbed;
 			window_input_generation++;
+			if(grabbed)for(unsigned queued=0;queued<window_input_frame_count;queued++){
+				unsigned frame_index=(window_input_frame_head+queued)%
+					ARRAY_SIZE(window_input_frames);
+				if(window_input_frames[frame_index].device==device)
+					window_input_frames[frame_index].suppress=true;
+			}
 			break;
 		}
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
-	if(!device)RET(ENOENT);
+	if(!device){
+		mutex_unlock(&window_input_dispatch_lock);
+		RET(ENOENT);
+	}
 	if(grabbed){
 		window_input_remove_source_from_outputs(device);
 		r=0;
 	}else r=window_input_restore_source(device);
 	input_device_put(device);
+	mutex_unlock(&window_input_dispatch_lock);
 	return r;
 }
 

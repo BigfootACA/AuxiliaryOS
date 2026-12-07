@@ -4238,6 +4238,92 @@ static void test_handheld_input_authorization(void){
 		!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_NONE)&&
 		!prctl(PR_SET_NAME,"window-manager"),
 		"a non-service process renamed to the service cannot send raw input");
+	{
+		wm_state state={0};
+		ipcbus_message phone={
+			.uid=0,.bus=42,.tgid=getpid(),.role=AUX_ROLE_SERVICE,
+		};
+		shell.owner_pid=getpid()+1;
+		state.trust.supervisor_tgid=getpid();
+		state.trust.supervisor_fd=pidfd_open(getpid(),0);
+		state.trust.touchpad_tgid=getpid();
+		state.trust.touchpad_bus=phone.bus;
+		state.trust.touchpad_fd=pidfd_open(getpid(),0);
+		check_named(state.trust.supervisor_fd>=0&&state.trust.touchpad_fd>=0&&
+			wm_trust_touchpad(&state,&phone),
+			"the supervisor-granted phone shell may inject into the destination WM");
+		phone.tgid=getpid()+1;
+		check_named(!wm_trust_touchpad(&state,&phone),
+			"an ungranted root service cannot inject into the destination WM");
+		if(state.trust.touchpad_fd>=0)close(state.trust.touchpad_fd);
+		if(state.trust.supervisor_fd>=0)close(state.trust.supervisor_fd);
+	}
+}
+
+static void test_authorize_touchpad_duplicate_fd(void){
+	pid_t tgid=getpid()>1?getpid():2;
+	wm_state state={0};
+	ipcbus_message message={
+		.uid=0,.bus=42,.tgid=tgid,.role=AUX_ROLE_SERVICE,
+	};
+	ipcbus_writer writer;
+	int32_t fd_value[1];
+	ipcbus_fdset fdset={.fds=fd_value,.count=1};
+	ipcbus_view value;
+	const void*data;
+	size_t length;
+	int first=-1,second=-1,result;
+
+	state.trust.supervisor_fd=state.trust.shell_fd=state.trust.touchpad_fd=-1;
+	state.trust.supervisor_tgid=tgid;
+	state.trust.supervisor_bus=message.bus;
+	state.trust.supervisor_fd=pidfd_open(getpid(),0);
+	first=pidfd_open(getpid(),0);
+	check_named(state.trust.supervisor_fd>=0&&first>=0,
+		"open pidfds for duplicate touchpad authorization");
+	if(state.trust.supervisor_fd<0||first<0)goto out;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_test_put_int(&writer,"tgid",tgid);
+	ipcbus_write_key(&writer,"process");
+	ipcbus_write_fd(&writer,first);
+	ipcbus_write_map_end(&writer);
+	fd_value[0]=first;
+	fdset.taken=0;
+	check_named(ipcbus_writer_finish(&writer,&data,&length)==0,
+		"encode the first touchpad authorization message");
+	value=message.value=ipcbus_view_root(data,length,&fdset);
+	check_named(value.at&&ipcbus_view_type(value)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_count(value)==2&&
+		ipcbus_view_fd(ipcbus_view_get(value,"process"))==first,
+		"the first touchpad authorization message carries its pidfd");
+	result=wm_on_authorize_touchpad(0,NULL,&message,&state);
+	check_named(result==0,"the supervisor accepts the first touchpad authorization message");
+	ipcbus_writer_fini(&writer);
+	if(state.trust.touchpad_fd!=first)goto out;
+	second=fcntl(first,F_DUPFD_CLOEXEC,3);
+	check_named(second>=0,"duplicate the message-owned pidfd for an idempotent grant");
+	if(second<0)goto out;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_test_put_int(&writer,"tgid",tgid);
+	ipcbus_write_key(&writer,"process");
+	ipcbus_write_fd(&writer,second);
+	ipcbus_write_map_end(&writer);
+	fd_value[0]=second;
+	fdset.taken=0;
+	check_named(ipcbus_writer_finish(&writer,&data,&length)==0,
+		"encode the duplicate touchpad authorization message");
+	value=message.value=ipcbus_view_root(data,length,&fdset);
+	result=wm_on_authorize_touchpad(0,NULL,&message,&state);
+	check_named(result==0&&fcntl(second,F_GETFD)>=0,
+		"a duplicate authorization leaves the message-owned pidfd for ipcbus");
+	ipcbus_writer_fini(&writer);
+out:
+	if(second>=0)close(second);
+	if(state.trust.touchpad_fd==first)first=-1;
+	wm_trust_fini(&state);
+	if(first>=0)close(first);
 }
 
 static void test_handheld_kiosk_input_policy(void)
@@ -4289,6 +4375,13 @@ static void test_handheld_kiosk_input_policy(void)
 	state.prefs.dpi = 160;
 	state.prefs.gesture_edge_width_dp = 24;
 	state.meta_pressed = true;
+	state.trust.supervisor_tgid=getpid();
+	state.trust.supervisor_fd=pidfd_open(getpid(),0);
+	state.trust.touchpad_tgid=getpid();
+	state.trust.touchpad_bus=42;
+	state.trust.touchpad_fd=pidfd_open(getpid(),0);
+	message.uid=0;
+	message.bus=42;
 	touch.flags = WINDOW_EVENT_GLOBAL | WINDOW_EVENT_HAS_TARGET;
 	touch.window_id = frame.client_id;
 
@@ -4320,6 +4413,17 @@ static void test_handheld_kiosk_input_policy(void)
 	check(wm_on_send_input(0, NULL, &message, &state) == 0 &&
 	      wm_mock_action(&mock, 0, WM_TEST_INJECT_INPUT, frame.client_id, 0),
 	      "the authenticated shell submits raw input to the focused app");
+	wm_test_windows[0].owner_pid=getpid()+2;
+	mock.count=0;
+	check(wm_on_send_input(0,NULL,&message,&state)==0&&
+		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
+		"root SendInput keeps working without owning the Desktop Shell");
+	mock.count=0;
+	message.uid=ADB_SHELL_UID;
+	check(wm_on_send_input(0,NULL,&message,&state)==0&&
+		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
+		"ADB shell SendInput keeps working without owning the Desktop Shell");
+	message.uid=0;
 	ipcbus_writer_init(&touch_writer, NULL, 0);
 	ipcbus_write_map_begin(&touch_writer);
 	wm_test_put_int(&touch_writer, "id", WINDOW_UAPI_ID_AUTO);
@@ -4334,15 +4438,15 @@ static void test_handheld_kiosk_input_policy(void)
 	wm_test_put_int(&touch_writer, "timestampMs", 101);
 	wm_test_put_int(&touch_writer, "sequence", 2);
 	ipcbus_write_map_end(&touch_writer);
-	check(ipcbus_writer_finish(&touch_writer, &touch_data, &touch_length)==0,
+	check_named(ipcbus_writer_finish(&touch_writer, &touch_data, &touch_length)==0,
 		"build the cross-output touchpad request");
 	message.value=ipcbus_view_root(touch_data,touch_length,NULL);
 	message.tgid=getpid()+1;
 	mock.count=0;
-	check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
+	check_named(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
 		"a root service without shell or supervisor authority cannot inject touchpad input");
 	message.tgid=getpid();
-	check(wm_on_send_input(0,NULL,&message,&state)==0&&
+	check_named(wm_on_send_input(0,NULL,&message,&state)==0&&
 		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
 		"the authorized shell routes touchpad input to the focused target");
 	mock.count = 0;
@@ -4380,6 +4484,8 @@ out:
 	ipcbus_writer_fini(&touch_writer);
 	free(state.gesture);
 	free(state.gesture_extra);
+	if(state.trust.touchpad_fd>=0)close(state.trust.touchpad_fd);
+	if(state.trust.supervisor_fd>=0)close(state.trust.supervisor_fd);
 	state.gesture = NULL;
 	state.gesture_extra = NULL;
 	wm_test_window_fixture = false;
@@ -4828,6 +4934,7 @@ int main(int argc,char**argv){
 	test_output_refresh_reflow();
 	test_output_refresh_mobile_hotplug();
 	test_output_refresh_stale_refs();
+	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();

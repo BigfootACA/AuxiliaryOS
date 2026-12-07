@@ -154,11 +154,11 @@ typedef struct wm_show_request{
 
 typedef struct wm_scene wm_scene;
 typedef struct wm_trust{
-	int supervisor_fd,shell_fd;
-	pid_t supervisor_tgid,shell_tgid;
+	int supervisor_fd,shell_fd,touchpad_fd;
+	pid_t supervisor_tgid,shell_tgid,touchpad_tgid;
 	gid_t shell_gid;
 	uint32_t shell_id;
-	uint64_t supervisor_bus,shell_bus,shell_birth;
+	uint64_t supervisor_bus,shell_bus,touchpad_bus,shell_birth;
 }wm_trust;
 
 typedef enum wm_frame_snap{
@@ -677,8 +677,10 @@ extern void wm_trust_check_shell(wm_state*state);
 extern bool wm_pidfd_alive(int fd);
 extern bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window);
 extern bool wm_trust_shell(wm_state*state,const ipcbus_message*message);
+extern bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message);
 extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window);
 extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
 	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);

@@ -235,7 +235,9 @@ static void desktop_session_apply_smoke_options(
 	memcpy(options->mode, "handheld", sizeof("handheld"));
 }
 
-static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t child){
+static int desktop_session_authorize(
+	void*opaque,const char*path,pid_t child,const char*method
+){
 	ipcbus_result result={.timeout_ms=150};
 	ipcbus_writer writer;
 	int fd,r,saved;
@@ -249,7 +251,7 @@ static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t chi
 	ipcbus_write_key(&writer,"process");
 	ipcbus_write_fd(&writer,fd);
 	ipcbus_write_map_end(&writer);
-	r=ipcbus_call_method_writer(desktop_session_main_bus,path,"AuthorizeShell",&writer,&result);
+	r=ipcbus_call_method_writer(desktop_session_main_bus,path,method,&writer,&result);
 	saved=errno;
 	if(!r){
 		saved=-result.status;
@@ -260,6 +262,14 @@ static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t chi
 	close(fd);
 	errno=saved;
 	return r;
+}
+
+static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t child){
+	return desktop_session_authorize(opaque,path,child,"AuthorizeShell");
+}
+
+static int desktop_session_authorize_touchpad(void*opaque,const char*path,pid_t child){
+	return desktop_session_authorize(opaque,path,child,"AuthorizeTouchpad");
 }
 
 static void desktop_session_outputs_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
@@ -304,6 +314,7 @@ static const desktop_session_process_ops desktop_session_posix_process={
 	.signal_group=desktop_session_posix_signal_group,
 	.ready=desktop_session_posix_ready,
 	.authorize_shell=desktop_session_authorize_shell,
+	.authorize_touchpad=desktop_session_authorize_touchpad,
 };
 
 static const desktop_session_clock_ops desktop_session_posix_clock={

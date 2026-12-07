@@ -123,8 +123,70 @@ static int touchpad_feed(
 static void test_touchpad(void){
 	desktop_shell_touchpad state;
 	desktop_shell_touchpad_event events[DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS];
+	unsigned production_failures=0;
 	size_t count=0;
 	desktop_shell_touchpad_init(&state);
+	check(desktop_shell_touchpad_production_selftest!=NULL,
+		"the desktop-shell selftest links the production touchpad path");
+	if(desktop_shell_touchpad_production_selftest)
+		production_failures=desktop_shell_touchpad_production_selftest();
+	check(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_UNGRAB_RETRY),
+		"a failed phone-WM ungrab remains pending through own-WM restart");
+	check(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_DISCONNECTED_UNLOCK),
+		"unlock waits for an open touchscreen before reacquiring its kernel grab");
+	check(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_OTHER),
+		"production destination-WM lifecycle, own-WM restart, disable and lock paths");
+	check(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_SEND_RETRY),
+		"production teardown retries a failed release and frame sync before route disable");
+	check(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_REOPEN_BACKOFF),
+		"production input reopen waits for the rejected route retry deadline");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_RETRY),
+		"production lock retries a failed release without reacquiring the route");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_REOPEN_RELEASE),
+		"production reopen keeps a pending release on the open phone input");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_CLEAR_ROUTE),
+		"production consumes a deferred route clear when a stop retry succeeds");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF),
+		"production bounds denied release retries and gives up cleanly");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK),
+		"production idle timeout releases the external touchpad before locking");
+	check(desktop_shell_touchpad_wm_action(true,false,true,true)==-1&&
+		desktop_shell_touchpad_wm_action(true,true,true,false)==1&&
+		desktop_shell_touchpad_wm_action(true,true,false,false)==0&&
+		desktop_shell_touchpad_wm_action(false,true,true,false)==0,
+		"WM loss releases the touchpad grab and WM return reacquires it only with an open input");
+	check(desktop_shell_touchpad_lock_action(true,true,true,true)==-1&&
+		desktop_shell_touchpad_lock_action(true,true,true,false)==0&&
+		desktop_shell_touchpad_lock_action(true,false,true,false)==1&&
+		desktop_shell_touchpad_lock_action(true,false,false,false)==0&&
+		desktop_shell_touchpad_lock_action(false,true,true,true)==0,
+		"locking releases an active external route and unlock reacquires only with open input");
+	check(desktop_shell_touchpad_retry_due(true,true,true,false,500,500)&&
+		!desktop_shell_touchpad_retry_due(true,true,true,false,499,500)&&
+		!desktop_shell_touchpad_retry_due(true,false,true,false,500,500)&&
+		!desktop_shell_touchpad_retry_due(false,true,true,false,500,500)&&
+		!desktop_shell_touchpad_retry_due(true,true,false,false,500,500)&&
+		!desktop_shell_touchpad_retry_due(true,true,true,true,500,500),
+		"a denied or absent destination retries after a bounded delay without detaching phone input");
+	check(desktop_shell_touchpad_route_preserved(true,true)&&
+		!desktop_shell_touchpad_route_preserved(true,false)&&
+		!desktop_shell_touchpad_route_preserved(false,true),
+		"a disconnected touch panel keeps an explicit route for reopen, while disable clears it");
+	check(desktop_shell_touchpad_escape_key(KEY_ESC,1)&&
+		desktop_shell_touchpad_escape_key(KEY_BACK,1)&&
+		!desktop_shell_touchpad_escape_key(KEY_ESC,0)&&
+		!desktop_shell_touchpad_escape_key(KEY_A,1),
+		"keyboard Escape and Back are recognized as touchpad route exits");
 	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,1,events,&count)==0&&
 		!count,"disabled phone touch is not consumed by the desktop route");
 	check(desktop_shell_touchpad_set_enabled(&state,true)==0&&
@@ -152,27 +214,70 @@ static void test_touchpad(void){
 		events[0].type==EV_KEY&&events[0].code==BTN_LEFT&&events[0].value==1&&
 		events[1].type==EV_KEY&&events[1].code==BTN_LEFT&&events[1].value==0&&
 		events[2].type==EV_SYN,"a stationary contact becomes a tap click");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	desktop_shell_touchpad_event_sent(&state,&events[2]);
+	check(!state.button_down,"a completed tap releases the tracked desktop button");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,5,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,-1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==3&&
+		events[0].value==1&&events[1].value==0,
+		"a tap emits a down/up pair without pre-acknowledging either event");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(!state.button_down,
+		"a tap does not commit before its SYN_REPORT is acknowledged");
+	check(desktop_shell_touchpad_release(&state,events,
+		DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==0&&events[1].type==EV_SYN,
+		"teardown closes a tap frame whose sync was not acknowledged");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(desktop_shell_touchpad_set_enabled(&state,true)==0&&
+		desktop_shell_touchpad_enabled(&state),
+		"the route can resume after an uncommitted tap");
 	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,1,events,&count)==1&&
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
-		events[0].type==EV_KEY&&events[0].value==1&&
-		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,3,events,&count)==1&&
+		events[0].type==EV_KEY&&events[0].value==1,
+		"an explicit button press is emitted before acknowledgement");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(state.button_down,"a press is committed when its frame sync succeeds");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,3,events,&count)==1&&
 		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,100,events,&count)==1&&
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==0&&
 		touchpad_feed(&state,EV_ABS,ABS_MT_POSITION_X,160,events,&count)==1&&
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
-		events[0].type==EV_REL&&events[1].type==EV_SYN&&
-		touchpad_feed(&state,EV_KEY,BTN_LEFT,0,events,&count)==1&&
+		events[0].type==EV_REL&&events[1].type==EV_SYN,
+		"an explicit button drag moves while held");
+	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,0,events,&count)==1&&
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&count==2&&
 		events[0].type==EV_KEY&&events[0].value==0,
-		"an explicit button drag keeps and then releases the desktop button");
+		"an explicit button release is emitted while still held");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	check(state.button_down,
+		"an accepted BTN_LEFT up waits for its SYN_REPORT before changing state");
+	check(desktop_shell_touchpad_release(&state,events,
+		DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==0&&events[1].type==EV_SYN,
+		"teardown retries the release after its frame sync fails");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(!state.button_down,"a successful teardown sync commits the release");
+	check(desktop_shell_touchpad_set_enabled(&state,true)==0,
+		"the route can resume after failed normal-release teardown");
 	check(touchpad_feed(&state,EV_ABS,ABS_MT_PRESSURE,4,events,&count)==1&&
 		!count&&touchpad_feed(&state,EV_ABS,ABS_MT_TOOL_TYPE,1,events,&count)==1&&
 		!count&&touchpad_feed(&state,EV_KEY,BTN_TOOL_FINGER,1,events,&count)==1&&
 		!count,"touch metadata is consumed without leaking to the phone UI");
 	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,1,events,&count)==1&&
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)>0&&
-		desktop_shell_touchpad_release(&state,events,
-			DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
+		count==2&&events[0].type==EV_KEY&&events[0].value==1,
+		"output removal tracks a button before teardown");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(desktop_shell_touchpad_release(&state,events,
+		DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
 		events[0].type==EV_KEY&&events[0].value==0&&events[1].type==EV_SYN&&
 		!desktop_shell_touchpad_enabled(&state),
 		"output removal releases a held button and disables routing");
@@ -181,6 +286,27 @@ static void test_touchpad(void){
 		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&
 		desktop_shell_touchpad_enabled(&state),
 		"a reconnected touch panel starts a fresh route");
+	check(touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,6,events,&count)==1&&
+		touchpad_feed(&state,EV_ABS,ABS_MT_TRACKING_ID,-1,events,&count)==1&&
+		state.tap_pending&&
+		touchpad_feed(&state,EV_SYN,SYN_DROPPED,0,events,&count)==1&&
+		!state.tap_pending&&!count&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&!count,
+		"SYN_DROPPED cancels a pending tap instead of clicking after a lost frame");
+	check(touchpad_feed(&state,EV_KEY,BTN_LEFT,1,events,&count)==1&&
+		touchpad_feed(&state,EV_SYN,SYN_REPORT,0,events,&count)==1&&count==2,
+		"a button press is tracked before a dropped frame");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	desktop_shell_touchpad_event_sent(&state,&events[1]);
+	check(touchpad_feed(&state,EV_SYN,SYN_DROPPED,0,events,&count)==1&&
+		count==2&&events[0].type==EV_KEY&&events[0].value==0&&
+		state.button_down,
+		"a dropped-frame release waits for its SYN_REPORT acknowledgement");
+	desktop_shell_touchpad_event_sent(&state,&events[0]);
+	check(state.button_down&&desktop_shell_touchpad_release(&state,events,
+		DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS,&count)==0&&count==2&&
+		events[0].type==EV_KEY&&events[0].value==0,
+		"a failed dropped-frame sync leaves teardown able to retry release");
 }
 
 static void test_desktop_list(void){

@@ -935,6 +935,7 @@ static bool wm_touchpad_input_authorized(
 		!(shell->flags&WINDOW_STATE_VISIBLE)||shell->role!=WINDOW_ROLE_SHELL||
 		strcmp(shell->title,"Desktop Shell"))return false;
 	if(wm_send_input_authorized(shell,message->tgid,message->role))return true;
+	if(wm_trust_touchpad(state,message))return true;
 	return message->bus&&message->tgid==state->trust.supervisor_tgid&&
 		(!state->trust.supervisor_bus||message->bus==state->trust.supervisor_bus)&&
 		wm_pidfd_alive(state->trust.supervisor_fd);
@@ -4719,21 +4720,16 @@ int32_t wm_on_send_input(
 	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	id=input_id==WINDOW_UAPI_ID_AUTO?0:(uint32_t)input_id;
-	{
-		gui_window_manager_window shell={0};
-		if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
-			&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-		)<0)return wm_bus_error(call,EACCES);
-		/* Raw input is a shell/input-broker capability, not a focus capability. */
-		if((kind==WINDOW_INPUT_SOURCE_TOUCHPAD&&
-			!wm_touchpad_input_authorized(state,&shell,message))||
-			(kind!=WINDOW_INPUT_SOURCE_TOUCHPAD&&
-			!wm_send_input_authorized(&shell,message->tgid,message->role)))
-			return wm_bus_error(call,EACCES);
-	}
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
 		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
 		kind!=WINDOW_INPUT_SOURCE_TOUCHPAD)return wm_bus_error(call,EINVAL);
+	if(kind==WINDOW_INPUT_SOURCE_TOUCHPAD){
+		gui_window_manager_window shell={0};
+		if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+		)<0||!wm_touchpad_input_authorized(state,&shell,message))
+			return wm_bus_error(call,EACCES);
+	}
 	if(gui_window_client_manager_status(&state->manager,&status)<0)
 		return wm_bus_error(call,errno);
 	if(!id){
@@ -5177,6 +5173,7 @@ int wm_bus_open(wm_state*state){
 		unsigned fields;
 	}methods[]={
 		{"AuthorizeShell",wm_on_authorize_shell,false,false,2},
+		{"AuthorizeTouchpad",wm_on_authorize_touchpad,false,false,2},
 		{"AttachShell",wm_on_attach_shell,false,false,1},
 		{"Activate",wm_on_activate,true,false,1},
 		{"Close",wm_on_close,false,true,2},
@@ -5691,7 +5688,7 @@ int wm_state_open(
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
 		state->workarea_property=state->activity_property=state->ime_property=-1;
 	state->safe_area_property=-1;
-	state->trust.supervisor_fd=state->trust.shell_fd=-1;
+	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->output_event_subscription=-1;
 	length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}

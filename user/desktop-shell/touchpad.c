@@ -46,11 +46,21 @@ int desktop_shell_touchpad_release(
 ){
 	if(!touchpad||!events||!count){errno=EINVAL;return -1;}
 	*count=0;
-	if(touchpad->button_down){
+	if(touchpad->button_down||touchpad->button_frame_pending){
 		if(touchpad_event_add(events,capacity,count,EV_KEY,BTN_LEFT,0)<0)return -1;
 		if(touchpad_event_add(events,capacity,count,EV_SYN,SYN_REPORT,0)<0)return -1;
 	}
-	*touchpad=(desktop_shell_touchpad){0};
+	touchpad->enabled=false;
+	touchpad->contact=false;
+	touchpad->moved=false;
+	touchpad->tap_pending=false;
+	touchpad->have_x=false;
+	touchpad->have_y=false;
+	touchpad->dx=0;
+	touchpad->dy=0;
+	touchpad->button_pending=false;
+	touchpad->button_frame_pending=false;
+	touchpad->button_frame_down=false;
 	return 0;
 }
 
@@ -58,6 +68,37 @@ bool desktop_shell_touchpad_enabled(
 	const desktop_shell_touchpad*touchpad
 ){
 	return touchpad&&touchpad->enabled;
+}
+
+bool desktop_shell_touchpad_route_preserved(bool configured,bool keep_route){
+	return configured&&keep_route;
+}
+
+int desktop_shell_touchpad_wm_action(
+	bool configured,bool wm_up,bool input_open,bool grabbed
+){
+	if(!configured)return 0;
+	if(!wm_up)return -1;
+	return input_open&&!grabbed?1:0;
+}
+
+int desktop_shell_touchpad_lock_action(
+	bool configured,bool locking,bool input_open,bool grabbed
+){
+	if(!configured)return 0;
+	if(locking)return grabbed?-1:0;
+	return input_open&&!grabbed?1:0;
+}
+
+bool desktop_shell_touchpad_retry_due(
+	bool configured,bool wm_up,bool input_open,bool grabbed,
+	uint64_t now,uint64_t retry_after
+){
+	return configured&&wm_up&&input_open&&!grabbed&&now>=retry_after;
+}
+
+bool desktop_shell_touchpad_escape_key(uint16_t code,int32_t value){
+	return value==1&&(code==KEY_ESC||code==KEY_BACK);
 }
 
 int desktop_shell_touchpad_feed(
@@ -146,9 +187,9 @@ int desktop_shell_touchpad_feed(
 		touchpad->dx=0;
 		touchpad->dy=0;
 		touchpad->button_pending=false;
+		touchpad->tap_pending=false;
 		if(touchpad->button_down){
 			if(touchpad_event_add(events,capacity,count,EV_KEY,BTN_LEFT,0)<0)return -1;
-			touchpad->button_down=false;
 			if(touchpad_event_add(events,capacity,count,EV_SYN,SYN_REPORT,0)<0)return -1;
 		}
 	}else if(input->type==EV_SYN&&input->code==SYN_REPORT){
@@ -170,7 +211,6 @@ int desktop_shell_touchpad_feed(
 				events,capacity,count,EV_KEY,BTN_LEFT,
 				touchpad->button_pending?1:0
 			)<0)return -1;
-			touchpad->button_down=touchpad->button_pending;
 		}
 		if(touchpad->tap_pending){
 			if(touchpad_event_add(events,capacity,count,EV_KEY,BTN_LEFT,1)<0||
@@ -184,4 +224,20 @@ int desktop_shell_touchpad_feed(
 		touchpad->dy=0;
 	}
 	return relevant?1:0;
+}
+
+void desktop_shell_touchpad_event_sent(
+	desktop_shell_touchpad*touchpad,const desktop_shell_touchpad_event*event
+){
+	if(!touchpad||!event)return;
+	if(event->type==EV_KEY&&event->code==BTN_LEFT){
+		if(event->value==0||event->value==1){
+			touchpad->button_frame_pending=true;
+			touchpad->button_frame_down=event->value!=0;
+		}
+	}else if(event->type==EV_SYN&&event->code==SYN_REPORT&&
+		touchpad->button_frame_pending){
+		touchpad->button_down=touchpad->button_frame_down;
+		touchpad->button_frame_pending=false;
+	}
 }

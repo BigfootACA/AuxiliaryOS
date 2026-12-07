@@ -39,15 +39,24 @@ static size_t session_add_arg(
 	return count+1;
 }
 
+static unsigned session_unbound_input_display(
+	const desktop_session_options*options
+){
+	for(size_t index=0;index<options->display_count;index++)
+		if(options->displays[index].id==0)return 0;
+	return options->displays[0].id;
+}
+
 static size_t session_build_argv(
-	const desktop_session*session,const desktop_session_service*service,
+	const desktop_session*session,desktop_session_service*service,
 	char**arguments,size_t capacity
 ){
 	const desktop_session_options*options=session->options;
 	const char*display=options->displays[service->display_index].text;
 	unsigned display_id=options->displays[service->display_index].id;
-	char touchpad_wm[DESKTOP_SESSION_WM_PATH_MAX];
+	unsigned input_display_id=session_unbound_input_display(options);
 	size_t count=0;
+	service->touchpad_wm_path[0]='\0';
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
 		count=session_add_arg(arguments,capacity,count,"/bin/window-manager");
 		if(count==SIZE_MAX)return SIZE_MAX;
@@ -146,7 +155,7 @@ static size_t session_build_argv(
 		for(size_t index=0;index<options->input_count;index++){
 			const desktop_session_input*input=&options->inputs[index];
 			if(input->display_bound&&input->display_id!=display_id)continue;
-			if(!input->display_bound&&service->display_index)continue;
+			if(!input->display_bound&&display_id!=input_display_id)continue;
 			count=session_add_arg(
 				arguments,capacity,count,
 				input->display_bound?"--input-display":"--input"
@@ -155,15 +164,16 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,input->path);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		if(options->touchpad_output_set&&service->display_index==0){
+		if(options->touchpad_output_set&&display_id==0){
 			int length=snprintf(
-				touchpad_wm,sizeof(touchpad_wm),WM_BUS_PREFIX "%u",
+				service->touchpad_wm_path,sizeof(service->touchpad_wm_path),
+				WM_BUS_PREFIX "%u",
 				options->touchpad_output
 			);
-			if(length<0||(size_t)length>=sizeof(touchpad_wm))return SIZE_MAX;
+			if(length<0||(size_t)length>=sizeof(service->touchpad_wm_path))return SIZE_MAX;
 			count=session_add_arg(arguments,capacity,count,"--touchpad-wm");
 			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,capacity,count,touchpad_wm);
+			count=session_add_arg(arguments,capacity,count,service->touchpad_wm_path);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 		count=session_add_arg(arguments,capacity,count,"--mode");
@@ -255,6 +265,7 @@ static int session_spawn(
 	}
 	service->pid=pid,service->running=true,service->next_restart=0;
 	service->authorized_wm=0;
+	service->touchpad_authorized_wm=0;
 	service->authorize_after=0;
 	if(session_now(session,&service->spawned_at)<0)service->spawned_at=0;
 	return 0;
@@ -592,18 +603,38 @@ static int session_start_due(desktop_session*session,uint64_t now){
 }
 
 static void session_bind_shells(desktop_session*session,uint64_t now){
-	if(!session->process->authorize_shell)return;
+	if(!session->process->authorize_shell&&!session->process->authorize_touchpad)return;
 	for(size_t i=0;i<session->service_count;i++){
 		desktop_session_service*shell=&session->services[i];
+		unsigned shell_display_id;
 		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired||now<shell->authorize_after)continue;
+		shell_display_id=session->options->displays[shell->display_index].id;
 		for(size_t j=0;j<session->service_count;j++){
 			const desktop_session_service*wm=&session->services[j];
-			if(wm->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||wm->display_index!=shell->display_index||
-				!wm->running||wm->retired||wm->pid==shell->authorized_wm)continue;
-			shell->authorize_after=now+500;
-			if(!session->process->authorize_shell(session->backend_opaque,wm->wm_path,shell->pid))
-				shell->authorized_wm=wm->pid;
-			break;
+			bool same_display,target_touchpad;
+			if(wm->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
+				!wm->running||wm->retired)continue;
+			same_display=wm->display_index==shell->display_index;
+			target_touchpad=session->options->touchpad_output_set&&
+				shell_display_id==0&&
+				wm->display_index<session->options->display_count&&
+				session->options->displays[wm->display_index].id==
+				session->options->touchpad_output;
+			if(same_display){
+				if(!session->process->authorize_shell||wm->pid==shell->authorized_wm)continue;
+				shell->authorize_after=now+500;
+				if(!session->process->authorize_shell(
+					session->backend_opaque,wm->wm_path,shell->pid
+				))shell->authorized_wm=wm->pid;
+				continue;
+			}
+			if(target_touchpad&&session->process->authorize_touchpad&&
+				wm->pid!=shell->touchpad_authorized_wm){
+				shell->authorize_after=now+500;
+				if(!session->process->authorize_touchpad(
+					session->backend_opaque,wm->wm_path,shell->pid
+				))shell->touchpad_authorized_wm=wm->pid;
+			}
 		}
 	}
 }

@@ -2,6 +2,7 @@
 
 #include"wm-private.h"
 #include<errno.h>
+#include<kernel/task/task.h>
 #include<poll.h>
 #include<string.h>
 #include<sys/pidfd.h>
@@ -21,7 +22,7 @@ bool wm_pidfd_alive(int fd){
 }
 
 void wm_trust_init(wm_state*state){
-	state->trust.supervisor_fd=state->trust.shell_fd=-1;
+	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->trust.supervisor_tgid=getppid();
 	if(geteuid()==0&&state->trust.supervisor_tgid>1)
 		state->trust.supervisor_fd=pidfd_open(state->trust.supervisor_tgid,0);
@@ -36,8 +37,17 @@ static void wm_trust_clear_shell(wm_state*state){
 	trust->shell_id=0;
 }
 
+static void wm_trust_clear_touchpad(wm_state*state){
+	wm_trust*trust=&state->trust;
+	if(trust->touchpad_fd>=0)close(trust->touchpad_fd);
+	trust->touchpad_fd=-1;
+	trust->touchpad_tgid=0;
+	trust->touchpad_bus=0;
+}
+
 void wm_trust_fini(wm_state*state){
 	wm_trust_clear_shell(state);
+	wm_trust_clear_touchpad(state);
 	if(state->trust.supervisor_fd>=0)close(state->trust.supervisor_fd);
 	state->trust.supervisor_fd=-1;
 }
@@ -66,6 +76,31 @@ int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*mess
 	trust->supervisor_bus=message->bus;
 	trust->shell_tgid=(pid_t)tgid;
 	trust->shell_fd=fd;
+	return 0;
+}
+
+int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_trust*trust=&state->trust;
+	int64_t tgid;
+	int fd;
+	(void)bus,(void)call;
+	if(!wm_trust_supervisor(trust,message))return -EPERM;
+	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=2||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
+		return -EINVAL;
+	if((fd=ipcbus_view_fd(ipcbus_view_get(message->value,"process")))<0)return -EINVAL;
+	if(!wm_pidfd_alive(fd))return -(errno?:ESTALE);
+	if(trust->touchpad_tgid==tgid&&wm_pidfd_alive(trust->touchpad_fd)){
+		return 0;
+	}
+	fd=ipcbus_view_take_fd(ipcbus_view_get(message->value,"process"));
+	if(fd<0)return -EINVAL;
+	wm_trust_clear_touchpad(state);
+	trust->supervisor_bus=message->bus;
+	trust->touchpad_tgid=(pid_t)tgid;
+	trust->touchpad_bus=message->bus;
+	trust->touchpad_fd=fd;
 	return 0;
 }
 
@@ -107,6 +142,13 @@ bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
 		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd)){errno=EPERM;return false;}
 	return gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,trust->shell_id,0,&window)==0&&
 		wm_owner_matches(message,&window)&&window.birth==trust->shell_birth;
+}
+
+bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message){
+	const wm_trust*trust=&state->trust;
+	return message&&message->uid==0&&message->role==AUX_ROLE_SERVICE&&message->bus&&
+		message->tgid==trust->touchpad_tgid&&
+		wm_pidfd_alive(trust->touchpad_fd)&&wm_pidfd_alive(trust->supervisor_fd);
 }
 
 int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window){

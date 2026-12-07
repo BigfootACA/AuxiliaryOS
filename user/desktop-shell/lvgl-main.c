@@ -144,6 +144,9 @@
 #define SHELL_APP_SCOPE_GRACE_MS 50U
 #define SHELL_APP_SCOPE_JOIN_TIMEOUT_MS 5000
 #define SHELL_ESYSMGR_SESSIONS "/system/esysmgr/sessions"
+#define SHELL_TOUCHPAD_RELEASE_RETRY_MS 100U
+#define SHELL_TOUCHPAD_RELEASE_RETRY_MAX_MS 1000U
+#define SHELL_TOUCHPAD_RELEASE_DEADLINE_MS 5000U
 
 /* What the manager's change notices tell each of the shell's pollers to look at again. */
 typedef enum shell_wm_watch{
@@ -410,6 +413,10 @@ typedef struct shell_state{
 	bool wm_available;
 	uint32_t wm_watch_pending;
 	uint64_t wm_watch_retry_ms;
+	/* A separate subscription tracks the WM selected for touchpad routing. */
+	int touchpad_wm_watch;
+	bool touchpad_wm_watching;
+	uint64_t touchpad_wm_watch_retry_ms;
 	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
 	size_t icon_count;
 	uint64_t workarea_retry_after_ms;
@@ -421,6 +428,14 @@ typedef struct shell_state{
 	const char*touchpad_wm_path;
 	desktop_shell_touchpad touchpad;
 	bool touchpad_kernel_grabbed;
+	bool touchpad_ungrab_pending;
+	bool touchpad_release_pending;
+	bool touchpad_release_clear_route;
+	unsigned touchpad_release_attempts;
+	uint64_t touchpad_release_retry_after_ms;
+	uint64_t touchpad_release_deadline_ms;
+	bool touchpad_wm_up;
+	uint64_t touchpad_retry_after_ms;
 	bool running;
 	desktop_shell_handheld handheld;
 	lv_group_t*handheld_saved_group;
@@ -450,8 +465,22 @@ typedef struct shell_state{
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
+static aux_lv_evdev*shell_touchpad_input(
+	shell_state*state,aux_lv_evdev*preferred
+);
+static void shell_touchpad_stop(
+	shell_state*state,aux_lv_evdev*input,bool keep_route
+);
+static int shell_touchpad_start(shell_state*state,aux_lv_evdev*input);
+static void shell_touchpad_retry_ungrab(shell_state*state);
+static void shell_touchpad_retry_release_at(shell_state*state,uint64_t now);
+static void shell_touchpad_retry_release(shell_state*state);
+
 static volatile sig_atomic_t shell_stopping;
 static volatile sig_atomic_t shell_child_event;
+#ifdef CONFIG_FULL_SELFTEST
+static bool shell_idle_lock_test;
+#endif
 static bool shell_need_ttf_apply;
 static uint64_t shell_restack_cookie=2;
 static bool shell_launcher_needs_refresh;
@@ -1870,6 +1899,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		state->workarea_published=false;
 		shell_rotation_lock_changed(state);
 	}
+	if(message->type==IPCBUS_MSG_UP)shell_touchpad_retry_ungrab(state);
 	if(message->type==IPCBUS_MSG_HANGUP){
 		state->active_window_id=0;
 		shell_chrome_dirty=true;
@@ -1890,6 +1920,45 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
 	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+}
+
+static void shell_touchpad_wm_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	aux_lv_evdev*input;
+	int action;
+	(void)bus,(void)subscription;
+	if(!state||!state->touchpad_wm_path||!message)return;
+	if(message->type!=IPCBUS_MSG_UP&&message->type!=IPCBUS_MSG_HANGUP)return;
+	state->touchpad_wm_up=message->type==IPCBUS_MSG_UP;
+	input=shell_touchpad_input(state,NULL);
+	action=desktop_shell_touchpad_wm_action(
+		true,message->type==IPCBUS_MSG_UP,
+		input&&input->fd>=0,state->touchpad_kernel_grabbed
+	);
+	if(action<0)shell_touchpad_stop(state,NULL,true);
+	else if(action>0&&!state->locked){
+		if(state->touchpad_release_pending)shell_touchpad_retry_release(state);
+		else (void)shell_touchpad_start(state,input);
+	}
+}
+
+static void shell_touchpad_lock_changed(shell_state*state,bool locking){
+	int action;
+	if(!state)return;
+	action=desktop_shell_touchpad_lock_action(
+		state->touchpad_wm_path!=NULL,locking,
+		shell_touchpad_input(state,NULL)!=NULL&&
+		shell_touchpad_input(state,NULL)->fd>=0,
+		state->touchpad_kernel_grabbed
+	);
+	if(action<0||(locking&&desktop_shell_touchpad_enabled(&state->touchpad)))
+		shell_touchpad_stop(state,NULL,true);
+	else if(action>0&&state->touchpad_wm_up){
+		if(state->touchpad_release_pending)shell_touchpad_retry_release(state);
+		else (void)shell_touchpad_start(state,NULL);
+	}
 }
 
 static void shell_prefs_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
@@ -2073,6 +2142,28 @@ static void shell_watch_wm(shell_state*state,uint64_t now){
 	state->wm_watching=true;
 	/* Nothing says what changed before the subscription; look at everything once. */
 	state->wm_watch_pending=SHELL_WM_WATCH_ALL;
+}
+
+static void shell_touchpad_watch_close(shell_state*state){
+	if(!state||!state->touchpad_wm_watching)return;
+	(void)ipcbus_close(state->touchpad_wm_watch);
+	state->touchpad_wm_watch=-1;
+	state->touchpad_wm_watching=false;
+}
+
+static void shell_watch_touchpad_wm(shell_state*state,uint64_t now){
+	if(!state)return;
+	if(!state->touchpad_wm_path){
+		shell_touchpad_watch_close(state);
+		return;
+	}
+	if(state->touchpad_wm_watching)return;
+	if(state->touchpad_wm_watch_retry_ms&&now<state->touchpad_wm_watch_retry_ms)return;
+	state->touchpad_wm_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	if((state->touchpad_wm_watch=gui_wm_client_watch(
+		state->touchpad_wm_path,shell_touchpad_wm_changed,state
+	))<0)return;
+	state->touchpad_wm_watching=true;
 }
 
 static void shell_attach_wm(shell_state*state,uint64_t now){
@@ -2268,11 +2359,11 @@ static void shell_session_note_activity(
 }
 
 static uint64_t shell_handheld_next_input_sequence(shell_state*state);
-static void shell_touchpad_stop(shell_state*state,aux_lv_evdev*input);
 
 static void shell_close_inputs(shell_state*state){
 	if(!state)return;
-	shell_touchpad_stop(state,NULL);
+	shell_touchpad_stop(state,NULL,false);
+	shell_touchpad_watch_close(state);
 	for(size_t index=0;index<state->input_count;index++)
 		aux_lv_evdev_close(&state->inputs[index]);
 	free(state->inputs);
@@ -2303,7 +2394,7 @@ static int shell_touchpad_set_kernel_grab(
 ){
 	aux_lv_evdev*input=shell_touchpad_input(state,preferred);
 	int r;
-	if(!state||!input){errno=ENODEV;return -1;}
+	if(!state||!input||input->fd<0){errno=ENODEV;return -1;}
 	r=gui_wm_client_touchpad_route(
 		state->wm_path,input->device_id.bustype,input->device_id.vendor,
 		input->device_id.product,input->device_id.version,grabbed
@@ -2312,36 +2403,224 @@ static int shell_touchpad_set_kernel_grab(
 	return r;
 }
 
+static int shell_touchpad_start(shell_state*state,aux_lv_evdev*input){
+	if(!state||state->locked||!state->touchpad_wm_path||
+		state->touchpad_release_pending){errno=EINVAL;return -1;}
+	if(desktop_shell_touchpad_set_enabled(&state->touchpad,true)<0)return -1;
+	if(shell_touchpad_set_kernel_grab(state,input,true)<0){
+		int saved=errno;
+		(void)desktop_shell_touchpad_set_enabled(&state->touchpad,false);
+		state->touchpad_retry_after_ms=shell_now_ms()+500U;
+		errno=saved;
+		return -1;
+	}
+	state->touchpad_retry_after_ms=0;
+	return 0;
+}
+
+static int shell_touchpad_send_events(
+	shell_state*state,aux_lv_evdev*input,const char*path,
+	const desktop_shell_touchpad_event*events,size_t count
+){
+	if(!state||!input||!path||!events){errno=EINVAL;return -1;}
+	for(size_t index=0;index<count;index++){
+		uint64_t timestamp=shell_now_ms();
+		int sent=gui_wm_client_send_input(
+			path,WINDOW_UAPI_ID_AUTO,WINDOW_INPUT_SOURCE_TOUCHPAD,
+			input->device_id.bustype,input->device_id.vendor,
+			input->device_id.product,input->device_id.version,
+			events[index].type,events[index].code,events[index].value,
+			timestamp,shell_handheld_next_input_sequence(state)
+		);
+		if(sent<0)sent=gui_wm_client_send_input(
+			path,WINDOW_UAPI_ID_AUTO,WINDOW_INPUT_SOURCE_TOUCHPAD,
+			input->device_id.bustype,input->device_id.vendor,
+			input->device_id.product,input->device_id.version,
+			events[index].type,events[index].code,events[index].value,
+			timestamp,shell_handheld_next_input_sequence(state)
+		);
+		if(sent<0)return -1;
+		desktop_shell_touchpad_event_sent(
+			&state->touchpad,&events[index]
+		);
+	}
+	return 0;
+}
+
+static uint64_t shell_touchpad_release_backoff_ms(unsigned attempts){
+	uint64_t delay=SHELL_TOUCHPAD_RELEASE_RETRY_MS;
+	while(attempts--&&delay<SHELL_TOUCHPAD_RELEASE_RETRY_MAX_MS)
+		delay=MIN(delay*2U,SHELL_TOUCHPAD_RELEASE_RETRY_MAX_MS);
+	return delay;
+}
+
+static void shell_touchpad_release_give_up(shell_state*state){
+	if(!state)return;
+	state->touchpad_release_pending=false;
+	state->touchpad_release_clear_route=false;
+	state->touchpad_release_attempts=0;
+	state->touchpad_release_retry_after_ms=0;
+	state->touchpad_release_deadline_ms=0;
+	state->touchpad_wm_path=NULL;
+	state->touchpad_wm_up=false;
+	state->touchpad_retry_after_ms=0;
+	(void)desktop_shell_touchpad_set_enabled(&state->touchpad,false);
+}
+
+static void shell_touchpad_retry_release_at(shell_state*state,uint64_t now){
+	desktop_shell_touchpad_event events[]={
+		{.type=EV_KEY,.code=BTN_LEFT,.value=0},
+		{.type=EV_SYN,.code=SYN_REPORT,.value=0},
+	};
+	aux_lv_evdev*input;
+	const char*path;
+	if(!state||!state->touchpad_release_pending)return;
+	if(!state->touchpad_release_deadline_ms)
+		state->touchpad_release_deadline_ms=now+SHELL_TOUCHPAD_RELEASE_DEADLINE_MS;
+	if(now>=state->touchpad_release_deadline_ms){
+		shell_touchpad_release_give_up(state);
+		return;
+	}
+	if(state->touchpad_release_retry_after_ms&&
+		now<state->touchpad_release_retry_after_ms)return;
+	path=state->touchpad_wm_path;
+	input=shell_touchpad_input(state,NULL);
+	if(!path||!input||input->fd<0){
+		state->touchpad_release_retry_after_ms=now+
+			shell_touchpad_release_backoff_ms(state->touchpad_release_attempts++);
+		return;
+	}
+	if(shell_touchpad_send_events(state,input,path,events,ARRAY_SIZE(events))<0){
+		state->touchpad_release_attempts++;
+		state->touchpad_release_retry_after_ms=MIN(
+			now+shell_touchpad_release_backoff_ms(
+				state->touchpad_release_attempts
+			),state->touchpad_release_deadline_ms
+		);
+		return;
+	}
+	state->touchpad_release_pending=false;
+	state->touchpad_release_attempts=0;
+	state->touchpad_release_retry_after_ms=0;
+	state->touchpad_release_deadline_ms=0;
+	if(state->touchpad_release_clear_route){
+		state->touchpad_release_clear_route=false;
+		state->touchpad_wm_path=NULL;
+		state->touchpad_wm_up=false;
+		state->touchpad_retry_after_ms=0;
+	}else if(state->touchpad_wm_up&&!state->locked&&
+		!state->touchpad_kernel_grabbed)
+		(void)shell_touchpad_start(state,input);
+}
+
+static void shell_touchpad_retry_release(shell_state*state){
+	shell_touchpad_retry_release_at(state,shell_now_ms());
+}
+
+static void shell_touchpad_retry_ungrab(shell_state*state){
+	aux_lv_evdev*input;
+	if(!state||!state->touchpad_ungrab_pending)return;
+	if(state->touchpad_release_pending)shell_touchpad_retry_release(state);
+	if(state->touchpad_release_pending)return;
+	input=shell_touchpad_input(state,NULL);
+	if(!input||input->fd<0)return;
+	if(shell_touchpad_set_kernel_grab(state,input,false)<0)return;
+	state->touchpad_ungrab_pending=false;
+	if(state->touchpad_wm_path&&state->touchpad_wm_up&&!state->locked)
+		(void)shell_touchpad_start(state,input);
+}
+
+static void shell_touchpad_retry(shell_state*state,uint64_t now){
+	aux_lv_evdev*input;
+	if(!state)return;
+	if(state->locked){
+		if(state->touchpad_release_pending)shell_touchpad_retry_release(state);
+		return;
+	}
+	if(state->touchpad_release_pending){
+		shell_touchpad_retry_release(state);
+		if(state->touchpad_release_pending)return;
+	}
+	input=shell_touchpad_input(state,NULL);
+	if(state->touchpad_wm_up&&input&&input->fd>=0&&desktop_shell_touchpad_retry_due(
+		state->touchpad_wm_path!=NULL,state->touchpad_wm_up,true,
+		state->touchpad_kernel_grabbed,
+		now,state->touchpad_retry_after_ms
+	))(void)shell_touchpad_start(state,input);
+}
+
+static int shell_touchpad_after_input_reopen(
+	shell_state*state,aux_lv_evdev*input,uint64_t now
+){
+	if(!state||!input||!input->is_touchscreen||state->locked)return 0;
+	if(state->touchpad_release_pending)return 0;
+	if(!desktop_shell_touchpad_retry_due(
+		state->touchpad_wm_path!=NULL,state->touchpad_wm_up,
+		input->fd>=0,state->touchpad_kernel_grabbed,
+		now,state->touchpad_retry_after_ms
+	))return 0;
+	if(shell_touchpad_start(state,input)<0){
+		aux_lv_evdev_disconnect(input);
+		input->retry_after_ms=now+500U;
+		return -1;
+	}
+	return 1;
+}
+
 static void shell_touchpad_stop(
-	shell_state*state,aux_lv_evdev*input
+	shell_state*state,aux_lv_evdev*input,bool keep_route
 ){
 	desktop_shell_touchpad_event events[DESKTOP_SHELL_TOUCHPAD_MAX_EVENTS];
 	size_t count=0;
 	const char*path;
+	bool release_failed=false;
 	if(!state)return;
 	path=state->touchpad_wm_path;
 	input=shell_touchpad_input(state,input);
-	if(path&&input&&desktop_shell_touchpad_release(
-		&state->touchpad,events,ARRAY_SIZE(events),&count
-	)==0){
-		for(size_t index=0;index<count;index++){
-			uint64_t timestamp=shell_now_ms();
-			(void)gui_wm_client_send_input(
-				path,WINDOW_UAPI_ID_AUTO,WINDOW_INPUT_SOURCE_TOUCHPAD,
-				input->device_id.bustype,input->device_id.vendor,
-				input->device_id.product,input->device_id.version,
-				events[index].type,events[index].code,events[index].value,
-				timestamp,shell_handheld_next_input_sequence(state)
-			);
+	if(path&&input&&input->fd>=0){
+		if(state->touchpad_release_pending){
+			events[0]=(desktop_shell_touchpad_event){.type=EV_KEY,.code=BTN_LEFT,.value=0};
+			events[1]=(desktop_shell_touchpad_event){.type=EV_SYN,.code=SYN_REPORT};
+			count=2;
+		}else if(desktop_shell_touchpad_release(
+			&state->touchpad,events,ARRAY_SIZE(events),&count
+		)<0)count=0;
+		if(count&&shell_touchpad_send_events(state,input,path,events,count)<0)
+			release_failed=true;
+		if(release_failed){
+			state->touchpad_release_pending=true;
+			state->touchpad_release_clear_route|=!keep_route;
+			if(!state->touchpad_release_deadline_ms)
+				state->touchpad_release_deadline_ms=shell_now_ms()+
+					SHELL_TOUCHPAD_RELEASE_DEADLINE_MS;
+		}else{
+			state->touchpad_release_pending=false;
+			state->touchpad_release_attempts=0;
+			state->touchpad_release_retry_after_ms=0;
+			state->touchpad_release_deadline_ms=0;
+			if(state->touchpad_release_clear_route){
+				state->touchpad_release_clear_route=false;
+				state->touchpad_wm_path=NULL;
+				state->touchpad_wm_up=false;
+			}
 		}
 	}else (void)desktop_shell_touchpad_set_enabled(&state->touchpad,false);
 	if(state->touchpad_kernel_grabbed){
-		if(shell_touchpad_set_kernel_grab(state,input,false)<0&&
-			errno!=ENODEV&&errno!=ENOENT)
-			fprintf(stderr,"desktop-shell: touchpad restore: %s\n",strerror(errno));
-		state->touchpad_kernel_grabbed=false;
+		if(shell_touchpad_set_kernel_grab(state,input,false)<0){
+			state->touchpad_ungrab_pending=true;
+			if(errno!=ENODEV&&errno!=ENOENT)
+				fprintf(stderr,"desktop-shell: touchpad restore: %s\n",strerror(errno));
+		}else state->touchpad_ungrab_pending=false;
 	}
-	state->touchpad_wm_path=NULL;
+	if(!state->touchpad_release_pending&&
+		!desktop_shell_touchpad_route_preserved(
+		state->touchpad_wm_path!=NULL,keep_route
+	)){
+		state->touchpad_wm_path=NULL;
+		state->touchpad_wm_up=false;
+	}
+	state->touchpad_retry_after_ms=(keep_route||state->touchpad_release_pending)?
+		shell_now_ms()+500U:0;
 }
 
 static int shell_open_inputs(shell_state*state){
@@ -2545,20 +2824,34 @@ static int shell_ensure_lock(shell_state*state){
 	return 0;
 }
 
+static int shell_show_lock(shell_state*state){
+	if(state->locked)return 0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_idle_lock_test){
+		state->locked=true;
+		shell_touchpad_lock_changed(state,true);
+		return 0;
+	}
+#endif
+	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
+	if(gui_wm_client_lock_surface(state->wm_path,
+		aux_lv_window_id(state->lock.window),true)<0){
+		int saved=errno;
+		shell_lock_hide(&state->lock);
+		errno=saved;
+		return -1;
+	}
+	state->locked=true;
+	shell_touchpad_lock_changed(state,true);
+	return 0;
+}
+
 static int shell_handle_session_action(void*opaque,shell_session_action action){
 	shell_state*state=opaque;
 	if(!state){errno=EINVAL;return -1;}
 	switch(action){
 	case SHELL_SESSION_ACTION_LOCK:
-		if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
-		if(gui_wm_client_lock_surface(state->wm_path,
-			aux_lv_window_id(state->lock.window),true)<0){
-			int saved=errno;
-			shell_lock_hide(&state->lock);
-			errno=saved;
-			return -1;
-		}
-		state->locked=true;
+		if(shell_show_lock(state)<0)return -1;
 		state->last_input_ms=shell_now_ms();
 		return 0;
 	case SHELL_SESSION_ACTION_BOOT_MENU:
@@ -4388,6 +4681,10 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	aux_lv_window*input_window;
 	desktop_shell_handheld_event handheld_event;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
+	if(state->touchpad_wm_path&&desktop_shell_touchpad_escape_key(code,value)){
+		shell_touchpad_stop(state,NULL,false);
+		return 0;
+	}
 	input_window=state->window;
 	if(state->locked&&state->lock.window)input_window=state->lock.window;
 	else if(state->session_menu.active&&state->session_menu.window)
@@ -4544,9 +4841,8 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 	shell_state*state=opaque;
-	if(state&&state->touchpad_wm_path&&value==1&&
-		(code==KEY_ESC||code==KEY_BACK)){
-		shell_touchpad_stop(state,NULL);
+	if(state&&state->touchpad_wm_path&&desktop_shell_touchpad_escape_key(code,value)){
+		shell_touchpad_stop(state,NULL,false);
 		return 0;
 	}
 	if(state&&state->session_menu.active&&state->session_menu.window){
@@ -4668,7 +4964,8 @@ static int shell_evdev_event(
 	uint64_t timestamp;
 	int mapped,routed;
 	if(!state||!input||!raw)return 0;
-	if(state->touchpad_wm_path&&input->is_touchscreen){
+	if(state->touchpad_wm_path&&state->touchpad_kernel_grabbed&&
+		input->is_touchscreen){
 		routed=desktop_shell_touchpad_feed(
 			&state->touchpad,raw,touchpad_events,
 			ARRAY_SIZE(touchpad_events),&touchpad_count
@@ -4686,13 +4983,12 @@ static int shell_evdev_event(
 					touchpad_events[index].code,touchpad_events[index].value,
 					timestamp,shell_handheld_next_input_sequence(state)
 				)<0){
-					if(errno==EACCES||errno==EBUSY||errno==ENODEV||
-						errno==ENOENT||errno==ESTALE){
-						shell_touchpad_stop(state,input);
-						return 1;
-					}
-					return -1;
+					shell_touchpad_stop(state,input,true);
+					return 1;
 				}
+				desktop_shell_touchpad_event_sent(
+					&state->touchpad,&touchpad_events[index]
+				);
 			}
 			return 1;
 		}
@@ -8418,6 +8714,13 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 				input->retry_after_ms=shell_now_ms()+500U;
 				continue;
 			}
+			if(state->touchpad_ungrab_pending&&input->is_touchscreen)
+				shell_touchpad_retry_ungrab(state);
+			if(state->touchpad_release_pending&&input->is_touchscreen)
+				shell_touchpad_retry_release(state);
+			if(shell_touchpad_after_input_reopen(
+				state,input,shell_now_ms()
+			)<0)continue;
 			if(shell_is_handheld(state)&&input->is_gamepad){
 				(void)desktop_shell_handheld_set_controller(&state->handheld,true);
 				state->dragging_gesture=false;
@@ -8427,7 +8730,7 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 		count=aux_lv_evdev_poll(input,window);
 		if(count<0&&(errno==EPIPE||errno==ENODEV||errno==EIO||errno==ENXIO)){
 			if(state->touchpad_wm_path&&input->is_touchscreen)
-				shell_touchpad_stop(state,input);
+				shell_touchpad_stop(state,input,true);
 			if(shell_is_handheld(state)){
 				shell_handheld_cancel_disconnected_touch(state,input);
 				shell_handheld_neutralize_controller(state,input);
@@ -8773,6 +9076,10 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 		ms,state->last_activity_query_ms,SHELL_ACTIVITY_RETRY_MS
 	))return;
 	state->last_activity_query_ms=ms;
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_idle_lock_test)manager_activity_ms=0;
+	else
+#endif
 	if(gui_wm_client_activity_status(state->wm_path,&manager_activity_ms)<0)return;
 	state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,manager_activity_ms
@@ -8780,13 +9087,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	ms=shell_now_ms();
 	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))
 		return;
-	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return;
-	if(gui_wm_client_lock_surface(state->wm_path,
-		aux_lv_window_id(state->lock.window),true)<0){
-		shell_lock_hide(&state->lock);
-		return;
-	}
-	state->locked=true;
+	if(shell_show_lock(state)<0)return;
 	shell_enter_locked_ambient(state,ms);
 }
 
@@ -8849,6 +9150,7 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.wallpaper_events_watch=-1;
 	shell_main.handheld_watch=-1;
 	shell_main.volume_watch=-1;
+	shell_main.touchpad_wm_watch=-1;
 	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
@@ -9034,18 +9336,9 @@ int desktop_shell_main(int argc,char**argv){
 		errno=saved;
 		return 1;
 	}
-	if(shell_main.touchpad_wm_path&&shell_touchpad_set_kernel_grab(
-		&shell_main,NULL,true
-	)<0){
-		saved=errno;
-		fprintf(stderr,"desktop-shell: touchpad grab: %s\n",strerror(errno));
-		shell_close_inputs(&shell_main);
-		aux_lv_window_destroy(shell_main.window);
-		shell_main.window=NULL;
-		shell_clear_apps(&shell_main);
-		errno=saved;
-		return 1;
-	}
+	if(shell_main.touchpad_wm_path&&shell_main.touchpad_wm_up&&
+		shell_touchpad_start(&shell_main,NULL)<0)
+		fprintf(stderr,"desktop-shell: touchpad grab deferred: %s\n",strerror(errno));
 	if(shell_main.exercise_handheld&&shell_run_handheld_exercise(&shell_main)<0){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: handheld exercise: %s\n",strerror(errno));
@@ -9097,6 +9390,11 @@ int desktop_shell_main(int argc,char**argv){
 			}
 		}
 		shell_app_scopes_retry(&shell_main,false);
+		aux_lv_tick(16);
+		aux_lv_timer_handler();
+		shell_watch_touchpad_wm(&shell_main,shell_now_ms());
+		shell_touchpad_retry_ungrab(&shell_main);
+		shell_touchpad_retry(&shell_main,shell_now_ms());
 		if(shell_main.locked){
 			if(shell_lock_consume_unlock(&shell_main.lock)){
 				if(shell_ambient_stop(&shell_main)<0||
@@ -9107,6 +9405,7 @@ int desktop_shell_main(int argc,char**argv){
 				}
 				shell_lock_hide(&shell_main.lock);
 				shell_main.locked=false;
+			shell_touchpad_lock_changed(&shell_main,false);
 				shell_main.last_input_ms=ms;
 				continue;
 			}
@@ -9200,6 +9499,8 @@ close_shell:
 	if(shell_main.network_names>=0)(void)ipcbus_close(shell_main.network_names);
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
+	if(shell_main.touchpad_wm_watching)
+		(void)ipcbus_close(shell_main.touchpad_wm_watch);
 	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
 	if(shell_main.wallpaper_state_watch>=0)(void)ipcbus_close(shell_main.wallpaper_state_watch);
 	if(shell_main.wallpaper_events_watch>=0)(void)ipcbus_close(shell_main.wallpaper_events_watch);
@@ -9220,4 +9521,336 @@ close_shell:
 		&shell_main.search_query_capacity
 	);
 	return result;
+}
+
+typedef struct shell_touchpad_test_transport{
+	unsigned route_count;
+	const char*route_path[8];
+	bool route_grabbed[8];
+	unsigned input_count;
+	const char*input_path[8];
+	uint16_t input_type[8];
+	uint16_t input_code[8];
+	int32_t input_value[8];
+	bool fail_ungrab;
+	unsigned send_attempts;
+	unsigned send_failures;
+	unsigned fail_send_number;
+	unsigned fail_send_remaining;
+}shell_touchpad_test_transport;
+
+static int shell_touchpad_test_send_input(
+	const char*path,uint32_t window_id,uint32_t source_kind,
+	uint16_t source_bustype,uint16_t source_vendor,uint16_t source_product,
+	uint16_t source_version,uint16_t input_type,uint16_t input_code,
+	int32_t input_value,void*opaque
+){
+	shell_touchpad_test_transport*transport=opaque;
+	unsigned attempt;
+	(void)window_id,(void)source_kind,(void)source_bustype;
+	(void)source_vendor,(void)source_product,(void)source_version;
+	if(!transport)return -1;
+	attempt=++transport->send_attempts;
+	if(attempt>=transport->fail_send_number&&transport->fail_send_remaining){
+		transport->fail_send_remaining--;
+		transport->send_failures++;
+		return -1;
+	}
+	if(!transport||transport->input_count>=ARRAY_SIZE(transport->input_path))return -1;
+	transport->input_path[transport->input_count]=path;
+	transport->input_type[transport->input_count]=input_type;
+	transport->input_code[transport->input_count]=input_code;
+	transport->input_value[transport->input_count++]=input_value;
+	return 0;
+}
+
+static int shell_touchpad_test_route(
+	const char*path,uint16_t source_bustype,uint16_t source_vendor,
+	uint16_t source_product,uint16_t source_version,bool grabbed,void*opaque
+){
+	shell_touchpad_test_transport*transport=opaque;
+	(void)source_bustype,(void)source_vendor,(void)source_product;
+	(void)source_version;
+	if(!transport||transport->route_count>=ARRAY_SIZE(transport->route_path))return -1;
+	transport->route_path[transport->route_count]=path;
+	transport->route_grabbed[transport->route_count++]=grabbed;
+	if(!grabbed&&transport->fail_ungrab){
+		transport->fail_ungrab=false;
+		return -1;
+	}
+	return 0;
+}
+
+unsigned desktop_shell_touchpad_production_selftest(void){
+	static const char*const own_wm="/desktop/wm/0";
+	static const char*const target_wm="/desktop/wm/1";
+	static shell_touchpad_test_transport transport;
+	static shell_state state;
+	aux_lv_evdev input={
+		.fd=3,.is_touchscreen=true,
+		.device_id={.bustype=BUS_VIRTUAL,.vendor=0x4155,.product=0x5443,.version=1},
+	};
+	ipcbus_message message={0};
+	bool ok=true;
+	bool send_retry_ok=true;
+	unsigned failures=0;
+
+	transport=(shell_touchpad_test_transport){0};
+	state=(shell_state){0};
+	state.wm_path=own_wm;
+	state.touchpad_wm_path=target_wm;
+	state.touchpad_wm_up=true;
+	state.inputs=&input;
+	state.input_count=1;
+	state.touchpad_kernel_grabbed=true;
+	transport.fail_ungrab=true;
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	gui_wm_client_test_set_touchpad_hooks(
+		shell_touchpad_test_send_input,shell_touchpad_test_route,&transport
+	);
+
+	message.type=IPCBUS_MSG_HANGUP;
+	shell_touchpad_wm_changed(0,0,&message,&state);
+	if(!state.touchpad_kernel_grabbed||!state.touchpad_ungrab_pending||
+		transport.route_count!=1)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_UNGRAB_RETRY;
+	ok&=!state.touchpad_wm_up&&state.touchpad_kernel_grabbed&&
+		state.touchpad_ungrab_pending&&
+		!desktop_shell_touchpad_enabled(&state.touchpad)&&
+		state.touchpad_wm_path==target_wm&&transport.route_count==1&&
+		transport.route_path[0]==own_wm&&!transport.route_grabbed[0]&&
+		transport.input_count==2&&transport.input_path[0]==target_wm&&
+		transport.input_type[0]==EV_KEY&&transport.input_code[0]==BTN_LEFT&&
+		transport.input_value[0]==0;
+
+	/* The shell's own WM coming back must not revive a dead destination route. */
+	message.type=IPCBUS_MSG_UP;
+	shell_wm_changed(0,0,&message,&state);
+	ok&=!state.touchpad_wm_up&&!state.touchpad_kernel_grabbed&&
+		!state.touchpad_ungrab_pending&&transport.route_count==2&&
+		!transport.route_grabbed[1];
+
+	/* Only the destination WM's UP event may reacquire the route. */
+	shell_touchpad_wm_changed(0,0,&message,&state);
+	ok&=state.touchpad_wm_up&&state.touchpad_kernel_grabbed&&
+		desktop_shell_touchpad_enabled(&state.touchpad)&&
+		transport.route_count==3&&transport.route_path[2]==own_wm&&
+		transport.route_grabbed[2];
+
+	/* A restart of the shell's own WM is independent of the active target route. */
+	message.type=IPCBUS_MSG_HANGUP;
+	shell_wm_changed(0,0,&message,&state);
+	ok&=state.touchpad_wm_up&&state.touchpad_kernel_grabbed&&
+		transport.route_count==3;
+
+	/* Escape is the production disable path and clears the selected destination. */
+	message.type=IPCBUS_MSG_UP;
+	if(shell_handle_key(&state,KEY_ESC,1)<0)ok=false;
+	ok&=!state.touchpad_wm_path&&!state.touchpad_wm_up&&
+		!state.touchpad_kernel_grabbed&&
+		!desktop_shell_touchpad_enabled(&state.touchpad)&&transport.route_count==4&&
+		!transport.route_grabbed[3];
+
+	/* Lock entry releases a held pointer, while unlock reacquires only the target. */
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,.locked=true,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	transport=(shell_touchpad_test_transport){0};
+	shell_touchpad_lock_changed(&state,true);
+	ok&=!state.touchpad_kernel_grabbed&&
+		!desktop_shell_touchpad_enabled(&state.touchpad)&&
+		transport.route_count==1&&!transport.route_grabbed[0]&&
+		transport.input_count==2&&transport.input_value[0]==0;
+	state.locked=false;
+	shell_touchpad_lock_changed(&state,false);
+	ok&=state.touchpad_kernel_grabbed&&
+		desktop_shell_touchpad_enabled(&state.touchpad)&&transport.route_count==2&&
+		transport.route_grabbed[1];
+
+	/* Unlock with a disconnected input must wait for reopen before grabbing. */
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.locked=false,
+	};
+	input.fd=-1;
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	transport=(shell_touchpad_test_transport){0};
+	shell_touchpad_lock_changed(&state,false);
+	if(transport.route_count||state.touchpad_kernel_grabbed)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_DISCONNECTED_UNLOCK;
+	ok&=transport.route_count==0&&
+		!state.touchpad_kernel_grabbed&&desktop_shell_touchpad_enabled(&state.touchpad);
+
+	/* A reopened input stays on the phone until the destination retry deadline. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_retry_after_ms=500,
+	};
+	transport=(shell_touchpad_test_transport){0};
+	if(shell_touchpad_after_input_reopen(&state,&input,499)!=0||
+		state.touchpad_kernel_grabbed||transport.route_count)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_REOPEN_BACKOFF;
+	if(shell_touchpad_after_input_reopen(&state,&input,500)!=1||
+		!state.touchpad_kernel_grabbed||transport.route_count!=1||
+		!transport.route_grabbed[0])
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_REOPEN_BACKOFF;
+
+	/* A lock-time release retries while the lock is held, without reacquiring. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,.locked=true,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=1,.fail_send_remaining=2,
+	};
+	shell_touchpad_lock_changed(&state,true);
+	if(!state.touchpad_release_pending||state.touchpad_kernel_grabbed||
+		transport.send_failures!=2)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_RETRY;
+	transport.fail_send_remaining=0;
+	shell_touchpad_retry(&state,500);
+	if(state.touchpad_release_pending||state.touchpad.button_down||
+		state.touchpad_kernel_grabbed||transport.input_count!=2)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_RETRY;
+
+	/* A reopened input with a pending release stays open until delivery succeeds. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
+		.touchpad_retry_after_ms=0,
+	};
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=1,.fail_send_remaining=2,
+	};
+	if(shell_touchpad_after_input_reopen(&state,&input,500)!=0||input.fd!=3||
+		state.touchpad_kernel_grabbed||transport.route_count)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_REOPEN_RELEASE;
+
+	/* A later stop that completes a deferred escape release must clear the route. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
+		.touchpad_release_clear_route=true,
+	};
+	transport=(shell_touchpad_test_transport){0};
+	shell_touchpad_stop(&state,NULL,true);
+	if(state.touchpad_release_pending||state.touchpad_release_clear_route||
+		state.touchpad_wm_path||state.touchpad_wm_up)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_CLEAR_ROUTE;
+
+	/* A destination that keeps denying release input must stop retrying. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
+		.touchpad_release_retry_after_ms=100,
+		.touchpad_release_deadline_ms=500,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=1,.fail_send_remaining=100,
+	};
+	shell_touchpad_retry_release_at(&state,100);
+	if(!state.touchpad_release_pending||state.touchpad_release_attempts!=1)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF;
+	shell_touchpad_retry_release_at(&state,150);
+	if(transport.send_attempts!=2)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF;
+	shell_touchpad_retry_release_at(&state,500);
+	if(state.touchpad_release_pending||state.touchpad_wm_path||
+		desktop_shell_touchpad_enabled(&state.touchpad)||
+		transport.send_attempts!=2)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF;
+
+	/* The live 50 ms poll must also stop retrying a denied destination. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=1,.fail_send_remaining=1000,
+	};
+	for(unsigned attempt=0;attempt<120&&state.touchpad_release_pending;attempt++){
+		shell_touchpad_retry_release(&state);
+		usleep(50000);
+	}
+	if(state.touchpad_release_pending||transport.send_attempts>30)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF;
+
+	/* A transient destination failure must retry a stop release before route teardown. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=1,.fail_send_remaining=2,
+	};
+	shell_touchpad_stop(&state,NULL,false);
+	send_retry_ok&=transport.send_failures==2&&state.touchpad_release_pending&&
+		state.touchpad_kernel_grabbed==false&&state.touchpad_wm_path==target_wm;
+	transport.fail_send_remaining=0;
+	shell_touchpad_retry_release(&state);
+	send_retry_ok&=!state.touchpad_release_pending&&!state.touchpad_wm_path&&
+		transport.input_count==2&&transport.input_type[0]==EV_KEY&&
+		transport.input_value[0]==0&&transport.input_type[1]==EV_SYN;
+
+	/* A failed frame sync follows a delivered release and needs the same retry. */
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	transport=(shell_touchpad_test_transport){
+		.fail_send_number=2,.fail_send_remaining=2,
+	};
+	shell_touchpad_stop(&state,NULL,false);
+	send_retry_ok&=transport.send_failures==2&&state.touchpad_release_pending&&
+		!state.touchpad_kernel_grabbed&&state.touchpad_wm_path==target_wm;
+	transport.fail_send_remaining=0;
+	shell_touchpad_retry_release(&state);
+	send_retry_ok&=!state.touchpad_release_pending&&!state.touchpad_wm_path&&
+		transport.input_count==3&&transport.input_type[0]==EV_KEY&&
+		transport.input_value[0]==0&&transport.input_type[1]==EV_KEY&&
+		transport.input_type[2]==EV_SYN;
+	if(!send_retry_ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_SEND_RETRY;
+
+#ifdef CONFIG_FULL_SELFTEST
+	/* Drive the real idle timeout path; the test seam supplies WM activity. */
+	input.fd=3;
+	state=(shell_state){
+		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
+		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
+		.last_input_ms=1,
+		.prefs={.lock_enabled=true,.idle_lock_sec=1},
+	};
+	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
+	state.touchpad.button_down=true;
+	transport=(shell_touchpad_test_transport){0};
+	shell_idle_lock_test=true;
+	shell_check_idle_lock(&state,2002);
+	shell_idle_lock_test=false;
+	if(!state.locked||state.touchpad_kernel_grabbed||
+		transport.route_count!=1||transport.route_grabbed[0]||
+		transport.input_count<2||transport.input_value[0]!=0)
+		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+#endif
+
+	gui_wm_client_test_set_touchpad_hooks(NULL,NULL,NULL);
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_OTHER;
+	return failures;
 }

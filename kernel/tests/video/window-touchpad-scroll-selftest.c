@@ -7,13 +7,28 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
+#include"../../video/window/device-private.h"
 #include"../../video/window/seat-private.h"
 
 static unsigned window_touchpad_scroll_failures;
 /* Timestamp the fixture events carry, for the tap timing. */
 static uint64_t window_touchpad_scroll_now;
+
+static int window_touchpad_grab_race_result;
+
+extern void window_input_test_set_before_route_hook(
+	void(*hook)(input_dev*device)
+);
+
+static void window_touchpad_grab_race_hook(input_dev*device){
+	window_touchpad_grab_race_result=window_input_set_touchpad_grab(
+		&device->id,true
+	);
+}
 
 typedef struct window_touchpad_test_output{
 	display_device display;
@@ -23,6 +38,14 @@ typedef struct window_touchpad_test_output{
 	window_seat*seat;
 	void*buffer;
 }window_touchpad_test_output;
+
+typedef struct window_touchpad_registered_output{
+	display_device display;
+	display_mode mode;
+	device dev;
+	window_device*windowdev;
+	void*buffer;
+}window_touchpad_registered_output;
 
 static int window_touchpad_test_flush(device*dev,const area*dirty){
 	if(unlikely(!dev||!dirty))RET(EINVAL);
@@ -40,6 +63,24 @@ static display_driver window_touchpad_test_driver={
 		.type=DRIVER_DISPLAY,
 	},
 	.ops=&window_touchpad_test_ops,
+};
+
+static int window_touchpad_registered_flush(device*dev,const area*dirty){
+	if(unlikely(!dev||!dirty))RET(EINVAL);
+	return 0;
+}
+
+static const display_ops window_touchpad_registered_ops={
+	.flush=window_touchpad_registered_flush,
+};
+
+static display_driver window_touchpad_registered_driver={
+	.driver={
+		.id="window-touchpad-registered-output-test",
+		.name="Window touchpad registered output test",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&window_touchpad_registered_ops,
 };
 
 static void window_touchpad_scroll_event(
@@ -138,6 +179,64 @@ static void window_touchpad_test_output_destroy(window_touchpad_test_output*outp
 	if(output->display.registered)(void)display_device_unregister(&output->display);
 	free(output->buffer);
 	memzero(output,sizeof(*output));
+}
+
+static int window_touchpad_registered_output_init(
+	window_touchpad_registered_output*output
+){
+	int r;
+	if(unlikely(!output))RET(EINVAL);
+	memzero(output,sizeof(*output));
+	output->mode=(display_mode){
+		.id=0,.width=64,.height=48,.stride=256,
+		.buffer_length=64U*48U*4U,.format=FORMAT_RGBA8888,
+	};
+	if(unlikely(!(output->buffer=zalloc(output->mode.buffer_length))))RET(ENOMEM);
+	output->dev=(device){
+		.id="window-touchpad-registered-output-test",
+		.driver=&window_touchpad_registered_driver.driver,
+		.data=&output->display,.status=DEVICE_STARTED,
+	};
+	if((r=display_device_set_identity(
+		&output->display,"touchpad:phone-output",
+		DISPLAY_ENDPOINT_ROLE_INTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT
+	))!=0)goto fail;
+	if((r=display_device_init(
+		&output->display,&output->dev,output->buffer,
+		output->mode.buffer_length,&output->mode,1,0
+	))!=0)goto fail;
+	output->windowdev=window_device_find(&output->dev);
+	if(!output->windowdev){
+		r=ENODEV;
+		(void)display_device_unregister(&output->display);
+		goto fail;
+	}
+	return 0;
+	fail:
+	free(output->buffer);
+	memzero(output,sizeof(*output));
+	return r;
+}
+
+static void window_touchpad_registered_output_destroy(
+	window_touchpad_registered_output*output
+){
+	if(!output)return;
+	if(output->display.registered)(void)display_device_unregister(&output->display);
+	free(output->buffer);
+	memzero(output,sizeof(*output));
+}
+
+static unsigned window_touchpad_registered_source_count(
+	window_seat*seat,input_dev*device
+){
+	unsigned count=0;
+	if(!seat||!device)return 0;
+	for(size_t index=0;index<seat->source_capacity;index++){
+		window_seat_source*source=&seat->sources[index];
+		if(source->used&&source->device==device)count++;
+	}
+	return count;
 }
 
 static int window_touchpad_test_frame(
@@ -262,15 +361,118 @@ static void window_touchpad_grab_test(void){
 		count==1&&event.code==REL_X&&event.value==4,
 		"detaching the phone seat keeps the shell evdev stream alive"
 	);
+	if(!r)r=input_unregister_device(device);
+	window_touchpad_scroll_check(
+		r==0&&!device->registered,
+		"unplugging a grabbed touchpad unregisters it without leaving a stale grab"
+	);
+	if(!r)r=input_register_device(device);
+	window_touchpad_scroll_check(
+		r==0&&device->registered,
+		"reconnecting the touchpad creates a fresh input endpoint"
+	);
+	if(!r)r=window_input_set_touchpad_grab(&device->id,true);
 	if(!r)r=window_input_set_touchpad_grab(&device->id,false);
 	window_touchpad_scroll_check(
-		r==0,"leaving touchpad mode restores the source to the phone window seats"
+		r==0,
+		"the reconnected touchpad can detach and restore its phone route"
 	);
 	if(device->registered)window_touchpad_scroll_check(
 		input_unregister_device(device)==0,
-		"the touchpad grab fixture unregisters cleanly"
+		"the reconnected touchpad unregisters cleanly"
 	);
 	free(device);
+}
+
+static void window_touchpad_registered_grab_test(void){
+	window_touchpad_registered_output output;
+	input_dev*device=calloc(1,sizeof(*device));
+	input_event_data event={
+		.type=EV_REL,.code=REL_X,.value=6,
+	};
+	input_event_data queued;
+	const unsigned source_id=0x4753U;
+	size_t count;
+	int r;
+
+	r=window_touchpad_registered_output_init(&output);
+	window_touchpad_scroll_check(
+		r==0&&output.windowdev&&output.windowdev->seat,
+		"register a real synthetic phone output and seat for touchpad routing"
+	);
+	if(r||!output.windowdev||!output.windowdev->seat){
+		free(device);
+		window_touchpad_registered_output_destroy(&output);
+		return;
+	}
+	if(!device){
+		window_touchpad_scroll_check(false,"allocate the registered touchpad fixture");
+		window_touchpad_registered_output_destroy(&output);
+		return;
+	}
+	device->name="window-touchpad-registered-input-test";
+	device->id=(input_id){
+		.bustype=BUS_VIRTUAL,.vendor=0x4155,.product=source_id,.version=1,
+	};
+	device->kind=INPUT_DEVICE_TOUCHPAD;
+	if(input_set_capability(device,EV_REL,REL_X)!=0||
+		input_set_capability(device,EV_SYN,SYN_REPORT)!=0)
+		r=EINVAL;
+	if(!r)r=input_register_device(device);
+	window_touchpad_scroll_check(
+		r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==1,
+		"the production input handler attaches the touchpad to the phone seat"
+	);
+	window_touchpad_grab_race_result=ENOENT;
+	window_input_test_set_before_route_hook(window_touchpad_grab_race_hook);
+	input_event(device,EV_REL,REL_X,event.value);
+	input_event(device,EV_SYN,SYN_REPORT,0);
+	for(unsigned wait=0;window_touchpad_grab_race_result==ENOENT&&wait<100;wait++)
+		task_yield();
+	window_input_test_set_before_route_hook(NULL);
+	window_touchpad_scroll_check(
+		window_touchpad_grab_race_result==0&&
+		window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+		"a grab racing a dequeued frame suppresses its later phone-seat delivery"
+	);
+	input_event(device,EV_REL,REL_X,event.value);
+	input_event(device,EV_SYN,SYN_REPORT,0);
+	if(!r)r=window_input_set_touchpad_grab(&device->id,true);
+	task_yield();
+	task_yield();
+	window_touchpad_scroll_check(
+		r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+		"touchpad mode removes the source and drops a frame queued before the grab"
+	);
+	input_event(device,EV_REL,REL_X,event.value);
+	count=input_fetch_events(device,&queued,1);
+	window_touchpad_scroll_check(
+		count==1&&queued.type==EV_REL&&queued.code==REL_X&&queued.value==event.value&&
+		window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+		"a grabbed touchpad keeps its evdev stream readable"
+	);
+	if(device->registered)r=input_unregister_device(device);
+	window_touchpad_scroll_check(
+		r==0&&!device->registered&&
+		window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+		"disconnecting a grabbed touchpad removes its phone-seat source"
+	);
+	if(!r)r=input_register_device(device);
+	window_touchpad_scroll_check(
+		r==0&&device->registered&&
+		window_touchpad_registered_source_count(output.windowdev->seat,device)==1,
+		"reopening the touchpad recreates one phone-seat source"
+	);
+	if(!r)r=window_input_set_touchpad_grab(&device->id,true);
+	if(!r)r=window_input_set_touchpad_grab(&device->id,false);
+	window_touchpad_scroll_check(
+		r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==1&&
+		window_seat_route_input(output.windowdev->seat,device,&event)==0,
+		"leaving touchpad mode restores the reopened source to the phone seat"
+	);
+	if(device->registered)(void)input_unregister_device(device);
+	free(device);
+	window_touchpad_registered_output_destroy(&output);
 }
 
 static int window_touchpad_scroll_selftest(void){
@@ -425,6 +627,7 @@ static int window_touchpad_scroll_selftest(void){
 	);
 	window_touchpad_handoff_test();
 	window_touchpad_grab_test();
+	window_touchpad_registered_grab_test();
 	free(compositor);
 	free(source);
 	free(routed);

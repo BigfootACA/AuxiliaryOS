@@ -74,23 +74,7 @@ $(O)/user/desktop-shell.elf: $(target-user-desktop-shell)
 
 # The shell's own window is LVGL's; this tests the layout and registry modules it draws from.
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/axis-navigation.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/input-options.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/touchpad.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-list.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-shortcuts.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/keyboard-grid.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/controller-keyboard.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/ime-host.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/taskbar.c.o
-target-user-desktop-shell-selftest += $(O)/user/app-launcher/builtin.a
-target-user-desktop-shell-selftest += $(O)/user/libgui.so
-target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
-target-user-desktop-shell-selftest += $(O)/user/libmxml.so
-target-user-desktop-shell-selftest += $(O)/user/libmime.so
+target-user-desktop-shell-selftest += $(target-user-desktop-shell)
 
 target-flags-user-desktop-shell-tests-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
