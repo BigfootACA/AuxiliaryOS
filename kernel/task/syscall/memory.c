@@ -126,7 +126,7 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 		has_bit(backing->flags,FILE_WRITE)&&backing->type==FILE_NORMAL){
 		file_perm_change*change=file_perm_change_begin(backing);
 		if(!change){file_unref(backing);return -ENOMEM;}
-		r=file_remove_caps_locked(backing);
+		r = file_drop_privs_locked(backing);
 		file_perm_change_end(change);
 		if(r){file_unref(backing);return -r;}
 	}
@@ -172,6 +172,45 @@ static intn_t sys_mremap(uintn_t addr,uintn_t old,uintn_t new,uintn_t flags,uint
 	return result?(intn_t)result:-ENOMEM;
 }
 
+static int mprotect_drop_shared_privs(mm_struct *mm, uintn_t start, size_t len)
+{
+	uintn_t end = start + len, cur = start, next;
+	vm_area *area;
+
+	if (end < start)
+		return SETERR(EINVAL);
+	for (cur = start; cur < end; cur = next) {
+		file *backing = NULL;
+		file_perm_change *change = NULL;
+		int r;
+
+		spinlock_lock(&mm->lock);
+		area = mm_find_area_locked(mm, cur);
+		if (!area || area->start > cur) {
+			spinlock_unlock(&mm->lock);
+			return SETERR(ENOMEM);
+		}
+		next = MIN(area->end, end);
+		if ((area->flags & VM_SHARED) && area->backing &&
+		    area->backing->type == FILE_NORMAL)
+			backing = file_ref(area->backing);
+		spinlock_unlock(&mm->lock);
+		if (!backing)
+			continue;
+		change = file_perm_change_begin(backing);
+		if (!change) {
+			r = ENOMEM;
+		} else {
+			r = file_drop_privs_locked(backing);
+			file_perm_change_end(change);
+		}
+		file_unref(backing);
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
 static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	int r;
@@ -180,7 +219,14 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 	if(len==0||addr%PAGE_SIZE)return -EINVAL;
 	if((r=security_file_mprotect(mm,addr,len,prot)))return -r;
 	r=mm_protect_area(mm,addr,len,prot_of(prot));
-	return r==0?0:-r;
+	if (r != 0)
+		return -r;
+	if (prot & PROT_WRITE) {
+		r = mprotect_drop_shared_privs(mm, addr, len);
+		if (r)
+			return -r;
+	}
+	return 0;
 }
 
 static bool range_mapped(mm_struct*mm,uintn_t start,uintn_t end){

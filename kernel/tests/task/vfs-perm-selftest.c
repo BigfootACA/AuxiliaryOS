@@ -5,11 +5,19 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <string.h>
+#include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/fs/perm.h>
+#include <kernel/mm/memory.h>
+#include <kernel/mm/vma.h>
 #include <kernel/task/exec.h>
+#include <kernel/task/fd.h>
+#include <kernel/task/syscall.h>
+#include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 #include <sys/mount.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 
 static unsigned int passed, failed;
@@ -64,6 +72,18 @@ static void fixture_close(struct vfs_perm_fixture *fixture)
 		file_unref(fixture->mount);
 		fixture->mount = NULL;
 	}
+}
+
+static void attach_mm(task *current, mm_struct *mm)
+{
+	uintn_t flags = irq_save();
+
+	current->mm = mm;
+	if (mm)
+		mm_activate(mm);
+	else
+		mm_deactivate();
+	irq_restore(flags);
 }
 
 static bool nosuid_setuid;
@@ -139,11 +159,121 @@ out:
 	fixture_close(&fixture);
 }
 
+static void test_shared_mapping_drops_privileges(void)
+{
+	struct vfs_perm_fixture fixture = { 0 };
+	file *mapped = NULL, *protected = NULL;
+	file_perm permissions;
+	task *current = task_current();
+	fd_table *saved_files = current ? current->files : NULL, *files = NULL;
+	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
+	u32 saved_caps = current ? current->cap_effective : 0;
+	uid_t saved_euid = current ? current->euid : 0;
+	int mapped_fd = -1, protected_fd = -1, result;
+	bool attached = false;
+
+	if (!current || !fixture_open(&fixture)) {
+		check(false, "create the shared mapping privilege fixture");
+		return;
+	}
+	check(!file_create(fixture.mount, &mapped, "mapped-file",
+				  FILE_RW, 06755),
+		"create a set-id file for shared mmap");
+	check(!file_create(fixture.mount, &protected, "mprotect-file",
+				  FILE_RW, 06755),
+		"create a set-id file for shared mprotect");
+	if (!mapped || !protected || !current->files) {
+		check(false, "allocate the shared mapping privilege state");
+		goto out;
+	}
+	files = fdtable_new();
+	mm = mm_new();
+	if (!files || !mm) {
+		check(false, "allocate the shared mapping privilege state");
+		goto out;
+	}
+	saved_files = current->files;
+	saved_mm = current->mm;
+	saved_euid = current->euid;
+	saved_caps = current->cap_effective;
+	current->files = files;
+	attach_mm(current, mm_ref(mm));
+	attached = true;
+	current->euid = 1000;
+	current->cap_effective = 0;
+	mapped_fd = fd_install(file_ref(mapped), 0, 0);
+	protected_fd = fd_install(file_ref(protected), 0, 0);
+	if (mapped_fd < 0)
+		result = mapped_fd;
+	else
+		result = syscall_dispatch(SYS_mmap, 0x3c000000, PAGE_SIZE,
+					  PROT_READ | PROT_WRITE,
+					  MAP_SHARED | MAP_FIXED, mapped_fd, 0);
+	check(result == 0x3c000000,
+		"shared writable mmap succeeds for a writable descriptor");
+	memzero(&permissions, sizeof(permissions));
+	check(!file_get_perm(mapped, &permissions) &&
+		!(permissions.mode & (S_ISUID | S_ISGID)),
+		"shared writable mmap drops set-id mode bits");
+	file_perm_fini(&permissions);
+	if (result == 0x3c000000)
+		check(!syscall_dispatch(SYS_munmap, 0x3c000000, PAGE_SIZE,
+					0, 0, 0, 0),
+			"unmap the shared writable mapping");
+	if (protected_fd < 0)
+		result = protected_fd;
+	else
+		result = syscall_dispatch(SYS_mmap, 0x3c100000, PAGE_SIZE,
+					  PROT_READ,
+					  MAP_SHARED | MAP_FIXED, protected_fd, 0);
+	check(result == 0x3c100000,
+		"shared read-only mmap succeeds before mprotect");
+	if (result == 0x3c100000)
+		result = syscall_dispatch(SYS_mprotect, 0x3c100000, PAGE_SIZE,
+					   PROT_READ | PROT_WRITE, 0, 0, 0);
+	check(result == 0, "shared mprotect can add write access");
+	memzero(&permissions, sizeof(permissions));
+	check(!file_get_perm(protected, &permissions) &&
+		!(permissions.mode & (S_ISUID | S_ISGID)),
+		"shared mprotect drops set-id mode bits");
+	file_perm_fini(&permissions);
+	if (result == 0)
+		check(!syscall_dispatch(SYS_munmap, 0x3c100000, PAGE_SIZE,
+					0, 0, 0, 0),
+			"unmap the shared mprotect mapping");
+out:
+	if (mapped_fd >= 0)
+		(void)fd_close(mapped_fd);
+	if (protected_fd >= 0)
+		(void)fd_close(protected_fd);
+	current->euid = saved_euid;
+	current->cap_effective = saved_caps;
+	if (attached) {
+		attach_mm(current, saved_mm);
+		mm_unref(mm);
+	}
+	current->files = saved_files;
+	if (files)
+		fdtable_unref(files);
+	if (mm)
+		mm_unref(mm);
+	if (mapped) {
+		(void)file_remove(mapped);
+		file_unref(mapped);
+	}
+	if (protected) {
+		(void)file_remove(protected);
+		file_unref(protected);
+	}
+	fixture_close(&fixture);
+}
+
 static int vfs_perm_selftest(void)
 {
 	passed = 0;
 	failed = 0;
 	test_nosuid_remount();
+	test_shared_mapping_drops_privileges();
 	log_info("vfs permission self test done: %u passed, %u failed",
 		 passed, failed);
 	return failed ? EIO : 0;
