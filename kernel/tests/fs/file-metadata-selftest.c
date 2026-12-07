@@ -331,7 +331,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"remount persisted FAT metadata image"))goto out;
 	if(!check(file_lookup(mount->root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
 	check(
-		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0644&&actual->attributes==expected->attributes&&
+		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0444&&actual->attributes==expected->attributes&&
 		actual->allocated_size==3*BLOCK_SECTOR_SIZE&&
 		actual->times.access==1709164800&&actual->times.access_nsec==0&&actual->times.modify==1709294402&&actual->times.modify_nsec==0&&
 		actual->birth==expected->birth&&actual->birth_nsec==340000000,
