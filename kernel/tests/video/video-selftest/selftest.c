@@ -40,6 +40,9 @@ static int video_selftest(void){
 	test_window_seat_routing();
 	test_kiosk_guard();
 	test_window_safe_area();
+#ifdef CONFIG_FULL_SELFTEST
+	test_bootlogo_handoff();
+#endif
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 	return failed?EIO:0;
 }

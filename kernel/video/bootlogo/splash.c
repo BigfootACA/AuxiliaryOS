@@ -31,6 +31,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<kernel/video/screen.h>
@@ -45,6 +46,8 @@
 #define BOOTLOGO_LEAVE_MS 520U
 /* Nothing took the screen over (a text-only boot, or the interface died): give it back to the console. */
 #define BOOTLOGO_TIMEOUT_MS 60000U
+/* Bound a missed hardware notification without polling the compositor. */
+#define BOOTLOGO_RELEASE_WAIT_MS 2000U
 /* The lockup's gap is 25.6 of the logo's 96 units, as data/icons draws them side by side. */
 #define BOOTLOGO_GAP_NUM 4
 #define BOOTLOGO_GAP_DEN 15
@@ -103,8 +106,11 @@ typedef struct bootlogo_splash{
 	bootlogo_pose target;
 	bootlogo_plane base;
 	bootlogo_plane planes[BOOTLOGO_ARTS][BOOTLOGO_MAX_LAYERS];
+	/* Keep a replaced display alive while its owned layers drain. */
+	device*release_display;
 	bool planes_active;
 	bool planes_reported,planes_failed;
+	bool planes_release_pending,planes_release_warned,planes_release_failed;
 	bool retry_frame;
 	bool frame_started;
 	bool frame_completed;
@@ -357,23 +363,67 @@ static int splash_clear_outside(screen*scr,const area*old,const area*now){
 	return 0;
 }
 
+static int splash_plane_destroy_locked(display_layer*layer){
+	return display_layer_destroy_owned(layer,&splash);
+}
+
 static void splash_planes_release_locked(void){
+	device*released_display=splash.release_display;
+	int last=0,failure=0;
+	bool pending=false,terminal=false;
+	if(splash.planes_release_failed)return;
 	for(size_t art=0;art<BOOTLOGO_ARTS;art++)for(size_t mask=0;mask<BOOTLOGO_MAX_LAYERS;mask++){
 		bootlogo_plane*plane=&splash.planes[art][mask];
 		if(plane->layer){
-			if(display_layer_destroy_owned(plane->layer,&splash)!=0)continue;
-			plane->layer=NULL;
+			last=splash_plane_destroy_locked(plane->layer);
+			if(last){
+				if(last==ENODEV)plane->layer=NULL;
+				else if(last==EBUSY)pending=true;
+				else terminal=true;
+				if(last!=ENODEV&&!failure)failure=last;
+				if(last!=ENODEV)continue;
+			}
+			if(plane->layer)plane->layer=NULL;
 		}
 		free(plane->pixels);
 		free(plane->spare);
 		*plane=(bootlogo_plane){0};
 	}
-	if(splash.base.layer&&display_layer_destroy_owned(splash.base.layer,&splash)==0)
-		splash.base.layer=NULL;
+	if(splash.base.layer){
+		last=splash_plane_destroy_locked(splash.base.layer);
+		if(last){
+			if(last==ENODEV)splash.base.layer=NULL;
+			else if(last==EBUSY)pending=true;
+			else terminal=true;
+			if(last!=ENODEV&&!failure)failure=last;
+		}
+		else splash.base.layer=NULL;
+	}
 	if(!splash.base.layer){
 		free(splash.base.pixels);
 		splash.base=(bootlogo_plane){0};
 		splash.planes_active=false;
+	}
+	if(terminal){
+		splash.planes_release_failed=true;
+		splash.planes_release_pending=false;
+		log_warn("bootlogo layer release failed: %s",strerror(failure));
+	}else if(pending){
+		splash.planes_release_pending=true;
+		if(!splash.planes_release_warned){
+			log_warn("deferred bootlogo layer release: %s",strerror(failure));
+			splash.planes_release_warned=true;
+		}
+	}else if(failure){
+		splash.planes_release_failed=true;
+		splash.planes_release_pending=false;
+		log_warn("bootlogo layer release failed: %s",strerror(failure));
+	}else{
+		splash.planes_release_pending=false;
+		splash.planes_release_warned=false;
+		splash.planes_release_failed=false;
+		splash.release_display=NULL;
+		if(released_display)log_info("bootlogo handoff complete: all layers released");
 	}
 }
 
@@ -611,6 +661,11 @@ static int splash_attach_locked(device*dev){
 	int r;
 	log_debug("attach %s",dev?dev->id:"none");
 	if(splash.display||splash.state>=BOOTLOGO_DONE)return EALREADY;
+	if(splash.planes_release_failed)return EBUSY;
+	if(splash.planes_release_pending){
+		splash_planes_release_locked();
+		if(splash.planes_release_pending)return EBUSY;
+	}
 	if(!display_from_device(dev)||!(scr=display_get_screen(dev)))return ENODEV;
 	r=screen_get_info(scr,&info);
 	display_put_screen(scr);
@@ -711,6 +766,7 @@ static void splash_finish_locked(bool console){
 		if(screen_fill_screen(scr,bootlogo_color(0xFF000000U))==0)(void)screen_flush(scr);
 		display_put_screen(scr);
 	}
+	if(splash.display)splash.release_display=splash.display;
 	splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
 	splash_planes_release_locked();
 	bootlogo_masks_free(&splash.logo);
@@ -718,6 +774,12 @@ static void splash_finish_locked(bool console){
 	free(splash.frame);
 	splash.frame=NULL,splash.frame_capacity=0;
 	if(console)splash_restore_consoles();
+}
+
+static bool splash_timeout_finish_locked(void){
+	log_debug("no interface took the screen over; it goes back to the console");
+	splash_finish_locked(true);
+	return splash.planes_release_pending;
 }
 
 /* A console owner keeps the logo off the output and postpones the hand-off. */
@@ -741,10 +803,28 @@ static int bootlogo_thread(void*unused){
 	(void)unused;
 	for(;;){
 		uint64_t now;
-		bool changed;
+		bool changed,pending;
 
 		splash_lock_take();
 		if(splash.state==BOOTLOGO_DONE){
+			display_device*display;
+			uint64_t epoch;
+			splash_planes_release_locked();
+			pending=splash.planes_release_pending;
+			display= pending?display_from_device(splash.release_display):NULL;
+			epoch=display?display_compose_epoch(display):0;
+			if(pending&&display){
+				splash_lock_drop();
+				/* A refused destroy is retried by the compositor's real idle event. */
+				(void)display_compose_wait(display,epoch,BOOTLOGO_RELEASE_WAIT_MS);
+				continue;
+			}
+			if(pending){
+				/* Every pending layer must retain the display it belongs to. */
+				splash.planes_release_pending=false;
+				splash.planes_release_failed=true;
+				log_warn("deferred bootlogo layer release has no display");
+			}
 			splash_lock_drop();
 			break;
 		}
@@ -761,9 +841,21 @@ static int bootlogo_thread(void*unused){
 				splash.console_deferred=true;
 				splash.deadline_ms=now+BOOTLOGO_FRAME_MS;
 			}else{
-				log_debug("no interface took the screen over; it goes back to the console");
-				splash_finish_locked(true);
+				display_device*display;
+				uint64_t epoch;
+				pending=splash_timeout_finish_locked();
+				display=pending?display_from_device(splash.release_display):NULL;
+				epoch=display?display_compose_epoch(display):0;
+				if(pending&&!display){
+					splash.planes_release_pending=false;
+					splash.planes_release_failed=true;
+					log_warn("deferred bootlogo layer release has no display");
+				}
 				splash_lock_drop();
+				if(pending&&display){
+					(void)display_compose_wait(display,epoch,BOOTLOGO_RELEASE_WAIT_MS);
+					continue;
+				}
 				break;
 			}
 		}
@@ -842,6 +934,108 @@ void bootlogo_done(void){
 	splash_lock_drop();
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct bootlogo_test_release{
+	display_device*display;
+	wait_queue wait;
+	volatile bool requested;
+}bootlogo_test_release;
+
+static int bootlogo_test_release_worker(void*argument){
+	bootlogo_test_release*release=argument;
+	uintn_t screen_flags,layer_flags;
+	if(wait_event(&release->wait,release->requested))return EINTR;
+	screen_flags=spinlock_lock_irqsave(&release->display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&release->display->layer_lock);
+	display_compose_drop_locked(release->display);
+	spinlock_unlock_irqrestore(&release->display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&release->display->screen.lock,screen_flags);
+	return 0;
+}
+
+int bootlogo_test_handoff(device*dev){
+	display_device*display=display_from_device(dev);
+	display_layer*layer=NULL;
+	display_layer_state state={.opacity=255,.visible=true};
+	bootlogo_test_release release={
+		.display=display,
+		.wait=wait_queue_initiator("bootlogo-test-release"),
+	};
+	task*worker=NULL;
+	uint8_t*pixels=NULL;
+	int r=0,status=-1;
+	bool busy=false,composing=false,worker_started=false,layer_alive=false;
+	if(!dev||!display)return EINVAL;
+	if(!(pixels=malloc(16)))return ENOMEM;
+	r=display_layer_create_owned_with_state(
+		dev,&layer,DISPLAY_LAYER_ID_AUTO,pixels,sizeof(uint32_t)*4,2,2,8,
+		FORMAT_BGRA8888,&state,&splash
+	);
+	if(!r){
+		uintn_t screen_flags,layer_flags;
+		screen_flags=spinlock_lock_irqsave(&display->screen.lock);
+		layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+		display_compose_hold_locked(display);
+		composing=true;
+		spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+		spinlock_unlock_irqrestore(&display->screen.lock,screen_flags);
+		worker=task_create_kernel_ex(
+			"bootlogo-test-release",bootlogo_test_release_worker,
+			&release,TASK_PRIORITY_DEFAULT,false
+		);
+		if(!worker)r=EIO;
+		else if((r=task_start(worker))!=0)r=EIO;
+		else worker_started=true;
+	}
+	if(!r){
+		splash_lock_take();
+		if(splash.display||splash.planes_release_pending||splash.planes_release_failed)r=EBUSY;
+		else{
+			splash.state=BOOTLOGO_SHOWN;
+			splash.display=dev;
+			splash.planes[0][0]=(bootlogo_plane){
+				.layer=layer,.pixels=pixels,.capacity=16,.width=2,.height=2,
+			};
+			splash.planes_active=true;
+			busy=display_layer_destroy_owned(layer,&splash)==EBUSY;
+			if(!busy)r=EIO;
+			splash_finish_locked(false);
+		}
+		splash_lock_drop();
+	}
+	if(worker_started){
+		release.requested=true;
+		(void)wait_queue_wake_all(&release.wait);
+		if(!r)r=bootlogo_thread(NULL);
+		if(task_join(worker,&status)&&!r)r=EIO;
+	}
+	if(worker&&!worker_started)task_free(worker);
+	if(composing&&!worker_started){
+		uintn_t screen_flags,layer_flags;
+		screen_flags=spinlock_lock_irqsave(&display->screen.lock);
+		layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+		display_compose_drop_locked(display);
+		spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+		spinlock_unlock_irqrestore(&display->screen.lock,screen_flags);
+	}
+	if(!r&&status)r=EIO;
+	if(!r&&display_layer_count(dev))r=EIO;
+	splash_lock_take();
+	splash_planes_release_locked();
+	if(!r&&display_layer_count(dev))r=EIO;
+	splash.state=BOOTLOGO_DONE;
+	splash.display=NULL,splash.release_display=NULL;
+	splash.drawn_on=NULL,splash.drawn=false;
+	splash.planes_release_pending=false,splash.planes_release_warned=false;
+	splash.planes_release_failed=false,splash.planes_active=false;
+	layer_alive=splash.planes[0][0].layer!=NULL;
+	splash_lock_drop();
+	if(layer&&!layer_alive&&display_layer_count(dev)==0)pixels=NULL;
+	if(pixels)free(pixels);
+	return r;
+}
+#endif
+
 static bool splash_firmware_display(const device*dev){
 	return dev&&dev->driver&&dev->driver->features.early;
 }
@@ -851,9 +1045,31 @@ static int bootlogo_display_added(device*dev){
 	if(!bootlogo_enabled)return 0;
 	if(!dev||(dev->status!=DEVICE_PROBING&&dev->status!=DEVICE_STARTED))return ENODEV;
 	splash_lock_take();
+	if(splash.planes_release_pending){
+		splash_planes_release_locked();
+		if(splash.planes_release_pending){
+			splash_lock_drop();
+			return EBUSY;
+		}
+	}
+	if(splash.planes_release_failed){
+		splash_lock_drop();
+		return EBUSY;
+	}
 	/* A native display replaces the firmware's framebuffer, even one that never retires it. */
-	if(splash.display&&splash.display!=dev&&splash_firmware_display(splash.display)&&!splash_firmware_display(dev))
-		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false,splash_planes_release_locked();
+	if(splash.display&&splash.display!=dev&&splash_firmware_display(splash.display)&&!splash_firmware_display(dev)){
+		splash.release_display=splash.display;
+		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+		splash_planes_release_locked();
+		if(splash.planes_release_pending){
+			splash_lock_drop();
+			return EBUSY;
+		}
+	}
+	if(splash.planes_release_failed){
+		splash_lock_drop();
+		return EBUSY;
+	}
 	r=splash.state<BOOTLOGO_DONE?splash_attach_locked(dev):EALREADY;
 	splash_lock_drop();
 	return r==EALREADY||r==ENODEV?0:r;
@@ -861,7 +1077,12 @@ static int bootlogo_display_added(device*dev){
 
 static int bootlogo_display_removed(device*dev){
 	splash_lock_take();
-	if(splash.display==dev)splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false,splash_planes_release_locked();
+	if(splash.display==dev){
+		splash.release_display=dev;
+		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+		splash_planes_release_locked();
+	}
+	if(splash.release_display==dev&&splash.planes_release_pending)splash_planes_release_locked();
 	if(splash.held==dev)splash.held=NULL;
 	splash_lock_drop();
 	return 0;

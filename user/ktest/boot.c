@@ -395,6 +395,17 @@ static char*const desktop_smoke_argv[]={
 	"desktop-smoke",NULL,
 };
 
+static char*const bootlogo_handoff_argv[]={
+	"/bin/sh","-c",
+	"echo 'bootlogo handoff begin'; "
+	"/bin/window-manager --display 0 --mode desktop >/tmp/bootlogo-wm.log 2>&1 & "
+	"wm_pid=$!; sleep 1; "
+	"/bin/desktop-shell --display 0 --mode desktop --once || exit 71; "
+	"kill $wm_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+	"echo BOOTLOGO_HANDOFF_OK",
+	"bootlogo-handoff",NULL,
+};
+
 static char*const desktop_pressure_argv[]={
 	"/bin/sh","-c",
 	"echo 'desktop pressure begin'; "
@@ -668,6 +679,7 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--network-peer-server"))return run("/bin/sh",network_peer_server_argv);
 	if(!strcmp(mode,"--network-peer-client"))return run("/bin/sh",network_peer_client_argv);
 	if(!strcmp(mode,"--desktop-smoke"))return run("/bin/sh",desktop_smoke_argv);
+	if(!strcmp(mode,"--bootlogo-handoff"))return run("/bin/sh",bootlogo_handoff_argv);
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
 	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
 	if(!strcmp(mode,"--telegram-bot-test")){

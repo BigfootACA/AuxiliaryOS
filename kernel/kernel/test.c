@@ -41,6 +41,7 @@ static const struct{
 	{"network_peer_server","--network-peer-server",false,false},
 	{"network_peer_client","--network-peer-client",false,true},
 	{"desktop_smoke_test","--desktop-smoke",false,true},
+	{"bootlogo_handoff_test","--bootlogo-handoff",false,true},
 	{"desktop_pressure_test","--desktop-pressure",false,true},
 	{"package_test","--package-test",false,true},
 	// telegram_bot_test=PORT:TOKEN:EXPECTED: the mock API server and the answer

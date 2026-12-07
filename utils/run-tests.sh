@@ -124,7 +124,7 @@ FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
-VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
+VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
@@ -316,6 +316,7 @@ case_groups(){
 		adb-reboot|adb)printf '%s\n' adb;;
 		virtio-gpu|virtio)printf '%s\n' virtio;;
 		video-memory|video)printf '%s\n' video;;
+		bootlogo-handoff|bootlogo)printf '%s\n' bootlogo;;
 		hive-parsing|hive)printf '%s\n' hive;;
 		registry-editor|registry)printf '%s\n' registry;;
 		window-manager|window)printf '%s\n' window;;
@@ -628,6 +629,7 @@ group_runs_case(){
 		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
 		all-smp1)group_selected drivers;;
 		video-memory)group_matches_case video;;
+		bootlogo-handoff)group_matches_case bootlogo;;
 		window-manager|window-caps)group_matches_case window;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
 		all-smp1)group_matches_case boot;;
@@ -1052,7 +1054,7 @@ run_case(){
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		compress-kernel|compress-initramfs|httpd|video-memory)memory=256;;
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
-		ff-handheld|ff-handheld-smoke)memory=512;;
+		ff-handheld|ff-handheld-smoke|bootlogo-handoff)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
@@ -3445,13 +3447,22 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'the RAM framebuffer received a Linux framebuffer device'
 
 run_case "video-memory" 1 yes \
-	"loglevel=6 driver_selftest=video,pixel-format kernel_only_test"
+	"loglevel=6 bootlogo=0 driver_selftest=video,pixel-format kernel_only_test"
 expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'video self test done: [1-9][0-9]* passed, 0 failed' \
 	'MMIO and Normal-NC framebuffer pixel paths pass'
 expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'pixel format self test done: [1-9][0-9]* passed, 0 failed' \
 	'DRM formats and media layouts validate'
+
+run_case "bootlogo-handoff" 1 yes \
+	"loglevel=6 bootlogo=1 bootlogo_handoff_test" gpu
+expect_in "bootlogo-handoff" "$LOGDIR/bootlogo-handoff.log" \
+	'BOOTLOGO_HANDOFF_OK' \
+	'the desktop handoff test reaches an orderly shell exit'
+expect_in "bootlogo-handoff" "$LOGDIR/bootlogo-handoff.log" \
+	'bootlogo handoff complete: all layers released' \
+	'bootlogo-owned layers drain before the desktop handoff completes'
 
 run_case "uas" 2 yes \
 	"loglevel=6 driver_selftest=usb,usb-storage,usb-composition,uas-qemu kernel_only_test" uas
@@ -4348,6 +4359,9 @@ expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1 ack=1' \
 	'desktop smoke executes the real handheld app, fullscreen, input and lifecycle path'
+expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
+	'bootlogo handoff complete: all layers released' \
+	'bootlogo-to-desktop handoff leaves no bootlogo-owned layers'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \
