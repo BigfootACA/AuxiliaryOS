@@ -931,6 +931,7 @@ static void test_multiple_sensors_per_device(void){
 	};
 	struct sensor_channel*first_channel=NULL,*second_channel=NULL;
 	struct sensor_channel*resolved=NULL;
+	of_phandle_args bridge_args;
 	device consumer={0};
 	int64_t value;
 	if(sensor_sim_init(&first,channels,1)||sensor_sim_init(&second,channels,1)){
@@ -963,6 +964,18 @@ static void test_multiple_sensors_per_device(void){
 	resolved=sensor_channel_get_index(&consumer,0);
 	check(!resolved&&errno==EEXIST,"reject ambiguous shared-device DT translation");
 	if(resolved){sensor_channel_put(resolved);resolved=NULL;}
+	second.sensor.thermal_bridge=true;
+	resolved=sensor_channel_get_index(&consumer,0);
+	check(resolved&&!sensor_channel_read(resolved,&value)&&value==123,
+		"an io lookup takes the provider rather than its thermal bridge");
+	if(resolved){sensor_channel_put(resolved);resolved=NULL;}
+	if(!of_parse_phandle_with_args(&consumer.of,"io-channels","#io-channel-cells",0,&bridge_args)){
+		resolved=sensor_channel_get_of(&bridge_args);
+		check(resolved&&!sensor_channel_read(resolved,&value)&&value==456,
+			"a thermal lookup takes the thermal bridge rather than the provider");
+		if(resolved){sensor_channel_put(resolved);resolved=NULL;}
+	}else check(false,"parse the shared-device DT channel");
+	second.sensor.thermal_bridge=false;
 	second.of_xlate_error=ENOENT;
 	resolved=sensor_channel_get_index(&consumer,0);
 	check(resolved&&!sensor_channel_read(resolved,&value)&&value==123,

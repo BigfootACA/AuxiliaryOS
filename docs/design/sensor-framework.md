@@ -24,7 +24,11 @@ credential change no longer yields records to the new ids.
 
 Thermal providers publish directly through the native sensor core. Thermal
 zones, sysfs and ipcbus consumers acquire their provider channel by Device Tree
-phandle; there is no separate thermal provider registry.
+phandle; there is no separate thermal provider registry. A thermal provider
+that shares its Device Tree node with an ADC publishes a bridge sensor beside
+the ADC's own. When both accept a channel, `io-channels` lookups take the ADC
+and `thermal-sensors` lookups take the bridge; two sensors of the same kind
+that accept one channel remain ambiguous.
 
 ## Later
 

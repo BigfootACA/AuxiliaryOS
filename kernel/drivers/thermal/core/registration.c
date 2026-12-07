@@ -32,6 +32,7 @@ static int thermal_native_xlate(struct sensor_device*sensor,const of_phandle_arg
 	if(!thermal||!args||!channel||args->args_count>1)return EINVAL;
 	value=args->args_count?args->args[0]:thermal->channel_base;
 	if(value<thermal->channel_base||value-thermal->channel_base>=thermal->channels)return ERANGE;
+	if(thermal->ops->owns_channel&&!thermal->ops->owns_channel(thermal,value))return ENOENT;
 	*channel=value-thermal->channel_base;
 	return 0;
 }

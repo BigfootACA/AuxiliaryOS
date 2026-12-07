@@ -323,6 +323,12 @@ static int qcom_adc_tm_gen3_test(void){
 			"read the configured ADC channel through TM");
 		thermal_sensor_put(sensor);
 	}
+	if(!fdt_setprop_u32(tree,consumer_node,"thermal-sensors",1)&&
+		!fdt_appendprop_u32(tree,consumer_node,"thermal-sensors",0x300)){
+		sensor=thermal_sensor_get(&consumer,NULL);
+		check(!sensor,"the TM provider claims only the channels it monitors");
+		if(sensor)thermal_sensor_put(sensor);
+	}else check(false,"point the consumer at a channel the TM does not monitor");
 	sim->regs[0][TM_SID+3]=0xffU;
 	check(qcom_pmic_adc_tm_set_trips(tm,0x100,-5000,85000)==0,
 		"program a low and high temperature trip");

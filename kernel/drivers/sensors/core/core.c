@@ -253,8 +253,13 @@ int sensor_device_snapshot_scales(struct sensor_device*sensor,
 	return r;
 }
 
+/*
+ * A thermal bridge wraps a provider's own channels for thermal-sensors, so
+ * when both claim a channel a thermal lookup takes the bridge and an io lookup
+ * the provider itself; two claimants of the same kind stay ambiguous.
+ */
 static sensor_core*sensor_find(
-	struct device*provider,const of_phandle_args*args,
+	struct device*provider,const of_phandle_args*args,bool thermal,
 	struct sensor_device**sensor_out,unsigned int*index_out
 ){
 	typedef struct sensor_candidate{
@@ -316,7 +321,10 @@ static sensor_core*sensor_find(
 		else if(args->args_count)index=args->args[0];
 		if(!r&&(index>INT_MAX||index>=sensor->nchannels))r=ERANGE;
 		if(!r){
-			if(chosen){error=EEXIST;break;}
+			if(chosen){
+				if(chosen_sensor->thermal_bridge==sensor->thermal_bridge){error=EEXIST;break;}
+				if(sensor->thermal_bridge!=thermal)continue;
+			}
 			chosen=candidates[i].core;
 			chosen_sensor=sensor;
 			chosen_index=index;
@@ -347,7 +355,7 @@ static struct sensor_channel*sensor_acquire(
 	unsigned int index;
 	sensor_core*core;
 
-	core=sensor_find(provider,args,&sensor,&index);
+	core=sensor_find(provider,args,!consumer,&sensor,&index);
 	if(!core)
 		return NULL;
 	channel=zalloc(sizeof(*channel));

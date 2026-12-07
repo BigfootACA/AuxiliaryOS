@@ -30,6 +30,8 @@ typedef struct thermal_unavailable_provider{
 }thermal_unavailable_provider;
 
 struct thermal_ops{
+	/* A provider that serves only some of its channel range tells which; none means all of it. */
+	bool(*owns_channel)(thermal_device*thermal,unsigned channel);
 	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
 	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);
 	int(*set_trips)(thermal_device*thermal,unsigned channel,int low,int high);

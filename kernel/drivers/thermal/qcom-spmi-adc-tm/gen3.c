@@ -178,6 +178,11 @@ static int qcom_pmic_adc_tm_configure(
 	return qcom_pmic_adc_tm_request(tm,channel->sdam,channel->slot);
 }
 
+static bool qcom_pmic_adc_tm_thermal_owns(thermal_device*thermal,unsigned index){
+	qcom_pmic_adc_tm*tm=thermal?thermal->private:NULL;
+	return qcom_pmic_adc_tm_find(tm,index)!=NULL;
+}
+
 static int qcom_pmic_adc_tm_thermal_get_temp(thermal_device*thermal,unsigned index,int*value){
 	qcom_pmic_adc_tm*tm=thermal?thermal->private:NULL;
 	qcom_pmic_adc_tm_channel_state*channel;
@@ -199,6 +204,7 @@ static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned in
 }
 
 static const thermal_ops qcom_pmic_adc_tm_thermal_ops={
+	.owns_channel=qcom_pmic_adc_tm_thermal_owns,
 	.get_temp=qcom_pmic_adc_tm_thermal_get_temp,
 	.set_trips=qcom_pmic_adc_tm_thermal_set_trips,
 };
