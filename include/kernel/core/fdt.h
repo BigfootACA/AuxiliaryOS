@@ -32,7 +32,7 @@ extern int fdt_getprop_un(fdt fdt,int off,const char*name,int id,uintn_t*val);
 #if defined(HAVE_uint64_t)
 extern bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
 extern bool fdt_get_reg_with_parent(fdt fdt,int off,int parent,int index,uint64_t*base,uint64_t*size);
-/* Zero for a tuple (size may be zero), -FDT_ERR_NOTFOUND at end, otherwise an error. */
+/* Zero for a tuple (size may be zero), -FDT_ERR_NOTFOUND for no physical memory, otherwise an error. */
 extern int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
 extern bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment);
 extern bool fdt_set_reserved_alloc(fdt fdt,int off,uint64_t base,uint64_t size);

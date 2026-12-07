@@ -9,6 +9,12 @@ fdtput -p -c "$tree" /reserved-memory
 fdtput -t x "$tree" /reserved-memory '#address-cells' 2
 fdtput -t x "$tree" /reserved-memory '#size-cells' 2
 fdtput "$tree" /reserved-memory ranges
+fdtput -p -c "$tree" /iommu-provider
+fdtput -t x "$tree" /iommu-provider phandle 1
+fdtput -t x "$tree" /iommu-provider '#address-cells' 2
+fdtput -t x "$tree" /iommu-provider '#size-cells' 2
+fdtput -p -c "$tree" /reserved-memory/iommu-only
+fdtput -t x "$tree" /reserved-memory/iommu-only iommu-addresses 1 0 0 0 1000
 fdtput -p -c "$tree" /reserved-memory/nomap@70000001
 fdtput -t x "$tree" /reserved-memory/nomap@70000001 reg 0 70000001 0 1000
 fdtput "$tree" /reserved-memory/nomap@70000001 no-map

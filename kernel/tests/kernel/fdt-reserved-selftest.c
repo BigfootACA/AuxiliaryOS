@@ -267,9 +267,13 @@ static void boot_reservations(void){
 	if(parent<0){check(false,"find boot reservation fixture");return;}
 	fdt_for_each_subnode(node,fdt_address,parent){
 		memory_map expected,actual;
+		int ret;
 		/* reusable pools may be given back already: reusable_claims() checks them */
 		if(fdt_getprop(fdt_address,node,"reusable",NULL))continue;
-		if(mm_fdt_reserved_map(fdt_address,node,0,&expected)||!expected.size){
+		ret=mm_fdt_reserved_map(fdt_address,node,0,&expected);
+		if(ret==-FDT_ERR_NOTFOUND&&
+		   fdt_getprop(fdt_address,node,"iommu-addresses",NULL))continue;
+		if(ret||!expected.size){
 			check(false,"resolve boot reservation fixture placement");
 			continue;
 		}
@@ -375,6 +379,7 @@ static void reusable_claims(void){
 
 static int reserved_selftest(void){
 	fdt tree=zalloc(4096);
+	memory_map item;
 	uint64_t base,size;
 	int node,r=EIO;
 	passed=failed=0;
@@ -428,6 +433,36 @@ static int reserved_selftest(void){
 		SET("status","disabled",sizeof("disabled"));
 		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND,"disabled reserved regions are ignored");
 		#undef SET
+	}
+	if((node=reserved_tree(tree,2,4096))<0)goto out;
+	check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,
+	      "reject reserved-memory nodes without a physical or IOVA descriptor");
+	{
+		int parent,provider=fdt_add_subnode(tree,0,"iommu-provider");
+		fdt32_t iommu[]={cpu_to_fdt32(1),0,0,0,cpu_to_fdt32(PAGE_SIZE)};
+		if(provider<0||fdt_setprop_u32(tree,provider,"phandle",1)||
+		   fdt_setprop_u32(tree,provider,"#address-cells",2)||
+		   fdt_setprop_u32(tree,provider,"#size-cells",2))
+			goto out;
+		parent=fdt_path_offset(tree,"/reserved-memory");
+		if(parent<0)goto out;
+		node=fdt_subnode_offset(tree,parent,"console");
+		if(node<0||
+		   fdt_setprop(tree,node,"iommu-addresses",iommu,sizeof(iommu)))
+			goto out;
+	}
+	check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND&&
+	      !base&&!size,
+	      "ignore IOMMU-only reserved-memory nodes without physical backing");
+	check(mm_fdt_reserved_map(tree,node,0,&item)==-FDT_ERR_NOTFOUND,
+	      "physical reservation mapping skips IOMMU-only nodes");
+	check(!mm_fdt_check_initrd_range(tree,0xc2000000,PAGE_SIZE),
+	      "initrd reservation checks skip IOMMU-only nodes");
+	{
+		const fdt64_t range[]={cpu_to_fdt64(0xc2000000),cpu_to_fdt64(PAGE_SIZE)};
+		if(fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range)))goto out;
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,
+		      "reject allocation ranges without a size");
 	}
 	if((node=reserved_tree(tree,2,4096))<0)goto out;
 	{

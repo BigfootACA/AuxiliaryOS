@@ -287,6 +287,17 @@ int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	}else{
 		if(len!=-FDT_ERR_NOTFOUND)return len;
 		if(index)return -FDT_ERR_NOTFOUND;
+		prop=fdt_getprop(fdt,off,"size",&len);
+		if(!prop){
+			if(len!=-FDT_ERR_NOTFOUND)return len;
+			prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
+			if(prop||len!=-FDT_ERR_NOTFOUND)return -FDT_ERR_BADVALUE;
+			prop=fdt_getprop(fdt,off,"alignment",&len);
+			if(prop||len!=-FDT_ERR_NOTFOUND)return -FDT_ERR_BADVALUE;
+			prop=fdt_getprop(fdt,off,"iommu-addresses",&len);
+			if(!prop||len<=0)return -FDT_ERR_BADVALUE;
+			return -FDT_ERR_NOTFOUND;
+		}
 		if((alloc=fdt_find_reserved_alloc(fdt,off))&&
 		   fdt_reserved_alloc_valid(fdt,off,alloc->base,alloc->size)
 		){
