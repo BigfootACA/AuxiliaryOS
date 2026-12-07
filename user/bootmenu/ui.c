@@ -29,6 +29,72 @@
 #define BOOTMENU_FADE_STEP_MS 30
 /* Polls of 50 ms the chosen desktop has to show in before the menu goes anyway. */
 #define BOOTMENU_CONTINUE_POLLS 200U
+#define BOOTMENU_ENTRY_ANIM_MS 180U
+#define BOOTMENU_ENTRY_ANIM_STAGGER_MS 24U
+#define BOOTMENU_HANDOFF_ANIM_MS 220U
+
+static void bootmenu_ui_anim_opa(void*object,int32_t value){
+	if(object)lv_obj_set_style_opa(object,(lv_opa_t)value,0);
+}
+
+static void bootmenu_ui_anim_translate(void*object,int32_t value){
+	if(object)lv_obj_set_style_translate_y(object,value,0);
+}
+
+static void bootmenu_ui_transition_done(lv_anim_t*animation){
+	bootmenu_ui*ui=lv_anim_get_user_data(animation);
+	if(!ui)return;
+	ui->transitioning=false;
+	ui->transition_done=true;
+	if(ui->window)
+		(void)gui_window_client_set_visible(
+			aux_lv_window_client(ui->window),false,2
+		);
+	ui->running=false;
+}
+
+static void bootmenu_ui_start_handoff(bootmenu_ui*ui){
+	lv_anim_t animation;
+	if(!ui||!ui->screen||ui->transitioning||ui->transition_done)return;
+	ui->transitioning=true;
+	lv_anim_delete(ui->screen,bootmenu_ui_anim_opa);
+	lv_anim_init(&animation);
+	lv_anim_set_var(&animation,ui->screen);
+	lv_anim_set_exec_cb(&animation,bootmenu_ui_anim_opa);
+	lv_anim_set_values(&animation,LV_OPA_COVER,LV_OPA_TRANSP);
+	lv_anim_set_duration(&animation,BOOTMENU_HANDOFF_ANIM_MS);
+	lv_anim_set_path_cb(&animation,lv_anim_path_ease_out);
+	lv_anim_set_user_data(&animation,ui);
+	lv_anim_set_completed_cb(&animation,bootmenu_ui_transition_done);
+	lv_anim_start(&animation);
+}
+
+static void bootmenu_ui_animate_card(bootmenu_ui*ui,lv_obj_t*card,size_t offset){
+	lv_anim_t animation;
+	uint32_t delay=(uint32_t)offset*BOOTMENU_ENTRY_ANIM_STAGGER_MS;
+	if(!ui||!card)return;
+	/* New cards start just below their final row and settle independently. */
+	lv_obj_set_style_opa(card,LV_OPA_TRANSP,0);
+	lv_obj_set_style_translate_y(card,aux_m3_dp(12),0);
+	lv_anim_delete(card,bootmenu_ui_anim_opa);
+	lv_anim_delete(card,bootmenu_ui_anim_translate);
+	lv_anim_init(&animation);
+	lv_anim_set_var(&animation,card);
+	lv_anim_set_exec_cb(&animation,bootmenu_ui_anim_opa);
+	lv_anim_set_values(&animation,LV_OPA_TRANSP,LV_OPA_COVER);
+	lv_anim_set_duration(&animation,BOOTMENU_ENTRY_ANIM_MS);
+	lv_anim_set_delay(&animation,delay);
+	lv_anim_set_path_cb(&animation,lv_anim_path_ease_out);
+	lv_anim_start(&animation);
+	lv_anim_init(&animation);
+	lv_anim_set_var(&animation,card);
+	lv_anim_set_exec_cb(&animation,bootmenu_ui_anim_translate);
+	lv_anim_set_values(&animation,aux_m3_dp(12),0);
+	lv_anim_set_duration(&animation,BOOTMENU_ENTRY_ANIM_MS);
+	lv_anim_set_delay(&animation,delay);
+	lv_anim_set_path_cb(&animation,lv_anim_path_ease_out);
+	lv_anim_start(&animation);
+}
 
 static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 	if(!ui->status)return;
@@ -178,6 +244,7 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 	for(size_t index=first;index<ui->list.count;index++){
 		ui->cards[index]=bootmenu_ui_add_card(ui,&ui->list.entries[index]);
 		ui->card_count=index+1U;
+		if(first)bootmenu_ui_animate_card(ui,ui->cards[index],index-first);
 	}
 	if(ui->group)lv_group_add_obj(ui->group,ui->boot_button);
 	lv_obj_update_layout(ui->screen);
@@ -423,6 +490,8 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	bootmenu_list list={0};
 	uint64_t generation=0;
 	bool focus_card;
+	bool append=false;
+	size_t old_count=ui->list.count;
 	size_t index;
 	(void)bus,(void)sub;
 	if(message->type!=IPCBUS_MSG_CHANGED||!ui->entries)return;
@@ -434,11 +503,21 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	}
 	if(ui->selected<ui->list.count)strlcpy(selected,ui->list.entries[ui->selected].id,sizeof(selected));
 	focus_card=ui->group&&lv_group_get_focused(ui->group)!=ui->boot_button;
-	bootmenu_ui_clear_cards(ui);
+	if(old_count&&list.count>=old_count&&ui->card_count==old_count){
+		append=true;
+		for(size_t old=0;old<old_count;old++)
+			if(strcmp(ui->list.entries[old].id,list.entries[old].id)||
+				strcmp(ui->list.entries[old].parent,list.entries[old].parent)||
+				ui->list.entries[old].action!=list.entries[old].action){
+				append=false;
+				break;
+			}
+	}
+	if(!append)bootmenu_ui_clear_cards(ui);
 	bootmenu_list_clear(&ui->list);
 	ui->list=list;
 	ui->generation=generation;
-	if(bootmenu_ui_add_cards(ui,0)<0){
+	if(bootmenu_ui_add_cards(ui,append?old_count:0)<0){
 		fprintf(stderr,"bootmenu: cards: %s\n",strerror(errno));
 		return;
 	}
@@ -660,7 +739,16 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		if(!aux_lv_window_alive(ui->window))break;
 		if(ui->boot_requested)bootmenu_ui_boot(ui);
 		/* A shell that never shows still gets the screen, after a few seconds. */
-		if(ui->continuing&&(ui->desktop_shown||++ui->continue_polls>=BOOTMENU_CONTINUE_POLLS))break;
+		if(ui->continuing){
+			if(ui->desktop_shown&&!ui->transitioning&&!ui->transition_done)
+				bootmenu_ui_start_handoff(ui);
+			else if(!ui->desktop_shown&&
+				++ui->continue_polls>=BOOTMENU_CONTINUE_POLLS&&!ui->transitioning){
+				ui->desktop_shown=true;
+				bootmenu_ui_start_handoff(ui);
+			}
+		}
+		if(ui->continuing&&ui->transition_done)break;
 	}
 	aux_lv_window_destroy(ui->window);
 	ui->window=NULL;

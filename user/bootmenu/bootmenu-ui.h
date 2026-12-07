@@ -76,6 +76,8 @@ typedef struct bootmenu_ui{
 	bool desktop_shown;
 	unsigned continue_polls;
 	int shown_watch;
+	bool transitioning;
+	bool transition_done;
 }bootmenu_ui;
 
 extern int bootmenu_ui_run(bootmenu_ui*ui);
