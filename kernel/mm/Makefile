@@ -28,5 +28,6 @@ target-kernel-mm += $(target-kernel-mm-vma)
 include $(TOPDIR)/kernel/mm/shmem/Makefile
 target-kernel-mm += $(target-kernel-mm-shmem)
 target-kernel-mm += $(O)/kernel/mm/heap.c.o
+target-kernel-mm += $(O)/kernel/mm/writeback.c.o
 $(O)/kernel/mm/builtin.a: $(target-kernel-mm)
 target-kernel += $(O)/kernel/mm/builtin.a

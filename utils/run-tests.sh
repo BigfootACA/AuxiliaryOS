@@ -181,7 +181,7 @@ VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
-VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -277,7 +277,7 @@ of-api-high-auto-smp4 of-api-high-index-smp1 of-api-high-index-smp4
 of-api-high-fallback-smp1 of-api-high-fallback-smp4 of-api-high-blob-smp1
 of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
 arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash writeback-smp1"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -3120,6 +3120,12 @@ fi
 
 # Preserve the complete kernel test context while userspace runs separately.
 # The short kernel guest userspace exit follows the normal init handshake.
+if group_selected writeback;then
+	run_case "writeback-smp1" 1 no "loglevel=6 driver_selftest=writeback kernel_only_test"
+	expect_in "writeback-smp1" "$LOGDIR/writeback-smp1.log" \
+		'writeback self test done: [1-9][0-9]* passed, 0 failed' \
+		"delayed writeback policy selftest passes"
+fi
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
 queue_case "all-smp1" 1 yes \
