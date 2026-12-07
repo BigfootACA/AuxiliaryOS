@@ -1096,6 +1096,26 @@ static int wm_manager_restack(wm_state*state,uint32_t id);
 static int wm_sync_all(wm_state*state);
 static int wm_kiosk_enforce(wm_state*state);
 
+static void wm_ime_clear_target(wm_state*state){
+	if(!state)return;
+	state->ime_visible=false;
+	state->ime_requested=false;
+	state->ime_target_active=false;
+	state->ime_focus_active=false;
+	state->changes|=WM_CHANGE_IME;
+	wm_recompute_layout(state);
+}
+
+void wm_ime_sync_focus(
+	wm_state*state,uint32_t previous_ime_window_id,
+	uint32_t focused_id,bool focused_ime_window
+){
+	if(!state||!state->ime_target_active||!state->ime_visible||
+		focused_id==state->ime_target||focused_ime_window||
+		(previous_ime_window_id&&focused_id==previous_ime_window_id))return;
+	wm_ime_clear_target(state);
+}
+
 int wm_state_set_safe_area(wm_state*state,const gui_safe_insets*insets){
 	gui_safe_insets old;
 	bool old_published;
@@ -1241,10 +1261,7 @@ void wm_state_forget_window(wm_state*state,wm_window_ref target){
 	if(wm_ref_removed((wm_window_ref){state->ime_target,state->ime_target_birth},target)){
 		state->ime_target=0;
 		state->ime_target_birth=0;
-		state->ime_visible=false;
-		state->ime_requested=false;
-		state->changes|=WM_CHANGE_IME;
-		wm_recompute_layout(state);
+		wm_ime_clear_target(state);
 	}
 	if(wm_ref_removed((wm_window_ref){state->ime_last_target,state->ime_last_birth},target))
 		state->ime_last_target=0,state->ime_last_birth=0;
@@ -3030,21 +3047,24 @@ static int wm_sync_all(wm_state*state){
 	uint32_t apps_launcher_id,count,shell_window_id;
 	uint64_t shell_window_birth;
 	int32_t shell_owner_pid;
-	bool shell_window_shown,target_present,locked;
+	bool shell_window_shown,target_present,locked,focused_ime_window;
 	uint32_t previous_ime_window_id;
 	previous_ime_window_id=state->ime_window_id;
 	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
-	{
-		if(state->ime_target_active&&state->ime_visible&&previous_ime_window_id&&
-			before.focused_id!=previous_ime_window_id&&
-			before.focused_id!=state->ime_target){
-			state->ime_target_active=false;
-			state->ime_visible=false;
-			state->ime_requested=false;
-			state->ime_focus_active=false;
+	focused_ime_window=false;
+	for(uint32_t index=0;index<count;index++)
+		if(windows[index].id==before.focused_id&&
+			windows[index].role==WINDOW_ROLE_IME&&
+			(windows[index].flags&WINDOW_STATE_VISIBLE)){
+			focused_ime_window=true;
+			break;
 		}
+	{
+		wm_ime_sync_focus(
+			state,previous_ime_window_id,before.focused_id,focused_ime_window
+		);
 		apps_launcher_id=0;
 		shell_window_id=0;
 		shell_window_birth=0;
@@ -3074,11 +3094,8 @@ static int wm_sync_all(wm_state*state){
 				!strcmp(windows[index].title,"Lock Screen")||
 				!strcmp(windows[index].title,"Boot Menu")))locked=true;
 		}
-		if(state->ime_visible&&!state->ime_window_id){
-			state->ime_visible=false;
-			state->ime_requested=false;
-			state->ime_target_active=false;
-			state->ime_focus_active=false;
+		if(state->ime_visible&&!state->ime_window_id&&previous_ime_window_id){
+			wm_ime_clear_target(state);
 		}
 		state->ime_focus_active=state->ime_target_active&&
 			state->ime_window_id&&before.focused_id==state->ime_window_id;
@@ -3086,10 +3103,7 @@ static int wm_sync_all(wm_state*state){
 			state->ime_target=0;
 			state->ime_target_birth=0;
 			state->ime_last_target=0;
-			state->ime_visible=false;
-			state->ime_requested=false;
-			state->ime_target_active=false;
-			state->ime_focus_active=false;
+			wm_ime_clear_target(state);
 		}
 		state->locked=locked;
 		state->apps_launcher_id=apps_launcher_id;
@@ -3339,6 +3353,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->launcher_restack_pending=false;
 		}
 		if(event->window_id==state->ime_window_id){
+			wm_ime_clear_target(state);
 			state->ime_window_id=0;
 			state->ime_window_birth=0;
 			state->ime_window_role=WINDOW_ROLE_NONE;
@@ -3547,21 +3562,24 @@ __attribute__((weak)) void wm_ime_request_test_hook(bool requested){
 
 void wm_bus_ime_update(wm_state*state){
 	ipcbus_writer writer;
-	if(state->ime_property<0||
-		(state->ime_shown_target==state->ime_target&&
-		 state->ime_shown_birth==state->ime_target_birth&&
-		 state->ime_shown_visible==wm_ime_wanted(state)&&
-		 state->ime_shown_touch==(state->touch_typing||state->ime_requested)&&
-		 state->ime_shown_field==state->ime_visible&&
-		 state->ime_shown_keyboard==(state->keyboards!=0)))return;
+	bool visible,touch,field,keyboard;
+	if(!state||state->ime_property<0)return;
+	visible=wm_ime_wanted(state);
+	touch=state->touch_typing||state->ime_requested;
+	field=state->ime_visible;
+	keyboard=state->keyboards!=0;
+	if(state->ime_shown_target==state->ime_target&&
+		state->ime_shown_birth==state->ime_target_birth&&
+		state->ime_shown_visible==visible&&state->ime_shown_touch==touch&&
+		state->ime_shown_field==field&&state->ime_shown_keyboard==keyboard)return;
 	wm_bus_ime_status(&writer,state);
 	if(ipcbus_property_set_writer(state->ime_property,&writer)==0){
 		state->ime_shown_target=state->ime_target;
 		state->ime_shown_birth=state->ime_target_birth;
-		state->ime_shown_visible=wm_ime_wanted(state);
-		state->ime_shown_touch=state->touch_typing||state->ime_requested;
-		state->ime_shown_field=state->ime_visible;
-		state->ime_shown_keyboard=state->keyboards!=0;
+		state->ime_shown_visible=visible;
+		state->ime_shown_touch=touch;
+		state->ime_shown_field=field;
+		state->ime_shown_keyboard=keyboard;
 		wm_ime_status_test_hook(state->ime_shown_touch);
 	}
 	ipcbus_writer_fini(&writer);
@@ -4423,6 +4441,7 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
 	state->ime_target_active=true;
 	wm_set_ime(state,true,id,window.birth);
+	wm_bus_ime_update(state);
 	return 0;
 }
 
@@ -4437,6 +4456,7 @@ static int32_t wm_on_ime_hide(int bus,ipcbus_call*call,const ipcbus_message*mess
 		if(id!=state->ime_target||window.birth!=state->ime_target_birth)return 0;
 	}
 	wm_set_ime(state,false,0,0);
+	wm_bus_ime_update(state);
 	return 0;
 }
 
@@ -4461,6 +4481,7 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 			)<0||window.owner_pid!=message->tgid))return wm_bus_error(call,EPERM);
 		state->ime_requested=false;
 		wm_set_ime(state,state->ime_visible,state->ime_target,state->ime_target_birth);
+		wm_bus_ime_update(state);
 		return 0;
 	}
 	if(!target||!birth||!state->ime_target_active)return wm_bus_error(call,ENOENT);

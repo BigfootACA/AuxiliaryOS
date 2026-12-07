@@ -421,6 +421,13 @@ struct wm_state{
 	gui_safe_insets safe_area_shown;
 	int activity_property;
 	uint64_t activity_shown_ms;
+	int ime_property;
+	uint32_t ime_shown_target;
+	uint64_t ime_shown_birth;
+	bool ime_shown_visible;
+	bool ime_shown_touch;
+	bool ime_shown_field;
+	bool ime_shown_keyboard;
 	int navigation_property;
 	uint64_t navigation_epoch;
 	uint64_t navigation_revision;
@@ -434,13 +441,6 @@ struct wm_state{
 	bool navigation_handle_visible;
 	bool navigation_back_handler;
 	wm_gesture_extra*gesture_extra;
-	int ime_property;
-	uint32_t ime_shown_target;
-	uint64_t ime_shown_birth;
-	bool ime_shown_visible;
-	bool ime_shown_touch;
-	bool ime_shown_field;
-	bool ime_shown_keyboard;
 	aux_lv_window*cursor_window;
 	lv_obj_t*cursor_image;
 	uint32_t cursor_id;
@@ -547,6 +547,10 @@ extern void wm_state_workarea(const wm_state*state,uint32_t*top,uint32_t*bottom)
 extern int wm_state_set_safe_area(wm_state*state,const gui_safe_insets*insets);
 extern int wm_state_set_cutout_extend(wm_state*state,uint32_t id,bool extend);
 extern bool wm_state_cutout_extended(const wm_state*state,uint32_t id);
+extern void wm_ime_sync_focus(
+	wm_state*state,uint32_t previous_ime_window_id,
+	uint32_t focused_id,bool focused_ime_window
+);
 /* The target rectangle for a normal window, or a fullscreen one. 1 means leave it alone. */
 extern int wm_safe_area_window_geometry(
 	const wm_state*state,const gui_window_manager_window*window,bool fullscreen,

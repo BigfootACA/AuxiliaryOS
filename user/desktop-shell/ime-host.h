@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_DESKTOP_SHELL_IME_H
 
 #include<gui/lvgl-window.h>
+#include<gui/wm-client.h>
 #include<gui/shell-prefs.h>
 #include"controller-keyboard.h"
 #include<lvgl.h>
@@ -11,9 +12,24 @@
 #include<stdint.h>
 
 #define SHELL_IME_CONTROLLER_KEYS DESKTOP_SHELL_CONTROLLER_MAX_ITEMS
+#define SHELL_IME_STATUS_RETRY_MS 100U
 
 typedef struct shell_ime shell_ime;
 extern bool shell_ime_window_role_allowed(void);
+
+/* True when a changed or delayed WM status read should run now. */
+extern bool shell_ime_status_due(
+	bool watching,uint32_t*pending,uint32_t watch,uint64_t retry_after,
+	uint64_t now
+);
+extern uint64_t shell_ime_status_retry_after(uint64_t now);
+typedef int(*shell_ime_status_read_fn)(void*opaque,gui_wm_ime_status*status);
+extern int shell_ime_status_read(void*opaque,gui_wm_ime_status*status);
+extern int shell_ime_status_fetch(
+	bool watching,uint32_t*pending,uint32_t watch,uint64_t*retry_after,
+	uint64_t now,shell_ime_status_read_fn read,void*opaque,
+	gui_wm_ime_status*status
+);
 
 struct shell_ime{
 	aux_lv_window*window;

@@ -873,6 +873,7 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 int terminal_ui_start(terminal_ui*ui){
 	size_t columns=ui->app.terminal_frame.width/ui->app.cell_width;
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
+	int saved;
 	if(terminal_app_start(&ui->app,columns?:1U,rows?:1U)<0)return -1;
 	terminal_ui_sync(ui);
 	if(!ui->app.client->activity){
@@ -884,8 +885,11 @@ int terminal_ui_start(terminal_ui*ui){
 	ui->started=true;
 	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0)return -1;
 	/* The manager shows the window with its frame; without one, it shows itself. */
-	if(!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0){
-		if(ui->wm_socket[0]&&errno!=ENOENT)return -1;
+	if(!ui->wm_socket[0]){
+		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
+	}else if(gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0){
+		saved=errno;
+		if(saved!=ENOENT&&saved!=ETIMEDOUT){errno=saved;return -1;}
 		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
 	}
 	aux_lv_window_set_refresh(ui->window,true);

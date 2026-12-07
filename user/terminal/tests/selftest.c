@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
+#include<unistd.h>
 #include<libtsm-int.h>
 
 #define MOCK_PTY_FD 200
@@ -64,6 +65,77 @@ static terminal_app app;
 static terminal_ui ui;
 static unsigned failures;
 
+static terminal_config mock_config(char*const arguments[]);
+static void mock_reset(void);
+
+typedef struct terminal_wm_reply{
+	int error;
+	unsigned delay_ms;
+}terminal_wm_reply;
+
+static int32_t terminal_wm_reject(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	struct terminal_wm_reply*reply=opaque;
+	(void)bus,(void)message;
+	if(reply->delay_ms){
+		ipcbus_call*deferred=ipcbus_defer(call);
+		if(!deferred)return -errno;
+		usleep(reply->delay_ms*1000U);
+		(void)ipcbus_reply(deferred,0,NULL);
+		return 0;
+	}
+	return -reply->error;
+}
+
+static bool terminal_wm_start(
+	const char*path,terminal_wm_reply reply,pid_t*child
+){
+	int ready_pipe[2];
+	pid_t pid;
+	char ready;
+	if(!path||!child||pipe(ready_pipe)<0)return false;
+	if((pid=fork())<0){
+		close(ready_pipe[0]);
+		close(ready_pipe[1]);
+		return false;
+	}
+	if(!pid){
+		int bus,method;
+		terminal_wm_reply*service_reply;
+		close(ready_pipe[0]);
+		service_reply=malloc(sizeof(*service_reply));
+		if(!service_reply)_exit(2);
+		*service_reply=reply;
+		bus=ipcbus_create();
+		method=bus>=0?ipcbus_create_method(
+			bus,path,"Show",terminal_wm_reject,service_reply
+		):-1;
+		ready=method>=0?1:0;
+		(void)write(ready_pipe[1],&ready,1);
+		close(ready_pipe[1]);
+		if(!ready)_exit(1);
+		for(;;)(void)ipcbus_poll(bus,-1);
+	}
+	close(ready_pipe[1]);
+	if(read(ready_pipe[0],&ready,1)!=1||!ready){
+		close(ready_pipe[0]);
+		(void)kill(pid,SIGKILL);
+		(void)waitpid(pid,NULL,0);
+		return false;
+	}
+	close(ready_pipe[0]);
+	*child=pid;
+	return true;
+}
+
+static void terminal_wm_stop(pid_t child){
+	if(child>0){
+		(void)kill(child,SIGTERM);
+		(void)waitpid(child,NULL,0);
+	}
+}
+
 static __attribute__((noinline)) int test_feed(terminal_app*target,const void*data,size_t length){
 	gui_terminal view=target->screen;
 	int r=terminal_app_feed_output(target,data,length);
@@ -109,6 +181,58 @@ static bool test_open(const terminal_config*config){
 	if(terminal_ui_open(&ui,0,&output,SHELL_PREFS_THEME_DARK)==0&&terminal_ui_start(&ui)==0)return true;
 	(void)terminal_ui_close(&ui);
 	return false;
+}
+
+static bool test_prepare_with_wm(const terminal_config*config,const char*path){
+	static const gui_window_caps output;
+	memset(&ui,0,sizeof(ui));
+	if(terminal_app_init_model(&ui.app,config)<0||
+		terminal_ui_open(&ui,0,&output,SHELL_PREFS_THEME_DARK)<0)return false;
+	strlcpy(ui.wm_socket,path,sizeof(ui.wm_socket));
+	return true;
+}
+
+static void test_wm_show_policy(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	char path[96];
+	pid_t child=0;
+	unsigned sequence=0;
+	int result;
+
+	mock_reset();
+	snprintf(path,sizeof(path),"/system/terminal-wm-test-%ld-%u",
+		(long)getpid(),sequence++);
+	named_check(terminal_wm_start(path,(terminal_wm_reply){.error=EBUSY},&child),
+		"terminal policy fixture starts a rejecting WM");
+	if(child){
+		errno=0;
+		named_check(test_prepare_with_wm(&config,path)&&
+			(result=terminal_ui_start(&ui))<0&&errno==EBUSY&&
+			!(mock.window.info.flags&WINDOW_STATE_VISIBLE),
+			"terminal preserves a WM policy rejection instead of showing directly");
+		named_check(terminal_ui_close(&ui)==0,
+			"terminal policy rejection still releases its window and PTY");
+		terminal_wm_stop(child),child=0;
+	}
+
+	mock_reset();
+	snprintf(path,sizeof(path),"/system/terminal-wm-test-%ld-%u",
+		(long)getpid(),sequence++);
+	named_check(terminal_wm_start(path,(terminal_wm_reply){
+		.delay_ms=2100U,
+	},&child),
+		"terminal timeout fixture starts a slow-result WM");
+	if(child){
+		errno=0;
+		named_check(test_prepare_with_wm(&config,path)&&
+			(result=terminal_ui_start(&ui))==0&&
+			(mock.window.info.flags&WINDOW_STATE_VISIBLE),
+			"terminal falls back to direct visibility only for a WM timeout");
+		named_check(terminal_ui_close(&ui)==0,
+			"terminal timeout fallback releases its window and PTY");
+		terminal_wm_stop(child),child=0;
+	}
 }
 
 /* One step, then as much LVGL time as a press or a release needs to be read. */
@@ -1510,6 +1634,7 @@ static void test_serial(void){
 }
 
 int main(void){
+	test_wm_show_policy();
 	test_serial();
 	test_output_indices();
 	test_scrollback_and_selection();

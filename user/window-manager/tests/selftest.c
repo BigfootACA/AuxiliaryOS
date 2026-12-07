@@ -1792,6 +1792,31 @@ out:
 	(void)ipcbus_destroy(owner);
 }
 
+static void test_ime_focus_move_without_surface(void){
+	wm_state state={
+		.ime_target=11,.ime_target_birth=1,
+		.output_width=480,.output_height=800,
+		.form_factor=WINDOW_FORM_FACTOR_HANDHELD,
+		.ime_target_active=true,.ime_visible=true,.ime_h=220,
+	};
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	{
+		wm_ime_sync_focus(&state,0,12,false);
+		check_named(
+		!state.ime_target_active&&!state.ime_visible&&!state.ime_requested&&
+		!state.ime_h&&(state.changes&WM_CHANGE_IME),
+		"a focus move clears a pending IME target before its surface appears");
+		state.ime_target_active=true;
+		state.ime_visible=true;
+		state.ime_requested=true;
+		state.ime_h=220;
+		wm_ime_sync_focus(&state,0,99,true);
+		check_named(state.ime_target_active&&state.ime_visible&&state.ime_requested&&
+			state.ime_h==220,
+			"focus on the IME surface preserves its active target");
+	}
+}
+
 static void test_navigation_schema(void){
 	char path[64];
 	ipcbus_writer writer;
@@ -4540,6 +4565,7 @@ int main(int argc,char**argv){
 	test_frame_capacity();
 	test_activity_tracking();
 	test_activity_property();
+	test_ime_focus_move_without_surface();
 	test_navigation_schema();
 	test_back_timeout_target();
 	test_gesture_claim_ealready();

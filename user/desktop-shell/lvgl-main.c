@@ -132,7 +132,7 @@
 #define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
-#define SHELL_IME_POLL_MS 100U
+#define SHELL_IME_POLL_MS SHELL_IME_STATUS_RETRY_MS
 #define SHELL_EMULATED_INPUT_UNIT "emulated-input"
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
@@ -8133,6 +8133,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		}
 		if(!state->workarea_published&&(!state->wm_watching||state->wm_available))
 			shell_limit_wait(&timeout,now,state->workarea_retry_after_ms);
+		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
@@ -8167,11 +8168,18 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
  */
 static void shell_update_ime(shell_state*state,uint64_t now){
 	gui_wm_ime_status status;
-	if(!shell_wm_due(state,SHELL_WM_WATCH_IME,now,&state->ime_poll_after_ms,SHELL_IME_POLL_MS))return;
-	if(gui_wm_client_ime_status(state->wm_path,&status)<0){
+	int read_result;
+	read_result=shell_ime_status_fetch(
+		state->wm_watching,&state->wm_watch_pending,SHELL_WM_WATCH_IME,
+		&state->ime_poll_after_ms,now,
+		shell_ime_status_read,(void*)state->wm_path,&status
+	);
+	if(read_result<=0){
 		if(state->wm_watching&&!state->wm_available&&state->ime.window)shell_ime_hide(&state->ime);
 		return;
 	}
+	state->ime_poll_after_ms=0;
+	if(state->wm_watching)state->wm_watch_pending&=~SHELL_WM_WATCH_IME;
 	if(state->ui_mode!=SHELL_MODE_MOBILE&&!status.touch)status.visible=false;
 	if(state->ime_button){
 		bool offered=status.field&&status.keyboard;

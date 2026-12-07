@@ -29,6 +29,11 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static void check_named(bool condition,const char*message){
+	check(condition,message);
+	if(condition)printf("PASS: %s\n",message);
+}
+
 static const desktop_shell_controller_item*controller_emitted;
 static size_t controller_emitted_index;
 
@@ -605,6 +610,72 @@ static void test_controller_ime_observer(void){
 	shell_ime_controller_test_destroy(&ime);
 }
 
+static void test_ime_status_retry(void){
+	uint32_t pending=1U<<4;
+	uint64_t retry_after;
+	check_named(shell_ime_status_due(true,&pending,1U<<4,0,100)&&!pending,
+		"a watched IME change is consumed before its property read");
+	retry_after=shell_ime_status_retry_after(100);
+	check_named(retry_after==200&&!shell_ime_status_due(
+		true,&pending,1U<<4,retry_after,199
+	),"a failed watched read waits for its retry deadline");
+	check_named(shell_ime_status_due(true,&pending,1U<<4,retry_after,200),
+		"a failed watched read retries at its deadline");
+	check_named(shell_ime_status_due(false,NULL,0,0,100),
+		"an unwatched IME poll runs when no retry is pending");
+	check_named(!shell_ime_status_due(false,NULL,0,200,199),
+		"an unwatched IME poll respects its retry deadline");
+}
+
+static void test_ime_status_value(ipcbus_writer*writer){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"id");ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"birth");ipcbus_write_int(writer,9);
+	ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,true);
+	ipcbus_write_key(writer,"touch");ipcbus_write_bool(writer,true);
+	ipcbus_write_key(writer,"field");ipcbus_write_bool(writer,true);
+	ipcbus_write_key(writer,"keyboard");ipcbus_write_bool(writer,false);
+	ipcbus_write_map_end(writer);
+}
+
+static void test_ime_status_fetch(void){
+	char path[64];
+	ipcbus_writer writer;
+	gui_wm_ime_status status={0};
+	uint32_t pending=1U<<4;
+	uint64_t retry_after=0;
+	int owner,property=-1;
+
+	snprintf(path,sizeof(path),"/test/desktop-shell-ime-%ld",(long)getpid());
+	owner=ipcbus_create();
+	check_named(owner>=0,"open a delayed IME status property owner");
+	if(owner<0)return;
+	check_named(shell_ime_status_fetch(
+		true,&pending,1U<<4,&retry_after,100,
+		shell_ime_status_read,path,&status
+	)<0&&!pending&&retry_after==200,
+		"a missing watched IME property schedules a bounded retry");
+	test_ime_status_value(&writer);
+	property=ipcbus_create_property_writer(
+		owner,path,"ImeStatus",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	);
+	ipcbus_writer_fini(&writer);
+	check_named(property>=0,"publish the delayed IME status property");
+	if(property>=0)check_named(shell_ime_status_fetch(
+		true,&pending,1U<<4,&retry_after,150,
+		shell_ime_status_read,path,&status
+	)==0&&retry_after==200,
+		"the production IME status read does not retry before its deadline");
+	if(property>=0)check_named(shell_ime_status_fetch(
+		true,&pending,1U<<4,&retry_after,200,
+		shell_ime_status_read,path,&status
+	)==1&&retry_after==0&&status.visible&&status.window_id==7,
+		"the delayed IME property updates status at the retry deadline");
+	if(property>=0)(void)ipcbus_close(property);
+	(void)ipcbus_destroy(owner);
+}
+
 int main(void){
 	test_axis_navigation();
 	test_input_options();
@@ -618,6 +689,8 @@ int main(void){
 	test_keyboard_grid();
 	test_controller_keyboard();
 	test_controller_ime_observer();
+	test_ime_status_retry();
+	test_ime_status_fetch();
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
 		return 1;

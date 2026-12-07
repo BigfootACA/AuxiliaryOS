@@ -54,6 +54,45 @@ bool shell_ime_window_role_allowed(void){
 	return strstr(text,"\nAuxRole:\tservice desktop-session\n")!=NULL;
 }
 
+bool shell_ime_status_due(
+	bool watching,uint32_t*pending,uint32_t watch,uint64_t retry_after,
+	uint64_t now
+){
+	if(watching){
+		if(pending&&(*pending&watch)){
+			*pending&=~watch;
+			return true;
+		}
+		return retry_after&&now>=retry_after;
+	}
+	return !retry_after||now>=retry_after;
+}
+
+uint64_t shell_ime_status_retry_after(uint64_t now){
+	return now+SHELL_IME_STATUS_RETRY_MS;
+}
+
+int shell_ime_status_read(void*opaque,gui_wm_ime_status*status){
+	return gui_wm_client_ime_status(opaque,status);
+}
+
+int shell_ime_status_fetch(
+	bool watching,uint32_t*pending,uint32_t watch,uint64_t*retry_after,
+	uint64_t now,shell_ime_status_read_fn read,void*opaque,
+	gui_wm_ime_status*status
+){
+	if(!retry_after||!read||!status){errno=EINVAL;return -1;}
+	if(!shell_ime_status_due(
+		watching,pending,watch,*retry_after,now
+	))return 0;
+	if(read(opaque,status)<0){
+		*retry_after=shell_ime_status_retry_after(now);
+		return -1;
+	}
+	*retry_after=0;
+	return 1;
+}
+
 static void shell_ime_send_raw(shell_ime*ime,uint32_t keycode,bool pressed){
 	if(!ime||!ime->target_window||!keycode)return;
 	if(ime->controller)(void)gui_wm_client_send_key(

@@ -155,6 +155,7 @@ VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 efi-configaccess bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
+VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
@@ -4153,6 +4154,18 @@ run_case "desktop-shell-backoff" 1 yes \
 expect_in "desktop-shell-backoff" "$LOGDIR/desktop-shell-backoff.log" \
 	'desktop-shell backoff selftest: all checks passed' \
 	'a call to an absent service backs off and resets on its return'
+
+run_case "desktop-shell" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-selftest poweroff_after_test"
+expect_in "desktop-shell" "$LOGDIR/desktop-shell.log" \
+	'desktop-shell selftest: all checks passed' \
+	'IME status retry scheduling and shell controller checks pass'
+
+run_case "terminal" 1 yes \
+	"loglevel=6 rdinit=/bin/terminal-selftest poweroff_after_test"
+expect_in "terminal" "$LOGDIR/terminal.log" \
+	'Terminal selftest: all checks passed' \
+	'terminal window launch policy and PTY lifecycle checks pass'
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
 	'gui-window-client-selftest passed' \
 	'window-client E-ink presentation and output lifecycle checks pass'
