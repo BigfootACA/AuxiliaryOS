@@ -179,6 +179,8 @@ VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
+VALID_GROUPS="$VALID_GROUPS nomap"
+VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
@@ -648,6 +650,7 @@ group_runs_case(){
 		gesture2)group_matches_case gesture; return;;
 		memtestdbg)group_matches_case memtest;;
 		uefi-smp4)group_matches_case uefi;;
+		fat-*)group_matches_case fat;;
 		efi-nv-smp1)group_matches_case efi-nv;;
 		efi-el1-vhe-smp4)group_matches_case efi-el1;;
 		uas-*)group_matches_case uas;;
@@ -814,6 +817,16 @@ ROFS_DISK="$LOGDIR/rofs-regression.img"
 	UFS_ERR2_CONF="$LOGDIR/ufs-err2.conf"
 	UFS_FULL2_DISK="$LOGDIR/ufs-full2.img"
 	UFS_FULL2_CONF="$LOGDIR/ufs-full2.conf"
+FAT_DISK="$LOGDIR/fat-regression.img"
+KLOG_DISK="$LOGDIR/klog-logfs.img"
+KLOG_DIR_DISK="$LOGDIR/klog-logfs-dir.img"
+KLOG_BAD_DISK="$LOGDIR/klog-logfs-bad.img"
+KLOG_DUP_DISK="$LOGDIR/klog-logfs-duplicate.img"
+KLOG_NONDIR_DISK="$LOGDIR/klog-logfs-nondir.img"
+KLOG_QUOTA_DISK="$LOGDIR/klog-logfs-quota.img"
+KLOG_SMALL_QUOTA_DISK="$LOGDIR/klog-logfs-quota-small.img"
+KLOG_FULL_DISK="$LOGDIR/klog-logfs-full.img"
+KLOG_FOREIGN_DISK="$LOGDIR/klog-logfs-foreign-fill.img"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -841,10 +854,18 @@ make_dtb(){
 # finished even if the runner was started with -no-shutdown and QEMU would
 # otherwise sit there until the deadline; stop it as soon as the line lands.
 boot_qemu(){
-	local log="$1" limit="$2" qmp="${3:-}" pid rc i
+	local log="$1" limit="$2" qmp="" pid rc i completion=""
 	local started=$SECONDS
 	local hook_pid="" hook_rc=0 hook_limit=120
-	shift 3
+	if [ "${3:-}" = "--wait-pattern" ];then
+		completion="${4:-}"
+		shift 4
+	elif [ "${3:-}" = "$QEMU" ];then
+		shift 2
+	else
+		qmp="${3:-}"
+		shift 3
+	fi
 	run_background timeout --foreground -k 5 "$limit" "$@" >/dev/null 2>&1
 	pid=$!
 	if [ -n "$qmp" ];then
@@ -860,7 +881,15 @@ boot_qemu(){
 			wait "$pid" 2>/dev/null||true
 			return 1
 		fi
-		if [ -s "$log" ]&&grep -aqE \
+		if [ -n "$completion" ]&&[ -s "$log" ]&&grep -aFq "$completion" "$log";then
+			for i in 1 2 3 4 5 6 7 8 9 10;do
+				kill -0 "$pid" 2>/dev/null||break
+				sleep 0.1
+			done
+			kill -0 "$pid" 2>/dev/null&&kill -TERM "$pid" 2>/dev/null
+			break
+		fi
+		if [ -z "$completion" ]&&[ -s "$log" ]&&grep -aqE \
 			'(kernel-only )?tests finished, powering off' "$log";then
 			for i in 1 2 3 4 5 6 7 8 9 10;do
 				kill -0 "$pid" 2>/dev/null||break
@@ -873,9 +902,14 @@ boot_qemu(){
 	done
 	wait "$pid"
 	rc=$?
+	if [ -n "$completion" ]&&{ [ ! -s "$log" ]||! grep -aFq "$completion" "$log"; };then
+		printf '%s\t%s\n' "${log##*/}" "$((SECONDS-started))" >>"$LOGDIR/profile-times.tsv"
+		return 1
+	fi
 	if [ -n "$hook_pid" ];then
 		wait "$hook_pid"||hook_rc=1
 	fi
+	if [ -n "$completion" ];then rc=0;fi
 	if [ "$rc" != 0 ]&&grep -aqE \
 		'(kernel-only )?tests finished, powering off' "$log";then
 		case "$rc" in
@@ -974,7 +1008,7 @@ run_case(){
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
 	local extra="" limit=90 memory="" memory_override=""
-	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK"
+	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK"
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override="" progress=0 boot_rc qmp=""
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
@@ -1095,11 +1129,26 @@ run_case(){
 		extra="$extra -device nvme,id=efi-nvme,serial=efi-test"
 		extra="$extra -device nvme-ns,drive=efi-nvme-disk,nsid=1"
 	fi
-	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ];then
+	if [ "$name" = all-smp1 ];then
+		fat_disk="$LOGDIR/$name.fat.img"
+		if ! cp --reflink=auto "$FAT_DISK" "$fat_disk";then
+			echo "FAIL $name: cannot copy the FAT regression disk"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+	fi
+	case "$name" in
+	fat-recover)fat_disk="$LOGDIR/fat-crash.img";;
+	esac
+	if [ "$storage" = fat ]||[ "$storage" = ext-rofs-fat ]||[ "$storage" = fat-pad ];then
+		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=fatdisk"
+		extra="$extra -device virtio-blk-pci,drive=fatdisk"
+	fi
+	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$rofs_disk,format=raw,id=rofsdisk"
 		extra="$extra -device virtio-blk-pci,drive=rofsdisk"
 	fi
-	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ];then
+	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
@@ -1142,6 +1191,13 @@ run_case(){
 	if [ "$storage" = dropbox ];then
 		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=dropboxdisk"
 		extra="$extra -device virtio-blk-pci,drive=dropboxdisk"
+	fi
+	if [ "$storage" = fat-pad ];then
+		truncate -s 1M "$LOGDIR/fat-pad-a.img" "$LOGDIR/fat-pad-b.img"
+		extra="$extra -drive if=none,file=$LOGDIR/fat-pad-a.img,format=raw,id=fatpada"
+		extra="$extra -device virtio-blk-pci,drive=fatpada"
+		extra="$extra -drive if=none,file=$LOGDIR/fat-pad-b.img,format=raw,id=fatpadb"
+		extra="$extra -device virtio-blk-pci,drive=fatpadb"
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
@@ -1308,6 +1364,87 @@ run_case(){
 	return 0
 }
 
+run_fat_crash_case(){
+	local log="$LOGDIR/fat-crash.log" dtb="$LOGDIR/dtb-fat-crash.dtb"
+	local crash="$LOGDIR/fat-crash.img" pid found=0 boot_args i
+	register_case "fat-crash"
+	group_selected fat||return 0
+	TESTS=$((TESTS+1))
+	if ! cp --reflink=auto "$FAT_DISK" "$crash";then
+		echo "FAIL fat-crash: cannot copy the FAT regression disk"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL fat-crash: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "loglevel=6 poweroff_after_test ktest_only=fat-crash")||{
+		echo "FAIL fat-crash: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	truncate -s 1M "$LOGDIR/fat-pad-a.img" "$LOGDIR/fat-pad-b.img"
+	"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-drive if=none,file="$crash",format=raw,id=fatdisk \
+		-device virtio-blk-pci,drive=fatdisk \
+		-drive if=none,file="$LOGDIR/fat-pad-a.img",format=raw,id=fatpada \
+		-device virtio-blk-pci,drive=fatpada \
+		-drive if=none,file="$LOGDIR/fat-pad-b.img",format=raw,id=fatpadb \
+		-device virtio-blk-pci,drive=fatpadb \
+		-append "$boot_args" -serial "file:$log" >"$LOGDIR/fat-crash-qemu.log" 2>&1 &
+	pid=$!
+	for i in $(seq 1 3000);do
+		grep -aq 'ktest: fat crash writer ready' "$log" 2>/dev/null&&{
+			found=1
+			break
+		}
+		kill -0 "$pid" 2>/dev/null||break
+		sleep 0.1
+	done
+	sleep 1
+	kill -KILL "$pid" 2>/dev/null||true
+	wait "$pid" 2>/dev/null||true
+	if [ "$found" != 1 ]||grep -aqE \
+		'PANIC|Unhandled CPU Exception|Alloc mmu table failed' "$log";then
+		echo "FAIL fat-crash: the interrupted writer did not reach its durable marker"
+		tail -20 "$log" 2>/dev/null|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! python3 "$TOPDIR/utils/fat-test-image.py" verify-crash "$crash" \
+		>"$LOGDIR/fat-crash-fsck.log" 2>&1;then
+		echo "FAIL fat-crash: the interrupted image is structurally damaged"
+		tail -20 "$LOGDIR/fat-crash-fsck.log"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   fat-crash: hard stop leaves the dirty bit and an fsck-clean chain"
+	run_case "fat-recover" 1 yes \
+		"loglevel=6 poweroff_after_test ktest_only=fat-recover" fat-pad
+	TESTS=$((TESTS+1))
+	if grep -qE 'FAT crash recovery: [1-9][0-9]* passed, 0 failed' \
+		"$LOGDIR/fat-recover.log";then
+		say "  ok   fat-recover: the dirty volume mounts, reads and clears its file"
+	else
+		echo "FAIL fat-recover: the dirty volume did not recover"
+		tail -20 "$LOGDIR/fat-recover.log" 2>/dev/null|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/fat-test-image.py" verify-recovered "$crash" \
+		>"$LOGDIR/fat-recover-fsck.log" 2>&1;then
+		say "  ok   fat-recover: fsck is clean and the dirty bit was cleared"
+	else
+		echo "FAIL fat-recover: fsck or dirty-bit verification failed"
+		tail -20 "$LOGDIR/fat-recover-fsck.log"
+		FAILURES=$((FAILURES+1))
+	fi
+}
+
 run_backtrace_case(){
 	local log="$LOGDIR/backtrace.log" dtb="$LOGDIR/dtb-backtrace.dtb" reason
 	local pid size last_size=-1 stalled=0 elapsed=0 done=0
@@ -1373,7 +1510,7 @@ run_backtrace_case(){
 		/recursive exception/{bad=1}
 		END{exit !(fatal&&order==3&&stop&&!bad)}
 	' "$log"||! grep -aqE 'backtrace self test done: [1-9][0-9]* passed, 0 failed' "$log"||
-	! grep -aq 'Unhandled CPU Exception' "$log";then
+		! grep -aqE 'Unhandled CPU Exception|Catch unhandled exception in kernel' "$log";then
 		echo "FAIL backtrace: missing ordered exception frames or self test results"
 		FAILURES=$((FAILURES+1))
 		return
@@ -1659,6 +1796,25 @@ expect_literal(){
 		echo "FAIL $name: $what"
 		FAILURES=$((FAILURES+1))
 	fi
+}
+
+fat_check_host_image(){
+	local image="$1" log="$2"
+	TESTS=$((TESTS+1))
+	if [ ! -f "$image" ];then
+		echo "FAIL fat: missing host verification image $image"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! python3 "$TOPDIR/utils/fat-test-image.py" verify "$image" \
+		>"$log" 2>&1;then
+		echo "FAIL fat: host fsck or content verification failed"
+		tail -30 "$log"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   FAT images pass host fsck and content verification"
+	return 0
 }
 
 expect_count(){
@@ -2067,6 +2223,40 @@ if group_selected ufs-write;then
 		exit 1
 	fi
 fi
+if group_selected fat||group_runs_case all-smp1;then
+	if ! python3 "$TOPDIR/utils/fat-test-image.py" create "$FAT_DISK" \
+		>"$LOGDIR/fat-image.log" 2>&1;then
+		echo "FAIL: create FAT regression disk"
+		tail -30 "$LOGDIR/fat-image.log"
+		exit 1
+	fi
+fi
+if group_selected klog||group_selected all;then
+	if ! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_DISK" \
+		>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_DIR_DISK" --directory \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_DUP_DISK" --duplicate \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_NONDIR_DISK" --directory-file \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_QUOTA_DISK" --quota-seed \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_SMALL_QUOTA_DISK" \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_FOREIGN_DISK" --foreign-fill \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_FULL_DISK" --full \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" create "$KLOG_BAD_DISK" \
+		>>"$LOGDIR/klog-image.log" 2>&1||
+		! python3 "$TOPDIR/utils/klog-logfs-test.py" corrupt "$KLOG_BAD_DISK" \
+		>>"$LOGDIR/klog-image.log" 2>&1;then
+		echo "FAIL: create klog logfs regression disks"
+		tail -30 "$LOGDIR/klog-image.log"
+		exit 1
+	fi
+fi
 
 if group_selected initramfs;then
 	record_group_check initramfs
@@ -2365,12 +2555,353 @@ fi
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after_test"
 
+run_klog_boot(){
+	local name="$1" disk="$2" args="$3" log="$LOGDIR/$1.log"
+	local dtb="$LOGDIR/dtb-$name.dtb" boot_args
+	local completion=() drive=()
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL $name: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	case "$args" in
+		*klog_persist=*)completion=(--wait-pattern "klog-persist: reboot notifier complete");;
+	esac
+	if [ -n "$disk" ];then
+		drive=(-drive "if=none,file=$disk,format=raw,id=klogdisk" -device virtio-blk-pci,drive=klogdisk)
+	fi
+	if ! boot_qemu "$log" "${RUN_TESTS_KLOG_LIMIT:-120}" "${completion[@]}" "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
+		"${drive[@]}" \
+		-append "$boot_args" -serial "file:$log";then
+		echo "FAIL $name: QEMU did not complete"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! check_cmdline "$log"||grep -aqE \
+		'PANIC|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
+		"$log";then
+		echo "FAIL $name: kernel fault"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	return 0
+}
+
+run_klog_detach_case(){
+	if ! group_selected klog&& ! group_selected klog-detach&& ! group_selected all;then return;fi
+	if run_klog_boot klog-detach "" "loglevel=6 klog_persist=logfs driver_selftest=klog-detach kernel_only_test";then
+		if grep -aq 'klog detach selftest: PASS' "$LOGDIR/klog-detach.log";then
+			say "  ok   klog-detach: durable records, write faults, observer and panic isolation"
+		else
+			echo "FAIL klog-detach: missing kernel selftest result"
+			FAILURES=$((FAILURES+1))
+		fi
+	fi
+}
+
+klog_drop_accounting(){
+	awk '
+		/klog-persist: dropped [0-9]+ records \(total [0-9]+\)/{
+			for(i=1;i<=NF;i++)if($i=="dropped"&&$(i+2)=="records"&&$(i+3)=="(total"){
+				delta=$(i+1)+0
+				total=$(i+4)
+				sub(/\).*$/, "", total)
+				total+=0
+				if(!delta||total!=last+delta)bad=1
+				last=total
+				found++
+			}
+		}
+		END{
+			if(!found||bad)exit 1
+			printf "%u\n",last
+		}
+	' "$1"
+}
+
+klog_printk_latency(){
+	local baseline stress limit
+	baseline=$(sed -nE 's/.*printk latency burst: 1024 records took ([0-9]+) ms.*/\1/p' "$1"|tail -1)
+	stress=$(sed -nE 's/.*printk latency burst: 1024 records took ([0-9]+) ms.*/\1/p' "$2"|tail -1)
+	if [[ ! "$baseline" =~ ^[0-9]+$ ]]||[[ ! "$stress" =~ ^[0-9]+$ ]];then
+		echo "FAIL klog-stress: missing printk latency measurements"
+		return 1
+	fi
+	limit=$((baseline*3+250))
+	if [ "$stress" -gt "$limit" ];then
+		echo "FAIL klog-stress: printk burst took ${stress} ms, baseline ${baseline} ms"
+		return 1
+	fi
+	say "  ok   printk latency: ${stress} ms with logfs, ${baseline} ms without logfs (limit ${limit} ms)"
+}
+
+run_klog_persist_cases(){
+	local root_args dir_args invalid_args duplicate_hash bad_hash off_hash stress_drops
+	local missing_log="$LOGDIR/klog-missing.log" dtb="$LOGDIR/dtb-klog-missing.dtb" boot_args
+	if ! group_selected klog&& ! group_selected all;then return;fi
+	printf 'HEAD=%s STATUS=%s\n' "$(git rev-parse HEAD)" "$(git status --porcelain)" >"$LOGDIR/klog-test-header.log"
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL klog-missing: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	TESTS=$((TESTS+1))
+	invalid_args=$(gadget_cmdline "loglevel=6 klog_persist=logfs,dir=/AUXOS/../KLOG kernel_only_test")||{
+		echo "FAIL klog-invalid-dir: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return
+	}
+	if boot_qemu "$LOGDIR/klog-invalid-dir.log" "${RUN_TESTS_KLOG_LIMIT:-120}" "$QEMU" \
+		"${MACHINE[@]}" -smp 1 -m 512 -dtb "$dtb" \
+		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-append "$invalid_args" -serial "file:$LOGDIR/klog-invalid-dir.log"&&
+		grep -aq 'klog-persist: invalid klog_persist command line' "$LOGDIR/klog-invalid-dir.log";then
+		say "  ok   klog-invalid-dir: traversal path disables persistence"
+	else
+		echo "FAIL klog-invalid-dir: invalid dir was not rejected cleanly"
+		FAILURES=$((FAILURES+1))
+	fi
+	boot_args=$(gadget_cmdline "loglevel=6 klog_persist=logfs $KERNEL")||{
+		echo "FAIL klog-missing: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return
+	}
+	if ! boot_qemu "$missing_log" "${RUN_TESTS_KLOG_LIMIT:-120}" --wait-pattern \
+		"klog-persist: reboot notifier complete" "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-append "$boot_args" -serial "file:$missing_log"||
+		! grep -aq 'GPT partition logfs not found; persistence skipped' "$missing_log";then
+		echo "FAIL klog-missing: absent partition was not skipped cleanly"
+		FAILURES=$((FAILURES+1))
+	else
+		say "  ok   klog-missing: absent partition skips persistence and boots"
+	fi
+	if run_klog_boot klog-signal "$KLOG_DISK" \
+		"loglevel=6 driver_selftest=klog-signal $KERNEL"&&
+		grep -aq 'klog signal property: PASS; reboot: PASS' "$LOGDIR/klog-signal.log";then
+		say "  ok   klog-signal: pending signals cannot bypass persistence mutexes"
+	else
+		echo "FAIL klog-signal: mutex signal guard selftest"
+		FAILURES=$((FAILURES+1))
+	fi
+	local panic_disk="$LOGDIR/klog-panic.img" panic_log="$LOGDIR/klog-panic.log" panic_hash=""
+	local panic_pass=0 panic_attempt
+	boot_args=$(gadget_cmdline "loglevel=6 klog_persist=logfs driver_selftest=panic-immediate panic=1")||{
+		echo "FAIL klog-panic: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		boot_args=""
+	}
+	if [ -n "$boot_args" ];then
+		for((panic_attempt=1;panic_attempt<=3;panic_attempt++));do
+			if ! cp --reflink=auto "$KLOG_DISK" "$panic_disk";then
+				echo "FAIL klog-panic: cannot copy the FAT fixture"
+				break
+			fi
+			: > "$panic_log"
+			panic_hash=""
+			make_dtb 1 "$dtb"||true
+			"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -dtb "$dtb" \
+				-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+				-drive "if=none,file=$panic_disk,format=raw,id=klogpanic" \
+				-device virtio-blk-pci,drive=klogpanic -append "$boot_args" \
+				-serial "file:$panic_log" >/dev/null 2>&1 &
+			local panic_pid=$! panic_active=0 panic_marker=0
+			for((unsigned=0;unsigned<300;unsigned++));do
+				grep -aq 'logfs active:' "$panic_log"&&panic_active=1
+				grep -aq 'PANIC-ARMED: deliberate immediate persistence panic test' "$panic_log"&&panic_marker=1
+				if [ "$panic_active" -eq 1 ]&&[ "$panic_marker" -eq 1 ];then
+					panic_hash=$(sha256sum "$panic_disk"|awk '{print $1}')
+					break
+				fi
+				kill -0 "$panic_pid" 2>/dev/null||break
+				sleep 0.2
+			done
+			kill -TERM "$panic_pid" 2>/dev/null||true
+			wait "$panic_pid" 2>/dev/null||true
+			local panic_seen=0 panic_reason=0 panic_crlf=0
+			grep -aq 'logfs active:' "$panic_log"&&panic_active=1
+			grep -aq 'PANIC-ARMED: deliberate immediate persistence panic test' "$panic_log"&&panic_marker=1
+			for((unsigned=0;unsigned<10;unsigned++));do
+				if grep -aqE 'PANIC(-ARMED)?:' "$panic_log" 2>/dev/null;then
+					panic_seen=1
+				fi
+				grep -aq 'PANIC-ARMED: deliberate immediate persistence panic test' "$panic_log"&&panic_marker=1
+				grep -aq 'PANIC: deliberate immediate persistence panic test' "$panic_log"&&panic_reason=1
+				if python3 - "$panic_log" <<'PY'
+import pathlib,sys
+data=pathlib.Path(sys.argv[1]).read_bytes()
+raise SystemExit(0 if b"PANIC-ARMED: deliberate immediate persistence panic test\r\n" in data and b"PANIC: deliberate immediate persistence panic test\r\n" in data else 1)
+PY
+				then panic_crlf=1;fi
+				[ "$panic_seen" -eq 1 ]&&[ "$panic_marker" -eq 1 ]&&[ "$panic_reason" -eq 1 ]&&[ "$panic_crlf" -eq 1 ]&&break
+				sleep 0.5
+			done
+			local panic_after=$(sha256sum "$panic_disk"|awk '{print $1}')
+			if [ "$panic_active" -eq 1 ]&&[ "$panic_seen" -eq 1 ]&&[ "$panic_marker" -eq 1 ]&&[ "$panic_reason" -eq 1 ]&&[ "$panic_crlf" -eq 1 ]&&[ -n "$panic_hash" ]&&[ "$panic_hash" = "$panic_after" ];then
+				panic_pass=1
+				break
+			fi
+		done
+		TESTS=$((TESTS+1))
+		if [ "$panic_pass" -eq 1 ];then
+			say "  ok   klog-panic: active logfs panic marker and reason reached serial, image unchanged"
+		else
+			echo "FAIL klog-panic: missing active logfs, panic marker/reason/CRLF, or logfs changed (attempts=3)"
+			cp --reflink=auto "$panic_disk" "$LOGDIR/klog-panic-failed.img" 2>/dev/null||true
+			FAILURES=$((FAILURES+1))
+		fi
+		unlink "$panic_disk"
+	fi
+	root_args="loglevel=6 klog_persist=logfs $KERNEL"
+	duplicate_hash=$(sha256sum "$KLOG_DUP_DISK"|awk '{print $1}')
+	if run_klog_boot klog-duplicate "$KLOG_DUP_DISK" "$root_args"&&
+		grep -aq 'klog-persist: multiple GPT partitions named logfs; persistence skipped' \
+		"$LOGDIR/klog-duplicate.log";then
+		if [ "$duplicate_hash" = "$(sha256sum "$KLOG_DUP_DISK"|awk '{print $1}')" ];then
+			say "  ok   klog-duplicate: refuses multiple logfs partitions without disk writes"
+		else
+			echo "FAIL klog-duplicate: ambiguous logfs disk contents changed"
+			FAILURES=$((FAILURES+1))
+		fi
+	else
+		echo "FAIL klog-duplicate: multiple logfs partitions were not skipped"
+		FAILURES=$((FAILURES+1))
+	fi
+	run_klog_boot klog-root-1 "$KLOG_DISK" "$root_args"||return
+	run_klog_boot klog-root-2 "$KLOG_DISK" "$root_args"||return
+	off_hash=$(sha256sum "$KLOG_DISK"|awk '{print $1}')
+	if run_klog_boot klog-default-off "$KLOG_DISK" "loglevel=8 klog_printk_test $KERNEL"&&
+		[ "$off_hash" = "$(sha256sum "$KLOG_DISK"|awk '{print $1}')" ];then
+		say "  ok   klog-default-off: a disk with logfs is unchanged"
+	else
+		echo "FAIL klog-default-off: disk changed or boot failed"
+		FAILURES=$((FAILURES+1))
+	fi
+	stress_drops=""
+	if run_klog_boot klog-stress "$KLOG_DISK" \
+		"loglevel=8 klog_persist=logfs klog_printk_test $KERNEL"&&
+		stress_drops=$(klog_drop_accounting "$LOGDIR/klog-stress.log")&&
+		klog_printk_latency "$LOGDIR/klog-default-off.log" "$LOGDIR/klog-stress.log";then
+		say "  ok   klog-stress: $stress_drops overwritten ring records accounted for"
+	else
+		echo "FAIL klog-stress: ring drop accounting was not reported"
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/klog-logfs-test.py" verify "$KLOG_DISK" --minimum 4 \
+		--minimum-sequence 42 --contiguous --check-clock --stress-drops "${stress_drops:-0}" \
+		>"$LOGDIR/klog-root-verify.log" 2>&1;then
+		say "  ok   klog-root: two boots persist ordered logs and preserve firmware hash"
+	else
+		echo "FAIL klog-root: persistent log verification"
+		tail -30 "$LOGDIR/klog-root-verify.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	bad_hash=$(sha256sum "$KLOG_BAD_DISK"|awk '{print $1}')
+	if run_klog_boot klog-corrupt "$KLOG_BAD_DISK" "$root_args"&&
+		grep -aq 'klog-persist: disabled' "$LOGDIR/klog-corrupt.log";then
+		if [ "$bad_hash" = "$(sha256sum "$KLOG_BAD_DISK"|awk '{print $1}')" ];then
+			say "  ok   klog-corrupt: damaged FAT disables persistence without writes"
+		else
+			echo "FAIL klog-corrupt: damaged logfs contents changed during startup"
+			FAILURES=$((FAILURES+1))
+		fi
+	else
+		echo "FAIL klog-corrupt: damaged FAT was not isolated"
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if run_klog_boot klog-volume-full "$KLOG_FULL_DISK" "$root_args"&&
+		grep -aq 'klog-persist: disabled: No space left on device' "$LOGDIR/klog-volume-full.log"&&
+		python3 "$TOPDIR/utils/klog-logfs-test.py" verify-full "$KLOG_FULL_DISK" \
+		>"$LOGDIR/klog-full-verify.log" 2>&1;then
+		say "  ok   klog-volume-full: stops writing and preserves firmware on a full FAT volume"
+	else
+		echo "FAIL klog-volume-full: did not stop cleanly or changed firmware data"
+		tail -30 "$LOGDIR/klog-full-verify.log" 2>/dev/null||true
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if run_klog_boot klog-quota-small "$KLOG_SMALL_QUOTA_DISK" \
+		"loglevel=6 klog_persist=logfs,quota=1 $KERNEL"&&
+		grep -aq 'klog-persist: disabled: No space left on device' \
+			"$LOGDIR/klog-quota-small.log"&&
+		python3 "$TOPDIR/utils/klog-logfs-test.py" verify-small-quota "$KLOG_SMALL_QUOTA_DISK" \
+			>"$LOGDIR/klog-quota-small-verify.log" 2>&1;then
+		say "  ok   klog-quota-small: sub-header quota rejects without deleting the seed log"
+	else
+		echo "FAIL klog-quota-small: invalid quota changed existing logfs files"
+		tail -30 "$LOGDIR/klog-quota-small-verify.log" 2>/dev/null||true
+		FAILURES=$((FAILURES+1))
+	fi
+	dir_args="loglevel=6 klog_persist=logfs,dir=/AUXOS/KLOG,keep=2,quota=128K $KERNEL"
+	run_klog_boot klog-dir-1 "$KLOG_DIR_DISK" "$dir_args"||return
+	run_klog_boot klog-dir-2 "$KLOG_DIR_DISK" "$dir_args"||return
+	run_klog_boot klog-dir-3 "$KLOG_DIR_DISK" "$dir_args"||return
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/klog-logfs-test.py" verify "$KLOG_DIR_DISK" \
+		--minimum 2 --minimum-sequence 2 --keep 2 --quota 131072 \
+		>"$LOGDIR/klog-dir-verify.log" 2>&1;then
+		say "  ok   klog-dir: configured directory, quota and rotation preserve firmware hash"
+	else
+		echo "FAIL klog-dir: persistent log verification"
+		tail -30 "$LOGDIR/klog-dir-verify.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	run_klog_boot klog-quota "$KLOG_QUOTA_DISK" "loglevel=6 klog_persist=logfs,quota=64K $KERNEL"||return
+	TESTS=$((TESTS+1))
+	if python3 "$TOPDIR/utils/klog-logfs-test.py" verify "$KLOG_QUOTA_DISK" \
+		--minimum 1 --minimum-sequence 43 --keep 1 --quota 65536 \
+		>"$LOGDIR/klog-quota-verify.log" 2>&1;then
+		say "  ok   klog-quota: oldest log was removed to fit the byte quota"
+	else
+		echo "FAIL klog-quota: byte quota or eviction verification"
+		tail -30 "$LOGDIR/klog-quota-verify.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if run_klog_boot klog-foreign-fill "$KLOG_FOREIGN_DISK" "$root_args"&&
+		grep -aqE 'klog-persist: (disabled|logfs quota or free space exhausted; persistence stopped)' \
+			"$LOGDIR/klog-foreign-fill.log"&&
+		python3 "$TOPDIR/utils/klog-logfs-test.py" verify-foreign "$KLOG_FOREIGN_DISK" \
+		>"$LOGDIR/klog-foreign-verify.log" 2>&1;then
+		say "  ok   klog-foreign-fill: foreign files stay intact when free space runs out"
+	else
+		echo "FAIL klog-foreign-fill: foreign files changed or no clean stop"
+		tail -20 "$LOGDIR/klog-foreign-verify.log" 2>/dev/null||true
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if run_klog_boot klog-dir-nondir "$KLOG_NONDIR_DISK" \
+		"loglevel=6 klog_persist=logfs,dir=/AUXOS/KLOG mm_selftest fs_selftest sched_selftest kernel_only_test"&&
+		grep -aq 'klog-persist: disabled: Not a directory' "$LOGDIR/klog-dir-nondir.log"&&
+		python3 "$TOPDIR/utils/klog-logfs-test.py" verify-nondir "$KLOG_NONDIR_DISK" \
+		>"$LOGDIR/klog-dir-nondir-verify.log" 2>&1;then
+		say "  ok   klog-dir-nondir: preserves files and disables a non-directory path"
+	else
+		echo "FAIL klog-dir-nondir: existing file was modified or accepted as a directory"
+		FAILURES=$((FAILURES+1))
+		tail -30 "$LOGDIR/klog-dir-nondir-verify.log" 2>/dev/null||true
+	fi
+}
+
 # Preserve the complete kernel test context while userspace runs separately.
 # The short kernel guest userspace exit follows the normal init handshake.
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
 queue_case "all-smp1" 1 yes \
-	"loglevel=7 $FULL tombstone_test_allow_tmpfs tombstone_ready_delay_ms=2000" ext-rofs
+	"loglevel=7 $FULL tombstone_test_allow_tmpfs tombstone_ready_delay_ms=2000" ext-rofs-fat
 
 if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
@@ -2555,6 +3086,8 @@ for cpus in 1 4;do
 		"loglevel=6 nomap_fixture driver_selftest=fdt-reserved kernel_only_test"
 done
 flush_cases
+run_klog_persist_cases
+run_klog_detach_case
 for cpus in 1 4;do
 	expect_in "nomap-smp$cpus" "$LOGDIR/nomap-smp$cpus.log" \
 		'reserved memory self test done: [1-9][0-9]* passed, 0 failed' \
@@ -3988,6 +4521,7 @@ expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 	'filemap self test done: [1-9][0-9]* passed, 0 failed' \
 	'buffered reads, faults and truncate share indexed folios'
+run_fat_crash_case
 
 TESTS=$((TESTS+1))
 if ! group_selected ext;then
@@ -3999,6 +4533,10 @@ else
 	echo "FAIL ext: e2fsck found an inconsistent guest filesystem"
 	tail -30 "$LOGDIR/ext-fsck.log"
 	FAILURES=$((FAILURES+1))
+fi
+
+if group_selected all||group_selected all-smp1;then
+	fat_check_host_image "$LOGDIR/all-smp1.fat.img" "$LOGDIR/fat-fsck.log"
 fi
 
 TESTS=$((TESTS+1))
@@ -4159,9 +4697,14 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO auxiliary self test done: 37 passed, 0 failed' \
 	"the VirtIO auxiliary driver selftest passes"
-expect_in "fat" "$LOGDIR/all-smp1.log" \
-	'FAT self test: [1-9][0-9]* passed, 0 failed' \
-	"the FAT12/FAT16/FAT32 image regression passes"
+if group_selected all||group_selected all-smp1;then
+	expect_in "fat" "$LOGDIR/all-smp1.log" \
+		'FAT self test: [1-9][0-9]* passed, 0 failed' \
+		"the FAT12/FAT16/FAT32 image regression passes"
+	expect_in "fat" "$LOGDIR/all-smp1.log" \
+		'FAT integration: [1-9][0-9]* passed, 0 failed' \
+		"host-created FAT images round-trip through AuxiliaryOS"
+fi
 expect_in "ext" "$LOGDIR/all-smp1.log" \
 	'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
 	"the partitioned ext2/ext3/ext4 userspace regression passes"

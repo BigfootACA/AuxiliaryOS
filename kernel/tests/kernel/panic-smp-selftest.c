@@ -5,6 +5,7 @@
 #include<stdbool.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/panic.h>
 #include<kernel/core/reboot.h>
 #include<kernel/soc/watchdog.h>
@@ -18,8 +19,23 @@ static unsigned panic_test_peers;
 static bool panic_test_abort;
 static unsigned panic_test_ready,panic_test_arrived,panic_test_notified;
 static bool panic_test_concurrent,panic_test_watchdog;
+static bool panic_test_immediate;
 static uint64_t panic_test_ticks[ARRAYLEN(cpus_virt_map)];
 static uint64_t panic_test_snapshot[ARRAYLEN(cpus_virt_map)];
+
+static void panic_test_early_cmdline(cmdline_argument*argument){
+	if(!argument||!argument->value.boolean)return;
+	log_info("PANIC-ARMED: early persistence panic test");
+	panic("deliberate early persistence panic test");
+}
+
+REGISTER_EARLY_CMDLINE(panic_test_early){
+	.key="panic_test_early",
+	.type=cmd_cb_bool,
+	.target.boolean=NULL,
+	.callback.func=panic_test_early_cmdline,
+	.val_len=sizeof(bool),
+};
 
 static int panic_test_heartbeat(void*data){
 	unsigned index=(unsigned)(uintn_t)data;
@@ -90,7 +106,7 @@ static watchdog_pretimeout panic_test_diagnostic={.dump=panic_test_pretimeout};
 
 static int panic_test_worker(void*data){
 	(void)data;
-	task_msleep(10000);
+	if(!panic_test_immediate)task_msleep(10000);
 	if(__atomic_load_n(&panic_test_abort,__ATOMIC_ACQUIRE))return ECANCELED;
 	if(panic_test_watchdog)return watchdog_pretimeout_notify();
 	if(panic_test_concurrent){
@@ -122,7 +138,7 @@ static int panic_test_start(void){
 			if(c->index)panic_test_peers++;
 		}
 	}
-	if(!panic_test_peers){r=ENOTSUP;goto stop;}
+	if(!panic_test_peers&&!panic_test_immediate){r=ENOTSUP;goto stop;}
 	for(unsigned i=0;i<count;i++){
 		workers[i]=task_create_kernel_ex("panic-smp-test",panic_test_worker,
 			NULL,TASK_PRIORITY_DEFAULT,true);
@@ -170,6 +186,15 @@ static int panic_watchdog_selftest(void){
 	return panic_test_start();
 }
 
+static int panic_immediate_selftest(void){
+	panic_test_immediate=true;
+	/* Let the delayed logfs probe establish its backend before panicking. */
+	task_msleep(500);
+	log_info("PANIC-ARMED: deliberate immediate persistence panic test");
+	panic("deliberate immediate persistence panic test");
+	return 0;
+}
+
 REGISTER_DRIVER_SELFTEST(
 	panic_smp,"panic-smp","stop peer CPUs before the panic delay",
 	panic_smp_selftest,SELFTEST_EXPLICIT
@@ -181,4 +206,8 @@ REGISTER_DRIVER_SELFTEST(
 REGISTER_DRIVER_SELFTEST(
 	panic_watchdog,"panic-watchdog","watchdog pretimeout panic stops running peers",
 	panic_watchdog_selftest,SELFTEST_EXPLICIT
+);
+REGISTER_DRIVER_SELFTEST(
+	panic_immediate,"panic-immediate","panic after delayed persistence probing",
+	panic_immediate_selftest,SELFTEST_EXPLICIT
 );

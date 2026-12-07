@@ -1,6 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "mm-selftest-private.h"
 #include<kernel/core/cmdline.h>
+static void mm_test_printk_latency(void){
+	const unsigned records=1024U;
+	uint64_t started,elapsed;
+	if(cmdline_lookup("klog_printk_test")<0||!log_level_enabled(LOG_VERBOSE))return;
+	log_flush_all();
+	started=timer_read_milliseconds();
+	for(unsigned i=0;i<records;i++)log_printf(LOG_VERBOSE,"printk latency probe %u",i);
+	elapsed=timer_read_milliseconds()-started;
+	log_info(
+		"printk latency burst: %u records took %"FMT_64" ms",
+		records,(unsigned long long)elapsed
+	);
+}
 
 static int mm_self_test(void){
 	char total[64],usage[64];
@@ -76,6 +89,7 @@ static int mm_self_test(void){
 	test_vma_area_lock_lifetime();
 	test_user_fault_sleep_context();
 	test_memtest();
+	mm_test_printk_latency();
 	mm_page_dump();
 	mm_slab_dump();
 	vmalloc_dump();

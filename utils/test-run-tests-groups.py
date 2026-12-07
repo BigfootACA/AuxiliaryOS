@@ -80,7 +80,7 @@ def definitions():
              'register_case', 'group_selected', 'group_matches_case',
              'group_runs_case', 'expected_log',
              'record_case_log', 'record_group_case', 'record_group_check',
-             'expect_in')
+             'expect_in', 'fat_check_host_image')
     return groups + '\n' + known + '\n' + '\n'.join(
         re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
         for name in names)
@@ -304,6 +304,15 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
         self.run_shell('RUN_GROUP_LIST=(all); register_case unknown-case', ok=False)
         self.run_shell('RUN_GROUP_LIST=(all); register_case "invalid/name"', ok=False)
 
+    def test_missing_fat_image_is_failure(self):
+        output = self.run_shell(
+            'TESTS=0; FAILURES=0; '
+            'fat_check_host_image /no/such/image /no/such/log; rc=$?; '
+            'printf "%s %s %s\n" "$rc" "$TESTS" "$FAILURES"; exit "$rc"',
+            ok=False)
+        self.assertIn('FAIL fat: missing host verification image', output)
+        self.assertIn('1 1 1', output)
+
     def test_unknown_group_rejected(self):
         self.run_shell('RUN_TEST_GROUPS=unknown-group; select_groups', ok=False)
 
@@ -379,7 +388,8 @@ class Runner(unittest.TestCase):
                      'test-ipcbus-session-policy.py',
                      'test-ipcbus-vm-policy.py',
                      'test-ipcbus-method-policy.py',
-                     'atomic-warning-check.py'):
+                     'atomic-warning-check.py', 'fat-test-image.py',
+                     'klog-logfs-test.py'):
             (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')

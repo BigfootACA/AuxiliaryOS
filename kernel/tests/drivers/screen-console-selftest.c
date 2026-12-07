@@ -271,6 +271,8 @@ static int screen_console_selftest(void){
 	const serial_driver*serial=(const serial_driver*)drv;
 	check(serial->log_write&&serial->log_dropped,
 		"console supplies bounded log output and a lost-record counter");
+	check(!serial->log_write_panic_safe,
+		"screen console is excluded from panic-safe log backends");
 	if(!serial->log_write||!serial->log_dropped)goto out;
 	__atomic_store_n(&f->stall,true,__ATOMIC_RELEASE);
 	check(serial_print(console,"stall")==5,"queue a stalled display commit");

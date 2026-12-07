@@ -41,6 +41,7 @@ extern void test_resolve(void);
 extern void test_shared_folder(void);
 extern void test_special_nodes(void);
 extern void test_tmpfs(void);
+extern void test_private_mount_boundary(void);
 extern void test_tmpfs_rename_cycle(void);
 extern void test_tmpfs_remove_race(void);
 extern void test_tmpfs_size_limit(void);

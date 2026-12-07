@@ -1,6 +1,42 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "fs-core-selftest-private.h"
 
+#ifndef FILE_PRIVATE
+#define FILE_PRIVATE 0x2000
+#endif
+
+void test_private_mount_boundary(void){
+	file*underlying=NULL,*mountpoint=NULL,*fresh=NULL,*private=NULL;
+	int r;
+	if(file_open(NULL,&underlying,"/usr/lib",FILE_READ)!=0){
+		check(false,"open a directory before installing the alias boundary");
+		return;
+	}
+	if(file_open(NULL,&mountpoint,"/usr/lib",FILE_READ)!=0){
+		check(false,"open a separate mount handle for the alias boundary");
+		file_unref(underlying);
+		return;
+	}
+	r=filesystem_mount(mountpoint,"tmpfs","private-boundary",NULL,NULL);
+	check(!r,"mount an alias filesystem for private resolution");
+	if(r)goto out;
+	r=file_open(NULL,&fresh,"/usr/lib/private.txt",FILE_READ|FILE_CREATE);
+	check(!r,"create a file through the mounted alias");
+	if(fresh)file_unref(fresh),fresh=NULL;
+	r=file_open(underlying,&private,"private.txt",FILE_READ|FILE_NOFOLLOW|FILE_PRIVATE);
+	check(r==ENOENT&&!private,"private lookup does not cross a mount alias");
+	if(private)file_unref(private),private=NULL;
+	r=file_open(NULL,&private,"/usr/lib/private.txt",FILE_READ);
+	check(!r,"ordinary lookup still reaches the mounted alias");
+	if(private)file_unref(private),private=NULL;
+	check(!filesystem_umount(mountpoint),"remove the alias after the private lookup test");
+out:
+	if(fresh)file_unref(fresh);
+	if(private)file_unref(private);
+	if(mountpoint)file_unref(mountpoint);
+	file_unref(underlying);
+}
+
 void test_tmpfs(void){
 	int r;
 	file*root=NULL,*dir=NULL,*fo=NULL,*sub=NULL;
