@@ -411,27 +411,33 @@ int dw_hdmi_bind(
 	return 0;
 fail:
 	/* display_output_init can populate output before a later setup failure. */
-	if(output->pipeline)(void)display_output_deinit(output);
-	hdmi->output_initialized=false;
-	if(hdmi->connector_registered){
-		(void)display_connector_unregister(&hdmi->connector);
-		hdmi->connector_registered=false;
+	{
+		int err=r;
+		if(output->pipeline){
+			int cleanup=display_output_deinit(output);
+			if(cleanup)return cleanup;
+		}
+		hdmi->output_initialized=false;
+		if(hdmi->connector_registered){
+			(void)display_connector_unregister(&hdmi->connector);
+			hdmi->connector_registered=false;
+		}
+		if(hdmi->bridge_registered){
+			(void)display_bridge_unregister(&hdmi->bridge);
+			hdmi->bridge_registered=false;
+		}
+		if(hdmi->encoder_registered){
+			(void)display_encoder_unregister(&hdmi->encoder);
+			hdmi->encoder_registered=false;
+		}
+		if(hdmi->irq_registered){
+			irq_disable(irq);
+			(void)irq_unregister_handler(irq,dw_irq,hdmi);
+			hdmi->irq_registered=false;
+		}
+		free(hdmi);
+		return err;
 	}
-	if(hdmi->bridge_registered){
-		(void)display_bridge_unregister(&hdmi->bridge);
-		hdmi->bridge_registered=false;
-	}
-	if(hdmi->encoder_registered){
-		(void)display_encoder_unregister(&hdmi->encoder);
-		hdmi->encoder_registered=false;
-	}
-	if(hdmi->irq_registered){
-		irq_disable(irq);
-		(void)irq_unregister_handler(irq,dw_irq,hdmi);
-		hdmi->irq_registered=false;
-	}
-	free(hdmi);
-	return r;
 }
 
 int dw_hdmi_unbind(dw_hdmi*hdmi){

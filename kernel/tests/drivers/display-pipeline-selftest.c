@@ -2080,6 +2080,70 @@ static int test_dormant_output(void)
 	return display_pipeline_deinit(&pipeline);
 }
 
+static display_output*retry_output;
+static bool retry_held;
+
+static void retry_crtc_disable(display_crtc*crtc){
+	(void)crtc;
+	if(retry_output&&!retry_held){
+		atomic_inc(&retry_output->references);
+		retry_held=true;
+	}
+}
+
+static const display_crtc_ops retry_crtc_ops={
+	.atomic_enable=crtc_enable,
+	.atomic_disable=retry_crtc_disable,
+	.atomic_flush=crtc_flush,
+};
+
+static int test_deinit_retry(void){
+	device master={.id="pipeline-retry-master"};
+	device dev={.id="pipeline-retry-output",
+		.driver=&pipeline_test_display_driver.driver};
+	display_pipeline pipeline={0};
+	display_plane plane={.dev=&dev,.ops=&plane_ops};
+	display_crtc crtc={.dev=&dev,.ops=&retry_crtc_ops,.primary=&plane};
+	display_encoder encoder={.dev=&dev,.ops=&encoder_ops};
+	display_connector_status status=DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	display_connector connector={.dev=&dev,.ops=&connector_ops,
+		.encoder=&encoder,.private=&status};
+	display_output output={0};
+	int r;
+	dev.data=&output;
+	CHKRET(display_pipeline_init(&pipeline,&master,"pipeline-deinit-retry"));
+	CHKRET(display_plane_register(&pipeline,&plane));
+	CHKRET(display_crtc_register(&pipeline,&crtc));
+	CHKRET(display_encoder_register(&pipeline,&encoder));
+	CHKRET(display_connector_register(&pipeline,&connector));
+	CHKRET(display_output_init(&output,&dev,&pipeline,&plane,&crtc,
+		&encoder,&connector,NULL,0));
+	retry_output=&output;
+	retry_held=false;
+	r=display_output_deinit(&output);
+	retry_output=NULL;
+	if(r!=EBUSY||!retry_held||!output.registered||output.unregistering||
+		!output.pipeline||!output.scanout||output.display.registered)
+		goto fail;
+	display_output_put(&output);
+	CHKRET(display_output_deinit(&output));
+	if(output.pipeline||output.registered||output.scanout||output.display.registered)
+		goto fail;
+	CHKRET(display_connector_unregister(&connector));
+	CHKRET(display_encoder_unregister(&encoder));
+	CHKRET(display_crtc_unregister(&crtc));
+	CHKRET(display_plane_unregister(&plane));
+	return display_pipeline_deinit(&pipeline);
+fail:
+	(void)display_output_deinit(&output);
+	(void)display_connector_unregister(&connector);
+	(void)display_encoder_unregister(&encoder);
+	(void)display_crtc_unregister(&crtc);
+	(void)display_plane_unregister(&plane);
+	(void)display_pipeline_deinit(&pipeline);
+	return EFAULT;
+}
+
 static int test_link_updates(display_output *output)
 {
 	struct link_update_test test = { .output = output };
@@ -2285,6 +2349,8 @@ static int display_pipeline_selftest(void)
 		r = test_links();
 	if (!r)
 		r = test_dormant_output();
+	if (!r)
+		r = test_deinit_retry();
 	if (r)
 		goto fail;
 	log_info("Display pipeline self test passed");

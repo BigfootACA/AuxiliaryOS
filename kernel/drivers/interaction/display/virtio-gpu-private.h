@@ -50,6 +50,7 @@ struct virtio_gpu_device{
 	device*outputs[VIRTIO_GPU_MAX_SCANOUTS];
 	size_t output_count;
 	uint32_t num_scanouts;
+	size_t refs;
 	bool hotplug_retry;
 	bool removing;
 	bool handoff_registered;
@@ -80,6 +81,7 @@ struct virtio_gpu_output{
 	bool resource_ready;
 	bool active;
 	bool scanout_enabled;
+	bool gpu_retained;
 	spinlock present_lock;
 	wait_queue present_wait;
 	vgpu_present_batch*present_head;
@@ -90,6 +92,9 @@ struct virtio_gpu_output{
 	vgpu_test_present_hook test_present;
 	bool test_worker;
 };
+
+void vgpu_device_get(virtio_gpu_device*gpu);
+void vgpu_device_put(virtio_gpu_device*gpu);
 
 extern bool vgpu_control_irq(virtio_queue*vq);
 extern int vgpu_get_display_info(virtio_gpu_device*gpu,virtio_gpu_resp_display_info*response);

@@ -319,10 +319,17 @@ int dw_mipi_dsi_bind(
 	return 0;
 fail:
 	/* display_output_init can populate output before reporting an error. */
-	if(output->pipeline)(void)display_output_deinit(output);
-	dsi->output_initialized=false;
-	(void)dw_unregister(dsi),free(dsi);
-	return r;
+	{
+		int err=r;
+		if(output->pipeline){
+			int cleanup=display_output_deinit(output);
+			if(cleanup)return cleanup;
+		}
+		dsi->output_initialized=false;
+		if((r=dw_unregister(dsi))!=0)return r;
+		free(dsi);
+		return err;
+	}
 }
 
 int dw_mipi_dsi_unbind(dw_mipi_dsi*dsi){

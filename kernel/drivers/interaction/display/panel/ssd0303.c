@@ -219,7 +219,10 @@ static int ssd0303_display_probe(device*dev){
 	dev_info(dev,"SSD0303 I2C display %zux%zu",display->mode.width,display->mode.height);
 	return 0;
 fail_display:
-	(void)display_device_unregister(&display->display);
+	{
+		int cleanup=display_device_unregister(&display->display);
+		if(cleanup)return cleanup;
+	}
 fail_buffer:
 	free(panel->buffer);
 	panel->buffer=NULL,panel->buffer_length=0;
@@ -291,7 +294,8 @@ static int ssd0303_probe(i2c_client*client,const i2c_device_id*id){
 	snprintf(dev->id,sizeof(dev->id),"ssd0303-%02x",client->addr);
 	if((r=device_register(drv_system,dev))!=0)goto fail_device;
 	if((r=driver_call_probe(dev))!=0){
-		(void)device_unregister(dev);
+		int cleanup=device_unregister(dev);
+		if(cleanup)return cleanup;
 		goto fail_device_data;
 	}
 	client->data=panel;

@@ -1789,7 +1789,9 @@ int display_output_deinit(display_output*output){
 	}
 	(void)mutex_lock_uninterruptible(&output->commit_lock);
 	if((r=display_output_unregister_locked(output))!=0){
-		if(!display_registered)display_output_cancel_unregister_locked(output);
+		/* The display device is gone even when the registry entry stays busy;
+		 * let a later deinit retry the remaining teardown. */
+		display_output_cancel_unregister_locked(output);
 		goto out;
 	}
 	scanout=output->scanout,scanout_dma=output->scanout_dma;
@@ -1990,7 +1992,14 @@ route:
 	}
 	return 0;
 fail_output:
-	(void)display_output_deinit(output);
+	{
+		int cleanup=display_output_deinit(output);
+		if(cleanup){
+			/* The output is still published with its backing. Keep that
+			 * ownership intact so a later deinit can finish the teardown. */
+			return cleanup;
+		}
+	}
 	return r;
 fail_dma:
 	if(route_added)(void)display_pipeline_route_remove(plane,crtc,encoder);

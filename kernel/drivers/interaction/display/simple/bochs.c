@@ -244,7 +244,10 @@ static int bochs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	pci_set_drvdata(pdev,dev);
 	return 0;
 fail_unregister:
-	(void)device_unregister(dev);
+	{
+		int cleanup=device_unregister(dev);
+		if(cleanup)return cleanup;
+	}
 fail_device:
 	free(dev->data);
 	free(dev);

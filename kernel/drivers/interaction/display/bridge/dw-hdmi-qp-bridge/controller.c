@@ -293,22 +293,29 @@ int dw_hdmi_qp_bind(
 	return 0;
 fail_ddc:
 	/* display_output_init may have populated output before a later failure. */
-	if(output->pipeline)(void)display_output_deinit(output);
-	hdmi->output_initialized=false;
-	if(hdmi->connector_registered){
-		(void)display_connector_unregister(&hdmi->connector);
-		hdmi->connector_registered=false;
+	{
+		int err=r;
+		if(output->pipeline){
+			int cleanup=display_output_deinit(output);
+			if(cleanup)return cleanup;
+		}
+		hdmi->output_initialized=false;
+		if(hdmi->connector_registered){
+			(void)display_connector_unregister(&hdmi->connector);
+			hdmi->connector_registered=false;
+		}
+		if(hdmi->bridge_registered){
+			(void)display_bridge_unregister(&hdmi->bridge);
+			hdmi->bridge_registered=false;
+		}
+		if(hdmi->encoder_registered){
+			(void)display_encoder_unregister(&hdmi->encoder);
+			hdmi->encoder_registered=false;
+		}
+		(void)i2c_del_adapter(&hdmi->ddc);
+		hdmi->ddc_registered=false;
+		r=err;
 	}
-	if(hdmi->bridge_registered){
-		(void)display_bridge_unregister(&hdmi->bridge);
-		hdmi->bridge_registered=false;
-	}
-	if(hdmi->encoder_registered){
-		(void)display_encoder_unregister(&hdmi->encoder);
-		hdmi->encoder_registered=false;
-	}
-	(void)i2c_del_adapter(&hdmi->ddc);
-	hdmi->ddc_registered=false;
 fail_irq:
 	irq_disable(main_irq);
 	irq_unregister_handler(main_irq,qp_main_irq,hdmi);

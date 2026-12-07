@@ -108,6 +108,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/screen-console-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-handoff-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/display-endpoint-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-probe-error-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
 ifeq ($(CONFIG_DISPLAY_BRIDGE_NOVATEK_VIS),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/novatek-vis-selftest.c.o

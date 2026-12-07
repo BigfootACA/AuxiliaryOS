@@ -20,7 +20,15 @@ typedef struct gpu_transport{
 	uint8_t status;
 	uint32_t scanouts;
 	bool fail_queue,no_display;
+	bool inject_child;
+	device*child;
 }gpu_transport;
+
+static driver vgpu_test_child_driver={
+	.id="vgpu-test-child",
+	.name="VirtIO GPU lifecycle test child",
+	.type=DRIVER_GENERIC,
+};
 
 static unsigned passed,failed;
 static void check(bool good,const char*message){
@@ -66,6 +74,16 @@ static void notify_queue(virtio_device*vdev,uint16_t index){
 				memzero(response,length);
 				response->type=virtio_cpu_to_le32(type==VIRTIO_GPU_CMD_GET_DISPLAY_INFO?
 					VIRTIO_GPU_RESP_OK_DISPLAY_INFO:VIRTIO_GPU_RESP_OK_NODATA);
+				if(t->inject_child&&type==VIRTIO_GPU_CMD_RESOURCE_CREATE_2D&&!t->child){
+					virtio_gpu_device*gpu=vdev->driver_data;
+					device*output=gpu&&gpu->outputs[0]?gpu->outputs[0]:NULL;
+					if(output&&(t->child=device_create_by_driver(&vgpu_test_child_driver))){
+						strlcpy(t->child->id,"vgpu-test-child",sizeof(t->child->id));
+						if(!device_register(output,t->child))t->inject_child=false;
+						else free(t->child),t->child=NULL;
+					}
+					response->type=virtio_cpu_to_le32(VIRTIO_GPU_RESP_ERR_UNSPEC);
+				}
 				if(type==VIRTIO_GPU_CMD_GET_DISPLAY_INFO&&!t->no_display){
 					virtio_gpu_resp_display_info*info=(void*)response;
 					for(uint32_t scanout=0;scanout<t->scanouts;scanout++){
@@ -154,6 +172,27 @@ static int vgpu_lifecycle_selftest(void){
 		r=virtio_unregister_device(&t.vdev);
 		check(!r&&!t.vdev.driver_data&&!t.vdev.queues&&vgpu_live_command_responses()==baseline,
 			"repeated remove releases the response together with the GPU");
+	}
+	init_transport(&t);t.inject_child=true;
+	r=virtio_register_device(&t.vdev);
+	check(r==ENODEV&&!t.vdev.driver_data&&!t.vdev.queues&&
+		vgpu_live_command_responses()==baseline+1,
+		"a retained child keeps its GPU parent alive after probe failure");
+	if(t.child&&t.child->parent){
+		device*output=t.child->parent;
+		virtio_gpu_output*child=output->data;
+		virtio_gpu_device*gpu=child?child->gpu:NULL;
+		(void)device_unregister(t.child);
+		device_mem_free_all(t.child);
+		free(t.child->data);
+		free(t.child);
+		t.child=NULL;
+		if(gpu&&vgpu_live_command_responses()==baseline+1)vgpu_output_destroy(child);
+		(void)device_unregister(output);
+		device_mem_free_all(output);
+		free(output->data);
+		free(output);
+		check(wait_responses(baseline),"the retained child's release frees the GPU storage");
 	}
 	init_transport(&t);t.scanouts=2;
 	r=virtio_register_device(&t.vdev);

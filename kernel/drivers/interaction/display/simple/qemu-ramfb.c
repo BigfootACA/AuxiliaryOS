@@ -385,7 +385,8 @@ static int ramfb_probe(device*dev){
 		.supplier_count=ARRAY_SIZE(ramfb->suppliers),
 	};
 	if((r=device_handoff_register(&ramfb->retirement))){
-		(void)display_device_unregister(&ramfb->display);
+		int cleanup=display_device_unregister(&ramfb->display);
+		if(cleanup)return cleanup;
 		ramfb_release_buffer(ramfb);
 		return r;
 	}

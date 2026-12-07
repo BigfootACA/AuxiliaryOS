@@ -34,6 +34,14 @@ static void vgpu_free(virtio_gpu_device*gpu){
 	free(gpu);
 }
 
+void vgpu_device_get(virtio_gpu_device*gpu){
+	if(gpu)__atomic_add_fetch(&gpu->refs,1,__ATOMIC_RELAXED);
+}
+
+void vgpu_device_put(virtio_gpu_device*gpu){
+	if(gpu&&__atomic_sub_fetch(&gpu->refs,1,__ATOMIC_ACQ_REL)==0)vgpu_free(gpu);
+}
+
 static void vgpu_remove_work(work_struct*work){
 	virtio_gpu_device*gpu=container_of(work,virtio_gpu_device,remove_work);
 	if(device_handoff_unregister(&gpu->handoff)){
@@ -41,7 +49,7 @@ static void vgpu_remove_work(work_struct*work){
 		(void)queue_work(system_wq,&gpu->remove_work);
 		return;
 	}
-	vgpu_free(gpu);
+	vgpu_device_put(gpu);
 }
 
 static int vgpu_read_num_scanouts(virtio_device*vdev,uint32_t*scanouts){
@@ -286,6 +294,7 @@ static int vgpu_probe(virtio_device*vdev){
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_GPU))RET(EINVAL);
 	if(unlikely(!(gpu=zalloc(sizeof(*gpu)))))RET(ENOMEM);
+	gpu->refs=1;
 	gpu->vdev=vdev,vdev->driver_data=gpu;
 	mutex_init(&gpu->command_lock,"virtio-gpu-command");
 	mutex_init(&gpu->output_lock,"virtio-gpu-output");
@@ -295,7 +304,7 @@ static int vgpu_probe(virtio_device*vdev){
 		sizeof(virtio_gpu_resp_edid));
 	if(unlikely(!(gpu->command_response=malloc(gpu->command_response_size)))){
 		vdev->driver_data=NULL;
-		vgpu_free(gpu);
+		vgpu_device_put(gpu);
 		return ENOMEM;
 	}
 	__atomic_add_fetch(&live_command_responses,1,__ATOMIC_RELEASE);
@@ -362,7 +371,7 @@ fail_handoff:
 	if(gpu->cursorq)virtio_queue_delete(gpu->cursorq),gpu->cursorq=NULL;
 	if(gpu->controlq)virtio_queue_delete(gpu->controlq),gpu->controlq=NULL;
 	vdev->driver_data=NULL;
-	vgpu_free(gpu);
+	vgpu_device_put(gpu);
 	return r;
 fail_queues:
 	virtio_reset_device(vdev);
@@ -371,7 +380,7 @@ fail_queue:
 	if(gpu->controlq)virtio_queue_delete(gpu->controlq),gpu->controlq=NULL;
 fail:
 	vdev->driver_data=NULL;
-	vgpu_free(gpu);
+	vgpu_device_put(gpu);
 	return r;
 }
 
@@ -402,7 +411,7 @@ static void vgpu_remove(virtio_device*vdev){
 	mutex_unlock(&gpu->output_lock);
 	vdev->driver_data=NULL;
 	if(handoff_busy)(void)queue_work(system_wq,&gpu->remove_work);
-	else vgpu_free(gpu);
+	else vgpu_device_put(gpu);
 }
 
 static const virtio_device_id vgpu_ids[]={

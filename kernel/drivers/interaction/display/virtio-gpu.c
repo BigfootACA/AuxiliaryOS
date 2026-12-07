@@ -841,6 +841,10 @@ void vgpu_output_destroy(virtio_gpu_output*output){
 	/* A client may still pin the screen; keep its storage valid and make the
 	 * removed transport reject future operations. */
 	(void)vgpu_output_stop(output);
+	if(output->gpu_retained){
+		output->gpu_retained=false;
+		vgpu_device_put(output->gpu);
+	}
 	output->gpu=NULL;
 }
 
@@ -924,11 +928,20 @@ int vgpu_register_output(
 	* would recurse through parent->lock in device_register(). */
 	if((r=device_register(drv_system,dev))!=0)goto fail;
 	gpu->outputs[scanout]=dev;
+	output->gpu_retained=true;
+	vgpu_device_get(gpu);
 	/* Dynamic display children are not probed by the transport bus worker. */
 	r = driver_call_probe(dev);
 	if (r) {
+		int cleanup = device_unregister(dev);
+		if (cleanup) {
+			/* A failed remove keeps the child published for a later retry. */
+			gpu->outputs[scanout] = dev;
+			return cleanup;
+		}
+		output->gpu_retained=false;
+		vgpu_device_put(gpu);
 		gpu->outputs[scanout] = NULL;
-		(void)device_unregister(dev);
 		goto fail;
 	}
 	gpu->output_count++;

@@ -280,7 +280,8 @@ static int cirrus_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	if((r=device_register(drv_system,dev))!=0)goto fail_device;
 	if((r=driver_call_probe(dev))!=0){
-		(void)device_unregister(dev);
+		int cleanup=device_unregister(dev);
+		if(cleanup)return cleanup;
 		goto fail_data;
 	}
 	pci_set_drvdata(pdev,dev);

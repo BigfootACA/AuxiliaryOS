@@ -101,20 +101,26 @@ int dw_dp_bind(
 	return 0;
 fail:
 	/* display_output_init can populate output before reporting an error. */
-	if(output->pipeline)(void)display_output_deinit(output);
-	dp->output_initialized=false;
-	if(dp->connector_registered)(void)display_connector_unregister(&dp->connector);
-	if(dp->bridge_registered)(void)display_bridge_unregister(&dp->bridge);
-	if(dp->encoder_registered)(void)display_encoder_unregister(&dp->encoder);
-	if(dp->aux_registered)(void)display_dp_aux_unregister(&dp->aux);
-	if(dp->irq_registered){
-		irq_disable(irq);
-		(void)irq_unregister_handler(irq,dw_dp_irq,dp);
+	{
+		int err=r;
+		if(output->pipeline){
+			int cleanup=display_output_deinit(output);
+			if(cleanup)return cleanup;
+		}
+		dp->output_initialized=false;
+		if(dp->connector_registered)(void)display_connector_unregister(&dp->connector);
+		if(dp->bridge_registered)(void)display_bridge_unregister(&dp->bridge);
+		if(dp->encoder_registered)(void)display_encoder_unregister(&dp->encoder);
+		if(dp->aux_registered)(void)display_dp_aux_unregister(&dp->aux);
+		if(dp->irq_registered){
+			irq_disable(irq);
+			(void)irq_unregister_handler(irq,dw_dp_irq,dp);
+		}
+		dp_power_off(dp);
+		if(dp->phy_initialized)phy_exit(data->dp_phy);
+		free(dp);
+		return err;
 	}
-	dp_power_off(dp);
-	if(dp->phy_initialized)phy_exit(data->dp_phy);
-	free(dp);
-	return r;
 }
 
 int dw_dp_unbind(dw_dp*dp){
