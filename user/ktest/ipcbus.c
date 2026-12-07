@@ -434,7 +434,10 @@ static void test_pool_mapping(void){
 		check(ipcbus_sys_recv(fd,&a)<0&&errno==EINVAL,
 			"ipcbus_recv rejects an oversized release array");
 		a.nrelease=2;
-		a.release=UINT64_MAX-1;
+		a.release=UINTPTR_MAX-1;
+		errno=0;
+		check(ipcbus_sys_recv(-1,&a)<0&&errno==EFAULT,
+			"ipcbus_recv validates release range before descriptor lookup");
 		errno=0;
 		check(ipcbus_sys_recv(fd,&a)<0&&errno==EFAULT,
 			"ipcbus_recv rejects a wrapping release range");

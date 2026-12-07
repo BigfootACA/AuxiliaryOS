@@ -23,7 +23,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/task/task-api.h>
 
-#define MOVE_PAGES_MAX 4096U
+#define MOVE_PAGES_CHUNK_NR 16U
 
 static bool privileged(void){
 	task*t=task_current();
@@ -134,15 +134,17 @@ static intn_t sys_move_pages(
 	uintn_t pid,uintn_t count,uintn_t pagesp,uintn_t nodesp,uintn_t statusp,
 	uintn_t flags
 ){
-	uintn_t*addresses=NULL;
-	int*nodes=NULL,*status=NULL,error=0,failures=0;
+	uintn_t addresses[MOVE_PAGES_CHUNK_NR];
+	int nodes[MOVE_PAGES_CHUNK_NR],status[MOVE_PAGES_CHUNK_NR];
+	size_t done=0;
+	int error=0,failures=0;
 	mm_struct*caller=task_current()?task_current()->mm:NULL;
 	mm_struct*mm=NULL;
 	nodemask_t memory;
 	if(flags&~(MPOL_MF_MOVE|MPOL_MF_MOVE_ALL))return -EINVAL;
 	if((flags&MPOL_MF_MOVE_ALL)&&!privileged())return -EPERM;
 	if(!caller)return -EINVAL;
-	if(count>MOVE_PAGES_MAX||count>SIZE_MAX/sizeof(uintn_t)||
+	if(count>SIZE_MAX/sizeof(uintn_t)||
 		count>SIZE_MAX/sizeof(int))return -EINVAL;
 	if((error=target_mm((pid_t)pid,&mm,&memory)))goto done;
 	if(!count)goto done;
@@ -159,70 +161,70 @@ static intn_t sys_move_pages(
 		error=EFAULT;
 		goto done;
 	}
-	if(!(addresses=malloc((size_t)count*sizeof(*addresses)))||
-		!(status=malloc((size_t)count*sizeof(*status)))){
-		error=ENOMEM;
-		goto done;
-	}
-	if(nodesp&&!(nodes=malloc((size_t)count*sizeof(*nodes)))){
-		error=ENOMEM;
-		goto done;
-	}
-	if(mm_copy_from_user(
-		caller,addresses,pagesp,(size_t)count*sizeof(*addresses)
-	)||(nodes&&mm_copy_from_user(
-		caller,nodes,nodesp,(size_t)count*sizeof(*nodes)
-	))){
-		error=EFAULT;
-		goto done;
-	}
-	for(size_t i=0;i<count;i++){
-		addresses[i]=round_down(addresses[i],PAGE_SIZE);
-		if(!nodes){
-			unsigned resident;
-			error=mm_page_nid(mm,addresses[i],&resident,false);
-			status[i]=error?-error:(int)resident;
-			if(error)error=0;
-			continue;
-		}
-		if(nodes[i]<0||nodes[i]>=NUMA_MAX_NODES){
-			error=ENODEV;
+	while(done<(size_t)count){
+		size_t chunk=MIN((size_t)count-done,(size_t)MOVE_PAGES_CHUNK_NR);
+		size_t address_bytes=chunk*sizeof(*addresses);
+		size_t status_bytes=chunk*sizeof(*status);
+
+		if(mm_copy_from_user(caller,addresses,
+			pagesp+done*sizeof(*addresses),address_bytes)||
+			(nodesp&&mm_copy_from_user(caller,nodes,
+				nodesp+done*sizeof(*nodes),chunk*sizeof(*nodes)))){
+			error=EFAULT;
 			goto done;
 		}
-		numa_node_t info;
-		if(numa_node_get(nodes[i],&info)||!info.has_memory){
-			error=ENODEV;
+		for(size_t i=0;i<chunk;i++){
+			addresses[i]=round_down(addresses[i],PAGE_SIZE);
+			if(!nodesp){
+				unsigned int resident;
+
+				error=mm_page_nid(mm,addresses[i],&resident,false);
+				status[i]=error?-error:(int)resident;
+				if(error)error=0;
+				continue;
+			}
+			if(nodes[i]<0||nodes[i]>=NUMA_MAX_NODES){
+				error=ENODEV;
+				goto done;
+			}
+			numa_node_t info;
+
+			if(numa_node_get(nodes[i],&info)||!info.has_memory){
+				error=ENODEV;
+				goto done;
+			}
+			if(!nodemask_test(&memory,(unsigned int)nodes[i])){
+				error=EACCES;
+				goto done;
+			}
+			unsigned int resident;
+			int lookup=mm_page_nid(mm,addresses[i],&resident,false);
+
+			if(lookup){
+				status[i]=-lookup;
+				if(lookup!=ENOENT)failures++;
+				continue;
+			}
+			if(resident==(unsigned int)nodes[i]){
+				status[i]=nodes[i];
+				continue;
+			}
+			error=mm_migrate_user_page_to(
+				mm,addresses[i],nodes[i],has_bit(flags,MPOL_MF_MOVE_ALL)
+			);
+			status[i]=error?-error:nodes[i];
+			if(error)failures++;
+		}
+		if(mm_copy_to_user(caller,statusp+done*sizeof(*status),status,
+			status_bytes)){
+			error=EFAULT;
 			goto done;
 		}
-		if(!nodemask_test(&memory,(unsigned)nodes[i])){
-			error=EACCES;
-			goto done;
-		}
-		unsigned resident;
-		int lookup=mm_page_nid(mm,addresses[i],&resident,false);
-		if(lookup){
-			status[i]=-lookup;
-			if(lookup!=ENOENT)failures++;
-			continue;
-		}
-		if(resident==(unsigned)nodes[i]){
-			status[i]=nodes[i];
-			continue;
-		}
-		error=mm_migrate_user_page_to(
-			mm,addresses[i],nodes[i],has_bit(flags,MPOL_MF_MOVE_ALL)
-		);
-		status[i]=error?-error:nodes[i];
-		if(error)failures++;
+		done+=chunk;
 	}
-	if(mm_copy_to_user(caller,statusp,status,(size_t)count*sizeof(*status)))
-		error=EFAULT;
-	else error=0;
+	error=0;
 	done:
 	if(mm)mm_unref(mm);
-	free(addresses);
-	free(nodes);
-	free(status);
 	return error?-error:failures;
 }
 

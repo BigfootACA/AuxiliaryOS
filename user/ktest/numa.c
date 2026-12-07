@@ -946,7 +946,8 @@ static int opposite_node(unsigned node){
 
 static void test_move_pages_bounds(void){
 	intn_t result=move_pages((void**)1,4097,NULL,(int*)1,0);
-	check(result==-EINVAL,"move_pages rejects an oversized page array");
+	check(result==-EFAULT,
+		"move_pages reports a bad page array after accepting a large count");
 }
 
 static void test_move_pages(unsigned nodes){

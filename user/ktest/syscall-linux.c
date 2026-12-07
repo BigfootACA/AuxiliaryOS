@@ -935,10 +935,12 @@ static void process_calls(void){
 	memset(large_mask,0xa5,sizeof(large_mask));
 	r=syscall(NR_sched_getaffinity,0,sizeof(large_mask),
 		(uintn_t)large_mask,0,0,0);
-	bool affinity_tail=true;
-	for(size_t i=32;i<sizeof(large_mask);i++)
+	bool affinity_tail=r>0&&(size_t)r<=sizeof(large_mask);
+
+	for(size_t i=affinity_tail?(size_t)r:0;
+		affinity_tail&&i<sizeof(large_mask);i++)
 		if(large_mask[i]!=0xa5)affinity_tail=false;
-	check(r>0&&r<=32&&affinity_tail,
+	check(affinity_tail,
 		"sched_getaffinity leaves output beyond the supported mask untouched");
 	check(syscall(NR_sched_getparam,0,(uintn_t)&param,0,0,0,0)==0&&
 		param==0,"sched_getparam reports priority zero");

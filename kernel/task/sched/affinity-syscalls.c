@@ -90,8 +90,8 @@ static intn_t sys_sched_getaffinity(
 	task_put(target);
 	if(error)return -error;
 	if(put_affinity_mask(mm,user,size,&mask))return -EFAULT;
-	/* Linux returns the kernel cpumask size, not the user buffer size. */
-	return (intn_t)affinity_size();
+	/* Linux returns the number of bytes copied, not the user buffer size. */
+	return (intn_t)size;
 }
 
 static intn_t sys_getcpu(

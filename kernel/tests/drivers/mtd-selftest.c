@@ -151,6 +151,18 @@ static int mtd_ioctl_selftest(mtd_info*mtd,const char*path,uint8_t*memory){
 		mm_write_user(mm,base,&oob,sizeof(oob))!=0||
 		file_ioctl(rw,MEMWRITEOOB,base,mm,&result)!=ENOTSUP
 	))goto out;
+	oob=(struct mtd_oob_buf){.start=0,.length=1,.ptr=(void*)base};
+	if(unlikely(
+		mm_write_user(mm,base,&oob,sizeof(oob))!=0||
+		file_ioctl(rw,MEMREADOOB,base,mm,&result)!=ENOTSUP||
+		file_ioctl(rw,MEMWRITEOOB,base,mm,&result)!=ENOTSUP
+	))goto out;
+	oob64=(struct mtd_oob_buf64){.start=0,.length=1,.usr_ptr=base};
+	if(unlikely(
+		mm_write_user(mm,base,&oob64,sizeof(oob64))!=0||
+		file_ioctl(rw,MEMREADOOB64,base,mm,&result)!=ENOTSUP||
+		file_ioctl(rw,MEMWRITEOOB64,base,mm,&result)!=ENOTSUP
+	))goto out;
 	oob=(struct mtd_oob_buf){.start=0,.length=UINT32_MAX,.ptr=(void*)base};
 	if(unlikely(
 		mm_write_user(mm,base,&oob,sizeof(oob))!=0||
