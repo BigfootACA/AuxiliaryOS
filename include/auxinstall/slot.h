@@ -153,6 +153,8 @@ struct aux_slot_transaction {
 struct aux_slot_activate_partition {
 	const char *name;
 	size_t name_length;
+	uint64_t image_bytes;
+	uint8_t image_sha256[AUX_SLOT_SHA256_SIZE];
 	uint64_t partition_bytes;
 	uint8_t partition_sha256[AUX_SLOT_SHA256_SIZE];
 };
@@ -198,6 +200,9 @@ int aux_slot_plan_verified_activation(
 	const uint64_t current[AUX_SLOT_COUNT], unsigned source_slot,
 	unsigned target_slot, uint8_t old_boot_lun,
 	struct aux_slot_transaction *transaction);
+int aux_slot_plan_boot_failure(
+	const uint64_t current[AUX_SLOT_COUNT], unsigned active_slot,
+	uint64_t next[AUX_SLOT_COUNT], unsigned *fallback_slot);
 
 enum aux_slot_firmware_class aux_slot_firmware_classify(const char *name);
 int aux_slot_firmware_name(const char *base, unsigned slot,

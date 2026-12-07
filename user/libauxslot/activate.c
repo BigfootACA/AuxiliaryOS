@@ -56,7 +56,8 @@ static int validate_partitions(const struct aux_slot_activate_req *req)
 
 		if (!partition->name || partition->name_length != length ||
 		    memcmp(partition->name, name, length) ||
-			!partition->partition_bytes)
+			!partition->image_bytes || !partition->partition_bytes ||
+			partition->image_bytes > partition->partition_bytes)
 			return -EINVAL;
 	}
 	return 0;
@@ -98,6 +99,30 @@ static bool activation_id_matches(const struct aux_slot_activation_record *recor
 {
 	return record && req && !memcmp(record->install_id, req->install_id,
 		sizeof(record->install_id));
+}
+
+static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
+	unsigned int target)
+{
+	uint64_t attributes[AUX_SLOT_COUNT];
+	uint8_t lun;
+	struct aux_slot_attributes decoded;
+	int error;
+
+	if (!ops || target >= AUX_SLOT_COUNT || !ops->gpt_read ||
+		!ops->boot_lun_read)
+		return -ENOTSUP;
+	error = ops->gpt_read(ops->opaque, attributes);
+	if (error)
+		return error;
+	error = ops->boot_lun_read(ops->opaque, &lun);
+	if (error || lun != target + 1U)
+		return error ? error : -ESTALE;
+	if (aux_slot_decode_attributes(attributes[target], &decoded) ||
+		!decoded.active || decoded.unbootable ||
+		aux_slot_validate_activation_pair(attributes, target))
+		return -EUCLEAN;
+	return 0;
 }
 
 static int map_transaction_error(int error)
@@ -332,6 +357,15 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 			if (activation_id_matches(activation, req))
 				return activation_finish(state, public_error(EINVAL));
 		} else if (activation->state == AUX_SLOT_ACTIVATION_COMPLETE) {
+			if (!req->operations) {
+				error = aux_slot_backend_verify_partitions(context->backend,
+					req->partitions, req->partition_count, target);
+				if (error)
+					return activation_finish(state, public_error(EIO));
+			}
+			error = activation_complete_state(operations, target);
+			if (error)
+				return activation_finish(state, public_error(EIO));
 			out->already_done = true;
 			out->stage = AUX_SLOT_STAGE_COMPLETE;
 			return activation_finish(state, 0);
@@ -350,8 +384,15 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 		}
 	}
 	if (!have_activation || !resume) {
+		uint64_t generation = have_activation ? activation->generation + 1U : 1U;
+		struct aux_slot_journal_record previous;
+
+		if (operations->journal_read &&
+			!operations->journal_read(operations->opaque, &previous) &&
+			previous.generation >= generation)
+			generation = previous.generation + 1U;
 		error = activation_record_make(activation, req, target,
-					       have_activation ? activation->generation + 1U : 1U,
+					       generation,
 			AUX_SLOT_ACTIVATION_PENDING);
 		if (error || operations->activation_write(operations->opaque,
 							  activation))
@@ -363,11 +404,19 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 		else
 			error = -ENOTSUP;
 		if (!error) {
-			if (journal->stage >= AUX_SLOT_STAGE_RECOVERY) {
+				if (journal->target_slot != target ||
+					journal->source_slot >= AUX_SLOT_COUNT ||
+					journal->source_slot == target ||
+					journal->generation < activation->generation) {
+					error = -EUCLEAN;
+				} else if (journal->stage >= AUX_SLOT_STAGE_RECOVERY) {
 				error = activation_plan(operations, target, transaction);
-				if (!error)
+					if (!error) {
+						transaction->generation = activation->generation ?
+							activation->generation - 1U : 0;
 					error = aux_slot_transaction_run(transaction,
 									 operations, false);
+					}
 			} else {
 				error = aux_slot_transaction_resume(transaction, journal,
 								    operations);
@@ -380,8 +429,11 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 	}
 	if (!resume) {
 		error = activation_plan(operations, target, transaction);
-		if (!error)
+		if (!error) {
+			transaction->generation = activation->generation ?
+				activation->generation - 1U : 0;
 			error = aux_slot_transaction_run(transaction, operations, false);
+		}
 	}
 	if (error) {
 		out->stage = error == -EUCLEAN ? AUX_SLOT_STAGE_RECOVERY :

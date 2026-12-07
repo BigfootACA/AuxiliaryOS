@@ -22,8 +22,21 @@ static int backend_error(int error)
 static int backend_reload(struct aux_slot_backend *backend)
 {
 	struct gpt *table;
-	if (gpt_load(backend->fd, backend->sector_size, &table) < 0)
-		return backend_error(errno);
+	if (gpt_load_recover(backend->fd, backend->sector_size, &table) < 0) {
+		int saved = errno;
+
+		if (saved == EILSEQ && backend->journal_fd >= 0) {
+			struct aux_slot_journal_record journal;
+
+			if (!aux_slot_backend_read_journal(backend, &journal) &&
+				journal.stage == AUX_SLOT_STAGE_GPT_COMMIT &&
+				!gpt_load_recover_prefer(backend->fd,
+					backend->sector_size, GPT_COPY_PRIMARY, &table))
+				saved = 0;
+		}
+		if (saved)
+			return backend_error(saved);
+	}
 	gpt_free(backend->table);
 	backend->table = table;
 	return 0;
@@ -47,6 +60,144 @@ static int backend_journal_io(int fd, void *data, size_t size,
 	return 0;
 }
 
+static bool bytes_zero(const uint8_t *bytes, size_t size)
+{
+	uint8_t value = 0;
+
+	for (size_t index = 0; index < size; index++)
+		value |= bytes[index];
+	return !value;
+}
+
+void aux_slot_firmware_record_seal(struct aux_slot_firmware_record *record)
+{
+	if (!record)
+		return;
+	memset(record->magic, 0, sizeof(record->magic));
+	memcpy(record->magic, AUX_SLOT_FIRMWARE_RECORD_MAGIC,
+		strlen(AUX_SLOT_FIRMWARE_RECORD_MAGIC));
+	record->version = AUX_SLOT_FIRMWARE_RECORD_VERSION;
+	record->size = AUX_SLOT_FIRMWARE_RECORD_SIZE;
+	record->crc32c = 0;
+	record->crc32c = aux_slot_crc32c(record,
+		offsetof(struct aux_slot_firmware_record, crc32c));
+}
+
+bool aux_slot_firmware_record_valid(
+	const struct aux_slot_firmware_record *record)
+{
+	struct aux_slot_firmware_record copy;
+
+	if (!record || memcmp(record->magic, AUX_SLOT_FIRMWARE_RECORD_MAGIC,
+		strlen(AUX_SLOT_FIRMWARE_RECORD_MAGIC)) ||
+		record->version != AUX_SLOT_FIRMWARE_RECORD_VERSION ||
+		record->size != AUX_SLOT_FIRMWARE_RECORD_SIZE ||
+		record->index >= AUX_SLOT_FIRMWARE_MAX ||
+		record->source_slot >= AUX_SLOT_COUNT ||
+		record->target_slot >= AUX_SLOT_COUNT ||
+		record->source_slot == record->target_slot ||
+		record->state > 1U || bytes_zero(record->source_type,
+		sizeof(record->source_type)) || bytes_zero(record->source_guid,
+		sizeof(record->source_guid)) || bytes_zero(record->target_type,
+		sizeof(record->target_type)) || bytes_zero(record->target_guid,
+		sizeof(record->target_guid)) ||
+		record->source_first_lba > record->source_last_lba ||
+		record->target_first_lba > record->target_last_lba ||
+	bytes_zero(record->source_sha256, sizeof(record->source_sha256)) ||
+	bytes_zero(record->target_before_sha256,
+		sizeof(record->target_before_sha256)) ||
+	(record->state && bytes_zero(record->target_after_sha256,
+		sizeof(record->target_after_sha256))))
+		return false;
+	if (!bytes_zero(record->reserved, sizeof(record->reserved)))
+		return false;
+	copy = *record;
+	copy.crc32c = 0;
+	return aux_slot_crc32c(&copy,
+		offsetof(struct aux_slot_firmware_record, crc32c)) ==
+		record->crc32c;
+}
+
+static bool backend_firmware_record_empty(
+	const struct aux_slot_firmware_record *record)
+{
+	return !record || bytes_zero((const uint8_t *)record,
+		AUX_SLOT_FIRMWARE_RECORD_SIZE);
+}
+
+static int backend_clear_firmware_records(struct aux_slot_backend *backend)
+{
+	uint8_t zero[AUX_SLOT_FIRMWARE_RECORD_SIZE] = {0};
+
+	if (!backend || backend->journal_fd < 0)
+		return -ENOTSUP;
+	for (unsigned index = 0; index < AUX_SLOT_FIRMWARE_MAX; index++) {
+		int error = backend_journal_io(backend->journal_fd, zero, sizeof(zero),
+			(off_t)AUX_SLOT_FIRMWARE_RECORD_OFFSET +
+				(off_t)index * AUX_SLOT_FIRMWARE_RECORD_SIZE, true);
+
+		if (error)
+			return error;
+	}
+	if (fsync(backend->journal_fd) < 0)
+		return backend_error(errno);
+	memset(backend->firmware, 0, sizeof(backend->firmware));
+	memset(backend->firmware_valid, 0, sizeof(backend->firmware_valid));
+	return 0;
+}
+
+static int backend_load_firmware_records(struct aux_slot_backend *backend)
+{
+	if (!backend || backend->journal_fd < 0)
+		return 0;
+	for (unsigned index = 0; index < AUX_SLOT_FIRMWARE_MAX; index++) {
+		struct aux_slot_firmware_record record;
+		off_t offset = (off_t)AUX_SLOT_FIRMWARE_RECORD_OFFSET +
+			(off_t)index * AUX_SLOT_FIRMWARE_RECORD_SIZE;
+		ssize_t count;
+
+		do
+			count = pread(backend->journal_fd, &record, sizeof(record), offset);
+		while (count < 0 && errno == EINTR);
+		if (count == 0)
+			continue;
+		if (count != (ssize_t)sizeof(record))
+			return -EUCLEAN;
+		if (backend_firmware_record_empty(&record))
+			continue;
+		if (record.index != index || !aux_slot_firmware_record_valid(&record))
+			return -EUCLEAN;
+		backend->firmware[index] = record;
+		backend->firmware_valid[index] = true;
+	}
+	return 0;
+}
+
+static int backend_write_firmware_record(struct aux_slot_backend *backend,
+	const struct aux_slot_firmware_record *record)
+{
+	struct aux_slot_firmware_record verify;
+	off_t offset;
+	int error;
+
+	if (!backend || backend->journal_fd < 0 || !record ||
+		!aux_slot_firmware_record_valid(record))
+		return -EINVAL;
+	offset = (off_t)AUX_SLOT_FIRMWARE_RECORD_OFFSET +
+		(off_t)record->index * AUX_SLOT_FIRMWARE_RECORD_SIZE;
+	error = backend_journal_io(backend->journal_fd, (void *)record,
+		sizeof(*record), offset, true);
+	if (error || fsync(backend->journal_fd) < 0)
+		return error ? error : backend_error(errno);
+	error = backend_journal_io(backend->journal_fd, &verify, sizeof(verify),
+		offset, false);
+	if (error || memcmp(&verify, record, sizeof(verify)))
+		return error ? error : -EILSEQ;
+	backend->firmware[record->index] = *record;
+	backend->firmware_valid[record->index] = true;
+	return 0;
+}
+
 static int backend_journal_write(void *opaque,
 	const struct aux_slot_journal_record *record)
 {
@@ -56,6 +207,11 @@ static int backend_journal_write(void *opaque,
 	int error;
 	if (!backend || backend->journal_fd < 0 || !record)
 		return -ENOTSUP;
+	if (record->stage == AUX_SLOT_STAGE_JOURNAL && !record->firmware_index) {
+		error = backend_clear_firmware_records(backend);
+		if (error)
+			return error;
+	}
 	offset = (off_t)(record->generation % AUX_SLOT_JOURNAL_COPIES) *
 		AUX_SLOT_JOURNAL_SIZE;
 	error = backend_journal_io(backend->journal_fd, (void *)record,
@@ -261,6 +417,24 @@ static int backend_measure(struct aux_slot_backend *backend,
 		first, length, measurement);
 }
 
+static int backend_measure_image(struct aux_slot_backend *backend,
+	const struct gpt_entry *entry, uint64_t bytes,
+	install_stream_measurement *measurement)
+{
+	uint64_t first;
+
+	if (!backend || !entry || !measurement || !bytes ||
+		entry->first_lba > entry->last_lba ||
+		(entry->last_lba - entry->first_lba + 1U) > UINT64_MAX /
+			backend->sector_size ||
+		bytes > (entry->last_lba - entry->first_lba + 1U) *
+			(uint64_t)backend->sector_size)
+		return -EINVAL;
+	first = entry->first_lba * (uint64_t)backend->sector_size;
+	return install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE, backend->fd,
+		first, bytes, measurement);
+}
+
 static int backend_copy(struct aux_slot_backend *backend,
 	const struct gpt_entry *source, const struct gpt_entry *target)
 {
@@ -370,12 +544,23 @@ int aux_slot_backend_verify_partitions(struct aux_slot_backend *backend,
 		if (partitions[index].partition_bytes !=
 			(entry.last_lba - entry.first_lba + 1U) * backend->sector_size)
 			return -EILSEQ;
-		error = backend_measure(backend, &entry, &measurement);
+		if (!partitions[index].image_bytes ||
+			partitions[index].image_bytes > partitions[index].partition_bytes)
+			return -EILSEQ;
+		error = backend_measure_image(backend, &entry,
+			partitions[index].image_bytes, &measurement);
 		if (error)
 			return error;
-		if (memcmp(measurement.sha256, partitions[index].partition_sha256,
+		if (measurement.length != partitions[index].image_bytes ||
+			memcmp(measurement.sha256, partitions[index].image_sha256,
 			   AUX_SLOT_SHA256_SIZE))
 			return -EILSEQ;
+		error = backend_measure(backend, &entry, &measurement);
+		if (error || measurement.length != partitions[index].partition_bytes ||
+			(error = memcmp(measurement.sha256,
+				partitions[index].partition_sha256,
+				AUX_SLOT_SHA256_SIZE)))
+			return error ? error : -EILSEQ;
 	}
 	return 0;
 }
@@ -398,6 +583,65 @@ static unsigned backend_firmware_count(void *opaque)
 	return (unsigned)aux_slot_firmware_count();
 }
 
+static void backend_make_firmware_record(
+	struct aux_slot_firmware_record *record, unsigned index,
+	unsigned source_slot, unsigned target_slot, const struct gpt_entry *source,
+	const struct gpt_entry *target, const install_stream_measurement *source_hash,
+	const install_stream_measurement *target_hash)
+{
+	*record = (struct aux_slot_firmware_record){
+		.index = (uint8_t)index,
+		.source_slot = (uint8_t)source_slot,
+		.target_slot = (uint8_t)target_slot,
+		.source_first_lba = source->first_lba,
+		.source_last_lba = source->last_lba,
+		.target_first_lba = target->first_lba,
+		.target_last_lba = target->last_lba,
+	};
+	memcpy(record->source_type, source->type, sizeof(record->source_type));
+	memcpy(record->source_guid, source->guid, sizeof(record->source_guid));
+	memcpy(record->target_type, target->type, sizeof(record->target_type));
+	memcpy(record->target_guid, target->guid, sizeof(record->target_guid));
+	memcpy(record->source_sha256, source_hash->sha256,
+		sizeof(record->source_sha256));
+	memcpy(record->target_before_sha256, target_hash->sha256,
+		sizeof(record->target_before_sha256));
+	aux_slot_firmware_record_seal(record);
+}
+
+static bool backend_firmware_record_matches(
+	const struct aux_slot_firmware_record *record, unsigned index,
+	unsigned source_slot, unsigned target_slot, const struct gpt_entry *source,
+	const struct gpt_entry *target, const install_stream_measurement *source_hash,
+	const install_stream_measurement *target_hash)
+{
+	struct aux_slot_firmware_record expected;
+
+	backend_make_firmware_record(&expected, index, source_slot, target_slot,
+		source, target, source_hash, target_hash);
+	if (!record || !aux_slot_firmware_record_valid(record))
+		return false;
+	return record->index == expected.index &&
+		record->source_slot == expected.source_slot &&
+		record->target_slot == expected.target_slot &&
+		!memcmp(record->source_type, expected.source_type,
+			sizeof(record->source_type)) &&
+		!memcmp(record->source_guid, expected.source_guid,
+			sizeof(record->source_guid)) &&
+		!memcmp(record->target_type, expected.target_type,
+			sizeof(record->target_type)) &&
+		!memcmp(record->target_guid, expected.target_guid,
+			sizeof(record->target_guid)) &&
+		record->source_first_lba == expected.source_first_lba &&
+		record->source_last_lba == expected.source_last_lba &&
+		record->target_first_lba == expected.target_first_lba &&
+		record->target_last_lba == expected.target_last_lba &&
+		!memcmp(record->source_sha256, expected.source_sha256,
+			sizeof(record->source_sha256)) &&
+		!memcmp(record->target_before_sha256, expected.target_before_sha256,
+			sizeof(record->target_before_sha256));
+}
+
 static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	unsigned target_slot, unsigned start_index, bool dry_run,
 	unsigned *completed_index)
@@ -407,6 +651,7 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	char source_name[AUX_SLOT_NAME_MAX], target_name[AUX_SLOT_NAME_MAX];
 	struct gpt_entry source, target;
 	install_stream_measurement source_hash, target_hash;
+	struct aux_slot_firmware_record record;
 	int error;
 	if (!backend || !completed_index || source_slot >= AUX_SLOT_COUNT ||
 		target_slot >= AUX_SLOT_COUNT || !base)
@@ -428,9 +673,32 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	error = backend_measure(backend, &target, &target_hash);
 	if (error)
 		return error;
+	if (backend->firmware_valid[start_index] &&
+		!backend_firmware_record_matches(&backend->firmware[start_index],
+			start_index, source_slot, target_slot, &source, &target,
+			&source_hash, &target_hash))
+		return -EUCLEAN;
+	if (backend->firmware_valid[start_index] &&
+		backend->firmware[start_index].state &&
+		!memcmp(backend->firmware[start_index].target_after_sha256,
+			target_hash.sha256, sizeof(target_hash.sha256))) {
+		*completed_index = start_index + 1U;
+		return 0;
+	}
+	backend_make_firmware_record(&record, start_index, source_slot, target_slot,
+		&source, &target, &source_hash, &target_hash);
 	if (source_hash.length == target_hash.length &&
 		!memcmp(source_hash.sha256, target_hash.sha256,
 			INSTALL_STREAM_SHA256_SIZE)) {
+		if (!dry_run) {
+			record.state = 1;
+			memcpy(record.target_after_sha256, target_hash.sha256,
+				sizeof(record.target_after_sha256));
+			aux_slot_firmware_record_seal(&record);
+			error = backend_write_firmware_record(backend, &record);
+			if (error)
+				return error;
+		}
 		if (dry_run) {
 			backend_print_hash(source_name, &source_hash);
 			backend_print_hash(target_name, &target_hash);
@@ -443,6 +711,11 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	if (dry_run) {
 		backend_print_hash(source_name, &source_hash);
 		backend_print_hash(target_name, &target_hash);
+	}
+	if (!dry_run && !backend->firmware_valid[start_index]) {
+		error = backend_write_firmware_record(backend, &record);
+		if (error)
+			return error;
 	}
 	printf("auxslot: %s %s -> %s%s\n", dry_run ? "would copy" : "copy",
 		source_name, target_name, dry_run ? "" : " and verify");
@@ -457,6 +730,13 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 			memcmp(target_hash.sha256, source_hash.sha256,
 				INSTALL_STREAM_SHA256_SIZE))
 			return -EILSEQ;
+		memcpy(record.target_after_sha256, target_hash.sha256,
+			sizeof(record.target_after_sha256));
+		record.state = 1;
+		aux_slot_firmware_record_seal(&record);
+		error = backend_write_firmware_record(backend, &record);
+		if (error)
+			return error;
 	}
 	*completed_index = start_index + 1U;
 	return 0;
@@ -480,6 +760,7 @@ int aux_slot_backend_init(struct aux_slot_backend *backend, int fd, int bus,
 	uint64_t block_instance, int journal_fd, const char *block_name)
 {
 	int sector = 512;
+	int error;
 	struct gpt_entry entry;
 	if (!backend || fd < 0 || !block_name || !*block_name ||
 		strlen(block_name) >= sizeof(backend->block_name))
@@ -494,21 +775,22 @@ int aux_slot_backend_init(struct aux_slot_backend *backend, int fd, int bus,
 	if (snprintf(backend->block_path, sizeof(backend->block_path),
 		"/kernel/block/%s", block_name) >= (int)sizeof(backend->block_path))
 		return -ENAMETOOLONG;
-	if (gpt_load(fd, backend->sector_size, &backend->table) < 0)
-		return backend_error(errno);
+	error = backend_reload(backend);
+	if (error)
+		return error;
 	for (unsigned slot = 0; slot < AUX_SLOT_COUNT; slot++) {
 		char name[AUX_SLOT_NAME_MAX];
-		int error;
+		int find_error;
 		bool found = false;
 		if (snprintf(name, sizeof(name), "boot_%c", 'a' + slot) >=
 			(int)sizeof(name)) {
 			aux_slot_backend_close(backend);
 			return -ENAMETOOLONG;
 		}
-		error = backend_find(backend, name, &entry);
-		if (error) {
+		find_error = backend_find(backend, name, &entry);
+		if (find_error) {
 			aux_slot_backend_close(backend);
-			return error;
+			return find_error;
 		}
 		for (size_t index = 0; index < gpt_count(backend->table); index++) {
 			if (gpt_get(backend->table, index, &entry) == 0 &&
@@ -522,6 +804,10 @@ int aux_slot_backend_init(struct aux_slot_backend *backend, int fd, int bus,
 			aux_slot_backend_close(backend);
 			return -ENOENT;
 		}
+	}
+	if (backend_load_firmware_records(backend)) {
+		aux_slot_backend_close(backend);
+		return -EUCLEAN;
 	}
 	return 0;
 }

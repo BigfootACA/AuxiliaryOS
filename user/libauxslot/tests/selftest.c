@@ -82,13 +82,6 @@ static int activation_write(void *opaque,
 	return 0;
 }
 
-static int journal_read(void *opaque, struct aux_slot_journal_record *record)
-{
-	(void)opaque;
-	(void)record;
-	return -ENOENT;
-}
-
 static int sync_firmware(void *opaque, unsigned source_slot,
 	unsigned target_slot, unsigned start_index, bool dry_run,
 	unsigned *completed_index)
@@ -198,6 +191,15 @@ static void test_attributes(void)
 		&transaction) && !memcmp(transaction.new_attributes, expected,
 		sizeof(expected)) && transaction.target_boot_lun == 2,
 		"plan one-shot target and boot LUN");
+	{
+		uint64_t unbootable[2] = {
+			fixture.attributes[0],
+			aux_slot_new_write_attributes(fixture.attributes[1], false),
+		};
+		check(aux_slot_plan_reboot_other(unbootable, 0, 1,
+			&transaction) == -EPERM,
+			"reject reboot to an unbootable target");
+	}
 	check(aux_slot_plan_reboot_other(fixture.attributes, 0, 2,
 		&transaction) == -ESTALE,
 		"reject a boot LUN that does not identify the active slot");
@@ -249,6 +251,20 @@ static void test_attributes(void)
 		0, false, true);
 	check(aux_slot_plan_new_install(bad_fallback, 0, 1, true, staged,
 		verified_pair) < 0, "new install rejects an unbootable fallback");
+	{
+		uint64_t failed_pair[2];
+		unsigned fallback_slot;
+		uint64_t trial = aux_slot_set_attributes(fixture.attributes[1], 2,
+			true, 1, false, false);
+		uint64_t trial_pair[2] = {
+			aux_slot_default_attributes(fixture.attributes[0], false), trial};
+
+		check(!aux_slot_plan_boot_failure(trial_pair, 1, failed_pair,
+			&fallback_slot) && fallback_slot == 0 &&
+			(failed_pair[1] & AUX_SLOT_UNBOOTABLE_BIT) &&
+			(failed_pair[0] & AUX_SLOT_ACTIVE_BIT),
+			"failed trial exhausts retry budget and rolls back");
+	}
 }
 
 static void test_policy(void)
@@ -409,6 +425,9 @@ static void test_activation_contract(void)
 	for (unsigned int index = 0; index < 5U; index++) {
 		partitions[index].name = names[index];
 		partitions[index].name_length = strlen(names[index]);
+		partitions[index].image_bytes = 4096;
+		memset(partitions[index].image_sha256, (int)index + 1,
+		       sizeof(partitions[index].image_sha256));
 		partitions[index].partition_bytes = 4096;
 		memset(partitions[index].partition_sha256, (int)index + 1,
 		       sizeof(partitions[index].partition_sha256));

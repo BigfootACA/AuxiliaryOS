@@ -340,7 +340,7 @@ VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 VALID_GROUPS="$VALID_GROUPS qcom-dpu"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
-VALID_GROUPS="$VALID_GROUPS bootctrl"
+VALID_GROUPS="$VALID_GROUPS bootctrl auxslot"
 VALID_GROUPS="$VALID_GROUPS telegram-bot"
 VALID_GROUPS="$VALID_GROUPS sensor grant"
 
@@ -3803,6 +3803,10 @@ for selftest in $AUXINSTALL_SELFTESTS;do
 	expect_in "auxinstall-$selftest" "$LOGDIR/auxinstall-$selftest.log" \
 		"auxinstall $selftest: [1-9][0-9]* checks, 0 failures" "$description"
 done
+run_case "auxslot" 1 yes "loglevel=6 rdinit=/bin/auxslot-selftest poweroff_after_test"
+expect_in "auxslot" "$LOGDIR/auxslot.log" \
+	'auxslot: [1-9][0-9]* checks, 0 failures' \
+	"slot attributes, manifest binding, journal recovery and rollback pass"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \

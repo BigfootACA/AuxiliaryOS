@@ -141,6 +141,29 @@ static void invalid_copies(int fd,gpt_region header,gpt_region entries){
 		pwrite(fd,h,sizeof(h),header.offset)==sizeof(h),"restore fixture metadata");
 }
 
+static void recover_single_copy(int fd,gpt_region header)
+{
+	uint8_t *original=malloc(header.size),*broken=malloc(header.size);
+	gpt *table=NULL;
+	bool saved=original&&broken&&pread(fd,original,header.size,header.offset)==
+		(ssize_t)header.size;
+	check(saved,"snapshot one GPT header for recovery");
+	if(!saved)goto out;
+	memcpy(broken,original,header.size);
+	broken[16]^=1;
+	check(pwrite(fd,broken,header.size,header.offset)==(ssize_t)header.size&&
+		!gpt_load_recover(fd,0,&table),"repair a torn GPT copy from its peer");
+	gpt_free(table);
+	table=NULL;
+	check(!gpt_load(fd,0,&table),"recovered GPT has two valid copies");
+	gpt_free(table);
+	check(pwrite(fd,original,header.size,header.offset)==(ssize_t)header.size,
+		"restore recovered GPT fixture");
+out:
+	free(original);
+	free(broken);
+}
+
 static void rollback(const char*disk){
 	int fd=open(disk,O_RDWR);
 	gpt*t=NULL;
@@ -160,6 +183,7 @@ static void rollback(const char*disk){
 	check(saved,"snapshot GPT sectors");
 	if(!saved)goto out;
 	invalid_copies(fd,regions[2],regions[3]);
+	recover_single_copy(fd,regions[2]);
 	check(gpt_set_attributes(t,0,BOOT_A_OK)==0,"stage a boot attribute edit");
 	for(unsigned i=1;i<=4;i++){
 		fail_write=i,write_count=0,first_offset=0;

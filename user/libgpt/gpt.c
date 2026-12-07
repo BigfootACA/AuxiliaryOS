@@ -236,6 +236,139 @@ error:
 	return fail(error);
 }
 
+static int write_copy(const gpt*t,unsigned i,const gpt_copy*c,uint8_t*scratch);
+
+static int rebuild_copy(gpt*t,unsigned destination,unsigned source,
+	uint8_t*scratch)
+{
+	gpt_copy *from = &t->copy[source], *to = &t->copy[destination];
+	uint64_t entries_lba = destination ?
+		t->blocks - 1U - (uint64_t)from->padded / t->sector : 2U;
+
+	free(to->header);
+	free(to->entries);
+	memset(to, 0, sizeof(*to));
+	to->header_lba = destination ? t->blocks - 1U : 1U;
+	to->entries_lba = entries_lba;
+	to->first = from->first;
+	to->last = from->last;
+	to->header_size = from->header_size;
+	to->count = from->count;
+	to->stride = from->stride;
+	to->bytes = from->bytes;
+	to->padded = from->padded;
+	if (!(to->header = malloc(t->sector)) ||
+		!(to->entries = malloc(to->padded)))
+		return -1;
+	memcpy(to->header, from->header, t->sector);
+	memcpy(to->entries, from->entries, to->padded);
+	store64(to->header + 24, to->header_lba);
+	store64(to->header + 32, from->header_lba);
+	store64(to->header + 72, to->entries_lba);
+	store32(to->header + 88, crc32(to->entries, to->bytes));
+	store32(to->header + 16, header_crc(to->header, to->header_size));
+	return write_copy(t, destination, to, scratch);
+}
+
+int gpt_load_recover(int fd, unsigned sector_size, gpt **out)
+{
+	gpt *table = NULL, *reloaded = NULL;
+	uint8_t mbr[512], *scratch = NULL;
+	int header_error[2] = {0, 0}, entry_error[2] = {0, 0};
+	unsigned valid = 0, valid_index = 0, invalid_index = 1;
+	int saved;
+
+	if (!out)
+		return fail(EINVAL);
+	*out = NULL;
+	if (!gpt_load(fd, sector_size, out))
+		return 0;
+	saved = errno;
+	if (!(table = calloc(1, sizeof(*table))))
+		return fail(saved);
+	table->fd = fd;
+	if (geometry(table, sector_size) < 0 ||
+		transfer(fd, mbr, sizeof(mbr), 0, false) < 0)
+		goto error;
+	if (mbr[510] != 0x55 || mbr[511] != 0xaa)
+		goto error;
+	for (unsigned i = 0; i < 2; i++) {
+		header_error[i] = read_header(table, i) < 0 ? errno : 0;
+		if (header_error[i] && header_error[i] != ENODATA)
+			goto error;
+	}
+	for (unsigned i = 0; i < 2; i++)
+		if (!header_error[i])
+			entry_error[i] = read_entries(table, i) < 0 ? errno : 0;
+	for (unsigned i = 0; i < 2; i++) {
+		if (!header_error[i] && !entry_error[i]) {
+			valid++;
+			valid_index = i;
+		} else {
+			invalid_index = i;
+		}
+	}
+	if (valid != 1)
+		goto error;
+	if (!(scratch = malloc(table->copy[0].padded > table->sector ?
+		table->copy[0].padded : table->sector)))
+		goto error;
+	if (rebuild_copy(table, invalid_index, valid_index, scratch) < 0)
+		goto error;
+	if (gpt_load(fd, table->sector, &reloaded) < 0)
+		goto error;
+	free(scratch);
+	gpt_free(table);
+	*out = reloaded;
+	return 0;
+error:
+	saved = errno ? errno : saved;
+	free(scratch);
+	gpt_free(reloaded);
+	gpt_free(table);
+	return fail(saved);
+}
+
+int gpt_load_recover_prefer(int fd, unsigned sector_size,
+	unsigned preferred_copy, gpt **out)
+{
+	gpt *table = NULL;
+	unsigned status = 0, valid;
+	unsigned source;
+	int saved;
+
+	if (preferred_copy > 1U || !out)
+		return fail(EINVAL);
+	*out = NULL;
+	if (!gpt_load(fd, sector_size, out))
+		return 0;
+	saved = errno;
+	if (gpt_load_ex(fd, sector_size, GPT_LOAD_DEGRADED, &table, &status) < 0)
+		return fail(saved);
+	valid = status & (GPT_STATUS_PRIMARY_VALID | GPT_STATUS_BACKUP_VALID);
+	if (!valid) {
+		saved = EILSEQ;
+		goto error;
+	}
+	if (valid & (1U << preferred_copy))
+		source = preferred_copy;
+	else
+		source = (valid & GPT_STATUS_PRIMARY_VALID) ? GPT_COPY_PRIMARY :
+			GPT_COPY_BACKUP;
+	if (gpt_repair(table, source) < 0 || gpt_commit(table) < 0) {
+		saved = errno;
+		goto error;
+	}
+	gpt_free(table);
+	table = NULL;
+	if (gpt_load(fd, sector_size, out) < 0)
+		return -1;
+	return 0;
+error:
+	gpt_free(table);
+	return fail(saved ? saved : EILSEQ);
+}
+
 void gpt_free(gpt*t){
 	if(!t)return;
 	for(unsigned i=0;i<2;i++)free(t->copy[i].header),free(t->copy[i].entries);

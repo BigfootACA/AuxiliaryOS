@@ -1,5 +1,8 @@
-target-user-bootctrl += $(O)/user/bootctrl/main.c.o $(O)/user/libbootctrl.so $(O)/user/libgpt.so
-target-flags-user-bootctrl += -I$(TOPDIR)/user/bootctrl -I$(TOPDIR)/user/libgpt
+target-user-bootctrl += $(O)/user/bootctrl/main.c.o $(O)/user/libbootctrl.so \
+	$(O)/user/libgpt.so $(O)/user/libauxslot.a $(O)/user/libinstall.so \
+	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
+target-flags-user-bootctrl += -I$(TOPDIR)/user/bootctrl -I$(TOPDIR)/user/libgpt \
+	-I$(TOPDIR)/user/libinstall
 $(O)/user/bootctrl.elf: $(target-user-bootctrl)
 
 target-libs-bootctrl := $(O)/user/bootctrl/bootctrl.c.o

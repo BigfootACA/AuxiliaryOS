@@ -32,6 +32,11 @@ typedef struct gpt_region {
  * geometry or defaults to 512 for a regular file. Errors are -1 with errno.
  * ENODATA means no GPT; EILSEQ means invalid or divergent copies. */
 extern int gpt_load(int fd,unsigned sector_size,gpt**out);
+/* Repair one torn GPT copy from the other when exactly one copy is valid. */
+extern int gpt_load_recover(int fd,unsigned sector_size,gpt**out);
+/* Repair divergent copies from the journal-selected source copy. */
+extern int gpt_load_recover_prefer(int fd,unsigned sector_size,
+	unsigned preferred_copy,gpt**out);
 extern void gpt_free(gpt*table);
 extern size_t gpt_count(const gpt*table);
 extern int gpt_get(const gpt*table,size_t index,gpt_entry*entry);

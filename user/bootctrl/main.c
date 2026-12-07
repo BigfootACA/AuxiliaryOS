@@ -11,6 +11,9 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<unistd.h>
+#include<auxinstall/meta.h>
+#include<auxinstall/slot-backend.h>
+#include<install-stream.h>
 #include<gpt.h>
 #include<bootctrl.h>
 
@@ -20,9 +23,14 @@
 #define SUCCESSFUL BOOTCTRL_SLOT_SUCCESSFUL
 #define UNBOOTABLE BOOTCTRL_SLOT_UNBOOTABLE
 #define LOCK_PATH "/run/bootctrl.lock"
+#define AUXOS_META_PATH "/auxos_meta"
+#define BLKSSZGET 0x1268U
 #define BLKROGET 0x125eU
+#define SLOT_WRITE_AUTH_NAME "slot-write-authorized"
 
-typedef enum operation {STATUS,MARK,ACTIVATE} operation;
+typedef enum operation {
+	STATUS, MARK, ACTIVATE, ACTIVATE_VERIFIED, SLOT_CHECK, REBOOT_OTHER
+} operation;
 
 typedef struct disk {
 	char*path;
@@ -30,6 +38,10 @@ typedef struct disk {
 	int fd;
 	dev_t device;
 	bool writable,changed;
+	uint64_t instance;
+	bool boot_lun_valid;
+	uint8_t boot_lun;
+	char name[64];
 } disk;
 
 typedef struct devices {
@@ -59,6 +71,34 @@ static int fail(int error){
 	return -1;
 }
 
+static bool slot_write_authorized(void)
+{
+	struct stat info;
+	int meta, marker;
+	char value[16] = {0};
+	ssize_t count;
+	bool authorized = false;
+
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY |
+		O_NOFOLLOW | O_CLOEXEC);
+	if (meta < 0)
+		return false;
+	marker = openat(meta, SLOT_WRITE_AUTH_NAME, O_RDONLY | O_NOFOLLOW |
+		O_CLOEXEC);
+	if (marker >= 0 && fstat(marker, &info) == 0 && S_ISREG(info.st_mode) &&
+		info.st_uid == 0 && (info.st_mode & 0777) == 0600) {
+		do
+			count = read(marker, value, sizeof(value) - 1U);
+		while (count < 0 && errno == EINTR);
+		if (count == 14 && !memcmp(value, "AUXSLOT-WRITE\n", 14))
+			authorized = true;
+	}
+	if (marker >= 0)
+		close(marker);
+	close(meta);
+	return authorized;
+}
+
 static int boot_options_read(int bus,boot_options*options){
 	ipcbus_result result={0};
 	options->slot=-1;
@@ -86,7 +126,8 @@ static int boot_options_read(int bus,boot_options*options){
 	return r?fail(r):0;
 }
 
-static int load_disk(devices*set,const char*path,bool write){
+static int load_disk(devices*set,const char*path,bool write,uint64_t instance,
+	bool boot_lun_valid,uint8_t boot_lun){
 	int fd=open(path,(write?O_RDWR:O_RDONLY)|O_CLOEXEC),ro=0;
 	bool writable=write&&fd>=0;
 	struct stat st;
@@ -100,14 +141,21 @@ static int load_disk(devices*set,const char*path,bool write){
 		close(fd);
 		return 0;
 	}
-	if(gpt_load(fd,0,&table)<0)goto error;
+	if((write ? gpt_load_recover(fd, 0, &table) :
+		gpt_load(fd, 0, &table)) < 0)
+		goto error;
 	if(writable&&(ioctl(fd,BLKROGET,&ro)<0||ro))writable=false;
 	disk*next=realloc(set->disks,(set->count+1)*sizeof(*next));
 	if(!next)goto error;
 	set->disks=next;
 	char*name=strdup(path);
 	if(!name)goto error;
-	set->disks[set->count++]=(disk){.path=name,.table=table,.fd=fd,.device=st.st_rdev,.writable=writable};
+	set->disks[set->count++]=(disk){.path=name,.table=table,.fd=fd,
+		.device=st.st_rdev,.writable=writable,.instance=instance,
+		.boot_lun_valid=boot_lun_valid,.boot_lun=boot_lun};
+	strncpy(set->disks[set->count-1].name,
+		strrchr(name,'/') ? strrchr(name,'/') + 1 : name,
+		sizeof(set->disks[set->count-1].name)-1);
 	return 0;
 error:
 	error=errno;
@@ -133,16 +181,23 @@ static int scan_disks(int bus,devices*set,bool write){
 		for(size_t i=0;i<ipcbus_view_count(entries);i++){
 			ipcbus_view entry=ipcbus_view_at(entries,i);
 			bool removable;
+			int64_t instance,boot_lun;
 			if(!ipcbus_view_is_null(ipcbus_view_get(entry,"parent")))continue;
 			if(!ipcbus_view_bool(ipcbus_view_get(entry,"removable"),&removable)){error=EPROTO;break;}
 			if(removable)continue;
+			if(!ipcbus_view_int(ipcbus_view_get(entry,"instance"),&instance) ||
+				instance<0){error=EPROTO;break;}
+			bool boot_lun_valid=ipcbus_view_int(
+				ipcbus_view_get(entry,"boot_lun"),&boot_lun) &&
+				boot_lun>=1 && boot_lun<=2;
 			const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
 			char path[256];
 			if(!name||!*name||strchr(name,'/')||snprintf(path,sizeof(path),"/dev/%s",name)>=(int)sizeof(path)){
 				error=EPROTO;
 				break;
 			}
-			if(load_disk(set,path,write)<0){
+			if(load_disk(set,path,write,(uint64_t)instance,boot_lun_valid,
+				(uint8_t)boot_lun)<0){
 				error=errno;
 				if(error==ENOMEM||error==EMFILE||error==ENFILE){
 					fprintf(stderr,"bootctrl: %s: %s\n",path,strerror(error));
@@ -169,6 +224,405 @@ static int scan_disks(int bus,devices*set,bool write){
 	ipcbus_result_release(bus,&result);
 	ipcbus_writer_fini(&query);
 	return error?fail(error):0;
+}
+
+static int inventory(devices*set,int current,slot_entry slots[2],bool list);
+
+static int measure_entry(disk*d,const gpt_entry*entry,
+	install_stream_measurement*measurement)
+{
+	int sector=512;
+	if(ioctl(d->fd,BLKSSZGET,&sector)<0||sector<512)
+		sector=512;
+	return install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,d->fd,
+		entry->first_lba*(uint64_t)sector,
+		(entry->last_lba-entry->first_lba+1U)*(uint64_t)sector,
+		measurement);
+}
+
+static int read_slot_manifest(struct aux_install_slot_manifest *manifest,
+	uint8_t digest[AUX_INSTALL_SHA256_SIZE])
+{
+	uint8_t *data;
+	size_t size = 0;
+	int meta, error;
+
+	if (!manifest || !digest)
+		return -EINVAL;
+	data = malloc(AUX_INSTALL_MANIFEST_MAX);
+	if (!data)
+		return -ENOMEM;
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY |
+		O_NOFOLLOW | O_CLOEXEC);
+	if (meta < 0) {
+		error = -errno;
+		free(data);
+		return error;
+	}
+	error = aux_install_meta_read(meta, AUX_INSTALL_META_MANIFEST_NAME,
+		data, AUX_INSTALL_MANIFEST_MAX, &size);
+	close(meta);
+	if (error) {
+		free(data);
+		return error;
+	}
+	error = aux_install_slot_manifest_digest(data, size, manifest, digest);
+	free(data);
+	return error;
+}
+
+static int read_activation_record(int bus, disk *d,
+	struct aux_slot_activation_record *record)
+{
+	struct aux_slot_backend *backend;
+	struct aux_slot_transaction_ops operations;
+	int meta, journal, error;
+
+	(void)bus;
+	if (!d || !record)
+		return -EINVAL;
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY |
+		O_NOFOLLOW | O_CLOEXEC);
+	if (meta < 0)
+		return -errno;
+	journal = openat(meta, "slot-transaction.journal", O_RDONLY |
+		O_CLOEXEC | O_NOFOLLOW);
+	if (journal < 0) {
+		error = -errno;
+		close(meta);
+		return error;
+	}
+	backend = calloc(1, sizeof(*backend));
+	if (!backend) {
+		close(journal);
+		close(meta);
+		return -ENOMEM;
+	}
+	error = aux_slot_backend_init(backend, d->fd, -1, d->instance,
+		journal, d->name);
+	if (!error) {
+		operations = aux_slot_backend_operations(backend);
+		error = operations.activation_read(operations.opaque, record);
+	}
+	aux_slot_backend_close(backend);
+	free(backend);
+	close(journal);
+	close(meta);
+	return error;
+}
+
+static int boot_completed_gate(int bus, disk *d, unsigned current)
+{
+	struct aux_install_slot_manifest manifest;
+	struct aux_slot_activation_record activation;
+	uint8_t digest[AUX_INSTALL_SHA256_SIZE];
+	int error;
+
+	(void)bus;
+	if (current >= AUX_SLOT_COUNT)
+		return -EINVAL;
+	error = read_slot_manifest(&manifest, digest);
+	if (error)
+		return error;
+	error = read_activation_record(bus, d, &activation);
+	if (error)
+		return error;
+	if (activation.state != AUX_SLOT_ACTIVATION_COMPLETE ||
+		activation.target_slot != current ||
+		memcmp(activation.install_id, manifest.install_id,
+			sizeof(activation.install_id)) ||
+		memcmp(activation.manifest_sha256, digest, sizeof(digest)))
+		return -EUCLEAN;
+	return 0;
+}
+
+static int slot_check_json(int bus, disk *d, slot_entry slots[2], bool emit)
+{
+	static const char*const bases[]={"boot","init_boot","vendor_boot",
+		"dtbo","vbmeta"};
+	unsigned int current = 0;
+	uint64_t attributes[AUX_SLOT_COUNT];
+	uint8_t boot_lun = 0;
+	struct aux_install_slot_manifest manifest;
+	uint8_t manifest_digest[AUX_INSTALL_SHA256_SIZE];
+	int manifest_error;
+	bool have_manifest;
+
+	manifest_error = read_slot_manifest(&manifest, manifest_digest);
+	have_manifest = !manifest_error;
+	if (manifest_error && manifest_error != -ENOENT)
+		return fail(manifest_error < 0 ? -manifest_error : EILSEQ);
+	(void)manifest_digest;
+	for(unsigned i=0;i<2;i++)
+		if(slots[i].entry.attributes&AUX_SLOT_ACTIVE_BIT)current=i;
+	for(unsigned i=0;i<AUX_SLOT_COUNT;i++)
+		attributes[i]=slots[i].entry.attributes;
+	if(aux_slot_validate_pair(attributes,current)<0)
+		return fail(EPERM);
+	if (d->boot_lun_valid) {
+		struct aux_slot_backend *backend = calloc(1, sizeof(*backend));
+		struct aux_slot_transaction_ops operations;
+
+		if (!backend)
+			return fail(ENOMEM);
+		if (aux_slot_backend_init(backend, d->fd, bus, d->instance, -1,
+			d->name) < 0) {
+			free(backend);
+			return fail(ENOTSUP);
+		}
+		operations = aux_slot_backend_operations(backend);
+		if (operations.boot_lun_read(operations.opaque, &boot_lun) < 0) {
+			aux_slot_backend_close(backend);
+			free(backend);
+			return fail(EIO);
+		}
+		aux_slot_backend_close(backend);
+		free(backend);
+	}
+	if (emit) {
+		printf("{\"version\":1,\"current_slot\":\"%c\",",
+			'a'+current);
+		if(d->boot_lun_valid)
+			printf("\"boot_lun\":%u,", boot_lun);
+		else
+			printf("\"boot_lun\":null,");
+		printf("\"reference_manifest\":\"%s\",\"partitions\":[",
+			have_manifest ? "slot-manifest.json" : "none");
+	}
+	for(unsigned i=0;i<sizeof(bases)/sizeof(*bases);i++){
+		char name[64];
+		gpt_entry entry;
+		install_stream_measurement measurement;
+		install_stream_measurement image_measurement;
+		uint64_t image_bytes, partition_bytes;
+		const uint8_t *image_sha256, *partition_sha256;
+		if(snprintf(name,sizeof(name),"%s_%c",bases[i],'a'+current)>=
+			(int)sizeof(name)||gpt_count(d->table)==0)
+			return fail(EOVERFLOW);
+		bool found=false;
+		for(size_t j=0;j<gpt_count(d->table);j++)
+			if(gpt_get(d->table,j,&entry)==0&&!strcmp(entry.name,name)){
+				found=true;break;
+			}
+		if(!found||measure_entry(d,&entry,&measurement)<0)
+			return fail(EIO);
+		image_bytes = measurement.length;
+		image_sha256 = measurement.sha256;
+		partition_bytes = measurement.length;
+		partition_sha256 = measurement.sha256;
+		if (have_manifest) {
+			const struct aux_install_slot_manifest_partition *expected =
+				&manifest.partitions[i];
+			int sector = 512;
+			uint64_t first;
+
+			if (ioctl(d->fd, BLKSSZGET, &sector) < 0 || sector < 512)
+				sector = 512;
+			first = entry.first_lba * (uint64_t)sector;
+
+			if (expected->partition_bytes != measurement.length ||
+				memcmp(expected->partition_sha256, measurement.sha256,
+					sizeof(expected->partition_sha256)))
+				return fail(EILSEQ);
+			image_bytes = expected->image_bytes;
+			image_sha256 = expected->image_sha256;
+			partition_bytes = expected->partition_bytes;
+			partition_sha256 = expected->partition_sha256;
+			if (image_bytes > measurement.length ||
+				install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE, d->fd,
+					first, image_bytes, &image_measurement) < 0 ||
+				image_measurement.length != image_bytes ||
+				memcmp(image_measurement.sha256, image_sha256,
+					sizeof(image_measurement.sha256)))
+				return fail(EILSEQ);
+		}
+		if (emit) {
+			if(i)putchar(',');
+			printf("{\"name\":\"%s\",\"image_bytes\":%llu,"
+				"\"image_sha256\":\"",
+				name,(unsigned long long)image_bytes);
+			for(unsigned j=0;j<sizeof(measurement.sha256);j++)
+				printf("%02x",image_sha256[j]);
+			printf("\",\"partition_bytes\":%llu,\"partition_sha256\":\"",
+				(unsigned long long)partition_bytes);
+			for(unsigned j=0;j<sizeof(measurement.sha256);j++)
+				printf("%02x",partition_sha256[j]);
+			printf("\"}");
+		}
+	}
+	if (emit)
+		puts("]}");
+	return 0;
+}
+
+static int run_reboot_slot(int bus,devices*set,int requested_target,
+	bool dry,bool execute)
+{
+	slot_entry slots[2]={0};
+	disk*d;
+	unsigned source,target;
+	int meta=-1,journal=-1,error;
+	struct aux_slot_backend *backend = NULL;
+	struct aux_slot_transaction transaction;
+	struct aux_slot_transaction_ops operations;
+	if(!set->count||inventory(set,-1,slots,false)<0||!slots[0].disk||
+		!slots[1].disk||slots[0].disk!=slots[1].disk)
+		return fail(ENOTSUP);
+	d=slots[0].disk;
+	if(!d->boot_lun_valid)
+		return fail(ENOTSUP);
+	for(source=0;source<AUX_SLOT_COUNT;source++)
+		if(slots[source].entry.attributes&AUX_SLOT_ACTIVE_BIT)break;
+	if(source>=AUX_SLOT_COUNT||d->boot_lun!=(uint8_t)(source+1U))
+		return fail(EPERM);
+	target=source^1U;
+	if(requested_target>=0){
+		if((unsigned)requested_target>=AUX_SLOT_COUNT)
+			return fail(EINVAL);
+		if((unsigned)requested_target==source)
+			return 0;
+		target=(unsigned)requested_target;
+	}
+	if(!aux_slot_plan_reboot_other((uint64_t[]){
+		slots[0].entry.attributes,slots[1].entry.attributes},source,
+		d->boot_lun,&transaction))
+		;
+	else
+		return fail(EPERM);
+	if(transaction.target_slot!=target)
+		return fail(EPERM);
+	if(execute){
+		meta=open("/auxos_meta",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(meta<0)return fail(errno);
+		journal=openat(meta,"slot-transaction.journal",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
+		if(journal<0){error=errno;close(meta);return fail(error);}
+	}
+	backend = calloc(1, sizeof(*backend));
+	if (!backend)
+		error = -ENOMEM;
+	else
+		error=aux_slot_backend_init(backend,d->fd,bus,d->instance,
+			journal,d->name);
+	if(!error){
+		operations=aux_slot_backend_operations(backend);
+		error=aux_slot_transaction_run(&transaction,&operations,dry);
+		aux_slot_backend_close(backend);
+	}
+	free(backend);
+	if(journal>=0)close(journal);
+	if(meta>=0)close(meta);
+	return error?fail(-error):0;
+}
+
+static int run_reboot_other(int bus,devices*set,bool dry,bool execute)
+{
+	return run_reboot_slot(bus,set,-1,dry,execute);
+}
+
+static int run_verified_slot(int bus, devices *set, int requested_target,
+	bool dry, bool execute)
+{
+	slot_entry slots[2] = {0};
+	disk *disk;
+	unsigned source, target;
+	int meta = -1, journal = -1, error;
+	struct aux_slot_backend *backend = NULL;
+	struct aux_slot_transaction transaction;
+	struct aux_slot_transaction_ops operations;
+	struct aux_install_slot_manifest manifest;
+	uint8_t manifest_digest[AUX_INSTALL_SHA256_SIZE];
+	struct aux_slot_activate_partition partitions[AUX_INSTALL_SLOT_PARTITION_COUNT];
+	struct aux_slot_activate_req request;
+	struct aux_slot_activate_result result;
+	static const char *const partition_names[] = {
+		"boot", "init_boot", "vendor_boot", "dtbo", "vbmeta",
+	};
+	if (!set->count || inventory(set, -1, slots, false) < 0 ||
+		!slots[0].disk || !slots[1].disk || slots[0].disk != slots[1].disk)
+		return fail(ENOTSUP);
+	disk = slots[0].disk;
+	if (!disk->boot_lun_valid)
+		return fail(ENOTSUP);
+	for (source = 0; source < AUX_SLOT_COUNT; source++)
+		if (slots[source].entry.attributes & AUX_SLOT_ACTIVE_BIT)
+			break;
+	if (source >= AUX_SLOT_COUNT || disk->boot_lun != source + 1U)
+		return fail(EPERM);
+	target = source ^ 1U;
+	if (requested_target >= 0) {
+		if ((unsigned)requested_target >= AUX_SLOT_COUNT ||
+			(unsigned)requested_target == source)
+			return fail(EINVAL);
+		target = (unsigned)requested_target;
+	}
+	if (aux_slot_plan_verified_activation((uint64_t[]){
+		slots[0].entry.attributes, slots[1].entry.attributes}, source,
+		target, disk->boot_lun, &transaction))
+		return fail(EPERM);
+	error = read_slot_manifest(&manifest, manifest_digest);
+	if (error)
+		return fail(error < 0 ? -error : EILSEQ);
+	for (unsigned index = 0; index < AUX_INSTALL_SLOT_PARTITION_COUNT;
+		index++) {
+		partitions[index] = (struct aux_slot_activate_partition){
+			.name = partition_names[index],
+			.name_length = strlen(partition_names[index]),
+			.image_bytes = manifest.partitions[index].image_bytes,
+			.partition_bytes = manifest.partitions[index].partition_bytes,
+		};
+		memcpy(partitions[index].image_sha256,
+			manifest.partitions[index].image_sha256,
+			sizeof(partitions[index].image_sha256));
+		memcpy(partitions[index].partition_sha256,
+			manifest.partitions[index].partition_sha256,
+			sizeof(partitions[index].partition_sha256));
+	}
+	if (execute) {
+		meta = open(AUXOS_META_PATH, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+			O_CLOEXEC);
+		if (meta < 0)
+			return fail(errno);
+		journal = openat(meta, "slot-transaction.journal", O_RDWR | O_CREAT |
+			O_CLOEXEC | O_NOFOLLOW, 0600);
+		if (journal < 0) {
+			error = errno;
+			close(meta);
+			return fail(error);
+		}
+	}
+	backend = calloc(1, sizeof(*backend));
+	if (!backend)
+		error = -ENOMEM;
+	else
+		error = aux_slot_backend_init(backend, disk->fd, bus, disk->instance,
+			journal, disk->name);
+	if (!error) {
+		operations = aux_slot_backend_operations(backend);
+		error = aux_slot_backend_verify_partitions(backend, partitions,
+			AUX_INSTALL_SLOT_PARTITION_COUNT, target);
+		if (!error && execute) {
+			request = (struct aux_slot_activate_req){
+				.target_slot = (char)('a' + target),
+				.partitions = partitions,
+				.partition_count = AUX_INSTALL_SLOT_PARTITION_COUNT,
+				.operations = &operations,
+			};
+			memcpy(request.install_id, manifest.install_id,
+				sizeof(request.install_id));
+			memcpy(request.manifest_sha256, manifest_digest,
+				sizeof(request.manifest_sha256));
+			error = aux_slot_activate_verified(&request, &result);
+		} else if (!error) {
+			error = aux_slot_transaction_run(&transaction, &operations, dry);
+		}
+		aux_slot_backend_close(backend);
+	}
+	free(backend);
+	if (journal >= 0)
+		close(journal);
+	if (meta >= 0)
+		close(meta);
+	return error ? fail(-error) : 0;
 }
 
 static void free_disks(devices*set){
@@ -276,40 +730,92 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	int arg=1,slot=-1,bus=-1,error=0;
-	bool dry=arg<argc&&!strcmp(argv[arg],"--dry-run"),automatic=false,locked=false;
+	bool dry=false,execute=false,automatic=false,locked=false;
+	bool mutating;
 	operation op;
 	boot_options options={0};
 	devices set={0};
-	if(dry)arg++;
+	while(arg<argc){
+		if(!strcmp(argv[arg],"--dry-run"))dry=true;
+		else if(!strcmp(argv[arg],"--execute"))execute=true;
+		else break;
+		arg++;
+	}
 	if(arg==argc)goto usage;
 	if(!strcmp(argv[arg],"status"))op=STATUS;
 	else if(!strcmp(argv[arg],"mark-successful"))op=MARK;
 	else if(!strcmp(argv[arg],"boot-completed"))op=MARK,automatic=true;
 	else if(!strcmp(argv[arg],"set-active"))op=ACTIVATE;
+	else if(!strcmp(argv[arg],"activate-verified"))op=ACTIVATE_VERIFIED;
+	else if(!strcmp(argv[arg],"slot-check"))op=SLOT_CHECK;
+	else if(!strcmp(argv[arg],"reboot-other"))op=REBOOT_OTHER;
 	else goto usage;
 	arg++;
-	if(op==ACTIVATE){
+	while(arg<argc){
+		if(!strcmp(argv[arg],"--dry-run"))dry=true;
+		else if(!strcmp(argv[arg],"--execute"))execute=true;
+		else break;
+		arg++;
+	}
+	if((dry&&execute)||(execute && op != REBOOT_OTHER &&
+		op != ACTIVATE_VERIFIED && op != ACTIVATE &&
+		!(op == MARK && !automatic))||
+		(op==SLOT_CHECK&&arg!=argc))
+		goto usage;
+	if((op==REBOOT_OTHER||op==ACTIVATE_VERIFIED||op==ACTIVATE||
+		(op == MARK && !automatic))&&!execute)dry=true;
+	if (execute && !slot_write_authorized()) {
+		errno = EPERM;
+		goto failed;
+	}
+	if(op==ACTIVATE||op==ACTIVATE_VERIFIED){
 		if(arg==argc||(slot=slot_number(argv[arg],strlen(argv[arg])))<0)goto usage;
 		arg++;
 	}
 	if(automatic&&arg!=argc)goto usage;
-	if((bus=ipcbus_create())<0||boot_options_read(bus,&options)<0)goto failed;
-	if(op!=ACTIVATE)slot=options.slot;
+	if((bus=ipcbus_create())<0)goto failed;
+	if(op!=SLOT_CHECK&&op!=REBOOT_OTHER&&boot_options_read(bus,&options)<0)
+		goto failed;
+	if(op!=ACTIVATE&&op!=ACTIVATE_VERIFIED)slot=options.slot;
+	if(op==SLOT_CHECK||op==REBOOT_OTHER)slot=-1;
 	if(automatic&&(options.disabled||slot<0))goto out;
 	if(op==MARK&&slot<0){errno=ENOENT;goto failed;}
 	if(automatic)dry|=options.dry;
-	if(op!=STATUS&&!dry){
+	mutating=op==MARK||op==ACTIVATE||op==ACTIVATE_VERIFIED||
+		(op==REBOOT_OTHER&&execute);
+	if(mutating&&!dry){
 		if(mkdir(LOCK_PATH,0700)<0)goto failed;
 		locked=true;
 	}
-	bool write=op!=STATUS&&!dry;
+	bool write=mutating&&!dry;
+	if((op==SLOT_CHECK||op==REBOOT_OTHER)&&arg!=argc)
+		goto usage;
 	if(arg==argc){
 		if(scan_disks(bus,&set,write)<0)goto failed;
-	}else for(;arg<argc;arg++)if(load_disk(&set,argv[arg],write)<0){
+	}else for(;arg<argc;arg++)if(load_disk(&set,argv[arg],write,0,false,0)<0){
 		fprintf(stderr,"bootctrl: %s: %s\n",argv[arg],strerror(errno));
 		goto failed;
 	}
-	if(run(&set,op,slot,dry,options.ufs)<0)goto failed;
+	if(op==SLOT_CHECK){
+		slot_entry slots[2]={0};
+		if(inventory(&set,-1,slots,false)<0||!slots[0].disk||
+			!slots[1].disk||slots[0].disk!=slots[1].disk||
+			slot_check_json(bus, slots[0].disk, slots, true) < 0)goto failed;
+	}else if(op==REBOOT_OTHER){
+		if(run_reboot_other(bus,&set,dry,execute)<0)goto failed;
+	}else if(op==ACTIVATE_VERIFIED){
+		if(run_verified_slot(bus,&set,slot,dry,execute)<0)goto failed;
+	}else if(op==MARK&&automatic){
+		slot_entry slots[2] = {0};
+		if (inventory(&set, -1, slots, false) < 0 || !slots[0].disk ||
+			!slots[1].disk || slots[0].disk != slots[1].disk ||
+			slot_check_json(bus, slots[0].disk, slots, false) < 0 ||
+			boot_completed_gate(bus, slots[0].disk, (unsigned)slot) < 0)
+			goto failed;
+		if(run(&set,op,slot,dry,options.ufs)<0)goto failed;
+	}else if(op==ACTIVATE&&options.ufs){
+		if(run_reboot_slot(bus,&set,slot,dry,!dry)<0)goto failed;
+	}else if(run(&set,op,slot,dry,options.ufs)<0)goto failed;
 	goto out;
 failed:
 	error=errno;
@@ -320,6 +826,10 @@ out:
 	if(bus>=0)ipcbus_destroy(bus);
 	return error?1:0;
 usage:
-	fprintf(stderr,"usage: bootctrl [--dry-run] status | mark-successful | set-active a|b [DISK ...]\n");
+	fputs("usage: bootctrl status | slot-check | boot-completed\n", stderr);
+	fputs("       bootctrl [--dry-run|--execute] mark-successful\n", stderr);
+	fputs("       bootctrl [--dry-run|--execute] set-active a|b\n", stderr);
+	fputs("       bootctrl [--dry-run|--execute] activate-verified a|b\n", stderr);
+	fputs("       bootctrl [--dry-run|--execute] reboot-other\n", stderr);
 	return 2;
 }

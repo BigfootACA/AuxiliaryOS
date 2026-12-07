@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "internal.h"
+#include <auxinstall/meta.h>
 #include <auxinstall/provider.h>
 #include <auxinstall/service.h>
 #include <string.h>
@@ -241,6 +242,112 @@ int aux_provider_files_validate_json(const void *payload, size_t length)
 		return AUX_PROVIDER_E_PROTOCOL;
 	spaces(&cursor);
 	return cursor.size ? AUX_PROVIDER_E_PROTOCOL : AUX_PROVIDER_OK;
+}
+
+static bool slot_manifest_partition(struct aux_cursor *cursor, size_t index,
+	struct aux_install_slot_manifest_partition *partition)
+{
+	static const char *const names[AUX_INSTALL_SLOT_PARTITION_COUNT] = {
+		"boot", "init_boot", "vendor_boot", "dtbo", "vbmeta",
+	};
+	struct aux_install_bytes key, value;
+	unsigned seen = 0;
+
+	if (!token(cursor, "{"))
+		return false;
+	do {
+		if (!json_string(cursor, &key) || !token(cursor, ":"))
+			return false;
+		if (text_is(key, "name")) {
+			if ((seen & 1U) || !json_string(cursor, &value) ||
+				!text_is(value, names[index]))
+				return false;
+			seen |= 1U;
+		} else if (text_is(key, "image_bytes")) {
+			if ((seen & 2U) || !json_uint(cursor, &partition->image_bytes))
+				return false;
+			seen |= 2U;
+		} else if (text_is(key, "image_sha256")) {
+			if ((seen & 4U) || !json_string(cursor, &value) ||
+				!aux_hex(value, partition->image_sha256,
+					sizeof(partition->image_sha256)))
+				return false;
+			seen |= 4U;
+		} else if (text_is(key, "partition_bytes")) {
+			if ((seen & 8U) ||
+				!json_uint(cursor, &partition->partition_bytes))
+				return false;
+			seen |= 8U;
+		} else if (text_is(key, "partition_sha256")) {
+			if ((seen & 16U) || !json_string(cursor, &value) ||
+				!aux_hex(value, partition->partition_sha256,
+					sizeof(partition->partition_sha256)))
+				return false;
+			seen |= 16U;
+		} else {
+			return false;
+		}
+	} while (token(cursor, ","));
+	return token(cursor, "}") && seen == 31U && partition->image_bytes &&
+		partition->partition_bytes >= partition->image_bytes;
+}
+
+static bool slot_manifest_partitions(struct aux_cursor *cursor,
+	struct aux_install_slot_manifest *manifest)
+{
+	if (!token(cursor, "["))
+		return false;
+	for (size_t index = 0; index < AUX_INSTALL_SLOT_PARTITION_COUNT; index++)
+		if ((index && !token(cursor, ",")) ||
+			!slot_manifest_partition(cursor, index, &manifest->partitions[index]))
+			return false;
+	return token(cursor, "]");
+}
+
+int aux_install_slot_manifest_decode(const void *json, size_t length,
+	struct aux_install_slot_manifest *manifest)
+{
+	struct aux_cursor cursor = {json, length};
+	struct aux_install_slot_manifest decoded = {0};
+	struct aux_install_bytes key, value;
+	uint64_t version = 0;
+	unsigned seen = 0;
+
+	if (!json || !manifest)
+		return AUX_INSTALL_E_ARGUMENT;
+	if (length > AUX_INSTALL_MANIFEST_MAX)
+		return AUX_INSTALL_E_LIMIT;
+	if (!aux_utf8(json, length) || !token(&cursor, "{"))
+		return AUX_INSTALL_E_FORMAT;
+	do {
+		if (!json_string(&cursor, &key) || !token(&cursor, ":"))
+			return AUX_INSTALL_E_FORMAT;
+		if (text_is(key, "version")) {
+			if ((seen & 1U) || !json_uint(&cursor, &version) ||
+				version != AUX_INSTALL_SLOT_MANIFEST_VERSION)
+				return AUX_INSTALL_E_FORMAT;
+			seen |= 1U;
+		} else if (text_is(key, "install_id")) {
+			if ((seen & 2U) || !json_string(&cursor, &value) ||
+				!aux_uuid(value, decoded.install_id))
+				return AUX_INSTALL_E_FORMAT;
+			seen |= 2U;
+		} else if (text_is(key, "partitions")) {
+			if ((seen & 4U) || !slot_manifest_partitions(&cursor, &decoded))
+				return AUX_INSTALL_E_FORMAT;
+			seen |= 4U;
+		} else {
+			return AUX_INSTALL_E_FORMAT;
+		}
+	} while (token(&cursor, ","));
+	if (!token(&cursor, "}") || seen != 7U)
+		return AUX_INSTALL_E_FORMAT;
+	spaces(&cursor);
+	if (cursor.size)
+		return AUX_INSTALL_E_FORMAT;
+	decoded.version = (uint32_t)version;
+	*manifest = decoded;
+	return AUX_INSTALL_OK;
 }
 
 int aux_install_status_query_parse(const void *json, size_t length,

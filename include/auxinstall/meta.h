@@ -8,9 +8,9 @@
 
 #define AUX_INSTALL_META_PATH "/auxos_meta/auxinstall"
 /* The openat API needs the basename while bind.h owns the absolute path. */
-#define AUX_INSTALL_META_FLOOR_NAME \
-	(AUX_INSTALL_BIND_META_PATH + sizeof(AUX_INSTALL_META_PATH))
+#define AUX_INSTALL_META_FLOOR_NAME "version-floor"
 #define AUX_INSTALL_META_MANIFEST_NAME "slot-manifest.json"
+#define AUX_INSTALL_META_SIGNED_MANIFEST_NAME "AUXINSTALL1.manifest"
 #define AUX_INSTALL_META_DEFAULT_BOOT_NAME "default-boot"
 #define AUX_INSTALL_META_COMPLETION_NAME "completion"
 #define AUX_INSTALL_META_NAME_MAX 64U

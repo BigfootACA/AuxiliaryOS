@@ -271,9 +271,13 @@ successful, active=0, and unbootable=0 under the committed target state.
 
 The production `write-image` command defaults to the same dry-run gate. A
 RAM inspection image rejects `--execute`; a persistent image requires the
-explicit flag and a signed four-field slot manifest. Its AuxiliaryOS path
-uses the same closed-world target policy and stages the target boot entry as
-unbootable before the first payload write.
+explicit flag and a signed four-field slot manifest. `bootctrl --execute`
+also requires root ownership of `/auxos_meta/auxinstall/slot-write-authorized`,
+mode `0600`, with the exact content `AUXSLOT-WRITE` followed by a newline.
+The marker is the persistent-image write capability; no build-time switch
+authorizes slot writes. Its AuxiliaryOS path uses the same closed-world target
+policy and stages the target boot entry as unbootable before the first payload
+write.
 
 The production `bootctrl activate-verified a|b --execute` path consumes only
 a target that was staged unbootable and has passed payload verification. It

@@ -1,6 +1,6 @@
 target-user-libauxinstall := $(addprefix $(O)/user/libauxinstall/,\
 	wire.c.o sha256.c.o crypto.c.o bind.c.o manifest.c.o hashtree.c.o \
-	provider.c.o json.c.o service.c.o)
+	provider.c.o json.c.o service.c.o meta.c.o)
 
 target-flags-user-libauxinstall += -std=c11 \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \

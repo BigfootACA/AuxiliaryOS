@@ -45,6 +45,10 @@ _Static_assert(sizeof(struct aux_slot_firmware_record) ==
 	AUX_SLOT_FIRMWARE_RECORD_SIZE,
 	"AUXFW1 firmware identity record must be 256 bytes");
 
+void aux_slot_firmware_record_seal(struct aux_slot_firmware_record *record);
+bool aux_slot_firmware_record_valid(
+	const struct aux_slot_firmware_record *record);
+
 struct aux_slot_backend {
 	int fd;
 	int journal_fd;

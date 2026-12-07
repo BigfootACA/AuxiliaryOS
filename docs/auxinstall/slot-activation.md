@@ -5,7 +5,8 @@ AuxiliaryOS slot selection. The service supplies the target suffix (`a` or
 `b`), the 16-byte install transaction id, the SHA-256 digest of the signed
 manifest, and the five partition rows that have completed `VERIFY_IMAGE`:
 `boot`, `init_boot`, `vendor_boot`, `dtbo`, and `vbmeta`. Each row contains
-the complete GPT partition length and the full-partition SHA-256.
+the verified image length and digest plus the complete GPT partition length
+and full-partition SHA-256.
 
 The production request also supplies the device path. The library resolves
 the UFS block object, opens the durable `auxos_meta` transaction journal, and
