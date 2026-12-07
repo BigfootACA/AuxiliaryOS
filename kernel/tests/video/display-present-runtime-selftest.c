@@ -13,6 +13,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
+#include"../../drivers/interaction/display/core/display/frame-private.h"
 
 typedef struct native_present_fixture{
 	display_device display;
@@ -399,6 +400,50 @@ static int present_runtime_output(display_endpoint*endpoint){
 	return r;
 }
 
+/* A clock that lost its timing and found it again must not leave the present queue refusing every present. */
+static int present_timing_recovery_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*present=NULL;
+	display_fence*shown=NULL;
+	display_frame_state clock;
+	gfx_bo*bo=NULL;
+	area full={{0,0},{2,2}};
+	int r,lost=0,recovered=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&bo);
+	if(!r&&!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(r)goto out;
+	display_frame_done(&fixture.dev,display_frame_now_ns(),ETIMEDOUT);
+	flush_work(&fixture.display.frame_clock->work);
+	lost=display_present_submit(queue,clock.generation,bo,&full,NULL,0,1,&present);
+	display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	recovered=display_present_submit(queue,clock.generation,bo,&full,NULL,0,2,&present);
+	if(!recovered){
+		shown=display_present_fence(present,false);
+		fixture.ticking=true;
+		queue_delayed_work(system_wq,&fixture.tick,1);
+		r=display_fence_wait(shown,3000);
+	}
+	if(lost!=ETIMEDOUT||recovered||r){
+		log_error("FAIL: a present after the clock recovered its timing: lost=%d recovered=%d shown=%d",lost,recovered,r);
+		r=EIO;
+	}else log_debug("PASS: a present goes through once the clock recovered its timing");
+out:
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	display_fence_put(shown);
+	if(present)display_present_put(present);
+	if(queue)display_present_queue_put(queue);
+	if(bo)gfx_bo_put(bo);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
 static int display_present_runtime_selftest(void){
 	static native_present_fixture fixture;
 	display_record*records;
@@ -407,6 +452,8 @@ static int display_present_runtime_selftest(void){
 	int r=fenced_present_lock_selftest();
 	if(r)return r;
 	r=present_writer_reservation_selftest();
+	if(r)return r;
+	r=present_timing_recovery_selftest();
 	if(r)return r;
 	r=native_present_fixture_register(&fixture);
 	if(r)return r;

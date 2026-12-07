@@ -343,6 +343,19 @@ display_present_queue*display_present_queue_get(display_endpoint*endpoint){
 	return q;
 }
 
+/*
+ * An error latched for lost frame timing ends with it: the clock clears its
+ * own at the next pulse, but nothing tells the queue. A quarantined present
+ * keeps its error until the hardware has let go of it.
+ */
+static bool present_error_recovered_locked(display_present_queue*q){
+	display_frame_state live;
+	if(q->quarantine||display_frame_get(q->dev,&live))return false;
+	if(!live.connected||live.error||live.generation!=q->clock.generation)return false;
+	q->error=0;
+	return true;
+}
+
 static int display_present_submit_int(display_present_queue*q,uint64_t generation,gfx_bo*bo,
 	const area*damage,display_fence*acquire,uint64_t target_sequence,uint64_t cookie,
 	display_present**out,bool kernel_scene){
@@ -372,7 +385,7 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
 	else if(generation!=q->clock.generation)r=ESTALE;
-	else if(q->error)r=q->error;
+	else if(q->error&&!present_error_recovered_locked(q))r=q->error;
 	else if(q->count+q->debt>=2)r=EAGAIN;
 	else if(!q->next_id||present_next_sequence(q->clock.sequence,&eligible))r=EOVERFLOW;
 	else{
