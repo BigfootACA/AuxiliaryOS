@@ -111,18 +111,21 @@ static void frame_work(work_struct*work){
 		uint64_t cookie=0;
 		uintn_t flags=spinlock_lock_irqsave(&clock->lock);
 		for(listener=clock->listeners;listener;listener=listener->next){
-			if(listener->delivered_event==clock->state.event_sequence)continue;
-			listener->delivered_event=clock->state.event_sequence;
-			if(!clock->state.connected)event=DISPLAY_FRAME_DISCONNECTED;
-			else if(listener->delivered_generation!=clock->state.generation)event=DISPLAY_FRAME_CHANGED;
-			else if(clock->state.error)event=DISPLAY_FRAME_TIMING_LOST;
-			else if(listener->pending&&listener->requested_sequence!=clock->state.sequence&&
-				clock->state.timestamp_ns>=listener->earliest_ns){
-				listener->pending=false;
-				cookie=listener->cookie,event=DISPLAY_FRAME_GRANT;
-			}else if(listener->delivered_done==clock->state.done_count)continue;
+			bool changed=listener->delivered_event!=clock->state.event_sequence;
+			if(!changed&&listener->delivered_done==clock->state.done_count)continue;
+			if(changed){
+				listener->delivered_event=clock->state.event_sequence;
+				if(!clock->state.connected)event=DISPLAY_FRAME_DISCONNECTED;
+				else if(listener->delivered_generation!=clock->state.generation)event=DISPLAY_FRAME_CHANGED;
+				else if(clock->state.error)event=DISPLAY_FRAME_TIMING_LOST;
+				else if(listener->pending&&listener->requested_sequence!=clock->state.sequence&&
+					clock->state.timestamp_ns>=listener->earliest_ns){
+					listener->pending=false;
+					cookie=listener->cookie,event=DISPLAY_FRAME_GRANT;
+				}else if(listener->delivered_done==clock->state.done_count)continue;
+			}
 			listener->delivered_generation=clock->state.generation;
-			listener->delivered_done=clock->state.done_count;
+			if(event==DISPLAY_FRAME_DONE)listener->delivered_done=clock->state.done_count;
 			break;
 		}
 		state=clock->state;

@@ -26,9 +26,9 @@ struct display_present_queue{
 	workqueue*wq;
 	work_struct work;
 	display_present*head,*tail,*active,*quarantine,*inflight,*producers;
-	uint64_t next_id,quiescence,observed_quiescence;
+	uint64_t next_id,quiescence,observed_quiescence,quarantine_done_count;
 	unsigned count,refs,debt;
-	int error;
+	int error,quarantine_error;
 	bool closing;
 };
 
@@ -188,28 +188,50 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	return r;
 }
 
+static bool present_recover_locked(display_present_queue*q,display_frame_state*state,
+	display_present**retired_out){
+	display_frame_state live;
+	display_present*retired;
+	if(!q->quarantine||display_frame_get(q->dev,&live))return false;
+	if(!live.connected||live.generation!=q->quarantine->generation||
+		live.done_count<=q->quarantine_done_count)return false;
+	retired=q->active;
+	q->clock=live;
+	q->active=q->quarantine;
+	q->quarantine=NULL,q->quarantine_error=0,q->quarantine_done_count=0;
+	q->error=0;
+	if(retired)q->count--;
+	*retired_out=retired;
+	*state=live;
+	return true;
+}
+
 static void present_work(work_struct*work){
 	display_present_queue*q=container_of_work(work,display_present_queue,work);
 	for(;;){
 		display_present*p,*retired=NULL;
 		int error=0,retired_error=0;
+		display_frame_state recovery_state={0};
 		uintn_t flags=spinlock_lock_irqsave(&q->lock);
 		if(q->observed_quiescence!=q->quiescence){
 			q->observed_quiescence=q->quiescence;
 			retired=q->active?:q->quarantine;
-			if(!q->active&&q->quarantine)retired_error=q->error?:EIO;
+			if(!q->active&&q->quarantine)retired_error=q->quarantine_error?:EIO;
 			if(q->active)q->active=NULL;
-			else q->quarantine=NULL;
+			else q->quarantine=NULL,q->quarantine_error=0,q->quarantine_done_count=0;
 			if(retired)q->count--;
 			if(q->active||q->quarantine)q->observed_quiescence--;
 		}
+		if(!retired)present_recover_locked(q,&recovery_state,&retired);
 		p=q->head;
 		if(retired){
 			spinlock_unlock_irqrestore(&q->lock,flags);
-			present_signal(retired,true,retired_error,NULL);
+			present_signal(retired,true,retired_error,
+				recovery_state.generation?&recovery_state:NULL);
 			display_present_put(retired);
 			continue;
 		}
+		if(q->quarantine){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(!p){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(q->closing)error=ENODEV;
 		else if(!q->clock.connected)error=ENODEV;
@@ -254,7 +276,20 @@ static void present_work(work_struct*work){
 			}
 		}
 		if(error){
-			if(entered)q->error=error,q->quarantine=p;
+			if(entered){
+				display_frame_state live={0};
+				bool completed=!display_frame_get(q->dev,&live)&&live.connected&&
+					live.generation==p->generation&&live.done_count>state.done_count;
+				if(completed){
+					retired=q->active,q->active=p,q->error=0;
+					if(retired)q->count--;
+					state=live;
+				}else{
+					/* Keep the old scanout until a later frame is known to replace it. */
+					q->quarantine=p,q->quarantine_error=error;
+					q->quarantine_done_count=state.done_count;
+				}
+			}
 		}else{
 			retired=q->active,q->active=p;
 			if(retired)q->count--;
@@ -284,7 +319,7 @@ static void present_frame(display_frame_listener*listener,display_frame_event ev
 	(void)cookie;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	q->clock=*state;
-	if(event==DISPLAY_FRAME_CHANGED&&!q->quarantine)q->error=0;
+	if((event==DISPLAY_FRAME_CHANGED||event==DISPLAY_FRAME_DONE)&&!q->quarantine)q->error=0;
 	if(event==DISPLAY_FRAME_TIMING_LOST)q->error=state->error?:EIO;
 	if(!q->closing)queue_work(q->wq,&q->work);
 	spinlock_unlock_irqrestore(&q->lock,flags);
@@ -385,6 +420,7 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
 	else if(generation!=q->clock.generation)r=ESTALE;
+	else if(q->quarantine)r=EAGAIN;
 	else if(q->error&&!present_error_recovered_locked(q))r=q->error;
 	else if(q->count+q->debt>=2)r=EAGAIN;
 	else if(!q->next_id||present_next_sequence(q->clock.sequence,&eligible))r=EOVERFLOW;

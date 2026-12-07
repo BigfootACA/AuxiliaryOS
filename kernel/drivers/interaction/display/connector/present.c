@@ -53,8 +53,8 @@ int display_pipeline_present(device*dev,gfx_bo*bo,const area*damage,display_fram
 	r=output->crtc->ops->atomic_wait(output->crtc);
 	if(!r)r=display_frame_get(dev,&before);
 	if(!r){
-		*retained=true;
 		r=output->plane->ops->commit(output->plane,output->crtc,timing,&view,1);
+		if(!r)*retained=true;
 	}
 	if(!r)r=output->crtc->ops->atomic_flush(output->crtc);
 	if(!r){

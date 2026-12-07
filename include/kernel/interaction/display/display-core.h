@@ -214,7 +214,7 @@ struct display_ops{
 	int(*get_refresh_modes)(device*dev,struct display_refresh_modes*modes);
 	/* Validate without retaining the source or changing hardware. */
 	int(*present_check)(device*dev,const struct gfx_bo*bo);
-	/* Set retained before the first read; success confirms transfer/latch. */
+	/* Set retained once a submission may have reached scanout; failed retained submissions stay owned until stop. */
 	int(*present)(device*dev,struct gfx_bo*bo,const area*dirty,
 		struct display_frame_state*state,bool*retained);
 	/* Success guarantees all source reads stopped, including failed commits. */
