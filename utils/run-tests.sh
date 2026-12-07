@@ -4936,6 +4936,7 @@ if group_explicit desktop-idle;then
 	fi
 fi
 if group_explicit desktop-app-scope;then
+	record_group_check desktop-app-scope
 	TESTS=$((TESTS+1))
 	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 		python3 "$TOPDIR/utils/test-desktop-app-scope.py" --build "$BUILD_DIR" \

@@ -119,6 +119,7 @@ test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-unit
 endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
 	$(O)/user/ktests.stripped.elf \
+	$(TOPDIR)/utils/fixtures/desktop-app-scope.desktop \
 	$(O)/kernel/tests/task/smbios-external.dtb \
 	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
@@ -293,6 +294,8 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	done
 	@cp $(O)/qcom-remoteproc-fixtures/fixtures.list $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
+	@cp $(TOPDIR)/utils/fixtures/desktop-app-scope.desktop \
+		$(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
 	@cp $(O)/utils/efi-fixtures/device-path-probe.efi $(TEST_INITRAMFS_DIR)/efi/

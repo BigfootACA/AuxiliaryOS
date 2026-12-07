@@ -12,6 +12,7 @@
 #include<sys/resource.h>
 #include<sys/stat.h>
 #include<sys/socket.h>
+#include<sys/wait.h>
 
 static int marker=-1;
 
@@ -20,7 +21,66 @@ static void hup(int number){
 	if(marker>=0)(void)write(marker,"HUP\n",4);
 }
 
+static int desktop_scope_child_in_scope(void){
+	char text[1024];
+	int fd=open("/proc/self/cgroup",O_RDONLY|O_CLOEXEC);
+	ssize_t length;
+	if(fd<0)return 1;
+	length=read(fd,text,sizeof(text)-1U);
+	close(fd);
+	if(length<=0)return 1;
+	text[length]=0;
+	return strstr(text,"::/esysmgr/sessions/")?0:1;
+}
+
+static int desktop_scope_fixture(void){
+	int ready[2],flags;
+	pid_t child;
+	char text[32];
+	ssize_t length;
+	char signal;
+	if(pipe(ready)<0)return 1;
+	if((child=fork())<0){
+		close(ready[0]);
+		close(ready[1]);
+		return 1;
+	}
+	if(!child){
+		close(ready[0]);
+		if(desktop_scope_child_in_scope()){
+			(void)write(ready[1],"e",1);
+			_exit(1);
+		}
+		if(setsid()<0)_exit(1);
+		flags=open("/tmp/desktop-app-scope-pids",
+			O_WRONLY|O_CREAT|O_APPEND,0600);
+		if(flags<0)_exit(1);
+		length=snprintf(text,sizeof(text),"%d\n",(int)getpid());
+		if(length<0||(size_t)length>=sizeof(text)||
+			write(flags,text,(size_t)length)!=length){
+			close(flags);
+			_exit(1);
+		}
+		close(flags);
+		if(write(ready[1],"r",1)!=1)_exit(1);
+		close(ready[1]);
+		for(;;)pause();
+	}
+	close(ready[1]);
+	if(poll(&(struct pollfd){.fd=ready[0],.events=POLLIN},1,5000)!=1||
+		read(ready[0],&signal,1)!=1||signal!='r'){
+		(void)kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+		close(ready[0]);
+		return 1;
+	}
+	close(ready[0]);
+	for(;;)pause();
+}
+
 int main(int argc,char**argv){
+	if(argc==3&&!strcmp(argv[1],"--display"))
+		return desktop_scope_fixture();
 	if(argc==2&&!strcmp(argv[1],"flood")){
 		struct sockaddr_in peer={.sin_family=AF_INET,.sin_port=htons(22),.sin_addr.s_addr=htonl(0x7f000001)};
 		int sockets[3];char banner[256];
