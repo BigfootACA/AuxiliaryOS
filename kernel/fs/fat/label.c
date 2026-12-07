@@ -148,9 +148,11 @@ int fat_set_label(filesystem*fs,const char*label){
 	r=0;
 	goto out;
 rollback:
-	if(have_label||length)fat_dir_slot_write(sb,sb->root,index,saved);
-	if(primary)fat_raw_write(sb,0,old_boot,sizeof(old_boot));
-	if(secondary)fat_raw_write(sb,(uint64_t)backup_sector*sb->bytes_per_sector,old_backup,sizeof(old_backup));
+	sb->recovery_depth++;
+	if(have_label||length)fat_dir_slot_write_recovery(sb,sb->root,index,saved);
+	if(primary)fat_raw_write_recovery(sb,0,old_boot,sizeof(old_boot));
+	if(secondary)fat_raw_write_recovery(sb,(uint64_t)backup_sector*sb->bytes_per_sector,old_backup,sizeof(old_backup));
+	sb->recovery_depth--;
 	sb->read_only=true;
 out:
 	mutex_unlock(&sb->lock);

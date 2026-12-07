@@ -7,6 +7,7 @@
  */
 
 #include"../../../fs/fat/fat.h"
+#include<crc.h>
 #include<stdio.h>
 #include"fat-selftest-private.h"
 
@@ -65,11 +66,31 @@ static int fat_test_image_io(
 static int fat_test_submit(gendisk*disk,bio*b){
 	fat_test_disk*td=disk?disk->private:NULL;
 	uint64_t off;
+	sector_t fail_from;
 	size_t i;
+	bool partial_error=false;
 	int r;
 	if(unlikely(!td||!b))RET(EINVAL);
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE))RET(EINVAL);
 	if(b->op==BIO_READ)td->reads++;
+	__atomic_add_fetch(&td->submits,1,__ATOMIC_RELAXED);
+	if(b->op==BIO_WRITE&&td->fail_write&&b->sector==td->fail_write_sector){
+		td->failed_writes++;
+		if(td->fail_write_partial_once){
+			td->fail_write_partial_once=false;
+			partial_error=true;
+		}else{
+			if(td->fail_write_once)td->fail_write=false;
+			RET(EIO);
+		}
+	}
+	if(b->op==BIO_READ&&td->fail_read&&b->sector==td->fail_read_sector)RET(EIO);
+	fail_from=__atomic_load_n(&td->fail_write_from,__ATOMIC_RELAXED);
+	if(b->op==BIO_WRITE&&fail_from!=(sector_t)-1&&b->sector>=fail_from){
+		td->failed_writes++;
+		if(td->fail_write_once)td->fail_write_from=(sector_t)-1;
+		RET(EIO);
+	}
 	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	off=b->sector*BLOCK_SECTOR_SIZE;
 	for(i=0;i<b->vec_count;i++){
@@ -77,6 +98,7 @@ static int fat_test_submit(gendisk*disk,bio*b){
 		if(unlikely(r))return r;
 		off+=b->vecs[i].len;
 	}
+	if(partial_error)RET(EIO);
 	bio_endio(b,0);
 	return 0;
 }
@@ -143,6 +165,76 @@ int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_
 	return fat_test_set_image_entry(td,kind,reserved,spf,fats,cluster,value);
 }
 
+
+int fat_test_image_entry_get(
+	fat_test_disk*td,fat_kind kind,unsigned copy,uint32_t cluster,
+	uint32_t*value
+){
+	uint8_t boot[BLOCK_SECTOR_SIZE],raw[4]={0};
+	uint16_t reserved;
+	uint32_t spf;
+	uint8_t fats;
+	uint64_t rel,off;
+	size_t len;
+	if(!td||!value||fat_test_image_io(td,0,boot,sizeof(boot),false))return EIO;
+	reserved=fat_get_le16(boot+14),fats=boot[16];
+	spf=kind==FAT_KIND_32?fat_get_le32(boot+36):fat_get_le16(boot+22);
+	if(copy>=fats)RET(EINVAL);
+	if(kind==FAT_KIND_12)rel=cluster+cluster/2;
+	else if(kind==FAT_KIND_16)rel=(uint64_t)cluster*2;
+	else rel=(uint64_t)cluster*4;
+	len=kind==FAT_KIND_32?4:2;
+	off=((uint64_t)reserved+(uint64_t)copy*spf)*BLOCK_SECTOR_SIZE+rel;
+	if(fat_test_image_io(td,off,raw,len,false))return EIO;
+	if(kind==FAT_KIND_12){
+		uint32_t packed=fat_get_le16(raw);
+		*value=(cluster&1)?packed>>4:packed&0x0fff;
+	}else if(kind==FAT_KIND_16)*value=fat_get_le16(raw);
+	else *value=fat_get_le32(raw)&0x0fffffff;
+	return 0;
+}
+
+int fat_test_image_entry_set_copy(
+	fat_test_disk*td,fat_kind kind,unsigned copy,uint32_t cluster,
+	uint32_t value
+){
+	uint8_t boot[BLOCK_SECTOR_SIZE],raw[4]={0};
+	uint16_t reserved;
+	uint32_t spf,old;
+	uint8_t fats;
+	uint64_t rel,off;
+	size_t len;
+	int r;
+	if(!td||fat_test_image_io(td,0,boot,sizeof(boot),false))return EIO;
+	reserved=fat_get_le16(boot+14),fats=boot[16];
+	spf=kind==FAT_KIND_32?fat_get_le32(boot+36):fat_get_le16(boot+22);
+	if(copy>=fats)RET(EINVAL);
+	if(kind==FAT_KIND_12)rel=cluster+cluster/2;
+	else if(kind==FAT_KIND_16)rel=(uint64_t)cluster*2;
+	else rel=(uint64_t)cluster*4;
+	len=kind==FAT_KIND_32?4:2;
+	off=((uint64_t)reserved+(uint64_t)copy*spf)*BLOCK_SECTOR_SIZE+rel;
+	if((r=fat_test_image_io(td,off,raw,len,false))!=0)return r;
+	old=len==4?fat_get_le32(raw):fat_get_le16(raw);
+	if(kind==FAT_KIND_12){
+		if(cluster&1)old=(old&0x000f)|((value&0x0fff)<<4);
+		else old=(old&0xf000)|(value&0x0fff);
+		fat_put_le16(raw,(uint16_t)old);
+	}else if(kind==FAT_KIND_16)fat_put_le16(raw,(uint16_t)value);
+	else fat_put_le32(raw,(old&0xf0000000)|(value&0x0fffffff));
+	return fat_test_image_io(td,off,raw,len,true);
+}
+
+int fat_test_image_fsinfo_get(fat_test_disk*td,uint32_t*value){
+	if(!td||!value)RET(EINVAL);
+	return fat_test_image_io(td,BLOCK_SECTOR_SIZE+488,value,4,false);
+}
+
+int fat_test_image_fsinfo_set(fat_test_disk*td,uint32_t value){
+	if(!td)RET(EINVAL);
+	return fat_test_image_io(td,BLOCK_SECTOR_SIZE+488,&value,4,true);
+}
+
 int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	uint8_t boot[BLOCK_SECTOR_SIZE],info[BLOCK_SECTOR_SIZE];
 	uint32_t total,spf;
@@ -151,6 +243,9 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	int r;
 	if(unlikely(!td))RET(EINVAL);
 	memzero(td,sizeof(*td));
+	td->fail_write_sector=(sector_t)-1;
+	td->fail_read_sector=(sector_t)-1;
+	td->fail_write_from=(sector_t)-1;
 	switch(kind){
 		case FAT_KIND_12:
 			total=1024,spf=3,reserved=1,root_entries=32;
@@ -232,20 +327,76 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	return 0;
 }
 
+/* Wrap the sparse FAT fixture in a GPT with one logfs partition. */
+int fat_test_disk_logfs(fat_test_disk*td){
+	const uint32_t first=34,entries_bytes=128U*128U;
+	uint8_t sector[BLOCK_SECTOR_SIZE]={0},*entries;
+	uint32_t last,backup,entries_crc;
+	int r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)return r;
+	for(fat_test_sector*item=td->sectors;item;item=item->next)item->sector+=first;
+	last=first+td->disk.capacity-1;
+	backup=last+33;
+	td->disk.capacity=backup+1;
+	td->disk.registered=false;
+	strlcpy(td->disk.name,"klog-test",sizeof(td->disk.name));
+	td->disk.dev=makedev(244,0);
+	if(!(entries=zalloc(entries_bytes)))return ENOMEM;
+	/* Microsoft Basic Data type and a fixture-local partition GUID. */
+	static const uint8_t type[]={0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,
+		0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7};
+	memcpy(entries,type,sizeof(type));
+	entries[16]=1;
+	fat_put_le32(entries+32,first);
+	fat_put_le32(entries+40,last);
+	for(unsigned i=0;i<5;i++)entries[56+2*i]="logfs"[i];
+	entries_crc=crc32(entries,entries_bytes);
+	r=fat_test_image_io(td,2U*BLOCK_SECTOR_SIZE,entries,BLOCK_SECTOR_SIZE,true);
+	if(!r)r=fat_test_image_io(td,(uint64_t)(last+1)*BLOCK_SECTOR_SIZE,entries,BLOCK_SECTOR_SIZE,true);
+	free(entries);
+	if(r)return r;
+	sector[446+4]=0xee;
+	fat_put_le32(sector+446+8,1);
+	fat_put_le32(sector+446+12,backup);
+	sector[510]=0x55,sector[511]=0xaa;
+	if((r=fat_test_image_io(td,0,sector,sizeof(sector),true))!=0)return r;
+	memzero(sector,sizeof(sector));
+	memcpy(sector,"EFI PART",8);
+	fat_put_le32(sector+8,0x00010000);
+	fat_put_le32(sector+12,92);
+	fat_put_le32(sector+40,first);
+	fat_put_le32(sector+48,last);
+	sector[56]=2;
+	fat_put_le32(sector+80,128);
+	fat_put_le32(sector+84,128);
+	fat_put_le32(sector+88,entries_crc);
+	for(unsigned copy=0;copy<2;copy++){
+		uint32_t current=copy?backup:1;
+		fat_put_le32(sector+24,current);
+		fat_put_le32(sector+32,copy?1:backup);
+		fat_put_le32(sector+72,copy?last+1:2);
+		fat_put_le32(sector+16,0);
+		fat_put_le32(sector+16,crc32(sector,92));
+		if((r=fat_test_image_io(td,(uint64_t)current*BLOCK_SECTOR_SIZE,sector,sizeof(sector),true))!=0)return r;
+	}
+	return 0;
+}
+
 static void fat_test_mount_cleanup(fat_test_mount*mount){
 	if(!mount)return;
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
 	if(mount->fs)filesystem_unref(mount->fs),mount->fs=NULL;
 }
 
-int fat_test_mount_open_options(
-	fat_test_disk*td,fat_test_mount*mount,const char*options
+static int fat_test_mount_open_internal(
+	fat_test_disk*td,fat_test_mount*mount,uint64_t flags,const char*options
 ){
 	int r;
 	if(unlikely(!td||!mount))RET(EINVAL);
 	memzero(mount,sizeof(*mount));
 	if(unlikely(!(mount->fs=filesystem_new())))RET(ENOMEM);
 	mount->fs->drv=&fat_driver,mount->fs->source=&td->disk;
+	mount->fs->mount_flags=flags;
 	strlcpy(mount->fs->name,td->disk.name,sizeof(mount->fs->name));
 	if(options)
 		strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
@@ -260,6 +411,16 @@ int fat_test_mount_open_options(
 		return r;
 	}
 	return 0;
+}
+
+int fat_test_mount_open_flags(fat_test_disk*td,fat_test_mount*mount,uint64_t flags){
+	return fat_test_mount_open_internal(td,mount,flags,NULL);
+}
+
+int fat_test_mount_open_options(
+	fat_test_disk*td,fat_test_mount*mount,const char*options
+){
+	return fat_test_mount_open_internal(td,mount,0,options);
 }
 
 int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){

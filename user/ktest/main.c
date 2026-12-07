@@ -282,9 +282,15 @@ void ktest_skip(const char*what){
 	printf("  skip: %s\n",what);
 }
 
+int ktest_passed_count(void){return passed;}
 int ktest_failed_count(void){
 	return failed;
 }
+extern void test_fat_filesystems(void);
+extern void test_fat_crash_write(void);
+extern void test_fat_recover(void);
+extern void test_fat_mount_recover(void);
+extern void test_fat_mount_timing(void);
 extern void test_ipcbus(void);
 extern void test_links(void);
 extern void test_shell_cmdsubst(void);
@@ -9303,7 +9309,7 @@ static void test_ktools(void){
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
-		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr'; "
+		"lsgpio lsmtd lspci lsscsi lsusb mkfs.fat mmio mtd_debug mtdinfo mtdpart pcilmr'; "
 		"applets2='perf regulator sensors setpci smbiosctl thermal upower "
 		"usb-devices usb-tree usbctl usbhid-dump usbreset write-image'; "
 		"printf '%s%s %s\\n' \"$module_applets\" \"$applets1\" \"$applets2\" "
@@ -9319,7 +9325,7 @@ static void test_ktools(void){
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
-		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr perf "
+		"lsgpio lsmtd lspci lsscsi lsusb mkfs.fat mmio mtd_debug mtdinfo mtdpart pcilmr perf "
 		"regulator sensors setpci smbiosctl thermal upower usb-devices "
 		"usb-tree usbctl usbhid-dump usbreset write-image; do "
 		"[ -L /bin/$app ] || exit 101; "
@@ -16271,6 +16277,11 @@ int main(int argc,char**argv){
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
 #endif
+			{"fat",test_fat_filesystems},
+			{"fat-crash",test_fat_crash_write},
+			{"fat-recover",test_fat_recover},
+			{"fat-mount-recover",test_fat_mount_recover},
+			{"fat-mount",test_fat_mount_timing},
 			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
@@ -16387,6 +16398,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_mount_statfs);
 	RUN_TEST(test_readonly_filesystems);
 	RUN_TEST(test_ext_filesystems);
+	RUN_TEST(test_fat_filesystems);
 	RUN_TEST(test_dup);
 	RUN_TEST(test_fcntl);
 	RUN_TEST(test_getdents);

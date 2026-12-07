@@ -70,13 +70,22 @@ static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mo
 	}
 	if(unlikely((r=fat_dir_create(dir,name,directory,&de))!=0))goto done;
 	if(unlikely(!(node=open_node_locked(dir,&de)))){
-		fat_dir_delete(dir,&de);
-		if(de.start)fat_chain_free(sb,de.start);
+		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true;
+		if(de.start){
+			sb->recovery_depth++;
+			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true;
+			sb->recovery_depth--;
+		}
 		r=ENOMEM;
 		goto done;
 	}
 	if(unlikely(!(fo=file_new_child(parent,name,directory?FILE_FOLDER:FILE_NORMAL)))){
-		fat_dir_delete(dir,&de);
+		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true;
+		if(de.start){
+			sb->recovery_depth++;
+			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true;
+			sb->recovery_depth--;
+		}
 		node->unlinked=true;
 		r=ENOMEM;
 		goto done;
@@ -185,27 +194,11 @@ static int directory_cycle(fat_node*node,fat_node*target){
 	return 0;
 }
 
-static int snapshot_entry(fat_node*dir,const fat_dirent*de,uint8_t slots[21][32],uint8_t*count){
-	uint32_t first=de->index-de->lfn_count,i;
-	int r;
-	*count=(uint8_t)(de->lfn_count+1);
-	for(i=0;i<*count;i++)if(unlikely((r=fat_dir_slot_read(dir->sb,dir,first+i,slots[i]))!=0))RET(r);
-	return 0;
-}
-
-static void restore_entry(fat_node*dir,const fat_dirent*de,uint8_t slots[21][32],uint8_t count){
-	uint32_t first=de->index-de->lfn_count,i;
-	/* Long entries first and the short entry last, matching normal commit order. */
-	for(i=0;i+1<count;i++)fat_dir_slot_write(dir->sb,dir,first+i,slots[i]);
-	if(count)fat_dir_slot_write(dir->sb,dir,first+count-1,slots[count-1]);
-}
-
 static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigned flags){
 	fat_super*sb=fat_file_super(fo);
 	fat_node*node=fat_file_node(fo),*dir=fat_file_node(folder),*victim=NULL;
 	fat_dirent existing;
-	uint8_t saved[21][32],saved_count=0;
-	bool deleted=false;
+	bool replace=false;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
 	mutex_lock(&sb->lock);
@@ -233,7 +226,6 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 			r=0;
 			goto success;
 		}
-		/* Case-only rename is handled by publishing a new LFN before deletion. */
 	}else if(!r){
 		if(unlikely(!(victim=open_node_locked(dir,&existing)))){
 			r=ENOMEM;
@@ -244,15 +236,10 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 			goto out;
 		}
 		if(victim->directory&&unlikely((r=fat_dir_empty(victim))!=0))goto out;
-		if(unlikely((r=snapshot_entry(dir,&existing,saved,&saved_count))!=0))goto out;
-		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto out;
-		deleted=true;
+		replace=true;
 	}else if(r!=ENOENT)goto out;
-	r=fat_dir_relocate(node,dir,name);
-	if(unlikely(r)){
-		if(deleted)restore_entry(dir,&existing,saved,saved_count);
-		goto out;
-	}
+	r=fat_dir_relocate(node,dir,name,replace);
+	if(r)goto out;
 	if(victim)victim->unlinked=true;
 success:
 	strlcpy(fo->name,name,sizeof(fo->name));
@@ -276,19 +263,22 @@ static int fat_sync_cb(filesystem*fs){
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
 	r=fat_fsinfo_sync(sb);
 	if(!r)r=fat_flush_media(sb);
+	if(r)sb->read_only=true;
 	mutex_unlock(&sb->lock);
 	return r;
 }
 
 static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	fat_super*sb;
-	uint32_t cluster,value,free=0;
+	uint32_t free=0;
 	int r;
 	if(unlikely(!fs||!st||!(sb=fs->userdata)))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
-	for(cluster=2;cluster<=sb->max_cluster;cluster++){
-		if(unlikely((r=fat_entry_get(sb,cluster,&value))!=0))break;
-		if(value==0)free++;
+	if(sb->free_count_valid)free=sb->free_clusters;
+	else if(!(r=fat_recount_free(sb,&free))){
+		sb->free_clusters=free;
+		sb->free_count_valid=true;
+		sb->free_count_recounted=true;
 	}
 	if(!r){
 		st->f_type=0x4d44;

@@ -26,6 +26,7 @@ target-user-ktools += $(O)/user/ktools/losetup.c.o
 target-user-ktools += $(O)/user/ktools/lsblk.c.o
 target-user-ktools += $(O)/user/ktools/lsscsi.c.o
 target-user-ktools += $(O)/user/ktools/hexdump.c.o
+target-user-ktools += $(O)/user/ktools/mkfs-fat.c.o
 target-user-ktools += $(O)/user/ktools/mmio.c.o
 target-user-ktools += $(O)/user/ktools/i2c-common.c.o
 target-user-ktools += $(O)/user/ktools/i2cdetect.c.o

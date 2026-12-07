@@ -19,8 +19,17 @@ struct fat_test_disk{
 	gendisk disk;
 	request_queue queue;
 	fat_test_sector*sectors;
+	unsigned submits;
 	unsigned flushes;
 	unsigned reads;
+	unsigned failed_writes;
+	bool fail_write;
+	bool fail_write_once;
+	bool fail_write_partial_once;
+	bool fail_read;
+	sector_t fail_write_sector;
+	sector_t fail_read_sector;
+	sector_t fail_write_from;
 };
 
 struct fat_test_mount{
@@ -33,11 +42,17 @@ extern size_t fat_test_failed;
 extern bool fat_test_check(bool ok,const char*what);
 extern void fat_test_disk_destroy(fat_test_disk*td);
 extern int fat_test_disk_init(fat_test_disk*td,fat_kind kind);
+extern int fat_test_disk_logfs(fat_test_disk*td);
 extern int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_t value);
+extern int fat_test_image_entry_get(fat_test_disk*td,fat_kind kind,unsigned copy,uint32_t cluster,uint32_t*value);
+extern int fat_test_image_entry_set_copy(fat_test_disk*td,fat_kind kind,unsigned copy,uint32_t cluster,uint32_t value);
+extern int fat_test_image_fsinfo_get(fat_test_disk*td,uint32_t*value);
+extern int fat_test_image_fsinfo_set(fat_test_disk*td,uint32_t value);
 extern int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount);
 extern int fat_test_mount_open_options(
 	fat_test_disk*td,fat_test_mount*mount,const char*options
 );
+extern int fat_test_mount_open_flags(fat_test_disk*td,fat_test_mount*mount,uint64_t flags);
 extern int fat_test_mount_close(fat_test_mount*mount);
 extern int fat_test_create(file*root,const char*name,file**out);
 extern uint8_t fat_test_pattern(size_t i);

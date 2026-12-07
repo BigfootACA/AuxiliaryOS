@@ -70,6 +70,7 @@ struct fat_node{
 	bool directory;
 	bool unlinked;
 	uint8_t attr;
+	uint8_t short_name[11];
 	uint32_t start;
 	uint32_t size;
 	/* Location of the short directory entry, for persistent metadata. */
@@ -113,8 +114,13 @@ struct fat_super{
 	 */
 	uint32_t fmask;
 	uint32_t dmask;
+	unsigned recovery_depth;
 	bool mirror_fats;
 	bool was_dirty;
+	bool free_count_valid;
+	bool free_count_recounted;
+	uint8_t rename_crash_stage;
+	uint32_t free_clusters;
 	bool dirty;
 	bool shared_claim;
 	sector_t claim_start;
@@ -211,6 +217,7 @@ extern bool fat_value_bad(fat_super*sb,uint32_t value);
 extern bool fat_value_reserved(fat_super*sb,uint32_t value);
 extern int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len);
 extern int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len);
+extern int fat_raw_write_recovery(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_check_media(fat_super*sb);
 extern int fat_flush_media(fat_super*sb);
 extern int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value);
@@ -221,6 +228,10 @@ extern int fat_chain_free(fat_super*sb,uint32_t start);
 extern int fat_chain_resize(fat_node*node,uint32_t clusters);
 extern int fat_zero_cluster(fat_super*sb,uint32_t cluster);
 extern int fat_fsinfo_sync(fat_super*sb);
+extern int fat_recount_free(fat_super*sb,uint32_t*free_count);
+extern int fat_mirror_repair(fat_super*sb);
+extern int fat_mirror_validate(fat_super*sb);
+extern int fat_recover_dirty(fat_super*sb);
 
 extern fat_node*fat_node_ref(fat_node*node);
 extern void fat_node_unref_locked(fat_node*node);
@@ -231,13 +242,14 @@ extern void fat_attach(file*fo,fat_node*node);
 
 extern int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]);
 extern int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]);
+extern int fat_dir_slot_write_recovery(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]);
 extern int fat_dir_find(fat_node*dir,const char*name,fat_dirent*out);
 extern int fat_dir_nth(fat_node*dir,size_t visible,fat_dirent*out);
 extern int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out);
 extern int fat_dir_delete(fat_node*dir,const fat_dirent*de);
 extern int fat_dir_update(fat_node*node);
 extern int fat_dir_empty(fat_node*dir);
-extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name);
+extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace);
 extern int fat_dir_exchange(fat_node*a,fat_node*b);
 extern int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out);
 
@@ -253,6 +265,7 @@ extern int fat_file_write(
 extern int fat_file_truncate(file*fo,size_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
 extern int fat_file_get_metadata(file*fo,file_metadata*metadata);
+extern int fat_file_get_short_name(file*fo,uint8_t out[11]);
 extern int fat_file_check_metadata(file*fo,const file_metadata*metadata);
 extern int fat_file_set_metadata(file*fo,const file_metadata*metadata);
 extern void fat_metadata_stamp_now(uint8_t raw[32]);

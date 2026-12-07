@@ -118,6 +118,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	uint8_t boot[512];
 	uint64_t disk_bytes,fat_bytes,entries;
 	uint32_t total,spf,root_secs,data_secs,clusters,root_cluster=0,usable_max;
+	uint32_t state=0,clean=0;
 	uint16_t bps,reserved,root_entries,fsinfo=0,ext_flags=0;
 	uint8_t spc,fats;
 	fat_super*sb;
@@ -159,7 +160,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(
 		unlikely(
 			bps<512||bps>4096||(bps&(bps-1))||
-			!spc||(spc&(spc-1))||spc>128||!reserved||!fats||!total||!spf
+			!spc||(spc&(spc-1))||spc>128||!reserved||!fats||fats>4||!total||!spf
 		)
 	){
 		r=EINVAL;
@@ -249,13 +250,26 @@ int fat_mount_cb(filesystem*fs,file*root){
 			if(fat_cluster_valid(sb,hint))sb->free_hint=hint;
 		}
 	}
-	if(!sb->read_only&&sb->kind!=FAT_KIND_12){
-		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
+	if(sb->kind!=FAT_KIND_12){
+		clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
 		if(unlikely((r=fat_entry_get(sb,1,&state))!=0))goto fail;
 		sb->was_dirty=!(state&clean);
+	}
+	if(has_bit(fs->mount_flags,FAT_MOUNT_NO_RECOVERY)){
+		if(sb->was_dirty){r=EUCLEAN;goto fail;}
+		/* Refuse inconsistent allocation tables before any on-media change. */
+		if((r=fat_mirror_validate(sb))!=0)goto fail;
+	}
+	if(clean&&!sb->read_only){
 		if(unlikely((r=fat_entry_set(sb,1,state&~clean))!=0))goto fail;
 		sb->dirty=true;
 		if(unlikely((r=fat_flush_media(sb))!=0))goto fail;
+	}
+	if(sb->kind==FAT_KIND_32){
+		/* The on-disk count may be stale; statfs recounts it lazily. */
+	}
+	if(sb->was_dirty&&!sb->read_only&&sb->kind!=FAT_KIND_12){
+		if(unlikely((r=fat_mirror_repair(sb))!=0))goto fail;
 	}
 	if(unlikely(!(sb->root=zalloc(sizeof(*sb->root))))){
 		r=ENOMEM;
@@ -266,6 +280,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->root->ino=1,sb->next_ino=1ULL<<63;
 	sb->root->start=root_cluster;
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
+	if(sb->was_dirty&&!sb->read_only&&
+		unlikely((r=fat_recover_dirty(sb))!=0))goto fail_nodes;
 	fs->userdata=sb;
 	mutex_lock(&sb->lock);
 	fat_attach(root,sb->root);
@@ -274,6 +290,12 @@ int fat_mount_cb(filesystem*fs,file*root){
 		log_debug("opened direct FAT%u volume %s%s",(unsigned)sb->kind,fs->source_name,sb->read_only?", read-only":"");
 	else log_info("mounted FAT%u volume: %u sectors, %u bytes/sector, %u sectors/cluster%s",(unsigned)sb->kind,total,bps,spc,sb->read_only?", read-only":"");
 	return 0;
+fail_nodes:
+	while(sb->nodes){
+		fat_node*n=sb->nodes;
+		sb->nodes=n->next;
+		free(n);
+	}
 fail:
 	fat_release_claim(sb,fs);
 	free(sb->location_index);
@@ -289,8 +311,10 @@ static int fat_umount_cb(filesystem*fs){
 	if(unlikely(!fs||!(sb=fs->userdata)))RET(EINVAL);
 	fs->userdata=NULL;
 	mutex_lock(&sb->lock);
-	if(!sb->read_only)r=fat_flush_media(sb);
-	if(!r&&sb->dirty&&!sb->was_dirty&&!sb->read_only){
+	if(!sb->read_only)r=fat_fsinfo_sync(sb);
+	if(!r&&!sb->read_only)r=fat_flush_media(sb);
+	if(r)sb->read_only=true;
+	if(!r&&sb->dirty&&!sb->read_only&&sb->kind!=FAT_KIND_12){
 		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
 		if((r=fat_entry_get(sb,1,&state))==0)
 			r=fat_entry_set(sb,1,state|clean);

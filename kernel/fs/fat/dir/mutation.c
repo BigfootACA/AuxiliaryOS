@@ -26,12 +26,20 @@ int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out){
 	if(directory){
 		if(unlikely((r=fat_cluster_alloc(dir->sb,&cluster))!=0))RET(r);
 		if(unlikely((r=init_dot_entries(dir,cluster))!=0)){
-			fat_chain_free(dir->sb,cluster);
+			dir->sb->read_only=true;
+			dir->sb->recovery_depth++;
+			if(fat_chain_free(dir->sb,cluster)!=0)dir->sb->read_only=true;
+			dir->sb->recovery_depth--;
 			RET(r);
 		}
 	}
 	r=fat_write_new_entry(dir,name,directory?FAT_ATTR_DIRECTORY:FAT_ATTR_ARCHIVE,cluster,0,NULL,out);
-	if(r&&cluster)fat_chain_free(dir->sb,cluster);
+	if(r==EIO)dir->sb->read_only=true;
+	if(r&&cluster){
+		dir->sb->recovery_depth++;
+		if(fat_chain_free(dir->sb,cluster)!=0)dir->sb->read_only=true;
+		dir->sb->recovery_depth--;
+	}
 	return r;
 }
 
@@ -42,17 +50,30 @@ int fat_dir_delete(fat_node*dir,const fat_dirent*de){
 	if(unlikely(!dir||!de||de->index<de->lfn_count))RET(EINVAL);
 	first=de->index-de->lfn_count;
 	/* Delete the short entry first so a partial failure cannot expose debris. */
-	if(unlikely((r=fat_dir_slot_read(dir->sb,dir,de->index,raw))!=0))RET(r);
+	if(unlikely((r=fat_dir_slot_read(dir->sb,dir,de->index,raw))!=0)){
+		dir->sb->read_only=true;
+		RET(r);
+	}
 	raw[0]=0xe5;
-	if(unlikely((r=fat_dir_slot_write(dir->sb,dir,de->index,raw))!=0))RET(r);
+	if(unlikely((r=fat_dir_slot_write(dir->sb,dir,de->index,raw))!=0)){
+		dir->sb->read_only=true;
+		log_warn("FAT directory delete failed at slot %u; volume is read-only",de->index);
+		RET(r);
+	}
 	for(i=first;i<de->index;i++){
 		if((r=fat_dir_slot_read(dir->sb,dir,i,raw))!=0){
 			if(!first_error)first_error=r;
+			dir->sb->read_only=true;
 			continue;
 		}
 		raw[0]=0xe5;
-		if((r=fat_dir_slot_write(dir->sb,dir,i,raw))!=0&&!first_error)first_error=r;
+		if((r=fat_dir_slot_write_recovery(dir->sb,dir,i,raw))!=0){
+			if(!first_error)first_error=r;
+			dir->sb->read_only=true;
+		}
 	}
+	if(first_error)
+		log_warn("FAT directory delete rollback failed; volume is read-only");
 	return first_error;
 }
 
@@ -90,19 +111,44 @@ int fat_dir_empty(fat_node*dir){
 	}
 }
 
-int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name){
+static int snapshot_slots(
+	fat_node*dir,uint32_t first,uint8_t count,uint8_t slots[21][32]
+){
+	uint32_t i;
+	int r;
+	for(i=0;i<count;i++)
+		if(unlikely((r=fat_dir_slot_read(dir->sb,dir,first+i,slots[i]))!=0))RET(r);
+	return 0;
+}
+
+static void restore_slots(
+	fat_node*dir,uint32_t first,uint8_t count,uint8_t slots[21][32]
+){
+	uint32_t i;
+	for(i=0;i<count;i++)if(fat_dir_slot_write_recovery(dir->sb,dir,first+i,slots[i])!=0)
+		dir->sb->read_only=true;
+}
+
+int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 	fat_node old_parent;
 	fat_dirent old,newde,existing;
-	uint8_t dotdot[32],metadata[32];
-	uint32_t old_up,new_up;
-	bool moved_dir;
+	uint8_t dotdot[32],metadata[32],old_saved[21][32],victim_saved[21][32];
+	uint32_t old_up,new_up,old_first=0,victim_first=0;
+	uint8_t old_count=0,victim_count=0;
+	bool moved_dir,victim_deleted=false,dotdot_changed=false;
 	int r;
 	if(unlikely(!node||!dir||!name||!name[0]||node->root))RET(EINVAL);
 	if(
 		!fat_dir_find(dir,name,&existing)&&
 		(existing.parent_cluster!=node->parent_cluster||existing.index!=node->dir_index)
-	)
-		RET(EEXIST);
+	){
+		if(!replace)RET(EEXIST);
+		victim_first=existing.index-existing.lfn_count;
+		victim_count=(uint8_t)(existing.lfn_count+1);
+		if(unlikely((r=snapshot_slots(
+			dir,victim_first,victim_count,victim_saved
+		))!=0))RET(r);
+	}
 	node_parent(node,&old_parent);
 	if(unlikely((r=fat_dir_slot_read(node->sb,&old_parent,node->dir_index,metadata))!=0))RET(r);
 	old_up=old_parent.root?0:old_parent.start;
@@ -111,31 +157,52 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name){
 	memzero(&old,sizeof(old));
 	old.parent_cluster=node->parent_cluster,old.index=node->dir_index;
 	old.lfn_count=node->lfn_count;
-	if(unlikely((r=fat_write_new_entry(dir,name,node->attr,node->start,node->size,metadata,&newde))!=0))RET(r);
+	old_first=old.index-old.lfn_count,old_count=(uint8_t)(old.lfn_count+1);
+	if(unlikely((r=snapshot_slots(
+		&old_parent,old_first,old_count,old_saved
+	))!=0))RET(r);
+	if(unlikely((r=fat_write_new_entry(
+		dir,name,(uint8_t)(node->attr|0x40),node->start,node->size,
+		metadata,&newde
+	))!=0))RET(r);
+	if(unlikely(node->sb->rename_crash_stage==1))return ECANCELED;
 	if(moved_dir){
-		if(unlikely((r=fat_dir_slot_read(node->sb,node,1,dotdot))!=0))goto new_rollback;
+		if(unlikely((r=fat_dir_slot_read(node->sb,node,1,dotdot))!=0))goto rollback;
 		if(!fat_dotdot_valid(dotdot)){
 			r=EIO;
-			goto new_rollback;
+			goto rollback;
 		}
 		fat_put_le16(dotdot+20,(uint16_t)(new_up>>16));
 		fat_put_le16(dotdot+26,(uint16_t)new_up);
-		if(unlikely((r=fat_dir_slot_write(node->sb,node,1,dotdot))!=0))goto new_rollback;
+		if(unlikely((r=fat_dir_slot_write(node->sb,node,1,dotdot))!=0))goto rollback;
+		dotdot_changed=true;
 	}
-	if(unlikely((r=fat_dir_delete(&old_parent,&old))!=0)){
-		if(moved_dir){
-			fat_put_le16(dotdot+20,(uint16_t)(old_up>>16));
-			fat_put_le16(dotdot+26,(uint16_t)old_up);
-			fat_dir_slot_write(node->sb,node,1,dotdot);
-		}
-		fat_dir_delete(dir,&newde);
-		RET(r);
+	if(replace){
+		victim_deleted=true;
+		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto rollback;
 	}
+	if(unlikely((r=fat_dir_delete(&old_parent,&old))!=0))goto rollback;
+	if(unlikely(node->sb->rename_crash_stage==2))return ECANCELED;
 	fat_node_relocate_locked(node,newde.parent_cluster,newde.index);
 	node->lfn_count=newde.lfn_count;
+	if(fat_dir_slot_read(node->sb,dir,newde.index,metadata)==0){
+		metadata[11]&=(uint8_t)~0x40;
+		if(fat_dir_slot_write(node->sb,dir,newde.index,metadata)!=0)
+			node->sb->read_only=true;
+	}else node->sb->read_only=true;
 	return 0;
-new_rollback:
-	fat_dir_delete(dir,&newde);
+rollback:
+	node->sb->recovery_depth++;
+	if(victim_deleted)restore_slots(dir,victim_first,victim_count,victim_saved);
+	if(dotdot_changed){
+		fat_put_le16(dotdot+20,(uint16_t)(old_up>>16));
+		fat_put_le16(dotdot+26,(uint16_t)old_up);
+		if(fat_dir_slot_write_recovery(node->sb,node,1,dotdot)!=0)
+			node->sb->read_only=true;
+	}
+	restore_slots(&old_parent,old_first,old_count,old_saved);
+	if(fat_dir_delete(dir,&newde)!=0)node->sb->read_only=true;
+	node->sb->recovery_depth--;
 	return r;
 }
 

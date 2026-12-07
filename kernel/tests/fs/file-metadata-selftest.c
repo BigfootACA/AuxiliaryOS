@@ -288,6 +288,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	if(!disk||!mount||!expected||!actual||!invalid||!label||!name||!boot)goto out;
 	allocation_error=0;
 	*expected=metadata_request(true);
+	expected->fields&=(file_metadata_field)~FILE_METADATA_MODE;
 	memzero(label,32);
 	memzero(name,FILE_NAME_MAX);
 	memzero(boot,BLOCK_SECTOR_SIZE);
@@ -302,14 +303,16 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	check(file_set_metadata(fo,expected)==0,"set FAT attributes and representable timestamps");
 	invalid_requests(fo);
 	*invalid=metadata_request(false);
+	invalid->fields&=(file_metadata_field)~FILE_METADATA_MODE;
 	invalid->birth=315532799;
 	expect_unchanged(fo,invalid,EOVERFLOW,"pre-1980 FAT creation time rejects the complete update");
 	*invalid=metadata_request(false);
+	invalid->fields&=(file_metadata_field)~FILE_METADATA_MODE;
 	invalid->times.modify=4354819200LL;
 	expect_unchanged(fo,invalid,EOVERFLOW,"post-2107 FAT modification time rejects the complete update");
 	*invalid=metadata_request(false);
 	invalid->mode=0644;
-	expect_unchanged(fo,invalid,ENOTSUP,"FAT cannot pretend to persist independent POSIX permission bits");
+	expect_unchanged(fo,invalid,EPERM,"FAT refuses to persist POSIX permission bits");
 	check(filesystem_set_label(mount->fs,"META VOLUME")==0,"persist FAT volume label");
 	check(filesystem_set_label(mount->fs,"label too long")==ENAMETOOLONG,"oversize FAT labels are rejected");
 	check(filesystem_set_label(mount->fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
@@ -328,7 +331,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"remount persisted FAT metadata image"))goto out;
 	if(!check(file_lookup(mount->root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
 	check(
-		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0444&&actual->attributes==expected->attributes&&
+		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0644&&actual->attributes==expected->attributes&&
 		actual->allocated_size==3*BLOCK_SECTOR_SIZE&&
 		actual->times.access==1709164800&&actual->times.access_nsec==0&&actual->times.modify==1709294402&&actual->times.modify_nsec==0&&
 		actual->birth==expected->birth&&actual->birth_nsec==340000000,

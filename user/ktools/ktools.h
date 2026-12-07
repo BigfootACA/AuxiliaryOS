@@ -66,6 +66,7 @@ extern int lsmtd_main(int argc,char**argv);
 extern int lspci_main(int argc,char**argv);
 extern int lsscsi_main(int argc,char**argv);
 extern int lsusb_main(int argc,char**argv);
+extern int mkfs_fat_main(int argc,char**argv);
 extern int mmio_main(int argc,char**argv);
 extern int mtd_debug_main(int argc,char**argv);
 extern int mtdinfo_main(int argc,char**argv);

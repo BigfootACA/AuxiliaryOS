@@ -90,6 +90,23 @@ int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t ra
 	return fat_raw_write(sb,off,raw,FAT_DIRENT_SIZE);
 }
 
+int fat_dir_slot_write_recovery(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]){
+	uint32_t cluster,per;
+	uint64_t off;
+	int r;
+	if(unlikely(!sb||!dir||!raw||!dir->directory))RET(EINVAL);
+	if(dir->root&&sb->kind!=FAT_KIND_32){
+		if(index>=sb->root_entries)RET(ENOSPC);
+		off=(uint64_t)sb->first_root_sector*sb->bytes_per_sector+
+			(uint64_t)index*FAT_DIRENT_SIZE;
+	}else{
+		per=(uint32_t)sb->bytes_per_sector*sb->sectors_per_cluster/FAT_DIRENT_SIZE;
+		if(unlikely((r=dir_cluster_at(dir,index/per,&cluster))!=0))RET(r);
+		off=fat_cluster_offset(sb,cluster)+(uint64_t)(index%per)*FAT_DIRENT_SIZE;
+	}
+	return fat_raw_write_recovery(sb,off,raw,FAT_DIRENT_SIZE);
+}
+
 static uint8_t short_checksum(const uint8_t name[11]){
 	uint8_t sum=0;
 	unsigned i;
@@ -422,14 +439,20 @@ static int dir_capacity(fat_node*dir,uint32_t*slots,uint32_t*clusters){
 	return 0;
 }
 
-static int find_slots(fat_node*dir,uint32_t needed,uint32_t*first){
+static int find_slots(
+	fat_node*dir,uint32_t needed,uint32_t*first,uint32_t*end,uint32_t*limit
+){
 	uint8_t raw[32];
 	uint32_t slots=0,clusters=0,run=0,i,per,want;
 	int r;
 	if(unlikely((r=dir_capacity(dir,&slots,&clusters))!=0))RET(r);
+	*end=*limit=slots;
 	for(i=0;i<slots;i++){
-		if(unlikely((r=fat_dir_slot_read(dir->sb,dir,i,raw))!=0))RET(r);
-		if(raw[0]==0||raw[0]==0xe5){
+		if(i<*end){
+			if(unlikely((r=fat_dir_slot_read(dir->sb,dir,i,raw))!=0))RET(r);
+			if(!raw[0])*end=i;
+		}
+		if(i>=*end||raw[0]==0xe5){
 			if(++run==needed){
 				*first=i+1-needed;
 				return 0;
@@ -438,9 +461,11 @@ static int find_slots(fat_node*dir,uint32_t needed,uint32_t*first){
 	}
 	if(dir->root&&dir->sb->kind!=FAT_KIND_32)RET(ENOSPC);
 	per=(uint32_t)dir->sb->bytes_per_sector*dir->sb->sectors_per_cluster/FAT_DIRENT_SIZE;
-	want=clusters+(needed+per-1)/per;
+	/* An old end marker must not hide an entry in the new cluster. */
+	want=clusters+(needed-run+per-1)/per;
+	if(unlikely(want>UINT32_MAX/per))RET(EOVERFLOW);
 	if(unlikely((r=fat_chain_resize(dir,want))!=0))RET(r);
-	*first=slots;
+	*first=slots-run,*limit=want*per;
 	return 0;
 }
 
@@ -464,7 +489,7 @@ static void lfn_raw(
 int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out){
 	uint16_t unicode[255];
 	uint8_t short_name[11],raw[32],lfn_count=0,checksum;
-	uint32_t first=0,i;
+	uint32_t first=0,end=0,limit=0,i,next;
 	size_t units=0;
 	bool needs_lfn;
 	int r;
@@ -478,7 +503,13 @@ int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start
 		if(unlikely((r=utf8_to_utf16(name,unicode,ARRAYLEN(unicode),&units))!=0))RET(r);
 		lfn_count=(uint8_t)((units+12)/13);
 	}
-	if(unlikely((r=find_slots(dir,(uint32_t)lfn_count+1,&first))!=0))RET(r);
+	if(unlikely((r=find_slots(dir,(uint32_t)lfn_count+1,&first,&end,&limit))!=0))RET(r);
+	next=first+(uint32_t)lfn_count+1U;
+	if(end<next&&next<limit){
+		/* Protect the new end before overwriting the old one. */
+		memzero(raw,sizeof(raw));
+		if(unlikely((r=fat_dir_slot_write(dir->sb,dir,next,raw))!=0))RET(r);
+	}
 	checksum=short_checksum(short_name);
 	for(i=0;i<lfn_count;i++){
 		uint8_t ordinal=(uint8_t)(lfn_count-i);
@@ -502,7 +533,14 @@ int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start
 	out->index=first+lfn_count,out->lfn_count=lfn_count;
 	return 0;
 rollback:
-	memset(raw,0,sizeof(raw));
-	for(i=0;i<lfn_count+1;i++)fat_dir_slot_write(dir->sb,dir,first+i,raw);
+	memzero(raw,sizeof(raw));
+	for(uint32_t count=i+1;count>0;count--){
+		uint32_t index=first+count-1;
+		raw[0]=index<end?0xe5:0;
+		if(fat_dir_slot_write_recovery(dir->sb,dir,index,raw)!=0){
+			dir->sb->read_only=true;
+			log_warn("FAT directory rollback failed at slot %u; volume is read-only",index);
+		}
+	}
 	return r;
 }

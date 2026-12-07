@@ -51,6 +51,7 @@ static const ktool_applet applets[]={
 	{"lspci",lspci_main},
 	{"lsscsi",lsscsi_main},
 	{"lsusb",lsusb_main},
+	{"mkfs.fat",mkfs_fat_main},
 	{"mmio",mmio_main},
 	{"mtd_debug",mtd_debug_main},
 	{"mtdinfo",mtdinfo_main},

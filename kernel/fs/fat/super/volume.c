@@ -86,7 +86,7 @@ static int raw_io(fat_super*sb,uint64_t off,void*data,size_t len,bool write){
 	while(done<len){
 		base=((off+done)/block)*block;
 		inside=(size_t)((off+done)-base);
-		if(!inside&&(chunk=(len-done)/block*block)){
+		if(!inside&&!write&&(chunk=(len-done)/block*block)){
 			r=raw_transfer(sb,base/BLOCK_SECTOR_SIZE,(uint8_t*)data+done,chunk,write);
 		}else{
 			chunk=MIN(len-done,(size_t)block-inside);
@@ -107,11 +107,40 @@ int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len){
 	return raw_io(sb,off,data,len,false);
 }
 
+static int fat_raw_write_inner(
+	fat_super*sb,uint64_t off,const void*data,size_t len,bool recovery
+){
+	uint8_t*old=NULL;
+	bool attempted=false;
+	int r,restore=0;
+	if(unlikely(sb&&sb->read_only&&!recovery&&!sb->recovery_depth))RET(EROFS);
+	if(!len)return 0;
+	if(unlikely(!(old=malloc(len)))){
+		if(sb)sb->read_only=true;
+		RET(ENOMEM);
+	}
+	if((r=raw_io(sb,off,old,len,false))==0){
+		attempted=true;
+		r=raw_io(sb,off,(void*)data,len,true);
+	}
+	if(r){
+		if(attempted)restore=raw_io(sb,off,old,len,true);
+		if(sb)sb->read_only=true;
+		if(restore)log_error("FAT raw write rollback failed at offset %llu",(unsigned long long)off);
+	}else if(sb){
+		sb->dir_window_valid=false;
+		sb->dir_version++;
+	}
+	free(old);
+	return r;
+}
+
 int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len){
-	if(unlikely(sb&&sb->read_only))RET(EROFS);
-	/* Directory slots and table entries are both written here; the window may hold either. */
-	if(sb)sb->dir_window_valid=false,sb->dir_version++;
-	return raw_io(sb,off,(void*)data,len,true);
+	return fat_raw_write_inner(sb,off,data,len,false);
+}
+
+int fat_raw_write_recovery(fat_super*sb,uint64_t off,const void*data,size_t len){
+	return fat_raw_write_inner(sb,off,data,len,true);
 }
 
 static uint64_t entry_offset(fat_super*sb,uint32_t cluster){
@@ -140,25 +169,24 @@ int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value){
 }
 
 int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
-	uint8_t raw[4];
+	uint8_t old_raw[4][4],raw[4];
+	unsigned touched[4],touched_count=0;
 	uint64_t rel,off;
 	uint32_t old,v;
 	size_t len;
-	unsigned copy;
+	unsigned copy,i;
+	bool rollback_failed=false;
 	int r;
 	if(unlikely(!sb||cluster>sb->max_cluster))RET(EINVAL);
-	if(unlikely(sb->read_only))RET(EROFS);
-	sb->chains++;
+	if(unlikely(sb->read_only&&!sb->recovery_depth))RET(EROFS);
 	rel=entry_offset(sb,cluster);
 	len=sb->kind==FAT_KIND_32?4:2;
 	for(copy=0;copy<sb->fat_count;copy++){
 		if(!sb->mirror_fats&&copy!=sb->active_fat)continue;
 		off=((uint64_t)sb->first_fat_sector+
 			(uint64_t)copy*sb->sectors_per_fat)*sb->bytes_per_sector+rel;
-		if(unlikely((r=fat_raw_read(sb,off,raw,len))!=0)){
-			sb->read_only=true;
-			RET(r);
-		}
+		if(unlikely((r=fat_raw_read(sb,off,old_raw[copy],len))!=0))goto rollback;
+		memcpy(raw,old_raw[copy],len);
 		if(sb->kind==FAT_KIND_12){
 			old=fat_get_le16(raw);
 			v=(cluster&1)?((old&0x000f)|((value&0x0fff)<<4)):
@@ -170,12 +198,59 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 			old=fat_get_le32(raw);
 			fat_put_le32(raw,(old&0xf0000000)|(value&0x0fffffff));
 		}
-		if(unlikely((r=fat_raw_write(sb,off,raw,len))!=0)){
-			sb->read_only=true;
-			RET(r);
+		touched[touched_count++]=copy;
+		if(unlikely((r=fat_raw_write(sb,off,raw,len))!=0))goto rollback;
+	}
+	sb->chains++;
+	return 0;
+rollback:
+	for(i=0;i<touched_count;i++){
+		copy=touched[i];
+		off=((uint64_t)sb->first_fat_sector+
+			(uint64_t)copy*sb->sectors_per_fat)*sb->bytes_per_sector+rel;
+		if(fat_raw_write_recovery(sb,off,old_raw[copy],len)!=0)rollback_failed=true;
+	}
+	sb->read_only=true;
+	if(rollback_failed)log_error("FAT mirror rollback failed for cluster %u",cluster);
+	RET(r);
+}
+
+static int fat_mirror_check(fat_super*sb,bool repair){
+	uint8_t*buffer;
+	uint64_t active,size,off,rel;
+	size_t chunk=16384,n;
+	unsigned copy;
+	int r=0;
+	if(unlikely(!sb))RET(EINVAL);
+	if(!sb->mirror_fats||sb->fat_count<2)return 0;
+	if(repair&&sb->read_only)return EROFS;
+	size=(uint64_t)sb->sectors_per_fat*sb->bytes_per_sector;
+	if(!size)RET(EINVAL);
+	if(unlikely(!(buffer=malloc(repair?chunk:2U*chunk))))RET(ENOMEM);
+	active=((uint64_t)sb->first_fat_sector+
+		(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
+	for(copy=0;copy<sb->fat_count&&!r;copy++){
+		if(copy==sb->active_fat)continue;
+		off=((uint64_t)sb->first_fat_sector+
+			(uint64_t)copy*sb->sectors_per_fat)*sb->bytes_per_sector;
+		for(rel=0;rel<size;rel+=n){
+			n=MIN((uint64_t)chunk,size-rel);
+			if(unlikely((r=fat_raw_read(sb,active+rel,buffer,n))!=0))break;
+			if(repair)r=fat_raw_write(sb,off+rel,buffer,n);
+			else if((r=fat_raw_read(sb,off+rel,buffer+chunk,n))==0&&memcmp(buffer,buffer+chunk,n))r=EUCLEAN;
+			if(r)break;
 		}
 	}
-	return 0;
+	free(buffer);
+	return r;
+}
+
+int fat_mirror_repair(fat_super*sb){
+	return fat_mirror_check(sb,true);
+}
+
+int fat_mirror_validate(fat_super*sb){
+	return fat_mirror_check(sb,false);
 }
 
 int fat_chain_nth(fat_super*sb,uint32_t start,uint32_t index,uint32_t*out){
@@ -221,16 +296,52 @@ int fat_fsinfo_sync(fat_super*sb){
 		fat_get_le32(sector+484)!=0x61417272||
 		fat_get_le32(sector+508)!=0xaa550000
 	)return 0;
-	fat_put_le32(sector+488,0xffffffff);
+	fat_put_le32(sector+488,sb->free_count_recounted?sb->free_clusters:0xffffffffU);
 	fat_put_le32(sector+492,sb->free_hint);
 	return fat_raw_write(sb,off,sector,sizeof(sector));
+}
+
+int fat_recount_free(fat_super*sb,uint32_t*free_count){
+	uint32_t cluster,value,count=0;
+	uint64_t table_start,table_size,end,entry;
+	uint8_t*buffer=NULL;
+	size_t buffer_size;
+	int r=0;
+	if(unlikely(!sb||!free_count))RET(EINVAL);
+	if(sb->kind!=FAT_KIND_32){
+		for(cluster=2;cluster<=sb->max_cluster;cluster++){
+			if(unlikely((r=fat_entry_get(sb,cluster,&value))!=0))return r;
+			if(!value)count++;
+		}
+		*free_count=count;
+		return 0;
+	}
+	table_start=((uint64_t)sb->first_fat_sector+
+		(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
+	table_size=(uint64_t)sb->sectors_per_fat*sb->bytes_per_sector;
+	end=MIN((uint64_t)(sb->max_cluster+1U)*4U,table_size);
+	buffer_size=MIN((uint64_t)16384U,table_size-8U);
+	if(unlikely(buffer_size<4U))RET(EIO);
+	if(unlikely(!(buffer=malloc(buffer_size))))RET(ENOMEM);
+	for(entry=8;entry+4U<=end;entry+=(uint64_t)buffer_size){
+		size_t want=MIN((uint64_t)buffer_size,end-entry)&~(size_t)3U;
+		size_t at;
+		if(!want)break;
+		if(unlikely((r=fat_raw_read(sb,table_start+entry,buffer,want))!=0))break;
+		for(at=0;at<want;at+=4U)
+			if((fat_get_le32(buffer+at)&0x0fffffffU)==0)count++;
+	}
+	free(buffer);
+	if(r)return r;
+	*free_count=count;
+	return 0;
 }
 
 int fat_cluster_alloc(fat_super*sb,uint32_t*cluster){
 	uint32_t cur,start,value;
 	int r;
 	if(unlikely(!sb||!cluster))RET(EINVAL);
-	if(unlikely(sb->read_only))RET(EROFS);
+	if(unlikely(sb->read_only&&!sb->recovery_depth))RET(EROFS);
 	start=fat_cluster_valid(sb,sb->free_hint)?sb->free_hint:2;
 	cur=start;
 	do{
@@ -238,10 +349,13 @@ int fat_cluster_alloc(fat_super*sb,uint32_t*cluster){
 		if(value==0){
 			if(unlikely((r=fat_entry_set(sb,cur,fat_eoc(sb)))!=0))RET(r);
 			if(unlikely((r=fat_zero_cluster(sb,cur))!=0)){
+				sb->recovery_depth++;
 				fat_entry_set(sb,cur,0);
+				sb->recovery_depth--;
 				RET(r);
 			}
 			sb->free_hint=cur==sb->max_cluster?2:cur+1;
+			if(sb->free_count_valid&&sb->free_clusters)sb->free_clusters--;
 			fat_fsinfo_sync(sb);
 			*cluster=cur;
 			return 0;
@@ -253,7 +367,7 @@ int fat_cluster_alloc(fat_super*sb,uint32_t*cluster){
 
 int fat_chain_free(fat_super*sb,uint32_t start){
 	uint32_t cur=start,next;
-	unsigned walked=0;
+	unsigned walked=0,freed=0;
 	int first=0,r;
 	if(!start)return 0;
 	if(unlikely(!fat_cluster_valid(sb,start)))RET(EIO);
@@ -270,6 +384,7 @@ int fat_chain_free(fat_super*sb,uint32_t start){
 			if(!first)first=r;
 			break;
 		}
+		freed++;
 		if(fat_value_eoc(sb,next))break;
 		if(fat_value_bad(sb,next)||fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next)){
 			if(!first)first=EIO;
@@ -278,6 +393,10 @@ int fat_chain_free(fat_super*sb,uint32_t start){
 		cur=next;
 	}
 	if(start<sb->free_hint)sb->free_hint=start;
+	if(sb->free_count_valid){
+		if(UINT32_MAX-sb->free_clusters<freed)sb->free_clusters=UINT32_MAX;
+		else sb->free_clusters+=freed;
+	}
 	fat_fsinfo_sync(sb);
 	return first;
 }
@@ -309,7 +428,7 @@ int fat_chain_resize(fat_node*node,uint32_t want){
 	uint32_t have=0,tail=0,first_new=0,new_tail=0,c,next,keep;
 	int r;
 	if(unlikely(!node||!(sb=node->sb)))RET(EINVAL);
-	if(unlikely(sb->read_only))RET(EROFS);
+	if(unlikely(sb->read_only&&!sb->recovery_depth))RET(EROFS);
 	if(unlikely((r=chain_count(node,&have,&tail))!=0))RET(r);
 	if(have==want)return 0;
 	if(want==0){
@@ -332,7 +451,11 @@ int fat_chain_resize(fat_node*node,uint32_t want){
 		}else node->start=first_new;
 		return 0;
 	grow_fail:
-		if(first_new)fat_chain_free(sb,first_new);
+		if(first_new){
+			sb->recovery_depth++;
+			fat_chain_free(sb,first_new);
+			sb->recovery_depth--;
+		}
 		return r;
 	}
 	if(unlikely((r=fat_chain_nth(sb,node->start,want-1,&keep))!=0))RET(r);
@@ -456,6 +579,7 @@ fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de){
 	if(unlikely(!node_index_grow(sb)))return NULL;
 	if(unlikely(!(n=zalloc(sizeof(*n)))))return NULL;
 	n->sb=sb,n->refs=1,n->attr=de->attr;
+	memcpy(n->short_name,de->short_name,sizeof(n->short_name));
 	n->directory=has_bit(de->attr,FAT_ATTR_DIRECTORY);
 	n->start=de->start,n->size=de->size,n->dir_index=de->index;
 	n->lfn_count=de->lfn_count;

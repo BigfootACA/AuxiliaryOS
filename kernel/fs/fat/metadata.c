@@ -171,15 +171,27 @@ static int entry_snapshot(fat_node*node,fat_node*parent,uint8_t raw[32]){
 	return 0;
 }
 
+int fat_file_get_short_name(file*fo,uint8_t out[11]){
+	fat_node*node=fat_file_node(fo),parent;
+	fat_super*sb=fat_file_super(fo);
+	uint8_t raw[32];
+	int r;
+	if(!node||!sb||!out)return EINVAL;
+	mutex_lock(&sb->lock);
+	r=entry_snapshot(node,&parent,raw);
+	if(!r)memcpy(out,raw,11);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
 static int check_request(fat_node*node,const file_metadata*metadata){
 	uint16_t date,time;
 	uint8_t fraction;
-	mode_t base=node->directory?0555:0444;
 	int r;
 	if(node->sb->read_only)RET(EROFS);
 	if(node->root)RET(ENOTSUP);
 	if(node->unlinked)RET(ESTALE);
-	if(metadata->fields&FILE_METADATA_MODE&&metadata->mode!=base&&metadata->mode!=(base|0222))RET(ENOTSUP);
+	if(metadata->fields&FILE_METADATA_MODE)RET(EPERM);
 	if(metadata->fields&FILE_METADATA_ACCESS){
 		r=encode_stamp(metadata->times.access,metadata->times.access_nsec,&date,&time,&fraction);
 		if(r)return r;
@@ -257,10 +269,6 @@ int fat_file_set_metadata(file*fo,const file_metadata*metadata){
 	if((r=check_request(node,metadata)))goto out;
 	if((r=entry_snapshot(node,&parent,raw)))goto out;
 	attr=node->attr;
-	if(metadata->fields&FILE_METADATA_MODE){
-		if(metadata->mode&0222)attr&=(uint8_t)~FAT_ATTR_READ_ONLY;
-		else attr|=FAT_ATTR_READ_ONLY;
-	}
 	if(metadata->fields&FILE_METADATA_ATTRIBUTES){
 		attr&=(uint8_t)~(FAT_ATTR_READ_ONLY|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_ARCHIVE);
 		if(metadata->attributes&FILE_ATTRIBUTE_READ_ONLY)attr|=FAT_ATTR_READ_ONLY;
