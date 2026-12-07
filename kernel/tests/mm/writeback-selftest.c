@@ -175,6 +175,7 @@ static void limit_test(void){
 	check(!writeback_sync(&wb)&&one==1&&!writeback_has_dirty(&wb),
 		"synchronous writeback drains the admitted page");
 	check(!writeback_destroy(&wb),"the bounded domain can be destroyed");
+	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 }
 
 static void redirty_test(void){
@@ -221,6 +222,7 @@ static void error_test(void){
 	check(!writeback_retry(&wb,&entry)&&!writeback_sync(&wb)&&value==WRITEBACK_MAX_RETRIES+1&&
 		!writeback_has_dirty(&wb),"explicit recovery retries a terminal entry");
 	check(!writeback_destroy(&wb),"the recovered domain can be destroyed");
+	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 }
 
 static void production_path_test(void){
