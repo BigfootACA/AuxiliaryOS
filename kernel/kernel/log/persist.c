@@ -90,6 +90,8 @@ typedef struct klog_persist_state{
 	file*directory_file;
 	file*log_file;
 	char filename[FILE_PATH_MAX];
+	char file_name[FILE_NAME_MAX];
+	uint8_t file_short_name[11];
 	uint64_t cursor;
 	uint64_t sequence;
 	uint64_t disk_id;
@@ -408,6 +410,8 @@ static int klog_create_file_locked(void){
 		r=EINVAL;
 		goto out;
 	}
+	if((r=fat_file_get_short_name(klog.log_file,klog.file_short_name))!=0)goto out;
+	strlcpy(klog.file_name,name,sizeof(klog.file_name));
 	strlcpy(klog.filename,klog.directory[0]?klog.directory:"/",sizeof(klog.filename));
 	if(klog.filename[strlen(klog.filename)-1U]!='/')strlcat(klog.filename,"/",sizeof(klog.filename));
 	strlcat(klog.filename,name,sizeof(klog.filename));
@@ -417,6 +421,36 @@ static int klog_create_file_locked(void){
 	out:
 	free(entries);
 	free(header);
+	return r;
+}
+
+static int klog_reopen_file_locked(void){
+	klog_file_entry*entries=NULL;
+	size_t count=0,total=0,size;
+	uint8_t short_name[11];
+	int r;
+	if(!klog.file_name[0]||!klog.directory_file)return ENOENT;
+	r=file_open_mode(klog.directory_file,&klog.log_file,klog.file_name,
+		FILE_WRITE|FILE_APPEND|FILE_NOFOLLOW,0);
+	if(r)return r;
+	if(klog.log_file->type!=FILE_NORMAL){
+		file_unref(klog.log_file),klog.log_file=NULL;
+		return EINVAL;
+	}
+	if((r=fat_file_get_short_name(klog.log_file,short_name))!=0||
+		memcmp(short_name,klog.file_short_name,sizeof(short_name))){
+		file_unref(klog.log_file),klog.log_file=NULL;
+		return r?:ESTALE;
+	}
+	if((r=file_get_size(klog.log_file,&size))!=0)goto fail;
+	if((r=klog_snapshot(&entries,&count,&total))!=0)goto fail;
+	klog.file_bytes=size;
+	klog.quota_base=total>=size?total-size:0;
+	free(entries);
+	return 0;
+fail:
+	free(entries);
+	if(klog.log_file)file_unref(klog.log_file),klog.log_file=NULL;
 	return r;
 }
 
@@ -638,7 +672,8 @@ static void klog_probe_workfn(work_struct*work){
 	fs_driver*driver=fs_driver_lookup("vfat");
 	if(!driver)r=ENODEV;
 	else r=klog_open_directory_locked(driver,id);
-	if(!r)r=klog_create_file_locked();
+	if(!r)r=klog_reopen_file_locked();
+	if(r==ENOENT)r=klog_create_file_locked();
 	if(!r){
 		klog.enabled=true;
 		klog_schedule_flush_locked(0);
@@ -746,6 +781,12 @@ static void klog_reboot_notify(kern_reboot_notify_data*data){
 	log_info("reboot notifier complete");
 }
 
+static void klog_resume_notify(kern_reboot_notify_data*data){
+	if(klog_panicking()||!data||data->mode!=REBOOT_SUSPEND)return;
+	if(klog_persist_resume()!=0)log_debug("suspend resume deferred");
+	else log_debug("suspend resume complete");
+}
+
 static void klog_persist_init(void){
 	int r;
 	strlcpy(klog.command,klog_command,sizeof(klog.command));
@@ -779,6 +820,13 @@ static void klog_persist_init(void){
 		log_warn("cannot register reboot flush: %s",strerror(r));
 		return;
 	}
+	if((r=kern_reboot_notify_register(REBOOT_PRIO_POST,klog_resume_notify,NULL))!=0){
+		klog.last_error=r,klog.fatal=true,klog.initialized=false;
+		(void)kern_reboot_notify_unregister(REBOOT_PRIO_PRE,klog_reboot_notify,NULL);
+		(void)kern_panic_notify_unregister(klog_panic_notify,NULL);
+		destroy_workqueue(klog.queue),klog.queue=NULL;
+		log_warn("cannot register suspend resume: %s",strerror(r));
+	}
 }
 REGISTER_TASK_INIT(klog_persist_init);
 
@@ -809,6 +857,16 @@ int klog_persist_property_read(ipcbus_writer*w,unsigned id){
 }
 
 #if CONFIG_FULL_SELFTEST
+void klog_persist_test_suspend(void){
+	kern_reboot_notify_data data={.mode=REBOOT_SUSPEND};
+	klog_reboot_notify(&data);
+}
+
+void klog_persist_test_resume(void){
+	kern_reboot_notify_data data={.mode=REBOOT_SUSPEND};
+	klog_resume_notify(&data);
+}
+
 size_t klog_persist_test_partitions(uint64_t*id){
 	uint64_t parent_id=0;
 	size_t matches=0;

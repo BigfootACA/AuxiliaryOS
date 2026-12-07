@@ -15,13 +15,14 @@
 
 static const char normal_record[]="logfs-selftest worker record";
 static const char final_record[]="logfs-selftest final record";
+static const char suspend_record[]="logfs-selftest after suspend resume";
 
 static bool check(bool ok,const char*what){
 	if(!ok)log_error("FAIL: %s",what);
 	return ok;
 }
 
-static bool readback(uint64_t id,const char*path){
+static bool readback(uint64_t id,const char*path,const char*first,const char*second){
 	file*root=NULL,*log=NULL;
 	char*data=NULL;
 	size_t size,done;
@@ -33,7 +34,7 @@ static bool readback(uint64_t id,const char*path){
 		!(data=malloc(size+1)))goto out;
 	if(file_read(log,data,size,&done)||done!=size)goto out;
 	data[size]=0;
-	ok=strstr(data,normal_record)&&strstr(data,final_record);
+	ok=(!first||strstr(data,first))&&(!second||strstr(data,second));
 out:
 	free(data);
 	if(log)file_unref(log);
@@ -47,6 +48,35 @@ static bool recover_volume(uint64_t id){
 	if(file_open_block_volume_ex(driver,id,false,0,&root))return false;
 	file_unref(root);
 	return true;
+}
+
+static bool suspend_resume(uint64_t id){
+	klog_test_status status;
+	char*original=malloc(FILE_PATH_MAX);
+	bool ok=false;
+	if(!original)return false;
+	klog_persist_test_status(&status);
+	strlcpy(original,status.filename,FILE_PATH_MAX);
+	klog_persist_test_suspend();
+	klog_persist_test_status(&status);
+	if(!check(!status.active&&!status.bound,"suspend releases the private volume"))goto out;
+	klog_persist_test_resume();
+	klog_persist_test_probe();
+	klog_persist_test_flush();
+	klog_persist_test_status(&status);
+	if(!check(status.active&&status.bound,"production resume reattaches persistence"))goto out;
+	if(!check(!strcmp(original,status.filename),"resume reopens the same log file"))goto out;
+	log_print(LOG_INFO,suspend_record);
+	klog_persist_test_flush();
+	klog_persist_test_status(&status);
+	if(!check(status.active&&status.bound,"post-resume logging remains attached"))goto out;
+	if(klog_persist_detach_sync()!=0)goto out;
+	if(!check(readback(id,status.filename,suspend_record,NULL),"post-suspend record persisted"))goto out;
+	log_info("suspend and resume records: PASS");
+	ok=true;
+out:
+	free(original);
+	return ok;
 }
 
 static void fail_writes(fat_test_disk*td,bool enable){
@@ -177,7 +207,7 @@ out:
 
 static bool resume(void){
 	klog_test_status status;
-	if(!check(klog_persist_resume()==0,"resume persistence"))return false;
+	klog_persist_test_resume();
 	klog_persist_test_probe();
 	klog_persist_test_flush();
 	klog_persist_test_status(&status);
@@ -222,12 +252,16 @@ static int klog_detach_selftest(void){
 	klog_persist_test_status(&after);
 	if(!check(!r&&!after.active&&!after.bound&&td->flushes>flushes,
 		"detach flushes and releases the private volume"))goto out;
-	if(!check(readback(id,before.filename),"independent FAT mount reads both durable records"))goto out;
+	if(!check(readback(id,before.filename,normal_record,final_record),
+		"independent FAT mount reads both durable records"))goto out;
 	log_info("worker write and final detach: PASS");
 
 	if(!resume()||!concurrent_detach())goto out;
 	log_info("observer and worker during detach: PASS");
 
+	if(!resume())goto out;
+	klog_persist_test_status(&before);
+	if(!suspend_resume(id))goto out;
 	if(!resume())goto out;
 	klog_persist_test_status(&before);
 	failures=td->failed_writes;
@@ -269,8 +303,9 @@ out:
 	if(added){
 		klog_persist_test_status(&after);
 		ok=check(!after.active&&!after.unavailable&&!after.bound,"cleanup leaves logfs missing and unpinned")&&ok;
-		r=klog_persist_resume();
-		ok=check(!r,"restore observer after removing the fixture")&&ok;
+		klog_persist_test_resume();
+		klog_persist_test_probe();
+		ok=check(!klog_persist_test_stopping(),"restore observer after removing the fixture")&&ok;
 	}
 	if(ok)log_info("klog detach selftest: PASS");
 	return ok?0:EIO;

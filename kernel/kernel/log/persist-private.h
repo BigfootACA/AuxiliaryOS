@@ -39,6 +39,8 @@ extern void klog_persist_test_panic_worker(void);
 extern void klog_persist_test_worker_hook(void(*hook)(void*),void*data);
 extern bool klog_persist_test_stopping(void);
 extern bool klog_persist_test_probe_pending(void);
+extern void klog_persist_test_suspend(void);
+extern void klog_persist_test_resume(void);
 #endif
 
 #endif
