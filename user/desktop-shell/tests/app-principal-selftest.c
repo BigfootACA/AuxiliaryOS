@@ -219,8 +219,8 @@ static void test_shipped_entries(void){
 		{"bootmenu",0,UINT32_C(1)},
 		{"uefi-dxe-load",0,UINT32_C(1)},
 		{"mount-manager",UINT64_C(1)<<CAP_SYS_ADMIN,0},
-		{"busmgr",UINT64_C(1)<<CAP_SYS_ADMIN,0},
-		{"acpi",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+		{"busmgr",(UINT64_C(1)<<CAP_IPC_OWNER)|(UINT64_C(1)<<CAP_SYS_ADMIN),0},
+		{"acpi",(UINT64_C(1)<<CAP_SYS_ADMIN)|(UINT64_C(1)<<CAP_DAC_READ_SEARCH),0},
 		{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,0},
 	};
 	desktop_shell_launcher_apps apps={0};

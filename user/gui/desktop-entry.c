@@ -114,6 +114,8 @@ static int add_name(gui_desktop_entry*entry,const char*locale,const char*value,s
 /* Only capabilities an app may be given by name; anything else is rejected. */
 static const struct{const char*name;unsigned bit;}desktop_capabilities[]={
 	{"net_admin",CAP_NET_ADMIN},
+	{"ipc_owner",CAP_IPC_OWNER},
+	{"dac_read_search",CAP_DAC_READ_SEARCH},
 	{"sys_admin",CAP_SYS_ADMIN},
 	{"syslog",CAP_SYSLOG},
 };

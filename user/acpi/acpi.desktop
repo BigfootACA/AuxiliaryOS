@@ -5,4 +5,4 @@ Name[zh_CN]=ACPI管理器
 Name[zh_TW]=ACPI管理器
 Exec=/kifs/bin/acpi
 Icon=acpi
-X-AuxiliaryOS-Capabilities=sys_admin
+X-AuxiliaryOS-Capabilities=sys_admin;dac_read_search
