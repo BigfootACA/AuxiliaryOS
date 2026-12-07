@@ -98,15 +98,20 @@ bool file_can_direct(file*fo){
 
 int file_fsync(file*fo,off_t start,off_t end,bool datasync){
 	fs_driver*drv;
+	int first;
+	int r;
 	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
+	first=writeback_global_sync();
 	if(fo->ops){
 		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
-		return fo->ops->sync(fo);
+		r=fo->ops->sync(fo);
+		return first?first:r;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(drv->fs_fsync)return drv->fs_fsync(fo,start,end,datasync);
-	if(unlikely(!drv->fs_sync))return 0;
-	return drv->fs_sync(fo->fs);
+	if(drv->fs_fsync)r=drv->fs_fsync(fo,start,end,datasync);
+	else if(unlikely(!drv->fs_sync))r=0;
+	else r=drv->fs_sync(fo->fs);
+	return first?first:r;
 }
 
 int file_sync(file*fo){

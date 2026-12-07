@@ -12,6 +12,7 @@ extern "C"{
 #endif
 
 typedef int(*writeback_fn)(void*private);
+typedef void(*writeback_release_fn)(void*private);
 
 /* A dirty page-cache object owned by the caller. */
 typedef struct writeback_entry{
@@ -23,6 +24,7 @@ typedef struct writeback_entry{
 	unsigned pages;
 	unsigned attempts;
 	int last_error;
+	writeback_release_fn release;
 	bool queued,writing,redirtied,terminal;
 }writeback_entry;
 
@@ -33,8 +35,11 @@ typedef struct writeback_domain{
 	unsigned dirty_pages;
 	workqueue*queue;
 	delayed_work work;
+	mutex sync_lock;
 	uint64_t error_seq;
+	uint64_t generation;
 	int last_error;
+	bool syncing;
 }writeback_domain;
 
 #define WRITEBACK_DEFAULT_EXPIRE_MSECS 2000U
@@ -62,6 +67,13 @@ extern uint64_t writeback_error_sequence(writeback_domain*wb);
 extern int writeback_last_error(writeback_domain*wb);
 /* Retry an entry after its caller has repaired the backing store. */
 extern int writeback_retry(writeback_domain*wb,writeback_entry*entry);
+
+/* The VFS uses one domain for dirty file handles without a page-cache inode. */
+extern int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private);
+extern unsigned writeback_global_dirty_pages(void);
+extern int writeback_global_sync(void);
+extern int writeback_global_retry(writeback_entry*entry);
 
 #ifdef __cplusplus
 }

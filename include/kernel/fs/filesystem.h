@@ -29,6 +29,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/mm/readahead.h>
 #include<kernel/mm/filemap.h>
+#include<kernel/mm/writeback.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -455,6 +456,10 @@ struct file{
 	struct address_space*f_mapping;
 	/* The filesystem supplied an authoritative size during truncate. */
 	bool mapping_truncate_done;
+	/* One delayed-writeback entry for this open file description. */
+	writeback_entry f_writeback;
+	mutex f_writeback_lock;
+	bool f_writeback_ref;
 	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
@@ -733,6 +738,7 @@ extern int file_remove_name_kernel(file*parent,const char*name);
 extern int file_sync(file*fo);
 extern int file_fsync(file*fo,off_t start,off_t end,bool datasync);
 extern int file_writeback(file*fo,off_t start,off_t end,unsigned int flags);
+extern int file_mark_writeback(file*fo,size_t bytes);
 extern bool file_can_direct(file*fo);
 extern int file_link(file*source,file*parent,const char*name);
 extern int file_move(file*fo,file*folder);

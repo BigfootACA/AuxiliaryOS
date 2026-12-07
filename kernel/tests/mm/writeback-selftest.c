@@ -3,6 +3,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
@@ -47,6 +48,55 @@ static int redirty_entry(void*private){
 	return 0;
 }
 
+typedef struct barrier_fixture{
+	writeback_domain*wb;
+	writeback_entry*first,*second;
+	unsigned first_writes,second_writes;
+	bool marked;
+}barrier_fixture;
+
+static int barrier_second(void*private){
+	barrier_fixture*fixture=private;
+	fixture->second_writes++;
+	return 0;
+}
+
+static int barrier_first(void*private){
+	barrier_fixture*fixture=private;
+	fixture->first_writes++;
+	if(!fixture->marked){
+		fixture->marked=true;
+		return writeback_mark_dirty(fixture->wb,fixture->second,1,
+			barrier_second,fixture);
+	}
+	return 0;
+}
+
+typedef struct file_fixture{
+	int writeback_error;
+	unsigned writes,writebacks;
+}file_fixture;
+
+static int fixture_write(file*fo,const void*data,size_t length,size_t*writes,off_t*pos){
+	file_fixture*fixture=fo->userdata;
+	(void)data;(void)pos;
+	fixture->writes++;
+	if(writes)*writes=length;
+	return 0;
+}
+
+static int fixture_writeback(file*fo,off_t start,off_t end,unsigned flags){
+	file_fixture*fixture=fo->userdata;
+	(void)start;(void)end;(void)flags;
+	fixture->writebacks++;
+	return fixture->writeback_error;
+}
+
+static fs_driver file_fixture_driver={
+	.name="writeback-fixture",.fs_write=fixture_write,
+	.fs_writeback=fixture_writeback,
+};
+
 static int set_property(const char*name,int64_t value){
 	uint64_t buffer[4];
 	ipcbus_writer writer;
@@ -85,18 +135,31 @@ static void delayed_test(void){
 	writeback_domain wb={0};
 	writeback_entry entry={0};
 	unsigned value=0;
+	const unsigned expiry=50;
+	uint64_t dirtied,halfway,deadline,elapsed;
+	check(!set_property("DirtyExpireMillis",expiry)&&
+		!set_property("DirtyWritebackMillis",expiry),
+		"short expiry is configurable for the timing check");
 	check(!writeback_init(&wb),"initialize a writeback domain");
 	if(!wb.queue)return;
 	writes=0;
 	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value)&&writeback_dirty_pages(&wb)==1,
 		"dirty entry is admitted and charged");
+	dirtied=entry.dirtied_at;
 	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value)&&writeback_dirty_pages(&wb)==1,
 		"redirtying an entry does not double charge it");
 	check(value==0,"dirty data is not written synchronously");
-	uint64_t deadline=timer_read_milliseconds()+dirty_expire_msecs()+1000;
+	halfway=dirtied+expiry/2;
+	while(value==0&&timer_read_milliseconds()<halfway)task_msleep(1);
+	check(value==0,"dirty data is not written before its expiry");
+	deadline=dirtied+expiry+1000;
 	while(value==0&&timer_read_milliseconds()<deadline)task_msleep(1);
-	check(value==1&&writeback_dirty_pages(&wb)==0,"expired dirty data is written by the timer");
+	elapsed=timer_read_milliseconds()-dirtied;
+	check(value==1&&writeback_dirty_pages(&wb)==0&&elapsed>=expiry&&
+		elapsed<=expiry+1000,"expired dirty data is written within its bound");
 	check(!writeback_destroy(&wb),"a drained domain can be destroyed");
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void limit_test(void){
@@ -127,6 +190,20 @@ static void redirty_test(void){
 	check(!writeback_destroy(&wb),"the redirty fixture can be destroyed");
 }
 
+static void barrier_test(void){
+	writeback_domain wb={0};
+	writeback_entry first={0},second={0};
+	barrier_fixture fixture={.wb=&wb,.first=&first,.second=&second};
+	check(!writeback_init(&wb),"initialize the sync barrier fixture");
+	if(!wb.queue)return;
+	check(!writeback_mark_dirty(&wb,&first,1,barrier_first,&fixture),
+		"admit the entry that adds work during sync");
+	check(!writeback_sync(&wb)&&fixture.first_writes==1&&
+		fixture.second_writes==1&&!writeback_has_dirty(&wb),
+		"sync drains entries marked during its barrier");
+	check(!writeback_destroy(&wb),"the sync barrier fixture can be destroyed");
+}
+
 static void error_test(void){
 	writeback_domain wb={0};
 	writeback_entry entry={0};
@@ -146,13 +223,96 @@ static void error_test(void){
 	check(!writeback_destroy(&wb),"the recovered domain can be destroyed");
 }
 
+static void production_path_test(void){
+	file*mount=NULL,*fo=NULL;
+	writeback_entry pending={0};
+	unsigned callback=0;
+	size_t written=0;
+	unsigned baseline=writeback_global_dirty_pages();
+	bool mounted=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a filesystem mount point for writeback paths");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-selftest",NULL,NULL)!=0){
+		check(false,"mount the writeback fixture filesystem");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	check(file_open(NULL,&fo,"/usr/lib/writeback-selftest",FILE_RW|FILE_CREATE)==0,
+		"open a writable file through the VFS");
+	if(!fo)goto done;
+	check(!file_write(fo,"a",1,&written)&&written==1&&
+		writeback_global_dirty_pages()>baseline,
+		"a VFS write enters delayed writeback");
+	check(!file_fsync(fo,0,INT64_MAX,false)&&
+		writeback_global_dirty_pages()==baseline,
+		"file fsync drains the global dirty queue");
+	written=0;
+	check(!file_write(fo,"b",1,&written)&&written==1&&
+		writeback_global_dirty_pages()>baseline,
+		"a second VFS write is queued");
+	check(!filesystem_sync_all()&&writeback_global_dirty_pages()==baseline,
+		"filesystem sync drains VFS writeback");
+	written=0;
+	check(!file_write(fo,"c",1,&written)&&written==1&&
+		writeback_global_dirty_pages()>baseline,
+		"a third VFS write is queued before unmount");
+	check(!file_fsync(fo,0,INT64_MAX,false)&&
+		writeback_global_dirty_pages()==baseline,
+		"the open file is clean before unmounting its filesystem");
+	file_unref(fo),fo=NULL;
+	check(!writeback_global_mark_dirty(&pending,1,write_entry,&callback),
+		"admit a pending entry for the unmount barrier");
+	check(!filesystem_umount(mount)&&callback==1&&
+		writeback_global_dirty_pages()==baseline,
+		"unmount drains pending writeback before detaching");
+	mounted=false;
+done:
+	if(fo)file_unref(fo);
+	if(mounted)check(!filesystem_umount(mount),"unmount the writeback fixture");
+	if(mount)file_unref(mount);
+}
+
+static void file_error_path_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	file_fixture fixture={.writeback_error=EIO};
+	char data='x';
+	size_t written=0;
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate a VFS writeback error fixture");
+	if(!fs||!fo){
+		if(fo)file_unref(fo);
+		if(fs)filesystem_unref(fs);
+		return;
+	}
+	fs->drv=&file_fixture_driver;
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
+	fo->type=FILE_NORMAL;
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1,
+		"a VFS write admits the error fixture");
+	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&fixture.writebacks==WRITEBACK_MAX_RETRIES,
+		"fsync reports an asynchronous writeback error");
+	fixture.writeback_error=0;
+	check(!writeback_global_retry(&fo->f_writeback)&&!writeback_global_sync(),
+		"a terminal VFS writeback error can be recovered");
+	file_unref(fo);
+	filesystem_unref(fs);
+}
+
 static int writeback_selftest(void){
 	passed=failed=0;
 	settings_test();
 	delayed_test();
 	limit_test();
 	redirty_test();
+	barrier_test();
 	error_test();
+	production_path_test();
+	file_error_path_test();
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);

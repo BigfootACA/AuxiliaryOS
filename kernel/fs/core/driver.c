@@ -1299,7 +1299,7 @@ int filesystem_sync_all(void){
 	filesystem**mounted=NULL;
 	list*l;
 	size_t count=0,used=0,i;
-	int first=0,r;
+	int first=writeback_global_sync(),r;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
 	if((l=list_first(ns->mounts)))do{
@@ -2354,6 +2354,14 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
+	if(unlikely((r=writeback_global_sync())!=0)){
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_id_locked(ns,id,fs);
+		if(e)e->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		goto done;
+	}
 	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -2443,6 +2451,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	if(unlikely(!at||flags&~((unsigned)MNT_FORCE|MNT_DETACH|MNT_EXPIRE|
 		UMOUNT_NOFOLLOW)))RET(EINVAL);
 	if((r=security_sb_umount(at->fs,flags)))return r;
+	if((r=writeback_global_sync())!=0)return r;
 	if (unlikely(flags & MNT_FORCE))
 		RET(EOPNOTSUPP);
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);

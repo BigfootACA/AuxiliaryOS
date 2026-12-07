@@ -27,6 +27,58 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 	return r;
 }
 
+static int file_writeback_callback(void*private){
+	file*fo=private;
+	fs_driver*drv;
+	if(fo->ops)return fo->ops->sync?fo->ops->sync(fo):0;
+	if(unlikely(!(drv=file_driver(fo))))return EBADF;
+	if(drv->fs_writeback)return drv->fs_writeback(fo,0,INT64_MAX,0);
+	if(drv->fs_fsync)return drv->fs_fsync(fo,0,INT64_MAX,true);
+	return drv->fs_sync?drv->fs_sync(fo->fs):0;
+}
+
+static void file_writeback_release(void*private){
+	file*fo=private;
+	bool drop=false;
+	mutex_lock_uninterruptible(&fo->f_writeback_lock);
+	/* A writer may have requeued the same entry while release was pending. */
+	if(fo->f_writeback_ref&&!fo->f_writeback.queued){
+		fo->f_writeback_ref=false;
+		drop=true;
+	}
+	mutex_unlock(&fo->f_writeback_lock);
+	if(drop)file_unref(fo);
+}
+
+int file_mark_writeback(file*fo,size_t bytes){
+	unsigned pages;
+	bool took_ref=false,drop_ref=false;
+	int r;
+	if(!fo||!bytes||(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK))return 0;
+	pages=(unsigned)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
+	if(!pages)return EOVERFLOW;
+	mutex_lock_uninterruptible(&fo->f_writeback_lock);
+	if(!fo->f_writeback_ref){
+		file_ref(fo);
+		fo->f_writeback_ref=true;
+		took_ref=true;
+	}
+	fo->f_writeback.release=file_writeback_release;
+	r=writeback_global_mark_dirty(&fo->f_writeback,pages,
+		file_writeback_callback,fo);
+	if(r&&took_ref){
+		fo->f_writeback_ref=false;
+		drop_ref=true;
+	}
+	mutex_unlock(&fo->f_writeback_lock);
+	if(drop_ref)file_unref(fo);
+	if(r==EAGAIN){
+		/* Admission pressure writes the object synchronously. */
+		r=file_writeback(fo,0,INT64_MAX,0);
+	}
+	return r;
+}
+
 static int file_write_sync(file*fo,size_t written,int result){
 	int r;
 	if(!written||(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK)||
@@ -68,7 +120,14 @@ int file_write_at(
 	bool size_locked=false;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
-	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
+	if(native_iter(fo,true)){
+		r=buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
+		if(writes&&*writes){
+			int wb=file_mark_writeback(fo,*writes);
+			if(!r)r=wb;
+		}
+		return r;
+	}
 	if((r=security_file_permission(fo,FILE_WRITE)))return r;
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
@@ -94,6 +153,10 @@ int file_write_at(
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
+	if(vwrites){
+		int wb=file_mark_writeback(fo,vwrites);
+		if(wb&&!r)r=wb;
+	}
 	return file_write_sync(fo,vwrites,r);
 }
 
@@ -215,7 +278,14 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	fs_driver*drv;
 	bool size_locked=false;
 	if(unlikely(!fo||!buff))RET(EINVAL);
-	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
+	if(native_iter(fo,true)){
+		ret=buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
+		if(writes&&*writes){
+			int wb=file_mark_writeback(fo,*writes);
+			if(!ret)ret=wb;
+		}
+		return ret;
+	}
 	if((ret=security_file_permission(fo,FILE_WRITE)))return ret;
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
@@ -265,6 +335,10 @@ done:
 	if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 	file_perm_change_end(change);
 	if(writes)*writes=vwrites;
+	if(vwrites){
+		int wb=file_mark_writeback(fo,vwrites);
+		if(wb&&!ret)ret=wb;
+	}
 	return file_write_sync(fo,vwrites,ret);
 }
 
@@ -283,6 +357,10 @@ int file_write_user(
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	r=fo->ops->write_user(fo,mm,buff,to_write,&vwrites);
 	if(writes)*writes=vwrites;
+	if(vwrites){
+		int wb=file_mark_writeback(fo,vwrites);
+		if(wb&&!r)r=wb;
+	}
 	return file_write_sync(fo,vwrites,r);
 }
 

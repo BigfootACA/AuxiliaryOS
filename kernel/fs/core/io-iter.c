@@ -117,6 +117,10 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 			if(!r)r=error;
 		}
 	}
+	if(write&&count>iov_iter_count(iter)){
+		int wb=file_mark_writeback(fo,count-iov_iter_count(iter));
+		if(wb&&!r)r=wb;
+	}
 done:
 	if(write&&count>iov_iter_count(iter)&&
 		(fo->type==FILE_NORMAL||fo->type==FILE_BLOCK)&&

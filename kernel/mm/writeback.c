@@ -11,7 +11,10 @@
 
 static mutex settings_lock=mutex_initiator("mm-writeback-settings");
 static mutex queue_lock=mutex_initiator("mm-writeback-queue");
+static mutex global_lock=mutex_initiator("mm-writeback-global");
 static workqueue*writeback_queue;
+static writeback_domain global_domain;
+static bool global_ready;
 static unsigned expire_msecs=WRITEBACK_DEFAULT_EXPIRE_MSECS;
 static unsigned interval_msecs=WRITEBACK_DEFAULT_INTERVAL_MSECS;
 static unsigned limit_pages=WRITEBACK_DEFAULT_LIMIT_PAGES;
@@ -72,6 +75,18 @@ static uint64_t writeback_delay(uint64_t now,writeback_entry*entry){
 	return MIN(due-now,interval);
 }
 
+static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now);
+
+static void writeback_rearm(writeback_domain*wb){
+	uint64_t delay;
+	bool again;
+	mutex_lock_uninterruptible(&wb->lock);
+	delay=next_delay_locked(wb,timer_read_milliseconds());
+	again=delay||!list_queue_empty(&wb->dirty);
+	mutex_unlock(&wb->lock);
+	if(again&&delay)mod_delayed_work(wb->queue,&wb->work,delay);
+}
+
 static bool entry_due(writeback_entry*entry,uint64_t now,bool force){
 	return entry->queued&&!entry->writing&&!entry->terminal&&
 		(force||!writeback_delay(now,entry));
@@ -95,7 +110,9 @@ static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now){
 	return delay==UINT64_MAX?0:delay;
 }
 
-static void finish_entry_locked(writeback_domain*wb,writeback_entry*entry,int error,uint64_t now){
+static writeback_release_fn finish_entry_locked(writeback_domain*wb,
+	writeback_entry*entry,int error,uint64_t now,void**release_private){
+	*release_private=NULL;
 	entry->writing=false;
 	if(error){
 		entry->last_error=error;
@@ -106,7 +123,7 @@ static void finish_entry_locked(writeback_domain*wb,writeback_entry*entry,int er
 			/* Keep the dirty entry for explicit recovery, but stop retrying. */
 			entry->terminal=true;
 			entry->retry_at=UINT64_MAX;
-			return;
+			return NULL;
 		}
 		uint64_t delay=dirty_expire_msecs();
 		for(unsigned attempt=1;attempt<entry->attempts;attempt++){
@@ -117,7 +134,7 @@ static void finish_entry_locked(writeback_domain*wb,writeback_entry*entry,int er
 			delay=MIN(delay*2,(uint64_t)WRITEBACK_MAX_BACKOFF_MSECS);
 		}
 		entry->retry_at=now+delay;
-		return;
+		return NULL;
 	}
 	if(entry->redirtied){
 		entry->redirtied=false;
@@ -126,7 +143,7 @@ static void finish_entry_locked(writeback_domain*wb,writeback_entry*entry,int er
 		entry->terminal=false;
 		entry->retry_at=0;
 		entry->dirtied_at=now;
-		return;
+		return NULL;
 	}
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
@@ -135,16 +152,23 @@ static void finish_entry_locked(writeback_domain*wb,writeback_entry*entry,int er
 	entry->attempts=0;
 	entry->last_error=0;
 	entry->terminal=false;
+	writeback_release_fn release=entry->release;
+	*release_private=entry->private;
+	entry->release=NULL;
 	entry->pages=0;
+	return release;
 }
 
 static int writeback_one(writeback_domain*wb,writeback_entry*entry){
 	int error=entry->write?entry->write(entry->private):EINVAL;
 	uint64_t now=timer_read_milliseconds();
+	void*release_private=NULL;
+	writeback_release_fn release;
 	if(error)log_warn("writeback callback failed: %s",strerror(error));
 	mutex_lock_uninterruptible(&wb->lock);
-	if(entry->queued)finish_entry_locked(wb,entry,error,now);
+	release=entry->queued?finish_entry_locked(wb,entry,error,now,&release_private):NULL;
 	mutex_unlock(&wb->lock);
+	if(release)release(release_private);
 	return error;
 }
 
@@ -181,9 +205,43 @@ int writeback_init(writeback_domain*wb){
 	if(!dirty_expire_msecs()||!dirty_writeback_msecs()||!dirty_limit_pages())return EINVAL;
 	if(ensure_queue())return ENOMEM;
 	*wb=(writeback_domain){.lock=mutex_initiator("writeback-domain"),
-		.dirty=list_queue_initiator,.queue=writeback_queue};
+		.dirty=list_queue_initiator,.queue=writeback_queue,
+		.sync_lock=mutex_initiator("writeback-sync")};
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
 	return 0;
+}
+
+static int writeback_global_ensure(void){
+	int r=0;
+	mutex_lock_uninterruptible(&global_lock);
+	if(!global_ready){
+		r=writeback_init(&global_domain);
+		if(!r)global_ready=true;
+	}
+	mutex_unlock(&global_lock);
+	return r;
+}
+
+int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private){
+	int r=writeback_global_ensure();
+	if(r)return r;
+	return writeback_mark_dirty(&global_domain,entry,pages,write,private);
+}
+
+unsigned writeback_global_dirty_pages(void){
+	if(writeback_global_ensure())return 0;
+	return writeback_dirty_pages(&global_domain);
+}
+
+int writeback_global_sync(void){
+	if(writeback_global_ensure())return ENOMEM;
+	return writeback_sync(&global_domain);
+}
+
+int writeback_global_retry(writeback_entry*entry){
+	if(writeback_global_ensure())return ENOMEM;
+	return writeback_retry(&global_domain,entry);
 }
 
 int writeback_destroy(writeback_domain*wb){
@@ -197,29 +255,36 @@ int writeback_destroy(writeback_domain*wb){
 
 int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned pages,
 	writeback_fn write,void*private){
+	bool rearm=false;
 	if(!wb||!entry||!pages||!write)return EINVAL;
 	mutex_lock_uninterruptible(&wb->lock);
 	if(entry->queued){
 		bool writing=entry->writing;
-		if(pages!=entry->pages){
-			mutex_unlock(&wb->lock);
-			return EINVAL;
-		}
 		if(writing){
 			entry->redirtied=true;
 		}else{
+			if(pages>entry->pages){
+				unsigned delta=pages-entry->pages;
+				unsigned limit=dirty_limit_pages();
+				if(delta>limit||wb->dirty_pages>limit-delta){
+					mutex_unlock(&wb->lock);
+					return EAGAIN;
+				}
+				wb->dirty_pages+=delta;
+			}else wb->dirty_pages-=entry->pages-pages;
+			entry->pages=pages;
 			entry->write=write;
 			entry->private=private;
-			entry->dirtied_at=timer_read_milliseconds();
+			/* A second dirtying must not postpone an older expiry. */
 			entry->retry_at=0;
 			entry->attempts=0;
 			entry->last_error=0;
 			entry->terminal=false;
+			rearm=true;
 		}
+		wb->generation++;
 		mutex_unlock(&wb->lock);
-		if(!writing)
-			mod_delayed_work(wb->queue,&wb->work,
-				MIN(dirty_expire_msecs(),dirty_writeback_msecs()));
+		if(rearm)writeback_rearm(wb);
 		return 0;
 	}
 	unsigned limit=dirty_limit_pages();
@@ -227,16 +292,20 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 		mutex_unlock(&wb->lock);
 		return EAGAIN;
 	}
+	writeback_release_fn release=entry->release;
 	*entry=(writeback_entry){.write=write,.private=private,.pages=pages,
-		.dirtied_at=timer_read_milliseconds(),.queued=true};
+		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release};
 	list_queue_push(&wb->dirty,&entry->node);
 	wb->dirty_pages+=pages;
+	wb->generation++;
 	mutex_unlock(&wb->lock);
-	queue_delayed_work(wb->queue,&wb->work,MIN(dirty_expire_msecs(),dirty_writeback_msecs()));
+	writeback_rearm(wb);
 	return 0;
 }
 
 int writeback_clean(writeback_domain*wb,writeback_entry*entry){
+	writeback_release_fn release;
+	void*release_private;
 	if(!wb||!entry)return EINVAL;
 	mutex_lock_uninterruptible(&wb->lock);
 	if(!entry->queued){
@@ -254,24 +323,71 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 	entry->attempts=0;
 	entry->last_error=0;
 	entry->terminal=false;
+	release=entry->release;
+	release_private=entry->private;
+	entry->release=NULL;
 	entry->pages=0;
 	mutex_unlock(&wb->lock);
+	if(release)release(release_private);
 	return 0;
 }
 
 int writeback_sync(writeback_domain*wb){
-	if(!wb||!wb->queue)return EINVAL;
-	(void)flush_delayed_work(&wb->work);
+	uint64_t generation;
 	int first=0;
+	if(!wb||!wb->queue)return EINVAL;
+	mutex_lock_uninterruptible(&wb->sync_lock);
+	mutex_lock_uninterruptible(&wb->lock);
+	wb->syncing=true;
+	generation=wb->generation;
+	mutex_unlock(&wb->lock);
 	for(;;){
+		bool pending;
+		/* Flush a timer callback before looking for work ourselves. */
+		(void)flush_delayed_work(&wb->work);
+		for(;;){
+			bool writing=false;
+			int terminal=0;
+			mutex_lock_uninterruptible(&wb->lock);
+			for(list*node=wb->dirty.head;node;node=node->next){
+				writeback_entry*item=container_of(node,writeback_entry,node);
+				if(!item->queued)continue;
+				if(item->writing)writing=true;
+				else if(item->terminal&&!terminal)terminal=item->last_error;
+			}
+			writeback_entry*entry=pick_entry_locked(
+				wb,timer_read_milliseconds(),true);
+			if(entry)entry->writing=true;
+			mutex_unlock(&wb->lock);
+			if(terminal&&!first)first=terminal;
+			if(entry){
+				int error=writeback_one(wb,entry);
+				if(error&&!first)first=error;
+				continue;
+			}
+			if(writing){
+				(void)flush_delayed_work(&wb->work);
+				continue;
+			}
+			break;
+		}
 		mutex_lock_uninterruptible(&wb->lock);
-		writeback_entry*entry=pick_entry_locked(wb,timer_read_milliseconds(),true);
-		if(entry)entry->writing=true;
+		pending=false;
+		for(list*node=wb->dirty.head;node;node=node->next){
+			writeback_entry*item=container_of(node,writeback_entry,node);
+			if(item->queued&&!item->terminal){pending=true;break;}
+		}
+		if(wb->generation!=generation||pending){
+			generation=wb->generation;
+			mutex_unlock(&wb->lock);
+			continue;
+		}
+		/* No dirty or in-flight entry was added during this barrier. */
+		wb->syncing=false;
 		mutex_unlock(&wb->lock);
-		if(!entry)break;
-		int error=writeback_one(wb,entry);
-		if(error&&!first)first=error;
+		break;
 	}
+	mutex_unlock(&wb->sync_lock);
 	return first;
 }
 
@@ -320,7 +436,8 @@ int writeback_retry(writeback_domain*wb,writeback_entry*entry){
 	entry->last_error=0;
 	entry->retry_at=0;
 	entry->dirtied_at=timer_read_milliseconds();
+	wb->generation++;
 	mutex_unlock(&wb->lock);
-	mod_delayed_work(wb->queue,&wb->work,0);
+	writeback_rearm(wb);
 	return 0;
 }
