@@ -50,6 +50,7 @@ static int mtd_ioctl_selftest(mtd_info*mtd,const char*path,uint8_t*memory){
 	struct erase_info_user erase32={.start=0,.length=64};
 	struct erase_info_user64 erase64={.start=0,.length=64};
 	struct mtd_oob_buf oob={0};
+	struct mtd_oob_buf64 oob64={0};
 	struct mtd_write_req write_request={0};
 	struct mtd_read_req read_request={0};
 	struct mtd_ecc_stats stats;
@@ -148,13 +149,28 @@ static int mtd_ioctl_selftest(mtd_info*mtd,const char*path,uint8_t*memory){
 		mm_write_user(mm,base,&block,sizeof(block))!=0||
 		file_ioctl(rw,MEMSETBADBLOCK,base,mm,&result)!=ENOTSUP||
 		mm_write_user(mm,base,&oob,sizeof(oob))!=0||
-		file_ioctl(rw,MEMWRITEOOB,base,mm,&result)!=ENOTSUP||
+		file_ioctl(rw,MEMWRITEOOB,base,mm,&result)!=ENOTSUP
+	))goto out;
+	oob=(struct mtd_oob_buf){.start=0,.length=UINT32_MAX,.ptr=(void*)base};
+	if(unlikely(
+		mm_write_user(mm,base,&oob,sizeof(oob))!=0||
+		file_ioctl(rw,MEMREADOOB,base,mm,&result)!=EINVAL||
+		file_ioctl(rw,MEMWRITEOOB,base,mm,&result)!=EINVAL
+	))goto out;
+	oob64=(struct mtd_oob_buf64){.start=0,.length=UINT32_MAX,.usr_ptr=base};
+	if(unlikely(
+		mm_write_user(mm,base,&oob64,sizeof(oob64))!=0||
+		file_ioctl(rw,MEMREADOOB64,base,mm,&result)!=EINVAL||
+		file_ioctl(rw,MEMWRITEOOB64,base,mm,&result)!=EINVAL
+	))goto out;
+	if(unlikely(
 		mm_write_user(mm,base,&write_request,sizeof(write_request))!=0||
 		file_ioctl(rw,MEMWRITE,base,mm,&result)!=ENOTSUP||
 		file_set_pos(rw,(off_t)mtd->size)!=0||
 		file_set_pos(rw,(off_t)mtd->size+1)!=EINVAL||
 		file_ioctl(rw,MEMGETINFO,base+8192,mm,&result)!=EFAULT||
-		file_ioctl(rw,0,base,mm,&result)!=ENOTTY))goto out;
+		file_ioctl(rw,0,base,mm,&result)!=ENOTTY
+	))goto out;
 	r=0;
 	out:
 	if(ro)file_unref(ro);

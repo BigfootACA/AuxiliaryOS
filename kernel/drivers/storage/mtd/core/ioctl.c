@@ -46,6 +46,12 @@ static int mtd_ioctl_oob32(mtd_info*mtd,uint64_t action,uint64_t value,mm_struct
 	int r;
 	if(unlikely(mm_copy_from_user(mm,&oob,value,sizeof(oob))!=0))RET(EFAULT);
 	if(unlikely(oob.length&&!oob.ptr))RET(EFAULT);
+	if(unlikely(oob.length>mtd->oobsize))RET(EINVAL);
+	if(unlikely(oob.length&&(
+		(uintn_t)oob.ptr<VIRT_USER_START||
+		(size_t)oob.length>UINTN_MAX-(uintn_t)oob.ptr||
+		(uintn_t)oob.ptr+(size_t)oob.length>VIRT_USER_END
+	)))RET(EFAULT);
 	if(oob.length){
 		buffer=malloc(oob.length);
 		if(unlikely(!buffer))RET(ENOMEM);
@@ -73,6 +79,12 @@ static int mtd_ioctl_oob64(mtd_info*mtd,uint64_t action,uint64_t value,mm_struct
 	if(unlikely(oob.length>SIZE_MAX))RET(EFAULT);
 #endif
 	if(unlikely(oob.length&&!oob.usr_ptr))RET(EFAULT);
+	if(unlikely(oob.length>mtd->oobsize))RET(EINVAL);
+	if(unlikely(oob.length&&(
+		oob.usr_ptr>UINTN_MAX||oob.usr_ptr<VIRT_USER_START||
+		oob.length>UINTN_MAX-oob.usr_ptr||
+		oob.usr_ptr+oob.length>VIRT_USER_END
+	)))RET(EFAULT);
 	if(oob.length){
 		buffer=malloc((size_t)oob.length);
 		if(unlikely(!buffer))RET(ENOMEM);
