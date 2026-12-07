@@ -23,7 +23,13 @@ static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
 	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
 	gui_window_client*client=window?aux_lv_window_client(window):NULL;
-	return client&&client->caps.form_factor==WINDOW_FORM_FACTOR_HANDHELD;
+	shell_prefs prefs;
+	if(!client)return false;
+	if(client->caps.form_factor==WINDOW_FORM_FACTOR_HANDHELD)return true;
+	if(client->caps.form_factor!=WINDOW_FORM_FACTOR_UNKNOWN)return false;
+	shell_prefs_init(&prefs);
+	return shell_prefs_load(&prefs,NULL)==0&&
+		prefs.mode==SHELL_PREFS_MODE_HANDHELD;
 }
 
 static void aux_m3_app_bar_deleted(lv_event_t*event){
