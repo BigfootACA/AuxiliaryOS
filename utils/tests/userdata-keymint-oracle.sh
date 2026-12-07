@@ -64,6 +64,6 @@ boot runtime "$run/metadata.img" userdata-keymint-runtime,qcom-keymint,qcom-keym
 grep -aE 'userdata KeyMint runtime self test: [1-9][0-9]* passed, 0 failed' "$run/runtime.log"
 grep -aE 'Qualcomm KeyMint policy self test: [1-9][0-9]* passed, 0 failed' "$run/runtime.log"
 grep -aE 'Qualcomm KeyMint decrypt self test: [1-9][0-9]* passed, 0 failed' "$run/runtime.log"
-grep -aF 'WP1_ORACLE_PASS:' "$run/runtime.log"
+grep -aF 'H1_FAKE_HWKM_PASS:' "$run/runtime.log"
 boot upgraded "$run/upgraded.img" userdata-keymint-upgraded
 grep -aF 'WP1_ORACLE_UPGRADED:' "$run/upgraded.log"
