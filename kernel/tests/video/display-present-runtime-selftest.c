@@ -444,6 +444,57 @@ out:
 	return r;
 }
 
+#define FRAME_STALL_MS 150U
+
+typedef struct frame_stall_state{
+	completion granted;
+	bool lost;
+}frame_stall_state;
+
+static void frame_stall_notify(display_frame_listener*listener,display_frame_event event,
+	const display_frame_state*state,uint64_t cookie){
+	frame_stall_state*stall=listener->private;
+	(void)state;
+	(void)cookie;
+	if(event==DISPLAY_FRAME_TIMING_LOST)__atomic_store_n(&stall->lost,true,__ATOMIC_RELEASE);
+	else if(event==DISPLAY_FRAME_GRANT)complete(&stall->granted);
+}
+
+/* A pulse that comes late after a stall of some frames is late, not lost: the request keeps waiting and is granted. */
+static int frame_stall_selftest(void){
+	static native_present_fixture fixture;
+	static frame_stall_state stall;
+	display_frame_listener listener={.notify=frame_stall_notify,.private=&stall};
+	display_frame_state clock;
+	bool listening=false;
+	int r;
+	memzero(&fixture,sizeof(fixture));
+	memzero(&stall,sizeof(stall));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	completion_init(&stall.granted,"frame-stall-granted");
+	if(!(r=display_frame_listen(&fixture.dev,&listener)))listening=true;
+	if(!r)display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_frame_request(&listener,clock.generation,1,0);
+	if(r)goto out;
+	task_msleep(FRAME_STALL_MS);
+	if(!(r=display_frame_get(&fixture.dev,&clock))&&(clock.error||__atomic_load_n(&stall.lost,__ATOMIC_ACQUIRE))){
+		log_error("FAIL: a pulse %u ms late is reported as lost timing: error=%d",FRAME_STALL_MS,clock.error);
+		r=EIO;
+	}
+	if(!r){
+		display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+		if((r=wait_for_completion_timeout(&stall.granted,3000))!=0)
+			log_error("FAIL: the request is not granted by the pulse that ends the stall: %d",r);
+	}
+out:
+	if(listening)display_frame_unlisten(&listener);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
 static int display_present_runtime_selftest(void){
 	static native_present_fixture fixture;
 	display_record*records;
@@ -454,6 +505,8 @@ static int display_present_runtime_selftest(void){
 	r=present_writer_reservation_selftest();
 	if(r)return r;
 	r=present_timing_recovery_selftest();
+	if(r)return r;
+	r=frame_stall_selftest();
 	if(r)return r;
 	r=native_present_fixture_register(&fixture);
 	if(r)return r;

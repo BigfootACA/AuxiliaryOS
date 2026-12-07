@@ -6,6 +6,8 @@
 #include<errno.h>
 
 #define DISPLAY_FRAME_MAX_LISTENERS 32U
+/* A hardware pulse can stall for many frames at boot (35 to 95 ms were measured at 120 Hz): late is not lost. */
+#define DISPLAY_FRAME_STALL_NS 250000000ULL
 
 int display_frame_interval_ns(uint32_t rate_millihz,uint64_t*out){
 	if(!out)return EINVAL;
@@ -142,7 +144,7 @@ static void frame_fallback(work_struct*work){
 		uint64_t interval=0;
 		(void)display_frame_interval_ns(clock->state.rate_millihz,&interval);
 		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
-		uint64_t timeout=interval>UINT64_MAX/2ULL?UINT64_MAX:interval*2ULL;
+		uint64_t timeout=interval>UINT64_MAX/2ULL?UINT64_MAX:MAX(interval*2ULL,DISPLAY_FRAME_STALL_NS);
 		if(pending&&hardware&&interval&&now>=clock->state.timestamp_ns&&now-clock->state.timestamp_ns>=timeout){
 			frame_cancel_pending(clock);
 			clock->state.error=ETIMEDOUT;
