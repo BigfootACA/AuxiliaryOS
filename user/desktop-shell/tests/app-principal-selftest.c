@@ -208,6 +208,42 @@ static void test_entries(void){
 	desktop_shell_launcher_apps_clear(&apps);
 }
 
+static void test_shipped_entries(void){
+	static const struct{
+		const char*id;
+		uint64_t capabilities;
+		uint32_t groups;
+	} expected[]={
+		{"settings",NET_ADMIN|(UINT64_C(1)<<CAP_SYSLOG),UINT32_C(6)},
+		{"log-viewer",UINT64_C(1)<<CAP_SYSLOG,0},
+		{"bootmenu",0,UINT32_C(1)},
+		{"uefi-dxe-load",0,UINT32_C(1)},
+		{"mount-manager",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+		{"busmgr",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+		{"acpi",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+		{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+	};
+	desktop_shell_launcher_apps apps={0};
+	char path[GUI_DESKTOP_ENTRY_PATH_MAX];
+	for(size_t i=0;i<sizeof(expected)/sizeof(*expected);i++){
+		desktop_shell_launcher_app*found=NULL;
+		snprintf(path,sizeof(path),"%s/%s.desktop",
+			DESKTOP_SHELL_APPLICATIONS_DIR,expected[i].id);
+		check(!desktop_shell_launcher_apps_load(&apps,path),
+			"every privileged shipped entry parses");
+		for(size_t j=0;j<apps.count;j++)
+			if(!strcmp(apps.items[j].id,expected[i].id)){found=&apps.items[j];break;}
+		check(found&&found->system&&found->capabilities==expected[i].capabilities&&
+			found->groups==expected[i].groups,
+			"shipped entries keep only their declared grants");
+	}
+	for(size_t i=0;i<apps.count;i++)
+		if(!apps.items[i].system)
+			check(!apps.items[i].capabilities&&!apps.items[i].groups,
+				"non-system entries receive no privileged grants");
+	desktop_shell_launcher_apps_clear(&apps);
+}
+
 int main(int argc,char**argv){
 	int ready[2],status=0;
 	char byte=0;
@@ -217,6 +253,7 @@ int main(int argc,char**argv){
 	self=argv[0];
 	test_program_names();
 	test_entries();
+	test_shipped_entries();
 	check(run_app(NET_ADMIN,0)==0,
 		"a granted app keeps only CAP_NET_ADMIN, as uid 989 under NO_NEW_PRIVS, across exec");
 	check(run_app(0,0)==0,"an ordinary app keeps no capability and no group across exec");
