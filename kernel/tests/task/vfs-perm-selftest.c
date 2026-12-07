@@ -268,12 +268,109 @@ out:
 	fixture_close(&fixture);
 }
 
+static void test_readonly_mapping_policy(void)
+{
+	struct vfs_perm_fixture fixture = { 0 };
+	file *mapped = NULL;
+	task *current = task_current();
+	fd_table *saved_files = current ? current->files : NULL, *files = NULL;
+	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
+	int fd = -1, result;
+	uintptr_t address = 0;
+	struct page *ref = NULL;
+	bool attached = false;
+
+	if (!current || !fixture_open(&fixture)) {
+		check(false, "create the read-only mapping fixture");
+		return;
+	}
+	check(!file_create(fixture.mount, &mapped, "readonly-file", FILE_RW,
+				  0644),
+		"create a file for read-only mapping checks");
+	if (mapped) {
+		file_unref(mapped);
+		mapped = NULL;
+	}
+	check(!file_open(fixture.mount, &mapped, "readonly-file", FILE_READ),
+		"open the mapping fixture before remounting it read-only");
+	if (!mapped)
+		goto out;
+	/* Keep the descriptor writable while the mount policy changes. */
+	mapped->flags |= FILE_WRITE;
+	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_RDONLY),
+		"remount the mapping fixture read-only");
+	check(file_mount_flags(mapped) & MS_RDONLY,
+		"the mapping handle observes the effective read-only remount");
+	if (!current->files) {
+		check(false, "find the current descriptor table");
+		goto out;
+	}
+	files = fdtable_new();
+	mm = mm_new();
+	if (!files || !mm) {
+		check(false, "allocate the read-only mapping state");
+		goto out;
+	}
+	saved_files = current->files;
+	saved_mm = current->mm;
+	current->files = files;
+	attach_mm(current, mm_ref(mm));
+	attached = true;
+	fd = fd_install(file_ref(mapped), 0, 0);
+	if (fd < 0) {
+		check(false, "install the mapping fixture descriptor");
+		goto out;
+	}
+	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE,
+				  PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+	check(result == -EROFS,
+		"shared writable mmap rejects an effectively read-only mount");
+	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE, PROT_READ,
+				  MAP_SHARED | MAP_FIXED, fd, 0);
+	check(result == 0x3c200000,
+		"read-only shared mmap remains available on a read-only mount");
+	if (result == 0x3c200000) {
+		result = syscall_dispatch(SYS_mprotect, 0x3c200000, PAGE_SIZE,
+					   PROT_READ | PROT_WRITE, 0, 0, 0);
+		check(result == -EROFS,
+			"mprotect rejects adding shared write access on a read-only mount");
+		check(!syscall_dispatch(SYS_munmap, 0x3c200000, PAGE_SIZE,
+					 0, 0, 0, 0),
+			"unmap the read-only shared mapping");
+	}
+	check(file_map(mapped, &address, 0, PAGE_SIZE, FILE_WRITE) == EROFS,
+		"file_map rejects writable access on a read-only mount");
+	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EROFS,
+		"file_map_ref rejects writable access on a read-only mount");
+out:
+	if (fd >= 0)
+		(void)fd_close(fd);
+	if (fixture.mounted && !filesystem_remount(fixture.mount, MS_REMOUNT) &&
+	    mapped)
+		mapped->flags &= ~FILE_WRITE;
+	if (attached) {
+		attach_mm(current, saved_mm);
+		mm_unref(mm);
+	}
+	current->files = saved_files;
+	if (files)
+		fdtable_unref(files);
+	if (mm)
+		mm_unref(mm);
+	if (mapped) {
+		(void)file_remove(mapped);
+		file_unref(mapped);
+	}
+	fixture_close(&fixture);
+}
+
 static int vfs_perm_selftest(void)
 {
 	passed = 0;
 	failed = 0;
 	test_nosuid_remount();
 	test_shared_mapping_drops_privileges();
+	test_readonly_mapping_policy();
 	log_info("vfs permission self test done: %u passed, %u failed",
 		 passed, failed);
 	return failed ? EIO : 0;

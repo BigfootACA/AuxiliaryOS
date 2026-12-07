@@ -103,6 +103,12 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 			file_unref(backing);
 			return -EACCES;
 		}
+		if (backing->type == FILE_NORMAL && has_bit(flags, MAP_SHARED) &&
+		    has_bit(prot, PROT_WRITE) &&
+		    (file_mount_flags(backing) & MS_RDONLY)) {
+			file_unref(backing);
+			return -EROFS;
+		}
 		if(off%PAGE_SIZE){
 			file_unref(backing);
 			return -EINVAL;
@@ -211,12 +217,44 @@ static int mprotect_drop_shared_privs(mm_struct *mm, uintn_t start, size_t len)
 	return 0;
 }
 
+static int mprotect_shared_mount_policy(mm_struct *mm, uintn_t start,
+					 size_t len)
+{
+	uintn_t end = start + len, cur = start, next;
+	vm_area *area;
+
+	if (end < start)
+		return SETERR(EINVAL);
+	for (cur = start; cur < end; cur = next) {
+		spinlock_lock(&mm->lock);
+		area = mm_find_area_locked(mm, cur);
+		if (!area || area->start > cur) {
+			spinlock_unlock(&mm->lock);
+			return SETERR(ENOMEM);
+		}
+		next = MIN(area->end, end);
+		if ((area->flags & VM_SHARED) && area->backing &&
+		    area->backing->type == FILE_NORMAL &&
+		    (file_mount_flags(area->backing) & MS_RDONLY)) {
+			spinlock_unlock(&mm->lock);
+			return SETERR(EROFS);
+		}
+		spinlock_unlock(&mm->lock);
+	}
+	return 0;
+}
+
 static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0||addr%PAGE_SIZE)return -EINVAL;
+	if (prot & PROT_WRITE) {
+		r = mprotect_shared_mount_policy(mm, addr, len);
+		if (r)
+			return -r;
+	}
 	if((r=security_file_mprotect(mm,addr,len,prot)))return -r;
 	r=mm_protect_area(mm,addr,len,prot_of(prot));
 	if (r != 0)

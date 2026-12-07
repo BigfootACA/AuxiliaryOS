@@ -40,6 +40,9 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	if(fo->ops){
 		if(unlikely(!fo->ops->map))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
+			     (file_mount_flags(fo) & MS_RDONLY)))
+			RET(EROFS);
 		*addr=0;
 		return fo->ops->map(fo,addr,off,len,flag);
 	}
@@ -47,6 +50,9 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	if(unlikely(!drv->fs_map))RET(ENOTSUP);
 	// a mapping can never grant more than the handle was opened with
 	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
+		     (file_mount_flags(fo) & MS_RDONLY)))
+		RET(EROFS);
 	// a driver that can report a size must not be asked to map past it
 	if(drv->fs_get_size&&drv->fs_get_size(fo,&size)==0){
 		if(unlikely((size_t)off>size))RET(EINVAL);
@@ -67,6 +73,9 @@ int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,stru
 	if(fo->ops){
 		if(unlikely(!fo->ops->map&&!fo->ops->map_ref))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
+			     (file_mount_flags(fo) & MS_RDONLY)))
+			RET(EROFS);
 		*addr=0;
 		if(fo->ops->map_ref)
 			return fo->ops->map_ref(fo,addr,off,len,flag,ref);
@@ -75,6 +84,9 @@ int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,stru
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_map&&!drv->fs_map_ref))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
+		     (file_mount_flags(fo) & MS_RDONLY)))
+		RET(EROFS);
 	if(drv->fs_get_size&&drv->fs_get_size(fo,&size)==0){
 		if(unlikely((size_t)off>size))RET(EINVAL);
 		if(unlikely(len>size-(size_t)off))RET(EINVAL);
