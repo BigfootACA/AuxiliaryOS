@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"backlight.h"
+#include<gui/window-client.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stddef.h>
@@ -116,4 +117,24 @@ void settings_backlight_label(uint32_t percentage,char*text,size_t size){
 	if(percentage<1U)percentage=1U;
 	else if(percentage>100U)percentage=100U;
 	snprintf(text,size,"%u%%",(unsigned)percentage);
+}
+
+int settings_backlight_apply_output(unsigned output,uint32_t percentage){
+	uint32_t level,maximum;
+	if(percentage<1U)percentage=1U;
+	else if(percentage>100U)percentage=100U;
+	if(gui_window_output_panel_brightness(output,&level,&maximum)<0)return -1;
+	level=(uint32_t)((uint64_t)maximum*(uint64_t)percentage/100ULL);
+	if(!level)level=1U;
+	return gui_window_output_set_panel_brightness(output,level);
+}
+
+int settings_backlight_read_output(unsigned output,uint32_t*percentage){
+	uint32_t level,maximum;
+	if(!percentage){errno=EINVAL;return -1;}
+	if(gui_window_output_panel_brightness(output,&level,&maximum)<0)return -1;
+	*percentage=(uint32_t)(((uint64_t)level*100ULL+maximum/2U)/maximum);
+	if(*percentage<1U)*percentage=1U;
+	else if(*percentage>100U)*percentage=100U;
+	return 0;
 }

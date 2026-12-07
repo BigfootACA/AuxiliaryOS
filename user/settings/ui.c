@@ -674,7 +674,8 @@ static void settings_brightness_step(lv_event_t*event){
 		settings_main.prefs.brightness,increase
 	);
 	if(settings_main.prefs.brightness==previous.brightness)return;
-	if(settings_backlight_apply(NULL,settings_main.prefs.brightness)<0)
+	if(settings_backlight_apply_output(settings_main.output,settings_main.prefs.brightness)<0&&
+		settings_backlight_apply(NULL,settings_main.prefs.brightness)<0)
 		settings_status_error("Backlight",errno);
 	settings_commit(&previous);
 }
@@ -2295,9 +2296,10 @@ int settings_ui_init(const settings_ui_config*config){
 		settings_main.theme_packs,AUX_THEME_PACK_MAX,&settings_main.theme_pack_count
 	)<0)settings_status_error("Load themes",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
-	/* Apply the stored brightness; a missing panel is not an error at startup. */
-	(void)settings_backlight_apply(NULL,settings_main.prefs.brightness);
 	settings_main.output=config->output;
+	/* Apply the stored brightness; a missing panel is not an error at startup. */
+	if(settings_backlight_apply_output(settings_main.output,settings_main.prefs.brightness)<0)
+		(void)settings_backlight_apply(NULL,settings_main.prefs.brightness);
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();
 	return 0;

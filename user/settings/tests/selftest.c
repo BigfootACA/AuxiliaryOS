@@ -11,6 +11,7 @@
 #include"../ui.h"
 #include"../../notification/protocol.h"
 #include"../../gui/tests/window-fake.h"
+#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
@@ -225,6 +226,7 @@ static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_dnd(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_channel(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_panel_brightness(int,ipcbus_call*,const ipcbus_message*,void*);
 static int mock_notification_publish(int);
 static notification_policy mock_notification_policy;
 static int mock_notification_property=-1;
@@ -593,6 +595,36 @@ static int32_t mock_secret_migration(int bus,ipcbus_call*call,const ipcbus_messa
 static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
 	(void)bus;(void)message;(void)opaque;
 	return mock_reply_empty(call,-service_owner.connect_error);
+}
+
+static uint32_t mock_panel_level;
+static unsigned mock_panel_gets;
+static unsigned mock_panel_sets;
+
+static int32_t mock_panel_brightness(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	uint64_t bytes[16]={0};
+	ipcbus_writer writer;
+	ipcbus_view requested=ipcbus_view_get(message->value,"level");
+	int64_t level;
+	int result;
+	(void)bus;(void)opaque;
+	if(requested.at){
+		if(!ipcbus_view_int(requested,&level)||level<1||level>200)return -ERANGE;
+		mock_panel_level=(uint32_t)level;
+		mock_panel_sets++;
+		return mock_reply_empty(call,0);
+	}
+	mock_panel_gets++;
+	ipcbus_writer_init(&writer,bytes,sizeof(bytes));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"level");ipcbus_write_int(&writer,mock_panel_level);
+	ipcbus_write_key(&writer,"maximum");ipcbus_write_int(&writer,200);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:0;
 }
 
 static int mock_owner_run(int command,int acknowledgement){
@@ -1902,14 +1934,26 @@ static void test_window(void){
 	lv_obj_t*screen;
 	shell_prefs_init(&prefs);
 	prefs.theme=SHELL_PREFS_THEME_DARK;
+	prefs.brightness=30;
 	memset(&preferences_mock,0,sizeof(preferences_mock));
 	memset(&services_mock_state,0,sizeof(services_mock_state));
 	services_mock_state.bus=-1;
+	mock_panel_level=200U;
+	mock_panel_gets=mock_panel_sets=0;
 	mock_services_open();
+	{
+		int bus=gui_bus();
+		check(bus>=0&&ipcbus_create_method(
+			bus,"/kernel/window/0","PanelBrightness",mock_panel_brightness,NULL
+		)>=0,"the output brightness mock publishes its IPCBUS method");
+	}
 	service_owner.secret_error=ENOKEY;
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	check(settings_ui_init(&config)==0,"the settings pages initialize over a mock backend");
+	check(settings_ui_prefs()->brightness==30&&mock_panel_gets>=1&&
+		mock_panel_sets>=1&&mock_panel_level==60,
+		"startup preserves the saved brightness and applies it to the output");
 	test_wifi_connect();
 	test_wifi_tkip_capability();
 	check(mock_owner_start(),"the live service owner starts for page refreshes");
@@ -1957,7 +2001,7 @@ static void test_window(void){
 		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(
-			&window_mock,"Backlight 100%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+			&window_mock,"Backlight 30%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		)&&
 		window_fake_accessibility_find(
 			&window_mock,"Pointer 100%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
@@ -1981,13 +2025,15 @@ static void test_window(void){
 			&window_mock,"Theme Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		),
 		"escape goes back home, where the row shows the new choice");
-	check(press(window,"Backlight 100%")&&label_contains("100%"),
+	check(press(window,"Backlight 30%")&&label_contains("30%"),
 		"the backlight page shows the stored brightness");
-	check(press(window,"Remove")&&settings_ui_prefs()->brightness==95,
+	check(press(window,"Remove")&&settings_ui_prefs()->brightness==25&&
+		mock_panel_level==50&&mock_panel_sets>=2,
 		"the backlight page steps the brightness down");
-	check(preferences_mock.saved.brightness==95&&label_contains("95%"),
+	check(preferences_mock.saved.brightness==25&&label_contains("25%"),
 		"the backlight page saves and redraws the stepped brightness");
-	check(press(window,"Add")&&settings_ui_prefs()->brightness==100,
+	check(press(window,"Add")&&settings_ui_prefs()->brightness==30&&
+		mock_panel_level==60&&mock_panel_sets>=3,
 		"the backlight page steps the brightness up");
 	check(escape_to_home(window),"the backlight page returns home");
 	check(press(window,"Pointer 100%")&&label_contains("100%"),
