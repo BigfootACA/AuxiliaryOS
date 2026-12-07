@@ -8051,7 +8051,8 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 			}
 			continue;
 		}
-		if(count<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
+		if(count<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
+		if(count<0)return -1;
 		if(count>0)total+=count;
 	}
 	return total;
@@ -8090,6 +8091,7 @@ static int shell_dispatch(shell_state*state){
 		(void)shell_present_blit(state->window);
 	}
 	result=aux_lv_window_poll(state->window,0);
+	if(result<0&&errno==EINTR)return 0;
 	if(result<0)return result;
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_chrome_dirty)
 		return shell_present_desktop_chrome(false);

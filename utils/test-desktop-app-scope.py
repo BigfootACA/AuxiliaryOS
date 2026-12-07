@@ -87,6 +87,8 @@ def run(build, output, loops):
                               guest.history, re.MULTILINE)
         assert len(launches) >= loops, (len(launches), loops)
         assert "desktop-shell: app scope" not in guest.history
+        assert "desktop-shell: Interrupted system call" not in guest.history
+        assert "Device or resource busy" not in guest.history
         assert "No space left on device" not in guest.history
         print(
             f"PASS: {loops} mobile app launches and closes left no session scopes",

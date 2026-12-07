@@ -18,7 +18,7 @@
  * Changing a window waits for the compositor, retrying while it is busy
  * composing, which a software one may be for a few frames in a row.
  */
-#define WM_CLIENT_ACTION_TIMEOUT_MS 2000
+#define WM_CLIENT_ACTION_TIMEOUT_MS 10000
 /* Composing a whole output again in software takes far longer than any other request. */
 #define WM_CLIENT_SCREENSHOT_TIMEOUT_MS 10000
 
