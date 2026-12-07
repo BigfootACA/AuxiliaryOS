@@ -5,7 +5,7 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 
-void(*qcom_ufs_readonly_test_window_validated)(void);
+extern void(*qcom_ufs_readonly_test_window_validated)(void);
 
 typedef struct staged_fixture{
 	qcom_ufs q;

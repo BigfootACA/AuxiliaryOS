@@ -6,7 +6,9 @@
 #include<kernel/storage/ufs-readonly.h>
 #include<stdio.h>
 
-extern void(*qcom_ufs_readonly_test_window_validated)(void) __attribute__((weak));
+#ifdef CONFIG_FULL_SELFTEST
+void(*qcom_ufs_readonly_test_window_validated)(void);
+#endif
 
 struct qcom_ufs_write_window_handle{
 	uint64_t token,generation;
@@ -933,7 +935,9 @@ int qcom_ufs_readonly_open_s11_window(gendisk*d,qcom_ufs_fs_verified_token*auth,
 			if(start<previous_end&&end>previous){r=EINVAL;goto out;}
 		}
 	}
+#ifdef CONFIG_FULL_SELFTEST
 	if(qcom_ufs_readonly_test_window_validated)qcom_ufs_readonly_test_window_validated();
+#endif
 	q->readonly_window_ranges=malloc(sizeof(*q->readonly_window_ranges)*w.range_count);
 	if(!q->readonly_window_ranges){r=ENOMEM;goto out;}
 	memcpy(q->readonly_window_ranges,w.ranges,sizeof(*q->readonly_window_ranges)*w.range_count);
