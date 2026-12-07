@@ -235,20 +235,16 @@ static void stop_functions(bool fence){
 	}
 }
 
-static void stop_protocol_functions(efi_boot_services*bs,efi_handle*handles,uintn_t count){
-	for(uintn_t i=0;i<count;i++){
-		efi_pci_io_protocol*proto=NULL;
-		uint16_t command;
-		efi_status status=bs->handle_proto(handles[i],&gEfiPciIoProtocolGuid,(void**)&proto);
-		if(efi_error(status)||!proto){failures|=PCI_HANDOFF_DRIVER;continue;}
-		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
-		if(efi_error(status)){failures|=PCI_HANDOFF_DRIVER;continue;}
-		if(!(command&PCI_COMMAND_MASTER))continue;
-		command&=~PCI_COMMAND_MASTER;
-		status=proto->pci.write(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
-		if(efi_error(status)){failures|=PCI_HANDOFF_DRIVER;continue;}
-		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
-		if(efi_error(status)||(command&PCI_COMMAND_MASTER))failures|=PCI_HANDOFF_DRIVER;
+static void count_functions(void)
+{
+	stopped_count = 0;
+	for (unsigned int i = 0; i < window_count; i++) {
+		const struct pci_window *w = &windows[i];
+
+		for (unsigned int bus = w->first; bus <= w->last; bus++)
+			for (unsigned int devfn = 0; devfn < 256; devfn++)
+				if (config_read((void *)w, bus, devfn, 0, 2) != UINT16_MAX)
+					stopped_count++;
 	}
 }
 
@@ -276,16 +272,12 @@ static efi_status quiesce(efi_system_table*st){
 	if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
 	if(status==EFI_SUCCESS&&!handles)failures|=PCI_HANDOFF_DRIVER;
 	if(status==EFI_SUCCESS&&handles){
-		/* A driver Stop can remove child protocols or re-enable bus mastering. */
-		stop_protocol_functions(bs,handles,count);
+		/* Let firmware drivers quiesce through the UEFI driver model. */
 		disconnect_functions(bs,handles,count);
-		stop_protocol_functions(bs,handles,count);
 		bs->free_pool(handles);
 	}
-	pci_bs=bs;
-	stopped_count=stopped_active=0;
-	stop_functions(false);
-	stop_functions(true);
+	/* Count without changing BME; firmware still owns these devices until EBS. */
+	count_functions();
 	handles=NULL;count=0;
 	status=bs->locate_handle_buffer(search_by_protocol,&root_guid,NULL,&count,&handles);
 	if(status==efi_not_found)return window_count?efi_unsupported:EFI_SUCCESS;
@@ -304,12 +296,13 @@ static efi_status quiesce(efi_system_table*st){
 }
 
 bool uefi_loader_stop_pci(void){
-	unsigned previous=stopped_count,active=stopped_active;
+	unsigned int expected = stopped_count;
 	pci_bs=NULL;
 	stopped_count=stopped_active=0;
-	/* Stop every reachable function before any endpoint wait/readback. */
+	/* Stop every reachable function only after ExitBootServices returns. */
 	stop_functions(false);
-	if(stopped_count!=previous)failures|=PCI_HANDOFF_CONFIG;
+	if (stopped_count != expected)
+		failures |= PCI_HANDOFF_CONFIG;
 	stop_functions(true);
 #if defined(__aarch64__)||defined(__arm__)
 	__asm__ volatile("dsb sy":::"memory");
@@ -320,7 +313,8 @@ bool uefi_loader_stop_pci(void){
 #endif
 	int chosen=fdt_path_offset(fdt_phy_address,"/chosen");
 	return chosen>=0&&!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-functions",stopped_count)&&
-		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-disabled",active+stopped_active)&&
+		!fdt_setprop_inplace_u32(fdt_phy_address, chosen,
+			"auxiliaryos,pci-dma-disabled", stopped_active) &&
 		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-failures",failures)&&
 		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-stopped",!failures);
 }

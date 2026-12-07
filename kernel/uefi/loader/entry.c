@@ -104,7 +104,7 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	log_info("UEFI Memory size: %"FMT_S" bytes (%s)",mem,readable_int(buff,mem));
 	PANIC_IF(mem<=MIN_MEMORY,"Memory too small to run kernel");
 	log_info("prepare platform for jump to kernel");
-	/* ConOut may submit PCI DMA (VirtIO GOP); drain it before disabling bus mastering. */
+	/* Disconnect firmware drivers and flush their queues before disabling bus mastering. */
 	log_unregister_flush_cb_by_name("uefi-stdout");
 	uefi_loader_save_network(st);
 	s=uefi_loader_prepare_pci(st);
@@ -113,7 +113,7 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	PANIC_IF(efi_error(s),"Preserve UEFI memory map failed: %s",efi_status_to_string(s));
 	s=exit_boot_services(ih,st,map);
 	if(unlikely(efi_error(s)))return -1;
-	PANIC_IF(!uefi_loader_stop_pci(),"Cannot stop PCI DMA before memory handoff");
+	PANIC_IF(!uefi_loader_stop_pci(), "Cannot stop PCI DMA after firmware exit");
 	/* Firmware wrote these outside the image through its cacheable mappings.
 	 * The new kernel imports the memory map through a noncacheable alias. */
 	cache_wb_inv_data(map->map,map->map_size);

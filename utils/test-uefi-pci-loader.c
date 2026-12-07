@@ -107,9 +107,10 @@ static efi_status efiapi flush(efi_pci_root_bridge_io_protocol*r){
 static efi_status efiapi stall(uintn_t us){service_calls++;delays+=us;return EFI_SUCCESS;}
 static efi_status efiapi exit_callback(efi_handle image,uintn_t key){
 	(void)image;(void)key;
+	if (!(callback_ecam[4] & 4))
+		return EFI_DEVICE_ERROR;
 	callback_ecam[4]|=4;
 	posted=1;callback_ecam[0x4a]=0x20;
-	callback_ecam[4]&=~4;
 	return EFI_SUCCESS;
 }
 static uint32_t property(const char*name){
@@ -125,14 +126,15 @@ static void check_protocol_shutdown(efi_system_table*st){
 	};
 	assert(!efi_error(uefi_loader_prepare_pci(st))&&!window_count);
 	assert(!functions[CHILD].present);
+	assert(flush_count == root_count);
 	for(unsigned i=0;i<5;i++){
-		assert(functions[i].command==3&&functions[i].writes==(i==ENDPOINT?2U:1U));
+		assert(functions[i].command == 7 && functions[i].writes == 0);
 		assert(functions[i].disconnects==(i==BRIDGE||i==ENDPOINT));
 		functions[i].present=false;
 	}
 	assert(uefi_loader_stop_pci());
 	assert(property("auxiliaryos,pci-dma-stopped")==0);
-	puts("PCI loader: cleared removed child without ECAM and stopped restarted endpoint");
+	puts("PCI loader: disconnected firmware drivers without clearing BME");
 }
 static bool stop_checked(void){
 	unsigned calls=service_calls;
@@ -186,9 +188,13 @@ int main(int argc,char**argv){
 	assert(stop_checked());check_reserved(false,PCI_HANDOFF_COVERAGE);
 	assert(property("auxiliaryos,pci-dma-failures")&PCI_HANDOFF_COVERAGE);
 	add_root(tree,1,ecam[1]);
-	posted=3;
+	((uint8_t *)ecam[0])[4] = 7;
+	posted = 3;
 	assert(!efi_error(uefi_loader_prepare_pci(&st)));
-	if(posted||completed!=3||delays){puts("FAIL: preparation host Flush or unexpected fixed delay");return 1;}
+	if (posted || completed != 3 || delays || ((uint8_t *)ecam[0])[4] != 7) {
+		puts("FAIL: preparation host Flush or unexpected BME clear");
+		return 1;
+	}
 	assert(stop_checked());check_reserved(true,0);
 	((uint8_t*)ecam[1])[4]=7;
 	assert(stop_checked());check_reserved(true,0);
@@ -208,15 +214,18 @@ int main(int argc,char**argv){
 		assert(property("auxiliaryos,pci-dma-failures")&PCI_HANDOFF_VC);
 	}
 	*(uint32_t*)(bytes+0x120)=0;
-	bytes[0x0e]=0;bytes[0x4a]=0x20;
+	bytes[0x0e] = 0;
+	bytes[0x4a] = 0x20;
+	bytes[4] = 7;
 	assert(!efi_error(uefi_loader_prepare_pci(&st)));
 	assert(stop_checked());check_reserved(false,PCI_HANDOFF_PENDING);
 	assert(property("auxiliaryos,pci-dma-failures")&PCI_HANDOFF_PENDING);
-	bytes[0x4a]=0;
+	bytes[0x4a] = 0;
+	bytes[4] = 7;
 	assert(!efi_error(uefi_loader_prepare_pci(&st)));
 	callback_ecam=bytes;bs.exit_boot_services=exit_callback;
 	assert(!efi_error(bs.exit_boot_services(NULL,0)));
-	assert(!(bytes[4]&4)&&posted==1);
+	assert((bytes[4] & 4) && posted == 1);
 	assert(stop_checked());check_reserved(false,PCI_HANDOFF_PENDING);
 	assert(property("auxiliaryos,pci-dma-failures")&PCI_HANDOFF_PENDING);
 	/* The delayed write still targets retained firmware-owned memory. */
