@@ -1054,6 +1054,7 @@ run_case(){
 		emulated-input)memory=256;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
+		fat-write-crash)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
 		dropbox)memory=1024;;
 		fuse)memory=256;;
@@ -2585,9 +2586,25 @@ run_klog_boot(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	if ! check_cmdline "$log"||grep -aqE \
+	local fault=0
+	if ! check_cmdline "$log";then
+		fault=1
+	elif [ "$name" = klog-detach ];then
+		if grep -aqE \
+			'Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
+			"$log";then
+			fault=1
+		elif grep -a 'PANIC' "$log"|
+			grep -avE 'PANIC: logfs-selftest (complete ramoops message|ring fallback)'|
+			grep -q .;then
+			fault=1
+		fi
+	elif grep -aqE \
 		'PANIC|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
 		"$log";then
+		fault=1
+	fi
+	if [ "$fault" = 1 ];then
 		echo "FAIL $name: kernel fault"
 		FAILURES=$((FAILURES+1))
 		return 1

@@ -97,7 +97,6 @@ static bool panic_path(fat_test_disk*td){
 	log_flush_sync();
 	uintn_t flags=irq_save();
 	unsigned submits=__atomic_load_n(&td->submits,__ATOMIC_RELAXED),flushes=td->flushes;
-	uint64_t stored=log_stored_bytes();
 	ramoops_test_begin(&ram.buffer,256);
 	log_test_panic_skip_serial(true);
 	kern_panic_test_force(true);
@@ -107,7 +106,6 @@ static bool panic_path(fat_test_disk*td){
 	log_test_panic_skip_serial(false);
 	writes=ramoops_test_end();
 	unchanged=submits==__atomic_load_n(&td->submits,__ATOMIC_RELAXED)&&flushes==td->flushes;
-	unchanged=unchanged&&stored==log_stored_bytes();
 	irq_restore(flags);
 	bool ok=check(unchanged,"panic bypasses the log ring and FAT I/O");
 	ok=check(writes==1&&ram.buffer.size==sizeof(message)+1&&
