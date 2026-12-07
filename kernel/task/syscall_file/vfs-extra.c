@@ -124,9 +124,6 @@ static intn_t sys_utimensat(
 	(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if(flags&~((uintn_t)AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
-	if(path){
-		if((r=syscall_file_path(dirfd,path,flags,&fo)))return -r;
-	}else if(!(fo=fd_get((int)dirfd)))return -EBADF;
 	if(times){
 		if(mm_copy_from_user(mm,values,times,sizeof(values)))r=EFAULT;
 		else for(unsigned i=0;i<2;i++){
@@ -140,6 +137,18 @@ static intn_t sys_utimensat(
 	}else{
 		if(syscall_time_read(&now)!=0)r=EINVAL;
 		else values[0]=values[1]=now;
+	}
+	if (!r && times && values[0].tv_nsec == UTIME_OMIT &&
+	    values[1].tv_nsec == UTIME_OMIT)
+		return 0;
+	if (path) {
+		r = syscall_file_path(dirfd, path, flags, &fo);
+		if (r)
+			return -r;
+	} else {
+		fo = fd_get((int)dirfd);
+		if (!fo)
+			return -EBADF;
 	}
 	if(!r){
 		metadata.fields=0;

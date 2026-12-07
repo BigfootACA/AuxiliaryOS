@@ -17,10 +17,16 @@
 #include <kernel/task/syscall.h>
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
+#include <fcntl.h>
 #include <sys/mount.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <time.h>
+
+#ifndef UTIME_OMIT
+#define UTIME_OMIT 0x3ffffffe
+#endif
 
 static unsigned int passed, failed;
 
@@ -37,27 +43,31 @@ static void check(bool success, const char *description)
 struct vfs_perm_fixture {
 	file *mount;
 	bool mounted;
+	char path[FILE_PATH_MAX];
 };
 
-static bool fixture_open(struct vfs_perm_fixture *fixture)
+static bool fixture_open(struct vfs_perm_fixture *fixture, const char *name)
 {
 	int result;
 
 	if (!fixture)
 		return false;
 	memzero(fixture, sizeof(*fixture));
-	result = file_mkdir(filesystem_get_root(), &fixture->mount,
-				    "vfs-perm-selftest", 0755);
+	result = file_mkdir(filesystem_get_root(), &fixture->mount, name, 0755);
 	if (result)
 		return false;
-	result = filesystem_mount(fixture->mount, "tmpfs",
-					  "vfs-perm-selftest", NULL, NULL);
+	result = filesystem_mount(fixture->mount, "tmpfs", name, NULL, NULL);
 	if (result) {
 		file_unref(fixture->mount);
 		fixture->mount = NULL;
 		return false;
 	}
 	fixture->mounted = true;
+	if (!file_get_path(fixture->mount, fixture->path, sizeof(fixture->path))) {
+		(void)filesystem_umount(fixture->mount);
+		fixture->mounted = false;
+		return false;
+	}
 	return true;
 }
 
@@ -96,6 +106,12 @@ static int nosuid_probe(file *file)
 		!strcmp(file->name, "setid-image") ? 0 : ENOEXEC;
 }
 
+static int nosuid_head(exec_loader *loader)
+{
+	(void)loader;
+	return 0;
+}
+
 static int nosuid_prepare(exec_loader *loader, const exec_request *request,
 				  exec_image *image)
 {
@@ -109,6 +125,7 @@ REGISTER_EXEC_HANDLER(vfs_perm_nosuid) {
 	.name = "vfs-perm-nosuid",
 	.file_access = EXEC_FILE_EXECUTABLE,
 	.probe = nosuid_probe,
+	.load_head = nosuid_head,
 	.prepare = nosuid_prepare,
 };
 
@@ -117,13 +134,11 @@ static void test_nosuid_remount(void)
 	struct vfs_perm_fixture fixture = { 0 };
 	file *image = NULL;
 	exec_image prepared = { 0 };
-	exec_request request = {
-		.path = "/vfs-perm-selftest/setid-image",
-		.format = "vfs-perm-nosuid",
-	};
+	char request_path[FILE_PATH_MAX];
+	exec_request request = { .format = "vfs-perm-nosuid" };
 	int result;
 
-	if (!fixture_open(&fixture)) {
+	if (!fixture_open(&fixture, "vfs-perm-selftest-exec")) {
 		check(false, "create the nosuid remount fixture");
 		return;
 	}
@@ -139,8 +154,14 @@ static void test_nosuid_remount(void)
 		"reopen the set-id executable for inspection");
 	if (!image)
 		goto out;
+	strlcpy(request_path, fixture.path, sizeof(request_path));
+	strlcat(request_path, "/setid-image", sizeof(request_path));
+	request.path = request_path;
 	nosuid_setuid = false;
 	result = exec_image_prepare_request(&request, &prepared);
+	if (result != EAGAIN || !nosuid_setuid)
+		log_error("nosuid writable prepare result=%d setuid=%d", result,
+			  nosuid_setuid);
 	check(result == EAGAIN && nosuid_setuid,
 		"a writable mount applies set-id credentials during exec preparation");
 	exec_image_discard(&prepared);
@@ -150,6 +171,9 @@ static void test_nosuid_remount(void)
 		"the executable handle observes the effective nosuid remount");
 	nosuid_setuid = true;
 	result = exec_image_prepare_request(&request, &prepared);
+	if (result != EAGAIN || nosuid_setuid)
+		log_error("nosuid remounted prepare result=%d setuid=%d", result,
+			  nosuid_setuid);
 	check(result == EAGAIN && !nosuid_setuid,
 		"a nosuid remount suppresses set-id credentials during exec preparation");
 	exec_image_discard(&prepared);
@@ -174,7 +198,7 @@ static void test_shared_mapping_drops_privileges(void)
 	int mapped_fd = -1, protected_fd = -1, result;
 	bool attached = false;
 
-	if (!current || !fixture_open(&fixture)) {
+	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-map")) {
 		check(false, "create the shared mapping privilege fixture");
 		return;
 	}
@@ -184,7 +208,7 @@ static void test_shared_mapping_drops_privileges(void)
 	check(!file_create(fixture.mount, &protected, "mprotect-file",
 				  FILE_RW, 06755),
 		"create a set-id file for shared mprotect");
-	if (!mapped || !protected || !current->files) {
+	if (!mapped || !protected) {
 		check(false, "allocate the shared mapping privilege state");
 		goto out;
 	}
@@ -282,7 +306,7 @@ static void test_readonly_mapping_policy(void)
 	struct page *ref = NULL;
 	bool attached = false;
 
-	if (!current || !fixture_open(&fixture)) {
+	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-ro")) {
 		check(false, "create the read-only mapping fixture");
 		return;
 	}
@@ -303,10 +327,6 @@ static void test_readonly_mapping_policy(void)
 		"remount the mapping fixture read-only");
 	check(file_mount_flags(mapped) & MS_RDONLY,
 		"the mapping handle observes the effective read-only remount");
-	if (!current->files) {
-		check(false, "find the current descriptor table");
-		goto out;
-	}
 	files = fdtable_new();
 	mm = mm_new();
 	if (!files || !mm) {
@@ -382,7 +402,7 @@ static void test_security_xattr_readonly_policy(void)
 	const uintn_t name_address = 0x3c300000;
 	const uintn_t value_address = 0x3c301000;
 
-	if (!current || !fixture_open(&fixture)) {
+	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-xattr")) {
 		check(false, "create the security xattr mount fixture");
 		return;
 	}
@@ -396,10 +416,6 @@ static void test_security_xattr_readonly_policy(void)
 		"open the security xattr fixture before remounting");
 	if (!target)
 		goto out;
-	if (!current->files) {
-		check(false, "allocate the security xattr syscall state");
-		goto out;
-	}
 	files = fdtable_new();
 	mm = mm_new();
 	if (!files || !mm) {
@@ -471,6 +487,46 @@ out:
 	fixture_close(&fixture);
 }
 
+static void test_utimensat_omit_noop(void)
+{
+	static const uintn_t times_address = 0x3c400000;
+	static const uintn_t invalid_path = 0x3c410000;
+	timespec values[2] = {
+		{ .tv_nsec = UTIME_OMIT },
+		{ .tv_nsec = UTIME_OMIT },
+	};
+	task *current = task_current();
+	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
+	int result;
+	bool attached = false;
+
+	if (!current) {
+		check(false, "prepare the utimensat omit fixture");
+		return;
+	}
+	mm = mm_new();
+	if (!mm || mm_map_area(mm, times_address, PAGE_SIZE,
+			       VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+	    mm_copy_to_user(mm, times_address, values, sizeof(values))) {
+		check(false, "prepare the utimensat omit fixture");
+		if (mm)
+			mm_unref(mm);
+		return;
+	}
+	attach_mm(current, mm_ref(mm));
+	attached = true;
+	result = syscall_dispatch(SYS_utimensat, (uintn_t)AT_FDCWD,
+				  invalid_path, times_address, 0, 0, 0);
+	check(result == 0,
+		"utimensat with two UTIME_OMIT values skips path resolution");
+	if (attached) {
+		attach_mm(current, saved_mm);
+		mm_unref(mm);
+	}
+	if (mm)
+		mm_unref(mm);
+}
+
 static int vfs_perm_selftest(void)
 {
 	passed = 0;
@@ -479,6 +535,7 @@ static int vfs_perm_selftest(void)
 	test_shared_mapping_drops_privileges();
 	test_readonly_mapping_policy();
 	test_security_xattr_readonly_policy();
+	test_utimensat_omit_noop();
 	log_info("vfs permission self test done: %u passed, %u failed",
 		 passed, failed);
 	return failed ? EIO : 0;
