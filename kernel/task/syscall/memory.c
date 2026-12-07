@@ -20,6 +20,15 @@
 
 extern void mm_vma_test_note_area_access(mm_struct*mm);
 
+#ifdef CONFIG_FULL_SELFTEST
+static int mprotect_drop_test_error;
+
+void mm_mprotect_test_set_drop_error(int error)
+{
+	mprotect_drop_test_error = error;
+}
+#endif
+
 #define MS_ASYNC      1
 #define MS_INVALIDATE 2
 #define MS_SYNC       4
@@ -203,12 +212,19 @@ static int mprotect_drop_shared_privs(mm_struct *mm, uintn_t start, size_t len)
 		spinlock_unlock(&mm->lock);
 		if (!backing)
 			continue;
-		change = file_perm_change_begin(backing);
-		if (!change) {
-			r = ENOMEM;
-		} else {
-			r = file_drop_privs_locked(backing);
-			file_perm_change_end(change);
+#ifdef CONFIG_FULL_SELFTEST
+		if (mprotect_drop_test_error)
+			r = mprotect_drop_test_error;
+		else
+#endif
+		{
+			change = file_perm_change_begin(backing);
+			if (!change) {
+				r = ENOMEM;
+			} else {
+				r = file_drop_privs_locked(backing);
+				file_perm_change_end(change);
+			}
 		}
 		file_unref(backing);
 		if (r)
@@ -233,6 +249,10 @@ static int mprotect_shared_mount_policy(mm_struct *mm, uintn_t start,
 			return SETERR(ENOMEM);
 		}
 		next = MIN(area->end, end);
+		if (area->flags & VM_NOWRITE) {
+			spinlock_unlock(&mm->lock);
+			return SETERR(EACCES);
+		}
 		if ((area->flags & VM_SHARED) && area->backing &&
 		    area->backing->type == FILE_NORMAL &&
 		    (file_mount_flags(area->backing) & MS_RDONLY)) {
@@ -256,14 +276,14 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 			return -r;
 	}
 	if((r=security_file_mprotect(mm,addr,len,prot)))return -r;
-	r=mm_protect_area(mm,addr,len,prot_of(prot));
-	if (r != 0)
-		return -r;
 	if (prot & PROT_WRITE) {
 		r = mprotect_drop_shared_privs(mm, addr, len);
 		if (r)
 			return -r;
 	}
+	r = mm_protect_area(mm, addr, len, prot_of(prot));
+	if (r != 0)
+		return -r;
 	return 0;
 }
 

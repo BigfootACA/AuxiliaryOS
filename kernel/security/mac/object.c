@@ -64,7 +64,10 @@ static int relabel_method(ipcbus_kcall *call,void *private)
 	if(!file_get_path(input,path,sizeof(path))){error=EINVAL;goto out;}
 	struct file *inode=input;
 	for(;;){
-		if(inode->url_view||(inode->fs&&(inode->fs->mount_flags&MS_RDONLY))){error=EROFS;goto out;}
+		if (inode->url_view || (file_mount_flags(inode) & MS_RDONLY)) {
+			error = EROFS;
+			goto out;
+		}
 		if(!inode->alias_of)break;
 		inode=inode->alias_of;
 	}

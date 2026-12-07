@@ -300,6 +300,9 @@ extern int mm_break_cow(mm_struct*mm,vm_area*area,uintn_t addr);
 
 // kernel/mm/vma.c: change the protection of an existing range
 extern int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot);
+#ifdef CONFIG_FULL_SELFTEST
+extern void mm_mprotect_test_set_drop_error(int error);
+#endif
 
 /* Release present pages while keeping the regions themselves. */
 extern int mm_discard_area(mm_struct*mm,uintn_t start,size_t len);

@@ -59,6 +59,10 @@ int mac_object_test(void)
 	strlcpy(task->aux_role_unit,"confd",sizeof(task->aux_role_unit));
 	bool valid=true;
 	file *input=NULL,*node=NULL,*device=NULL;
+	file *relabel_mount = NULL, *relabel_file = NULL;
+	file *bind_target = NULL, *bind_file = NULL;
+	bool relabel_mounted = false, bind_mounted = false;
+	char bind_path[FILE_PATH_MAX];
 	const void *builtin=NULL;size_t size=0;
 	void *data=NULL;
 	error=kifs_image_file("/etc/security/policy.bin",&builtin,&size);
@@ -97,9 +101,82 @@ int mac_object_test(void)
 		valid&=!call_refs("Relabel",node,NULL,EOPNOTSUPP);
 		node->fs=fs;
 	}
+	if (!error) {
+		error = file_mkdir(filesystem_get_root(), &relabel_mount,
+			"mac-relabel-mount", 0755);
+		if (!error) {
+			error = filesystem_mount(relabel_mount, "tmpfs", "mac-relabel",
+				NULL, NULL);
+			relabel_mounted = !error;
+		}
+		if (!error) {
+			error = file_create(relabel_mount, &relabel_file,
+				"target", FILE_RW, 0644);
+		}
+		if (!error) {
+			file_unref(relabel_file);
+			relabel_file = NULL;
+			error = file_open(relabel_mount, &relabel_file, "target", FILE_READ);
+		}
+		if (!error) {
+			valid &= !call_refs("Relabel", relabel_file, NULL, 0);
+			if (filesystem_remount(relabel_mount,
+				MS_REMOUNT | MS_RDONLY) != 0) {
+				error = EIO;
+			} else {
+				valid &= !call_refs("Relabel", relabel_file, NULL, EROFS);
+				if (filesystem_remount(relabel_mount, MS_REMOUNT) != 0)
+					error = EIO;
+			}
+		}
+	}
+	if (!error) {
+		error = file_mkdir(filesystem_get_root(), &bind_target,
+			"mac-relabel-bind", 0755);
+		if (!error) {
+			error = filesystem_bind(relabel_mount, bind_target, false);
+			bind_mounted = !error;
+		}
+		if (!error && filesystem_remount(bind_target,
+			MS_BIND | MS_REMOUNT | MS_RDONLY) != 0)
+			error = EIO;
+		if (!error) {
+			if (!file_get_path(bind_target, bind_path, sizeof(bind_path)) ||
+				strlcat(bind_path, "/target", sizeof(bind_path)) >=
+					 sizeof(bind_path)) {
+				error = ENAMETOOLONG;
+			} else {
+				error = file_open(NULL, &bind_file, bind_path, FILE_READ);
+			}
+			if (!error)
+				valid &= !call_refs("Relabel", bind_file, NULL, EROFS);
+		}
+	}
 	if(!error)error=file_open(NULL,&device,"/dev/null",FILE_RW);
 	if(!error)valid&=!call_refs("Relabel",device,NULL,EOPNOTSUPP);
 	if(device)file_unref(device);
+	if (bind_file)
+		file_unref(bind_file);
+	if (bind_mounted) {
+		(void)filesystem_umount(bind_target);
+		bind_mounted = false;
+	}
+	if (bind_target) {
+		(void)file_remove(bind_target);
+		file_unref(bind_target);
+	}
+	if (relabel_file) {
+		(void)file_remove(relabel_file);
+		file_unref(relabel_file);
+	}
+	if (relabel_mounted) {
+		(void)filesystem_umount(relabel_mount);
+		relabel_mounted = false;
+	}
+	if (relabel_mount) {
+		(void)file_remove(relabel_mount);
+		file_unref(relabel_mount);
+	}
 	if(node){file_remove(node);file_unref(node);}
 	if(input)file_unref(input);
 	free(data);

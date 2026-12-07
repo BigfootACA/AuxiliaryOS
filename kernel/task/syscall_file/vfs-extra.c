@@ -138,7 +138,9 @@ static intn_t sys_utimensat(
 		if(syscall_time_read(&now)!=0)r=EINVAL;
 		else values[0]=values[1]=now;
 	}
-	if (!r && times && values[0].tv_nsec == UTIME_OMIT &&
+	if (r)
+		return -r;
+	if (times && values[0].tv_nsec == UTIME_OMIT &&
 	    values[1].tv_nsec == UTIME_OMIT)
 		return 0;
 	if (path) {

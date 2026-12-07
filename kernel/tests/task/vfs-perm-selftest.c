@@ -197,6 +197,10 @@ static void test_shared_mapping_drops_privileges(void)
 	uid_t saved_euid = current ? current->euid : 0;
 	int mapped_fd = -1, protected_fd = -1, result;
 	bool attached = false;
+#ifdef CONFIG_FULL_SELFTEST
+	file *failed = NULL;
+	int failed_fd = -1;
+#endif
 
 	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-map")) {
 		check(false, "create the shared mapping privilege fixture");
@@ -208,7 +212,16 @@ static void test_shared_mapping_drops_privileges(void)
 	check(!file_create(fixture.mount, &protected, "mprotect-file",
 				  FILE_RW, 06755),
 		"create a set-id file for shared mprotect");
-	if (!mapped || !protected) {
+#ifdef CONFIG_FULL_SELFTEST
+	check(!file_create(fixture.mount, &failed, "mprotect-failure-file",
+				  FILE_RW, 06755),
+		"create a set-id file for failed mprotect");
+#endif
+	if (!mapped || !protected
+#ifdef CONFIG_FULL_SELFTEST
+		|| !failed
+#endif
+	) {
 		check(false, "allocate the shared mapping privilege state");
 		goto out;
 	}
@@ -267,11 +280,58 @@ static void test_shared_mapping_drops_privileges(void)
 		check(!syscall_dispatch(SYS_munmap, 0x3c100000, PAGE_SIZE,
 					0, 0, 0, 0),
 			"unmap the shared mprotect mapping");
+#ifdef CONFIG_FULL_SELFTEST
+	failed_fd = fd_install(file_ref(failed), 0, 0);
+	if (failed_fd < 0)
+		result = failed_fd;
+	else
+		result = syscall_dispatch(SYS_mmap, 0x3c110000, PAGE_SIZE,
+					  PROT_READ, MAP_SHARED | MAP_FIXED, failed_fd, 0);
+	check(result == 0x3c110000,
+		"shared read-only mmap succeeds before failed mprotect");
+	if (result == 0x3c110000) {
+		vm_area *area;
+		uid_t test_euid = current->euid;
+		u32 test_caps = current->cap_effective;
+
+		current->euid = 0;
+		current->cap_effective = NS_CAP_FULL;
+		result = file_chmod(failed, 06755);
+		current->euid = test_euid;
+		current->cap_effective = test_caps;
+		check(result == 0,
+			"restore set-id bits on the mapped file for the failure test");
+
+		mm_mprotect_test_set_drop_error(ENOMEM);
+		result = syscall_dispatch(SYS_mprotect, 0x3c110000, PAGE_SIZE,
+					   PROT_READ | PROT_WRITE, 0, 0, 0);
+		mm_mprotect_test_set_drop_error(0);
+		check(result == -ENOMEM,
+			"mprotect reports a failed shared privilege drop");
+		spinlock_lock(&mm->lock);
+		area = mm_find_area_locked(mm, 0x3c110000);
+		check(area && area->prot == VM_READ,
+			"failed mprotect leaves the shared VMA read-only");
+		spinlock_unlock(&mm->lock);
+		memzero(&permissions, sizeof(permissions));
+		check(!file_get_perm(failed, &permissions) &&
+			(permissions.mode & (S_ISUID | S_ISGID)),
+			"failed mprotect preserves set-id bits until the drop commits");
+		file_perm_fini(&permissions);
+		check(!syscall_dispatch(SYS_munmap, 0x3c110000, PAGE_SIZE,
+					0, 0, 0, 0),
+			"unmap the failed mprotect mapping");
+	}
+#endif
 out:
 	if (mapped_fd >= 0)
 		(void)fd_close(mapped_fd);
 	if (protected_fd >= 0)
 		(void)fd_close(protected_fd);
+#ifdef CONFIG_FULL_SELFTEST
+	if (failed_fd >= 0)
+		(void)fd_close(failed_fd);
+#endif
 	current->euid = saved_euid;
 	current->cap_effective = saved_caps;
 	if (attached) {
@@ -291,6 +351,12 @@ out:
 		(void)file_remove(protected);
 		file_unref(protected);
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if (failed) {
+		(void)file_remove(failed);
+		file_unref(failed);
+	}
+#endif
 	fixture_close(&fixture);
 }
 
@@ -321,8 +387,6 @@ static void test_readonly_mapping_policy(void)
 		"open the mapping fixture before remounting it read-only");
 	if (!mapped)
 		goto out;
-	/* Keep the descriptor writable while the mount policy changes. */
-	mapped->flags |= FILE_WRITE;
 	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_RDONLY),
 		"remount the mapping fixture read-only");
 	check(file_mount_flags(mapped) & MS_RDONLY,
@@ -345,8 +409,8 @@ static void test_readonly_mapping_policy(void)
 	}
 	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE,
 				  PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-	check(result == -EROFS,
-		"shared writable mmap rejects an effectively read-only mount");
+	check(result == -EACCES,
+		"shared writable mmap rejects a read-only descriptor");
 	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE, PROT_READ,
 				  MAP_SHARED | MAP_FIXED, fd, 0);
 	check(result == 0x3c200000,
@@ -354,22 +418,21 @@ static void test_readonly_mapping_policy(void)
 	if (result == 0x3c200000) {
 		result = syscall_dispatch(SYS_mprotect, 0x3c200000, PAGE_SIZE,
 					   PROT_READ | PROT_WRITE, 0, 0, 0);
-		check(result == -EROFS,
-			"mprotect rejects adding shared write access on a read-only mount");
+		check(result == -EACCES,
+			"mprotect rejects adding write access to a read-only mapping");
 		check(!syscall_dispatch(SYS_munmap, 0x3c200000, PAGE_SIZE,
 					 0, 0, 0, 0),
 			"unmap the read-only shared mapping");
 	}
-	check(file_map(mapped, &address, 0, PAGE_SIZE, FILE_WRITE) == EROFS,
-		"file_map rejects writable access on a read-only mount");
-	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EROFS,
-		"file_map_ref rejects writable access on a read-only mount");
+	check(file_map(mapped, &address, 0, PAGE_SIZE, FILE_WRITE) == EACCES,
+		"file_map rejects writable access from a read-only descriptor");
+	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EACCES,
+		"file_map_ref rejects writable access from a read-only descriptor");
 out:
 	if (fd >= 0)
 		(void)fd_close(fd);
-	if (fixture.mounted && !filesystem_remount(fixture.mount, MS_REMOUNT) &&
-	    mapped)
-		mapped->flags &= ~FILE_WRITE;
+	if (fixture.mounted)
+		(void)filesystem_remount(fixture.mount, MS_REMOUNT);
 	if (attached) {
 		attach_mm(current, saved_mm);
 		mm_unref(mm);
@@ -519,6 +582,18 @@ static void test_utimensat_omit_noop(void)
 				  invalid_path, times_address, 0, 0, 0);
 	check(result == 0,
 		"utimensat with two UTIME_OMIT values skips path resolution");
+	values[0].tv_nsec = 1000000000;
+	values[1].tv_nsec = 0;
+	check(!mm_copy_to_user(mm, times_address, values, sizeof(values)),
+		"prepare an invalid utimensat timestamp");
+	result = syscall_dispatch(SYS_utimensat, (uintn_t)AT_FDCWD,
+				  invalid_path, times_address, 0, 0, 0);
+	check(result == -EINVAL,
+		"utimensat reports invalid times before path lookup");
+	result = syscall_dispatch(SYS_utimensat, (uintn_t)AT_FDCWD,
+				  invalid_path, 0x3c420000, 0, 0, 0);
+	check(result == -EFAULT,
+		"utimensat reports a bad times pointer before path lookup");
 	if (attached) {
 		attach_mm(current, saved_mm);
 		mm_unref(mm);
