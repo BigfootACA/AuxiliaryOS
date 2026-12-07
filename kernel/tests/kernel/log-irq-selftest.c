@@ -8,6 +8,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/tests/selftest.h>
@@ -524,8 +525,45 @@ static int serial_replay_backpressure_test(void){
 	return result.failed?EIO:0;
 }
 
+typedef struct panic_emit_test{
+	char marker[80];
+	unsigned lines,formatted;
+}panic_emit_test;
+
+static bool panic_emit_capture(log_level level,const char*str,size_t len,void*data){
+	panic_emit_test*t=data;
+	(void)level;(void)len;
+	if(strstr(str,t->marker)){
+		t->lines++;
+		if(str[0]=='['&&strstr(str,"EMERG: "))t->formatted++;
+	}
+	return true;
+}
+
+static int panic_emit_test_run(void){
+	panic_emit_test t={0};
+	log_irq_test result={0};
+	log_backend*backend;
+	snprintf(t.marker,sizeof(t.marker),"panic-emit-selftest-%llu",
+		(unsigned long long)timer_read_tick());
+	backend=log_register_flush_cb_panic_safe("panic-emit-test",LOG_EMERG,
+		panic_emit_capture,&t);
+	if(!check(&result,backend!=NULL,"register panic-safe test backend"))return EIO;
+	log_test_panic_skip_serial(false);
+	kern_panic_test_force(true);
+	log_emerg("%s",t.marker);
+	kern_panic_test_force(false);
+	check(&result,t.lines==1,"panic log reaches a panic-safe backend exactly once");
+	check(&result,t.formatted==1,"panic log keeps its timestamp and level header");
+	check(&result,!log_unregister_flush_cb(backend),"remove panic-safe test backend");
+	log_info("=== Logger panic emission self test: %u passed, %u failed ===",
+		result.checks-result.failed,result.failed);
+	return result.failed?EIO:0;
+}
+
 REGISTER_DRIVER_SELFTEST(log_serial_replay,"log-serial-replay","Serial and display replay IRQ self test",serial_replay_test_run,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_serial_replay_backpressure,"log-serial-replay-backpressure","Bounded display replay self test",serial_replay_backpressure_test,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(log_panic_emit,"log-panic-emit","Panic log emission self test",panic_emit_test_run,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_errno,"log-irq-errno","Logger task errno IRQ self test",errno_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_buffer,"log-irq-buffer","Logger buffer IRQ self test",buffer_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_flush,"log-irq-flush","Logger flush IRQ self test",flush_test,SELFTEST_DEFAULT);

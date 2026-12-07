@@ -25,9 +25,12 @@ static void log_print_split(int skip,bool flush,log_level level,const char*str,s
 	while(len){
 		chunk=MIN(len,LOG_RECORD_MAX-129U);
 		if(unlikely(kern_panic_in_progress())){
-			/* The ring is the durable path; a backend may accept only a prefix. */
-			(void)log_buffer_write(level,str,chunk);
-			if(!log_panic_write(str,chunk))
+			enum log_panic_flush_result result;
+			/* Flush the ring so the formatted record reaches backends once. */
+			if(!log_buffer_write(level,str,chunk))result=LOG_PANIC_FLUSH_RAW;
+			else result=log_panic_flush();
+			/* A deferred record stays in the ring for the next panic flush. */
+			if(result==LOG_PANIC_FLUSH_RAW&&!log_panic_write(str,chunk))
 				(void)log_panic_ramoops_write(str,chunk);
 			str+=chunk;
 			len-=chunk;

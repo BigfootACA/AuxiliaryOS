@@ -426,16 +426,16 @@ static bool log_emit_backend(log_backend*backend,log_level level,const char*line
 	return ok;
 }
 
-static void log_emit(log_rec*item,log_backend*only){
+static bool log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
 	size_t len;
 	uintn_t irq_flags=0;
 	bool panic=kern_panic_in_progress();
 	bool panic_seen=false,panic_ok=true,formatted=false,locked=false;
 	static char line[LOG_RECORD_MAX];
-	if(unlikely(!log_check_item(item)))return;
+	if(unlikely(!log_check_item(item)))return true;
 	if(panic){
-		if(spinlock_trylock(&emit_lock)!=0)return;
+		if(spinlock_trylock(&emit_lock)!=0)return false;
 		locked=true;
 	}else irq_flags=spinlock_lock_irqsave(&emit_lock);
 	log_test_irq_window(LOG_TEST_RECORD_BEGIN);
@@ -476,6 +476,7 @@ out:
 	if(locked)spinlock_unlock(&emit_lock);
 	else spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 	log_test_irq_window(LOG_TEST_RECORD_GAP);
+	return true;
 }
 
 /*
@@ -485,7 +486,7 @@ out:
  * dropping log_lock because a slow backend can otherwise let producers wrap
  * the ring and overwrite the record while it is being formatted.
  */
-static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
+static bool log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 	static uint64_t snapshot_words[LOG_RECORD_MAX/sizeof(uint64_t)];
 	log_rec*snapshot=(log_rec*)snapshot_words;
 	log_rec*r;
@@ -499,27 +500,28 @@ static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 		if(pos<log_tail)pos=log_tail;
 		if(pos>=to||pos>=log_head){
 			spinlock_unlock_irqrestore(&log_lock,flags);
-			return;
+			return true;
 		}
 		r=LOG_RING_AT(pos);
 		size=r->size;
 		if(unlikely(!log_record_size_valid(pos,r))){
 			spinlock_unlock_irqrestore(&log_lock,flags);
-			return;
+			return true;
 		}
 		text=r->magic==LOG_ITEM_MAGIC;
 		if(text){
 			if(unlikely(size>sizeof(snapshot_words))){
 				spinlock_unlock_irqrestore(&log_lock,flags);
-				return;
+				return true;
 			}
 			memcpy(snapshot,r,size);
 		}
 		spinlock_unlock_irqrestore(&log_lock,flags);
 		// a padding record has no text, it only fills a gap
-		if(text)log_emit(snapshot,only);
+		if(text&&!log_emit(snapshot,only))return false;
 		pos+=size;
 	}
+	return true;
 }
 
 static void log_backend_reflush_locked(log_backend*backend){
@@ -824,12 +826,7 @@ static void log_flush(bool wait){
 	bool panic=kern_panic_in_progress();
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
 	if(panic){
-		if(spinlock_trylock(&log_lock)!=0)return;
-		from=log_flushed,to=log_head;
-		log_flushed=to;
-		log_flushed_sequence=log_next_sequence;
-		spinlock_unlock(&log_lock);
-		if(from<to)log_emit_range(from,to,NULL);
+		(void)log_panic_flush();
 		return;
 	}
 	if(!log_flush_claim(wait))return;
@@ -896,6 +893,24 @@ void log_flush_sync(void){
 
 void log_flush_try(void){
 	log_flush(false);
+}
+
+enum log_panic_flush_result log_panic_flush(void){
+	uint64_t from,to;
+	bool skip=false;
+	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())
+		return LOG_PANIC_FLUSH_DEFERRED;
+	if(spinlock_trylock(&log_lock)!=0)return LOG_PANIC_FLUSH_DEFERRED;
+	from=log_flushed,to=log_head;
+	log_flushed=to;
+	log_flushed_sequence=log_next_sequence;
+	spinlock_unlock(&log_lock);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+	skip=__atomic_load_n(&test_panic_skip_serial,__ATOMIC_ACQUIRE);
+#endif
+	if(skip)return LOG_PANIC_FLUSH_RAW;
+	if(from>=to)return LOG_PANIC_FLUSH_DELIVERED;
+	return log_emit_range(from,to,NULL)?LOG_PANIC_FLUSH_DELIVERED:LOG_PANIC_FLUSH_RAW;
 }
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
