@@ -126,7 +126,8 @@ static int tsens_set_high_trip(
 	uintn_t flags;
 	int decicelsius;
 	if(unlikely(!tsens||channel<tsens->sensor_base||channel>=tsens->sensor_base+tsens->sensors))return EINVAL;
-	if(millidegrees<tsens->variant->trip_min||millidegrees>tsens->variant->trip_max)return ERANGE;
+	/* A trip outside what the hardware can hold arms its nearest threshold, which the zone poll then re-evaluates. */
+	millidegrees=MIN(MAX(millidegrees,tsens->variant->trip_min),tsens->variant->trip_max);
 	decicelsius=millidegrees/100;
 	bit=(uint32_t)BIT(channel);
 	flags=spinlock_lock_irqsave(&tsens->lock);
