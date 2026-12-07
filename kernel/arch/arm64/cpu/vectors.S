@@ -138,6 +138,7 @@ DECL_ASM_FUNC(exception_proc)
 	mov x0, x26
 	mov x1, x27
 	bl trap_handler
+	msr daifset, #DAIF_WR_IRQ_BIT
 
 	// restore vfp registers
 	add sp,  x27, #0x110 // offsetof(cpu_context,arm64.v0)

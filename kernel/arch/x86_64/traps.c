@@ -119,6 +119,7 @@ void x86_trap_handler(cpu_context*ctx){
 	if(r->vector==14&&x86_tlb_test_fault(ctx))return;
 	struct trap_cpu*s=current_traps();
 	bool user=(r->cs&3)==3;
+	bool user_sync=user&&(r->vector<32||r->vector==0x80);
 	task*t=task_current();
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->size!=X86_CONTEXT_SIZE||
 		((uintn_t)r->fx&15),"invalid x86 trap frame");
@@ -129,6 +130,12 @@ void x86_trap_handler(cpu_context*ctx){
 		return;
 	}
 	if(user&&t)t->user_frame=ctx;
+	/* SYSCALL and synchronous faults clear IF on entry.  Once the frame is
+	 * saved this is normal task context; external IRQ vectors stay masked for
+	 * their handler. */
+	if(user_sync){
+		arch_local_irq_enable();
+	}
 	if(user&&r->vector==0x80&&!s->context_tested){
 		s->context_tested=true;
 		if(cmdline_lookup("x86_context_selftest")>=0){

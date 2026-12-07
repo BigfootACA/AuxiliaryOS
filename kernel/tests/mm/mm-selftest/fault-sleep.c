@@ -106,8 +106,8 @@ __attribute__((noinline)) void test_user_fault_sleep_context(void){
 	if(!fault_check(child!=NULL,"create the userspace fault probe"))goto out;
 	if(task_start(child)){task_free(child);child=NULL;check(false,"start the user fault probe");goto out;}
 	if(fault_check(!wait_for_completion_timeout(&fixture->entered,2000),"real exception reaches the blocking file reader")){
-		check(fixture->user_exception&&fixture->unlocked&&fixture->irq_masked,
-			"IRQ-masked user exception drops mm->lock before file I/O");
+		check(fixture->user_exception&&fixture->unlocked&&!fixture->irq_masked,
+			"user exception enables IRQs before file I/O");
 		bool lock_free=spinlock_trylock(&fixture->mm->lock)==0;
 		check(lock_free&&!fixture->resumed,"another task runs and acquires mm->lock while the fault waits");
 		if(lock_free)spinlock_unlock(&fixture->mm->lock);

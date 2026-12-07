@@ -96,6 +96,8 @@ DECL_ASM_FUNC(arch_trap_vector)
 	mv a0,sp
 	csrr a1,scause
 	call arch_trap_handler
+	li t0,(1<<1)
+	csrs sstatus,t0
 	addi a0,sp,CTX_OFF_RISCV_FP
 	call riscv_fp_restore
 	RISCV_LOAD t0,CTX_OFF_RISCV_PC(sp)

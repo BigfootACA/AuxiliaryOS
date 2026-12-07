@@ -88,6 +88,7 @@ END_ASM_FUNC(x86_syscall_entry)
 	movq %rsp,%rdi
 	call x86_trap_handler
 .Lreturn:
+	cli
 	movq 72(%rsp),%rax
 	movq %rax,X86_TRAP_RIP(%rsp)
 	movq 160(%rsp),%rax

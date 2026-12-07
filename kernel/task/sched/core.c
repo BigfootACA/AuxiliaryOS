@@ -139,7 +139,7 @@ bool sched_is_enabled(void){
 	return __atomic_load_n(&sched_enabled,__ATOMIC_ACQUIRE);
 }
 
-/* System calls run with CPU interrupts masked and may still block; an open spinlock or irq_save() section may not. */
+/* Blocking is valid in task context; open spinlock or irq_save() sections are not. */
 bool sched_can_block(void){
 	task*t;
 	cpu*c;

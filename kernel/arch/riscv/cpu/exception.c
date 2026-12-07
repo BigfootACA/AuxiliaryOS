@@ -14,6 +14,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/signal.h>
+#include<irqflags.h>
 #include<exception.h>
 #include<platform.h>
 #include<tlb.h>
@@ -43,11 +44,20 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 	bool user=!!(ctx->riscv.sstatus&RISCV_SSTATUS_SPP)==false;
 	task*t=task_current();
 	syscall_result result=SYSCALL_NOT_HANDLED;
+	bool user_sync=user&&!(cause&RISCV_SCAUSE_INTR);
 	if(user&&t)t->user_frame=ctx;
+	/* Synchronous traps enter with SIE clear.  They are task context, so
+	 * enable local interrupts before running a syscall or resolving a fault.
+	 * External interrupts remain masked while their handler runs. */
+	if(user_sync){
+		arch_local_irq_enable();
+	}
 	if(!(cause&RISCV_SCAUSE_INTR)){
 		#if defined(CONFIG_MM_SELFTEST)&&__riscv_xlen==64
 		extern bool riscv_tlb_test_fault(cpu_context*context);
-		if(riscv_tlb_test_fault(ctx))return;
+		if(riscv_tlb_test_fault(ctx)){
+			return;
+		}
 		#endif
 		if((result=syscall_handle(ctx))!=SYSCALL_NOT_HANDLED){
 			if(ctx->riscv.pc==ctx->riscv.sepc)ctx->riscv.pc+=4;

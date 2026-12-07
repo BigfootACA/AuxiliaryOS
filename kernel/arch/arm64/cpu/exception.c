@@ -39,6 +39,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/signal.h>
 #include<kernel/core/irq.h>
+#include<irqflags.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
@@ -506,6 +507,8 @@ static void trap_timing_account(uint64_t start,uint64_t dispatched){
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){
+	bool user_sync=(type&EXC_EL_MASK)==EXC_EL_LOW&&
+		(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC;
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&ctx&&ctx->arch==ARCH_ARM64)
 		arm64_spectre_entry(&ctx->arm64.spsr);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_exit(task_current());
@@ -522,6 +525,15 @@ void trap_handler(exception_type type,cpu_context*ctx){
 		}
 	}
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+	/*
+	 * ARM exception entry masks IRQs before it reaches the vector.  A
+	 * synchronous trap from EL0 is ordinary task context, so leave that
+	 * short entry critical section before dispatching a syscall or fault.
+	 * IRQ exceptions themselves stay masked until irq_handle() completes.
+	 */
+	if(user_sync){
+		arch_local_irq_enable();
+	}
 	syscall_result result=trap_dispatch(type,ctx);
 	uint64_t dispatched=timed?arm_read_cntvct():0;
 	// everything below only applies on the way back out to user mode
