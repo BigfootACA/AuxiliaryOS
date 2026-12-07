@@ -524,7 +524,9 @@ static void display_screen_flushed(screen*scr,int result){
 		return;
 	}
 	if(result){
-		display_frame_done(display->dev,display_frame_now_ns(),result<0?-result:result);
+		/* A refused flush is no failed frame: reporting it latches the clock and every later present fails. */
+		if(result!=EBUSY&&result!=EAGAIN)
+			display_frame_done(display->dev,display_frame_now_ns(),result<0?-result:result);
 		return;
 	}
 	display_notify(display->dev,DISPLAY_NOTIFY_COMMIT_DONE);

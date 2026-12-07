@@ -191,6 +191,12 @@ void test_display_frame_events(void){
 	display_frame_tick(&f->dev,DISPLAY_FRAME_VBLANK,display_frame_now_ns());
 	flush_work(&f->display.display.frame_clock->work);
 	check(f->grants==2,"canceled demand does not render");
+	f->lost=0;
+	f->display.display.screen.flush_complete(&f->display.display.screen,EBUSY);
+	f->display.display.screen.flush_complete(&f->display.display.screen,EAGAIN);
+	flush_work(&f->display.display.frame_clock->work);
+	check(!f->lost&&!display_frame_get(&f->dev,&after)&&!after.error,
+		"a refused flush leaves the frame clock without an error");
 	check(!display_mode_set(&f->dev,1),"fake mode switches through the legacy synchronous API");
 	flush_work(&f->display.display.frame_clock->work);
 	check(!display_frame_get(&f->dev,&after)&&after.generation!=before.generation&&
