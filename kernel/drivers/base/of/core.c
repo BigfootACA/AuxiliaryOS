@@ -79,7 +79,6 @@ char*of_read_string_index(of_node*node,const char*name,int id,size_t*length){
 }
 
 int of_read_u8_index(of_node*node,const char*name,int id,uint8_t*val){
-	if(val)*val=0;
 	if(unlikely(!of_node_is_valid(node)||!name))return -FDT_ERR_NOTFOUND;
 	int length;
 	const uint8_t*prop=of_get_property(node,name,&length);
@@ -90,7 +89,6 @@ int of_read_u8_index(of_node*node,const char*name,int id,uint8_t*val){
 }
 
 int of_read_u16_index(of_node*node,const char*name,int id,uint16_t*val){
-	if(val)*val=0;
 	if(unlikely(!of_node_is_valid(node)||!name))return -FDT_ERR_NOTFOUND;
 	int length;
 	const uint8_t*prop=of_get_property(node,name,&length);
@@ -103,7 +101,6 @@ int of_read_u16_index(of_node*node,const char*name,int id,uint16_t*val){
 }
 
 int of_read_u32_index(of_node*node,const char*name,int id,uint32_t*val){
-	if(val)*val=0;
 	if(unlikely(!of_node_is_valid(node)||!name))return -FDT_ERR_NOTFOUND;
 	int length;
 	const uint8_t*prop=of_get_property(node,name,&length);
@@ -116,7 +113,6 @@ int of_read_u32_index(of_node*node,const char*name,int id,uint32_t*val){
 }
 
 int of_read_u64_index(of_node*node,const char*name,int id,uint64_t*val){
-	if(val)*val=0;
 	if(unlikely(!of_node_is_valid(node)||!name))return -FDT_ERR_NOTFOUND;
 	int length;
 	const uint8_t*prop=of_get_property(node,name,&length);
@@ -129,7 +125,6 @@ int of_read_u64_index(of_node*node,const char*name,int id,uint64_t*val){
 }
 
 int of_read_un_index(of_node*node,const char*name,int id,uintn_t*val){
-	if(val)*val=0;
 	if(unlikely(!of_node_is_valid(node)||!name))return -FDT_ERR_NOTFOUND;
 	#if BIT_LEN==64
 	return of_read_u64_index(node,name,id,(uint64_t*)val);

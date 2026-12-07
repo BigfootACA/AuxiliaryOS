@@ -162,10 +162,12 @@ static int rk_apply_state_node(struct rockchip_pinctrl*info,of_node*node){
 			uint32_t bank_num,pin,mux,phandle;
 			struct rockchip_pin_bank*bank;
 			of_node config;
-			of_read_u32_index(node,"rockchip,pins",i,&bank_num);
-			of_read_u32_index(node,"rockchip,pins",i+1,&pin);
-			of_read_u32_index(node,"rockchip,pins",i+2,&mux);
-			of_read_u32_index(node,"rockchip,pins",i+3,&phandle);
+			if(
+				of_read_u32_index(node,"rockchip,pins",i,&bank_num)||
+				of_read_u32_index(node,"rockchip,pins",i+1,&pin)||
+				of_read_u32_index(node,"rockchip,pins",i+2,&mux)||
+				of_read_u32_index(node,"rockchip,pins",i+3,&phandle)
+			)return EINVAL;
 			bank=rk_bank_by_num(info,bank_num);
 			of_find_node_by_phandle(node,phandle,&config);
 			if((r=rk_set_mux(bank,pin,mux))!=0)return r;

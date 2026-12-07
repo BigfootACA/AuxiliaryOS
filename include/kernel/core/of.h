@@ -57,6 +57,7 @@ extern char*of_read_string(of_node*node,const char*name,size_t*length);
 extern char*of_read_string_index(of_node*node,const char*name,int id,size_t*length);
 #endif
 #if defined(HAVE_uint8_t)
+/* Numeric reads update the output only when the property decodes successfully. */
 extern int of_read_u8(of_node*node,const char*name,uint8_t*val);
 extern int of_read_u8_index(of_node*node,const char*name,int id,uint8_t*val);
 #endif

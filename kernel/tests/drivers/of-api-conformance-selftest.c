@@ -38,6 +38,8 @@ static void check_numbers(of_node*node,of_node*ref,const char*name){
 	check(of_count_u64(node,name)==of_count_u64(ref,name),"count u64");
 	check(of_count_un(node,name)==of_count_un(ref,name),"count native");
 	for(int i=-1;i<5;i++){
+		a8=b8=0xa8;a16=b16=0xa16;a32=b32=0xa32;
+		a64=b64=0xa64;an=bn=(uintn_t)0xa6;
 		check(of_read_u8_index(node,name,i,&a8)==of_read_u8_index(ref,name,i,&b8)&&a8==b8,"read u8 index");
 		check(of_read_u16_index(node,name,i,&a16)==of_read_u16_index(ref,name,i,&b16)&&a16==b16,"read u16 index");
 		check(of_read_u32_index(node,name,i,&a32)==of_read_u32_index(ref,name,i,&b32)&&a32==b32,"read u32 index");
@@ -49,6 +51,24 @@ static void check_numbers(of_node*node,of_node*ref,const char*name){
 	check(of_read_u32(node,name,&a32)==of_read_u32(ref,name,&b32)&&a32==b32,"read u32");
 	check(of_read_u64(node,name,&a64)==of_read_u64(ref,name,&b64)&&a64==b64,"read u64");
 	check(of_read_un(node,name,&an)==of_read_un(ref,name,&bn)&&an==bn,"read native");
+}
+
+static void check_failed_reads_preserve(of_node*node){
+	uint8_t u8=0x18;
+	uint16_t u16=0x1829;
+	uint32_t u32=0x18293847;
+	uint64_t u64=0x1829384758697a8bULL;
+	uintn_t un=(uintn_t)0x18293847;
+	check(of_read_u8(node,"missing",&u8)==-FDT_ERR_NOTFOUND&&u8==0x18,
+		"missing u8 leaves output untouched");
+	check(of_read_u16(node,"missing",&u16)==-FDT_ERR_NOTFOUND&&u16==0x1829,
+		"missing u16 leaves output untouched");
+	check(of_read_u32(node,"missing",&u32)==-FDT_ERR_NOTFOUND&&u32==0x18293847,
+		"missing u32 leaves output untouched");
+	check(of_read_u64(node,"missing",&u64)==-FDT_ERR_NOTFOUND&&u64==0x1829384758697a8bULL,
+		"missing u64 leaves output untouched");
+	check(of_read_un(node,"missing",&un)==-FDT_ERR_NOTFOUND&&un==(uintn_t)0x18293847,
+		"missing native read leaves output untouched");
 }
 
 static bool in_blob(fdt blob,const void*value){
@@ -321,7 +341,21 @@ static int check_edges(void){
 			of_node_equal(&node,&other),"compatible prefix before malformed tail");
 		check(of_is_enabled(&node),"uppercase status");
 		uint32_t word;
-		check(of_read_u32(&node,"test,bytes",&word)==-FDT_ERR_BADVALUE,"malformed integer");
+		word=0xfeedcafe;
+		check(of_read_u32(&node,"test,bytes",&word)==-FDT_ERR_BADVALUE&&word==0xfeedcafe,
+			"wrong-size integer leaves caller default");
+		uint8_t bad8=0x18;
+		uint16_t bad16=0x1829;
+		uint64_t bad64=0x1829384758697a8bULL;
+		uintn_t badn=(uintn_t)0x18293847;
+		check(of_read_u8_index(&node,"test,bytes",1,&bad8)==-FDT_ERR_BADOFFSET&&bad8==0x18,
+			"u8 index error leaves caller default");
+		check(of_read_u16(&node,"test,bytes",&bad16)==-FDT_ERR_BADVALUE&&bad16==0x1829,
+			"u16 size error leaves caller default");
+		check(of_read_u64(&node,"test,bytes",&bad64)==-FDT_ERR_BADVALUE&&bad64==0x1829384758697a8bULL,
+			"u64 size error leaves caller default");
+		check(of_read_un(&node,"test,bytes",&badn)==-FDT_ERR_BADVALUE&&badn==(uintn_t)0x18293847,
+			"native size error leaves caller default");
 		{
 			struct device**slot=of_node_device_slot(&node);
 			check(slot&&!*slot,"empty device slot");
@@ -487,7 +521,10 @@ static int check_fixture(const char*name){
 		check(!of_read_u32(&node,"test,bytes",&u32)&&u32==0x01020304,"u32 reference");
 		check(!of_read_u64(&node,"test,bytes",&u64)&&u64==0x0102030405060708ULL,"u64 reference");
 		check(of_read_u32_index(&node,"test,bytes",2,&u32)==-FDT_ERR_BADOFFSET,"index end");
-		check(of_read_u32(&node,"missing",&u32)==-FDT_ERR_NOTFOUND,"missing integer");
+		u32=0xfeedcafe;
+		check(of_read_u32(&node,"missing",&u32)==-FDT_ERR_NOTFOUND&&u32==0xfeedcafe,
+			"missing integer leaves caller default");
+		check_failed_reads_preserve(&node);
 		check(!of_get_parent(&node,&provider),"consumer parent");
 		check(of_is_child_enabled(&provider,"/device@7000")==of_is_enabled(&node),"child enabled");
 		check(of_is_child_compatible(&provider,"/device@7000","test,shape"),"child compatible");

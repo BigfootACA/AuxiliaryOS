@@ -582,15 +582,20 @@ int clk_collect_rate_assignments(device*dev,of_node*node,bool clk_supplier,clk_r
 	if((size_t)count>SIZE_MAX/sizeof(*assignments))return EOVERFLOW;
 	if(!(assignments=zalloc((size_t)count*sizeof(*assignments))))return ENOMEM;
 	for(int index=0;index<count;index++){
-		if(use64)r=of_read_u64_index(node,"assigned-clock-rates-u64",index,&rate);
-		else{
-			uint32_t rate32;
+		if(use64){
+			r=of_read_u64_index(node,"assigned-clock-rates-u64",index,&rate);
+			if(r<0){
+				r=EINVAL;
+				goto fail;
+			}
+		}else{
+			uint32_t rate32=0;
 			r=of_read_u32_index(node,"assigned-clock-rates",index,&rate32);
+			if(r<0){
+				r=EINVAL;
+				goto fail;
+			}
 			rate=rate32;
-		}
-		if(r<0){
-			r=EINVAL;
-			goto fail;
 		}
 		if(!rate)continue;
 		r=of_parse_phandle_with_args(node,"assigned-clocks","#clock-cells",index,&args);
