@@ -426,6 +426,29 @@ static int storage_readonly_selftest(void){
 		cdb[cases[i].size-1]=1;
 		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,"CDB control bytes refused");
 	}
+	memzero(cdb,sizeof(cdb));
+	cdb[0]=SCSI_OP_MODE_SENSE_6;cdb[1]=0x08;cdb[2]=0x80|0x3f;cdb[4]=0x20;
+	check(!scsi_readonly_validate(cdb,6,SCSI_DATA_FROM_DEVICE,0x20,4096,&lba,&blocks),
+		"MODE SENSE(6) accepts a caller-sized allocation and cached-page mode");
+	cdb[2]=0x3f;cdb[4]=4;
+	check(!scsi_readonly_validate(cdb,6,SCSI_DATA_FROM_DEVICE,4,4096,&lba,&blocks),
+		"MODE SENSE(6) accepts the default allocation and page");
+	cdb[1]=0x00;
+	check(scsi_readonly_validate(cdb,6,SCSI_DATA_FROM_DEVICE,4,4096,&lba,&blocks)==ENOTSUP,
+		"MODE SENSE(6) rejects a missing disable-block-descriptor flag");
+	cdb[1]=0x08;cdb[4]=0;
+	check(scsi_readonly_validate(cdb,6,SCSI_DATA_FROM_DEVICE,0,4096,&lba,&blocks)==ENOTSUP,
+		"MODE SENSE(6) rejects an empty allocation");
+	memzero(cdb,sizeof(cdb));
+	cdb[0]=SCSI_OP_MODE_SENSE_10;cdb[1]=0x08;cdb[2]=0x80|0x3f;cdb[7]=0x12;cdb[8]=0x34;
+	check(!scsi_readonly_validate(cdb,10,SCSI_DATA_FROM_DEVICE,0x1234,4096,&lba,&blocks),
+		"MODE SENSE(10) accepts a caller-sized allocation and cached-page mode");
+	cdb[2]=0x3e;
+	check(scsi_readonly_validate(cdb,10,SCSI_DATA_FROM_DEVICE,0x1234,4096,&lba,&blocks)==ENOTSUP,
+		"MODE SENSE(10) rejects a page other than all-pages");
+	cdb[2]=0x3f;cdb[9]=1;
+	check(scsi_readonly_validate(cdb,10,SCSI_DATA_FROM_DEVICE,0x1234,4096,&lba,&blocks)==ENOTSUP,
+		"MODE SENSE(10) rejects a non-zero control byte");
 	static const uint8_t write_opcodes[]={
 		0x0a,0x2a,0xaa,0x8a,0x41,0x93,0x42,0x04,0x15,0x55,0xa1,0x85,
 	};

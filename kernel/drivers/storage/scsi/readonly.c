@@ -44,8 +44,25 @@ int scsi_readonly_validate(const uint8_t*cdb,size_t cdb_size,unsigned direction,
 	switch(cdb[0]){
 		case 0x00:size=6;break;
 		case 0x03:size=6;allocation=18;expected[4]=18;break;
-		case 0x1a:size=6;allocation=4;expected[1]=0x08;expected[2]=0x3f;expected[4]=4;break;
-		case 0x5a:size=10;allocation=8;expected[1]=0x08;expected[2]=0x3f;expected[8]=8;break;
+		case SCSI_OP_MODE_SENSE_6:
+			size=6;
+			if(cdb_size!=size||cdb[1]!=0x08U||
+				(cdb[2]&0x3fU)!=0x3fU||
+				((cdb[2]&0xc0U)!=0x00U&&(cdb[2]&0xc0U)!=0x80U)||
+				!cdb[4]||cdb[3]||cdb[5])return ENOTSUP;
+			expected[1]=0x08U;expected[2]=cdb[2];expected[4]=cdb[4];
+			allocation=cdb[4];
+			break;
+		case SCSI_OP_MODE_SENSE_10:
+			size=10;
+			if(cdb_size!=size||cdb[1]!=0x08U||
+				(cdb[2]&0x3fU)!=0x3fU||
+				((cdb[2]&0xc0U)!=0x00U&&(cdb[2]&0xc0U)!=0x80U)||
+				cdb[3]||cdb[4]||cdb[5]||cdb[6]||cdb[9]||
+				!(((uint32_t)cdb[7]<<8U)|cdb[8]))return ENOTSUP;
+			expected[1]=0x08U;expected[2]=cdb[2];expected[7]=cdb[7];expected[8]=cdb[8];
+			allocation=(uint32_t)cdb[7]<<8U|cdb[8];
+			break;
 		case 0x12:
 			size=6;
 			if(cdb_size!=size)return ENOTSUP;
