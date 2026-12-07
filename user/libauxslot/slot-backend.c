@@ -85,6 +85,45 @@ int aux_slot_backend_read_journal(struct aux_slot_backend *backend,
 	return aux_slot_journal_choose(copies, record);
 }
 
+int aux_slot_backend_activation_read(struct aux_slot_backend *backend,
+				     struct aux_slot_activation_record *record)
+{
+	ssize_t count;
+
+	if (!backend || backend->journal_fd < 0 || !record)
+		return -ENOTSUP;
+	do
+		count = pread(backend->journal_fd, record, sizeof(*record),
+			      AUX_SLOT_ACTIVATION_RECORD_OFFSET);
+	while (count < 0 && errno == EINTR);
+	if (count == 0)
+		return -ENOENT;
+	if (count != (ssize_t)sizeof(*record) ||
+	    !aux_slot_activation_valid(record))
+		return -EUCLEAN;
+	return 0;
+}
+
+int aux_slot_backend_activation_write(struct aux_slot_backend *backend,
+				      const struct aux_slot_activation_record *record)
+{
+	struct aux_slot_activation_record verify;
+	int error;
+
+	if (!backend || backend->journal_fd < 0 || !record ||
+	    !aux_slot_activation_valid(record))
+		return -EINVAL;
+	error = backend_journal_io(backend->journal_fd, (void *)record,
+				   sizeof(*record), AUX_SLOT_ACTIVATION_RECORD_OFFSET, true);
+	if (error || fsync(backend->journal_fd) < 0)
+		return error ? error : backend_error(errno);
+	error = backend_journal_io(backend->journal_fd, &verify, sizeof(verify),
+				   AUX_SLOT_ACTIVATION_RECORD_OFFSET, false);
+	if (error || memcmp(&verify, record, sizeof(verify)))
+		return error ? error : -EILSEQ;
+	return 0;
+}
+
 static int backend_entry(struct aux_slot_backend *backend, unsigned slot,
 	struct gpt_entry *entry)
 {
@@ -280,6 +319,73 @@ static int backend_find(struct aux_slot_backend *backend, const char *name,
 	return -ENOENT;
 }
 
+int aux_slot_backend_verify_partitions(struct aux_slot_backend *backend,
+				       const struct aux_slot_activate_partition *partitions,
+	size_t partition_count, unsigned int target_slot)
+{
+	int error;
+
+	if (!backend || !partitions || !partition_count || target_slot >= 2U)
+		return -EINVAL;
+	error = backend_reload(backend);
+	if (error)
+		return error;
+	for (size_t index = 0; index < partition_count; index++) {
+		char name[AUX_SLOT_NAME_MAX];
+		struct gpt_entry entry;
+		install_stream_measurement measurement;
+		size_t length = partitions[index].name_length;
+
+		if (!partitions[index].name || !length || length >= sizeof(name))
+			return -EINVAL;
+		if (length >= 2U && partitions[index].name[length - 2U] == '_' &&
+		    (partitions[index].name[length - 1U] == 'a' ||
+			 partitions[index].name[length - 1U] == 'b')) {
+			if (partitions[index].name[length - 1U] != 'a' + target_slot)
+				return -EINVAL;
+			memcpy(name, partitions[index].name, length);
+			name[length] = 0;
+		} else {
+			if (length + 2U >= sizeof(name))
+				return -EINVAL;
+			memcpy(name, partitions[index].name, length);
+			name[length] = '_';
+			name[length + 1U] = (char)('a' + target_slot);
+			name[length + 2U] = 0;
+		}
+		error = backend_find(backend, name, &entry);
+		if (error)
+			return error;
+		if (entry.first_lba > entry.last_lba)
+			return -EILSEQ;
+		if ((entry.last_lba - entry.first_lba + 1U) > UINT64_MAX /
+			backend->sector_size)
+			return -EOVERFLOW;
+		if (partitions[index].partition_bytes !=
+			(entry.last_lba - entry.first_lba + 1U) * backend->sector_size)
+			return -EILSEQ;
+		error = backend_measure(backend, &entry, &measurement);
+		if (error)
+			return error;
+		if (memcmp(measurement.sha256, partitions[index].partition_sha256,
+			   AUX_SLOT_SHA256_SIZE))
+			return -EILSEQ;
+	}
+	return 0;
+}
+
+static int backend_activation_read(void *opaque,
+				   struct aux_slot_activation_record *record)
+{
+	return aux_slot_backend_activation_read(opaque, record);
+}
+
+static int backend_activation_write(void *opaque,
+				    const struct aux_slot_activation_record *record)
+{
+	return aux_slot_backend_activation_write(opaque, record);
+}
+
 static unsigned backend_firmware_count(void *opaque)
 {
 	(void)opaque;
@@ -359,6 +465,8 @@ static const struct aux_slot_transaction_ops backend_ops = {
 	.gpt_readback = backend_gpt_readback,
 	.boot_lun_read = backend_boot_lun_read,
 	.boot_lun_write = backend_boot_lun_write,
+	.activation_read = backend_activation_read,
+	.activation_write = backend_activation_write,
 };
 
 int aux_slot_backend_init(struct aux_slot_backend *backend, int fd, int bus,

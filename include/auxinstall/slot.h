@@ -15,6 +15,13 @@
 #define AUX_SLOT_JOURNAL_OLD_LUN_MASK 0x000000ffU
 #define AUX_SLOT_JOURNAL_TARGET_LUN_MASK 0x0000ff00U
 #define AUX_SLOT_JOURNAL_TARGET_LUN_SHIFT 8U
+#define AUX_SLOT_JOURNAL_TAG_MASK 0xffff0000U
+#define AUX_SLOT_JOURNAL_TAG_SHIFT 16U
+#define AUX_SLOT_INSTALL_ID_SIZE 16U
+#define AUX_SLOT_SHA256_SIZE 32U
+#define AUX_SLOT_ACTIVATION_MAGIC "AUXACT1"
+#define AUX_SLOT_ACTIVATION_VERSION 1U
+#define AUX_SLOT_ACTIVATION_SIZE 96U
 
 #define AUX_SLOT_PRIORITY_SHIFT 48U
 #define AUX_SLOT_PRIORITY_MASK (UINT64_C(3) << AUX_SLOT_PRIORITY_SHIFT)
@@ -35,6 +42,7 @@ enum aux_slot_stage {
 	AUX_SLOT_STAGE_NONE = 0,
 	AUX_SLOT_STAGE_DRY_RUN,
 	AUX_SLOT_STAGE_JOURNAL,
+	AUX_SLOT_STAGE_TARGET_PREPARE,
 	AUX_SLOT_STAGE_FIRMWARE_COPY,
 	AUX_SLOT_STAGE_FIRMWARE_VERIFY,
 	AUX_SLOT_STAGE_GPT_COMMIT,
@@ -78,6 +86,29 @@ struct __attribute__((packed)) aux_slot_journal_record {
 _Static_assert(sizeof(struct aux_slot_journal_record) == AUX_SLOT_JOURNAL_SIZE,
 	"AUXSLOT1 journal record must be 64 bytes");
 
+enum aux_slot_activation_state {
+	AUX_SLOT_ACTIVATION_PENDING = 1,
+	AUX_SLOT_ACTIVATION_COMPLETE,
+};
+
+struct aux_slot_activation_record {
+	uint8_t magic[8];
+	uint16_t version;
+	uint16_t size;
+	uint8_t target_slot;
+	uint8_t state;
+	uint8_t reserved[2];
+	uint64_t generation;
+	uint8_t install_id[AUX_SLOT_INSTALL_ID_SIZE];
+	uint8_t manifest_sha256[AUX_SLOT_SHA256_SIZE];
+	uint8_t padding[20];
+	uint32_t crc32c;
+};
+
+_Static_assert(sizeof(struct aux_slot_activation_record) ==
+	AUX_SLOT_ACTIVATION_SIZE,
+	"AUXACT1 activation record must be 96 bytes");
+
 enum aux_slot_firmware_class {
 	AUX_SLOT_FIRMWARE_ALLOW = 0,
 	AUX_SLOT_FIRMWARE_EXCLUDED,
@@ -88,6 +119,8 @@ struct aux_slot_transaction_ops {
 	void *opaque;
 	int (*journal_write)(void *opaque,
 		const struct aux_slot_journal_record *record);
+	int (*journal_read)(void *opaque,
+		struct aux_slot_journal_record *record);
 	/* When present, sync_firmware handles one allowlisted item per call. */
 	unsigned (*firmware_count)(void *opaque);
 	int (*sync_firmware)(void *opaque, unsigned source_slot,
@@ -100,6 +133,10 @@ struct aux_slot_transaction_ops {
 		uint64_t attributes[AUX_SLOT_COUNT]);
 	int (*boot_lun_read)(void *opaque, uint8_t *value);
 	int (*boot_lun_write)(void *opaque, uint8_t value);
+	int (*activation_read)(void *opaque,
+			       struct aux_slot_activation_record *record);
+	int (*activation_write)(void *opaque,
+				const struct aux_slot_activation_record *record);
 };
 
 struct aux_slot_transaction {
@@ -111,6 +148,29 @@ struct aux_slot_transaction {
 	unsigned target_slot;
 	unsigned firmware_index;
 	uint64_t generation;
+};
+
+struct aux_slot_activate_partition {
+	const char *name;
+	size_t name_length;
+	uint64_t partition_bytes;
+	uint8_t partition_sha256[AUX_SLOT_SHA256_SIZE];
+};
+
+struct aux_slot_activate_req {
+	char target_slot;
+	uint8_t install_id[AUX_SLOT_INSTALL_ID_SIZE];
+	uint8_t manifest_sha256[AUX_SLOT_SHA256_SIZE];
+	const struct aux_slot_activate_partition *partitions;
+	size_t partition_count;
+	/* The production caller supplies the device path; tests may inject ops. */
+	const char *device_path;
+	const struct aux_slot_transaction_ops *operations;
+};
+
+struct aux_slot_activate_result {
+	bool already_done;
+	enum aux_slot_stage stage;
 };
 
 int aux_slot_decode_attributes(uint64_t raw,
@@ -126,8 +186,17 @@ uint64_t aux_slot_verified_write_attributes(uint64_t old, bool active,
 	bool default_slot);
 int aux_slot_validate_pair(const uint64_t attributes[AUX_SLOT_COUNT],
 	unsigned active_slot);
+int aux_slot_validate_activation_pair(
+	const uint64_t attributes[AUX_SLOT_COUNT], unsigned active_slot);
 int aux_slot_plan_reboot_other(const uint64_t current[AUX_SLOT_COUNT],
 	unsigned source_slot, uint8_t old_boot_lun,
+	struct aux_slot_transaction *transaction);
+int aux_slot_plan_new_install(const uint64_t current[AUX_SLOT_COUNT],
+	unsigned source_slot, unsigned target_slot, bool make_default,
+	uint64_t staged[AUX_SLOT_COUNT], uint64_t verified[AUX_SLOT_COUNT]);
+int aux_slot_plan_verified_activation(
+	const uint64_t current[AUX_SLOT_COUNT], unsigned source_slot,
+	unsigned target_slot, uint8_t old_boot_lun,
 	struct aux_slot_transaction *transaction);
 
 enum aux_slot_firmware_class aux_slot_firmware_classify(const char *name);
@@ -147,5 +216,9 @@ int aux_slot_transaction_run(struct aux_slot_transaction *transaction,
 int aux_slot_transaction_resume(struct aux_slot_transaction *transaction,
 	const struct aux_slot_journal_record *record,
 	const struct aux_slot_transaction_ops *ops);
+void aux_slot_activation_seal(struct aux_slot_activation_record *record);
+bool aux_slot_activation_valid(const struct aux_slot_activation_record *record);
+int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
+			       struct aux_slot_activate_result *out);
 
 #endif

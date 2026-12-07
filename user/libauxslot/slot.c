@@ -247,6 +247,39 @@ bool aux_slot_journal_valid(const struct aux_slot_journal_record *record)
 	return crc == record->crc32c;
 }
 
+void aux_slot_activation_seal(struct aux_slot_activation_record *record)
+{
+	if (!record)
+		return;
+	memcpy(record->magic, AUX_SLOT_ACTIVATION_MAGIC, 8U);
+	record->version = AUX_SLOT_ACTIVATION_VERSION;
+	record->size = AUX_SLOT_ACTIVATION_SIZE;
+	record->crc32c = 0;
+	record->crc32c = aux_slot_crc32c(record,
+					 offsetof(struct aux_slot_activation_record, crc32c));
+}
+
+bool aux_slot_activation_valid(const struct aux_slot_activation_record *record)
+{
+	uint8_t value = 0;
+	uint32_t crc;
+
+	if (!record || memcmp(record->magic, AUX_SLOT_ACTIVATION_MAGIC, 8U) ||
+	    record->version != AUX_SLOT_ACTIVATION_VERSION ||
+		record->size != AUX_SLOT_ACTIVATION_SIZE || record->target_slot >= 2U ||
+		(record->state != AUX_SLOT_ACTIVATION_PENDING &&
+		 record->state != AUX_SLOT_ACTIVATION_COMPLETE) ||
+		record->reserved[0] || record->reserved[1])
+		return false;
+	for (size_t index = 0; index < sizeof(record->padding); index++)
+		value |= record->padding[index];
+	if (value)
+		return false;
+	crc = aux_slot_crc32c(record,
+			      offsetof(struct aux_slot_activation_record, crc32c));
+	return crc == record->crc32c;
+}
+
 int aux_slot_journal_choose(
 	const struct aux_slot_journal_record copies[AUX_SLOT_JOURNAL_COPIES],
 	struct aux_slot_journal_record *chosen)

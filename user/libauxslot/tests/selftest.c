@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <auxinstall/slot.h>
+#include <auxinstall/slot-backend.h>
+#include <auxinstall/partition.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +28,10 @@ struct fixture {
 	unsigned lun_writes;
 	unsigned fail_stage;
 	bool corrupt_readback;
+	struct aux_slot_activation_record activation;
+	bool activation_valid;
+	struct aux_slot_journal_record journal[AUX_SLOT_JOURNAL_COPIES];
+	bool journal_valid[AUX_SLOT_JOURNAL_COPIES];
 };
 
 static int journal_write(void *opaque,
@@ -36,6 +42,43 @@ static int journal_write(void *opaque,
 	fixture->journal_stage = record->stage;
 	if (fixture->fail_stage == record->stage)
 		return -5;
+	fixture->journal[(unsigned)(record->generation %
+		AUX_SLOT_JOURNAL_COPIES)] = *record;
+	fixture->journal_valid[(unsigned)(record->generation %
+		AUX_SLOT_JOURNAL_COPIES)] = true;
+	return 0;
+}
+
+static int journal_read(void *opaque, struct aux_slot_journal_record *record)
+{
+	struct fixture *fixture = opaque;
+	struct aux_slot_journal_record copies[AUX_SLOT_JOURNAL_COPIES] = {0};
+	for (unsigned index = 0; index < AUX_SLOT_JOURNAL_COPIES; index++)
+		if (fixture->journal_valid[index])
+			copies[index] = fixture->journal[index];
+	return aux_slot_journal_choose(copies, record);
+}
+
+static int activation_read(void *opaque,
+			   struct aux_slot_activation_record *record)
+{
+	struct fixture *fixture = opaque;
+
+	if (!fixture->activation_valid)
+		return -ENOENT;
+	*record = fixture->activation;
+	return 0;
+}
+
+static int activation_write(void *opaque,
+			    const struct aux_slot_activation_record *record)
+{
+	struct fixture *fixture = opaque;
+
+	if (!record || !aux_slot_activation_valid(record))
+		return -EINVAL;
+	fixture->activation = *record;
+	fixture->activation_valid = true;
 	return 0;
 }
 
@@ -106,12 +149,15 @@ static struct aux_slot_transaction_ops operations(struct fixture *fixture)
 	return (struct aux_slot_transaction_ops){
 		.opaque = fixture,
 		.journal_write = journal_write,
+		.journal_read = journal_read,
 		.sync_firmware = sync_firmware,
 		.gpt_read = gpt_read,
 		.gpt_write = gpt_write,
 		.gpt_readback = gpt_readback,
 		.boot_lun_read = boot_lun_read,
 		.boot_lun_write = boot_lun_write,
+		.activation_read = activation_read,
+		.activation_write = activation_write,
 	};
 }
 
@@ -145,6 +191,9 @@ static void test_attributes(void)
 		&transaction) && !memcmp(transaction.new_attributes, expected,
 		sizeof(expected)) && transaction.target_boot_lun == 2,
 		"plan one-shot target and boot LUN");
+	check(aux_slot_plan_reboot_other(fixture.attributes, 0, 2,
+		&transaction) == -ESTALE,
+		"reject a boot LUN that does not identify the active slot");
 	check(aux_slot_validate_pair(expected, 1) == 0,
 		"planned target keeps a bootable fallback");
 	check((aux_slot_new_write_attributes(fixture.attributes[1], false) &
@@ -173,11 +222,41 @@ static void test_attributes(void)
 		0, false, true);
 	check(aux_slot_validate_pair(expected, 0) == -EPERM,
 		"reject an unbootable active slot");
+	uint64_t staged[2], verified_pair[2];
+	check(!aux_slot_plan_new_install(fixture.attributes, 0, 1, true,
+		staged, verified_pair) &&
+		(staged[1] & AUX_SLOT_UNBOOTABLE_BIT) &&
+		!(staged[1] & AUX_SLOT_SUCCESSFUL_BIT) &&
+		!(verified_pair[1] & AUX_SLOT_SUCCESSFUL_BIT) &&
+		!(verified_pair[1] & AUX_SLOT_UNBOOTABLE_BIT) &&
+		aux_slot_validate_activation_pair(verified_pair, 1) == 0,
+		"new install stages unbootable then verifies before activation");
+	check(!aux_slot_plan_verified_activation(staged, 0, 1, 1,
+		&transaction) &&
+		!memcmp(transaction.new_attributes, verified_pair,
+			sizeof(verified_pair)) && transaction.target_boot_lun == 2,
+		"verified activation consumes only an unbootable staged target");
+	uint64_t bad_fallback[2];
+	memcpy(bad_fallback, fixture.attributes, sizeof(bad_fallback));
+	bad_fallback[0] = aux_slot_set_attributes(bad_fallback[0], 0, true,
+		0, false, true);
+	check(aux_slot_plan_new_install(bad_fallback, 0, 1, true, staged,
+		verified_pair) < 0, "new install rejects an unbootable fallback");
 }
 
 static void test_policy(void)
 {
 	char name[AUX_SLOT_NAME_MAX];
+	check(sizeof(struct aux_slot_firmware_record) ==
+		AUX_SLOT_FIRMWARE_RECORD_SIZE &&
+		AUX_SLOT_FIRMWARE_RECORD_OFFSET == 2U * AUX_SLOT_JOURNAL_SIZE,
+		"keep durable firmware identity records after phase journal copies");
+	check(!strcmp(AUX_INSTALL_AUXOS_META_PARTITION_NAME, "auxos_meta") &&
+		!strcmp(AUX_INSTALL_AUXOS_META_PARTITION_TYPE_GUID,
+			"79d566d7-2ee7-4eeb-b3f8-3c6f404417a0") &&
+		AUX_INSTALL_AUXOS_META_PARTITION_SIZE == 4U * 1024U * 1024U &&
+		AUX_INSTALL_AUXOS_META_PARTITION_ALIGNMENT == 1024U * 1024U,
+		"keep the auxos_meta partition contract stable");
 	check(aux_slot_firmware_classify("abl_a") == AUX_SLOT_FIRMWARE_ALLOW &&
 		aux_slot_firmware_classify("keymaster_b") == AUX_SLOT_FIRMWARE_DENY &&
 		aux_slot_firmware_classify("recovery_a") == AUX_SLOT_FIRMWARE_EXCLUDED &&
@@ -228,6 +307,21 @@ static void test_transactions(void)
 		fixture.gpt_writes == 0 && fixture.lun_writes == 0 &&
 		fixture.journal_calls == 0,
 		"dry-run performs reads but no writes");
+	struct aux_slot_transaction_ops missing_journal = ops;
+	missing_journal.journal_write = NULL;
+	fixture = initial_fixture();
+	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
+		&transaction) && aux_slot_transaction_run(&transaction,
+		&missing_journal, false) == -ENOTSUP && fixture.gpt_writes == 0 &&
+		fixture.lun_writes == 0,
+		"non-dry-run refuses a missing durable journal before mutation");
+	struct aux_slot_transaction_ops missing_journal_read = ops;
+	missing_journal_read.journal_read = NULL;
+	fixture = initial_fixture();
+	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
+		&transaction) && aux_slot_transaction_run(&transaction,
+			&missing_journal_read, false) == -ENOTSUP && fixture.gpt_writes == 0,
+		"non-dry-run refuses a journal without durable readback");
 	fixture = initial_fixture();
 	ops = operations(&fixture);
 	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
@@ -242,6 +336,23 @@ static void test_transactions(void)
 	check(aux_slot_transaction_run(&transaction, &ops, false) < 0 &&
 		!memcmp(fixture.attributes, old, sizeof(old)) && fixture.lun == 1,
 		"boot LUN failure restores old GPT and LUN");
+	fixture = initial_fixture();
+	ops = operations(&fixture);
+	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
+		&transaction), "prepare completion journal failure fixture");
+	fixture.fail_stage = AUX_SLOT_STAGE_COMPLETE;
+	check(aux_slot_transaction_run(&transaction, &ops, false) < 0 &&
+		!memcmp(fixture.attributes, old, sizeof(old)) && fixture.lun == 1,
+		"completion journal failure restores GPT and LUN");
+	fixture = initial_fixture();
+	ops = operations(&fixture);
+	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
+		&transaction), "prepare GPT commit journal failure fixture");
+	fixture.fail_stage = AUX_SLOT_STAGE_GPT_COMMIT;
+	check(aux_slot_transaction_run(&transaction, &ops, false) < 0 &&
+		fixture.gpt_writes == 0 && fixture.lun_writes == 0 &&
+		!memcmp(fixture.attributes, old, sizeof(old)) && fixture.lun == 1,
+		"GPT sector writes require a durable commit phase");
 	fixture = initial_fixture();
 	ops = operations(&fixture);
 	check(!aux_slot_plan_reboot_other(fixture.attributes, 0, fixture.lun,
@@ -277,6 +388,50 @@ static void test_transactions(void)
 		"resume after GPT commit before boot LUN journal");
 }
 
+static void test_activation_contract(void)
+{
+	static const char *const names[] = {
+		"boot", "init_boot", "vendor_boot", "dtbo", "vbmeta",
+	};
+	struct aux_slot_activate_partition partitions[5] = {0};
+	struct aux_slot_activate_req request = {0};
+	struct aux_slot_activate_result result;
+	struct fixture fixture = initial_fixture();
+	struct aux_slot_transaction_ops ops = operations(&fixture);
+
+	for (unsigned int index = 0; index < 5U; index++) {
+		partitions[index].name = names[index];
+		partitions[index].name_length = strlen(names[index]);
+		partitions[index].partition_bytes = 4096;
+		memset(partitions[index].partition_sha256, (int)index + 1,
+		       sizeof(partitions[index].partition_sha256));
+	}
+	fixture.attributes[1] = aux_slot_new_write_attributes(fixture.attributes[1],
+							      false);
+	request = (struct aux_slot_activate_req){
+		.target_slot = 'b',
+		.partitions = partitions,
+		.partition_count = 5,
+		.operations = &ops,
+	};
+	memset(request.install_id, 0x11, sizeof(request.install_id));
+	memset(request.manifest_sha256, 0x22,
+	       sizeof(request.manifest_sha256));
+	fixture.fail_stage = AUX_SLOT_STAGE_GPT_VERIFY;
+	check(aux_slot_activate_verified(&request, &result) == EIO &&
+	      !result.already_done, "activation records a partial transaction");
+	request.install_id[0] = 0x33;
+	check(aux_slot_activate_verified(&request, &result) == EBUSY,
+	      "different activation id is busy while a transaction is pending");
+	request.install_id[0] = 0x11;
+	fixture.fail_stage = 0;
+	check(!aux_slot_activate_verified(&request, &result) &&
+	      !result.already_done && result.stage == AUX_SLOT_STAGE_COMPLETE,
+		"same activation id resumes a partial transaction");
+	check(!aux_slot_activate_verified(&request, &result) &&
+	      result.already_done, "completed activation is idempotent");
+}
+
 static void test_interruptions(void)
 {
 	static const enum aux_slot_stage stages[] = {
@@ -301,9 +456,9 @@ static void test_interruptions(void)
 		check(aux_slot_transaction_run(&transaction, &ops, false) < 0,
 			"interruption returns an error for every transaction stage");
 		if (stages[i] == AUX_SLOT_STAGE_COMPLETE) {
-			check(fixture.lun == transaction.target_boot_lun &&
-				aux_slot_validate_pair(fixture.attributes, 1) == 0,
-				"completion journal loss leaves the committed target bootable");
+			check(fixture.lun == 1 &&
+				aux_slot_validate_pair(fixture.attributes, 0) == 0,
+				"completion journal loss restores the original bootable slot");
 		} else {
 			check(fixture.lun == 1 &&
 				aux_slot_validate_pair(fixture.attributes, 0) == 0 &&
@@ -320,6 +475,7 @@ int main(void)
 	test_policy();
 	test_journal();
 	test_transactions();
+	test_activation_contract();
 	test_interruptions();
 	printf("auxslot: %u checks, %u failures\n", checks, failures);
 	return failures ? 1 : 0;
