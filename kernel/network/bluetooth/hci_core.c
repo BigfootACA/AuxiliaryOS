@@ -13,7 +13,7 @@ static unsigned next_instance;
 static int set_block(rfkill*radio,bool blocked){
 	struct hci_dev*hdev=radio->private;
 	bool old=__atomic_exchange_n(&hdev->blocked,blocked,__ATOMIC_ACQ_REL);
-	int r=blocked&&hdev->registered?hci_set_powered(hdev,false):0;
+	int r=hdev->registered?hci_set_powered(hdev,!blocked):0;
 	if(r)__atomic_store_n(&hdev->blocked,old,__ATOMIC_RELEASE);
 	hci_bus_update(hdev);
 	return r;

@@ -84,7 +84,7 @@ static void pair_test(bool reject){
 	}
 	check(!rfkill_set_block(&e[1].dev->radio,true)&&!e[1].dev->powered&&!e[1].dev->connectable,"rfkill closes links and advertising");
 	check(hci_set_powered(e[1].dev,true)==ERFKILL,"blocked radio rejects power-on");
-	check(!rfkill_set_block(&e[1].dev->radio,false)&&!hci_set_powered(e[1].dev,true),"unblocking allows the radio to start again");
+	check(!rfkill_set_block(&e[1].dev->radio,false)&&e[1].dev->powered,"unblocking powers the radio again");
 done:
 	for(unsigned i=0;i<2;i++){hci_conn_put(c[i]);if(e[i].dev)check(!hci_vhci_destroy(e[i].dev),"release a peripheral transport");}
 }
