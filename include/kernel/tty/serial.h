@@ -55,7 +55,9 @@ struct serial_driver{
 	serial_putc putc;
 	serial_read read;
 	serial_write write;
+	/* A panic-safe writer may only try locks and hardware progress. */
 	serial_log_write log_write;
+	bool log_write_panic_safe;
 	serial_log_dropped log_dropped;
 	serial_log_replay_slot log_replay_slot;
 	serial_log_replay_wake_cb log_replay_wake;

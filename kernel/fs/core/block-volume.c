@@ -76,11 +76,15 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,file**output){
 	return 0;
 }
 
-static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*record,bool read_only,file**output){
+static int open_volume(
+	fs_driver*driver,gendisk*disk,const blk_disk_record*record,
+	bool read_only,uint64_t extra_flags,file**output
+){
 	filesystem*candidate=NULL,*selected=NULL;
 	block_volume*entry=NULL;
 	bool creator=false;
 	int r=0;
+	uint64_t wanted_flags=(read_only?MS_RDONLY:0)|extra_flags;
 	uint64_t deadline=timer_read_milliseconds()+BLOCK_VOLUME_WAIT_MS;
 	for(;;){
 		bool waiting=false;
@@ -88,7 +92,8 @@ static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*recor
 		for(list*l=list_first(volumes);l;l=list_next(l)){
 			container_val(volume,l,block_volume,node);
 			if(volume->disk_id!=record->id||volume->fs->drv->fs_mount!=driver->fs_mount||
-			   volume->fs->drv->fs_umount!=driver->fs_umount)continue;
+			   volume->fs->drv->fs_umount!=driver->fs_umount||
+			   (volume->fs->mount_flags&~MS_RDONLY)!=extra_flags)continue;
 			if(volume->state==BLOCK_VOLUME_CLOSING){
 				waiting=true;
 				break;
@@ -136,7 +141,7 @@ static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*recor
 		candidate->source=disk;
 		candidate->source_release=release_source;
 		candidate->dev=record->dev;
-		candidate->mount_flags=read_only?MS_RDONLY:0;
+		candidate->mount_flags=wanted_flags;
 		strlcpy(candidate->name,record->name,sizeof(candidate->name));
 		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));
 		entry->fs=candidate;
@@ -165,7 +170,9 @@ static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*recor
 	return r;
 }
 
-int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){
+int file_open_block_volume_ex(
+	fs_driver*driver,uint64_t disk_id,bool read_only,uint64_t mount_flags,file**root
+){
 	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
 	*root=NULL;
 	gendisk*disk=blk_disk_get_by_id(disk_id);
@@ -177,5 +184,9 @@ int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file
 		blk_disk_put(disk);
 		return r;
 	}
-	return open_volume(driver,disk,&record,read_only||record.read_only,root);
+	return open_volume(driver,disk,&record,read_only||record.read_only,mount_flags,root);
+}
+
+int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){
+	return file_open_block_volume_ex(driver,disk_id,read_only,0,root);
 }

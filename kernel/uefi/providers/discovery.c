@@ -52,8 +52,10 @@ void efi_provider_discovery_changed(void){
 	spinlock_unlock_irqrestore(&discovery_registry_lock,flags);
 }
 
-static void blocks_changed(uint64_t generation){
+static void blocks_changed(uint64_t generation,uint64_t id,blk_registry_event event){
 	(void)generation;
+	(void)id;
+	(void)event;
 	efi_provider_discovery_changed();
 }
 

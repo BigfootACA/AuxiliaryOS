@@ -11,5 +11,8 @@
  * the last file release drains the superblock before allowing a new opener.
  */
 extern int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root);
+extern int file_open_block_volume_ex(
+	fs_driver*driver,uint64_t disk_id,bool read_only,uint64_t mount_flags,file**root
+);
 
 #endif

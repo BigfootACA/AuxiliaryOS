@@ -85,6 +85,7 @@ typedef struct log_rec{
 typedef struct log_backend{
 	char name[111];
 	uint8_t level;
+	bool panic_safe;
 	log_flush_cb cb;
 	void(*wake)(void*data);
 	void*data;
@@ -126,9 +127,24 @@ static log_flush_cb active_callback;
 static void*active_data;
 static bool flush_noted;
 static list_ext*flush_cb=NULL;
+static uint64_t panic_backend_failures;
 static log_level min_level=LOG_INFO;
 static void(*state_observer)(void*);
 static void*state_observer_priv;
+
+bool log_panic_ramoops_write(const char*str,size_t len){
+	size_t done=0;
+	if(!str||!len)return false;
+	while(done<len){
+		size_t chunk=MIN(len-done,256U);
+		if(!ramoops_write_atomic(str+done,chunk)){
+			__atomic_add_fetch(&panic_backend_failures,1,__ATOMIC_RELAXED);
+			return false;
+		}
+		done+=chunk;
+	}
+	return true;
+}
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 static void(*test_irq_hook)(void*);
 static void*test_irq_data;
@@ -137,6 +153,11 @@ static unsigned test_irq_stage;
 static log_backend**test_replay_slot;
 static void(*test_replay_hook)(unsigned,const char*,int,void*);
 static void*test_replay_data;
+static bool test_panic_skip_serial;
+
+void log_test_panic_skip_serial(bool skip){
+	__atomic_store_n(&test_panic_skip_serial,skip,__ATOMIC_RELEASE);
+}
 
 void log_test_set_replay_hook(log_backend**slot,
 	void(*hook)(unsigned,const char*,int,void*),void*data
@@ -396,42 +417,64 @@ static bool log_flush_cb_name_cmp(list*l,void*d){
  * rather than living on the stack, because a line can be a kilobyte and the
  * log path is reached from everywhere.
  */
-static void log_emit_backend(log_backend*backend,log_level level,const char*line,size_t len){
+static bool log_emit_backend(log_backend*backend,log_level level,const char*line,size_t len){
+	bool ok;
 	__atomic_store_n(&active_data,backend->data,__ATOMIC_RELAXED);
 	__atomic_store_n(&active_callback,backend->cb,__ATOMIC_RELEASE);
-	backend->cb(level,line,len,backend->data);
+	ok=backend->cb(level,line,len,backend->data);
 	__atomic_store_n(&active_callback,NULL,__ATOMIC_RELEASE);
+	return ok;
 }
 
 static void log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
 	size_t len;
-	uintn_t irq_flags;
+	uintn_t irq_flags=0;
+	bool panic=kern_panic_in_progress();
+	bool panic_seen=false,panic_ok=true,formatted=false,locked=false;
 	static char line[LOG_RECORD_MAX];
 	if(unlikely(!log_check_item(item)))return;
-	irq_flags=spinlock_lock_irqsave(&emit_lock);
+	if(panic){
+		if(spinlock_trylock(&emit_lock)!=0)return;
+		locked=true;
+	}else irq_flags=spinlock_lock_irqsave(&emit_lock);
 	log_test_irq_window(LOG_TEST_RECORD_BEGIN);
 	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL))))goto out;
+	formatted=true;
 	if(only){
+		if(panic&&(!only->panic_safe||only->replay_async))goto out;
 		if(only->replay_async){
 			if(only->wake)only->wake(only->data);
-		}else if(only->level==LOG_ALL||item->level<=only->level)
-			log_emit_backend(only,item->level,line,len);
+		}else if(only->level==LOG_ALL||item->level<=only->level){
+			if(panic)panic_seen=true;
+			if(!log_emit_backend(only,item->level,line,len)&&panic){
+				panic_ok=false;
+				__atomic_add_fetch(&panic_backend_failures,1,__ATOMIC_RELAXED);
+			}
+		}
 		goto out;
 	}
 	if(likely((l=list_first_ext(flush_cb))))do{
 		LIST_DATA_DECLARE(info,l,log_backend*);
 		if(unlikely(!info||!info->name[0]||!info->cb))continue;
+		if(panic&&(!info->panic_safe||info->replay_async))continue;
 		if(info->replay_async){
 			if(info->wake)info->wake(info->data);
 			continue;
 		}
 		if(info->level!=LOG_ALL&&item->level>info->level)continue;
-		log_emit_backend(info,item->level,line,len);
+		if(panic)panic_seen=true;
+		if(!log_emit_backend(info,item->level,line,len)&&panic){
+			panic_ok=false;
+			__atomic_add_fetch(&panic_backend_failures,1,__ATOMIC_RELAXED);
+		}
 	}while((l=list_next_ext(l)));
 out:
+	if(panic&&formatted&&(!panic_seen||!panic_ok))
+		(void)log_panic_ramoops_write(line,len);
 	log_test_irq_window(LOG_TEST_RECORD_END);
-	spinlock_unlock_irqrestore(&emit_lock,irq_flags);
+	if(locked)spinlock_unlock(&emit_lock);
+	else spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 	log_test_irq_window(LOG_TEST_RECORD_GAP);
 }
 
@@ -507,7 +550,7 @@ void log_backend_reflush(log_backend*backend){
 
 static log_backend*log_register_flush_cb_flags(
 	const char*name,log_level level,log_flush_cb cb,void*data,bool replay,
-	bool async,void(*wake)(void*),log_backend**slot
+	bool panic_safe,bool async,void(*wake)(void*),log_backend**slot
 ){
 	log_backend info,*backend;
 	int r;
@@ -515,7 +558,7 @@ static log_backend*log_register_flush_cb_flags(
 	if(unlikely(strlen(name)>=sizeof(info.name)))EPRET(EINVAL);
 	memzero(&info,sizeof(info));
 	strncpy(info.name,name,sizeof(info.name)-1);
-	info.level=level,info.cb=cb,info.data=data;
+	info.level=level,info.panic_safe=panic_safe,info.cb=cb,info.data=data;
 	info.replay_async=async,info.wake=wake,info.replay_slot=slot;
 	if(!(backend=memdup(&info,sizeof(info))))EPRET(ENOMEM);
 	if(async&&!(backend->replay_storage=malloc(LOG_REPLAY_COPY_SIZE+LOG_RECORD_MAX))){
@@ -573,11 +616,23 @@ static log_backend*log_register_flush_cb_flags(
 }
 
 log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data){
-	return log_register_flush_cb_flags(name,level,cb,data,true,false,NULL,NULL);
+	return log_register_flush_cb_flags(name,level,cb,data,true,false,false,NULL,NULL);
 }
 
 log_backend*log_register_flush_cb_no_replay(const char*name,log_level level,log_flush_cb cb,void*data){
-	return log_register_flush_cb_flags(name,level,cb,data,false,false,NULL,NULL);
+	return log_register_flush_cb_flags(name,level,cb,data,false,false,false,NULL,NULL);
+}
+
+log_backend*log_register_flush_cb_panic_safe(
+	const char*name,log_level level,log_flush_cb cb,void*data
+){
+	return log_register_flush_cb_flags(name,level,cb,data,true,true,false,NULL,NULL);
+}
+
+log_backend*log_register_flush_cb_no_replay_panic_safe(
+	const char*name,log_level level,log_flush_cb cb,void*data
+){
+	return log_register_flush_cb_flags(name,level,cb,data,false,true,false,NULL,NULL);
 }
 
 log_backend*log_register_flush_cb_async(
@@ -585,7 +640,40 @@ log_backend*log_register_flush_cb_async(
 	void(*wake)(void*),void*data,log_backend**slot
 ){
 	if(!wake||!slot)EPRET(EINVAL);
-	return log_register_flush_cb_flags(name,level,cb,data,false,true,wake,slot);
+	return log_register_flush_cb_flags(name,level,cb,data,false,false,true,wake,slot);
+}
+
+bool log_panic_write(const char*str,size_t len){
+	list_ext*l;
+	bool seen=false,all_ok=true;
+	static char panic_line[LOG_RECORD_MAX+2U];
+	size_t output_len=len;
+	if(!str||!len||len>LOG_RECORD_MAX||spinlock_trylock(&emit_lock)!=0)return false;
+	memcpy(panic_line,str,len);
+	while(output_len&&(panic_line[output_len-1]=='\r'||panic_line[output_len-1]=='\n'))
+		output_len--;
+	panic_line[output_len++]='\r',panic_line[output_len++]='\n';
+	l=list_first_ext(flush_cb);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+	if(__atomic_load_n(&test_panic_skip_serial,__ATOMIC_ACQUIRE))l=NULL;
+#endif
+	if(l)do{
+		log_backend*backend=LIST_DATA(l,log_backend*);
+		if(!backend||!backend->panic_safe||backend->replay_async||!backend->cb)continue;
+		if(backend->level!=LOG_ALL&&LOG_EMERG>backend->level)continue;
+		seen=true;
+		if(!log_emit_backend(backend,LOG_EMERG,panic_line,output_len)){
+			all_ok=false;
+			__atomic_add_fetch(&panic_backend_failures,1,__ATOMIC_RELAXED);
+		}
+	}while((l=list_next_ext(l)));
+	if(!seen||!all_ok)all_ok=log_panic_ramoops_write(panic_line,output_len);
+	spinlock_unlock(&emit_lock);
+	return all_ok;
+}
+
+uint64_t log_panic_backend_failures(void){
+	return __atomic_load_n(&panic_backend_failures,__ATOMIC_RELAXED);
 }
 
 /* emit_lock closes publication-to-get; replay_users spans the callback. */
@@ -733,7 +821,17 @@ int log_unregister_flush_cb_by_name(const char*name){
 static void log_flush(bool wait){
 	uint64_t from,to;
 	uintn_t flags;
+	bool panic=kern_panic_in_progress();
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
+	if(panic){
+		if(spinlock_trylock(&log_lock)!=0)return;
+		from=log_flushed,to=log_head;
+		log_flushed=to;
+		log_flushed_sequence=log_next_sequence;
+		spinlock_unlock(&log_lock);
+		if(from<to)log_emit_range(from,to,NULL);
+		return;
+	}
 	if(!log_flush_claim(wait))return;
 	for(;;){
 		flags=spinlock_lock_irqsave(&log_lock);
@@ -879,7 +977,10 @@ uint64_t log_stored_bytes(void){
 	return log_head;
 }
 
-static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool record){
+static int log_read_at(
+	uint64_t*cursor,char*buff,size_t len,size_t*reads,bool record,
+	uint64_t*sequence,uint64_t*lost
+){
 	log_rec*r;
 	size_t got;
 	uint32_t size;
@@ -890,7 +991,12 @@ static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool re
  *reads=0;
 	flags=spinlock_lock_irqsave(&log_lock);
 	pos=*cursor;
-	if(pos<log_tail)pos=log_tail;
+	if(pos<log_tail){
+		if(lost&&sequence&&*sequence+1U<log_tail_sequence)
+			*lost+=log_tail_sequence-*sequence-1U;
+		if(sequence)*sequence=log_tail_sequence-1U;
+		pos=log_tail;
+	}
 	while(pos<log_head){
 		r=LOG_RING_AT(pos);
 		size=r->size;
@@ -909,6 +1015,7 @@ static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool re
 		}
 	 *cursor=pos;
 	 *reads=got;
+		if(sequence)*sequence=r->sequence;
 		spinlock_unlock_irqrestore(&log_lock,flags);
 		return 0;
 	}
@@ -918,11 +1025,19 @@ static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool re
 }
 
 int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
-	return log_read_at(cursor,buff,len,reads,false);
+	return log_read_at(cursor,buff,len,reads,false,NULL,NULL);
 }
 
 int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads){
-	return log_read_at(cursor,buff,len,reads,true);
+	return log_read_at(cursor,buff,len,reads,true,NULL,NULL);
+}
+
+int log_read_record_sequence(
+	uint64_t*cursor,char*buff,size_t len,size_t*reads,
+	uint64_t*sequence,uint64_t*lost
+){
+	if(lost)*lost=0;
+	return log_read_at(cursor,buff,len,reads,true,sequence,lost);
 }
 
 uint32_t log_poll(struct file*fo,uint64_t cursor,poll_table*table){

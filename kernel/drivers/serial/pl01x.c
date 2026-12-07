@@ -305,6 +305,19 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 	return 1;
 }
 
+static ssize_t pl01x_log_write(device*dev,const char*str,size_t len){
+	struct pl01x_port*port=dev?dev->data:NULL;
+	size_t done=0;
+	if(unlikely(!port||!port->base||!str))return -EINVAL;
+	if(spinlock_trylock(&port->tx_lock)!=0)return -EAGAIN;
+	while(done<len){
+		if(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)break;
+		pl01x_write_char(port,(uint8_t)str[done++]);
+	}
+	spinlock_unlock(&port->tx_lock);
+	return done?((ssize_t)done):-EAGAIN;
+}
+
 static int pl01x_getc(device*dev,bool nonblock,uint8_t*c){
 	int r;
 	uint16_t ret;
@@ -409,6 +422,8 @@ static serial_driver pl01x={
 		.count = 1,
 	},
 	.putc = pl01x_putc,
+	.log_write = pl01x_log_write,
+	.log_write_panic_safe = true,
 	.getc = pl01x_getc,
 	.tx_wait = pl01x_tx_wait,
 	.tx_drain = pl01x_tx_drain,

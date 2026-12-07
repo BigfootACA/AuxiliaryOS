@@ -47,6 +47,27 @@ struct ramoops_port{
 
 static spinlock ramoops_trace_lock=spinlock_initiator;
 static struct ramoops_port*ramoops_trace_port;
+#ifdef CONFIG_FULL_SELFTEST
+static struct ramoops_port ramoops_test_port={.lock=spinlock_initiator};
+static unsigned ramoops_test_write_successes;
+
+void ramoops_test_begin(struct ramoops_buffer*buffer,size_t capacity){
+	uintn_t flags=spinlock_lock_irqsave(&ramoops_trace_lock);
+	ramoops_test_write_successes=0;
+	ramoops_test_port.buf=buffer,ramoops_test_port.capacity=capacity;
+	ramoops_test_port.trace_next=ramoops_trace_port,ramoops_trace_port=&ramoops_test_port;
+	spinlock_unlock_irqrestore(&ramoops_trace_lock,flags);
+}
+
+unsigned ramoops_test_end(void){
+	uintn_t flags=spinlock_lock_irqsave(&ramoops_trace_lock);
+	unsigned successes=ramoops_test_write_successes;
+	ramoops_trace_port=ramoops_test_port.trace_next;
+	ramoops_test_port.buf=NULL,ramoops_test_port.trace_next=NULL;
+	spinlock_unlock_irqrestore(&ramoops_trace_lock,flags);
+	return successes;
+}
+#endif
 
 static void ramoops_trace_add(struct ramoops_port*port){
 	uintn_t flags=spinlock_lock_irqsave(&ramoops_trace_lock);
@@ -226,6 +247,9 @@ bool ramoops_write_atomic(const char*str,size_t len){
 	ramoops_buffer_write(port->buf,port->capacity,str,len);
 	spinlock_unlock(&port->lock);
 	written=true;
+#ifdef CONFIG_FULL_SELFTEST
+	if(port==&ramoops_test_port)ramoops_test_write_successes++;
+#endif
 	out:
 	spinlock_unlock(&ramoops_trace_lock);
 	irq_restore(flags);

@@ -9,7 +9,9 @@
 #include<stdio.h>
 #include<errno.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/time/timer.h>
+#include<kernel/tty/serial.h>
 #include "log-private.h"
 
 #undef log_printf
@@ -22,6 +24,12 @@ static void log_print_split(int skip,bool flush,log_level level,const char*str,s
 	if(unlikely(!log_level_to_string(level,NULL)))return;
 	while(len){
 		chunk=MIN(len,LOG_RECORD_MAX-129U);
+		if(unlikely(kern_panic_in_progress())){
+			if(!log_panic_write(str,chunk)&&!log_panic_ramoops_write(str,chunk))return;
+			str+=chunk;
+			len-=chunk;
+			continue;
+		}
 		if(unlikely(!log_buffer_write(level,str,chunk)))return;
 		str+=chunk;
 		len-=chunk;

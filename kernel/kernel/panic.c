@@ -66,8 +66,18 @@ static int panic_reboot=PANIC_REBOOT_DEFAULT;
 /* Reason handed to the reboot notifiers, such as "bootloader"; empty for a plain reboot. */
 static char panic_reboot_reason[CMDLINE_VALUE_MAX];
 static bool stack_chk_panic=true;
+#ifdef CONFIG_FULL_SELFTEST
+static bool panic_test_forced;
+
+void kern_panic_test_force(bool active){
+	__atomic_store_n(&panic_test_forced,active,__ATOMIC_RELEASE);
+}
+#endif
 
 bool kern_panic_in_progress(void){
+#ifdef CONFIG_FULL_SELFTEST
+	if(__atomic_load_n(&panic_test_forced,__ATOMIC_ACQUIRE))return true;
+#endif
 	return __atomic_load_n(&panic_cpu,__ATOMIC_ACQUIRE)!=UINTN_MAX;
 }
 
@@ -225,6 +235,16 @@ static noreturn void panic_do_reboot(void){
 	panic_freeze_all();
 }
 
+static void panic_print_reason(const char*reason){
+	log_print(LOG_EMERG,reason);
+}
+
+#if CONFIG_FULL_SELFTEST
+void kern_panic_test_print(const char*reason){
+	panic_print_reason(reason);
+}
+#endif
+
 static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list va){
 	log_feature_disable(LOG_FEATURE_FAST_FLUSH);
 	memzero(panic_reason,sizeof(panic_reason));
@@ -240,7 +260,7 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 		sizeof(panic_reason)-1
 	);
 	if(mm_heap_is_initialized()){
-		log_print(LOG_EMERG,panic_reason);
+		panic_print_reason(panic_reason);
 		if(stack)stack_backtrace_print(LOG_EMERG,skip+1);
 		log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 		log_flush_all();

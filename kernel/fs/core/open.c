@@ -56,6 +56,8 @@ static int cross_mount(file*fo,file**out){
 	char path[FILE_PATH_MAX];
 	if(unlikely(!fo||!out))RET(EINVAL);
 	*out=file_ref(fo);
+	/* Anonymous block volumes are kernel-private and never cross user mounts. */
+	if(fo->fs&&fo->fs->anonymous)return 0;
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
 	if((r=filesystem_lookup_file_mount(path,&mount,&fs,&alias))!=0){
 		file_unref(*out);
@@ -228,6 +230,11 @@ static int file_lookup_mode(
 	 * restart that loses createdness (O_EXCL/EEXIST or EACCES).
 	 */
 	if(created_now){
+		fo->flags=flag&FILE_ACCESS;
+		*out=fo;
+		return 0;
+	}
+	if(has_bit(flag,FILE_PRIVATE)){
 		fo->flags=flag&FILE_ACCESS;
 		*out=fo;
 		return 0;
@@ -524,6 +531,27 @@ int file_open_mode(
 
 int file_open(file*parent,file**out,const char*name,file_flag flag){
 	return file_open_mode(parent,out,name,flag,default_create_mode(flag));
+}
+
+int file_open_private(
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+){
+	int r;
+	bool created=false;
+	if(unlikely(!parent||!out||!name))RET(EINVAL);
+	*out=NULL;
+	r=file_lookup_mode(parent,out,name,flag,mode,&created);
+	if(r)return r;
+	if(unlikely(has_bit(flag,FILE_DIR)&&(*out)->type!=FILE_FOLDER)){
+		file_unref(*out),*out=NULL;
+		RET(ENOTDIR);
+	}
+	if(unlikely(has_bit(flag,FILE_WRITE)&&(*out)->fs&&
+		((*out)->fs->mount_flags&MS_RDONLY))){
+		file_unref(*out),*out=NULL;
+		RET(EROFS);
+	}
+	return 0;
 }
 
 static file_open_retry_test_hook file_open_retry_test;

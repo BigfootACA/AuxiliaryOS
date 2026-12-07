@@ -44,6 +44,16 @@ extern log_backend*log_register_flush_cb_no_replay(const char*name,log_level lev
  */
 extern log_backend*log_register_flush_cb_async(const char*name,log_level level,
 	log_flush_cb cb,void(*wake)(void*),void*data,log_backend**slot);
+/* Panic replay is limited to callbacks that guarantee non-sleeping output. */
+extern log_backend*log_register_flush_cb_panic_safe(
+	const char*name,log_level level,log_flush_cb cb,void*data
+);
+extern log_backend*log_register_flush_cb_no_replay_panic_safe(
+	const char*name,log_level level,log_flush_cb cb,void*data
+);
+extern bool log_panic_write(const char*str,size_t len);
+extern bool log_panic_ramoops_write(const char*str,size_t len);
+extern uint64_t log_panic_backend_failures(void);
 #endif
 #if defined(HAVE_uint64_t)
 extern void log_feature_disable(uint64_t feature);
@@ -85,6 +95,11 @@ extern uint64_t log_stored_bytes(void);
 extern int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads);
 // as log_read, but EINVAL with the cursor kept when the whole record does not fit, as Linux /dev/kmsg
 extern int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads);
+/* Read a record and report sequence gaps evicted before this reader caught up. */
+extern int log_read_record_sequence(
+	uint64_t*cursor,char*buff,size_t len,size_t*reads,
+	uint64_t*sequence,uint64_t*lost
+);
 struct file;
 typedef struct log_state{
 	uint64_t oldest_sequence;

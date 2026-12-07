@@ -142,17 +142,20 @@ static bool serial_log_async_console(device*dev){
 }
 
 int serial_logger_register_locked(device*dev,log_level level){
+	serial_driver*drv;
+	log_backend*e;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
 	if(unlikely(!dev->features.logger))RET(ENOTSUP);
-	serial_driver*drv=(serial_driver*)dev->driver;
+	drv=(serial_driver*)dev->driver;
 	/* UART output stays synchronous; a display console replays from its worker. */
 	bool async=serial_log_async_console(dev);
-	log_backend*e=async?
-		log_register_flush_cb_async(dev->id,level,serial_log_flush_cb,
-			serial_log_replay_wake,(void*)dev,drv->log_replay_slot(dev)):
-		log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
+	if(async)e=log_register_flush_cb_async(dev->id,level,serial_log_flush_cb,
+		serial_log_replay_wake,(void*)dev,drv->log_replay_slot(dev));
+	else if(drv->log_write&&drv->log_write_panic_safe)e=
+		log_register_flush_cb_no_replay_panic_safe(dev->id,level,serial_log_flush_cb,(void*)dev);
+	else e=log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
 	if(e&&async)drv->log_replay_wake(dev);
 	int error=e?0:errno;
 	if(!e)dev_warn(dev,"register logger failed: %s",strerror(error));

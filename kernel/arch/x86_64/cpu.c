@@ -82,7 +82,7 @@ void cache_all_wb_data(void){asm volatile("wbinvd":::"memory");}
 
 static bool serial_flush(log_level level,const char*str,size_t len,void*data){
 	(void)level;(void)data;
-	for(size_t i=0;i<len;i++)x86_serial_putc(str[i]);
+	for(size_t i=0;i<len;i++)if(!x86_serial_try_putc(str[i]))return false;
 	return true;
 }
 
@@ -102,7 +102,7 @@ void x86_cpu_bootstrap(void){
 	x86_out8(0x3fc,3);
 	x86_traps_init();
 	mm_heap_init();
-	PANIC_IF(!log_register_flush_cb("x86-serial",LOG_ALL,serial_flush,NULL),"serial logger allocation failed");
+	PANIC_IF(!log_register_flush_cb_panic_safe("x86-serial",LOG_ALL,serial_flush,NULL),"serial logger allocation failed");
 	log_info("x86_64 UEFI handoff complete");
 }
 

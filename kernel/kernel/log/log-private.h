@@ -33,6 +33,7 @@ extern void log_test_replay_window(log_backend**slot,unsigned stage,const char*l
 extern void log_test_replay_padding(const char*before,const char*after);
 extern void log_test_evict_padding(void);
 extern int log_test_reset_replay(log_backend**slot);
+extern void log_test_panic_skip_serial(bool skip);
 #endif
 
 #endif

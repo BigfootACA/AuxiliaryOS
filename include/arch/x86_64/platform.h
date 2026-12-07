@@ -16,9 +16,13 @@ header_func uint8_t x86_in8(uint16_t port){uint8_t v;asm volatile("inb %1,%0":"=
 header_func void x86_out8(uint16_t port,uint8_t value){asm volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 header_func uint16_t x86_in16(uint16_t port){uint16_t v;asm volatile("inw %1,%0":"=a"(v):"Nd"(port));return v;}
 header_func void x86_out16(uint16_t port,uint16_t value){asm volatile("outw %0,%1"::"a"(value),"Nd"(port));}
-header_func void x86_serial_putc(char c){
-	while(!(x86_in8(0x3fd)&0x20))asm volatile("pause");
+header_func bool x86_serial_try_putc(char c){
+	if(!(x86_in8(0x3fd)&0x20))return false;
 	x86_out8(0x3f8,c);
+	return true;
+}
+header_func void x86_serial_putc(char c){
+	while(!x86_serial_try_putc(c))asm volatile("pause");
 }
 header_func void cpu_relax(void){asm volatile("pause":::"memory");}
 header_func void mem_barrier(void){asm volatile("mfence":::"memory");}

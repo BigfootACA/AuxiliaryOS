@@ -6,6 +6,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 #include<kernel/core/fdt.h>
 #include<kernel/mm/memory.h>
 
@@ -50,6 +51,10 @@ extern void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,co
 extern size_t ramoops_replay_format(
 	const uint8_t*line,size_t length,char*text,size_t capacity
 );
+#ifdef CONFIG_FULL_SELFTEST
+extern void ramoops_test_begin(struct ramoops_buffer*buffer,size_t capacity);
+extern unsigned ramoops_test_end(void);
+#endif
 
 static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapping*out){
 	if(!out||mem_type>2U)return EINVAL;
