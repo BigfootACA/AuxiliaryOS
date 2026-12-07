@@ -25,7 +25,14 @@ typedef struct staged_fixture{
 	sector_t fs_end;
 }staged_fixture;
 
-#define fixture_check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
+#define fixture_check(c, w) do { \
+	if (c) \
+		(*passed)++; \
+	else { \
+		(*failed)++; \
+		log_error("FAIL: %s", w); \
+	} \
+} while (0)
 
 static void fixture_end(staged_fixture*f,sector_t fs_end,bool fs_verified,
 	unsigned*passed,unsigned*failed){
