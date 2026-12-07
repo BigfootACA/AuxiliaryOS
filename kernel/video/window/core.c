@@ -39,6 +39,8 @@
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
 
+static void window_flush_worker(work_struct*work);
+
 static bool window_compositor_valid(window_compositor*compositor){
 	screen*output;
 	bool valid;
@@ -307,6 +309,12 @@ int window_compositor_create(device*display,window_compositor**result){
 		RET(ENOMEM);
 	}
 	spinlock_init(&compositor->lock);
+	if(unlikely(!(compositor->flush_wq=alloc_ordered_workqueue("window-flush",0)))){
+		free(desktop);
+		free(compositor);
+		RET(ENOMEM);
+	}
+	INIT_WORK(&compositor->flush_work,window_flush_worker);
 	compositor->display=display;
 	compositor->next_id=1;
 	compositor->next_desktop_id=1;
@@ -335,6 +343,7 @@ int window_compositor_create(device*display,window_compositor**result){
 	}
 	spinlock_unlock_irqrestore(&window_registry_lock,flags);
 	if(r){
+		destroy_workqueue(compositor->flush_wq);
 		free(desktop);
 		free(compositor);
 	}
@@ -394,6 +403,9 @@ int window_compositor_destroy(window_compositor*compositor){
 			window_desktop_put(desktops);
 			desktops=next;
 		}
+		/* A flush waiting for the output ends at once now that the compositor is gone. */
+		display_compose_event(display_from_device(compositor->display));
+		destroy_workqueue(compositor->flush_wq);
 		free(compositor);
 	}
 	return r;
@@ -602,40 +614,87 @@ static void window_area_join(area*into,const area*extra){
 	if(extra->d.y>into->d.y)into->d.y=extra->d.y;
 }
 
-static int window_flush_area(window_compositor*compositor,const area*mapped){
-	screen*scr;
-	display_device*display;
-	uint64_t deadline;
+/* Keeps damage a busy output refused, and tells the worker to flush it when the output has room. */
+static void window_flush_keep(window_compositor*compositor,const area*mapped,bool queue){
+	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
+	if(compositor->registered){
+		if(compositor->flush_valid)window_area_join(&compositor->flush_area,mapped);
+		else compositor->flush_area=*mapped,compositor->flush_valid=true;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(queue&&compositor->flush_wq)queue_work(compositor->flush_wq,&compositor->flush_work);
+}
+
+/*
+ * The thread that asked for a flush belongs to the window manager, which must
+ * keep serving its clients, so a busy output never holds it: the damage is
+ * kept and flushed from here once the output says it may have room.
+ */
+static void window_flush_worker(work_struct*work){
+	window_compositor*compositor=container_of_work(work,window_compositor,flush_work);
+	display_device*display=display_from_device(compositor->display);
+	uint64_t deadline=timer_read_milliseconds()+WINDOW_FLUSH_WAIT_MS;
 	unsigned waits=0,looked=0;
-	int r;
-	if(unlikely(!compositor||!mapped))RET(EINVAL);
-	scr=display_get_screen(compositor->display);
-	if(!scr)RET(ENODEV);
-	display=display_from_device(compositor->display);
-	deadline=timer_read_milliseconds()+WINDOW_FLUSH_WAIT_MS;
 	for(;;){
 		uint64_t epoch=display_compose_epoch(display),now;
-		r=screen_refresh_replace(scr,mapped);
-		if(r!=EBUSY||!sched_is_enabled())break;
+		screen*scr;
+		area damage;
+		uintn_t flags;
+		int r;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		if(!compositor->registered||!compositor->flush_valid){
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+			return;
+		}
+		damage=compositor->flush_area;
+		compositor->flush_valid=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		scr=display_get_screen(compositor->display);
+		r=scr?screen_refresh_replace(scr,&damage):ENODEV;
+		if(r!=EBUSY){
+			/* Flushed, or refused for good: the next damage, if any, is looked at afresh. */
+			if(scr)display_put_screen(scr);
+			deadline=timer_read_milliseconds()+WINDOW_FLUSH_WAIT_MS;
+			waits=looked=0;
+			continue;
+		}
+		window_flush_keep(compositor,&damage,false);
 		now=timer_read_milliseconds();
-		if(now>=deadline)break;
+		if(now>=deadline){
+			static unsigned give_ups;
+			bool changing,flushing;
+			flags=spinlock_lock_irqsave(&scr->lock);
+			changing=scr->changing,flushing=scr->flushing;
+			spinlock_unlock_irqrestore(&scr->lock,flags);
+			display_put_screen(scr);
+			if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
+				"window-flush: gave up waits=%u changing=%d flushing=%d",
+				waits,changing?1:0,flushing?1:0
+			);
+			return;
+		}
+		display_put_screen(scr);
 		/* The output says when something that refused a flush ended, or its hardware pulsed. */
 		display_compose_wait_refused(display,epoch,&looked,(unsigned)(deadline-now));
 		waits++;
 	}
-	if(r==EBUSY){
-		uintn_t sflags;
-		bool changing,flushing;
-		static unsigned give_ups;
-		sflags=spinlock_lock_irqsave(&scr->lock);
-		changing=scr->changing,flushing=scr->flushing;
-		spinlock_unlock_irqrestore(&scr->lock,sflags);
-		if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
-			"window-flush: gave up waits=%u changing=%d flushing=%d",
-			waits,changing?1:0,flushing?1:0
-		);
-	}
+}
+
+static int window_flush_area(window_compositor*compositor,const area*mapped){
+	screen*scr;
+	int r;
+	if(unlikely(!compositor||!mapped))RET(EINVAL);
+	scr=display_get_screen(compositor->display);
+	if(!scr)RET(ENODEV);
+	r=screen_refresh_replace(scr,mapped);
 	display_put_screen(scr);
+	if(r==EBUSY&&sched_is_enabled()){
+		window_flush_keep(compositor,mapped,true);
+		return 0;
+	}
+	/* Damage a busy output still holds goes out with this flush's success. */
+	if(!r&&__atomic_load_n(&compositor->flush_valid,__ATOMIC_ACQUIRE)&&compositor->flush_wq)
+		queue_work(compositor->flush_wq,&compositor->flush_work);
 	return r;
 }
 

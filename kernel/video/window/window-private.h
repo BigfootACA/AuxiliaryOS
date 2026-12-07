@@ -11,6 +11,7 @@
 #include<kernel/core/atomic.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include<kernel/interaction/display/gfx2d.h>
@@ -72,6 +73,11 @@ struct window_compositor{
 	/* Damage held back by a deferred move, flushed by the paired one. */
 	area deferred;
 	bool deferred_valid;
+	/* Damage a busy output refused, flushed by flush_work once the output has room. */
+	area flush_area;
+	bool flush_valid;
+	workqueue*flush_wq;
+	work_struct flush_work;
 	bool registered;
 	bool updating;
 	bool committing;
