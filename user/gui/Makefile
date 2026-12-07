@@ -183,6 +183,22 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-user-gui-app-bar-selftest += $(O)/user/gui/tests/app-bar-selftest.c.o
+target-user-gui-app-bar-selftest += $(O)/user/gui/tests/window-fake.c.o
+target-user-gui-app-bar-selftest += $(O)/user/libgui.so
+target-user-gui-app-bar-selftest += $(O)/user/liblvgl.so
+
+target-flags-user-gui-tests-app-bar-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/gui-app-bar-selftest.elf: $(target-user-gui-app-bar-selftest)
+gui-app-bar-selftest: $(O)/user/gui-app-bar-selftest.elf
+.PHONY: gui-app-bar-selftest
+target-user += $(O)/user/gui-app-bar-selftest.stripped.elf
+
 target-user-gui-focus-selftest += $(O)/user/gui/tests/focus-selftest.c.o
 target-user-gui-focus-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-focus-selftest += $(O)/user/libgui.so

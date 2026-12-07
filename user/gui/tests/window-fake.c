@@ -163,6 +163,7 @@ static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"heightMm",fake->caps.height_mm);
 	window_fake_put_int(writer,"dpiX",fake->caps.dpi_x);
 	window_fake_put_int(writer,"dpiY",fake->caps.dpi_y);
+	window_fake_put_int(writer,"formFactor",fake->caps.form_factor);
 	if(fake->caps.features&WINDOW_FEATURE_SAFE_AREA){
 		ipcbus_write_key(writer,"clip");
 		if(fake->caps.safe_area.clip.kind==GUI_CLIP_UNKNOWN)ipcbus_write_null(writer);

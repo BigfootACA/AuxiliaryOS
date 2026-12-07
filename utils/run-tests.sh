@@ -4080,6 +4080,7 @@ expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	"runtime dynamic loading, TLS rejection and thread safety pass"
 
 run_case "gui-lvgl" 1 yes "loglevel=6 rdinit=/bin/gui-lvgl-selftest poweroff_after_test"
+run_case "gui-app-bar" 1 yes "loglevel=6 rdinit=/bin/gui-app-bar-selftest poweroff_after_test"
 run_case "ff-stopped-draw" 1 yes "loglevel=6 bootlogo=0 rdinit=/usr/bin/activity-lifecycle-selftest poweroff_after_test" gpu
 expect_in "ff-stopped-draw" "$LOGDIR/ff-stopped-draw.log" \
 	'activity lifecycle: [1-9][0-9]* checks, 0 failures' \
@@ -4095,6 +4096,9 @@ expect_in "activity-compat" "$LOGDIR/activity-compat.log" \
 expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
 	'gui-lvgl-selftest passed' \
 	'LVGL window input and accessibility checks pass'
+expect_in "gui-app-bar" "$LOGDIR/gui-app-bar.log" \
+	'gui-app-bar-selftest: passed' \
+	'handheld app bars use overflow while desktop decorations remain visible'
 run_case "gui-window-client" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-window-client-selftest poweroff_after_test"
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \

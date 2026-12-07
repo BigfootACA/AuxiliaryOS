@@ -1,12 +1,69 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"lvgl-material-private.h"
+#include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+
+typedef struct aux_m3_app_bar_state{
+	lv_obj_t*bar;
+	lv_obj_t*navigation;
+	lv_obj_t*title;
+	lv_obj_t*actions;
+	lv_obj_t*panel;
+	lv_obj_t*overflow;
+}aux_m3_app_bar_state;
+
+static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
+	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
+	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
+	gui_window_client*client=window?aux_lv_window_client(window):NULL;
+	return client&&client->caps.form_factor==WINDOW_FORM_FACTOR_HANDHELD;
+}
+
+static void aux_m3_app_bar_deleted(lv_event_t*event){
+	free(lv_event_get_user_data(event));
+}
+
+static void aux_m3_app_bar_overflow(lv_event_t*event){
+	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
+	if(!state||!state->panel)return;
+	if(lv_obj_has_flag(state->panel,LV_OBJ_FLAG_HIDDEN))
+		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+}
+
+static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
+	lv_obj_t*child;
+	int32_t index;
+	bool controls=false;
+	if(!state||!state->bar||!state->panel)return;
+	/* Applications may add controls directly to the bar, so collect them too. */
+	for(index=(int32_t)lv_obj_get_child_count(state->bar)-1;index>=0;index--){
+		child=lv_obj_get_child(state->bar,index);
+		if(child==state->title||child==state->actions)continue;
+		lv_obj_set_parent(child,state->panel);
+	}
+	if(state->actions&&lv_obj_get_child_count(state->actions)){
+		if(lv_obj_get_parent(state->actions)!=state->panel)
+			lv_obj_set_parent(state->actions,state->panel);
+		controls=true;
+	}
+	for(index=0;index<(int32_t)lv_obj_get_child_count(state->panel);index++){
+		child=lv_obj_get_child(state->panel,index);
+		if(child!=state->actions)controls=true;
+	}
+	if(controls){
+		lv_obj_clear_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	}else lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+}
 
 /* A layout box inside a component: invisible, and taps reach the component. */
 static lv_obj_t*aux_m3_box(lv_obj_t*parent,lv_flex_flow_t flow){
@@ -132,6 +189,7 @@ lv_obj_t*aux_m3_card(lv_obj_t*parent,aux_m3_card_kind kind){
 lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*title){
 	lv_obj_t*bar=aux_m3_box(parent,LV_FLEX_FLOW_ROW);
 	lv_obj_t*label,*actions;
+	aux_m3_app_bar_state*state;
 	lv_obj_add_style(bar,&aux_m3_styles_get()->app_bar,0);
 	lv_obj_set_size(bar,LV_PCT(100),aux_m3_dp(64));
 	if(navigation_icon)(void)aux_m3_button(bar,AUX_M3_BUTTON_ICON,navigation_icon,NULL);
@@ -141,21 +199,62 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	if(!navigation_icon)lv_obj_set_style_pad_left(label,aux_m3_dp(8),0);
 	actions=aux_m3_box(bar,LV_FLEX_FLOW_ROW);
 	lv_obj_set_style_pad_column(actions,aux_m3_dp(4),0);
+	if(!aux_m3_app_bar_handheld(parent))return bar;
+	if(!(state=calloc(1,sizeof(*state))))return bar;
+	state->bar=bar,state->navigation=navigation_icon?lv_obj_get_child(bar,0):NULL,
+		state->title=label,state->actions=actions;
+	state->panel=lv_obj_create(parent);
+	if(!state->panel){
+		free(state);
+		return bar;
+	}
+	lv_obj_add_style(state->panel,&aux_m3_styles_get()->menu_surface,0);
+	lv_obj_set_width(state->panel,LV_PCT(100));
+	lv_obj_set_height(state->panel,LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(state->panel,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_align(
+		state->panel,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+	);
+	lv_obj_set_style_pad_all(state->panel,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_column(state->panel,aux_m3_dp(4),0);
+	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
+	lv_obj_align(state->panel,LV_ALIGN_TOP_MID,0,aux_m3_dp(52));
+	state->overflow=aux_m3_button(parent,AUX_M3_BUTTON_ICON,LV_SYMBOL_BARS,NULL);
+	lv_obj_set_size(state->overflow,aux_m3_dp(48),aux_m3_dp(48));
+	lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_align(state->overflow,LV_ALIGN_TOP_RIGHT,-aux_m3_dp(4),aux_m3_dp(4));
+	(void)aux_lv_set_accessible_name(state->overflow,_("More actions"));
+	lv_obj_add_event_cb(state->overflow,aux_m3_app_bar_overflow,LV_EVENT_CLICKED,state);
+	lv_obj_add_event_cb(bar,aux_m3_app_bar_deleted,LV_EVENT_DELETE,state);
+	lv_obj_add_flag(bar,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_set_height(bar,0);
+	lv_obj_set_style_pad_all(bar,0,0);
+	lv_obj_set_user_data(bar,state);
 	return bar;
 }
 
 lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar){
+	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	if(state){
+		aux_m3_app_bar_sync_handheld(state);
+		return state->navigation;
+	}
 	return bar&&lv_obj_get_child_count(bar)==3U?lv_obj_get_child(bar,0):NULL;
 }
 
 lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar){
-	return bar?lv_obj_get_child(bar,-2):NULL;
+	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	return state?state->title:(bar?lv_obj_get_child(bar,-2):NULL);
 }
 
 lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label){
-	lv_obj_t*actions=bar?lv_obj_get_child(bar,-1):NULL;
+	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	lv_obj_t*actions=state?state->actions:(bar?lv_obj_get_child(bar,-1):NULL);
+	lv_obj_t*button;
 	if(!actions)return NULL;
-	return aux_m3_button(actions,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
+	button=aux_m3_button(actions,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
+	if(state)aux_m3_app_bar_sync_handheld(state);
+	return button;
 }
 
 lv_obj_t*aux_m3_page(lv_obj_t*parent){
