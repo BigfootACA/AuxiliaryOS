@@ -568,6 +568,15 @@ int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap){
 	return (message->caps&(UINT64_C(1)<<cap))!=0;
 }
 
+bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group){
+	if(!message)return false;
+	if(message->uid==0)return true;
+	if(message->gid==group)return true;
+	for(uint32_t index=0;index<message->ngroups&&index<IPCBUS_MAX_GROUPS;index++)
+		if(message->groups[index]==group)return true;
+	return false;
+}
+
 int ipcbus_set_mode(int bus,int mode){
 	ipcbus_lib*lib=find_bus(bus);
 	if(!lib)return -1;

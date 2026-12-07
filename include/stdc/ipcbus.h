@@ -303,6 +303,8 @@ extern void ipcbus_set_timeout(int bus,int timeout_ms);
 
 // True when the message's send-time effective capability includes cap.
 extern int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap);
+/* Whether the authenticated sender is root or belongs to group. */
+extern bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group);
 
 /*
  * A property owned by this bus, holding value to begin with (NULL for a
