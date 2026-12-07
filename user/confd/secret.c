@@ -886,8 +886,13 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	}
 	ipcbus_value_free(initial);
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
+		int method;
 		s->methods[i]=(confd_secret_method){.store=s,.name=methods[i]};
-		if(ipcbus_create_method_ex(bus,CONF_SECRET_BUS_PATH,methods[i],IPCBUS_REG_SECRET,dispatch,&s->methods[i])<0)goto fail;
+		method=ipcbus_create_method_ex(bus,CONF_SECRET_BUS_PATH,methods[i],IPCBUS_REG_SECRET,dispatch,&s->methods[i]);
+		if(method<0)goto fail;
+		/* Desktop settings may query state, never secret contents. */
+		if((!strcmp(methods[i],"Status")||!strcmp(methods[i],"MigrationPending"))&&
+			ipcbus_chmod(method,0555)<0)goto fail;
 	}
 	store->secrets=s;
 	return 0;
