@@ -33,6 +33,8 @@ static window_fake transient_parent_mock;
 static window_fake transient_child_mock;
 static unsigned failures;
 static unsigned button_clicks;
+static unsigned document_drag_events;
+static unsigned long_press_events;
 static unsigned label_clicks;
 static unsigned table_changes;
 static unsigned nested_button_clicks;
@@ -119,6 +121,11 @@ static void ambient_state_watch(
 }
 
 static void mock_input_event(const struct window_event*event);
+static void button_clicked(lv_event_t*event);
+static void nested_button_clicked(lv_event_t*event);
+static void nested_button_released(lv_event_t*event);
+static void document_dragged(lv_event_t*event);
+static void long_pressed(lv_event_t*event);
 
 static void ambient_animation_exec(void*opaque,int32_t value){
 	if(opaque==ambient_scene_anim_object)ambient_scene_anim_value=value;
@@ -751,9 +758,683 @@ static __attribute__((noinline)) void test_direct_evdev_pointer(
 	close(pipes[1]);
 }
 
+static __attribute__((noinline)) void test_direct_evdev_drag(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*card=lv_obj_create(screen);
+	struct input_event tap[]={
+		{.type=EV_KEY,.code=BTN_LEFT,.value=1},
+		{.type=EV_SYN,.code=SYN_REPORT},
+		{.type=EV_KEY,.code=BTN_LEFT,.value=0},
+		{.type=EV_SYN,.code=SYN_REPORT},
+	};
+	struct input_event events[]={
+		{.type=EV_KEY,.code=BTN_LEFT,.value=1},
+		{.type=EV_SYN,.code=SYN_REPORT},
+		{.type=EV_REL,.code=REL_X,.value=-150},
+		{.type=EV_REL,.code=REL_Y,.value=-110},
+		{.type=EV_SYN,.code=SYN_REPORT},
+		{.type=EV_REL,.code=REL_X,.value=150},
+		{.type=EV_REL,.code=REL_Y,.value=110},
+		{.type=EV_SYN,.code=SYN_REPORT},
+		{.type=EV_KEY,.code=BTN_LEFT,.value=0},
+		{.type=EV_SYN,.code=SYN_REPORT},
+	};
+	aux_lv_evdev input={
+		.fd=-1,.width=320,.height=240,.pending_x=160,.pending_y=120,
+		.has_rel=true,
+	};
+	int pipes[2],flags;
+	int32_t click_x,click_y;
+	ssize_t written;
+	unsigned before=button_clicks;
+
+	if(!card){
+		check(false,"direct evdev drag test creates a click-only card");
+		return;
+	}
+	lv_obj_set_pos(card,220,160);
+	lv_obj_set_size(card,80,50);
+	lv_obj_add_event_cb(card,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	input.pending_x=240;
+	input.pending_y=180;
+	aux_lv_window_inject_pointer(window,240,180,false);
+	if(pipe(pipes)<0){check(false,"direct evdev drag test creates an event pipe");return;}
+	flags=fcntl(pipes[0],F_GETFL,0);
+	if(flags<0||fcntl(pipes[0],F_SETFL,flags|O_NONBLOCK)<0){
+		check(false,"direct evdev drag test configures nonblocking input");
+		close(pipes[0]);
+		close(pipes[1]);
+		return;
+	}
+	input.fd=pipes[0];
+	written=write(pipes[1],tap,sizeof(tap));
+	check(written==(ssize_t)sizeof(tap),
+		"direct evdev drag test queues a simple tap");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(tap)/sizeof(tap[0]))&&
+		button_clicks==before+1&&
+		aux_lv_window_take_click(window,&click_x,&click_y)&&
+		click_x==240&&click_y==180,
+		"direct evdev taps activate the control through the production path");
+	before=button_clicks;
+	aux_lv_window_inject_pointer(window,240,180,false);
+	written=write(pipes[1],events,sizeof(events));
+	check(written==(ssize_t)sizeof(events),
+		"direct evdev drag test queues a press, motion, and release");
+	check(aux_lv_evdev_poll(&input,window)==
+		(int)(sizeof(events)/sizeof(events[0]))&&button_clicks==before&&
+		!aux_lv_window_take_click(window,&click_x,&click_y),
+		"direct evdev motion cancels a control release");
+	aux_lv_evdev_close(&input);
+	close(pipes[1]);
+	lv_obj_delete(card);
+}
+
+static __attribute__((noinline)) void test_editable_drag(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*slider=lv_slider_create(screen);
+	int32_t before;
+	unsigned clicks;
+	if(!slider){check(false,"editable drag test creates a slider");return;}
+	lv_obj_set_pos(slider,8,160);
+	lv_obj_set_size(slider,120,20);
+	lv_slider_set_value(slider,0,LV_ANIM_OFF);
+	lv_obj_add_event_cb(slider,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	before=lv_slider_get_value(slider);
+	clicks=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=12,.local_y=170,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=110,.local_y=170},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=110,.local_y=170,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(lv_slider_get_value(slider)>before&&button_clicks==clicks,
+		"slider dragging remains active past the click slop");
+	lv_obj_delete(slider);
+}
+
+static __attribute__((noinline)) void test_scroll_drag(
+	aux_lv_window*window,lv_obj_t*scroll
+){
+	lv_obj_t*content=lv_obj_get_child(scroll,0);
+	lv_obj_t*row=lv_button_create(content);
+	int32_t before=lv_obj_get_scroll_y(scroll);
+	unsigned clicks=button_clicks;
+	if(!row){
+		check(false,"scroll drag test creates a click-only child");
+		return;
+	}
+	lv_obj_set_pos(row,8,8);
+	lv_obj_set_size(row,100,80);
+	lv_obj_add_flag(row,LV_OBJ_FLAG_PRESS_LOCK);
+	lv_obj_add_event_cb(row,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(scroll);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=80,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=20,.local_y=20},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=20,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(lv_obj_get_scroll_y(scroll)>before&&button_clicks==clicks,
+		"scrollable content keeps scrolling past the click slop");
+	lv_obj_scroll_to_y(scroll,before,LV_ANIM_OFF);
+	clicks=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=20,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=180,.local_y=20},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=20,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==clicks,
+		"a cross-axis drag does not click a locked row in a scroller");
+	lv_obj_delete(row);
+}
+
+static __attribute__((noinline)) void test_horizontal_scroll_axis(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*scroll=lv_obj_create(screen);
+	lv_obj_t*content;
+	lv_obj_t*row;
+	unsigned before=button_clicks;
+	if(!scroll){
+		check(false,"horizontal scroll test creates a scroller");
+		return;
+	}
+	lv_obj_set_pos(scroll,8,120);
+	lv_obj_set_size(scroll,120,40);
+	lv_obj_set_style_pad_all(scroll,0,0);
+	lv_obj_set_scroll_dir(scroll,LV_DIR_HOR);
+	content=lv_obj_create(scroll);
+	lv_obj_set_size(content,360,40);
+	row=lv_button_create(content);
+	if(!row){
+		check(false,"horizontal scroll test creates a click-only row");
+		lv_obj_delete(scroll);
+		return;
+	}
+	lv_obj_set_pos(row,8,0);
+	lv_obj_set_size(row,100,40);
+	lv_obj_add_flag(row,LV_OBJ_FLAG_PRESS_LOCK);
+	lv_obj_add_event_cb(row,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=140,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=20,.local_y=200},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=140,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==before,
+		"vertical drag cancels a click in a horizontal scroller");
+	lv_obj_delete(scroll);
+}
+
+static __attribute__((noinline)) void test_deleted_press_watch(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*old=lv_obj_create(screen);
+	lv_obj_t*slider=lv_slider_create(screen);
+	unsigned clicks;
+	if(!old||!slider){
+		check(false,"press watch test creates its controls");
+		if(old)lv_obj_delete(old);
+		if(slider)lv_obj_delete(slider);
+		return;
+	}
+	lv_obj_set_pos(old,8,160);
+	lv_obj_set_size(old,100,30);
+	lv_obj_set_pos(slider,8,200);
+	lv_obj_set_size(slider,120,20);
+	lv_slider_set_value(slider,0,LV_ANIM_OFF);
+	lv_obj_update_layout(screen);
+	clicks=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=16,.local_y=210,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	lv_obj_delete(slider);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=110,.local_y=210},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=110,.local_y=210,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==clicks,
+		"active-delete regression remains covered");
+	lv_obj_delete(old);
+}
+
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+static void document_dragged(lv_event_t*event){
+	if(lv_event_get_code(event)==LV_EVENT_PRESSING)document_drag_events++;
+}
+
+static void long_pressed(lv_event_t*event){
+	if(lv_event_get_code(event)==LV_EVENT_LONG_PRESSED||
+		lv_event_get_code(event)==LV_EVENT_LONG_PRESSED_REPEAT)
+		long_press_events++;
+}
+
+static __attribute__((noinline)) void test_document_drag(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*document=lv_obj_create(screen);
+	unsigned clicks;
+	if(!document){
+		check(false,"text editor document drag test creates a document");
+		return;
+	}
+	lv_obj_set_pos(document,8,120);
+	lv_obj_set_size(document,140,40);
+	lv_obj_add_event_cb(document,document_dragged,LV_EVENT_PRESSING,NULL);
+	lv_obj_add_event_cb(document,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	document_drag_events=0;
+	clicks=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=16,.local_y=140,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=120,.local_y=140},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=120,.local_y=140,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(document_drag_events>0&&button_clicks==clicks,
+		"text editor document PRESSING keeps drag selection active");
+	lv_obj_delete(document);
+}
+
+static __attribute__((noinline)) void test_arc_drag(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*arc=lv_arc_create(screen);
+	int32_t before;
+	unsigned clicks;
+	if(!arc){
+		check(false,"arc drag test creates an arc");
+		return;
+	}
+	lv_obj_set_pos(arc,220,120);
+	lv_obj_set_size(arc,70,70);
+	lv_arc_set_range(arc,0,100);
+	lv_arc_set_value(arc,0);
+	lv_obj_add_event_cb(arc,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	before=lv_arc_get_value(arc);
+	clicks=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=255,.local_y=125,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(100);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=285,.local_y=155},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=285,.local_y=155,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(lv_arc_get_value(arc)!=before&&button_clicks==clicks,
+		"arc PRESSING keeps the knob drag active");
+	lv_obj_delete(arc);
+}
+
+static __attribute__((noinline)) void test_dropdown_drag_cancel(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*dropdown=lv_dropdown_create(screen);
+	if(!dropdown){
+		check(false,"dropdown drag test creates a dropdown");
+		return;
+	}
+	lv_dropdown_set_options_static(dropdown,"One\nTwo\nThree");
+	lv_obj_set_pos(dropdown,8,200);
+	lv_obj_set_size(dropdown,100,30);
+	lv_obj_update_layout(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=215,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=200,.local_y=215},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=200,.local_y=215,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(!lv_dropdown_is_open(dropdown),
+		"dragging off an editable dropdown does not open its list");
+	lv_obj_delete(dropdown);
+}
+
+static __attribute__((noinline)) void test_nested_press_target_cancel(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*card=lv_obj_create(screen);
+	lv_obj_t*close;
+	unsigned before=button_clicks;
+	if(!card){
+		check(false,"nested press target test creates a card");
+		return;
+	}
+	lv_obj_set_pos(card,220,160);
+	lv_obj_set_size(card,90,60);
+	lv_obj_remove_flag(card,LV_OBJ_FLAG_SCROLLABLE);
+	close=lv_button_create(card);
+	if(!close){
+		check(false,"nested press target test creates a close button");
+		lv_obj_delete(card);
+		return;
+	}
+	lv_obj_set_pos(close,5,5);
+	lv_obj_set_size(close,12,12);
+	lv_obj_add_flag(close,LV_OBJ_FLAG_PRESS_LOCK);
+	lv_obj_add_event_cb(close,nested_button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_add_event_cb(close,nested_button_released,LV_EVENT_RELEASED,NULL);
+	lv_obj_add_event_cb(card,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_CANCEL,
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	nested_button_clicks=0;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=230,.local_y=170,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=238,.local_y=178},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=238,.local_y=178,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(nested_button_clicks==0&&button_clicks==before,
+		"nested close and card stay inactive after a within-slop drag");
+	lv_obj_delete(card);
+}
+
+static __attribute__((noinline)) void test_screen_scroll_drag(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*key=lv_button_create(screen);
+	lv_obj_t*overflow=lv_obj_create(screen);
+	int32_t before;
+	if(!key||!overflow){
+		check(false,"screen scroll test creates its controls");
+		if(key)lv_obj_delete(key);
+		if(overflow)lv_obj_delete(overflow);
+		return;
+	}
+	lv_obj_add_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scroll_dir(screen,LV_DIR_VER);
+	lv_obj_set_pos(key,8,170);
+	lv_obj_set_size(key,80,30);
+	lv_obj_add_flag(key,LV_OBJ_FLAG_PRESS_LOCK);
+	lv_obj_add_event_cb(key,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_set_pos(overflow,8,300);
+	lv_obj_set_size(overflow,20,20);
+	lv_obj_update_layout(screen);
+	before=lv_obj_get_scroll_y(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=185,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=20,.local_y=80},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=80,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(lv_obj_get_scroll_y(screen)>before,
+		"a screen-level scroller keeps scrolling past the click slop");
+	lv_obj_scroll_to_y(screen,before,LV_ANIM_OFF);
+	before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=185,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=180,.local_y=185},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=20,.local_y=185,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==before,
+		"a cross-axis drag does not click a locked key on a screen scroller");
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_delete(key);
+	lv_obj_delete(overflow);
+}
+
+static __attribute__((noinline)) void test_long_press_and_repress(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*button=lv_button_create(screen);
+	unsigned before;
+	if(!button){
+		check(false,"long press test creates a button");
+		return;
+	}
+	lv_obj_set_pos(button,150,170);
+	lv_obj_set_size(button,100,40);
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_add_event_cb(button,long_pressed,LV_EVENT_LONG_PRESSED,NULL);
+	lv_obj_add_event_cb(button,long_pressed,LV_EVENT_LONG_PRESSED_REPEAT,NULL);
+	lv_obj_update_layout(screen);
+	long_press_events=0;
+	before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=170,.local_y=190,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(500);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=170,.local_y=190},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=170,.local_y=190,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(long_press_events>0,"a long press event fires while held");
+	check(button_clicks==before,"a long press does not click on release");
+	lv_obj_delete(button);
+	before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=10,.local_y=10},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=10,.local_y=10,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(button_clicks==before+1,
+		"a fresh press works after a cancelled press");
+}
+
+static __attribute__((noinline)) void test_click_slop(aux_lv_window*window){
+	unsigned before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=165,.local_y=125},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=165,.local_y=125,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before+1,
+		"pointer jitter inside the scaled click slop still activates once");
+	before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=178,.local_y=120},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=178,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+		"a baseline drag past the click slop cancels activation");
+	aux_lv_window_set_dpi(window,320);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=178,.local_y=120},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=178,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before+1,
+		"high-DPI click slop scales with the display density");
+	aux_lv_window_set_dpi(window,130);
+}
+
+static __attribute__((noinline)) void test_pointer_drag_cancel(aux_lv_window*window){
+	unsigned before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=10,.local_y=10},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=10,.local_y=10,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+		"pointer motion outside a control cancels its release activation");
+}
+
+static __attribute__((noinline)) void test_generic_drag_cancel(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*card=lv_obj_create(screen);
+	unsigned before=button_clicks;
+	if(!card){
+		check(false,"generic drag test creates a click-only card");
+		return;
+	}
+	lv_obj_set_pos(card,220,160);
+	lv_obj_set_size(card,80,50);
+	lv_obj_add_event_cb(card,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=240,.local_y=180,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=300,.local_y=180},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=240,.local_y=180,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+		"a generic click-only object cancels a drag-away and return");
+	lv_obj_delete(card);
+}
+
+static __attribute__((noinline)) void test_touch_drag_cancel(aux_lv_window*window){
+	unsigned before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=160,.local_y=120,.slot=10,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_TOUCH_MOTION,
+		.input={.local_x=10,.local_y=10,.slot=10},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_TOUCH_UP,
+		.input={.local_x=10,.local_y=10,.slot=10,.input_code=BTN_TOUCH},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+		"touch motion outside a control cancels its release activation");
 }
 
 static void label_clicked(lv_event_t*event){
@@ -767,6 +1448,11 @@ static void table_changed(lv_event_t*event){
 }
 
 static void nested_button_clicked(lv_event_t*event){
+	(void)event;
+	nested_button_clicks++;
+}
+
+static void nested_button_released(lv_event_t*event){
 	(void)event;
 	nested_button_clicks++;
 }
@@ -2613,6 +3299,7 @@ int main(int argc,char**argv){
 		"aux_lv_window creates the requested standard decoration border");
 	screen=aux_lv_window_screen(window);
 	check(screen!=NULL,"active LVGL screen is available");
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	button=lv_button_create(screen);
 	lv_obj_center(button);
 	lv_obj_set_size(button,120,40);
@@ -2685,6 +3372,9 @@ int main(int argc,char**argv){
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==1,
 		"a fresh pointer press still activates the LVGL control");
+	test_click_slop(window);
+	test_pointer_drag_cancel(window);
+	test_generic_drag_cancel(window,screen);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_POINTER_BUTTON,
@@ -2701,7 +3391,7 @@ int main(int argc,char**argv){
 		.type=WINDOW_EVENT_POINTER_BUTTON,
 		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
 	});
-	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==1,
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
 		"pointer leave cancels a pressed LVGL control without activation");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
@@ -2726,7 +3416,7 @@ int main(int argc,char**argv){
 		.type=WINDOW_EVENT_TOUCH_UP,
 		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH},
 	});
-	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==2,
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==4,
 		"secondary touch slots do not cancel the active LVGL press");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
@@ -2746,7 +3436,7 @@ int main(int argc,char**argv){
 		.type=WINDOW_EVENT_TOUCH_UP,
 		.input={.local_x=160,.local_y=120,.slot=7,.input_code=BTN_TOUCH},
 	});
-	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==2,
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==4,
 		"overflow cancels an incomplete LVGL touch press");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
@@ -2759,8 +3449,9 @@ int main(int argc,char**argv){
 		.type=WINDOW_EVENT_TOUCH_UP,
 		.input={.local_x=160,.local_y=120,.slot=8,.input_code=BTN_TOUCH},
 	});
-	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==5,
 		"a fresh LVGL touch press works after overflow recovery");
+	test_touch_drag_cancel(window);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_TOUCH_DOWN,
@@ -2778,7 +3469,7 @@ int main(int argc,char**argv){
 		.type=WINDOW_EVENT_TOUCH_UP,
 		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH},
 	});
-	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==5,
 		"touch cancellation suppresses activation from the matching slot");
 	group=lv_obj_get_group(button);
 	check(group&&lv_obj_get_group(textarea)==group,
@@ -2786,7 +3477,7 @@ int main(int argc,char**argv){
 	lv_group_focus_obj(button);
 	dispatch_window_key(window,KEY_ENTER,1);
 	dispatch_window_key(window,KEY_ENTER,0);
-	check(button_clicks==4,"keyboard Enter activates the focused LVGL button");
+	check(button_clicks==6,"keyboard Enter activates the focused LVGL button");
 	dispatch_window_key(window,KEY_ENTER,1);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
@@ -2794,7 +3485,7 @@ int main(int argc,char**argv){
 	});
 	(void)aux_lv_window_dispatch_input(window);
 	dispatch_window_key(window,KEY_ENTER,0);
-	check(button_clicks==4,"keyboard reset cancels a held Enter without activation");
+	check(button_clicks==6,"keyboard reset cancels a held Enter without activation");
 	dispatch_window_key(window,KEY_TAB,1);
 	dispatch_window_key(window,KEY_TAB,0);
 	check(lv_group_get_focused(group)==textarea,"Tab focuses the next LVGL control");
@@ -2827,6 +3518,17 @@ int main(int argc,char**argv){
 	dispatch_window_key(window,KEY_CAPSLOCK,0);
 	test_direct_evdev_key(window,textarea);
 	test_direct_evdev_pointer(window);
+	test_direct_evdev_drag(window,screen);
+	test_editable_drag(window,screen);
+	test_scroll_drag(window,scroll);
+	test_document_drag(window,screen);
+	test_arc_drag(window,screen);
+	test_dropdown_drag_cancel(window,screen);
+	test_nested_press_target_cancel(window,screen);
+	test_screen_scroll_drag(window,screen);
+	test_long_press_and_repress(window,screen);
+	test_horizontal_scroll_axis(window,screen);
+	test_deleted_press_watch(window,screen);
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,

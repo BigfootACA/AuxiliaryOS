@@ -18,6 +18,7 @@
 #include<unistd.h>
 #include<lvgl.h>
 #include<core/lv_global.h>
+#include<misc/lv_event_private.h>
 #include<sys/window.h>
 #include<linux/input-event-codes.h>
 
@@ -36,7 +37,7 @@
  * window manager starts border resizes from presses that also reach the
  * client, so a click has to stay inside this slop to survive.
  */
-#define AUX_LV_CLICK_SLOP 12
+#define AUX_LV_CLICK_SLOP_DP 12U
 
 typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_NONE,
@@ -92,10 +93,14 @@ struct aux_lv_window{
 	int32_t click_y;
 	int32_t press_x;
 	int32_t press_y;
+	lv_obj_t*press_object;
+	lv_event_dsc_t*press_long_dsc;
 	aux_lv_press_kind press_kind;
 	uint32_t touch_slot;
 	bool pointer_pressed;
 	bool pointer_active;
+	bool pointer_injected_cancelled;
+	bool press_long;
 	bool pointer_global;
 	bool coalescing;
 	bool motion_pending;
@@ -219,6 +224,9 @@ static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
 static int aux_lv_dispatch_transient_events(aux_lv_window*parent);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 static void aux_lv_sync_keypad(aux_lv_window*window);
+static lv_obj_t*aux_lv_window_pointer_object(aux_lv_window*window);
+static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release);
+static void aux_lv_press_long_pressed(lv_event_t*event);
 static lv_obj_t*aux_lv_window_focused(aux_lv_window*window);
 static int aux_lv_window_move(
 	aux_lv_window*window,gui_accessibility_direction direction,bool wrap
@@ -465,27 +473,176 @@ static void aux_lv_flush_wait(lv_display_t*display){
 	(void)display;
 }
 
+static void aux_lv_press_watch_clear(aux_lv_window*window){
+	lv_obj_t*object;
+	lv_event_dsc_t*long_dsc;
+	if(!window)return;
+	object=window->press_object;
+	long_dsc=window->press_long_dsc;
+	window->press_object=NULL;
+	window->press_long_dsc=NULL;
+	window->press_long=false;
+	if(object&&long_dsc&&lv_obj_is_valid(object))
+		lv_obj_remove_event_dsc(object,long_dsc);
+}
+
+static void aux_lv_press_long_pressed(lv_event_t*event){
+	aux_lv_window*window=lv_event_get_user_data(event);
+	if(window&&window->press_object==lv_event_get_target(event))
+		window->press_long=true;
+}
+
 static void aux_lv_pointer_park(aux_lv_window*window){
 	if(!window)return;
+	aux_lv_press_watch_clear(window);
 	window->press_kind=AUX_LV_PRESS_NONE;
 	window->pointer_pressed=false;
 	window->pointer_active=false;
 }
 
 static void aux_lv_press_begin(aux_lv_window*window){
+	aux_lv_press_watch_clear(window);
 	window->press_x=window->pointer_x;
 	window->press_y=window->pointer_y;
+	window->pointer_injected_cancelled=false;
+	window->press_long=false;
+	window->press_object=aux_lv_window_pointer_object(window);
+	if(window->press_object)
+		window->press_long_dsc=lv_obj_add_event_cb(
+			window->press_object,aux_lv_press_long_pressed,
+			LV_EVENT_LONG_PRESSED,window
+		);
+}
+
+static bool aux_lv_press_has_event(
+	const lv_obj_t*object,lv_event_code_t code
+){
+	lv_event_dsc_t*dsc;
+	uint32_t filter,count;
+	if(!object||!lv_obj_is_valid(object))return false;
+	count=lv_obj_get_event_count((lv_obj_t*)object);
+	for(uint32_t index=0;index<count;index++){
+		dsc=lv_obj_get_event_dsc((lv_obj_t*)object,index);
+		if(!dsc)continue;
+		filter=dsc->filter&~LV_EVENT_PREPROCESS;
+		if(filter==LV_EVENT_ALL||filter==code)return true;
+	}
+	return false;
+}
+
+static bool aux_lv_press_is_clickable(const lv_obj_t*object){
+	for(;object&&lv_obj_is_valid(object);object=lv_obj_get_parent((lv_obj_t*)object))
+		if(lv_obj_has_flag((lv_obj_t*)object,LV_OBJ_FLAG_CLICKABLE)||
+			aux_lv_press_has_event(object,LV_EVENT_CLICKED)||
+			aux_lv_press_has_event(object,LV_EVENT_SHORT_CLICKED))return true;
+	return false;
+}
+
+static bool aux_lv_press_has_pressing_handler(lv_obj_t*object){
+	for(;object&&lv_obj_is_valid(object);
+		object=lv_obj_get_parent(object)){
+		if(aux_lv_press_has_event(object,LV_EVENT_PRESSING))return true;
+		if(lv_obj_is_editable(object))return true;
+	}
+	return false;
+}
+
+static bool aux_lv_press_has_ancestor(
+	const aux_lv_window*window,const lv_obj_t*object
+){
+	for(lv_obj_t*ancestor=window?window->press_object:NULL;
+		ancestor&&lv_obj_is_valid(ancestor);ancestor=lv_obj_get_parent(ancestor))
+		if(ancestor==object)return true;
+	return false;
+}
+
+static lv_dir_t aux_lv_scrollable_direction(lv_obj_t*object){
+	lv_dir_t direction;
+	if(!object||!lv_obj_is_valid(object)||
+		!lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))return LV_DIR_NONE;
+	direction=lv_obj_get_scroll_dir(object);
+	if(!(direction&LV_DIR_HOR)||(
+		lv_obj_get_scroll_left(object)<=0&&lv_obj_get_scroll_right(object)<=0))
+		direction=(lv_dir_t)(direction&~LV_DIR_HOR);
+	if(!(direction&LV_DIR_VER)||(
+		lv_obj_get_scroll_top(object)<=0&&lv_obj_get_scroll_bottom(object)<=0))
+		direction=(lv_dir_t)(direction&~LV_DIR_VER);
+	return direction;
+}
+
+static lv_dir_t aux_lv_press_scroll_directions(const aux_lv_window*window){
+	lv_obj_t*object;
+	lv_dir_t direction=LV_DIR_NONE;
+	if(!window||!window->press_object||
+		!lv_obj_is_valid(window->press_object))return LV_DIR_NONE;
+	for(object=window->press_object;object&&lv_obj_is_valid(object);
+		object=lv_obj_get_parent(object))
+		direction|=aux_lv_scrollable_direction(object);
+	if(window->pointer&&(object=lv_indev_get_scroll_obj(window->pointer))&&
+		aux_lv_press_has_ancestor(window,object))
+		direction|=lv_indev_get_scroll_dir(window->pointer);
+	return direction;
+}
+
+static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release){
+	int32_t delta_x,delta_y,slop;
+	lv_dir_t direction;
+	lv_obj_t*object;
+	if(!window||!window->pointer_pressed)return false;
+	if(release&&window->press_long)return true;
+	object=window->press_object;
+	if(!aux_lv_press_is_clickable(object))return false;
+	delta_x=window->pointer_x-window->press_x;
+	delta_y=window->pointer_y-window->press_y;
+	if(delta_x<0)delta_x=-delta_x;
+	if(delta_y<0)delta_y=-delta_y;
+	slop=(int32_t)shell_prefs_scale(AUX_LV_CLICK_SLOP_DP,
+		(uint32_t)lv_display_get_dpi(window->display));
+	if(!release&&aux_lv_press_has_pressing_handler(object))return false;
+	direction=aux_lv_press_scroll_directions(window);
+	if(delta_x>slop&&(direction&LV_DIR_HOR))delta_x=0;
+	if(delta_y>slop&&(direction&LV_DIR_VER))delta_y=0;
+	if(delta_x>slop||delta_y>slop)return true;
+	object=aux_lv_window_pointer_object(window);
+	if(!object)return true;
+	if(release)return object!=window->press_object;
+	for(lv_obj_t*ancestor=object;ancestor&&lv_obj_is_valid(ancestor);
+		ancestor=lv_obj_get_parent(ancestor))
+		if(ancestor==window->press_object)return false;
+	for(lv_obj_t*ancestor=window->press_object;
+		ancestor&&lv_obj_is_valid(ancestor);ancestor=lv_obj_get_parent(ancestor))
+		if(ancestor==object)return false;
+	return true;
 }
 
 static void aux_lv_press_release(aux_lv_window*window){
 	int32_t delta_x=window->pointer_x-window->press_x;
 	int32_t delta_y=window->pointer_y-window->press_y;
+	int32_t slop=(int32_t)shell_prefs_scale(AUX_LV_CLICK_SLOP_DP,
+		(uint32_t)lv_display_get_dpi(window->display));
+	if(window->pointer&&lv_indev_get_scroll_obj(window->pointer)&&
+		aux_lv_press_has_ancestor(window,lv_indev_get_scroll_obj(window->pointer))){
+		aux_lv_press_watch_clear(window);
+		return;
+	}
+	if(!aux_lv_press_is_clickable(window->press_object)){
+		aux_lv_press_watch_clear(window);
+		return;
+	}
+	if(aux_lv_window_pointer_object(window)!=window->press_object){
+		aux_lv_press_watch_clear(window);
+		return;
+	}
 	if(delta_x<0)delta_x=-delta_x;
 	if(delta_y<0)delta_y=-delta_y;
-	if(delta_x>AUX_LV_CLICK_SLOP||delta_y>AUX_LV_CLICK_SLOP)return;
+	if(delta_x>slop||delta_y>slop){
+		aux_lv_press_watch_clear(window);
+		return;
+	}
 	window->click_pending=true;
 	window->click_x=window->pointer_x;
 	window->click_y=window->pointer_y;
+	aux_lv_press_watch_clear(window);
 }
 
 static void aux_lv_read_pointer(aux_lv_window*window);
@@ -732,7 +889,11 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 				window->press_kind=AUX_LV_PRESS_POINTER;
 			}else if(window->press_kind!=AUX_LV_PRESS_POINTER)return 0;
 			if(down&&!window->pointer_pressed)aux_lv_press_begin(window);
-			if(window->pointer_pressed&&!down)aux_lv_press_release(window);
+			if(window->pointer_pressed&&!down){
+				if(aux_lv_press_should_cancel(window,true))
+					aux_lv_pointer_cancel(window,true);
+				else aux_lv_press_release(window);
+			}
 			window->pointer_pressed=down;
 			if(!down)window->press_kind=AUX_LV_PRESS_NONE;
 		}
@@ -771,8 +932,11 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
 			window->touch_slot!=event->input.slot)return 0;
 		aux_lv_take_event_pointer(window,event);
-		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP)
-			aux_lv_press_release(window);
+		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP){
+			if(aux_lv_press_should_cancel(window,true))
+				aux_lv_pointer_cancel(window,true);
+			else aux_lv_press_release(window);
+		}
 		window->press_kind=AUX_LV_PRESS_NONE;
 		window->pointer_pressed=false;
 		window->pointer_active=false;
@@ -1277,7 +1441,9 @@ int aux_lv_window_present_ambient(aux_lv_window*window){
 void aux_lv_window_inject_pointer(
 	aux_lv_window*window,int32_t x,int32_t y,bool pressed
 ){
+	bool was_pressed,was_cancelled,changed;
 	if(!window||!window->alive)return;
+	if(window->press_kind==AUX_LV_PRESS_TOUCH)return;
 	if(window->wake_pointer_held){
 		window->wake_pointer_held=pressed;
 		return;
@@ -1297,11 +1463,43 @@ void aux_lv_window_inject_pointer(
 	else if((uint32_t)x>=window->width)x=(int32_t)window->width-1;
 	if(y<0)y=0;
 	else if((uint32_t)y>=window->height)y=(int32_t)window->height-1;
+	was_cancelled=window->pointer_injected_cancelled;
+	was_pressed=window->pointer_pressed||was_cancelled;
+	changed=window->pointer_x!=x||window->pointer_y!=y;
 	window->pointer_x=x;
 	window->pointer_y=y;
 	window->pointer_global=false;
-	window->press_kind=pressed?AUX_LV_PRESS_POINTER:AUX_LV_PRESS_NONE;
-	window->pointer_pressed=pressed;
+	window->pointer_active=true;
+	if(pressed&&!was_pressed){
+		aux_lv_press_begin(window);
+		window->press_kind=AUX_LV_PRESS_POINTER;
+		window->pointer_pressed=true;
+	}
+	if(!pressed&&was_pressed&&!was_cancelled&&window->pointer_pressed){
+		if(aux_lv_press_should_cancel(window,true)){
+			aux_lv_pointer_cancel(window,true);
+			window->pointer_injected_cancelled=true;
+		}else aux_lv_press_release(window);
+	}
+	if(!pressed){
+		window->press_kind=AUX_LV_PRESS_NONE;
+		window->pointer_pressed=false;
+		window->pointer_injected_cancelled=false;
+	}else if(window->pointer_injected_cancelled){
+		window->press_kind=AUX_LV_PRESS_NONE;
+		window->pointer_pressed=false;
+	}else{
+		window->press_kind=AUX_LV_PRESS_POINTER;
+		window->pointer_pressed=true;
+	}
+	if(window->pointer&&!window->pointer_injected_cancelled&&
+		(changed||pressed!=was_pressed))
+		aux_lv_sync_pointer(window,pressed);
+	if(pressed&&!window->pointer_injected_cancelled&&window->pointer_pressed&&
+		aux_lv_press_should_cancel(window,false)){
+		aux_lv_pointer_cancel(window,true);
+		window->pointer_injected_cancelled=true;
+	}
 	window->pointer_active=true;
 }
 
@@ -2047,7 +2245,11 @@ static bool aux_lv_event_keeps_motion(
 static void aux_lv_flush_motion(aux_lv_window*window){
 	if(!window->motion_pending)return;
 	window->motion_pending=false;
-	if(window->alive&&window->pointer)aux_lv_sync_pointer(window,window->pointer_pressed);
+	if(window->alive&&window->pointer){
+		aux_lv_sync_pointer(window,window->pointer_pressed);
+		if(window->pointer_pressed&&aux_lv_press_should_cancel(window,false))
+			aux_lv_pointer_cancel(window,true);
+	}
 }
 
 static int aux_lv_dispatch_input_event(
@@ -2188,6 +2390,8 @@ static int aux_lv_dispatch_input_event(
 			aux_lv_sync_pointer(window,false);
 			if(down)aux_lv_sync_pointer(window,true);
 		}else aux_lv_sync_pointer(window,down);
+		if(window->pointer_pressed&&aux_lv_press_should_cancel(window,false))
+			aux_lv_pointer_cancel(window,true);
 	}
 	if(window->client.activity&&window->client.mapping&&
 		window_activity_draws(window->client.activity))lv_refr_now(window->display);
