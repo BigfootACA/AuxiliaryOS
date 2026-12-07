@@ -34,7 +34,8 @@ struct qcom_mdss_bus;
 #define DPU_TOP_INTR_EN             0x010U
 #define DPU_TOP_INTR_STATUS         0x014U
 #define DPU_TOP_INTR_CLEAR          0x018U
-#define DPU_COMMIT_TIMEOUT_MS       100U
+/* The frame interrupt of a stalled output comes late: 35 to 95 ms were measured at boot on a 120 Hz panel. */
+#define DPU_COMMIT_TIMEOUT_MS       300U
 #define DPU_TOP_SSPP_SPARE          0x028U
 #define DPU_TOP_SPLIT_ENABLE        0x2f4U
 #define DPU_TOP_SPLIT_UPPER_CTRL    0x2f8U

@@ -171,6 +171,88 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 	return result;
 }
 
+#define DPU_EVENTS_LATE_IRQ_MS 200U
+
+static int dpu_events_late_worker(void *arg)
+{
+	struct dpu_events_fixture *fixture = arg;
+
+	wait_for_completion(&fixture->start);
+	task_msleep(DPU_EVENTS_LATE_IRQ_MS);
+	fixture->handled = dpu_irq_handler(0, &fixture->dpu);
+	return 0;
+}
+
+/* An output can stall for a while and still deliver its frame interrupt: the commit waiting for it must outlast the stall. */
+static int dpu_events_late_irq(const qcom_dpu_variant *variant, unsigned int intf)
+{
+	struct dpu_events_fixture *fixture = zalloc(sizeof(*fixture));
+	size_t size = MAX((size_t)variant->maximum_offset + 4, (size_t)0x81000);
+	const struct dpu_irq_regs *regs;
+	struct dpu_irq source;
+	qcom_dpu_pipe *pipe;
+	task *worker;
+	int result = 0, r, worker_result;
+
+	if (!fixture)
+		return ENOMEM;
+	fixture->dpu.base = zalloc(size);
+	if (!fixture->dpu.base) {
+		free(fixture);
+		return ENOMEM;
+	}
+	fixture->variant = *variant;
+	fixture->variant.pipe_count = 1;
+	fixture->dpu.variant = &fixture->variant;
+	fixture->dpu.dev = &fixture->dev;
+	spinlock_init(&fixture->dpu.irq_lock);
+	spinlock_init(&fixture->pipeline.lock);
+	fixture->pipeline.initialized = true;
+	pipe = &fixture->dpu.pipes[0];
+	pipe->dpu = &fixture->dpu;
+	pipe->bound = pipe->mode_on = true;
+	pipe->intf_id = intf;
+	pipe->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->crtc.pipeline = &fixture->pipeline;
+	pipe->crtc.private = pipe;
+	pipe->frame_pending = true;
+	pipe->frame_required = 1;
+	completion_init(&pipe->frame_done, "dpu-events-late-frame");
+	completion_init(&fixture->start, "dpu-events-late-start");
+	source = dpu_frame_irq(pipe);
+	regs = dpu_irq_bank(&fixture->dpu, source.bank);
+	if (!regs || !dpu_irq_valid(&fixture->dpu, source)) {
+		result = EINVAL;
+		goto out;
+	}
+	dpu_write(&fixture->dpu, regs->status, BIT(source.bit));
+	dpu_write(&fixture->dpu, regs->enable, BIT(source.bit));
+	worker = task_create_kernel_ex("dpu-late-irq", dpu_events_late_worker,
+				       fixture, TASK_PRIORITY_DEFAULT, false);
+	if (!worker) {
+		result = ENOMEM;
+		goto out;
+	}
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		result = r;
+		goto out;
+	}
+	complete(&fixture->start);
+	r = dpu_crtc_ops.atomic_wait(&pipe->crtc);
+	(void)task_join(worker, &worker_result);
+	if (r || !fixture->handled || pipe->frame_pending) {
+		log_error("FAIL: %s a frame interrupt %u ms late does not complete the commit waiting for it: r=%d",
+			  variant->name, DPU_EVENTS_LATE_IRQ_MS, r);
+		result = r ?: EIO;
+	}
+out:
+	free(fixture->dpu.base);
+	free(fixture);
+	return result;
+}
+
 static int dpu_events_selftest(void)
 {
 	task *current = task_current();
@@ -195,6 +277,8 @@ static int dpu_events_selftest(void)
 	r = dpu_events_variant(&dpu_v4_0_sdm845, 2, (unsigned int)remote);
 	if (!r)
 		r = dpu_events_variant(&dpu_v12_0_sm8750, 1, (unsigned int)remote);
+	if (!r)
+		r = dpu_events_late_irq(&dpu_v12_0_sm8750, 1);
 	restored = task_bind_cpu(current, saved);
 	if (!r)
 		r = restored;
