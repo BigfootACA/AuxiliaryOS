@@ -576,6 +576,7 @@ void sensor_ipcbus_register(struct sensor_device *sensor)
 {
 	sensor_bus_object *object = NULL;
 	sensor_name_counter *counter;
+	char base[SENSOR_PATH_MAX];
 	int r;
 	if (!sensor || !sensor->name || !sensor->name[0])
 		return;
@@ -604,8 +605,11 @@ void sensor_ipcbus_register(struct sensor_device *sensor)
 	}
 	object->index = counter->next_index++;
 	mutex_unlock(&sensor_bus_lock);
-	if (snprintf(object->path, sizeof(object->path), "%s/%s.%u",
-		     SENSOR_BUS_PATH, sensor->name,
+	/* Device ids carry '@' and ',', which an ipcbus path component cannot. */
+	r = kobject_bus_path(base, sizeof(base), SENSOR_BUS_PATH, sensor->name);
+	if (r)
+		goto fail;
+	if (snprintf(object->path, sizeof(object->path), "%s.%u", base,
 		     object->index) >= (int)sizeof(object->path)) {
 		r = ENAMETOOLONG;
 		goto fail;

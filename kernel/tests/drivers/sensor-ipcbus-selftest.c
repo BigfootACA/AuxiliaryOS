@@ -422,7 +422,7 @@ out:
 static int sensor_ipcbus_test(void)
 {
 	static struct sensor_sim sim;
-	static struct sensor_sim named_first, named_second;
+	static struct sensor_sim named_first, named_second, named_device;
 	static struct sensor_sim_dt named_dt;
 	static const struct sensor_channel_spec channels[] = {
 		{ .type = SENSOR_TYPE_VOLTAGE,
@@ -1135,7 +1135,16 @@ static int sensor_ipcbus_test(void)
 					 "MountMatrix", buffer, sizeof(buffer),
 					 &length, NULL);
 	check(r == EINVAL, "reject DT mount matrices with missing elements");
+	if (!check(!sensor_sim_init(&named_device, channels, 2),
+		   "create device id named sensor fixture"))
+		goto out;
+	named_device.sensor.name = "vendor,block@1234";
+	check(!sensor_sim_register(&named_device) &&
+		      property("/kernel/sensor/vendor_2cblock_401234.0", "Info",
+			       buffer, sizeof(buffer), &length),
+	      "publish a sensor named after a device id with its separators encoded");
 out:
+	sensor_sim_destroy(&named_device, NULL);
 	sensor_sim_destroy(&named_second, &named_dt);
 	sensor_sim_destroy(&named_first, NULL);
 	if (watched)
