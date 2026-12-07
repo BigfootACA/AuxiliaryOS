@@ -53,6 +53,39 @@ static void fail_writes(fat_test_disk*td,bool enable){
 	__atomic_store_n(&td->fail_write_from,enable?0:(sector_t)-1,__ATOMIC_RELAXED);
 }
 
+typedef struct panic_ring_match{
+	const char*want;
+	size_t len;
+	bool found;
+}panic_ring_match;
+
+static int panic_ring_cb(const log_record_info*record,void*data){
+	panic_ring_match*match=data;
+	if(record->length==match->len&&!memcmp(record->message,match->want,match->len)){
+		match->found=true;
+		return 1;
+	}
+	return 0;
+}
+
+static bool panic_ring(void){
+	static const char message[]="PANIC: logfs-selftest ring fallback";
+	panic_ring_match match={.want=message,.len=sizeof(message)-1};
+	log_state before;
+	size_t count=0,lost=0;
+	int r;
+	log_state_get(&before);
+	log_test_panic_skip_serial(true);
+	kern_panic_test_force(true);
+	kern_panic_test_print(message);
+	kern_panic_test_force(false);
+	log_test_panic_skip_serial(false);
+	r=log_records_after(before.next_sequence-1,before.next_sequence>1,128,
+		panic_ring_cb,&match,&count,&lost,NULL);
+	return check(r==0&&match.found,
+		"a failed panic backend still records the complete ring message");
+}
+
 static bool panic_path(fat_test_disk*td){
 	static const char message[]="PANIC: logfs-selftest complete ramoops message";
 	union{
@@ -81,6 +114,7 @@ static bool panic_path(fat_test_disk*td){
 		!memcmp(ram.buffer.data,message,sizeof(message)-1)&&
 		!memcmp(ram.buffer.data+sizeof(message)-1,"\r\n",2),
 		"one completed ramoops write contains the whole panic message")&&ok;
+	ok=panic_ring()&&ok;
 	return ok;
 }
 

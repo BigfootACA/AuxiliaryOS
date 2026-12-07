@@ -25,7 +25,10 @@ static void log_print_split(int skip,bool flush,log_level level,const char*str,s
 	while(len){
 		chunk=MIN(len,LOG_RECORD_MAX-129U);
 		if(unlikely(kern_panic_in_progress())){
-			if(!log_panic_write(str,chunk)&&!log_panic_ramoops_write(str,chunk))return;
+			/* The ring is the durable path; a backend may accept only a prefix. */
+			(void)log_buffer_write(level,str,chunk);
+			if(!log_panic_write(str,chunk))
+				(void)log_panic_ramoops_write(str,chunk);
 			str+=chunk;
 			len-=chunk;
 			continue;
