@@ -916,6 +916,7 @@ static void process_calls(void){
 	struct timespec timeout={0,0};
 	uint32_t cpu=99,node=99;
 	uint64_t mask=0;
+	uint8_t large_mask[64];
 	char src[8]="hello",dst[8]={0},src2[8]="world",dst2[8]={0};
 	int param=0,fd,pipefd[2],status=0;
 	pid_t child;
@@ -931,6 +932,14 @@ static void process_calls(void){
 		"sched_getaffinity returns a non-empty mask");
 	check(syscall(NR_sched_setaffinity,0,8,(uintn_t)&mask,0,0,0)==0,
 		"sched_setaffinity accepts the current mask");
+	memset(large_mask,0xa5,sizeof(large_mask));
+	r=syscall(NR_sched_getaffinity,0,sizeof(large_mask),
+		(uintn_t)large_mask,0,0,0);
+	bool affinity_tail=true;
+	for(size_t i=32;i<sizeof(large_mask);i++)
+		if(large_mask[i]!=0xa5)affinity_tail=false;
+	check(r>0&&r<=32&&affinity_tail,
+		"sched_getaffinity leaves output beyond the supported mask untouched");
 	check(syscall(NR_sched_getparam,0,(uintn_t)&param,0,0,0,0)==0&&
 		param==0,"sched_getparam reports priority zero");
 	check(syscall(NR_sched_setparam,0,(uintn_t)&param,0,0,0,0)==0,

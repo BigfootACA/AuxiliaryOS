@@ -52,14 +52,9 @@ static int put_affinity_mask(
 	mm_struct*mm,uintn_t user,size_t size,const cpumask_t*mask
 ){
 	size_t bytes=MIN(size,sizeof(*mask));
-	if(!bytes||mm_copy_to_user(mm,user,mask,bytes))return EFAULT;
-	for(size_t done=bytes;done<size;){
-		uint64_t zero=0;
-		size_t chunk=MIN(sizeof(zero),size-done);
-		if(mm_copy_to_user(mm,user+done,&zero,chunk))return EFAULT;
-		done+=chunk;
-	}
-	return 0;
+	if(!bytes||user<VIRT_USER_START||user>VIRT_USER_END||
+		bytes>VIRT_USER_END-user)return EFAULT;
+	return mm_copy_to_user(mm,user,mask,bytes)?EFAULT:0;
 }
 
 static intn_t sys_sched_setaffinity(
@@ -89,6 +84,7 @@ static intn_t sys_sched_getaffinity(
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EINVAL;
 	if(size<affinity_size())return -EINVAL;
+	size=MIN(size,sizeof(mask));
 	if((error=target_task((pid_t)pid,&target)))return -error;
 	error=sched_task_get_affinity(target,&mask);
 	task_put(target);
