@@ -56,6 +56,11 @@ int serial_call_drain_locked(device*dev){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
+	/* Device teardown can detach private state before reclaiming the
+	 * published serial object.
+	 */
+	if (unlikely(!dev->data))
+		RET(ENODEV);
 	drv=(serial_driver*)dev->driver;
 	spinlock_lock(&dev->tx_lock);
 	if(drv->tx_drain)ret=drv->tx_drain(dev);
@@ -70,6 +75,8 @@ int serial_call_drain(device*dev){
 	if(!dev->driver)r=EINVAL;
 	else if(dev->status!=DEVICE_STARTED)r=ESRCH;
 	else if(dev->driver->type!=DRIVER_SERIAL)r=EBADF;
+	else if (!dev->data)
+		r = ENODEV;
 	else{
 		serial_driver*drv=(serial_driver*)dev->driver;
 		if(drv->log_replay_slot){drain=drv->tx_drain;r=0;}

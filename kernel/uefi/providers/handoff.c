@@ -143,8 +143,10 @@ int efi_providers_handoff_release(efi_provider_handoff*handoff){
 	for(size_t i=handoff->count;i;i--){
 		efi_provider_handoff_record*record=handoff->records+i-1;
 		efi_provider_instance*instance=record->instance;
-		error=instance->ops->handoff->release(handoff->domain,instance->state,record->prepared);
-		if(error)return error;
+		int result = instance->ops->handoff->release(handoff->domain,
+			instance->state, record->prepared);
+		if (result && !error)
+			error = result;
 		record->prepared=NULL;
 		record->started=false;
 	}
