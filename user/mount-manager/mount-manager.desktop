@@ -5,3 +5,4 @@ Name[zh_CN]=挂载
 Name[zh_TW]=掛載
 Exec=/kifs/bin/mount-manager
 Icon=mount-manager
+X-AuxiliaryOS-Capabilities=sys_admin

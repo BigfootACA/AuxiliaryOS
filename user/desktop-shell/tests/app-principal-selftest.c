@@ -3,6 +3,7 @@
 #include"../app-principal.h"
 #include"../launcher-apps.h"
 #include<aux/efi.h>
+#include<aux/permissions.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -125,13 +126,16 @@ static void test_entries(void){
 	static const char settings[]="[Desktop Entry]\nType=Application\nName=Probe\n"
 		"Exec=/bin/probe-app\nX-AuxiliaryOS-Capabilities=net_admin\n";
 	static const char unknown[]="[Desktop Entry]\nType=Application\nName=Probe\n"
-		"Exec=/bin/probe-app\nX-AuxiliaryOS-Capabilities=sys_admin\n";
+		"Exec=/bin/probe-app\nX-AuxiliaryOS-Capabilities=not_a_capability\n";
 	static const char boot[]="[Desktop Entry]\nType=Application\nName=Booter\n"
 		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot\n";
 	static const char wheel[]="[Desktop Entry]\nType=Application\nName=Booter\n"
 		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot;wheel\n";
 	static const char twice[]="[Desktop Entry]\nType=Application\nName=Booter\n"
 		"Exec=/bin/booter-app\nX-AuxiliaryOS-Groups=boot\nX-AuxiliaryOS-Groups=boot\n";
+	static const char grants[]="[Desktop Entry]\nType=Application\nName=Settings\n"
+		"Exec=/bin/settings\nX-AuxiliaryOS-Capabilities=net_admin;syslog\n"
+		"X-AuxiliaryOS-Groups=dvfs;backlight\n";
 	char path[256];
 	uint32_t ids[GUI_DESKTOP_ENTRY_GROUPS_MAX];
 	check(!gui_desktop_entry_parse(&entry,settings,sizeof(settings)-1U,"probe")&&
@@ -141,6 +145,11 @@ static void test_entries(void){
 	check(!gui_desktop_entry_parse(&entry,boot,sizeof(boot)-1U,"booter")&&entry.groups==BOOT_GROUP&&
 		!entry.capabilities&&gui_desktop_entry_group_ids(entry.groups,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX)==1U&&
 		ids[0]==AUX_EFI_BOOT_GID,"a desktop entry declares the boot group");
+	check(!gui_desktop_entry_parse(&entry,grants,sizeof(grants)-1U,"settings")&&
+		entry.capabilities==(NET_ADMIN|(UINT64_C(1)<<CAP_SYSLOG))&&
+		gui_desktop_entry_group_ids(entry.groups,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX)==2U&&
+		ids[0]==AUX_DVFS_GID&&ids[1]==AUX_BACKLIGHT_GID,
+		"a desktop entry declares the least-privilege settings grants");
 	errno=0;
 	check(gui_desktop_entry_parse(&entry,wheel,sizeof(wheel)-1U,"booter")<0&&errno==EINVAL,
 		"a desktop entry asking for any other group is rejected");

@@ -6,6 +6,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/dvfs.h>
 #include<kernel/soc/cpu.h>
+#include<aux/permissions.h>
 
 #define DVFS_DEVICE_PATH_MAX 192U
 
@@ -71,16 +72,16 @@ static int write_status(void*priv,unsigned id,ipcbus_view value){
 }
 
 static const kobject_bus_property properties[]={
-	{.name="Governor",.type=IPCBUS_TYPE_STRING,.id=DVFS_GOVERNOR,.get=read_status,.set=write_status},
+	{.name="Governor",.type=IPCBUS_TYPE_STRING,.id=DVFS_GOVERNOR,.mode=0664,.gid=AUX_DVFS_GID,.get=read_status,.set=write_status},
 	{.name="AvailableGovernors",.type=IPCBUS_TYPE_STRING,.id=DVFS_AVAILABLE,.get=read_status},
-	{.name="MinFreq",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_MIN,.get=read_status,.set=write_status},
-	{.name="MaxFreq",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_MAX,.get=read_status,.set=write_status},
+	{.name="MinFreq",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_MIN,.mode=0664,.gid=AUX_DVFS_GID,.get=read_status,.set=write_status},
+	{.name="MaxFreq",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_MAX,.mode=0664,.gid=AUX_DVFS_GID,.get=read_status,.set=write_status},
 	{.name="CurFreq",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_CUR,.get=read_status},
 	{.name="Device",.type=IPCBUS_TYPE_STRING,.id=DVFS_DEVICE,.get=read_status},
 	{.name="Instance",.type=IPCBUS_TYPE_INTEGER,.id=DVFS_INSTANCE,.get=read_status},
 	{.name="RelatedCpus",.type=IPCBUS_TYPE_ARRAY,.id=DVFS_CPUS,.get=read_status},
 	{.name="OPPs",.type=IPCBUS_TYPE_ARRAY,.id=DVFS_OPPS,.get=read_status},
-	{.name="Limits",.type=IPCBUS_TYPE_MAP,.id=DVFS_LIMITS,.get=read_status,.set=write_status},
+	{.name="Limits",.type=IPCBUS_TYPE_MAP,.id=DVFS_LIMITS,.mode=0664,.gid=AUX_DVFS_GID,.get=read_status,.set=write_status},
 };
 static const kobject_bus_desc descriptor={.properties=properties,.nproperties=ARRAY_SIZE(properties)};
 

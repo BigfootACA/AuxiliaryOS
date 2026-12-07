@@ -2,6 +2,7 @@
 /* Shared by the file table and the assembler embedding its objects. */
 #include <adb/service.h>
 #include <kernel/fs/device-groups.h>
+#include <aux/permissions.h>
 #ifdef linux
 #undef linux
 #endif
@@ -273,6 +274,8 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"disk:x:" DEVICE_GROUP_STRING(DEVICE_GID_DISK) ":\n"
 	"fastrpc:x:" DEVICE_GROUP_STRING(DEVICE_GID_FASTRPC) ":\n"
 	"input:x:" DEVICE_GROUP_STRING(DEVICE_GID_INPUT) ":\n"
+	"dvfs:x:" STRINGIFY(AUX_DVFS_GID) ":\n"
+	"backlight:x:" STRINGIFY(AUX_BACKLIGHT_GID) ":\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"

@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<aux/efi.h>
+#include<aux/permissions.h>
 #include<sys/capability.h>
 #include<sys/stat.h>
 #include<unistd.h>
@@ -113,6 +114,8 @@ static int add_name(gui_desktop_entry*entry,const char*locale,const char*value,s
 /* Only capabilities an app may be given by name; anything else is rejected. */
 static const struct{const char*name;unsigned bit;}desktop_capabilities[]={
 	{"net_admin",CAP_NET_ADMIN},
+	{"sys_admin",CAP_SYS_ADMIN},
+	{"syslog",CAP_SYSLOG},
 };
 
 static int add_capabilities(gui_desktop_entry*entry,const char*value,size_t length){
@@ -140,6 +143,8 @@ static int add_capabilities(gui_desktop_entry*entry,const char*value,size_t leng
 
 static const struct{const char*name;uint32_t gid;}desktop_groups[]={
 	{"boot",AUX_EFI_BOOT_GID},
+	{"dvfs",AUX_DVFS_GID},
+	{"backlight",AUX_BACKLIGHT_GID},
 };
 
 _Static_assert(sizeof(desktop_groups)/sizeof(desktop_groups[0])<=GUI_DESKTOP_ENTRY_GROUPS_MAX,

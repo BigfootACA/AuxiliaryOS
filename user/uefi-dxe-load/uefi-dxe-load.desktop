@@ -5,3 +5,4 @@ Name[zh_CN]=加载UEFI驱动
 Name[zh_TW]=載入UEFI驅動
 Exec=/kifs/bin/uefi-dxe-load
 Icon=uefi-dxe-load
+X-AuxiliaryOS-Groups=boot

@@ -18,6 +18,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/task/sync.h>
+#include<aux/permissions.h>
 
 #define BL_BUS_PATH "/kernel/display/backlight"
 #define BL_PATH_MAX 160U
@@ -226,6 +227,8 @@ void backlight_ipcbus_register(backlight_device*backlight){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Brightness",
 		IPCBUS_PROP_REVIEW,0644,bl_brightness_review,bl_brightness_read,
 		object,&object->brightness);
+	if(!r)r=ipcbus_kproperty_set_perm(object->brightness,0,AUX_BACKLIGHT_GID,
+		0664,NULL,0);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"ActualBrightness",
 		IPCBUS_PROP_READONLY,0444,NULL,bl_actual_read,object,
 		&object->actual);

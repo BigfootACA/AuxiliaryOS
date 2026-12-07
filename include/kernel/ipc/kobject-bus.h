@@ -10,6 +10,8 @@ typedef struct kobject_bus_property{
 	unsigned id;
 	/* 0 keeps the usual read-only or writable default for this property. */
 	uint32_t mode;
+	/* Owning group for mode-based access; zero keeps root ownership. */
+	uint32_t gid;
 	/* Publish metadata first; fetch values through the bounded reader. */
 	bool lazy;
 	/* Keep the version when a refresh produces the same value. */
