@@ -325,6 +325,8 @@ case_groups(){
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS arm64-reloc"
+VALID_GROUPS="$VALID_GROUPS battmgr-handoff"
+VALID_GROUPS="$VALID_GROUPS dwc3-handoff"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
@@ -1011,7 +1013,7 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		boot-config|boot-linux|arm64-reloc)memory=256;;
+		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
@@ -2887,6 +2889,16 @@ expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
 expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
 	'kexec core self test done: [1-9][0-9]* passed, 0 failed' \
 	"the device handoff transaction selftest passes"
+
+run_case "battmgr-handoff" 1 yes "loglevel=6 driver_selftest=qcom-battmgr-handoff qcom_battmgr_handoff_test kernel_only_test"
+expect_in "battmgr-handoff" "$LOGDIR/battmgr-handoff.log" \
+	'qcom-battmgr handoff self test done: [1-9][0-9]* passed, 0 failed' \
+	"the idle battery-manager worker freezes for a machine handoff"
+
+run_case "dwc3-handoff" 1 yes "loglevel=6 driver_selftest=dwc3-host-handoff dwc3_host_handoff_test kernel_only_test"
+expect_in "dwc3-handoff" "$LOGDIR/dwc3-handoff.log" \
+	'dwc3 host handoff self test done: [1-9][0-9]* passed, 0 failed' \
+	"the idle DWC3 Type-C role worker freezes for a machine handoff"
 
 if group_selected qcom-dsi;then
 	run_case "qcom-dsi" 1 yes \
