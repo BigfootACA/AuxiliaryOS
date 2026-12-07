@@ -298,6 +298,8 @@ typedef struct qcom_dpu_pipe{
 	/* This pipe's SSPP and mixer are staged in its CTL. */
 	bool dma_routed;
 	bool frame_pending;
+	/* A retired frame whose completion the display core has not been told about yet. */
+	bool frame_done_undelivered;
 	bool commit_nonblocking;
 	bool staged_valid;
 	bool staged_direct;

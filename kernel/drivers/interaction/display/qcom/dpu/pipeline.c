@@ -326,7 +326,25 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 	pipe->source_flush = dpu_sources_flush(pipe, pipe->source_mask);
 	pipe->frame_pending = false;
 	*done = !pipe->stop_pending;
+	if (*done)
+		__atomic_store_n(&pipe->frame_done_undelivered, true, __ATOMIC_RELEASE);
 	return true;
+}
+
+/*
+ * Whoever retires a frame under irq_lock must tell the display core, but the
+ * telling happens after the lock is dropped. A waiter that sees the frame
+ * retired meanwhile would return before the completion counted, and a present
+ * checking for it would fail with ENODATA. Whoever finds it outstanding
+ * delivers it, once, and the others wait for that to finish.
+ */
+static void dpu_deliver_frame_done(qcom_dpu_pipe *pipe)
+{
+	uintn_t flags = spinlock_lock_irqsave(&pipe->frame_lock);
+
+	if (__atomic_exchange_n(&pipe->frame_done_undelivered, false, __ATOMIC_ACQ_REL))
+		display_crtc_handle_frame_done(&pipe->crtc);
+	spinlock_unlock_irqrestore(&pipe->frame_lock, flags);
 }
 
 static bool dpu_native_source_valid(qcom_dpu_pipe *pipe)
@@ -450,8 +468,7 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 		bool ready = dpu_retire_frame_locked(pipe, &done);
 		uint64_t now;
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
-		if (done)
-			display_crtc_handle_frame_done(&pipe->crtc);
+		dpu_deliver_frame_done(pipe);
 		if (ready) {
 			if (!pipe->frame_logged && !pipe->firmware_adopted &&
 			    !pipe->stop_pending && pipe->active_slot && dpu_native_source_valid(pipe)) {
@@ -517,8 +534,7 @@ static int dpu_commit_ready(qcom_dpu_pipe *pipe)
 	flags = spinlock_lock_irqsave(&pipe->dpu->irq_lock);
 	ready = dpu_retire_frame_locked(pipe, &done);
 	spinlock_unlock_irqrestore(&pipe->dpu->irq_lock, flags);
-	if (done)
-		display_crtc_handle_frame_done(&pipe->crtc);
+	dpu_deliver_frame_done(pipe);
 	return ready ? dpu_complete_firmware(pipe) : EAGAIN;
 }
 
@@ -1913,7 +1929,7 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 	}
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
 		if (done[i])
-			display_crtc_handle_frame_done(&dpu->pipes[i].crtc);
+			dpu_deliver_frame_done(&dpu->pipes[i]);
 	/* Underruns can repeat every frame; report counts at powers of two. */
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
 		if (underruns[i] && !(underruns[i] & (underruns[i] - 1)))

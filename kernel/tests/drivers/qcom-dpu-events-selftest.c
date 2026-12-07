@@ -17,7 +17,20 @@ struct dpu_events_fixture {
 	completion start;
 	bool handled;
 	bool notified, irq_released;
+	bool undelivered_before, undelivered_after;
+	int wait_result;
 };
+
+/* Runs where the IRQ handler has retired a frame but not yet reported it. */
+static void waiter_in_notify(qcom_dpu *dpu, void *data)
+{
+	struct dpu_events_fixture *fixture = data;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+
+	fixture->undelivered_before = __atomic_load_n(&pipe->frame_done_undelivered, __ATOMIC_ACQUIRE);
+	fixture->wait_result = dpu_crtc_ops.atomic_wait(&pipe->crtc);
+	fixture->undelivered_after = __atomic_load_n(&pipe->frame_done_undelivered, __ATOMIC_ACQUIRE);
+}
 
 static void before_notify(qcom_dpu *dpu, void *data)
 {
@@ -123,6 +136,34 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 				  variant->name, event);
 			result = r ?: EIO;
 			break;
+		}
+	}
+	if (!result) {
+		const struct dpu_irq_regs *regs;
+		struct dpu_irq source;
+
+		memzero(fixture->dpu.base, size);
+		pipe->video_mode = false;
+		pipe->frame_pending = true;
+		pipe->frame_required = 1;
+		pipe->frame_events = 0;
+		pipe->frame_done_undelivered = false;
+		pipe->crtc.private = pipe;
+		source = dpu_frame_irq(pipe);
+		regs = dpu_irq_bank(&fixture->dpu, source.bank);
+		if (!regs || !dpu_irq_valid(&fixture->dpu, source)) {
+			result = EINVAL;
+		} else {
+			dpu_write(&fixture->dpu, regs->status, BIT(source.bit));
+			dpu_write(&fixture->dpu, regs->enable, BIT(source.bit));
+			fixture->dpu.test_irq_notify = waiter_in_notify;
+			fixture->handled = dpu_irq_handler(0, &fixture->dpu);
+			if (!fixture->handled || !fixture->undelivered_before || fixture->wait_result ||
+			    fixture->undelivered_after || pipe->frame_done_undelivered) {
+				log_error("FAIL: %s a waiter after the IRQ retired a frame leaves its completion unreported",
+					  variant->name);
+				result = EIO;
+			}
 		}
 	}
 	free(fixture->dpu.base);
