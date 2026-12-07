@@ -1051,6 +1051,7 @@ run_case(){
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
+		arm-smmu-handoff|adb-close-drain|adb-reboot|adb-usb)memory=512;;
 		emulated-input)memory=256;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
