@@ -23,6 +23,8 @@
 #include<kernel/ns/pid.h>
 #include<kernel/task/task-api.h>
 
+#define MOVE_PAGES_MAX 4096U
+
 static bool privileged(void){
 	task*t=task_current();
 	return t&&t->euid==0;
@@ -140,10 +142,20 @@ static intn_t sys_move_pages(
 	if(flags&~(MPOL_MF_MOVE|MPOL_MF_MOVE_ALL))return -EINVAL;
 	if((flags&MPOL_MF_MOVE_ALL)&&!privileged())return -EPERM;
 	if(!caller)return -EINVAL;
-	if(count>SIZE_MAX/sizeof(uintn_t)||count>SIZE_MAX/sizeof(int))return -EINVAL;
+	if(count>MOVE_PAGES_MAX||count>SIZE_MAX/sizeof(uintn_t)||
+		count>SIZE_MAX/sizeof(int))return -EINVAL;
 	if((error=target_mm((pid_t)pid,&mm,&memory)))goto done;
 	if(!count)goto done;
 	if(!pagesp||!statusp){
+		error=EFAULT;
+		goto done;
+	}
+	if(pagesp<VIRT_USER_START||pagesp>VIRT_USER_END||
+		count*sizeof(*addresses)>VIRT_USER_END-pagesp||
+		statusp<VIRT_USER_START||statusp>VIRT_USER_END||
+		count*sizeof(*status)>VIRT_USER_END-statusp||
+		(nodesp&&(nodesp<VIRT_USER_START||nodesp>VIRT_USER_END||
+		count*sizeof(*nodes)>VIRT_USER_END-nodesp))){
 		error=EFAULT;
 		goto done;
 	}

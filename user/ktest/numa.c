@@ -944,6 +944,11 @@ static int opposite_node(unsigned node){
 	return node?0:1;
 }
 
+static void test_move_pages_bounds(void){
+	intn_t result=move_pages((void**)1,4097,NULL,(int*)1,0);
+	check(result==-EINVAL,"move_pages rejects an oversized page array");
+}
+
 static void test_move_pages(unsigned nodes){
 	uint64_t mask[4]={0};
 	unsigned char*p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -1204,6 +1209,7 @@ void test_numa(void){
 	test_lifetime();
 	test_vma();
 	test_residency(nodes);
+	test_move_pages_bounds();
 	test_move_pages(nodes);
 	test_cow_migration(nodes);
 	test_shared_migration(nodes);
