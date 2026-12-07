@@ -609,12 +609,14 @@ static void tombstone_rebuild_ring_locked(file*directory){
 		log_warn("cannot sync rebuilt tombstone directory");
 }
 
+#if defined(CONFIG_SELFTEST)
 static void tombstone_rebuild_ring(file*directory)
 {
 	if(mutex_lock_uninterruptible(&tombstone_storage_lock))return;
 	tombstone_rebuild_ring_locked(directory);
 	mutex_unlock(&tombstone_storage_lock);
 }
+#endif
 
 static void tombstone_publish_event(file*fo,const tombstone_job*job,
 	const char*name,uint64_t sequence){
@@ -655,6 +657,7 @@ static bool tombstone_write_all(file*fo,const char*data,size_t length){
 	return true;
 }
 
+#if defined(CONFIG_SELFTEST)
 static file*tombstone_open_directory(
 	const char*path,mode_t mode,bool enforce
 ){
@@ -692,6 +695,7 @@ static file*tombstone_open_directory(
 	}
 	return dir;
 }
+#endif
 
 static void tombstone_publish_ready(void){
 	ipcbus_writer writer;
