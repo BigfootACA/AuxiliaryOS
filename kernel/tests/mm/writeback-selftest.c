@@ -230,8 +230,11 @@ static void production_path_test(void){
 	writeback_entry pending={0};
 	unsigned callback=0;
 	size_t written=0;
-	unsigned baseline=writeback_global_dirty_pages();
+	unsigned baseline;
 	bool mounted=false;
+	check(!writeback_global_sync(),
+		"drain writeback queued before the VFS path test");
+	baseline=writeback_global_dirty_pages();
 	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
 		"open a filesystem mount point for writeback paths");
 	if(!mount)return;
@@ -248,26 +251,26 @@ static void production_path_test(void){
 		writeback_global_dirty_pages()>baseline,
 		"a VFS write enters delayed writeback");
 	check(!file_fsync(fo,0,INT64_MAX,false)&&
-		writeback_global_dirty_pages()==baseline,
+		writeback_global_dirty_pages()==0,
 		"file fsync drains the global dirty queue");
 	written=0;
 	check(!file_write(fo,"b",1,&written)&&written==1&&
 		writeback_global_dirty_pages()>baseline,
 		"a second VFS write is queued");
-	check(!filesystem_sync_all()&&writeback_global_dirty_pages()==baseline,
+	check(!filesystem_sync_all()&&writeback_global_dirty_pages()==0,
 		"filesystem sync drains VFS writeback");
 	written=0;
 	check(!file_write(fo,"c",1,&written)&&written==1&&
 		writeback_global_dirty_pages()>baseline,
 		"a third VFS write is queued before unmount");
 	check(!file_fsync(fo,0,INT64_MAX,false)&&
-		writeback_global_dirty_pages()==baseline,
+		writeback_global_dirty_pages()==0,
 		"the open file is clean before unmounting its filesystem");
 	file_unref(fo),fo=NULL;
 	check(!writeback_global_mark_dirty(&pending,1,write_entry,&callback),
 		"admit a pending entry for the unmount barrier");
 	check(!filesystem_umount(mount)&&callback==1&&
-		writeback_global_dirty_pages()==baseline,
+		writeback_global_dirty_pages()==0,
 		"unmount drains pending writeback before detaching");
 	mounted=false;
 done:
