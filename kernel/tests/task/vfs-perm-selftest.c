@@ -13,12 +13,14 @@
 #include <kernel/mm/vma.h>
 #include <kernel/task/exec.h>
 #include <kernel/task/fd.h>
+#include <kernel/ns/capable.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 #include <sys/mount.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 
 static unsigned int passed, failed;
 
@@ -364,6 +366,111 @@ out:
 	fixture_close(&fixture);
 }
 
+static void test_security_xattr_readonly_policy(void)
+{
+	static const char name[] = "security.vfsperm";
+	static const char value[] = "label";
+	struct vfs_perm_fixture fixture = { 0 };
+	file *target = NULL;
+	task *current = task_current();
+	fd_table *saved_files = current ? current->files : NULL, *files = NULL;
+	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
+	u64 saved_caps = current ? current->cap_effective : 0;
+	uid_t saved_euid = current ? current->euid : 0;
+	int fd = -1, result;
+	bool attached = false, creds_changed = false;
+	const uintn_t name_address = 0x3c300000;
+	const uintn_t value_address = 0x3c301000;
+
+	if (!current || !fixture_open(&fixture)) {
+		check(false, "create the security xattr mount fixture");
+		return;
+	}
+	check(!file_create(fixture.mount, &target, "xattr-file", FILE_RW, 0644),
+		"create the security xattr fixture");
+	if (target) {
+		file_unref(target);
+		target = NULL;
+	}
+	check(!file_open(fixture.mount, &target, "xattr-file", FILE_READ),
+		"open the security xattr fixture before remounting");
+	if (!target)
+		goto out;
+	if (!current->files) {
+		check(false, "allocate the security xattr syscall state");
+		goto out;
+	}
+	files = fdtable_new();
+	mm = mm_new();
+	if (!files || !mm) {
+		check(false, "allocate the security xattr syscall state");
+		goto out;
+	}
+	if (mm_map_area(mm, name_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+	    mm_map_area(mm, value_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+	    mm_copy_to_user(mm, name_address, name, sizeof(name)) ||
+	    mm_copy_to_user(mm, value_address, value, sizeof(value) - 1)) {
+		check(false, "prepare security xattr user buffers");
+		goto out;
+	}
+	saved_files = current->files;
+	saved_mm = current->mm;
+	saved_euid = current->euid;
+	saved_caps = current->cap_effective;
+	current->files = files;
+	attach_mm(current, mm_ref(mm));
+	attached = true;
+	current->euid = 0;
+	current->cap_effective = NS_CAP_FULL;
+	creds_changed = true;
+	fd = fd_install(file_ref(target), 0, 0);
+	if (fd < 0) {
+		check(false, "install the security xattr descriptor");
+		goto out;
+	}
+	result = syscall_dispatch(SYS_fsetxattr, fd, name_address,
+				  value_address, sizeof(value) - 1, XATTR_CREATE, 0);
+	check(result == 0,
+		"security xattrs can be created on a writable mount");
+	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_RDONLY),
+		"remount the security xattr mount read-only");
+	check(file_mount_flags(target) & MS_RDONLY,
+		"the security xattr handle observes the effective read-only remount");
+	result = syscall_dispatch(SYS_fsetxattr, fd, name_address,
+				  value_address, sizeof(value) - 1, XATTR_REPLACE, 0);
+	check(result == -EROFS,
+		"security xattr replacement rejects a read-only remount");
+	result = syscall_dispatch(SYS_fremovexattr, fd, name_address,
+				  0, 0, 0, 0);
+	check(result == -EROFS,
+		"security xattr removal rejects a read-only remount");
+out:
+	if (fd >= 0)
+		(void)fd_close(fd);
+	if (creds_changed) {
+		current->euid = saved_euid;
+		current->cap_effective = saved_caps;
+	}
+	if (fixture.mounted)
+		(void)filesystem_remount(fixture.mount, MS_REMOUNT);
+	if (attached) {
+		attach_mm(current, saved_mm);
+		mm_unref(mm);
+	}
+	current->files = saved_files;
+	if (files)
+		fdtable_unref(files);
+	if (mm)
+		mm_unref(mm);
+	if (target) {
+		(void)file_remove(target);
+		file_unref(target);
+	}
+	fixture_close(&fixture);
+}
+
 static int vfs_perm_selftest(void)
 {
 	passed = 0;
@@ -371,6 +478,7 @@ static int vfs_perm_selftest(void)
 	test_nosuid_remount();
 	test_shared_mapping_drops_privileges();
 	test_readonly_mapping_policy();
+	test_security_xattr_readonly_policy();
 	log_info("vfs permission self test done: %u passed, %u failed",
 		 passed, failed);
 	return failed ? EIO : 0;

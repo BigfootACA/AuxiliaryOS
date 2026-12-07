@@ -199,7 +199,8 @@ static int security_write(file*fo,const char*name){
 		file_perm_fini(&perm);
 		if(r)return r;
 	}else if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
-	if(fo->url_view||(fo->fs&&fo->fs->mount_flags&MS_RDONLY))return EROFS;
+	if (fo->url_view || (file_mount_flags(fo) & MS_RDONLY))
+		return SETERR(EROFS);
 	return 0;
 }
 
