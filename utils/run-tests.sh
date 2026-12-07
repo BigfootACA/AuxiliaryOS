@@ -129,7 +129,7 @@ VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
-VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS bootmenu"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
@@ -205,7 +205,7 @@ irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
 video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
 compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
-gui-accessibility ff-focus-buttons gui-gfx2d settings bluetooth-backend regedit
+gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend regedit
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
 memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
@@ -4260,6 +4260,10 @@ run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_aft
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
+run_case "calendar" 1 yes "loglevel=6 rdinit=/bin/calendar-selftest poweroff_after_test"
+expect_in "calendar" "$LOGDIR/calendar.log" \
+	'calendar selftest: all checks passed' \
+	'calendar date and month UI checks pass'
 run_case "gui-shell-prefs" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-shell-prefs-selftest poweroff_after_test"
 expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \
@@ -4340,9 +4344,9 @@ elif O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 	python3 "$TOPDIR/utils/test-bluetooth-desktop.py" --build "$BUILD_DIR" \
 	--output "$LOGDIR/bluetooth-desktop" \
 	>"$LOGDIR/bluetooth-desktop.log" 2>&1;then
-	say "  ok   bluetooth-desktop: a pending secret backend is a startup dependency"
+	say "  ok   bluetooth-desktop: power, pairing, secret restore and passkey drafts"
 else
-	echo "FAIL bluetooth-desktop: pending backend regression"
+	echo "FAIL bluetooth-desktop: power, pairing or secret restore smoke"
 	tail -30 "$LOGDIR/bluetooth-desktop.log"
 	FAILURES=$((FAILURES+1))
 fi

@@ -39,6 +39,8 @@ static void gui_window_client_eink_cancel_state(gui_window_client*client);
 
 static gui_window_listener*gui_window_listeners;
 static const gui_window_client_ops gui_window_default_ops;
+static const gui_window_client_ops*gui_window_output_transport;
+static void*gui_window_output_opaque;
 
 static void gui_window_activity_lock(gui_window_client*client){
 	if(client&&client->activity_lock_ready)(void)pthread_mutex_lock(&client->activity_lock);
@@ -932,6 +934,12 @@ static int gui_window_output_call(
 	gui_window_client client;
 	int r;
 	gui_window_client_init(&client);
+	if(gui_window_output_transport&&gui_window_client_set_ops(
+		&client,gui_window_output_transport,gui_window_output_opaque
+	)<0){
+		ipcbus_writer_fini(args);
+		return -1;
+	}
 	if(gui_window_output_path(output,client.path,sizeof(client.path))<0){
 		ipcbus_writer_fini(args);
 		return -1;
@@ -946,6 +954,13 @@ static int gui_window_output_call(
 		gui_window_answer_release(&client,&answer);
 	}
 	return r;
+}
+
+int gui_window_output_set_transport(const gui_window_client_ops*ops,void*opaque){
+	if(ops&&!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
+	gui_window_output_transport=ops;
+	gui_window_output_opaque=opaque;
+	return 0;
 }
 
 int gui_window_output_caps(unsigned output,gui_window_caps*caps){

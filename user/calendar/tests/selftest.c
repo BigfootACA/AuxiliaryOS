@@ -84,15 +84,19 @@ static void test_window(void){
 		aux_lv_tick(60000);
 		aux_lv_timer_handler();
 		(void)calendar_format(now,expected,sizeof(expected));
-		check(ui.today.year==now.year&&ui.today.month==now.month&&ui.today.day==now.day&&
+		check(now.year==2025&&now.month==10&&now.day==23&&
+			ui.today.year==now.year&&ui.today.month==now.month&&ui.today.day==now.day&&
 			ui.selected.year==now.year&&ui.selected.month==now.month&&ui.selected.day==now.day&&
 			lv_calendar_get_showed_date(ui.calendar)->month==now.month&&
 			!strcmp(lv_label_get_text(ui.detail),expected),
 			"a realtime correction refreshes today's date in the open calendar");
 	}
 	/* The fifteenth's cell: the day names, then the days before the first, then fourteen days. */
+	day15=(calendar_date){ui.today.year,ui.today.month,15};
 	lv_buttonmatrix_set_selected_button(
-		lv_calendar_get_btnmatrix(ui.calendar),7U+calendar_weekday((calendar_date){2026,10,1})+14U
+		lv_calendar_get_btnmatrix(ui.calendar),7U+calendar_weekday(
+			(calendar_date){ui.today.year,ui.today.month,1}
+		)+14U
 	);
 	lv_obj_send_event(ui.calendar,LV_EVENT_VALUE_CHANGED,NULL);
 	(void)calendar_format(day15,expected,sizeof(expected));

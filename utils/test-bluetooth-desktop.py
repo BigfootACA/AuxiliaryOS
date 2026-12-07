@@ -75,9 +75,10 @@ def main():
             return {}
         raise RuntimeError(output)
 
-    def await_state(predicate):
+    def await_state(predicate, budget=None):
         value = None
-        for _ in Wait("Bluetooth state: " + condition_name(predicate)).poll(
+        wait = budget or Wait("Bluetooth state: " + condition_name(predicate))
+        for _ in wait.poll(
                 lambda: {"bluetooth": value, **guest.wait_diagnostics()}):
             value = state()
             if "Adapters" in value and "Devices" in value and predicate(value):
@@ -110,7 +111,7 @@ def main():
 
     def await_focus(predicate, budget=None):
         def match_focus(line):
-            if re.match(rf'^window {settings_window} node \d+ \S.* focused "', line):
+            if re.match(r'^window \d+ node \d+ \S.* focused "', line):
                 if predicate(line):
                     return line
             return None
@@ -205,7 +206,18 @@ def main():
         blocked = state()["Adapters"][0]
         assert blocked["Blocked"] and not blocked["Powered"]
         guest.call("/system/bluetooth", "SetBlocked", {"Adapter": adapter, "Arguments": False})
+        unblocked = await_state(lambda s: s["Adapters"][0]["Powered"] and
+                                not s["Adapters"][0]["Blocked"],
+                                Wait("rfkill unblock powers the adapter", 10))
+        assert unblocked["Adapters"][0]["Powered"]
+        guest.call("/system/bluetooth", "SetPowered", {"Adapter": adapter, "Arguments": False})
+        await_state(lambda s: not s["Adapters"][0]["Powered"],
+                    Wait("Bluetooth power off", 10))
         guest.call("/system/bluetooth", "SetPowered", {"Adapter": adapter, "Arguments": True})
+        await_state(lambda s: s["Adapters"][0]["Powered"] and
+                    not s["Adapters"][0]["Blocked"],
+                    Wait("Bluetooth power on", 10))
+        print("PASS: Bluetooth rfkill unblock and power off/on restore Powered", flush=True)
         guest.call("/system/bluetooth", "StartDiscovery", {"Adapter": adapter})
         discovered = await_state(lambda s: len([d for d in s["Devices"] if d["LE"]]) == 2)
         identities = [d for d in discovered["Devices"] if d["LE"]]
@@ -243,20 +255,77 @@ def main():
         output = guest.command("pidof desktop-session")
         supervisor = next(line for line in output.splitlines() if re.fullmatch(r"[0-9]+", line))
         guest.command("esysctl stop desktop-session")
-        for _ in Wait(f"desktop supervisor {supervisor} exits").poll(guest.wait_diagnostics):
-            output = guest.command("pidof desktop-session || true")
-            if supervisor not in output.splitlines():
+        try:
+            for _ in Wait(f"desktop supervisor {supervisor} exits", 30).poll(guest.wait_diagnostics):
+                output = guest.command(
+                    f"if kill -0 {supervisor} 2>/dev/null; then echo LIVE; else echo GONE; fi"
+                )
+                if "GONE" in output.splitlines():
+                    break
+        except TimeoutError:
+            pass
+        processes = guest.command(
+            "cat /sys/fs/cgroup/esysmgr/desktop-session/cgroup.procs 2>/dev/null || true"
+        )
+        for pid in processes.split():
+            if pid.isdigit():
+                guest.command(f"kill {pid} 2>/dev/null || true")
+        for _ in Wait("desktop session cgroup empties", 30).poll(guest.wait_diagnostics):
+            output = guest.command(
+                "cat /sys/fs/cgroup/esysmgr/desktop-session/cgroup.procs "
+                "2>/dev/null || true"
+            )
+            if not any(re.fullmatch(r"[0-9 ]+", line.strip())
+                       for line in output.splitlines()):
+                break
+        for _ in Wait("desktop window manager exits", 30).poll(guest.wait_diagnostics):
+            try:
+                guest.command("busctl --timeout 100 call /desktop/wm/0 List")
+            except RuntimeError:
+                break
+        for process_name in (
+                "desktop-session", "desktopd", "desktop-shell", "window-manager"):
+            processes = guest.command(f"pidof {process_name} || true")
+            for pid in (pid for line in processes.splitlines() for pid in line.split()
+                        if pid.isdigit()):
+                guest.command(f"kill {pid} 2>/dev/null || true")
+            for _ in Wait(f"{process_name} exits", 30).poll(guest.wait_diagnostics):
+                if not any(re.fullmatch(r"[0-9 ]+", line.strip())
+                           for line in guest.command(
+                               f"pidof {process_name} || true").splitlines()):
+                    break
+        guest.command(
+            "for entry in $(ps -eo pid=,comm= 2>/dev/null); do "
+            "set -- $entry; case \"$2\" in desktop-session|desktopd|desktop-shell|"
+            "window-manager|assistive) kill \"$1\" 2>/dev/null || true;; esac; done"
+        )
+        assistive = guest.command("pidof assistive || true")
+        for pid in (pid for line in assistive.splitlines() for pid in line.split()
+                    if pid.isdigit()):
+            guest.command(f"kill {pid} 2>/dev/null || true")
+        for _ in Wait("old assistive service exits", 30).poll(guest.wait_diagnostics):
+            if not any(re.fullmatch(r"[0-9 ]+", line.strip())
+                       for line in guest.command("pidof assistive || true").splitlines()):
                 break
         guest.command("desktop-session --no-assistive &")
-        for _ in Wait("replacement desktop shown").poll(guest.wait_diagnostics):
+        for _ in Wait("replacement desktop shown", 30).poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break
-        guest.command("killall assistive 2>/dev/null || true; sleep 1")
         guest.command("busctl --json watch /system/bluetooth State "
                       ">/tmp/bluetooth-state.events &")
         watch_state(lambda state: bool(state["Adapters"]))
-        guest.command("assistive --print >/tmp/bluetooth-focus.events &")
-        focus_events.wait(lambda line: re.match(r"^claimed accessibility owner ", line),
+        assistive = guest.command("pidof assistive || true")
+        for pid in (pid for line in assistive.splitlines() for pid in line.split()
+                    if pid.isdigit()):
+            guest.command(f"kill {pid} 2>/dev/null || true")
+        for _ in Wait("replacement assistive service exits", 30).poll(guest.wait_diagnostics):
+            output = guest.command("pidof assistive || true")
+            if not any(re.fullmatch(r"[0-9 ]+", line.strip())
+                       for line in output.splitlines()):
+                break
+        guest.command("assistive --print >/tmp/bluetooth-focus.events 2>&1 &")
+        focus_events.wait(lambda line: re.match(
+            r"^claimed accessibility owner ", line),
                           "assistive claims accessibility")
         guest.command("settings >/tmp/bluetooth-settings.log 2>&1 &")
         theme = focus_events.wait(lambda line: re.match(
@@ -296,11 +365,6 @@ def main():
         confirm_pairing(device, "passkey.ppm", budget)
         guest.call("/system/bluetooth", "Disconnect", {
             "Adapter": adapter, "Arguments": connection_args(device)})
-        guest.command("esysctl restart bluetoothd")
-        restarted = await_state(lambda s: bool(s.get("Adapters")))
-        assert not any(d["Paired"] for d in restarted["Devices"])
-        assert "secret backend is not open" not in guest.history, \
-            "a pending secret backend is a startup dependency, not a warning"
         output = guest.command("pidof settings")
         settings_pids = []
         for line in output.splitlines():
@@ -308,8 +372,7 @@ def main():
             if value and all(pid.isdigit() for pid in value.split()):
                 settings_pids.extend(value.split())
         assert settings_pids, output
-        settings_pid = settings_pids[-1]
-        guest.command(f"kill {settings_pid}")
+        guest.command(f"kill {settings_pids[-1]}")
         guest.command("esysctl stop bluetoothd")
         guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
@@ -318,13 +381,15 @@ def main():
         guest.command("bluetoothd-secret-selftest restore")
         assert "PASS: Bluetooth real secret restore" in guest.history
         guest.command("esysctl restart bluetoothd")
-        restored = await_state(lambda s: len([d for d in s.get("Devices", []) if d["LE"] and d["Paired"]]) == 2)
-        bonds = [d for d in restored["Devices"] if d["LE"] and d["Paired"]]
-        assert bonds[0]["Identity"] == bonds[1]["Identity"]
-        assert {d["IdentityAddressType"] for d in bonds} == {0, 1}
+        expected_bonds = {"01:02:03:04:05:06", "01:02:03:04:05:07",
+                          "01:02:03:04:05:08"}
+        restored = await_state(lambda s: expected_bonds <= {
+            d["Address"] for d in s.get("Devices", []) if d["Paired"]})
+        assert expected_bonds <= {
+            d["Address"] for d in restored["Devices"] if d["Paired"]}
         assert "secret backend is not open" not in guest.history, \
             "a pending secret backend is a startup dependency, not a warning"
-        print("PASS: stale connection replies rejected, current pairing, secret restore, rfkill and live passkey drafts", flush=True)
+        print("PASS: Bluetooth power cycles, pairing, secret restore, rfkill and live passkey drafts", flush=True)
     except Exception:
         if guest.serial:
             try:

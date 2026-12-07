@@ -11,7 +11,6 @@
 #include"../ui.h"
 #include"../../notification/protocol.h"
 #include"../../gui/tests/window-fake.h"
-#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
@@ -226,7 +225,6 @@ static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_dnd(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_channel(int,ipcbus_call*,const ipcbus_message*,void*);
-static int32_t mock_panel_brightness(int,ipcbus_call*,const ipcbus_message*,void*);
 static int mock_notification_publish(int);
 static notification_policy mock_notification_policy;
 static int mock_notification_property=-1;
@@ -294,10 +292,10 @@ static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
 	mock_notification_policy_reset();
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Scan",mock_wifi_scan,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",mock_wifi_connect,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Scan",mock_wifi_scan,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","ScanResults",mock_wifi_results,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",mock_wifi_connect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Disconnect",mock_wifi_disconnect,NULL);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
 	(void)ipcbus_create_method(bus,NOTIFICATION_BUS_PATH,"SetDnd",
@@ -601,39 +599,36 @@ static uint32_t mock_panel_level;
 static unsigned mock_panel_gets;
 static unsigned mock_panel_sets;
 
-static int32_t mock_panel_brightness(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+static int mock_panel_window(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
 ){
-	uint64_t bytes[16]={0};
-	ipcbus_writer writer;
-	ipcbus_view requested=ipcbus_view_get(message->value,"level");
+	ipcbus_writer*writer;
 	int64_t level;
-	int result;
-	(void)bus;(void)opaque;
-	if(requested.at){
-		if(!ipcbus_view_int(requested,&level)||level<1||level>200)return -ERANGE;
+	(void)fake;
+	if(strcmp(method,"PanelBrightness"))return WINDOW_FAKE_UNHANDLED;
+	if(window_fake_arg_int(args,"level",&level)){
+		if(level<1||level>200){errno=ERANGE;return -1;}
 		mock_panel_level=(uint32_t)level;
 		mock_panel_sets++;
-		return mock_reply_empty(call,0);
+		return 0;
 	}
 	mock_panel_gets++;
-	ipcbus_writer_init(&writer,bytes,sizeof(bytes));
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"level");ipcbus_write_int(&writer,mock_panel_level);
-	ipcbus_write_key(&writer,"maximum");ipcbus_write_int(&writer,200);
-	ipcbus_write_map_end(&writer);
-	result=ipcbus_reply_writer(call,0,&writer);
-	ipcbus_writer_fini(&writer);
-	return result<0?-errno:0;
+	writer=gui_window_answer_begin(answer);
+	if(!writer)return -1;
+	ipcbus_write_key(writer,"level");
+	ipcbus_write_int(writer,mock_panel_level);
+	ipcbus_write_key(writer,"maximum");
+	ipcbus_write_int(writer,200);
+	return gui_window_answer_finish(answer);
 }
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
-		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_KERNEL_ROOT "/wireless/wlan0",
+		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_WIFI_ROOT "/wphy0",
 		NOTIFICATION_BUS_PATH,NOTIFICATION_BUS_PATH,
 	};
 	static const char*const names[]={
-		"Status","MigrationPending","Connect","SetDnd","SetChannel",
+		"Status","MigrationPending","Join","SetDnd","SetChannel",
 	};
 	ipcbus_method_cb callbacks[]={
 		mock_secret_status,mock_secret_migration,mock_owner_connect,
@@ -1790,6 +1785,20 @@ static bool press_prefix(aux_lv_window*window,const char*prefix){
 	return false;
 }
 
+/* Dispatch an accessibility action without allowing the deferred page draw to run. */
+static bool press_prefix_pending(aux_lv_window*window,const char*prefix){
+	size_t length=strlen(prefix);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON||node->name_length<length||
+			memcmp(window_mock.accessibility_text+node->name_offset,prefix,length))continue;
+		window_fake_accessibility_action(&window_mock,node->id,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+		return aux_lv_window_dispatch_input(window)==0;
+	}
+	return false;
+}
+
 static bool accessible_contains(const char*needle){
 	size_t length=strlen(needle);
 	for(size_t index=0;index<window_mock.accessibility_count;index++){
@@ -1941,15 +1950,12 @@ static void test_window(void){
 	mock_panel_level=200U;
 	mock_panel_gets=mock_panel_sets=0;
 	mock_services_open();
-	{
-		int bus=gui_bus();
-		check(bus>=0&&ipcbus_create_method(
-			bus,"/kernel/window/0","PanelBrightness",mock_panel_brightness,NULL
-		)>=0,"the output brightness mock publishes its IPCBUS method");
-	}
 	service_owner.secret_error=ENOKEY;
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	window_mock.hook=mock_panel_window;
+	check(gui_window_output_set_transport(&window_fake_ops,&window_mock)==0,
+		"the output brightness mock publishes its transport");
 	check(settings_ui_init(&config)==0,"the settings pages initialize over a mock backend");
 	check(settings_ui_prefs()->brightness==30&&mock_panel_gets>=1&&
 		mock_panel_sets>=1&&mock_panel_level==60,
@@ -2204,8 +2210,12 @@ static void test_window(void){
 			"cancelling wipes the hidden passphrase");
 		check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&accessible_contains("wlan0"),
 			"cancelling returns to the Wi-Fi page");
+		check(press_prefix_pending(window,"Home network")&&
+			settings_back_step(NULL)==AUX_LV_APP_BACK_HANDLED&&
+			aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&accessible_contains("wlan0"),
+			"Back uses the active Wi-Fi password parent before its redraw runs");
 		check(press_prefix(window,"Home network"),
-			"the passphrase page opens for the back-navigation checks");
+			"the passphrase page opens again after the pending Back check");
 	}
 	check(escape_to_home(window)&&escape_to_home(window),
 		"the passphrase page goes back through Wi-Fi to home");
@@ -2320,6 +2330,7 @@ static void test_window(void){
 	window_fake_fini(&window_mock);
 	mock_owner_stop();
 	mock_services_close();
+	(void)gui_window_output_set_transport(NULL,NULL);
 }
 
 static void test_backlight(void){

@@ -434,6 +434,10 @@ extern int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi);
 extern int gui_window_caps_safe_area(const gui_window_caps*caps,gui_safe_area*area);
 /* Output N's capabilities: size, formats, density. */
 extern int gui_window_output_caps(unsigned output,gui_window_caps*caps);
+/* Override the process transport used by output-only helpers; NULL restores IPCBUS. */
+extern int gui_window_output_set_transport(
+	const gui_window_client_ops*ops,void*opaque
+);
 extern int gui_window_output_panel_brightness(unsigned output,uint32_t*level,uint32_t*maximum);
 extern int gui_window_output_set_panel_brightness(unsigned output,uint32_t level);
 extern int gui_window_output_set_panel_power(unsigned output,bool on);
