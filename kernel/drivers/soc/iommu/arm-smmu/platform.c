@@ -731,6 +731,7 @@ bool smmu_context_irq_owned(arm_smmu_hw*hw,unsigned context){
 
 void smmu_release_context_irq(arm_smmu_hw*hw,unsigned context){
 	if(!hw||context>=SMMU_MAX_CONTEXTS)return;
+	hw->context_fault_owner[context]=false;
 	unsigned index=0;
 	while(index<hw->irq_count){
 		unsigned irq,last;
@@ -765,6 +766,7 @@ void smmu_release_irqs(arm_smmu_hw*hw){
 		(void)irq_unregister_handler(hw->irqs[index],smmu_fault_irq,hw);
 	}
 	memzero(hw->irq_claims,sizeof(hw->irq_claims));
+	memzero(hw->context_fault_owner,sizeof(hw->context_fault_owner));
 	hw->irq_count=0;
 }
 
@@ -797,6 +799,7 @@ int smmu_request_handoff_irq(arm_smmu_hw*hw,unsigned context){
 	hw->context_firmware[context/32U]&=~bit;
 	r=smmu_request_context_irq(hw,context);
 	hw->context_firmware[context/32U]|=bit;
+	if(!r)hw->context_fault_owner[context]=true;
 	return r;
 }
 
@@ -817,7 +820,7 @@ int smmu_setup_irqs(arm_smmu_hw*hw){
 		hw->context_irq_base=global;
 		hw->context_irqs=true;
 		registered=global;
-	}else if(r==ENOENT)registered=count;
+	}else if(r<0)registered=count;
 	else return r;
 	hw->irq_dt_count=count;
 	for(unsigned index=0;index<registered;index++){

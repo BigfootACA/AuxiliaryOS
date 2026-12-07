@@ -128,6 +128,7 @@
 #define SMMU_CB_TCR               0x030U
 #define SMMU_TCR_EAE              BIT(31)
 #define SMMU_TCR_EPD1             BIT(23)
+#define SMMU_TCR_EPD0             BIT(7)
 #define SMMU_CB_CONTEXTIDR        0x034U
 #define SMMU_CB_MAIR0             0x038U
 #define SMMU_CB_MAIR1             0x03cU
@@ -344,6 +345,7 @@ struct arm_smmu_hw{
 	bool context_irqs;
 	bool context_owned[SMMU_MAX_CONTEXTS];
 	bool context_programmed[SMMU_MAX_CONTEXTS];
+	bool context_fault_owner[SMMU_MAX_CONTEXTS];
 	uint32_t context_firmware[(SMMU_MAX_CONTEXTS+31U)/32U];
 	/* Streams given an untranslated context at handoff, and how many of them coherent. */
 	unsigned handoff_streams;

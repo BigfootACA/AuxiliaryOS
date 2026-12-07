@@ -278,14 +278,19 @@ int smmu_global_flush(arm_smmu_hw *hw)
 	return smmu_global_sync(hw);
 }
 
+static int smmu_context_invalidate(arm_smmu_hw*hw,unsigned context,uint16_t asid)
+{
+	uint32_t base=smmu_context_base(hw,context);
+	smmu_write(hw,base+SMMU_CB_TLBIASID,asid);
+	return smmu_tlb_sync(hw,base+SMMU_CB_TLBSYNC,base+SMMU_CB_TLBSTATUS);
+}
+
 /* Caller holds the hardware mutex. */
 int smmu_context_flush(arm_smmu_domain *domain)
 {
 	arm_smmu_hw*hw=domain->hw;
-	uint32_t base=smmu_context_base(hw,domain->context_bank);
 	if(!domain->attach_refs)return 0;
-	smmu_write(hw,base+SMMU_CB_TLBIASID,domain->asid);
-	return smmu_tlb_sync(hw,base+SMMU_CB_TLBSYNC,base+SMMU_CB_TLBSTATUS);
+	return smmu_context_invalidate(hw,domain->context_bank,domain->asid);
 }
 
 void smmu_flush_all(iommu_domain*core){
@@ -544,6 +549,8 @@ int smmu_program_context(arm_smmu_domain*domain){
 	uint32_t walk=dma_is_coherent(domain->table.dev)?
 		(1U<<8)|(1U<<10)|(3U<<12):(2U<<12);
 	uint64_t ttbr;
+	uint16_t old_asid=0;
+	bool transitioning=false;
 	bool had_irq=false;
 	int error;
 	if(domain->context_bank>=hw->num_context_banks)return ENOSPC;
@@ -565,7 +572,21 @@ int smmu_program_context(arm_smmu_domain*domain){
 		if((error=smmu_request_handoff_irq(hw,domain->context_bank)))return error;
 		if(fsr&SMMU_FSR_SS)(void)smmu_complete_fault(hw,domain->context_bank,fsr,ENOSYS);
 	}
-	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+	/* Stop every walk before changing what the live context points at. */
+	if(domain->handoff_context&&!domain->core.dma_direct&&(smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_M)){
+		uint32_t old_sctlr=smmu_read(hw,cb+SMMU_CB_SCTLR);
+		uint32_t fsr;
+		transitioning=true;
+		old_asid=(uint16_t)(smmu_read(hw,cb+SMMU_CB_TTBR0+4U)>>16);
+		smmu_write(hw,cb+SMMU_CB_SCTLR,old_sctlr&~SMMU_SCTLR_CFCFG);
+		mem_barrier();
+		smmu_write(hw,cb+SMMU_CB_TCR,smmu_read(hw,cb+SMMU_CB_TCR)|SMMU_TCR_EPD0|SMMU_TCR_EPD1);
+		mem_barrier();
+		fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
+		if(fsr)(void)smmu_complete_fault(hw,domain->context_bank,fsr,ENOSYS);
+		if((error=smmu_context_invalidate(hw,domain->context_bank,old_asid)))goto out;
+		mem_barrier();
+	}else smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
 	if(hw->profile->mmu500){
 		/* Keep the CPRE erratum workaround after client-specific ACTLR writes. */
@@ -579,11 +600,13 @@ int smmu_program_context(arm_smmu_domain*domain){
 		tcr=(64U-domain->table.iova_bits)|SMMU_TCR_EPD1|walk;
 		smmu_write(hw,cb+SMMU_CB_TCR2,SMMU_TCR2_SEP_UPSTREAM|SMMU_TCR2_AS|hw->oas_encoding);
 	}else tcr=SMMU_TCR_EAE|SMMU_TCR_EPD1|walk;
+	if(transitioning)tcr|=SMMU_TCR_EPD0;
 	smmu_write(hw,gr1+SMMU_GR1_CBAR(domain->context_bank),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS|SMMU_CBAR_S1_MEMATTR_WB|SMMU_CBAR_S1_BPSHCFG_NSH);
 	if (domain->context_bank < SMMU_MAX_CONTEXTS)
 		hw->context_programmed[domain->context_bank] = true;
 	if(hw->profile->qcom&&!hw->profile->mmu500)smmu_write(hw,cb+SMMU_CB_ACTLR,SMMU_QCOM_ACTLR_SHAREABLE);
 	smmu_write(hw,cb+SMMU_CB_TCR,tcr);
+	if(transitioning&&(error=smmu_context_invalidate(hw,domain->context_bank,domain->asid)))goto out;
 	ttbr=(domain->table.root->dma&ARM_LPAE_ADDR_MASK)|((uint64_t)domain->asid<<48);
 	smmu_writeq(hw,cb+SMMU_CB_TTBR0,ttbr);
 	smmu_writeq(hw,cb+SMMU_CB_TTBR1,0);
@@ -592,7 +615,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 	smmu_write(hw,cb+SMMU_CB_MAIR1,(uint32_t)(SMMU_MAIR>>32));
 	smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
 	/* New DMA contexts have no recoverable-fault client; retain handoff policy. */
-	sctlr=stall|SMMU_SCTLR_S1_ASIDPNE|SMMU_SCTLR_HUPCF|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE|SMMU_SCTLR_SHCFG_NSH|SMMU_SCTLR_AFE|SMMU_SCTLR_TRE;
+	sctlr=(transitioning?0:stall)|SMMU_SCTLR_S1_ASIDPNE|SMMU_SCTLR_HUPCF|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE|SMMU_SCTLR_SHCFG_NSH|SMMU_SCTLR_AFE|SMMU_SCTLR_TRE;
 	if(!domain->core.dma_direct)sctlr|=SMMU_SCTLR_M;
 	smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr);
 	actual_cbar=smmu_read(hw,gr1+SMMU_GR1_CBAR(domain->context_bank));
@@ -614,7 +637,13 @@ int smmu_program_context(arm_smmu_domain*domain){
 		error=smmu_global_flush(hw);
 		goto out;
 	}
-	error=smmu_context_flush(domain);
+	error=transitioning?0:smmu_context_invalidate(hw,domain->context_bank,domain->asid);
+	if(!error&&transitioning){
+		smmu_write(hw,cb+SMMU_CB_TCR,tcr&~SMMU_TCR_EPD0);
+		mem_barrier();
+		smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr|stall);
+		mem_barrier();
+	}
 out:
 	if(error&&!had_irq)
 		smmu_release_context_irq(hw,domain->context_bank);

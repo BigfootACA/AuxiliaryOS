@@ -13,6 +13,14 @@ typedef struct smmu_irq_fixture{
 	irq_chip chip;
 	irq_domain*domain;
 	unsigned rejected;
+	unsigned writes,epd_enter,epd_program,epd_clear;
+	unsigned old_tlbi,old_sync,new_tlbi,new_sync;
+	unsigned transition_ttbr,sctlr_final,sctlr_clear,sctlr_restore;
+	bool transition_translating,old_tlbi_translating,old_tlbi_epd,resume_after_epd;
+	uint16_t old_tlbi_asid,new_tlbi_asid;
+	uint32_t clear_tcr;
+	uint32_t epd_sctlr,sctlr_program_value,sctlr_restore_value;
+	uint64_t transition_root;
 }smmu_irq_fixture;
 
 static int smmu_irq_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
@@ -39,6 +47,86 @@ static bool smmu_irq_foreign(unsigned irq,void*arg){
 static const irq_domain_ops smmu_irq_domain_ops={.translate=smmu_irq_translate};
 static const arm_smmu_profile smmu_irq_profile_v2={
 	.version=ARM_SMMU_V2,.s2cr_shcfg=true,
+};
+
+static void smmu_irq_register_write(smmu_irq_fixture*fixture,uint32_t offset,
+	uint64_t value,size_t size){
+	uint32_t cb=smmu_context_base(&fixture->hw,1U),old,sctlr,tcr;
+	unsigned sequence;
+	bool inject_stall_fault=false;
+	if(offset>sizeof(fixture->registers)||size>sizeof(fixture->registers)-offset)return;
+	sequence=++fixture->writes;
+	if(offset==cb+SMMU_CB_SCTLR){
+		memcpy(&old,fixture->registers+offset,sizeof(old));
+		if(!value&&(old&SMMU_SCTLR_M))fixture->sctlr_clear++;
+		if(fixture->epd_program&&!fixture->sctlr_final&&(value&SMMU_SCTLR_M)){
+			fixture->sctlr_final=sequence;
+			fixture->sctlr_program_value=(uint32_t)value;
+		}
+		if(fixture->epd_clear&&!fixture->sctlr_restore&&(value&SMMU_SCTLR_M)&&
+		   (value&SMMU_SCTLR_CFCFG)){
+			fixture->sctlr_restore=sequence;
+			fixture->sctlr_restore_value=(uint32_t)value;
+		}
+	}
+	if(offset==cb+SMMU_CB_TCR){
+		if((value&(SMMU_TCR_EPD0|SMMU_TCR_EPD1))==(SMMU_TCR_EPD0|SMMU_TCR_EPD1)){
+			if(!fixture->epd_enter){
+				memcpy(&old,fixture->registers+cb+SMMU_CB_SCTLR,sizeof(old));
+				fixture->epd_enter=sequence;
+				fixture->epd_sctlr=old;
+				fixture->transition_translating=!!(old&SMMU_SCTLR_M);
+				inject_stall_fault=true;
+			}else if(!fixture->epd_program)fixture->epd_program=sequence;
+		}else if(fixture->epd_program&&!fixture->epd_clear&&!(value&SMMU_TCR_EPD0)){
+			fixture->epd_clear=sequence;
+			fixture->clear_tcr=(uint32_t)value;
+		}
+	}
+	if(offset==cb+SMMU_CB_TTBR0&&fixture->epd_enter&&!fixture->transition_ttbr){
+		fixture->transition_ttbr=sequence;
+		fixture->transition_root=value;
+	}
+	if(offset==cb+SMMU_CB_TLBIASID){
+		if(!fixture->old_tlbi){
+			memcpy(&sctlr,fixture->registers+cb+SMMU_CB_SCTLR,sizeof(sctlr));
+			memcpy(&tcr,fixture->registers+cb+SMMU_CB_TCR,sizeof(tcr));
+			fixture->old_tlbi=sequence;
+			fixture->old_tlbi_asid=(uint16_t)value;
+			fixture->old_tlbi_translating=!!(sctlr&SMMU_SCTLR_M);
+			fixture->old_tlbi_epd=(tcr&(SMMU_TCR_EPD0|SMMU_TCR_EPD1))==
+				(SMMU_TCR_EPD0|SMMU_TCR_EPD1);
+		}else if(!fixture->new_tlbi){
+			fixture->new_tlbi=sequence;
+			fixture->new_tlbi_asid=(uint16_t)value;
+		}
+	}
+	if(offset==cb+SMMU_CB_TLBSYNC){
+		if(fixture->old_tlbi&&!fixture->old_sync)fixture->old_sync=sequence;
+		else if(fixture->new_tlbi&&!fixture->new_sync)fixture->new_sync=sequence;
+	}
+	if(offset==cb+SMMU_CB_RESUME&&fixture->epd_enter)fixture->resume_after_epd=true;
+	memcpy(fixture->registers+offset,&value,size);
+	if(inject_stall_fault){
+		uint32_t fsr=SMMU_FSR_SS|SMMU_FSR_TF;
+		memcpy(fixture->registers+cb+SMMU_CB_FSR,&fsr,sizeof(fsr));
+	}
+}
+
+static uint32_t smmu_irq_mmio_read(void*data,uint32_t offset){
+	smmu_irq_fixture*fixture=data;
+	uint32_t value=UINT32_MAX;
+	if(offset<=sizeof(fixture->registers)-sizeof(value))
+		memcpy(&value,fixture->registers+offset,sizeof(value));
+	return value;
+}
+
+static void smmu_irq_mmio_write(void*data,uint32_t offset,uint64_t value,size_t size){
+	smmu_irq_register_write(data,offset,value,size);
+}
+
+static const struct smmu_test_mmio smmu_irq_mmio={
+	.read=smmu_irq_mmio_read,.write=smmu_irq_mmio_write,
 };
 
 static int smmu_irq_fixture_init(smmu_irq_fixture*fixture,unsigned contexts,
@@ -364,17 +452,48 @@ static int smmu_irq_handoff_case(void){
 	if(smmu_preserve_firmware_streams(&fixture->hw)!=1U)goto fail;
 	cb=smmu_context_base(&fixture->hw,1U);
 	smmu_write(&fixture->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
+	uint64_t old_ttbr=((uint64_t)7U<<48)|0x7000U;
+	memcpy(fixture->registers+cb+SMMU_CB_TTBR0,&old_ttbr,sizeof(old_ttbr));
 	domain.hw=&fixture->hw;
 	domain.core.private=&domain;
-	domain.core.dma_direct=true;
+	domain.core.dma_direct=false;
 	domain.table.root=&root;
 	domain.table.iova_bits=48U;
 	domain.context_bank=1U;
 	domain.asid=2U;
 	domain.handoff_context=true;
+	fixture->hw.test_mmio=&smmu_irq_mmio;
+	fixture->hw.test_data=fixture;
 	if(smmu_program_context(&domain)||fixture->hw.irq_count!=2U||
-	   !(smmu_read(&fixture->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG)){
-		r=smmu_irq_fail("claim the fault IRQ of a reused firmware context");
+	   (smmu_read(&fixture->hw,cb+SMMU_CB_SCTLR)&(SMMU_SCTLR_M|SMMU_SCTLR_CFCFG))!=
+	   (SMMU_SCTLR_M|SMMU_SCTLR_CFCFG)||fixture->sctlr_clear||
+	   !fixture->epd_enter||!fixture->transition_translating||
+	   !fixture->old_tlbi||fixture->old_tlbi_asid!=7U||!fixture->old_tlbi_translating||!fixture->old_tlbi_epd||
+	   !fixture->old_sync||fixture->old_sync<=fixture->old_tlbi||
+	   !fixture->epd_program||fixture->epd_program<=fixture->old_sync||
+	   !fixture->new_tlbi||fixture->new_tlbi_asid!=2U||fixture->new_tlbi<=fixture->epd_program||
+	   !fixture->new_sync||fixture->new_sync<=fixture->new_tlbi||
+	   !fixture->transition_ttbr||fixture->transition_ttbr<=fixture->new_sync||
+	   !fixture->sctlr_final||fixture->sctlr_final<=fixture->transition_ttbr||
+	   !fixture->epd_clear||fixture->epd_clear<=fixture->sctlr_final||
+	   !fixture->sctlr_restore||fixture->sctlr_restore<=fixture->epd_clear||
+	   (fixture->epd_sctlr&SMMU_SCTLR_CFCFG)||!fixture->resume_after_epd||
+	   (fixture->sctlr_program_value&SMMU_SCTLR_CFCFG)||
+	   !(fixture->sctlr_restore_value&SMMU_SCTLR_CFCFG)||
+	   (fixture->clear_tcr&SMMU_TCR_EPD0)||!(fixture->clear_tcr&SMMU_TCR_EPD1)||
+	   fixture->transition_root!=((root.dma&ARM_LPAE_ADDR_MASK)|((uint64_t)domain.asid<<48))){
+		log_debug("order epd %u/%u/%u old %u/%u/%u/%u/%u new %u/%u/%u ttbr %u sctlr %u clear %u/%#x root %#"FMT_H64,
+			fixture->epd_enter,fixture->epd_program,fixture->epd_clear,
+			fixture->old_tlbi,fixture->old_sync,fixture->old_tlbi_asid,
+			fixture->old_tlbi_translating,fixture->old_tlbi_epd,
+			fixture->new_tlbi,fixture->new_sync,fixture->new_tlbi_asid,
+			fixture->transition_ttbr,fixture->sctlr_final,
+			fixture->epd_clear,fixture->clear_tcr,fixture->transition_root);
+		log_debug("fault sctlr %#x/%#x/%#x resume %u restore %u",
+			fixture->epd_sctlr,fixture->sctlr_program_value,
+			fixture->sctlr_restore_value,fixture->resume_after_epd,
+			fixture->sctlr_restore);
+		r=smmu_irq_fail("switch tables only after disabling and invalidating the old context");
 		goto out;
 	}
 	fixture->hw.context_active[1]=true;
@@ -391,6 +510,97 @@ static int smmu_irq_handoff_case(void){
 	goto out;
 fail:
 	r=smmu_irq_fail("prepare the reused firmware context fixture");
+out:
+	smmu_irq_fixture_cleanup(fixture);
+	return r;
+}
+
+static int smmu_irq_unpublished_case(void){
+	static const unsigned numbers[]={1,2,3};
+	smmu_irq_fixture*fixture=zalloc(sizeof(*fixture));
+	uint32_t cb;
+	int r=EIO;
+	if(!fixture)return ENOMEM;
+	if(smmu_irq_fixture_init(fixture,2U,1,numbers,ARRAY_SIZE(numbers)))goto out;
+	if(smmu_setup_irqs(&fixture->hw)||smmu_request_context_irq(&fixture->hw,1U))goto fail;
+	fixture->hw.base=fixture->registers;
+	fixture->hw.size=sizeof(fixture->registers);
+	fixture->hw.pgshift=12U;
+	fixture->hw.numpage=2U;
+	fixture->hw.profile=&smmu_irq_profile_v2;
+	cb=smmu_context_base(&fixture->hw,1U);
+	smmu_write(&fixture->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
+	smmu_write(&fixture->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+	smmu_write(&fixture->hw,cb+SMMU_CB_RESUME,0);
+	uintn_t flags=irq_save();
+	bool handled=smmu_fault_irq(0,&fixture->hw);
+	irq_restore(flags);
+	if(!handled||fixture->hw.context_active[1]||
+	   smmu_read(&fixture->hw,cb+SMMU_CB_RESUME)!=SMMU_RESUME_TERMINATE){
+		r=smmu_irq_fail("service a fault on an IRQ-owned context before publishing it");
+		goto out;
+	}
+	(void)flush_work(&fixture->hw.fault_work);
+	if(!(smmu_read(&fixture->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFIE)){
+		r=smmu_irq_fail("re-enable faults on an unpublished IRQ-owned context");
+		goto out;
+	}
+	r=0;
+	goto out;
+fail:
+	r=smmu_irq_fail("prepare the unpublished context fixture");
+out:
+	smmu_irq_fixture_cleanup(fixture);
+	return r;
+}
+
+static int smmu_irq_shared_unpublished_case(void){
+	static const unsigned numbers[]={1};
+	smmu_irq_fixture*fixture=zalloc(sizeof(*fixture));
+	irq_type type;
+	unsigned irq=IRQ_SPURIOUS;
+	uint32_t cb;
+	int error,r=EIO;
+	if(!fixture)return ENOMEM;
+	if(smmu_irq_fixture_init(fixture,2U,-1,numbers,ARRAY_SIZE(numbers)))goto out;
+	if((error=smmu_setup_irqs(&fixture->hw))){
+		log_error("SMMU shared unpublished setup error %d",error);
+		goto fail;
+	}
+	if((error=of_irq_get(&fixture->dev.of,0,&irq,&type))){
+		log_error("SMMU shared unpublished IRQ error %d",error);
+		goto fail;
+	}
+	if((error=smmu_request_handoff_irq(&fixture->hw,1U))){
+		log_error("SMMU shared unpublished ownership error %d",error);
+		goto fail;
+	}
+	fixture->hw.base=fixture->registers;
+	fixture->hw.size=sizeof(fixture->registers);
+	fixture->hw.pgshift=12U;
+	fixture->hw.numpage=2U;
+	fixture->hw.profile=&smmu_irq_profile_v2;
+	cb=smmu_context_base(&fixture->hw,1U);
+	smmu_write(&fixture->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
+	smmu_write(&fixture->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+	smmu_write(&fixture->hw,cb+SMMU_CB_RESUME,0);
+	uintn_t flags=irq_save();
+	bool handled=smmu_fault_irq(irq,&fixture->hw);
+	irq_restore(flags);
+	if(!handled||fixture->hw.context_active[1]||
+	   smmu_read(&fixture->hw,cb+SMMU_CB_RESUME)!=SMMU_RESUME_TERMINATE){
+		r=smmu_irq_fail("service an unpublished context on the shared fault IRQ");
+		goto out;
+	}
+	(void)flush_work(&fixture->hw.fault_work);
+	if(!(smmu_read(&fixture->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFIE)){
+		r=smmu_irq_fail("re-enable faults on a shared unpublished context");
+		goto out;
+	}
+	r=0;
+	goto out;
+fail:
+	r=smmu_irq_fail("prepare the shared unpublished context fixture");
 out:
 	smmu_irq_fixture_cleanup(fixture);
 	return r;
@@ -449,6 +659,8 @@ static int smmu_irq_selftest(void){
 	failed+=!!smmu_irq_foreign_case();
 	failed+=!!smmu_irq_program_failure_case();
 	failed+=!!smmu_irq_handoff_case();
+	failed+=!!smmu_irq_unpublished_case();
+	failed+=!!smmu_irq_shared_unpublished_case();
 	failed+=!!smmu_irq_domain_free_case();
 	if(failed)return EIO;
 	log_debug("SMMU IRQs honor global, context, firmware and teardown ownership");

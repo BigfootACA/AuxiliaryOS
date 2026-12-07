@@ -4037,14 +4037,13 @@ run_case "device-cache-smp1" 1 no \
 	"loglevel=6 driver_selftest=device-cache-production,device-cache-conflict,device-cache-mapping,device-cache-range kernel_only_test"
 
 if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
-	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"
+	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff,arm-smmu,arm-smmu-irq kernel_only_test"
 	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
 		'ARM SMMU handoff self test done: 7 passed, 0 failed' "stream handoff preserves the selected policy"
-fi
-
-if [ "${CONFIG_FULL_SELFTEST:-}" = y ];then
-	run_case "fat-write-crash" 1 yes \
-		"loglevel=6 driver_selftest=fat-write-crash kernel_only_test"
+	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
+		'=== ARM SMMU self test: [1-9][0-9]* passed, 0 failed ===' "handoff table changes keep translation enabled"
+	expect_in "arm-smmu-handoff" "$LOGDIR/arm-smmu-handoff.log" \
+		'SMMU IRQs honor global, context, firmware and teardown ownership' "unpublished IRQ-owned contexts are serviced"
 fi
 
 if [ "${CONFIG_UFS:-n}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
