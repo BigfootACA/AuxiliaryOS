@@ -254,11 +254,17 @@ static int f2fs_readonly_selftest(void){
 	set_super_u32(f,F2FS_SUPER_ENCODING_OFFSET,1);
 	check(!f2fs_readonly_probe(&f->disk),
 		"metadata-safe Android features including quota inode are accepted");
+	fixture(f,1);set_super_u32(f,2180,F2FS_FEATURE_COMPRESSION|F2FS_FEATURE_SB_CHKSUM);
+	check(!f2fs_readonly_probe(&f->disk),
+		"read-only geometry probe accepts Android compression metadata");
+	fixture(f,1);set_checkpoint_u32(f,132,F2FS_CP_UMOUNT|
+		F2FS_CP_COMPACT_SUM|F2FS_CP_CRC_RECOVERY);
+	check(!f2fs_readonly_probe(&f->disk),
+		"read-only geometry probe accepts a CRC recovery checkpoint");
 	static const struct {
 		uint32_t feature;
 		const char*name;
 	} unsafe_features[]={
-		{F2FS_FEATURE_COMPRESSION,"compression"},
 		{F2FS_FEATURE_BLKZONED,"blkzoned"},
 		{F2FS_FEATURE_RO,"read-only"},
 		{F2FS_FEATURE_DEVICE_ALIAS,"device alias"},
