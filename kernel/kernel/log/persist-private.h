@@ -20,7 +20,7 @@ extern int klog_persist_property_read(ipcbus_writer*w,unsigned id);
 extern int klog_persist_detach_sync(void);
 extern int klog_persist_resume(void);
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 #include<kernel/fs/filesystem.h>
 
 typedef struct klog_test_status{

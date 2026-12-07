@@ -239,7 +239,7 @@ static void panic_print_reason(const char*reason){
 	log_print(LOG_EMERG,reason);
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 void kern_panic_test_print(const char*reason){
 	panic_print_reason(reason);
 }

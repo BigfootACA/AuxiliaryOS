@@ -26,7 +26,7 @@
 #include<kernel/storage/block-partition.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/workqueue.h>
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -119,7 +119,7 @@ static unsigned klog_detaching;
 static char klog_command[CMDLINE_VALUE_MAX];
 
 static volatile bool klog_panic_stopping;
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 static void(*klog_test_worker_hook)(void*);
 static void*klog_test_worker_data;
 #endif
@@ -609,7 +609,7 @@ static void klog_workfn(work_struct*work){
 	);
 	if(r==ENOSPC)log_warn("logfs quota or free space exhausted; persistence stopped");
 	else if(r)log_warn("disabled after write error: %s",strerror(r));
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	void(*hook)(void*)=__atomic_load_n(&klog_test_worker_hook,__ATOMIC_ACQUIRE);
 	if(hook)hook(klog_test_worker_data);
 #endif
@@ -856,7 +856,7 @@ int klog_persist_property_read(ipcbus_writer*w,unsigned id){
 	}
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 void klog_persist_test_suspend(void){
 	kern_reboot_notify_data data={.mode=REBOOT_SUSPEND};
 	klog_reboot_notify(&data);
