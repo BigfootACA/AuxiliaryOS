@@ -76,6 +76,7 @@ int main(int argc,char**argv){
 	host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
 	host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
 	rc=aux_lv_app_run(&host);
+	calendar_ui_destroy(&calendar_main);
 	if(rc<0){
 		fprintf(stderr,"calendar: %s\n",strerror(errno));
 		return 1;

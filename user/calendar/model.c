@@ -55,9 +55,14 @@ size_t calendar_format(calendar_date date,char*buffer,size_t size){
 }
 
 calendar_date calendar_today(void){
-	time_t now=time(NULL);
+	struct timespec realtime;
+	time_t now;
 	struct tm local;
-	if(!localtime_r(&now,&local))return (calendar_date){1970,1,1};
+	if(clock_gettime(CLOCK_REALTIME,&realtime)<0)return (calendar_date){1970,1,1};
+	now=realtime.tv_sec;
+	/* A missing zone file must not turn a valid wall clock into the epoch. */
+	if(!localtime_r(&now,&local)&&!gmtime_r(&now,&local))
+		return (calendar_date){1970,1,1};
 	return (calendar_date){
 		(uint16_t)(local.tm_year+1900),(uint8_t)(local.tm_mon+1),(uint8_t)local.tm_mday,
 	};

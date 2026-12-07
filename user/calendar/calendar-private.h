@@ -24,6 +24,7 @@ struct calendar_ui{
 	lv_obj_t*screen;
 	lv_obj_t*calendar;
 	lv_obj_t*detail;
+	lv_timer_t*clock_timer;
 	calendar_date today;
 	calendar_date selected;
 	/* The day marked as chosen, which the calendar reads from here. */
@@ -41,6 +42,7 @@ extern size_t calendar_format(calendar_date date,char*buffer,size_t size);
 extern calendar_date calendar_today(void);
 
 extern void calendar_ui_init(calendar_ui*ui,calendar_date today);
+extern void calendar_ui_destroy(calendar_ui*ui);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void calendar_ui_build(lv_obj_t*screen,void*opaque);
 extern int calendar_ui_event(const struct window_event*event,void*opaque);

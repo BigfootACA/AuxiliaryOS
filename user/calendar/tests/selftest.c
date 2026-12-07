@@ -8,6 +8,7 @@
 #include<gui/lvgl-window.h>
 #include<stdio.h>
 #include<string.h>
+#include<time.h>
 
 static unsigned failures;
 static window_fake window_mock;
@@ -52,6 +53,8 @@ static void test_window(void){
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	char expected[CALENDAR_TEXT_MAX];
+	struct timespec old_time={0},corrected_time={.tv_sec=1761177600};
+	bool old_time_valid=false;
 	window_fake_init(&window_mock,800,600);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	check(aux_lv_init()==0,"LVGL initializes");
@@ -64,15 +67,29 @@ static void test_window(void){
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
-	calendar_ui_init(&ui,(calendar_date){2026,10,23});
+	calendar_ui_init(&ui,(calendar_date){1970,1,1});
 	calendar_ui_build(screen,&ui);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&ui.calendar&&
-		lv_calendar_get_showed_date(ui.calendar)->month==10&&
-		lv_calendar_get_today_date(ui.calendar)->day==23&&
-		!strcmp(lv_label_get_text(ui.detail),"Friday, 23 October 2026"),
-		"the window opens on today's month with today written out");
+		lv_calendar_get_showed_date(ui.calendar)->month==1&&
+		lv_calendar_get_today_date(ui.calendar)->day==1&&
+		!strcmp(lv_label_get_text(ui.detail),"Thursday, 1 January 1970"),
+		"the window opens with the date available at startup");
+	old_time_valid=clock_gettime(CLOCK_REALTIME,&old_time)==0;
+	check(old_time_valid&&clock_settime(CLOCK_REALTIME,&corrected_time)==0,
+		"the test advances realtime after the Calendar opened");
+	{
+		calendar_date now=calendar_today();
+		aux_lv_tick(60000);
+		aux_lv_timer_handler();
+		(void)calendar_format(now,expected,sizeof(expected));
+		check(ui.today.year==now.year&&ui.today.month==now.month&&ui.today.day==now.day&&
+			ui.selected.year==now.year&&ui.selected.month==now.month&&ui.selected.day==now.day&&
+			lv_calendar_get_showed_date(ui.calendar)->month==now.month&&
+			!strcmp(lv_label_get_text(ui.detail),expected),
+			"a realtime correction refreshes today's date in the open calendar");
+	}
 	/* The fifteenth's cell: the day names, then the days before the first, then fourteen days. */
 	lv_buttonmatrix_set_selected_button(
 		lv_calendar_get_btnmatrix(ui.calendar),7U+calendar_weekday((calendar_date){2026,10,1})+14U
@@ -93,6 +110,7 @@ static void test_window(void){
 			lv_calendar_get_showed_date(ui.calendar)->month==now.month,
 			"today brings back this month with today chosen");
 	}
+	if(old_time_valid)(void)clock_settime(CLOCK_REALTIME,&old_time);
 	aux_lv_window_destroy(window);
 	window_fake_fini(&window_mock);
 }

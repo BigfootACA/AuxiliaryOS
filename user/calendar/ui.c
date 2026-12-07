@@ -13,6 +13,7 @@
 #define CALENDAR_GRID_MIN_DP 280
 #define CALENDAR_HEADER_DP 48
 #define CALENDAR_ARROW_DP 40
+#define CALENDAR_CLOCK_REFRESH_MS 60000U
 
 static const char*calendar_day_names[7];
 
@@ -30,14 +31,39 @@ void calendar_ui_select(calendar_ui*ui,calendar_date date){
 	calendar_ui_sync(ui);
 }
 
+static bool calendar_date_equal(calendar_date left,calendar_date right){
+	return left.year==right.year&&left.month==right.month&&left.day==right.day;
+}
+
+static void calendar_ui_refresh_today(calendar_ui*ui){
+	calendar_date previous,today;
+	bool following_today;
+	if(!ui)return;
+	previous=ui->today;
+	today=calendar_today();
+	if(calendar_date_equal(previous,today))return;
+	following_today=calendar_date_equal(ui->selected,previous);
+	ui->today=today;
+	if(ui->calendar)lv_calendar_set_today_date(ui->calendar,today.year,today.month,today.day);
+	if(!following_today)return;
+	ui->selected=today;
+	if(ui->calendar){
+		lv_calendar_set_showed_date(ui->calendar,today.year,today.month);
+		calendar_ui_sync(ui);
+	}
+}
+
+static void calendar_ui_clock_tick(lv_timer_t*timer){
+	calendar_ui_refresh_today(lv_timer_get_user_data(timer));
+}
+
 void calendar_ui_show_today(calendar_ui*ui){
 	if(!ui)return;
-	ui->today=calendar_today();
+	calendar_ui_refresh_today(ui);
 	if(ui->calendar){
-		lv_calendar_set_today_date(ui->calendar,ui->today.year,ui->today.month,ui->today.day);
 		lv_calendar_set_showed_date(ui->calendar,ui->today.year,ui->today.month);
-	}
-	calendar_ui_select(ui,ui->today);
+		calendar_ui_select(ui,ui->today);
+	}else ui->selected=ui->today;
 }
 
 static void calendar_day_chosen(lv_event_t*event){
@@ -54,6 +80,12 @@ static void calendar_today_clicked(lv_event_t*event){
 void calendar_ui_init(calendar_ui*ui,calendar_date today){
 	memset(ui,0,sizeof(*ui));
 	ui->today=ui->selected=today;
+}
+
+void calendar_ui_destroy(calendar_ui*ui){
+	if(!ui)return;
+	if(ui->clock_timer)lv_timer_delete(ui->clock_timer);
+	ui->clock_timer=NULL;
 }
 
 /* The month in a card, the chosen day written out under it. */
@@ -103,6 +135,8 @@ void calendar_ui_build(lv_obj_t*screen,void*opaque){
 	ui->detail=aux_m3_text(page,AUX_M3_TEXT_TITLE,"");
 	lv_obj_set_style_pad_top(ui->detail,aux_m3_dp(16),0);
 	calendar_ui_sync(ui);
+	if(!ui->clock_timer)
+		ui->clock_timer=lv_timer_create(calendar_ui_clock_tick,CALENDAR_CLOCK_REFRESH_MS,ui);
 }
 
 /* Escape closes the window, as in the other tools. */
