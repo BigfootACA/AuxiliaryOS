@@ -72,7 +72,8 @@ static void test_handheld(window_fake*fake){
 	lv_obj_add_event_cb(action,action_clicked,LV_EVENT_CLICKED,NULL);
 	panel=lv_obj_get_parent(navigation);
 	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&panel!=bar&&
-		lv_obj_get_parent(action)==panel&&lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
+		lv_obj_get_parent(lv_obj_get_parent(action))==panel&&
+		lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 		"handheld hides the title bar and keeps actions in overflow");
 	for(int32_t index=0;index<lv_obj_get_child_count(parent);index++){
 		lv_obj_t*child=lv_obj_get_child(parent,index);
