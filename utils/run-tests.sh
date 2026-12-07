@@ -140,7 +140,7 @@ VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
-VALID_GROUPS="$VALID_GROUPS desktop-idle"
+VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm"
@@ -4932,6 +4932,18 @@ if group_explicit desktop-idle;then
 	else
 		echo "FAIL desktop-idle: desktop did not stay idle"
 		tail -30 "$LOGDIR/desktop-idle.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+if group_explicit desktop-app-scope;then
+	TESTS=$((TESTS+1))
+	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		python3 "$TOPDIR/utils/test-desktop-app-scope.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/desktop-app-scope" >"$LOGDIR/desktop-app-scope.log" 2>&1;then
+		say "  ok   desktop-app-scope: repeated app scopes are released"
+	else
+		echo "FAIL desktop-app-scope: app scopes were not released"
+		tail -30 "$LOGDIR/desktop-app-scope.log"
 		FAILURES=$((FAILURES+1))
 	fi
 fi

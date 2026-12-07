@@ -137,7 +137,7 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
-#define SHELL_APP_SCOPE_MAX 32U
+#define SHELL_APP_SCOPE_RETRY_MS 100U
 #define SHELL_ESYSMGR_SESSIONS "/system/esysmgr/sessions"
 
 /* What the manager's change notices tell each of the shell's pollers to look at again. */
@@ -425,8 +425,10 @@ typedef struct shell_state{
 	struct{
 		pid_t pid;
 		uint64_t scope;
-	} app_scopes[SHELL_APP_SCOPE_MAX];
+	}*app_scopes;
 	size_t app_scope_count;
+	size_t app_scope_capacity;
+	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
 	uint64_t wm_attach_after;
 	int64_t wm_scene_epoch,wm_scene_rev;
@@ -2779,9 +2781,19 @@ static int shell_esysmgr_scope_call(
 }
 
 static int shell_app_scope_add(shell_state*state,pid_t pid,uint64_t scope){
-	if(!state||pid<=0||!scope||state->app_scope_count>=SHELL_APP_SCOPE_MAX){
-		errno=ENOSPC;
-		return -1;
+	typeof(state->app_scopes)grown;
+	size_t capacity;
+	if(!state||pid<=0||!scope){errno=EINVAL;return -1;}
+	if(state->app_scope_count==state->app_scope_capacity){
+		capacity=state->app_scope_capacity?:8U;
+		if(capacity>SIZE_MAX/2U)capacity=SIZE_MAX/sizeof(*state->app_scopes);
+		else capacity*=2U;
+		if(capacity<state->app_scope_count+1U||capacity>SIZE_MAX/sizeof(*state->app_scopes)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		if(!(grown=realloc(state->app_scopes,capacity*sizeof(*state->app_scopes))))return -1;
+		state->app_scopes=grown,state->app_scope_capacity=capacity;
 	}
 	state->app_scopes[state->app_scope_count++]=(typeof(state->app_scopes[0])){
 		.pid=pid,.scope=scope,
@@ -2789,16 +2801,42 @@ static int shell_app_scope_add(shell_state*state,pid_t pid,uint64_t scope){
 	return 0;
 }
 
+static bool shell_app_scope_remove_at(shell_state*state,size_t index){
+	int saved;
+	if(!state||index>=state->app_scope_count)return true;
+	if(shell_esysmgr_scope_call("Remove",state->app_scopes[index].scope,0,NULL)==0||
+		errno==ENOENT){
+		state->app_scopes[index]=state->app_scopes[--state->app_scope_count];
+		if(!state->app_scope_count)state->app_scope_retry_after_ms=0;
+		return true;
+	}
+	saved=errno;
+	state->app_scope_retry_after_ms=shell_now_ms()+SHELL_APP_SCOPE_RETRY_MS;
+	errno=saved;
+	return false;
+}
+
 static void shell_app_scope_remove(shell_state*state,pid_t pid){
 	if(!state||pid<=0)return;
 	for(size_t index=0;index<state->app_scope_count;index++){
 		if(state->app_scopes[index].pid!=pid)continue;
-		(void)shell_esysmgr_scope_call(
-			"Remove",state->app_scopes[index].scope,0,NULL
-		);
-		state->app_scopes[index]=state->app_scopes[--state->app_scope_count];
+		/* Keep a busy scope until its descendants have left the cgroup. */
+		state->app_scopes[index].pid=0;
+		(void)shell_app_scope_remove_at(state,index);
 		return;
 	}
+}
+
+static void shell_app_scopes_retry(shell_state*state,bool force){
+	uint64_t now;
+	if(!state||!state->app_scope_count)return;
+	now=shell_now_ms();
+	if(!force&&state->app_scope_retry_after_ms&&
+		now<state->app_scope_retry_after_ms)return;
+	state->app_scope_retry_after_ms=0;
+	for(size_t index=0;index<state->app_scope_count;)
+		if(state->app_scopes[index].pid)index++;
+		else if(!shell_app_scope_remove_at(state,index))index++;
 }
 
 static void shell_app_scopes_remove_all(shell_state*state){
@@ -2807,11 +2845,14 @@ static void shell_app_scopes_remove_all(shell_state*state){
 		(void)shell_esysmgr_scope_call(
 			"Remove",state->app_scopes[state->app_scope_count-1U].scope,0,NULL
 		),state->app_scope_count--;
+	free(state->app_scopes);
+	state->app_scopes=NULL,state->app_scope_capacity=0;
 }
 
 static int shell_app_scope_create(shell_state*state,pid_t pid){
 	uint64_t scope=0;
 	if(!state||pid<=0){errno=EINVAL;return -1;}
+	shell_app_scopes_retry(state,true);
 	if(shell_esysmgr_scope_call("CreateScope",0,0,&scope)<0)return -1;
 	if(shell_esysmgr_scope_call("Join",scope,pid,NULL)<0){
 		int saved=errno;
@@ -8134,6 +8175,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		if(!state->workarea_published&&(!state->wm_watching||state->wm_available))
 			shell_limit_wait(&timeout,now,state->workarea_retry_after_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
+		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
@@ -8574,6 +8616,7 @@ int desktop_shell_main(int argc,char**argv){
 					fprintf(stderr,"desktop-shell: pid %d exited with status %d\n",(int)child,WEXITSTATUS(status));
 			}
 		}
+		shell_app_scopes_retry(&shell_main,false);
 		if(shell_main.locked){
 			if(shell_lock_consume_unlock(&shell_main.lock)){
 				shell_main.locked=false;
