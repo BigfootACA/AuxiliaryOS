@@ -11,6 +11,7 @@ thermal_tree*thermal_trees;
 task*thermal_worker;
 static int(*thermal_parse_test_hook)(thermal_zone*);
 static uint64_t thermal_read_warn_at;
+static void thermal_release_zone_bindings_locked(thermal_zone*zone);
 static void thermal_release_bindings_locked(void);
 
 void thermal_parse_test_set_hook(int(*hook)(thermal_zone*)){
@@ -74,13 +75,13 @@ void thermal_tree_release_locked(fdt tree){
 	thermal_zone**zone_link;
 	thermal_zone*discard=NULL;
 	if(!parsed)return;
-	thermal_release_bindings_locked();
 	for(zone_link=&thermal_zones;*zone_link;){
 		thermal_zone*zone=*zone_link;
 		if(zone->tree!=tree){
 			zone_link=&zone->next;
 			continue;
 		}
+		thermal_release_zone_bindings_locked(zone);
 		*zone_link=zone->next;
 		zone->next=discard;
 		discard=zone;
@@ -300,18 +301,21 @@ int thermal_cooling_set_cur_state(thermal_cooling_device*cooling,unsigned state)
 	return r;
 }
 
-static void thermal_release_bindings_locked(void){
-	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
-		if(zone->native_sensor){
-			sensor_channel_put(zone->native_sensor);
-			zone->native_sensor=NULL;
-		}
-		for(unsigned i=0;i<zone->map_count;i++){
-			thermal_map*map=&zone->maps[i];
-			if(map->cooling)thermal_ref_put(&map->cooling->users);
-			map->cooling=NULL;
-		}
+static void thermal_release_zone_bindings_locked(thermal_zone*zone){
+	if(zone->native_sensor){
+		sensor_channel_put(zone->native_sensor);
+		zone->native_sensor=NULL;
 	}
+	for(unsigned i=0;i<zone->map_count;i++){
+		thermal_map*map=&zone->maps[i];
+		if(map->cooling)thermal_ref_put(&map->cooling->users);
+		map->cooling=NULL;
+	}
+}
+
+static void thermal_release_bindings_locked(void){
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next)
+		thermal_release_zone_bindings_locked(zone);
 }
 
 int thermal_resolve_limits(

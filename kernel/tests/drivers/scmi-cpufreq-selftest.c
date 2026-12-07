@@ -326,7 +326,7 @@ static void runtime_binding_tests(void){
 	memzero(&test,sizeof(test));
 	test.tree=tree;test.downstream=true;
 	perf=fdt_path_offset(tree,"/soc/qcom,scmi/protocol@13");
-	if(!check(perf>=0,"find downstream SCMI performance clocks"))return;
+	if(!check(perf>=0,"find downstream SCMI performance clocks")){free(tree);return;}
 	node=fdt_path_offset(tree,"/cpus");
 	int child;
 	fdt_for_each_subnode(child,tree,node){
@@ -393,12 +393,13 @@ static void runtime_binding_tests(void){
 	__atomic_store_n(&runtime_temperature,40000,__ATOMIC_RELAXED);
 	check(runtime_wait(a,b,HIGH),"real DT trips release both CPU ceilings after cooling");
 out:
+	(void)cleanup();
 	for(unsigned i=0;i<sensors;i++)check(!thermal_device_unregister(&runtime_sensors[i]),"remove runtime sensor fixture");
 	for(unsigned i=0;i<ARRAY_SIZE(runtime_sensor_devs);i++)
 		if(runtime_sensor_devs[i].bus_registered)
 			(void)device_unregister(&runtime_sensor_devs[i]);
 	thermal_tree_release(tree);
-	(void)cleanup();
+	free(tree);
 }
 
 static int scmi_cpufreq_selftest(void){

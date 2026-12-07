@@ -101,6 +101,7 @@ extern void thermal_ref_get(unsigned*users);
 extern void thermal_ref_put(unsigned*users);
 extern bool thermal_same_provider(device*dev,fdt tree,int node);
 extern int thermal_parse_tree_locked(device*dev);
+/* Call after all providers using tree are unregistered, before its DTB is freed. */
 extern void thermal_tree_release(fdt tree);
 /* Caller holds thermal_governor_lock and thermal_registry_lock. */
 extern void thermal_tree_release_locked(fdt tree);
