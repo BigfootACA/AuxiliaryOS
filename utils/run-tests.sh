@@ -1032,6 +1032,7 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac
+	case "$name" in display-present|display-rate)memory=512;;esac
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
@@ -1058,7 +1059,7 @@ run_case(){
 	ktools-sensor-native|sensor-credential-drop)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	case "$args" in
-		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
+		*driver_selftest=all*|*efi-block*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
 	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru|efi-configaccess)extra="-initrd $DRIVER_INITRAMFS";;esac
@@ -1911,7 +1912,7 @@ fi
 if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||
 	group_selected efi-el1||group_selected efi-storage-passthru||
-	group_selected efi-configaccess;then
+	group_selected efi-configaccess||group_selected display-present;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -2321,7 +2322,7 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 fi
 
 if group_selected display-present;then
-	run_case "display-present" 1 yes "loglevel=7 driver_selftest=display-present kernel_only_test"
+	run_case "display-present" 1 yes "loglevel=7 driver_selftest=display-present,block,efi-block,optical,range-compaction kernel_only_test"
 	expect_in "display-present" "$LOGDIR/display-present.log" \
 		'PASS: fenced present rejects an unfinished GFX2D writer without acquire' \
 		"the production present path rejects an unfinished writer without acquire"
