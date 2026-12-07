@@ -107,6 +107,11 @@ static int state_property_buses(confd_server*s,const confd_saved_state_key*key,
 		if(!*owner_bus){if(!controller){errno=EACCES;return -1;}*peer_bus=m->bus;return 0;}
 		*peer_bus=m->bus;
 	}
+	else if(key->user){
+		confd_client*client=confd_namespace_client(&s->namespaces,m->pid,m->uid);
+		/* A registered app owns one bus; a second bus cannot become its peer. */
+		if(!client||client->bus!=m->bus){errno=EACCES;return -1;}
+	}
 	return 0;
 }
 

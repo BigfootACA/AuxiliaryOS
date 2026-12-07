@@ -666,7 +666,7 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			parents,1,false)==0,"register an application namespace for saved-state identity");
 		if(pipe(ready)==0&&pipe(go)==0&&pipe(status_pipe)==0)child=fork();
 		if(child==0){
-			char byte='x';int child_bus=-1,code=0;ipcbus_value*value=ipcbus_value_map(),*watch=NULL;ipcbus_result child_result={0},watch_result={0};
+			char byte='x';int child_bus=-1,rogue_bus=-1,code=0;ipcbus_value*value=ipcbus_value_map(),*watch=NULL;ipcbus_result child_result={0},watch_result={0};
 			close(ready[0]);close(go[1]);close(status_pipe[0]);
 			if(setgid(1001)<0||setuid(1001)<0||(child_bus=ipcbus_create())<0||
 				write(ready[1],&byte,1)!=1||read(go[0],&byte,1)!=1)_exit(1);
@@ -693,12 +693,21 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				if(ipcbus_read_property(child_bus,property,"State",&child_result)<0||child_result.status<0)code=6;
 				ipcbus_result_release(child_bus,&child_result);
 			}
+			if(!code&&(rogue_bus=ipcbus_create())<0)code=8;
+			if(!code){
+				int rogue_result=ipc_state_call(rogue_bus,"BindActivity",
+					ipc_args_for(1001,editor_app,21,5,NULL,2,0),&child_result);
+				if(rogue_result>=0&&child_result.status!=-EACCES)code=8;
+				ipcbus_result_release(rogue_bus,&child_result);
+			}
 			if(!code){
 				int call_result=ipc_state_call(child_bus,"BindActivity",ipc_args_for(1001,
 					test_app_id("other"),21,6,NULL,1,0),&child_result);
 				if(call_result<0||child_result.status!=-EACCES)code=5;
 			}
-			ipcbus_result_release(child_bus,&child_result);ipcbus_value_free(value);ipcbus_destroy(child_bus);
+			ipcbus_result_release(child_bus,&child_result);ipcbus_value_free(value);
+			if(rogue_bus>=0)ipcbus_destroy(rogue_bus);
+			ipcbus_destroy(child_bus);
 			(void)write(status_pipe[1],&code,sizeof(code));_exit(code?code:0);
 		}
 		if(child>0){
