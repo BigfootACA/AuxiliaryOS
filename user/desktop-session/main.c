@@ -215,6 +215,26 @@ static int desktop_session_main_bus=-1;
 static bool desktop_session_images_up;
 static bool desktop_session_outputs_pending;
 
+static void desktop_session_apply_smoke_options(
+	desktop_session_options*options
+)
+{
+	const char *marker;
+
+	if (!options)
+		return;
+	marker = getenv("AUX_DESKTOP_SESSION_SMOKE_FILE");
+	if (!marker || !marker[0] || access(marker, F_OK) < 0)
+		return;
+	options->once = true;
+	options->no_notifications = true;
+	options->no_assistive = true;
+	options->no_images = true;
+	options->exercise_handheld = true;
+	options->bootmenu = false;
+	memcpy(options->mode, "handheld", sizeof("handheld"));
+}
+
 static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t child){
 	ipcbus_result result={.timeout_ms=150};
 	ipcbus_writer writer;
@@ -309,6 +329,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
+	desktop_session_apply_smoke_options(&options);
 	desktop_session_check_bootmenu(&options,DESKTOP_SESSION_BOOTMENU_APP);
 	automatic=!options.display_count;
 	options.supervisor_pid=getpid();

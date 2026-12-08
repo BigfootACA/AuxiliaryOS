@@ -235,7 +235,9 @@ KIFS_UNIT(unit_bootctrl,bootctrl)
 KIFS_UNIT(unit_bluetoothd,bluetoothd)
 KIFS_UNIT(unit_wallpaperd, wallpaperd)
 KIFS_UNIT(unit_live_wallpaperd,live-wallpaperd)
+#ifndef KIFS_TEST_CONTENTS
 KIFS_UNIT(unit_desktop_session,desktop-session)
+#endif
 KIFS_UNIT(unit_netd,netd)
 KIFS_UNIT(unit_ntpd,ntpd)
 KIFS_UNIT(unit_dhcpd,dhcpd)

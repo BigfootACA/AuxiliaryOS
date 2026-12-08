@@ -3,11 +3,10 @@ type: service
 description: QEMU handheld shell integration smoke
 service:
   mode: once
-  session-scopes: true
   security:
     role: service
   console: log
   actions:
     start:
       user: root
-      command: /bin/desktopd desktop-session --once --no-assistive --no-notifications --no-image-daemon --exercise-handheld --mode handheld -d 0
+      command: /bin/sh -c 'touch /run/desktop-session-handheld && esysctl start desktop-session; result=$?; while pidof desktop-session >/dev/null 2>&1; do sleep 0.2; done; rm -f /run/desktop-session-handheld; exit $result'

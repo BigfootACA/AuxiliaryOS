@@ -22,6 +22,7 @@ KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-ro
 KIFS_TEST_UNIT(unit_apphost_input_test, apphost-input-test, apphost-input-test)
 KIFS_TEST_UNIT(unit_emulated_input_test,emulated-input-test,emulated-input-test)
 KIFS_TEST_UNIT(unit_ktest_run,ktest-run,ktest-run)
+KIFS_TEST_UNIT(unit_desktop_session, desktop-session, desktop-session-test)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_wm,handheld-shell-smoke-wm,handheld-shell-smoke-wm)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_desktop,handheld-shell-smoke-desktop,handheld-shell-smoke-desktop)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_mobile,handheld-shell-smoke-mobile,handheld-shell-smoke-mobile)

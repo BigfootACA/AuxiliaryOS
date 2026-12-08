@@ -1,0 +1,33 @@
+name: desktop-session
+type: service
+description: The desktop, once there is a display to show it on
+restart: none
+wanted-by:
+  - user
+after:
+  - system
+  - confd
+  - portald
+  - live-wallpaperd
+requires:
+  - confd
+  - portald
+  - live-wallpaperd
+conditions:
+  bus-object: /kernel/window/0
+  retry: 1
+service:
+  bus-activate: [/desktop/wm]
+  mode: foreground
+  session-scopes: true
+  environs:
+    AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
+    AUX_DESKTOP_SESSION_SMOKE_FILE: /run/desktop-session-handheld
+  security:
+    role: service
+    grants: [accessibility, app-events]
+  console: log
+  actions:
+    start:
+      command: /bin/desktopd desktop-session --bootmenu
+      user: root
