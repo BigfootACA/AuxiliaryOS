@@ -177,6 +177,48 @@ out:
 	return r;
 }
 
+static int ext_read_folio(struct address_space*m,folio*f){
+	ext_node*node=m?m->private:NULL;
+	ext_super*sb;
+	fscrypt_inode_info*key=NULL;
+	uint64_t offset,physical;
+	size_t inside,chunk,done=0,limit;
+	bool unwritten;
+	int r=0;
+	if(!node||!f||!(sb=node->sb))return EINVAL;
+	offset=f->index<<PAGE_SIZE_BITS;
+	if(offset>=node->size)return ENXIO;
+	limit=MIN((uint64_t)PAGE_SIZE,node->size-offset);
+	memzero(page_to_virt(f),PAGE_SIZE);
+	mutex_lock(&sb->lock);
+	if((r=ext_crypt_prepare(node,true,&key)))goto out;
+	while(done<limit){
+		inside=(size_t)((offset+done)%sb->block_size);
+		chunk=MIN(limit-done,(size_t)sb->block_size-inside);
+		if(unlikely((offset+done)/sb->block_size>UINT32_MAX)){
+			r=EFBIG;
+			break;
+		}
+		r=ext_map_block(node,(uint32_t)((offset+done)/sb->block_size),
+			false,&physical,&unwritten);
+		if(r)break;
+		if(!physical||unwritten)memzero((uint8_t*)page_to_virt(f)+done,chunk);
+		else r=file_block_io(node,key,
+			(uint32_t)((offset+done)/sb->block_size),physical,inside,
+			(uint8_t*)page_to_virt(f)+done,chunk,false);
+		if(r)break;
+		done+=chunk;
+	}
+out:
+	fscrypt_inode_destroy(key);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+const struct address_space_operations ext_filemap_aops={
+	.read_folio=ext_read_folio,
+};
+
 int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
@@ -294,6 +336,9 @@ int ext_file_write(
 out:
 	fscrypt_inode_destroy(key);
 	mutex_unlock(&sb->lock);
+	if(total&&fo->f_mapping)
+		filemap_write_end_range(fo->f_mapping,(uint64_t)start,
+			(uint64_t)start+total);
 	return r;
 }
 
@@ -309,6 +354,7 @@ int ext_file_truncate(file*fo,uint64_t size){
 	if(unlikely(!fo||!sb||!node))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
+	if((r=filemap_truncate_lock(&node->mapping)))return r;
 	mutex_lock(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
@@ -362,7 +408,13 @@ int ext_file_truncate(file*fo,uint64_t size){
 out:
 	fscrypt_inode_destroy(key);
 	free(zero);
+	if(fo->f_mapping){
+		int map_error=filemap_truncate_locked(fo->f_mapping,node->size);
+		if(!r&&map_error)r=map_error;
+	}
 	mutex_unlock(&sb->lock);
+	filemap_truncate_unlock(&node->mapping);
+	fo->mapping_truncate_done=true;
 	return r;
 }
 

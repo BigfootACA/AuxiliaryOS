@@ -162,9 +162,9 @@ void filemap_destroy(struct address_space*m){
 	m->size=0;
 }
 
-static int discard_from(struct address_space*m,uint64_t index){
+static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 	folio*f;
-	while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
+	while(index<=last&&(f=xa_find(&m->i_pages,&index,last,XA_PRESENT))){
 		int error;
 #ifdef CONFIG_FULL_SELFTEST
 		if(m->test_folio_lock_error){
@@ -182,19 +182,27 @@ static int discard_from(struct address_space*m,uint64_t index){
 	return 0;
 }
 
+static int discard_from(struct address_space*m,uint64_t index){
+	return discard_range(m,index,UINT64_MAX);
+}
+
 int filemap_invalidate(struct address_space*m){
 	if(!m)return EINVAL;
 	int error=down_write(&m->invalidate_lock);
 	if(error)return error;
+	unmap_mapping_range(m,0,UINT64_MAX,false);
 	error=discard_from(m,0);
 	up_write(&m->invalidate_lock);
 	return error;
 }
 
-int filemap_truncate(struct address_space*m,uint64_t size){
+int filemap_truncate_lock(struct address_space*m){
+	return m?down_write(&m->invalidate_lock):EINVAL;
+}
+
+int filemap_truncate_locked(struct address_space*m,uint64_t size){
 	if(!m)return EINVAL;
-	int error=down_write(&m->invalidate_lock);
-	if(error)return error;
+	int error=0;
 	/* Refill a partial boundary on shrink or extension. */
 	if(size!=m->size){
 		uint64_t old_size=m->size;
@@ -208,7 +216,18 @@ int filemap_truncate(struct address_space*m,uint64_t size){
 			m->size=size;
 		}
 	}
-	up_write(&m->invalidate_lock);
+	return error;
+}
+
+void filemap_truncate_unlock(struct address_space*m){
+	if(m)up_write(&m->invalidate_lock);
+}
+
+int filemap_truncate(struct address_space*m,uint64_t size){
+	int error=filemap_truncate_lock(m);
+	if(error)return error;
+	error=filemap_truncate_locked(m,size);
+	filemap_truncate_unlock(m);
 	return error;
 }
 
@@ -216,5 +235,17 @@ void filemap_write_end(struct address_space*m,uint64_t size){
 	if(!m)return;
 	if(down_write(&m->invalidate_lock))return;
 	if(size>m->size)m->size=size;
+	up_write(&m->invalidate_lock);
+}
+
+void filemap_write_end_range(struct address_space*m,uint64_t start,uint64_t end){
+	if(!m||end<=start)return;
+	int error=down_write(&m->invalidate_lock);
+	if(error)return;
+	if(end>m->size)m->size=end;
+	uint64_t first=start>>PAGE_SIZE_BITS;
+	uint64_t last=(end-1)>>PAGE_SIZE_BITS;
+	unmap_mapping_range(m,first,last,false);
+	(void)discard_range(m,first,last);
 	up_write(&m->invalidate_lock);
 }

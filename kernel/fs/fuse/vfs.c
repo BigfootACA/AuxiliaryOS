@@ -32,14 +32,10 @@ typedef struct fuse_file{
 }fuse_file;
 
 static int fuse_read_folio(struct address_space*m,folio*f){
-	file*fo=m?m->private:NULL;
-	size_t done=0;
-	if(!fo||!f)return EINVAL;
-	int r=file_read_at(fo,(off_t)(f->index<<PAGE_SIZE_BITS),
-		page_to_virt(f),PAGE_SIZE,&done);
-	if(r)return r;
-	if(done<PAGE_SIZE)memzero(page_to_virt(f)+done,PAGE_SIZE-done);
-	return 0;
+	fuse_inode*node=m?m->private:NULL;
+	if(!node||!f)return EINVAL;
+	return fuse_inode_mapping_read(node,f->index<<PAGE_SIZE_BITS,
+		page_to_virt(f),PAGE_SIZE);
 }
 
 const struct address_space_operations fuse_filemap_aops={
@@ -167,7 +163,6 @@ static int fuse_open_file(file*path,file**out,file_flag flags){
 	fo->type=path->type;fo->mode=path->mode;fo->ino=path->ino;fo->rdev=path->rdev;
 	if((r=fuse_open_node(fo,flags))){file_unref(fo);return r;}
 	fo->f_mapping=&state->node->mapping;
-	if(!state->node->mapping.private)state->node->mapping.private=fo;
 	*out=fo;
 	return 0;
 }
@@ -182,6 +177,98 @@ static int fuse_empty(fuse_file*state,uint32_t opcode,const void*in,size_t size)
 static int fuse_release(fuse_file*state,uint32_t opcode,const void*in,size_t size){
 	if(state->super->local)return fuse_background(state->super,opcode,state->nodeid,in,size);
 	return fuse_empty(state,opcode,in,size);
+}
+
+static int fuse_mapping_release(fuse_inode*node,const fuse_mapping_file*mapping){
+	fuse_release_in in={.fh=mapping->fh,.flags=mapping->flags};
+	fuse_file state={.super=node->super,.nodeid=node->nodeid};
+	if(node->super->local)
+		return fuse_background(node->super,FUSE_RELEASE,node->nodeid,
+			&in,sizeof(in));
+	return fuse_empty(&state,FUSE_RELEASE,&in,sizeof(in));
+}
+
+static int fuse_mapping_open(fuse_inode*node){
+	struct{fuse_out_header header;fuse_open_out body;}out;
+	fuse_open_in in={.flags=O_RDONLY};
+	fuse_mapping_file*mapping;
+	size_t used;
+	int r;
+	if(!node)return EINVAL;
+	mutex_lock_uninterruptible(&node->mapping_lock);
+	if(node->mapping_file){
+		mutex_unlock(&node->mapping_lock);
+		return 0;
+	}
+	r=fuse_call(node->super,FUSE_OPEN,node->nodeid,&in,sizeof(in),NULL,0,
+		&out,sizeof(out),&used);
+	if(r){
+		mutex_unlock(&node->mapping_lock);
+		return r;
+	}
+	if(used!=sizeof(out)){
+		fuse_mapping_file release={.fh=out.body.fh,.flags=in.flags};
+		(void)fuse_mapping_release(node,&release);
+		mutex_unlock(&node->mapping_lock);
+		return EPROTO;
+	}
+	if(!(mapping=zalloc(sizeof(*mapping)))){
+		fuse_mapping_file release={.fh=out.body.fh,.flags=in.flags};
+		(void)fuse_mapping_release(node,&release);
+		mutex_unlock(&node->mapping_lock);
+		return ENOMEM;
+	}
+	mapping->fh=out.body.fh;
+	mapping->flags=in.flags;
+	node->mapping_file=mapping;
+	mutex_unlock(&node->mapping_lock);
+	return 0;
+}
+
+int fuse_inode_mapping_read(fuse_inode*node,uint64_t offset,void*buffer,
+	size_t length){
+	fuse_mapping_file snapshot;
+	fuse_read_in in;
+	uint8_t*out;
+	size_t used,bytes;
+	int r;
+	if(!node||!buffer||!length||length>node->super->max_read)return EINVAL;
+	if((r=fuse_mapping_open(node)))return r;
+	mutex_lock_uninterruptible(&node->mapping_lock);
+	if(!node->mapping_file){
+		mutex_unlock(&node->mapping_lock);
+		return EIO;
+	}
+	snapshot=*node->mapping_file;
+	mutex_unlock(&node->mapping_lock);
+	if(!(out=malloc(sizeof(fuse_out_header)+length)))return ENOMEM;
+	in=(fuse_read_in){.fh=snapshot.fh,.offset=offset,.size=length,
+		.flags=snapshot.flags};
+	r=fuse_call(node->super,FUSE_READ,node->nodeid,&in,sizeof(in),NULL,0,
+		out,sizeof(fuse_out_header)+length,&used);
+	if(!r){
+		if(used<sizeof(fuse_out_header)||used>sizeof(fuse_out_header)+length)
+			r=EPROTO;
+		else{
+			bytes=used-sizeof(fuse_out_header);
+			memcpy(buffer,out+sizeof(fuse_out_header),bytes);
+			if(bytes<length)memzero((uint8_t*)buffer+bytes,length-bytes);
+		}
+	}
+	free(out);
+	return r;
+}
+
+void fuse_inode_mapping_close(fuse_inode*node){
+	fuse_mapping_file*mapping;
+	if(!node)return;
+	mutex_lock_uninterruptible(&node->mapping_lock);
+	mapping=node->mapping_file;
+	node->mapping_file=NULL;
+	mutex_unlock(&node->mapping_lock);
+	if(!mapping)return;
+	(void)fuse_mapping_release(node,mapping);
+	free(mapping);
 }
 
 static int fuse_close(file*fo){
@@ -365,7 +452,6 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 	if(r){file_unref(child);return r;}
 	if(entry->attr.mode&S_IFREG){
 		child->f_mapping=&state->node->mapping;
-		if(!state->node->mapping.private)state->node->mapping.private=child;
 	}
 	*result=child;
 	return 0;
@@ -517,7 +603,7 @@ static int fuse_write_chunk(
 			*done=out.body.size;
 			end+=(uint64_t)*done;
 			file_io_advance(fo,pos,*done);
-			filemap_write_end(fo->f_mapping,end);
+			filemap_write_end_range(fo->f_mapping,(uint64_t)in.offset,end);
 		}
 	}
 	return r;
@@ -631,7 +717,7 @@ static int fuse_readdir(file*fo,size_t index,char*name,size_t capacity,file_dire
 	return 0;
 }
 
-static int fuse_setattr(file*fo,fuse_setattr_in*in){
+static int fuse_setattr(file*fo,fuse_setattr_in*in,bool mapping_locked){
 	fuse_file*state=fo->userdata;
 	struct{fuse_out_header header;fuse_attr_out body;}out;
 	size_t used;
@@ -641,7 +727,7 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in){
 	r=fuse_call(state->super,FUSE_SETATTR,state->nodeid,in,sizeof(*in),NULL,0,&out,sizeof(out),&used);
 	if(!r){
 		if(used!=sizeof(out))r=EPROTO;
-		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,0,true,true);
+		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,0,true,mapping_locked);
 	}
 	fuse_inode_change(state->node,false);
 	return r;
@@ -652,8 +738,9 @@ static int fuse_truncate(file*fo,uint64_t size){
 	fuse_file*state=fo->userdata;
 	task*t=task_current();
 	int r=0;
-	if(t&&t->mm&&t->euid){fuse_inode_invalidate(state->node);r=file_drop_privs_locked(fo);}
-	if(!r)r=fuse_setattr(fo,&in);
+	if(t&&t->mm&&t->euid)fuse_inode_invalidate(state->node);
+	if(!r)r=fuse_setattr(fo,&in,true);
+	if(!r)fo->mapping_truncate_done=true;
 	return r;
 }
 
@@ -718,7 +805,7 @@ static int fuse_set_perm(file*fo,unsigned what,const file_perm*perm){
 	if(what&FILE_PERM_MODE)in.valid|=FATTR_MODE,in.mode=perm->mode;
 	if(what&FILE_PERM_OWNER)in.valid|=FATTR_UID,in.uid=perm->uid;
 	if(what&FILE_PERM_GROUP)in.valid|=FATTR_GID,in.gid=perm->gid;
-	return fuse_setattr(fo,&in);
+	return fuse_setattr(fo,&in,false);
 }
 
 static int fuse_get_metadata(file*fo,file_metadata*out){
@@ -743,7 +830,7 @@ static int fuse_set_metadata(file*fo,const file_metadata*metadata){
 		in.valid|=FATTR_MTIME;in.mtime=metadata->times.modify;in.mtimensec=metadata->times.modify_nsec;
 	}
 	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
-	int r=fuse_setattr(fo,&in);
+	int r=fuse_setattr(fo,&in,false);
 	file_perm_change_end(change);
 	return r;
 }

@@ -473,18 +473,23 @@ static int shmem_truncate(file*fo,uint64_t size){
 #if WORD_SIZE==8
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
 #endif
+	int r=filemap_truncate_lock(&object->mapping);
+	if(r)return r;
 	spinlock_lock(&object->lock);
 	old=object->size;
 	// what it was sealed against: whoever maps it relies on that size
 	if((size<old&&(object->seals&SHMEM_SEAL_SHRINK))||(size>old&&(object->seals&SHMEM_SEAL_GROW))){
 		spinlock_unlock(&object->lock);
+		filemap_truncate_unlock(&object->mapping);
 		RET(EPERM);
 	}
 	shmem_drop_tail(object,size);
 	object->size=size;
 	spinlock_unlock(&object->lock);
-	filemap_truncate(&object->mapping,size);
-	return 0;
+	r=filemap_truncate_locked(&object->mapping,size);
+	filemap_truncate_unlock(&object->mapping);
+	fo->mapping_truncate_done=true;
+	return r;
 }
 
 /* One page at a time, like tmpfs: the fault path maps a single page per call. */

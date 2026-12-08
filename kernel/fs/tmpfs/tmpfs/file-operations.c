@@ -11,12 +11,23 @@ static fs_driver devtmpfs_driver;
 
 static int tmpfs_read_folio(struct address_space*m,folio*f){
 	tmpfs_node*n=m?m->private:NULL;
+	tmpfs_super*sb;
 	page*p;
 	if(!n||!f)return EINVAL;
-	if(f->index*PAGE_SIZE>=n->size)return ENXIO;
+	sb=n->super;
+	if(!sb)return EINVAL;
+	spinlock_lock(&sb->lock);
+	if(f->index*PAGE_SIZE>=n->size){
+		spinlock_unlock(&sb->lock);
+		return ENXIO;
+	}
 	p=tmpfs_node_page(n,f->index*PAGE_SIZE,false);
-	if(p)memcpy(page_to_virt(f),page_to_virt(p),PAGE_SIZE);
-	else memzero(page_to_virt(f),PAGE_SIZE);
+	if(p)page_ref_inc(p);
+	spinlock_unlock(&sb->lock);
+	if(p){
+		memcpy(page_to_virt(f),page_to_virt(p),PAGE_SIZE);
+		if(page_ref_dec(p)==0)free_page(p);
+	}else memzero(page_to_virt(f),PAGE_SIZE);
 	return 0;
 }
 
@@ -163,18 +174,23 @@ static int tmpfs_truncate(file*fo,uint64_t size){
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	int r=filemap_truncate_lock(&n->mapping);
+	if(r)return r;
 	spinlock_lock(&sb->lock);
 	uint64_t old_size=n->size;
 	if(size>old_size&&size<=SIZE_MAX&&
 		size-old_size>sb->size_limit-sb->bytes){
 		spinlock_unlock(&sb->lock);
+		filemap_truncate_unlock(&n->mapping);
 		RET(ENOSPC);
 	}
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	filemap_truncate(&n->mapping,size);
-	return 0;
+	r=filemap_truncate_locked(&n->mapping,size);
+	filemap_truncate_unlock(&n->mapping);
+	fo->mapping_truncate_done=true;
+	return r;
 }
 
 static int tmpfs_get_times(file*fo,file_times*times){

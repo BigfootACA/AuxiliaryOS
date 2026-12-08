@@ -320,6 +320,9 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 		struct address_space*m=a->backing->f_mapping;
 		file*backing=file_ref(a->backing);
 		uint64_t generation=mm->map_generation;
+		uintn_t area_start=a->start,area_end=a->end;
+		off_t area_offset=a->offset;
+		uint32_t area_prot=a->prot,area_flags=a->flags;
 		spinlock_unlock(&mm->lock);
 		int r=down_read(&m->invalidate_lock);
 		folio*f=NULL;
@@ -328,13 +331,58 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 		if(!r){
 			spinlock_lock(&mm->lock);
 			a=find_area_locked(mm,addr);
-			if(!a||a->backing!=backing||mm->map_generation!=generation)
+			if(!a||a->backing!=backing||a->start!=area_start||
+				a->end!=area_end||a->offset!=area_offset||
+				a->prot!=area_prot||a->flags!=area_flags||
+				mm->map_generation!=generation)
 				r=EAGAIN;
 			else r=finish_filemap_fault_locked(mm,a,va,m,index,f,write);
 			spinlock_unlock(&mm->lock);
 		}
 		if(f){folio_unlock(f);folio_put(f);}
 		if(locked)up_read(&m->invalidate_lock);
+		file_unref(backing);
+		if(r==EAGAIN)continue;
+		return r;
+	}
+}
+
+/* Direct fs_map mappings use the same invalidate lock as page-cache faults.
+ * The lock is acquired before mm->lock, so truncate can zap every live VMA. */
+static int direct_file_fault_user(mm_struct*mm,uintn_t addr){
+	for(;;){
+		spinlock_lock(&mm->lock);
+		vm_area*a=find_area_locked(mm,addr);
+		uintn_t va=round_down(addr,PAGE_SIZE);
+		if(!a||!a->backing||!has_bit(a->flags,VM_SHARED)||
+			!a->backing->f_mapping){
+			spinlock_unlock(&mm->lock);
+			return ENOTSUP;
+		}
+		if(a->offset<0||(uint64_t)a->offset>UINT64_MAX-(va-a->start)){
+			spinlock_unlock(&mm->lock);
+			return EINVAL;
+		}
+		struct address_space*m=a->backing->f_mapping;
+		file*backing=file_ref(a->backing);
+		uint64_t generation=mm->map_generation;
+		uintn_t area_start=a->start,area_end=a->end;
+		off_t area_offset=a->offset;
+		uint32_t area_prot=a->prot,area_flags=a->flags;
+		spinlock_unlock(&mm->lock);
+		int r=down_read(&m->invalidate_lock);
+		if(!r){
+			spinlock_lock(&mm->lock);
+			a=find_area_locked(mm,addr);
+			if(!a||a->backing!=backing||a->start!=area_start||
+				a->end!=area_end||a->offset!=area_offset||
+				a->prot!=area_prot||a->flags!=area_flags||
+				mm->map_generation!=generation)
+				r=EAGAIN;
+			else r=populate_shared_file_page_locked(mm,a,va);
+			spinlock_unlock(&mm->lock);
+			up_read(&m->invalidate_lock);
+		}
 		file_unref(backing);
 		if(r==EAGAIN)continue;
 		return r;
@@ -370,6 +418,7 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	int r;
 	vm_area*current;
 	bool managed=false;
+	bool direct=false;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm))RET(EINVAL);
 	file_fault_read read={0};
@@ -410,11 +459,17 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 		managed=true;
 		spinlock_unlock(&mm->lock);
 		r=filemap_fault_user(mm,va,false);
+	}else if(current->backing&&current->backing->f_mapping&&
+		has_bit(current->flags,VM_SHARED)&&
+		file_mapping_supported(current->backing)){
+		direct=true;
+		spinlock_unlock(&mm->lock);
+		r=direct_file_fault_user(mm,va);
 	}else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
 		r=file_fault_read_prepare(current->backing,current,va,&read);
 		if(!r)r=EAGAIN;
 	}else r=populate_page_locked(mm,current,va,NULL);
-	if(!managed)spinlock_unlock(&mm->lock);
+	if(!managed&&!direct)spinlock_unlock(&mm->lock);
 	if(r==EAGAIN){
 		r=file_fault_read_do(&read);
 	}
@@ -448,6 +503,7 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	bool file=false;
 	file_flag access=FILE_READ;
 	int policy;
+	bool shared=false;
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
@@ -457,9 +513,19 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		RET(EFAULT);
 	}
 	if(a->backing&&a->backing->f_mapping&&!swapped&&
-		(!has_bit(a->flags,VM_SHARED)||!file_mapping_supported(a->backing))){
+		(!has_bit(a->flags,VM_SHARED)||file_mapping_supported(a->backing))){
+		shared=has_bit(a->flags,VM_SHARED);
+		if(shared){
+			if(permissions&VM_EXEC)access|=FILE_EXEC;
+			if((permissions&VM_WRITE)&&has_bit(a->flags,VM_SHARED))
+				access|=FILE_WRITE;
+			policy=file_mapping_policy(a->backing,access);
+		}
 		spinlock_unlock(&mm->lock);
-		return filemap_fault_user(mm,addr,has_bit(permissions,VM_WRITE));
+		if(shared&&policy)return policy;
+		return shared?
+			direct_file_fault_user(mm,addr):
+			filemap_fault_user(mm,addr,has_bit(permissions,VM_WRITE));
 	}
 	file=file_fault_read_needed(a,false);
 	if(file){
@@ -793,6 +859,23 @@ bool mm_user_fault(fault_info*fi){
 		}
 		spinlock_unlock(&mm->lock);
 		r=filemap_fault_user(mm,fi->addr,fi->write);
+		if(r==ENXIO){
+			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
+			return true;
+		}
+		return r==0||r==ENOMEM;
+	}
+	if(a&&a->backing&&vma_file_mapping(a)&&
+		has_bit(a->flags,VM_SHARED)&&file_mapping_supported(a->backing)){
+		if((fi->write&&!has_bit(a->prot,VM_WRITE))||
+			(fi->exec&&!has_bit(a->prot,VM_EXEC))||
+			(fi->kind==FAULT_TRANSLATION&&!fi->write&&!fi->exec&&
+				!area_has_permissions(a,VM_READ))){
+			spinlock_unlock(&mm->lock);
+			return false;
+		}
+		spinlock_unlock(&mm->lock);
+		r=direct_file_fault_user(mm,fi->addr);
 		if(r==ENXIO){
 			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
 			return true;

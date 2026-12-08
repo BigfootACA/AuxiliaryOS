@@ -65,6 +65,7 @@ int file_write_at(
 	size_t vwrites=0;
 	fs_driver*drv;
 	file_perm_change*change=NULL;
+	bool size_locked=false;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
@@ -83,10 +84,13 @@ int file_write_at(
 		if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
 		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
-		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		r=to_write?file_drop_privs_locked(fo):0;
+		if(!r&&fo->f_mapping){
+			mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
+			size_locked=true;
+		}
 		if(!r)r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
-		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
+		if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
@@ -177,6 +181,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	file_perm_change*change=NULL;
 	size_t vwrites=0;
 	fs_driver*drv;
+	bool size_locked=false;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
 	if((ret=security_file_permission(fo,FILE_WRITE)))return ret;
@@ -198,9 +203,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
-	if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	if(unlikely((ret=file_drop_privs_locked(fo))!=0)){
-		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 		file_perm_change_end(change);
 		return ret;
 	}
@@ -220,10 +223,14 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(size>INT64_MAX){ret=EOVERFLOW;goto done;}
 		if((ret=file_set_pos(fo,(off_t)size))!=0)goto done;
 	}
+	if(fo->f_mapping){
+		mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
+		size_locked=true;
+	}
 	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
 done:
 	if(locked)mutex_unlock(&fo->pos_lock);
-	if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
+	if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 	file_perm_change_end(change);
 	if(writes)*writes=vwrites;
 	return file_write_sync(fo,vwrites,ret);

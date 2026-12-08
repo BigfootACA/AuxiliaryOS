@@ -448,6 +448,8 @@ struct file{
 	mutex pos_lock;
 	/* Cached file data and its per-open readahead state. */
 	struct address_space*f_mapping;
+	/* The filesystem supplied an authoritative size during truncate. */
+	bool mapping_truncate_done;
 	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;

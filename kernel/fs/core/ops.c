@@ -634,10 +634,14 @@ int file_truncate(file*fo,uint64_t size){
 	if(fo->ops){
 		if(unlikely(!fo->ops->truncate))RET(EINVAL);
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+		if((r=file_drop_privs_locked(fo)))return r;
+		fo->mapping_truncate_done=false;
 		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		r=fo->ops->truncate(fo,size);
-		if(!r&&fo->f_mapping)r=filemap_truncate(fo->f_mapping,size);
+		if(!r&&fo->f_mapping&&!fo->mapping_truncate_done)
+			r=filemap_truncate(fo->f_mapping,size);
 		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
+		fo->mapping_truncate_done=false;
 		return r;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
@@ -645,11 +649,14 @@ int file_truncate(file*fo,uint64_t size){
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(!(change=file_perm_change_begin(fo)))RET(ENOMEM);
-	if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	r=file_drop_privs_locked(fo);
+	fo->mapping_truncate_done=false;
+	if(!r&&fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	if(!r)r=drv->fs_truncate(fo,size);
-	if(!r&&fo->f_mapping)r=filemap_truncate(fo->f_mapping,size);
+	if(!r&&fo->f_mapping&&!fo->mapping_truncate_done)
+		r=filemap_truncate(fo->f_mapping,size);
 	if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
+	fo->mapping_truncate_done=false;
 	file_perm_change_end(change);
 	return r;
 }

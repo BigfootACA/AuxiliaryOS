@@ -32,6 +32,7 @@
 #include<kernel/fs/metadata.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/mm/filemap.h>
 
 #define EXT_MAGIC                 0xef53
 #define EXT_ROOT_INO              2U
@@ -137,6 +138,7 @@ struct ext_node{
 	uint32_t block[EXT_N_BLOCKS];
 	uint32_t parent_ino;
 	char name[FILE_NAME_MAX];
+	struct address_space mapping;
 };
 
 struct ext_super{
@@ -301,6 +303,7 @@ extern void ext_node_unref_locked(ext_node*node);
 extern void ext_attach(file*fo,ext_node*node);
 extern int ext_get_perm(file*fo,file_perm*perm);
 extern int ext_set_perm(file*fo,unsigned what,const file_perm*perm);
+extern const struct address_space_operations ext_filemap_aops;
 extern int ext_super_mount(filesystem*fs,file*root);
 extern int ext_super_umount(filesystem*fs);
 extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);

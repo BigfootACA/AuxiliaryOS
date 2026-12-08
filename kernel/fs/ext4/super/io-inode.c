@@ -228,6 +228,10 @@ int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_n
 		free(n);
 		return r;
 	}
+	if(S_ISREG(n->mode)){
+		filemap_init(&n->mapping,&ext_filemap_aops,n->size);
+		n->mapping.private=n;
+	}
 	n->refs=1,n->parent_ino=parent;
 	if(name)strlcpy(n->name,name,sizeof(n->name));
 	n->next=sb->nodes,sb->nodes=n;
@@ -242,6 +246,7 @@ void ext_attach(file*fo,ext_node*node){
 		ext_node_is_symlink(node)?FILE_SYMLINK:FILE_NORMAL;
 	fo->ino=node->ino;
 	fo->mode=node->mode&07777;
+	if(S_ISREG(node->mode))fo->f_mapping=&node->mapping;
 }
 
 static void ext_node_unlist(ext_node*node){
@@ -258,6 +263,7 @@ void ext_node_unref_locked(ext_node*node){
 	if(--node->refs)return;
 	if(node->unlinked&&ext_inode_release(node)!=0)node->sb->read_only=true;
 	ext_node_unlist(node);
+	if(S_ISREG(node->mode))filemap_destroy(&node->mapping);
 	free(node);
 }
 
@@ -309,6 +315,10 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 				goto rollback_bit;
 			}
 				n->sb=sb,n->ino=ino,n->refs=1,n->mode=mode;
+				if(S_ISREG(mode)){
+					filemap_init(&n->mapping,&ext_filemap_aops,0);
+					n->mapping.private=n;
+				}
 				if(task_current()){
 					n->uid=task_current()->euid;
 					n->gid=task_current()->egid;
@@ -321,6 +331,7 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 				n->block[1]=4;
 			}
 			if(unlikely((r=ext_inode_sync(n))!=0)){
+				if(S_ISREG(n->mode))filemap_destroy(&n->mapping);
 				free(n);
 				n=NULL;
 				goto rollback_bit;
