@@ -58,7 +58,7 @@ int sysfs_register_attribute(const sysfs_attribute*attribute){
 	const char*slash=strrchr(path,'/');
 	if(!strcmp(slash+1,".")||!strcmp(slash+1,".."))return EINVAL;
 	if(strlen(slash+1)>=FILE_NAME_MAX)return ENAMETOOLONG;
-	if(attribute->mode&~(attribute->write?0644U:0444U))return EINVAL;
+	if(attribute->mode&~(attribute->write?0666U:0444U))return EINVAL;
 	if(sysfs_node_by_path(path))return EEXIST;
 	char*parent=strdup(path);
 	if(!parent)return ENOMEM;
@@ -339,11 +339,29 @@ static int sysfs_statfs(filesystem*fs,struct statfs*st){
 	return 0;
 }
 
+static int sysfs_get_perm(file*fo,file_perm*perm){
+	const sysfs_attribute*attribute;
+	if(!fo||!perm)return EINVAL;
+	if(!fo->private){
+		perm->uid=0;
+		perm->gid=0;
+		perm->mode=fo->mode&07777;
+		return 0;
+	}
+	if(sysfs_attribute_hold(fo->private,&attribute))return ENODEV;
+	perm->uid=0;
+	perm->gid=attribute->gid;
+	perm->mode=attribute->mode&07777;
+	sysfs_attribute_drop(fo->private);
+	return 0;
+}
+
 static fs_driver sysfs_driver={
 	.name="sysfs",
 	.sign=SYSFS_MAGIC,
 	.fs_mount=sysfs_mount,
 	.fs_statfs=sysfs_statfs,
+	.fs_get_perm=sysfs_get_perm,
 	.fs_open=sysfs_open,
 	.fs_close=sysfs_close,
 	.fs_read=sysfs_read,

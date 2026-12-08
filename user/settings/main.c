@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ui.h"
+#include"services.h"
+#include"backlight.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -20,6 +22,40 @@ static void usage(const char*name){
 	);
 }
 
+static int settings_app_e2e(void){
+	settings_services*services;
+	shell_prefs prefs,loaded;
+	const char*backlight=getenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");
+	bool prefs_available=shell_prefs_load(&prefs,NULL)==0;
+	settings_services_init();
+	if(!prefs_available)shell_prefs_init(&prefs);
+	settings_services_refresh_dvfs();
+	services=settings_services_state();
+	if(services->dvfs_count&&settings_services_set_governor(
+		0,services->dvfs[0].governor
+	)<0&&errno!=EACCES&&errno!=ENOENT)goto fail;
+	settings_services_refresh_log();
+	if(services->log_present&&settings_services_set_level(false,services->level)<0&&
+		errno!=EACCES&&errno!=ENOENT)
+		goto fail;
+	if(backlight&&settings_backlight_apply(backlight,prefs.brightness)<0&&
+		errno!=EACCES&&errno!=ENOENT)goto fail;
+	if(prefs_available&&(
+		shell_prefs_save(&prefs,NULL)<0||shell_prefs_load(&loaded,NULL)<0||
+		loaded.brightness!=prefs.brightness||loaded.pointer_speed!=prefs.pointer_speed))goto fail;
+	settings_services_destroy();
+	return 0;
+fail:
+	if(errno==ENOENT){
+		fprintf(stderr,"settings app e2e: optional fixture unavailable\n");
+		settings_services_destroy();
+		return 0;
+	}
+	fprintf(stderr,"settings app e2e: %s\n",strerror(errno?:EIO));
+	settings_services_destroy();
+	return 1;
+}
+
 static int parse_u(const char*text,unsigned max,unsigned*out){
 	char*end;unsigned long v;
 	if(!text||!*text||*text=='-')return -1;
@@ -34,6 +70,7 @@ static void settings_app_cleanup(void*opaque){
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E"))return settings_app_e2e();
 	enum{OPT_ONCE=256};
 	static const struct option opts[]={
 		{"display",required_argument,NULL,'d'},

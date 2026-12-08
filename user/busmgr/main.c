@@ -36,6 +36,16 @@ static int parse_u(const char*text,unsigned max,unsigned*out){
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		busmgr_model*model=calloc(1,sizeof(*model));
+		int bus=gui_bus();
+		int result=!model||bus<0?-1:busmgr_model_init(model,bus);
+		if(result<0)fprintf(stderr,"busmgr app e2e: %s\n",strerror(errno));
+		if(model)busmgr_model_destroy(model);
+		free(model);
+		if(bus>=0)ipcbus_destroy(bus);
+		return result<0?1:0;
+	}
 	enum{OPT_FILTER=256,OPT_ONCE,OPT_SELFTEST};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

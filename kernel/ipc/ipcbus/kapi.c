@@ -743,6 +743,9 @@ void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out){
 	if(call->read){*out=*call->read;return;}
 	out->uid=call->who.uid;
 	out->gid=call->who.gid;
+	out->ngroups=MIN(call->who.ngroups,(uint32_t)IPCBUS_MAX_GROUPS);
+	if(out->ngroups)memcpy(out->groups,call->who.groups,
+		out->ngroups*sizeof(*out->groups));
 	out->pid=call->who.pid;
 	out->tgid=call->who.tgid;
 	out->bus=call->who.bus;

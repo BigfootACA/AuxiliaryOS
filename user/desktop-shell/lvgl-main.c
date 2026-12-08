@@ -445,6 +445,9 @@ typedef struct shell_state{
 	bool workarea_published;
 	bool launcher_open;
 	bool once;
+	bool app_e2e;
+	pid_t app_e2e_child;
+	char app_e2e_program[256];
 	bool exercise_handheld;
 	/* Explicit phone-as-touchpad route to another output's window manager. */
 	const char*touchpad_wm_path;
@@ -1770,6 +1773,7 @@ static void shell_usage(const char*name){
 		"      --session-pid=PID    desktop-session supervisor PID\n"
 		"      --touchpad-wm=PATH   route this screen's touch to a desktop WM\n"
 		"      --kiosk=PROGRAM      start one protected fullscreen program\n"
+		"      --test-launch=PROGRAM run a shipped app credential test\n"
 		"      --exercise-launcher  exercise mobile launcher input through the WM\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
@@ -3735,7 +3739,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	const desktop_shell_launcher_app*app=NULL;
 	uint32_t open;
 	uint64_t birth;
-	if(!program||!shell_main.wm_attached)return;
+	if(!program||(!shell_main.wm_attached&&!shell_main.app_e2e))return;
 	int status;
 	for(size_t index=0;index<shell_main.apps.count;index++)
 		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
@@ -3748,7 +3752,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
 	}
-	if(shell_is_emulated_input(program)){
+	if(shell_is_emulated_input(program)&&!shell_main.app_e2e){
 		if((status=shell_start_emulated_input())<0){
 			errno=-status;
 			fprintf(stderr,"desktop-shell: start %s: %s\n",SHELL_EMULATED_INPUT_UNIT,
@@ -3817,6 +3821,8 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 				break;
 			}
 		if(application&&setenv("AUXILIARYOS_APPLICATION_ID",application,1)<0)_exit(127);
+		if(shell_main.app_e2e&&(!application||
+			setenv("AUXILIARYOS_APP_E2E","1",1)<0))_exit(126);
 		if(shell_drop_app_privileges(granted,groups)<0){
 			fprintf(stderr,"desktop-shell: app principal: %s\n",strerror(errno));
 			_exit(126);
@@ -3858,6 +3864,10 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
 		errno=saved;
+		return;
+	}
+	if(shell_main.app_e2e){
+		shell_main.app_e2e_child=child;
 		return;
 	}
 	while(setpgid(child,child)<0){
@@ -10366,6 +10376,7 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_CUTOUT,
 		SHELL_OPT_SESSION_PID,
 		SHELL_OPT_KIOSK,
+		SHELL_OPT_TEST_LAUNCH,
 		SHELL_OPT_EXERCISE_HANDHELD,
 		SHELL_OPT_TOUCHPAD_WM,
 		SHELL_OPT_EXERCISE_LAUNCHER,
@@ -10383,6 +10394,7 @@ int desktop_shell_main(int argc,char**argv){
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
+		{"test-launch",required_argument,NULL,SHELL_OPT_TEST_LAUNCH},
 		{"exercise-handheld",no_argument,NULL,SHELL_OPT_EXERCISE_HANDHELD},
 		{"touchpad-wm",required_argument,NULL,SHELL_OPT_TOUCHPAD_WM},
 		{"exercise-launcher",no_argument,NULL,SHELL_OPT_EXERCISE_LAUNCHER},
@@ -10487,6 +10499,12 @@ int desktop_shell_main(int argc,char**argv){
 		strcpy(shell_main.kiosk_program,optarg);
 		shell_main.kiosk_pending=true;
 		break;
+	case SHELL_OPT_TEST_LAUNCH:
+		if(optarg[0]!='/'||strlen(optarg)>=sizeof(shell_main.app_e2e_program))
+			return shell_invalid_options(argv[0]);
+		strcpy(shell_main.app_e2e_program,optarg);
+		shell_main.app_e2e=true;
+		break;
 	case SHELL_OPT_ONCE:once=true;break;
 	case SHELL_OPT_EXERCISE_HANDHELD:shell_main.exercise_handheld=true;break;
 	case SHELL_OPT_TOUCHPAD_WM:
@@ -10528,6 +10546,16 @@ int desktop_shell_main(int argc,char**argv){
 				return 1;
 			}
 		}
+	}
+	if(shell_main.app_e2e){
+		int status=1;
+		pid_t child;
+		shell_start_app(shell_main.app_e2e_program);
+		child=shell_main.app_e2e_child;
+		if(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status))
+			result=WEXITSTATUS(status);
+		shell_clear_apps(&shell_main);
+		return child>0&&WIFEXITED(status)?result:1;
 	}
 	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);

@@ -136,7 +136,7 @@ KIFS_BIN(calculator,calculator)
 KIFS_DESKTOP(calculator,calculator)
 KIFS_BIN(calendar,calendar)
 KIFS_DESKTOP(calendar,calendar)
-KIFS_BIN(log_viewer,log-viewer)
+KIFS_CAP_FILE(log_viewer, "/bin/log-viewer", OUTDIR, /user/log-viewer.stripped.elf, 0555, UINT64_C(0x400000000), 0, 1)
 KIFS_DESKTOP(log_viewer,log-viewer)
 KIFS_BIN(mount_manager,mount-manager)
 KIFS_DESKTOP(mount_manager,mount-manager)
@@ -173,9 +173,9 @@ KIFS_APP(notify-send,desktopd)
 KIFS_APP(imaged,desktopd)
 KIFS_APP(wallpaperd,desktopd)
 KIFS_APP(assistive,desktopd)
-KIFS_BIN(terminal,terminal)
+KIFS_CAP_FILE(terminal, "/bin/terminal", OUTDIR, /user/terminal.stripped.elf, 0555, UINT64_C(0x200000), 0, 1)
 KIFS_DESKTOP(terminal,terminal)
-KIFS_BIN(settings,settings)
+KIFS_CAP_FILE(settings, "/bin/settings", OUTDIR, /user/settings.stripped.elf, 0555, UINT64_C(0x400001000), 0, 1)
 KIFS_DESKTOP(settings,settings)
 KIFS_BIN(confmgr,confmgr)
 KIFS_DESKTOP(confmgr,confmgr)
@@ -235,6 +235,7 @@ KIFS_UNIT(unit_dropbox_storage_ready,dropbox-storage-ready)
 KIFS_UNIT(unit_syslog,syslog)
 KIFS_UNIT(unit_getty,getty)
 KIFS_UNIT(unit_bootmgrd,bootmgrd)
+KIFS_UNIT(unit_mount_manager,mount-manager)
 KIFS_UNIT(unit_bootctrl,bootctrl)
 KIFS_UNIT(unit_bluetoothd,bluetoothd)
 KIFS_UNIT(unit_wallpaperd, wallpaperd)
@@ -276,6 +277,10 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"input:x:" DEVICE_GROUP_STRING(DEVICE_GID_INPUT) ":\n"
 	"dvfs:x:" STRINGIFY(AUX_DVFS_GID) ":\n"
 	"backlight:x:" STRINGIFY(AUX_BACKLIGHT_GID) ":\n"
+	"acpi:x:" STRINGIFY(AUX_ACPI_GID) ":\n"
+	"mount:x:" STRINGIFY(AUX_MOUNT_GID) ":\n"
+	"input-control:x:" STRINGIFY(AUX_INPUT_GID) ":\n"
+	"settings:x:" STRINGIFY(AUX_SETTINGS_GID) ":\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"

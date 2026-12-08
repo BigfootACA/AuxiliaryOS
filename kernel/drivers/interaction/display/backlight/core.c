@@ -22,6 +22,7 @@
 #include<kernel/task/wait-event.h>
 #include<kernel/core/driver.h>
 #include<kernel/interaction/display/backlight.h>
+#include<aux/permissions.h>
 
 static spinlock backlight_devices_lock=spinlock_initiator;
 static backlight_device*backlight_devices;
@@ -142,7 +143,8 @@ static backlight_sysfs_file*backlight_sysfs_create(
 	memcpy(file->path,path,(size_t)used+1);
 	file->backlight=backlight,file->kind=kind;
 	file->attribute=(sysfs_attribute){
-		.path=file->path,.mode=writeable?0644:0444,.context=file,
+		.path=file->path,.mode=writeable?0664:0444,
+		.gid=writeable?AUX_BACKLIGHT_GID:0,.context=file,
 		.read=backlight_sysfs_read,.get_size=backlight_sysfs_size,
 		.write=writeable?backlight_sysfs_write:NULL,
 	};

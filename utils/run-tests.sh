@@ -163,6 +163,7 @@ VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
+VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
@@ -1132,6 +1133,8 @@ run_case(){
 		gui-shell-prefs)memory=512;;
 		system-monitor)memory=256;;
 		desktop-shell-input)memory=512;;
+		desktop-app-e2e)memory=512;;
+		desktop-shell-principal)memory=512;;
 	esac
 	[ "$storage" = uas ]&&memory=256
 	case "$name" in
@@ -4439,6 +4442,17 @@ run_case "desktop-shell-input" 1 yes \
 expect_in "desktop-shell-input" "$LOGDIR/desktop-shell-input.log" \
 	'DESKTOP_SHELL_INPUT_OK gate=1 first-result=1 dock=1 page=1' \
 	'production mobile launcher input reaches selection, paging and activation'
+
+desktop_app_e2e_initrd=yes
+desktop_app_e2e_args="loglevel=6 desktop_app_e2e=1 rdinit=/bin/desktop-shell-app-principal-selftest poweroff_after_test"
+if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
+	desktop_app_e2e_args="$desktop_app_e2e_args sec.mode=enforcing"
+fi
+run_case "desktop-app-e2e" 1 "$desktop_app_e2e_initrd" \
+	"$desktop_app_e2e_args"
+expect_in "desktop-app-e2e" "$LOGDIR/desktop-app-e2e.log" \
+	'desktop-shell app principal selftest: all checks passed' \
+	'shipped apps launch through the shell principal and exercise their privileged operation'
 
 run_case "esysmgr-config" 1 yes \
 	"loglevel=6 rdinit=/bin/esysmgr-config-selftest poweroff_after_test"

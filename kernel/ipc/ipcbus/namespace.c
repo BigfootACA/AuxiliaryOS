@@ -23,6 +23,10 @@
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
 #include<kernel/sensors/sensor.h>
+#include<kernel/task/task.h>
+
+_Static_assert(IPCBUS_MAX_GROUPS==TASK_NGROUPS,
+	"IPCBUS supplementary-group transport must match task credentials");
 
 spinlock ipcbus_ns_lock=spinlock_initiator;
 static hashmap names=hashmap_initiator;

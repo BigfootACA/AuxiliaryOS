@@ -5,14 +5,62 @@
 #include<gui/shell-prefs.h>
 #include<errno.h>
 #include<getopt.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<ipcbus.h>
+#include<aux/permissions.h>
 
 #define MOUNT_MANAGER_WINDOW_WIDTH 900U
 #define MOUNT_MANAGER_WINDOW_HEIGHT 640U
 
 static mount_manager_ui mount_manager_main;
+
+static int32_t mount_manager_service_call(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque){
+	const char*name=opaque,*source,*target,*type,*options,*size;
+	ipcbus_view value;
+	int result=EINVAL;
+	(void)bus;
+	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	target=ipcbus_view_string(ipcbus_view_get(msg->value,"target"),NULL);
+	if(!target)return -EINVAL;
+	if(!strcmp(name,"Mount")){
+		source=ipcbus_view_string(ipcbus_view_get(msg->value,"source"),NULL);
+		type=ipcbus_view_string(ipcbus_view_get(msg->value,"type"),NULL);
+		options=ipcbus_view_string(ipcbus_view_get(msg->value,"options"),NULL);
+		if(!source||!type||!options)return -EINVAL;
+		result=mount_manager_mount_local(source,target,type,options);
+	}else if(!strcmp(name,"Unmount"))result=mount_manager_unmount_local(target);
+	else if(!strcmp(name,"Ramdisk")){
+		value=ipcbus_view_get(msg->value,"size");
+		size=ipcbus_view_string(value,NULL);
+		if(!size)return -EINVAL;
+		result=mount_manager_ramdisk_local(target,size);
+	}else return -ENOSYS;
+	if(result<0)result=errno?:EIO;
+	if(ipcbus_reply(call,result?-result:0,NULL)<0)return -errno;
+	return 0;
+}
+
+int mount_manager_service(int fd){
+	static const char*const names[]={"Mount","Unmount","Ramdisk"};
+	int bus=ipcbus_import(fd);
+	int methods[3];
+	if(bus<0)return -1;
+	for(size_t i=0;i<3;i++){
+		methods[i]=ipcbus_create_method(bus,"/system/mount",names[i],
+			mount_manager_service_call,(void*)names[i]);
+		if(methods[i]<0||ipcbus_chown(methods[i],(uid_t)-1,AUX_MOUNT_GID)<0||
+			ipcbus_chmod(methods[i],0610)<0){
+			ipcbus_destroy(bus);return -1;
+		}
+	}
+	for(;;)if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)break;
+	ipcbus_destroy(bus);
+	return -1;
+}
 
 static void mount_manager_cleanup(void*opaque){
 	mount_manager_ui_destroy(opaque);
@@ -45,6 +93,25 @@ static int mount_manager_parse_unsigned(
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		mount_manager_model model={0};
+		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_result answer={0};
+		int bus=ipcbus_create(),result=-1;
+		if(mount_manager_model_load(&model,true)<0)goto e2e_done;
+		if(bus<0||!args||ipcbus_value_set(args,"target",
+			ipcbus_value_string("/tmp/mount-manager-e2e-missing"))<0)goto e2e_done;
+		if(ipcbus_call_method(bus,"/system/mount","Unmount",args,&answer)<0)
+			goto e2e_done;
+		result=answer.status==-ENOENT?0:-1;
+	e2e_done:
+		if(result<0)fprintf(stderr,"mount-manager app e2e: %s\n",strerror(errno?:EACCES));
+		ipcbus_result_release(bus,&answer);
+		ipcbus_value_free(args);
+		if(bus>=0)ipcbus_destroy(bus);
+		mount_manager_model_clear(&model);
+		return result<0?1:0;
+	}
 	enum{MOUNT_MANAGER_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -68,6 +135,13 @@ int main(int argc,char**argv){
 	const char*source=NULL;
 	bool ramdisk=false;
 	int option,rc;
+	const char*service_fd=getenv("ESYSMGR_BUS_FD");
+	if(service_fd&&*service_fd){
+		char*end;
+		long fd=strtol(service_fd,&end,10);
+		if(*end||fd<0||fd>INT_MAX)return 1;
+		return mount_manager_service((int)fd);
+	}
 	while((option=getopt_long(argc,argv,"d:m:rh",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(mount_manager_parse_unsigned(

@@ -143,7 +143,8 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 			item->filters[i][length]=0;
 		}
 	}
-	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,&item->credential)<0)return -errno;
+	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
+		msg->ngroups,&item->credential)<0)return -errno;
 	if(!(item->call=ipcbus_defer(call)))return -errno;
 	item->id=++s->next_id,item->bus=msg->bus,item->uid=msg->uid,item->pid=msg->tgid;
 	item->file_chooser=true,item->deadline=portal_now()+PORTAL_TIMEOUT_MAX;
@@ -188,7 +189,8 @@ static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
 	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
 	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
-	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
+		msg->ngroups,credential)<0){
 		saved=errno;free(credential);return -saved;
 	}
 	fd=portal_credential_open(credential,path,O_RDONLY|O_NONBLOCK,0);
@@ -240,7 +242,8 @@ static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
 	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
-	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
+		msg->ngroups,credential)<0){
 		saved=errno;free(credential);return -saved;
 	}
 	if(portal_credential_save_path(credential,path,data,data_length,&committed)<0)
@@ -268,7 +271,8 @@ static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*op
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
 	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
-	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
+		msg->ngroups,credential)<0){
 		saved=errno;free(credential);return -saved;
 	}
 	if(portal_credential_save_at(credential,dirfd,name,data,data_length,&committed)<0)

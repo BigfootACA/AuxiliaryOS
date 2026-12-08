@@ -67,6 +67,12 @@ extern int mount_manager_filesystems(
 extern int mount_manager_mount(
 	const char*source,const char*target,const char*type,const char*options
 );
+extern int mount_manager_mount_local(
+	const char*source,const char*target,const char*type,const char*options
+);
+extern int mount_manager_unmount_local(const char*target);
+extern int mount_manager_ramdisk_local(const char*target,const char*size);
+extern int mount_manager_service(int fd);
 extern int mount_manager_unmount(const char*target);
 extern bool mount_manager_size_valid(const char*size);
 extern bool mount_manager_size_allowed(const char*size,size_t total_memory);

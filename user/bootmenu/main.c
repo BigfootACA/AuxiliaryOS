@@ -82,6 +82,29 @@ static int bootmenu_print(void){
 	return 0;
 }
 
+static int bootmenu_app_e2e(void){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={0};
+	int bus,status;
+	if(bootmenu_print()!=0)return 1;
+	if(!args||ipcbus_value_set(args,"id",ipcbus_value_string("missing-e2e-entry"))<0){
+		ipcbus_value_free(args);
+		return 1;
+	}
+	if((bus=ipcbus_create())<0){ipcbus_value_free(args);return 1;}
+	int r=ipcbus_call_method(bus,BOOTMGR_BUS_PATH,"Boot",args,&result);
+	ipcbus_value_free(args);
+	status=r<0?-errno:result.status;
+	ipcbus_result_release(bus,&result);
+	ipcbus_destroy(bus);
+	if(status!=-ENOENT){
+		fprintf(stderr,"bootmenu app e2e: Boot returned %s\n",
+			strerror(status<0?-status:EIO));
+		return 1;
+	}
+	return 0;
+}
+
 static uint32_t bootmenu_app_extent(uint32_t wanted,uint32_t output,uint32_t dpi){
 	uint32_t margin=shell_prefs_scale(BOOTMENU_APP_MARGIN,dpi);
 	uint32_t room=output>margin*2U?output-margin*2U:output;
@@ -98,6 +121,7 @@ static bool bootmenu_already_shown(void){
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E"))return bootmenu_app_e2e();
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"startup",no_argument,NULL,'s'},

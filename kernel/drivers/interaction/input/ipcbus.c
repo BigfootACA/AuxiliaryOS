@@ -18,6 +18,7 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/kiosk-guard.h>
+#include<aux/permissions.h>
 
 #define INPUT_BUS_PATH "/kernel/input"
 #define INPUT_SESSION_NAME "session"
@@ -148,6 +149,7 @@ static bool type_added(input_dev*dev,unsigned type,unsigned code){
 }
 
 static bool input_inject_authorized(const ipcbus_kcall*call){
+	ipcbus_kread read;
 	pid_t pid=0;
 	const char *unit;
 	if(!call)return false;
@@ -155,8 +157,13 @@ static bool input_inject_authorized(const ipcbus_kcall*call){
 	/* Kernel callers are internals and tests, not a userspace authority. */
 	if(!pid)return true;
 	unit = ipcbus_kcall_role_unit(call);
-	return ipcbus_kcall_role(call)==AUX_ROLE_SERVICE&&
-		(!strcmp(unit, "emulated-input") || !strcmp(unit, "apphost-input-test"));
+	if(ipcbus_kcall_role(call)==AUX_ROLE_SERVICE&&
+		(!strcmp(unit,"emulated-input")||!strcmp(unit,"apphost-input-test")))return true;
+	ipcbus_kcall_read(call,&read);
+	if(read.gid==AUX_INPUT_GID)return true;
+	for(uint32_t i=0;i<read.ngroups;i++)
+		if(read.groups[i]==AUX_INPUT_GID)return true;
+	return false;
 }
 
 static int input_session_rate_take(struct input_session*session,size_t count){
@@ -1684,8 +1691,9 @@ static int input_object_create(const input_record*record){
 		&object->changed);
 	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Snapshot",0,0500,
 		input_object_snapshot_call,object,&object->snapshot);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0600,
+	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0610,
 		input_object_open_call,object,&object->open);
+	if(!r)r=ipcbus_kmethod_set_perm(object->open,0,AUX_INPUT_GID,0610,NULL,0);
 	if(r)goto fail;
 	object->handler=(input_handler){
 		.match=input_object_match,

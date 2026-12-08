@@ -5,6 +5,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -19,6 +20,10 @@
 
 static settings_services services;
 static int notifications_subscription=-1;
+
+static const char*settings_cpufreq_root(void){
+	return getenv("AUXILIARYOS_APP_E2E")?"/system/cpufreq":CPUFREQ_ROOT;
+}
 
 settings_services*settings_services_state(void){
 	return &services;
@@ -143,7 +148,7 @@ void settings_services_init(void){
 	if(services.bus<0)return;
 	(void)ipcbus_watch_properties(services.bus,WIRELESS_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_WIFI);
-	(void)ipcbus_watch_properties(services.bus,CPUFREQ_ROOT,service_changed,
+	(void)ipcbus_watch_properties(services.bus,settings_cpufreq_root(),service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
 	(void)ipcbus_watch_properties(services.bus,DEVFREQ_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
@@ -589,7 +594,7 @@ static void dvfs_read(const char*root,bool devfreq,size_t*count){
 
 void settings_services_refresh_dvfs(void){
 	services.dvfs_count=0;
-	dvfs_read(CPUFREQ_ROOT,false,&services.dvfs_count);
+	dvfs_read(settings_cpufreq_root(),false,&services.dvfs_count);
 	dvfs_read(DEVFREQ_ROOT,true,&services.dvfs_count);
 }
 

@@ -2,6 +2,7 @@
 
 #include"confd.h"
 #include"secret.h"
+#include<aux/permissions.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -89,7 +90,9 @@ int confd_insert(confd_node*parent,confd_node*n){
 }
 
 bool confd_access(const confd_store*s,const confd_node*n,int access){
-	unsigned shift=s->uid==n->uid?6:s->gid==n->gid?3:0;
+	bool group=s->gid==n->gid;
+	for(size_t i=0;!group&&i<s->ngroups;i++)group=s->groups[i]==n->gid;
+	unsigned shift=s->uid==n->uid?6:group?3:0;
 	return !s->uid||(((n->mode>>shift)&access)==(unsigned)access);
 }
 
@@ -154,8 +157,9 @@ fail:
 }
 
 int confd_clone(const confd_store*s,confd_store*next){
-	*next=(confd_store){.uid=s->uid,.gid=s->gid,.quota=s->quota,.secrets=s->secrets,
+	*next=(confd_store){.uid=s->uid,.gid=s->gid,.ngroups=s->ngroups,.quota=s->quota,.secrets=s->secrets,
 		.inherit_owner=s->inherit_owner};
+	memcpy(next->groups,s->groups,sizeof(next->groups));
 	if(s->root)return (next->root=clone_node(s->root))?0:-1;
 	if(!(next->root=confd_node_new("",true)))return -1;
 	next->root->mode=0755;
@@ -638,4 +642,37 @@ int confd_merge(confd_store*s,confd_node*root,bool defaults){
 	r=merge_node(next.root,root,defaults);
 	if(!r)r=confd_commit(s,&next);
 	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+int confd_settings_permissions(confd_store*store,gid_t gid){
+	static const char*const paths[]={
+		"/desktop","/desktop/shell","/desktop/shell/mode",
+		"/desktop/shell/theme","/desktop/shell/theme_pack",
+		"/desktop/shell/nav","/desktop/shell/gesture_sensitivity",
+		"/desktop/shell/gesture_edge_width_dp",
+		"/desktop/shell/gesture_handle_visible",
+		"/desktop/shell/gesture_immersive","/desktop/shell/wallpaper",
+		"/desktop/shell/dpi","/desktop/shell/cutout_x",
+		"/desktop/shell/cutout_y","/desktop/shell/cutout_w",
+		"/desktop/shell/cutout_h","/desktop/shell/rotation_locked",
+		"/desktop/shell/lock_enabled","/desktop/shell/lock_pin_hash",
+		"/desktop/shell/idle_lock_sec","/desktop/shell/language",
+		"/desktop/shell/brightness","/desktop/shell/pointer_speed",
+	};
+	confd_store next;
+	int result=-1,saved;
+	if(!store||!gid){errno=EINVAL;return -1;}
+	if(confd_clone(store,&next)<0)return -1;
+	next.uid=0,next.gid=0,next.ngroups=0;
+	for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++){
+		confd_node*node=confd_lookup(&next,paths[i],0);
+		if(!node)goto done;
+		node->gid=gid;
+		node->mode=i<2?0750:0660;
+		node->attributes=true;
+	}
+	result=confd_commit(store,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;
+	return result;
 }

@@ -115,6 +115,18 @@ int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,portal_user_credenti
 	return portal_credential_status(pid,uid,gid,credential);
 }
 
+int portal_credential_resolve_groups(uid_t uid,gid_t gid,const gid_t*groups,
+	size_t group_count,portal_user_credential*credential){
+	if(!credential||group_count>PORTAL_USER_GROUPS_MAX||
+		(group_count&&!groups)){errno=EINVAL;return -1;}
+	memset(credential,0,sizeof(*credential));
+	if(portal_credential_user(uid,credential)<0)return -1;
+	credential->gid=gid;
+	credential->group_count=group_count;
+	if(group_count)memcpy(credential->groups,groups,group_count*sizeof(*groups));
+	return 0;
+}
+
 typedef int(*portal_credential_action)(
 	const portal_user_credential*credential,void*opaque,uint32_t*stage
 );

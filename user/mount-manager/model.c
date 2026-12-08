@@ -14,6 +14,7 @@
 #include<syscall.h>
 #include<time.h>
 #include<unistd.h>
+#include<ipcbus.h>
 
 #if defined(__x86_64__)
 #define MOUNT_MANAGER_SYSINFO 99
@@ -201,7 +202,7 @@ int mount_manager_filesystems(
 	return count>(int)capacity?(int)capacity:(int)count;
 }
 
-int mount_manager_mount(
+int mount_manager_mount_local(
 	const char*source,const char*target,const char*type,const char*options
 ){
 	unsigned long flags=0;
@@ -216,9 +217,51 @@ int mount_manager_mount(
 	return 0;
 }
 
-int mount_manager_unmount(const char*target){
+int mount_manager_unmount_local(const char*target){
 	if(!target||!target[0]||target[0]!='/'){errno=EINVAL;return -1;}
 	return umount2(target,0);
+}
+
+static int mount_manager_service_call(const char*name,ipcbus_value*request){
+	ipcbus_result result={0};
+	int bus=ipcbus_create(),error;
+	if(bus<0)return -1;
+	if(ipcbus_call_method(bus,"/system/mount",name,request,&result)<0){
+		int saved=errno;ipcbus_destroy(bus);errno=saved;return -1;
+	}
+	error=result.status<0?-result.status:0;
+	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
+	if(error){errno=error;return -1;}
+	return 0;
+}
+
+int mount_manager_mount(const char*source,const char*target,const char*type,const char*options){
+	ipcbus_value*request=ipcbus_value_map();
+	int result;
+	if(!request)return -1;
+	if(ipcbus_value_set(request,"source",ipcbus_value_string(source?:""))<0||
+		ipcbus_value_set(request,"target",ipcbus_value_string(target?:""))<0||
+		ipcbus_value_set(request,"type",ipcbus_value_string(type?:""))<0||
+		ipcbus_value_set(request,"options",ipcbus_value_string(options?:""))<0){
+		ipcbus_value_free(request);errno=ENOMEM;return -1;
+	}
+	result=mount_manager_service_call("Mount",request);
+	ipcbus_value_free(request);
+	if(result==0||errno!=ENOENT)return result;
+	return mount_manager_mount_local(source,target,type,options);
+}
+
+int mount_manager_unmount(const char*target){
+	ipcbus_value*request=ipcbus_value_map();
+	int result;
+	if(!request)return -1;
+	if(ipcbus_value_set(request,"target",ipcbus_value_string(target?:""))<0){
+		ipcbus_value_free(request);errno=ENOMEM;return -1;
+	}
+	result=mount_manager_service_call("Unmount",request);
+	ipcbus_value_free(request);
+	if(result==0||errno!=ENOENT)return result;
+	return mount_manager_unmount_local(target);
 }
 
 static bool mount_manager_parse_size(const char*size,size_t*value){
@@ -703,7 +746,7 @@ static void mount_manager_ramdisk_unlock(int fd){
 	close(fd);
 }
 
-int mount_manager_ramdisk(const char*target,const char*size){
+int mount_manager_ramdisk_local(const char*target,const char*size){
 	char normalized[TOOLBOX_MOUNT_TARGET_MAX];
 	char created[TOOLBOX_MOUNT_TARGET_MAX];
 	char options[32];
@@ -810,4 +853,18 @@ int mount_manager_ramdisk(const char*target,const char*size){
 	mount_manager_ramdisk_unlock(lockfd);
 	errno=saved;
 	return -1;
+}
+
+int mount_manager_ramdisk(const char*target,const char*size){
+	ipcbus_value*request=ipcbus_value_map();
+	int result;
+	if(!request)return -1;
+	if(ipcbus_value_set(request,"target",ipcbus_value_string(target?:""))<0||
+		ipcbus_value_set(request,"size",ipcbus_value_string(size?:""))<0){
+		ipcbus_value_free(request);errno=ENOMEM;return -1;
+	}
+	result=mount_manager_service_call("Ramdisk",request);
+	ipcbus_value_free(request);
+	if(result==0||errno!=ENOENT)return result;
+	return mount_manager_ramdisk_local(target,size);
 }

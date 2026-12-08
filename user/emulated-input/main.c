@@ -50,6 +50,16 @@ static enum aux_lv_app_back_result emulated_input_back(void*opaque){
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		emulated_input_client client={.bus=-1};
+		if(emulated_input_client_open(&client,NULL)<0){
+			if(errno==ENODEV)return 0;
+			fprintf(stderr,"emulated-input app e2e: %s\n",strerror(errno));
+			return 1;
+		}
+		emulated_input_client_close(&client);
+		return 0;
+	}
 	enum{EMULATED_INPUT_OPT_DEVICE=256,EMULATED_INPUT_OPT_ONCE};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"log-viewer-private.h"
+#include<aux-log.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -34,6 +35,13 @@ static int log_viewer_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		log_viewer_model model={0};
+		int result=log_viewer_model_load(&model,AUX_LOG_PATH);
+		if(result<0)fprintf(stderr,"log-viewer app e2e: %s\n",strerror(errno));
+		log_viewer_model_clear(&model);
+		return result<0?1:0;
+	}
 	enum{LOG_VIEWER_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

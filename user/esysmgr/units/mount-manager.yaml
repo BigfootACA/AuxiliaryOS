@@ -1,0 +1,18 @@
+name: mount-manager
+type: service
+description: Privileged filesystem mount broker
+wanted-by:
+  - system
+service:
+  mode: foreground
+  security:
+    role: service
+  console: log
+  bus-activate:
+    - /system/mount
+  bus-own:
+    - /system/mount
+  actions:
+    start:
+      command: /bin/mount-manager
+      user: root

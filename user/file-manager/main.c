@@ -3,10 +3,12 @@
 #include"file-manager-private.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
+#include<ipcbus.h>
 #include<errno.h>
 #include<getopt.h>
 #include<stdio.h>
 #include<stdlib.h>
+#include<string.h>
 #include<unistd.h>
 
 /* Window size at SHELL_PREFS_DPI_DEFAULT. */
@@ -35,6 +37,21 @@ static int files_parse_unsigned(const char*text,unsigned maximum,unsigned*result
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_result answer={0};
+		int bus=ipcbus_create(),status=-1;
+		if(bus>=0&&args&&ipcbus_value_set(args,"target",
+			ipcbus_value_string("/tmp/file-manager-e2e-missing"))==0&&
+			ipcbus_call_method(bus,"/system/mount","Unmount",args,&answer)==0)
+			status=answer.status;
+		if(status!=-ENOENT)fprintf(stderr,"file-manager app e2e: %s\n",
+			strerror(status<0?-status:(errno?:EIO)));
+		ipcbus_result_release(bus,&answer);
+		ipcbus_value_free(args);
+		if(bus>=0)ipcbus_destroy(bus);
+		return status==-ENOENT?0:1;
+	}
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"help",no_argument,NULL,'h'},

@@ -5,9 +5,14 @@
 #include<gui/lvgl-app-host.h>
 #include<errno.h>
 #include<getopt.h>
+#include<sys/mount.h>
+#include<sys/capability.h>
+#include<sys/prctl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
 
 static terminal_ui terminal_ui_main;
 
@@ -107,6 +112,13 @@ static int terminal_parse_options(
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E")){
+		struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+		struct __user_cap_data_struct data[2]={0};
+		if(capget(&header,data)<0||!(data[0].effective&(1U<<CAP_SYS_ADMIN))||
+			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,CAP_SYS_ADMIN,0,0)>0)return 1;
+		return 0;
+	}
 	static char*default_arguments[]={"/bin/sh",NULL};
 	terminal_config config={
 		.backend=&terminal_posix_backend,

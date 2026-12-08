@@ -9,6 +9,7 @@
 typedef struct sysfs_attribute{
 	const char*path;
 	unsigned mode;
+	uint32_t gid;
 	void*context;
 	int(*read)(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
 	int(*get_size)(void*context,size_t*size);

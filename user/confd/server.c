@@ -3,6 +3,7 @@
 #include"confd.h"
 #include"secret.h"
 #include"policy.h"
+#include<aux/permissions.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -303,24 +304,28 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 	if(!strcmp(name,"ListNamespaces")){
 		ipcbus_value*list;
 		if(target)return -EINVAL;
-		list=confd_namespace_list(registry,m->uid,m->gid,m->pid);
+		list=confd_namespace_list_groups(registry,m->uid,m->gid,m->groups,
+			m->ngroups,m->pid);
 		return list?answer(call,list):-errno;
 	}
 	if(!strcmp(name,"CurrentNamespace")){
-		ns=confd_namespace_select(registry,NULL,m->uid,m->gid,m->pid);
+		ns=confd_namespace_select_groups(registry,NULL,m->uid,m->gid,m->groups,
+			m->ngroups,m->pid);
 		if(!ns)return -errno;
 		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
 		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
 	}
 	if(!strcmp(name,"GetNamespace")){
 		if(!target)return -EINVAL;
-		ns=confd_namespace_select(registry,target,m->uid,m->gid,m->pid);
+		ns=confd_namespace_select_groups(registry,target,m->uid,m->gid,m->groups,
+			m->ngroups,m->pid);
 		if(!ns)return -errno;
 		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
 	}
 	if(!strcmp(name,"WatchNamespace")){
 		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
-		ns=confd_namespace_select(registry,target,m->uid,m->gid,m->pid);
+		ns=confd_namespace_select_groups(registry,target,m->uid,m->gid,m->groups,
+			m->ngroups,m->pid);
 		if(!ns)return -errno;
 		if(!strncmp(target,"app/",4)&&confd_namespace_bind_bus(registry,m->pid,m->uid,m->bus)<0)
 			return -errno;
@@ -405,7 +410,8 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		for(size_t i=0;i<parent_count;i++){
 			confd_namespace*parent=confd_namespace_find(registry,parents[i]);
 			if(!parent)return -ENOENT;
-			if(!confd_namespace_accessible(parent,m->uid,m->gid,4))return -EACCES;
+			if(!confd_namespace_accessible_groups(parent,m->uid,m->gid,m->groups,
+				m->ngroups,4))return -EACCES;
 			if(m->uid&&!strncmp(parents[i],"app/",4)){
 				confd_client*client=confd_namespace_client(registry,m->pid,m->uid);
 				if(!client||strcmp(client->namespace_name,parents[i]))return -EACCES;
@@ -438,15 +444,16 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(namespace_admin(name))return namespace_method(s,call,m,name);
 	field=ipcbus_view_get(m->value,"ns");
 	if(field.at&&!ns_name)return -EINVAL;
-	ns=confd_namespace_authorize(&s->namespaces,ns_name&&*ns_name?ns_name:NULL,m->uid,m->gid,m->pid,
-		namespace_mutating(name)?6:4);
+	ns=confd_namespace_authorize_groups(&s->namespaces,ns_name&&*ns_name?ns_name:NULL,
+		m->uid,m->gid,m->groups,m->ngroups,m->pid,namespace_mutating(name)?6:4);
 	if(!ns)return -errno;
 	if(m->uid&&!strncmp(ns->name,"app/",4)&&
 		confd_namespace_bind_bus(&s->namespaces,m->pid,m->uid,m->bus)<0)
 		return -errno;
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
 	store=ns->store;
-	store->uid=m->uid;store->gid=m->gid;
+	store->uid=m->uid;store->gid=m->gid;store->ngroups=m->ngroups;
+	memcpy(store->groups,m->groups,m->ngroups*sizeof(*m->groups));
 	if(ns->read_only&&namespace_mutating(name))return -EROFS;
 	field=ipcbus_view_get(m->value,"tree");
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;
@@ -488,6 +495,9 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 			if(store->secrets&&store->secrets->migration_pending)changed(s,ns,"/",false);
 			return -saved;
 		}
+		if(defaults&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&
+			!strcmp(path,CONFD_DEFAULTS)&&
+			confd_settings_permissions(store,AUX_SETTINGS_GID)<0)return -errno;
 		confd_namespace_mark_dirty(ns);
 		changed(s,ns,"/",false);return 0;
 	}

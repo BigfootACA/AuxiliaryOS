@@ -611,6 +611,7 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 
 static int shell_prefs_save_config(const shell_prefs*prefs){
 	ipcbus_value*value;
+	char path[CONF_PATH_MAX];
 	int bus,r=-1,saved;
 	if(shell_prefs_validate(prefs)<0)return -1;
 	if(!(value=ipcbus_value_map()))return -1;
@@ -637,7 +638,15 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"pointer_speed",ipcbus_value_int(prefs->pointer_speed))<0)
 		goto done;
 	if((bus=ipcbus_create())<0)goto done;
-	r=conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CONFIG_PATH,value);
+	r=0;
+	for(size_t index=0;index<ipcbus_value_count(value);index++){
+		const char*key=ipcbus_value_key_at(value,index);
+		int length;
+		if(!key){errno=EPROTO;r=-1;break;}
+		length=snprintf(path,sizeof(path),"%s/%s",SHELL_PREFS_CONFIG_PATH,key);
+		if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;r=-1;break;}
+		if(conf_set(bus,CONF_NAMESPACE_SYSTEM,path,ipcbus_value_get(value,key))<0){r=-1;break;}
+	}
 	saved=errno;
 	ipcbus_destroy(bus);
 	errno=saved;

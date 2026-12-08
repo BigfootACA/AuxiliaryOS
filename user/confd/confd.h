@@ -30,6 +30,8 @@ typedef struct confd_store{
 	confd_node*root;
 	uid_t uid;
 	gid_t gid;
+	uint32_t ngroups;
+	gid_t groups[IPCBUS_MAX_GROUPS];
 	size_t quota;
 	struct confd_secrets*secrets;
 	bool inherit_owner;
@@ -105,6 +107,7 @@ extern ipcbus_value*confd_mime_default_get(confd_store*store,const char*type);
 extern int confd_mime_default_set(confd_store*store,const char*type,const char*app_id);
 extern int confd_mime_default_delete(confd_store*store,const char*type);
 extern int confd_merge(confd_store*store,confd_node*root,bool defaults);
+extern int confd_settings_permissions(confd_store*store,gid_t gid);
 extern int confd_load(confd_store*store,const char*path,const char*format,bool defaults,bool include);
 extern int confd_save(confd_store*store,const char*path,const char*format);
 extern ipcbus_value*confd_parse(const char*text,size_t size,const char*format);
@@ -116,8 +119,14 @@ extern int confd_namespace_load(confd_namespace_registry*registry,const char*dir
 extern int confd_namespace_flush(confd_namespace_registry*registry);
 extern confd_namespace*confd_namespace_find(confd_namespace_registry*registry,const char*name);
 extern bool confd_namespace_accessible(const confd_namespace*ns,uid_t uid,gid_t gid,int access);
+extern bool confd_namespace_accessible_groups(const confd_namespace*ns,uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,int access);
 extern confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid);
+extern confd_namespace*confd_namespace_select_groups(confd_namespace_registry*registry,const char*name,
+	uid_t uid,gid_t gid,const gid_t*groups,size_t group_count,pid_t pid);
 extern confd_namespace*confd_namespace_authorize(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid,int access);
+extern confd_namespace*confd_namespace_authorize_groups(confd_namespace_registry*registry,const char*name,
+	uid_t uid,gid_t gid,const gid_t*groups,size_t group_count,pid_t pid,int access);
 extern confd_namespace*confd_namespace_create(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid,mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool read_only,bool builtin);
 extern int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid_t uid);
 extern int confd_namespace_set_readonly(confd_namespace_registry*registry,const char*name,uid_t uid,bool read_only);
@@ -129,6 +138,8 @@ extern void confd_namespace_unregister_client(confd_namespace_registry*registry,
 extern ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list);
 extern ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid);
 extern ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid);
+extern ipcbus_value*confd_namespace_list_groups(confd_namespace_registry*registry,uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,pid_t pid);
 extern int confd_namespace_channel_path(const char*name,char*path,size_t size);
 extern int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus);
 extern void confd_namespace_close_channel(confd_namespace*ns);

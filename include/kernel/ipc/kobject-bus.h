@@ -27,6 +27,7 @@ typedef struct kobject_bus_method{
 	const char*name;
 	ipcbus_kmethod_fn call;
 	uint32_t mode;
+	uint32_t gid;
 	uint32_t flags;
 }kobject_bus_method;
 

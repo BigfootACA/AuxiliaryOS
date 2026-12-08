@@ -10,6 +10,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/task/file-url.h>
 #include<kernel/ns/capable.h>
+#include<aux/efi.h>
 
 #define EFI_BUS_PATH "/kernel/efi"
 #define EFI_CONTROL_PATH_MAX 1024U
@@ -295,7 +296,7 @@ done:
 
 static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ipcbus_kmethod**out){
 	int r=ipcbus_kmethod_create(EFI_BUS_PATH,name,handler,priv,out);
-	if(!r)r=ipcbus_kmethod_set_perm(*out,0,0,0600,NULL,0);
+	if(!r)r=ipcbus_kmethod_set_perm(*out,0,AUX_EFI_BOOT_GID,0610,NULL,0);
 	return r;
 }
 
@@ -319,13 +320,14 @@ static int control_prepare(void){
 	mutex_lock_uninterruptible(&control_lock);
 	if(runtimes)goto done;
 	r=ipcbus_kchannel_create(EFI_BUS_PATH,"Changed",&changed);
-	if(!r)r=ipcbus_kchannel_set_perm(changed,0,0,0400,NULL,0);
+	if(!r)r=ipcbus_kchannel_set_perm(changed,0,AUX_EFI_BOOT_GID,0440,NULL,0);
 	if(!r)r=publish_method("Create",create_runtime,NULL,&create_method);
 	if(!r)r=publish_method("Destroy",runtime_action,NULL,&destroy_method);
 	if(!r)r=publish_method("Terminate",runtime_action,(void*)1,&terminate_method);
 	if(!r)r=publish_method("Run",run_image,NULL,&run_method);
 	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"Runtimes",IPCBUS_PROP_READONLY,0400,
 		NULL,read_runtimes,NULL,&runtimes);
+	if(!r)r=ipcbus_kproperty_set_perm(runtimes,0,AUX_EFI_BOOT_GID,0440,NULL,0);
 	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"DmaHandoff",IPCBUS_PROP_REVIEW,0644,
 		set_dma_handoff,read_dma_handoff,NULL,&dma_handoff);
 	if(r){

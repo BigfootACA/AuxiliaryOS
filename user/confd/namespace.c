@@ -37,14 +37,23 @@ bool confd_namespace_name_valid(const char*name){
 	}
 }
 
-static bool namespace_access(const confd_namespace*ns,uid_t uid,gid_t gid,int access){
+
+static bool namespace_access(const confd_namespace*ns,uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,int access){
 	if(!uid)return true;
-	unsigned shift=uid==ns->owner?6:gid==ns->gid?3:0;
+	bool member=gid==ns->gid;
+	for(size_t i=0;!member&&i<group_count;i++)member=groups[i]==ns->gid;
+	unsigned shift=uid==ns->owner?6:member?3:0;
 	return ((ns->mode>>shift)&(unsigned)access)==(unsigned)access;
 }
 
 bool confd_namespace_accessible(const confd_namespace*ns,uid_t uid,gid_t gid,int access){
-	return namespace_access(ns,uid,gid,access);
+	return namespace_access(ns,uid,gid,NULL,0,access);
+}
+
+bool confd_namespace_accessible_groups(const confd_namespace*ns,uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,int access){
+	return namespace_access(ns,uid,gid,groups,group_count,access);
 }
 
 static confd_namespace*namespace_alloc(const char*name,confd_store*store,uid_t owner,gid_t gid,
@@ -262,15 +271,15 @@ static confd_namespace*namespace_user(confd_namespace_registry*registry,uid_t ui
 }
 
 static confd_namespace*namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,
-	pid_t pid,int access){
+	const gid_t*groups,size_t group_count,pid_t pid,int access){
 	confd_namespace*ns;
 	confd_client*client;
 	if(name&&*name){
 		if(!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return NULL;}
 		if((access&2)&&uid&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)){
-			if(!namespace_access(ns,uid,gid,1)){errno=EACCES;return NULL;}
+			if(!namespace_access(ns,uid,gid,groups,group_count,1)){errno=EACCES;return NULL;}
 		}else{
-			if(!namespace_access(ns,uid,gid,access)){errno=EACCES;return NULL;}
+			if(!namespace_access(ns,uid,gid,groups,group_count,access)){errno=EACCES;return NULL;}
 			if((access&2)&&uid&&uid!=ns->owner){errno=EACCES;return NULL;}
 		}
 		if(uid&&namespace_prefix("app",ns->name)){
@@ -282,17 +291,27 @@ static confd_namespace*namespace_select(confd_namespace_registry*registry,const 
 	if(!uid)return registry->system;
 	if((client=confd_namespace_client(registry,pid,uid))&&
 		(ns=confd_namespace_find(registry,client->namespace_name))&&
-		namespace_access(ns,uid,gid,access))return ns;
+		namespace_access(ns,uid,gid,groups,group_count,access))return ns;
 	return namespace_user(registry,uid,gid);
 }
 
 confd_namespace*confd_namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,pid_t pid){
-	return namespace_select(registry,name,uid,gid,pid,4);
+	return namespace_select(registry,name,uid,gid,NULL,0,pid,4);
+}
+
+confd_namespace*confd_namespace_select_groups(confd_namespace_registry*registry,
+	const char*name,uid_t uid,gid_t gid,const gid_t*groups,size_t group_count,pid_t pid){
+	return namespace_select(registry,name,uid,gid,groups,group_count,pid,4);
 }
 
 confd_namespace*confd_namespace_authorize(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,
 	pid_t pid,int access){
-	return namespace_select(registry,name,uid,gid,pid,access);
+	return namespace_select(registry,name,uid,gid,NULL,0,pid,access);
+}
+
+confd_namespace*confd_namespace_authorize_groups(confd_namespace_registry*registry,
+	const char*name,uid_t uid,gid_t gid,const gid_t*groups,size_t group_count,pid_t pid,int access){
+	return namespace_select(registry,name,uid,gid,groups,group_count,pid,access);
 }
 
 void confd_namespace_mark_dirty(confd_namespace*ns){
@@ -329,18 +348,20 @@ static int names_compare(const void*a,const void*b){
 }
 
 static ipcbus_value*namespace_get(confd_namespace*ns,const char*path,bool list,unsigned depth,
-	uid_t uid,gid_t gid){
+	uid_t uid,gid_t gid,const gid_t*groups,size_t group_count){
 	confd_node*node;
 	namespace_names names={0};
 	ipcbus_value*result=NULL;
 	if(depth>CONFD_NAMESPACE_LAYERS){errno=ELOOP;return NULL;}
-	if(!namespace_access(ns,uid,gid,4)){errno=EACCES;return NULL;}
+	if(!namespace_access(ns,uid,gid,groups,group_count,4)){errno=EACCES;return NULL;}
 	ns->store->uid=uid;ns->store->gid=gid;
+	ns->store->ngroups=group_count>IPCBUS_MAX_GROUPS?IPCBUS_MAX_GROUPS:group_count;
+	if(ns->store->ngroups)memcpy(ns->store->groups,groups,ns->store->ngroups*sizeof(*groups));
 	node=confd_lookup_all(ns->store,path,4);
 	if(!node){
 		if(errno!=ENOENT)return NULL;
 		for(size_t i=0;i<ns->parent_count;i++){
-			result=namespace_get(ns->parents[i],path,list,depth+1,uid,gid);
+			result=namespace_get(ns->parents[i],path,list,depth+1,uid,gid,groups,group_count);
 			if(result)return result;
 			if(errno!=ENOENT)return NULL;
 		}
@@ -354,7 +375,7 @@ static ipcbus_value*namespace_get(confd_namespace*ns,const char*path,bool list,u
 	if(!confd_access(ns->store,node,1)){errno=EACCES;return NULL;}
 	/* For parents first, the highest-priority parent last, then local overrides. */
 	for(size_t i=ns->parent_count;i>0;i--){
-		ipcbus_value*parent=namespace_get(ns->parents[i-1],path,true,depth+1,uid,gid);
+		ipcbus_value*parent=namespace_get(ns->parents[i-1],path,true,depth+1,uid,gid,groups,group_count);
 		if(!parent){
 			if(errno==ENOTDIR||errno==ENOENT)continue;
 			names_free(&names);return NULL;
@@ -384,17 +405,17 @@ static ipcbus_value*namespace_get(confd_namespace*ns,const char*path,bool list,u
 				directory=local->directory;found=true;
 			}else{
 				for(size_t p=0;p<ns->parent_count&&!found;p++){
-					ipcbus_value*parent=namespace_get(ns->parents[p],child,true,depth+1,uid,gid);
+					ipcbus_value*parent=namespace_get(ns->parents[p],child,true,depth+1,uid,gid,groups,group_count);
 					if(parent){directory=true;found=true;ipcbus_value_free(parent);}
 					else if(errno==ENOTDIR){
-						parent=namespace_get(ns->parents[p],child,false,depth+1,uid,gid);
+						parent=namespace_get(ns->parents[p],child,false,depth+1,uid,gid,groups,group_count);
 						if(parent){directory=false;found=true;ipcbus_value_free(parent);}
 					}
 				}
 			}
 			if(!found)continue;
 			value=ipcbus_value_bool(directory);
-		}else value=namespace_get(ns,child,false,depth+1,uid,gid);
+		}else value=namespace_get(ns,child,false,depth+1,uid,gid,groups,group_count);
 		if(!value)continue;
 		if(ipcbus_value_set(result,names.items[i],value)<0){ipcbus_value_free(value);goto fail;}
 	}
@@ -406,7 +427,8 @@ fail:
 
 ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list){
 	if(!ns){errno=EINVAL;return NULL;}
-	return namespace_get(ns,path,list,0,ns->store->uid,ns->store->gid);
+	return namespace_get(ns,path,list,0,ns->store->uid,ns->store->gid,
+		ns->store->groups,ns->store->ngroups);
 }
 
 ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid){
@@ -440,13 +462,14 @@ ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid){
 	return value;
 }
 
-ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid){
+ipcbus_value*confd_namespace_list_groups(confd_namespace_registry*registry,uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,pid_t pid){
 	ipcbus_value*list=ipcbus_value_array();
 	if(!list)return NULL;
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		ipcbus_value*info;
 		confd_client*client;
-		if(!namespace_access(ns,uid,gid,4))continue;
+		if(!namespace_access(ns,uid,gid,groups,group_count,4))continue;
 		if(uid&&namespace_prefix("app",ns->name)){
 			client=confd_namespace_client(registry,pid,uid);
 			if(!client||strcmp(client->namespace_name,ns->name))continue;
@@ -456,6 +479,10 @@ ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gi
 		if(ipcbus_value_append(list,info)<0){ipcbus_value_free(info);ipcbus_value_free(list);return NULL;}
 	}
 	return list;
+}
+
+ipcbus_value*confd_namespace_list(confd_namespace_registry*registry,uid_t uid,gid_t gid,pid_t pid){
+	return confd_namespace_list_groups(registry,uid,gid,NULL,0,pid);
 }
 
 confd_namespace*confd_namespace_create(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid,

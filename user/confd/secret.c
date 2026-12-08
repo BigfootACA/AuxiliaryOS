@@ -156,7 +156,7 @@ static void write_entry(ipcbus_writer*w,const secret_entry*e){
 }
 
 static bool allowed(const secret_entry*e,const ipcbus_message*m,unsigned access){
-	unsigned shift=m->uid==e->uid?6:m->gid==e->gid?3:0;
+	unsigned shift=m->uid==e->uid?6:ipcbus_peer_in_group(m,e->gid)?3:0;
 	if(!m->uid||((e->mode>>shift)&access)==access)return true;
 	if(access==4)for(size_t i=0;i<e->count;i++)if(e->readers[i]==m->uid)return true;
 	return false;
@@ -718,6 +718,8 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	ipcbus_writer_init(&w,response,CONF_SECRET_MAX+32);
 	if(!strcmp(method,"Status")){
 #ifdef CONFD_SECRET_TEST
+		if(m->uid&&path&&(!strcmp(path,"/hash-calls")||
+			!strncmp(path,"/test-",6))){errno=EACCES;goto done;}
 		if(path&&!strcmp(path,"/hash-calls"))ipcbus_write_int(&w,confd_secret_hash_calls);
 		else if(path&&!strcmp(path,"/test-reset-rates")){
 			test_reset(s);ipcbus_write_int(&w,0);
@@ -829,7 +831,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		if(!number(m->value,"uid",&uid)||!number(m->value,"gid",&gid)||!number(m->value,"mode",&mode)||
 			mode&~0666U||ipcbus_view_type(readers)!=IPCBUS_TYPE_ARRAY||
 			ipcbus_view_count(readers)>CONF_SECRET_READERS){errno=EINVAL;goto done;}
-		if(m->uid&&(uid!=e.uid||(gid!=e.gid&&gid!=m->gid))){errno=EACCES;goto done;}
+		if(m->uid&&(uid!=e.uid||(gid!=e.gid&&!ipcbus_peer_in_group(m,gid)))){errno=EACCES;goto done;}
 		e.uid=uid;e.gid=gid;e.mode=mode;e.count=ipcbus_view_count(readers);
 		for(size_t i=0;i<e.count;i++){
 			int64_t id;

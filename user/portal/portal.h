@@ -123,6 +123,8 @@ extern int32_t portal_notify(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 extern void portal_notify_flush(portal*service);
 extern int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,
 	portal_user_credential*credential);
+extern int portal_credential_resolve_groups(uid_t uid,gid_t gid,
+	const gid_t*groups,size_t group_count,portal_user_credential*credential);
 extern int portal_credential_open(const portal_user_credential*credential,
 	const char*path,int flags,mode_t mode);
 extern int portal_credential_openat(const portal_user_credential*credential,
