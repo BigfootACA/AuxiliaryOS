@@ -213,6 +213,7 @@ bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
+qcom-dpu-large-smp1 qcom-dpu-animation-smp1
 multiuser-catalog gui-shell-prefs wallpaperd wallpaper-shell product-programs
 media-gst crypto-user gesture-seat-ownership
 review-b1-smp1 review-b1-smp4 of-api-smp1 of-api-smp4
@@ -333,6 +334,7 @@ VALID_GROUPS="$VALID_GROUPS dwc3-handoff"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
+VALID_GROUPS="$VALID_GROUPS qcom-dpu"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS bootctrl"
@@ -1055,6 +1057,7 @@ run_case(){
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
+		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
 		emulated-input)memory=256;;
@@ -3480,6 +3483,21 @@ if group_selected qcom-dsi;then
 	expect_in "qcom-dsi" "$LOGDIR/qcom-dsi.log" \
 		'=== Qualcomm display DT self test: [1-9][0-9]* passed, 0 failed ===' \
 		"downstream display DT resources remain supported"
+fi
+
+if group_runs_case qcom-dpu-large-smp1;then
+	run_case "qcom-dpu-large-smp1" 1 yes \
+		"loglevel=6 bootlogo=0 driver_selftest=qcom-dpu-large kernel_only_test"
+	expect_in "qcom-dpu-large-smp1" "$LOGDIR/qcom-dpu-large-smp1.log" \
+		'DPU large scanout self test: [1-9][0-9]* passed, 0 failed, result 0' \
+		"large DPU scanout runs with its required memory budget"
+fi
+if group_runs_case qcom-dpu-animation-smp1;then
+	run_case "qcom-dpu-animation-smp1" 1 yes \
+		"loglevel=6 driver_selftest=qcom-dpu-animation kernel_only_test"
+	expect_in "qcom-dpu-animation-smp1" "$LOGDIR/qcom-dpu-animation-smp1.log" \
+		'DPU animated scanout self test: [1-9][0-9]* passed, 0 failed, result 0' \
+		"DPU animation runs with its required memory budget"
 fi
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
