@@ -49,7 +49,7 @@ extern bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*con
 #if defined(__aarch64__)
 /* Once per image: if caller is in a Windows loader, patch the kernel errata
  * this platform needs into it. See arm64/nt-errata.c. */
-extern void efi_nt_errata_patch(efi_execution*image,uint64_t caller);
+extern unsigned efi_nt_errata_patch(efi_execution*image,uint64_t caller);
 #endif
 extern bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status);
 

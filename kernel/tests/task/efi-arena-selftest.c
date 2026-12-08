@@ -8,6 +8,12 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/notifier.h>
 
+#if defined(__aarch64__)
+extern bool efi_nt_errata_test_locate(efi_domain*domain,uint64_t caller,uint64_t*base,uint64_t*size);
+extern unsigned efi_nt_errata_patch(efi_execution*image,uint64_t caller);
+extern const uint8_t efi_nt_errata_blob[],efi_nt_errata_blob_end[];
+#endif
+
 #define ARENA_TEST_PAGES 4099U
 
 static unsigned passed,failed;
@@ -172,6 +178,83 @@ static void boundary_allocations(efi_domain*domain){
 	check(efi_domain_free_pages(domain,first,4)==EFI_SUCCESS,"rollback preserves the suffix allocation for its original owner");
 }
 
+#if defined(__aarch64__)
+static void cross_arena_loader(void){
+	efi_domain*domain=efi_domain_create(7,EFI_EXECUTION_EL0);
+	uintn_t first=0,second=0;
+	bool passed_scan=false;
+	if(!check(domain!=NULL,"create a loader scan fixture"))return;
+	if(!check(adjacent_arenas(domain,&first),"allocate adjacent loader arenas"))goto done;
+	second=first+4*PAGE_SIZE;
+	uint32_t dos=UINT32_C(0x5a4d),nt_offset=0x80,signature=UINT32_C(0x4550),image_size=8*PAGE_SIZE;
+	check(!mm_copy_to_user(domain->mm,first,&dos,sizeof(dos))&&
+		!mm_copy_to_user(domain->mm,first+0x3c,&nt_offset,sizeof(nt_offset))&&
+		!mm_copy_to_user(domain->mm,first+0x80,&signature,sizeof(signature))&&
+		!mm_copy_to_user(domain->mm,first+0x80+0x50,&image_size,sizeof(image_size))&&
+		!mm_copy_to_user(domain->mm,first+0x80+0x04,&(uint32_t){UINT32_C(0xaa64)|(UINT32_C(1)<<16)},sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x80+0x12,&(uint32_t){UINT32_C(0xf0)<<16},sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x188+8,&(uint32_t){0x500},sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x188+12,&(uint32_t){0x1000},sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x188+36,&(uint32_t){UINT32_C(0x20000000)},sizeof(uint32_t)),
+		"construct a PE header at the first arena boundary");
+	uint64_t base=0,size=0;
+	passed_scan=efi_nt_errata_test_locate(domain,first+6*PAGE_SIZE,&base,&size)&&base==first&&size==image_size;
+	check(passed_scan,
+		"locate a loader whose image spans two Runtime arenas");
+	uint64_t function=first+0x1080,slack=first+0x1500;
+	uint32_t call=UINT32_C(0x94000000),next=UINT32_C(0xD2800002),patched=0;
+	uint32_t actlr_read=UINT32_C(0xD5381027),actlr_write=UINT32_C(0xD5181027);
+	check(!mm_copy_to_user(domain->mm,first+0x1010,&actlr_read,sizeof(actlr_read))&&
+		!mm_copy_to_user(domain->mm,first+0x1014,&actlr_write,sizeof(actlr_write)),
+		"place both ACTLR_EL1 access forms in the cross-arena loader");
+	check(!mm_copy_to_user(domain->mm,function,&call,sizeof(call))&&
+		!mm_copy_to_user(domain->mm,function+sizeof(call),&next,sizeof(next))&&
+		!mm_copy_to_user(domain->mm,first+0x1000,&(uint32_t){UINT32_C(0xfeedface)},sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x107c,&(uint32_t){UINT32_C(0xc001d00d)},sizeof(uint32_t)),
+		"place the transfer call in the cross-arena loader");
+	efi_execution*image=zalloc(sizeof(*image));
+	check(image!=NULL,"allocate a production errata patch fixture");
+	if(image)image->domain=domain;
+	unsigned actlr=image?efi_nt_errata_patch(image,first+6*PAGE_SIZE):0;
+	uint32_t patched_read=0,patched_write=0;
+	check(actlr==2&&
+		!mm_copy_from_user(domain->mm,&patched_read,first+0x1010,sizeof(patched_read))&&
+		!mm_copy_from_user(domain->mm,&patched_write,first+0x1014,sizeof(patched_write))&&
+		patched_read==UINT32_C(0xD2800007)&&patched_write==UINT32_C(0xD503201F),
+		"errata patch replaces both ACTLR_EL1 forms and reports two successes");
+	check(!mm_copy_from_user(domain->mm,&patched,function,sizeof(patched))&&patched!=call,
+		"production errata patch redirects a cross-arena loader call");
+	uint32_t return_branch=0,head=0,tail=0;
+	size_t blob=efi_nt_errata_blob_end-efi_nt_errata_blob;
+	uint32_t expected_return=UINT32_C(0x14000000)|((uint32_t)((int64_t)(function-(slack+blob))/4)&UINT32_C(0x3ffffff));
+	check(!mm_copy_from_user(domain->mm,&head,slack,sizeof(head))&&
+		!mm_copy_from_user(domain->mm,&return_branch,slack+blob,sizeof(return_branch))&&
+		!mm_copy_from_user(domain->mm,&tail,first+0x107c,sizeof(tail))&&head!=0&&return_branch==expected_return&&
+		tail==UINT32_C(0xc001d00d),"errata blob uses executable section slack and returns to the original transfer");
+	uint32_t short_section=0xffc;
+	uint8_t zeros[512]={0};
+	check(blob+sizeof(uint32_t)<=sizeof(zeros)&&
+		!mm_copy_to_user(domain->mm,slack,zeros,blob+sizeof(uint32_t))&&
+		!mm_copy_to_user(domain->mm,first+0x188+8,&short_section,sizeof(short_section))&&
+		!mm_copy_to_user(domain->mm,function,&call,sizeof(call)),"prepare a loader with insufficient executable slack");
+	if(image)image->nt_errata=false;
+	actlr=image?efi_nt_errata_patch(image,first+6*PAGE_SIZE):1;
+	check(actlr==0&&!mm_copy_from_user(domain->mm,&patched,function,sizeof(patched))&&patched==call,
+		"errata patch rejects executable sections without enough slack");
+	free(image);
+	bool rejected=efi_domain_free_pages(domain,first+7*PAGE_SIZE,1)==EFI_SUCCESS&&
+		!efi_nt_errata_test_locate(domain,first+6*PAGE_SIZE,&base,&size);
+	check(rejected,"reject a loader image with a free page in its span");
+	if(passed_scan&&rejected)
+		log_info("EFI arena cross-arena loader scan passed");
+done:
+	if(first)efi_domain_free_pages(domain,first,4);
+	if(second)efi_domain_free_pages(domain,second+PAGE_SIZE,2);
+	efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+}
+#endif
+
 static void release_domain(void*context){
 	efi_domain_unref(context);
 }
@@ -207,6 +290,9 @@ static int arena_selftest(void){
 	if(check(domain&&foreign,"create separate arena lifecycle fixtures")){
 		large_allocations(domain,foreign);
 		boundary_allocations(domain);
+#if defined(__aarch64__)
+		cross_arena_loader();
+#endif
 		uintn_t address=0;
 		mm_struct*mm=efi_domain_mm_get(domain);
 		check(mm&&efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,ARENA_TEST_PAGES,&address)==EFI_SUCCESS,

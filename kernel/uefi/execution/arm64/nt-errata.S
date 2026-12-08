@@ -125,5 +125,5 @@ efi_nt_errata_blob:
 .Ldone:
 	dsb ish
 	isb
-	/* Falls into OslArm64TransferToKernel, placed right after the copy. */
+	/* The host places a branch back to OslArm64TransferToKernel after the copy. */
 efi_nt_errata_blob_end:
