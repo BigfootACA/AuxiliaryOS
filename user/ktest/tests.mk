@@ -896,6 +896,13 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-sched.c.o
 	@$(call objcopy-applet,ktest_main)
 ktests-aggregates += $(O)/user/ktests/ktest.o
 ktests-libs += $(O)/user/libyaml.so $(O)/user/libcjson.so
+
+$(O)/user/ktests/window-latency.o: $(O)/user/ktests/obj/user/ktest/window-latency.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,window_latency_main)
+ktests-aggregates += $(O)/user/ktests/window-latency.o
 ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
 ktests-libs += $(O)/user/libfuse3.so

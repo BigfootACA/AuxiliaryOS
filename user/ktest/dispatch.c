@@ -122,6 +122,7 @@ int uefi_dxe_load_selftest_main(int argc,char**argv);
 int wifi_test_main(int argc,char**argv);
 int window_manager_selftest_main(int argc,char**argv);
 int window_manager_activation_selftest_main(int argc,char**argv);
+int window_latency_main(int argc,char**argv);
 int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 int desktop_smoke_authorization_main(int argc, char **argv);
@@ -253,6 +254,7 @@ static const multicall_applet applets[]={
 	{"wifi-test",wifi_test_main},
 	{"window-manager-selftest",window_manager_selftest_main},
 	{"window-manager-activation-selftest",window_manager_activation_selftest_main},
+	{"window-latency",window_latency_main},
 	{"xml-demo",xml_demo_main},
 	{"xml-demo-selftest",xml_demo_selftest_main},
 	{NULL,NULL},

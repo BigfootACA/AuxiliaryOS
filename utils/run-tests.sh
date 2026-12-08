@@ -230,6 +230,7 @@ VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
 VALID_GROUPS="$VALID_GROUPS review-sched"
 VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
+VALID_GROUPS="$VALID_GROUPS timer-latency"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
@@ -245,7 +246,7 @@ memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-self
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
@@ -348,6 +349,7 @@ case_groups(){
 		hive-parsing|hive)printf '%s\n' hive;;
 		registry-editor|registry)printf '%s\n' registry;;
 		window-manager|window)printf '%s\n' window;;
+		window-latency)printf '%s\n' timer-latency;;
 		ff-focus-buttons|ff)printf '%s\n' ff;;
 		gui-lvgl|gui-accessibility|gui-gfx2d|gui)printf '%s\n' gui;;
 		bootmgrd-startup|bootmgrd-selftest|bootmgrd-writer|bootmgrd)printf '%s\n' bootmgrd;;
@@ -1101,7 +1103,7 @@ run_case(){
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
 		desktop-shell-network|desktop-shell-principal)memory=256;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
-		window-manager|window-caps)memory=512;;
+		window-manager|window-caps|window-latency)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
 		fuse)memory=256;;
@@ -4602,6 +4604,12 @@ run_case "window-caps" 1 yes \
 expect_in "window-caps" "$LOGDIR/window-caps.log" \
 	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
 	'repeated Caps calls retain borrowed form-factor strings without memory growth'
+
+run_case "window-latency" 1 yes \
+	"loglevel=6 rdinit=/bin/window-latency poweroff_after_test" gpu
+expect_in "window-latency" "$LOGDIR/window-latency.log" \
+	'window-timer-latency: max_timer_gap_ms=' \
+	'window IPCBUS methods report timer latency measurements'
 
 for splitwin_smp in 1 4;do
 	splitwin_case="splitwin-scene-smp$splitwin_smp"
