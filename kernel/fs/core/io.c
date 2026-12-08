@@ -126,10 +126,6 @@ int file_write_at(
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true)){
 		r=buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
-		if(writes&&*writes){
-			int wb=file_mark_writeback(fo,*writes);
-			if(!r)r=wb;
-		}
 		return r;
 	}
 	if((r=security_file_permission(fo,FILE_WRITE)))return r;
@@ -284,10 +280,6 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true)){
 		ret=buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
-		if(writes&&*writes){
-			int wb=file_mark_writeback(fo,*writes);
-			if(!ret)ret=wb;
-		}
 		return ret;
 	}
 	if((ret=security_file_permission(fo,FILE_WRITE)))return ret;

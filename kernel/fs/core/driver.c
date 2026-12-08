@@ -2357,6 +2357,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0)goto done;
+	/* Flush file-backed writeback before counting hidden file references. */
+	if(unlikely((r=writeback_global_sync())!=0))goto done;
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
 		spinlock_unlock(&mount_lock);

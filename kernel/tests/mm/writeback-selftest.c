@@ -452,28 +452,28 @@ static void production_path_test(void){
 		return;
 	}
 	mounted=true;
+	check(!set_property("DirtyExpireMillis",60000)&&
+		!set_property("DirtyWritebackMillis",60000),
+		"hold VFS writeback queued for the path checks");
 	check(file_open(NULL,&fo,"/usr/lib/writeback-selftest",FILE_RW|FILE_CREATE)==0,
 		"open a writable file through the VFS");
 	if(!fo)goto done;
 	check(!file_write(fo,"a",1,&written)&&written==1&&
-		writeback_global_dirty_pages()>baseline,
+		writeback_global_dirty_pages()==baseline+1,
 		"a VFS write enters delayed writeback");
 	check(!file_fsync(fo,0,INT64_MAX,false)&&
 		writeback_global_dirty_pages()==0,
 		"file fsync drains the global dirty queue");
 	written=0;
 	check(!file_write(fo,"b",1,&written)&&written==1&&
-		writeback_global_dirty_pages()>baseline,
+		writeback_global_dirty_pages()==baseline+1,
 		"a second VFS write is queued");
 	check(!filesystem_sync_all()&&writeback_global_dirty_pages()==0,
 		"filesystem sync drains VFS writeback");
 	written=0;
 	check(!file_write(fo,"c",1,&written)&&written==1&&
-		writeback_global_dirty_pages()>baseline,
+		writeback_global_dirty_pages()==baseline+1,
 		"a third VFS write is queued before unmount");
-	check(!file_fsync(fo,0,INT64_MAX,false)&&
-		writeback_global_dirty_pages()==0,
-		"the open file is clean before unmounting its filesystem");
 	file_unref(fo),fo=NULL;
 	check(!writeback_global_mark_dirty(&pending,1,write_entry,&callback),
 		"admit a pending entry for the unmount barrier");
@@ -485,6 +485,8 @@ done:
 	if(fo)file_unref(fo);
 	if(mounted)check(!filesystem_umount(mount),"unmount the writeback fixture");
 	if(mount)file_unref(mount);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void file_error_path_test(void){
