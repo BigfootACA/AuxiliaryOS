@@ -271,18 +271,19 @@ successful, active=0, and unbootable=0 under the committed target state.
 
 The production `write-image` command defaults to the same dry-run gate. A
 RAM inspection image rejects `--execute`; a persistent image requires the
-explicit flag and a signed four-field slot manifest. `bootctrl --execute`
-also requires root ownership of `/auxos_meta/auxinstall/slot-write-authorized`,
-mode `0600`, with the exact content `AUXSLOT-WRITE` followed by a newline.
-The marker is the persistent-image write capability; no build-time switch
-authorizes slot writes. Its AuxiliaryOS path uses the same closed-world target
-policy and stages the target boot entry as unbootable before the first payload
-write.
+explicit flag and a signed four-field slot manifest. Every persistent
+`bootctrl --execute` path requires the caller's effective `CAP_SYS_BOOT`; root
+without that capability is rejected. No build-time switch or filesystem
+marker authorizes slot writes. `bootctrl stage-verified a|b --execute` is the
+production writer for `aux_slot_plan_new_install()`: it leaves the target
+inactive and unbootable before the first payload write.
 
 The production `bootctrl activate-verified a|b --execute` path consumes only
 a target that was staged unbootable and has passed payload verification. It
 uses the same journaled GPT plus UFS transaction and keeps the Android slot
-bootable until the final verified activation.
+bootable until the final verified activation. `bootctrl boot-failed
+--execute` is the production retry-decrement and fallback path when a trial
+slot fails before completion.
 
 The Qualcomm driver implements UFS `READ ATTRIBUTE` and `WRITE ATTRIBUTE` for
 only `bBootLunEn`. It rejects every other IDN, index, selector, and write

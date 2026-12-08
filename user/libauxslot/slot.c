@@ -176,8 +176,15 @@ int aux_slot_plan_reboot_other(const uint64_t current[AUX_SLOT_COUNT],
 	};
 	transaction->new_attributes[source_slot] =
 		aux_slot_one_shot_attributes(current[source_slot], false, false);
-	transaction->new_attributes[target_slot] =
-		aux_slot_one_shot_attributes(current[target_slot], true, true);
+	{
+		struct aux_slot_attributes target;
+
+		if (aux_slot_decode_attributes(current[target_slot], &target))
+			return -EPERM;
+		transaction->new_attributes[target_slot] = aux_slot_set_attributes(
+			current[target_slot], 3U, true,
+			target.successful ? 7U : target.retry, target.successful, false);
+	}
 	if (aux_slot_validate_pair(transaction->new_attributes, target_slot))
 		return -EPERM;
 	return 0;

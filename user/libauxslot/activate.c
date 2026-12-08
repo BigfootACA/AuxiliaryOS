@@ -101,12 +101,35 @@ static bool activation_id_matches(const struct aux_slot_activation_record *recor
 		sizeof(record->install_id));
 }
 
+static bool activation_manifest_matches(
+	const struct aux_slot_activation_record *record,
+	const struct aux_slot_activate_req *req)
+{
+	return record && req && !memcmp(record->manifest_sha256,
+		req->manifest_sha256, sizeof(record->manifest_sha256));
+}
+
+static bool pending_activation_stale(
+	const struct aux_slot_transaction_ops *ops,
+	const struct aux_slot_activation_record *record)
+{
+	struct aux_slot_journal_record journal;
+	int error;
+
+	if (!ops || !record || !ops->journal_read)
+		return false;
+	error = ops->journal_read(ops->opaque, &journal);
+	return error == -ENOENT ||
+		(!error && journal.generation < record->generation);
+}
+
 static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
 	unsigned int target)
 {
 	uint64_t attributes[AUX_SLOT_COUNT];
 	uint8_t lun;
 	struct aux_slot_attributes decoded;
+	unsigned int active;
 	int error;
 
 	if (!ops || target >= AUX_SLOT_COUNT || !ops->gpt_read ||
@@ -116,11 +139,25 @@ static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
 	if (error)
 		return error;
 	error = ops->boot_lun_read(ops->opaque, &lun);
-	if (error || lun != target + 1U)
-		return error ? error : -ESTALE;
-	if (aux_slot_decode_attributes(attributes[target], &decoded) ||
-		!decoded.active || decoded.unbootable ||
-		aux_slot_validate_activation_pair(attributes, target))
+	if (error)
+		return error;
+	if (aux_slot_decode_attributes(attributes[target], &decoded))
+		return -EUCLEAN;
+	active = decoded.active ? target : AUX_SLOT_COUNT;
+	if (active >= AUX_SLOT_COUNT)
+		for (unsigned int index = 0; index < AUX_SLOT_COUNT; index++) {
+			if (index == target ||
+				aux_slot_decode_attributes(attributes[index], &decoded))
+				continue;
+			if (decoded.active) {
+				active = index;
+				break;
+			}
+		}
+	if (active >= AUX_SLOT_COUNT || lun != active + 1U ||
+		aux_slot_validate_pair(attributes, active))
+		return -EUCLEAN;
+	if (active == target && decoded.unbootable)
 		return -EUCLEAN;
 	return 0;
 }
@@ -349,12 +386,21 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 	if (have_activation) {
 		if (!activation_matches(activation, req, target)) {
 			if (activation->state == AUX_SLOT_ACTIVATION_PENDING) {
+				if (pending_activation_stale(operations, activation)) {
+					have_activation = false;
+					resume = false;
+				} else {
 				int status = activation_id_matches(activation, req) ?
 					EINVAL : EBUSY;
 
 				return activation_finish(state, public_error(status));
+				}
 			}
-			if (activation_id_matches(activation, req))
+			if (have_activation && activation_id_matches(activation, req) &&
+				!activation_manifest_matches(activation, req))
+				return activation_finish(state, public_error(EINVAL));
+			if (have_activation && activation_id_matches(activation, req) &&
+				activation->target_slot == target)
 				return activation_finish(state, public_error(EINVAL));
 		} else if (activation->state == AUX_SLOT_ACTIVATION_COMPLETE) {
 			if (!req->operations) {
@@ -387,6 +433,18 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 		uint64_t generation = have_activation ? activation->generation + 1U : 1U;
 		struct aux_slot_journal_record previous;
 
+		/* Validate the old completion and the new target before replacing AUXACT1. */
+		if (have_activation && activation->state == AUX_SLOT_ACTIVATION_COMPLETE) {
+			error = activation_complete_state(operations,
+				activation->target_slot);
+			if (error)
+				return activation_finish(state, public_error(EIO));
+		}
+		error = activation_plan(operations, target, transaction);
+		if (error)
+			return activation_finish(state,
+				public_error(map_transaction_error(error)));
+
 		if (operations->journal_read &&
 			!operations->journal_read(operations->opaque, &previous) &&
 			previous.generation >= generation)
@@ -404,10 +462,13 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 		else
 			error = -ENOTSUP;
 		if (!error) {
-				if (journal->target_slot != target ||
+				if (journal->generation < activation->generation) {
+					/* The pending record may predate a lost first journal write. */
+					resume = false;
+					error = 0;
+				} else if (journal->target_slot != target ||
 					journal->source_slot >= AUX_SLOT_COUNT ||
-					journal->source_slot == target ||
-					journal->generation < activation->generation) {
+					journal->source_slot == target) {
 					error = -EUCLEAN;
 				} else if (journal->stage >= AUX_SLOT_STAGE_RECOVERY) {
 				error = activation_plan(operations, target, transaction);

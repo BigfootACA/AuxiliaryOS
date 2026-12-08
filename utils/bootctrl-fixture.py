@@ -72,13 +72,15 @@ def main(action, prefix, mode):
     for index, slot in enumerate(slots):
         path = Path(f"{prefix}-{slot}.img")
         attrs = ATTRS[index]
+        if auto and slot == "a":
+            attrs &= ~UNBOOTABLE
+            if action == "check" and mode != "single":
+                attrs = 0x1027000000000001
         if action == "check":
-            if not index:
-                attrs = (attrs | SUCCESS) & ~UNBOOTABLE
-                if not auto:
-                    attrs = (attrs & ~((3 << 48) | (1 << 50))) | (2 << 48)
+            if not index and not auto:
+                attrs = 0x1047000000000001
             elif not auto:
-                attrs = 0x403f000000000004
+                attrs = 0x4080000000000004
         expected = image(slot, 512 if not index else 4096, attrs, auto)
         if action == "make":
             path.write_bytes(expected)

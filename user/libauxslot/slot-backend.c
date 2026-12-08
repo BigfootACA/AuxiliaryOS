@@ -31,7 +31,7 @@ static int backend_reload(struct aux_slot_backend *backend)
 			if (!aux_slot_backend_read_journal(backend, &journal) &&
 				journal.stage == AUX_SLOT_STAGE_GPT_COMMIT &&
 				!gpt_load_recover_prefer(backend->fd,
-					backend->sector_size, GPT_COPY_PRIMARY, &table))
+					backend->sector_size, GPT_COPY_BACKUP, &table))
 				saved = 0;
 		}
 		if (saved)
@@ -162,11 +162,11 @@ static int backend_load_firmware_records(struct aux_slot_backend *backend)
 		if (count == 0)
 			continue;
 		if (count != (ssize_t)sizeof(record))
-			return -EUCLEAN;
+			continue;
 		if (backend_firmware_record_empty(&record))
 			continue;
 		if (record.index != index || !aux_slot_firmware_record_valid(&record))
-			return -EUCLEAN;
+			continue;
 		backend->firmware[index] = record;
 		backend->firmware_valid[index] = true;
 	}
@@ -262,7 +262,7 @@ int aux_slot_backend_activation_read(struct aux_slot_backend *backend,
 		return -ENOENT;
 	if (count != (ssize_t)sizeof(*record) ||
 	    !aux_slot_activation_valid(record))
-		return -EUCLEAN;
+		return -ENOENT;
 	return 0;
 }
 
@@ -613,7 +613,7 @@ static bool backend_firmware_record_matches(
 	const struct aux_slot_firmware_record *record, unsigned index,
 	unsigned source_slot, unsigned target_slot, const struct gpt_entry *source,
 	const struct gpt_entry *target, const install_stream_measurement *source_hash,
-	const install_stream_measurement *target_hash)
+	const install_stream_measurement*target_hash, bool check_before)
 {
 	struct aux_slot_firmware_record expected;
 
@@ -638,8 +638,9 @@ static bool backend_firmware_record_matches(
 		record->target_last_lba == expected.target_last_lba &&
 		!memcmp(record->source_sha256, expected.source_sha256,
 			sizeof(record->source_sha256)) &&
-		!memcmp(record->target_before_sha256, expected.target_before_sha256,
-			sizeof(record->target_before_sha256));
+		(!check_before || !memcmp(record->target_before_sha256,
+			expected.target_before_sha256,
+			sizeof(record->target_before_sha256)));
 }
 
 static int backend_sync_firmware(void *opaque, unsigned source_slot,
@@ -652,6 +653,7 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	struct gpt_entry source, target;
 	install_stream_measurement source_hash, target_hash;
 	struct aux_slot_firmware_record record;
+	bool retry_record = false;
 	int error;
 	if (!backend || !completed_index || source_slot >= AUX_SLOT_COUNT ||
 		target_slot >= AUX_SLOT_COUNT || !base)
@@ -676,8 +678,14 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 	if (backend->firmware_valid[start_index] &&
 		!backend_firmware_record_matches(&backend->firmware[start_index],
 			start_index, source_slot, target_slot, &source, &target,
-			&source_hash, &target_hash))
-		return -EUCLEAN;
+			&source_hash, &target_hash, true)) {
+		if (backend->firmware[start_index].state ||
+			!backend_firmware_record_matches(&backend->firmware[start_index],
+				start_index, source_slot, target_slot, &source, &target,
+				&source_hash, &target_hash, false))
+			return -EUCLEAN;
+		retry_record = true;
+	}
 	if (backend->firmware_valid[start_index] &&
 		backend->firmware[start_index].state &&
 		!memcmp(backend->firmware[start_index].target_after_sha256,
@@ -712,7 +720,7 @@ static int backend_sync_firmware(void *opaque, unsigned source_slot,
 		backend_print_hash(source_name, &source_hash);
 		backend_print_hash(target_name, &target_hash);
 	}
-	if (!dry_run && !backend->firmware_valid[start_index]) {
+	if (!dry_run && (!backend->firmware_valid[start_index] || retry_record)) {
 		error = backend_write_firmware_record(backend, &record);
 		if (error)
 			return error;

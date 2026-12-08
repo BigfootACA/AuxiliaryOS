@@ -16,7 +16,7 @@ caller never implements GPT or UFS callbacks.
 
 Before changing GPT attributes or `bBootLunEn`, the library reads and checks
 all five target ranges against the request. The target must already be staged
-inactive and unbootable by the image writer. It then uses the existing
+inactive and unbootable by `bootctrl stage-verified`. It then uses the existing
 verified-activation planner and transaction runner, preserving the Android
 fallback until GPT and UFS readback complete.
 

@@ -15,3 +15,4 @@ target-user-auxslot-selftest += $(O)/user/libauxslot/tests/selftest.c.o \
 	$(O)/user/libgpt.so \
 	$(O)/user/libinstall.so
 $(O)/user/auxslot-selftest.elf: $(target-user-auxslot-selftest)
+target-user += $(O)/user/auxslot-selftest.stripped.elf

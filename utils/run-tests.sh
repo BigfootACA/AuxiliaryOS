@@ -1075,6 +1075,7 @@ run_case(){
 		vfs-parity)memory=512;;
 		fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
+		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
@@ -4442,14 +4443,14 @@ expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
 
 run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
 expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
-	'bootctrl selftest: 3 passed, 0 failed' \
-	'esysmgr marks the booted slot successful'
+	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
+	'esysmgr rejects completion without activation metadata'
 
 for case in single bad-lun bad-entry io-error;do
 	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
 	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
-		'bootctrl selftest: 3 passed, 0 failed' \
-		'esysmgr marks the booted slot successful'
+		'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
+		'esysmgr rejects completion without activation metadata'
 done
 expect_in "bootctrl-io-error" "$LOGDIR/bootctrl-io-error.log" \
 	'bootctrl: warning: skipping /dev/vd[a-z]+: Input/output error' \

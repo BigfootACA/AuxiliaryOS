@@ -17,6 +17,8 @@
 
 #define BOOT_A UINT64_C(0x10af000000000001)
 #define BOOT_A_OK UINT64_C(0x106f000000000001)
+#define BOOT_A_AUTO UINT64_C(0x102f000000000001)
+#define BOOT_A_AUTO_RETRY UINT64_C(0x1027000000000001)
 
 static unsigned failures,checks,write_count,fail_write;
 static uint64_t first_offset;
@@ -68,28 +70,6 @@ static bool status(const char*path,uint64_t attributes){
 	return read_boot_entry(path,&entry)&&entry.attributes==attributes;
 }
 
-static bool boot_completed(void){
-	int bus=ipcbus_create();
-	if(bus<0)return false;
-	ipcbus_writer query={0};
-	ipcbus_result result={0};
-	ipcbus_writer_init(&query,NULL,0);
-	ipcbus_write_map_begin(&query);
-	ipcbus_write_key(&query,"name");
-	ipcbus_write_string(&query,"bootctrl");
-	ipcbus_write_map_end(&query);
-	bool ok=false;
-	if(ipcbus_call_method_writer(bus,"/system/esysmgr","Get",&query,&result)==0&&result.status==0){
-		const char*state=ipcbus_view_string(ipcbus_view_get(result.value,"status"),NULL);
-		/* An esysmgr once unit reaches started only after a successful exit. */
-		ok=state&&!strcmp(state,"started");
-	}
-	ipcbus_result_release(bus,&result);
-	ipcbus_writer_fini(&query);
-	ipcbus_destroy(bus);
-	return ok;
-}
-
 static int command(bool as_user,const char*arg1,const char*arg2){
 	pid_t child=fork();
 	if(child<0)return -1;
@@ -101,6 +81,27 @@ static int command(bool as_user,const char*arg1,const char*arg2){
 	}
 	int s;
 	return waitpid(child,&s,0)==child&&WIFEXITED(s)?WEXITSTATUS(s):-1;
+}
+
+static int command3(bool as_user, const char *arg1, const char *arg2,
+	const char *arg3)
+{
+	pid_t child = fork();
+	int s;
+
+	if (child < 0)
+		return -1;
+	if (!child) {
+		char *const args[] = {"bootctrl", (char *)arg1, (char *)arg2,
+			(char *)arg3, NULL};
+
+		if (as_user && setuid(1000) < 0)
+			_exit(126);
+		execv("/bin/bootctrl", args);
+		_exit(127);
+	}
+	return waitpid(child, &s, 0) == child && WIFEXITED(s) ?
+		WEXITSTATUS(s) : -1;
 }
 
 static void set32(uint8_t*p,uint32_t v){
@@ -238,8 +239,12 @@ int main(int argc,char**argv){
 	}
 	if(!boot_a)check(false,"discover the current fixture disk");
 	else if(automatic){
-		check(boot_completed(),"boot-completed exits successfully");
-		check(status(boot_a,BOOT_A_OK),"esysmgr marks the booted slot");
+		check(command3(false, "boot-completed", NULL, NULL) == 1 &&
+			status(boot_a, BOOT_A_AUTO),
+			"production boot-completed rejects missing activation metadata");
+		if (boot_b)
+			check(status(boot_a, BOOT_A_AUTO_RETRY),
+				"automatic boot-completed rolls back a failed trial");
 	}
 	else{
 		(void)mkdir("/run",0755);
@@ -249,12 +254,30 @@ int main(int argc,char**argv){
 			"unprivileged command leaves GPT alone");
 		check(command(false,"--dry-run","mark-successful")==0&&status(boot_a,BOOT_A),
 			"dry run leaves GPT alone");
-		check(command(false,"mark-successful",NULL)==0&&status(boot_a,BOOT_A_OK),
+		check(command3(false, "--execute", "mark-successful", NULL) == 0 &&
+			status(boot_a, BOOT_A_OK),
 			"mark-successful preserves retry and priority and clears unbootable");
-		check(command(false,"mark-successful",NULL)==0&&status(boot_a,BOOT_A_OK),
+		check(command3(false, "--execute", "mark-successful", NULL) == 0 &&
+			status(boot_a, BOOT_A_OK),
 			"repeated mark-successful is idempotent");
-		check(command(false,"set-active","b")==0&&status(boot_b,UINT64_C(0x403f000000000004)),
+		check(command3(false, "--execute", "activate-verified", "b") == 1,
+			"production activate-verified rejects missing signed metadata");
+		check(command3(false, "--execute", "stage-verified", "b") == 1 &&
+			status(boot_b, UINT64_C(0x404a000000000004)),
+			"production staging rejects a cross-disk slot pair");
+		check(command3(false, "--execute", "set-active", "b") == 0 &&
+			status(boot_b, UINT64_C(0x403f000000000004)),
 			"set-active updates the alternate disk");
+		check(command3(false, "--execute", "boot-failed", NULL) == 0 &&
+			status(boot_b, UINT64_C(0x4037000000000004)),
+			"boot-failed decrements the trial retry budget");
+		for (unsigned int retry = 0; retry < 5; retry++)
+			check(command3(false, "--execute", "boot-failed", NULL) == 0,
+				"boot-failed keeps retrying the trial slot");
+		check(command3(false, "--execute", "boot-failed", NULL) == 0 &&
+			status(boot_a, UINT64_C(0x1047000000000001)) &&
+			status(boot_b, UINT64_C(0x4080000000000004)),
+			"boot-failed rolls back to the verified fallback slot");
 	}
 	printf("bootctrl selftest: %u passed, %u failed\n",checks-failures,failures);
 	fflush(stdout);
