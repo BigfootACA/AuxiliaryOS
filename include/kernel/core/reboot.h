@@ -23,6 +23,8 @@ enum kern_reboot_mode{
 	REBOOT_EXECUTE     = 0xdff5ba914b4b4db2ULL,
 };
 extern int kern_reboot(kern_reboot_mode mode);
+/* Flush filesystem and delayed writeback state before an orderly shutdown. */
+extern int kern_reboot_sync_filesystems(void);
 /* A firmware action reports whether a reversible suspend was accepted. */
 extern void kern_reboot_suspend_result(int error);
 #if defined(HAVE_bool)
@@ -44,6 +46,8 @@ extern int kern_reboot_timeout_set(unsigned seconds);
 extern int kern_reboot_timeout_test_arm(unsigned seconds);
 /* Selftests: register and unregister answer EBUSY, as once a reboot has begun. */
 extern void kern_reboot_notify_test_freeze(bool frozen);
+/* Test-only action suppression for non-destructive reboot-path checks. */
+extern void kern_reboot_notify_test_no_action(bool no_action);
 struct kern_reboot_notify_data{
 	kern_reboot_mode mode;
 	uint64_t priority;

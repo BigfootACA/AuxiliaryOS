@@ -30,11 +30,14 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 static int file_writeback_callback(void*private){
 	file*fo=private;
 	fs_driver*drv;
-	if(fo->ops)return fo->ops->sync?fo->ops->sync(fo):0;
-	if(unlikely(!(drv=file_driver(fo))))return EBADF;
-	if(drv->fs_writeback)return drv->fs_writeback(fo,0,INT64_MAX,0);
-	if(drv->fs_fsync)return drv->fs_fsync(fo,0,INT64_MAX,true);
-	return drv->fs_sync?drv->fs_sync(fo->fs):0;
+	int r;
+	if(fo->ops)r=fo->ops->sync?fo->ops->sync(fo):0;
+	else if(unlikely(!(drv=file_driver(fo))))r=EBADF;
+	else if(drv->fs_writeback)r=drv->fs_writeback(fo,0,INT64_MAX,0);
+	else if(drv->fs_fsync)r=drv->fs_fsync(fo,0,INT64_MAX,true);
+	else r=drv->fs_sync?drv->fs_sync(fo->fs):0;
+	if(r)log_warn("writeback failed for %s: %s",fo->fs?fo->fs->name:"?",strerror(r));
+	return r;
 }
 
 static void file_writeback_release(void*private){
@@ -73,8 +76,9 @@ int file_mark_writeback(file*fo,size_t bytes){
 	mutex_unlock(&fo->f_writeback_lock);
 	if(drop_ref)file_unref(fo);
 	if(r==EAGAIN){
-		/* Admission pressure writes the object synchronously. */
-		r=file_writeback(fo,0,INT64_MAX,0);
+		/* Finish existing work before synchronously flushing the unqueued write. */
+		r=writeback_global_sync();
+		if(!r)r=file_writeback_callback(fo);
 	}
 	return r;
 }

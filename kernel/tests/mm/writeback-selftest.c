@@ -2,7 +2,10 @@
 #define TAG "writeback-test"
 #include<defines.h>
 #include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
 #include<kernel/core/log.h>
+#include<kernel/core/reboot.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
@@ -37,6 +40,13 @@ typedef struct redirty_fixture{
 	bool redirtied;
 }redirty_fixture;
 
+typedef struct redirty_pages_fixture{
+	writeback_domain*wb;
+	writeback_entry*entry;
+	unsigned writes,mark_result,over_limit_result,pages_after_mark;
+	bool redirtied;
+}redirty_pages_fixture;
+
 static int redirty_entry(void*private){
 	redirty_fixture*fixture=private;
 	fixture->writes++;
@@ -44,6 +54,22 @@ static int redirty_entry(void*private){
 		fixture->redirtied=true;
 		return writeback_mark_dirty(fixture->wb,fixture->entry,1,
 			redirty_entry,fixture);
+	}
+	return 0;
+}
+
+static int redirty_pages_entry(void*private){
+	redirty_pages_fixture*fixture=private;
+	fixture->writes++;
+	if(!fixture->redirtied){
+		fixture->redirtied=true;
+		fixture->mark_result=writeback_mark_dirty(fixture->wb,fixture->entry,1,
+			redirty_pages_entry,fixture);
+		fixture->pages_after_mark=writeback_dirty_pages(fixture->wb);
+		fixture->over_limit_result=writeback_mark_dirty(fixture->wb,
+			fixture->entry,1,redirty_pages_entry,fixture);
+		if(fixture->mark_result)return fixture->mark_result;
+		if(fixture->over_limit_result!=EAGAIN)return EIO;
 	}
 	return 0;
 }
@@ -74,7 +100,7 @@ static int barrier_first(void*private){
 
 typedef struct file_fixture{
 	int writeback_error;
-	unsigned writes,writebacks;
+	unsigned writes,writebacks,fsyncs;
 }file_fixture;
 
 static int fixture_write(file*fo,const void*data,size_t length,size_t*writes,off_t*pos){
@@ -85,16 +111,16 @@ static int fixture_write(file*fo,const void*data,size_t length,size_t*writes,off
 	return 0;
 }
 
-static int fixture_writeback(file*fo,off_t start,off_t end,unsigned flags){
+static int fixture_fsync(file*fo,off_t start,off_t end,bool datasync){
 	file_fixture*fixture=fo->userdata;
-	(void)start;(void)end;(void)flags;
-	fixture->writebacks++;
+	(void)start;(void)end;(void)datasync;
+	fixture->fsyncs++;
 	return fixture->writeback_error;
 }
 
-static fs_driver file_fixture_driver={
-	.name="writeback-fixture",.fs_write=fixture_write,
-	.fs_writeback=fixture_writeback,
+static fs_driver file_fallback_driver={
+	.name="writeback-fallback-fixture",.fs_write=fixture_write,
+	.fs_fsync=fixture_fsync,
 };
 
 static int set_property(const char*name,int64_t value){
@@ -146,8 +172,8 @@ static void delayed_test(void){
 	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value)&&writeback_dirty_pages(&wb)==1,
 		"dirty entry is admitted and charged");
 	dirtied=entry.dirtied_at;
-	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value)&&writeback_dirty_pages(&wb)==1,
-		"redirtying an entry does not double charge it");
+	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value)&&writeback_dirty_pages(&wb)==2,
+		"successive dirty writes accumulate their page charges");
 	check(value==0,"dirty data is not written synchronously");
 	halfway=dirtied+expiry/2;
 	while(value==0&&timer_read_milliseconds()<halfway)task_msleep(1);
@@ -160,6 +186,24 @@ static void delayed_test(void){
 	check(!writeback_destroy(&wb),"a drained domain can be destroyed");
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
+static void redirty_accounting_test(void){
+	writeback_domain wb={0};
+	writeback_entry entry={0};
+	redirty_pages_fixture fixture={.wb=&wb,.entry=&entry};
+	check(!set_property("DirtyLimitPages",2)&&!writeback_init(&wb),
+		"initialize the redirty accounting fixture");
+	if(!wb.queue)return;
+	check(!writeback_mark_dirty(&wb,&entry,1,redirty_pages_entry,&fixture)&&
+		writeback_dirty_pages(&wb)==1,
+		"account the pages being written before a redirty");
+	check(!writeback_sync(&wb)&&fixture.mark_result==0&&
+		fixture.over_limit_result==EAGAIN&&fixture.pages_after_mark==2&&fixture.writes==2&&
+		!writeback_has_dirty(&wb),
+		"in-flight redirtying is charged and rejects pages beyond the limit");
+	check(!writeback_destroy(&wb),"the redirty accounting fixture can be destroyed");
+	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
 }
 
 static void limit_test(void){
@@ -203,6 +247,43 @@ static void barrier_test(void){
 		fixture.second_writes==1&&!writeback_has_dirty(&wb),
 		"sync drains entries marked during its barrier");
 	check(!writeback_destroy(&wb),"the sync barrier fixture can be destroyed");
+}
+
+typedef struct retry_timer_fixture{
+	unsigned failed;
+}retry_timer_fixture;
+
+static int retry_timer_failure(void*private){
+	retry_timer_fixture*fixture=private;
+	fixture->failed++;
+	return EIO;
+}
+
+static void retry_timer_test(void){
+	writeback_domain wb={0};
+	writeback_entry retry={0},short_entry={0};
+	retry_timer_fixture fixture={0};
+	unsigned short_value=0;
+	uint64_t deadline;
+	check(!set_property("DirtyExpireMillis",20)&&
+		!set_property("DirtyWritebackMillis",20)&&!writeback_init(&wb),
+		"initialize the earliest-expiry timer fixture");
+	if(!wb.queue)goto restore;
+	check(!writeback_mark_dirty(&wb,&retry,1,retry_timer_failure,&fixture),
+		"admit a retrying entry with a long retry deadline");
+	deadline=timer_read_milliseconds()+1000;
+	while(!fixture.failed&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(fixture.failed==1,"the retrying entry reaches its first failure");
+	check(!writeback_mark_dirty(&wb,&short_entry,1,write_entry,&short_value),
+		"admit a fresh entry while a retry is backed off");
+	deadline=timer_read_milliseconds()+500;
+	while(!short_value&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(short_value==1,"a fresh expiry is not hidden behind a retry backoff");
+	while(writeback_clean(&wb,&retry)==EBUSY)task_msleep(1);
+	check(!writeback_destroy(&wb),"the earliest-expiry timer fixture can be destroyed");
+restore:
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void error_test(void){
@@ -292,21 +373,90 @@ static void file_error_path_test(void){
 		if(fs)filesystem_unref(fs);
 		return;
 	}
-	fs->drv=&file_fixture_driver;
+	fs->drv=&file_fallback_driver;
 	fo->fs=filesystem_ref(fs);
 	fo->userdata=&fixture;
 	fo->type=FILE_NORMAL;
 	fo->flags=FILE_RW;
 	check(!file_write(fo,&data,1,&written)&&written==1,
 		"a VFS write admits the error fixture");
-	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&fixture.writebacks==WRITEBACK_MAX_RETRIES,
+	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&fixture.fsyncs>=WRITEBACK_MAX_RETRIES,
 		"fsync reports an asynchronous writeback error");
 	fixture.writeback_error=0;
-	check(!writeback_global_retry(&fo->f_writeback)&&!writeback_global_sync(),
-		"a terminal VFS writeback error can be recovered");
+	check(!writeback_global_sync(),
+		"an explicit VFS sync retries a terminal writeback error after recovery");
 	file_unref(fo);
 	filesystem_unref(fs);
 }
+
+static void admission_fallback_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	writeback_entry blocker={0};
+	file_fixture fixture={0};
+	char data='x';
+	size_t written=0;
+	unsigned value=0;
+	check(!set_property("DirtyLimitPages",1)&&
+		!writeback_global_mark_dirty(&blocker,1,write_entry,&value),
+		"fill the global dirty limit before a VFS write");
+	if(!blocker.queued)goto restore;
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate an admission fallback fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_fallback_driver;
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
+	fo->type=FILE_NORMAL;
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1&&fixture.fsyncs==1,
+		"a limit-hit VFS write uses the complete synchronous flush callback");
+done:
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+	(void)writeback_global_sync();
+restore:
+	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct reboot_sync_fixture{
+	bool flushed;
+}reboot_sync_fixture;
+
+static int reboot_sync_failure(filesystem*fs){
+	(void)fs;
+	return EIO;
+}
+
+static void reboot_sync_probe(kern_reboot_notify_data*data){
+	reboot_sync_fixture*fixture=data->data;
+	fixture->flushed=!writeback_global_dirty_pages();
+}
+
+static void reboot_sync_test(void){
+	writeback_entry entry={0};
+	reboot_sync_fixture fixture={0};
+	unsigned value=0;
+	int result;
+	kern_reboot_notify_test_no_action(true);
+	(void)set_property("DirtyExpireMillis",60000);
+	(void)set_property("DirtyWritebackMillis",60000);
+	check(!kern_reboot_notify_register(REBOOT_PRIO_PRE,reboot_sync_probe,&fixture),
+		"register a production reboot-path writeback probe");
+	check(!writeback_global_mark_dirty(&entry,1,write_entry,&value),
+		"admit dirty data before an orderly reboot or poweroff");
+	filesystem_set_sync_test_hook(reboot_sync_failure);
+	result=kern_reboot_with(REBOOT_SUSPEND,NULL,0);
+	filesystem_set_sync_test_hook(NULL);
+	kern_reboot_notify_test_no_action(false);
+	(void)kern_reboot_notify_unregister(REBOOT_PRIO_PRE,reboot_sync_probe,&fixture);
+	check(result==ENOTSUP&&fixture.flushed&&value==1,
+		"reboot continues after a filesystem sync error and flushes writeback");
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+#endif
 
 static int writeback_selftest(void){
 	passed=failed=0;
@@ -314,10 +464,16 @@ static int writeback_selftest(void){
 	delayed_test();
 	limit_test();
 	redirty_test();
+	redirty_accounting_test();
 	barrier_test();
+	retry_timer_test();
 	error_test();
 	production_path_test();
 	file_error_path_test();
+	admission_fallback_test();
+#ifdef CONFIG_FULL_SELFTEST
+	reboot_sync_test();
+#endif
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);

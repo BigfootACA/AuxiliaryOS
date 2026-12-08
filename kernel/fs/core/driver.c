@@ -190,6 +190,7 @@ static uint64_t next_mount_id=(UL(1)<<31)+1;
 static uint64_t mount_generation=1;
 #ifdef CONFIG_FULL_SELFTEST
 static filesystem_mutation_test_hook mutation_test_hook;
+static filesystem_sync_test_hook sync_test_hook;
 #endif
 static bool mount_move_active;
 static task*mount_move_owner;
@@ -388,6 +389,12 @@ void filesystem_set_mutation_test_hook(filesystem_mutation_test_hook hook)
 {
 	mutation_test_hook = hook;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void filesystem_set_sync_test_hook(filesystem_sync_test_hook hook){
+	sync_test_hook=hook;
+}
+#endif
 
 void filesystem_test_mutation_hook(file *fo)
 {
@@ -1319,7 +1326,21 @@ int filesystem_sync_all(void){
 	}while((l=list_next(l)));
 	spinlock_unlock(&mount_lock);
 	for(i=0;i<used;i++){
-		if(mounted[i]->drv&&mounted[i]->drv->fs_sync&&(r=mounted[i]->drv->fs_sync(mounted[i]))!=0&&!first)first=r;
+#ifdef CONFIG_FULL_SELFTEST
+		if(sync_test_hook)r=sync_test_hook(mounted[i]);
+		else if(mounted[i]->drv&&mounted[i]->drv->fs_sync)
+			r=mounted[i]->drv->fs_sync(mounted[i]);
+		else r=0;
+#else
+		if(mounted[i]->drv&&mounted[i]->drv->fs_sync)
+			r=mounted[i]->drv->fs_sync(mounted[i]);
+		else r=0;
+#endif
+		if(r){
+			log_warn("filesystem sync failed for %s: %s",
+				mounted[i]->name,strerror(r));
+			if(!first)first=r;
+		}
 		filesystem_unref(mounted[i]);
 	}
 	free(mounted);

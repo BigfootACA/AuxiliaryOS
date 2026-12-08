@@ -25,6 +25,8 @@ typedef struct writeback_entry{
 	unsigned attempts;
 	int last_error;
 	writeback_release_fn release;
+	/* Pages captured by the callback currently in flight. */
+	unsigned writing_pages;
 	bool queued,writing,redirtied,terminal;
 }writeback_entry;
 

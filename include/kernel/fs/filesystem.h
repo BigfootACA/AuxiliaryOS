@@ -506,9 +506,11 @@ extern int file_mount_writer_get(file *fo);
 extern void file_mount_writer_put(file *fo);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void (*filesystem_mutation_test_hook)(file *fo);
+typedef int (*filesystem_sync_test_hook)(filesystem *fs);
 extern void filesystem_set_mutation_test_hook(
 	filesystem_mutation_test_hook hook
 );
+extern void filesystem_set_sync_test_hook(filesystem_sync_test_hook hook);
 extern void filesystem_test_mutation_hook(file *fo);
 extern int filesystem_test_set_superblock_readonly(file *fo, bool readonly);
 #endif

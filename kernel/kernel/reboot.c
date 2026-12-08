@@ -28,6 +28,7 @@
 #include<kernel/core/panic.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
@@ -56,6 +57,10 @@ void kern_reboot_suspend_result(int error){
 	if(error)__atomic_store_n(&reboot_suspend_error,error,__ATOMIC_RELEASE);
 }
 static bool reboot_busy_test;
+
+int kern_reboot_sync_filesystems(void){
+	return filesystem_sync_all();
+}
 
 REGISTER_EARLY_CMDLINE(reboot_no_action_test){
 	.key="reboot_no_action_test",
@@ -181,6 +186,13 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		log_flush_sync();
 		serial_drain_all();
 		reboot_trace("console flush returned",0,NULL);
+		reboot_trace("filesystem sync begin",0,NULL);
+		int sync_error=kern_reboot_sync_filesystems();
+		if(sync_error){
+			log_warn("reboot: filesystem sync failed; continuing: %s",
+				strerror(sync_error));
+		}
+		reboot_trace("filesystem sync returned",0,NULL);
 	}
 	d.mode=mode,d.arg=arg,d.len=len,d.flags=flags;
 	/* Registration freezes at reboot_exec; callbacks can sleep without this lock. */
@@ -347,6 +359,10 @@ int kern_reboot_timeout_set(unsigned seconds){
 
 void kern_reboot_notify_test_freeze(bool frozen){
 	__atomic_store_n(&reboot_notify_test_frozen,frozen,__ATOMIC_RELEASE);
+}
+
+void kern_reboot_notify_test_no_action(bool no_action){
+	reboot_no_action_test=no_action;
 }
 
 int kern_reboot_timeout_test_arm(unsigned seconds){

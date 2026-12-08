@@ -77,14 +77,27 @@ static uint64_t writeback_delay(uint64_t now,writeback_entry*entry){
 
 static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now);
 
-static void writeback_rearm(writeback_domain*wb){
+static void writeback_rearm_locked(writeback_domain*wb,uint64_t generation){
 	uint64_t delay;
 	bool again;
-	mutex_lock_uninterruptible(&wb->lock);
+	/*
+	 * A work callback can finish while a new mark is being admitted.  Keep
+	 * the generation check and the arm under the domain lock so its stale
+	 * retry delay cannot overwrite the mark's earlier expiry.
+	 */
+	if(generation!=wb->generation)
+		/* A newer mark changed the deadline; recompute from current state. */
+		generation=wb->generation;
 	delay=next_delay_locked(wb,timer_read_milliseconds());
 	again=delay||!list_queue_empty(&wb->dirty);
+	if(generation==wb->generation&&again&&delay)
+		mod_delayed_work(wb->queue,&wb->work,delay);
+}
+
+static void writeback_rearm(writeback_domain*wb){
+	mutex_lock_uninterruptible(&wb->lock);
+	writeback_rearm_locked(wb,wb->generation);
 	mutex_unlock(&wb->lock);
-	if(again&&delay)mod_delayed_work(wb->queue,&wb->work,delay);
 }
 
 static bool entry_due(writeback_entry*entry,uint64_t now,bool force){
@@ -115,6 +128,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	*release_private=NULL;
 	entry->writing=false;
 	if(error){
+		entry->writing_pages=0;
 		entry->last_error=error;
 		entry->attempts++;
 		wb->last_error=error;
@@ -137,14 +151,18 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 		return NULL;
 	}
 	if(entry->redirtied){
+		unsigned written=MIN(entry->writing_pages,entry->pages);
+		wb->dirty_pages-=written;
+		entry->pages-=written;
+		entry->writing_pages=0;
 		entry->redirtied=false;
 		entry->attempts=0;
 		entry->last_error=0;
 		entry->terminal=false;
 		entry->retry_at=0;
-		entry->dirtied_at=now;
 		return NULL;
 	}
+	entry->writing_pages=0;
 	list_queue_remove(&wb->dirty,&entry->node);
 	entry->queued=false;
 	wb->dirty_pages-=entry->pages;
@@ -156,6 +174,7 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	*release_private=entry->private;
 	entry->release=NULL;
 	entry->pages=0;
+	entry->writing_pages=0;
 	return release;
 }
 
@@ -174,21 +193,26 @@ static int writeback_one(writeback_domain*wb,writeback_entry*entry){
 
 static void writeback_work(work_struct*work){
 	writeback_domain*wb=container_of(to_delayed_work(work),writeback_domain,work);
+	uint64_t generation;
+	mutex_lock_uninterruptible(&wb->lock);
+	generation=wb->generation;
+	mutex_unlock(&wb->lock);
 	for(;;){
 		uint64_t now=timer_read_milliseconds();
 		mutex_lock_uninterruptible(&wb->lock);
 		writeback_entry*entry=pick_entry_locked(wb,now,false);
-		if(entry)entry->writing=true;
+		if(entry){
+			entry->writing=true;
+			entry->writing_pages=entry->pages;
+		}
 		mutex_unlock(&wb->lock);
 		if(!entry)break;
 		/* A failed entry is backed off independently; do not strand peers. */
 		(void)writeback_one(wb,entry);
 	}
 	mutex_lock_uninterruptible(&wb->lock);
-	uint64_t delay=next_delay_locked(wb,timer_read_milliseconds());
-	bool again=delay||!list_queue_empty(&wb->dirty);
+	writeback_rearm_locked(wb,generation);
 	mutex_unlock(&wb->lock);
-	if(again&&delay)mod_delayed_work(wb->queue,&wb->work,delay);
 }
 
 static int ensure_queue(void){
@@ -261,18 +285,24 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 	if(entry->queued){
 		bool writing=entry->writing;
 		if(writing){
+			unsigned limit=dirty_limit_pages();
+			if(pages>limit||wb->dirty_pages>limit-pages){
+				mutex_unlock(&wb->lock);
+				return EAGAIN;
+			}
+			wb->dirty_pages+=pages;
+			entry->pages+=pages;
+			entry->write=write;
+			entry->private=private;
 			entry->redirtied=true;
 		}else{
-			if(pages>entry->pages){
-				unsigned delta=pages-entry->pages;
-				unsigned limit=dirty_limit_pages();
-				if(delta>limit||wb->dirty_pages>limit-delta){
-					mutex_unlock(&wb->lock);
-					return EAGAIN;
-				}
-				wb->dirty_pages+=delta;
-			}else wb->dirty_pages-=entry->pages-pages;
-			entry->pages=pages;
+			unsigned limit=dirty_limit_pages();
+			if(pages>limit||wb->dirty_pages>limit-pages){
+				mutex_unlock(&wb->lock);
+				return EAGAIN;
+			}
+			wb->dirty_pages+=pages;
+			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
 			/* A second dirtying must not postpone an older expiry. */
@@ -339,6 +369,17 @@ int writeback_sync(writeback_domain*wb){
 	mutex_lock_uninterruptible(&wb->sync_lock);
 	mutex_lock_uninterruptible(&wb->lock);
 	wb->syncing=true;
+	/* An explicit sync is also the production recovery point for terminal I/O. */
+	uint64_t retry_now=timer_read_milliseconds();
+	for(list*node=wb->dirty.head;node;node=node->next){
+		writeback_entry*item=container_of(node,writeback_entry,node);
+		if(!item->queued||!item->terminal)continue;
+		item->terminal=false;
+		item->attempts=0;
+		item->retry_at=0;
+		item->dirtied_at=retry_now;
+		wb->generation++;
+	}
 	generation=wb->generation;
 	mutex_unlock(&wb->lock);
 	for(;;){
@@ -357,12 +398,14 @@ int writeback_sync(writeback_domain*wb){
 			}
 			writeback_entry*entry=pick_entry_locked(
 				wb,timer_read_milliseconds(),true);
-			if(entry)entry->writing=true;
+			if(entry){
+				entry->writing=true;
+				entry->writing_pages=entry->pages;
+			}
 			mutex_unlock(&wb->lock);
 			if(terminal&&!first)first=terminal;
 			if(entry){
-				int error=writeback_one(wb,entry);
-				if(error&&!first)first=error;
+				(void)writeback_one(wb,entry);
 				continue;
 			}
 			if(writing){
