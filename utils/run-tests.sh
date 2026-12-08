@@ -1069,7 +1069,7 @@ run_case(){
 		fat-write-crash)memory=512;;
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
 		desktop-shell-network|desktop-shell-principal)memory=256;;
-		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|\
+		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
 		window-manager|window-caps)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
