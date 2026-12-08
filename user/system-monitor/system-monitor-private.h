@@ -78,6 +78,7 @@ struct system_monitor_snapshot{
 
 struct system_monitor_backend_ops{
 	int(*snapshot)(void*opaque,system_monitor_snapshot*snapshot);
+	void(*command)(void*opaque,system_monitor_process*process);
 	int(*identity)(void*opaque,pid_t pid,system_monitor_identity*identity);
 	int(*send_signal)(void*opaque,pid_t pid,int signal_number);
 	int(*now_ms)(void*opaque,uint64_t*milliseconds);
@@ -143,6 +144,7 @@ extern int system_monitor_model_init(
 );
 extern void system_monitor_model_destroy(system_monitor_model*model);
 extern int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refresh);
+extern const char*system_monitor_model_selected_command(system_monitor_model*model);
 extern int system_monitor_model_set_sort(
 	system_monitor_model*model,system_monitor_sort sort
 );

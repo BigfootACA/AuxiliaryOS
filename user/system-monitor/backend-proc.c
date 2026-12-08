@@ -159,9 +159,10 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 	return system_monitor_parse_stat(text,process);
 }
 
-static void system_monitor_read_command(system_monitor_process*process){
+static void system_monitor_read_command(void*opaque,system_monitor_process*process){
 	char path[64];
 	size_t length=0;
+	(void)opaque;
 	if(system_monitor_process_path(
 		path,sizeof(path),process->identity.pid,"cmdline"
 	)<0||system_monitor_read_file(
@@ -181,7 +182,6 @@ static int system_monitor_read_process(
 	pid_t pid,system_monitor_process*process
 ){
 	if(system_monitor_read_stat(pid,process)<0)return -1;
-	system_monitor_read_command(process);
 	return 0;
 }
 
@@ -412,6 +412,7 @@ static int system_monitor_proc_signal(
 
 const system_monitor_backend_ops system_monitor_proc_backend={
 	.snapshot=system_monitor_proc_snapshot,
+	.command=system_monitor_read_command,
 	.identity=system_monitor_proc_identity,
 	.send_signal=system_monitor_proc_signal,
 	.now_ms=system_monitor_proc_now,

@@ -66,6 +66,8 @@ typedef struct sysmon_ctx{
 	uint8_t history[SYSMON_HISTORY_POINTS];
 	unsigned history_count;
 	bool sync_pending;
+	bool chart_pending;
+	bool chart_flush_pending;
 	bool follow_selection;
 	bool shift;
 }sysmon_ctx;
@@ -112,12 +114,14 @@ static void sysmon_percent_text(uint32_t basis_points,char*text,size_t length){
 static void sysmon_pause_clicked(lv_event_t*event){
 	(void)event;
 	(void)system_monitor_model_toggle_pause(&sysmon_main.model);
+	sysmon_main.chart_flush_pending=true;
 	sysmon_schedule();
 }
 
 static void sysmon_refresh_clicked(lv_event_t*event){
 	(void)event;
 	(void)system_monitor_model_refresh(&sysmon_main.model,true);
+	sysmon_main.chart_flush_pending=true;
 	sysmon_schedule();
 }
 
@@ -320,12 +324,22 @@ static void sysmon_history_push(uint32_t basis_points){
 
 static void sysmon_draw_chart(void){
 	unsigned offset=SYSMON_HISTORY_POINTS-sysmon_main.history_count;
-	for(unsigned index=0;index<SYSMON_HISTORY_POINTS;index++)
-		lv_chart_set_value_by_id(
-			sysmon_main.cpu_chart,sysmon_main.cpu_series,index,
-			index<offset?LV_CHART_POINT_NONE:sysmon_main.history[index-offset]
-		);
-	lv_chart_refresh(sysmon_main.cpu_chart);
+	int32_t*points=lv_chart_get_y_array(sysmon_main.cpu_chart,sysmon_main.cpu_series);
+	bool changed=false;
+	for(unsigned index=0;index<SYSMON_HISTORY_POINTS;index++){
+		int32_t value=index<offset?LV_CHART_POINT_NONE:sysmon_main.history[index-offset];
+		if(points[index]==value)continue;
+		points[index]=value,changed=true;
+	}
+	if(changed)sysmon_main.chart_pending=true;
+	if(sysmon_main.chart_pending&&!sysmon_main.cards_collapsed&&
+		(sysmon_main.chart_flush_pending||
+			sysmon_main.model.refresh_generation<=1U||
+			sysmon_main.model.refresh_generation%5U==0U)){
+		lv_chart_refresh(sysmon_main.cpu_chart);
+		sysmon_main.chart_pending=false;
+		sysmon_main.chart_flush_pending=false;
+	}
 }
 
 static void sysmon_draw_summary(void){
@@ -429,12 +443,12 @@ static void sysmon_draw_header(void){
  */
 static void sysmon_draw_rows(void){
 	const system_monitor_model*model=&sysmon_main.model;
-	lv_display_t*display=lv_obj_get_display(sysmon_main.table);
+	lv_obj_t*table=sysmon_main.table;
+	lv_display_t*display=lv_obj_get_display(table);
 	uint32_t rows=(uint32_t)(model->view_count?:1U);
-	bool partial=lv_table_get_row_count(sysmon_main.table)==rows&&
-		lv_display_is_invalidation_enabled(display);
+	bool partial=lv_display_is_invalidation_enabled(display);
 	char text[48];
-	if(!partial)lv_table_set_row_count(sysmon_main.table,rows);
+	if(lv_table_get_row_count(table)!=rows)lv_table_set_row_count(table,rows);
 	if(!model->view_count){
 		sysmon_cell(0,SYSMON_COLUMN_NAME,model->valid?_("No processes"):"...");
 		for(uint32_t column=1;column<SYSMON_COLUMN_COUNT;column++)sysmon_cell(0,column,"");
@@ -471,6 +485,7 @@ static void sysmon_draw_rows(void){
 /* The selected process and what can be done to it, under the table. */
 static void sysmon_draw_details(void){
 	const system_monitor_process*process=system_monitor_model_selected(&sysmon_main.model);
+	const char*command;
 	char text[SYSTEM_MONITOR_COMMAND_MAX+SYSTEM_MONITOR_NAME_MAX+32];
 	if(!process){
 		lv_obj_add_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
@@ -479,9 +494,10 @@ static void sysmon_draw_details(void){
 	/* Showing a shown bar still redraws all of it. */
 	if(lv_obj_has_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN))
 		lv_obj_remove_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
+	command=system_monitor_model_selected_command(&sysmon_main.model);
 	snprintf(
 		text,sizeof(text),"%s (%d)  %s",process->identity.name,(int)process->identity.pid,
-		process->command[0]?process->command:""
+		command[0]?command:""
 	);
 	sysmon_set_text(sysmon_main.details_text,text);
 }
@@ -556,17 +572,18 @@ static int32_t sysmon_row_height(void){
 
 static void sysmon_sync(void*unused){
 	system_monitor_model*model=&sysmon_main.model;
+	bool generation_changed=model->refresh_generation!=sysmon_main.drawn_generation;
 	(void)unused;
 	sysmon_main.sync_pending=false;
 	if(!sysmon_main.screen)return;
 	/* Setting a label's text redraws it even when nothing changed; every refresh syncs. */
 	sysmon_set_text(aux_m3_button_label(sysmon_main.pause),model->paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
-	if(model->refresh_generation!=sysmon_main.drawn_generation){
+	if(generation_changed){
 		sysmon_main.drawn_generation=model->refresh_generation;
 		sysmon_history_push(model->cpu_basis_points);
-		sysmon_draw_chart();
 		sysmon_draw_summary();
 	}
+	if(generation_changed||sysmon_main.chart_flush_pending)sysmon_draw_chart();
 	sysmon_draw_header();
 	sysmon_draw_rows();
 	if(sysmon_main.drawn_selected!=model->selected_view||sysmon_main.drawn_rows!=model->view_count){
@@ -656,8 +673,9 @@ void sysmon_teardown(void){
 	sysmon_ticker=NULL;
 	if(sysmon_main.sync_pending)(void)lv_async_call_cancel(sysmon_sync,NULL);
 	sysmon_main.sync_pending=false;
-	sysmon_main.screen=NULL;
+	if(sysmon_main.dialog)aux_lv_dialog_close(sysmon_main.dialog);
 	sysmon_main.dialog=NULL;
+	sysmon_main.screen=NULL;
 }
 
 void sysmon_build(lv_obj_t*screen,void*opaque){
@@ -669,6 +687,8 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	sysmon_main.snackbar=NULL;
 	sysmon_main.drawn_error[0]=0;
 	sysmon_main.drawn_generation=0;
+	sysmon_main.chart_pending=false;
+	sysmon_main.chart_flush_pending=false;
 	sysmon_main.drawn_selected=SYSTEM_MONITOR_NO_INDEX;
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
 	if(sysmon_main.dialog)aux_lv_dialog_close(sysmon_main.dialog);

@@ -58,15 +58,23 @@ static const system_monitor_process*system_monitor_process_at(
 	return &model->snapshot.processes[model->view[view_index]];
 }
 
+static const char*system_monitor_process_command(
+	system_monitor_model*model,system_monitor_process*process
+){
+	if(process&&!process->command[0]&&model&&model->backend->command)
+		model->backend->command(model->backend_opaque,process);
+	return process?process->command:"";
+}
+
 static bool system_monitor_process_matches(
-	const system_monitor_model*model,const system_monitor_process*process
+	system_monitor_model*model,system_monitor_process*process
 ){
 	char pid[32];
 	if(!model||!process)return false;
 	if(!model->filter_length)return true;
 	snprintf(pid,sizeof(pid),"%d",(int)process->identity.pid);
 	return system_monitor_text_contains(process->identity.name,model->filter)||
-		system_monitor_text_contains(process->command,model->filter)||
+		system_monitor_text_contains(system_monitor_process_command(model,process),model->filter)||
 		system_monitor_text_contains(pid,model->filter);
 }
 
@@ -160,17 +168,53 @@ static void system_monitor_sort_view(system_monitor_model*model){
 	}
 }
 
+static size_t system_monitor_process_index(
+	const system_monitor_snapshot*snapshot,pid_t pid,uint64_t start_ticks
+){
+	if(!snapshot)return SIZE_MAX;
+	for(size_t index=0;index<snapshot->process_count;index++)
+		if(snapshot->processes[index].identity.pid==pid&&
+			snapshot->processes[index].identity.start_ticks==start_ticks)
+			return index;
+	return SIZE_MAX;
+}
+
 static void system_monitor_rebuild_view(
 	system_monitor_model*model,pid_t selected_pid,uint64_t selected_start,
-	size_t old_selected
+	size_t old_selected,bool resort
 ){
-	model->view_count=0;
-	for(size_t index=0;index<model->snapshot.process_count;index++){
-		const system_monitor_process*process=&model->snapshot.processes[index];
-		if(!system_monitor_process_matches(model,process))continue;
-		model->view[model->view_count++]=index;
+	size_t old_count=model->view_count,count=0;
+	if(!resort&&old_count&&model->snapshot.process_count){
+		for(size_t index=0;index<old_count;index++){
+			size_t old_index=model->view[index],new_index;
+			system_monitor_process*old_process,*process;
+			if(old_index>=model->snapshot.process_count)continue;
+			old_process=&model->snapshot.processes[old_index];
+			new_index=system_monitor_process_index(
+				&model->snapshot,old_process->identity.pid,
+				old_process->identity.start_ticks
+			);
+			if(new_index==SIZE_MAX)continue;
+			process=&model->snapshot.processes[new_index];
+			if(!system_monitor_process_matches(model,process))continue;
+			model->view[count++]=new_index;
+		}
+		for(size_t index=0;index<model->snapshot.process_count;index++){
+			system_monitor_process*process=&model->snapshot.processes[index];
+			bool present=false;
+			if(!system_monitor_process_matches(model,process))continue;
+			for(size_t view=0;view<count;view++)
+				if(model->view[view]==index){present=true;break;}
+			if(!present)model->view[count++]=index;
+		}
+	}else{
+		for(size_t index=0;index<model->snapshot.process_count;index++){
+			system_monitor_process*process=&model->snapshot.processes[index];
+			if(system_monitor_process_matches(model,process))model->view[count++]=index;
+		}
 	}
-	system_monitor_sort_view(model);
+	model->view_count=count;
+	if(resort)system_monitor_sort_view(model);
 	model->selected_view=SYSTEM_MONITOR_NO_INDEX;
 	for(size_t index=0;index<model->view_count;index++){
 		const system_monitor_process*process=system_monitor_process_at(model,index);
@@ -192,6 +236,11 @@ static void system_monitor_rebuild_view(
 	if(model->view_count<=model->visible_rows)model->first_visible=0;
 	else if(model->first_visible>model->view_count-model->visible_rows)
 		model->first_visible=model->view_count-model->visible_rows;
+}
+
+const char*system_monitor_model_selected_command(system_monitor_model*model){
+	const system_monitor_process*selected=system_monitor_model_selected(model);
+	return selected?system_monitor_process_command(model,(system_monitor_process*)selected):"";
 }
 
 static system_monitor_history*system_monitor_history_find(
@@ -336,8 +385,11 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 	uint64_t selected_start=0;
 	size_t old_selected;
 	const system_monitor_process*selected;
+	bool resort;
 	if(!model||!model->backend){errno=EINVAL;return -1;}
 	if(model->paused&&!explicit_refresh)return 0;
+	/* Automatic samples change the CPU and memory ranking too. */
+	resort=true;
 	selected=system_monitor_model_selected(model);
 	if(selected){
 		selected_pid=selected->identity.pid;
@@ -364,7 +416,7 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 	model->valid=true,model->refresh_generation++;
 	system_monitor_schedule_refresh(model,model->snapshot.captured_ms);
 	model->error[0]='\0';
-	system_monitor_rebuild_view(model,selected_pid,selected_start,old_selected);
+	system_monitor_rebuild_view(model,selected_pid,selected_start,old_selected,resort);
 	model->dirty=true;
 	return 1;
 }
@@ -382,7 +434,7 @@ int system_monitor_model_set_sort(system_monitor_model*model,system_monitor_sort
 		model->sort=sort;
 		model->ascending=sort==SYSTEM_MONITOR_SORT_PID||sort==SYSTEM_MONITOR_SORT_NAME;
 	}
-	system_monitor_rebuild_view(model,pid,start,old),model->dirty=true;
+	system_monitor_rebuild_view(model,pid,start,old,true),model->dirty=true;
 	return 1;
 }
 
@@ -407,7 +459,7 @@ static int system_monitor_model_filter_changed(system_monitor_model*model){
 	size_t old=model->selected_view;
 	if(selected)pid=selected->identity.pid,start=selected->identity.start_ticks;
 	model->filter_active=model->filter_length!=0;
-	system_monitor_rebuild_view(model,pid,start,old),model->dirty=true;
+	system_monitor_rebuild_view(model,pid,start,old,false),model->dirty=true;
 	return 1;
 }
 
