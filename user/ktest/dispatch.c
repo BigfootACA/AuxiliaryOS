@@ -124,6 +124,7 @@ int window_manager_selftest_main(int argc,char**argv);
 int window_manager_activation_selftest_main(int argc,char**argv);
 int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
+int desktop_smoke_authorization_main(int argc, char **argv);
 
 static const multicall_applet applets[]={
 	{"apphost-input", apphost_input_main},
@@ -153,6 +154,7 @@ static const multicall_applet applets[]={
 	{"confmgr-selftest",confmgr_selftest_main},
 	{"crypto-test",crypto_test_main},
 	{"desktop-session-selftest",desktop_session_selftest_main},
+	{"desktop-smoke-authorization", desktop_smoke_authorization_main},
 	{"desktop-shell-backoff-selftest",desktop_shell_backoff_selftest_main},
 	{"desktop-shell-battery-selftest",desktop_shell_battery_selftest_main},
 	{"desktop-shell-mobile-history-selftest",desktop_shell_mobile_history_selftest_main},
