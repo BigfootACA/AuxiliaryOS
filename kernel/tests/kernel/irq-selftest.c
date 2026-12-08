@@ -12,6 +12,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
+#include<kernel/soc/cpu.h>
 
 typedef struct irq_test_state{
 	unsigned maps;
@@ -19,6 +20,8 @@ typedef struct irq_test_state{
 	uint64_t fail_hwirq;
 	uint64_t remap_hwirq;
 	uint64_t parent_hwirq;
+	uint64_t affinity_mask;
+	unsigned affinity_updates;
 	bool remap_parent;
 }irq_test_state;
 
@@ -61,6 +64,48 @@ static void irq_test_unmap(irq_domain*domain,irq_data*data){
 	irq_test_state*state=domain->host_data;
 	(void)data;
 	state->unmaps++;
+}
+
+static int irq_test_set_affinity(irq_data*data,uint64_t cpu_mask){
+	irq_test_state*state=data?data->chip_data:NULL;
+	if(!state||!cpu_mask)return EINVAL;
+	state->affinity_mask=cpu_mask;
+	state->affinity_updates++;
+	return 0;
+}
+
+static int irq_route_selftest(void){
+	irq_test_state state={0};
+	irq_chip chip={.name="irq-route-selftest",.set_affinity=irq_test_set_affinity};
+	irq_domain*domain=NULL;
+	unsigned irq=IRQ_SPURIOUS;
+	bool routed=false;
+	bool registered=false;
+	int r=0;
+
+	if(!cpus_virt_map[1]||cpus_virt_map[1]->status!=CPU_RUNNING)return 0;
+	domain=irq_domain_create("irq-route-selftest",&state,0,8,&chip,NULL,&state,NULL,0);
+	if(!domain)return errno?:ENOMEM;
+	(void)irq_route_all(BIT(1));
+	routed=true;
+	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
+		state.affinity_mask!=BIT(1)||!state.affinity_updates){
+		r=EIO;
+		goto out;
+	}
+	if(irq_register(irq,irq_test_handler,NULL,"irq-route")||
+		state.affinity_mask!=BIT(1))r=EIO;
+	else registered=true;
+out:
+	if(routed)(void)irq_route_all(BIT(0));
+	if(registered)(void)irq_unregister(irq);
+	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
+	if(domain){
+		int remove=irq_domain_remove(domain);
+		if(!r)r=remove;
+	}
+	(void)irq_route_all(0);
+	return r;
 }
 
 static void irq_test_dump_timer(void){
@@ -182,6 +227,7 @@ static int irq_selftest(void){
 		goto fail;
 	}
 	if((r=irq_domain_remove(domain))!=0)return r;
+	if((r=irq_route_selftest())!=0)return r;
 	irq_test_dump_timer();
 	return 0;
 

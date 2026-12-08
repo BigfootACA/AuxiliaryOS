@@ -24,6 +24,8 @@
 #include<irqflags.h>
 #include"irq-private.h"
 
+static uint64_t irq_route_mask;
+
 /* Polling paths may consume status first, so isolated misses are normal. */
 static void irq_note_unhandled(struct irq_desc *d, unsigned int irq, uint64_t hwirq,
 			       bool handled)
@@ -251,7 +253,11 @@ bool irq_dispatch_actions(struct irq_desc*d,unsigned int irq){
 
 unsigned irq_route_all(uint64_t cpu_mask){
 	unsigned moved=0;
-	if(!cpu_mask)return 0;
+	if(!cpu_mask){
+		__atomic_store_n(&irq_route_mask,0,__ATOMIC_RELEASE);
+		return 0;
+	}
+	__atomic_store_n(&irq_route_mask,cpu_mask,__ATOMIC_RELEASE);
 	for(unsigned irq=0;irq<IRQ_COUNT;irq++){
 		irq_data*data=irq_get_data(irq);
 		if(!data||data->allocating||(data->flags&IRQ_DATA_PER_CPU))continue;
@@ -259,6 +265,14 @@ unsigned irq_route_all(uint64_t cpu_mask){
 		if(!data->chip->set_affinity(data,cpu_mask))moved++;
 	}
 	return moved;
+}
+
+void irq_route_new(unsigned irq){
+	irq_data*data;
+	uint64_t cpu_mask;
+	if(!irq_number_valid(irq)||(cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE))==0)return;
+	if(!(data=irq_get_data(irq))||data->allocating||(data->flags&IRQ_DATA_PER_CPU))return;
+	if(data->chip&&data->chip->set_affinity)(void)data->chip->set_affinity(data,cpu_mask);
 }
 
 uint64_t irq_count(void){

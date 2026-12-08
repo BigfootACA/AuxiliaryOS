@@ -366,6 +366,7 @@ int irq_domain_create_mapping_owned(
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	*out=virq;
 	*created=true;
+	irq_route_new(virq);
 	return 0;
 unmap:
 	if (d->ops && d->ops->unmap)
@@ -672,6 +673,7 @@ static int register_action(unsigned irq,irq_handler fn,void*arg,const char*name,
 	__atomic_store_n(&free_action->fn,fn,__ATOMIC_RELEASE);
 	__atomic_store_n(&irqs[irq].actions,free_action,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&irq_action_lock,flags);
+	irq_route_new(irq);
 	/* IRQ registration may run while a device's TX lock is held.  The
 	 * synchronous debug flush can call that same device backend and recurse
 	 * into its lock, so defer emission to the normal log flush path. */
