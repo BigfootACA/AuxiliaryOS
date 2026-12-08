@@ -124,7 +124,7 @@ static bool pending_activation_stale(
 }
 
 static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
-	unsigned int target)
+		unsigned int target, bool *target_active)
 {
 	uint64_t attributes[AUX_SLOT_COUNT];
 	uint8_t lun;
@@ -132,6 +132,8 @@ static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
 	unsigned int active;
 	int error;
 
+	if (target_active)
+		*target_active = false;
 	if (!ops || target >= AUX_SLOT_COUNT || !ops->gpt_read ||
 		!ops->boot_lun_read)
 		return -ENOTSUP;
@@ -143,6 +145,8 @@ static int activation_complete_state(const struct aux_slot_transaction_ops *ops,
 		return error;
 	if (aux_slot_decode_attributes(attributes[target], &decoded))
 		return -EUCLEAN;
+	if (target_active)
+		*target_active = decoded.active && lun == target + 1U;
 	active = decoded.active ? target : AUX_SLOT_COUNT;
 	if (active >= AUX_SLOT_COUNT)
 		for (unsigned int index = 0; index < AUX_SLOT_COUNT; index++) {
@@ -386,6 +390,9 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 	if (have_activation) {
 		if (!activation_matches(activation, req, target)) {
 			if (activation->state == AUX_SLOT_ACTIVATION_PENDING) {
+				if (activation_id_matches(activation, req) &&
+					!activation_manifest_matches(activation, req))
+					return activation_finish(state, public_error(EINVAL));
 				if (pending_activation_stale(operations, activation)) {
 					have_activation = false;
 					resume = false;
@@ -403,18 +410,23 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 				activation->target_slot == target)
 				return activation_finish(state, public_error(EINVAL));
 		} else if (activation->state == AUX_SLOT_ACTIVATION_COMPLETE) {
+			bool target_active = false;
+
 			if (!req->operations) {
 				error = aux_slot_backend_verify_partitions(context->backend,
 					req->partitions, req->partition_count, target);
 				if (error)
 					return activation_finish(state, public_error(EIO));
 			}
-			error = activation_complete_state(operations, target);
+				error = activation_complete_state(operations, target,
+					&target_active);
 			if (error)
 				return activation_finish(state, public_error(EIO));
-			out->already_done = true;
-			out->stage = AUX_SLOT_STAGE_COMPLETE;
-			return activation_finish(state, 0);
+			if (target_active) {
+					out->already_done = true;
+					out->stage = AUX_SLOT_STAGE_COMPLETE;
+					return activation_finish(state, 0);
+				}
 		} else if (activation->state == AUX_SLOT_ACTIVATION_PENDING) {
 			resume = true;
 		}
@@ -435,8 +447,8 @@ int aux_slot_activate_verified(const struct aux_slot_activate_req *req,
 
 		/* Validate the old completion and the new target before replacing AUXACT1. */
 		if (have_activation && activation->state == AUX_SLOT_ACTIVATION_COMPLETE) {
-			error = activation_complete_state(operations,
-				activation->target_slot);
+				error = activation_complete_state(operations,
+					activation->target_slot, NULL);
 			if (error)
 				return activation_finish(state, public_error(EIO));
 		}

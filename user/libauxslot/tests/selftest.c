@@ -715,6 +715,24 @@ static void test_activation_contract(void)
 	check(!aux_slot_activate_verified(&request, &result) &&
 	      result.already_done, "completed activation is idempotent");
 	{
+		uint64_t failed[AUX_SLOT_COUNT];
+		unsigned int fallback;
+
+		fixture.attributes[0] = aux_slot_set_attributes(
+			fixture.attributes[0], 2U, false, 0, true, false);
+		fixture.attributes[1] = aux_slot_set_attributes(
+			fixture.attributes[1], 3U, true, 1, false, false);
+		fixture.lun = 2;
+		check(!aux_slot_plan_boot_failure(fixture.attributes, 1, failed,
+			&fallback) && fallback == 0,
+			"boot-failed invalidates the completed target");
+		memcpy(fixture.attributes, failed, sizeof(fixture.attributes));
+		fixture.lun = 1;
+		check(!aux_slot_activate_verified(&request, &result) &&
+			!result.already_done && fixture.activation.target_slot == 1,
+			"completed activation reruns after its target is rolled back");
+	}
+	{
 		uint64_t staged[AUX_SLOT_COUNT], verified[AUX_SLOT_COUNT];
 
 		fixture.attributes[0] = aux_slot_set_attributes(
@@ -733,6 +751,11 @@ static void test_activation_contract(void)
 			fixture.activation.state == AUX_SLOT_ACTIVATION_PENDING,
 			"lost first journal leaves a pending activation record");
 		fixture.fail_stage = 0;
+		request.install_id[0] = 0x44;
+		request.manifest_sha256[0] = 0x99;
+		check(aux_slot_activate_verified(&request, &result) == EINVAL,
+			"stale pending activation rejects a same-id digest change");
+		request.manifest_sha256[0] = 0x22;
 		request.install_id[0] = 0x55;
 		check(!aux_slot_activate_verified(&request, &result) &&
 			fixture.activation.state == AUX_SLOT_ACTIVATION_COMPLETE &&

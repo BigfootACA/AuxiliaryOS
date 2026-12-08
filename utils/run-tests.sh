@@ -1184,7 +1184,7 @@ run_case(){
 		extra="$extra -drive if=none,file=$prefix-a.img,format=raw,id=gpta"
 		extra="$extra -device virtio-blk-pci,drive=gpta"
 		case "$mode" in
-			single) :;;
+			auto|single) :;;
 			*)
 				extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
 				extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096";;
@@ -4446,7 +4446,7 @@ expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
 	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
 	'esysmgr rejects completion without activation metadata'
 
-for case in single bad-lun bad-entry io-error;do
+for case in single bad-lun bad-entry io-error stale-slot;do
 	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
 	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
 		'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \

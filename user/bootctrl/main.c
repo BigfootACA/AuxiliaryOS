@@ -312,6 +312,28 @@ static int read_activation_record(int bus, disk *d,
 	return error;
 }
 
+static bool activation_in_flight(void)
+{
+	struct aux_slot_activation_record record;
+	int meta, journal;
+	ssize_t count;
+
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY |
+		O_NOFOLLOW | O_CLOEXEC);
+	if (meta < 0)
+		return false;
+	journal = openat(meta, "slot-transaction.journal", O_RDONLY |
+		O_CLOEXEC | O_NOFOLLOW);
+	close(meta);
+	if (journal < 0)
+		return false;
+	count = pread(journal, &record, sizeof(record),
+		AUX_SLOT_ACTIVATION_RECORD_OFFSET);
+	close(journal);
+	return count == (ssize_t)sizeof(record) &&
+		aux_slot_activation_valid(&record);
+}
+
 static int boot_completed_gate(int bus, disk *d, unsigned current)
 {
 	struct aux_install_slot_manifest manifest;
@@ -605,6 +627,8 @@ static int run_boot_failure(int bus, devices *set, bool dry, bool ufs)
 		!slots[0].disk || !slots[1].disk)
 		return fail(ENOTSUP);
 	disk = slots[0].disk;
+	if (!ufs && slots[0].disk != slots[1].disk)
+		return fail(ENOTSUP);
 	use_boot_lun = ufs && disk->boot_lun_valid &&
 		slots[0].disk == slots[1].disk;
 	if (ufs && (!use_boot_lun || disk->boot_lun == 0))
@@ -928,6 +952,8 @@ static int run(devices*set,operation op,int slot,bool dry,bool ufs){
 		if(change(target,(attr|SUCCESSFUL)&~UNBOOTABLE)<0)return -1;
 	}else{
 		/* UFS firmware can also require changing its boot LUN. */
+		if (op == ACTIVATE && target->disk != other->disk)
+			return fail(ENOTSUP);
 		if(ufs||memcmp(target->entry.type,other->entry.type,sizeof(target->entry.type)))return fail(EOPNOTSUPP);
 		if(change(target,(attr|PRIORITY|ACTIVE|RETRY)&~(SUCCESSFUL|UNBOOTABLE))<0||
 			change(other,(other->entry.attributes&~(PRIORITY|ACTIVE))|(UINT64_C(2)<<48))<0)return -1;
@@ -1086,12 +1112,14 @@ int main(int argc,char**argv){
 				gate_error < 0 ? -gate_error : gate_error;
 
 			int rollback_error = 0;
-			bool rollback_allowed = saved_errno == ENOENT ||
+			bool rollback_allowed = (saved_errno == ENOENT &&
+				activation_in_flight()) ||
 				saved_errno == EUCLEAN ||
 				saved_errno == EILSEQ || saved_errno == EPERM ||
 				saved_errno == ESTALE;
 
 			if (rollback_allowed &&
+				(slots[slot].entry.attributes & ACTIVE) &&
 				!(slots[slot].entry.attributes & SUCCESSFUL) &&
 				run_boot_failure(bus, &set, dry, options.ufs) < 0)
 				rollback_error = errno;
@@ -1103,8 +1131,18 @@ int main(int argc,char**argv){
 		gate_error = slot_check_json(bus, slots[slot].disk, slots,
 			options.slot, false);
 		if (gate_error) {
-			errno = gate_error == -1 ? (errno ?: EIO) :
+			int saved_errno = gate_error == -1 ? (errno ?: EIO) :
 				gate_error < 0 ? -gate_error : gate_error;
+			int rollback_error = 0;
+
+				if (saved_errno != EIO &&
+					(slots[slot].entry.attributes & ACTIVE) &&
+					!(slots[slot].entry.attributes & SUCCESSFUL) &&
+					run_boot_failure(bus, &set, dry, options.ufs) < 0)
+				rollback_error = errno;
+			if (rollback_error)
+				saved_errno = rollback_error;
+			errno = saved_errno;
 			goto failed;
 		}
 		if (run(&set, op, slot, dry, options.ufs) < 0)

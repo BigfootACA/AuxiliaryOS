@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<gpt.h>
+#include<auxinstall/meta.h>
+#include<auxinstall/slot-backend.h>
 #include<bootctrl.h>
 #include<ipcbus.h>
 #include<stdbool.h>
@@ -19,10 +21,45 @@
 #define BOOT_A_OK UINT64_C(0x106f000000000001)
 #define BOOT_A_AUTO UINT64_C(0x102f000000000001)
 #define BOOT_A_AUTO_RETRY UINT64_C(0x1027000000000001)
+#define BOOT_A_AUTO_RETRY2 UINT64_C(0x101f000000000001)
+#define BOOT_A_STALE UINT64_C(0x404a000000000004)
+#define BOOT_B_STALE UINT64_C(0x102f000000000001)
 
 static unsigned failures,checks,write_count,fail_write;
 static uint64_t first_offset;
 static uint64_t fail_read_offset;
+
+static bool write_activation_evidence(void)
+{
+	struct aux_slot_activation_record record = {
+		.target_slot = 0,
+		.state = AUX_SLOT_ACTIVATION_COMPLETE,
+		.generation = 1,
+	};
+	int meta, journal;
+	bool ok;
+
+	if (mkdir("/auxos_meta", 0755) < 0 && errno != EEXIST)
+		return false;
+	if (mkdir(AUX_INSTALL_META_PATH, 0700) < 0 && errno != EEXIST)
+		return false;
+	aux_slot_activation_seal(&record);
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY);
+	if (meta < 0)
+		return false;
+	journal = openat(meta, "slot-transaction.journal",
+		O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (journal < 0) {
+		close(meta);
+		return false;
+	}
+	ok = pwrite(journal, &record, sizeof(record),
+		AUX_SLOT_ACTIVATION_RECORD_OFFSET) == (ssize_t)sizeof(record) &&
+		!fsync(journal);
+	close(journal);
+	close(meta);
+	return ok;
+}
 
 ssize_t __real_pread(int fd,void*buf,size_t size,off_t offset);
 ssize_t __wrap_pread(int fd,void*buf,size_t size,off_t offset){
@@ -51,18 +88,26 @@ static void check(bool pass,const char*what){
 	printf("%s: %s\n",pass?"PASS":"FAIL",what);
 }
 
-static int read_boot_entry(const char*path,gpt_entry*entry){
+static int read_named_boot_entry(const char *path, const char *name,
+		gpt_entry *entry)
+{
 	gpt*t=NULL;
 	int fd=open(path,O_RDONLY);
 	int r=0;
 	if(fd>=0&&gpt_load(fd,0,&t)==0)
 		for(size_t i=0;i<gpt_count(t);i++){
 			if(gpt_get(t,i,entry)==0&&
-			   (!strcmp(entry->name,"boot_a")||!strcmp(entry->name,"boot_b"))){r=1;break;}
+			   !strcmp(entry->name, name)){r=1;break;}
 		}
 	gpt_free(t);
 	if(fd>=0)close(fd);
 	return r;
+}
+
+static int read_boot_entry(const char *path, gpt_entry *entry)
+{
+	return read_named_boot_entry(path, "boot_a", entry) ||
+		read_named_boot_entry(path, "boot_b", entry);
 }
 
 static bool status(const char*path,uint64_t attributes){
@@ -229,22 +274,37 @@ int main(int argc,char**argv){
 		bootctrl_get_current_slot("androidboot.slot=a androidboot.slot_suffix=_b") < 0,
 		"public slot parser accepts matching suffixes and rejects conflicts");
 	const char *boot_a=NULL,*boot_b=NULL;
+	bool stale_slot = false;
 	char paths[8][16];
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
 		snprintf(paths[i],sizeof(paths[i]),"/dev/vd%c",'a'+i);
 		gpt_entry entry;
-		if(!read_boot_entry(paths[i],&entry))continue;
-		if(!strcmp(entry.name,"boot_a"))boot_a=paths[i];
-		if(!strcmp(entry.name,"boot_b"))boot_b=paths[i];
+		if (read_named_boot_entry(paths[i], "boot_a", &entry)) {
+			boot_a = paths[i];
+			stale_slot = entry.attributes == BOOT_A_STALE;
+		}
+		if (read_named_boot_entry(paths[i], "boot_b", &entry))
+			boot_b = paths[i];
 	}
 	if(!boot_a)check(false,"discover the current fixture disk");
 	else if(automatic){
+		bool same_disk = boot_b && !strcmp(boot_a, boot_b);
+
 		check(command3(false, "boot-completed", NULL, NULL) == 1 &&
-			status(boot_a, BOOT_A_AUTO),
-			"production boot-completed rejects missing activation metadata");
-		if (boot_b)
-			check(status(boot_a, BOOT_A_AUTO_RETRY),
-				"automatic boot-completed rolls back a failed trial");
+				status(boot_a, same_disk ? BOOT_A_AUTO :
+					stale_slot ? BOOT_A_STALE : BOOT_A_AUTO),
+				same_disk ? "production boot-completed preserves a healthy slot without metadata" :
+				"production boot-completed rejects missing metadata");
+		if (same_disk) {
+			check(write_activation_evidence(),
+				"prepare activation evidence for completion rollback");
+			check(command3(false, "boot-completed", NULL, NULL) == 1 &&
+				status(boot_a, BOOT_A_AUTO_RETRY),
+				"activation evidence permits completion rollback");
+		}
+			else if (stale_slot)
+				check(status(boot_b, BOOT_B_STALE),
+					"stale cmdline leaves the GPT-active slot unchanged");
 	}
 	else{
 		(void)mkdir("/run",0755);
@@ -265,19 +325,13 @@ int main(int argc,char**argv){
 		check(command3(false, "--execute", "stage-verified", "b") == 1 &&
 			status(boot_b, UINT64_C(0x404a000000000004)),
 			"production staging rejects a cross-disk slot pair");
-		check(command3(false, "--execute", "set-active", "b") == 0 &&
-			status(boot_b, UINT64_C(0x403f000000000004)),
-			"set-active updates the alternate disk");
-		check(command3(false, "--execute", "boot-failed", NULL) == 0 &&
-			status(boot_b, UINT64_C(0x4037000000000004)),
-			"boot-failed decrements the trial retry budget");
-		for (unsigned int retry = 0; retry < 5; retry++)
-			check(command3(false, "--execute", "boot-failed", NULL) == 0,
-				"boot-failed keeps retrying the trial slot");
-		check(command3(false, "--execute", "boot-failed", NULL) == 0 &&
-			status(boot_a, UINT64_C(0x1047000000000001)) &&
-			status(boot_b, UINT64_C(0x4080000000000004)),
-			"boot-failed rolls back to the verified fallback slot");
+		check(command3(false, "--execute", "set-active", "b") == 1 &&
+				status(boot_b, UINT64_C(0x404a000000000004)),
+				"set-active rejects a cross-disk slot pair");
+		check(command3(false, "--execute", "boot-failed", NULL) == 1 &&
+				status(boot_a, BOOT_A_OK) &&
+				status(boot_b, UINT64_C(0x404a000000000004)),
+				"boot-failed rejects a cross-disk slot pair");
 	}
 	printf("bootctrl selftest: %u passed, %u failed\n",checks-failures,failures);
 	fflush(stdout);

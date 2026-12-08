@@ -11,7 +11,7 @@ target-flags-user-libbootctrl.so += -Wl,-soname,libbootctrl.so -Wl,--hash-style=
 $(O)/user/libbootctrl.so: $(target-libs-bootctrl) $(O)/user/libgpt.so $(O)/user/libc.so
 target-user += $(O)/user/libbootctrl.stripped.so
 
-target-user-bootctrl-selftest += $(O)/user/bootctrl/tests/selftest.c.o $(O)/user/bootctrl/bootctrl.c.o $(O)/user/libgpt/gpt.c.o $(O)/user/libgpt.so
+target-user-bootctrl-selftest += $(O)/user/bootctrl/tests/selftest.c.o $(O)/user/bootctrl/bootctrl.c.o $(O)/user/libgpt/gpt.c.o $(O)/user/libgpt.so $(O)/user/libauxslot.a
 target-flags-user-bootctrl-selftest += -I$(TOPDIR)/user/bootctrl -I$(TOPDIR)/user/libgpt
 target-flags-user-bootctrl-selftest.elf += -Wl,--wrap=pwrite -Wl,--wrap=pread
 $(O)/user/bootctrl-selftest.elf: $(target-user-bootctrl-selftest)
