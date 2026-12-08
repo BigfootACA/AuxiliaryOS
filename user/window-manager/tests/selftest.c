@@ -2126,9 +2126,49 @@ static void test_idle_poll_policy(void){
 	frame.chrome_pending=true;
 	check(wm_state_poll_timeout(&state,-1)==16,
 		"pending titlebar damage retains bounded retry polling");
+	frame.activate_on_show=true;
+	check(wm_state_poll_timeout(&state,-1)==16,
+		"a window waiting for its first buffer retains bounded activation polling");
 	frame.alive=false;
 	check(wm_state_poll_timeout(&state,-1)==-1,
 		"dead titlebars cannot keep the window manager polling");
+}
+
+static void test_deferred_frame_activation(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.alive=true,.visible=true,.activate_on_show=true,
+		.client_id=11,.frame_id=22,.client_birth=1,.frame_birth=2,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.frames=frames;state.frame_count=1;
+	state.bus=-1;
+	state.running=true;
+	mock.windows_valid=true;
+	mock.client=(gui_window_manager_window){
+		.id=11,.birth=1,.desktop_id=1,.width=400,.height=300,
+		.border_width=WM_BORDER_WIDTH,.opacity=UINT8_MAX,
+		.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,
+		.title="Client",
+	};
+	mock.frame=(gui_window_manager_window){
+		.id=22,.birth=2,.desktop_id=1,.width=404,.height=WM_TITLEBAR_HEIGHT,
+		.opacity=UINT8_MAX-1U,.format=WINDOW_FORMAT_ARGB8888,
+		.flags=WINDOW_STATE_VISIBLE,.title="Window Frame",
+	};
+	mock.transient_action=WM_TEST_ACTIVATE;
+	mock.transient_id=11;
+	mock.transient_failures=1;
+	mock.transient_error=ENOENT;
+	check(wm_state_step(&state,0)==0&&frame.activate_on_show&&
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,1),
+		"Show retains a failed activation while the activity buffer is absent");
+	mock.transient_failures=0;
+	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
+		wm_mock_action(&mock,1,WM_TEST_ACTIVATE,11,1),
+		"the manager retries activation after the activity buffer is ready");
 }
 
 static void test_cursor_restack_contention(void){
@@ -4645,6 +4685,13 @@ static void test_safe_area_geometry(void){
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
+	if(argc==2&&!strcmp(argv[1],"--deferred-activation")){
+		test_idle_poll_policy();
+		test_deferred_frame_activation();
+		if(failures)return 1;
+		puts("window-manager activation selftest: all checks passed");
+		return 0;
+	}
 	if(argc==2&&!strcmp(argv[1],"--output-change")){
 		test_output_physical_revision();
 		if(failures)return 1;
@@ -4665,6 +4712,7 @@ int main(int argc,char**argv){
 	test_ime_status_blocked_owner();
 	test_ime_status_property();
 	test_idle_poll_policy();
+	test_deferred_frame_activation();
 	test_cursor_restack_contention();
 	test_frameless_birth_pin();
 	test_claim_restart_race();

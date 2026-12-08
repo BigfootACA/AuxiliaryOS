@@ -1067,7 +1067,7 @@ static int tzdata_reconcile(int bus){
 	pkgd_record*records=NULL;const pkgd_record*record=NULL;
 	char archive[PKGD_PATH_MAX],copy[PKGD_PATH_MAX],hash[65],signer[65];
 	pkgd_manifest*verified=NULL;void*data=NULL;size_t length=0,count=0;
-	int result=-1,failure=0;
+	int policy=policy_bus(bus),result=-1,failure=0;
 	if(index_load(&records,&count)<0){
 		if(errno!=ENOENT)goto done;
 		count=0;
@@ -1076,9 +1076,9 @@ static int tzdata_reconcile(int bus){
 	if(record){
 		const pkgd_config*config=record_tzdata(record),*checked;
 		if(!config||tzdata_source_path(record,archive,sizeof(archive))<0)goto done;
-		if(!pkgd_policy_valid(bus)){errno=EKEYREJECTED;goto done;}
+		if(!pkgd_policy_valid(policy)){errno=EKEYREJECTED;goto done;}
 		if(read_small_file(archive,&data,&length,PKGD_ARCHIVE_MAX)<0||
-		   pkgd_archive_authenticate(bus,data,length,signer)<0||
+		   pkgd_archive_authenticate(policy,data,length,signer)<0||
 		   strcmp(signer,record->signer)||
 		   !(verified=calloc(1,sizeof(*verified)))||
 		   pkgd_archive_validate(data,length,verified,hash)<0||
@@ -2539,6 +2539,13 @@ int pkgd_test_namespaces_settle(int bus){
 int pkgd_test_tzdata_settle(int bus){
 	tzdata_reconcile_pending=true;
 	return tzdata_settle(bus);
+}
+int pkgd_test_tzdata_settle_with_policy(int bus,int policy){
+	int saved=service_bus;
+	service_bus=policy;
+	int result=pkgd_test_tzdata_settle(bus);
+	service_bus=saved;
+	return result;
 }
 int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
 int pkgd_test_namespaces_error(void){return namespace_reconcile_error;}

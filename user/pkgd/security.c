@@ -10,6 +10,14 @@
 #include<stdlib.h>
 #include<string.h>
 
+#ifdef PKGD_TEST
+static bool test_policy_invalid;
+static int test_policy_bus=-1;
+void pkgd_test_policy_invalid(int bus,bool invalid){
+	test_policy_bus=bus;test_policy_invalid=invalid;
+}
+#endif
+
 static bool policy_valid(int bus){
 	ipcbus_value*info=NULL;int64_t owner=-1,mode=0777;bool valid=false;
 	if(conf_namespace_info(bus,PKGD_SECURITY_NS,&info)==0)
@@ -22,6 +30,9 @@ static bool policy_valid(int bus){
 }
 
 bool pkgd_policy_valid(int bus){
+#ifdef PKGD_TEST
+	if(test_policy_invalid&&bus==test_policy_bus){errno=EACCES;return false;}
+#endif
 	return policy_valid(bus);
 }
 

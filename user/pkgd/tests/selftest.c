@@ -936,7 +936,7 @@ static bool fixture_key_setup(const char*file,const char*path);
 
 static void tzdata_tests(void){
 	char target[512],before[512],archive[PKGD_PATH_MAX],backup[]=TZDATA_DIR "/.archive-test";
-	char hash[65];time_t zero=0;int fd,bus=-1;
+	char hash[65];time_t zero=0;int fd,bus=-1,policy=-1;
 	unlink("/var/lib/auxiliaryos/tzdata/zoneinfo");
 	unsetenv("TZDIR");
 	setenv("TZ",":Test/Zone",1);
@@ -986,6 +986,20 @@ static void tzdata_tests(void){
 		!strcmp(before,target),"a rejected archive leaves the overlay unchanged");
 	check(copy_file(backup,archive)==0&&pkgd_test_tzdata_settle(bus)==0,
 		"the original archive restores the verified overlay");
+	policy=ipcbus_create();
+	pkgd_test_policy_invalid(policy,true);
+	check(policy>=0&&policy!=bus&&pkgd_policy_valid(bus)&&
+		!pkgd_policy_valid(policy),
+		"the service policy lookup can fail while the caller policy and key remain valid");
+	check(policy>=0&&pkgd_test_tzdata_settle_with_policy(bus,policy)<0&&
+		errno==EKEYREJECTED&&
+		local_offset(zero,3600,"TST")&&overlay_link(target,sizeof(target))&&
+		!strcmp(before,target),
+		"reconcile rejects an invalid policy and preserves the verified overlay");
+	pkgd_test_policy_invalid(policy,false);
+	check(policy>=0&&pkgd_policy_valid(policy)&&
+		pkgd_test_tzdata_settle_with_policy(bus,policy)==0,
+		"reconcile restores the overlay after the policy namespace returns");
 	check(bus>=0&&conf_delete(bus,PKGD_SECURITY_NS,"/keys/tzdata")==0&&
 		pkgd_test_tzdata_settle(bus)<0&&errno==EKEYREJECTED,
 		"reconcile rejects an archive when its signing key lookup fails");
@@ -994,6 +1008,7 @@ static void tzdata_tests(void){
 		"reconcile restores the overlay after the signing key returns");
 	unlink(backup);
 	if(bus>=0){ipcbus_destroy(bus);bus=-1;}
+	if(policy>=0){ipcbus_destroy(policy);policy=-1;}
 	fd=open(fixture("tzdata-v2.zip"),O_RDONLY|O_CLOEXEC);
 	installed=fd<0?-1:pkgd_test_install(fd),install_error=errno;
 	check(installed==0,"a newer signed time zone package replaces it");

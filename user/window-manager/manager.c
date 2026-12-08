@@ -2681,10 +2681,20 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 		state->frame_count--;
 }
 
-static void wm_activate_new_frame(wm_state*state,wm_frame*frame){
-	if(wm_manager_activate(state,frame->client_id,true)<0)return;
+static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
+	if(wm_manager_activate(state,frame->client_id,true)<0)return -1;
 	(void)wm_restack_frame(state,frame);
 	state->raised_focus_id=frame->client_id;
+	return 0;
+}
+
+static void wm_retry_frame_activations(wm_state*state){
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		if(!frame||!frame->alive||!frame->visible||!frame->activate_on_show)
+			continue;
+		if(wm_activate_new_frame(state,frame)==0)frame->activate_on_show=false;
+	}
 }
 
 static int wm_create_frame(
@@ -2817,7 +2827,8 @@ static int wm_create_frame(
 			)==0&&active.id==client->desktop_id;
 		}
 		if(on_active&&!frame->visible)frame->activate_on_show=true;
-		else if(on_active)wm_activate_new_frame(state,frame);
+		else if(on_active&&wm_activate_new_frame(state,frame)<0)
+			frame->activate_on_show=true;
 	}
 	return 0;
 }
@@ -2884,8 +2895,7 @@ static int wm_update_frame_pinned(
 		frame->chrome_pending=true;
 	}
 	if(frame->activate_on_show&&frame->visible){
-		frame->activate_on_show=false;
-		wm_activate_new_frame(state,frame);
+		if(wm_activate_new_frame(state,frame)==0)frame->activate_on_show=false;
 	}
 	return r;
 }
@@ -5672,6 +5682,8 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 		const wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive&&frame->window&&frame->chrome_pending&&
 			(limit<0||limit>16))limit=16;
+		if(frame&&frame->alive&&frame->visible&&frame->activate_on_show&&
+			(limit<0||limit>16))limit=16;
 	}
 	if(state->output_check_pending||(state->gesture_extra&&state->gesture_extra->back_waiting)){
 		uint64_t now=wm_now_ms();
@@ -5791,6 +5803,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	/* One show between RPC polls keeps queued readers ahead of the next redraw. */
 	wm_show_next(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	wm_retry_frame_activations(state);
 	if(state->launcher_restack_pending)(void)wm_restack_launcher(state);
 	wm_cursor_sync(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
