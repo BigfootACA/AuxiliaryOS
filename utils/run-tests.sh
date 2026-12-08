@@ -153,7 +153,7 @@ check_source_tree_clean(){
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
-VALID_GROUPS="$VALID_GROUPS system-monitor"
+VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
@@ -249,6 +249,7 @@ bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
@@ -1121,6 +1122,7 @@ run_case(){
 		settings)memory=256;;
 		gui-shell-prefs)memory=512;;
 		system-monitor)memory=256;;
+		desktop-shell-input)memory=512;;
 	esac
 	[ "$storage" = uas ]&&memory=256
 	case "$name" in
@@ -4361,6 +4363,12 @@ run_case "desktop-shell-principal" 1 yes \
 expect_in "desktop-shell-principal" "$LOGDIR/desktop-shell-principal.log" \
 	'desktop-shell app principal selftest: all checks passed' \
 	'only system entries grant a declared capability, kept alone across exec'
+
+run_case "desktop-shell-input" 1 yes \
+	"loglevel=6 desktop_shell_input_test poweroff_after_test" gpu
+expect_in "desktop-shell-input" "$LOGDIR/desktop-shell-input.log" \
+	'DESKTOP_SHELL_INPUT_OK gate=1 first-result=1 dock=1 page=1' \
+	'production mobile launcher input reaches selection, paging and activation'
 
 run_case "esysmgr-config" 1 yes \
 	"loglevel=6 rdinit=/bin/esysmgr-config-selftest poweroff_after_test"

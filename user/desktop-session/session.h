@@ -86,6 +86,7 @@ struct desktop_session_options{
 	/* Explicitly route the primary phone touch surface to this output. */
 	unsigned touchpad_output;
 	bool touchpad_output_set;
+	bool exercise_launcher;
 };
 
 struct desktop_session_process_ops{

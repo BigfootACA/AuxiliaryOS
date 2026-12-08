@@ -406,6 +406,24 @@ static char*const bootlogo_handoff_argv[]={
 	"bootlogo-handoff",NULL,
 };
 
+static char*const desktop_shell_input_argv[]={
+	"/bin/sh","-c",
+		"esysctl start desktop-shell-input-session || exit 1; "
+		"for i in $(seq 1 100); do "
+			"logctl -l 7 -u desktop-shell-input-session 2>/dev/null | "
+				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && exit 0; "
+			"status=$(esysctl status desktop-shell-input-session 2>/dev/null) || exit 1; "
+			"echo \"$status\" | grep -F 'status: stopped (success)' >/dev/null && exit 0; "
+		"echo \"$status\" | grep -F 'status: stopped (failed)' >/dev/null && { "
+			"logctl -l 7 -u desktop-shell-input-session 2>/dev/null | "
+				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && exit 0; "
+			"exit 1; "
+		"}; "
+			"sleep 0.1; "
+		"done; exit 1",
+	NULL,
+};
+
 static char*const desktop_pressure_argv[]={
 	"/bin/sh","-c",
 	"echo 'desktop pressure begin'; "
@@ -680,6 +698,8 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--network-peer-client"))return run("/bin/sh",network_peer_client_argv);
 	if(!strcmp(mode,"--desktop-smoke"))return run("/bin/sh",desktop_smoke_argv);
 	if(!strcmp(mode,"--bootlogo-handoff"))return run("/bin/sh",bootlogo_handoff_argv);
+	if(!strcmp(mode,"--desktop-shell-input"))
+		return run("/bin/sh",desktop_shell_input_argv);
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
 	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
 	if(!strcmp(mode,"--telegram-bot-test")){

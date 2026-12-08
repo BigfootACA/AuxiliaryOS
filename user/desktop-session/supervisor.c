@@ -209,6 +209,10 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,"--once");
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+		if(options->exercise_launcher){
+			count=session_add_arg(arguments,capacity,count,"--exercise-launcher");
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 	}
 	arguments[count]=NULL;
 	return count;

@@ -67,6 +67,7 @@ void desktop_session_options_usage(const char*name){
 		"      --kiosk PROGRAM       start one protected fullscreen program\n"
 		"      --bootmenu-default ID default startup-menu entry\n"
 		"      --bootmenu-timeout SEC startup-menu timeout (-1 waits)\n"
+		"      --exercise-launcher   exercise mobile launcher input through the WM\n"
 		"  -n, --no-notifications    do not start notificationd\n"
 		"      --no-assistive        do not start assistive\n"
 		"      --no-image-daemon     do not start imaged; programs decode their own images\n"
@@ -234,6 +235,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_bootmenu_default,
 		desktop_session_opt_bootmenu_timeout,
 		desktop_session_opt_touchpad_output,
+		desktop_session_opt_exercise_launcher,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
@@ -248,6 +250,7 @@ int desktop_session_options_parse(
 		{"bootmenu-default",required_argument,NULL,desktop_session_opt_bootmenu_default},
 		{"bootmenu-timeout",required_argument,NULL,desktop_session_opt_bootmenu_timeout},
 		{"touchpad-output",required_argument,NULL,desktop_session_opt_touchpad_output},
+		{"exercise-launcher",no_argument,NULL,desktop_session_opt_exercise_launcher},
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
@@ -291,6 +294,9 @@ int desktop_session_options_parse(
 			break;
 		case desktop_session_opt_touchpad_output:
 			if(session_parse_touchpad_output(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_exercise_launcher:
+			options->exercise_launcher=true;
 			break;
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;

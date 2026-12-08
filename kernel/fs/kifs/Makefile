@@ -24,6 +24,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	emulated-input-test \
 	ktest-run desktop-session-test handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
+	desktop-shell-input-session \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold
 kifs-test-programs := role-probe role-probe-other ktests
 kifs-test-programs += emulated-input-selftest

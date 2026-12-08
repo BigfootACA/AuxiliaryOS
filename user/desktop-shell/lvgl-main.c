@@ -199,6 +199,7 @@ typedef struct shell_launcher_layout{
 	gui_rect indicator;
 	gui_rect next;
 	uint32_t columns;
+	size_t dock_count;
 }shell_launcher_layout;
 
 typedef struct shell_notification_action_target{
@@ -448,6 +449,7 @@ typedef struct shell_state{
 	uint64_t touchpad_release_deadline_ms;
 	bool touchpad_wm_up;
 	uint64_t touchpad_retry_after_ms;
+	bool exercise_launcher;
 	bool running;
 	desktop_shell_handheld handheld;
 	lv_group_t*handheld_saved_group;
@@ -591,6 +593,7 @@ static int shell_ambient_stop(shell_state*state){
 }
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
+static int shell_dispatch(shell_state*state);
 static void shell_observe_window_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 );
@@ -624,6 +627,7 @@ static void shell_refresh_handheld_overlay(shell_state*state);
 static void shell_destroy_handheld_overlay(shell_state*state);
 static uint32_t shell_handheld_focused_window(shell_state*state,uint64_t*birth);
 static int shell_run_handheld_exercise(shell_state*state);
+static int shell_run_launcher_exercise(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
@@ -1746,6 +1750,7 @@ static void shell_usage(const char*name){
 		"      --session-pid=PID    desktop-session supervisor PID\n"
 		"      --touchpad-wm=PATH   route this screen's touch to a desktop WM\n"
 		"      --kiosk=PROGRAM      start one protected fullscreen program\n"
+		"      --exercise-launcher  exercise mobile launcher input through the WM\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
 		name,WM_BUS_PREFIX
@@ -2987,6 +2992,124 @@ static size_t shell_launcher_selected_app(const shell_state*state){
 	return state->apps.filtered[state->launcher_selection];
 }
 
+static size_t shell_mobile_grid_count(const shell_state*state){
+	size_t dock_count;
+	if(!state)return 0;
+	dock_count=state->launcher_layout.dock_count;
+	return state->apps.filtered_count>dock_count?
+		state->apps.filtered_count-dock_count:0;
+}
+
+static size_t shell_mobile_page_selection(
+	const shell_state*state,size_t page
+){
+	size_t dock_count,capacity,first;
+	if(!state)return DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	dock_count=state->launcher_layout.dock_count;
+	capacity=state->launcher_layout.page.capacity;
+	if(!capacity||page>SIZE_MAX/capacity)return DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	first=page*capacity;
+	if(first>=shell_mobile_grid_count(state)||first>SIZE_MAX-dock_count)
+		return DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	return dock_count+first;
+}
+
+static bool shell_mobile_selection_move(
+	const shell_state*state,size_t current,uint16_t code,size_t*result
+){
+	desktop_shell_keyboard_grid_direction direction;
+	size_t dock_count,grid_count,local;
+	if(!state||!result)return false;
+	switch(code){
+	case KEY_LEFT:direction=DESKTOP_SHELL_KEYBOARD_GRID_LEFT;break;
+	case KEY_RIGHT:direction=DESKTOP_SHELL_KEYBOARD_GRID_RIGHT;break;
+	case KEY_UP:direction=DESKTOP_SHELL_KEYBOARD_GRID_UP;break;
+	case KEY_DOWN:direction=DESKTOP_SHELL_KEYBOARD_GRID_DOWN;break;
+	default:return false;
+	}
+	dock_count=state->launcher_layout.dock_count;
+	grid_count=shell_mobile_grid_count(state);
+	if(!state->apps.filtered_count){
+		*result=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		return true;
+	}
+	if(current>=state->apps.filtered_count)
+		current=direction==DESKTOP_SHELL_KEYBOARD_GRID_LEFT||
+			direction==DESKTOP_SHELL_KEYBOARD_GRID_UP?
+			state->apps.filtered_count-1U:0;
+	if(current<dock_count){
+		if(direction==DESKTOP_SHELL_KEYBOARD_GRID_UP||!grid_count){
+			*result=current;
+			return true;
+		}
+		if(direction==DESKTOP_SHELL_KEYBOARD_GRID_DOWN){
+			*result=dock_count+MIN(current,grid_count-1U);
+			return true;
+		}
+		*result=desktop_shell_keyboard_grid_move(
+			current,dock_count,dock_count,
+			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,direction
+		);
+		return true;
+	}
+	if(!grid_count){
+		*result=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		return true;
+	}
+	local=current-dock_count;
+	if(direction==DESKTOP_SHELL_KEYBOARD_GRID_UP&&
+		local<state->launcher_layout.columns&&local<dock_count){
+		*result=local;
+		return true;
+	}
+	local=desktop_shell_keyboard_grid_move(
+		local,grid_count,state->launcher_layout.columns,
+		DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,direction
+	);
+	*result=local==DESKTOP_SHELL_KEYBOARD_NO_INDEX?
+		DESKTOP_SHELL_KEYBOARD_NO_INDEX:dock_count+local;
+	return true;
+}
+
+static lv_obj_t*shell_mobile_app_button(shell_state*state,size_t app_index){
+	if(!state)return NULL;
+	lv_obj_t*lists[]={state->mobile_dock,state->mobile_app_grid};
+	for(size_t list_index=0;list_index<ARRAY_SIZE(lists);list_index++){
+		lv_obj_t*list=lists[list_index];
+		if(!list)continue;
+		for(uint32_t child_index=0;child_index<lv_obj_get_child_count(list);child_index++){
+			lv_obj_t*button=lv_obj_get_child(list,(int32_t)child_index);
+			uintptr_t stored=(uintptr_t)lv_obj_get_user_data(button);
+			if(stored&&stored-1U==app_index)return button;
+		}
+	}
+	return NULL;
+}
+
+static int shell_check_mobile_selection(shell_state*state,const char*gate){
+	size_t app_index=shell_launcher_selected_app(state);
+	lv_obj_t*button=shell_mobile_app_button(state,app_index);
+	const gui_accessibility_tree*tree=
+		desktop_shell_production_accessibility_tree(
+			&state->accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN
+		);
+	const gui_accessibility_node*node=tree?gui_accessibility_find(
+		tree,desktop_shell_production_accessibility_app_id(app_index)
+	):NULL;
+	if(app_index==DESKTOP_SHELL_KEYBOARD_NO_INDEX||!button||
+		!lv_obj_has_state(button,LV_STATE_FOCUS_KEY)||!node||
+		!(node->state&GUI_ACCESSIBILITY_STATE_SELECTED)){
+		fprintf(stderr,
+			"DESKTOP_SHELL_INPUT_FAIL gate=%s selection=%zu focus=%d accessibility=%d\n",
+			gate,app_index,button&&lv_obj_has_state(button,LV_STATE_FOCUS_KEY),
+			node&&(node->state&GUI_ACCESSIBILITY_STATE_SELECTED)!=0
+		);
+		errno=EPROTO;
+		return -1;
+	}
+	return 0;
+}
+
 static void shell_notifications_changed(int bus,int subscription,const ipcbus_message*message,void*userdata){
 	shell_state*state=userdata;
 	(void)bus,(void)subscription,(void)message;
@@ -3864,6 +3987,7 @@ static void shell_launcher_set_page(shell_state*state,size_t page){
 	if(page>=layout->page_count||page==layout->page)return;
 	state->launcher_page=page;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME){
+		state->launcher_selection=shell_mobile_page_selection(state,page);
 		shell_refresh_mobile_workspace(state);
 		(void)shell_present_blit(state->window);
 	}else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
@@ -4634,6 +4758,10 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 	}else if(code==KEY_END){
 		selection=state->apps.filtered_count?
 			state->apps.filtered_count-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	}else if(mobile_home){
+		if(!shell_mobile_selection_move(
+			state,state->launcher_selection,code,&selection
+		))return 0;
 	}else{
 		switch(code){
 		case KEY_LEFT:direction=DESKTOP_SHELL_KEYBOARD_GRID_LEFT;break;
@@ -4650,10 +4778,16 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 	}
 	state->launcher_selection=selection;
 	if(selection<state->apps.filtered_count&&state->launcher_layout.page.capacity){
-		page=selection/state->launcher_layout.page.capacity;
+		if(mobile_home&&!state->search_query_length)
+			dock_count=state->launcher_layout.dock_count;
+		page=selection<dock_count?0:
+			(selection-dock_count)/state->launcher_layout.page.capacity;
 		if(page!=state->launcher_layout.page.page)state->launcher_page=page;
 	}
-	shell_launcher_needs_refresh=true;
+	if(mobile_home){
+		shell_refresh_mobile_workspace(state);
+		(void)shell_present_blit(state->window);
+	}else shell_launcher_needs_refresh=true;
 	return 1;
 }
 
@@ -6195,6 +6329,9 @@ static lv_obj_t*shell_create_mobile_app(
 	lv_obj_set_style_bg_color(button,lv_color_white(),0);
 	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
 	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
+	lv_obj_set_style_outline_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_pad(button,SHELL_PX(1U),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_radius(button,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS+4U,dpi),0);
 	lv_obj_set_style_border_width(button,0,0);
 	lv_obj_set_style_shadow_width(button,0,0);
@@ -6223,6 +6360,8 @@ static lv_obj_t*shell_create_mobile_app(
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(label,shell_mobile_overlay_color(state),0);
 	}
+	if(app_index==shell_launcher_selected_app(state))
+		lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
 	lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
 	return button;
 }
@@ -6354,7 +6493,11 @@ static void shell_build_mobile_home(shell_state*state){
 	grid_space=grid_bottom>grid_top?grid_bottom-grid_top:0;
 	page=shell_launcher_paginate(grid_count,state->launcher_page,columns,grid_space,0,cell_h,pager_h,&rows);
 	state->launcher_page=page.page;
-	state->launcher_layout=(shell_launcher_layout){.page=page};
+	state->launcher_layout=(shell_launcher_layout){
+		.page=page,
+		.columns=columns,
+		.dock_count=dock_count,
+	};
 	grid=shell_create_mobile_layer(state->mobile_workspace);
 	lv_obj_set_size(grid,(int32_t)avail,(int32_t)MIN((uint64_t)rows*cell_h,(uint64_t)INT32_MAX));
 	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)grid_top);
@@ -8409,6 +8552,7 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 	gui_rect workspace=shell_accessibility_object_rect(state->mobile_workspace);
+	size_t selected=shell_launcher_selected_app(state);
 	if(state->mobile_view==SHELL_MOBILE_APP)return 0;
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,
@@ -8454,7 +8598,8 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 				DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
 				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 				shell_accessibility_object_rect(button),desktop_shell_launcher_app_title(&state->apps.items[index]),
-				NULL,state->apps.items[index].program,0,focus_activate,
+				NULL,state->apps.items[index].program,
+				index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
 				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
 			)<0)return -1;
@@ -9068,6 +9213,199 @@ static int shell_dispatch(shell_state*state){
 	return result;
 }
 
+static int shell_launcher_inject_key(
+	shell_state*state,uint16_t code,bool pressed
+){
+	int saved=ETIMEDOUT;
+	for(unsigned attempt=0;attempt<8U;attempt++){
+		if(gui_wm_client_inject_key(state->wm_path,code,pressed)==0)return 0;
+		saved=errno;
+		if(saved!=ETIMEDOUT&&saved!=EAGAIN&&saved!=EWOULDBLOCK)break;
+		(void)shell_dispatch(state);
+		usleep(50000);
+	}
+	errno=saved;
+	return -1;
+}
+
+static int shell_launcher_test_key(shell_state*state,uint16_t code){
+	if (!state || shell_launcher_inject_key(state, code, true) < 0)
+		return -1;
+	if (shell_dispatch(state) < 0)
+		return -1;
+	if (shell_launcher_inject_key(state, code, false) < 0)
+		return -1;
+	if (shell_dispatch(state) < 0)
+		return -1;
+	if (state->ui_mode == SHELL_MODE_DESKTOP)
+		shell_apply_pending_launcher(state);
+	return 0;
+}
+
+static int shell_run_launcher_exercise(shell_state*state){
+	static const uint16_t search_keys[]={
+		KEY_S,KEY_E,KEY_T,KEY_T,KEY_I,KEY_N,KEY_G,KEY_S,
+	};
+	uint64_t now;
+	size_t dock_count,grid_count,expected_page,row_start,row_target,page_capacity;
+	if(!state||state->ui_mode!=SHELL_MODE_MOBILE||
+		state->mobile_view!=SHELL_MOBILE_HOME){errno=EINVAL;return -1;}
+	for(unsigned attempt=0;attempt<400U&&!state->wm_attached;attempt++){
+		now=shell_now_ms();
+		shell_watch_wm(state,now);
+		shell_attach_wm(state,now);
+		if(state->wm_attached)break;
+		if(shell_dispatch(state)<0)return -1;
+		usleep(25000);
+	}
+	if(!state->wm_attached){errno=EPERM;return -1;}
+	if(shell_launcher_test_key(state,KEY_HOME)<0)return -1;
+	if(state->launcher_selection!=0){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=home selection=%zu\n",
+			state->launcher_selection);
+		errno=EPROTO;return -1;
+	}
+	if(shell_launcher_test_key(state,KEY_RIGHT)<0)return -1;
+	if(state->launcher_selection!=1){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=right selection=%zu\n",
+			state->launcher_selection);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"right-selection")<0)return -1;
+	if(!state->launcher_layout.page.capacity||
+		state->launcher_layout.page.page_count<2){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=layout capacity=%zu pages=%zu\n",
+			state->launcher_layout.page.capacity,state->launcher_layout.page.page_count);
+		errno=ENOSPC;return -1;
+	}
+	dock_count=state->launcher_layout.dock_count;
+	grid_count=shell_mobile_grid_count(state);
+	row_start=state->launcher_selection;
+	page_capacity=state->launcher_layout.page.capacity;
+	if((state->mobile_dock?lv_obj_get_child_count(state->mobile_dock):0)!=dock_count||
+		!state->launcher_layout.columns||
+		state->launcher_layout.columns>SIZE_MAX-row_start||
+		dock_count>state->apps.filtered_count||
+		grid_count<=state->launcher_layout.columns){
+		fprintf(stderr,
+			"DESKTOP_SHELL_INPUT_FAIL gate=grid columns=%u dock=%zu grid=%zu\n",
+			state->launcher_layout.columns,dock_count,grid_count);
+		errno=EPROTO;return -1;
+	}
+	row_target=dock_count+row_start;
+	if(shell_launcher_test_key(state,KEY_DOWN)<0||
+		state->launcher_selection!=row_target){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=down selection=%zu expected=%zu\n",
+			state->launcher_selection,row_target);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"down-selection")<0)return -1;
+	if(shell_launcher_test_key(state,KEY_LEFT)<0||
+		state->launcher_selection!=dock_count){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-left selection=%zu expected=%zu\n",
+			state->launcher_selection,dock_count);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"grid-left-selection")<0)return -1;
+	if(shell_launcher_test_key(state,KEY_UP)<0||
+		state->launcher_selection!=0){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=up selection=%zu expected=%zu\n",
+			state->launcher_selection,(size_t)0);
+		errno=EPROTO;return -1;
+	}
+	if(shell_launcher_test_key(state,KEY_DOWN)<0||
+		state->launcher_selection!=dock_count){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=dock-down selection=%zu expected=%zu\n",
+			state->launcher_selection,dock_count);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"dock-down-selection")<0)return -1;
+	row_target=dock_count+grid_count-1U;
+	if(shell_launcher_test_key(state,KEY_LEFT)<0||
+		state->launcher_selection!=row_target){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-edge-left selection=%zu expected=%zu\n",
+			state->launcher_selection,row_target);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"grid-edge-left-selection")<0)return -1;
+	if(shell_launcher_test_key(state,KEY_RIGHT)<0||
+		state->launcher_selection!=dock_count){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-edge-right selection=%zu expected=%zu\n",
+			state->launcher_selection,dock_count);
+		errno=EPROTO;return -1;
+	}
+	row_target=dock_count+state->launcher_layout.columns;
+	if(shell_launcher_test_key(state,KEY_DOWN)<0||
+		state->launcher_selection!=row_target){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-down selection=%zu expected=%zu\n",
+			state->launcher_selection,row_target);
+		errno=EPROTO;return -1;
+	}
+	if(shell_check_mobile_selection(state,"grid-down-selection")<0)return -1;
+	if(shell_launcher_test_key(state,KEY_UP)<0||
+		state->launcher_selection!=dock_count){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=grid-up selection=%zu expected=%zu\n",
+			state->launcher_selection,dock_count);
+		errno=EPROTO;return -1;
+	}
+	if(shell_launcher_test_key(state,KEY_END)<0)return -1;
+	expected_page=(state->apps.filtered_count-1U-dock_count)/
+		state->launcher_layout.page.capacity;
+	if(state->launcher_selection!=state->apps.filtered_count-1U||
+		state->launcher_page!=expected_page||
+		state->launcher_layout.page.page!=expected_page){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=end selection=%zu count=%zu page=%zu expected=%zu\n",
+			state->launcher_selection,state->apps.filtered_count,
+			state->launcher_page,expected_page);
+		errno=EPROTO;
+		return -1;
+	}
+	if(shell_check_mobile_selection(state,"end-selection")<0)return -1;
+	if(expected_page&&page_capacity){
+		size_t previous_page=expected_page-1U;
+		size_t expected_selection=dock_count+previous_page*page_capacity;
+		if(shell_launcher_test_key(state,KEY_PAGEUP)<0||
+			state->launcher_page!=previous_page||
+			state->launcher_selection!=expected_selection){
+			fprintf(stderr,
+				"DESKTOP_SHELL_INPUT_FAIL gate=page-up page=%zu selection=%zu expected=%zu\n",
+				state->launcher_page,state->launcher_selection,expected_selection);
+			errno=EPROTO;return -1;
+		}
+		if(shell_check_mobile_selection(state,"page-up-selection")<0)return -1;
+		if(shell_launcher_test_key(state,KEY_PAGEDOWN)<0||
+			state->launcher_page!=expected_page||
+			state->launcher_selection!=dock_count+expected_page*page_capacity){
+			fprintf(stderr,
+				"DESKTOP_SHELL_INPUT_FAIL gate=page-down page=%zu selection=%zu\n",
+				state->launcher_page,state->launcher_selection);
+			errno=EPROTO;return -1;
+		}
+		if(shell_check_mobile_selection(state,"page-down-selection")<0)return -1;
+	}
+	for(size_t index=0;index<sizeof(search_keys)/sizeof(search_keys[0]);index++)
+		if(shell_launcher_test_key(state,search_keys[index])<0)return -1;
+	if(!state->search_query_length||!state->apps.filtered_count||
+		state->launcher_selection!=DESKTOP_SHELL_KEYBOARD_NO_INDEX||
+		!desktop_shell_program_is(
+			state->apps.items[state->apps.filtered[0]].program,"/bin/settings"
+		)){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=search length=%zu count=%zu selection=%zu\n",
+			state->search_query_length,state->apps.filtered_count,
+			state->launcher_selection);
+		errno=EPROTO;return -1;
+	}
+	if(shell_launcher_test_key(state,KEY_ENTER)<0)return -1;
+	if(state->mobile_view!=SHELL_MOBILE_APP){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=enter view=%d\n",state->mobile_view);
+		errno=EPROTO;return -1;
+	}
+	fprintf(stderr,
+		"DESKTOP_SHELL_INPUT_OK gate=1 first-result=1 dock=1 page=1\n"
+	);
+	return 0;
+}
+
 static uint32_t shell_lv_tick(void){
 	return (uint32_t)shell_now_ms();
 }
@@ -9376,6 +9714,7 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_KIOSK,
 		SHELL_OPT_EXERCISE_HANDHELD,
 		SHELL_OPT_TOUCHPAD_WM,
+		SHELL_OPT_EXERCISE_LAUNCHER,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -9392,6 +9731,7 @@ int desktop_shell_main(int argc,char**argv){
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
 		{"exercise-handheld",no_argument,NULL,SHELL_OPT_EXERCISE_HANDHELD},
 		{"touchpad-wm",required_argument,NULL,SHELL_OPT_TOUCHPAD_WM},
+		{"exercise-launcher",no_argument,NULL,SHELL_OPT_EXERCISE_LAUNCHER},
 		{"once",no_argument,NULL,SHELL_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -9500,6 +9840,7 @@ int desktop_shell_main(int argc,char**argv){
 			return shell_invalid_options(argv[0]);
 		shell_main.touchpad_wm_path=optarg;
 		break;
+	case SHELL_OPT_EXERCISE_LAUNCHER:shell_main.exercise_launcher=true;break;
 	case 'h':
 		shell_usage(argv[0]);
 		shell_close_inputs(&shell_main);
@@ -9515,6 +9856,24 @@ int desktop_shell_main(int argc,char**argv){
 		shell_clear_apps(&shell_main);
 		errno=saved;
 		return 1;
+	}
+	if(shell_main.exercise_launcher){
+		for(size_t index=0;index<32U;index++){
+			char name[32],program[64];
+			(void)snprintf(name,sizeof(name),"Launcher input tile %zu",index);
+			(void)snprintf(program,sizeof(program),
+				"/bin/launcher-input-tile-%zu",index
+			);
+			if(desktop_shell_launcher_apps_add(
+				&shell_main.apps,name,program
+			)<0){
+				saved=errno;
+				shell_close_inputs(&shell_main);
+				shell_clear_apps(&shell_main);
+				errno=saved;
+				return 1;
+			}
+		}
 	}
 	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);
@@ -9606,6 +9965,16 @@ int desktop_shell_main(int argc,char**argv){
 	if(shell_main.touchpad_wm_path&&shell_main.touchpad_wm_up&&
 		shell_touchpad_start(&shell_main,NULL)<0)
 		fprintf(stderr,"desktop-shell: touchpad grab deferred: %s\n",strerror(errno));
+	if(shell_main.exercise_launcher&&shell_run_launcher_exercise(&shell_main)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: launcher exercise: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		aux_lv_window_destroy(shell_main.window);
+		shell_main.window=NULL;
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
 	if(shell_main.exercise_handheld&&shell_run_handheld_exercise(&shell_main)<0){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: handheld exercise: %s\n",strerror(errno));

@@ -366,6 +366,9 @@ static bool window_service_unit_allowed(const char*unit){
 		"handheld-shell-smoke-desktop",
 		"handheld-shell-smoke-mobile",
 		"handheld-shell-smoke-handheld",
+#ifdef CONFIG_SELFTEST
+		"desktop-shell-input-session",
+#endif
 	};
 	if(!unit||!unit[0])return false;
 	if(!strcmp(unit,"desktop-session"))return true;

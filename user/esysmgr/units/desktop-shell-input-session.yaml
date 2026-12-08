@@ -1,0 +1,24 @@
+name: desktop-shell-input-session
+type: service
+description: Focused mobile desktop shell input exercise
+requires:
+  - confd
+  - portald
+  - live-wallpaperd
+after:
+  - confd
+  - portald
+  - live-wallpaperd
+service:
+  mode: once
+  session-scopes: true
+  environs:
+    AUX_DESKTOP_SESSION_UNIT: desktop-shell-input-session
+  security:
+    role: service
+    grants: [accessibility, app-events]
+  console: log
+  actions:
+    start:
+      command: /kifs/bin/desktopd desktop-session --display 0 --mode mobile --no-notifications --no-assistive --no-image-daemon --once --exercise-launcher
+      user: root
