@@ -3,6 +3,7 @@
 #include"settings-private.h"
 #include<arpa/inet.h>
 #include<errno.h>
+#include<ipcbus.h>
 #include<net/if.h>
 #include<stdio.h>
 #include<string.h>
@@ -10,6 +11,10 @@
 #include<sys/socket.h>
 #include<sys/utsname.h>
 #include<unistd.h>
+
+#ifndef SETTINGS_SYSTEM_PATH
+#define SETTINGS_SYSTEM_PATH "/kernel/system"
+#endif
 
 static void settings_copy_text(char*destination,size_t size,const char*source){
 	if(!size)return;
@@ -85,6 +90,30 @@ static void settings_parse_meminfo(settings_system_info*info){
 	(void)fclose(file);
 }
 
+static bool settings_read_memory_bus(settings_system_info*info){
+	ipcbus_result result={0};
+	int64_t total,free,available;
+	int bus;
+	bool valid=false;
+	if((bus=ipcbus_create())<0)return false;
+	result.timeout_ms=1000;
+	if(ipcbus_read_property(bus,SETTINGS_SYSTEM_PATH,"Memory",&result)<0||
+		result.status<0)goto done;
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"total_bytes"),&total)||
+		!ipcbus_view_int(ipcbus_view_get(result.value,"free_bytes"),&free)||
+		total<=0||free<0)goto done;
+	info->memory_total_kib=(uint64_t)total/1024U;
+	info->memory_free_kib=(uint64_t)free/1024U;
+	if(ipcbus_view_int(ipcbus_view_get(result.value,"available_bytes"),&available)&&
+		available>=0)info->memory_available_kib=(uint64_t)available/1024U;
+	else info->memory_available_kib=info->memory_free_kib;
+	valid=info->memory_total_kib!=0;
+done:
+	ipcbus_result_release(bus,&result);
+	ipcbus_destroy(bus);
+	return valid;
+}
+
 static void settings_parse_cpuinfo(settings_system_info*info){
 	char line[256];
 	FILE*file=fopen("/proc/cpuinfo","r");
@@ -114,7 +143,7 @@ static int settings_posix_system(void*opaque,settings_system_info*info){
 	settings_copy_text(info->release,sizeof(info->release),name.release);
 	settings_copy_text(info->version,sizeof(info->version),name.version);
 	settings_copy_text(info->machine,sizeof(info->machine),name.machine);
-	settings_parse_meminfo(info);
+	if(!settings_read_memory_bus(info))settings_parse_meminfo(info);
 	settings_parse_cpuinfo(info);
 	if(!info->cpu_count)info->cpu_count=1;
 	return 0;

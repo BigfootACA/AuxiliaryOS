@@ -79,6 +79,7 @@ typedef struct settings_ctx{
 	lv_obj_t*screen;
 	/* The scrolling body of the page on screen, to keep its place on a redraw. */
 	lv_obj_t*content;
+	int32_t scroll[SETTINGS_VIEW_COUNT];
 	lv_obj_t*clock_label;
 	settings_view_id page;
 	settings_view_id shown;
@@ -94,6 +95,9 @@ typedef struct settings_ctx{
 	char governor_choices[8][24];
 	/* The focused control's text and place, to keep it across a page rebuild. */
 	char focus_name[256];
+	char saved_focus_name[SETTINGS_VIEW_COUNT][256];
+	int saved_focus_index[SETTINGS_VIEW_COUNT];
+	bool saved_focus_valid[SETTINGS_VIEW_COUNT];
 	/* Rows the live information pages describe themselves with. */
 	settings_menu menu;
 	aux_theme_pack_info theme_packs[AUX_THEME_PACK_MAX];
@@ -180,6 +184,7 @@ static void settings_sync_ime(void){
 
 static void settings_render_async(void*unused);
 static settings_view_id settings_parent_page(settings_view_id page);
+static void settings_save_focus(settings_view_id page);
 
 static void settings_password_clear(void){
 	explicit_bzero(settings_main.password,sizeof(settings_main.password));
@@ -227,6 +232,10 @@ static void settings_refresh_page(settings_view_id page){
  * object the rebuild deletes.
  */
 static void settings_open(settings_view_id page){
+	if(settings_main.content&&settings_main.shown==settings_main.page){
+		settings_main.scroll[settings_main.page]=lv_obj_get_scroll_y(settings_main.content);
+		settings_save_focus(settings_main.page);
+	}
 	if(settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&page!=SETTINGS_VIEW_WIFI_PASSWORD)
 		settings_password_clear();
 	settings_main.page=page;
@@ -315,17 +324,12 @@ static lv_obj_t*settings_page_begin(lv_obj_t*root,const char*title,settings_view
 	return settings_main.content;
 }
 
-static void settings_reveal_focused(lv_event_t*event){
-	lv_obj_scroll_to_view_recursive(lv_event_get_target(event),LV_ANIM_OFF);
-}
-
 static lv_obj_t*settings_link(
 	lv_obj_t*list,const char*icon,const char*headline,const char*supporting,settings_view_id page
 ){
 	lv_obj_t*item=aux_m3_list_item(list,icon,headline,supporting);
 	(void)aux_m3_list_item_chevron(item);
 	lv_obj_add_event_cb(item,settings_go_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)page);
-	lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
 	return item;
 }
 
@@ -1549,7 +1553,6 @@ static unsigned settings_bt_action(lv_obj_t*list,const char*label,const char*sup
 	lv_obj_t*item=aux_m3_list_item(list,NULL,label,supporting);
 	settings_main.bt_actions[i].item=item;
 	lv_obj_add_event_cb(item,settings_bt_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)i);
-	lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
 	return i;
 }
 
@@ -1610,7 +1613,6 @@ static void settings_page_bluetooth(lv_obj_t*root){
 		if(!strcmp(prompt,"UserPasskeyRequest")&&index!=UINT_MAX){
 			lv_obj_t*entry=lv_textarea_create(page);lv_textarea_set_one_line(entry,true);lv_textarea_set_accepted_chars(entry,"0123456789");lv_textarea_set_max_length(entry,6);
 			settings_main.bt_actions[index].entry=entry;
-			lv_obj_add_event_cb(entry,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
 			unsigned draft=settings_bt_draft(settings_main.bt_actions[index].key);
 			if(draft!=UINT_MAX){settings_main.bt_drafts[draft].used=true;lv_textarea_set_text(entry,settings_main.bt_drafts[draft].text);}
 			lv_obj_t*keyboard=lv_keyboard_create(page);lv_keyboard_set_mode(keyboard,LV_KEYBOARD_MODE_NUMBER);lv_keyboard_set_textarea(keyboard,entry);
@@ -1982,7 +1984,6 @@ static void settings_page_notifications(lv_obj_t*root){
 		(void)aux_m3_list_item_chevron(item);
 		lv_obj_add_event_cb(item,settings_notification_channel_clicked,LV_EVENT_CLICKED,
 			(void*)(uintptr_t)index);
-		lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
 	}
 }
 
@@ -2090,6 +2091,32 @@ static lv_obj_t*settings_focus_find(lv_group_t*group,const char*name){
 	return NULL;
 }
 
+static void settings_save_focus(settings_view_id page){
+	lv_group_t*group=lv_group_get_default();
+	lv_obj_t*focused;
+	if(page>=SETTINGS_VIEW_COUNT||!group||
+		!(focused=lv_group_get_focused(group)))return;
+	settings_main.saved_focus_name[page][0]=0;
+	settings_focus_text(
+		focused,settings_main.saved_focus_name[page],
+		sizeof(settings_main.saved_focus_name[page])
+	);
+	settings_main.saved_focus_index[page]=-1;
+	for(uint32_t index=0;index<lv_group_get_obj_count(group);index++)
+		if(lv_group_get_obj_by_index(group,index)==focused){
+			settings_main.saved_focus_index[page]=(int)index;
+			break;
+		}
+	settings_main.saved_focus_valid[page]=true;
+}
+
+static void settings_focus_without_scroll(lv_obj_t*obj){
+	bool scroll_on_focus=lv_obj_has_flag(obj,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	if(scroll_on_focus)lv_obj_remove_flag(obj,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	lv_group_focus_obj(obj);
+	if(scroll_on_focus)lv_obj_add_flag(obj,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+}
+
 /* Draws the current page into a cleaned screen; a redraw of the same page keeps its scroll. */
 static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	lv_group_t*group=lv_group_get_default();
@@ -2102,10 +2129,6 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	settings_main.choose=NULL;
 	settings_pages[settings_main.page](screen);
 	settings_main.shown=settings_main.page;
-	if(settings_main.content&&scroll>0){
-		lv_obj_update_layout(screen);
-		lv_obj_scroll_to_y(settings_main.content,scroll,LV_ANIM_OFF);
-	}
 	settings_bt_restore();
 	settings_sync_ime();
 	/* LVGL's keypad handler only moves focus once a control has it. */
@@ -2120,13 +2143,28 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		settings_main.restore_focus=false;
 	}
 	if(restore){
-		lv_group_focus_obj(restore);
+		settings_focus_without_scroll(restore);
 		if(lv_obj_check_type(restore,&lv_textarea_class))
 			lv_textarea_set_cursor_pos(restore,settings_main.focus_cursor);
 	}else if(page_changed||!lv_group_get_focused(group)){
-		first=lv_group_get_obj_by_index(group,0);
-		if(first)
-			lv_group_focus_obj(first);
+		if(page_changed&&settings_main.saved_focus_valid[settings_main.page]){
+			restore=settings_focus_find(
+				group,settings_main.saved_focus_name[settings_main.page]
+			);
+			if(!restore&&settings_main.saved_focus_index[settings_main.page]>=0)
+				restore=lv_group_get_obj_by_index(
+					group,(uint32_t)settings_main.saved_focus_index[settings_main.page]
+				);
+			if(restore)settings_focus_without_scroll(restore);
+		}
+		if(!restore){
+			first=lv_group_get_obj_by_index(group,0);
+			if(first)settings_focus_without_scroll(first);
+		}
+	}
+	if(settings_main.content&&scroll>0){
+		lv_obj_update_layout(screen);
+		lv_obj_scroll_to_y(settings_main.content,scroll,LV_ANIM_OFF);
 	}
 	explicit_bzero(settings_main.focus_name,sizeof(settings_main.focus_name));
 }
@@ -2140,6 +2178,8 @@ static void settings_render_async(void*unused){
 	if(!settings_main.screen)return;
 	if(settings_main.content&&settings_main.shown==settings_main.page)
 		scroll=lv_obj_get_scroll_y(settings_main.content);
+	else if(settings_main.page<SETTINGS_VIEW_COUNT)
+		scroll=settings_main.scroll[settings_main.page];
 	settings_main.restore_focus=false;
 	settings_main.focus_name[0]=0;
 	settings_main.focus_index=-1;
