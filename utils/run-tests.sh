@@ -4268,7 +4268,7 @@ expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'desktop smoke completes successfully'
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'DESKTOP_SMOKE_SUPERVISOR_OK' \
-	'the desktop supervisor starts a shell that creates its role-stamped surface'
+	'the desktop supervisor starts a shell and reports the desktop as shown'
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'DESKTOP_SMOKE_UNAUTHORIZED_WM_REJECTED' \
 	'the window manager rejects calls from outside the shell service'
