@@ -194,6 +194,147 @@ static int shrink(void*arg){
 	return filemap_truncate(w->m,PAGE_SIZE+1);
 }
 
+struct invalidate_race{
+	struct address_space mapping;
+	completion fault_started;
+	completion fault_release;
+	completion writer_started;
+	bool pause_read;
+	uint8_t fill;
+	unsigned reads;
+};
+
+static int invalidate_race_read(struct address_space*m,folio*f){
+	struct invalidate_race*r=container_of(m,struct invalidate_race,mapping);
+	uint64_t offset=f->index<<PAGE_SIZE_BITS;
+	if(offset>=m->size)return ENXIO;
+	r->reads++;
+	memset(page_to_virt(f),r->fill,MIN(m->size-offset,(uint64_t)PAGE_SIZE));
+	if(m->size-offset<PAGE_SIZE)
+		memzero((uint8_t*)page_to_virt(f)+(m->size-offset),
+			PAGE_SIZE-(m->size-offset));
+	if(r->pause_read){
+		complete(&r->fault_started);
+		return selftest_completion_wait(&r->fault_release,
+			"filemap race read release",__FILE__,__LINE__);
+	}
+	return 0;
+}
+
+static const struct address_space_operations invalidate_race_ops={
+	.read_folio=invalidate_race_read,
+};
+
+struct invalidate_race_worker{
+	struct address_space*m;
+	completion*started;
+	int result;
+};
+
+static int invalidate_race_fault(void*arg){
+	struct invalidate_race_worker*w=arg;
+	folio*f=NULL;
+	if(w->started)complete(w->started);
+	w->result=filemap_fault(w->m,0,&f);
+	if(!w->result&&f){
+		folio_unlock(f);
+		folio_put(f);
+	}
+	return w->result;
+}
+
+static int invalidate_race_truncate(void*arg){
+	struct invalidate_race_worker*w=arg;
+	complete(w->started);
+	w->result=filemap_truncate(w->m,0);
+	return w->result;
+}
+
+static void invalidate_lock_races(struct backing*b){
+	struct invalidate_race r={.fill=0x11};
+	struct invalidate_race_worker fault={.m=&r.mapping},truncate={.m=&r.mapping};
+	task*fault_task=NULL,*truncate_task=NULL;
+	int code=-1;
+	folio*f=NULL;
+	completion_init(&r.fault_started,"filemap-race-fault-started");
+	completion_init(&r.fault_release,"filemap-race-fault-release");
+	completion_init(&r.writer_started,"filemap-race-writer-started");
+	filemap_init(&r.mapping,&invalidate_race_ops,PAGE_SIZE);
+	fault.started=&r.fault_started;
+	truncate.started=&r.writer_started;
+	r.pause_read=true;
+	fault_task=task_create_kernel_ex("filemap-race-fault",
+		invalidate_race_fault,&fault,TASK_PRIORITY_DEFAULT,false);
+	if(fault_task&&task_start(fault_task)){task_free(fault_task);fault_task=NULL;}
+	if(fault_task)selftest_wait_completion(&r.fault_started);
+	truncate_task=task_create_kernel_ex("filemap-race-truncate",
+		invalidate_race_truncate,&truncate,TASK_PRIORITY_DEFAULT,false);
+	if(truncate_task&&task_start(truncate_task)){
+		task_free(truncate_task);truncate_task=NULL;
+	}
+	if(truncate_task){
+		selftest_wait_completion(&r.writer_started);
+		selftest_wait_while(!sleeping(truncate_task))task_yield();
+	}
+	expect(b,fault_task&&truncate_task&&r.mapping.size==PAGE_SIZE,
+		"race 1: truncate waits for a fault holding invalidate_lock");
+	complete(&r.fault_release);
+	if(fault_task)selftest_task_join(fault_task,&code);
+	if(truncate_task)selftest_task_join(truncate_task,&code);
+	expect(b,!fault.result&&!truncate.result&&!r.mapping.size,
+		"race 1: the waiting truncate completes after the fault publishes");
+	filemap_destroy(&r.mapping);
+
+	filemap_init(&r.mapping,&invalidate_race_ops,PAGE_SIZE);
+	completion_init(&r.fault_started,"filemap-race-eof-started");
+	fault=(struct invalidate_race_worker){.m=&r.mapping,.started=&r.fault_started};
+	r.pause_read=false;
+	if(!filemap_truncate_lock(&r.mapping)){
+		fault_task=task_create_kernel_ex("filemap-race-eof",
+			invalidate_race_fault,&fault,TASK_PRIORITY_DEFAULT,false);
+		if(fault_task&&task_start(fault_task)){
+			task_free(fault_task);fault_task=NULL;
+		}
+		if(fault_task){
+			selftest_wait_completion(&r.fault_started);
+			selftest_wait_while(!sleeping(fault_task))task_yield();
+			(void)filemap_truncate_locked(&r.mapping,0);
+			filemap_truncate_unlock(&r.mapping);
+			selftest_task_join(fault_task,&code);
+			expect(b,fault.result==ENXIO,
+				"race 2: a fault blocked behind truncate sees EOF");
+		}else filemap_truncate_unlock(&r.mapping);
+	}
+	filemap_destroy(&r.mapping);
+
+	r=(struct invalidate_race){.fill=0x11};
+	filemap_init(&r.mapping,&invalidate_race_ops,PAGE_SIZE);
+	if(!filemap_fault(&r.mapping,0,&f)){
+		uint8_t old=*(uint8_t*)page_to_virt(f);
+		folio_unlock(f);folio_put(f);
+		r.fill=0x22;
+		filemap_write_end_range(&r.mapping,0,PAGE_SIZE);
+		if(!filemap_fault(&r.mapping,0,&f)){
+			expect(b,old==0x11&&*(uint8_t*)page_to_virt(f)==0x22&&
+				r.reads==2,
+				"race 3: a write retires the old folio before refault");
+			folio_unlock(f);folio_put(f);
+		}else expect(b,false,"race 3: the updated folio refaults");
+	}else expect(b,false,"race 3: prime the file folio");
+	filemap_destroy(&r.mapping);
+
+	r=(struct invalidate_race){.fill=0x33};
+	filemap_init(&r.mapping,&invalidate_race_ops,PAGE_SIZE+1);
+	if(!filemap_fault(&r.mapping,1,&f)){
+		expect(b,*(uint8_t*)page_to_virt(f)==0x33&&
+			((uint8_t*)page_to_virt(f))[1]==0&&
+			((uint8_t*)page_to_virt(f))[PAGE_SIZE-1]==0,
+			"race 5: a partial EOF folio has a zero tail");
+		folio_unlock(f);folio_put(f);
+	}else expect(b,false,"race 5: fault the partial EOF folio");
+	filemap_destroy(&r.mapping);
+}
+
 static int shrink_pinned(struct backing*b,folio*pin){
 	struct address_space*m=&b->mapping;
 	if(!pin)return filemap_truncate(m,PAGE_SIZE+1);
@@ -218,6 +359,7 @@ static int shrink_pinned(struct backing*b,folio*pin){
 static int cache_test(void){
 	struct backing b={.bad=UINT64_MAX};
 	struct address_space*m=&b.mapping;
+	invalidate_lock_races(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	published_folio_is_zeroed(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
