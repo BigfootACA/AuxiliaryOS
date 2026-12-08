@@ -11,6 +11,8 @@ $(O)/user/desktop-session.elf: $(target-user-desktop-session)
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/selftest.c.o
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/output-selftest.c.o
 target-user-desktop-session-selftest += $(target-user-desktop-session-core)
+target-user-desktop-session-selftest += $(O)/user/gui/shell-prefs.c.o
+target-user-desktop-session-selftest += $(O)/user/libconf.so
 
 $(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest)
 

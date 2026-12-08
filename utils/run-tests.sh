@@ -131,7 +131,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd sav
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
-VALID_GROUPS="$VALID_GROUPS bootmenu"
+VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
@@ -4529,6 +4529,12 @@ run_case "bootmenu" 1 yes \
 expect_in "bootmenu" "$LOGDIR/bootmenu.log" \
 	'bootmenu selftest: all checks passed' \
 	'boot menu item validation and codec checks pass'
+
+run_case "desktop-session" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"
+expect_in "desktop-session" "$LOGDIR/desktop-session.log" \
+	'desktop-session selftest: all checks passed' \
+	'desktop-session forwards startup menu configuration'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.

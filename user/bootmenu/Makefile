@@ -37,6 +37,14 @@ target-user += $(O)/user/bootmenu.stripped.elf
 
 target-user-bootmenu-selftest += $(O)/user/bootmenu/tests/selftest.c.o
 target-user-bootmenu-selftest += $(target-user-bootmenu-core)
+target-user-bootmenu-selftest += $(O)/user/bootmenu/tests/ui-selftest.c.o
+target-user-bootmenu-selftest += $(O)/user/bootmenu/item-manager.c.o
+target-user-bootmenu-selftest += $(O)/user/bootmenu/boot-item-list.c.o
+target-user-bootmenu-selftest += $(O)/user/bootmenu/boot-item-store.c.o
+target-user-bootmenu-selftest += $(O)/user/libconf.so $(O)/user/libgui.so $(O)/user/liblvgl.so
+target-user-bootmenu-selftest += $(O)/user/gui/tests/window-fake.c.o
+target-flags-user-bootmenu-tests-ui-selftest.c.o += \
+	$(target-flags-user-bootmenu) -I$(TOPDIR)/user/gui/tests
 
 $(O)/user/bootmenu-selftest.elf: $(target-user-bootmenu-selftest)
 

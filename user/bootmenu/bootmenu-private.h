@@ -127,6 +127,10 @@ extern const bootmenu_backend bootmenu_backend_uefi;
 
 extern bootmenu_entry*bootmenu_list_add(bootmenu_list*list);
 extern void bootmenu_list_clear(bootmenu_list*list);
+/* Resolves the requested id; NULL means discovery is still pending. */
+extern const char*bootmenu_resolve_default(
+	const bootmenu_list*list,const char*requested,bool settled
+);
 extern int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument);
 extern int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words);
 extern int bootmenu_version_compare(const char*first,const char*second);

@@ -23,6 +23,9 @@ ifeq ($(build-source-topdir-current),yes)
 -include $(ktests-dependency-files)
 endif
 
+target-flags-user-ktests-obj-user-bootmenu-tests-ui-selftest.c.o += \
+	$(target-flags-user-bootmenu) -I$(TOPDIR)/user/gui/tests
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
@@ -396,12 +399,13 @@ $(O)/user/ktests/compress-test.o:  $(O)/user/ktests/obj/user/compress-test/main.
 ktests-aggregates += $(O)/user/ktests/compress-test.o
 ktests-libs += $(O)/user/libcompress.so
 
-$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-codec.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-form.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
+$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/tests/ui-selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-codec.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-form.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o $(O)/user/ktests/obj/user/bootmenu/item-manager.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-list.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-store.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,bootmenu_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bootmenu-selftest.o
+ktests-libs += $(O)/user/libconf.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
 $(O)/user/ktests/confmgr-drop.o:  $(O)/user/ktests/obj/user/confmgr/tests/drop.c.o
 	@mkdir -p $(@D)

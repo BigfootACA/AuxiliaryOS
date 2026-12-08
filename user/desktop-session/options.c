@@ -63,6 +63,8 @@ void desktop_session_options_usage(const char*name){
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
 		"      --cutout X,Y,W,H      punch-hole cutout rectangle\n"
 		"      --kiosk PROGRAM       start one protected fullscreen program\n"
+		"      --bootmenu-default ID default startup-menu entry\n"
+		"      --bootmenu-timeout SEC startup-menu timeout (-1 waits)\n"
 		"  -n, --no-notifications    do not start notificationd\n"
 		"      --no-assistive        do not start assistive\n"
 		"      --no-image-daemon     do not start imaged; programs decode their own images\n"
@@ -172,6 +174,24 @@ static int session_parse_kiosk(desktop_session_options*options,const char*text){
 	return session_copy(options->kiosk,sizeof(options->kiosk),text);
 }
 
+static int session_parse_bootmenu_default(
+	desktop_session_options*options,const char*text
+){
+	return session_copy(options->bootmenu_default,sizeof(options->bootmenu_default),text);
+}
+
+static int session_parse_bootmenu_timeout(
+	desktop_session_options*options,const char*text
+){
+	char*end;
+	long value;
+	if(!text||!text[0]){errno=EINVAL;return -1;}
+	errno=0;
+	value=strtol(text,&end,10);
+	if(errno||end==text||*end||value<-1||value>3600){errno=EINVAL;return -1;}
+	return session_copy(options->bootmenu_timeout,sizeof(options->bootmenu_timeout),text);
+}
+
 static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
@@ -195,6 +215,8 @@ int desktop_session_options_parse(
 		desktop_session_opt_dpi,
 		desktop_session_opt_cutout,
 		desktop_session_opt_kiosk,
+		desktop_session_opt_bootmenu_default,
+		desktop_session_opt_bootmenu_timeout,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
@@ -206,6 +228,8 @@ int desktop_session_options_parse(
 		{"dpi",required_argument,NULL,desktop_session_opt_dpi},
 		{"cutout",required_argument,NULL,desktop_session_opt_cutout},
 		{"kiosk",required_argument,NULL,desktop_session_opt_kiosk},
+		{"bootmenu-default",required_argument,NULL,desktop_session_opt_bootmenu_default},
+		{"bootmenu-timeout",required_argument,NULL,desktop_session_opt_bootmenu_timeout},
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
@@ -240,6 +264,12 @@ int desktop_session_options_parse(
 			break;
 		case desktop_session_opt_kiosk:
 			if(session_parse_kiosk(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_bootmenu_default:
+			if(session_parse_bootmenu_default(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_bootmenu_timeout:
+			if(session_parse_bootmenu_timeout(options,optarg)<0)return -1;
 			break;
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;

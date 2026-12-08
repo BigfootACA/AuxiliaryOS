@@ -309,6 +309,24 @@ static void test_options(void){
 			"session parser rejects a relative kiosk program");
 	}
 	{
+		char*valid[]={
+			(char*)"desktop-session",(char*)"--bootmenu-default",
+			(char*)"windows:sda7",(char*)"--bootmenu-timeout",(char*)"7",NULL,
+		};
+		char*invalid[]={
+			(char*)"desktop-session",(char*)"--bootmenu-timeout",(char*)"3601",NULL,
+		};
+		reset_options(&options);
+		check(desktop_session_options_parse(5,valid,&options)==0&&
+			!strcmp(options.bootmenu_default,"windows:sda7")&&
+			!strcmp(options.bootmenu_timeout,"7"),
+			"session parser accepts the startup menu default and timeout");
+		reset_options(&options);
+		errno=0;
+		check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
+			"session parser rejects a startup menu timeout above its bound");
+	}
+	{
 		char*invalid[]={
 			(char*)"desktop-session",(char*)"--input-display",
 			(char*)"4294967295:/dev/input/event1",NULL,
@@ -390,21 +408,21 @@ static void test_options(void){
 }
 
 static void test_argv_and_optional_service(void){
-	/* The kiosk option is forwarded only to the primary shell. */
+	/* The kiosk option is forwarded only to the primary window manager. */
 	reset_options(&options);
 	options.supervisor_pid=42;
 	options.kiosk[0]='/';strcpy(options.kiosk,"/bin/kiosk-app");
 	options.once=true;
 	check(add_fixture_display(&options,"0",0)==0&&desktop_session_init(
 		&session,&options,&mock_process,&mock_clock,&mock
-	)==0&&desktop_session_start(&session)==0&&mock.argument_counts[2]>0,
-		"kiosk option starts the primary shell fixture");
-	if(mock.argument_counts[2]>0){
+	)==0&&desktop_session_start(&session)==0&&mock.argument_counts[0]>0,
+		"kiosk option starts the primary window manager fixture");
+	if(mock.argument_counts[0]>0){
 		bool found=false;
-		for(size_t index=0;index<mock.argument_counts[2];index++)
-			if(!strcmp(mock.arguments[2][index],"--kiosk")&&index+1<mock.argument_counts[2]&&
-				!strcmp(mock.arguments[2][index+1],"/bin/kiosk-app"))found=true;
-		check(found,"primary shell receives the kiosk program");
+		for(size_t index=0;index<mock.argument_counts[0];index++)
+			if(!strcmp(mock.arguments[0][index],"--kiosk")&&index+1<mock.argument_counts[0]&&
+				!strcmp(mock.arguments[0][index+1],"/bin/kiosk-app"))found=true;
+		check(found,"primary window manager receives the kiosk program");
 	}
 	(void)desktop_session_shutdown(&session);
 	desktop_session_destroy(&session);
@@ -730,6 +748,22 @@ static void test_bootmenu(void){
 	mock.now+=10000U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&!session.stopping,
 		"the boot menu is not restarted");
+	stop_session();
+	reset_options(&options);
+	options.bootmenu=true,options.no_notifications=true,options.no_assistive=true;
+	strcpy(options.bootmenu_default,"windows:sda7");
+	strcpy(options.bootmenu_timeout,"7");
+	check(add_fixture_display(&options,"0",0)==0&&add_fixture_display(&options,"1",1)==0,
+		"configured boot menu fixture allocates its displays");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==3&&
+		mock.argument_counts[1]==8&&
+		!strcmp(mock.arguments[1][4],"--default")&&
+		!strcmp(mock.arguments[1][5],"windows:sda7")&&
+		!strcmp(mock.arguments[1][6],"--timeout")&&
+		!strcmp(mock.arguments[1][7],"7"),
+		"the startup menu receives its configured default and timeout");
 	stop_session();
 }
 

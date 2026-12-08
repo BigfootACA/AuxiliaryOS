@@ -6,7 +6,8 @@
 
 /*
  * Loaders an OS installs in its own directory of the ESP, titled as the
- * firmware entry the OS creates for it is.
+ * firmware entry the OS creates for it is. Their IDs are loader:device,
+ * for example windows:sda7 for the Windows Boot Manager on /dev/sda7.
  */
 static const struct{
 	const char*id;

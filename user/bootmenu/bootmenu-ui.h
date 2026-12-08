@@ -69,6 +69,8 @@ typedef struct bootmenu_ui{
 	bool boot_requested;
 	/* Someone picked an entry: new entries keep it selected rather than the default. */
 	bool chosen;
+	/* An invalid startup default has been reported and replaced with AuxiliaryOS. */
+	bool default_fallback_warned;
 	/* The desktop was chosen: the menu stays up until the session says a shell shows. */
 	bool continuing;
 	bool desktop_shown;

@@ -30,6 +30,7 @@ static void bootmenu_usage(const char*name){
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
 		"                       (default: %d, negative waits)\n"
 		"  -D, --default=ID     entry selected at first (default: %s)\n"
+		"                       EFI IDs use loader:device, such as windows:sda7\n"
 		"  -l, --list           print the entries bootmgrd offers and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name,BOOTMENU_DEFAULT_TIMEOUT,BOOTMENU_ID_AUXILIARYOS

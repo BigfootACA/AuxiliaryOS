@@ -6,6 +6,8 @@
 #include<stdio.h>
 #include<string.h>
 
+extern unsigned bootmenu_ui_selftest(void);
+
 static unsigned failures;
 
 static void check(bool condition,const char*message){
@@ -325,6 +327,8 @@ int main(void){
 	test_boot_item_codec();
 	test_boot_item_form();
 	test_folder_wire();
+	check(bootmenu_ui_selftest()==0,
+		"bootmenu UI receives delayed entries and preserves fallback timeout");
 	if(failures){
 		printf("bootmenu selftest: %u failure(s)\n",failures);
 		return 1;

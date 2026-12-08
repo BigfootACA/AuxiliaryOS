@@ -28,6 +28,18 @@ void bootmenu_list_clear(bootmenu_list*list){
 	memset(list,0,sizeof(*list));
 }
 
+const char*bootmenu_resolve_default(
+	const bootmenu_list*list,const char*requested,bool settled
+){
+	if(requested&&requested[0]&&!strcmp(requested,BOOTMENU_ID_AUXILIARYOS))
+		return requested;
+	if(list&&requested&&requested[0])
+		for(size_t index=0;index<list->count;index++)
+			if(!strcmp(list->entries[index].id,requested))return requested;
+	if(!settled)return NULL;
+	return BOOTMENU_ID_AUXILIARYOS;
+}
+
 int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument){
 	size_t length;
 	if(!entry||!argument){errno=EINVAL;return -1;}

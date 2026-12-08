@@ -273,6 +273,15 @@ static void bootmenu_ui_start_countdown(bootmenu_ui*ui,int seconds){
 	bootmenu_ui_update_countdown(ui);
 }
 
+static void bootmenu_ui_fallback_default(bootmenu_ui*ui,const char*requested){
+	if(!ui->default_fallback_warned)aux_log(
+		AUX_LOG_WARN,"bootmenu","default entry %s was not found; using %s",
+		requested[0]?requested:"(empty)",BOOTMENU_ID_AUXILIARYOS
+	);
+	ui->default_fallback_warned=true;
+	ui->default_id=BOOTMENU_ID_AUXILIARYOS;
+}
+
 static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	bootmenu_entry*entry=bootmenu_list_add(list);
 	if(!entry)return;
@@ -518,6 +527,17 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	ui->boot_requested=false;
 	if(ui->booting||ui->selected>=ui->list.count)return;
 	bootmenu_ui_cancel_countdown(ui);
+	if(!ui->app){
+		const char*requested=ui->default_id?:BOOTMENU_ID_AUXILIARYOS;
+		const char*resolved=bootmenu_resolve_default(&ui->list,requested,true);
+		if(!ui->chosen&&resolved&&strcmp(resolved,requested)){
+			bootmenu_ui_fallback_default(ui,requested);
+			ui->boot_requested=false;
+			(void)bootmenu_ui_folder(ui,ui->default_id);
+			bootmenu_ui_start_countdown(ui,ui->timeout);
+			return;
+		}
+	}
 	entry=&ui->list.entries[ui->selected];
 	if(entry->action==BOOTMENU_ACTION_FOLDER){
 		strlcpy(ui->folder,entry->id,sizeof(ui->folder));
