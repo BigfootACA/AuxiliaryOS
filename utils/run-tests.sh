@@ -1049,7 +1049,7 @@ run_case(){
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		compress-kernel|compress-initramfs|httpd|video-memory)memory=256;;
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
-		ff-handheld-smoke)memory=512;;
+		ff-handheld|ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
