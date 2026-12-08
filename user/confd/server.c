@@ -497,7 +497,8 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		}
 		if(defaults&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&
 			!strcmp(path,CONFD_DEFAULTS)&&
-			confd_settings_permissions(store,AUX_SETTINGS_GID)<0)return -errno;
+				(confd_settings_permissions(store,AUX_SETTINGS_GID)<0||
+				 confd_config_read_permissions(store,AUX_CONFIG_READ_GID)<0))return -errno;
 		confd_namespace_mark_dirty(ns);
 		changed(s,ns,"/",false);return 0;
 	}

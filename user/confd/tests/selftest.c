@@ -3,6 +3,7 @@
 #include<tests/wait.h>
 #include"../confd.h"
 #include"../../bootmenu/boot-item.h"
+#include<aux/permissions.h>
 #include<gui/shell-prefs.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -13,6 +14,7 @@
 #include<unistd.h>
 
 #define TEST_STORE "/tmp/confd-selftest.json"
+#define TEST_OLD_STORE "/tmp/confd-old-config.json"
 #define TEST_ROOT "/apps/1001"
 #define NAMESPACE_DIR "/tmp/confd-namespaces"
 
@@ -282,6 +284,53 @@ static void permissions(int bus){
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"actual peer uid/gid enforce traversal, group writes, ownership and privileged I/O");
 	if(status)printf("confd selftest: permission child status %d\n",status);
+	fflush(stdout);child=fork();
+	if(!child){
+		gid_t groups[]={AUX_CONFIG_READ_GID};
+		int b;ipcbus_value*out=NULL;
+		if(setgroups(1,groups)<0||setgid(1001)<0||setuid(1001)<0||
+			(b=ipcbus_create())<0)_exit(1);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&out)<0)_exit(2);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/network/config",&out)<0)_exit(3);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
+			errno!=EACCES)_exit(4);
+		if(conf_set(b,CONF_NAMESPACE_SYSTEM,"/network/config",ipcbus_value_null())>=0||
+			errno!=EACCES)_exit(5);
+		ipcbus_destroy(b);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"config-read permits ordinary settings but never the legacy PIN hash");
+	check(write_file(TEST_OLD_STORE,
+		"{\"$confd\":[0,0,493,true,false,false,-1,true,{"
+		"\"network\":[0,0,448,true,false,false,-1,true,{"
+		"\"config\":[0,0,448,true,false,false,-1,true,{"
+		"\"value\":[0,0,384,true,false,false,3,false,1]}]}],"
+		"\"desktop\":[0,0,448,true,false,false,-1,true,{"
+		"\"shell\":[0,0,448,true,false,false,-1,true,{"
+		"\"lock_pin_hash\":[0,0,384,true,false,false,5,false,\"\"]}]}]}]}")&&
+		conf_load(bus,CONF_NAMESPACE_SYSTEM,TEST_OLD_STORE,NULL,false)==0,
+		"load a saved store with pre-policy configuration modes");
+	fflush(stdout);child=fork();
+	if(!child){
+		gid_t groups[]={AUX_CONFIG_READ_GID};
+		int b;ipcbus_value*out=NULL;
+		if(setgroups(1,groups)<0||setgid(1001)<0||setuid(1001)<0||
+			(b=ipcbus_create())<0)_exit(1);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/network/config",&out)<0)_exit(2);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
+			errno!=EACCES)_exit(3);
+		if(conf_set(b,CONF_NAMESPACE_SYSTEM,"/network/config",ipcbus_value_null())>=0||
+			errno!=EACCES)_exit(4);
+		ipcbus_destroy(b);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"config-read survives loading a pre-policy saved store");
+	unlink(TEST_OLD_STORE);
+	check(conf_load(bus,CONF_NAMESPACE_SYSTEM,CONFD_DEFAULTS,NULL,true)==0,
+		"restore shipped defaults after the saved-store ACL test");
 	check(request(bus,"SetMode","/shared",ipcbus_value_int(0700),NULL,NULL)==0,"remove group traversal");
 	child=fork();
 	if(!child){

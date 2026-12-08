@@ -28,6 +28,8 @@
 #define SYSLOG_GROUP (UINT32_C(1)<<7)
 #define SYSLOG_CONTROL_GROUP (UINT32_C(1)<<8)
 #define EFI_EXEC_GROUP (UINT32_C(1)<<9)
+#define CONFIG_READ_GROUP (UINT32_C(1)<<10)
+#define BUS_CONTROL_GROUP (UINT32_C(1)<<11)
 #define PROBE_PATH "/test/desktop-shell-principal"
 
 static unsigned failures;
@@ -258,7 +260,8 @@ static void test_shipped_entries(void){
 		{"bootmenu",0,UINT32_C(1)},
 		{"uefi-dxe-load",0,EFI_EXEC_GROUP},
 		{"mount-manager",0,UINT32_C(1)<<4},
-		{"busmgr",0,0},
+		{"busmgr",0,BUS_CONTROL_GROUP},
+		{"confmgr",0,CONFIG_READ_GROUP},
 		{"acpi",0,UINT32_C(1)<<3},
 		{"emulated-input",0,INPUT_GROUP},
 		{"file-manager",0,MOUNT_GROUP},
@@ -302,6 +305,7 @@ static void test_real_apps(void){
 		{"emulated-input","/kifs/bin/emulated-input"},
 		{"uefi-dxe-load","/kifs/bin/uefi-dxe-load"},
 		{"terminal","/kifs/bin/terminal"},
+		{"confmgr","/kifs/bin/confmgr"},
 	};
 	check(!app_e2e_backlight_setup(),
 		"create a group-owned brightness attribute for the Settings operation");

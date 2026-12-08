@@ -21,6 +21,7 @@ typedef struct confd_node{
 	ipcbus_value*value;
 	uid_t uid;
 	gid_t gid;
+	gid_t read_gid;
 	mode_t mode;
 	int schema;
 	bool directory,save,include,deleted,runtime,attributes;
@@ -108,6 +109,7 @@ extern int confd_mime_default_set(confd_store*store,const char*type,const char*a
 extern int confd_mime_default_delete(confd_store*store,const char*type);
 extern int confd_merge(confd_store*store,confd_node*root,bool defaults);
 extern int confd_settings_permissions(confd_store*store,gid_t gid);
+extern int confd_config_read_permissions(confd_store*store,gid_t gid);
 extern int confd_load(confd_store*store,const char*path,const char*format,bool defaults,bool include);
 extern int confd_save(confd_store*store,const char*path,const char*format);
 extern ipcbus_value*confd_parse(const char*text,size_t size,const char*format);

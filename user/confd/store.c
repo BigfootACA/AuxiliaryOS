@@ -91,7 +91,12 @@ int confd_insert(confd_node*parent,confd_node*n){
 
 bool confd_access(const confd_store*s,const confd_node*n,int access){
 	bool group=s->gid==n->gid;
+	bool read_group=n->read_gid&&s->gid==n->read_gid;
 	for(size_t i=0;!group&&i<s->ngroups;i++)group=s->groups[i]==n->gid;
+	if(n->read_gid)for(size_t i=0;!read_group&&i<s->ngroups;i++)
+		read_group=s->groups[i]==n->read_gid;
+	if(read_group&&(access&2)==0)
+		return ((n->mode>>3)&access)==(unsigned)access;
 	unsigned shift=s->uid==n->uid?6:group?3:0;
 	return !s->uid||(((n->mode>>shift)&access)==(unsigned)access);
 }
@@ -142,7 +147,8 @@ confd_node*confd_lookup_all(confd_store*s,const char*path,int access){
 static confd_node*clone_node(const confd_node*old){
 	confd_node*n=confd_node_new(old->name,old->directory);
 	if(!n)return NULL;
-	n->uid=old->uid;n->gid=old->gid;n->mode=old->mode;n->schema=old->schema;
+	n->uid=old->uid;n->gid=old->gid;n->read_gid=old->read_gid;
+	n->mode=old->mode;n->schema=old->schema;
 	n->save=old->save;n->include=old->include;n->deleted=old->deleted;n->runtime=old->runtime;
 	n->attributes=old->attributes;
 	if(old->value&&!(n->value=copy_value(old->value)))goto fail;
@@ -157,8 +163,8 @@ fail:
 }
 
 int confd_clone(const confd_store*s,confd_store*next){
-	*next=(confd_store){.uid=s->uid,.gid=s->gid,.ngroups=s->ngroups,.quota=s->quota,.secrets=s->secrets,
-		.inherit_owner=s->inherit_owner};
+	*next=(confd_store){.uid=s->uid,.gid=s->gid,.ngroups=s->ngroups,.quota=s->quota,
+		.secrets=s->secrets,.inherit_owner=s->inherit_owner};
 	memcpy(next->groups,s->groups,sizeof(next->groups));
 	if(s->root)return (next->root=clone_node(s->root))?0:-1;
 	if(!(next->root=confd_node_new("",true)))return -1;
@@ -673,6 +679,35 @@ int confd_settings_permissions(confd_store*store,gid_t gid){
 	}
 	result=confd_commit(store,&next);
 done:
+	saved=errno;confd_clear(&next);errno=saved;
+	return result;
+}
+
+static int config_read_node(confd_node*node,gid_t gid,char*path,size_t size){
+	size_t length=strlen(path);
+	if(strcmp(path,"/desktop/shell/lock_pin_hash")){
+		node->read_gid=gid;
+		node->mode|=node->directory?050:040;
+		node->attributes=true;
+	}
+	for(size_t i=0;i<node->count;i++){
+		int written=snprintf(path+length,size-length,"%s%s",length>1?"/":"",
+			node->children[i]->name);
+		if(written<0||(size_t)written>=size-length){errno=ENAMETOOLONG;return -1;}
+		if(config_read_node(node->children[i],gid,path,size)<0)return -1;
+		path[length]=0;
+	}
+	return 0;
+}
+
+int confd_config_read_permissions(confd_store*store,gid_t gid){
+	confd_store next;
+	char path[CONF_PATH_MAX]="/";
+	int result=-1,saved;
+	if(!store||!gid){errno=EINVAL;return -1;}
+	if(confd_clone(store,&next)<0)return -1;
+	next.uid=0,next.gid=0,next.ngroups=0;
+	if(!config_read_node(next.root,gid,path,sizeof(path)))result=confd_commit(store,&next);
 	saved=errno;confd_clear(&next);errno=saved;
 	return result;
 }

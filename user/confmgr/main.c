@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ui.h"
+#include"model.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
@@ -27,7 +28,29 @@ static int parse_unsigned(const char*text,unsigned maximum,unsigned*value){
 	return 0;
 }
 
+static int confmgr_app_e2e(void){
+	confmgr_model model={0};
+	ipcbus_value*value=NULL;
+	char*text=NULL;
+	int bus=-1,result=-1;
+	confmgr_model_init(&model);
+	if((bus=ipcbus_create())<0)goto done;
+	if(confmgr_model_load(&model,bus)<0)goto done;
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&value)<0)goto done;
+	ipcbus_value_free(value);value=NULL;
+	if(confmgr_model_export(&model,bus,"/desktop","json",&text)<0)goto done;
+	result=0;
+done:
+	if(result<0)fprintf(stderr,"confmgr app e2e: %s\n",strerror(errno?:EIO));
+	free(text);
+	ipcbus_value_free(value);
+	if(bus>=0)ipcbus_destroy(bus);
+	confmgr_model_destroy(&model);
+	return result<0?1:0;
+}
+
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E"))return confmgr_app_e2e();
 	enum{OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

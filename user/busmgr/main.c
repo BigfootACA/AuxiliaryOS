@@ -35,16 +35,43 @@ static int parse_u(const char*text,unsigned max,unsigned*out){
 	return 0;
 }
 
+static int busmgr_app_e2e(void){
+	busmgr_model*model=calloc(1,sizeof(*model));
+	const busmgr_entry*operation=NULL;
+	int bus=gui_bus(),result=-1;
+	if(!model||bus<0)goto done;
+	if(busmgr_model_init(model,bus)<0)goto done;
+	for(size_t i=0;i<model->count;i++){
+		busmgr_entry*entry=&model->entries[i];
+		if(entry->kind==IPCBUS_OBJ_METHOD&&!strcmp(entry->name,"Reprobe")){
+			operation=entry;break;
+		}
+	}
+	if(!operation){errno=ENOENT;goto done;}
+	if(busmgr_call(model,operation->path,operation->name,
+		BUSMGR_ARGUMENT_NONE,"",NULL)<0)goto done;
+	while(model->call_pending){
+		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)goto done;
+	}
+	if(model->call_kind==BUSMGR_CALL_REMOTE_ERROR&&
+		(model->call_status==EACCES||model->call_status==-EACCES)){
+		errno=EACCES;goto done;
+	}
+	if(model->call_kind==BUSMGR_CALL_FAILED&&model->call_status==EACCES){
+		errno=EACCES;goto done;
+	}
+	result=0;
+done:
+	if(result<0)fprintf(stderr,"busmgr app e2e: %s\n",strerror(errno?:EIO));
+	if(model)busmgr_model_destroy(model);
+	free(model);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result<0?1:0;
+}
+
 int main(int argc,char**argv){
 	if(getenv("AUXILIARYOS_APP_E2E")){
-		busmgr_model*model=calloc(1,sizeof(*model));
-		int bus=gui_bus();
-		int result=!model||bus<0?-1:busmgr_model_init(model,bus);
-		if(result<0)fprintf(stderr,"busmgr app e2e: %s\n",strerror(errno));
-		if(model)busmgr_model_destroy(model);
-		free(model);
-		if(bus>=0)ipcbus_destroy(bus);
-		return result<0?1:0;
+		return busmgr_app_e2e();
 	}
 	enum{OPT_FILTER=256,OPT_ONCE,OPT_SELFTEST};
 	static const struct option options[]={

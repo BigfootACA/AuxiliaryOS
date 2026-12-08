@@ -12,6 +12,7 @@
 #include<kernel/ipc/uevent.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<aux/permissions.h>
 #include"bus-private.h"
 #include"../../ipc/kobject-bus-private.h"
 
@@ -419,9 +420,13 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 static int operate_common(ipcbus_kcall*call,device_bus_object*object,unsigned action,uint64_t instance){
 	device*dev=object->dev;
 	int r=0;
-	uid_t uid;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid)return -EACCES;
+	ipcbus_kread read;
+	bool allowed=false;
+	ipcbus_kcall_read(call,&read);
+	if(!read.uid||read.gid==AUX_BUS_CONTROL_GID)allowed=true;
+	for(size_t i=0;!allowed&&i<read.ngroups;i++)
+		allowed=read.groups[i]==AUX_BUS_CONTROL_GID;
+	if(!allowed)return -EACCES;
 	if((r=mutex_trylock(&object->action_lock)))return -r;
 	if(instance&&object->instance!=instance){r=ESTALE;goto done;}
 	if(!device_bus_get(dev)){r=ENODEV;goto done;}
@@ -470,10 +475,10 @@ static int operate_instance(ipcbus_kcall*call,void*data){
 	return -EINVAL;
 }
 static const kobject_bus_method methods[]={
-	{.name="Unbind",.call=unbind,.mode=0600},
-	{.name="Bind",.call=bind,.mode=0600},
-	{.name="Reprobe",.call=reprobe,.mode=0600},
-	{.name="Operate",.call=operate_instance,.mode=0600},
+	{.name="Unbind",.call=unbind,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
+	{.name="Bind",.call=bind,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
+	{.name="Reprobe",.call=reprobe,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
+	{.name="Operate",.call=operate_instance,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
 };
 static const kobject_bus_desc device_desc={
 	.properties=properties,.nproperties=ARRAY_SIZE(properties),

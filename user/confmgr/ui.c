@@ -68,6 +68,8 @@ static bool test_refresh_pending;
 static bool test_refresh_registered;
 static uint64_t test_frame;
 
+static bool confmgr_editing_enabled(void){return false;}
+
 static void test_render(void);
 static void test_notify_error(const char*operation,int error);
 
@@ -320,7 +322,7 @@ static lv_obj_t*add_row(lv_obj_t*list,confmgr_node*node){
 	if(node->kind==CONFMGR_DIRECTORY){
 		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,node->expanded?LV_SYMBOL_DOWN:LV_SYMBOL_RIGHT);
 		aux_m3_text_set_variant(control);
-	}else if(node->kind==CONFMGR_BOOL&&confmgr_node_editable(node)){
+	}else if(node->kind==CONFMGR_BOOL&&confmgr_editing_enabled()&&confmgr_node_editable(node)){
 		bool checked=false;
 		(void)ipcbus_value_as_bool(node->value,&checked);
 		control=lv_switch_create(trailing);
@@ -329,7 +331,7 @@ static lv_obj_t*add_row(lv_obj_t*list,confmgr_node*node){
 	}else if(node->secret){
 		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,LV_SYMBOL_EYE_CLOSE);
 		aux_m3_text_set_variant(control);
-	}else if(confmgr_node_editable(node)){
+	}else if(confmgr_editing_enabled()&&confmgr_node_editable(node)){
 		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,LV_SYMBOL_RIGHT);
 		aux_m3_text_set_variant(control);
 	}
@@ -366,8 +368,10 @@ static void page_begin(lv_obj_t*screen){
 	lv_obj_t*bar=aux_m3_app_bar(screen,NULL,_("Configuration"));
 	lv_obj_t*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	lv_obj_add_event_cb(action,refresh_clicked,LV_EVENT_CLICKED,NULL);
-	action=aux_m3_app_bar_action(bar,LV_SYMBOL_PLUS,NULL);
-	lv_obj_add_event_cb(action,action_add,LV_EVENT_CLICKED,NULL);
+	if(confmgr_editing_enabled()){
+		action=aux_m3_app_bar_action(bar,LV_SYMBOL_PLUS,NULL);
+		lv_obj_add_event_cb(action,action_add,LV_EVENT_CLICKED,NULL);
+	}
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_LIST,NULL);
 	lv_obj_add_event_cb(action,action_menu,LV_EVENT_CLICKED,NULL);
 	lv_obj_t*page=aux_m3_page(screen);
@@ -463,7 +467,7 @@ static void edit_open(confmgr_node*node){
 	char*owned=NULL;
 	char path[CONF_PATH_MAX];
 	confmgr_kind kind=node->kind;
-	if(!confmgr_node_editable(node)){
+	if(!confmgr_editing_enabled()||!confmgr_node_editable(node)){
 		set_status(_("This key is read-only"),0);
 		schedule_render();
 		return;
@@ -543,6 +547,10 @@ static void row_clicked(lv_event_t*event){
 	}else if(node->unavailable){
 		set_status(_("This key is unavailable"),0);
 		test_notify("row unavailable");
+		schedule_render();
+	}else if(!confmgr_editing_enabled()){
+		set_status(_("Configuration is read-only"),0);
+		test_notify("row readonly");
 		schedule_render();
 	}else if(node->kind==CONFMGR_BOOL){
 		bool value=false,next;
@@ -999,11 +1007,13 @@ static void menu_open(void){
 		_("Secrets are masked and never exported."));
 	aux_m3_text_set_variant(confmgr.dialog_help);
 	lv_obj_t*list=aux_m3_list(content);
-	menu_item(list,LV_SYMBOL_UPLOAD,_("Load file"),menu_load_clicked);
-	menu_item(list,LV_SYMBOL_SAVE,_("Flush"),menu_flush_clicked);
-	menu_item(list,LV_SYMBOL_DOWNLOAD,_("Import"),menu_import_clicked);
-	menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
-	menu_item(list,LV_SYMBOL_TRASH,_("Delete key"),menu_delete_clicked);
+	if(confmgr_editing_enabled()){
+		menu_item(list,LV_SYMBOL_UPLOAD,_("Load file"),menu_load_clicked);
+		menu_item(list,LV_SYMBOL_SAVE,_("Flush"),menu_flush_clicked);
+		menu_item(list,LV_SYMBOL_DOWNLOAD,_("Import"),menu_import_clicked);
+		menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
+		menu_item(list,LV_SYMBOL_TRASH,_("Delete key"),menu_delete_clicked);
+	}else menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
 	menu_item(list,LV_SYMBOL_CLOSE,_("Close"),dialog_close_clicked);
 	test_notify("dialog menu");
 	test_render();
