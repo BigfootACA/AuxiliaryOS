@@ -160,17 +160,20 @@ static int tmpfs_truncate(file*fo,uint64_t size){
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	mutex_lock_uninterruptible(&n->mapping.size_lock);
 	spinlock_lock(&sb->lock);
 	uint64_t old_size=n->size;
 	if(size>old_size&&size<=SIZE_MAX&&
 		size-old_size>sb->size_limit-sb->bytes){
 		spinlock_unlock(&sb->lock);
+		mutex_unlock(&n->mapping.size_lock);
 		RET(ENOSPC);
 	}
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
 	filemap_truncate(&n->mapping,size);
+	mutex_unlock(&n->mapping.size_lock);
 	return 0;
 }
 

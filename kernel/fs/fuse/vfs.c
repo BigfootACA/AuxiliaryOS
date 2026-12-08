@@ -31,6 +31,21 @@ typedef struct fuse_file{
 	bool dir_plus;
 }fuse_file;
 
+static int fuse_read_folio(struct address_space*m,folio*f){
+	file*fo=m?m->private:NULL;
+	size_t done=0;
+	if(!fo||!f)return EINVAL;
+	int r=file_read_at(fo,(off_t)(f->index<<PAGE_SIZE_BITS),
+		page_to_virt(f),PAGE_SIZE,&done);
+	if(r)return r;
+	if(done<PAGE_SIZE)memzero(page_to_virt(f)+done,PAGE_SIZE-done);
+	return 0;
+}
+
+const struct address_space_operations fuse_filemap_aops={
+	.read_folio=fuse_read_folio,
+};
+
 static uint32_t fuse_flags(file_flag flags){
 	uint32_t value=has_bit(flags,FILE_WRITE)?(has_bit(flags,FILE_READ)?O_RDWR:O_WRONLY):O_RDONLY;
 	if(has_bit(flags,FILE_APPEND))value|=O_APPEND;
@@ -149,6 +164,8 @@ static int fuse_open_file(file*path,file**out,file_flag flags){
 	strlcpy(fo->name,path->name,sizeof(fo->name));
 	fo->type=path->type;fo->mode=path->mode;fo->ino=path->ino;fo->rdev=path->rdev;
 	if((r=fuse_open_node(fo,flags))){file_unref(fo);return r;}
+	fo->f_mapping=&state->node->mapping;
+	if(!state->node->mapping.private)state->node->mapping.private=fo;
 	*out=fo;
 	return 0;
 }
@@ -344,6 +361,10 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 	if(!(state->node=fuse_inode_get(source->super,entry->nodeid))){file_unref(child);return ENOMEM;}
 	r=fuse_apply(child,&entry->attr,entry->attr_valid,entry->attr_valid_nsec,version,false);
 	if(r){file_unref(child);return r;}
+	if(entry->attr.mode&S_IFREG){
+		child->f_mapping=&state->node->mapping;
+		if(!state->node->mapping.private)state->node->mapping.private=child;
+	}
 	*result=child;
 	return 0;
 fail:
@@ -484,14 +505,18 @@ static int fuse_write_chunk(
 	struct{fuse_out_header header;fuse_write_out body;}out;
 	int r;
 	*done=0;
+	mutex_lock_uninterruptible(&state->node->mapping.size_lock);
 	fuse_inode_change(state->node,true);
 	r=fuse_call(state->super,FUSE_WRITE,state->nodeid,&in,sizeof(in),buffer,amount,&out,sizeof(out),&used);
 	fuse_inode_change(state->node,false);
 	if(!r){
-		if(used!=sizeof(out)||out.body.size>amount)return EPROTO;
-		*done=out.body.size;
-		file_io_advance(fo,pos,*done);
+		if(used!=sizeof(out)||out.body.size>amount)r=EPROTO;
+		else{
+			*done=out.body.size;
+			file_io_advance(fo,pos,*done);
+		}
 	}
+	mutex_unlock(&state->node->mapping.size_lock);
 	return r;
 }
 
@@ -624,8 +649,10 @@ static int fuse_truncate(file*fo,uint64_t size){
 	fuse_file*state=fo->userdata;
 	task*t=task_current();
 	int r=0;
+	mutex_lock_uninterruptible(&state->node->mapping.size_lock);
 	if(t&&t->mm&&t->euid){fuse_inode_invalidate(state->node);r=file_drop_privs_locked(fo);}
 	if(!r)r=fuse_setattr(fo,&in);
+	mutex_unlock(&state->node->mapping.size_lock);
 	return r;
 }
 

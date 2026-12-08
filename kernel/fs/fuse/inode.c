@@ -12,6 +12,8 @@ fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid){
 	for(node=super->nodes;node;node=node->next)if(node->nodeid==nodeid)break;
 	if(!node){
 		node=spare;spare=NULL;node->super=super;node->nodeid=nodeid;
+		filemap_init(&node->mapping,&fuse_filemap_aops,0);
+		node->mapping.private=NULL;
 		node->next=super->nodes;super->nodes=node;
 	}
 	node->refs++;
@@ -38,7 +40,10 @@ void fuse_inode_put(fuse_inode*node){
 		*at=node->next;
 	}
 	spinlock_unlock_irqrestore(&super->attr_lock,flags);
-	if(idle)free(node);
+	if(idle){
+		filemap_destroy(&node->mapping);
+		free(node);
+	}
 }
 
 uint64_t fuse_attr_version(fuse_super*super){
@@ -64,12 +69,15 @@ int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t seconds,
 	uint64_t now=timer_read_milliseconds();
 	uint64_t until=seconds>(UINT64_MAX-now-1000)/1000?UINT64_MAX:now+seconds*1000+nsec/1000000;
 	fuse_super*super=node->super;
+	uint64_t old_size=0;
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
 	bool accept=force||(!node->busy&&node->version<=version);
 	if(accept){
+		old_size=node->attr.size;
 		node->attr=*attr;node->until=until;node->version=++super->attr_version;
 	}
 	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	if(accept&&old_size!=attr->size)filemap_truncate(&node->mapping,attr->size);
 	if(applied)*applied=accept;
 	return 0;
 }

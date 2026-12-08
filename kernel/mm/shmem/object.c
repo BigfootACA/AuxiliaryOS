@@ -473,17 +473,20 @@ static int shmem_truncate(file*fo,uint64_t size){
 #if WORD_SIZE==8
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
 #endif
+	mutex_lock_uninterruptible(&object->mapping.size_lock);
 	spinlock_lock(&object->lock);
 	old=object->size;
 	// what it was sealed against: whoever maps it relies on that size
 	if((size<old&&(object->seals&SHMEM_SEAL_SHRINK))||(size>old&&(object->seals&SHMEM_SEAL_GROW))){
 		spinlock_unlock(&object->lock);
+		mutex_unlock(&object->mapping.size_lock);
 		RET(EPERM);
 	}
 	shmem_drop_tail(object,size);
 	object->size=size;
 	spinlock_unlock(&object->lock);
 	filemap_truncate(&object->mapping,size);
+	mutex_unlock(&object->mapping.size_lock);
 	return 0;
 }
 

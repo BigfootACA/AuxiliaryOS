@@ -2,6 +2,7 @@
 #ifndef KERNEL_FS_FUSE_INODE_PRIVATE_H
 #define KERNEL_FS_FUSE_INODE_PRIVATE_H
 #include"fuse-private.h"
+#include<kernel/mm/filemap.h>
 struct fuse_inode{
 	fuse_inode*next;
 	fuse_super*super;
@@ -10,6 +11,7 @@ struct fuse_inode{
 	fuse_attr attr;
 	mutex change;
 	bool busy;
+	struct address_space mapping;
 };
 extern fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid);
 extern fuse_inode*fuse_inode_ref(fuse_inode*node);
@@ -20,4 +22,5 @@ extern int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t second
 	uint32_t nsec,uint64_t version,bool force,bool*applied);
 extern void fuse_inode_invalidate(fuse_inode*node);
 extern void fuse_inode_change(fuse_inode*node,bool begin);
+extern const struct address_space_operations fuse_filemap_aops;
 #endif
