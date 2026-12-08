@@ -934,6 +934,14 @@ static void process_calls(void){
 		"sched_getaffinity rejects non-word-aligned lengths");
 	check(syscall(NR_sched_setaffinity,0,8,(uintn_t)&mask,0,0,0)==0,
 		"sched_setaffinity accepts the current mask");
+	memset(large_mask,0,sizeof(large_mask));
+	memcpy(large_mask,&mask,sizeof(mask));
+	check(syscall(NR_sched_getaffinity,0,1ULL<<32,
+		(uintn_t)large_mask,0,0,0)==-EINVAL,
+		"sched_getaffinity rejects lengths above unsigned int");
+	check(syscall(NR_sched_setaffinity,0,1ULL<<32,
+		(uintn_t)large_mask,0,0,0)==-EINVAL,
+		"sched_setaffinity rejects lengths above unsigned int");
 	memset(large_mask,0xa5,sizeof(large_mask));
 	r=syscall(NR_sched_getaffinity,0,sizeof(large_mask),
 		(uintn_t)large_mask,0,0,0);

@@ -66,6 +66,7 @@ static intn_t sys_sched_setaffinity(
 	int error;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EINVAL;
+	size=(unsigned int)size;
 	if(size<affinity_size())return -EINVAL;
 	if((error=get_affinity_mask(mm,user,size,&mask)))return -error;
 	if((error=target_task((pid_t)pid,&target)))return -error;
@@ -83,6 +84,7 @@ static intn_t sys_sched_getaffinity(
 	int error;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EINVAL;
+	size=(unsigned int)size;
 	if(size&(sizeof(unsigned long)-1))return -EINVAL;
 	if(size<affinity_size())return -EINVAL;
 	size=MIN(size,sizeof(mask));
