@@ -1050,6 +1050,7 @@ run_case(){
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
+		dvfs-smp1|dvfs-smp4)memory=2048;;
 		all-smp1)memory=768;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
