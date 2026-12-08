@@ -299,21 +299,30 @@ file*file_mount_namespace_rebind(file*fo,mnt_namespace*to){
 }
 
 int file_mount_writer_get(file*fo){
-	mount_entry*e=fo->mount;
+	mount_entry*e;
 	int r=0;
-	if(!e||!fo->fs)return 0;
+	if(!fo)return EINVAL;
+	if(!fo->fs)return 0;
+	e=fo->mount;
 	spinlock_lock(&mount_lock);
 	if(file_mount_flags(fo)&MS_RDONLY)r=EROFS;
-	else e->writers++,fo->fs->fs_writers++;
+	else{
+		if(e)e->writers++;
+		fo->fs->fs_writers++;
+	}
 	spinlock_unlock(&mount_lock);
 	return r;
 }
 
 void file_mount_writer_put(file*fo){
+	if(!fo||!fo->fs)return;
 	mount_entry*e=fo->mount;
-	if(!e||!fo->fs)return;
 	spinlock_lock(&mount_lock);
-	e->writers--;
+	if(e){
+		PANIC_IF(!e->writers,"unbalanced mount writer");
+		e->writers--;
+	}
+	PANIC_IF(!fo->fs->fs_writers,"unbalanced filesystem writer");
 	fo->fs->fs_writers--;
 	spinlock_unlock(&mount_lock);
 }
@@ -1971,6 +1980,17 @@ int filesystem_remount(file*at,uint64_t flags){
 	ns_put(&ns->ns);
 	return r;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int filesystem_test_set_superblock_readonly(file*fo,bool readonly){
+	if(!fo||!fo->fs)return EINVAL;
+	spinlock_lock(&mount_lock);
+	__atomic_store_n(&fo->fs->fs_readonly,readonly,__ATOMIC_RELAXED);
+	spinlock_unlock(&mount_lock);
+	notify_mount_change();
+	return 0;
+}
+#endif
 
 int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	char path[FILE_PATH_MAX];

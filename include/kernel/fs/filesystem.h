@@ -477,8 +477,9 @@ extern uint64_t file_mount_flags(const file*fo);
 /* Hold a mount writer slot across a check and its filesystem mutation. */
 extern int file_mount_writer_get(file *fo);
 extern void file_mount_writer_put(file *fo);
-/* Release the writer slot held by a writable open description. */
-extern void file_write_access_drop(file *fo);
+#ifdef CONFIG_FULL_SELFTEST
+extern int filesystem_test_set_superblock_readonly(file *fo, bool readonly);
+#endif
 extern struct file*file_mount_namespace_rebind(struct file*fo,mnt_namespace*to);
 
 header_func bool file_same_mount(const file*left,const file*right){

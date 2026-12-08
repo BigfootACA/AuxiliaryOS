@@ -29,6 +29,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/elf_load.h>
 #include<kernel/task/fd.h>
+#include<kernel/task/perm.h>
 #include<kernel/fs/filesystem.h>
 #include<fcntl.h>
 #include"../syscall_file/syscall-file-private.h"
@@ -226,13 +227,16 @@ static int copy_strv(mm_struct*mm,uintn_t src,char***out){
 }
 
 static intn_t execve_name(const char *name, uintn_t argv, uintn_t envp,
-	uint32_t file_flags)
+	uint32_t file_flags, file **opened)
 {
 	int r;
 	intn_t ret;
 	char **av = NULL, **ev = NULL;
 	mm_struct*mm=current_mm();
-	if(!mm)return -EFAULT;
+	if(!mm){
+		r=EFAULT;
+		goto done;
+	}
 	r = copy_strv(mm, argv, &av);
 	if (r != 0)
 		goto done;
@@ -256,12 +260,22 @@ static intn_t execve_name(const char *name, uintn_t argv, uintn_t envp,
 			goto done;
 		file_flags |= FILE_URL;
 	}
-	ret = task_execve(name, av, ev, (uint32_t)file_flags);
+	if (opened && *opened) {
+		file *input = *opened;
+		*opened = NULL;
+		ret = task_execve_file(input, name, av, ev, (uint32_t)file_flags);
+	}
+	else
+		ret = task_execve(name, av, ev, (uint32_t)file_flags);
 	free_strv(av);
 	free_strv(ev);
 	return ret;
 
 done:
+	if (opened && *opened) {
+		file_unref(*opened);
+		*opened = NULL;
+	}
 	free_strv(av);
 	free_strv(ev);
 	return -r;
@@ -285,7 +299,7 @@ static intn_t sys_execve(uintn_t path, uintn_t argv, uintn_t envp,
 		free(name);
 		return -EFAULT;
 	}
-	ret = execve_name(name, argv, envp, 0);
+	ret = execve_name(name, argv, envp, 0, NULL);
 	free(name);
 	return ret;
 }
@@ -310,12 +324,21 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 	} else {
 		return -EFAULT;
 	}
-	if (!file_get_path(fo, name, sizeof(name))) {
+	if ((flags & AT_SYMLINK_NOFOLLOW) && fo->type == FILE_SYMLINK) {
 		file_unref(fo);
-		return -ENAMETOOLONG;
+		return -ELOOP;
 	}
-	file_unref(fo);
-	return execve_name(name, argv, envp, 0);
+	if (file_permission(fo, PERM_EXEC | PERM_RUN)) {
+		file_unref(fo);
+		return -EACCES;
+	}
+	if (!file_get_path(fo, name, sizeof(name)))
+		strlcpy(name, fo->name, sizeof(name));
+	if (!name[0]) {
+		file_unref(fo);
+		return -ENOENT;
+	}
+	return execve_name(name, argv, envp, 0, &fo);
 }
 
 static intn_t sys_wait4(uintn_t pid,uintn_t status,uintn_t options,uintn_t usage,uintn_t a4,uintn_t a5){

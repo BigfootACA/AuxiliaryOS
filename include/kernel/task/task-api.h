@@ -256,6 +256,11 @@ extern void futex_task_exit(task*t);
 extern intn_t task_execve(
 	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
 );
+/* Consumes the file reference on both success and failure. */
+extern intn_t task_execve_file(
+	struct file*file,const char*path,
+	char*const argv[],char*const envp[],uint32_t file_flags
+);
 extern noreturn void arch_enter_user(uintn_t entry,uintn_t stack);
 #endif
 

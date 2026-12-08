@@ -119,11 +119,15 @@ int mac_object_test(void)
 			error = file_open(relabel_mount, &relabel_file, "target", FILE_READ);
 		}
 		if (!error) {
+			int writer_error;
 			valid &= !call_refs("Relabel", relabel_file, NULL, 0);
-			valid &= !file_mount_writer_get(relabel_file);
-			valid &= filesystem_remount(relabel_mount,
-				MS_REMOUNT | MS_RDONLY) == EBUSY;
-			file_mount_writer_put(relabel_file);
+			writer_error = file_mount_writer_get(relabel_file);
+			valid &= writer_error == 0;
+			if (!writer_error) {
+				valid &= filesystem_remount(relabel_mount,
+					MS_REMOUNT | MS_RDONLY) == EBUSY;
+				file_mount_writer_put(relabel_file);
+			}
 			if (filesystem_remount(relabel_mount,
 				MS_REMOUNT | MS_RDONLY) != 0) {
 				error = EIO;

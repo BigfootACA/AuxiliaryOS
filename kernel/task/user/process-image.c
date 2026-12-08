@@ -414,8 +414,9 @@ fail:
 	return r;
 }
 
-intn_t task_execve(
-	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
+static intn_t task_execve_common(
+	const char*path,char*const argv[],char*const envp[],uint32_t file_flags,
+	file*opened
 ){
 	int r;
 	struct security_cred next_creds={0};
@@ -431,14 +432,25 @@ intn_t task_execve(
 	signal_handlers*exec_handlers=NULL;
 	task*t=task_current();
 	exec_request request={.path=path,.argv=argv,.envp=envp,.file_flags=file_flags};
-	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
+	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0])){
+		if(opened)file_unref(opened);
+		return -EINVAL;
+	}
 	/*
 	 * Decided before the image is loaded and before its threads end: what it
 	 * is told of its ids is what it gets, and an image run in a process that
 	 * shared its state is not given ids it would not have had.
 	 */
 	request.no_set_id=shares_state(t);
-	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0))goto fail;
+	if (opened)
+		r = exec_image_prepare_file(opened, &request, &image);
+	else
+		r = exec_image_prepare_request(&request, &image);
+	if (opened) {
+		file_unref(opened);
+		opened = NULL;
+	}
+	if(unlikely(r!=0))goto fail;
 	r = exec_role_validate(t, &image);
 	if (r)
 		goto fail;
@@ -537,4 +549,18 @@ fail:
 	task_environment_put(environ);
 	exec_image_discard(&image);
 	return -r;
+}
+
+intn_t task_execve(
+	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
+){
+	return task_execve_common(path,argv,envp,file_flags,NULL);
+}
+
+intn_t task_execve_file(
+	file*file,const char*path,
+	char*const argv[],char*const envp[],uint32_t file_flags
+){
+	if(!file)return -EBADF;
+	return task_execve_common(path,argv,envp,file_flags,file);
 }
