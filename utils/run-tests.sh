@@ -669,7 +669,7 @@ group_runs_case(){
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
 		of-api-*)group_matches_case of-api;;
-		bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry)group_matches_case bootctrl;;
+			bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry|bootctrl-stale-slot)group_matches_case bootctrl;;
 		bootctrl-*)group_matches_case bootctrl;;
 		partmgr-live|partmgr-flock|partmgr-rescan)group_matches_case partmgr;;
 		emulated-input)group_matches_case gui;;
@@ -1184,7 +1184,7 @@ run_case(){
 		extra="$extra -drive if=none,file=$prefix-a.img,format=raw,id=gpta"
 		extra="$extra -device virtio-blk-pci,drive=gpta"
 		case "$mode" in
-			auto|single) :;;
+				auto|single|stale-slot) :;;
 			*)
 				extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
 				extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096";;
@@ -4441,13 +4441,17 @@ expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
 	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
 	'GPT transactions, rollback and slot commands pass'
 
-run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
+run_case "bootctrl-auto" 1 yes \
+	"loglevel=6 androidboot.slot=a bootctrl_selftest=auto rdinit=/bin/bootctrl-selftest" bootctrl
 expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
 	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
 	'esysmgr rejects completion without activation metadata'
 
 for case in single bad-lun bad-entry io-error stale-slot;do
-	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
+	case_args="loglevel=6 androidboot.slot_suffix=_a"
+	[ "$case" = stale-slot ] &&
+		case_args="$case_args bootctrl_selftest=auto rdinit=/bin/bootctrl-selftest"
+	run_case "bootctrl-$case" 1 yes "$case_args" bootctrl
 	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
 		'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
 		'esysmgr rejects completion without activation metadata'

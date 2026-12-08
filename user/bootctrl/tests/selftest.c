@@ -29,13 +29,52 @@ static unsigned failures,checks,write_count,fail_write;
 static uint64_t first_offset;
 static uint64_t fail_read_offset;
 
+static bool cmdline_has(const char *needle)
+{
+	static char cmdline[4096];
+	int fd = open("/proc/cmdline", O_RDONLY);
+	ssize_t count;
+
+	if (fd < 0)
+		return false;
+	count = read(fd, cmdline, sizeof(cmdline) - 1U);
+	close(fd);
+	return count > 0 && strstr(cmdline, needle) != NULL;
+}
+
 static bool write_activation_evidence(void)
 {
+	static const char signed_manifest[] = "signed-manifest";
+	static const char slot_manifest[] =
+		"{\"version\":1,\"install_id\":\"11111111-1111-4111-8111-111111111111\","
+		"\"partitions\":["
+		"{\"name\":\"boot\",\"image_bytes\":1,\"image_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\","
+		"\"partition_bytes\":512,\"partition_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\"},"
+		"{\"name\":\"init_boot\",\"image_bytes\":1,\"image_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\","
+		"\"partition_bytes\":512,\"partition_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\"},"
+		"{\"name\":\"vendor_boot\",\"image_bytes\":1,\"image_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\","
+		"\"partition_bytes\":512,\"partition_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\"},"
+		"{\"name\":\"dtbo\",\"image_bytes\":1,\"image_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\","
+		"\"partition_bytes\":512,\"partition_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\"},"
+		"{\"name\":\"vbmeta\",\"image_bytes\":1,\"image_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\","
+		"\"partition_bytes\":512,\"partition_sha256\":\""
+		"0000000000000000000000000000000000000000000000000000000000000000\"}]}";
 	struct aux_slot_activation_record record = {
 		.target_slot = 0,
 		.state = AUX_SLOT_ACTIVATION_COMPLETE,
 		.generation = 1,
 	};
+	struct aux_install_slot_manifest manifest;
+	uint8_t manifest_digest[AUX_INSTALL_SHA256_SIZE];
 	int meta, journal;
 	bool ok;
 
@@ -47,6 +86,21 @@ static bool write_activation_evidence(void)
 	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY);
 	if (meta < 0)
 		return false;
+	if (aux_install_slot_manifest_digest(slot_manifest, strlen(slot_manifest),
+			&manifest, manifest_digest) ||
+		aux_install_manifest_digest(signed_manifest, strlen(signed_manifest),
+			manifest_digest) ||
+		aux_install_meta_write(meta, AUX_INSTALL_META_MANIFEST_NAME,
+			slot_manifest, strlen(slot_manifest)) ||
+		aux_install_meta_write(meta, AUX_INSTALL_META_SIGNED_MANIFEST_NAME,
+			signed_manifest, strlen(signed_manifest))) {
+		close(meta);
+		return false;
+	}
+	memcpy(record.install_id, manifest.install_id, sizeof(record.install_id));
+	memcpy(record.manifest_sha256, manifest_digest,
+		sizeof(record.manifest_sha256));
+	aux_slot_activation_seal(&record);
 	journal = openat(meta, "slot-transaction.journal",
 		O_RDWR | O_CREAT | O_TRUNC, 0600);
 	if (journal < 0) {
@@ -86,6 +140,7 @@ static void check(bool pass,const char*what){
 	checks++;
 	if(!pass)failures++;
 	printf("%s: %s\n",pass?"PASS":"FAIL",what);
+	fflush(stdout);
 }
 
 static int read_named_boot_entry(const char *path, const char *name,
@@ -113,6 +168,15 @@ static int read_boot_entry(const char *path, gpt_entry *entry)
 static bool status(const char*path,uint64_t attributes){
 	gpt_entry entry;
 	return read_boot_entry(path,&entry)&&entry.attributes==attributes;
+}
+
+static bool named_status(const char *path, const char *name,
+	uint64_t attributes)
+{
+	gpt_entry entry;
+
+	return read_named_boot_entry(path, name, &entry) &&
+		entry.attributes == attributes;
 }
 
 static int command(bool as_user,const char*arg1,const char*arg2){
@@ -268,7 +332,8 @@ out:
 }
 
 int main(int argc,char**argv){
-	bool automatic=argc>1&&!strcmp(argv[1],"auto");
+	bool automatic=(argc>1&&!strcmp(argv[1],"auto")) ||
+		cmdline_has("bootctrl_selftest=auto");
 	check(bootctrl_get_current_slot("androidboot.slot_suffix=_a") == 0 &&
 		bootctrl_get_current_slot("androidboot.slot=a") == 0 &&
 		bootctrl_get_current_slot("androidboot.slot=a androidboot.slot_suffix=_b") < 0,
@@ -291,20 +356,21 @@ int main(int argc,char**argv){
 		bool same_disk = boot_b && !strcmp(boot_a, boot_b);
 
 		check(command3(false, "boot-completed", NULL, NULL) == 1 &&
-				status(boot_a, same_disk ? BOOT_A_AUTO :
-					stale_slot ? BOOT_A_STALE : BOOT_A_AUTO),
+				status(boot_a, stale_slot ? BOOT_A_STALE :
+					same_disk ? BOOT_A_AUTO : BOOT_A_AUTO),
+				stale_slot ? "stale cmdline rejects completion without rollback" :
 				same_disk ? "production boot-completed preserves a healthy slot without metadata" :
 				"production boot-completed rejects missing metadata");
-		if (same_disk) {
+		if (same_disk && !stale_slot) {
 			check(write_activation_evidence(),
 				"prepare activation evidence for completion rollback");
 			check(command3(false, "boot-completed", NULL, NULL) == 1 &&
 				status(boot_a, BOOT_A_AUTO_RETRY),
 				"activation evidence permits completion rollback");
 		}
-			else if (stale_slot)
-				check(status(boot_b, BOOT_B_STALE),
-					"stale cmdline leaves the GPT-active slot unchanged");
+		else if (stale_slot)
+			check(named_status(boot_b, "boot_b", BOOT_B_STALE),
+				"stale cmdline leaves the GPT-active slot unchanged");
 	}
 	else{
 		(void)mkdir("/run",0755);

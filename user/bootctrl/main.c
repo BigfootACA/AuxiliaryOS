@@ -312,7 +312,7 @@ static int read_activation_record(int bus, disk *d,
 	return error;
 }
 
-static bool activation_in_flight(void)
+static bool activation_in_flight(unsigned int target)
 {
 	struct aux_slot_activation_record record;
 	int meta, journal;
@@ -331,7 +331,7 @@ static bool activation_in_flight(void)
 		AUX_SLOT_ACTIVATION_RECORD_OFFSET);
 	close(journal);
 	return count == (ssize_t)sizeof(record) &&
-		aux_slot_activation_valid(&record);
+		aux_slot_activation_valid(&record) && record.target_slot == target;
 }
 
 static int boot_completed_gate(int bus, disk *d, unsigned current)
@@ -1113,7 +1113,7 @@ int main(int argc,char**argv){
 
 			int rollback_error = 0;
 			bool rollback_allowed = (saved_errno == ENOENT &&
-				activation_in_flight()) ||
+				activation_in_flight((unsigned int)slot)) ||
 				saved_errno == EUCLEAN ||
 				saved_errno == EILSEQ || saved_errno == EPERM ||
 				saved_errno == ESTALE;
@@ -1134,11 +1134,14 @@ int main(int argc,char**argv){
 			int saved_errno = gate_error == -1 ? (errno ?: EIO) :
 				gate_error < 0 ? -gate_error : gate_error;
 			int rollback_error = 0;
+			bool rollback_allowed = saved_errno == EUCLEAN ||
+				saved_errno == EILSEQ || saved_errno == EPERM ||
+				saved_errno == ESTALE;
 
-				if (saved_errno != EIO &&
-					(slots[slot].entry.attributes & ACTIVE) &&
-					!(slots[slot].entry.attributes & SUCCESSFUL) &&
-					run_boot_failure(bus, &set, dry, options.ufs) < 0)
+			if (rollback_allowed &&
+				(slots[slot].entry.attributes & ACTIVE) &&
+				!(slots[slot].entry.attributes & SUCCESSFUL) &&
+				run_boot_failure(bus, &set, dry, options.ufs) < 0)
 				rollback_error = errno;
 			if (rollback_error)
 				saved_errno = rollback_error;

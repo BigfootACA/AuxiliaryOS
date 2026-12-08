@@ -54,9 +54,11 @@ def image_pair(sector, attrs_a, attrs_b):
     for index, (name, flags) in enumerate((
         ("boot_a", attrs_a),
         ("boot_b", attrs_b),
+        ("init_boot_a", 0),
+        ("vendor_boot_a", 0),
+        ("dtbo_a", 0),
         ("vbmeta_a", 1 << 50),
         ("vbmeta_b", 0),
-        ("bootctrl-test", 1 << 60),
     )):
         offset = index * 128
         struct.pack_into("<16s16sQQQ", entries, offset, TYPE,
@@ -105,6 +107,17 @@ def corrupt_lun(disk):
 def main(action, prefix, mode):
     auto = mode in ("auto","single","bad-lun","bad-entry","io-error",
                     "stale-slot")
+    if mode == "stale-slot":
+        expected = image_pair(512, 0x404a000000000004,
+                              0x102f000000000001)
+        path = Path(f"{prefix}-a.img")
+        if action == "make":
+            path.write_bytes(expected)
+        elif path.read_bytes() != expected:
+            raise SystemExit(f"{path}: GPT or unrelated bytes differ from expected")
+        if action == "check":
+            print("GPT copies, CRCs and untouched bytes match on all fixture disks")
+        return
     if mode == "auto":
         attrs_a = ATTRS[0] & ~UNBOOTABLE
         attrs_b = ATTRS[1]
@@ -127,10 +140,6 @@ def main(action, prefix, mode):
             attrs &= ~UNBOOTABLE
             if action == "check" and mode == "auto":
                 attrs = 0x1027000000000001
-            if mode == "stale-slot":
-                attrs = 0x404a000000000004
-        elif mode == "stale-slot" and slot == "b":
-            attrs = 0x102f000000000001
         if action == "check":
             if not index and not auto:
                 attrs = 0x106f000000000001
