@@ -1059,6 +1059,8 @@ run_case(){
 		esysmgr|fork-stress|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		fat-write-crash)memory=512;;
+		desktop-shell-backoff|desktop-shell-taskbar|desktop-shell-network|\
+		desktop-shell-principal)memory=256;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|\
 		window-manager|window-caps)memory=512;;
 		dropbox)memory=1024;;
