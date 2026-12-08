@@ -1274,6 +1274,22 @@ static bool wm_mock_resize(
 		mock->actions[index].height==height;
 }
 
+static bool wm_mock_mobile_geometry(
+	const wm_action_mock*mock,const wm_state*state,uint32_t id
+){
+	uint32_t bottom=state->output_height>state->nav_h?
+		state->output_height-state->nav_h:0;
+	uint32_t height=bottom>state->status_h?
+		bottom-state->status_h:0;
+	bool resized=false,moved=false;
+
+	for(size_t index=0;index<mock->count;index++){
+		if(wm_mock_resize(mock,index,id,state->output_width,height))resized=true;
+		if(wm_mock_move(mock,index,id,0,state->status_h))moved=true;
+	}
+	return resized&&moved;
+}
+
 static void test_frame_capacity(void){
 	static wm_state state={0};
 	for(size_t index=0;index<64U;index++){
@@ -1792,29 +1808,104 @@ out:
 	(void)ipcbus_destroy(owner);
 }
 
-static void test_ime_focus_move_without_surface(void){
-	wm_state state={
-		.ime_target=11,.ime_target_birth=1,
-		.output_width=480,.output_height=800,
-		.form_factor=WINDOW_FORM_FACTOR_HANDHELD,
-		.ime_target_active=true,.ime_visible=true,.ime_h=220,
+static void test_ime_layout_sync(void){
+	wm_state state;
+	wm_action_mock mock;
+	int result;
+
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.birth=1,.flags=WINDOW_STATE_VISIBLE,
+		.x=0,.y=100,.width=480,.height=300,
+		.format=WINDOW_FORMAT_ARGB8888,
 	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=12,.birth=2,.flags=WINDOW_STATE_VISIBLE,
+		.x=0,.y=100,.width=480,.height=300,
+		.format=WINDOW_FORMAT_ARGB8888,
+	};
+	wm_test_focused_id=12;
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(state.bus<0)abort();
+	shell_prefs_init(&state.prefs);
+	state.output_width=480;
+	state.output_height=800;
+	state.form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+	state.mobile_layout=true;
 	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
-	{
-		wm_ime_sync_focus(&state,0,12,false);
-		check_named(
+	state.ime_target=11;
+	state.ime_target_birth=1;
+	state.ime_target_active=true;
+	state.ime_visible=true;
+	state.ime_requested=true;
+	state.ime_h=220;
+	result=wm_state_set_rotation(&state,90);
+	check(result==0&&
 		!state.ime_target_active&&!state.ime_visible&&!state.ime_requested&&
-		!state.ime_h&&(state.changes&WM_CHANGE_IME),
-		"a focus move clears a pending IME target before its surface appears");
-		state.ime_target_active=true;
-		state.ime_visible=true;
-		state.ime_requested=true;
-		state.ime_h=220;
-		wm_ime_sync_focus(&state,0,99,true);
-		check_named(state.ime_target_active&&state.ime_visible&&state.ime_requested&&
-			state.ime_h==220,
-			"focus on the IME surface preserves its active target");
-	}
+		!state.ime_h&&wm_mock_mobile_geometry(&mock,&state,11),
+		"production focus sync clears the IME inset and restores app geometry");
+	ipcbus_destroy(state.bus);
+
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(state.bus<0)abort();
+	wm_test_window_count=1;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.birth=1,.flags=WINDOW_STATE_VISIBLE,
+		.x=0,.y=100,.width=480,.height=300,
+		.format=WINDOW_FORMAT_ARGB8888,
+	};
+	wm_test_focused_id=11;
+	state.output_width=480;
+	state.output_height=800;
+	state.form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+	state.mobile_layout=true;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state.ime_target=11;
+	state.ime_target_birth=1;
+	state.ime_target_active=true;
+	state.ime_visible=true;
+	state.ime_requested=true;
+	state.ime_h=220;
+	state.ime_window_id=88;
+	state.ime_window_birth=88;
+	result=wm_state_set_rotation(&state,90);
+	check(result==0&&
+		!state.ime_window_id&&!state.ime_target_active&&!state.ime_visible&&
+		!state.ime_h&&wm_mock_mobile_geometry(&mock,&state,11),
+		"production surface removal clears the IME inset and restores app geometry");
+	ipcbus_destroy(state.bus);
+
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(state.bus<0)abort();
+	wm_test_window_count=1;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=12,.birth=2,.flags=WINDOW_STATE_VISIBLE,
+		.x=0,.y=100,.width=480,.height=300,
+		.format=WINDOW_FORMAT_ARGB8888,
+	};
+	wm_test_focused_id=11;
+	state.output_width=480;
+	state.output_height=800;
+	state.form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+	state.mobile_layout=true;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state.ime_target=11;
+	state.ime_target_birth=1;
+	state.ime_target_active=true;
+	state.ime_visible=true;
+	state.ime_requested=true;
+	state.ime_h=220;
+	result=wm_state_set_rotation(&state,90);
+	check(result==0&&!state.ime_target&&
+		!state.ime_target_active&&!state.ime_visible&&!state.ime_h&&
+		wm_mock_mobile_geometry(&mock,&state,12),
+		"production target removal clears the IME inset and restores app geometry");
+	ipcbus_destroy(state.bus);
+	wm_test_window_fixture=false;
 }
 
 static void test_navigation_schema(void){
@@ -4565,7 +4656,7 @@ int main(int argc,char**argv){
 	test_frame_capacity();
 	test_activity_tracking();
 	test_activity_property();
-	test_ime_focus_move_without_surface();
+	test_ime_layout_sync();
 	test_navigation_schema();
 	test_back_timeout_target();
 	test_gesture_claim_ealready();
