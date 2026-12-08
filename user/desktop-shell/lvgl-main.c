@@ -473,6 +473,7 @@ static bool shell_is_handheld(const shell_state*state){
 }
 
 static size_t shell_launcher_selected_app(const shell_state*state);
+static void shell_start_app_mode(const char*program,bool fullscreen);
 static void shell_start_app(const char*program);
 static void shell_attach_wm(shell_state*state,uint64_t now);
 static void shell_poll_kiosk(shell_state*state);
@@ -3130,7 +3131,7 @@ static bool shell_is_emulated_input(const char*program){
 		!strcmp(program,"/usr/bin/emulated-input");
 }
 
-static void shell_start_app(const char*program){
+static void shell_start_app_mode(const char*program,bool fullscreen){
 	pid_t child;
 	uint64_t scope;
 	int ready[2];
@@ -3141,7 +3142,7 @@ static void shell_start_app(const char*program){
 	if(!program||!shell_main.wm_attached)return;
 	int status;
 	/* A phone keeps one of each: an application already open comes back to the front. */
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
+	if(!fullscreen&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
 		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
@@ -3195,7 +3196,7 @@ static void shell_start_app(const char*program){
 		uint32_t groups=0;
 		int length;
 		char*arguments[]={
-			(char*)program,"--display",output,NULL,NULL,NULL,
+			(char*)program,"--display",output,fullscreen?"--fullscreen":NULL,NULL,NULL,
 		};
 		close(ready[0]);
 		if(shell_esysmgr_scope_join_child(scope,getpid())<0){
@@ -3230,7 +3231,7 @@ static void shell_start_app(const char*program){
 			free(line);
 			_exit(127);
 		}
-		if(desktop_shell_program_is(program,"/bin/settings")){
+		if(!fullscreen&&desktop_shell_program_is(program,"/bin/settings")){
 			arguments[3]="--socket";
 			arguments[4]=(char*)shell_main.wm_path;
 		}
@@ -3286,6 +3287,10 @@ static void shell_start_app(const char*program){
 		shell_launcher_want_valid=true;
 	}
 	shell_chrome_dirty=true;
+}
+
+static void shell_start_app(const char*program){
+	shell_start_app_mode(program,false);
 }
 
 static void shell_poll_kiosk(shell_state*state){
@@ -4661,6 +4666,7 @@ static int shell_run_handheld_exercise(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	uint32_t app=0;
+	uint64_t app_birth=0;
 	bool fullscreen=false;
 	if(!state||!shell_is_handheld(state)||!state->window){errno=EINVAL;return -1;}
 	for(unsigned attempt=0;attempt<200&&!state->wm_attached;attempt++){
@@ -4671,28 +4677,37 @@ static int shell_run_handheld_exercise(shell_state*state){
 	if(desktop_shell_handheld_set_controller(&state->handheld,true)<0)return -1;
 	input.event_handler=shell_evdev_event;
 	input.event_handler_opaque=state;
-	shell_start_app("/bin/calculator");
-	for(unsigned attempt=0;attempt<40&&!app;attempt++){
+	shell_start_app_mode("/bin/calculator",true);
+	for(unsigned attempt=0;attempt<200&&!app;attempt++){
 		if(windows){free(windows);windows=NULL;}
 		if(shell_list_windows(state->wm_path,&windows,&count)==0)
 			for(size_t index=0;index<count;index++){
 				const struct wm_window_info*window=&windows[index];
 				if(window->title[0]&&!shell_is_shell_surface(window->title)&&
 					(window->flags&WINDOW_STATE_VISIBLE)&&
-					!strcmp(window->title,"Calculator")){app=window->id;break;}
+					!strcmp(window->title,"Calculator")){
+					app=window->id;
+					app_birth=window->birth;
+					break;
+				}
 			}
 		if(!app)usleep(25000);
 	}
-	if(windows)free(windows);
+	if(windows)free(windows),windows=NULL;
 	if(!app){errno=ENOENT;return -1;}
-	if(gui_wm_client_show_fullscreen(state->wm_path,app)<0)return -1;
-	if(shell_list_windows(state->wm_path,&windows,&count)==0){
-		for(size_t index=0;index<count;index++)
-			if(windows[index].id==app&&windows[index].x==0&&windows[index].y==0&&
-				windows[index].width==state->width&&windows[index].height==state->height)
-				fullscreen=true;
-		free(windows);
+	for(unsigned attempt=0;attempt<200&&!fullscreen;attempt++){
+		if(windows){free(windows);windows=NULL;}
+		if(shell_list_windows(state->wm_path,&windows,&count)==0)
+			for(size_t index=0;index<count;index++)
+				if(windows[index].id==app&&windows[index].birth==app_birth&&
+					windows[index].x==0&&windows[index].y==0&&
+					windows[index].width==state->width&&windows[index].height==state->height){
+					fullscreen=true;
+					break;
+				}
+		if(!fullscreen)usleep(25000);
 	}
+	if(windows)free(windows);
 	if(!fullscreen){errno=EPROTO;return -1;}
 	state->mobile_view=SHELL_MOBILE_APP;
 	state->active_window_id=app;

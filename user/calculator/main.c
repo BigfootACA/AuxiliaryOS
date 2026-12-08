@@ -16,6 +16,7 @@ static void calculator_usage(const char*name){
 		"Usage: %s [OPTION]...\n"
 		"Open a graphical calculator.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
+		"      --fullscreen     show over the whole output\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name
@@ -61,9 +62,10 @@ static void calculator_choose_size(
 }
 
 int main(int argc,char**argv){
-	enum{CALCULATOR_OPT_ONCE=256};
+	enum{CALCULATOR_OPT_FULLSCREEN=256,CALCULATOR_OPT_ONCE};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
+		{"fullscreen",no_argument,NULL,CALCULATOR_OPT_FULLSCREEN},
 		{"once",no_argument,NULL,CALCULATOR_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -85,6 +87,7 @@ int main(int argc,char**argv){
 			return 2;
 		}
 		break;
+	case CALCULATOR_OPT_FULLSCREEN:host.fullscreen=true;break;
 	case CALCULATOR_OPT_ONCE:host.once=true;break;
 	case 'h':calculator_usage(argv[0]);return 0;
 	default:calculator_usage(argv[0]);return 2;

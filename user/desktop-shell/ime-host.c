@@ -51,7 +51,7 @@ bool shell_ime_window_role_allowed(void){
 	close(fd);
 	if(length<=0)return false;
 	text[length]=0;
-	return strstr(text,"\nAuxRole:\tservice ")!=NULL;
+	return strstr(text,"\nAuxRole:\tservice desktop-session\n")!=NULL;
 }
 
 bool shell_ime_status_due(
