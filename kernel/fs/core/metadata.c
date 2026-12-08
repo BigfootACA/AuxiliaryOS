@@ -59,6 +59,9 @@ int file_set_metadata(file*fo,const file_metadata*metadata){
 	if((r=security_inode_setattr(fo,metadata?metadata->fields:0)))return r;
 	if((r=file_mount_writer_get(fo)))return r;
 	mount_write=true;
+#ifdef CONFIG_FULL_SELFTEST
+	filesystem_test_mutation_hook(fo);
+#endif
 	if((r=file_check_metadata(fo,metadata)))goto out;
 	if(!metadata->fields){
 		r=0;

@@ -313,17 +313,11 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 	(void)a5;
 	if (flags & ~(uintn_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
 		return -EINVAL;
-	if (path) {
-		r = syscall_file_path(dirfd, path, flags, &fo);
-		if (r)
-			return -r;
-	} else if (flags & AT_EMPTY_PATH) {
-		fo = fd_get((int)dirfd);
-		if (!fo)
-			return -EBADF;
-	} else {
+	if (!path)
 		return -EFAULT;
-	}
+	r = syscall_file_path(dirfd, path, flags, &fo);
+	if (r)
+		return -r;
 	if ((flags & AT_SYMLINK_NOFOLLOW) && fo->type == FILE_SYMLINK) {
 		file_unref(fo);
 		return -ELOOP;
@@ -332,6 +326,19 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 		file_unref(fo);
 		return -EACCES;
 	}
+	if (file_mount_flags(fo) & MS_NOEXEC) {
+		file_unref(fo);
+		return -EACCES;
+	}
+	if (fo->type == FILE_SYMLINK) {
+		file_unref(fo);
+		return -ELOOP;
+	}
+	if (fo->type != FILE_NORMAL) {
+		file_unref(fo);
+		return -EACCES;
+	}
+	fo->flags |= FILE_READ | FILE_EXEC;
 	if (!file_get_path(fo, name, sizeof(name)))
 		strlcpy(name, fo->name, sizeof(name));
 	if (!name[0]) {

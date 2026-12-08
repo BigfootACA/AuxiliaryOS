@@ -182,6 +182,9 @@ int file_chmod(file*fo,mode_t mode){
 	if((r=writable(fo,&drv)))return r;
 	if((r=file_mount_writer_get(fo)))return r;
 	mount_write=true;
+#ifdef CONFIG_FULL_SELFTEST
+	filesystem_test_mutation_hook(fo);
+#endif
 	perm_cred_current(&cred);
 	if(!(change=file_perm_change_begin(fo))){
 		r=ENOMEM;
@@ -221,6 +224,9 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	if((r=writable(fo,&drv)))return r;
 	if((r=file_mount_writer_get(fo)))return r;
 	mount_write=true;
+#ifdef CONFIG_FULL_SELFTEST
+	filesystem_test_mutation_hook(fo);
+#endif
 	perm_cred_current(&cred);
 	if(!(change=file_perm_change_begin(fo))){
 		r=ENOMEM;
@@ -304,6 +310,9 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	if((r=writable(fo,&drv)))return r;
 	if((r=file_mount_writer_get(fo)))return r;
 	mount_write=true;
+#ifdef CONFIG_FULL_SELFTEST
+	filesystem_test_mutation_hook(fo);
+#endif
 	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT)){
 		r=EINVAL;
 		goto out;

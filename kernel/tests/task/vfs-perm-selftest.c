@@ -33,6 +33,19 @@
 
 static unsigned int passed, failed;
 
+#ifdef CONFIG_FULL_SELFTEST
+static file *mutation_mount;
+static int *mutation_result;
+
+static void mutation_probe(file *fo)
+{
+	if (mutation_mount && mutation_result && fo &&
+		fo->fs == mutation_mount->fs)
+		*mutation_result = filesystem_remount(mutation_mount,
+			MS_REMOUNT | MS_RDONLY);
+}
+#endif
+
 static void check(bool success, const char *description)
 {
 	if (success) {
@@ -106,10 +119,18 @@ static bool nosuid_file_caps;
 
 static int nosuid_probe(file *file)
 {
-	return file && file->type == FILE_NORMAL &&
-		(!strcmp(file->name, "setid-image") ||
-		 !strcmp(file->name, "fd-image") ||
-		 !strcmp(file->name, "fd-image-renamed")) ? 0 : ENOEXEC;
+	static const size_t probe_size = 4;
+	uint8_t header[4];
+	int result;
+	if (!file || file->type != FILE_NORMAL ||
+		(strcmp(file->name, "setid-image") &&
+		 strcmp(file->name, "fd-image") &&
+		 strcmp(file->name, "fd-image-renamed")))
+		return ENOEXEC;
+	result = file_pread(file, 0, header, probe_size);
+	if (result)
+		return ENOEXEC;
+	return 0;
 }
 
 static int nosuid_head(exec_loader *loader)
@@ -145,6 +166,7 @@ static void test_nosuid_remount(void)
 	exec_image prepared = { 0 };
 	char request_path[FILE_PATH_MAX];
 	char bind_path[FILE_PATH_MAX];
+	uint8_t probe_header[4];
 	exec_request request = { .format = "vfs-perm-nosuid" };
 	task *current = task_current();
 	mm_struct *saved_mm = current ? current->mm : NULL, *exec_mm = NULL;
@@ -154,10 +176,11 @@ static void test_nosuid_remount(void)
 	static const uintn_t path_address = 0x3c500000;
 	static const uintn_t argv_address = 0x3c510000;
 	static const uintn_t envp_address = 0x3c520000;
+	static const uintn_t empty_path_address = 0x3c530000;
 	uintn_t argv[2] = { path_address, 0 };
 	uintn_t envp[1] = { 0 };
 	bool attached = false, bind_mounted = false;
-	int result, exec_fd = -1;
+	int result, exec_fd = -1, exec_dir_fd = -1;
 
 	if (!fixture_open(&fixture, "vfs-perm-selftest-exec")) {
 		check(false, "create the nosuid remount fixture");
@@ -170,6 +193,11 @@ static void test_nosuid_remount(void)
 		static const uint8_t caps[20] = {
 			1, 0, 0, 2, 1, 0, 0, 0,
 		};
+		static const uint8_t magic[] = { 'V', 'F', 'S', '!' };
+		size_t written = 0;
+		check(!file_write(image, magic, sizeof(magic), &written) &&
+			written == sizeof(magic),
+			"write an executable header for the execveat loader");
 		check(image->fs && image->fs->drv && image->fs->drv->fs_setxattr &&
 			!image->fs->drv->fs_setxattr(image, FILE_CAP_XATTR, caps,
 				sizeof(caps), 0),
@@ -182,8 +210,18 @@ static void test_nosuid_remount(void)
 		"reopen the set-id executable for inspection");
 	if (!image)
 		goto out;
+	result = file_pread(image, 0, probe_header, sizeof(probe_header));
+	check(result == 0, "read the executable header through a real file handle");
 	strlcpy(request_path, fixture.path, sizeof(request_path));
 	strlcat(request_path, "/setid-image", sizeof(request_path));
+	{
+		exec_request direct_request = { .path = request_path };
+		result = exec_image_prepare_file(file_ref(image), &direct_request,
+			&prepared);
+		check(result == EAGAIN,
+			"opened-file execution selects the real loader probe");
+		exec_image_discard(&prepared);
+	}
 	request.path = request_path;
 	nosuid_setuid = false;
 	nosuid_file_caps = false;
@@ -206,10 +244,13 @@ static void test_nosuid_remount(void)
 			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
 		mm_map_area(exec_mm, envp_address, PAGE_SIZE,
 			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+		mm_map_area(exec_mm, empty_path_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
 		mm_copy_to_user(exec_mm, path_address, request_path,
 			strlen(request_path) + 1) ||
 		mm_copy_to_user(exec_mm, argv_address, argv, sizeof(argv)) ||
-		mm_copy_to_user(exec_mm, envp_address, envp, sizeof(envp))) {
+		mm_copy_to_user(exec_mm, envp_address, envp, sizeof(envp)) ||
+		mm_copy_to_user(exec_mm, empty_path_address, "", 1)) {
 		check(false, "prepare real execve and execveat arguments");
 		goto out;
 	}
@@ -217,6 +258,8 @@ static void test_nosuid_remount(void)
 	attached = true;
 	current->files = exec_files;
 	current->trap_ctx = exec_context;
+	exec_dir_fd = fd_install(file_ref(fixture.mount), 0, 0);
+	check(exec_dir_fd >= 0, "install a directory descriptor for execveat");
 	nosuid_setuid = false;
 	nosuid_file_caps = false;
 	result = syscall_dispatch(SYS_execve, path_address, argv_address,
@@ -242,6 +285,11 @@ static void test_nosuid_remount(void)
 		static const uint8_t caps[20] = {
 			1, 0, 0, 2, 1, 0, 0, 0,
 		};
+		static const uint8_t magic[] = { 'V', 'F', 'S', '!' };
+		size_t written = 0;
+		check(!file_write(fd_image, magic, sizeof(magic), &written) &&
+			written == sizeof(magic),
+			"write an executable header for fd-based execveat");
 		(void)file_chmod(fd_image, 04755);
 		(void)fd_image->fs->drv->fs_setxattr(fd_image, FILE_CAP_XATTR,
 			caps, sizeof(caps), 0);
@@ -275,6 +323,11 @@ static void test_nosuid_remount(void)
 			nosuid_file_caps = false;
 			result = syscall_dispatch(SYS_execveat, exec_fd, 0,
 				argv_address, envp_address, AT_EMPTY_PATH, 0);
+			check(result == -EFAULT,
+				"execveat rejects a null AT_EMPTY_PATH pointer");
+			result = syscall_dispatch(SYS_execveat, exec_fd,
+				empty_path_address, argv_address, envp_address,
+				AT_EMPTY_PATH, 0);
 			check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
 				"execveat on an opened fd ignores a replaced pathname");
 			check(!file_open(fixture.mount, &unlink_image,
@@ -288,8 +341,9 @@ static void test_nosuid_remount(void)
 			}
 			nosuid_setuid = false;
 			nosuid_file_caps = false;
-			result = syscall_dispatch(SYS_execveat, exec_fd, 0,
-				argv_address, envp_address, AT_EMPTY_PATH, 0);
+			result = syscall_dispatch(SYS_execveat, exec_fd,
+				empty_path_address, argv_address, envp_address,
+				AT_EMPTY_PATH, 0);
 			check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
 				"execveat on an unlinked fd keeps the executable identity");
 		}
@@ -309,6 +363,30 @@ static void test_nosuid_remount(void)
 				"execveat AT_SYMLINK_NOFOLLOW rejects a symlink");
 		}
 	}
+	result = syscall_dispatch(SYS_execveat, exec_dir_fd,
+		empty_path_address, argv_address, envp_address, AT_EMPTY_PATH, 0);
+	check(result == -EACCES,
+		"execveat rejects a directory AT_EMPTY_PATH target");
+	check(!mm_copy_to_user(exec_mm, path_address, request_path,
+		strlen(request_path) + 1),
+		"restore the executable path after fd checks");
+	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_NOEXEC),
+		"remount the executable mount noexec");
+	check(file_mount_flags(image) & MS_NOEXEC,
+		"the executable handle observes the effective noexec remount");
+	result = syscall_dispatch(SYS_execveat, (uintn_t)AT_FDCWD,
+		path_address, argv_address, envp_address, 0, 0);
+	check(result == -EACCES,
+		"execveat rejects a pathname on a noexec mount");
+	if (exec_fd >= 0) {
+		result = syscall_dispatch(SYS_execveat, exec_fd,
+			empty_path_address, argv_address, envp_address,
+			AT_EMPTY_PATH, 0);
+		check(result == -EACCES,
+			"execveat rejects an fd on a noexec mount");
+	}
+	check(!filesystem_remount(fixture.mount, MS_REMOUNT),
+		"restore the executable mount after the noexec test");
 	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_NOSUID),
 		"remount the executable mount nosuid");
 	check(file_mount_flags(image) & MS_NOSUID,
@@ -378,6 +456,8 @@ static void test_nosuid_remount(void)
 out:
 	if (exec_fd >= 0)
 		(void)fd_close(exec_fd);
+	if (exec_dir_fd >= 0)
+		(void)fd_close(exec_dir_fd);
 	if (fd_link) {
 		(void)file_remove(fd_link);
 		file_unref(fd_link);
@@ -597,7 +677,7 @@ out:
 static void test_readonly_mapping_policy(void)
 {
 	struct vfs_perm_fixture fixture = { 0 };
-	file *mapped = NULL;
+	file *mapped = NULL, *mutation = NULL;
 	task *current = task_current();
 	fd_table *saved_files = current ? current->files : NULL, *files = NULL;
 	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
@@ -605,6 +685,7 @@ static void test_readonly_mapping_policy(void)
 	uintptr_t address = 0;
 	struct page *ref = NULL;
 	bool attached = false;
+	int mutation_remount_result = 0;
 
 	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-ro")) {
 		check(false, "create the read-only mapping fixture");
@@ -616,6 +697,32 @@ static void test_readonly_mapping_policy(void)
 	if (mapped) {
 		file_unref(mapped);
 		mapped = NULL;
+	}
+	check(!file_open(fixture.mount, &mutation, "readonly-file", FILE_READ),
+		"open a read-only descriptor for mutation race checks");
+	if (mutation) {
+		mutation_mount = fixture.mount;
+		mutation_result = &mutation_remount_result;
+		filesystem_set_mutation_test_hook(mutation_probe);
+		mutation_remount_result = 0;
+		check(!file_chmod(mutation, 0644) && mutation_remount_result == EBUSY,
+			"chmod holds a mount writer across its mutation");
+		mutation_remount_result = 0;
+		check(!file_chown(mutation, (uid_t)-1, (gid_t)-1) &&
+			mutation_remount_result == EBUSY,
+			"chown holds a mount writer across its mutation");
+		{
+			file_metadata metadata = { .fields = FILE_METADATA_ACCESS };
+			mutation_remount_result = 0;
+			check(!file_set_metadata(mutation, &metadata) &&
+				mutation_remount_result == EBUSY,
+				"metadata updates hold a mount writer across mutation");
+		}
+		filesystem_set_mutation_test_hook(NULL);
+		mutation_mount = NULL;
+		mutation_result = NULL;
+		file_unref(mutation);
+		mutation = NULL;
 	}
 	check(!file_open(fixture.mount, &mapped, "readonly-file", FILE_RW),
 		"open a writable mapping fixture before remounting it read-only");
@@ -676,6 +783,11 @@ static void test_readonly_mapping_policy(void)
 	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EROFS,
 		"file_map_ref rejects writable access on a read-only mount");
 out:
+	filesystem_set_mutation_test_hook(NULL);
+	mutation_mount = NULL;
+	mutation_result = NULL;
+	if (mutation)
+		file_unref(mutation);
 	if (fd >= 0)
 		(void)fd_close(fd);
 	if (mapped && (file_mount_flags(mapped) & MS_RDONLY))

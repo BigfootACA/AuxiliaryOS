@@ -177,6 +177,9 @@ static spinlock mount_lock=spinlock_initiator;
 static mutex mount_path_lock=mutex_initiator("mount-path");
 static uint64_t next_mount_id=(UL(1)<<31)+1;
 static uint64_t mount_generation=1;
+#ifdef CONFIG_FULL_SELFTEST
+static filesystem_mutation_test_hook mutation_test_hook;
+#endif
 static bool mount_move_active;
 static task*mount_move_owner;
 static char mount_move_from[FILE_PATH_MAX];
@@ -326,6 +329,19 @@ void file_mount_writer_put(file*fo){
 	fo->fs->fs_writers--;
 	spinlock_unlock(&mount_lock);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void filesystem_set_mutation_test_hook(filesystem_mutation_test_hook hook)
+{
+	mutation_test_hook = hook;
+}
+
+void filesystem_test_mutation_hook(file *fo)
+{
+	if (mutation_test_hook)
+		mutation_test_hook(fo);
+}
+#endif
 
 static mount_entry*mount_lookup_id_locked(
 	mnt_namespace*ns,uint64_t id,filesystem*fs
