@@ -251,9 +251,87 @@ static void barrier_test(void){
 	check(!writeback_destroy(&wb),"the sync barrier fixture can be destroyed");
 }
 
+typedef struct inflight_fixture{
+	writeback_domain*wb;
+	volatile bool started,released;
+	volatile unsigned slow_writes,fast_writes;
+	int sync_result;
+}inflight_fixture;
+
+static int inflight_slow(void*private){
+	inflight_fixture*fixture=private;
+	fixture->slow_writes++;
+	__atomic_store_n(&fixture->started,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&fixture->released,__ATOMIC_ACQUIRE))task_msleep(1);
+	return 0;
+}
+
+static int inflight_fast(void*private){
+	inflight_fixture*fixture=private;
+	__atomic_add_fetch(&fixture->fast_writes,1,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int inflight_sync(void*private){
+	inflight_fixture*fixture=private;
+	fixture->sync_result=writeback_sync(fixture->wb);
+	return 0;
+}
+
+static void inflight_rearm_test(void){
+	writeback_domain wb={0};
+	writeback_entry slow={0},fast={0};
+	inflight_fixture fixture={.wb=&wb};
+	task*worker=NULL;
+	bool worker_started=false;
+	uint64_t deadline,work_sequence;
+	check(!set_property("DirtyExpireMillis",60000)&&
+		!set_property("DirtyWritebackMillis",60000)&&!writeback_init(&wb),
+		"initialize the in-flight rearm fixture");
+	if(!wb.queue)goto restore;
+	check(!writeback_mark_dirty(&wb,&slow,1,inflight_slow,&fixture),
+		"admit a slow entry for the in-flight rearm check");
+	(void)cancel_delayed_work_sync(&wb.work);
+	worker=task_create_kernel_ex("writeback-sync-test",inflight_sync,&fixture,
+		TASK_PRIORITY_DEFAULT,false);
+	if(worker)worker_started=!task_start(worker);
+	check(worker_started,"start sync with an in-flight callback");
+	if(worker_started){
+		deadline=timer_read_milliseconds()+1000;
+		while(!__atomic_load_n(&fixture.started,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		check(__atomic_load_n(&fixture.started,__ATOMIC_ACQUIRE),
+			"hold one writeback callback in flight");
+		(void)set_property("DirtyExpireMillis",1);
+		(void)set_property("DirtyWritebackMillis",1);
+		check(!writeback_mark_dirty(&wb,&fast,1,inflight_fast,&fixture),
+			"admit an expired peer while sync holds a slow entry");
+		deadline=timer_read_milliseconds()+1000;
+		while(!__atomic_load_n(&fixture.fast_writes,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)
+			task_msleep(1);
+		check(__atomic_load_n(&fixture.fast_writes,__ATOMIC_ACQUIRE)==1,
+			"write the independent entry while sync is in flight");
+		work_sequence=wb.work.work.seq;
+		task_msleep(10);
+		check(wb.work.work.seq==work_sequence&&!delayed_work_pending(&wb.work),
+			"in-flight writeback does not requeue a hot loop");
+		__atomic_store_n(&fixture.released,true,__ATOMIC_RELEASE);
+		check(!selftest_task_join(worker,NULL)&&fixture.sync_result==0,
+			"the in-flight sync completes after its callback is released");
+	}else if(worker)task_free(worker);
+	while(writeback_clean(&wb,&slow)==EBUSY)task_msleep(1);
+	while(writeback_clean(&wb,&fast)==EBUSY)task_msleep(1);
+	check(!writeback_destroy(&wb),"the in-flight rearm fixture can be destroyed");
+restore:
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
 typedef struct retry_timer_fixture{
 	writeback_domain*wb;
 	writeback_entry*short_entry;
+	uint64_t short_arm_ms,short_due;
 	unsigned failed,short_writes;
 	bool marked,trigger_done;
 }retry_timer_fixture;
@@ -268,10 +346,12 @@ static int retry_timer_trigger(void*private){
 	retry_timer_fixture*fixture=private;
 	if(!fixture->marked){
 		int result;
+		uint64_t marked_at=timer_read_milliseconds();
 		fixture->marked=true;
 		result=writeback_mark_dirty(fixture->wb,fixture->short_entry,1,
 			write_entry,&fixture->short_writes);
-		fixture->short_entry->dirtied_at=timer_read_milliseconds()-60000;
+		fixture->short_due=fixture->wb->work.timer.due;
+		fixture->short_arm_ms=fixture->short_due-marked_at;
 		(void)set_property("DirtyExpireMillis",60000);
 		(void)set_property("DirtyWritebackMillis",60000);
 		fixture->trigger_done=true;
@@ -284,6 +364,7 @@ static void retry_timer_test(void){
 	writeback_domain wb={0};
 	writeback_entry retry={0},trigger={0},short_entry={0};
 	retry_timer_fixture fixture={.wb=&wb,.short_entry=&short_entry};
+	const unsigned short_expire=500;
 	uint64_t deadline;
 	check(!set_property("DirtyExpireMillis",60000)&&
 		!set_property("DirtyWritebackMillis",60000)&&!writeback_init(&wb),
@@ -294,12 +375,22 @@ static void retry_timer_test(void){
 	retry.dirtied_at=timer_read_milliseconds()-dirty_expire_msecs();
 	(void)flush_delayed_work(&wb.work);
 	check(fixture.failed==1,"the retrying entry reaches its first failure");
-	check(!set_property("DirtyExpireMillis",20)&&
-		!set_property("DirtyWritebackMillis",20)&&
+	check(!set_property("DirtyExpireMillis",short_expire)&&
+		!set_property("DirtyWritebackMillis",short_expire)&&
 		!writeback_mark_dirty(&wb,&trigger,1,retry_timer_trigger,&fixture),
 		"admit a trigger while a retry has a sixty-second backoff");
 	while(!fixture.trigger_done)task_msleep(1);
-	deadline=timer_read_milliseconds()+1000;
+	check(fixture.short_arm_ms>0&&fixture.short_arm_ms<=short_expire+100,
+		"arm the fresh entry for its short expiry before the retry rearm");
+	deadline=timer_read_milliseconds()+100;
+	while(timer_read_milliseconds()<fixture.short_due&&
+		fixture.wb->work.timer.due<=fixture.short_due+1000&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	check(fixture.wb->work.timer.due<=fixture.short_due+1000,
+		"work exit preserves the fresh entry's short deadline");
+	(void)set_property("DirtyExpireMillis",short_expire);
+	(void)set_property("DirtyWritebackMillis",short_expire);
+	deadline=timer_read_milliseconds()+2000;
 	while(!fixture.short_writes&&timer_read_milliseconds()<deadline)task_msleep(1);
 	check(fixture.short_writes==1,
 		"a fresh short expiry is not hidden behind a long retry backoff");
@@ -501,6 +592,7 @@ static int writeback_selftest(void){
 	redirty_test();
 	redirty_accounting_test();
 	barrier_test();
+	inflight_rearm_test();
 	retry_timer_test();
 	error_test();
 	production_path_test();
