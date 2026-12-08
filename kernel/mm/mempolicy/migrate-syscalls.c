@@ -163,17 +163,14 @@ static intn_t sys_move_pages(
 	}
 	while(done<(size_t)count){
 		size_t chunk=MIN((size_t)count-done,(size_t)MOVE_PAGES_CHUNK_NR);
-		size_t address_bytes=chunk*sizeof(*addresses);
-		size_t status_bytes=chunk*sizeof(*status);
-
-		if(mm_copy_from_user(caller,addresses,
-			pagesp+done*sizeof(*addresses),address_bytes)||
-			(nodesp&&mm_copy_from_user(caller,nodes,
-				nodesp+done*sizeof(*nodes),chunk*sizeof(*nodes)))){
-			error=EFAULT;
-			goto done;
-		}
+		size_t processed=0;
 		for(size_t i=0;i<chunk;i++){
+			size_t index=done+i;
+			if(mm_copy_from_user(caller,&addresses[i],
+				pagesp+index*sizeof(*addresses),sizeof(*addresses))){
+				error=EFAULT;
+				break;
+			}
 			addresses[i]=round_down(addresses[i],PAGE_SIZE);
 			if(!nodesp){
 				unsigned int resident;
@@ -181,21 +178,27 @@ static intn_t sys_move_pages(
 				error=mm_page_nid(mm,addresses[i],&resident,false);
 				status[i]=error?-error:(int)resident;
 				if(error)error=0;
+				processed++;
 				continue;
+			}
+			if(mm_copy_from_user(caller,&nodes[i],
+				nodesp+index*sizeof(*nodes),sizeof(*nodes))){
+				error=EFAULT;
+				break;
 			}
 			if(nodes[i]<0||nodes[i]>=NUMA_MAX_NODES){
 				error=ENODEV;
-				goto done;
+				break;
 			}
 			numa_node_t info;
 
 			if(numa_node_get(nodes[i],&info)||!info.has_memory){
 				error=ENODEV;
-				goto done;
+				break;
 			}
 			if(!nodemask_test(&memory,(unsigned int)nodes[i])){
 				error=EACCES;
-				goto done;
+				break;
 			}
 			unsigned int resident;
 			int lookup=mm_page_nid(mm,addresses[i],&resident,false);
@@ -203,23 +206,25 @@ static intn_t sys_move_pages(
 			if(lookup){
 				status[i]=-lookup;
 				if(lookup!=ENOENT)failures++;
+				processed++;
 				continue;
 			}
 			if(resident==(unsigned int)nodes[i]){
 				status[i]=nodes[i];
+				processed++;
 				continue;
 			}
-			error=mm_migrate_user_page_to(
+			int move_error=mm_migrate_user_page_to(
 				mm,addresses[i],nodes[i],has_bit(flags,MPOL_MF_MOVE_ALL)
 			);
-			status[i]=error?-error:nodes[i];
-			if(error)failures++;
+			status[i]=move_error?-move_error:nodes[i];
+			if(move_error)failures++;
+			processed++;
 		}
-		if(mm_copy_to_user(caller,statusp+done*sizeof(*status),status,
-			status_bytes)){
+		if(processed&&mm_copy_to_user(caller,statusp+done*sizeof(*status),status,
+			processed*sizeof(*status)))
 			error=EFAULT;
-			goto done;
-		}
+		if(error)goto done;
 		done+=chunk;
 	}
 	error=0;

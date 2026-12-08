@@ -46,11 +46,12 @@ static int mtd_ioctl_oob32(mtd_info*mtd,uint64_t action,uint64_t value,mm_struct
 	int r;
 	if(unlikely(mm_copy_from_user(mm,&oob,value,sizeof(oob))!=0))RET(EFAULT);
 	if(unlikely(oob.length>4096))RET(EINVAL);
+	if(unlikely(action==MEMREADOOB&&oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely((action==MEMWRITEOOB&&!mtd->_write_oob)||
 		(action==MEMREADOOB&&!mtd->_read_oob)))RET(ENOTSUP);
-	if(unlikely(action==MEMWRITEOOB&&!(mtd->flags&MTD_WRITEABLE)))RET(EROFS);
+	if(unlikely(action==MEMWRITEOOB&&(mtd->flags&MTD_WRITEABLE)&&
+		oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely(oob.length&&!oob.ptr))RET(EFAULT);
-	if(unlikely(oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely(oob.length&&(
 		(uintn_t)oob.ptr<VIRT_USER_START||
 		(size_t)oob.length>UINTN_MAX-(uintn_t)oob.ptr||
@@ -83,11 +84,12 @@ static int mtd_ioctl_oob64(mtd_info*mtd,uint64_t action,uint64_t value,mm_struct
 	if(unlikely(oob.length>SIZE_MAX))RET(EFAULT);
 #endif
 	if(unlikely(oob.length>4096))RET(EINVAL);
+	if(unlikely(action==MEMREADOOB64&&oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely((action==MEMWRITEOOB64&&!mtd->_write_oob)||
 		(action==MEMREADOOB64&&!mtd->_read_oob)))RET(ENOTSUP);
-	if(unlikely(action==MEMWRITEOOB64&&!(mtd->flags&MTD_WRITEABLE)))RET(EROFS);
+	if(unlikely(action==MEMWRITEOOB64&&(mtd->flags&MTD_WRITEABLE)&&
+		oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely(oob.length&&!oob.usr_ptr))RET(EFAULT);
-	if(unlikely(oob.length>mtd->oobsize))RET(EINVAL);
 	if(unlikely(oob.length&&(
 		oob.usr_ptr>UINTN_MAX||oob.usr_ptr<VIRT_USER_START||
 		oob.length>UINTN_MAX-oob.usr_ptr||

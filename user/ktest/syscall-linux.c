@@ -930,6 +930,8 @@ static void process_calls(void){
 		"sysinfo reports memory");
 	check(syscall(NR_sched_getaffinity,0,8,(uintn_t)&mask,0,0,0)==8&&mask,
 		"sched_getaffinity returns a non-empty mask");
+	check(syscall(NR_sched_getaffinity,0,12,(uintn_t)large_mask,0,0,0)==-EINVAL,
+		"sched_getaffinity rejects non-word-aligned lengths");
 	check(syscall(NR_sched_setaffinity,0,8,(uintn_t)&mask,0,0,0)==0,
 		"sched_setaffinity accepts the current mask");
 	memset(large_mask,0xa5,sizeof(large_mask));

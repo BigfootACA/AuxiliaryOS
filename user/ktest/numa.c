@@ -950,6 +950,45 @@ static void test_move_pages_bounds(void){
 		"move_pages reports a bad page array after accepting a large count");
 }
 
+static void test_move_pages_chunks(void){
+	enum { count=17 };
+	unsigned char*p=mmap(NULL,count*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	void*addresses[count];
+	int nodes[count],status[count];
+	intn_t result;
+	if(p==MAP_FAILED){
+		check(false,"map pages for move_pages chunk tests");
+		return;
+	}
+	for(unsigned i=0;i<count;i++){
+		p[i*PAGE_SIZE]=(unsigned char)i;
+		addresses[i]=p+i*PAGE_SIZE;
+		status[i]=-1;
+	}
+	check(move_pages(addresses,count,NULL,status,0)==0,
+		"move_pages accepts a count crossing its processing chunk");
+	for(unsigned i=0;i<count;i++){
+		check(status[i]>=0,"move_pages reports every page across a chunk");
+		nodes[i]=status[i];
+		status[i]=-1;
+	}
+	check(move_pages(addresses,count,nodes,status,0)==0,
+		"move_pages processes valid nodes across a chunk boundary");
+	for(unsigned i=0;i<count;i++)check(status[i]==nodes[i],
+		"move_pages copies statuses for every complete chunk");
+	nodes[5]=-1;
+	for(unsigned i=0;i<count;i++)status[i]=-777;
+	result=move_pages(addresses,count,nodes,status,0);
+	check(result==-ENODEV,
+		"move_pages reports an invalid node after earlier entries");
+	for(unsigned i=0;i<5;i++)check(status[i]>=0&&status[i]!=-777,
+		"move_pages preserves statuses before an invalid node");
+	for(unsigned i=5;i<count;i++)check(status[i]==-777,
+		"move_pages leaves statuses after an invalid node untouched");
+	check(munmap(p,count*PAGE_SIZE)==0,"release the move_pages chunk range");
+}
+
 static void test_move_pages(unsigned nodes){
 	uint64_t mask[4]={0};
 	unsigned char*p=mmap(NULL,4*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -1211,6 +1250,7 @@ void test_numa(void){
 	test_vma();
 	test_residency(nodes);
 	test_move_pages_bounds();
+	test_move_pages_chunks();
 	test_move_pages(nodes);
 	test_cow_migration(nodes);
 	test_shared_migration(nodes);
