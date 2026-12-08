@@ -4,6 +4,7 @@
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
 	*m=(struct address_space){.size=size,.a_ops=ops};
 	init_rwsem(&m->invalidate_lock);
+	mutex_init(&m->size_lock,"filemap-size");
 	m->i_mmap_lock=(spinlock)spinlock_initiator;
 }
 

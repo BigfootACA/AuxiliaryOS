@@ -5,6 +5,7 @@
 #include<kernel/core/xarray.h>
 #include<kernel/mm/readahead.h>
 #include<kernel/task/rwsem.h>
+#include<kernel/task/sync.h>
 #include<kernel/fs/uio.h>
 #include<kernel/core/spinlock.h>
 
@@ -28,6 +29,7 @@ struct address_space{
 	/* Only filemap publishes and removes entries; each owns a page reference. */
 	struct xarray i_pages;
 	struct rw_semaphore invalidate_lock;
+	mutex size_lock;
 	/* VMA reverse mappings, protected by i_mmap_lock. */
 	spinlock i_mmap_lock;
 	list*i_mmap;
