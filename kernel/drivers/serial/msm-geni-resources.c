@@ -27,14 +27,16 @@ static void geni_disable_resources(geni_port*port){
 }
 
 void msm_geni_uart_release_resources(geni_port*port){
-	device*dev;
+	device *dev;
 
 	if(!port)return;
-	dev=port->se.dev;
-	if(dev)spinlock_lock(&dev->lock);
-	port->early_configured=false;
+	dev = port->se.dev;
+	if (dev)
+		spinlock_lock(&dev->lock);
+	port->early_configured = false;
 	__atomic_store_n(&port->runtime_ready,false,__ATOMIC_RELEASE);
-	if(dev)spinlock_unlock(&dev->lock);
+	if (dev)
+		spinlock_unlock(&dev->lock);
 	if(port->pinctrl_ready&&port->se.dev)(void)pinctrl_select_state(port->se.dev,"sleep");
 	geni_disable_resources(port);
 	for(unsigned i=0;i<ARRAY_SIZE(port->se.icc_paths);i++)if(port->se.icc_paths[i]){
