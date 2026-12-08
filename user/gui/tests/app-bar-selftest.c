@@ -57,13 +57,15 @@ static void test_handheld(window_fake*fake){
 		.ops=&window_fake_ops,.ops_opaque=fake,
 	};
 	aux_lv_window*window;
-	lv_obj_t*parent,*bar,*title_bar,*action,*navigation,*panel,*overflow=NULL,*content,*top;
+	lv_obj_t*parent,*bar,*title_bar,*title,*action,*navigation,*panel,*overflow=NULL,*content,*top;
 	lv_obj_t*first,*second,*third;
 	lv_obj_t*title_overflow=NULL;
 	lv_obj_t*hit;
+	gui_window_client*client;
 	lv_area_t area;
 	lv_point_t point;
 	lv_display_t*display;
+	int user_data_marker;
 
 	/* Shipped preferences are AUTO and the output firmware may omit formFactor. */
 	fake->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
@@ -72,13 +74,19 @@ static void test_handheld(window_fake*fake){
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"handheld app-bar fixture creates its window");
 	if(!window)return;
+	client=aux_lv_window_client(window);
 	(void)aux_m3_theme_init(aux_lv_window_display(window),SHELL_PREFS_THEME_DARK);
 	build_parent(aux_lv_window_screen(window),&parent);
 	bar=aux_m3_app_bar(parent,LV_SYMBOL_LEFT,"Handheld");
+	lv_obj_set_user_data(bar,&user_data_marker);
 	navigation=aux_m3_app_bar_navigation(bar);
+	title=aux_m3_app_bar_title(bar);
 	first=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_UP,NULL);
 	second=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_RIGHT,NULL);
 	third=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_DOWN,NULL);
+	lv_obj_move_to_index(first,1);
+	lv_obj_move_to_index(second,2);
+	lv_obj_move_to_index(third,3);
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	lv_obj_add_event_cb(action,action_clicked,LV_EVENT_CLICKED,NULL);
 	content=lv_obj_create(parent);
@@ -104,6 +112,8 @@ static void test_handheld(window_fake*fake){
 		lv_obj_get_parent(lv_obj_get_parent(action))==panel&&
 		lv_obj_get_parent(panel)==top&&lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 		"handheld hides the title bar and keeps actions in overflow");
+	check(lv_obj_get_user_data(bar)==&user_data_marker&&title&&navigation,
+		"app-bar state stays private from caller user data");
 	check(lv_obj_get_index(first)<lv_obj_get_index(second)&&
 		lv_obj_get_index(second)<lv_obj_get_index(third),
 		"handheld overflow preserves directly added action order");
@@ -134,6 +144,23 @@ static void test_handheld(window_fake*fake){
 		lv_obj_send_event(action,LV_EVENT_CLICKED,NULL);
 		check(action_count==1,"handheld overflow action still dispatches its callback");
 	}
+	client->caps.form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+	client->caps.width=1920,client->caps.height=1080;
+	(void)aux_m3_app_bar_navigation(bar);
+	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&
+		lv_obj_get_parent(lv_obj_get_parent(action))==bar,
+		"app bars restore their controls when output mode changes to desktop");
+	check(lv_obj_get_index(first)<lv_obj_get_index(second)&&
+		lv_obj_get_index(second)<lv_obj_get_index(third)&&
+		lv_obj_get_index(third)<lv_obj_get_index(title)&&
+		lv_obj_get_index(title)<lv_obj_get_index(lv_obj_get_parent(action)),
+		"desktop restoration keeps direct controls before the title and actions");
+	client->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+	client->caps.width=480,client->caps.height=640;
+	(void)aux_m3_app_bar_navigation(bar);
+	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&
+		lv_obj_get_parent(lv_obj_get_parent(action))==panel,
+		"app bars move their controls back to overflow at runtime");
 	aux_lv_window_destroy(window);
 }
 

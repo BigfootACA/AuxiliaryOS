@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"lvgl-material-private.h"
+#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
@@ -19,7 +20,36 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t*overflow;
 	lv_display_t*display;
 	lv_obj_t*layer;
+	bool handheld;
+	int prefs_watch;
+	struct aux_m3_app_bar_state*next;
 }aux_m3_app_bar_state;
+
+static aux_m3_app_bar_state*aux_m3_app_bar_states;
+
+static aux_m3_app_bar_state*aux_m3_app_bar_find(lv_obj_t*bar){
+	aux_m3_app_bar_state*state;
+	for(state=aux_m3_app_bar_states;state;state=state->next)
+		if(state->bar==bar)return state;
+	return NULL;
+}
+
+static void aux_m3_app_bar_link(aux_m3_app_bar_state*state){
+	if(!state)return;
+	state->next=aux_m3_app_bar_states;
+	aux_m3_app_bar_states=state;
+}
+
+static void aux_m3_app_bar_unlink(aux_m3_app_bar_state*state){
+	aux_m3_app_bar_state**at;
+	if(!state)return;
+	for(at=&aux_m3_app_bar_states;*at;at=&(*at)->next)
+		if(*at==state){
+			*at=state->next;
+			state->next=NULL;
+			return;
+		}
+}
 
 static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
@@ -39,6 +69,11 @@ static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 static void aux_m3_app_bar_deleted(lv_event_t*event){
 	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
 	if(!state)return;
+	aux_m3_app_bar_unlink(state);
+	if(state->prefs_watch>=0){
+		(void)ipcbus_close(state->prefs_watch);
+		state->prefs_watch=-1;
+	}
 	/* The display deletes its top layer before its screen. */
 	if(state->display&&state->layer&&
 		lv_display_get_layer_top(state->display)==state->layer){
@@ -84,6 +119,67 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 	}else lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+}
+
+static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
+	lv_obj_t*child;
+	int32_t target;
+	if(!state||!state->bar||!state->panel)return;
+	target=state->navigation?1:0;
+	while(lv_obj_get_child_count(state->panel)){
+		child=lv_obj_get_child(state->panel,0);
+		if(child==state->actions){
+			lv_obj_set_parent(child,state->bar);
+			break;
+		}
+		lv_obj_set_parent(child,state->bar);
+		if(child==state->navigation)lv_obj_move_to_index(child,0);
+		else lv_obj_move_to_index(child,target++);
+	}
+	if(state->title)lv_obj_move_to_index(state->title,target++);
+	if(state->actions)lv_obj_move_to_index(state->actions,target);
+	lv_obj_clear_flag(state->bar,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_set_height(state->bar,aux_m3_dp(64));
+	lv_obj_set_style_pad_hor(state->bar,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_column(state->bar,aux_m3_dp(4),0);
+	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+	state->handheld=false;
+}
+
+static void aux_m3_app_bar_sync_mode(aux_m3_app_bar_state*state){
+	bool handheld;
+	if(!state||!state->bar)return;
+	handheld=aux_m3_app_bar_handheld(lv_obj_get_parent(state->bar));
+	if(handheld){
+		if(!state->handheld){
+			state->handheld=true;
+			lv_obj_add_flag(state->bar,LV_OBJ_FLAG_HIDDEN);
+			lv_obj_set_height(state->bar,0);
+			lv_obj_set_style_pad_all(state->bar,0,0);
+		}
+		aux_m3_app_bar_sync_handheld(state);
+	}else if(state->handheld)aux_m3_app_bar_restore_desktop(state);
+	else{
+		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
+static void aux_m3_app_bar_prefs_saved(
+	int bus,int watch,const ipcbus_message*message,void*userdata
+){
+	aux_m3_app_bar_state*state=userdata;
+	(void)bus,(void)watch;
+	if(state&&shell_prefs_changed(message))aux_m3_app_bar_sync_mode(state);
+}
+
+static void aux_m3_app_bar_watch_prefs(aux_m3_app_bar_state*state){
+	int bus;
+	if(!state)return;
+	state->prefs_watch=-1;
+	if((bus=gui_bus())>=0)
+		state->prefs_watch=shell_prefs_watch(bus,aux_m3_app_bar_prefs_saved,state);
 }
 
 /* A layout box inside a component: invisible, and taps reach the component. */
@@ -220,8 +316,8 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	if(!navigation_icon)lv_obj_set_style_pad_left(label,aux_m3_dp(8),0);
 	actions=aux_m3_box(bar,LV_FLEX_FLOW_ROW);
 	lv_obj_set_style_pad_column(actions,aux_m3_dp(4),0);
-	if(!aux_m3_app_bar_handheld(parent))return bar;
 	if(!(state=calloc(1,sizeof(*state))))return bar;
+	state->prefs_watch=-1;
 	state->bar=bar,state->navigation=navigation_icon?lv_obj_get_child(bar,0):NULL,
 		state->title=label,state->actions=actions;
 	state->display=lv_obj_get_display(parent);
@@ -259,35 +355,34 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	(void)aux_lv_set_accessible_name(state->overflow,_("More actions"));
 	lv_obj_add_event_cb(state->overflow,aux_m3_app_bar_overflow,LV_EVENT_CLICKED,state);
 	lv_obj_add_event_cb(bar,aux_m3_app_bar_deleted,LV_EVENT_DELETE,state);
-	lv_obj_add_flag(bar,LV_OBJ_FLAG_HIDDEN);
-	lv_obj_set_height(bar,0);
-	lv_obj_set_style_pad_all(bar,0,0);
-	lv_obj_set_user_data(bar,state);
-	aux_m3_app_bar_sync_handheld(state);
+	state->handheld=false;
+	aux_m3_app_bar_link(state);
+	aux_m3_app_bar_watch_prefs(state);
+	aux_m3_app_bar_sync_mode(state);
 	return bar;
 }
 
 lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar){
-	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	aux_m3_app_bar_state*state=aux_m3_app_bar_find(bar);
 	if(state){
-		aux_m3_app_bar_sync_handheld(state);
+		aux_m3_app_bar_sync_mode(state);
 		return state->navigation;
 	}
 	return bar&&lv_obj_get_child_count(bar)==3U?lv_obj_get_child(bar,0):NULL;
 }
 
 lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar){
-	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	aux_m3_app_bar_state*state=aux_m3_app_bar_find(bar);
 	return state?state->title:(bar?lv_obj_get_child(bar,-2):NULL);
 }
 
 lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label){
-	aux_m3_app_bar_state*state=bar?lv_obj_get_user_data(bar):NULL;
+	aux_m3_app_bar_state*state=aux_m3_app_bar_find(bar);
 	lv_obj_t*actions=state?state->actions:(bar?lv_obj_get_child(bar,-1):NULL);
 	lv_obj_t*button;
 	if(!actions)return NULL;
 	button=aux_m3_button(actions,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
-	if(state)aux_m3_app_bar_sync_handheld(state);
+	if(state)aux_m3_app_bar_sync_mode(state);
 	return button;
 }
 
