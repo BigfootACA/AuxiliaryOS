@@ -752,12 +752,6 @@ static void dpu_program_tile(
 	if (v->cdp_sspp_mask & BIT(v->sspp_id[index]))
 		dpu_block_write(dpu, v->sspp[index], SSPP_CDP_CNTL,
 				SSPP_CDP_ENABLE | SSPP_CDP_PRELOAD_AHEAD_64);
-	dev_debug(
-		dpu->dev,
-		"DPU pipe %u tile sspp %#x lm %#x dma %#x size %#x stride %#x source %#x output %#x",
-		index,v->sspp[index],v->lm[index],(uint32_t)dma,dpu_size(width,(uint32_t)layer->info.height),
-		(uint32_t)layer->info.stride,source_x,((uint32_t)layer->info.state.y<<16)|output_x
-	);
 	if(v->core_major<4){
 		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_OP,0x100U);
 		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_CONST_ALPHA,blend_alpha);
@@ -846,12 +840,10 @@ static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
 	if(dpu->variant->core_major>=5)
 		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_PREPARE,1);
 	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_START,1);
-	dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",index,dpu->variant->ctl[index]);
 	if(pipe->split_peer&&dpu->variant->core_major>=5&&dpu_pipe_ctl_index(pipe->split_peer)!=index){
 		unsigned peer=(unsigned)(pipe->split_peer-dpu->pipes);
 		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_PREPARE,1);
 		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_START,1);
-		dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",peer,dpu->variant->ctl[peer]);
 	}
 }
 
