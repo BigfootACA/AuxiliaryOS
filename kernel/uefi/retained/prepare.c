@@ -21,7 +21,7 @@ static const efi_retained_image_header*image_header(void){
 		bytes<sizeof(*header)||header->signature!=EFI_RETAINED_IMAGE_SIGNATURE||header->bytes!=bytes||
 		header->methods!=EFI_RETAINED_METHOD_COUNT||bytes>65536||header->wrappers>bytes||
 		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>bytes-header->wrappers||
-		EFI_RETAINED_THUNK_BYTES>bytes-header->wrappers
+		EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_PAGE_SIZE>bytes
 	)return NULL;
 	return header;
 }
@@ -31,7 +31,9 @@ efi_retained_runtime*efi_retained_create(void){
 	if(!header)EPRET(ENOEXEC);
 	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
 	if(!runtime)return NULL;
-	runtime->code=mm_pinned_alloc(4);
+	unsigned code_order=0;
+	while(code_order<MAX_ORDER&&((size_t)PAGE_SIZE<<code_order)<header->bytes)code_order++;
+	if(code_order<MAX_ORDER)runtime->code=mm_pinned_alloc(code_order);
 	runtime->thunks=mm_pinned_alloc(0);
 	unsigned order=0;
 	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
@@ -44,15 +46,12 @@ efi_retained_runtime*efi_retained_create(void){
 	runtime->state->stub_stride=16;
 	runtime->state->stub_runtime_offset=8;
 	memcpy(mm_pinned_data(runtime->code),efi_retained_blob_start,header->bytes);
+	uint64_t*vector_state=mm_pinned_data(runtime->code)+EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_STATE_OFFSET;
+	*vector_state=mm_pinned_phys(runtime->data);
 	memcpy(
 		mm_pinned_data(runtime->thunks),efi_retained_blob_start+header->wrappers,
-		EFI_RETAINED_THUNK_BYTES
+		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE
 	);
-	uint64_t*constants=(void*)((uint8_t*)mm_pinned_data(runtime->thunks)+EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
-	constants[0]=mm_pinned_phys(runtime->thunks);
-	constants[1]=mm_pinned_phys(runtime->data);
-	constants[2]=mm_pinned_phys(runtime->data);
-	constants[3]=0;
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		uint8_t*wrapper=mm_pinned_data(runtime->thunks)+i*EFI_RETAINED_WRAPPER_SIZE;
 		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
@@ -150,7 +149,8 @@ uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method me
 }
 
 uintn_t efi_retained_vectors(efi_retained_runtime*runtime){
-	return runtime?runtime->state->wrappers+EFI_RETAINED_THUNK_VECTORS_OFFSET:0;
+	return runtime?mm_pinned_phys(runtime->code)+EFI_RETAINED_CODE_VECTORS_OFFSET+
+		EFI_RETAINED_VECTOR_TABLE_OFFSET:0;
 }
 
 efi_status efi_retained_invoke(

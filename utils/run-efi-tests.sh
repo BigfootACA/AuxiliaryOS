@@ -619,6 +619,13 @@ run_case(){
 		grep -aE 'EFI console redirect (self test done|stderr port)' "$log"
 		return
 	fi
+	if [ "$checks" = arena ];then
+		grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI arena cross-arena loader scan passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI arena (cross-arena loader scan passed|self test done:)' "$log"
+		return
+	fi
 	if [ "$checks" = timer_arch ];then
 		grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$log"
@@ -1289,6 +1296,10 @@ fi
 if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
 	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
 	run_case cpu-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
+	exit
+fi
+if [ "${EFI_ARENA_ONLY:-0}" = 1 ];then
+	run_case arena-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arena kernel_only_test" arena
 	exit
 fi
 if [ "${EFI_FOUNDATION_ONLY:-0}" = 1 ];then

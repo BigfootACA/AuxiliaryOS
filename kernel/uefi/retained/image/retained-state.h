@@ -8,9 +8,10 @@
 #define EFI_RETAINED_CONTEXT_OFFSET 16
 #define EFI_RETAINED_ENTRY_OFFSET 24
 #define EFI_RETAINED_PAGE_SIZE 4096
-#define EFI_RETAINED_THUNK_BYTES EFI_RETAINED_PAGE_SIZE
-#define EFI_RETAINED_THUNK_CONSTANTS_OFFSET 0x1c0
-#define EFI_RETAINED_THUNK_VECTORS_OFFSET 0x800
+#define EFI_RETAINED_CODE_VECTORS_OFFSET EFI_RETAINED_PAGE_SIZE
+#define EFI_RETAINED_VECTOR_STATE_OFFSET 0
+#define EFI_RETAINED_VECTOR_HANDLER_OFFSET 0x200
+#define EFI_RETAINED_VECTOR_TABLE_OFFSET 0x800
 #define EFI_RETAINED_FAULT_MAGIC_OFFSET 0
 #define EFI_RETAINED_FAULT_COUNT_OFFSET 8
 #define EFI_RETAINED_FAULT_SLOT_OFFSET 16
@@ -31,6 +32,9 @@
 #define EFI_RETAINED_FAULT_COLD_RESET_OFFSET 136
 #define EFI_RETAINED_FAULT_PARK_OFFSET 144
 #define EFI_RETAINED_FAULT_X_OFFSET 152
+#define EFI_RETAINED_FAULT_CALL_X0_OFFSET 400
+#define EFI_RETAINED_FAULT_CALL_X1_OFFSET 408
+#define EFI_RETAINED_FAULT_BYTES 416
 
 #ifndef _ASM_FILE
 #include<efi/efi_spec.h>
@@ -123,6 +127,8 @@ typedef struct efi_retained_fault{
 	uint64_t cold_reset;
 	uint64_t park;
 	uint64_t x[31];
+	uint64_t call_x0;
+	uint64_t call_x1;
 }efi_retained_fault;
 
 typedef struct efi_retained_fixup{
@@ -175,6 +181,9 @@ static_assert(offsetof(efi_retained_fault,count)==8,"runtime fault count ABI");
 static_assert(offsetof(efi_retained_fault,reset)==128,"runtime fault reset ABI");
 static_assert(offsetof(efi_retained_fault,park)==144,"runtime fault park ABI");
 static_assert(offsetof(efi_retained_fault,x)==152,"runtime fault registers ABI");
+static_assert(offsetof(efi_retained_fault,call_x0)==400,"runtime reset call x0 ABI");
+static_assert(offsetof(efi_retained_fault,call_x1)==408,"runtime reset call x1 ABI");
+static_assert(sizeof(efi_retained_fault)==EFI_RETAINED_FAULT_BYTES,"runtime fault record size ABI");
 
 extern efi_status efi_retained_dispatch(
 	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t unused,efi_retained_method method,efi_retained_state*state

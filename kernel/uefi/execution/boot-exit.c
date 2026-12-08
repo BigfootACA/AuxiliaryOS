@@ -29,6 +29,46 @@ int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch
 	return 0;
 }
 
+bool efi_boot_exit_runtime_level_supported(kexec_execution_level level){
+	return level==KEXEC_LEVEL_EL1||level==KEXEC_LEVEL_EL2;
+}
+
+static bool retained_identity(efi_execution*image,arm64_stage1_level level,uint64_t address,size_t size,uint32_t permissions){
+	if(!image||!image->domain||!size||address>UINT64_MAX-size)return false;
+	uint64_t first=address&~(uint64_t)(PAGE_SIZE-1),end=address+size;
+	if(end>UINT64_MAX-(PAGE_SIZE-1))return false;
+	end=(end+PAGE_SIZE-1)&~(uint64_t)(PAGE_SIZE-1);
+	uint64_t physical_mask=ARM64_STAGE1_PA_MASK&~(uint64_t)(PAGE_SIZE-1);
+	for(uint64_t page=first;page<end;page+=PAGE_SIZE){
+		uint64_t par=0;
+		int error=efi_arm64_cpu_translate_level(image->domain,level,page,(arm64_stage1_access)permissions,level,false,&par);
+		if(error||(par&1)||((par&physical_mask)!=(page&physical_mask)))return false;
+		if(page>UINT64_MAX-PAGE_SIZE)break;
+	}
+	return true;
+}
+
+bool efi_boot_exit_verify_retained(efi_boot_exit*exit){
+	if(!exit||!exit->image||!exit->runtime||!exit->mmu.vbar)return false;
+	arm64_stage1_level level=exit->target.level==KEXEC_LEVEL_EL2?ARM64_STAGE1_EL2:ARM64_STAGE1_EL1;
+	uint64_t state=mm_pinned_phys(exit->runtime->runtime->data);
+	uint64_t page=exit->mmu.vbar&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
+	uint64_t stubs=exit->runtime->domain->stubs;
+	for(;;){
+		if(efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_EXEC)||
+			efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_WRITE)==0||
+			efi_arm64_cpu_probe_level(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,VM_READ|VM_WRITE)||
+			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_READ|VM_EXEC)||
+			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_WRITE)==0||
+			!retained_identity(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_READ)||
+			!retained_identity(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,ARM64_STAGE1_READ)||
+			!retained_identity(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,ARM64_STAGE1_WRITE))
+			return false;
+		if(level==ARM64_STAGE1_EL1)return true;
+		level=ARM64_STAGE1_EL1;
+	}
+}
+
 void efi_boot_exit_release(efi_execution*image){
 	efi_boot_exit*exit=image?image->boot_exit:NULL;
 	if(!exit)return;
@@ -249,7 +289,8 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		efi_boot_exit_release(image);
 		goto done;
 	}
-	if(efi_boot_exit_continuation(image,cpu,&exit->target))goto fail;
+	if(efi_boot_exit_continuation(image,cpu,&exit->target)||
+		!efi_boot_exit_runtime_level_supported(exit->target.level))goto fail;
 	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto fail;
 	if(!exit->vm&&kexec_plan_update_target(exit->plan,&exit->target))goto fail;
 	exit->key=cpu->x1;
@@ -318,7 +359,16 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	}
 	int capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,kexec_arm64_memory(exit->architecture));
 	if(!capture){
-		capture=kexec_plan_update_target(exit->plan,&exit->target);
+		/* The old native vectors belong to the host and die at commit. Keep the
+		 * continuation window inside the retained Runtime code instead. */
+		exit->mmu.vbar=efi_execution_retained_vectors(exit->runtime);
+		if(!exit->mmu.vbar)capture=EFAULT;
+		else log_info("EFI Runtime: retained %s vectors=0x%llx state=0x%llx",
+			exit->target.level==KEXEC_LEVEL_EL2?"EL2":"EL1",
+			(unsigned long long)exit->mmu.vbar,
+			(unsigned long long)mm_pinned_phys(exit->runtime->runtime->data));
+		log_flush_sync();
+		if(!capture)capture=kexec_plan_update_target(exit->plan,&exit->target);
 	}
 	if(!capture)capture=efi_arm64_cpu_apply_handoff(image,exit->architecture,&exit->mmu);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_VALIDATE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,exit->key);

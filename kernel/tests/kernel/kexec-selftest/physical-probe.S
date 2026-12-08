@@ -8,6 +8,8 @@
 #if defined(KEXEC_PROBE_EL2)
 #define kexec_physical_probe_start kexec_physical_el2_probe_start
 #define kexec_physical_probe_end kexec_physical_el2_probe_end
+#define kexec_physical_probe_fault_start kexec_physical_el2_probe_fault_start
+#define kexec_physical_probe_fault_end kexec_physical_el2_probe_fault_end
 #define kexec_runtime_notify_start kexec_runtime_el2_notify_start
 #define kexec_runtime_notify_end kexec_runtime_el2_notify_end
 #define PROBE_SCTLR sctlr_el2
@@ -21,11 +23,15 @@
 #if defined(KEXEC_PROBE_SMC)
 #define kexec_physical_probe_start kexec_physical_smc_probe_start
 #define kexec_physical_probe_end kexec_physical_smc_probe_end
+#define kexec_physical_probe_fault_start kexec_physical_smc_probe_fault_start
+#define kexec_physical_probe_fault_end kexec_physical_smc_probe_fault_end
 #define kexec_runtime_notify_start kexec_runtime_smc_notify_start
 #define kexec_runtime_notify_end kexec_runtime_smc_notify_end
 #define PROBE_CONDUIT smc
 #else
 #define PROBE_CONDUIT hvc
+#define kexec_physical_probe_fault_start kexec_physical_probe_fault_start
+#define kexec_physical_probe_fault_end kexec_physical_probe_fault_end
 #endif
 #define PROBE_SCTLR sctlr_el1
 #define PROBE_TTBR0 ttbr0_el1
@@ -163,6 +169,24 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	mov x2, #0x1005 /* M, C, I */
 	tst x1, x2
 	b.ne .Lprobe_fail
+#if !defined(KEXEC_PROBE_EL2)
+	ldr x1, [x19, #KEXEC_PROBE_RUNTIME_VECTORS_OFFSET]
+	mrs x2, vbar_el1
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
+	cbnz x1, .Lprobe_after_native_wfi
+	/* Counter access and a real WFI must remain native after continuation. */
+	mrs x2, cntvct_el0
+	mrs x3, cntfrq_el0
+	add x2, x2, x3
+	msr cntv_cval_el0, x2
+	mov x2, #1
+	msr cntv_ctl_el0, x2
+	sev
+	wfi
+.Lprobe_after_native_wfi:
+#endif
 #if defined(KEXEC_PROBE_EL2)
 	/* Ordinary EL2 retains a genuinely separate EL1 bank. Deliberately
 	 * different roots, attributes and vectors detect accidental aliasing. */
@@ -435,11 +459,13 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_runtime_fault:
 	/* The retained vector park mode records the fault and keeps this probe
 	 * stopped for an external dump. A return means the injection failed. */
+	DECL_ASM_FUNC(kexec_physical_probe_fault_start)
 	movz x2, #0xdead
 	movk x2, #0xbeef, lsl #16
 	movk x2, #0xdead, lsl #32
 	movk x2, #0xbeef, lsl #48
 	ldr x3, [x2]
+	DECL_ASM_FUNC(kexec_physical_probe_fault_end)
 	b .Lprobe_fail
 .Lprobe_fail:
 	adr x20, .Lprobe_failure

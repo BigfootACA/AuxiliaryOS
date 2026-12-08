@@ -21,6 +21,15 @@ static bool translate(efi_retained_state*state,uintn_t physical,uintn_t*virtual)
 	return false;
 }
 
+static uintn_t runtime_entry(const efi_retained_state*state,uintn_t address){
+	if(!state->stub_stride||!state->stubs||address<state->stubs)return address;
+	uintn_t offset=address-state->stubs;
+	if(offset>=EFI_RETAINED_METHOD_COUNT*state->stub_stride||offset%state->stub_stride)return address;
+	uintn_t method=offset/state->stub_stride;
+	if(method==EFI_RETAINED_SET_VIRTUAL_MAP||method==EFI_RETAINED_CONVERT_POINTER)return address;
+	return state->wrappers+method*EFI_RETAINED_WRAPPER_SIZE;
+}
+
 static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
 	uintn_t expected;
 	if(!bytes||address>UINTN_MAX-(bytes-1))return false;
@@ -55,7 +64,7 @@ efi_status efi_retained_convert(efi_retained_state*state,uintn_t disposition,voi
 	if(!*address)return disposition&EFI_RETAINED_OPTIONAL_POINTER?EFI_SUCCESS:EFI_INVALID_PARAMETER;
 	if(state->phase!=EFI_RETAINED_CONVERTING)return EFI_NOT_FOUND;
 	uintn_t converted;
-	if(!translate(state,(uintn_t)*address,&converted))return EFI_NOT_FOUND;
+	if(!translate(state,runtime_entry(state,(uintn_t)*address),&converted))return EFI_NOT_FOUND;
 	*address=(void*)converted;
 	return EFI_SUCCESS;
 }
@@ -115,11 +124,11 @@ static bool validate_pointers(efi_retained_state*state){
 		!span_mapped(state,(uintn_t)state,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
 		!span_mapped(state,state->runtime,sizeof(efi_runtime_services),true,false)||
 		!span_mapped(state,state->system,sizeof(efi_system_table),true,false)||
-		!span_mapped(state,state->wrappers,EFI_RETAINED_THUNK_BYTES,true,true)||
+		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)||
 		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
 	)return false;
-	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,true,true))return false;
+	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,false,true))return false;
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
 	if(runtime->header.header_size!=sizeof(*runtime)||system->header.header_size!=sizeof(*system))return false;
@@ -127,7 +136,7 @@ static bool validate_pointers(efi_retained_state*state){
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER||!functions[i])continue;
-		if(!translate(state,functions[i],&target))return false;
+		if(!translate(state,runtime_entry(state,functions[i]),&target))return false;
 	}
 	if(system->firmware_vendor&&!translate(state,(uintn_t)system->firmware_vendor,&target))return false;
 	if(system->cfg_table&&!translate(state,(uintn_t)system->cfg_table,&target))return false;
@@ -170,31 +179,26 @@ static void sync_code(uintn_t start,size_t size){
 static void convert_tables(efi_retained_state*state){
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
-	uint64_t*constants=(void*)(uintn_t)(state->wrappers+EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
 	uintn_t converted=0;
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER)continue;
-		if(functions[i]&&translate(state,functions[i],&converted))functions[i]=converted;
+		/* Existing physical stubs still jump to the physical wrapper. New
+		 * virtual calls enter the converted wrapper directly. */
+		if(functions[i]&&translate(state,runtime_entry(state,functions[i]),&converted))functions[i]=converted;
 		uint8_t*wrapper=(void*)(uintn_t)(state->wrappers+i*EFI_RETAINED_WRAPPER_SIZE);
 		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
 		uint64_t*entry=(void*)(wrapper+EFI_RETAINED_ENTRY_OFFSET);
 		if(translate(state,*context,&converted))*context=converted;
 		if(translate(state,*entry,&converted))*entry=converted;
-		if(state->stubs){
-			uint64_t*literal=(void*)(uintn_t)(state->stubs+i*state->stub_stride+state->stub_runtime_offset);
-			if(translate(state,*literal,&converted))*literal=converted;
-		}
 	}
 	if(system->firmware_vendor&&translate(state,(uintn_t)system->firmware_vendor,&converted))system->firmware_vendor=(void*)converted;
 	if(system->cfg_table&&translate(state,(uintn_t)system->cfg_table,&converted))system->cfg_table=(void*)converted;
 	if(translate(state,(uintn_t)system->runtime_services,&converted))system->runtime_services=(void*)converted;
-	if(translate(state,constants[2],&converted))constants[2]=converted;
 	update_crc(&runtime->header);
 	update_crc(&system->header);
 	__asm__ __volatile__("dsb sy":::"memory");
 	sync_code(state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE);
-	if(state->stubs)sync_code(state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT);
 }
 
 efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,uintn_t stride,uint32_t version,const void*map){
@@ -230,7 +234,7 @@ efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,u
 	for(size_t i=0;i<state->fixup_count;i++){
 		efi_retained_fixup*fixup=state->fixups+i;
 		uintn_t converted=0;
-		if(fixup->original&&translate(state,fixup->original,&converted))*(uintn_t*)fixup->address=converted;
+		if(fixup->original&&translate(state,runtime_entry(state,fixup->original),&converted))*(uintn_t*)fixup->address=converted;
 	}
 	convert_tables(state);
 	state->phase=EFI_RETAINED_VIRTUAL;

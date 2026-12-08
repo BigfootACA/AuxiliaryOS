@@ -25,6 +25,9 @@ static bool check(bool success,const char*description){
 }
 
 static void handoff_level_tests(void){
+	check(efi_boot_exit_runtime_level_supported(KEXEC_LEVEL_EL1)&&
+		efi_boot_exit_runtime_level_supported(KEXEC_LEVEL_EL2),
+		"retained Runtime vectors support physical EL1 and EL2 continuation");
 	efi_execution*image=zalloc(sizeof(*image));
 	cpu_context*frame=zalloc(sizeof(*frame));
 	if(!check(image&&frame,"allocate CPU handoff fixtures"))goto done;

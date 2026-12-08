@@ -202,7 +202,7 @@ static int binding_selftest(void){
 	uintn_t key=0;
 	check(
 		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(3),
-		"the true physical memory map exports RX code, writable executable thunks and non-executable state"
+		"the physical map exports RX code, writable method thunks and non-executable state"
 	);
 	check(
 		efi_execution_retained_arm(binding,(kexec_execution_level)0,&key)==EFI_INVALID_PARAMETER,
@@ -214,6 +214,14 @@ static int binding_selftest(void){
 	);
 	check(binding->runtime->state->phase==EFI_RETAINED_EXITING,
 		"a successful arm enters the EXITING phase");
+	uintn_t vector_page=efi_execution_retained_vectors(binding)&~(uintn_t)(EFI_RETAINED_PAGE_SIZE-1);
+	check(
+		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_STATE_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
+		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_HANDLER_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
+		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_TABLE_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
+		mm_copy_to_user(domain->physical_mm,original_stub,&(uint32_t){0},sizeof(uint32_t))==EFAULT,
+		"the Runtime physical view denies writes to the vector page, fault handler and service stubs"
+	);
 	check(binding->runtime->state->clock.counter_source==EFI_CLOCK_VIRTUAL_COUNTER,"EL1 handoff retains its existing virtual counter domain");
 	check(
 		!mm_copy_from_user(domain->mm,after,original_stub,sizeof(after))&&!memcmp(instructions,after,sizeof(after)),

@@ -86,21 +86,27 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 	uintn_t key;
 	if(!mm_inventory_read_begin(&before))return EBUSY;
 	if(efi_execution_retained_arm(backend->runtime,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS)return EIO;
-	if(!mm_inventory_snapshot_valid(before)||!efi_domain_map_key_current(backend->runtime->domain,key))return EBUSY;
+	/* Runtime arming may intentionally publish its final memory attributes.
+	 * Validate a fresh stable inventory after that publication rather than
+	 * treating the expected refresh as a failed concurrent handoff. */
+	if(!mm_inventory_read_begin(&before)||!mm_inventory_snapshot_valid(before)||
+		!efi_domain_map_key_current(backend->runtime->domain,key))return EBUSY;
+	uintn_t vectors=efi_execution_retained_vectors(backend->runtime);
+	if(!vectors)return EFAULT;
+	backend->probe->runtime_vectors=vectors;
 	if(!physical_el2){
-		uintn_t vectors=efi_execution_retained_vectors(backend->runtime);
-		if(!vectors)return EFAULT;
 		backend->architecture->mmu=(kexec_arm64_mmu){
 			.apply=true,
 			.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF,
 			.vbar=vectors,
 		};
-		backend->probe->runtime_vectors=vectors;
 	}
-	if(runtime_fault_mode)log_info("KEXEC_RUNTIME_FAULT mode=%llu state=%#llx vectors=%#llx",
+	if(runtime_fault_mode)log_info("KEXEC_RUNTIME_FAULT mode=%llu state=%#llx vectors=%#llx probe=%#llx-%#llx",
 		(unsigned long long)backend->probe->fault_mode,
 		(unsigned long long)backend->probe->runtime_state,
-		(unsigned long long)backend->probe->runtime_vectors);
+		(unsigned long long)backend->probe->runtime_vectors,
+		(unsigned long long)backend->probe->fault_start,
+		(unsigned long long)backend->probe->fault_end);
 	efi_retained_state*state=backend->runtime->runtime->state;
 	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
 	for(size_t i=0;i<state->memory_count;i++){
@@ -178,6 +184,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(runtime_fault_mode){
 		state->fault.park=1;
 		state->fault.reset=EFI_RETAINED_RESET_UNAVAILABLE;
+		/* Record the production conduit's SMCCC request, then park. */
+		if(runtime_fault_mode==4)state->fault.reset=state->reset;
 	}
 	efi_retained_reset_conduit conduit=physical_el2||physical_smc?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
 	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
@@ -261,6 +269,7 @@ static int kexec_physical_selftest(void){
 		if(!strcmp(fault,"before"))runtime_fault_mode=1;
 		else if(!strcmp(fault,"after"))runtime_fault_mode=2;
 		else if(!strcmp(fault,"recursive"))runtime_fault_mode=3;
+		else if(!strcmp(fault,"reset"))runtime_fault_mode=4;
 	}
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
@@ -277,9 +286,13 @@ static int kexec_physical_selftest(void){
 	}
 	const uint8_t*code=physical_el2?kexec_physical_el2_probe_start:kexec_physical_probe_start;
 	const uint8_t*end=physical_el2?kexec_physical_el2_probe_end:kexec_physical_probe_end;
+	const uint8_t*fault_start=physical_el2?kexec_physical_el2_probe_fault_start:kexec_physical_probe_fault_start;
+	const uint8_t*fault_end=physical_el2?kexec_physical_el2_probe_fault_end:kexec_physical_probe_fault_end;
 	if(physical_smc&&!physical_el2){
 		code=kexec_physical_smc_probe_start;
 		end=kexec_physical_smc_probe_end;
+		fault_start=kexec_physical_smc_probe_fault_start;
+		fault_end=kexec_physical_smc_probe_fault_end;
 	}
 	size_t code_size=end-code;
 	if(code_size>PAGE_SIZE){
@@ -303,6 +316,8 @@ static int kexec_physical_selftest(void){
 	probe->expected=target;
 	probe->uart=uart_base;
 	probe->destination=mm_pinned_phys(destination);
+	probe->fault_start=base+(fault_start-code);
+	probe->fault_end=base+(fault_end-code);
 	plan=kexec_plan_create(&target);
 	if(!plan){
 		error=ENOMEM;
@@ -313,9 +328,7 @@ static int kexec_physical_selftest(void){
 		goto done;
 	}
 	if(runtime_fault_mode==3){
-		uint64_t*constants=(void*)((uint8_t*)mm_pinned_data(runtime->runtime->thunks)+
-			EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
-		constants[1]=UINT64_C(0xdead0000);
+		runtime->runtime->state->fault.count=1;
 	}
 	backend.runtime=runtime;
 	backend.probe=probe;
@@ -323,7 +336,13 @@ static int kexec_physical_selftest(void){
 		error=errno?:ENOMEM;
 		goto done;
 	}
+	uintn_t vectors=0;
 	if(physical_el2){
+		vectors=efi_execution_retained_vectors(runtime);
+		if(!vectors){
+			error=EFAULT;
+			goto done;
+		}
 		el1_tcr=probe->translation_tcr;
 		kexec_arm64_mmu logical={
 			.apply=true,
@@ -378,7 +397,7 @@ static int kexec_physical_selftest(void){
 			.ttbr1=probe->translation_root,
 			.tcr=el1_tcr,
 			.mair=UINT64_C(0xff),
-			.vbar=base+2*PAGE_SIZE,
+			.vbar=vectors,
 			.apply=true,
 		};
 		kexec_arm64_el2_registers upper={
@@ -386,7 +405,7 @@ static int kexec_physical_selftest(void){
 			.sctlr=KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
 			.tcr=probe->translation_tcr,
 			.mair=UINT64_C(0x44),
-			.vbar=base+3*PAGE_SIZE,
+			.vbar=vectors,
 		};
 		if(cmdline_lookup("kexec_physical_overlap")>=0)upper.vbar=0;
 		if((error=kexec_arm64_set_banks(backend.architecture,&lower,&upper)))goto done;

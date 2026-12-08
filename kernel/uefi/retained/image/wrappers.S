@@ -28,41 +28,35 @@ efi_retained_wrappers:
 .endr
 efi_retained_wrappers_end:
 
-/* The wrapper page is also the only self-contained exception vector image.
- * Its constants are filled with physical addresses when the page is copied. */
-.space EFI_RETAINED_THUNK_CONSTANTS_OFFSET-(.-efi_retained_wrappers)
-.Lrt_thunks_pa:
-	.quad 0
+/* Keep the exception image in the retained service body. The method thunks
+ * above remain writable because SetVirtualAddressMap patches their literals;
+ * this page is copied into the already ROX retained code allocation. */
+.balign EFI_RETAINED_PAGE_SIZE
+efi_retained_code_vectors_page:
 .Lrt_state_pa:
 	.quad 0
-.Lrt_state_va:
-	.quad 0
-.Lrt_fault_flags:
-	.quad 0
-
-.space 0x200-(.-efi_retained_wrappers)
+.space EFI_RETAINED_VECTOR_HANDLER_OFFSET-(.-efi_retained_code_vectors_page)
 .balign 4
 .Lrt_fault_handler:
-	/* The vector entries save the two scratch registers before arriving here. */
-	adr x15,.Lrt_fault_handler
-	and x15,x15,#-4096
+	mrs x16,CurrentEL
+	cmp x16,#8
+	b.eq .Lrt_fault_el2_elr
 	mrs x16,elr_el1
-	and x16,x16,#-4096
-	cmp x15,x16
-	b.eq .Lrt_fault_park
-	ldr x16,[x15,#EFI_RETAINED_THUNK_CONSTANTS_OFFSET]
-	cmp x15,x16
-	b.ne .Lrt_fault_virtual
-	ldr x16,[x15,#EFI_RETAINED_THUNK_CONSTANTS_OFFSET+8]
-	b .Lrt_fault_state
-.Lrt_fault_virtual:
-	ldr x16,[x15,#EFI_RETAINED_THUNK_CONSTANTS_OFFSET+16]
-.Lrt_fault_state:
-	ldr x15,[x16,#EFI_RETAINED_FAULT_COUNT_OFFSET]
-	cbnz x15,.Lrt_fault_park
-	str x14,[x16,#EFI_RETAINED_FAULT_SLOT_OFFSET]
-	/* x15 and x16 were scratch registers; their interrupted values were
-	 * retained in TPIDR_EL0 and TPIDRRO_EL0 by the vector entry. */
+	b .Lrt_fault_check_recursion
+.Lrt_fault_el2_elr:
+	mrs x16,elr_el2
+.Lrt_fault_check_recursion:
+	/* Guard the whole handler and vector table before touching RtData. */
+	adr x17,.Lrt_fault_handler
+	sub x16,x16,x17
+	cmp x16,#EFI_RETAINED_PAGE_SIZE-EFI_RETAINED_VECTOR_HANDLER_OFFSET
+	b.lo .Lrt_fault_park
+	/* VBAR and the record retain their identity addresses across SVAM. */
+	ldr x16,.Lrt_state_pa
+	ldr x17,[x16,#EFI_RETAINED_FAULT_COUNT_OFFSET]
+	cbnz x17,.Lrt_fault_park
+	mrs x17,tpidr_el0
+	str x17,[x16,#EFI_RETAINED_FAULT_SLOT_OFFSET]
 	str x0,[x16,#EFI_RETAINED_FAULT_X_OFFSET+0*8]
 	str x1,[x16,#EFI_RETAINED_FAULT_X_OFFSET+1*8]
 	str x2,[x16,#EFI_RETAINED_FAULT_X_OFFSET+2*8]
@@ -77,12 +71,11 @@ efi_retained_wrappers_end:
 	str x11,[x16,#EFI_RETAINED_FAULT_X_OFFSET+11*8]
 	str x12,[x16,#EFI_RETAINED_FAULT_X_OFFSET+12*8]
 	str x13,[x16,#EFI_RETAINED_FAULT_X_OFFSET+13*8]
-	mrs x15,tpidr_el1
-	str x15,[x16,#EFI_RETAINED_FAULT_X_OFFSET+14*8]
-	mrs x15,tpidr_el0
+	str x14,[x16,#EFI_RETAINED_FAULT_X_OFFSET+14*8]
 	str x15,[x16,#EFI_RETAINED_FAULT_X_OFFSET+15*8]
-	mrs x15,tpidrro_el0
-	str x15,[x16,#EFI_RETAINED_FAULT_X_OFFSET+16*8]
+	mrs x17,tpidr_el1
+	str x17,[x16,#EFI_RETAINED_FAULT_X_OFFSET+16*8]
+	mrs x17,tpidrro_el0
 	str x17,[x16,#EFI_RETAINED_FAULT_X_OFFSET+17*8]
 	str x18,[x16,#EFI_RETAINED_FAULT_X_OFFSET+18*8]
 	str x19,[x16,#EFI_RETAINED_FAULT_X_OFFSET+19*8]
@@ -99,6 +92,8 @@ efi_retained_wrappers_end:
 	str x30,[x16,#EFI_RETAINED_FAULT_X_OFFSET+30*8]
 	mrs x15,CurrentEL
 	str x15,[x16,#EFI_RETAINED_FAULT_CURRENT_EL_OFFSET]
+	cmp x15,#8
+	b.eq .Lrt_fault_save_el2
 	mrs x15,esr_el1
 	str x15,[x16,#EFI_RETAINED_FAULT_ESR_OFFSET]
 	mrs x15,elr_el1
@@ -119,6 +114,28 @@ efi_retained_wrappers_end:
 	str x15,[x16,#EFI_RETAINED_FAULT_MAIR_OFFSET]
 	mrs x15,vbar_el1
 	str x15,[x16,#EFI_RETAINED_FAULT_VBAR_OFFSET]
+	b .Lrt_fault_save_common
+.Lrt_fault_save_el2:
+	mrs x15,esr_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_ESR_OFFSET]
+	mrs x15,elr_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_ELR_OFFSET]
+	mrs x15,far_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_FAR_OFFSET]
+	mrs x15,spsr_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_SPSR_OFFSET]
+	mrs x15,sctlr_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_SCTLR_OFFSET]
+	mrs x15,ttbr0_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_TTBR0_OFFSET]
+	str xzr,[x16,#EFI_RETAINED_FAULT_TTBR1_OFFSET]
+	mrs x15,tcr_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_TCR_OFFSET]
+	mrs x15,mair_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_MAIR_OFFSET]
+	mrs x15,vbar_el2
+	str x15,[x16,#EFI_RETAINED_FAULT_VBAR_OFFSET]
+.Lrt_fault_save_common:
 	mov x15,sp
 	str x15,[x16,#EFI_RETAINED_FAULT_SP_OFFSET]
 	mrs x15,tpidrro_el0
@@ -130,25 +147,32 @@ efi_retained_wrappers_end:
 	str x15,[x16,#EFI_RETAINED_FAULT_MAGIC_OFFSET]
 	mov x15,#1
 	str x15,[x16,#EFI_RETAINED_FAULT_COUNT_OFFSET]
+	ldr x15,[x16,#EFI_RETAINED_FAULT_PARK_OFFSET]
+	mov x14,x15
+	ldr x2,[x16,#EFI_RETAINED_FAULT_RESET_OFFSET]
+	ldr x0,[x16,#EFI_RETAINED_FAULT_COLD_RESET_OFFSET]
+	mov x1,xzr
+	str x0,[x16,#EFI_RETAINED_FAULT_CALL_X0_OFFSET]
+	str x1,[x16,#EFI_RETAINED_FAULT_CALL_X1_OFFSET]
+	mov x3,x2
 	/* The record is RtData; make every cache line visible before the reset. */
 	mov x15,x16
-	mov x17,#7
+	mrs x17,ctr_el0
+	ubfx x17,x17,#16,#4
+	mov x2,#4
+	lsl x2,x2,x17
+	add x17,x16,#EFI_RETAINED_FAULT_BYTES
 .Lrt_fault_flush:
 	dc civac,x15
-	add x15,x15,#64
-	subs x17,x17,#1
-	b.ne .Lrt_fault_flush
+	add x15,x15,x2
+	cmp x15,x17
+	b.lo .Lrt_fault_flush
 	dsb sy
-	ldr x15,[x16,#EFI_RETAINED_FAULT_PARK_OFFSET]
-	cbnz x15,.Lrt_fault_park
-	ldr x0,[x16,#EFI_RETAINED_FAULT_RESET_OFFSET]
-	ldr x1,[x16,#EFI_RETAINED_FAULT_COLD_RESET_OFFSET]
-	cbz x0,.Lrt_fault_park
-	mov x2,xzr
-	mov x3,xzr
-	cmp x0,#1
+	cbnz x14,.Lrt_fault_park
+	cbz x3,.Lrt_fault_park
+	cmp x3,#1
 	b.eq .Lrt_fault_smc
-	cmp x0,#2
+	cmp x3,#2
 	b.ne .Lrt_fault_park
 	hvc #0
 	b .Lrt_fault_park
@@ -161,14 +185,15 @@ efi_retained_wrappers_end:
 	wfe
 	b .Lrt_fault_wfe
 
-.space EFI_RETAINED_THUNK_VECTORS_OFFSET-(.-efi_retained_wrappers)
+.space EFI_RETAINED_VECTOR_TABLE_OFFSET-(.-efi_retained_code_vectors_page)
 .macro RT_VECTOR slot
-	msr tpidrro_el0,x16
-	msr tpidr_el0,x15
-	msr tpidr_el1,x14
-	mov x14,#\slot
+	/* The recorder never returns. Save its scratch registers without SP. */
+	msr tpidr_el1,x16
+	msr tpidrro_el0,x17
+	mov x16,#\slot
+	msr tpidr_el0,x16
 	b .Lrt_fault_handler
-	.space 0x74
+	.balign 0x80
 .endm
 RT_VECTOR 0
 RT_VECTOR 1
@@ -186,6 +211,6 @@ RT_VECTOR 12
 RT_VECTOR 13
 RT_VECTOR 14
 RT_VECTOR 15
-.balign EFI_RETAINED_THUNK_BYTES
+.balign EFI_RETAINED_PAGE_SIZE
 
 .section .note.GNU-stack,"",@progbits

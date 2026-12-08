@@ -51,9 +51,11 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 	uintn_t stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
 	if(
 		!runtime_span(state,domain->tables,sizeof(system),true,false)||!runtime_span(state,runtime_address,sizeof(runtime),true,false)||
-		!runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,true,true)||
+		!runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,false,true)||
+		runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,true,false)||
 		!runtime_span(state,mm_pinned_phys(binding->runtime->data),sizeof(*state),true,false)||
 		!runtime_span(state,state->code,state->code_bytes,false,true)||
+		runtime_span(state,state->code,state->code_bytes,true,false)||
 		!runtime_span(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)
 	)return EFI_NO_MAPPING;
 	uintn_t*functions=(void*)((uint8_t*)&runtime+sizeof(efi_table_header));
@@ -108,6 +110,8 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	efi_clock_counter source=level==KEXEC_LEVEL_EL2?EFI_CLOCK_PHYSICAL_COUNTER:EFI_CLOCK_VIRTUAL_COUNTER;
 	status=efi_retained_refresh(binding->runtime,domain,source);
 	if(status!=EFI_SUCCESS)goto done;
+	state->fault.magic=0;
+	state->fault.count=0;
 	status=efi_configuration_refresh_memory_attributes(domain);
 	if(status!=EFI_SUCCESS)goto done;
 	state->memory_count=0;

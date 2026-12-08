@@ -3,8 +3,17 @@
 #include"retained-binding-private.h"
 #include"../domain/memory-arena.h"
 #include<kernel/core/reset-handoff.h>
+#include<kernel/core/cmdline.h>
 
 static const char retained_key;
+
+static void configure_fault(efi_retained_state*state){
+	char value[8];
+	state->fault.reset=state->reset;
+	state->fault.cold_reset=state->cold_reset;
+	state->fault.park=cmdline_get_value(value,sizeof(value),"efi_runtime_fault_park")&&
+		!strcmp(value,"1");
+}
 
 static void release_binding(efi_domain_attachment*attachment){
 	efi_retained_binding*binding=container_of(attachment,efi_retained_binding,attachment);
@@ -57,8 +66,11 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		state->power_off=UINT32_C(0x84000008);
 		state->warm_argument=0;
 	}
+	configure_fault(binding->runtime->state);
 	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->thunks,binding->runtime->data};
 	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_data};
+	/* Method thunks are patched by SetVirtualAddressMap; the vector and
+	 * recorder code live in the separate retained ROX image allocation. */
 	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE|VM_EXEC,VM_READ|VM_WRITE};
 	for(size_t i=0;i<ARRAY_SIZE(memory);i++){
 		status=efi_domain_adopt_region(domain,memory[i],types[i],protections[i],&binding->regions[i]);
@@ -78,7 +90,7 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		status=EFI_INVALID_PARAMETER;
 		goto fail;
 	}
-	status=efi_domain_protect_owned(domain,domain->stubs,1,efi_rs_code,VM_READ|VM_WRITE|VM_EXEC);
+	status=efi_domain_protect_owned(domain,domain->stubs,1,efi_rs_code,VM_READ|VM_EXEC);
 	if(status!=EFI_SUCCESS)goto fail;
 	binding->stubs_prepared=true;
 	status=efi_configuration_refresh_memory_attributes(domain);
@@ -91,6 +103,10 @@ fail:
 done:
 	mutex_unlock(&domain->lifecycle_lock);
 	return status;
+}
+
+uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding){
+	return binding?efi_retained_vectors(binding->runtime):0;
 }
 
 efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**out){
@@ -136,10 +152,6 @@ efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_ret
 done:
 	mutex_unlock(&domain->lifecycle_lock);
 	return status;
-}
-
-uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding){
-	return binding?efi_retained_vectors(binding->runtime):0;
 }
 
 void efi_execution_retained_release(efi_retained_binding*binding){

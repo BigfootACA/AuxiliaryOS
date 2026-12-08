@@ -78,19 +78,9 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
 	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER),.el2=el2};
 	if(!map.memory)return NULL;
-	mmu_table*root=next_table(&map),*first=next_table(&map);
-	root->entry[0]=(table_desc){.valid=true,.type=TABLE_DESC_TABLE,.page=ADDR_TO_PAGE(mm_pinned_phys(map.memory)+PAGE_SIZE)};
-	for(unsigned i=0;i<4;i++){
-		table_desc*entry=&first->entry[i];
-		entry->valid=true;
-		entry->type=TABLE_DESC_BLOCK;
-		entry->block.page=ADDR_TO_PAGE((uint64_t)i*MMU_BLOCK_SIZE(1));
-		entry->block.mair_index=i?MAIR_INDEX_DEFAULT:MAIR_INDEX_DEVICE;
-		entry->block.accessible=true;
-		entry->block.shareable=true;
-		entry->block.shareable_inner=true;
-		entry->block.priv_noexec=!i&&!el2;
-		entry->block.unpriv_noexec=!el2||!i;
+	if(!next_table(&map)){
+		mm_pinned_unref(map.memory);
+		EPRET(ENOMEM);
 	}
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
@@ -99,6 +89,17 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
+	}
+	/* Keep the continuation probe and its stack reachable while TTBR0 contains
+	 * only the probe itself and the retained Runtime regions. */
+	efi_memory_descriptor probe_memory={
+		.type=efi_rs_data,
+		.physical_start.uintn=probe->expected.pc,
+		.pages=8,
+	};
+	if(!map_pages(&map,&probe_memory,true)){
+		mm_pinned_unref(map.memory);
+		EPRET(E2BIG);
 	}
 	tcr_data tcr=arm_read_tcr_el1();
 	tcr.r.l.EPD0=false;

@@ -109,7 +109,7 @@ int efi_arm64_cpu_apply_handoff(efi_execution*image,kexec_arm64_handoff*handoff,
 	kexec_arm64_mmu lower;
 	int error=efi_arm64_cpu_snapshot(image->domain,ARM64_STAGE1_EL1,&lower);
 	if(error)return error;
-	lower.vbar=image->arm64_cpu.registers[ARM64_EMULATED_VBAR];
+	lower.vbar=active->vbar;
 	const kexec_arm64_el2_registers upper={
 		.hcr=image->arm64_cpu.hcr,
 		.sctlr=active->sctlr,

@@ -14,6 +14,7 @@
 #include"../providers/provider-handoff.h"
 
 extern int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target);
+extern bool efi_boot_exit_runtime_level_supported(kexec_execution_level level);
 extern void efi_boot_exit_signal_notifications(efi_domain*domain);
 extern void efi_boot_exit_signal_exit_notifications(efi_domain*domain);
 
@@ -41,6 +42,8 @@ typedef struct efi_boot_exit{
 	bool architecture_held;
 	bool vm;
 }efi_boot_exit;
+
+extern bool efi_boot_exit_verify_retained(efi_boot_exit*exit);
 
 extern const kexec_backend_ops efi_boot_exit_backend;
 extern void efi_boot_exit_release(efi_execution*image);

@@ -198,6 +198,16 @@ static void uart(const char*text){
 	while(*flags&HANDOFF_UART_BUSY)__asm__ volatile("yield":::"memory");
 }
 
+#if defined(EFI_HANDOFF_RUNTIME_FAULT)
+static void uart_hex(uint64_t value){
+	static const char digits[]="0123456789abcdef";
+	char text[17];
+	for(unsigned i=0;i<16;i++)text[i]=digits[(value>>(60-4*i))&15];
+	text[16]=0;
+	uart(text);
+}
+#endif
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
 	const uint8_t*in=source;
@@ -377,6 +387,19 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		if(status!=EFI_INVALID_PARAMETER)return status;
 	}
 	if(status!=EFI_SUCCESS)return status;
+#if defined(EFI_HANDOFF_RUNTIME_FAULT)
+	uart("EFI_RUNTIME_VECTOR_FAULT_TRIGGER: post-EBS retained vector\r\n");
+	uart("EFI_RUNTIME_VECTOR_FAULT_RANGE: start=");
+	uart_hex((uint64_t)&&efi_runtime_faulting_access);
+	uart(" end=");
+	uart_hex((uint64_t)&&efi_runtime_faulting_access_end);
+	uart("\r\n");
+	goto efi_runtime_faulting_access;
+	efi_runtime_faulting_access:
+	*(volatile uint64_t*)(uintptr_t)UINT64_C(0xbeefdeadbeefdead);
+	efi_runtime_faulting_access_end:
+	for(;;)__asm__ volatile("wfe");
+#endif
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 	uart("EFI_ARM64_SWITCHED_CALL_PASS: firmware and loader contexts restored across EBS\r\n");
 #endif

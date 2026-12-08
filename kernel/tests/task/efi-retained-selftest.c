@@ -242,6 +242,11 @@ static int retained_selftest(void){
 	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
 	efi_retained_runtime*runtime=efi_retained_create();
 	if(!check(domain&&runtime,"load a separately linked runtime image into owned executable memory"))goto done;
+	if(runtime){
+		check(efi_retained_vectors(runtime)==mm_pinned_phys(runtime->code)+
+			EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_TABLE_OFFSET&&
+			!(efi_retained_vectors(runtime)&0x7ff),"fault vectors use the aligned retained code page");
+	}
 	efi_guid guid={.data1=UINT32_C(0x7abe5310)};
 	const char16 runtime_name[]=L"runtime",boot_name[]=L"boot";
 	uint32_t value=UINT32_C(0x713a9825),attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;

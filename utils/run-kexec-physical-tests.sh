@@ -42,13 +42,23 @@ case "$BUILD_JOBS" in
 	[1-8]);;
 	*)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;
 esac
+KEXEC_MEMORY="${KEXEC_MEMORY:-512M}"
+case "$KEXEC_MEMORY" in
+	[0-9]*M|[0-9]*G);;
+	*)echo 'KEXEC_MEMORY must be a QEMU memory size in MiB or GiB' >&2;exit 2;;
+esac
+KEXEC_RUNTIME_FAULT="${KEXEC_RUNTIME_FAULT:-}"
+case "$KEXEC_RUNTIME_FAULT" in
+	''|before|after|recursive|reset);;
+	*)echo 'KEXEC_RUNTIME_FAULT must be before, after, recursive or reset' >&2;exit 2;;
+esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'Physical kexec logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	if ! env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
-		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
+		make O="$BUILD_DIR" ARCH=arm64 LTO="${LTO:-0}" -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
 		tail -n 40 "$LOGDIR/build.log"
 		exit 1
@@ -61,13 +71,80 @@ capture_failure(){
 		-ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach >"$directory/failure.gdb.log" 2>&1 || true
 }
 
-for cpus in 1 4;do
+capture_fault(){
+	local directory="$1" mode="$2" state vectors dump page pc
+	state="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=\(0x[0-9a-fA-F]*\) vectors=.*/\1/p' "$directory/serial.log" | tail -1)"
+	vectors="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]* vectors=\(0x[0-9a-fA-F]*\).*/\1/p' "$directory/serial.log" | tail -1)"
+	if [ -z "$state" ]||[ -z "$vectors" ];then
+		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing state/vector checkpoint\n' "$mode"
+		return 1
+	fi
+	dump="$directory/fault.gdb.log"
+	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
+		-ex 'set pagination off' -ex "target remote $directory/gdb.sock" \
+		-ex "monitor xp /2gx $state" -ex "monitor xp /1gx $((state+32))" \
+		-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
+		-ex "monitor xp /2gx $((state+400))" \
+		-ex 'info registers pc' -ex 'info registers elr_el1' -ex detach >"$dump" 2>&1 || true
+	if [ "$mode" != recursive ]&&
+		! grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001|0x0000000000000001[[:space:]]*$' "$dump";then
+		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing recorded magic/count\n' "$mode"
+		return 1
+	fi
+	if [ "$mode" != recursive ];then
+		esr="$(awk -v a="$(printf '%016x' "$((state+32))")" '$1 ~ a":" {print $2}' "$dump" | tail -1)"
+		elr="$(awk -v a="$(printf '%016x' "$((state+40))")" '$1 ~ a":" {print $2}' "$dump" | tail -1)"
+		far="$(awk -v a="$(printf '%016x' "$((state+48))")" '$1 ~ a":" {print $2}' "$dump" | tail -1)"
+		esr="${esr//$'\r'/}"
+		elr="${elr//$'\r'/}"
+		far="${far//$'\r'/}"
+		if [ -z "$esr" ]||[ -z "$elr" ]||[ -z "$far" ]||
+			[ "$far" != 0xbeefdeadbeefdead ]||
+			[ $(( (esr >> 26) & 63 )) -ne 37 ]||
+			[ $((elr)) -lt $((probe_start)) ]||[ $((elr)) -ge $((probe_end)) ];then
+			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s wrong ESR/FAR/ELR (esr=%s far=%s elr=%s range=%s-%s)\n' \
+				"$mode" "$esr" "$far" "$elr" "$probe_start" "$probe_end"
+			return 1
+		fi
+	fi
+	if [ "$mode" = recursive ];then
+		page=$((vectors&~0xfff))
+		pc="$(awk '/^pc[[:space:]]/ {print $2}' "$dump" | tail -1)"
+		if [ -z "$pc" ]||[ $((pc)) -lt "$page" ]||[ $((pc)) -ge $((page+0x1000)) ];then
+			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=recursive vector page not parked\n'
+			return 1
+		fi
+	fi
+	if [ "$mode" = reset ]&&
+		! grep -aEq '0x0000000084000009[[:space:]]+0x0000000000000000' "$dump";then
+		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset wrong PSCI call arguments\n'
+		return 1
+	fi
+	if [ "$mode" = recursive ];then
+		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=recursive vectors=%s state=%s recorded=guarded\n' "$vectors" "$state"
+	elif [ "$mode" = reset ];then
+		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=reset vectors=%s state=%s recorded=1 psci=0x84000009\n' "$vectors" "$state"
+	else
+		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=%s vectors=%s state=%s recorded=1\n' "$mode" "$vectors" "$state"
+	fi
+}
+
+if [ -n "$KEXEC_RUNTIME_FAULT" ];then
+	cpus_list='1'
+	mode_list='forward'
+	attribute_list='original'
+else
+	cpus_list='1 4'
+	mode_list='forward overlap'
+	attribute_list='original normalized'
+fi
+for cpus in $cpus_list;do
 machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
-	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 128M
-	-nic none -display none -monitor none -no-reboot)
+	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m "$KEXEC_MEMORY"
+	-nic none -display none -no-reboot)
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
-for mode in forward overlap;do
-for attributes in original normalized;do
+for mode in $mode_list;do
+for attributes in $attribute_list;do
 	case_dir="$LOGDIR/smp$cpus-$mode-$attributes"
 	mkdir -p "$case_dir"
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
@@ -75,17 +152,33 @@ for attributes in original normalized;do
 	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
 	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test usb_gadget_functions=adb'
+	monitor=(-monitor none)
+	if [ -n "$KEXEC_RUNTIME_FAULT" ];then commandline+=" kexec_runtime_fault=$KEXEC_RUNTIME_FAULT";fi
 	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2';fi
 	if [ "$KEXEC_TARGET_LEVEL" = el1 ]&&[ "$virtualization" = on ];then commandline+=' kexec_physical_smc';fi
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
 	qemu_test_register_guest "$case_dir/qemu.pid" "$case_dir/qmp.sock"
-	"$QEMU" "${machine[@]}" "${debugger[@]}" -daemonize -pidfile "$case_dir/qemu.pid" \
+	"$QEMU" "${machine[@]}" "${monitor[@]}" "${debugger[@]}" -daemonize -pidfile "$case_dir/qemu.pid" \
 		-qmp "unix:$case_dir/qmp.sock,server=on,wait=off" \
 		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1
 	vm_pid="$(<"$case_dir/qemu.pid")"
-	deadline=$((SECONDS+90))
+	if [ -n "$KEXEC_RUNTIME_FAULT" ];then deadline=$((SECONDS+30));else deadline=$((SECONDS+90));fi
+	if [ -n "$KEXEC_RUNTIME_FAULT" ];then
+		while kill -0 "$vm_pid" 2>/dev/null&& ! grep -aq 'KEXEC_RUNTIME_FAULT mode=' "$case_dir/serial.log";do
+			if [ "$SECONDS" -ge "$deadline" ];then
+				printf 'INCOMPLETE: Runtime fault mode did not reach continuation\n'
+				exit 2
+			fi
+			sleep 0.1
+		done
+		sleep 3
+		capture_fault "$case_dir" "$KEXEC_RUNTIME_FAULT"
+		kill "$vm_pid" 2>/dev/null || true
+		wait "$vm_pid" 2>/dev/null || true
+		continue
+	fi
 	while kill -0 "$vm_pid" 2>/dev/null;do
 		if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
 			capture_failure "$case_dir"

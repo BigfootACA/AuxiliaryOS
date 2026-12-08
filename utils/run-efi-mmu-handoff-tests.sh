@@ -54,6 +54,7 @@ case "$DEVICE_TOPOLOGY" in
 esac
 EFI_HANDOFF_TRACE="${EFI_HANDOFF_TRACE:-0}"
 EFI_HANDOFF_CASE="${EFI_HANDOFF_CASE:-}"
+EFI_RUNTIME_VECTOR_ONLY="${EFI_RUNTIME_VECTOR_ONLY:-0}"
 case "$EFI_HANDOFF_CASE" in
 	''|gic[23]-smp[14]-mmu-on|gic[23]-smp[14]-mmu-off);;
 	*)echo 'EFI_HANDOFF_CASE must name one GIC2/3, SMP1/4, MMU-on/off case' >&2;exit 2;;
@@ -65,13 +66,18 @@ esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-mmu-handoff.XXXXXX")"
 printf 'EFI MMU handoff logs: %s\n' "$LOGDIR"
+runtime_fault_target=()
+if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
+	runtime_fault_target=("$BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi")
+fi
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" \
 		flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" \
 		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" \
-		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" >"$LOGDIR/build.log" 2>&1
+		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" \
+		"${runtime_fault_target[@]}" >"$LOGDIR/build.log" 2>&1
 fi
 cp --reflink=auto "$KERNEL_ELF" "$LOGDIR/kernel.elf"
 boot_commandline='loglevel=6 usb_gadget_functions=adb'
@@ -82,6 +88,10 @@ mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" "$LOGDIR/initramfs/efi/MmuHandoff.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$LOGDIR/initramfs/efi/MmuHandoffOff.efi"
+if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
+	cp "$BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi" "$LOGDIR/initramfs/efi/RuntimeFault.efi"
+	chmod 755 "$LOGDIR/initramfs/efi/RuntimeFault.efi"
+fi
 chmod 755 "$LOGDIR/initramfs/efi/MmuHandoff.efi"
 chmod 755 "$LOGDIR/initramfs/efi/MmuHandoffOff.efi"
 if [ "$handoff_context" = hvc ];then
@@ -94,6 +104,25 @@ if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then
 	chmod 755 "$LOGDIR/initramfs/efi/El2Context.efi"
 fi
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/initramfs.cpio")
+if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
+	case_dir="$LOGDIR/runtime-vector"
+	mkdir -p "$case_dir"
+	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 1 -m 256M
+		-display none -monitor none -no-reboot -nic none)
+	if [ "$DEVICE_TOPOLOGY" = virtio ];then
+		machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
+	fi
+	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
+	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
+	python3 utils/efi-linux/mmu-console.py --runtime-fault --log "$case_dir/serial.log" --cpus 1 \
+		--mmu on --kernel-elf "$LOGDIR/kernel.elf" --execution el0 --target-level 1 \
+		--gdb-socket "$case_dir/gdb.sock" -- \
+		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" \
+		-initrd "$LOGDIR/initramfs.cpio" -append "$boot_commandline" -serial stdio \
+		-gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
+	printf 'PASS: production EBS retained-vector fault path\n'
+	exit
+fi
 for version in 2 3;do
 for cpus in 1 4;do
 for mmu in on off;do

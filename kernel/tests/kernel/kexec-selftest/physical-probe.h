@@ -48,6 +48,8 @@
 #define KEXEC_PROBE_RUNTIME_VECTORS_OFFSET (KEXEC_PROBE_EL2_VBAR_OFFSET+8)
 #define KEXEC_PROBE_RUNTIME_STATE_OFFSET (KEXEC_PROBE_RUNTIME_VECTORS_OFFSET+8)
 #define KEXEC_PROBE_FAULT_MODE_OFFSET (KEXEC_PROBE_RUNTIME_STATE_OFFSET+8)
+#define KEXEC_PROBE_FAULT_START_OFFSET (KEXEC_PROBE_FAULT_MODE_OFFSET+8)
+#define KEXEC_PROBE_FAULT_END_OFFSET (KEXEC_PROBE_FAULT_START_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
@@ -124,6 +126,8 @@ typedef struct kexec_physical_probe{
 	uint64_t runtime_vectors;
 	uint64_t runtime_state;
 	uint64_t fault_mode;
+	uint64_t fault_start;
+	uint64_t fault_end;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -163,6 +167,8 @@ static_assert(offsetof(kexec_physical_probe,el2_vbar)==KEXEC_PROBE_EL2_VBAR_OFFS
 static_assert(offsetof(kexec_physical_probe,runtime_vectors)==KEXEC_PROBE_RUNTIME_VECTORS_OFFSET,"retained Runtime vectors ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_state)==KEXEC_PROBE_RUNTIME_STATE_OFFSET,"retained Runtime state ABI");
 static_assert(offsetof(kexec_physical_probe,fault_mode)==KEXEC_PROBE_FAULT_MODE_OFFSET,"Runtime fault mode ABI");
+static_assert(offsetof(kexec_physical_probe,fault_start)==KEXEC_PROBE_FAULT_START_OFFSET,"Runtime fault start ABI");
+static_assert(offsetof(kexec_physical_probe,fault_end)==KEXEC_PROBE_FAULT_END_OFFSET,"Runtime fault end ABI");
 static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
 static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
 static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");
@@ -177,6 +183,9 @@ static_assert(RESET_SHUTDOWN==KEXEC_PROBE_EFI_RESET_SHUTDOWN,"physical ResetSyst
 extern const uint8_t kexec_physical_probe_start[],kexec_physical_probe_end[];
 extern const uint8_t kexec_physical_el2_probe_start[],kexec_physical_el2_probe_end[];
 extern const uint8_t kexec_physical_smc_probe_start[],kexec_physical_smc_probe_end[];
+extern const uint8_t kexec_physical_probe_fault_start[],kexec_physical_probe_fault_end[];
+extern const uint8_t kexec_physical_el2_probe_fault_start[],kexec_physical_el2_probe_fault_end[];
+extern const uint8_t kexec_physical_smc_probe_fault_start[],kexec_physical_smc_probe_fault_end[];
 extern const uint8_t kexec_runtime_notify_start[],kexec_runtime_notify_end[];
 #endif
 #endif

@@ -38,13 +38,17 @@ def run():
     parser.add_argument("--gdb-socket")
     parser.add_argument("--el2-context", action="store_true")
     parser.add_argument("--hvc-boot-exit", action="store_true")
+    parser.add_argument("--runtime-fault", action="store_true",
+                        help="run the post-EBS retained-vector fault fixture")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.el2_context and (args.execution != "el0" or args.target_level != 2):
         parser.error("--el2-context requires software execution and physical EL2 handoff")
     if args.hvc_boot_exit and (args.execution != "el0" or args.target_level != 2):
         parser.error("--hvc-boot-exit requires software execution and physical EL2 handoff")
-    stem = "MmuHvcHandoff" if args.hvc_boot_exit else "MmuHandoff"
+    if args.runtime_fault and (args.execution != "el0" or args.target_level != 1):
+        parser.error("--runtime-fault requires a physical EL1 handoff")
+    stem = "RuntimeFault" if args.runtime_fault else ("MmuHvcHandoff" if args.hvc_boot_exit else "MmuHandoff")
     runtime_pages = 8192
     fixture = stem + ("Off" if args.mmu == "off" else "") + ".efi"
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -66,10 +70,11 @@ def run():
         if args.gdb_socket:
             if not args.kernel_elf:
                 raise RuntimeError('physical-level verification requires the matching kernel ELF')
-            observer = HandoffObserver(
-                process, args.gdb_socket, args.kernel_elf, args.target_level,
-                args.log + '.level.log', require_service_return=args.hvc_boot_exit,
-            )
+            if not args.runtime_fault:
+                observer = HandoffObserver(
+                    process, args.gdb_socket, args.kernel_elf, args.target_level,
+                    args.log + '.level.log', require_service_return=args.hvc_boot_exit,
+                )
         with open(args.log, "wb", buffering=0) as log:
             while time.monotonic() < deadline:
                 if observer is not None:
@@ -109,7 +114,9 @@ def run():
                         handoff_start = len(output)
                         send(f"efi run --runtime {runtime_id} /efi/{fixture} {args.cpus}\n")
                         phase = "handoff"
-                if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output[handoff_start:]):
+                if args.runtime_fault and phase == "handoff" and b"EFI_RUNTIME_VECTOR_FAULT_TRIGGER:" in output[handoff_start:]:
+                    break
+                if not args.runtime_fault and phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output[handoff_start:]):
                     if observer is not None:
                         observer.close()
                         observer = None
@@ -120,6 +127,55 @@ def run():
                     break
             else:
                 raise RuntimeError(f"EFI MMU handoff deadline expired during {phase}")
+        if args.runtime_fault:
+            state_match = re.search(rb"retained EL1 vectors=(0x[0-9a-fA-F]+) state=(0x[0-9a-fA-F]+)", output)
+            if state_match is None or not args.gdb_socket or not args.kernel_elf:
+                raise RuntimeError("missing production retained-vector checkpoint")
+            state = int(state_match[2], 16)
+            vectors = int(state_match[1], 16)
+            fault_log = args.log + ".fault.gdb.log"
+            commands = [
+                "set pagination off", f"target remote {args.gdb_socket}",
+                f"monitor xp /2gx {state:#x}", f"monitor xp /1gx {state + 32:#x}",
+                f"monitor xp /1gx {state + 40:#x}", f"monitor xp /1gx {state + 48:#x}",
+                "info registers pc", "info registers vbar_el1", "info registers elr_el1", "detach",
+            ]
+            try:
+                with open(fault_log, "w") as capture:
+                    subprocess.run(["gdb", "-batch", "-nx", "-q", args.kernel_elf] +
+                                   sum((["-ex", command] for command in commands), []),
+                                   stdout=capture, stderr=subprocess.STDOUT,
+                                   timeout=10, check=False)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("production retained-vector GDB capture timed out")
+            text = open(fault_log, errors="replace").read()
+            if "0x544c465452585541" not in text or "0x0000000000000001" not in text:
+                raise RuntimeError("post-EBS fault was not recorded in retained state")
+            def word_at(address):
+                match = re.search(rf"^(?:0x)?{address:016x}:\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
+                return int(match[1], 16) if match else None
+            esr = word_at(state + 32)
+            elr = word_at(state + 40)
+            far = word_at(state + 48)
+            range_match = re.search(
+                rb"EFI_RUNTIME_VECTOR_FAULT_RANGE: start=([0-9a-fA-F]+) end=([0-9a-fA-F]+)", output
+            )
+            if esr is None or elr is None or far is None or range_match is None:
+                raise RuntimeError("post-EBS fault record lacks ESR/FAR/ELR range")
+            fault_start = int(range_match[1], 16)
+            fault_end = int(range_match[2], 16)
+            if far != 0xbeefdeadbeefdead or (esr >> 26) & 0x3f != 0x25 or not fault_start <= elr < fault_end:
+                raise RuntimeError(
+                    f"unexpected post-EBS fault (esr={esr:#x} far={far:#x} elr={elr:#x} "
+                    f"range={fault_start:#x}-{fault_end:#x})"
+                )
+            pc_match = re.search(r"^pc\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
+            vbar_match = re.search(r"^vbar_el1\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
+            if pc_match is None or vbar_match is None or int(vbar_match[1], 16) != vectors or not (
+                    vectors <= int(pc_match[1], 16) < vectors + 0x1000):
+                raise RuntimeError("post-EBS fault did not park in the retained vector page")
+            print("PASS: production EBS switch installed retained vectors and recorded a post-EBS fault")
+            return
         prefix = f"EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL{args.target_level} saved TTBR0 and retained RS".encode()
         if prefix not in output:
             raise RuntimeError("missing actual MMU-on firmware continuation marker")

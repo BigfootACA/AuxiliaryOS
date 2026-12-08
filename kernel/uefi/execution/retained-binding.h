@@ -18,6 +18,7 @@ extern efi_status efi_execution_retained_hold_vm(efi_domain*domain,efi_retained_
 /* Arm consumes only preallocated resources. Capture after competing writers
  * have stopped; the EBS owner must compare this key with the caller's MapKey. */
 extern efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_execution_level level,uintn_t*key);
+/* Physical EL1 vectors used only for the post-EBS continuation window. */
 extern uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding);
 extern void efi_execution_retained_cancel(efi_retained_binding*binding);
 extern void efi_execution_retained_release(efi_retained_binding*binding);
