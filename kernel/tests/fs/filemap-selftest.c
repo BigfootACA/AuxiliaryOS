@@ -73,12 +73,12 @@ static void interrupted_truncate(struct backing*b){
 	expect(b,!r&&n==1&&byte==2,"cache a boundary folio before truncation");
 	m->test_folio_lock_error=EINTR;
 	r=filemap_truncate(m,PAGE_SIZE);
-	expect(b,r==EINTR&&m->size==PAGE_SIZE,
-		"an interrupted truncate publishes its new EOF");
+	expect(b,r==EINTR&&m->size==2*PAGE_SIZE,
+		"an interrupted truncate leaves the old EOF published");
 	byte=0xa5,n=0;
 	r=read_at(m,NULL,PAGE_SIZE,&byte,1,&n);
-	expect(b,!r&&!n&&byte==0xa5,
-		"an interrupted truncate cannot return cached data past EOF");
+	expect(b,!r&&n==1&&byte==2,
+		"an interrupted truncate leaves the old page readable");
 	filemap_destroy(m);
 }
 

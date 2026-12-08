@@ -218,11 +218,11 @@ int filemap_truncate_locked(struct address_space*m,uint64_t size){
 	if(size!=m->size){
 		uint64_t old_size=m->size;
 		if(size<old_size){
-			m->size=size;
 			unmap_mapping_range(m,size>>PAGE_SIZE_BITS,UINT64_MAX,false);
 			unmap_mapping_range(m,
 				(size+PAGE_SIZE-1)>>PAGE_SIZE_BITS,UINT64_MAX,true);
 			error=discard_from(m,size>>PAGE_SIZE_BITS);
+			if(!error)m->size=size;
 		}else{
 			unmap_mapping_range(m,old_size>>PAGE_SIZE_BITS,
 				UINT64_MAX,false);
