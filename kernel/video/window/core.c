@@ -801,31 +801,12 @@ static void window_flush_worker(work_struct*work){
 
 static int window_flush_area(window_compositor*compositor,const area*mapped){
 	screen*scr;
-	unsigned spins=0;
 	int r;
 	if(unlikely(!compositor||!mapped))RET(EINVAL);
 	scr=display_get_screen(compositor->display);
 	if(!scr)RET(ENODEV);
-	do{
-		(void)window_apply_pending_layer_states(compositor);
-		r=screen_refresh_replace(scr,mapped);
-		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_FLUSH_RETRY_LIMIT){
-			task_msleep(1);
-			spins++;
-		}else break;
-	}while(r==EBUSY);
-	if(r==EBUSY){
-		uintn_t sflags;
-		bool changing,flushing;
-		static unsigned give_ups;
-		sflags=spinlock_lock_irqsave(&scr->lock);
-		changing=scr->changing,flushing=scr->flushing;
-		spinlock_unlock_irqrestore(&scr->lock,sflags);
-		if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
-			"window-flush: gave up spins=%u changing=%d flushing=%d",
-			spins,changing?1:0,flushing?1:0
-		);
-	}
+	(void)window_apply_pending_layer_states(compositor);
+	r = screen_refresh_replace(scr, mapped);
 	display_put_screen(scr);
 	if(r==EBUSY&&sched_is_enabled()){
 		window_flush_keep(compositor,mapped,true);
