@@ -390,7 +390,9 @@ static bool file_mapping_supported(file*backing){
  */
 static bool file_fault_read_needed(vm_area*a,bool swapped){
 	if(!a||!a->backing||swapped)return false;
-	if(vma_file_mapping(a))return false;
+	if(vma_file_mapping(a))
+		return has_bit(a->flags,VM_SHARED)&&
+			!file_mapping_supported(a->backing);
 	if(!has_bit(a->flags,VM_SHARED))return true;
 	if(has_bit(a->prot,VM_WRITE))return false;
 	return !file_mapping_supported(a->backing);

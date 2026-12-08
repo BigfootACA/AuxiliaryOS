@@ -63,6 +63,7 @@ extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);
 extern void test_file_mapping_fork_invalidation(void);
 extern void test_managed_file_mapping(void);
+extern void test_readonly_shared_managed_file(void);
 extern void test_shared_write_map_policy(void);
 extern void test_file_reclaim(void);
 extern void test_private_file_fault_recovery(void);

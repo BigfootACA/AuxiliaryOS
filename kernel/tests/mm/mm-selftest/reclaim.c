@@ -290,12 +290,21 @@ void test_shared_file_mapping(void){
 	readback=0;
 	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&readback==replaced,
 		"a shared mapping refaults bytes written through another handle");
+	check(!file_truncate(fo,2*PAGE_SIZE)&&
+		!file_pwrite(writer,PAGE_SIZE+100,&grown,sizeof(grown)),
+		"extend and write the shared mapping's second page");
 	check(!file_truncate(fo,PAGE_SIZE+1),
 		"truncate the shared mapping back to a partial final page");
+	check(!mm_unmap_area(mm,base,2*PAGE_SIZE)&&
+		!mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0),
+		"remap the shared range after the partial truncate");
 	readback=0xff;
 	check(!mm_copy_from_user(mm,&readback,base+PAGE_SIZE+1,sizeof(readback))&&!readback,
 		"a direct shared fault zeroes the partial-page tail after truncate");
-	check(!file_pwrite(writer,PAGE_SIZE+2,&grown,sizeof(grown)),
+	check(!file_truncate(fo,2*PAGE_SIZE)&&
+		!file_pwrite(writer,PAGE_SIZE+2,&grown,sizeof(grown))&&
+		!mm_unmap_area(mm,base,2*PAGE_SIZE)&&
+		!mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0),
 		"an external write grows the direct shared mapping");
 	readback=0;
 	check(!mm_copy_from_user(mm,&readback,base+PAGE_SIZE+2,sizeof(readback))&&readback==grown,
@@ -357,6 +366,28 @@ void test_managed_file_mapping(void){
 	if(mm)mm_unref(mm);
 	if(fo)file_unref(fo);
 	filemap_destroy(&fixture.mapping);
+}
+
+void test_readonly_shared_managed_file(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a3a0000;
+	unsigned char readback=0;
+	if(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ)!=0||
+		!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,
+		fo,0)!=0){
+		check(false,"create a read-only shared managed file mapping");
+		goto out;
+	}
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback)),
+		"a kernel copy faults an unfaulted read-only shared file page");
+	check(!mm_unmap_area(mm,base,PAGE_SIZE)&&
+		!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,fo,0)&&
+		!mm_lock_area(mm,base,PAGE_SIZE,true,true),
+		"mlock populates an unfaulted read-only shared file page");
+	out:
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
 }
 
 static bool match_exact_file_mapping(const file*fo,const void*data){
