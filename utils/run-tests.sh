@@ -2582,10 +2582,13 @@ KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after_test"
 
 if group_runs_case irq-route;then
-	run_case "irq-route" 4 yes "loglevel=6 driver_selftest=irq kernel_only_test"
+	run_case "irq-route" 4 yes "loglevel=6 driver_selftest=irq,efi-native-transition kernel_only_test"
 	expect_in "irq-route" "$LOGDIR/irq-route.log" \
 		'IRQ route self test passed: mask=0x[0-9a-f]+' \
 		"shared IRQ affinity stays on the live CPUs"
+	expect_in "irq-route" "$LOGDIR/irq-route.log" \
+		'selftest summary: 2 passed, 0 failed' \
+		"native prepare and release transitions stay serialized"
 fi
 
 run_klog_boot(){
