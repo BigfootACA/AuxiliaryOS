@@ -2696,6 +2696,21 @@ static bool wm_frame_activation_retryable(void){
 	return errno==ENOENT;
 }
 
+static bool wm_frame_activation_on_active_desktop(
+	wm_state*state,const wm_frame*frame
+){
+	gui_window_manager_window client;
+	gui_window_desktop active;
+	if(!(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS))return true;
+	if(wm_manager_query_ref(state,(wm_window_ref){
+		frame->client_id,frame->client_birth
+	},&client)<0)return false;
+	if(gui_window_client_desktop_get(
+		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
+	)<0)return false;
+	return client.desktop_id==active.id;
+}
+
 static void wm_cancel_frame_activations(wm_state*state){
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
@@ -2712,6 +2727,10 @@ static void wm_retry_frame_activations(wm_state*state){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->visible||!frame->activate_on_show)
 			continue;
+		if(!wm_frame_activation_on_active_desktop(state,frame)){
+			frame->activate_on_show=false;
+			continue;
+		}
 		if(wm_activate_new_frame(state,frame)==0||wm_frame_activation_blocked(state)||
 			!wm_frame_activation_retryable())
 			frame->activate_on_show=false;
@@ -2860,7 +2879,7 @@ static int wm_update_frame_pinned(
 ){
 	wm_frame*frame=wm_find_client(state,client->id);
 	bool resized,border_changed,title_changed,was_maximized,maximized_changed;
-	bool was_focused;
+	bool was_focused,on_active;
 	int r;
 	if(frame&&frame->client_birth!=client->birth){
 		wm_destroy_frame(state,frame);
@@ -2917,7 +2936,9 @@ static int wm_update_frame_pinned(
 		frame->chrome_pending=true;
 	}
 	if(wm_frame_activation_blocked(state))frame->activate_on_show=false;
-	if(frame->activate_on_show&&frame->visible){
+	on_active=wm_frame_activation_on_active_desktop(state,frame);
+	if(!on_active)frame->activate_on_show=false;
+	if(frame->activate_on_show&&frame->visible&&on_active){
 		if(wm_activate_new_frame(state,frame)==0||wm_frame_activation_blocked(state)||
 			!wm_frame_activation_retryable())
 			frame->activate_on_show=false;

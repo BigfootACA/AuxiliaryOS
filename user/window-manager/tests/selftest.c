@@ -96,6 +96,7 @@ struct wm_action_mock{
 	gui_window_manager_window frame;
 	bool windows_valid;
 	size_t count;
+	uint32_t active_desktop;
 	size_t fail_at;
 	uint32_t transient_action;
 	uint32_t transient_id;
@@ -889,7 +890,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
 	if(!strcmp(method,"DesktopGet")){
 		writer=gui_window_answer_begin(answer);
-		wm_test_put_int(writer,"id",1);
+		wm_test_put_int(writer,"id",mock->active_desktop?:1);
 		wm_test_put_int(writer,"windows",wm_test_window_count);
 		wm_test_put_int(writer,"generation",1);
 		wm_test_put_bool(writer,"active",true);
@@ -2155,6 +2156,7 @@ static void test_deferred_frame_activation(void){
 	};
 	wm_frame*frames[]={&frame};
 	wm_mock_state_init(&state,&mock);
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
 	state.frames=frames;state.frame_count=1;
 	state.bus=-1;
 	state.running=true;
@@ -2186,6 +2188,17 @@ static void test_deferred_frame_activation(void){
 	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
 		wm_mock_action_since(&mock,retry_start,WM_TEST_ACTIVATE,11,1),
 		"the manager retries activation after the activity buffer is ready");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before desktop switch");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	mock.transient_failures=1;mock.transient_error=ENOENT;
+	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
+		"Show queues the activity activation before a desktop switch");
+	mock.active_desktop=2;
+	size_t actions=mock.count;
+	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
+		mock.count==actions&&wm_state_poll_timeout(&state,-1)==-1,
+		"a desktop switch cancels pending activation without stealing focus");
+	mock.active_desktop=1;
 	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before error retry");
 	mock.client.flags=WINDOW_STATE_VISIBLE;
 	mock.transient_failures=1;mock.transient_error=ENOENT;
@@ -2200,7 +2213,7 @@ static void test_deferred_frame_activation(void){
 	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
 		"Show queues the activity activation before lock cancellation");
 	state.locked=true;state.lock_id=99;state.lock_return_id=11;
-	size_t actions=mock.count;
+	actions=mock.count;
 	check(wm_state_poll_timeout(&state,-1)==-1,
 		"a lock disables polling for a pending activation");
 	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
