@@ -1982,7 +1982,9 @@ run_uefi_bootmgr_case(){
 		  ! grep -aqF 'firmware SetVariable returned 0x' "$log"; };then
 		permission=0
 	fi
-	if ! grep -aqE 'PCI DMA quiesced before ExitBootServices, verified after: [1-9][0-9]* functions' "$log";then
+	if ! grep -aqE \
+		'PCI DMA stopped after EBS: [1-9][0-9]* functions' \
+		"$log";then
 		permission=0
 	fi
 	if [ "$permission" = 1 ]&&! grep -aqE 'FAIL:|PANIC|Unhandled CPU Exception' "$log";then

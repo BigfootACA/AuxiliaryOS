@@ -81,7 +81,8 @@ void efi_runtime_fill_fdt(void){
 	if(!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped)&&stopped==1&&
 		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-functions",0,&functions)&&
 		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-disabled",0,&disabled))
-		log_info("PCI DMA quiesced before ExitBootServices, verified after: %u functions, %u bus masters disabled (TC0 best effort)",functions,disabled);
+		log_info("PCI DMA stopped after EBS: %u functions, %u masters disabled",
+			functions, disabled);
 	else{
 		uint32_t failures=0;
 		(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-failures",0,&failures);

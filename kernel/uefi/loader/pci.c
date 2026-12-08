@@ -10,7 +10,7 @@
 #define PCI_COMMAND 0x04
 #define PCI_COMMAND_MASTER 0x04
 #define PCI_CLASS_DEVICE 0x0a
-#define PCI_CLASS_DISPLAY_VGA 0x0300
+#define PCI_CLASS_DISPLAY_BASE 0x0300
 #define PCI_HEADER_TYPE 0x0e
 #define PCI_SECONDARY_BUS 0x19
 #define PCI_ECAM_BUS_SIZE (1U<<20)
@@ -23,6 +23,9 @@ static unsigned window_count;
 static unsigned stopped_count,stopped_active;
 static unsigned failures;
 static efi_boot_services*pci_bs;
+#if defined(__x86_64__) || defined(__riscv)
+static uint64_t delay_ticks_per_us;
+#endif
 static efi_status quiesce(efi_system_table*st);
 static const efi_guid root_guid={0x2f707ebb,0x4a1a,0x11d4,{0x9a,0x38,0,0x90,0x27,0x3f,0xc1,0x4d}};
 
@@ -202,6 +205,27 @@ static void config_write(void*context,unsigned bus,unsigned devfn,unsigned reg,u
 	*(volatile uint16_t*)address=value;
 }
 
+#if defined(__x86_64__) || defined(__riscv)
+static uint64_t delay_counter(void)
+{
+#if defined(__x86_64__)
+	uint32_t lo, hi;
+	uint64_t value;
+
+	__asm__ volatile("rdtsc":"=a"(lo), "=d"(hi));
+	value = ((uint64_t)hi << 32) | lo;
+	return value;
+#elif defined(__riscv)
+	uint64_t value;
+
+	__asm__ volatile("rdtime %0":"=r"(value));
+	return value;
+#else
+	return 0;
+#endif
+}
+#endif
+
 static bool config_delay(void*context,unsigned microseconds){
 	(void)context;
 	if(pci_bs){pci_bs->stall(microseconds);return true;}
@@ -215,10 +239,42 @@ static bool config_delay(void*context,unsigned microseconds){
 		__asm__ volatile("yield; mrs %0,cntvct_el0":"=r"(now));
 	}while(now-start<ticks);
 	return true;
+#elif defined(__x86_64__) || defined(__riscv)
+	uint64_t start, now, ticks;
+
+	if (!delay_ticks_per_us ||
+		microseconds > UINT64_MAX / delay_ticks_per_us)
+		return false;
+	start = delay_counter();
+	ticks = delay_ticks_per_us * microseconds;
+	do {
+#if defined(__x86_64__)
+		__asm__ volatile("pause");
+#else
+		__asm__ volatile("nop");
+#endif
+		now = delay_counter();
+	} while (now - start < ticks);
+	return true;
 #else
 	/* No initialized clocksource or firmware calls after EBS. */
 	(void)microseconds;
 	return false;
+#endif
+}
+
+static void calibrate_delay(efi_boot_services *bs)
+{
+#if defined(__x86_64__) || defined(__riscv)
+	uint64_t start = delay_counter();
+	uint64_t end;
+
+	bs->stall(1000);
+	end = delay_counter();
+	if (end > start)
+		delay_ticks_per_us = (end - start + 999) / 1000;
+#else
+	(void) bs;
 #endif
 }
 
@@ -248,6 +304,36 @@ static void count_functions(void)
 	}
 }
 
+static efi_status disconnect_children(efi_boot_services *bs,
+					     efi_handle controller)
+{
+	efi_open_proto_info *info = NULL;
+	uintn_t count = 0;
+	efi_status status;
+
+	if (!bs->open_proto_info)
+		return efi_unsupported;
+	status = bs->open_proto_info(controller, &gEfiPciIoProtocolGuid,
+					     &info, &count);
+	if (status == efi_not_found)
+		return EFI_SUCCESS;
+	if (efi_error(status))
+		return status;
+	if (!info && count)
+		return efi_device_error;
+	for (uintn_t i = 0; i < count; i++) {
+		if (!(info[i].attrs & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER))
+			continue;
+		status = bs->disconnect_controller(controller, NULL,
+						   info[i].controller);
+		if (efi_error(status) && status != efi_not_found)
+			break;
+	}
+	if (info)
+		bs->free_pool(info);
+	return status;
+}
+
 static void disconnect_functions(efi_boot_services*bs,efi_handle*handles,uintn_t count){
 	for(uintn_t i=0;i<count;i++){
 		efi_pci_io_protocol*proto=NULL;
@@ -271,10 +357,23 @@ static void disconnect_functions(efi_boot_services*bs,efi_handle*handles,uintn_t
 				failures |= PCI_HANDOFF_DRIVER;
 			continue;
 		}
-		if ((class & 0xff00) == PCI_CLASS_DISPLAY_VGA)
+		if ((class & 0xff00) == PCI_CLASS_DISPLAY_BASE)
 			continue;
 		status=bs->disconnect_controller(handles[i],NULL,NULL);
-		if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
+		if (efi_error(status) && status != efi_not_found) {
+			efi_status child = disconnect_children(bs, handles[i]);
+			efi_status controller = bs->disconnect_controller(handles[i],
+								 NULL, NULL);
+
+			if (efi_error(controller) && controller != efi_not_found)
+				status = controller;
+			else if (efi_error(child) && child != efi_not_found)
+				status = child;
+			else
+				status = controller;
+		}
+		if (efi_error(status) && status != efi_not_found)
+			failures |= PCI_HANDOFF_DRIVER;
 	}
 }
 
@@ -292,6 +391,9 @@ static efi_status quiesce(efi_system_table*st){
 	}
 	/* Count without changing BME; firmware still owns these devices until EBS. */
 	count_functions();
+	pci_bs = bs;
+	if (window_count)
+		calibrate_delay(bs);
 	handles=NULL;count=0;
 	status=bs->locate_handle_buffer(search_by_protocol,&root_guid,NULL,&count,&handles);
 	if(status==efi_not_found)return window_count?efi_unsupported:EFI_SUCCESS;
