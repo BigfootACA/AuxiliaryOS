@@ -263,6 +263,7 @@ static void test_detached_drain(void)
 	msm_geni_uart_runtime_init(port);
 	port->se.dev = dev;
 	port->se.base = zalloc(0x2000);
+	port->early_configured = true;
 	port->runtime_ready = true;
 	port->resources_on = true;
 
