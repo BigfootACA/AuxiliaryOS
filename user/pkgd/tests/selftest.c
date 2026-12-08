@@ -71,8 +71,10 @@ static void http_blocklist_tests(void){
 		"http://100.64.0.1/",
 		"http://198.18.0.1/",
 		"http://192.0.0.1/",
+		"http://[64:ff9b::0808:0808]/",
 		"http://[64:ff9b::c0a8:101]/",
 		"http://[64:ff9b:1::1]/",
+		"http://[::ffff:0808:0808]/",
 		"http://[2002:c0a8:0101::]/",
 	};
 	for(size_t i=0;i<sizeof(urls)/sizeof(*urls);i++){
@@ -81,6 +83,15 @@ static void http_blocklist_tests(void){
 		errno=0;
 		check(http_perform(&request,&response)<0&&errno==EACCES,
 			"HTTP rejects a private or special destination before connect");
+		http_response_free(&response);
+	}
+	{
+		http_request request={.url="http://[2001:4860:4860::8888]/",.timeout_ms=100};
+		http_response response={0};
+		errno=0;
+		int result=http_perform(&request,&response);
+		check(result>=0||errno!=EACCES,
+			"HTTP does not classify a legitimate IPv6 destination as private");
 		http_response_free(&response);
 	}
 }
@@ -921,6 +932,7 @@ static bool overlay_link(char*target,size_t size){
 }
 
 static int copy_file(const char*source,const char*destination);
+static bool fixture_key_setup(const char*file,const char*path);
 
 static void tzdata_tests(void){
 	char target[512],before[512],archive[PKGD_PATH_MAX],backup[]=TZDATA_DIR "/.archive-test";
@@ -974,6 +986,12 @@ static void tzdata_tests(void){
 		!strcmp(before,target),"a rejected archive leaves the overlay unchanged");
 	check(copy_file(backup,archive)==0&&pkgd_test_tzdata_settle(bus)==0,
 		"the original archive restores the verified overlay");
+	check(bus>=0&&conf_delete(bus,PKGD_SECURITY_NS,"/keys/tzdata")==0&&
+		pkgd_test_tzdata_settle(bus)<0&&errno==EKEYREJECTED,
+		"reconcile rejects an archive when its signing key lookup fails");
+	check(fixture_key_setup("tzdata.pem","/keys/tzdata")&&
+		pkgd_test_tzdata_settle(bus)==0,
+		"reconcile restores the overlay after the signing key returns");
 	unlink(backup);
 	if(bus>=0){ipcbus_destroy(bus);bus=-1;}
 	fd=open(fixture("tzdata-v2.zip"),O_RDONLY|O_CLOEXEC);

@@ -272,8 +272,8 @@ static bool http_v6_blocked(const unsigned char*address){
 	/* ff00::/8, the multicast addresses. */
 	if(address[0]==0xff)return true;
 	/* NAT64 and 6to4 carry an IPv4 destination in their prefix. */
-	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b&&
-	   address[4]==0x00&&address[5]==0x01)return true;
+	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b)
+		return true;
 	if(address[0]==0x00&&address[1]==0x64&&address[2]==0xff&&address[3]==0x9b&&
 	   !address[4]&&!address[5]&&!address[6]&&!address[7]&&!address[8]&&
 	   !address[9]&&!address[10]&&!address[11]){
@@ -286,11 +286,14 @@ static bool http_v6_blocked(const unsigned char*address){
 			((uint32_t)address[4]<<8)|(uint32_t)address[5];
 		return http_v4_blocked(embedded);
 	}
-	/* ::ffff:0:0/96 and ::/96 carry an IPv4 address inside. */
+	/* IPv4-mapped and compatible addresses are not accepted as IPv6 peers. */
 	if(!address[0]&&!address[1]&&!address[2]&&!address[3]&&!address[4]&&
 	   !address[5]&&!address[6]&&!address[7]&&!address[8]&&!address[9]&&
-	   ((!address[10]&&!address[11])||
-	    (address[10]==0xff&&address[11]==0xff))){
+	   (address[10]==0xff&&address[11]==0xff))
+		return true;
+	if(!address[0]&&!address[1]&&!address[2]&&!address[3]&&!address[4]&&
+	   !address[5]&&!address[6]&&!address[7]&&!address[8]&&!address[9]&&
+	   !address[10]&&!address[11]){
 		embedded=((uint32_t)address[12]<<24)|((uint32_t)address[13]<<16)|
 			((uint32_t)address[14]<<8)|(uint32_t)address[15];
 		return http_v4_blocked(embedded);

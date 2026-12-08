@@ -151,6 +151,8 @@ static int grants_revision;
 static bool test_hold_launch;
 #endif
 
+static int policy_bus(int bus){return service_bus>=0?service_bus:bus;}
+
 static bool admit(void){
 	if(__atomic_exchange_n(&admitted,1,__ATOMIC_ACQUIRE)){errno=EBUSY;return false;}
 	return true;
@@ -1074,6 +1076,7 @@ static int tzdata_reconcile(int bus){
 	if(record){
 		const pkgd_config*config=record_tzdata(record),*checked;
 		if(!config||tzdata_source_path(record,archive,sizeof(archive))<0)goto done;
+		if(!pkgd_policy_valid(bus)){errno=EKEYREJECTED;goto done;}
 		if(read_small_file(archive,&data,&length,PKGD_ARCHIVE_MAX)<0||
 		   pkgd_archive_authenticate(bus,data,length,signer)<0||
 		   strcmp(signer,record->signer)||
@@ -1498,13 +1501,14 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	char*json=NULL;char*descriptor=NULL;
 	pkgd_transaction transaction={0};
 	pkgd_manifest_context context={0};
-	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	int policy=policy_bus(bus);
+	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
 	if(override&&uid){errno=EPERM;goto done;}
 	if(!record){errno=ENOMEM;goto done;}
 	STAGE("snapshot");
 	if(snapshot_fd(fd,&data,&length)<0)goto done;
 	STAGE("authenticate");
-	if(pkgd_archive_authenticate(bus,data,length,record->signer)<0)goto done;
+	if(pkgd_archive_authenticate(policy,data,length,record->signer)<0)goto done;
 	if(pkgd_archive_hash(data,length,record->hash)<0)goto done;
 	record->system_package=pkgd_system_image_contains(system_image_inventory,record->hash)==1;
 	STAGE("validate");
@@ -1547,8 +1551,8 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	}
 	STAGE("stage");
 	if(!request_alive())goto done;
-	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
-	if(pkgd_archive_authenticate(bus,data,length,NULL)<0)goto done;
+	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
+	if(pkgd_archive_authenticate(policy,data,length,NULL)<0)goto done;
 	if(override&&publisher_changed&&package_stop(record->manifest.id,true)<0)goto done;
 	if(store_ready()<0||transient_name(transaction.stage,sizeof(transaction.stage),".stage-")<0)
 		goto done;
@@ -1632,7 +1636,8 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	int64_t generation=0;
 	bool begun=false,was_tzdata=false;
 	pkgd_transaction transaction={0};
-	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	int policy=policy_bus(bus);
+	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	was_tzdata=record_tzdata(record)!=NULL;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
@@ -1645,7 +1650,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(store_ready()<0||transient_name(transaction.trash,sizeof(transaction.trash),".trash-")<0)
 		goto done;
 	if(!request_alive())goto done;
-	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
+	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
 	if(package_stop(id,true)<0)goto done;
 	transaction.kind=PKGD_TRANSACTION_REMOVE;
 	strcpy(transaction.root,record->root);
@@ -2004,6 +2009,7 @@ static pkgd_manifest*verified_manifest(int bus,const pkgd_record*record){
 	pkgd_manifest_context context={.signer=signer,
 		.permission_table=permission_table_path(),.privapp_permissions=privapp_permissions_path(),
 		.permission_groups=permission_groups_path(),.system_package=record->system_package};
+	bus=policy_bus(bus);
 	bool valid=record_path(record,"archive.zip",path,sizeof(path))==0&&
 		read_small_file(path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
 		pkgd_archive_authenticate(bus,data,length,signer)==0&&
@@ -2269,7 +2275,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		goto done;
 	}
 	if(operation==PKGD_METHOD_INSTALL){
-		if(!pkgd_installer(bus,msg->uid))return -EACCES;
+		if(!pkgd_installer(policy_bus(bus),msg->uid))return -EACCES;
 		bool override=false;ipcbus_view value=ipcbus_view_get(msg->value,"override");
 		if(value.at&&!ipcbus_view_bool(value,&override))return -EINVAL;
 		if(override&&msg->uid)return -EPERM;
