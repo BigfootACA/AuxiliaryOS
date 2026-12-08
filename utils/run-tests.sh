@@ -126,6 +126,7 @@ mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
+VALID_GROUPS="$VALID_GROUPS system-monitor"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
@@ -212,6 +213,7 @@ memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
 multiuser-catalog gui-shell-prefs wallpaperd wallpaper-shell product-programs
@@ -1080,6 +1082,7 @@ run_case(){
 		nettools|nettools-smp2)memory=1024;;
 		settings)memory=256;;
 		gui-shell-prefs)memory=512;;
+		system-monitor)memory=256;;
 	esac
 	[ "$storage" = uas ]&&memory=256
 	case "$name" in
@@ -4299,6 +4302,11 @@ run_case "calendar" 1 yes "loglevel=6 rdinit=/bin/calendar-selftest poweroff_aft
 expect_in "calendar" "$LOGDIR/calendar.log" \
 	'calendar selftest: all checks passed' \
 	'calendar date and month UI checks pass'
+run_case "system-monitor" 1 yes \
+	"loglevel=6 rdinit=/bin/system-monitor-selftest poweroff_after_test" gpu
+expect_in "system-monitor" "$LOGDIR/system-monitor.log" \
+	'system-monitor selftest: all tests passed' \
+	'System Monitor process sampling and window controls pass'
 run_case "gui-shell-prefs" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-shell-prefs-selftest poweroff_after_test"
 expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \

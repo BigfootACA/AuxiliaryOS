@@ -6,6 +6,8 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<display/lv_display_private.h>
+#include<misc/lv_area_private.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
@@ -29,6 +31,7 @@ struct system_monitor_mock_backend{
 	pid_t signalled_pid;
 	int signal_number;
 	unsigned signals;
+	bool repeat_last;
 	int identity_error;
 };
 
@@ -36,7 +39,38 @@ static unsigned failures;
 static system_monitor_mock_backend backend;
 static system_monitor_process backend_processes[3][MOCK_PROCESS_CAPACITY];
 static window_fake window_mock;
+static unsigned chart_draws;
 
+static void chart_draw_event(lv_event_t*event){
+	if(lv_event_get_code(event)==LV_EVENT_DRAW_MAIN)chart_draws++;
+}
+
+static lv_obj_t*find_chart(lv_obj_t*obj){
+	uint32_t count;
+	if(lv_obj_check_type(obj,&lv_chart_class))return obj;
+	count=lv_obj_get_child_count(obj);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*found=find_chart(lv_obj_get_child(obj,(int32_t)index));
+		if(found)return found;
+	}
+	return NULL;
+}
+
+static bool chart_invalidated(lv_display_t*display,lv_obj_t*chart){
+	lv_area_t chart_area,intersection;
+	int32_t width,height,intersection_width,intersection_height;
+	if(!display||!chart)return false;
+	lv_obj_get_coords(chart,&chart_area);
+	width=chart_area.x2-chart_area.x1+1;
+	height=chart_area.y2-chart_area.y1+1;
+	for(uint32_t index=0;index<display->inv_p;index++)
+		if(lv_area_intersect(&intersection,&chart_area,&display->inv_areas[index])){
+			intersection_width=intersection.x2-intersection.x1+1;
+			intersection_height=intersection.y2-intersection.y1+1;
+			if(intersection_width>=width-2&&intersection_height>=height-2)return true;
+		}
+	return false;
+}
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -54,7 +88,6 @@ static system_monitor_process mock_process(
 		.rss_kib=rss,
 	};
 	strlcpy(process.identity.name,name,sizeof(process.identity.name));
-	strlcpy(process.command,name,sizeof(process.command));
 	return process;
 }
 
@@ -87,14 +120,17 @@ static void mock_backend_reset(void){
 		backend.samples[1].process_capacity=capacity;
 		memcpy(processes,backend.samples[0].processes,
 			backend.samples[0].process_count*sizeof(processes[0]));
+		processes[0]=backend.samples[0].processes[1];
+		processes[1]=backend.samples[0].processes[2];
+		processes[2]=backend.samples[0].processes[0];
 	}
 	backend.samples[1].captured_ms=2000;
 	backend.samples[1].cpu_total_ticks=1100;
 	backend.samples[1].cpu_busy_ticks=450;
 	backend.samples[1].memory_available_kib=500;
-	backend.samples[1].processes[1].identity.runtime_ticks=105;
-	backend.samples[1].processes[2].identity.runtime_ticks=240;
-	backend.identity=backend.samples[1].processes[2].identity;
+	backend.samples[1].processes[0].identity.runtime_ticks=105;
+	backend.samples[1].processes[1].identity.runtime_ticks=240;
+	backend.identity=backend.samples[1].processes[1].identity;
 }
 
 static void mock_backend_fill_processes(size_t count){
@@ -116,9 +152,10 @@ static void mock_backend_fill_processes(size_t count){
 
 static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
 	system_monitor_mock_backend*state=opaque;
-	if(state->sample_index>=state->sample_count){errno=EIO;return -1;}
+	if(state->sample_index>=state->sample_count&&!state->repeat_last){errno=EIO;return -1;}
 	if(system_monitor_snapshot_copy(
-		snapshot,&state->samples[state->sample_index++]
+		snapshot,&state->samples[state->sample_index<state->sample_count?
+		state->sample_index++:state->sample_count-1U]
 	)<0)return -1;
 	state->now_ms=snapshot->captured_ms;
 	return 0;
@@ -163,14 +200,40 @@ static void test_model_refresh_and_view(void){
 	)==0,"model initializes with an injectable backend");
 	check(system_monitor_model_refresh(&model,true)==1&&model.view_count==3,
 		"first snapshot creates a process view");
-	check(system_monitor_model_refresh(&model,true)==1&&
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+		system_monitor_model_set_filter(&model,"ALP")==1&&model.view_count==1&&
+		model.view[0]==1&&system_monitor_model_set_filter(&model,"")==1&&
+		model.view_count==3&&model.view[0]==1&&model.view[1]==0&&model.view[2]==2&&
+		system_monitor_model_select(&model,2)==1,
+		"filtering immediately after startup preserves snapshot row order");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_CPU)==1&&
+		system_monitor_model_refresh(&model,true)==1&&
 		model.cpu_basis_points==5000,"CPU utilization uses snapshot deltas");
+	check(system_monitor_model_set_filter(&model,"A")==1&&
+		model.view_count==2&&model.view[0]==1&&model.view[1]==0&&
+		system_monitor_model_set_filter(&model,"")==1&&model.view_count==3&&
+		model.view[0]==1&&model.view[1]==0&&model.view[2]==2,
+		"filtering after a reordered refresh preserves snapshot identity order");
 	selected=system_monitor_model_selected(&model);
 	check(selected&&selected->identity.pid==20&&selected->cpu_basis_points==8000,
 		"default CPU sort puts the busiest process first");
-	check(system_monitor_model_set_filter(&model,"ALP")==1&&model.view_count==1&&
-		system_monitor_model_selected(&model)->identity.pid==10,
+	backend.repeat_last=true;
+	backend.samples[1].processes[0].identity.runtime_ticks=400;
+	backend.samples[1].captured_ms=3000;
+	backend.samples[1].cpu_total_ticks=1200;
+	backend.samples[1].cpu_busy_ticks=500;
+	check(system_monitor_model_refresh(&model,false)==1&&model.view_count>1&&
+		model.view[0]==0&&model.snapshot.processes[model.view[0]].identity.pid==10,
+		"automatic refresh reorders processes by their new CPU usage");
+	backend.repeat_last=false;
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1,
+		"a filter starts from a deliberately ordered process view");
+	check(system_monitor_model_set_filter(&model,"BET")==1&&model.view_count==1&&
+		model.view[0]==1&&system_monitor_model_selected(&model)->identity.pid==20,
 		"filtering is case insensitive and preserves a usable selection");
+	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3&&
+		model.view[0]==1&&model.view[1]==0&&model.view[2]==2,
+		"clearing a filter preserves the current row order");
 	memset(long_filter,'x',sizeof(long_filter)-1U),long_filter[sizeof(long_filter)-1U]=0;
 	check(system_monitor_model_set_filter(&model,long_filter)==1&&
 		model.filter_length==sizeof(long_filter)-1U&&
@@ -181,9 +244,14 @@ static void test_model_refresh_and_view(void){
 	check(system_monitor_model_append_filter(&model,'\n')<0&&errno==EILSEQ&&
 		model.filter_length==sizeof(long_filter)-1U&&!strcmp(model.filter,long_filter),
 		"invalid keyboard filter input preserves the complete installed value");
-	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3,
-		"clearing the filter restores all processes");
-	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+	check(system_monitor_model_set_filter(&model,"BET")==1&&model.view_count==1&&
+		model.view[0]==1&&system_monitor_model_selected(&model)->identity.pid==20,
+		"a long filter can be replaced without losing the selected process");
+	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3&&
+		model.view[0]==1&&model.view[1]==0&&model.view[2]==2,
+		"clearing a replaced filter keeps the current row order");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_CPU)==1&&
+		system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
 		system_monitor_model_selected(&model)->identity.pid==20,
 		"sorting preserves the selected process identity");
 	check(system_monitor_model_set_visible_rows(&model,1)==1&&
@@ -196,7 +264,7 @@ static void test_model_refresh_and_view(void){
 	model.paused=false,backend.now_ms=3000;
 	errno=0;
 	check(system_monitor_model_refresh(&model,false)<0&&errno==EIO&&
-		model.valid&&model.refresh_generation==2&&model.snapshot.captured_ms==2000&&
+		model.valid&&model.refresh_generation==3&&model.snapshot.captured_ms==3000&&
 		model.next_refresh_ms==4000&&strstr(model.error,"snapshot failed"),
 		"snapshot failure preserves data and schedules a bounded retry");
 	system_monitor_model_destroy(&model);
@@ -259,7 +327,7 @@ static void test_signal_confirmation(void){
 static void test_confirmation_refresh_lifecycle(void){
 	static system_monitor_model model;
 	mock_backend_reset();
-	backend.samples[1].process_count=2;
+	backend.samples[1].process_count=1;
 	check(system_monitor_model_init(
 		&model,&mock_backend_ops,&backend,1000
 	)==0&&system_monitor_model_refresh(&model,true)==1,
@@ -283,6 +351,17 @@ static bool press(aux_lv_window*window,const char*name){
 	if(!node)return false;
 	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	return aux_lv_window_dispatch_input(window)==0;
+}
+
+static bool accessibility_has_prefix(const char*prefix,uint32_t role){
+	size_t length=strlen(prefix);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		if(node->role!=role||node->name_length<length||
+			memcmp(window_mock.accessibility_text+node->name_offset,prefix,length))continue;
+		return true;
+	}
+	return false;
 }
 
 static void type_key(aux_lv_window*window,uint16_t code){
@@ -316,7 +395,8 @@ static void test_window(void){
 	};
 	system_monitor_model*model=sysmon_model();
 	aux_lv_window*window;
-	lv_obj_t*screen;
+	lv_obj_t*screen,*chart;
+	lv_display_t*display;
 	mock_backend_fill_processes(24);
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
@@ -336,6 +416,10 @@ static void test_window(void){
 	sysmon_build(screen,NULL);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
+	chart=find_chart(screen);
+	display=lv_obj_get_display(screen);
+	check(chart!=NULL,"the first frame creates a chart object");
+	(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
 		window_fake_accessibility_find(&window_mock,"Process filter",WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
 		window_fake_accessibility_find(&window_mock,"Pause",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
@@ -343,7 +427,57 @@ static void test_window(void){
 		window_fake_accessibility_find(&window_mock,"Terminate",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Kill",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the first frame publishes the toolbar, the filter and the process actions");
+	display->inv_p=0;
+	chart_draws=0;
+	if(chart)lv_obj_add_event_cb(chart,chart_draw_event,LV_EVENT_DRAW_MAIN,NULL);
+	backend.repeat_last=true;
+	strlcpy(backend.samples[1].processes[23].identity.name,
+		"process-23-updated",sizeof(backend.samples[1].processes[23].identity.name));
+	check(system_monitor_model_refresh(model,true)==1,
+		"a changed process sample reaches the window model");
+	sysmon_sync_now();
+	check(!chart_invalidated(display,chart),
+		"the chart defers an intermediate changed sample");
+	(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessibility_has_prefix("process-23-updated",
+		WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM)&&
+		!accessibility_has_prefix("process-23,",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM),
+		"accessibility rows stay synchronized outside the viewport");
+	for(unsigned sample=0;sample<3;sample++){
+		display->inv_p=0;
+		chart_draws=0;
+		check(system_monitor_model_refresh(model,true)==1,
+			"a repeated process sample advances the chart generation");
+		sysmon_sync_now();
+		if(sample<2){
+			check(!chart_invalidated(display,chart),
+				"the chart stays invalidation-free before its coalescing boundary");
+		}else check(chart_invalidated(display,chart),
+			"the coalescing boundary invalidates the chart");
+		(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	}
+	check(chart_draws>0,"the coalescing boundary draws the pending chart change");
+	display->inv_p=0;
+	chart_draws=0;
+	backend.samples[1].captured_ms=4000;
+	backend.samples[1].cpu_total_ticks=1300;
+	backend.samples[1].cpu_busy_ticks=650;
+	display->inv_p=0;
+	chart_draws=0;
+	check(system_monitor_model_refresh(model,true)==1,
+		"a post-boundary sample reaches the window model");
+	sysmon_sync_now();
+	check(!chart_invalidated(display,chart),
+		"a post-boundary chart sample remains pending");
+	(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(press(window,"Pause")&&model->paused,"the pause button pauses refreshing");
+	display->inv_p=0;
+	chart_draws=0;
+	sysmon_sync_now();
+	check(chart_invalidated(display,chart),"pausing invalidates the pending chart sample");
+	(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(chart_draws>0,"pausing draws the pending chart sample");
+	check(press(window,"Play")&&!model->paused,"the pause button resumes refreshing");
 	/* The filter matches names and PIDs: process-23, and process-13 whose PID is 23. */
 	type_key(window,KEY_2);
 	type_key(window,KEY_3);
@@ -368,15 +502,22 @@ static void test_window(void){
 	check(window_key(KEY_DELETE)==AUX_LV_APP_EVENT_NONE&&model->confirmation==SYSTEM_MONITOR_CONFIRM_TERM,
 		"delete asks to terminate the selected process");
 	sysmon_sync_now();
-	check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&press(window,"Cancel")&&
+	check(window_key(KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
 		model->confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&!backend.signals,
-		"the confirmation dialog cancels without signalling");
+		"escape cancels the confirmation without signalling");
+	sysmon_sync_now();
 	check(window_key(KEY_ESC)==AUX_LV_APP_EVENT_NONE&&!model->filter_length&&model->view_count==24,
 		"escape clears the filter");
+	check(window_key(KEY_DELETE)==AUX_LV_APP_EVENT_NONE&&
+		model->confirmation==SYSTEM_MONITOR_CONFIRM_TERM,
+		"a second terminate request opens a dialog for teardown");
+	sysmon_sync_now();
 	sysmon_teardown();
+	aux_lv_timer_handler();
 	aux_lv_window_destroy(window);
 	system_monitor_model_destroy(model);
-	check(window_mock.closes==1,"the window closes once");
+	check(window_mock.closes==window_mock.creates&&!window_mock.live_windows,
+		"the main window and its transient dialog close");
 	window_fake_fini(&window_mock);
 }
 

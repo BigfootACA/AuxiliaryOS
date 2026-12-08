@@ -34,7 +34,7 @@
 
 /* Tall enough that every row of the home page is in view. */
 #define MOCK_WIDTH 480U
-#define MOCK_HEIGHT 1600U
+#define MOCK_HEIGHT 600U
 /* Long enough for a page rebuilt on a timer and its accessibility tree to come due. */
 #define MOCK_SETTLE_MS 300
 
@@ -249,7 +249,7 @@ static void mock_notification_policy_reset(void){
 
 static void mock_services_open(void){
 	int bus=services_mock_state.bus=ipcbus_create();
-	ipcbus_value*state,*entries,*array,*entry;
+	ipcbus_value*state,*memory,*entries,*array,*entry;
 	ipcbus_value*failure=ipcbus_value_map();
 	services_mock_state.wireless_state = services_mock_state.wifi_events =
 		services_mock_state.governor = -1;
@@ -286,6 +286,11 @@ static void mock_services_open(void){
 	(void)mock_property_int(bus,"/system/log","ConsoleLevel",4);
 	(void)mock_property_int(bus,"/system/log","Capacity",128);
 	services_mock_state.log_size=mock_property_int(bus,"/system/log","Size",3);
+	memory=ipcbus_value_map();
+	ipcbus_value_set(memory,"total_bytes",ipcbus_value_int(6ULL*1024U*1024U*1024U));
+	ipcbus_value_set(memory,"free_bytes",ipcbus_value_int(2ULL*1024U*1024U*1024U));
+	ipcbus_value_set(memory,"available_bytes",ipcbus_value_int(3ULL*1024U*1024U*1024U));
+	(void)mock_property(bus,SETTINGS_KERNEL_ROOT,"Memory",memory);
 	entries=ipcbus_value_map();
 	ipcbus_value_set(entries,"generation",ipcbus_value_int(2));
 	array=ipcbus_value_array();
@@ -1705,9 +1710,9 @@ static int mock_system(void*opaque,settings_system_info*info){
 		.version="test",
 		.machine="aarch64",
 		.cpu_name="QEMU Virtual CPU",
-		.memory_total_kib=1024*1024,
-		.memory_free_kib=512*1024,
-		.memory_available_kib=768*1024,
+		.memory_total_kib=6ULL*1024U*1024U,
+		.memory_free_kib=2ULL*1024U*1024U,
+		.memory_available_kib=3ULL*1024U*1024U,
 		.cpu_count=4,
 	};
 	return 0;
@@ -1750,8 +1755,11 @@ static void test_live_information(void){
 		"published settings network page shows complete interface details");
 	settings_live_information_show_system(&information);
 	check(information.model.system_valid&&menu.count==9U&&
+		information.model.system.memory_total_kib==6ULL*1024U*1024U&&
+		information.model.system.memory_free_kib==2ULL*1024U*1024U&&
+		information.model.system.memory_available_kib==3ULL*1024U*1024U&&
 		strstr(menu.rows[2].text,"AuxiliaryOS")&&strstr(menu.rows[8].text,"Memory"),
-		"published settings system page shows operating system and resource details");
+		"published settings system page shows exact memory values and resources");
 	settings_live_information_show_input(&information);
 	check(menu.count==4U&&settings_live_information_observe(&information,&event)==1&&
 		information.model.input_source_count==1U&&menu.count==5U&&
@@ -1761,6 +1769,16 @@ static void test_live_information(void){
 	settings_row_menu_destroy(&menu);
 	check(!information.model.input_sources&&!menu.rows,
 		"published settings information releases model and menu storage");
+}
+
+static void test_posix_memory_backend(void){
+	settings_system_info info;
+	memset(&info,0,sizeof(info));
+	check(settings_posix_backend.system(NULL,&info)==0&&
+		info.memory_total_kib==6ULL*1024U*1024U&&
+		info.memory_free_kib==2ULL*1024U*1024U&&
+		info.memory_available_kib==3ULL*1024U*1024U,
+		"POSIX Settings backend reads exact memory values from IPCBUS");
 }
 
 static void test_model(void){
@@ -2015,6 +2033,7 @@ static void test_window(void){
 	check(settings_ui_prefs()->brightness==30&&mock_panel_gets>=1&&
 		mock_panel_sets>=1&&mock_panel_level==60,
 		"startup preserves the saved brightness and applies it to the output");
+	test_posix_memory_backend();
 	test_wifi_connect();
 	test_wifi_tkip_capability();
 	check(mock_owner_start(),"the live service owner starts for page refreshes");
@@ -2068,6 +2087,39 @@ static void test_window(void){
 			&window_mock,"Pointer 100%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		),
 		"the home page publishes its rows, each named by its headline and value");
+	{
+		lv_obj_t*home;
+		lv_obj_t*restored;
+		int32_t before;
+		lv_obj_update_layout(screen);
+		home=lv_obj_get_child(screen,1);
+		check(home!=NULL,"the home page has a scrollable content object");
+		if(!home){
+			before=0;
+		}else{
+			lv_obj_scroll_to_y(home,INT32_MAX,LV_ANIM_OFF);
+			before=lv_obj_get_scroll_y(home);
+		}
+		check(before>0,"the home page can be scrolled before opening a submenu");
+		check(focus_by_tab(window,"About"),
+			"the last visible home row can receive focus before navigation");
+		check(press(window,"About"),
+			"opening a submenu saves the home scroll position");
+		check(settings_back_step(NULL)==AUX_LV_APP_BACK_HANDLED&&
+			aux_lv_window_poll(window,MOCK_SETTLE_MS)==0,
+			"back navigation completes after assigning focus");
+		lv_obj_update_layout(screen);
+		restored=lv_obj_get_child(screen,1);
+		check(restored&&lv_obj_get_scroll_y(restored)>=before-8&&
+			lv_obj_get_scroll_y(restored)<=before+8&&focused_contains("About"),
+			"back restores home scroll and the previously focused row");
+		check(key_press(window,KEY_UP)&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0,
+			"moving focus after Back completes without a rebuild");
+		lv_obj_update_layout(screen);
+		check(restored&&lv_obj_get_scroll_y(restored)>=before-8&&
+			lv_obj_get_scroll_y(restored)<=before+8&&focused_contains("System"),
+			"moving focus after Back keeps the restored scroll position");
+	}
 	check(press(window,"Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(
