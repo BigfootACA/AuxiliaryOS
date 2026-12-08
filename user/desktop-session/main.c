@@ -39,6 +39,7 @@ static pid_t desktop_session_posix_spawn(
 	if(child<0)return -1;
 	if(!child){
 		const char*accessibility_log=getenv("AUX_ACCESSIBILITY_LOG");
+		const char*unit=getenv("ESYSMGR_UNIT");
 		if(setpgid(0,0)<0)_exit(127);
 		if(desktop_session_service_is_accessibility(service_id)){
 			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
@@ -50,7 +51,7 @@ static pid_t desktop_session_posix_spawn(
 				close(output);
 			}
 		}else if(service_id==DESKTOP_SESSION_SERVICE_SHELL&&
-			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"desktop-session",0,0)<0)
+			(!unit||prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,unit,0,0)<0))
 			_exit(127);
 		execv(path,argv);
 		_exit(127);
