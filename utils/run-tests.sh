@@ -4456,6 +4456,9 @@ for case in single bad-lun bad-entry io-error stale-slot;do
 		'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
 		'esysmgr rejects completion without activation metadata'
 done
+expect_in "bootctrl-stale-slot" "$LOGDIR/bootctrl-stale-slot.log" \
+	'bootctrl: slot-check rollback guard: inactive \(ESTALE\)' \
+	'production slot-check reaches the inactive-cmdline rollback guard'
 expect_in "bootctrl-io-error" "$LOGDIR/bootctrl-io-error.log" \
 	'bootctrl: warning: skipping /dev/vd[a-z]+: Input/output error' \
 	'bootctrl records the disk read failure and keeps scanning'

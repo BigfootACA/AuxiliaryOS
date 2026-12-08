@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<gpt.h>
+#include<auxinstall/manifest.h>
 #include<auxinstall/meta.h>
 #include<auxinstall/slot-backend.h>
 #include<bootctrl.h>
@@ -22,7 +23,8 @@
 #define BOOT_A_AUTO UINT64_C(0x102f000000000001)
 #define BOOT_A_AUTO_RETRY UINT64_C(0x1027000000000001)
 #define BOOT_A_AUTO_RETRY2 UINT64_C(0x101f000000000001)
-#define BOOT_A_STALE UINT64_C(0x404a000000000004)
+#define BOOT_A_AUTO_RETRY3 UINT64_C(0x1017000000000001)
+#define BOOT_A_STALE UINT64_C(0x000a000000000004)
 #define BOOT_B_STALE UINT64_C(0x102f000000000001)
 
 static unsigned failures,checks,write_count,fail_write;
@@ -112,6 +114,89 @@ static bool write_activation_evidence(void)
 		!fsync(journal);
 	close(journal);
 	close(meta);
+	return ok;
+}
+
+static bool write_bad_slot_manifest(void)
+{
+	static const char bad_manifest[] = "{";
+	int meta;
+
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY);
+	if (meta < 0)
+		return false;
+	if (aux_install_meta_write(meta, AUX_INSTALL_META_MANIFEST_NAME,
+		bad_manifest, sizeof(bad_manifest) - 1U)) {
+		close(meta);
+		return false;
+	}
+	close(meta);
+	return true;
+}
+
+static bool write_oversized_slot_manifest(void)
+{
+	char *data;
+	int meta;
+	bool ok;
+
+	data = malloc(AUX_INSTALL_MANIFEST_MAX + 1U);
+	if (!data)
+		return false;
+	memset(data, 'x', AUX_INSTALL_MANIFEST_MAX + 1U);
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY);
+	if (meta < 0) {
+		free(data);
+		return false;
+	}
+	ok = !aux_install_meta_write(meta, AUX_INSTALL_META_MANIFEST_NAME,
+		data, AUX_INSTALL_MANIFEST_MAX + 1U);
+	close(meta);
+	free(data);
+	return ok;
+}
+
+static bool write_signed_manifest_size(size_t size)
+{
+	struct aux_slot_activation_record record;
+	uint8_t digest[AUX_INSTALL_SHA256_SIZE];
+	uint8_t *data;
+	int meta, journal;
+	bool ok;
+
+	data = malloc(size);
+	if (!data)
+		return false;
+	memset(data, 'x', size);
+	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY);
+	if (meta < 0) {
+		free(data);
+		return false;
+	}
+	ok = !aux_install_manifest_digest(data, size, digest) &&
+		!aux_install_meta_write(meta, AUX_INSTALL_META_SIGNED_MANIFEST_NAME,
+			data, size);
+	if (!ok) {
+		close(meta);
+		free(data);
+		return false;
+	}
+	journal = openat(meta, "slot-transaction.journal", O_RDWR | O_CLOEXEC |
+		O_NOFOLLOW);
+	if (journal < 0 || pread(journal, &record, sizeof(record),
+		AUX_SLOT_ACTIVATION_RECORD_OFFSET) != (ssize_t)sizeof(record))
+		ok = false;
+	if (ok) {
+		memcpy(record.manifest_sha256, digest, sizeof(record.manifest_sha256));
+		aux_slot_activation_seal(&record);
+		ok = pwrite(journal, &record, sizeof(record),
+			AUX_SLOT_ACTIVATION_RECORD_OFFSET) == (ssize_t)sizeof(record) &&
+			!fsync(journal);
+	}
+	if (journal >= 0)
+		close(journal);
+	close(meta);
+	free(data);
 	return ok;
 }
 
@@ -211,6 +296,50 @@ static int command3(bool as_user, const char *arg1, const char *arg2,
 	}
 	return waitpid(child, &s, 0) == child && WIFEXITED(s) ?
 		WEXITSTATUS(s) : -1;
+}
+
+static int command3_capture(bool as_user, const char *arg1,
+	const char *arg2, const char *arg3, char *output, size_t size)
+{
+	int pipefd[2];
+	char *const args[] = {"bootctrl", (char *)arg1, (char *)arg2,
+		(char *)arg3, NULL};
+	pid_t child;
+	int status;
+	size_t used = 0;
+
+	if (!output || !size || pipe(pipefd) < 0)
+		return -1;
+	child = fork();
+	if (child < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return -1;
+	}
+	if (!child) {
+		close(pipefd[0]);
+		if (as_user && setuid(1000) < 0)
+			_exit(126);
+		if (dup2(pipefd[1], STDERR_FILENO) < 0)
+			_exit(126);
+		close(pipefd[1]);
+		execv("/bin/bootctrl", args);
+		_exit(127);
+	}
+	close(pipefd[1]);
+	while (used + 1U < size) {
+		ssize_t count = read(pipefd[0], output + used, size - used - 1U);
+
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+		used += (size_t)count;
+	}
+	output[used] = 0;
+	close(pipefd[0]);
+	return waitpid(child, &status, 0) == child && WIFEXITED(status) ?
+		WEXITSTATUS(status) : -1;
 }
 
 static void set32(uint8_t*p,uint32_t v){
@@ -367,10 +496,53 @@ int main(int argc,char**argv){
 			check(command3(false, "boot-completed", NULL, NULL) == 1 &&
 				status(boot_a, BOOT_A_AUTO_RETRY),
 				"activation evidence permits completion rollback");
-		}
-		else if (stale_slot)
+		check(write_bad_slot_manifest(),
+			"prepare malformed slot manifest metadata");
+		check(command3(false, "boot-completed", NULL, NULL) == 1 &&
+			status(boot_a, BOOT_A_AUTO_RETRY2),
+			"malformed slot manifest rolls back the trial");
+		check(write_oversized_slot_manifest(),
+			"prepare oversized slot manifest metadata");
+		check(command3(false, "boot-completed", NULL, NULL) == 1 &&
+			status(boot_a, BOOT_A_AUTO_RETRY3),
+			"oversized slot manifest rolls back the trial");
+		} else if (stale_slot) {
+			char output[256];
+			int result;
+
+			check(write_activation_evidence(),
+				"prepare activation evidence for stale completion");
+			result = command3_capture(false, "boot-completed", NULL, NULL,
+				output, sizeof(output));
+			fputs(output, stdout);
+			check(result == 1 &&
+				strstr(output,
+					"slot-check rollback guard: inactive (ESTALE)") &&
+				status(boot_a, BOOT_A_STALE),
+				"stale cmdline rejects completion with ESTALE without rollback");
+			check(write_signed_manifest_size(AUX_INSTALL_MANIFEST_ENVELOPE_MAX),
+				"prepare a maximum-size signed manifest");
+			result = command3_capture(false, "boot-completed", NULL, NULL,
+				output, sizeof(output));
+			fputs(output, stdout);
+			check(result == 1 &&
+				strstr(output,
+					"slot-check rollback guard: inactive (ESTALE)") &&
+				status(boot_a, BOOT_A_STALE),
+				"maximum-size signed manifest reaches the ESTALE guard");
+			check(write_signed_manifest_size(AUX_INSTALL_MANIFEST_ENVELOPE_MAX + 1U),
+				"prepare an oversized signed manifest");
+			result = command3_capture(false, "boot-completed", NULL, NULL,
+				output, sizeof(output));
+			fputs(output, stdout);
+			check(result == 1 &&
+				!strstr(output,
+					"slot-check rollback guard: inactive (ESTALE)") &&
+				status(boot_a, BOOT_A_STALE),
+				"oversized signed manifest fails before the ESTALE guard");
 			check(named_status(boot_b, "boot_b", BOOT_B_STALE),
 				"stale cmdline leaves the GPT-active slot unchanged");
+		}
 	}
 	else{
 		(void)mkdir("/run",0755);

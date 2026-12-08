@@ -241,7 +241,7 @@ int auxinstall_load_manifest(struct auxinstall_service *service, const char *nam
 	if (snprintf(path, sizeof(path), "%s/%s", AUXINSTALL_SOURCE_ROOT, name) < 0)
 		return EOVERFLOW;
 	error = load_regular_file(path, &service->manifest_bytes,
-		&service->manifest_size, AUX_INSTALL_MANIFEST_MAX + 128);
+		&service->manifest_size, AUX_INSTALL_MANIFEST_ENVELOPE_MAX);
 	if (error)
 		return error;
 	error = auxinstall_floor_read(&floor);

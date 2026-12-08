@@ -12,6 +12,7 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<unistd.h>
+#include<auxinstall/errors.h>
 #include<auxinstall/meta.h>
 #include<auxinstall/slot-backend.h>
 #include<install-stream.h>
@@ -242,7 +243,7 @@ static int read_slot_manifest(struct aux_install_slot_manifest *manifest,
 
 	if (!manifest || !digest)
 		return -EINVAL;
-	data = malloc(AUX_INSTALL_MANIFEST_MAX);
+	data = malloc(AUX_INSTALL_MANIFEST_ENVELOPE_MAX);
 	if (!data)
 		return -ENOMEM;
 	meta = open(AUX_INSTALL_META_PATH, O_RDONLY | O_DIRECTORY |
@@ -254,18 +255,24 @@ static int read_slot_manifest(struct aux_install_slot_manifest *manifest,
 	}
 	error = aux_install_meta_read(meta, AUX_INSTALL_META_MANIFEST_NAME,
 		data, AUX_INSTALL_MANIFEST_MAX, &size);
+	if (error > 0)
+		error = -EILSEQ;
 	if (error) {
 		free(data);
 		close(meta);
 		return error;
 	}
 	error = aux_install_slot_manifest_digest(data, size, manifest, digest);
+	if (error > 0)
+		error = -EILSEQ;
 	if (error)
 		goto out;
 	error = aux_install_meta_read(meta, AUX_INSTALL_META_SIGNED_MANIFEST_NAME,
-		data, AUX_INSTALL_MANIFEST_MAX, &signed_size);
+		data, AUX_INSTALL_MANIFEST_ENVELOPE_MAX, &signed_size);
 	if (!error)
 		error = aux_install_manifest_digest(data, signed_size, digest);
+	if (error > 0)
+		error = -EILSEQ;
 out:
 	free(data);
 	close(meta);
@@ -1143,6 +1150,10 @@ int main(int argc,char**argv){
 				!(slots[slot].entry.attributes & SUCCESSFUL) &&
 				run_boot_failure(bus, &set, dry, options.ufs) < 0)
 				rollback_error = errno;
+			if (saved_errno == ESTALE &&
+				!(slots[slot].entry.attributes & ACTIVE))
+				fprintf(stderr,
+					"bootctrl: slot-check rollback guard: inactive (ESTALE)\n");
 			if (rollback_error)
 				saved_errno = rollback_error;
 			errno = saved_errno;

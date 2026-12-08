@@ -108,7 +108,7 @@ def main(action, prefix, mode):
     auto = mode in ("auto","single","bad-lun","bad-entry","io-error",
                     "stale-slot")
     if mode == "stale-slot":
-        expected = image_pair(512, 0x404a000000000004,
+        expected = image_pair(512, 0x000a000000000004,
                               0x102f000000000001)
         path = Path(f"{prefix}-a.img")
         if action == "make":
@@ -122,7 +122,7 @@ def main(action, prefix, mode):
         attrs_a = ATTRS[0] & ~UNBOOTABLE
         attrs_b = ATTRS[1]
         if action == "check":
-            attrs_a = 0x1027000000000001
+            attrs_a = 0x1017000000000001
         expected = image_pair(512, attrs_a, attrs_b)
         path = Path(f"{prefix}-a.img")
         if action == "make":

@@ -283,7 +283,7 @@ static int manifest_verify(const void *envelope, size_t size, uint64_t floor,
 	*result = manifest;
 	if (!envelope || !lookup)
 		return AUX_INSTALL_E_ARGUMENT;
-	if (size > AUX_INSTALL_MANIFEST_MAX + AUX_INSTALL_SIGNATURE_SIZE + 64)
+	if (size > AUX_INSTALL_MANIFEST_ENVELOPE_MAX)
 		return AUX_INSTALL_E_LIMIT;
 	if (!aux_literal(&cursor, AUX_INSTALL_MANIFEST_MAGIC) ||
 	    !aux_hex(aux_take(&cursor, AUX_INSTALL_KEY_ID_SIZE * 2), manifest.key_id,
