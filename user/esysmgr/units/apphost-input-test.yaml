@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+name: apphost-input-test
+type: service
+description: Package lifecycle keyboard input service
+service:
+  mode: once
+  console: log
+  security:
+    role: service
+  actions:
+    start:
+      command: /kifs/bin/apphost-input
+      user: root

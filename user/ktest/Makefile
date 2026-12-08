@@ -1,4 +1,5 @@
 target-user-ktests += $(O)/user/ktest/dispatch.c.o
+target-user-ktests += $(O)/user/ktest/apphost-input.c.o
 target-user-ktests += $(O)/user/multicall.c.o
 
 include $(TOPDIR)/user/ktest/tests.mk

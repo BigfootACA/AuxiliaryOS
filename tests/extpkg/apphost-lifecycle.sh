@@ -55,25 +55,9 @@ if events close; then
 	fail "rebuilding a live apphost reported a close"
 fi
 sleep 1
-i=0
-input_seen=0
-while ! events 'close source=script-input'; do
-	i=$((i + 1))
-	[ "$i" -lt 15 ] || fail "missing apphost event: close source=script-input"
-	busctl call /desktop/wm/0 InjectKey '{"code":28,"pressed":true}'
-	busctl call /desktop/wm/0 InjectKey '{"code":28,"pressed":false}'
-	if [ "$input_seen" -eq 0 ]; then
-		j=0
-		while ! events input-enter; do
-			j=$((j + 1))
-			[ "$j" -lt 5 ] || fail "missing apphost event: input-enter"
-			sleep 1
-		done
-		input_seen=1
-	fi
-	sleep 1
-done
-[ "$input_seen" -eq 1 ] || fail "missing apphost input"
+esysctl start apphost-input-test || fail "starting the input service helper"
+wait_event input-enter
+wait_event 'close source=script-input'
 [ "$(events close | wc -l)" -eq 1 ] || fail "apphost reported multiple closes"
 pkg remove apphost-test
 echo 'signed apphost package install launch first-frame close passed'

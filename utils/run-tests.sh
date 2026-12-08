@@ -1269,6 +1269,7 @@ run_case(){
 	if [ "$storage" = uas ]&&[ -n "${UAS_FAULT:-}" ];then
 		boot_args="$boot_args uas_qemu_fault=$UAS_FAULT"
 	fi
+	[ "$name" = pkgd ]&&extra="$extra -device virtio-keyboard-pci"
 	BOOT_QEMU_REASON=
 	if [ "$progress" = 1 ];then
 		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \

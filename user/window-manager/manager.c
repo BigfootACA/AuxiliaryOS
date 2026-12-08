@@ -3754,7 +3754,11 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		if(wm_frame_set_visible(state,frame,true)<0)return -1;
 	}else if(wm_manager_set_visible(state,id,true)<0)return -1;
 	/* A new window takes the focus, which the kernel gives only a visible one. */
-	if(wm_manager_focus(state,id,true,!frame)<0)return -1;
+	if(wm_manager_focus(state,id,true,!frame)<0){
+		/* Activity windows become focusable when their first buffer is submitted. */
+		if(!frame||errno!=ENOENT)return -1;
+		frame->activate_on_show=true;
+	}
 	state->raised_focus_id=0;
 	return 0;
 }

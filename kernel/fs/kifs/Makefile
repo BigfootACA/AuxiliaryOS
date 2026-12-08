@@ -22,12 +22,13 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-missing-user \
+	apphost-input-test \
 	test-client-death-two test-client-death \
 	emulated-input-test \
 	ktest-run handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold
-kifs-test-programs := role-probe role-probe-other
+kifs-test-programs := role-probe role-probe-other ktests
 kifs-test-programs += emulated-input-selftest
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider

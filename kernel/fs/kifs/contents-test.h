@@ -19,6 +19,7 @@ KIFS_TEST_UNIT(unit_test_client_death,test-client-death,test-client-death)
 KIFS_TEST_UNIT(unit_test_role_accessibility,test-role-accessibility,test-role-accessibility)
 KIFS_TEST_UNIT(unit_test_role_accessibility_other,test-role-accessibility-other,test-role-accessibility-other)
 KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
+KIFS_TEST_UNIT(unit_apphost_input_test, apphost-input-test, apphost-input-test)
 KIFS_TEST_UNIT(unit_emulated_input_test,emulated-input-test,emulated-input-test)
 KIFS_TEST_UNIT(unit_ktest_run,ktest-run,ktest-run)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_wm,handheld-shell-smoke-wm,handheld-shell-smoke-wm)
@@ -30,6 +31,7 @@ KIFS_TEST_UNIT(unit_test_role_no_app_events,test-role-no-app-events,test-role-no
 KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-role-app-events-hold)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
+KIFS_TEST_BIN(apphost_input, apphost-input, ktests)
 #ifdef CONFIG_KIFS_BUILTIN
 KIFS_CAP_FILE(file_cap_probe,"/bin/file-cap-probe",OUTDIR,/user/ktests.stripped.elf,0555,8192ULL,0ULL,1)
 #endif

@@ -35,7 +35,7 @@ grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/selftest.log"||
 
 timeout 600 "$QEMU" "${MACHINE[@]}" -dtb "$DTB" \
 	-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
-	-device virtio-gpu-pci,xres=1024,yres=768 \
+	-device virtio-gpu-pci,xres=1024,yres=768 -device virtio-keyboard-pci \
 	-append "loglevel=6 package_test portal_test=1 usb_gadget_functions=adb" \
 	-serial "file:$LOGDIR/package.log" >"$LOGDIR/package-qemu.log" 2>&1
 grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||

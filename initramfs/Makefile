@@ -56,7 +56,7 @@ test-programs += image-selftest
 test-programs += partmgr-selftest
 test-programs += libinstall-selftest
 test-programs += bootctrl-selftest
-test-applets := app-launcher-selftest assistive-selftest \
+test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
 	emulated-input-selftest \
