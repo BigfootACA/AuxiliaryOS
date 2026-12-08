@@ -342,7 +342,7 @@ module-vermagic-header := $(O)/include/generated/module-vermagic.h
 # A source tree or revision change must not reuse objects whose depfiles name
 # another worktree.  Intra-tree edits remain covered by the generated .d files.
 build-source-targets := $(sort $(build-object-targets) \
-	$(patsubst %.d,%,$(build-dependency-files)))
+	$(patsubst %.d,%.o,$(build-dependency-files)))
 $(build-source-targets): $(build-source-stamp)
 
 $(build-version-stamp): .FORCE
