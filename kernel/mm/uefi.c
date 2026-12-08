@@ -75,6 +75,44 @@ static bool convert_type(efi_memory_type type,mem_type*out,char**tag){
 	}
 }
 
+/*
+ * The loader places the kernel image in loader memory, so keeping that memory
+ * reserved against live DMA must not cover the image itself. A reservation
+ * outranks MEM_KERNEL in the physical map, and the identity map that secondary
+ * CPUs execute from while they enable their MMU is built from that map: with
+ * the image reserved it is mapped non-executable and the CPU dies on its first
+ * fetch. The image is never handed to the allocator, so nothing is exposed.
+ */
+static bool kernel_image_range(uint64_t*start,uint64_t*end){
+	uint64_t base=(uintn_t)image_phy_start;
+	if(!base||(uintn_t)&kernel_end<=(uintn_t)&kernel_start)return false;
+	*start=round_down(base,PAGE_SIZE);
+	*end=round_up(base+((uintn_t)&kernel_end-(uintn_t)&kernel_start),PAGE_SIZE);
+	return true;
+}
+
+static int reserve_dma(const memory_map*item,uint64_t base,uint64_t size){
+	memory_map part=*item;
+	part.base=base,part.size=size,part.type=MEM_RESERVED;
+	memzero(part.name,sizeof(part.name));
+	strncpy(part.name,"uefi-dma",sizeof(part.name)-1);
+	return mm_add_phy_mem(&part);
+}
+
+/* Reserve a loader or boot-services range, except where the kernel image sits. */
+static int add_dma_reservation(const memory_map*item){
+	int r;
+	memory_map part=*item;
+	uint64_t start,end,last=item->base+item->size;
+	if(!kernel_image_range(&start,&end)||start>=last||end<=item->base)
+		return reserve_dma(item,item->base,item->size);
+	if(start>item->base&&(r=reserve_dma(item,item->base,start-item->base)))return r;
+	if(end<last&&(r=reserve_dma(item,end,last-end)))return r;
+	part.base=MAX(item->base,start);
+	part.size=MIN(last,end)-part.base;
+	return mm_add_phy_mem(&part);
+}
+
 void mm_scan_memory_uefi(void){
 	char*tag;
 	efi_memory_descriptor*d;
@@ -104,9 +142,9 @@ void mm_scan_memory_uefi(void){
 			if(!pending)continue;
 			map.type=MEM_RESERVED;
 		}
-		if(efi_memory_keep_dma(d->type,stopped==1))map.type=MEM_RESERVED,tag="uefi-dma";
 		strncpy(map.name,tag,sizeof(map.name)-1);
-		int r=mm_add_phy_mem(&map);
+		int r=efi_memory_keep_dma(d->type,stopped==1)?
+			add_dma_reservation(&map):mm_add_phy_mem(&map);
 		PANIC_IF(pending&&r,"PCI DMA not stopped: cannot import EFI memory reservation (%d)",r);
 	}
 	if(pending)mm_phy_map_sort();

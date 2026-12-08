@@ -37,7 +37,9 @@ static int fdt_test_registration(const char*name,mem_type type,uint64_t base,uin
 
 efi_runtime efi_rt;
 void*fdt_phy_address,*fdt_virt_address,*image_phy_start;
-uint8_t kernel_start[1],kernel_end[1],setupheap_start[4096],setupheap_end[1];
+uint8_t kernel_start[3*PAGE_SIZE],setupheap_start[4096],setupheap_end[1];
+/* A three page image, so the importer can tell where the kernel sits. */
+__asm__(".globl kernel_end\n.set kernel_end,kernel_start+12288");
 static jmp_buf failure;
 static char panic_message[256];
 static uintn_t mapping_failure;
@@ -271,6 +273,34 @@ static void kernel_reservation_failures(void){
 	}
 	puts("kernel/FDT registration: passed (real boot inventory callback refusal)");
 }
+static void kernel_inside_loader_memory(void){
+	for(unsigned stopped=0;stopped<2;stopped++){
+		memory_map item;
+		setup(stopped,2);
+		descriptors[0]=(efi_memory_descriptor){.type=efi_loader_data,
+			.physical_start.uintn=0x1000000,.pages=0x100,.attribute=EFI_MEMORY_WB};
+		descriptors[1]=(efi_memory_descriptor){.type=efi_conventional_memory,
+			.physical_start.uintn=0x1100000,.pages=0xf00,.attribute=EFI_MEMORY_WB};
+		efi_runtime_fill_fdt();
+		image_phy_start=(void*)0x1004000;
+		mm_phy_init();
+		/* The image keeps its kernel type even though its loader memory stays reserved. */
+		for(uint64_t at=0x1004000;at<0x1007000;at+=PAGE_SIZE){
+			assert(mm_lookup_phy_map_item(&item,at));
+			assert(item.type==MEM_KERNEL);
+		}
+		for(uint64_t at=0x1003000;at<=0x1007000;at+=0x4000){
+			assert(mm_lookup_phy_map_item(&item,at));
+			assert(item.type==(stopped?MEM_AVAILABLE:MEM_RESERVED));
+			assert(stopped||!strcmp(item.name,"uefi-dma"));
+		}
+		assert(mm_lookup_phy_map_item(&item,0x1000000));
+		assert(item.type==(stopped?MEM_AVAILABLE:MEM_RESERVED));
+		assert(mm_lookup_phy_map_item(&item,0x10ff000));
+		assert(item.type==(stopped?MEM_AVAILABLE:MEM_RESERVED));
+	}
+	puts("kernel image in loader memory: passed (stays executable kernel memory, rest reserved)");
+}
 #undef TAG
 #include<kernel/core/cmdline.h>
 #include"uefi-initramfs-test.h"
@@ -306,9 +336,11 @@ int main(int argc,char**argv){
 		else if(!strcmp(argv[1],"fdt-zero"))fdt_reserved_reg(4,2);
 		else if(!strcmp(argv[1],"fdt-dynamic-zero"))fdt_reserved_reg(5,0);
 		else if(!strcmp(argv[1],"reservations"))kernel_reservation_failures();
+		else if(!strcmp(argv[1],"kernel-loader"))kernel_inside_loader_memory();
 		else return 2;
 		return 0;
 	}
+	kernel_inside_loader_memory();
 	for(unsigned scenario=0;scenario<5;scenario++){
 		setup(false,4);
 		for(unsigned i=0;i<4;i++)descriptors[i].type=(efi_memory_type)(efi_loader_code+i);
