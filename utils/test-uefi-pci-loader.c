@@ -42,10 +42,15 @@ static efi_pci_root_bridge_io_protocol roots[2];
 static uint8_t resources[2][48];
 static unsigned root_count=2,flush_count,posted,completed,delays,service_calls;
 static bool flush_fail;
+static efi_handle retry_controller, retry_child;
+static efi_status retry_child_status;
+static bool retry_pending, retry_first_failure;
+static uintn_t location_segment = 2;
 enum{BRIDGE,CHILD,BUS_ZERO,VGA,ENDPOINT};
 static struct test_function{
 	efi_pci_io_protocol io;
 	uint16_t command,class;
+	uint8_t prog_if;
 	unsigned bus,writes,disconnects;
 	bool present;
 }functions[5];
@@ -75,14 +80,42 @@ static efi_status efiapi handle(efi_handle h,const efi_guid*guid,void**out){
 	*out=(void*)h;return EFI_SUCCESS;
 }
 static efi_status efiapi release(void*p){service_calls++;free(p);return EFI_SUCCESS;}
+static efi_status efiapi open_info(efi_handle h, const efi_guid *guid,
+					   efi_open_proto_info **out, uintn_t *count)
+{
+	service_calls++;
+	*out = NULL;
+	*count = 0;
+	if (memcmp(guid, &gEfiPciIoProtocolGuid, sizeof(*guid)) ||
+	    h != retry_controller || !retry_pending)
+		return EFI_NOT_FOUND;
+	*out = malloc(sizeof(**out));
+	assert(*out);
+	**out = (efi_open_proto_info){
+		.agent = retry_controller,
+		.controller = retry_child,
+		.attrs = EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER,
+		.count = 1,
+	};
+	*count = 1;
+	return EFI_SUCCESS;
+}
 static efi_status efiapi location(efi_pci_io_protocol*p,uintn_t*s,uintn_t*b,uintn_t*d,uintn_t*f){
-	service_calls++;*s=2;*b=((struct test_function*)p)->bus;*d=*f=0;return EFI_SUCCESS;
+	service_calls++;
+	*s = location_segment;
+	*b = ((struct test_function *)p)->bus;
+	*d = 0;
+	*f = 0;
+	return EFI_SUCCESS;
 }
 static efi_status efiapi pci_read(efi_pci_io_protocol*p,efi_pci_io_protocol_width w,uint32_t off,uintn_t n,void*out){
 	struct test_function*fn=(void*)p;
 	service_calls++;assert(w==efi_pci_io_width_uint16&&n==1);
-	assert(off==0x04||off==0x0a);
-	*(uint16_t*)out=off==0x04?fn->command:fn->class;return EFI_SUCCESS;
+	assert(off == 0 || off == 0x04 || off == 0x0a);
+	*(uint16_t *)out = off == 0 ? 0x1234 :
+		off == 0x04 ? fn->command :
+		((uint16_t)(fn->class >> 8) << 8) | (fn->class & 0xff);
+	return EFI_SUCCESS;
 }
 static efi_status efiapi pci_write(efi_pci_io_protocol*p,efi_pci_io_protocol_width w,uint32_t off,uintn_t n,void*in){
 	struct test_function*fn=(void*)p;
@@ -93,6 +126,21 @@ static efi_status efiapi disconnect(efi_handle h,efi_handle driver,efi_handle ch
 	struct test_function*fn=(void*)h;
 	(void)driver;(void)child;service_calls++;
 	if(fn==&functions[BRIDGE])functions[CHILD].present=false;
+	if (h == retry_controller && child == retry_child) {
+		if (retry_child_status == EFI_SUCCESS)
+			retry_pending = false;
+		fn->disconnects++;
+		return retry_child_status;
+	}
+	if (h == retry_controller && !child && retry_first_failure) {
+		retry_first_failure = false;
+		fn->disconnects++;
+		return EFI_INVALID_PARAMETER;
+	}
+	if (h == retry_controller && !child && retry_child_status != EFI_SUCCESS) {
+		fn->disconnects++;
+		return retry_child_status;
+	}
 	if(fn==&functions[ENDPOINT])fn->command|=PCI_COMMAND_MASTER;
 	fn->disconnects++;return EFI_SUCCESS;
 }
@@ -119,10 +167,13 @@ static uint32_t property(const char*name){
 	return value;
 }
 static void check_protocol_shutdown(efi_system_table*st){
-	uint16_t classes[]={0x0604,0x0200,0x0200,0x0300,0x0200};
+	uint16_t classes[] = {0x0604, 0x0200, 0x0200, 0x0380, 0x0200};
 	for(unsigned i=0;i<5;i++)functions[i]=(struct test_function){
 		.io={.get_location=location,.pci={.read=pci_read,.write=pci_write}},
-		.command=7,.class=classes[i],.bus=i==BUS_ZERO?0:i==CHILD?2:1,.present=true,
+		.command = 7, .class = classes[i],
+		.prog_if = i == VGA ? 0x7f : 0,
+		.bus = i == BUS_ZERO ? 0 : i == CHILD ? 2 : 1,
+		.present = true,
 	};
 	assert(!efi_error(uefi_loader_prepare_pci(st))&&!window_count);
 	assert(!functions[CHILD].present);
@@ -133,9 +184,51 @@ static void check_protocol_shutdown(efi_system_table*st){
 			(i == BRIDGE || i == BUS_ZERO || i == ENDPOINT));
 		functions[i].present=false;
 	}
+	assert(functions[VGA].prog_if == 0x7f && functions[VGA].disconnects == 0);
 	assert(uefi_loader_stop_pci());
 	assert(property("auxiliaryos,pci-dma-stopped")==0);
 	puts("PCI loader: disconnected firmware drivers without clearing BME");
+	puts("PCI loader: preserved display base class with nonzero prog-if");
+}
+static void check_child_disconnect_retry(efi_system_table *st)
+{
+	location_segment = 0;
+	for (unsigned int i = 0; i < 5; i++)
+		functions[i] = (struct test_function){
+			.io = {.get_location = location,
+				.pci = {.read = pci_read, .write = pci_write}},
+			.command = 7, .class = 0x0200, .prog_if = 0,
+			.bus = 0, .present = true,
+	};
+	retry_controller = (efi_handle)&functions[ENDPOINT];
+	retry_child = (efi_handle)&functions[CHILD];
+	retry_child_status = EFI_SUCCESS;
+	retry_pending = true;
+	retry_first_failure = true;
+	assert(!efi_error(uefi_loader_prepare_pci(st)));
+	assert(!retry_pending);
+	assert(functions[ENDPOINT].disconnects == 3);
+	assert(property("auxiliaryos,pci-dma-failures") == 0);
+	assert(uefi_loader_stop_pci());
+	puts("PCI loader: retried a failed child disconnect before controller teardown");
+
+	for (unsigned int i = 0; i < 5; i++)
+		functions[i] = (struct test_function){
+			.io = {.get_location = location,
+				.pci = {.read = pci_read, .write = pci_write}},
+			.command = 7, .class = 0x0200, .prog_if = 0,
+			.bus = 0, .present = true,
+	};
+	retry_child_status = EFI_INVALID_PARAMETER;
+	retry_pending = true;
+	retry_first_failure = true;
+	assert(!efi_error(uefi_loader_prepare_pci(st)));
+	assert(retry_pending);
+	assert(uefi_loader_stop_pci());
+	assert(property("auxiliaryos,pci-dma-failures") & PCI_HANDOFF_DRIVER);
+	assert(property("auxiliaryos,pci-dma-stopped") == 0);
+	assert(efi_memory_keep_dma(efi_loader_data, false));
+	puts("PCI loader: retained the driver failure when child teardown stayed incomplete");
 }
 static bool stop_checked(void){
 	unsigned calls=service_calls;
@@ -178,7 +271,7 @@ int main(int argc,char**argv){
 		roots[i]=(efi_pci_root_bridge_io_protocol){.configuration=configuration,.flush=flush,.segment=i};
 	}
 	efi_boot_services bs={.locate_handle_buffer=locate,.handle_proto=handle,.free_pool=release,.stall=stall,
-		.disconnect_controller=disconnect};
+	.disconnect_controller = disconnect, .open_proto_info = open_info};
 	efi_system_table st={.boot_services=&bs};
 	fdt_phy_address=tree;assert(!fdt_create_empty_tree(tree,sizeof(tree)));
 	assert(fdt_add_subnode(tree,0,"chosen")>=0);
@@ -189,6 +282,10 @@ int main(int argc,char**argv){
 	assert(stop_checked());check_reserved(false,PCI_HANDOFF_COVERAGE);
 	assert(property("auxiliaryos,pci-dma-failures")&PCI_HANDOFF_COVERAGE);
 	add_root(tree,1,ecam[1]);
+	check_child_disconnect_retry(&st);
+	retry_pending = false;
+	retry_first_failure = false;
+	retry_child_status = EFI_SUCCESS;
 	((uint8_t *)ecam[0])[4] = 7;
 	posted = 3;
 	assert(!efi_error(uefi_loader_prepare_pci(&st)));
@@ -196,7 +293,8 @@ int main(int argc,char**argv){
 		puts("FAIL: preparation host Flush or unexpected BME clear");
 		return 1;
 	}
-	assert(stop_checked());check_reserved(true,0);
+	assert(stop_checked());
+	check_reserved(true, 0);
 	((uint8_t*)ecam[1])[4]=7;
 	assert(stop_checked());check_reserved(true,0);
 	assert(((uint8_t*)ecam[1])[4]==3);

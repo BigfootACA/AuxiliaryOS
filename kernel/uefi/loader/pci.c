@@ -271,7 +271,7 @@ static void disconnect_functions(efi_boot_services*bs,efi_handle*handles,uintn_t
 				failures |= PCI_HANDOFF_DRIVER;
 			continue;
 		}
-		if (class == PCI_CLASS_DISPLAY_VGA)
+		if ((class & 0xff00) == PCI_CLASS_DISPLAY_VGA)
 			continue;
 		status=bs->disconnect_controller(handles[i],NULL,NULL);
 		if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
