@@ -167,6 +167,10 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+		if(options->exercise_handheld){
+			count=session_add_arg(arguments,capacity,count,"--exercise-handheld");
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(options->once){
 			count=session_add_arg(arguments,capacity,count,"--once");
 			if(count==SIZE_MAX)return SIZE_MAX;
@@ -210,8 +214,8 @@ static int session_spawn(
 	size_t capacity,count;
 	pid_t pid;
 	int saved;
-	if(session->options->input_count>(SIZE_MAX-24U)/2U){errno=EOVERFLOW;return -1;}
-	capacity=26U+2U*session->options->input_count;
+	if(session->options->input_count>(SIZE_MAX-26U)/2U){errno=EOVERFLOW;return -1;}
+	capacity=28U+2U*session->options->input_count;
 	if(!(arguments=calloc(capacity,sizeof(*arguments))))return -1;
 	count=session_build_argv(session,service,arguments,capacity);
 	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}

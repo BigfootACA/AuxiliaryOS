@@ -78,6 +78,7 @@ struct desktop_session_options{
 	bool no_notifications;
 	bool no_assistive;
 	bool no_images;
+	bool exercise_handheld;
 	bool bootmenu;
 };
 

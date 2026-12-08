@@ -474,6 +474,7 @@ static bool shell_is_handheld(const shell_state*state){
 
 static size_t shell_launcher_selected_app(const shell_state*state);
 static void shell_start_app(const char*program);
+static void shell_attach_wm(shell_state*state,uint64_t now);
 static void shell_poll_kiosk(shell_state*state);
 static void shell_launch_taskbar_app(const char*program);
 static size_t shell_task_title_limit(
@@ -4662,6 +4663,11 @@ static int shell_run_handheld_exercise(shell_state*state){
 	uint32_t app=0;
 	bool fullscreen=false;
 	if(!state||!shell_is_handheld(state)||!state->window){errno=EINVAL;return -1;}
+	for(unsigned attempt=0;attempt<200&&!state->wm_attached;attempt++){
+		shell_attach_wm(state,shell_now_ms());
+		if(!state->wm_attached)usleep(25000);
+	}
+	if(!state->wm_attached){errno=EACCES;return -1;}
 	if(desktop_shell_handheld_set_controller(&state->handheld,true)<0)return -1;
 	input.event_handler=shell_evdev_event;
 	input.event_handler_opaque=state;

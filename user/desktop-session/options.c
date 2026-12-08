@@ -66,6 +66,7 @@ void desktop_session_options_usage(const char*name){
 		"  -n, --no-notifications    do not start notificationd\n"
 		"      --no-assistive        do not start assistive\n"
 		"      --no-image-daemon     do not start imaged; programs decode their own images\n"
+		"      --exercise-handheld   exercise the handheld shell before it exits\n"
 		"      --bootmenu            show the boot menu on the first display before the shells\n"
 		"      --once                stop after the desktop shell exits\n"
 		"  -h, --help                display this help and exit\n"
@@ -187,6 +188,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_no_notifications,
 		desktop_session_opt_no_assistive,
 		desktop_session_opt_no_images,
+		desktop_session_opt_exercise_handheld,
 		desktop_session_opt_bootmenu,
 		desktop_session_opt_input_display,
 		desktop_session_opt_nav,
@@ -207,6 +209,7 @@ int desktop_session_options_parse(
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
+		{"exercise-handheld",no_argument,NULL,desktop_session_opt_exercise_handheld},
 		{"bootmenu",no_argument,NULL,desktop_session_opt_bootmenu},
 		{"once",no_argument,NULL,desktop_session_opt_once},
 		{"help",no_argument,NULL,'h'},
@@ -241,6 +244,7 @@ int desktop_session_options_parse(
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;
 		case desktop_session_opt_no_images:options->no_images=true;break;
+		case desktop_session_opt_exercise_handheld:options->exercise_handheld=true;break;
 		case desktop_session_opt_bootmenu:options->bootmenu=true;break;
 		case desktop_session_opt_once:options->once=true;break;
 		case 'h':return 1;
