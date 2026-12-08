@@ -18,6 +18,7 @@
 #define SYS_dup 32
 #define SYS_dup3 292
 #define SYS_execve 59
+#define SYS_execveat 322
 #define SYS_exit 60
 #define SYS_fallocate 285
 #define SYS_fchdir 81
@@ -129,6 +130,7 @@
 #define SYS_dup ARM_EABI_SYSCALL(41)
 #define SYS_dup3 ARM_EABI_SYSCALL(358)
 #define SYS_execve ARM_EABI_SYSCALL(11)
+#define SYS_execveat ARM_EABI_SYSCALL(387)
 #define SYS_exit ARM_EABI_SYSCALL(1)
 #define SYS_fallocate ARM_EABI_SYSCALL(352)
 #define SYS_fchdir ARM_EABI_SYSCALL(133)
@@ -242,6 +244,7 @@
 #define SYS_dup 23
 #define SYS_dup3 24
 #define SYS_execve 221
+#define SYS_execveat 281
 #define SYS_exit 93
 #define SYS_fallocate 47
 #define SYS_fchdir 50

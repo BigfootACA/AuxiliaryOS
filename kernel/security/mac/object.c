@@ -54,6 +54,8 @@ static int relabel_method(ipcbus_kcall *call,void *private)
 {
 	(void)private;
 	struct task *task=task_current();
+	file *guarded[8];
+	unsigned int guarded_count = 0;
 	if(!task||!ipcbus_kcall_mm(call)||task->mm!=ipcbus_kcall_mm(call))return -EACCES;
 	int error=security_capable(task,NS_CAP_MAC_ADMIN);
 	if(error)return -error;
@@ -64,6 +66,14 @@ static int relabel_method(ipcbus_kcall *call,void *private)
 	if(!file_get_path(input,path,sizeof(path))){error=EINVAL;goto out;}
 	struct file *inode=input;
 	for(;;){
+		if (guarded_count >= ARRAY_SIZE(guarded)) {
+			error = E2BIG;
+			goto out;
+		}
+		error = file_mount_writer_get(inode);
+		if (error)
+			goto out;
+		guarded[guarded_count++] = inode;
 		if (inode->url_view || (file_mount_flags(inode) & MS_RDONLY)) {
 			error = EROFS;
 			goto out;
@@ -82,6 +92,8 @@ static int relabel_method(ipcbus_kcall *call,void *private)
 	if(!error)error=inode->fs->drv->fs_setxattr(inode,"security.auxlabel",context,size-1,0);
 	if(!error)security_inode_post_setxattr(inode,"security.auxlabel");
 out:
+	while (guarded_count)
+		file_mount_writer_put(guarded[--guarded_count]);
 	file_unref(input);
 	return -error;
 }

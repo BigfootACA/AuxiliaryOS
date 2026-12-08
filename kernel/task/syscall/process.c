@@ -30,6 +30,7 @@
 #include<kernel/task/elf_load.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
+#include<fcntl.h>
 #include"../syscall_file/syscall-file-private.h"
 #include<kernel/ns/pid.h>
 #include<config.h>
@@ -224,38 +225,97 @@ static int copy_strv(mm_struct*mm,uintn_t src,char***out){
 	return 0;
 }
 
-static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn_t a4,uintn_t a5){
+static intn_t execve_name(const char *name, uintn_t argv, uintn_t envp,
+	uint32_t file_flags)
+{
 	int r;
 	intn_t ret;
-	char*name=NULL,**av=NULL,**ev=NULL;
+	char **av = NULL, **ev = NULL;
 	mm_struct*mm=current_mm();
-	file_flag file_flags=0;
-	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
-	if(unlikely(!(name=malloc(FILE_PATH_MAX))))return -ENOMEM;
-	if(mm_copy_str_from_user(mm,name,path,FILE_PATH_MAX)!=0){
-		r=EFAULT;goto done;
+	r = copy_strv(mm, argv, &av);
+	if (r != 0)
+		goto done;
+	r = copy_strv(mm, envp, &ev);
+	if (r != 0)
+		goto done;
+	if (unlikely(!av)) {
+		r = ENOMEM;
+		goto done;
 	}
-	if((r=copy_strv(mm,argv,&av))!=0)goto done;
-	if((r=copy_strv(mm,envp,&ev))!=0)goto done;
-	if(unlikely(!av)){
-		r=ENOMEM;goto done;
-	}
-	if(!av[0]){
-		if(unlikely(!(av[0]=strdup(name)))){
-			r=ENOMEM;goto done;
+	if (!av[0]) {
+		av[0] = strdup(name);
+		if (unlikely(!av[0])) {
+			r = ENOMEM;
+			goto done;
 		}
 	}
-	if(file_path_is_url(name)){
-		if((r=syscall_file_url_authorize(name))!=0)goto done;
-		file_flags|=FILE_URL;
+	if (file_path_is_url(name)) {
+		r = syscall_file_url_authorize(name);
+		if (r != 0)
+			goto done;
+		file_flags |= FILE_URL;
 	}
-	ret=task_execve(name,av,ev,(uint32_t)file_flags);
-	free(name),free_strv(av),free_strv(ev);
+	ret = task_execve(name, av, ev, (uint32_t)file_flags);
+	free_strv(av);
+	free_strv(ev);
 	return ret;
-	done:
-	free(name),free_strv(av),free_strv(ev);
+
+done:
+	free_strv(av);
+	free_strv(ev);
 	return -r;
+}
+
+static intn_t sys_execve(uintn_t path, uintn_t argv, uintn_t envp,
+	uintn_t a3, uintn_t a4, uintn_t a5)
+{
+	char *name = NULL;
+	intn_t ret;
+	mm_struct *mm = current_mm();
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	if (!mm)
+		return -EFAULT;
+	name = malloc(FILE_PATH_MAX);
+	if (unlikely(!name))
+		return -ENOMEM;
+	if (mm_copy_str_from_user(mm, name, path, FILE_PATH_MAX) != 0) {
+		free(name);
+		return -EFAULT;
+	}
+	ret = execve_name(name, argv, envp, 0);
+	free(name);
+	return ret;
+}
+
+static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
+	uintn_t envp, uintn_t flags, uintn_t a5)
+{
+	file *fo = NULL;
+	char name[FILE_PATH_MAX];
+	int r;
+	(void)a5;
+	if (flags & ~(uintn_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
+		return -EINVAL;
+	if (path) {
+		r = syscall_file_path(dirfd, path, flags, &fo);
+		if (r)
+			return -r;
+	} else if (flags & AT_EMPTY_PATH) {
+		fo = fd_get((int)dirfd);
+		if (!fo)
+			return -EBADF;
+	} else {
+		return -EFAULT;
+	}
+	if (!file_get_path(fo, name, sizeof(name))) {
+		file_unref(fo);
+		return -ENAMETOOLONG;
+	}
+	file_unref(fo);
+	return execve_name(name, argv, envp, 0);
 }
 
 static intn_t sys_wait4(uintn_t pid,uintn_t status,uintn_t options,uintn_t usage,uintn_t a4,uintn_t a5){
@@ -293,4 +353,5 @@ REGISTER_SYSCALL(setsid,SYS_setsid,"setsid",sys_setsid);
 REGISTER_SYSCALL(sched_yield,SYS_sched_yield,"sched_yield",sys_sched_yield);
 REGISTER_SYSCALL(clone,SYS_clone,"clone",sys_clone);
 REGISTER_SYSCALL(execve,SYS_execve,"execve",sys_execve);
+REGISTER_SYSCALL(execveat, SYS_execveat, "execveat", sys_execveat);
 REGISTER_SYSCALL(wait4,SYS_wait4,"wait4",sys_wait4);

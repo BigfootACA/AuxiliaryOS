@@ -186,6 +186,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_mremap       216
 #define SYS_clone        220
 #define SYS_execve       221
+#define SYS_execveat     281
 #define SYS_mmap         222
 #define SYS_mprotect     226
 #if defined(__x86_64__)

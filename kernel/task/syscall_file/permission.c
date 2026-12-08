@@ -228,14 +228,30 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 	file_perm_change*change=NULL;
 	file_read_guard*guard=NULL;
 	file_capabilities caps;
+	bool mount_write = false;
 	int r,type;
 	if(!mm)return -EFAULT;
 	if(flags&~(uintn_t)(XATTR_CREATE|XATTR_REPLACE))return -EINVAL;
 	r=xattr_name(mm,uname,name,&type);
 	if(r)return -r;
-	if((r=type?acl_write(fo):security_write(fo,name)))return -r;
-	if(size>XATTR_SIZE_MAX)return -E2BIG;
-	if(size&&!(buf=malloc(size)))return -ENOMEM;
+	r = file_mount_writer_get(fo);
+	if (r)
+		return -r;
+	mount_write = true;
+	r = type ? acl_write(fo) : security_write(fo, name);
+	if (r)
+		goto out;
+	if (size > XATTR_SIZE_MAX) {
+		r = E2BIG;
+		goto out;
+	}
+	if (size) {
+		buf = malloc(size);
+		if (!buf) {
+			r = ENOMEM;
+			goto out;
+		}
+	}
 	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
 	else if(!(r=security_inode_setxattr(fo,name,buf,size,flags))){
 		if(!type){
@@ -255,6 +271,9 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 		else r=file_set_acl(fo,type,buf,size);
 		if(!r)security_inode_post_setxattr(fo,name);
 	}
+out:
+	if (mount_write)
+		file_mount_writer_put(fo);
 	free(buf);
 	return -r;
 }
@@ -310,11 +329,20 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 	mm_struct*mm=syscall_file_mm();
 	char name[XATTR_NAME_MAX+1];
 	fs_driver*drv=xattr_driver(fo);
+	bool mount_write = false;
 	int r,type;
 	if(!mm)return -EFAULT;
 	if((r=xattr_name(mm,uname,name,&type)))return -r;
-	if((r=type?acl_write(fo):security_write(fo,name)))return -r;
-	if((r=security_inode_removexattr(fo,name)))return -r;
+	r = file_mount_writer_get(fo);
+	if (r)
+		return -r;
+	mount_write = true;
+	r = type ? acl_write(fo) : security_write(fo, name);
+	if (r)
+		goto out;
+	r = security_inode_removexattr(fo, name);
+	if (r)
+		goto out;
 	if(!type){
 		file_perm_change*change=NULL;
 		if(!drv||!drv->fs_removexattr)r=EOPNOTSUPP;
@@ -325,6 +353,9 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 	else if(!has_acl(fo,type))r=ENODATA;
 	else r=file_set_acl(fo,type,NULL,0);
 	if(!r)security_inode_post_removexattr(fo,name);
+out:
+	if (mount_write)
+		file_mount_writer_put(fo);
 	return -r;
 }
 

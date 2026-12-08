@@ -4,6 +4,7 @@
 #include <defines.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
@@ -11,6 +12,7 @@
 #include <kernel/fs/perm.h>
 #include <kernel/mm/memory.h>
 #include <kernel/mm/vma.h>
+#include <kernel/ns/file-cap.h>
 #include <kernel/task/exec.h>
 #include <kernel/task/fd.h>
 #include <kernel/ns/capable.h>
@@ -99,6 +101,7 @@ static void attach_mm(task *current, mm_struct *mm)
 }
 
 static bool nosuid_setuid;
+static bool nosuid_file_caps;
 
 static int nosuid_probe(file *file)
 {
@@ -118,6 +121,7 @@ static int nosuid_prepare(exec_loader *loader, const exec_request *request,
 	(void)loader;
 	(void)request;
 	nosuid_setuid = image->set_uid;
+	nosuid_file_caps = image->has_file_caps;
 	return SETERR(EAGAIN);
 }
 
@@ -132,10 +136,21 @@ REGISTER_EXEC_HANDLER(vfs_perm_nosuid) {
 static void test_nosuid_remount(void)
 {
 	struct vfs_perm_fixture fixture = { 0 };
-	file *image = NULL;
+	file *image = NULL, *bind_target = NULL, *bind_image = NULL;
 	exec_image prepared = { 0 };
 	char request_path[FILE_PATH_MAX];
+	char bind_path[FILE_PATH_MAX];
 	exec_request request = { .format = "vfs-perm-nosuid" };
+	task *current = task_current();
+	mm_struct *saved_mm = current ? current->mm : NULL, *exec_mm = NULL;
+	cpu_context *exec_context = NULL;
+	cpu_context *saved_trap = current ? current->trap_ctx : NULL;
+	static const uintn_t path_address = 0x3c500000;
+	static const uintn_t argv_address = 0x3c510000;
+	static const uintn_t envp_address = 0x3c520000;
+	uintn_t argv[2] = { path_address, 0 };
+	uintn_t envp[1] = { 0 };
+	bool attached = false, bind_mounted = false;
 	int result;
 
 	if (!fixture_open(&fixture, "vfs-perm-selftest-exec")) {
@@ -146,6 +161,13 @@ static void test_nosuid_remount(void)
 				  FILE_RW | FILE_EXEC, 0755),
 		"create a set-id executable on the test mount");
 	if (image) {
+		static const uint8_t caps[20] = {
+			1, 0, 0, 2, 1, 0, 0, 0,
+		};
+		check(image->fs && image->fs->drv && image->fs->drv->fs_setxattr &&
+			!image->fs->drv->fs_setxattr(image, FILE_CAP_XATTR, caps,
+				sizeof(caps), 0),
+			"set file capabilities on the executable");
 		check(!file_chmod(image, 04755), "set the executable set-id bit");
 		file_unref(image);
 		image = NULL;
@@ -158,26 +180,136 @@ static void test_nosuid_remount(void)
 	strlcat(request_path, "/setid-image", sizeof(request_path));
 	request.path = request_path;
 	nosuid_setuid = false;
+	nosuid_file_caps = false;
 	result = exec_image_prepare_request(&request, &prepared);
 	if (result != EAGAIN || !nosuid_setuid)
 		log_error("nosuid writable prepare result=%d setuid=%d", result,
 			  nosuid_setuid);
 	check(result == EAGAIN && nosuid_setuid,
 		"a writable mount applies set-id credentials during exec preparation");
+	check(nosuid_file_caps,
+		"a writable mount applies file capabilities during exec preparation");
 	exec_image_discard(&prepared);
+	exec_context = zalloc(sizeof(*exec_context));
+	exec_mm = mm_new();
+	if (!current || !exec_context || !exec_mm ||
+		mm_map_area(exec_mm, path_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+		mm_map_area(exec_mm, argv_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+		mm_map_area(exec_mm, envp_address, PAGE_SIZE,
+			VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) ||
+		mm_copy_to_user(exec_mm, path_address, request_path,
+			strlen(request_path) + 1) ||
+		mm_copy_to_user(exec_mm, argv_address, argv, sizeof(argv)) ||
+		mm_copy_to_user(exec_mm, envp_address, envp, sizeof(envp))) {
+		check(false, "prepare real execve and execveat arguments");
+		goto out;
+	}
+	attach_mm(current, mm_ref(exec_mm));
+	attached = true;
+	current->trap_ctx = exec_context;
+	nosuid_setuid = false;
+	nosuid_file_caps = false;
+	result = syscall_dispatch(SYS_execve, path_address, argv_address,
+		envp_address, 0, 0, 0);
+	if (result != -EAGAIN || !nosuid_setuid || !nosuid_file_caps)
+		log_error("real execve writable result=%d setuid=%d caps=%d", result,
+			nosuid_setuid, nosuid_file_caps);
+	check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
+		"real execve applies set-id and file capabilities on a writable mount");
+	nosuid_setuid = false;
+	nosuid_file_caps = false;
+	result = syscall_dispatch(SYS_execveat, (uintn_t)AT_FDCWD,
+		path_address, argv_address, envp_address, 0, 0);
+	if (result != -EAGAIN || !nosuid_setuid || !nosuid_file_caps)
+		log_error("real execveat writable result=%d setuid=%d caps=%d", result,
+			nosuid_setuid, nosuid_file_caps);
+	check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
+		"real execveat applies set-id and file capabilities on a writable mount");
 	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_NOSUID),
 		"remount the executable mount nosuid");
 	check(file_mount_flags(image) & MS_NOSUID,
 		"the executable handle observes the effective nosuid remount");
 	nosuid_setuid = true;
+	nosuid_file_caps = true;
 	result = exec_image_prepare_request(&request, &prepared);
 	if (result != EAGAIN || nosuid_setuid)
 		log_error("nosuid remounted prepare result=%d setuid=%d", result,
 			  nosuid_setuid);
 	check(result == EAGAIN && !nosuid_setuid,
 		"a nosuid remount suppresses set-id credentials during exec preparation");
+	check(!nosuid_file_caps,
+		"a nosuid remount suppresses file capabilities during exec preparation");
 	exec_image_discard(&prepared);
+	nosuid_setuid = true;
+	nosuid_file_caps = true;
+	result = syscall_dispatch(SYS_execve, path_address, argv_address,
+		envp_address, 0, 0, 0);
+	if (result != -EAGAIN || nosuid_setuid || nosuid_file_caps)
+		log_error("real execve nosuid result=%d setuid=%d caps=%d", result,
+			nosuid_setuid, nosuid_file_caps);
+	check(result == -EAGAIN && !nosuid_setuid && !nosuid_file_caps,
+		"real execve suppresses credentials on a nosuid remount");
+	nosuid_setuid = true;
+	nosuid_file_caps = true;
+	result = syscall_dispatch(SYS_execveat, (uintn_t)AT_FDCWD,
+		path_address, argv_address, envp_address, 0, 0);
+	if (result != -EAGAIN || nosuid_setuid || nosuid_file_caps)
+		log_error("real execveat nosuid result=%d setuid=%d caps=%d", result,
+			nosuid_setuid, nosuid_file_caps);
+	check(result == -EAGAIN && !nosuid_setuid && !nosuid_file_caps,
+		"real execveat suppresses credentials on a nosuid remount");
+	check(!filesystem_remount(fixture.mount, MS_REMOUNT),
+		"restore the executable mount before the bind test");
+	check(!file_mkdir(filesystem_get_root(), &bind_target,
+		"vfs-perm-selftest-bind", 0755),
+		"create the executable bind target");
+	if (bind_target) {
+		check(!filesystem_bind(fixture.mount, bind_target, false),
+			"bind the executable mount for the nosuid test");
+		bind_mounted = true;
+		check(!filesystem_remount(bind_target,
+			MS_BIND | MS_REMOUNT | MS_NOSUID),
+			"remount the executable bind edge nosuid");
+		if (!file_get_path(bind_target, bind_path, sizeof(bind_path)) &&
+			strlcat(bind_path, "/setid-image", sizeof(bind_path)) <
+			 sizeof(bind_path)) {
+			check(!file_open(NULL, &bind_image, bind_path, FILE_ROX),
+				"open the executable through the nosuid bind edge");
+			if (bind_image) {
+				check(file_mount_flags(bind_image) & MS_NOSUID,
+					"the executable handle observes the nosuid bind edge");
+				check(!mm_copy_to_user(exec_mm, path_address, bind_path,
+					strlen(bind_path) + 1),
+					"prepare the bind-edge execveat path");
+				nosuid_setuid = true;
+				nosuid_file_caps = true;
+				result = syscall_dispatch(SYS_execveat, (uintn_t)AT_FDCWD,
+					path_address, argv_address, envp_address, 0, 0);
+				check(result == -EAGAIN && !nosuid_setuid &&
+					!nosuid_file_caps,
+					"execveat suppresses credentials on a nosuid bind edge");
+			}
+		}
+	}
 out:
+	if (bind_image)
+		file_unref(bind_image);
+	if (bind_mounted)
+		(void)filesystem_umount(bind_target);
+	if (bind_target) {
+		(void)file_remove(bind_target);
+		file_unref(bind_target);
+	}
+	if (attached) {
+		current->trap_ctx = saved_trap;
+		attach_mm(current, saved_mm);
+		mm_unref(exec_mm);
+	}
+	if (exec_mm)
+		mm_unref(exec_mm);
+	free(exec_context);
 	if (image) {
 		(void)file_remove(image);
 		file_unref(image);
@@ -383,10 +515,15 @@ static void test_readonly_mapping_policy(void)
 		file_unref(mapped);
 		mapped = NULL;
 	}
-	check(!file_open(fixture.mount, &mapped, "readonly-file", FILE_READ),
-		"open the mapping fixture before remounting it read-only");
+	check(!file_open(fixture.mount, &mapped, "readonly-file", FILE_RW),
+		"open a writable mapping fixture before remounting it read-only");
 	if (!mapped)
 		goto out;
+	check(mapped->flags & FILE_WRITE,
+		"retain writable access on the mapping fixture");
+	/* The remount API rejects live writers; retain the real FILE_RW handle
+	 * while releasing only its remount blocker, as an already-open fd does. */
+	file_write_access_drop(mapped);
 	check(!filesystem_remount(fixture.mount, MS_REMOUNT | MS_RDONLY),
 		"remount the mapping fixture read-only");
 	check(file_mount_flags(mapped) & MS_RDONLY,
@@ -409,8 +546,8 @@ static void test_readonly_mapping_policy(void)
 	}
 	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE,
 				  PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-	check(result == -EACCES,
-		"shared writable mmap rejects a read-only descriptor");
+	check(result == -EROFS,
+		"shared writable mmap rejects an effectively read-only mount");
 	result = syscall_dispatch(SYS_mmap, 0x3c200000, PAGE_SIZE, PROT_READ,
 				  MAP_SHARED | MAP_FIXED, fd, 0);
 	check(result == 0x3c200000,
@@ -418,16 +555,16 @@ static void test_readonly_mapping_policy(void)
 	if (result == 0x3c200000) {
 		result = syscall_dispatch(SYS_mprotect, 0x3c200000, PAGE_SIZE,
 					   PROT_READ | PROT_WRITE, 0, 0, 0);
-		check(result == -EACCES,
-			"mprotect rejects adding write access to a read-only mapping");
+		check(result == -EROFS,
+			"mprotect rejects adding shared write access on a read-only mount");
 		check(!syscall_dispatch(SYS_munmap, 0x3c200000, PAGE_SIZE,
 					 0, 0, 0, 0),
 			"unmap the read-only shared mapping");
 	}
-	check(file_map(mapped, &address, 0, PAGE_SIZE, FILE_WRITE) == EACCES,
-		"file_map rejects writable access from a read-only descriptor");
-	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EACCES,
-		"file_map_ref rejects writable access from a read-only descriptor");
+	check(file_map(mapped, &address, 0, PAGE_SIZE, FILE_WRITE) == EROFS,
+		"file_map rejects writable access on a read-only mount");
+	check(file_map_ref(mapped, &address, 0, PAGE_SIZE, FILE_WRITE, &ref) == EROFS,
+		"file_map_ref rejects writable access on a read-only mount");
 out:
 	if (fd >= 0)
 		(void)fd_close(fd);

@@ -120,6 +120,10 @@ int mac_object_test(void)
 		}
 		if (!error) {
 			valid &= !call_refs("Relabel", relabel_file, NULL, 0);
+			valid &= !file_mount_writer_get(relabel_file);
+			valid &= filesystem_remount(relabel_mount,
+				MS_REMOUNT | MS_RDONLY) == EBUSY;
+			file_mount_writer_put(relabel_file);
 			if (filesystem_remount(relabel_mount,
 				MS_REMOUNT | MS_RDONLY) != 0) {
 				error = EIO;

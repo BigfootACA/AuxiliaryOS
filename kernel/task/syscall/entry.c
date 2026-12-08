@@ -70,6 +70,7 @@ static long x86_64_syscall_number(uintn_t nr){
 		case 55:return SYS_getsockopt;
 		case 56:return SYS_clone;
 		case 59:return SYS_execve;
+		case 322:return SYS_execveat;
 		case 60:return SYS_exit;
 		case 61:return SYS_wait4;
 		case 62:return SYS_kill;
