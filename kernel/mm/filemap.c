@@ -211,3 +211,10 @@ int filemap_truncate(struct address_space*m,uint64_t size){
 	up_write(&m->invalidate_lock);
 	return error;
 }
+
+void filemap_write_end(struct address_space*m,uint64_t size){
+	if(!m)return;
+	if(down_write(&m->invalidate_lock))return;
+	if(size>m->size)m->size=size;
+	up_write(&m->invalidate_lock);
+}

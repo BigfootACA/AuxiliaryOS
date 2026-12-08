@@ -148,7 +148,10 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	spinlock_lock(&sb->lock);
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	if(done)filemap_invalidate(&n->mapping);
+	if(done){
+		filemap_invalidate(&n->mapping);
+		filemap_write_end(&n->mapping,n->size);
+	}
 	file_io_advance(fo,pos,done);
 	return done?0:r;
 }

@@ -460,7 +460,7 @@ static int shmem_write(
 	*writes=done;
 	if(done){
 		filemap_invalidate(&object->mapping);
-		unmap_mapping_range(&object->mapping,0,UINT64_MAX,false);
+		filemap_write_end(&object->mapping,object->size);
 	}
 	return 0;
 }

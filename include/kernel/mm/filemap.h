@@ -55,6 +55,8 @@ extern void filemap_destroy(struct address_space*m);
 /* The owner serializes its backing size changes. Do not hold a fill callback's
  * filesystem lock while waiting for invalidate_lock. */
 extern int filemap_truncate(struct address_space*m,uint64_t size);
+/* Publish a size changed by a successful write without discarding pages. */
+extern void filemap_write_end(struct address_space*m,uint64_t size);
 /* Drop cached data without changing the backing file's size. */
 extern int filemap_invalidate(struct address_space*m);
 /* Nonblocking cache lookup. A hit is pinned but may still be under I/O. */
