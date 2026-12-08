@@ -73,6 +73,7 @@ bool vmalloc_test_fail_unmap;
 #endif
 #ifdef CONFIG_MM_SELFTEST
 bool vmalloc_test_fault_alloc_can_block;
+bool vmalloc_test_fault_alloc_fail;
 #endif
 
 size_t vmalloc_reserved(void){
@@ -166,13 +167,27 @@ void*vmalloc(size_t size){
 
 void*vzalloc(size_t size){
 	void*p;
+	size_t offset, length;
 	/*
 	 * Pages come from the buddy allocator on fault and are not zeroed, so
 	 * touch the whole range. That also forces it to be populated, which is
 	 * the point of asking for zeroed memory in the first place.
 	 */
-	if(unlikely(!(p=vmalloc(size))))return NULL;
-	memset(p,0,round_up(size,PAGE_SIZE));
+	p = vmalloc(size);
+	if (unlikely(!p))
+		return NULL;
+	length = round_up(size, PAGE_SIZE);
+	for (offset = 0; offset < length; offset += PAGE_SIZE) {
+		fault_info fi = {
+			.addr = (uintn_t)p + offset,
+			.kind = FAULT_TRANSLATION,
+		};
+		if (unlikely(!mm_vmalloc_fault(&fi))) {
+			vfree(p);
+			EPRET(ENOMEM);
+		}
+	}
+	memset(p, 0, length);
 	return p;
 }
 
@@ -321,6 +336,9 @@ bool mm_vmalloc_fault(fault_info*fi){
 	spinlock_unlock(&vmalloc_lock);
 #ifdef CONFIG_MM_SELFTEST
 	vmalloc_test_fault_alloc_can_block = sched_can_block();
+	if (unlikely(__atomic_exchange_n(&vmalloc_test_fault_alloc_fail,
+		false, __ATOMIC_ACQ_REL)))
+		return false;
 #endif
 	if(unlikely(!(p=alloc_page()))){
 		log_error("out of memory populating 0x%"FMT_HN,va);

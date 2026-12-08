@@ -1062,6 +1062,7 @@ run_case(){
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|\
 		window-manager|window-caps)memory=512;;
 		dropbox)memory=1024;;
+		vfs-parity)memory=512;;
 		fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;

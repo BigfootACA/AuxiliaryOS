@@ -97,6 +97,20 @@ void test_vzalloc(void){
 	unsigned char*p;
 	size_t i,len=3*PAGE_SIZE;
 	bool zero=true;
+#ifdef CONFIG_MM_SELFTEST
+	size_t before_reserved, before_populated;
+
+	before_reserved = vmalloc_reserved();
+	before_populated = vmalloc_populated();
+	vmalloc_test_fault_alloc_fail = true;
+	p = vzalloc(PAGE_SIZE);
+	vmalloc_test_fault_alloc_fail = false;
+	check(!p && errno == ENOMEM,
+		"vzalloc propagates a vmalloc population failure");
+	check(vmalloc_reserved() == before_reserved &&
+		vmalloc_populated() == before_populated,
+		"vzalloc releases a reservation after population failure");
+#endif
 	if(!(p=vzalloc(len))){
 		check(false,"vzalloc");
 		return;
