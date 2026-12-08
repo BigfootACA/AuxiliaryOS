@@ -19,6 +19,7 @@ static unsigned failures;
 static unsigned action_count;
 static window_fake fake;
 static bool confd_up;
+static pid_t confd_child=-1;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -126,7 +127,6 @@ static void test_handheld(window_fake*fake){
 	lv_display_t*display;
 	int user_data_marker;
 	shell_prefs saved,prefs,verify;
-	pid_t confd;
 
 	/* Shipped preferences are AUTO and the output firmware may omit formFactor. */
 	fake->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
@@ -138,8 +138,7 @@ static void test_handheld(window_fake*fake){
 	client=aux_lv_window_client(window);
 	check(client->caps.form_factor==WINDOW_FORM_FACTOR_UNKNOWN,
 		"handheld fixture starts without a firmware form factor");
-	confd=start_confd();
-	check(confd>0,"start the configuration service for live app-bar updates");
+	check(confd_child>0,"start the configuration service for live app-bar updates");
 	(void)aux_m3_theme_init(aux_lv_window_display(window),SHELL_PREFS_THEME_DARK);
 	build_parent(aux_lv_window_screen(window),&parent);
 	bar=aux_m3_app_bar(parent,LV_SYMBOL_LEFT,"Handheld");
@@ -240,12 +239,15 @@ static void test_handheld(window_fake*fake){
 		"app bars move their controls back to overflow at runtime");
 	(void)shell_prefs_save(&saved,NULL);
 	aux_lv_window_destroy(window);
-	stop_confd(confd);
 }
 
 int main(void){
 	window_fake_init(&fake,1024,768);
 	check(aux_lv_init()==0,"LVGL initializes for app-bar policy testing");
+	if(!failures){
+		confd_child=start_confd();
+		check(confd_child>0,"start the configuration service for live app-bar updates");
+	}
 	if(!failures){
 		test_desktop(&fake);
 		window_fake_fini(&fake);
@@ -253,6 +255,7 @@ int main(void){
 		test_handheld(&fake);
 	}
 	window_fake_fini(&fake);
+	stop_confd(confd_child);
 	printf("gui-app-bar-selftest: %s\n",failures?"failed":"passed");
 	return failures?1:0;
 }
