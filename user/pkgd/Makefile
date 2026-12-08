@@ -18,10 +18,7 @@ target-flags-user-pkgd-launch.c.o += $(target-flags-user-pkgd-launch)
 target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-ktests-obj-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
-target-flags-user-ktests-obj-user-pkgd-tests-selftest.c.o += \
-	$(target-flags-user-pkgd) -DPKGD_TEST
-target-flags-user-ktests-obj-user-pkgd-security.c.o += \
-	$(target-flags-user-pkgd) -DPKGD_TEST
+target-flags-ktests-user-pkgd-security.c.o += -DPKGD_TEST
 $(O)/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o: $(TOPDIR)/user/pkgd/service.c
 target-flags-user-pkg += $(target-flags-user-pkgd)
 target-user-pkgd += $(O)/user/pkgd/main.c.o $(O)/user/pkgd/dispatch.c.o
