@@ -535,8 +535,11 @@ extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
 extern bool file_fd_last(file*f);
 extern file*file_new(void);
+extern void file_set_mount(file *fo, struct mount_entry *mount);
 /* A directory alias for a bind mount, rooted at parent/name. */
 extern file*file_new_alias(file*source,file*parent,const char*name);
+/* A private handle view sharing an inode while carrying independent flags. */
+extern file *file_new_mount_view(file *source, struct mount_entry *mount);
 
 #if defined(HAVE_fs_driver)
 // kernel/fs/core/driver.c: make a filesystem driver available for mounting

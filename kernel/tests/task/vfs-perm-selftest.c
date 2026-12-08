@@ -161,7 +161,8 @@ static void test_nosuid_remount(void)
 {
 	struct vfs_perm_fixture fixture = { 0 };
 	file *image = NULL, *bind_target = NULL, *bind_image = NULL;
-	file *fd_image = NULL, *fd_decoy = NULL, *fd_link = NULL;
+	file *fd_image = NULL, *fd_path = NULL, *fd_write = NULL;
+	file *fd_decoy = NULL, *fd_link = NULL;
 	file *unlink_image = NULL, *rename_source = NULL;
 	exec_image prepared = { 0 };
 	char request_path[FILE_PATH_MAX];
@@ -180,7 +181,8 @@ static void test_nosuid_remount(void)
 	uintn_t argv[2] = { path_address, 0 };
 	uintn_t envp[1] = { 0 };
 	bool attached = false, bind_mounted = false;
-	int result, exec_fd = -1, exec_dir_fd = -1;
+	int result, exec_fd = -1, path_fd = -1, write_fd = -1;
+	int exec_dir_fd = -1;
 
 	if (!fixture_open(&fixture, "vfs-perm-selftest-exec")) {
 		check(false, "create the nosuid remount fixture");
@@ -302,6 +304,32 @@ static void test_nosuid_remount(void)
 		exec_fd = fd_install(file_ref(fd_image), 0, 0);
 		check(exec_fd >= 0,
 			"install the fd-based executable for execveat");
+		check(!file_open(fixture.mount, &fd_path, "fd-image", FILE_PATH),
+			"open an O_PATH-like executable descriptor");
+		if (fd_path)
+			path_fd = fd_install(file_ref(fd_path), 0, 0);
+		check(path_fd >= 0,
+			"install the O_PATH-like descriptor for execveat");
+		check(!file_open(fixture.mount, &fd_write, "fd-image", FILE_WRITE),
+			"open a write-only executable descriptor");
+		if (fd_write)
+			write_fd = fd_install(file_ref(fd_write), 0, 0);
+		check(write_fd >= 0,
+			"install the write-only descriptor for execveat");
+		if (write_fd >= 0) {
+			result = syscall_dispatch(SYS_execveat, write_fd,
+				empty_path_address, argv_address, envp_address,
+				AT_EMPTY_PATH, 0);
+			check(result == -ETXTBSY,
+				"execveat rejects a live write-only executable fd");
+			check(file_pread(fd_write, 0, probe_header,
+				sizeof(probe_header)) == EACCES,
+				"failed execveat preserves write-only fd access");
+			(void)fd_close(write_fd);
+			write_fd = -1;
+			file_unref(fd_write);
+			fd_write = NULL;
+		}
 		check(!file_open(fixture.mount, &rename_source, "fd-image", FILE_PATH),
 			"open a separate handle to rename the executable");
 		check(rename_source &&
@@ -346,6 +374,16 @@ static void test_nosuid_remount(void)
 				AT_EMPTY_PATH, 0);
 			check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
 				"execveat on an unlinked fd keeps the executable identity");
+		}
+		if (path_fd >= 0) {
+			result = syscall_dispatch(SYS_execveat, path_fd,
+				empty_path_address, argv_address, envp_address,
+				AT_EMPTY_PATH, 0);
+			check(result == -EAGAIN,
+				"execveat accepts the private O_PATH execution handle");
+			check(file_pread(fd_path, 0, probe_header,
+				sizeof(probe_header)) == EACCES,
+				"failed execveat does not add read access to O_PATH fd");
 		}
 		check(!file_symlink(fixture.mount, &fd_link, "fd-link", "setid-image"),
 			"create a symlink for execveat nofollow");
@@ -456,6 +494,10 @@ static void test_nosuid_remount(void)
 out:
 	if (exec_fd >= 0)
 		(void)fd_close(exec_fd);
+	if (path_fd >= 0)
+		(void)fd_close(path_fd);
+	if (write_fd >= 0)
+		(void)fd_close(write_fd);
 	if (exec_dir_fd >= 0)
 		(void)fd_close(exec_dir_fd);
 	if (fd_link) {
@@ -468,6 +510,10 @@ out:
 	}
 	if (fd_image)
 		file_unref(fd_image);
+	if (fd_path)
+		file_unref(fd_path);
+	if (fd_write)
+		file_unref(fd_write);
 	if (unlink_image)
 		file_unref(unlink_image);
 	if (rename_source)

@@ -308,7 +308,9 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 	uintn_t envp, uintn_t flags, uintn_t a5)
 {
 	file *fo = NULL;
+	file *exec_file = NULL;
 	char name[FILE_PATH_MAX];
+	fs_driver *drv;
 	int r;
 	(void)a5;
 	if (flags & ~(uintn_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
@@ -338,14 +340,36 @@ static intn_t sys_execveat(uintn_t dirfd, uintn_t path, uintn_t argv,
 		file_unref(fo);
 		return -EACCES;
 	}
-	fo->flags |= FILE_READ | FILE_EXEC;
-	if (!file_get_path(fo, name, sizeof(name)))
-		strlcpy(name, fo->name, sizeof(name));
+	drv = fo->fs ? fo->fs->drv : NULL;
+	if (drv && drv->fs_open_file) {
+		r = drv->fs_open_file(fo, &exec_file, FILE_ROX);
+		if (r) {
+			file_unref(fo);
+			return -r;
+		}
+		if (exec_file == fo) {
+			file_unref(exec_file);
+			exec_file = NULL;
+		} else if (exec_file)
+			file_set_mount(exec_file, fo->mount);
+	}
+	if (!exec_file)
+		exec_file = file_new_mount_view(fo, fo->mount);
+	if (!exec_file) {
+		file_unref(fo);
+		return -ENOMEM;
+	}
+	exec_file->flags &= ~(FILE_ACCESS | FILE_PATH);
+	exec_file->flags |= FILE_ROX;
+	if (!file_get_path(exec_file, name, sizeof(name)))
+		strlcpy(name, exec_file->name, sizeof(name));
 	if (!name[0]) {
+		file_unref(exec_file);
 		file_unref(fo);
 		return -ENOENT;
 	}
-	return execve_name(name, argv, envp, 0, &fo);
+	file_unref(fo);
+	return execve_name(name, argv, envp, 0, &exec_file);
 }
 
 static intn_t sys_wait4(uintn_t pid,uintn_t status,uintn_t options,uintn_t usage,uintn_t a4,uintn_t a5){

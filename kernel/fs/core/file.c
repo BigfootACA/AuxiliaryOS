@@ -192,6 +192,7 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
+	f->f_mapping = source->f_mapping;
 	f->flags=source->flags;
 	strlcpy(f->name,source->name,sizeof(f->name));
 	file_set_mount(f,mount);
