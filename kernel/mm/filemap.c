@@ -254,14 +254,27 @@ void filemap_write_end(struct address_space*m,uint64_t size){
 	up_write(&m->invalidate_lock);
 }
 
-void filemap_write_end_range(struct address_space*m,uint64_t start,uint64_t end){
+int filemap_write_lock(struct address_space*m){
+	return m?down_write(&m->invalidate_lock):EINVAL;
+}
+
+void filemap_write_end_locked(struct address_space*m,uint64_t start,uint64_t end){
 	if(!m||end<=start)return;
-	int error=down_write(&m->invalidate_lock);
-	if(error)return;
 	if(end>m->size)m->size=end;
 	uint64_t first=start>>PAGE_SIZE_BITS;
 	uint64_t last=(end-1)>>PAGE_SIZE_BITS;
 	unmap_mapping_range(m,first,last,false);
 	(void)discard_range(m,first,last);
-	up_write(&m->invalidate_lock);
+}
+
+void filemap_write_unlock(struct address_space*m){
+	if(m)up_write(&m->invalidate_lock);
+}
+
+void filemap_write_end_range(struct address_space*m,uint64_t start,uint64_t end){
+	if(!m||end<=start)return;
+	int error=filemap_write_lock(m);
+	if(error)return;
+	filemap_write_end_locked(m,start,end);
+	filemap_write_unlock(m);
 }

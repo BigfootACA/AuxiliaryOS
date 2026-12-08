@@ -22,6 +22,7 @@
 #include <kernel/mm/memory.h>
 #include <kernel/mm/hotplug.h>
 #include <kernel/task/context.h>
+#include <kernel/task/sync.h>
 #include <kernel/mm/page.h>
 #include <kernel/mm/fault.h>
 #include <kernel/core/spinlock.h>
@@ -60,6 +61,7 @@ extern void test_alloc(void);
 extern void test_buddy_merge(void);
 extern void test_exit_releases_mm(void);
 extern void test_file_mapping_invalidation(void);
+extern void test_file_mapping_fork_invalidation(void);
 extern void test_shared_write_map_policy(void);
 extern void test_file_reclaim(void);
 extern void test_private_file_fault_recovery(void);
@@ -107,6 +109,9 @@ extern void test_user_fault_sleep_context(void);
 extern void test_mlock_range_scope(void);
 extern void mm_user_fault_test_force_retries(bool enable);
 extern void mm_user_fault_test_force_oom(bool enable);
+#ifdef CONFIG_MM_SELFTEST
+extern void mm_clone_test_set_mapping_hooks(completion*entered,completion*release);
+#endif
 extern void mm_migration_test_set_hook(void(*hook)(void));
 extern void mm_vma_test_track_area_accesses(mm_struct*mm,bool enable);
 extern size_t mm_vma_test_unlocked_area_accesses(void);

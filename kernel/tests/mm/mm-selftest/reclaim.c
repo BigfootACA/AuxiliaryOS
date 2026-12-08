@@ -2,6 +2,7 @@
 #include<kernel/tests/selftest.h>
 #include "mm-selftest-private.h"
 #include <kernel/mm/shmem.h>
+#include <kernel/mm/filemap.h>
 #include <kernel/mm/mempolicy.h>
 #include <kernel/task/handoff.h>
 #include <kernel/task/sync.h>
@@ -429,6 +430,106 @@ void test_file_mapping_invalidation(void){
 	if(shared)file_unref(shared);
 	out:
 	if(mm)mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
+struct file_mapping_fork_race{
+	mm_struct*parent;
+	mm_struct*child;
+	file*fo;
+};
+
+static int file_mapping_fork_worker(void*arg){
+	struct file_mapping_fork_race*r=arg;
+	r->child=mm_clone(r->parent);
+	return r->child?0:ENOMEM;
+}
+
+static int file_mapping_truncate_worker(void*arg){
+	struct file_mapping_fork_race*r=arg;
+	return file_truncate(r->fo,0);
+}
+
+void test_file_mapping_fork_invalidation(void){
+	mm_struct*parent=NULL,*child=NULL;
+	file*fo=NULL;
+	task*worker=NULL;
+	task*truncate_worker=NULL;
+	completion entered=completion_initiator("filemap-fork-mapping");
+	completion release=completion_initiator("filemap-fork-release");
+	struct file_mapping_fork_race race={0};
+	uintn_t base=0x3a280000;
+	unsigned char value=0x6b,readback=0;
+	int worker_code=-1,join_error=0;
+	bool released=false;
+	if(file_open(NULL,&fo,"/dev/mm-map-fork-test",FILE_RW|FILE_CREATE|FILE_EXCL)!=0||
+		file_truncate(fo,PAGE_SIZE)!=0||file_write(fo,&value,1,NULL)!=0||
+		!(parent=mm_new())||mm_map_area(parent,base,PAGE_SIZE,VM_READ,
+		VM_PRIVATE,fo,0)!=0||mm_copy_from_user(parent,&readback,base,1)!=0||
+		readback!=value){
+		check(false,"create a managed file mapping for fork invalidation");
+		goto out;
+	}
+	race.parent=parent;
+	race.fo=fo;
+	mm_clone_test_set_mapping_hooks(&entered,&release);
+	worker=task_create_kernel_ex("filemap-fork",file_mapping_fork_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)==0){
+		if(selftest_completion_wait(&entered,"fork reaches mapping lock",
+			__FILE__,__LINE__)){
+			check(false,"wait for fork mapping lock");
+		}else{
+			truncate_worker=task_create_kernel_ex("filemap-fork-truncate",
+				file_mapping_truncate_worker,&race,TASK_PRIORITY_DEFAULT,false);
+			if(truncate_worker&&task_start(truncate_worker)==0){
+				bool waiting=false;
+				for(unsigned i=0;i<128&&!waiting;i++){
+					waiting=(truncate_worker->state==TASK_SLEEP||
+						truncate_worker->state==TASK_UNINTERRUPT)&&
+						!truncate_worker->oncpu;
+					if(!waiting)task_yield();
+				}
+				check(waiting,"truncate waits for fork's shared invalidate_lock");
+			}else check(false,"start the fork truncate worker");
+		}
+	}else check(false,"start the file mapping fork worker");
+	complete(&release);
+	released=true;
+	mm_clone_test_set_mapping_hooks(NULL,NULL);
+	if(worker){
+		join_error=task_join(worker,&worker_code);
+		worker=NULL;
+	}
+	if(truncate_worker){
+		int truncate_code=-1;
+		join_error|=task_join(truncate_worker,&truncate_code);
+		truncate_worker=NULL;
+		check(!truncate_code,"truncate completes after the fork copy point");
+	}
+	check(!join_error&&!worker_code&&race.child,"fork completes after mapping invalidation");
+	child=race.child;
+	if(child){
+		readback=0;
+		check(mm_copy_from_user(child,&readback,base,1)!=0,
+			"a forked file mapping cannot read a page truncated before publication");
+	}
+out:
+	mm_clone_test_set_mapping_hooks(NULL,NULL);
+	if(!released)complete(&release);
+	if(worker){
+		if(worker->state!=TASK_NEW)(void)task_join(worker,NULL);
+		else task_free(worker);
+	}
+	if(truncate_worker){
+		if(truncate_worker->state!=TASK_NEW)(void)task_join(truncate_worker,NULL);
+		else task_free(truncate_worker);
+	}
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
 	if(fo){
 		(void)file_remove(fo);
 		file_unref(fo);

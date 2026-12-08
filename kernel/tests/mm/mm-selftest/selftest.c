@@ -32,6 +32,7 @@ static int mm_self_test(void){
 		test_file_reclaim();
 		test_shared_file_mapping();
 		test_file_mapping_invalidation();
+		test_file_mapping_fork_invalidation();
 		test_shared_write_map_policy();
 		test_private_file_fault_recovery();
 		log_info("file mapping MM self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
@@ -70,6 +71,7 @@ static int mm_self_test(void){
 	test_shared_file_mapping();
 	test_external_file_mapping();
 	test_file_mapping_invalidation();
+	test_file_mapping_fork_invalidation();
 	test_shared_write_map_policy();
 	test_private_file_fault_recovery();
 	test_memory_compaction();

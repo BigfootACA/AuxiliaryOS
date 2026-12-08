@@ -62,6 +62,11 @@ extern int filemap_truncate_locked(struct address_space*m,uint64_t size);
 extern void filemap_truncate_unlock(struct address_space*m);
 /* Publish a size changed by a successful write without discarding pages. */
 extern void filemap_write_end(struct address_space*m,uint64_t size);
+/* Direct-mapped files hold invalidation across their backing write. */
+extern int filemap_write_lock(struct address_space*m);
+extern void filemap_write_end_locked(struct address_space*m,uint64_t start,
+	uint64_t end);
+extern void filemap_write_unlock(struct address_space*m);
 /* Publish a write and retire cache/PTE state covering [start,end). */
 extern void filemap_write_end_range(struct address_space*m,uint64_t start,
 	uint64_t end);

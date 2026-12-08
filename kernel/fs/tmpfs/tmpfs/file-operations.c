@@ -93,7 +93,7 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 }
 
 static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
-	size_t off,left,chunk,done=0;
+	size_t off,left,chunk,done=0,start;
 	int r=0,range;
 	page*p;
 	tmpfs_node*n;
@@ -115,6 +115,8 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 		RET(EFBIG);
 	}
 	spinlock_unlock(&sb->lock);
+	start=off;
+	if((r=filemap_write_lock(&n->mapping)))return r;
 	while(left>0){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
@@ -160,9 +162,9 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
 	if(done){
-		filemap_invalidate(&n->mapping);
-		filemap_write_end(&n->mapping,n->size);
+		filemap_write_end_locked(&n->mapping,start,off);
 	}
+	filemap_write_unlock(&n->mapping);
 	file_io_advance(fo,pos,done);
 	return done?0:r;
 }

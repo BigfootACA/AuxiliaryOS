@@ -427,7 +427,7 @@ static int shmem_write(
 	file*fo,const void*buffer,size_t to_write,size_t*writes,off_t*pos
 ){
 	shmem_object*object=shmem_file_object(fo);
-	size_t offset,left,done=0;
+	size_t offset,left,done=0,start;
 	off_t current;
 	int r;
 	if(unlikely(!object||!buffer||!writes))RET(EINVAL);
@@ -436,11 +436,14 @@ static int shmem_write(
 	if(unlikely((r=shmem_offset_to_size((uint64_t)current,&offset))!=0))RET(r);
 	if(unlikely((uint64_t)to_write>SHMEM_SIZE_MAX-(uint64_t)current||
 		to_write>SIZE_MAX-offset))RET(EFBIG);
+	start=offset;
+	if((r=filemap_write_lock(&object->mapping)))return r;
 	spinlock_lock(&object->lock);
 	left=to_write;
 	// sealed against growing: a write past the end does not happen at all
 	if((object->seals&SHMEM_SEAL_GROW)&&to_write&&offset+to_write>object->size){
 		spinlock_unlock(&object->lock);
+		filemap_write_unlock(&object->mapping);
 		RET(EPERM);
 	}
 	while(left>0){
@@ -449,6 +452,7 @@ static int shmem_write(
 		if(unlikely(!p)){
 			if(done)break;
 			spinlock_unlock(&object->lock);
+			filemap_write_unlock(&object->mapping);
 			RET(ENOSPC);
 		}
 		memcpy((uint8_t*)shmem_address(object,p,offset)+offset%PAGE_SIZE,(const uint8_t*)buffer+done,chunk);
@@ -459,10 +463,10 @@ static int shmem_write(
 	file_io_advance(fo,pos,done);
 	*writes=done;
 	if(done){
-		filemap_invalidate(&object->mapping);
-		filemap_write_end(&object->mapping,object->size);
+		filemap_write_end_locked(&object->mapping,start,offset);
 	}
-	return 0;
+	filemap_write_unlock(&object->mapping);
+	return r;
 }
 
 static int shmem_truncate(file*fo,uint64_t size){

@@ -8,6 +8,126 @@
 #include<kernel/core/cmdline.h>
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
+#ifdef CONFIG_MM_SELFTEST
+static completion*clone_mapping_entered;
+static completion*clone_mapping_release;
+void mm_clone_test_set_mapping_hooks(completion*entered,completion*release){
+	clone_mapping_entered=entered;
+	clone_mapping_release=release;
+}
+#endif
+
+/* Lock every file mapping before taking the source mm lock. */
+static int clone_mapping_locks(mm_struct*src,file***owners_out,
+	size_t*count_out){
+#ifdef CONFIG_MM_SELFTEST
+	bool hook_fired=false;
+#endif
+	for(;;){
+		file**owners=NULL;
+		size_t capacity=0,used=0;
+		uint64_t generation;
+		spinlock_lock(&src->lock);
+		generation=src->map_generation;
+		for(list*l=list_first(src->areas);l;l=list_next(l)){
+			vm_area*a=container_of(l,vm_area,node);
+			if(a->backing&&a->backing->f_mapping)capacity++;
+		}
+		spinlock_unlock(&src->lock);
+		if(capacity&&(owners=malloc(capacity*sizeof(*owners)))==NULL)return ENOMEM;
+		spinlock_lock(&src->lock);
+		if(src->map_generation!=generation){
+			spinlock_unlock(&src->lock);
+			free(owners);
+			continue;
+		}
+		bool overflow=false;
+		for(list*l=list_first(src->areas);l;l=list_next(l)){
+			vm_area*a=container_of(l,vm_area,node);
+			if(!a->backing||!a->backing->f_mapping)continue;
+			if(used==capacity){overflow=true;break;}
+			owners[used++]=file_ref(a->backing);
+		}
+		spinlock_unlock(&src->lock);
+		if(overflow){
+			for(size_t i=0;i<used;i++)file_unref(owners[i]);
+			free(owners);
+			continue;
+		}
+		for(size_t i=1;i<used;i++){
+			file*owner=owners[i];
+			uintptr_t mapping=(uintptr_t)owner->f_mapping;
+			size_t j=i;
+			while(j&&(uintptr_t)owners[j-1]->f_mapping>mapping){
+				owners[j]=owners[j-1];
+				j--;
+			}
+			owners[j]=owner;
+		}
+		size_t unique=0;
+		for(size_t i=0;i<used;i++){
+			if(unique&&owners[i]->f_mapping==owners[unique-1]->f_mapping){
+				file_unref(owners[i]);
+				continue;
+			}
+			owners[unique++]=owners[i];
+		}
+		used=unique;
+		for(size_t i=0;i<used;i++){
+			int error=down_read(&owners[i]->f_mapping->invalidate_lock);
+			if(error){
+				for(size_t j=0;j<i;j++){
+					up_read(&owners[j]->f_mapping->invalidate_lock);
+					file_unref(owners[j]);
+				}
+				for(size_t j=i;j<used;j++)file_unref(owners[j]);
+				free(owners);
+				return error;
+			}
+		}
+		spinlock_lock(&src->lock);
+		if(src->map_generation==generation){
+			spinlock_unlock(&src->lock);
+		}else{
+			spinlock_unlock(&src->lock);
+			for(size_t i=0;i<used;i++){
+				up_read(&owners[i]->f_mapping->invalidate_lock);
+				file_unref(owners[i]);
+			}
+			free(owners);
+			continue;
+		}
+#ifdef CONFIG_MM_SELFTEST
+		if(!hook_fired&&clone_mapping_entered){
+			hook_fired=true;
+			complete(clone_mapping_entered);
+			if(clone_mapping_release)
+				(void)wait_for_completion_uninterruptible(clone_mapping_release);
+		}
+#endif
+		spinlock_lock(&src->lock);
+		if(src->map_generation==generation){
+			*owners_out=owners;
+			*count_out=used;
+			return 0;
+		}
+		spinlock_unlock(&src->lock);
+		for(size_t i=0;i<used;i++){
+			up_read(&owners[i]->f_mapping->invalidate_lock);
+			file_unref(owners[i]);
+		}
+		free(owners);
+	}
+}
+
+static void clone_mapping_unlocks(file**owners,size_t count){
+	if(!owners)return;
+	for(size_t i=0;i<count;i++){
+		up_read(&owners[i]->f_mapping->invalidate_lock);
+		file_unref(owners[i]);
+	}
+	free(owners);
+}
 
 static bool area_has_permissions(vm_area *a, uint32_t permissions)
 {
@@ -1154,6 +1274,8 @@ mm_struct*mm_clone(mm_struct*src){
 	page*p;
 	vm_area*n;
 	mm_struct*dst;
+	file**mapping_owners=NULL;
+	size_t mapping_count=0;
 	bool failed=false,pfnmap,protected=false;
 	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
@@ -1162,12 +1284,17 @@ mm_struct*mm_clone(mm_struct*src){
 	if(error){mm_unref(dst);EPRET(error);}
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
 	dst->exec_guard=file_read_guard_ref(src->exec_guard);
-	spinlock_lock(&src->lock);
+	int mapping_error=clone_mapping_locks(src,&mapping_owners,&mapping_count);
+	if(mapping_error){
+		mm_unref(dst);
+		EPRET(mapping_error);
+	}
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;
 	dst->stack_top=src->stack_top;
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
+		clone_mapping_unlocks(mapping_owners,mapping_count);
 		mm_unref(dst);
 		EPRET(EAGAIN);
 	}
@@ -1290,6 +1417,7 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);
+	clone_mapping_unlocks(mapping_owners,mapping_count);
 	if(failed){
 		mm_unref(dst);
 		EPRET(ENOMEM);
