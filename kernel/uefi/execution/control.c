@@ -113,9 +113,14 @@ static bool integer(ipcbus_view request,const char*key,uint64_t fallback,uint64_
 }
 
 static int check_request(ipcbus_kcall*call){
-	uid_t uid;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid)return EACCES;
+	ipcbus_kread read;
+	ipcbus_kcall_read(call,&read);
+	if(read.uid&&read.gid!=AUX_EFI_EXEC_GID){
+		bool member=false;
+		for(uint32_t i=0;i<read.ngroups;i++)
+			if(read.groups[i]==AUX_EFI_EXEC_GID){member=true;break;}
+		if(!member)return EACCES;
+	}
 	return ipcbus_view_type(ipcbus_kcall_request(call))==IPCBUS_TYPE_MAP?0:EINVAL;
 }
 
@@ -296,7 +301,7 @@ done:
 
 static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ipcbus_kmethod**out){
 	int r=ipcbus_kmethod_create(EFI_BUS_PATH,name,handler,priv,out);
-	if(!r)r=ipcbus_kmethod_set_perm(*out,0,AUX_EFI_BOOT_GID,0610,NULL,0);
+	if(!r)r=ipcbus_kmethod_set_perm(*out,0,AUX_EFI_EXEC_GID,0610,NULL,0);
 	return r;
 }
 
@@ -320,14 +325,14 @@ static int control_prepare(void){
 	mutex_lock_uninterruptible(&control_lock);
 	if(runtimes)goto done;
 	r=ipcbus_kchannel_create(EFI_BUS_PATH,"Changed",&changed);
-	if(!r)r=ipcbus_kchannel_set_perm(changed,0,AUX_EFI_BOOT_GID,0440,NULL,0);
+	if(!r)r=ipcbus_kchannel_set_perm(changed,0,AUX_EFI_EXEC_GID,0440,NULL,0);
 	if(!r)r=publish_method("Create",create_runtime,NULL,&create_method);
 	if(!r)r=publish_method("Destroy",runtime_action,NULL,&destroy_method);
 	if(!r)r=publish_method("Terminate",runtime_action,(void*)1,&terminate_method);
 	if(!r)r=publish_method("Run",run_image,NULL,&run_method);
 	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"Runtimes",IPCBUS_PROP_READONLY,0400,
 		NULL,read_runtimes,NULL,&runtimes);
-	if(!r)r=ipcbus_kproperty_set_perm(runtimes,0,AUX_EFI_BOOT_GID,0440,NULL,0);
+	if(!r)r=ipcbus_kproperty_set_perm(runtimes,0,AUX_EFI_EXEC_GID,0440,NULL,0);
 	if(!r)r=ipcbus_kproperty_create_lazy(EFI_BUS_PATH,"DmaHandoff",IPCBUS_PROP_REVIEW,0644,
 		set_dma_handoff,read_dma_handoff,NULL,&dma_handoff);
 	if(r){

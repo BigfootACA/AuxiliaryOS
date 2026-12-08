@@ -16,6 +16,7 @@ KIFS_TEST_UNIT(unit_test_role_pending_admin_drop,test-role-pending-admin-drop,te
 KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
 KIFS_TEST_UNIT(unit_test_client_death_two,test-client-death-two,test-client-death-two)
 KIFS_TEST_UNIT(unit_test_client_death,test-client-death,test-client-death)
+KIFS_TEST_UNIT(unit_desktop_app_e2e,desktop-app-e2e,desktop-app-e2e)
 KIFS_TEST_UNIT(unit_test_role_accessibility,test-role-accessibility,test-role-accessibility)
 KIFS_TEST_UNIT(unit_test_role_accessibility_other,test-role-accessibility-other,test-role-accessibility-other)
 KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)

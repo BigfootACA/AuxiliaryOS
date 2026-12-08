@@ -100,7 +100,7 @@ int main(int argc,char**argv){
 		int bus=ipcbus_create(),result=-1;
 		if(mount_manager_model_load(&model,true)<0)goto e2e_done;
 		if(bus<0||!args||ipcbus_value_set(args,"target",
-			ipcbus_value_string("/tmp/mount-manager-e2e-missing"))<0)goto e2e_done;
+			ipcbus_value_string("/mnt/mount-manager-e2e-missing"))<0)goto e2e_done;
 		if(ipcbus_call_method(bus,"/system/mount","Unmount",args,&answer)<0)
 			goto e2e_done;
 		result=answer.status==-ENOENT?0:-1;

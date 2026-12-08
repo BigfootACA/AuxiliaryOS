@@ -13,6 +13,7 @@
 #include<sys/socket.h>
 #include<sys/param.h>
 #include<sys/capability.h>
+#include<aux/permissions.h>
 #include<cJSON.h>
 
 void logd_put_int(ipcbus_writer*w,const char*key,int64_t value){
@@ -40,6 +41,28 @@ static const char*string(ipcbus_view v,const char*key,size_t max){
 /* Explicit replies keep one ipcbus_poll bounded to one receive batch. */
 static int answer(ipcbus_call*call,int status){
 	ipcbus_reply(call,status,NULL);
+	return 0;
+}
+
+static bool logd_peer_readable(const ipcbus_message*m){
+	return ipcbus_peer_capable(m,CAP_SYSLOG)||
+		(m&&m->uid&&ipcbus_peer_in_group(m,AUX_SYSLOG_GID));
+}
+
+static bool logd_peer_control(const ipcbus_message*m){
+	return m&&m->uid&&ipcbus_peer_in_group(m,AUX_SYSLOG_CONTROL_GID);
+}
+
+static int logd_restrict_method(int method,gid_t group){
+	int saved;
+	if(method<0)return -1;
+	if(ipcbus_chown(method,(uid_t)-1,group)<0||
+		ipcbus_chmod(method,0610)<0){
+		saved=errno;
+		ipcbus_close(method);
+		errno=saved;
+		return -1;
+	}
 	return 0;
 }
 
@@ -175,7 +198,7 @@ static int on_read(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque){
 	uint64_t end,oldest=d->next,present=0;
 	ipcbus_writer w;
 	(void)bus;
-	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
+	if(!logd_peer_readable(m))return answer(call,-EACCES);
 	if(number(m->value,"cursor",&cursor,0,INT64_MAX)<0||number(m->value,"epoch",&epoch,0,INT64_MAX)<0||
 		number(m->value,"level",&level,0,AUX_LOG_VERBOSE)<0||number(m->value,"pid",&pid,-1,INT_MAX)<0||
 		number(m->value,"since",&since,0,INT64_MAX)<0||number(m->value,"until",&until,0,INT64_MAX)<0)
@@ -228,7 +251,8 @@ static int on_clear(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque)
 	logd*d=opaque;
 	int64_t buffers=7;
 	(void)bus;
-	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
+	if(!logd_peer_control(m)&&!ipcbus_peer_capable(m,CAP_SYSLOG))
+		return answer(call,-EACCES);
 	if(number(m->value,"buffers",&buffers,1,7)<0)return answer(call,-EINVAL);
 	for(unsigned i=0;i<LOGD_RECORDS;i++){
 		logd_slot*s=&d->ring[i];
@@ -294,7 +318,8 @@ static int on_level(int bus,int prop,ipcbus_call*call,const ipcbus_message*m,voi
 	int64_t level;
 	(void)bus;(void)prop;
 	if(!call)return 0;
-	if(!ipcbus_peer_capable(m,CAP_SYSLOG))return answer(call,-EACCES);
+	if(!logd_peer_control(m)&&!ipcbus_peer_capable(m,CAP_SYSLOG))
+		return answer(call,-EACCES);
 	if(!ipcbus_view_int(m->value,&level)||level< -1||level>AUX_LOG_VERBOSE)return answer(call,-EINVAL);
 	if(ipcbus_property_set_view(prop,m->value)<0)return answer(call,-errno);
 	*(int*)opaque=(int)level;
@@ -312,20 +337,35 @@ static int property(logd*d,const char*name,int value,uint32_t flags,void*opaque)
 	int r=ipcbus_create_property(d->bus,AUX_LOG_PATH,name,flags,v,
 		!strcmp(name,"ConsoleLevel")?on_console_level:on_level,opaque);
 	ipcbus_value_free(v);
+	if(r>=0&&(
+		ipcbus_chown(r,(uid_t)-1,
+			flags&IPCBUS_PROP_REVIEW?AUX_SYSLOG_CONTROL_GID:AUX_SYSLOG_GID)<0||
+		ipcbus_chmod(r,flags&IPCBUS_PROP_REVIEW?0660:0440)<0)){
+		int saved=errno;
+		ipcbus_close(r);
+		errno=saved;
+		return -1;
+	}
 	return r;
 }
 
 int logd_open(logd*d){
+	int method;
 	if(logd_boot(d)<0)return -1;
 	if((d->bus=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0||
 		(d->writes=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0)return -1;
 	if(ipcbus_set_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0600)<0||
 		ipcbus_set_mode(d->writes,0111)<0)return -1;
 	if((d->channel=ipcbus_create_channel(d->bus,AUX_LOG_PATH,"Follow"))<0||
-		(d->security_sub=ipcbus_subscribe(d->bus,"/kernel/security","Events",on_security_event,d))<0||
-		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Read",on_read,d)<0||
-		ipcbus_create_method(d->bus,AUX_LOG_PATH,"Clear",on_clear,d)<0||
-		ipcbus_create_method(d->bus,AUX_LOG_PATH,"OpenStream",on_stream,d)<0||
+		ipcbus_chown(d->channel,(uid_t)-1,AUX_SYSLOG_GID)<0||
+		ipcbus_chmod(d->channel,0440)<0||
+		(d->security_sub=ipcbus_subscribe(d->bus,"/kernel/security","Events",on_security_event,d))<0)
+		return -1;
+	if((method=ipcbus_create_method(d->bus,AUX_LOG_PATH,"Read",on_read,d))<0||
+		logd_restrict_method(method,AUX_SYSLOG_GID)<0||
+		(method=ipcbus_create_method(d->bus,AUX_LOG_PATH,"Clear",on_clear,d))<0||
+		logd_restrict_method(method,AUX_SYSLOG_CONTROL_GID)<0||
+		(method=ipcbus_create_method(d->bus,AUX_LOG_PATH,"OpenStream",on_stream,d))<0||
 		property(d,"Level",d->level,IPCBUS_PROP_REVIEW,&d->level)<0||
 		property(d,"ConsoleLevel",d->console_level,IPCBUS_PROP_REVIEW,&d->console_level)<0||
 		property(d,"Capacity",LOGD_RECORDS,IPCBUS_PROP_READONLY,NULL)<0||

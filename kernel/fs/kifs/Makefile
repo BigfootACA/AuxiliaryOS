@@ -21,6 +21,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-role-missing-user \
 	apphost-input-test \
 	test-client-death-two test-client-death \
+	desktop-app-e2e \
 	emulated-input-test \
 	ktest-run desktop-session-test handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \

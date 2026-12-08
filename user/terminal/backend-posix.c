@@ -6,6 +6,8 @@
 #include<pty.h>
 #include<signal.h>
 #include<sys/ioctl.h>
+#include<sys/capability.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -19,6 +21,8 @@ static pid_t terminal_posix_spawn(
 	child=forkpty(master,NULL,NULL,winsize);
 	if(child<0)return -1;
 	if(!child){
+		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,CAP_SYS_ADMIN,0,0)<0)
+			_exit(126);
 		execvp(path,argv);
 		_exit(127);
 	}

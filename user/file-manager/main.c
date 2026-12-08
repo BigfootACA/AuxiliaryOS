@@ -42,7 +42,7 @@ int main(int argc,char**argv){
 		ipcbus_result answer={0};
 		int bus=ipcbus_create(),status=-1;
 		if(bus>=0&&args&&ipcbus_value_set(args,"target",
-			ipcbus_value_string("/tmp/file-manager-e2e-missing"))==0&&
+			ipcbus_value_string("/mnt/file-manager-e2e-missing"))==0&&
 			ipcbus_call_method(bus,"/system/mount","Unmount",args,&answer)==0)
 			status=answer.status;
 		if(status!=-ENOENT)fprintf(stderr,"file-manager app e2e: %s\n",

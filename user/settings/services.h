@@ -133,6 +133,7 @@ typedef struct settings_services{
 	bool secret_migrating;
 	bool blocks_present;
 	bool notifications_present;
+	int refresh_error;
 }settings_services;
 
 extern settings_services*settings_services_state(void);

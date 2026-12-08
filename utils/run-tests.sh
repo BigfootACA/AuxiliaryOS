@@ -4444,7 +4444,7 @@ expect_in "desktop-shell-input" "$LOGDIR/desktop-shell-input.log" \
 	'production mobile launcher input reaches selection, paging and activation'
 
 desktop_app_e2e_initrd=yes
-desktop_app_e2e_args="loglevel=6 desktop_app_e2e=1 rdinit=/bin/desktop-shell-app-principal-selftest poweroff_after_test"
+desktop_app_e2e_args="loglevel=6 desktop_app_e2e=1 poweroff_after_test"
 if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	desktop_app_e2e_args="$desktop_app_e2e_args sec.mode=enforcing"
 fi

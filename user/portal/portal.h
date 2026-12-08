@@ -121,8 +121,6 @@ extern int portal_adb_remember(const char*directory,const char*key);
 extern int portal_adb_trust(int bus,const char*key,bool save);
 extern int32_t portal_notify(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque);
 extern void portal_notify_flush(portal*service);
-extern int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,
-	portal_user_credential*credential);
 extern int portal_credential_resolve_groups(uid_t uid,gid_t gid,
 	const gid_t*groups,size_t group_count,portal_user_credential*credential);
 extern int portal_credential_open(const portal_user_credential*credential,

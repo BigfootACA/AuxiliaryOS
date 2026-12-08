@@ -4,7 +4,6 @@
 #include<ctype.h>
 #include<errno.h>
 #include<fcntl.h>
-#include<pwd.h>
 #include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -46,38 +45,69 @@ struct mount_manager_sysinfo{
 
 void(*mount_manager_ramdisk_test_hook)(const char*target,bool opened);
 
-static int copy_option(char*data,size_t size,size_t*used,const char*option){
-	size_t length=strlen(option);
-	if(!length)return 0;
-	if(*used&&size-*used<2U){errno=ENAMETOOLONG;return -1;}
-	if(!*used&&size<length+1U){errno=ENAMETOOLONG;return -1;}
-	if(*used)data[(*used)++]=',';
-	if(size-*used<length+1U){errno=ENAMETOOLONG;return -1;}
-	memcpy(data+*used,option,length+1U);
-	*used+=length;
-	return 0;
+static bool mount_manager_path_allowed_lexical(const char*path);
+static int mount_manager_normalize_target(
+	const char*path,char*output,size_t output_size
+);
+static void mount_manager_ramdisk_cleanup_created(
+	const char*path,const char*first
+);
+static int mount_manager_ramdisk_target_open(
+	const char*target,const struct toolbox_mount_info*entries,size_t count,
+	bool create,bool require_final,char*normalized,size_t normalized_size,
+	int*dirfd,char*created,size_t created_size
+);
+
+static bool mount_manager_source_allowed(const char*source){
+	return source&&strncmp(source,"/dev/",5U)==0&&
+		mount_manager_target_path_valid(source);
+}
+
+static bool mount_manager_type_allowed(const char*type){
+	static char names[MOUNT_MANAGER_FILESYSTEM_MAX][MOUNT_MANAGER_FILESYSTEM_MAX];
+	int count;
+	if(!type||!type[0]||strchr(type,'/'))return false;
+	count=mount_manager_filesystems("/proc/filesystems",names,
+		MOUNT_MANAGER_FILESYSTEM_MAX);
+	if(count<0)return false;
+	for(int index=0;index<count;index++)
+		if(!strcmp(type,names[index]))return true;
+	return false;
+}
+
+static bool mount_manager_option_forbidden(const char*option){
+	static const char*const forbidden[]={
+		"bind","rbind","remount","move","shared","rshared",
+		"slave","rslave","private","rprivate","unbindable",
+		"runbindable","suid","dev","exec",
+	};
+	for(size_t i=0;i<sizeof(forbidden)/sizeof(*forbidden);i++)
+		if(!strcmp(option,forbidden[i]))return true;
+	return false;
 }
 
 int mount_manager_parse_options(
 	unsigned long*flags,char*data,size_t size,const char*text
 ){
 	char*copy,*save=NULL;
-	size_t used=0;
 	if(!flags||!data||!size){errno=EINVAL;return -1;}
 	*flags=0;
 	data[0]=0;
-	if(!text||!text[0])return 0;
+	if(!text||!text[0]){
+		*flags=MS_NOSUID|MS_NODEV|MS_NOEXEC;
+		return 0;
+	}
 	if(!(copy=strdup(text)))return -1;
 	for(char*option=strtok_r(copy,",",&save);option;
 	    option=strtok_r(NULL,",",&save)){
+		if(mount_manager_option_forbidden(option)){
+			free(copy);errno=EACCES;return -1;
+		}
 		if(!strcmp(option,"defaults")||!strcmp(option,"rw"))continue;
 		if(!strcmp(option,"ro"))*flags|=MS_RDONLY;
 		else if(!strcmp(option,"nosuid"))*flags|=MS_NOSUID;
-		else if(!strcmp(option,"suid"))*flags&=~MS_NOSUID;
 		else if(!strcmp(option,"nodev"))*flags|=MS_NODEV;
-		else if(!strcmp(option,"dev"))*flags&=~MS_NODEV;
 		else if(!strcmp(option,"noexec"))*flags|=MS_NOEXEC;
-		else if(!strcmp(option,"exec"))*flags&=~MS_NOEXEC;
 		else if(!strcmp(option,"sync"))*flags|=MS_SYNCHRONOUS;
 		else if(!strcmp(option,"async"))*flags&=~MS_SYNCHRONOUS;
 		else if(!strcmp(option,"noatime"))*flags|=MS_NOATIME;
@@ -92,13 +122,10 @@ int mount_manager_parse_options(
 		else if(!strcmp(option,"nolazytime"))*flags&=~MS_LAZYTIME;
 		else if(!strcmp(option,"nosymfollow"))*flags|=MS_NOSYMFOLLOW;
 		else if(!strcmp(option,"symfollow"))*flags&=~MS_NOSYMFOLLOW;
-		else if(copy_option(data,size,&used,option)<0){
-			int saved=errno;
-			free(copy),errno=saved;
-			return -1;
-		}
+		else{free(copy);errno=EINVAL;return -1;}
 	}
 	free(copy);
+	*flags|=MS_NOSUID|MS_NODEV|MS_NOEXEC;
 	return 0;
 }
 
@@ -154,9 +181,14 @@ bool mount_manager_target_path_valid(const char*target){
 int mount_manager_validate(
 	const char*source,const char*target,const char*type
 ){
-	if(!source||!source[0]||!mount_manager_target_path_valid(target)||
-	   (type&&strchr(type,'/'))){
+	if(!source||!source[0]||!target||!target[0]||!type||!type[0]){
 		errno=EINVAL;
+		return -1;
+	}
+	if(!mount_manager_source_allowed(source)||
+		!mount_manager_path_allowed_lexical(target)||
+		!mount_manager_type_allowed(type)){
+		errno=EACCES;
 		return -1;
 	}
 	return 0;
@@ -207,19 +239,84 @@ int mount_manager_mount_local(
 ){
 	unsigned long flags=0;
 	char data[TOOLBOX_MOUNT_OPTIONS_MAX];
-	struct stat status;
+	char normalized[TOOLBOX_MOUNT_TARGET_MAX];
+	char created[TOOLBOX_MOUNT_TARGET_MAX];
+	struct stat after,path_after;
+	struct toolbox_mount_info*entries=NULL;
+	size_t count=0;
+	int cwd=-1,dirfd=-1,result,saved;
+	bool mounted=false;
+	created[0]=0;
 	if(mount_manager_validate(source,target,type)<0)return -1;
 	if(mount_manager_parse_options(&flags,data,sizeof(data),options)<0)return -1;
-	if(stat(target,&status)<0){
-		if(errno!=ENOENT||mkdir(target,0755)<0)return -1;
-	}else if(!S_ISDIR(status.st_mode)){errno=ENOTDIR;return -1;}
-	if(mount(source,target,type&&*type?type:NULL,flags,data[0]?data:NULL)<0)return -1;
+	if(mount_manager_normalize_target(
+		target,normalized,sizeof(normalized)
+	)<0)return -1;
+	if(mount_table_snapshot(&entries,&count)<0)return -1;
+	result=mount_manager_ramdisk_target_open(
+		normalized,entries,count,true,true,normalized,sizeof(normalized),&dirfd,
+		created,sizeof(created)
+	);
+	if(result<0)goto fail;
+	if((cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)goto fail;
+	if(fchdir(dirfd)<0)goto fail;
+	if(mount(source,".",type,flags,data[0]?data:NULL)<0)goto fail;
+	mounted=true;
+	if(fstat(dirfd,&after)<0)goto fail;
+	if(lstat(normalized,&path_after)<0||
+		path_after.st_dev!=after.st_dev||path_after.st_ino!=after.st_ino){
+		saved=EBUSY;
+		(void)umount2(".",0);
+		mounted=false;
+		errno=saved;
+		goto fail;
+	}
+	if(fchdir(cwd)<0)goto fail;
+	close(cwd),cwd=-1;
+	close(dirfd),dirfd=-1;
+	free(entries);
 	return 0;
+	fail:
+	saved=errno;
+	if(mounted)(void)umount2(".",0);
+	if(cwd>=0){
+		(void)fchdir(cwd);
+		close(cwd);
+	}
+	if(dirfd>=0)close(dirfd);
+	if(created[0])mount_manager_ramdisk_cleanup_created(normalized,created);
+	free(entries);
+	errno=saved;
+	return -1;
 }
 
 int mount_manager_unmount_local(const char*target){
-	if(!target||!target[0]||target[0]!='/'){errno=EINVAL;return -1;}
-	return umount2(target,0);
+	char normalized[TOOLBOX_MOUNT_TARGET_MAX];
+	int cwd=-1,dirfd=-1,result,saved;
+	if(!mount_manager_path_allowed_lexical(target)){errno=EACCES;return -1;}
+	if(mount_manager_normalize_target(
+		target,normalized,sizeof(normalized)
+	)<0)return -1;
+	result=mount_manager_ramdisk_target_open(
+		normalized,NULL,0,false,true,normalized,sizeof(normalized),&dirfd,
+		NULL,0
+	);
+	if(result<0)return -1;
+	if((cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)goto fail;
+	if(fchdir(dirfd)<0)goto fail;
+	result=umount2(".",0);
+	saved=errno;
+	if(fchdir(cwd)<0&&result==0){result=-1;saved=errno;}
+	close(cwd),cwd=-1;
+	close(dirfd),dirfd=-1;
+	if(result<0)errno=saved;
+	return result;
+	fail:
+	saved=errno;
+	if(cwd>=0){(void)fchdir(cwd);close(cwd);}
+	if(dirfd>=0)close(dirfd);
+	errno=saved;
+	return -1;
 }
 
 static int mount_manager_service_call(const char*name,ipcbus_value*request){
@@ -363,25 +460,13 @@ static bool mount_manager_under_root(const char*path,const char*root){
 	return !strncmp(path,root,length)&&path[length]=='/';
 }
 
-static bool mount_manager_passwd_home(char*home,size_t size){
-	struct passwd pwd,*result=NULL;
-	char buf[1024];
-	int error=getpwuid_r(getuid(),&pwd,buf,sizeof(buf),&result);
-	if(error||!result||!pwd.pw_dir||pwd.pw_dir[0]!='/')return false;
-	if(mount_manager_normalize_target(pwd.pw_dir,home,size)<0)return false;
-	return strcmp(home,"/")!=0;
-}
-
 static bool mount_manager_path_allowed_lexical(const char*path){
 	char normalized[TOOLBOX_MOUNT_TARGET_MAX];
-	char home[TOOLBOX_MOUNT_TARGET_MAX];
 	if(mount_manager_normalize_target(
 		path,normalized,sizeof(normalized)
 	)<0)return false;
 	if(mount_manager_under_root(normalized,"/mnt")||
 	   mount_manager_under_root(normalized,"/media"))return true;
-	if(mount_manager_passwd_home(home,sizeof(home))&&
-	   mount_manager_under_root(normalized,home))return true;
 	return false;
 }
 
@@ -401,18 +486,12 @@ static bool mount_manager_is_mount_point(
 static int mount_manager_ramdisk_root(
 	const char*path,char*root,size_t root_size
 ){
-	char home[TOOLBOX_MOUNT_TARGET_MAX];
 	if(mount_manager_under_root(path,"/mnt")){
 		strlcpy(root,"/mnt",root_size);
 		return 0;
 	}
 	if(mount_manager_under_root(path,"/media")){
 		strlcpy(root,"/media",root_size);
-		return 0;
-	}
-	if(mount_manager_passwd_home(home,sizeof(home))&&
-	   mount_manager_under_root(path,home)){
-		strlcpy(root,home,root_size);
 		return 0;
 	}
 	errno=EACCES;
@@ -461,7 +540,7 @@ static int mount_manager_open_component(
 
 static __attribute__((noinline)) int mount_manager_ramdisk_target_open(
 	const char*target,const struct toolbox_mount_info*entries,size_t count,
-	bool create,char*normalized,size_t normalized_size,int*dirfd,
+	bool create,bool require_final,char*normalized,size_t normalized_size,int*dirfd,
 	char*created,size_t created_size
 ){
 	char path[TOOLBOX_MOUNT_TARGET_MAX];
@@ -509,7 +588,7 @@ static __attribute__((noinline)) int mount_manager_ramdisk_target_open(
 		if(next<0){
 			saved=errno;
 			close(fd);
-			if(saved==ENOENT&&!create){
+			if(saved==ENOENT&&!create&&!require_final){
 				if(normalized)strlcpy(normalized,path,normalized_size);
 				errno=0;
 				return 0;
@@ -539,7 +618,7 @@ bool mount_manager_ramdisk_target_allowed(
 	const char*target,const struct toolbox_mount_info*entries,size_t count
 ){
 	return mount_manager_ramdisk_target_open(
-		target,entries,count,false,NULL,0,NULL,NULL,0
+		target,entries,count,false,false,NULL,0,NULL,NULL,0
 	)==0;
 }
 
@@ -783,7 +862,7 @@ int mount_manager_ramdisk_local(const char*target,const char*size){
 		goto fail;
 	}
 	result=mount_manager_ramdisk_target_open(
-		normalized,entries,count,true,normalized,sizeof(normalized),&dirfd,
+		normalized,entries,count,true,true,normalized,sizeof(normalized),&dirfd,
 		created,sizeof(created)
 	);
 	if(result<0)goto fail;
@@ -803,7 +882,7 @@ int mount_manager_ramdisk_local(const char*target,const char*size){
 	 * resolves from that fd, so a path swap cannot redirect the mount.
 	 */
 	if(fchdir(dirfd)<0)goto fail;
-	if(mount("tmpfs",".","tmpfs",0,options)<0)goto fail;
+	if(mount("tmpfs",".","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,options)<0)goto fail;
 	mounted=true;
 	if(fstat(dirfd,&after)<0)goto fail;
 	{

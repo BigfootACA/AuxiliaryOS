@@ -1,0 +1,24 @@
+name: desktop-app-e2e
+type: service
+description: Shipped desktop app principal end-to-end test
+requires:
+  - base
+  - confd
+  - logd
+  - bootmgrd
+  - mount-manager
+after:
+  - base
+  - confd
+  - logd
+  - bootmgrd
+  - mount-manager
+timeout:
+  starting: 300
+service:
+  mode: once
+  console: path
+  actions:
+    start:
+      command: /usr/bin/desktop-shell-app-principal-selftest
+      user: root

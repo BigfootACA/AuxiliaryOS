@@ -32,6 +32,7 @@
 
 bool test_mode;
 static bool emulated_input_test_mode;
+static bool desktop_app_e2e_mode;
 uint64_t started_ms;
 char**base_environ;
 
@@ -145,6 +146,12 @@ static void boot_completed(mgr_timer*t){
 		else
 			shutdown_exit(1);
 	}
+	else if (desktop_app_e2e_mode) {
+		if (unit_find("desktop-app-e2e"))
+			start_group("desktop-app-e2e");
+		else
+			shutdown_exit(1);
+	}
 	else{
 		bus_sync_activators();
 		start_group("default");
@@ -185,6 +192,14 @@ static void on_change(unit*u){
 			ended = true;
 			shutdown_exit(1);
 		}
+		return;
+	}
+	if (desktop_app_e2e_mode && !ended &&
+	    !strcmp(u->name, "desktop-app-e2e") &&
+	    (u->status == STAT_STARTED || u->status == STAT_STOPPED)) {
+		int code = service_exit_code(u);
+		ended = true;
+		shutdown_exit(code < 0 ? 1 : code);
 		return;
 	}
 	if(!test_mode||ended||strcmp(u->name,"esysmgr-test"))return;
@@ -336,6 +351,7 @@ int esysmgr_applet_main(int argc,char**argv){
 				env[4] = arg_env;
 			}
 		emulated_input_test_mode = !strcmp(argv[1], "--emulated-input-test");
+		desktop_app_e2e_mode = !strcmp(argv[1], "--desktop-app-e2e");
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
 	base_environ=env;

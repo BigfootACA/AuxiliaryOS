@@ -8,6 +8,7 @@
 #include<sys/mount.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
+#include<sys/wait.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -36,6 +37,31 @@ static void terminal_usage(const char*name){
 		"Ctrl+Shift+F searches retained terminal output.\n",
 		name
 	);
+}
+
+static int terminal_app_e2e(void){
+	static char*const arguments[]={
+		"/bin/sh","-c",
+		"mkdir -p /tmp/terminal-e2e-mount && "
+		"mount -t tmpfs tmpfs /tmp/terminal-e2e-mount && "
+		"umount /tmp/terminal-e2e-mount",
+		NULL,
+	};
+	struct winsize size={.ws_col=80,.ws_row=24};
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct data[2]={{0}};
+	pid_t child;
+	int master=-1,status;
+	if(capget(&header,data)<0||!(data[0].effective&(1U<<CAP_SYS_ADMIN))||
+		prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,CAP_SYS_ADMIN,0,0)>0)return 1;
+	child=terminal_posix_backend.spawn(NULL,&master,&size,"/bin/sh",arguments);
+	if(child<0)return 1;
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status)){
+		close(master);
+		return 1;
+	}
+	close(master);
+	return WEXITSTATUS(status);
 }
 
 static int terminal_parse_unsigned(
@@ -113,11 +139,7 @@ static int terminal_parse_options(
 
 int main(int argc,char**argv){
 	if(getenv("AUXILIARYOS_APP_E2E")){
-		struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
-		struct __user_cap_data_struct data[2]={0};
-		if(capget(&header,data)<0||!(data[0].effective&(1U<<CAP_SYS_ADMIN))||
-			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,CAP_SYS_ADMIN,0,0)>0)return 1;
-		return 0;
+		return terminal_app_e2e();
 	}
 	static char*default_arguments[]={"/bin/sh",NULL};
 	terminal_config config={

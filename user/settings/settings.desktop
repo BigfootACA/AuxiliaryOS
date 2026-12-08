@@ -5,5 +5,5 @@ Name[zh_CN]=配置
 Name[zh_TW]=設定
 Exec=/kifs/bin/settings
 Icon=settings
-X-AuxiliaryOS-Capabilities=net_admin;syslog
-X-AuxiliaryOS-Groups=dvfs;backlight;settings
+X-AuxiliaryOS-Capabilities=net_admin
+X-AuxiliaryOS-Groups=dvfs;backlight;settings;syslog;syslog-control

@@ -136,7 +136,7 @@ KIFS_BIN(calculator,calculator)
 KIFS_DESKTOP(calculator,calculator)
 KIFS_BIN(calendar,calendar)
 KIFS_DESKTOP(calendar,calendar)
-KIFS_CAP_FILE(log_viewer, "/bin/log-viewer", OUTDIR, /user/log-viewer.stripped.elf, 0555, UINT64_C(0x400000000), 0, 1)
+KIFS_BIN(log_viewer,log-viewer)
 KIFS_DESKTOP(log_viewer,log-viewer)
 KIFS_BIN(mount_manager,mount-manager)
 KIFS_DESKTOP(mount_manager,mount-manager)
@@ -173,9 +173,11 @@ KIFS_APP(notify-send,desktopd)
 KIFS_APP(imaged,desktopd)
 KIFS_APP(wallpaperd,desktopd)
 KIFS_APP(assistive,desktopd)
-KIFS_CAP_FILE(terminal, "/bin/terminal", OUTDIR, /user/terminal.stripped.elf, 0555, UINT64_C(0x200000), 0, 1)
+KIFS_CAP_FILE(terminal, "/bin/terminal", OUTDIR, /user/terminal.stripped.elf,
+	0555, UINT64_C(0x200000), 0, 1)
 KIFS_DESKTOP(terminal,terminal)
-KIFS_CAP_FILE(settings, "/bin/settings", OUTDIR, /user/settings.stripped.elf, 0555, UINT64_C(0x400001000), 0, 1)
+KIFS_CAP_FILE(settings, "/bin/settings", OUTDIR, /user/settings.stripped.elf,
+	0555, UINT64_C(0x1000), 0, 1)
 KIFS_DESKTOP(settings,settings)
 KIFS_BIN(confmgr,confmgr)
 KIFS_DESKTOP(confmgr,confmgr)
@@ -281,6 +283,9 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"mount:x:" STRINGIFY(AUX_MOUNT_GID) ":\n"
 	"input-control:x:" STRINGIFY(AUX_INPUT_GID) ":\n"
 	"settings:x:" STRINGIFY(AUX_SETTINGS_GID) ":\n"
+	"syslog:x:" STRINGIFY(AUX_SYSLOG_GID) ":\n"
+	"syslog-control:x:" STRINGIFY(AUX_SYSLOG_CONTROL_GID) ":\n"
+	"efi-exec:x:" STRINGIFY(AUX_EFI_EXEC_GID) ":\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"

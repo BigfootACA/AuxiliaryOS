@@ -39,10 +39,12 @@ static void test_options(void){
 	unsigned long flags=0;
 	char data[128];
 	check(mount_manager_parse_options(
-		&flags,data,sizeof(data),"rw,noatime,data=journal"
-	)==0&&(flags&MS_RDONLY)==0&&(flags&MS_NOATIME)&&
-		!strcmp(data,"data=journal"),
-		"generic mount options become flags and filesystem options stay data");
+		&flags,data,sizeof(data),"rw,noatime"
+	)==0&&(flags&MS_RDONLY)==0&&(flags&MS_NOATIME)&&!data[0],
+		"only the supported generic mount options are accepted");
+	check(mount_manager_parse_options(
+		&flags,data,sizeof(data),"data=journal"
+	)<0&&errno==EINVAL,"filesystem-specific mount options are refused");
 	check(mount_manager_parse_options(
 		&flags,data,sizeof(data),"ro,nosuid,nodev,noexec"
 	)==0&&(flags&(MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC))==
@@ -51,13 +53,21 @@ static void test_options(void){
 }
 
 static void test_validation(void){
-	check(mount_manager_validate("/dev/sda1","/mnt", "ext4")==0&&
+	check(mount_manager_validate("/dev/sda1","/mnt/volume", "ext4")==0&&
+		mount_manager_validate("/tmp/source","/etc", "tmpfs")<0&&
+		errno==EACCES&&
 		mount_manager_validate("", "/mnt","ext4")<0&&
 		mount_manager_validate("/dev/sda1","mnt","ext4")<0&&
 		mount_manager_validate("/dev/sda1","/mnt/../etc","ext4")<0&&
 		mount_manager_validate("/dev/sda1","/mnt/..","ext4")<0&&
 		mount_manager_unmount("mnt")<0&&mount_manager_unmount(NULL)<0,
 		"mount requests need a source and an absolute, non-traversing target");
+	{
+		unsigned long flags;
+		char data[32];
+		check(mount_manager_parse_options(&flags,data,sizeof(data),"bind")<0&&
+			errno==EACCES,"mount propagation and bind options are refused");
+	}
 }
 
 static void test_filesystems(void){

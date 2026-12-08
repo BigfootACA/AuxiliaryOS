@@ -3739,8 +3739,12 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	const desktop_shell_launcher_app*app=NULL;
 	uint32_t open;
 	uint64_t birth;
-	if(!program||(!shell_main.wm_attached&&!shell_main.app_e2e))return;
 	int status;
+	if(!program||(!shell_main.wm_attached
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+		&&!shell_main.app_e2e
+#endif
+	))return;
 	for(size_t index=0;index<shell_main.apps.count;index++)
 		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
 			app=&shell_main.apps.items[index];

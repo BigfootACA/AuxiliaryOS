@@ -5,7 +5,6 @@
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>
-#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -20,10 +19,6 @@
 
 static settings_services services;
 static int notifications_subscription=-1;
-
-static const char*settings_cpufreq_root(void){
-	return getenv("AUXILIARYOS_APP_E2E")?"/system/cpufreq":CPUFREQ_ROOT;
-}
 
 settings_services*settings_services_state(void){
 	return &services;
@@ -114,13 +109,20 @@ static void notification_policy_changed(
 	services.dirty|=SETTINGS_DIRTY_NOTIFICATIONS;
 }
 
-static size_t list_path(
+static int list_path(
 	const char*prefix,const char*name,size_t wanted,char*paths,size_t stride
 ){
 	ipcbus_result result={0};
-	size_t found=0;
-	if(services.bus<0||ipcbus_list(services.bus,prefix,&result)<0)return 0;
-	if(result.status>=0)for(size_t index=0;index<ipcbus_view_count(result.value);index++){
+	int found=0;
+	if(services.bus<0){errno=ENOENT;return -1;}
+	if(ipcbus_list(services.bus,prefix,&result)<0)return -1;
+	if(result.status<0){
+		int error=-result.status;
+		ipcbus_result_release(services.bus,&result);
+		errno=error;
+		return -1;
+	}
+	for(size_t index=0;index<ipcbus_view_count(result.value);index++){
 		ipcbus_view item=ipcbus_view_at(result.value,index);
 		const char*path=ipcbus_view_string(ipcbus_view_get(item,"path"),NULL);
 		const char*entry=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
@@ -148,7 +150,7 @@ void settings_services_init(void){
 	if(services.bus<0)return;
 	(void)ipcbus_watch_properties(services.bus,WIRELESS_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_WIFI);
-	(void)ipcbus_watch_properties(services.bus,settings_cpufreq_root(),service_changed,
+	(void)ipcbus_watch_properties(services.bus,CPUFREQ_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
 	(void)ipcbus_watch_properties(services.bus,DEVFREQ_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
@@ -203,7 +205,12 @@ static bool wifi_offers(const char*security){
 
 static bool wifi_discover(void){
 	char paths[1][SETTINGS_WIFI_PATH_MAX];
-	if(!list_path(WIRELESS_ROOT,"State",1,paths[0],sizeof(paths[0])))return false;
+	int found=list_path(WIRELESS_ROOT,"State",1,paths[0],sizeof(paths[0]));
+	if(found<0){
+		if(errno!=ENOENT)services.refresh_error=errno;
+		return false;
+	}
+	if(!found)return false;
 	if(strcmp(services.wifi.path,paths[0])){
 		if(services.wifi_subscription>=0)(void)ipcbus_close(services.wifi_subscription);
 		services.wifi_subscription=-1;
@@ -570,10 +577,13 @@ size_t settings_services_governor_at(
 
 static void dvfs_read(const char*root,bool devfreq,size_t*count){
 	char paths[SETTINGS_DVFS_MAX][SETTINGS_DVFS_PATH_MAX];
-	size_t found;
+	int found;
 	if(services.bus<0||*count>=SETTINGS_DVFS_MAX)return;
-	if(!(found=list_path(root,"Governor",SETTINGS_DVFS_MAX,paths[0],
-		sizeof(paths[0]))))return;
+	found=list_path(root,"Governor",SETTINGS_DVFS_MAX,paths[0],sizeof(paths[0]));
+	if(found<0){
+		if(errno!=ENOENT)services.refresh_error=errno;
+		return;
+	}
 	for(size_t index=0;index<found&&*count<SETTINGS_DVFS_MAX;index++){
 		settings_dvfs_policy*policy=&services.dvfs[*count];
 		const char*name=strrchr(paths[index],'/');
@@ -587,14 +597,18 @@ static void dvfs_read(const char*root,bool devfreq,size_t*count){
 				sizeof(policy->available))<0||
 			read_int(policy->path,"MinFreq",&policy->min)<0||
 			read_int(policy->path,"MaxFreq",&policy->max)<0||
-			read_int(policy->path,"CurFreq",&policy->current)<0)continue;
+			read_int(policy->path,"CurFreq",&policy->current)<0){
+			if(errno!=ENOENT)services.refresh_error=errno;
+			continue;
+		}
 		(*count)++;
 	}
 }
 
 void settings_services_refresh_dvfs(void){
 	services.dvfs_count=0;
-	dvfs_read(settings_cpufreq_root(),false,&services.dvfs_count);
+	services.refresh_error=0;
+	dvfs_read(CPUFREQ_ROOT,false,&services.dvfs_count);
 	dvfs_read(DEVFREQ_ROOT,true,&services.dvfs_count);
 }
 
@@ -623,7 +637,9 @@ static int read_log_ints(void){
 }
 
 void settings_services_refresh_log(void){
+	services.refresh_error=0;
 	services.log_present=services.bus>=0&&read_log_ints()==0;
+	if(!services.log_present&&errno!=ENOENT)services.refresh_error=errno;
 }
 
 int settings_services_set_level(bool console,int level){

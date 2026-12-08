@@ -120,7 +120,7 @@ static const char*mount_manager_ramdisk_error(int error){
 	switch(error){
 	case EFBIG:return _("Size exceeds half of the device memory");
 	case ENOSPC:return _("Too many RAM disks are already mounted");
-	case EACCES:return _("Target must be under /mnt, /media or your home");
+	case EACCES:return _("Target must be under /mnt or /media");
 	case EBUSY:return _("Target is already a mount point");
 	case ELOOP:return _("Target path contains a symbolic link");
 	case ENOTDIR:return _("Target path is not a directory");

@@ -56,65 +56,6 @@ next:
 	return result;
 }
 
-static int portal_credential_status(pid_t pid,uid_t uid,gid_t gid,portal_user_credential*credential){
-	char path[64],*line=NULL;
-	size_t capacity=0;
-	FILE*file;
-	bool found_uid=false,found_gid=false,found_groups=false;
-	if(pid<=0){errno=EINVAL;return -1;}
-	snprintf(path,sizeof(path),"/proc/%d/status",pid);
-	if(!(file=fopen(path,"r")))return -1;
-	while(getline(&line,&capacity,file)>=0){
-		char*value;
-		if(!strncmp(line,"Uid:",4)){
-			unsigned long ids[4];value=line+4;
-			for(unsigned i=0;i<4;i++){
-				while(*value==' '||*value=='\t')value++;
-				char*end;errno=0;ids[i]=strtoul(value,&end,10);
-				if(errno||end==value){errno=EPROTO;goto fail;}
-				value=end;
-			}
-			credential->uid=(uid_t)ids[1];
-			if(ids[1]!=uid){errno=EACCES;goto fail;}
-			found_uid=true;
-		}else if(!strncmp(line,"Gid:",4)){
-			unsigned long ids[4];value=line+4;
-			for(unsigned i=0;i<4;i++){
-				while(*value==' '||*value=='\t')value++;
-				char*end;errno=0;ids[i]=strtoul(value,&end,10);
-				if(errno||end==value){errno=EPROTO;goto fail;}
-				value=end;
-			}
-			credential->gid=(gid_t)ids[1];
-			if(ids[1]!=gid){errno=EACCES;goto fail;}
-			found_gid=true;
-		}else if(!strncmp(line,"Groups:",7)){
-			value=line+7;
-			for(;;){
-				while(*value==' '||*value=='\t')value++;
-				if(!*value||*value=='\n')break;
-				char*end;errno=0;unsigned long group=strtoul(value,&end,10);
-				if(errno||end==value||group>UINT32_MAX){errno=EPROTO;goto fail;}
-				if(credential->group_count==PORTAL_USER_GROUPS_MAX){errno=E2BIG;goto fail;}
-				credential->groups[credential->group_count++]=(gid_t)group;
-				value=end;
-			}
-			found_groups=true;
-		}
-	}
-	if(ferror(file)||!found_uid||!found_gid||!found_groups){if(!errno)errno=EPROTO;goto fail;}
-	free(line);fclose(file);return 0;
-fail:
-	{int saved=errno?:EIO;free(line);fclose(file);errno=saved;return -1;}
-}
-
-int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,portal_user_credential*credential){
-	if(!credential){errno=EINVAL;return -1;}
-	memset(credential,0,sizeof(*credential));
-	if(portal_credential_user(uid,credential)<0)return -1;
-	return portal_credential_status(pid,uid,gid,credential);
-}
-
 int portal_credential_resolve_groups(uid_t uid,gid_t gid,const gid_t*groups,
 	size_t group_count,portal_user_credential*credential){
 	if(!credential||group_count>PORTAL_USER_GROUPS_MAX||

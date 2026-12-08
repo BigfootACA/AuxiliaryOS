@@ -7,8 +7,8 @@
 /*
  * Turns the calling root child into the session app principal: of the
  * supplementary groups only the desktop entry groups in groups, no role,
- * NO_NEW_PRIVS, and of the capabilities only those in granted, kept across
- * exec as ambient ones, which the app's own children inherit.
+ * NO_NEW_PRIVS, and of the capabilities only those in granted. Capabilities
+ * remain non-ambient, so an app must explicitly delegate one to a child.
  * Returns -1 with errno on failure.
  */
 extern int desktop_shell_app_principal(uint64_t granted,uint32_t groups);

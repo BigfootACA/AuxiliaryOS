@@ -5,4 +5,4 @@ Name[zh_CN]=日志查看
 Name[zh_TW]=日誌檢視器
 Exec=/kifs/bin/log-viewer
 Icon=log-viewer
-X-AuxiliaryOS-Capabilities=syslog
+X-AuxiliaryOS-Groups=syslog
