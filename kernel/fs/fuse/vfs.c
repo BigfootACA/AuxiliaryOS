@@ -505,7 +505,6 @@ static int fuse_write_chunk(
 	struct{fuse_out_header header;fuse_write_out body;}out;
 	int r;
 	*done=0;
-	mutex_lock_uninterruptible(&state->node->mapping.size_lock);
 	fuse_inode_change(state->node,true);
 	r=fuse_call(state->super,FUSE_WRITE,state->nodeid,&in,sizeof(in),buffer,amount,&out,sizeof(out),&used);
 	fuse_inode_change(state->node,false);
@@ -516,7 +515,6 @@ static int fuse_write_chunk(
 			file_io_advance(fo,pos,*done);
 		}
 	}
-	mutex_unlock(&state->node->mapping.size_lock);
 	return r;
 }
 
@@ -649,10 +647,8 @@ static int fuse_truncate(file*fo,uint64_t size){
 	fuse_file*state=fo->userdata;
 	task*t=task_current();
 	int r=0;
-	mutex_lock_uninterruptible(&state->node->mapping.size_lock);
 	if(t&&t->mm&&t->euid){fuse_inode_invalidate(state->node);r=file_drop_privs_locked(fo);}
 	if(!r)r=fuse_setattr(fo,&in);
-	mutex_unlock(&state->node->mapping.size_lock);
 	return r;
 }
 

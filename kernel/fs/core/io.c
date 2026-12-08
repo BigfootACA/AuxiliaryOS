@@ -75,14 +75,18 @@ int file_write_at(
 	if(fo->url_view)RET(EROFS);
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
+		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		r=fo->ops->write(fo,buff,to_write,&vwrites,&off);
+		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 	}else{
 		if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 		if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
 		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
+		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		r=to_write?file_drop_privs_locked(fo):0;
 		if(!r)r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
+		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
@@ -182,7 +186,9 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		ret=fo->ops->write(fo,buff,to_write,&vwrites,NULL);
+		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 		if(writes)*writes=vwrites;
 		return file_write_sync(fo,vwrites,ret);
 	}
@@ -192,7 +198,9 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
+	if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	if(unlikely((ret=file_drop_privs_locked(fo))!=0)){
+		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 		file_perm_change_end(change);
 		return ret;
 	}
@@ -215,6 +223,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
 done:
 	if(locked)mutex_unlock(&fo->pos_lock);
+	if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 	file_perm_change_end(change);
 	if(writes)*writes=vwrites;
 	return file_write_sync(fo,vwrites,ret);

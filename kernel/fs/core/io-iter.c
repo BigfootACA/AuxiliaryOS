@@ -100,6 +100,7 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		appending=true;
 	}
 	if(write&&!fo->ops&&(r=file_drop_privs_locked(fo)))goto done;
+	if(write&&fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	if(fo->ops){
 		if(write&&fo->ops->write_iter)r=fo->ops->write_iter(fo,iter,io_pos);
 		else if(!write&&fo->ops->read_iter)r=fo->ops->read_iter(fo,iter,io_pos);
@@ -107,6 +108,7 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	}else if(write&&drv->fs_write_iter)r=drv->fs_write_iter(fo,iter,io_pos);
 	else if(!write&&drv->fs_read_iter)r=drv->fs_read_iter(fo,iter,io_pos);
 	else r=bounce_io(fo,iter,io_pos,write);
+	if(write&&fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 	if(appending&&count>iov_iter_count(iter)){
 		off_t end=append_start+(off_t)(count-iov_iter_count(iter));
 		if(pos)*pos=end;
