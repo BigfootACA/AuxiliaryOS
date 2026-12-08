@@ -390,6 +390,138 @@ void test_readonly_shared_managed_file(void){
 	if(fo)file_unref(fo);
 }
 
+struct direct_write_race{
+	file*writer;
+	mm_struct*mm;
+	uintn_t address;
+	uint8_t value;
+	completion*fault_started;
+	int write_result;
+	int fault_result;
+	volatile bool fault_done;
+};
+
+static int direct_write_worker(void*arg){
+	struct direct_write_race*r=arg;
+	r->write_result=file_pwrite(r->writer,PAGE_SIZE+1,&r->value,1);
+	return r->write_result;
+}
+
+static int direct_fault_worker(void*arg){
+	struct direct_write_race*r=arg;
+	task*current=task_current();
+	bool attached=false;
+	if(r->fault_started)complete(r->fault_started);
+	if(!current){
+		r->fault_result=EFAULT;
+		return r->fault_result;
+	}
+	mm_test_attach(current,mm_ref(r->mm));
+	attached=true;
+	fault_info fi={.addr=r->address+PAGE_SIZE+1,
+		.kind=FAULT_TRANSLATION,.user=true};
+	r->fault_result=mm_user_fault(&fi)?0:EFAULT;
+	if(!r->fault_result)
+		r->fault_result=mm_copy_from_user(r->mm,&r->value,
+			r->address+PAGE_SIZE+1,1);
+	if(attached){
+		mm_test_attach(current,NULL);
+		mm_unref(r->mm);
+	}
+	r->fault_done=true;
+	return r->fault_result;
+}
+
+static void direct_write_publication_case(file*fo,file*writer,uintn_t base){
+	struct direct_write_race race={.writer=writer,.value=0xa7};
+	completion entered=completion_initiator("direct-write-entered");
+	completion release=completion_initiator("direct-write-release");
+	completion fault_started=completion_initiator("direct-fault-started");
+	task*write_task=NULL,*fault_task=NULL;
+	int write_code=-1,fault_code=-1,join_error=0;
+	bool released=false;
+	race.address=base;
+	race.mm=mm_new();
+	race.fault_started=&fault_started;
+	if(!race.mm||file_truncate(fo,2*PAGE_SIZE)||
+		mm_map_area(race.mm,base,2*PAGE_SIZE,VM_READ,VM_SHARED,fo,0)!=0){
+		check(false,"create a direct write publication mapping");
+		goto out;
+	}
+	filemap_test_set_write_hooks(&entered,&release);
+	write_task=task_create_kernel_ex("direct-write",direct_write_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!write_task||task_start(write_task)!=0){
+		check(false,"start a direct write publication worker");
+		goto out;
+	}
+	if(selftest_completion_wait(&entered,"direct write reaches publication",
+		__FILE__,__LINE__)){
+		check(false,"wait for direct write publication");
+		goto out;
+	}
+	fault_task=task_create_kernel_ex("direct-fault",direct_fault_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!fault_task||task_start(fault_task)!=0){
+		check(false,"start a direct fault publication worker");
+		goto out;
+	}
+	if(selftest_completion_wait(&fault_started,"direct fault starts",
+		__FILE__,__LINE__)){
+		check(false,"wait for direct fault start");
+		goto out;
+	}
+	for(unsigned i=0;i<1024&&!race.fault_done;i++)task_yield();
+	check(!race.fault_done,"a direct fault waits for atomic write publication");
+	complete(&release);
+	released=true;
+	filemap_test_set_write_hooks(NULL,NULL);
+	if(write_task){
+		join_error|=task_join(write_task,&write_code);
+		write_task=NULL;
+	}
+	if(fault_task){
+		join_error|=task_join(fault_task,&fault_code);
+		fault_task=NULL;
+	}
+	log_info("direct publication results write=%d fault=%d done=%d join=%d",
+		write_code,fault_code,race.fault_done,join_error);
+	check(!join_error&&!write_code&&!fault_code&&race.value==0xa7,
+		"a direct fault sees bytes after atomic write publication");
+out:
+	filemap_test_set_write_hooks(NULL,NULL);
+	if(!released)complete(&release);
+	if(write_task){
+		if(write_task->state!=TASK_NEW)(void)task_join(write_task,NULL);
+		else task_free(write_task);
+	}
+	if(fault_task){
+		if(fault_task->state!=TASK_NEW)(void)task_join(fault_task,NULL);
+		else task_free(fault_task);
+	}
+	if(race.mm)mm_unref(race.mm);
+}
+
+void test_direct_write_publication_race(void){
+	file*tmpfs=NULL,*tmpfs_writer=NULL,*shmem=NULL,*shmem_writer=NULL;
+	if(file_open(NULL,&tmpfs,"/tmp/mm-write-race-test",
+		FILE_RW|FILE_CREATE|FILE_EXCL)==0&&
+		file_open(NULL,&tmpfs_writer,"/tmp/mm-write-race-test",FILE_RW)==0)
+		direct_write_publication_case(tmpfs,tmpfs_writer,0x3a3c0000);
+	else check(false,"open the tmpfs direct-write race fixture");
+	if(shmem_file_create("mm-write-race",PAGE_SIZE,FILE_RW,&shmem)==0){
+		shmem_writer=file_ref(shmem);
+		direct_write_publication_case(shmem,shmem_writer,0x3a3e0000);
+	}else check(false,"open the shmem direct-write race fixture");
+	if(shmem_writer)file_unref(shmem_writer);
+	if(shmem)file_unref(shmem);
+	if(tmpfs_writer)file_unref(tmpfs_writer);
+	if(tmpfs){
+		(void)file_remove(tmpfs);
+		file_unref(tmpfs);
+	}
+}
+
 static bool match_exact_file_mapping(const file*fo,const void*data){
 	return fo==data;
 }

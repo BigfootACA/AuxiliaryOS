@@ -67,6 +67,9 @@ extern int filemap_write_lock(struct address_space*m);
 extern void filemap_write_end_locked(struct address_space*m,uint64_t start,
 	uint64_t end);
 extern void filemap_write_unlock(struct address_space*m);
+#ifdef CONFIG_MM_SELFTEST
+extern void filemap_test_set_write_hooks(completion*entered,completion*release);
+#endif
 /* Publish a write and retire cache/PTE state covering [start,end). */
 extern void filemap_write_end_range(struct address_space*m,uint64_t start,
 	uint64_t end);

@@ -2,6 +2,26 @@
 #include"filemap-private.h"
 #include<kernel/task/cgroup.h>
 
+#ifdef CONFIG_MM_SELFTEST
+static completion*filemap_write_entered;
+static completion*filemap_write_release;
+
+void filemap_test_set_write_hooks(completion*entered,completion*release){
+	filemap_write_entered=entered;
+	filemap_write_release=release;
+}
+
+static void filemap_write_test_pause(void){
+	if(filemap_write_entered){
+		complete(filemap_write_entered);
+		if(filemap_write_release)
+			(void)wait_for_completion_uninterruptible(filemap_write_release);
+	}
+}
+#else
+static void filemap_write_test_pause(void){ }
+#endif
+
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
 	*m=(struct address_space){.size=size,.a_ops=ops};
 	init_rwsem(&m->invalidate_lock);
@@ -204,6 +224,7 @@ int filemap_invalidate(struct address_space*m){
 	unmap_mapping_range(m,0,UINT64_MAX,false);
 	error=discard_from(m,0);
 	up_write(&m->invalidate_lock);
+	filemap_write_test_pause();
 	return error;
 }
 
@@ -260,6 +281,7 @@ int filemap_write_lock(struct address_space*m){
 
 void filemap_write_end_locked(struct address_space*m,uint64_t start,uint64_t end){
 	if(!m||end<=start)return;
+	filemap_write_test_pause();
 	if(end>m->size)m->size=end;
 	uint64_t first=start>>PAGE_SIZE_BITS;
 	uint64_t last=(end-1)>>PAGE_SIZE_BITS;
