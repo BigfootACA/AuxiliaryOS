@@ -1059,6 +1059,7 @@ run_case(){
 		dvfs-smp1|dvfs-smp4)memory=2048;;
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
+		irq-route)memory=512;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
