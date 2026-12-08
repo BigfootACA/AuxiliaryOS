@@ -69,6 +69,12 @@ static void mock_reset(void){
 	mock.next_pid=100;
 }
 
+static size_t mock_service_index(enum desktop_session_service_id service_id){
+	for(size_t index=0;index<mock.child_count;index++)
+		if(mock.service_ids[index]==service_id)return index;
+	return SIZE_MAX;
+}
+
 static pid_t mock_spawn(
 	void*opaque,const char*path,char*const argv[],
 	enum desktop_session_service_id service_id
@@ -408,21 +414,25 @@ static void test_options(void){
 }
 
 static void test_argv_and_optional_service(void){
-	/* The kiosk option is forwarded only to the primary window manager. */
+	size_t shell=SIZE_MAX;
+	/* The kiosk option is forwarded only to the primary shell. */
 	reset_options(&options);
 	options.supervisor_pid=42;
 	options.kiosk[0]='/';strcpy(options.kiosk,"/bin/kiosk-app");
 	options.once=true;
+	mock_reset();
 	check(add_fixture_display(&options,"0",0)==0&&desktop_session_init(
 		&session,&options,&mock_process,&mock_clock,&mock
-	)==0&&desktop_session_start(&session)==0&&mock.argument_counts[0]>0,
-		"kiosk option starts the primary window manager fixture");
-	if(mock.argument_counts[0]>0){
+	)==0&&desktop_session_start(&session)==0&&
+	(shell=mock_service_index(DESKTOP_SESSION_SERVICE_SHELL))!=SIZE_MAX&&
+		mock.argument_counts[shell]>0,
+		"kiosk option starts the primary shell fixture");
+	if(shell!=SIZE_MAX&&mock.argument_counts[shell]>0){
 		bool found=false;
-		for(size_t index=0;index<mock.argument_counts[0];index++)
-			if(!strcmp(mock.arguments[0][index],"--kiosk")&&index+1<mock.argument_counts[0]&&
-				!strcmp(mock.arguments[0][index+1],"/bin/kiosk-app"))found=true;
-		check(found,"primary window manager receives the kiosk program");
+		for(size_t index=0;index<mock.argument_counts[shell];index++)
+			if(!strcmp(mock.arguments[shell][index],"--kiosk")&&index+1<mock.argument_counts[shell]&&
+				!strcmp(mock.arguments[shell][index+1],"/bin/kiosk-app"))found=true;
+		check(found,"primary shell receives the kiosk program");
 	}
 	(void)desktop_session_shutdown(&session);
 	desktop_session_destroy(&session);
