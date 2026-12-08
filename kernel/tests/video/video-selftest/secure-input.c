@@ -245,7 +245,7 @@ void test_window_input_secure_tag(void){
 		spinlock_unlock_irqrestore(&f->client->event_lock,flags);
 		r=window_seat_inject_device_input(
 			f->windowdev.seat,f->win,&manager_input,
-			WINDOW_INPUT_SOURCE_GAMEPAD,&source
+			WINDOW_INPUT_SOURCE_GAMEPAD, &source, false
 		);
 		flags=spinlock_lock_irqsave(&f->client->event_lock);
 		count=f->client->event_count;

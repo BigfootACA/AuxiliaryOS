@@ -624,7 +624,7 @@ int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed){
 
 int window_seat_inject_device_input(
 	window_seat*seat,window*target,const input_event_data*input,
-	uint32_t source_kind,const input_id*source_id
+	uint32_t source_kind, const input_id *source_id, bool allow_unfocused
 ){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	window_seat_batch batch={.seat=seat};
@@ -636,7 +636,12 @@ int window_seat_inject_device_input(
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
 	else if(!window_valid_locked(target,compositor))r=ENOENT;
-	else if(!seat->keyboard_focus_valid||seat->keyboard_focus_id!=target->id)r=EACCES;
+	else if (
+		(!seat->keyboard_focus_valid && !allow_unfocused) ||
+		(seat->keyboard_focus_valid && seat->keyboard_focus_id != target->id)
+	) {
+		r = EACCES;
+	}
 	else if((r=window_seat_window_info_locked(seat,target->id,&target_info))==0){
 		input_event_data injected=*input;
 		injected.synthetic=true;

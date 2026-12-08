@@ -754,6 +754,17 @@ static void test_input_production_authorization(void){
 		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0),
 		"root reaches the focused target through both input methods while ADB shell uses SendInput");
 	mock.count=0;
+	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
+	wm_test_input_caller(&state,0,0,shell,touch,0,0,"shell without focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,0,-EPERM,
+		"shell without focus");
+	mock.count=0;
+	wm_test_focused_id=target;
+	wm_test_input_caller(&state,0,0,shell,touch,-EACCES,0,
+		"shell while app is focused");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EPERM,
+		"shell while app is focused");
+	mock.count=0;
 	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EACCES,"session app");
 	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EACCES,"ordinary caller");
 	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"shell group only");

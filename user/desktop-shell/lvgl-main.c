@@ -4749,11 +4749,19 @@ static int shell_launcher_page_key(shell_state*state,uint16_t code){
 
 static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 	desktop_shell_keyboard_grid_direction direction;
-	size_t selection,page;
-	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP||!state->launcher_open)return 0;
+	size_t selection,page,dock_count=0;
+	bool mobile_home;
+	if(!state)return 0;
+	mobile_home=state->ui_mode==SHELL_MODE_MOBILE&&
+		state->mobile_view==SHELL_MOBILE_HOME;
+	if(!mobile_home&&
+		(state->ui_mode!=SHELL_MODE_DESKTOP||!state->launcher_open))return 0;
 	if(state->ctrl_pressed||state->alt_pressed||state->meta_pressed)return 0;
 	if(code==KEY_ENTER||code==KEY_KPENTER){
 		selection=shell_launcher_selected_app(state);
+		if(selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX&&mobile_home&&
+			state->search_query_length&&state->apps.filtered_count)
+			selection=state->apps.filtered[0];
 		if(selection<state->apps.count)shell_start_app(state->apps.items[selection].program);
 		return 1;
 	}

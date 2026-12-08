@@ -4743,7 +4743,8 @@ int32_t wm_on_send_input(
 		id=status.focused_id;
 	}
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
-	if (status.focused_id != id && (status.focused_id ||
+	if (status.focused_id != id &&
+		(status.focused_id != WINDOW_UAPI_ID_AUTO ||
 		id!=state->shell_window_id||
 		!state->shell_window_birth||target.birth!=state->shell_window_birth||
 		!(target.flags&WINDOW_STATE_VISIBLE)||

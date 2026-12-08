@@ -722,9 +722,20 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			return window_seat_inject_pointer_input(
 				target->device->seat,target->win,&input
 			);
-		return window_seat_inject_device_input(
-			target->device->seat,target->win,&input,source_kind,&source_id
-		);
+		{
+			window_seat_state seat = {
+				.keyboard_focus_id = WINDOW_UAPI_ID_AUTO,
+			};
+			bool allow_unfocused = target->role == WINDOW_ROLE_SHELL &&
+				!strcmp(target->title, "Desktop Shell") && target->win->visible &&
+				window_seat_get_state(target->device->seat, &seat) == 0 &&
+				seat.keyboard_focus_id == WINDOW_SEAT_TARGET_NONE;
+			return window_seat_inject_device_input(
+				target->device->seat, target->win, &input, source_kind,
+				&source_id,
+				allow_unfocused
+			);
+		}
 	}
 	if(!strcmp(action,"cancelTouches")){
 		if(!target->device||!target->device->seat)RET(ENODEV);

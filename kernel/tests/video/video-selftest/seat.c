@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"video-selftest-private.h"
+#include"../../../ipc/ipcbus/ipcbus-private.h"
+#include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
 #include<sys/window.h>
 #include<stdlib.h>
@@ -37,6 +39,117 @@ static void window_seat_test_reset(window_seat_test_state*state){
 	memzero(state->events,sizeof(state->events));
 }
 
+static int window_seat_test_manager_action(
+	window_client *caller, uint32_t id, uint64_t birth
+)
+{
+	ipcbus_kcall kcall = {.who = {.bus = caller->bus}};
+	window_request request = {
+		.call = &kcall,
+		.device = caller->device,
+		.client = caller,
+	};
+	ipcbus_writer args;
+	const void *data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args, NULL, 0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args, "action");
+	ipcbus_write_string(&args, "injectInput");
+	ipcbus_write_key(&args, "id");
+	ipcbus_write_int(&args, id);
+	ipcbus_write_key(&args, "birth");
+	ipcbus_write_int(&args, (int64_t)birth);
+	ipcbus_write_key(&args, "sourceKind");
+	ipcbus_write_int(&args, WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	ipcbus_write_key(&args, "sourceBustype");
+	ipcbus_write_int(&args, BUS_VIRTUAL);
+	ipcbus_write_key(&args, "sourceVendor");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_key(&args, "sourceProduct");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_key(&args, "sourceVersion");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_key(&args, "inputType");
+	ipcbus_write_int(&args, EV_KEY);
+	ipcbus_write_key(&args, "inputCode");
+	ipcbus_write_int(&args, KEY_A);
+	ipcbus_write_key(&args, "inputValue");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_key(&args, "timestampMs");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_key(&args, "sequence");
+	ipcbus_write_int(&args, 1);
+	ipcbus_write_map_end(&args);
+	r = ipcbus_writer_finish(&args, &data, &length);
+	if (!r) {
+		request.args = ipcbus_view_root(data, length, NULL);
+		r = window_method_manager_action(&request);
+	}
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static bool window_seat_test_production_fallback(
+	window_device *windowdev, window_seat *seat, window *shell, window *app,
+	window_seat_test_state *events
+)
+{
+	static window_client manager, shell_client, app_client, ordinary;
+	window_client *old_clients = windowdev->clients;
+	window_client *old_manager = windowdev->manager;
+	int shell_result,app_result,ordinary_result;
+
+	window_client_init(&manager, windowdev);
+	window_client_init(&shell_client, windowdev);
+	window_client_init(&app_client, windowdev);
+	window_client_init(&ordinary, windowdev);
+	manager.bus = 701;
+	manager.manager = true;
+	manager.listed = true;
+	shell_client.bus = 702;
+	shell_client.id = 2;
+	shell_client.birth = 2;
+	shell_client.window_id = shell->id;
+	shell_client.role = WINDOW_ROLE_SHELL;
+	shell_client.has_window = true;
+	shell_client.listed = true;
+	shell_client.win = shell;
+	memcpy(shell_client.title, "Desktop Shell", sizeof("Desktop Shell"));
+	app_client.bus = 703;
+	app_client.id = 3;
+	app_client.birth = 3;
+	app_client.window_id = app->id;
+	app_client.has_window = true;
+	app_client.listed = true;
+	app_client.win = app;
+	ordinary.bus = 704;
+	ordinary.listed = true;
+	manager.next = &shell_client;
+	shell_client.next = &app_client;
+	app_client.next = NULL;
+	windowdev->clients = &manager;
+	windowdev->manager = &manager;
+	windowdev->seat = seat;
+	window_seat_test_reset(events);
+	shell_result = window_seat_test_manager_action(&manager, shell->id, shell_client.birth);
+	bool shell_delivered = shell_result == 0 && events->count == 1 &&
+		events->events[0].target.config.id == shell->id;
+	window_seat_test_reset(events);
+	app_result = window_seat_test_manager_action(&manager, app->id, app_client.birth);
+	bool app_denied = app_result == EACCES && !events->count;
+	window_seat_test_reset(events);
+	ordinary_result = window_seat_test_manager_action(&ordinary, shell->id, shell_client.birth);
+	windowdev->clients = old_clients;
+	windowdev->manager = old_manager;
+	log_info(
+		"ManagerAction no-focus results shell=%d app=%d ordinary=%d",
+		shell_result,app_result,ordinary_result
+	);
+	return shell_delivered && app_denied && ordinary_result == EPERM;
+}
+
 /*
  * A touch also moves the pointer, which routes pointer events of its own:
  * the touch events alone, in the order they were routed, up to cap.
@@ -69,12 +182,22 @@ static int window_seat_test_input(
 }
 
 void test_window_seat_routing(void){
-	uint8_t output[384]={0};
+	static const window_config shell_config = {
+		.id = 606, .width = 12, .height = 8, .format = FORMAT_RGB888,
+		.opacity = 255, .visible = true, .role = WINDOW_ROLE_SHELL,
+	};
+
+	static uint8_t output[384]={0};
 	window_seat_test_state*routed;
 	window_compositor*compositor=NULL;
 	window_seat*seat=NULL,*duplicate=NULL;
+	static window_device production;
 	window_desktop*primary=NULL,*alternate=NULL;
-	window*bottom=NULL,*top=NULL,*no_focus=NULL,*alternate_window=NULL;
+	window *bottom = NULL;
+	window *top = NULL;
+	window *shell = NULL;
+	window *no_focus = NULL;
+	window *alternate_window = NULL;
 	window*ime_window=NULL;
 	window*overflow_window=NULL;
 	window_seat_state state;
@@ -225,6 +348,7 @@ void test_window_seat_routing(void){
 		)==0&&window_compositor_create(&dev,&compositor)==0&&
 		window_create(compositor,&bottom_config,&bottom)==0&&
 		window_create(compositor,&top_config,&top)==0&&
+		window_create(compositor, &shell_config, &shell) == 0 &&
 		window_compositor_active_desktop(compositor,&primary)==0&&
 		window_desktop_create(compositor,1,&alternate)==0&&
 		window_create_on_desktop(alternate,&alternate_config,&alternate_window)==0&&
@@ -232,6 +356,18 @@ void test_window_seat_routing(void){
 		window_seat_create(compositor,window_seat_test_event,routed,&duplicate)==EEXIST&&!duplicate,
 		"one reusable input seat binds to a window compositor"
 	);
+	memzero(&production, sizeof(production));
+	spinlock_init(&production.clients_lock);
+	production.compositor=compositor;
+	production.seat=seat;
+	check(
+		window_seat_clear_keyboard_focus(seat)==0&&
+		window_seat_test_production_fallback(&production,seat,shell,top,routed),
+		"ManagerAction injectInput routes only the trusted shell without focus"
+	);
+	check(window_destroy(shell)==0,"production shell fixture tears down before routing checks");
+	shell=NULL;
+	window_seat_test_reset(routed);
 	check(
 		window_seat_set_pointer_position(seat,5,2)==0&&routed->count==2&&
 		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
@@ -271,7 +407,7 @@ void test_window_seat_routing(void){
 	check(
 		window_seat_inject_device_input(seat,top,&(input_event_data){
 			.type=EV_ABS,.code=ABS_MT_POSITION_X,.value=100,
-		},WINDOW_INPUT_SOURCE_TOUCHSCREEN,&(input_id){0})==0&&
+		}, WINDOW_INPUT_SOURCE_TOUCHSCREEN, &(input_id){0}, false) == 0 &&
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_DEVICE_INPUT&&
 		routed->events[0].target.config.id==602&&routed->events[0].input.synthetic,
 		"manager raw input injection is marked synthetic"

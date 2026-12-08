@@ -154,7 +154,7 @@ extern int window_seat_gesture_manager_overflow(
 extern int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed);
 extern int window_seat_inject_device_input(
 	window_seat*seat,window*target,const input_event_data*input,
-	uint32_t source_kind,const input_id*source_id
+	uint32_t source_kind, const input_id *source_id, bool allow_unfocused
 );
 /* Route a trusted relative touchpad event through the output seat. */
 extern int window_seat_inject_pointer_input(
