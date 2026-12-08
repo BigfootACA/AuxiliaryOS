@@ -2,6 +2,7 @@
 
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/firmware/efi-variable.h>
 #include<kernel/ns/capable.h>
@@ -209,7 +210,17 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	if(!valid||!cpu->x1)goto done;
 #if defined(__aarch64__)
 	/* The service stub returns to the loader's own caller through x30. */
-	efi_nt_errata_patch(image,cpu->x30);
+	if(!image->nt_errata){
+		char value[8];
+		bool disabled=cmdline_get_value(value,sizeof(value),"efi_nt_errata")&&
+			!strcmp(value,"0");
+		if(disabled){
+			static bool reported;
+			image->nt_errata=true;
+			if(!__atomic_exchange_n(&reported,true,__ATOMIC_RELAXED))
+				log_info("EFI Runtime: NT kernel errata patch disabled by efi_nt_errata=0");
+		}else efi_nt_errata_patch(image,cpu->x30);
+	}
 #endif
 	if(image->boot_exit){
 		mutex_lock_uninterruptible(&image->domain->lock);
