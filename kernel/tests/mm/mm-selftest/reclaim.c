@@ -266,16 +266,16 @@ void test_file_reclaim(void){
 
 void test_shared_file_mapping(void){
 	mm_struct*mm=NULL;
-	file*fo=NULL;
+	file*fo=NULL,*writer=NULL;
 	uintn_t base=0x3a100000;
-	unsigned char initial=0x2a,updated=0x7c,tail=0x91,readback=0;
+	unsigned char initial=0x2a,updated=0x7c,tail=0x91,replaced=0x34,
+		grown=0xa6,readback=0;
 	if(file_open(
 		NULL,&fo,"/dev/mm-shared-map-test",FILE_RW|FILE_CREATE|FILE_EXCL
 	)!=0||file_truncate(fo,PAGE_SIZE+1)!=0||
 		file_write(fo,&initial,sizeof(initial),NULL)!=0||!(mm=mm_new())||
-		mm_map_area(
-		mm,base,PAGE_SIZE+1,VM_READ|VM_WRITE,VM_SHARED,fo,0
-		)!=0){
+		file_open(NULL,&writer,"/dev/mm-shared-map-test",FILE_RW)!=0||
+		mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)!=0){
 		check(false,"create a shared file mapping");
 		goto out;
 	}
@@ -285,12 +285,78 @@ void test_shared_file_mapping(void){
 		mm_copy_to_user(mm,base+PAGE_SIZE,&tail,sizeof(tail))==0&&file_pread(fo,PAGE_SIZE,&readback,sizeof(readback))==0&&readback==tail,
 		"a shared mapping aliases its partial final file page"
 	);
+	check(!file_pwrite(writer,0,&replaced,sizeof(replaced)),
+		"an external tmpfs write retires the mapped folio");
+	readback=0;
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&readback==replaced,
+		"a shared mapping refaults bytes written through another handle");
+	check(!file_truncate(fo,PAGE_SIZE+1),
+		"truncate the shared mapping back to a partial final page");
+	readback=0xff;
+	check(!mm_copy_from_user(mm,&readback,base+PAGE_SIZE+1,sizeof(readback))&&!readback,
+		"a direct shared fault zeroes the partial-page tail after truncate");
+	check(!file_pwrite(writer,PAGE_SIZE+2,&grown,sizeof(grown)),
+		"an external write grows the direct shared mapping");
+	readback=0;
+	check(!mm_copy_from_user(mm,&readback,base+PAGE_SIZE+2,sizeof(readback))&&readback==grown,
+		"a regrown direct mapping refaults new bytes instead of stale folios");
 	out:
 	if(mm)mm_unref(mm);
+	if(writer)file_unref(writer);
 	if(fo){
 		(void)file_remove(fo);
 		file_unref(fo);
 	}
+}
+
+struct managed_file_fixture{
+	struct address_space mapping;
+	uint8_t value;
+};
+
+static int managed_file_read_folio(struct address_space*m,folio*f){
+	struct managed_file_fixture*fixture=m?m->private:NULL;
+	if(!fixture||!f)return EINVAL;
+	memset(page_to_virt(f),fixture->value,PAGE_SIZE);
+	return 0;
+}
+
+static const struct address_space_operations managed_file_aops={
+	.read_folio=managed_file_read_folio,
+};
+
+void test_managed_file_mapping(void){
+	struct managed_file_fixture fixture={.value=0x5d};
+	file*fo=NULL;
+	mm_struct*mm=NULL;
+	uintn_t base=0x3a380000;
+	unsigned char readback=0;
+	filemap_init(&fixture.mapping,&managed_file_aops,PAGE_SIZE);
+	fixture.mapping.private=&fixture;
+	fo=file_new();
+	if(fo){
+		fo->flags=FILE_READ;
+		fo->f_mapping=&fixture.mapping;
+	}
+	if(!fo||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,
+		VM_PRIVATE,fo,0)!=0){
+		check(false,"create a managed page-cache file mapping");
+		goto out;
+	}
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==fixture.value,
+		"a private VMA faults through the managed file-map path");
+	check(!mm_unmap_area(mm,base,PAGE_SIZE)&&
+		!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0)&&
+		!mm_copy_from_user(mm,&readback,base,sizeof(readback)),
+		"a second private VMA faults through the managed file-map path");
+	check(!filemap_truncate(&fixture.mapping,0)&&
+		mm_copy_from_user(mm,&readback,base,sizeof(readback))!=0,
+		"managed reverse-map invalidation removes a truncated PTE");
+	out:
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	filemap_destroy(&fixture.mapping);
 }
 
 static bool match_exact_file_mapping(const file*fo,const void*data){
