@@ -355,6 +355,25 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	unmap_run(mm,run_start,run,n);
 }
 
+void unmap_file_area_locked(
+	mm_struct*mm,vm_area*a,uintn_t start,uintn_t end,bool even_cows
+){
+	if(!mm||!a)return;
+	start=round_down(start,PAGE_SIZE);
+	end=round_up(end,PAGE_SIZE);
+	for(uintn_t va=start;va<end;va+=PAGE_SIZE){
+		uint8_t level;
+		table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
+		if(!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
+		page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
+		if(!even_cows&&has_bit(a->flags,VM_PRIVATE)&&p&&
+			!(p->flags&PAGE_FLAG_FILECACHE))continue;
+		vm_area cut=*a;
+		cut.start=va,cut.end=va+PAGE_SIZE;
+		unmap_area_pages(mm,&cut);
+	}
+}
+
 static void free_area(mm_struct*mm,vm_area*a){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);

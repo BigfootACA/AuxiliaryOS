@@ -125,6 +125,9 @@ struct mm_notifier;
 #if defined(HAVE_list)&&defined(HAVE_uintn_t)&&defined(HAVE_off_t)&&defined(HAVE_file)
 struct vm_area{
 	list node;
+	/* Reverse mapping link for managed file page-cache mappings. */
+	list file_node;
+	struct mm_struct*file_mm;
 	avl_node index;
 	// page aligned, end is exclusive
 	uintn_t start;

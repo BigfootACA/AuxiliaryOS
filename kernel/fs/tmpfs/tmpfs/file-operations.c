@@ -9,6 +9,21 @@ static const char zero_page[PAGE_SIZE];
 
 static fs_driver devtmpfs_driver;
 
+static int tmpfs_read_folio(struct address_space*m,folio*f){
+	tmpfs_node*n=m?m->private:NULL;
+	page*p;
+	if(!n||!f)return EINVAL;
+	if(f->index*PAGE_SIZE>=n->size)return ENXIO;
+	p=tmpfs_node_page(n,f->index*PAGE_SIZE,false);
+	if(p)memcpy(page_to_virt(f),page_to_virt(p),PAGE_SIZE);
+	else memzero(page_to_virt(f),PAGE_SIZE);
+	return 0;
+}
+
+const struct address_space_operations tmpfs_filemap_aops={
+	.read_folio=tmpfs_read_folio,
+};
+
 static int tmpfs_close(file*fo){
 	tmpfs_node*n;
 	if(unlikely(!fo))RET(EINVAL);
@@ -133,13 +148,9 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	spinlock_lock(&sb->lock);
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
+	if(done)filemap_invalidate(&n->mapping);
 	file_io_advance(fo,pos,done);
 	return done?0:r;
-}
-
-static bool same_tmpfs_mapping(const file*mapped,const void*data){
-	const file*source=data;
-	return mapped&&source&&mapped->fs==source->fs&&mapped->userdata==source->userdata;
 }
 
 static int tmpfs_truncate(file*fo,uint64_t size){
@@ -159,11 +170,7 @@ static int tmpfs_truncate(file*fo,uint64_t size){
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	if(size<old_size){
-		(void)mm_invalidate_file_mappings(same_tmpfs_mapping,fo);
-		uint64_t boundary=round_up((uint64_t)size,(uint64_t)PAGE_SIZE);
-		(void)mm_invalidate_private_file_mappings_after(same_tmpfs_mapping,fo,boundary);
-	}
+	filemap_truncate(&n->mapping,size);
 	return 0;
 }
 

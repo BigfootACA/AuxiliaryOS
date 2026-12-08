@@ -35,6 +35,11 @@
 #include<kernel/task/signal.h>
 #include<kernel/mm/swap.h>
 #include<kernel/mm/tlb.h>
+#include<kernel/mm/filemap.h>
+
+static inline struct address_space*vma_file_mapping(const vm_area*a){
+	return a&&a->backing?a->backing->f_mapping:NULL;
+}
 
 /*
  * Walking a region a page at a time, where to look next once va found no
@@ -77,6 +82,10 @@ extern int mm_notifier_register_locked(mm_struct*mm,mm_notifier*subscription);
 extern int mm_notify_begin_locked(mm_struct*mm,mm_invalidation*range,uintn_t start,uintn_t end,mm_invalidation_event event);
 extern void mm_notify_end_locked(mm_invalidation*range);
 extern int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared);
+extern void unmap_file_area_locked(mm_struct*mm,vm_area*a,uintn_t start,
+	uintn_t end,bool even_cows);
 extern uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t length);
+extern void vma_file_link(mm_struct*mm,vm_area*a);
+extern void vma_file_unlink(vm_area*a);
 
 #endif

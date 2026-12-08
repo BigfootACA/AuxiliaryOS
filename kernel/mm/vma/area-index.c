@@ -63,10 +63,12 @@ void insert_area_locked(mm_struct*mm,vm_area*area){
 		list_add(&previous->node,&area->node);
 	}else list_obj_insert(&mm->areas,&area->node);
 	avl_insert(&mm->area_index,&area->index,parent,link);
+	vma_file_link(mm,area);
 }
 
 void remove_area_locked(mm_struct*mm,vm_area*area){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==area)mm->lookup_areas[i]=NULL;
+	vma_file_unlink(area);
 	avl_erase(&mm->area_index,&area->index);
 	list_obj_strip(&mm->areas,&area->node);
 }

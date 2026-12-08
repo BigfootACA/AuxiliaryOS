@@ -120,6 +120,7 @@ file*file_new(void){
 	if(!error)error=security_file_alloc(f);
 	if(error){security_file_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	mutex_init(&f->pos_lock,"file-position");
+	mutex_init(&f->size_lock,"file-size");
 	f->f_ra.ra_pages=FILE_RA_MAX_PAGES;
 	f->type=FILE_NORMAL;
 	file_ref(f);

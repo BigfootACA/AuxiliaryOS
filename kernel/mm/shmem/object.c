@@ -67,10 +67,15 @@ typedef struct shmem_object{
 	// SHMEM_SEAL_*, under lock, only ever added to
 	unsigned seals;
 	mempolicy_t*mempolicy;
+	struct address_space mapping;
 }shmem_object;
 
 static const file_operations shmem_file_ops;
 static const file_operations shmem_uncached_ops;
+static int shmem_read_folio(struct address_space*m,folio*f);
+static const struct address_space_operations shmem_filemap_aops={
+	.read_folio=shmem_read_folio,
+};
 static bool shmem_drop_page(page*p,bool from_cache);
 static void shmem_object_release_owned_pages(shmem_object*object);
 
@@ -350,6 +355,7 @@ static void shmem_drop_tail(shmem_object*object,size_t size){
 
 static void shmem_object_destroy(shmem_object*object){
 	if(!object)return;
+	filemap_destroy(&object->mapping);
 	if(object->uncached){
 		for(size_t i=0;i<object->page_slots;i++)if(object->pages[i])
 			cache_inv_data(page_to_virt(object->pages[i]),PAGE_SIZE);
@@ -361,6 +367,22 @@ static void shmem_object_destroy(shmem_object*object){
 	mempolicy_put(object->mempolicy);
 	free(object->pages);
 	free(object);
+}
+
+static int shmem_read_folio(struct address_space*m,folio*f){
+	shmem_object*object=m?m->private:NULL;
+	page*p;
+	if(!object||!f)return EINVAL;
+	spinlock_lock(&object->lock);
+	if(f->index*PAGE_SIZE>=object->size){
+		spinlock_unlock(&object->lock);
+		return ENXIO;
+	}
+	p=shmem_page(object,f->index*PAGE_SIZE,false);
+	if(p)memcpy(page_to_virt(f),shmem_address(object,p,f->index*PAGE_SIZE),PAGE_SIZE);
+	else memzero(page_to_virt(f),PAGE_SIZE);
+	spinlock_unlock(&object->lock);
+	return 0;
 }
 
 static int shmem_close(file*fo){
@@ -436,21 +458,11 @@ static int shmem_write(
 	spinlock_unlock(&object->lock);
 	file_io_advance(fo,pos,done);
 	*writes=done;
+	if(done){
+		filemap_invalidate(&object->mapping);
+		unmap_mapping_range(&object->mapping,0,UINT64_MAX,false);
+	}
 	return 0;
-}
-
-static bool shmem_direct_mapping(const file*mapped,const void*data){
-	return mapped&&mapped==data;
-}
-
-// a mapping of a view onto the object, as a window of IPCBUS shared memory
-static bool shmem_view_mapping(const file*mapped,const void*data){
-	return mapped&&mapped!=data&&mapped->ops&&mapped->ops->mapped_from&&mapped->ops->mapped_from((file*)mapped)==data;
-}
-
-// a mapping of the object itself, or of a view onto it
-static bool shmem_same_mapping(const file*mapped,const void*data){
-	return shmem_direct_mapping(mapped,data)||shmem_view_mapping(mapped,data);
 }
 
 static int shmem_truncate(file*fo,uint64_t size){
@@ -471,19 +483,7 @@ static int shmem_truncate(file*fo,uint64_t size){
 	shmem_drop_tail(object,size);
 	object->size=size;
 	spinlock_unlock(&object->lock);
-	/* Pages cut off must leave every address space, as for a regular file. */
-	if(size<old){
-		(void)mm_invalidate_file_mappings(shmem_same_mapping,fo);
-		(void)mm_invalidate_private_file_mappings_after(
-			shmem_direct_mapping,fo,round_up((uint64_t)size,(uint64_t)PAGE_SIZE)
-		);
-		/*
-		 * A private mapping of a view counts its offsets from where the
-		 * view starts, not in the object: it goes whole, rather than cut
-		 * at the wrong place and keep pages the object no longer has.
-		 */
-		(void)mm_invalidate_private_file_mappings_after(shmem_view_mapping,fo,0);
-	}
+	filemap_truncate(&object->mapping,size);
 	return 0;
 }
 
@@ -702,6 +702,8 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	spinlock_init(&object->refs_lock);
 	object->refs=1;
 	object->size=size;
+	filemap_init(&object->mapping,&shmem_filemap_aops,size);
+	object->mapping.private=object;
 	// a System V segment, or a memfd not asked to be, takes no seals
 	object->seals=SHMEM_SEAL_SEAL;
 	if(unlikely(!(fo=file_new()))){
@@ -709,6 +711,7 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 		RET(ENOMEM);
 	}
 	fo->ops=&shmem_file_ops;
+	fo->f_mapping=&object->mapping;
 	fo->private=object;
 	fo->type=FILE_NORMAL;
 	fo->positional_io=true;

@@ -4,6 +4,7 @@
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
 	*m=(struct address_space){.size=size,.a_ops=ops};
 	init_rwsem(&m->invalidate_lock);
+	m->i_mmap_lock=(spinlock)spinlock_initiator;
 }
 
 int filemap_get_folio(struct address_space*m,uint64_t index,folio**out){
@@ -81,14 +82,19 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 	return 0;
 }
 
-int filemap_fault(struct address_space*m,uint64_t index,folio**out){
+int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out){
 	if(!out)return EINVAL;
 	*out=NULL;
 	if(!m||!m->a_ops||!m->a_ops->read_folio)return EINVAL;
+	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
+	return read_folio(m,index,true,out);
+}
+
+int filemap_fault(struct address_space*m,uint64_t index,folio**out){
+	if(!m||!out)return EINVAL;
 	int error=down_read(&m->invalidate_lock);
 	if(error)return error;
-	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)error=ENXIO;
-	else error=read_folio(m,index,true,out);
+	error=filemap_fault_locked(m,index,out);
 	up_read(&m->invalidate_lock);
 	return error;
 }
@@ -193,6 +199,9 @@ int filemap_truncate(struct address_space*m,uint64_t size){
 		uint64_t old_size=m->size;
 		if(size<old_size){
 			m->size=size;
+			unmap_mapping_range(m,size>>PAGE_SIZE_BITS,UINT64_MAX,false);
+			unmap_mapping_range(m,
+				(size+PAGE_SIZE-1)>>PAGE_SIZE_BITS,UINT64_MAX,true);
 			error=discard_from(m,size>>PAGE_SIZE_BITS);
 		}else if(!(error=discard_from(m,old_size>>PAGE_SIZE_BITS))){
 			m->size=size;

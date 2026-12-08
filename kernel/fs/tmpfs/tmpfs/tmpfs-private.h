@@ -30,6 +30,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/perm.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/mm/filemap.h>
 
 #define TMPFS_HASH_MIN 8
 
@@ -82,6 +83,7 @@ struct tmpfs_node{
 	int64_t birth;
 	uint64_t birth_nsec;
 	file_attribute attributes;
+	struct address_space mapping;
 };
 
 struct tmpfs_super{
@@ -142,6 +144,7 @@ extern int tmpfs_getxattr(file*fo,const char*name,void*value,size_t size,size_t*
 extern int tmpfs_setxattr(file*fo,const char*name,const void*value,size_t size,int flags);
 extern int tmpfs_listxattr(file*fo,char*list,size_t size,size_t*len);
 extern int tmpfs_removexattr(file*fo,const char*name);
+extern const struct address_space_operations tmpfs_filemap_aops;
 extern int tmpfs_get_label(filesystem*fs,char*label,size_t capacity);
 extern int tmpfs_set_label(filesystem*fs,const char*label);
 

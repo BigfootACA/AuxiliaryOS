@@ -6,12 +6,15 @@
 #include<kernel/mm/readahead.h>
 #include<kernel/task/rwsem.h>
 #include<kernel/fs/uio.h>
+#include<kernel/core/spinlock.h>
 
 #ifdef __cplusplus
 extern "C"{
 #endif
 typedef struct page folio;
 struct address_space;
+struct file;
+struct vm_area;
 
 /* Synchronous fills return zero or a positive errno. Buffers start zeroed;
  * fill only bytes before EOF. The core owns the locks and references. */
@@ -25,6 +28,15 @@ struct address_space{
 	/* Only filemap publishes and removes entries; each owns a page reference. */
 	struct xarray i_pages;
 	struct rw_semaphore invalidate_lock;
+	/* VMA reverse mappings, protected by i_mmap_lock. */
+	spinlock i_mmap_lock;
+	list*i_mmap;
+	list*i_mmap_next;
+	struct vm_area*i_mmap_current;
+	bool i_mmap_walking;
+	void*private;
+	/* Filesystem owner used by the generic page-cache fill callback. */
+	struct file*host;
 	const struct address_space_operations*a_ops;
 	uint64_t size;
 	size_t nrpages;
@@ -48,6 +60,11 @@ extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
 /* Returns a locked, referenced order-0 folio. No mm spinlock may be held.
  * A VM caller must revalidate its VMA before installing a PTE. */
 extern int filemap_fault(struct address_space*m,uint64_t index,folio**out);
+/* Caller holds invalidate_lock shared; returns a locked, referenced folio. */
+extern int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out);
+/* Remove PTEs covering inclusive file-page indices. */
+extern void unmap_mapping_range(struct address_space*m,uint64_t first,
+	uint64_t last,bool even_cows);
 /* Pin the next readable folio without locking it across delivery. NULL at EOF. */
 extern int filemap_read_folio(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	size_t length,folio**out,size_t*bytes);

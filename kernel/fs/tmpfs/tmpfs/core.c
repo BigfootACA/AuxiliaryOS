@@ -150,6 +150,7 @@ static void node_free(tmpfs_node*n){
 	list*l,*x;
 	tmpfs_super*sb;
 	if(unlikely(!n))return;
+	filemap_destroy(&n->mapping);
 	sb=n->super;
 	/*
 	 * A directory owns a reference on each child, so releasing it has to
@@ -261,6 +262,8 @@ tmpfs_node*tmpfs_node_new(
 	n->type=type;
 	n->mode=mode;
 	n->ino=ino;
+	filemap_init(&n->mapping,&tmpfs_filemap_aops,0);
+	n->mapping.private=n;
 	spinlock_init(&n->refs_lock);
 	n->refcnt=1;
 	tmpfs_node_touch(n,TMPFS_TIME_ALL);
@@ -473,6 +476,7 @@ tmpfs_node*tmpfs_file_node(file*fo){
 static void attach(file*fo,tmpfs_node*n){
 	// the caller holds sb->lock, or a reference of its own
 	fo->userdata=node_ref(n);
+	fo->f_mapping=n->type==FILE_NORMAL?&n->mapping:NULL;
 	fo->type=n->type;
 	fo->mode=n->mode;
 	fo->rdev=n->rdev;
