@@ -2,14 +2,23 @@
 
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<gui/bus.h>
 #include<gui/wm-protocol.h>
 #include<lvgl.h>
 #include"window-fake.h"
+#include<ipcbus.h>
+#include<errno.h>
+#include<signal.h>
 #include<stdio.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+extern int unsetenv(const char*name);
 
 static unsigned failures;
 static unsigned action_count;
 static window_fake fake;
+static bool confd_up;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -20,6 +29,56 @@ static void check(bool condition,const char*message){
 static void action_clicked(lv_event_t*event){
 	(void)event;
 	action_count++;
+}
+
+static void confd_ready(int bus,int watch,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)watch,(void)userdata;
+	if(message->type==IPCBUS_MSG_UP)confd_up=true;
+}
+
+static void pump_gui_bus(void){
+	for(unsigned index=0;index<20;index++){
+		aux_lv_tick(10);
+		(void)lv_timer_handler();
+		(void)gui_bus_dispatch();
+	}
+}
+
+static pid_t start_confd(void){
+	pid_t child;
+	int bus,watch,status;
+	if((bus=ipcbus_create())<0)return -1;
+	confd_up=false;
+	watch=ipcbus_watch_method(bus,"/system/config","Get",confd_ready,NULL);
+	child=fork();
+	if(child<0){
+		if(watch>=0)ipcbus_close(watch);
+		ipcbus_destroy(bus);
+		return -1;
+	}
+	if(!child){
+		char*const args[]={(char*)"confd",NULL};
+		(void)unsetenv("ESYSMGR_STARTUP_FD");
+		execv("/usr/bin/confd-test",args);
+		_exit(127);
+	}
+	for(unsigned index=0;index<100&&!confd_up;index++){
+		if(waitpid(child,&status,WNOHANG)==child)break;
+		(void)ipcbus_poll(bus,100);
+	}
+	if(watch>=0)ipcbus_close(watch);
+	ipcbus_destroy(bus);
+	if(confd_up)return child;
+	(void)kill(child,SIGTERM);
+	(void)waitpid(child,NULL,0);
+	return -1;
+}
+
+static void stop_confd(pid_t child){
+	if(child>0){
+		(void)kill(child,SIGTERM);
+		(void)waitpid(child,NULL,0);
+	}
 }
 
 static void build_parent(lv_obj_t*screen,lv_obj_t**parent){
@@ -66,6 +125,8 @@ static void test_handheld(window_fake*fake){
 	lv_point_t point;
 	lv_display_t*display;
 	int user_data_marker;
+	shell_prefs saved,prefs,verify;
+	pid_t confd;
 
 	/* Shipped preferences are AUTO and the output firmware may omit formFactor. */
 	fake->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
@@ -75,6 +136,10 @@ static void test_handheld(window_fake*fake){
 	check(window!=NULL,"handheld app-bar fixture creates its window");
 	if(!window)return;
 	client=aux_lv_window_client(window);
+	check(client->caps.form_factor==WINDOW_FORM_FACTOR_UNKNOWN,
+		"handheld fixture starts without a firmware form factor");
+	confd=start_confd();
+	check(confd>0,"start the configuration service for live app-bar updates");
 	(void)aux_m3_theme_init(aux_lv_window_display(window),SHELL_PREFS_THEME_DARK);
 	build_parent(aux_lv_window_screen(window),&parent);
 	bar=aux_m3_app_bar(parent,LV_SYMBOL_LEFT,"Handheld");
@@ -144,9 +209,18 @@ static void test_handheld(window_fake*fake){
 		lv_obj_send_event(action,LV_EVENT_CLICKED,NULL);
 		check(action_count==1,"handheld overflow action still dispatches its callback");
 	}
-	client->caps.form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+	shell_prefs_init(&saved);
+	check(shell_prefs_load(&saved,NULL)==0&&saved.mode==SHELL_PREFS_MODE_AUTO,
+		"read shipped auto mode before live app-bar updates");
+	prefs=saved,prefs.mode=SHELL_PREFS_MODE_DESKTOP;
 	client->caps.width=1920,client->caps.height=1080;
-	(void)aux_m3_app_bar_navigation(bar);
+	client->caps.width_mm=530,client->caps.height_mm=300;
+	check(shell_prefs_save(&prefs,NULL)==0,
+		"write desktop mode for live app-bar updates");
+	shell_prefs_init(&verify);
+	check(shell_prefs_load(&verify,NULL)==0&&verify.mode==SHELL_PREFS_MODE_DESKTOP,
+		"read back desktop mode after the live update");
+	pump_gui_bus();
 	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&
 		lv_obj_get_parent(lv_obj_get_parent(action))==bar,
 		"app bars restore their controls when output mode changes to desktop");
@@ -155,13 +229,18 @@ static void test_handheld(window_fake*fake){
 		lv_obj_get_index(third)<lv_obj_get_index(title)&&
 		lv_obj_get_index(title)<lv_obj_get_index(lv_obj_get_parent(action)),
 		"desktop restoration keeps direct controls before the title and actions");
-	client->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
-	client->caps.width=480,client->caps.height=640;
-	(void)aux_m3_app_bar_navigation(bar);
+	prefs.mode=SHELL_PREFS_MODE_HANDHELD;
+	client->caps.width=1024,client->caps.height=768;
+	client->caps.width_mm=160,client->caps.height_mm=90;
+	check(shell_prefs_save(&prefs,NULL)==0,
+		"write handheld mode for live app-bar updates");
+	pump_gui_bus();
 	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&
 		lv_obj_get_parent(lv_obj_get_parent(action))==panel,
 		"app bars move their controls back to overflow at runtime");
+	(void)shell_prefs_save(&saved,NULL);
 	aux_lv_window_destroy(window);
+	stop_confd(confd);
 }
 
 int main(void){
