@@ -86,8 +86,8 @@ class ScopeDesktop(desktop.Desktop):
             if len(launched) >= number and len(pids) >= number:
                 leader = int(launched[number - 1])
                 descendant = pids[number - 1]
-                self.assert_fixture_scope(descendant)
-                return leader, descendant
+                scope = self.assert_fixture_scope(descendant)
+                return leader, descendant, scope
             if len(launched) >= number:
                 leader = int(launched[number - 1])
                 if re.search(
@@ -117,10 +117,14 @@ class ScopeDesktop(desktop.Desktop):
         output = self.command(
             f"cat /proc/{pid}/cgroup 2>/dev/null || true"
         )
-        if "::/esysmgr/sessions/" not in output:
+        match = re.search(
+            r"(?m)^0::/esysmgr/sessions/([0-9]+)\s*$", output
+        )
+        if not match:
             raise AssertionError(
                 f"detached fixture {pid} escaped its app scope: {output!r}"
             )
+        return match.group(1)
 
     def tap_fixture(self):
         # The fixture follows the eight pinned apps and the first eight
@@ -132,8 +136,14 @@ class ScopeDesktop(desktop.Desktop):
 
     def scope_count(self):
         output = self.command(
-            "find /sys/fs/cgroup/esysmgr/sessions -mindepth 1 "
-            "-maxdepth 1 -type d 2>/dev/null | wc -l"
+            "ls -1 /sys/fs/cgroup/esysmgr/sessions >/tmp/scope-list "
+            "2>/dev/null; status=$?; "
+            "if test $status -eq 0 || test $status -eq 1; then "
+            "count=0; while read name; do case \"$name\" in "
+            "''|*[!0-9]*) ;; *) count=$((count + 1));; esac; "
+            "done </tmp/scope-list; "
+            "echo $count; else false; fi",
+            timeout=20,
         )
         counts = [int(line) for line in output.splitlines()
                   if line.strip().isdigit()]
@@ -141,21 +151,25 @@ class ScopeDesktop(desktop.Desktop):
             raise AssertionError(output)
         return counts[-1]
 
-    def wait_scopes_empty(self):
-        for wait in Wait("app session scopes empty", timeout=20).poll(
+    def wait_scope_removed(self, scope):
+        path = f"/sys/fs/cgroup/esysmgr/sessions/{scope}"
+        for wait in Wait(f"app session scope {scope} removed", timeout=20).poll(
             self.wait_diagnostics
         ):
             self.check_running()
-            count = self.scope_count()
-            if count == 0:
+            output = self.command(
+                f"cat {path}/cgroup.events >/dev/null 2>/dev/null; "
+                "status=$?; if test $status -eq 0; then echo present; "
+                "elif test $status -eq 1; then echo absent; else false; fi",
+                timeout=5
+            )
+            if "absent" in output.splitlines():
                 return
             try:
-                wait.check({**self.wait_diagnostics(), "scope_count": count})
+                wait.check({**self.wait_diagnostics(), "scope": scope})
             except TimeoutError:
                 print(self.command(
-                    "for path in $(find /sys/fs/cgroup/esysmgr/sessions "
-                    "-mindepth 1 -maxdepth 1 -type d 2>/dev/null); do "
-                    "echo $path; cat $path/cgroup.procs 2>/dev/null || true; done"
+                    f"cat {path}/cgroup.procs 2>/dev/null || true"
                 ), flush=True)
                 print(self.command(
                     "logctl -j -u desktop-session 2>/dev/null || true"
@@ -183,14 +197,14 @@ def run(build, output, loops):
         for number in range(1, loops + 1):
             guest.tap_home()
             guest.tap_fixture()
-            launch, descendant = guest.wait_fixture_launch(number)
+            launch, descendant, scope = guest.wait_fixture_launch(number)
             print(
                 f"launch {number}: leader {launch}, descendant {descendant}, "
-                f"scopes {guest.scope_count()}",
+                f"scope {scope} present",
                 flush=True,
             )
             guest.command(f"kill -KILL {launch} 2>/dev/null || true")
-            guest.wait_scopes_empty()
+            guest.wait_scope_removed(scope)
         logs = guest.command(
             "logctl -j -u desktop-session 2>/dev/null || true"
         )

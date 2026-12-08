@@ -15,6 +15,7 @@
 #include<sys/wait.h>
 
 static int marker=-1;
+static int desktop_scope_ready=-1;
 
 static void hup(int number){
 	(void)number;
@@ -33,17 +34,26 @@ static int desktop_scope_child_in_scope(void){
 	return strstr(text,"::/esysmgr/sessions/")?0:1;
 }
 
-static int desktop_scope_fixture(void){
-	int ready[2],flags;
-	pid_t child;
-	char text[32];
+static void desktop_scope_fixture_start(void)__attribute__((constructor));
+
+static void desktop_scope_fixture_start(void){
+	char command[128];
+	char*display;
+	int fd,ready[2];
 	ssize_t length;
-	char signal;
-	if(pipe(ready)<0)return 1;
+	pid_t child;
+	if((fd=open("/proc/self/cmdline",O_RDONLY|O_CLOEXEC))<0)return;
+	length=read(fd,command,sizeof(command)-1U);
+	close(fd);
+	if(length<=0)return;
+	command[length]=0;
+	display=command+strnlen(command,(size_t)length)+1U;
+	if(display>=command+length||strcmp(display,"--display"))return;
+	if(pipe(ready)<0)return;
 	if((child=fork())<0){
 		close(ready[0]);
 		close(ready[1]);
-		return 1;
+		return;
 	}
 	if(!child){
 		close(ready[0]);
@@ -52,29 +62,32 @@ static int desktop_scope_fixture(void){
 			_exit(1);
 		}
 		if(setsid()<0)_exit(1);
-		flags=open("/tmp/desktop-app-scope-pids",
-			O_WRONLY|O_CREAT|O_APPEND,0600);
-		if(flags<0)_exit(1);
-		length=snprintf(text,sizeof(text),"%d\n",(int)getpid());
-		if(length<0||(size_t)length>=sizeof(text)||
-			write(flags,text,(size_t)length)!=length){
-			close(flags);
+		fd=open("/tmp/desktop-app-scope-pids",O_WRONLY|O_CREAT|O_APPEND,0600);
+		if(fd<0)_exit(1);
+		length=snprintf(command,sizeof(command),"%d\n",(int)getpid());
+		if(length<0||(size_t)length>=sizeof(command)||
+			write(fd,command,(size_t)length)!=length){
+			close(fd);
 			_exit(1);
 		}
-		close(flags);
+		close(fd);
 		if(write(ready[1],"r",1)!=1)_exit(1);
 		close(ready[1]);
 		for(;;)pause();
 	}
 	close(ready[1]);
-	if(poll(&(struct pollfd){.fd=ready[0],.events=POLLIN},1,5000)!=1||
-		read(ready[0],&signal,1)!=1||signal!='r'){
-		(void)kill(child,SIGKILL);
-		while(waitpid(child,NULL,0)<0&&errno==EINTR);
-		close(ready[0]);
+	desktop_scope_ready=ready[0];
+}
+
+static int desktop_scope_fixture(void){
+	char signal;
+	if(desktop_scope_ready<0)return 1;
+	if(poll(&(struct pollfd){.fd=desktop_scope_ready,.events=POLLIN},1,5000)!=1||
+		read(desktop_scope_ready,&signal,1)!=1||signal!='r'){
+		close(desktop_scope_ready);
 		return 1;
 	}
-	close(ready[0]);
+	close(desktop_scope_ready);
 	for(;;)pause();
 }
 
