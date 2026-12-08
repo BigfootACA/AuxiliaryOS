@@ -1079,6 +1079,7 @@ run_case(){
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
+		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 		settings)memory=256;;
