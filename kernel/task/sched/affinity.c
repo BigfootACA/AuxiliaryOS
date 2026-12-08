@@ -90,7 +90,19 @@ void sched_task_set_cpuset(task*t,const cpumask_t*mask){
 int sched_cpu_set_exclusive(int index,bool exclusive){
 	if(index<0||index>=(int)SCHED_MAX_CPUS||index>=64)return EINVAL;
 	cpu*target=cpus_virt_map[index];
-	if(!target||target->status!=CPU_RUNNING)return ENODEV;
+	if(!target)return ENODEV;
+	if(exclusive&&target->status!=CPU_RUNNING)return ENODEV;
+	if(exclusive){
+		/* A lent CPU needs somewhere else for unbound host work. */
+		bool peer=false;
+		for(unsigned i=0;i<ARRAYLEN(cpus_virt_map);i++)
+			if(i!=(unsigned)index&&cpus_virt_map[i]&&
+				cpus_virt_map[i]->status==CPU_RUNNING){
+				peer=true;
+				break;
+			}
+		if(!peer)return ENODEV;
+	}
 	sched_lock_acquire();
 	sched_cpu*sc=sched_cpu_get(target);
 	sc->exclusive=exclusive;
@@ -101,7 +113,7 @@ int sched_cpu_set_exclusive(int index,bool exclusive){
 	if(exclusive&&running&&!running->is_idle&&!running->bound_cpu)running->need_resched=true;
 	sched_lock_release();
 	if(exclusive)(void)irq_send_ipi(SCHED_WAKE_SGI,ULL(1)<<index);
-	else cpu_send();
+	else if(target->status==CPU_RUNNING)cpu_send();
 	return 0;
 }
 

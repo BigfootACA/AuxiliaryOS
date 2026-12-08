@@ -114,6 +114,7 @@ void schedule(void){
 	if(unlikely(!sched_is_enabled()))return;
 	sched_wake_expired();
 	prev=task_current();
+	sched_cpu*current_sc=sched_cpu_get(cpu_get_current());
 	cpu*binding=prev?__atomic_load_n(&prev->bound_cpu,__ATOMIC_ACQUIRE):NULL;
 	bool same_cpu=!binding||binding==cpu_get_current();
 	bool eligible=true;
@@ -124,6 +125,11 @@ void schedule(void){
 	}
 	if(!sched_cpu_has_ready_work(cpu_get_current())&&prev&&
 		prev->state==TASK_RUNNING&&same_cpu&&eligible&&
+		/* An exclusive CPU must not retain an unbound task through the
+		 * no-ready-work shortcut.  It has to fall through and select idle. */
+		(!current_sc||
+			!__atomic_load_n(&current_sc->exclusive,__ATOMIC_ACQUIRE)||
+			binding||prev->is_idle)&&
 		!sched_handoff_pending()){
 		prev->slice=TASK_SLICE_DEFAULT;
 		prev->need_resched=false;

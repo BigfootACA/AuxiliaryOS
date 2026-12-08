@@ -47,22 +47,31 @@ static uint64_t running_cpus(bool native){
 /* Firmware keeps IRQs masked on CPU0 for as long as it likes; device
  * interrupts must not wait for it. Per-CPU ones stay: the tick still
  * returns firmware to the kernel whenever it unmasks. */
-static void route_interrupts(bool away){
+static int route_interrupts(bool away){
 	spinlock_lock(&route_lock);
 	bool change=away?!native_domains++:!--native_domains;
 	spinlock_unlock(&route_lock);
-	if(!change)return;
+	if(!change)return 0;
 	/* Service calls block on host I/O; the woken owner must not wait
 	 * for another task's time slice on its CPU. */
-	(void)sched_cpu_set_exclusive(NATIVE_CPU,away);
+	int error=sched_cpu_set_exclusive(NATIVE_CPU,away);
+	if(error){
+		if(away){
+			spinlock_lock(&route_lock);
+			native_domains--;
+			spinlock_unlock(&route_lock);
+		}
+		return error;
+	}
 	unsigned moved=irq_route_all(running_cpus(!away));
 	log_info("%s CPU%u: %u interrupts rerouted",away?"firmware holds":"firmware released",NATIVE_CPU,moved);
+	return 0;
 }
 
 static void release(efi_domain_attachment*attachment){
 	efi_native_domain*native=container_of(attachment,efi_native_domain,attachment);
 	efi_native_serial_destroy(native->serial);
-	route_interrupts(false);
+	(void)route_interrupts(false);
 	free(native);
 }
 
@@ -100,15 +109,21 @@ int efi_native_prepare(efi_domain*domain){
 		free(native);
 		goto done;
 	}
+	if((error=route_interrupts(true))!=0){
+		efi_native_serial_destroy(native->serial);
+		(void)efi_domain_release_region(domain,native->region);
+		free(native);
+		goto done;
+	}
 	native->attachment=(efi_domain_attachment){.key=&native_key,.release=release};
 	if(efi_domain_attachment_install(domain,&native->attachment)!=EFI_SUCCESS){
+		(void)route_interrupts(false);
 		efi_native_serial_destroy(native->serial);
 		(void)efi_domain_release_region(domain,native->region);
 		free(native);
 		error=ECANCELED;
 		goto done;
 	}
-	route_interrupts(true);
 done:
 	mutex_unlock(&domain->lifecycle_lock);
 	return error;

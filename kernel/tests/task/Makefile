@@ -28,6 +28,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/task-review-misc-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-cpu0-lend-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-sdboot-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/seccomp-binding-selftest.c.o
