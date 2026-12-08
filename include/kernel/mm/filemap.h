@@ -16,6 +16,7 @@ typedef struct page folio;
 struct address_space;
 struct file;
 struct vm_area;
+struct cgroup;
 
 /* Synchronous fills return zero or a positive errno. Buffers start zeroed;
  * fill only bytes before EOF. The core owns the locks and references. */
@@ -72,7 +73,8 @@ extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
  * A VM caller must revalidate its VMA before installing a PTE. */
 extern int filemap_fault(struct address_space*m,uint64_t index,folio**out);
 /* Caller holds invalidate_lock shared; returns a locked, referenced folio. */
-extern int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out);
+extern int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out,
+	struct cgroup**limit);
 /* Remove PTEs covering inclusive file-page indices. */
 extern void unmap_mapping_range(struct address_space*m,uint64_t first,
 	uint64_t last,bool even_cows);

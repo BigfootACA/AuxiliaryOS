@@ -39,7 +39,8 @@ void filemap_readahead(struct address_space*m,struct file_ra_state*ra,uint64_t i
 	unsigned nr=0;
 	for(unsigned i=0;i<count;i++){
 		int r=EEXIST;
-		if(!xa_load(&m->i_pages,start+i))r=filemap_add_folio(m,start+i,&batch[nr]);
+		if(!xa_load(&m->i_pages,start+i))
+			r=filemap_add_folio(m,start+i,&batch[nr],NULL);
 		if(!r){
 			memset(page_to_virt(batch[nr++]),0,PAGE_SIZE);
 			continue;

@@ -187,10 +187,13 @@ static int ext_read_folio(struct address_space*m,folio*f){
 	int r=0;
 	if(!node||!f||!(sb=node->sb))return EINVAL;
 	offset=f->index<<PAGE_SIZE_BITS;
-	if(offset>=node->size)return ENXIO;
-	limit=MIN((uint64_t)PAGE_SIZE,node->size-offset);
 	memzero(page_to_virt(f),PAGE_SIZE);
 	mutex_lock(&sb->lock);
+	if(offset>=node->size){
+		r=ENXIO;
+		goto out;
+	}
+	limit=MIN((uint64_t)PAGE_SIZE,node->size-offset);
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	while(done<limit){
 		inside=(size_t)((offset+done)%sb->block_size);

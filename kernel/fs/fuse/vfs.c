@@ -596,7 +596,6 @@ static int fuse_write_chunk(
 	*done=0;
 	fuse_inode_change(state->node,true);
 	r=fuse_call(state->super,FUSE_WRITE,state->nodeid,&in,sizeof(in),buffer,amount,&out,sizeof(out),&used);
-	fuse_inode_change(state->node,false);
 	if(!r){
 		if(used!=sizeof(out)||out.body.size>amount)r=EPROTO;
 		else{
@@ -606,6 +605,7 @@ static int fuse_write_chunk(
 			filemap_write_end_range(fo->f_mapping,(uint64_t)in.offset,end);
 		}
 	}
+	fuse_inode_change(state->node,false);
 	return r;
 }
 

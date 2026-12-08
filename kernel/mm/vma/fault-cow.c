@@ -327,7 +327,7 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 		int r=down_read(&m->invalidate_lock);
 		folio*f=NULL;
 		bool locked=!r;
-		if(locked)r=filemap_fault_locked(m,index,&f);
+		if(locked)r=filemap_fault_locked(m,index,&f,NULL);
 		if(!r){
 			spinlock_lock(&mm->lock);
 			a=find_area_locked(mm,addr);
@@ -386,6 +386,32 @@ static int direct_file_fault_user(mm_struct*mm,uintn_t addr){
 		file_unref(backing);
 		if(r==EAGAIN)continue;
 		return r;
+	}
+}
+
+static int file_fault_user_retry_oom(mm_struct*mm,uintn_t addr,bool write){
+	for(;;){
+		int r=filemap_fault_user(mm,addr,write);
+		if(r!=ENOMEM)return r;
+		bool requester_killed=false,retry=false;
+		int victims=fault_memory_oom(mm,addr,NULL,&requester_killed,&retry);
+		if(requester_killed||!(victims||retry)){
+			signal_raise(SIGKILL,SI_KERNEL,addr);
+			return EINTR;
+		}
+	}
+}
+
+static int direct_file_fault_retry_oom(mm_struct*mm,uintn_t addr){
+	for(;;){
+		int r=direct_file_fault_user(mm,addr);
+		if(r!=ENOMEM)return r;
+		bool requester_killed=false,retry=false;
+		int victims=fault_memory_oom(mm,addr,NULL,&requester_killed,&retry);
+		if(requester_killed||!(victims||retry)){
+			signal_raise(SIGKILL,SI_KERNEL,addr);
+			return EINTR;
+		}
 	}
 }
 
@@ -858,7 +884,7 @@ bool mm_user_fault(fault_info*fi){
 			return false;
 		}
 		spinlock_unlock(&mm->lock);
-		r=filemap_fault_user(mm,fi->addr,fi->write);
+		r=file_fault_user_retry_oom(mm,fi->addr,fi->write);
 		if(r==ENXIO){
 			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
 			return true;
@@ -875,7 +901,7 @@ bool mm_user_fault(fault_info*fi){
 			return false;
 		}
 		spinlock_unlock(&mm->lock);
-		r=direct_file_fault_user(mm,fi->addr);
+		r=direct_file_fault_retry_oom(mm,fi->addr);
 		if(r==ENXIO){
 			signal_raise(SIGBUS,BUS_ADRERR,fi->addr);
 			return true;

@@ -37,7 +37,7 @@ static void published_folio_is_zeroed(struct backing*b){
 	int r;
 	filemap_init(m,&ops,PAGE_SIZE);
 	m->test_folio_fill=0xa5;
-	r=filemap_add_folio(m,0,&added);
+	r=filemap_add_folio(m,0,&added,NULL);
 	expect(b,!r&&added,"publish a new file folio for a cache-only lookup");
 	if(r)goto out;
 	data=page_to_virt(added);

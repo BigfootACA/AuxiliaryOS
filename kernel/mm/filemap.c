@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"filemap-private.h"
+#include<kernel/task/cgroup.h>
 
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
 	*m=(struct address_space){.size=size,.a_ops=ops};
@@ -19,13 +20,21 @@ int filemap_get_folio(struct address_space*m,uint64_t index,folio**out){
 	return *out?0:ENOENT;
 }
 
-int filemap_add_folio(struct address_space*m,uint64_t index,folio**out){
+int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
+	struct cgroup**limit){
 #ifdef CONFIG_FULL_SELFTEST
 	if(m->test_fail_folio)return ENOMEM;
 #endif
 	/* Reclaim can recurse into the filesystem under invalidate_lock. */
 	folio*f=alloc_pages_flags(0,0);
 	if(!f)return ENOMEM;
+	int error=cgroup_memory_charge_page_with_limit(
+		f,CGROUP_MEMORY_FILE,limit
+	);
+	if(error){
+		folio_put(f);
+		return error;
+	}
 #ifdef CONFIG_FULL_SELFTEST
 	if(m->test_folio_fill)memset(page_to_virt(f),m->test_folio_fill,PAGE_SIZE);
 #endif
@@ -34,7 +43,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out){
 	f->mapping=m;
 	f->index=index;
 	f->folio_flags=1UL<<FOLIO_LOCKED;
-	int error=xa_insert(&m->i_pages,index,f);
+	error=xa_insert(&m->i_pages,index,f);
 	if(error){
 		folio_put(f);
 		return error;
@@ -45,7 +54,8 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out){
 	return 0;
 }
 
-static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**out){
+static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**out,
+	struct cgroup**limit){
 	folio*f;
 	int error;
 	for(;;){
@@ -64,7 +74,7 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 			folio_put(f);
 			return error;
 		}
-		error=filemap_add_folio(m,index,&f);
+		error=filemap_add_folio(m,index,&f,limit);
 		if(!error)break;
 		if(error!=EEXIST)return error;
 	}
@@ -83,19 +93,20 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 	return 0;
 }
 
-int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out){
+int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out,
+	struct cgroup**limit){
 	if(!out)return EINVAL;
 	*out=NULL;
 	if(!m||!m->a_ops||!m->a_ops->read_folio)return EINVAL;
 	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
-	return read_folio(m,index,true,out);
+	return read_folio(m,index,true,out,limit);
 }
 
 int filemap_fault(struct address_space*m,uint64_t index,folio**out){
 	if(!m||!out)return EINVAL;
 	int error=down_read(&m->invalidate_lock);
 	if(error)return error;
-	error=filemap_fault_locked(m,index,out);
+	error=filemap_fault_locked(m,index,out,NULL);
 	up_read(&m->invalidate_lock);
 	return error;
 }
@@ -115,7 +126,7 @@ int filemap_read_folio(struct address_space*m,struct file_ra_state*ra,uint64_t p
 			unsigned requested=1+((inside+MIN(span,FILE_RA_MAX_PAGES*PAGE_SIZE)-1)>>PAGE_SIZE_BITS);
 			filemap_readahead(m,ra,index,requested);
 		}
-		error=read_folio(m,index,false,out);
+		error=read_folio(m,index,false,out,NULL);
 		if(!error)*bytes=MIN(span,PAGE_SIZE-inside);
 	}
 	up_read(&m->invalidate_lock);
@@ -212,8 +223,13 @@ int filemap_truncate_locked(struct address_space*m,uint64_t size){
 			unmap_mapping_range(m,
 				(size+PAGE_SIZE-1)>>PAGE_SIZE_BITS,UINT64_MAX,true);
 			error=discard_from(m,size>>PAGE_SIZE_BITS);
-		}else if(!(error=discard_from(m,old_size>>PAGE_SIZE_BITS))){
-			m->size=size;
+		}else{
+			unmap_mapping_range(m,old_size>>PAGE_SIZE_BITS,
+				old_size>>PAGE_SIZE_BITS,false);
+			error=discard_from(m,old_size>>PAGE_SIZE_BITS);
+			if(!error){
+				m->size=size;
+			}
 		}
 	}
 	return error;
