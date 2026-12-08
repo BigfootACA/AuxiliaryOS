@@ -7,6 +7,30 @@
 #define EFI_RETAINED_WRAPPER_SIZE 32
 #define EFI_RETAINED_CONTEXT_OFFSET 16
 #define EFI_RETAINED_ENTRY_OFFSET 24
+#define EFI_RETAINED_PAGE_SIZE 4096
+#define EFI_RETAINED_THUNK_BYTES EFI_RETAINED_PAGE_SIZE
+#define EFI_RETAINED_THUNK_CONSTANTS_OFFSET 0x1c0
+#define EFI_RETAINED_THUNK_VECTORS_OFFSET 0x800
+#define EFI_RETAINED_FAULT_MAGIC_OFFSET 0
+#define EFI_RETAINED_FAULT_COUNT_OFFSET 8
+#define EFI_RETAINED_FAULT_SLOT_OFFSET 16
+#define EFI_RETAINED_FAULT_CURRENT_EL_OFFSET 24
+#define EFI_RETAINED_FAULT_ESR_OFFSET 32
+#define EFI_RETAINED_FAULT_ELR_OFFSET 40
+#define EFI_RETAINED_FAULT_FAR_OFFSET 48
+#define EFI_RETAINED_FAULT_SPSR_OFFSET 56
+#define EFI_RETAINED_FAULT_SCTLR_OFFSET 64
+#define EFI_RETAINED_FAULT_TTBR0_OFFSET 72
+#define EFI_RETAINED_FAULT_TTBR1_OFFSET 80
+#define EFI_RETAINED_FAULT_TCR_OFFSET 88
+#define EFI_RETAINED_FAULT_MAIR_OFFSET 96
+#define EFI_RETAINED_FAULT_VBAR_OFFSET 104
+#define EFI_RETAINED_FAULT_SP_OFFSET 112
+#define EFI_RETAINED_FAULT_TPIDRRO_OFFSET 120
+#define EFI_RETAINED_FAULT_RESET_OFFSET 128
+#define EFI_RETAINED_FAULT_COLD_RESET_OFFSET 136
+#define EFI_RETAINED_FAULT_PARK_OFFSET 144
+#define EFI_RETAINED_FAULT_X_OFFSET 152
 
 #ifndef _ASM_FILE
 #include<efi/efi_spec.h>
@@ -60,7 +84,6 @@ typedef enum efi_retained_reset_conduit{
 #define EFI_RETAINED_VARIABLE_MAX (64U*1024U)
 #define EFI_RETAINED_NAME_CHARACTERS 256U
 #define EFI_RETAINED_MEMORY_DESCRIPTOR_VERSION 1U
-#define EFI_RETAINED_PAGE_SIZE 4096U
 #define EFI_RETAINED_OPTIONAL_POINTER 1U
 
 typedef efi_clock_snapshot efi_retained_clock;
@@ -79,6 +102,29 @@ typedef struct efi_retained_event{
 	uintn_t context;
 }efi_retained_event;
 
+typedef struct efi_retained_fault{
+	uint64_t magic;
+	uint64_t count;
+	uint64_t slot;
+	uint64_t current_el;
+	uint64_t esr;
+	uint64_t elr;
+	uint64_t far;
+	uint64_t spsr;
+	uint64_t sctlr;
+	uint64_t ttbr0;
+	uint64_t ttbr1;
+	uint64_t tcr;
+	uint64_t mair;
+	uint64_t vbar;
+	uint64_t sp;
+	uint64_t tpidrro;
+	uint64_t reset;
+	uint64_t cold_reset;
+	uint64_t park;
+	uint64_t x[31];
+}efi_retained_fault;
+
 typedef struct efi_retained_fixup{
 	uintn_t address;
 	uintn_t original;
@@ -92,6 +138,7 @@ typedef struct efi_retained_image_header{
 }efi_retained_image_header;
 
 typedef struct efi_retained_state{
+	efi_retained_fault fault;
 	uint32_t lock;
 	efi_retained_phase phase;
 	efi_retained_clock clock;
@@ -123,6 +170,11 @@ typedef struct efi_retained_state{
 
 static_assert(sizeof(efi_retained_image_header)==EFI_RETAINED_WRAPPER_SIZE,"runtime image header ABI");
 static_assert(sizeof(efi_retained_variable)%sizeof(uint64_t)==0,"runtime variable record alignment");
+static_assert(offsetof(efi_retained_fault,magic)==0,"runtime fault magic ABI");
+static_assert(offsetof(efi_retained_fault,count)==8,"runtime fault count ABI");
+static_assert(offsetof(efi_retained_fault,reset)==128,"runtime fault reset ABI");
+static_assert(offsetof(efi_retained_fault,park)==144,"runtime fault park ABI");
+static_assert(offsetof(efi_retained_fault,x)==152,"runtime fault registers ABI");
 
 extern efi_status efi_retained_dispatch(
 	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t unused,efi_retained_method method,efi_retained_state*state

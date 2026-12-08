@@ -45,6 +45,9 @@
 #define KEXEC_PROBE_EL2_MAIR_OFFSET (KEXEC_PROBE_EL1_MAIR_OFFSET+8)
 #define KEXEC_PROBE_EL1_VBAR_OFFSET (KEXEC_PROBE_EL2_MAIR_OFFSET+8)
 #define KEXEC_PROBE_EL2_VBAR_OFFSET (KEXEC_PROBE_EL1_VBAR_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_VECTORS_OFFSET (KEXEC_PROBE_EL2_VBAR_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_STATE_OFFSET (KEXEC_PROBE_RUNTIME_VECTORS_OFFSET+8)
+#define KEXEC_PROBE_FAULT_MODE_OFFSET (KEXEC_PROBE_RUNTIME_STATE_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
@@ -118,6 +121,9 @@ typedef struct kexec_physical_probe{
 	uint64_t el2_mair;
 	uint64_t el1_vbar;
 	uint64_t el2_vbar;
+	uint64_t runtime_vectors;
+	uint64_t runtime_state;
+	uint64_t fault_mode;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -154,6 +160,9 @@ static_assert(offsetof(kexec_physical_probe,el1_mair)==KEXEC_PROBE_EL1_MAIR_OFFS
 static_assert(offsetof(kexec_physical_probe,el2_mair)==KEXEC_PROBE_EL2_MAIR_OFFSET,"independent EL2 MAIR ABI");
 static_assert(offsetof(kexec_physical_probe,el1_vbar)==KEXEC_PROBE_EL1_VBAR_OFFSET,"independent EL1 VBAR ABI");
 static_assert(offsetof(kexec_physical_probe,el2_vbar)==KEXEC_PROBE_EL2_VBAR_OFFSET,"independent EL2 VBAR ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_vectors)==KEXEC_PROBE_RUNTIME_VECTORS_OFFSET,"retained Runtime vectors ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_state)==KEXEC_PROBE_RUNTIME_STATE_OFFSET,"retained Runtime state ABI");
+static_assert(offsetof(kexec_physical_probe,fault_mode)==KEXEC_PROBE_FAULT_MODE_OFFSET,"Runtime fault mode ABI");
 static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
 static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
 static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");

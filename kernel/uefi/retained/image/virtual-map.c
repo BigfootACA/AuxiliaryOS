@@ -115,7 +115,7 @@ static bool validate_pointers(efi_retained_state*state){
 		!span_mapped(state,(uintn_t)state,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
 		!span_mapped(state,state->runtime,sizeof(efi_runtime_services),true,false)||
 		!span_mapped(state,state->system,sizeof(efi_system_table),true,false)||
-		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)||
+		!span_mapped(state,state->wrappers,EFI_RETAINED_THUNK_BYTES,true,true)||
 		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
 	)return false;
@@ -170,6 +170,7 @@ static void sync_code(uintn_t start,size_t size){
 static void convert_tables(efi_retained_state*state){
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
+	uint64_t*constants=(void*)(uintn_t)(state->wrappers+EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
 	uintn_t converted=0;
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
@@ -188,6 +189,7 @@ static void convert_tables(efi_retained_state*state){
 	if(system->firmware_vendor&&translate(state,(uintn_t)system->firmware_vendor,&converted))system->firmware_vendor=(void*)converted;
 	if(system->cfg_table&&translate(state,(uintn_t)system->cfg_table,&converted))system->cfg_table=(void*)converted;
 	if(translate(state,(uintn_t)system->runtime_services,&converted))system->runtime_services=(void*)converted;
+	if(translate(state,constants[2],&converted))constants[2]=converted;
 	update_crc(&runtime->header);
 	update_crc(&system->header);
 	__asm__ __volatile__("dsb sy":::"memory");

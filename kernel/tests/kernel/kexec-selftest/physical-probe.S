@@ -311,6 +311,11 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	orr x1, x1, x2
 	msr PROBE_SCTLR, x1
 	isb
+	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
+	cmp x1, #1
+	b.eq .Lprobe_runtime_fault
+	cmp x1, #3
+	b.eq .Lprobe_runtime_fault
 	/* A mapping proposal cannot alter the firmware's cacheability policy.
 	 * Reject this transaction before any virtual-address notification. */
 	add x26, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
@@ -337,6 +342,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
 	cbnz x0, .Lprobe_fail
+	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
+	cmp x1, #2
+	b.eq .Lprobe_runtime_fault
 	/* Use the converted public table, not the former host's dispatcher.
 	 * Thunks, code and state have distinct virtual displacements. */
 	ldr x24, [x19, #KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET]
@@ -424,6 +432,15 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b.ne .Lprobe_fail
 	adr x20, .Lprobe_success
 	b .Lprobe_output
+.Lprobe_runtime_fault:
+	/* The retained vector park mode records the fault and keeps this probe
+	 * stopped for an external dump. A return means the injection failed. */
+	movz x2, #0xdead
+	movk x2, #0xbeef, lsl #16
+	movk x2, #0xdead, lsl #32
+	movk x2, #0xbeef, lsl #48
+	ldr x3, [x2]
+	b .Lprobe_fail
 .Lprobe_fail:
 	adr x20, .Lprobe_failure
 .Lprobe_output:

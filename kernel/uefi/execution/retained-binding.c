@@ -138,6 +138,10 @@ done:
 	return status;
 }
 
+uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding){
+	return binding?efi_retained_vectors(binding->runtime):0;
+}
+
 void efi_execution_retained_release(efi_retained_binding*binding){
 	if(!binding)return;
 	efi_domain*domain=binding->domain;

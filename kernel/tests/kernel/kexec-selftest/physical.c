@@ -33,6 +33,7 @@ typedef struct physical_backend_context{
 static bool normalized_runtime_map;
 static bool physical_el2;
 static bool physical_smc;
+static unsigned runtime_fault_mode;
 static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
 static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
 
@@ -86,6 +87,20 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 	if(!mm_inventory_read_begin(&before))return EBUSY;
 	if(efi_execution_retained_arm(backend->runtime,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS)return EIO;
 	if(!mm_inventory_snapshot_valid(before)||!efi_domain_map_key_current(backend->runtime->domain,key))return EBUSY;
+	if(!physical_el2){
+		uintn_t vectors=efi_execution_retained_vectors(backend->runtime);
+		if(!vectors)return EFAULT;
+		backend->architecture->mmu=(kexec_arm64_mmu){
+			.apply=true,
+			.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF,
+			.vbar=vectors,
+		};
+		backend->probe->runtime_vectors=vectors;
+	}
+	if(runtime_fault_mode)log_info("KEXEC_RUNTIME_FAULT mode=%llu state=%#llx vectors=%#llx",
+		(unsigned long long)backend->probe->fault_mode,
+		(unsigned long long)backend->probe->runtime_state,
+		(unsigned long long)backend->probe->runtime_vectors);
 	efi_retained_state*state=backend->runtime->runtime->state;
 	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
 	for(size_t i=0;i<state->memory_count;i++){
@@ -158,6 +173,12 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	);
 	if(status!=EFI_SUCCESS)goto fail;
 	efi_retained_state*state=runtime->state;
+	probe->runtime_state=mm_pinned_phys(runtime->data);
+	probe->fault_mode=runtime_fault_mode;
+	if(runtime_fault_mode){
+		state->fault.park=1;
+		state->fault.reset=EFI_RETAINED_RESET_UNAVAILABLE;
+	}
 	efi_retained_reset_conduit conduit=physical_el2||physical_smc?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
 	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
@@ -235,6 +256,12 @@ static int kexec_physical_selftest(void){
 	uint64_t el1_tcr=0;
 	efi_retained_binding*runtime=NULL;
 	int error=ENOTSUP;
+	char fault[16];
+	if(cmdline_get_value(fault,sizeof(fault),"kexec_runtime_fault")){
+		if(!strcmp(fault,"before"))runtime_fault_mode=1;
+		else if(!strcmp(fault,"after"))runtime_fault_mode=2;
+		else if(!strcmp(fault,"recursive"))runtime_fault_mode=3;
+	}
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
 	int psci=tree?fdt_node_offset_by_compatible(tree,-1,"arm,psci-0.2"):-1;
@@ -284,6 +311,11 @@ static int kexec_physical_selftest(void){
 	if(!(runtime=prepare_physical_runtime(probe,plan))){
 		error=errno?:ENOMEM;
 		goto done;
+	}
+	if(runtime_fault_mode==3){
+		uint64_t*constants=(void*)((uint8_t*)mm_pinned_data(runtime->runtime->thunks)+
+			EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
+		constants[1]=UINT64_C(0xdead0000);
 	}
 	backend.runtime=runtime;
 	backend.probe=probe;

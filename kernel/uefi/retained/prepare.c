@@ -20,7 +20,8 @@ static const efi_retained_image_header*image_header(void){
 	if(
 		bytes<sizeof(*header)||header->signature!=EFI_RETAINED_IMAGE_SIGNATURE||header->bytes!=bytes||
 		header->methods!=EFI_RETAINED_METHOD_COUNT||bytes>65536||header->wrappers>bytes||
-		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>bytes-header->wrappers
+		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>bytes-header->wrappers||
+		EFI_RETAINED_THUNK_BYTES>bytes-header->wrappers
 	)return NULL;
 	return header;
 }
@@ -45,8 +46,13 @@ efi_retained_runtime*efi_retained_create(void){
 	memcpy(mm_pinned_data(runtime->code),efi_retained_blob_start,header->bytes);
 	memcpy(
 		mm_pinned_data(runtime->thunks),efi_retained_blob_start+header->wrappers,
-		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE
+		EFI_RETAINED_THUNK_BYTES
 	);
+	uint64_t*constants=(void*)((uint8_t*)mm_pinned_data(runtime->thunks)+EFI_RETAINED_THUNK_CONSTANTS_OFFSET);
+	constants[0]=mm_pinned_phys(runtime->thunks);
+	constants[1]=mm_pinned_phys(runtime->data);
+	constants[2]=mm_pinned_phys(runtime->data);
+	constants[3]=0;
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		uint8_t*wrapper=mm_pinned_data(runtime->thunks)+i*EFI_RETAINED_WRAPPER_SIZE;
 		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
@@ -141,6 +147,10 @@ efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_
 uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method){
 	if(!runtime||method>=EFI_RETAINED_METHOD_COUNT)return 0;
 	return runtime->state->wrappers+method*EFI_RETAINED_WRAPPER_SIZE;
+}
+
+uintn_t efi_retained_vectors(efi_retained_runtime*runtime){
+	return runtime?runtime->state->wrappers+EFI_RETAINED_THUNK_VECTORS_OFFSET:0;
 }
 
 efi_status efi_retained_invoke(
