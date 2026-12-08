@@ -110,19 +110,30 @@ static int watchdog_selftest(void){
 	}while(0)
 	#ifdef CONFIG_WATCHDOG_QCOM
 	watchdog_device service={.timeout=15};
+	gunyah_watchdog_effective_state state;
 	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,0}};
-	check(!gunyah_watchdog_start_service(&service,gunyah_mock_call)&&gunyah_mock.count==3);
+	check(!gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)&&
+		state==GUNYAH_WATCHDOG_STATE_ENABLED&&gunyah_mock.count==3);
 	check(gunyah_mock.call[0]==0x86000005&&gunyah_mock.arg1[0]==2&&
 		gunyah_mock.call[1]==0x86000008&&gunyah_mock.arg1[1]==15000&&gunyah_mock.arg2[1]==15000&&
 		gunyah_mock.call[2]==0x86000005&&gunyah_mock.arg1[2]==3);
 	service.running=true;
 	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,0}};
-	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EINVAL&&gunyah_mock.count==1);
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EINVAL&&
+		state==GUNYAH_WATCHDOG_STATE_UNKNOWN&&gunyah_mock.count==1);
 	service.running=false;
+	gunyah_mock=(typeof(gunyah_mock)){.error={0,EIO,0}};
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EIO&&
+		state==GUNYAH_WATCHDOG_STATE_DISABLED&&gunyah_mock.count==2);
+	gunyah_mock=(typeof(gunyah_mock)){.error={0,0,EPERM}};
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EPERM&&
+		state==GUNYAH_WATCHDOG_STATE_DISABLED&&gunyah_mock.count==3);
 	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,EIO,0}};
-	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EIO&&gunyah_mock.count==2);
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EIO&&
+		state==GUNYAH_WATCHDOG_STATE_UNKNOWN&&gunyah_mock.count==2);
 	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,EPERM}};
-	check(gunyah_watchdog_start_service(&service,gunyah_mock_call)==EPERM&&gunyah_mock.count==3);
+	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EPERM&&
+		state==GUNYAH_WATCHDOG_STATE_UNKNOWN&&gunyah_mock.count==3);
 	#endif
 	static const struct{
 		kern_reboot_mode mode;
