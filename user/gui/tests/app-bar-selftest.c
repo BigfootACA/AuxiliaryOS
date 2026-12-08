@@ -57,9 +57,18 @@ static void test_handheld(window_fake*fake){
 		.ops=&window_fake_ops,.ops_opaque=fake,
 	};
 	aux_lv_window*window;
-	lv_obj_t*parent,*bar,*action,*navigation,*panel,*overflow=NULL;
+	lv_obj_t*parent,*bar,*title_bar,*action,*navigation,*panel,*overflow=NULL,*content,*top;
+	lv_obj_t*first,*second,*third;
+	lv_obj_t*title_overflow=NULL;
+	lv_obj_t*hit;
+	lv_area_t area;
+	lv_point_t point;
+	lv_display_t*display;
 
-	fake->caps.form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+	/* Shipped preferences are AUTO and the output firmware may omit formFactor. */
+	fake->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+	fake->caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+	fake->caps.width_mm=160,fake->caps.height_mm=90;
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"handheld app-bar fixture creates its window");
 	if(!window)return;
@@ -67,26 +76,61 @@ static void test_handheld(window_fake*fake){
 	build_parent(aux_lv_window_screen(window),&parent);
 	bar=aux_m3_app_bar(parent,LV_SYMBOL_LEFT,"Handheld");
 	navigation=aux_m3_app_bar_navigation(bar);
-	(void)aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_UP,NULL);
+	first=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_UP,NULL);
+	second=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_RIGHT,NULL);
+	third=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_DOWN,NULL);
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	lv_obj_add_event_cb(action,action_clicked,LV_EVENT_CLICKED,NULL);
+	content=lv_obj_create(parent);
+	lv_obj_set_width(content,LV_PCT(100));
+	lv_obj_set_flex_grow(content,1);
+	lv_obj_set_style_bg_opa(content,LV_OPA_COVER,0);
+	lv_obj_remove_flag(content,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+	display=aux_lv_window_display(window);
+	top=lv_display_get_layer_top(display);
+	title_bar=aux_m3_app_bar(parent,NULL,"Title only");
+	for(int32_t index=0;index<lv_obj_get_child_count(top);index++){
+		lv_obj_t*child=lv_obj_get_child(top,index);
+		if(lv_obj_check_type(child,&lv_button_class)&&
+			lv_obj_has_flag(child,LV_OBJ_FLAG_HIDDEN)){
+			title_overflow=child;
+			break;
+		}
+	}
+	check(title_bar&&title_overflow,
+		"handheld title-only app bars hide their empty overflow tray");
 	panel=lv_obj_get_parent(navigation);
 	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&panel!=bar&&
 		lv_obj_get_parent(lv_obj_get_parent(action))==panel&&
-		lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
+		lv_obj_get_parent(panel)==top&&lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 		"handheld hides the title bar and keeps actions in overflow");
-	for(int32_t index=0;index<lv_obj_get_child_count(parent);index++){
-		lv_obj_t*child=lv_obj_get_child(parent,index);
+	check(lv_obj_get_index(first)<lv_obj_get_index(second)&&
+		lv_obj_get_index(second)<lv_obj_get_index(third),
+		"handheld overflow preserves directly added action order");
+	for(int32_t index=0;index<lv_obj_get_child_count(top);index++){
+		lv_obj_t*child=lv_obj_get_child(top,index);
 		if(lv_obj_check_type(child,&lv_button_class)&&child!=navigation&&child!=action){
 			overflow=child;
 			break;
 		}
 	}
-	check(overflow!=NULL,"handheld app-bar overflow control is exposed");
+	check(overflow!=NULL&&lv_obj_get_parent(content)==parent,
+		"handheld app-bar overflow stays above later app content");
 	if(overflow){
+		lv_obj_update_layout(parent);
+		lv_obj_update_layout(top);
+		lv_obj_get_coords(overflow,&area);
+		point.x=(area.x1+area.x2)/2,point.y=(area.y1+area.y2)/2;
+		hit=lv_indev_search_obj(top,&point);
+		check(hit==overflow,"handheld overflow remains hit-testable above app content");
 		lv_obj_send_event(overflow,LV_EVENT_CLICKED,NULL);
 		check(!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 			"handheld overflow opens the preserved action tray");
+		lv_obj_update_layout(panel);
+		lv_obj_get_coords(action,&area);
+		point.x=(area.x1+area.x2)/2,point.y=(area.y1+area.y2)/2;
+		hit=lv_indev_search_obj(top,&point);
+		check(hit==action,"handheld overflow actions remain hit-testable");
 		lv_obj_send_event(action,LV_EVENT_CLICKED,NULL);
 		check(action_count==1,"handheld overflow action still dispatches its callback");
 	}

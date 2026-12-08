@@ -17,6 +17,8 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t*actions;
 	lv_obj_t*panel;
 	lv_obj_t*overflow;
+	lv_display_t*display;
+	lv_obj_t*layer;
 }aux_m3_app_bar_state;
 
 static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
@@ -25,15 +27,25 @@ static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	gui_window_client*client=window?aux_lv_window_client(window):NULL;
 	shell_prefs prefs;
 	if(!client)return false;
-	if(client->caps.form_factor==WINDOW_FORM_FACTOR_HANDHELD)return true;
-	if(client->caps.form_factor!=WINDOW_FORM_FACTOR_UNKNOWN)return false;
 	shell_prefs_init(&prefs);
-	return shell_prefs_load(&prefs,NULL)==0&&
-		prefs.mode==SHELL_PREFS_MODE_HANDHELD;
+	(void)shell_prefs_load(&prefs,NULL);
+	return shell_prefs_output_is_mobile(
+		(shell_prefs_form_factor)client->caps.form_factor,
+		client->caps.width,client->caps.height,
+		client->caps.width_mm,client->caps.height_mm,prefs.mode
+	);
 }
 
 static void aux_m3_app_bar_deleted(lv_event_t*event){
-	free(lv_event_get_user_data(event));
+	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
+	if(!state)return;
+	/* The display deletes its top layer before its screen. */
+	if(state->display&&state->layer&&
+		lv_display_get_layer_top(state->display)==state->layer){
+		if(state->panel)lv_obj_delete(state->panel);
+		if(state->overflow)lv_obj_delete(state->overflow);
+	}
+	free(state);
 }
 
 static void aux_m3_app_bar_overflow(lv_event_t*event){
@@ -50,9 +62,12 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 	bool controls=false;
 	if(!state||!state->bar||!state->panel)return;
 	/* Applications may add controls directly to the bar, so collect them too. */
-	for(index=(int32_t)lv_obj_get_child_count(state->bar)-1;index>=0;index--){
+	for(index=0;index<(int32_t)lv_obj_get_child_count(state->bar);){
 		child=lv_obj_get_child(state->bar,index);
-		if(child==state->title||child==state->actions)continue;
+		if(child==state->title||child==state->actions){
+			index++;
+			continue;
+		}
 		lv_obj_set_parent(child,state->panel);
 	}
 	if(state->actions&&lv_obj_get_child_count(state->actions)){
@@ -209,7 +224,13 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	if(!(state=calloc(1,sizeof(*state))))return bar;
 	state->bar=bar,state->navigation=navigation_icon?lv_obj_get_child(bar,0):NULL,
 		state->title=label,state->actions=actions;
-	state->panel=lv_obj_create(parent);
+	state->display=lv_obj_get_display(parent);
+	state->layer=state->display?lv_display_get_layer_top(state->display):NULL;
+	if(!state->layer){
+		free(state);
+		return bar;
+	}
+	state->panel=lv_obj_create(state->layer);
 	if(!state->panel){
 		free(state);
 		return bar;
@@ -225,9 +246,15 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	lv_obj_set_style_pad_column(state->panel,aux_m3_dp(4),0);
 	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
 	lv_obj_align(state->panel,LV_ALIGN_TOP_MID,0,aux_m3_dp(52));
-	state->overflow=aux_m3_button(parent,AUX_M3_BUTTON_ICON,LV_SYMBOL_BARS,NULL);
+	state->overflow=aux_m3_button(state->layer,AUX_M3_BUTTON_ICON,LV_SYMBOL_BARS,NULL);
+	if(!state->overflow){
+		lv_obj_delete(state->panel);
+		free(state);
+		return bar;
+	}
 	lv_obj_set_size(state->overflow,aux_m3_dp(48),aux_m3_dp(48));
 	lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_align(state->overflow,LV_ALIGN_TOP_RIGHT,-aux_m3_dp(4),aux_m3_dp(4));
 	(void)aux_lv_set_accessible_name(state->overflow,_("More actions"));
 	lv_obj_add_event_cb(state->overflow,aux_m3_app_bar_overflow,LV_EVENT_CLICKED,state);
@@ -236,6 +263,7 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	lv_obj_set_height(bar,0);
 	lv_obj_set_style_pad_all(bar,0,0);
 	lv_obj_set_user_data(bar,state);
+	aux_m3_app_bar_sync_handheld(state);
 	return bar;
 }
 
