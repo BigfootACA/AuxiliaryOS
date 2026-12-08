@@ -9,6 +9,7 @@
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/fs/metadata.h>
 #include <kernel/fs/perm.h>
 #include <kernel/mm/memory.h>
 #include <kernel/mm/vma.h>
@@ -140,7 +141,7 @@ static void test_nosuid_remount(void)
 	struct vfs_perm_fixture fixture = { 0 };
 	file *image = NULL, *bind_target = NULL, *bind_image = NULL;
 	file *fd_image = NULL, *fd_decoy = NULL, *fd_link = NULL;
-	file *unlink_image = NULL;
+	file *unlink_image = NULL, *rename_source = NULL;
 	exec_image prepared = { 0 };
 	char request_path[FILE_PATH_MAX];
 	char bind_path[FILE_PATH_MAX];
@@ -253,8 +254,15 @@ static void test_nosuid_remount(void)
 		exec_fd = fd_install(file_ref(fd_image), 0, 0);
 		check(exec_fd >= 0,
 			"install the fd-based executable for execveat");
-		check(!file_rename(fd_image, fixture.mount, "fd-image-renamed"),
+		check(!file_open(fixture.mount, &rename_source, "fd-image", FILE_PATH),
+			"open a separate handle to rename the executable");
+		check(rename_source &&
+			!file_rename(rename_source, fixture.mount, "fd-image-renamed"),
 			"rename the executable after opening it");
+		if (rename_source) {
+			file_unref(rename_source);
+			rename_source = NULL;
+		}
 		check(!file_create(fixture.mount, &fd_decoy, "fd-image",
 			FILE_RW | FILE_EXEC, 0755),
 			"create a non-privileged replacement at the original path");
@@ -268,7 +276,7 @@ static void test_nosuid_remount(void)
 			result = syscall_dispatch(SYS_execveat, exec_fd, 0,
 				argv_address, envp_address, AT_EMPTY_PATH, 0);
 			check(result == -EAGAIN && nosuid_setuid && nosuid_file_caps,
-				"execveat on an opened fd keeps the renamed executable identity");
+				"execveat on an opened fd ignores a replaced pathname");
 			check(!file_open(fixture.mount, &unlink_image,
 				"fd-image-renamed", FILE_PATH),
 				"resolve the renamed executable before unlinking it");
@@ -382,6 +390,8 @@ out:
 		file_unref(fd_image);
 	if (unlink_image)
 		file_unref(unlink_image);
+	if (rename_source)
+		file_unref(rename_source);
 	if (bind_image)
 		file_unref(bind_image);
 	if (bind_mounted)
@@ -619,6 +629,15 @@ static void test_readonly_mapping_policy(void)
 		"simulate effective read-only policy while retaining the real descriptor");
 	check(file_mount_flags(mapped) & MS_RDONLY,
 		"the mapping handle observes the effective read-only remount");
+	check(file_chmod(mapped, 0644) == EROFS,
+		"chmod rejects an effectively read-only mount");
+	check(file_chown(mapped, (uid_t)-1, (gid_t)-1) == EROFS,
+		"chown rejects an effectively read-only mount");
+	{
+		file_metadata metadata = { .fields = FILE_METADATA_ACCESS };
+		check(file_set_metadata(mapped, &metadata) == EROFS,
+			"metadata updates reject an effectively read-only mount");
+	}
 	files = fdtable_new();
 	mm = mm_new();
 	if (!files || !mm) {

@@ -53,12 +53,21 @@ int file_check_metadata(file*fo,const file_metadata*metadata){
 }
 
 int file_set_metadata(file*fo,const file_metadata*metadata){
+	bool mount_write=false;
 	int r;
 	if(fo&&fo->url_view)RET(EROFS);
 	if((r=security_inode_setattr(fo,metadata?metadata->fields:0)))return r;
-	if((r=file_check_metadata(fo,metadata)))return r;
-	if(!metadata->fields)return 0;
-	return fo->fs->drv->fs_set_metadata(fo,metadata);
+	if((r=file_mount_writer_get(fo)))return r;
+	mount_write=true;
+	if((r=file_check_metadata(fo,metadata)))goto out;
+	if(!metadata->fields){
+		r=0;
+		goto out;
+	}
+	r=fo->fs->drv->fs_set_metadata(fo,metadata);
+out:
+	if(mount_write)file_mount_writer_put(fo);
+	return r;
 }
 
 int filesystem_get_label(filesystem*fs,char*label,size_t capacity){

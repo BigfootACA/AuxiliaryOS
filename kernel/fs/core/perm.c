@@ -173,17 +173,24 @@ int file_chmod(file*fo,mode_t mode){
 	perm_cred cred;
 	file_perm cur,perm={0};
 	fs_driver*drv;
-	file_perm_change*change;
+	file_perm_change*change=NULL;
+	bool mount_write=false;
+	bool cur_valid=false;
 	int r;
 	if(unlikely(mode&~07777))RET(EINVAL);
 	if((r=security_inode_setattr(fo,FILE_PERM_MODE)))return r;
 	if((r=writable(fo,&drv)))return r;
+	if((r=file_mount_writer_get(fo)))return r;
+	mount_write=true;
 	perm_cred_current(&cred);
-	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
-	if((r=file_get_perm(fo,&cur))){
-		file_perm_change_end(change);
-		return r;
+	if(!(change=file_perm_change_begin(fo))){
+		r=ENOMEM;
+		goto out;
 	}
+	if((r=file_get_perm(fo,&cur))){
+		goto out;
+	}
+	cur_valid=true;
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
 	else{
 		if(!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,cur.gid))mode&=~S_ISGID;
@@ -195,8 +202,10 @@ int file_chmod(file*fo,mode_t mode){
 		}
 		if(!r)fo->mode=mode;
 	}
-	file_perm_change_end(change);
-	file_perm_fini(&cur);
+out:
+	if(change)file_perm_change_end(change);
+	if(cur_valid)file_perm_fini(&cur);
+	if(mount_write)file_mount_writer_put(fo);
 	return r;
 }
 
@@ -204,16 +213,23 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	perm_cred cred;
 	file_perm cur,perm={0};
 	fs_driver*drv;
-	file_perm_change*change;
+	file_perm_change*change=NULL;
+	bool mount_write=false;
+	bool cur_valid=false;
 	int r;
 	if((r=security_inode_setattr(fo,FILE_PERM_OWNER|FILE_PERM_GROUP)))return r;
 	if((r=writable(fo,&drv)))return r;
+	if((r=file_mount_writer_get(fo)))return r;
+	mount_write=true;
 	perm_cred_current(&cred);
-	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
-	if((r=file_get_perm(fo,&cur))){
-		file_perm_change_end(change);
-		return r;
+	if(!(change=file_perm_change_begin(fo))){
+		r=ENOMEM;
+		goto out;
 	}
+	if((r=file_get_perm(fo,&cur))){
+		goto out;
+	}
+	cur_valid=true;
 	if(uid==(uid_t)-1)uid=cur.uid;
 	if(gid==(gid_t)-1)gid=cur.gid;
 	if(!perm_capable(&cred,NS_CAP_CHOWN)&&
@@ -235,8 +251,9 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		if(!r)fo->mode=perm.mode;
 	}
 out:
-	file_perm_change_end(change);
-	file_perm_fini(&cur);
+	if(change)file_perm_change_end(change);
+	if(cur_valid)file_perm_fini(&cur);
+	if(mount_write)file_mount_writer_put(fo);
 	return r;
 }
 
@@ -279,19 +296,28 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	perm_acl*acl=NULL;
 	perm_cred cred;
 	fs_driver*drv;
-	file_perm_change*change;
+	file_perm_change*change=NULL;
+	bool mount_write=false;
+	bool cur_valid=false;
 	int r;
 	if((r=security_inode_set_acl(fo,type)))return r;
 	if((r=writable(fo,&drv)))return r;
-	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))RET(EINVAL);
-	if(len&&(r=perm_acl_parse(data,len,&acl)))return r;
-	perm_cred_current(&cred);
-	if(!(change=file_perm_change_begin(fo))){perm_acl_put(acl);return ENOMEM;}
-	if((r=file_get_perm(fo,&cur))){
-		file_perm_change_end(change);
-		perm_acl_put(acl);
-		return r;
+	if((r=file_mount_writer_get(fo)))return r;
+	mount_write=true;
+	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT)){
+		r=EINVAL;
+		goto out;
 	}
+	if(len&&(r=perm_acl_parse(data,len,&acl)))goto out;
+	perm_cred_current(&cred);
+	if(!(change=file_perm_change_begin(fo))){
+		r=ENOMEM;
+		goto out;
+	}
+	if((r=file_get_perm(fo,&cur))){
+		goto out;
+	}
+	cur_valid=true;
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
 	else if(type==ACL_TYPE_DEFAULT){
 		// only a folder has one, and removing what is not there is no error
@@ -309,9 +335,11 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 		}
 		if(!(r=drv->fs_set_perm(fo,what,&perm))&&(what&FILE_PERM_MODE))fo->mode=perm.mode;
 	}
-	file_perm_change_end(change);
-	file_perm_fini(&cur);
+out:
+	if(change)file_perm_change_end(change);
+	if(cur_valid)file_perm_fini(&cur);
 	perm_acl_put(acl);
+	if(mount_write)file_mount_writer_put(fo);
 	return r;
 }
 
