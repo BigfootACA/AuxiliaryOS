@@ -79,6 +79,8 @@ static int irq_route_selftest(void){
 	irq_chip chip={.name="irq-route-selftest",.set_affinity=irq_test_set_affinity};
 	irq_domain*domain=NULL;
 	unsigned irq=IRQ_SPURIOUS;
+	uint64_t previous_route=irq_route_current();
+	uint64_t route=previous_route?:BIT(1);
 	bool routed=false;
 	bool registered=false;
 	int r=0;
@@ -86,25 +88,27 @@ static int irq_route_selftest(void){
 	if(!cpus_virt_map[1]||cpus_virt_map[1]->status!=CPU_RUNNING)return 0;
 	domain=irq_domain_create("irq-route-selftest",&state,0,8,&chip,NULL,&state,NULL,0);
 	if(!domain)return errno?:ENOMEM;
-	(void)irq_route_all(BIT(1));
+	(void)irq_route_all(route);
 	routed=true;
 	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
-		state.affinity_mask!=BIT(1)||!state.affinity_updates){
+		state.affinity_mask!=route||!state.affinity_updates){
 		r=EIO;
 		goto out;
 	}
 	if(irq_register(irq,irq_test_handler,NULL,"irq-route")||
-		state.affinity_mask!=BIT(1))r=EIO;
+		state.affinity_mask!=route)r=EIO;
 	else registered=true;
+	if(!r&&(irq_set_affinity(irq,BIT(0))||state.affinity_mask!=route))r=EIO;
 out:
-	if(routed)(void)irq_route_all(BIT(0));
+	if(routed)(void)irq_route_all(previous_route);
 	if(registered)(void)irq_unregister(irq);
 	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
 	if(domain){
 		int remove=irq_domain_remove(domain);
 		if(!r)r=remove;
 	}
-	(void)irq_route_all(0);
+	if(!r)log_info("IRQ route self test passed: mask=%#llx",
+		(unsigned long long)route);
 	return r;
 }
 

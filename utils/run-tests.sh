@@ -177,6 +177,7 @@ VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
+VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
 VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
@@ -218,6 +219,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-dr
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
+irq-route
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
 multiuser-catalog gui-shell-prefs wallpaperd wallpaper-shell product-programs
 media-gst crypto-user gesture-seat-ownership
@@ -240,7 +242,7 @@ case_group(){
 		all-kernel-smp1) echo all-kernel;;
 		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
-		irq|irq-smp1|irq-smp4) echo irq;;
+		irq|irq-smp1|irq-smp4|irq-route) echo irq;;
 		all-smp4|sched|serial|verbose) echo all-smp4;;
 		bare-smp1|bare-smp4) echo bare;;
 		of-api|of-api-*) echo of-api;;
@@ -2577,6 +2579,13 @@ fi
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
 FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after_test"
+
+if group_runs_case irq-route;then
+	run_case "irq-route" 4 yes "loglevel=6 driver_selftest=irq kernel_only_test"
+	expect_in "irq-route" "$LOGDIR/irq-route.log" \
+		'IRQ route self test passed: mask=0x[0-9a-f]+' \
+		"shared IRQ affinity stays on the live CPUs"
+fi
 
 run_klog_boot(){
 	local name="$1" disk="$2" args="$3" log="$LOGDIR/$1.log"

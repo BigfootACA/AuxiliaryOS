@@ -209,6 +209,7 @@ extern int irq_set_type(unsigned irq,irq_type type);
 extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
 /* Routes shared interrupts to cpu_mask and applies that route to new IRQs. */
 extern unsigned irq_route_all(uint64_t cpu_mask);
+extern uint64_t irq_route_current(void);
 extern void irq_route_new(unsigned irq);
 #endif
 

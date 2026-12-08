@@ -48,22 +48,32 @@ static uint64_t running_cpus(bool native){
  * interrupts must not wait for it. Per-CPU ones stay: the tick still
  * returns firmware to the kernel whenever it unmasks. */
 static int route_interrupts(bool away){
+	uint64_t mask;
+	unsigned moved=0;
+	int error=0;
 	spinlock_lock(&route_lock);
-	bool change=away?!native_domains++:!--native_domains;
-	spinlock_unlock(&route_lock);
-	if(!change)return 0;
-	/* Service calls block on host I/O; the woken owner must not wait
-	 * for another task's time slice on its CPU. */
-	int error=sched_cpu_set_exclusive(NATIVE_CPU,away);
-	if(error){
-		if(away){
-			spinlock_lock(&route_lock);
+	if(away){
+		if(native_domains++){spinlock_unlock(&route_lock);return 0;}
+		/* Publish the route before making CPU0 exclusive.  New affinity
+		 * requests must observe it throughout the transition. */
+		mask=running_cpus(false);
+		moved=irq_route_all(mask);
+		/* Service calls block on host I/O; the woken owner must not wait
+		 * for another task's time slice on its CPU. */
+		error=sched_cpu_set_exclusive(NATIVE_CPU,true);
+		if(error){
 			native_domains--;
-			spinlock_unlock(&route_lock);
+			(void)irq_route_all(running_cpus(true));
 		}
-		return error;
+	}else{
+		if(!native_domains){spinlock_unlock(&route_lock);return 0;}
+		if(--native_domains){spinlock_unlock(&route_lock);return 0;}
+		error=sched_cpu_set_exclusive(NATIVE_CPU,false);
+		if(error)native_domains++;
+		else moved=irq_route_all(running_cpus(true));
 	}
-	unsigned moved=irq_route_all(running_cpus(!away));
+	spinlock_unlock(&route_lock);
+	if(error)return error;
 	log_info("%s CPU%u: %u interrupts rerouted",away?"firmware holds":"firmware released",NATIVE_CPU,moved);
 	return 0;
 }

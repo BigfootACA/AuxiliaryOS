@@ -25,6 +25,7 @@
 #include"irq-private.h"
 
 static uint64_t irq_route_mask;
+static spinlock irq_route_lock=spinlock_initiator;
 
 /* Polling paths may consume status first, so isolated misses are normal. */
 static void irq_note_unhandled(struct irq_desc *d, unsigned int irq, uint64_t hwirq,
@@ -224,11 +225,18 @@ int irq_set_type(unsigned irq,irq_type type){
 
 int irq_set_affinity(unsigned irq,uint64_t cpu_mask){
 	irq_data*data;
+	uint64_t routed;
+	int result;
 	if(unlikely(!irq_number_valid(irq)||!cpu_mask))RET(EINVAL);
 	if(unlikely(!(data=irq_get_data(irq))||data->allocating))RET(ENXIO);
 	if(data->flags&IRQ_DATA_PER_CPU)RET(ENOTSUP);
 	if(unlikely(!data->chip||!data->chip->set_affinity))RET(ENOTSUP);
-	return data->chip->set_affinity(data,cpu_mask);
+	spinlock_lock(&irq_route_lock);
+	routed=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
+	if(routed)cpu_mask=routed;
+	result=data->chip->set_affinity(data,cpu_mask);
+	spinlock_unlock(&irq_route_lock);
+	return result;
 }
 
 bool irq_dispatch_actions(struct irq_desc*d,unsigned int irq){
@@ -253,8 +261,10 @@ bool irq_dispatch_actions(struct irq_desc*d,unsigned int irq){
 
 unsigned irq_route_all(uint64_t cpu_mask){
 	unsigned moved=0;
+	spinlock_lock(&irq_route_lock);
 	if(!cpu_mask){
 		__atomic_store_n(&irq_route_mask,0,__ATOMIC_RELEASE);
+		spinlock_unlock(&irq_route_lock);
 		return 0;
 	}
 	__atomic_store_n(&irq_route_mask,cpu_mask,__ATOMIC_RELEASE);
@@ -264,7 +274,12 @@ unsigned irq_route_all(uint64_t cpu_mask){
 		if(!data->chip||!data->chip->set_affinity)continue;
 		if(!data->chip->set_affinity(data,cpu_mask))moved++;
 	}
+	spinlock_unlock(&irq_route_lock);
 	return moved;
+}
+
+uint64_t irq_route_current(void){
+	return __atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
 }
 
 void irq_route_new(unsigned irq){
@@ -272,7 +287,10 @@ void irq_route_new(unsigned irq){
 	uint64_t cpu_mask;
 	if(!irq_number_valid(irq)||(cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE))==0)return;
 	if(!(data=irq_get_data(irq))||data->allocating||(data->flags&IRQ_DATA_PER_CPU))return;
-	if(data->chip&&data->chip->set_affinity)(void)data->chip->set_affinity(data,cpu_mask);
+	spinlock_lock(&irq_route_lock);
+	cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
+	if(cpu_mask&&data->chip)(void)data->chip->set_affinity(data,cpu_mask);
+	spinlock_unlock(&irq_route_lock);
 }
 
 uint64_t irq_count(void){
