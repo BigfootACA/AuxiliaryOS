@@ -8,6 +8,7 @@ fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid){
 	fuse_inode*spare=zalloc(sizeof(*spare)),*node;
 	if(!spare)return NULL;
 	mutex_init(&spare->change,"fuse-inode");
+	mutex_init(&spare->busy_lock,"fuse-busy");
 	mutex_init(&spare->mapping_lock,"fuse-map");
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
 	for(node=super->nodes;node;node=node->next)if(node->nodeid==nodeid)break;
@@ -84,8 +85,8 @@ int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t seconds,
 void fuse_inode_sync_mapping(fuse_inode*node,bool locked){
 	fuse_attr attr;
 	if(!node)return;
-	fuse_inode_read(node,&attr,NULL,NULL);
 	if(!locked)mutex_lock_uninterruptible(&node->mapping.size_lock);
+	fuse_inode_read(node,&attr,NULL,NULL);
 	(void)filemap_truncate(&node->mapping,attr.size);
 	if(!locked)mutex_unlock(&node->mapping.size_lock);
 }
@@ -96,12 +97,20 @@ void fuse_inode_invalidate(fuse_inode*node){
 	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
 }
 
+void fuse_inode_publish_write(fuse_inode*node,uint64_t end){
+	uintn_t flags;
+	if(!node)return;
+	flags=spinlock_lock_irqsave(&node->super->attr_lock);
+	if(end>node->attr.size)node->attr.size=end;
+	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
+}
+
 void fuse_inode_change(fuse_inode*node,bool begin){
 	if(!node)return;
-	if(begin)mutex_lock_uninterruptible(&node->change);
+	if(begin)mutex_lock_uninterruptible(&node->busy_lock);
 	uintn_t flags=spinlock_lock_irqsave(&node->super->attr_lock);
 	node->busy=begin;
 	if(begin){node->until=0;node->version=++node->super->attr_version;}
 	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
-	if(!begin)mutex_unlock(&node->change);
+	if(!begin)mutex_unlock(&node->busy_lock);
 }

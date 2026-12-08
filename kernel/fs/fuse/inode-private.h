@@ -15,6 +15,7 @@ struct fuse_inode{
 	unsigned refs;
 	fuse_attr attr;
 	mutex change;
+	mutex busy_lock;
 	mutex mapping_lock;
 	fuse_mapping_file*mapping_file;
 	bool busy;
@@ -29,6 +30,7 @@ extern int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t second
 	uint32_t nsec,uint64_t version,bool force,bool*applied);
 extern void fuse_inode_invalidate(fuse_inode*node);
 extern void fuse_inode_change(fuse_inode*node,bool begin);
+extern void fuse_inode_publish_write(fuse_inode*node,uint64_t end);
 extern void fuse_inode_sync_mapping(fuse_inode*node,bool locked);
 extern int fuse_inode_mapping_read(fuse_inode*node,uint64_t offset,void*buffer,
 	size_t length);

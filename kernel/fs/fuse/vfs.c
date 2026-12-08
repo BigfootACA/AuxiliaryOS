@@ -95,8 +95,8 @@ static int fuse_refresh(file*fo,fuse_attr*attr){
 		uint64_t version=fuse_attr_version(state->super);
 		fuse_inode_read(state->node,&snapshot,&until,&busy);
 		if(busy){
-			if((r=mutex_lock(&state->node->change)))return r;
-			mutex_unlock(&state->node->change);
+			if((r=mutex_lock(&state->node->busy_lock)))return r;
+			mutex_unlock(&state->node->busy_lock);
 			continue;
 		}
 		if(timer_read_milliseconds()<until)break;
@@ -602,6 +602,7 @@ static int fuse_write_chunk(
 			*done=out.body.size;
 			end+=(uint64_t)*done;
 			file_io_advance(fo,pos,*done);
+			fuse_inode_publish_write(state->node,end);
 			filemap_write_end_range(fo->f_mapping,(uint64_t)in.offset,end);
 		}
 	}

@@ -201,18 +201,17 @@ struct invalidate_race{
 	completion writer_started;
 	bool pause_read;
 	uint8_t fill;
+	size_t valid;
 	unsigned reads;
 };
 
 static int invalidate_race_read(struct address_space*m,folio*f){
 	struct invalidate_race*r=container_of(m,struct invalidate_race,mapping);
 	uint64_t offset=f->index<<PAGE_SIZE_BITS;
-	if(offset>=m->size)return ENXIO;
+	uint64_t available=offset<m->size?m->size-offset:0;
+	size_t valid=r->valid?:MIN(available,(uint64_t)PAGE_SIZE);
 	r->reads++;
-	memset(page_to_virt(f),r->fill,MIN(m->size-offset,(uint64_t)PAGE_SIZE));
-	if(m->size-offset<PAGE_SIZE)
-		memzero((uint8_t*)page_to_virt(f)+(m->size-offset),
-			PAGE_SIZE-(m->size-offset));
+	memset(page_to_virt(f),r->fill,valid);
 	if(r->pause_read){
 		complete(&r->fault_started);
 		return selftest_completion_wait(&r->fault_release,
@@ -325,6 +324,7 @@ static void invalidate_lock_races(struct backing*b){
 
 	r=(struct invalidate_race){.fill=0x33};
 	filemap_init(&r.mapping,&invalidate_race_ops,PAGE_SIZE+1);
+	r.valid=1;
 	if(!filemap_fault(&r.mapping,1,&f)){
 		expect(b,*(uint8_t*)page_to_virt(f)==0x33&&
 			((uint8_t*)page_to_virt(f))[1]==0&&

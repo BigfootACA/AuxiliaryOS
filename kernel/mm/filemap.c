@@ -225,7 +225,7 @@ int filemap_truncate_locked(struct address_space*m,uint64_t size){
 			error=discard_from(m,size>>PAGE_SIZE_BITS);
 		}else{
 			unmap_mapping_range(m,old_size>>PAGE_SIZE_BITS,
-				old_size>>PAGE_SIZE_BITS,false);
+				UINT64_MAX,false);
 			error=discard_from(m,old_size>>PAGE_SIZE_BITS);
 			if(!error){
 				m->size=size;
