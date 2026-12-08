@@ -479,6 +479,11 @@ static void present_backend_test(void){
 		bo->format=FORMAT_BGRA8888;
 		check(!display_pipeline_ops.present_check(&dev,bo)&&checks==3,
 			"pipeline preflight accepts a supported source without committing it");
+		bool retained=true;
+		display_frame_state state;
+		r=display_pipeline_ops.present(&dev,bo,NULL,&state,&retained);
+		check(r==EIO&&!retained,
+			"a failed plane prepare does not quarantine an unsubmitted source");
 	}
 	display_fence_state ready={0};
 	if(producer)(void)display_fence_signal(producer,&ready);

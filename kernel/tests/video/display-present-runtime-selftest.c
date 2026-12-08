@@ -21,8 +21,13 @@ typedef struct native_present_fixture{
 	display_mode mode;
 	uint32_t pixels[4];
 	delayed_work tick;
+	delayed_work late_frame;
+	completion timeout_entered,timeout_release;
 	bool ticking;
+	bool timeout_next,late_frame_pending,timeout_wait,timeout_done_manual;
 }native_present_fixture;
+
+#define NATIVE_LATE_FRAME_MS 150U
 
 static void native_present_tick(work_struct*work){
 	native_present_fixture*fixture=container_of(to_delayed_work(work),
@@ -30,6 +35,28 @@ static void native_present_tick(work_struct*work){
 	if(!fixture->ticking)return;
 	display_frame_tick(&fixture->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
 	queue_delayed_work(system_wq,&fixture->tick,1);
+}
+
+static void native_present_grant(native_present_fixture*fixture,display_present_queue*queue){
+	display_present_queue_flush(queue);
+	display_frame_tick(&fixture->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&fixture->display.frame_clock->work);
+}
+
+static void native_present_pulse(native_present_fixture*fixture,display_present_queue*queue){
+	native_present_grant(fixture,queue);
+	display_present_queue_flush(queue);
+}
+
+static void native_present_late_frame(work_struct*work){
+	native_present_fixture*fixture=container_of(to_delayed_work(work),
+		native_present_fixture,late_frame);
+	uint64_t now;
+	if(!fixture->late_frame_pending)return;
+	fixture->late_frame_pending=false;
+	now=display_frame_now_ns();
+	display_frame_tick(&fixture->dev,DISPLAY_FRAME_TE,now);
+	display_frame_done(&fixture->dev,now,0);
 }
 
 static int native_present_check(device*dev,const gfx_bo*bo){
@@ -46,6 +73,18 @@ static int native_present(device*dev,gfx_bo*bo,const area*damage,
 	(void)damage;
 	if(!retained||!state||native_present_check(dev,bo))return EINVAL;
 	*retained=true;
+	native_present_fixture*fixture=dev?dev->data:NULL;
+	if(__atomic_exchange_n(&fixture->timeout_next,false,__ATOMIC_ACQ_REL)){
+		if(fixture->timeout_wait){
+			complete(&fixture->timeout_entered);
+			while(wait_for_completion(&fixture->timeout_release)==EINTR);
+		}
+		if(!fixture->timeout_done_manual){
+			fixture->late_frame_pending=true;
+			queue_delayed_work(system_wq,&fixture->late_frame,NATIVE_LATE_FRAME_MS);
+		}
+		return ETIMEDOUT;
+	}
 	now=display_frame_now_ns();
 	display_frame_tick(dev,DISPLAY_FRAME_TE,now);
 	display_frame_done(dev,now,0);
@@ -328,6 +367,7 @@ static int present_writer_reservation_selftest(void){
 	gfx_bo_put(bo);
 	fixture.ticking=false;
 	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 	return r;
 }
@@ -343,6 +383,7 @@ static int native_present_fixture_register(native_present_fixture*fixture){
 		.data=&fixture->display,
 	};
 	INIT_DELAYED_WORK(&fixture->tick,native_present_tick);
+	INIT_DELAYED_WORK(&fixture->late_frame,native_present_late_frame);
 	int r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,
 		sizeof(fixture->pixels),&fixture->mode,1,0);
 	if(!r){
@@ -414,6 +455,7 @@ static int present_timing_recovery_selftest(void){
 	if((r=native_present_fixture_register(&fixture)))return r;
 	fixture.ticking=false;
 	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
 	r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&bo);
 	if(!r&&!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
@@ -436,10 +478,223 @@ static int present_timing_recovery_selftest(void){
 out:
 	fixture.ticking=false;
 	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
 	display_fence_put(shown);
 	if(present)display_present_put(present);
 	if(queue)display_present_queue_put(queue);
 	if(bo)gfx_bo_put(bo);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+/* A late done must release the old scanout and let a later present proceed. */
+static int present_late_completion_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[3]={0};
+	display_fence*shown[3]={0},*released[2]={0};
+	gfx_bo*buffers[3]={0};
+	display_frame_state clock;
+	display_fence_state fence_state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<3;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)step=3,r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	if(!r){
+		int wait=display_fence_wait(shown[1],3000);
+		step=4;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
+	if(!r){
+		(void)display_fence_get_state(shown[1],&fence_state);
+		if(fence_state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!r)step=5,r=display_fence_wait(released[0],3000);
+	if(!r){
+		(void)display_fence_get_state(released[0],&fence_state);
+		if(fence_state.error)r=fence_state.error;
+	}
+	if(!r)step=6,r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
+	if(!r)shown[2]=display_present_fence(presents[2],false);
+	if(!r)step=7,r=display_fence_wait(shown[2],3000);
+	if(!r){
+		(void)display_fence_get_state(released[1],&fence_state);
+		if(!fence_state.complete)r=EFAULT;
+	}
+	if(r)log_error("FAIL: late frame completion does not resume presents (step %d, r %d)",step,r);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<3;i++){
+		display_fence_put(shown[i]);
+		if(i<2)display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+/* A done counted while the driver is returning a timeout must still retire the old scanout. */
+static int present_inline_completion_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[3]={0};
+	display_fence*shown[3]={0},*released[3]={0};
+	gfx_bo*buffers[3]={0};
+	display_frame_state clock;
+	display_fence_state fence_state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	completion_init(&fixture.timeout_entered,"present-timeout-entered");
+	completion_init(&fixture.timeout_release,"present-timeout-release");
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<3;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	fixture.timeout_wait=true,fixture.timeout_done_manual=true;
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)step=3,r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	if(!r)native_present_grant(&fixture,queue);
+	if(!r)step=4,r=selftest_wait_completion(&fixture.timeout_entered);
+	if(!r){
+		display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+		display_frame_done(&fixture.dev,display_frame_now_ns(),0);
+		display_frame_done(&fixture.dev,display_frame_now_ns(),EIO);
+		flush_work(&fixture.display.frame_clock->work);
+		complete(&fixture.timeout_release);
+		display_present_queue_flush(queue);
+	}
+	if(!r){
+		int wait=display_fence_wait(shown[1],3000);
+		step=5;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
+	if(!r){
+		(void)display_fence_get_state(shown[1],&fence_state);
+		if(fence_state.error!=ETIMEDOUT||display_fence_wait(released[0],0))r=EFAULT;
+	}
+	if(!r){
+		display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+		flush_work(&fixture.display.frame_clock->work);
+	}
+	if(!r)step=6,r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
+	if(!r)shown[2]=display_present_fence(presents[2],false),released[2]=display_present_fence(presents[2],true);
+	if(!r)native_present_pulse(&fixture,queue);
+	if(!r){
+		step=7,r=display_fence_wait(shown[2],3000);
+	}
+	if(!r){
+		(void)display_fence_get_state(released[1],&fence_state);
+		if(!fence_state.complete||fence_state.error)r=EFAULT;
+	}
+	if(r)log_error("FAIL: an in-flight done is lost across timeout (step %d, r %d)",step,r);
+	fixture.timeout_wait=false,fixture.timeout_done_manual=false,fixture.timeout_next=false;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<3;i++){
+		display_fence_put(shown[i]),display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+/* A retired active source must not make a still-scanned quarantine source replaceable. */
+static int present_quarantine_admission_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[3]={0};
+	display_fence*shown[3]={0},*released[3]={0};
+	gfx_bo*buffers[3]={0};
+	display_frame_state clock;
+	display_fence_state fence_state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0,submit=EINVAL;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<3;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	fixture.timeout_done_manual=true;
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r){
+		native_present_pulse(&fixture,queue);
+		int wait=display_fence_wait(shown[0],3000);
+		step=2;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
+	if(!r){
+		(void)display_fence_get_state(shown[0],&fence_state);
+		if(fence_state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
+	}
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r){
+		step=3;
+		submit=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+		if(!submit)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+		if(submit!=EAGAIN||!__atomic_load_n(&fixture.timeout_next,__ATOMIC_ACQUIRE)||
+			display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!submit&&presents[1])native_present_pulse(&fixture,queue);
+	fixture.timeout_next=false,fixture.timeout_done_manual=false,fixture.late_frame_pending=false;
+	if(fixture.display.frame_clock){
+		uint64_t now=display_frame_now_ns();
+		display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,now);
+		display_frame_done(&fixture.dev,now,0);
+		flush_work(&fixture.display.frame_clock->work);
+	}
+	display_present_queue_flush(queue);
+	if(!r){
+		(void)display_fence_get_state(released[0],&fence_state);
+		if(fence_state.complete)r=EFAULT;
+	}
+	display_present_quiesced(&fixture.dev);
+	display_present_queue_flush(queue);
+	if(!r){
+		(void)display_fence_get_state(released[0],&fence_state);
+		if(!fence_state.complete||fence_state.error)r=EFAULT;
+	}
+	if(r)log_error("FAIL: a quarantined scanout stays protected (step %d, r %d)",step,r);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<3;i++){
+		display_fence_put(shown[i]),display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 	return r;
 }
@@ -491,6 +746,7 @@ static int frame_stall_selftest(void){
 	}
 out:
 	if(listening)display_frame_unlisten(&listener);
+	cancel_delayed_work_sync(&fixture.late_frame);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 	return r;
 }
@@ -499,15 +755,23 @@ static int display_present_runtime_selftest(void){
 	static native_present_fixture fixture;
 	display_record*records;
 	size_t written=0,total=0,checked=0;
+	int first_error=0;
 	memzero(&fixture,sizeof(fixture));
 	int r=fenced_present_lock_selftest();
-	if(r)return r;
+	if(r&&!first_error)first_error=r;
 	r=present_writer_reservation_selftest();
-	if(r)return r;
+	if(r&&!first_error)first_error=r;
 	r=present_timing_recovery_selftest();
-	if(r)return r;
+	if(r&&!first_error)first_error=r;
+	r=present_late_completion_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_inline_completion_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_quarantine_admission_selftest();
+	if(r&&!first_error)first_error=r;
 	r=frame_stall_selftest();
-	if(r)return r;
+	if(r&&!first_error)first_error=r;
+	if(first_error)return first_error;
 	r=native_present_fixture_register(&fixture);
 	if(r)return r;
 	r=display_inventory_snapshot(NULL,0,&written,&total);
@@ -535,6 +799,7 @@ static int display_present_runtime_selftest(void){
 out_fixture:
 	fixture.ticking=false;
 	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 	return r;
 }
