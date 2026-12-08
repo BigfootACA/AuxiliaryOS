@@ -120,6 +120,7 @@ extern bool msm_geni_uart_service_tx_locked(geni_port*port,bool*wake);
 extern bool msm_geni_uart_store_rx_locked(geni_port*port,uint8_t value);
 extern void msm_geni_uart_update_rfr_locked(geni_port*port);
 extern int msm_geni_uart_set_baud(geni_port*port,unsigned baud);
+bool msm_geni_uart_state_ready(device *dev);
 extern int msm_geni_uart_get_configuration(device*dev,serial_configuration*configuration);
 extern int msm_geni_uart_set_configuration(device*dev,const serial_configuration*requested,serial_configuration*actual);
 extern int msm_geni_uart_get_control(device*dev,uint32_t*control);

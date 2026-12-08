@@ -26,25 +26,6 @@ struct serial_test{
 	bool partial;
 };
 
-static unsigned int detached_drain_calls;
-
-static int detached_geni_drain(device *dev)
-{
-	serial_configuration configuration;
-
-	detached_drain_calls++;
-	return msm_geni_uart_get_configuration(dev, &configuration);
-}
-
-static const serial_driver detached_geni_driver = {
-	.driver = {
-		.id = "msm-geni-detached-test",
-		.name = "Detached GENI test",
-		.type = DRIVER_SERIAL,
-	},
-	.tx_drain = detached_geni_drain,
-};
-
 static unsigned passed,failed;
 
 static bool check(bool good,const char*message){
@@ -264,22 +245,42 @@ done:
 
 static void test_detached_drain(void)
 {
-	device *dev = device_create_by_driver(&detached_geni_driver.driver);
+	const driver *base = driver_find_by_id("msm-geni-uart");
+	const serial_driver *serial = (const serial_driver *)base;
+	device *dev;
+	geni_port *port;
 
+	if (!check(base && base->type == DRIVER_SERIAL,
+		   "find the production GENI UART driver"))
+		return;
+	if (!check(!serial->tx_drain,
+		   "production GENI UART has no reboot drain callback"))
+		return;
+	dev = device_create_by_driver(base);
 	if (!check(dev, "allocate a detached GENI drain device"))
 		return;
+	port = dev->data;
+	msm_geni_uart_runtime_init(port);
+	port->se.dev = dev;
+	port->se.base = zalloc(0x2000);
+	port->runtime_ready = true;
+	port->resources_on = true;
+
 	memcpy(dev->id, "serdev-detached-geni", sizeof("serdev-detached-geni"));
 
 	if (!check(!device_register(drv_system, dev), "register a detached GENI drain device")) {
+		free(port->se.base);
 		free(dev->data);
 		free(dev);
 		return;
 	}
 	dev->status = DEVICE_STARTED;
-	detached_drain_calls = 0;
+	msm_geni_uart_release_resources(port);
 	serial_drain_all();
-	check(!detached_drain_calls, "reboot drain skips a detached GENI control object");
+	check(serial_call_drain(dev) == ENODEV,
+	      "reboot drain rejects a detached production GENI UART");
 	check(!device_unregister(dev), "unregister the detached GENI drain device");
+	free(port->se.base);
 	free(dev->data);
 	free(dev);
 }

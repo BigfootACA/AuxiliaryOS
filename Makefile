@@ -257,9 +257,10 @@ include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
 	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
-build-ktest-dependencies := $(shell test ! -d $(O)/user/ktests/obj || find $(O)/user/ktests/obj -name '*.d')
-build-dependency-files := $(patsubst %.o,%.d,$(build-object-targets))
--include $(O)/*.d $(build-dependency-files) $(build-ktest-dependencies)
+# Load every compiler depfile, including objects from direct target rules that
+# are not listed in build-object-targets.
+build-dependency-files := $(shell test ! -d $(O) || find $(O) -type f -name '*.d')
+-include $(build-dependency-files)
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
 	ifeq (,$(DISPLAY))
@@ -334,12 +335,24 @@ build-options-value = \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
 build-version-stamp := $(O)/.build-version
+build-source-stamp := $(O)/.build-source
 build-info-header := $(O)/include/generated/build-info.h
 module-vermagic-header := $(O)/include/generated/module-vermagic.h
+
+# A source tree or revision change must not reuse objects whose depfiles name
+# another worktree.  Intra-tree edits remain covered by the generated .d files.
+build-source-targets := $(sort $(build-object-targets) \
+	$(patsubst %.d,%,$(build-dependency-files)))
+$(build-source-targets): $(build-source-stamp)
 
 $(build-version-stamp): .FORCE
 	@mkdir -p $(@D)
 	@git describe --tags --always --dirty >$@.new 2>/dev/null || printf '%s\n' trunk >$@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(build-source-stamp): .FORCE
+	@mkdir -p $(@D)
+	@printf 'TOPDIR=%s\n' '$(TOPDIR)' >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
 $(build-options-stamp): .FORCE $(toolchain-stamp)
@@ -364,7 +377,10 @@ kvm-linux-target-files := $(O)/utils/kvm-linux/smp-workload.c.o \
 	$(O)/utils/kvm-linux/smp-workload.elf
 target-preflight-files := $(sort $(build-object-targets) \
 	$(efi-direct-target-files) $(kvm-linux-target-files))
-$(target-preflight-files): $(toolchain-stamp) $(build-options-stamp)
+efi-direct-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(efi-direct-target-files)))
+kvm-linux-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(kvm-linux-target-files)))
+-include $(efi-direct-dependency-files) $(kvm-linux-dependency-files)
+$(target-preflight-files): $(toolchain-stamp) $(build-options-stamp) $(build-source-stamp)
 
 $(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-options-stamp)
 	@mkdir -p $(@D)

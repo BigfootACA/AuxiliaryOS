@@ -7,10 +7,22 @@
 #define GENI_UART_TX_CFG 0x25cU
 #define GENI_UART_WRITE_CONTROL (SERIAL_CONTROL_RTS|SERIAL_CONTROL_HARDWARE_FLOW|SERIAL_CONTROL_HARDWARE_LOOPBACK)
 
+bool msm_geni_uart_state_ready(device *dev)
+{
+	geni_port *port = dev ? dev->data : NULL;
+
+	if (!port || port->se.dev != dev || !port->se.base)
+		return false;
+	return port->early_configured ||
+		__atomic_load_n(&port->runtime_ready, __ATOMIC_ACQUIRE);
+}
+
 int msm_geni_uart_get_configuration(device*dev,serial_configuration*configuration){
 	geni_port*port=dev?dev->data:NULL;
 	int r;
 	if(!port||!configuration)return EINVAL;
+	if (!msm_geni_uart_state_ready(dev))
+		RET(ENODEV);
 	if(port->early_configured)return ENOTSUP;
 	if((r=mutex_lock(&port->configuration_lock)))return r;
 	*configuration=(serial_configuration){

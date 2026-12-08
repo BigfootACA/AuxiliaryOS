@@ -163,7 +163,7 @@ int efi_providers_handoff_release(efi_provider_handoff*handoff){
 	mutex_unlock(&domain->provider_lock);
 	efi_domain_unref(domain);
 	free(handoff);
-	return 0;
+	return error;
 }
 
 int efi_providers_handoff_commit(efi_provider_handoff*handoff){

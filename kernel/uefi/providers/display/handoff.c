@@ -91,10 +91,13 @@ static int release(efi_domain*domain,void*state,void*prepared){
 	(void)state;
 	efi_display_handoff*handoff=prepared;
 	if(!handoff)return 0;
+	int first_error = 0;
 	while(handoff->displays){
 		container_val(record,list_first(handoff->displays),efi_display_handoff_record,node);
 		int error=display_handoff_release(record->display);
 		if(error){
+			if (!first_error)
+				first_error = error;
 			/* The endpoint retains its own memory pin and recovery token;
 			 * failed firmware cannot strand the complete EFI Runtime. */
 			display_handoff_abandon(record->display);
@@ -104,7 +107,7 @@ static int release(efi_domain*domain,void*state,void*prepared){
 		free(record);
 	}
 	free(handoff);
-	return 0;
+	return first_error;
 }
 
 static int commit(efi_domain*domain,void*state,void*prepared){

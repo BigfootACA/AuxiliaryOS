@@ -179,6 +179,22 @@ static void provider_reservations(handoff_fixture*fixture){
 		"new provider calls cannot mutate a prepared native framebuffer");
 	check(!efi_providers_handoff_release(handoff)&&!domain->provider_calls,"release reopens providers and drops the Runtime activity pin");
 	handoff=NULL;
+	if (!check(!efi_providers_handoff_prepare(domain, &handoff),
+		   "prepare a drained provider handoff for release failure propagation"))
+		goto done;
+	int drain_error = efi_providers_handoff_drain(handoff);
+
+	check(!drain_error, "drain the provider handoff before release");
+	fixture->fail_rollback = true;
+	int release_error = efi_providers_handoff_release(handoff);
+	bool released = !domain->provider_calls;
+
+	check(release_error == EIO && released,
+	      "provider release propagates rollback errors");
+	handoff = NULL;
+	fixture->fail_rollback = false;
+	check(!display_endpoint_handoff_recover(fixture->display.endpoint),
+	      "display recovery completes after the provider release error");
 done:
 	(void)efi_providers_handoff_release(handoff);
 	check(!efi_domain_destroy(domain),"destroy the Runtime after handoff cancellation without retaining provider calls");

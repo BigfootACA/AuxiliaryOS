@@ -62,6 +62,8 @@ int serial_call_drain_locked(device*dev){
 	if (unlikely(!dev->data))
 		RET(ENODEV);
 	drv=(serial_driver*)dev->driver;
+	if (drv->tx_drain_ready && !drv->tx_drain_ready(dev))
+		RET(ENODEV);
 	spinlock_lock(&dev->tx_lock);
 	if(drv->tx_drain)ret=drv->tx_drain(dev);
 	spinlock_unlock(&dev->tx_lock);
@@ -79,8 +81,14 @@ int serial_call_drain(device*dev){
 		r = ENODEV;
 	else{
 		serial_driver*drv=(serial_driver*)dev->driver;
-		if(drv->log_replay_slot){drain=drv->tx_drain;r=0;}
-		else r=serial_call_drain_locked(dev);
+		if (drv->tx_drain_ready && !drv->tx_drain_ready(dev)) {
+			r = ENODEV;
+		} else if (drv->log_replay_slot) {
+			drain = drv->tx_drain;
+			r = 0;
+		} else {
+			r = serial_call_drain_locked(dev);
+		}
 	}
 	spinlock_unlock(&dev->lock);
 	/* The caller pins backing, as for RX waits and configuration callbacks. */

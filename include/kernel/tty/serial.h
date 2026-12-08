@@ -24,6 +24,8 @@ typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef void(*serial_data_rx_cancel)(device*dev);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_drain)(device*dev);
+/* Must be lock-free; called with the device lock held before a drain. */
+typedef bool (*serial_data_tx_drain_ready)(device *dev);
 typedef int(*serial_get_configuration)(device*dev,serial_configuration*configuration);
 typedef int(*serial_set_configuration)(device*dev,const serial_configuration*requested,serial_configuration*actual);
 typedef int(*serial_get_control)(device*dev,uint32_t*control);
@@ -66,6 +68,7 @@ struct serial_driver{
 	serial_data_rx_cancel rx_event_cancel;
 	serial_data_tx_wait tx_wait;
 	serial_data_tx_drain tx_drain;
+	serial_data_tx_drain_ready tx_drain_ready;
 	serial_get_configuration get_configuration;
 	serial_set_configuration set_configuration;
 	serial_get_control get_control;

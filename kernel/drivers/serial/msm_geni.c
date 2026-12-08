@@ -505,6 +505,7 @@ static serial_driver msm_geni_uart={
 	.rx_wait=msm_geni_uart_rx_wait,
 	.rx_event_wait=msm_geni_uart_rx_event_wait,
 	.rx_event_cancel=msm_geni_uart_rx_event_cancel,
+	.tx_drain_ready = msm_geni_uart_state_ready,
 	.get_configuration=msm_geni_uart_get_configuration,
 	.set_configuration=msm_geni_uart_set_configuration,
 	.get_control=msm_geni_uart_get_control,

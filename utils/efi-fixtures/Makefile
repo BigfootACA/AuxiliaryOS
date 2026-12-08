@@ -10,7 +10,7 @@ EFI_GENFW ?= $(EDK2_DIR)/BaseTools/Source/C/bin/GenFw
 efi-fixture-flags = -std=gnu23 -ffreestanding -fshort-wchar -nostdinc $(lto-compile-flags) -O2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 \
-	-Wall -Wextra -Werror $(native-c-warnflags)
+	-Wall -Wextra -Werror $(native-c-warnflags) -MMD -MP
 
 $(O)/utils/efi-fixtures/vm-exit.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
 	@mkdir -p $(@D)
