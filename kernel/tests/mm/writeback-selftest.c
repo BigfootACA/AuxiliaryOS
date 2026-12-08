@@ -15,6 +15,8 @@
 
 static unsigned passed,failed,writes;
 
+static int set_property(const char*name,int64_t value);
+
 static void check(bool good,const char*message){
 	if(good)passed++;
 	else failed++,log_error("FAIL: %s",message);
@@ -250,7 +252,10 @@ static void barrier_test(void){
 }
 
 typedef struct retry_timer_fixture{
-	unsigned failed;
+	writeback_domain*wb;
+	writeback_entry*short_entry;
+	unsigned failed,short_writes;
+	bool marked,trigger_done;
 }retry_timer_fixture;
 
 static int retry_timer_failure(void*private){
@@ -259,27 +264,47 @@ static int retry_timer_failure(void*private){
 	return EIO;
 }
 
+static int retry_timer_trigger(void*private){
+	retry_timer_fixture*fixture=private;
+	if(!fixture->marked){
+		int result;
+		fixture->marked=true;
+		result=writeback_mark_dirty(fixture->wb,fixture->short_entry,1,
+			write_entry,&fixture->short_writes);
+		fixture->short_entry->dirtied_at=timer_read_milliseconds()-60000;
+		(void)set_property("DirtyExpireMillis",60000);
+		(void)set_property("DirtyWritebackMillis",60000);
+		fixture->trigger_done=true;
+		if(result)return result;
+	}
+	return 0;
+}
+
 static void retry_timer_test(void){
 	writeback_domain wb={0};
-	writeback_entry retry={0},short_entry={0};
-	retry_timer_fixture fixture={0};
-	unsigned short_value=0;
+	writeback_entry retry={0},trigger={0},short_entry={0};
+	retry_timer_fixture fixture={.wb=&wb,.short_entry=&short_entry};
 	uint64_t deadline;
-	check(!set_property("DirtyExpireMillis",20)&&
-		!set_property("DirtyWritebackMillis",20)&&!writeback_init(&wb),
+	check(!set_property("DirtyExpireMillis",60000)&&
+		!set_property("DirtyWritebackMillis",60000)&&!writeback_init(&wb),
 		"initialize the earliest-expiry timer fixture");
 	if(!wb.queue)goto restore;
 	check(!writeback_mark_dirty(&wb,&retry,1,retry_timer_failure,&fixture),
 		"admit a retrying entry with a long retry deadline");
-	deadline=timer_read_milliseconds()+1000;
-	while(!fixture.failed&&timer_read_milliseconds()<deadline)task_msleep(1);
+	retry.dirtied_at=timer_read_milliseconds()-dirty_expire_msecs();
+	(void)flush_delayed_work(&wb.work);
 	check(fixture.failed==1,"the retrying entry reaches its first failure");
-	check(!writeback_mark_dirty(&wb,&short_entry,1,write_entry,&short_value),
-		"admit a fresh entry while a retry is backed off");
-	deadline=timer_read_milliseconds()+500;
-	while(!short_value&&timer_read_milliseconds()<deadline)task_msleep(1);
-	check(short_value==1,"a fresh expiry is not hidden behind a retry backoff");
+	check(!set_property("DirtyExpireMillis",20)&&
+		!set_property("DirtyWritebackMillis",20)&&
+		!writeback_mark_dirty(&wb,&trigger,1,retry_timer_trigger,&fixture),
+		"admit a trigger while a retry has a sixty-second backoff");
+	while(!fixture.trigger_done)task_msleep(1);
+	deadline=timer_read_milliseconds()+1000;
+	while(!fixture.short_writes&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(fixture.short_writes==1,
+		"a fresh short expiry is not hidden behind a long retry backoff");
 	while(writeback_clean(&wb,&retry)==EBUSY)task_msleep(1);
+	(void)writeback_clean(&wb,&trigger);
 	check(!writeback_destroy(&wb),"the earliest-expiry timer fixture can be destroyed");
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
@@ -290,7 +315,8 @@ static void error_test(void){
 	writeback_domain wb={0};
 	writeback_entry entry={0};
 	unsigned value=0;
-	check(!set_property("DirtyLimitPages",1)&&!writeback_init(&wb),
+	uint64_t deadline;
+	check(!set_property("DirtyLimitPages",2)&&!writeback_init(&wb),
 		"initialize the writeback error fixture");
 	if(!wb.queue)return;
 	check(!writeback_mark_dirty(&wb,&entry,1,failing_entry,&value),"admit a failing dirty page");
@@ -300,10 +326,20 @@ static void error_test(void){
 		"writeback errors retain the dirty entry and stop at a bounded retry");
 	check(writeback_destroy(&wb)==EBUSY,"a domain with failed dirty data cannot be destroyed");
 	entry.write=write_entry;
-	check(!writeback_retry(&wb,&entry)&&!writeback_sync(&wb)&&value==WRITEBACK_MAX_RETRIES+1&&
-		!writeback_has_dirty(&wb),"explicit recovery retries a terminal entry");
+	(void)set_property("DirtyExpireMillis",20);
+	(void)set_property("DirtyWritebackMillis",20);
+	entry.dirtied_at=timer_read_milliseconds()-dirty_expire_msecs();
+	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value),
+		"redirtying a terminal entry re-arms its already expired deadline");
+	deadline=timer_read_milliseconds()+500;
+	while(value==WRITEBACK_MAX_RETRIES&&timer_read_milliseconds()<deadline)
+		task_msleep(1);
+	check(value==WRITEBACK_MAX_RETRIES+1&&!writeback_has_dirty(&wb),
+		"terminal recovery runs without requiring an explicit sync");
 	check(!writeback_destroy(&wb),"the recovered domain can be destroyed");
 	(void)set_property("DirtyLimitPages",WRITEBACK_DEFAULT_LIMIT_PAGES);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void production_path_test(void){
@@ -428,7 +464,6 @@ static int reboot_sync_failure(filesystem*fs){
 	(void)fs;
 	return EIO;
 }
-
 static void reboot_sync_probe(kern_reboot_notify_data*data){
 	reboot_sync_fixture*fixture=data->data;
 	fixture->flushed=!writeback_global_dirty_pages();

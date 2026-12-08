@@ -40,6 +40,7 @@ typedef struct writeback_domain{
 	mutex sync_lock;
 	uint64_t error_seq;
 	uint64_t generation;
+	uint64_t armed_generation;
 	int last_error;
 	bool syncing;
 }writeback_domain;

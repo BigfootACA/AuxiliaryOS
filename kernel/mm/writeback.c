@@ -77,21 +77,29 @@ static uint64_t writeback_delay(uint64_t now,writeback_entry*entry){
 
 static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now);
 
+static bool has_pending_locked(writeback_domain*wb){
+	for(list*node=wb->dirty.head;node;node=node->next){
+		writeback_entry*entry=container_of(node,writeback_entry,node);
+		if(entry->queued&&!entry->writing&&!entry->terminal)return true;
+	}
+	return false;
+}
+
 static void writeback_rearm_locked(writeback_domain*wb,uint64_t generation){
 	uint64_t delay;
-	bool again;
+	bool pending;
 	/*
 	 * A work callback can finish while a new mark is being admitted.  Keep
 	 * the generation check and the arm under the domain lock so its stale
 	 * retry delay cannot overwrite the mark's earlier expiry.
 	 */
-	if(generation!=wb->generation)
-		/* A newer mark changed the deadline; recompute from current state. */
-		generation=wb->generation;
+	if(generation!=wb->generation&&wb->armed_generation==wb->generation)
+		return;
+	generation=wb->generation;
 	delay=next_delay_locked(wb,timer_read_milliseconds());
-	again=delay||!list_queue_empty(&wb->dirty);
-	if(generation==wb->generation&&again&&delay)
-		mod_delayed_work(wb->queue,&wb->work,delay);
+	pending=has_pending_locked(wb);
+	if(pending)mod_delayed_work(wb->queue,&wb->work,delay);
+	wb->armed_generation=generation;
 }
 
 static void writeback_rearm(writeback_domain*wb){
