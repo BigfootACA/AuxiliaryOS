@@ -28,6 +28,15 @@ static int mm_self_test(void){
 		log_info("page poison isolation self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
 		return failed?EIO:0;
 	}
+	if(cmdline_lookup("mm_filemap_only")>=0){
+		test_file_reclaim();
+		test_shared_file_mapping();
+		test_file_mapping_invalidation();
+		test_shared_write_map_policy();
+		test_private_file_fault_recovery();
+		log_info("file mapping MM self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
+		return failed?EIO:0;
+	}
 	log_info("=== memory management self test start ===");
 	// one buffer per conversion, readable_float() returns its argument
 	log_info(
