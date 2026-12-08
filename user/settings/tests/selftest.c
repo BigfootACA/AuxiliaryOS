@@ -57,6 +57,7 @@ static settings_preferences_mock preferences_mock;
 typedef struct services_mock{
 	int bus;
 	int wireless_state;
+	int wifi_events;
 	int governor;
 	int log_level;
 	int log_size;
@@ -162,9 +163,15 @@ static int32_t mock_connect(int bus,ipcbus_call*call,const ipcbus_message*messag
 static int mock_connect_owner(int ready_fd,int result_fd){
 	int bus=-1,method=-1,result=1;
 	char ready='1';
-	if((bus=ipcbus_create())<0||
-		(method=ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",
-			mock_connect,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
+	bus = ipcbus_create();
+	if (bus < 0)
+		goto done;
+	method = ipcbus_create_method_ex(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "Join", IPCBUS_REG_SECRET,
+		mock_connect, NULL
+	);
+	if (method < 0 || write(ready_fd, &ready, 1) != 1)
+		goto done;
 	test_wait_while(connect_capture_count<CONNECT_CAPTURE_MAX)
 		if(ipcbus_poll(bus,100)<0)goto done;
 	if(connect_capture_count!=CONNECT_CAPTURE_MAX)goto done;
@@ -244,7 +251,8 @@ static void mock_services_open(void){
 	int bus=services_mock_state.bus=ipcbus_create();
 	ipcbus_value*state,*entries,*array,*entry;
 	ipcbus_value*failure=ipcbus_value_map();
-	services_mock_state.wireless_state=services_mock_state.governor=-1;
+	services_mock_state.wireless_state = services_mock_state.wifi_events =
+		services_mock_state.governor = -1;
 	services_mock_state.log_level=services_mock_state.log_size=-1;
 	services_mock_state.boot_entries=-1;
 	if(bus<0)return;
@@ -261,6 +269,11 @@ static void mock_services_open(void){
 	services_mock_state.wireless_state=mock_property(
 		bus,SETTINGS_WIFI_ROOT "/wphy0","State",state
 	);
+	services_mock_state.wifi_events = ipcbus_create_channel(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "Events"
+	);
+	if (services_mock_state.wifi_events >= 0)
+		(void)ipcbus_chmod(services_mock_state.wifi_events, 0444);
 	services_mock_state.governor=mock_property_string(
 		bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","Governor","performance"
 	);
@@ -292,10 +305,19 @@ static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
 	mock_notification_policy_reset();
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Scan",mock_wifi_scan,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","ScanResults",mock_wifi_results,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",mock_wifi_connect,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Disconnect",mock_wifi_disconnect,NULL);
+	(void)ipcbus_create_method(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "Scan", mock_wifi_scan, NULL
+	);
+	(void)ipcbus_create_method(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "ScanResults", mock_wifi_results, NULL
+	);
+	(void)ipcbus_create_method_ex(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "Join", IPCBUS_REG_SECRET,
+		mock_wifi_connect, NULL
+	);
+	(void)ipcbus_create_method(
+		bus, SETTINGS_WIFI_ROOT "/wphy0", "Disconnect", mock_wifi_disconnect, NULL
+	);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
 	(void)ipcbus_create_method(bus,NOTIFICATION_BUS_PATH,"SetDnd",
@@ -330,6 +352,8 @@ static void mock_wifi_publish(
 	ipcbus_value_set(state,"ssid_hex",ipcbus_value_string("486f6d65206e6574776f726b"));
 	if(services_mock_state.wireless_state>=0)
 		(void)ipcbus_property_set(services_mock_state.wireless_state,state);
+	if (services_mock_state.wifi_events >= 0)
+		(void)ipcbus_send_channel(services_mock_state.wifi_events, state);
 	ipcbus_value_free(state);
 }
 
@@ -482,15 +506,40 @@ static const char*mock_scan_security(const uint8_t*ssid,size_t length){
 	if(length==13U&&!memcmp(ssid,"Guest network",13U))return "open";
 	if(length==12U&&!memcmp(ssid,"Home network",12U))return "psk";
 	if(length==12U&&!memcmp(ssid,"WPA3 network",12U))return "sae";
+	if (length == 14U && !memcmp(ssid, "Legacy network", 14U))
+		return "psk-tkip";
 	return NULL;
 }
 
-static bool mock_password_ok(const char*security,size_t length){
-	if(!strcmp(security,"open"))return !length;
-	if(!strcmp(security,"sae"))return length>=1U&&length<=255U;
-	if(!strcmp(security,"psk")||!strcmp(security,"psk-sha256"))
-		return length>=8U&&length<=63U;
+static bool mock_password_ok(
+	const char *security, const char *credential_type, size_t length
+)
+{
+	if (!strcmp(security, "open"))
+		return !length;
+	if (!credential_type)
+		return false;
+	if (!strcmp(credential_type, "pmk"))
+		return (!strcmp(security, "psk") ||
+			!strcmp(security, "psk-sha256") ||
+			!strcmp(security, "psk-tkip")) && length == 32U;
+	if (strcmp(credential_type, "passphrase"))
+		return false;
+	if (!strcmp(security, "sae"))
+		return length >= 1U && length <= 255U;
+	if (!strcmp(security, "psk") || !strcmp(security, "psk-sha256") ||
+		!strcmp(security, "psk-tkip"))
+		return length >= 8U && length <= 63U;
 	return false;
+}
+
+static bool mock_credential_type_ok(const char *security, const char *type)
+{
+	return (type && !strcmp(type, "passphrase")) ||
+		(security && type && !strcmp(type, "pmk") &&
+			(!strcmp(security, "psk") ||
+			 !strcmp(security, "psk-sha256") ||
+			 !strcmp(security, "psk-tkip")));
 }
 
 static int32_t mock_wifi_connect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
@@ -517,12 +566,14 @@ static int32_t mock_wifi_connect(int bus,ipcbus_call*call,const ipcbus_message*m
 		if(!strcmp(name,"open")&&credential.at)error=EINVAL;
 		else if(!(expected=mock_scan_security(ssid,ssid_length))||strcmp(expected,name))
 			error=EINVAL;
-		else if(strcmp(name,"open")&&
-			(!credential.at||!password||!credential_type||
-			strcmp(credential_type,"passphrase")))error=EINVAL;
-		else if(!mock_password_ok(name,password_length))
-			error=!strcmp(name,"open")||!strcmp(name,"sae")||
-				!strcmp(name,"psk")||!strcmp(name,"psk-sha256")?EINVAL:EOPNOTSUPP;
+		else if (strcmp(name, "open") &&
+			(!credential.at || !password || !credential_type ||
+			 !mock_credential_type_ok(name, credential_type)))
+			error = EINVAL;
+		else if (!mock_password_ok(name, credential_type, password_length))
+			error = !strcmp(name, "open") || !strcmp(name, "sae") ||
+			!strcmp(name, "psk") || !strcmp(name, "psk-sha256") ||
+			!strcmp(name, "psk-tkip") ? EINVAL : EOPNOTSUPP;
 	}
 	if(error){
 		mock_wifi_publish("associated","idle",false,error);
@@ -624,11 +675,12 @@ static int mock_panel_window(
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
-		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_WIFI_ROOT "/wphy0",
+		CONF_SECRET_BUS_PATH, CONF_SECRET_BUS_PATH,
+		SETTINGS_WIFI_ROOT "/wphy0",
 		NOTIFICATION_BUS_PATH,NOTIFICATION_BUS_PATH,
 	};
 	static const char*const names[]={
-		"Status","MigrationPending","Join","SetDnd","SetChannel",
+		"Status", "MigrationPending", "Join", "SetDnd", "SetChannel",
 	};
 	ipcbus_method_cb callbacks[]={
 		mock_secret_status,mock_secret_migration,mock_owner_connect,
@@ -640,8 +692,11 @@ static int mock_owner_run(int command,int acknowledgement){
 	if((bus=ipcbus_create())<0)goto done;
 	if(mock_notification_publish(bus)<0)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
-		methods[index]=ipcbus_create_method(
-			bus,paths[index],names[index],callbacks[index],NULL
+		methods[index] = index == 2 ? ipcbus_create_method_ex(
+			bus, paths[index], names[index], IPCBUS_REG_SECRET,
+			callbacks[index], NULL
+		) : ipcbus_create_method(
+			bus, paths[index], names[index], callbacks[index], NULL
 		);
 		if(methods[index]<0&&errno!=EEXIST)goto done;
 	}

@@ -1079,6 +1079,7 @@ run_case(){
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 		settings)memory=256;;
+		gui-shell-prefs)memory=512;;
 	esac
 	[ "$storage" = uas ]&&memory=256
 	case "$name" in
