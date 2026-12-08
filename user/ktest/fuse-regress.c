@@ -564,21 +564,6 @@ static void attribute_aliases(void){
 	check(fchmod(b,0600)==0&&ftruncate(b,19)==0,"commit mode and size while an older GETATTR remains in flight");
 	command(&p,'p');check(child_ok(reader),"an older GETATTR cannot overwrite newer SETATTR attributes");
 	check(fstat(b,&st)==0&&(st.st_mode&07777)==0600&&st.st_size==19,"new attributes survive the delayed response");
-	char*shared=mmap(NULL,2*4096,PROT_READ,MAP_SHARED,a,0);
-	check(shared!=MAP_FAILED,"map a read-only FUSE file before delaying attributes");
-	check(fchmod(b,0600)==0,"invalidate attributes before a managed mapping fault");
-	command(&p,'h');check(event(&p,'A'),"arm a GETATTR before a managed mapping fault");
-	pid_t delayed_reader=fork();
-	if(!delayed_reader){
-		struct stat out;
-		_exit(fstat(a,&out)==0?0:3);
-	}
-	check(event(&p,'H'),"hold GETATTR while a shared mapping faults");
-	check(shared!=MAP_FAILED&&shared[0]=='a',
-		"a managed shared fault reads without refreshing FUSE attributes");
-	if(shared!=MAP_FAILED)munmap(shared,2*4096);
-	command(&p,'p');check(child_ok(delayed_reader),
-		"the delayed GETATTR completes after the mapping fault");
 	if(a>=0)close(a);
 	if(b>=0)close(b);
 	stop(&p);
@@ -703,6 +688,8 @@ static void mappings(void){
 	peer_stats after=snapshot(&p);
 	check(after.reads>=before.reads+4&&after.written==before.written,
 		"mapping faults send READ and private writes send no WRITE");
+	check(after.getattr==before.getattr,
+		"mapping faults do not refresh FUSE attributes");
 	check(fd>=0&&mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED&&errno==ENODEV,
 		"shared writable FUSE mappings require writeback support");
 	if(ro>=0)close(ro);
