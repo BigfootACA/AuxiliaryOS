@@ -248,6 +248,13 @@ all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_
 test-libgpt:
 	$(MAKE) -f user/libgpt/tests/native.mk O=$(O) test
 
+# Do not parse headers from a different source tree before the source stamp
+# can rebuild their objects.  The object names remain available below so the
+# stamp still schedules every object represented by a stale depfile.
+build-source-recorded-topdir := $(shell sed -n 's/^TOPDIR=//p' \
+	$(O)/.build-source 2>/dev/null)
+build-source-topdir-current := $(if $(filter $(TOPDIR),$(build-source-recorded-topdir)),yes,no)
+
 include $(TOPDIR)/scripts/kconfig.mk
 include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile
@@ -258,9 +265,15 @@ include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
 	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
 # Load every compiler depfile, including objects from direct target rules that
-# are not listed in build-object-targets.
+# are not listed in build-object-targets.  Stale files are withheld until the
+# source stamp has changed and the corresponding objects have been rebuilt.
 build-dependency-files := $(shell test ! -d $(O) || find $(O) -type f -name '*.d')
--include $(build-dependency-files)
+ifeq ($(build-source-topdir-current),yes)
+build-included-dependency-files := $(build-dependency-files)
+else
+build-included-dependency-files :=
+endif
+-include $(build-included-dependency-files)
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
 	ifeq (,$(DISPLAY))
@@ -379,7 +392,9 @@ target-preflight-files := $(sort $(build-object-targets) \
 	$(efi-direct-target-files) $(kvm-linux-target-files))
 efi-direct-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(efi-direct-target-files)))
 kvm-linux-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(kvm-linux-target-files)))
+ifeq ($(build-source-topdir-current),yes)
 -include $(efi-direct-dependency-files) $(kvm-linux-dependency-files)
+endif
 $(target-preflight-files): $(toolchain-stamp) $(build-options-stamp) $(build-source-stamp)
 
 $(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-options-stamp)
@@ -398,7 +413,7 @@ $(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
-	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
+	CMD="$(CC) -MMD -MP $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
@@ -407,7 +422,7 @@ $(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CXX     $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
-	CMD="$(CXX) -MMD $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
+	CMD="$(CXX) -MMD -MP $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
@@ -416,7 +431,7 @@ $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-st
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
-	CMD="$(CC) -MMD $(default-incs) $(default-asm-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
+	CMD="$(CC) -MMD -MP $(default-incs) $(default-asm-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.s.o: %.s $(build-options-stamp)
@@ -430,7 +445,7 @@ $(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-option
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
-	CMD="$(CPP) -MMD $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@";\
+	CMD="$(CPP) -MMD -MP $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.a: $(KCONFIG_AUTOCONFIG) $(toolchain-stamp) $(build-options-stamp)
@@ -445,7 +460,7 @@ $(O)/%.dtb: %.dts
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
-	CMD="$(CPP) -x assembler-with-cpp -MMD $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@.tmp";\
+	CMD="$(CPP) -x assembler-with-cpp -MMD -MP $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@.tmp";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
 	echo "  DTC     $${DST}";\
 	dtc -I dts -O dtb -o $@ $@.tmp

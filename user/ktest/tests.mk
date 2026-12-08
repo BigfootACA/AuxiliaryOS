@@ -19,7 +19,9 @@ ktests-aggregates += $(O)/user/ktests/obj/user/ktest/adb-peer.c.o
 # The main dependency list does not include objects inside test aggregates.
 ktests-dependency-files := $(shell if test -d "$(O)/user/ktests/obj"; then \
 	find "$(O)/user/ktests/obj" -name '*.d' -type f; fi)
+ifeq ($(build-source-topdir-current),yes)
 -include $(ktests-dependency-files)
+endif
 
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
