@@ -97,7 +97,8 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	system-monitor-selftest tcp-mass-stress terminal-selftest \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest uefi-dxe-load-selftest wifi-test \
-	window-manager-selftest xml-demo xml-demo-selftest
+	window-manager-selftest window-manager-activation-selftest \
+	xml-demo xml-demo-selftest
 ifeq ($(CONFIG_FUSE_FS),y)
 test-applets += fuse-api-test fuse-hello fuse-passthrough
 endif

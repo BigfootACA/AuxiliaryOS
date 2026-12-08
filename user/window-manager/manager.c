@@ -2688,12 +2688,33 @@ static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
 	return 0;
 }
 
+static bool wm_frame_activation_blocked(const wm_state*state){
+	return state->locked||state->modal_id;
+}
+
+static bool wm_frame_activation_retryable(void){
+	return errno==ENOENT;
+}
+
+static void wm_cancel_frame_activations(wm_state*state){
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		if(frame&&frame->alive)frame->activate_on_show=false;
+	}
+}
+
 static void wm_retry_frame_activations(wm_state*state){
+	if(wm_frame_activation_blocked(state)){
+		wm_cancel_frame_activations(state);
+		return;
+	}
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->visible||!frame->activate_on_show)
 			continue;
-		if(wm_activate_new_frame(state,frame)==0)frame->activate_on_show=false;
+		if(wm_activate_new_frame(state,frame)==0||wm_frame_activation_blocked(state)||
+			!wm_frame_activation_retryable())
+			frame->activate_on_show=false;
 	}
 }
 
@@ -2827,7 +2848,8 @@ static int wm_create_frame(
 			)==0&&active.id==client->desktop_id;
 		}
 		if(on_active&&!frame->visible)frame->activate_on_show=true;
-		else if(on_active&&wm_activate_new_frame(state,frame)<0)
+		else if(on_active&&wm_activate_new_frame(state,frame)<0&&
+			wm_frame_activation_retryable()&&!wm_frame_activation_blocked(state))
 			frame->activate_on_show=true;
 	}
 	return 0;
@@ -2894,8 +2916,11 @@ static int wm_update_frame_pinned(
 		if(!resized)wm_update_chrome_layout(frame);
 		frame->chrome_pending=true;
 	}
+	if(wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	if(frame->activate_on_show&&frame->visible){
-		if(wm_activate_new_frame(state,frame)==0)frame->activate_on_show=false;
+		if(wm_activate_new_frame(state,frame)==0||wm_frame_activation_blocked(state)||
+			!wm_frame_activation_retryable())
+			frame->activate_on_show=false;
 	}
 	return r;
 }
@@ -3767,10 +3792,15 @@ static int wm_show_window(wm_state*state,uint32_t id){
 	if(wm_manager_focus(state,id,true,!frame)<0){
 		/* Activity windows become focusable when their first buffer is submitted. */
 		if(!frame||errno!=ENOENT)return -1;
-		frame->activate_on_show=true;
+		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
 	}
+	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	state->raised_focus_id=0;
 	return 0;
+}
+
+int wm_test_show_window(wm_state*state,uint32_t id){
+	return wm_show_window(state,id);
 }
 
 static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -5682,7 +5712,7 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 		const wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive&&frame->window&&frame->chrome_pending&&
 			(limit<0||limit>16))limit=16;
-		if(frame&&frame->alive&&frame->visible&&frame->activate_on_show&&
+		if(frame&&frame->alive&&!state->locked&&!state->modal_id&&frame->visible&&frame->activate_on_show&&
 			(limit<0||limit>16))limit=16;
 	}
 	if(state->output_check_pending||(state->gesture_extra&&state->gesture_extra->back_waiting)){

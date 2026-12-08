@@ -753,6 +753,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
 		[WM_TEST_INJECT_INPUT] = "injectInput",
 	};
+	if(name&&!strcmp(name,"focus"))return WM_TEST_ACTIVATE;
 	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
 		if(!strcmp(names[index],name))return index;
 	return WM_TEST_NONE;
@@ -1253,6 +1254,15 @@ static bool wm_mock_action(
 ){
 	return index<mock->count&&mock->actions[index].action==action&&
 		mock->actions[index].id==id&&mock->actions[index].value==value;
+}
+
+static bool wm_mock_action_since(
+	const wm_action_mock*mock,size_t first,uint32_t action,uint32_t id,
+	uint32_t value
+){
+	for(size_t index=first;index<mock->count;index++)
+		if(wm_mock_action(mock,index,action,id,value))return true;
+	return false;
 }
 
 static bool wm_mock_move(
@@ -2138,37 +2148,80 @@ static void test_deferred_frame_activation(void){
 	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
-		.alive=true,.visible=true,.activate_on_show=true,
+		.alive=true,.visible=false,
 		.client_id=11,.frame_id=22,.client_birth=1,.frame_birth=2,
+		.client_x=0,.client_y=72,.client_width=400,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,.title="Client",
 	};
 	wm_frame*frames[]={&frame};
 	wm_mock_state_init(&state,&mock);
 	state.frames=frames;state.frame_count=1;
 	state.bus=-1;
 	state.running=true;
+	state.output_width=800;state.output_height=600;
 	mock.windows_valid=true;
 	mock.client=(gui_window_manager_window){
-		.id=11,.birth=1,.desktop_id=1,.width=400,.height=300,
+		.id=11,.birth=1,.desktop_id=1,.x=0,.y=72,.width=400,.height=300,
 		.border_width=WM_BORDER_WIDTH,.opacity=UINT8_MAX,
-		.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,
+		.format=WINDOW_FORMAT_ARGB8888,.flags=0,
 		.title="Client",
 	};
 	mock.frame=(gui_window_manager_window){
-		.id=22,.birth=2,.desktop_id=1,.width=404,.height=WM_TITLEBAR_HEIGHT,
+		.id=22,.birth=2,.desktop_id=1,.x=0,.y=32,.width=404,.height=WM_TITLEBAR_HEIGHT,
 		.opacity=UINT8_MAX-1U,.format=WINDOW_FORMAT_ARGB8888,
-		.flags=WINDOW_STATE_VISIBLE,.title="Window Frame",
+		.flags=0,.title="Window Frame",
 	};
 	mock.transient_action=WM_TEST_ACTIVATE;
 	mock.transient_id=11;
 	mock.transient_failures=1;
 	mock.transient_error=ENOENT;
-	check(wm_state_step(&state,0)==0&&frame.activate_on_show&&
-		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,1),
+	check(wm_test_show_window(&state,11)==0&&frame.visible&&frame.activate_on_show&&
+		!mock.transient_failures&&mock.count&&
+		wm_mock_action(&mock,mock.count-1,WM_TEST_ACTIVATE,11,1),
 		"Show retains a failed activation while the activity buffer is absent");
+	check(wm_state_poll_timeout(&state,-1)==16,
+		"a shown activity retries activation while it is not blocked");
 	mock.transient_failures=0;
+	size_t retry_start=mock.count;
 	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
-		wm_mock_action(&mock,1,WM_TEST_ACTIVATE,11,1),
+		wm_mock_action_since(&mock,retry_start,WM_TEST_ACTIVATE,11,1),
 		"the manager retries activation after the activity buffer is ready");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before error retry");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	mock.transient_failures=1;mock.transient_error=ENOENT;
+	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
+		"Show queues the activity activation for the error retry");
+	mock.transient_failures=1;mock.transient_error=EIO;
+	check(wm_state_step(&state,0)==0&&
+		!frame.activate_on_show&&wm_state_poll_timeout(&state,-1)==-1,
+		"a non-retryable retry error does not create a polling loop");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before lock cancellation");
+	mock.transient_failures=1;mock.transient_error=ENOENT;
+	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
+		"Show queues the activity activation before lock cancellation");
+	state.locked=true;state.lock_id=99;state.lock_return_id=11;
+	size_t actions=mock.count;
+	check(wm_state_poll_timeout(&state,-1)==-1,
+		"a lock disables polling for a pending activation");
+	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
+		mock.count==actions,
+		"a lock cancels a pending activation without stealing focus");
+	state.locked=false;state.lock_id=state.lock_return_id=0;
+	check(wm_state_step(&state,0)==0&&mock.count==actions,
+		"unlocking does not replay a canceled activation over the return focus");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before modal cancellation");
+	mock.transient_failures=1;mock.transient_error=ENOENT;
+	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
+		"Show queues the activity activation before modal cancellation");
+	state.modal_id=99;
+	mock.stale_action_id=99;mock.stale_action_error=ENOENT;
+	actions=mock.count;
+	check(wm_state_poll_timeout(&state,-1)==-1,
+		"a modal disables polling for a pending activation");
+	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
+		mock.count==actions,
+		"a modal cancels a pending activation without stealing focus");
+	state.modal_id=0;mock.stale_action_id=0;
 }
 
 static void test_cursor_restack_contention(void){
@@ -4682,15 +4735,20 @@ static void test_safe_area_geometry(void){
 		"desktop windows keep their own placement when no fullscreen policy asks");
 }
 
+int window_manager_activation_selftest_main(int argc,char**argv){
+	(void)argc;(void)argv;
+	test_idle_poll_policy();
+	test_deferred_frame_activation();
+	if(failures)return 1;
+	puts("window-manager activation selftest: all checks passed");
+	return 0;
+}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
 	if(argc==2&&!strcmp(argv[1],"--deferred-activation")){
-		test_idle_poll_policy();
-		test_deferred_frame_activation();
-		if(failures)return 1;
-		puts("window-manager activation selftest: all checks passed");
-		return 0;
+		return window_manager_activation_selftest_main(argc,argv);
 	}
 	if(argc==2&&!strcmp(argv[1],"--output-change")){
 		test_output_physical_revision();

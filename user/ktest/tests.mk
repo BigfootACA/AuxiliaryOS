@@ -869,7 +869,10 @@ $(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -Wl,--wrap=wm_state_open,--wrap=wm_state_close -o $@ $(filter %.o,$^)
-	@$(call objcopy-applet,window_manager_selftest_main)
+	@$(OBJCOPY) --globalize-symbol=main $@ && \
+		$(OBJCOPY) --redefine-sym main=window_manager_selftest_main $@ && \
+		$(OBJCOPY) --keep-global-symbol=window_manager_selftest_main \
+			--keep-global-symbol=window_manager_activation_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
