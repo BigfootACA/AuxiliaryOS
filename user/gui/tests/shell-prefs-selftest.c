@@ -52,6 +52,11 @@ static void test_defaults_and_round_trip(const char*path){
 		shell_prefs_form_factor_from_output(1024,768,0,0)==
 		SHELL_FORM_FACTOR_UNKNOWN,
 		"form-factor policy uses firmware physical size and never guesses when absent");
+	check(shell_prefs_output_is_mobile(SHELL_FORM_FACTOR_UNKNOWN,1280,720,160,90,
+		SHELL_PREFS_MODE_AUTO)&&
+		!shell_prefs_output_is_mobile(SHELL_FORM_FACTOR_DESKTOP,1920,1080,530,300,
+		SHELL_PREFS_MODE_AUTO),
+		"mobile layout resolves unknown outputs before applying automatic mode");
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
 	check(shell_prefs_px(34)==68&&shell_prefs_px(2)==4,"chrome scales with the ui dpi");
 	shell_prefs_set_ui_dpi(0);

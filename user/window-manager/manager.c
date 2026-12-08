@@ -998,12 +998,11 @@ static bool wm_ime_wanted(const wm_state*state){
 static void wm_recompute_layout(wm_state*state){
 	uint32_t status,nav,gap;
 	if(!state)return;
-	state->mobile_layout=state->form_factor==WINDOW_FORM_FACTOR_HANDHELD||
-		(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&
-		state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)||
-		(state->prefs.mode!=SHELL_PREFS_MODE_HANDHELD&&shell_prefs_mode_is_mobile(
-			state->prefs.mode,state->output_width,state->output_height
-		));
+	state->mobile_layout=shell_prefs_output_is_mobile(
+		(shell_prefs_form_factor)state->form_factor,
+		state->output_width,state->output_height,
+		state->output_width_mm,state->output_height_mm,state->prefs.mode
+	);
 	if(state->mobile_layout){
 		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
 		nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?

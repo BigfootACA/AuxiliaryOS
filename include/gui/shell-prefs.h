@@ -115,6 +115,12 @@ extern bool shell_prefs_mode_is_mobile(
 extern shell_prefs_form_factor shell_prefs_form_factor_from_output(
 	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
 );
+/* Resolve the same output and mode policy used by mobile shell layouts. */
+extern bool shell_prefs_output_is_mobile(
+	shell_prefs_form_factor form_factor,
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm,
+	shell_prefs_mode mode
+);
 /* width and height are the shown size; the cutout is in panel pixels, turned by rotation. */
 extern void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,

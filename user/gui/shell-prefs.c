@@ -84,6 +84,19 @@ shell_prefs_form_factor shell_prefs_form_factor_from_output(
 	return SHELL_FORM_FACTOR_DESKTOP;
 }
 
+bool shell_prefs_output_is_mobile(
+	shell_prefs_form_factor form_factor,
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm,
+	shell_prefs_mode mode
+){
+	if(form_factor==SHELL_FORM_FACTOR_UNKNOWN)
+		form_factor=shell_prefs_form_factor_from_output(width,height,width_mm,height_mm);
+	if(form_factor==SHELL_FORM_FACTOR_HANDHELD)return true;
+	if(form_factor==SHELL_FORM_FACTOR_UNKNOWN&&mode==SHELL_PREFS_MODE_HANDHELD)
+		return true;
+	return mode!=SHELL_PREFS_MODE_HANDHELD&&shell_prefs_mode_is_mobile(mode,width,height);
+}
+
 /* The cutout as shown, turned like gui_safe_area_insets() turns panel geometry. */
 static bool shell_prefs_shown_cutout(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,
