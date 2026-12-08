@@ -14455,7 +14455,6 @@ static void test_toolbox_bugreport(void){
 		"a rejected bugreport reports permission denied");
 }
 
-#define DROPBOX_DIRECTORY "/var/log/dropbox"
 #define DROPBOX_NAME_MAX 256
 
 
