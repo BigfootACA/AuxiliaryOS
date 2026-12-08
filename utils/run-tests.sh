@@ -1053,6 +1053,7 @@ run_case(){
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		dvfs-smp1|dvfs-smp4)memory=2048;;
 		all-smp1)memory=768;;
+		all-smp4|vfs-parity)memory=512;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
@@ -1081,6 +1082,7 @@ run_case(){
 	pkgd)memory_override=512;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
+	case "$name" in all-kernel-smp1)memory=768;;esac
 	case "$name" in nomap-*)memory=1024;;esac
 	case "$name" in display-present|display-rate)memory=512;;esac
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
