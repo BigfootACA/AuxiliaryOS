@@ -289,7 +289,8 @@ void irq_route_new(unsigned irq){
 	if(!(data=irq_get_data(irq))||data->allocating||(data->flags&IRQ_DATA_PER_CPU))return;
 	spinlock_lock(&irq_route_lock);
 	cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
-	if(cpu_mask&&data->chip)(void)data->chip->set_affinity(data,cpu_mask);
+	if(cpu_mask&&data->chip&&data->chip->set_affinity)
+		(void)data->chip->set_affinity(data,cpu_mask);
 	spinlock_unlock(&irq_route_lock);
 }
 
