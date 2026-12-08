@@ -120,19 +120,6 @@ static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned
 			}
 			goto retry;
 		}
-		if(area->backing){
-			size_t length;
-			if(area->offset<0||(uint64_t)area->offset>UINT64_MAX-(va-area->start)){
-				error=EFAULT;
-				break;
-			}
-			uint64_t offset=(uint64_t)area->offset+va-area->start;
-			if(!file_get_size(area->backing,&length)&&offset>=length){
-				if(sparse)goto captured;
-				error=EFAULT;
-				break;
-			}
-		}
 		errno=0;
 		void*data=user_page_kaddr_locked(mm,area,va,write);
 		if(!data||(area->flags&VM_PFNMAP)){

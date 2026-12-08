@@ -277,14 +277,17 @@ static bool file_fault_read_needed(vm_area*a,bool swapped){
 }
 
 static int finish_filemap_fault_locked(
-	mm_struct*mm,vm_area*a,uintn_t va,folio*f,bool write
+	mm_struct*mm,vm_area*a,uintn_t va,struct address_space*m,
+	uint64_t index,folio*f,bool write
 ){
 	uint8_t level;
 	table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
 	bool present=d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
 	if(present&&(!write||mmu_leaf_writable(d)))return 0;
 	if(present)return break_cow_locked(mm,a,va);
-	if(!f||f->mapping!=a->backing->f_mapping)return EAGAIN;
+	if(!f||f->mapping!=m)
+		return ENXIO;
 	bool shared=has_bit(a->flags,VM_SHARED);
 	page_ref_inc(f);
 	int r=mmu_map_virt_to_phy(mm->root,va,page_to_phys(f),PAGE_SIZE,
@@ -327,7 +330,7 @@ static int filemap_fault_user(mm_struct*mm,uintn_t addr,bool write){
 			a=find_area_locked(mm,addr);
 			if(!a||a->backing!=backing||mm->map_generation!=generation)
 				r=EAGAIN;
-			else r=finish_filemap_fault_locked(mm,a,va,f,write);
+			else r=finish_filemap_fault_locked(mm,a,va,m,index,f,write);
 			spinlock_unlock(&mm->lock);
 		}
 		if(f){folio_unlock(f);folio_put(f);}
@@ -366,6 +369,7 @@ static bool page_present_locked(mm_struct*mm,uintn_t va){
 static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr){
 	int r;
 	vm_area*current;
+	bool managed=false;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm))RET(EINVAL);
 	file_fault_read read={0};
@@ -400,11 +404,17 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
-	else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
+	else if(current->backing&&current->backing->f_mapping&&
+		!mm_swap_contains(mm,va)&&
+		!has_bit(current->flags,VM_SHARED)){
+		managed=true;
+		spinlock_unlock(&mm->lock);
+		r=filemap_fault_user(mm,va,false);
+	}else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
 		r=file_fault_read_prepare(current->backing,current,va,&read);
 		if(!r)r=EAGAIN;
 	}else r=populate_page_locked(mm,current,va,NULL);
-	spinlock_unlock(&mm->lock);
+	if(!managed)spinlock_unlock(&mm->lock);
 	if(r==EAGAIN){
 		r=file_fault_read_do(&read);
 	}
@@ -441,9 +451,15 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
+	bool swapped=mm_swap_contains(mm,round_down(addr,PAGE_SIZE));
 	if (!a || !area_has_permissions(a, permissions)) {
 		spinlock_unlock(&mm->lock);
 		RET(EFAULT);
+	}
+	if(a->backing&&a->backing->f_mapping&&!swapped&&
+		(!has_bit(a->flags,VM_SHARED)||!file_mapping_supported(a->backing))){
+		spinlock_unlock(&mm->lock);
+		return filemap_fault_user(mm,addr,has_bit(permissions,VM_WRITE));
 	}
 	file=file_fault_read_needed(a,false);
 	if(file){
@@ -765,7 +781,9 @@ bool mm_user_fault(fault_info*fi){
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,fi->addr);
-	if(a&&a->backing&&vma_file_mapping(a)){
+	bool swapped=mm_swap_contains(mm,round_down(fi->addr,PAGE_SIZE));
+	if(a&&a->backing&&vma_file_mapping(a)&&!swapped&&
+		(!has_bit(a->flags,VM_SHARED)||!file_mapping_supported(a->backing))){
 		if((fi->write&&!has_bit(a->prot,VM_WRITE))||
 			(fi->exec&&!has_bit(a->prot,VM_EXEC))||
 			(fi->kind==FAULT_TRANSLATION&&!fi->write&&!fi->exec&&

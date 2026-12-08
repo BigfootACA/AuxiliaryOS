@@ -1095,7 +1095,7 @@ int populate_shared_file_page_locked(
 	file_flag access;
 	uintptr_t source=0;
 	uintn_t phys;
-	size_t backing_size,length;
+	size_t length,backing_size;
 	off_t offset;
 	page*p=NULL,*held=NULL;
 	int r;
@@ -1103,8 +1103,10 @@ int populate_shared_file_page_locked(
 		RET(ENOTSUP);
 	offset=a->offset+(off_t)(va-a->start);
 	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
-	if(file_get_size(a->backing,&backing_size)==0){
-		if(unlikely(offset<0||(size_t)offset>=backing_size))RET(EFAULT);
+	struct address_space*m=vma_file_mapping(a);
+	if(m){
+		backing_size=__atomic_load_n(&m->size,__ATOMIC_ACQUIRE);
+		if(unlikely(offset<0||(size_t)offset>=backing_size))RET(ENXIO);
 		length=MIN(length,backing_size-(size_t)offset);
 	}
 	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;

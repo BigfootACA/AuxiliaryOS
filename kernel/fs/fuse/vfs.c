@@ -76,10 +76,11 @@ static void fuse_snapshot(file*fo,fuse_attr*attr){
 	fo->rdev=attr->rdev;
 }
 
-static int fuse_apply(file*fo,const fuse_attr*attr,uint64_t seconds,uint32_t nsec,uint64_t version,bool force){
+static int fuse_apply(file*fo,const fuse_attr*attr,uint64_t seconds,uint32_t nsec,uint64_t version,bool force,bool mapping_locked){
 	fuse_file*state=fo->userdata;
 	int r=fuse_inode_apply(state->node,attr,seconds,nsec,version,force,NULL);
 	fuse_attr snapshot;
+	if(!r)fuse_inode_sync_mapping(state->node,mapping_locked);
 	if(!r)fuse_snapshot(fo,&snapshot);
 	return r;
 }
@@ -108,6 +109,7 @@ static int fuse_refresh(file*fo,fuse_attr*attr){
 		if(used!=sizeof(out))return EPROTO;
 		r=fuse_inode_apply(state->node,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,version,false,&applied);
 		if(r)return r;
+		if(applied)fuse_inode_sync_mapping(state->node,false);
 		fuse_inode_read(state->node,&snapshot,&until,&busy);
 		if(!busy&&(applied||until))break;
 	}
@@ -297,7 +299,7 @@ static int fuse_mount(filesystem*fs,file*root){
 	root->mode=super->rootmode&07777;
 	if(super->local){
 		fuse_attr attr={.ino=FUSE_ROOT_ID,.mode=super->rootmode,.uid=super->uid,.gid=super->gid,.nlink=2};
-		r=fuse_apply(root,&attr,0,0,0,false);
+		r=fuse_apply(root,&attr,0,0,0,false,false);
 	}else r=fuse_refresh(root,NULL);
 	if(!r&&root->type!=FILE_FOLDER)r=ENOTDIR;
 	/* Mounting must not leave a daemon handle pinned to the mount table. */
@@ -359,7 +361,7 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 		state->flags=fuse_flags(flags);
 	}
 	if(!(state->node=fuse_inode_get(source->super,entry->nodeid))){file_unref(child);return ENOMEM;}
-	r=fuse_apply(child,&entry->attr,entry->attr_valid,entry->attr_valid_nsec,version,false);
+	r=fuse_apply(child,&entry->attr,entry->attr_valid,entry->attr_valid_nsec,version,false,false);
 	if(r){file_unref(child);return r;}
 	if(entry->attr.mode&S_IFREG){
 		child->f_mapping=&state->node->mapping;
@@ -502,6 +504,7 @@ static int fuse_write_chunk(
 		.fh=state->fh,.offset=file_io_offset(fo,pos),
 		.size=amount,.flags=fuse_flags(fo->flags)
 	};
+	uint64_t end=(uint64_t)in.offset;
 	struct{fuse_out_header header;fuse_write_out body;}out;
 	int r;
 	*done=0;
@@ -512,7 +515,9 @@ static int fuse_write_chunk(
 		if(used!=sizeof(out)||out.body.size>amount)r=EPROTO;
 		else{
 			*done=out.body.size;
+			end+=(uint64_t)*done;
 			file_io_advance(fo,pos,*done);
+			filemap_write_end(fo->f_mapping,end);
 		}
 	}
 	return r;
@@ -636,7 +641,7 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in){
 	r=fuse_call(state->super,FUSE_SETATTR,state->nodeid,in,sizeof(*in),NULL,0,&out,sizeof(out),&used);
 	if(!r){
 		if(used!=sizeof(out))r=EPROTO;
-		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,0,true);
+		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,0,true,true);
 	}
 	fuse_inode_change(state->node,false);
 	return r;

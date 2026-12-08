@@ -22,5 +22,6 @@ extern int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t second
 	uint32_t nsec,uint64_t version,bool force,bool*applied);
 extern void fuse_inode_invalidate(fuse_inode*node);
 extern void fuse_inode_change(fuse_inode*node,bool begin);
+extern void fuse_inode_sync_mapping(fuse_inode*node,bool locked);
 extern const struct address_space_operations fuse_filemap_aops;
 #endif

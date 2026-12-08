@@ -446,8 +446,6 @@ struct file{
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
 	mutex pos_lock;
-	/* Serializes buffered writes and truncates of this inode. */
-	mutex size_lock;
 	/* Cached file data and its per-open readahead state. */
 	struct address_space*f_mapping;
 	struct file_ra_state f_ra;

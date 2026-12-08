@@ -56,7 +56,13 @@ void unmap_mapping_range(struct address_space*m,uint64_t first,
 					(MAX(first,index)-index)*PAGE_SIZE;
 				uintn_t stop=area_start+
 					(MIN(last,end)-index+1)*PAGE_SIZE;
-				unmap_file_area_locked(mm,a,start,stop,even_cows);
+				mm_invalidation range={0};
+				int error=mm_notify_begin_locked(
+					mm,&range,start,stop,MM_INVALIDATE_FILE
+				);
+				if(!error)
+					unmap_file_area_locked(mm,a,start,stop,even_cows);
+				mm_notify_end_locked(&range);
 			}
 		}
 		spinlock_unlock(&mm->lock);
