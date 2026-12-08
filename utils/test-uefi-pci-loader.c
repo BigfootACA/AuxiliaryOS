@@ -129,7 +129,8 @@ static void check_protocol_shutdown(efi_system_table*st){
 	assert(flush_count == root_count);
 	for(unsigned i=0;i<5;i++){
 		assert(functions[i].command == 7 && functions[i].writes == 0);
-		assert(functions[i].disconnects==(i==BRIDGE||i==ENDPOINT));
+		assert(functions[i].disconnects ==
+			(i == BRIDGE || i == BUS_ZERO || i == ENDPOINT));
 		functions[i].present=false;
 	}
 	assert(uefi_loader_stop_pci());

@@ -254,11 +254,25 @@ static void disconnect_functions(efi_boot_services*bs,efi_handle*handles,uintn_t
 		uintn_t segment,bus,device,function;
 		uint16_t class;
 		efi_status status=bs->handle_proto(handles[i],&gEfiPciIoProtocolGuid,(void**)&proto);
-		if(efi_error(status)||!proto)continue;
+		if (efi_error(status) || !proto) {
+			if (status != efi_not_found)
+				failures |= PCI_HANDOFF_DRIVER;
+			continue;
+		}
 		status=proto->get_location(proto,&segment,&bus,&device,&function);
-		if(efi_error(status)||!bus)continue;
+		if (efi_error(status)) {
+			if (status != efi_not_found)
+				failures |= PCI_HANDOFF_DRIVER;
+			continue;
+		}
 		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_CLASS_DEVICE,1,&class);
-		if(efi_error(status)||class==PCI_CLASS_DISPLAY_VGA)continue;
+		if (efi_error(status)) {
+			if (status != efi_not_found)
+				failures |= PCI_HANDOFF_DRIVER;
+			continue;
+		}
+		if (class == PCI_CLASS_DISPLAY_VGA)
+			continue;
 		status=bs->disconnect_controller(handles[i],NULL,NULL);
 		if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
 	}
