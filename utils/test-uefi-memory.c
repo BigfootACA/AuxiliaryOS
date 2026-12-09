@@ -17,6 +17,8 @@
 #undef TAG
 #include "../kernel/mm/early.c"
 #undef TAG
+#include "../kernel/uefi/runtime/boot-map.c"
+#undef TAG
 #include UEFI_FDT_SOURCE
 #undef TAG
 #include "../kernel/drivers/base/fdt.c"
@@ -45,7 +47,11 @@ static char panic_message[256];
 static uintn_t mapping_failure;
 static bool valid_st,valid_rt;
 static uint8_t tree[16384];
-static efi_memory_descriptor descriptors[MEM_MAP_MAX+20];
+#define STALE_MAP_COUNT 4097U
+#define LARGE_MAP_COUNT 2000U
+#define MEDIUM_MAP_COUNT 1023U
+#define TEST_MAP_COUNT STALE_MAP_COUNT
+static efi_memory_descriptor descriptors[TEST_MAP_COUNT];
 static efi_runtime_services rt;
 static efi_system_table st={.runtime_services=&rt};
 
@@ -67,6 +73,7 @@ uint32_t crc32(const void*p,size_t n){
 	return ~value;
 }
 static void setup(bool stopped,unsigned count){
+	assert(count <= TEST_MAP_COUNT);
 	mm_phy_map_reset();memzero(&efi_rt,sizeof(efi_rt));memzero(descriptors,sizeof(descriptors));
 	valid_st=valid_rt=true;mapping_failure=0;panic_message[0]=0;test_reserver.value=NULL;
 	fdt_injection=reserver_calls=0;refused_name=NULL;
@@ -84,6 +91,18 @@ static void setup(bool stopped,unsigned count){
 		.type=efi_loader_data,.physical_start.uintn=0x1000000+i*2*PAGE_SIZE,
 		.pages=1,.attribute=EFI_MEMORY_WB,
 	};
+}
+static void add_memory_source(void)
+{
+	fdt64_t bank[] = {cpu_to_fdt64(0x1000000), cpu_to_fdt64(0x1000000)};
+	int node;
+
+	assert(!fdt_setprop_u32(tree, 0, "#address-cells", 2));
+	assert(!fdt_setprop_u32(tree, 0, "#size-cells", 2));
+	node = fdt_add_subnode(tree, 0, "memory");
+	assert(node >= 0);
+	assert(!fdt_setprop_string(tree, node, "device_type", "memory"));
+	assert(!fdt_setprop(tree, node, "reg", bank, sizeof(bank)));
 }
 static void inventory_and_allocator(bool stopped){
 	memory_map item;
@@ -104,10 +123,21 @@ static void import_and_allocate(void){
 	efi_runtime_fill_fdt();mm_scan_memory_uefi();mm_phy_map_sort();
 	inventory_and_allocator(false);
 }
+static void scan(void);
 static void expect_panic(void(*operation)(void),const char*reason){
 	if(!setjmp(failure)){operation();fputs("FAIL: unsafe handoff continued\n",stderr);exit(1);}
 	assert(strstr(panic_message,"PCI DMA not stopped")&&strstr(panic_message,reason));
 	printf("expected panic: %s\n",panic_message);
+}
+static void expect_panic_message(const char *reason)
+{
+	if (!setjmp(failure)) {
+		scan();
+		fputs("FAIL: unsafe handoff continued\n", stderr);
+		exit(1);
+	}
+	assert(strstr(panic_message, reason));
+	printf("expected panic: %s\n", panic_message);
 }
 static void scan(void){efi_runtime_fill_fdt();mm_scan_memory_uefi();}
 static void unsorted_map(void){
@@ -148,6 +178,86 @@ static void map_validation(void){
 	descriptors[1].physical_start.uintn=descriptors[0].physical_start.uintn+PAGE_SIZE;
 	expect_panic(scan,"memory map unavailable");
 	puts("EFI memory map validation: malformed shape, overflow and overlap rejected");
+
+static void expect_capacity_decline(void)
+{
+	if (setjmp(failure)) {
+		fputs("FAIL: oversized EFI memory map panicked\n", stderr);
+		exit(1);
+	}
+	scan();
+	assert(!efi_rt.map_valid && !efi_rt.map.map &&
+		!efi_rt.map_expected && efi_rt.map_capacity_failed);
+}
+
+static void stale_map_regression(void)
+{
+	setup(false, STALE_MAP_COUNT);
+	if (!setjmp(failure)) {
+		scan();
+		fputs("FAIL: stale EFI memory map was accepted\n", stderr);
+		exit(1);
+	}
+	if (!strstr(panic_message, "memory map unavailable")) {
+		fprintf(stderr, "FAIL: stale EFI memory map reached import: %s\n",
+			panic_message);
+		exit(1);
+	}
+	printf("stale EFI memory map rejected: %s\n", panic_message);
+
+	setup(false, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x1000000 + i * PAGE_SIZE;
+	if (setjmp(failure)) {
+		fputs("FAIL: adjacent large EFI map panicked\n", stderr);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid && efi_rt.map.map &&
+		efi_rt.map.map_size == sizeof(efi_memory_descriptor));
+	mm_phy_map_sort();
+	puts("adjacent large EFI memory map coalesced");
+
+	setup(true, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
+	add_memory_source();
+	if (setjmp(failure)) {
+		fputs("FAIL: fragmented large EFI map panicked\n", stderr);
+		exit(1);
+	}
+	scan();
+	assert(!efi_rt.map_valid && !efi_rt.map.map &&
+		!efi_rt.map_expected && efi_rt.map_capacity_failed);
+	mm_phy_map_sort();
+	puts("fragmented large EFI memory map declined");
+
+	setup(true, MEDIUM_MAP_COUNT);
+	for (unsigned int i = 0; i < MEDIUM_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
+	add_memory_source();
+	expect_capacity_decline();
+	puts("1023-range EFI memory map declined with existing ranges");
+
+	setup(false, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
+	expect_panic_message("DMA is active");
+
+	setup(true, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
+	expect_panic_message("no alternate RAM source");
+
+	setup(true, STALE_MAP_COUNT);
+	if (setjmp(failure)) {
+		fprintf(stderr, "FAIL: stopped handoff panicked: %s\n", panic_message);
+		exit(1);
+	}
+	scan();
+	assert(!efi_rt.map_valid && !efi_rt.map.map);
+	mm_phy_map_sort();
+	puts("stale EFI memory map ignored after DMA stop");
 }
 static int reject_fdt_reservation(const memory_map*item){
 	if(item&&(refused_name?!strcmp(item->name,refused_name):item->base==0x1004000)){
@@ -364,7 +474,12 @@ int main(int argc,char**argv){
 		else if(!strcmp(argv[1],"mapping")){mapping_failure=(uintptr_t)&rt;import_and_allocate();}
 		else if(!strcmp(argv[1],"unsorted"))unsorted_map();
 		else if(!strcmp(argv[1],"map-validation"))map_validation();
-		else if(!strcmp(argv[1],"fragmentation")){setup(false,MEM_MAP_MAX+20);expect_panic(scan,"normalization failed");}
+		else if(!strcmp(argv[1],"fragmentation")){
+			setup(false, MEM_MAP_MAX + 20);
+			expect_capacity_decline();
+		}
+		else if(!strcmp(argv[1],"stale-map"))
+			stale_map_regression();
 		else if(!strcmp(argv[1],"loadfile"))retained_initrd(true);
 		else if(!strcmp(argv[1],"file"))retained_initrd(false);
 		else if(!strcmp(argv[1],"fdt"))fdt_reservation_failures();
@@ -405,7 +520,8 @@ int main(int argc,char**argv){
 	setup(false,2);descriptors[1].physical_start=descriptors[0].physical_start;
 	expect_panic(scan,"memory map unavailable");
 	setup(false,1);expect_panic(mm_scan_memory_uefi,"memory map unavailable");
-	setup(false,MEM_MAP_MAX+20);expect_panic(scan,"normalization failed");
+	setup(false, MEM_MAP_MAX + 20);
+	expect_capacity_decline();
 	setup(false,1);
 	for(unsigned i=0;i<MEM_MAP_MAX-1;i++)assert(!mm_add_phy_mem_simple("fragment",MEM_RESERVED,
 		0x4000000+i*2*PAGE_SIZE,PAGE_SIZE,MEM_FLAG_RO));

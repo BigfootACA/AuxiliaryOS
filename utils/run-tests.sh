@@ -2450,7 +2450,7 @@ if group_selected bootmgrd;then
 			FAILURES=$((FAILURES+1))
 		fi
 		if [ "$source" = test-uefi-memory ];then
-			for scenario in map-validation unsorted;do
+			for scenario in map-validation unsorted stale-map;do
 				TESTS=$((TESTS+1))
 				if "$LOGDIR/$source" "$scenario" >>"$LOGDIR/$source.log" 2>&1;then
 					say "  ok   $source $scenario"

@@ -122,7 +122,7 @@ void mm_scan_memory_uefi(void){
 	if(chosen>=0)(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
 	bool expected=efi_rt.map_expected||(chosen>=0&&
 		fdt_getprop(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",NULL));
-	bool pending=expected&&stopped!=1;
+	bool pending = expected && stopped != 1;
 	if(pending){
 		mm_phy_map_require_complete();
 		PANIC_IF(!efi_rt.map_valid||!efi_rt.map.map,

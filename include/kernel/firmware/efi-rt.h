@@ -35,6 +35,7 @@ struct efi_runtime{
 	/* The UEFI handoff map is useful even when runtime services are not. */
 	bool map_expected;
 	bool map_valid;
+	bool map_capacity_failed;
 };
 #define HAVE_efi_runtime
 extern efi_runtime efi_rt;

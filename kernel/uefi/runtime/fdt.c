@@ -16,10 +16,63 @@
 #include<kernel/core/sections.h>
 #include<crc.h>
 
-static bool import_memory_map(int chosen,bool stopped){
+enum compact_map_result {
+	COMPACT_MAP_OK,
+	COMPACT_MAP_INVALID,
+	COMPACT_MAP_FULL,
+};
+
+static efi_memory_descriptor compact_map[MEM_MAP_MAX];
+
+static bool efi_memory_type_coalescible(efi_memory_type type)
+{
+	return type == efi_loader_code || type == efi_loader_data ||
+		type == efi_bs_code || type == efi_bs_data ||
+		type == efi_conventional_memory;
+}
+
+static enum compact_map_result compact_memory_map(efi_boot_mem_map *map)
+{
+	efi_memory_descriptor *d;
+	size_t count = 0;
+
+	FOREACH_MAP(d, map) {
+		if (!d->pages)
+			continue;
+		if (count) {
+			efi_memory_descriptor *last = &compact_map[count - 1];
+			uint64_t end = last->physical_start.uintn +
+				last->pages * PAGE_SIZE;
+
+			if (efi_memory_type_coalescible(d->type) &&
+				last->type == d->type &&
+				!last->virtual_start.uintn && !d->virtual_start.uintn &&
+				last->attribute == d->attribute &&
+				end == d->physical_start.uintn) {
+				if (d->pages > UINT64_MAX - last->pages)
+					return COMPACT_MAP_INVALID;
+				last->pages += d->pages;
+				continue;
+			}
+		}
+		if (count >= ARRAY_SIZE(compact_map))
+			return COMPACT_MAP_FULL;
+		compact_map[count++] = *d;
+	}
+	if (!count)
+		return COMPACT_MAP_INVALID;
+	map->map = compact_map;
+	map->map_size = count * sizeof(*compact_map);
+	map->desc_size = sizeof(*compact_map);
+	return COMPACT_MAP_OK;
+}
+
+static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
+{
 	uint64_t address=0;
 	uint32_t size=0,stride=0,version=0,expected=0;
 	efi_boot_mem_map map={0};
+	*capacity_failure = false;
 	if(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-mmap-start",0,&address)||
 		fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-size",0,&size)||
 		fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-desc-size",0,&stride)||
@@ -27,7 +80,23 @@ static bool import_memory_map(int chosen,bool stopped){
 	if(!address||address>UINTN_MAX||address%_Alignof(efi_memory_descriptor)||
 		!size||size>UINTN_MAX-address||address>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-address||
 		stride<sizeof(efi_memory_descriptor)||stride%_Alignof(efi_memory_descriptor)||
-		size%stride||version!=1)return false;
+		!stride || size % stride || version != 1) {
+		log_warn("rejecting EFI memory map layout: size %u, stride %u, count %u",
+			size, stride, stride ? size / stride : 0);
+		return false;
+	}
+	map = (efi_boot_mem_map) {
+		.map = (void *)(uintn_t)address,
+		.map_size = size,
+		.desc_size = stride,
+		.desc_ver = version,
+	};
+	/* Bound every descriptor walk before mapping untrusted handoff memory. */
+	if (!efi_boot_mem_map_layout_valid(&map)) {
+		log_warn("rejecting EFI memory map layout: size %u, stride %u, count %u",
+			size, stride, stride ? size / stride : 0);
+		return false;
+	}
 	int reserved=mm_add_phy_mem_ptr_simple("uefi-map",MEM_FIRMWARE,
 		(void*)(uintn_t)address,size,MEM_FLAG_READABLE);
 	PANIC_IF(!stopped&&reserved,"PCI DMA not stopped: cannot reserve EFI memory map (%d)",reserved);
@@ -57,14 +126,44 @@ static bool import_memory_map(int chosen,bool stopped){
 			if(!stopped)return false;
 		}
 	}
+	enum compact_map_result compact = compact_memory_map(&map);
+
+	if (compact == COMPACT_MAP_FULL) {
+		*capacity_failure = true;
+		log_warn("EFI memory map exceeds %u physical ranges; ignoring handoff",
+			MEM_MAP_MAX);
+		return false;
+	}
+	if (compact != COMPACT_MAP_OK)
+		return false;
+	size_t existing = mm_get_phy_map_count();
+	size_t ranges = map.map_size / map.desc_size;
+
+	if (existing > MEM_MAP_MAX || ranges > MEM_MAP_MAX - existing) {
+		*capacity_failure = true;
+		log_warn("EFI memory map plus existing ranges exceeds %u entries; ignoring handoff",
+			MEM_MAP_MAX);
+		return false;
+	}
 	efi_rt.map=map;
 	return true;
+}
+
+static bool fdt_has_ram_source(void)
+{
+	uint64_t base, size;
+
+	for (int i = 0; fdt_get_memory(fdt_address, i, &base, &size); i++)
+		if (size)
+			return true;
+	return false;
 }
 
 void efi_runtime_fill_fdt(void){
 	int r,chosen;
 	uintn_t virt;
 	uint64_t u64=0;
+	bool capacity_failure = false;
 	efi_system_table*st;
 	efi_runtime_services*rt;
 	if(unlikely(!fdt_address))return;
@@ -88,7 +187,19 @@ void efi_runtime_fill_fdt(void){
 		(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-failures",0,&failures);
 		log_warn("PCI DMA handoff incomplete (flags %#x): reserving EFI loader and boot-services memory",failures);
 	}
-	efi_rt.map_valid=import_memory_map(chosen,stopped==1);
+	efi_rt.map_valid = import_memory_map(chosen, stopped == 1,
+		&capacity_failure);
+	efi_rt.map_capacity_failed = false;
+	if (capacity_failure) {
+		if (stopped != 1)
+			panic("EFI memory map exceeds physical ranges while DMA is active");
+		if (!fdt_has_ram_source())
+			panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
+				MEM_MAP_MAX);
+		efi_rt.map_capacity_failed = true;
+		efi_rt.map_expected = false;
+		return;
+	}
 	PANIC_IF(stopped!=1&&!efi_rt.map_valid,
 		"PCI DMA not stopped: EFI memory map unavailable or invalid; cannot safely reuse DT memory");
 	if(!efi_rt.map_valid)return;
