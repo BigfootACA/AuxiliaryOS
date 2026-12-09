@@ -683,9 +683,18 @@ done:
 	return result;
 }
 
+static bool config_read_allowed(const char*path){
+	static const char*const roots[]={"/desktop","/network"};
+	for(size_t i=0;i<sizeof(roots)/sizeof(*roots);i++)
+		if(confd_contains(roots[i],path))return true;
+	return false;
+}
+
 static int config_read_node(confd_node*node,gid_t gid,char*path,size_t size){
 	size_t length=strlen(path);
-	if(strcmp(path,"/desktop/shell/lock_pin_hash")){
+	bool allowed=!strcmp(path,"/")||config_read_allowed(path);
+	node->read_gid=0;
+	if(allowed&&strcmp(path,"/desktop/shell/lock_pin_hash")){
 		node->read_gid=gid;
 		node->mode|=node->directory?050:040;
 		node->attributes=true;
@@ -714,7 +723,7 @@ int confd_config_read_permissions(confd_store*store,gid_t gid){
 
 int confd_app_permissions(confd_store*store){
 	static const struct{const char*path;gid_t gid;mode_t mode;} paths[]={
-		{"/gui",0,0755},
+		{"/gui",0,0711},
 		{"/gui/clipboard",AUX_CLIPBOARD_CONFIG_GID,0750},
 		{"/gui/clipboard/history",AUX_CLIPBOARD_CONFIG_GID,0660},
 		{"/gui/logviewer",AUX_LOG_VIEWER_CONFIG_GID,0750},
@@ -734,7 +743,8 @@ int confd_app_permissions(confd_store*store){
 	for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++){
 		confd_node*node=confd_lookup(&next,paths[i].path,0);
 		if(!node)goto done;
-		node->gid=paths[i].gid;node->mode=paths[i].mode;node->attributes=true;
+		node->gid=paths[i].gid;node->mode=paths[i].mode;
+		node->read_gid=0;node->attributes=true;
 	}
 	result=confd_commit(store,&next);
 done:

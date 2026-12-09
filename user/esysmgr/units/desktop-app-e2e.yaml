@@ -7,12 +7,14 @@ requires:
   - logd
   - bootmgrd
   - mount-manager
+  - netd
 after:
   - base
   - confd
   - logd
   - bootmgrd
   - mount-manager
+  - netd
 timeout:
   starting: 300
 service:

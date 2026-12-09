@@ -294,10 +294,13 @@ static void permissions(int bus){
 		ipcbus_value_free(out);out=NULL;
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/network/config",&out)<0)_exit(3);
 		ipcbus_value_free(out);out=NULL;
-		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/gui/clipboard/history",&out)>=0||
 			errno!=EACCES)_exit(4);
-		if(conf_set(b,CONF_NAMESPACE_SYSTEM,"/network/config",ipcbus_value_null())>=0||
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
 			errno!=EACCES)_exit(5);
+		if(conf_set(b,CONF_NAMESPACE_SYSTEM,"/network/config",ipcbus_value_null())>=0||
+			errno!=EACCES)_exit(6);
 		ipcbus_destroy(b);_exit(0);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),

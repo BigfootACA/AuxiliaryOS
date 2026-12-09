@@ -38,6 +38,8 @@ static int confmgr_app_e2e(void){
 	if(confmgr_model_load(&model,bus)<0)goto done;
 	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&value)<0)goto done;
 	ipcbus_value_free(value);value=NULL;
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/network/config",&value)<0)goto done;
+	ipcbus_value_free(value);value=NULL;
 	if(confmgr_model_export(&model,bus,"/desktop","json",&text)<0)goto done;
 	result=0;
 done:
