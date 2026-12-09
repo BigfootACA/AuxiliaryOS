@@ -11,6 +11,7 @@
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
+#include"../launch-state.h"
 #include<errno.h>
 #include<gui/wm-client.h>
 #include<gui/i18n.h>
@@ -83,6 +84,56 @@ static void test_axis_navigation(void){
 		"page navigation clamps oversized steps at both collection boundaries");
 	check(desktop_shell_axis_wrap(0,4,-1)==3&&desktop_shell_axis_wrap(3,4,2)==1,
 		"desktop navigation wraps in both directions without overflow");
+}
+
+static void test_mobile_launch_refresh(void){
+	check(desktop_shell_mobile_launch_refresh_needed(true,true,true),
+		"a task event refreshes a launched app before its first window");
+	check(!desktop_shell_mobile_launch_refresh_needed(true,false,true),
+		"an app launch waits for its event instead of polling each loop");
+	check(!desktop_shell_mobile_launch_refresh_needed(false,false,true),
+		"a pending launch waits for its WM task event instead of polling");
+	check(!desktop_shell_mobile_launch_refresh_needed(false,false,false),
+		"Home does not poll after the first window clears launch state");
+	check(!desktop_shell_launch_wait_expired(4999,1000,true)&&
+		desktop_shell_launch_wait_expired(6000,1000,true)&&
+		!desktop_shell_launch_wait_expired(6000,1000,false),
+		"a failed registry launch has a bounded no-window wait");
+	check(!desktop_shell_launch_timeout_should_abort(true,true)&&
+		desktop_shell_launch_timeout_should_abort(true,false)&&
+		!desktop_shell_launch_timeout_should_abort(false,false),
+		"a timeout rescans the current WM list before hiding a running app");
+}
+
+static void test_registry_launch_identity(void){
+	desktop_shell_launcher_apps apps={0};
+	static const char descriptor[]=
+		"[Desktop Entry]\n"
+		"Type=Application\n"
+		"Name=Registry fixture\n"
+		"Exec=/bin/pkgd pkg launch registry-fixture registry-fixture.main\n";
+	const char*path="/tmp/application.desktop";
+	FILE*file=fopen(path,"w");
+	check(file&&fputs(descriptor,file)>=0&&fclose(file)==0,
+		"write the installed package desktop descriptor fixture");
+	check(desktop_shell_launcher_apps_add_registry(&apps,
+		"registry-fixture","Registry fixture",
+		"/bin/pkgd pkg launch registry-fixture registry-fixture.main",
+		NULL,path
+	)==0&&apps.count==1&&apps.items[0].id&&
+		!strcmp(apps.items[0].id,"registry-fixture")&&
+		!strcmp(apps.items[0].program,"/bin/pkgd pkg launch registry-fixture registry-fixture.main"),
+		"the package registry ID overrides application.desktop's generic filename ID");
+	if(apps.count==1)
+		check(desktop_shell_launch_window_matches(
+			apps.items[0].id,900,apps.items[0].id,77
+		)&&!desktop_shell_launch_window_matches(
+			apps.items[0].id,900,"other-fixture",77
+		)&&desktop_shell_launch_window_matches(
+			apps.items[0].id,900,apps.items[0].id,77
+		),"kiosk matching follows the apphost identity after pkgd exits");
+	unlink(path);
+	desktop_shell_launcher_apps_clear(&apps);
 }
 
 static void test_input_options(void){
@@ -879,6 +930,8 @@ static void test_ime_status_fetch(void){
 
 int main(void){
 	test_axis_navigation();
+	test_mobile_launch_refresh();
+	test_registry_launch_identity();
 	test_input_options();
 	test_touchpad();
 	test_desktop_list();

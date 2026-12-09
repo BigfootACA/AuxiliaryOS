@@ -8,6 +8,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
 import shlex
+import time
 
 from test_wait import Wait
 
@@ -33,6 +34,37 @@ class ScopeDesktop(desktop.Desktop):
         self.control("input-send-event", {"events": [
             {"type": "btn", "data": {"down": False, "button": "left"}},
         ]})
+
+    def swipe(self, x1, y1, x2, y2, steps=8):
+        def point(x, y):
+            return {"type": "abs", "data": {
+                "axis": "x", "value": x * 32767 // (self.width - 1)
+            }}, {"type": "abs", "data": {
+                "axis": "y", "value": y * 32767 // (self.height - 1)
+            }}
+        events = list(point(x1, y1)) + [
+            {"type": "btn", "data": {"down": True, "button": "left"}}
+        ]
+        self.control("input-send-event", {"events": events})
+        for step in range(1, steps + 1):
+            x = x1 + (x2 - x1) * step // steps
+            y = y1 + (y2 - y1) * step // steps
+            self.control("input-send-event", {"events": list(point(x, y))})
+            time.sleep(0.03)
+        self.control("input-send-event", {"events": [
+            {"type": "btn", "data": {"down": False, "button": "left"}}
+        ]})
+
+    def scene(self):
+        output = self.command("busctl --json get /desktop/wm/0 Scene")
+        for line in output.splitlines():
+            try:
+                value = json.loads(line).get("value")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict) and isinstance(value.get("tasks"), list):
+                return value
+        raise RuntimeError(f"window manager did not publish tasks: {output!r}")
 
     def scene_tasks(self):
         output = self.command("busctl --json get /desktop/wm/0 Scene")
@@ -113,6 +145,57 @@ class ScopeDesktop(desktop.Desktop):
                 raise
         raise AssertionError("unreachable")
 
+    def wait_foreground_pid(self, pid):
+        for wait in Wait("app remains visible after launch timeout",
+                         timeout=20).poll(self.wait_diagnostics):
+            self.check_running()
+            scene = self.scene()
+            for task in scene["tasks"]:
+                if task.get("pid") == pid and task.get("visible"):
+                    return
+            wait.check({**self.wait_diagnostics(), "scene": scene})
+        raise AssertionError("unreachable")
+
+    def wait_visible_task(self):
+        for wait in Wait("app task remains visible after launch timeout",
+                         timeout=20).poll(self.wait_diagnostics):
+            self.check_running()
+            tasks = self.scene()["tasks"]
+            if any(task.get("visible") for task in tasks):
+                return
+            wait.check({**self.wait_diagnostics(), "tasks": tasks})
+        raise AssertionError("unreachable")
+
+    def stop_early(self, name):
+        output = self.command(
+            f"while ! pidof {name} >/dev/null; do sleep 0.01; done; pidof {name}"
+        )
+        pids = [int(value) for value in output.split() if value.isdigit()]
+        if not pids:
+            raise AssertionError(f"{name} did not start: {output!r}")
+        self.command(f"kill -STOP {pids[0]}")
+        return pids[0]
+
+    def wait_task_pid(self, title):
+        for wait in Wait(f"{title} window appears", timeout=20).poll(
+                self.wait_diagnostics):
+            self.check_running()
+            for task in self.scene()["tasks"]:
+                if task.get("title") == title:
+                    return task["pid"]
+            wait.check(self.wait_diagnostics())
+        raise AssertionError("unreachable")
+
+    def wait_visible_title(self, title):
+        for wait in Wait(f"{title} window becomes visible", timeout=20).poll(
+                self.wait_diagnostics):
+            self.check_running()
+            if any(task.get("title") == title and task.get("visible")
+                   for task in self.scene()["tasks"]):
+                return
+            wait.check(self.wait_diagnostics())
+        raise AssertionError("unreachable")
+
     def assert_fixture_scope(self, pid):
         output = self.command(
             f"cat /proc/{pid}/cgroup 2>/dev/null || true"
@@ -130,6 +213,50 @@ class ScopeDesktop(desktop.Desktop):
         # The fixture follows the eight pinned apps and the first eight
         # alphabetic entries, placing it at the first tile of the third row.
         self.tap(77, 340)
+
+    def tap_fixture_raw(self):
+        x, y = 77, 340
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {
+                "axis": "x", "value": x * 32767 // (self.width - 1)
+            }},
+            {"type": "abs", "data": {
+                "axis": "y", "value": y * 32767 // (self.height - 1)
+            }},
+            {"type": "btn", "data": {"down": True, "button": "left"}},
+            {"type": "btn", "data": {"down": False, "button": "left"}},
+        ]})
+
+    def tap_text_editor_raw(self):
+        x, y = 77, 130
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {
+                "axis": "x", "value": x * 32767 // (self.width - 1)
+            }},
+            {"type": "abs", "data": {
+                "axis": "y", "value": y * 32767 // (self.height - 1)
+            }},
+            {"type": "btn", "data": {"down": True, "button": "left"}},
+            {"type": "btn", "data": {"down": False, "button": "left"}},
+        ]})
+
+    def tap_calculator(self):
+        # Mobile home keeps the first four apps in the dock; Calculator is
+        # the second tile in the first grid row on the six-column layout.
+        self.tap(200, 130)
+
+    def tap_calculator_raw(self):
+        x, y = 200, 130
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {
+                "axis": "x", "value": x * 32767 // (self.width - 1)
+            }},
+            {"type": "abs", "data": {
+                "axis": "y", "value": y * 32767 // (self.height - 1)
+            }},
+            {"type": "btn", "data": {"down": True, "button": "left"}},
+            {"type": "btn", "data": {"down": False, "button": "left"}},
+        ]})
 
     def tap_home(self):
         self.tap(self.width // 2, self.height - 24)
@@ -222,16 +349,55 @@ def run(build, output, loops):
             guest.close()
 
 
+def run_timeout_rescan(build, output):
+    guest = None
+    try:
+        guest = ScopeDesktop(build, output, width=768, height=1024,
+                             initrd="test-initramfs.cpio")
+        guest.desktop()
+        guest.command(
+            "busctl --timeout 300000 call /system/config Set "
+            + shlex.quote(json.dumps({
+                "path": "/desktop/shell/mode", "value": "mobile"
+            }))
+        )
+        guest.desktop()
+        guest.tap_home()
+        guest.tap_calculator_raw()
+        before = guest.screenshot("timeout-home").read_bytes()
+        guest.swipe(guest.width // 2, 4, guest.width // 2,
+                    guest.height // 2)
+        after = guest.screenshot("timeout-shade").read_bytes()
+        assert after != before, "shade screendump did not change"
+        calculator_pid = guest.wait_task_pid("Calculator")
+        time.sleep(6.0)
+        guest.swipe(guest.width // 2, guest.height // 2, guest.width // 2, 4)
+        guest.wait_visible_task()
+        logs = guest.command("logctl -j -u desktop-session 2>/dev/null || true")
+        assert re.search(r"desktop-shell: app first frame .*calculator", logs), logs
+        print("PASS: a shaded launch stays foreground after the five-second timeout",
+              flush=True)
+        guest.command(f"kill -KILL {calculator_pid} 2>/dev/null || true")
+        guest.poweroff()
+    finally:
+        if guest:
+            guest.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--loops", type=int, default=40)
+    parser.add_argument("--timeout-rescan", action="store_true")
     args = parser.parse_args()
-    if args.loops < 9:
+    if args.loops < 9 and not args.timeout_rescan:
         parser.error("--loops must exceed the per-owner scope quota")
     args.output.mkdir(parents=True, exist_ok=True)
-    run(args.build.resolve(), args.output.resolve(), args.loops)
+    if args.timeout_rescan:
+        run_timeout_rescan(args.build.resolve(), args.output.resolve())
+    else:
+        run(args.build.resolve(), args.output.resolve(), args.loops)
 
 
 if __name__ == "__main__":

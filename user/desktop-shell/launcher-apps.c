@@ -273,38 +273,53 @@ int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const 
 	return result;
 }
 
+int desktop_shell_launcher_apps_add_registry(
+	desktop_shell_launcher_apps*apps,const char*id,const char*name,
+	const char*exec,const char*icon,const char*descriptor
+){
+	int result=-1;
+	if(!apps||!id||!id[0]||!name||!name[0]||!exec||
+		strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
+	if(descriptor){
+		gui_desktop_entry*parsed=calloc(1,sizeof(*parsed));
+		char*mime_types[GUI_DESKTOP_ENTRY_MIME_MAX];
+		if(!parsed||gui_desktop_entry_load(parsed,descriptor)<0){free(parsed);return -1;}
+		for(size_t index=0;index<parsed->mime_type_count;index++)
+			mime_types[index]=parsed->mime_types[index];
+		result=desktop_shell_launcher_apps_add_entry(apps,&(desktop_shell_launcher_app){
+			.id=(char*)id,.name=parsed->name[0]?parsed->name:NULL,.label=(char*)name,
+			.program=(char*)exec,.icon=parsed->icon[0]?parsed->icon:(char*)icon,
+			.localized_names=parsed->localized,.localized_name_count=parsed->localized_count,
+			.mime_types=mime_types,.mime_type_count=parsed->mime_type_count,
+		});
+		free(parsed);
+		return result;
+	}
+	return desktop_shell_launcher_apps_add_entry(apps,&(desktop_shell_launcher_app){
+		.id=(char*)id,.label=(char*)name,.program=(char*)exec,.icon=(char*)icon,
+	});
+}
+
 static int registry_add(desktop_shell_launcher_apps*apps,ipcbus_view item){
-	char*name_copy=NULL,*exec_copy=NULL,*icon_copy=NULL,*descriptor_copy=NULL;int result=-1;
+	char*id_copy=NULL,*name_copy=NULL,*exec_copy=NULL,*icon_copy=NULL,*descriptor_copy=NULL;int result=-1;
+	size_t id_length;
 	size_t name_length,exec_length,icon_length,descriptor_length;
+	const char*id=ipcbus_view_string(ipcbus_view_get(item,"id"),&id_length);
 	const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),&name_length);
 	const char*exec=ipcbus_view_string(ipcbus_view_get(item,"exec"),&exec_length);
 	const char*icon=ipcbus_view_string(ipcbus_view_get(item,"icon"),&icon_length);
 	const char*descriptor=ipcbus_view_string(ipcbus_view_get(item,"descriptor"),&descriptor_length);
-	if(!name||!exec||strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
-	if(!(name_copy=strndup(name,name_length))||!(exec_copy=strndup(exec,exec_length)))goto done;
+	if(!id||!name||!exec||strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
+	if(!(id_copy=strndup(id,id_length))||
+		!(name_copy=strndup(name,name_length))||!(exec_copy=strndup(exec,exec_length)))goto done;
 	if(icon&&!(icon_copy=strndup(icon,icon_length)))goto done;
 	if(descriptor&&(!(descriptor_copy=strndup(descriptor,descriptor_length))||
 	   memchr(descriptor_copy,0,descriptor_length)))goto done;
-	if(descriptor_copy){
-		gui_desktop_entry*parsed=calloc(1,sizeof(*parsed));
-		char*mime_types[GUI_DESKTOP_ENTRY_MIME_MAX];
-		int saved;
-		if(!parsed||gui_desktop_entry_load(parsed,descriptor_copy)<0){free(parsed);goto done;}
-		for(size_t index=0;index<parsed->mime_type_count;index++)
-			mime_types[index]=parsed->mime_types[index];
-		result=desktop_shell_launcher_apps_add_entry(apps,&(desktop_shell_launcher_app){
-			.id=parsed->id,.name=parsed->name[0]?parsed->name:NULL,.label=name_copy,
-			.program=exec_copy,.icon=parsed->icon[0]?parsed->icon:icon_copy,
-			.localized_names=parsed->localized,.localized_name_count=parsed->localized_count,
-			.mime_types=mime_types,.mime_type_count=parsed->mime_type_count,
-		});
-		saved=errno;free(parsed);free(name_copy);free(exec_copy);free(icon_copy);free(descriptor_copy);
-		errno=saved;return result;
-	}
-	desktop_shell_launcher_app entry={.label=name_copy,.program=exec_copy,.icon=icon_copy};
-	result=desktop_shell_launcher_apps_add_entry(apps,&entry);
+	result=desktop_shell_launcher_apps_add_registry(
+		apps,id_copy,name_copy,exec_copy,icon_copy,descriptor_copy
+	);
 done:
-	free(name_copy);free(exec_copy);free(icon_copy);free(descriptor_copy);return result;
+	free(id_copy);free(name_copy);free(exec_copy);free(icon_copy);free(descriptor_copy);return result;
 }
 
 int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps){

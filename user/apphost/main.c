@@ -567,6 +567,7 @@ int main(int argc,char**argv){
 	}
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
+		.application=runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
 		.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
 	};

@@ -58,6 +58,11 @@ extern int desktop_shell_launcher_apps_add_spec(
 extern int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path);
 /* Unknown files are ignored; malformed desktop entries fail. */
 extern int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const char*dir);
+/* Adds one package-registry record, parsing its installed desktop descriptor. */
+extern int desktop_shell_launcher_apps_add_registry(
+	desktop_shell_launcher_apps*apps,const char*id,const char*name,
+	const char*exec,const char*icon,const char*descriptor
+);
 /* Adds the applications pkgd has committed to its /system/apps registry. */
 extern int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps);
 /* The supplied Name[locale], default Name, or the manifest label. */
