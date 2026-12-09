@@ -5038,7 +5038,8 @@ static int32_t wm_on_screenshot(int bus,ipcbus_call*call,const ipcbus_message*me
 	wm_snapshot snapshot;
 	int32_t result;
 	(void)bus,(void)message;
-	if(message->uid&&!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
+	if(!wm_input_uid_authorized(message)&&!wm_trust_shell(state,message))
+		return wm_bus_error(call,EPERM);
 	if(state->locked)return wm_bus_error(call,EBUSY);
 	if(wm_screenshot_capture(userdata,&snapshot)<0)return wm_bus_error(call,errno);
 	result=wm_bus_reply_pixels(
@@ -5278,7 +5279,9 @@ int wm_bus_open(wm_state*state){
 	state->bus_methods=bindings;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
-		bool input=methods[index].callback==wm_on_send_input||methods[index].callback==wm_on_inject_key;
+		bool input=methods[index].callback==wm_on_send_input||
+			methods[index].callback==wm_on_inject_key||
+			methods[index].callback==wm_on_screenshot;
 		gid_t method_gid=input?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
 		if(ipcbus_set_mode(state->bus,input?0550:methods[index].app?0510:0500)<0)return -1;

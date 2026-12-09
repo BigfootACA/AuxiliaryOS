@@ -652,6 +652,50 @@ static void wm_test_input_caller(
 	check(!started&&passed,"WM input caller received the expected method status");
 }
 
+static void wm_test_screenshot_caller(
+	wm_state*state,uid_t uid,gid_t gid,int expected,const char*phase
+){
+	wm_test_bus_pump pump={.bus=state->bus};
+	pid_t child=fork();
+	int child_status;
+	pthread_t thread;
+	if(child==0){
+		int bus,status;
+		ipcbus_result result={.timeout_ms=2000};
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"test-role-service",0,0)<0||
+			setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
+			(bus=ipcbus_create())<0){
+			printf("FAIL: screenshot caller %u:%u credentials or bus: %s\n",
+				uid,gid,strerror(errno));
+			fflush(stdout);
+			_exit(1);
+		}
+		if(ipcbus_call_method(bus,state->bus_path,"Screenshot",NULL,&result)<0)
+			status=-errno;
+		else{
+			status=result.status;
+			ipcbus_result_release(bus,&result);
+		}
+		printf("%s: WM screenshot %s uid=%u gid=%u status=%d (want %d)\n",
+			status==expected?"PASS":"FAIL",phase,uid,gid,status,expected);
+		fflush(stdout);
+		(void)ipcbus_destroy(bus);
+		_exit(status!=expected);
+	}
+	if(child<0){
+		check(false,"fork a screenshot caller with distinct credentials");
+		return;
+	}
+	int started=pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump);
+	bool passed=waitpid(child,&child_status,0)==child&&WIFEXITED(child_status)&&
+		!WEXITSTATUS(child_status);
+	if(!started){
+		pump.stop=true;
+		(void)pthread_join(thread,NULL);
+	}
+	check(!started&&passed,"WM screenshot caller received the expected method status");
+}
+
 static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t id){
 	wm_test_bus_pump pump={.bus=state->bus};
 	ipcbus_writer args;
@@ -744,6 +788,29 @@ out:
 	if(owner>=0)(void)ipcbus_destroy(owner);
 	if(state.bus>=0)wm_state_close(&state);
 	wm_test_window_fixture=false;
+}
+
+static void test_screenshot_production_authorization(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.output_width=800;
+	state.output_height=600;
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-screenshot");
+	int opened=wm_bus_open(&state);
+	check(opened==0,"open the real WM screenshot binding");
+	if(opened<0)goto out;
+	wm_test_screenshot_caller(&state,0,0,0,"root");
+	wm_test_screenshot_caller(
+		&state,ADB_SHELL_UID,ADB_SHELL_GID,0,"ADB shell"
+	);
+	wm_test_screenshot_caller(
+		&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,-EACCES,"session app"
+	);
+out:
+	if(state.bus>=0)wm_state_close(&state);
 }
 
 static uint32_t wm_mock_action_number(const char*name){
@@ -839,6 +906,36 @@ static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answ
 	return gui_window_answer_finish(answer);
 }
 
+static int wm_mock_capture(wm_action_mock*mock,ipcbus_view args,gui_window_answer*answer){
+	ipcbus_shm_ref ref;
+	void*pixels;
+	ipcbus_writer*writer;
+	uint32_t width=mock->output->caps.width;
+	uint32_t height=mock->output->caps.height;
+	size_t size=(size_t)width*height*4U;
+	bool shared=window_fake_arg_shm(args,"pixels",&ref,&pixels);
+	if(wm_mock_number(args,"format")!=WINDOW_FORMAT_BGRA8888){
+		if(shared)(void)ipcbus_shm_unmap(&ref,pixels);
+		errno=EINVAL;
+		return -1;
+	}
+	if(shared){
+		if(ref.size<size){
+			(void)ipcbus_shm_unmap(&ref,pixels);
+			errno=ENOSPC;
+			return -1;
+		}
+		memset(pixels,0x5a,size);
+		(void)ipcbus_shm_unmap(&ref,pixels);
+	}
+	writer=gui_window_answer_begin(answer);
+	wm_test_put_int(writer,"width",width);
+	wm_test_put_int(writer,"height",height);
+	wm_test_put_int(writer,"stride",width*4U);
+	if(shared)wm_test_put_int(writer,"copied",(int64_t)size);
+	return gui_window_answer_finish(answer);
+}
+
 static int wm_mock_window_answer(
 	const gui_window_manager_window*window,gui_window_answer*answer
 ){
@@ -888,6 +985,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	uint32_t id;
 	int64_t requested_birth=0;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
+	if(!strcmp(method,"ManagerCapture"))return wm_mock_capture(mock,args,answer);
 	if(!strcmp(method,"DesktopGet")){
 		writer=gui_window_answer_begin(answer);
 		wm_test_put_int(writer,"id",mock->active_desktop?:1);
@@ -1240,7 +1338,8 @@ static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
 	memset(state,0,sizeof(*state));
 	memset(mock,0,sizeof(*mock));
 	window_fake_init(&output,800,600);
-	output.caps.features|=WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MANAGER_SNAPSHOT;
+	output.caps.features|=WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MANAGER_SNAPSHOT|
+		WINDOW_FEATURE_MANAGER_CAPTURE;
 	output.hook=wm_mock_hook;
 	output.hook_opaque=mock;
 	mock->output=&output;
@@ -4970,6 +5069,7 @@ int main(int argc,char**argv){
 	test_safe_area_geometry();
 	test_send_key_production_authorization();
 	test_input_production_authorization();
+	test_screenshot_production_authorization();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;
