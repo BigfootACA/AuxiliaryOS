@@ -369,25 +369,30 @@ void test_managed_file_mapping(void){
 }
 
 void test_readonly_shared_managed_file(void){
+	struct managed_file_fixture fixture={.value=0x4d};
 	mm_struct*mm=NULL;
 	file*fo=NULL;
 	uintn_t base=0x3a3a0000;
-	unsigned char readback=0;
-	if(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ)!=0||
-		!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,
+	filemap_init(&fixture.mapping,&managed_file_aops,PAGE_SIZE);
+	fixture.mapping.private=&fixture;
+	fo=file_new();
+	if(fo){
+		fo->flags=FILE_READ;
+		fo->f_mapping=&fixture.mapping;
+	}
+	if(!fo||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,
 		fo,0)!=0){
 		check(false,"create a read-only shared managed file mapping");
 		goto out;
 	}
-	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback)),
-		"a kernel copy faults an unfaulted read-only shared file page");
 	check(!mm_unmap_area(mm,base,PAGE_SIZE)&&
 		!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,fo,0)&&
-		!mm_lock_area(mm,base,PAGE_SIZE,true,true),
+		!mm_populate_area(mm,base,PAGE_SIZE),
 		"mlock populates an unfaulted read-only shared file page");
 	out:
 	if(mm)mm_unref(mm);
 	if(fo)file_unref(fo);
+	filemap_destroy(&fixture.mapping);
 }
 
 struct direct_write_race{

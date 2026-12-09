@@ -603,7 +603,8 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
 	else if(current->backing&&current->backing->f_mapping&&
 		!mm_swap_contains(mm,va)&&
-		!has_bit(current->flags,VM_SHARED)){
+		(!has_bit(current->flags, VM_SHARED) ||
+			!file_mapping_supported(current->backing))) {
 		managed=true;
 		spinlock_unlock(&mm->lock);
 		r=filemap_fault_user(mm,va,false);
@@ -660,8 +661,7 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		spinlock_unlock(&mm->lock);
 		RET(EFAULT);
 	}
-	if(a->backing&&a->backing->f_mapping&&!swapped&&
-		(!has_bit(a->flags,VM_SHARED)||file_mapping_supported(a->backing))){
+	if(a->backing&&a->backing->f_mapping&&!swapped){
 		shared=has_bit(a->flags,VM_SHARED);
 		if(shared){
 			if(permissions&VM_EXEC)access|=FILE_EXEC;
@@ -671,7 +671,7 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		}
 		spinlock_unlock(&mm->lock);
 		if(shared&&policy)return policy;
-		return shared?
+		return shared && file_mapping_supported(a->backing) ?
 			direct_file_fault_user(mm,addr):
 			filemap_fault_user(mm,addr,has_bit(permissions,VM_WRITE));
 	}
