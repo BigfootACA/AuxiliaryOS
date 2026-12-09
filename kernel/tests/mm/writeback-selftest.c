@@ -125,6 +125,33 @@ static fs_driver file_fallback_driver={
 	.fs_fsync=fixture_fsync,
 };
 
+static int fixture_sync(filesystem*fs){
+	file_fixture*fixture=fs?fs->userdata:NULL;
+	if(!fixture)return EINVAL;
+	fixture->fsyncs++;
+	return fixture->writeback_error;
+}
+
+static fs_driver file_sync_driver={
+	.name="writeback-sync-fixture",.fs_write=fixture_write,
+	.fs_sync=fixture_sync,
+};
+
+static int fixture_ops_write(file*fo,const void*data,size_t length,
+	size_t*writes,off_t*pos){
+	return fixture_write(fo,data,length,writes,pos);
+}
+
+static int fixture_ops_sync(file*fo){
+	file_fixture*fixture=fo->userdata;
+	fixture->fsyncs++;
+	return fixture->writeback_error;
+}
+
+static const file_operations file_fixture_ops={
+	.write=fixture_ops_write,.sync=fixture_ops_sync,
+};
+
 static int set_property(const char*name,int64_t value){
 	uint64_t buffer[4];
 	ipcbus_writer writer;
@@ -475,7 +502,8 @@ static void production_path_test(void){
 		writeback_global_dirty_pages()==baseline+1,
 		"a third VFS write is queued before unmount");
 	file_unref(fo),fo=NULL;
-	check(!writeback_global_mark_dirty(&pending,1,write_entry,&callback),
+	check(!writeback_global_mark_dirty_scope(&pending,1,write_entry,&callback,
+		mount->fs),
 		"admit a pending entry for the unmount barrier");
 	check(!filesystem_umount(mount)&&callback==1&&
 		writeback_global_dirty_pages()==0,
@@ -489,15 +517,73 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
-static void file_error_path_test(void){
+static void ops_write_path_test(void){
 	filesystem*fs=NULL;
 	file*fo=NULL;
-	file_fixture fixture={.writeback_error=EIO};
+	file_fixture fixture={0};
 	char data='x';
 	size_t written=0;
+	unsigned baseline=writeback_global_dirty_pages();
 	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate an ops-backed writeback fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_fallback_driver;
+	fo->fs=filesystem_ref(fs);
+	fo->ops=&file_fixture_ops;
+	fo->userdata=&fixture;
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1&&
+		writeback_global_dirty_pages()==baseline+1,
+		"an ops-backed write enters delayed writeback");
+	check(!file_fsync(fo,0,INT64_MAX,false)&&fixture.fsyncs>=2&&
+		writeback_global_dirty_pages()==baseline,
+		"fsync drains an ops-backed writeback entry");
+done:
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+}
+
+static void filesystem_sync_path_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	file_fixture fixture={0};
+	char data='x';
+	size_t written=0;
+	unsigned baseline=writeback_global_dirty_pages();
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate a filesystem-wide sync fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_sync_driver;
+	fs->userdata=&fixture;
+	fo->fs=filesystem_ref(fs);
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1&&
+		writeback_global_dirty_pages()==baseline+1,
+		"a filesystem-wide sync driver enters delayed writeback");
+	check(!file_fsync(fo,0,INT64_MAX,false)&&fixture.fsyncs>=2&&
+		writeback_global_dirty_pages()==baseline,
+		"fsync drains a filesystem-wide sync entry");
+done:
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+}
+
+static void file_error_path_test(void){
+	filesystem*fs=NULL;
+	filesystem*other_fs=NULL;
+	file*fo=NULL;
+	file*other=NULL;
+	file_fixture fixture={.writeback_error=EIO};
+	file_fixture other_fixture={.writeback_error=EIO};
+	char data='x';
+	size_t written=0;
+	unsigned baseline=writeback_global_dirty_pages();
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL&&
+		(other_fs=filesystem_new())!=NULL&&(other=file_new())!=NULL,
 		"allocate a VFS writeback error fixture");
-	if(!fs||!fo){
+	if(!fs||!fo||!other_fs||!other){
+		if(other)file_unref(other);
+		if(other_fs)filesystem_unref(other_fs);
 		if(fo)file_unref(fo);
 		if(fs)filesystem_unref(fs);
 		return;
@@ -507,13 +593,30 @@ static void file_error_path_test(void){
 	fo->userdata=&fixture;
 	fo->type=FILE_NORMAL;
 	fo->flags=FILE_RW;
+	other_fs->drv=&file_fallback_driver;
+	other->fs=filesystem_ref(other_fs);
+	other->userdata=&other_fixture;
+	other->type=FILE_NORMAL;
+	other->flags=FILE_RW;
 	check(!file_write(fo,&data,1,&written)&&written==1,
 		"a VFS write admits the error fixture");
+	written=0;
+	check(!file_write(other,&data,1,&written)&&written==1&&
+		writeback_global_dirty_pages()==baseline+2,
+		"an unrelated filesystem write is admitted");
 	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&fixture.fsyncs>=WRITEBACK_MAX_RETRIES,
 		"fsync reports an asynchronous writeback error");
 	fixture.writeback_error=0;
-	check(!writeback_global_sync(),
+	check(!writeback_global_sync_scope(fs),
 		"an explicit VFS sync retries a terminal writeback error after recovery");
+	check(writeback_global_dirty_pages()==baseline+1&&other_fixture.fsyncs==0,
+		"a filesystem fsync leaves unrelated writeback and errors alone");
+	other_fixture.writeback_error=0;
+	check(!writeback_global_sync_scope(other_fs)&&
+		writeback_global_dirty_pages()==baseline,
+		"the unrelated filesystem can recover independently");
+	file_unref(other);
+	filesystem_unref(other_fs);
 	file_unref(fo);
 	filesystem_unref(fs);
 }
@@ -598,6 +701,8 @@ static int writeback_selftest(void){
 	retry_timer_test();
 	error_test();
 	production_path_test();
+	ops_write_path_test();
+	filesystem_sync_path_test();
 	file_error_path_test();
 	admission_fallback_test();
 #ifdef CONFIG_FULL_SELFTEST

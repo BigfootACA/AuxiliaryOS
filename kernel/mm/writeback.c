@@ -6,6 +6,7 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<string.h>
 
@@ -75,12 +76,41 @@ static uint64_t writeback_delay(uint64_t now,writeback_entry*entry){
 	return MIN(due-now,interval);
 }
 
+typedef bool(*writeback_match_fn)(writeback_entry*entry,void*private);
+
+static bool writeback_match_all(writeback_entry*entry,void*private){
+	(void)entry;(void)private;
+	return true;
+}
+
+static bool writeback_match_scope(writeback_entry*entry,void*private){
+	return entry->scope==private;
+}
+
+static int writeback_mark_dirty_scope(writeback_domain*wb,
+	writeback_entry*entry,unsigned pages,writeback_fn write,void*private,
+	void*scope);
+static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,
+	void*private);
+
 static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now);
 
-static bool has_pending_locked(writeback_domain*wb){
+static uint64_t scope_generation_locked(writeback_domain*wb,
+	writeback_match_fn match,void*private){
+	uint64_t generation=0;
 	for(list*node=wb->dirty.head;node;node=node->next){
 		writeback_entry*entry=container_of(node,writeback_entry,node);
-		if(entry->queued&&!entry->writing&&!entry->terminal)return true;
+		if(entry->queued&&match(entry,private))
+			generation=MAX(generation,entry->generation);
+	}
+	return generation;
+}
+
+static bool has_pending_locked(writeback_domain*wb,writeback_match_fn match,
+	void*private){
+	for(list*node=wb->dirty.head;node;node=node->next){
+		writeback_entry*entry=container_of(node,writeback_entry,node);
+		if(entry->queued&&!entry->writing&&!entry->terminal&&match(entry,private))return true;
 	}
 	return false;
 }
@@ -97,7 +127,7 @@ static void writeback_rearm_locked(writeback_domain*wb,uint64_t generation){
 		return;
 	generation=wb->generation;
 	delay=next_delay_locked(wb,timer_read_milliseconds());
-	pending=has_pending_locked(wb);
+	pending=has_pending_locked(wb,writeback_match_all,NULL);
 	if(pending)mod_delayed_work(wb->queue,&wb->work,delay);
 	wb->armed_generation=generation;
 }
@@ -113,10 +143,11 @@ static bool entry_due(writeback_entry*entry,uint64_t now,bool force){
 		(force||!writeback_delay(now,entry));
 }
 
-static writeback_entry*pick_entry_locked(writeback_domain*wb,uint64_t now,bool force){
+static writeback_entry*pick_entry_locked(writeback_domain*wb,uint64_t now,bool force,
+	writeback_match_fn match,void*private){
 	for(list*node=wb->dirty.head;node;node=node->next){
 		writeback_entry*entry=container_of(node,writeback_entry,node);
-		if(entry_due(entry,now,force))return entry;
+		if(entry_due(entry,now,force)&&match(entry,private))return entry;
 	}
 	return NULL;
 }
@@ -208,7 +239,8 @@ static void writeback_work(work_struct*work){
 	for(;;){
 		uint64_t now=timer_read_milliseconds();
 		mutex_lock_uninterruptible(&wb->lock);
-		writeback_entry*entry=pick_entry_locked(wb,now,false);
+		writeback_entry*entry=pick_entry_locked(wb,now,false,
+			writeback_match_all,NULL);
 		if(entry){
 			entry->writing=true;
 			entry->writing_pages=entry->pages;
@@ -254,11 +286,16 @@ static int writeback_global_ensure(void){
 	return r;
 }
 
-int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
-	writeback_fn write,void*private){
+int writeback_global_mark_dirty_scope(writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private,void*scope){
 	int r=writeback_global_ensure();
 	if(r)return r;
-	return writeback_mark_dirty(&global_domain,entry,pages,write,private);
+	return writeback_mark_dirty_scope(&global_domain,entry,pages,write,private,scope);
+}
+
+int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private){
+	return writeback_global_mark_dirty_scope(entry,pages,write,private,NULL);
 }
 
 unsigned writeback_global_dirty_pages(void){
@@ -268,7 +305,12 @@ unsigned writeback_global_dirty_pages(void){
 
 int writeback_global_sync(void){
 	if(writeback_global_ensure())return ENOMEM;
-	return writeback_sync(&global_domain);
+	return writeback_sync_match(&global_domain,writeback_match_all,NULL);
+}
+
+int writeback_global_sync_scope(void*scope){
+	if(writeback_global_ensure())return ENOMEM;
+	return writeback_sync_match(&global_domain,writeback_match_scope,scope);
 }
 
 int writeback_global_retry(writeback_entry*entry){
@@ -285,8 +327,8 @@ int writeback_destroy(writeback_domain*wb){
 	return busy?EBUSY:0;
 }
 
-int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned pages,
-	writeback_fn write,void*private){
+static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private,void*scope){
 	bool rearm=false;
 	if(!wb||!entry||!pages||!write)return EINVAL;
 	mutex_lock_uninterruptible(&wb->lock);
@@ -302,6 +344,7 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
+			entry->scope=scope;
 			entry->redirtied=true;
 		}else{
 			unsigned limit=dirty_limit_pages();
@@ -313,6 +356,7 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 			entry->pages+=pages;
 			entry->write=write;
 			entry->private=private;
+			entry->scope=scope;
 			/* A second dirtying must not postpone an older expiry. */
 			entry->retry_at=0;
 			entry->attempts=0;
@@ -321,6 +365,7 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 			rearm=true;
 		}
 		wb->generation++;
+		entry->generation=wb->generation;
 		mutex_unlock(&wb->lock);
 		if(rearm)writeback_rearm(wb);
 		return 0;
@@ -331,7 +376,8 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 		return EAGAIN;
 	}
 	writeback_release_fn release=entry->release;
-	*entry=(writeback_entry){.write=write,.private=private,.pages=pages,
+	*entry=(writeback_entry){.write=write,.private=private,.scope=scope,
+		.generation=wb->generation+1,.pages=pages,
 		.dirtied_at=timer_read_milliseconds(),.queued=true,.release=release};
 	list_queue_push(&wb->dirty,&entry->node);
 	wb->dirty_pages+=pages;
@@ -339,6 +385,11 @@ int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned page
 	mutex_unlock(&wb->lock);
 	writeback_rearm(wb);
 	return 0;
+}
+
+int writeback_mark_dirty(writeback_domain*wb,writeback_entry*entry,unsigned pages,
+	writeback_fn write,void*private){
+	return writeback_mark_dirty_scope(wb,entry,pages,write,private,NULL);
 }
 
 int writeback_clean(writeback_domain*wb,writeback_entry*entry){
@@ -370,8 +421,7 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 	return 0;
 }
 
-int writeback_sync(writeback_domain*wb){
-	uint64_t generation;
+static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,void*private){
 	int first=0;
 	if(!wb||!wb->queue)return EINVAL;
 	mutex_lock_uninterruptible(&wb->sync_lock);
@@ -381,19 +431,18 @@ int writeback_sync(writeback_domain*wb){
 	uint64_t retry_now=timer_read_milliseconds();
 	for(list*node=wb->dirty.head;node;node=node->next){
 		writeback_entry*item=container_of(node,writeback_entry,node);
-		if(!item->queued||!item->terminal)continue;
+		if(!item->queued||!item->terminal||!match(item,private))continue;
 		item->terminal=false;
 		item->attempts=0;
 		item->retry_at=0;
 		item->dirtied_at=retry_now;
 		wb->generation++;
+		item->generation=wb->generation;
 	}
-	generation=wb->generation;
+	uint64_t scope_generation=scope_generation_locked(wb,match,private);
 	mutex_unlock(&wb->lock);
 	for(;;){
 		bool pending;
-		/* Flush a timer callback before looking for work ourselves. */
-		(void)flush_delayed_work(&wb->work);
 		for(;;){
 			bool writing=false;
 			int terminal=0;
@@ -401,11 +450,12 @@ int writeback_sync(writeback_domain*wb){
 			for(list*node=wb->dirty.head;node;node=node->next){
 				writeback_entry*item=container_of(node,writeback_entry,node);
 				if(!item->queued)continue;
-				if(item->writing)writing=true;
-				else if(item->terminal&&!terminal)terminal=item->last_error;
+				if(match(item,private)&&item->writing)writing=true;
+				else if(match(item,private)&&item->terminal&&!terminal)
+					terminal=item->last_error;
 			}
-			writeback_entry*entry=pick_entry_locked(
-				wb,timer_read_milliseconds(),true);
+			writeback_entry*entry=!writing?pick_entry_locked(
+				wb,timer_read_milliseconds(),true,match,private):NULL;
 			if(entry){
 				entry->writing=true;
 				entry->writing_pages=entry->pages;
@@ -417,7 +467,7 @@ int writeback_sync(writeback_domain*wb){
 				continue;
 			}
 			if(writing){
-				(void)flush_delayed_work(&wb->work);
+				task_msleep(1);
 				continue;
 			}
 			break;
@@ -426,10 +476,27 @@ int writeback_sync(writeback_domain*wb){
 		pending=false;
 		for(list*node=wb->dirty.head;node;node=node->next){
 			writeback_entry*item=container_of(node,writeback_entry,node);
-			if(item->queued&&!item->terminal){pending=true;break;}
+			if(item->queued&&!item->terminal&&match(item,private)){
+				pending=true;
+				break;
+			}
 		}
-		if(wb->generation!=generation||pending){
-			generation=wb->generation;
+		if(pending){
+			scope_generation=scope_generation_locked(wb,match,private);
+			mutex_unlock(&wb->lock);
+			continue;
+		}
+		bool changed=false;
+		for(list*node=wb->dirty.head;node;node=node->next){
+			writeback_entry*item=container_of(node,writeback_entry,node);
+			if(item->queued&&match(item,private)&&
+				item->generation>scope_generation){
+				changed=true;
+				break;
+			}
+		}
+		if(changed){
+			scope_generation=scope_generation_locked(wb,match,private);
 			mutex_unlock(&wb->lock);
 			continue;
 		}
@@ -440,6 +507,11 @@ int writeback_sync(writeback_domain*wb){
 	}
 	mutex_unlock(&wb->sync_lock);
 	return first;
+}
+
+int writeback_sync(writeback_domain*wb){
+	if(!wb||!wb->queue)return EINVAL;
+	return writeback_sync_match(wb,writeback_match_all,NULL);
 }
 
 unsigned writeback_dirty_pages(writeback_domain*wb){
@@ -488,6 +560,7 @@ int writeback_retry(writeback_domain*wb,writeback_entry*entry){
 	entry->retry_at=0;
 	entry->dirtied_at=timer_read_milliseconds();
 	wb->generation++;
+	entry->generation=wb->generation;
 	mutex_unlock(&wb->lock);
 	writeback_rearm(wb);
 	return 0;

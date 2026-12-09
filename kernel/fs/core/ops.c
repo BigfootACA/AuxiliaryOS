@@ -101,7 +101,7 @@ int file_fsync(file*fo,off_t start,off_t end,bool datasync){
 	int first;
 	int r;
 	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
-	first=writeback_global_sync();
+	first=writeback_global_sync_scope(fo->fs);
 	if(fo->ops){
 		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
 		r=fo->ops->sync(fo);

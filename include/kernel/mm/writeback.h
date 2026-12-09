@@ -19,6 +19,8 @@ typedef struct writeback_entry{
 	list node;
 	writeback_fn write;
 	void*private;
+	void*scope;
+	uint64_t generation;
 	uint64_t dirtied_at;
 	uint64_t retry_at;
 	unsigned pages;
@@ -74,8 +76,12 @@ extern int writeback_retry(writeback_domain*wb,writeback_entry*entry);
 /* The VFS uses one domain for dirty file handles without a page-cache inode. */
 extern int writeback_global_mark_dirty(writeback_entry*entry,unsigned pages,
 	writeback_fn write,void*private);
+/* A scope lets VFS barriers drain one filesystem without unrelated errors. */
+extern int writeback_global_mark_dirty_scope(writeback_entry*entry,
+	unsigned pages,writeback_fn write,void*private,void*scope);
 extern unsigned writeback_global_dirty_pages(void);
 extern int writeback_global_sync(void);
+extern int writeback_global_sync_scope(void*scope);
 extern int writeback_global_retry(writeback_entry*entry);
 
 #ifdef __cplusplus

@@ -2357,8 +2357,6 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0)goto done;
-	/* Flush file-backed writeback before counting hidden file references. */
-	if(unlikely((r=writeback_global_sync())!=0))goto done;
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
 		spinlock_unlock(&mount_lock);
@@ -2377,7 +2375,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
-	if(unlikely((r=writeback_global_sync())!=0)){
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
 		if(e)e->unmounting=false;
@@ -2467,6 +2465,8 @@ int filesystem_umount2(file*at,unsigned flags){
 	mount_entry**removed=NULL;
 	size_t live_count=0;
 	size_t removed_capacity=0,removed_count=0;
+	filesystem**sync_fs=NULL;
+	size_t sync_used=0;
 	list*l;
 	bool path_locked=false;
 	bool live_ok=false,skipped=false;
@@ -2474,7 +2474,6 @@ int filesystem_umount2(file*at,unsigned flags){
 	if(unlikely(!at||flags&~((unsigned)MNT_FORCE|MNT_DETACH|MNT_EXPIRE|
 		UMOUNT_NOFOLLOW)))RET(EINVAL);
 	if((r=security_sb_umount(at->fs,flags)))return r;
-	if((r=writeback_global_sync())!=0)return r;
 	if (unlikely(flags & MNT_FORCE))
 		RET(EOPNOTSUPP);
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
@@ -2490,6 +2489,11 @@ int filesystem_umount2(file*at,unsigned flags){
 		spinlock_unlock(&mount_lock);
 		if(removed_capacity&&unlikely(!(removed=zalloc(
 			removed_capacity*sizeof(*removed))))){
+			r=ENOMEM;
+			goto done;
+		}
+		if(removed_capacity&&unlikely(!(sync_fs=malloc(
+			removed_capacity*sizeof(*sync_fs))))){
 			r=ENOMEM;
 			goto done;
 		}
@@ -2526,8 +2530,26 @@ int filesystem_umount2(file*at,unsigned flags){
 		}
 		removed[removed_count++]=item;
 	}while((l=list_next(l)));
+	if(!skipped){
+		for(size_t index=0;index<removed_count;index++){
+			mount_entry*item=removed[index];
+			bool seen=false;
+			item->unmounting=true;
+			for(size_t scope=0;scope<sync_used;scope++)
+				if(sync_fs[scope]==item->fs){seen=true;break;}
+			if(!seen)sync_fs[sync_used++]=filesystem_ref(item->fs);
+		}
+	}
 	spinlock_unlock(&mount_lock);
 	if(skipped||!removed_count){r=EBUSY;goto done;}
+	for(size_t index=0;index<sync_used;index++)
+		if((r=writeback_global_sync_scope(sync_fs[index]))!=0){
+			spinlock_lock(&mount_lock);
+			for(size_t item_index=0;item_index<removed_count;item_index++)
+				removed[item_index]->unmounting=false;
+			spinlock_unlock(&mount_lock);
+			goto done;
+		}
 	spinlock_lock(&mount_lock);
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
@@ -2555,6 +2577,8 @@ int filesystem_umount2(file*at,unsigned flags){
 	notify_mount_change();
 	r=0;
 done:
+	for(size_t index=0;index<sync_used;index++)filesystem_unref(sync_fs[index]);
+	free(sync_fs);
 	for(size_t index=0;index<live_count;index++)ns_put(&live[index]->ns);
 	free(live);
 	free(removed);

@@ -30,14 +30,11 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 static int file_writeback_callback(void*private){
 	file*fo=private;
 	fs_driver*drv;
-	int r;
-	if(fo->ops)r=fo->ops->sync?fo->ops->sync(fo):0;
-	else if(unlikely(!(drv=file_driver(fo))))r=EBADF;
-	else if(drv->fs_writeback)r=drv->fs_writeback(fo,0,INT64_MAX,0);
-	else if(drv->fs_fsync)r=drv->fs_fsync(fo,0,INT64_MAX,true);
-	else r=drv->fs_sync?drv->fs_sync(fo->fs):0;
-	if(r)log_warn("writeback failed for %s: %s",fo->fs?fo->fs->name:"?",strerror(r));
-	return r;
+	if(fo->ops)return fo->ops->sync?fo->ops->sync(fo):0;
+	if(unlikely(!(drv=file_driver(fo))))return EBADF;
+	if(drv->fs_writeback)return drv->fs_writeback(fo,0,INT64_MAX,0);
+	if(drv->fs_fsync)return drv->fs_fsync(fo,0,INT64_MAX,true);
+	return drv->fs_sync?drv->fs_sync(fo->fs):0;
 }
 
 static void file_writeback_release(void*private){
@@ -67,8 +64,8 @@ int file_mark_writeback(file*fo,size_t bytes){
 		took_ref=true;
 	}
 	fo->f_writeback.release=file_writeback_release;
-	r=writeback_global_mark_dirty(&fo->f_writeback,pages,
-		file_writeback_callback,fo);
+	r=writeback_global_mark_dirty_scope(&fo->f_writeback,pages,
+		file_writeback_callback,fo,fo->fs);
 	if(r&&took_ref){
 		fo->f_writeback_ref=false;
 		drop_ref=true;
@@ -77,7 +74,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	if(drop_ref)file_unref(fo);
 	if(r==EAGAIN){
 		/* Finish existing work before synchronously flushing the unqueued write. */
-		r=writeback_global_sync();
+		r=writeback_global_sync_scope(fo->fs);
 		if(!r)r=file_writeback_callback(fo);
 	}
 	return r;
@@ -292,8 +289,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		ret=fo->ops->write(fo,buff,to_write,&vwrites,NULL);
 		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
-		if(writes)*writes=vwrites;
-		return file_write_sync(fo,vwrites,ret);
+		goto finish;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
@@ -330,6 +326,7 @@ done:
 	if(locked)mutex_unlock(&fo->pos_lock);
 	if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 	file_perm_change_end(change);
+finish:
 	if(writes)*writes=vwrites;
 	if(vwrites){
 		int wb=file_mark_writeback(fo,vwrites);
