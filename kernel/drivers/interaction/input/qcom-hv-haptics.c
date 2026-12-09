@@ -441,14 +441,12 @@ static int qcom_hv_hap_probe(device*dev){
 	if((r=qcom_hv_hap_validate_module(h)))return r;
 	mutex_init(&h->lock,"qcom-hv-haptics");
 	completion_init(&h->wake,"qcom-hv-haptics");
-	h->input=(input_dev){
-		.name="Qualcomm HAP530 haptics",
-		.phys="input/haptics",
-		.dev=dev,
-		.driver_data=h,
-		.evdev_mode=S_IRUSR|S_IWUSR,
-		.id.bustype=BUS_HOST,
-	};
+	h->input.name="Qualcomm HAP530 haptics";
+	h->input.phys="input/haptics";
+	h->input.dev=dev;
+	h->input.driver_data=h;
+	h->input.evdev_mode=S_IRUSR|S_IWUSR;
+	h->input.id.bustype=BUS_HOST;
 	if((r=input_set_capability(&h->input,EV_FF,FF_RUMBLE))||
 		(r=input_ff_create(&h->input,HV_HAP_EFFECTS)))goto fail;
 	h->input.ff->upload=qcom_hv_hap_upload;
