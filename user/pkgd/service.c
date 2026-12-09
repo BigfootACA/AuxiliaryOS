@@ -2802,6 +2802,7 @@ int pkgd_service(volatile int*stop){
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
 	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;
-	app_bus=-1;memset(app_snapshots,0,sizeof(app_snapshots));
+	app_bus = -1;
+	memset(app_snapshots, 0, sizeof(app_snapshots));
 	return 0;
 }
