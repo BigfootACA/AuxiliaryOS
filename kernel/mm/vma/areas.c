@@ -1089,6 +1089,12 @@ done:
  * drops it. This is used only for MAP_SHARED, so private mappings retain the
  * ordinary copy/COW behavior.
  */
+static bool shared_page_present_locked(mm_struct*mm,uintn_t va){
+	uint8_t level=0;
+	table_desc*entry=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
+	return entry&&entry->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(entry);
+}
+
 int populate_shared_file_page_locked(
 	mm_struct*mm,vm_area*a,uintn_t va
 ){
@@ -1098,21 +1104,44 @@ int populate_shared_file_page_locked(
 	size_t length,backing_size;
 	off_t offset;
 	page*p=NULL,*held=NULL;
+	file*backing;
+	uintn_t area_start,area_end;
+	off_t area_offset;
+	uint32_t area_prot,area_flags;
 	int r;
 	if(unlikely(!mm||!a||!a->backing||!has_bit(a->flags,VM_SHARED)))
 		RET(ENOTSUP);
-	offset=a->offset+(off_t)(va-a->start);
-	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
+	backing=file_ref(a->backing);
+	area_start=a->start,area_end=a->end,area_offset=a->offset;
+	area_prot=a->prot,area_flags=a->flags;
+	offset=area_offset+(off_t)(va-area_start);
+	length=MIN(PAGE_SIZE,(size_t)(area_end-va));
 	struct address_space*m=vma_file_mapping(a);
 	if(m){
 		backing_size=__atomic_load_n(&m->size,__ATOMIC_ACQUIRE);
-		if(unlikely(offset<0||(size_t)offset>=backing_size))RET(ENXIO);
+		if(unlikely(offset<0||(size_t)offset>=backing_size)){
+			r=ENXIO;
+			goto put_file;
+		}
 		length=MIN(length,backing_size-(size_t)offset);
 	}
-	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;
-	if(has_bit(a->prot,VM_EXEC)&&
-		file_mapping_policy(a->backing,FILE_EXEC)!=0)return EACCES;
-	if((r=file_map_ref(a->backing,&source,offset,length,access,&held))!=0)return r;
+	access=has_bit(area_prot,VM_WRITE)?FILE_WRITE:FILE_READ;
+	if(has_bit(area_prot,VM_EXEC)&&
+		file_mapping_policy(backing,FILE_EXEC)!=0){
+		r=EACCES;
+		goto put_file;
+	}
+	spinlock_unlock(&mm->lock);
+	r=file_map_ref(backing,&source,offset,length,access,&held);
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,va);
+	if(!a||a->backing!=backing||a->start!=area_start||a->end!=area_end||
+		a->offset!=area_offset||a->prot!=area_prot||a->flags!=area_flags){
+		r=EAGAIN;
+		goto put_file;
+	}
+	if(shared_page_present_locked(mm,va)){r=0;goto put_file;}
+	if(r)goto put_file;
 	p=held;
 	if(unlikely(!source||(source%PAGE_SIZE)!=0)){
 		r=ENOTSUP;
@@ -1128,7 +1157,7 @@ int populate_shared_file_page_locked(
 			r=EFAULT;
 			goto put;
 		}
-	}else if(file_mapping_external(a->backing)){
+	}else if(file_mapping_external(backing)){
 		a->flags|=VM_PFNMAP;
 	}else{
 		p=phys_to_page(phys);
@@ -1155,9 +1184,14 @@ int populate_shared_file_page_locked(
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;
-	return 0;
+	r=0;
 	put:
 	if(p&&page_ref_dec(p)==0)free_page(p);
+	file_unref(backing);
+	return r;
+	put_file:
+	if(held&&page_ref_dec(held)==0)free_page(held);
+	file_unref(backing);
 	return r;
 }
 
