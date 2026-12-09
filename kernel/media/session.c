@@ -1334,11 +1334,16 @@ int media_session_create(media_device*device,const char*codec,
 		free(session);
 		return EBUSY;
 	}
-	*session=(media_session){.device=device,.refs=1,.generation=1,
-		.fence_context=dma_fence_context_alloc(1),
-		.owner_bus=owner_bus,.owner_pid=owner_pid,.owner_tgid=owner_tgid,
-		.owner_mm=owner_mm,.in_fence_timeout_ms=2000,
-		.global_accounted=true};
+	session->device=device;
+	session->refs=1;
+	session->generation=1;
+	session->fence_context=dma_fence_context_alloc(1);
+	session->owner_bus=owner_bus;
+	session->owner_pid=owner_pid;
+	session->owner_tgid=owner_tgid;
+	session->owner_mm=owner_mm;
+	session->in_fence_timeout_ms=2000;
+	session->global_accounted=true;
 	strlcpy(session->codec,codec,sizeof(session->codec));
 	strlcpy(session->direction,direction,sizeof(session->direction));
 	ipcbus_view config_view=ipcbus_view_root(config,config_len,NULL);
