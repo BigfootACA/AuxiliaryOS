@@ -408,6 +408,20 @@ static void file_late_physical_range(void){
 	strlcpy(late.name,"kexec-test-late-firmware",sizeof(late.name));
 	if(!check(tree!=NULL,"build a tree for a late physical-map update"))return;
 	if(!check(!build_file(tree,&image)&&image,"stage an image before a physical-map update"))goto done;
+	if(check(!kexec_plan_prepare(image->plan,&mock_backend,NULL),
+		"prepare an unchanged staged image")){
+		int error=0;
+		for(unsigned attempt=0;;attempt++){
+			error=kexec_plan_quiesce(image->plan);
+			if(error!=EBUSY||attempt>=1000U)break;
+			if(kexec_plan_prepare(image->plan,&mock_backend,NULL))break;
+			task_yield();
+		}
+		check(!error,"quiesce an unchanged staged image");
+	}
+	kexec_linux_image_destroy(image);
+	image=NULL;
+	if(!check(!build_file(tree,&image)&&image,"stage a second image before a late update"))goto done;
 	if(!check(!mm_add_phy_mem(&late),"register firmware memory after image staging"))goto done;
 	if(check(!kexec_plan_prepare(image->plan,&mock_backend,NULL),
 		"prepare the staged image after the physical-map update")){

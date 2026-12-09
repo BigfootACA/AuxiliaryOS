@@ -36,11 +36,22 @@ static bool write_file(const char*path,const void*data,size_t size){
 
 static bool make_dtb(const char*path){
 	void*tree=calloc(1,4096);
-	int chosen;
+	int chosen, memory;
+	fdt32_t memory_reg[] = {
+		0, cpu_to_fdt32(0x90000000), 0, cpu_to_fdt32(0x100000),
+	};
 	bool ok=false;
 	if(!tree)return false;
 	if(fdt_create_empty_tree(tree,4096))goto done;
+	if (fdt_setprop_u32(tree, 0, "#address-cells", 2) ||
+		fdt_setprop_u32(tree, 0, "#size-cells", 2))
+		goto done;
 	if(fdt_setprop_string(tree,0,"compatible","auxiliaryos,fdt-test"))goto done;
+	memory = fdt_add_subnode(tree, 0, "memory@90000000");
+	if (memory < 0 ||
+	    fdt_setprop_string(tree, memory, "device_type", "memory") ||
+	    fdt_setprop(tree, memory, "reg", memory_reg, sizeof(memory_reg)))
+		goto done;
 	chosen=fdt_add_subnode(tree,0,"chosen");
 	if(chosen<0)goto done;
 	if(fdt_setprop_string(tree,chosen,"bootargs","console=ttyAMA0"))goto done;
