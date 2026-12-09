@@ -73,10 +73,83 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 	else if((cause&RISCV_SCAUSE_INTR)!=0)
 		irq_handle(ctx);
 	if(!user)return;
-	while((t=task_current())&&t->need_resched){t->need_resched=false;schedule();}
-	if(result!=SYSCALL_REJECTED)exec_task_resume(task_current(),ctx);
-	else sched_handoff_checkpoint();
-	signal_deliver(ctx);
+	/* Keep the final scheduler and signal checks masked around the sret frame. */
+	bool resume_pending=result!=SYSCALL_REJECTED;
+	bool resume_retry_pending=false;
+	bool checkpoint_pending=result==SYSCALL_REJECTED;
+	arch_local_irq_disable();
+	for(;;){
+		t=task_current();
+		if(t&&t->need_resched){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			t=task_current();
+			if(t&&t->need_resched){
+				t->need_resched=false;
+				schedule();
+			}
+			arch_local_irq_disable();
+			t=task_current();
+			/* Do not replay a callback staged before a no-op schedule. */
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=result!=SYSCALL_REJECTED;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+			}
+			continue;
+		}
+		if(resume_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			if(resume_retry_pending)exec_task_resume_retry(task_current(),ctx);
+			else exec_task_resume(task_current(),ctx);
+			arch_local_irq_disable();
+			resume_pending=false;
+			resume_retry_pending=true;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=result!=SYSCALL_REJECTED;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				continue;
+			}
+		}else if(checkpoint_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			sched_handoff_checkpoint();
+			arch_local_irq_disable();
+			checkpoint_pending=false;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=result!=SYSCALL_REJECTED;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				resume_retry_pending=false;
+				continue;
+			}
+		}
+		t=task_current();
+		if(t&&t->need_resched){
+			continue;
+		}
+		if(t&&signal_pending(t)){
+			task*before=t;
+			uint64_t switches=before->switches;
+			bool delivered;
+			arch_local_irq_enable();
+			delivered=signal_deliver(ctx);
+			arch_local_irq_disable();
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=result!=SYSCALL_REJECTED;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				continue;
+			}
+			if(!delivered&&signal_pending(t))break;
+			continue;
+		}
+		break;
+	}
 	signal_restore_deferred_mask(task_current());
 	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
 		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END)task_exit_signal(SIGSEGV);

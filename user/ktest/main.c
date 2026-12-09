@@ -7106,6 +7106,52 @@ static void test_signal_int3(void){
 			"user INT3 delivers SIGTRAP/SI_KERNEL and saves the next RIP");
 	}
 }
+
+static volatile sig_atomic_t int1_after;
+static volatile sig_atomic_t int1_signo,int1_code;
+static volatile uintptr_t int1_rip,int1_addr;
+extern const char ktest_int1_site[],ktest_int1_after[];
+
+static void handler_int1(int sig,struct k_siginfo*info,void*uc){
+	struct int3_test_ucontext*context=uc;
+	int1_signo=info?info->si_signo:sig;
+	int1_code=info?info->si_code:-1;
+	int1_addr=info?(uintptr_t)info->fault.si_addr:UINTPTR_MAX;
+	int1_rip=context->mcontext.rip;
+	_exit(!int1_after&&int1_signo==SIGSEGV&&int1_code==1&&int1_addr==0&&
+		int1_rip==(uintptr_t)ktest_int1_after?0:2);
+}
+
+static __attribute__((noinline)) void test_int1_site(void){
+	asm volatile(
+		".globl ktest_int1_site\n"
+		"ktest_int1_site: .byte 0xf1\n"
+		".globl ktest_int1_after\n"
+		"ktest_int1_after:\n"
+		:::"memory");
+}
+
+static void test_signal_int1(void){
+	int status=0;
+	intn_t pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid==0){
+		struct k_sigaction act={0};
+		act.handler=(unsigned long)handler_int1;
+		act.flags=SA_SIGINFO;
+		if(sigaction_raw(SIGSEGV,&act,NULL)!=0)_exit(1);
+		int1_after=0,int1_signo=-1,int1_code=-1,int1_rip=0,int1_addr=UINTPTR_MAX;
+		test_int1_site();
+		int1_after=1;
+		(void)syscall(SYS_GETPID);
+		_exit(3);
+	}
+	check(pid>0,"fork a user task for the real INT1 trap");
+	if(pid>0){
+		intn_t n=wait_child(pid,&status);
+		check(n==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"user INT1 delivers SIGSEGV before execution passes the fault RIP");
+	}
+}
 #endif
 
 #if defined(__aarch64__)
@@ -16932,6 +16978,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_dropbox);
 #if defined(__x86_64__)
 	RUN_TEST(test_signal_int3);
+	RUN_TEST(test_signal_int1);
 #elif defined(__aarch64__)
 	RUN_TEST(test_signal_arm64_fault);
 #endif

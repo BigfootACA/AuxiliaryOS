@@ -10,17 +10,53 @@
 #include<kernel/security/seccomp.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include<irqflags.h>
+#include<platform.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include"../../security/seccomp/seccomp-private.h"
 
 extern void trap_handler(exception_type type,cpu_context*ctx);
 
+typedef struct fast_return_irq_fixture{
+	wait_queue wait;
+	wait_queue resume_wait;
+	bool triggered,woke,resume_triggered,resume_woke;
+	uint64_t triggered_ms,woke_ms;
+}fast_return_irq_fixture;
+
 typedef struct binding_probe{
 	exec_binding binding;
 	unsigned fast,service,resume;
 	bool foreign,decline;
+	fast_return_irq_fixture*fixture;
 }binding_probe;
+
+static fast_return_irq_fixture*fast_return_irq_active;
+
+void seccomp_fast_return_test_hook(void){
+	fast_return_irq_fixture*f=fast_return_irq_active;
+	if(!f||f->triggered)return;
+	f->triggered=true;
+	f->triggered_ms=timer_read_milliseconds();
+	/* Model the tail of an IRQ that wakes a higher-priority waiter. */
+	wait_queue_wake_one(&f->wait);
+	sched_request_resched();
+}
+
+static int fast_return_irq_worker(void*arg){
+	fast_return_irq_fixture*f=arg;
+	if(wait_queue_wait(&f->wait))return EIO;
+	f->woke_ms=timer_read_milliseconds();
+	f->woke=true;
+	if(wait_queue_wait(&f->resume_wait))return EIO;
+	f->resume_woke=true;
+	return 0;
+}
+
+static int fast_return_irq_test(void);
 
 static bool owns_syscall(const exec_binding*binding,const task*owner,const cpu_context*ctx){
 	(void)owner;(void)ctx;
@@ -47,11 +83,17 @@ static bool service(exec_binding*binding,task*owner,cpu_context*ctx){
 }
 
 static void resume(exec_binding*binding,task*owner,cpu_context*ctx){
+	binding_probe*probe=(binding_probe*)binding;
 	(void)owner;
-	((binding_probe*)binding)->resume++;
-	if(!((binding_probe*)binding)->foreign)return;
+	probe->resume++;
+	if(!probe->foreign)return;
 	ctx->arm64.x0=0;
 	ctx->arm64.elr=0x987600;
+	if(probe->fixture&&!probe->fixture->resume_triggered){
+		probe->fixture->resume_triggered=true;
+		wait_queue_wake_one(&probe->fixture->resume_wait);
+		sched_request_resched();
+	}
 }
 
 static int run(void){
@@ -108,8 +150,80 @@ static int run(void){
 	t->exec_binding=binding;
 	__atomic_store_n(&t->seccomp,saved,__ATOMIC_RELEASE);
 	free(filter);
+	if(!failed)failed=fast_return_irq_test()!=0;
 	log_info("seccomp binding self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
+}
+
+/*
+ * A fast trap has no resume callback when it has no work.  It still has to
+ * leave the return path with IRQs masked: otherwise a wakeup IRQ can set
+ * need_resched after the last check and be lost while the frame is restored.
+ */
+static int fast_return_irq_test(void){
+	binding_probe probe={0};
+	task*t=task_current();
+	exec_binding*saved=t?t->exec_binding:NULL;
+	struct seccomp_filter*saved_seccomp=t?
+		__atomic_load_n(&t->seccomp,__ATOMIC_ACQUIRE):NULL;
+	fast_return_irq_fixture fixture={
+		.wait=wait_queue_initiator("seccomp-fast-return"),
+		.resume_wait=wait_queue_initiator("seccomp-fast-resume")
+	};
+	task*worker=NULL;
+	cpu_context ctx={0};
+	bool masked,ok=false,started=false;
+	int code=EIO;
+	if(!t)return ENODEV;
+	probe.binding.ops=&(const exec_binding_ops){
+		.owns_syscall=owns_syscall,.fast_trap=fast_trap,
+		.syscall=service,.resume=resume,
+	};
+	probe.foreign=true;
+	probe.fixture=&fixture;
+	worker=task_create_kernel_ex("seccomp-fast-wakeup",fast_return_irq_worker,
+		&fixture,TASK_PRIORITY_HIGHEST,false);
+	if(!worker)return ENOMEM;
+	if(task_start(worker))goto out;
+	started=true;
+	selftest_wait_while_state(worker->state!=TASK_SLEEP,
+		"fast wake worker state=%d",worker->state){
+		task_yield();
+	}
+	t->exec_binding=&probe.binding;
+	__atomic_store_n(&t->seccomp,NULL,__ATOMIC_RELEASE);
+	ctx.arch=ARCH_ARM64;
+	ctx.arm64.esr=((uint64_t)ESR_EC_SVC_AARCH64<<26)|0x8001;
+	ctx.arm64.x8=SYS_getpid;
+	ctx.arm64.elr=0x123400;
+	for(unsigned i=0;i<64;i++){
+		ctx.arm64.elr+=4;
+		if(i==63)fast_return_irq_active=&fixture;
+		arch_local_irq_enable();
+		trap_handler(EXC_SYNC_AARCH64,&ctx);
+		fast_return_irq_active=NULL;
+	}
+	masked=arch_irqs_disabled();
+	arch_local_irq_enable();
+	ok=masked&&fixture.triggered&&fixture.woke&&fixture.resume_woke&&
+		fixture.woke_ms-fixture.triggered_ms<=1000U/SCHED_TICK_HZ;
+	if(!ok||probe.fast!=64||probe.service||probe.resume!=2){
+		log_error("FAIL: fast syscall return mask=%u calls=%u/%u/%u",
+			masked,probe.fast,probe.service,probe.resume);
+		goto out;
+	}
+	log_info("fast syscall IRQ handoff: wake=%"FMT_U64"ms within %u ms tick",
+		fixture.woke_ms-fixture.triggered_ms,1000U/SCHED_TICK_HZ);
+out:
+	fast_return_irq_active=NULL;
+	t->exec_binding=saved;
+	__atomic_store_n(&t->seccomp,saved_seccomp,__ATOMIC_RELEASE);
+	if(started){
+		if(!fixture.woke)wait_queue_wake_one(&fixture.wait);
+		if(!fixture.resume_woke)wait_queue_wake_one(&fixture.resume_wait);
+		code=task_join(worker,NULL);
+	}else if(worker)task_free(worker);
+	return ok?code:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(seccomp_binding,"seccomp-binding","filtered foreign SVC dispatch and return",run,SELFTEST_DEFAULT);

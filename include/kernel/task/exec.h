@@ -57,6 +57,8 @@ typedef struct exec_binding_ops{
 	/* Optional shortcut for binding-owned syscall traps after filtering. */
 	exec_fast_result(*fast_trap)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	void(*resume)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+	/* Re-arm state after a scheduler switch without replaying callbacks. */
+	void(*resume_retry)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	bool(*memory_fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	int(*memory_access)(exec_binding*binding,struct task*owner,struct mm_struct*mm,const exec_memory_access*access);
 }exec_binding_ops;
@@ -178,6 +180,7 @@ extern int exec_task_memory_access(struct task*owner,struct mm_struct*mm,const e
 /* Whether exec_task_memory_access would hand the owner's accesses to its binding. */
 extern bool exec_task_memory_delegated(struct task*owner);
 extern void exec_task_resume(struct task*owner,struct cpu_context*context);
+extern void exec_task_resume_retry(struct task*owner,struct cpu_context*context);
 
 #if defined(INITDATA)&&defined(HAVE_exec_loader_handler)
 #define REGISTER_EXEC_HANDLER(_key) \

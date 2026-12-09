@@ -145,6 +145,20 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 #endif
 }
 
+void efi_execution_resume_retry(exec_binding*binding,task*owner,cpu_context*context){
+#if defined(HAVE_cpu_context_aarch64)
+	efi_execution*image=container_of(binding,efi_execution,binding);
+	if(!owner||!context||context->arch!=ARCH_ARM64)return;
+	int error=efi_arm64_cpu_resume_image(image);
+	if(error==ECANCELED)task_exit_signal(SIGKILL);
+	if(error)callback_fault(image,context->arm64.elr,"native translation activation failed");
+#else
+	(void)binding;
+	(void)owner;
+	(void)context;
+#endif
+}
+
 bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	uintn_t expected=efi_stub_address(image->domain,EFI_SVC_CALLBACK_RETURN)+2*sizeof(uint32_t);

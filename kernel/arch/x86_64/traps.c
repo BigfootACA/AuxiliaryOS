@@ -93,6 +93,7 @@ static void x86_user_trap_signal_info(const cpu_context_x86_64*r,
 	*sig=r->vector==0?SIGFPE:r->vector==6?SIGILL:SIGSEGV;
 	*code=1;
 	*address=r->cr2;
+	if(r->vector==1)*address=0;
 	if(r->vector==3){
 		*sig=SIGTRAP;
 		*code=SI_KERNEL;
@@ -119,7 +120,10 @@ void x86_trap_handler(cpu_context*ctx){
 	if(r->vector==14&&x86_tlb_test_fault(ctx))return;
 	struct trap_cpu*s=current_traps();
 	bool user=(r->cs&3)==3;
-	bool user_sync=user&&(r->vector<32||r->vector==0x80);
+	bool user_sync=user&&(
+		(r->vector<32&&r->vector!=1&&r->vector!=8&&r->vector!=18)||
+		r->vector==0x80
+	);
 	task*t=task_current();
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->size!=X86_CONTEXT_SIZE||
 		((uintn_t)r->fx&15),"invalid x86 trap frame");
@@ -166,10 +170,86 @@ void x86_trap_handler(cpu_context*ctx){
 		}
 	}
 	if(!user)return;
-	while((t=task_current())&&t->need_resched){t->need_resched=false;schedule();}
-	if(result!=SYSCALL_REJECTED)exec_task_resume(task_current(),ctx);
-	else sched_handoff_checkpoint();
-	signal_deliver(ctx);
+	/* Keep the final scheduler and signal checks masked around the iret frame. */
+	bool unsafe_sync=r->vector==1||r->vector==8||r->vector==18;
+	bool irq_window=!unsafe_sync;
+	bool resume_allowed=result!=SYSCALL_REJECTED;
+	bool resume_pending=resume_allowed;
+	bool resume_retry_pending=false;
+	bool checkpoint_pending=result==SYSCALL_REJECTED;
+	arch_local_irq_disable();
+	for(;;){
+		t=task_current();
+		if(t&&t->need_resched){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			if(irq_window)arch_local_irq_enable();
+			t=task_current();
+			if(t&&t->need_resched){
+				t->need_resched=false;
+				schedule();
+			}
+			if(irq_window)arch_local_irq_disable();
+			t=task_current();
+			/* Do not replay a callback staged before a no-op schedule. */
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume_allowed;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+			}
+			continue;
+		}
+		if(resume_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			if(irq_window)arch_local_irq_enable();
+			if(resume_retry_pending)exec_task_resume_retry(task_current(),ctx);
+			else exec_task_resume(task_current(),ctx);
+			if(irq_window)arch_local_irq_disable();
+			resume_pending=false;
+			resume_retry_pending=true;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume_allowed;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				continue;
+			}
+		}else if(checkpoint_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			if(irq_window)arch_local_irq_enable();
+			sched_handoff_checkpoint();
+			if(irq_window)arch_local_irq_disable();
+			checkpoint_pending=false;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume_allowed;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				resume_retry_pending=false;
+				continue;
+			}
+		}
+		t=task_current();
+		if(t&&t->need_resched){
+			continue;
+		}
+		if(t&&signal_pending(t)){
+			task*before=t;
+			uint64_t switches=before->switches;
+			bool delivered;
+			if(irq_window)arch_local_irq_enable();
+			delivered=signal_deliver(ctx);
+			if(irq_window)arch_local_irq_disable();
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume_allowed;
+				checkpoint_pending=result==SYSCALL_REJECTED;
+				continue;
+			}
+			if(!delivered&&signal_pending(t))break;
+			continue;
+		}
+		break;
+	}
 	signal_restore_deferred_mask(task_current());
 	if(r->rip<VIRT_USER_START||r->rip>=VIRT_USER_END||
 		r->rsp<VIRT_USER_START||r->rsp>=VIRT_USER_END)task_exit_signal(SIGSEGV);

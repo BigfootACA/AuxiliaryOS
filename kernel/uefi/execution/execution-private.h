@@ -219,6 +219,7 @@ extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*co
 extern bool efi_mp_ap_service(efi_execution*image,task*owner,cpu_context*context);
 extern void efi_mp_execution_release(efi_execution*image);
 extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context);
+extern void efi_execution_resume_retry(exec_binding*binding,task*owner,cpu_context*context);
 extern void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*context);
 extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);

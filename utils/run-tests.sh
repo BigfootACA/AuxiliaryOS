@@ -3646,6 +3646,9 @@ if [ "${ARCH:-arm64}" = arm64 ];then
 	expect_in "security-seccomp" "$LOGDIR/security-seccomp.log" \
 		'seccomp binding self test done: 20 passed, 0 failed' \
 		'seccomp classifies binding traps before filtering and dispatch'
+	expect_in "security-seccomp" "$LOGDIR/security-seccomp.log" \
+		'fast syscall IRQ handoff: wake=[0-9]+ms within [0-9]+ ms tick' \
+		'fast syscall handoff consumes an IRQ wake before user return'
 fi
 
 run_case "dropbox" 2 yes \

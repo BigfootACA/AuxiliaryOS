@@ -285,6 +285,7 @@ const exec_binding_ops efi_execution_ops={
 	.fault=fault,
 	.fast_trap=fast_trap,
 	.resume=efi_execution_resume,
+	.resume_retry=efi_execution_resume_retry,
 	.memory_fault=memory_fault,
 	.memory_access=memory_access,
 };

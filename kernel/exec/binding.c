@@ -77,3 +77,11 @@ void exec_task_resume(task*owner,cpu_context*context){
 	exec_binding*binding=owner?owner->exec_binding:NULL;
 	if(binding&&binding->ops->resume)binding->ops->resume(binding,owner,context);
 }
+
+void exec_task_resume_retry(task*owner,cpu_context*context){
+	sched_handoff_checkpoint();
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(!binding)return;
+	if(binding->ops->resume_retry)binding->ops->resume_retry(binding,owner,context);
+	else if(binding->ops->resume)binding->ops->resume(binding,owner,context);
+}

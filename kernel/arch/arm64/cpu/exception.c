@@ -49,6 +49,10 @@
 
 #define FMT_ADR "0x%016"FMT_H64
 
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+extern void seccomp_fast_return_test_hook(void);
+#endif
+
 static const char*exception_type_to_str(exception_type type,const char*str){
 	switch(type&EXC_TYPE_MASK){
 		case EXC_TYPE_SYNC:return "Synchronous";
@@ -468,20 +472,91 @@ static syscall_result trap_dispatch(exception_type type,cpu_context*ctx){
  * an interrupt handler sets need_resched and returns, and by the time we get
  * here the handler has finished and no lock is held.
  */
-static void exception_exit_to_user(cpu_context*ctx,bool resume){
+static void exception_exit_to_user(cpu_context*ctx,bool resume,bool fast){
 	task*t;
-	while((t=task_current())&&t->need_resched){
-		t->need_resched=false;
-		schedule();
+	bool resume_pending,checkpoint_pending,resume_retry_pending=false;
+
+	/* Keep the final scheduler and signal checks masked around the eret frame. */
+	arch_local_irq_disable();
+	#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+	if(fast)seccomp_fast_return_test_hook();
+	#endif
+	t=task_current();
+	resume_pending=resume&&!fast;
+	if(resume&&fast&&t&&(t->need_resched||signal_pending(t)))resume_pending=true;
+	checkpoint_pending=!resume;
+	for(;;){
+		t=task_current();
+		if(t&&t->need_resched){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			t=task_current();
+			if(t&&t->need_resched){
+				t->need_resched=false;
+				schedule();
+			}
+			arch_local_irq_disable();
+			t=task_current();
+			/* Do not replay a callback staged before a no-op schedule. */
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume;
+				checkpoint_pending=!resume;
+			}
+			continue;
+		}
+		if(resume_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			if(resume_retry_pending)exec_task_resume_retry(task_current(),ctx);
+			else exec_task_resume(task_current(),ctx);
+			arch_local_irq_disable();
+			resume_pending=false;
+			resume_retry_pending=true;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume;
+				checkpoint_pending=!resume;
+				continue;
+			}
+		}else if(checkpoint_pending){
+			task*before=t;
+			uint64_t switches=before?before->switches:0;
+			arch_local_irq_enable();
+			sched_handoff_checkpoint();
+			arch_local_irq_disable();
+			checkpoint_pending=false;
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume;
+				checkpoint_pending=!resume;
+				resume_retry_pending=false;
+				continue;
+			}
+		}
+		t=task_current();
+		if(t&&t->need_resched){
+			continue;
+		}
+		if(t&&signal_pending(t)){
+			task*before=t;
+			uint64_t switches=before->switches;
+			bool delivered;
+			arch_local_irq_enable();
+			delivered=signal_deliver(ctx);
+			arch_local_irq_disable();
+			t=task_current();
+			if(t!=before||(t&&t->switches!=switches)){
+				resume_pending=resume;
+				checkpoint_pending=!resume;
+				continue;
+			}
+			if(!delivered&&signal_pending(t))break;
+			continue;
+		}
+		break;
 	}
-	if(resume)exec_task_resume(task_current(),ctx);
-	else sched_handoff_checkpoint();
-	/*
-	 * At most one handler is set up per trip out of the kernel. A second
-	 * pending signal is delivered when the first handler returns through
-	 * sigreturn, which traps back in here.
-	 */
-	signal_deliver(ctx);
 	signal_restore_deferred_mask(task_current());
 	arm64_spectre_exit(&ctx->arm64.spsr);
 }
@@ -538,9 +613,9 @@ void trap_handler(exception_type type,cpu_context*ctx){
 	uint64_t dispatched=timed?arm_read_cntvct():0;
 	// everything below only applies on the way back out to user mode
 	if((type&EXC_EL_MASK)==EXC_EL_LOW){
-		task*current=task_current();
-		if(result!=SYSCALL_FAST||!current||current->need_resched||signal_pending(current))
-			exception_exit_to_user(ctx,result!=SYSCALL_REJECTED);
+		exception_exit_to_user(
+			ctx,result!=SYSCALL_REJECTED,result==SYSCALL_FAST
+		);
 	}
 	if(timed)trap_timing_account(start,dispatched);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_return();
