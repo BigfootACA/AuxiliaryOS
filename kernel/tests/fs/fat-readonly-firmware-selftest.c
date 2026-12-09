@@ -217,6 +217,8 @@ static int read_image(fat_kind kind,bool hardware){
 	if(alias)file_unref(alias),alias=NULL;
 	r=file_open_block_volume(&fat_driver,partition->registry_id,true,&alias);
 	check(!r&&alias&&alias->fs==fw->source->fs,"firmware and URL roots reuse one anonymous superblock");
+	check(!r&&alias&&has_bit(alias->fs->request_flags,MS_RDONLY),
+		"a read-only block-volume open reaches the FAT mount request");
 	if(alias)file_unref(alias),alias=NULL;
 	release_firmware(fw),fw=NULL;
 	r=request_firmware_in(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image","path/firmware.bin",NULL);

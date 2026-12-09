@@ -231,6 +231,15 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 			r=ENOMEM;
 			goto out;
 		}
+			{
+				file victim_file={
+					.fs=fo->fs,.userdata=victim,.parent=folder,
+					.type=victim->directory?FILE_FOLDER:FILE_NORMAL,
+					.mode=0666,.ino=victim->parent_cluster
+				};
+				if((r=file_rename_target_check(folder,&victim_file))!=0)
+					goto out;
+			}
 		if(victim->directory!=node->directory){
 			r=victim->directory?EISDIR:ENOTDIR;
 			goto out;

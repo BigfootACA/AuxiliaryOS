@@ -495,6 +495,7 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 	root->userdata=state->root,root->type=FILE_FOLDER;
 	root->mode=state->root->mode,root->ino=state->root->ino;
 	fs->mount_flags=MS_RDONLY|MS_NODEV|MS_NOSUID;
+	fs->fixed_flags=MS_RDONLY;
 	strlcpy(fs->name,backing->name,sizeof(fs->name));
 	fs->source=backing,fs->source_release=zipfs_release_backing,fs->userdata=state;
 	return 0;

@@ -245,6 +245,7 @@ static int file_url_get_driver_root(
 	fs->anonymous=true;
 	fs->drv=driver;
 	fs->mount_flags=MS_RDONLY|MS_NOSUID|MS_NODEV;
+	fs->fixed_flags=MS_RDONLY;
 	strlcpy(fs->name,driver->name,sizeof(fs->name));
 	if(unlikely(!(root=file_new()))){
 		file_unref(backing);

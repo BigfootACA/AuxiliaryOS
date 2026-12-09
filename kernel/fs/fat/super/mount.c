@@ -139,7 +139,9 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely((r=fat_parse_options(sb,fs->mount_options))!=0))goto fail;
 	sb->disk=disk;
 	sb->media_generation=blk_disk_media_generation(disk);
-	sb->read_only=blk_disk_read_only(disk)||has_bit(fs->mount_flags,MS_RDONLY);
+	bool media_read_only=blk_disk_read_only(disk);
+	sb->read_only=media_read_only||has_bit(fs->request_flags,MS_RDONLY);
+	if(media_read_only)fs->fixed_flags|=MS_RDONLY;
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;

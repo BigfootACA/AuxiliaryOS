@@ -57,14 +57,16 @@ static int ext_validate_super(ext_super*sb){
 	if(unlikely(sb->incompat&~supported_incompat))RET(ENOTSUP);
 	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC))RET(ENOTSUP);
 	if(unlikely(sb->incompat&EXT_INCOMPAT_META_BG))RET(ENOTSUP);
-	if(sb->ro_compat&~understood_ro)sb->read_only=true;
+	if(sb->ro_compat&~understood_ro)sb->read_only=true,sb->intrinsic_read_only=true;
 	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
 		EXT_RO_DIR_NLINK|EXT_RO_QUOTA|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))
-		sb->read_only=true;
+		sb->read_only=true,sb->intrinsic_read_only=true;
 	/* A clean journaled volume can be updated synchronously without replay. */
-	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)sb->read_only=true;
-	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))sb->read_only=true;
-	if(sb->disk->read_only)sb->read_only=true;
+	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)
+		sb->read_only=true,sb->intrinsic_read_only=true;
+	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))
+		sb->read_only=true,sb->intrinsic_read_only=true;
+	if(sb->disk->read_only)sb->read_only=true,sb->intrinsic_read_only=true;
 	sb->desc_size=sb->has_64bit?ext_get_le16(sb->raw_super+254):32;
 	if(!sb->desc_size)sb->desc_size=32;
 	if(unlikely(sb->desc_size<(sb->has_64bit?64U:32U)||sb->desc_size>sb->block_size||(sb->desc_size&(sb->desc_size-1))))RET(EINVAL);
@@ -100,7 +102,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk,sb->fs=fs;
 	sb->media_generation=blk_disk_media_generation(disk);
-	sb->read_only=has_bit(fs->mount_flags,MS_RDONLY);
+	sb->read_only=has_bit(fs->request_flags,MS_RDONLY)||
+		has_bit(fs->mount_flags,MS_RDONLY);
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
@@ -113,8 +116,10 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
-	if(sb->mounted_dirty)sb->read_only=true;
+	if(sb->mounted_dirty)
+		sb->read_only=true,sb->intrinsic_read_only=true;
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
+	if(sb->intrinsic_read_only)fs->fixed_flags|=MS_RDONLY;
 	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
 	if((r=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"",&sb->root)))goto fail;
 	if(unlikely(!ext_node_is_dir(sb->root)||!sb->root->links||sb->root->size<sb->block_size)){

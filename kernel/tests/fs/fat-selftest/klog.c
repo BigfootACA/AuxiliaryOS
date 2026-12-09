@@ -236,6 +236,17 @@ static int klog_detach_selftest(void){
 	matches=klog_persist_test_partitions(&id);
 	if(!check(matches==1&&td->disk.partitions[0]&&
 		id==td->disk.partitions[0]->registry_id,"only the fixture partition is named logfs"))goto out;
+	{
+		file*rw=NULL,*ro=NULL;
+		r=file_open_block_volume(&fat_driver,id,false,&rw);
+		check(!r&&rw&&has_bit(rw->flags,FILE_WRITE),
+			"open the live FAT volume writable before the read-only probe");
+		r=file_open_block_volume(&fat_driver,id,true,&ro);
+		check(r==EROFS&&!ro,
+			"a read-only block-volume open cannot reuse a writable volume");
+		if(ro)file_unref(ro);
+		if(rw)file_unref(rw);
+	}
 	klog_persist_test_probe();
 	klog_persist_test_flush();
 	klog_persist_test_status(&before);

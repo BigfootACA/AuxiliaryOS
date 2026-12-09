@@ -9,6 +9,54 @@
  */
 
 #include"fs.h"
+#include<kernel/mm/vma.h>
+
+int file_mapping_policy(file*fo,file_flag access){
+	if(!fo||!access)return EINVAL;
+	if(unlikely(has_bit(access,FILE_WRITE)&&!has_bit(fo->flags,FILE_WRITE)))return EACCES;
+	if(unlikely(fo->type==FILE_NORMAL&&has_bit(access,FILE_WRITE)&&
+		(filesystem_mount_flags(fo)&MS_RDONLY)))return EROFS;
+	if(unlikely(has_bit(access,FILE_EXEC)&&(filesystem_mount_flags(fo)&MS_NOEXEC)))return EACCES;
+	return 0;
+}
+
+typedef struct file_mapping_mount{
+	filesystem*fs;
+	uint64_t mount_id;
+	uint64_t revoke_flags;
+}file_mapping_mount;
+
+static bool mapping_matches_mount(const file*fo,const void*data){
+	const file_mapping_mount*match=data;
+	return fo&&fo->fs==match->fs&&fo->mount_id==match->mount_id;
+}
+
+static bool mapping_matches_policy(
+	const file*fo,const vm_area*area,const void*data
+){
+	const file_mapping_mount*match=data;
+	(void)fo;
+	if(match->revoke_flags&MS_NOEXEC)
+		if(has_bit(area->prot,VM_EXEC))return true;
+	if(match->revoke_flags&MS_RDONLY)
+		if(has_bit(area->flags,VM_SHARED)&&has_bit(area->prot,VM_WRITE))return true;
+	return false;
+}
+
+void file_mapping_invalidate_mount(
+	filesystem*fs,uint64_t mount_id,uint64_t old_flags,uint64_t new_flags
+){
+	uint64_t revoke=(new_flags&(MS_RDONLY|MS_NOEXEC))&~old_flags;
+	file_mapping_mount match={.fs=fs,.mount_id=mount_id,.revoke_flags=revoke};
+	if(!fs)return;
+	if(!revoke)return;
+	(void)mm_invalidate_file_mappings_if(
+		mapping_matches_mount,mapping_matches_policy,&match
+	);
+	(void)mm_invalidate_private_file_mappings_after_if(
+		mapping_matches_mount,mapping_matches_policy,&match,0
+	);
+}
 
 bool file_mapping_uncached(file*fo){
 	while(fo&&fo->ops){
@@ -37,9 +85,10 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(len==0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	CHKRET(file_mapping_policy(fo,flag));
 	if(fo->ops){
 		if(unlikely(!fo->ops->map))RET(ENOTSUP);
-		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		if(unlikely(!has_bit(fo->flags,flag&~FILE_EXEC)))RET(EACCES);
 		if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
 			     (file_mount_flags(fo) & MS_RDONLY)))
 			RET(EROFS);
@@ -49,7 +98,7 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_map))RET(ENOTSUP);
 	// a mapping can never grant more than the handle was opened with
-	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	if(unlikely(!has_bit(fo->flags,flag&~FILE_EXEC)))RET(EACCES);
 	if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
 		     (file_mount_flags(fo) & MS_RDONLY)))
 		RET(EROFS);
@@ -70,9 +119,10 @@ int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,stru
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(len==0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	CHKRET(file_mapping_policy(fo,flag));
 	if(fo->ops){
 		if(unlikely(!fo->ops->map&&!fo->ops->map_ref))RET(ENOTSUP);
-		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		if(unlikely(!has_bit(fo->flags,flag&~FILE_EXEC)))RET(EACCES);
 		if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
 			     (file_mount_flags(fo) & MS_RDONLY)))
 			RET(EROFS);
@@ -83,7 +133,7 @@ int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,stru
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_map&&!drv->fs_map_ref))RET(ENOTSUP);
-	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	if(unlikely(!has_bit(fo->flags,flag&~FILE_EXEC)))RET(EACCES);
 	if (unlikely(fo->type == FILE_NORMAL && has_bit(flag, FILE_WRITE) &&
 		     (file_mount_flags(fo) & MS_RDONLY)))
 		RET(EROFS);

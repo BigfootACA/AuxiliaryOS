@@ -361,11 +361,22 @@ extern int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*n
 
 #if defined(HAVE_file)
 typedef bool(*mm_file_mapping_match_fn)(const file*fo,const void*data);
+typedef bool(*mm_file_mapping_area_match_fn)(
+	const file*fo,const vm_area*area,const void*data
+);
 /* Drop mapped PTEs so future accesses ask the backing file for storage again. */
 extern size_t mm_invalidate_file_mappings(
 	mm_file_mapping_match_fn match,const void*data
 );
+extern size_t mm_invalidate_file_mappings_if(
+	mm_file_mapping_match_fn match,mm_file_mapping_area_match_fn area_match,
+	const void*data
+);
 extern size_t mm_invalidate_private_file_mappings_after(mm_file_mapping_match_fn match,const void*data,uint64_t offset);
+extern size_t mm_invalidate_private_file_mappings_after_if(
+	mm_file_mapping_match_fn match,mm_file_mapping_area_match_fn area_match,
+	const void*data,uint64_t offset
+);
 #endif
 
 #if defined(HAVE_fault_info)

@@ -99,12 +99,20 @@ static int open_volume(
 				break;
 			}
 			if(volume->generation!=record->generation)continue;
+			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)){
+				r=EROFS;
+				break;
+			}
 			if(volume->state==BLOCK_VOLUME_BUILDING||(!read_only&&(volume->fs->mount_flags&MS_RDONLY))){
 				waiting=true;
 				break;
 			}
 			selected=volume->fs;
 			selected->refcnt++;
+			break;
+		}
+		if(r){
+			spinlock_unlock(&fs_lock);
 			break;
 		}
 		if(selected){
@@ -142,6 +150,7 @@ static int open_volume(
 		candidate->source_release=release_source;
 		candidate->dev=record->dev;
 		candidate->mount_flags=wanted_flags;
+		candidate->request_flags=wanted_flags;
 		strlcpy(candidate->name,record->name,sizeof(candidate->name));
 		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));
 		entry->fs=candidate;

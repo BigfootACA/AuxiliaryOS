@@ -1089,6 +1089,8 @@ int populate_shared_file_page_locked(
 		length=MIN(length,backing_size-(size_t)offset);
 	}
 	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;
+	if(has_bit(a->prot,VM_EXEC)&&
+		file_mapping_policy(a->backing,FILE_EXEC)!=0)return EACCES;
 	if((r=file_map_ref(a->backing,&source,offset,length,access,&held))!=0)return r;
 	p=held;
 	if(unlikely(!source||(source%PAGE_SIZE)!=0)){
@@ -1139,7 +1141,8 @@ int populate_shared_file_page_locked(
 }
 
 static size_t invalidate_file_mappings(
-	mm_file_mapping_match_fn match,const void*data,bool shared,uint64_t offset
+	mm_file_mapping_match_fn match,mm_file_mapping_area_match_fn area_match,
+	const void*data,bool shared,uint64_t offset
 ){
 	mm_struct*mm=NULL,*next=NULL;
 	list*l;
@@ -1157,6 +1160,7 @@ static size_t invalidate_file_mappings(
 		if((l=list_first(mm->areas)))do{
 			container_val(a,l,vm_area,node);
 			if(!a->backing||has_bit(a->flags,VM_SHARED)!=shared||!match(a->backing,data))continue;
+			if(area_match&&!area_match(a->backing,a,data))continue;
 			uintn_t start=a->start;
 			if(!shared){
 				if(a->offset<0)continue;
@@ -1185,10 +1189,25 @@ static size_t invalidate_file_mappings(
 }
 
 size_t mm_invalidate_file_mappings(mm_file_mapping_match_fn match,const void*data){
-	return invalidate_file_mappings(match,data,true,0);
+	return invalidate_file_mappings(match,NULL,data,true,0);
+}
+
+size_t mm_invalidate_file_mappings_if(
+	mm_file_mapping_match_fn match,mm_file_mapping_area_match_fn area_match,
+	const void*data
+){
+	return invalidate_file_mappings(match,area_match,data,true,0);
 }
 
 size_t mm_invalidate_private_file_mappings_after(mm_file_mapping_match_fn match,const void*data,uint64_t offset){
 	if(offset%PAGE_SIZE)return 0;
-	return invalidate_file_mappings(match,data,false,offset);
+	return invalidate_file_mappings(match,NULL,data,false,offset);
+}
+
+size_t mm_invalidate_private_file_mappings_after_if(
+	mm_file_mapping_match_fn match,mm_file_mapping_area_match_fn area_match,
+	const void*data,uint64_t offset
+){
+	if(offset%PAGE_SIZE)return 0;
+	return invalidate_file_mappings(match,area_match,data,false,offset);
 }

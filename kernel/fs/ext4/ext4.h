@@ -149,6 +149,7 @@ struct ext_super{
 	sector_t claim_start;
 	sector_t claim_count;
 	bool read_only;
+	bool intrinsic_read_only;
 	bool has_filetype;
 	bool has_extents;
 	bool has_64bit;
@@ -298,6 +299,8 @@ extern int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*nam
 extern ext_node*ext_node_ref(ext_node*node);
 extern void ext_node_unref_locked(ext_node*node);
 extern void ext_attach(file*fo,ext_node*node);
+extern int ext_get_perm(file*fo,file_perm*perm);
+extern int ext_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_super_mount(filesystem*fs,file*root);
 extern int ext_super_umount(filesystem*fs);
 extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);

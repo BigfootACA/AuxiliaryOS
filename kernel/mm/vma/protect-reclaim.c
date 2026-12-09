@@ -47,6 +47,19 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			RET(EACCES);
 		}
 	}
+	if(prot&(VM_WRITE|VM_EXEC))for(l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(a,l,vm_area,node);
+		if(a->end<=start||a->start>=end||!a->backing)continue;
+		file_flag access=0;
+		if(prot&VM_EXEC)access|=FILE_EXEC;
+		if((prot&VM_WRITE)&&has_bit(a->flags,VM_SHARED))access|=FILE_WRITE;
+		if(!access)continue;
+		r=file_mapping_policy(a->backing,access);
+		if(r){
+			spinlock_unlock(&mm->lock);
+			RET(r);
+		}
+	}
 	if((r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_PROTECT)))goto finish;
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);

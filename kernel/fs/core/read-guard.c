@@ -6,6 +6,7 @@
 typedef struct file_access_entry{
 	filesystem*fs;
 	uint64_t ino;
+	file*owner;
 	size_t writers;
 	size_t readers;
 	struct file_access_entry*next;
@@ -22,9 +23,10 @@ static file_access_entry*entries;
 
 static file_access_entry*find(file*fo,file_access_entry*spare){
 	for(file_access_entry*entry=entries;entry;entry=entry->next)
-		if(entry->fs==fo->fs&&entry->ino==fo->ino)return entry;
+		if(entry->owner==fo||(entry->fs==fo->fs&&entry->ino==fo->ino))return entry;
 	spare->fs=fo->fs;
 	spare->ino=fo->ino;
+	spare->owner=fo;
 	spare->next=entries;
 	entries=spare;
 	return spare;
@@ -67,6 +69,7 @@ void file_write_access_drop(file*fo){
 	if(!entry)return;
 	fo->write_access=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&access_lock);
+	if(entry->owner==fo)entry->owner=NULL;
 	PANIC_IF(!entry->writers,"unbalanced file write access");
 	entry->writers--;
 	file_access_entry*idle=remove_idle(entry);

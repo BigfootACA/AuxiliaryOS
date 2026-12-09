@@ -441,8 +441,6 @@ struct file{
 	bool positional_io;
 	/* Opened through a read-only filesystem URL view. */
 	bool url_view;
-	/* Driver-owned userdata allocated by a non-alias open. */
-	bool driver_owned;
 	/* Object-independent notification after refcnt is decremented. */
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
@@ -487,7 +485,9 @@ struct file{
 extern uint64_t file_mount_flags(const file*fo);
 extern uint64_t filesystem_mount_flags(file*fo);
 extern int file_mapping_policy(file*fo,file_flag access);
-extern void file_mapping_invalidate_mount(filesystem*fs,uint64_t mount_id);
+extern void file_mapping_invalidate_mount(
+	filesystem*fs,uint64_t mount_id,uint64_t old_flags,uint64_t new_flags
+);
 /* Hold a mount writer slot across a check and its filesystem mutation. */
 extern int file_mount_writer_get(file *fo);
 extern void file_mount_writer_put(file *fo);

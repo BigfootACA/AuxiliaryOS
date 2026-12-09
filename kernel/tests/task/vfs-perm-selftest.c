@@ -1007,6 +1007,24 @@ static void test_utimensat_omit_noop(void)
 		mm_unref(mm);
 }
 
+static void test_remount_non_mountpoint(void)
+{
+	struct vfs_perm_fixture fixture = { 0 };
+	file *plain = NULL;
+	if (!fixture_open(&fixture, "vfs-perm-selftest-remount")) {
+		check(false, "create the non-mountpoint remount fixture");
+		return;
+	}
+	check(!file_create(fixture.mount, &plain, "plain", FILE_DIR|FILE_READ, 0755),
+		"create a non-mountpoint remount target");
+	if (plain) {
+		check(filesystem_remount(plain, MS_REMOUNT|MS_RDONLY)==EINVAL,
+			"remounting a non-mountpoint returns EINVAL");
+		file_unref(plain);
+	}
+	fixture_close(&fixture);
+}
+
 static int vfs_perm_selftest(void)
 {
 	passed = 0;
@@ -1016,6 +1034,7 @@ static int vfs_perm_selftest(void)
 	test_readonly_mapping_policy();
 	test_security_xattr_readonly_policy();
 	test_utimensat_omit_noop();
+	test_remount_non_mountpoint();
 	log_info("vfs permission self test done: %u passed, %u failed",
 		 passed, failed);
 	return failed ? EIO : 0;

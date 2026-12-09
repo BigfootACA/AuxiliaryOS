@@ -372,6 +372,23 @@ void test_file_mapping_invalidation(void){
 		mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&mm->mapped_pages==0,
 		"a second invalidation releases the refaulted page"
 	);
+	{
+		uintn_t private_base=0x3a240000;
+		unsigned char private_value=0x7c,private_read=0;
+		check(
+			mm_map_area(mm,private_base,PAGE_SIZE,VM_READ|VM_WRITE,
+				VM_PRIVATE,fo,0)==0&&
+				mm_copy_to_user(mm,private_base,&private_value,1)==0,
+			"dirty a private file mapping before an unrelated remount"
+		);
+		file_mapping_invalidate_mount(fo->fs,fo->mount_id,0,0);
+		check(
+			mm_copy_from_user(mm,&private_read,private_base,1)==0&&
+			private_read==private_value,
+			"an unrelated remount preserves dirty private file data"
+		);
+		(void)mm_unmap_area(mm,private_base,PAGE_SIZE);
+	}
 	int map_error=file_map_ref(fo,&source,0,PAGE_SIZE,FILE_READ,&mapped);
 	if(!map_error&&source){
 		uintn_t phys=mm_virt_to_phys((uintn_t)source);
@@ -854,6 +871,15 @@ void test_shared_write_map_policy(void){
 	}
 	unsupported->ops=&fault_fixture_ops;
 	unsupported->flags=FILE_RW;
+	unsupported->type=FILE_CHAR;
+	unsupported->fs=filesystem_ref(fs);
+	fs->fs_readonly=true;
+	{
+		uintptr_t device_address=0;
+		check(file_map(unsupported,&device_address,0,PAGE_SIZE,FILE_WRITE)==ENOTSUP,
+			"read-only policy does not reject character-device mappings");
+	}
+	fs->fs_readonly=false;
 	if(file_create(root,&shared,"supported-map",FILE_RW,0600)!=0||
 		file_truncate(shared,PAGE_SIZE)!=0){
 		check(false,"create the mapping policy fixtures");

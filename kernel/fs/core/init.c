@@ -29,6 +29,10 @@ void filesystem_init(void){
 	fs_root->type=FILE_FOLDER;
 	fs_root->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
 	fs_root->flags=FILE_ROX;
+	fs_root->fs=filesystem_new();
+	PANIC_IF(!fs_root->fs,"cannot initialize root filesystem");
+	fs_root->fs->mount_flags=0;
+	fs_root->fs->mount=file_ref(fs_root);
 	fs_root->name[0]=0;
 	FOREACH_INITDATA(INITDATA_FILESYSTEM,l){
 		if(unlikely(!(drv=l.data->value)))continue;

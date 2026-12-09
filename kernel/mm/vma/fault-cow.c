@@ -189,11 +189,21 @@ free:
 
 static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_fault_read*read){
 	uintn_t va=round_down(addr,PAGE_SIZE);
+	file_flag access=FILE_READ;
+	int r;
 	if(unlikely(!backing||!a||va<a->start||va>=a->end))return EINVAL;
+	if(has_bit(a->prot,VM_WRITE)&&has_bit(a->flags,VM_SHARED))access|=FILE_WRITE;
+	if(has_bit(a->prot,VM_EXEC))access|=FILE_EXEC;
+	/*
+	 * Recheck the mount edge on every fault that materializes a file page.
+	 * Existing PTEs are invalidated by remount, but private and special-file
+	 * reads must still observe the policy at the fault that creates them.
+	 */
+	if((r=file_mapping_policy(backing,access))!=0)return r;
 	if(unlikely(!(read->page=mempolicy_alloc_page(
 		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 	))))return ENOMEM;
-	int r=cgroup_memory_charge_page_with_limit(
+	r=cgroup_memory_charge_page_with_limit(
 		read->page,CGROUP_MEMORY_FILE,&read->oom_cgroup
 	);
 	if(unlikely(r!=0)){
@@ -363,6 +373,8 @@ int mm_populate_user(mm_struct*mm,uintn_t addr){
 static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	vm_area*a;
 	bool file=false;
+	file_flag access=FILE_READ;
+	int policy;
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
@@ -375,8 +387,11 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		spinlock_unlock(&mm->lock);
 		return mm_populate_user(mm,addr);
 	}
+	if(permissions&VM_EXEC)access|=FILE_EXEC;
+	if((permissions&VM_WRITE)&&has_bit(a->flags,VM_SHARED))access|=FILE_WRITE;
+	policy=a->backing?file_mapping_policy(a->backing,access):0;
 	spinlock_unlock(&mm->lock);
-	return 0;
+	return policy;
 }
 
 static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
@@ -386,6 +401,8 @@ static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
 	if(unlikely(!a||!a->backing))return NULL;
 	offset=a->offset+(off_t)(va-a->start);
 	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
+	if(has_bit(a->prot,VM_EXEC)&&
+		file_mapping_policy(a->backing,FILE_EXEC)!=0)return NULL;
 	return file_map(a->backing,&source,offset,length,access)==0?
 		(void*)source:NULL;
 }
@@ -401,10 +418,11 @@ static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
 void*user_page_kaddr_locked(
 	mm_struct*mm,vm_area*a,uintn_t addr,bool write
 ){
-	file_flag access=write?FILE_WRITE:FILE_READ;
+	file_flag access=FILE_READ;
 	uint8_t lvl;
 	table_desc*d;
 	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(write&&a&&has_bit(a->flags,VM_SHARED))access|=FILE_WRITE;
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
