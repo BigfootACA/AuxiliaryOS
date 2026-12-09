@@ -120,6 +120,12 @@ static int fixture_fsync(file*fo,off_t start,off_t end,bool datasync){
 	return fixture->writeback_error;
 }
 
+static int switchable_entry(void*private){
+	file_fixture*fixture=private;
+	fixture->fsyncs++;
+	return fixture->writeback_error;
+}
+
 static fs_driver file_fallback_driver={
 	.name="writeback-fallback-fixture",.fs_write=fixture_write,
 	.fs_fsync=fixture_fsync,
@@ -517,6 +523,37 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+static void unmount_error_isolation_test(void){
+	file*mount=NULL;
+	writeback_entry pending={0};
+	file_fixture fixture={.writeback_error=EIO};
+	unsigned baseline=writeback_global_dirty_pages();
+	bool mounted=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for unmount error isolation");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-unmount-error",NULL,NULL)!=0){
+		check(false,"mount the unmount error fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	check(!writeback_global_mark_dirty(&pending,1,switchable_entry,&fixture),
+		"admit unrelated failing writeback before unmount");
+	int result=filesystem_umount(mount);
+	check(!result,"unmount ignores an unrelated filesystem writeback error");
+	if(!result)mounted=false;
+	fixture.writeback_error=0;
+	check(!writeback_global_sync()&&
+		writeback_global_dirty_pages()==baseline,
+		"unrelated writeback recovers after scoped unmount");
+	if(mounted){
+		check(!filesystem_umount(mount),"clean up the failed unmount fixture");
+		mounted=false;
+	}
+	file_unref(mount);
+}
+
 static void ops_write_path_test(void){
 	filesystem*fs=NULL;
 	file*fo=NULL;
@@ -702,6 +739,7 @@ static int writeback_selftest(void){
 	retry_timer_test();
 	error_test();
 	production_path_test();
+	unmount_error_isolation_test();
 	ops_write_path_test();
 	filesystem_sync_path_test();
 	file_error_path_test();
