@@ -430,7 +430,7 @@ $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-st
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CC      $${DST}";\
-	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(if $(target-asm-flags-$(var)),$(target-asm-flags-$(var)),$(target-flags-$(var))))";\
 	CMD="$(CC) -MMD -MP $(default-incs) $(default-asm-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
