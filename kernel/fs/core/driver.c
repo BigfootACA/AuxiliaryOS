@@ -2372,9 +2372,9 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	id=e->id;
-	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
+	/* Flush only handles owned by this filesystem before its ref check. */
 	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -2383,6 +2383,19 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		filesystem_unref(fs);
 		goto done;
 	}
+	spinlock_lock(&mount_lock);
+	e=mount_lookup_id_locked(ns,id,fs);
+	if(unlikely(!e||e->mounting||e->unmounting||
+		mount_has_descendant_locked(ns,e)||
+		(!e->alias&&mount_has_external_refs_locked(
+			e,at,true,namespaces,namespace_count)))){
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		r=EBUSY;
+		goto done;
+	}
+	e->unmounting=true;
+	spinlock_unlock(&mount_lock);
 	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);

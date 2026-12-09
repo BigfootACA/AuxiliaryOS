@@ -556,6 +556,7 @@ static void filesystem_sync_path_test(void){
 	fs->drv=&file_sync_driver;
 	fs->userdata=&fixture;
 	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
 	fo->flags=FILE_RW;
 	check(!file_write(fo,&data,1,&written)&&written==1&&
 		writeback_global_dirty_pages()==baseline+1,
