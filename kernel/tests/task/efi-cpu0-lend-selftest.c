@@ -50,22 +50,32 @@ REGISTER_SELFTEST(
 );
 
 #if defined(__aarch64__)
-typedef struct efi_native_transition_race_state{
+typedef struct efi_native_transition_race_state efi_native_transition_race_state;
+typedef struct efi_native_route_state{
+	efi_native_transition_race_state*race;
+	uint64_t mask;
+}efi_native_route_state;
+
+struct efi_native_transition_race_state{
 	efi_domain*release;
 	efi_domain*prepare;
 	completion transition_entered;
 	completion prepare_started;
 	completion prepare_attempted;
+	completion release_callback_entered;
 	bool release_allowed;
-	bool release_locked;
+	bool prepare_attempted_flag;
+	bool release_transition_started;
+	bool release_callback_seen;
 	bool interleaved;
-	unsigned hook_count;
+	bool release_done;
 	int prepare_error;
-}efi_native_transition_race_state;
+};
 
 static int efi_native_release_worker(void*argument){
 	efi_native_transition_race_state*race=argument;
 	efi_domain_attachments_clear(race->release);
+	__atomic_store_n(&race->release_done,true,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -73,35 +83,57 @@ static int efi_native_prepare_worker(void*argument){
 	efi_native_transition_race_state*race=argument;
 	complete(&race->prepare_started);
 	race->prepare_error=efi_native_prepare(race->prepare);
+	if(!__atomic_load_n(&race->release_done,__ATOMIC_ACQUIRE))
+		__atomic_store_n(&race->interleaved,true,__ATOMIC_RELEASE);
 	return race->prepare_error;
 }
 
-static void efi_native_transition_hook(bool away,bool locked,void*argument){
+static void efi_native_transition_hook(
+	bool away,efi_native_transition_phase phase,void*argument
+){
 	efi_native_transition_race_state*race=argument;
-	unsigned count=__atomic_add_fetch(&race->hook_count,1,__ATOMIC_ACQ_REL);
-	if(!locked){
-		if(count==3)complete(&race->prepare_attempted);
+	if(phase==EFI_NATIVE_TRANSITION_BEFORE_LOCK){
+		if(away){
+			__atomic_store_n(&race->prepare_attempted_flag,true,__ATOMIC_RELEASE);
+			complete(&race->prepare_attempted);
+			while(!__atomic_load_n(&race->release_transition_started,__ATOMIC_ACQUIRE))
+				cpu_relax();
+		}else{
+			complete(&race->transition_entered);
+			while(!__atomic_load_n(&race->prepare_attempted_flag,__ATOMIC_ACQUIRE))
+				cpu_relax();
+			while(!__atomic_load_n(&race->release_allowed,__ATOMIC_ACQUIRE))
+				cpu_relax();
+		}
 		return;
 	}
-	if(count==2&&!away){
-		__atomic_store_n(&race->release_locked,true,__ATOMIC_RELEASE);
-		complete(&race->transition_entered);
-		while(!__atomic_load_n(&race->release_allowed,__ATOMIC_ACQUIRE))
-			cpu_relax();
-		__atomic_store_n(&race->release_locked,false,__ATOMIC_RELEASE);
-	}else if(count==4&&away&&
-		__atomic_load_n(&race->release_locked,__ATOMIC_ACQUIRE)){
-		race->interleaved=true;
+	if(phase==EFI_NATIVE_TRANSITION_BEFORE_TRANSITION&&!away){
+		__atomic_store_n(&race->release_transition_started,true,__ATOMIC_RELEASE);
+		return;
+	}
+	if(phase==EFI_NATIVE_TRANSITION_AFTER_TRANSITION_LOCKED&&!away){
+		/* This callback is under route_lock and must never wait. */
+		__atomic_store_n(&race->release_done,true,__ATOMIC_RELEASE);
 	}
 }
 
-typedef struct efi_native_route_state{
-	uint64_t mask;
-}efi_native_route_state;
-
 static int efi_native_route_set_affinity(irq_data*data,uint64_t mask){
 	efi_native_route_state*state=data?data->chip_data:NULL;
+	efi_native_transition_race_state*race;
 	if(!state||!mask)return EINVAL;
+	race=state->race;
+	if(race&&__atomic_load_n(&race->release_transition_started,__ATOMIC_ACQUIRE)){
+		if(!__atomic_exchange_n(&race->release_callback_seen,true,__ATOMIC_ACQ_REL)){
+			complete(&race->release_callback_entered);
+			while(!__atomic_load_n(&race->release_allowed,__ATOMIC_ACQUIRE))
+				cpu_relax();
+		}else{
+			if(!__atomic_load_n(&race->release_done,__ATOMIC_ACQUIRE))
+				__atomic_store_n(&race->interleaved,true,__ATOMIC_RELEASE);
+			while(!__atomic_load_n(&race->release_allowed,__ATOMIC_ACQUIRE))
+				cpu_relax();
+		}
+	}
 	state->mask=mask;
 	return 0;
 }
@@ -149,12 +181,25 @@ static int efi_native_affinity_restore_test(efi_domain**active){
 
 static int efi_native_transition_race(void){
 	efi_domain*active=NULL;
+	efi_native_route_state overlap_state={0};
+	irq_chip overlap_chip={.name="efi-native-transition-overlap",
+		.set_affinity=efi_native_route_set_affinity};
+	irq_domain*overlap_domain=NULL;
+	unsigned overlap_irq=IRQ_SPURIOUS;
 	int result=0;
 	if(efi_native_running_count()<3)return 0;
 	active=efi_domain_create(6,EFI_EXECUTION_NATIVE);
 	if(!active)return errno==ENOTSUP?ENOTSUP:(errno?:ENOMEM);
 	result=efi_native_prepare(active);
 	if(result)goto done;
+	overlap_domain=irq_domain_create("efi-native-transition-overlap",
+		&overlap_state,0,8,&overlap_chip,NULL,&overlap_state,NULL,0);
+	if(!overlap_domain||irq_domain_create_mapping(
+		overlap_domain,0,IRQ_TYPE_LEVEL_HIGH,&overlap_irq
+	)){
+		result=errno?:EIO;
+		goto done;
+	}
 	for(unsigned iteration=0;iteration<32;iteration++){
 		efi_domain*next=efi_domain_create(6,EFI_EXECUTION_NATIVE);
 		efi_native_transition_race_state race={
@@ -162,7 +207,10 @@ static int efi_native_transition_race(void){
 			.transition_entered=completion_initiator("efi-native-transition-entered"),
 			.prepare_started=completion_initiator("efi-native-prepare-started"),
 			.prepare_attempted=completion_initiator("efi-native-prepare-attempted"),
+			.release_callback_entered=completion_initiator(
+				"efi-native-release-callback-entered"),
 		};
+		overlap_state.race=&race;
 		task*release=NULL,*prepare=NULL;
 		int release_code=-1,prepare_code=-1;
 		bool release_started=false,prepare_started=false,hook_installed=false;
@@ -176,7 +224,7 @@ static int efi_native_transition_race(void){
 		if(wait_for_completion_timeout(&race.transition_entered,
 			selftest_wait_budget()))goto race_fail;
 		prepare=task_create_kernel_ex("efi-native-prepare",efi_native_prepare_worker,
-			&race,TASK_PRIORITY_DEFAULT,false);
+			&race,TASK_PRIORITY_HIGHEST,false);
 		if(!prepare||task_start(prepare))goto race_fail;
 		prepare_started=true;
 		if(wait_for_completion_timeout(&race.prepare_started,
@@ -184,6 +232,8 @@ static int efi_native_transition_race(void){
 		if(wait_for_completion_timeout(&race.prepare_attempted,
 			selftest_wait_budget()))goto race_fail;
 		__atomic_store_n(&race.release_allowed,true,__ATOMIC_RELEASE);
+		if(wait_for_completion_timeout(&race.release_callback_entered,
+			selftest_wait_budget()))goto race_fail;
 		if(selftest_task_join(release,&release_code)||release_code){
 			result=EIO;
 			(void)selftest_task_join(prepare,&prepare_code);
@@ -201,7 +251,7 @@ static int efi_native_transition_race(void){
 		}
 		efi_native_set_transition_test_hook(NULL,NULL);
 		hook_installed=false;
-		if(race.interleaved){
+		if(__atomic_load_n(&race.interleaved,__ATOMIC_ACQUIRE)){
 			result=EIO;
 			(void)efi_domain_destroy(next);
 			efi_domain_unref(next);
@@ -229,9 +279,12 @@ static int efi_native_transition_race(void){
 		}
 		(void)efi_domain_destroy(active);
 		efi_domain_unref(active);
+		overlap_state.race=NULL;
 		active=next;
 		continue;
 	race_fail:
+		__atomic_store_n(&race.prepare_attempted_flag,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&race.release_transition_started,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&race.release_allowed,true,__ATOMIC_RELEASE);
 		if(release_started)selftest_task_join(release,&release_code);
 		else if(release)task_free(release);
@@ -244,6 +297,9 @@ static int efi_native_transition_race(void){
 		break;
 	}
 done:
+	overlap_state.race=NULL;
+	if(overlap_irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(overlap_irq);
+	if(overlap_domain)(void)irq_domain_remove(overlap_domain);
 	efi_native_set_transition_test_hook(NULL,NULL);
 	if(!result&&active)result=efi_native_affinity_restore_test(&active);
 	if(active){

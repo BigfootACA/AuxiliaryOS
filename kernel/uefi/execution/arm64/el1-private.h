@@ -49,8 +49,18 @@ extern int efi_el1_export_translation(efi_execution*image,bool accelerate);
 extern int efi_native_run(efi_execution*image,task*owner,virt_exit*exit);
 /* Installs the firmware context's page pair into the Runtime once. */
 extern int efi_native_prepare(efi_domain*domain);
+
+typedef enum efi_native_transition_phase{
+	EFI_NATIVE_TRANSITION_BEFORE_LOCK,
+	EFI_NATIVE_TRANSITION_BEFORE_TRANSITION,
+	EFI_NATIVE_TRANSITION_AFTER_TRANSITION_LOCKED,
+	EFI_NATIVE_TRANSITION_AFTER_TRANSITION,
+}efi_native_transition_phase;
+
 #if defined(CONFIG_FULL_SELFTEST)
-typedef void(*efi_native_transition_test_hook)(bool away,bool locked,void*context);
+typedef void(*efi_native_transition_test_hook)(
+	bool away,efi_native_transition_phase phase,void*context
+);
 extern void efi_native_set_transition_test_hook(
 	efi_native_transition_test_hook hook,void*context
 );

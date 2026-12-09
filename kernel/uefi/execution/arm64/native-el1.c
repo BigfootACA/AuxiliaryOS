@@ -45,13 +45,17 @@ void efi_native_set_transition_test_hook(
 	transition_test_context=context;
 }
 
-static void transition_test_point(bool away,bool locked){
+static void transition_test_point(
+	bool away,efi_native_transition_phase phase
+){
 	if(transition_test_hook)
-		transition_test_hook(away,locked,transition_test_context);
+		transition_test_hook(away,phase,transition_test_context);
 }
 #else
-static void transition_test_point(bool away,bool locked){
-	(void)away;(void)locked;
+static void transition_test_point(
+	bool away,efi_native_transition_phase phase
+){
+	(void)away;(void)phase;
 }
 #endif
 
@@ -71,11 +75,12 @@ static int route_interrupts(bool away){
 	uint64_t mask;
 	unsigned moved=0;
 	int error=0;
-	transition_test_point(away,false);
+	transition_test_point(away,EFI_NATIVE_TRANSITION_BEFORE_LOCK);
 	spinlock_lock(&route_lock);
 	if(away){
 		if(native_domains++){spinlock_unlock(&route_lock);return 0;}
-		transition_test_point(true,true);
+		/* The locked test point is an atomic marker only. */
+		transition_test_point(true,EFI_NATIVE_TRANSITION_BEFORE_TRANSITION);
 		/* Publish the route before making CPU0 exclusive.  New affinity
 		 * requests must observe it throughout the transition. */
 		mask=running_cpus(false);
@@ -90,12 +95,16 @@ static int route_interrupts(bool away){
 	}else{
 		if(!native_domains){spinlock_unlock(&route_lock);return 0;}
 		if(--native_domains){spinlock_unlock(&route_lock);return 0;}
-		transition_test_point(false,true);
+		/* The locked test point is an atomic marker only. */
+		transition_test_point(false,EFI_NATIVE_TRANSITION_BEFORE_TRANSITION);
 		error=sched_cpu_set_exclusive(NATIVE_CPU,false);
 		if(error)native_domains++;
 		else moved=irq_route_restore(running_cpus(true));
 	}
+	/* This point is also nonblocking: the transition is still locked. */
+	transition_test_point(away,EFI_NATIVE_TRANSITION_AFTER_TRANSITION_LOCKED);
 	spinlock_unlock(&route_lock);
+	transition_test_point(away,EFI_NATIVE_TRANSITION_AFTER_TRANSITION);
 	if(error)return error;
 	log_info("%s CPU%u: %u interrupts rerouted",away?"firmware holds":"firmware released",NATIVE_CPU,moved);
 	return 0;
