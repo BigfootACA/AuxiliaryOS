@@ -755,7 +755,7 @@ static bool aux_lv_accessibility_name(
 	):0;
 	if(node->actions&&!name_length)return false;
 	if(name_length)node->name=name,node->name_length=name_length;
-	if(node->value)value_length=value_length,node->value_length=value_length;
+	if(node->value)node->value_length=value_length;
 	if(name_length+value_length>AUX_LV_ACCESSIBILITY_TREE_TEXT_LIMIT-accessibility->tree_text)return false;
 	accessibility->tree_text+=name_length+value_length;
 	return true;
