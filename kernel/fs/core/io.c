@@ -37,6 +37,13 @@ static int file_writeback_callback(void*private){
 	return drv->fs_sync?drv->fs_sync(fo->fs):0;
 }
 
+static bool file_writeback_supported(file*fo){
+	fs_driver*drv;
+	if(fo->ops)return fo->ops->sync!=NULL;
+	drv=file_driver(fo);
+	return drv!=NULL;
+}
+
 static void file_writeback_release(void*private){
 	file*fo=private;
 	bool drop=false;
@@ -55,6 +62,7 @@ int file_mark_writeback(file*fo,size_t bytes){
 	bool took_ref=false,drop_ref=false;
 	int r;
 	if(!fo||!bytes||(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK))return 0;
+	if(!file_writeback_supported(fo))return 0;
 	pages=(unsigned)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
 	if(!pages)return EOVERFLOW;
 	mutex_lock_uninterruptible(&fo->f_writeback_lock);
