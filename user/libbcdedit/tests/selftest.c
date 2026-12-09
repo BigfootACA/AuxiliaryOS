@@ -215,7 +215,7 @@ static void test_boot_info_write(bcd_store*store){
 	bcd_object*manager=bcd_store_boot_manager(store);
 	bcd_element*element;
 	bcd_boot_info info={0},invalid={0};
-	bcd_guid resume,order[2],sequence[2],duplicate[2],default_object;
+	bcd_guid resume={0},order[2],sequence[2],duplicate[2],default_object;
 	check(loader&&memdiag&&bcd_guid_parse(RESUME_GUID,&resume)&&
 		bcd_guid_parse(DISK_GUID,&default_object),
 		"prepare objects for boot information");
