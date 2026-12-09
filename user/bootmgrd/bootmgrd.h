@@ -45,6 +45,13 @@ extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
 extern int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey);
 extern aux_efi_dma_handoff bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,const char*path);
+typedef struct bcd_store bcd_store;
+/* Whether the BCD starts a boot debugger over USB, on a store that is open. */
+extern bool bootmgrd_bcd_usb_boot_debugger(bcd_store*store);
+/* Where the BCD lies for a bootmgfw.efi path; false for any other image. */
+extern bool bootmgrd_windows_bcd_path(const char*loader,char*path,size_t size);
+/* Whether AuxOS must let go of the USB debug port before this loader runs. */
+extern bool bootmgrd_windows_debug_yield(const char*loader);
 extern int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
 /* Keep only what the boot menu needs from the kernel's variable database. */
@@ -97,5 +104,7 @@ extern int bootmgrd_step(bootmgrd*state,int timeout_ms);
 /* Scans now and publishes what changed. */
 extern int bootmgrd_scan(bootmgrd*state);
 extern int bootmgrd_run(bootmgrd*state,volatile sig_atomic_t*stopping);
+/* Starts an entry from a child; 0, or -errno. */
+extern int bootmgrd_start(bootmgrd*state,const bootmenu_entry*entry);
 
 #endif

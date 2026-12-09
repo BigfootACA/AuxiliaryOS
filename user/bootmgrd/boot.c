@@ -85,6 +85,7 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	memcpy(request->arguments,entry->arguments,entry->arguments_size);
 	request->arguments_size=(uint32_t)entry->arguments_size;
 	request->dma_handoff=bootmgrd_windows_dma_handoff(&bootmgrd_default_ops,request->path);
+	request->debug_yield=bootmgrd_windows_debug_yield(request->path);
 	r=aux_efi_run(fd,request);
 	saved=errno;
 	if(owned)bootmgrd_efi_destroy(fd,&domain);

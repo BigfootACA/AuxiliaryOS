@@ -2,8 +2,10 @@
 
 #include<tests/wait.h>
 #include"../bootmgrd.h"
+#include<bcdedit.h>
 #include<efi/efi_types.h>
 #include<efi/boot-variable.h>
+#include"../../../libs/hivex/include/hivex.h"
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -1427,6 +1429,214 @@ static void test_windows_dma_handoff(void){
 		"Windows installs with mapping drivers select explicit unmap");
 }
 
+/* Boot debugger yield: which BCDs make AuxOS let go of the USB debug port. */
+static void put16(uint8_t*data,size_t offset,uint16_t value){
+	data[offset]=(uint8_t)value,data[offset+1]=(uint8_t)(value>>8);
+}
+
+static void put32(uint8_t*data,size_t offset,uint32_t value){
+	for(size_t i=0;i<4;i++)data[offset+i]=(uint8_t)(value>>(i*8));
+}
+
+/* The smallest hive hivex opens: a root key and nothing else. */
+static int make_bcd_hive(const char*path){
+	static uint8_t hive[0x2000];
+	FILE*file;
+	uint32_t checksum=0;
+	memset(hive,0,sizeof(hive));
+	memcpy(hive,"regf",4);
+	put32(hive,4,1),put32(hive,8,1);
+	put32(hive,0x14,1),put32(hive,0x18,5),put32(hive,0x20,1);
+	put32(hive,0x24,0x20),put32(hive,0x28,0x1000),put32(hive,0x2c,1);
+	for(size_t offset=0;offset<0x1fc;offset+=4){
+		uint32_t value=0;
+		memcpy(&value,hive+offset,4);
+		checksum^=value;
+	}
+	put32(hive,0x1fc,checksum);
+	memcpy(hive+0x1000,"hbin",4);
+	put32(hive,0x1008,0x1000);
+	put32(hive,0x1020,(uint32_t)-(int32_t)0x54);
+	memcpy(hive+0x1024,"nk",2);
+	put16(hive,0x1026,0x2c);
+	put32(hive,0x1034,0xffffffff);
+	put32(hive,0x1040,0xffffffff),put32(hive,0x1044,0xffffffff);
+	put32(hive,0x104c,0xffffffff),put32(hive,0x1050,0x74);
+	put32(hive,0x1054,0xffffffff);
+	put16(hive,0x106c,4),put16(hive,0x106e,0);
+	memcpy(hive+0x1070,"ROOT",4);
+	put32(hive,0x1074,(uint32_t)-(int32_t)0x20);
+	memcpy(hive+0x1078,"sk",2);
+	put16(hive,0x107a,0);
+	put32(hive,0x107c,0x74),put32(hive,0x1080,0x74);
+	put32(hive,0x1084,1),put32(hive,0x1088,0);
+	put32(hive,0x1094,(uint32_t)-(int32_t)0xf6c);
+	if(!(file=fopen(path,"wb")))return -1;
+	if(fwrite(hive,1,sizeof(hive),file)!=sizeof(hive)){fclose(file);return -1;}
+	return fclose(file);
+}
+
+static int prepare_bcd_hive(const char*path){
+	hive_h*hive;
+	hive_node_h root;
+	char temporary[256];
+	if(make_bcd_hive(path)<0)return -1;
+	if(!(hive=hivex_open(path,HIVEX_OPEN_WRITE)))return -1;
+	snprintf(temporary,sizeof(temporary),"%s.tmp",path);
+	if(!(root=hivex_root(hive))||
+		!hivex_node_add_child(hive,root,"Objects")||
+		hivex_commit(hive,temporary,0)<0||rename(temporary,path)<0){
+		unlink(temporary);
+		hivex_close(hive);
+		return -1;
+	}
+	hivex_close(hive);
+	return 0;
+}
+
+static bool make_parent_dirs(const char*path){
+	char copy[256];
+	if(!path||strlen(path)>=sizeof(copy))return false;
+	strlcpy(copy,path,sizeof(copy));
+	for(char*at=copy+1;*at;at++){
+		if(*at!='/')continue;
+		*at=0;
+		if(mkdir(copy,0700)<0&&errno!=EEXIST)return false;
+		*at='/';
+	}
+	return true;
+}
+
+static bcd_object*bcd_test_object(bcd_store*store,const char*guid_text,uint32_t type){
+	bcd_guid guid;
+	if(!bcd_guid_parse(guid_text,&guid))return NULL;
+	return bcd_store_create_object(store,&guid,type,NULL);
+}
+
+static void test_windows_debug_yield(void){
+	char root_template[]="/tmp/bootmgrd-bcd-XXXXXX";
+	char*root;
+	char loader_path[256],path[256],directory[256];
+	static const char settings[]="{4636856e-540f-4170-a130-a84776f4c654}";
+	bcd_store*store;
+	bcd_object*manager,*loader,*other,*inherited,*debug;
+	bcd_element*transport;
+	bcd_guid inherited_guid;
+	bcd_object*sequence[1];
+	FILE*file;
+	check(bootmgrd_windows_bcd_path("fat://[block:kernel:loop0p1]/EFI/BOOT/BOOTAA64.EFI",path,sizeof(path))&&
+		!strcmp(path,"fat://[block:kernel:loop0p1]/EFI/Microsoft/Boot/BCD"),
+		"the fallback loader finds the BCD of its volume");
+	check(bootmgrd_windows_bcd_path("fat://[block:kernel:loop0p1]\\EFI\\BOOT\\BOOTAA64.EFI",path,sizeof(path))&&
+		!strcmp(path,"fat://[block:kernel:loop0p1]/EFI/Microsoft/Boot/BCD"),
+		"a backslash loader finds the BCD of its volume");
+	check(bootmgrd_windows_bcd_path("fat://[block:partlabel:esp]/efi/microsoft/boot/bootmgfw.efi",path,sizeof(path))&&
+		!strcmp(path,"fat://[block:partlabel:esp]/EFI/Microsoft/Boot/BCD"),
+		"bootmgfw.efi finds the BCD of its volume");
+	check(!bootmgrd_windows_bcd_path("fat://[block:partlabel:esp]/EFI/grub/grubaa64.efi",path,sizeof(path)),
+		"another loader has no BCD");
+	check(!bootmgrd_windows_bcd_path("fat://[block:kernel:sda7]/Image",path,sizeof(path)),
+		"an image outside EFI has no BCD");
+	check(!bootmgrd_windows_bcd_path("fat://[block:partlabel:esp]/EFI/BOOT/BOOTAA64.EFI",path,16),
+		"a short buffer is refused");
+	check(!bootmgrd_windows_debug_yield("fat://[block:kernel:missing]/EFI/BOOT/BOOTAA64.EFI"),
+		"a volume with no BCD never yields");
+	check(!bootmgrd_bcd_usb_boot_debugger(NULL),"no store never yields");
+	root=mkdtemp(root_template);
+	check(root!=NULL,"create a BCD volume fixture");
+	if(!root)return;
+	snprintf(path,sizeof(path),"%s/EFI/Microsoft/Boot/BCD",root);
+	snprintf(directory,sizeof(directory),"%s/EFI/Microsoft/Boot",root);
+	check(make_parent_dirs(path),"create the BCD directory");
+	snprintf(loader_path,sizeof(loader_path),"%s/EFI\\BOOT\\BOOTAA64.EFI",root);
+	check((file=fopen(path,"wb"))!=NULL,"create a corrupt BCD fixture");
+	if(file){
+		bool written=fwrite("bad",1,3,file)==3;
+		int closed=fclose(file);
+		check(written&&closed==0,
+			"write a corrupt BCD fixture");
+		check(!bootmgrd_windows_debug_yield(loader_path),
+			"a corrupt BCD never yields");
+	}
+	check(prepare_bcd_hive(path)==0,"create a BCD fixture");
+	if(!(store=bcd_store_open(path,true))){
+		check(false,"open the BCD fixture");
+		goto cleanup;
+	}
+	manager=bcd_test_object(store,"{9dea862c-5cdd-4e70-acc1-f32b344d4795}",0x10100002U);
+	loader=bcd_test_object(store,"{7619dcc9-fafe-11d9-b411-000476eba25f}",0x10200003U);
+	other=bcd_test_object(store,"{11111111-2222-3333-4444-555555555555}",0x10200003U);
+	inherited=bcd_test_object(store,"{66666666-7777-8888-9999-aaaaaaaaaaaa}",0x20200003U);
+	debug=bcd_test_object(store,settings,0x20100000U);
+	check(manager&&loader&&other&&inherited&&debug,"create the manager, loaders and debug settings");
+	if(!manager||!loader||!other||!inherited||!debug){bcd_store_close(store);goto cleanup;}
+	check(bcd_store_set_default(store,loader)==0,"select the default loader");
+	check(!bootmgrd_bcd_usb_boot_debugger(store),"no debug transport never yields");
+	check((transport=bcd_object_create_element(debug,0x15000011U))&&bcd_element_set_number(transport,3)==0,
+		"select the network debug transport");
+	check(bcd_element_set_number(transport,99)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store)&&errno==EINVAL,
+		"a malformed debug transport is reported");
+	check(bcd_element_set_number(transport,3)==0,
+		"restore the network debug transport");
+	{
+		bcd_element*malformed=bcd_object_create_element(loader,0x16000010U);
+		check(malformed&&bcd_element_set_string(malformed,"bad")==0&&
+			!bootmgrd_bcd_usb_boot_debugger(store)&&errno==EINVAL,
+			"a malformed debugger setting is reported");
+		if(malformed)bcd_object_delete_element(loader,malformed);
+	}
+	check(!bootmgrd_bcd_usb_boot_debugger(store),"a transport without bootdebug never yields");
+	check(bcd_object_set_boolean(other,0x16000010U,true)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"an unrelated loader does not enable the selected entry");
+	sequence[0]=other;
+	check(bcd_store_set_boot_sequence(store,sequence,1)==0&&
+		bootmgrd_bcd_usb_boot_debugger(store),
+		"the selected boot sequence controls the debugger decision");
+	check(bcd_store_set_boot_sequence(store,NULL,0)==0,
+		"clear the one-time boot sequence");
+	check(bcd_object_set_boolean(loader,0x260000a0U,true)==0,"turn on the kernel debugger only");
+	check(!bootmgrd_bcd_usb_boot_debugger(store),"the kernel debugger alone leaves the port to the kernel");
+	check(bcd_object_set_boolean(loader,0x16000010U,true)==0,"turn on bootdebug for the loader");
+	check(bootmgrd_bcd_usb_boot_debugger(store),"bootdebug over the network transport yields");
+	check(bcd_object_set_boolean(loader,0x16000010U,false)==0&&
+		bcd_guid_parse("{66666666-7777-8888-9999-aaaaaaaaaaaa}",&inherited_guid)&&
+		bcd_object_set_boolean(inherited,0x16000010U,true)==0&&
+		bcd_object_set_guid_list(loader,0x14000006U,&inherited_guid,1)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"a local bootdebug false overrides inherited true");
+	check(bcd_object_delete_element(loader,
+		bcd_object_element_by_type(loader,0x16000010U))==0&&
+		bootmgrd_bcd_usb_boot_debugger(store),
+		"inherited bootdebug settings enable the selected loader");
+	check(bcd_element_set_number(transport,0)==0,"select the serial transport");
+	check(!bootmgrd_bcd_usb_boot_debugger(store),"bootdebug over a serial line never yields");
+	check(bcd_element_set_number(transport,2)==0,"select the USB transport");
+	check(bootmgrd_bcd_usb_boot_debugger(store),"bootdebug over USB yields");
+	check(bcd_element_set_number(transport,1)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"bootdebug over IEEE 1394 never yields");
+	check(bcd_element_set_number(transport,4)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"bootdebug over local debugging never yields");
+	check(bcd_element_set_number(transport,2)==0,
+		"restore the USB debug transport");
+	check(bcd_store_commit(store)==0,"commit the BCD debug settings");
+	bcd_store_close(store);
+	check(bootmgrd_windows_debug_yield(loader_path),
+		"a backslash Windows loader reads its BCD before yielding");
+cleanup:
+	unlink(path);
+	snprintf(directory,sizeof(directory),"%s/EFI/Microsoft/Boot",root);
+	rmdir(directory);
+	snprintf(directory,sizeof(directory),"%s/EFI/Microsoft",root);
+	rmdir(directory);
+	snprintf(directory,sizeof(directory),"%s/EFI",root);
+	rmdir(directory);
+	rmdir(root);
+}
+
 static void test_linux_item(void){
 	static boot_item item;
 	static linux_boot_config result,previous;
@@ -1486,6 +1696,7 @@ int main(void){
 	test_namespace();
 	test_missing_watch();
 	test_windows_dma_handoff();
+	test_windows_debug_yield();
 	bootmgrd_close(&server);
 	(void)ipcbus_destroy(client);
 	if(failures){
