@@ -56,5 +56,8 @@ extern bool irq_action_unlink(struct irq_desc *d, struct irq_action *target);
 extern bool irq_action_synchronize_reap(struct irq_desc *d, struct irq_action *a);
 extern bool irq_action_reap(struct irq_action *a);
 extern bool irq_dispatch_actions(struct irq_desc *d, unsigned int irq);
+extern void irq_domain_reader_enter(void);
+extern void irq_domain_reader_exit(void);
+extern bool irq_domain_reader_enter_irq(unsigned irq,irq_data**data);
 
 #endif

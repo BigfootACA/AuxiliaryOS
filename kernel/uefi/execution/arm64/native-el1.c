@@ -34,6 +34,26 @@ typedef struct efi_native_domain{
 static const char native_key;
 static spinlock route_lock=spinlock_initiator;
 static unsigned native_domains;
+#if defined(CONFIG_FULL_SELFTEST)
+static efi_native_transition_test_hook transition_test_hook;
+static void*transition_test_context;
+
+void efi_native_set_transition_test_hook(
+	efi_native_transition_test_hook hook,void*context
+){
+	transition_test_hook=hook;
+	transition_test_context=context;
+}
+
+static void transition_test_point(bool away,bool locked){
+	if(transition_test_hook)
+		transition_test_hook(away,locked,transition_test_context);
+}
+#else
+static void transition_test_point(bool away,bool locked){
+	(void)away;(void)locked;
+}
+#endif
 
 static uint64_t running_cpus(bool native){
 	uint64_t mask=0;
@@ -51,9 +71,11 @@ static int route_interrupts(bool away){
 	uint64_t mask;
 	unsigned moved=0;
 	int error=0;
+	transition_test_point(away,false);
 	spinlock_lock(&route_lock);
 	if(away){
 		if(native_domains++){spinlock_unlock(&route_lock);return 0;}
+		transition_test_point(true,true);
 		/* Publish the route before making CPU0 exclusive.  New affinity
 		 * requests must observe it throughout the transition. */
 		mask=running_cpus(false);
@@ -63,14 +85,15 @@ static int route_interrupts(bool away){
 		error=sched_cpu_set_exclusive(NATIVE_CPU,true);
 		if(error){
 			native_domains--;
-			(void)irq_route_all(running_cpus(true));
+			(void)irq_route_restore(running_cpus(true));
 		}
 	}else{
 		if(!native_domains){spinlock_unlock(&route_lock);return 0;}
 		if(--native_domains){spinlock_unlock(&route_lock);return 0;}
+		transition_test_point(false,true);
 		error=sched_cpu_set_exclusive(NATIVE_CPU,false);
 		if(error)native_domains++;
-		else moved=irq_route_all(running_cpus(true));
+		else moved=irq_route_restore(running_cpus(true));
 	}
 	spinlock_unlock(&route_lock);
 	if(error)return error;
@@ -80,8 +103,13 @@ static int route_interrupts(bool away){
 
 static void release(efi_domain_attachment*attachment){
 	efi_native_domain*native=container_of(attachment,efi_native_domain,attachment);
+	int error;
 	efi_native_serial_destroy(native->serial);
-	(void)route_interrupts(false);
+	error=route_interrupts(false);
+	if(error){
+		log_error("firmware release CPU%u failed: %d",NATIVE_CPU,error);
+		return;
+	}
 	free(native);
 }
 

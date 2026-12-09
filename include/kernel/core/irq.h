@@ -87,6 +87,7 @@ struct irq_data{
 	irq_data*parent_data;
 	void*chip_data;
 	irq_data*revmap_next;
+	uint64_t requested_affinity;
 	unsigned flags;
 	bool allocating;
 	bool mapped;
@@ -209,8 +210,16 @@ extern int irq_set_type(unsigned irq,irq_type type);
 extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
 /* Routes shared interrupts to cpu_mask and applies that route to new IRQs. */
 extern unsigned irq_route_all(uint64_t cpu_mask);
+/* Restores requested affinities (or fallback_mask) and clears the route. */
+extern unsigned irq_route_restore(uint64_t fallback_mask);
 extern uint64_t irq_route_current(void);
 extern void irq_route_new(unsigned irq);
+#if defined(CONFIG_FULL_SELFTEST)
+typedef void(*irq_domain_dispose_test_hook)(unsigned irq,void*context);
+extern void irq_domain_set_dispose_test_hook(
+	irq_domain_dispose_test_hook hook,void*context
+);
+#endif
 #endif
 
 extern void irq_dump(void);

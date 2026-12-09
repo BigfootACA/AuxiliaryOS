@@ -13,6 +13,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
+#include<platform.h>
 
 typedef struct irq_test_state{
 	unsigned maps;
@@ -23,6 +27,14 @@ typedef struct irq_test_state{
 	uint64_t affinity_mask;
 	unsigned affinity_updates;
 	bool remap_parent;
+	bool pause_affinity;
+	bool chip_data_after;
+	completion affinity_entered;
+	volatile bool dispose_started;
+	int dispose_result;
+	bool dispose_hook_called;
+	int dispose_hook_result;
+	unsigned test_irq;
 }irq_test_state;
 
 static bool irq_test_handler(unsigned irq,void*arg){
@@ -69,9 +81,96 @@ static void irq_test_unmap(irq_domain*domain,irq_data*data){
 static int irq_test_set_affinity(irq_data*data,uint64_t cpu_mask){
 	irq_test_state*state=data?data->chip_data:NULL;
 	if(!state||!cpu_mask)return EINVAL;
+	if(state->pause_affinity){
+		complete(&state->affinity_entered);
+		while(!__atomic_load_n(&state->dispose_started,__ATOMIC_ACQUIRE))
+			cpu_relax();
+		state->chip_data_after=data->chip_data==state;
+	}
 	state->affinity_mask=cpu_mask;
 	state->affinity_updates++;
 	return 0;
+}
+
+static void irq_route_dispose_hook(unsigned irq,void*argument){
+	irq_test_state*state=argument;
+	state->dispose_hook_called=true;
+	state->dispose_hook_result=irq_set_affinity(irq,BIT(1));
+}
+
+static uint64_t irq_test_running_mask(void);
+
+static int irq_route_dispose_worker(void*argument){
+	irq_test_state*state=argument;
+	if(selftest_wait_completion(&state->affinity_entered))return EIO;
+	__atomic_store_n(&state->dispose_started,true,__ATOMIC_RELEASE);
+	state->dispose_result=irq_domain_dispose_mapping(state->test_irq);
+	return state->dispose_result;
+}
+
+static int irq_route_lifetime_selftest(void){
+	irq_test_state state={
+		.affinity_entered=completion_initiator("irq-route-affinity-entered")};
+	irq_chip chip={.name="irq-route-lifetime",.set_affinity=irq_test_set_affinity};
+	irq_domain*domain=NULL;
+	task*worker=NULL;
+	bool worker_started=false;
+	unsigned irq=IRQ_SPURIOUS;
+	uint64_t previous_route=irq_route_current();
+	uint64_t running=irq_test_running_mask();
+	int worker_code=-1,result=0;
+	if(!(running&BIT(1)))return 0;
+	domain=irq_domain_create("irq-route-lifetime",&state,0,8,&chip,NULL,
+		&state,NULL,0);
+	if(!domain)return errno?:ENOMEM;
+	if(irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq)){
+		result=EIO;
+		goto out;
+	}
+	state.test_irq=irq;
+	state.pause_affinity=true;
+	irq_domain_set_dispose_test_hook(irq_route_dispose_hook,&state);
+	worker=task_create_kernel_ex("irq-route-dispose",irq_route_dispose_worker,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){
+		result=EIO;
+		goto out;
+	}
+	if(task_start(worker)){
+		task_free(worker);
+		worker=NULL;
+		result=EIO;
+		goto out;
+	}
+	worker_started=true;
+	(void)irq_route_all(BIT(1));
+	if(selftest_task_join(worker,&worker_code)||worker_code||
+		state.dispose_result||!state.chip_data_after||
+		!state.dispose_hook_called||state.dispose_hook_result!=ENXIO)
+		result=EIO;
+	worker=NULL;
+out:
+	state.pause_affinity=false;
+	irq_domain_set_dispose_test_hook(NULL,NULL);
+	__atomic_store_n(&state.dispose_started,true,__ATOMIC_RELEASE);
+	if(worker&&!worker_started){
+		complete(&state.affinity_entered);
+		worker_started=true;
+	}
+	if(worker&&worker_started)selftest_task_join(worker,&worker_code);
+	if(previous_route)(void)irq_route_all(previous_route);
+	else (void)irq_route_restore(running);
+	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
+	if(domain&&irq_domain_remove(domain)&&!result)result=EIO;
+	return result;
+}
+
+static uint64_t irq_test_running_mask(void){
+	uint64_t mask=0;
+	for(unsigned i=0;i<64;i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)
+			mask|=BIT(i);
+	return mask;
 }
 
 static int irq_route_selftest(void){
@@ -80,18 +179,25 @@ static int irq_route_selftest(void){
 	irq_domain*domain=NULL;
 	unsigned irq=IRQ_SPURIOUS;
 	uint64_t previous_route=irq_route_current();
-	uint64_t route=previous_route?:BIT(1);
+	uint64_t restore_mask=irq_test_running_mask();
+	uint64_t route=BIT(1);
 	bool routed=false;
 	bool registered=false;
 	int r=0;
 
-	if(!cpus_virt_map[1]||cpus_virt_map[1]->status!=CPU_RUNNING)return 0;
+	if(!(restore_mask&BIT(0))||!(restore_mask&BIT(1))||
+		!(restore_mask&BIT(2)))return 0;
 	domain=irq_domain_create("irq-route-selftest",&state,0,8,&chip,NULL,&state,NULL,0);
 	if(!domain)return errno?:ENOMEM;
+	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
+		state.affinity_mask||state.affinity_updates||
+		irq_set_affinity(irq,BIT(2))||state.affinity_mask!=BIT(2)){
+		r=EIO;
+		goto out;
+	}
 	(void)irq_route_all(route);
 	routed=true;
-	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
-		state.affinity_mask!=route||!state.affinity_updates){
+	if(state.affinity_mask!=route){
 		r=EIO;
 		goto out;
 	}
@@ -99,8 +205,15 @@ static int irq_route_selftest(void){
 		state.affinity_mask!=route)r=EIO;
 	else registered=true;
 	if(!r&&(irq_set_affinity(irq,BIT(0))||state.affinity_mask!=route))r=EIO;
+	if(!r&&(!irq_route_restore(restore_mask)||state.affinity_mask!=BIT(0))){
+		r=EIO;
+	}
+	if(!r)r=irq_route_lifetime_selftest();
 out:
-	if(routed)(void)irq_route_all(previous_route);
+	if(routed){
+		if(previous_route)(void)irq_route_all(previous_route);
+		else (void)irq_route_restore(restore_mask);
+	}
 	if(registered)(void)irq_unregister(irq);
 	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
 	if(domain){

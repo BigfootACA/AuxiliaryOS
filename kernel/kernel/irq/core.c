@@ -35,9 +35,47 @@ static irq_domain*domains;
 irq_domain*primary_domain;
 irq_chip*primary_chip;
 unsigned irq_domain_readers;
+#if defined(CONFIG_FULL_SELFTEST)
+static irq_domain_dispose_test_hook irq_dispose_test_hook;
+static void*irq_dispose_test_context;
+#endif
 uint64_t irqs_total;
 uint64_t irqs_spurious;
 bool spurious_reported;
+
+void irq_domain_reader_enter(void){
+	__atomic_add_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
+}
+
+void irq_domain_reader_exit(void){
+	__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
+}
+
+bool irq_domain_reader_enter_irq(unsigned irq,irq_data**out){
+	uintn_t state;
+	irq_data*data;
+	if(!out||!irq_number_valid(irq))return false;
+	state=spinlock_lock_irqsave(&irq_domain_lock);
+	data=&irqs[irq].data;
+	if(!data->mapped||
+		__atomic_load_n(&data->allocating,__ATOMIC_SEQ_CST)){
+		spinlock_unlock_irqrestore(&irq_domain_lock,state);
+		return false;
+	}
+	__atomic_add_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
+	spinlock_unlock_irqrestore(&irq_domain_lock,state);
+	*out=data;
+	return true;
+}
+
+#if defined(CONFIG_FULL_SELFTEST)
+void irq_domain_set_dispose_test_hook(
+	irq_domain_dispose_test_hook hook,void*context
+){
+	irq_dispose_test_hook=hook;
+	irq_dispose_test_context=context;
+}
+#endif
 
 uintn_t irq_save(void){
 	uintn_t flags=arch_local_irq_save();
@@ -244,7 +282,7 @@ unsigned irq_find_mapping(irq_domain*d,uint64_t hwirq){
 		data=__atomic_load_n(&data->revmap_next,__ATOMIC_ACQUIRE)
 	)
 		if (data->hwirq == hwirq && data->domain == d && data->mapped &&
-		    !__atomic_load_n(&data->allocating, __ATOMIC_ACQUIRE))
+		    !__atomic_load_n(&data->allocating, __ATOMIC_SEQ_CST))
 			return data->irq;
 	return IRQ_SPURIOUS;
 }
@@ -320,7 +358,7 @@ int irq_domain_create_mapping_owned(
 	data->chip=d->chip;
 	data->domain=d;
 	data->chip_data=d->host_data;
-	data->allocating=true;
+	__atomic_store_n(&data->allocating,true,__ATOMIC_SEQ_CST);
 	d->map_count++;
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 
@@ -359,7 +397,7 @@ int irq_domain_create_mapping_owned(
 	}
 	if(data->parent_data)data->parent_data->flags|=IRQ_DATA_HAS_CHILD;
 	data->mapped=true;
-	data->allocating=false;
+	__atomic_store_n(&data->allocating,false,__ATOMIC_SEQ_CST);
 	bucket=revmap_bucket(hwirq);
 	data->revmap_next=d->revmap[bucket];
 	__atomic_store_n(&d->revmap[bucket],data,__ATOMIC_RELEASE);
@@ -446,25 +484,25 @@ int irq_domain_dispose_mapping_checked(
 			RET(EBUSY);
 		}
 	}
-	__atomic_store_n(&data->allocating, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&data->allocating, true, __ATOMIC_SEQ_CST);
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	state=spinlock_lock_irqsave(&irq_action_lock);
 	if(irqs[irq].actions){
 		spinlock_unlock_irqrestore(&irq_action_lock,state);
 		state=spinlock_lock_irqsave(&irq_domain_lock);
-		data->allocating=false;
+		__atomic_store_n(&data->allocating,false,__ATOMIC_SEQ_CST);
 		spinlock_unlock_irqrestore(&irq_domain_lock,state);
 		RET(EBUSY);
 	}
 	spinlock_unlock_irqrestore(&irq_action_lock,state);
 	if (quiesce) {
 		irqs[irq].enabled = false;
-		while (__atomic_load_n(&irq_domain_readers, __ATOMIC_ACQUIRE))
+		while (__atomic_load_n(&irq_domain_readers, __ATOMIC_SEQ_CST))
 			cpu_relax();
 		error = quiesce(context);
 		if (error) {
 			state = spinlock_lock_irqsave(&irq_domain_lock);
-			__atomic_store_n(&data->allocating, false, __ATOMIC_RELEASE);
+			__atomic_store_n(&data->allocating, false, __ATOMIC_SEQ_CST);
 			spinlock_unlock_irqrestore(&irq_domain_lock, state);
 			return error < 0 ? -error : error;
 		}
@@ -488,7 +526,11 @@ int irq_domain_dispose_mapping_checked(
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	if(d->map_count)d->map_count--;
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
-	while(__atomic_load_n(&irq_domain_readers,__ATOMIC_ACQUIRE))cpu_relax();
+	while(__atomic_load_n(&irq_domain_readers,__ATOMIC_SEQ_CST))cpu_relax();
+#if defined(CONFIG_FULL_SELFTEST)
+	if(irq_dispose_test_hook)
+		irq_dispose_test_hook(irq,irq_dispose_test_context);
+#endif
 	if(d->ops&&d->ops->unmap)d->ops->unmap(d,data);
 	state=spinlock_lock_irqsave(&irq_domain_lock);
 	if(data->parent_data){

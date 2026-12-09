@@ -53,23 +53,46 @@ REGISTER_SELFTEST(
 typedef struct efi_native_transition_race_state{
 	efi_domain*release;
 	efi_domain*prepare;
-	completion release_go;
-	completion prepare_go;
+	completion transition_entered;
+	completion prepare_started;
+	completion prepare_attempted;
+	bool release_allowed;
+	bool release_locked;
+	bool interleaved;
+	unsigned hook_count;
 	int prepare_error;
 }efi_native_transition_race_state;
 
 static int efi_native_release_worker(void*argument){
 	efi_native_transition_race_state*race=argument;
-	if(selftest_wait_completion(&race->release_go))return EIO;
 	efi_domain_attachments_clear(race->release);
 	return 0;
 }
 
 static int efi_native_prepare_worker(void*argument){
 	efi_native_transition_race_state*race=argument;
-	if(selftest_wait_completion(&race->prepare_go))return EIO;
+	complete(&race->prepare_started);
 	race->prepare_error=efi_native_prepare(race->prepare);
 	return race->prepare_error;
+}
+
+static void efi_native_transition_hook(bool away,bool locked,void*argument){
+	efi_native_transition_race_state*race=argument;
+	unsigned count=__atomic_add_fetch(&race->hook_count,1,__ATOMIC_ACQ_REL);
+	if(!locked){
+		if(count==3)complete(&race->prepare_attempted);
+		return;
+	}
+	if(count==2&&!away){
+		__atomic_store_n(&race->release_locked,true,__ATOMIC_RELEASE);
+		complete(&race->transition_entered);
+		while(!__atomic_load_n(&race->release_allowed,__ATOMIC_ACQUIRE))
+			cpu_relax();
+		__atomic_store_n(&race->release_locked,false,__ATOMIC_RELEASE);
+	}else if(count==4&&away&&
+		__atomic_load_n(&race->release_locked,__ATOMIC_ACQUIRE)){
+		race->interleaved=true;
+	}
 }
 
 typedef struct efi_native_route_state{
@@ -91,9 +114,43 @@ static uint64_t efi_native_secondary_mask(void){
 	return mask;
 }
 
+static unsigned efi_native_running_count(void){
+	unsigned count=0;
+	for(unsigned i=0;i<64;i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)count++;
+	return count;
+}
+
+static int efi_native_affinity_restore_test(efi_domain**active){
+	efi_native_route_state state={0};
+	irq_chip chip={.name="efi-native-post-release",
+		.set_affinity=efi_native_route_set_affinity};
+	irq_domain*domain;
+	unsigned irq=IRQ_SPURIOUS;
+	int result=0;
+	if(!active||!*active)return EINVAL;
+	domain=irq_domain_create("efi-native-post-release",&state,0,8,&chip,
+		NULL,&state,NULL,0);
+	if(!domain)return errno?:ENOMEM;
+	if(irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq)||
+		!state.mask||irq_set_affinity(irq,BIT(0))||state.mask==BIT(0))
+		result=EIO;
+	{
+		int cleanup=efi_domain_destroy(*active);
+		efi_domain_unref(*active);
+		*active=NULL;
+		if(!result&&cleanup)result=cleanup;
+	}
+	if(!result&&state.mask!=BIT(0))result=EIO;
+	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
+	if(irq_domain_remove(domain)&&!result)result=EIO;
+	return result;
+}
+
 static int efi_native_transition_race(void){
 	efi_domain*active=NULL;
 	int result=0;
+	if(efi_native_running_count()<3)return 0;
 	active=efi_domain_create(6,EFI_EXECUTION_NATIVE);
 	if(!active)return errno==ENOTSUP?ENOTSUP:(errno?:ENOMEM);
 	result=efi_native_prepare(active);
@@ -102,32 +159,50 @@ static int efi_native_transition_race(void){
 		efi_domain*next=efi_domain_create(6,EFI_EXECUTION_NATIVE);
 		efi_native_transition_race_state race={
 			.release=active,.prepare=next,
-			.release_go=completion_initiator("efi-native-release-go"),
-			.prepare_go=completion_initiator("efi-native-prepare-go"),
+			.transition_entered=completion_initiator("efi-native-transition-entered"),
+			.prepare_started=completion_initiator("efi-native-prepare-started"),
+			.prepare_attempted=completion_initiator("efi-native-prepare-attempted"),
 		};
 		task*release=NULL,*prepare=NULL;
 		int release_code=-1,prepare_code=-1;
-		bool release_started=false,prepare_started=false;
+		bool release_started=false,prepare_started=false,hook_installed=false;
 		if(!next){result=errno?:ENOMEM;break;}
+		efi_native_set_transition_test_hook(efi_native_transition_hook,&race);
+		hook_installed=true;
 		release=task_create_kernel_ex("efi-native-release",efi_native_release_worker,
 			&race,TASK_PRIORITY_DEFAULT,false);
+		if(!release||task_start(release))goto race_fail;
+		release_started=true;
+		if(wait_for_completion_timeout(&race.transition_entered,
+			selftest_wait_budget()))goto race_fail;
 		prepare=task_create_kernel_ex("efi-native-prepare",efi_native_prepare_worker,
 			&race,TASK_PRIORITY_DEFAULT,false);
-		if(!release||!prepare||task_start(release))goto race_fail;
-		release_started=true;
-		if(task_start(prepare))goto race_fail;
+		if(!prepare||task_start(prepare))goto race_fail;
 		prepare_started=true;
-		complete_all(&race.release_go);
-		complete_all(&race.prepare_go);
+		if(wait_for_completion_timeout(&race.prepare_started,
+			selftest_wait_budget()))goto race_fail;
+		if(wait_for_completion_timeout(&race.prepare_attempted,
+			selftest_wait_budget()))goto race_fail;
+		__atomic_store_n(&race.release_allowed,true,__ATOMIC_RELEASE);
 		if(selftest_task_join(release,&release_code)||release_code){
 			result=EIO;
 			(void)selftest_task_join(prepare,&prepare_code);
+			efi_native_set_transition_test_hook(NULL,NULL);
 			(void)efi_domain_destroy(next);
 			efi_domain_unref(next);
 			break;
 		}
 		if(selftest_task_join(prepare,&prepare_code)||prepare_code||race.prepare_error){
 			result=race.prepare_error?:EIO;
+			efi_native_set_transition_test_hook(NULL,NULL);
+			(void)efi_domain_destroy(next);
+			efi_domain_unref(next);
+			break;
+		}
+		efi_native_set_transition_test_hook(NULL,NULL);
+		hook_installed=false;
+		if(race.interleaved){
+			result=EIO;
 			(void)efi_domain_destroy(next);
 			efi_domain_unref(next);
 			break;
@@ -157,21 +232,25 @@ static int efi_native_transition_race(void){
 		active=next;
 		continue;
 	race_fail:
-		complete_all(&race.release_go);
-		complete_all(&race.prepare_go);
+		__atomic_store_n(&race.release_allowed,true,__ATOMIC_RELEASE);
 		if(release_started)selftest_task_join(release,&release_code);
 		else if(release)task_free(release);
 		if(prepare_started)selftest_task_join(prepare,&prepare_code);
 		else if(prepare)task_free(prepare);
+		if(hook_installed)efi_native_set_transition_test_hook(NULL,NULL);
 		(void)efi_domain_destroy(next);
 		efi_domain_unref(next);
 		result=EIO;
 		break;
 	}
 done:
+	efi_native_set_transition_test_hook(NULL,NULL);
+	if(!result&&active)result=efi_native_affinity_restore_test(&active);
 	if(active){
-		(void)efi_domain_destroy(active);
+		int cleanup=efi_domain_destroy(active);
 		efi_domain_unref(active);
+		active=NULL;
+		if(!result&&cleanup)result=cleanup;
 	}
 	return result;
 }

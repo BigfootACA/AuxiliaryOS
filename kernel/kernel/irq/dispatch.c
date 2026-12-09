@@ -225,16 +225,41 @@ int irq_set_type(unsigned irq,irq_type type){
 
 int irq_set_affinity(unsigned irq,uint64_t cpu_mask){
 	irq_data*data;
+	irq_chip*chip;
 	uint64_t routed;
 	int result;
-	if(unlikely(!irq_number_valid(irq)||!cpu_mask))RET(EINVAL);
-	if(unlikely(!(data=irq_get_data(irq))||data->allocating))RET(ENXIO);
-	if(data->flags&IRQ_DATA_PER_CPU)RET(ENOTSUP);
-	if(unlikely(!data->chip||!data->chip->set_affinity))RET(ENOTSUP);
+	uint64_t effective;
+	uint64_t previous;
+	if(unlikely(!irq_number_valid(irq)||!cpu_mask)){
+		return EINVAL;
+	}
 	spinlock_lock(&irq_route_lock);
+	if(unlikely(!irq_domain_reader_enter_irq(irq,&data))){
+		result=ENXIO;
+		spinlock_unlock(&irq_route_lock);
+		return result;
+	}
+	if(data->flags&IRQ_DATA_PER_CPU){
+		result=ENOTSUP;
+		goto out_locked;
+	}
+	chip=__atomic_load_n(&data->chip,__ATOMIC_ACQUIRE);
+	if(unlikely(!chip||!chip->set_affinity)){
+		result=ENOTSUP;
+		goto out_locked;
+	}
 	routed=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
-	if(routed)cpu_mask=routed;
-	result=data->chip->set_affinity(data,cpu_mask);
+	effective=cpu_mask;
+	if(routed){
+		effective&=routed;
+		if(!effective)effective=routed;
+	}
+	previous=data->requested_affinity;
+	result=chip->set_affinity(data,effective);
+	if(result)data->requested_affinity=previous;
+	else data->requested_affinity=cpu_mask;
+	out_locked:
+	irq_domain_reader_exit();
 	spinlock_unlock(&irq_route_lock);
 	return result;
 }
@@ -262,18 +287,60 @@ bool irq_dispatch_actions(struct irq_desc*d,unsigned int irq){
 unsigned irq_route_all(uint64_t cpu_mask){
 	unsigned moved=0;
 	spinlock_lock(&irq_route_lock);
+	__atomic_store_n(&irq_route_mask,cpu_mask,__ATOMIC_RELEASE);
 	if(!cpu_mask){
-		__atomic_store_n(&irq_route_mask,0,__ATOMIC_RELEASE);
 		spinlock_unlock(&irq_route_lock);
 		return 0;
 	}
-	__atomic_store_n(&irq_route_mask,cpu_mask,__ATOMIC_RELEASE);
+	irq_domain_reader_enter();
 	for(unsigned irq=0;irq<IRQ_COUNT;irq++){
-		irq_data*data=irq_get_data(irq);
-		if(!data||data->allocating||(data->flags&IRQ_DATA_PER_CPU))continue;
-		if(!data->chip||!data->chip->set_affinity)continue;
-		if(!data->chip->set_affinity(data,cpu_mask))moved++;
+		irq_data*data;
+		irq_chip*chip;
+		uint64_t effective;
+		if(!irq_domain_reader_enter_irq(irq,&data))continue;
+		if(data->flags&IRQ_DATA_PER_CPU){
+			irq_domain_reader_exit();
+			continue;
+		}
+		chip=__atomic_load_n(&data->chip,__ATOMIC_ACQUIRE);
+		if(!chip||!chip->set_affinity){
+			irq_domain_reader_exit();
+			continue;
+		}
+		effective=data->requested_affinity&cpu_mask;
+		if(!effective)effective=cpu_mask;
+		if(!chip->set_affinity(data,effective))moved++;
+		irq_domain_reader_exit();
 	}
+	irq_domain_reader_exit();
+	spinlock_unlock(&irq_route_lock);
+	return moved;
+}
+
+unsigned irq_route_restore(uint64_t fallback_mask){
+	unsigned moved=0;
+	spinlock_lock(&irq_route_lock);
+	irq_domain_reader_enter();
+	for(unsigned irq=0;irq<IRQ_COUNT;irq++){
+		irq_data*data;
+		irq_chip*chip;
+		uint64_t effective;
+		if(!irq_domain_reader_enter_irq(irq,&data))continue;
+		if(data->flags&IRQ_DATA_PER_CPU){
+			irq_domain_reader_exit();
+			continue;
+		}
+		chip=__atomic_load_n(&data->chip,__ATOMIC_ACQUIRE);
+		if(!chip||!chip->set_affinity){
+			irq_domain_reader_exit();
+			continue;
+		}
+		effective=data->requested_affinity?:fallback_mask;
+		if(effective&& !chip->set_affinity(data,effective))moved++;
+		irq_domain_reader_exit();
+	}
+	irq_domain_reader_exit();
+	__atomic_store_n(&irq_route_mask,0,__ATOMIC_RELEASE);
 	spinlock_unlock(&irq_route_lock);
 	return moved;
 }
@@ -284,13 +351,21 @@ uint64_t irq_route_current(void){
 
 void irq_route_new(unsigned irq){
 	irq_data*data;
+	irq_chip*chip;
 	uint64_t cpu_mask;
-	if(!irq_number_valid(irq)||(cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE))==0)return;
-	if(!(data=irq_get_data(irq))||data->allocating||(data->flags&IRQ_DATA_PER_CPU))return;
+	uint64_t effective;
 	spinlock_lock(&irq_route_lock);
 	cpu_mask=__atomic_load_n(&irq_route_mask,__ATOMIC_ACQUIRE);
-	if(cpu_mask&&data->chip&&data->chip->set_affinity)
-		(void)data->chip->set_affinity(data,cpu_mask);
+	if(cpu_mask&&irq_domain_reader_enter_irq(irq,&data)){
+		if(!(data->flags&IRQ_DATA_PER_CPU)&&
+			(chip=__atomic_load_n(&data->chip,__ATOMIC_ACQUIRE))&&
+			chip->set_affinity){
+			effective=data->requested_affinity&cpu_mask;
+			if(!effective)effective=cpu_mask;
+			(void)chip->set_affinity(data,effective);
+		}
+		irq_domain_reader_exit();
+	}
 	spinlock_unlock(&irq_route_lock);
 }
 
@@ -307,7 +382,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 	struct irq_desc*d;
 	bool handled=false;
 	if(unlikely(!root||hwirq==UINT64_MAX))return false;
-	__atomic_add_fetch(&irq_domain_readers,1,__ATOMIC_ACQUIRE);
+	__atomic_add_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
 	irq=irq_find_mapping_hierarchy(root,hwirq);
 	if(unlikely(!irq_number_valid(irq))){
 		irq_data raw={
@@ -320,7 +395,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 		if(root->chip&&root->chip->disable)root->chip->disable(&raw);
 		if(root->chip&&root->chip->ack_irq)root->chip->ack_irq(&raw);
 		if(root->chip&&root->chip->eoi)root->chip->eoi(&raw,token);
-		__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_RELEASE);
+		__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
 		return false;
 	}
 	irqs_total++;
@@ -338,7 +413,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 		irq_note_unhandled(d, irq, hwirq, handled);
 	}
 	if(likely(d->data.chip&&d->data.chip->eoi))d->data.chip->eoi(&d->data,token);
-	__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_RELEASE);
+	__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_SEQ_CST);
 	return handled;
 }
 
