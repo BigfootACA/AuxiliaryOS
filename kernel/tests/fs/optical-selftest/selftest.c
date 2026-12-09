@@ -526,13 +526,14 @@ static void iso_record_bound_suite(void){
 }
 
 static void iso_loader_initial_bound_suite(void){
-	optical_fixture fixture={0};
-	optical_test_mount mount={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
+	optical_test_mount*mount=zalloc(sizeof(*mount));
 	file*entry=NULL;
-	if(!check(!optical_fixture_init(&fixture,512),"initialize an ISO parent loader bound fixture"))return;
-	optical_test_iso(&fixture,false);
-	uint8_t*root=fixture.data+20U*OPTICAL_TEST_BLOCK;
-	uint8_t*root_record=fixture.data+16U*OPTICAL_TEST_BLOCK+ISO_VOLUME_ROOT;
+	if(!check(fixture&&mount,"allocate an ISO parent loader bound fixture"))goto out;
+	if(!check(!optical_fixture_init(fixture,512),"initialize an ISO parent loader bound fixture"))goto out;
+	optical_test_iso(fixture,false);
+	uint8_t*root=fixture->data+20U*OPTICAL_TEST_BLOCK;
+	uint8_t*root_record=fixture->data+16U*OPTICAL_TEST_BLOCK+ISO_VOLUME_ROOT;
 	iso_test_both32(root_record+10,128);
 	memzero(root,OPTICAL_TEST_BLOCK);
 	uint8_t special=0;
@@ -541,52 +542,55 @@ static void iso_loader_initial_bound_suite(void){
 	offset+=iso_test_record(root+offset,20,128,ISO_RECORD_DIRECTORY,&special,1);
 	static const uint8_t name[]="X;1";
 	uint64_t record=20U*OPTICAL_TEST_BLOCK+offset;
-	iso_test_record(fixture.data+record,50,1,0,name,sizeof(name)-1);
-	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount a short ISO root extent"))goto out;
-	optical_node*rootnode=mount.root->userdata;
+	iso_test_record(fixture->data+record,50,1,0,name,sizeof(name)-1);
+	if(!check(!optical_test_mount_open(fixture,"iso9660",mount),"mount a short ISO root extent"))goto out;
+	optical_node*rootnode=mount->root->userdata;
 	rootnode->read=iso_test_directory_read;
-	rootnode->private=&fixture;
-	fixture.mutate_read=record;
-	fixture.mutate_write=record;
-	fixture.mutate_value=80;
-	fixture.mutate_after=2;
-	fixture.mutate_seen=0;
-	fixture.guard_read=record;
-	fixture.guard_reads=0;
-	fixture.guard_active=false;
-	int error=file_lookup(mount.root,&entry,"X",FILE_READ);
+	rootnode->private=fixture;
+	fixture->mutate_read=record;
+	fixture->mutate_write=record;
+	fixture->mutate_value=80;
+	fixture->mutate_after=2;
+	fixture->mutate_seen=0;
+	fixture->guard_read=record;
+	fixture->guard_reads=0;
+	fixture->guard_active=false;
+	int error=file_lookup(mount->root,&entry,"X",FILE_READ);
 	check(error==EIO&&!entry,"reject a changed initial record length during lookup");
-	check(fixture.mutate_seen==2,"change the initial record length after directory enumeration");
-	check(fixture.guard_reads==1,"the loader reads only the initial record length byte");
+	check(fixture->mutate_seen==2,"change the initial record length after directory enumeration");
+	check(fixture->guard_reads==1,"the loader reads only the initial record length byte");
 out:
 	file_unref(entry);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
+	free(fixture);
 }
 
 static void iso_parent_loader_bounds_suite(void){
-	optical_fixture fixture={0};
-	optical_test_mount mount={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
+	optical_test_mount*mount=zalloc(sizeof(*mount));
 	optical_node*node=NULL;
 	optical_extent extent={0};
 	static const uint8_t name[]="X;1";
-	if(!check(!optical_fixture_init(&fixture,512),"initialize a direct ISO parent loader fixture"))return;
-	optical_test_iso(&fixture,false);
-	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount direct ISO parent loader media"))goto out;
-	optical_node*root=mount.root->userdata;
+	if(!check(fixture&&mount,"allocate a direct ISO parent loader fixture"))goto out;
+	if(!check(!optical_fixture_init(fixture,512),"initialize a direct ISO parent loader fixture"))goto out;
+	optical_test_iso(fixture,false);
+	if(!check(!optical_test_mount_open(fixture,"iso9660",mount),"mount direct ISO parent loader media"))goto out;
+	optical_node*root=mount->root->userdata;
 	optical_super*super=root->super;
 	check(super->format->load_entry!=NULL,"ISO publishes the parent-aware loader hook");
 	extent=(optical_extent){100U*OPTICAL_TEST_BLOCK,2U*OPTICAL_TEST_BLOCK,false};
 	optical_node parent={
 		.super=super,.type=FILE_FOLDER,.size=extent.length,.extents=&extent,.extent_count=1,
-		.read=iso_test_directory_read,.private=&fixture,
+		.read=iso_test_directory_read,.private=fixture,
 	};
 	parent.size=extent.length;
-	iso_test_record(fixture.data+110U*OPTICAL_TEST_BLOCK,50,1,0,name,sizeof(name)-1);
-	fixture.highest_logical_read=0;
+	iso_test_record(fixture->data+110U*OPTICAL_TEST_BLOCK,50,1,0,name,sizeof(name)-1);
+	fixture->highest_logical_read=0;
 	int error=iso_test_load_parent(&parent,110U*OPTICAL_TEST_BLOCK,&node);
 	check(error==EIO&&!node&&
-		fixture.highest_logical_read==0,
+		fixture->highest_logical_read==0,
 		"direct parent loader rejects an initial location outside all parent extents without reading");
 	optical_node_put(node);
 	node=NULL;
@@ -594,34 +598,36 @@ static void iso_parent_loader_bounds_suite(void){
 	parent.size=extent.length;
 	uint64_t cursor=OPTICAL_TEST_BLOCK-55;
 	uint64_t location=extent.offset+cursor;
-	size_t length=iso_test_record(fixture.data+location,50,0,ISO_RECORD_MULTI_EXTENT,
+	size_t length=iso_test_record(fixture->data+location,50,0,ISO_RECORD_MULTI_EXTENT,
 		name,sizeof(name)-1);
 	uint64_t continuation=location+length;
-	iso_test_record(fixture.data+continuation,51,0,0,name,sizeof(name)-1);
-	fixture.guard_read=continuation;
-	fixture.guard_reads=0;
-	fixture.guard_active=true;
-	fixture.highest_logical_read=0;
+	iso_test_record(fixture->data+continuation,51,0,0,name,sizeof(name)-1);
+	fixture->guard_read=continuation;
+	fixture->guard_reads=0;
+	fixture->guard_active=true;
+	fixture->highest_logical_read=0;
 	error=iso_test_load_parent(&parent,location,&node);
-	check(error==EIO&&!node&&fixture.guard_reads==1&&
-		fixture.highest_logical_read==cursor+length+1,
+	check(error==EIO&&!node&&fixture->guard_reads==1&&
+		fixture->highest_logical_read==cursor+length+1,
 		"direct parent loader reads only the continuation length before rejecting its sector crossing");
 	node=NULL;
 	extent=(optical_extent){130U*OPTICAL_TEST_BLOCK,0,false};
 	cursor=96;
 	location=extent.offset+cursor;
-	length=iso_test_record(fixture.data+location,50,1,ISO_RECORD_MULTI_EXTENT,
+	length=iso_test_record(fixture->data+location,50,1,ISO_RECORD_MULTI_EXTENT,
 		name,sizeof(name)-1);
 	extent.length=cursor+length;
 	parent.size=extent.length;
-	iso_test_record(fixture.data+location+length,51,1,0,name,sizeof(name)-1);
+	iso_test_record(fixture->data+location+length,51,1,0,name,sizeof(name)-1);
 	error=iso_test_load_parent(&parent,location,&node);
 	check(error==EIO&&!node,
 		"reject a continuation record outside the parent directory extent");
 out:
 	optical_node_put(node);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
+	free(fixture);
 }
 
 static void iso_parent_multiextent_fixture(optical_fixture*fixture){
@@ -666,17 +672,18 @@ static void iso_parent_multiextent_fixture(optical_fixture*fixture){
 }
 
 static void iso_parent_multiextent_suite(void){
-	optical_fixture fixture={0};
-	optical_test_mount mount={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
+	optical_test_mount*mount=zalloc(sizeof(*mount));
 	file*directory=NULL,*bounded=NULL,*entry=NULL;
 	const size_t expected_size=OPTICAL_TEST_BLOCK+28;
 	uint8_t*data=NULL;
-	if(!check(!optical_fixture_init(&fixture,512),"initialize a non-contiguous ISO parent extent fixture"))return;
+	if(!check(fixture&&mount,"allocate a non-contiguous ISO parent extent fixture"))goto out;
+	if(!check(!optical_fixture_init(fixture,512),"initialize a non-contiguous ISO parent extent fixture"))goto out;
 	data=malloc(expected_size);
 	if(!check(data!=NULL,"allocate a multi-extent file read buffer"))goto out;
-	iso_parent_multiextent_fixture(&fixture);
-	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount a non-contiguous ISO directory fixture"))goto out;
-	if(!check(!file_lookup(mount.root,&directory,"DIR",FILE_READ),"lookup a multi-extent ISO directory"))goto out;
+	iso_parent_multiextent_fixture(fixture);
+	if(!check(!optical_test_mount_open(fixture,"iso9660",mount),"mount a non-contiguous ISO directory fixture"))goto out;
+	if(!check(!file_lookup(mount->root,&directory,"DIR",FILE_READ),"lookup a multi-extent ISO directory"))goto out;
 	if(check(!file_lookup(directory,&entry,"X",FILE_READ),"load a file continuation through the parent logical cursor")){
 		size_t size=0;
 		check(!file_get_size(entry,&size)&&size==expected_size,"combine all file continuation lengths across zero slots");
@@ -687,38 +694,40 @@ static void iso_parent_multiextent_suite(void){
 	}
 	optical_node*directory_node=directory->userdata;
 	directory_node->read=iso_test_directory_read;
-	directory_node->private=&fixture;
-	fixture.mutate_read=40U*OPTICAL_TEST_BLOCK;
-	fixture.mutate_write=fixture.mutate_read+33U;
-	fixture.mutate_value='Y';
-	fixture.mutate_after=2;
-	fixture.mutate_seen=0;
+	directory_node->private=fixture;
+	fixture->mutate_read=40U*OPTICAL_TEST_BLOCK;
+	fixture->mutate_write=fixture->mutate_read+33U;
+	fixture->mutate_value='Y';
+	fixture->mutate_after=2;
+	fixture->mutate_seen=0;
 	check(file_lookup(directory,&entry,"X",FILE_READ)==EIO&&!entry,
 		"reject a changed continuation in the next logical extent instead of an out-of-order physical extent");
-	if(check(!file_lookup(mount.root,&bounded,"BOUND",FILE_READ),
+	if(check(!file_lookup(mount->root,&bounded,"BOUND",FILE_READ),
 		"lookup a parent directory with a short continuation extent")){
 		optical_node*bounded_node=bounded->userdata;
 		bounded_node->read=iso_test_directory_read;
-		bounded_node->private=&fixture;
-		fixture.mutate_read=61U*OPTICAL_TEST_BLOCK;
-		fixture.mutate_write=fixture.mutate_read;
-		fixture.mutate_value=60;
-		fixture.mutate_after=2;
-		fixture.mutate_seen=0;
-		fixture.guard_read=fixture.mutate_read;
-		fixture.guard_reads=0;
-		fixture.guard_active=false;
+		bounded_node->private=fixture;
+		fixture->mutate_read=61U*OPTICAL_TEST_BLOCK;
+		fixture->mutate_write=fixture->mutate_read;
+		fixture->mutate_value=60;
+		fixture->mutate_after=2;
+		fixture->mutate_seen=0;
+		fixture->guard_read=fixture->mutate_read;
+		fixture->guard_reads=0;
+		fixture->guard_active=false;
 		int error=file_lookup(bounded,&entry,"X",FILE_READ);
 		check(error==EIO&&!entry,"reject a changed continuation length during lookup");
-	check(fixture.mutate_seen==2,"change the continuation length after directory enumeration");
-		check(fixture.guard_reads==1,"the loader reads only the continuation length byte");
+		check(fixture->mutate_seen==2,"change the continuation length after directory enumeration");
+		check(fixture->guard_reads==1,"the loader reads only the continuation length byte");
 	}
 out:
 	file_unref(entry);
 	file_unref(bounded);
 	file_unref(directory);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
+	free(fixture);
 	free(data);
 }
 
@@ -911,67 +920,71 @@ out:
 }
 
 static void iso_descriptor_bounds_suite(void){
-	optical_fixture fixture={0};
-	optical_test_mount mount={0};
-	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
-		"initialize ISO volume descriptor boundary fixtures"))return;
-	optical_test_iso(&fixture,true);
-	uint8_t*pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
-	uint8_t*svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
+	optical_test_mount*mount=zalloc(sizeof(*mount));
+	if(!check(fixture&&mount,"allocate ISO volume descriptor boundary fixtures"))goto out;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
+		"initialize ISO volume descriptor boundary fixtures"))goto out;
+	optical_test_iso(fixture,true);
+	uint8_t*pvd=fixture->data+16U*OPTICAL_TEST_BLOCK;
+	uint8_t*svd=fixture->data+17U*OPTICAL_TEST_BLOCK;
 	iso_test_both32(pvd+ISO_VOLUME_BLOCKS,400);
 	iso_test_both32(svd+ISO_VOLUME_BLOCKS,400);
 	iso_test_both32(pvd+ISO_VOLUME_ROOT+2,410);
-	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO&&
-		fixture.highest_device_read<=400U*OPTICAL_TEST_BLOCK,
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO&&
+		fixture->highest_device_read<=400U*OPTICAL_TEST_BLOCK,
 		"reject an out-of-volume PVD root before probing its extent");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	optical_test_mount_close(mount);
+	optical_fixture_destroy(fixture);
 
-	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
-		"initialize fixed-size PVD root record fixture"))return;
-	optical_test_iso(&fixture,false);
-	pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
+		"initialize fixed-size PVD root record fixture"))goto out;
+	optical_test_iso(fixture,false);
+	pvd=fixture->data+16U*OPTICAL_TEST_BLOCK;
 	pvd[ISO_VOLUME_ROOT]=ISO_RECORD_MINIMUM+1;
-	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO,
 		"reject a PVD root record that exceeds its fixed 34-byte slot");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	optical_test_mount_close(mount);
+	optical_fixture_destroy(fixture);
 
-	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
-		"initialize multi-extent PVD root record fixture"))return;
-	optical_test_iso(&fixture,true);
-	pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
+		"initialize multi-extent PVD root record fixture"))goto out;
+	optical_test_iso(fixture,true);
+	pvd=fixture->data+16U*OPTICAL_TEST_BLOCK;
 	pvd[ISO_VOLUME_ROOT+25]=ISO_RECORD_DIRECTORY|ISO_RECORD_MULTI_EXTENT;
-	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO,
 		"reject a multi-extent PVD root record even with a valid Joliet root");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	optical_test_mount_close(mount);
+	optical_fixture_destroy(fixture);
 
-	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
-		"initialize fixed-size SVD root record fixture"))return;
-	optical_test_iso(&fixture,true);
-	svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
+		"initialize fixed-size SVD root record fixture"))goto out;
+	optical_test_iso(fixture,true);
+	svd=fixture->data+17U*OPTICAL_TEST_BLOCK;
 	svd[ISO_VOLUME_ROOT]=ISO_RECORD_MINIMUM+1;
-	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO,
 		"reject an SVD root record that exceeds its fixed 34-byte slot");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	optical_test_mount_close(mount);
+	optical_fixture_destroy(fixture);
 
-	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
-		"initialize multi-extent SVD root record fixture"))return;
-	optical_test_iso(&fixture,true);
-	svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
+		"initialize multi-extent SVD root record fixture"))goto out;
+	optical_test_iso(fixture,true);
+	svd=fixture->data+17U*OPTICAL_TEST_BLOCK;
 	svd[ISO_VOLUME_ROOT+25]=ISO_RECORD_DIRECTORY|ISO_RECORD_MULTI_EXTENT;
-	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+	check(optical_test_mount_open(fixture,"iso9660",mount)==EIO,
 		"reject a multi-extent SVD root record");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	out:
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
+	free(fixture);
 }
 
 static void iso_block_offset_overflow_suite(void)
 {
-	optical_fixture fixture = { 0 };
-	optical_test_mount mount = { 0 };
+	optical_fixture *fixture = zalloc(sizeof(*fixture));
+	optical_test_mount *mount = zalloc(sizeof(*mount));
 	optical_node *node = NULL;
 	optical_node *root;
 	optical_super *super;
@@ -982,25 +995,27 @@ static void iso_block_offset_overflow_suite(void)
 	uint32_t block_size;
 	int error;
 
-	if (!check(!optical_fixture_init(&fixture, OPTICAL_TEST_BLOCK),
+	if (!check(fixture&&mount,"allocate ISO block offset overflow fixtures"))
+		goto out;
+	if (!check(!optical_fixture_init(fixture, OPTICAL_TEST_BLOCK),
 		   "initialize ISO block offset overflow fixtures"))
-		return;
-	optical_test_iso(&fixture, false);
-	pvd = fixture.data + 16U * OPTICAL_TEST_BLOCK;
+		goto out;
+	optical_test_iso(fixture, false);
+	pvd = fixture->data + 16U * OPTICAL_TEST_BLOCK;
 	iso_test_both32(pvd + ISO_VOLUME_BLOCKS, UINT32_MAX);
-	check(optical_test_mount_open(&fixture, "iso9660", &mount) == EINVAL,
+	check(optical_test_mount_open(fixture, "iso9660", mount) == EINVAL,
 	      "reject a PVD with an unrepresentable block count");
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	optical_test_mount_close(mount);
+	optical_fixture_destroy(fixture);
 
-	if (!check(!optical_fixture_init(&fixture, 512),
+	if (!check(!optical_fixture_init(fixture, 512),
 		   "initialize an overflowing ISO record fixture"))
-		return;
-	optical_test_iso(&fixture, false);
-	if (!check(!optical_test_mount_open(&fixture, "iso9660", &mount),
+		goto out;
+	optical_test_iso(fixture, false);
+	if (!check(!optical_test_mount_open(fixture, "iso9660", mount),
 		   "mount an ISO record overflow fixture"))
 		goto out;
-	root = mount.root->userdata;
+	root = mount->root->userdata;
 	super = root->super;
 	extent = (optical_extent){
 		100U * OPTICAL_TEST_BLOCK, 2U * OPTICAL_TEST_BLOCK, false,
@@ -1012,7 +1027,7 @@ static void iso_block_offset_overflow_suite(void)
 		.extents = &extent,
 		.extent_count = 1,
 		.read = iso_test_directory_read,
-		.private = &fixture,
+		.private = fixture,
 	};
 	bytes = super->bytes;
 	blocks = super->blocks;
@@ -1022,9 +1037,9 @@ static void iso_block_offset_overflow_suite(void)
 	block = (uint64_t)UINT32_MAX + UINT8_MAX;
 	super->blocks = block + 1;
 	location = extent.offset + 96;
-	iso_test_record(fixture.data + location, UINT32_MAX, 1, 0,
+	iso_test_record(fixture->data + location, UINT32_MAX, 1, 0,
 			(const uint8_t *)"X", 1);
-	fixture.data[location + 1] = UINT8_MAX;
+	fixture->data[location + 1] = UINT8_MAX;
 	error = iso_test_load_parent(&parent, location, &node);
 	check(error == EIO && !node,
 	      "reject a record whose block offset multiplication overflows");
@@ -1033,8 +1048,10 @@ static void iso_block_offset_overflow_suite(void)
 	super->block_size = block_size;
 out:
 	optical_node_put(node);
-	optical_test_mount_close(&mount);
-	optical_fixture_destroy(&fixture);
+	if(mount)optical_test_mount_close(mount);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(mount);
+	free(fixture);
 }
 
 static void iso_test_ce4(uint8_t*data,uint32_t first,uint32_t second,
@@ -1139,15 +1156,16 @@ out:
 }
 
 static void iso_rock_metadata_suite(void){
-	optical_fixture fixture={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
 	optical_super super={0};
 	iso_volume volume={.rock_ridge=true};
 	optical_node*node=NULL;
 	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
 	iso_rock_ridge*rock=zalloc(sizeof(*rock));
-	if(!check(record&&rock&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+	if(!check(fixture&&record&&rock,"allocate Rock Ridge inode metadata fixtures"))goto out;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
 		"initialize Rock Ridge inode metadata fixtures"))goto out;
-	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.disk=&fixture->disk,super.bytes=fixture->size;
 	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
 	super.private=&volume;
 	iso_test_record(record,310,0,0,(const uint8_t*)"R",1);
@@ -1155,29 +1173,29 @@ static void iso_rock_metadata_suite(void){
 	cl[0]='C',cl[1]='L',cl[2]=12,cl[3]=1;
 	optical_test_le32(cl+4,301);
 	record[0]=(uint8_t)(record[0]+12U);
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
-	iso_test_record(fixture.data+301U*OPTICAL_TEST_BLOCK,399,OPTICAL_TEST_BLOCK,
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	iso_test_record(fixture->data+301U*OPTICAL_TEST_BLOCK,399,OPTICAL_TEST_BLOCK,
 		ISO_RECORD_DIRECTORY,(const uint8_t*)".",1);
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_FOLDER&&S_ISDIR(node->mode),
 		"load an RRIP CL placeholder without the ISO directory flag as a directory");
 	optical_node_put(node),node=NULL;
 	optical_test_le32(cl+4,0);
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 		"reject an RRIP CL relocation to block zero");
 	static const uint32_t invalid_modes[]={0,0170000,0xffffffffU};
 	for(size_t i=0;i<ARRAY_SIZE(invalid_modes);i++){
 		iso_test_record(record,310,1,0,(const uint8_t*)"P",1);
 		iso_test_px(record,invalid_modes[i]);
-		memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+		memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 		check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 			"reject an unsupported Rock Ridge PX file type");
 	}
 	iso_test_record(record,310,1,0,(const uint8_t*)"P",1);
 	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
-	check(!iso_rock_parse(&super,(const iso_record*)(fixture.data+300U*OPTICAL_TEST_BLOCK),rock)&&
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(!iso_rock_parse(&super,(const iso_record*)(fixture->data+300U*OPTICAL_TEST_BLOCK),rock)&&
 		rock->device_valid&&rock->rdev==makedev(0x12,0x34),
 		"decode the Rock Ridge PN device number");
 	static const struct{
@@ -1192,14 +1210,14 @@ static void iso_rock_metadata_suite(void){
 		iso_test_record(record,310,1,0,(const uint8_t*)"N",1);
 		record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],
 			invalid_devices[i].high,invalid_devices[i].low));
-		memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
-		check(iso_rock_parse(&super,(const iso_record*)(fixture.data+300U*OPTICAL_TEST_BLOCK),rock)==EIO,
+		memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+		check(iso_rock_parse(&super,(const iso_record*)(fixture->data+300U*OPTICAL_TEST_BLOCK),rock)==EIO,
 			invalid_devices[i].message);
 	}
 	iso_test_record(record,310,1,0,(const uint8_t*)"R",1);
 	iso_test_px(record,S_IFREG|0444);
 	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_NORMAL&&S_ISREG(node->mode)&&node->rdev==0,
 		"ignore a Rock Ridge PN device number on a regular file");
@@ -1207,7 +1225,7 @@ static void iso_rock_metadata_suite(void){
 	iso_test_record(record,310,1,0,(const uint8_t*)"F",1);
 	iso_test_px(record,S_IFIFO|0600);
 	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_PIPE&&S_ISFIFO(node->mode)&&node->rdev==0,
 		"ignore a Rock Ridge PN device number on a FIFO");
@@ -1215,7 +1233,7 @@ static void iso_rock_metadata_suite(void){
 	iso_test_record(record,310,1,0,(const uint8_t*)"C",1);
 	iso_test_px(record,S_IFCHR|0600);
 	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_CHAR&&S_ISCHR(node->mode),
 		"load a Rock Ridge character device mode");
@@ -1224,43 +1242,45 @@ static void iso_rock_metadata_suite(void){
 	optical_node_put(node),node=NULL;
 	iso_test_record(record,310,1,ISO_RECORD_DIRECTORY,(const uint8_t*)"D",1);
 	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 		"reject an SL symlink entry that still has directory type");
 	iso_test_record(record,310,1,0,(const uint8_t*)"L",1);
 	iso_test_px(record,S_IFREG|0444);
 	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 		"reject PX regular mode combined with Rock Ridge SL data");
 	iso_test_record(record,310,1,0,(const uint8_t*)"L",1);
 	iso_test_px(record,S_IFLNK|0777);
 	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
-	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	memcpy(fixture->data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_SYMLINK&&S_ISLNK(node->mode)&&!strcmp(node->link,"target"),
 		"load a Rock Ridge symlink with matching PX mode and SL data");
 	optical_node_put(node),node=NULL;
 out:
 	optical_node_put(node);
-	if(fixture.data)optical_fixture_destroy(&fixture);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(fixture);
 	free(rock);
 	free(record);
 }
 
 static void iso_rock_name_limits_suite(void){
-	optical_fixture fixture={0};
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
 	optical_super super={0};
 	iso_volume volume={.rock_ridge=true};
 	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
 	iso_rock_ridge*result=zalloc(sizeof(*result));
-	if(!check(record&&result&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+	if(!check(fixture&&record&&result,"allocate Rock Ridge name limit fixtures"))goto out;
+	if(!check(!optical_fixture_init(fixture,OPTICAL_TEST_BLOCK),
 		"initialize Rock Ridge name limit fixtures"))goto out;
-	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.disk=&fixture->disk,super.bytes=fixture->size;
 	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
 	super.private=&volume;
 	iso_test_record_ce(record,300,0,325);
-	uint8_t*continuation=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	uint8_t*continuation=fixture->data+300U*OPTICAL_TEST_BLOCK;
 	size_t offset=0;
 	for(unsigned i=0;i<5U;i++){
 		uint8_t*entry=continuation+offset;
@@ -1317,7 +1337,8 @@ static void iso_rock_name_limits_suite(void){
 		!result->linked&&!result->mode_valid,
 		"ignore SUSP entries after an SP skip exceeds the directory record");
 out:
-	if(fixture.data)optical_fixture_destroy(&fixture);
+	if(fixture)optical_fixture_destroy(fixture);
+	free(fixture);
 	free(result);
 	free(record);
 }
