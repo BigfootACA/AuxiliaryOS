@@ -131,4 +131,14 @@ extern efi_status efi_domain_get_memory_map(efi_domain*domain,efi_memory_descrip
 extern int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size);
 extern int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size);
 
+/*
+ * Brings the Runtime's firmware translation in line with its memory records
+ * now, rather than at the next firmware entry: after it returns no CPU or
+ * guest vCPU uses a mapping older than the call. Sleeps; call it without the
+ * domain's locks. 0 where no firmware translation exists.
+ */
+extern int efi_domain_sync_translation(efi_domain*domain);
+/* efi_domain_sync_translation() as the status an attribute service returns. */
+extern efi_status efi_domain_apply_translation(efi_domain*domain);
+
 #endif

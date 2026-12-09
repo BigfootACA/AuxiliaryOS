@@ -24,8 +24,16 @@
 #define EFI_ARM64_TABLE_PXN (UINT64_C(1)<<53)
 #define EFI_ARM64_TABLE_UXN (UINT64_C(1)<<54)
 #define EFI_ARM64_TABLE_ATTR (UINT64_C(3)<<8)
-/* MAIR attribute 1 of the firmware registers is 0x00, Device-nGnRnE. */
-#define EFI_ARM64_TABLE_DEVICE (UINT64_C(1)<<2)
+/*
+ * The firmware MAIR, as UEFI maps memory types on AArch64: attribute 0 is
+ * Normal write-back (WB), 1 Device-nGnRnE (UC), 2 Normal non-cacheable (WC),
+ * 3 Normal write-through (WT).
+ */
+#define EFI_ARM64_FIRMWARE_MAIR UINT64_C(0xbb4400ff)
+#define EFI_ARM64_TABLE_MAIR_DEVICE (UINT64_C(1)<<2)
+#define EFI_ARM64_TABLE_MAIR_NC (UINT64_C(2)<<2)
+#define EFI_ARM64_TABLE_MAIR_WT (UINT64_C(3)<<2)
+#define EFI_ARM64_TABLE_DEVICE EFI_ARM64_TABLE_MAIR_DEVICE
 
 #define EFI_ARM64_DEVICE_WINDOWS 8U
 
@@ -63,6 +71,16 @@ typedef struct efi_arm64_cpu_state{
 	arm64_stage1_state translation;
 	uint64_t initial[ARM64_STAGE1_REGISTER_COUNT];
 	uint64_t mapping_generation;
+	/* Domain cache_generation the tables were last built for. */
+	uint64_t mapping_cache_generation;
+	/* A live entry changed since the last TLB invalidation. */
+	bool tlb_stale;
+	/* The EL1 guest VM running these tables, looked up before each
+	 * rebuild; it is held out while live entries change. */
+	struct virt_vm*guest_vm;
+	bool guests_held;
+	/* EL2 TLB invalidations issued for these tables (self tests). */
+	uint64_t el2_tlb_flushes;
 	uint64_t root;
 	list*chunks;
 	hashmap table_index;
@@ -113,6 +131,10 @@ extern uint64_t efi_arm64_table_allocate(efi_arm64_cpu_state*state);
 extern uint64_t*efi_arm64_table_pointer(efi_arm64_cpu_state*state,uint64_t address);
 extern void efi_arm64_table_release(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
+/* The tables' current leaf for address, as they stand: no rebuild first. */
+extern bool efi_arm64_cpu_peek_leaf(efi_domain*domain,arm64_stage1_level level,uint64_t address,uint64_t*descriptor);
+/* The Runtime's EL1 guest VM, if any. Sleeps: not under the domain lock. */
+extern struct virt_vm*efi_el1_firmware_vm(efi_domain*domain);
 /* Under lifecycle_lock: maps [base,base+size), rounded out to pages, identity
  * as Device memory for firmware, once running firmware has stopped. Adding
  * a window already present succeeds; EINVAL past the identity range, EPERM

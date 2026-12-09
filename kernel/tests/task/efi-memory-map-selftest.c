@@ -84,7 +84,7 @@ static void check_image(const efi_memory_descriptor*map,size_t count){
 	for(size_t i=0;i<ARRAY_SIZE(sections);i++){
 		const efi_memory_descriptor*entry=covering(map,count,mm_virt_to_phys((uintn_t)sections[i].address));
 		check(
-			entry&&entry->type==sections[i].type&&entry->attribute==(EFI_MEMORY_WB|EFI_MEMORY_RUNTIME|sections[i].attributes),
+			entry&&entry->type==sections[i].type&&entry->attribute==(EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB|EFI_MEMORY_RUNTIME|sections[i].attributes),
 			sections[i].description
 		);
 	}

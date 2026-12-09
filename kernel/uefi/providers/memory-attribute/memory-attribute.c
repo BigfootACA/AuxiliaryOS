@@ -52,9 +52,11 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 		if(mm_copy_to_user(domain->mm,args[3],&attributes,sizeof(attributes)))return EFI_INVALID_PARAMETER;
 		return EFI_SUCCESS;
 	}
-	return efi_domain_update_memory_attributes(
+	efi_status status=efi_domain_update_memory_attributes(
 		domain,args[1],args[2],args[3],method==EFI_MEMORY_ATTRIBUTE_SET_BITS?EFI_MEMORY_ATTRIBUTE_SET:EFI_MEMORY_ATTRIBUTE_CLEAR
 	);
+	/* In force before the caller runs again, on any processor. */
+	return status==EFI_SUCCESS?efi_domain_apply_translation(domain):status;
 }
 
 static const efi_provider_ops memory_attribute_provider={

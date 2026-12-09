@@ -51,9 +51,9 @@ static void exercise(bool external){
 	bool conventional=false;
 	if(efi_domain_memory_snapshot(domain,map,&count,&generation)==EFI_SUCCESS)for(size_t i=0;i<count;i++){
 		if(middle<map[i].physical_start.uintn||middle-map[i].physical_start.uintn>=map[i].pages*PAGE_SIZE)continue;
-		conventional=map[i].type==efi_conventional_memory&&map[i].attribute==EFI_MEMORY_WB;
+		conventional=map[i].type==efi_conventional_memory&&map[i].attribute==(EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB);
 	}
-	check(conventional,"retained free pages report their true ConventionalMemory ownership and WB attributes");
+	check(conventional,"retained free pages report their true ConventionalMemory ownership and RAM cache capabilities");
 	uintn_t reused=middle;
 	check(efi_domain_allocate_pages(domain,allocate_address,efi_bs_data,1,&reused)==EFI_SUCCESS&&reused==middle,
 		"AllocateAddress reuses the same reserved physical page without taking host backing twice");

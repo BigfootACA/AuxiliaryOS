@@ -5,7 +5,7 @@
 #include"memory-region.h"
 
 static void page_description(const efi_page_record*record,efi_memory_type*type,uint64_t*attributes,bool allocation_map){
-	*attributes=EFI_MEMORY_WB;
+	*attributes=EFI_RAM_CACHE_CAPABILITIES;
 	*type=record->source==EFI_ALLOCATION_FREE?efi_conventional_memory:record->type;
 	if(record->source==EFI_ALLOCATION_FREE)return;
 	uint32_t prot=allocation_map&&record->source==EFI_ALLOCATION_IMAGE?efi_allocation_prot(record->type):record->prot;

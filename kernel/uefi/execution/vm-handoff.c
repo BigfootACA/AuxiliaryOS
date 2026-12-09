@@ -9,6 +9,7 @@
 #include"../domain/watchdog.h"
 #include<kernel/task/fd.h>
 #include<kernel/time/timer.h>
+#include<kernel/firmware/efi-memory-attribute.h>
 
 efi_status efi_vm_exit_prepare(efi_execution*image,const cpu_context_aarch64*context){
 	efi_domain*domain=image->domain;
@@ -79,6 +80,7 @@ bool efi_vm_exit_continue(efi_execution*image,efi_status*status){
 	spinlock_unlock(&domain->event_lock);
 	if(pending)return false;
 	if(callbacks){*status=EFI_NOT_READY;goto fail;}
+	efi_domain_reset_memory_cache(domain);
 	if(efi_arm64_cpu_finalize(domain)||
 		efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL)){
 		*status=EFI_INVALID_PARAMETER;

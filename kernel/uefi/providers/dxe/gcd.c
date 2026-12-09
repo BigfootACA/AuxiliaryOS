@@ -22,10 +22,13 @@ static int seed_descriptor(const efi_memory_descriptor*descriptor,size_t index,v
 	else if(descriptor->type==efi_mmio||descriptor->type==efi_mmio_port_space)type=efi_gcd_mem_mmio;
 	else if(descriptor->type==efi_persistent_memory)type=efi_gcd_mem_persist;
 	uint64_t attributes=descriptor->attribute&(EFI_CACHE_ATTRIBUTE_MASK|EFI_MEMORY_ACCESS_MASK);
+	/* RAM may be any of its cache capabilities but is mapped write-back. */
+	uint64_t current=attributes;
+	if(current&EFI_MEMORY_WB)current&=~(EFI_CACHE_ATTRIBUTE_MASK&~EFI_MEMORY_WB);
 	efi_gcd_range range={
 		.type=type,
 		.capabilities=(attributes&EFI_CACHE_ATTRIBUTE_MASK)|EFI_MEMORY_ACCESS_MASK,
-		.attributes=attributes,
+		.attributes=current,
 		.image=seed->owner,
 		.firmware=true,
 	};
@@ -64,8 +67,11 @@ static efi_status prepare(efi_dxe_state*state){
 
 static efi_status apply_attributes(void*context,uint64_t base,uint64_t length,uint64_t attributes){
 	efi_dxe_state*state=context;
-	if(attributes&~(EFI_MEMORY_WB|EFI_MEMORY_ACCESS_MASK))return EFI_UNSUPPORTED;
-	if((attributes&EFI_CACHE_ATTRIBUTE_MASK)!=EFI_MEMORY_WB)return EFI_UNSUPPORTED;
+	uint64_t cache=attributes&EFI_CACHE_ATTRIBUTE_MASK;
+	if(attributes&~(EFI_CACHE_ATTRIBUTE_MASK|EFI_MEMORY_ACCESS_MASK))return EFI_UNSUPPORTED;
+	if(cache!=EFI_MEMORY_UC&&cache!=EFI_MEMORY_WC&&cache!=EFI_MEMORY_WT&&cache!=EFI_MEMORY_WB)return EFI_UNSUPPORTED;
+	efi_status status=efi_domain_set_memory_cache(state->domain,base,length,cache);
+	if(status!=EFI_SUCCESS)return status;
 	return efi_domain_update_memory_attributes(state->domain,base,length,attributes&EFI_MEMORY_ACCESS_MASK,EFI_MEMORY_ATTRIBUTE_REPLACE);
 }
 
@@ -160,7 +166,10 @@ efi_status efi_dxe_gcd(efi_dxe_state*state,efi_dxe_method method,const uint64_t*
 		case EFI_DXE_SET_MEMORY_CAPABILITIES:change=EFI_GCD_CAPABILITIES;value.capabilities=args[2];break;
 		default:return EFI_UNSUPPORTED;
 	}
-	return efi_gcd_map_change(map,base,length,change,&value,apply_attributes,state);
+	status=efi_gcd_map_change(map,base,length,change,&value,apply_attributes,state);
+	/* New memory attributes are in force before the caller runs again. */
+	if(status==EFI_SUCCESS&&method==EFI_DXE_SET_MEMORY_ATTRIBUTES)status=efi_domain_apply_translation(state->domain);
+	return status;
 }
 
 static efi_status gcd_invoke(const efi_dxe_service*service,efi_dxe_state*state,const uint64_t*args){

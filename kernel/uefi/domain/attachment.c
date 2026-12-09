@@ -11,6 +11,15 @@ void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change
 	}
 }
 
+void efi_domain_cache_changed_locked(efi_domain*domain){
+	/* Only translations change: the memory map and its key stay. */
+	__atomic_add_fetch(&domain->cache_generation,1,__ATOMIC_RELEASE);
+	for(list*l=list_first(domain->attachments);l;l=list_next(l)){
+		container_val(attachment,l,efi_domain_attachment,node);
+		if(attachment->memory_changed)attachment->memory_changed(attachment,EFI_MEMORY_MAPPING_UPDATED);
+	}
+}
+
 void efi_domain_memory_reused_locked(efi_domain*domain,uintn_t physical,size_t pages){
 	for(list*l=list_first(domain->attachments);l;l=list_next(l)){
 		container_val(attachment,l,efi_domain_attachment,node);

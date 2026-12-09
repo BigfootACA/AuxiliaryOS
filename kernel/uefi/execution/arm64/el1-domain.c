@@ -21,6 +21,20 @@ static void firmware_end(mm_notifier*subscription,const mm_invalidation*range){
 
 static const mm_notifier_ops firmware_ops={.start=firmware_start,.end=firmware_end};
 
+static efi_el1_domain*firmware_domain(efi_domain*owner){
+	efi_domain_attachment*attachment=efi_domain_attachment_find(owner,&el1_key);
+	return attachment?container_of(attachment,efi_el1_domain,attachment):NULL;
+}
+
+efi_el1_domain*efi_el1_domain_find(efi_domain*owner){
+	return firmware_domain(owner);
+}
+
+virt_vm*efi_el1_firmware_vm(efi_domain*owner){
+	efi_el1_domain*domain=firmware_domain(owner);
+	return domain?domain->vm:NULL;
+}
+
 static void release_domain(efi_domain_attachment*attachment){
 	efi_el1_domain*domain=container_of(attachment,efi_el1_domain,attachment);
 	mm_notifier_unregister(&domain->firmware_mappings);

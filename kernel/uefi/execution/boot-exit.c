@@ -9,6 +9,7 @@
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 #include"vm-handoff.h"
+#include<kernel/firmware/efi-memory-attribute.h>
 
 int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target){
 	*target=(kexec_target){
@@ -244,6 +245,8 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
+	/* The OS starts on this translation: no firmware-time memory type stays. */
+	efi_domain_reset_memory_cache(image->domain);
 	int finalized=efi_arm64_cpu_finalize(image->domain);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_FINAL_TRANSLATION,finalized?EFI_INVALID_PARAMETER:EFI_SUCCESS,finalized,exit->key);
 	if(finalized){

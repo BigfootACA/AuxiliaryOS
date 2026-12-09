@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "efi-nv-test"
 #include<kernel/firmware/efi-domain.h>
+#include<reference/current_el.h>
+#include<kernel/firmware/efi-memory-attribute.h>
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/virt/engine.h>
 #include<kernel/task/exec.h>
@@ -25,6 +27,36 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+/* A memory type change on the EL2 tables is in force when the sync returns;
+ * a host at EL2 also retires the EL2 regime's TLB entries for it. */
+static void el2_retype(efi_domain*domain){
+	uintn_t page=0;
+	if(!check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_data,1,&page)==EFI_SUCCESS,"allocate a page under the EL2 tables"))return;
+	efi_arm64_cpu_state*state;
+	uint64_t before=0,after=0,descriptor=0;
+	if(check(!efi_arm64_cpu_begin_level(domain,ARM64_STAGE1_EL2,&state),"map it in the EL2 tables")){
+		before=state->el2_tlb_flushes;
+		efi_arm64_cpu_end(state);
+	}
+	/* The NV guest walks the EL2 tables as EL1&0 under its VMID: a live
+	 * change must retire that VMID's translations before it runs again. */
+	efi_el1_domain*el1=efi_el1_domain_find(domain);
+	bool republished=el1&&el1->vm&&!virt_identity_memory_refresh(el1->memory)&&!virt_vm_memory_revoked(el1->vm);
+	check(efi_domain_set_memory_cache(domain,page,PAGE_SIZE,EFI_MEMORY_UC)==EFI_SUCCESS&&!efi_domain_sync_translation(domain)&&
+		efi_arm64_cpu_peek_leaf(domain,ARM64_STAGE1_EL2,page,&descriptor)&&((descriptor>>2)&7U)==1,
+		"a memory type change is in the live EL2 tables when the sync returns");
+	check(republished&&virt_vm_memory_revoked(el1->vm),"and the NV guest's VMID translations are retired for it");
+	if(!efi_arm64_cpu_begin_level(domain,ARM64_STAGE1_EL2,&state)){
+		after=state->el2_tlb_flushes;
+		efi_arm64_cpu_end(state);
+	}
+	bool el2=arm_read_current_el().EL==2;
+	log_debug("EL2 table retype: host at EL%u, %llu EL2 TLB invalidations",(unsigned)arm_read_current_el().EL,(unsigned long long)(after-before));
+	check(!el2||after>before,"a host at EL2 invalidates the EL2 TLBs for the live change");
+	(void)efi_domain_set_memory_cache(domain,page,PAGE_SIZE,EFI_MEMORY_WB);
+	(void)efi_domain_free_pages(domain,page,1);
 }
 
 static void release_context(void*context){
@@ -108,6 +140,7 @@ static void vector_policy_test(efi_execution*image,task*owner,cpu_context_aarch6
 	);
 	efi_el1_release_lease(image->el1);
 	check(!image->el1->restore_vbar,"the vector grant is revoked together with each completed native lease");
+	el2_retype(domain);
 	efi_arm64_cpu_state*state;
 	if(!check(!efi_arm64_cpu_begin_level(domain,ARM64_STAGE1_EL2,&state),"inspect the actual immutable vector path"))goto done;
 	check(

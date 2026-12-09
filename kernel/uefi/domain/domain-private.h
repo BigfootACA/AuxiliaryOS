@@ -37,13 +37,37 @@ typedef enum efi_allocation_source{
 	EFI_ALLOCATION_IMAGE,
 }efi_allocation_source;
 
+/* A page's memory type; zero, the default, is write-back. */
+typedef enum efi_page_cache{
+	EFI_PAGE_CACHE_WB,
+	EFI_PAGE_CACHE_UC,
+	EFI_PAGE_CACHE_WC,
+	EFI_PAGE_CACHE_WT,
+}efi_page_cache;
+
 typedef struct efi_page_record{
 	efi_allocation_source source;
 	efi_memory_type type;
 	uint32_t prot;
+	/* efi_page_cache; reset with the record when the page is freed or reallocated. */
+	uint8_t cache;
 	size_t first;
 	size_t length;
 }efi_page_record;
+
+/* Memory-map attributes are capabilities: RAM can be mapped as any of these
+ * (efi_domain_set_memory_cache); loaders that need uncached DMA buffers
+ * allocate only from descriptors that advertise it. */
+#define EFI_RAM_CACHE_CAPABILITIES (EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB)
+
+/* Ranges that may hold pages of another memory type than write-back: a
+ * translation rebuild looks up page records only where these overlap. */
+#define EFI_DOMAIN_CACHE_HINTS 32U
+
+typedef struct efi_cache_hint{
+	uintn_t base;
+	uintn_t end;
+}efi_cache_hint;
 
 typedef struct efi_domain_variable{
 	list node;
@@ -203,6 +227,10 @@ struct efi_domain{
 	size_t pages;
 	size_t free_pages;
 	uint64_t memory_generation;
+	/* Bumped when page memory types change; the MapKey does not move. */
+	uint64_t cache_generation;
+	efi_cache_hint cache_hints[EFI_DOMAIN_CACHE_HINTS];
+	unsigned cache_hint_count;
 	uintn_t last_memory_map_key;
 	efi_domain_runtime_phase runtime_phase;
 	list*images;
@@ -237,6 +265,11 @@ struct efi_domain{
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change);
+extern void efi_domain_cache_changed_locked(efi_domain*domain);
+/* Under domain->lock: whether [base,end) may hold a page that is not
+ * write-back, and the memory type of one page (write-back if not owned). */
+extern bool efi_domain_cache_hinted_locked(efi_domain*domain,uintn_t base,uintn_t end);
+extern efi_page_cache efi_domain_page_cache_locked(efi_domain*domain,uintn_t address);
 /* Pages handed out again; their old contents and any derived views are stale. */
 extern void efi_domain_memory_reused_locked(efi_domain*domain,uintn_t physical,size_t pages);
 /* Snapshots and releases only the matching AllocatePool result; never object-owned or another Runtime's backing. */

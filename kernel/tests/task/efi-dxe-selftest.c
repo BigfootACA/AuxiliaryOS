@@ -2,6 +2,9 @@
 
 #define TAG "efi-dxe-test"
 #include"../../uefi/providers/dxe/dxe-private.h"
+#if defined(__aarch64__)
+#include"../../uefi/execution/arm64/cpu-state-private.h"
+#endif
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 
@@ -310,6 +313,33 @@ static void native(bool fault){
 		}
 		check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
 			"driver states retain PE/TE success, unloading, architecture barrier and failed entry");
+		/* RAM may take any of its cache capabilities but is mapped write-back. */
+		uint64_t types=EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB;
+		bool ram=false,current=true;
+		for(size_t i=0;state->maps_ready&&i<state->memory.count;i++){
+			const efi_gcd_range*range=state->memory.ranges+i;
+			if(range->type!=efi_gcd_mem_sys_mem||!(range->capabilities&EFI_MEMORY_WB))continue;
+			ram=true;
+			if((range->capabilities&types)!=types||(range->attributes&EFI_CACHE_ATTRIBUTE_MASK)!=EFI_MEMORY_WB)current=false;
+		}
+		check(ram&&current,"GCD system memory offers UC, WC, WT and WB with write-back current");
+		uintn_t page=0;
+		if(check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_data,1,&page)==EFI_SUCCESS,"allocate a page to retype through the GCD")){
+			uint64_t args[]={page,PAGE_SIZE,EFI_MEMORY_UC};
+			bool live=true;
+#if defined(__aarch64__)
+			uint64_t descriptor=0;
+			if(domain->execution==EFI_EXECUTION_EL1)live=false;
+#endif
+			efi_status status=efi_dxe_gcd(state,EFI_DXE_SET_MEMORY_ATTRIBUTES,args);
+#if defined(__aarch64__)
+			if(!live)live=efi_arm64_cpu_peek_leaf(domain,ARM64_STAGE1_EL1,page,&descriptor)&&((descriptor>>2)&7U)==1;
+#endif
+			check(status==EFI_SUCCESS&&live,"GCD SetMemorySpaceAttributes UC is in the live tables when it returns");
+			args[2]=EFI_MEMORY_WB;
+			(void)efi_dxe_gcd(state,EFI_DXE_SET_MEMORY_ATTRIBUTES,args);
+			(void)efi_domain_free_pages(domain,page,1);
+		}
 	}
 done:
 	destroy_domain(domain);

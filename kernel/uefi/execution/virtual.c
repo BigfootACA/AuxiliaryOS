@@ -56,6 +56,15 @@ int efi_execution_select_handoff(
 	return info.features&VIRT_ENGINE_CPU_IRQ_LINES?0:ENOTSUP;
 }
 
+efi_status efi_domain_apply_translation(efi_domain*domain){
+	switch(efi_domain_sync_translation(domain)){
+		case 0:return EFI_SUCCESS;
+		case ENOMEM:return EFI_OUT_OF_RESOURCES;
+		case ECANCELED:return EFI_ABORTED;
+		default:return EFI_DEVICE_ERROR;
+	}
+}
+
 #if !defined(__aarch64__)
 int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size){
 	(void)domain,(void)base,(void)size;
@@ -65,5 +74,10 @@ int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size){
 int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size){
 	(void)domain,(void)base,(void)size;
 	return ENOTSUP;
+}
+
+int efi_domain_sync_translation(efi_domain*domain){
+	(void)domain;
+	return 0;
 }
 #endif

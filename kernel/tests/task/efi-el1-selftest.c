@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../../uefi/execution/arm64/el1-private.h"
+#undef TAG
 #define TAG "efi-el1-test"
 #include<kernel/firmware/efi-domain.h>
+#include<kernel/firmware/efi-memory-attribute.h>
 #include<kernel/task/task.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
@@ -47,6 +50,24 @@ static bool execute(efi_domain*domain,const char*path,int code,efi_status status
 	if(!code)check(pin->image_status_valid&&pin->image_status==status,"common services preserve the full EFI result");
 	task_put(pin);
 	return success;
+}
+
+/* A rebuild that only adds entries leaves the guest VM admitted; one that
+ * changes a live entry (here a memory type) holds it out and retires its
+ * translations before any vCPU can use the old mapping again. */
+static void retire_on_live_change(efi_domain*domain){
+	efi_el1_domain*el1=efi_el1_domain_find(domain);
+	if(!check(el1&&el1->vm,"the EL1 Runtime runs its firmware in a guest VM"))return;
+	uintn_t page=0;
+	if(!check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_data,1,&page)==EFI_SUCCESS,
+		"allocate a page for the firmware"))return;
+	check(!efi_domain_sync_translation(domain)&&!virt_identity_memory_refresh(el1->memory)&&!virt_vm_memory_revoked(el1->vm),
+		"the new page is mapped and the guest is admitted again");
+	check(!efi_domain_sync_translation(domain)&&!virt_vm_memory_revoked(el1->vm),"a rebuild with no live change keeps the guest admitted");
+	check(efi_domain_set_memory_cache(domain,page,PAGE_SIZE,EFI_MEMORY_UC)==EFI_SUCCESS&&!efi_domain_sync_translation(domain)&&
+		virt_vm_memory_revoked(el1->vm),"retyping a live page retires the guest's translations");
+	(void)efi_domain_set_memory_cache(domain,page,PAGE_SIZE,EFI_MEMORY_WB);
+	(void)efi_domain_free_pages(domain,page,1);
 }
 
 static void foreign_access(void){
@@ -111,6 +132,7 @@ static int efi_el1_selftest(void){
 	if(!execute(domain,"/efi/probe.efi",0,EFI_SUCCESS))goto done;
 	if(!execute(domain,"/efi/runtime.efi",0,EFI_SUCCESS))goto done;
 	if(!execute(domain,"/efi/callback.efi",0,EFI_SUCCESS))goto done;
+	retire_on_live_change(domain);
 	task*held=create(domain,"/efi/el1-spin.efi");
 	if(!check(held!=NULL,"create an IRQ-masked EL1 execution"))goto done;
 	if(task_start(held)){

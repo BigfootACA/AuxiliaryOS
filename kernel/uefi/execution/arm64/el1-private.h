@@ -44,6 +44,8 @@ extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*con
 extern void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit);
 extern void efi_el1_release_lease(efi_el1_thread*thread);
 extern int efi_el1_export_translation(efi_execution*image,bool accelerate);
+/* The Runtime's EL1 guest machine, if it has one (for self tests). */
+extern efi_el1_domain*efi_el1_domain_find(efi_domain*domain);
 /* Runs the exported state on CPU0 until the firmware leaves through one of
  * its firmware context's exceptions, then stores the state it left with. */
 extern int efi_native_run(efi_execution*image,task*owner,virt_exit*exit);

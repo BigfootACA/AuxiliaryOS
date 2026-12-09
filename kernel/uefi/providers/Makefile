@@ -17,6 +17,7 @@ include $(TOPDIR)/kernel/uefi/providers/decompress/Makefile
 include $(TOPDIR)/kernel/uefi/providers/dxe/Makefile
 include $(TOPDIR)/kernel/uefi/providers/security/Makefile
 include $(TOPDIR)/kernel/uefi/providers/metronome/Makefile
+include $(TOPDIR)/kernel/uefi/providers/cpu-arch/Makefile
 include $(TOPDIR)/kernel/uefi/providers/timer/Makefile
 include $(TOPDIR)/kernel/uefi/providers/unicode-collation/Makefile
 include $(TOPDIR)/kernel/uefi/providers/mp-services/Makefile

@@ -187,6 +187,23 @@ int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size){
 	return error;
 }
 
+int efi_domain_sync_translation(efi_domain*domain){
+	if(!domain)return EINVAL;
+	for(arm64_stage1_level level=ARM64_STAGE1_EL1;level<=ARM64_STAGE1_EL2;level++){
+		mutex_lock_uninterruptible(&domain->lifecycle_lock);
+		bool present=efi_arm64_cpu_find_level(domain,level)!=NULL;
+		mutex_unlock(&domain->lifecycle_lock);
+		if(!present)continue;
+		/* Beginning a run rebuilds whatever changed, with break-before-make,
+		 * the TLB invalidation and the guest VM held out meanwhile. */
+		efi_arm64_cpu_state*state;
+		int error=efi_arm64_cpu_begin_level(domain,level,&state);
+		if(error)return error;
+		efi_arm64_cpu_end(state);
+	}
+	return 0;
+}
+
 int efi_arm64_cpu_bind(efi_execution*image){
 	if(!image||!image->domain)return EINVAL;
 	mutex_lock_uninterruptible(&image->domain->lifecycle_lock);
@@ -237,7 +254,7 @@ static int prepare_level(efi_domain*domain,arm64_stage1_level level){
 		control.r.l.IRGN0=TCR_RGN_WB_WA_CACHE,control.r.l.ORGN0=TCR_RGN_WB_WA_CACHE;
 		control.r.h.IPS=bit_to_tcr_ps(MIN(arm_get_phy_addr_bits(),48));
 		state->initial[ARM64_STAGE1_TCR]=control.value;
-		state->initial[ARM64_STAGE1_MAIR]=UINT64_C(0xff);
+		state->initial[ARM64_STAGE1_MAIR]=EFI_ARM64_FIRMWARE_MAIR;
 		state->initial[ARM64_STAGE1_SCTLR]=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1|ARM64_STAGE1_SCTLR_M|
 			ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_SA;
 		if(level==ARM64_STAGE1_EL2){

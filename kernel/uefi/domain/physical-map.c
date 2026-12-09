@@ -160,7 +160,7 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			efi_memory_descriptor descriptor={0};
 			descriptor.physical_start.uintn=address;
 			descriptor.type=range->type==MEM_MMIO?efi_mmio:efi_reserved_memory_type;
-			descriptor.attribute=range->type==MEM_MMIO?EFI_MEMORY_UC|EFI_MEMORY_XP:EFI_MEMORY_WB;
+			descriptor.attribute=range->type==MEM_MMIO?EFI_MEMORY_UC|EFI_MEMORY_XP:EFI_RAM_CACHE_CAPABILITIES;
 			uint64_t next=end;
 			if(range->type==MEM_FIRMWARE)next=firmware_description(address,end,&descriptor);
 			if(next<=address||next%PAGE_SIZE){
@@ -189,7 +189,7 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			const efi_map_page_snapshot*page=&pages[i];
 			size_t run=1;
 			descriptor.physical_start.uintn=physical;
-			descriptor.attribute=EFI_MEMORY_WB;
+			descriptor.attribute=EFI_RAM_CACHE_CAPABILITIES;
 			if(!image_range&&range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE&&!page->overlaid){
 				while(i+run<count&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
 				descriptor.type=EFI_MAP_HOST_FREE;

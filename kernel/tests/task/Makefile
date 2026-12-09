@@ -47,6 +47,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-translation-selftest.
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-large-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-identity-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-device-window-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-cpu-arch-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
