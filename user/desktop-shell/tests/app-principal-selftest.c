@@ -139,19 +139,19 @@ static int32_t peer_caps(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 
 /* Runs an app principal with granted, then execs the probe; its exit status. */
 static int run_app(uint64_t granted,uint32_t groups){
+	char want[24];
 	char held[16];
 	int status=0;
 	pid_t child;
+	snprintf(want,sizeof(want),"%llu",(unsigned long long)granted);
 	snprintf(held,sizeof(held),"%u",groups);
 	fflush(stdout);
 	if((child=fork())==0){
 		if(desktop_shell_app_principal(granted,groups)<0||
 			getuid()!=WINDOW_SESSION_APP_UID||effective_caps()!=granted||
 			prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)_exit(2);
-		for(unsigned cap=0;cap<64;cap++)
-			if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,cap,0,0)>0)_exit(2);
-		/* Non-ambient grants are intentionally gone after this exec. */
-		char*argv[]={(char*)self,"--probe","0",held,NULL};
+		if(setenv("AUXILIARYOS_APPLICATION_ID","probe",1)<0)_exit(2);
+		char*argv[]={(char*)self,"--probe",want,held,NULL};
 		execv(self,argv);
 		_exit(3);
 	}

@@ -21,7 +21,8 @@ static pid_t terminal_posix_spawn(
 	child=forkpty(master,NULL,NULL,winsize);
 	if(child<0)return -1;
 	if(!child){
-		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,CAP_SYS_ADMIN,0,0)<0)
+		if(setenv("AUXILIARYOS_TERMINAL_ADMIN_CHILD","1",1)<0||
+			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,CAP_SYS_ADMIN,0,0)<0)
 			_exit(126);
 		execvp(path,argv);
 		_exit(127);

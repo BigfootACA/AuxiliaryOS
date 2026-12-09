@@ -39,9 +39,11 @@ int desktop_shell_app_principal(uint64_t granted,uint32_t groups){
 		setresuid(WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID)<0||
 		app_capset(granted)<0)
 		return -1;
-	/* Capabilities are deliberately non-ambient; children get no launch grant. */
-	if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)
-		return -1;
+	/* Ambient bits carry the grant across this one exec; libc clears them. */
+	for(unsigned cap=0;cap<64;cap++)
+		if((granted>>cap&1U)&&
+			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,cap,0,0)<0)
+			return -1;
 	if(granted&&prctl(PR_SET_KEEPCAPS,0,0,0,0)<0)
 		return -1;
 	return 0;
