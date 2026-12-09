@@ -161,9 +161,10 @@ static void node_free(tmpfs_node*n){
 	if((l=list_first(n->children)))do{
 		x=list_next(l);
 		container_val(c,l,tmpfs_node,node);
+		int refs=__atomic_load_n(&c->refcnt,__ATOMIC_ACQUIRE);
 		tmpfs_dir_del(n,c);
 		c->parent=NULL;
-		tmpfs_node_unref(c);
+		if(refs>1)tmpfs_node_unref(c);
 	}while((l=x));
 	hashmap_free(&n->by_name);
 	if(n->pages){
@@ -314,7 +315,9 @@ static void dir_hash_grow(tmpfs_node*dir){
 }
 
 void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n){
+	n->hnode.prev=n->hnode.next=NULL;
 	list_obj_add(&dir->children,&n->node);
+	node_ref(n);
 	dir->child_count++;
 	dir_iter_reset(dir);
 	if(dir->by_name.buckets){
@@ -326,9 +329,11 @@ void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n){
 void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n){
 	list_obj_strip(&dir->children,&n->node);
 	if(dir->child_count>0)dir->child_count--;
-	dir_iter_reset(dir);
 	if(dir->by_name.buckets)
 		hashmap_del(&dir->by_name,&n->hnode,hash_string(n->name));
+	n->hnode.prev=n->hnode.next=NULL;
+	dir_iter_reset(dir);
+	tmpfs_node_unref(n);
 }
 
 tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name){

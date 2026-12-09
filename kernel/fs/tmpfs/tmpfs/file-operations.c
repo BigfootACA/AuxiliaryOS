@@ -399,6 +399,8 @@ static int tmpfs_move(file*fo,file*folder){
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
+	if(fo->alias_of)n=tmpfs_file_node(fo->alias_of);
+	if(folder->alias_of)dir=tmpfs_file_node(folder->alias_of);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
@@ -447,6 +449,16 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 	if(old&&(flags&FILE_RENAME_NOREPLACE)){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
+	}
+	if(old&&old!=n){
+		perm_cred cred;
+		perm_cred_current(&cred);
+		int target_r=file_rename_target_check_cred(
+			&cred,dir->uid,dir->mode,old->uid);
+		if(target_r){
+			spinlock_unlock(&sb->lock);
+			RET(target_r);
+		}
 	}
 	if(flags&FILE_RENAME_EXCHANGE){
 		tmpfs_node*parent=n->parent;
