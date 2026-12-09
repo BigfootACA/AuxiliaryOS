@@ -141,6 +141,20 @@ extern void filesystem_set_mount_restart_expired_test_hook(
 );
 typedef void(*file_create_test_hook)(void*);
 extern void file_create_set_test_hook(file_create_test_hook hook,void*context);
+typedef void(*file_create_conflict_test_hook)(void*);
+extern void file_create_set_conflict_test_hook(
+	file_create_conflict_test_hook hook,void*context
+);
+extern void file_create_run_conflict_test(void);
+extern void file_create_run_failed_test(file*fo);
+typedef void(*file_create_failed_test_hook)(void*,file*);
+extern void file_create_set_failed_test_hook(
+	file_create_failed_test_hook hook,void*context
+);
+typedef void(*file_rename_target_test_hook)(void*);
+extern void file_rename_target_set_test_hook(
+	file_rename_target_test_hook hook,void*context
+);
 extern int filesystem_lookup_mount_checked(const char*path,filesystem**out);
 extern int filesystem_lookup_file_mount(
 	const char*path,struct mount_entry**mount,filesystem**fs,file**alias

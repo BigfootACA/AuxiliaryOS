@@ -147,6 +147,8 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	int r;
 	invalid=!fo||!folder||!name||!name[0]||!sb||!node||!new_dir||node->ino==EXT_ROOT_INO;
 	if(unlikely(invalid))RET(EINVAL);
+	if(fo->alias_of)node=ext_file_node(fo->alias_of);
+	if(folder->alias_of)new_dir=ext_file_node(folder->alias_of);
 	if(new_dir->sb!=sb)RET(EXDEV);
 	mutex_lock(&sb->lock);
 	if(unlikely(sb->read_only)){
@@ -178,6 +180,12 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		if((flags&FILE_RENAME_EXCHANGE)&&(!target||dst.ino!=target->ino)){r=ENOENT;goto out;}
 		if(dst.ino==node->ino)goto out;
 		if((r=ext_node_get(sb,dst.ino,new_dir->ino,name,&victim)))goto out;
+		{
+			perm_cred cred;
+			perm_cred_current(&cred);
+			if((r=file_rename_target_check_cred(
+				&cred,new_dir->uid,new_dir->mode,victim->uid))!=0)goto out;
+		}
 		if(flags&FILE_RENAME_EXCHANGE){
 			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);
 			if(r)goto out;

@@ -18,6 +18,15 @@
 
 static filesystem_mount_move_commit_test_hook mount_move_commit_test_hook;
 static void*mount_move_commit_test_context;
+static file_rename_target_test_hook rename_target_test_hook;
+static void*rename_target_test_context;
+
+void file_rename_target_set_test_hook(
+	file_rename_target_test_hook hook,void*context
+){
+	rename_target_test_hook=hook;
+	rename_target_test_context=context;
+}
 
 void filesystem_set_mount_move_commit_test_hook(
 	filesystem_mount_move_commit_test_hook hook,void*context
@@ -324,6 +333,8 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if(exchange&&target->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(base,from)){r=EINVAL;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan))!=0)goto done;
+	if(rename_target_test_hook)
+		rename_target_test_hook(rename_target_test_context);
 	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
@@ -406,13 +417,18 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		file_unref(fo);
 		RET(EEXIST);
 	}
+	file_create_run_conflict_test();
 	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
 		security_inode_create(parent,name,mode);
 	if(r)return r;
 	if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
 	r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+	file_create_run_failed_test(fo);
 	file_create_end(r?NULL:fo,&fn);
-	if(unlikely(r!=0))RET(r);
+	if(unlikely(r!=0)){
+		if(fo)file_unref(fo);
+		RET(r);
+	}
 	if(unlikely(!fo))RET(EIO);
 	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
 		if(drv->fs_remove)drv->fs_remove(fo);

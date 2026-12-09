@@ -2367,6 +2367,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	list_obj_strip(&ns->mounts,&e->list);
+	if(umount_detach_test_hook)
+		umount_detach_test_hook(umount_detach_test_context);
 	alias=e->alias;
 	e->alias=NULL;
 	release_root=fs&&fs->mount&&

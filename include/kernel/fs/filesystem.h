@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/perm.h>
 #include<kernel/mm/readahead.h>
 #ifdef __cplusplus
 extern "C"{
@@ -403,6 +404,10 @@ struct filesystem{
 	uint64_t mount_id;
 	dev_t dev;
 	uint64_t mount_flags;
+	/* Driver policy flags that remount cannot clear. */
+	uint64_t fixed_flags;
+	/* Flags requested by the mount caller, visible during fs_mount(). */
+	uint64_t request_flags;
 	bool mount_readonly;
 	/* A plain remount made the superblock read-only for every mount. */
 	bool fs_readonly;
@@ -436,6 +441,8 @@ struct file{
 	bool positional_io;
 	/* Opened through a read-only filesystem URL view. */
 	bool url_view;
+	/* Driver-owned userdata allocated by a non-alias open. */
+	bool driver_owned;
 	/* Object-independent notification after refcnt is decremented. */
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
@@ -478,6 +485,9 @@ struct file{
 #define HAVE_file
 
 extern uint64_t file_mount_flags(const file*fo);
+extern uint64_t filesystem_mount_flags(file*fo);
+extern int file_mapping_policy(file*fo,file_flag access);
+extern void file_mapping_invalidate_mount(filesystem*fs,uint64_t mount_id);
 /* Hold a mount writer slot across a check and its filesystem mutation. */
 extern int file_mount_writer_get(file *fo);
 extern void file_mount_writer_put(file *fo);
@@ -720,6 +730,10 @@ extern int file_link(file*source,file*parent,const char*name);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);
+extern int file_rename_target_check_cred(
+	const perm_cred*cred,uid_t folder_uid,mode_t folder_mode,uid_t target_uid
+);
+extern int file_rename_target_check(file*folder,file*target);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 /* An optional page result owns a reference that the caller must release. */
 extern int file_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);

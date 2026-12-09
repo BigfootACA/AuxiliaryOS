@@ -128,6 +128,9 @@ extern int p9_rpc(
 extern uint32_t p9_alloc_fid(p9_transport*transport);
 extern void p9_file_init_mount_clone(p9_file*file,p9_super*super,uint32_t fid);
 extern bool p9_file_owns_fid(const p9_file*file);
+#ifdef CONFIG_FULL_SELFTEST
+extern int p9_test_rename_flags(unsigned flags);
+#endif
 
 extern int p9_super_mount(filesystem*fs,file*root);
 extern int p9_super_umount(filesystem*fs);

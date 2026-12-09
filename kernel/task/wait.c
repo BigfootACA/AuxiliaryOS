@@ -461,6 +461,16 @@ int wait_queue_wait_guarded_irqsave_timeout(
 	spinlock_unlock_irqrestore(guard,*flags);
 	schedule();
 	*flags=spinlock_lock_irqsave(guard);
+	/*
+	 * A normal completion wake removes the timeout through the run-queue
+	 * path. A timeout wake can leave the deadline recorded if the task was
+	 * resumed without that helper; clear it while the guard is held so the
+	 * task cannot later wake against a stale deadline.
+	 */
+	sched_lock_acquire();
+	sched_timed_remove_locked(t);
+	t->wake_at=0;
+	sched_lock_release();
 	if(signal_pending(t))return EINTR;
 	if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 	return 0;

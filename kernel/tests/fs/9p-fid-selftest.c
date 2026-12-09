@@ -11,6 +11,8 @@ static int selftest(void){
 	p9_file_init_mount_clone(&cloned,&super,8);
 	if(cloned.super!=&super||cloned.fid!=8||cloned.root||
 		!p9_file_owns_fid(&cloned)||p9_file_owns_fid(&root))return EIO;
+	if(p9_test_rename_flags(FILE_RENAME_NOREPLACE)!=ENOTSUP||
+		p9_test_rename_flags(FILE_RENAME_EXCHANGE)!=EINVAL)return EIO;
 	log_debug("9p cloned mount root owns and releases its fid");
 	return 0;
 }

@@ -713,9 +713,11 @@ static int p9_rename_file(file*fo,file*folder,const char*name,file*target,unsign
 	file*old_parent_file=NULL;
 	int r;
 	(void)target;
+	if(flags&FILE_RENAME_NOREPLACE)RET(ENOTSUP);
 	if(flags)RET(EINVAL);
 	if(unlikely(!fo||!folder||!name||!state))RET(EINVAL);
 	if(unlikely(state->root))RET(EBUSY);
+	if(target&&(r=file_rename_target_check(folder,target))!=0)RET(r);
 	CHKRET(mutex_lock(&state->super->rename_lock));
 	old_parent=fo->parent?fo->parent->userdata:NULL;
 	new_parent=folder->userdata;
@@ -732,6 +734,15 @@ static int p9_rename_file(file*fo,file*folder,const char*name,file*target,unsign
 	if(old_parent_file)file_unref(old_parent_file);
 	return r;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int p9_test_rename_flags(unsigned flags){
+	p9_super super={0};
+	p9_file state={.super=&super},parent={.super=&super};
+	file source={.userdata=&state},folder={.userdata=&parent};
+	return p9_rename_file(&source,&folder,"test",NULL,flags);
+}
+#endif
 
 static int p9_move_file(file*fo,file*folder){
 	if(unlikely(!fo))RET(EINVAL);

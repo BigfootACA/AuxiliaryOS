@@ -441,3 +441,31 @@ int file_may_delete(file*dir,file*fo){
 	file_perm_fini(&d);
 	return r;
 }
+
+int file_rename_target_check(file*folder,file*target){
+	file_perm d,f;
+	perm_cred cred;
+	int r;
+	if(!folder||!target)return EINVAL;
+	perm_cred_current(&cred);
+	if(perm_capable(&cred,NS_CAP_FOWNER))return 0;
+	if((r=file_get_perm(folder,&d)))return r;
+	if(d.mode&S_ISVTX){
+		if((r=file_get_perm(target,&f)))goto out;
+		if(cred.uid!=f.uid&&cred.uid!=d.uid)r=EPERM;
+		file_perm_fini(&f);
+	}
+out:
+	file_perm_fini(&d);
+	return r;
+}
+
+int file_rename_target_check_cred(
+	const perm_cred*cred,uid_t folder_uid,mode_t folder_mode,uid_t target_uid
+){
+	if(!cred)return EINVAL;
+	if(perm_capable(cred,NS_CAP_FOWNER))return 0;
+	if((folder_mode&S_ISVTX)&&cred->uid!=target_uid&&cred->uid!=folder_uid)
+		return EPERM;
+	return 0;
+}
