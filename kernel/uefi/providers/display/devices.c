@@ -1,17 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"display-private.h"
-#include<kernel/core/cmdline.h>
-
-static bool framebuffer_mirror;
-
-/* Some loaders write FrameBufferBase without checking PixelBltOnly. */
-REGISTER_CMDLINE(efi_framebuffer_mirror){
-	.key="efi_framebuffer_mirror",
-	.type=cmd_cb_bool,
-	.target.boolean=&framebuffer_mirror,
-	.val_len=sizeof(framebuffer_mirror),
-};
 
 static const efi_guid display_path_guid={0x529C5362,0x64C0,0x4C85,{0xB1,0x1A,0xF4,0xAE,0xD9,0x84,0x13,0x6C}};
 
@@ -23,8 +12,11 @@ void efi_display_mirror(efi_display_device*device){
 		.mode=device->surface?(uint32_t)device->current:UINT32_MAX,
 		.info=(void*)(device->backing+offsetof(efi_display_backing,info)),
 		.size=sizeof(backing->info),
-		.fb_base.uintn=device->surface&&device->linear_framebuffer?mm_pinned_phys(device->region->memory):0,
-		.fb_size=device->surface&&device->linear_framebuffer?device->size:0,
+		/* Always the buffer the worker presents: Windows' boot library
+		 * clears FrameBufferBase without checking PixelBltOnly, so a GOP
+		 * without one sends it writing over physical address 0. */
+		.fb_base.uintn=device->surface?mm_pinned_phys(device->region->memory):0,
+		.fb_size=device->surface?device->size:0,
 	};
 }
 
@@ -42,7 +34,6 @@ int efi_display_publish(efi_display_state*state,const display_record*record,efi_
 		return ENODEV;
 	}
 	device->native_framebuffer=display_endpoint_handoff_supported(device->endpoint);
-	device->linear_framebuffer=device->native_framebuffer||framebuffer_mirror;
 	efi_status status=efi_domain_allocate_owned(state->domain,efi_bs_data,1,VM_READ|VM_WRITE,&device->backing);
 	if(status!=EFI_SUCCESS){
 		display_endpoint_put(device->endpoint);

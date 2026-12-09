@@ -78,10 +78,9 @@ typedef struct efi_display_device{
 	bool edid_dirty;
 	bool guest_override_valid;
 	bool override_checked;
-	bool native_framebuffer;
-	/* The GOP exposes its buffer: native scanout, or a mirror the worker
+	/* The GOP buffer is the scanout itself, not a mirror the worker
 	 * presents until ExitBootServices. */
-	bool linear_framebuffer;
+	bool native_framebuffer;
 }efi_display_device;
 
 typedef struct efi_display_state{

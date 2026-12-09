@@ -100,10 +100,9 @@ static void framebuffer_map_test(efi_domain*domain,efi_display_device*device){
 			if(base>=start&&base-start<map[i].pages*PAGE_SIZE)descriptor=&map[i];
 			if(i&&map[i-1].physical_start.uintn+map[i-1].pages*PAGE_SIZE>start)ordered=false;
 		}
-		efi_memory_type expected=device->native_framebuffer?efi_reserved_memory_type:efi_loader_data;
-		check(descriptor&&descriptor->type==expected&&(descriptor->attribute&EFI_MEMORY_WB)&&
+		check(descriptor&&descriptor->type==efi_reserved_memory_type&&(descriptor->attribute&EFI_MEMORY_WB)&&
 			(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&(EFI_MEMORY_RO|EFI_MEMORY_RP|EFI_MEMORY_RUNTIME)),
-			"native scanout is reserved and BLT-only scratch is LoaderData, both writable cacheable and non-executable");
+			"every published framebuffer is reserved, writable cacheable and non-executable");
 		check(ordered,"framebuffer overlay keeps physical map descriptors ordered and disjoint");
 	}
 	free(map);
@@ -324,8 +323,10 @@ static void isolated_test(void){
 	if(!check(va&&vb,"same display endpoint publishes private GOP views"))goto done;
 	efi_display_backing*initial=(void*)mm_phys_to_virt(va->backing);
 	efi_display_device_path*path=(void*)initial->path;
-	check(initial->mode.mode==0&&initial->info.width==4&&!initial->mode.fb_size&&!initial->mode.fb_base.uintn&&va->region&&
-		initial->info.format==PIXEL_BLT_ONLY,"a backend without native framebuffer handoff advertises a complete BLT-only GOP mode");
+	check(initial->mode.mode==0&&initial->info.width==4&&va->region&&
+		initial->mode.fb_base.uintn==mm_pinned_phys(va->region->memory)&&initial->mode.fb_size==4U*4U*4U&&
+		initial->info.format==PIXEL_BGRA8888,
+		"a backend without native framebuffer handoff still publishes its presented buffer as a linear framebuffer");
 	check(path->header.type==HARDWARE_DEVICE_PATH&&path->header.sub_type==HW_VENDOR_DP&&
 		path->header.length==sizeof(*path)&&path->endpoint==va->record.id&&
 		path->bus_address==va->record.bus_address&&path->bus_length==va->record.bus_length&&
@@ -379,8 +380,9 @@ static void isolated_test(void){
 	args[1]=1;
 	args[2]=args[3]=0;
 	check(!efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_SET_MODE,args)&&public->protocol.mode==(void*)1&&
-		!public->mode.fb_base.uintn&&!public->mode.fb_size&&public->info.format==PIXEL_BLT_ONLY,
-		"mode patches remain writable without inventing a native framebuffer address");
+		public->mode.fb_base.uintn==mm_pinned_phys(va->region->memory)&&public->mode.fb_size==2U*2U*4U&&
+		public->info.format==PIXEL_BGRA8888,
+		"SetMode republishes the real framebuffer over a patched mode, never address 0");
 	(void)mm_copy_from_user(a->mm,&readback,pa,sizeof(readback));
 	check(!readback,"successful SetMode clears its visible framebuffer to black");
 	fixture->fail_mode=true;

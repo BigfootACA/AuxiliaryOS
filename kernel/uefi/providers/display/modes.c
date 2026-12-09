@@ -23,7 +23,6 @@ static efi_status query_mode(efi_display_state*state,efi_display_device*device,c
 	efi_graphics_output_mode_information info;
 	size_t ignored;
 	if(display_endpoint_mode_get(device->endpoint,args[1],&mode)||!mode_info(&mode,&info,&ignored))return EFI_DEVICE_ERROR;
-	if(!device->linear_framebuffer)info.format=PIXEL_BLT_ONLY;
 	uintn_t buffer=0,size=sizeof(info);
 	efi_status status=efi_domain_allocate_pool(state->domain,efi_bs_data,sizeof(info),&buffer);
 	if(status!=EFI_SUCCESS)return status;
@@ -41,7 +40,6 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 	efi_graphics_output_mode_information info;
 	size_t size=0,maximum=0;
 	if(display_endpoint_mode_get(device->endpoint,index,&mode)||!mode_info(&mode,&info,&size))return EFI_UNSUPPORTED;
-	if(!device->linear_framebuffer)info.format=PIXEL_BLT_ONLY;
 	for(size_t i=0;i<device->record.mode_count;i++){
 		display_mode item;
 		efi_graphics_output_mode_information ignored;
@@ -52,7 +50,7 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 	if(!device->region){
 		/* A published buffer outlives Boot Services and is mapped by the OS as
 		 * a device buffer. LoaderData would let its page allocator reuse it. */
-		efi_memory_type type=device->linear_framebuffer?efi_reserved_memory_type:efi_loader_data;
+		efi_memory_type type=efi_reserved_memory_type;
 		/* Scanout engines often fetch through 32-bit addresses only. */
 		efi_status status=device->native_framebuffer?
 			efi_domain_allocate_region_below(state->domain,type,maximum,VM_READ|VM_WRITE,UINT32_MAX,&device->region):
