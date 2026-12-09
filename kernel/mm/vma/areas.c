@@ -1184,6 +1184,8 @@ int populate_shared_file_page_locked(
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;
+	/* The PTE now owns the reference acquired for this mapping. */
+	p=NULL;
 	r=0;
 	put:
 	if(p&&page_ref_dec(p)==0)free_page(p);

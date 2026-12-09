@@ -120,11 +120,25 @@ static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned
 			}
 			goto retry;
 		}
-		errno=0;
-		void*data=user_page_kaddr_locked(mm,area,va,write);
+		void*data=NULL;
+		spinlock_unlock(&mm->lock);
+		error=mm_user_page_kaddr(mm,va,write,&data);
+		if(error){
+			spinlock_lock(&mm->lock);
+			if(sparse&&error==EFAULT){
+				error=0;
+				goto captured;
+			}
+			break;
+		}
+		area=find_area_locked(mm,va);
+		if(!area){
+			error=EFAULT;
+			break;
+		}
 		if(!data||(area->flags&VM_PFNMAP)){
-			if(sparse&&(data||errno==EFAULT||!errno))goto captured;
-			error=!data?(errno?:EFAULT):EFAULT;
+			if(sparse)goto captured;
+			error=EFAULT;
 			break;
 		}
 		entry->physical=mm_virt_to_phys((uintn_t)data);

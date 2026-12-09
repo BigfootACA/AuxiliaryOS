@@ -99,6 +99,7 @@ extern void test_realloc(void);
 extern void test_reclaim_watermarks(void);
 extern void test_shared_file_mapping(void);
 extern void test_external_file_mapping(void);
+extern void test_shared_unmappable_file_sleep(void);
 extern void test_shared_mm_reclaim_pin(void);
 extern void test_slab(void);
 extern void test_small_slab_capacity(void);

@@ -31,6 +31,7 @@ static int mm_self_test(void){
 	if(cmdline_lookup("mm_filemap_only")>=0){
 		test_file_reclaim();
 		test_shared_file_mapping();
+		test_shared_unmappable_file_sleep();
 		test_file_mapping_invalidation();
 		test_file_mapping_fork_invalidation();
 		test_managed_file_mapping();
@@ -74,6 +75,7 @@ static int mm_self_test(void){
 	test_file_reclaim();
 	test_shared_file_mapping();
 	test_external_file_mapping();
+	test_shared_unmappable_file_sleep();
 	test_file_mapping_invalidation();
 	test_file_mapping_fork_invalidation();
 	test_managed_file_mapping();

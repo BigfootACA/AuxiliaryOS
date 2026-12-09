@@ -690,17 +690,9 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	return policy;
 }
 
-static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
-	uintptr_t source=0;
-	size_t length;
-	off_t offset;
-	if(unlikely(!a||!a->backing))return NULL;
-	offset=a->offset+(off_t)(va-a->start);
-	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
-	if(has_bit(a->prot,VM_EXEC)&&
-		file_mapping_policy(a->backing,FILE_EXEC)!=0)return NULL;
-	return file_map(a->backing,&source,offset,length,access)==0?
-		(void*)source:NULL;
+static bool user_page_needs_file_map(const vm_area*a){
+	return a&&a->backing&&(has_bit(a->flags,VM_PFNMAP)||
+		(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing)));
 }
 
 /*
@@ -714,11 +706,9 @@ static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
 void*user_page_kaddr_locked(
 	mm_struct*mm,vm_area*a,uintn_t addr,bool write
 ){
-	file_flag access=FILE_READ;
 	uint8_t lvl;
 	table_desc*d;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if(write&&a&&has_bit(a->flags,VM_SHARED))access|=FILE_WRITE;
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
@@ -727,9 +717,10 @@ void*user_page_kaddr_locked(
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
 				return NULL;
 		}
-		if(a&&a->backing&&(has_bit(a->flags,VM_PFNMAP)||
-			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))
-			return user_pfn_file_kaddr(a,va,access);
+		if(user_page_needs_file_map(a)){
+			errno=EAGAIN;
+			return NULL;
+		}
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
 	if(!a)return NULL;
@@ -745,10 +736,81 @@ void*user_page_kaddr_locked(
 	int error=populate_page_locked(mm,a,va,NULL);
 	if(error)EPRET(error);
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
-	if(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
-		(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))
-		return user_pfn_file_kaddr(a,va,access);
+	if(user_page_needs_file_map(a)){
+		errno=EAGAIN;
+		return NULL;
+	}
 	return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
+}
+
+/* Return a user page address while keeping mm->lock held on success. */
+int mm_user_page_kaddr(
+	mm_struct*mm,uintn_t addr,bool write,void**out
+){
+	uint32_t permissions=write?VM_WRITE:VM_READ;
+	if(!out)RET(EINVAL);
+	*out=NULL;
+	for(unsigned attempt=0;attempt<FILE_FAULT_READ_ATTEMPTS;attempt++){
+		int r=prepare_user_access(mm,addr,permissions);
+		if(r)return r;
+		spinlock_lock(&mm->lock);
+		vm_area*a=find_area_locked(mm,addr);
+		uintn_t va=round_down(addr,PAGE_SIZE);
+		if(!a||!area_has_permissions(a,permissions)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		if(user_page_needs_file_map(a)){
+			if(!page_present_locked(mm,va)){
+				r=populate_shared_file_page_locked(mm,a,va);
+				if(r){
+					spinlock_unlock(&mm->lock);
+					if(r==EAGAIN)continue;
+					return r;
+				}
+				a=find_area_locked(mm,addr);
+				if(!a||!page_present_locked(mm,va)){
+					spinlock_unlock(&mm->lock);
+					continue;
+				}
+			}
+			file*backing=file_ref(a->backing);
+			uintn_t area_start=a->start,area_end=a->end;
+			off_t area_offset=a->offset;
+			uint32_t area_prot=a->prot,area_flags=a->flags;
+			uint64_t generation=mm->map_generation;
+			off_t offset=area_offset+(off_t)(va-area_start);
+			size_t length=MIN(PAGE_SIZE,(size_t)(area_end-va));
+			spinlock_unlock(&mm->lock);
+			uintptr_t source=0;
+			r=file_map(backing,&source,offset,length,write?FILE_WRITE:FILE_READ);
+			spinlock_lock(&mm->lock);
+			a=find_area_locked(mm,addr);
+			if(!r&&a&&a->backing==backing&&a->start==area_start&&
+				a->end==area_end&&a->offset==area_offset&&
+				a->prot==area_prot&&a->flags==area_flags&&
+				mm->map_generation==generation&&page_present_locked(mm,va)){
+				*out=(void*)source;
+				file_unref(backing);
+				return 0;
+			}
+			file_unref(backing);
+			spinlock_unlock(&mm->lock);
+			if(!r)r=EAGAIN;
+			if(r==EAGAIN)continue;
+			return r;
+		}
+		void*k=user_page_kaddr_locked(mm,a,addr,write);
+		if(k){
+			*out=k;
+			return 0;
+		}
+		r=errno?errno:EFAULT;
+		spinlock_unlock(&mm->lock);
+		if(r==EAGAIN)continue;
+		return r;
+	}
+	RET(EAGAIN);
 }
 
 int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
@@ -758,15 +820,8 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 	int r;
 	if(unlikely(!mm||!src))RET(EINVAL);
 	while(done<len){
-		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
-		spinlock_lock(&mm->lock);
+		if(unlikely((r=mm_user_page_kaddr(mm,addr+done,true,&k))))RET(r);
 		a=find_area_locked(mm,addr+done);
-		k=a&&has_bit(a->prot,VM_WRITE)?
-			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
-		if(unlikely(!k)){
-			spinlock_unlock(&mm->lock);
-			RET(EFAULT);
-		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memcpy(k+((addr+done)%PAGE_SIZE),src+done,chunk);
 		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
@@ -784,15 +839,8 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 	int r;
 	if(unlikely(!mm))RET(EINVAL);
 	while(done<len){
-		if(unlikely((r=prepare_user_access(mm,addr+done,VM_WRITE))))RET(r);
-		spinlock_lock(&mm->lock);
+		if(unlikely((r=mm_user_page_kaddr(mm,addr+done,true,&k))))RET(r);
 		a=find_area_locked(mm,addr+done);
-		k=a&&has_bit(a->prot,VM_WRITE)?
-			user_page_kaddr_locked(mm,a,addr+done,true):NULL;
-		if(unlikely(!k)){
-			spinlock_unlock(&mm->lock);
-			RET(EFAULT);
-		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memzero(k+((addr+done)%PAGE_SIZE),chunk);
 		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
@@ -820,14 +868,9 @@ static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t 
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
-		if(unlikely((r=prepare_user_access(mm,src+done,permissions))))RET(r);
-		// the source has to be inside a readable region
-		spinlock_lock(&mm->lock);
+		if(unlikely((r=mm_user_page_kaddr(mm,src+done,false,&k))))RET(r);
 		a=find_area_locked(mm,src+done);
-		if (unlikely(!a || !area_has_permissions(a, permissions)))
-			k = NULL;
-		else k=user_page_kaddr_locked(mm,a,src+done,false);
-		if(unlikely(!k)){
+		if(unlikely(!a||!area_has_permissions(a,permissions))){
 			spinlock_unlock(&mm->lock);
 			RET(EFAULT);
 		}
@@ -855,15 +898,6 @@ int mm_copy_from_user_nofault_locked(
 		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
 			RET(EFAULT);
 		}
-		if(unlikely(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
-			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))){
-			k=user_pfn_file_kaddr(a,src+done,FILE_READ);
-			if(!k)RET(EFAULT);
-			chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
-			memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
-			done+=chunk;
-			continue;
-		}
 		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
 		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
 			RET(EAGAIN);
@@ -886,18 +920,12 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 }
 
 int mm_fault_in_user(mm_struct*mm,uintn_t addr,bool write){
-	uint32_t permissions=write?VM_WRITE:VM_READ;
-	int r;
 	if(unlikely(!mm))RET(EINVAL);
 	if(unlikely(addr<VIRT_USER_START||addr>=VIRT_USER_END))RET(EFAULT);
-	r=prepare_user_access(mm,addr,permissions);
-	if(r)return r;
-	spinlock_lock(&mm->lock);
-	vm_area*a=find_area_locked(mm,addr);
-	bool ready=a&&area_has_permissions(a,permissions)&&
-		user_page_kaddr_locked(mm,a,addr,write);
-	spinlock_unlock(&mm->lock);
-	return ready?0:EFAULT;
+	void*k=NULL;
+	int r=mm_user_page_kaddr(mm,addr,write,&k);
+	if(!r)spinlock_unlock(&mm->lock);
+	return r;
 }
 
 int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
@@ -924,15 +952,8 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	if(unlikely(dst<VIRT_USER_START||dst+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(dst+len<dst))RET(EFAULT);
 	while(done<len){
-		if(unlikely((r=prepare_user_access(mm,dst+done,VM_WRITE))))RET(r);
-		spinlock_lock(&mm->lock);
+		if(unlikely((r=mm_user_page_kaddr(mm,dst+done,true,&k))))RET(r);
 		a=find_area_locked(mm,dst+done);
-		if(unlikely(!a||!has_bit(a->prot,VM_WRITE)))k=NULL;
-		else k=user_page_kaddr_locked(mm,a,dst+done,true);
-		if(unlikely(!k)){
-			spinlock_unlock(&mm->lock);
-			RET(EFAULT);
-		}
 		chunk=MIN(len-done,PAGE_SIZE-((dst+done)%PAGE_SIZE));
 		memcpy(k+((dst+done)%PAGE_SIZE),src+done,chunk);
 		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
@@ -964,19 +985,9 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 		uintn_t at=src+done;
 		size_t chunk=MIN(len-done,PAGE_SIZE-at%PAGE_SIZE),n;
 		const char*from,*nul;
-		vm_area*a;
 		void*k;
 		if(unlikely(at<src||at<VIRT_USER_START||at>=VIRT_USER_END))RET(EFAULT);
-		if(unlikely((r=prepare_user_access(mm,at,VM_READ))))RET(r);
-		spinlock_lock(&mm->lock);
-		a=find_area_locked(mm,at);
-		if (unlikely(!a || !area_has_permissions(a, VM_READ)))
-			k = NULL;
-		else k=user_page_kaddr_locked(mm,a,at,false);
-		if(unlikely(!k)){
-			spinlock_unlock(&mm->lock);
-			RET(EFAULT);
-		}
+		if(unlikely((r=mm_user_page_kaddr(mm,at,false,&k))))RET(r);
 		from=(const char*)k+at%PAGE_SIZE;
 		nul=memchr(from,0,chunk);
 		n=nul?(size_t)(nul-from)+1:chunk;
