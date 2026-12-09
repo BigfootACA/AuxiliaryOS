@@ -398,10 +398,12 @@ static int enumerate_children(i2c_adapter*adap){
 			if(errno)return errno;
 			return EIO;
 		}
+	#ifdef CONFIG_FULL_SELFTEST
 		if(enumerate_test_hold_owner){
 			client->owned_users=1;
 			client->dev=(device*)1;
 		}
+	#endif
 	}while((off=fdt_next_subnode(f,off))>=0);
 	return 0;
 }
