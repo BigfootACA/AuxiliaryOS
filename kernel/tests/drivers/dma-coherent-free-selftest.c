@@ -748,6 +748,53 @@ out:
 	return r;
 }
 
+/*
+ * A long-lived buffer view only pins CPU pages.  The EFI handoff must still be
+ * able to tear the device translations down, as dma_handoff_stop() does, while
+ * a scanout buffer's view is held.
+ */
+static int buffer_view_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_buffer_view *view = NULL;
+	int r = EIO;
+
+	test->size = 3 * PAGE_SIZE;
+	test->cpu = dma_alloc_noncontiguous(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma != UINT64_MAX &&
+		      dma_is_coherent_allocation(dev, test->dma, test->size),
+		"scattered buffer owns an IOMMU translation for the view fixture");
+	memset(test->cpu, 0x6b, test->size);
+	require(test, !dma_buffer_acquire(dev, test->cpu, test->dma, test->size, &view) && view,
+		"a buffer view pins the exact owned allocation");
+	require(test, dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) == EBUSY &&
+		      dma_is_coherent_allocation(dev, test->dma, test->size),
+		"a live buffer view still refuses retirement of the allocation");
+	__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+	require(test, !dma_shutdown_unmap(dev),
+		"a live buffer view does not block the handoff DMA shutdown");
+	require(test, iommu_iova_to_phys_device(dev, test->dma) == UINT64_MAX,
+		"handoff shutdown removed the IOMMU translations under the live view");
+	require(test, ((uint8_t *)view->cpu)[0] == 0x6b &&
+		      ((uint8_t *)view->cpu)[test->size - 1] == 0x6b,
+		"the view keeps the CPU pages after the translations are gone");
+	require(test, dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) == EBUSY,
+		"the allocation is still pinned by the view after shutdown");
+	dma_buffer_put(view);
+	view = NULL;
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"the allocation retires once the last view is dropped");
+	test->cpu = NULL;
+	require(test, !dma_device_has_mappings(dev) && !dma_cleanup_failed_coherent(dev),
+		"no native DMA ownership remains after the view and allocation are gone");
+	r = 0;
+out:
+	if (view)
+		dma_buffer_put(view);
+	__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+	return r;
+}
+
 static int pending_mapper(void *arg)
 {
 	struct coherent_test *test = arg;
@@ -1762,6 +1809,10 @@ static int coherent_run(unsigned int mode)
 		goto out;
 	}
 #endif
+	if (mode == 22) {
+		r = buffer_view_case(test);
+		goto out;
+	}
 	if (test->scattered) {
 		r = noncontiguous_case(test);
 		goto out;
@@ -1962,7 +2013,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 21; mode++) {
+	for (unsigned int mode = 0; mode <= 22; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

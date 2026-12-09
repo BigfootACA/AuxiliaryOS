@@ -79,6 +79,8 @@ struct dma_coherent_mapping{
 	bool closing;
 	bool busy;
 	unsigned int map_inflight;
+	/* dma_buffer_acquire() views: CPU page pins, not IOMMU map changes. */
+	unsigned int views;
 	size_t unmapped;
 	dma_coherent_alias *aliases;
 	dma_coherent_mapping*next;
@@ -304,6 +306,18 @@ static void dma_coherent_map_end(dma_coherent_mapping *pin)
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 }
 
+static void dma_buffer_view_end(dma_coherent_mapping *owner)
+{
+	uintn_t flags;
+
+	if (!owner)
+		return;
+	flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	assert(owner->views);
+	owner->views--;
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+}
+
 int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer_view**out){
 	dma_coherent_mapping*mapping;
 	dma_buffer_view*view;
@@ -318,8 +332,8 @@ int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer
 		if(mapping->dev==dev&&mapping->cpu==cpu&&mapping->dma==dma&&size<=mapping->size){
 			r=EBUSY;
 			if(mapping->closing||mapping->busy)break;
-			if(mapping->map_inflight==UINT_MAX){r=EOVERFLOW;break;}
-			mapping->map_inflight++;
+			if(mapping->views==UINT_MAX){r=EOVERFLOW;break;}
+			mapping->views++;
 			view->owner=mapping;
 			view->cpu=cpu,view->size=size,view->refs=1;
 			view->uncached=mapping->uncached;
@@ -345,7 +359,7 @@ void dma_buffer_get(dma_buffer_view*view){
 
 void dma_buffer_put(dma_buffer_view*view){
 	if(!view||__atomic_sub_fetch(&view->refs,1U,__ATOMIC_ACQ_REL))return;
-	dma_coherent_map_end(view->owner);
+	dma_buffer_view_end(view->owner);
 	free(view->pages);
 	free(view);
 }
@@ -1791,7 +1805,7 @@ int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dm
 		return ENOENT;
 	}
 	mapping->closing = true;
-	if (mapping->busy || mapping->map_inflight || mapping->aliases) {
+	if (mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return EBUSY;
 	}
@@ -1815,7 +1829,7 @@ int dma_cleanup_failed_coherent(device *dev)
 			spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 			return 0;
 		}
-		if (mapping->busy || mapping->map_inflight || mapping->aliases) {
+		if (mapping->busy || mapping->map_inflight || mapping->views || mapping->aliases) {
 			spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 			return EBUSY;
 		}
