@@ -110,6 +110,45 @@ static void expect_panic(void(*operation)(void),const char*reason){
 	printf("expected panic: %s\n",panic_message);
 }
 static void scan(void){efi_runtime_fill_fdt();mm_scan_memory_uefi();}
+static void unsorted_map(void){
+	setup(true,2);
+	descriptors[0].physical_start.uintn=0x1004000;
+	descriptors[1].physical_start.uintn=0x1000000;
+	efi_runtime_fill_fdt();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	assert(efi_rt.map.map[0].physical_start.uintn==0x1004000);
+	assert(efi_rt.map.map[1].physical_start.uintn==0x1000000);
+	puts("unsorted EFI memory map: accepted without reordering");
+}
+static void map_validation(void){
+	setup(false,1);
+	assert(!fdt_setprop_u32(tree,fdt_path_offset(tree,"/chosen"),
+		"linux,uefi-mmap-size",sizeof(*descriptors)-1));
+	expect_panic(scan,"memory map unavailable");
+	setup(false,1);
+	assert(!fdt_setprop_u32(tree,fdt_path_offset(tree,"/chosen"),
+		"linux,uefi-mmap-desc-size",0));
+	expect_panic(scan,"memory map unavailable");
+	setup(false,1);
+	assert(!fdt_setprop_u32(tree,fdt_path_offset(tree,"/chosen"),
+		"linux,uefi-mmap-desc-size",sizeof(*descriptors)-1));
+	expect_panic(scan,"memory map unavailable");
+	setup(false,1);
+	descriptors[0].pages=UINT64_MAX;
+	expect_panic(scan,"memory map unavailable");
+	setup(false,1);
+	descriptors[0].physical_start.uintn=PHY_ADDR_MAX&~(PAGE_SIZE-1);
+	descriptors[0].pages=2;
+	expect_panic(scan,"memory map unavailable");
+	setup(false,2);
+	descriptors[1].physical_start=descriptors[0].physical_start;
+	expect_panic(scan,"memory map unavailable");
+	setup(false,2);
+	descriptors[0].pages=2;
+	descriptors[1].physical_start.uintn=descriptors[0].physical_start.uintn+PAGE_SIZE;
+	expect_panic(scan,"memory map unavailable");
+	puts("EFI memory map validation: malformed shape, overflow and overlap rejected");
+}
 static int reject_fdt_reservation(const memory_map*item){
 	if(item&&(refused_name?!strcmp(item->name,refused_name):item->base==0x1004000)){
 		reserver_calls++;return ENOMEM;
@@ -323,6 +362,8 @@ int main(int argc,char**argv){
 		for(unsigned i=0;i<4;i++)descriptors[i].type=(efi_memory_type)(efi_loader_code+i);
 		if(!strcmp(argv[1],"runtime")){valid_rt=false;import_and_allocate();}
 		else if(!strcmp(argv[1],"mapping")){mapping_failure=(uintptr_t)&rt;import_and_allocate();}
+		else if(!strcmp(argv[1],"unsorted"))unsorted_map();
+		else if(!strcmp(argv[1],"map-validation"))map_validation();
 		else if(!strcmp(argv[1],"fragmentation")){setup(false,MEM_MAP_MAX+20);expect_panic(scan,"normalization failed");}
 		else if(!strcmp(argv[1],"loadfile"))retained_initrd(true);
 		else if(!strcmp(argv[1],"file"))retained_initrd(false);

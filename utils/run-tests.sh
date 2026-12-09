@@ -147,7 +147,7 @@ VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
-VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
+VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
@@ -213,7 +213,7 @@ compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
 gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend regedit
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
-memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
+memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
@@ -2344,6 +2344,18 @@ if group_selected bootmgrd;then
 			echo "FAIL $source"
 			cat "$LOGDIR/$source.log"
 			FAILURES=$((FAILURES+1))
+		fi
+		if [ "$source" = test-uefi-memory ];then
+			for scenario in map-validation unsorted;do
+				TESTS=$((TESTS+1))
+				if "$LOGDIR/$source" "$scenario" >>"$LOGDIR/$source.log" 2>&1;then
+					say "  ok   $source $scenario"
+				else
+					echo "FAIL $source $scenario"
+					tail -30 "$LOGDIR/$source.log"
+					FAILURES=$((FAILURES+1))
+				fi
+			done
 		fi
 	done
 	TESTS=$((TESTS+1))
@@ -4705,6 +4717,7 @@ fi
 # image at its PE entry point instead of the linux one
 run_uefi_case "uefi" "loglevel=6 $KERNEL"
 run_uefi_case "uefi-smp4" "loglevel=7 driver_selftest=arm64-secondary kernel_only_test" 4
+run_uefi_case "uefi-fdt-loader" "loglevel=6 driver_selftest=uefi-fdt-loader kernel_only_test"
 
 # ---------------------------------------------------------------- behaviour
 say ""
@@ -4977,6 +4990,11 @@ if [ -f "$LOGDIR/uefi-smp4.log" ];then
 	expect_in "uefi-smp4" "$LOGDIR/uefi-smp4.log" \
 		'secondary handoff isolated=1 published=1 online=4' \
 		"firmware starts all CPUs through an isolated published handoff"
+fi
+if [ -f "$LOGDIR/uefi-fdt-loader.log" ];then
+	expect_in "uefi-fdt-loader" "$LOGDIR/uefi-fdt-loader.log" \
+		'UEFI FDT loader self test done: [1-9][0-9]* passed, 0 failed' \
+		"the UEFI loader rejects invalid and overlong explicit device tree paths"
 fi
 
 if group_selected poweroff;then
