@@ -15,6 +15,18 @@ void mm_clone_test_set_mapping_hooks(completion*entered,completion*release){
 	clone_mapping_entered=entered;
 	clone_mapping_release=release;
 }
+#ifdef CONFIG_MM_SELFTEST
+static completion*user_access_unlocked;
+static completion*user_access_resume;
+static bool *nofault_lock_probe;
+void mm_user_access_test_set_hooks(completion*unlocked,completion*resume){
+	user_access_unlocked=unlocked;
+	user_access_resume=resume;
+}
+void mm_nofault_test_set_lock_probe(bool*held){
+	nofault_lock_probe=held;
+}
+#endif
 #endif
 
 /* Lock every file mapping before taking the source mm lock. */
@@ -652,10 +664,12 @@ int mm_populate_user(mm_struct*mm,uintn_t addr){
  */
 static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 	vm_area*a;
+	file*backing=NULL;
 	bool file=false;
 	file_flag access=FILE_READ;
-	int policy;
+	int policy=0;
 	bool shared=false;
+	bool mapped=false;
 	if(!mm)RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,addr);
@@ -665,18 +679,28 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		RET(EFAULT);
 	}
 	if(a->backing&&a->backing->f_mapping&&!swapped){
+		backing=file_ref(a->backing);
 		shared=has_bit(a->flags,VM_SHARED);
+		mapped=file_mapping_supported(backing);
 		if(shared){
 			if(permissions&VM_EXEC)access|=FILE_EXEC;
 			if((permissions&VM_WRITE)&&has_bit(a->flags,VM_SHARED))
 				access|=FILE_WRITE;
-			policy=file_mapping_policy(a->backing,access);
+			policy=file_mapping_policy(backing,access);
 		}
 		spinlock_unlock(&mm->lock);
-		if(shared&&policy)return policy;
-		return shared && file_mapping_supported(a->backing) ?
-			direct_file_fault_user(mm,addr):
+#ifdef CONFIG_MM_SELFTEST
+		if(user_access_unlocked){
+			complete(user_access_unlocked);
+			if(user_access_resume)
+				(void)wait_for_completion_uninterruptible(user_access_resume);
+		}
+#endif
+		int result=shared&&policy?policy:
+			shared&&mapped?direct_file_fault_user(mm,addr):
 			filemap_fault_user(mm,addr,has_bit(permissions,VM_WRITE));
+		file_unref(backing);
+		return result;
 	}
 	file=file_fault_read_needed(a,false);
 	if(file){
@@ -693,6 +717,24 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 static bool user_page_needs_file_map(const vm_area*a){
 	return a&&a->backing&&(has_bit(a->flags,VM_PFNMAP)||
 		(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing)));
+}
+
+static int user_file_map_length(
+	file*backing,off_t offset,size_t maximum,size_t*length
+){
+	size_t size=0;
+	int r;
+	if(!backing||!length||offset<0)RET(EINVAL);
+	*length=maximum;
+	if(backing->f_mapping)
+		size=__atomic_load_n(&backing->f_mapping->size,__ATOMIC_ACQUIRE);
+	else if((r=file_get_size(backing,&size))!=0){
+		if(r==ENOTSUP||r==EBADF)return 0;
+		return r;
+	}
+	if((uint64_t)offset>=size)RET(ENXIO);
+	*length=MIN(maximum,size-(size_t)offset);
+	return *length?0:ENXIO;
 }
 
 /*
@@ -783,7 +825,8 @@ int mm_user_page_kaddr(
 			size_t length=MIN(PAGE_SIZE,(size_t)(area_end-va));
 			spinlock_unlock(&mm->lock);
 			uintptr_t source=0;
-			r=file_map(backing,&source,offset,length,write?FILE_WRITE:FILE_READ);
+			r=user_file_map_length(backing,offset,length,&length);
+			if(!r)r=file_map(backing,&source,offset,length,write?FILE_WRITE:FILE_READ);
 			spinlock_lock(&mm->lock);
 			a=find_area_locked(mm,addr);
 			if(!r&&a&&a->backing==backing&&a->start==area_start&&
@@ -894,6 +937,10 @@ int mm_copy_from_user_nofault_locked(
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
+#ifdef CONFIG_MM_SELFTEST
+		if(done&&nofault_lock_probe)
+			*nofault_lock_probe=spinlock_locked(&mm->lock);
+#endif
 		a=find_area_locked(mm,src+done);
 		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
 			RET(EFAULT);

@@ -99,7 +99,8 @@ extern void test_realloc(void);
 extern void test_reclaim_watermarks(void);
 extern void test_shared_file_mapping(void);
 extern void test_external_file_mapping(void);
-extern void test_shared_unmappable_file_sleep(void);
+extern void test_shared_backend_size_sleep(void);
+extern void test_user_access_unmap_race(void);
 extern void test_shared_mm_reclaim_pin(void);
 extern void test_slab(void);
 extern void test_small_slab_capacity(void);
@@ -116,6 +117,8 @@ extern void mm_user_fault_test_force_retries(bool enable);
 extern void mm_user_fault_test_force_oom(bool enable);
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_clone_test_set_mapping_hooks(completion*entered,completion*release);
+extern void mm_user_access_test_set_hooks(completion*unlocked,completion*resume);
+extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
 extern void mm_migration_test_set_hook(void(*hook)(void));
 extern void mm_vma_test_track_area_accesses(mm_struct*mm,bool enable);
