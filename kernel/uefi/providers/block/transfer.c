@@ -4,21 +4,6 @@
 
 #define EFI_BLOCK_TRANSFER_BYTES (128U*1024U)
 
-efi_status efi_block_errno(int error){
-	switch(error){
-		case 0:return EFI_SUCCESS;
-		case ENOMEM:case ENOSPC:case EAGAIN:return EFI_OUT_OF_RESOURCES;
-		case EROFS:case EBUSY:return EFI_WRITE_PROTECTED;
-		case ENODEV:case ENOMEDIUM:return EFI_NO_MEDIA;
-		case ESTALE:return EFI_MEDIA_CHANGED;
-		case ECANCELED:return EFI_ABORTED;
-		case ETIMEDOUT:return EFI_TIMEOUT;
-		case EINVAL:case EFAULT:case EOVERFLOW:case ERANGE:return EFI_INVALID_PARAMETER;
-		case ENOTSUP:return EFI_UNSUPPORTED;
-		default:return EFI_DEVICE_ERROR;
-	}
-}
-
 static bool request_cancelled(efi_block_request*request){
 	return __atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE)||!efi_event_live(request->domain);
 }

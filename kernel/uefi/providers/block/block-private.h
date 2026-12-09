@@ -179,7 +179,20 @@ typedef struct efi_block_state{
 #endif
 }efi_block_state;
 
-extern efi_status efi_block_errno(int error);
+static inline efi_status efi_block_errno(int error){
+	switch(error){
+		case 0:return EFI_SUCCESS;
+		case ENOMEM:case ENOSPC:case EAGAIN:return EFI_OUT_OF_RESOURCES;
+		case EROFS:case EBUSY:return EFI_WRITE_PROTECTED;
+		case ENODEV:case ENOMEDIUM:return EFI_NO_MEDIA;
+		case ESTALE:return EFI_MEDIA_CHANGED;
+		case ECANCELED:return EFI_ABORTED;
+		case ETIMEDOUT:return EFI_TIMEOUT;
+		case EINVAL:case EFAULT:case EOVERFLOW:case ERANGE:return EFI_INVALID_PARAMETER;
+		case ENOTSUP:return EFI_UNSUPPORTED;
+		default:return EFI_DEVICE_ERROR;
+	}
+}
 
 static inline efi_status efi_scsi_passthru_result(
 	int error,uint8_t status,size_t transferred,efi_ext_scsi_request_packet*packet
