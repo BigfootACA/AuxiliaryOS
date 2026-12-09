@@ -77,13 +77,13 @@ static void app_e2e_backlight_cleanup(void){
 	(void)rmdir(APP_E2E_BACKLIGHT);
 }
 
-static bool app_e2e_network_metadata(int bus,const char*method,mode_t wanted){
+static bool app_e2e_network_metadata(
+	int bus,const char*method,const char*path,int64_t wanted
+){
 	ipcbus_value*args=ipcbus_value_map(),*value=NULL;
 	int64_t actual;
 	bool ok;
-	if(!args||ipcbus_value_set(args,"path",ipcbus_value_string("/network"))<0||
-		(!strcmp(method,"GetMode")&&ipcbus_value_set(args,"path",
-			ipcbus_value_string("/network/config"))<0)||
+	if(!args||ipcbus_value_set(args,"path",ipcbus_value_string(path))<0||
 		conf_request(bus,method,args,CONF_NAMESPACE_SYSTEM,&value)<0){
 		ipcbus_value_free(args);return false;
 	}
@@ -348,8 +348,13 @@ static void test_real_apps(void){
 	if(failures){app_e2e_backlight_cleanup();return;}
 	{
 		int bus=ipcbus_create();
-		check(bus>=0&&app_e2e_network_metadata(bus,"GetGroup",AUX_CONFIG_READ_GID)&&
-			app_e2e_network_metadata(bus,"GetMode",0750),
+		check(bus>=0&&
+			app_e2e_network_metadata(bus,"GetGroup","/network",
+				AUX_CONFIG_READ_GID)&&
+			app_e2e_network_metadata(bus,"GetMode","/network",0750)&&
+			app_e2e_network_metadata(bus,"GetGroup","/network/config",
+				AUX_CONFIG_READ_GID)&&
+			app_e2e_network_metadata(bus,"GetMode","/network/config",0750),
 			"netd leaves config-read metadata on the network tree");
 		if(bus>=0)ipcbus_destroy(bus);
 	}
