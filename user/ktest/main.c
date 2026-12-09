@@ -16620,6 +16620,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_basic);
 	check(ktest_tls_schedule_preserves_errno(),"errno storage and value survive scheduler switches");
 #if defined(__x86_64__)
+	RUN_TEST(test_x86_rtc);
 	check(ktest_x86_fork_signal(),"x86 fork and signal preserve registers, FP state and TLS");
 	check(ktest_x86_tls_limits(),"x86 FS and clone TLS reject non-user addresses");
 	check(ktest_x86_bad_signal_frames(),"x86 sigreturn rejects invalid FP, PC, stack and link fields");
