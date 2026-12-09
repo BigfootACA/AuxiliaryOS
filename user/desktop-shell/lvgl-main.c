@@ -9581,6 +9581,17 @@ static int shell_touchpad_test_route(
 	return 0;
 }
 
+static void shell_touchpad_test_state_reset(
+	shell_state*state,const char*own_wm,const char*target_wm,aux_lv_evdev*input
+){
+	memzero(state,sizeof(*state));
+	state->wm_path=own_wm;
+	state->touchpad_wm_path=target_wm;
+	state->touchpad_wm_up=true;
+	state->inputs=input;
+	state->input_count=1;
+}
+
 unsigned desktop_shell_touchpad_production_selftest(void){
 	static const char*const own_wm="/desktop/wm/0";
 	static const char*const target_wm="/desktop/wm/1";
@@ -9596,12 +9607,7 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 	unsigned failures=0;
 
 	transport=(shell_touchpad_test_transport){0};
-	state=(shell_state){0};
-	state.wm_path=own_wm;
-	state.touchpad_wm_path=target_wm;
-	state.touchpad_wm_up=true;
-	state.inputs=&input;
-	state.input_count=1;
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
 	state.touchpad_kernel_grabbed=true;
 	transport.fail_ungrab=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
@@ -9652,10 +9658,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 		!transport.route_grabbed[3];
 
 	/* Lock entry releases a held pointer, while unlock reacquires only the target. */
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,.locked=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_kernel_grabbed=true,state.locked=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	state.touchpad.button_down=true;
 	transport=(shell_touchpad_test_transport){0};
@@ -9671,10 +9675,7 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 		transport.route_grabbed[1];
 
 	/* Unlock with a disconnected input must wait for reopen before grabbing. */
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.locked=false,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
 	input.fd=-1;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	transport=(shell_touchpad_test_transport){0};
@@ -9686,10 +9687,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A reopened input stays on the phone until the destination retry deadline. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_retry_after_ms=500,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_retry_after_ms=500;
 	transport=(shell_touchpad_test_transport){0};
 	if(shell_touchpad_after_input_reopen(&state,&input,499)!=0||
 		state.touchpad_kernel_grabbed||transport.route_count)
@@ -9701,10 +9700,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A lock-time release retries while the lock is held, without reacquiring. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,.locked=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_kernel_grabbed=true,state.locked=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	state.touchpad.button_down=true;
 	transport=(shell_touchpad_test_transport){
@@ -9722,11 +9719,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A reopened input with a pending release stays open until delivery succeeds. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
-		.touchpad_retry_after_ms=0,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_release_pending=true;
 	transport=(shell_touchpad_test_transport){
 		.fail_send_number=1,.fail_send_remaining=2,
 	};
@@ -9736,11 +9730,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A later stop that completes a deferred escape release must clear the route. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
-		.touchpad_release_clear_route=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_release_pending=true,state.touchpad_release_clear_route=true;
 	transport=(shell_touchpad_test_transport){0};
 	shell_touchpad_stop(&state,NULL,true);
 	if(state.touchpad_release_pending||state.touchpad_release_clear_route||
@@ -9749,12 +9740,10 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A destination that keeps denying release input must stop retrying. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
-		.touchpad_release_retry_after_ms=100,
-		.touchpad_release_deadline_ms=500,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_release_pending=true;
+	state.touchpad_release_retry_after_ms=100;
+	state.touchpad_release_deadline_ms=500;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	transport=(shell_touchpad_test_transport){
 		.fail_send_number=1,.fail_send_remaining=100,
@@ -9773,10 +9762,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* The live 50 ms poll must also stop retrying a denied destination. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_release_pending=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_release_pending=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	transport=(shell_touchpad_test_transport){
 		.fail_send_number=1,.fail_send_remaining=1000,
@@ -9790,10 +9777,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 
 	/* A transient destination failure must retry a stop release before route teardown. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_kernel_grabbed=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	state.touchpad.button_down=true;
 	transport=(shell_touchpad_test_transport){
@@ -9809,10 +9794,8 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 		transport.input_value[0]==0&&transport.input_type[1]==EV_SYN;
 
 	/* A failed frame sync follows a delivered release and needs the same retry. */
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_kernel_grabbed=true;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	state.touchpad.button_down=true;
 	transport=(shell_touchpad_test_transport){
@@ -9832,12 +9815,9 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 #ifdef CONFIG_FULL_SELFTEST
 	/* Drive the real idle timeout path; the test seam supplies WM activity. */
 	input.fd=3;
-	state=(shell_state){
-		.wm_path=own_wm,.touchpad_wm_path=target_wm,.touchpad_wm_up=true,
-		.inputs=&input,.input_count=1,.touchpad_kernel_grabbed=true,
-		.last_input_ms=1,
-		.prefs={.lock_enabled=true,.idle_lock_sec=1},
-	};
+	shell_touchpad_test_state_reset(&state,own_wm,target_wm,&input);
+	state.touchpad_kernel_grabbed=true,state.last_input_ms=1;
+	state.prefs.lock_enabled=true,state.prefs.idle_lock_sec=1;
 	(void)desktop_shell_touchpad_set_enabled(&state.touchpad,true);
 	state.touchpad.button_down=true;
 	transport=(shell_touchpad_test_transport){0};
