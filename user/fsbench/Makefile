@@ -17,6 +17,7 @@ $(O)/user/fsbench-init.elf: $(target-user-fsbench-init) $(O)/user/start.c.o $(O)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@FLAGS="$(target-flags-user-fsbench-init) -fPIC";\
 	$(CCLD) $(default-ccflags) $(default-cflags) $(user-dyn-ldflags) \
+		-Wl,-Bdynamic \
 		-Wl,-e,user_start \
 		$${FLAGS} \
 		$(sort $(filter-out %.a,$(filter-out $(O)/user/libc.so,$(filter-out %.so,$^)))) \
