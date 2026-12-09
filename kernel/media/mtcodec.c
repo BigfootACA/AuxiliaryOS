@@ -45,7 +45,7 @@ static const media_caps mtcodec_stateful_caps[]={
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
 		.width={16,MTCODEC_MAX_DIMENSION,8},
 		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
-		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
+		.max_sessions=8,.frame_slots={1,16,0},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 	},{
 		.codec="fwht",.direction="encode",.model="stateful",
@@ -53,7 +53,7 @@ static const media_caps mtcodec_stateful_caps[]={
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
 		.width={16,MTCODEC_MAX_DIMENSION,8},
 		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
-		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
+		.max_sessions=8,.frame_slots={1,16,0},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 	},
 };
@@ -65,7 +65,7 @@ static const media_caps mtcodec_stateless_caps[]={
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
 		.width={16,MTCODEC_MAX_DIMENSION,8},
 		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
-		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
+		.max_sessions=8,.frame_slots={1,16,0},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 		.stateless_decode_modes=NULL,.stateless_start_codes=NULL,
 		.stateless_params=mtcodec_stateless_params,

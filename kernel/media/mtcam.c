@@ -43,7 +43,7 @@ static const media_caps mtcam_caps[]={{
 	.profiles=mtcam_profiles,.coded_formats=mtcam_coded,
 	.max_bitstream_size=0,.raw=mtcam_raw,.nraw=ARRAY_SIZE(mtcam_raw),
 	.width={16,MTCAM_MAX_DIMENSION,8},.height={16,MTCAM_MAX_DIMENSION,8},
-	.max_mbps=0,.max_sessions=4,.frame_slots={1,MTCAM_MAX_STREAMS},
+	.max_mbps=0,.max_sessions=4,.frame_slots={1,MTCAM_MAX_STREAMS,0},
 	.bitstream_slots=0,.align={8,8,8},.features=mtcam_features,
 }};
 
