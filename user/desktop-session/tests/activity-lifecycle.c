@@ -210,16 +210,16 @@ static int create_activity(const gui_window_client*client,int64_t*id){
 }
 
 static __attribute__((noinline)) void test_buffer(void){
-	gui_window_client client;
-	gui_window_create_options options={
+	static gui_window_client client;
+	static gui_window_create_options options={
 		.flags=WINDOW_CREATE_ACTIVITY,
 		.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
 		.width=420,.height=280,.format=WINDOW_FORMAT_BGRA8888,.opacity=255,
 	};
-	ipcbus_shm_ref first={.fd=-1},second={.fd=-1},unexpected={.fd=-1};
-	ipcbus_writer args;
-	gui_window_info info;
-	char path[64];
+	static ipcbus_shm_ref first={.fd=-1},second={.fd=-1},unexpected={.fd=-1};
+	static ipcbus_writer args;
+	static gui_window_info info;
+	static char path[64];
 	uint32_t id;
 	int64_t recreated;
 	int other,r;
