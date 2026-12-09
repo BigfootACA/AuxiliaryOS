@@ -156,6 +156,9 @@ static const struct{const char*name;uint32_t gid;}desktop_groups[]={
 	{"efi-exec",AUX_EFI_EXEC_GID},
 	{"config-read",AUX_CONFIG_READ_GID},
 	{"bus-control",AUX_BUS_CONTROL_GID},
+	{"clipboard-config",AUX_CLIPBOARD_CONFIG_GID},
+	{"log-viewer-config",AUX_LOG_VIEWER_CONFIG_GID},
+	{"terminal-config",AUX_TERMINAL_CONFIG_GID},
 };
 
 _Static_assert(sizeof(desktop_groups)/sizeof(desktop_groups[0])<=GUI_DESKTOP_ENTRY_GROUPS_MAX,

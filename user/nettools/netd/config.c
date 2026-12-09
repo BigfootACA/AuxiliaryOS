@@ -9,6 +9,7 @@
 #include<sys/stat.h>
 #include<unistd.h>
 #include<conf.h>
+#include<aux/permissions.h>
 #include"../nettools.h"
 #include"netd.h"
 
@@ -542,9 +543,9 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	return 0;
 }
 
-static int conf_metadata(netd*n,const char*path,mode_t mode){
+static int conf_metadata(netd*n,const char*path,gid_t gid,mode_t mode){
 	static const char*const names[]={"SetOwner","SetGroup","SetMode","SetSave"};
-	int64_t values[]={0,0,(int64_t)mode,0};
+	int64_t values[]={0,gid,(int64_t)mode,0};
 	for(size_t i=0;i<ARRAY_SIZE(names);i++){
 		ipcbus_value*args=ipcbus_value_map();
 		int r;
@@ -569,8 +570,8 @@ static int config_conf_set(netd*n,cJSON*value){
 	ipcbus_value_set(args,"value",converted);
 	ipcbus_value_set(args,"tree",ipcbus_value_bool(true));
 	if(conf_request(n->bus,"Set",args,CONF_NAMESPACE_SYSTEM,NULL)<0)r=errno;
-	if(!r)r=conf_metadata(n,"/network",0700);
-	if(!r)r=conf_metadata(n,NETD_CONFIG_PATH,0600);
+	if(!r)r=conf_metadata(n,"/network",AUX_CONFIG_READ_GID,0750);
+	if(!r)r=conf_metadata(n,NETD_CONFIG_PATH,AUX_CONFIG_READ_GID,0640);
 done:
 	ipcbus_value_free(converted);
 	ipcbus_value_free(args);

@@ -9,8 +9,29 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/wait.h>
 
 static log_viewer_ui log_viewer_main;
+
+static int log_viewer_app_e2e(int argc,char**argv){
+	size_t per_page=0;
+	int status=0;
+	bool restart=argc==2&&!strcmp(argv[1],"--e2e-restart");
+	if(restart){
+		log_viewer_settings_load(&per_page);
+		return per_page==256U?0:1;
+	}
+	if(log_viewer_settings_save(256U)<0)return 1;
+	{
+		pid_t child=fork();
+		if(child==0){
+			char*const args[]={(char*)argv[0],(char*)"--e2e-restart",NULL};
+			execv(argv[0],args);_exit(127);
+		}
+		if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return 1;
+	}
+	return WEXITSTATUS(status);
+}
 
 static void log_viewer_usage(const char*name){
 	printf(
@@ -36,8 +57,10 @@ static int log_viewer_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 
 int main(int argc,char**argv){
 	if(getenv("AUXILIARYOS_APP_E2E")){
+		if(argc==2&&!strcmp(argv[1],"--e2e-restart"))return log_viewer_app_e2e(argc,argv);
 		log_viewer_model model={0};
-		int result=log_viewer_model_load(&model,AUX_LOG_PATH);
+		int result=log_viewer_app_e2e(argc,argv);
+		if(!result)result=log_viewer_model_load(&model,AUX_LOG_PATH);
 		if(result<0)fprintf(stderr,"log-viewer app e2e: %s\n",strerror(errno));
 		log_viewer_model_clear(&model);
 		return result<0?1:0;

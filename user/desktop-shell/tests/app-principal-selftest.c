@@ -30,6 +30,9 @@
 #define EFI_EXEC_GROUP (UINT32_C(1)<<9)
 #define CONFIG_READ_GROUP (UINT32_C(1)<<10)
 #define BUS_CONTROL_GROUP (UINT32_C(1)<<11)
+#define CLIPBOARD_CONFIG_GROUP (UINT32_C(1)<<12)
+#define LOG_VIEWER_CONFIG_GROUP (UINT32_C(1)<<13)
+#define TERMINAL_CONFIG_GROUP (UINT32_C(1)<<14)
 #define PROBE_PATH "/test/desktop-shell-principal"
 
 static unsigned failures;
@@ -256,7 +259,8 @@ static void test_shipped_entries(void){
 		{"settings",NET_ADMIN,
 			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP|
 			SYSLOG_CONTROL_GROUP},
-		{"log-viewer",0,SYSLOG_GROUP},
+		{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP},
+		{"clipboard",0,CLIPBOARD_CONFIG_GROUP},
 		{"bootmenu",0,UINT32_C(1)},
 		{"uefi-dxe-load",0,EFI_EXEC_GROUP},
 		{"mount-manager",0,UINT32_C(1)<<4},
@@ -265,7 +269,7 @@ static void test_shipped_entries(void){
 		{"acpi",0,UINT32_C(1)<<3},
 		{"emulated-input",0,INPUT_GROUP},
 		{"file-manager",0,MOUNT_GROUP},
-		{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,0},
+		{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,TERMINAL_CONFIG_GROUP},
 	};
 	desktop_shell_launcher_apps apps={0};
 	char path[GUI_DESKTOP_ENTRY_PATH_MAX];
@@ -299,6 +303,7 @@ static void test_real_apps(void){
 		{"acpi","/kifs/bin/acpi"},
 		{"bootmenu","/kifs/bin/bootmenu"},
 		{"log-viewer","/kifs/bin/log-viewer"},
+		{"clipboard","/kifs/bin/clipboard"},
 		{"busmgr","/kifs/bin/busmgr"},
 		{"mount-manager","/kifs/bin/mount-manager"},
 		{"file-manager","/kifs/bin/file-manager"},

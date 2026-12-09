@@ -2,6 +2,7 @@
 
 #include"clipboard-private.h"
 #include"../app-title.h"
+#include<conf.h>
 #include<gui/i18n.h>
 #include<gui/desktop-entry.h>
 #include<gui/lvgl-app-host.h>
@@ -11,6 +12,40 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/wait.h>
+
+static int clipboard_app_e2e(int argc,char**argv){
+	clipboard_history history,loaded;
+	ipcbus_value*value=NULL;
+	int bus=-1,result=1,status=0;
+	bool restart=argc==2&&!strcmp(argv[1],"--e2e-restart");
+	clipboard_history_init(&history);clipboard_history_init(&loaded);
+	if((bus=ipcbus_create())<0)goto done;
+	if(restart){
+		if(conf_get(bus,CONF_NAMESPACE_SYSTEM,CLIPBOARD_SETTING,&value)<0||
+			clipboard_history_from_value(&loaded,value)<0||loaded.count!=1||
+			strcmp(clipboard_history_at(&loaded,0),"clipboard-e2e"))goto done;
+		result=0;goto done;
+	}
+	if(clipboard_history_push(&history,"clipboard-e2e",14)<0||
+		!(value=clipboard_history_to_value(&history))||
+		conf_set(bus,CONF_NAMESPACE_SYSTEM,CLIPBOARD_SETTING,value)<0)goto done;
+	ipcbus_value_free(value);value=NULL;ipcbus_destroy(bus);bus=-1;
+	{
+		pid_t child=fork();
+		if(child==0){
+			char*const args[]={(char*)argv[0],(char*)"--e2e-restart",NULL};
+			execv(argv[0],args);_exit(127);
+		}
+		if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))goto done;
+	}
+	result=0;
+done:
+	if(result)fprintf(stderr,"clipboard app e2e: %s\n",strerror(errno?:EIO));
+	ipcbus_value_free(value);if(bus>=0)ipcbus_destroy(bus);
+	clipboard_history_destroy(&history);clipboard_history_destroy(&loaded);
+	return result;
+}
 
 #define CLIPBOARD_WINDOW_WIDTH 640U
 #define CLIPBOARD_WINDOW_HEIGHT 560U
@@ -44,6 +79,7 @@ static int clipboard_parse_unsigned(const char*text,unsigned maximum,unsigned*re
 }
 
 int main(int argc,char**argv){
+	if(getenv("AUXILIARYOS_APP_E2E"))return clipboard_app_e2e(argc,argv);
 	enum{CLIPBOARD_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

@@ -6,3 +6,4 @@ Name[zh_TW]=終端機
 Exec=/kifs/bin/terminal
 Icon=terminal
 X-AuxiliaryOS-Capabilities=sys_admin
+X-AuxiliaryOS-Groups=terminal-config

@@ -711,3 +711,33 @@ int confd_config_read_permissions(confd_store*store,gid_t gid){
 	saved=errno;confd_clear(&next);errno=saved;
 	return result;
 }
+
+int confd_app_permissions(confd_store*store){
+	static const struct{const char*path;gid_t gid;mode_t mode;} paths[]={
+		{"/gui",0,0755},
+		{"/gui/clipboard",AUX_CLIPBOARD_CONFIG_GID,0750},
+		{"/gui/clipboard/history",AUX_CLIPBOARD_CONFIG_GID,0660},
+		{"/gui/logviewer",AUX_LOG_VIEWER_CONFIG_GID,0750},
+		{"/gui/logviewer/per_page",AUX_LOG_VIEWER_CONFIG_GID,0660},
+		{"/gui/serial",AUX_TERMINAL_CONFIG_GID,0750},
+		{"/gui/serial/save_status",AUX_TERMINAL_CONFIG_GID,0660},
+		{"/gui/serial/default_speed",AUX_TERMINAL_CONFIG_GID,0660},
+		{"/gui/serial/speed",AUX_TERMINAL_CONFIG_GID,0660},
+		{"/gui/serial/default_port",AUX_TERMINAL_CONFIG_GID,0660},
+		{"/gui/serial/port",AUX_TERMINAL_CONFIG_GID,0660},
+	};
+	confd_store next;
+	int result=-1,saved;
+	if(!store){errno=EINVAL;return -1;}
+	if(confd_clone(store,&next)<0)return -1;
+	next.uid=0,next.gid=0,next.ngroups=0;
+	for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++){
+		confd_node*node=confd_lookup(&next,paths[i].path,0);
+		if(!node)goto done;
+		node->gid=paths[i].gid;node->mode=paths[i].mode;node->attributes=true;
+	}
+	result=confd_commit(store,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;
+	return result;
+}

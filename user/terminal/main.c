@@ -39,7 +39,25 @@ static void terminal_usage(const char*name){
 	);
 }
 
-static int terminal_app_e2e(void){
+static int terminal_app_e2e(int argc,char**argv){
+	terminal_serial_settings settings;
+	int restart_status=0;
+	if(argc==2&&!strcmp(argv[1],"--e2e-restart")){
+		terminal_serial_settings_load(&settings);
+		return settings.save_status&&settings.speed==115200U&&
+			!strcmp(settings.port,"/dev/ttyS0")?0:1;
+	}
+	terminal_serial_settings_init(&settings);
+	if(terminal_serial_settings_save(&settings)<0)return 1;
+	{
+		pid_t restart=fork();
+		if(restart==0){
+			char*const args[]={(char*)argv[0],(char*)"--e2e-restart",NULL};
+			execv(argv[0],args);_exit(127);
+		}
+		if(restart<0||waitpid(restart,&restart_status,0)!=restart||
+			!WIFEXITED(restart_status)||WEXITSTATUS(restart_status))return 1;
+	}
 	static char*const arguments[]={
 		"/bin/sh","-c",
 		"mkdir -p /tmp/terminal-e2e-mount && "
@@ -139,7 +157,7 @@ static int terminal_parse_options(
 
 int main(int argc,char**argv){
 	if(getenv("AUXILIARYOS_APP_E2E")){
-		return terminal_app_e2e();
+		return terminal_app_e2e(argc,argv);
 	}
 	static char*default_arguments[]={"/bin/sh",NULL};
 	terminal_config config={
