@@ -23,6 +23,7 @@
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/core/reset-handoff.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/signal.h>
 #include<kernel/time/timer.h>
@@ -202,6 +203,7 @@ extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_
 extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
+extern bool efi_configuration_reset_supported(const reset_handoff_state*reset);
 extern efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain);
 /* The register address of the published SPCR console; ENOENT without one. */
 extern int efi_configuration_console(efi_domain*domain,uint64_t*address);

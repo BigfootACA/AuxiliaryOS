@@ -6,12 +6,23 @@
 #include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/firmware/smbios.h>
+#include<kernel/core/reset-handoff.h>
 #include<kernel/tests/selftest.h>
 #include<efi/guids/runtime_properties.h>
 #include<efi/guids/memory_attributes.h>
 #include<efi/guids/debug_image_info.h>
 
 static unsigned passed,failed;
+
+static int absent_reset_snapshot(reset_handoff_state*state){
+	state->conduit=RESET_HANDOFF_UNAVAILABLE;
+	return 0;
+}
+
+static reset_handoff_provider absent_reset_provider={
+	.name="efi-config-absent-reset",
+	.snapshot=absent_reset_snapshot,
+};
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -44,15 +55,18 @@ static void configuration_tables(efi_domain*domain){
 	for(size_t i=0;i<count;i++){
 		if(!memcmp(&tables->configuration[i].guid,&rt_guid,sizeof(rt_guid))){
 			efi_rt_properties_table value={0};
+			reset_handoff_state reset={0};
+			bool reset_supported=!reset_handoff_capture(&reset)&&efi_configuration_reset_supported(&reset);
+			uint32_t expected=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_GET_VARIABLE|
+				EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
+				EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO;
+			if(reset_supported)expected|=EFI_RT_SUPPORTED_RESET_SYSTEM;
 			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
 				value.version==EFI_RT_PROPERTIES_TABLE_VERSION&&value.length==sizeof(value),"publish runtime properties table");
 			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP|
-				EFI_RT_SUPPORTED_CONVERT_POINTER|EFI_RT_SUPPORTED_RESET_SYSTEM|
+				EFI_RT_SUPPORTED_CONVERT_POINTER|(!reset_supported?EFI_RT_SUPPORTED_RESET_SYSTEM:0)|
 				EFI_RT_SUPPORTED_UPDATE_CAPSULE|EFI_RT_SUPPORTED_QUERY_CAPSULE_CAPABILITIES))&&
-				value.runtime_services_supported==(EFI_RT_SUPPORTED_GET_TIME|
-					EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
-					EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
-					EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO),
+				value.runtime_services_supported==expected,
 				"advertise only callable runtime services");
 			rt=true;
 		}else if(!memcmp(&tables->configuration[i].guid,&memory_guid,sizeof(memory_guid))){
@@ -82,6 +96,48 @@ static void configuration_tables(efi_domain*domain){
 		}
 	}
 	check(rt&&memory&&debug,"publish all P0 configuration tables");
+}
+
+static void reset_configuration_tests(void){
+	reset_handoff_state absent={0};
+	reset_handoff_state partial={.conduit=RESET_HANDOFF_SMC,.cold=1,.power_off=0};
+	reset_handoff_state present={.conduit=RESET_HANDOFF_HVC,.cold=1,.power_off=1};
+	reset_handoff_state invalid={.conduit=(reset_handoff_conduit)99,.cold=1,.power_off=1};
+	check(!efi_configuration_reset_supported(&absent),
+		"an absent reset conduit does not advertise RESET_SYSTEM");
+	check(!efi_configuration_reset_supported(&partial),
+		"an incomplete reset conduit does not advertise RESET_SYSTEM");
+	check(efi_configuration_reset_supported(&present),
+		"a complete reset conduit advertises RESET_SYSTEM");
+	check(!efi_configuration_reset_supported(&invalid),
+		"an unknown reset conduit does not advertise RESET_SYSTEM");
+}
+
+static void reset_configuration_publication_test(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	bool registered=!reset_handoff_register(&absent_reset_provider);
+	check(registered,"install an absent reset provider for configuration publication");
+	if(registered&&domain){
+		check(!efi_execution_tables_create(domain),
+			"publish runtime properties with an absent reset provider");
+		if(domain->tables){
+			efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+			const efi_guid guid=EFI_RT_PROPERTIES_TABLE_GUID;
+			for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&tables->configuration[i].guid,&guid,sizeof(guid))){
+				efi_rt_properties_table value={0};
+				check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+					!(value.runtime_services_supported&EFI_RT_SUPPORTED_RESET_SYSTEM),
+					"an absent reset provider omits RESET_SYSTEM from the published table");
+				break;
+			}
+		}
+	}
+	if(registered)check(!reset_handoff_unregister(&absent_reset_provider),
+		"remove the absent reset provider after configuration publication");
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
 }
 static void entry_table_tests(void){
 	efi_system_table system={.header={.sign=EFI_SYSTEM_TABLE_SIGNATURE,
@@ -283,6 +339,8 @@ static int efi_configuration_selftest(void){
 	passed=failed=0;
 	boot_table_tests();
 	entry_table_tests();
+	reset_configuration_tests();
+	reset_configuration_publication_test();
 	check(a&&b,"create two EFI Runtime table consumers");
 	if(!a||!b)goto done;
 	int first_result=efi_execution_tables_create(a),second_result=efi_execution_tables_create(b);

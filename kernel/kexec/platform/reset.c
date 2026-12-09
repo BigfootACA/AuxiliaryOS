@@ -14,7 +14,7 @@ int reset_handoff_register(reset_handoff_provider*provider){
 	int error=0;
 	for(list*l=list_first(providers);l;l=list_next(l))if(l==&provider->node)error=EEXIST;
 	if(!error&&((provider->node.prev)||(provider->node.next)))error=EBUSY;
-	if(!error)list_obj_add(&providers,&provider->node);
+	if(!error)list_obj_insert(&providers,&provider->node);
 	mutex_unlock(&reset_lock);
 	return error;
 }

@@ -2,6 +2,7 @@
 
 #include"execution-private.h"
 #include"service-time.h"
+#include<kernel/core/reset-handoff.h>
 #include<efi/guids/runtime_properties.h>
 #include<efi/guids/memory_attributes.h>
 #include<efi/guids/debug_image_info.h>
@@ -33,7 +34,14 @@ static const efi_guid rt_properties_guid=EFI_RT_PROPERTIES_TABLE_GUID;
 static const efi_guid memory_attributes_guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
 static const efi_guid debug_image_guid=EFI_DEBUG_IMAGE_INFO_TABLE_GUID;
 
+bool efi_configuration_reset_supported(const reset_handoff_state*reset){
+	return reset&&(reset->conduit==RESET_HANDOFF_SMC||reset->conduit==RESET_HANDOFF_HVC)&&
+		reset->cold&&reset->power_off;
+}
+
 static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pages){
+	reset_handoff_state reset={0};
+	bool reset_supported=!reset_handoff_capture(&reset)&&efi_configuration_reset_supported(&reset);
 	pages[EFI_CONFIG_COPY_RUNTIME_PROPERTIES]=1;
 	efi_status status=efi_allocate_locked(
 		domain,allocate_any_pages,efi_rs_data,pages[EFI_CONFIG_COPY_RUNTIME_PROPERTIES],
@@ -49,6 +57,7 @@ static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pa
 			EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
 			EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO,
 	};
+	if(reset_supported)table->runtime_services_supported|=EFI_RT_SUPPORTED_RESET_SYSTEM;
 	efi_clock_snapshot clock;
 	efi_service_time_snapshot(&clock,EFI_CLOCK_VIRTUAL_COUNTER);
 	if(!clock.valid)table->runtime_services_supported&=~EFI_RT_SUPPORTED_GET_TIME;
