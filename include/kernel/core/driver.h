@@ -213,6 +213,7 @@ struct device{
 	bool remove_detach_only;
 	bool remove_running;
 	bool dma_stopped;
+	bool dma_handoff_retained;
 	/* An early device started before its power-domain providers existed. */
 	bool domains_deferred;
 	bool clocks_deferred;

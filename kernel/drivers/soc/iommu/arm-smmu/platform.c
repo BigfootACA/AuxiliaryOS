@@ -146,7 +146,8 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	arm_smmu_hw*hw;
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
-	if(device_dma_handoff_get_mode()==DEVICE_DMA_HANDOFF_UNMAP)return 0;
+	if(device_dma_handoff_get_mode()==DEVICE_DMA_HANDOFF_UNMAP&&
+		!__atomic_load_n(&consumer->dma_handoff_retained,__ATOMIC_ACQUIRE))return 0;
 	if(unlikely((r=smmu_lock(hw))!=0))return r;
 	for(attachment=hw->attachments;attachment&&attachment->consumer!=consumer;attachment=attachment->next);
 	if(!attachment){
@@ -796,17 +797,21 @@ static void smmu_disable(arm_smmu_hw*hw){
 	hw->configured=false;
 }
 
-static void smmu_handoff_keep_active(arm_smmu_hw *hw)
+static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 {
 	for (arm_smmu_attachment *attachment = hw->attachments; attachment; attachment = attachment->next) {
 		bool coherent = dma_is_coherent(attachment->consumer);
+		bool retained = __atomic_load_n(&attachment->consumer->dma_handoff_retained, __ATOMIC_ACQUIRE);
 		bool stopped = __atomic_load_n(&attachment->consumer->dma_stopped, __ATOMIC_ACQUIRE);
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
 			unsigned int slot = attachment->slots[index];
+			bool preserved = slot < hw->num_mapping_groups && hw->streams[slot].boot_preserved;
 			int error;
 
-			if (stopped) {
+			if (retained_only && !retained && !preserved)
+				continue;
+			if (stopped && !retained && !preserved) {
 				smmu_unmap_stream(hw, slot);
 				continue;
 			}
@@ -824,12 +829,12 @@ static int smmu_handoff_stop(device *dev)
 	bool next_owns_smmu = device_dma_handoff_get_mode() == DEVICE_DMA_HANDOFF_UNMAP;
 
 	/* Leave bypass contexts for consumers that may still master. */
-	if (!next_owns_smmu)
-		smmu_handoff_keep_active(hw);
+	smmu_handoff_keep_active(hw, next_owns_smmu);
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
 		int error;
 
-		if (next_owns_smmu && !hw->streams[index].firmware) {
+		if (next_owns_smmu && !hw->streams[index].firmware &&
+		    !hw->streams[index].boot_preserved) {
 			smmu_unmap_stream(hw, index);
 			continue;
 		}
@@ -865,24 +870,59 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 		{.valid = true, .id = 0x20},
 		{.valid = true, .id = 0x21, .firmware = true, .saved_s2cr = firmware_s2cr},
 		{.valid = true, .id = 0x22},
+		{.valid = true, .id = 0x23},
+		{.valid = true, .id = 0x24},
+		{.valid = true, .id = 0x25, .boot_preserved = true},
+		{.valid = true, .id = 0x26, .boot_preserved = true},
 	};
 	unsigned slots[] = {0, 1};
+	unsigned retained_slots[] = {3};
+	unsigned release_slots[] = {4};
+	unsigned boot_slots[] = {5};
+	arm_smmu_attachment boot_attachment = {.slots = boot_slots, .count = ARRAY_SIZE(boot_slots)};
+	arm_smmu_attachment release_attachment = {
+		.slots = release_slots,
+		.count = ARRAY_SIZE(release_slots),
+		.next = &boot_attachment,
+	};
+	arm_smmu_attachment retained_attachment = {
+		.slots = retained_slots,
+		.count = ARRAY_SIZE(retained_slots),
+		.next = &release_attachment,
+	};
+	arm_smmu_attachment attachment = {
+		.slots = slots,
+		.count = ARRAY_SIZE(slots),
+		.next = &retained_attachment,
+	};
 	arm_smmu_domain domain = {0};
-	arm_smmu_attachment attachment = {.slots = slots, .count = ARRAY_SIZE(slots)};
+	arm_smmu_domain release_domain = {0};
 	bool unmap = mode == DEVICE_DMA_HANDOFF_UNMAP;
 	arm_smmu_hw *hw = zalloc(sizeof(*hw));
 	device *dev = zalloc(sizeof(*dev));
+	device *retained_dev = zalloc(sizeof(*retained_dev));
+	device *release_dev = zalloc(sizeof(*release_dev));
+	device *boot_dev = zalloc(sizeof(*boot_dev));
 	int error = ENOMEM;
 
-	if (!hw || !dev)
+	if (!hw || !dev || !retained_dev || !release_dev || !boot_dev)
 		goto out;
-	hw->size = 5U << 12;
+	hw->size = 9U << 12;
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	mutex_init(&hw->lock, "arm-smmu-test");
 	dev->data = hw;
+	retained_dev->dma_stopped = true;
+	retained_dev->dma_handoff_retained = true;
+	release_dev->dma_stopped = true;
+	release_dev->dma_handoff_retained = true;
+	boot_dev->dma_stopped = true;
 	attachment.consumer = dev;
 	attachment.domain = &domain.core;
+	retained_attachment.consumer = retained_dev;
+	release_attachment.consumer = release_dev;
+	boot_attachment.consumer = boot_dev;
 	hw->dev = dev;
 	hw->profile = &profile_v2;
 	hw->configured = true;
@@ -891,7 +931,7 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	hw->attachments = &attachment;
 	hw->pgshift = 12;
 	hw->numpage = 2;
-	hw->num_context_banks = 3;
+	hw->num_context_banks = 7;
 	hw->num_s2_context_banks = 1;
 	hw->context_owned[0] = true;
 	domain.hw = hw;
@@ -899,6 +939,8 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	domain.context_bank = 0;
 	domain.attach_refs = 1;
 	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	release_domain.hw = hw;
+	release_domain.core.private = &release_domain;
 	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i++)
 		smmu_write_smr(hw, i, streams[i].id, 0, true);
 	/* The firmware stream is still matched, but its context was repointed. */
@@ -917,6 +959,14 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	}
 	else error=0;
 	if(error)goto out;
+	error = smmu_handoff_release(&release_domain.core, release_dev);
+	if (error)
+		goto out;
+	if (!streams[4].handed_over) {
+		log_error("%s: retained stream %#x was not released to a bypass context", name, streams[4].id);
+		error = EIO;
+		goto out;
+	}
 	error = smmu_handoff_stop(dev);
 	if (error)
 		goto out;
@@ -926,7 +976,7 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 			name,smmu_read(hw,SMMU_GR0_SMR(1)),smmu_read(hw,SMMU_GR0_S2CR(1)));
 		error = EIO;
 	}
-	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i += 2) {
+	for (unsigned int i = 0; i < 3U; i += 2) {
 		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
 		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
 		uint32_t expected = unmap ? 0 : SMMU_SMR_VALID | streams[i].id;
@@ -941,6 +991,18 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 			error = EIO;
 		}
 	}
+	for (unsigned int i = 3U; i < ARRAY_SIZE(streams); i++) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+		unsigned int context = s2cr & SMMU_S2CR_CBNDX_MASK;
+
+		if (smr != (SMMU_SMR_VALID | streams[i].id) || (s2cr & SMMU_S2CR_TYPE_MASK) != 0 ||
+		    context >= hw->num_context_banks ||
+		    (smmu_read(hw, smmu_context_base(hw, context) + SMMU_CB_SCTLR) & SMMU_SCTLR_M)) {
+			log_error("%s: preserved stream %#x has SMR %#x S2CR %#x", name, streams[i].id, smr, s2cr);
+			error = EIO;
+		}
+	}
 	if (!error)
 		log_debug("%s: stream handoff checks passed", name);
 out:
@@ -948,6 +1010,9 @@ out:
 		free(hw->base);
 	free(hw);
 	free(dev);
+	free(retained_dev);
+	free(release_dev);
+	free(boot_dev);
 	return error;
 }
 

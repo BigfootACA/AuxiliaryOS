@@ -206,6 +206,7 @@ typedef struct arm_smmu_stream{
 	unsigned refs;
 	bool valid;
 	bool firmware;
+	bool boot_preserved;
 	bool direct;
 	/* Already given the context the next OS inherits. */
 	bool handed_over;

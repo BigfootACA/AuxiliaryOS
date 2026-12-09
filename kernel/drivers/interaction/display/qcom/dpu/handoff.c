@@ -117,9 +117,15 @@ static void dpu_handoff_release(display_crtc *crtc, void *prepared)
 static int dpu_handoff_commit(display_crtc *crtc, void *prepared)
 {
 	dpu_handoff *handoff = prepared;
+	device *dma_dev;
 
 	(void)crtc;
-	return handoff && handoff->pipe->handoff_bound ? 0 : EINVAL;
+	if (!handoff || !handoff->pipe->handoff_bound)
+		return EINVAL;
+	dma_dev = dpu_dma_device(handoff->pipe->dpu);
+	if (dma_dev)
+		__atomic_store_n(&dma_dev->dma_handoff_retained, true, __ATOMIC_RELEASE);
+	return 0;
 }
 
 const display_crtc_handoff_ops dpu_crtc_handoff_ops = {

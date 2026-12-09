@@ -5,6 +5,8 @@
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
 #include <kernel/tests/selftest.h>
 #include <kernel/mm/cache.h>
+#include <kernel/mm/pinned.h>
+#include <kernel/interaction/display/display-handoff.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -748,6 +750,56 @@ static int multi_test(struct scanout_fixture *fixture)
 	return r ? r : joined ? joined : dpu_scanout_release(pipe);
 }
 
+static int handoff_commit_test(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	device *dma_dev = dpu_dma_device(dpu);
+	mm_pinned_region *memory = mm_pinned_alloc(0);
+	void *prepared = NULL;
+	int r, joined;
+
+	check(memory != NULL, "allocate pinned framebuffer for DPU handoff commit test");
+	if (!memory)
+		return ENOMEM;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	if (r || (r = start_worker(fixture))) {
+		mm_pinned_unref(memory);
+		return r;
+	}
+	display_handoff_frame frame = {
+		.memory = memory,
+		.mode = {
+			.width = mode.hdisplay,
+			.height = mode.vdisplay,
+			.stride = mode.hdisplay * 4U,
+			.format = FORMAT_BGRA8888,
+		},
+	};
+	__atomic_store_n(&dma_dev->dma_handoff_retained, false, __ATOMIC_RELEASE);
+	r = dpu_crtc_handoff_ops.prepare(&pipe->crtc, &pipe->timing, &frame, &prepared);
+	check(!r && prepared != NULL, "prepare DPU handoff for retained scanout");
+	if (!r)
+		r = dpu_crtc_handoff_ops.drain(&pipe->crtc, prepared);
+	check(!r && pipe->handoff_bound &&
+	      !__atomic_load_n(&dma_dev->dma_handoff_retained, __ATOMIC_ACQUIRE),
+	      "drain binds retained scanout without prematurely setting dma_handoff_retained");
+	if (!r)
+		r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
+	check(!r && __atomic_load_n(&dma_dev->dma_handoff_retained, __ATOMIC_ACQUIRE),
+	      "dpu_handoff_commit marks the DPU DMA device dma_handoff_retained");
+	if (prepared) {
+		(void)dpu_crtc_handoff_ops.rollback(&pipe->crtc, prepared);
+		dpu_crtc_handoff_ops.release(&pipe->crtc, prepared);
+	}
+	__atomic_store_n(&dma_dev->dma_handoff_retained, false, __ATOMIC_RELEASE);
+	if (!r)
+		r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	joined = join_worker(fixture);
+	mm_pinned_unref(memory);
+	return r ? r : joined ? joined : dpu_scanout_release(pipe);
+}
+
 static int video_test(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -1025,6 +1077,8 @@ static int run_case(bool video)
 	if (video && (r = direct_binding_test(fixture)))
 		goto out;
 	if (video && (r = multi_test(fixture)))
+		goto out;
+	if (video && (r = handoff_commit_test(fixture)))
 		goto out;
 	r = video ? video_test(fixture) : command_test(fixture);
 out:

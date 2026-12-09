@@ -570,17 +570,22 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 		arm_smmu_stream *stream = &hw->streams[index];
 		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(index));
 		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(index));
+		uint32_t s2cr_type = s2cr & SMMU_S2CR_TYPE_MASK;
 		bool valid = extended ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
 				       (smr & SMMU_SMR_VALID) != 0;
+		bool active_dma = s2cr_type == 0 || s2cr_type == SMMU_S2CR_TYPE_BYPASS;
 
 		if (!valid)
+			continue;
+		if (!hw->skip_init && !active_dma)
 			continue;
 		if (!extended)
 			smr &= ~SMMU_SMR_VALID;
 		stream->id = (uint16_t)(smr & hw->streamid_mask);
 		stream->mask = (uint16_t)((smr >> 16) & hw->smr_mask_mask);
 		stream->valid = true;
-		/* Unowned boot mappings retain only their match, not their context. */
+		/* Unowned boot mappings retain only active DMA matches, not faulted slots. */
+		stream->boot_preserved = active_dma;
 		stream->firmware = hw->skip_init;
 		if (stream->firmware) {
 			stream->saved_s2cr = s2cr;
@@ -662,11 +667,13 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 				       stream->id, stream->mask, stream->valid);
 		return EIO;
 	}
+	bool boot_preserved = stream->valid && stream->boot_preserved;
 	*stream=(arm_smmu_stream){
 		.id=sid,
 		.mask=mask,
 		.refs=1,
 		.valid=true,
+		.boot_preserved=boot_preserved,
 		.direct=domain->core.dma_direct,
 		.context_bank=domain->context_bank,
 	};
@@ -740,6 +747,12 @@ void smmu_put_stream(arm_smmu_hw*hw,unsigned slot){
 		smmu_write(hw,SMMU_GR0_S2CR(slot),stream->saved_s2cr);
 		stream->direct=false;
 		stream->context_bank=(uint8_t)(stream->saved_s2cr&SMMU_S2CR_CBNDX_MASK);
+		return;
+	}
+	if(stream->boot_preserved){
+		smmu_write_default_s2cr(hw,slot,true);
+		stream->direct=false;
+		stream->context_bank=0;
 		return;
 	}
 	smmu_write_bypass(hw,slot);
