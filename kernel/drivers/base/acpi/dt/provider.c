@@ -12,6 +12,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/kexec.h>
 #include<kernel/core/sections.h>
+#include<kernel/connections/i2c.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 #include<kernel/pci/pci.h>
@@ -41,8 +42,10 @@ static void pcie_window(const pci_root_description*root,uint32_t flags,uint64_t*
 /* The driver bound to the node found nothing there; see driver_call_probe(). */
 static bool node_absent(void*context,int node){
 	device*dev=device_find_by_node(fdt_virt_address,node);
+	fdt tree=fdt_virt_address;
+	of_node of={.fdt=&tree,.node=node};
 	(void)context;
-	return dev&&dev->absent;
+	return (dev&&dev->absent)||i2c_of_node_absent(&of);
 }
 
 static int pcie_bridges(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count){

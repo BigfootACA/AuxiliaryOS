@@ -14,6 +14,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<libfdt.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -481,6 +482,236 @@ static int test_i2c_bus_publish_rollback(void){
 	return failed?EIO:0;
 }
 
+static int bind_order_decline_probe(i2c_client*client,const i2c_device_id*id){
+	(void)client;
+	(void)id;
+	return ENOTSUP;
+}
+
+static int bind_order_accept_probe(i2c_client*client,const i2c_device_id*id){
+	(void)client;
+	(void)id;
+	return 0;
+}
+
+static int bind_order_absent_probe(i2c_client*client,const i2c_device_id*id){
+	(void)client;
+	(void)id;
+	return ENODEV;
+}
+
+static int bind_order_ioerr_probe(i2c_client*client,const i2c_device_id*id){
+	(void)client;
+	(void)id;
+	return EIO;
+}
+
+static const of_match bind_order_shared_matches[]={
+	{"test,i2c-shared",NULL},
+	{NULL,NULL},
+};
+
+static const of_match bind_order_absent_matches[]={
+	{"test,i2c-absent",NULL},
+	{NULL,NULL},
+};
+
+static const of_match bind_order_declined_matches[]={
+	{"test,i2c-declined",NULL},
+	{NULL,NULL},
+};
+
+static const of_match bind_order_mixed_matches[]={
+	{"test,i2c-mixed",NULL},
+	{NULL,NULL},
+};
+
+static const of_match bind_order_many_matches[]={
+	{"test,i2c-many",NULL},
+	{NULL,NULL},
+};
+
+static int test_i2c_bind_order_and_absent(void){
+	uint32_t storage[512];
+	fdt tree=storage;
+	int bus,n_shared,n_absent,n_declined,n_mixed,n_many;
+	i2c_driver decline_drv={
+		.name="i2c-test-decline",
+		.of_match_table=bind_order_shared_matches,
+		.probe=bind_order_decline_probe,
+	};
+	i2c_driver accept_drv={
+		.name="i2c-test-accept",
+		.of_match_table=bind_order_shared_matches,
+		.probe=bind_order_accept_probe,
+	};
+	i2c_driver absent_drv={
+		.name="i2c-test-absent",
+		.of_match_table=bind_order_absent_matches,
+		.probe=bind_order_absent_probe,
+	};
+	i2c_driver absent_drv2={
+		.name="i2c-test-absent2",
+		.of_match_table=bind_order_absent_matches,
+		.probe=bind_order_absent_probe,
+	};
+	i2c_driver declined_only_drv={
+		.name="i2c-test-declined-only",
+		.of_match_table=bind_order_declined_matches,
+		.probe=bind_order_decline_probe,
+	};
+	i2c_driver mixed_absent_drv={
+		.name="i2c-test-mixed-absent",
+		.of_match_table=bind_order_mixed_matches,
+		.probe=bind_order_absent_probe,
+	};
+	i2c_driver mixed_ioerr_drv={
+		.name="i2c-test-mixed-ioerr",
+		.of_match_table=bind_order_mixed_matches,
+		.probe=bind_order_ioerr_probe,
+	};
+	i2c_driver mixed_notsup_drv={
+		.name="i2c-test-mixed-notsup",
+		.of_match_table=bind_order_mixed_matches,
+		.probe=bind_order_decline_probe,
+	};
+	int failed=0,r;
+
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EIO;
+	bus=fdt_add_subnode(tree,0,"bus");
+	if(bus<0)return EIO;
+	n_shared=fdt_add_subnode(tree,bus,"shared@2b");
+	if(n_shared<0||fdt_setprop_string(tree,n_shared,"compatible","test,i2c-shared"))return EIO;
+	n_absent=fdt_add_subnode(tree,bus,"absent@2c");
+	if(n_absent<0||fdt_setprop_string(tree,n_absent,"compatible","test,i2c-absent"))return EIO;
+	n_declined=fdt_add_subnode(tree,bus,"declined@2d");
+	if(n_declined<0||fdt_setprop_string(tree,n_declined,"compatible","test,i2c-declined"))return EIO;
+	n_mixed=fdt_add_subnode(tree,bus,"mixed@2e");
+	if(n_mixed<0||fdt_setprop_string(tree,n_mixed,"compatible","test,i2c-mixed"))return EIO;
+	n_many=fdt_add_subnode(tree,bus,"many@2f");
+	if(n_many<0||fdt_setprop_string(tree,n_many,"compatible","test,i2c-many"))return EIO;
+
+	/* Test both driver registration orders for shared compatible matching. */
+	for(int order=0;order<2;order++){
+		i2c_client shared={
+			.adapter=&dummy_adapter,
+			.addr=0x2b,
+			.name="shared-client",
+			.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/shared@2b")},
+		};
+		if(order==0){
+			r=i2c_register_driver(&decline_drv);
+			if(!r)r=i2c_register_driver(&accept_drv);
+		}else{
+			r=i2c_register_driver(&accept_drv);
+			if(!r)r=i2c_register_driver(&decline_drv);
+		}
+		if(r)failed++;
+		if(!r&&i2c_register_client(&shared)==0){
+			if(shared.driver!=&accept_drv||i2c_of_node_absent(&shared.of_node))failed++;
+			if(i2c_unregister_client(&shared)!=0)failed++;
+		}else failed++;
+		if(decline_drv.registered&&i2c_unregister_driver(&decline_drv)!=0)failed++;
+		if(accept_drv.registered&&i2c_unregister_driver(&accept_drv)!=0)failed++;
+	}
+
+	/* All matching drivers returning ENODEV marks absent; ENOTSUP alone does not. */
+	{
+		i2c_client absent={
+			.adapter=&dummy_adapter,
+			.addr=0x2c,
+			.name="absent-client",
+			.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/absent@2c")},
+		};
+		i2c_client declined={
+			.adapter=&dummy_adapter,
+			.addr=0x2d,
+			.name="declined-client",
+			.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/declined@2d")},
+		};
+		if(i2c_register_driver(&absent_drv)||i2c_register_driver(&absent_drv2)||
+		   i2c_register_driver(&declined_only_drv))failed++;
+		if(i2c_register_client(&absent)==0){
+			if(absent.driver!=NULL||!i2c_of_node_absent(&absent.of_node))failed++;
+			if(i2c_unregister_client(&absent)!=0)failed++;
+			if(absent.absent||i2c_of_node_absent(&absent.of_node))failed++;
+		}else failed++;
+		if(i2c_register_client(&declined)==0){
+			if(declined.driver!=NULL||i2c_of_node_absent(&declined.of_node))failed++;
+			if(i2c_unregister_client(&declined)!=0)failed++;
+		}else failed++;
+		if(absent_drv.registered&&i2c_unregister_driver(&absent_drv)!=0)failed++;
+		if(absent_drv2.registered&&i2c_unregister_driver(&absent_drv2)!=0)failed++;
+		if(declined_only_drv.registered&&i2c_unregister_driver(&declined_only_drv)!=0)failed++;
+	}
+
+	/* Mixed ENODEV + EIO or ENODEV + ENOTSUP must NOT mark the client absent. */
+	for(int kind=0;kind<2;kind++){
+		i2c_driver*other=kind==0?&mixed_ioerr_drv:&mixed_notsup_drv;
+		for(int order=0;order<2;order++){
+			i2c_client mixed={
+				.adapter=&dummy_adapter,
+				.addr=0x2e,
+				.name="mixed-client",
+				.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/mixed@2e")},
+			};
+			if(order==0){
+				r=i2c_register_driver(&mixed_absent_drv);
+				if(!r)r=i2c_register_driver(other);
+			}else{
+				r=i2c_register_driver(other);
+				if(!r)r=i2c_register_driver(&mixed_absent_drv);
+			}
+			if(r)failed++;
+			if(!r&&i2c_register_client(&mixed)==0){
+				if(mixed.driver!=NULL||i2c_of_node_absent(&mixed.of_node))failed++;
+				if(i2c_unregister_client(&mixed)!=0)failed++;
+			}else failed++;
+			if(mixed_absent_drv.registered&&i2c_unregister_driver(&mixed_absent_drv)!=0)failed++;
+			if(other->registered&&i2c_unregister_driver(other)!=0)failed++;
+		}
+	}
+
+	/* More than 32 matching drivers: every match must still be tried. */
+	{
+		enum { MANY_DECLINING = 34 };
+		i2c_driver*many=zalloc(sizeof(*many)*MANY_DECLINING);
+		i2c_driver many_accept={
+			.name="i2c-test-many-accept",
+			.of_match_table=bind_order_many_matches,
+			.probe=bind_order_accept_probe,
+		};
+		i2c_client many_client={
+			.adapter=&dummy_adapter,
+			.addr=0x2f,
+			.name="many-client",
+			.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/many@2f")},
+		};
+		if(!many){
+			failed++;
+		}else{
+			/* Register accepting driver first so LIFO places all 34 declining ones ahead of it. */
+			if(i2c_register_driver(&many_accept))failed++;
+			for(unsigned i=0;i<MANY_DECLINING;i++){
+				snprintf(many[i].name,sizeof(many[i].name),"i2c-test-many-%u",i);
+				many[i].of_match_table=bind_order_many_matches;
+				many[i].probe=bind_order_decline_probe;
+				if(i2c_register_driver(&many[i]))failed++;
+			}
+			if(i2c_register_client(&many_client)==0){
+				if(many_client.driver!=&many_accept||i2c_of_node_absent(&many_client.of_node))
+					failed++;
+				if(i2c_unregister_client(&many_client)!=0)failed++;
+			}else failed++;
+			for(unsigned i=0;i<MANY_DECLINING;i++)
+				if(many[i].registered&&i2c_unregister_driver(&many[i])!=0)failed++;
+			if(many_accept.registered&&i2c_unregister_driver(&many_accept)!=0)failed++;
+			free(many);
+		}
+	}
+	return failed?EIO:0;
+}
+
 static int i2c_selftest(void){
 	uint8_t byte=0,command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
 	i2c_msg five[5]={0};
@@ -527,6 +758,7 @@ static int i2c_selftest(void){
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=ENOTSUP||done!=0)return EIO;
 	if((r=test_i2c_retries())!=0)return r;
 	if((r=test_i2c_dev_lifetime())!=0)return r;
+	if((r=test_i2c_bind_order_and_absent())!=0)return r;
 	r = i2c_device_selftest();
 	if (r)
 		return r;

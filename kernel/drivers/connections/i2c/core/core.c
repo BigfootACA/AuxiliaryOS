@@ -10,6 +10,7 @@
 
 #include "i2c-core-private.h"
 #include <kernel/task/task-api.h>
+#include<kernel/core/of-tree.h>
 
 spinlock i2c_lock=spinlock_initiator;
 i2c_adapter *i2c_adapters;
@@ -29,6 +30,16 @@ void i2c_enumerate_test_hold_owner(bool hold){
 }
 #endif
 
+bool i2c_of_node_absent(of_node*node){
+	bool absent=false;
+	if(!node)return false;
+	spinlock_lock(&i2c_lock);
+	for(i2c_client*client=clients;client&&!absent;client=client->next)
+		absent=client->absent&&of_node_equal(&client->of_node,node);
+	spinlock_unlock(&i2c_lock);
+	return absent;
+}
+
 static int detach_client_locked(
 	i2c_client*client,i2c_driver**drv,bool*allocated
 ){
@@ -41,6 +52,8 @@ static int detach_client_locked(
 	*at=client->next;
 	client->next=NULL;
 	client->registered=false;
+	client->deferred=false;
+	client->absent=false;
 	*drv=client->driver;
 	client->driver=NULL;
 	client->id=NULL;
@@ -81,27 +94,80 @@ static bool client_matches(i2c_driver*drv,i2c_client*client,const i2c_device_id*
 	return *of||*id;
 }
 
+static bool driver_tried(i2c_driver *const *tried, size_t count, i2c_driver *drv){
+	for(size_t i=0;i<count;i++)
+		if(tried[i]==drv)return true;
+	return false;
+}
+
 static int bind_client_once(i2c_client*client){
+	i2c_driver*stack_tried[16];
+	i2c_driver**tried=stack_tried;
+	size_t tried_count=0,tried_cap=ARRAY_SIZE(stack_tried);
+	bool saw_defer=false;
+	bool saw_absent=false;
+	bool saw_other=false;
+	int last_err=0;
 	int r;
 	i2c_driver*drv;
 	const of_match*of;
 	const i2c_device_id*id;
+	spinlock_lock(&i2c_lock);
+	if (!client->registered || client->driver || client->dev ||
+	    client->owned_users || client->probing || !client->adapter ||
+	    client->adapter->unregistering ||
+	    i2c_remote_addr_busy_locked(client->adapter, client->addr)) {
+		spinlock_unlock(&i2c_lock);
+		return 0;
+	}
+	/* Keep client->probing held across all driver probes and array growth so
+	 * concurrent unregistration or adapter removal cannot free the client. */
+	client->probing=true;
 	for(;;){
-		spinlock_lock(&i2c_lock);
 		if (!client->registered || client->driver || client->dev ||
-		    client->owned_users || client->probing || !client->adapter ||
+		    client->owned_users || !client->adapter ||
 		    client->adapter->unregistering ||
 		    i2c_remote_addr_busy_locked(client->adapter, client->addr)) {
+			client->probing=false;
 			spinlock_unlock(&i2c_lock);
+			if(tried!=stack_tried)free(tried);
 			return 0;
 		}
-		for(drv=i2c_drivers;drv;drv=drv->next)
-			if(drv->registered&&client_matches(drv,client,&id,&of))break;
+		for(drv=i2c_drivers;drv;drv=drv->next){
+			if(!drv->registered||driver_tried(tried,tried_count,drv))continue;
+			if(client_matches(drv,client,&id,&of))break;
+		}
 		if(!drv){
+			if(tried_count){
+				client->deferred=saw_defer;
+				client->absent=!saw_defer&&saw_absent&&!saw_other;
+			}
+			client->probing=false;
 			spinlock_unlock(&i2c_lock);
-			return 0;
+			if(tried!=stack_tried)free(tried);
+			return last_err;
 		}
-		client->probing=true;
+		if(tried_count==tried_cap){
+			size_t new_cap=tried_cap*2U;
+			i2c_driver**grown;
+			spinlock_unlock(&i2c_lock);
+			grown=realloc(tried==stack_tried?NULL:tried,new_cap*sizeof(*grown));
+			spinlock_lock(&i2c_lock);
+			if(!grown){
+				client->deferred=saw_defer;
+				client->absent=false;
+				client->probing=false;
+				spinlock_unlock(&i2c_lock);
+				if(tried!=stack_tried)free(tried);
+				return ENOMEM;
+			}
+			if(tried==stack_tried)
+				memcpy(grown,stack_tried,tried_count*sizeof(*grown));
+			tried=grown;
+			tried_cap=new_cap;
+			continue;
+		}
+		tried[tried_count++]=drv;
 		client->driver=drv;
 		client->id=id;
 		client->of_match=of;
@@ -109,15 +175,21 @@ static int bind_client_once(i2c_client*client){
 		if(drv->probe)r=drv->probe(client,id);
 		else r=0;
 		spinlock_lock(&i2c_lock);
-		client->probing=false;
-		client->deferred=r==EPROBE_DEFER;
-		if(r||!drv->registered){
-			client->driver=NULL;
-			client->id=NULL;
-			client->of_match=NULL;
+		if(!r&&drv->registered){
+			client->deferred=false;
+			client->absent=false;
+			client->probing=false;
+			spinlock_unlock(&i2c_lock);
+			if(tried!=stack_tried)free(tried);
+			return 0;
 		}
-		spinlock_unlock(&i2c_lock);
-		return r;
+		client->driver=NULL;
+		client->id=NULL;
+		client->of_match=NULL;
+		last_err=r;
+		if(r==EPROBE_DEFER)saw_defer=true;
+		else if(r==ENODEV)saw_absent=true;
+		else saw_other=true;
 	}
 }
 
@@ -530,6 +602,8 @@ static int remove_adapter(i2c_adapter*adap,bool shutdown){
 		client->next=detached;
 		detached=client;
 		client->registered=false;
+		client->deferred=false;
+		client->absent=false;
 		client->driver=NULL,client->id=NULL,client->of_match=NULL;
 	}
 	*at=adap->next;
@@ -585,6 +659,8 @@ int i2c_register_client(i2c_client*client){
 	clients=client;
 	client->registered=true;
 	client->settling=true;
+	client->deferred=false;
+	client->absent=false;
 	spinlock_unlock(&i2c_lock);
 	i2c_bus_clients_changed(client->adapter);
 	i2c_bind_client(client);

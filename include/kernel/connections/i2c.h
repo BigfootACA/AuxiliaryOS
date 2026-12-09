@@ -102,6 +102,7 @@ struct i2c_client{
 	bool deferred;
 	/* Published, but its first bind attempt has not finished. */
 	bool settling;
+	bool absent;
 };
 #define HAVE_i2c_client
 
@@ -196,6 +197,7 @@ extern int i2c_unregister_driver(i2c_driver*driver);
 extern i2c_client*i2c_new_client_device(i2c_adapter*adap,const char*name,uint16_t addr);
 extern i2c_client*i2c_find_client(i2c_adapter*adap,uint16_t addr);
 extern int i2c_client_probe_settled(const of_node*node);
+extern bool i2c_of_node_absent(of_node*node);
 #endif
 
 extern int i2c_smbus_xfer(
