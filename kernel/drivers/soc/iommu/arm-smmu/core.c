@@ -75,6 +75,11 @@ void smmu_write_bypass(arm_smmu_hw *hw, unsigned int index)
 	smmu_write_default_s2cr(hw, index, false);
 }
 
+void smmu_write_fault(arm_smmu_hw *hw, unsigned int index)
+{
+	smmu_write(hw, SMMU_GR0_S2CR(index), SMMU_S2CR_TYPE_FAULT | smmu_s2cr_shareability(hw));
+}
+
 void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
 		    uint16_t sid, uint16_t mask, bool valid)
 {
@@ -142,6 +147,7 @@ int smmu_qcom_bypass_probe_result(
 	smmu_write(hw,gr1+SMMU_GR1_CBAR(bypass_context),
 		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
 	hw->context_owned[hw->bypass_context_bank]=true;
+	hw->context_programmed[hw->bypass_context_bank]=true;
 	smmu_write_default_s2cr(hw,index,false);
 	dev_debug(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",
 		hw->bypass_context_bank);
@@ -467,6 +473,8 @@ int smmu_program_context(arm_smmu_domain*domain){
 		smmu_write(hw,cb+SMMU_CB_TCR2,SMMU_TCR2_SEP_UPSTREAM|SMMU_TCR2_AS|hw->oas_encoding);
 	}else tcr=SMMU_TCR_EAE|SMMU_TCR_EPD1|walk;
 	smmu_write(hw,gr1+SMMU_GR1_CBAR(domain->context_bank),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS|SMMU_CBAR_S1_MEMATTR_WB|SMMU_CBAR_S1_BPSHCFG_NSH);
+	if (domain->context_bank < SMMU_MAX_CONTEXTS)
+		hw->context_programmed[domain->context_bank] = true;
 	if(hw->profile->qcom&&!hw->profile->mmu500)smmu_write(hw,cb+SMMU_CB_ACTLR,SMMU_QCOM_ACTLR_SHAREABLE);
 	smmu_write(hw,cb+SMMU_CB_TCR,tcr);
 	ttbr=(domain->table.root->dma&ARM_LPAE_ADDR_MASK)|((uint64_t)domain->asid<<48);
@@ -713,6 +721,8 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	smmu_write(hw,gr1+SMMU_GR1_CBA2R(context),SMMU_CBA2R_VA64);
 	smmu_write(hw,gr1+SMMU_GR1_CBAR(context),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	if (context < SMMU_MAX_CONTEXTS)
+		hw->context_programmed[context] = true;
 	smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
 	sctlr=SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE;
 	if(coherent)sctlr|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;

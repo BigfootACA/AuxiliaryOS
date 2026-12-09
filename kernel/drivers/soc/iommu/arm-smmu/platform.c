@@ -823,6 +823,67 @@ static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 	}
 }
 
+static void smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot)
+{
+	arm_smmu_stream *stream;
+
+	if (unlikely(!hw || slot >= hw->num_mapping_groups))
+		return;
+	stream = &hw->streams[slot];
+	if (stream->handed_over)
+		return;
+	if (hw->stream_match)
+		smmu_write(hw, SMMU_GR0_SMR(slot), 0);
+	/*
+	 * On Qualcomm virtual SMMUs (including qcom,skip-init where bypass
+	 * detection is skipped), leave unmapped slots faulting instead of
+	 * pointing at bypass or an HLOS context bank so a next OS can write
+	 * non-HLOS stream IDs into SMR before S2CR.
+	 */
+	if (hw->qcom_bypass_quirk || (hw->profile && hw->profile->qcom))
+		smmu_write_fault(hw, slot);
+	else
+		smmu_write_bypass(hw, slot);
+	if (stream->valid) {
+		stream->handed_over = true;
+		hw->handoff_unmapped++;
+	}
+}
+
+static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
+{
+	bool kept[SMMU_MAX_CONTEXTS] = {0};
+	uint32_t gr1 = smmu_gr1_base(hw);
+
+	for (unsigned int slot = 0; slot < hw->num_mapping_groups; slot++) {
+		uint32_t s2cr;
+		unsigned int cb;
+
+		if (!hw->streams[slot].valid || !hw->streams[slot].handed_over)
+			continue;
+		s2cr = smmu_read(hw, SMMU_GR0_S2CR(slot));
+		if (s2cr & SMMU_S2CR_TYPE_MASK)
+			continue;
+		cb = s2cr & SMMU_S2CR_CBNDX_MASK;
+		if (cb < SMMU_MAX_CONTEXTS)
+			kept[cb] = true;
+	}
+	for (unsigned int cb = hw->num_s2_context_banks;
+	     cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		uint32_t base = smmu_context_base(hw, cb);
+
+		if (!hw->context_programmed[cb] || kept[cb] ||
+		    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
+			continue;
+		if (smmu_check(hw, base + SMMU_CB_FSR, sizeof(uint32_t)) == 0) {
+			smmu_write(hw, base + SMMU_CB_SCTLR, 0);
+			smmu_write(hw, base + SMMU_CB_FSR, UINT32_MAX);
+		}
+		if (smmu_check(hw, gr1 + SMMU_GR1_CBAR(cb), sizeof(uint32_t)) == 0)
+			smmu_write(hw, gr1 + SMMU_GR1_CBAR(cb), SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	}
+}
+
 static int smmu_handoff_stop(device *dev)
 {
 	arm_smmu_hw *hw = dev->data;
@@ -833,9 +894,11 @@ static int smmu_handoff_stop(device *dev)
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
 		int error;
 
+		if (hw->streams[index].handed_over)
+			continue;
 		if (next_owns_smmu && !hw->streams[index].firmware &&
 		    !hw->streams[index].boot_preserved) {
-			smmu_unmap_stream(hw, index);
+			smmu_handoff_unmap_slot(hw, index);
 			continue;
 		}
 		error = smmu_firmware_stream(hw, index, false);
@@ -844,6 +907,8 @@ static int smmu_handoff_stop(device *dev)
 			dev_warn(hw->dev, "stream %#x keeps a plain bypass: %s",
 				 hw->streams[index].id, strerror(error));
 	}
+	if (next_owns_smmu)
+		smmu_handoff_reset_contexts(hw);
 	(void)smmu_global_flush(hw);
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
@@ -1016,6 +1081,286 @@ out:
 	return error;
 }
 
+static int smmu_handoff_test_qcom_unmap(void)
+{
+	static const arm_smmu_profile qcom_500 = {
+		.version = ARM_SMMU_V2,
+		.qcom = true,
+		.mmu500 = true,
+		.qsmmuv500 = true,
+	};
+	arm_smmu_stream streams[] = {
+		{.valid = true, .id = 0x0, .context_bank = 0},
+		{.valid = false},
+		{.valid = true, .id = 0x5, .context_bank = 1},
+		{.valid = true, .id = 0x800, .boot_preserved = true},
+	};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	device *dev = zalloc(sizeof(*dev));
+	const uint32_t nested_hlos_cbar = 0x00030003U;
+	int error = ENOMEM;
+
+	if (!hw || !dev)
+		goto out;
+	hw->size = 10U << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	mutex_init(&hw->lock, "arm-smmu-qcom-test");
+	dev->data = hw;
+	hw->dev = dev;
+	hw->profile = &qcom_500;
+	hw->configured = true;
+	hw->stream_match = true;
+	hw->qcom_bypass_quirk = true;
+	hw->bypass_context_bank = 5;
+	hw->streams = streams;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = 6;
+	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	hw->context_owned[0] = true;
+	hw->context_owned[1] = true;
+	hw->context_owned[5] = true;
+	hw->context_programmed[0] = true;
+	hw->context_programmed[1] = true;
+	hw->context_programmed[5] = true;
+	/* Unused slot 1 starts pointing at the HLOS bypass bank, as probe leaves it. */
+	smmu_write(hw, SMMU_GR0_S2CR(0), 0U);
+	smmu_write_smr(hw, 0, streams[0].id, 0, true);
+	smmu_write(hw, SMMU_GR0_S2CR(1), hw->bypass_context_bank);
+	smmu_write_smr(hw, 1, 0, 0, false);
+	smmu_write(hw, SMMU_GR0_S2CR(2), 1U);
+	smmu_write_smr(hw, 2, streams[2].id, 0, true);
+	smmu_write(hw, SMMU_GR0_S2CR(3), hw->bypass_context_bank);
+	smmu_write_smr(hw, 3, streams[3].id, 0, true);
+	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
+		if (!hw->context_programmed[cb])
+			continue;
+		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb), nested_hlos_cbar);
+	}
+	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_UNMAP);
+	error = smmu_handoff_stop(dev);
+	if (error)
+		goto out;
+	/* Boot-preserved stream must stay active in its allocated bypass context. */
+	uint32_t kept_smr = smmu_read(hw, SMMU_GR0_SMR(3));
+	uint32_t kept_s2cr = smmu_read(hw, SMMU_GR0_S2CR(3));
+	unsigned int kept_cb = kept_s2cr & SMMU_S2CR_CBNDX_MASK;
+
+	if (kept_smr != (SMMU_SMR_VALID | 0x800U) || (kept_s2cr & SMMU_S2CR_TYPE_MASK) != 0 ||
+	    kept_cb >= hw->num_context_banks ||
+	    (smmu_read(hw, smmu_context_base(hw, kept_cb) + SMMU_CB_SCTLR) & SMMU_SCTLR_M) ||
+	    smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(kept_cb)) != SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) {
+		log_error("qcom unmap: preserved stream 0x800 has SMR %#x S2CR %#x", kept_smr, kept_s2cr);
+		error = EIO;
+	}
+	/* Unmapped and unused slots must be FAULT so a next OS can program non-HLOS SIDs. */
+	for (unsigned int i = 0; i < 3U; i++) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+
+		if (smr != 0 || (s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_FAULT) {
+			log_error("qcom unmap: slot %u has SMR %#x S2CR %#x", i, smr, s2cr);
+			error = EIO;
+		}
+	}
+	/* Released OS context banks must be disabled and reset to unbound stage-1 bypass. */
+	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
+		if (cb == kept_cb || !hw->context_programmed[cb])
+			continue;
+		uint32_t sctlr = smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR);
+		uint32_t cbar = smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb));
+
+		if (sctlr != 0 || cbar != SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) {
+			log_error("qcom unmap: CB %u has SCTLR %#x CBAR %#x", cb, sctlr, cbar);
+			error = EIO;
+		}
+	}
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(dev);
+	return error;
+}
+
+static int smmu_handoff_test_boot_preserve(void)
+{
+	static const arm_smmu_profile qcom_500 = {
+		.version = ARM_SMMU_V2,
+		.qcom = true,
+		.mmu500 = true,
+		.qsmmuv500 = true,
+		.preserve_boot_streams = true,
+	};
+	arm_smmu_stream streams[3] = {0};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	device *dev = zalloc(sizeof(*dev));
+	unsigned int preserved;
+	int error = ENOMEM;
+
+	if (!hw || !dev)
+		goto out;
+	hw->size = 8U << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	mutex_init(&hw->lock, "arm-smmu-boot-preserve-test");
+	dev->data = hw;
+	hw->dev = dev;
+	hw->profile = &qcom_500;
+	hw->configured = true;
+	hw->stream_match = true;
+	hw->qcom_bypass_quirk = true;
+	hw->bypass_context_bank = 3;
+	hw->streamid_mask = SMMU_LEGACY_STREAMID_MASK;
+	hw->smr_mask_mask = SMMU_LEGACY_STREAMID_MASK;
+	hw->streams = streams;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = 4;
+	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	hw->context_owned[3] = true;
+	hw->context_programmed[3] = true;
+	/* Slot 0: TRANS, slot 1: BYPASS, slot 2: deliberately parked TYPE_FAULT. */
+	smmu_write(hw, SMMU_GR0_S2CR(0), 0U);
+	smmu_write_smr(hw, 0, 0x60U, 0, true);
+	smmu_write(hw, SMMU_GR0_S2CR(1), SMMU_S2CR_TYPE_BYPASS);
+	smmu_write_smr(hw, 1, 0x80U, 0, true);
+	smmu_write(hw, SMMU_GR0_S2CR(2), SMMU_S2CR_TYPE_FAULT);
+	smmu_write_smr(hw, 2, 0x90U, 0, true);
+
+	preserved = smmu_preserve_firmware_streams(hw);
+	error = 0;
+	if (preserved != 2U || !streams[0].boot_preserved || !streams[1].boot_preserved ||
+	    streams[2].valid || streams[2].boot_preserved) {
+		log_error("boot preserve: preserved=%u slot0=%d slot1=%d slot2=(%d,%d)",
+			  preserved, streams[0].boot_preserved, streams[1].boot_preserved,
+			  streams[2].valid, streams[2].boot_preserved);
+		error = EIO;
+	}
+	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_UNMAP);
+	if (!error)
+		error = smmu_handoff_stop(dev);
+	if (!error) {
+		for (unsigned int i = 0; i < 2U; i++) {
+			uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
+			uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+			unsigned int cb = s2cr & SMMU_S2CR_CBNDX_MASK;
+
+			if (smr != (SMMU_SMR_VALID | streams[i].id) ||
+			    (s2cr & SMMU_S2CR_TYPE_MASK) != 0 ||
+			    cb >= hw->num_context_banks ||
+			    (smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR) &
+			     SMMU_SCTLR_M)) {
+				log_error("boot preserve: active slot %u SMR %#x S2CR %#x",
+					  i, smr, s2cr);
+				error = EIO;
+			}
+		}
+		uint32_t fault_smr = smmu_read(hw, SMMU_GR0_SMR(2));
+		uint32_t fault_s2cr = smmu_read(hw, SMMU_GR0_S2CR(2));
+
+		if (fault_smr != 0 ||
+		    (fault_s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_FAULT) {
+			log_error("boot preserve: faulted slot 2 reopened with SMR %#x S2CR %#x",
+				  fault_smr, fault_s2cr);
+			error = EIO;
+		}
+	}
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(dev);
+	return error;
+}
+
+static int smmu_handoff_test_qcom_skip_init_unmap(void)
+{
+	static const arm_smmu_profile qcom_500 = {
+		.version = ARM_SMMU_V2,
+		.qcom = true,
+		.mmu500 = true,
+		.qsmmuv500 = true,
+	};
+	const uint32_t firmware_s2cr = 2U;
+	const uint32_t nested_hlos_cbar = 0x00030003U;
+	arm_smmu_stream streams[] = {
+		{.valid = true, .id = 0x60, .firmware = true, .saved_s2cr = firmware_s2cr},
+		{.valid = false},
+		{.valid = true, .id = 0x10, .context_bank = 1},
+	};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	device *dev = zalloc(sizeof(*dev));
+	int error = ENOMEM;
+
+	if (!hw || !dev)
+		goto out;
+	hw->size = 8U << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	mutex_init(&hw->lock, "arm-smmu-qcom-skip-init-test");
+	dev->data = hw;
+	hw->dev = dev;
+	hw->profile = &qcom_500;
+	hw->configured = true;
+	hw->skip_init = true;
+	hw->stream_match = true;
+	/* Under qcom,skip-init, bypass detection is skipped so qcom_bypass_quirk is false. */
+	hw->qcom_bypass_quirk = false;
+	hw->streams = streams;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = 4;
+	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	hw->context_firmware[0] = BIT(2);
+	hw->context_owned[1] = true;
+	hw->context_programmed[1] = true;
+	smmu_write(hw, SMMU_GR0_S2CR(0), firmware_s2cr);
+	smmu_write_smr(hw, 0, streams[0].id, 0, true);
+	/* Untouched slot 1 carries a stale S2CR pointing at a CB/bypass state. */
+	smmu_write(hw, SMMU_GR0_S2CR(1), 3U);
+	smmu_write_smr(hw, 1, 0, 0, false);
+	smmu_write(hw, SMMU_GR0_S2CR(2), 1U);
+	smmu_write_smr(hw, 2, streams[2].id, 0, true);
+	smmu_write(hw, smmu_context_base(hw, 1) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+	smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(1), nested_hlos_cbar);
+
+	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_UNMAP);
+	error = smmu_handoff_stop(dev);
+	if (error)
+		goto out;
+	if (smmu_read(hw, SMMU_GR0_SMR(0)) != (SMMU_SMR_VALID | streams[0].id) ||
+	    smmu_read(hw, SMMU_GR0_S2CR(0)) != firmware_s2cr) {
+		log_error("qcom skip-init: firmware slot 0 not restored");
+		error = EIO;
+	}
+	for (unsigned int i = 1U; i < ARRAY_SIZE(streams); i++) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+
+		if (smr != 0 || (s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_FAULT) {
+			log_error("qcom skip-init: unhanded slot %u SMR %#x S2CR %#x", i, smr, s2cr);
+			error = EIO;
+		}
+	}
+	if (smmu_read(hw, smmu_context_base(hw, 1) + SMMU_CB_SCTLR) != 0 ||
+	    smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(1)) != SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) {
+		log_error("qcom skip-init: released CB 1 not reset");
+		error = EIO;
+	}
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(dev);
+	return error;
+}
+
 static int smmu_handoff_selftest(void)
 {
 	device_dma_handoff_mode saved = device_dma_handoff_get_mode();
@@ -1024,8 +1369,11 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_DEFAULT, "default") != 0;
 	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_IDENTITY, "identity") != 0;
 	failed += smmu_handoff_test_mode(DEVICE_DMA_HANDOFF_UNMAP, "explicit unmap") != 0;
+	failed += smmu_handoff_test_qcom_unmap() != 0;
+	failed += smmu_handoff_test_boot_preserve() != 0;
+	failed += smmu_handoff_test_qcom_skip_init_unmap() != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 3U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 6U - failed, failed);
 	return failed ? EIO : 0;
 }
 

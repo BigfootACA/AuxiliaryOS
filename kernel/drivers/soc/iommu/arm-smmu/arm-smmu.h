@@ -334,6 +334,7 @@ struct arm_smmu_hw{
 	unsigned irq_dt_count;
 	bool context_irqs;
 	bool context_owned[SMMU_MAX_CONTEXTS];
+	bool context_programmed[SMMU_MAX_CONTEXTS];
 	uint32_t context_firmware[(SMMU_MAX_CONTEXTS+31U)/32U];
 	/* Streams given an untranslated context at handoff, and how many of them coherent. */
 	unsigned handoff_streams;
@@ -385,6 +386,7 @@ extern uint32_t smmu_read(arm_smmu_hw*hw,uint32_t offset);
 extern void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value);
 extern uint32_t smmu_context_base(arm_smmu_hw*hw,unsigned context);
 extern void smmu_write_bypass(arm_smmu_hw*hw,unsigned index);
+extern void smmu_write_fault(arm_smmu_hw *hw, unsigned int index);
 extern void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid);
 extern void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
 			   uint16_t sid, uint16_t mask, bool valid);
