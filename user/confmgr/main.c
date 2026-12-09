@@ -28,6 +28,7 @@ static int parse_unsigned(const char*text,unsigned maximum,unsigned*value){
 	return 0;
 }
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int confmgr_app_e2e(void){
 	confmgr_model model={0};
 	ipcbus_value*value=NULL;
@@ -50,9 +51,12 @@ done:
 	confmgr_model_destroy(&model);
 	return result<0?1:0;
 }
+#endif
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E"))return confmgr_app_e2e();
+#endif
 	enum{OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

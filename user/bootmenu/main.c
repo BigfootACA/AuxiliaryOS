@@ -82,6 +82,7 @@ static int bootmenu_print(void){
 	return 0;
 }
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int bootmenu_app_e2e(void){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result result={0};
@@ -104,6 +105,7 @@ static int bootmenu_app_e2e(void){
 	}
 	return 0;
 }
+#endif
 
 static uint32_t bootmenu_app_extent(uint32_t wanted,uint32_t output,uint32_t dpi){
 	uint32_t margin=shell_prefs_scale(BOOTMENU_APP_MARGIN,dpi);
@@ -121,7 +123,9 @@ static bool bootmenu_already_shown(void){
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E"))return bootmenu_app_e2e();
+#endif
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"startup",no_argument,NULL,'s'},

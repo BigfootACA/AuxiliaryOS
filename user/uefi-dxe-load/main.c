@@ -69,6 +69,7 @@ static int uefi_dxe_cli_load(const char*path){
 	return result.status?1:0;
 }
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int uefi_dxe_app_e2e(void){
 	aux_efi_domain_info*runtimes=calloc(UEFI_DXE_RUNTIMES_MAX,sizeof(*runtimes));
 	char error[UEFI_DXE_ERROR_MAX];
@@ -82,9 +83,12 @@ static int uefi_dxe_app_e2e(void){
 	free(runtimes);
 	return result<0?1:0;
 }
+#endif
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E"))return uefi_dxe_app_e2e();
+#endif
 	if(argc==3&&!strcmp(argv[1],"--shell-worker"))return uefi_shell_worker(argv[2]);
 	if(argc>1&&!strcmp(argv[1],"--shell")){
 		return uefi_shell_main(argc-1,argv+1);

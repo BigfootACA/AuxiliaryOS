@@ -216,6 +216,34 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	return 0;
 }
 
+static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	linux_boot_config config;
+	char error[LINUX_BOOT_ERROR_MAX];
+	ipcbus_view value=message->value;
+	const char*kernel,*initrd,*dtb,*commandline;
+	if(ipcbus_call_authorized(call)<0||
+		!ipcbus_peer_in_group(message,BOOTMGRD_BOOT_GID))
+		return bootmgrd_reply_error(call,EACCES);
+	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	kernel=ipcbus_view_string(ipcbus_view_get(value,"kernel"),NULL);
+	initrd=ipcbus_view_string(ipcbus_view_get(value,"initrd"),NULL);
+	dtb=ipcbus_view_string(ipcbus_view_get(value,"dtb"),NULL);
+	commandline=ipcbus_view_string(ipcbus_view_get(value,"commandline"),NULL);
+	linux_boot_config_init(&config);
+	if(!kernel||!initrd||!dtb||!commandline||
+		!ipcbus_view_bool(ipcbus_view_get(value,"use_initrd"),&config.use_initrd)||
+		!ipcbus_view_bool(ipcbus_view_get(value,"use_dtb"),&config.use_dtb)||
+		linux_boot_set_paths(&config,kernel,initrd,error,sizeof(error))<0||
+		linux_boot_set_dtb(&config,dtb,error,sizeof(error))<0||
+		linux_boot_set_commandline(&config,commandline,error,sizeof(error))<0||
+		linux_boot_run(&config,error,sizeof(error))<0)
+		return bootmgrd_reply_error(call,errno?:EINVAL);
+	(void)bus;
+	return 0;
+}
+
 static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	ipcbus_writer raw;
@@ -355,6 +383,10 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	if(ipcbus_set_policy(state->bus,state->path,0,-1)<0)goto fail;
 	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
+		bootmgrd_restrict(method,0710)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"BootLinux",bootmgrd_on_boot_linux,state
+		))<0||
 		bootmgrd_restrict(method,0710)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"Rescan",bootmgrd_on_rescan,state

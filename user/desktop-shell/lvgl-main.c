@@ -445,9 +445,11 @@ typedef struct shell_state{
 	bool workarea_published;
 	bool launcher_open;
 	bool once;
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	bool app_e2e;
 	pid_t app_e2e_child;
 	char app_e2e_program[256];
+#endif
 	bool exercise_handheld;
 	/* Explicit phone-as-touchpad route to another output's window manager. */
 	const char*touchpad_wm_path;
@@ -1773,7 +1775,9 @@ static void shell_usage(const char*name){
 		"      --session-pid=PID    desktop-session supervisor PID\n"
 		"      --touchpad-wm=PATH   route this screen's touch to a desktop WM\n"
 		"      --kiosk=PROGRAM      start one protected fullscreen program\n"
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 		"      --test-launch=PROGRAM run a shipped app credential test\n"
+#endif
 		"      --exercise-launcher  exercise mobile launcher input through the WM\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
@@ -3733,13 +3737,17 @@ static bool shell_is_emulated_input(const char*program){
 
 static void shell_start_app_mode(const char*program,bool fullscreen){
 	pid_t child;
-	uint64_t scope;
+	uint64_t scope=0;
 	int ready[2];
+	bool app_e2e=false;
 	char title[WINDOW_TITLE_MAX];
 	const desktop_shell_launcher_app*app=NULL;
 	uint32_t open;
 	uint64_t birth;
 	int status;
+	#if defined(AUXILIARYOS_APP_E2E_TEST)
+	app_e2e=shell_main.app_e2e;
+	#endif
 	if(!program||(!shell_main.wm_attached
 #if defined(AUXILIARYOS_APP_E2E_TEST)
 		&&!shell_main.app_e2e
@@ -3756,7 +3764,11 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
 	}
-	if(shell_is_emulated_input(program)&&!shell_main.app_e2e){
+	if(shell_is_emulated_input(program)
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+		&&!shell_main.app_e2e
+#endif
+	){
 		if((status=shell_start_emulated_input())<0){
 			errno=-status;
 			fprintf(stderr,"desktop-shell: start %s: %s\n",SHELL_EMULATED_INPUT_UNIT,
@@ -3777,11 +3789,11 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_chrome_dirty=true;
 		return;
 	}
-	if(shell_app_scope_create(&shell_main,&scope)<0){
+	if(!app_e2e&&shell_app_scope_create(&shell_main,&scope)<0){
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(errno));
 		return;
 	}
-	if(pipe2(ready,O_CLOEXEC)<0){
+	if(!app_e2e&&pipe2(ready,O_CLOEXEC)<0){
 		int saved=errno;
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(saved));
@@ -3807,13 +3819,15 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		char*arguments[]={
 			(char*)program,"--display",output,fullscreen?"--fullscreen":NULL,NULL,NULL,
 		};
-		close(ready[0]);
-		if(shell_esysmgr_scope_join_child(scope,getpid())<0){
-			(void)write(ready[1],"e",1);
-			_exit(127);
+		if(!app_e2e){
+			close(ready[0]);
+			if(shell_esysmgr_scope_join_child(scope,getpid())<0){
+				(void)write(ready[1],"e",1);
+				_exit(127);
+			}
+			if(write(ready[1],"r",1)!=1)_exit(127);
+			close(ready[1]);
 		}
-		if(write(ready[1],"r",1)!=1)_exit(127);
-		close(ready[1]);
 		if(setpgid(0,0)<0)_exit(127);
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
@@ -3825,8 +3839,10 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 				break;
 			}
 		if(application&&setenv("AUXILIARYOS_APPLICATION_ID",application,1)<0)_exit(127);
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 		if(shell_main.app_e2e&&(!application||
 			setenv("AUXILIARYOS_APP_E2E","1",1)<0))_exit(126);
+#endif
 		if(shell_drop_app_privileges(granted,groups)<0){
 			fprintf(stderr,"desktop-shell: app principal: %s\n",strerror(errno));
 			_exit(126);
@@ -3849,6 +3865,12 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		execv(program,arguments);
 		_exit(127);
 	}
+	#if defined(AUXILIARYOS_APP_E2E_TEST)
+	if(app_e2e){
+		shell_main.app_e2e_child=child;
+		return;
+	}
+	#endif
 	close(ready[1]);
 	if(shell_app_scope_join_ready(ready[0])<0){
 		int saved=errno;
@@ -3868,10 +3890,6 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_app_scope_abort(&shell_main,scope);
 		fprintf(stderr,"desktop-shell: app scope %s: %s\n",program,strerror(saved));
 		errno=saved;
-		return;
-	}
-	if(shell_main.app_e2e){
-		shell_main.app_e2e_child=child;
 		return;
 	}
 	while(setpgid(child,child)<0){
@@ -10380,7 +10398,9 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_CUTOUT,
 		SHELL_OPT_SESSION_PID,
 		SHELL_OPT_KIOSK,
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 		SHELL_OPT_TEST_LAUNCH,
+#endif
 		SHELL_OPT_EXERCISE_HANDHELD,
 		SHELL_OPT_TOUCHPAD_WM,
 		SHELL_OPT_EXERCISE_LAUNCHER,
@@ -10398,7 +10418,9 @@ int desktop_shell_main(int argc,char**argv){
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 		{"test-launch",required_argument,NULL,SHELL_OPT_TEST_LAUNCH},
+#endif
 		{"exercise-handheld",no_argument,NULL,SHELL_OPT_EXERCISE_HANDHELD},
 		{"touchpad-wm",required_argument,NULL,SHELL_OPT_TOUCHPAD_WM},
 		{"exercise-launcher",no_argument,NULL,SHELL_OPT_EXERCISE_LAUNCHER},
@@ -10503,12 +10525,14 @@ int desktop_shell_main(int argc,char**argv){
 		strcpy(shell_main.kiosk_program,optarg);
 		shell_main.kiosk_pending=true;
 		break;
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	case SHELL_OPT_TEST_LAUNCH:
 		if(optarg[0]!='/'||strlen(optarg)>=sizeof(shell_main.app_e2e_program))
 			return shell_invalid_options(argv[0]);
 		strcpy(shell_main.app_e2e_program,optarg);
 		shell_main.app_e2e=true;
 		break;
+#endif
 	case SHELL_OPT_ONCE:once=true;break;
 	case SHELL_OPT_EXERCISE_HANDHELD:shell_main.exercise_handheld=true;break;
 	case SHELL_OPT_TOUCHPAD_WM:
@@ -10551,6 +10575,7 @@ int desktop_shell_main(int argc,char**argv){
 			}
 		}
 	}
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(shell_main.app_e2e){
 		int status=1;
 		pid_t child;
@@ -10561,6 +10586,7 @@ int desktop_shell_main(int argc,char**argv){
 		shell_clear_apps(&shell_main);
 		return child>0&&WIFEXITED(status)?result:1;
 	}
+#endif
 	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);
 	if(have_nav)shell_main.prefs.nav=nav;

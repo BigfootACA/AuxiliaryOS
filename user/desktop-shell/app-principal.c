@@ -37,6 +37,7 @@ int desktop_shell_app_principal(uint64_t granted,uint32_t groups){
 		return -1;
 	if(setresgid(WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID)<0||
 		setresuid(WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID)<0||
+		prctl(PR_SET_DUMPABLE,0,0,0,0)<0||
 		app_capset(granted)<0)
 		return -1;
 	/* Ambient bits carry the grant across this one exec; libc clears them. */

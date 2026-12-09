@@ -15,7 +15,9 @@
 #include<string.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
+#include<sys/syscall.h>
 #include<sys/stat.h>
+#include<sys/uio.h>
 #include<sys/wait.h>
 #include<sys/window.h>
 #include<unistd.h>
@@ -27,7 +29,6 @@
 #define INPUT_GROUP (UINT32_C(1)<<5)
 #define SETTINGS_GROUP (UINT32_C(1)<<6)
 #define SYSLOG_GROUP (UINT32_C(1)<<7)
-#define SYSLOG_CONTROL_GROUP (UINT32_C(1)<<8)
 #define EFI_EXEC_GROUP (UINT32_C(1)<<9)
 #define CONFIG_READ_GROUP (UINT32_C(1)<<10)
 #define BUS_CONTROL_GROUP (UINT32_C(1)<<11)
@@ -120,11 +121,96 @@ static int probe(uint64_t want,uint32_t groups){
 	if(getuid()!=WINDOW_SESSION_APP_UID||effective_caps()!=want||
 		prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1||got<0||(size_t)got!=count)
 		return 1;
+	if(prctl(PR_GET_DUMPABLE,0,0,0,0)!=0)return 1;
 	for(unsigned cap=0;cap<64;cap++)
 		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,cap,0,0)>0)return 1;
 	for(size_t index=0;index<count;index++)
 		if(held[index]!=(gid_t)expected[index])return 1;
 	return 0;
+}
+
+static bool test_app_ptrace_isolation(void){
+	typedef struct app_target_info{pid_t pid;uintptr_t address;}app_target_info;
+	int ready[2],status=0;
+	pid_t target,attacker;
+	app_target_info info;
+	volatile int target_value=0x1234;
+	struct iovec local={0},remote={0};
+	long result;
+	char ready_byte;
+	if(pipe(ready)<0){
+		fprintf(stderr,"ptrace isolation: pipe errno=%d\n",errno);
+		return false;
+	}
+	target=fork();
+	if(target<0){
+		fprintf(stderr,"ptrace isolation: target fork errno=%d\n",errno);
+		close(ready[0]);close(ready[1]);
+		return false;
+	}
+	if(target==0){
+		app_target_info sent={.pid=getpid(),.address=(uintptr_t)&target_value};
+		close(ready[0]);
+		if(dup2(ready[1],STDOUT_FILENO)<0||close(ready[1])<0||
+			write(STDOUT_FILENO,&sent,sizeof(sent))!=(ssize_t)sizeof(sent)){
+			fprintf(stderr,"ptrace isolation: target pipe setup errno=%d\n",errno);
+			_exit(2);
+		}
+		if(desktop_shell_app_principal(0,MOUNT_GROUP)<0){
+			fprintf(stderr,"ptrace isolation: target principal errno=%d\n",errno);
+			_exit(2);
+		}
+		if(prctl(PR_GET_DUMPABLE,0,0,0,0)!=0){
+			fprintf(stderr,"ptrace isolation: target dumpable errno=%d\n",errno);
+			_exit(2);
+		}
+		if(write(STDOUT_FILENO,"r",1)!=1){
+			fprintf(stderr,"ptrace isolation: target ready pipe errno=%d\n",errno);
+			_exit(2);
+		}
+		close(ready[1]);
+		sleep(1);
+		_exit(target_value==0x1234?0:3);
+	}
+	close(ready[1]);
+	if(target<=0||read(ready[0],&info,sizeof(info))!=(ssize_t)sizeof(info)||
+		read(ready[0],&ready_byte,1)!=1){
+		fprintf(stderr,"ptrace isolation: parent pipe target=%d errno=%d\n",
+			(int)target,errno);
+		if(target>0)kill(target,SIGKILL);
+		close(ready[0]);
+		if(target>0)waitpid(target,NULL,0);
+		return false;
+	}
+	close(ready[0]);
+	attacker=fork();
+	if(attacker==0){
+		int value=0x5678;
+		if(desktop_shell_app_principal(0,0)<0){
+			fprintf(stderr,"ptrace isolation: attacker principal errno=%d\n",errno);
+			_exit(2);
+		}
+		local=(struct iovec){.iov_base=&value,.iov_len=sizeof(value)};
+		remote=(struct iovec){.iov_base=(void*)info.address,.iov_len=sizeof(value)};
+		result=syscall(SYS_process_vm_writev,info.pid,&local,1,&remote,1,0);
+		if(result!=-EPERM)fprintf(stderr,
+			"ptrace isolation: process_vm_writev returned %ld errno=%d\n",
+			result,errno);
+		_exit(result==-EPERM?0:1);
+	}
+	if(attacker<=0){
+		fprintf(stderr,"ptrace isolation: attacker fork errno=%d\n",errno);
+		status=1;
+	}else if(waitpid(attacker,&status,0)!=attacker||!WIFEXITED(status)||WEXITSTATUS(status)){
+		fprintf(stderr,"ptrace isolation: attacker status=%#x errno=%d\n",status,errno);
+		status=1;
+	}
+	if(waitpid(target,&status,0)!=target||!WIFEXITED(status)||WEXITSTATUS(status)){
+		fprintf(stderr,"ptrace isolation: target status=%#x errno=%d\n",status,errno);
+		status=1;
+	}
+	fprintf(stderr,"ptrace isolation: final status=%#x\n",status);
+	return status==0;
 }
 
 static int32_t group_probe(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
@@ -285,11 +371,11 @@ static void test_shipped_entries(void){
 		uint32_t groups;
 	} expected[]={
 		{"settings",NET_ADMIN,
-			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP|
-			SYSLOG_CONTROL_GROUP},
+			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP},
 		{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP},
 		{"clipboard",0,CLIPBOARD_CONFIG_GROUP},
 		{"bootmenu",0,UINT32_C(1)},
+		{"boot-linux",0,UINT32_C(1)},
 		{"uefi-dxe-load",0,EFI_EXEC_GROUP},
 		{"mount-manager",0,UINT32_C(1)<<4},
 		{"busmgr",0,BUS_CONTROL_GROUP},
@@ -330,6 +416,7 @@ static void test_real_apps(void){
 		{"settings","/kifs/bin/settings"},
 		{"acpi","/kifs/bin/acpi"},
 		{"bootmenu","/kifs/bin/bootmenu"},
+		{"boot-linux","/kifs/bin/boot-linux"},
 		{"log-viewer","/kifs/bin/log-viewer"},
 		{"clipboard","/kifs/bin/clipboard"},
 		{"busmgr","/kifs/bin/busmgr"},
@@ -405,6 +492,8 @@ int main(int argc,char**argv){
 		"a granted app keeps only CAP_NET_ADMIN, as uid 989 under NO_NEW_PRIVS, across exec");
 	check(run_app(0,0)==0,"an ordinary app keeps no capability and no group across exec");
 	check(run_app(0,BOOT_GROUP)==0,"an app granted the boot group keeps only that group across exec");
+	check(test_app_ptrace_isolation(),
+		"an installed app cannot write a granted app through process_vm_writev");
 	fflush(stdout);
 	/* A service that answers whether the kernel stamped CAP_NET_ADMIN on the call. */
 	if(pipe(ready)==0&&(server=fork())==0){

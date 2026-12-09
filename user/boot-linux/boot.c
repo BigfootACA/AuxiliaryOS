@@ -3,6 +3,7 @@
 #include"boot-linux.h"
 #include"../ktools/kexec-private.h"
 #include<boot-fdt.h>
+#include<aux/efi.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<reference/arm64-image.h>
@@ -11,7 +12,10 @@
 #include<string.h>
 #include<sys/kexec.h>
 #include<sys/reboot.h>
+#include<ipcbus.h>
 #include<unistd.h>
+
+#define BOOTMGR_BUS_PATH "/system/bootmgr"
 
 static void set_error(char*error,size_t length,const char*text){
 	if(!error||!length)return;
@@ -197,6 +201,30 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	unsigned long flags=0;
 	if(linux_boot_privilege(error,length)<0||
 	   linux_boot_validate(config,error,length)<0)return -1;
+	if(geteuid()!=0){
+		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_result reply={0};
+		int bus=-1,status=-1,saved;
+		if(!args||ipcbus_value_set(args,"kernel",ipcbus_value_string(config->kernel))<0||
+			ipcbus_value_set(args,"initrd",ipcbus_value_string(config->initrd))<0||
+			ipcbus_value_set(args,"dtb",ipcbus_value_string(config->dtb))<0||
+			ipcbus_value_set(args,"commandline",ipcbus_value_string(config->commandline))<0||
+			ipcbus_value_set(args,"use_initrd",ipcbus_value_bool(config->use_initrd))<0||
+			ipcbus_value_set(args,"use_dtb",ipcbus_value_bool(config->use_dtb))<0)
+			goto request_done;
+		if((bus=ipcbus_create())<0||ipcbus_call_method(
+			bus,BOOTMGR_BUS_PATH,"BootLinux",args,&reply
+		)<0)goto request_done;
+		status=reply.status;
+		if(status<0){errno=-status;set_error(error,length,strerror(errno));}
+	request_done:
+		saved=errno;
+		ipcbus_result_release(bus,&reply);
+		ipcbus_value_free(args);
+		if(bus>=0)ipcbus_destroy(bus);
+		if(status<0){if(!saved)errno=EIO;else errno=saved;return -1;}
+		return 0;
+	}
 	if(linux_boot_check_kernel(config->kernel,error,length)<0)return -1;
 	if(config->use_dtb){
 		kexec_options options={.maximum=UINT64_MAX};
@@ -255,8 +283,13 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 }
 
 int linux_boot_privilege(char*error,size_t length){
-	if(geteuid()==0)return 0;
+	gid_t groups[32];
+	int count;
+	if(geteuid()==0||getgid()==AUX_EFI_BOOT_GID)return 0;
+	count=getgroups((int)(sizeof(groups)/sizeof(*groups)),groups);
+	if(count>=0)for(int index=0;index<count;index++)
+		if(groups[index]==AUX_EFI_BOOT_GID)return 0;
 	errno=EACCES;
-	set_error(error,length,"Root permission is required to boot Linux");
+	set_error(error,length,"Boot group permission is required to boot Linux");
 	return -1;
 }

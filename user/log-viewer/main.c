@@ -13,6 +13,7 @@
 
 static log_viewer_ui log_viewer_main;
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int log_viewer_app_e2e(int argc,char**argv){
 	size_t per_page=0;
 	int status=0;
@@ -32,6 +33,7 @@ static int log_viewer_app_e2e(int argc,char**argv){
 	}
 	return WEXITSTATUS(status);
 }
+#endif
 
 static void log_viewer_usage(const char*name){
 	printf(
@@ -56,6 +58,7 @@ static int log_viewer_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
 		if(argc==2&&!strcmp(argv[1],"--e2e-restart"))return log_viewer_app_e2e(argc,argv);
 		log_viewer_model model={0};
@@ -65,6 +68,7 @@ int main(int argc,char**argv){
 		log_viewer_model_clear(&model);
 		return result<0?1:0;
 	}
+#endif
 	enum{LOG_VIEWER_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

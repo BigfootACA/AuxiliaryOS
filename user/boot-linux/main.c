@@ -17,6 +17,19 @@
 
 static boot_linux_ui boot_linux_main;
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+static int boot_linux_app_e2e(void){
+	linux_boot_config config;
+	char error[LINUX_BOOT_ERROR_MAX];
+	linux_boot_config_init(&config);
+	config.use_initrd=false;
+	if(linux_boot_set_paths(&config,"/nonexistent/boot-linux","",error,
+		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0)
+		return 1;
+	return errno==ENOENT?0:1;
+}
+#endif
+
 static void boot_linux_cleanup(void*opaque){
 	boot_linux_ui_destroy(opaque);
 }
@@ -44,6 +57,9 @@ static int boot_linux_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+	if(getenv("AUXILIARYOS_APP_E2E"))return boot_linux_app_e2e();
+#endif
 	enum{BOOT_LINUX_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

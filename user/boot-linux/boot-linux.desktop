@@ -5,3 +5,4 @@ Name[zh_CN]=启动Linux
 Name[zh_TW]=啟動Linux
 Exec=/kifs/bin/boot-linux
 Icon=boot-linux
+X-AuxiliaryOS-Groups=boot

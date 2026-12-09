@@ -53,15 +53,25 @@ static void test_options(void){
 }
 
 static void test_validation(void){
-	check(mount_manager_validate("/dev/sda1","/mnt/volume", "ext4")==0&&
+	int media=open("/media/disk.img",O_WRONLY|O_CREAT|O_TRUNC,0644);
+	bool linked=false;
+	(void)mkdir("/media",0755);
+	if(media<0)media=open("/media/disk.img",O_WRONLY|O_CREAT|O_TRUNC,0644);
+	if(media>=0)close(media);
+	if(symlink("/etc/passwd","/media/disk-link")==0)linked=true;
+	check(media>=0&&mount_manager_validate("/media/disk.img","/mnt/volume", "ext4")==0&&
+		(!linked||mount_manager_validate("/media/disk-link","/mnt/volume", "ext4")<0)&&
+		mount_manager_validate("/dev/mmcblk0p12","/mnt/volume", "ext4")<0&&
 		mount_manager_validate("/tmp/source","/etc", "tmpfs")<0&&
 		errno==EACCES&&
 		mount_manager_validate("", "/mnt","ext4")<0&&
-		mount_manager_validate("/dev/sda1","mnt","ext4")<0&&
-		mount_manager_validate("/dev/sda1","/mnt/../etc","ext4")<0&&
-		mount_manager_validate("/dev/sda1","/mnt/..","ext4")<0&&
+		mount_manager_validate("/media/disk.img","mnt","ext4")<0&&
+		mount_manager_validate("/media/disk.img","/mnt/../etc","ext4")<0&&
+		mount_manager_validate("/media/disk.img","/mnt/..","ext4")<0&&
 		mount_manager_unmount("mnt")<0&&mount_manager_unmount(NULL)<0,
 		"mount requests need a source and an absolute, non-traversing target");
+	(void)unlink("/media/disk.img");
+	(void)unlink("/media/disk-link");
 	{
 		unsigned long flags;
 		char data[32];

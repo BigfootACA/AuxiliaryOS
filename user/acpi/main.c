@@ -17,6 +17,7 @@
 
 static acpi_ui acpi_main;
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int acpi_app_e2e(void){
 	acpi_table_entry*entries=calloc(ACPI_ENTRY_MAX,sizeof(*entries));
 	size_t count=0,rejected=0;
@@ -29,6 +30,7 @@ static int acpi_app_e2e(void){
 	free(entries);
 	return 0;
 }
+#endif
 
 static void acpi_cleanup(void*opaque){
 	acpi_ui_destroy(opaque);
@@ -57,7 +59,9 @@ static int acpi_parse_unsigned(const char*text,unsigned maximum,unsigned*result)
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E"))return acpi_app_e2e();
+#endif
 	enum{ACPI_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

@@ -39,6 +39,7 @@ static void terminal_usage(const char*name){
 	);
 }
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int terminal_app_cap_probe(void){
 	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
 	struct __user_cap_data_struct data[2]={0};
@@ -93,6 +94,7 @@ static int terminal_app_e2e(int argc,char**argv){
 	close(master);
 	return WEXITSTATUS(status);
 }
+#endif
 
 static int terminal_parse_unsigned(
 	const char*text,unsigned long maximum,unsigned long*value
@@ -168,9 +170,11 @@ static int terminal_parse_options(
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
 		return terminal_app_e2e(argc,argv);
 	}
+#endif
 	static char*default_arguments[]={"/bin/sh",NULL};
 	terminal_config config={
 		.backend=&terminal_posix_backend,

@@ -256,6 +256,8 @@ static void permissions(int bus){
 		request(bus,"SetGroup","/shared/key",ipcbus_value_int(1001),NULL,NULL)==0&&
 		request(bus,"SetMode","/shared/key",ipcbus_value_int(0660),NULL,NULL)==0,
 		"group access is independent of app path prefixes");
+	check(set_value(bus,"/network/config/runtime_probe",ipcbus_value_int(42))==0,
+		"a runtime config child can be created after the read ACL is applied");
 	fflush(stdout);child=fork();
 	if(!child){
 		int b;
@@ -294,6 +296,7 @@ static void permissions(int bus){
 		ipcbus_value_free(out);out=NULL;
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/network/config",&out)<0)_exit(3);
 		ipcbus_value_free(out);out=NULL;
+		if(!get_int(b,"/network/config/runtime_probe",42))_exit(16);
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/gui/clipboard/history",&out)>=0||
 			errno!=EACCES)_exit(4);
 		ipcbus_value_free(out);out=NULL;

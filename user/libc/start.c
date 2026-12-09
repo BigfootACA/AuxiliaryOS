@@ -73,8 +73,7 @@ int user_libc_start_initialize(void*arg){
 	#if defined(__aarch64__)
 	user_libc_implement_init();
 	#endif
-	if(getenv("AUXILIARYOS_APPLICATION_ID")&&
-		!getenv("AUXILIARYOS_TERMINAL_ADMIN_CHILD"))
+	if(!getenv("AUXILIARYOS_TERMINAL_ADMIN_CHILD"))
 		(void)prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0);
 	if(getauxval(AT_SECURE)){
 		char **from=environ,**to=environ;

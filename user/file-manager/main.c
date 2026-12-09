@@ -37,6 +37,7 @@ static int files_parse_unsigned(const char*text,unsigned maximum,unsigned*result
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
 		ipcbus_value*args=ipcbus_value_map();
 		ipcbus_result answer={0};
@@ -52,6 +53,7 @@ int main(int argc,char**argv){
 		if(bus>=0)ipcbus_destroy(bus);
 		return status==-ENOENT?0:1;
 	}
+#endif
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"help",no_argument,NULL,'h'},

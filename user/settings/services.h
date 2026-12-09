@@ -157,7 +157,6 @@ extern void settings_services_refresh_dvfs(void);
 extern int settings_services_set_governor(size_t index,const char*governor);
 extern void settings_services_refresh_log(void);
 extern int settings_services_set_level(bool console,int level);
-extern int settings_services_clear_log(void);
 extern void settings_services_refresh_boot(void);
 extern int settings_services_rescan_boot(void);
 extern void settings_services_refresh_smbios(void);

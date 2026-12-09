@@ -58,7 +58,7 @@ int sysfs_register_attribute(const sysfs_attribute*attribute){
 	const char*slash=strrchr(path,'/');
 	if(!strcmp(slash+1,".")||!strcmp(slash+1,".."))return EINVAL;
 	if(strlen(slash+1)>=FILE_NAME_MAX)return ENAMETOOLONG;
-	if(attribute->mode&~(attribute->write?0666U:0444U))return EINVAL;
+	if(attribute->mode&~(attribute->write?0664U:0444U))return EINVAL;
 	if(sysfs_node_by_path(path))return EEXIST;
 	char*parent=strdup(path);
 	if(!parent)return ENOMEM;

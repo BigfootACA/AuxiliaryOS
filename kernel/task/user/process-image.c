@@ -65,6 +65,11 @@ static void exec_role_install(task *t, const exec_image *image)
 			t->aux_role_grant_admin = false;
 		if (role != AUX_ROLE_SERVICE)
 			t->aux_role_grant_accessibility = false;
+		/* Service grants are for this image only; children must not inherit them. */
+		if (role == AUX_ROLE_SERVICE) {
+			t->cap_ambient = 0;
+			t->cap_inheritable = 0;
+		}
 		return;
 	}
 	if (t->aux_role == AUX_ROLE_MANAGER && image->kifs_ino &&
@@ -262,6 +267,8 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 
 static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next){
 	struct security_cred old=security_cred_read(t);
+	bool inherited=t->mm&&t->mm!=image->mm&&
+		__atomic_load_n(&t->mm->nondumpable,__ATOMIC_ACQUIRE);
 	security_bprm_committing_creds(t);
 	security_cred_commit(t,next);
 	security_bprm_committed_creds(t);
@@ -271,7 +278,7 @@ static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next
 	bool secure=image->caps_secure||image->role_secure||
 		(current.effective&~old.effective)!=0;
 	if(changed||secure)t->pdeath_signal=0;
-	return image->nondumpable||image->mm->nondumpable||changed;
+	return image->nondumpable||image->mm->nondumpable||changed||inherited;
 }
 
 /*

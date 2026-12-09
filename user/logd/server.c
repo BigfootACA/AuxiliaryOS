@@ -53,6 +53,11 @@ static bool logd_peer_control(const ipcbus_message*m){
 	return m&&m->uid&&ipcbus_peer_in_group(m,AUX_SYSLOG_CONTROL_GID);
 }
 
+static bool logd_peer_level(const ipcbus_message*m){
+	return m&&m->uid&&(ipcbus_peer_in_group(m,AUX_SETTINGS_GID)||
+		ipcbus_peer_in_group(m,AUX_SYSLOG_CONTROL_GID));
+}
+
 static int logd_restrict_method(int method,gid_t group){
 	int saved;
 	if(method<0)return -1;
@@ -318,7 +323,7 @@ static int on_level(int bus,int prop,ipcbus_call*call,const ipcbus_message*m,voi
 	int64_t level;
 	(void)bus;(void)prop;
 	if(!call)return 0;
-	if(!logd_peer_control(m)&&!ipcbus_peer_capable(m,CAP_SYSLOG))
+	if(!logd_peer_level(m)&&!ipcbus_peer_capable(m,CAP_SYSLOG))
 		return answer(call,-EACCES);
 	if(!ipcbus_view_int(m->value,&level)||level< -1||level>AUX_LOG_VERBOSE)return answer(call,-EINVAL);
 	if(ipcbus_property_set_view(prop,m->value)<0)return answer(call,-errno);
@@ -339,7 +344,8 @@ static int property(logd*d,const char*name,int value,uint32_t flags,void*opaque)
 	ipcbus_value_free(v);
 	if(r>=0&&(
 		ipcbus_chown(r,(uid_t)-1,
-			flags&IPCBUS_PROP_REVIEW?AUX_SYSLOG_CONTROL_GID:AUX_SYSLOG_GID)<0||
+			!strcmp(name,"Level")||!strcmp(name,"ConsoleLevel")?
+			AUX_SETTINGS_GID:AUX_SYSLOG_GID)<0||
 		ipcbus_chmod(r,flags&IPCBUS_PROP_REVIEW?0660:0440)<0)){
 		int saved=errno;
 		ipcbus_close(r);

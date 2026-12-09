@@ -657,19 +657,6 @@ int settings_services_set_level(bool console,int level){
 	return r;
 }
 
-int settings_services_clear_log(void){
-	ipcbus_result result={0};
-	int status;
-	if(services.bus<0||!services.log_present){errno=ENOENT;return -1;}
-	result.timeout_ms=1000;
-	if(ipcbus_call_method(services.bus,"/system/log","Clear",NULL,&result)<0)return -1;
-	status=result.status;
-	ipcbus_result_release(services.bus,&result);
-	if(status<0){errno=-status;return -1;}
-	services.dirty|=SETTINGS_DIRTY_LOG_SIZE;
-	return 0;
-}
-
 void settings_services_refresh_boot(void){
 	ipcbus_result result={0};
 	ipcbus_view entries;

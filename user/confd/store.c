@@ -126,6 +126,9 @@ static confd_node*lookup(confd_store*s,const char*path,int access,bool create,bo
 			if(!(child=confd_node_new(key,true)))return NULL;
 			child->uid=s->inherit_owner?n->uid:s->uid;
 			child->gid=s->inherit_owner?n->gid:s->gid;
+			child->read_gid=n->read_gid;
+			if(child->read_gid)
+				child->mode=(child->mode&~050U)|(child->directory?050:040);
 			if(confd_insert(n,child)<0){confd_node_free(child);return NULL;}
 		}
 		if(create)n->deleted=false;
@@ -260,6 +263,8 @@ static int assign(confd_store*s,confd_node*n,ipcbus_view value,bool tree){
 			if(!(c=confd_node_new(key,true)))return -1;
 			c->uid=s->inherit_owner?n->uid:s->uid;
 			c->gid=s->inherit_owner?n->gid:s->gid;
+			c->read_gid=n->read_gid;
+			if(c->read_gid)c->mode=(c->mode&~050U)|(c->directory?050:040);
 			if(confd_insert(n,c)<0){confd_node_free(c);return -1;}
 		}
 		if(assign(s,c,ipcbus_view_at(value,i),true)<0)return -1;
@@ -624,6 +629,7 @@ static int merge_node(confd_node*old,confd_node*in,bool defaults){
 	else if(in->schema)old->schema=in->schema;
 	ipcbus_value_free(old->value);old->value=NULL;
 	old->directory=in->directory;
+	if(old->read_gid)old->mode=(old->mode&~050U)|(old->directory?050:040);
 	if(!in->directory){
 		for(size_t i=0;i<old->count;i++)confd_node_free(old->children[i]);
 		free(old->children);old->children=NULL;old->count=0;
@@ -633,6 +639,9 @@ static int merge_node(confd_node*old,confd_node*in,bool defaults){
 		confd_node*c=in->children[i],*dest=confd_child(old,c->name);
 		if(!dest){
 			if(!(dest=confd_node_new(c->name,c->directory)))return -1;
+			dest->read_gid=old->read_gid;
+			if(dest->read_gid)
+				dest->mode=(dest->mode&~050U)|(dest->directory?050:040);
 			if(confd_insert(old,dest)<0){confd_node_free(dest);return -1;}
 		}
 		if(merge_node(dest,c,defaults)<0)return -1;
@@ -742,7 +751,10 @@ int confd_app_permissions(confd_store*store){
 	next.uid=0,next.gid=0,next.ngroups=0;
 	for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++){
 		confd_node*node=confd_lookup(&next,paths[i].path,0);
-		if(!node)goto done;
+		if(!node){
+			if(errno==ENOENT)continue;
+			goto done;
+		}
 		node->gid=paths[i].gid;node->mode=paths[i].mode;
 		node->read_gid=0;node->attributes=true;
 	}

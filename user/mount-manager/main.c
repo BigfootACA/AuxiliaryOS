@@ -93,9 +93,10 @@ static int mount_manager_parse_unsigned(
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
 		mount_manager_model model={0};
-		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_value*args=ipcbus_value_map(),*real_args=ipcbus_value_map();
 		ipcbus_result answer={0};
 		int bus=ipcbus_create(),result=-1;
 		if(mount_manager_model_load(&model,true)<0)goto e2e_done;
@@ -104,14 +105,30 @@ int main(int argc,char**argv){
 		if(ipcbus_call_method(bus,"/system/mount","Unmount",args,&answer)<0)
 			goto e2e_done;
 		result=answer.status==-ENOENT?0:-1;
+		ipcbus_result_release(bus,&answer);
+		answer=(ipcbus_result){0};
+		result=-1;
+		if(!real_args||
+			ipcbus_value_set(real_args,"target",
+				ipcbus_value_string("/mnt/mount-manager-e2e-real"))<0||
+			ipcbus_value_set(real_args,"size",ipcbus_value_string("1M"))<0||
+			ipcbus_call_method(bus,"/system/mount","Ramdisk",real_args,&answer)<0||
+			answer.status<0){if(answer.status<0)errno=-answer.status;goto e2e_done;}
+		ipcbus_result_release(bus,&answer);
+		answer=(ipcbus_result){0};
+		if(ipcbus_call_method(bus,"/system/mount","Unmount",real_args,&answer)<0||
+			answer.status<0){if(answer.status<0)errno=-answer.status;goto e2e_done;}
+		result=0;
 	e2e_done:
 		if(result<0)fprintf(stderr,"mount-manager app e2e: %s\n",strerror(errno?:EACCES));
 		ipcbus_result_release(bus,&answer);
 		ipcbus_value_free(args);
+		ipcbus_value_free(real_args);
 		if(bus>=0)ipcbus_destroy(bus);
 		mount_manager_model_clear(&model);
 		return result<0?1:0;
 	}
+#endif
 	enum{MOUNT_MANAGER_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},

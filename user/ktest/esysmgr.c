@@ -2557,7 +2557,7 @@ int esysmgr_whoami(void){
 	if(capget(&header,caps)<0)return 9;
 	if(caps[0].permitted!=(1U<<CAP_NET_RAW)||
 	   caps[0].effective!=(1U<<CAP_NET_RAW)||
-	   caps[0].inheritable!=(1U<<CAP_NET_RAW)||
+	   caps[0].inheritable||
 	   caps[1].permitted||caps[1].effective||caps[1].inheritable)return 10;
 	if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) !=
 	    (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP |
@@ -2567,7 +2567,7 @@ int esysmgr_whoami(void){
 		return 12;
 	if (prctl(PR_CAPBSET_READ, CAP_NET_ADMIN, 0, 0, 0) != 0)
 		return 13;
-	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 1)
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 0)
 		return 14;
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_ADMIN, 0, 0) != 0)
 		return 15;

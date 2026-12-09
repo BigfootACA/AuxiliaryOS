@@ -872,13 +872,6 @@ static void settings_choose_log_level(uintptr_t value){
 	settings_open(SETTINGS_VIEW_LOG_LEVEL);
 }
 
-static void settings_clear_log_clicked(lv_event_t*event){
-	(void)event;
-	settings_main.status[0]=0;
-	if(settings_services_clear_log()<0)settings_status_error(_("Clear log"),errno);
-	settings_open(SETTINGS_VIEW_LOGGING);
-}
-
 static void settings_boot_rescan_clicked(lv_event_t*event){
 	(void)event;
 	settings_main.status[0]=0;
@@ -1803,7 +1796,7 @@ static void settings_page_logging(lv_obj_t*root){
 	settings_services*services=settings_services_state();
 	char line[64];
 	lv_obj_t*page=settings_page_begin(root,_("Logging"),SETTINGS_VIEW_HOME);
-	lv_obj_t*list,*item,*button;
+	lv_obj_t*list,*item;
 	if(!services->log_present){
 		list=aux_m3_list(page);
 		(void)settings_static_item(list,LV_SYMBOL_LIST,_("Logging service unavailable"),
@@ -1823,10 +1816,6 @@ static void settings_page_logging(lv_obj_t*root){
 	(void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Used entries"),line);
 	snprintf(line,sizeof(line),"%d",services->log_capacity);
 	(void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Capacity"),line);
-	item=settings_static_item(list,LV_SYMBOL_TRASH,_("Clear log"),
-		_("Remove every stored log entry."));
-	button=aux_m3_button(aux_m3_list_item_trailing(item),AUX_M3_BUTTON_ERROR,NULL,_("Clear"));
-	lv_obj_add_event_cb(button,settings_clear_log_clicked,LV_EVENT_CLICKED,NULL);
 }
 
 static void settings_page_log_level(lv_obj_t*root){

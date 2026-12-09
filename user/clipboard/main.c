@@ -14,6 +14,7 @@
 #include<string.h>
 #include<sys/wait.h>
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 static int clipboard_app_e2e(int argc,char**argv){
 	clipboard_history history,loaded;
 	ipcbus_value*value=NULL;
@@ -46,6 +47,7 @@ done:
 	clipboard_history_destroy(&history);clipboard_history_destroy(&loaded);
 	return result;
 }
+#endif
 
 #define CLIPBOARD_WINDOW_WIDTH 640U
 #define CLIPBOARD_WINDOW_HEIGHT 560U
@@ -79,7 +81,9 @@ static int clipboard_parse_unsigned(const char*text,unsigned maximum,unsigned*re
 }
 
 int main(int argc,char**argv){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E"))return clipboard_app_e2e(argc,argv);
+#endif
 	enum{CLIPBOARD_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
