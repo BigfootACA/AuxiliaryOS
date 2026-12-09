@@ -150,6 +150,7 @@ file*file_new_child(file*parent,const char*name,file_type type){
 void file_set_mount(file*fo,struct mount_entry*mount){
 	struct mount_entry*old=fo->mount;
 	fo->mount=file_mount_ref(mount);
+	fo->mount_id=file_mount_id(mount);
 	file_mount_put(old);
 }
 

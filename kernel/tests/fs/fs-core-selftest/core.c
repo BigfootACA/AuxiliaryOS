@@ -699,7 +699,7 @@ done:
 }
 
 void test_mount_reference_accounting(void){
-	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL,*fresh=NULL,*bound=NULL;
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*d=NULL,*clone=NULL,*fresh=NULL,*bound=NULL,*moved=NULL;
 	nsproxy*base_ns=NULL,*other_proxy=NULL;
 	mnt_namespace*other_ns=NULL;
 	task*tsk=task_current();
@@ -713,7 +713,8 @@ void test_mount_reference_accounting(void){
 	base_mounted=true;
 	if(file_create(base,&a,"ref-a",FILE_DIR|FILE_READ,0755)!=0||
 		file_create(base,&b,"ref-b",FILE_DIR|FILE_READ,0755)!=0||
-		file_create(base,&c,"ref-c",FILE_DIR|FILE_READ,0755)!=0){
+		file_create(base,&c,"ref-c",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&d,"ref-d",FILE_DIR|FILE_READ,0755)!=0){
 		check(false,"mount refs: create sibling mount points");
 		goto done;
 	}
@@ -741,6 +742,20 @@ void test_mount_reference_accounting(void){
 			"mount refs: bind preserves source mount flags");
 		file_unref(bound),bound=NULL;
 	}else check(false,"mount refs: open the bound read-only source");
+	check(filesystem_umount2(b,MNT_DETACH)==0,
+		"a handle opened before bind can lazily detach the bind edge");
+	b_mounted=false;
+	if(file_open(NULL,&fresh,"/usr/lib/ref-a",FILE_PATH)==0&&
+		filesystem_bind(fresh,c,false)==0){
+		file_unref(fresh),fresh=NULL;
+		check(filesystem_move(c,d)==0,
+			"a handle opened before bind can move the bind edge");
+		if(file_open(NULL,&moved,"/usr/lib/ref-d",FILE_PATH)==0){
+			check(filesystem_umount2(moved,MNT_DETACH)==0,
+				"detach the moved bind edge");
+			file_unref(moved),moved=NULL;
+		}else check(false,"resolve the moved bind edge");
+	}else check(false,"bind a second pre-opened target for move testing");
 	r=filesystem_umount(a);
 	check(r==0,"a bind alias does not make its source appear busy");
 	if(r==0)a_mounted=false;
@@ -763,6 +778,8 @@ void test_mount_reference_accounting(void){
 		other_proxy=NULL;
 		other_ns=mnt_ns_current();
 		if(other_ns&&file_open(NULL,&clone,"/usr/lib/ref-c",FILE_PATH)==0){
+			check(clone->mount_id==c->mount_id,
+				"a cloned namespace preserves the source mount edge identity");
 			r=filesystem_umount(clone);
 			check(r==0,"an inherited mount entry does not make a namespace copy busy");
 			file_unref(clone),clone=NULL;
@@ -775,9 +792,11 @@ done:
 	if(a_mounted)filesystem_umount2(a,MNT_DETACH);
 	if(b_mounted)filesystem_umount2(b,MNT_DETACH);
 	if(clone)file_unref(clone);
+	if(moved)file_unref(moved);
 	if(bound)file_unref(bound);
 	if(fresh)file_unref(fresh);
 	if(c)file_unref(c);
+	if(d)file_unref(d);
 	if(b)file_unref(b);
 	if(a)file_unref(a);
 	if(base_mounted)check(filesystem_umount(base)==0,"mount refs: unmount the writable parent");
