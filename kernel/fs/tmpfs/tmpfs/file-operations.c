@@ -4,6 +4,7 @@
 #include<kernel/fs/uio.h>
 #include<kernel/fs/perm.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
 
 static const char zero_page[PAGE_SIZE];
 
@@ -116,7 +117,21 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	}
 	spinlock_unlock(&sb->lock);
 	start=off;
-	if((r=filemap_write_lock(&n->mapping)))return r;
+	size_t requested=left;
+	void*buffer=malloc(requested);
+	if(!buffer)return ENOMEM;
+	struct iov_iter cursor=*iter;
+	size_t copied=0;
+	for(unsigned retries=0;copied<requested&&retries<8;retries++){
+		size_t got=copy_from_iter((uint8_t*)buffer+copied,
+			requested-copied,&cursor);
+		copied+=got;
+		if(copied<requested&&!got)task_yield();
+	}
+	if(!copied){free(buffer);RET(EFAULT);}
+	if(copied<requested)r=EFAULT;
+	left=copied;
+	if((r=filemap_write_lock(&n->mapping))){free(buffer);return r;}
 	while(left>0){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
@@ -145,26 +160,24 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 		size_t reserved=off+chunk>n->size?off+chunk-n->size:0;
 		sb->bytes+=reserved;
 		spinlock_unlock(&sb->lock);
-		/* User faults may map this file, so no filesystem spinlock is held. */
-		size_t copied=copy_from_iter(page_to_virt(p)+(off%PAGE_SIZE),chunk,iter);
+		memcpy(page_to_virt(p)+(off%PAGE_SIZE),(uint8_t*)buffer+done,chunk);
 		if(page_ref_dec(p)==0)free_page(p);
-		off+=copied,done+=copied,left-=copied;
+		off+=chunk,done+=chunk,left-=chunk;
 		spinlock_lock(&sb->lock);
 		sb->bytes-=reserved;
-		if(copied&&off>n->size){
+		if(off>n->size){
 			sb->bytes+=off-n->size;
 			n->size=off;
 		}
 		spinlock_unlock(&sb->lock);
-		if(copied<chunk){r=EFAULT;break;}
 	}
 	spinlock_lock(&sb->lock);
 	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
-	if(done){
-		filemap_write_end_locked(&n->mapping,start,off);
-	}
+	if(done)filemap_write_end_locked(&n->mapping,start,off);
 	filemap_write_unlock(&n->mapping);
+	free(buffer);
+	iov_iter_advance(iter,done);
 	file_io_advance(fo,pos,done);
 	return done?0:r;
 }

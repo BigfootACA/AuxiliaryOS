@@ -527,8 +527,118 @@ void test_direct_write_publication_race(void){
 	}
 }
 
+void test_tmpfs_write_from_mapping(void){
+	filesystem*fs=NULL;
+	file*root=NULL,*a=NULL,*b=NULL;
+	file*uncached=NULL;
+	mm_struct*mm=NULL;
+	struct iov_iter iter;
+	uintn_t first=0x3a400000,second=0x3a420000,private=0x3a440000,
+		uncached_address=0x3a460000;
+	uint8_t seed=0x5a;
+	int r;
+	fs=filesystem_new();
+	root=file_new();
+	if(!fs||!root){
+		check(false,"allocate tmpfs write-source fixtures");
+		goto out;
+	}
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->flags=FILE_READ;
+	fs->anonymous=true;
+	fs->drv=fs_driver_lookup("tmpfs");
+	if(!fs->drv){
+		check(false,"find the tmpfs write-source driver");
+		goto out;
+	}
+	if((r=fs->drv->fs_mount(fs,root))!=0){
+		log_error("tmpfs write-source mount failed: %d",r);
+		check(false,"mount tmpfs write-source fixtures");
+		goto out;
+	}
+	if((r=file_create(root,&a,"a",FILE_RW,0600))!=0){
+		log_error("tmpfs write-source file A failed: %d",r);
+		check(false,"create tmpfs write-source file A");
+		goto out;
+	}
+	if((r=file_create(root,&b,"b",FILE_RW,0600))!=0){
+		log_error("tmpfs write-source file B failed: %d",r);
+		check(false,"create tmpfs write-source file B");
+		goto out;
+	}
+	if((r=file_truncate(a,PAGE_SIZE))!=0||(r=file_truncate(b,PAGE_SIZE))!=0||
+		(r=file_pwrite(a,0,&seed,sizeof(seed)))!=0||
+		(r=file_pwrite(b,0,&seed,sizeof(seed)))!=0){
+		log_error("tmpfs write-source truncate failed: %d",r);
+		check(false,"truncate tmpfs write-source fixtures");
+		goto out;
+	}
+	if(!(mm=mm_new())||
+		(r=mm_map_area(mm,first,PAGE_SIZE,VM_READ,VM_SHARED,a,0))!=0||
+		(r=mm_map_area(mm,second,PAGE_SIZE,VM_READ,VM_SHARED,b,0))!=0||
+		(r=mm_map_area(mm,private,PAGE_SIZE,VM_READ,VM_PRIVATE,a,0))!=0||
+		(r=mm_fault_in_user(mm,first,false))!=0||
+		(r=mm_fault_in_user(mm,second,false))!=0||
+		(r=mm_fault_in_user(mm,private,false))!=0){
+		log_error("tmpfs write-source mapping failed: %d",r);
+		check(false,"map tmpfs write-source fixtures");
+		goto out;
+	}
+	iov_iter_ubuf(&iter,ITER_SOURCE,(void*)first,1);iter.mm=mm;
+	r=file_write_iter(a,&iter,NULL);
+	check(!r,"write a tmpfs file from its own shared mapping");
+	iov_iter_ubuf(&iter,ITER_SOURCE,(void*)second,1);iter.mm=mm;
+	r=file_write_iter(a,&iter,NULL);
+	check(!r,"write tmpfs file A from file B's shared mapping");
+	iov_iter_ubuf(&iter,ITER_SOURCE,(void*)first,1);iter.mm=mm;
+	r=file_write_iter(b,&iter,NULL);
+	check(!r,"write tmpfs file B from file A's shared mapping");
+	iov_iter_ubuf(&iter,ITER_SOURCE,(void*)private,1);iter.mm=mm;
+	r=file_write_iter(a,&iter,NULL);
+	check(!r,"write tmpfs file A from its private mapping");
+	if(shmem_file_create_uncached("mm-write-source-uncached",PAGE_SIZE,
+		FILE_READ|FILE_WRITE,&uncached)!=0||
+		file_pwrite(uncached,0,&seed,sizeof(seed))!=0||
+		mm_map_area(mm,uncached_address,PAGE_SIZE,VM_READ,VM_SHARED,
+			uncached,0)!=0||mm_fault_in_user(mm,uncached_address,false)!=0){
+		check(false,"create an uncached shmem write source");
+	}else{
+		iov_iter_ubuf(&iter,ITER_SOURCE,(void*)uncached_address,1);iter.mm=mm;
+		r=file_write_iter(a,&iter,NULL);
+		check(!r,"write tmpfs from an uncached shmem mapping");
+	}
+out:
+	if(mm)mm_unref(mm);
+	if(a){
+		file_unref(a);
+	}
+	if(b){
+		file_unref(b);
+	}
+	if(uncached)file_unref(uncached);
+	if(root){
+		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
+			(void)root->fs->drv->fs_umount(root->fs);
+		file_unref(root);
+	}
+	if(fs)filesystem_unref(fs);
+}
+
 static bool match_exact_file_mapping(const file*fo,const void*data){
 	return fo==data;
+}
+
+static uintn_t mm_test_pte_phys(mm_struct*mm,uintn_t address){
+	uintn_t result=UINTN_MAX;
+	uint8_t level=0;
+	table_desc*entry;
+	spinlock_lock(&mm->lock);
+	entry=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+	if(entry&&entry->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(entry))
+		result=ADDR_FROM_PAGE(entry->page);
+	spinlock_unlock(&mm->lock);
+	return result;
 }
 
 static unsigned invalidation_starts,invalidation_ends;
@@ -582,6 +692,15 @@ void test_file_mapping_invalidation(void){
 	check(
 		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&readback==value&&mm->mapped_pages==1,
 		"an invalidated shared mapping refaults from current storage"
+	);
+	uintn_t resident=mm_test_pte_phys(mm,base);
+	unsigned mapped_count=mm->mapped_pages;
+	readback=0;
+	check(
+		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&
+			readback==value&&mm->mapped_pages==mapped_count&&
+			mm_test_pte_phys(mm,base)==resident,
+		"a second shared kernel access preserves its resident PTE"
 	);
 	notifier=(mm_notifier){
 		.ops=&failing_invalidation_ops,

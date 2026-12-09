@@ -854,7 +854,12 @@ int mm_copy_from_user_nofault_locked(
 		}
 		if(unlikely(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
 			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))){
-			RET(EFAULT);
+			k=user_pfn_file_kaddr(a,src+done,FILE_READ);
+			if(!k)RET(EFAULT);
+			chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
+			memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
+			done+=chunk;
+			continue;
 		}
 		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
 		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){

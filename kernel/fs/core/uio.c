@@ -90,7 +90,8 @@ static bool user_iter(const struct iov_iter*i){
 	return i->iter_type==ITER_UBUF||i->iter_type==ITER_IOVEC;
 }
 
-static size_t iter_copy(void*buffer,size_t bytes,struct iov_iter*i,bool to_iter){
+static size_t iter_copy(void*buffer,size_t bytes,struct iov_iter*i,
+	bool to_iter){
 	size_t done=0,length;
 	uintn_t address;
 	if(i->data_source==to_iter)return 0;
