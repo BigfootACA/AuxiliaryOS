@@ -33,6 +33,7 @@ efi_status efi_vm_exit_prepare(efi_execution*image,const cpu_context_aarch64*con
 	status=efi_execution_retained_hold_vm(domain,&exit->runtime);
 	if(status!=EFI_SUCCESS)goto fail;
 	exit->arena_generation=domain->arena_generation;
+	exit->memory_generation=domain->memory_generation;
 	if(efi_boot_exit_continuation(image,context,&exit->target)||
 		efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL)){
 		status=EFI_INVALID_PARAMETER;
@@ -73,23 +74,48 @@ bool efi_vm_exit_continue(efi_execution*image,efi_status*status){
 	bool pending=false;
 	for(list*l=list_first(domain->events);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,node);
-		if(event->grouped&&!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group))&&
+		if(event->grouped&&(
+			!memcmp(&event->group,&gEfiEventBeforeExitBootServicesGuid,sizeof(event->group))||
+			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group)))&&
 			(event->queued||event->running)){pending=true;break;}
 	}
 	bool callbacks=domain->callback_active>image->callback_depth;
 	spinlock_unlock(&domain->event_lock);
 	if(pending)return false;
 	if(callbacks){*status=EFI_NOT_READY;goto fail;}
-	efi_domain_reset_memory_cache(domain);
-	if(efi_arm64_cpu_finalize(domain)||
-		efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL)){
+	mutex_lock_uninterruptible(&domain->lock);
+	bool changed=exit->arena_generation!=domain->arena_generation||
+		exit->memory_generation!=domain->memory_generation;
+	mutex_unlock(&domain->lock);
+	if(changed){
 		*status=EFI_INVALID_PARAMETER;
 		goto fail;
 	}
-	uintn_t key;
-	*status=efi_execution_retained_arm(exit->runtime,KEXEC_LEVEL_EL1,&key);
-	if(*status!=EFI_SUCCESS)goto fail;
-	if(key!=exit->key||!efi_domain_map_key_current(domain,key)){
+	spinlock_lock(&domain->event_lock);
+	bool exit_notifications_sent=domain->boot_exit_exit_notifications_sent;
+	spinlock_unlock(&domain->event_lock);
+	if(!exit_notifications_sent){
+		if(efi_arm64_cpu_finalize(domain)||
+			efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL)){
+			*status=EFI_INVALID_PARAMETER;
+			goto fail;
+		}
+		uintn_t key;
+		*status=efi_execution_retained_arm(exit->runtime,KEXEC_LEVEL_EL1,&key);
+		if(*status!=EFI_SUCCESS)goto fail;
+		if(key!=exit->key||!efi_domain_map_key_current(domain,key)){
+			*status=EFI_INVALID_PARAMETER;
+			goto fail;
+		}
+		if(!efi_domain_runtime_phase_enter(domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING)){
+			*status=EFI_ABORTED;
+			goto fail;
+		}
+		efi_boot_exit_signal_exit_notifications(domain);
+		return false;
+	}
+	efi_domain_reset_memory_cache(domain);
+	if(!efi_domain_map_key_current(domain,exit->key)){
 		*status=EFI_INVALID_PARAMETER;
 		goto fail;
 	}

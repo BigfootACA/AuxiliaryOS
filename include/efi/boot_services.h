@@ -243,6 +243,7 @@ typedef efiapi efi_status(*efi_locate_protocol)(
 );
 extern const efi_guid gEfiEventMemoryMapChangeGuid;
 extern const efi_guid gEfiEventVirtualAddressChangeGuid;
+extern const efi_guid gEfiEventBeforeExitBootServicesGuid;
 extern const efi_guid gEfiEventExitBootServicesGuid;
 extern const efi_guid gEfiEventReadyToBootGuid;
 typedef struct efi_boot_services{

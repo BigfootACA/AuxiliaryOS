@@ -2,6 +2,7 @@
 
 #define TAG "efi-callback-test"
 #include"../../uefi/domain/event-private.h"
+#include"../../uefi/execution/boot-exit-private.h"
 #include<kernel/core/log.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/signal.h>
@@ -201,6 +202,48 @@ done:
 	efi_domain_unref(domain);
 }
 
+static void before_exit_group_tests(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	uintn_t before=0,exit=0,owner=(uintn_t)&before,foreign=(uintn_t)&domain;
+	efi_event_notification notification={0};
+	check(domain!=NULL,"create a domain for ordered ExitBootServices groups");
+	if(!domain)return;
+	check(
+		!efi_event_create_ex(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,(uintn_t)before_exit_group_tests,0,
+			&gEfiEventBeforeExitBootServicesGuid,&before)&&
+		!efi_event_create_ex(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,(uintn_t)before_exit_group_tests,0,
+			&gEfiEventExitBootServicesGuid,&exit),
+		"create BeforeExitBootServices and ExitBootServices callbacks");
+	if(!before||!exit)goto done;
+	efi_event_creator(domain,before,foreign);
+	efi_event_creator(domain,exit,foreign);
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=owner;
+	spinlock_unlock(&domain->event_lock);
+	efi_boot_exit_signal_notifications(domain);
+	efi_boot_exit_signal_notifications(domain);
+	check(domain->boot_exit_notifications_sent&&!domain->boot_exit_exit_notifications_sent,
+		"signal the BeforeExitBootServices group once");
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==before,
+		"BeforeExitBootServices callbacks run before ExitBootServices callbacks");
+	if(notification.event)efi_event_complete(domain,notification.event),notification.event=NULL;
+	efi_boot_exit_signal_exit_notifications(domain);
+	check(domain->boot_exit_notifications_sent&&domain->boot_exit_exit_notifications_sent,
+		"signal the ordered ExitBootServices groups once");
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==exit,
+		"ExitBootServices callbacks run after the before-exit group completes");
+	if(notification.event)efi_event_complete(domain,notification.event),notification.event=NULL;
+done:
+	if(notification.event)efi_event_complete(domain,notification.event);
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=0;
+	spinlock_unlock(&domain->event_lock);
+	if(before)efi_event_close(domain,before);
+	if(exit)efi_event_close(domain,exit);
+	check(!efi_domain_destroy(domain),"release ordered ExitBootServices callbacks");
+	efi_domain_unref(domain);
+}
+
 static bool execute(const char*path,int expected_code,bool success){
 	task*child=user_task_create("efi-callback-test",path);
 	check(child!=NULL,"create a native EFI callback regression fixture");
@@ -267,6 +310,7 @@ static int efi_callback_selftest(void){
 	passed=failed=0;
 	backend_tests();
 	exit_order_tests();
+	before_exit_group_tests();
 	execute("/efi/callback.efi",0,true);
 	fault_tests();
 	log_info("EFI callback self test done: %u passed, %u failed",passed,failed);

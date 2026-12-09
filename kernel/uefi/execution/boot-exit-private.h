@@ -14,6 +14,8 @@
 #include"../providers/provider-handoff.h"
 
 extern int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target);
+extern void efi_boot_exit_signal_notifications(efi_domain*domain);
+extern void efi_boot_exit_signal_exit_notifications(efi_domain*domain);
 
 typedef struct efi_boot_exit{
 	kexec_plan*plan;
@@ -31,9 +33,9 @@ typedef struct efi_boot_exit{
 	efi_memory_region*psci;
 	uintn_t key;
 	uint64_t arena_generation;
+	uint64_t memory_generation;
 	/* When the loader's ExitBootServices began this handoff, in milliseconds. */
 	uint64_t started;
-	bool notifications_sent;
 	bool devices_offline;
 	bool tasks_frozen;
 	bool architecture_held;

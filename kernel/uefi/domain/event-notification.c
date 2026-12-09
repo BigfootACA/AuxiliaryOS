@@ -70,13 +70,26 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner,bool irq_ena
 	if(owner!=domain->dispatcher_actor&&domain->callback_owner==domain->dispatcher_actor&&!domain->callback_active)domain->callback_owner=0;
 	if(!owner||(domain->callback_owner&&domain->callback_owner!=owner))return NULL;
 	efi_tpl threshold=threshold_locked(domain);
+	bool before_exit_pending=false;
+	for(list*l=list_first(domain->events);l;l=list_next(l)){
+		container_val(event,l,efi_domain_event,node);
+		if(event->grouped&&!memcmp(&event->group,&gEfiEventBeforeExitBootServicesGuid,sizeof(event->group))&&
+			(event->queued||event->running)){
+			before_exit_pending=true;
+			break;
+		}
+	}
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running)continue;
 		if(!irq_enabled&&(event->call.flags&EFI_NOTIFICATION_INTERRUPT))continue;
 		bool application=event->one_shot&&event->abi!=EFI_NOTIFICATION_EVENT_CONTEXT&&event->tpl==TPL_APPLICATION;
+		bool before_exit=event->grouped&&
+			!memcmp(&event->group,&gEfiEventBeforeExitBootServicesGuid,sizeof(event->group));
 		bool exiting=owner==domain->boot_exit_owner&&event->grouped&&
-			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group));
+			(before_exit||!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group)));
+		if(owner==domain->boot_exit_owner&&!before_exit&&event->grouped&&
+			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group))&&before_exit_pending)continue;
 		/* Exit ownership bypasses another frozen thread's TPL only between
 		 * callbacks. A running notification still obeys normal nesting order. */
 		if((!exiting||domain->callback_active)&&event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;

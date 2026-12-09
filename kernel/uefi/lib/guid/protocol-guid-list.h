@@ -347,6 +347,7 @@
 	_(gEfiHashAlgorithmSha1Guid) \
 	_(gEfiEventMemoryMapChangeGuid) \
 	_(gEfiEventVirtualAddressChangeGuid) \
+	_(gEfiEventBeforeExitBootServicesGuid) \
 	_(gEfiEventExitBootServicesGuid) \
 	_(gEfiDebugPortVariableGuid) \
 	_(gEfiDebugPortDevicePathGuid) \

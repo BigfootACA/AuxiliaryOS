@@ -213,6 +213,8 @@ struct efi_domain{
 	size_t callback_active;
 	uintn_t callback_owner;
 	uintn_t boot_exit_owner;
+	bool boot_exit_notifications_sent;
+	bool boot_exit_exit_notifications_sent;
 	uint64_t event_memory_generation;
 	size_t tpl_count[TPL_HIGH_LEVEL+1];
 	uint64_t monotonic_count;

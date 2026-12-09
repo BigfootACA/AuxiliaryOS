@@ -42,11 +42,39 @@ void efi_boot_exit_release(efi_execution*image){
 	free(exit);
 }
 
+void efi_boot_exit_signal_notifications(efi_domain*domain){
+	bool signal=false;
+	if(!domain)return;
+	spinlock_lock(&domain->event_lock);
+	if(!domain->boot_exit_notifications_sent){
+		domain->boot_exit_notifications_sent=true;
+		signal=true;
+	}
+	spinlock_unlock(&domain->event_lock);
+	if(!signal)return;
+	efi_events_signal_group(domain,&gEfiEventBeforeExitBootServicesGuid);
+}
+
+void efi_boot_exit_signal_exit_notifications(efi_domain*domain){
+	bool signal=false;
+	if(!domain)return;
+	spinlock_lock(&domain->event_lock);
+	if(!domain->boot_exit_exit_notifications_sent){
+		domain->boot_exit_exit_notifications_sent=true;
+		signal=true;
+	}
+	spinlock_unlock(&domain->event_lock);
+	if(!signal)return;
+	efi_variables_freeze(domain);
+	efi_events_signal_group(domain,&gEfiEventExitBootServicesGuid);
+}
+
 void efi_boot_exit_check_layout(efi_execution*image){
 	efi_boot_exit*exit=image?image->boot_exit:NULL;
 	if(!exit)return;
 	mutex_lock_uninterruptible(&image->domain->lock);
-	bool changed=exit->arena_generation!=image->domain->arena_generation;
+	bool changed=exit->arena_generation!=image->domain->arena_generation||
+		exit->memory_generation!=image->domain->memory_generation;
 	mutex_unlock(&image->domain->lock);
 	/* A new arena can require more firmware table pages than were held by
 	 * this plan. Cancel before CPU resume refreshes those sealed tables;
@@ -116,13 +144,20 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	}
 	if(status==EFI_SUCCESS&&exit->runtime->runtime->state->reset==EFI_RETAINED_RESET_UNAVAILABLE)status=EFI_UNSUPPORTED;
 	if(status==EFI_SUCCESS){
+		mutex_lock_uninterruptible(&image->domain->lock);
 		exit->arena_generation=exit->runtime->arena_generation;
+		mutex_unlock(&image->domain->lock);
 	}
 	if(status==EFI_SUCCESS){
 		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
 		if(error==EBUSY||error==ETIMEDOUT)status=EFI_NOT_READY;
 		else if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
 		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_MACHINE,status,error,cpu->x1);
+	}
+	if(status==EFI_SUCCESS){
+		mutex_lock_uninterruptible(&image->domain->lock);
+		exit->memory_generation=image->domain->memory_generation;
+		mutex_unlock(&image->domain->lock);
 	}
 	if(status==EFI_SUCCESS){
 		/* Prevent another actor from entering a new notification between the
@@ -171,7 +206,8 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 #endif
 	if(image->boot_exit){
 		mutex_lock_uninterruptible(&image->domain->lock);
-		bool changed=image->boot_exit->arena_generation!=image->domain->arena_generation;
+		bool changed=image->boot_exit->arena_generation!=image->domain->arena_generation||
+			image->boot_exit->memory_generation!=image->domain->memory_generation;
 		mutex_unlock(&image->domain->lock);
 		if(changed){
 			efi_boot_exit_release(image);
@@ -195,19 +231,11 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		efi_boot_exit_release(image);
 		goto done;
 	}
-	if(!efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING))goto done;
 	if(efi_boot_exit_continuation(image,cpu,&exit->target))goto fail;
 	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto fail;
 	if(!exit->vm&&kexec_plan_update_target(exit->plan,&exit->target))goto fail;
 	exit->key=cpu->x1;
-	if(!exit->notifications_sent){
-		exit->notifications_sent=true;
-		efi_variables_freeze(image->domain);
-		spinlock_lock(&image->domain->event_lock);
-		image->domain->boot_exit_owner=(uintn_t)image;
-		spinlock_unlock(&image->domain->event_lock);
-		efi_events_signal_group(image->domain,&gEfiEventExitBootServicesGuid);
-	}
+	efi_boot_exit_signal_notifications(image->domain);
 	image->continuation=(efi_event_continuation){.type=EFI_EVENT_CONTINUE_BOOT_EXIT};
 	status=EFI_SUCCESS;
 	goto done;
@@ -230,7 +258,10 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	spinlock_lock(&image->domain->event_lock);
 	for(list*l=list_first(image->domain->events);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,node);
-		if(event->grouped&&!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group))&&(event->queued||event->running)){
+		if(event->grouped&&(
+			!memcmp(&event->group,&gEfiEventBeforeExitBootServicesGuid,sizeof(event->group))||
+			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group)))&&
+			(event->queued||event->running)){
 			pending=true;
 			break;
 		}
@@ -238,12 +269,25 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	spinlock_unlock(&image->domain->event_lock);
 	if(pending)return false;
 	mutex_lock_uninterruptible(&image->domain->lock);
-	bool changed=exit->arena_generation!=image->domain->arena_generation;
+	bool changed=exit->arena_generation!=image->domain->arena_generation||
+		exit->memory_generation!=image->domain->memory_generation;
 	mutex_unlock(&image->domain->lock);
 	if(changed){
 		efi_boot_exit_release(image);
 		*status=EFI_INVALID_PARAMETER;
 		return true;
+	}
+	spinlock_lock(&image->domain->event_lock);
+	bool exit_notifications_sent=image->domain->boot_exit_exit_notifications_sent;
+	spinlock_unlock(&image->domain->event_lock);
+	if(!exit_notifications_sent){
+		if(!efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING)){
+			efi_boot_exit_release(image);
+			*status=EFI_ABORTED;
+			return true;
+		}
+		efi_boot_exit_signal_exit_notifications(image->domain);
+		return false;
 	}
 	/* The OS starts on this translation: no firmware-time memory type stays. */
 	efi_domain_reset_memory_cache(image->domain);
