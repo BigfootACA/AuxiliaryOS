@@ -282,7 +282,9 @@ static int http_resolve(const http_url*url,const http_options*options,
 	return 0;
 }
 
-static int http_connect_socket(const http_url*url,const http_options*options){
+static __attribute__((noinline)) int http_connect_socket(
+	const http_url*url,const http_options*options
+){
 	http_address addresses[HTTP_RESOLVE_MAX];
 	size_t address_count=HTTP_RESOLVE_MAX;
 	int last_error=EHOSTUNREACH;
@@ -386,7 +388,9 @@ static int http_tls_load_ca(http_tls*tls,const char*path){
 	return 0;
 }
 
-static int http_tls_init(http_tls*tls,const http_options*options){
+static __attribute__((noinline)) int http_tls_init(
+	http_tls*tls,const http_options*options
+){
 	static const unsigned char personalization[]="AuxiliaryOS HTTP";
 	int result;
 	if(tls->ready)return 0;
