@@ -383,6 +383,8 @@ static bool file_mapping_supported(file*backing){
 	return backing->fs&&backing->fs->drv&&backing->fs->drv->fs_map;
 }
 
+static bool page_present_locked(mm_struct*mm,uintn_t va);
+
 /*
  * A file that cannot provide a directly mapped page has to be read into
  * memory first. That covers private mappings and read-only shared mappings;
@@ -501,6 +503,7 @@ static int direct_file_fault_user(mm_struct*mm,uintn_t addr){
 				a->prot!=area_prot||a->flags!=area_flags||
 				mm->map_generation!=generation)
 				r=EAGAIN;
+			else if(page_present_locked(mm,va))r=0;
 			else r=populate_shared_file_page_locked(mm,a,va);
 			spinlock_unlock(&mm->lock);
 			up_read(&m->invalidate_lock);
