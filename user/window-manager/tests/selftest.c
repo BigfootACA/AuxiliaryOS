@@ -137,7 +137,6 @@ static uint32_t wm_test_focused_id;
 static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
 static bool wm_test_resolve_estale_end;
-static int wm_test_manager_error;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
@@ -4935,14 +4934,12 @@ static void test_claimed_back_progress_survives_resolve(void){
 		wm_test_back_action_count(&mock,2,
 			WINDOW_GESTURE_ACTION_BACK_CANCEL)==1,
 		"an uncommitted Back sends exactly one BACK_CANCEL to the app");
-	wm_test_manager_error=EAGAIN;
 	event.gesture.kind=0;
 	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_DOWN;
 	event.gesture.global_x=3;
 	event.gesture.timestamp_ms=20;
 	check(wm_handle_gesture_notice(&state,&event)==0,
 		"a legal manager race cancels Back without exiting the window manager");
-	wm_test_manager_error=0;
 	wm_test_window_fixture=false;
 }
 
