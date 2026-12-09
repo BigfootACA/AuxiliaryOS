@@ -4695,6 +4695,7 @@ int32_t wm_on_send_input(
 ){
 	wm_state*state=userdata;
 	gui_window_manager_status status;
+	gui_window_manager_window target={0};
 	struct window_event activity={
 		.type=WINDOW_EVENT_DEVICE_INPUT,
 		.flags=WINDOW_EVENT_GLOBAL,
@@ -4730,6 +4731,9 @@ int32_t wm_on_send_input(
 		)<0||!wm_touchpad_input_authorized(state,&shell,message))
 			return wm_bus_error(call,EACCES);
 	}
+	if(id&&gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&target
+	)<0)return wm_bus_error(call,errno);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)
 		return wm_bus_error(call,errno);
 	if(!id){
@@ -4739,7 +4743,12 @@ int32_t wm_on_send_input(
 		id=status.focused_id;
 	}
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
-	if(status.focused_id!=id)return wm_bus_error(call,EACCES);
+	if (status.focused_id != id && (status.focused_id ||
+		id!=state->shell_window_id||
+		!state->shell_window_birth||target.birth!=state->shell_window_birth||
+		!(target.flags&WINDOW_STATE_VISIBLE)||
+		!wm_is_desktop_shell_surface(state,&target)))
+		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_send_input(
 		&state->manager,id,kind,(uint16_t)bustype,(uint16_t)vendor,
 		(uint16_t)product,(uint16_t)version,(uint16_t)type,(uint16_t)code,

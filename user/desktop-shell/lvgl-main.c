@@ -2978,9 +2978,13 @@ static int shell_ensure_ime(shell_state*state){
 }
 
 static void shell_filter_apps(shell_state*state){
+	const char*query=desktop_shell_search_query_text(state->search_query);
 	desktop_shell_launcher_apps_filter(
-		&state->apps,desktop_shell_search_query_text(state->search_query)
+		&state->apps,query
 	);
+	if(state->ui_mode==SHELL_MODE_MOBILE&&
+		state->mobile_view==SHELL_MOBILE_HOME&&
+		state->launcher_selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX&&query[0])return;
 	if(state->launcher_selection>=state->apps.filtered_count)
 		state->launcher_selection=state->apps.filtered_count?
 			0:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
@@ -9400,8 +9404,56 @@ static int shell_run_launcher_exercise(shell_state*state){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=enter view=%d\n",state->mobile_view);
 		errno=EPROTO;return -1;
 	}
+	/* The same key path must keep desktop Apps search's first result usable. */
+	desktop_shell_search_query_clear(
+		state->search_query, &state->search_query_length
+	);
+	state->launcher_page = 0;
+	state->launcher_selection = DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	state->prefs.mode = SHELL_PREFS_MODE_DESKTOP;
+	state->requested_mode = SHELL_MODE_DESKTOP;
+	if (shell_build_ui(state) < 0)
+		return -1;
+	if (state->ui_mode != SHELL_MODE_DESKTOP) {
+		fprintf(stderr, "DESKTOP_SHELL_INPUT_FAIL gate=desktop-mode mode=%d\n",
+			state->ui_mode);
+		errno = EPROTO;
+		return -1;
+	}
+	shell_set_launcher_open(state, true);
+	if (!state->launcher_open || !state->launcher_window ||
+		gui_wm_client_activate(
+			state->wm_path, aux_lv_window_id(state->launcher_window), 0
+		) < 0) {
+		fprintf(stderr, "DESKTOP_SHELL_INPUT_FAIL gate=desktop-open open=%d\n",
+			state->launcher_open);
+		errno = EPROTO;
+		return -1;
+	}
+	if (shell_dispatch(state) < 0)
+		return -1;
+	for (size_t index = 0; index < ARRAY_SIZE(search_keys); index++)
+		if (shell_launcher_test_key(state, search_keys[index]) < 0)
+			return -1;
+	if (state->launcher_selection != 0 || state->apps.filtered_count != 1 ||
+		!desktop_shell_program_is(
+			state->apps.items[state->apps.filtered[0]].program, "/bin/settings"
+		)) {
+		fprintf(stderr,
+			"DESKTOP_SHELL_INPUT_FAIL gate=desktop-search selection=%zu count=%zu\n",
+			state->launcher_selection, state->apps.filtered_count
+		);
+		errno = EPROTO;
+		return -1;
+	}
+	if (shell_launcher_test_key(state, KEY_ENTER) < 0 || state->launcher_open) {
+		fprintf(stderr, "DESKTOP_SHELL_INPUT_FAIL gate=desktop-enter open=%d\n",
+			state->launcher_open);
+		errno = EPROTO;
+		return -1;
+	}
 	fprintf(stderr,
-		"DESKTOP_SHELL_INPUT_OK gate=1 first-result=1 dock=1 page=1\n"
+		"DESKTOP_SHELL_INPUT_OK gate=1 first-result=1 dock=1 page=1 desktop=1\n"
 	);
 	return 0;
 }
