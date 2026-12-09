@@ -101,6 +101,7 @@ struct aux_lv_window{
 	bool pointer_active;
 	bool pointer_injected_cancelled;
 	bool press_long;
+	bool press_dragged;
 	bool pointer_global;
 	bool coalescing;
 	bool motion_pending;
@@ -506,6 +507,7 @@ static void aux_lv_press_begin(aux_lv_window*window){
 	window->press_y=window->pointer_y;
 	window->pointer_injected_cancelled=false;
 	window->press_long=false;
+	window->press_dragged=false;
 	window->press_object=aux_lv_window_pointer_object(window);
 	if(window->press_object)
 		window->press_long_dsc=lv_obj_add_event_cb(
@@ -584,20 +586,34 @@ static lv_dir_t aux_lv_press_scroll_directions(const aux_lv_window*window){
 	return direction;
 }
 
-static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release){
+static void aux_lv_press_note_drag(aux_lv_window*window){
 	int32_t delta_x,delta_y,slop;
-	lv_dir_t direction;
-	lv_obj_t*object;
-	if(!window||!window->pointer_pressed)return false;
-	if(release&&window->press_long)return true;
-	object=window->press_object;
-	if(!aux_lv_press_is_clickable(object))return false;
+	if(!window||!window->pointer_pressed||window->press_dragged)return;
 	delta_x=window->pointer_x-window->press_x;
 	delta_y=window->pointer_y-window->press_y;
 	if(delta_x<0)delta_x=-delta_x;
 	if(delta_y<0)delta_y=-delta_y;
 	slop=(int32_t)shell_prefs_scale(AUX_LV_CLICK_SLOP_DP,
 		(uint32_t)lv_display_get_dpi(window->display));
+	if(delta_x>slop||delta_y>slop)window->press_dragged=true;
+}
+
+static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release){
+	int32_t delta_x,delta_y,slop;
+	lv_dir_t direction;
+	lv_obj_t*object;
+	if(!window||!window->pointer_pressed)return false;
+	if(release&&window->press_long)return true;
+	aux_lv_press_note_drag(window);
+	delta_x=window->pointer_x-window->press_x;
+	delta_y=window->pointer_y-window->press_y;
+	if(delta_x<0)delta_x=-delta_x;
+	if(delta_y<0)delta_y=-delta_y;
+	slop=(int32_t)shell_prefs_scale(AUX_LV_CLICK_SLOP_DP,
+		(uint32_t)lv_display_get_dpi(window->display));
+	if(release&&window->press_dragged)return true;
+	object=window->press_object;
+	if(!aux_lv_press_is_clickable(object))return false;
 	if(!release&&aux_lv_press_has_pressing_handler(object))return false;
 	direction=aux_lv_press_scroll_directions(window);
 	if(delta_x>slop&&(direction&LV_DIR_HOR))delta_x=0;
@@ -2382,6 +2398,7 @@ static int aux_lv_dispatch_input_event(
 	}
 	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
 		if(window->coalescing&&aux_lv_event_is_motion(event->type)){
+			aux_lv_press_note_drag(window);
 			window->motion_pending=true;
 			return 0;
 		}

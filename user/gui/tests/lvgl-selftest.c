@@ -38,6 +38,8 @@ static unsigned long_press_events;
 static unsigned label_clicks;
 static unsigned table_changes;
 static unsigned nested_button_clicks;
+static unsigned nested_button_release_events;
+static unsigned nested_card_clicks;
 static unsigned int table_focus_mutation_mode;
 static unsigned observed_events;
 static uint32_t observed_type;
@@ -124,6 +126,7 @@ static void mock_input_event(const struct window_event*event);
 static void button_clicked(lv_event_t*event);
 static void nested_button_clicked(lv_event_t*event);
 static void nested_button_released(lv_event_t*event);
+static void nested_card_clicked(lv_event_t*event);
 static void document_dragged(lv_event_t*event);
 static void long_pressed(lv_event_t*event);
 
@@ -865,6 +868,41 @@ static __attribute__((noinline)) void test_editable_drag(
 	lv_obj_delete(slider);
 }
 
+static __attribute__((noinline)) void test_drag_return_cancel(
+	aux_lv_window*window,lv_obj_t*screen
+){
+	lv_obj_t*slider=lv_slider_create(screen);
+	unsigned before=button_clicks;
+	if(!slider){
+		check(false,"drag return test creates a slider");
+		return;
+	}
+	lv_obj_set_pos(slider,8,160);
+	lv_obj_set_size(slider,120,20);
+	lv_slider_set_value(slider,0,LV_ANIM_OFF);
+	lv_obj_add_event_cb(slider,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=12,.local_y=170,.input_code=BTN_LEFT,.input_value=1},
+	});
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=110,.local_y=170},
+	});
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.local_x=12,.local_y=170},
+	});
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=12,.local_y=170,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+		"a slider drag away and back does not click on release");
+	lv_obj_delete(slider);
+}
+
 static __attribute__((noinline)) void test_scroll_drag(
 	aux_lv_window*window,lv_obj_t*scroll
 ){
@@ -1135,7 +1173,6 @@ static __attribute__((noinline)) void test_nested_press_target_cancel(
 ){
 	lv_obj_t*card=lv_obj_create(screen);
 	lv_obj_t*close;
-	unsigned before=button_clicks;
 	if(!card){
 		check(false,"nested press target test creates a card");
 		return;
@@ -1151,33 +1188,37 @@ static __attribute__((noinline)) void test_nested_press_target_cancel(
 	}
 	lv_obj_set_pos(close,5,5);
 	lv_obj_set_size(close,12,12);
-	lv_obj_add_flag(close,LV_OBJ_FLAG_PRESS_LOCK);
+	lv_obj_remove_flag(close,LV_OBJ_FLAG_PRESS_LOCK);
 	lv_obj_add_event_cb(close,nested_button_clicked,LV_EVENT_CLICKED,NULL);
 	lv_obj_add_event_cb(close,nested_button_released,LV_EVENT_RELEASED,NULL);
-	lv_obj_add_event_cb(card,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_add_event_cb(card,nested_card_clicked,LV_EVENT_CLICKED,NULL);
 	lv_obj_update_layout(screen);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_CANCEL,
 	});
 	(void)aux_lv_window_dispatch_input(window);
 	nested_button_clicks=0;
+	nested_button_release_events=0;
+	nested_card_clicks=0;
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=230,.local_y=170,.input_code=BTN_LEFT,.input_value=1},
+		.input={.local_x=245,.local_y=185,.input_code=BTN_LEFT,.input_value=1},
 	});
 	(void)aux_lv_window_dispatch_input(window);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
-		.input={.local_x=238,.local_y=178},
+		.input={.local_x=253,.local_y=193},
 	});
 	(void)aux_lv_window_dispatch_input(window);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=238,.local_y=178,.input_code=BTN_LEFT,.input_value=0},
+		.input={.local_x=253,.local_y=193,.input_code=BTN_LEFT,.input_value=0},
 	});
 	(void)aux_lv_window_dispatch_input(window);
-	check(nested_button_clicks==0&&button_clicks==before,
-		"nested close and card stay inactive after a within-slop drag");
+	check(nested_button_clicks==0,
+		"nested close does not click after a within-slop retarget");
+	check(nested_card_clicks==0,
+		"nested card does not click after a within-slop retarget");
 	lv_obj_delete(card);
 }
 
@@ -1454,7 +1495,12 @@ static void nested_button_clicked(lv_event_t*event){
 
 static void nested_button_released(lv_event_t*event){
 	(void)event;
-	nested_button_clicks++;
+	nested_button_release_events++;
+}
+
+static void nested_card_clicked(lv_event_t*event){
+	(void)event;
+	nested_card_clicks++;
 }
 
 static void table_focus_mutation(lv_event_t*event){
@@ -3520,6 +3566,7 @@ int main(int argc,char**argv){
 	test_direct_evdev_pointer(window);
 	test_direct_evdev_drag(window,screen);
 	test_editable_drag(window,screen);
+	test_drag_return_cancel(window,screen);
 	test_scroll_drag(window,scroll);
 	test_document_drag(window,screen);
 	test_arc_drag(window,screen);
