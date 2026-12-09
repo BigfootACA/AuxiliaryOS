@@ -33,7 +33,7 @@ RANLIB         = $(CROSS_COMPILE)ranlib
 STRIP          = $(CROSS_COMPILE)strip
 LD             = $(CROSS_COMPILE)ld
 ifeq ($(ARCH),x86_64)
-CC             = clang --target=x86_64-linux-gnu -Wno-unused-command-line-argument
+CC             = clang --target=x86_64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument
 CXX            = clang++ --target=x86_64-linux-gnu -Wno-unused-command-line-argument
 CPP            = $(CC) -E
 CCLD           = $(CXX) -fuse-ld=lld
