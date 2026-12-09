@@ -18,6 +18,7 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/review-b1-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/clocksource-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm-arch-timer-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/debug-yield-selftest.c.o
 ifeq ($(ARCH),x86_64)
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/x86-trap-selftest.c.o
 endif

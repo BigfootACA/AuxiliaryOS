@@ -154,6 +154,10 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 		ipcbus_write_key(&w,"dma_handoff");
 		ipcbus_write_string(&w,mode);
 	}
+	if(request->debug_yield){
+		ipcbus_write_key(&w,"debug_yield");
+		ipcbus_write_bool(&w,true);
+	}
 	ipcbus_write_key(&w,"stdio");
 	ipcbus_write_array_begin(&w);
 	for(int fd=0;fd<3;fd++){

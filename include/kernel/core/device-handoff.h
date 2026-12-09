@@ -102,6 +102,32 @@ extern int device_handoff_take_offline(void);
 /* Every offline hook, in reverse order. */
 extern void device_handoff_bring_online(void);
 
+/*
+ * A device that a boot debugger inside an EFI image drives itself, such as
+ * the USB controller a KDNET DLL takes from the DBG2 table. Yield runs before
+ * the image starts: the device is quiet and left powered, and stays out of
+ * the later handoff. Restore runs only if the image returns without exiting
+ * boot services.
+ */
+typedef struct device_debug_yield device_debug_yield;
+struct device_debug_yield{
+	const char*name;
+	int(*yield)(device_debug_yield*hook);
+	void(*restore)(device_debug_yield*hook);
+	device_debug_yield*next;
+	bool registered;
+	bool yielded;
+};
+
+extern int device_debug_yield_register(device_debug_yield*hook);
+/* EBUSY while the device is yielded. */
+extern int device_debug_yield_unregister(device_debug_yield*hook);
+/* Begins a reference-counted yield interval; one failure is logged and left alone.
+ * Returns how many registered devices are held by the interval. */
+extern size_t device_debug_yield_begin(void);
+/* Ends one interval reference and restores devices after the last one. */
+extern void device_debug_yield_end(void);
+
 /* Driver/bus lifecycle operations bracket their publication/removal callbacks.
  * A prepared snapshot rejects new mutations and refuses in-flight mutations. */
 extern int device_handoff_mutation_begin(void);

@@ -72,6 +72,8 @@ typedef enum aux_efi_dma_handoff{
 typedef struct aux_efi_run_request{
 	uint32_t arguments_size;
 	aux_efi_dma_handoff dma_handoff;
+	/* The image carries a boot debugger that drives the USB debug port itself. */
+	uint32_t debug_yield;
 	uint64_t id;
 	uint64_t generation;
 	uint64_t status;

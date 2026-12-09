@@ -6,6 +6,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/soc/dma-handoff.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/file-url.h>
 #include<kernel/ns/capable.h>
@@ -187,6 +188,8 @@ static int parse_dma_handoff(ipcbus_view value,device_dma_handoff_mode*out){
 static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
 	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
+	ipcbus_view yield=ipcbus_view_get(request,"debug_yield");
+	bool debug_yield=false,yielded=false;
 	device_dma_handoff_mode mode=DEVICE_DMA_HANDOFF_DEFAULT;
 	char*argv[65]={0};
 	char*envp[]={"PATH=/bin:/sbin","TERM=linux",NULL};
@@ -203,6 +206,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
 	if(dma.at&&(r=parse_dma_handoff(dma,&mode)))return -r;
+	if(yield.at&&!ipcbus_view_bool(yield,&debug_yield))return -EINVAL;
 	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
 	argv[0]=(char*)path;
 	for(size_t i=0;i<argc;i++){
@@ -237,6 +241,8 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		for(unsigned i=0;i<ARRAY_SIZE(files);i++)file_unref(files[i]);
 		if(r){user_task_discard(child);goto done;}
 	}
+	/* A boot debugger in the image takes the USB debug port itself: let go of it first. */
+	if(debug_yield)yielded=device_debug_yield_begin()>0;
 	pin=task_get(child);
 	if((r=task_start(child))){user_task_discard(child);goto done;}
 	notify_change("Running",domain);
@@ -267,6 +273,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	r=reply_writer(call,&w);
 	ipcbus_writer_fini(&w);
 done:
+	if(yielded)device_debug_yield_end();
 	if(r)log_warn("efi run %s: %s",path,strerror(r));
 	if(pin)task_put(pin);
 	notify_change("Run",domain);
