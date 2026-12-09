@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"cpu-state-private.h"
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 
 typedef struct identity_cursor{
 	efi_arm64_cpu_state*state;
@@ -40,8 +42,11 @@ static bool covers(const vm_area*area,uint64_t address,unsigned shift){
 }
 
 static bool device_overlaps(const efi_arm64_cpu_state*state,uint64_t address,unsigned shift){
-	return state->device_size&&state->device_base<address+(UINT64_C(1)<<shift)&&
-		address<state->device_base+state->device_size;
+	for(unsigned i=0;i<state->device_window_count;i++){
+		const efi_arm64_device_window*window=&state->device_windows[i];
+		if(window->base<address+(UINT64_C(1)<<shift)&&address<window->base+window->size)return true;
+	}
+	return false;
 }
 
 static uint64_t device_leaf(uint64_t address){
@@ -107,15 +112,21 @@ static int missing_tables(efi_arm64_cpu_state*state,size_t*needed){
 			last[level-1]=end;
 		}
 	}
-	/* The device window's branches, possibly counted twice: a spare page. */
-	for(unsigned level=1;state->device_size&&level<=3;level++){
-		unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(4U-level);
-		uint64_t first=state->device_base>>shift,end=(state->device_base+state->device_size-1)>>shift;
-		for(uint64_t key=first;key<=end;key++){
-			bool exists;
-			int error=table_exists(state,key<<shift,level,&exists);
-			if(error)return error;
-			if(!exists)(*needed)++;
+	/* Device windows' branches, possibly counted twice: spare pages. */
+	for(unsigned i=0;i<state->device_window_count;i++){
+		const efi_arm64_device_window*window=&state->device_windows[i];
+		for(unsigned level=1;level<=3;level++){
+			unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(4U-level);
+			uint64_t first=window->base>>shift,end=(window->base+window->size-1)>>shift;
+			for(uint64_t key=first;key<=end;key++){
+				bool exists;
+				int error=table_exists(state,key<<shift,level,&exists);
+				if(error)return error;
+				if(!exists){
+					if(*needed==SIZE_MAX)return EOVERFLOW;
+					(*needed)++;
+				}
+			}
 		}
 	}
 	return 0;
@@ -187,7 +198,35 @@ int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
 			mutex_unlock(&state->domain->lock);
 			return ECANCELED;
 		}
-		uint64_t generation=state->domain->memory_generation;
+		uint64_t generation=state->domain->memory_generation,physical;
+		/* The physical map may have changed since a window was added: one
+		 * that now overlaps RAM or reserved memory is dropped. Validation
+		 * reads the map piecewise, so it repeats until no change raced it. */
+		while((physical=mm_phy_map_generation())!=state->device_map_generation){
+			/* Each window is checked against one locked snapshot of the map
+			 * and its generation. Only when every check saw the same
+			 * generation is it recorded: a change that raced a check (or
+			 * whose bump the unlocked hint above missed) makes it repeat. */
+			bool settled=true;
+			for(unsigned i=0;i<state->device_window_count;){
+				uint64_t checked;
+				bool valid=efi_arm64_device_window_valid(&state->device_windows[i],&checked);
+				if(checked!=physical){
+					physical=checked;
+					settled=i==0;
+				}
+				if(valid){
+					i++;
+					continue;
+				}
+				log_warn("EFI device window %#llx+%#llx no longer MMIO; unmapped",
+					(unsigned long long)state->device_windows[i].base,(unsigned long long)state->device_windows[i].size);
+				state->device_windows[i]=state->device_windows[--state->device_window_count];
+				/* Until a rebuild succeeds, no refresh may skip it. */
+				state->mapping_generation=~generation;
+			}
+			if(settled)state->device_map_generation=physical;
+		}
 		if(generation==state->mapping_generation){
 			mutex_unlock(&state->domain->lock);
 			return 0;

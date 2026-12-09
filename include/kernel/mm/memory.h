@@ -127,12 +127,21 @@ extern void mm_phy_map_require_complete(void);
 extern int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
 extern bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item);
 extern int mm_test_phy_mem_validation(const memory_map*item,bool initialized,bool*fatal);
+/* Self tests only: hook runs under the map lock after a registration's
+ * entry is inserted and before its generation is bumped. Never sleeps. */
+extern void mm_test_phy_map_publish_hook(void(*hook)(void));
 #endif
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
 #if defined(HAVE_size_t)
 // true when any live physical-map entry overlaps [base,base+len)
 extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
+/* Changes with every addition, release or reset of the physical map. Read
+ * under the map lock: it never predates an entry already in the map. */
+extern uint64_t mm_phy_map_generation(void);
+/* True when only MMIO (or nothing) overlaps [base,base+size). The map and
+ * *generation are read in one hold: the answer is exact for that generation. */
+extern bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation);
 // take a reservation back out of the map, for the caller to add as RAM
 extern int mm_phy_release_reserved(uintn_t base,size_t len,const char*name);
 extern int mm_check_boot_initrd(uintn_t base,size_t len);

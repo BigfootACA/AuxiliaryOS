@@ -108,5 +108,18 @@ extern efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_em
 /* True while a MapKey from the walk above still describes the memory map. */
 extern bool efi_domain_map_key_current(efi_domain*domain,uintn_t key);
 extern efi_status efi_domain_get_memory_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uintn_t*key);
+/*
+ * Device registers a native loader may drive itself, such as a debug port
+ * the host has handed over: [base,base+size), rounded out to pages, is mapped
+ * identity as Device memory in the Runtime's firmware translation, after any
+ * running firmware has stopped. Mapping a window already present succeeds;
+ * EINVAL past the translation's physical range, EPERM over RAM, kernel,
+ * firmware or reserved memory, EBUSY if it partly overlaps another window,
+ * ENOSPC when no window is free, ENODEV before the Runtime can run firmware,
+ * ENOTSUP where no firmware translation exists. Unmapping takes the exact
+ * range that was mapped (ENOENT otherwise).
+ */
+extern int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size);
+extern int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size);
 
 #endif

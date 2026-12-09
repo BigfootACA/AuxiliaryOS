@@ -3119,7 +3119,9 @@ expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
 	"NV and translation lease tests reach orderly shutdown"
 
 run_case "efi-el1-vhe-smp4" 4 yes \
-	"loglevel=6 driver_selftest=efi-el1,efi-identity,efi-translation-lease,efi-vm kernel_only_test"
+	"loglevel=6 driver_selftest=efi-el1,efi-identity,efi-device-window,efi-translation-lease,efi-vm kernel_only_test"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI device window self test done: [1-9][0-9]* passed, 0 failed' "native firmware maps several device windows"
 expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
 	'EFI VM self test done: [1-9][0-9]* passed, 0 failed' "EFI VM handoff preserves the VHE host"
 expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \

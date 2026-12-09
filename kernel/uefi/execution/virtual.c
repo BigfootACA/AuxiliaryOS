@@ -55,3 +55,15 @@ int efi_execution_select_handoff(
 	if(info.kind!=VIRT_ENGINE_ARM64_NVHE&&info.kind!=VIRT_ENGINE_ARM64_VHE)return ENOTSUP;
 	return info.features&VIRT_ENGINE_CPU_IRQ_LINES?0:ENOTSUP;
 }
+
+#if !defined(__aarch64__)
+int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size){
+	(void)domain,(void)base,(void)size;
+	return ENOTSUP;
+}
+
+int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size){
+	(void)domain,(void)base,(void)size;
+	return ENOTSUP;
+}
+#endif

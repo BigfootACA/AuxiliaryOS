@@ -4,6 +4,8 @@
 #include"../execution-private.h"
 #include<kernel/core/kexec.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/tlb.h>
 #include<kernel/virt/engine.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
@@ -60,17 +62,128 @@ int efi_arm64_cpu_thread_init(efi_execution*image){
 	return arm64_emulated_cpu_init_level(&image->arm64_cpu,level);
 }
 
+static void drain_translation_runs(efi_arm64_cpu_state*state);
+
+/* Firmware's identity translation reaches the 48-bit IPS range TCR names. */
+static uint64_t identity_limit(void){
+	return UINT64_C(1)<<MIN(arm_get_phy_addr_bits(),48);
+}
+
+/* A window may cover MMIO or holes in the physical map, never RAM, the
+ * kernel, firmware or reserved memory: Device mappings override RAM VMAs. */
+bool efi_arm64_device_window_valid(const efi_arm64_device_window*window,uint64_t*generation){
+	return mm_phy_range_mmio(window->base,window->size,generation);
+}
+
+static int device_range(uint64_t base,uint64_t size,efi_arm64_device_window*window){
+	uint64_t offset=base&(PAGE_SIZE-1),limit=identity_limit();
+	if(!size||base>=limit||size>limit-base)return EINVAL;
+	window->base=base-offset;
+	window->size=round_up(size+offset,PAGE_SIZE);
+	if(window->size>limit-window->base)return EINVAL;
+	return 0;
+}
+
+/* Caller holds state->lock, which keeps new runs from taking a lease, and
+ * has drained the running ones: no CPU walks these tables meanwhile, and a
+ * native run invalidates its TLB as it enters. The rebuild ignores the
+ * memory generation. */
+static int device_refresh(efi_domain*domain,efi_arm64_cpu_state*state){
+	state->mapping_generation=~__atomic_load_n(&domain->memory_generation,__ATOMIC_ACQUIRE);
+	int error=efi_arm64_table_refresh(state);
+	if(error)return error;
+	/* Nothing may keep the old leaves: neither the native mapping cache
+	 * nor any CPU's TLB, whichever runs this Runtime next. */
+	error=efi_arm64_native_invalidate_locked(state);
+	arch_flush_tlb_all();
+	return error;
+}
+
+static bool same_window(const efi_arm64_device_window*a,const efi_arm64_device_window*b){
+	return a->base==b->base&&a->size==b->size;
+}
+
+/* A refresh may drop and reorder windows; undo by value, never by slot. */
+static void forget_window(efi_arm64_cpu_state*state,const efi_arm64_device_window*window){
+	for(unsigned i=0;i<state->device_window_count;i++)if(same_window(&state->device_windows[i],window)){
+		state->device_windows[i]=state->device_windows[--state->device_window_count];
+		return;
+	}
+}
+
+static void restore_window(efi_arm64_cpu_state*state,const efi_arm64_device_window*window){
+	for(unsigned i=0;i<state->device_window_count;i++)if(same_window(&state->device_windows[i],window))return;
+	if(state->device_window_count<EFI_ARM64_DEVICE_WINDOWS&&efi_arm64_device_window_valid(window,NULL))
+		state->device_windows[state->device_window_count++]=*window;
+}
+
 int efi_arm64_cpu_map_device_locked(efi_domain*domain,uint64_t base,uint64_t size){
+	efi_arm64_device_window window;
+	int error=device_range(base,size,&window);
+	if(error)return error;
+	if(!efi_arm64_device_window_valid(&window,NULL))return EPERM;
 	efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,ARM64_STAGE1_EL1);
 	if(!state)return ENODEV;
 	mutex_lock_uninterruptible(&state->lock);
-	uint64_t offset=base&(PAGE_SIZE-1);
-	state->device_base=base-offset;
-	state->device_size=size?round_up(size+offset,PAGE_SIZE):0;
-	/* Rebuild on the next refresh whatever the memory generation. */
-	state->mapping_generation=~__atomic_load_n(&domain->memory_generation,__ATOMIC_ACQUIRE);
-	int error=efi_arm64_table_refresh(state);
+	drain_translation_runs(state);
+	for(unsigned i=0;i<state->device_window_count;i++){
+		const efi_arm64_device_window*other=&state->device_windows[i];
+		if(other->base==window.base&&other->size==window.size)goto done;
+		if(window.base<other->base+other->size&&other->base<window.base+window.size){
+			error=EBUSY;
+			goto done;
+		}
+	}
+	if(state->device_window_count>=EFI_ARM64_DEVICE_WINDOWS){
+		error=ENOSPC;
+		goto done;
+	}
+	state->device_windows[state->device_window_count++]=window;
+	if((error=device_refresh(domain,state)))forget_window(state,&window);
+done:
 	mutex_unlock(&state->lock);
+	return error;
+}
+
+int efi_arm64_cpu_unmap_device_locked(efi_domain*domain,uint64_t base,uint64_t size){
+	efi_arm64_device_window window;
+	int error=device_range(base,size,&window);
+	if(error)return error;
+	efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,ARM64_STAGE1_EL1);
+	if(!state)return ENODEV;
+	mutex_lock_uninterruptible(&state->lock);
+	drain_translation_runs(state);
+	error=ENOENT;
+	for(unsigned i=0;i<state->device_window_count;i++){
+		if(state->device_windows[i].base!=window.base||state->device_windows[i].size!=window.size)continue;
+		state->device_windows[i]=state->device_windows[--state->device_window_count];
+		/* A failed rebuild keeps the window, as a failed map drops it. */
+		if((error=device_refresh(domain,state)))restore_window(state,&window);
+		break;
+	}
+	mutex_unlock(&state->lock);
+	return error;
+}
+
+int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size){
+	if(!domain)return EINVAL;
+	/* Only registers of a debug port this Runtime's own DBG2 hands it. */
+	int entitled=efi_configuration_debug_port(domain,base,size);
+	if(entitled)return entitled;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	int error=efi_arm64_cpu_map_device_locked(domain,base,size);
+	mutex_unlock(&domain->lifecycle_lock);
+	return error;
+}
+
+int efi_domain_unmap_device(efi_domain*domain,uint64_t base,uint64_t size){
+	if(!domain)return EINVAL;
+	/* Only what efi_domain_map_device() may map, never the lent console. */
+	int entitled=efi_configuration_debug_port(domain,base,size);
+	if(entitled)return entitled;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	int error=efi_arm64_cpu_unmap_device_locked(domain,base,size);
+	mutex_unlock(&domain->lifecycle_lock);
 	return error;
 }
 

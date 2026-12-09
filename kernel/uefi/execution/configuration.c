@@ -186,33 +186,80 @@ done:
 /* ACPI 6.6 table 5.22: the SPCR base address GAS starts at byte 40. */
 #define SPCR_BASE_ADDRESS (40U+4U)
 
-int efi_configuration_console(efi_domain*domain,uint64_t*address){
-	int error=ENOENT;
-	mutex_lock_uninterruptible(&domain->lock);
+/* Under domain->lock: an ACPI table this Runtime publishes, or NULL. */
+static const acpi_header*published_table_locked(efi_domain*domain,const char signature[4]){
 	const efi_execution_tables*tables=domain->tables?(void*)mm_phys_to_virt(domain->tables):NULL;
 	for(size_t i=0;tables&&i<domain->configuration_count;i++){
 		if(memcmp(&tables->configuration[i].guid,&acpi_guid,sizeof(acpi_guid)))continue;
 		const acpi_rsdp*rsdp=(void*)mm_phys_to_virt((uintn_t)tables->configuration[i].table);
-		if(memcmp(rsdp->signature,"RSD PTR ",8)||rsdp->revision<2||!rsdp->xsdt)break;
+		if(memcmp(rsdp->signature,"RSD PTR ",8)||rsdp->revision<2||!rsdp->xsdt)return NULL;
 		const acpi_header*xsdt=(void*)mm_phys_to_virt(rsdp->xsdt);
 		size_t count=xsdt->length>sizeof(*xsdt)?(xsdt->length-sizeof(*xsdt))/sizeof(uint64_t):0;
 		for(size_t j=0;j<count;j++){
 			uint64_t entry;
 			memcpy(&entry,(const uint8_t*)(xsdt+1)+j*sizeof(entry),sizeof(entry));
 			const acpi_header*table=(void*)mm_phys_to_virt(entry);
-			if(memcmp(table->signature,"SPCR",4))continue;
-			if(table->length<SPCR_BASE_ADDRESS+sizeof(uint64_t)){
-				error=EINVAL;
-				break;
-			}
-			memcpy(address,(const uint8_t*)table+SPCR_BASE_ADDRESS,sizeof(*address));
-			error=0;
-			break;
+			if(!memcmp(table->signature,signature,4))return table;
 		}
-		break;
+		return NULL;
+	}
+	return NULL;
+}
+
+int efi_configuration_console(efi_domain*domain,uint64_t*address){
+	int error=ENOENT;
+	mutex_lock_uninterruptible(&domain->lock);
+	const acpi_header*table=published_table_locked(domain,"SPCR");
+	if(table&&table->length<SPCR_BASE_ADDRESS+sizeof(uint64_t))error=EINVAL;
+	else if(table){
+		memcpy(address,(const uint8_t*)table+SPCR_BASE_ADDRESS,sizeof(*address));
+		error=0;
 	}
 	mutex_unlock(&domain->lock);
 	return error;
+}
+
+/* ACPI DBG2: device information starts at the offset at byte 36, count at 40;
+ * each entry names its register GAS array (offset 18) and sizes (offset 20). */
+#define DBG2_INFO_OFFSET 36U
+#define DBG2_INFO_COUNT 40U
+#define DBG2_GAS_BYTES 12U
+
+static uint16_t get16(const uint8_t*at){return (uint16_t)(at[0]|at[1]<<8);}
+static uint32_t get32(const uint8_t*at){return get16(at)|(uint32_t)get16(at+2)<<16;}
+
+bool efi_dbg2_describes(const acpi_header*table,uint64_t base,uint64_t size){
+	const uint8_t*bytes=(const uint8_t*)table;
+	uint32_t length=table?table->length:0,offset=0,count=0;
+	if(!size||base>UINT64_MAX-size||length<DBG2_INFO_COUNT+4U)return false;
+	offset=get32(bytes+DBG2_INFO_OFFSET);
+	count=get32(bytes+DBG2_INFO_COUNT);
+	for(uint32_t i=0;i<count&&offset<length&&length-offset>=22U;i++){
+		const uint8_t*entry=bytes+offset;
+		uint16_t entry_length=get16(entry+1),gas=get16(entry+18),sizes=get16(entry+20);
+		unsigned registers=entry[3];
+		if(entry_length<22U||entry_length>length-offset)return false;
+		if((uint32_t)gas+registers*DBG2_GAS_BYTES>entry_length||(uint32_t)sizes+registers*4U>entry_length)return false;
+		for(unsigned r=0;r<registers;r++){
+			const uint8_t*address=entry+gas+r*DBG2_GAS_BYTES;
+			uint64_t start=(uint64_t)get32(address+4)|(uint64_t)get32(address+8)<<32;
+			uint64_t extent=get32(entry+sizes+r*4U);
+			/* Windows are mapped in whole pages; so is a register block. */
+			uint64_t first=start&~(uint64_t)(PAGE_SIZE-1),end=start+extent;
+			if(address[0]!=0||!extent||end<start||end>UINT64_MAX-(PAGE_SIZE-1))continue;
+			if(base>=first&&base+size<=round_up(end,PAGE_SIZE))return true;
+		}
+		offset+=entry_length;
+	}
+	return false;
+}
+
+int efi_configuration_debug_port(efi_domain*domain,uint64_t base,uint64_t size){
+	if(!size||base>UINT64_MAX-size)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lock);
+	bool described=efi_dbg2_describes(published_table_locked(domain,"DBG2"),base,size);
+	mutex_unlock(&domain->lock);
+	return described?0:EACCES;
 }
 
 int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages){

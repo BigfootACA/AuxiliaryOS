@@ -65,8 +65,13 @@ static size_t phy_map_count=0;
  * the time between the arch timer line and the memory size line.
  */
 static bool phy_map_dirty=false;
+/* Bumped by every change to what the map describes (not by normalizing):
+ * a cached view, such as a firmware device window, revalidates on change. */
+static uint64_t phy_map_generation=0;
 bool mem_map_initialized=false;
 static spinlock map_lock=spinlock_initiator;
+/* Self tests only: runs under map_lock between an insertion and its bump. */
+static void(*publish_hook)(void);
 REGISTER_MM_INVENTORY_LOCK(physical_map,&map_lock);
 static mutex ram_registration_lock=mutex_initiator("mm-ram-registration");
 
@@ -321,6 +326,7 @@ void mm_phy_map_reset(void){
 	mm_inventory_write_begin();
 	phy_map_count=0;
 	phy_map_dirty=false;
+	__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
 	phy_map_error=0;
 	phy_map_strict=false;
 	mem_map_initialized=false;
@@ -486,7 +492,12 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	int result=insert_phy_mem_locked(
 		phy_map,&phy_map_count,MEM_MAP_MAX,item,mem_map_initialized,&normalized
 	);
-	if(!result)phy_map_dirty=!normalized;
+	if(!result){
+		phy_map_dirty=!normalized;
+		void(*hook)(void)=__atomic_load_n(&publish_hook,__ATOMIC_ACQUIRE);
+		if(unlikely(hook))hook();
+		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
+	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 	if(result)return phy_mem_capacity_failure(item);
@@ -556,10 +567,42 @@ int mm_phy_release_reserved(uintn_t base,size_t len,const char*name){
 			item->size=stop-end;
 		}else item->size=0;
 	}
-	if(!r)normalize_locked();
+	if(!r){
+		normalize_locked();
+		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
+	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 	RET(r);
+}
+
+bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation){
+	bool mmio=true;
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	for(size_t i=0;mmio&&i<phy_map_count;i++){
+		const memory_map*item=&phy_map[i];
+		if(item->type==MEM_MMIO||!item->size)continue;
+		if(base<item->base+item->size&&item->base<base+size)mmio=false;
+	}
+	/* Every change inserts and bumps in one map_lock hold, so this is the
+	 * generation of exactly the map just read. */
+	if(generation)*generation=phy_map_generation;
+	spinlock_unlock(&map_lock);
+	return mmio;
+}
+
+uint64_t mm_phy_map_generation(void){
+	/* Under map_lock: a change still in progress (its entry already in the
+	 * map, its generation not yet bumped) is waited for, never missed. */
+	spinlock_lock(&map_lock);
+	uint64_t generation=phy_map_generation;
+	spinlock_unlock(&map_lock);
+	return generation;
+}
+
+void mm_test_phy_map_publish_hook(void(*hook)(void)){
+	__atomic_store_n(&publish_hook,hook,__ATOMIC_RELEASE);
 }
 
 int mm_map_reservation_prepare(mm_map_reserver reserver){

@@ -58,7 +58,9 @@ int efi_el1_export_translation(efi_execution*image,bool accelerate){
 	}else for(unsigned index=0;index<ARRAY_SIZE(translations);index++)
 		state->sys[translations[index].native]=shared->translation.registers[translations[index].firmware];
 	bool notified=efi_arm64_cpu_unchanged_writes_allowed(shared);
-	if(!error&&(nv||(accelerate&&notified))){
+	/* Native firmware walks the shared identity tables on CPU0 itself: its
+	 * run holds the lease, so table rewrites wait until it has left. */
+	if(!error&&(nv||thread->native||(accelerate&&notified))){
 		efi_arm64_cpu_run_acquire_locked(shared);
 		thread->translation_lease=shared;
 		thread->unchanged_writes=notified;

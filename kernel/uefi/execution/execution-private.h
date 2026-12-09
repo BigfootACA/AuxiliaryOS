@@ -200,6 +200,13 @@ extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tab
 extern efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain);
 /* The register address of the published SPCR console; ENOENT without one. */
 extern int efi_configuration_console(efi_domain*domain,uint64_t*address);
+/* 0 when [base,base+size), in whole pages, lies inside one register block of
+ * a debug port this Runtime's DBG2 describes; EACCES otherwise. */
+extern int efi_configuration_debug_port(efi_domain*domain,uint64_t base,uint64_t size);
+/* Whether a DBG2 table names [base,base+size) inside one memory register
+ * block, rounded out to pages; malformed tables describe nothing. */
+struct acpi_header;
+extern bool efi_dbg2_describes(const struct acpi_header*table,uint64_t base,uint64_t size);
 extern int efi_image_hii_prepare(efi_image_record*record,const pe_image*image);
 extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*size);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);

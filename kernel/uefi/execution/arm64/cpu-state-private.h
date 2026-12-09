@@ -27,6 +27,13 @@
 /* MAIR attribute 1 of the firmware registers is 0x00, Device-nGnRnE. */
 #define EFI_ARM64_TABLE_DEVICE (UINT64_C(1)<<2)
 
+#define EFI_ARM64_DEVICE_WINDOWS 8U
+
+typedef struct efi_arm64_device_window{
+	uint64_t base;
+	uint64_t size;
+}efi_arm64_device_window;
+
 typedef struct efi_arm64_table_page{
 	list node;
 	uint64_t physical;
@@ -79,9 +86,12 @@ typedef struct efi_arm64_cpu_state{
 	/* The host serial port the loader drives, emulated over its TTY. */
 	efi_serial_window*serial;
 	/* Registers firmware drives itself, identity-mapped as Device memory
-	 * like UEFI's own map: a native loader's console. */
-	uint64_t device_base;
-	uint64_t device_size;
+	 * like UEFI's own map: a native loader's console, a debug port the
+	 * host has handed over. Page aligned, disjoint, in no order. */
+	efi_arm64_device_window device_windows[EFI_ARM64_DEVICE_WINDOWS];
+	unsigned device_window_count;
+	/* mm_phy_map_generation() the windows were last validated against. */
+	uint64_t device_map_generation;
 }efi_arm64_cpu_state;
 
 /* Caller holds the lifecycle/CPU/domain mutexes used by cpu_begin/end. */
@@ -103,9 +113,17 @@ extern uint64_t efi_arm64_table_allocate(efi_arm64_cpu_state*state);
 extern uint64_t*efi_arm64_table_pointer(efi_arm64_cpu_state*state,uint64_t address);
 extern void efi_arm64_table_release(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
-/* Under lifecycle_lock: maps [base,base+size) identity as Device memory for
- * firmware; size 0 removes it. */
+/* Under lifecycle_lock: maps [base,base+size), rounded out to pages, identity
+ * as Device memory for firmware, once running firmware has stopped. Adding
+ * a window already present succeeds; EINVAL past the identity range, EPERM
+ * over non-MMIO memory, EBUSY if it partly overlaps another window, ENOSPC
+ * when all windows are in use.
+ * Removal takes the exact range that was added. */
 extern int efi_arm64_cpu_map_device_locked(efi_domain*domain,uint64_t base,uint64_t size);
+extern int efi_arm64_cpu_unmap_device_locked(efi_domain*domain,uint64_t base,uint64_t size);
+/* Whether a window still lies only in MMIO or holes of the physical map. */
+/* *generation, when given, is the physical map generation it was checked at. */
+extern bool efi_arm64_device_window_valid(const efi_arm64_device_window*window,uint64_t*generation);
 /* The caller retains lifecycle, CPU and domain locks as in cpu_begin/end.
  * Only immutable object-owned table chunks use their retained backing;
  * every other descriptor still needs current physical VMA authorization. */
