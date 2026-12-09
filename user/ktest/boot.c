@@ -433,9 +433,10 @@ static char*const package_test_argv[]={
 	"echo 'pkgd selftest start'; "
 	"pkgd-selftest || exit 85; "
 	"echo 'pkgd selftest passed'; "
-	"/bin/desktop-session --display 0 --mode desktop >/dev/console 2>&1 & "
-	"session_pid=$!; "
-	"{ busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; "
+	"esysctl start desktop-session || exit 84; "
+	"{ busctl --timeout 30000 wait /desktop/session Continue || exit 84; "
+	"busctl call /desktop/session Continue || exit 84; "
+	"busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; "
 	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
 	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "
@@ -454,8 +455,7 @@ static char*const package_test_argv[]={
 	"done; "
 	"test \"$i\" -lt 30 || { logctl -l 7 -t apphost >/dev/console 2>/dev/null || true; exit 93; }; "
 	"echo 'game-2048 package launched'; "
-	"kill $session_pid >/dev/null 2>&1; "
-	"wait $session_pid >/dev/null 2>&1; "
+	"esysctl stop desktop-session >/dev/null 2>&1 || true; "
 	"echo 'PACKAGE_TEST_OK'",
 	"package-test",NULL,
 };

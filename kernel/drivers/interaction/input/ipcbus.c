@@ -22,7 +22,6 @@
 #define INPUT_BUS_PATH "/kernel/input"
 #define INPUT_SESSION_NAME "session"
 #define INPUT_SESSION_CAPACITY 256U
-#define INPUT_INJECT_UNIT "emulated-input"
 #define INPUT_INJECT_EVENTS_MAX 64U
 #define INPUT_INJECT_RATE 256U
 #define INPUT_INJECT_BURST 512U
@@ -150,12 +149,14 @@ static bool type_added(input_dev*dev,unsigned type,unsigned code){
 
 static bool input_inject_authorized(const ipcbus_kcall*call){
 	pid_t pid=0;
+	const char *unit;
 	if(!call)return false;
 	ipcbus_kcall_sender(call,&pid,NULL,NULL);
 	/* Kernel callers are internals and tests, not a userspace authority. */
 	if(!pid)return true;
+	unit = ipcbus_kcall_role_unit(call);
 	return ipcbus_kcall_role(call)==AUX_ROLE_SERVICE&&
-		!strcmp(ipcbus_kcall_role_unit(call),INPUT_INJECT_UNIT);
+		(!strcmp(unit, "emulated-input") || !strcmp(unit, "apphost-input-test"));
 }
 
 static int input_session_rate_take(struct input_session*session,size_t count){
