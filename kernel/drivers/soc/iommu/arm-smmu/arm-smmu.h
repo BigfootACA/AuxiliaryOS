@@ -209,6 +209,9 @@ typedef struct arm_smmu_stream{
 	bool direct;
 	/* Already given the context the next OS inherits. */
 	bool handed_over;
+	/* Temporary untranslated context used by a reversible handoff. */
+	uint8_t handoff_context;
+	bool handoff_context_valid;
 	uint8_t context_bank;
 }arm_smmu_stream;
 

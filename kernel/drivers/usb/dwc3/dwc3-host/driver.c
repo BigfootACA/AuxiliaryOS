@@ -305,6 +305,7 @@ static int dwc3_host_probe(device*dev){
 	if(r)goto fail;
 	host->core_ready = true;
 	host->role_dirty=true;
+	if((r=dwc3_host_debug_yield_register(host))!=0)goto fail;
 	/* A host-only core never runs the gadget side, even when a role
 	 * switch keeps the port dynamic. */
 	if((dynamic&&host->core_role!=USB_ROLE_HOST)||
@@ -353,6 +354,7 @@ fail:
 		usb_role_switch_unregister(host->role_switch);
 		host->role_switch=NULL;
 	}
+	(void)dwc3_host_debug_yield_unregister(host);
 	host->removing=true;
 	cleanup = host->core_ready ? dwc3_apply_role(host, USB_ROLE_NONE) : 0;
 	if (cleanup) {
@@ -387,6 +389,7 @@ static int dwc3_host_remove(device*dev){
 	dwc3_host*host;
 	int r;
 	if(unlikely(!dev||!(host=dev->data)))RET(EINVAL);
+	if((r=dwc3_host_debug_yield_unregister(host))!=0)return r;
 	if((r=mutex_lock_uninterruptible(&host->role_lock))!=0)return r;
 	host->removing=true;
 	mutex_unlock(&host->role_lock);

@@ -22,6 +22,8 @@ extern int dwc3_gadget_deactivate(dwc3_gadget*gadget);
 extern int dwc3_gadget_destroy(dwc3_gadget*gadget);
 /* Device owning the gadget's DMA buffers; its handoff participant is registered. */
 extern device*dwc3_gadget_dma_device(const dwc3_gadget*gadget);
+/* Marks a deactivated controller as taken over by a boot debugger, which the machine handoff then leaves alone. */
+extern void dwc3_gadget_set_yielded(dwc3_gadget*gadget,bool yielded);
 /* Halts DWC3 DMA in its current port role; MMIO only, safe with tasks frozen. */
 extern int dwc3_handoff_halt(void*base,size_t length);
 

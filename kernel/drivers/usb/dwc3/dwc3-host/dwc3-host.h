@@ -30,6 +30,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/usb/usb.h>
 #include<kernel/soc/dma-handoff.h>
+#include<kernel/soc/iommu.h>
+#include<kernel/core/device-handoff.h>
 #include<platform.h>
 #include"../../host/xhci.h"
 #include"../dwc3-qcom.h"
@@ -79,6 +81,7 @@
 typedef struct dwc3_host{
 	xhci_controller xhci;
 	device_dma_handoff handoff;
+	device_debug_yield debug_yield;
 	usb_hcd_resources resources;
 	qcom_dwc3_interconnect interconnect;
 	qcom_dwc3_binding qcom_binding;
@@ -104,6 +107,10 @@ typedef struct dwc3_host{
 	bool role_dirty;
 	bool role_stopping;
 	bool role_initialized;
+	/* A boot debugger owns the controller: no role change touches it. */
+	bool yielded;
+	/* Role requests received while the debugger owns the controller. */
+	usb_role yielded_role;
 	bool legacy_extcon;
 }dwc3_host;
 
@@ -126,6 +133,8 @@ extern int dwc3_get_initial_role(
 extern phy_mode dwc3_role_phy_mode(usb_role role);
 extern unsigned dwc3_phy_orientation_submode(int orientation);
 extern int dwc3_apply_role(dwc3_host*host,usb_role requested);
+extern int dwc3_host_debug_yield_register(dwc3_host*host);
+extern int dwc3_host_debug_yield_unregister(dwc3_host*host);
 extern int dwc3_refresh_orientation(dwc3_host*host);
 extern bool dwc3_has_orientation_phy(const dwc3_host*host);
 extern int dwc3_start_connector_monitor(dwc3_host*host);

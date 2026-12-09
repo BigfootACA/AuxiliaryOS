@@ -339,6 +339,20 @@ int iommu_handoff_release(device*consumer){
 	return r;
 }
 
+int iommu_handoff_restore(device*consumer){
+	iommu_attachment**attachments=NULL;
+	size_t count=0;
+	int r;
+	if(unlikely(!consumer))return EINVAL;
+	if((r=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)return r;
+	for(size_t i=0;i<count&&!r;i++){
+		const iommu_ops*ops=attachments[i]->provider->ops;
+		r=ops->handoff_restore?ops->handoff_restore(attachments[i]->domain,consumer):ENOTSUP;
+	}
+	iommu_attachment_snapshot_put(attachments,count);
+	return r;
+}
+
 const iommu_domain*iommu_device_domain(device*consumer){
 	const iommu_domain*domain=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);

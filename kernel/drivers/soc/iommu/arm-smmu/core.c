@@ -699,6 +699,8 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 		smmu_write_default_s2cr(hw,slot,true);
 		return r;
 	}
+	stream->handoff_context=(uint8_t)context;
+	stream->handoff_context_valid=true;
 	cb=smmu_context_base(hw,context);
 	gr1=smmu_gr1_base(hw);
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);

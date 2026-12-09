@@ -445,6 +445,8 @@ struct dwc3_gadget{
 	bool active;
 	bool activating;
 	bool stopping;
+	/* Left to a boot debugger: the handoff leaves the controller alone. */
+	bool yielded;
 	bool destroying;
 	bool bound;
 	bool pullup_wanted;

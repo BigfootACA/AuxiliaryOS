@@ -163,6 +163,55 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	return r;
 }
 
+static int smmu_handoff_restore(iommu_domain*core,device*consumer){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_attachment*attachment;
+	arm_smmu_hw*hw;
+	int r;
+	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
+	if(unlikely((r=smmu_lock(hw))!=0))return r;
+	for(attachment=hw->attachments;attachment&&attachment->consumer!=consumer;attachment=attachment->next);
+	if(!attachment){
+		mutex_unlock(&hw->lock);
+		return ENOENT;
+	}
+	for(unsigned index=0;index<attachment->count;index++){
+		unsigned slot=attachment->slots[index];
+		arm_smmu_stream*stream;
+		uint32_t s2cr;
+		bool counted=false;
+		if(slot>=hw->num_mapping_groups){
+			r=ERANGE;
+			break;
+		}
+		stream=&hw->streams[slot];
+		if(!stream->valid||!stream->handed_over)continue;
+		if(stream->firmware)s2cr=stream->saved_s2cr;
+		else{
+			if(stream->handoff_context_valid){
+				uint32_t cb=smmu_context_base(hw,stream->handoff_context);
+				smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+				smmu_write(hw,smmu_gr1_base(hw)+SMMU_GR1_CBAR(stream->handoff_context),
+					SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+				hw->context_owned[stream->handoff_context]=false;
+				stream->handoff_context_valid=false;
+				counted=true;
+			}
+			s2cr=stream->context_bank|
+				(hw->profile->s2cr_shcfg?SMMU_S2CR_SHCFG_NSH:0);
+			if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
+		}
+		smmu_write(hw,SMMU_GR0_S2CR(slot),s2cr);
+		if(hw->stream_match&&!stream->firmware)
+			smmu_write_smr(hw,slot,stream->id,stream->mask,true);
+		stream->handed_over=false;
+		if(counted&&hw->handoff_streams)hw->handoff_streams--;
+	}
+	if(!r)r=smmu_global_flush(hw);
+	mutex_unlock(&hw->lock);
+	return r;
+}
+
 static int smmu_detach(iommu_domain*core,device*consumer){
 	arm_smmu_domain*domain=core?core->private:NULL;
 	arm_smmu_attachment**at,*attachment;
@@ -436,6 +485,7 @@ const iommu_ops smmu_ops={
 	.attach_dev=smmu_attach,
 	.detach_dev=smmu_detach,
 	.handoff_release=smmu_handoff_release,
+	.handoff_restore=smmu_handoff_restore,
 	.map=smmu_map,
 	.unmap=smmu_unmap,
 	.iova_to_phys=smmu_iova_to_phys,
@@ -810,12 +860,14 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 {
 	const uint32_t firmware_s2cr = 0;
 	const uint32_t firmware_smr = SMMU_SMR_VALID | 0x21U;
+	const uint32_t translated_s2cr = SMMU_S2CR_SHCFG_NSH;
 	arm_smmu_stream streams[] = {
 		{.valid = true, .id = 0x20},
 		{.valid = true, .id = 0x21, .firmware = true, .saved_s2cr = firmware_s2cr},
 		{.valid = true, .id = 0x22},
 	};
 	unsigned slots[] = {0, 1};
+	arm_smmu_domain domain = {0};
 	arm_smmu_attachment attachment = {.slots = slots, .count = ARRAY_SIZE(slots)};
 	bool unmap = mode == DEVICE_DMA_HANDOFF_UNMAP;
 	arm_smmu_hw *hw = zalloc(sizeof(*hw));
@@ -830,6 +882,7 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 		goto out;
 	dev->data = hw;
 	attachment.consumer = dev;
+	attachment.domain = &domain.core;
 	hw->dev = dev;
 	hw->profile = &profile_v2;
 	hw->configured = true;
@@ -839,19 +892,38 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	hw->pgshift = 12;
 	hw->numpage = 2;
 	hw->num_context_banks = 3;
+	hw->num_s2_context_banks = 1;
 	hw->context_owned[0] = true;
+	domain.hw = hw;
+	domain.core.private = &domain;
+	domain.context_bank = 0;
+	domain.attach_refs = 1;
 	hw->num_mapping_groups = ARRAY_SIZE(streams);
 	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i++)
 		smmu_write_smr(hw, i, streams[i].id, 0, true);
 	/* The firmware stream is still matched, but its context was repointed. */
 	smmu_write(hw, SMMU_GR0_S2CR(1), 2U);
 	device_dma_handoff_set_mode(mode);
+	if(!unmap){
+		error=smmu_handoff_release(&domain.core,dev);
+		if(!error)error=smmu_handoff_restore(&domain.core,dev);
+		if(error||streams[0].handed_over||streams[1].handed_over||
+				smmu_read(hw,SMMU_GR0_S2CR(0))!=
+					(domain.context_bank|translated_s2cr)||
+			smmu_read(hw,SMMU_GR0_S2CR(1))!=firmware_s2cr){
+			log_error("%s: reversible handoff did not restore translated streams",name);
+			error=EIO;
+		}
+	}
+	else error=0;
+	if(error)goto out;
 	error = smmu_handoff_stop(dev);
 	if (error)
 		goto out;
 	if (smmu_read(hw, SMMU_GR0_SMR(1)) != firmware_smr ||
 	    smmu_read(hw, SMMU_GR0_S2CR(1)) != firmware_s2cr) {
-		log_error("%s: firmware stream was not restored", name);
+		log_error("%s: firmware stream was not restored smr=%#x s2cr=%#x",
+			name,smmu_read(hw,SMMU_GR0_SMR(1)),smmu_read(hw,SMMU_GR0_S2CR(1)));
 		error = EIO;
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i += 2) {
@@ -864,7 +936,8 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 		if (smr != expected || (s2cr & SMMU_S2CR_TYPE_MASK) != type ||
 		    (!unmap && (context >= hw->num_context_banks ||
 		       (smmu_read(hw, smmu_context_base(hw, context) + SMMU_CB_SCTLR) & SMMU_SCTLR_M)))) {
-			log_error("%s: non-firmware stream %#x has SMR %#x S2CR %#x", name, streams[i].id, smr, s2cr);
+			log_error("%s: non-firmware stream %#x has SMR %#x S2CR %#x expected %#x type %#x",
+				name,streams[i].id,smr,s2cr,expected,type);
 			error = EIO;
 		}
 	}

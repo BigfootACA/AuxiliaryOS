@@ -1,5 +1,8 @@
 #define TAG "dwc3-host"
 #include"dwc3-host.h"
+#ifdef CONFIG_FULL_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT]={
 	"usb2-phy","usb3-phy",
@@ -305,6 +308,7 @@ static int dwc3_reset_for_role(dwc3_host*host,usb_role role){
 static int dwc3_host_handoff_stop(device*dev){
 	dwc3_host*host=dev->data;
 	if(unlikely(!host||!host->base))return ENODEV;
+	if(host->yielded)return 0;
 	return dwc3_handoff_halt(host->base,host->length);
 }
 
@@ -408,6 +412,88 @@ static int dwc3_quiesce_sides(dwc3_host*host){
 	return first;
 }
 
+typedef int(*dwc3_debug_dma_operation)(device*dev);
+typedef int(*dwc3_debug_role_operation)(void*context,usb_role role);
+typedef void(*dwc3_debug_state_operation)(void*context,bool yielded);
+
+typedef struct dwc3_debug_restore_ops{
+	dwc3_debug_dma_operation restore_dma;
+	dwc3_debug_role_operation apply_role;
+	dwc3_debug_state_operation set_yielded;
+	void*context;
+}dwc3_debug_restore_ops;
+
+static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested);
+
+static int dwc3_debug_restore_dma(
+	device**devices,unsigned count,dwc3_debug_dma_operation restore
+){
+	int first=0;
+	if(!devices||!restore)return EINVAL;
+	while(count){
+		int r=restore(devices[--count]);
+		if(r&&r!=ENOENT&&!first)first=r;
+	}
+	return first;
+}
+
+/* A failed release may have changed the stream before its final flush. */
+static int dwc3_debug_release_dma(
+	device**devices,unsigned count,dwc3_debug_dma_operation release,
+	dwc3_debug_dma_operation restore,bool*recovered
+){
+	if(!devices||!release||!restore||!recovered)return EINVAL;
+	*recovered=false;
+	for(unsigned index=0;index<count;index++){
+		int r=release(devices[index]);
+		if(r==ENOENT)continue;
+		if(r){
+			int rollback=dwc3_debug_restore_dma(devices,index+1U,restore);
+			if(rollback)return rollback;
+			*recovered=true;
+			return r;
+		}
+	}
+	return 0;
+}
+
+static int dwc3_debug_restore_role(
+	usb_role role,bool*role_dirty,const dwc3_debug_restore_ops*ops
+){
+	int r;
+	if(!ops||!ops->apply_role||!ops->set_yielded)return EINVAL;
+	/* dwc3_apply_role_locked records requests while yielded. */
+	ops->set_yielded(ops->context,false);
+	r=ops->apply_role(ops->context,role);
+	if(r){
+		ops->set_yielded(ops->context,true);
+		if(role_dirty)*role_dirty=true;
+		return r;
+	}
+	if(role_dirty)*role_dirty=false;
+	return 0;
+}
+
+static void dwc3_host_debug_set_yielded(void*context,bool yielded){
+	dwc3_host*host=context;
+	host->yielded=yielded;
+	dwc3_gadget_set_yielded(host->gadget,yielded);
+}
+
+static int dwc3_host_debug_apply_role(void*context,usb_role role){
+	return dwc3_apply_role_locked(context,role);
+}
+
+static unsigned dwc3_host_debug_dma_devices(dwc3_host*host,device**devices){
+	unsigned count=0;
+	device*gadget_dma;
+	if(host->dev)devices[count++]=host->dev;
+	if(!host->gadget)return count;
+	gadget_dma=dwc3_gadget_dma_device(host->gadget);
+	if(gadget_dma&&(!count||gadget_dma!=devices[0]))devices[count++]=gadget_dma;
+	return count;
+}
+
 unsigned dwc3_phy_orientation_submode(int orientation){
 	if(orientation==0)return PHY_USB_ORIENTATION_NORMAL;
 	if(orientation==1)return PHY_USB_ORIENTATION_REVERSE;
@@ -493,6 +579,12 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 		dev_warn(host->dev,"DWC3 core cannot switch to %s, staying %s",
 			usb_role_string(requested),usb_role_string(host->core_role));
 		requested=host->core_role;
+	}
+	/* The boot debugger has the controller; the role is applied again when it is back. */
+	if(host->yielded&&!host->removing){
+		host->yielded_role=requested;
+		host->role_dirty=true;
+		return 0;
 	}
 	orientation=dwc3_connector_orientation(host);
 	if(
@@ -583,3 +675,237 @@ int dwc3_refresh_orientation(dwc3_host*host){
 	mutex_unlock(&host->role_lock);
 	return r;
 }
+
+/*
+ * The EFI image about to run may carry a boot debugger that takes this
+ * controller from the DBG2 table. Stop the gadget or host side the way a role
+ * change does, and give the SMMU stream the untranslated context the debugger
+ * programs physical addresses through. Clocks, PHY and power stay as they are.
+ */
+static int dwc3_host_debug_yield(device_debug_yield*hook){
+	dwc3_host*host=container_of(hook,dwc3_host,debug_yield);
+	device*dma[2];
+	unsigned dma_count=0;
+	bool recovered;
+	int r;
+	if((r=mutex_lock(&host->role_lock))!=0)return r;
+	if(host->removing||!host->core_ready){
+		mutex_unlock(&host->role_lock);
+		return ENODEV;
+	}
+	if((r=dwc3_quiesce_sides(host))==0){
+		dma_count=dwc3_host_debug_dma_devices(host,dma);
+		r=dwc3_debug_release_dma(
+			dma,dma_count,iommu_handoff_release,iommu_handoff_restore,
+			&recovered
+		);
+		if(r){
+			if(!recovered){
+				dwc3_host_debug_set_yielded(host,true);
+				host->role_dirty=true;
+				dev_warn(host->dev,
+				"cannot restore DWC3 DMA after a failed boot debugger yield: %s",
+				strerror(r));
+			}else{
+				dwc3_debug_restore_ops ops={
+					.apply_role=dwc3_host_debug_apply_role,
+					.set_yielded=dwc3_host_debug_set_yielded,
+					.context=host,
+				};
+				int restore=dwc3_debug_restore_role(
+					host->current_role,&host->role_dirty,&ops
+				);
+				if(restore)dev_warn(host->dev,
+					"cannot restore DWC3 after a failed boot debugger yield: %s",
+					strerror(restore));
+			}
+		}else{
+			host->yielded_role=host->current_role;
+			dwc3_gadget_set_yielded(host->gadget,true);
+			host->yielded=true;
+			host->role_dirty=true;
+			r=0;
+		}
+	}
+	mutex_unlock(&host->role_lock);
+	return r;
+}
+
+static void dwc3_host_debug_restore(device_debug_yield*hook){
+	dwc3_host*host=container_of(hook,dwc3_host,debug_yield);
+	device*dma[2];
+	unsigned dma_count;
+	dwc3_debug_restore_ops ops={
+		.restore_dma=iommu_handoff_restore,
+		.apply_role=dwc3_host_debug_apply_role,
+		.set_yielded=dwc3_host_debug_set_yielded,
+		.context=host,
+	};
+	int r;
+	if(mutex_lock(&host->role_lock)!=0)return;
+	dma_count=dwc3_host_debug_dma_devices(host,dma);
+	if(host->removing){
+		r=0;
+		ops.set_yielded(ops.context,false);
+	}else{
+		r=dwc3_debug_restore_dma(dma,dma_count,ops.restore_dma);
+		if(!r)r=dwc3_debug_restore_role(
+			host->yielded_role,&host->role_dirty,&ops
+		);
+	}
+	if(!r){
+		ops.set_yielded(ops.context,false);
+	}
+	mutex_unlock(&host->role_lock);
+	if(r)dev_warn(host->dev,"cannot bring DWC3 back after the boot debugger: %s",strerror(r));
+}
+
+int dwc3_host_debug_yield_register(dwc3_host*host){
+	host->debug_yield=(device_debug_yield){
+		.name=host->dev->id,
+		.yield=dwc3_host_debug_yield,
+		.restore=dwc3_host_debug_restore,
+	};
+	return device_debug_yield_register(&host->debug_yield);
+}
+
+int dwc3_host_debug_yield_unregister(dwc3_host*host){
+	return host->debug_yield.registered?device_debug_yield_unregister(&host->debug_yield):0;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct dwc3_debug_test_state{
+	device*devices[2];
+	int release_error[2];
+	int restore_error[2];
+	unsigned release_calls[2];
+	unsigned restore_calls[2];
+	unsigned role_calls;
+	usb_role role;
+	int role_error;
+	bool yielded;
+	bool gadget_yielded;
+}dwc3_debug_test_state;
+
+static unsigned dwc3_debug_test_index(device*dev){
+	dwc3_debug_test_state*state=dev?dev->data:NULL;
+	if(!state)return 2U;
+	for(unsigned index=0;index<ARRAY_SIZE(state->devices);index++)
+		if(state->devices[index]==dev)return index;
+	return 2U;
+}
+
+static int dwc3_debug_test_release(device*dev){
+	dwc3_debug_test_state*state=dev->data;
+	unsigned index=dwc3_debug_test_index(dev);
+	if(index>=ARRAY_SIZE(state->devices))return ENODEV;
+	state->release_calls[index]++;
+	return state->release_error[index];
+}
+
+static int dwc3_debug_test_restore(device*dev){
+	dwc3_debug_test_state*state=dev->data;
+	unsigned index=dwc3_debug_test_index(dev);
+	if(index>=ARRAY_SIZE(state->devices))return ENODEV;
+	state->restore_calls[index]++;
+	return state->restore_error[index];
+}
+
+static void dwc3_debug_test_set_yielded(void*context,bool yielded){
+	dwc3_debug_test_state*state=context;
+	state->yielded=yielded;
+	state->gadget_yielded=yielded;
+}
+
+static int dwc3_debug_test_apply_role(void*context,usb_role role){
+	dwc3_debug_test_state*state=context;
+	state->role_calls++;
+	state->role=role;
+	return state->role_error;
+}
+
+static void dwc3_debug_test_check(
+	bool condition,const char*name,unsigned*passed,unsigned*failed
+){
+	if(condition)(*passed)++;
+	else (*failed)++,log_error("FAIL: %s",name);
+}
+
+static void dwc3_debug_test_reset(
+	dwc3_debug_test_state*state,device*host_dma,device*gadget_dma
+){
+	memzero(state,sizeof(*state));
+	state->devices[0]=host_dma;
+	state->devices[1]=gadget_dma;
+	state->yielded=true;
+	state->gadget_yielded=true;
+	host_dma->data=state;
+	gadget_dma->data=state;
+}
+
+static int dwc3_debug_yield_selftest(void){
+	dwc3_debug_test_state state;
+	dwc3_debug_restore_ops ops={
+		.restore_dma=dwc3_debug_test_restore,
+		.apply_role=dwc3_debug_test_apply_role,
+		.set_yielded=dwc3_debug_test_set_yielded,
+		.context=&state,
+	};
+	device*host_dma=zalloc(sizeof(*host_dma));
+	device*gadget_dma=zalloc(sizeof(*gadget_dma));
+	device*devices[2];
+	unsigned passed=0,failed=0;
+	bool recovered,role_dirty=true;
+	int r;
+	if(!host_dma||!gadget_dma){
+		free(host_dma),free(gadget_dma);
+		return ENOMEM;
+	}
+	dwc3_debug_test_reset(&state,host_dma,gadget_dma);
+	devices[0]=host_dma,devices[1]=gadget_dma;
+	r=dwc3_debug_release_dma(
+		devices,ARRAY_SIZE(devices),dwc3_debug_test_release,
+		dwc3_debug_test_restore,&recovered
+	);
+	dwc3_debug_test_check(!r&&!recovered&&state.release_calls[0]==1&&
+		state.release_calls[1]==1,"yield releases host and gadget DMA streams",
+		&passed,&failed);
+	r=dwc3_debug_restore_dma(
+		devices,ARRAY_SIZE(devices),dwc3_debug_test_restore
+	);
+	if(!r)r=dwc3_debug_restore_role(USB_ROLE_HOST,&role_dirty,&ops);
+	dwc3_debug_test_check(!r&&!state.yielded&&!state.gadget_yielded&&
+		!role_dirty&&state.role_calls==1,"restore clears yielded before applying the role",
+		&passed,&failed);
+
+	dwc3_debug_test_reset(&state,host_dma,gadget_dma);
+	state.release_error[1]=EIO;
+	r=dwc3_debug_release_dma(
+		devices,ARRAY_SIZE(devices),dwc3_debug_test_release,
+		dwc3_debug_test_restore,&recovered
+	);
+	dwc3_debug_test_check(r==EIO&&recovered&&state.restore_calls[0]==1&&
+		state.restore_calls[1]==1,"release failure restores every attempted stream",
+		&passed,&failed);
+	role_dirty=true;
+	r=dwc3_debug_restore_role(USB_ROLE_HOST,&role_dirty,&ops);
+	dwc3_debug_test_check(!r&&state.role_calls==1&&!state.yielded,
+		"release rollback then restores the controller role",&passed,&failed);
+
+	dwc3_debug_test_reset(&state,host_dma,gadget_dma);
+	state.restore_error[1]=EIO;
+	role_dirty=true;
+	r=dwc3_debug_restore_dma(
+		devices,ARRAY_SIZE(devices),dwc3_debug_test_restore
+	);
+	dwc3_debug_test_check(r==EIO&&state.yielded&&state.gadget_yielded,
+		"restore failure keeps DWC3 halted",&passed,&failed);
+	free(host_dma),free(gadget_dma);
+	log_info("DWC3 debug yield self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(dwc3_debug_yield,"dwc3-debug-yield",
+	"DWC3 boot debugger yield and restore",dwc3_debug_yield_selftest,
+	SELFTEST_EXPLICIT);
+#endif

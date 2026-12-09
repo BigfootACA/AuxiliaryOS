@@ -63,6 +63,8 @@ struct iommu_ops{
 	void(*flush_all)(iommu_domain*domain);
 	/* Hardware only: the consumer's streams as firmware left them. */
 	int(*handoff_release)(iommu_domain*domain,device*consumer);
+	/* Restore the consumer's translated streams after a reversible handoff. */
+	int(*handoff_restore)(iommu_domain*domain,device*consumer);
 	/* The caller frees the returned array. */
 	int(*get_resv_regions)(device*consumer,iommu_resv_region**regions,size_t*count);
 	int(*context_bank)(iommu_domain*domain,unsigned*bank);
@@ -88,6 +90,7 @@ extern int iommu_detach_device(device*consumer);
  * has stopped: its streams return to the firmware's state, whatever is
  * still mapped. No host bookkeeping changes. */
 extern int iommu_handoff_release(device*consumer);
+extern int iommu_handoff_restore(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);

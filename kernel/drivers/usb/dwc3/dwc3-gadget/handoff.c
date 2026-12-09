@@ -118,6 +118,8 @@ static int dwc3_gadget_handoff_stop(device*dev){
 	for(g=dwc3_handoff_gadgets;g&&g->dma_dev!=dev;g=g->handoff_next);
 	spinlock_unlock_irqrestore(&dwc3_handoff_lock,flags);
 	if(unlikely(!g))return ENODEV;
+	/* A boot debugger programs the controller now; halting it would cut its link. */
+	if(__atomic_load_n(&g->yielded,__ATOMIC_ACQUIRE))return 0;
 	return dwc3_handoff_halt_device(g);
 }
 
@@ -156,4 +158,8 @@ int dwc3_gadget_handoff_unregister(dwc3_gadget*g){
 
 device*dwc3_gadget_dma_device(const dwc3_gadget*g){
 	return g?g->dma_dev:NULL;
+}
+
+void dwc3_gadget_set_yielded(dwc3_gadget*g,bool yielded){
+	if(g)__atomic_store_n(&g->yielded,yielded,__ATOMIC_RELEASE);
 }
