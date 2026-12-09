@@ -11,6 +11,7 @@
 #include<kernel/mm/memory.h>
 #include<limits.h>
 #include<string.h>
+#include<libfdt.h>
 
 extern int qcom_lpi_fixture(fdt tree,int node,of_match*match);
 
@@ -195,6 +196,101 @@ static int fixture_external(void){
 done:
 	mm_mem_free(data);
 	return r;
+}
+
+typedef struct cdc_pin_fixture{
+	uint32_t storage[512];
+	fdt tree;
+	device pins_dev;
+	pinctrl_dev*pins;
+	unsigned applied_mask;
+}cdc_pin_fixture;
+
+static int cdc_pin_state_apply(pinctrl_dev*pins,of_node*node){
+	cdc_pin_fixture*f=pinctrl_get_drvdata(pins);
+	uint32_t id=0;
+	int r=of_read_u32(node,"test-state",&id);
+	if(r)return r;
+	if(id<32U)f->applied_mask|=BIT(id);
+	return 0;
+}
+
+static const pinctrl_ops cdc_pin_ops={.dt_node_apply=cdc_pin_state_apply};
+static const pinctrl_desc cdc_pin_desc={.name="qcom-cdc-pinctrl-selftest",.ops=&cdc_pin_ops};
+
+static int cdc_pinctrl_add_consumer(fdt tree,const char*name){
+	const char names[]="aud_active\0aud_sleep";
+	int node=fdt_add_subnode(tree,0,name);
+	if(node<0)return EIO;
+	if(fdt_setprop_string(tree,node,"compatible","qcom,msm-cdc-pinctrl"))return EIO;
+	if(fdt_setprop(tree,node,"pinctrl-names",names,sizeof(names)))return EIO;
+	if(fdt_setprop_u32(tree,node,"pinctrl-0",1)||fdt_setprop_u32(tree,node,"pinctrl-1",2))return EIO;
+	return 0;
+}
+
+static void cdc_mi2s_pinctrl_cases(unsigned*passed,unsigned*failed){
+	#define check(cond,msg) do{if(cond)(*passed)++;else{(*failed)++;log_error("FAIL: %s",msg);}}while(0)
+	cdc_pin_fixture*f=zalloc(sizeof(*f));
+	of_match*match=NULL;
+	const driver*drv;
+	int pins_off,st_active,st_sleep;
+
+	if(!f){
+		check(false,"allocate cdc-pinctrl fixture");
+		return;
+	}
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage))||
+	   (pins_off=fdt_add_subnode(f->tree,0,"pins"))<0||
+	   (st_active=fdt_add_subnode(f->tree,pins_off,"aud_active"))<0||
+	   fdt_setprop_u32(f->tree,st_active,"phandle",1)||
+	   fdt_setprop_u32(f->tree,st_active,"test-state",1)||
+	   (st_sleep=fdt_add_subnode(f->tree,pins_off,"aud_sleep"))<0||
+	   fdt_setprop_u32(f->tree,st_sleep,"phandle",2)||
+	   fdt_setprop_u32(f->tree,st_sleep,"test-state",2)||
+	   cdc_pinctrl_add_consumer(f->tree,"sec_mi2s_pinctrl")||
+	   cdc_pinctrl_add_consumer(f->tree,"pri_mi2s_pinctrl@0")||
+	   cdc_pinctrl_add_consumer(f->tree,"wcd_pinctrl")||
+	   fdt_add_subnode(f->tree,0,"tert_mi2s_pinctrl")<0){
+		check(false,"build cdc-pinctrl test FDT");
+		free(f);
+		return;
+	}
+	if(fdt_setprop_string(f->tree,fdt_path_offset(f->tree,"/tert_mi2s_pinctrl"),
+	   "compatible","qcom,msm-cdc-pinctrl")){
+		check(false,"set tert_mi2s_pinctrl compatible");
+		free(f);
+		return;
+	}
+	f->pins_dev=(device){.id="cdc-pinctrl-test-pins",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pins")}};
+	f->pins=pinctrl_register_node(&cdc_pin_desc,&f->pins_dev,f,&f->pins_dev.of);
+	check(f->pins!=NULL,"register mock pinctrl for qcom-cdc-pinctrl");
+	drv=driver_find_by_compatible("qcom,msm-cdc-pinctrl",sizeof("qcom,msm-cdc-pinctrl")-1,&match);
+	check(drv!=NULL&&drv->probe!=NULL&&drv->remove!=NULL,"find qcom,msm-cdc-pinctrl driver");
+	if(f->pins&&drv&&drv->probe&&drv->remove){
+		device sec_dev={.id="sec_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/sec_mi2s_pinctrl")}};
+		device pri_dev={.id="pri_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pri_mi2s_pinctrl@0")}};
+		device wcd_dev={.id="wcd_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/wcd_pinctrl")}};
+		device tert_dev={.id="tert_mi2s_pinctrl",.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/tert_mi2s_pinctrl")}};
+		f->applied_mask=0;
+		check(drv->probe(&sec_dev)==0&&f->applied_mask==BIT(1),
+			"apply aud_active on sec_mi2s_pinctrl probe");
+		f->applied_mask=0;
+		check(drv->remove(&sec_dev)==0&&f->applied_mask==BIT(2),
+			"apply aud_sleep on sec_mi2s_pinctrl remove");
+		f->applied_mask=0;
+		check(drv->probe(&pri_dev)==0&&f->applied_mask==BIT(1),
+			"apply aud_active on unit-addressed mi2s_pinctrl probe");
+		f->applied_mask=0;
+		check(drv->probe(&wcd_dev)==0&&f->applied_mask==0,
+			"leave non-MI2S qcom,msm-cdc-pinctrl nodes untouched");
+		f->applied_mask=0;
+		check(drv->probe(&tert_dev)==0&&f->applied_mask==0,
+			"succeed when aud_active state is absent on a MI2S node");
+	}
+	if(f->pins)(void)pinctrl_unregister(f->pins);
+	free(f);
+	#undef check
 }
 
 static int qcom_pinctrl_selftest(void){
@@ -420,6 +516,7 @@ static int qcom_pinctrl_selftest(void){
 	check(strcmp(mainline->pins[218].name,"SDC2_CLK")==0,"name Kaanapali SDC2 clock pin");
 	check(mainline->groups[217].grp.pins[0]==217,"map UFS reset group");
 	check(mainline->groups[220].grp.pins[0]==220,"map SDC2 data group");
+	cdc_mi2s_pinctrl_cases(&passed,&failed);
 	log_info("=== Qualcomm pinctrl self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

@@ -14,6 +14,7 @@ target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connection
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-eliza.c.o
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-maili.c.o
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-hawi.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-cdc-pinctrl.c.o
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm845-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc7280-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8280xp-data/Makefile
