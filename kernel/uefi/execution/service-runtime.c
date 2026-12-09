@@ -127,13 +127,8 @@ efi_status efi_service_runtime(efi_execution*image,efi_service_id service,const 
 	if(service==EFI_SVC_GET_NEXT_HIGH_MONOTONIC_COUNT){
 		uint32_t value;
 		if(!args[0])return EFI_INVALID_PARAMETER;
-		mutex_lock_uninterruptible(&image->domain->lock);
-		if(image->domain->state!=EFI_DOMAIN_LIVE){
-			mutex_unlock(&image->domain->lock);
-			return EFI_ABORTED;
-		}
-		value=++image->domain->monotonic_count;
-		mutex_unlock(&image->domain->lock);
+		efi_status status=efi_domain_monotonic_next_high(image->domain,&value);
+		if(status!=EFI_SUCCESS)return status;
 		return mm_copy_to_user(mm,args[0],&value,sizeof(value))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
 	if(service==EFI_SVC_QUERY_VARIABLE_INFO){

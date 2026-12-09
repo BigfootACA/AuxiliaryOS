@@ -215,7 +215,10 @@ struct efi_domain{
 	uintn_t boot_exit_owner;
 	uint64_t event_memory_generation;
 	size_t tpl_count[TPL_HIGH_LEVEL+1];
-	uint32_t monotonic_count;
+	uint64_t monotonic_count;
+	bool monotonic_exhausted;
+	bool monotonic_persistent;
+	bool monotonic_started;
 	size_t protocol_count;
 	size_t protocol_open_count;
 	size_t protocol_path_bytes;
@@ -282,6 +285,9 @@ extern void efi_domain_memory_reused_locked(efi_domain*domain,uintn_t physical,s
 /* Snapshots and releases only the matching AllocatePool result; never object-owned or another Runtime's backing. */
 extern efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size);
 extern void efi_variables_clear(efi_domain*domain);
+extern efi_status efi_domain_monotonic_init(efi_domain*domain);
+extern efi_status efi_domain_monotonic_next(efi_domain*domain,uint64_t*value);
+extern efi_status efi_domain_monotonic_next_high(efi_domain*domain,uint32_t*value);
 extern void efi_events_clear(efi_domain*domain);
 extern void efi_domain_record_reset(efi_domain*domain,mm_struct*mm,const uint64_t*args);
 extern bool efi_domain_reset_query(efi_domain*domain,uint32_t*type,uint64_t*status,void*data,size_t*size);

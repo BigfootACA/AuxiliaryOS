@@ -86,6 +86,15 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 		case EFI_SVC_GET_MEMORY_MAP:
 			status=efi_service_memory_map(image,cpu->gregs);
 			break;
+		case EFI_SVC_GET_NEXT_MONOTONIC_COUNT:{
+			uint64_t value;
+			if(!cpu->x0||!efi_guest_memory_range(image->domain->mm,cpu->x0,sizeof(value),VM_WRITE))
+				status=EFI_INVALID_PARAMETER;
+			else if((status=efi_domain_monotonic_init(image->domain))==EFI_SUCCESS&&
+				(status=efi_domain_monotonic_next(image->domain,&value))==EFI_SUCCESS&&
+				mm_copy_to_user(image->domain->mm,cpu->x0,&value,sizeof(value)))status=EFI_INVALID_PARAMETER;
+			break;
+		}
 		case EFI_SVC_SET_WATCHDOG_TIMER:
 			status=efi_service_watchdog(image,cpu->gregs);
 			break;

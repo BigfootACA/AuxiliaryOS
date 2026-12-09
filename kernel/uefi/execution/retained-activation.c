@@ -119,7 +119,7 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	status=capture_events(binding);
 	if(status!=EFI_SUCCESS)goto done;
 	mutex_lock_uninterruptible(&domain->lock);
-	state->high_monotonic=domain->monotonic_count;
+	state->high_monotonic=(uint32_t)(domain->monotonic_count>>32);
 	mutex_unlock(&domain->lock);
 	state->phase=EFI_RETAINED_EXITING;
 	binding->phase=EFI_RETAINED_BINDING_ARMED;

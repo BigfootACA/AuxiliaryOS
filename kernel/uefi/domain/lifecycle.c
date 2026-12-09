@@ -115,6 +115,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	spinlock_lock(&registry_lock);
 	domain->id=is_default?1:next_id++;
 	domain->generation=is_default?++default_generation:1;
+	domain->monotonic_count=(uint64_t)domain->generation<<32;
+	domain->monotonic_exhausted=false;
 	list_obj_add(&domains,&domain->registry);
 	domain->registered=true;
 	efi_domain_ref(domain);

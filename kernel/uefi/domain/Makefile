@@ -12,6 +12,7 @@ target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-map.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/kernel-image.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-capture.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/variables.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/monotonic.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/variable-store.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/variable-ipcbus.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/events.c.o

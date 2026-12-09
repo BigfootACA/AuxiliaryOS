@@ -249,6 +249,7 @@ efi_status efi_variables_attach_store(efi_domain*domain,const char*directory,con
 			efi_variable_store_close(domain);
 	}
 	mutex_unlock(&domain->variable_lock);
+	if(status==EFI_SUCCESS)(void)efi_domain_monotonic_init(domain);
 	return status;
 }
 
