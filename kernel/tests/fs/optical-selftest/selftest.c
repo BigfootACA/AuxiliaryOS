@@ -297,6 +297,7 @@ static void iso_rock_type_suite(void){
 	uint64_t cursor=0;
 	static const mode_t modes[]={S_IFREG,S_IFDIR,S_IFLNK,S_IFCHR,S_IFBLK,S_IFIFO,S_IFSOCK};
 	static const unsigned types[]={FILE_DT_REG,FILE_DT_DIR,FILE_DT_LNK,FILE_DT_CHR,FILE_DT_BLK,FILE_DT_FIFO,FILE_DT_SOCK};
+	uint64_t locations[ARRAYLEN(modes)];
 	if(!check(fixture&&!optical_fixture_init(fixture,2048),"initialize a Rock Ridge type fixture"))goto out;
 	entry=calloc(1,sizeof(*entry));
 	if(!check(entry!=NULL,"allocate Rock Ridge directory entry")){
@@ -307,6 +308,7 @@ static void iso_rock_type_suite(void){
 	uint8_t*data=fixture->data+300U*OPTICAL_TEST_BLOCK;
 	size_t offset=0;
 	for(size_t index=0;index<ARRAYLEN(modes);index++){
+		locations[index]=300U*OPTICAL_TEST_BLOCK+offset;
 		const uint8_t*name=(const uint8_t*)(index==3?"D":index==4?"B":"X");
 		size_t length=iso_test_record(data+offset,310,0,0,name,1);
 		uint8_t*px=data+offset+length;
@@ -317,8 +319,9 @@ static void iso_rock_type_suite(void){
 		memzero(pn,20);
 		pn[0]='P',pn[1]='N',pn[2]=20,pn[3]=1;
 		iso_test_both32(pn+4,index==4?0:1),iso_test_both32(pn+12,index==4?0x103:3);
-		data[offset]=(uint8_t)(length+56);
-		offset+=length+56;
+		size_t extra=index==2?iso_test_sl(pn+20,"target"):0;
+		data[offset]=(uint8_t)(length+56+extra);
+		offset+=length+56+extra;
 	}
 	super.disk=&fixture->disk,super.bytes=fixture->size,super.blocks=OPTICAL_TEST_BLOCKS;
 	super.block_size=OPTICAL_TEST_BLOCK,super.private=&volume,super.format=&format;
@@ -328,7 +331,7 @@ static void iso_rock_type_suite(void){
 		check(!iso_next(&directory,&cursor,entry)&&entry->type==types[index],"Rock Ridge mode supplies directory entry type");
 	for(size_t index=0;index<ARRAYLEN(modes);index++){
 		optical_node*node=NULL;
-		uint64_t location=300U*OPTICAL_TEST_BLOCK+index*(ISO_RECORD_HEADER+1U+56U);
+		uint64_t location=locations[index];
 		int error=iso_load(&super,location,&node);
 		check(!error&&file_type_to_dtype(node->type)==types[index],"Rock Ridge mode supplies the opened inode type");
 		optical_node_put(node);
