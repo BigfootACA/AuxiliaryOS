@@ -291,6 +291,11 @@ int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,
 	return result;
 }
 
+int mm_phy_map_try_insert(memory_map*entries,size_t*count,size_t cap,
+	const memory_map*item,bool initialized){
+	return mm_test_phy_map_insert(entries,count,cap,item,initialized);
+}
+
 // ---------------------------------------------------------------- the map
 
 // map_lock must be held

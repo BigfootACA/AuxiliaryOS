@@ -6,6 +6,7 @@
 #include<assert.h>
 #include<stdint.h>
 #include<limits.h>
+#include<errno.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
@@ -97,9 +98,33 @@ static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
 			size, stride, stride ? size / stride : 0);
 		return false;
 	}
+	/*
+	 * An active-DMA handoff makes the physical map strict before this
+	 * function runs. Check the existing entries before reserving the map
+	 * itself; otherwise a full table panics inside the reservation helper
+	 * before the compacted-map capacity check can decline the handoff.
+	 */
+	size_t existing = mm_get_phy_map_count();
+	if (!stopped && existing >= MEM_MAP_MAX) {
+		*capacity_failure = true;
+		log_warn("EFI memory map cannot reserve its physical range with %zu existing entries",
+			existing);
+		return false;
+	}
 	int reserved=mm_add_phy_mem_ptr_simple("uefi-map",MEM_FIRMWARE,
 		(void*)(uintn_t)address,size,MEM_FLAG_READABLE);
-	PANIC_IF(!stopped&&reserved,"PCI DMA not stopped: cannot reserve EFI memory map (%d)",reserved);
+	if (reserved) {
+		if (reserved == ENOSPC) {
+			*capacity_failure = true;
+			log_warn("cannot reserve EFI memory map: physical map full");
+		} else {
+			PANIC_IF(!stopped,
+				"PCI DMA not stopped: cannot reserve EFI memory map (%d)",
+				reserved);
+			log_warn("cannot reserve EFI memory map (%d)", reserved);
+		}
+		return false;
+	}
 	uintn_t virt=mm_map_kernel_phy_mem((uintn_t)address,size,MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO});
 	if(!virt){log_warn("remap EFI memory map failed");return false;}
@@ -136,7 +161,7 @@ static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
 	}
 	if (compact != COMPACT_MAP_OK)
 		return false;
-	size_t existing = mm_get_phy_map_count();
+	existing = mm_get_phy_map_count();
 	size_t ranges = map.map_size / map.desc_size;
 
 	if (existing > MEM_MAP_MAX || ranges > MEM_MAP_MAX - existing) {
