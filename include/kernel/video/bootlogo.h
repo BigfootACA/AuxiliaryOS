@@ -33,7 +33,7 @@ extern int bootlogo_exit(int64_t x,int64_t y,uint32_t side);
 extern void bootlogo_done(void);
 #ifdef CONFIG_FULL_SELFTEST
 /* Exercise the production hand-off after an owned layer first returns EBUSY. */
-extern int bootlogo_test_handoff(struct device*dev);
+extern int bootlogo_test_handoff(struct device*dev,unsigned mode);
 #endif
 /* The size of the screen the logo was last shown on; false if it never was. */
 extern bool bootlogo_screen_size(uint32_t*width,uint32_t*height);

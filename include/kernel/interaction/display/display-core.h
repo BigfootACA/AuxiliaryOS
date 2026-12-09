@@ -273,6 +273,7 @@ struct display_device{
 	spinlock commit_lock;
 	mutex overlay_lock;
 	atomic_t screen_references;
+	atomic_t references;
 	device*dev;
 	/* The device clients allocate scanout memory with; NULL: dev. */
 	device*dma_dev;
@@ -315,6 +316,9 @@ struct display_device{
 #define HAVE_display_device
 
 extern display_device*display_from_device(device*dev);
+/* Keep a display object alive while an unregister is in progress. */
+extern bool display_device_get(display_device*display);
+extern void display_device_put(display_device*display);
 extern int display_mode_required_size(const display_mode*mode,size_t*required);
 extern int display_device_init(
 	display_device*display,device*dev,void*buffer,size_t buffer_length,

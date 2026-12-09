@@ -114,6 +114,25 @@ static void display_screen_release(screen*scr){
 	if(scr==&display->screen)atomic_dec(&display->screen_references);
 }
 
+bool display_device_get(display_device*display){
+	uintn_t flags,layer_flags;
+	bool got=false;
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(display->registered||display->unregistering){
+		atomic_inc(&display->references);
+		got=true;
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return got;
+}
+
+void display_device_put(display_device*display){
+	if(display)atomic_dec(&display->references);
+}
+
 static display_client*display_clients;
 static display_client*display_clients_tail;
 static spinlock display_client_lock=spinlock_initiator;
@@ -1956,6 +1975,7 @@ static int display_device_init_common(
 	if(r)return r;
 	display->screen.release=display_screen_release;
 	atomic_init(&display->screen_references);
+	atomic_init(&display->references);
 	spinlock_init(&display->layer_lock);
 	spinlock_init(&display->commit_lock);
 	mutex_init(&display->overlay_lock,"display-overlay");
@@ -2063,6 +2083,8 @@ int display_device_unregister(display_device*display){
 		display->screen.buffer_size=0;
 		display->screen.dirty_valid=false;
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
+		display_compose_event(display);
+		while(atomic_read(&display->references))cpu_relax();
 	}
 	else goto cancel;
 	return r;
@@ -2080,6 +2102,7 @@ cancel:
 	display->client_work_stopping=false;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
 	display_clients_schedule(display);
+	display_compose_event(display);
 	return r;
 }
 

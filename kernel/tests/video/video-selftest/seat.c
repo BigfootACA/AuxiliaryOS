@@ -81,7 +81,7 @@ void test_window_seat_routing(void){
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
 	input_dev*mouse,*second_mouse,*keyboard,*touch,*gamepad,*second_gamepad;
 	uint64_t gamepad_instance=0,second_gamepad_instance=0;
-	display_test_state display={
+	static display_test_state display={
 		.modes={{
 			.id=0,
 			.width=12,
