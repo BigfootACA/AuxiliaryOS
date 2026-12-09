@@ -39,9 +39,21 @@ static void terminal_usage(const char*name){
 	);
 }
 
+static int terminal_app_cap_probe(void){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct data[2]={0};
+	uint64_t caps;
+	if(getuid()!=992||capget(&header,data)<0)return 1;
+	caps=data[0].effective|(uint64_t)data[1].effective<<32;
+	caps|=data[0].permitted|(uint64_t)data[1].permitted<<32;
+	caps|=data[0].inheritable|(uint64_t)data[1].inheritable<<32;
+	return caps?1:0;
+}
+
 static int terminal_app_e2e(int argc,char**argv){
 	terminal_serial_settings settings;
 	int restart_status=0;
+	if(argc==2&&!strcmp(argv[1],"--e2e-cap-probe"))return terminal_app_cap_probe();
 	if(argc==2&&!strcmp(argv[1],"--e2e-restart")){
 		terminal_serial_settings_load(&settings);
 		return settings.save_status&&settings.speed==115200U&&

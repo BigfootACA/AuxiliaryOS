@@ -571,7 +571,7 @@ static int config_conf_set(netd*n,cJSON*value){
 	ipcbus_value_set(args,"tree",ipcbus_value_bool(true));
 	if(conf_request(n->bus,"Set",args,CONF_NAMESPACE_SYSTEM,NULL)<0)r=errno;
 	if(!r)r=conf_metadata(n,"/network",AUX_CONFIG_READ_GID,0750);
-	if(!r)r=conf_metadata(n,NETD_CONFIG_PATH,AUX_CONFIG_READ_GID,0640);
+	if(!r)r=conf_metadata(n,NETD_CONFIG_PATH,AUX_CONFIG_READ_GID,0750);
 done:
 	ipcbus_value_free(converted);
 	ipcbus_value_free(args);

@@ -5,6 +5,7 @@
 #include<aux/efi.h>
 #include<aux/permissions.h>
 #include<aux-log.h>
+#include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -74,6 +75,33 @@ static void app_e2e_backlight_cleanup(void){
 	(void)unlink(APP_E2E_BACKLIGHT "/panel0/max_brightness");
 	(void)rmdir(APP_E2E_BACKLIGHT "/panel0");
 	(void)rmdir(APP_E2E_BACKLIGHT);
+}
+
+static bool app_e2e_network_metadata(int bus,const char*method,mode_t wanted){
+	ipcbus_value*args=ipcbus_value_map(),*value=NULL;
+	int64_t actual;
+	bool ok;
+	if(!args||ipcbus_value_set(args,"path",ipcbus_value_string("/network"))<0||
+		(!strcmp(method,"GetMode")&&ipcbus_value_set(args,"path",
+			ipcbus_value_string("/network/config"))<0)||
+		conf_request(bus,method,args,CONF_NAMESPACE_SYSTEM,&value)<0){
+		ipcbus_value_free(args);return false;
+	}
+	ok=ipcbus_value_as_int(value,&actual)&&actual==(int64_t)wanted;
+	ipcbus_value_free(value);ipcbus_value_free(args);return ok;
+}
+
+static int app_e2e_terminal_without_caps(void){
+	pid_t child=fork();
+	int status=0;
+	if(child==0){
+		char*const args[]={(char*)"terminal",(char*)"--e2e-cap-probe",NULL};
+		if(setgid(992)<0||setuid(992)<0||setenv("AUXILIARYOS_APP_E2E","1",1)<0)
+			_exit(126);
+		execv("/kifs/bin/terminal",args);_exit(127);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)?
+		WEXITSTATUS(status):1;
 }
 
 static uint64_t effective_caps(void){
@@ -318,6 +346,15 @@ static void test_real_apps(void){
 	check(!setenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR",APP_E2E_BACKLIGHT,1),
 		"pass the brightness fixture through the shell launch");
 	if(failures){app_e2e_backlight_cleanup();return;}
+	{
+		int bus=ipcbus_create();
+		check(bus>=0&&app_e2e_network_metadata(bus,"GetGroup",AUX_CONFIG_READ_GID)&&
+			app_e2e_network_metadata(bus,"GetMode",0750),
+			"netd leaves config-read metadata on the network tree");
+		if(bus>=0)ipcbus_destroy(bus);
+	}
+	check(app_e2e_terminal_without_caps()==0,
+		"a non-shell uid cannot gain terminal capabilities by exec");
 	for(size_t i=0;i<sizeof(apps)/sizeof(*apps);i++){
 		int status=0;
 		pid_t child=fork();

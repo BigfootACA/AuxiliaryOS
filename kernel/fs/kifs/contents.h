@@ -173,11 +173,9 @@ KIFS_APP(notify-send,desktopd)
 KIFS_APP(imaged,desktopd)
 KIFS_APP(wallpaperd,desktopd)
 KIFS_APP(assistive,desktopd)
-KIFS_CAP_FILE(terminal, "/bin/terminal", OUTDIR, /user/terminal.stripped.elf,
-	0555, UINT64_C(0x200000), 0, 1)
+KIFS_BIN(terminal,terminal)
 KIFS_DESKTOP(terminal,terminal)
-KIFS_CAP_FILE(settings, "/bin/settings", OUTDIR, /user/settings.stripped.elf,
-	0555, UINT64_C(0x1000), 0, 1)
+KIFS_BIN(settings,settings)
 KIFS_DESKTOP(settings,settings)
 KIFS_BIN(confmgr,confmgr)
 KIFS_DESKTOP(confmgr,confmgr)
