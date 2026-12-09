@@ -317,8 +317,12 @@ static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
 	}
 	r=aw99706_chip_id_read(aw,&chip_id);
 	if(r||chip_id!=AW99706_ID){
-		if(!r)dev_dbg(&aw->dev,"Unknown chip id 0x%02x",chip_id);
-		r=ENODEV;
+		if(!r){
+			dev_dbg(&aw->dev,"Unknown chip id 0x%02x",chip_id);
+			r=ENOTSUP;
+		}else if(r==ENXIO||r==EREMOTEIO){
+			r=ENODEV;
+		}
 		goto fail;
 	}
 	aw99706_dt_parse(aw,&brightness,&max_brightness);

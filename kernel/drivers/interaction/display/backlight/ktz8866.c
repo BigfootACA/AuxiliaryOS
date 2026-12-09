@@ -555,9 +555,41 @@ static i2c_driver ktz_driver={
 	.remove=ktz_remove,
 };
 
+/* A vendor tree lists every backlight variant as generic i2c-backlight; 0x11 is the KTZ8866 one. */
+#define KTZ_GENERIC_ADDRESS 0x11U
+
+static int ktz_presence_probe(i2c_client*client,const i2c_device_id*id){
+	uint8_t chip_id;
+	int r;
+	(void)id;
+	if(unlikely(!client))return EINVAL;
+	if(client->addr!=KTZ_GENERIC_ADDRESS)return ENOTSUP;
+	r=i2c_smbus_read_byte_data(client,KTZ_DEVICE_ID,&chip_id);
+	log_debug("presence probe 0x%02x: %s (id 0x%02x)",client->addr,strerror(r),r?0:chip_id);
+	if(r==ENXIO||r==EREMOTEIO)return ENODEV;
+	return ENOTSUP;
+}
+
+static const of_match ktz_presence_matches[]={
+	{"i2c-backlight",NULL},{NULL,NULL},
+};
+
+static const i2c_device_id ktz_presence_ids[]={
+	{"ktz8866-presence",0},{{0},0},
+};
+
+static i2c_driver ktz_presence_driver={
+	.name="ktz8866-presence",
+	.id_table=ktz_presence_ids,
+	.of_match_table=ktz_presence_matches,
+	.probe=ktz_presence_probe,
+};
+
 static void ktz_init(void){
 	int r=i2c_register_driver(&ktz_driver);
 	if(r&&r!=EEXIST)log_warn("driver registration failed: %s",strerror(r));
+	r=i2c_register_driver(&ktz_presence_driver);
+	if(r&&r!=EEXIST)log_warn("presence driver registration failed: %s",strerror(r));
 }
 KERNEL_CONSTRUCTOR(ktz_init);
 INITDATA(ktz_driver,INITDATA_I2C_DRIVER,&ktz_driver);

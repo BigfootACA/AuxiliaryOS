@@ -51,7 +51,8 @@ static void ktz8866_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	const void*fdt=context->fdt;
 	if(!claimed)return;
 	int node=acpi_dt_next_owned(context,&ktz8866_acpi,-1);
-	while(node>=0&&(!acpi_dt_is_enabled(fdt,node)||ktz8866_is_follower(fdt,node)))
+	while(node>=0&&(!acpi_dt_is_enabled(fdt,node)||ktz8866_is_follower(fdt,node)||
+		(context->services.absent&&context->services.absent(context->services.context,node))))
 		node=acpi_dt_next_owned(context,&ktz8866_acpi,node);
 	if(node<0)return;
 	follower=ktz8866_follower(context,node);

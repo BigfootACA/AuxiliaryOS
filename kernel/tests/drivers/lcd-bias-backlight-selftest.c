@@ -24,6 +24,7 @@
 #include<kernel/connections/pinctrl.h>
 #include<kernel/power/regulator.h>
 #include<kernel/interaction/display/backlight.h>
+#include<kernel/firmware/acpi-dt.h>
 #include<kernel/tests/selftest.h>
 
 #define CHIPS 5U
@@ -53,10 +54,13 @@ typedef struct bias_fixture{
 	uint32_t storage[1024];
 	fdt tree;
 	i2c_adapter adapter;
+	i2c_adapter empty_adapter;
 	device bus_dev;
+	device empty_bus_dev;
 	device pins_dev;
 	pinctrl_dev*pins;
 	i2c_client clients[CHIPS];
+	i2c_client absent_bl;
 	i2c_client late;
 	i2c_client probing;
 	uint8_t regs[CHIPS][256];
@@ -65,6 +69,7 @@ typedef struct bias_fixture{
 	unsigned logged;
 	/* an always-on bias stays bound, and with it the bus and pins */
 	bool kept;
+	int empty_err;
 }bias_fixture;
 
 static unsigned passed,failed;
@@ -112,6 +117,36 @@ static uint32_t model_functions(i2c_adapter*adapter){
 	(void)adapter;
 	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_BYTE_DATA;
 }
+
+static int empty_transfer(i2c_adapter*adapter,i2c_msg*messages,int count,int*done){
+	bias_fixture*f=adapter->algo_data;
+	(void)messages;
+	(void)count;
+	*done=0;
+	return f&&f->empty_err?f->empty_err:ENXIO;
+}
+
+static const i2c_algorithm empty_ops={
+	.master_xfer=empty_transfer,
+	.functionality=model_functions,
+};
+
+static int declining_bl_probe(i2c_client*client,const i2c_device_id*id){
+	(void)client;
+	(void)id;
+	return ENOTSUP;
+}
+
+static const of_match declining_bl_matches[]={
+	{"i2c-backlight",NULL},
+	{NULL,NULL},
+};
+
+static i2c_driver declining_bl_driver={
+	.name="lcd-bias-model-declining-bl",
+	.of_match_table=declining_bl_matches,
+	.probe=declining_bl_probe,
+};
 
 static const i2c_algorithm model_ops={
 	.master_xfer=model_transfer,
@@ -252,6 +287,9 @@ static int fixture_init(bias_fixture*f){
 	if(node<0||fdt_setprop_string(f->tree,node,"compatible","bias"))return EIO;
 	if(fdt_setprop_u32(f->tree,node,"reg",0x40))return EIO;
 	if(set_status(f->tree,node,STATUS_OKAY))return EIO;
+	node=fdt_add_subnode(f->tree,bus,"absent-bl@11");
+	if(node<0||fdt_setprop_string(f->tree,node,"compatible","i2c-backlight"))return EIO;
+	if(fdt_setprop_u32(f->tree,node,"reg",0x11))return EIO;
 	r=dsi_fixture_build(f->tree);
 	if(r)return r;
 	f->regs[BIAS][0x04]=0x01;
@@ -266,6 +304,10 @@ static int fixture_init(bias_fixture*f){
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&model_ops,.algo_data=f,.dev=&f->bus_dev};
 	strlcpy(f->adapter.name,"lcd-bias-model-i2c",sizeof(f->adapter.name));
 	r=i2c_add_adapter(&f->adapter);
+	if(r)return r;
+	f->empty_adapter=(i2c_adapter){.nr=-1,.algo=&empty_ops,.algo_data=f,.dev=&f->empty_bus_dev};
+	strlcpy(f->empty_adapter.name,"lcd-bias-model-empty-i2c",sizeof(f->empty_adapter.name));
+	r=i2c_add_adapter(&f->empty_adapter);
 	if(r)return r;
 	f->pins_dev=(device){.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pins")}};
 	strlcpy(f->pins_dev.id,"lcd-bias-model-pins",sizeof(f->pins_dev.id));
@@ -282,6 +324,12 @@ static int fixture_init(bias_fixture*f){
 		r=i2c_register_client(client);
 		if(r)return r;
 	}
+	f->absent_bl.adapter=&f->empty_adapter;
+	f->absent_bl.addr=0x11;
+	f->absent_bl.of_node=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/absent-bl@11")};
+	strlcpy(f->absent_bl.name,"lcd-bias-model-absent-bl",sizeof(f->absent_bl.name));
+	r=i2c_register_client(&f->absent_bl);
+	if(r)return r;
 	return 0;
 }
 
@@ -325,6 +373,63 @@ static void bias_cases(bias_fixture*f){
 	check(f->clients[OTHER_BIAS].driver==NULL&&!writes_to(f,OTHER_BIAS),"another chip at a bias node is left unbound and unwritten");
 }
 
+static bool test_i2c_node_absent(void*ctx,int node){
+	fdt*tree=ctx;
+	of_node of={.fdt=tree,.node=node};
+	return i2c_of_node_absent(&of);
+}
+
+static bool aml_contains(const aml_bytes*aml,const char*needle){
+	size_t n=strlen(needle);
+	if(!aml->data||aml->size<n)return false;
+	for(size_t i=0;i+n<=aml->size;i++)
+		if(!memcmp(aml->data+i,needle,n))return true;
+	return false;
+}
+
+static void ktz8866_acpi_cases(bias_fixture*f){
+	extern const driver_acpi_ops ktz8866_acpi;
+	acpi_dt_context*ctx=zalloc(sizeof(*ctx));
+	int bus=fdt_path_offset(f->tree,"/bus");
+	if(!ctx||bus<0){
+		check(false,"setup ktz8866 ACPI context");
+		free(ctx);
+		return;
+	}
+	ctx->fdt=f->tree;
+	acpi_namespace_init(&ctx->namespace);
+	(void)acpi_namespace_record(&ctx->namespace,bus,DSDT_SYSTEM_BUS,"I2C0");
+	ctx->services.absent=test_i2c_node_absent;
+	ctx->services.context=&f->tree;
+
+	/* Absent generic backlight at 0x11: ktz8866_acpi.dt_end must omit CLFN0006. */
+	{
+		acpi_dt_claim claim={.node=f->absent_bl.of_node.node,.ops=&ktz8866_acpi};
+		aml_bytes scope;
+		aml_bytes_init(&scope);
+		ctx->claims=&claim;
+		ctx->claim_count=1;
+		ktz8866_acpi.dt_end(&scope,ctx,1);
+		check(scope.size==0&&!aml_contains(&scope,"CLFN0006"),
+			"ktz8866 ACPI omits CLFN0006 when i2c_of_node_absent is true");
+		aml_bytes_free(&scope);
+	}
+	/* Responding generic backlight at 0x11: ktz8866_acpi.dt_end must publish CLFN0006. */
+	{
+		acpi_dt_claim claim={.node=f->clients[OTHER_BACKLIGHT].of_node.node,.ops=&ktz8866_acpi};
+		aml_bytes scope;
+		aml_bytes_init(&scope);
+		ctx->claims=&claim;
+		ctx->claim_count=1;
+		ktz8866_acpi.dt_end(&scope,ctx,1);
+		check(scope.size>0&&aml_contains(&scope,"CLFN0006"),
+			"ktz8866 ACPI publishes CLFN0006 when i2c_of_node_absent is false");
+		aml_bytes_free(&scope);
+	}
+	acpi_namespace_free(&ctx->namespace);
+	free(ctx);
+}
+
 static void backlight_cases(bias_fixture*f){
 	uint8_t*regs=f->regs[BACKLIGHT];
 	backlight_device*backlight=backlight_find_by_node(&f->clients[BACKLIGHT].of_node);
@@ -333,6 +438,48 @@ static void backlight_cases(bias_fixture*f){
 	check(regs[0x0c]==0x48&&regs[0x06]==0x99&&regs[0x07]==0x05,"the backlight gets the vendor boost and dimming table");
 	check(regs[0x0d]==0xf8&&regs[0x04]==0x07&&regs[0x05]==0xff,"the backlight is lit at half level with its strings enabled");
 	check(f->clients[OTHER_BACKLIGHT].driver==NULL&&!writes_to(f,OTHER_BACKLIGHT),"another chip at a backlight node is left unbound and unwritten");
+	check(!i2c_of_node_absent(&f->clients[BACKLIGHT].of_node),"a bound backlight is not marked absent");
+	check(!i2c_of_node_absent(&f->clients[OTHER_BACKLIGHT].of_node),"a responding non-AW99706 backlight at 0x11 is not marked absent");
+	check(f->absent_bl.driver==NULL&&i2c_of_node_absent(&f->absent_bl.of_node),"a generic backlight at 0x11 that NACKs is marked absent");
+	/* A transient I2C bus error (EIO) must not mark a generic backlight absent. */
+	if(!i2c_unregister_client(&f->absent_bl)){
+		i2c_client err_bl={
+			.adapter=&f->empty_adapter,
+			.addr=0x11,
+			.name="lcd-bias-model-err-bl",
+			.of_node=f->absent_bl.of_node,
+		};
+		f->empty_err=EIO;
+		int r=i2c_register_client(&err_bl);
+		check(!r&&err_bl.driver==NULL&&!i2c_of_node_absent(&err_bl.of_node),
+			"a generic backlight bus error (EIO) does not mark the node absent");
+		if(err_bl.registered)(void)i2c_unregister_client(&err_bl);
+		f->empty_err=ENXIO;
+		f->absent_bl.adapter=&f->empty_adapter;
+		f->absent_bl.addr=0x11;
+		(void)i2c_register_client(&f->absent_bl);
+	}
+	{
+		i2c_client second_bl={
+			.adapter=&f->adapter,
+			.addr=0x76,
+			.name="lcd-bias-model-order-bl",
+			.of_node=f->clients[BACKLIGHT].of_node,
+		};
+		/* Re-bind bl@76 with an ENOTSUP i2c-backlight driver registered ahead of aw99706. */
+		int r=i2c_register_driver(&declining_bl_driver);
+		check(!r,"register declining i2c-backlight driver ahead of aw99706");
+		if(!r&&!i2c_unregister_client(&f->clients[BACKLIGHT])){
+			r=i2c_register_client(&second_bl);
+			check(!r&&second_bl.driver!=NULL&&!i2c_of_node_absent(&second_bl.of_node),
+				"aw99706 still binds behind a declining i2c-backlight driver");
+			if(second_bl.registered)(void)i2c_unregister_client(&second_bl);
+			f->clients[BACKLIGHT].adapter=&f->adapter;
+			f->clients[BACKLIGHT].addr=chip_addrs[BACKLIGHT];
+			(void)i2c_register_client(&f->clients[BACKLIGHT]);
+		}
+		if(declining_bl_driver.registered)(void)i2c_unregister_driver(&declining_bl_driver);
+	}
 }
 
 static of_node late_node(bias_fixture*f){
@@ -449,6 +596,14 @@ static int unregister_or_keep(bias_fixture*f,i2c_client*client,bool always_on){
 
 static int fixture_cleanup(bias_fixture*f){
 	int r;
+	if(f->absent_bl.registered){
+		r=i2c_unregister_client(&f->absent_bl);
+		if(r)return r;
+	}
+	if(f->empty_adapter.registered){
+		r=i2c_del_adapter(&f->empty_adapter);
+		if(r)return r;
+	}
 	if(f->probing.registered){
 		r=i2c_unregister_client(&f->probing);
 		if(r)return r;
@@ -492,6 +647,7 @@ static int lcd_bias_backlight_selftest(void){
 	r=fixture_init(f);
 	if(!r){
 		bias_cases(f);
+		ktz8866_acpi_cases(f);
 		backlight_cases(f);
 		settled_cases(f);
 		waiting_bias_cases(f);
