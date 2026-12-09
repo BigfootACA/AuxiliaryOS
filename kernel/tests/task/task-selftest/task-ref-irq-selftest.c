@@ -44,6 +44,7 @@ typedef struct task_ref_stress{
 	volatile unsigned errors;
 }task_ref_stress;
 
+#if defined(__aarch64__)
 static bool task_ref_test_irq(unsigned irq,void*context){
 	task_ref_race*race=context;
 	(void)irq;
@@ -106,6 +107,7 @@ static int task_ref_stress_worker(void*context){
 	return 0;
 }
 
+#endif
 static bool task_ref_find_cpus(unsigned*cpus,unsigned count){
 	unsigned found=0;
 	for(unsigned i=0;i<ARRAYLEN(cpus_virt_map)&&found<count;i++){
@@ -115,6 +117,7 @@ static bool task_ref_find_cpus(unsigned*cpus,unsigned count){
 	return found==count;
 }
 
+#if defined(__aarch64__)
 static int task_ref_race_run(task*current){
 	task_ref_race race={.owner=current};
 	task*owner=NULL,*peer=NULL;
@@ -197,6 +200,7 @@ static int task_ref_stress_run(task*current){
 	if(__atomic_load_n(&stress.errors,__ATOMIC_ACQUIRE))result=EIO;
 	return result;
 }
+#endif
 
 typedef struct task_ref_final_check{
 	task*target;

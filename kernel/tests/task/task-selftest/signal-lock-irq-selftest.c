@@ -32,6 +32,7 @@ typedef enum signal_lock_test_mode{
 	SIGNAL_LOCK_TEST_EPOLL,
 }signal_lock_test_mode;
 
+#if defined(__aarch64__)
 typedef struct signal_lock_race{
 	signal_lock_test_mode mode;
 	task*holder;
@@ -206,6 +207,7 @@ out:
 	}
 	return irq_result;
 }
+#endif
 
 static int signal_lock_send_selftest(void){
 #if !defined(__aarch64__)
