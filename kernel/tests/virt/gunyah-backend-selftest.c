@@ -5,6 +5,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/page.h>
 #include<kernel/task/eventfd.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -475,10 +476,36 @@ static model*new_model(enum fault fault){
 
 static void retain(model*m){m->next=retained;retained=m;}
 
+static unsigned hold_extent_spacers(page**spacers,unsigned max_spacers){
+	page*pool[64]={0};
+	unsigned count=0,held=0;
+	while(count<ARRAY_SIZE(pool)&&held<max_spacers){
+		page*p=alloc_page();
+		if(!p)break;
+		pool[count++]=p;
+		uintn_t pfn=page_to_pfn(p);
+		for(unsigned i=0;i+1<count;i++){
+			if(!pool[i])continue;
+			if((page_to_pfn(pool[i])^UL(1))==pfn){
+				unsigned odd=(pfn&1)?count-1:i;
+				spacers[held++]=pool[odd];
+				pool[odd]=NULL;
+				break;
+			}
+		}
+	}
+	for(unsigned i=0;i<count;i++)
+		if(pool[i])free_page(pool[i]);
+	return held;
+}
+
 static int prepare(model*m,void**vm,void**cpu,bool lend,size_t bytes){
 	int result=gh_vm_create_host(&m->host,40,vm);
 	if(result)return result;
+	page*spacers[4]={0};
+	unsigned held=bytes>2*1024*1024?hold_extent_spacers(spacers,ARRAY_SIZE(spacers)):0;
 	result=gh_engine_ops.alloc_memory(*vm,bytes);
+	for(unsigned i=0;i<held;i++)free_page(spacers[i]);
 	void*tree=malloc(16384);
 	if(!tree)return ENOMEM;
 	if(!result)result=aux_virt_guest_fdt(tree,16384,0x40000000,bytes,1);
@@ -610,7 +637,7 @@ static void success(bool lend,bool dynamic,bool fallback){
 	void*vm=NULL,*cpu=NULL;
 	int result=prepare(m,&vm,&cpu,lend,2*1024*1024+4096);
 	if(!check(!result,"configure/init/start with a dedicated multi-extent parcel"))goto done;
-	check(m->assigned_bytes==2*1024*1024+4096&&m->assigned==m->entries&&
+	check(m->assigned_bytes==2*1024*1024+4096&&m->assigned>=2&&m->assigned==m->entries&&
 		(m->demand?m->extent_owned:m->shared)&&!m->violation,"SCM assignment precedes a correctly encoded lend/share parcel");
 	check(!m->demands&&!m->layouts&&!m->demand,"dedicated parcels never negotiate demand paging or address layout");
 	check(m->ready&&m->resources==1&&m->starts==1,"only an observed READY permits resource discovery and START");
