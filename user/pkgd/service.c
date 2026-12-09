@@ -1709,8 +1709,6 @@ static size_t child_count;
 static uint64_t next_instance;
 static uint64_t app_epoch,app_revision;
 static app_snapshot app_snapshots[PKGD_MAX];
-static int app_events = -1;
-static int app_status = -1;
 static int app_bus = -1;
 
 static uint64_t now_ms(void){
@@ -1876,7 +1874,6 @@ static int app_channels_create(int bus){
 		memset(&app_snapshots[i],0,sizeof(app_snapshots[i]));
 		app_snapshots[i].identity=app_snapshots[i].process=app_snapshots[i].events=-1;
 	}
-	app_events=app_status=-1;
 	return 0;
 }
 
@@ -2805,6 +2802,6 @@ int pkgd_service(volatile int*stop){
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
 	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;
-	app_bus=-1;app_events=app_status=-1;memset(app_snapshots,0,sizeof(app_snapshots));
+	app_bus=-1;memset(app_snapshots,0,sizeof(app_snapshots));
 	return 0;
 }
