@@ -13,11 +13,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/stat.h>
-#include<poll.h>
 #include<list.h>
 #include<libfdt.h>
-#include<linux/hdmirx.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
@@ -27,7 +24,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
-#include<kernel/task/poll.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -38,8 +35,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/soc/dma.h>
 #include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
-#include<kernel/mm/vma.h>
+#include<kernel/media/core.h>
 #include<platform.h>
 
 #define FIELD_SHIFT(_mask) ((unsigned)__builtin_ctz((uint32_t)(_mask)))
@@ -48,7 +44,8 @@
 
 #include"snps-hdmirx-regs.h"
 
-#define HDMIRX_CHAR_MAJOR 240U
+#define HDMIRX_EDID_BLOCK_SIZE 128U
+#define HDMIRX_EDID_MAX_BLOCKS 4U
 #define HDMIRX_MAX_DEVICES 16U
 #define HDMIRX_CLOCK_COUNT 7U
 #define HDMIRX_RESET_COUNT 4U
@@ -58,7 +55,6 @@
 #define HDMIRX_IRQ_DMA 2U
 #define HDMIRX_BUFFER_COUNT 2U
 #define HDMIRX_FILTER_FRAMES 6U
-#define HDMIRX_CEC_QUEUE_SIZE 16U
 #define HDMIRX_POLL_INTERVAL_MS 50U
 #define HDMIRX_STATE_LOCK_IRQSAFE 1U
 #define HDMIRX_MAX_WIDTH 4096U
@@ -70,7 +66,20 @@
 	HDMIRX_AXI_ERROR_INT_EN)
 #define HDMIRX_DMA_ERROR_MASK \
 	(HDMIRX_LOCK_DISABLE_INT|LAST_FRAME_AXI_UNFINISH_INT_EN|FIFO_OVERFLOW_INT_EN|FIFO_UNDERFLOW_INT_EN|HDMIRX_AXI_ERROR_INT_EN)
-#define HDMIRX_CEC_IRQ_MASK (CECTX_LINE_ERR|CECTX_NACK|CECTX_ARBLOST|CECRX_EOM|CECTX_DONE)
+
+enum hdmirx_pixel_format{
+	HDMIRX_PIXEL_FORMAT_RGB888=0,
+	HDMIRX_PIXEL_FORMAT_YUV422=1,
+	HDMIRX_PIXEL_FORMAT_YUV444=2,
+	HDMIRX_PIXEL_FORMAT_YUV420=3,
+};
+
+typedef struct hdmirx_timing{
+	uint32_t width,height;
+	uint32_t hfrontporch,hsync,hbackporch;
+	uint32_t vfrontporch,vsync,vbackporch;
+	uint64_t pixelclock_hz;
+}hdmirx_timing;
 
 typedef enum hdmirx_store_format{
 	HDMIRX_STORE_RGB888=0,
@@ -84,8 +93,13 @@ typedef enum hdmirx_store_format{
 	HDMIRX_STORE_YUV422_16BIT=9,
 }hdmirx_store_format;
 
+typedef struct hdmirx_edid{
+	uint32_t blocks;
+	uint32_t reserved;
+	uint8_t data[HDMIRX_EDID_MAX_BLOCKS*HDMIRX_EDID_BLOCK_SIZE];
+}hdmirx_edid;
+
 typedef struct snps_hdmirx snps_hdmirx;
-typedef struct hdmirx_file hdmirx_file;
 
 struct snps_hdmirx{
 	device*dev;
@@ -108,14 +122,13 @@ struct snps_hdmirx{
 	completion cr_write_done;
 	completion timer_base_lock;
 	completion avi_packet;
-	completion cec_tx_done;
 	wait_queue event_wait;
 	task*worker;
 	bool worker_stop;
 	void*capture;
 	dma_addr_t capture_dma;
 	size_t capture_size;
-	struct hdmirx_timing timing;
+	hdmirx_timing timing;
 	uint8_t edid[HDMIRX_EDID_MAX_BLOCKS*HDMIRX_EDID_BLOCK_SIZE];
 	unsigned edid_blocks;
 	unsigned pixel_format;
@@ -133,17 +146,9 @@ struct snps_hdmirx{
 	uint64_t frame_timestamp_ms;
 	uint64_t dropped_frames;
 	uint64_t dma_errors;
-	uint32_t cec_addresses;
-	struct hdmirx_cec_message cec_rx[HDMIRX_CEC_QUEUE_SIZE];
-	unsigned cec_head;
-	unsigned cec_tail;
-	unsigned cec_used;
-	unsigned cec_tx_status;
-	unsigned users;
 	unsigned index;
 	char name[32];
 	bool index_reserved;
-	bool devfs_registered;
 	bool ready;
 	bool removing;
 	bool hpd_trigger_level_high;
@@ -160,13 +165,8 @@ struct snps_hdmirx{
 	bool dma_error_latched;
 	bool pending_valid;
 	uint64_t stream_generation;
-	hdmirx_file*stream_owner;
-};
-
-struct hdmirx_file{
-	snps_hdmirx*rx;
-	uint64_t last_sequence;
-	uint64_t last_generation;
+	media_session*stream_owner;
+	media_device*media;
 };
 
 extern const uint8_t hdmirx_default_edid[256];
@@ -187,13 +187,13 @@ extern int hdmirx_phy_config(snps_hdmirx*rx);
 extern int hdmirx_controller_init(snps_hdmirx*rx);
 extern int hdmirx_submodule_init(snps_hdmirx*rx);
 extern void hdmirx_hpd_control(snps_hdmirx*rx,bool enable);
-extern int hdmirx_set_edid_locked(snps_hdmirx*rx,const struct hdmirx_edid*edid);
+extern int hdmirx_set_edid_locked(snps_hdmirx*rx,const hdmirx_edid*edid);
 extern bool hdmirx_hw_signal_locked(snps_hdmirx*rx);
 extern int hdmirx_read_timing(
-	snps_hdmirx*rx,struct hdmirx_timing*timing,unsigned*format,unsigned*depth,bool*interlaced,bool*hdmi_mode
+	snps_hdmirx*rx,hdmirx_timing*timing,unsigned*format,unsigned*depth,bool*interlaced,bool*hdmi_mode
 );
 extern int hdmirx_frame_layout(
-	unsigned format,const struct hdmirx_timing*timing,unsigned*stride_y,unsigned*stride_uv,unsigned*y_size,unsigned*uv_offset,unsigned*frame_size
+	unsigned format,const hdmirx_timing*timing,unsigned*stride_y,unsigned*stride_uv,unsigned*y_size,unsigned*uv_offset,unsigned*frame_size
 );
 extern void hdmirx_disable_all_interrupts(snps_hdmirx*rx);
 extern void hdmirx_signal_interrupts(snps_hdmirx*rx,bool enable);
@@ -209,28 +209,15 @@ extern void hdmirx_capture_test_set_hook(
 extern void hdmirx_capture_test_set_size(size_t size);
 extern void hdmirx_release_capture(snps_hdmirx*rx);
 extern void hdmirx_dma_format_config(snps_hdmirx*rx);
-extern int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner);
+extern int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner);
 extern void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index);
 extern bool hdmirx_hdmi_irq(unsigned irq,void*argument);
 extern bool hdmirx_dma_irq(unsigned irq,void*argument);
-extern bool hdmirx_cec_irq(unsigned irq,void*argument);
 extern int hdmirx_worker(void*argument);
 extern int hdmirx_register_irqs(snps_hdmirx*rx);
 extern int hdmirx_unregister_irqs(snps_hdmirx*rx);
 extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
-extern int hdmirx_open(file*fo,void*data);
-extern int hdmirx_close(file*fo);
-extern int hdmirx_ioctl(
-	file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result
-);
-extern int hdmirx_read_event(
-	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
-);
-extern int hdmirx_read_event_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*done);
-extern uint32_t hdmirx_poll(file*fo,poll_table*table);
-extern int hdmirx_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag);
-extern int hdmirx_get_size(file*fo,size_t*size);
-extern int hdmirx_ioctl_get_status(snps_hdmirx*rx,uint64_t value,mm_struct*mm);
-extern int hdmirx_ioctl_get_edid(snps_hdmirx*rx,uint64_t value,mm_struct*mm);
+extern int hdmirx_media_register(snps_hdmirx*rx);
+extern void hdmirx_media_unregister(snps_hdmirx*rx);
 
 #endif

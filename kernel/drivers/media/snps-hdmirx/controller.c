@@ -72,7 +72,7 @@ void hdmirx_hpd_control(snps_hdmirx*rx,bool enable){
 	if(!enable)msleep(100);
 }
 
-static bool hdmirx_edid_valid(const struct hdmirx_edid*edid){
+static bool hdmirx_edid_valid(const hdmirx_edid*edid){
 	static const uint8_t header[]={0x00,0xff,0xff,0xff,0xff,0xff,0xff,0x00};
 	if(unlikely(!edid||edid->blocks>HDMIRX_EDID_MAX_BLOCKS))return false;
 	if(!edid->blocks)return true;
@@ -100,7 +100,7 @@ static void hdmirx_write_edid_data(snps_hdmirx*rx,const uint8_t*data,unsigned bl
 	hdmirx_update(rx,DMA_CONFIG11,EDID_READ_EN_MASK|EDID_WRITE_EN_MASK,0);
 }
 
-int hdmirx_set_edid_locked(snps_hdmirx*rx,const struct hdmirx_edid*edid){
+int hdmirx_set_edid_locked(snps_hdmirx*rx,const hdmirx_edid*edid){
 	if(!hdmirx_edid_valid(edid))return EINVAL;
 	hdmirx_hpd_control(rx,false);
 	memzero(rx->edid,sizeof(rx->edid));
@@ -374,7 +374,7 @@ void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index){
 	hdmirx_write(rx,DMA_CONFIG3,(uint32_t)(base+rx->uv_offset));
 }
 
-int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner){
+int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	unsigned line;
 	uintn_t flags,state;
 	int r,fail;
@@ -422,10 +422,6 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner){
 	rx->streaming=true;
 	rx->stream_ever_started=true;
 	rx->stream_owner=owner;
-	if(owner){
-		owner->last_generation=rx->stream_generation;
-		owner->last_sequence=rx->sequence;
-	}
 	rx->dma_error_latched=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,HDMIRX_DMA_EN);

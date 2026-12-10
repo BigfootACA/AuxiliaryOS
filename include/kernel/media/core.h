@@ -117,6 +117,7 @@ extern int media_device_create_session(struct media_device*dev,
 extern void*media_session_priv(struct media_session*session);
 extern void media_session_set_priv(struct media_session*session,void*priv);
 extern struct media_device*media_session_device(struct media_session*session);
+extern void*media_device_priv(struct media_device*dev);
 extern const char*media_session_codec(struct media_session*session);
 extern const char*media_session_direction(struct media_session*session);
 extern ipcbus_view media_session_config(struct media_session*session);
@@ -141,6 +142,7 @@ extern void media_job_cqe(media_job*job,int result,uint32_t flags,
 /* Device-originated state transitions, valid from submit/flush/close. */
 extern void media_session_event(struct media_session*session,
 	media_event event,uint32_t payload);
+extern bool media_session_closing(const struct media_session*session);
 extern int media_session_source_change(struct media_session*session,
 	uint32_t width,uint32_t height,uint32_t min_buffers);
 extern void media_session_fail(struct media_session*session,int error);

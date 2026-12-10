@@ -388,7 +388,6 @@ static void device_event_publish(media_device*dev,const char*type,int error){
 	ipcbus_writer_fini(&w);
 	if(r)log_warn("media: cannot publish a device event: %s",strerror(r));
 }
-
 void media_device_fail(media_device*dev,int error){
 	if(!dev)return;
 	mutex_lock_uninterruptible(&dev->lock);
