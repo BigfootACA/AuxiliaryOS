@@ -469,11 +469,11 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	if(ipcbus_set_policy(state->bus,state->path,0,-1)<0)goto fail;
 	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
-		bootmgrd_restrict_group(method,0710,BOOTMGRD_KEXEC_GID)<0||
+		bootmgrd_restrict(method,0710)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"BootLinux",bootmgrd_on_boot_linux,state
 		))<0||
-		bootmgrd_restrict(method,0710)<0||
+		bootmgrd_restrict_group(method,0710,BOOTMGRD_KEXEC_GID)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"Rescan",bootmgrd_on_rescan,state
 		))<0||
