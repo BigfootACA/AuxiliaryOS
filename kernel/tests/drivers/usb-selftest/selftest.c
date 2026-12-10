@@ -44,6 +44,7 @@ struct usbdev_claim_race{
 	completion claim_done;
 	completion probe_done;
 	completion release_done;
+	completion release_lock_attempted;
 	completion disconnect_done;
 	completion disconnect_entered;
 	completion disconnect_probe_done;
@@ -141,6 +142,10 @@ static void test_usbdev_close_retry_lock(file*fo,usb_device*udev){
 static void usbdev_claim_pause(usb_device*udev,void*private){
 	struct usbdev_claim_race*race=private;
 	(void)udev;
+	if(__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE)){
+		complete(&race->release_lock_attempted);
+		return;
+	}
 	complete(&race->claim_entered);
 	(void)wait_for_completion_timeout(&race->claim_release,1000);
 }
@@ -151,12 +156,7 @@ static void usbdev_disconnect_pause(usb_device*udev,void*private){
 	race->disconnect_lock_held=!usbdev_test_claim_lock_available(race->fo);
 	race->disconnect_can_block=sched_can_block();
 	complete(&race->disconnect_entered);
-	for(unsigned int n=0;n<1000U&&
-		!__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE);n++)
-		task_yield();
-	for(unsigned int n=0;n<1000U&&
-		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);n++)
-		task_yield();
+	(void)wait_for_completion(&race->release_lock_attempted);
 	race->disconnect_release_blocked=
 		__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE)&&
 		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);
@@ -224,6 +224,7 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 	completion_init(&race.claim_done,"usbfs-claim-done");
 	completion_init(&race.probe_done,"usbfs-claim-probe-done");
 	completion_init(&race.release_done,"usbfs-claim-release-done");
+	completion_init(&race.release_lock_attempted,"usbfs-release-lock-attempted");
 	completion_init(&race.disconnect_done,"usbfs-claim-disconnect-done");
 	completion_init(&race.disconnect_entered,"usbfs-disconnect-entered");
 	completion_init(&race.disconnect_probe_done,"usbfs-disconnect-probe-done");
@@ -287,6 +288,7 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 	}
 	completion_reinit(&race.disconnect_entered);
 	completion_reinit(&race.disconnect_probe_done);
+	usbdev_set_claim_test_hook(usbdev_claim_pause,&race);
 	usbdev_set_disconnect_claim_test_hook(usbdev_disconnect_pause,&race);
 	check(
 		race.disconnect_task&&race.release_task&&
@@ -296,7 +298,7 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 		"start concurrent usbfs disconnect-claim and release"
 	);
 	check(
-		!wait_for_completion_timeout(&race.disconnect_probe_done,1000),
+		!wait_for_completion(&race.disconnect_probe_done),
 		"observe release behavior while disconnect-claim holds the claims lock"
 	);
 	check(race.disconnect_lock_held,"disconnect hook observes claims lock held");
