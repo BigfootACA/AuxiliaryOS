@@ -715,13 +715,21 @@ void test_file_mapping_invalidation(void){
 		mm->mapped_pages==0&&invalidation_starts==1&&invalidation_ends==0,
 		"a rejected observer notification cannot leave a stale file PTE"
 	);
-	mm_notifier_unregister(&notifier);
 	readback=0;
 	check(
 		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&
 		readback==value&&mm->mapped_pages==1,
 		"a rejected observer invalidation permits a shared mapping to refault"
 	);
+	check(
+		!file_truncate(fo,0)&&mm->mapped_pages==0,
+		"a rejected truncate observer cannot leave a stale file PTE"
+	);
+	check(!file_truncate(fo,PAGE_SIZE),
+		"regrow the file after the rejected truncate invalidation");
+	check(!file_pwrite(fo,0,&value,sizeof(value)),
+		"reseed the regrown file page for reference testing");
+	mm_notifier_unregister(&notifier);
 	check(
 		mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&mm->mapped_pages==0,
 		"a second invalidation releases the refaulted page"

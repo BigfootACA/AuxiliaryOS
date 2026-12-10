@@ -124,6 +124,7 @@ static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned
 		spinlock_unlock(&mm->lock);
 		error=mm_user_page_kaddr(mm,va,write,&data);
 		if(error){
+			if(error==ENXIO)error=EFAULT;
 			spinlock_lock(&mm->lock);
 			if(sparse&&error==EFAULT){
 				error=0;

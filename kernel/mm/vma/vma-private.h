@@ -80,6 +80,7 @@ extern void*user_page_kaddr_locked(mm_struct*mm,vm_area*area,uintn_t address,boo
 extern int mm_user_page_kaddr(mm_struct*mm,uintn_t address,bool write,void**out);
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_user_access_test_set_hooks(completion*unlocked,completion*resume);
+extern void mm_user_page_test_set_map_hooks(completion*entered,completion*resume);
 extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
 extern bool mm_object_get(mm_struct*mm);

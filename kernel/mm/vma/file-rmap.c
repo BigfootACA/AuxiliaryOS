@@ -60,8 +60,8 @@ void unmap_mapping_range(struct address_space*m,uint64_t first,
 			int error=mm_notify_begin_locked(
 				mm,&range,start,stop,MM_INVALIDATE_FILE
 			);
-			if(!error)
-				unmap_file_area_locked(mm,a,start,stop,even_cows);
+			(void)error;
+			unmap_file_area_locked(mm,a,start,stop,even_cows);
 			mm_notify_end_locked(&range);
 		}
 		spinlock_unlock(&mm->lock);

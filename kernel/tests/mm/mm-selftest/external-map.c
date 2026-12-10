@@ -29,8 +29,15 @@ static int external_size(file*fo,size_t*size){
 	return 0;
 }
 
+static int external_close(file*fo){
+	(void)fo;
+	might_sleep();
+	return 0;
+}
+
 static const file_operations external_ops={
-	.map=external_map,.get_size=external_size,.map_external=true,
+	.map=external_map,.get_size=external_size,.close=external_close,
+	.map_external=true,
 };
 
 struct sized_mapping{
@@ -171,11 +178,17 @@ void test_user_access_unmap_race(void){
 	struct user_access_race race={0};
 	completion entered=completion_initiator("user-access-unlocked");
 	completion release=completion_initiator("user-access-release");
+	completion map_entered=completion_initiator("user-page-map");
+	completion map_release=completion_initiator("user-page-map-release");
 	file*fo=NULL;
+	file*map_file=NULL;
 	mm_struct*mm=NULL;
 	task*worker=NULL;
+	task*map_worker=NULL;
 	int worker_code=0;
+	int map_code=0;
 	uintn_t base=0x3e200000;
+	unsigned warnings=might_sleep_warning_count();
 	if(!(storage.blocks[0]=alloc_pages(1))||!(fo=file_new())||!(mm=mm_new())){
 		check(false,"create the user-access unmap race fixture");
 		goto out;
@@ -201,19 +214,64 @@ void test_user_access_unmap_race(void){
 		__FILE__,__LINE__),"pause kernel access after prepare_user_access unlock");
 	check(!mm_unmap_area(mm,base,PAGE_SIZE),
 		"unmap a VMA while kernel access is between lock phases");
+	file_unref(fo);
+	fo=NULL;
+	check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0),
+		"replace the raced file VMA with anonymous storage");
 	complete(&release);
 	mm_user_access_test_set_hooks(NULL,NULL);
-	check(!task_join(worker,&worker_code)&&worker_code!=0,
+	check(!task_join(worker,&worker_code)&&worker_code==ENOTSUP,
 		"kernel access fails cleanly after the raced unmap");
 	worker=NULL;
+	storage.size=PAGE_SIZE;
+	map_file=file_new();
+	if(!map_file){
+		check(false,"create the raced PFNMAP file mapping");
+		goto out;
+	}
+	map_file->type=FILE_CHAR,map_file->flags=FILE_RW,
+		map_file->ops=&external_ops,map_file->f_mapping=&storage.mapping,
+		map_file->private=&storage;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,
+		map_file,0)!=0||mm_fault_in_user(mm,base,false)!=0){
+		check(false,"map the raced PFNMAP file mapping");
+		goto out;
+	}
+	mm_user_page_test_set_map_hooks(&map_entered,&map_release);
+	map_worker=task_create_kernel_ex("user-page-unmap",user_access_race_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!map_worker||task_start(map_worker)!=0){
+		check(false,"start the user-page unmap worker");
+		goto out;
+	}
+	check(!selftest_completion_wait(&map_entered,"file map drops mm lock",
+		__FILE__,__LINE__),"pause after mapping a PFNMAP page");
+	check(!mm_unmap_area(mm,base,PAGE_SIZE),
+		"unmap the PFNMAP VMA while its file ref is temporary");
+	file_unref(map_file);
+	map_file=NULL;
+	complete(&map_release);
+	mm_user_page_test_set_map_hooks(NULL,NULL);
+	check(!task_join(map_worker,&map_code)&&map_code!=0&&
+		might_sleep_warning_count()==warnings,
+		"raced file close never sleeps under mm->lock");
+	map_worker=NULL;
 out:
 	mm_user_access_test_set_hooks(NULL,NULL);
+	mm_user_page_test_set_map_hooks(NULL,NULL);
 	if(worker){
 		complete(&release);
 		if(worker->state!=TASK_NEW)task_join(worker,NULL);
 		else task_free(worker);
 	}
+	if(map_worker){
+		complete(&map_release);
+		if(map_worker->state!=TASK_NEW)task_join(map_worker,NULL);
+		else task_free(map_worker);
+	}
 	if(mm)mm_unref(mm);
+	if(map_file)file_unref(map_file);
 	if(fo)file_unref(fo);
 	if(storage.blocks[0])free_pages(storage.blocks[0],1);
 }

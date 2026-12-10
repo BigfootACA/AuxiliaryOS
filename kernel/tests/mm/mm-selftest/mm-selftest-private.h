@@ -118,6 +118,7 @@ extern void mm_user_fault_test_force_oom(bool enable);
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_clone_test_set_mapping_hooks(completion*entered,completion*release);
 extern void mm_user_access_test_set_hooks(completion*unlocked,completion*resume);
+extern void mm_user_page_test_set_map_hooks(completion*entered,completion*resume);
 extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
 extern void mm_migration_test_set_hook(void(*hook)(void));

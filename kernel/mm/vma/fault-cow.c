@@ -18,10 +18,16 @@ void mm_clone_test_set_mapping_hooks(completion*entered,completion*release){
 #ifdef CONFIG_MM_SELFTEST
 static completion*user_access_unlocked;
 static completion*user_access_resume;
+static completion*user_page_map_entered;
+static completion*user_page_map_resume;
 static bool *nofault_lock_probe;
 void mm_user_access_test_set_hooks(completion*unlocked,completion*resume){
 	user_access_unlocked=unlocked;
 	user_access_resume=resume;
+}
+void mm_user_page_test_set_map_hooks(completion*entered,completion*resume){
+	user_page_map_entered=entered;
+	user_page_map_resume=resume;
 }
 void mm_nofault_test_set_lock_probe(bool*held){
 	nofault_lock_probe=held;
@@ -827,6 +833,13 @@ int mm_user_page_kaddr(
 			uintptr_t source=0;
 			r=user_file_map_length(backing,offset,length,&length);
 			if(!r)r=file_map(backing,&source,offset,length,write?FILE_WRITE:FILE_READ);
+#ifdef CONFIG_MM_SELFTEST
+			if(user_page_map_entered){
+				complete(user_page_map_entered);
+				if(user_page_map_resume)
+					(void)wait_for_completion_uninterruptible(user_page_map_resume);
+			}
+#endif
 			spinlock_lock(&mm->lock);
 			a=find_area_locked(mm,addr);
 			if(!r&&a&&a->backing==backing&&a->start==area_start&&
@@ -837,8 +850,8 @@ int mm_user_page_kaddr(
 				file_unref(backing);
 				return 0;
 			}
-			file_unref(backing);
 			spinlock_unlock(&mm->lock);
+			file_unref(backing);
 			if(!r)r=EAGAIN;
 			if(r==EAGAIN)continue;
 			return r;

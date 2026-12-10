@@ -1138,7 +1138,7 @@ int populate_shared_file_page_locked(
 	if(!a||a->backing!=backing||a->start!=area_start||a->end!=area_end||
 		a->offset!=area_offset||a->prot!=area_prot||a->flags!=area_flags){
 		r=EAGAIN;
-		goto put_file;
+		goto put_file_unlocked;
 	}
 	if(shared_page_present_locked(mm,va)){r=0;goto put_file;}
 	if(r)goto put_file;
@@ -1194,6 +1194,16 @@ int populate_shared_file_page_locked(
 	put_file:
 	if(held&&page_ref_dec(held)==0)free_page(held);
 	file_unref(backing);
+	return r;
+	put_file_unlocked:
+	if(held&&page_ref_dec(held)==0)free_page(held);
+	spinlock_unlock(&mm->lock);
+	file_unref(backing);
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,va);
+	if(!a||a->backing!=backing||a->start!=area_start||a->end!=area_end||
+		a->offset!=area_offset||a->prot!=area_prot||a->flags!=area_flags)
+		r=EAGAIN;
 	return r;
 }
 
