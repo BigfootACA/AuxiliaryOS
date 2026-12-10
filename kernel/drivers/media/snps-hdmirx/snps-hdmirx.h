@@ -166,6 +166,7 @@ struct snps_hdmirx{
 	bool pending_valid;
 	uint64_t stream_generation;
 	media_session*stream_owner;
+	media_session*media_session;
 	media_device*media;
 };
 
@@ -198,9 +199,6 @@ extern int hdmirx_frame_layout(
 extern void hdmirx_disable_all_interrupts(snps_hdmirx*rx);
 extern void hdmirx_signal_interrupts(snps_hdmirx*rx,bool enable);
 extern void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma);
-extern void hdmirx_state_lock_test_set_hook(
-	void(*hook)(snps_hdmirx*rx,void*data),void*data
-);
 extern int hdmirx_publish_capture(snps_hdmirx*rx,void*capture,dma_addr_t dma,size_t size);
 extern int hdmirx_alloc_capture(snps_hdmirx*rx);
 extern void hdmirx_capture_test_set_hook(
@@ -219,5 +217,6 @@ extern int hdmirx_unregister_irqs(snps_hdmirx*rx);
 extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
 extern int hdmirx_media_register(snps_hdmirx*rx);
 extern void hdmirx_media_unregister(snps_hdmirx*rx);
+extern void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected);
 
 #endif

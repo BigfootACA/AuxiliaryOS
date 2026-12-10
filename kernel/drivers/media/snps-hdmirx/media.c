@@ -124,8 +124,8 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	flags=spinlock_lock_irqsave(&rx->state_lock);
 	state->sequence=rx->sequence;
 	state->generation=rx->stream_generation;
-	rx->stream_owner=session;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	rx->media_session=session;
 	(void)depth;
 	(void)interlaced;
 	(void)hdmi_mode;
@@ -238,6 +238,7 @@ static void hdmirx_media_close(media_session*session){
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(rx->stream_owner==session)rx->stream_owner=NULL;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	if(rx->media_session==session)rx->media_session=NULL;
 	if(state){
 		media_session_set_priv(session,NULL);
 		free(state);
@@ -273,8 +274,7 @@ void hdmirx_media_unregister(snps_hdmirx*rx){
 void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	media_session*session;
 	if(!rx)return;
-	mutex_lock_uninterruptible(&rx->control_lock);
-	session=rx->stream_owner;
+	session=rx->media_session;
 	if(session){
 		hdmirx_media_session*state=media_session_priv(session);
 		if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
@@ -291,5 +291,4 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 			else media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
 		}
 	}
-	mutex_unlock(&rx->control_lock);
 }
