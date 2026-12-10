@@ -32,9 +32,7 @@ static int boot_linux_app_e2e(void){
 		return 1;
 	}
 	if(errno!=ENOENT){fprintf(stderr,"boot-linux app e2e: errno=%d error=%s\n",errno,error);return 1;}
-	(void)unlink(fifo);
-	/* The platform exposes FIFO creation through mknod. */
-	if(mknod(fifo,S_IFIFO|0600,0)<0||linux_boot_set_paths(&config,fifo,"",error,
+	if(access(fifo,F_OK)<0||linux_boot_set_paths(&config,fifo,"",error,
 		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0){
 		(void)unlink(fifo);return 1;
 	}
