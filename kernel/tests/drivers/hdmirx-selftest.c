@@ -273,7 +273,7 @@ static int hdmirx_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx-media","HDMI RX media framework",hdmirx_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx","HDMI RX media framework",hdmirx_selftest,SELFTEST_DEFAULT);
 
 static int hdmirx_dma_selftest(void){
 	passed=failed=0;
