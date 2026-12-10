@@ -1263,3 +1263,64 @@ out:
 	if(compositor)(void)window_compositor_destroy(compositor);
 	display_test_release(&test.display);
 }
+
+void test_window_present_busy_retry(void){
+	uint8_t output[64]={0};
+	window_compositor*compositor=NULL;
+	window*win=NULL;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config config={
+		.id=403,
+		.width=2,
+		.height=2,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	area full={{0,0},{2,2}};
+	display_layer_info info;
+	uintn_t flags;
+	check(
+		display_device_init_private(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&
+		window_compositor_create(&dev,&compositor)==0&&
+		window_create(compositor,&config,&win)==0&&
+		window_compositor_commit(compositor)==0,
+		"window present busy retry fixture initializes"
+	);
+	if(!win)goto out;
+	test.flush_calls=0;
+	test.busy_flushes=1;
+	test.busy_after_success=8;
+	check(
+		window_present(win,&full)==0&&test.flush_calls==2&&test.busy_after_success==7,
+		"window_end_commit does not steal busy present slots when no layer state is pending"
+	);
+	test.flush_calls=0;
+	test.busy_flushes=0;
+	test.busy_after_success=0;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	check(window_set_visible(win,false)==0&&!win->visible,
+		"window visibility queues while commit is in progress");
+	window_end_commit(compositor);
+	check(
+		display_layer_get_info(win->layer,&info)==0&&!info.state.visible&&test.flush_calls==1,
+		"window_end_commit still presents when pending layer visibility is applied"
+	);
+out:
+	if(win)(void)window_destroy(win);
+	if(compositor)(void)window_compositor_destroy(compositor);
+	display_test_release(&test.display);
+}

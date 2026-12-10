@@ -42,6 +42,8 @@ typedef struct display_test_state{
 	unsigned flush_calls;
 	unsigned compose_calls;
 	unsigned storage_changes;
+	unsigned busy_flushes;
+	unsigned busy_after_success;
 	bool fail_flush;
 	bool fail_compose;
 	bool busy;
@@ -95,6 +97,7 @@ extern void test_window_dynamic_layers(void);
 extern void test_window_desktops(void);
 extern void test_window_update_retry(void);
 extern void test_window_visible_busy_state(void);
+extern void test_window_present_busy_retry(void);
 extern void test_window_clipboard(void);
 extern void test_window_accessibility(void);
 extern void test_window_device_input(void);

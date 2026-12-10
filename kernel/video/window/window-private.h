@@ -87,6 +87,7 @@ struct window_compositor{
 	bool registered;
 	bool updating;
 	bool committing;
+	bool present_pending;
 	delayed_work replay_work;
 };
 

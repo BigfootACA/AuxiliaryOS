@@ -198,6 +198,14 @@ static int display_test_flush(device*dev,const area*dirty){
 		spinlock_unlock_irqrestore(&state->clear_flushing->lock,flags);
 		state->clear_flushing=NULL;
 	}
+	if(state->busy_flushes){
+		state->busy_flushes--;
+		return EBUSY;
+	}
+	if(state->busy_after_success){
+		state->busy_after_success--;
+		state->busy_flushes=1;
+	}
 	return state->fail_flush?EIO:0;
 }
 

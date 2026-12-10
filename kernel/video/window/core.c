@@ -47,8 +47,11 @@ static void window_replay_work(work_struct*work){
 	window_compositor*compositor=container_of_work(
 		to_delayed_work(work),window_compositor,replay_work.work
 	);
-	(void)window_apply_pending_layer_states(compositor);
-	window_present_pending(compositor);
+	bool applied=window_apply_pending_layer_states(compositor);
+	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
+	bool present=applied||compositor->present_pending;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(present)window_present_pending(compositor);
 }
 
 static bool window_compositor_valid(window_compositor*compositor){
@@ -120,8 +123,11 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 	if(!compositor)return false;
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(compositor->updating||compositor->committing){
+		bool pending=false;
+		for(window*win=compositor->windows;win;win=win->next)
+			if(win->registered&&win->layer_state_pending){pending=true;break;}
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
-		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+		if(pending)(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
 		return false;
 	}
 	compositor->updating=true;
@@ -192,10 +198,12 @@ void window_present_pending(window_compositor*compositor){
 	if(!compositor)return;
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(compositor->updating||compositor->committing){
+		compositor->present_pending=true;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
 		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
 		return;
 	}
+	compositor->present_pending=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	for(;;){
 		r=display_refresh(compositor->display);
@@ -203,7 +211,12 @@ void window_present_pending(window_compositor*compositor){
 		task_msleep(1);
 		retries++;
 	}
-	if(r==EBUSY)(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+	if(r==EBUSY){
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->present_pending=true;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+	}
 }
 
 void window_end_update(window_compositor*compositor){
