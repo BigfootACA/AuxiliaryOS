@@ -1239,7 +1239,48 @@ static void display_fenced_release_completed(display_device*display){
 	}
 }
 
-static void display_fenced_destroy(display_device*display);
+static int display_fenced_destroy(display_device*display);
+
+static int display_fenced_bo_free(display_device*display,unsigned slot){
+	gfx_bo*bo=display->fenced_bo[slot];
+	device*dma_dev=NULL;
+	void*dma_cpu=NULL;
+	dma_addr_t dma_addr=UINT64_MAX;
+	size_t dma_size=0;
+	if(!bo)return 0;
+	if(bo->dma){
+		if(__atomic_load_n(&bo->refs,__ATOMIC_ACQUIRE)>1U)return EBUSY;
+		dma_dev=bo->dma_device;
+		dma_cpu=bo->cpu;
+		dma_addr=bo->dma_address;
+		dma_size=bo->size;
+	}
+	display->fenced_bo[slot]=NULL;
+	gfx_bo_put(bo);
+	if(dma_dev&&dma_cpu)
+		return dma_free_coherent_checked(dma_dev,dma_size,dma_cpu,dma_addr);
+	return 0;
+}
+
+static int display_fenced_bo_alloc(display_device*display,unsigned slot,const screen*scr){
+	device*dma_dev=display->dma_dev;
+	if(dma_dev&&scr->height&&scr->stride<=SIZE_MAX/scr->height){
+		size_t size=scr->stride*scr->height;
+		dma_addr_t dma=UINT64_MAX;
+		void*cpu=size?dma_alloc_noncontiguous(dma_dev,size,&dma):NULL;
+		if(cpu){
+			int r=dma!=UINT64_MAX?gfx_bo_import_dma(dma_dev,cpu,dma,size,
+				scr->width,scr->height,scr->stride,scr->format,
+				&display->fenced_bo[slot]):ERANGE;
+			if(!r)return 0;
+			(void)dma_free_coherent_checked(dma_dev,size,cpu,dma);
+		}else if(size){
+			(void)dma_cleanup_failed_coherent(dma_dev);
+		}
+	}
+	return gfx_bo_create_private(scr->width,scr->height,scr->stride,
+		scr->format,&display->fenced_bo[slot]);
+}
 
 static int display_fenced_prepare(display_device*display){
 	screen*scr=&display->screen;
@@ -1252,16 +1293,15 @@ static int display_fenced_prepare(display_device*display){
 		display_fenced_release_completed(display);
 		for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
 			if(display->fenced_present[i])return ENOTSUP;
-		display_fenced_destroy(display);
+		int r=display_fenced_destroy(display);
+		if(r)return r;
 	}
 	display->fenced_gfx_queue=gfx2d_queue_create();
 	if(!display->fenced_gfx_queue)return ENOMEM;
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_bo);i++){
-		int r=gfx_bo_create_private(scr->width,scr->height,scr->stride,
-			scr->format,&display->fenced_bo[i]);
+		int r=display_fenced_bo_alloc(display,i,scr);
 		if(r){
-			for(unsigned j=0;j<i;j++)gfx_bo_put(display->fenced_bo[j]);
-			display->fenced_bo[0]=display->fenced_bo[1]=NULL;
+			for(unsigned j=0;j<i;j++)(void)display_fenced_bo_free(display,j);
 			gfx2d_queue_destroy(display->fenced_gfx_queue);
 			display->fenced_gfx_queue=NULL;
 			return r;
@@ -1379,11 +1419,14 @@ out:
 	return r;
 }
 
-static void display_fenced_destroy(display_device*display){
-	if(!display)return;
+static int display_fenced_destroy(display_device*display){
+	int r=0;
+	bool had_resources=false;
+	if(!display)return 0;
 	if(display->fenced_gfx_queue){
 		gfx2d_queue_destroy(display->fenced_gfx_queue);
 		display->fenced_gfx_queue=NULL;
+		had_resources=true;
 	}
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_snapshot_hold);i++){
 		uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -1396,23 +1439,44 @@ static void display_fenced_destroy(display_device*display){
 		display_snapshot_hold_release_once(hold,false,NULL);
 		if(owned)display_snapshot_hold_put(hold);
 		display_snapshot_hold_put(hold);
+		had_resources=true;
+	}
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
+		display_present*present=display->fenced_present[i];
+		display_fence*rel;
+		if(!present)continue;
+		had_resources=true;
+		(void)display_present_cancel(present);
+		rel=display_present_fence(present,true);
+		if(rel){
+			(void)display_fence_wait(rel,-1);
+			display_fence_put(rel);
+		}
+	}
+	if(had_resources||display->fenced_bo[0]||display->fenced_bo[1]){
+		flush_workqueue(system_wq);
+		if(display->present_queue)
+			display_present_queue_flush(display->present_queue);
 	}
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++){
 		display_present_put(display->fenced_present[i]);
 		display->fenced_present[i]=NULL;
-		gfx_bo_put(display->fenced_bo[i]);
-		display->fenced_bo[i]=NULL;
+		int slot_r=display_fenced_bo_free(display,i);
+		if(slot_r&&!r)r=slot_r;
 	}
-	display->fenced_generation=0;
+	if(!r)display->fenced_generation=0;
+	return r;
 }
 
 int display_fenced_invalidate(display_device*display){
 	int r;
 	if(!display)return EINVAL;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
+		if(display->fenced_present[i])
+			(void)display_present_cancel(display->fenced_present[i]);
 	r=display_present_stop(display);
 	if(r)return r;
-	display_fenced_destroy(display);
-	return 0;
+	return display_fenced_destroy(display);
 }
 
 static bool display_overlay_map(const display_device*display,const display_layer*layer,area*rect){
@@ -2068,7 +2132,7 @@ int display_device_unregister(display_device*display){
 		display_frame_disconnect(display);
 		display_frame_bus_remove(dev);
 		display_present_destroy(display);
-		display_fenced_destroy(display);
+		(void)display_fenced_destroy(display);
 		display_frame_destroy(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();

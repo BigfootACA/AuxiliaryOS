@@ -80,6 +80,7 @@ extern void test_window_endpoint_property(void);
 extern void test_display_present(void);
 extern void test_display_present_edges(void);
 extern void test_display_present_bus(void);
+extern void test_display_fenced_scanout_bo(void);
 extern void test_display_hardware_layers(void);
 extern void test_display_owned_layer(void);
 void test_blit2d_engine(void);

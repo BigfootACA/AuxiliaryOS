@@ -319,6 +319,58 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 	return r ?: cleanup_r;
 }
 
+static int wait_releases_deferred_test(struct review_fixture *fixture)
+{
+	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
+	struct review_bo first, second;
+	display_layer_view first_layer, second_layer;
+	int r, write_r, cleanup_r;
+
+	r = review_bo_create(fixture, &first);
+	if (r)
+		return r;
+	r = review_bo_create(fixture, &second);
+	if (r) {
+		review_bo_destroy(fixture, &first);
+		return r;
+	}
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &review_mode);
+	first_layer = review_layer(&first);
+	second_layer = review_layer(&second);
+	if (!r)
+		r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &review_mode,
+					  &first_layer, 1);
+	if (!r)
+		r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	if (!r) {
+		clear_flush(fixture);
+		inject_vsync(fixture);
+		r = dpu_crtc_ops.atomic_wait(&pipe->crtc);
+	}
+	if (!r)
+		r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &review_mode,
+					  &second_layer, 1);
+	if (!r)
+		r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	if (!r) {
+		clear_flush(fixture);
+		inject_vsync(fixture);
+		r = dpu_crtc_ops.atomic_wait(&pipe->crtc);
+	}
+	write_r = gfx_bo_scanout_write_check(first.bo);
+	log_info("qcom-dpu-zc-review: wait-retire r=%d first-map=%p write_r=%d",
+		 r, first.bo->dma_mapping, write_r);
+	check(!r && !first.bo->dma_mapping && write_r == 0,
+	      "atomic_wait releases deferred direct scanout BO before producer reuse");
+	pipe->mode_on = false;
+	pipe->frame_pending = false;
+	cleanup_r = dpu_scanout_release(pipe);
+	check(!cleanup_r, "wait-retire test releases active direct slot");
+	review_bo_destroy(fixture, &first);
+	review_bo_destroy(fixture, &second);
+	return r ?: cleanup_r;
+}
+
 static int qcom_dpu_zc_review_selftest(void)
 {
 	struct review_fixture *fixture = zalloc(sizeof(*fixture));
@@ -334,6 +386,8 @@ static int qcom_dpu_zc_review_selftest(void)
 		r = geometry_gate_test(fixture);
 	if (!r)
 		r = retire_lifetime_test(fixture);
+	if (!r)
+		r = wait_releases_deferred_test(fixture);
 	fixture_cleanup(fixture);
 	free(fixture);
 	log_info("DPU zero-copy review self test done: %u passed, %u failed",

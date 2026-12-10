@@ -17,6 +17,7 @@ static int video_selftest(void){
 	test_display_present();
 	test_display_present_edges();
 	test_display_present_bus();
+	test_display_fenced_scanout_bo();
 	test_display_software_layers();
 	test_display_hardware_layers();
 	test_display_primary_scanout();

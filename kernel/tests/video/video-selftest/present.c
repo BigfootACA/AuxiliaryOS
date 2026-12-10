@@ -693,3 +693,207 @@ out:
 	check(!display_device_unregister(&f->display.display),"bus client death and output teardown drain accepted references");
 	free(t),free(f);
 }
+
+extern int display_fenced_invalidate(display_device*display);
+
+typedef struct fenced_scanout_exec_ctl{
+	completion entered;
+	completion release;
+	bool block;
+}fenced_scanout_exec_ctl;
+
+static int fenced_scanout_release_worker(void*arg){
+	fenced_scanout_exec_ctl*ctl=arg;
+	task_msleep(10);
+	complete(&ctl->release);
+	return 0;
+}
+
+static int fenced_scanout_test_exec(
+	gfx2d_engine*engine,const gfx2d_op*op,void*src_priv,void*dst_priv
+){
+	fenced_scanout_exec_ctl*ctl=engine?engine->private_data:NULL;
+	(void)op,(void)src_priv,(void)dst_priv;
+	if(ctl&&ctl->block){
+		complete(&ctl->entered);
+		(void)wait_for_completion(&ctl->release);
+	}
+	return 0;
+}
+
+static const gfx2d_ops fenced_scanout_gfx_ops={.exec=fenced_scanout_test_exec};
+
+static int fenced_scanout_present_commit(
+	device*dev,gfx_bo*bo,const area*dirty,display_frame_state*state,bool*retained
+){
+	present_fixture*f=container_of((display_test_state*)dev->data,present_fixture,display);
+	(void)bo,(void)dirty;
+	*retained=true;
+	f->commits++;
+	display_frame_done(dev,display_frame_now_ns(),0);
+	(void)display_frame_get(dev,state);
+	return 0;
+}
+
+static int fenced_scanout_compose(
+	device*dev,const display_layer_view*layers,size_t layer_count,const area*dirty
+){
+	(void)dev,(void)layers,(void)layer_count,(void)dirty;
+	return 0;
+}
+
+static const display_ops fenced_scanout_ops={
+	.compose=fenced_scanout_compose,
+	.present_check=present_test_check,
+	.present=fenced_scanout_present_commit,
+	.present_stop=present_test_stop,
+};
+static const display_driver fenced_scanout_driver={
+	.driver={.type=DRIVER_DISPLAY},
+	.ops=&fenced_scanout_ops,
+};
+
+void test_display_fenced_scanout_bo(void){
+	present_fixture*f=zalloc(sizeof(*f));
+	device dma_dev={0};
+	fenced_scanout_exec_ctl exec_ctl={0};
+	gfx2d_engine engine={
+		.name="fenced-scanout-test",
+		.ops=&fenced_scanout_gfx_ops,
+		.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,
+		.private_data=&exec_ctl,
+		.validated=true,
+	};
+	gfx_bo*src_bo=NULL;
+	display_layer*layer=NULL;
+	display_layer_state layer_state={.visible=true,.opaque=true,.opacity=255};
+	area full={{0,0},{2,2}};
+	bool engine_registered=false;
+	int r;
+	check(f!=NULL,"fenced scanout BO test fixture allocation");
+	if(!f)return;
+	completion_init(&exec_ctl.entered,"fenced-scanout-entered");
+	completion_init(&exec_ctl.release,"fenced-scanout-release");
+	f->dev=(device){
+		.driver=&fenced_scanout_driver.driver,
+		.data=&f->display,
+	};
+	f->display.modes[0]=(display_mode){
+		.id=0,.width=2,.height=2,.stride=8,
+		.format=FORMAT_BGRA8888,.refresh_millihz=60000,
+	};
+	r=gfx2d_engine_register(&engine);
+	engine_registered=(r==0);
+	check(engine_registered,"fenced scanout test registers hardware gfx2d engine");
+	if(!engine_registered)goto out;
+	f->display.display.dma_dev=&dma_dev;
+	r=display_device_init_private(&f->display.display,&f->dev,f->pixels,sizeof(f->pixels),
+		f->display.modes,1,0);
+	check(!r,"fenced scanout test initializes display");
+	if(r)goto out;
+	f->dev.of.fdt=(fdt)(uintptr_t)1;
+	r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&src_bo);
+	if(!r){
+		memset(src_bo->cpu,0xff,src_bo->size);
+		r=display_layer_create_bo(&f->dev,&layer,1,src_bo,&layer_state);
+	}
+	check(!r&&layer!=NULL,"fenced scanout test creates visible layer");
+	if(r)goto out;
+	r=screen_refresh_replace(&f->display.display.screen,&full);
+	check(!r&&f->display.display.fenced_bo[0]&&f->display.display.fenced_bo[1]&&
+		gfx_bo_scanout_eligible(f->display.display.fenced_bo[0],&dma_dev)&&
+		gfx_bo_scanout_eligible(f->display.display.fenced_bo[1],&dma_dev)&&
+		f->display.display.fenced_bo[0]->scanout_immutable&&
+		f->display.display.fenced_bo[1]->scanout_immutable,
+		"fenced compose allocates scanout-eligible immutable DMA BOs when display exposes dma_dev");
+	if(f->display.display.present_queue)
+		present_pulse(f,f->display.display.present_queue);
+	check(!display_fenced_invalidate(&f->display.display),
+		"fenced scanout DMA buffers invalidate cleanly");
+	{
+		void*bo0_cpu=NULL;
+		dma_addr_t bo0_dma=UINT64_MAX;
+		size_t bo0_size=0;
+		task*worker=NULL;
+		int inv_r,leak_r;
+		exec_ctl.block=true;
+		r=screen_refresh_replace(&f->display.display.screen,&full);
+		if(!r&&wait_for_completion_timeout(&exec_ctl.entered,2000)!=0){
+			log_error("fenced-inv-test: exec_entered timed out (r=%d)",r);
+			exec_ctl.block=false;
+		}
+		if(!r&&f->display.display.fenced_bo[0]){
+			bo0_cpu=f->display.display.fenced_bo[0]->cpu;
+			bo0_dma=f->display.display.fenced_bo[0]->dma_address;
+			bo0_size=f->display.display.fenced_bo[0]->size;
+		}
+		worker=task_create_kernel_ex("fenced-inv-rel",
+			fenced_scanout_release_worker,&exec_ctl,TASK_PRIORITY_DEFAULT,false);
+		if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+		if(!worker)complete(&exec_ctl.release);
+		inv_r=display_fenced_invalidate(&f->display.display);
+		if(worker)(void)task_join(worker,NULL);
+		flush_workqueue(system_wq);
+		if(f->display.display.present_queue)
+			display_present_queue_flush(f->display.display.present_queue);
+		leak_r=bo0_cpu?dma_free_coherent_checked(&dma_dev,bo0_size,bo0_cpu,bo0_dma):EINVAL;
+		exec_ctl.block=false;
+		log_info("fenced-inv-test: r=%d inv_r=%d leak_r=%d",r,inv_r,leak_r);
+		check(!r&&!inv_r&&!f->display.display.fenced_bo[0]&&!f->display.display.fenced_bo[1]&&
+			leak_r==ENOENT,
+			"fenced invalidate waits for pending acquire fence and frees DMA backing without leak");
+	}
+	{
+		gfx_bo*held=NULL;
+		void*bo0_cpu=NULL;
+		dma_addr_t bo0_dma=UINT64_MAX;
+		size_t bo0_size=0;
+		int busy_r,retry_r,leak_r;
+		r=screen_refresh_replace(&f->display.display.screen,&full);
+		if(f->display.display.present_queue)
+			present_pulse(f,f->display.display.present_queue);
+		if(!r&&f->display.display.fenced_bo[0]){
+			held=f->display.display.fenced_bo[0];
+			gfx_bo_get(held);
+			bo0_cpu=held->cpu;
+			bo0_dma=held->dma_address;
+			bo0_size=held->size;
+		}
+		busy_r=display_fenced_invalidate(&f->display.display);
+		check(!r&&held&&busy_r==EBUSY&&f->display.display.fenced_bo[0]==held,
+			"fenced invalidate returns EBUSY and retains BO when external ref holds DMA backing");
+		gfx_bo_put(held);
+		retry_r=display_fenced_invalidate(&f->display.display);
+		leak_r=bo0_cpu?dma_free_coherent_checked(&dma_dev,bo0_size,bo0_cpu,bo0_dma):EINVAL;
+		check(!retry_r&&!f->display.display.fenced_bo[0]&&leak_r==ENOENT,
+			"fenced invalidate frees retained DMA BO once external ref drops");
+	}
+	dma_dev.dma_stopped=true;
+	r=screen_refresh_replace(&f->display.display.screen,&full);
+	check(!r&&f->display.display.fenced_bo[0]&&!f->display.display.fenced_bo[0]->dma,
+		"fenced compose falls back to private BO when DMA allocation is unavailable");
+	if(f->display.display.present_queue)
+		present_pulse(f,f->display.display.present_queue);
+	check(!display_fenced_invalidate(&f->display.display),
+		"fenced fallback buffers invalidate cleanly");
+	f->display.display.dma_dev=NULL;
+	r=screen_refresh_replace(&f->display.display.screen,&full);
+	check(!r&&f->display.display.fenced_bo[0]&&!f->display.display.fenced_bo[0]->dma,
+		"fenced compose uses private BO on displays without dma_dev");
+	if(f->display.display.present_queue)
+		present_pulse(f,f->display.display.present_queue);
+	check(!display_fenced_invalidate(&f->display.display),
+		"non-DMA fenced buffers invalidate cleanly");
+out:
+	f->dev.of.fdt=NULL;
+	if(layer)(void)display_layer_destroy(layer);
+	gfx_bo_put(src_bo);
+	display_present_quiesced(&f->dev);
+	if(f->display.display.present_queue)
+		display_present_queue_flush(f->display.display.present_queue);
+	if(f->display.display.registered)
+		(void)display_device_unregister(&f->display.display);
+	if(engine_registered)gfx2d_engine_unregister(&engine);
+	free(f);
+}

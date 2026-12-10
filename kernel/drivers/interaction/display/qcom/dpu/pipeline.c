@@ -1609,6 +1609,8 @@ static int dpu_crtc_wait(display_crtc *crtc)
 	int r;
 
 	r = pipe ? dpu_wait_for_frame(pipe) : EINVAL;
+	if (!r)
+		r = dpu_scanout_release_deferred(pipe);
 	return dpu_fallback_error(pipe, r);
 }
 
