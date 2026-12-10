@@ -22,7 +22,8 @@ static boot_linux_ui boot_linux_main;
 static int boot_linux_app_e2e(void){
 	linux_boot_config config;
 	char error[LINUX_BOOT_ERROR_MAX];
-	const char*fifo="/tmp/boot-linux-e2e-fifo";
+	const char*fifo=getenv("AUXILIARYOS_APP_E2E_BOOT_FIFO");
+	if(!fifo||!fifo[0])fifo="/tmp/boot-linux-e2e-fifo";
 	linux_boot_config_init(&config);
 	config.use_initrd=false;
 	if(linux_boot_set_paths(&config,"/nonexistent/boot-linux","",error,
@@ -30,6 +31,7 @@ static int boot_linux_app_e2e(void){
 		return 1;
 	if(errno!=ENOENT)return 1;
 	(void)unlink(fifo);
+	/* The platform exposes FIFO creation through mknod. */
 	if(mknod(fifo,S_IFIFO|0600,0)<0||linux_boot_set_paths(&config,fifo,"",error,
 		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0){
 		(void)unlink(fifo);return 1;
