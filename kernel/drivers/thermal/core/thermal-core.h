@@ -106,6 +106,10 @@ extern void thermal_tree_release(fdt tree);
 /* Caller holds thermal_governor_lock and thermal_registry_lock. */
 extern void thermal_tree_release_locked(fdt tree);
 extern void thermal_parse_test_set_hook(int(*hook)(thermal_zone*));
+extern void thermal_rebind_test_set_hook(void(*hook)(uint64_t));
+extern void thermal_rebind_test_generation_bump(void);
+extern uint64_t thermal_rebind_test_generation(void);
+extern uint64_t thermal_rebind_test_completed_generation(void);
 extern int thermal_resolve_limits(
 	uint32_t lower,uint32_t upper,unsigned maximum,
 	unsigned*out_lower,unsigned*out_upper

@@ -174,6 +174,7 @@ static int thermal_worker_start_locked(void){
 
 static void thermal_registry_changed_locked(void){
 	int r;
+	thermal_rebind_test_generation_bump();
 	thermal_bindings_dirty=true;
 	complete(&thermal_changed);
 	if((r=thermal_worker_start_locked())!=0)log_warn("failed to start governor: %s",strerror(r));

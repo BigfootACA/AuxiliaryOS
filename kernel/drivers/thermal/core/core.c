@@ -10,12 +10,31 @@ thermal_zone*thermal_zones;
 thermal_tree*thermal_trees;
 task*thermal_worker;
 static int(*thermal_parse_test_hook)(thermal_zone*);
+static void(*thermal_rebind_test_hook)(uint64_t);
+static uint64_t thermal_rebind_generation;
+static uint64_t thermal_rebind_completed_generation;
 static uint64_t thermal_read_warn_at;
 static void thermal_release_zone_bindings_locked(thermal_zone*zone);
 static void thermal_release_bindings_locked(void);
 
 void thermal_parse_test_set_hook(int(*hook)(thermal_zone*)){
 	thermal_parse_test_hook=hook;
+}
+
+void thermal_rebind_test_set_hook(void(*hook)(uint64_t)){
+	__atomic_store_n(&thermal_rebind_test_hook,hook,__ATOMIC_RELEASE);
+}
+
+void thermal_rebind_test_generation_bump(void){
+	__atomic_add_fetch(&thermal_rebind_generation,1,__ATOMIC_ACQ_REL);
+}
+
+uint64_t thermal_rebind_test_generation(void){
+	return __atomic_load_n(&thermal_rebind_generation,__ATOMIC_ACQUIRE);
+}
+
+uint64_t thermal_rebind_test_completed_generation(void){
+	return __atomic_load_n(&thermal_rebind_completed_generation,__ATOMIC_ACQUIRE);
 }
 
 int thermal_lock(mutex*lock){
@@ -387,6 +406,10 @@ void thermal_rebind_locked(void){
 			}
 		}
 	}
+	uint64_t generation=__atomic_load_n(&thermal_rebind_generation,__ATOMIC_ACQUIRE);
+	__atomic_store_n(&thermal_rebind_completed_generation,generation,__ATOMIC_RELEASE);
+	void(*hook)(uint64_t)=__atomic_load_n(&thermal_rebind_test_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(generation);
 }
 
 static bool thermal_update_trip(thermal_trip*trip,int temperature,bool low){

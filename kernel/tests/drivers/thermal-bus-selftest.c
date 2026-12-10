@@ -22,6 +22,8 @@ static int temperature=26500;
 static int threshold_low,threshold_high;
 static unsigned threshold_calls;
 static unsigned high_trip_calls;
+static completion thermal_rebind_done=completion_initiator("thermal-rebind-done");
+static uint64_t thermal_rebind_wait_generation;
 static const driver thermal_test_driver={
 	.id="thermal-selftest",
 	.name="Thermal selftest fixture",
@@ -32,6 +34,24 @@ static bool check(bool ok,const char*what){
 	if(ok)passed++;
 	else failed++,log_error("FAIL: %s",what);
 	return ok;
+}
+
+static void thermal_rebind_complete(uint64_t generation){
+	if(generation>__atomic_load_n(&thermal_rebind_wait_generation,__ATOMIC_ACQUIRE))
+		complete(&thermal_rebind_done);
+}
+
+static void thermal_rebind_wait_prepare(void){
+	__atomic_store_n(&thermal_rebind_wait_generation,
+		thermal_rebind_test_generation(),__ATOMIC_RELEASE);
+	completion_reinit(&thermal_rebind_done);
+}
+
+static bool thermal_rebind_wait(const char*what){
+	while(thermal_rebind_test_completed_generation()<=
+		__atomic_load_n(&thermal_rebind_wait_generation,__ATOMIC_ACQUIRE))
+		(void)selftest_wait_completion(&thermal_rebind_done);
+	return check(true,what);
 }
 
 static int no_irq_set_trips(thermal_device*thermal,unsigned channel,int low,int high){
@@ -163,12 +183,11 @@ static __attribute__((noinline)) void test_tsens_irq_wake(void){
 	if(!check(device_find_by_node(tree,sensor_node)==&dev,
 		"find TSENS fixture by its OF phandle"))goto out;
 	completion_reinit(&tsens_sample);
+	thermal_rebind_wait_prepare();
 	if(!check(!thermal_device_register(&tsens.thermal),
 		"register TSENS native sensor"))goto out;
 	registered=true;
-	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
-	mutex_unlock(&thermal_registry_lock);
+	thermal_rebind_wait("thermal governor rebinds the TSENS provider");
 	thermal_parse_test_set_hook(NULL);
 	if(!check(tsens_test_zone!=NULL,
 		"thermal governor parses the TSENS zone"))goto out;
@@ -177,25 +196,12 @@ static __attribute__((noinline)) void test_tsens_irq_wake(void){
 		"TSENS native channel resolves through its OF phandle"))goto out;
 	sensor_channel_put(channel);channel=NULL;
 	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
+	bound=tsens_test_zone&&tsens_test_zone->native_sensor;
 	mutex_unlock(&thermal_registry_lock);
-	for(unsigned attempt=0;attempt<200;attempt++){
-		mutex_lock_uninterruptible(&thermal_registry_lock);
-		bound=tsens_test_zone&&tsens_test_zone->native_sensor;
-		mutex_unlock(&thermal_registry_lock);
-		if(bound)break;
-		task_msleep(10);
-	}
 	check(bound,"thermal governor binds the TSENS zone at registration");
 	if(!bound)goto out;
 	check(thermal_update_zone(tsens_test_zone)==0,
 		"thermal governor samples TSENS at registration");
-	for(unsigned attempt=0;attempt<100;attempt++){
-		uint32_t threshold=tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4];
-		if(!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT)&&
-			((threshold>>12)&TEST_TSENS_TEMP_MASK)==850)break;
-		task_msleep(10);
-	}
 	check(!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT)&&
 		((tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4]>>12)&
 		TEST_TSENS_TEMP_MASK)==850,"governor arms the TSENS upper threshold");
@@ -209,8 +215,12 @@ static __attribute__((noinline)) void test_tsens_irq_wake(void){
 		"TSENS IRQ wakes the governor before its polling deadline");
 out:
 	if(channel)sensor_channel_put(channel);
-	if(registered)check(!thermal_device_unregister(&tsens.thermal),
-		"unregister TSENS native sensor");
+	if(registered){
+		thermal_rebind_wait_prepare();
+		check(!thermal_device_unregister(&tsens.thermal),
+			"unregister TSENS native sensor");
+		thermal_rebind_wait("thermal governor retires the TSENS provider");
+	}
 	if(dev_registered)check(!device_unregister(&dev),
 		"unregister TSENS fixture device");
 	thermal_tree_release(tree);
@@ -348,46 +358,19 @@ static int read_text(const char*path,char*text,size_t size,size_t*done){
 	return r;
 }
 
-static bool native_zone_ready(fdt tree, bool ready)
-{
-	for (unsigned int attempt = 0; attempt < 500; attempt++) {
-		bool found = false, present = false;
-
-		mutex_lock_uninterruptible(&thermal_registry_lock);
-		for (struct thermal_zone *zone = thermal_zones; zone; zone = zone->next) {
-			int temperature;
-
-			if (zone->tree != tree || strcmp(zone->name, "native-zone"))
-				continue;
-			found = true;
-			present = zone->native_sensor && !sensor_channel_read_scaled(
-							     zone->native_sensor, -3, &temperature);
-			break;
-		}
-		mutex_unlock(&thermal_registry_lock);
-		if (found && present == ready)
-			return true;
-		if (!found && !ready)
-			return true;
-		task_msleep(10);
+static bool native_zone_ready(fdt tree, bool ready){
+	bool found=false,present=false;
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	for(struct thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+		int temperature;
+		if(zone->tree!=tree||strcmp(zone->name,"native-zone"))continue;
+		found=true;
+		present=zone->native_sensor&&
+			!sensor_channel_read_scaled(zone->native_sensor,-3,&temperature);
+		break;
 	}
-	return false;
-}
-
-static thermal_zone*thermal_zone_bound_low(fdt tree,const char*name){
-	for(unsigned attempt=0;attempt<100;attempt++){
-		thermal_zone*found=NULL;
-		mutex_lock_uninterruptible(&thermal_registry_lock);
-		for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
-			if(zone->tree!=tree||strcmp(zone->name,name))continue;
-			if(zone->native_sensor&&zone->tracks_low)found=zone;
-			break;
-		}
-		mutex_unlock(&thermal_registry_lock);
-		if(found)return found;
-		task_msleep(10);
-	}
-	return NULL;
+	mutex_unlock(&thermal_registry_lock);
+	return found?present==ready:!ready;
 }
 
 static __attribute__((noinline)) void test_native_thermal_consumer(void)
@@ -434,32 +417,29 @@ static __attribute__((noinline)) void test_native_thermal_consumer(void)
 	fixture.consumer.node = fdt_path_offset(fixture.tree, "/sensor-consumer");
 	sim.dev->of = fixture.provider;
 	consumer.of = fixture.consumer;
+	thermal_rebind_wait_prepare();
 	if (device_register(drv_system, sim.dev) || sensor_sim_register(&sim)) {
 		check(false, "register native thermal provider");
 		goto out;
 	}
-	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
-	mutex_unlock(&thermal_registry_lock);
+	thermal_rebind_wait("native thermal provider registration completes");
 	sim.raw[0] = 42500000;
 	check(native_zone_ready(fixture.tree, true),
 	      "native provider discovers and binds its thermal zone");
 	handle = thermal_sensor_get(&consumer, NULL);
 	check(handle && thermal_sensor_get_temp(handle, &value) == 0 && value == 42500,
 	      "thermal consumer acquires a native-only provider");
+	thermal_rebind_wait_prepare();
 	sensor_sim_unregister(&sim);
-	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
-	mutex_unlock(&thermal_registry_lock);
+	thermal_rebind_wait("native thermal provider removal completes");
 	check(handle && thermal_sensor_get_temp(handle, &value) == ENODEV,
 	      "native thermal consumer observes provider removal");
 	check(native_zone_ready(fixture.tree, false),
 	      "native thermal zone becomes absent after provider removal");
+	thermal_rebind_wait_prepare();
 	if(!check(!sensor_sim_register(&sim), "re-register native thermal provider"))
 		goto out;
-	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
-	mutex_unlock(&thermal_registry_lock);
+	thermal_rebind_wait("native thermal provider re-registration completes");
 	check(native_zone_ready(fixture.tree, true),
 	      "native thermal zone rebinds after provider returns");
 	goto out;
@@ -548,6 +528,7 @@ static int thermal_bus_test(void){
 	r = 0;
 	passed=failed=reads=0;
 	threshold_low=INT_MIN,threshold_high=INT_MAX,threshold_calls=0,high_trip_calls=0;
+	thermal_rebind_test_set_hook(thermal_rebind_complete);
 	#if defined(CONFIG_FULL_SELFTEST) && defined(CONFIG_THERMAL_QCOM)
 	test_tsens_thresholds();
 	test_tsens_irq_wake();
@@ -603,16 +584,22 @@ static int thermal_bus_test(void){
 	if(!check(!device_register(drv_system,&sensor_dev),
 		"register the native thermal provider device"))goto out;
 	sensor_dev_registered=true;
+	thermal_rebind_wait_prepare();
 	if(!check(!thermal_device_register(&sensor),
 		"register the native thermal provider"))goto out;
 	sensor_registered=true;
-	mutex_lock_uninterruptible(&thermal_registry_lock);
-	thermal_rebind_locked();
-	mutex_unlock(&thermal_registry_lock);
+	thermal_rebind_wait("thermal governor rebinds the native provider");
 	zone_channel=sensor_channel_get_device(&sensor.native_sensor,0x44);
 	if(!check(zone_channel!=NULL,"acquire the provider zone channel"))goto out;
 	zone.native_sensor=zone_channel;
-	provider_zone=thermal_zone_bound_low(tree,"provider-low-zone");
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	for(thermal_zone*candidate=thermal_zones;candidate;candidate=candidate->next){
+		if(candidate->tree==tree&&!strcmp(candidate->name,"provider-low-zone")){
+			if(candidate->native_sensor&&candidate->tracks_low)provider_zone=candidate;
+			break;
+		}
+	}
+	mutex_unlock(&thermal_registry_lock);
 	check(provider_zone!=NULL,
 		"native thermal rebinding imports the provider low-tracking callback");
 	if(provider_zone){
@@ -636,9 +623,11 @@ static int thermal_bus_test(void){
 	if(check(!device_register(drv_system,&high_only_dev),
 		"register a high-trip-only provider device")){
 		high_only_dev_registered=true;
+		thermal_rebind_wait_prepare();
 		if(check(!thermal_device_register(&high_only),
 			"register a high-trip-only native provider")){
 			high_only_registered=true;
+			thermal_rebind_wait("thermal governor rebinds the high-trip provider");
 			high_only_channel=sensor_channel_get_device(&high_only.native_sensor,0);
 			check(high_only_channel!=NULL,"acquire high-only provider channel");
 			if(high_only_channel){
@@ -852,13 +841,21 @@ out:
 	if (zone_channel)
 		sensor_channel_put(zone_channel);
 	if(high_only_channel)sensor_channel_put(high_only_channel);
-	if(high_only_registered)thermal_device_unregister(&high_only);
-	if (sensor_registered)
+	if(high_only_registered){
+		thermal_rebind_wait_prepare();
+		thermal_device_unregister(&high_only);
+		thermal_rebind_wait("thermal governor retires the high-trip provider");
+	}
+	if (sensor_registered){
+		thermal_rebind_wait_prepare();
 		thermal_device_unregister(&sensor);
+		thermal_rebind_wait("thermal governor retires the native provider");
+	}
 	if(high_only_dev_registered)device_unregister(&high_only_dev);
 	if(sensor_dev_registered)device_unregister(&sensor_dev);
 	sensor_sim_destroy(&no_threshold, NULL);
 	thermal_tree_release(tree);
+	thermal_rebind_test_set_hook(NULL);
 	free(tree_storage);
 	free(no_threshold_p);
 	free(property_value);
