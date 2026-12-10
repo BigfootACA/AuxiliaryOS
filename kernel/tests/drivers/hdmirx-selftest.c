@@ -152,7 +152,10 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 	int r=ipcbus_kconn_call(NULL,session->path,"Configure",data,len,
 		reply,sizeof(reply),&reply_len,&status,0);
 	ipcbus_writer_fini(&writer);
-	if(r||status)return false;
+	if(r||status){
+		log_error("hdmirx test configure failed r=%d status=%d",r,status);
+		return false;
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"slots");ipcbus_write_array_begin(&writer);
@@ -170,7 +173,10 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 		&nhandles);
 	ipcbus_writer_fini(&writer);
 	if(nhandles)file_unref(handles[0].file);
-	if(r||status)return false;
+	if(r||status){
+		log_error("hdmirx test RegisterBuffers failed r=%d status=%d",r,status);
+		return false;
+	}
 	f->rx.stream_generation=1;
 	f->rx.media_session=session;
 	f->rx.stream_owner=session;
@@ -180,7 +186,9 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 	f->rx.completed_buffer=0;
 	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_CAPTURE,.nr_slots=1,
 		.user_data=0x5100,.generation=session->generation,.slots={64}};
-	return !ring_doorbell(session,ring,mm,0x56000000,&sqe);
+	r=ring_doorbell(session,ring,mm,0x56000000,&sqe);
+	if(r)log_error("hdmirx test capture doorbell failed r=%d",r);
+	return !r;
 }
 
 static void test_media_session(void){
