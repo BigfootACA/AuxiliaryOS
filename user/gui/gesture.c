@@ -418,7 +418,8 @@ int wm_gesture_feed(
 		gesture_release_contacts(state);
 		return result->action!=WM_GESTURE_NONE;
 	}
-	if(state->config.immersive&&!revealed&&state->bottom_edge&&dy<0&&
+	if(state->config.immersive&&!revealed&&
+		((state->bottom_edge&&dy<0)||(state->top_edge&&dy>0))&&
 		gesture_abs(dy)>=threshold&&gesture_abs(dx)*2U<=gesture_abs(dy)*3U){
 		state->revealed=true;state->reveal_until_ms=now+WM_GESTURE_REVEAL_MS;
 		gesture_result(state,result,WM_GESTURE_REVEAL,state->primary_slot,0,1000);

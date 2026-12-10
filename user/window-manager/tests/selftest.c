@@ -3945,6 +3945,14 @@ static void test_gesture_policy_and_multitouch(void){
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_HOME,"immersive second swipe performs navigation");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,2600,540,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,2700,540,155,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_REVEAL,
+		"immersive top-edge swipe reveals the system bar");
 
 	config.immersive=false;
 	check(wm_gesture_set_config(&state,&config)==0,"multitouch policy reloads");
