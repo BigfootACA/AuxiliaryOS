@@ -27,3 +27,9 @@ int desktop_shell_mobile_navigation_recents_tap(
 	navigation->recents_tap_valid=false;
 	return 0;
 }
+
+bool desktop_shell_mobile_navigation_empty_tap(
+	bool recents_open, bool target_is_workspace
+){
+	return recents_open&&target_is_workspace;
+}

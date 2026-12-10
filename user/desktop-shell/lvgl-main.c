@@ -6252,6 +6252,13 @@ static void shell_gesture_event(lv_event_t*event){
 		return;
 	}
 	if(shell_main.shade_open||shell_main.shade_dragging)return;
+	if(code==LV_EVENT_CLICKED&&desktop_shell_mobile_navigation_empty_tap(
+		shell_main.mobile_view==SHELL_MOBILE_TASKS,
+		lv_event_get_target(event)==shell_main.mobile_workspace
+	)){
+		shell_nav_back(NULL);
+		return;
+	}
 	if(shell_main.prefs.nav!=SHELL_PREFS_NAV_GESTURES)return;
 	indev=lv_indev_active();
 	if(code==LV_EVENT_PRESSED){

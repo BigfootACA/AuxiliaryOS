@@ -86,6 +86,10 @@ static void test_mobile_navigation(void){
 		&navigation,true,1000,&action
 	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_CLOSE,
 		"a later Recents tap closes the task switcher");
+	check(desktop_shell_mobile_navigation_empty_tap(true,true)&&
+		!desktop_shell_mobile_navigation_empty_tap(true,false)&&
+		!desktop_shell_mobile_navigation_empty_tap(false,true),
+		"an empty task-switcher tap dismisses only the background");
 }
 
 static void test_axis_navigation(void){

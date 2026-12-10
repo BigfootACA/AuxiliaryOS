@@ -25,4 +25,9 @@ extern int desktop_shell_mobile_navigation_recents_tap(
 	uint64_t now_ms, desktop_shell_mobile_recents_action *action
 );
 
+/* An empty part of the task switcher dismisses it; cards keep their action. */
+extern bool desktop_shell_mobile_navigation_empty_tap(
+	bool recents_open, bool target_is_workspace
+);
+
 #endif
