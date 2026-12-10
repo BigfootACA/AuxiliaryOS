@@ -33,6 +33,8 @@ static int mm_self_test(void){
 		test_shared_file_mapping();
 		test_shared_backend_size_sleep();
 		test_user_access_unmap_race();
+		test_truncate_unmap_close_race();
+		test_nofault_file_map_race();
 		test_file_mapping_invalidation();
 		test_file_mapping_fork_invalidation();
 		test_managed_file_mapping();
@@ -78,6 +80,8 @@ static int mm_self_test(void){
 	test_external_file_mapping();
 	test_shared_backend_size_sleep();
 	test_user_access_unmap_race();
+	test_truncate_unmap_close_race();
+	test_nofault_file_map_race();
 	test_file_mapping_invalidation();
 	test_file_mapping_fork_invalidation();
 	test_managed_file_mapping();

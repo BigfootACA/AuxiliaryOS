@@ -20,6 +20,8 @@ static completion*user_access_unlocked;
 static completion*user_access_resume;
 static completion*user_page_map_entered;
 static completion*user_page_map_resume;
+static completion*nofault_map_entered;
+static completion*nofault_map_resume;
 static bool *nofault_lock_probe;
 void mm_user_access_test_set_hooks(completion*unlocked,completion*resume){
 	user_access_unlocked=unlocked;
@@ -28,6 +30,10 @@ void mm_user_access_test_set_hooks(completion*unlocked,completion*resume){
 void mm_user_page_test_set_map_hooks(completion*entered,completion*resume){
 	user_page_map_entered=entered;
 	user_page_map_resume=resume;
+}
+void mm_nofault_test_set_map_hooks(completion*entered,completion*resume){
+	nofault_map_entered=entered;
+	nofault_map_resume=resume;
 }
 void mm_nofault_test_set_lock_probe(bool*held){
 	nofault_lock_probe=held;
@@ -725,6 +731,18 @@ static bool user_page_needs_file_map(const vm_area*a){
 		(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing)));
 }
 
+static bool file_source_matches_locked(mm_struct*mm,uintn_t va,uintptr_t source){
+	table_desc*d;
+	uint8_t level;
+	uintn_t phys;
+	if(!source)return false;
+	phys=mm_virt_to_phys(source);
+	if(phys==UINTN_MAX)return false;
+	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
+	return d&&d->valid&&level==MMU_LAST_LEVEL&&
+		ADDR_FROM_PAGE(d->page)==round_down(phys,PAGE_SIZE);
+}
+
 static int user_file_map_length(
 	file*backing,off_t offset,size_t maximum,size_t*length
 ){
@@ -831,8 +849,9 @@ int mm_user_page_kaddr(
 			size_t length=MIN(PAGE_SIZE,(size_t)(area_end-va));
 			spinlock_unlock(&mm->lock);
 			uintptr_t source=0;
+			page*held=NULL;
 			r=user_file_map_length(backing,offset,length,&length);
-			if(!r)r=file_map(backing,&source,offset,length,write?FILE_WRITE:FILE_READ);
+			if(!r)r=file_map_ref(backing,&source,offset,length,write?FILE_WRITE:FILE_READ,&held);
 #ifdef CONFIG_MM_SELFTEST
 			if(user_page_map_entered){
 				complete(user_page_map_entered);
@@ -845,12 +864,15 @@ int mm_user_page_kaddr(
 			if(!r&&a&&a->backing==backing&&a->start==area_start&&
 				a->end==area_end&&a->offset==area_offset&&
 				a->prot==area_prot&&a->flags==area_flags&&
-				mm->map_generation==generation&&page_present_locked(mm,va)){
+				mm->map_generation==generation&&
+				file_source_matches_locked(mm,va,source)){
+				if(held&&page_ref_dec(held)==0)free_page(held);
 				*out=(void*)source;
 				file_unref(backing);
 				return 0;
 			}
 			spinlock_unlock(&mm->lock);
+			if(held&&page_ref_dec(held)==0)free_page(held);
 			file_unref(backing);
 			if(!r)r=EAGAIN;
 			if(r==EAGAIN)continue;
@@ -971,12 +993,78 @@ int mm_copy_from_user_nofault_locked(
 }
 
 int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	table_desc*d;
+	uint8_t level;
+	void*k;
 	int r;
-	if(unlikely(!mm))RET(EINVAL);
+	if(unlikely(!mm||!dst))RET(EINVAL);
+	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
+	if(unlikely(src+len<src))RET(EFAULT);
 	spinlock_lock(&mm->lock);
-	r=mm_copy_from_user_nofault_locked(mm,dst,src,len);
+	while(done<len){
+#ifdef CONFIG_MM_SELFTEST
+		if(done&&nofault_lock_probe)
+			*nofault_lock_probe=spinlock_locked(&mm->lock);
+#endif
+		a=find_area_locked(mm,src+done);
+		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		if(user_page_needs_file_map(a)){
+			file*backing=file_ref(a->backing);
+			uintn_t va=round_down(src+done,PAGE_SIZE);
+			uintn_t area_start=a->start,area_end=a->end;
+			off_t area_offset=a->offset;
+			uint32_t area_prot=a->prot,area_flags=a->flags;
+			uint64_t generation=mm->map_generation;
+			off_t offset=area_offset+(off_t)(va-area_start);
+			size_t length=MIN(PAGE_SIZE,(size_t)(area_end-va));
+			spinlock_unlock(&mm->lock);
+			uintptr_t source=0;
+			page*held=NULL;
+			r=user_file_map_length(backing,offset,length,&length);
+			if(!r)r=file_map_ref(backing,&source,offset,length,FILE_READ,&held);
+#ifdef CONFIG_MM_SELFTEST
+			if(nofault_map_entered){
+				complete(nofault_map_entered);
+				if(nofault_map_resume)
+					(void)wait_for_completion_uninterruptible(nofault_map_resume);
+			}
+#endif
+			spinlock_lock(&mm->lock);
+			a=find_area_locked(mm,src+done);
+			bool valid=!r&&a&&a->backing==backing&&a->start==area_start&&
+				a->end==area_end&&a->offset==area_offset&&a->prot==area_prot&&
+				a->flags==area_flags&&mm->map_generation==generation&&
+				file_source_matches_locked(mm,va,source);
+			if(!valid){
+				spinlock_unlock(&mm->lock);
+				if(held&&page_ref_dec(held)==0)free_page(held);
+				file_unref(backing);
+				RET(r?EFAULT:EAGAIN);
+			}
+			chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
+			memcpy(dst+done,(void*)source+((src+done)%PAGE_SIZE),chunk);
+			if(held&&page_ref_dec(held)==0)free_page(held);
+			file_unref(backing);
+			done+=chunk;
+			continue;
+		}
+		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
+		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
+			spinlock_unlock(&mm->lock);
+			RET(EAGAIN);
+		}
+		k=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
+		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
+		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
+		done+=chunk;
+	}
 	spinlock_unlock(&mm->lock);
-	return r;
+	return 0;
 }
 
 int mm_fault_in_user(mm_struct*mm,uintn_t addr,bool write){

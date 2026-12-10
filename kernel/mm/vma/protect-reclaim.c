@@ -109,6 +109,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 finish:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	if(unlikely(r!=0))RET(r);
 	/*
 	* Linux reports ENOMEM when the range is not mapped at all. Returning
@@ -241,6 +242,7 @@ uintn_t mm_remap_area(
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	free(destination);
 	free(prepared);
 	return addr;

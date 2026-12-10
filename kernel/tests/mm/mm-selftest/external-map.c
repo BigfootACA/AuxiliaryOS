@@ -8,6 +8,10 @@ struct external_mapping{
 	mm_struct*mm;
 	size_t size;
 	bool map_locked;
+	mutex close_lock;
+	mutex sb_lock;
+	bool close_takes_sb;
+	volatile bool close_entered;
 };
 
 static int external_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag access){
@@ -30,9 +34,22 @@ static int external_size(file*fo,size_t*size){
 }
 
 static int external_close(file*fo){
-	(void)fo;
+	struct external_mapping*storage=fo->private;
+	if(storage){
+		storage->close_entered=true;
+		if(storage->close_takes_sb)mutex_lock(&storage->sb_lock);
+		mutex_lock(&storage->close_lock);
+	}
 	might_sleep();
+	if(storage){
+		mutex_unlock(&storage->close_lock);
+		if(storage->close_takes_sb)mutex_unlock(&storage->sb_lock);
+	}
 	return 0;
+}
+
+static bool external_mapping_match(const file*fo,const void*data){
+	return fo==data;
 }
 
 static const file_operations external_ops={
@@ -68,6 +85,7 @@ void test_external_file_mapping(void){
 	uint8_t*nofault=NULL;
 	bool nofault_locked=false;
 	unsigned warnings=might_sleep_warning_count();
+	mutex_init(&storage.close_lock,"external-map-close");
 	for(size_t i=0;i<2;i++){
 		storage.blocks[i]=alloc_pages(2);
 		if(!storage.blocks[i])goto out;
@@ -165,12 +183,12 @@ out:
 struct user_access_race{
 	mm_struct*mm;
 	uintn_t address;
+	uint8_t value;
 };
 
 static int user_access_race_worker(void*arg){
 	struct user_access_race*r=arg;
-	uint8_t value=0;
-	return mm_copy_from_user(r->mm,&value,r->address,1);
+	return mm_copy_from_user(r->mm,&r->value,r->address,1);
 }
 
 void test_user_access_unmap_race(void){
@@ -185,10 +203,12 @@ void test_user_access_unmap_race(void){
 	mm_struct*mm=NULL;
 	task*worker=NULL;
 	task*map_worker=NULL;
+	page*old_block=NULL,*replacement=NULL;
 	int worker_code=0;
 	int map_code=0;
 	uintn_t base=0x3e200000;
 	unsigned warnings=might_sleep_warning_count();
+	mutex_init(&storage.close_lock,"external-map-close-race");
 	if(!(storage.blocks[0]=alloc_pages(1))||!(fo=file_new())||!(mm=mm_new())){
 		check(false,"create the user-access unmap race fixture");
 		goto out;
@@ -247,16 +267,28 @@ void test_user_access_unmap_race(void){
 	}
 	check(!selftest_completion_wait(&map_entered,"file map drops mm lock",
 		__FILE__,__LINE__),"pause after mapping a PFNMAP page");
-	check(!mm_unmap_area(mm,base,PAGE_SIZE),
-		"unmap the PFNMAP VMA while its file ref is temporary");
-	file_unref(map_file);
-	map_file=NULL;
+	old_block=storage.blocks[0];
+	replacement=alloc_pages(1);
+	if(replacement){
+		memset(page_to_virt(replacement),0,2*PAGE_SIZE);
+		((uint8_t*)page_to_virt(replacement))[0]=0x73;
+		storage.blocks[0]=replacement;
+		check(mm_invalidate_file_mappings(external_mapping_match,map_file)==1,
+			"invalidate the raced external file PTE");
+		mm_user_page_test_set_map_hooks(NULL,NULL);
+		check(!mm_fault_in_user(mm,base,false),
+			"refault the external mapping after invalidation");
+	}else check(false,"allocate the replacement external page");
 	complete(&map_release);
 	mm_user_page_test_set_map_hooks(NULL,NULL);
-	check(!task_join(map_worker,&map_code)&&map_code!=0&&
+	check(!task_join(map_worker,&map_code)&&!map_code&&race.value==0x73&&
 		might_sleep_warning_count()==warnings,
-		"raced file close never sleeps under mm->lock");
+		"raced file mapping uses the live PTE after refault");
 	map_worker=NULL;
+	check(!mm_unmap_area(mm,base,PAGE_SIZE),
+		"unmap the PFNMAP VMA after the source race");
+	file_unref(map_file);
+	map_file=NULL;
 out:
 	mm_user_access_test_set_hooks(NULL,NULL);
 	mm_user_page_test_set_map_hooks(NULL,NULL);
@@ -274,4 +306,240 @@ out:
 	if(map_file)file_unref(map_file);
 	if(fo)file_unref(fo);
 	if(storage.blocks[0])free_pages(storage.blocks[0],1);
+	if(old_block&&old_block!=storage.blocks[0])free_pages(old_block,1);
+}
+
+struct truncate_unmap_race{
+	mm_struct*mm;
+	struct address_space*mapping;
+	struct external_mapping*storage;
+	uintn_t address;
+	int unmap_result;
+	int truncate_result;
+	bool consumer_acquired;
+	bool consumer_done;
+	completion sb_entered;
+	completion consumer_go;
+};
+
+static int truncate_unmap_worker(void*arg){
+	struct truncate_unmap_race*r=arg;
+	r->unmap_result=mm_unmap_area(r->mm,r->address,PAGE_SIZE);
+	return r->unmap_result;
+}
+
+static int truncate_mapping_worker(void*arg){
+	struct truncate_unmap_race*r=arg;
+	r->truncate_result=filemap_truncate(r->mapping,0);
+	return r->truncate_result;
+}
+
+static int truncate_mm_consumer(void*arg){
+	struct truncate_unmap_race*r=arg;
+	mutex_lock(&r->storage->sb_lock);
+	complete(&r->sb_entered);
+	(void)wait_for_completion_uninterruptible(&r->consumer_go);
+	for(unsigned i=0;i<256;i++){
+		if(!spinlock_trylock(&r->mm->lock)){
+			r->consumer_acquired=true;
+			spinlock_unlock(&r->mm->lock);
+			break;
+		}
+		task_yield();
+	}
+	r->consumer_done=true;
+	mutex_unlock(&r->storage->sb_lock);
+	return r->consumer_acquired?0:EAGAIN;
+}
+
+void test_truncate_unmap_close_race(void){
+	struct external_mapping storage={0};
+	struct truncate_unmap_race race={0};
+	file*fo=NULL;
+	mm_struct*mm=NULL;
+	task*unmap_task=NULL,*truncate_task=NULL,*consumer_task=NULL;
+	uintn_t base=0x3e240000;
+	bool close_seen=false,truncate_done=false,close_held=false;
+	mutex_init(&storage.close_lock,"truncate-unmap-close");
+	mutex_init(&storage.sb_lock,"truncate-unmap-sb");
+	if(!(storage.blocks[0]=alloc_pages(1))||!(fo=file_new())||!(mm=mm_new())){
+		check(false,"create the truncate-munmap race fixture");
+		goto out;
+	}
+	memset(page_to_virt(storage.blocks[0]),0x55,PAGE_SIZE);
+	storage.size=PAGE_SIZE;
+	storage.close_takes_sb=true;
+	filemap_init(&storage.mapping,NULL,PAGE_SIZE);
+	fo->type=FILE_CHAR,fo->flags=FILE_RW,fo->ops=&external_ops;
+	fo->f_mapping=&storage.mapping;
+	fo->private=&storage;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)!=0||
+		mm_fault_in_user(mm,base,false)!=0){
+		check(false,"map the truncate-munmap race fixture");
+		goto out;
+	}
+	race.mm=mm,race.mapping=&storage.mapping,race.storage=&storage,
+		race.address=base;
+	completion_init(&race.sb_entered,"truncate-unmap-sb-entered");
+	completion_init(&race.consumer_go,"truncate-unmap-consumer-go");
+	/* Leave only the VMA reference, so its deferred drop reaches close. */
+	file_unref(fo);
+	fo=NULL;
+	mutex_lock(&storage.close_lock);
+	close_held=true;
+	consumer_task=task_create_kernel_ex("truncate-mm-consumer",
+		truncate_mm_consumer,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!consumer_task||task_start(consumer_task)!=0){
+		check(false,"start the truncate mm-lock consumer");
+		goto release;
+	}
+	check(!selftest_completion_wait(&race.sb_entered,
+		"truncate consumer takes the superblock lock",__FILE__,__LINE__),
+		"start the truncate consumer before munmap");
+	unmap_task=task_create_kernel_ex("truncate-unmap",truncate_unmap_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!unmap_task||task_start(unmap_task)!=0){
+		check(false,"start the munmap half of the truncate race");
+		goto release;
+	}
+	for(unsigned i=0;i<256&&!storage.close_entered;i++)task_yield();
+	close_seen=storage.close_entered;
+	truncate_task=task_create_kernel_ex("truncate-mapping",truncate_mapping_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!truncate_task||task_start(truncate_task)!=0){
+		check(false,"start the truncate half of the truncate race");
+		goto release;
+	}
+	for(unsigned i=0;i<256&&!truncate_done;i++){
+		truncate_done=race.truncate_result==0;
+		if(!truncate_done)task_yield();
+	}
+	complete(&race.consumer_go);
+	if(consumer_task){
+		int consumer_result=-1;
+		(void)task_join(consumer_task,&consumer_result);
+		consumer_task=NULL;
+		check(!consumer_result&&race.consumer_done&&race.consumer_acquired,
+			"superblock consumer acquires mm lock while munmap close waits");
+	}
+	check(close_seen&&truncate_done,
+		"truncate completes while munmap close is blocked");
+release:
+	mutex_unlock(&storage.close_lock);
+	close_held=false;
+	if(unmap_task){
+		(void)task_join(unmap_task,NULL);
+		unmap_task=NULL;
+	}
+	if(truncate_task){
+		(void)task_join(truncate_task,NULL);
+		truncate_task=NULL;
+	}
+out:
+	if(close_held)mutex_unlock(&storage.close_lock);
+	if(consumer_task){
+		complete(&race.consumer_go);
+		if(consumer_task->state!=TASK_NEW)(void)task_join(consumer_task,NULL);
+		else task_free(consumer_task);
+	}
+	if(unmap_task){
+		if(unmap_task->state!=TASK_NEW)(void)task_join(unmap_task,NULL);
+		else task_free(unmap_task);
+	}
+	if(truncate_task){
+		if(truncate_task->state!=TASK_NEW)(void)task_join(truncate_task,NULL);
+		else task_free(truncate_task);
+	}
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	if(storage.blocks[0])free_pages(storage.blocks[0],1);
+}
+
+struct nofault_file_race{
+	mm_struct*mm;
+	uintn_t address;
+	uint8_t*data;
+	int result;
+};
+
+static int nofault_file_worker(void*arg){
+	struct nofault_file_race*r=arg;
+	r->result=mm_copy_from_user_nofault(r->mm,r->data,r->address,2*PAGE_SIZE);
+	return r->result;
+}
+
+void test_nofault_file_map_race(void){
+	struct external_mapping storage={0};
+	struct nofault_file_race race={0};
+	completion entered=completion_initiator("nofault-file-map");
+	completion release=completion_initiator("nofault-file-release");
+	file*fo=NULL;
+	mm_struct*mm=NULL;
+	task*worker=NULL;
+	page*old_block=NULL,*replacement=NULL;
+	uintn_t base=0x3e260000;
+	mutex_init(&storage.close_lock,"nofault-file-close");
+	if(!(race.data=malloc(2*PAGE_SIZE))||!(storage.blocks[0]=alloc_pages(2))||
+		!(fo=file_new())||!(mm=mm_new())){
+		check(false,"create the nofault file-map race fixture");
+		goto out;
+	}
+	memset(page_to_virt(storage.blocks[0]),0x41,4*PAGE_SIZE);
+	memset((uint8_t*)page_to_virt(storage.blocks[0])+PAGE_SIZE,0x42,PAGE_SIZE);
+	storage.size=2*PAGE_SIZE;
+	filemap_init(&storage.mapping,NULL,storage.size);
+	fo->type=FILE_CHAR,fo->flags=FILE_RW,fo->ops=&external_ops;
+	fo->f_mapping=&storage.mapping;
+	fo->private=&storage;
+	if(mm_map_area(mm,base,2*PAGE_SIZE,VM_READ,VM_SHARED,fo,0)!=0||
+		mm_fault_in_user(mm,base,false)!=0||
+		mm_fault_in_user(mm,base+PAGE_SIZE,false)!=0){
+		check(false,"map the nofault file-map race fixture");
+		goto out;
+	}
+	race.mm=mm,race.address=base;
+	mm_nofault_test_set_map_hooks(&entered,&release);
+	worker=task_create_kernel_ex("nofault-file-map",nofault_file_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		check(false,"start the nofault file-map worker");
+		goto out;
+	}
+	check(!selftest_completion_wait(&entered,"nofault map drops mm lock",
+		__FILE__,__LINE__),"pause the nofault file-map source");
+	replacement=alloc_pages(2);
+	if(replacement){
+		memset(page_to_virt(replacement),0x73,4*PAGE_SIZE);
+		memset((uint8_t*)page_to_virt(replacement)+PAGE_SIZE,0x42,PAGE_SIZE);
+		old_block=storage.blocks[0];
+		storage.blocks[0]=replacement;
+		check(mm_invalidate_file_mappings(external_mapping_match,fo)==1,
+			"invalidate the nofault file PTEs");
+		check(!mm_fault_in_user(mm,base,false)&&
+			!mm_fault_in_user(mm,base+PAGE_SIZE,false),
+			"refault both nofault file pages");
+	}else check(false,"allocate the nofault replacement page");
+	complete(&release);
+	mm_nofault_test_set_map_hooks(NULL,NULL);
+	if(worker){
+		check(!task_join(worker,NULL)&&race.result==EAGAIN,
+			"nofault rejects a replaced source instead of copying stale data");
+		worker=NULL;
+	}
+	memset(race.data,0,sizeof(race.data));
+	check(!mm_copy_from_user_nofault(mm,race.data,base,2*PAGE_SIZE)&&
+		race.data[0]==0x73&&race.data[PAGE_SIZE]==0x42,
+		"nofault copies the refaulted file pages");
+out:
+	mm_nofault_test_set_map_hooks(NULL,NULL);
+	if(worker){
+		complete(&release);
+		if(worker->state!=TASK_NEW)(void)task_join(worker,NULL);
+		else task_free(worker);
+	}
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	if(storage.blocks[0])free_pages(storage.blocks[0],2);
+	if(old_block)free_pages(old_block,2);
+	free(race.data);
 }

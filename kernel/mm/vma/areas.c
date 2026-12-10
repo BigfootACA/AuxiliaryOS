@@ -377,10 +377,26 @@ void unmap_file_area_locked(
 static void free_area(mm_struct*mm,vm_area*a){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);
-	if(a->backing)file_unref(a->backing);
 	mempolicy_put(a->mempolicy);
 	mm_pinned_unref(a->pinned);
-	free(a);
+	/* A final file reference may run a blocking close callback. */
+	list_obj_add(&mm->deferred_areas,&a->node);
+}
+
+void mm_flush_deferred_areas(mm_struct*mm){
+	list*l,*next,*deferred;
+	if(!mm)return;
+	spinlock_lock(&mm->lock);
+	deferred=mm->deferred_areas;
+	mm->deferred_areas=NULL;
+	spinlock_unlock(&mm->lock);
+	for(l=list_first(deferred);l;l=next){
+		next=list_next(l);
+		container_val(a,l,vm_area,node);
+		list_obj_strip(&deferred,&a->node);
+		if(a->backing)file_unref(a->backing);
+		free(a);
+	}
 }
 
 #define CACHE_AREAS_INITIAL 64U
@@ -493,6 +509,7 @@ void mm_unref(mm_struct*mm){
 	mmu_table*root=mm->root;
 	mm->root=NULL;
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	/*
 	* Every leaf mapping is gone, so this only reclaims the tables
 	* themselves. The hardware root level is architecture-defined.
@@ -663,6 +680,7 @@ uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 	}
 done:
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	if(area)free(area);
 	if(populate)(void)mm_populate_area(mm,old,want-old);
 	return want;
@@ -711,6 +729,7 @@ int mm_map_area(
 		mm_notify_end_locked(&range);
 	}
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	if(error){
 		if(a->backing)file_unref(a->backing);
 		free(a);
@@ -802,6 +821,7 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	if(!r)mm->map_generation++;
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	return r;
 }
 
@@ -852,6 +872,7 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 		l=next;
 	}
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	return r;
 }
 
@@ -883,6 +904,7 @@ int mm_discard_area(mm_struct*mm,uintn_t start,size_t len){
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	return r;
 }
 
@@ -1079,6 +1101,7 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	free(prepared);
 	return r;
 }

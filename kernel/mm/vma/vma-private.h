@@ -66,6 +66,7 @@ extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
 extern int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern void remove_area_locked(mm_struct*mm,vm_area*area);
+extern void mm_flush_deferred_areas(mm_struct*mm);
 /* Translation cache regions are single pages in mm->cache_areas, not in the
  * sorted list. The caller grows the table first: inserting never allocates. */
 extern vm_area*find_cache_area_locked(mm_struct*mm,uintn_t address);
@@ -81,6 +82,7 @@ extern int mm_user_page_kaddr(mm_struct*mm,uintn_t address,bool write,void**out)
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_user_access_test_set_hooks(completion*unlocked,completion*resume);
 extern void mm_user_page_test_set_map_hooks(completion*entered,completion*resume);
+extern void mm_nofault_test_set_map_hooks(completion*entered,completion*resume);
 extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
 extern bool mm_object_get(mm_struct*mm);

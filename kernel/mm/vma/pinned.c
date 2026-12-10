@@ -182,11 +182,13 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	for(size_t off=0;off<size;off+=PAGE_SIZE)arch_flush_tlb_after_map(address+off);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	return 0;
 fail:
 	for(size_t off=0;off<mapped;off+=PAGE_SIZE)mmu_unmap_virt(mm->root,address+off,PAGE_SIZE);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	mm_flush_deferred_areas(mm);
 	mm_pinned_unref(a->pinned);
 	free(a);
 	return r;

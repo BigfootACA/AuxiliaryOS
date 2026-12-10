@@ -165,6 +165,8 @@ struct mm_struct{
 	hashmap cache_areas;
 	/* Pointer hints only, under lock; bounds/protection remain live. */
 	vm_area*lookup_areas[2];
+	/* Areas whose backing references must be dropped after releasing lock. */
+	list*deferred_areas;
 	spinlock lock;
 	/* Serializes exec commits among threads sharing this address space. */
 	mutex exec_lock;
