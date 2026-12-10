@@ -110,6 +110,10 @@ static void assistive_announce_quiet(void*opaque,const char*line){
 	(void)line;
 }
 
+static bool assistive_transient_error(int error){
+	return error==EAGAIN||error==ETIMEDOUT||error==ECANCELED;
+}
+
 static bool assistive_has_role(const char*role){
 	FILE*status=fopen("/proc/self/status","r");
 	char line[256];
@@ -180,18 +184,28 @@ int assistive_applet_main(int argc,char**argv){
 		assistive_consumer_close(&assistive_main);
 		return 1;
 	}
-	if(assistive_consumer_dump(&assistive_main)<0){
-		fprintf(stderr,"assistive: accessibility dump: %s\n",strerror(errno));
-		assistive_log_identity();
-		assistive_consumer_close(&assistive_main);
-		return 1;
+	for(;;){
+		if(assistive_consumer_dump(&assistive_main)==0)break;
+		if(!assistive_transient_error(errno)||assistive_stopping){
+			fprintf(stderr,"assistive: accessibility dump: %s\n",strerror(errno));
+			assistive_log_identity();
+			assistive_consumer_close(&assistive_main);
+			return assistive_stopping?0:1;
+		}
+		if(assistive_consumer_poll(&assistive_main,250)<0&&
+			!assistive_transient_error(errno)){
+			fprintf(stderr,"assistive: %s\n",strerror(errno));
+			assistive_consumer_close(&assistive_main);
+			return 1;
+		}
 	}
 	result=0;
 	if(!once)while(!assistive_stopping&&!assistive_main.stop){
 		if(assistive_dump_requested){
-			assistive_dump_requested=0;
-			if(assistive_consumer_claim(&assistive_main)<0||
-				assistive_consumer_dump(&assistive_main)<0){
+			if(assistive_consumer_dump(&assistive_main)==0)
+				assistive_dump_requested=0;
+			else if(!assistive_transient_error(errno)){
+				assistive_dump_requested=0;
 				fprintf(stderr,"assistive: %s\n",strerror(errno));
 				result=1;
 				break;

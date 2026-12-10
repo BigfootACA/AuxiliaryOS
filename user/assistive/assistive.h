@@ -16,6 +16,8 @@ extern "C"{
 typedef struct assistive_consumer assistive_consumer;
 typedef void(*assistive_announce_fn)(void*opaque,const char*line);
 
+#define ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT 8U
+
 struct assistive_consumer{
 	gui_window_client client;
 	assistive_announce_fn announce;
@@ -32,8 +34,10 @@ struct assistive_consumer{
 	uint32_t spoken_window;
 	uint64_t spoken_node;
 	uint64_t spoken_hash;
+	struct window_event pending_event;
 	bool claimed;
 	bool stop;
+	bool pending_event_valid;
 };
 
 extern void assistive_consumer_init(assistive_consumer*consumer);

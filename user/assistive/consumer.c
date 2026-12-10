@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 
 static const char*assistive_role_name(uint32_t role){
 	static const char*const names[WINDOW_ACCESSIBILITY_ROLE_COUNT]={
@@ -162,10 +163,11 @@ static int assistive_node_hash(
 
 static int assistive_read_window(
 	assistive_consumer*consumer,uint32_t window_id,uint64_t window_generation,
-	uint64_t generation,
+	uint64_t generation,bool follow_snapshot,
 	gui_window_accessibility_read*result
 ){
 	int saved;
+	unsigned attempts=0;
 
 	if(assistive_ensure_buffers(consumer)<0)return -1;
 	for(;;){
@@ -176,9 +178,45 @@ static int assistive_read_window(
 			consumer->text_capacity,result
 		)==0)return 0;
 		saved=errno;
-			if(saved==EAGAIN&&result->generation&&result->generation!=generation){
-			generation=result->generation;
-			continue;
+		if(saved==EAGAIN){
+			bool retry=false;
+			if(result->generation&&result->generation!=generation){
+				if(!follow_snapshot){
+					errno=ESTALE;
+					return -1;
+				}
+				generation=result->generation;
+				retry=true;
+			}
+			if(result->window_generation&&
+				result->window_generation!=window_generation){
+				window_generation=result->window_generation;
+				retry=true;
+			}
+			if(!retry){
+				gui_window_accessibility_window window;
+				if(gui_window_client_accessibility_window(
+					&consumer->client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,
+					window_id,0,&window
+				)<0)return -1;
+				if(window.snapshot_generation!=generation&&!follow_snapshot){
+					errno=ESTALE;
+					return -1;
+				}
+				if(window.generation!=window_generation||
+					window.snapshot_generation!=generation){
+					window_generation=window.generation;
+					generation=window.snapshot_generation;
+					retry=true;
+				}
+			}
+			if(retry){
+				if(attempts++>=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT){
+					errno=EAGAIN;
+					return -1;
+				}
+				continue;
+			}
 		}
 		if(saved==ENOSPC){
 			errno=ENOSPC;
@@ -205,7 +243,7 @@ static int assistive_dump_window(
 	assistive_say(consumer,line);
 	if(!window->snapshot_generation||!window->node_count)return 0;
 	if(assistive_read_window(
-		consumer,window->id,window->generation,window->snapshot_generation,&read
+		consumer,window->id,window->generation,window->snapshot_generation,true,&read
 	)<0){
 		snprintf(
 			line,sizeof(line),"window %u read failed: %s",
@@ -268,6 +306,7 @@ int assistive_consumer_close(assistive_consumer*consumer){
 	free(consumer->nodes);
 	free(consumer->text);
 	free(consumer->announcement);
+	consumer->pending_event_valid=false;
 	consumer->nodes=NULL;
 	consumer->text=NULL;
 	consumer->announcement=NULL;
@@ -307,20 +346,35 @@ int assistive_consumer_dump(assistive_consumer*consumer){
 	gui_window_accessibility_status owner;
 	gui_window_accessibility_window window;
 	uint32_t index;
-	int result=0;
+	int result;
+	unsigned attempts=0;
 
 	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
-	if(gui_window_client_accessibility_status(&consumer->client,&owner)<0)return -1;
-	for(index=0;index<owner.window_count;index++){
-		if(gui_window_client_accessibility_window(
-			&consumer->client,0,index,0,owner.generation,&window
-		)<0){
-			result=-1;
-			continue;
+	for(;;){
+		bool retry=false;
+		result=0;
+		if(gui_window_client_accessibility_status(&consumer->client,&owner)<0)return -1;
+		for(index=0;index<owner.window_count;index++){
+			if(gui_window_client_accessibility_window(
+				&consumer->client,0,index,0,owner.generation,&window
+			)<0){
+				if(errno==EAGAIN){retry=true;break;}
+				if(errno==ENOENT)continue;
+				result=-1;
+				continue;
+			}
+			if(assistive_dump_window(consumer,&window)<0){
+				if(errno==EAGAIN){retry=true;break;}
+				if(errno==ENOENT)continue;
+				result=-1;
+			}
 		}
-		if(assistive_dump_window(consumer,&window)<0)result=-1;
+		if(!retry)return result;
+		if(attempts++>=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT){
+			errno=EAGAIN;
+			return -1;
+		}
 	}
-	return result;
 }
 
 int assistive_consumer_handle_event(
@@ -344,15 +398,35 @@ int assistive_consumer_handle_event(
 		);
 		assistive_say(consumer,line);
 	}
-	if(a11y->change==WINDOW_ACCESSIBILITY_CHANGE_REMOVED||
-		!a11y->snapshot_generation)return 0;
+	if(a11y->change==WINDOW_ACCESSIBILITY_CHANGE_REMOVED){
+		if(consumer->spoken_window==event->window_id)
+			consumer->spoken_window=consumer->spoken_node=consumer->spoken_hash=0;
+		return 0;
+	}
+	if(!a11y->snapshot_generation)return 0;
 	if(gui_window_client_accessibility_window(
 		&consumer->client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,event->window_id,
 		a11y->generation,&window
-	)<0)return -1;
+	)<0){
+		if(errno==ENOENT)return 0;
+		if(errno!=EAGAIN)return -1;
+		if(gui_window_client_accessibility_window(
+			&consumer->client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,event->window_id,
+			0,&window
+		)<0){
+			if(errno==ENOENT)return 0;
+			return -1;
+		}
+	}
+	if(!window.snapshot_generation||
+		window.snapshot_generation!=a11y->snapshot_generation)return 0;
 	if(assistive_read_window(
-		consumer,event->window_id,a11y->generation,a11y->snapshot_generation,&read
-	)<0)return -1;
+		consumer,event->window_id,window.generation,a11y->snapshot_generation,
+		false,&read
+	)<0){
+		if(errno==ENOENT||errno==ESTALE)return 0;
+		return -1;
+	}
 	for(size_t index=0;index<(size_t)read.node_count;index++){
 		const struct window_accessibility_node*node=&consumer->nodes[index];
 		uint64_t hash;
@@ -361,7 +435,7 @@ int assistive_consumer_handle_event(
 		}else{
 			if(assistive_node_hash(node,consumer->text,(size_t)read.text_length,&hash)<0)return -1;
 			/* A clock or a countdown elsewhere in the window updates it; the focus stayed and says the same. */
-			if(node->id!=a11y->node_id&&consumer->spoken_window==event->window_id&&
+			if(consumer->spoken_window==event->window_id&&
 				consumer->spoken_node==node->id&&consumer->spoken_hash==hash)continue;
 			consumer->spoken_window=event->window_id,consumer->spoken_node=node->id;
 			consumer->spoken_hash=hash;
@@ -400,13 +474,29 @@ int assistive_consumer_activate(
 
 int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms){
 	struct window_event event;
-	int ready;
+	struct timespec delay={0,1000000L};
+	int ready,result,saved;
 
 	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
 	if(consumer->stop){errno=ECANCELED;return -1;}
-	ready=gui_window_client_wait_event(&consumer->client,&event,timeout_ms);
-	if(ready<=0)return ready;
-	return assistive_consumer_handle_event(consumer,&event);
+	if(consumer->pending_event_valid){
+		nanosleep(&delay,NULL);
+		event=consumer->pending_event;
+	}else{
+		ready=gui_window_client_wait_event(&consumer->client,&event,timeout_ms);
+		if(ready<=0)return ready;
+	}
+	result=assistive_consumer_handle_event(consumer,&event);
+	saved=errno;
+	if(result<0&&(saved==EAGAIN||saved==ETIMEDOUT)){
+		consumer->pending_event=event;
+		consumer->pending_event_valid=true;
+		errno=saved;
+		return -1;
+	}
+	consumer->pending_event_valid=false;
+	errno=saved;
+	return result;
 }
 
 void assistive_consumer_request_stop(assistive_consumer*consumer){

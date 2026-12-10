@@ -26,6 +26,9 @@ struct assistive_mock{
 	uint64_t scene_generation;
 	uint64_t snapshot_generation;
 	uint32_t window_id;
+	bool advance_scene_on_window;
+	bool drop_window_event;
+	unsigned churn_scene_reads;
 	struct window_accessibility_node nodes[2];
 	char*text;
 	size_t text_length;
@@ -93,12 +96,15 @@ static int mock_read_answer(assistive_mock*state,ipcbus_view args,gui_window_ans
 	ipcbus_shm_ref node_ref,text_ref;
 	ipcbus_writer*writer;
 	char*text=NULL;
-	int64_t generation=0;
+	int64_t window_generation=0,generation=0;
 	int error=0;
+	if(state->churn_scene_reads)state->scene_generation++,state->churn_scene_reads--;
+	(void)window_fake_arg_int(args,"windowGeneration",&window_generation);
 	(void)window_fake_arg_int(args,"generation",&generation);
 	if(!window_fake_arg_shm(args,"nodes",&node_ref,(void**)&nodes))node_ref.size=0,nodes=NULL;
 	if(!window_fake_arg_shm(args,"text",&text_ref,(void**)&text))text_ref.size=0,text=NULL;
-	if((uint64_t)generation!=state->snapshot_generation)error=EAGAIN;
+	if((uint64_t)window_generation!=state->scene_generation||
+		(uint64_t)generation!=state->snapshot_generation)error=EAGAIN;
 	else if(node_ref.size<sizeof(*nodes)||text_ref.size<state->text_length)error=ENOSPC;
 	else{
 		nodes[0]=state->nodes[0];
@@ -127,6 +133,17 @@ static int mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 	if(!strcmp(method,"AccessibilityRelease")){state->owner=false;return 0;}
 	if(!strcmp(method,"AccessibilityStatus"))return mock_owner_answer(state,answer);
 	if(!strcmp(method,"AccessibilityWindow")){
+		int64_t generation;
+		if(state->drop_window_event){
+			state->drop_window_event=false;
+			errno=ENOENT;
+			return -1;
+		}
+		if(window_fake_arg_int(args,"generation",&generation)&&
+			(uint64_t)generation!=state->scene_generation){
+			errno=EAGAIN;
+			return -1;
+		}
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		mock_put(writer,"index",0);
 		mock_put(writer,"id",state->window_id);
@@ -135,7 +152,12 @@ static int mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 		mock_put(writer,"snapshotGeneration",(int64_t)state->snapshot_generation);
 		mock_put(writer,"nodes",1);
 		mock_put(writer,"textLength",(int64_t)state->text_length);
-		return gui_window_answer_finish(answer);
+		if(gui_window_answer_finish(answer)<0)return -1;
+		if(state->advance_scene_on_window){
+			state->scene_generation++;
+			state->advance_scene_on_window=false;
+		}
+		return 0;
 	}
 	if(!strcmp(method,"AccessibilityRead"))return mock_read_answer(state,args,answer);
 	if(!strcmp(method,"AccessibilityAction")){
@@ -237,6 +259,11 @@ static void test_claim_dump_activate(void){
 		strstr(announcements[1],"window 17")&&
 		strstr(announcements[2],"button focused \"Launch\""),
 		"assistive dump enumerates windows and announces focused controls");
+	mock.scene_generation=5;
+	mock.advance_scene_on_window=true;
+	mock_announcements_clear();
+	check(assistive_consumer_dump(&consumer)==0&&announcement_count>=2,
+		"assistive dump refreshes a stale window generation");
 	check(assistive_consumer_activate(&consumer,17,5,9,7,99)==0&&
 		mock.last_action.node_id==7&&
 		mock.last_action.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE&&
@@ -276,11 +303,57 @@ static void test_claim_dump_activate(void){
 			.text_length=6,
 		},
 	};
+	mock.scene_generation=6;
 	mock_send_event();
 	mock_announcements_clear();
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"Launch"),
-		"assistive poll announces the focused control without protocol metadata");
+		"assistive poll refreshes a stale window generation");
+	mock.event.accessibility.snapshot_generation=8;
+	mock_announcements_clear();
+	consumer.spoken_window=consumer.spoken_node=consumer.spoken_hash=0;
+	mock_send_event();
+	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
+		"assistive drops an event for a superseded accessibility snapshot");
+	mock.event.accessibility.snapshot_generation=9;
+	mock.scene_generation=5;
+	mock.drop_window_event=true;
+	mock_announcements_clear();
+	mock_send_event();
+	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
+		"assistive drops an event for a destroyed window");
+	mock.drop_window_event=true;
+	mock_announcements_clear();
+	check(assistive_consumer_dump(&consumer)==0&&!announcement_count,
+		"assistive drops a destroyed window during a snapshot dump");
+	mock.scene_generation=5;
+	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT *
+		ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT + 1U;
+	mock_announcements_clear(),errno=0;
+	check(assistive_consumer_dump(&consumer)<0&&errno==EAGAIN&&
+		mock.churn_scene_reads,"assistive bounds repeated generation churn");
+	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U;
+	mock.scene_generation=5;
+	mock.event.accessibility.node_id=7;
+	mock_announcements_clear();
+	consumer.spoken_window=consumer.spoken_node=consumer.spoken_hash=0;
+	mock_send_event();
+	check(assistive_consumer_poll(&consumer,0)<0&&errno==EAGAIN&&
+		consumer.pending_event_valid,
+		"assistive retains an event after bounded retry");
+	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
+		strstr(announcements[0],"Launch"),
+		"assistive retries the retained event after generation churn");
+	mock.event.accessibility.snapshot_generation=9;
+	mock.scene_generation=5;
+	mock.churn_scene_reads=0;
+	consumer.spoken_window=consumer.spoken_node=consumer.spoken_hash=0;
+	mock_announcements_clear();
+	mock_send_event();
+	mock_send_event();
+	check(assistive_consumer_poll(&consumer,0)==0&&
+		assistive_consumer_poll(&consumer,0)==0&&announcement_count==1,
+		"assistive suppresses duplicate focus announcements");
 	mock.event.accessibility.node_id=0;
 	mock_send_event();
 	mock_announcements_clear();
