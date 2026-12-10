@@ -285,12 +285,13 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 
 static int linux_boot_copy_fd(int source,char*path,size_t size){
 	char template[]="/run/bootmgrd-kexec-XXXXXX";
-	char buffer[2048];
+	char*buffer=malloc(65536);
 	int target;
-	if(source<0||!path||size<sizeof(template)){errno=EINVAL;return -1;}
-	if((target=mkstemp(template))<0)return -1;
+	if(!buffer){errno=ENOMEM;return -1;}
+	if(source<0||!path||size<sizeof(template)){free(buffer);errno=EINVAL;return -1;}
+	if((target=mkstemp(template))<0){free(buffer);return -1;}
 	for(;;){
-		ssize_t count=read(source,buffer,sizeof(buffer));
+		ssize_t count=read(source,buffer,65536);
 		if(count<0){if(errno==EINTR)continue;goto fail;}
 		if(!count)break;
 		for(ssize_t done=0;done<count;){
@@ -299,11 +300,13 @@ static int linux_boot_copy_fd(int source,char*path,size_t size){
 			done+=written;
 		}
 	}
-	if(close(target)<0){unlink(template);return -1;}
+	if(close(target)<0){int saved=errno;unlink(template);free(buffer);errno=saved;return -1;}
+	free(buffer);
 	strlcpy(path,template,size);
 	return 0;
 fail:
 	{int saved=errno;close(target);unlink(template);errno=saved;}
+	free(buffer);
 	return -1;
 }
 
