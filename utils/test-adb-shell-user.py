@@ -98,6 +98,14 @@ def check_shell_sockets(guest, svc):
           flush=True)
 
 
+def stop_status_service(guest):
+    guest.call("/system/esysmgr", "Stop", {"name": "auxinstall"})
+    guest.until(
+        lambda: guest.call("/system/esysmgr", "Get", {"name": "auxinstall"})[
+            "status"] == "stopped",
+        "auxinstall status service to stop")
+
+
 def check_services(guest, svc, enforcing):
     try:
         check_ids(svc, 2000)
@@ -142,6 +150,7 @@ def check_services(guest, svc, enforcing):
 
         result = shell_v2(svc.service("shell,v2,raw:adb-peer-test check-ids", keep=True))
         assert result == (b"2000 2000 1\n", b"", 0), result
+        stop_status_service(guest)
         guest.command(f"adb-peer-test listen {STATUS_ENDPOINT} 3 >/tmp/adb-peer.log 2>&1 &")
         guest.until(lambda: "ready" in guest.command("cat /tmp/adb-peer.log"),
                     "root abstract fixture to listen")
