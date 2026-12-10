@@ -103,6 +103,14 @@ static bool pop_cqe(media_session*session,aux_media_cqe*out){
 	return true;
 }
 
+static bool wait_cqe(media_session*session,aux_media_cqe*out){
+	for(unsigned i=0;i<1000;i++){
+		if(pop_cqe(session,out))return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
 static bool open_media_session(hdmirx_test_fixture*f,media_session**out,
 	file**ring,mm_struct**mm,file**slot){
 	static uint8_t reply[1024];
@@ -208,7 +216,7 @@ static void test_media_session(void){
 		check(configure_media_session(&f,session,ring,mm,slot),
 			"configure the HDMI capture session and submit a frame");
 		aux_media_cqe frame={0},done={0};
-		bool first=pop_cqe(session,&frame),second=pop_cqe(session,&done);
+		bool first=wait_cqe(session,&frame),second=wait_cqe(session,&done);
 		check(first&&second&&frame.flags==AUX_CQE_FRAME&&frame.slot==64&&
 			!frame.result&&done.flags==AUX_CQE_REQUEST_DONE&&!done.result,
 			"deliver a capture frame through registered media slots");
