@@ -11,8 +11,10 @@
 #include<kernel/core/log.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/task/fd.h>
 #include<kernel/mm/vma.h>
-#include<linux/aux-loop.h>
+#include<kernel/ns/capable.h>
+#include<linux/loop.h>
 #include<stdio.h>
 #include<sys/stat.h>
 #include"loop-private.h"
@@ -32,7 +34,10 @@ typedef struct loop_device{
 	unsigned block;
 	bool used;
 	bool autoclear;
+	bool partscan;
 	bool direct_io;
+	bool registered;
+	char file_name[LO_NAME_SIZE];
 }loop_device;
 
 static mutex loop_lock=mutex_initiator("loop");
@@ -47,9 +52,13 @@ static loop_device*loop_find_locked(const char*name){
 	return NULL;
 }
 
+static int loop_geometry(file*backing,const struct loop_device_config*config,
+	unsigned*block_out,uint64_t*bytes_out);
+
 static int loop_submit(gendisk*d,bio*b){
 	loop_device*loop=d?d->private:NULL;
 	if(unlikely(!loop||!b))RET(EINVAL);
+	if(unlikely(!loop->used||!loop->backing))RET(ENXIO);
 	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	uint64_t offset=loop->offset+b->sector*BLOCK_SECTOR_SIZE;
 	int error=0;
@@ -77,11 +86,181 @@ static int loop_reset(gendisk*d,bool extended_verify){
 }
 
 static void loop_release(gendisk*d);
+static int loop_status64(loop_device*loop,struct loop_info64*info){
+	if(!loop||!info)return EINVAL;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(!loop->used){
+		mutex_unlock(&loop_lock);
+		return ENXIO;
+	}
+	memzero(info,sizeof(*info));
+	info->lo_number=(uint32_t)(loop-loops);
+	info->lo_device=loop->backing?loop->backing->rdev:0;
+	info->lo_inode=loop->backing?loop->backing->ino:0;
+	info->lo_rdevice=loop->backing?loop->backing->rdev:0;
+	info->lo_offset=loop->offset;
+	info->lo_sizelimit=loop->size_limit;
+	info->lo_flags=(loop->disk.read_only?LO_FLAGS_READ_ONLY:0)|
+		(loop->autoclear?LO_FLAGS_AUTOCLEAR:0)|
+		(loop->partscan?LO_FLAGS_PARTSCAN:0)|
+		(loop->direct_io?LO_FLAGS_DIRECT_IO:0);
+	memcpy(info->lo_file_name,loop->file_name,sizeof(info->lo_file_name));
+	mutex_unlock(&loop_lock);
+	return 0;
+}
+
+static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
+	struct loop_device_config config;
+	unsigned block;
+	uint64_t bytes;
+	int r;
+	if(!loop||!info)return EINVAL;
+	if(info->lo_encrypt_type!=LO_CRYPT_NONE||info->lo_encrypt_key_size||
+		(info->lo_flags&~LOOP_CONFIGURE_SETTABLE_FLAGS))return EINVAL;
+	if(info->lo_offset>INT64_MAX||info->lo_sizelimit>INT64_MAX)return EOVERFLOW;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(!loop->used){r=ENXIO;goto out;}
+	if(info->lo_flags&LO_FLAGS_DIRECT_IO){r=EOPNOTSUPP;goto out;}
+	config=(struct loop_device_config){
+		.backing=loop->backing,
+		.offset_bytes=info->lo_offset,
+		.size_limit_bytes=info->lo_sizelimit,
+		.read_only=!!(info->lo_flags&LO_FLAGS_READ_ONLY),
+		.autoclear=!!(info->lo_flags&LO_FLAGS_AUTOCLEAR),
+		.partscan=!!(info->lo_flags&LO_FLAGS_PARTSCAN),
+		.logical_block_bytes=loop->block,
+	};
+	if((r=loop_geometry(loop->backing,&config,&block,&bytes)))goto out;
+	loop->offset=config.offset_bytes;
+	loop->size_limit=config.size_limit_bytes;
+	loop->bytes=bytes;
+	loop->autoclear=config.autoclear;
+	loop->partscan=config.partscan;
+	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
+	loop->disk.logical_block_size=block;
+	loop->disk.physical_block_size=block;
+	loop->disk.read_only=config.read_only;
+	loop->disk.no_partition_scan=!config.partscan;
+	if(info->lo_file_name[0]){
+		memcpy(loop->file_name,info->lo_file_name,sizeof(loop->file_name));
+		loop->file_name[sizeof(loop->file_name)-1]=0;
+	}
+	blk_disk_notify_change(&loop->disk);
+	loop_object_changed(loop->disk.name,"Backing");
+	loop_object_changed(loop->disk.name,"State");
+	if(config.partscan)(void)blk_rescan_partitions(loop?&loop->disk:NULL);
+	r=0;
+out:
+	mutex_unlock(&loop_lock);
+	return r;
+}
+
+static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
+	mm_struct*mm,intn_t*result){
+	loop_device*loop=d?d->private:NULL;
+	struct loop_config config;
+	struct loop_info64 info;
+	file*backing=NULL;
+	int r;
+	if(!loop||!fo||!mm||!result)return EINVAL;
+	if(action==LOOP_SET_FD){
+		if(value>INT_MAX)return EBADF;
+		if(!(backing=fd_get((int)value)))return EBADF;
+		config=(struct loop_config){.fd=(uint32_t)value};
+		memzero(&config.info,sizeof(config.info));
+		config.info.lo_flags=!(fo->flags&FILE_WRITE)?LO_FLAGS_READ_ONLY:0;
+		struct loop_device_config internal={
+			.backing=backing,
+			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY),
+		};
+		r=loop_configure_slot((unsigned)(loop-loops),&internal,NULL,0);
+		file_unref(backing);
+		return r;
+	}
+	if(action==LOOP_CONFIGURE){
+		if(value>UINTN_MAX||mm_copy_from_user(mm,&config,(uintn_t)value,
+			sizeof(config)))return EFAULT;
+		for(size_t i=0;i<ARRAY_SIZE(config.__reserved);i++)
+			if(config.__reserved[i])return EINVAL;
+		if(config.info.lo_encrypt_type!=LO_CRYPT_NONE||
+			config.info.lo_encrypt_key_size||
+			(config.info.lo_flags&~LOOP_CONFIGURE_SETTABLE_FLAGS))return EINVAL;
+		if(config.fd>INT_MAX)return EBADF;
+		if(!(backing=fd_get((int)config.fd)))return EBADF;
+		struct loop_device_config internal={
+			.backing=backing,
+			.offset_bytes=config.info.lo_offset,
+			.size_limit_bytes=config.info.lo_sizelimit,
+			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY)||
+				!(fo->flags&FILE_WRITE),
+			.autoclear=!!(config.info.lo_flags&LO_FLAGS_AUTOCLEAR),
+			.partscan=!!(config.info.lo_flags&LO_FLAGS_PARTSCAN),
+			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO),
+			.logical_block_bytes=config.block_size,
+		};
+		memcpy(internal.file_name,config.info.lo_file_name,
+			sizeof(internal.file_name));
+		r=loop_configure_slot((unsigned)(loop-loops),&internal,NULL,0);
+		file_unref(backing);
+		return r;
+	}
+	if(action==LOOP_CLR_FD){
+		mutex_lock_uninterruptible(&loop_lock);
+		if(!loop->used)r=ENXIO;
+		else loop->autoclear=true,r=0;
+		mutex_unlock(&loop_lock);
+		if(!r)queue_delayed_work(system_wq,&loop_autoclear_work,1);
+		return r;
+	}
+	if(action==LOOP_GET_STATUS64||action==LOOP_GET_STATUS){
+		r=loop_status64(loop,&info);
+		if(r)return r;
+		if(action==LOOP_GET_STATUS64)
+			return mm_copy_to_user(mm,(uintn_t)value,&info,sizeof(info))?EFAULT:0;
+		struct loop_info old={0};
+		old.lo_number=(int)info.lo_number;
+		old.lo_device=(__kernel_old_dev_t)info.lo_device;
+		old.lo_inode=(unsigned long)info.lo_inode;
+		old.lo_rdevice=(__kernel_old_dev_t)info.lo_rdevice;
+		old.lo_offset=(int)info.lo_offset;
+		old.lo_flags=(int)info.lo_flags;
+		memcpy(old.lo_name,info.lo_file_name,sizeof(old.lo_name));
+		return mm_copy_to_user(mm,(uintn_t)value,&old,sizeof(old))?EFAULT:0;
+	}
+	if(action==LOOP_SET_STATUS64||action==LOOP_SET_STATUS){
+		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+		if(value>UINTN_MAX)return EFAULT;
+		if(action==LOOP_SET_STATUS64){
+			if(mm_copy_from_user(mm,&info,(uintn_t)value,sizeof(info)))return EFAULT;
+		}else{
+			struct loop_info old;
+			if(mm_copy_from_user(mm,&old,(uintn_t)value,sizeof(old)))return EFAULT;
+			memzero(&info,sizeof(info));
+			info.lo_number=old.lo_number;
+			info.lo_device=old.lo_device;
+			info.lo_inode=old.lo_inode;
+			info.lo_rdevice=old.lo_rdevice;
+			info.lo_offset=(uint32_t)old.lo_offset;
+			info.lo_flags=old.lo_flags;
+			memcpy(info.lo_file_name,old.lo_name,sizeof(old.lo_name));
+		}
+		return loop_apply_status(loop,&info);
+	}
+	if(action==LOOP_SET_CAPACITY){
+		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+		return loop_resize(loop->disk.name,0);
+	}
+	if(action==LOOP_SET_DIRECT_IO)return EOPNOTSUPP;
+	if(action==LOOP_SET_BLOCK_SIZE||action==LOOP_CHANGE_FD)return EOPNOTSUPP;
+	return ENOTTY;
+}
+
 static const block_device_operations loop_ops={
 	.submit=loop_submit,
 	.flush=loop_flush,
 	.reset=loop_reset,
 	.release=loop_release,
+	.ioctl=loop_ioctl,
 };
 
 static bool iso_name(const char*path){
@@ -94,7 +273,7 @@ static bool loop_block_valid(unsigned block){
 		!(block&(block-1));
 }
 
-static int loop_geometry(file*backing,const struct loop_config*config,
+static int loop_geometry(file*backing,const struct loop_device_config*config,
 	unsigned*block_out,uint64_t*bytes_out){
 	size_t file_size;
 	unsigned block=config->logical_block_bytes;
@@ -120,39 +299,34 @@ static int loop_geometry(file*backing,const struct loop_config*config,
 }
 
 static int loop_configure_locked(unsigned index,
-	const struct loop_config*config,char*name,size_t name_size){
+	const struct loop_device_config*config,char*name,size_t name_size){
 	loop_device*loop=loops+index;
 	unsigned block;
 	uint64_t bytes;
 	int r;
 	if(loop->used)return EBUSY;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
-	memset(loop,0,sizeof(*loop));
-	blk_queue_init(&loop->queue);
 	loop->backing=file_ref(config->backing);
 	loop->offset=config->offset_bytes;
 	loop->bytes=bytes;
 	loop->size_limit=config->size_limit_bytes;
 	loop->block=block;
 	loop->autoclear=config->autoclear;
+	loop->partscan=config->partscan;
 	loop->direct_io=config->direct_io;
-	snprintf(loop->disk.name,sizeof(loop->disk.name),"loop%u",index);
-	/* Partitions take the minors after their disk. */
-	loop->disk.dev=makedev(LOOP_MAJOR,index*256U);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
 	loop->disk.physical_block_size=block;
 	loop->disk.read_only=config->read_only;
-	loop->disk.queue=&loop->queue;
-	loop->disk.ops=&loop_ops;
-	loop->disk.private=loop;
+	loop->disk.no_media=false;
+	loop->disk.no_partition_scan=!config->partscan;
+	memset(loop->file_name,0,sizeof(loop->file_name));
+	if(config->file_name[0])memcpy(loop->file_name,config->file_name,
+		MIN(sizeof(loop->file_name),sizeof(config->file_name)));
+	if(!loop->file_name[0]&&config->backing->name[0])
+		strlcpy(loop->file_name,config->backing->name,sizeof(loop->file_name));
 	loop->used=true;
-	if((r=add_disk(&loop->disk))){
-		loop->used=false;
-		file_unref(loop->backing);
-		loop->backing=NULL;
-		return r;
-	}
+	blk_disk_notify_change(&loop->disk);
 	if(name)strlcpy(name,loop->disk.name,name_size);
 	log_info("%s: offset %llu, %llu bytes, %u-byte sectors%s%s",
 		loop->disk.name,(unsigned long long)loop->offset,
@@ -162,7 +336,7 @@ static int loop_configure_locked(unsigned index,
 	return 0;
 }
 
-int loop_configure(const struct loop_config*config,char*name,size_t name_size){
+int loop_configure(const struct loop_device_config*config,char*name,size_t name_size){
 	unsigned index;
 	int r;
 	if(!config||!config->backing)return EINVAL;
@@ -179,12 +353,15 @@ int loop_configure(const struct loop_config*config,char*name,size_t name_size){
 		return ENOSPC;
 	}
 	r=loop_configure_locked(index,config,name,name_size);
-	if(!r)loop_object_configured(loops[index].disk.name);
+	if(!r){
+		loop_object_configured(loops[index].disk.name);
+		if(config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
+	}
 	mutex_unlock(&loop_lock);
 	return r;
 }
 
-int loop_configure_slot(unsigned index,const struct loop_config*config,
+int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size){
 	int r;
 	if(!config||!config->backing||index>=LOOP_LIMIT)return EINVAL;
@@ -196,18 +373,37 @@ int loop_configure_slot(unsigned index,const struct loop_config*config,
 	   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	mutex_lock_uninterruptible(&loop_lock);
 	r=loop_configure_locked(index,config,name,name_size);
-	if(!r)loop_object_configured(loops[index].disk.name);
+	if(!r){
+		loop_object_configured(loops[index].disk.name);
+		if(config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
+	}
 	mutex_unlock(&loop_lock);
 	return r;
 }
 
 static int loop_detach_locked(loop_device*loop){
-	int r;
 	if(!loop||!loop->used)return ENODEV;
-	if((r=del_disk(&loop->disk)))return r;
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)
+		if(loop->disk.partitions[i])return EBUSY;
+	spinlock_lock(&loop->disk.lifetime_lock);
+	if(loop->disk.openers||loop->disk.in_flight){
+		spinlock_unlock(&loop->disk.lifetime_lock);
+		return EBUSY;
+	}
+	spinlock_unlock(&loop->disk.lifetime_lock);
+	if(blk_claimed(&loop->disk))return EBUSY;
 	file_unref(loop->backing);
 	loop->backing=NULL;
 	loop->used=false;
+	loop->autoclear=false;
+	loop->partscan=false;
+	loop->direct_io=false;
+	memset(loop->file_name,0,sizeof(loop->file_name));
+	loop->disk.capacity=0;
+	loop->disk.read_only=false;
+	loop->disk.no_media=true;
+	loop->disk.no_partition_scan=true;
+	blk_disk_notify_change(&loop->disk);
 	return 0;
 }
 
@@ -226,7 +422,7 @@ int loop_detach(const char*name){
 }
 
 int loop_resize(const char*name,uint64_t size_limit_bytes){
-	struct loop_config config;
+	struct loop_device_config config;
 	loop_device*loop;
 	unsigned block;
 	uint64_t bytes;
@@ -236,11 +432,12 @@ int loop_resize(const char*name,uint64_t size_limit_bytes){
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(loop->disk.partitions[i]){
 		r=EBUSY;goto out;
 	}
-	config=(struct loop_config){
+	config=(struct loop_device_config){
 		.backing=loop->backing,
 		.offset_bytes=loop->offset,
 		.size_limit_bytes=size_limit_bytes,
 		.logical_block_bytes=loop->block,
+		.partscan=loop->partscan,
 	};
 	if((r=loop_geometry(loop->backing,&config,&block,&bytes)))goto out;
 	loop->size_limit=size_limit_bytes;
@@ -282,6 +479,7 @@ int loop_backing_info(const char*name,struct loop_backing_info*out){
 			.size_limit_bytes=loop->size_limit,
 			.read_only=loop->disk.read_only,
 			.autoclear=loop->autoclear,
+			.partscan=loop->partscan,
 			.direct_io=loop->direct_io,
 			.logical_block_bytes=loop->block,
 		};
@@ -320,46 +518,63 @@ static void loop_release(gendisk*d){
 
 static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 	intn_t*result){
-	struct loop_config config;
-	aux_loop_request*request;
-	int error;
-	(void)fo;
-	if(!mm||!result||value>UINTN_MAX)return EFAULT;
+	int index;
+	(void)fo;(void)mm;
+	if(!result)return EINVAL;
 	*result=0;
-	if(command!=AUX_LOOP_ATTACH&&command!=AUX_LOOP_DETACH)return ENOTTY;
-	request=malloc(sizeof(*request));
-	if(!request)return ENOMEM;
-	error=mm_copy_from_user(mm,request,(uintn_t)value,sizeof(*request))?EFAULT:0;
-	if(!error&&request->version!=AUX_LOOP_CONTROL_VERSION)
-		error=EPROTONOSUPPORT;
-	if(!error&&command==AUX_LOOP_DETACH){
-		request->name[sizeof(request->name)-1]=0;
-		error=loop_detach(request->name);
-	}
-	if(!error&&command==AUX_LOOP_ATTACH){
-		file*backing=NULL;
-		request->path[sizeof(request->path)-1]=0;
-		error=file_open(NULL,&backing,request->path,
-			request->flags&AUX_LOOP_READ_ONLY?FILE_READ:FILE_RW);
-		if(!error){
-			config=(struct loop_config){
-				.backing=backing,
-				.read_only=!!(request->flags&AUX_LOOP_READ_ONLY),
-			};
-			error=loop_configure(&config,request->name,
-				sizeof(request->name));
-			file_unref(backing);
+	mutex_lock_uninterruptible(&loop_lock);
+	for(index=0;index<LOOP_LIMIT&&loops[index].used;index++);
+	switch(command){
+	case LOOP_CTL_GET_FREE:
+		mutex_unlock(&loop_lock);
+		if(index==LOOP_LIMIT)return ENOSPC;
+		*result=index;
+		return 0;
+	case LOOP_CTL_ADD:
+		mutex_unlock(&loop_lock);
+		if((int)value<0||(int)value>=LOOP_LIMIT)return EINVAL;
+		return loops[value].registered?EEXIST:ENOSPC;
+	case LOOP_CTL_REMOVE:
+		if((int)value<0||(int)value>=LOOP_LIMIT){
+			mutex_unlock(&loop_lock);
+			return EINVAL;
 		}
+		if(loops[value].used){
+			mutex_unlock(&loop_lock);
+			return EBUSY;
+		}
+		mutex_unlock(&loop_lock);
+		return 0;
+	default:
+		mutex_unlock(&loop_lock);
+		return ENOTTY;
 	}
-	if(!error&&command==AUX_LOOP_ATTACH&&mm_copy_to_user(mm,(uintn_t)value,
-	   request,sizeof(*request)))error=EFAULT;
-	free(request);
-	return error;
 }
 
 static const file_operations control_operations={.ioctl=control_ioctl};
 
 static void loop_init(void){
+	for(unsigned i=0;i<LOOP_LIMIT;i++){
+		loop_device*loop=loops+i;
+		memzero(loop,sizeof(*loop));
+		blk_queue_init(&loop->queue);
+		snprintf(loop->disk.name,sizeof(loop->disk.name),"loop%u",i);
+		loop->disk.dev=makedev(LOOP_MAJOR,i*256U);
+		/* add_disk requires a nonzero capacity; an unbound loop is exposed
+		 * with no media immediately after registration. */
+		loop->disk.capacity=1;
+		loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+		loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+		loop->disk.no_media=true;
+		loop->disk.no_partition_scan=true;
+		loop->disk.queue=&loop->queue;
+		loop->disk.ops=&loop_ops;
+		loop->disk.private=loop;
+		if(!add_disk(&loop->disk)){
+			loop->registered=true;
+			loop->disk.capacity=0;
+		}else log_warn("cannot register /dev/%s",loop->disk.name);
+	}
 	int error=devfs_register("loop-control",FILE_CHAR,makedev(10,237),0600,
 		&control_operations,NULL);
 	if(error)log_warn("cannot register /dev/loop-control: %s",strerror(error));

@@ -6,20 +6,23 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<linux/loop.h>
 #include<kernel/fs/filesystem.h>
 
 #define LOOP_MAJOR 7U
 #define LOOP_LIMIT 16U
 #define LOOP_OBJECT_PATH "/kernel/block/loop"
 
-struct loop_config{
+struct loop_device_config{
 	file*backing;
 	uint64_t offset_bytes;
 	uint64_t size_limit_bytes;
 	bool read_only;
 	bool autoclear;
+	bool partscan;
 	bool direct_io;
 	unsigned logical_block_bytes;
+	char file_name[LO_NAME_SIZE];
 };
 
 struct loop_backing_info{
@@ -28,15 +31,16 @@ struct loop_backing_info{
 	uint64_t size_limit_bytes;
 	bool read_only;
 	bool autoclear;
+	bool partscan;
 	bool direct_io;
 	unsigned logical_block_bytes;
 };
 
 /* All calls take references the caller owns; loop_configure takes its own
  * reference of backing. */
-extern int loop_configure(const struct loop_config*config,char*name,
+extern int loop_configure(const struct loop_device_config*config,char*name,
 	size_t name_size);
-extern int loop_configure_slot(unsigned index,const struct loop_config*config,
+extern int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size);
 extern int loop_detach(const char*name);
 extern int loop_resize(const char*name,uint64_t size_limit_bytes);

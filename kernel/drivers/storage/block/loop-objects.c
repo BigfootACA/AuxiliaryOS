@@ -152,6 +152,7 @@ static int loop_leaf_backing_read(ipcbus_writer*w,const ipcbus_kread*read,
 	ipcbus_write_int(w,info.size_limit_bytes);
 	ipcbus_write_key(w,"read_only");ipcbus_write_bool(w,info.read_only);
 	ipcbus_write_key(w,"autoclear");ipcbus_write_bool(w,info.autoclear);
+	ipcbus_write_key(w,"partscan");ipcbus_write_bool(w,info.partscan);
 	ipcbus_write_key(w,"direct_io");ipcbus_write_bool(w,info.direct_io);
 	ipcbus_write_key(w,"logical_block_bytes");
 	ipcbus_write_int(w,info.logical_block_bytes);
@@ -210,12 +211,12 @@ static bool loop_leaf_instance_ok(struct loop_leaf*leaf,int64_t instance){
 }
 
 static int loop_parse_config(ipcbus_kcall*call,const char*leaf_name,
-	bool configure,struct loop_config*config,struct file**backing_out){
+	bool configure,struct loop_device_config*config,struct file**backing_out){
 	static const char*const create_keys[]={"backing","offset_bytes",
-		"size_limit_bytes","read_only","autoclear","direct_io",
+		"size_limit_bytes","read_only","autoclear","partscan","direct_io",
 		"logical_block_bytes"};
 	static const char*const configure_keys[]={"instance","backing",
-		"offset_bytes","size_limit_bytes","read_only","autoclear",
+		"offset_bytes","size_limit_bytes","read_only","autoclear","partscan",
 		"direct_io","logical_block_bytes"};
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_view value;
@@ -245,6 +246,9 @@ static int loop_parse_config(ipcbus_kcall*call,const char*leaf_name,
 	if((r=loop_arg_bool(request,"autoclear",&config->autoclear,&present)))
 		return r;
 	if(!present)config->autoclear=true;
+	if((r=loop_arg_bool(request,"partscan",&config->partscan,&present)))
+		return r;
+	if(!present)config->partscan=true;
 	if((r=loop_arg_bool(request,"direct_io",&config->direct_io,&present)))
 		return r;
 	if(!present)config->direct_io=false;
@@ -286,7 +290,7 @@ static int loop_configure_reply(ipcbus_kcall*call,const char*name){
 }
 
 static int loop_create_call(ipcbus_kcall*call,void*priv){
-	struct loop_config config={0};
+	struct loop_device_config config={0};
 	struct file*backing=NULL;
 	char name[FILE_NAME_MAX];
 	int r;
@@ -300,7 +304,7 @@ static int loop_create_call(ipcbus_kcall*call,void*priv){
 
 static int loop_leaf_configure_call(ipcbus_kcall*call,void*priv){
 	struct loop_leaf*leaf=priv;
-	struct loop_config config={0};
+	struct loop_device_config config={0};
 	struct file*backing=NULL;
 	int r;
 	r=loop_parse_config(call,leaf->name,true,&config,&backing);
