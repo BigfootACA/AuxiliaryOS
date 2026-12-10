@@ -25,11 +25,24 @@ enum compact_map_result {
 
 static efi_memory_descriptor compact_map[MEM_MAP_MAX];
 
-static bool efi_memory_type_coalescible(efi_memory_type type)
+static bool efi_memory_descriptors_adjacent(
+	const efi_memory_descriptor*last,const efi_memory_descriptor*d)
 {
-	return type == efi_loader_code || type == efi_loader_data ||
-		type == efi_bs_code || type == efi_bs_data ||
-		type == efi_conventional_memory;
+	uint64_t span;
+	if(last->type != d->type || last->attribute != d->attribute)
+		return false;
+	if(last->pages > UINT64_MAX / PAGE_SIZE)
+		return false;
+	span = last->pages * PAGE_SIZE;
+	if(last->physical_start.uintn > UINT64_MAX - span ||
+		last->physical_start.uintn + span != d->physical_start.uintn)
+		return false;
+	if(!last->virtual_start.uintn && !d->virtual_start.uintn)
+		return true;
+	if(!last->virtual_start.uintn || !d->virtual_start.uintn ||
+		span > UINT64_MAX - last->virtual_start.uintn)
+		return false;
+	return last->virtual_start.uintn + span == d->virtual_start.uintn;
 }
 
 static enum compact_map_result compact_memory_map(efi_boot_mem_map *map)
@@ -42,14 +55,8 @@ static enum compact_map_result compact_memory_map(efi_boot_mem_map *map)
 			continue;
 		if (count) {
 			efi_memory_descriptor *last = &compact_map[count - 1];
-			uint64_t end = last->physical_start.uintn +
-				last->pages * PAGE_SIZE;
 
-			if (efi_memory_type_coalescible(d->type) &&
-				last->type == d->type &&
-				!last->virtual_start.uintn && !d->virtual_start.uintn &&
-				last->attribute == d->attribute &&
-				end == d->physical_start.uintn) {
+			if (efi_memory_descriptors_adjacent(last, d)) {
 				if (d->pages > UINT64_MAX - last->pages)
 					return COMPACT_MAP_INVALID;
 				last->pages += d->pages;
@@ -105,10 +112,23 @@ static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
 	 * before the compacted-map capacity check can decline the handoff.
 	 */
 	size_t existing = mm_get_phy_map_count();
-	if (!stopped && existing >= MEM_MAP_MAX) {
+	if (!stopped && existing >= MEM_MAP_MAX - 1U) {
 		*capacity_failure = true;
 		log_warn("EFI memory map cannot reserve its physical range with %zu existing entries",
 			existing);
+		return false;
+	}
+	memory_map reservation;
+	memzero(&reservation,sizeof(reservation));
+	strlcpy(reservation.name,"uefi-map",sizeof(reservation.name));
+	reservation.type=MEM_FIRMWARE;
+	reservation.base=round_down(address,PAGE_SIZE);
+	reservation.size=round_up(address+size,PAGE_SIZE)-reservation.base;
+	reservation.flags.num=MEM_FLAG_READABLE;
+	if (mm_phy_map_try_insert_live(&reservation)) {
+		*capacity_failure = true;
+		log_warn("EFI memory map reservation would exceed %u entries",
+			MEM_MAP_MAX);
 		return false;
 	}
 	int reserved=mm_add_phy_mem_ptr_simple("uefi-map",MEM_FIRMWARE,
@@ -161,15 +181,6 @@ static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
 	}
 	if (compact != COMPACT_MAP_OK)
 		return false;
-	existing = mm_get_phy_map_count();
-	size_t ranges = map.map_size / map.desc_size;
-
-	if (existing > MEM_MAP_MAX || ranges > MEM_MAP_MAX - existing) {
-		*capacity_failure = true;
-		log_warn("EFI memory map plus existing ranges exceeds %u entries; ignoring handoff",
-			MEM_MAP_MAX);
-		return false;
-	}
 	efi_rt.map=map;
 	return true;
 }
@@ -223,6 +234,26 @@ void efi_runtime_fill_fdt(void){
 				MEM_MAP_MAX);
 		efi_rt.map_capacity_failed = true;
 		efi_rt.map_expected = false;
+		return;
+	}
+	if (!efi_rt.map_valid) {
+		if (stopped == 1 && !fdt_has_ram_source())
+			panic("EFI memory map unavailable; no alternate RAM source");
+		return;
+	}
+	if (mm_get_phy_map_count() >= MEM_MAP_MAX - 2U) {
+		log_warn("EFI memory map leaves no room for runtime table reservations");
+		efi_rt.map_valid=false;
+		efi_rt.map.map=NULL;
+		efi_rt.map.map_size=0;
+		efi_rt.map.desc_size=0;
+		efi_rt.map_expected=false;
+		efi_rt.map_capacity_failed=true;
+		if (stopped != 1)
+			panic("EFI memory map exceeds physical ranges while DMA is active");
+		if (!fdt_has_ram_source())
+			panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
+				MEM_MAP_MAX);
 		return;
 	}
 	PANIC_IF(stopped!=1&&!efi_rt.map_valid,

@@ -147,6 +147,40 @@ static bool capacity_dma_reservation(memory_map*entries,size_t*count,
 	return true;
 }
 
+static bool capacity_add_range(memory_map*entries,size_t*count,
+	const char*name,mem_type type,uint64_t base,uint64_t size,uint32_t flags)
+{
+	memory_map item;
+	uint64_t end;
+	if (!size)
+		return true;
+	if (size > UINT64_MAX - base)
+		return false;
+	end = base + size;
+	if (end > UINT64_MAX - (PAGE_SIZE - 1U))
+		return false;
+	memzero(&item,sizeof(item));
+	strlcpy(item.name,name,sizeof(item.name));
+	item.type=type,item.flags.num=flags;
+	item.base=round_down(base,PAGE_SIZE);
+	item.size=round_up(end,PAGE_SIZE)-item.base;
+	return mm_phy_map_try_insert(entries,count,MEM_MAP_MAX,&item,false)==0;
+}
+
+static bool capacity_future_ranges(memory_map*entries,size_t*count)
+{
+	uint64_t kernel_size=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
+	if (image_phy_start && !capacity_add_range(entries,count,"kernel",
+		MEM_KERNEL,(uintn_t)image_phy_start,kernel_size,MEM_FLAG_RWX))
+		return false;
+	if (fdt_phy_address && fdt_address && !capacity_add_range(entries,count,
+		"fdt",MEM_KERNEL,(uintn_t)fdt_phy_address,
+		fdt_totalsize(fdt_address),MEM_FLAG_READABLE))
+		return false;
+	return capacity_add_range(entries,count,"nullptr",MEM_RESERVED,0,
+		PAGE_SIZE,0);
+}
+
 /* Check the same physical-map insertions the real scan will perform. */
 static bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped){
 	static memory_map entries[MEM_MAP_MAX];
@@ -173,7 +207,7 @@ static bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped){
 		}else if(mm_phy_map_try_insert(entries,&count,MEM_MAP_MAX,
 			&item,false)!=0)return false;
 	}
-	return true;
+	return capacity_future_ranges(entries,&count);
 }
 
 void mm_scan_memory_uefi(void){

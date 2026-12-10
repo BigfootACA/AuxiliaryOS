@@ -296,6 +296,16 @@ int mm_phy_map_try_insert(memory_map*entries,size_t*count,size_t cap,
 	return mm_test_phy_map_insert(entries,count,cap,item,initialized);
 }
 
+int mm_phy_map_try_insert_live(const memory_map*item){
+	static memory_map entries[MEM_MAP_MAX];
+	size_t count=mm_get_phy_map_count();
+	if(!item||count>ARRAY_SIZE(entries))
+		return ENOSPC;
+	for(size_t i=0;i<count;i++)
+		if(!mm_get_phy_map_item(&entries[i],MEM_UNKNOWN,i))return ENOSPC;
+	return mm_phy_map_try_insert(entries,&count,MEM_MAP_MAX,item,false);
+}
+
 // ---------------------------------------------------------------- the map
 
 // map_lock must be held

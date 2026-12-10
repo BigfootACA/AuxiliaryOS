@@ -134,6 +134,7 @@ extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
 extern void mm_phy_map_require_complete(void);
 extern int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
 extern int mm_phy_map_try_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
+extern int mm_phy_map_try_insert_live(const memory_map*item);
 extern bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item);
 extern int mm_test_phy_mem_validation(const memory_map*item,bool initialized,bool*fatal);
 /* Self tests only: hook runs under the map lock after a registration's

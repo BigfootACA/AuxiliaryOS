@@ -143,7 +143,10 @@ static void expect_panic_message(const char *reason)
 		fputs("FAIL: unsafe handoff continued\n", stderr);
 		exit(1);
 	}
-	assert(strstr(panic_message, reason));
+	if (!strstr(panic_message, reason)) {
+		fprintf(stderr, "FAIL: expected %s, got %s\n", reason, panic_message);
+		exit(1);
+	}
 	printf("expected panic: %s\n", panic_message);
 }
 static void scan(void){efi_runtime_fill_fdt();mm_scan_memory_uefi();}
@@ -189,7 +192,8 @@ static void map_validation(void){
 static void expect_capacity_decline(void)
 {
 	if (setjmp(failure)) {
-		fputs("FAIL: oversized EFI memory map panicked\n", stderr);
+		fprintf(stderr, "FAIL: oversized EFI memory map panicked: %s\n",
+			panic_message);
 		exit(1);
 	}
 	scan();
@@ -239,6 +243,35 @@ static void stale_map_regression(void)
 	mm_phy_map_sort();
 	puts("fragmented large EFI memory map declined");
 
+	setup(true, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++) {
+		descriptors[i].type = efi_reserved_memory_type;
+		descriptors[i].physical_start.uintn = 0x20000000 + i * PAGE_SIZE;
+	}
+	add_memory_source();
+	if (setjmp(failure)) {
+		fputs("FAIL: adjacent reserved EFI map panicked\n", stderr);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid && efi_rt.map.map &&
+		efi_rt.map.map_size == sizeof(efi_memory_descriptor));
+	puts("adjacent reserved EFI memory map coalesced");
+
+	setup(true, LARGE_MAP_COUNT);
+	for (unsigned int i = 0; i < LARGE_MAP_COUNT; i++)
+		descriptors[i].physical_start.uintn = 0x24000000 + i * PAGE_SIZE,
+		descriptors[i].virtual_start.uintn = 0x80000000 + i * PAGE_SIZE;
+	add_memory_source();
+	if (setjmp(failure)) {
+		fputs("FAIL: virtual EFI map panicked\n", stderr);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid && efi_rt.map.map &&
+		efi_rt.map.map_size == sizeof(efi_memory_descriptor));
+	puts("virtually contiguous EFI memory map coalesced");
+
 	setup(true, MEDIUM_MAP_COUNT);
 	for (unsigned int i = 0; i < MEDIUM_MAP_COUNT; i++)
 		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
@@ -282,6 +315,15 @@ static void stale_map_regression(void)
 	}
 	puts("513..1024-range EFI maps declined with existing ranges");
 
+	setup(true, 1);
+	descriptors[0].physical_start.uintn = 0x70000000;
+	image_phy_start = (void *)0x60000000;
+	fdt_phy_address = (void *)0x61000000;
+	add_memory_source();
+	add_existing_ranges(MEM_MAP_MAX - 5U);
+	expect_capacity_decline();
+	puts("EFI map declined before mandatory kernel/FDT/nullptr ranges");
+
 	setup(false, 1024);
 	for (unsigned i = 0; i < 1024; i++)
 		descriptors[i].physical_start.uintn = 0x30000000 + i * 4 * PAGE_SIZE;
@@ -302,6 +344,7 @@ static void stale_map_regression(void)
 	puts("loader handoff without /memory rejects an unimportable map");
 
 	setup(true, STALE_MAP_COUNT);
+	add_memory_source();
 	if (setjmp(failure)) {
 		fprintf(stderr, "FAIL: stopped handoff panicked: %s\n", panic_message);
 		exit(1);
@@ -310,6 +353,17 @@ static void stale_map_regression(void)
 	assert(!efi_rt.map_valid && !efi_rt.map.map);
 	mm_phy_map_sort();
 	puts("stale EFI memory map ignored after DMA stop");
+
+	setup(true, 2);
+	descriptors[1].physical_start = descriptors[0].physical_start;
+	assert(fdt_path_offset(tree, "/memory") < 0);
+	if (!setjmp(failure)) {
+		scan();
+		fputs("FAIL: invalid stopped EFI map continued without RAM source\n", stderr);
+		exit(1);
+	}
+	assert(strstr(panic_message,"no alternate RAM source"));
+	puts("invalid stopped EFI map rejected without /memory");
 }
 static int reject_fdt_reservation(const memory_map*item){
 	if(item&&(refused_name?!strcmp(item->name,refused_name):item->base==0x1004000)){
