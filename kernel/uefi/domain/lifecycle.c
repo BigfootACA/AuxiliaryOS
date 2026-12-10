@@ -312,6 +312,41 @@ void efi_domain_begin_abort(efi_domain*domain){
 	if(removed)efi_domain_unref(domain);
 }
 
+void efi_domain_record_reset(efi_domain*domain,mm_struct*mm,const uint64_t*args){
+	uint8_t data[EFI_DOMAIN_RESET_DATA_MAX]={0};
+	size_t size=args&&args[2]>0?MIN((uint64_t)EFI_DOMAIN_RESET_DATA_MAX,args[2]):0;
+	if(size&&(!args[3]||!mm||mm_copy_from_user(mm,data,args[3],size)))size=0;
+	if(!domain||!args)return;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state==EFI_DOMAIN_LIVE){
+		domain->reset_requested=true;
+		domain->reset_type=(uint32_t)args[0];
+		domain->reset_status=args[1];
+		domain->reset_data_size=(uint32_t)size;
+		if(size)memcpy(domain->reset_data,data,size);
+	}
+	mutex_unlock(&domain->lock);
+}
+
+bool efi_domain_reset_query(efi_domain*domain,uint32_t*type,uint64_t*status,void*data,size_t*size){
+	bool requested;
+	if(!domain)return false;
+	mutex_lock_uninterruptible(&domain->lock);
+	requested=domain->reset_requested;
+	if(requested){
+		if(type)*type=domain->reset_type;
+		if(status)*status=domain->reset_status;
+		if(size){
+			size_t capacity=*size;
+			*size=domain->reset_data_size;
+			if(data&&capacity>=domain->reset_data_size&&domain->reset_data_size)
+				memcpy(data,domain->reset_data,domain->reset_data_size);
+		}
+	}
+	mutex_unlock(&domain->lock);
+	return requested;
+}
+
 int efi_domain_query(efi_domain*domain,efi_domain_info*info){
 	if(!domain||!info)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lock);

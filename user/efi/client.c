@@ -178,10 +178,14 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 	ipcbus_write_map_end(&w);
 	if(call(bus,"Run",&w,&result)<0)return -1;
 	uint64_t exit_code;
+	uint64_t reset_type,reset_status,reset_data_size;
 	bool status_valid;
+	bool reset_requested;
 	uint64_t exit_data_size;
 	const void*exit_data;
 	size_t exit_data_length;
+	const void*reset_data;
+	size_t reset_data_length;
 	bool valid=read_integer(result.value,"id",&request->id)&&
 		read_integer(result.value,"generation",&request->generation)&&
 		read_integer(result.value,"status",&request->status)&&
@@ -189,13 +193,24 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 		ipcbus_view_bool(ipcbus_view_get(result.value,"status_valid"),&status_valid)&&
 		read_integer(result.value,"exit_data_size",&exit_data_size)&&exit_data_size<=sizeof(request->exit_data)&&
 		(exit_data=ipcbus_view_blob(ipcbus_view_get(result.value,"exit_data"),&exit_data_length))&&
-		exit_data_length==exit_data_size;
+		exit_data_length==exit_data_size&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"reset_requested"),&reset_requested)&&
+		read_integer(result.value,"reset_type",&reset_type)&&
+		read_integer(result.value,"reset_status",&reset_status)&&
+		read_integer(result.value,"reset_data_size",&reset_data_size)&&reset_data_size<=sizeof(request->reset_data)&&
+		(reset_data=ipcbus_view_blob(ipcbus_view_get(result.value,"reset_data"),&reset_data_length))&&
+		reset_data_length==reset_data_size;
 	if(valid){
 		request->exit_code=(int32_t)exit_code;
 		request->status_valid=status_valid;
 		request->exit_data_size=(uint32_t)exit_data_size;
+		request->reset_requested=reset_requested;
+		request->reset_type=(uint32_t)reset_type;
+		request->reset_status=reset_status;
+		request->reset_data_size=(uint32_t)reset_data_size;
 	}
 	if(valid&&exit_data_size)memcpy(request->exit_data,exit_data,(size_t)exit_data_size);
+	if(valid&&reset_data_size)memcpy(request->reset_data,reset_data,(size_t)reset_data_size);
 	ipcbus_result_release(bus,&result);
 	if(!valid){errno=EPROTO;return -1;}
 	return 0;

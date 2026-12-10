@@ -711,6 +711,63 @@ static void test_boot(void){
 	(void)saved;
 }
 
+static void test_reset(void){
+	static bootmenu_entry entry={.action=BOOTMENU_ACTION_EFI};
+	int output[2]={-1,-1},saved=-1;
+	char log[2048]={0};
+	ssize_t length=0;
+	int result=-1,error=0;
+	strlcpy(entry.path,"/efi/reset.efi",sizeof(entry.path));
+	if(pipe(output)<0||(saved=dup(STDERR_FILENO))<0)goto done;
+	if(dup2(output[1],STDERR_FILENO)<0)goto done;
+	close(output[1]);output[1]=-1;
+	errno=0;
+	result=bootmgrd_boot_efi(&entry,NULL,NULL);
+	error=errno;
+	fflush(stderr);
+	if(dup2(saved,STDERR_FILENO)<0)goto done;
+	close(saved);saved=-1;
+	length=read(output[0],log,sizeof(log)-1);
+	done:
+	if(saved>=0){(void)dup2(saved,STDERR_FILENO);close(saved);}
+	if(output[1]>=0)close(output[1]);
+	if(output[0]>=0)close(output[0]);
+	if(length>0)log[length]=0;
+	errno=error;
+	unsigned created=0,restarted=0;
+	for(char*at=log;(at=strstr(at,"bootmgrd: created "));at+=8)created++;
+	for(char*at=log;(at=strstr(at,"restarting domain"));at+=8)restarted++;
+	check(result<0&&error==ELOOP&&created==8&&restarted==7,
+		"ResetSystem creates eight domains and restarts seven times before its bound");
+}
+
+static void test_shutdown(void){
+	static bootmenu_entry entry={.action=BOOTMENU_ACTION_EFI};
+	int output[2]={-1,-1},saved=-1;
+	char log[512]={0};
+	ssize_t length=0;
+	int result=-1,error=0;
+	strlcpy(entry.path,"/efi/shutdown.efi",sizeof(entry.path));
+	if(pipe(output)<0||(saved=dup(STDERR_FILENO))<0)goto done;
+	if(dup2(output[1],STDERR_FILENO)<0)goto done;
+	close(output[1]);output[1]=-1;
+	errno=0;
+	result=bootmgrd_boot_efi(&entry,NULL,NULL);
+	error=errno;
+	fflush(stderr);
+	if(dup2(saved,STDERR_FILENO)<0)goto done;
+	close(saved);saved=-1;
+	length=read(output[0],log,sizeof(log)-1);
+	done:
+	if(saved>=0){(void)dup2(saved,STDERR_FILENO);close(saved);}
+	if(output[1]>=0)close(output[1]);
+	if(output[0]>=0)close(output[0]);
+	if(length>0)log[length]=0;
+	errno=error;
+	check(result==0&&strstr(log,"shutting down domain")&&!strstr(log,"restarting domain"),
+		"ResetSystem shutdown stops the EFI domain without restarting it");
+}
+
 static void test_malformed_runtime(void){
 	ipcbus_writer raw,filtered;
 	ipcbus_writer_init(&raw,NULL,0);
@@ -1264,6 +1321,8 @@ static void test_payloads(void){
 		write.name=names[i];
 		for(size_t size=1;size<=9;size++){
 			bool valid=i<2?size%2==0:i<4?size==2:size==8;
+			memset(bytes,0,size);
+			if(i==1)for(size_t at=0;at+1<size;at+=2)bytes[at]=1;
 			write.data_len=size;
 			if(valid)check(set_efi(&write).status==0,"the variable's exact payload length is accepted");
 			else rejected(&write,-EINVAL,"the variable's invalid payload length is refused");
@@ -1324,7 +1383,7 @@ static void test_read_boot_groups(void){
 		check(reply.done&&reply.status==(allowed?-ENOENT:-EACCES),
 			"Boot uses primary or supplementary membership");
 		efi_write write={.name="BootNext",.guid=global_guid,.guid_len=16,
-			.data="\1\0",.data_len=2,.attributes=7,.has_attributes=true};
+			.data="\0\0",.data_len=2,.attributes=7,.has_attributes=true};
 		set_variable[0]=0;
 		reply=set_efi(&write);
 		check(reply.done&&reply.status==(allowed?0:-EACCES)&&
@@ -1697,6 +1756,8 @@ int main(void){
 	test_missing_watch();
 	test_windows_dma_handoff();
 	test_windows_debug_yield();
+	test_reset();
+	test_shutdown();
 	bootmgrd_close(&server);
 	(void)ipcbus_destroy(client);
 	if(failures){

@@ -256,6 +256,11 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(waited)r=waited;
 	if(r)goto done;
 	if(pin->exec_error){r=pin->exec_error;goto done;}
+	uint32_t reset_type=0;
+	uint64_t reset_status=0;
+	uint8_t reset_data[EFI_DOMAIN_RESET_DATA_MAX]={0};
+	size_t reset_data_size=sizeof(reset_data);
+	bool reset_requested=efi_domain_reset_query(domain,&reset_type,&reset_status,reset_data,&reset_data_size);
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -269,6 +274,13 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	write_integer(&w,"exit_data_size",pin->image_exit_data_size);
 	ipcbus_write_key(&w,"exit_data");
 	ipcbus_write_blob(&w,pin->image_exit_data,pin->image_exit_data_size);
+	ipcbus_write_key(&w,"reset_requested");
+	ipcbus_write_bool(&w,reset_requested);
+	write_integer(&w,"reset_type",reset_type);
+	write_integer(&w,"reset_status",reset_status);
+	write_integer(&w,"reset_data_size",reset_data_size);
+	ipcbus_write_key(&w,"reset_data");
+	ipcbus_write_blob(&w,reset_data,reset_data_size);
 	ipcbus_write_map_end(&w);
 	r=reply_writer(call,&w);
 	ipcbus_writer_fini(&w);

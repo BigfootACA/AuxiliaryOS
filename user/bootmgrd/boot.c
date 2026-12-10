@@ -15,6 +15,7 @@
 #define BOOTMGRD_EFI_RESERVE_ORDER 10U
 /* Pool pages of a runtime an OS loader runs in. */
 #define BOOTMGRD_EFI_LOADER_ORDER 12U
+#define BOOTMGRD_EFI_RESET_LIMIT 8U
 
 /*
  * Every entry starts an OS, whose loader exits boot services and leaves the
@@ -40,7 +41,10 @@ static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain){
 			.execution=kinds[i].execution,
 			.reserve_order=kinds[i].reserve_order,
 		};
-		if(aux_efi_create(fd,domain)==0)return true;
+		if(aux_efi_create(fd,domain)==0){
+			fprintf(stderr,"bootmgrd: created %s EFI runtime\n",kinds[i].name);
+			return true;
+		}
 		fprintf(stderr,"bootmgrd: create a %s EFI runtime: %s\n",kinds[i].name,strerror(errno));
 	}
 	fprintf(stderr,"bootmgrd: using runtime %u\n",BOOTMGRD_EFI_RUNTIME);
@@ -65,7 +69,8 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	aux_efi_domain_request domain;
 	aux_efi_run_request*request;
 	bool owned;
-	int fd,r,saved;
+	unsigned resets=0;
+	int fd,r,saved=0;
 	if(!entry||entry->action!=BOOTMENU_ACTION_EFI||!entry->path[0]||
 		entry->arguments_size>sizeof(request->arguments)){
 		errno=EINVAL;
@@ -78,17 +83,36 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 		errno=saved;
 		return -1;
 	}
-	owned=bootmgrd_efi_create(fd,&domain);
-	request->id=owned?domain.info.id:BOOTMGRD_EFI_RUNTIME;
-	request->generation=owned?domain.info.generation:0;
 	strlcpy(request->path,entry->path,sizeof(request->path));
 	memcpy(request->arguments,entry->arguments,entry->arguments_size);
 	request->arguments_size=(uint32_t)entry->arguments_size;
 	request->dma_handoff=bootmgrd_windows_dma_handoff(&bootmgrd_default_ops,request->path);
 	request->debug_yield=bootmgrd_windows_debug_yield(request->path);
-	r=aux_efi_run(fd,request);
-	saved=errno;
-	if(owned)bootmgrd_efi_destroy(fd,&domain);
+	for(;;){
+		owned=bootmgrd_efi_create(fd,&domain);
+		request->id=owned?domain.info.id:BOOTMGRD_EFI_RUNTIME;
+		request->generation=owned?domain.info.generation:0;
+		request->reset_requested=0;
+		request->reset_data_size=0;
+		r=aux_efi_run(fd,request);
+		saved=errno;
+		if(owned&&!(r==0&&request->reset_requested))bootmgrd_efi_destroy(fd,&domain);
+		if(r<0||!request->reset_requested)break;
+		if(request->reset_type==2){
+			fprintf(stderr,"bootmgrd: EFI ResetSystem type %u status %#llx, shutting down domain\n",
+				request->reset_type,(unsigned long long)request->reset_status);
+			if(owned)bootmgrd_efi_destroy(fd,&domain);
+			break;
+		}
+		if(++resets>=BOOTMGRD_EFI_RESET_LIMIT){
+			r=-1;
+			saved=ELOOP;
+			break;
+		}
+		fprintf(stderr,"bootmgrd: EFI ResetSystem type %u status %#llx, restarting domain%s\n",
+			request->reset_type,(unsigned long long)request->reset_status,
+			request->reset_type==3?" (platform-specific request)":"");
+	}
 	ipcbus_destroy(fd);
 	if(!r){
 		if(exit_code)*exit_code=request->exit_code;

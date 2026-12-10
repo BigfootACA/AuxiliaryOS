@@ -26,6 +26,7 @@
 
 #define EFI_EVENT_LIMIT 128U
 #define EFI_PROTOCOL_BUCKETS 64U
+#define EFI_DOMAIN_RESET_DATA_MAX 256U
 
 extern efi_status efi_domain_guest_map_locked(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
 
@@ -72,6 +73,7 @@ typedef struct efi_cache_hint{
 typedef struct efi_domain_variable{
 	list node;
 	efi_variable_item item;
+	bool read_only;
 }efi_domain_variable;
 
 typedef struct efi_variable_store{
@@ -202,6 +204,11 @@ struct efi_domain{
 	uint64_t variable_generation;
 	bool variables_read_only;
 	bool variables_frozen;
+	bool reset_requested;
+	uint32_t reset_type;
+	uint64_t reset_status;
+	uint32_t reset_data_size;
+	uint8_t reset_data[EFI_DOMAIN_RESET_DATA_MAX];
 	size_t event_count;
 	size_t callback_active;
 	uintn_t callback_owner;
@@ -276,6 +283,8 @@ extern void efi_domain_memory_reused_locked(efi_domain*domain,uintn_t physical,s
 extern efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size);
 extern void efi_variables_clear(efi_domain*domain);
 extern void efi_events_clear(efi_domain*domain);
+extern void efi_domain_record_reset(efi_domain*domain,mm_struct*mm,const uint64_t*args);
+extern bool efi_domain_reset_query(efi_domain*domain,uint32_t*type,uint64_t*status,void*data,size_t*size);
 extern efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle);
 extern efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,efi_timer_delay type,uint64_t trigger);
 extern efi_status efi_event_signal(efi_domain*domain,uintn_t handle);

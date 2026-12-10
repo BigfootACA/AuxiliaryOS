@@ -109,6 +109,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 			status=efi_service_protocol_multiple(image,service,context);
 			break;
 		case EFI_SVC_RESET_SYSTEM:
+			efi_domain_record_reset(image->domain,image->domain->mm,cpu->gregs);
 			efi_execution_abort(image,cpu->elr,"ResetSystem");
 			task_exit(0);
 		case EFI_SVC_CREATE_EVENT:

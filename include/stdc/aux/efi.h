@@ -8,6 +8,7 @@
 #define AUX_EFI_LIST_MAX 64U
 #define AUX_EFI_PATH_MAX 1024U
 #define AUX_EFI_ARGUMENT_BYTES 2048U
+#define AUX_EFI_RESET_DATA_MAX 256U
 #define AUX_EFI_VM_RAM_ORDER_MAX 19U
 #define AUX_EFI_VM_BOOT_DISK_MAX 256U
 #define AUX_EFI_BOOT_GID 900U
@@ -81,6 +82,11 @@ typedef struct aux_efi_run_request{
 	uint32_t status_valid;
 	uint32_t exit_data_size;
 	char exit_data[256];
+	uint32_t reset_requested;
+	uint32_t reset_type;
+	uint64_t reset_status;
+	uint32_t reset_data_size;
+	char reset_data[AUX_EFI_RESET_DATA_MAX];
 	char path[AUX_EFI_PATH_MAX];
 	char arguments[AUX_EFI_ARGUMENT_BYTES];
 }aux_efi_run_request;

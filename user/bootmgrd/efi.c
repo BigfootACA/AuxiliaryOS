@@ -134,7 +134,7 @@ static bool device_path_node_valid(const uint8_t*node,size_t length){
 	return true;
 }
 
-static bool load_option_valid(const void*data,size_t length){
+static bool load_option_valid(const char*name,const void*data,size_t length){
 	const uint8_t*bytes=data;
 	size_t position,description_end,paths_end;
 	uint32_t attributes;
@@ -144,7 +144,7 @@ static bool load_option_valid(const void*data,size_t length){
 	attributes=(uint32_t)bytes[0]|((uint32_t)bytes[1]<<8)|
 		((uint32_t)bytes[2]<<16)|((uint32_t)bytes[3]<<24);
 	if(attributes&~EFI_LOAD_OPTION_MASK)return false;
-	if((attributes&EFI_LOAD_OPTION_CATEGORY)&&
+	if(indexed(name,strlen(name),"Boot")&&(attributes&EFI_LOAD_OPTION_CATEGORY)&&
 	   (attributes&EFI_LOAD_OPTION_CATEGORY)!=EFI_LOAD_OPTION_CATEGORY_APP)
 		return false;
 	path_length=(uint16_t)bytes[4]|((uint16_t)bytes[5]<<8);
@@ -197,7 +197,7 @@ static bool payload_valid(const char*name,size_t name_len,const void*data,
 	(void)attributes;
 	if(deleting)return true;
 	if(indexed(name,name_len,"Boot")||indexed(name,name_len,"Driver"))
-		return load_option_valid(data,length);
+		return load_option_valid(name,data,length);
 	if(same(name,name_len,"BootOrder")||same(name,name_len,"DriverOrder"))
 		return order_valid(data,length);
 	if(same(name,name_len,"BootNext")||same(name,name_len,"Timeout"))
@@ -400,7 +400,7 @@ static int staged_option(ipcbus_view staged,const char*name,bool*found){
 		*found=true;
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
 		if(!data||!data_len)return -ENOENT;
-		return load_option_valid(data,data_len)?0:-EINVAL;
+		return load_option_valid(name,data,data_len)?0:-EINVAL;
 	}
 	return 0;
 }
@@ -421,7 +421,7 @@ static int snapshot_option(ipcbus_view snapshot,const char*name){
 		if(!item_name||!same(item_name,name_len,name)||!guid||
 		   guid_len!=sizeof(boot_guid)||memcmp(guid,boot_guid,sizeof(boot_guid)))continue;
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
-		return data&&load_option_valid(data,data_len)?0:-EINVAL;
+		return data&&load_option_valid(name,data,data_len)?0:-EINVAL;
 	}
 	return -ENOENT;
 }

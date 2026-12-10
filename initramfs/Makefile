@@ -268,7 +268,9 @@ endif
 
 ifeq ($(TEST_FIXTURES),1)
 ifeq ($(ARCH),arm64)
-test-initramfs-deps += $(O)/utils/efi-fixtures/device-path-probe.efi
+test-initramfs-deps += $(O)/utils/efi-fixtures/device-path-probe.efi \
+	$(O)/utils/efi-fixtures/globals.efi $(O)/utils/efi-fixtures/reset.efi \
+	$(O)/utils/efi-fixtures/shutdown.efi
 endif
 # Keep the immutable test inventory in sync with the test archive.
 $(O)/test-initramfs.cpio: $(O)/kernel.kern
@@ -307,8 +309,13 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) \
 		$(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
-	@cp $(O)/utils/efi-fixtures/device-path-probe.efi $(TEST_INITRAMFS_DIR)/efi/
-	@chmod 0755 $(TEST_INITRAMFS_DIR)/efi/device-path-probe.efi
+	@cp $(O)/utils/efi-fixtures/device-path-probe.efi \
+		$(O)/utils/efi-fixtures/globals.efi $(O)/utils/efi-fixtures/reset.efi \
+		$(O)/utils/efi-fixtures/shutdown.efi \
+		$(TEST_INITRAMFS_DIR)/efi/
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/efi/device-path-probe.efi \
+		$(TEST_INITRAMFS_DIR)/efi/globals.efi $(TEST_INITRAMFS_DIR)/efi/reset.efi \
+		$(TEST_INITRAMFS_DIR)/efi/shutdown.efi
 endif
 ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
