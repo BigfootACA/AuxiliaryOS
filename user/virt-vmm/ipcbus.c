@@ -462,7 +462,9 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 				if (!mmio_guest) {
 					uint64_t response = 0;
 
-					error = read_memory(runner, 0x4000, &response,
+					error = read_memory(runner,
+							   runner->platform.ram_base_default + 0x4000,
+							   &response,
 							   sizeof(response));
 					if (error || response !=
 						(UINT64_C(0x47554e5941480001) ^ UINT64_C(0x5a)))
@@ -688,7 +690,8 @@ int virt_vmm_run(int argc, char **argv)
 		}
 		error = aux_virt_guest_fdt(tree, runner.dtb_size,
 					   runner.platform.ram_base_default, memory, 1);
-		if (error || (error = write_memory(&runner, 0,
+		if (error || (error = write_memory(&runner,
+				       runner.platform.ram_base_default,
 				       tiny ? vmm_tiny_guest_start : vmm_guest_start,
 				       tiny ? (size_t)(vmm_tiny_guest_end -
 								 vmm_tiny_guest_start) :
@@ -697,12 +700,16 @@ int virt_vmm_run(int argc, char **argv)
 		if (tiny) {
 			uint64_t nonce = UINT64_C(0x47554e5941480001);
 
-			error = write_memory(&runner, 0x3000, &nonce,
+			error = write_memory(&runner,
+						runner.platform.ram_base_default + 0x3000,
+						&nonce,
 						 sizeof(nonce));
 			if (error)
 				goto out;
 		}
-		if ((error = write_memory(&runner, runner.dtb_offset, tree,
+		if ((error = write_memory(&runner,
+					  runner.platform.ram_base_default + runner.dtb_offset,
+					  tree,
 					  runner.dtb_size)))
 			goto out;
 	}
