@@ -65,7 +65,6 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	unsigned format,depth,stride_y,stride_uv,y_size,uv_offset,frame_size;
 	bool interlaced,hdmi_mode;
 	int64_t width=0,height=0;
-	const char*fourcc;
 	int r;
 	if(!rx||!out||!config.at||ipcbus_view_type(config)!=IPCBUS_TYPE_MAP)
 		return EINVAL;

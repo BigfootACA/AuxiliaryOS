@@ -18,6 +18,8 @@ extern "C"{
 
 struct media_session;
 struct media_device;
+typedef struct media_session media_session;
+typedef struct media_device media_device;
 typedef struct media_job media_job;
 
 typedef enum media_slot_role{
