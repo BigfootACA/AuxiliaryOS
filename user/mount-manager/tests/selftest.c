@@ -59,7 +59,7 @@ static void test_validation(void){
 	if(media<0)media=open("/media/disk.img",O_WRONLY|O_CREAT|O_TRUNC,0644);
 	if(media>=0)close(media);
 	if(symlink("/etc/passwd","/media/disk-link")==0)linked=true;
-	check(media>=0&&mount_manager_validate("/media/disk.img","/mnt/volume", "ext4")==0&&
+	check(media>=0&&mount_manager_validate("/media/disk.img","/mnt/volume", "ext4")<0&&
 		(!linked||mount_manager_validate("/media/disk-link","/mnt/volume", "ext4")<0)&&
 		mount_manager_validate("/dev/mmcblk0p12","/mnt/volume", "ext4")<0&&
 		mount_manager_validate("/tmp/source","/etc", "tmpfs")<0&&

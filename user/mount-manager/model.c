@@ -71,18 +71,6 @@ static bool mount_manager_is_mount_point(
 	const char*target,const struct toolbox_mount_info*entries,size_t count
 );
 
-static bool mount_manager_media_path(const char*path){
-	return mount_manager_under_root(path,"/media")||
-		mount_manager_under_root(path,"/mnt");
-}
-
-static bool mount_manager_user_media_source(const char*source){
-	struct stat status;
-	return source&&mount_manager_media_path(source)&&lstat(source,&status)==0&&
-		S_ISREG(status.st_mode)&&(status.st_uid==0||
-		status.st_uid==WINDOW_SESSION_APP_UID);
-}
-
 static bool mount_manager_read_removable(const char*path){
 	char text[8];
 	int fd=open(path,O_RDONLY|O_CLOEXEC);
@@ -106,9 +94,10 @@ static bool mount_manager_source_removable(const char*source){
 }
 
 static bool mount_manager_source_allowed(const char*source){
-	return source&&mount_manager_target_path_valid(source)&&
-		(mount_manager_user_media_source(source)||
-			(strncmp(source,"/dev/",5U)==0&&mount_manager_source_removable(source)));
+	struct stat status;
+	return source&&strncmp(source,"/dev/",5U)==0&&
+		mount_manager_target_path_valid(source)&&lstat(source,&status)==0&&
+		S_ISBLK(status.st_mode)&&mount_manager_source_removable(source);
 }
 
 static mount_manager_owned_mount*mount_manager_owned(const char*target){
