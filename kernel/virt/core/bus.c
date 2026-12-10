@@ -577,6 +577,7 @@ static int vm_configure_method(ipcbus_kcall*call,void*priv);
 static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv);
 static int vm_memory_write_method(ipcbus_kcall*call,void*priv);
 static int vm_memory_read_method(ipcbus_kcall*call,void*priv);
+static int vm_doorbell_method(ipcbus_kcall*call,void*priv);
 static int vm_destroy_method(ipcbus_kcall*call,void*priv);
 
 /*
@@ -640,6 +641,7 @@ static int pub_method(virt_bus_vm*vm){
 		{"IrqUnbind",virt_bus_irq_unbind_method,VM_METHOD_IRQ_UNBIND},
 		{"IoEventBind",virt_bus_ioevent_bind_method,VM_METHOD_IOEVENT_BIND},
 		{"IoEventUnbind",virt_bus_ioevent_unbind_method,VM_METHOD_IOEVENT_UNBIND},
+		{"Doorbell",vm_doorbell_method,VM_METHOD_DOORBELL},
 		{"Destroy",vm_destroy_method,VM_METHOD_DESTROY},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
@@ -1076,6 +1078,26 @@ static int vm_memory_read_method(ipcbus_kcall*call,void*priv){
 	}
 	ipcbus_writer_fini(&w);
 	file_unref(memfd);
+	return r?-r:0;
+}
+
+static int vm_doorbell_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm","label","flags"};
+	virt_bus_vm*vm=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	int64_t label,flags;
+	file*owner=NULL;
+	int status,r;
+	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
+	file_unref(owner);
+	if((status=request_int(request,"label",&label))||
+	   (status=request_int(request,"flags",&flags)))return -status;
+	if(label<=0||label>UINT_MAX||flags<=0)return -EINVAL;
+	if((r=virt_bus_vm_control_enter(vm)))return -r;
+	r=virt_vm_doorbell(vm->vm,(unsigned)label,(uint64_t)flags);
+	if(!r)r=virt_bus_reply_empty(call);
+	mutex_unlock(&vm->control);
 	return r?-r:0;
 }
 

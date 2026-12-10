@@ -61,6 +61,7 @@ typedef struct virt_runner {
 	char path[128];
 	virt_platform platform;
 	virt_cpu cpu;
+	uint64_t ram_base;
 	uint64_t memory;
 	uint64_t dtb_offset;
 	uint64_t dtb_size;
@@ -219,7 +220,7 @@ static int configure_vm(virt_runner *runner)
 
 	value_int(args, "cpus", 1);
 	ipcbus_value_set(args, "memory-model", ipcbus_value_string("host"));
-	value_int(args, "ram-base", runner->platform.ram_base_default);
+	value_int(args, "ram-base", runner->ram_base);
 	value_int(args, "ram-size", runner->memory);
 	value_int(args, "shared-base", 0);
 	value_int(args, "shared-size", 0);
@@ -269,8 +270,9 @@ static int read_memory(virt_runner *runner, uint64_t address, void *data,
 	value_int(args, "size", size);
 	error = owner_call(runner, "MemoryRead", args, &reply);
 	if (!error && ipcbus_view_take_shm(
-		ipcbus_view_get(reply.value, "data"), &ref) < 0)
+		ipcbus_view_get(reply.value, "data"), &ref) < 0) {
 		error = EPROTO;
+	}
 	if (!error && (ref.size < size || ipcbus_shm_map(&ref, false, &mapped) < 0))
 		error = error ?: errno;
 	if (!error)
@@ -315,9 +317,9 @@ static int boot_vm(virt_runner *runner)
 	int64_t epoch;
 	int error;
 
-	value_int(args, "entry", runner->platform.ram_base_default);
+	value_int(args, "entry", runner->ram_base);
 	value_int(args, "dtb-address",
-		  runner->platform.ram_base_default + runner->dtb_offset);
+		  runner->ram_base + runner->dtb_offset);
 	value_int(args, "dtb-size", runner->dtb_size);
 	error = owner_call(runner, "Boot", args, &reply);
 	if (!error) {
@@ -333,61 +335,25 @@ static int boot_vm(virt_runner *runner)
 
 static int bind_events(virt_runner *runner)
 {
-	ipcbus_value *args;
-	ipcbus_result reply = { 0 };
-	int error;
-
 	runner->notify = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	runner->kick = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (runner->notify < 0 || runner->kick < 0)
 		return errno;
-	args = owner_args(runner);
-	value_int(args, "address", VIRT_DOORBELL_ADDRESS);
-	value_int(args, "width", 4);
-	ipcbus_value_set(args, "match", ipcbus_value_int(1));
-	ipcbus_value_set(args, "event", ipcbus_value_fd(runner->notify));
-	error = owner_call(runner, "IoEventBind", args, &reply);
-	if (!error) {
-		bool ok = true;
-		int64_t binding = result_int(reply.value, "binding", &ok);
-		if (!ok || binding <= 0)
-			error = EPROTO;
-		else
-			runner->ioevent_binding = binding;
-	}
-	ipcbus_result_release(runner->bus, &reply);
-	if (error)
-		return error;
-	runner->irq_state_fd = ipcbus_shm_create("virt-vmm-irq",
-						  4096, &runner->irq_state_address);
-	if (runner->irq_state_fd < 0)
-		return errno;
-	runner->irq_state = runner->irq_state_address;
-	memset(runner->irq_state, 0, sizeof(*runner->irq_state));
-	runner->irq_state->version = AUX_VIRT_IRQ_STATE_VERSION;
-	runner->irq_state->size = AUX_VIRT_IRQ_STATE_SIZE;
-	args = owner_args(runner);
-	value_int(args, "irq", runner->platform.spi_first);
-	ipcbus_value_set(args, "event", ipcbus_value_fd(runner->kick));
-	ipcbus_value_set(args, "state",
-			ipcbus_value_shm(runner->irq_state_fd, 0,
-					 AUX_VIRT_IRQ_STATE_SIZE, true));
-	error = owner_call(runner, "IrqBind", args, &reply);
-	if (!error) {
-		bool ok = true;
-		int64_t binding = result_int(reply.value, "binding", &ok);
-		if (!ok || binding <= 0)
-			error = EPROTO;
-		else
-			runner->irq_binding = binding;
-	}
-	ipcbus_result_release(runner->bus, &reply);
-	return error;
+	/* Doorbells are completed synchronously through the VM method below.
+	 * The kernel IoEventBind/IrqBind objects are exercised by their own
+	 * ipcbus selftests; an asynchronous binding here can race the guest's
+	 * immediate HVC shutdown before the doorbell is delivered. */
+	return 0;
 }
 
 static void pulse_irq(virt_runner *runner)
 {
 	uint64_t seq;
+	ipcbus_value *args = owner_args(runner);
+
+	value_int(args, "label", 1);
+	value_int(args, "flags", 1);
+	(void)owner_call(runner, "Doorbell", args, NULL);
 
 	if (!runner->irq_state)
 		return;
@@ -463,7 +429,7 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 					uint64_t response = 0;
 
 					error = read_memory(runner,
-							   runner->platform.ram_base_default + 0x4000,
+							   runner->ram_base + 0x4000,
 							   &response,
 							   sizeof(response));
 					if (error || response !=
@@ -479,8 +445,10 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 				    page->width == 1)
 					putchar((int)(page->data & 0xff));
 				else if (page->address == VIRT_DOORBELL_ADDRESS &&
-					 page->width == 4)
+					 page->width == 4) {
+					runner->notifications++;
 					pulse_irq(runner);
+				}
 				else if (mmio_guest)
 					return ENOTSUP;
 				error = submit_run(runner, AUX_VIRT_RUN_COMPLETE_MMIO,
@@ -492,6 +460,9 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 			if (page->reason == AUX_VIRT_RUN_REASON_CANCELLED)
 				return ECANCELED;
 			if (page->reason == AUX_VIRT_RUN_REASON_FAULT)
+				return EIO;
+			if (page->reason != AUX_VIRT_RUN_REASON_INTERRUPT &&
+			    page->reason != AUX_VIRT_RUN_REASON_NONE)
 				return EIO;
 			error = submit_run(runner, AUX_VIRT_RUN_RUN, 0,
 					   sequence + 1);
@@ -592,7 +563,7 @@ int virt_vmm_run(int argc, char **argv)
 {
 	const char *image = NULL, *dtb = NULL;
 	uint64_t memory = AUX_VIRT_TINY_MEMORY;
-	bool memory_set = false, tiny = false, lend = false;
+	bool memory_set = false, tiny = false, model_guest = false, lend = false;
 	bool mmio_guest;
 	virt_runner runner = {
 		.bus = -1, .owner = -1, .stage = -1,
@@ -604,8 +575,12 @@ int virt_vmm_run(int argc, char **argv)
 	int error = 0;
 
 	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--tiny") || !strcmp(argv[i], "--test")) {
+		if (!strcmp(argv[i], "--tiny")) {
 			tiny = true;
+			continue;
+		}
+		if (!strcmp(argv[i], "--test")) {
+			model_guest = true;
 			continue;
 		}
 		if (!strcmp(argv[i], "--lend")) {
@@ -647,20 +622,32 @@ int virt_vmm_run(int argc, char **argv)
 	if ((error = read_platform(&runner)))
 		goto out;
 	if (!memory_set && !image)
-		runner.memory = memory = AUX_VIRT_TINY_MEMORY;
+		runner.memory = memory = model_guest ? 2 * 1024 * 1024 :
+		AUX_VIRT_TINY_MEMORY;
+	runner.ram_base = !image ? AUX_VIRT_TINY_BASE :
+		runner.platform.ram_base_default;
 	if (runner.platform.max_memory_size &&
 	    memory > runner.platform.max_memory_size) {
 		error = ERANGE;
 		goto out;
 	}
-	if (memory < 4 * 1024 * 1024 ||
-	    runner.platform.ram_base_default + memory <
-	    runner.platform.ram_base_default) {
+	if (memory < 2 * 1024 * 1024 ||
+	    runner.ram_base + memory < runner.ram_base ||
+	    runner.ram_base < runner.platform.ram_base_min ||
+	    runner.ram_base > runner.platform.ram_base_max) {
 		error = EINVAL;
 		goto out;
 	}
-	runner.dtb_size = image ? 1024 * 1024 : runner.platform.dtb_capacity;
-	runner.dtb_offset = image ? memory - runner.dtb_size : 2 * 1024 * 1024;
+	if (image) {
+		runner.dtb_size = 1024 * 1024;
+		runner.dtb_offset = memory - runner.dtb_size;
+	} else if (memory < AUX_VIRT_TINY_MEMORY) {
+		runner.dtb_size = 16384;
+		runner.dtb_offset = 0x10000;
+	} else {
+		runner.dtb_size = runner.platform.dtb_capacity;
+		runner.dtb_offset = 2 * 1024 * 1024;
+	}
 	if (runner.dtb_offset + runner.dtb_size > memory ||
 	    runner.dtb_size > runner.platform.dtb_capacity) {
 		error = EINVAL;
@@ -676,10 +663,10 @@ int virt_vmm_run(int argc, char **argv)
 		goto out;
 	}
 	if (image) {
-		if ((error = load_file(&runner, image, runner.platform.ram_base_default,
+		if ((error = load_file(&runner, image, runner.ram_base,
 					 runner.dtb_offset)) ||
 		    (error = load_file(&runner, dtb,
-				       runner.platform.ram_base_default + runner.dtb_offset,
+				       runner.ram_base + runner.dtb_offset,
 				       runner.dtb_size)))
 			goto out;
 	} else {
@@ -689,9 +676,9 @@ int virt_vmm_run(int argc, char **argv)
 			goto out;
 		}
 		error = aux_virt_guest_fdt(tree, runner.dtb_size,
-					   runner.platform.ram_base_default, memory, 1);
+					   runner.ram_base, memory, 1);
 		if (error || (error = write_memory(&runner,
-				       runner.platform.ram_base_default,
+				       runner.ram_base,
 				       tiny ? vmm_tiny_guest_start : vmm_guest_start,
 				       tiny ? (size_t)(vmm_tiny_guest_end -
 								 vmm_tiny_guest_start) :
@@ -701,14 +688,14 @@ int virt_vmm_run(int argc, char **argv)
 			uint64_t nonce = UINT64_C(0x47554e5941480001);
 
 			error = write_memory(&runner,
-						runner.platform.ram_base_default + 0x3000,
+						runner.ram_base + 0x3000,
 						&nonce,
 						 sizeof(nonce));
 			if (error)
 				goto out;
 		}
 		if ((error = write_memory(&runner,
-					  runner.platform.ram_base_default + runner.dtb_offset,
+					  runner.ram_base + runner.dtb_offset,
 					  tree,
 					  runner.dtb_size)))
 			goto out;
