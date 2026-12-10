@@ -51,12 +51,13 @@ int desktop_shell_mobile_mru_note(
 		if(mru->items[index].id==id&&mru->items[index].birth==birth)break;
 	if(index==mru->count){
 		if(mru->count<DESKTOP_SHELL_MOBILE_MRU_MAX)mru->count++;
-		else index=mru->count-1U;
 	}else if(index+1U<mru->count)
 		memmove(&mru->items[index],&mru->items[index+1],
 			(mru->count-index-1U)*sizeof(mru->items[0]));
-	memmove(&mru->items[1],&mru->items[0],
-			(index?index:mru->count-1U)*sizeof(mru->items[0]));
+	if(mru->count>1U)memmove(
+		&mru->items[1],&mru->items[0],
+			(mru->count-1U)*sizeof(mru->items[0])
+	);
 	mru->items[0]=entry;
 	return 0;
 }

@@ -114,6 +114,15 @@ static void test_mobile_navigation(void){
 			&mru,2,2,windows,3,&previous_id,&previous_birth
 		)==1&&previous_id==1&&previous_birth==1,
 		"the production Recents double-tap follows MRU rather than birth order");
+	desktop_shell_mobile_mru_clear(&mru);
+	check(desktop_shell_mobile_mru_note(&mru,2,2)==0&&
+		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
+		desktop_shell_mobile_mru_note(&mru,1,1)==0&&
+		desktop_shell_mobile_mru_note(&mru,4,4)==0&&
+		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
+		mru.count==4U&&mru.items[0].id==3U&&mru.items[1].id==1U&&
+		mru.items[2].id==4U&&mru.items[3].id==2U,
+		"re-noting an existing task preserves every MRU entry");
 	check(desktop_shell_mobile_navigation_reveal_bars(
 		WINDOW_GESTURE_EDGE_TOP,&status_bar,&navigation_bar
 	)&&status_bar&&!navigation_bar&&
@@ -148,6 +157,14 @@ static void test_mobile_production_path(void){
 		"production Recents event bubbling classifies grid padding and cards");
 	check_named(!(failures&2U),
 		"production Recents scroll callback retains motion and republishes at end");
+	check_named(!(failures&4U),
+		"production shell wait wakes at the immersive reveal deadline");
+	check_named(!(failures&8U),
+		"production app-death recovery skips focused-window re-adoption");
+	check_named(!(failures&64U),
+		"production app task changes only probe for app death");
+	check_named(!(failures&128U),
+		"production Recents refresh waits for the shade to close");
 }
 
 static void test_axis_navigation(void){
