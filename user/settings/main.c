@@ -37,9 +37,10 @@ static int settings_app_e2e(void){
 	services=settings_services_state();
 	if(services->refresh_error){errno=services->refresh_error;fprintf(stderr,
 		"settings app e2e: dvfs refresh: %s\n",strerror(errno));goto fail;}
-	if(services->dvfs_count&&settings_services_set_governor(
-		0,services->dvfs[0].governor
-	)<0){fprintf(stderr,"settings app e2e: governor: %s\n",
+	if(!services->dvfs_count){errno=ENOENT;fprintf(stderr,
+		"settings app e2e: no DVFS fixture\n");goto fail;}
+	if(settings_services_set_governor(0,services->dvfs[0].governor)<0){
+		fprintf(stderr,"settings app e2e: governor: %s\n",
 		strerror(errno));goto fail;}
 	settings_services_refresh_log();
 	if(services->refresh_error){errno=services->refresh_error;fprintf(stderr,

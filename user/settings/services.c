@@ -5,6 +5,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -608,6 +609,15 @@ static void dvfs_read(const char*root,bool devfreq,size_t*count){
 void settings_services_refresh_dvfs(void){
 	services.dvfs_count=0;
 	services.refresh_error=0;
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+	{
+		const char*fixture=getenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
+		if(fixture&&fixture[0]){
+			dvfs_read(fixture,false,&services.dvfs_count);
+			return;
+		}
+	}
+#endif
 	dvfs_read(CPUFREQ_ROOT,false,&services.dvfs_count);
 	dvfs_read(DEVFREQ_ROOT,true,&services.dvfs_count);
 }
