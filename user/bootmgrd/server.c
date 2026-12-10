@@ -12,7 +12,6 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
-#include<grp.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
