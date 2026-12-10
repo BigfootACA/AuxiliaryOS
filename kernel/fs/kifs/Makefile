@@ -10,9 +10,6 @@ ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize
 target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE
 endif
-ifeq ($(ARCH),arm64)
-	kifs-programs += virt-vmm
-endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \

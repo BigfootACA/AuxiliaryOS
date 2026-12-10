@@ -328,6 +328,7 @@ ktests-libs += $(O)/user/libcjson.so
 ifeq ($(ARCH),arm64)
 $(O)/user/ktests/virt-vmm-fixture.o: \
 	$(O)/user/ktests/obj/user/vmmgrd/tests/compat.c.o \
+	$(O)/user/ktests/obj/user/virt-vmm/ipcbus.c.o \
 	$(O)/user/ktests/obj/user/vmmgrd/tests/compat-guest.S.o \
 	$(O)/user/virt-vmm/tiny.S.o
 	@mkdir -p $(@D)

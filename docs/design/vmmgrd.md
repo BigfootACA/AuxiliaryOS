@@ -125,7 +125,7 @@ or untrusted device plugins. Unsupported features fail explicitly.
 | `kernel/virt/core/bus.c`, `include/kernel/virt/bus.h` | `/kernel/virt` already provides Version, Platform and Create; VM objects provide configuration, memory, CPU, boot and teardown methods. Create requires uid 0. VM actions require the matching owner FD and creator uid/gid/address space. Preserve these checks. |
 | `kernel/virt/core/vcpu-bus.c` | Each vCPU has a kernel worker and a shared run page. Existing execution counters do not prove scheduler or cgroup charging. |
 | `include/stdc/aux/ipcbus-virt.h` | Native run-page and IRQ records already exist; reuse their versions, sequence/cancellation protocol and validation. |
-| `include/stdc/aux/virt.h`, `user/virt-vmm/main.c` | The legacy fixture uses AUX_VIRT ioctls through `/dev/virt`; this is not the new management transport. |
+| `include/stdc/aux/ipcbus-virt.h`, `user/virt-vmm/ipcbus.c` | The fixture drives the same `/kernel/virt` methods and shared run page as vmmgrd. |
 | `user/vm-host/{json,layout,dtb}.c`, `vm-host.h` | Configuration/layout/DTB code exists. Several declared bus, builder, backend and runner helpers have no implementation at this base. A declaration is not a completed runtime. |
 | `user/esysmgr/cgroup.c` | Existing containment uses compatibility files. Native cgroup launch/delegation and enforced controllers are integration dependencies, not assumed complete. |
 | `include/stdc/sys/ipcbus.h`, `include/stdc/ipcbus.h` | Calls have kernel-stamped credentials and bus IDs. The inspected userspace ABI lacks the race-free caller lifetime facility required in section 3.3. Kernel-only `ipcbus_kcall_watch_bus` is insufficient for a userspace daemon. |
@@ -521,21 +521,19 @@ Only trusted workers consume vCPU SHM/eventfds using
 `include/stdc/aux/ipcbus-virt.h`. Do not relay native run pages as public
 management properties or implement a second hypervisor interface.
 
-`aux_virt_*` and `AUX_VIRT_*` in `include/stdc/aux/virt.h` describe the existing
-ioctl compatibility frontend. Preserve existing ABI checks for remaining
-compatibility tests; new vmmgrd/vmctl paths do not open `/dev/virt`,
-`/dev/gunyah` or `/dev/kvm`. Linux `/dev/kvm` remains a compatibility frontend
-over the same virt core, not the public service API. Raw frontend access is
-privileged and must not let a managed client bypass uid policy or reservations.
+The virt framework has no private character-device ABI. vmmgrd and the
+standalone fixture call `/kernel/virt` methods with the owner capability
+returned by `Create`; trusted workers consume only the shared run page and
+eventfds described by `include/stdc/aux/ipcbus-virt.h`. Linux `/dev/kvm`
+remains the compatibility frontend over the same virt core, not the public
+service API. Raw compatibility access is privileged and must not bypass uid
+policy or reservations.
 
-Fold reusable legacy boot/exit/device handling into the worker/vm-host support
-where needed. Move legacy fixture assertions to ktests/test-only support and
-update their initramfs/suite entry points. Remove the standalone virt-vmm
-KIFS/install target; do not rename its root ioctl program and call that a
-manager. Any retained command alias dispatches to the same daemon/client
-authorization path. Production adds one vmmgrd binary, no second vm-host VM
-manager. Preserve valid Gunyah/native compatibility coverage while reporting
-model-based tests separately from real guest execution.
+Fold reusable boot/exit/device handling into the worker/vm-host support where
+needed. The fixture remains ktests-only and is not installed into KIFS.
+Production adds one vmmgrd binary, no second vm-host VM manager. Preserve
+valid Gunyah/native compatibility coverage while reporting model-based tests
+separately from real guest execution.
 
 ## 8. Implementation order and acceptance gates
 
