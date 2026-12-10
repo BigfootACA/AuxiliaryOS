@@ -3338,7 +3338,13 @@ static bool shell_mobile_app_gone(shell_state*state){
 		if(window->id==state->active_window_id&&window->birth==state->active_window_birth)shown=true;
 	}
 	free(windows);
-	return state->active_window_id&&!shown;
+	if(state->active_window_id&&!shown){
+		state->active_window_id=0;
+		state->active_window_birth=0;
+		state->active_title[0]=0;
+		return true;
+	}
+	return false;
 }
 
 static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,const char*title){
@@ -10220,10 +10226,11 @@ int desktop_shell_main(int argc,char**argv){
 				changed=true;
 			if(tasks_changed&&!shell_main.shade_open){
 				if(shell_main.mobile_view==SHELL_MOBILE_APP){
-					if(shell_refresh_tasks(&shell_main))
-						changed=true;
+					if(shell_refresh_tasks(&shell_main))changed=true;
 					if(shell_mobile_app_gone(&shell_main)){
-						shell_go_home(&shell_main);
+						/* Pop the recorded view so a dead foreground app returns to
+						 * Recents or Home instead of leaving an empty surface. */
+						shell_nav_back(NULL);
 						changed=false;
 					}
 				}else if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&shell_refresh_tasks(&shell_main)){
