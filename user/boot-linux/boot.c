@@ -4,6 +4,7 @@
 #include"../ktools/kexec-private.h"
 #include<boot-fdt.h>
 #include<aux/efi.h>
+#include<aux/permissions.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<reference/arm64-image.h>
