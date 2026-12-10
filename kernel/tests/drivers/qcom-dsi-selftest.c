@@ -888,6 +888,124 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"write only the RC value a description carries and keep the table for the other");
 		panel_description_set_pack(NULL);
 	}
+	{
+		/* Factory DFPS porches, their precedence, the generic list and the DSC
+		 * tag names the display driver reads. */
+		static const struct{const char*name;uint32_t fps,vfp;}calibrated[]={
+			{"timing@60",60,10},{"timing@30",30,2600},{"timing@24",24,3500},
+		};
+		const fdt32_t mi_list[]={cpu_to_fdt32(30)};
+		const fdt32_t generic_list[]={cpu_to_fdt32(30),cpu_to_fdt32(60)};
+		size_t length;
+		char*xml;
+		int chosen,panel,timing,dfps,node;
+		/* Room for the DFPS nodes on top of the downstream fixture. */
+		void*dfps_storage=zalloc(16384);
+		fdt tree=dfps_storage;
+		bool built=dfps_storage&&!qcom_dsi_build_downstream_tree(tree,16384,&controller);
+		/* Adding a node moves the offsets after it: look the panel up afresh. */
+		chosen=built?fdt_add_subnode(tree,0,"chosen"):-1;
+		built=built&&chosen>=0&&fdt_setprop_string(tree,chosen,"bootargs","msm_drm.dsi_display0=panel")>=0&&
+			(panel=fdt_path_offset(tree,"/soc/panel"))>=0&&fdt_add_subnode(tree,panel,"qcom,dfps-timings")>=0;
+		for(size_t i=0;built&&i<ARRAY_SIZE(calibrated);i++){
+			dfps=fdt_subnode_offset(tree,fdt_path_offset(tree,"/soc/panel"),"qcom,dfps-timings");
+			built=dfps>=0&&(node=fdt_add_subnode(tree,dfps,calibrated[i].name))>=0&&
+			   fdt_setprop_u32(tree,node,"fps",calibrated[i].fps)>=0&&fdt_setprop_u32(tree,node,"vfp",calibrated[i].vfp)>=0&&
+			   fdt_setprop_u32(tree,node,"vbp",8)>=0&&fdt_setprop_u32(tree,node,"hfp",100)>=0;
+		}
+		check(built,"build a downstream panel with factory DFPS timings");
+		if(!built){
+			free(dfps_storage);
+			goto dfps_done;
+		}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicBlankingRefreshRateList>0x180000 0x1E0000 0x3C0000</DSIDynamicBlankingRefreshRateList>")&&
+			strstr(xml,"<DSIDynamicVFrontPorchList>3500 2600 10</DSIDynamicVFrontPorchList>"),
+			"list the factory-calibrated DFPS rates with their own front porches");
+		check(xml&&strstr(xml,"<DSIDSCMajorVersion>")&&strstr(xml,"<DSIDSCMinorVersion>")&&strstr(xml,"<DSIDSCScrVersion>")&&
+			strstr(xml,"<DSIDSCSlicePerPacket>2</DSIDSCSlicePerPacket>")&&!strstr(xml,"<DSIDSCMajor>")&&!strstr(xml,"DSIDSCPicWidthSlice"),
+			"write the DSC version and slice-per-packet tags the display driver reads");
+		free(xml);
+
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(timing>=0&&fdt_setprop(tree,timing,"mi,mdss-dsi-supported-fps-list",mi_list,sizeof(mi_list))>=0,
+			"add a stretched rate the calibrated list also names");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicVFrontPorchList>3500 2600 10</DSIDynamicVFrontPorchList>"),
+			"a calibrated porch wins over the one stretched for the same rate");
+		free(xml);
+
+		node=fdt_path_offset(tree,"/soc/panel/qcom,dfps-timings/timing@60");
+		check(node>=0&&fdt_setprop_u32(tree,node,"vfp",999)>=0,"calibrate the native rate with a different front porch");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicVFrontPorchList>3500 2600 10</DSIDynamicVFrontPorchList>"),
+			"the native rate keeps its timing's own front porch");
+		free(xml);
+
+		panel=fdt_path_offset(tree,"/soc/panel");
+		dfps=fdt_subnode_offset(tree,panel,"qcom,dfps-timings");
+		check(dfps>=0&&fdt_del_node(tree,dfps)>=0,"drop the calibrated DFPS timings");
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		panel=fdt_path_offset(tree,"/soc/panel");
+		check(timing>=0&&fdt_delprop(tree,timing,"mi,mdss-dsi-supported-fps-list")>=0&&
+			fdt_setprop(tree,panel,"qcom,dsi-supported-dfps-list",generic_list,sizeof(generic_list))>=0,
+			"name the rates in the generic DFPS list instead");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicBlankingRefreshRateList>0x1E0000 0x3C0000</DSIDynamicBlankingRefreshRateList>")&&
+			strstr(xml,"<DSIDynamicVFrontPorchList>2590 10</DSIDynamicVFrontPorchList>"),
+			"stretch the front porch for each rate of the generic DFPS list");
+		free(xml);
+
+		/* Borders count in the vertical total the display driver uses. */
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(timing>=0&&fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-top-border",10)>=0&&
+			fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-bottom-border",10)>=0,"give the timing vertical borders");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicVFrontPorchList>2610 10</DSIDynamicVFrontPorchList>"),
+			"stretch the front porch over a vertical total that includes the borders");
+		free(xml);
+
+		/* A native timing without a front porch keeps its own rate. */
+		const fdt32_t lower_list[]={cpu_to_fdt32(30),cpu_to_fdt32(24)};
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		panel=fdt_path_offset(tree,"/soc/panel");
+		check(timing>=0&&panel>=0&&fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-top-border",0)>=0&&
+			fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-bottom-border",0)>=0&&
+			fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-front-porch",0)>=0&&
+			fdt_setprop(tree,panel,"qcom,dsi-supported-dfps-list",lower_list,sizeof(lower_list))>=0,
+			"give the timing no front porch and only lower DFPS rates");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIDynamicBlankingRefreshRateList>0x180000 0x1E0000 0x3C0000</DSIDynamicBlankingRefreshRateList>")&&
+			strstr(xml,"<DSIDynamicVFrontPorchList>3855 2570 0</DSIDynamicVFrontPorchList>"),
+			"keep the native rate of a timing without a front porch");
+		free(xml);
+
+		/* A front porch so large that stretching it overflows: those rates
+		 * are dropped and the native one stays the refresh rate. */
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(timing>=0&&fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-front-porch",UINT32_C(0xfffffff0))>=0,
+			"give the timing a front porch near the 32-bit limit");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,"<DSIRefreshRate>0x3C0000</DSIRefreshRate>")&&
+			!strstr(xml,"<DSIDynamicBlankingRefreshRateList>")&&!strstr(xml,"<DSIDynamicVFrontPorchList>"),
+			"drop the rates whose stretched front porch does not fit, keeping the native one");
+		free(xml);
+
+		/* More lower rates than the list holds: the extras are dropped, never
+		 * the native rate. */
+		fdt32_t many[16];
+		for(size_t i=0;i<ARRAY_SIZE(many);i++)many[i]=cpu_to_fdt32(20+(uint32_t)i);
+		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		check(timing>=0&&fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-v-front-porch",10)>=0&&
+			fdt_setprop(tree,timing,"mi,mdss-dsi-supported-fps-list",many,sizeof(many))>=0,
+			"list sixteen lower rates on the timing");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml," 0x3C0000</DSIDynamicBlankingRefreshRateList>"),
+			"keep the native rate when the lower rates fill the list");
+		free(xml);
+		free(dfps_storage);
+	}
+dfps_done:
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;
 out:

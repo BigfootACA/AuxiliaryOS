@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* The display driver's panel XML, written from a downstream DSI panel node. */
 
+#define TAG "panel-xml"
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/log.h>
 #include"panel-dsc.h"
 #include"panels.h"
 #include"../../../connections/pinctrl/qcom/qcom-msm/acpi.h"
@@ -12,6 +14,7 @@
 #define PANEL_SELECTION "msm_drm.dsi_display0="
 #define PANEL_MAX_TIMINGS 8
 #define PANEL_MAX_RATES 16
+_Static_assert(PANEL_MAX_TIMINGS<=PANEL_MAX_RATES,"every native rate fits the rate list");
 #define PANEL_MAX_SUPPLIES 8
 #define PANEL_PHY_TIMINGS 14
 #define PANEL_PACKET_HEADER 7
@@ -43,10 +46,12 @@ typedef struct panel_timing{
 	uint32_t width,height;
 	uint32_t hfp,hbp,hsw,hskew;
 	uint32_t vfp,vbp,vsw;
+	uint32_t top,bottom;
 }panel_timing;
 
 typedef struct panel_rate{
 	uint32_t rate;
+	uint32_t vfp,vbp,hfp;
 	const panel_timing*timing;
 }panel_rate;
 
@@ -134,25 +139,94 @@ static size_t panel_timings(const void*fdt,int panel,panel_timing*timings){
 		timing->vfp=integer(fdt,node,"qcom,mdss-dsi-v-front-porch",0);
 		timing->vbp=integer(fdt,node,"qcom,mdss-dsi-v-back-porch",0);
 		timing->vsw=integer(fdt,node,"qcom,mdss-dsi-v-pulse-width",0);
+		timing->top=integer(fdt,node,"qcom,mdss-dsi-v-top-border",0);
+		timing->bottom=integer(fdt,node,"qcom,mdss-dsi-v-bottom-border",0);
 		if(timing->rate&&timing->width&&timing->height)count++;
 	}
 	return count;
 }
 
-/* Each timing's own rate, and the lower ones it reaches by stretching the vertical front porch. */
-static size_t panel_rates(const void*fdt,const panel_timing*timings,size_t timing_count,panel_rate*rates){
+/* The front porch that brings timing down to rate at the same pixel clock,
+ * over the whole vertical total the display driver uses (borders included);
+ * a timing's own rate keeps its own porch. False when DT values overflow. */
+static bool timing_rate_vfp(const panel_timing*timing,uint32_t rate,uint32_t*vfp){
+	if(rate==timing->rate){
+		*vfp=timing->vfp;
+		return true;
+	}
+	uint64_t fixed=(uint64_t)timing->height+timing->vbp+timing->vsw+timing->top+timing->bottom;
+	uint64_t total=fixed+timing->vfp;
+	if(!rate||!timing->rate||total>UINT64_MAX/timing->rate)return false;
+	uint64_t stretched=total*timing->rate/rate;
+	if(stretched<fixed||stretched-fixed>UINT32_MAX)return false;
+	*vfp=(uint32_t)(stretched-fixed);
+	return true;
+}
+
+/* Each timing's own rate, and the lower ones it reaches by stretching the
+ * vertical front porch: listed by mi,mdss-dsi-supported-fps-list, by the
+ * panel's qcom,dfps-timings or else by qcom,dsi-supported-dfps-list. */
+static size_t panel_rates(const void*fdt,int panel,const panel_timing*timings,size_t timing_count,panel_rate*rates){
+	int dfps=fdt_subnode_offset(fdt,panel,"qcom,dfps-timings"),node;
 	size_t count=0;
-	for(size_t t=0;t<timing_count;t++){
+	/* Every timing's own rate first (PANEL_MAX_TIMINGS fit): extra rates are
+	 * what a full list drops, never a rate the panel natively runs at. */
+	for(unsigned pass=0;pass<2;pass++)for(size_t t=0;t<timing_count;t++){
 		int length;
-		const fdt32_t*list=fdt_getprop(fdt,timings[t].node,"mi,mdss-dsi-supported-fps-list",&length);
-		size_t entries=list&&length>0?(size_t)length/sizeof(*list):0;
-		for(size_t i=0;i<=entries;i++){
-			uint32_t rate=i<entries?fdt32_to_cpu(list[i]):timings[t].rate;
+		const fdt32_t*list=pass?fdt_getprop(fdt,timings[t].node,"mi,mdss-dsi-supported-fps-list",&length):NULL;
+		size_t entries=pass?(list&&length>0?(size_t)length/sizeof(*list):0):1;
+		for(size_t i=0;i<entries;i++){
+			uint32_t rate=pass?fdt32_to_cpu(list[i]):timings[t].rate;
 			size_t at;
 			if(!rate||rate>timings[t].rate)continue;
 			for(at=0;at<count&&rates[at].rate!=rate;at++);
-			if(at<count||count>=PANEL_MAX_RATES)continue;
-			rates[count++]=(panel_rate){rate,timings+t};
+			uint32_t vfp;
+			if(at<count||count>=PANEL_MAX_RATES||!timing_rate_vfp(timings+t,rate,&vfp))continue;
+			rates[count++]=(panel_rate){rate,vfp,timings[t].vbp,timings[t].hfp,timings+t};
+		}
+	}
+	/* Factory-calibrated porches (qcom,dfps-timings) take precedence over the
+	 * ones derived by stretching the front porch at the same pixel clock. */
+	if(dfps>=0){
+		fdt_for_each_subnode(node,fdt,dfps){
+			uint32_t rate=integer(fdt,node,"fps",0);
+			uint32_t vfp=integer(fdt,node,"vfp",0);
+			uint32_t vbp=integer(fdt,node,"vbp",0);
+			uint32_t hfp=integer(fdt,node,"hfp",0);
+			size_t at;
+			if(!rate||!vfp)continue;
+			for(size_t t=0;t<timing_count;t++){
+				if(rate>timings[t].rate||vbp!=timings[t].vbp||hfp!=timings[t].hfp)continue;
+				for(at=0;at<count&&rates[at].rate!=rate;at++);
+				if(at==count&&count>=PANEL_MAX_RATES)break;
+				/* A native mode keeps its timing's own porches: they are what
+				 * the display driver returns to at that rate. */
+				if(at<count&&rates[at].timing->rate==rate){
+					if(rates[at].vfp!=vfp)
+						log_debug("calibrated %u Hz VFP %u ignored for native VFP %u",rate,vfp,rates[at].vfp);
+					break;
+				}
+				rates[at]=(panel_rate){rate,vfp,vbp,hfp,timings+t};
+				if(at==count)count++;
+				break;
+			}
+		}
+	}else{
+		int length;
+		const fdt32_t*list=fdt_getprop(fdt,panel,"qcom,dsi-supported-dfps-list",&length);
+		size_t entries=list&&length>0?(size_t)length/sizeof(*list):0;
+		for(size_t i=0;i<entries;i++){
+			uint32_t rate=fdt32_to_cpu(list[i]);
+			size_t at;
+			if(!rate)continue;
+			for(size_t t=0;t<timing_count;t++){
+				if(rate>timings[t].rate)continue;
+				for(at=0;at<count&&rates[at].rate!=rate;at++);
+				uint32_t vfp;
+				if(at<count||count>=PANEL_MAX_RATES||!timing_rate_vfp(timings+t,rate,&vfp))continue;
+				rates[count++]=(panel_rate){rate,vfp,timings[t].vbp,timings[t].hfp,timings+t};
+				break;
+			}
 		}
 	}
 	for(size_t i=1;i<count;i++)for(size_t j=i;j>0&&rates[j-1].rate>rates[j].rate;j--){
@@ -161,12 +235,6 @@ static size_t panel_rates(const void*fdt,const panel_timing*timings,size_t timin
 		rates[j-1]=swap;
 	}
 	return count;
-}
-
-static uint32_t rate_vfp(const panel_rate*rate){
-	const panel_timing*timing=rate->timing;
-	uint64_t total=timing->height+timing->vfp+timing->vbp+timing->vsw;
-	return (uint32_t)(total*timing->rate/rate->rate)-timing->height-timing->vbp-timing->vsw;
 }
 
 /* Downstream packets: type, last, channel, flags, wait in ms, a 16-bit length, then the payload. */
@@ -409,9 +477,9 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 		uint32_t slice=integer(fdt,timing->node,"qcom,mdss-dsc-slice-width",0);
 		qcom_panel_dsc_rc overrides=qcom_panel_dsc_overrides(fdt,panel);
 		panel_put(buffer," <DSIDSCEnable>True</DSIDSCEnable>\n");
-		panel_put(buffer," <DSIDSCMajor>%u</DSIDSCMajor>\n",version>>4);
-		panel_put(buffer," <DSIDSCMinor>%u</DSIDSCMinor>\n",version&0xf);
-		panel_put(buffer," <DSIDSCScr>%u</DSIDSCScr>\n",integer(fdt,timing->node,"qcom,mdss-dsc-scr-version",0));
+		panel_put(buffer," <DSIDSCMajorVersion>%u</DSIDSCMajorVersion>\n",version>>4);
+		panel_put(buffer," <DSIDSCMinorVersion>%u</DSIDSCMinorVersion>\n",version&0xf);
+		panel_put(buffer," <DSIDSCScrVersion>%u</DSIDSCScrVersion>\n",integer(fdt,timing->node,"qcom,mdss-dsc-scr-version",0));
 		panel_put(buffer," <DSIDSCProfileID>0x%X</DSIDSCProfileID>\n",profile);
 		panel_put(buffer," <DSIDSCSliceWidth>%u</DSIDSCSliceWidth>\n",slice);
 		panel_put(buffer," <DSIDSCSliceHeight>%u</DSIDSCSliceHeight>\n",integer(fdt,timing->node,"qcom,mdss-dsc-slice-height",0));
@@ -420,7 +488,7 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 		if(overrides.range_max_qp0)
 			panel_put(buffer," <DSIDSCRangeMaxQp0>%u</DSIDSCRangeMaxQp0>\n",overrides.range_max_qp0);
 		panel_put(buffer," <DSIBitClockFrequency>%u</DSIBitClockFrequency>\n",integer(fdt,timing->node,"qcom,mdss-dsi-panel-clockrate",0));
-		if(slice)panel_put(buffer," <DSIDSCPicWidthSlice>%u</DSIDSCPicWidthSlice>\n",timing->width/slice);
+		if(slice)panel_put(buffer," <DSIDSCSlicePerPacket>%u</DSIDSCSlicePerPacket>\n",integer(fdt,timing->node,"qcom,mdss-dsc-slice-per-pkt",timing->width/slice));
 	}else panel_put(buffer," <DSIBitClockFrequency>%u</DSIBitClockFrequency>\n",integer(fdt,timing->node,"qcom,mdss-dsi-panel-clockrate",0));
 	panel_put(buffer," <DSIHsaHseAfterVsVe>%s</DSIHsaHseAfterVsVe>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-h-sync-pulse")));
 	panel_put(buffer," <DSILowPowerModeInHFP>%s</DSILowPowerModeInHFP>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-hfp-power-mode")));
@@ -429,17 +497,17 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 	panel_put(buffer," <DSILowPowerModeInBLLPEOF>%s</DSILowPowerModeInBLLPEOF>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-bllp-eof-power-mode")));
 	panel_put(buffer," <DSILowPowerModeInBLLP>%s</DSILowPowerModeInBLLP>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-bllp-power-mode")));
 	panel_put(buffer," <DSIRefreshRate>0x%X</DSIRefreshRate>\n",timing->rate<<16);
-	if((rate_count=panel_rates(fdt,timings,timing_count,rates))>1){
+	if((rate_count=panel_rates(fdt,panel,timings,timing_count,rates))>1){
 		panel_put(buffer," <DSIDynamicBlankingRefreshRateList>");
 		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s0x%X",i?" ":"",rates[i].rate<<16);
 		panel_put(buffer,"</DSIDynamicBlankingRefreshRateList>\n <DSIDynamicVFrontPorchList>");
-		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rate_vfp(rates+i));
+		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].vfp);
 		panel_put(buffer,"</DSIDynamicVFrontPorchList>\n <DSIDynamicVBackPorchList>");
-		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].timing->vbp);
+		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].vbp);
 		panel_put(buffer,"</DSIDynamicVBackPorchList>\n <DSIDynamicVSyncPulseList>");
 		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].timing->vsw);
 		panel_put(buffer,"</DSIDynamicVSyncPulseList>\n <DSIDynamicHFrontPorchList>");
-		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].timing->hfp);
+		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].hfp);
 		panel_put(buffer,"</DSIDynamicHFrontPorchList>\n <DSIDynamicHBackPorchList>");
 		for(size_t i=0;i<rate_count;i++)panel_put(buffer,"%s%u",i?" ":"",rates[i].timing->hbp);
 		panel_put(buffer,"</DSIDynamicHBackPorchList>\n <DSIDynamicHSyncPulseList>");
