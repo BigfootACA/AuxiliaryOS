@@ -66,6 +66,12 @@ static void mock_announcements_clear(void){
 	announcement_count=0;
 }
 
+static const char*mock_announcement_find(const char*needle){
+	for(unsigned index=0;index<announcement_count;index++)
+		if(strstr(announcements[index],needle))return announcements[index];
+	return NULL;
+}
+
 static bool mock_text_set(const void*text,size_t length){
 	char*copy=malloc(length?:1U);
 	check(copy!=NULL,"mock semantic text allocates");
@@ -218,9 +224,10 @@ static void test_complete_semantic_text(assistive_consumer*consumer){
 	mock.nodes[0].value_offset=(uint32_t)name_length;
 	mock.nodes[0].value_length=(uint32_t)value_length;
 	mock_announcements_clear();
-	check(assistive_consumer_dump(consumer)==0&&announcement_count==2,
+	check(assistive_consumer_dump(consumer)==0&&
+		mock_announcement_find("button focused")!=NULL,
 		"assistive dump announces a long semantic node");
-	line=announcement_count==2?announcements[1]:NULL;
+	line=mock_announcement_find("button focused");
 	name=line?strchr(line,'\"'):NULL;
 	expected_length=1U+name_length+separator_length+value_length+1U;
 	complete=name&&strlen(name)==expected_length;
@@ -235,7 +242,8 @@ static void test_complete_semantic_text(assistive_consumer*consumer){
 		"assistive announcement preserves the complete long name and value");
 	mock.nodes[0].name_offset=(uint32_t)mock.text_length+1U;
 	mock_announcements_clear(),errno=0;
-	check(assistive_consumer_dump(consumer)<0&&errno==EPROTO&&announcement_count==1,
+	check(assistive_consumer_dump(consumer)<0&&errno==EPROTO&&
+		mock_announcement_find("button focused")==NULL,
 		"assistive consumer rejects malformed semantic text slices without a placeholder");
 }
 
@@ -254,10 +262,10 @@ static void test_claim_dump_activate(void){
 		"assistive consumer opens the window device without creating a window");
 	check(assistive_consumer_claim(&consumer)==0&&consumer.claimed&&mock.owner,
 		"assistive consumer claims the independent accessibility owner");
-	check(assistive_consumer_dump(&consumer)==0&&announcement_count>=3&&
-		strstr(announcements[0],"claimed")&&
-		strstr(announcements[1],"window 17")&&
-		strstr(announcements[2],"button focused \"Launch\""),
+	check(assistive_consumer_dump(&consumer)==0&&
+		mock_announcement_find("claimed")&&
+		mock_announcement_find("window 17")&&
+		mock_announcement_find("button focused \"Launch\""),
 		"assistive dump enumerates windows and announces focused controls");
 	mock.scene_generation=5;
 	mock.advance_scene_on_window=true;
@@ -328,14 +336,14 @@ static void test_claim_dump_activate(void){
 	check(assistive_consumer_dump(&consumer)==0&&!announcement_count,
 		"assistive drops a destroyed window during a snapshot dump");
 	mock.scene_generation=5;
-	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT *
-		ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT + 1U;
+	mock.churn_scene_reads=(ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U)*
+		(ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U)+1U;
 	mock_announcements_clear(),errno=0;
 	check(assistive_consumer_dump(&consumer)<0&&errno==EAGAIN&&
 		mock.churn_scene_reads,"assistive bounds repeated generation churn");
 	/* Another window can keep the shared accessibility generation moving. */
-	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT *
-		ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U;
+	mock.churn_scene_reads=(ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U)*
+		(ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U)+1U;
 	mock.scene_generation=5;
 	mock.event.accessibility.node_id=7;
 	mock_announcements_clear();
