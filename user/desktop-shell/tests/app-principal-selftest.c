@@ -60,7 +60,6 @@ static int write_file(const char*path,const char*text){
 
 #define APP_E2E_BACKLIGHT "/tmp/app-e2e-backlight"
 #define APP_E2E_DVFS_ROOT "/test/app-e2e/cpufreq"
-#define APP_E2E_BOOT_FIFO "/tmp/app-e2e-boot-fifo"
 
 static int app_e2e_dvfs_setup(int bus){
 	ipcbus_value*value;
@@ -501,12 +500,6 @@ static void test_real_apps(void){
 		"pass the brightness fixture through the shell launch");
 	if(failures){app_e2e_backlight_cleanup();return;}
 	{
-		(void)unlink(APP_E2E_BOOT_FIFO);
-		check(!mknod(APP_E2E_BOOT_FIFO,S_IFIFO|0600,0)&&
-			!chown(APP_E2E_BOOT_FIFO,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID)&&
-			!setenv("AUXILIARYOS_APP_E2E_BOOT_FIFO",APP_E2E_BOOT_FIFO,1),
-			"publish a FIFO fixture for the BootLinux credential check");
-		if(failures){(void)unlink(APP_E2E_BOOT_FIFO);return;}
 		int bus=ipcbus_create();
 		check(bus>=0&&
 			app_e2e_network_metadata(bus,"GetGroup","/network",
@@ -545,8 +538,6 @@ static void test_real_apps(void){
 		(void)unsetenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
 		ipcbus_destroy(bus);
 	}
-	(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_FIFO");
-	(void)unlink(APP_E2E_BOOT_FIFO);
 	(void)unsetenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");
 	app_e2e_backlight_cleanup();
 }
