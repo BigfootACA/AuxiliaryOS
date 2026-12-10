@@ -319,26 +319,28 @@ static void test_capture_publication(void){
 }
 
 static void test_close_owner(void){
-	struct hdmirx_test_fixture f;
+	struct hdmirx_test_fixture*f=zalloc(sizeof(*f));
 	file owner_fo={0};
 	struct hdmirx_lock_holder holder;
 	task*worker=NULL;
 	signal_state*saved,*signals=NULL;
 	int r,join=EIO;
-	if(!fixture_init(&f)){
+	if(!f||!fixture_init(f)){
 		check(false,"allocate close fixture");
+		free(f);
 		return;
 	}
-	f.rx.ready=true;
-	r=hdmirx_open(&owner_fo,&f.rx);
+	f->rx.ready=true;
+	r=hdmirx_open(&owner_fo,&f->rx);
 	if(r){
 		check(false,"open an owner for close cleanup");
-		fixture_free(&f);
+		fixture_free(f);
+		free(f);
 		return;
 	}
-	f.rx.streaming=true;
-	f.rx.stream_owner=owner_fo.private;
-	holder=(struct hdmirx_lock_holder){.lock=&f.rx.control_lock};
+	f->rx.streaming=true;
+	f->rx.stream_owner=owner_fo.private;
+	holder=(struct hdmirx_lock_holder){.lock=&f->rx.control_lock};
 	completion_init(&holder.entered,"hdmirx-close-lock");
 	worker=task_create_kernel_ex("hdmirx-close-holder",hdmirx_hold_control,
 		&holder,TASK_PRIORITY_DEFAULT,false);
@@ -355,8 +357,8 @@ static void test_close_owner(void){
 			signals=NULL;
 			join=task_join(worker,NULL);
 			worker=NULL;
-			check(!r&&!join&&!owner_fo.private&&!f.rx.streaming&&
-				!f.rx.stream_owner&&!f.rx.users,
+			check(!r&&!join&&!owner_fo.private&&!f->rx.streaming&&
+				!f->rx.stream_owner&&!f->rx.users,
 				"close waits out interruption and clears the stream owner");
 		}
 	}
@@ -366,7 +368,8 @@ static void test_close_owner(void){
 	}
 	if(worker)task_join(worker,NULL);
 	if(owner_fo.private)hdmirx_close(&owner_fo);
-	fixture_free(&f);
+	fixture_free(f);
+	free(f);
 }
 
 static void test_poll(void){
