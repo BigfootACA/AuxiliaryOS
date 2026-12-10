@@ -21,6 +21,7 @@
 #include<sys/wait.h>
 #include<sys/window.h>
 #include<unistd.h>
+#include<reference/arm64-image.h>
 
 #define NET_ADMIN (UINT64_C(1)<<CAP_NET_ADMIN)
 #define BOOT_GROUP UINT32_C(1)
@@ -58,9 +59,24 @@ static int write_file(const char*path,const char*text){
 	return close(fd);
 }
 
+static int write_bytes(const char*path,const void*data,size_t length){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0)return -1;
+	for(size_t done=0;done<length;){
+		ssize_t count=write(fd,(const char*)data+done,length-done);
+		if(count<0){if(errno==EINTR)continue;close(fd);return -1;}
+		if(!count){close(fd);errno=EIO;return -1;}
+		done+=(size_t)count;
+	}
+	return close(fd);
+}
+
 #define APP_E2E_BACKLIGHT "/tmp/app-e2e-backlight"
 #define APP_E2E_DVFS_ROOT "/test/app-e2e/cpufreq"
 #define APP_E2E_BOOT_KERNEL "/tmp/app-e2e-boot-kernel"
+#define APP_E2E_BOOT_ROOT "/tmp/app-e2e-boot-root"
+#define APP_E2E_BOOT_DTB_KERNEL "/tmp/app-e2e-boot-dtb-kernel"
+#define APP_E2E_BOOT_DTB "/tmp/app-e2e-boot-dtb"
 
 static int app_e2e_dvfs_setup(int bus){
 	ipcbus_value*value;
@@ -518,11 +534,23 @@ static void test_real_apps(void){
 			!setenv("AUXILIARYOS_APP_E2E_DVFS_ROOT",APP_E2E_DVFS_ROOT,1),
 			"publish a writable DVFS fixture for the Settings operation");
 		if(bus<0||failures){if(bus>=0)ipcbus_destroy(bus);return;}
+		arm64_image_header dtb_kernel={
+			.image_size=sizeof(dtb_kernel),.flags=UINT64_C(1)<<63,
+			.magic=ARM64_IMAGE_MAGIC,
+		};
 		check(!write_file(APP_E2E_BOOT_KERNEL,"not a Linux image\n")&&
+			!write_file(APP_E2E_BOOT_ROOT,"root-only image\n")&&
+			!write_bytes(APP_E2E_BOOT_DTB_KERNEL,&dtb_kernel,sizeof(dtb_kernel))&&
 			!chown(APP_E2E_BOOT_KERNEL,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID)&&
+			!chown(APP_E2E_BOOT_DTB_KERNEL,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID)&&
 			!chmod(APP_E2E_BOOT_KERNEL,0600)&&
-			!setenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL",APP_E2E_BOOT_KERNEL,1),
-			"publish a regular kernel fixture for the BootLinux descriptor path");
+			!chmod(APP_E2E_BOOT_ROOT,0600)&&
+			!chmod(APP_E2E_BOOT_DTB_KERNEL,0600)&&
+			!setenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL",APP_E2E_BOOT_KERNEL,1)&&
+			!setenv("AUXILIARYOS_APP_E2E_BOOT_ROOT",APP_E2E_BOOT_ROOT,1)&&
+			!setenv("AUXILIARYOS_APP_E2E_BOOT_DTB_KERNEL",APP_E2E_BOOT_DTB_KERNEL,1)&&
+			!setenv("AUXILIARYOS_APP_E2E_BOOT_DTB","/smbios-test.dtb",1),
+			"publish credential-sensitive BootLinux fixtures");
 		if(failures){ipcbus_destroy(bus);return;}
 		check(app_e2e_terminal_without_caps()==0,
 			"a non-shell uid cannot gain terminal capabilities by exec");
@@ -544,7 +572,13 @@ static void test_real_apps(void){
 		}
 		(void)unsetenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
 		(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL");
+		(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_ROOT");
+		(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_DTB_KERNEL");
+		(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_DTB");
 		(void)unlink(APP_E2E_BOOT_KERNEL);
+		(void)unlink(APP_E2E_BOOT_ROOT);
+		(void)unlink(APP_E2E_BOOT_DTB_KERNEL);
+		(void)unlink(APP_E2E_BOOT_DTB);
 		ipcbus_destroy(bus);
 	}
 	(void)unsetenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");

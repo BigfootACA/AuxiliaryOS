@@ -17,6 +17,7 @@
 #include<unistd.h>
 
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
+#define LINUX_BOOT_COPY_MAX (UINT64_C(512)<<20)
 
 static void set_error(char*error,size_t length,const char*text){
 	if(!error||!length)return;
@@ -287,6 +288,7 @@ static int linux_boot_copy_fd(int source,char*path,size_t size){
 	char template[]="/run/bootmgrd-kexec-XXXXXX";
 	char*buffer=malloc(65536);
 	int target;
+	uint64_t total=0;
 	if(!buffer){errno=ENOMEM;return -1;}
 	if(source<0||!path||size<sizeof(template)){free(buffer);errno=EINVAL;return -1;}
 	if((target=mkstemp(template))<0){free(buffer);return -1;}
@@ -294,6 +296,8 @@ static int linux_boot_copy_fd(int source,char*path,size_t size){
 		ssize_t count=read(source,buffer,65536);
 		if(count<0){if(errno==EINTR)continue;goto fail;}
 		if(!count)break;
+		if((uint64_t)count>LINUX_BOOT_COPY_MAX-total){errno=EFBIG;goto fail;}
+		total+=(uint64_t)count;
 		for(ssize_t done=0;done<count;){
 			ssize_t written=write(target,buffer+done,(size_t)(count-done));
 			if(written<0){if(errno==EINTR)continue;goto fail;}

@@ -118,6 +118,7 @@ static int bootmgrd_open_client_files(
 	}
 	close(channel[1]);
 	{
+		int received[3]={-1,-1,-1};
 		struct msghdr message={0};
 		struct iovec iov={.iov_base=&packet,.iov_len=sizeof(packet)};
 		char control[CMSG_SPACE(sizeof(files[0])*3)]={0};
@@ -129,9 +130,25 @@ static int bootmgrd_open_client_files(
 			struct cmsghdr*header=CMSG_FIRSTHDR(&message);
 			if(packet.count<1||packet.count>3||!header||
 				header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS||
-				header->cmsg_len<CMSG_LEN(sizeof(files[0])*packet.count))packet.error=EIO;
-			else memcpy(files,CMSG_DATA(header),sizeof(files[0])*packet.count);
+				header->cmsg_len<CMSG_LEN(sizeof(files[0])*packet.count)||
+				message.msg_flags&MSG_CTRUNC)packet.error=EIO;
+			else{
+				memcpy(received,CMSG_DATA(header),sizeof(files[0])*packet.count);
+				if(packet.count!=1+(config->use_initrd?1:0)+(config->use_dtb?1:0))
+					packet.error=EIO;
+				else{
+					size_t index=0;
+					files[0]=received[index];received[index++]=-1;
+					if(config->use_initrd){
+						files[1]=received[index];received[index++]=-1;
+					}
+					if(config->use_dtb){
+						files[2]=received[index];received[index++]=-1;
+					}
+				}
+			}
 		}
+		for(size_t index=0;index<3;index++)if(received[index]>=0)close(received[index]);
 	}
 	close(channel[0]);
 	while(waitpid(child,&status,0)<0&&errno==EINTR);

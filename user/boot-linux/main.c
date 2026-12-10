@@ -23,6 +23,9 @@ static int boot_linux_app_e2e(void){
 	linux_boot_config config;
 	char error[LINUX_BOOT_ERROR_MAX];
 	const char*fixture=getenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL");
+	const char*root_fixture=getenv("AUXILIARYOS_APP_E2E_BOOT_ROOT");
+	const char*dtb_kernel=getenv("AUXILIARYOS_APP_E2E_BOOT_DTB_KERNEL");
+	const char*dtb=getenv("AUXILIARYOS_APP_E2E_BOOT_DTB");
 	if(!fixture||!fixture[0])fixture="/sys";
 	linux_boot_config_init(&config);
 	config.use_initrd=false;
@@ -36,7 +39,28 @@ static int boot_linux_app_e2e(void){
 		linux_boot_run(&config,error,sizeof(error))>=0){
 		return 1;
 	}
-	return !strcmp(fixture,"/sys")?errno==EINVAL:errno==ENOEXEC?0:1;
+	if(!strcmp(fixture,"/sys"))return errno==EINVAL?0:1;
+	if(errno!=ENOEXEC)return 1;
+	linux_boot_config_init(&config);
+	config.use_initrd=false;
+	if(linux_boot_set_paths(&config,"/sys","",error,sizeof(error))<0||
+		linux_boot_run(&config,error,sizeof(error))>=0||errno!=EINVAL)return 1;
+	if(root_fixture){
+		linux_boot_config_init(&config);
+		config.use_initrd=false;
+		if(linux_boot_set_paths(&config,root_fixture,"",error,sizeof(error))<0||
+			linux_boot_run(&config,error,sizeof(error))>=0||errno!=EACCES)return 1;
+	}
+	if(dtb_kernel&&dtb&&dtb[0]){
+		linux_boot_config_init(&config);
+		config.use_initrd=false;
+		config.use_dtb=true;
+		if(linux_boot_set_paths(&config,dtb_kernel,"",error,sizeof(error))<0||
+			linux_boot_set_dtb(&config,dtb,error,sizeof(error))<0||
+			linux_boot_run(&config,error,sizeof(error))>=0)return 1;
+		return errno==ENOEXEC?0:1;
+	}
+	return 0;
 }
 #endif
 
