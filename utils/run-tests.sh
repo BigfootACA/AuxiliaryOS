@@ -1015,7 +1015,7 @@ run_case(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
-	local extra="" limit=90 memory="" memory_override=""
+	local extra="" limit=90 memory=256 memory_override=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK"
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override="" progress=0 boot_rc qmp=""
