@@ -2,6 +2,8 @@
 
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
+#include"../lvgl-material-private.h"
+#include<gui/shell-prefs.h>
 #include<gui/utf8.h>
 #include<fcntl.h>
 #include<stdlib.h>
@@ -14,6 +16,7 @@
 static unsigned failures;
 static unsigned flushes;
 static uint32_t pixels[160*80];
+static uint32_t pixels_second[160*80];
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -112,7 +115,7 @@ static void test_gb2312_path(void){
 		{"/tmp",0,false,"a GB2312 path that is not a readable file"},
 	};
 	char message[160];
-	uint32_t base=23;
+	uint32_t base=31;
 	const lv_font_t*font;
 	aux_lv_font_set_cjk_extra_path("/tmp/cjk-gb2312-copy.ttf");
 	check(copy_face("/tmp/cjk-gb2312-copy.ttf",0),"copy the GB2312 face to a configured path");
@@ -243,6 +246,72 @@ static void test_mixed_utf8(lv_display_t*display){
 	lv_obj_remove_local_style_prop(screen,LV_STYLE_BG_OPA,0);
 }
 
+static void test_multi_display_font_rebuild(void){
+	uint32_t original_dpi=shell_prefs_ui_dpi();
+	lv_display_t*first=lv_display_create(160,80);
+	lv_display_t*second=lv_display_create(160,80);
+	lv_obj_t*first_label,*second_label,*inactive,*inactive_label,*shared_label;
+	const lv_font_t*old_font,*new_font,*old_sized,*new_sized;
+	check(first&&second,"FreeType rebuild test creates two displays");
+	if(!first||!second)goto done;
+	lv_display_set_color_format(first,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(
+		first,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_DIRECT
+	);
+	lv_display_set_flush_cb(first,flush_display);
+	lv_display_set_color_format(second,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(
+		second,pixels_second,NULL,sizeof(pixels_second),
+		LV_DISPLAY_RENDER_MODE_DIRECT
+	);
+	lv_display_set_flush_cb(second,flush_display);
+	aux_lv_fonts_apply(first);
+	first_label=lv_label_create(lv_display_get_screen_active(first));
+	second_label=lv_label_create(lv_display_get_screen_active(second));
+	lv_label_set_text(first_label,"first");
+	lv_label_set_text(second_label,"second");
+	old_font=aux_lv_font_normal();
+	old_sized=aux_lv_font_px(24);
+	lv_obj_set_style_text_font(first_label,old_font,0);
+	lv_obj_set_style_text_font(second_label,old_sized,0);
+	lv_display_set_default(second);
+	inactive=lv_obj_create(NULL);
+	lv_display_set_default(first);
+	inactive_label=lv_label_create(inactive);
+	shared_label=lv_label_create(inactive);
+	lv_label_set_text(inactive_label,"inactive");
+	lv_label_set_text(shared_label,"shared");
+	lv_obj_set_style_text_font(inactive_label,old_sized,0);
+	aux_m3_theme_init(second,SHELL_PREFS_THEME_DARK);
+	lv_obj_add_style(
+		shared_label,&aux_m3_styles_get()->screen,0
+	);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
+	aux_lv_fonts_apply(first);
+	new_font=aux_lv_font_normal();
+	new_sized=aux_lv_font_px(24);
+	check(lv_obj_get_style_text_font(first_label,0)==new_font,
+		"the first display rebinds local fonts after a dpi change");
+	check(lv_obj_get_style_text_font(second_label,0)==new_sized,
+		"size-specific fonts survive a dpi change");
+	check(lv_obj_get_style_text_font(inactive_label,0)==new_sized,
+		"inactive screens rebind fonts after a dpi change");
+	check(lv_obj_get_style_text_font(shared_label,0)==new_font,
+		"shared Material styles rebind fonts after a dpi change");
+	check(lv_obj_get_style_text_font(second_label,0)!=old_sized,
+		"the second display does not retain a freed FreeType face");
+	lv_display_set_default(second);
+	lv_screen_load(inactive);
+	lv_display_set_default(first);
+	lv_refr_now(first);
+	lv_refr_now(second);
+done:
+	shell_prefs_set_ui_dpi(original_dpi);
+	if(first)aux_lv_fonts_apply(first);
+	if(second)lv_display_delete(second);
+	if(first)lv_display_delete(first);
+}
+
 static void test_widget_rendering(void){
 	lv_display_t*display=lv_display_create(160,80);
 	lv_obj_t*screen,*label,*textarea,*button,*button_label;
@@ -308,6 +377,7 @@ int main(void){
 		}
 	check(rendered==282,"FreeType 2 survives glyph cache eviction across three sizes");
 	test_catalog_glyphs();
+	test_multi_display_font_rebuild();
 	test_widget_rendering();
 	if(failures){
 		printf("%u FreeType selftest failure(s)\n",failures);

@@ -7519,7 +7519,6 @@ static int shell_build_ui(shell_state*state){
 	if(shell_sync_desktops(state)<0)return -1;
 	if(shell_resolve_mode(state)<0)return -1;
 	shell_apply_theme(state);
-	shell_apply_display_theme(state,screen);
 	shell_update_safe_area(state);
 	state->mobile_status=NULL;
 	state->mobile_nav=NULL;
@@ -7559,6 +7558,7 @@ static int shell_build_ui(shell_state*state){
 	state->shade_dragging=false;
 	state->dragging_gesture=false;
 	lv_obj_clean(screen);
+	shell_apply_display_theme(state,screen);
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	shell_apply_wallpaper(state,screen);

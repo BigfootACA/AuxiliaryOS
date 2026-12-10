@@ -167,6 +167,7 @@ VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
+VALID_GROUPS="$VALID_GROUPS gui-freetype"
 VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
@@ -4363,6 +4364,12 @@ run_case "emulated-input" 1 yes \
 expect_in "emulated-input" "$LOGDIR/emulated-input.log" \
 	'emulated-input selftest: [1-9][0-9]* passed, 0 failed' \
 	"keyboard events are injected through IPCBUS and non-root callers are refused"
+
+run_case "gui-freetype" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-freetype-selftest poweroff_after_test"
+expect_in "gui-freetype" "$LOGDIR/gui-freetype.log" \
+	'gui-freetype-selftest passed' \
+	'FreeType faces survive a live multi-display dpi rebuild'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

@@ -561,6 +561,10 @@ static void aux_m3_styles_build(const aux_m3_scheme*c){
 	aux_m3_styles_components(s,c);
 }
 
+void aux_m3_styles_rebuild_fonts(void){
+	if(aux_m3_styles_ready)aux_m3_styles_build(&aux_m3_current);
+}
+
 static void aux_m3_add(lv_obj_t*obj,const lv_style_t*style,lv_style_selector_t selector){
 	lv_obj_add_style(obj,style,selector);
 }
