@@ -21,11 +21,7 @@ static void free_scattered(mm_pinned_region*region){
 	}
 }
 
-static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool compact){
-	mm_page_range*range;
-	if(compact)range=mm_page_range_alloc_compact(request);
-	else range=mm_page_range_alloc(request);
-	if(!range)return NULL;
+static mm_pinned_region*wrap_range(mm_page_range*range){
 	mm_pinned_region*region=mm_slab_alloc_flags(sizeof(*region),0);
 	if(!region){
 		mm_page_range_unref(range);
@@ -34,6 +30,20 @@ static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool 
 	*region=(mm_pinned_region){.refs=1,.range=range};
 	memzero(mm_pinned_data(region),mm_pinned_size(region));
 	return region;
+}
+
+static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool compact){
+	mm_page_range*range;
+	if(compact)range=mm_page_range_alloc_compact(request);
+	else range=mm_page_range_alloc(request);
+	if(!range)return NULL;
+	return wrap_range(range);
+}
+
+mm_pinned_region*mm_pinned_adopt_claimed(uintn_t start,size_t pages){
+	mm_page_range*range=mm_page_range_adopt_claimed(start,pages);
+	if(!range)return NULL;
+	return wrap_range(range);
 }
 
 mm_pinned_region*mm_pinned_alloc_range(const mm_page_range_request*request){

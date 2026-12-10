@@ -34,6 +34,12 @@ extern mm_page_range*mm_page_range_alloc(const mm_page_range_request*request);
 /* Explicit EXACT-only compaction: preserves movable private user mappings
  * before claiming their former physical pages. Kernel/pinned pages stay busy. */
 extern mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request);
+/* Takes every currently free page of a physical window out of the allocator in
+ * one atomic step. Bit i of map (pages bits) is set for each page taken; the
+ * count is returned. A taken run is then wrapped with mm_page_range_adopt_claimed
+ * (which releases it if no token can be allocated) or given back that way. */
+extern size_t mm_page_range_claim_free(uintn_t start,size_t pages,uint64_t*map);
+extern mm_page_range*mm_page_range_adopt_claimed(uintn_t start,size_t pages);
 extern mm_page_range*mm_page_range_ref(mm_page_range*range);
 extern void mm_page_range_unref(mm_page_range*range);
 extern uintn_t mm_page_range_phys(const mm_page_range*range);

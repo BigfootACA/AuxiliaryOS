@@ -15,7 +15,9 @@ static int user_emit(const efi_memory_descriptor*descriptor,size_t index,void*da
 	user_map_output*output=data;
 	uint8_t bytes[EFI_MAP_DESCRIPTOR_SIZE]={0};
 	if(!output->address||index>=output->capacity)return 0;
-	memcpy(bytes,descriptor,sizeof(*descriptor));
+	efi_memory_descriptor visible=*descriptor;
+	efi_memory_descriptor_loader_view(&visible);
+	memcpy(bytes,&visible,sizeof(visible));
 	return mm_copy_to_user(output->mm,output->address+index*EFI_MAP_DESCRIPTOR_SIZE,bytes,sizeof(bytes));
 }
 

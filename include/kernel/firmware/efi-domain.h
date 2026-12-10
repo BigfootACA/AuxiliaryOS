@@ -104,6 +104,15 @@ extern efi_status efi_domain_runtime_memory_snapshot_locked(
 	efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation
 );
 typedef int(*efi_memory_map_emit)(const efi_memory_descriptor*descriptor,size_t index,void*data);
+/*
+ * What a loader's GetMemoryMap shows of a descriptor. Like EDK2, which clears
+ * the access bits of every descriptor, it never reports RO/RP/XP: the map
+ * describes memory, not page permissions, and free and allocated memory look
+ * alike. The current protection is in the Memory Attributes Table and in
+ * EFI_MEMORY_ATTRIBUTE_PROTOCOL.GetMemoryAttributes. Handoff and kexec
+ * consumers of efi_domain_walk_memory_map keep the real protection.
+ */
+extern void efi_memory_descriptor_loader_view(efi_memory_descriptor*descriptor);
 extern efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key);
 /* True while a MapKey from the walk above still describes the memory map. */
 extern bool efi_domain_map_key_current(efi_domain*domain,uintn_t key);

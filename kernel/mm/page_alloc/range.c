@@ -199,6 +199,42 @@ mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	return publish_range(selected,request->pages);
 }
 
+size_t mm_page_range_claim_free(uintn_t start,size_t pages,uint64_t*map){
+	if(!map||!pages||start%PAGE_SIZE||start>UINTN_MAX-pages*PAGE_SIZE)return 0;
+	memzero(map,(pages+63)/64*sizeof(*map));
+	struct page_fault_report report={0};
+	uintn_t first=start>>PAGE_SIZE_BITS,end=first+pages,cursor=first;
+	size_t claimed=0;
+	/* One hold of the allocator lock: nothing else takes a page of the window meanwhile. */
+	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
+	while(cursor<end){
+		page*head=free_head(cursor);
+		if(!head||block_overlaps_compaction(head,head->order)||!page_poison_check(head,head->order,&report)){
+			if(report.what)break;
+			cursor++;
+			continue;
+		}
+		uintn_t next=MIN(end,head->pfn+(UL(1)<<head->order));
+		size_t count=next-cursor;
+		if(free_pages_count<count||free_pages_count-count<page_watermarks.min){
+			cursor=next;
+			continue;
+		}
+		acquire_range(cursor,count);
+		for(uintn_t pfn=cursor;pfn<next;pfn++)map[(pfn-first)/64]|=UINT64_C(1)<<((pfn-first)%64);
+		claimed+=count;
+		cursor=next;
+	}
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(report.what)page_report_panic(&report);
+	return claimed;
+}
+
+mm_page_range*mm_page_range_adopt_claimed(uintn_t start,size_t pages){
+	if(!pages||start%PAGE_SIZE)EPRET(EINVAL);
+	return publish_range(start>>PAGE_SIZE_BITS,pages);
+}
+
 mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
 	mm_page_range*range=mm_page_range_alloc(request);

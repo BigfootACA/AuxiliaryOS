@@ -110,7 +110,7 @@ static void large_allocations(efi_domain*domain,efi_domain*foreign){
 	}
 }
 
-static bool adjacent_arenas(efi_domain*domain,uintn_t*base){
+static bool adjacent_arenas_exact(efi_domain*domain,uintn_t*base){
 	/* Releasing a buddy interval does not reserve it for the next EFI call:
 	 * arena/VMA metadata can legitimately consume its future neighbour.
 	 * Retry fixture selection only when the failed target is actually busy. */
@@ -140,6 +140,14 @@ static bool adjacent_arenas(efi_domain*domain,uintn_t*base){
 		if(status!=EFI_NOT_FOUND||!busy)return false;
 	}
 	return false;
+}
+
+static bool adjacent_arenas(efi_domain*domain,uintn_t*base){
+	/* These are independent exact arenas; the offered-block claim would merge them. */
+	efi_arena_block_claim=false;
+	bool found=adjacent_arenas_exact(domain,base);
+	efi_arena_block_claim=true;
+	return found;
 }
 
 static void boundary_allocations(efi_domain*domain){

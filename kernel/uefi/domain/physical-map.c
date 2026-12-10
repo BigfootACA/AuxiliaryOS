@@ -321,6 +321,10 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 	return status;
 }
 
+void efi_memory_descriptor_loader_view(efi_memory_descriptor*descriptor){
+	descriptor->attribute&=~(uint64_t)EFI_MEMORY_ACCESS_MASK;
+}
+
 typedef struct kernel_map_output{
 	efi_memory_descriptor*map;
 	size_t capacity;

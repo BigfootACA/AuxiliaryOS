@@ -8,6 +8,19 @@
 
 #define EFI_ARENA_RECORDS_PER_CHUNK (PAGE_SIZE/sizeof(efi_page_record))
 #define EFI_ARENA_GROWTH_PAGES 256U
+/* Free host RAM is offered to a loader in blocks of this size. */
+#define EFI_ARENA_BLOCK_SIZE (UINT64_C(2)*0x100000)
+/* Tests building independent adjacent arenas turn the block claim off. */
+extern bool efi_arena_block_claim;
+/* Test knob: the Nth (1-based) run adoption of a block claim fails as if out of memory. */
+extern unsigned efi_arena_adopt_fail_at;
+/* Test hook: a run of a block claim failed to be adopted and has just been released. */
+typedef enum efi_arena_claim_stage{
+	EFI_ARENA_CLAIM_ADOPT_FAILED,
+}efi_arena_claim_stage;
+extern void(*efi_arena_claim_hook)(efi_arena_claim_stage stage);
+/* Test knob: the next run claims fail to get their bookkeeping. */
+extern unsigned efi_arena_claim_faults;
 
 typedef struct efi_memory_arena{
 	list node;
