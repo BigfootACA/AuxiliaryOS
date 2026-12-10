@@ -16734,6 +16734,7 @@ int main(int argc,char**argv){
 			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
+				{"fd",test_fd},{"linux_devices",test_linux_devices},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
 #endif
