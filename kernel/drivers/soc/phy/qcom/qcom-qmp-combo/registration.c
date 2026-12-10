@@ -235,6 +235,7 @@ static int qmp_combo_static_orientation(struct qmp_combo*qmp){
 	if (dp_known && usb_known && qmp->dp_lane_limit > 2)
 		return EINVAL;
 	qmp->reverse=dp_known?dp_reverse:(usb_known?usb_reverse:false);
+	qmp->static_orientation=dp_known||usb_known;
 	if(dp_known&&!usb_known)qmp->qmpphy_mode=QMPPHY_MODE_DP_ONLY;
 	else if(usb_known&&!dp_known)qmp->qmpphy_mode=QMPPHY_MODE_USB3_ONLY;
 	else qmp->qmpphy_mode=QMPPHY_MODE_USB3DP;
@@ -376,6 +377,45 @@ static bool qmp_combo_property_present(struct qmp_combo*qmp,const char*name){
 	return tree&&fdt_getprop(tree,qmp->dev->of.node,name,NULL)!=NULL;
 }
 
+static bool qmp_combo_pins_select_portselect(of_node*node,unsigned depth){
+	fdt tree=of_node_get_fdt(node);
+	char*function=of_read_string(node,"function",NULL);
+	bool found=false;
+	int child;
+	if(function){
+		found=!strcmp(function,"usb_phy")||!strcmp(function,"usb_phy_ps")||
+			!strcmp(function,"usb0_phy_ps");
+		free(function);
+	}
+	if(found||!tree||depth>=2)return found;
+	fdt_for_each_subnode(child,tree,node->node){
+		of_node sub={.fdt=node->fdt,.node=child};
+		if(qmp_combo_pins_select_portselect(&sub,depth+1))return true;
+	}
+	return false;
+}
+
+/* True only when the default pinctrl state explicitly muxes the USB PHY port-select pin. */
+static bool qmp_combo_default_state_has_portselect(struct qmp_combo*qmp){
+	of_node*node=&qmp->dev->of;
+	fdt tree=of_node_get_fdt(node);
+	char prop[32];
+	int index,count;
+	if(!tree)return false;
+	/* The state pinctrl_select_state_from_node() applies as "default": the
+	 * named one, or an unnamed pinctrl-0 when the node names no states. */
+	index=fdt_stringlist_search(tree,node->node,"pinctrl-names","default");
+	if(index<0&&!fdt_getprop(tree,node->node,"pinctrl-names",NULL))index=0;
+	if(index<0||snprintf(prop,sizeof(prop),"pinctrl-%d",index)>=(int)sizeof(prop))return false;
+	count=of_count_u32(node,prop);
+	for(int i=0;i<count;i++){
+		of_phandle_args args;
+		if(of_parse_phandle_with_fixed_args(node,prop,0,i,&args))continue;
+		if(qmp_combo_pins_select_portselect(&args.node,0))return true;
+	}
+	return false;
+}
+
 static void qmp_combo_unregister_typec(struct qmp_combo*qmp){
 	if(qmp->typec_mux)typec_mux_unregister(qmp->typec_mux),qmp->typec_mux=NULL;
 	if(qmp->typec_sw)typec_switch_unregister(qmp->typec_sw),qmp->typec_sw=NULL;
@@ -423,6 +463,10 @@ int qmp_combo_probe(device*dev){
 	qmp->qmpphy_mode=QMPPHY_MODE_USB3DP,qmp->reverse=false;
 	qmp->dp_lane_limit = 2;
 	if(!dynamic&&(r=qmp_combo_static_orientation(qmp))!=0)return r;
+	r=pinctrl_select_state(dev,"default");
+	if(r&&r!=ENOENT&&r!=ENODEV)return r;
+	qmp->hw_portselect=qmp->downstream&&r==0&&qmp_combo_default_state_has_portselect(qmp);
+	qmp->hw_portselect_active=qmp->hw_portselect&&!qmp->static_orientation;
 	qmp->requested_mode=qmp->qmpphy_mode;
 	if((r=qmp_combo_get_resources(qmp))!=0)goto fail_resources;
 	legacy_switch=(qmp->legacy||qmp->downstream)&&

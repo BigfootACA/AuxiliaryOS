@@ -156,7 +156,7 @@ static int qmp_combo_set_resets(struct qmp_combo*qmp,bool asserted){
 
 static int qmp_combo_common_get(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
-	uint32_t value=SW_PORTSELECT_MUX;
+	uint32_t value=qmp->hw_portselect_active?0:SW_PORTSELECT_MUX;
 	int r;
 	if(qmp->common_users){
 		qmp->common_users++;
@@ -188,7 +188,7 @@ static int qmp_combo_common_get(struct qmp_combo*qmp){
 			(void)qmp_update(aon,cfg->regs[QPHY_DP_AON_TOGGLE_ENABLE],1,0);
 		}
 	}
-	if(qmp->reverse)value|=SW_PORTSELECT_VAL;
+	if(!qmp->hw_portselect_active&&qmp->reverse)value|=SW_PORTSELECT_VAL;
 	if(cfg->invert_cc_polarity)value|=INVERT_CC_POLARITY;
 	if((r=qmp_write(&qmp->com,QPHY_V3_DP_COM_TYPEC_CTRL,value))!=0)
 		goto fail_pipe;
@@ -482,37 +482,44 @@ fail:
 }
 
 static int qmp_combo_route_locked(
-	struct qmp_combo*qmp,bool reverse,
+	struct qmp_combo*qmp,bool reverse,bool hw_portselect_active,
 	enum qmpphy_mode mode,unsigned limit
 ){
 	unsigned users=qmp->common_users;
 	enum qmpphy_mode old_mode=qmp->qmpphy_mode;
 	unsigned int old_limit = qmp->dp_lane_limit;
 	bool old_reverse=qmp->reverse;
+	bool old_hw_portselect=qmp->hw_portselect_active;
 	int r,restore;
-	if(old_reverse==reverse&&old_mode==mode&&old_limit==limit)return 0;
+	if(old_reverse==reverse&&old_hw_portselect==hw_portselect_active&&old_mode==mode&&old_limit==limit)return 0;
 	if (qmp->dp_powered)
 		return EBUSY;
 	if(!users){
-		qmp->reverse=reverse,qmp->qmpphy_mode=mode;
+		qmp->reverse=reverse,qmp->hw_portselect_active=hw_portselect_active,qmp->qmpphy_mode=mode;
 		qmp->dp_lane_limit = limit;
 		return 0;
 	}
 	qmp_combo_force_common_off_locked(qmp);
-	qmp->reverse=reverse,qmp->qmpphy_mode=mode;
+	qmp->reverse=reverse,qmp->hw_portselect_active=hw_portselect_active,qmp->qmpphy_mode=mode;
 	qmp->dp_lane_limit = limit;
 	if((r=qmp_combo_restore_active_locked(qmp,users))==0)return 0;
-	qmp->reverse=old_reverse,qmp->qmpphy_mode=old_mode;
+	qmp->reverse=old_reverse,qmp->hw_portselect_active=old_hw_portselect,qmp->qmpphy_mode=old_mode;
 	qmp->dp_lane_limit = old_limit;
 	restore=qmp_combo_restore_active_locked(qmp,users);
 	if(restore)dev_err(qmp->dev,"failed to restore QMP combo PHY after Type-C switch error: %d",restore);
 	return r;
 }
 
-int qmp_combo_reconfigure_locked(struct qmp_combo*qmp,bool reverse,enum qmpphy_mode mode){
+static int qmp_combo_reconfigure_port_locked(
+	struct qmp_combo*qmp,bool reverse,bool hw_portselect_active,enum qmpphy_mode mode
+){
 	unsigned limit=mode==qmp->qmpphy_mode?qmp->dp_lane_limit:
 		mode==QMPPHY_MODE_DP_ONLY?4U:mode==QMPPHY_MODE_USB3DP?2U:0;
-	return qmp_combo_route_locked(qmp,reverse,mode,limit);
+	return qmp_combo_route_locked(qmp,reverse,hw_portselect_active,mode,limit);
+}
+
+int qmp_combo_reconfigure_locked(struct qmp_combo*qmp,bool reverse,enum qmpphy_mode mode){
+	return qmp_combo_reconfigure_port_locked(qmp,reverse,false,mode);
 }
 
 static void qmp_combo_commit_config_locked(struct qmp_combo*qmp,unsigned generation){
@@ -527,8 +534,14 @@ static void qmp_combo_commit_config_locked(struct qmp_combo*qmp,unsigned generat
 static int qmp_combo_apply_config_locked(struct qmp_combo*qmp){
 	typec_orientation orientation=qmp->requested_orientation;
 	bool reverse=qmp->reverse;
-	if(orientation!=TYPEC_ORIENTATION_NONE)reverse=orientation==TYPEC_ORIENTATION_REVERSE;
-	return qmp_combo_reconfigure_locked(qmp,reverse,qmp->requested_mode);
+	bool hw_portselect_active=qmp->hw_portselect_active;
+	if(orientation!=TYPEC_ORIENTATION_NONE){
+		reverse=orientation==TYPEC_ORIENTATION_REVERSE;
+		hw_portselect_active=false;
+	}else if(qmp->hw_portselect&&!qmp->static_orientation){
+		hw_portselect_active=true;
+	}
+	return qmp_combo_reconfigure_port_locked(qmp,reverse,hw_portselect_active,qmp->requested_mode);
 }
 
 int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain){
@@ -540,6 +553,7 @@ int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain){
 	else{
 		qmp->staged_old_mode=qmp->qmpphy_mode;
 		qmp->staged_old_reverse=qmp->reverse;
+		qmp->staged_old_hw_portselect=qmp->hw_portselect_active;
 		qmp->staged_old_limit=qmp->dp_lane_limit;
 		r=qmp_combo_apply_config_locked(qmp);
 		if(!r){
@@ -560,7 +574,7 @@ int qmp_combo_finish_usb_config(phy*lane,bool commit){
 	else{
 		if(commit)qmp_combo_commit_config_locked(qmp,qmp->staged_generation);
 		else r=qmp_combo_route_locked(qmp,qmp->staged_old_reverse,
-			qmp->staged_old_mode,qmp->staged_old_limit);
+			qmp->staged_old_hw_portselect,qmp->staged_old_mode,qmp->staged_old_limit);
 		qmp->config_staged=false;
 	}
 	mutex_unlock(&qmp->lock);

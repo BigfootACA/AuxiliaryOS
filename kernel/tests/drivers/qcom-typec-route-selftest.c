@@ -16,6 +16,7 @@
 #undef DWC3_GUCTL1
 #undef DWC3_VER_NUMBER
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
+#include <kernel/connections/pinctrl.h>
 #include <kernel/core/irq.h>
 #include <kernel/power/power_supply.h>
 #include <kernel/remoteproc/rpmsg.h>
@@ -27,7 +28,7 @@ extern int dwc3_start_connector_monitor(dwc3_host *host);
 extern int dwc3_stop_connector_monitor(dwc3_host *host);
 
 struct route_fixture {
-	uint8_t tree_data[8192];
+	uint8_t tree_data[16384];
 	fdt tree;
 	uint32_t phy_regs[0x3000 / 4], dwc_regs[(DWC3_DEPCMD(1) + 4) / 4];
 	device glink, qmp_dev, resources, usb2_dev, dwc_dev, role_dev, switch_dev, role_ucsi_dev;
@@ -40,6 +41,7 @@ struct route_fixture {
 	reset_controller reset;
 	regulator_dev *rails[2];
 	gpio_chip gpio;
+	pinctrl_dev *pinctrl;
 	irq_domain *domain;
 	phy usb2;
 	phy *lanes[2];
@@ -52,6 +54,7 @@ struct route_fixture {
 	usb_ctrlrequest setup;
 	completion restarted;
 	unsigned int reads, asserts, resets_while_running, starts, soft_reset_writes;
+	unsigned int pinctrl_applied;
 	int gpio_value, restart_event_error;
 	bool inject, role_saw_reverse, clock_registered, soft_reset_healthy;
 	bool fail_mode;
@@ -78,8 +81,21 @@ static of_node node_at(struct route_fixture *f, const char *path)
 }
 
 enum route_case {
-	ROUTE_STATUS, ROUTE_COLD, ROUTE_DIRECT, ROUTE_ALTMODE, ROUTE_TIMEOUT
+	ROUTE_STATUS, ROUTE_COLD, ROUTE_DIRECT, ROUTE_ALTMODE, ROUTE_TIMEOUT,
+	ROUTE_UCSI_GPIO, ROUTE_CONN_ORIENT, ROUTE_UCSI_ORIENT, ROUTE_UCSI_REG,
+	ROUTE_HW_PORTSELECT, ROUTE_HW_PORTSELECT_NOFUNC, ROUTE_HW_PORTSELECT_UNNAMED
 };
+
+static bool route_gpio_case(enum route_case test)
+{
+	return test == ROUTE_UCSI_GPIO || test == ROUTE_CONN_ORIENT || test == ROUTE_UCSI_ORIENT;
+}
+
+static bool route_ps_case(enum route_case test)
+{
+	return test == ROUTE_HW_PORTSELECT || test == ROUTE_HW_PORTSELECT_NOFUNC ||
+	       test == ROUTE_HW_PORTSELECT_UNNAMED;
+}
 
 static int route_tree(struct route_fixture *f, enum route_case test)
 {
@@ -87,7 +103,8 @@ static int route_tree(struct route_fixture *f, enum route_case test)
 		"/glink", "/glink/ucsi", "/glink/ucsi/connector", "/glink/ucsi/connector/port",
 		"/glink/ucsi/connector/port/endpoint", "/glink/altmode", "/glink/battery",
 		"/usb", "/usb/port", "/usb/port/endpoint", "/usb/dwc3", "/usb2", "/phy",
-		"/resources", "/resources/rail0", "/resources/rail1", "/role-glink",
+		"/resources", "/resources/rail0", "/resources/rail1", "/resources/usb-ps", "/resources/usb-ps/mux",
+		"/role-glink",
 		"/role-glink/connector@0", "/role-glink/connector@0/port",
 		"/role-glink/connector@0/port/endpoint@0", "/role-glink/connector@0/port/endpoint@1",
 		"/role", "/role/port", "/role/port/endpoint", "/switch", "/switch/port",
@@ -96,6 +113,7 @@ static int route_tree(struct route_fixture *f, enum route_case test)
 	};
 	const fdt32_t phys[] = { cpu_to_fdt32(1), cpu_to_fdt32(2) };
 	const fdt32_t gpio[] = { cpu_to_fdt32(3), 0, 0 };
+	const fdt32_t gpio_pair[] = { cpu_to_fdt32(3), 0, 0, cpu_to_fdt32(3), cpu_to_fdt32(1), 0 };
 	const fdt32_t resets[] = { cpu_to_fdt32(3), 0, cpu_to_fdt32(3), cpu_to_fdt32(1) };
 	static const char reset_names[] = "phy_reset\0global_phy_reset";
 	int node;
@@ -129,8 +147,27 @@ static int route_tree(struct route_fixture *f, enum route_case test)
 	NUM("/usb/port/endpoint", "phandle", 12);
 	NUM("/usb/port/endpoint", "remote-endpoint", 11);
 	STR("/usb", "compatible", "qcom,dwc-usb3-msm");
-	if (test != ROUTE_ALTMODE && test != ROUTE_DIRECT)
+	if (test == ROUTE_UCSI_GPIO)
+		BUF("/glink/ucsi", "gpios", gpio, sizeof(gpio));
+	else if (test == ROUTE_UCSI_REG) {
+		BUF("/glink/ucsi", "orientation-gpios", gpio_pair, sizeof(gpio_pair));
+		NUM("/glink/ucsi/connector", "reg", 0);
+	} else if (test == ROUTE_UCSI_ORIENT)
+		BUF("/glink/ucsi", "orientation-gpios", gpio, sizeof(gpio));
+	else if (test == ROUTE_CONN_ORIENT)
+		BUF("/glink/ucsi/connector", "orientation-gpios", gpio, sizeof(gpio));
+	else if (test != ROUTE_ALTMODE && test != ROUTE_DIRECT && !route_ps_case(test))
 		BUF("/usb", "gpios", gpio, sizeof(gpio));
+	if (route_ps_case(test)) {
+		NUM("/resources/usb-ps", "phandle", 17);
+		STR("/resources/usb-ps/mux", "pins", "gpio61");
+		STR("/resources/usb-ps/mux", "function",
+		    test == ROUTE_HW_PORTSELECT_NOFUNC ? "gpio" : "usb_phy");
+		/* An unnamed pinctrl-0 is the default state too, as pinctrl core applies it. */
+		if (test != ROUTE_HW_PORTSELECT_UNNAMED)
+			STR("/phy", "pinctrl-names", "default");
+		NUM("/phy", "pinctrl-0", 17);
+	}
 	if (test == ROUTE_DIRECT) {
 		BUF("/glink", "orientation-gpios", gpio, sizeof(gpio));
 		STR("/glink/connector@0", "compatible", "usb-c-connector");
@@ -171,6 +208,14 @@ static int route_tree(struct route_fixture *f, enum route_case test)
 	NUM("/switch/port/endpoint", "phandle", 14);
 	BUF("/role", "usb-role-switch", NULL, 0);
 	BUF("/switch", "orientation-switch", NULL, 0);
+	if (test == ROUTE_UCSI_REG) {
+		/* Added last: libfdt places it first, and "connector" would then match it by prefix. */
+		int ucsi = fdt_path_offset(f->tree, "/glink/ucsi");
+
+		if (ucsi < 0 || fdt_add_subnode(f->tree, ucsi, "connector@1") < 0)
+			return EINVAL;
+		NUM("/glink/ucsi/connector@1", "reg", 1);
+	}
 #undef BUF
 #undef NUM
 #undef STR
@@ -202,9 +247,8 @@ static int route_gpio_get(gpio_chip *chip, unsigned int offset)
 {
 	struct route_fixture *f = gpiochip_get_data(chip);
 
-	(void)offset;
 	f->reads++;
-	return f->gpio_value;
+	return offset ? 1 : f->gpio_value;
 }
 
 static int route_gpio_no_output(gpio_chip *chip, unsigned int offset, bool value)
@@ -283,15 +327,37 @@ static int route_irq_translate(irq_domain *domain, const irq_fwspec *spec,
 static irq_chip route_irq_chip = { .name = "route-fixture" };
 static const irq_domain_ops route_irq_ops = { .translate = route_irq_translate };
 
+static int route_pinctrl_apply(pinctrl_dev *pctldev, of_node *node)
+{
+	struct route_fixture *f = pinctrl_get_drvdata(pctldev);
+
+	(void)node;
+	f->pinctrl_applied++;
+	return 0;
+}
+
+static const pinctrl_ops route_pinctrl_ops = {
+	.dt_node_apply = route_pinctrl_apply,
+};
+
+static const pinctrl_desc route_pinctrl_desc = {
+	.name = "route-fixture-pinctrl",
+	.ops = &route_pinctrl_ops,
+};
+
 static int route_register_resources(struct route_fixture *f)
 {
 	static const char *const rail_paths[] = { "/resources/rail0", "/resources/rail1" };
 	int r;
 
+	f->pinctrl = pinctrl_register(&route_pinctrl_desc, &f->resources, f);
+	if (!f->pinctrl)
+		return errno ?: EIO;
+
 	f->gpio = (gpio_chip) {
 		.dev = &f->resources, .label = "route-fixture-cc", .of_fdt = f->tree,
 		.of_node = f->resources.of.node, .of_node_valid = true, .base = -1,
-		.ops = &route_gpio_ops, .driver_data = f, .ngpio = 1,
+		.ops = &route_gpio_ops, .driver_data = f, .ngpio = 2,
 	};
 	if ((r = gpiochip_add(&f->gpio)) != 0)
 		return r;
@@ -961,7 +1027,7 @@ static void route_failed_transition(struct route_fixture *f)
 static int qcom_typec_route_run(enum route_case test)
 {
 	struct route_fixture *f = zalloc(sizeof(*f));
-	const driver *glink_driver, *qmp_driver;
+	const driver *glink_driver = NULL, *qmp_driver = NULL;
 	phy *usb3;
 	int r, stop;
 	bool probed = false, qmp_ready = false;
@@ -981,6 +1047,28 @@ static int qcom_typec_route_run(enum route_case test)
 	set_dev(f, &f->role_dev, "/role", "route-fixture-role");
 	set_dev(f, &f->switch_dev, "/switch", "route-fixture-switch");
 	set_dev(f, &f->role_ucsi_dev, "/role-glink", "route-fixture-role-ucsi");
+	if (test == ROUTE_UCSI_REG) {
+		if ((r = route_register_resources(f)) != 0)
+			goto out;
+		f->ucsi.dev = &f->glink;
+		r = pmic_ucsi_parse_ports(&f->ucsi);
+		check(!r && f->ucsi.ports[0].active && f->ucsi.ports[1].active,
+		      "two connectors with reg 0 and 1 are both parsed");
+		if (!r && f->ucsi.ports[0].active && f->ucsi.ports[1].active) {
+			f->gpio_value = 0;
+			r = pmic_ucsi_get_orientation_gpio(&f->ucsi, &f->ucsi.ports[0]);
+			if (!r)
+				r = pmic_ucsi_get_orientation_gpio(&f->ucsi, &f->ucsi.ports[1]);
+			check(!r && f->ucsi.ports[0].orientation_gpio &&
+			      f->ucsi.ports[1].orientation_gpio,
+			      "shared orientation-gpios array resolves for both connectors");
+			if (!r && f->ucsi.ports[0].orientation_gpio && f->ucsi.ports[1].orientation_gpio)
+				check(gpiod_get_value(f->ucsi.ports[0].orientation_gpio) == 0 &&
+				      gpiod_get_value(f->ucsi.ports[1].orientation_gpio) == 1,
+				      "shared array is indexed by connector reg (entry 0 and entry 1)");
+		}
+		goto out;
+	}
 	glink_driver = driver_find_by_node(f->tree, f->glink.of.node, &f->glink.of.match);
 	qmp_driver = driver_find_by_node(f->tree, f->qmp_dev.of.node, &f->qmp_dev.of.match);
 	if (!glink_driver || !qmp_driver || !(f->glink.data = zalloc(glink_driver->data_size))) {
@@ -1012,6 +1100,65 @@ static int qcom_typec_route_run(enum route_case test)
 		goto out;
 	qmp_ready = true;
 	usb3 = &f->qmp.usb_lane;
+	if (route_gpio_case(test) || route_ps_case(test)) {
+		f->ucsi.dev = &f->glink;
+		f->ucsi.version = 0x0110;
+		if ((r = pmic_ucsi_parse_ports(&f->ucsi)) != 0 ||
+		    (r = phy_init(usb3)) != 0 || (r = phy_power_on(usb3)) != 0 ||
+		    (r = prepare_controller(f)) != 0)
+			goto out;
+		if (route_gpio_case(test)) {
+			r = send_status(f, 0);
+			check(!r && !dwc3_refresh_orientation(&f->host) &&
+			      f->reads == 1 && lane_select(f) == SW_PORTSELECT_MUX &&
+			      !f->gadget.ss_fallback &&
+			      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
+			      "qcom,ucsi gpios normal polarity selects lane A at SuperSpeed+");
+			r = send_status(f, 1);
+			check(!r && !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == (SW_PORTSELECT_MUX | SW_PORTSELECT_VAL) &&
+			      !f->gadget.ss_fallback &&
+			      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
+			      "qcom,ucsi gpios reverse polarity selects lane B at SuperSpeed+");
+			r = send_status(f, 0);
+			check(!r && !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == SW_PORTSELECT_MUX &&
+			      !f->gadget.ss_fallback &&
+			      (f->dwc_regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED_PLUS,
+			      "qcom,ucsi gpios flip back restores lane A at SuperSpeed+");
+		} else {
+			check(f->pinctrl_applied == 1,
+			      "QMP default pinctrl state is applied at probe");
+			if (test == ROUTE_HW_PORTSELECT_NOFUNC) {
+				check(lane_select(f) == SW_PORTSELECT_MUX,
+				      "default pinctrl state without a port-select function keeps software lane select");
+				r = send_status(f, 0);
+				check(!r && !dwc3_refresh_orientation(&f->host) &&
+				      lane_select(f) == SW_PORTSELECT_MUX,
+				      "UCSI 1.10 without GPIO keeps software lane select when pinctrl lacks port-select");
+				goto out;
+			}
+			check(lane_select(f) == 0,
+			      "default pinctrl state muxing usb_phy keeps hardware portselect when orientation is unknown");
+			r = send_status(f, 0);
+			check(!r && !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == 0 && !f->reads,
+			      "UCSI 1.10 without GPIO preserves hardware portselect");
+			check(!qmp_combo_typec_switch_set_port(f->qmp.typec_sw, true, TYPEC_ORIENTATION_NORMAL) &&
+			      !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == SW_PORTSELECT_MUX,
+			      "explicit normal orientation overrides hardware portselect to lane A");
+			check(!qmp_combo_typec_switch_set_port(f->qmp.typec_sw, true, TYPEC_ORIENTATION_REVERSE) &&
+			      !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == (SW_PORTSELECT_MUX | SW_PORTSELECT_VAL),
+			      "explicit reverse orientation overrides hardware portselect to lane B");
+			check(!qmp_combo_typec_switch_set_port(f->qmp.typec_sw, false, TYPEC_ORIENTATION_NONE) &&
+			      !dwc3_refresh_orientation(&f->host) &&
+			      lane_select(f) == 0,
+			      "detach restores hardware portselect on pinctrl-backed QMP PHY");
+		}
+		goto out;
+	}
 	if (test != ROUTE_STATUS) {
 		if ((r = phy_init(usb3)) != 0 || (r = phy_power_on(usb3)) != 0 ||
 		    (r = prepare_controller(f)) != 0)
@@ -1100,6 +1247,8 @@ out:
 		(void)clk_hw_unregister(f->clock);
 	if (f->gpio.registered)
 		(void)gpiochip_remove(&f->gpio);
+	if (f->pinctrl)
+		(void)pinctrl_unregister(f->pinctrl);
 	free(f->glink.data);
 	free(f);
 	if (r)
@@ -1107,6 +1256,13 @@ out:
 	log_info("Qualcomm Type-C %s self test: %u passed, %u failed",
 		 test == ROUTE_DIRECT ? "direct GPIO startup" :
 		 test == ROUTE_ALTMODE ? "altmode fallback" :
+		 test == ROUTE_UCSI_GPIO ? "UCSI child GPIO" :
+		 test == ROUTE_UCSI_REG ? "UCSI reg-indexed GPIO" :
+		 test == ROUTE_CONN_ORIENT ? "connector orientation GPIO" :
+		 test == ROUTE_UCSI_ORIENT ? "UCSI child orientation GPIO" :
+		 test == ROUTE_HW_PORTSELECT_NOFUNC ? "pinctrl without portselect" :
+		 test == ROUTE_HW_PORTSELECT ? "hardware portselect" :
+		 test == ROUTE_HW_PORTSELECT_UNNAMED ? "unnamed pinctrl portselect" :
 		 test == ROUTE_COLD ? "cold attach and replug" : "route", passed, failed);
 	return r ?: (failed ? EIO : 0);
 }
@@ -1136,6 +1292,41 @@ static int qcom_typec_reset_timeout_selftest(void)
 	return qcom_typec_route_run(ROUTE_TIMEOUT);
 }
 
+static int qcom_typec_ucsi_gpio_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_UCSI_GPIO);
+}
+
+static int qcom_typec_hw_portselect_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_HW_PORTSELECT);
+}
+
+static int qcom_typec_ucsi_reg_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_UCSI_REG);
+}
+
+static int qcom_typec_conn_orient_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_CONN_ORIENT);
+}
+
+static int qcom_typec_ucsi_orient_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_UCSI_ORIENT);
+}
+
+static int qcom_typec_hw_portselect_unnamed_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_HW_PORTSELECT_UNNAMED);
+}
+
+static int qcom_typec_hw_portselect_nofunc_selftest(void)
+{
+	return qcom_typec_route_run(ROUTE_HW_PORTSELECT_NOFUNC);
+}
+
 REGISTER_DRIVER_SELFTEST(qcom_typec_route, "qcom-typec-route", "Qualcomm Type-C route self test",
 			 qcom_typec_route_selftest, SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(qcom_typec_cold, "qcom-typec-cold", "Qualcomm Type-C cold attach and replug",
@@ -1147,3 +1338,24 @@ REGISTER_DRIVER_SELFTEST(qcom_typec_altmode, "qcom-typec-altmode", "Qualcomm Typ
 REGISTER_DRIVER_SELFTEST(qcom_typec_reset_timeout, "qcom-typec-reset-timeout",
 			 "Qualcomm Type-C DWC3 reset timeout", qcom_typec_reset_timeout_selftest,
 			 SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_ucsi_gpio, "qcom-typec-ucsi-gpio",
+			 "Qualcomm Type-C UCSI child GPIO orientation",
+			 qcom_typec_ucsi_gpio_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_hw_portselect, "qcom-typec-hw-portselect",
+			 "Qualcomm Type-C hardware portselect fallback",
+			 qcom_typec_hw_portselect_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_conn_orient, "qcom-typec-conn-orient",
+			 "Qualcomm Type-C connector node orientation GPIO",
+			 qcom_typec_conn_orient_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_ucsi_orient, "qcom-typec-ucsi-orient",
+			 "Qualcomm Type-C UCSI child orientation-gpios",
+			 qcom_typec_ucsi_orient_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_hw_portselect_nofunc, "qcom-typec-hw-portselect-nofunc",
+			 "Qualcomm Type-C default pinctrl without portselect function",
+			 qcom_typec_hw_portselect_nofunc_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_ucsi_reg, "qcom-typec-ucsi-reg",
+			 "Qualcomm Type-C shared orientation array indexed by connector reg",
+			 qcom_typec_ucsi_reg_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(qcom_typec_hw_portselect_unnamed, "qcom-typec-hw-portselect-unnamed",
+			 "Qualcomm Type-C hardware portselect from an unnamed pinctrl-0",
+			 qcom_typec_hw_portselect_unnamed_selftest, SELFTEST_DEFAULT);

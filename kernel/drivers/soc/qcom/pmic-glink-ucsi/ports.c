@@ -28,14 +28,36 @@ static bool pmic_ucsi_has_role_switch(of_node*connector){
 	return false;
 }
 
-int pmic_ucsi_get_orientation_gpio(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
-	of_node usb;
-	int r;
+static gpio_desc*pmic_ucsi_try_orientation_gpio(
+	device*dev,of_node*node,const char*id,unsigned index
+){
 	errno=0;
-	port->orientation_gpio=gpiod_get_index_optional(ucsi->dev,"orientation",port->index,0);
+	return gpiod_get_index_optional_from_node(dev,node,id,index,0);
+}
+
+/*
+ * Index rule: a property on a per-connector node (the connector itself or its
+ * USB wrapper) holds one entry at index 0; a shared array on a common node
+ * (pmic-glink, qcom,ucsi-glink) is indexed by the connector reg (port->index).
+ */
+int pmic_ucsi_get_orientation_gpio(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
+	of_node usb,ucsi_node;
+	fdt tree=of_node_get_fdt(&port->node);
+	int parent=tree?fdt_parent_offset(tree,port->node.node):-1;
+	int r;
+	port->orientation_gpio=pmic_ucsi_try_orientation_gpio(ucsi->dev,&ucsi->dev->of,"orientation",port->index);
+	if(!port->orientation_gpio&&errno==ENODEV)
+		port->orientation_gpio=pmic_ucsi_try_orientation_gpio(ucsi->dev,&port->node,"orientation",0);
+	if(!port->orientation_gpio&&errno==ENODEV&&tree&&parent>=0&&parent!=ucsi->dev->of.node&&
+	   !fdt_node_check_compatible(tree,parent,"qcom,ucsi-glink")){
+		ucsi_node=(of_node){.fdt=port->node.fdt,.node=parent};
+		port->orientation_gpio=pmic_ucsi_try_orientation_gpio(ucsi->dev,&ucsi_node,"orientation",port->index);
+		if(!port->orientation_gpio&&errno==ENODEV)
+			port->orientation_gpio=pmic_ucsi_try_orientation_gpio(ucsi->dev,&ucsi_node,NULL,port->index);
+	}
 	if(!port->orientation_gpio&&errno==ENODEV&&pmic_glink_legacy_usb(&port->node,&usb)&&
 	   of_is_compatible(&usb,"qcom,dwc-usb3-msm"))
-		port->orientation_gpio=gpiod_get_index_optional_from_node(ucsi->dev,&usb,NULL,0,0);
+		port->orientation_gpio=pmic_ucsi_try_orientation_gpio(ucsi->dev,&usb,NULL,0);
 	if(!port->orientation_gpio){
 		r=errno;
 		if(r&&r!=ENODEV)return r;

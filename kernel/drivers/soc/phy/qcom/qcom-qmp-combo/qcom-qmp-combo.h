@@ -23,6 +23,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/connections/pinctrl.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
@@ -263,6 +264,7 @@ struct qmp_combo{
 	unsigned staged_old_limit;
 	enum qmpphy_mode staged_old_mode;
 	bool staged_old_reverse;
+	bool staged_old_hw_portselect;
 	bool config_staged;
 	bool orientation_pending;
 	bool detach_pending;
@@ -274,6 +276,9 @@ struct qmp_combo{
 	device legacy_clock_consumer;
 	bool legacy;
 	bool downstream;
+	bool static_orientation;
+	bool hw_portselect;
+	bool hw_portselect_active;
 };
 
 extern int qmp_read(const qmp_region*region,unsigned offset,uint32_t*value);
