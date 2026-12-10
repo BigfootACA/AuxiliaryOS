@@ -22,7 +22,8 @@
 
 enum{
 	BLK_PROP_NAME,BLK_PROP_DEVICE,BLK_PROP_INSTANCE,BLK_PROP_GENERATION,
-	BLK_PROP_CAPABILITIES,BLK_PROP_INFO,BLK_PROP_STATE,BLK_PROP_STATISTICS,
+	BLK_PROP_CAPABILITIES,BLK_PROP_INFO,BLK_PROP_IDENTITY,BLK_PROP_MEDIA,
+	BLK_PROP_STATE,BLK_PROP_STATISTICS,
 };
 
 typedef struct block_object{
@@ -187,6 +188,42 @@ static void block_write_state(ipcbus_writer*w,const blk_disk_record*record){
 	ipcbus_write_map_end(w);
 }
 
+static void block_write_identity(ipcbus_writer*w,const blk_disk_record*record){
+	uint64_t capacity=record->capacity*BLOCK_SECTOR_SIZE;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"diskseq");ipcbus_write_int(w,record->diskseq);
+	ipcbus_write_key(w,"capacity_bytes");ipcbus_write_int(w,capacity);
+	ipcbus_write_key(w,"start_lba");ipcbus_write_int(w,record->partition.start_lba);
+	ipcbus_write_key(w,"size_lba");ipcbus_write_int(w,record->partition.size_lba);
+	ipcbus_write_key(w,"partition_number");ipcbus_write_int(w,record->partition.number);
+	ipcbus_write_key(w,"logical_block_bytes");ipcbus_write_int(w,
+		record->logical_block_size?:BLOCK_SECTOR_SIZE);
+	ipcbus_write_key(w,"gpt");ipcbus_write_bool(w,
+		record->partition.scheme==BLK_PARTITION_GPT);
+	ipcbus_write_key(w,"disk_guid");ipcbus_write_blob(w,
+		record->partition.disk_guid,sizeof(record->partition.disk_guid));
+	ipcbus_write_key(w,"partition_guid");ipcbus_write_blob(w,
+		record->partition.unique_guid,sizeof(record->partition.unique_guid));
+	ipcbus_write_map_end(w);
+}
+
+static void block_write_media(ipcbus_writer*w,const blk_disk_record*record){
+	bool virtio=!strcmp(record->identity.bus,"virtio");
+	bool ufs=!record->removable&&record->lun_valid&&record->lun<128;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"supported");ipcbus_write_bool(w,!record->parent_id);
+	ipcbus_write_key(w,"virtio");ipcbus_write_bool(w,virtio);
+	ipcbus_write_key(w,"ufs");ipcbus_write_bool(w,ufs);
+	ipcbus_write_key(w,"lun");ipcbus_write_int(w,record->lun);
+	ipcbus_write_key(w,"ufs_device_crc");ipcbus_write_int(w,
+		record->ufs_device_descriptor_crc);
+	ipcbus_write_key(w,"ufs_unit_crc");ipcbus_write_int(w,
+		record->ufs_unit_descriptor_crc);
+	ipcbus_write_key(w,"writable_ufs");ipcbus_write_bool(w,ufs&&
+		record->protection_valid&&!record->write_protected&&!record->read_only);
+	ipcbus_write_map_end(w);
+}
+
 int block_object_info(ipcbus_writer*w,const char*name){
 	gendisk*disk=blk_disk_get_by_name(name);
 	blk_disk_record *records=NULL,record;
@@ -196,6 +233,7 @@ int block_object_info(ipcbus_writer*w,const char*name){
 	r=blk_disk_record_get(disk,&record);
 	blk_disk_put(disk);
 	if(r)return r;
+	if(!record.media_present)return ENODEV;
 	r=blk_registry_snapshot(NULL,0,&written,&total);
 	if(!r&&total)r=blk_registry_snapshot(records=malloc(total*sizeof(*records)),
 		total,&written,&total);
@@ -232,10 +270,12 @@ static void block_write_statistics(ipcbus_writer*w,const blk_disk_record*record)
 
 static void block_object_capabilities(ipcbus_writer*w){
 	static const char*const properties[]={
-		"Name","Device","Instance","Generation","Capabilities","Info","State","Statistics",
+		"Name","Device","Instance","Generation","Capabilities","Info",
+		"Identity","Media","State","Statistics",
 	};
 	static const char*const methods[]={"Rescan","Flush","SetReadOnly","Snapshot",
-		"UfsBootLunRead","UfsBootLunWrite"};
+		"UfsBootLunRead","UfsBootLunWrite","ClaimRange","ReleaseRange",
+		"DowngradeRange","UpgradeRange"};
 	static const char*const channels[]={"Changed"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
@@ -258,6 +298,7 @@ static int block_object_read(ipcbus_writer*w,void*data,unsigned int id){
 	blk_disk_record record;
 	int r=block_record(object,&record);
 	if(r)return r;
+	if(id==BLK_PROP_INFO&&!record.media_present)return ENODEV;
 	blk_disk_record*records=NULL;
 	size_t written=0,total=0;
 	if(id==BLK_PROP_INFO){
@@ -279,6 +320,8 @@ static int block_object_read(ipcbus_writer*w,void*data,unsigned int id){
 		case BLK_PROP_GENERATION:ipcbus_write_int(w,__atomic_load_n(&object->generation,__ATOMIC_ACQUIRE));break;
 		case BLK_PROP_CAPABILITIES:block_object_capabilities(w);break;
 		case BLK_PROP_INFO:block_write_info(w,&record,records,written);break;
+		case BLK_PROP_IDENTITY:block_write_identity(w,&record);break;
+		case BLK_PROP_MEDIA:block_write_media(w,&record);break;
 		case BLK_PROP_STATE:block_write_state(w,&record);break;
 		case BLK_PROP_STATISTICS:block_write_statistics(w,&record);break;
 		default:r=EINVAL;
@@ -385,6 +428,64 @@ static int block_object_ufs_boot_lun_write(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+static int block_range_request(ipcbus_kcall*call,block_object*object,
+	bool write_required,int operation){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	file*fo=NULL;
+	gendisk*disk=NULL;
+	int64_t start,count;
+	int r=0;
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return EINVAL;
+	for(size_t i=0;i<ipcbus_view_count(request);i++){
+		const char*key=ipcbus_view_key_at(request,i,NULL);
+		if(!key||(strcmp(key,"instance")&&strcmp(key,"disk")&&
+			strcmp(key,"start")&&strcmp(key,"count")))return EINVAL;
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(request,"instance"),&start) ||
+		start<0||(uint64_t)start!=object->instance)return ESTALE;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"start"),&start)||start<0)
+		return EINVAL;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"count"),&count)||count<0)
+		return EINVAL;
+	fo=ipcbus_kcall_file(call,ipcbus_view_get(request,"disk"));
+	if(!fo)return EBADF;
+	if(write_required&&!(fo->flags&FILE_WRITE)){r=EBADF;goto out;}
+	disk=blk_disk_get_by_id(object->id);
+	if(!disk){r=ENODEV;goto out;}
+	if(blk_file_disk(fo)!=disk){r=EXDEV;goto out;}
+	switch(operation){
+	case 0:r=blk_claim_range(disk,fo,(sector_t)start,(sector_t)count);break;
+	case 1:r=blk_release_range_checked(disk,fo,(sector_t)start,(sector_t)count);break;
+	case 2:r=blk_convert_range(disk,fo,(sector_t)start,(sector_t)count,true);break;
+	case 3:r=blk_convert_range(disk,fo,(sector_t)start,(sector_t)count,false);break;
+	default:r=EINVAL;break;
+	}
+out:
+	if(disk)blk_disk_put(disk);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int block_object_claim_range(ipcbus_kcall*call,void*data){
+	int r=block_range_request(call,data,true,0);
+	return r?-r:0;
+}
+
+static int block_object_release_range(ipcbus_kcall*call,void*data){
+	int r=block_range_request(call,data,false,1);
+	return r?-r:0;
+}
+
+static int block_object_downgrade_range(ipcbus_kcall*call,void*data){
+	int r=block_range_request(call,data,true,2);
+	return r?-r:0;
+}
+
+static int block_object_upgrade_range(ipcbus_kcall*call,void*data){
+	int r=block_range_request(call,data,true,3);
+	return r?-r:0;
+}
+
 static int block_object_snapshot(ipcbus_kcall*call,void*data){
 	block_object*object=data;
 	ipcbus_type type=ipcbus_view_type(ipcbus_kcall_request(call));
@@ -412,6 +513,7 @@ static const kobject_bus_property block_object_properties[]={
 	PROP("Name",STRING,BLK_PROP_NAME),PROP("Device",STRING,BLK_PROP_DEVICE),
 	PROP("Instance",INTEGER,BLK_PROP_INSTANCE),PROP("Generation",INTEGER,BLK_PROP_GENERATION),
 	PROP("Capabilities",MAP,BLK_PROP_CAPABILITIES),PROP("Info",MAP,BLK_PROP_INFO),
+	PROP("Identity",MAP,BLK_PROP_IDENTITY),PROP("Media",MAP,BLK_PROP_MEDIA),
 	PROP("State",MAP,BLK_PROP_STATE),PROP("Statistics",MAP,BLK_PROP_STATISTICS),
 };
 static const kobject_bus_method block_object_methods[]={
@@ -421,6 +523,10 @@ static const kobject_bus_method block_object_methods[]={
 	{.name="Snapshot",.call=block_object_snapshot,.mode=0555},
 	{.name="UfsBootLunRead",.call=block_object_ufs_boot_lun_read,.mode=0500},
 	{.name="UfsBootLunWrite",.call=block_object_ufs_boot_lun_write,.mode=0500},
+	{.name="ClaimRange",.call=block_object_claim_range,.mode=0600},
+	{.name="ReleaseRange",.call=block_object_release_range,.mode=0600},
+	{.name="DowngradeRange",.call=block_object_downgrade_range,.mode=0600},
+	{.name="UpgradeRange",.call=block_object_upgrade_range,.mode=0600},
 };
 static const kobject_bus_desc block_object_desc={
 	.properties=block_object_properties,.nproperties=ARRAY_SIZE(block_object_properties),

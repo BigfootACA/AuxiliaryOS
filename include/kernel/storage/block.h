@@ -28,7 +28,6 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/storage/block-partition.h>
-#include<aux/block.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -228,6 +227,10 @@ struct request_queue{
 struct block_device_operations{
 	int(*submit)(gendisk*disk,bio*bio);
 	int(*flush)(gendisk*disk);
+	/* Linux-compatible device-specific ioctls, when the generic block view
+	 * cannot represent an operation. */
+	int(*ioctl)(gendisk*disk,file*file,uint64_t action,uint64_t value,
+		struct mm_struct*mm,intn_t*result);
 	/* Executed in request-queue order, never synthesized from flush. */
 	int(*reset)(gendisk*disk,bool extended_verify);
 	/* Last /dev reference dropped; runs in task context, may sleep. */

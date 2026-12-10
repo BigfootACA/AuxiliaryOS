@@ -138,9 +138,11 @@ static int disk_ioctl(
 	gendisk*d=fo?fo->private:NULL;
 	uint64_t size;
 	int setting;
-	aux_block_identity identity;
-	aux_block_range range;
 	if(unlikely(!d||!mm||!result))RET(EINVAL);
+	if(d->ops&&d->ops->ioctl){
+		int r=d->ops->ioctl(d,fo,action,value,mm,result);
+		if(r!=ENOTTY)return r;
+	}
 	switch(action){
 		case BLKROGET:
 			setting=blk_disk_read_only(d);
@@ -246,53 +248,6 @@ static int disk_ioctl(
 			return blk_discard(d,range[0]/BLOCK_SECTOR_SIZE,
 				(size_t)range[1],action==BLKSECDISCARD);
 		}
-		case AUX_BLKGETMEDIA: {
-			aux_block_media media = {0};
-
-			if (d->parent)
-				RET(ENOTTY);
-			spinlock_lock(&d->lifetime_lock);
-			media.virtio = d->identity && !strcmp(d->identity->bus, "virtio");
-			if (!d->removable && d->lun_valid && d->lun < 128) {
-				media.ufs = 1;
-				media.lun = d->lun;
-				media.ufs_device_crc = d->ufs_device_descriptor_crc;
-				media.ufs_unit_crc = d->ufs_unit_descriptor_crc;
-				media.writable_ufs = d->protection_valid && !d->write_protected &&
-					!d->read_only && !d->hardware_read_only;
-			}
-			spinlock_unlock(&d->lifetime_lock);
-			return mm_copy_to_user(mm, value, &media, sizeof(media));
-		}
-		case AUX_BLKGETIDENTITY:
-			memzero(&identity,sizeof(identity));
-			identity.diskseq=blk_disk_sequence(d);
-			if(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE)RET(EOVERFLOW);
-			identity.capacity_bytes=d->capacity*BLOCK_SECTOR_SIZE;
-			identity.start_lba=d->partition.start_lba;
-			identity.size_lba=d->partition.size_lba;
-			identity.partition_number=d->partition.number;
-			identity.logical_block_bytes=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-			if(d->partition.scheme==BLK_PARTITION_GPT){
-				identity.gpt=1;
-				memcpy(identity.partition_guid,d->partition.unique_guid,sizeof(identity.partition_guid));
-				if(d->parent)memcpy(identity.disk_guid,d->parent->partition.disk_guid,
-					sizeof(identity.disk_guid));
-				else memcpy(identity.disk_guid,d->partition.disk_guid,sizeof(identity.disk_guid));
-			}
-			return mm_copy_to_user(mm,value,&identity,sizeof(identity));
-		case AUX_BLKCLAIM_RANGE:
-			if(!(fo->flags&FILE_WRITE))RET(EBADF);
-			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
-			return blk_claim_range(d,fo,range.start,range.count);
-		case AUX_BLKDOWNGRADE_RANGE:
-		case AUX_BLKUPGRADE_RANGE:
-			if(!(fo->flags&FILE_WRITE))RET(EBADF);
-			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
-			return blk_convert_range(d,fo,range.start,range.count,action==AUX_BLKDOWNGRADE_RANGE);
-		case AUX_BLKRELEASE_RANGE:
-			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
-			return blk_release_range_checked(d,fo,range.start,range.count);
 		case INSTALL_BLOCK_TXN_BEGIN:{
 			install_block_transaction transaction={0};
 			if(!(fo->flags&FILE_WRITE))RET(EBADF);
