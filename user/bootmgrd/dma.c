@@ -5,6 +5,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mount.h>
+#include<unistd.h>
 
 #define BOOTMGRD_BASIC_DATA_GUID "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 #define BOOTMGRD_DRIVER_STORE "Windows/System32/DriverStore/FileRepository"
@@ -50,17 +52,68 @@ int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey){
 	return 0;
 }
 
+static int bootmgrd_dma_mount_ntfs(const char*source,const char*target,const char*options){
+	if(mount(source,target,"ntfs",MS_RDONLY|MS_NODEV|MS_NOSUID,options)<0)return -errno;
+	return 0;
+}
+
+static int bootmgrd_dma_unmount(const char*target){
+	if(umount(target)<0)return -errno;
+	return 0;
+}
+
+static const bootmgrd_dma_disk_ops bootmgrd_dma_default_disk_ops={
+	.survey_store=bootmgrd_dma_survey_store,
+	.mount_ntfs=bootmgrd_dma_mount_ntfs,
+	.unmount=bootmgrd_dma_unmount,
+};
+
+static int bootmgrd_dma_survey_forced_ntfs(
+	const char*name,const bootmgrd_dma_disk_ops*ops,bootmgrd_dma_survey*survey
+){
+	char source[BOOTMENU_DEVICE_MAX+8U];
+	char target[]="/tmp/bootmgrd-dma-XXXXXX";
+	int r,u;
+	if(snprintf(source,sizeof(source),"/dev/%s",name)>=(int)sizeof(source))
+		return -ENAMETOOLONG;
+	if(!mkdtemp(target))return -errno;
+	aux_log(AUX_LOG_DEBUG,"bootmgrd","retrying read-only NTFS survey on %s with -o force",source);
+	r=ops->mount_ntfs(source,target,"force");
+	if(r<0){
+		(void)rmdir(target);
+		if(r==-ENOENT||r==-ENOTDIR||r==-EINVAL||r==-ENODEV)return 0;
+		return r;
+	}
+	r=ops->survey_store(target,survey);
+	u=ops->unmount(target);
+	if(u<0)aux_log(AUX_LOG_WARN,"bootmgrd","cannot unmount %s: %s",target,strerror(-u));
+	(void)rmdir(target);
+	return r;
+}
+
+int bootmgrd_dma_survey_partition(
+	const char*name,const bootmgrd_dma_disk_ops*ops,bootmgrd_dma_survey*survey
+){
+	char root[BOOTMENU_DEVICE_MAX+32U];
+	int r;
+	if(!name||!*name||!survey)return -EINVAL;
+	if(!ops)ops=&bootmgrd_dma_default_disk_ops;
+	if(!ops->survey_store||!ops->mount_ntfs||!ops->unmount)return -EINVAL;
+	if(snprintf(root,sizeof(root),"ntfs://[block:kernel:%s]",name)>=(int)sizeof(root))
+		return -ENAMETOOLONG;
+	r=ops->survey_store(root,survey);
+	if(r==-EROFS)return bootmgrd_dma_survey_forced_ntfs(name,ops,survey);
+	return r;
+}
+
 int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey){
 	char(*names)[BOOTMENU_DEVICE_MAX];
 	size_t count;
 	int r=0;
 	if(!survey)return -EINVAL;
 	if(bootmenu_scan_partitions(BOOTMGRD_BASIC_DATA_GUID,&names,&count)<0)return errno?-errno:-EIO;
-	for(size_t index=0;index<count&&!r;index++){
-		char root[BOOTMENU_DEVICE_MAX+32U];
-		snprintf(root,sizeof(root),"ntfs://[block:kernel:%s]",names[index]);
-		r=bootmgrd_dma_survey_store(root,survey);
-	}
+	for(size_t index=0;index<count&&!r;index++)
+		r=bootmgrd_dma_survey_partition(names[index],NULL,survey);
 	free(names);
 	return r;
 }

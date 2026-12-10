@@ -1451,6 +1451,48 @@ static int fake_dma_survey(bootmgrd_dma_survey*survey){
 	return 0;
 }
 
+static struct{
+	const char*backing_root;
+	int mount_result;
+	unsigned url_calls;
+	unsigned mount_calls;
+	unsigned unmount_calls;
+	char source[64];
+	char options[32];
+	char target[128];
+}fake_forced_dma;
+
+static int fake_forced_survey_store(const char*root,bootmgrd_dma_survey*survey){
+	if(!strncmp(root,"ntfs://",7U)){
+		fake_forced_dma.url_calls++;
+		return -EROFS;
+	}
+	if(strcmp(root,fake_forced_dma.target))return -EINVAL;
+	return bootmgrd_dma_survey_store(fake_forced_dma.backing_root,survey);
+}
+
+static int fake_forced_mount_ntfs(const char*source,const char*target,const char*options){
+	fake_forced_dma.mount_calls++;
+	snprintf(fake_forced_dma.source,sizeof(fake_forced_dma.source),"%s",source?source:"");
+	snprintf(fake_forced_dma.target,sizeof(fake_forced_dma.target),"%s",target?target:"");
+	snprintf(fake_forced_dma.options,sizeof(fake_forced_dma.options),"%s",options?options:"");
+	return fake_forced_dma.mount_result;
+}
+
+static int fake_forced_unmount(const char*target){
+	fake_forced_dma.unmount_calls++;
+	return strcmp(target,fake_forced_dma.target)?-EINVAL:0;
+}
+
+static int fake_hibernated_dma_survey(bootmgrd_dma_survey*survey){
+	static const bootmgrd_dma_disk_ops disk_ops={
+		.survey_store=fake_forced_survey_store,
+		.mount_ntfs=fake_forced_mount_ntfs,
+		.unmount=fake_forced_unmount,
+	};
+	return bootmgrd_dma_survey_partition("sda18",&disk_ops,survey);
+}
+
 static bool make_driver_store(const char*root,const char*package){
 	char path[256];
 	snprintf(path,sizeof(path),"%s/Windows/System32/DriverStore/FileRepository/%s",root,package);
@@ -1467,6 +1509,7 @@ static void test_windows_dma_handoff(void){
 	static const char windows[]="fat://[block:partlabel:esp]/EFI/Microsoft/Boot/bootmgfw.efi";
 	static const char other[]="fat://[block:partlabel:esp]/EFI/BOOT/BOOTAA64.EFI";
 	bootmgrd_ops ops={.dma_survey=fake_dma_survey};
+	bootmgrd_ops hibernated_ops={.dma_survey=fake_hibernated_dma_survey};
 	char first[]="/tmp/bootmgrd-dma-XXXXXX",second[]="/tmp/bootmgrd-dma-XXXXXX";
 	dma_roots[0]=mkdtemp(first);
 	dma_roots[1]=mkdtemp(second);
@@ -1486,6 +1529,21 @@ static void test_windows_dma_handoff(void){
 	check(make_driver_store(second,"qcsmmu8750.inf_arm64_2"),"add another mapping package");
 	check(bootmgrd_windows_dma_handoff(&ops,windows)==AUX_EFI_DMA_HANDOFF_UNMAP,
 		"Windows installs with mapping drivers select explicit unmap");
+	memset(&fake_forced_dma,0,sizeof(fake_forced_dma));
+	fake_forced_dma.backing_root=first;
+	check(bootmgrd_windows_dma_handoff(&hibernated_ops,windows)==AUX_EFI_DMA_HANDOFF_UNMAP&&
+		fake_forced_dma.url_calls==1U&&fake_forced_dma.mount_calls==1U&&
+		fake_forced_dma.unmount_calls==1U&&!strcmp(fake_forced_dma.source,"/dev/sda18")&&
+		!strcmp(fake_forced_dma.options,"force")&&
+		access(fake_forced_dma.target,F_OK)<0&&errno==ENOENT,
+		"hibernated NTFS volumes retry with -o force and select explicit unmap");
+	memset(&fake_forced_dma,0,sizeof(fake_forced_dma));
+	fake_forced_dma.backing_root=first;
+	fake_forced_dma.mount_result=-EIO;
+	check(bootmgrd_windows_dma_handoff(&hibernated_ops,windows)==AUX_EFI_DMA_HANDOFF_DEFAULT&&
+		fake_forced_dma.mount_calls==1U&&fake_forced_dma.unmount_calls==0U&&
+		access(fake_forced_dma.target,F_OK)<0&&errno==ENOENT,
+		"a failed forced NTFS mount cleans up and falls back to the kernel DMA mode");
 }
 
 /* Boot debugger yield: which BCDs make AuxOS let go of the USB debug port. */

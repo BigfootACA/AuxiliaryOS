@@ -24,6 +24,12 @@ typedef struct bootmgrd_dma_survey{
 	size_t mapping;
 }bootmgrd_dma_survey;
 
+typedef struct bootmgrd_dma_disk_ops{
+	int(*survey_store)(const char*root,bootmgrd_dma_survey*survey);
+	int(*mount_ntfs)(const char*source,const char*target,const char*options);
+	int(*unmount)(const char*target);
+}bootmgrd_dma_disk_ops;
+
 /* How entries are found and started, and where devices are counted; a test swaps in its own. */
 typedef struct bootmgrd_ops{
 	int(*scan)(bootmenu_list*list);
@@ -43,6 +49,9 @@ typedef struct bootmgrd_ops{
 extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
+extern int bootmgrd_dma_survey_partition(
+	const char*name,const bootmgrd_dma_disk_ops*ops,bootmgrd_dma_survey*survey
+);
 extern int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey);
 extern aux_efi_dma_handoff bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,const char*path);
 typedef struct bcd_store bcd_store;
