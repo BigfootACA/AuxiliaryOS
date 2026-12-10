@@ -78,6 +78,7 @@ static int bootmgrd_open_client_files(
 	}
 	if(!child){
 		int opened[3]={-1,-1,-1};
+		int sent[3];
 		bool ok=true;
 		struct msghdr packet_message={0};
 		struct iovec iov={.iov_base=&packet,.iov_len=sizeof(packet)};
@@ -99,13 +100,17 @@ static int bootmgrd_open_client_files(
 		packet.count=ok?1+(config->use_initrd?1:0)+(config->use_dtb?1:0):0;
 		packet_message.msg_iov=&iov;packet_message.msg_iovlen=1;
 		if(ok){
+			sent[0]=opened[0];
+			packet.count=1;
+			if(config->use_initrd)sent[packet.count++]=opened[1];
+			if(config->use_dtb)sent[packet.count++]=opened[2];
 			memset(control,0,sizeof(control));
 			packet_message.msg_control=control;
-			packet_message.msg_controllen=CMSG_SPACE(sizeof(opened));
+			packet_message.msg_controllen=CMSG_SPACE(packet.count*sizeof(sent[0]));
 			struct cmsghdr*header=CMSG_FIRSTHDR(&packet_message);
 			header->cmsg_level=SOL_SOCKET;header->cmsg_type=SCM_RIGHTS;
-			header->cmsg_len=CMSG_LEN(sizeof(opened));
-			memcpy(CMSG_DATA(header),opened,sizeof(opened));
+			header->cmsg_len=CMSG_LEN(packet.count*sizeof(sent[0]));
+			memcpy(CMSG_DATA(header),sent,packet.count*sizeof(sent[0]));
 		}
 		(void)sendmsg(channel[1],&packet_message,MSG_NOSIGNAL);
 		for(size_t index=0;index<3;index++)if(opened[index]>=0)close(opened[index]);
@@ -122,9 +127,10 @@ static int bootmgrd_open_client_files(
 			packet.error=EIO;
 		if(!packet.error){
 			struct cmsghdr*header=CMSG_FIRSTHDR(&message);
-			if(!header||header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS||
-				header->cmsg_len<CMSG_LEN(sizeof(files[0])*3))packet.error=EIO;
-			else memcpy(files,CMSG_DATA(header),sizeof(files[0])*3);
+			if(packet.count<1||packet.count>3||!header||
+				header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS||
+				header->cmsg_len<CMSG_LEN(sizeof(files[0])*packet.count))packet.error=EIO;
+			else memcpy(files,CMSG_DATA(header),sizeof(files[0])*packet.count);
 		}
 	}
 	close(channel[0]);
