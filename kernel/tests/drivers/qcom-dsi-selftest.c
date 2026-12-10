@@ -1006,6 +1006,79 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		free(dfps_storage);
 	}
 dfps_done:
+	{
+		size_t length;
+		char*xml;
+		int panel=fdt_path_offset(tree,"/soc/panel");
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&!strstr(xml,"EDID Configuration"),
+			"omit EDID physical dimensions when the panel DT lacks them");
+		free(xml);
+
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",118)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",190)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,
+			"<Group id=\"EDID Configuration\">\n"
+			" <HorizontalScreenSize>12</HorizontalScreenSize>\n"
+			" <VerticalScreenSize>19</VerticalScreenSize>\n"
+			" <HorizontalScreenSizeMM>118</HorizontalScreenSizeMM>\n"
+			" <VerticalScreenSizeMM>190</VerticalScreenSizeMM>\n"
+			" <HorizontalVerticalScreenSizeMM>0</HorizontalVerticalScreenSizeMM>\n"
+			"</Group>\n"),
+			"emit rounded cm and mm EDID physical dimensions for a tablet panel");
+		free(xml);
+
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",345)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",260)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,
+			" <HorizontalScreenSize>35</HorizontalScreenSize>\n"
+			" <VerticalScreenSize>26</VerticalScreenSize>\n"
+			" <HorizontalScreenSizeMM>89</HorizontalScreenSizeMM>\n"
+			" <VerticalScreenSizeMM>4</VerticalScreenSizeMM>\n"
+			" <HorizontalVerticalScreenSizeMM>17</HorizontalVerticalScreenSizeMM>\n"),
+			"split EDID mm dimensions above 255 mm into LSB and packed MSB nibbles");
+		free(xml);
+
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",3)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",4)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,
+			" <HorizontalScreenSize>1</HorizontalScreenSize>\n"
+			" <VerticalScreenSize>1</VerticalScreenSize>\n"
+			" <HorizontalScreenSizeMM>3</HorizontalScreenSizeMM>\n"
+			" <VerticalScreenSizeMM>4</VerticalScreenSizeMM>\n"),
+			"clamp tiny non-zero EDID cm dimensions to at least 1 cm");
+		free(xml);
+
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",3000)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",2600)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&strstr(xml,
+			" <HorizontalScreenSize>255</HorizontalScreenSize>\n"
+			" <VerticalScreenSize>255</VerticalScreenSize>\n"
+			" <HorizontalScreenSizeMM>184</HorizontalScreenSizeMM>\n"
+			" <VerticalScreenSizeMM>40</VerticalScreenSizeMM>\n"
+			" <HorizontalVerticalScreenSizeMM>186</HorizontalVerticalScreenSizeMM>\n"),
+			"clamp EDID cm dimensions at 255 while keeping full 12-bit mm values");
+		free(xml);
+
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-width-dimension",4096)<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",190)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&!strstr(xml,"EDID Configuration"),
+			"omit EDID physical dimensions that exceed the 12-bit EDID range");
+		free(xml);
+
+		/* A 64-bit cell whose low word alone would be in range. */
+		if(fdt_setprop_u64(tree,panel,"qcom,mdss-pan-physical-width-dimension",UINT64_C(0x100000076))<0||
+		   fdt_setprop_u32(tree,panel,"qcom,mdss-pan-physical-height-dimension",190)<0){r=EIO;goto out;}
+		xml=acpi_panel_xml(tree,&length);
+		check(xml&&!strstr(xml,"EDID Configuration"),
+			"omit an EDID dimension whose 64-bit value only fits once truncated");
+		free(xml);
+	}
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;
 out:
