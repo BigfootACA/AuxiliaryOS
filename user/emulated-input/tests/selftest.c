@@ -179,6 +179,7 @@ static void test_ui(void){
 	check(ui.key_count>=50&&
 		ui.modifier_count==EMULATED_INPUT_UI_MODIFIER_MAX,
 		"the window has modifier and key buttons");
+	check(ui.exit!=NULL,"the emulated input window has an exit action");
 	key=find_key(&ui,KEY_A);
 	modifier=find_modifier(&ui,EMULATED_INPUT_CTRL);
 	check(key!=SIZE_MAX&&modifier!=SIZE_MAX,"the Ctrl and A controls exist");
@@ -201,6 +202,10 @@ static void test_ui(void){
 		check(!emulated_input_ui_release_modifiers(&ui)&&fake.count==2&&
 			event_is(&fake,0,EV_KEY,KEY_LEFTCTRL,0),
 			"the release action lifts every held modifier");
+	}
+	if(ui.exit){
+		lv_obj_send_event(ui.exit,LV_EVENT_CLICKED,NULL);
+		check(ui.exit_requested,"the exit action requests application shutdown");
 	}
 	emulated_input_ui_destroy(&ui);
 	aux_lv_window_destroy(window);

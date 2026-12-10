@@ -30,12 +30,14 @@ struct emulated_input_ui{
 	lv_obj_t*hint;
 	lv_obj_t*status;
 	lv_obj_t*release;
+	lv_obj_t*exit;
 	emulated_input_ui_button keys[EMULATED_INPUT_UI_KEY_MAX];
 	emulated_input_ui_button modifiers[EMULATED_INPUT_UI_MODIFIER_MAX];
 	char device_name[EMULATED_INPUT_NAME_MAX];
 	size_t key_count;
 	size_t modifier_count;
 	bool ready;
+	bool exit_requested;
 	int error;
 };
 

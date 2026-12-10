@@ -79,6 +79,12 @@ static void release_clicked(lv_event_t*event){
 	if(ui)(void)emulated_input_ui_release_modifiers(ui);
 }
 
+static void exit_clicked(lv_event_t*event){
+	emulated_input_ui*ui=lv_event_get_user_data(event);
+	if(ui)ui->exit_requested=true;
+	aux_lv_app_request_quit();
+}
+
 static lv_obj_t*action_row(lv_obj_t*parent){
 	lv_obj_t*row=lv_obj_create(parent);
 	lv_obj_remove_style_all(row);
@@ -190,6 +196,10 @@ void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_align(ui->release,LV_ALIGN_LEFT_MID);
 	lv_obj_add_event_cb(ui->release,release_clicked,LV_EVENT_CLICKED,ui);
 	if(!ui->ready)lv_obj_add_state(ui->release,LV_STATE_DISABLED);
+	ui->exit=aux_m3_button(page,AUX_M3_BUTTON_TEXT,LV_SYMBOL_CLOSE,_("Exit"));
+	lv_obj_set_align(ui->exit,LV_ALIGN_LEFT_MID);
+	(void)aux_lv_set_accessible_name(ui->exit,_("Exit"));
+	lv_obj_add_event_cb(ui->exit,exit_clicked,LV_EVENT_CLICKED,ui);
 }
 
 void emulated_input_ui_destroy(emulated_input_ui*ui){
@@ -200,6 +210,7 @@ void emulated_input_ui_destroy(emulated_input_ui*ui){
 	ui->hint=NULL;
 	ui->status=NULL;
 	ui->release=NULL;
+	ui->exit=NULL;
 	ui->key_count=0;
 	ui->modifier_count=0;
 }
