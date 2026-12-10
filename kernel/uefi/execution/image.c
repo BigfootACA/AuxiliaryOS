@@ -63,6 +63,7 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	if(!image->domain)return errno?:ENOMEM;
 	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
 	if((r=prepare_step("providers",efi_providers_refresh(image->domain))))return r;
+	if((r=efi_variables_seed_globals(image->domain))!=EFI_SUCCESS)return r==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 #if defined(__aarch64__)
 	if((r=prepare_step("CPU state",efi_arm64_cpu_prepare(image->domain))))return r;
 #endif
@@ -84,6 +85,8 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	if(origin==EFI_NOT_FOUND)r=efi_path_file(image_path,record->base,pe->size,&path,&path_size);
 	else r=origin==EFI_SUCCESS?0:origin==EFI_OUT_OF_RESOURCES?ENOMEM:EINVAL;
 	if(r)return r;
+	if((r=efi_variables_seed_image(image->domain,path,path_size))!=EFI_SUCCESS)
+		return r==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 	r=efi_load_options(request->argv,&options,&options_size);
 	if(!r)r=efi_image_publish(record,path,path_size,options,options_size);
 	free(path),free(options);

@@ -1190,6 +1190,10 @@ $(O)/utils/efi-fixtures/uefi-app-result.c.o: $(TOPDIR)/utils/efi-fixtures/uefi-a
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -fno-stack-protector -c $< -o $@
 
+$(O)/utils/efi-fixtures/globals.c.o: $(TOPDIR)/utils/efi-fixtures/globals.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -fno-stack-protector -c $< -o $@
+
 $(O)/utils/efi-fixtures/conin-probe.c.o: $(TOPDIR)/utils/efi-fixtures/conin-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

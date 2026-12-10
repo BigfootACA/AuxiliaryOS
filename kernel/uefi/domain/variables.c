@@ -4,6 +4,10 @@
 #include"variable-store.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/firmware/efi-protocol.h>
+#include<efi/protocols/device_path.h>
+#include<efi/protocols/simple_text_input.h>
+#include<efi/protocols/simple_text_output.h>
 #include<kernel/security/security.h>
 #include<kernel/security/read-file.h>
 
@@ -20,6 +24,9 @@ static size_t name_bytes(const char16*name){
 	return name_bytes_limit(name,EFI_VARIABLE_NAME_MAX);
 }
 
+static efi_domain_variable*find_locked(efi_domain*domain,const char16*name,const efi_guid*guid);
+static void release_variable(efi_domain_variable*variable);
+
 static bool name_equal(const char16*left,const char16*right){
 	size_t left_bytes=name_bytes(left),right_bytes=name_bytes(right);
 	return left_bytes&&left_bytes==right_bytes&&!memcmp(left,right,left_bytes);
@@ -32,6 +39,118 @@ static efi_status attribute_status(uint32_t attributes,bool deleting){
 	if(attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))
 		return EFI_SECURITY_VIOLATION;
 	return EFI_SUCCESS;
+}
+
+static const efi_guid global_variable_guid={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
+
+static efi_status seed_locked(efi_domain*domain,const char16*name,const void*data,size_t size,
+	uint32_t attributes,bool read_only){
+	efi_domain_variable*variable=find_locked(domain,name,&global_variable_guid);
+	size_t name_size=name_bytes(name);
+	if(variable){
+		if(read_only)variable->read_only=true;
+		return EFI_SUCCESS;
+	}
+	if(!name_size||name_size<=sizeof(char16)||size>EFI_VARIABLE_DATA_MAX||
+		domain->variable_bytes>EFI_VARIABLE_STORAGE_MAX-(sizeof(*variable)+name_size+size))
+		return EFI_OUT_OF_RESOURCES;
+	variable=zalloc(sizeof(*variable));
+	if(!variable||!(variable->item.name=malloc(name_size))||
+		(size&&!(variable->item.data=malloc(size)))){
+		release_variable(variable);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	memcpy(variable->item.name,name,name_size);
+	if(size)memcpy(variable->item.data,data,size);
+	variable->item.guid=global_variable_guid;
+	variable->item.attrs=attributes;
+	variable->item.len=size;
+	variable->read_only=read_only;
+	if(list_obj_add(&domain->variables,&variable->node)){
+		release_variable(variable);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	domain->variable_bytes+=sizeof(*variable)+name_size+size;
+	return EFI_SUCCESS;
+}
+
+static efi_status seed_item(efi_domain*domain,const char16*name,const void*data,size_t size,
+	uint32_t attributes,bool read_only){
+	efi_status status;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	status=__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE?
+		seed_locked(domain,name,data,size,attributes,read_only):EFI_ABORTED;
+	mutex_unlock(&domain->variable_lock);
+	return status;
+}
+
+static efi_status seed_protocol_path(efi_domain*domain,const char16*name,uintn_t handle){
+	uintn_t path_address=0;
+	void*path=NULL;
+	size_t path_size=0;
+	efi_status status=efi_protocol_lookup(domain,handle,&gEfiDevicePathProtocolGuid,&path_address);
+	if(status!=EFI_SUCCESS)return status;
+	status=efi_protocol_read_path(domain,path_address,&path,&path_size);
+	if(status==EFI_SUCCESS)status=seed_item(domain,name,path,path_size,
+		EFI_VARIABLE_ATTRIBUTE_NV_BS_RT,false);
+	free(path);
+	return status;
+}
+
+efi_status efi_variables_seed_globals(efi_domain*domain){
+	static const char platform_lang[]="en-US";
+	static const char platform_lang_codes[]="en-US;en";
+	static const uint64_t indications=0;
+	efi_protocol_view input={0},*outputs=NULL;
+	size_t output_count=0,output_capacity=0;
+	efi_status status;
+	if(!domain)return EFI_INVALID_PARAMETER;
+	status=seed_item(domain,L"OsIndicationsSupported",&indications,sizeof(indications),
+		EFI_VARIABLE_ATTRIBUTE_BS_RT,true);
+	if(status!=EFI_SUCCESS)return status;
+	status=seed_item(domain,L"PlatformLang",platform_lang,sizeof(platform_lang),
+		EFI_VARIABLE_ATTRIBUTE_NV_BS_RT,false);
+	if(status!=EFI_SUCCESS)return status;
+	status=seed_item(domain,L"PlatformLangCodes",platform_lang_codes,sizeof(platform_lang_codes),
+		EFI_VARIABLE_ATTRIBUTE_BS_RT,true);
+	if(status!=EFI_SUCCESS)return status;
+	if(efi_protocol_view_first(domain,&gEfiSimpleTextInProtocolGuid,&input)==EFI_SUCCESS)
+		(void)seed_protocol_path(domain,L"ConIn",input.handle);
+	if(efi_protocol_views(domain,&gEfiSimpleTextOutProtocolGuid,NULL,0,&output_capacity)==EFI_BUFFER_TOO_SMALL&&output_capacity){
+		outputs=calloc(output_capacity,sizeof(*outputs));
+		if(outputs&&efi_protocol_views(domain,&gEfiSimpleTextOutProtocolGuid,outputs,output_capacity,&output_count)!=EFI_SUCCESS)
+			output_count=0;
+	}
+	if(output_count>0){
+		(void)seed_protocol_path(domain,L"ConOut",outputs[0].handle);
+		(void)seed_protocol_path(domain,L"ErrOut",outputs[output_count>1?1:0].handle);
+	}
+	free(outputs);
+	return EFI_SUCCESS;
+}
+
+efi_status efi_variables_seed_image(efi_domain*domain,const void*path,size_t path_size){
+	uint8_t*option;
+	char16 description[]=L"AuxiliaryOS EFI";
+	efi_status status;
+	size_t description_size=sizeof(description),total=6+description_size+path_size;
+	uint16_t path_length;
+	uint16_t boot_number=0;
+	if(!domain||!path||path_size<sizeof(efi_device_path_protocol)||path_size>UINT16_MAX)return EFI_INVALID_PARAMETER;
+	if(total>EFI_VARIABLE_DATA_MAX||path_size>UINT16_MAX-sizeof(efi_device_path_protocol))return EFI_OUT_OF_RESOURCES;
+	path_length=(uint16_t)path_size;
+	option=calloc(1,total);
+	if(!option)return EFI_OUT_OF_RESOURCES;
+	option[0]=1;
+	memcpy(option+4,&path_length,sizeof(path_length));
+	memcpy(option+6,description,description_size);
+	memcpy(option+6+description_size,path,path_size);
+	status=seed_item(domain,L"Boot0000",option,total,EFI_VARIABLE_ATTRIBUTE_NV_BS_RT,false);
+	free(option);
+	if(status!=EFI_SUCCESS)return status;
+	status=seed_item(domain,L"BootOrder",&boot_number,sizeof(boot_number),EFI_VARIABLE_ATTRIBUTE_NV_BS_RT,false);
+	if(status!=EFI_SUCCESS)return status;
+	return seed_item(domain,L"BootCurrent",&boot_number,sizeof(boot_number),EFI_VARIABLE_ATTRIBUTE_BS_RT,true);
 }
 
 static efi_domain_variable*find_locked(efi_domain*domain,const char16*name,const efi_guid*guid){
@@ -224,11 +343,16 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		mutex_unlock(&domain->variable_lock);
 		return EFI_WRITE_PROTECTED;
 	}
-	if(!deleting&&(attributes&EFI_VARIABLE_NON_VOLATILE)&&!domain->variable_store){
+	variable=find_locked(domain,name,guid);
+	if(variable&&variable->read_only){
+		mutex_unlock(&domain->variable_lock);
+		return EFI_WRITE_PROTECTED;
+	}
+	if(!deleting&&(attributes&EFI_VARIABLE_NON_VOLATILE)&&!domain->variable_store&&
+		(!variable||!(variable->item.attrs&EFI_VARIABLE_NON_VOLATILE))){
 		mutex_unlock(&domain->variable_lock);
 		return attach_status==EFI_SUCCESS?EFI_UNSUPPORTED:attach_status;
 	}
-	variable=find_locked(domain,name,guid);
 	if(deleting){
 		if(!variable){
 			mutex_unlock(&domain->variable_lock);
@@ -338,6 +462,10 @@ efi_status efi_variable_update(
 	efi_domain_variable*variable=find_locked(domain,name,guid);
 	if(!variable){
 		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	if(variable->read_only){
+		status=EFI_WRITE_PROTECTED;
 		goto done;
 	}
 	if(variable->item.len!=size){

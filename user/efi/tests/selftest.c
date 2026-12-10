@@ -139,7 +139,22 @@ int main(void){
 	check(!aux_efi_run(bus,&run)&&run.status_valid&&!run.status&&!run.exit_code,"preserve LoadOptions words");
 	strcpy(run.path,"/efi/absent.efi");
 	check(aux_efi_run(bus,&run)<0&&errno==ENOENT,"report image loading failures");
+	strcpy(run.path,"/efi/globals.efi");
+	run.arguments_size=0;
+	check(!aux_efi_run(bus,&run)&&run.status_valid&&!run.status&&!run.exit_code,
+		"seeded EFI globals use spec byte encodings, attributes and write protection");
 	check(!aux_efi_destroy(bus,&domain)&&domain.info.state==AUX_EFI_DOMAIN_DEAD,"destroy and report the final runtime state");
+	aux_efi_domain_request vm={
+		.reserve_order=10,.execution=AUX_EFI_EXECUTION_EL1,.handoff=AUX_EFI_HANDOFF_VM,
+	};
+	check(!aux_efi_create(bus,&vm)&&vm.info.handoff==AUX_EFI_HANDOFF_VM,
+		"create an EFI VM handoff domain");
+	aux_efi_run_request vm_run={.id=vm.id,.generation=vm.generation,.path="/efi/reset.efi"};
+	check(!aux_efi_run(bus,&vm_run)&&vm_run.reset_requested&&vm_run.reset_type==1,
+		"ResetSystem before EBS records a VM handoff reset");
+	errno=0;
+	check(aux_efi_destroy(bus,&vm)<0&&errno==ENOENT,
+		"ResetSystem removes the aborted EFI VM handoff domain");
 	static aux_efi_domain_request many[66];
 	size_t count=0;
 	for(;count<66;count++)if(aux_efi_create(bus,&many[count])<0)break;

@@ -42,5 +42,7 @@ extern efi_status efi_variables_commit(efi_domain*domain,uint64_t generation);
 extern void efi_variables_freeze(efi_domain*domain);
 extern void efi_variables_thaw(efi_domain*domain);
 extern void efi_variables_mark_read_only(efi_domain*domain);
+extern efi_status efi_variables_seed_globals(efi_domain*domain);
+extern efi_status efi_variables_seed_image(efi_domain*domain,const void*path,size_t path_size);
 
 #endif

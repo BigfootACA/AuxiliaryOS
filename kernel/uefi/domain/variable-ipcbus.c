@@ -63,11 +63,6 @@ static efi_status write_item(const efi_variable_item*item,void*context){
 	return EFI_SUCCESS;
 }
 
-static efi_status write_persistent_item(const efi_variable_item*item,void*context){
-	if(!(item->attrs&EFI_VARIABLE_NON_VOLATILE))return EFI_SUCCESS;
-	return write_item(item,context);
-}
-
 static void write_state(ipcbus_writer*w,efi_domain*domain,uint64_t maximum,uint64_t remaining,uint64_t variable_max){
 	efi_variable_state state={0};
 	efi_variable_get_state(domain,&state);
@@ -127,7 +122,7 @@ static int variable_snapshot(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&w,"Variables");
 	ipcbus_write_array_begin(&w);
 	size_t used=0;
-	if(status==EFI_SUCCESS)status=efi_variable_snapshot_all(domain,write_persistent_item,&w,&used);
+	if(status==EFI_SUCCESS)status=efi_variable_snapshot_all(domain,write_item,&w,&used);
 	ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
 	efi_domain_unref(domain);
@@ -192,7 +187,7 @@ static int variable_get(ipcbus_kcall*call,void*priv){
 	}
 	status=efi_variable_get(domain,text,&guid,&attributes,&length,data);
 	efi_domain_unref(domain);
-	if(status!=EFI_SUCCESS||!(attributes&EFI_VARIABLE_NON_VOLATILE)){
+	if(status!=EFI_SUCCESS){
 		free(data);
 		free(text);
 		return status==EFI_SUCCESS?-ENOENT:status_errno(status);
@@ -259,7 +254,7 @@ static int variable_list(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&w,"Variables");
 	ipcbus_write_array_begin(&w);
 	size_t used=0;
-	efi_status status=efi_variable_snapshot_all(domain,write_persistent_item,&w,&used);
+	efi_status status=efi_variable_snapshot_all(domain,write_item,&w,&used);
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"StorageUsed");
 	ipcbus_write_int(&w,used);

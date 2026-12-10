@@ -310,7 +310,7 @@ static efi_status string_id_test(void){
 	REQUIRE(image->width==8&&count==1&&boot->free_pool(rows)==EFI_SUCCESS&&free_image(image)==EFI_SUCCESS);
 	image=NULL;
 	static const efi_guid global={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
-	uint32_t attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
+	uint32_t attributes=EFI_VARIABLE_NON_VOLATILE|EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
 	efi_runtime_services*runtime=system_table->runtime_services;
 	REQUIRE(runtime->set_var(L"PlatformLang",&global,attributes,sizeof("en-GB"),"en-GB")==EFI_SUCCESS);
 	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,NULL,NULL,&image,0,0,NULL,NULL,NULL)==EFI_SUCCESS);

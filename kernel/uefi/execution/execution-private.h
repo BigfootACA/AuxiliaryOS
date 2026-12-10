@@ -31,6 +31,7 @@
 #include<kernel/firmware/acpi.h>
 #include<kernel/firmware/efi-path.h>
 #include<kernel/firmware/efi-protocol.h>
+#include<kernel/firmware/efi-variable.h>
 #include"service-id.h"
 #include"../domain/event-private.h"
 #include"image-private.h"
