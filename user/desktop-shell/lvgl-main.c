@@ -299,6 +299,7 @@ typedef struct shell_state{
 	lv_obj_t*mobile_app_page;
 	lv_obj_t*mobile_app_next;
 	lv_obj_t*mobile_task_grid;
+	bool mobile_task_scrolling;
 	lv_obj_t*mobile_shade;
 	lv_obj_t*shade_scrim;
 	lv_obj_t*launch_overlay;
@@ -1679,6 +1680,8 @@ static int shell_present_blit(aux_lv_window*window){
 				aux_lv_window_present(shell_main.handheld_overlay_window)<0)return -1;
 	}
 	if(aux_lv_window_present(window)<0)return -1;
+	if(window==shell_main.window&&shell_main.mobile_task_scrolling)
+		return 0;
 	return shell_publish_accessibility(&shell_main);
 }
 
@@ -4556,6 +4559,19 @@ static void shell_task_card_gesture(lv_event_t*event){
 	if(lv_async_call(shell_close_task_later,copy)!=LV_RESULT_OK)free(copy);
 }
 
+/* Scrolling only translates the retained task row.  Accessibility is a
+ * structural snapshot, so publishing it for every pointer sample would force
+ * a full LVGL layout while the compositor is moving the row. */
+static void shell_task_grid_scroll_event(lv_event_t*event){
+	lv_event_code_t code;
+	if(!event)return;
+	code=lv_event_get_code(event);
+	if(code==LV_EVENT_SCROLL_BEGIN)
+		shell_main.mobile_task_scrolling=true;
+	else if(code==LV_EVENT_SCROLL_END)
+		shell_main.mobile_task_scrolling=false;
+}
+
 static int shell_minimize_active(shell_state*state){
 	uint32_t id;
 	if(!state){errno=EINVAL;return -1;}
@@ -6853,6 +6869,9 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_scroll_snap_x(grid,LV_SCROLL_SNAP_CENTER);
 	lv_obj_set_scrollbar_mode(grid,LV_SCROLLBAR_MODE_OFF);
 	state->mobile_task_grid=grid;
+	state->mobile_task_scrolling=false;
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_BEGIN,NULL);
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_END,NULL);
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
 	state->active_title[0]=0;
@@ -6987,6 +7006,7 @@ static void shell_build_mobile_app(shell_state*state){
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
+	state->mobile_task_scrolling=false;
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 }
 
