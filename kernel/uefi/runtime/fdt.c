@@ -111,13 +111,6 @@ static bool import_memory_map(int chosen, bool stopped, bool *capacity_failure)
 	 * itself; otherwise a full table panics inside the reservation helper
 	 * before the compacted-map capacity check can decline the handoff.
 	 */
-	size_t existing = mm_get_phy_map_count();
-	if (!stopped && existing >= MEM_MAP_MAX - 1U) {
-		*capacity_failure = true;
-		log_warn("EFI memory map cannot reserve its physical range with %zu existing entries",
-			existing);
-		return false;
-	}
 	memory_map reservation;
 	memzero(&reservation,sizeof(reservation));
 	strlcpy(reservation.name,"uefi-map",sizeof(reservation.name));
@@ -195,13 +188,53 @@ static bool fdt_has_ram_source(void)
 	return false;
 }
 
+static memory_map efi_capacity_extra[2];
+static size_t efi_capacity_extra_count;
+
+void efi_runtime_clear_handoff(bool capacity_failed)
+{
+	efi_rt.st=NULL;
+	efi_rt.rt=NULL;
+	efi_rt.map_valid=false;
+	efi_rt.map.map=NULL;
+	efi_rt.map.map_size=0;
+	efi_rt.map.desc_size=0;
+	efi_rt.map_expected=false;
+	efi_rt.map_capacity_failed=capacity_failed;
+}
+
+bool efi_runtime_get_capacity_extra(const memory_map**extra,size_t*count)
+{
+	if(!extra||!count)return false;
+	*extra=efi_capacity_extra;
+	*count=efi_capacity_extra_count;
+	return true;
+}
+
+static bool efi_capacity_range(memory_map*item,const char*name,
+	uintn_t base,uint64_t size,uint32_t flags)
+{
+	uint64_t end;
+	if(!item||size>UINT64_MAX-base)return false;
+	end=(uint64_t)base+size;
+	if(end>UINT64_MAX-(PAGE_SIZE-1U))return false;
+	memzero(item,sizeof(*item));
+	strlcpy(item->name,name,sizeof(item->name));
+	item->type=MEM_FIRMWARE,item->flags.num=flags;
+	item->base=round_down(base,PAGE_SIZE);
+	item->size=round_up(end,PAGE_SIZE)-item->base;
+	return true;
+}
+
 void efi_runtime_fill_fdt(void){
 	int r,chosen;
 	uintn_t virt;
+	uintn_t st_phys;
 	uint64_t u64=0;
 	bool capacity_failure = false;
 	efi_system_table*st;
 	efi_runtime_services*rt;
+	efi_capacity_extra_count=0;
 	if(unlikely(!fdt_address))return;
 	r=fdt_path_offset(fdt_address,"/chosen");
 	if(unlikely(r<0))return;
@@ -227,62 +260,62 @@ void efi_runtime_fill_fdt(void){
 		&capacity_failure);
 	efi_rt.map_capacity_failed = false;
 	if (capacity_failure) {
-		if (stopped != 1)
+		if (stopped != 1){
+			efi_runtime_clear_handoff(true);
 			panic("EFI memory map exceeds physical ranges while DMA is active");
-		if (!fdt_has_ram_source())
+		}
+		if (!fdt_has_ram_source()){
+			efi_runtime_clear_handoff(true);
 			panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
 				MEM_MAP_MAX);
-		efi_rt.map_capacity_failed = true;
-		efi_rt.map_expected = false;
+		}
+		efi_runtime_clear_handoff(true);
 		return;
 	}
 	if (!efi_rt.map_valid) {
 		if (stopped == 1 && !fdt_has_ram_source())
 			panic("EFI memory map unavailable; no alternate RAM source");
+		efi_runtime_clear_handoff(false);
 		return;
 	}
-	if (mm_get_phy_map_count() >= MEM_MAP_MAX - 2U) {
-		log_warn("EFI memory map leaves no room for runtime table reservations");
-		efi_rt.map_valid=false;
-		efi_rt.map.map=NULL;
-		efi_rt.map.map_size=0;
-		efi_rt.map.desc_size=0;
-		efi_rt.map_expected=false;
-		efi_rt.map_capacity_failed=true;
-		if (stopped != 1)
-			panic("EFI memory map exceeds physical ranges while DMA is active");
-		if (!fdt_has_ram_source())
-			panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
-				MEM_MAP_MAX);
-		return;
-	}
-	PANIC_IF(stopped!=1&&!efi_rt.map_valid,
-		"PCI DMA not stopped: EFI memory map unavailable or invalid; cannot safely reuse DT memory");
-	if(!efi_rt.map_valid)return;
 	if(unlikely(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-system-table",0,&u64)<0))return;
-	st=(void*)(uintptr_t)u64;
-	if(unlikely(!st))return;
-	r=mm_add_phy_mem_ptr_simple(
-		"uefi-st",MEM_FIRMWARE,
-		st,sizeof(efi_system_table),
-		MEM_FLAG_READABLE
-	);
-	if(r)EDONE(log_warn("cannot reserve EFI system table (%d)",r));
+	st_phys=(uintn_t)u64;
+	st=(void*)(uintptr_t)st_phys;
+	if(unlikely(!st_phys))return;
+	virt=mm_map_kernel_phy_mem(st_phys,sizeof(efi_system_table),MEM_FIRMWARE,
+		(memory_map_flags){.num=MEM_FLAG_READABLE});
+	rt=NULL;
+	if(likely(virt!=0)){
+		st=(void*)virt;
+		rt=st->runtime_services;
+	}
+	if(!efi_capacity_range(&efi_capacity_extra[0],"uefi-st",st_phys,
+		sizeof(efi_system_table),MEM_FLAG_READABLE)){
+		efi_capacity_extra_count=0;
+		return;
+	}
+	efi_capacity_extra_count=1;
+	if(rt){
+		if(!efi_capacity_range(&efi_capacity_extra[1],"uefi-rt",(uintn_t)rt,
+			sizeof(efi_runtime_services),MEM_FLAG_READABLE)){
+			efi_capacity_extra_count=0;
+			return;
+		}
+		efi_capacity_extra_count=2;
+	}
+	st=(void*)(uintptr_t)st_phys;
 	virt=mm_map_kernel_phy_mem(
-		(uintn_t)st,sizeof(efi_system_table),MEM_FIRMWARE,
+		st_phys,sizeof(efi_system_table),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_READABLE}
 	);
 	if(likely(virt!=0))st=(void*)virt,rt=st->runtime_services;
-	else EDONE(log_warn("remap EFI system table failed"));
+	else{
+		rt=NULL;
+		EDONE(log_warn("remap EFI system table failed"));
+	}
 	if(unlikely(!efi_check_st(st)))
 		EDONE(log_warn("invalid EFI system table, skip efi runtime"));
 	if(!rt)EDONE(log_warn("missing EFI runtime services table"));
-	r=mm_add_phy_mem_ptr_simple(
-		"uefi-rt",MEM_FIRMWARE,
-		rt,sizeof(efi_runtime_services),
-		MEM_FLAG_READABLE
-	);
-	if(r)EDONE(log_warn("cannot reserve EFI runtime table (%d)",r));
 	virt=mm_map_kernel_phy_mem(
 		(uintn_t)rt,sizeof(efi_runtime_services),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO}

@@ -249,7 +249,8 @@ void mm_fdt_alloc_reserved_memory(void){
 	int rsv,r;
 	if(unlikely(!fdt_address))return;
 	if(unlikely(fdt_check_header(fdt_address)!=0))return;
-	fdt_clear_reserved_allocs(fdt_address);
+	if(!mm_phy_map_capacity_active())
+		fdt_clear_reserved_allocs(fdt_address);
 	log_debug("scan dynamic reserved memory");
 	if((rsv=fdt_path_offset(fdt_address,"/reserved-memory"))<0){
 		log_debug("no reserved memory node");
@@ -269,9 +270,9 @@ void mm_fdt_alloc_reserved_memory(void){
 				log_warn("cannot reserve dynamic reserved memory at 0x%"FMT_H64,base);
 				continue;
 			}
-			if(!fdt_set_reserved_alloc(fdt_address,r,base,size))
-				log_warn("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);
-			else log_debug("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
+			if(mm_phy_map_capacity_active()||fdt_set_reserved_alloc(fdt_address,r,base,size))
+				log_debug("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
+			else log_warn("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);
 			break;
 		}
 	}while((r=fdt_next_subnode(fdt_address,r))>=0);

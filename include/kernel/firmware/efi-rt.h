@@ -47,6 +47,7 @@ extern efi_runtime efi_rt;
 )
 extern void efi_runtime_init(void);
 extern void efi_runtime_fill_fdt(void);
+extern void efi_runtime_clear_handoff(bool capacity_failed);
 #ifdef __cplusplus
 }
 #endif

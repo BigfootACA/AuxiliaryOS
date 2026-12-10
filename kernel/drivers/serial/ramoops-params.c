@@ -186,12 +186,20 @@ void ramoops_reserve_live(void){
 	if((r=ramoops_validate_live(fdt_address,ramoops_snapshot,count)))goto failed;
 	if((r=mm_add_phy_mem_simple("ramoops-params",MEM_RESERVED,
 		params.mem_address,params.mem_size,MEM_FLAG_RW)))goto failed;
+	if(mm_phy_map_capacity_active())return;
 	if((r=kexec_reserve_physical(params.mem_address,params.mem_size)))
 		log_warn("cannot publish ramoops reservation for kexec: %s",strerror(r));
 	ramoops_publish();
 	log_info("reserved 0x%"FMT_H64" bytes at 0x%"FMT_H64,params.mem_size,params.mem_address);
 	return;
 failed:
+	if(mm_phy_map_capacity_active()){
+		ramoops_ready=false;
+		ramoops_deferred=false;
+		mm_phy_map_capacity_clear_error();
+		log_warn("disable ramoops during capacity preflight: %s",strerror(r));
+		return;
+	}
 	ramoops_ready=false;
 	ramoops_deferred=false;
 	log_error("invalid ramoops parameters: %s",strerror(r));

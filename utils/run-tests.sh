@@ -2437,8 +2437,9 @@ if group_selected bootmgrd;then
 		TESTS=$((TESTS+1))
 		flags=()
 		if [ "$source" != test-uefi-pci-dma ];then
-			flags+=(-ffunction-sections -fdata-sections -Wl,--gc-sections -Wno-unused-function -fshort-wchar
-				-I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
+			flags+=(-ffunction-sections -fdata-sections -Wl,--gc-sections -Wno-unused-function -Wno-clobbered -fshort-wchar
+				-I"$TOPDIR/include" -I"$TOPDIR/include/arch" -I"$TOPDIR/include/arch/arm64"
+				-idirafter "$TOPDIR/include/stdc" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
 		fi
 		[ "$source" != test-uefi-pci-loader ]||flags+=(-DUEFI_MEMORY_NO_MAIN "$TOPDIR/utils/test-uefi-memory.c")
 		if cc -Wall -Wextra -Werror "$TOPDIR/utils/$source.c" "${flags[@]}" -o "$LOGDIR/$source" \

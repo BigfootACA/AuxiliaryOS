@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/mm/memory.h>
 
@@ -45,7 +46,6 @@ extern int ramoops_test_defer(fdt tree,const struct ramoops_params*params);
 extern int ramoops_test_validate_live(fdt tree,const memory_map*map,size_t count);
 extern void ramoops_test_publish(void);
 extern void ramoops_test_reset(void);
-extern int ramoops_console_layout(struct device*dev,size_t total,size_t*offset,size_t*zone_size);
 extern int ramoops_resolve_region(struct device*dev,uint64_t*physical,uint64_t*total);
 extern void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,const char*text,size_t length);
 extern size_t ramoops_replay_format(
@@ -55,6 +55,71 @@ extern size_t ramoops_replay_format(
 extern void ramoops_test_begin(struct ramoops_buffer*buffer,size_t capacity);
 extern unsigned ramoops_test_end(void);
 #endif
+
+static size_t ramoops_round_size(uint32_t value){
+	if(!value)return 0;
+	return (size_t)U(1)<<(31U-(unsigned)__builtin_clz(value));
+}
+
+static int ramoops_read_size(device*dev,const char*name,size_t*value){
+	const fdt32_t*raw;
+	fdt tree;
+	int length;
+	if(!dev||!name||!value||!dev->of.fdt)return EINVAL;
+	tree=*dev->of.fdt;
+	*value=0;
+	raw=fdt_getprop(tree,dev->of.node,name,&length);
+	if(!raw)return length==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if(length!=(int)sizeof(*raw))return EINVAL;
+	*value=ramoops_round_size(fdt32_to_cpu(*raw));
+	return 0;
+}
+
+static bool ramoops_legacy_layout(device*dev){
+	fdt tree;
+	const char*name;
+	int parent,length;
+	if(!dev||!dev->of.fdt||(tree=*dev->of.fdt)==NULL||
+		(parent=fdt_parent_offset(tree,dev->of.node))<0)return false;
+	name=fdt_get_name(tree,parent,&length);
+	return !name||strcmp(name,"reserved-memory")!=0;
+}
+
+static int ramoops_console_layout(device*dev,size_t total,size_t*offset,
+	size_t*zone_size){
+	size_t record,console,ftrace,pmsg,dump,count,size;
+	fdt tree;
+	uint32_t ecc=0;
+	int r;
+	if(!dev||!dev->of.fdt||!total||!offset||!zone_size)return EINVAL;
+	tree=*dev->of.fdt;
+	if((r=ramoops_read_size(dev,"record-size",&record)))return r;
+	if((r=ramoops_read_size(dev,"console-size",&console)))return r;
+	if((r=ramoops_read_size(dev,"ftrace-size",&ftrace)))return r;
+	if((r=ramoops_read_size(dev,"pmsg-size",&pmsg)))return r;
+	const fdt32_t*ecc_raw=fdt_getprop(tree,dev->of.node,"ecc-size",&r);
+	if(ecc_raw){
+		if(r!=(int)sizeof(*ecc_raw))return EINVAL;
+		ecc=fdt32_to_cpu(*ecc_raw);
+	}else if(r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	if(ecc)return ENOTSUP;
+	if(ramoops_legacy_layout(dev)&&record&&!console&&!ftrace&&!pmsg)
+		console=record,pmsg=record;
+	if(!console&&!record&&!ftrace&&pmsg)console=pmsg,pmsg=0;
+	if(console>total||ftrace>total-console||pmsg>total-console-ftrace)return ENOSPC;
+	dump=total-console-ftrace-pmsg;
+	*offset=0;
+	if(record){
+		if(!(count=dump/record))return ENOSPC;
+		size=(dump/count)&~(size_t)1;
+		if(!size||count>SIZE_MAX/size)return EOVERFLOW;
+		*offset=count*size;
+	}
+	if(!console||console<=sizeof(struct ramoops_buffer))return ENODEV;
+	if(*offset>total-console)return ENOSPC;
+	*zone_size=console;
+	return 0;
+}
 
 static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapping*out){
 	if(!out||mem_type>2U)return EINVAL;

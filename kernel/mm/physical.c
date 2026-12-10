@@ -153,6 +153,59 @@ static void sort_events(struct sweep_event*ev,size_t n){
 static int sweep_error;
 static int phy_map_error;
 static bool phy_map_strict;
+static memory_map*capacity_map;
+static size_t capacity_map_count;
+static bool capacity_map_failed;
+_Static_assert(MM_PHY_MAP_POST_UEFI_FREE_SLOTS>0,
+	"post-UEFI map preflight must leave a normalization slot");
+
+static void capacity_map_normalize(void){
+	size_t count;
+	if(!capacity_map)return;
+	count=mm_phy_map_normalize(capacity_map,capacity_map_count,MEM_MAP_MAX);
+	if(count==SIZE_MAX){
+		capacity_map_failed=true;
+		return;
+	}
+	capacity_map_count=count;
+}
+
+bool mm_phy_map_capacity_active(void){
+	return capacity_map!=NULL;
+}
+
+bool mm_phy_map_capacity_begin(memory_map*entries,size_t count){
+	if(!entries||count>MEM_MAP_MAX||capacity_map)return false;
+	capacity_map=entries;
+	capacity_map_count=count;
+	capacity_map_failed=false;
+	capacity_map_normalize();
+	return !capacity_map_failed;
+}
+
+bool mm_phy_map_capacity_end(size_t*count){
+	if(capacity_map)capacity_map_normalize();
+	bool result=!capacity_map_failed;
+	if(count)*count=capacity_map_count;
+	capacity_map=NULL;
+	capacity_map_count=0;
+	capacity_map_failed=false;
+	return result;
+}
+
+bool mm_phy_map_capacity_mem_init(void){
+	memory_map item;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		item.type=MEM_HEAP;
+		strlcpy(item.name,"heap",sizeof(item.name));
+		if(mm_add_phy_mem(&item))return false;
+	}
+	return mm_get_phy_map_count()+MM_PHY_MAP_POST_UEFI_FREE_SLOTS<=MEM_MAP_MAX;
+}
+
+void mm_phy_map_capacity_clear_error(void){
+	capacity_map_failed=false;
+}
 
 static bool emit(memory_map*out,size_t*count,size_t cap,
 	const memory_map*src,uint64_t start,uint64_t end){
@@ -334,6 +387,10 @@ static void normalize_if_dirty_locked(void){
 }
 
 void mm_phy_map_sort(void){
+	if(capacity_map){
+		capacity_map_normalize();
+		return;
+	}
 	spinlock_lock(&map_lock);
 	mm_inventory_write_begin();
 	normalize_locked();
@@ -358,6 +415,16 @@ void mm_phy_map_reset(void){
 bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
 	size_t i,n=0;
 	if(unlikely(!item))return false;
+	if(capacity_map){
+		capacity_map_normalize();
+		for(i=0;i<capacity_map_count;i++){
+			if(type!=MEM_UNKNOWN&&capacity_map[i].type!=type)continue;
+			if(n++!=id)continue;
+			memcpy(item,&capacity_map[i],sizeof(*item));
+			return true;
+		}
+		return false;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	for(i=0;i<phy_map_count;i++){
@@ -377,6 +444,20 @@ bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
  */
 bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
 	size_t lo=0,hi;
+	if(capacity_map){
+		capacity_map_normalize();
+		hi=capacity_map_count;
+		while(lo<hi){
+			size_t mid=lo+(hi-lo)/2;
+			if(base<capacity_map[mid].base)hi=mid;
+			else if(base>=capacity_map[mid].base+capacity_map[mid].size)lo=mid+1;
+			else{
+				if(item)memcpy(item,&capacity_map[mid],sizeof(*item));
+				return true;
+			}
+		}
+		return false;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	hi=phy_map_count;
@@ -399,6 +480,17 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 	bool conflict=false;
 	if(unlikely(!len||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))return true;
 	end=(uint64_t)base+len;
+	if(capacity_map){
+		capacity_map_normalize();
+		for(size_t i=0;i<capacity_map_count;i++)if(
+			base<capacity_map[i].base+capacity_map[i].size&&
+			end>capacity_map[i].base
+		){
+			conflict=true;
+			break;
+		}
+		return conflict;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	for(size_t i=0;i<phy_map_count;i++)if(
@@ -414,6 +506,18 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 bool mm_phy_range_nomap(uintn_t base,size_t len){
 	bool nomap=false;
 	if(!len||len>UINTN_MAX-base)return false;
+	if(capacity_map){
+		capacity_map_normalize();
+		for(size_t i=0;i<capacity_map_count;i++){
+			if(capacity_map[i].base>=base+len)break;
+			if(capacity_map[i].base+capacity_map[i].size>base&&
+				capacity_map[i].flags.bits.nomap){
+				nomap=true;
+				break;
+			}
+		}
+		return nomap;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	for(size_t i=0;i<phy_map_count;i++){
@@ -429,6 +533,10 @@ bool mm_phy_range_nomap(uintn_t base,size_t len){
 
 size_t mm_get_phy_map_count(void){
 	size_t n;
+	if(capacity_map){
+		capacity_map_normalize();
+		return capacity_map_count;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	n=phy_map_count;
@@ -447,6 +555,14 @@ int mm_inventory_copy_map_locked(memory_map*map,size_t capacity,size_t*count){
 }
 
 int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
+	if(capacity_map){
+		capacity_map_normalize();
+		if(!count)return EINVAL;
+		*count=capacity_map_count;
+		if(!map||capacity<capacity_map_count)return ENOSPC;
+		memcpy(map,capacity_map,capacity_map_count*sizeof(*map));
+		return 0;
+	}
 	spinlock_lock(&map_lock);
 	int r=mm_inventory_copy_map_locked(map,capacity,count);
 	spinlock_unlock(&map_lock);
@@ -473,6 +589,13 @@ uint64_t mm_phy_reservation_generation(void){
 
 size_t mm_get_phy_type_size(mem_type type){
 	size_t i,cnt=0;
+	if(capacity_map){
+		capacity_map_normalize();
+		for(i=0;i<capacity_map_count;i++)
+			if(type==MEM_UNKNOWN||capacity_map[i].type==type)
+				cnt+=capacity_map[i].size;
+		return cnt;
+	}
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	for(i=0;i<phy_map_count;i++)
@@ -664,6 +787,10 @@ int mm_map_reservation_prepare(mm_map_reserver reserver){
 }
 
 int mm_phy_reservation_error(int error){
+	if(capacity_map){
+		capacity_map_failed=true;
+		return error;
+	}
 	spinlock_lock(&map_lock);
 	if(!mem_map_initialized){
 		phy_map_error=error;
@@ -697,6 +824,19 @@ int mm_add_phy_mem(memory_map*item){
 	bool fatal=false;
 	const char*reason=NULL;
 	int error=validate_phy_mem(item,mem_map_initialized,&fatal,&reason);
+	if(capacity_map){
+		if(error){
+			capacity_map_failed=true;
+			return error;
+		}
+		if(mm_phy_map_try_insert(capacity_map,&capacity_map_count,
+			MEM_MAP_MAX,item,false)!=0){
+			capacity_map_failed=true;
+			return ENOSPC;
+		}
+		capacity_map_normalize();
+		return 0;
+	}
 	if(error){
 		if(item)error=phy_mem_failure(item,error,reason,fatal);
 		return mm_phy_reservation_error(error);
@@ -806,6 +946,7 @@ static void mm_reserve_boot_initrd(void){
 	}
 	r=mm_add_phy_mem_simple("initramfs",retained?MEM_RESERVED:MEM_KERNEL,base,size,MEM_FLAG_READABLE);
 	if(r)goto reject;
+	if(mm_phy_map_capacity_active())return;
 	boot_initrd_base=base,boot_initrd_size=size;
 	boot_initrd_retained=retained;
 	return;
@@ -826,11 +967,8 @@ int mm_check_boot_initrd(uintn_t base,size_t size){
 	return 0;
 }
 
-void mm_phy_init(void){
-	if(mem_map_initialized)return;
+void mm_phy_init_post_uefi(void){
 	int r;
-	mm_scan_memory_fdt();
-	mm_scan_memory_uefi();
 	r=mm_add_phy_mem_ptr_simple(
 		"kernel",MEM_KERNEL,image_phy_start,
 		(uintn_t)&kernel_end-(uintn_t)&kernel_start,
@@ -849,6 +987,13 @@ void mm_phy_init(void){
 	mm_reserve_boot_initrd();
 	mm_fdt_alloc_reserved_memory();
 	ramoops_reserve_live();
+}
+
+void mm_phy_init(void){
+	if(mem_map_initialized)return;
+	mm_scan_memory_fdt();
+	mm_scan_memory_uefi();
+	mm_phy_init_post_uefi();
 	mm_print_phy_map();
 	PANIC_IF(
 		mm_get_phy_type_size(MEM_AVAILABLE)<MIN_MEMORY,

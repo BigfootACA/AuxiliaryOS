@@ -77,61 +77,6 @@ static void ramoops_trace_add(struct ramoops_port*port){
 	spinlock_unlock_irqrestore(&ramoops_trace_lock,flags);
 }
 
-static size_t ramoops_round_size(uint32_t value){
-	if(!value)return 0;
-	return (size_t)U(1)<<(31U-(unsigned)__builtin_clz(value));
-}
-
-static int ramoops_read_size(device*dev,const char*name,size_t*value){
-	uint32_t raw;
-	int r;
-	if(unlikely(!dev||!name||!value))return EINVAL;
-	*value=0;
-	if((r=of_read_u32(&dev->of,name,&raw))!=0)return r==-FDT_ERR_NOTFOUND?0:EINVAL;
-	*value=ramoops_round_size(raw);
-	if(*value!=raw)dev_warn(dev,"rounding %s from 0x%"FMT_H32" to 0x%"FMT_HN,name,raw,(uintn_t)*value);
-	return 0;
-}
-
-static bool ramoops_legacy_layout(device*dev){
-	fdt tree=of_node_get_fdt(&dev->of);
-	const char*name;
-	int parent,length;
-	if(!tree||(parent=fdt_parent_offset(tree,dev->of.node))<0)return false;
-	name=fdt_get_name(tree,parent,&length);
-	return !name||strcmp(name,"reserved-memory")!=0;
-}
-
-int ramoops_console_layout(device*dev,size_t total,size_t*offset,size_t*zone_size){
-	size_t record,console,ftrace,pmsg,dump,count,size;
-	uint32_t ecc=0;
-	int r;
-	if(unlikely(!dev||!total))return EINVAL;
-	CHKRET(ramoops_read_size(dev,"record-size",&record));
-	CHKRET(ramoops_read_size(dev,"console-size",&console));
-	CHKRET(ramoops_read_size(dev,"ftrace-size",&ftrace));
-	CHKRET(ramoops_read_size(dev,"pmsg-size",&pmsg));
-	if((r=of_read_u32(&dev->of,"ecc-size",&ecc))!=0&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
-	if(ecc)return ENOTSUP;
-	if(ramoops_legacy_layout(dev)&&record&&!console&&!ftrace&&!pmsg)
-		console=record,pmsg=record;
-	/* This backend has no pmsg reader, so use a pmsg-only region for console. */
-	if(!console&&!record&&!ftrace&&pmsg)console=pmsg,pmsg=0;
-	if(unlikely(console>total||ftrace>total-console||pmsg>total-console-ftrace))return ENOSPC;
-	dump=total-console-ftrace-pmsg;
-	*offset=0;
-	if(record){
-		if(unlikely(!(count=dump/record)))return ENOSPC;
-		size=(dump/count)&~(size_t)1;
-		if(unlikely(!size||count>SIZE_MAX/size))return EOVERFLOW;
-		*offset=count*size;
-	}
-	if(unlikely(!console||console<=sizeof(struct ramoops_buffer)))return ENODEV;
-	if(unlikely(*offset>total-console))return ENOSPC;
-	*zone_size=console;
-	return 0;
-}
-
 static void ramoops_reset_buffer(struct ramoops_port*port){
 	port->buf->sig=RAMOOPS_SIG;
 	__atomic_store_n(&port->buf->size,0,__ATOMIC_RELEASE);

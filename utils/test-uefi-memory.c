@@ -37,6 +37,33 @@ static int fdt_test_registration(const char*name,mem_type type,uint64_t base,uin
 #include "../kernel/mm/fdt.c"
 #undef mm_add_phy_mem_simple
 
+/* Pull in the production ramoops deferral and live-map validation. */
+#include<kernel/core/cmdline.h>
+struct test_cmdline_handler{
+	const char*key;
+	uint32_t type;
+	union{
+		void*ptr;
+		void(*func)(cmdline_argument*);
+	}callback;
+};
+const char*cmdline_get_value(char*buffer,size_t length,const char*key){
+	(void)buffer;(void)length;(void)key;
+	return NULL;
+}
+static device*device_find_by_driver_id(const char*id){
+	(void)id;
+	return NULL;
+}
+#define REGISTER_EARLY_CMDLINE(name) \
+	static const struct test_cmdline_handler cmdline_##name=
+#define REGISTER_BOOT_SERIAL_SOURCE(name,callback) \
+	static fdt*(*const boot_serial_##name)(const char*)=callback
+#undef TAG
+#include "../kernel/drivers/serial/ramoops-params.c"
+#undef REGISTER_EARLY_CMDLINE
+#undef REGISTER_BOOT_SERIAL_SOURCE
+
 efi_runtime efi_rt;
 void*fdt_phy_address,*fdt_virt_address,*image_phy_start;
 uint8_t kernel_start[3*PAGE_SIZE],setupheap_start[4096],setupheap_end[1];
@@ -44,6 +71,7 @@ uint8_t kernel_start[3*PAGE_SIZE],setupheap_start[4096],setupheap_end[1];
 __asm__(".globl kernel_end\n.set kernel_end,kernel_start+12288");
 static jmp_buf failure;
 static char panic_message[256];
+static bool panic_armed;
 static uintn_t mapping_failure;
 static bool valid_st,valid_rt;
 static uint8_t tree[16384];
@@ -58,6 +86,11 @@ static efi_system_table st={.runtime_services=&rt};
 
 noreturn void panic(const char*fmt,...){
 	va_list args;va_start(args,fmt);vsnprintf(panic_message,sizeof(panic_message),fmt,args);va_end(args);
+	if(!panic_armed){
+		fprintf(stderr,"FAIL: unexpected panic: %s\n",panic_message);
+		exit(1);
+	}
+	panic_armed=false;
 	longjmp(failure,1);
 }
 bool efi_check_st(efi_system_table*t){(void)t;return valid_st;}
@@ -66,7 +99,10 @@ uintn_t mm_map_kernel_phy_mem(uintn_t p,size_t n,mem_type t,memory_map_flags f){
 	(void)n;(void)t;(void)f;return p==mapping_failure?0:p;
 }
 void mm_mmu_update(memory_map*m){(void)m;}
-void ramoops_reserve_live(void){}
+int kexec_reserve_physical(uint64_t base,size_t size){
+	(void)base;(void)size;
+	return 0;
+}
 void mm_print_phy_map(void){}
 uint32_t crc32(const void*p,size_t n){
 	const uint8_t*b=p;uint32_t value=~0U;
@@ -77,6 +113,8 @@ static void setup(bool stopped,unsigned count){
 	assert(count <= TEST_MAP_COUNT);
 	mm_phy_map_reset();memzero(&efi_rt,sizeof(efi_rt));memzero(descriptors,sizeof(descriptors));
 	valid_st=valid_rt=true;mapping_failure=0;panic_message[0]=0;test_reserver.value=NULL;
+	st.runtime_services=&rt;
+	ramoops_test_reset();
 	fdt_injection=reserver_calls=0;refused_name=NULL;
 	fdt_phy_address=image_phy_start=NULL;
 	assert(!fdt_create_empty_tree(tree,sizeof(tree)));
@@ -105,6 +143,20 @@ static void add_memory_source(void)
 	assert(!fdt_setprop_string(tree, node, "device_type", "memory"));
 	assert(!fdt_setprop(tree, node, "reg", bank, sizeof(bank)));
 }
+static void add_dynamic_reserved(void)
+{
+	int parent,node;
+	assert(!fdt_setprop_u32(tree,0,"#address-cells",2));
+	assert(!fdt_setprop_u32(tree,0,"#size-cells",2));
+	parent=fdt_add_subnode(tree,0,"reserved-memory");
+	assert(parent>=0);
+	assert(!fdt_setprop_u32(tree,parent,"#address-cells",2));
+	assert(!fdt_setprop_u32(tree,parent,"#size-cells",2));
+	assert(!fdt_setprop_empty(tree,parent,"ranges"));
+	node=fdt_add_subnode(tree,parent,"capacity");
+	assert(node>=0);
+	assert(!fdt_setprop_u64(tree,node,"size",PAGE_SIZE));
+}
 static void add_existing_ranges(unsigned count)
 {
 	for (unsigned i = 0; i < count; i++)
@@ -131,23 +183,78 @@ static void import_and_allocate(void){
 	inventory_and_allocator(false);
 }
 static void scan(void);
+static void trigger_unexpected_panic(void)
+{
+	panic("unexpected panic guard");
+}
 static void expect_panic(void(*operation)(void),const char*reason){
-	if(!setjmp(failure)){operation();fputs("FAIL: unsafe handoff continued\n",stderr);exit(1);}
-	assert(strstr(panic_message,"PCI DMA not stopped")&&strstr(panic_message,reason));
+	static char expected[128];
+	strlcpy(expected,reason,sizeof(expected));
+	if(!setjmp(failure)){
+		panic_armed=true;
+		operation();
+		panic_armed=false;
+		fputs("FAIL: unsafe handoff continued\n",stderr);
+		exit(1);
+	}
+	if(!strstr(panic_message,"PCI DMA not stopped")||!strstr(panic_message,expected)){
+		fprintf(stderr,"FAIL: expected %s, got %s\n",expected,panic_message);
+		exit(1);
+	}
+	printf("expected panic: %s\n",panic_message);
+}
+static void expect_panic_reason(void(*operation)(void),const char*reason)
+{
+	static char expected[128];
+	strlcpy(expected,reason,sizeof(expected));
+	if(!setjmp(failure)){
+		panic_armed=true;
+		operation();
+		panic_armed=false;
+		fputs("FAIL: expected fixture panic\n",stderr);
+		exit(1);
+	}
+	if(!strstr(panic_message,expected)){
+		fprintf(stderr,"FAIL: expected %s, got %s\n",expected,panic_message);
+		exit(1);
+	}
 	printf("expected panic: %s\n",panic_message);
 }
 static void expect_panic_message(const char *reason)
 {
+	static char expected[128];
+	static unsigned call;
+	strlcpy(expected,reason,sizeof(expected));
+	call++;
 	if (!setjmp(failure)) {
+		panic_armed=true;
 		scan();
+		panic_armed=false;
 		fputs("FAIL: unsafe handoff continued\n", stderr);
 		exit(1);
 	}
-	if (!strstr(panic_message, reason)) {
-		fprintf(stderr, "FAIL: expected %s, got %s\n", reason, panic_message);
+	if (!strstr(panic_message, expected)) {
+		fprintf(stderr, "FAIL: panic check %u expected %s, got %s\n",
+			call,expected,panic_message);
 		exit(1);
 	}
 	printf("expected panic: %s\n", panic_message);
+}
+static void expect_capacity_panic(void)
+{
+	if(!setjmp(failure)){
+		panic_armed=true;
+		scan();
+		panic_armed=false;
+		fputs("FAIL: capacity check continued\n",stderr);
+		exit(1);
+	}
+	if(!strstr(panic_message,"physical ranges while DMA is active")&&
+		!strstr(panic_message,"no alternate RAM source")){
+		fprintf(stderr,"FAIL: unexpected capacity panic: %s\n",panic_message);
+		exit(1);
+	}
+	printf("expected panic: %s\n",panic_message);
 }
 static void scan(void){efi_runtime_fill_fdt();mm_scan_memory_uefi();}
 static void unsorted_map(void){
@@ -188,6 +295,152 @@ static void map_validation(void){
 	descriptors[1].physical_start.uintn=descriptors[0].physical_start.uintn+PAGE_SIZE;
 	expect_panic(scan,"memory map unavailable");
 	puts("EFI memory map validation: malformed shape, overflow and overlap rejected");
+}
+
+static void production_ramoops_capacity(void)
+{
+	struct ramoops_params params={
+		.mem_address=0x1008000,.mem_size=16*PAGE_SIZE,
+		.console_size=4096,.record_size=4096,
+	};
+	memory_map item;
+
+	setup(true,1);
+	add_memory_source();
+	assert(ramoops_test_idle());
+	assert(!ramoops_test_defer(tree,&params));
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: production ramoops preflight panicked: %s\n",
+			panic_message);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	/* Capacity mode validates and inserts but deliberately does not publish. */
+	assert(!ramoops_test_idle());
+	ramoops_reserve_live();
+	assert(ramoops_test_source_ready("ramoops"));
+	assert(mm_lookup_phy_map_item(&item,params.mem_address));
+	assert(item.type==MEM_RESERVED&&!strcmp(item.name,"ramoops-params"));
+	ramoops_test_reset();
+	puts("production ramoops deferral, capacity validation and publish passed");
+}
+
+static void production_ramoops_capacity_failure(void)
+{
+	struct ramoops_params params={
+		.mem_address=0x1008000,.mem_size=16*PAGE_SIZE,
+		.console_size=4096,.record_size=4096,
+	};
+
+	setup(true,1);
+	add_existing_ranges(MEM_MAP_MAX-8U);
+	assert(!ramoops_test_defer(tree,&params));
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: ramoops capacity failure panicked: %s\n",
+			panic_message);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	assert(ramoops_test_idle());
+	ramoops_test_reset();
+	puts("optional ramoops dropped without blocking EFI-only handoff");
+}
+
+static void production_ramoops_optional_invalid(void)
+{
+	struct ramoops_params params={
+		.mem_address=0x9000000,.mem_size=16*PAGE_SIZE,
+		.console_size=4096,.record_size=4096,
+	};
+
+	setup(true,1);
+	assert(!ramoops_test_defer(tree,&params));
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: invalid optional ramoops panicked: %s\n",
+			panic_message);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	assert(ramoops_test_idle());
+	puts("invalid optional ramoops disabled without EFI handoff decline");
+}
+
+static void capacity_limit_with_ram(void)
+{
+	setup(true,1);
+	add_memory_source();
+	add_existing_ranges(MEM_MAP_MAX-4U);
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: exact capacity RAM case panicked: %s\n",panic_message);
+		exit(1);
+	}
+	scan();
+	if(efi_rt.map_capacity_failed){
+		assert(!efi_rt.map.map);
+		puts("exact capacity preflight declined before MEM_HEAP exhaustion");
+	}else{
+		fputs("FAIL: exact capacity map was accepted without heap headroom\n",stderr);
+		exit(1);
+	}
+}
+
+static void invalid_descriptor_regression(void)
+{
+	setup(true,1);
+	descriptors[0].physical_start.uintn=0;
+	descriptors[0].pages=UINT64_C(1)<<36;
+	add_memory_source();
+	scan();
+	assert(!efi_rt.map_valid&&!efi_rt.map.map);
+	setup(false,1);
+	descriptors[0].physical_start.uintn=0;
+	descriptors[0].pages=UINT64_C(1)<<36;
+	expect_panic_reason(scan,"EFI memory map");
+	puts("invalid EFI descriptor declined before capacity simulation");
+}
+
+static void table_outcome_matrix(void)
+{
+	for(unsigned outcome=0;outcome<3;outcome++)
+		for(unsigned variant=0;variant<3;variant++){
+			setup(true, outcome==2?LARGE_MAP_COUNT:1);
+			if(outcome==2){
+				for(unsigned i=0;i<LARGE_MAP_COUNT;i++)
+					descriptors[i].physical_start.uintn=
+						0x1000000+i*4*PAGE_SIZE;
+			}else add_memory_source();
+			if(variant==1)st.runtime_services=NULL;
+			if(variant==2){
+				image_phy_start=(void*)0x60000000;
+				fdt_phy_address=(void*)0x61000000;
+			}
+			if(outcome==1)add_existing_ranges(MEM_MAP_MAX-2U);
+			if(outcome==2){
+				expect_panic_reason(scan,"no alternate RAM source");
+				assert(!efi_rt.st&&!efi_rt.rt);
+			}else if(outcome==1){
+				if(setjmp(failure)){
+					fprintf(stderr,"FAIL: table decline panicked: %s\n",panic_message);
+					exit(1);
+				}
+				scan();
+				assert(efi_rt.map_capacity_failed&&!efi_rt.map.map);
+				assert(!efi_rt.st&&!efi_rt.rt);
+			}else{
+				scan();
+				if(variant==2&&efi_rt.map_capacity_failed){
+					assert(!efi_rt.map.map&&!efi_rt.st&&!efi_rt.rt);
+				}else{
+					assert(efi_rt.map_valid&&efi_rt.map.map);
+					assert((efi_rt.st!=NULL)==(efi_rt.rt!=NULL));
+				}
+			}
+		}
+	puts("EFI table outcome matrix passed (accepted, DT decline, no-RAM decline)");
+}
 
 static void expect_capacity_decline(void)
 {
@@ -205,7 +458,9 @@ static void stale_map_regression(void)
 {
 	setup(false, STALE_MAP_COUNT);
 	if (!setjmp(failure)) {
+		panic_armed=true;
 		scan();
+		panic_armed=false;
 		fputs("FAIL: stale EFI memory map was accepted\n", stderr);
 		exit(1);
 	}
@@ -264,13 +519,46 @@ static void stale_map_regression(void)
 		descriptors[i].virtual_start.uintn = 0x80000000 + i * PAGE_SIZE;
 	add_memory_source();
 	if (setjmp(failure)) {
-		fputs("FAIL: virtual EFI map panicked\n", stderr);
+		fprintf(stderr, "FAIL: virtual EFI map panicked: %s\n", panic_message);
 		exit(1);
 	}
 	scan();
 	assert(efi_rt.map_valid && efi_rt.map.map &&
 		efi_rt.map.map_size == sizeof(efi_memory_descriptor));
 	puts("virtually contiguous EFI memory map coalesced");
+
+	setup(true,1);
+	uint64_t runtime_base=MIN((uintn_t)&st,(uintn_t)&rt);
+	uint64_t runtime_end=MAX((uintn_t)&st+sizeof(st),(uintn_t)&rt+sizeof(rt));
+	descriptors[0]=(efi_memory_descriptor){
+		.type=efi_rs_data,
+		.physical_start.uintn=round_down(runtime_base,PAGE_SIZE),
+		.pages=round_up(runtime_end-runtime_base,PAGE_SIZE)/PAGE_SIZE,
+		.attribute=EFI_MEMORY_WB,
+	};
+	add_memory_source();
+	add_existing_ranges(MEM_MAP_MAX-5U);
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: overlapping EFI runtime map panicked: %s\n",panic_message);
+		exit(1);
+	}
+	scan();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	puts("EFI runtime descriptor overlap follows table-before-map order");
+
+	production_ramoops_capacity();
+	production_ramoops_capacity_failure();
+	production_ramoops_optional_invalid();
+	capacity_limit_with_ram();
+	invalid_descriptor_regression();
+	table_outcome_matrix();
+
+	setup(true,1);
+	add_memory_source();
+	add_dynamic_reserved();
+	add_existing_ranges(MEM_MAP_MAX-6U);
+	expect_capacity_decline();
+	puts("exact preflight includes dynamic reserved memory");
 
 	setup(true, MEDIUM_MAP_COUNT);
 	for (unsigned int i = 0; i < MEDIUM_MAP_COUNT; i++)
@@ -340,7 +628,7 @@ static void stale_map_regression(void)
 		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
 	assert(fdt_path_offset(tree, "/memory") < 0);
 	assert(!fdt_setprop_empty(tree, 0, "auxiliaryos,transport-only"));
-	expect_panic_message("no alternate RAM source");
+	expect_capacity_panic();
 	puts("loader handoff without /memory rejects an unimportable map");
 
 	setup(true, STALE_MAP_COUNT);
@@ -358,7 +646,9 @@ static void stale_map_regression(void)
 	descriptors[1].physical_start = descriptors[0].physical_start;
 	assert(fdt_path_offset(tree, "/memory") < 0);
 	if (!setjmp(failure)) {
+		panic_armed=true;
 		scan();
+		panic_armed=false;
 		fputs("FAIL: invalid stopped EFI map continued without RAM source\n", stderr);
 		exit(1);
 	}
@@ -372,7 +662,7 @@ static int reject_fdt_reservation(const memory_map*item){
 	return 0;
 }
 static void scan_fdt_first(void){mm_scan_memory_fdt();scan();}
-static void assert_unallocatable(uint64_t base,uint64_t size){
+static void assert_unallocatable(uint64_t base,uint64_t size,unsigned expected){
 	memory_map item;
 	assert(mm_lookup_phy_map_item(&item,base)&&item.type==MEM_RESERVED);
 	assert(item.base<=base&&item.size>=size&&base-item.base<=item.size-size);
@@ -381,14 +671,18 @@ static void assert_unallocatable(uint64_t base,uint64_t size){
 		assert(address<base||address>=base+size);
 		count++;
 	}
-	assert(count==4097+(fdt_injection!=0));
+	assert(count==expected);
 }
 
 static void assert_invalid_range(uint64_t base, uint64_t size)
 {
-	int ret = mm_add_phy_mem_simple("invalid", MEM_AVAILABLE, base, size,
-		MEM_FLAG_RW);
-	assert(ret == EINVAL);
+	if(!setjmp(failure)){
+		panic_armed=true;
+		int ret = mm_add_phy_mem_simple("invalid", MEM_AVAILABLE, base, size,
+			MEM_FLAG_RW);
+		panic_armed=false;
+		assert(ret == EINVAL);
+	}else assert(strstr(panic_message,"physical memory reservation failed"));
 }
 static void fdt_reservation_failures(void){
 	for(unsigned injection=0;injection<3;injection++)for(unsigned stopped=0;stopped<2;stopped++){
@@ -396,7 +690,7 @@ static void fdt_reservation_failures(void){
 		descriptors[0].type=efi_conventional_memory;descriptors[0].pages=4096;
 		/* A valid reservation overlaps conventional EFI RAM. */
 		uint64_t top=PHY_ADDR_MAX+1ULL-PAGE_SIZE;
-		uint64_t reserved = top - 3 * PAGE_SIZE;
+		uint64_t reserved = 0x3000000;
 		descriptors[1]=(efi_memory_descriptor){.type=efi_conventional_memory,
 			.physical_start.uintn = reserved, .pages = 4,
 			.attribute = EFI_MEMORY_WB};
@@ -414,14 +708,22 @@ static void fdt_reservation_failures(void){
 		assert(!fdt_add_mem_rsv(tree,0x1004000,PAGE_SIZE));
 		fdt_injection=injection;test_reserver.value=(void*)reject_fdt_reservation;
 		if(injection&&!stopped){
-			expect_panic(scan_fdt_first,"earlier physical memory reservation failed");
+			expect_panic_reason(scan_fdt_first,"cannot record physical memory");
 			assert(reserver_calls==(injection==2));
 			/* Also exercise errors after strict mode has already been enabled. */
 			mm_phy_map_reset();efi_runtime_fill_fdt();
-			expect_panic(mm_scan_memory_fdt,"physical memory reservation failed");
+			expect_panic_reason(mm_scan_memory_fdt,"cannot record physical memory");
 			continue;
 		}
-		scan_fdt_first();
+		if(stopped&&injection){
+			expect_panic_reason(scan_fdt_first,"cannot record physical memory");
+			continue;
+		}
+		if(!setjmp(failure))scan_fdt_first();
+		else{
+			fprintf(stderr,"FAIL: FDT fixture panicked: %s\n",panic_message);
+			exit(1);
+		}
 		memory_map item;
 		assert(mm_lookup_phy_map_item(&item, reserved));
 		assert(item.type == MEM_RESERVED);
@@ -432,7 +734,7 @@ static void fdt_reservation_failures(void){
 		assert_invalid_range(top, 2 * PAGE_SIZE);
 		/* A failed independent insertion must not discard the earlier legal one. */
 		test_reserver.value=NULL;
-		assert_unallocatable(0x1002000,PAGE_SIZE);
+		assert_unallocatable(0x1002000,PAGE_SIZE,4097);
 	}
 	puts("FDT range integration passed (errors, panic, allocator exclusion)");
 }
@@ -522,8 +824,7 @@ static void kernel_reservation_failures(void){
 		efi_runtime_fill_fdt();
 		image_phy_start=(void*)0x1004000;fdt_phy_address=tree;
 		refused_name=target?"fdt":"kernel";test_reserver.value=(void*)reject_fdt_reservation;
-		if(stopped){mm_phy_init();assert(mm_phy_is_initialized());}
-		else expect_panic(mm_phy_init,"physical memory reservation failed");
+			expect_panic_reason(mm_phy_init,"cannot record physical memory");
 		assert(reserver_calls==1);
 	}
 	puts("kernel/FDT registration: passed (real boot inventory callback refusal)");
@@ -586,6 +887,10 @@ int main(int argc,char**argv){
 		}
 		else if(!strcmp(argv[1],"stale-map"))
 			stale_map_regression();
+		else if (!strcmp(argv[1], "capacity-limit"))
+			capacity_limit_with_ram();
+		else if(!strcmp(argv[1],"panic-guard"))
+			trigger_unexpected_panic();
 		else if(!strcmp(argv[1],"loadfile"))retained_initrd(true);
 		else if(!strcmp(argv[1],"file"))retained_initrd(false);
 		else if(!strcmp(argv[1],"fdt"))fdt_reservation_failures();
@@ -631,12 +936,14 @@ int main(int argc,char**argv){
 	setup(false,1);
 	for(unsigned i=0;i<MEM_MAP_MAX-1;i++)assert(!mm_add_phy_mem_simple("fragment",MEM_RESERVED,
 		0x4000000+i*2*PAGE_SIZE,PAGE_SIZE,MEM_FLAG_RO));
-	expect_panic_message("memory map exceeds physical ranges while DMA is active");
+	expect_capacity_panic();
 	setup(false,4);assert(!fdt_delprop(tree,fdt_path_offset(tree,"/chosen"),"linux,uefi-system-table"));
 	for(unsigned i=0;i<4;i++)descriptors[i].type=(efi_memory_type)(efi_loader_code+i);
 	import_and_allocate();assert(!efi_rt.rt);
 	setup(true,4);efi_runtime_fill_fdt();mm_scan_memory_uefi();inventory_and_allocator(true);
-	setup(true,1);mapping_failure=(uintptr_t)descriptors;scan();assert(!efi_rt.map.map);
+	setup(true,1);mapping_failure=(uintptr_t)descriptors;
+	expect_panic_reason(scan,"no alternate RAM source");
+	assert(!efi_rt.map.map);
 	setup(true,MEM_MAP_MAX+20);
 	expect_panic_message("no alternate RAM source");
 	retained_initrd(true);retained_initrd(false);

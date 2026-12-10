@@ -8,6 +8,7 @@ typedef enum mem_type mem_type;
 typedef struct memory_map memory_map;
 typedef struct memory_map_bits memory_map_bits;
 typedef union memory_map_flags memory_map_flags;
+typedef struct efi_boot_mem_map efi_boot_mem_map;
 #endif
 
 #define MIN_MEMORY SIZE_2MB
@@ -135,6 +136,11 @@ extern void mm_phy_map_require_complete(void);
 extern int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
 extern int mm_phy_map_try_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
 extern int mm_phy_map_try_insert_live(const memory_map*item);
+extern bool mm_phy_map_capacity_begin(memory_map*entries,size_t count);
+extern bool mm_phy_map_capacity_end(size_t*count);
+extern bool mm_phy_map_capacity_mem_init(void);
+extern void mm_phy_map_capacity_clear_error(void);
+extern bool mm_phy_map_capacity_active(void);
 extern bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item);
 extern int mm_test_phy_mem_validation(const memory_map*item,bool initialized,bool*fatal);
 /* Self tests only: hook runs under the map lock after a registration's
@@ -219,11 +225,14 @@ extern void mm_fdt_alloc_reserved_memory(void);
  * after the live physical map is built. */
 extern void ramoops_reserve_live(void);
 extern void mm_scan_memory_uefi(void);
+extern bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped,
+	const memory_map*extra,size_t extra_count);
 extern bool mm_uefi_loader_data_range(uintn_t base,size_t size);
 extern void mm_heap_init(void);
 extern void mm_mem_init(void);
 extern void mm_init(void);
 extern void mm_phy_init(void);
+extern void mm_phy_init_post_uefi(void);
 extern void mm_phy_map_sort(void);
 // kernel/mm/physical.c: throw the whole map away, for the uefi loader
 extern void mm_phy_map_reset(void);

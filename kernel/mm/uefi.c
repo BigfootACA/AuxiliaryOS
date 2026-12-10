@@ -26,6 +26,9 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/core/sections.h>
 
+extern bool efi_runtime_get_capacity_extra(const memory_map**extra,
+	size_t*count);
+
 static void dump_item(efi_memory_descriptor*d){
 	char buff[64];
 	log_verbose(
@@ -147,46 +150,19 @@ static bool capacity_dma_reservation(memory_map*entries,size_t*count,
 	return true;
 }
 
-static bool capacity_add_range(memory_map*entries,size_t*count,
-	const char*name,mem_type type,uint64_t base,uint64_t size,uint32_t flags)
-{
-	memory_map item;
-	uint64_t end;
-	if (!size)
-		return true;
-	if (size > UINT64_MAX - base)
-		return false;
-	end = base + size;
-	if (end > UINT64_MAX - (PAGE_SIZE - 1U))
-		return false;
-	memzero(&item,sizeof(item));
-	strlcpy(item.name,name,sizeof(item.name));
-	item.type=type,item.flags.num=flags;
-	item.base=round_down(base,PAGE_SIZE);
-	item.size=round_up(end,PAGE_SIZE)-item.base;
-	return mm_phy_map_try_insert(entries,count,MEM_MAP_MAX,&item,false)==0;
-}
-
-static bool capacity_future_ranges(memory_map*entries,size_t*count)
-{
-	uint64_t kernel_size=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
-	if (image_phy_start && !capacity_add_range(entries,count,"kernel",
-		MEM_KERNEL,(uintn_t)image_phy_start,kernel_size,MEM_FLAG_RWX))
-		return false;
-	if (fdt_phy_address && fdt_address && !capacity_add_range(entries,count,
-		"fdt",MEM_KERNEL,(uintn_t)fdt_phy_address,
-		fdt_totalsize(fdt_address),MEM_FLAG_READABLE))
-		return false;
-	return capacity_add_range(entries,count,"nullptr",MEM_RESERVED,0,
-		PAGE_SIZE,0);
-}
-
 /* Check the same physical-map insertions the real scan will perform. */
-static bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped){
+bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped,
+	const memory_map*extra,size_t extra_count){
 	static memory_map entries[MEM_MAP_MAX];
 	efi_memory_descriptor*d;
 	size_t count;
 	if(!source||mm_inventory_copy_map(entries,ARRAY_SIZE(entries),&count))return false;
+	for(size_t i=0;i<extra_count;i++){
+		bool fatal;
+		if(mm_test_phy_mem_validation(&extra[i],false,&fatal))return false;
+		if(mm_phy_map_try_insert(entries,&count,MEM_MAP_MAX,
+			&extra[i],false)!=0)return false;
+	}
 	FOREACH_MAP(d,source){
 		memory_map item;
 		char*tag;
@@ -202,12 +178,19 @@ static bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped){
 			else continue;
 		}
 		strncpy(item.name,tag,sizeof(item.name)-1);
+		{
+			bool fatal;
+			if(mm_test_phy_mem_validation(&item,false,&fatal))return false;
+		}
 		if(efi_memory_keep_dma(d->type,stopped)){
 			if(!capacity_dma_reservation(entries,&count,&item))return false;
 		}else if(mm_phy_map_try_insert(entries,&count,MEM_MAP_MAX,
 			&item,false)!=0)return false;
 	}
-	return capacity_future_ranges(entries,&count);
+	if(!mm_phy_map_capacity_begin(entries,count))return false;
+	mm_phy_init_post_uefi();
+	if(!mm_phy_map_capacity_mem_init())return mm_phy_map_capacity_end(&count);
+	return mm_phy_map_capacity_end(&count);
 }
 
 void mm_scan_memory_uefi(void){
@@ -215,6 +198,8 @@ void mm_scan_memory_uefi(void){
 	efi_memory_descriptor*d;
 	memory_map map;
 	uint32_t stopped=0;
+	const memory_map*extra=NULL;
+	size_t extra_count=0;
 	int chosen=fdt_address?fdt_path_offset(fdt_address,"/chosen"):-1;
 	if(chosen>=0)(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
 	bool expected=efi_rt.map_expected||(chosen>=0&&
@@ -226,22 +211,44 @@ void mm_scan_memory_uefi(void){
 			"PCI DMA not stopped: EFI memory map unavailable; refusing DT memory fallback");
 	}
 	if(unlikely(!efi_rt.map.map))return;
-	if(!mm_uefi_map_capacity(&efi_rt.map,stopped==1)){
-		efi_rt.map_valid=false;
-		efi_rt.map.map=NULL;
-		efi_rt.map.map_size=0;
-		efi_rt.map.desc_size=0;
-		efi_rt.map_expected=false;
-		efi_rt.map_capacity_failed=true;
-		if(pending)
+	(void)efi_runtime_get_capacity_extra(&extra,&extra_count);
+	if(!mm_uefi_map_capacity(&efi_rt.map,stopped==1,extra,extra_count)){
+		if(pending){
+			efi_runtime_clear_handoff(true);
 			panic("EFI memory map exceeds physical ranges while DMA is active");
+		}
 		for(int i=0;;i++){
 			uint64_t base,size;
 			if(!fdt_get_memory(fdt_address,i,&base,&size))break;
-			if(size)return;
+			if(size){
+				efi_runtime_clear_handoff(true);
+				return;
+			}
 		}
+		efi_runtime_clear_handoff(true);
 		panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
 			MEM_MAP_MAX);
+	}
+	for(size_t i=0;i<extra_count;i++){
+		int r=mm_add_phy_mem(&((memory_map*)extra)[i]);
+		if(!r)continue;
+		if(pending){
+			efi_runtime_clear_handoff(true);
+			panic("PCI DMA not stopped: cannot reserve EFI table (%d)",r);
+		}
+		bool has_ram=false;
+		for(int j=0;;j++){
+			uint64_t base,size;
+			if(!fdt_get_memory(fdt_address,j,&base,&size))break;
+			if(size){has_ram=true;break;}
+		}
+		if(!has_ram){
+			efi_runtime_clear_handoff(true);
+			panic("EFI memory map exceeds %u physical ranges; no alternate RAM source",
+				MEM_MAP_MAX);
+		}
+		efi_runtime_clear_handoff(true);
+		return;
 	}
 	FOREACH_MAP(d,&efi_rt.map){
 		if(d->pages<=0)continue;
