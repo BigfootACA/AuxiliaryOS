@@ -313,8 +313,9 @@ static void test_claim_dump_activate(void){
 	mock_announcements_clear();
 	consumer.spoken_window=consumer.spoken_node=consumer.spoken_hash=0;
 	mock_send_event();
-	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
-		"assistive drops an event for a superseded accessibility snapshot");
+	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
+		strstr(announcements[0],"Launch"),
+		"assistive resynchronizes a superseded accessibility snapshot");
 	mock.event.accessibility.snapshot_generation=9;
 	mock.scene_generation=5;
 	mock.drop_window_event=true;
@@ -332,7 +333,9 @@ static void test_claim_dump_activate(void){
 	mock_announcements_clear(),errno=0;
 	check(assistive_consumer_dump(&consumer)<0&&errno==EAGAIN&&
 		mock.churn_scene_reads,"assistive bounds repeated generation churn");
-	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U;
+	/* Another window can keep the shared accessibility generation moving. */
+	mock.churn_scene_reads=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT *
+		ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U;
 	mock.scene_generation=5;
 	mock.event.accessibility.node_id=7;
 	mock_announcements_clear();
@@ -341,9 +344,17 @@ static void test_claim_dump_activate(void){
 	check(assistive_consumer_poll(&consumer,0)<0&&errno==EAGAIN&&
 		consumer.pending_event_valid,
 		"assistive retains an event after bounded retry");
+	mock_send_event();
+	for(unsigned retry=0;retry<ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT+1U&&
+		consumer.pending_event_valid;retry++)
+		check(assistive_consumer_poll(&consumer,0)<0&&errno==EAGAIN,
+			"assistive bounds a stale event while another window publishes");
+	check(!consumer.pending_event_valid&&mock.churn_scene_reads,
+		"assistive drops a stalled event and leaves the queue available");
+	mock.churn_scene_reads=0;
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"Launch"),
-		"assistive retries the retained event after generation churn");
+		"assistive drains the next event after dropping a stalled event");
 	mock.event.accessibility.snapshot_generation=9;
 	mock.scene_generation=5;
 	mock.churn_scene_reads=0;

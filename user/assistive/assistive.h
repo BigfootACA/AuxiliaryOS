@@ -35,6 +35,7 @@ struct assistive_consumer{
 	uint64_t spoken_node;
 	uint64_t spoken_hash;
 	struct window_event pending_event;
+	unsigned pending_event_retries;
 	bool claimed;
 	bool stop;
 	bool pending_event_valid;

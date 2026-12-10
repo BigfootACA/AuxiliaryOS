@@ -307,6 +307,7 @@ int assistive_consumer_close(assistive_consumer*consumer){
 	free(consumer->text);
 	free(consumer->announcement);
 	consumer->pending_event_valid=false;
+	consumer->pending_event_retries=0;
 	consumer->nodes=NULL;
 	consumer->text=NULL;
 	consumer->announcement=NULL;
@@ -418,11 +419,10 @@ int assistive_consumer_handle_event(
 			return -1;
 		}
 	}
-	if(!window.snapshot_generation||
-		window.snapshot_generation!=a11y->snapshot_generation)return 0;
+	if(!window.snapshot_generation)return 0;
 	if(assistive_read_window(
-		consumer,event->window_id,window.generation,a11y->snapshot_generation,
-		false,&read
+		consumer,event->window_id,window.generation,window.snapshot_generation,
+		true,&read
 	)<0){
 		if(errno==ENOENT||errno==ESTALE)return 0;
 		return -1;
@@ -489,12 +489,20 @@ int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms){
 	result=assistive_consumer_handle_event(consumer,&event);
 	saved=errno;
 	if(result<0&&(saved==EAGAIN||saved==ETIMEDOUT)){
-		consumer->pending_event=event;
-		consumer->pending_event_valid=true;
+		if(!consumer->pending_event_valid){
+			consumer->pending_event=event;
+			consumer->pending_event_valid=true;
+			consumer->pending_event_retries=0;
+		}
+		if(consumer->pending_event_retries++>=ASSISTIVE_ACCESSIBILITY_RETRY_LIMIT){
+			consumer->pending_event_valid=false;
+			consumer->pending_event_retries=0;
+		}
 		errno=saved;
 		return -1;
 	}
 	consumer->pending_event_valid=false;
+	consumer->pending_event_retries=0;
 	errno=saved;
 	return result;
 }
