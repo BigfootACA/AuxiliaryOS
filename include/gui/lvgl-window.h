@@ -103,6 +103,10 @@ extern int aux_lv_window_set_input_observer(
 extern int aux_lv_window_set_poll_observer(
 	aux_lv_window*window,aux_lv_window_poll_observer observer,void*opaque
 );
+/* Suppress accessibility snapshots while a retained compositor transform moves. */
+extern int aux_lv_window_set_accessibility_suspended(
+	aux_lv_window*window,bool suspended
+);
 /* The display and client an LVGL window owns. */
 extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);

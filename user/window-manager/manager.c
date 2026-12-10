@@ -310,13 +310,20 @@ static uint32_t wm_border_argb(bool focused){
 static int wm_present_frame_chrome(wm_frame*frame);
 static void wm_modal_restore(wm_state*state);
 
-void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id){
+void wm_navigation_publish_edge(
+	wm_state*state,uint32_t action,uint32_t window_id,uint32_t edge
+){
 	if(!state)return;
 	state->navigation_action=action;
 	state->navigation_window=window_id;
+	state->navigation_edge=edge;
 	state->navigation_revision++;
 	if(!state->navigation_revision)state->navigation_revision++;
 	state->changes|=WM_CHANGE_LAUNCHER;
+}
+
+void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id){
+	wm_navigation_publish_edge(state,action,window_id,0);
 }
 
 static int wm_handheld_pause_find(
@@ -4968,6 +4975,7 @@ static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
 	wm_bus_int(writer,"revision",(int64_t)state->navigation_revision);
 	wm_bus_int(writer,"action",state->navigation_action);
 	wm_bus_int(writer,"window",state->navigation_window);
+	wm_bus_int(writer,"edge",state->navigation_edge);
 	wm_bus_int(writer,"changes",state->changes);
 	wm_bus_string(writer,"mode",state->prefs.nav==SHELL_PREFS_NAV_GESTURES?"gestures":"buttons");
 	wm_bus_bool(writer,"immersive",state->navigation_immersive);

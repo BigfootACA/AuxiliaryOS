@@ -205,9 +205,12 @@ static void test_ui(void){
 	}
 	if(ui.exit){
 		lv_obj_send_event(ui.exit,LV_EVENT_CLICKED,NULL);
-		check(ui.exit_requested,"the exit action requests application shutdown");
+		check(ui.exit_requested&&emulated_input_ui_event(NULL,&ui)==AUX_LV_APP_EVENT_QUIT,
+			"the exit action reaches the app host shutdown path");
 	}
 	emulated_input_ui_destroy(&ui);
+	check(ui.exit==NULL&&!ui.exit_requested,
+		"emulated input exit cleanup removes the action and request state");
 	aux_lv_window_destroy(window);
 	window_fake_fini(&window_mock);
 	window_fake_init(&window_mock,640,480);

@@ -152,7 +152,10 @@ static void gesture_result(
 		.action=action,.gesture=state->gesture,.revision=state->revision,.slot=slot,
 		.exclusion_epoch=state->exclusion_epoch,
 		.exclusion_revision=state->exclusion_revision,
-		.edge=state->side_edge?(state->from_left?WINDOW_GESTURE_EDGE_LEFT:WINDOW_GESTURE_EDGE_RIGHT):0,
+		.edge=state->side_edge?
+			(state->from_left?WINDOW_GESTURE_EDGE_LEFT:WINDOW_GESTURE_EDGE_RIGHT):
+			state->top_edge?WINDOW_GESTURE_EDGE_TOP:
+			state->bottom_edge?WINDOW_GESTURE_EDGE_BOTTOM:0,
 		.peer_slot=peer,.progress_milli=progress,
 	};
 }

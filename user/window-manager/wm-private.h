@@ -434,6 +434,7 @@ struct wm_state{
 	uint64_t navigation_shown_revision;
 	uint32_t navigation_action;
 	uint32_t navigation_window;
+	uint32_t navigation_edge;
 	uint32_t gesture_window_id;
 	uint64_t gesture_exclusion_epoch;
 	uint64_t gesture_exclusion_revision;
@@ -639,6 +640,9 @@ extern int wm_handle_global_input(wm_state*state,const struct window_event*event
 extern int wm_handle_gesture(wm_state*state,const struct window_event*event);
 extern void wm_gesture_abort(wm_state*state);
 extern void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id);
+extern void wm_navigation_publish_edge(
+	wm_state*state,uint32_t action,uint32_t window_id,uint32_t edge
+);
 extern void wm_navigation_sync_window(
 	wm_state*state,const gui_window_manager_window*window
 );

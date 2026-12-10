@@ -3937,7 +3937,9 @@ static void test_gesture_policy_and_multitouch(void){
 	event=gesture_event(WINDOW_EVENT_TOUCH_UP,300,540,2250,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
-		result.action==WM_GESTURE_REVEAL,"immersive first swipe reveals the system bar");
+		result.action==WM_GESTURE_REVEAL&&
+		result.edge==WINDOW_GESTURE_EDGE_BOTTOM,
+		"immersive bottom-edge swipe reveals the navigation bar");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,400,540,2390,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	(void)wm_gesture_feed(&state,&event,&result);
@@ -3951,8 +3953,9 @@ static void test_gesture_policy_and_multitouch(void){
 	event=gesture_event(WINDOW_EVENT_TOUCH_UP,2700,540,155,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
-		result.action==WM_GESTURE_REVEAL,
-		"immersive top-edge swipe reveals the system bar");
+		result.action==WM_GESTURE_REVEAL&&
+		result.edge==WINDOW_GESTURE_EDGE_TOP,
+		"immersive top-edge swipe reveals the status bar");
 
 	config.immersive=false;
 	check(wm_gesture_set_config(&state,&config)==0,"multitouch policy reloads");
@@ -4264,8 +4267,16 @@ static void test_navigation_state_revision(void){
 	wm_navigation_sync_window(&state,&window);
 	check(state.navigation_revision==6&&!state.navigation_immersive&&
 		!state.navigation_handle_visible&&state.navigation_back_handler&&
-		state.navigation_action==WM_NAV_ACTION_NONE&&!state.navigation_window,
+		state.navigation_action==WM_NAV_ACTION_NONE&&!state.navigation_window&&
+		!state.navigation_edge,
 		"navigation state follows the replacement window independently");
+	wm_navigation_publish_edge(&state,WM_NAV_ACTION_REVEAL,12,WINDOW_GESTURE_EDGE_TOP);
+	check(state.navigation_action==WM_NAV_ACTION_REVEAL&&
+		state.navigation_window==12&&state.navigation_edge==WINDOW_GESTURE_EDGE_TOP,
+		"NavigationState carries the reveal edge through the production publisher");
+	wm_navigation_publish(&state,WM_NAV_ACTION_NONE,0);
+	check(!state.navigation_action&&!state.navigation_window&&!state.navigation_edge,
+		"a later navigation action clears the one-shot reveal edge");
 }
 
 static void test_exclusion_revision_fence(void){

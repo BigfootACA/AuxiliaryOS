@@ -115,6 +115,7 @@ struct aux_lv_window{
 	bool ui_monitor;
 	bool ui_probe_resync;
 	bool ui_expired;
+	bool accessibility_suspended;
 	uint64_t ui_attachment;
 	uint64_t ui_serial;
 	uint64_t ui_revision;
@@ -1287,6 +1288,17 @@ int aux_lv_window_set_poll_observer(
 	return 0;
 }
 
+static void aux_lv_window_sync_accessibility(aux_lv_window*window);
+
+int aux_lv_window_set_accessibility_suspended(
+	aux_lv_window*window,bool suspended
+){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->accessibility_suspended=suspended;
+	if(!suspended)aux_lv_window_sync_accessibility(window);
+	return 0;
+}
+
 void*aux_lv_window_display(aux_lv_window*window){
 	return window?window->display:NULL;
 }
@@ -1338,7 +1350,7 @@ int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
 static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 	lv_obj_t*screen;
 	int saved=errno;
-	if(!window->accessibility||!window->display)return;
+	if(!window->accessibility||!window->display||window->accessibility_suspended)return;
 	aux_lv_accessibility_set_focus_available(window->accessibility,window->group!=NULL);
 	if((screen=lv_display_get_screen_active(window->display)))
 		(void)aux_lv_accessibility_sync(window->accessibility,screen,&window->client,false);

@@ -593,12 +593,13 @@ int gui_wm_client_navigation_state(
 	const char*path,gui_wm_navigation_state*state
 ){
 	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
-	int64_t schema,epoch,revision,action,window;
+	int64_t schema,epoch,revision,action,window,edge=0;
 	int64_t mode,changes;
 	const char*mode_name;
 	size_t mode_length;
 	int bus;
 	ipcbus_view chooser;
+	ipcbus_view edge_view;
 	if(!state){errno=EINVAL;return -1;}
 	*state=(gui_wm_navigation_state){0};
 	if((bus=gui_bus())<0)return -1;
@@ -613,6 +614,10 @@ int gui_wm_client_navigation_state(
 		!wm_flag(result.value,"immersive",&state->immersive)||
 		!wm_flag(result.value,"handleVisible",&state->handle_visible)||
 		!wm_flag(result.value,"backHandler",&state->back_handler)){
+		wm_release(&result);errno=EPROTO;return -1;
+	}
+	edge_view=ipcbus_view_get(result.value,"edge");
+	if(edge_view.at&&(!ipcbus_view_int(edge_view,&edge)||edge<0||edge>UINT32_MAX)){
 		wm_release(&result);errno=EPROTO;return -1;
 	}
 	chooser=ipcbus_view_get(result.value,"Chooser");
@@ -648,6 +653,7 @@ int gui_wm_client_navigation_state(
 	state->revision=(uint64_t)revision;
 	state->action=(uint32_t)action;
 	state->window_id=(uint32_t)window;
+	state->edge=(uint32_t)edge;
 	state->changes=(uint32_t)changes;
 	if(mode_length==7&&!memcmp(mode_name,"buttons",7))mode=WINDOW_NAVIGATION_MODE_BUTTONS;
 	else if(mode_length==8&&!memcmp(mode_name,"gestures",8))mode=WINDOW_NAVIGATION_MODE_GESTURES;

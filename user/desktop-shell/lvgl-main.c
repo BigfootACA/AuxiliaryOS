@@ -274,6 +274,7 @@ typedef struct shell_state{
 	shell_mobile_view mobile_view;
 	desktop_shell_mobile_history mobile_history;
 	desktop_shell_mobile_navigation mobile_navigation;
+	desktop_shell_mobile_mru mobile_mru;
 	desktop_shell_task_preview_cache task_previews;
 	lv_obj_t*desktop_top;
 	lv_obj_t*desktop_apps;
@@ -299,7 +300,11 @@ typedef struct shell_state{
 	lv_obj_t*mobile_app_page;
 	lv_obj_t*mobile_app_next;
 	lv_obj_t*mobile_task_grid;
-	bool mobile_task_scrolling;
+	lv_obj_t*mobile_task_content;
+	lv_obj_t*mobile_task_scroll_extent;
+	lv_obj_t*mobile_task_empty;
+	desktop_shell_mobile_scroll_state mobile_task_scroll;
+	bool mobile_app_recovery_pending;
 	lv_obj_t*mobile_shade;
 	lv_obj_t*shade_scrim;
 	lv_obj_t*launch_overlay;
@@ -423,6 +428,7 @@ typedef struct shell_state{
 	uint32_t layout_chooser_source;
 	bool gesture_chrome_revealed;
 	uint64_t gesture_chrome_revealed_until_ms;
+	uint32_t gesture_chrome_revealed_edge;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
 	int wm_watch;
 	bool wm_watching;
@@ -559,6 +565,10 @@ static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
 static int shell_cycle_window(shell_state*state);
+static int shell_cycle_mobile_previous(shell_state*state);
+static void shell_mobile_mru_update(
+	shell_state*state,const struct wm_window_info*windows,size_t count
+);
 static void shell_nav_back(lv_event_t*event);
 static void shell_nav_tasks(lv_event_t*event);
 
@@ -1680,8 +1690,6 @@ static int shell_present_blit(aux_lv_window*window){
 				aux_lv_window_present(shell_main.handheld_overlay_window)<0)return -1;
 	}
 	if(aux_lv_window_present(window)<0)return -1;
-	if(window==shell_main.window&&shell_main.mobile_task_scrolling)
-		return 0;
 	return shell_publish_accessibility(&shell_main);
 }
 
@@ -2382,6 +2390,7 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	case 3:
 		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_APP){
 			state->gesture_chrome_revealed=true;
+			state->gesture_chrome_revealed_edge=navigation.edge;
 			state->gesture_chrome_revealed_until_ms=shell_now_ms()+2000U;
 			shell_refresh_gesture_chrome(state);
 			(void)shell_present_blit(state->window);
@@ -3308,6 +3317,10 @@ static void shell_go_home(shell_state*state){
 	}
 	desktop_shell_mobile_history_clear(&state->mobile_history);
 	state->mobile_navigation=(desktop_shell_mobile_navigation){0};
+	desktop_shell_mobile_mru_clear(&state->mobile_mru);
+	state->mobile_app_recovery_pending=false;
+	state->gesture_chrome_revealed=false;
+	state->gesture_chrome_revealed_edge=0;
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -3350,6 +3363,8 @@ static bool shell_mobile_app_gone(shell_state*state){
 static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,const char*title){
 	if(shell_push_view(state,SHELL_MOBILE_APP)<0)return -1;
 	state->gesture_chrome_revealed=false;
+	state->gesture_chrome_revealed_edge=0;
+	state->mobile_app_recovery_pending=false;
 	state->active_window_id=window_id;
 	state->active_window_birth=birth;
 	state->active_title[0]=0;
@@ -4398,6 +4413,9 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 		free(windows);
 		return -1;
 	}
+	(void)desktop_shell_mobile_mru_note(
+		&shell_main.mobile_mru,id,birth
+	);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){free(windows);return -1;}
 	}
@@ -4565,17 +4583,112 @@ static void shell_task_card_gesture(lv_event_t*event){
 	if(lv_async_call(shell_close_task_later,copy)!=LV_RESULT_OK)free(copy);
 }
 
+/* Bubble clicks from the retained row and classify padding as empty space. */
+static desktop_shell_mobile_tap_target shell_mobile_tap_target(lv_obj_t*target){
+	if(!target)return DESKTOP_SHELL_MOBILE_TAP_TASK_GRID;
+	if(target==shell_main.mobile_workspace)
+		return DESKTOP_SHELL_MOBILE_TAP_WORKSPACE;
+	if(target==shell_main.mobile_task_empty)
+		return DESKTOP_SHELL_MOBILE_TAP_EMPTY_LABEL;
+	for(lv_obj_t*object=target;object;object=lv_obj_get_parent(object)){
+		if(object==shell_main.mobile_task_grid)
+			return DESKTOP_SHELL_MOBILE_TAP_TASK_GRID;
+		if(lv_obj_get_user_data(object))
+			return DESKTOP_SHELL_MOBILE_TAP_TASK_CARD;
+		if(object==shell_main.mobile_workspace)break;
+	}
+	return DESKTOP_SHELL_MOBILE_TAP_WORKSPACE;
+}
+
 /* Scrolling only translates the retained task row.  Accessibility is a
  * structural snapshot, so publishing it for every pointer sample would force
  * a full LVGL layout while the compositor is moving the row. */
 static void shell_task_grid_scroll_event(lv_event_t*event){
 	lv_event_code_t code;
+	int32_t scroll_x;
+	desktop_shell_mobile_scroll_phase phase;
+	bool republish;
 	if(!event)return;
 	code=lv_event_get_code(event);
-	if(code==LV_EVENT_SCROLL_BEGIN)
-		shell_main.mobile_task_scrolling=true;
-	else if(code==LV_EVENT_SCROLL_END)
-		shell_main.mobile_task_scrolling=false;
+	if(code==LV_EVENT_SCROLL||code==LV_EVENT_SCROLL_BEGIN||code==LV_EVENT_SCROLL_END){
+		scroll_x=shell_main.mobile_task_grid?
+			lv_obj_get_scroll_x(shell_main.mobile_task_grid):0;
+		phase=code==LV_EVENT_SCROLL_BEGIN?
+			DESKTOP_SHELL_MOBILE_SCROLL_BEGIN:
+			code==LV_EVENT_SCROLL_END?
+			DESKTOP_SHELL_MOBILE_SCROLL_END:
+			DESKTOP_SHELL_MOBILE_SCROLL_MOTION;
+		republish=desktop_shell_mobile_navigation_scroll_update(
+			&shell_main.mobile_task_scroll,phase,scroll_x
+		);
+		if(shell_main.mobile_task_content)
+			lv_obj_set_style_translate_x(
+				shell_main.mobile_task_content,-scroll_x,0
+			);
+		if(code==LV_EVENT_SCROLL_BEGIN)
+			(void)aux_lv_window_set_accessibility_suspended(shell_main.window,true);
+		else if(code==LV_EVENT_SCROLL_END){
+			(void)aux_lv_window_set_accessibility_suspended(shell_main.window,false);
+			if(republish)(void)shell_publish_accessibility(&shell_main);
+		}
+	}
+}
+
+unsigned desktop_shell_mobile_production_selftest(void){
+	lv_display_t*display;
+	lv_obj_t*screen,*workspace,*grid,*content,*card,*empty;
+	unsigned failures=0;
+	if(aux_lv_init()<0)return 1;
+	display=lv_display_create(320,240);
+	if(!display)return 1;
+	screen=lv_display_get_screen_active(display);
+	workspace=lv_obj_create(screen);
+	grid=lv_obj_create(workspace);
+	content=lv_obj_create(grid);
+	card=lv_obj_create(content);
+	empty=lv_label_create(workspace);
+	if(!screen||!workspace||!grid||!content||!card||!empty){
+		lv_display_delete(display);
+		return 1;
+	}
+	lv_obj_set_user_data(card,card);
+	lv_obj_add_flag(grid,LV_OBJ_FLAG_EVENT_BUBBLE);
+	lv_obj_add_flag(content,LV_OBJ_FLAG_EVENT_BUBBLE);
+	lv_obj_add_flag(empty,LV_OBJ_FLAG_EVENT_BUBBLE);
+	shell_main.mobile_workspace=workspace;
+	shell_main.mobile_task_grid=grid;
+	shell_main.mobile_task_content=content;
+	shell_main.mobile_task_empty=empty;
+	if(shell_mobile_tap_target(workspace)!=DESKTOP_SHELL_MOBILE_TAP_WORKSPACE||
+		shell_mobile_tap_target(grid)!=DESKTOP_SHELL_MOBILE_TAP_TASK_GRID||
+		shell_mobile_tap_target(content)!=DESKTOP_SHELL_MOBILE_TAP_TASK_GRID||
+		shell_mobile_tap_target(card)!=DESKTOP_SHELL_MOBILE_TAP_TASK_CARD||
+		shell_mobile_tap_target(empty)!=DESKTOP_SHELL_MOBILE_TAP_EMPTY_LABEL||
+		shell_mobile_tap_target(NULL)!=DESKTOP_SHELL_MOBILE_TAP_TASK_GRID||
+		!lv_obj_has_flag(grid,LV_OBJ_FLAG_EVENT_BUBBLE)||
+		!lv_obj_has_flag(content,LV_OBJ_FLAG_EVENT_BUBBLE)||
+		!lv_obj_has_flag(empty,LV_OBJ_FLAG_EVENT_BUBBLE))
+		failures|=1U;
+	lv_obj_set_size(grid,100,80);
+	lv_obj_set_size(content,300,80);
+	lv_obj_set_scroll_dir(grid,LV_DIR_HOR);
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_BEGIN,NULL);
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL,NULL);
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_END,NULL);
+	lv_obj_send_event(grid,LV_EVENT_SCROLL_BEGIN,NULL);
+	lv_obj_scroll_to_x(grid,32,LV_ANIM_OFF);
+	lv_obj_send_event(grid,LV_EVENT_SCROLL_END,NULL);
+	if(shell_main.mobile_task_scroll.active||
+		shell_main.mobile_task_scroll.accessibility_suspended||
+		shell_main.mobile_task_scroll.offset_x!=32)
+		failures|=2U;
+	shell_main.mobile_workspace=NULL;
+	shell_main.mobile_task_grid=NULL;
+	shell_main.mobile_task_content=NULL;
+	shell_main.mobile_task_empty=NULL;
+	shell_main.mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+	lv_display_delete(display);
+	return failures;
 }
 
 static int shell_minimize_active(shell_state*state){
@@ -4696,7 +4809,7 @@ static void shell_nav_tasks(lv_event_t*event){
 		return;
 	}
 	if(action==DESKTOP_SHELL_MOBILE_RECENTS_PREVIOUS){
-		if(shell_cycle_window(&shell_main)<0)
+		if(shell_cycle_mobile_previous(&shell_main)<0)
 			fprintf(stderr,"desktop-shell: switch previous task: %s\n",strerror(errno));
 		return;
 	}
@@ -4949,6 +5062,45 @@ static int shell_cycle_window(shell_state*state){
 	state->active_title[sizeof(state->active_title)-1]=0;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS)
 		if(shell_go_app(state,state->active_window_id,state->active_window_birth,state->active_title)<0){
+			free(windows);
+			return -1;
+		}
+	free(windows);
+	return 0;
+}
+
+static int shell_cycle_mobile_previous(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	uint32_t id=0;
+	uint64_t birth=0;
+	char title[WINDOW_TITLE_MAX]="App";
+	if(!state){errno=EINVAL;return -1;}
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
+	if(desktop_shell_mobile_navigation_previous_task(
+		&state->mobile_mru,state->active_window_id,state->active_window_birth,
+		windows,count,&id,&birth
+	)<=0){
+		free(windows);
+		return shell_cycle_window(state);
+	}
+	for(size_t index=0;index<count;index++)
+		if(windows[index].id==id&&windows[index].birth==birth){
+			snprintf(title,sizeof(title),"%s",
+				windows[index].title[0]?windows[index].title:"App");
+			break;
+		}
+	if(gui_wm_client_activate(state->wm_path,id,birth)<0){
+		free(windows);
+		return -1;
+	}
+	state->active_window_id=id;
+	state->active_window_birth=birth;
+	snprintf(state->active_title,sizeof(state->active_title),"%s",title);
+	(void)desktop_shell_mobile_mru_note(&state->mobile_mru,id,birth);
+	state->task_page_follow_active=true;
+	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS)
+		if(shell_go_app(state,id,birth,title)<0){
 			free(windows);
 			return -1;
 		}
@@ -6276,7 +6428,7 @@ static void shell_gesture_event(lv_event_t*event){
 	if(shell_main.shade_open||shell_main.shade_dragging)return;
 	if(code==LV_EVENT_CLICKED&&desktop_shell_mobile_navigation_empty_tap(
 		shell_main.mobile_view==SHELL_MOBILE_TASKS,
-		lv_event_get_target(event)==shell_main.mobile_workspace
+		shell_mobile_tap_target(lv_event_get_target_obj(event))
 	)){
 		shell_nav_back(NULL);
 		return;
@@ -6496,6 +6648,12 @@ static void shell_build_mobile_home(shell_state*state){
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
+	state->mobile_task_content=NULL;
+	state->mobile_task_scroll_extent=NULL;
+	state->mobile_task_empty=NULL;
+	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+	if(state->window)
+		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	if(columns<3U)columns=3U;
 	if(columns>6U)columns=6U;
 	cell_w=avail/columns?:1U;
@@ -6822,7 +6980,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 static void shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
-	lv_obj_t*grid;
+	lv_obj_t*grid,*content,*extent;
 	uint32_t previous_active=state->active_window_id;
 	uint32_t dpi=state->prefs.dpi;
 	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
@@ -6842,17 +7000,49 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
+	state->mobile_task_content=NULL;
+	state->mobile_task_scroll_extent=NULL;
+	state->mobile_task_empty=NULL;
+	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+	if(state->window)
+		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	shell_clear_children(state->mobile_workspace);
 	state->mobile_dock=NULL;
 	/* Recents dim the wallpaper behind the cards rather than hiding it. */
 	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)count=0;
+	shell_mobile_mru_update(state,windows,count);
 	grid=lv_obj_create(state->mobile_workspace);
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
 	lv_obj_set_style_pad_all(grid,edge,0);
+	lv_obj_add_flag(grid,LV_OBJ_FLAG_EVENT_BUBBLE);
+	content=lv_obj_create(grid);
+	extent=lv_obj_create(grid);
+	if(content){
+		lv_obj_set_size(content,LV_SIZE_CONTENT,LV_PCT(100));
+		lv_obj_set_style_bg_opa(content,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(content,0,0);
+		lv_obj_set_style_pad_all(content,0,0);
+		lv_obj_set_flex_flow(content,LV_FLEX_FLOW_ROW);
+		lv_obj_set_style_pad_column(content,(int32_t)shell_prefs_scale(24,dpi),0);
+		/* Keep the retained row on LVGL's GPU layer transform path; 360 degrees
+		 * is visually neutral but avoids rebuilding each card's coordinates. */
+		lv_obj_set_style_transform_rotation(content,3600,0);
+		lv_obj_add_flag(content,LV_OBJ_FLAG_FLOATING|LV_OBJ_FLAG_EVENT_BUBBLE);
+		lv_obj_clear_flag(content,LV_OBJ_FLAG_SCROLLABLE);
+	}
+	if(extent){
+		lv_obj_set_size(extent,LV_PCT(100),LV_PCT(100));
+		lv_obj_set_style_bg_opa(extent,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(extent,0,0);
+		lv_obj_add_flag(extent,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_EVENT_BUBBLE);
+		lv_obj_move_to_index(extent,0);
+	}
+	state->mobile_task_content=content;
+	state->mobile_task_scroll_extent=extent;
 	if(state->layout_chooser_mode){
 		lv_obj_t*chooser=lv_label_create(state->mobile_workspace);
 		lv_label_set_text(chooser,
@@ -6867,16 +7057,15 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_move_foreground(chooser);
 		lv_obj_set_style_pad_top(grid,(int32_t)shell_prefs_scale(42,dpi),0);
 	}
-	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(24,dpi),0);
 	lv_obj_set_scroll_dir(grid,LV_DIR_HOR);
 	/* A swipe comes to rest with a card in the middle, as the first and last one start. */
 	lv_obj_set_scroll_snap_x(grid,LV_SCROLL_SNAP_CENTER);
 	lv_obj_set_scrollbar_mode(grid,LV_SCROLLBAR_MODE_OFF);
 	state->mobile_task_grid=grid;
-	state->mobile_task_scrolling=false;
+	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
 	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_BEGIN,NULL);
+	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL,NULL);
 	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_END,NULL);
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -6887,7 +7076,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		uint32_t source_h=windows[index].height?windows[index].height:state->height;
 		uint32_t preview_w=1U,preview_h=1U;
 		desktop_shell_task_preview*preview;
-		lv_obj_t*task_row=lv_obj_create(grid);
+		lv_obj_t*task_row=lv_obj_create(content?:grid);
 		lv_obj_t*card=lv_obj_create(task_row);
 		lv_obj_t*close=lv_button_create(task_row);
 		lv_obj_t*preview_box=lv_obj_create(card);
@@ -6989,14 +7178,30 @@ static void shell_build_mobile_tasks(shell_state*state){
 		int32_t width=lv_obj_get_content_width(state->mobile_workspace);
 		lv_obj_set_style_pad_left(grid,first_w<width-edge*2?(width-first_w)/2:edge,0);
 		lv_obj_set_style_pad_right(grid,last_w<width-edge*2?(width-last_w)/2:edge,0);
+		if(content){
+			int32_t content_width=0;
+			for(size_t index=0;index<count;index++){
+				lv_obj_t*row=lv_obj_get_child(content,(int32_t)index);
+				if(row)content_width+=lv_obj_get_width(row)+
+					(int32_t)shell_prefs_scale(24,dpi);
+			}
+			if(content_width>(int32_t)shell_prefs_scale(24,dpi))
+				content_width-=(int32_t)shell_prefs_scale(24,dpi);
+			lv_obj_set_width(content,content_width);
+			if(extent)lv_obj_set_width(extent,content_width+edge*2);
+		}
 		lv_obj_update_layout(grid);
 		/* Recents open on the application that was in front. */
 		if(state->active_task<count)
-			lv_obj_scroll_to_view(lv_obj_get_child(grid,(int32_t)state->active_task),LV_ANIM_OFF);
+			lv_obj_scroll_to_view(
+				lv_obj_get_child(content?:grid,(int32_t)state->active_task),LV_ANIM_OFF
+			);
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
+		state->mobile_task_empty=empty;
 		lv_label_set_text(empty,_("No open applications"));
+		lv_obj_add_flag(empty,LV_OBJ_FLAG_EVENT_BUBBLE|LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(empty);
 	}
 	free(windows);
@@ -7012,7 +7217,12 @@ static void shell_build_mobile_app(shell_state*state){
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
-	state->mobile_task_scrolling=false;
+	state->mobile_task_content=NULL;
+	state->mobile_task_scroll_extent=NULL;
+	state->mobile_task_empty=NULL;
+	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+	if(state->window)
+		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 }
 
@@ -7121,20 +7331,32 @@ static void shell_refresh_mobile_nav(shell_state*state){
 static void shell_refresh_gesture_chrome(shell_state*state){
 	uint64_t now=shell_now_ms();
 	lv_obj_t*indicator=NULL;
+	bool reveal_status=false,reveal_navigation=false;
 	if(state->gesture_chrome_revealed&&state->gesture_chrome_revealed_until_ms&&
 		now>=state->gesture_chrome_revealed_until_ms){
 		state->gesture_chrome_revealed=false;
 		state->gesture_chrome_revealed_until_ms=0;
+		state->gesture_chrome_revealed_edge=0;
 	}
+	(void)desktop_shell_mobile_navigation_reveal_bars(
+		state->gesture_chrome_revealed?state->gesture_chrome_revealed_edge:UINT32_MAX,
+		&reveal_status,&reveal_navigation
+	);
 	bool hidden=state->ui_mode==SHELL_MODE_MOBILE&&
 		state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->navigation_immersive&&
 		state->mobile_view==SHELL_MOBILE_APP&&!state->gesture_chrome_revealed;
 	if(state->mobile_status){
-		if(hidden)lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
+		if(hidden||(
+			state->gesture_chrome_revealed&&
+			!reveal_status
+		))lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
 	}
 	if(state->mobile_nav){
-		if(hidden)lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
+		if(hidden||(
+			state->gesture_chrome_revealed&&
+			!reveal_navigation
+		))lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
 		if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&
 			lv_obj_get_child_count(state->mobile_nav)){
@@ -7147,7 +7369,10 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 }
 
 static void shell_refresh_mobile_workspace(shell_state*state){
-	if(state->mobile_view!=SHELL_MOBILE_APP)state->gesture_chrome_revealed=false;
+	if(state->mobile_view!=SHELL_MOBILE_APP){
+		state->gesture_chrome_revealed=false;
+		state->gesture_chrome_revealed_edge=0;
+	}
 	/* Leaving the application leaves nothing for the shade to sit over. */
 	if(state->mobile_view!=SHELL_MOBILE_APP){
 		shell_set_shade_overlay(state,false);
@@ -7406,6 +7631,20 @@ static uint64_t shell_task_signature(
 	return signature;
 }
 
+static void shell_mobile_mru_update(
+	shell_state*state,const struct wm_window_info*windows,size_t count
+){
+	if(!state||state->ui_mode!=SHELL_MODE_MOBILE||!windows)return;
+	for(size_t index=0;index<count;index++)
+		if((windows[index].flags&WINDOW_STATE_VISIBLE)&&
+			(windows[index].flags&WINDOW_STATE_FOCUSED)){
+			(void)desktop_shell_mobile_mru_note(
+				&state->mobile_mru,windows[index].id,windows[index].birth
+			);
+			return;
+		}
+}
+
 static bool shell_refresh_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
@@ -7440,6 +7679,7 @@ static bool shell_refresh_tasks(shell_state*state){
 			break;
 		}
 	}
+	shell_mobile_mru_update(state,windows,count);
 	signature=shell_task_signature(
 		windows,count,state->ui_mode==SHELL_MODE_MOBILE,
 		state->active_window_id
@@ -8689,7 +8929,8 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
 		)<0)return -1;
 		if(state->mobile_task_grid)for(size_t index=0;;index++){
-			lv_obj_t*row=lv_obj_get_child(state->mobile_task_grid,(int32_t)index);
+			lv_obj_t*task_parent=state->mobile_task_content?:state->mobile_task_grid;
+			lv_obj_t*row=lv_obj_get_child(task_parent,(int32_t)index);
 			lv_obj_t*card,*close;
 			const char*task_title;
 			const shell_task_ref*ref;
@@ -8801,6 +9042,7 @@ static int shell_publish_mobile_accessibility(shell_state*state){
 static int shell_publish_accessibility(shell_state*state){
 	int result;
 	if(!state||!state->accessibility_ready||!state->window)return 0;
+	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_task_scroll.active)return 0;
 	if(state->ui_mode==SHELL_MODE_MOBILE)return shell_publish_mobile_accessibility(state);
 	if((result=shell_publish_desktop_accessibility(state))<0)return result;
 	if(state->launcher_window&&state->launcher_open)
@@ -10236,7 +10478,6 @@ int desktop_shell_main(int argc,char**argv){
 				}else if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;
-				}
 			}
 			if(desktop_shell_launch_wait_expired(
 				ms,shell_main.launch_started_ms,shell_main.launch_waiting

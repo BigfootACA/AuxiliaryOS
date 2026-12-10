@@ -73,7 +73,17 @@ static int controller_key_hook(
 
 static void test_mobile_navigation(void){
 	desktop_shell_mobile_navigation navigation={0};
+	desktop_shell_mobile_mru mru={0};
+	desktop_shell_mobile_scroll_state scroll={0};
 	desktop_shell_mobile_recents_action action;
+	struct wm_window_info windows[]={
+		{.id=1,.birth=1,.flags=WINDOW_STATE_VISIBLE},
+		{.id=2,.birth=2,.flags=WINDOW_STATE_VISIBLE},
+		{.id=3,.birth=3,.flags=WINDOW_STATE_VISIBLE},
+	};
+	uint32_t previous_id=0;
+	uint64_t previous_birth=0;
+	bool status_bar=false,navigation_bar=false;
 	check(desktop_shell_mobile_navigation_recents_tap(
 		&navigation,false,100,&action
 	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_OPEN,
@@ -86,10 +96,58 @@ static void test_mobile_navigation(void){
 		&navigation,true,1000,&action
 	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_CLOSE,
 		"a later Recents tap closes the task switcher");
-	check(desktop_shell_mobile_navigation_empty_tap(true,true)&&
-		!desktop_shell_mobile_navigation_empty_tap(true,false)&&
-		!desktop_shell_mobile_navigation_empty_tap(false,true),
-		"an empty task-switcher tap dismisses only the background");
+	check(desktop_shell_mobile_navigation_empty_tap(
+		true,DESKTOP_SHELL_MOBILE_TAP_WORKSPACE
+	)&&desktop_shell_mobile_navigation_empty_tap(
+		true,DESKTOP_SHELL_MOBILE_TAP_TASK_GRID
+	)&&desktop_shell_mobile_navigation_empty_tap(
+		true,DESKTOP_SHELL_MOBILE_TAP_EMPTY_LABEL
+	)&&!desktop_shell_mobile_navigation_empty_tap(
+		true,DESKTOP_SHELL_MOBILE_TAP_TASK_CARD
+	)&&!desktop_shell_mobile_navigation_empty_tap(
+		false,DESKTOP_SHELL_MOBILE_TAP_TASK_GRID
+	),"task-grid and empty-label taps dismiss only Recents background");
+	check(desktop_shell_mobile_mru_note(&mru,1,1)==0&&
+		desktop_shell_mobile_mru_note(&mru,2,2)==0&&
+		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
+		desktop_shell_mobile_navigation_previous_task(
+			&mru,2,2,windows,3,&previous_id,&previous_birth
+		)==1&&previous_id==1&&previous_birth==1,
+		"the production Recents double-tap follows MRU rather than birth order");
+	check(desktop_shell_mobile_navigation_reveal_bars(
+		WINDOW_GESTURE_EDGE_TOP,&status_bar,&navigation_bar
+	)&&status_bar&&!navigation_bar&&
+		desktop_shell_mobile_navigation_reveal_bars(
+		WINDOW_GESTURE_EDGE_BOTTOM,&status_bar,&navigation_bar
+		)&&!status_bar&&navigation_bar,
+		"an edge reveal exposes only the named system bar");
+	check(!desktop_shell_mobile_navigation_scroll_update(
+		&scroll,DESKTOP_SHELL_MOBILE_SCROLL_BEGIN,12
+	)&&scroll.active&&scroll.accessibility_suspended&&scroll.offset_x==12&&
+		!desktop_shell_mobile_navigation_scroll_update(
+			&scroll,DESKTOP_SHELL_MOBILE_SCROLL_MOTION,48
+		)&&scroll.active&&scroll.accessibility_suspended&&scroll.offset_x==48&&
+		desktop_shell_mobile_navigation_scroll_update(
+			&scroll,DESKTOP_SHELL_MOBILE_SCROLL_END,64
+		)&&!scroll.active&&!scroll.accessibility_suspended&&scroll.offset_x==64,
+		"the retained Recents scroll path suspends and republishes accessibility");
+	{
+		bool pending=false;
+		check(!desktop_shell_mobile_navigation_app_gone(
+			true,true,true,&pending
+		)&&pending&&desktop_shell_mobile_navigation_app_gone(
+			true,false,false,&pending
+		)&&!pending,
+			"an app killed under the shade is recovered when the shade closes");
+	}
+}
+
+static void test_mobile_production_path(void){
+	unsigned failures=desktop_shell_mobile_production_selftest();
+	check_named(!(failures&1U),
+		"production Recents event bubbling classifies grid padding and cards");
+	check_named(!(failures&2U),
+		"production Recents scroll callback retains motion and republishes at end");
 }
 
 static void test_axis_navigation(void){
@@ -952,6 +1010,7 @@ static void test_ime_status_fetch(void){
 
 int main(void){
 	test_mobile_navigation();
+	test_mobile_production_path();
 	test_axis_navigation();
 	test_mobile_launch_refresh();
 	test_registry_launch_identity();

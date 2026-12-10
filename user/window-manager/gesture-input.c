@@ -220,6 +220,7 @@ void wm_navigation_sync_window(
 	/* A state revision is not a new one-shot command. */
 	state->navigation_action=WM_NAV_ACTION_NONE;
 	state->navigation_window=0;
+	state->navigation_edge=0;
 	state->navigation_revision++;
 	if(!state->navigation_revision)state->navigation_revision++;
 }
@@ -423,7 +424,9 @@ static int wm_gesture_dispatch(
 		if(wm_gesture_quick_switch(state,result->action==WM_GESTURE_QUICK_NEXT)<0)return -1;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_REVEAL:
-		wm_navigation_publish(state,WM_NAV_ACTION_REVEAL,event->window_id);
+		wm_navigation_publish_edge(
+			state,WM_NAV_ACTION_REVEAL,event->window_id,result->edge
+		);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_SPLIT:

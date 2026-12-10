@@ -211,14 +211,15 @@ void emulated_input_ui_destroy(emulated_input_ui*ui){
 	ui->status=NULL;
 	ui->release=NULL;
 	ui->exit=NULL;
+	ui->exit_requested=false;
 	ui->key_count=0;
 	ui->modifier_count=0;
 }
 
 int emulated_input_ui_event(const struct window_event*event,void*opaque){
+	emulated_input_ui*ui=opaque;
 	(void)event;
-	(void)opaque;
-	return AUX_LV_APP_EVENT_NONE;
+	return ui&&ui->exit_requested?AUX_LV_APP_EVENT_QUIT:AUX_LV_APP_EVENT_NONE;
 }
 
 int emulated_input_ui_activate_key(emulated_input_ui*ui,uint16_t code){
