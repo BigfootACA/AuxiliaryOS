@@ -47,7 +47,6 @@ static const devfs_policy_rule default_rules[]={
 	{"/dev/gpiochip*",0660,0,0,"gpio","gpio_device_t",true,false,false},
 	{"/dev/i2c-*",0660,0,0,"i2c","i2c_device_t",true,false,false},
 	{"/dev/fb*",0660,0,0,"video","framebuffer_device_t",true,false,false},
-	{"/dev/hbtp_input",0600,0,0,"input","hbtp_device_t",true,false,false},
 };
 
 static spinlock rules_lock=spinlock_initiator;

@@ -26,4 +26,3 @@
 /dev/gpiochip*              0660  -    -        gpio_device_t          gpio
 /dev/i2c-*                  0660  -    -        i2c_device_t           i2c
 /dev/fb*                    0660  -    -        framebuffer_device_t   video
-/dev/hbtp_input             0600  -    -        hbtp_device_t          input

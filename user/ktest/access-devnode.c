@@ -137,7 +137,6 @@ static void test_access_devnode(void)
 	} nodes[] = {
 	    {"/dev/input/event0", 0660, DEVICE_GID_INPUT, "input events"},
 	    {"/dev/hidraw0", 0600, 0, "raw HID"},
-	    {"/dev/hbtp_input", 0600, 0, "injected input"},
 	    {"/dev/vda", 0660, DEVICE_GID_DISK, "raw block devices"},
 	    {"/dev/vda1", 0660, DEVICE_GID_DISK, "block partitions"},
 	    {"/dev/vdb", 0660, DEVICE_GID_DISK, "second raw block device"},
@@ -147,6 +146,8 @@ static void test_access_devnode(void)
 	};
 	struct stat st;
 	test_usb_nodes();
+	ktest_check(stat("/dev/hbtp_input", &st) < 0 && errno == ENOENT,
+		    "the private HBTP device node is absent");
 	for (unsigned int index = 0; index < sizeof(nodes) / sizeof(*nodes); index++) {
 		if (stat(nodes[index].path, &st) && errno == ENOENT) {
 			printf("  skip: %s absent; corresponding synthetic selftest required\n",
