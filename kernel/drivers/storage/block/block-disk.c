@@ -17,7 +17,6 @@
 #include<kernel/ns/capable.h>
 #include"block-registry-private.h"
 #include"block-partition-private.h"
-#include"loop-private.h"
 #include<install/block-target.h>
 
 typedef struct disk_claim{
@@ -39,7 +38,7 @@ static int disk_open(file*fo,void*data){
 	if(unlikely(!fo||!d))RET(EINVAL);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)&&!d->erase_read_only))RET(EROFS);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
-	if(major(d->dev)==LOOP_MAJOR&&!loop_disk_open_allowed(d))RET(ENXIO);
+	if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))RET(ENXIO);
 	spinlock_lock(&d->lifetime_lock);
 	if(unlikely(!d->registered||d->removing))r=ENODEV;
 	else if(unlikely(d->openers==UINT_MAX))r=EOVERFLOW;
@@ -54,9 +53,13 @@ static int disk_open(file*fo,void*data){
 
 static int disk_get_size(file*fo,size_t*size){
 	gendisk*d=fo?fo->private:NULL;
+	sector_t capacity;
 	if(unlikely(!d||!size))RET(EINVAL);
-	if(unlikely(d->capacity>SIZE_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
-	*size=(size_t)d->capacity*BLOCK_SECTOR_SIZE;
+	spinlock_lock(&d->lifetime_lock);
+	capacity=d->capacity;
+	spinlock_unlock(&d->lifetime_lock);
+	if(unlikely(capacity>SIZE_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+	*size=(size_t)capacity*BLOCK_SECTOR_SIZE;
 	return 0;
 }
 

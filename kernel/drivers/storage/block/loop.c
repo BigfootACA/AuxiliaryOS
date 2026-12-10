@@ -43,6 +43,7 @@ typedef struct loop_device{
 
 static mutex loop_lock=mutex_initiator("loop");
 static loop_device loops[LOOP_LIMIT];
+static const block_device_operations loop_ops;
 static void loop_autoclear_workfn(work_struct*work);
 static DECLARE_DELAYED_WORK(loop_autoclear_work,loop_autoclear_workfn);
 
@@ -98,7 +99,8 @@ static int loop_new_index_locked(void){
 
 bool loop_disk_open_allowed(gendisk*disk){
 	loop_device*loop=disk?disk->private:NULL;
-	return loop&&!loop->rundown;
+	if(!loop||disk->ops!=&loop_ops)return true;
+	return !loop->rundown;
 }
 
 static int loop_geometry(file*backing,const struct loop_device_config*config,
@@ -107,8 +109,15 @@ static int loop_geometry(file*backing,const struct loop_device_config*config,
 static int loop_submit(gendisk*d,bio*b){
 	loop_device*loop=d?d->private:NULL;
 	if(unlikely(!loop||!b))RET(EINVAL);
-	if(unlikely(!loop->used||!loop->backing))RET(ENXIO);
-	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+	mutex_lock_uninterruptible(&loop_lock);
+	if(unlikely(!loop->used||!loop->backing)){
+		mutex_unlock(&loop_lock);
+		RET(ENXIO);
+	}
+	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE)){
+		mutex_unlock(&loop_lock);
+		RET(EOVERFLOW);
+	}
 	uint64_t offset=loop->offset+b->sector*BLOCK_SECTOR_SIZE;
 	int error=0;
 	if(offset>loop->bytes||b->bytes>loop->bytes-offset)error=EIO;
@@ -120,6 +129,7 @@ static int loop_submit(gendisk*d,bio*b){
 			b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
+	mutex_unlock(&loop_lock);
 	bio_endio(b,error);
 	return 0;
 }
@@ -184,11 +194,13 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	loop->autoclear=config.autoclear;
 	loop->partscan=config.partscan;
 	loop->rundown=false;
+	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
 	loop->disk.physical_block_size=block;
 	loop->disk.read_only=config.read_only;
 	loop->disk.no_partition_scan=!config.partscan;
+	spinlock_unlock(&loop->disk.lifetime_lock);
 	if(info->lo_file_name[0]){
 		memcpy(loop->file_name,info->lo_file_name,sizeof(loop->file_name));
 		loop->file_name[sizeof(loop->file_name)-1]=0;
@@ -307,6 +319,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 static const block_device_operations loop_ops={
 	.submit=loop_submit,
 	.flush=loop_flush,
+	.open_allowed=loop_disk_open_allowed,
 	.reset=loop_reset,
 	.release=loop_release,
 	.ioctl=loop_ioctl,
@@ -365,12 +378,14 @@ static int loop_configure_locked(unsigned index,
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
 	loop->direct_io=config->direct_io;
+	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
 	loop->disk.physical_block_size=block;
 	loop->disk.read_only=config->read_only;
 	loop->disk.no_media=false;
 	loop->disk.no_partition_scan=!config->partscan;
+	spinlock_unlock(&loop->disk.lifetime_lock);
 	memset(loop->file_name,0,sizeof(loop->file_name));
 	if(config->file_name[0])memcpy(loop->file_name,config->file_name,
 		MIN(sizeof(loop->file_name),sizeof(config->file_name)));
@@ -457,10 +472,12 @@ static int loop_detach_locked(loop_device*loop){
 	loop->partscan=false;
 	loop->direct_io=false;
 	memset(loop->file_name,0,sizeof(loop->file_name));
+	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=0;
 	loop->disk.read_only=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
+	spinlock_unlock(&loop->disk.lifetime_lock);
 	blk_disk_notify_change(&loop->disk);
 	return 0;
 }
@@ -590,7 +607,7 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 		*result=index;
 		return 0;
 	case LOOP_CTL_ADD:
-		requested=value==UINT64_MAX?-1:(int64_t)value;
+		requested=(int32_t)value;
 		if(requested<0){
 			if(requested!=-1){
 				mutex_unlock(&loop_lock);

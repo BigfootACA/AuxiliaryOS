@@ -35,7 +35,20 @@
 #include<kernel/ns/pid.h>
 #include<kernel/usb/usb.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
-#include"../../drivers/storage/block/loop-private.h"
+/* The loop object test has a helper with the same name as the driver's
+ * publication callback, so keep this ABI query declaration local. */
+#define LOOP_LIMIT 16U
+struct loop_backing_info{
+	bool configured;
+	uint64_t offset_bytes;
+	uint64_t size_limit_bytes;
+	bool read_only;
+	bool autoclear;
+	bool partscan;
+	bool direct_io;
+	unsigned logical_block_bytes;
+};
+extern int loop_backing_info(const char*name,struct loop_backing_info*out);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
 #include"../../kexec/linux/linux-private.h"
@@ -1314,6 +1327,7 @@ static void block_object_tests(void){
 		if(name&&!strcmp(name,"ipcbus-block"))row=candidate;
 	}
 	int64_t instance=0,diskseq=0,size_bytes=0;
+	bool media_supported=false;
 	check(view_is_string(ipcbus_view_get(row,"path"),"/kernel/block/ipcbus-block")&&
 		ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)&&instance>0&&
 		ipcbus_view_int(ipcbus_view_get(row,"diskseq"),&diskseq)&&diskseq>0&&
@@ -1331,6 +1345,59 @@ static void block_object_tests(void){
 	check(!ipcbus_kproperty_get(path,"Info",value,sizeof(value),&len,NULL)&&
 		view_is_string(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"name"),"ipcbus-block"),
 		"block leaf Info is a typed inventory record");
+	check(!ipcbus_kproperty_get(path,"Identity",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
+		"capacity_bytes"),&size_bytes)&&size_bytes==16*BLOCK_SECTOR_SIZE&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
+		"diskseq"),&diskseq)&&diskseq>0,
+		"block Identity is exposed as a framework property");
+	check(!ipcbus_kproperty_get(path,"Media",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_bool(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
+		"supported"),&media_supported)&&media_supported,
+		"block Media is exposed as a framework property");
+	file*range_file=NULL,*read_file=NULL,*other_file=NULL;
+	check(!file_open(NULL,&range_file,"/dev/ipcbus-block",FILE_RW),
+		"open a writable block FD for range methods");
+	check(!file_open(NULL,&read_file,"/dev/ipcbus-block",FILE_READ),
+		"open a read-only block FD for range permission checks");
+	if(range_file&&read_file){
+		ipcbus_writer range_writer;
+		const void*range_data;
+		size_t range_len;
+		ipcbus_writer_init(&range_writer,NULL,0);
+		ipcbus_write_map_begin(&range_writer);
+		ipcbus_write_key(&range_writer,"instance");ipcbus_write_int(&range_writer,instance);
+		ipcbus_write_key(&range_writer,"disk");ipcbus_write_fd(&range_writer,0);
+		ipcbus_write_key(&range_writer,"start");ipcbus_write_int(&range_writer,0);
+		ipcbus_write_key(&range_writer,"count");ipcbus_write_int(&range_writer,4);
+		ipcbus_write_map_end(&range_writer);
+		if(!range_writer.error)range_writer.error=ipcbus_writer_finish(&range_writer,
+			&range_data,&range_len);
+		check(!range_writer.error&&!identity_method_files_as(0,path,"ClaimRange",
+			range_data,range_len,&range_file,1,&rlen),
+			"ClaimRange uses the writable block FD");
+		check(!range_writer.error&&!identity_method_files_as(0,path,"DowngradeRange",
+			range_data,range_len,&range_file,1,&rlen),
+			"DowngradeRange converts the held claim");
+		check(!range_writer.error&&!identity_method_files_as(0,path,"UpgradeRange",
+			range_data,range_len,&range_file,1,&rlen),
+			"UpgradeRange restores the held claim");
+		check(!range_writer.error&&identity_method_files_as(0,path,"ClaimRange",
+			range_data,range_len,&read_file,1,&rlen)==EBADF,
+			"ClaimRange rejects a read-only block FD");
+		check(!file_open(NULL,&other_file,"/dev/ipcbus-block",FILE_RW),
+			"open a second writable block FD for holder checks");
+		if(other_file)check(identity_method_files_as(0,path,"ReleaseRange",range_data,
+			range_len,&other_file,1,&rlen)==ENOENT,
+			"ReleaseRange rejects a different holder");
+		check(!range_writer.error&&!identity_method_files_as(0,path,"ReleaseRange",
+			range_data,range_len,&range_file,1,&rlen),
+			"ReleaseRange releases the held claim");
+		ipcbus_writer_fini(&range_writer);
+	}
+	if(other_file)file_close(other_file);
+	if(read_file)file_close(read_file);
+	if(range_file)file_close(range_file);
 	ipcbus_writer w;
 	const void*data;
 	ipcbus_writer_init(&w,NULL,0);
@@ -4671,6 +4738,18 @@ static void loop_linux_ioctl_tests(file*backing){
 		backing_info.configured)task_msleep(1);
 	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)number,NULL,&result),
 		"LOOP_CTL_REMOVE unregisters an unbound loop");
+	r=file_ioctl(control,LOOP_CTL_ADD,0xffffffffULL,NULL,&result);
+	check(!r&&(result>=0&&result<LOOP_LIMIT),
+		"LOOP_CTL_ADD accepts the 32-bit -1 spelling");
+	if(!r){
+		added=(int)result;
+		check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)added,NULL,&result),
+			"the 32-bit -1 loop index can be removed");
+	}
+	r=file_ioctl(control,LOOP_CTL_ADD,0x100000000ULL,NULL,&result);
+	check(!r&&result==0,"LOOP_CTL_ADD truncates the ioctl argument to int");
+	if(!r)check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)result,NULL,&result),
+		"the truncated loop index can be removed");
 	r=file_ioctl(control,LOOP_CTL_ADD,UINT64_MAX,NULL,&result);
 	check(!r&&(result>=0&&result<LOOP_LIMIT),
 		"LOOP_CTL_ADD(-1) creates a new loop index");

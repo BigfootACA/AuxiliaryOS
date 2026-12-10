@@ -227,6 +227,7 @@ struct request_queue{
 struct block_device_operations{
 	int(*submit)(gendisk*disk,bio*bio);
 	int(*flush)(gendisk*disk);
+	bool(*open_allowed)(gendisk*disk);
 	/* Linux-compatible device-specific ioctls, when the generic block view
 	 * cannot represent an operation. */
 	int(*ioctl)(gendisk*disk,file*file,uint64_t action,uint64_t value,

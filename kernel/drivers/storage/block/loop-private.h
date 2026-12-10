@@ -48,8 +48,6 @@ extern int loop_detach(const char*name);
 extern int loop_resize(const char*name,uint64_t size_limit_bytes);
 extern int loop_set_flags(const char*name,bool autoclear,bool direct_io);
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
-/* Block open rejects new users while LOOP_CLR_FD is in rundown. */
-extern bool loop_disk_open_allowed(gendisk*disk);
 
 /* loop-objects.c: keep the object state in step with the core. */
 extern void loop_object_configured(const char*name);
