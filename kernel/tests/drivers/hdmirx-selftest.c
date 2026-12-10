@@ -112,12 +112,8 @@ static bool open_media_session(hdmirx_test_fixture*f,media_session**out,
 	ipcbus_khandle handles[1];
 	size_t nhandles=0;
 	if(hdmirx_media_register(&f->rx))return false;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,"hdmi");
-	ipcbus_write_key(&writer,"direction");ipcbus_write_string(&writer,"capture");
-	ipcbus_write_map_end(&writer);
-	int r=ipcbus_writer_finish(&writer,&data,&len);
+	int r=build_map(&writer,"RGB3",64,64,hdmirx_default_edid,
+		sizeof(hdmirx_default_edid),&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(NULL,f->rx.media->path,"CreateSession",
 		data,len,NULL,0,reply,sizeof(reply),&reply_len,&status,0,handles,1,
 		&nhandles);
@@ -148,7 +144,12 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 	int32_t status=0;
 	ipcbus_khandle handles[1];
 	size_t nhandles=0;
-	if(build_map(&writer,"RGB3",64,64,NULL,0,&data,&len))return false;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,
+		(int64_t)session->generation);
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_writer_finish(&writer,&data,&len))return false;
 	int r=ipcbus_kconn_call(NULL,session->path,"Configure",data,len,
 		reply,sizeof(reply),&reply_len,&status,0);
 	ipcbus_writer_fini(&writer);
