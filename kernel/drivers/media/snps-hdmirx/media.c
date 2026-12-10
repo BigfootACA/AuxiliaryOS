@@ -153,6 +153,7 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 	uint64_t timestamp;
 	void*source,*destination;
 	uint64_t size;
+	uint32_t dropped=0;
 	int r;
 	if(!rx||!state||!state->configured||!sqe||sqe->opcode!=AUX_MEDIA_OP_CAPTURE||
 		sqe->nr_slots!=1||sqe->slots[0]==AUX_MEDIA_SLOT_NONE)return EINVAL;
@@ -181,8 +182,7 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 			uint64_t delta=rx->sequence-sequence;
 			if(delta>1){
 				rx->dropped_frames+=delta-1;
-				media_session_event(session,MEDIA_EVENT_FRAME_DROPPED,
-					(uint32_t)MIN(delta-1,UINT32_MAX));
+				dropped=(uint32_t)MIN(delta-1,UINT32_MAX);
 			}
 			sequence=rx->sequence;
 			state->sequence=sequence;
@@ -191,13 +191,14 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 			timestamp=rx->frame_timestamp_ms;
 			source=(uint8_t*)rx->capture+(size_t)index*HDMIRX_MAX_FRAME_SIZE;
 			spinlock_unlock_irqrestore(&rx->state_lock,flags);
+			if(dropped)media_session_event(session,MEDIA_EVENT_FRAME_DROPPED,
+				dropped);
 			break;
 		}
 		bool failed=rx->dma_error_latched;
 		bool streaming=rx->streaming;
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		if(failed){
-			media_session_event(session,MEDIA_EVENT_ERROR,(uint32_t)EIO);
 			media_session_fail(session,EIO);
 			return EIO;
 		}
@@ -276,9 +277,16 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	session=rx->media_session;
 	if(session){
 		hdmirx_media_session*state=media_session_priv(session);
+		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+		bool dma_error=rx->dma_error_latched;
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+		if(dma_error){
+			media_session_fail(session,EIO);
+			return;
+		}
 		if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
 		else if(state&&state->configured){
-			uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+			flags=spinlock_lock_irqsave(&rx->state_lock);
 			bool changed=state->width!=rx->timing.width||
 				state->height!=rx->timing.height||state->format!=rx->pixel_format;
 			state->width=rx->timing.width;
