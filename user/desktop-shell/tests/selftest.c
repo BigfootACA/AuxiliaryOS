@@ -12,6 +12,7 @@
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
 #include"../launch-state.h"
+#include"../mobile-navigation.h"
 #include<errno.h>
 #include<gui/wm-client.h>
 #include<gui/i18n.h>
@@ -68,6 +69,23 @@ static int controller_key_hook(
 	if(!sink||sink->count>=sizeof(sink->records)/sizeof(sink->records[0]))return -1;
 	sink->records[sink->count++]=(struct controller_key_record){target,code,pressed};
 	return 0;
+}
+
+static void test_mobile_navigation(void){
+	desktop_shell_mobile_navigation navigation={0};
+	desktop_shell_mobile_recents_action action;
+	check(desktop_shell_mobile_navigation_recents_tap(
+		&navigation,false,100,&action
+	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_OPEN,
+		"the first Recents tap opens the task switcher");
+	check(desktop_shell_mobile_navigation_recents_tap(
+		&navigation,true,200,&action
+	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_PREVIOUS,
+		"a quick second Recents tap switches to the previous task");
+	check(desktop_shell_mobile_navigation_recents_tap(
+		&navigation,true,1000,&action
+	)==0&&action==DESKTOP_SHELL_MOBILE_RECENTS_CLOSE,
+		"a later Recents tap closes the task switcher");
 }
 
 static void test_axis_navigation(void){
@@ -929,6 +947,7 @@ static void test_ime_status_fetch(void){
 }
 
 int main(void){
+	test_mobile_navigation();
 	test_axis_navigation();
 	test_mobile_launch_refresh();
 	test_registry_launch_identity();

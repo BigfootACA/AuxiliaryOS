@@ -15,6 +15,7 @@
 #include"launcher-page.h"
 #include"lock.h"
 #include"mobile-history.h"
+#include"mobile-navigation.h"
 #include"notification-store.h"
 #include"session-menu.h"
 #include"icons.h"
@@ -272,6 +273,7 @@ typedef struct shell_state{
 	aux_m3_scheme m3;
 	shell_mobile_view mobile_view;
 	desktop_shell_mobile_history mobile_history;
+	desktop_shell_mobile_navigation mobile_navigation;
 	desktop_shell_task_preview_cache task_previews;
 	lv_obj_t*desktop_top;
 	lv_obj_t*desktop_apps;
@@ -555,6 +557,8 @@ static int shell_panel_page_tasks(int steps);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
+static int shell_cycle_window(shell_state*state);
+static void shell_nav_back(lv_event_t*event);
 static void shell_nav_tasks(lv_event_t*event);
 
 typedef struct shell_launcher_tile{
@@ -3300,6 +3304,7 @@ static void shell_go_home(shell_state*state){
 		shell_destroy_handheld_overlay(state);
 	}
 	desktop_shell_mobile_history_clear(&state->mobile_history);
+	state->mobile_navigation=(desktop_shell_mobile_navigation){0};
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -4657,8 +4662,22 @@ static void shell_nav_home(lv_event_t*event){
 }
 
 static void shell_nav_tasks(lv_event_t*event){
+	desktop_shell_mobile_recents_action action;
 	(void)event;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
+	if(desktop_shell_mobile_navigation_recents_tap(
+		&shell_main.mobile_navigation,
+		shell_main.mobile_view==SHELL_MOBILE_TASKS,shell_now_ms(),&action
+	)<0)return;
+	if(action==DESKTOP_SHELL_MOBILE_RECENTS_CLOSE){
+		shell_nav_back(NULL);
+		return;
+	}
+	if(action==DESKTOP_SHELL_MOBILE_RECENTS_PREVIOUS){
+		if(shell_cycle_window(&shell_main)<0)
+			fprintf(stderr,"desktop-shell: switch previous task: %s\n",strerror(errno));
+		return;
+	}
 	if(shell_is_handheld(&shell_main))shell_handheld_neutralize_inputs(&shell_main);
 	shell_set_shade_open(&shell_main,false);
 	if(shell_push_view(&shell_main,SHELL_MOBILE_TASKS)<0){
