@@ -22,6 +22,8 @@ static boot_linux_ui boot_linux_main;
 static int boot_linux_app_e2e(void){
 	linux_boot_config config;
 	char error[LINUX_BOOT_ERROR_MAX];
+	const char*fixture=getenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL");
+	if(!fixture||!fixture[0])fixture="/sys";
 	linux_boot_config_init(&config);
 	config.use_initrd=false;
 	if(linux_boot_set_paths(&config,"/nonexistent/boot-linux","",error,
@@ -30,11 +32,11 @@ static int boot_linux_app_e2e(void){
 		return 1;
 	}
 	if(errno!=ENOENT){fprintf(stderr,"boot-linux app e2e: errno=%d error=%s\n",errno,error);return 1;}
-	if(linux_boot_set_paths(&config,"/sys","",error,
-		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0){
+	if(linux_boot_set_paths(&config,fixture,"",error,sizeof(error))<0||
+		linux_boot_run(&config,error,sizeof(error))>=0){
 		return 1;
 	}
-	return errno==EINVAL?0:1;
+	return !strcmp(fixture,"/sys")?errno==EINVAL:errno==ENOEXEC?0:1;
 }
 #endif
 

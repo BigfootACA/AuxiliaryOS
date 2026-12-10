@@ -60,6 +60,7 @@ static int write_file(const char*path,const char*text){
 
 #define APP_E2E_BACKLIGHT "/tmp/app-e2e-backlight"
 #define APP_E2E_DVFS_ROOT "/test/app-e2e/cpufreq"
+#define APP_E2E_BOOT_KERNEL "/tmp/app-e2e-boot-kernel"
 
 static int app_e2e_dvfs_setup(int bus){
 	ipcbus_value*value;
@@ -517,6 +518,12 @@ static void test_real_apps(void){
 			!setenv("AUXILIARYOS_APP_E2E_DVFS_ROOT",APP_E2E_DVFS_ROOT,1),
 			"publish a writable DVFS fixture for the Settings operation");
 		if(bus<0||failures){if(bus>=0)ipcbus_destroy(bus);return;}
+		check(!write_file(APP_E2E_BOOT_KERNEL,"not a Linux image\n")&&
+			!chown(APP_E2E_BOOT_KERNEL,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID)&&
+			!chmod(APP_E2E_BOOT_KERNEL,0600)&&
+			!setenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL",APP_E2E_BOOT_KERNEL,1),
+			"publish a regular kernel fixture for the BootLinux descriptor path");
+		if(failures){ipcbus_destroy(bus);return;}
 		check(app_e2e_terminal_without_caps()==0,
 			"a non-shell uid cannot gain terminal capabilities by exec");
 		check(app_e2e_boot_group_denied()==0,
@@ -536,6 +543,8 @@ static void test_real_apps(void){
 				printf("desktop app e2e failed: %s\n",apps[i].id);
 		}
 		(void)unsetenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
+		(void)unsetenv("AUXILIARYOS_APP_E2E_BOOT_KERNEL");
+		(void)unlink(APP_E2E_BOOT_KERNEL);
 		ipcbus_destroy(bus);
 	}
 	(void)unsetenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");
