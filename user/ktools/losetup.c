@@ -53,7 +53,7 @@ int losetup_main(int argc,char**argv){
 			ktool_error("%s: invalid loop device",detach);
 			return 1;
 		}
-		int fd=open(path,O_RDWR|O_CLOEXEC);
+		int fd=open(path,O_RDONLY|O_CLOEXEC);
 		if(fd<0){ktool_perror(path);return 1;}
 		int result=ioctl(fd,LOOP_CLR_FD,0);
 		close(fd);

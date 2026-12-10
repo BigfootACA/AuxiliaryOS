@@ -33,6 +33,7 @@ typedef struct loop_device{
 	uint64_t size_limit;
 	unsigned block;
 	bool used;
+	bool rundown;
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
@@ -50,6 +51,54 @@ static loop_device*loop_find_locked(const char*name){
 	for(unsigned i=0;i<LOOP_LIMIT;i++)
 		if(loops[i].used&&!strcmp(loops[i].disk.name,name))return loops+i;
 	return NULL;
+}
+
+static int loop_register_locked(loop_device*loop){
+	int r;
+	if(!loop)return EINVAL;
+	if(loop->registered)return 0;
+	/* Keep an unbound device visible with a nonzero placeholder capacity;
+	 * its media state and capacity are replaced when it is configured. */
+	loop->disk.capacity=1;
+	loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+	loop->disk.no_media=true;
+	loop->disk.no_partition_scan=true;
+	if((r=add_disk(&loop->disk)))return r;
+	loop->registered=true;
+	loop->disk.capacity=0;
+	return 0;
+}
+
+static int loop_register_index_locked(unsigned index){
+	if(index>=LOOP_LIMIT)return EINVAL;
+	return loop_register_locked(loops+index);
+}
+
+static int loop_free_index_locked(bool create){
+	for(unsigned i=0;i<LOOP_LIMIT;i++){
+		if(loops[i].registered&&(!loops[i].used&&!loops[i].rundown))return (int)i;
+		if(create&&!loops[i].registered){
+			int r=loop_register_locked(loops+i);
+			if(r)return -r;
+			return (int)i;
+		}
+	}
+	return -ENOSPC;
+}
+
+static int loop_new_index_locked(void){
+	for(unsigned i=0;i<LOOP_LIMIT;i++)if(!loops[i].registered){
+		int r=loop_register_locked(loops+i);
+		if(r)return -r;
+		return (int)i;
+	}
+	return -ENOSPC;
+}
+
+bool loop_disk_open_allowed(gendisk*disk){
+	loop_device*loop=disk?disk->private:NULL;
+	return loop&&!loop->rundown;
 }
 
 static int loop_geometry(file*backing,const struct loop_device_config*config,
@@ -89,7 +138,7 @@ static void loop_release(gendisk*d);
 static int loop_status64(loop_device*loop,struct loop_info64*info){
 	if(!loop||!info)return EINVAL;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!loop->used){
+	if(!loop->used||loop->rundown){
 		mutex_unlock(&loop_lock);
 		return ENXIO;
 	}
@@ -115,17 +164,15 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	uint64_t bytes;
 	int r;
 	if(!loop||!info)return EINVAL;
-	if(info->lo_encrypt_type!=LO_CRYPT_NONE||info->lo_encrypt_key_size||
-		(info->lo_flags&~LOOP_CONFIGURE_SETTABLE_FLAGS))return EINVAL;
+	if(info->lo_encrypt_type!=LO_CRYPT_NONE||info->lo_encrypt_key_size)return EINVAL;
 	if(info->lo_offset>INT64_MAX||info->lo_sizelimit>INT64_MAX)return EOVERFLOW;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!loop->used){r=ENXIO;goto out;}
-	if(info->lo_flags&LO_FLAGS_DIRECT_IO){r=EOPNOTSUPP;goto out;}
+	if(!loop->used||loop->rundown){r=ENXIO;goto out;}
 	config=(struct loop_device_config){
 		.backing=loop->backing,
 		.offset_bytes=info->lo_offset,
 		.size_limit_bytes=info->lo_sizelimit,
-		.read_only=!!(info->lo_flags&LO_FLAGS_READ_ONLY),
+		.read_only=loop->disk.read_only,
 		.autoclear=!!(info->lo_flags&LO_FLAGS_AUTOCLEAR),
 		.partscan=!!(info->lo_flags&LO_FLAGS_PARTSCAN),
 		.logical_block_bytes=loop->block,
@@ -136,6 +183,7 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	loop->bytes=bytes;
 	loop->autoclear=config.autoclear;
 	loop->partscan=config.partscan;
+	loop->rundown=false;
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
 	loop->disk.physical_block_size=block;
@@ -171,7 +219,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		config.info.lo_flags=!(fo->flags&FILE_WRITE)?LO_FLAGS_READ_ONLY:0;
 		struct loop_device_config internal={
 			.backing=backing,
-			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY),
+			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY)||
+				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
 		};
 		r=loop_configure_slot((unsigned)(loop-loops),&internal,NULL,0);
 		file_unref(backing);
@@ -192,7 +241,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 			.offset_bytes=config.info.lo_offset,
 			.size_limit_bytes=config.info.lo_sizelimit,
 			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY)||
-				!(fo->flags&FILE_WRITE),
+				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
 			.autoclear=!!(config.info.lo_flags&LO_FLAGS_AUTOCLEAR),
 			.partscan=!!(config.info.lo_flags&LO_FLAGS_PARTSCAN),
 			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO),
@@ -206,8 +255,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_CLR_FD){
 		mutex_lock_uninterruptible(&loop_lock);
-		if(!loop->used)r=ENXIO;
-		else loop->autoclear=true,r=0;
+		if(!loop->used||loop->rundown)r=ENXIO;
+		else loop->autoclear=true,loop->rundown=true,r=0;
 		mutex_unlock(&loop_lock);
 		if(!r)queue_delayed_work(system_wq,&loop_autoclear_work,1);
 		return r;
@@ -304,13 +353,15 @@ static int loop_configure_locked(unsigned index,
 	unsigned block;
 	uint64_t bytes;
 	int r;
-	if(loop->used)return EBUSY;
+	if(loop->used||loop->rundown)return EBUSY;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
+	if((r=loop_register_locked(loop)))return r;
 	loop->backing=file_ref(config->backing);
 	loop->offset=config->offset_bytes;
 	loop->bytes=bytes;
 	loop->size_limit=config->size_limit_bytes;
 	loop->block=block;
+	loop->rundown=false;
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
 	loop->direct_io=config->direct_io;
@@ -338,6 +389,7 @@ static int loop_configure_locked(unsigned index,
 
 int loop_configure(const struct loop_device_config*config,char*name,size_t name_size){
 	unsigned index;
+	int free_index;
 	int r;
 	if(!config||!config->backing)return EINVAL;
 	if(config->direct_io)return EOPNOTSUPP;
@@ -347,11 +399,12 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 	if(config->backing->type==FILE_BLOCK&&
 	   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	mutex_lock_uninterruptible(&loop_lock);
-	for(index=0;index<LOOP_LIMIT&&loops[index].used;index++);
-	if(index==LOOP_LIMIT){
+	free_index=loop_free_index_locked(true);
+	if(free_index<0){
 		mutex_unlock(&loop_lock);
-		return ENOSPC;
+		return -free_index;
 	}
+	index=(unsigned)free_index;
 	r=loop_configure_locked(index,config,name,name_size);
 	if(!r){
 		loop_object_configured(loops[index].disk.name);
@@ -372,6 +425,10 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	if(config->backing->type==FILE_BLOCK&&
 	   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	mutex_lock_uninterruptible(&loop_lock);
+	if(!loops[index].registered&&(r=loop_register_locked(loops+index))){
+		mutex_unlock(&loop_lock);
+		return r;
+	}
 	r=loop_configure_locked(index,config,name,name_size);
 	if(!r){
 		loop_object_configured(loops[index].disk.name);
@@ -395,6 +452,7 @@ static int loop_detach_locked(loop_device*loop){
 	file_unref(loop->backing);
 	loop->backing=NULL;
 	loop->used=false;
+	loop->rundown=false;
 	loop->autoclear=false;
 	loop->partscan=false;
 	loop->direct_io=false;
@@ -519,30 +577,67 @@ static void loop_release(gendisk*d){
 static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 	intn_t*result){
 	int index;
+	int64_t requested;
 	(void)fo;(void)mm;
 	if(!result)return EINVAL;
 	*result=0;
 	mutex_lock_uninterruptible(&loop_lock);
-	for(index=0;index<LOOP_LIMIT&&loops[index].used;index++);
 	switch(command){
 	case LOOP_CTL_GET_FREE:
+		index=loop_free_index_locked(true);
 		mutex_unlock(&loop_lock);
-		if(index==LOOP_LIMIT)return ENOSPC;
+		if(index<0)return -index;
 		*result=index;
 		return 0;
 	case LOOP_CTL_ADD:
+		requested=value==UINT64_MAX?-1:(int64_t)value;
+		if(requested<0){
+			if(requested!=-1){
+				mutex_unlock(&loop_lock);
+				return EINVAL;
+			}
+			index=loop_new_index_locked();
+			if(index<0){
+				mutex_unlock(&loop_lock);
+				return -index;
+			}
+		}else{
+			if((unsigned)requested>=LOOP_LIMIT){
+				mutex_unlock(&loop_lock);
+				return EINVAL;
+			}
+			if(loops[requested].registered){
+				mutex_unlock(&loop_lock);
+				return EEXIST;
+			}
+			if((index=loop_register_index_locked((unsigned)requested))){
+				mutex_unlock(&loop_lock);
+				return index;
+			}
+			index=requested;
+		}
 		mutex_unlock(&loop_lock);
-		if((int)value<0||(int)value>=LOOP_LIMIT)return EINVAL;
-		return loops[value].registered?EEXIST:ENOSPC;
+		*result=index;
+		return 0;
 	case LOOP_CTL_REMOVE:
-		if((int)value<0||(int)value>=LOOP_LIMIT){
+		if(value==UINT64_MAX||(int64_t)value<0||(unsigned)value>=LOOP_LIMIT){
 			mutex_unlock(&loop_lock);
 			return EINVAL;
 		}
-		if(loops[value].used){
+		index=(int)value;
+		if(!loops[index].registered){
+			mutex_unlock(&loop_lock);
+			return ENODEV;
+		}
+		if(loops[index].used||loops[index].rundown||loops[index].disk.openers){
 			mutex_unlock(&loop_lock);
 			return EBUSY;
 		}
+		if((index=del_disk(&loops[(int)value].disk))){
+			mutex_unlock(&loop_lock);
+			return index;
+		}
+		loops[(int)value].registered=false;
 		mutex_unlock(&loop_lock);
 		return 0;
 	default:
@@ -560,20 +655,9 @@ static void loop_init(void){
 		blk_queue_init(&loop->queue);
 		snprintf(loop->disk.name,sizeof(loop->disk.name),"loop%u",i);
 		loop->disk.dev=makedev(LOOP_MAJOR,i*256U);
-		/* add_disk requires a nonzero capacity; an unbound loop is exposed
-		 * with no media immediately after registration. */
-		loop->disk.capacity=1;
-		loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
-		loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
-		loop->disk.no_media=true;
-		loop->disk.no_partition_scan=true;
 		loop->disk.queue=&loop->queue;
 		loop->disk.ops=&loop_ops;
 		loop->disk.private=loop;
-		if(!add_disk(&loop->disk)){
-			loop->registered=true;
-			loop->disk.capacity=0;
-		}else log_warn("cannot register /dev/%s",loop->disk.name);
 	}
 	int error=devfs_register("loop-control",FILE_CHAR,makedev(10,237),0600,
 		&control_operations,NULL);

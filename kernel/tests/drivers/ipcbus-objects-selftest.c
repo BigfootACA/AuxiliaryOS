@@ -26,6 +26,8 @@
 #include<linux/i2c-dev.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/mtd.h>
+#include<kernel/task/fd.h>
+#include<linux/loop.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
@@ -33,6 +35,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/usb/usb.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
+#include"../../drivers/storage/block/loop-private.h"
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
 #include"../../kexec/linux/linux-private.h"
@@ -4611,6 +4614,78 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 	return ENOSPC;
 }
 
+static void loop_linux_ioctl_tests(file*backing){
+	file*control=NULL,*loop=NULL;
+	mm_struct*mm=NULL;
+	uintn_t address=0x5c000000U;
+	int backing_fd=-1,number=-1,added=-1;
+	intn_t result=-1;
+	char name[FILE_NAME_MAX];
+	struct loop_config config={0};
+	struct loop_info64 status={0};
+	struct loop_backing_info backing_info;
+	int r;
+	if(!backing)return;
+	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	check(!r,"open Linux loop-control device");
+	if(r)goto out;
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT,
+		"LOOP_CTL_GET_FREE returns an available index");
+	if(r||result<0||result>=LOOP_LIMIT)goto out;
+	number=(int)result;
+	snprintf(name,sizeof(name),"/dev/loop%d",number);
+	r=file_open(NULL,&loop,name,FILE_RW);
+	check(!r,"open the loop device returned by GET_FREE");
+	if(r)goto out;
+	backing_fd=fd_install(file_ref(backing),0,0);
+	check(backing_fd>=0,"install the backing FD for LOOP_CONFIGURE");
+	if(backing_fd<0)goto out;
+	mm=mm_new();
+	check(mm&&!mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0),"map loop ioctl argument memory");
+	if(!mm||mm_write_user(mm,address,&config,sizeof(config)))goto out;
+	config.fd=(uint32_t)backing_fd;
+	check(!mm_write_user(mm,address,&config,sizeof(config))&&
+		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
+		"LOOP_CONFIGURE binds the backing FD");
+	if(file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)||
+		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
+	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
+		"LOOP_GET_STATUS64 reports the configured backing");
+	status.lo_flags=LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO;
+	check(!mm_write_user(mm,address,&status,sizeof(status))&&
+		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
+		"LOOP_SET_STATUS64 ignores non-settable flags");
+	memzero(&status,sizeof(status));
+	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
+		!(status.lo_flags&(LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO)),
+		"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
+	check(!file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result),
+		"LOOP_CLR_FD starts loop rundown");
+	check(file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)==ENXIO,
+		"rundown rejects status reads");
+	file_close(loop),loop=NULL;
+	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
+		backing_info.configured)task_msleep(1);
+	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)number,NULL,&result),
+		"LOOP_CTL_REMOVE unregisters an unbound loop");
+	r=file_ioctl(control,LOOP_CTL_ADD,UINT64_MAX,NULL,&result);
+	check(!r&&(result>=0&&result<LOOP_LIMIT),
+		"LOOP_CTL_ADD(-1) creates a new loop index");
+	if(!r){
+		added=(int)result;
+		check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)added,NULL,&result),
+			"the index returned by LOOP_CTL_ADD can be removed");
+	}
+out:
+	if(loop)file_close(loop);
+	if(backing_fd>=0)fd_close(backing_fd);
+	if(mm)mm_unref(mm);
+	if(control)file_close(control);
+}
+
 static int loop_object_detach(const char*name,int64_t instance){
 	ipcbus_writer w;
 	const void*data;
@@ -4649,6 +4724,7 @@ static void ipcbus_loop_object_tests(void){
 	if(r)goto out;
 	check(!file_pwrite(backing,0,pattern,sizeof(pattern)),
 		"fill the loop backing file");
+	loop_linux_ioctl_tests(backing);
 	check(!loop_object_get(loop_object_root,"Count",&value)&&
 		ipcbus_view_int(value,&count0),
 		"loop root reports its configured count");
