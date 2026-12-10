@@ -48,6 +48,7 @@ static bool fixture_init(hdmirx_test_fixture*f){
 	f->rx.stride_y=192;
 	f->rx.stride_uv=192;
 	f->rx.frame_size=64U*64U*3U;
+	f->rx.stream_generation=1;
 	f->rx.capture=f->frame;
 	f->rx.capture_dma=0;
 	f->rx.capture_size=f->rx.frame_size;
