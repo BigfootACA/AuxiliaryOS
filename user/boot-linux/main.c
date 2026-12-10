@@ -27,9 +27,11 @@ static int boot_linux_app_e2e(void){
 	linux_boot_config_init(&config);
 	config.use_initrd=false;
 	if(linux_boot_set_paths(&config,"/nonexistent/boot-linux","",error,
-		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0)
+		sizeof(error))<0||linux_boot_run(&config,error,sizeof(error))>=0){
+		fprintf(stderr,"boot-linux app e2e: errno=%d error=%s\n",errno,error);
 		return 1;
-	if(errno!=ENOENT)return 1;
+	}
+	if(errno!=ENOENT){fprintf(stderr,"boot-linux app e2e: errno=%d error=%s\n",errno,error);return 1;}
 	(void)unlink(fifo);
 	/* The platform exposes FIFO creation through mknod. */
 	if(mknod(fifo,S_IFIFO|0600,0)<0||linux_boot_set_paths(&config,fifo,"",error,
