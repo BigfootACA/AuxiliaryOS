@@ -118,6 +118,8 @@ extern int media_device_create_session(struct media_device*dev,
 /* Device helpers, valid from the callbacks above. */
 extern void*media_session_priv(struct media_session*session);
 extern void media_session_set_priv(struct media_session*session,void*priv);
+extern void media_session_get(struct media_session*session);
+extern void media_session_put(struct media_session*session);
 extern struct media_device*media_session_device(struct media_session*session);
 extern void*media_device_priv(struct media_device*dev);
 extern const char*media_session_codec(struct media_session*session);

@@ -59,7 +59,6 @@ static void hdmirx_unplug_locked(snps_hdmirx*rx){
 	rx->tmds_clk_ratio=false;
 	memzero(&rx->timing,sizeof(rx->timing));
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
-	hdmirx_media_signal_change(rx,false);
 	(void)wait_queue_wake_all(&rx->event_wait);
 	dev_debug(rx->dev,"HDMI source removed");
 }
@@ -131,7 +130,6 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	rx->signal_dirty=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	hdmirx_dma_format_config(rx);
-	hdmirx_media_signal_change(rx,true);
 	dev_debug(
 		rx->dev,"locked %ux%u%s, %u-bit %s, %"FMT_U64" Hz",
 		timing.width,timing.height,interlaced?"i":"p",depth,
@@ -147,6 +145,7 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 int hdmirx_worker(void*argument){
 	snps_hdmirx*rx=argument;
 	bool present,old_present,plugged,locked,dirty;
+	int signal_event;
 	int r;
 	if(unlikely(!rx))return EINVAL;
 	while(!__atomic_load_n(&rx->worker_stop,__ATOMIC_ACQUIRE)){
@@ -156,6 +155,7 @@ int hdmirx_worker(void*argument){
 			continue;
 		}
 		if(mutex_lock(&rx->control_lock)!=0)break;
+		signal_event=0;
 		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 		old_present=rx->power_present;
 		rx->power_present=present;
@@ -164,7 +164,10 @@ int hdmirx_worker(void*argument){
 		dirty=rx->signal_dirty;
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		if(!present){
-			if(old_present||plugged)hdmirx_unplug_locked(rx);
+			if(old_present||plugged){
+				hdmirx_unplug_locked(rx);
+				signal_event=-1;
+			}
 		}else{
 			if(!plugged&&(r=hdmirx_plugin_locked(rx))!=0){
 				dev_warn(rx->dev,"HDMI RX initialization failed: %s",strerror(r));
@@ -174,14 +177,16 @@ int hdmirx_worker(void*argument){
 				rx->signal_locked=false;
 				rx->signal_dirty=true;
 				spinlock_unlock_irqrestore(&rx->state_lock,flags);
-					hdmirx_media_signal_change(rx,true);
+					signal_event=1;
 			}else if(dirty||!locked){
 				r=hdmirx_refresh_signal_locked(rx);
+					if(!r)signal_event=1;
 				if(r&&r!=ENOLCK&&r!=ERANGE)
 					dev_warn(rx->dev,"failed to refresh HDMI signal: %s",strerror(r));
 			}
 		}
 		mutex_unlock(&rx->control_lock);
+		if(signal_event)hdmirx_media_signal_change(rx,signal_event>0);
 		task_msleep(HDMIRX_POLL_INTERVAL_MS);
 	}
 	return 0;
@@ -249,4 +254,3 @@ int hdmirx_initial_hw_setup(snps_hdmirx*rx){
 	hdmirx_cec_quiet(rx);
 	return 0;
 }
-

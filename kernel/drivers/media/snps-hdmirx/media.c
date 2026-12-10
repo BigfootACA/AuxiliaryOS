@@ -1,11 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include"snps-hdmirx.h"
 
+/*
+ * Lock order is session->lock, then control_lock, then state_lock.  The
+ * receiver worker releases control_lock before publishing media events, so
+ * event delivery never inverts this order.
+ */
+
 typedef struct hdmirx_media_session{
 	bool configured;
 	uint32_t width,height;
 	unsigned format;
 	uint64_t sequence,generation;
+	bool dma_error_reported;
 }hdmirx_media_session;
 
 static const char*const hdmirx_profiles[]={"hdmi",NULL};
@@ -13,8 +20,8 @@ static const char*const hdmirx_coded[]={"raw",NULL};
 static const char*const hdmirx_modifiers[]={"linear",NULL};
 static const media_caps_raw hdmirx_raw[]={
 	{.fourcc="RGB3",.modifiers=hdmirx_modifiers},
-	{.fourcc="YUYV",.modifiers=hdmirx_modifiers},
-	{.fourcc="Y444",.modifiers=hdmirx_modifiers},
+	{.fourcc="NV16",.modifiers=hdmirx_modifiers},
+	{.fourcc="NV24",.modifiers=hdmirx_modifiers},
 	{.fourcc="NV12",.modifiers=hdmirx_modifiers},
 };
 static const char*const hdmirx_features[]={
@@ -39,8 +46,8 @@ static const media_device_info hdmirx_info={
 
 static const char*hdmirx_fourcc(unsigned format){
 	switch(format){
-		case HDMIRX_PIXEL_FORMAT_YUV422:return "YUYV";
-		case HDMIRX_PIXEL_FORMAT_YUV444:return "Y444";
+		case HDMIRX_PIXEL_FORMAT_YUV422:return "NV16";
+		case HDMIRX_PIXEL_FORMAT_YUV444:return "NV24";
 		case HDMIRX_PIXEL_FORMAT_YUV420:return "NV12";
 		case HDMIRX_PIXEL_FORMAT_RGB888:default:return "RGB3";
 	}
@@ -49,8 +56,8 @@ static const char*hdmirx_fourcc(unsigned format){
 static int hdmirx_format_for(const char*fourcc,unsigned*format){
 	if(!fourcc||!format)return EINVAL;
 	if(!strcmp(fourcc,"RGB3")) *format=HDMIRX_PIXEL_FORMAT_RGB888;
-	else if(!strcmp(fourcc,"YUYV")) *format=HDMIRX_PIXEL_FORMAT_YUV422;
-	else if(!strcmp(fourcc,"Y444")) *format=HDMIRX_PIXEL_FORMAT_YUV444;
+	else if(!strcmp(fourcc,"NV16")) *format=HDMIRX_PIXEL_FORMAT_YUV422;
+	else if(!strcmp(fourcc,"NV24")) *format=HDMIRX_PIXEL_FORMAT_YUV444;
 	else if(!strcmp(fourcc,"NV12")) *format=HDMIRX_PIXEL_FORMAT_YUV420;
 	else return EINVAL;
 	return 0;
@@ -63,6 +70,7 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	hdmirx_edid edid={0};
 	hdmirx_timing timing;
 	unsigned format,depth,stride_y,stride_uv,y_size,uv_offset,frame_size;
+	unsigned current_format;
 	bool interlaced,hdmi_mode;
 	int64_t width=0,height=0;
 	int r;
@@ -88,6 +96,7 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	}
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	timing=rx->timing;
+	current_format=rx->pixel_format;
 	format= format_name?format:rx->pixel_format;
 	depth=rx->color_depth;
 	interlaced=rx->interlaced;
@@ -103,7 +112,7 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	if(height_view.at&&!ipcbus_view_int(height_view,&height))return EINVAL;
 	if((width&&width!=(int64_t)timing.width)||
 	   (height&&height!=(int64_t)timing.height))return EINVAL;
-	if(format!=rx->pixel_format)return EINVAL;
+	if(format!=current_format)return EINVAL;
 	if((r=hdmirx_frame_layout(format,&timing,&stride_y,&stride_uv,
 		&y_size,&uv_offset,&frame_size))!=0)return r;
 	if(edid.blocks){
@@ -124,7 +133,9 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	state->sequence=rx->sequence;
 	state->generation=rx->stream_generation;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	mutex_lock_uninterruptible(&rx->control_lock);
 	rx->media_session=session;
+	mutex_unlock(&rx->control_lock);
 	(void)depth;
 	(void)interlaced;
 	(void)hdmi_mode;
@@ -199,7 +210,14 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 		bool streaming=rx->streaming;
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		if(failed){
-			media_session_fail(session,EIO);
+			bool report=false;
+			mutex_lock_uninterruptible(&rx->control_lock);
+			if(!state->dma_error_reported){
+				state->dma_error_reported=true;
+				report=true;
+			}
+			mutex_unlock(&rx->control_lock);
+			if(report)media_session_fail(session,EIO);
 			return EIO;
 		}
 		if(!streaming)return ENOLINK;
@@ -232,9 +250,11 @@ static void hdmirx_media_flush(media_session*session){
 
 static void hdmirx_media_close(media_session*session){
 	snps_hdmirx*rx=media_device_priv(media_session_device(session));
-	hdmirx_media_session*state=media_session_priv(session);
+	hdmirx_media_session*state;
 	if(!rx)return;
 	hdmirx_media_flush(session);
+	mutex_lock_uninterruptible(&rx->control_lock);
+	state=media_session_priv(session);
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(rx->stream_owner==session)rx->stream_owner=NULL;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
@@ -243,6 +263,7 @@ static void hdmirx_media_close(media_session*session){
 		media_session_set_priv(session,NULL);
 		free(state);
 	}
+	mutex_unlock(&rx->control_lock);
 }
 
 static const media_device_ops hdmirx_media_ops={
@@ -273,29 +294,37 @@ void hdmirx_media_unregister(snps_hdmirx*rx){
 
 void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	media_session*session;
+	hdmirx_media_session snapshot={0};
+	bool dma_error=false,report_error=false;
 	if(!rx)return;
+	mutex_lock_uninterruptible(&rx->control_lock);
 	session=rx->media_session;
 	if(session){
+		media_session_get(session);
 		hdmirx_media_session*state=media_session_priv(session);
+		if(state)snapshot=*state;
 		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
-		bool dma_error=rx->dma_error_latched;
-		spinlock_unlock_irqrestore(&rx->state_lock,flags);
-		if(dma_error){
-			media_session_fail(session,EIO);
-			return;
+		dma_error=rx->dma_error_latched;
+		if(dma_error&&state&&!state->dma_error_reported){
+			state->dma_error_reported=true;
+			report_error=true;
 		}
-		if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
-		else if(state&&state->configured){
-			flags=spinlock_lock_irqsave(&rx->state_lock);
-			bool changed=state->width!=rx->timing.width||
-				state->height!=rx->timing.height||state->format!=rx->pixel_format;
-			state->width=rx->timing.width;
-			state->height=rx->timing.height;
-			state->format=rx->pixel_format;
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	}
+	mutex_unlock(&rx->control_lock);
+	if(session){
+		if(report_error){
+			media_session_fail(session,EIO);
+		}else if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
+		else if(snapshot.configured){
+			uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+			bool changed=snapshot.width!=rx->timing.width||
+				snapshot.height!=rx->timing.height||snapshot.format!=rx->pixel_format;
+			uint32_t width=rx->timing.width,height=rx->timing.height;
 			spinlock_unlock_irqrestore(&rx->state_lock,flags);
-			if(changed)media_session_source_change(session,rx->timing.width,
-				rx->timing.height,1);
+			if(changed)media_session_source_change(session,width,height,1);
 			else media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
 		}
+		media_session_put(session);
 	}
 }

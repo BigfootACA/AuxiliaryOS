@@ -201,6 +201,91 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 	return !r;
 }
 
+typedef struct hdmirx_race_context{
+	snps_hdmirx*rx;
+	media_session*session;
+	completion ready;
+	int result;
+}hdmirx_race_context;
+
+static int configure_generation(media_session*session){
+	static uint8_t reply[128];
+	ipcbus_writer writer;
+	const void*data;
+	size_t len=0,reply_len=0;
+	int32_t status=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,media_session_generation(session));
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_writer_finish(&writer,&data,&len);
+	if(!r)r=ipcbus_kconn_call(NULL,session->path,"Configure",data,len,
+		reply,sizeof(reply),&reply_len,&status,0);
+	ipcbus_writer_fini(&writer);
+	return r?:status;
+}
+
+static int configure_race_worker(void*argument){
+	hdmirx_race_context*context=argument;
+	complete(&context->ready);
+	task_msleep(1);
+	context->result=configure_generation(context->session);
+	return 0;
+}
+
+static int signal_race_worker(void*argument){
+	hdmirx_race_context*context=argument;
+	complete(&context->ready);
+	for(unsigned i=0;i<64;i++)
+		hdmirx_media_signal_change(context->rx,true);
+	return 0;
+}
+
+static void test_media_lock_races(hdmirx_test_fixture*f,media_session*session){
+	hdmirx_race_context context={.rx=&f->rx,.session=session};
+	completion_init(&context.ready,"hdmirx-configure-race");
+	for(unsigned i=0;i<8;i++){
+		task*worker;
+		uintn_t flags=spinlock_lock_irqsave(&f->rx.state_lock);
+		f->rx.streaming=false;
+		f->rx.stream_owner=NULL;
+		spinlock_unlock_irqrestore(&f->rx.state_lock,flags);
+		check(!media_session_source_change(session,64,64,1),
+			"prepare a media reconfiguration before a hotplug race");
+		completion_reinit(&context.ready);
+		context.result=EIO;
+		worker=task_create_kernel_ex("hdmirx-configure-race",
+			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
+		if(!worker){
+			check(false,"start the Configure/hotplug race worker");
+			continue;
+		}
+		check(!selftest_wait_completion(&context.ready),
+			"start Configure before racing hotplug notification");
+		hdmirx_media_signal_change(&f->rx,true);
+		check(!task_join(worker,NULL)&&
+			(context.result==0||context.result==EINVAL),
+			"Configure and hotplug complete without a lock inversion");
+	}
+	completion_reinit(&context.ready);
+	task*worker=task_create_kernel_ex("hdmirx-close-race",
+		signal_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){
+		check(false,"start the close/source-change race worker");
+		return;
+	}
+	check(!selftest_wait_completion(&context.ready),
+		"start source changes before closing the media session");
+	static uint8_t reply[64];
+	size_t reply_len=0;
+	int32_t status=0;
+	int r=ipcbus_kconn_call(NULL,session->path,"Close",NULL,0,reply,
+		sizeof(reply),&reply_len,&status,0);
+	check(!r&&!status&&!task_join(worker,NULL),
+		"close and source-change complete without use-after-free");
+}
+
 static void test_media_session(void){
 	hdmirx_test_fixture f;
 	media_session*session=NULL;
@@ -241,11 +326,7 @@ static void test_media_session(void){
 		check(pop_cqe(session,&unplug)&&unplug.flags==AUX_CQE_EVENT&&
 			AUX_MEDIA_EVENT_CODE(unplug.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
 			"publish a source change when the input is unplugged");
-		static uint8_t reply[64];
-		size_t reply_len=0;
-		int32_t status=0;
-		(void)ipcbus_kconn_call(NULL,session->path,"Close",NULL,0,reply,
-			sizeof(reply),&reply_len,&status,0);
+		test_media_lock_races(&f,session);
 	}
 	if(slot)file_unref(slot);
 	if(ring)file_unref(ring);

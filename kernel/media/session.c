@@ -107,6 +107,10 @@ static void session_get(media_session*session){
 	__atomic_add_fetch(&session->refs,1,__ATOMIC_RELAXED);
 }
 
+void media_session_get(media_session*session){
+	if(session)session_get(session);
+}
+
 void media_session_put(media_session*session){
 	if(!session)return;
 	unsigned refs=__atomic_sub_fetch(&session->refs,1,__ATOMIC_ACQ_REL);
