@@ -12,10 +12,14 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<grp.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<sys/socket.h>
+#include<sys/uio.h>
 #include<unistd.h>
 #include<sys/wait.h>
 
@@ -59,6 +63,81 @@ static int32_t bootmgrd_reply_error(ipcbus_call*call,int error){
 	return -error;
 }
 
+static int bootmgrd_open_client_files(
+	const ipcbus_message*message,const linux_boot_config*config,int files[3]
+){
+	typedef struct bootmgrd_file_packet{int error,count;}bootmgrd_file_packet;
+	bootmgrd_file_packet packet={.error=EIO};
+	int channel[2],status;
+	pid_t child;
+	if(!message||!config){errno=EINVAL;return -1;}
+	for(size_t index=0;index<3;index++)files[index]=-1;
+	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,channel)<0)return -1;
+	if((child=fork())<0){
+		int saved=errno;
+		close(channel[0]);close(channel[1]);errno=saved;return -1;
+	}
+	if(!child){
+		int opened[3]={-1,-1,-1};
+		bool ok=true;
+		struct msghdr packet_message={0};
+		struct iovec iov={.iov_base=&packet,.iov_len=sizeof(packet)};
+		char control[CMSG_SPACE(sizeof(opened))];
+		close(channel[0]);
+		if(setgroups(message->ngroups,message->groups)<0||
+			setresgid(message->gid,message->gid,message->gid)<0||
+			setresuid(message->uid,message->uid,message->uid)<0)ok=false;
+		if(ok&&(opened[0]=open(config->kernel,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW))<0)ok=false;
+		if(ok&&config->use_initrd&&(opened[1]=open(config->initrd,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW))<0)ok=false;
+		if(ok&&config->use_dtb&&(opened[2]=open(config->dtb,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW))<0)ok=false;
+		for(size_t index=0;ok&&index<3;index++)if(opened[index]>=0){
+			struct stat statbuf;
+			if(fstat(opened[index],&statbuf)<0||!S_ISREG(statbuf.st_mode)){
+				errno=EINVAL;ok=false;
+			}
+		}
+		packet.error=ok?0:errno;
+		packet.count=ok?1+(config->use_initrd?1:0)+(config->use_dtb?1:0):0;
+		packet_message.msg_iov=&iov;packet_message.msg_iovlen=1;
+		if(ok){
+			memset(control,0,sizeof(control));
+			packet_message.msg_control=control;
+			packet_message.msg_controllen=CMSG_SPACE(sizeof(opened));
+			struct cmsghdr*header=CMSG_FIRSTHDR(&packet_message);
+			header->cmsg_level=SOL_SOCKET;header->cmsg_type=SCM_RIGHTS;
+			header->cmsg_len=CMSG_LEN(sizeof(opened));
+			memcpy(CMSG_DATA(header),opened,sizeof(opened));
+		}
+		(void)sendmsg(channel[1],&packet_message,MSG_NOSIGNAL);
+		for(size_t index=0;index<3;index++)if(opened[index]>=0)close(opened[index]);
+		_exit(ok?0:1);
+	}
+	close(channel[1]);
+	{
+		struct msghdr message={0};
+		struct iovec iov={.iov_base=&packet,.iov_len=sizeof(packet)};
+		char control[CMSG_SPACE(sizeof(files[0])*3)]={0};
+		message.msg_iov=&iov;message.msg_iovlen=1;
+		message.msg_control=control;message.msg_controllen=sizeof(control);
+		if(recvmsg(channel[0],&message,MSG_CMSG_CLOEXEC)!=(ssize_t)sizeof(packet))
+			packet.error=EIO;
+		if(!packet.error){
+			struct cmsghdr*header=CMSG_FIRSTHDR(&message);
+			if(!header||header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS||
+				header->cmsg_len<CMSG_LEN(sizeof(files[0])*3))packet.error=EIO;
+			else memcpy(files,CMSG_DATA(header),sizeof(files[0])*3);
+		}
+	}
+	close(channel[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	if(!WIFEXITED(status)||WEXITSTATUS(status)||packet.error){
+		for(size_t index=0;index<3;index++)if(files[index]>=0)close(files[index]);
+		errno=packet.error?:EACCES;
+		return -1;
+	}
+	return 0;
+}
+
 static int bootmgrd_publish(bootmgrd*state){
 	ipcbus_writer writer;
 	int result;
@@ -73,9 +152,13 @@ static int bootmgrd_publish(bootmgrd*state){
 	return result<0?-1:0;
 }
 
-static int bootmgrd_restrict(int handle,mode_t mode){
-	if(ipcbus_chown(handle,(uid_t)-1,BOOTMGRD_BOOT_GID)<0)return -1;
+static int bootmgrd_restrict_group(int handle,mode_t mode,gid_t gid){
+	if(ipcbus_chown(handle,(uid_t)-1,gid)<0)return -1;
 	return ipcbus_chmod(handle,mode);
+}
+
+static int bootmgrd_restrict(int handle,mode_t mode){
+	return bootmgrd_restrict_group(handle,mode,BOOTMGRD_BOOT_GID);
 }
 
 /* The EFI runtimes bootmgrd may use, empty when the boot did not come from EFI. */
@@ -221,10 +304,11 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 	bootmgrd*state=userdata;
 	linux_boot_config config;
 	char error[LINUX_BOOT_ERROR_MAX];
+	int files[3]={-1,-1,-1};
 	ipcbus_view value=message->value;
 	const char*kernel,*initrd,*dtb,*commandline;
 	if(ipcbus_call_authorized(call)<0||
-		!ipcbus_peer_in_group(message,BOOTMGRD_BOOT_GID))
+		!ipcbus_peer_in_group(message,BOOTMGRD_KEXEC_GID))
 		return bootmgrd_reply_error(call,EACCES);
 	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
 	kernel=ipcbus_view_string(ipcbus_view_get(value,"kernel"),NULL);
@@ -238,7 +322,9 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 		linux_boot_set_paths(&config,kernel,initrd,error,sizeof(error))<0||
 		linux_boot_set_dtb(&config,dtb,error,sizeof(error))<0||
 		linux_boot_set_commandline(&config,commandline,error,sizeof(error))<0||
-		linux_boot_run(&config,error,sizeof(error))<0)
+		linux_boot_validate(&config,error,sizeof(error))<0||
+		bootmgrd_open_client_files(message,&config,files)<0||
+		linux_boot_run_fds(&config,files[0],files[1],files[2],error,sizeof(error))<0)
 		return bootmgrd_reply_error(call,errno?:EINVAL);
 	(void)bus;
 	return 0;
@@ -383,7 +469,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	if(ipcbus_set_policy(state->bus,state->path,0,-1)<0)goto fail;
 	/* Only the boot menu group may start an image; anyone may ask for a scan. */
 	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
-		bootmgrd_restrict(method,0710)<0||
+		bootmgrd_restrict_group(method,0710,BOOTMGRD_KEXEC_GID)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"BootLinux",bootmgrd_on_boot_linux,state
 		))<0||

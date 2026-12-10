@@ -346,7 +346,7 @@ static void test_run_guards(void){
 			if(seteuid(65534)<0)_exit(2);
 			int denied=linux_boot_run(&config,error,sizeof(error))<0&&
 				errno==EACCES&&
-					!strcmp(error,"Boot group permission is required to boot Linux");
+				!strcmp(error,"Kexec group permission is required to boot Linux");
 			_exit(denied?0:1);
 		}
 		int status=0;

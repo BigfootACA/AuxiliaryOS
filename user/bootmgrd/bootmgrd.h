@@ -18,6 +18,7 @@
 #define BOOTMGRD_DEVICES_NAME "Blocks"
 /* The group allowed to choose the next image and read boot variables. */
 #define BOOTMGRD_BOOT_GID AUX_EFI_BOOT_GID
+#define BOOTMGRD_KEXEC_GID 1014U
 
 typedef struct bootmgrd_dma_survey{
 	size_t stores;

@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<aux/permissions.h>
 
 #define LINUX_BOOT_PATH_MAX 512U
 #define LINUX_BOOT_CMDLINE_MAX 1024U
@@ -45,7 +46,11 @@ extern int linux_boot_set_commandline(
 );
 /* Loads the image and, only when the configuration is valid, performs the boot. */
 extern int linux_boot_run(const linux_boot_config*config,char*error,size_t length);
-/* Root or the boot group is checked before any file or kexec operation. */
+extern int linux_boot_run_fds(
+	const linux_boot_config*config,int kernel_fd,int initrd_fd,int dtb_fd,
+	char*error,size_t length
+);
+/* Root or the kexec group is checked before any file or kexec operation. */
 extern int linux_boot_privilege(char*error,size_t length);
 
 #endif

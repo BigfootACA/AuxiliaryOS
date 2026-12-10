@@ -35,6 +35,7 @@
 #define CLIPBOARD_CONFIG_GROUP (UINT32_C(1)<<12)
 #define LOG_VIEWER_CONFIG_GROUP (UINT32_C(1)<<13)
 #define TERMINAL_CONFIG_GROUP (UINT32_C(1)<<14)
+#define KEXEC_GROUP (UINT32_C(1)<<15)
 #define PROBE_PATH "/test/desktop-shell-principal"
 
 static unsigned failures;
@@ -58,6 +59,39 @@ static int write_file(const char*path,const char*text){
 }
 
 #define APP_E2E_BACKLIGHT "/tmp/app-e2e-backlight"
+#define APP_E2E_DVFS_ROOT "/test/app-e2e/cpufreq"
+
+static int app_e2e_dvfs_setup(int bus){
+	ipcbus_value*value;
+	int property;
+	value=ipcbus_value_string("performance");
+	property=ipcbus_create_property(bus,APP_E2E_DVFS_ROOT "/policy0",
+		"Governor",0,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(property<0||ipcbus_chown(property,(uid_t)-1,AUX_DVFS_GID)<0||
+		ipcbus_chmod(property,0664)<0)return -1;
+	value=ipcbus_value_string("performance powersave schedutil");
+	property=ipcbus_create_property(bus,APP_E2E_DVFS_ROOT "/policy0",
+		"AvailableGovernors",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(property<0)return -1;
+	value=ipcbus_value_int(300000);
+	property=ipcbus_create_property(bus,APP_E2E_DVFS_ROOT "/policy0",
+		"MinFreq",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(property<0)return -1;
+	value=ipcbus_value_int(2400000);
+	property=ipcbus_create_property(bus,APP_E2E_DVFS_ROOT "/policy0",
+		"MaxFreq",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(property<0)return -1;
+	value=ipcbus_value_int(1200000);
+	property=ipcbus_create_property(bus,APP_E2E_DVFS_ROOT "/policy0",
+		"CurFreq",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(property<0)return -1;
+	return 0;
+}
 
 static int app_e2e_backlight_setup(void){
 	char panel[128],maximum[160],brightness[160];
@@ -375,7 +409,7 @@ static void test_shipped_entries(void){
 		{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP},
 		{"clipboard",0,CLIPBOARD_CONFIG_GROUP},
 		{"bootmenu",0,UINT32_C(1)},
-		{"boot-linux",0,UINT32_C(1)},
+		{"boot-linux",0,KEXEC_GROUP},
 		{"uefi-dxe-load",0,EFI_EXEC_GROUP},
 		{"mount-manager",0,UINT32_C(1)<<4},
 		{"busmgr",0,BUS_CONTROL_GROUP},
@@ -409,6 +443,38 @@ static void test_shipped_entries(void){
 			check(!apps.items[i].capabilities&&!apps.items[i].groups,
 				"non-system entries receive no privileged grants");
 	desktop_shell_launcher_apps_clear(&apps);
+}
+
+static int app_e2e_boot_group_denied(void){
+	pid_t child=fork();
+	int status=0;
+	if(child==0){
+		ipcbus_value*args=ipcbus_value_map();
+		ipcbus_result reply={0};
+		int bus,result=-1;
+		if(desktop_shell_app_principal(0,BOOT_GROUP)<0||!args||
+			ipcbus_value_set(args,"kernel",ipcbus_value_string(
+				"/tmp/boot-linux-e2e-kernel"))<0||
+			ipcbus_value_set(args,"initrd",ipcbus_value_string(
+				"/tmp/boot-linux-e2e-initrd"))<0||
+			ipcbus_value_set(args,"dtb",ipcbus_value_string(
+				"/tmp/boot-linux-e2e.dtb"))<0||
+			ipcbus_value_set(args,"commandline",ipcbus_value_string(
+				"init=/bin/sh"))<0||
+			ipcbus_value_set(args,"use_initrd",ipcbus_value_bool(true))<0||
+			ipcbus_value_set(args,"use_dtb",ipcbus_value_bool(true))<0||
+			(bus=ipcbus_create())<0)goto done;
+		if(ipcbus_call_method(bus,"/system/bootmgr","BootLinux",args,&reply)<0)
+			result=-errno;
+		else result=reply.status;
+		ipcbus_result_release(bus,&reply);
+		ipcbus_destroy(bus);
+	done:
+		ipcbus_value_free(args);
+		_exit(result==-EACCES?0:1);
+	}
+	if(child<=0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return 1;
+	return WEXITSTATUS(status);
 }
 
 static void test_real_apps(void){
@@ -445,21 +511,32 @@ static void test_real_apps(void){
 			"netd leaves config-read metadata on the network tree");
 		if(bus>=0)ipcbus_destroy(bus);
 	}
-	check(app_e2e_terminal_without_caps()==0,
-		"a non-shell uid cannot gain terminal capabilities by exec");
-	for(size_t i=0;i<sizeof(apps)/sizeof(*apps);i++){
-		int status=0;
-		pid_t child=fork();
-		if(child==0){
-			char*const args[]={"desktop-shell","--test-launch",
-				(char*)apps[i].path,NULL};
-			execv("/kifs/bin/desktop-shell",args);_exit(126);
+	{
+		int bus=ipcbus_create();
+		check(bus>=0&&app_e2e_dvfs_setup(bus)==0&&
+			!setenv("AUXILIARYOS_APP_E2E_DVFS_ROOT",APP_E2E_DVFS_ROOT,1),
+			"publish a writable DVFS fixture for the Settings operation");
+		if(bus<0||failures){if(bus>=0)ipcbus_destroy(bus);return;}
+		check(app_e2e_terminal_without_caps()==0,
+			"a non-shell uid cannot gain terminal capabilities by exec");
+		check(app_e2e_boot_group_denied()==0,
+			"the boot group cannot invoke arbitrary BootLinux paths");
+		for(size_t i=0;i<sizeof(apps)/sizeof(*apps);i++){
+			int status=0;
+			pid_t child=fork();
+			if(child==0){
+				char*const args[]={"desktop-shell","--test-launch",
+					(char*)apps[i].path,NULL};
+				execv("/kifs/bin/desktop-shell",args);_exit(126);
+			}
+			check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+				WEXITSTATUS(status)==0,
+				"a shipped app completes its privileged operation through desktop-shell");
+			if(child<=0||!WIFEXITED(status)||WEXITSTATUS(status))
+				printf("desktop app e2e failed: %s\n",apps[i].id);
 		}
-		check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
-			WEXITSTATUS(status)==0,
-			"a shipped app completes its privileged operation through desktop-shell");
-		if(child<=0||!WIFEXITED(status)||WEXITSTATUS(status))
-			printf("desktop app e2e failed: %s\n",apps[i].id);
+		(void)unsetenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
+		ipcbus_destroy(bus);
 	}
 	(void)unsetenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");
 	app_e2e_backlight_cleanup();

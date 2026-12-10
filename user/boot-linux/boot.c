@@ -282,14 +282,67 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	return 0;
 }
 
+static int linux_boot_copy_fd(int source,char*path,size_t size){
+	char template[]="/run/bootmgrd-kexec-XXXXXX";
+	char buffer[2048];
+	int target;
+	if(source<0||!path||size<sizeof(template)){errno=EINVAL;return -1;}
+	if((target=mkstemp(template))<0)return -1;
+	for(;;){
+		ssize_t count=read(source,buffer,sizeof(buffer));
+		if(count<0){if(errno==EINTR)continue;goto fail;}
+		if(!count)break;
+		for(ssize_t done=0;done<count;){
+			ssize_t written=write(target,buffer+done,(size_t)(count-done));
+			if(written<0){if(errno==EINTR)continue;goto fail;}
+			done+=written;
+		}
+	}
+	if(close(target)<0){unlink(template);return -1;}
+	strlcpy(path,template,size);
+	return 0;
+fail:
+	{int saved=errno;close(target);unlink(template);errno=saved;}
+	return -1;
+}
+
+int linux_boot_run_fds(
+	const linux_boot_config*config,int kernel_fd,int initrd_fd,int dtb_fd,
+	char*error,size_t length
+){
+	linux_boot_config copy;
+	char kernel[64]={0},initrd[64]={0},dtb[64]={0};
+	int result,saved;
+	if(!config||kernel_fd<0){errno=EINVAL;return -1;}
+	copy=*config;
+	if(linux_boot_copy_fd(kernel_fd,kernel,sizeof(kernel))<0)goto fail;
+	if(copy.use_initrd&&linux_boot_copy_fd(initrd_fd,initrd,sizeof(initrd))<0)goto fail;
+	if(copy.use_dtb&&linux_boot_copy_fd(dtb_fd,dtb,sizeof(dtb))<0)goto fail;
+	strlcpy(copy.kernel,kernel,sizeof(copy.kernel));
+	if(copy.use_initrd)strlcpy(copy.initrd,initrd,sizeof(copy.initrd));
+	if(copy.use_dtb)strlcpy(copy.dtb,dtb,sizeof(copy.dtb));
+	result=linux_boot_run(&copy,error,length);
+	saved=errno;
+	unlink(kernel);unlink(initrd);unlink(dtb);
+	close(kernel_fd);if(initrd_fd>=0)close(initrd_fd);if(dtb_fd>=0)close(dtb_fd);
+	errno=saved;
+	return result;
+fail:
+	saved=errno;
+	unlink(kernel);unlink(initrd);unlink(dtb);
+	close(kernel_fd);if(initrd_fd>=0)close(initrd_fd);if(dtb_fd>=0)close(dtb_fd);
+	errno=saved;
+	return -1;
+}
+
 int linux_boot_privilege(char*error,size_t length){
 	gid_t groups[32];
 	int count;
-	if(geteuid()==0||getgid()==AUX_EFI_BOOT_GID)return 0;
+	if(geteuid()==0||getgid()==AUX_KEXEC_GID)return 0;
 	count=getgroups((int)(sizeof(groups)/sizeof(*groups)),groups);
 	if(count>=0)for(int index=0;index<count;index++)
-		if(groups[index]==AUX_EFI_BOOT_GID)return 0;
+		if(groups[index]==AUX_KEXEC_GID)return 0;
 	errno=EACCES;
-	set_error(error,length,"Boot group permission is required to boot Linux");
+	set_error(error,length,"Kexec group permission is required to boot Linux");
 	return -1;
 }
