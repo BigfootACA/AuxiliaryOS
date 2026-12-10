@@ -15003,8 +15003,11 @@ static intn_t dropbox_start_service(const char*log_path){
 
 static void dropbox_ready_event_callback(int bus,int sub,
 	const ipcbus_message*message,void*userdata){
+	ipcbus_view value=message->value;
+	bool ready;
 	(void)bus;(void)sub;
-	if(message->type==IPCBUS_MSG_EVENT)
+	if(message->type==IPCBUS_MSG_EVENT&&
+	   ipcbus_view_bool(ipcbus_view_get(value,"ready"),&ready)&&ready)
 		*(bool*)userdata=true;
 }
 
@@ -15012,6 +15015,22 @@ static bool dropbox_wait_ready_event(int bus,bool*seen){
 	for(unsigned attempt=0;attempt<50&&!*seen;attempt++)
 		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)return false;
 	return *seen;
+}
+
+static void dropbox_release_event_callback(int bus,int sub,
+	const ipcbus_message*message,void*userdata){
+	ipcbus_view value=message->value;
+	bool ready;
+	(void)bus;(void)sub;
+	if(message->type==IPCBUS_MSG_EVENT&&
+	   ipcbus_view_bool(ipcbus_view_get(value,"ready"),&ready)&&!ready)
+		*(bool*)userdata=true;
+}
+
+static bool dropbox_wait_storage_release(int bus,bool*released){
+	for(unsigned attempt=0;attempt<300&&!*released;attempt++)
+		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)return false;
+	return *released;
 }
 
 static bool dropbox_service_ready(intn_t pid,const char*log_path){
@@ -15029,43 +15048,48 @@ static bool dropbox_service_ready(intn_t pid,const char*log_path){
 static bool dropbox_stop_managed_service(void)
 {
 	static char unit_status[1024],gate_status[1024];
-	static const char stop_command[] =
-		"esysctl stop dropbox >/dev/null 2>&1 || true; "
-		"esysctl stop daemon >/dev/null 2>&1 || true; "
-		"esysctl stop dropbox-storage-ready >/dev/null 2>&1 || true";
 	static const char status_command[] =
 		"esysctl status dropbox > /tmp/ktest-dropbox-root/unit-status; "
 		"esysctl status dropbox-storage-ready > "
 		"/tmp/ktest-dropbox-root/gate-status";
-	for (unsigned int restart = 0; restart < 5; restart++) {
-		if (dropbox_shell_as_timeout(0, stop_command, 10000) != 0)
-			return false;
-		for (unsigned int attempt = 0; attempt < 50; attempt++) {
-			if (dropbox_shell_as_timeout(0, status_command, 10000) == 0 &&
-			    dropbox_read("/tmp/ktest-dropbox-root/unit-status", unit_status,
-				    sizeof(unit_status)) > 0 &&
-			    strstr(unit_status, "status: stopped") &&
-			    !strstr(unit_status, "main-pid:") &&
-			    !strstr(unit_status, "restarting") &&
-			    dropbox_read("/tmp/ktest-dropbox-root/gate-status", gate_status,
-				    sizeof(gate_status)) > 0 &&
-			    strstr(gate_status, "status: stopped")) {
-				usleep(2500000);
-				if (dropbox_shell_as_timeout(0, status_command, 10000) == 0 &&
-				    dropbox_read("/tmp/ktest-dropbox-root/unit-status", unit_status,
-					    sizeof(unit_status)) > 0 &&
-				    strstr(unit_status, "status: stopped") &&
-				    !strstr(unit_status, "main-pid:") &&
-				    !strstr(unit_status, "restarting") &&
-				    dropbox_read("/tmp/ktest-dropbox-root/gate-status", gate_status,
-					    sizeof(gate_status)) > 0 &&
-				    strstr(gate_status, "status: stopped"))
-					return true;
-				break;
-			}
-			usleep(100000);
-		}
+	static const char stop_command[] =
+		"esysctl stop dropbox >/dev/null 2>&1 || true; "
+		"esysctl stop daemon >/dev/null 2>&1 || true; "
+		"esysctl stop dropbox-storage-ready >/dev/null 2>&1 || true";
+	int bus=-1,sub=-1;
+	bool service_running=false,released=false,result=false;
+	if (dropbox_shell_as_timeout(0, status_command, 10000) == 0 &&
+	    dropbox_read("/tmp/ktest-dropbox-root/unit-status", unit_status,
+		    sizeof(unit_status)) > 0 && strstr(unit_status, "main-pid:"))
+		service_running=true;
+	if(service_running){
+		bus=ipcbus_create();
+		if(bus<0)goto out;
+		sub=ipcbus_subscribe(bus,DROPBOX_KERNEL_PATH,DROPBOX_READY_CHANNEL,
+			dropbox_release_event_callback,&released);
+		if(sub<0)goto out;
 	}
+	if (dropbox_shell_as_timeout(0, stop_command, 10000) != 0)
+		goto out;
+	for (unsigned int attempt = 0; attempt < 50; attempt++) {
+		if (dropbox_shell_as_timeout(0, status_command, 10000) == 0 &&
+		    dropbox_read("/tmp/ktest-dropbox-root/unit-status", unit_status,
+			    sizeof(unit_status)) > 0 &&
+		    strstr(unit_status, "status: stopped") &&
+		    !strstr(unit_status, "main-pid:") &&
+		    !strstr(unit_status, "restarting") &&
+		    dropbox_read("/tmp/ktest-dropbox-root/gate-status", gate_status,
+			    sizeof(gate_status)) > 0 &&
+		    strstr(gate_status, "status: stopped")) {
+			result=!service_running||dropbox_wait_storage_release(bus,&released);
+			break;
+		}
+		usleep(100000);
+	}
+	out:
+	if(sub>=0)ipcbus_close(sub);
+	if(bus>=0)ipcbus_destroy(bus);
+	if(result)return true;
 	if (*unit_status)
 		printf("dropbox managed service did not stay stopped: %s\n", unit_status);
 	return false;
@@ -15247,18 +15271,6 @@ static bool dropbox_wait_service_list(char *list, size_t size,
 		usleep(250000);
 	}
 	return false;
-}
-
-static bool dropbox_submit_retry(const char *type, const char *source)
-{
-	static char command[512];
-	if (snprintf(command, sizeof(command),
-		"for attempt in 1 2 3 4 5; do "
-		"dropbox --submit --type %s --source %s && exit 0; "
-		"sleep 1; done; exit 1", type, source) >=
-		(int)sizeof(command))
-		return false;
-	return dropbox_shell_as_timeout(0, command, 30000) == 0;
 }
 
 static int dropbox_read(const char*path,char*data,size_t size){
@@ -15466,15 +15478,7 @@ static bool dropbox_service_end_to_end(void){
 	stage=1;
 	fprintf(stderr,"dropbox e2e: start service\n");
 	service=dropbox_start_service(log_path);
-	if(service<=0)goto out;
-	if(!dropbox_service_ready(service,log_path)){
-		(void)dropbox_stop_service(service,log_path);
-		service=-1;
-		if(!dropbox_stop_managed_service())goto out;
-		usleep(10000000);
-		service=dropbox_start_service(log_path);
-		if(service<=0||!dropbox_service_ready(service,log_path))goto out;
-	}
+	if(service<=0||!dropbox_service_ready(service,log_path))goto out;
 	stage=2;
 	/* Occupy the legacy PID/serial names as an unprivileged user. */
 	if(snprintf(attack_command,sizeof(attack_command),
@@ -15508,9 +15512,12 @@ static bool dropbox_service_end_to_end(void){
 	   dropbox_shell_as(1000,attack_command)!=0)goto out;
 	stage=3;
 	fprintf(stderr,"dropbox e2e: submit reports\n");
-	if (!dropbox_submit_retry("bugreport",
-		"/tmp/ktest-dropbox-root/source.tar") ||
-	   !dropbox_submit_retry("anr", "/tmp/ktest-dropbox-root/anr.txt") ||
+	if (dropbox_shell_as_timeout(0,
+		"dropbox --submit --type bugreport --source "
+		"/tmp/ktest-dropbox-root/source.tar", 30000) != 0 ||
+	   dropbox_shell_as_timeout(0,
+		"dropbox --submit --type anr --source "
+		"/tmp/ktest-dropbox-root/anr.txt", 30000) != 0 ||
 	   dropbox_shell_as_timeout(0,
 		"bugreport --max-size 8192 --timeout 1 --output "
 		"/tmp/ktest-dropbox-root/automatic.tar >/dev/null", 10000) != 0 ||
@@ -15548,14 +15555,7 @@ static bool dropbox_service_end_to_end(void){
 		"a crash overlaps a StorageReady reattach")||
 		!dropbox_service_ready(service,restart_log_path)||
 		!dropbox_wait_tombstone(crash))goto out;
-	if(!dropbox_wait_service_list(list,sizeof(list),4)){
-		/* A reconnect can deliver the tombstone event after readiness. */
-		if(!dropbox_stop_service(service,restart_log_path))goto out;
-		service=-1;
-		service=dropbox_start_service(restart_log_path);
-		if(service<=0||!dropbox_service_ready(service,restart_log_path)||
-		   !dropbox_wait_service_list(list,sizeof(list),4))goto out;
-	}
+	if(!dropbox_wait_service_list(list,sizeof(list),4))goto out;
 	fprintf(stderr,"dropbox e2e: stop second service\n");
 	if (!dropbox_stop_service(service, restart_log_path))
 		goto out;
@@ -15645,16 +15645,8 @@ static bool dropbox_replay_keeps_newest(void)
 		"/var/log/tombstone/tombstone-125-1001-1-ee6b2803.txt");
 	if(dropbox_shell_as(0,command)!=0)goto out;
 	service=dropbox_start_service("/tmp/ktest-dropbox-root/replay.log");
-	if(service<=0)goto out;
-	if(!dropbox_service_ready(service,"/tmp/ktest-dropbox-root/replay.log")){
-		(void)dropbox_stop_service(service,"/tmp/ktest-dropbox-root/replay.log");
-		service=-1;
-		if(!dropbox_stop_managed_service())goto out;
-		usleep(10000000);
-		service=dropbox_start_service("/tmp/ktest-dropbox-root/replay.log");
-		if(service<=0||!dropbox_service_ready(service,
-			"/tmp/ktest-dropbox-root/replay.log"))goto out;
-	}
+	if(service<=0||!dropbox_service_ready(service,
+		"/tmp/ktest-dropbox-root/replay.log"))goto out;
 	if(
 	   !dropbox_wait_service_list(list,sizeof(list),2)||
 	   !strstr(list,"4000000002 1000 tombstone ")||
@@ -16237,9 +16229,6 @@ static void test_toolbox_dropbox(void){
 				"stop the managed Dropbox service before isolated storage tests");
 		check(!ext4_mounted||dropbox_fsync_signal_storm(),
 			"fsync interrupted by signals completes on the virtio disk");
-		if (service_isolated)
-			/* The kernel bus watch releases the previous owner asynchronously. */
-			usleep(10000000);
 		check(!ext4_mounted||(service_isolated&&
 			dropbox_service_end_to_end()),
 			"Dropbox submits live and recovered crash, bugreport and ANR reports");

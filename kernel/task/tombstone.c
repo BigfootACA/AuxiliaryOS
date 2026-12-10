@@ -697,14 +697,14 @@ static file*tombstone_open_directory(
 }
 #endif
 
-static void tombstone_publish_ready(void){
+static void tombstone_publish_ready_state(bool ready){
 	ipcbus_writer writer;
 	const void*data;
 	size_t length;
 	if(!tombstone_ready_events)return;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"ready");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"ready");ipcbus_write_bool(&writer,ready);
 	ipcbus_write_key(&writer,"credential");ipcbus_write_string(&writer,"kernel");
 	ipcbus_write_map_end(&writer);
 	if(!ipcbus_writer_finish(&writer,&data,&length)&&
@@ -713,13 +713,19 @@ static void tombstone_publish_ready(void){
 	ipcbus_writer_fini(&writer);
 }
 
+static void tombstone_publish_ready(void){
+	tombstone_publish_ready_state(true);
+}
+
 static void tombstone_owner_gone(uint64_t bus,void*priv)
 {
 	file*old=NULL;
 	ipcbus_kwatch*watch=NULL;
+	bool released=false;
 	(void)priv;
 	if(mutex_lock_uninterruptible(&tombstone_state_lock))return;
 	if(tombstone_owner_bus==bus){
+		released=true;
 		tombstone_owner_bus=0;
 		tombstone_generation++;
 		old=tombstone_directory;
@@ -736,6 +742,7 @@ static void tombstone_owner_gone(uint64_t bus,void*priv)
 	if(old)mutex_unlock(&tombstone_storage_lock);
 	if(old)file_unref(old);
 	if(watch)ipcbus_kwatch_cancel(watch);
+	if(released)tombstone_publish_ready_state(false);
 }
 
 static int tombstone_storage_release_call(ipcbus_kcall*call,void*priv)
@@ -768,6 +775,7 @@ static int tombstone_storage_release_call(ipcbus_kcall*call,void*priv)
 	if(old)mutex_unlock(&tombstone_storage_lock);
 	if(old)file_unref(old);
 	if(watch)ipcbus_kwatch_cancel(watch);
+	tombstone_publish_ready_state(false);
 	return 0;
 }
 
