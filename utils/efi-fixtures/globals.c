@@ -75,7 +75,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		!boot_option(runtime)||!path_variable(runtime,L"ConOut")||
 		!path_variable(runtime,L"ErrOut"))return EFI_COMPROMISED_DATA;
 	{
-		uint8_t data[1];
+		uint8_t data[256];
 		uintn_t size=sizeof(data);
 		uint32_t attributes=0;
 		efi_status status=runtime->get_var(L"ConIn",&global_guid,&attributes,&size,data);
