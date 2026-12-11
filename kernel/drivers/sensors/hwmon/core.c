@@ -38,10 +38,7 @@ static const char*const hwmon_sysfs_prefix[]={
 	[HWMON_SENSOR_CURRENT]="curr",
 	[HWMON_SENSOR_POWER]="power",
 	[HWMON_SENSOR_HUMIDITY]="humidity",
-	[HWMON_SENSOR_RESISTANCE]="resistance",
 	[HWMON_SENSOR_FAN]="fan",
-	[HWMON_SENSOR_PWM]="pwm",
-	[HWMON_SENSOR_PRESSURE]="pressure",
 };
 
 static int hwmon_sysfs_render(const hwmon_sysfs_file*file,char**out,size_t*length){
@@ -123,6 +120,9 @@ static int hwmon_sysfs_add(hwmon_device*hwmon){
 	for(size_t i=0;i<hwmon->channel_count;i++){
 		const hwmon_channel_info*info=&hwmon->channel_info[i];
 		const char*prefix;
+		/* These sensor types have no generic Linux hwmon input ABI. */
+		if(info->type==HWMON_SENSOR_RESISTANCE||info->type==HWMON_SENSOR_PRESSURE||
+			info->type==HWMON_SENSOR_PWM)continue;
 		if(info->type>=HWMON_SENSOR_MAX||!(prefix=hwmon_sysfs_prefix[info->type]))continue;
 		if(snprintf(name,sizeof(name),"%s%u_input",prefix,info->number)>=(int)sizeof(name))continue;
 		if(!(files[index++]=hwmon_sysfs_create(hwmon,(unsigned)i,HWMON_SYSFS_VALUE,name)))goto nomem;
