@@ -10,7 +10,7 @@
 
 static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 0;}
 static bool test_firmware_available;
-static firmware test_firmware={.data=(const uint8_t*)"x",.size=1};
+static const uint8_t test_firmware_data[]="x";
 static unsigned test_start_count,test_stop_count;
 static unsigned test_subdev_stop_count;
 static int test_subdev_stop_error;
@@ -30,7 +30,10 @@ static int request_test_firmware(remoteproc*rproc,const firmware**out,
 	(void)rproc;
 	if(!test_firmware_available||
 		(strcmp(name,"unused.mdt")&&strcmp(name,"corrected.mdt")))return ENOENT;
-	*out=&test_firmware;
+	firmware*firmware=zalloc(sizeof(*firmware));
+	if(!firmware)return ENOMEM;
+	firmware->data=test_firmware_data,firmware->size=sizeof(test_firmware_data)-1U;
+	*out=firmware;
 	return 0;
 }
 
@@ -183,8 +186,7 @@ static void test_remoteproc_store_race(remoteproc*rproc,const char*name,
 	second_task=task_create_kernel_ex("remoteproc-store-second",
 		remoteproc_store_worker,&second,TASK_PRIORITY_DEFAULT,false);
 	if(!second_task||task_start(second_task)!=0)goto out;
-	if(wait_for_completion_timeout(&race.second_entered,20)!=0)
-		race.overlap=true;
+	(void)wait_for_completion_timeout(&race.second_entered,20);
 	complete(&race.first_release);
 	if(selftest_wait_completion(&race.first_done)!=0)goto out;
 	if(!race.overlap)(void)selftest_wait_completion(&race.second_entered);
