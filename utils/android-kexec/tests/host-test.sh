@@ -133,6 +133,8 @@ else
 	fail=$((fail + 1))
 fi
 
+check "nothing logs from the memory scan to the jump" python3 "$here/tests/no-log-window.py" "$here/auxkexec.c"
+
 check "plans the handheld-like layout" run base good -a 0xa8200000
 check "Image destination covers image_size" has "Image     [0xa8200000, 0xa8600000)"
 check "initramfs and tree sit in the bootloader's reserved block" \

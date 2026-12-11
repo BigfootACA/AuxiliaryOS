@@ -1165,8 +1165,6 @@ static void full_mem_own_mark(unsigned long *bits)
 {
 	bitmap_zero(bits, full_mem_vm_npfn);
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), bits, full_mem_own_range);
-	pr_debug("auxkexec: %lu MiB behind the struct page array\n", (unsigned long)
-		 (bitmap_weight(bits, full_mem_vm_npfn) >> (20 - PAGE_SHIFT)));
 }
 
 static void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
@@ -1539,12 +1537,17 @@ static int full_mem_rewrite(void)
 				return -ENOSPC;
 	if (full_mem_write_unusable(&unusable))
 		return -EFAULT;
-	pr_debug("auxkexec: unusable-memory bitmap: RAM %llu MiB, %llu MiB unusable in %u ranges (%llu MiB usable past its room)\n",
-		 sc.ram >> 20, unusable >> 20, bitmap_ranges, bitmap_lost >> 20);
-	pr_debug("auxkexec: full memory: %llu MiB in whole 64 KiB blocks, %llu MiB page by page\n",
-		 sc.usable >> 20, (sc.fine_pages << PAGE_SHIFT) >> 20);
+	if (unusable < sc.ram)
+		return 0;
+	/*
+	 * Only a failed scan reports: once the bitmap is final nothing may log
+	 * (dynamic debug can allocate, a console can start I/O), and a failure
+	 * restarts instead of jumping.
+	 */
+	pr_err("auxkexec: unusable-memory bitmap: RAM %llu MiB, all %llu MiB unusable in %u ranges\n",
+	       sc.ram >> 20, unusable >> 20, bitmap_ranges);
 	full_mem_print_kinds(&sc);
-	return unusable < sc.ram ? 0 : -ENOSPC;
+	return -ENOSPC;
 }
 
 /* What a scan found, by kind, and what the pages it left out are. */
@@ -1826,12 +1829,13 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 		restart_now("a destination is no longer ours");
 	if (!retire_its())
 		restart_now("an ITS did not go quiescent");
+	/* the last message: from the scan on nothing may log or allocate */
+	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();
 	local_daif_mask();
 	/* nothing on this CPU can change a page's state while it is classified */
 	if (full_mem && full_mem_rewrite())
 		restart_now("the full memory map could not be written");
-	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	jump();
 }
 
