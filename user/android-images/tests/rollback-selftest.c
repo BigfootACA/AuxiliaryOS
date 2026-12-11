@@ -4,7 +4,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -22,9 +21,8 @@ struct source_fixture {
 };
 
 struct slot_callback_fixture {
+	struct rollback_source forged_source;
 	int observed;
-	uint8_t padding[offsetof(struct rollback_source, slot) - sizeof(int)];
-	struct vbmeta_slot *forged_slot;
 };
 
 static int verify_ok(void *context, unsigned int slot)
@@ -380,7 +378,7 @@ int main(void)
 		.context = &callback,
 	};
 	int failed = 0;
-	callback.forged_slot = &wrong_slot;
+	callback.forged_source.slot = &wrong_slot;
 
 	failed |= check(!test_descriptors(), "valid hashtree descriptor is accepted");
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
