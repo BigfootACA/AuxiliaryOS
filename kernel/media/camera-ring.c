@@ -123,6 +123,7 @@ static void release_fences(camera_job*job){
 int camera_ring_ack(camera_session*s){
 	uint32_t head=counter_load(&s->client->cq_head);
 	if(head-s->cq_head>s->cq_tail-s->cq_head)return EPROTO;
+	bool advanced=head!=s->cq_head;
 	while(s->cq_head!=head){
 		unsigned index=cq_index(s->cq_head++);
 		switch(s->cq_kind[index]){
@@ -132,6 +133,7 @@ int camera_ring_ack(camera_session*s){
 		}
 	}
 	publish_event(s);
+	if(advanced)wait_queue_wake_all(&s->poll_wait);
 	return 0;
 }
 
@@ -505,7 +507,8 @@ static int ring_map_user(file*ring,mm_struct*mm,uintn_t addr,off_t offset,
 		camera_region*r=&s->regions[i];
 		if(offset<0||(uint64_t)offset!=r->offset||length!=round_up(r->length,PAGE_SIZE))continue;
 		if((prot&VM_WRITE)&&!r->writable)return EACCES;
-		uint32_t flags=VM_SHARED|VM_NOEXEC|VM_DONTFORK_LOCKED|(map_flags&VM_FIXED);
+		uint32_t flags=VM_SHARED|VM_NOEXEC|VM_DONTFORK_LOCKED|VM_NOEXPAND|
+			(map_flags&VM_FIXED);
 		if(!r->writable)flags|=VM_NOWRITE;
 		int error=mm_unmap_area(mm,addr,length);
 		if(error&&error!=ENOENT)return error;

@@ -1821,6 +1821,79 @@ out:
 	ipcbus_kproperty_destroy(prop);
 }
 
+static size_t scoped_notices(ipcbus_conn*c,unsigned type){
+	struct ipcbus_recv_ent ent[8];
+	ipcbus_recv_batch batch;
+	perm_cred cred;
+	size_t count=0,matches=0;
+	int error;
+	perm_cred_current(&cred);
+	cred.bus=c->id;
+	error=ipcbus_conn_recv_as(c,NULL,0,ent,ARRAY_SIZE(ent),0,0,&cred,&count,&batch);
+	if(error==EAGAIN)return 0;
+	if(error)return SIZE_MAX;
+	for(size_t i=0;i<count;i++)if(ent[i].type==type)matches++;
+	ipcbus_conn_recv_finish(&batch,false);
+	return matches;
+}
+
+static void test_scoped_notices(void){
+	const char*path=PATH "/scoped",*service="ipcbus-selftest";
+	task*t=task_current();
+	mm_struct*saved=t->mm,*old=mm_new(),*next=mm_new();
+	uint8_t role=t->aux_role;
+	char unit[sizeof(t->aux_role_unit)];
+	memcpy(unit,t->aux_role_unit,sizeof(unit));
+	ipcbus_conn*conn=NULL;
+	ipcbus_kpublication*pub=NULL;
+	ipcbus_kchannel*ch=NULL;
+	ipcbus_sub*direct=NULL,*prefix=NULL;
+	int error=0;
+	if(!check(old&&next,"allocate address spaces for scoped notices"))goto out;
+	sched_lock_acquire();
+	t->mm=old;
+	t->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(t->aux_role_unit,service,sizeof(t->aux_role_unit));
+	sched_lock_release();
+	conn=ipcbus_conn_new(IPCBUS_POOL_DEFAULT,false,&error);
+	pub=ipcbus_kpublication_new(service,old);
+	if(!check(conn&&pub&&!ipcbus_sub_create(conn,NULL,IPCBUS_KIND_CHANNEL,path,"Changed",1,&direct)&&
+		!ipcbus_sub_create_prefix(conn,NULL,IPCBUS_SUB_NAMES,IPCBUS_KIND_CHANNEL,path,2,&prefix)&&
+		!ipcbus_kpublication_channel(pub,path,"Changed",conn->id,&ch),
+		"stage a scoped channel with direct and prefix subscribers"))goto out;
+	check(scoped_notices(conn,IPCBUS_MSG_UP)==0,"staged channel sends no UP");
+	ipcbus_kpublication_open(pub);
+	check(scoped_notices(conn,IPCBUS_MSG_UP)==2,"publication notifies both authorized subscribers");
+	/* Model the credential and mm replacement at exec's commit point. */
+	sched_lock_acquire();
+	t->mm=next;
+	t->aux_role=AUX_ROLE_NONE;
+	t->aux_role_unit[0]=0;
+	sched_lock_release();
+	ipcbus_kchannel_destroy(ch);
+	ch=NULL;
+	check(scoped_notices(conn,IPCBUS_MSG_HANGUP)==0,"scoped HANGUP checks current address space and role");
+	ipcbus_kpublication_put(pub);
+	pub=ipcbus_kpublication_new(service,old);
+	if(!check(pub&&!ipcbus_kpublication_channel(pub,path,"Changed",conn->id,&ch),
+	   "stage a replacement for the old service"))goto out;
+	ipcbus_kpublication_open(pub);
+	check(scoped_notices(conn,IPCBUS_MSG_UP)==0,"scoped UP checks current address space and role");
+out:
+	sched_lock_acquire();
+	t->mm=saved;
+	t->aux_role=role;
+	memcpy(t->aux_role_unit,unit,sizeof(unit));
+	sched_lock_release();
+	if(ch)ipcbus_kchannel_destroy(ch);
+	if(direct)ipcbus_ksub_destroy(direct);
+	if(prefix)ipcbus_ksub_destroy(prefix);
+	if(conn)ipcbus_kconn_destroy(conn);
+	ipcbus_kpublication_put(pub);
+	if(old)mm_unref(old);
+	if(next)mm_unref(next);
+}
+
 static int ipcbus_selftest(void){
 	/* Namespaces publish their names lazily, so one prepared later in the
 	 * run would look like a name this test forgot to release. */
@@ -1842,6 +1915,7 @@ static int ipcbus_selftest(void){
 	test_kfiles_out();
 	test_optional_namespace();
 	test_reply_stage();
+	test_scoped_notices();
 	test_property();
 	test_orphans_many();
 	test_order();

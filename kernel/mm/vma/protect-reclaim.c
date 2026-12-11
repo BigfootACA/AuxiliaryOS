@@ -175,7 +175,7 @@ uintn_t mm_remap_area(
 	}
 	/* Shrinking is a tail unmap and can cross protection-split VMAs.
 	 * Growing/moving still needs one coherent source extent. */
-	if(old_end>a->end)goto done;
+	if(old_end>a->end||(a->flags&VM_NOEXPAND))goto done;
 	if(find_free_area_locked(mm,old_end,new_len-old_len)==old_end){
 		error=mm_notify_begin_locked(mm,&range,old_end,old_addr+new_len,MM_INVALIDATE_POPULATE);
 		if(error)goto done;

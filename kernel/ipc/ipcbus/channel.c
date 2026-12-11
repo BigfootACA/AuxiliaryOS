@@ -278,17 +278,24 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 	if(perm&&perm->publication){
 		for(list*l=e->subs.head;l;l=list_next(l)){
 			sub=container_of(l,ipcbus_sub,enode);
+			perm_cred cred;
+			sub_refresh_cred(sub,&cred);
 			if(ipcbus_entry_visible(e,&sub->read_ctx)&&
-			   sub_may_read(sub,perm,&sub->cred))
+			   sub_may_read(sub,perm,&cred))
 				sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 		}
 	}else ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
 	spinlock_lock(&ipcbus_prefix_lock);
-	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
-		if(ipcbus_entry_visible(e,&sub->read_ctx)&&(!perm||!perm->publication||
-		   sub_may_read(sub,perm,&sub->cred)))
-			name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
+	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));){
+		if(!ipcbus_entry_visible(e,&sub->read_ctx))continue;
+		if(perm&&perm->publication){
+			perm_cred cred;
+			sub_refresh_cred(sub,&cred);
+			if(!sub_may_read(sub,perm,&cred))continue;
+		}
+		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
+	}
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 

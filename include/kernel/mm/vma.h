@@ -109,6 +109,8 @@ struct mm_notifier;
 #define VM_CRED_REVOKE BIT(22)
 /* Kernel-owned mappings cannot opt into inheritance with MADV_DOFORK. */
 #define VM_DONTFORK_LOCKED BIT(23)
+/* A driver validated the VMA's whole extent and disallows growth. */
+#define VM_NOEXPAND BIT(24)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0

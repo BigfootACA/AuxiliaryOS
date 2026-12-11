@@ -7,9 +7,12 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/dma/sync-file.h>
+#include<kernel/task/poll.h>
+#include<kernel/task/syscall.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include"../../media/camera-internal.h"
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 static camera_device sensor={.path="/kernel/camera/mtcam0",.sensor=true,.graph_gen=1};
 static camera_device absent={.path="/kernel/camera/mtcam-absent",.graph_gen=1};
@@ -79,6 +82,35 @@ static int create(ipcbus_kconn*c,camera_device*d,unsigned streams,file**out,size
 	return call(c,d->path,"CreateSession",d->graph_gen,NULL,out,cap);
 }
 
+static int oversized_body(ipcbus_kconn*c,size_t bytes){
+	const void*data;
+	size_t len;
+	int status=0;
+	uint8_t*p=zalloc(bytes);
+	if(!p)return ENOMEM;
+	begin();
+	ipcbus_write_key(&body,"padding");
+	ipcbus_write_blob(&body,p,bytes);
+	ipcbus_write_map_end(&body);
+	int error=ipcbus_writer_finish(&body,&data,&len);
+	ipcbus_writer_init(&request,NULL,0);
+	if(!error){
+		ipcbus_write_map_begin(&request);
+		camera_int(&request,"abi",CAMERA_ABI);
+		camera_int(&request,"gen",sensor.graph_gen);
+		camera_int(&request,"len",len);
+		ipcbus_write_key(&request,"body");
+		ipcbus_write_view(&request,ipcbus_view_root(data,len,NULL));
+		ipcbus_write_map_end(&request);
+		error=ipcbus_writer_finish(&request,&data,&len);
+	}
+	if(!error)error=ipcbus_kconn_call(c,sensor.path,"CreateSession",data,len,answer,sizeof(answer),&answer_len,&status,0);
+	ipcbus_writer_fini(&request);
+	ipcbus_writer_fini(&body);
+	free(p);
+	return error?:-status;
+}
+
 static void malformed(ipcbus_kconn*c){
 	const void*data;
 	size_t len;
@@ -110,6 +142,10 @@ out:
 	config(CAMERA_MAX_STREAMS+1,1);
 	check(call(c,sensor.path,"CreateSession",1,NULL,NULL,sizeof(answer))==E2BIG,
 		"too many streams returns E2BIG");
+	/* A one-entry map with an eight-byte key costs 48 bytes plus its blob. */
+	check(oversized_body(c,CAMERA_BODY_LIMIT-48)==EINVAL&&
+		oversized_body(c,CAMERA_BODY_LIMIT-40)==E2BIG,
+		"encoded body just over 60 KiB returns E2BIG");
 	config(1,0);
 	check(call(c,sensor.path,"CreateSession",1,NULL,NULL,sizeof(answer))==ESTALE,
 		"stale graph returns ESTALE");
@@ -121,7 +157,20 @@ static int kill_bus(void*arg){
 }
 
 static task*death_thread;
+static ipcbus_kconn*staged_observer;
+static char staged_path[256];
+static size_t session_names(void){
+	size_t total=0;
+	ipcbus_entry_collect("/kernel/camera/mtcam0/sessions",true,NULL,0,&total);
+	return total;
+}
+
 static void die_before_publish(ipcbus_kcall*call,void*data){
+	strlcpy(staged_path,sensor.active->path,sizeof(staged_path));
+	ipcbus_ksub*sub=NULL;
+	int error=ipcbus_kconn_subscribe(staged_observer,staged_path,"Events",0,&sub);
+	check(error==EACCES&&!sub,"foreign bus cannot subscribe while session is staged");
+	if(sub)ipcbus_ksub_destroy(sub);
 	death_thread=task_create_kernel_ex("camera-test-close",kill_bus,data,TASK_PRIORITY_DEFAULT,false);
 	if(!death_thread)return;
 	if(task_start(death_thread)){task_free(death_thread);death_thread=NULL;return;}
@@ -238,6 +287,18 @@ static bool snapshot(camera_session*s,const char*key,int64_t*out){
 		!camera_get_int(response(),key,out);
 }
 
+typedef struct scratch_sample{
+	int64_t total,empty,blocked,late,sequence;
+}scratch_sample;
+
+static bool read_scratch(camera_session*s,scratch_sample*out){
+	if(ipcbus_kproperty_get(s->path,"State",answer,sizeof(answer),&answer_len,NULL))return false;
+	ipcbus_view state=response(),reasons=ipcbus_view_get(state,"dropped_by_reason");
+	return !camera_get_int(state,"dropped_total",&out->total)&&!camera_get_int(state,"seq",&out->sequence)&&
+		!camera_get_int(reasons,"NO_REQUEST",&out->empty)&&!camera_get_int(reasons,"BLOCKED",&out->blocked)&&
+		!camera_get_int(reasons,"CONTROL_LATE",&out->late)&&out->total==out->empty+out->blocked+out->late;
+}
+
 static void lost_reader(ipcbus_kconn*c,camera_session*s){
 	ipcbus_ksub*sub=NULL;
 	if(!check(!ipcbus_kconn_subscribe(c,s->path,"Events",1,&sub),"subscribe to camera events"))return;
@@ -301,10 +362,13 @@ static void test_ring(ipcbus_kconn**owner,ipcbus_kconn*other,file*ring){
 	/* The client owns these bytes again once it sees sq_head. */
 	memset(s->param+8,0xff,32);
 	memset(&s->sq[(seen(&s->header->sq_head)-1)&(CAMERA_SQ_ENTRIES-1)],0xff,sizeof(camera_sqe));
+	scratch_sample first={0},second={0};
+	bool sampled=read_scratch(s,&first);
 	task_msleep(45);
-	int64_t dropped=0;
-	check(has_no_result(s)&&snapshot(s,"dropped_total",&dropped)&&dropped>0,
-		"unsignaled fence yields scratch frames without a result");
+	check(sampled&&read_scratch(s,&second)&&has_no_result(s)&&second.blocked>first.blocked&&
+		second.empty==first.empty&&second.late==first.late&&
+		second.blocked-first.blocked==second.sequence-first.sequence,
+		"unsignaled fence counts one BLOCKED scratch frame per SOF");
 	dma_fence_signal(fence);
 	check(expect(s,5,CAMERA_FRAME,0,NULL)&&expect(s,5,CAMERA_DONE,0,NULL),
 		"request completes using its copied SQE and parameters");
@@ -376,11 +440,77 @@ static void test_pressure(ipcbus_kconn*c){
 	uint32_t head=seen(&s->header->sq_head);
 	check(ok&&submit(s,25,0,NULL,0,0,0)==EBUSY&&seen(&s->header->sq_head)==head,
 		"full CQ blocks admission without advancing the SQ head");
+	/* Keep the next independent SOF from waking the poll source. */
+	mutex_lock_uninterruptible(&s->lock);
+	s->next_sof=now_ns()+1000000000;
+	s->pending_event=0;
+	mutex_unlock(&s->lock);
+	wait_queue*queues[1];
+	uint64_t generations[1];
+	poll_table table={.queues=queues,.generations=generations,.capacity=1};
+	ok=!(file_poll(ring,&table)&POLLOUT)&&table.count==1;
+	publish(&s->client->cq_head,seen(&s->header->cq_tail));
+	int error=camera_ring_kick(s,0);
+	check(ok&&!error&&poll_table_sources_changed(&table)&&(file_poll(ring,NULL)&POLLOUT),
+		"CQ acknowledgement wakes a registered POLLOUT waiter");
+	poll_table_release(&table);
 	/* A mixed half-word update cannot jump ahead of the published CQ. */
 	publish(&s->client->cq_head,UINT32_C(0x00010000));
-	int error=camera_ring_kick(s,1);
+	error=camera_ring_kick(s,1);
 	check((error==EPROTO||error==EPIPE)&&seen(&s->header->flags)==(CAMERA_FAILED|CAMERA_HUP),
 		"torn CQ counter closes the ring without reclaiming unread data");
+	file_unref(ring);
+}
+
+static void test_sq_counter(ipcbus_kconn*c){
+	uint64_t cookie;
+	file*ring=running_session(c,&cookie);
+	if(!ring)return;
+	camera_session*s=ring->private;
+	uint32_t head=seen(&s->header->sq_head);
+	publish(&s->client->sq_tail,UINT32_C(0x00010000));
+	int error=camera_ring_kick(s,1);
+	check((error==EPROTO||error==EPIPE)&&seen(&s->header->sq_head)==head&&
+		seen(&s->header->flags)==(CAMERA_FAILED|CAMERA_HUP),
+		"torn SQ counter closes the ring without consuming an SQE");
+	file_unref(ring);
+}
+
+static void test_ring_mapping(ipcbus_kconn*c){
+	file*ring=NULL;
+	if(!check(!create(c,&sensor,1,&ring,sizeof(answer))&&ring,"create ring for mapping checks"))return;
+	camera_session*s=ring->private;
+	mm_struct*mm=mm_new(),*replacement=mm_new(),*child=NULL;
+	const uintn_t addr=0x2000000;
+	if(!check(mm&&replacement,"allocate two address spaces"))goto out;
+	s->owner_mm=mm_ref(mm);
+	unsigned refs=__atomic_load_n(&s->backing->refcnt,__ATOMIC_ACQUIRE);
+	if(!check(!ring->ops->map_user(ring,mm,addr,0,PAGE_SIZE,VM_READ,VM_SHARED),
+	    "map the owner ring header"))goto out;
+	check(ring->ops->map_user(ring,replacement,addr,0,PAGE_SIZE,VM_READ,VM_SHARED)==EACCES,
+		"a replacement address space cannot map the old ring");
+	check(mm_protect_area(mm,addr,PAGE_SIZE,VM_READ|VM_WRITE)==EACCES&&
+		mm_protect_area(mm,addr,PAGE_SIZE,VM_READ|VM_EXEC)==EACCES,
+		"mprotect cannot add permissions to the ring header");
+	task*t=task_current();
+	mm_struct*saved=t->mm;
+	t->mm=mm;
+	intn_t advice=syscall_dispatch(SYS_madvise,addr,PAGE_SIZE,11,0,0,0);
+	t->mm=saved;
+	child=mm_clone(mm);
+	check(!advice&&child&&!mm_find_area(child,addr)&&
+		__atomic_load_n(&s->backing->refcnt,__ATOMIC_ACQUIRE)==refs+1,
+		"MADV_DOFORK and fork leave the private ring and its backing with the owner");
+	uintn_t moved=mm_remap_area(mm,addr,PAGE_SIZE,2*PAGE_SIZE,true);
+	check(!moved&&mm_find_area(mm,addr)&&mm_find_area(mm,addr)->end==addr+PAGE_SIZE,
+		"mremap cannot grow the authorized ring region");
+	check(!mm_unmap_area(mm,moved?:addr,moved?2*PAGE_SIZE:PAGE_SIZE)&&
+		__atomic_load_n(&s->backing->refcnt,__ATOMIC_ACQUIRE)==refs,
+		"unmapping a ring region returns its backing reference");
+out:
+	if(child)mm_unref(child);
+	if(replacement)mm_unref(replacement);
+	if(mm)mm_unref(mm);
 	file_unref(ring);
 }
 
@@ -422,8 +552,13 @@ static int camera_selftest(void){
 		ipcbus_view_count(ipcbus_view_get(response(),"entities"))==2,"read sensor graph");
 	malformed(a);
 	check(create(a,&absent,1,&other,sizeof(answer))==ENODEV&&!other,"sensorless fixture returns ENODEV");
-	check(create(a,&sensor,1,&other,8)==EMSGSIZE&&!other&&!sensor.active,"reply staging rolls back route and ring");
+	size_t names=session_names();
+	check(create(a,&sensor,1,&other,8)==EMSGSIZE&&!other&&!sensor.active&&session_names()==names,
+		"reply staging rolls back route, names and ring");
 	if(!ipcbus_kconn_create(IPCBUS_POOL_DEFAULT,&dying)){
+		ipcbus_stats before,after;
+		ipcbus_stats_get(&before);
+		staged_observer=b;
 		sensor.before_publish=die_before_publish;
 		sensor.test_data=dying;
 		error=create(dying,&sensor,2,&other,sizeof(answer));
@@ -435,7 +570,11 @@ static int camera_selftest(void){
 			death_thread=NULL;
 			dying=NULL;
 		}
-		check(error==ECONNRESET&&!other&&!sensor.active,"bus death before publication leaves no session");
+		ipcbus_stats_get(&after);
+		check(error==ECONNRESET&&!other&&!sensor.active&&staged_path[0]&&session_names()==names&&
+			before.properties==after.properties&&before.values==after.values&&
+			before.subs==after.subs&&before.conns==after.conns+1,
+			"bus death before publication releases session names and IPCBus references");
 		if(other){file_unref(other);other=NULL;}
 	}
 	if(!check(!create(a,&sensor,2,&ring,sizeof(answer))&&ring,"create a session and receive its ring FD"))goto out;
@@ -443,6 +582,8 @@ static int camera_selftest(void){
 	test_ring(&a,b,ring);
 	file_unref(ring);ring=NULL;
 	test_pressure(a);
+	test_sq_counter(a);
+	test_ring_mapping(a);
 	test_owner_death(&a,b);
 out:
 	if(other)file_unref(other);
