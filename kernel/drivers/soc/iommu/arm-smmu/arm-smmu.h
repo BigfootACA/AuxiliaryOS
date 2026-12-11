@@ -417,6 +417,7 @@ extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,co
 extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
 extern int smmu_program_context(arm_smmu_domain*domain);
+extern int smmu_firmware_translates(iommu_provider*provider,const iommu_fwspec*specs,unsigned count,bool*translates);
 extern uint32_t smmu_gr1_base(arm_smmu_hw*hw);
 extern bool smmu_consumer_dma_direct(device*consumer);
 extern int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int result);

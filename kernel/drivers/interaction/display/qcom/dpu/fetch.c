@@ -70,11 +70,29 @@ static int update_checked(regmap *map, uint32_t reg, uint32_t mask, uint32_t val
 	return r ? r : (readback & mask) == (value & mask) ? 0 : EIO;
 }
 
+/*
+ * Fetch clients a takeover halted (dpu_stop_firmware_fetch) run again; any
+ * other halt bit is left as it is. Every dpu_fetch_bind() path past its
+ * checks comes here, failed ones included: no later path releases them.
+ */
+static int release_takeover_halt(regmap *vbif, unsigned int xin_count)
+{
+	uint32_t halted = dpu_takeover_halted_xins & BITMASK(xin_count);
+	int r;
+
+	if (!halted)
+		return 0;
+	r = update_checked(vbif, VBIF_XIN_HALT_CTRL0, halted, 0);
+	if (!r)
+		dpu_takeover_halted_xins &= ~halted;
+	return r;
+}
+
 int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif)
 {
 	struct qcom_dpu_fetch *fetch;
 	const struct dpu_fetch_cfg *cfg;
-	int r;
+	int r, released;
 
 	if (!dpu || !dpu->variant || dpu->fetch)
 		return EINVAL;
@@ -83,26 +101,30 @@ int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif)
 		return r;
 	cfg = dpu->variant->fetch;
 	fetch = zalloc(sizeof(*fetch));
-	if (!fetch)
-		return ENOMEM;
+	if (!fetch) {
+		r = ENOMEM;
+		goto release;
+	}
 	mutex_init(&fetch->lock, "dpu-fetch");
 	fetch->vbif = vbif;
-	for (unsigned int i = 0; i < cfg->xin_count; i++) {
+	for (unsigned int i = 0; i < cfg->xin_count && !r; i++) {
 		uint32_t shift = (i % 8) * 4;
 
 		r = update_checked(vbif, VBIF_MEMTYPE0 + (i / 8) * 4,
 				   7U << shift, (uint32_t)cfg->memtype[i] << shift);
-		if (r) {
-			free(fetch);
-			return r;
-		}
 	}
 	/*
 	 * Fetches stay shareable, as after a reset, so the scanout reads what
 	 * the CPU wrote through its caches; firmware scanning out of uncached
 	 * memory may have cleared this.
 	 */
-	r = update_checked(vbif, VBIF_OUT_AXI_ASHARED, BITMASK(cfg->xin_count), BITMASK(cfg->xin_count));
+	if (!r)
+		r = update_checked(vbif, VBIF_OUT_AXI_ASHARED, BITMASK(cfg->xin_count),
+				   BITMASK(cfg->xin_count));
+release:
+	released = release_takeover_halt(vbif, cfg->xin_count);
+	if (!r)
+		r = released;
 	if (r) {
 		free(fetch);
 		return r;
@@ -112,7 +134,7 @@ int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif)
 	return 0;
 }
 
-static device_mem *vbif_resource(device *dev, bool ordered)
+device_mem *dpu_vbif_resource(device *dev, bool ordered)
 {
 	static const char *const names[] = { "vbif", "vbif_phys" };
 	device_mem *resource;
@@ -154,12 +176,12 @@ int dpu_fetch_probe(qcom_dpu *dpu)
 	dpu->fetch_required = cfg != NULL;
 	if (!cfg)
 		return 0;
-	resource = vbif_resource(dpu->dev, true);
+	resource = dpu_vbif_resource(dpu->dev, true);
 	if (!resource) {
 		parent = qcom_mdss_device(dpu->mdss);
 		if (!parent)
 			parent = dpu->dev->parent;
-		resource = vbif_resource(parent, false);
+		resource = dpu_vbif_resource(parent, false);
 	}
 	if (!resource || !resource->base)
 		return ENODEV;

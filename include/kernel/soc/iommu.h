@@ -69,6 +69,12 @@ struct iommu_ops{
 	int(*get_resv_regions)(device*consumer,iommu_resv_region**regions,size_t*count);
 	int(*context_bank)(iommu_domain*domain,unsigned*bank);
 	int(*report_faults)(iommu_domain*domain);
+	/*
+	 * Before any attach: whether the firmware left the consumer's streams
+	 * on a context that translates through its own page tables, which an
+	 * attach replaces under any DMA the firmware's owner still runs.
+	 */
+	int(*firmware_translates)(iommu_provider*provider,const iommu_fwspec*specs,unsigned count,bool*translates);
 };
 
 struct iommu_provider{
@@ -92,6 +98,12 @@ extern int iommu_detach_device(device*consumer);
 extern int iommu_handoff_release(device*consumer);
 extern int iommu_handoff_restore(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
+/*
+ * Whether attaching the consumer would replace the tables of a context the
+ * firmware left translating its streams. EPROBE_DEFER while a provider of
+ * them is not registered; false for streams the firmware did not set up.
+ */
+extern int iommu_firmware_translates(device*consumer,bool*translates);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);

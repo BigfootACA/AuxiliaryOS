@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <kernel/core/driver.h>
+#include <kernel/soc/iommu.h>
 #include <kernel/core/fdt.h>
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
@@ -15,6 +16,7 @@
 #include <kernel/tests/selftest.h>
 #include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
+#include "../../drivers/interaction/display/qcom/qcom-display.h"
 
 #define MDSS_TEST_PARENT 115U
 #define MDSS_TEST_STATUS (0x10U / sizeof(uint32_t))
@@ -550,6 +552,49 @@ static int mdss_iommu_defer_case(unsigned int mode)
 		      "fail probe on an iommus list that is empty or does not resolve");
 	else
 		check(r == EPROBE_DEFER, "wait for the IOMMU of the MDSS");
+	if (mode == 1) {
+		/*
+		 * Through the driver core, as boot probes it: a display DMA
+		 * context below this MDSS never attaches while the MDSS failed
+		 * before deciding (the core holds a child of a failed parent),
+		 * nor once it started without deciding for this context.
+		 */
+		device context = {0};
+		int probed;
+
+		fixture->dev.driver = fixture->driver;
+		fixture->dev.status = DEVICE_FAILED;
+		node = fdt_add_subnode(fixture->tree, fixture->dev.of.node, "context");
+		if (node >= 0 && !fdt_setprop_string(fixture->tree, node, "compatible", "qcom,smmu_sde_unsec")) {
+			context.of = (of_node){ .fdt = &fixture->tree,
+				.node = fdt_subnode_offset(fixture->tree, fixture->dev.of.node, "context") };
+			context.parent = &fixture->dev;
+			strlcpy(context.id, "mdss-test-context", sizeof(context.id));
+			context.driver = driver_find_by_compatible("qcom,smmu_sde_unsec",
+								   strlen("qcom,smmu_sde_unsec"), &context.of.match);
+			context.data = context.driver ? zalloc(context.driver->data_size ?: 1) : NULL;
+			probed = context.data ? driver_call_probe(&context) : ENOMEM;
+			check(probed == ENODEV && context.parent_failed &&
+			      context.status != DEVICE_STARTED && context.status != DEVICE_DEFERRED &&
+			      !iommu_device_is_attached(&context),
+			      "a display context of an MDSS that failed before deciding is held, never attaches");
+			fixture->dev.status = DEVICE_STARTED;
+			context.status = DEVICE_NONE;
+			probed = context.data ? driver_call_probe(&context) : ENOMEM;
+			/* refused by the context driver's own check, not by a later probe step */
+			check(probed == ENODEV && context.status != DEVICE_STARTED &&
+			      !iommu_device_is_attached(&context) && context.driver->probe_check &&
+			      context.driver->probe_check(&context) == ENODEV,
+			      "a display context its started MDSS never decided for never attaches");
+			if (context.status == DEVICE_STARTED)
+				(void)driver_call_remove(&context);
+			free(context.data);
+		} else {
+			check(false, "add a display context to the failed MDSS");
+		}
+		fixture->dev.driver = NULL;
+		fixture->dev.status = DEVICE_NONE;
+	}
 	check(!fixture->enables && !fixture->disables,
 	      "change no hardware state before the IOMMUs are known");
 	error = 0;
@@ -907,6 +952,8 @@ static int qcom_mdss_selftest(void)
 		error = mdss_failed_takeover_case(false);
 	if (!error)
 		error = mdss_failed_takeover_case(true);
+	check(!qcom_mdss_fetch_takeover_selftest(),
+	      "a display context attaches only once no firmware scanout reads through its tables");
 	log_info("MDSS cascade self test done: %u passed, %u failed", passed, failed);
 	return error ?: (failed ? EIO : 0);
 }

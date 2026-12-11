@@ -29,7 +29,13 @@ struct dpu_fetch_cfg {
 };
 
 extern const struct dpu_fetch_cfg dpu_fetch_sm8750;
+
+/* Per-client fetch halt: request in CTRL0, acknowledged in CTRL1. */
+#define VBIF_XIN_HALT_CTRL0 0x200U
+#define VBIF_XIN_HALT_CTRL1 0x204U
 extern int dpu_fetch_probe(qcom_dpu *dpu);
+/* The VBIF window: named "vbif" or "vbif_phys", else, if ordered, the second. */
+extern device_mem *dpu_vbif_resource(device *dev, bool ordered);
 /* A successful bind takes ownership of the regmap. */
 extern int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif);
 extern int dpu_fetch_prepare(struct qcom_dpu_pipe *pipe);

@@ -1100,6 +1100,37 @@ fail:
 	return cleanup?:r;
 }
 
+int iommu_firmware_translates(device*consumer,bool*translates){
+	parsed_iommu*parsed;
+	unsigned count=0;
+	int r;
+	if(unlikely(!consumer||!translates))return EINVAL;
+	*translates=false;
+	if((r=mutex_lock(&iommu_lifecycle_lock))!=0)return r;
+	of_node binding=consumer->of;
+	if((r=parse_iommus(consumer,&binding,&parsed,&count))!=0)goto out;
+	for(unsigned i=0;!r&&i<count;i++){
+		iommu_provider*provider=parsed[i].provider;
+		iommu_fwspec*specs;
+		unsigned n=0;
+		bool group=false;
+		if(parsed[i].used||!provider->ops->firmware_translates)continue;
+		specs=zalloc((size_t)count*sizeof(*specs));
+		if(unlikely(!specs)){r=ENOMEM;break;}
+		for(unsigned j=i;j<count;j++)if(parsed[j].provider==provider){
+			specs[n++]=parsed[j].spec;
+			parsed[j].used=true;
+		}
+		r=provider->ops->firmware_translates(provider,specs,n,&group);
+		free(specs);
+		if(!r&&group)*translates=true;
+	}
+	free(parsed);
+out:
+	mutex_unlock(&iommu_lifecycle_lock);
+	return r;
+}
+
 int iommu_attach_device(device*consumer){
 	if(!consumer)return EINVAL;
 	return iommu_attach_device_from_node(consumer,&consumer->of);

@@ -562,6 +562,51 @@ int smmu_find_handoff_context(
 	return context;
 }
 
+/*
+ * Whether a stream of the consumer that the firmware set up still walks
+ * page tables: its own S2CR routes it to a context (not bypass or fault),
+ * and that context has its MMU on. Another stream sharing the bank says
+ * nothing about this one.
+ */
+int smmu_firmware_translates(iommu_provider*provider,const iommu_fwspec*specs,unsigned count,bool*translates){
+	arm_smmu_hw*hw=provider?provider->private:NULL;
+	int r;
+	if(unlikely(!hw||!translates||(count&&!specs)))return EINVAL;
+	*translates=false;
+	if(!hw->skip_init||!hw->streams)return 0;
+	if((r=smmu_lock(hw))!=0)return r;
+	for(unsigned index=0;index<count&&!r;index++){
+		const iommu_fwspec*spec=&specs[index];
+		uint32_t raw_mask=spec->args_count>1?spec->args[1]:0;
+		arm_smmu_stream*stream;
+		uint16_t sid,mask;
+		int slot;
+		if(!spec->args_count||spec->args_count>2U||
+			spec->args[0]&~hw->streamid_mask||raw_mask&~hw->smr_mask_mask){
+			r=EINVAL;
+			break;
+		}
+		sid=(uint16_t)spec->args[0];
+		mask=(uint16_t)raw_mask;
+		if(!hw->stream_match&&mask){
+			r=EINVAL;
+			break;
+		}
+		slot=smmu_find_stream(hw,sid&(uint16_t)~mask,mask);
+		if(slot<0)continue;
+		stream=&hw->streams[slot];
+		if(!stream->valid||!stream->firmware||(stream->saved_s2cr&SMMU_S2CR_TYPE_MASK))continue;
+		if(stream->context_bank>=hw->num_context_banks){
+			r=ERANGE;
+			break;
+		}
+		if(smmu_read(hw,smmu_context_base(hw,stream->context_bank)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)
+			*translates=true;
+	}
+	mutex_unlock(&hw->lock);
+	return r;
+}
+
 unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 {
 	unsigned int preserved = 0;

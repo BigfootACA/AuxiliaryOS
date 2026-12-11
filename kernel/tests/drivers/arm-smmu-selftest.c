@@ -582,6 +582,56 @@ out:
 	return error;
 }
 
+/*
+ * A display stream an earlier kernel left: the query says whether it still
+ * reads through that kernel's tables, which the next attach replaces.
+ */
+static int firmware_translation(void){
+	struct{
+		arm_smmu_hw hw;
+		arm_smmu_stream streams[3];
+		uint32_t registers[4096];
+	}*test=zalloc(sizeof(*test));
+	iommu_fwspec display={.args_count=1,.args={0x800U}},other={.args_count=1,.args={0x900U}},
+		unmapped={.args_count=1,.args={0xa00U}};
+	bool translates=true;
+	int error=EIO;
+	if(!test)return ENOMEM;
+	arm_smmu_hw*hw=&test->hw;
+	iommu_provider provider={.private=hw};
+	mutex_init(&hw->lock,"smmu-firmware-translation-test");
+	hw->base=(void*)test->registers;
+	hw->size=4U*PAGE_SIZE,hw->pgshift=12U,hw->numpage=2U,hw->num_context_banks=2U;
+	hw->num_mapping_groups=3U,hw->streams=test->streams,hw->stream_match=true;
+	hw->streamid_mask=0xffffU,hw->smr_mask_mask=0xffffU,hw->skip_init=true;
+	test->streams[0]=(arm_smmu_stream){.id=0x800U,.valid=true,.firmware=true,.context_bank=1U};
+	/* another firmware stream translating through the same bank */
+	test->streams[1]=(arm_smmu_stream){.id=0x900U,.valid=true,.firmware=true,.context_bank=1U};
+	hw->context_owned[1]=true;
+	uint32_t sctlr=smmu_context_base(hw,1U)+SMMU_CB_SCTLR;
+	smmu_write(hw,sctlr,SMMU_SCTLR_M);
+	if(smmu_firmware_translates(&provider,&display,1U,&translates)||!translates)goto out;
+	/* MMU off: the stream bypasses, as a firmware scanout through bypass. */
+	smmu_write(hw,sctlr,0);
+	if(smmu_firmware_translates(&provider,&display,1U,&translates)||translates)goto out;
+	/* Its own S2CR bypasses, whatever its bank does for the other stream. */
+	smmu_write(hw,sctlr,SMMU_SCTLR_M);
+	test->streams[0].saved_s2cr=SMMU_S2CR_TYPE_BYPASS|1U;
+	if(smmu_firmware_translates(&provider,&display,1U,&translates)||translates)goto out;
+	test->streams[0].saved_s2cr=SMMU_S2CR_TYPE_FAULT|1U;
+	if(smmu_firmware_translates(&provider,&display,1U,&translates)||translates)goto out;
+	if(smmu_firmware_translates(&provider,&other,1U,&translates)||!translates)goto out;
+	test->streams[0].saved_s2cr=1U;
+	/* A stream the firmware never mapped, or no takeover at all. */
+	if(smmu_firmware_translates(&provider,&unmapped,1U,&translates)||translates)goto out;
+	hw->skip_init=false;
+	if(smmu_firmware_translates(&provider,&display,1U,&translates)||translates)goto out;
+	error=0;
+out:
+	free(test);
+	return error;
+}
+
 typedef struct smmu_actlr_fixture{
 	arm_smmu_hw hw;
 	device owner,consumer;
@@ -1318,6 +1368,7 @@ static int arm_smmu_selftest(void){
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	check(smmu_fault_storm_selftest()==0,"a fault storm prints a bounded number of lines per context");
+	check(firmware_translation()==0,"only a firmware stream routed by its own S2CR to a context with its MMU on reads through the firmware's tables");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

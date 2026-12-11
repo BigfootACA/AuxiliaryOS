@@ -403,6 +403,9 @@ extern bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
 	uint32_t offset, uint32_t mask, uint32_t expected);
 extern void dpu_dsc_disable(qcom_dpu_pipe*pipe);
 extern unsigned dpu_ctl_layer_offset(unsigned lm_id);
+extern int dpu_stop_firmware_fetch(const qcom_dpu_variant *v, uint8_t *mdp, uint8_t *vbif, uint32_t running);
+/* The VBIF fetch clients dpu_stop_firmware_fetch() halted, for the fetch setup to release. */
+extern uint32_t dpu_takeover_halted_xins;
 extern void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable);
 extern uint32_t dpu_sspp_flush_bit(unsigned id);
 extern unsigned dpu_vsync_bit(unsigned intf);

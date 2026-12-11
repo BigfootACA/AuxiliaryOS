@@ -26,6 +26,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include <kernel/soc/iommu.h>
 #include<kernel/soc/clock.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/interconnect.h>
@@ -135,6 +136,192 @@ struct qcom_mdss{
 
 static inline uint32_t mdss_read(qcom_mdss*mdss,unsigned reg){
 	return mmio_read32(mdss->base+reg);
+}
+
+/*
+ * What MDSS decided for each display DMA context: ready, its firmware
+ * scanout no longer reading through the IOMMU tables an attach replaces
+ * (stopped, reset, or never translated); or refused, a scanout it could
+ * neither stop nor reset still reading through them. Kept across probe
+ * retries, as the hardware state recorded outlives a probe.
+ */
+#define MDSS_READY_CONTEXTS 8U
+static spinlock ready_contexts_lock = spinlock_initiator;
+static struct {
+	const void *fdt;
+	int node;
+	bool refused;
+} ready_contexts[MDSS_READY_CONTEXTS];
+
+static bool mdss_is_display_context(fdt tree, int node)
+{
+	return !fdt_node_check_compatible(tree, node, "qcom,smmu_sde_unsec");
+}
+
+/* The single enabled downstream SDE DMA context anywhere in the tree. */
+static int mdss_sde_context_node(fdt tree)
+{
+	int node, selected = -1;
+
+	for (node = fdt_node_offset_by_compatible(tree, -1, "qcom,smmu_sde_unsec"); node >= 0;
+	     node = fdt_node_offset_by_compatible(tree, node, "qcom,smmu_sde_unsec")) {
+		if (!fdt_is_enabled(tree, node))
+			continue;
+		if (selected >= 0)
+			return -FDT_ERR_NOTFOUND;
+		selected = node;
+	}
+	return selected;
+}
+
+/*
+ * The display DMA context of an MDSS: for downstream SDE the one enabled
+ * qcom,smmu_sde_unsec node of the tree, as the DPU itself picks it; else
+ * the first one anywhere below the MDSS node, the subtree
+ * mdss_of_context() maps back to this MDSS.
+ */
+static device *mdss_display_context(device *mdss_dev)
+{
+	fdt tree = of_node_get_fdt(&mdss_dev->of);
+	int node, depth = 0;
+
+	if (!tree)
+		return NULL;
+	if (of_is_compatible(&mdss_dev->of, "qcom,sde-kms"))
+		return (node = mdss_sde_context_node(tree)) >= 0 ? device_find_by_node(tree, node) : NULL;
+	for (node = fdt_next_node(tree, mdss_dev->of.node, &depth); node >= 0 && depth > 0;
+	     node = fdt_next_node(tree, node, &depth))
+		if (mdss_is_display_context(tree, node))
+			return device_find_by_node(tree, node);
+	return NULL;
+}
+
+/* The MDSS that decides on a display context's firmware scanout, if any. */
+static device *mdss_of_context(device *context)
+{
+	fdt tree = of_node_get_fdt(&context->of);
+	int node;
+
+	for (device *parent = context->parent; parent; parent = parent->parent)
+		if (parent->driver && !strcmp(parent->driver->id, "qcom-mdss"))
+			return parent;
+	/* Any downstream SDE context belongs to the tree's SDE MDSS, one or not. */
+	if (!tree || fdt_node_check_compatible(tree, context->of.node, "qcom,smmu_sde_unsec"))
+		return NULL;
+	for (node = fdt_node_offset_by_compatible(tree, -1, "qcom,sde-kms"); node >= 0;
+	     node = fdt_node_offset_by_compatible(tree, node, "qcom,sde-kms")) {
+		device *mdss = fdt_is_enabled(tree, node) ? device_find_by_node(tree, node) : NULL;
+
+		if (mdss)
+			return mdss;
+	}
+	return NULL;
+}
+
+static void mdss_record_context(device *context, bool refused)
+{
+	uintn_t flags;
+	unsigned int i;
+
+	if (!context)
+		return;
+	flags = spinlock_lock_irqsave(&ready_contexts_lock);
+	for (i = 0; i < MDSS_READY_CONTEXTS; i++)
+		if (!ready_contexts[i].fdt ||
+		    (ready_contexts[i].fdt == context->of.fdt && ready_contexts[i].node == context->of.node))
+			break;
+	if (i < MDSS_READY_CONTEXTS) {
+		ready_contexts[i].fdt = context->of.fdt;
+		ready_contexts[i].node = context->of.node;
+		ready_contexts[i].refused = refused;
+	}
+	spinlock_unlock_irqrestore(&ready_contexts_lock, flags);
+	if (i == MDSS_READY_CONTEXTS)
+		log_warn("no room to record display context %s; it waits for its MDSS to start or fail",
+			 context->id);
+}
+
+/*
+ * 0: the context may attach. EPROBE_DEFER: its MDSS has not decided yet.
+ * ENODEV: never, as a scanout may still read through the firmware's tables
+ * (refused, or its MDSS started or failed without deciding for it); the
+ * context is left as the firmware set it up. No MDSS for it at all: 0,
+ * nothing will drive it.
+ */
+int qcom_mdss_display_context_state(device *context)
+{
+	uintn_t flags;
+	int state = EPROBE_DEFER;
+	device *mdss;
+
+	if (!context)
+		return 0;
+	flags = spinlock_lock_irqsave(&ready_contexts_lock);
+	for (unsigned int i = 0; i < MDSS_READY_CONTEXTS; i++)
+		if (ready_contexts[i].fdt == context->of.fdt && ready_contexts[i].node == context->of.node)
+			state = ready_contexts[i].refused ? ENODEV : 0;
+	spinlock_unlock_irqrestore(&ready_contexts_lock, flags);
+	if (state != EPROBE_DEFER)
+		return state;
+	mdss = mdss_of_context(context);
+	if (!mdss || !mdss->driver || strcmp(mdss->driver->id, "qcom-mdss"))
+		return 0;
+	/* Done without a decision for this context (not found, or no room to record it). */
+	if (mdss->status == DEVICE_STARTED || mdss->status == DEVICE_FAILED)
+		return ENODEV;
+	return EPROBE_DEFER;
+}
+
+/*
+ * A kept firmware scanout that reads through translated IOMMU tables (an
+ * operating system's own, unlike a UEFI scanout through bypass or identity
+ * tables) has its fetch stopped before the display context's attach
+ * replaces those tables. Non-zero, except EPROBE_DEFER: not confirmed.
+ */
+static int mdss_stop_translated_fetch(qcom_mdss *mdss, device *context, device_mem *mdp,
+				      uint32_t dpu_offset)
+{
+	bool translates = false;
+	int r;
+
+	if (!context)
+		return 0;
+	if ((r = iommu_firmware_translates(context, &translates)) != 0)
+		return r;
+	if (!translates)
+		return 0;
+	if (mdss->variant->embedded_dpu)
+		r = qcom_dpu_embedded_stop_firmware_fetch(mdss->dev, (uintptr_t)mdp->base + dpu_offset,
+							  (size_t)mdp->length - dpu_offset,
+							  mdss_read(mdss, MDSS_HW_VERSION),
+							  mdss->firmware_scanout);
+	else
+		r = qcom_dpu_stop_firmware_fetch(mdss->dev, mdss->firmware_scanout);
+	if (!r)
+		dev_info(mdss->dev, "stopped the fetch of the firmware's scanout before its IOMMU tables are replaced");
+	return r;
+}
+
+/*
+ * After mdss_stop_translated_fetch(): 0 keeps the scanout. Unconfirmed, it
+ * is reset for a cold start instead, which takes the MDSS reset; without
+ * one nothing stops the fetch, so the context is refused and the probe
+ * fails (EIO). EPROBE_DEFER is passed on.
+ */
+static int mdss_settle_firmware_fetch(qcom_mdss *mdss, device *context, int stopped)
+{
+	if (!stopped || stopped == EPROBE_DEFER)
+		return stopped;
+	if (!mdss->reset) {
+		dev_err(mdss->dev, "firmware scanout fetch not confirmed stopped (%s) and no MDSS reset; "
+			"its display context keeps the firmware's IOMMU tables", strerror(stopped));
+		mdss_record_context(context, true);
+		return EIO;
+	}
+	dev_warn(mdss->dev, "firmware scanout fetch not confirmed stopped (%s); resetting the display instead",
+		 strerror(stopped));
+	mdss->firmware_scanout = 0;
+	return 0;
 }
 
 qcom_mdss*qcom_mdss_from_child(device*dev){
@@ -1371,6 +1558,7 @@ static int qcom_mdss_probe(device*dev){
 	device_mem*mdp;
 	irq_data*parent_data;
 	irq_domain*parent_domain;
+	device*context;
 	uint32_t dpu_offset=0x1000U;
 	uint32_t domain_cells;
 	irq_type type;
@@ -1413,6 +1601,11 @@ static int qcom_mdss_probe(device*dev){
 		mdss->firmware_scanout=qcom_dpu_embedded_firmware_scanout(
 			dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,mdss_read(mdss,MDSS_HW_VERSION)
 		);
+	context = mdss_display_context(dev);
+	if (mdss->firmware_scanout &&
+	    (r = mdss_settle_firmware_fetch(mdss, context,
+					    mdss_stop_translated_fetch(mdss, context, mdp, dpu_offset))) != 0)
+		goto fail;
 	/*
 	 * As qcdxkm keeps the display UEFI left running: no panel reset and no
 	 * MDSS reset, the native output takes over the scanout as it is.
@@ -1430,6 +1623,8 @@ static int qcom_mdss_probe(device*dev){
 		if((r=reset_control_deassert(mdss->reset))!=0)goto fail;
 		__atomic_store_n(&mdss->firmware_quiesced, true, __ATOMIC_RELEASE);
 	}
+	/* Stopped, reset or never translated: the display context may attach. */
+	mdss_record_context(context, false);
 	if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
 	if((r=mdss_enable_clocks(mdss))!=0)goto fail;
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
@@ -1579,6 +1774,89 @@ static driver qcom_mdss_driver={
 		.irq=true,
 	},
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+/*
+ * The takeover of a firmware scanout and the display context's attach: the
+ * context waits for its MDSS, never attaches while a scanout may read
+ * through the firmware's tables, and a scanout through untranslated tables
+ * (UEFI) is left alone without touching a register.
+ */
+int qcom_mdss_fetch_takeover_selftest(void)
+{
+	static uint64_t storage[64];
+	fdt tree = storage;
+	device mdss_dev = { 0 }, context = { 0 };
+	reset_control reset = { 0 };
+	qcom_mdss mdss = { 0 };
+	int node, r = EIO;
+
+	if (fdt_create_empty_tree(tree, sizeof(storage)) || (node = fdt_add_subnode(tree, 0, "mdss")) < 0 ||
+	    fdt_setprop_string(tree, node, "compatible", "qcom,mdss") ||
+	    (node = fdt_add_subnode(tree, node, "context")) < 0 ||
+	    fdt_setprop_string(tree, node, "compatible", "qcom,smmu_sde_unsec"))
+		return EIO;
+	mdss_dev.of = (of_node){ .fdt = &tree, .node = fdt_path_offset(tree, "/mdss") };
+	mdss_dev.driver = &qcom_mdss_driver;
+	context.of = (of_node){ .fdt = &tree, .node = node };
+	context.parent = &mdss_dev;
+	strlcpy(context.id, "mdss-test-context", sizeof(context.id));
+	mdss.dev = &mdss_dev;
+	mdss_dev.status = DEVICE_PROBING;
+	if (qcom_mdss_display_context_state(&context) != EPROBE_DEFER)
+		goto out;
+	/* started without a decision for this context: it never attaches */
+	mdss_dev.status = DEVICE_STARTED;
+	if (qcom_mdss_display_context_state(&context) != ENODEV)
+		goto out;
+	/* failed before deciding: never attaches, and never waits forever */
+	mdss_dev.status = DEVICE_FAILED;
+	if (qcom_mdss_display_context_state(&context) != ENODEV)
+		goto out;
+	/* no iommus: nothing translated, no register touched (mdp is NULL) */
+	mdss.firmware_scanout = BIT(1);
+	if (mdss_stop_translated_fetch(&mdss, &context, NULL, 0) || mdss.firmware_scanout != BIT(1))
+		goto out;
+	if (mdss_settle_firmware_fetch(&mdss, &context, 0) || mdss.firmware_scanout != BIT(1))
+		goto out;
+	if (mdss_settle_firmware_fetch(&mdss, &context, EPROBE_DEFER) != EPROBE_DEFER)
+		goto out;
+	/* unconfirmed with an MDSS reset: a cold start instead */
+	mdss.reset = &reset;
+	if (mdss_settle_firmware_fetch(&mdss, &context, ETIMEDOUT) || mdss.firmware_scanout)
+		goto out;
+	mdss_record_context(&context, false);
+	if (qcom_mdss_display_context_state(&context))
+		goto out;
+	/* unconfirmed without one: the probe fails and the context is refused */
+	mdss.reset = NULL;
+	mdss.firmware_scanout = BIT(1);
+	mdss_dev.status = DEVICE_STARTED;
+	if (mdss_settle_firmware_fetch(&mdss, &context, ETIMEDOUT) != EIO ||
+	    qcom_mdss_display_context_state(&context) != ENODEV)
+		goto out;
+	/* no MDSS for it: nothing will drive it */
+	context.parent = NULL;
+	{
+		device lone = context;
+
+		lone.of.node = fdt_path_offset(tree, "/mdss");
+		if (qcom_mdss_display_context_state(&lone))
+			goto out;
+	}
+	r = 0;
+out:
+	{
+		uintn_t flags = spinlock_lock_irqsave(&ready_contexts_lock);
+
+		for (unsigned int i = 0; i < MDSS_READY_CONTEXTS; i++)
+			if (ready_contexts[i].fdt == context.of.fdt)
+				ready_contexts[i] = (typeof(ready_contexts[i])){ 0 };
+		spinlock_unlock_irqrestore(&ready_contexts_lock, flags);
+	}
+	return r;
+}
+#endif
 
 REGISTER_DRIVER(qcom_mdss_driver);
 #endif

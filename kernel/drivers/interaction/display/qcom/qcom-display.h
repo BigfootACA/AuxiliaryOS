@@ -86,6 +86,7 @@ struct power_domain_handle;
 extern int qcom_mdss_failed_probe_selftest(struct regulator *supply, struct power_domain_handle *gdsc,
 	bool kept_scanout, int (*check)(void *arg, bool held), void *arg);
 #ifdef CONFIG_FULL_SELFTEST
+extern int qcom_mdss_fetch_takeover_selftest(void);
 extern int qcom_mdss_firmware_fallback_enable_selftest(void);
 extern int qcom_mdss_firmware_fallback_flush_selftest(void);
 extern int qcom_mdss_firmware_fallback_unbind_selftest(void);
@@ -106,6 +107,21 @@ extern int qcom_dpu_create_embedded(
 	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,uint32_t hw_version,qcom_dpu**result
 );
 extern uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t length, uint32_t hw_version);
+/*
+ * Takes every source pipe of a scanout this kernel keeps off its mixers and
+ * confirms the fetch stopped, so the IOMMU tables it reads through may be
+ * replaced; the interfaces and panel links keep running. ETIMEDOUT or
+ * ENOTSUP: not confirmed, the caller must reset the display instead.
+ */
+extern int qcom_dpu_stop_firmware_fetch(device *mdss_dev, uint32_t running);
+/*
+ * Whether a display DMA context may attach (0), must wait for its MDSS to
+ * decide on a firmware scanout reading through the tables the attach
+ * replaces (EPROBE_DEFER), or must never attach (ENODEV).
+ */
+extern int qcom_mdss_display_context_state(device *context);
+extern int qcom_dpu_embedded_stop_firmware_fetch(device *dev, uintptr_t base, size_t length,
+						 uint32_t hw_version, uint32_t running);
 extern int qcom_dpu_destroy_embedded(qcom_dpu*dpu);
 extern int qcom_dpu_queue_firmware_fallback_retire(qcom_dpu *dpu);
 extern int qcom_dsi_retire_firmware_fallback(qcom_dpu *dpu);

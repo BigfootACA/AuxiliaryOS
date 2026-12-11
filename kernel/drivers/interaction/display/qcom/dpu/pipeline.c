@@ -4,6 +4,7 @@
 #include "../format.h"
 #include <platform.h>
 #include "internal.h"
+#include "fetch.h"
 #include <kernel/task/task.h>
 
 static uint32_t dpu_sspp_active_bit(unsigned id){
@@ -1777,6 +1778,126 @@ static bool dpu_handoff_sample(qcom_dpu *dpu, uint32_t counts[QCOM_DPU_MAX_PIPES
 		counts[i][1] = line;
 	}
 	return changed;
+}
+
+/* Bounds for stopping a scanout this kernel does not own yet. */
+#define DPU_FIRMWARE_FETCH_FRAMES_MS 100U
+#define DPU_FIRMWARE_FETCH_HALT_MS   50U
+
+static bool dpu_firmware_frames_advanced(const qcom_dpu_variant *v, uint8_t *mdp, uint32_t running,
+					 const uint32_t *start, uint32_t frames)
+{
+	for (unsigned int i = 0; i < v->intf_count; i++) {
+		if (!(running & BIT(i)) || !v->intf[i])
+			continue;
+		if (mmio_read32(mdp + v->intf[i] + INTF_FRAME_COUNT) - start[i] < frames)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * A scanout left by an earlier kernel reads its frames through that kernel's
+ * IOMMU tables. Before those tables are replaced, every source pipe is taken
+ * off its mixer and flushed, so the mixers show their border colour while the
+ * interfaces and the panel link keep running; then the fetch is confirmed
+ * stopped: by the VBIF halt acknowledgement where the fetch layout is known,
+ * else by two frames passing on a running video timing engine. ETIMEDOUT
+ * whenever neither confirms it (a command-mode panel without a halt
+ * layout included): the caller must not trust the fetch to be stopped.
+ */
+uint32_t dpu_takeover_halted_xins;
+
+int dpu_stop_firmware_fetch(const qcom_dpu_variant *v, uint8_t *mdp, uint8_t *vbif, uint32_t running)
+{
+	uint32_t start[ARRAY_SIZE(v->intf)] = { 0 }, ctls[QCOM_DPU_MAX_PIPES], flushes[QCOM_DPU_MAX_PIPES];
+	unsigned int ctl_count = 0;
+	uint64_t deadline;
+	bool frames = false;
+
+	if (!v || !mdp)
+		return EINVAL;
+	/* Only interfaces whose timing engine runs count frames. */
+	for (unsigned int i = 0; i < v->intf_count && i < ARRAY_SIZE(start); i++) {
+		if (!(running & BIT(i)) || !v->intf[i] ||
+		    !(mmio_read32(mdp + v->intf[i] + INTF_TIMING_ENGINE_EN) & 1U)) {
+			running &= ~BIT(i);
+			continue;
+		}
+		start[i] = mmio_read32(mdp + v->intf[i] + INTF_FRAME_COUNT);
+	}
+	for (unsigned int i = 0; i < v->pipe_count; i++) {
+		uint32_t ctl = v->ctl[i], flush;
+		unsigned int lm = v->lm_id[i], at;
+
+		if (!ctl)
+			continue;
+		if (v->core_major >= 12) {
+			uint32_t mixer = v->lm[i];
+
+			mmio_write32(mdp + ctl + CTL_FETCH_PIPE_ACTIVE, 0);
+			mmio_write32(mdp + ctl + CTL_PIPE_ACTIVE, 0);
+			mmio_write32(mdp + ctl + CTL_LAYER_ACTIVE, 0);
+			/* v12 mixers name their sources themselves: none, border colour only. */
+			if (mixer) {
+				mmio_write32(mdp + mixer + LM_BG_SRC_SEL_V12, LM_SRC_SEL_RESET_V12);
+				for (unsigned int stage = 0; stage < LM_BLEND_STAGE_COUNT_V12; stage++)
+					mmio_write32(mdp + mixer + LM_BLEND0_BASE_V12 + stage * LM_BLEND0_STRIDE_V12 +
+						     LM_BLEND_FG_SRC_SEL_V12, LM_SRC_SEL_RESET_V12);
+			}
+		} else {
+			mmio_write32(mdp + ctl + CTL_LAYER_EXT_BASE + lm * 4U, 0);
+			mmio_write32(mdp + ctl + CTL_LAYER_EXT2_BASE + lm * 4U, 0);
+			mmio_write32(mdp + ctl + CTL_LAYER_EXT3_BASE + lm * 4U, 0);
+			if (v->core_major >= 9)
+				mmio_write32(mdp + ctl + 0x0b8U + lm * 4U, 0);
+			/* Border colour only. */
+			mmio_write32(mdp + ctl + dpu_ctl_layer_offset(lm), BIT(24));
+			if (v->core_major >= 7)
+				mmio_write32(mdp + ctl + CTL_FETCH_PIPE_ACTIVE, 0);
+		}
+		flush = dpu_sspp_flush_bit(v->sspp_id[i]) | dpu_lm_flush_bit(lm) | CTL_FLUSH_MASK_CTL;
+		for (at = 0; at < ctl_count && ctls[at] != ctl; at++)
+			;
+		if (at == ctl_count) {
+			ctls[ctl_count] = ctl;
+			flushes[ctl_count++] = 0;
+		}
+		flushes[at] |= flush;
+	}
+	/* No interface flush: their timing and the link stay as they are. */
+	for (unsigned int i = 0; i < ctl_count; i++)
+		mmio_write32(mdp + ctls[i] + CTL_FLUSH, flushes[i]);
+	/* Video mode latches the flush at the next frame start. */
+	if (running) {
+		deadline = timer_read_milliseconds() + DPU_FIRMWARE_FETCH_FRAMES_MS;
+		while (!(frames = dpu_firmware_frames_advanced(v, mdp, running, start, 2)) &&
+		       timer_read_milliseconds() < deadline)
+			cpu_relax();
+	}
+	if (v->fetch && vbif) {
+		uint32_t mask = 0;
+
+		for (unsigned int i = 0; i < v->pipe_count; i++)
+			if (v->fetch->sspp_mask & BIT(v->sspp_id[i]))
+				mask |= BIT(v->fetch->xin[i]);
+		mmio_write32(vbif + VBIF_XIN_HALT_CTRL0, mmio_read32(vbif + VBIF_XIN_HALT_CTRL0) | mask);
+		/* halted even if it times out: the fetch setup lets them run again */
+		dpu_takeover_halted_xins |= mask;
+		deadline = timer_read_milliseconds() + DPU_FIRMWARE_FETCH_HALT_MS;
+		while ((mmio_read32(vbif + VBIF_XIN_HALT_CTRL1) & mask) != mask) {
+			if (timer_read_milliseconds() >= deadline)
+				return ETIMEDOUT;
+			cpu_relax();
+		}
+		return 0;
+	}
+	/*
+	 * Without a halt acknowledgement only frames passing on a running
+	 * timing engine show the flush took. A command-mode interface latches
+	 * it at its next kick, which nothing confirms: not stopped.
+	 */
+	return running && frames ? 0 : ETIMEDOUT;
 }
 
 /* Stops every scanout fetch and confirms the interfaces stopped counting. */

@@ -494,6 +494,7 @@ const iommu_ops smmu_ops={
 	.get_resv_regions=smmu_get_resv_regions,
 	.context_bank=smmu_context_bank,
 	.report_faults=smmu_report_faults,
+	.firmware_translates=smmu_firmware_translates,
 };
 
 static int smmu_request_irq(arm_smmu_hw*hw,unsigned irq,irq_type type,uint16_t owner){

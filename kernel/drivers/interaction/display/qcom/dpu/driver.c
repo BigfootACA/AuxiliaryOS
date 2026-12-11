@@ -3,6 +3,7 @@
 
 #define TAG "qcom-dpu"
 #include"internal.h"
+#include"fetch.h"
 #include"catalog/catalog.h"
 #include<stdlib.h>
 #include<kernel/core/cmdline.h>
@@ -33,6 +34,12 @@ static int dpu_context_probe(device *dev)
 	return dma_set_mask_and_coherent(dev, UINT32_MAX);
 }
 
+/* The attach replaces the context's tables: not while a firmware scanout reads through them. */
+static int dpu_context_probe_check(device *dev)
+{
+	return qcom_mdss_display_context_state(dev);
+}
+
 static int dpu_context_remove(device *dev)
 {
 	struct dpu_dma_context *context = dev->data;
@@ -49,6 +56,7 @@ static driver dpu_context_driver = {
 	.id = "qcom-display-iommu", .name = "Qualcomm display DMA context",
 	.type = DRIVER_GENERIC, .data_size = sizeof(struct dpu_dma_context),
 	.of = (of_match *)dpu_context_match,
+	.probe_check = dpu_context_probe_check,
 	.probe = dpu_context_probe, .remove = dpu_context_remove,
 };
 
@@ -937,6 +945,55 @@ uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t 
 		dev_dbg(dev, "firmware left INTF_%u running, frame %u", i, frames);
 	}
 	return dpu_firmware_preserve_mask(variant, running, panels);
+}
+
+static uint8_t *dpu_fetch_window(const qcom_dpu_variant *variant, device_mem *vbif)
+{
+	if (!variant->fetch || !vbif || !vbif->base || vbif->length < variant->fetch->vbif_size)
+		return NULL;
+	return (uint8_t *)(uintptr_t)vbif->base;
+}
+
+int qcom_dpu_stop_firmware_fetch(device *mdss_dev, uint32_t running)
+{
+	const qcom_dpu_variant *variant;
+	const driver *drv;
+	of_match *match;
+	device_mem *mdp, *vbif;
+	device *dev;
+	fdt tree;
+	int node;
+
+	if (!mdss_dev || !(tree = of_node_get_fdt(&mdss_dev->of)))
+		return EINVAL;
+	fdt_for_each_subnode(node, tree, mdss_dev->of.node) {
+		match = NULL;
+		drv = driver_find_by_node(tree, node, &match);
+		if (drv != &qcom_dpu_driver || !match || !(variant = match->data))
+			continue;
+		if (!(dev = device_find_by_node(tree, node)))
+			continue;
+		mdp = dpu_named_resource(dev, "mdp", 0);
+		if (!mdp || mdp->length < variant->maximum_offset)
+			return ERANGE;
+		vbif = dpu_vbif_resource(dev, true) ?: dpu_vbif_resource(mdss_dev, false);
+		return dpu_stop_firmware_fetch(variant, (uint8_t *)(uintptr_t)mdp->base,
+					       dpu_fetch_window(variant, vbif), running);
+	}
+	return ENODEV;
+}
+
+int qcom_dpu_embedded_stop_firmware_fetch(device *dev, uintptr_t base, size_t length,
+					  uint32_t hw_version, uint32_t running)
+{
+	const qcom_dpu_variant *variant = dpu_variant_by_version(hw_version);
+
+	if (!variant)
+		return ENOTSUP;
+	if (!base || length < variant->maximum_offset)
+		return ERANGE;
+	return dpu_stop_firmware_fetch(variant, (uint8_t *)base,
+				       dpu_fetch_window(variant, dpu_vbif_resource(dev, false)), running);
 }
 
 static int qcom_dpu_probe(device*dev){

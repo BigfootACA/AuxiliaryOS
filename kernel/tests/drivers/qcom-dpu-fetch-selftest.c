@@ -293,17 +293,26 @@ static int failure_tests(struct fetch_fixture *f)
 	f->map->config.max_register = 0x1070;
 	f->fail_reg = 0x160;
 	f->failures = 1;
+	/* clients 0 and 2 a takeover halted; the poison's halt bits are someone else's */
+	f->vbif[VBIF_XIN_HALT_CTRL0 / 4] = UINT32_C(0x88888888) | BIT(0) | BIT(2);
+	dpu_takeover_halted_xins = BIT(0) | BIT(2);
 	check(dpu_fetch_bind(dpu, f->map) == EREMOTEIO && !dpu->fetch,
 	      "a real memory-type write failure propagates without publishing fetch state");
+	check(f->vbif[VBIF_XIN_HALT_CTRL0 / 4] == UINT32_C(0x88888888) && !dpu_takeover_halted_xins,
+	      "a failed fetch setup still releases the clients a takeover halted, and only those");
 	f->drop = true;
 	f->failures = 1;
 	check(dpu_fetch_bind(dpu, f->map) == EIO && !dpu->fetch,
 	      "readback catches a bus that acknowledges but drops a required write");
 	f->drop = false;
+	f->vbif[VBIF_XIN_HALT_CTRL0 / 4] = UINT32_C(0x88888888) | BIT(4);
+	dpu_takeover_halted_xins = BIT(4);
 	r = dpu_fetch_bind(dpu, f->map);
 	if (!check(!r && dpu->fetch && memtypes_match(f),
 		   "the same native bus retries complete initialization after a failed attempt"))
 		return r ? r : EIO;
+	check(f->vbif[VBIF_XIN_HALT_CTRL0 / 4] == UINT32_C(0x88888888) && !dpu_takeover_halted_xins,
+	      "fetch setup releases the takeover-halted clients and keeps every other halt bit");
 	f->map = NULL;
 	poison_remap(f);
 	f->active_pipe = 2;
