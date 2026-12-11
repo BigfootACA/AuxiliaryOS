@@ -78,6 +78,7 @@ extern void test_dwc3_reset_setup_transfer(void);
 extern void test_dwc3_qcom_glue(void);
 extern void test_dwc3_command_recovery(void);
 extern void test_dwc3_ep0_zlp(void);
+extern void test_dwc3_setup_watch(void);
 extern void test_usb_role_binding(void);
 #ifdef CONFIG_FULL_SELFTEST
 extern void test_usb_hcd_release_lifetime(void);

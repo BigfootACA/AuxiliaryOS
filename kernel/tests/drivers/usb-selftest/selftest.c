@@ -730,6 +730,7 @@ static int usb_selftest(void){
 	test_dwc3_qcom_glue();
 	test_dwc3_command_recovery();
 	test_dwc3_ep0_zlp();
+	test_dwc3_setup_watch();
 	test_usb_role_binding();
 	check(usb_register_hcd(&state.hcd)==0&&state.starts==1,"register and start a USB host controller");
 	if(!state.hcd.bus.registered)goto done;

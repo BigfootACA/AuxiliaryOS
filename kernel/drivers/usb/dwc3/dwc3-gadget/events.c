@@ -156,7 +156,11 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 			if(g->ep0_state==DWC3_EP0_SETUP){
 				if(physical||(status&DWC3_DEPEVT_STATUS_BUSERR))
 					r=dwc3_ep0_stall_and_restart_locked(g,&done,&tail);
-				else setup=true;
+				else{
+					setup=true;
+					/* the host enumerates: no soft reconnect */
+					dwc3_setup_watch_seen_locked(g);
+				}
 				break;
 			}
 			if(g->ep0_state==DWC3_EP0_DATA){
@@ -371,7 +375,7 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 		dev_warn(g->dev,"unknown endpoint event %u on %s",event,ep->name);
 	dwc3_finish_requests(g,done);
 }
-static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
+void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
 	__atomic_add_fetch(&g->event_count_total,1,__ATOMIC_RELAXED);
 	if(g->event_trace_count<24U){
 		uint32_t dsts=dwc3_readl(g,DWC3_DSTS);

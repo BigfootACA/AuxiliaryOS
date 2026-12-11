@@ -47,6 +47,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(!preserve_setup)g->ep0_state=DWC3_EP0_UNCONNECTED;
 			g->setup_generation++;
 			g->pending_test_mode_valid=false;
+			dwc3_setup_watch_drop_locked(g);
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
 			dwc3_state_trace(g,"disconnect");
 			break;
@@ -86,6 +87,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(!r){
 				callbacks|=DWC3_CALLBACK_RESET;
 				g->connected=true;
+				dwc3_setup_watch_reset_locked(g);
 			}
 			dwc3_state_trace(g,r?"reset-fail":"reset");
 			break;
@@ -119,6 +121,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
 				g->connected=true;
 				g->ss_training_started=0;
+				dwc3_setup_watch_arm_locked(g);
 			}else g->connected=false;
 			dwc3_state_trace(g,r?"conndone-fail":"conndone");
 			break;
@@ -132,11 +135,14 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if (next == DWC3_LINK_STATE_U3 && !g->suspended) {
 				g->suspended=true;
 				callbacks|=DWC3_CALLBACK_SUSPEND;
+				dwc3_setup_watch_quiet_locked(g);
 			} else if ((next == DWC3_LINK_STATE_U0 || next == DWC3_LINK_STATE_U1 ||
 				  next == DWC3_LINK_STATE_U2 || next == DWC3_LINK_STATE_RESUME) &&
 				 (g->suspended || previous == DWC3_LINK_STATE_U3)) {
 				g->suspended=false;
 				callbacks|=DWC3_CALLBACK_RESUME;
+				/* a suspended bus was no silence: count again */
+				if(g->connected)dwc3_setup_watch_arm_locked(g);
 				for(unsigned i=2;i<g->num_eps;i++)
 					dwc3_kick_pending_locked(&g->eps[i],&done,&tail);
 			}
@@ -149,6 +155,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if (g->suspended || previous == DWC3_LINK_STATE_U3) {
 				g->suspended=false;
 				callbacks|=DWC3_CALLBACK_RESUME;
+				/* a suspended bus was no silence: count again */
+				if(g->connected)dwc3_setup_watch_arm_locked(g);
 				for(unsigned i=2;i<g->num_eps;i++)
 					dwc3_kick_pending_locked(&g->eps[i],&done,&tail);
 			}
@@ -159,6 +167,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(!g->suspended&&(info&0xfU)==DWC3_LINK_STATE_U3){
 				g->suspended=true;
 				callbacks|=DWC3_CALLBACK_SUSPEND;
+				dwc3_setup_watch_quiet_locked(g);
 			}
 			break;
 		case DWC3_DEVICE_EVENT_OVERFLOW:

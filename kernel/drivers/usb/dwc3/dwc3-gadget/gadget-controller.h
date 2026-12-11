@@ -28,6 +28,7 @@
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/usb/usb.h>
 #include<platform.h>
@@ -459,6 +460,23 @@ struct dwc3_gadget{
 	bool disconnecting;
 	bool ss_fallback;
 	uint64_t ss_training_started;
+	/*
+	 * Connect done and no SETUP since: a host that missed the connection
+	 * (a hub can train a link back to U0 without telling its host) gets a
+	 * full disconnect and connect again (dwc3_setup_watch_*). Closed while
+	 * the controller stops or its function unbinds, so nothing re-arms it.
+	 */
+	delayed_work setup_watch;
+	uint64_t setup_watch_since;
+	unsigned setup_watch_ms;
+	/* bumped by every event that cancels a claimed reconnect */
+	unsigned setup_watch_gen;
+	unsigned setup_watch_claim_gen;
+	bool setup_watch_expect;
+	unsigned setup_reconnects;
+	bool setup_seen;
+	bool setup_watch_ready;
+	bool setup_watch_closed;
 	bool ep0_expect_in;
 	bool ep0_three_stage;
 	bool ep0_delayed_status;
@@ -495,6 +513,47 @@ extern bool dwc3_gadget_qcom_glue(device*dev);
 extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);
 extern int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc);
 extern void dwc3_state_trace(dwc3_gadget*g,const char*why);
+
+/*
+ * How long a connect done may go without a host's first SETUP, how often the
+ * controller then reconnects, and how long it stays off the bus in between.
+ * USB 2.0 gives a host 10 ms of reset recovery (TRSTRCY) before its first
+ * request and a hub 100 ms to debounce a connection (TATTDB); hosts send the
+ * first SETUP within a few hundred milliseconds, so 3 s is ten times that.
+ * The spec sets no limit, so the watch only counts silence: every bus reset
+ * and every resume starts it again, a suspended bus never fires it, and
+ * after three tries a slow host is left to enumerate in its own time.
+ * 200 ms off the bus is twice the debounce, as a Linux DWC3 soft disconnect
+ * (RUN/STOP cleared until the controller halts) leaves the link down long
+ * enough for the hub to report it.
+ */
+#define DWC3_SETUP_WATCH_MS 3000U
+#define DWC3_SETUP_RECONNECTS 3U
+#define DWC3_SOFT_DISCONNECT_MS 200U
+extern void dwc3_setup_watch_init(dwc3_gadget*g);
+/* connect done, bus reset, resume: (re)start the count while no SETUP came */
+extern void dwc3_setup_watch_arm_locked(dwc3_gadget*g);
+/* a bus reset: the next connection must show its own SETUP */
+extern void dwc3_setup_watch_reset_locked(dwc3_gadget*g);
+/* a disconnect: nothing to watch until the next connect done, which gets fresh tries */
+extern void dwc3_setup_watch_drop_locked(dwc3_gadget*g);
+/* a suspend: no silence to count while the bus sleeps */
+extern void dwc3_setup_watch_quiet_locked(dwc3_gadget*g);
+extern void dwc3_setup_watch_seen_locked(dwc3_gadget*g);
+/* activation or a bind: watch again, with fresh tries */
+extern void dwc3_setup_watch_open_locked(dwc3_gadget*g);
+/* close the watch, then wait out a running reconnect: before stop or free */
+extern void dwc3_setup_watch_stop(dwc3_gadget*g);
+/* a stop that gave up: watch again, and count a connection still waiting for its SETUP */
+extern void dwc3_setup_watch_resume_locked(dwc3_gadget*g);
+/* Whether a soft reconnect is due at now; takes a try (*attempt) when it is. */
+extern bool dwc3_setup_watch_claim(dwc3_gadget*g,uint64_t now,uint64_t*elapsed,unsigned*attempt);
+/* the timer's body: claim, log, and reconnect through the gadget core */
+extern void dwc3_setup_watch_fire(dwc3_gadget*g,uint64_t now);
+/* Self-test observation points, NULL otherwise: after a claim, after a stop. */
+extern void(*dwc3_setup_watch_claimed_hook)(dwc3_gadget*g);
+extern void(*dwc3_setup_watch_stopped_hook)(dwc3_gadget*g);
+extern void dwc3_process_event(dwc3_gadget*g,uint32_t raw);
 extern bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size);
 extern uint32_t dwc3_dma_low(dma_addr_t dma);
 extern uint32_t dwc3_dma_high(dma_addr_t dma);

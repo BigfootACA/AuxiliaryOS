@@ -340,6 +340,36 @@ static int gadget_pullup(usb_gadget*gadget,bool connected,bool*disconnected){
 	return r;
 }
 
+static bool gadget_pullup_usable(usb_gadget*gadget){
+	bool usable;
+	spinlock_lock(&gadget->state_lock);
+	usable=gadget->registered&&gadget->started&&!gadget->unregistering;
+	spinlock_unlock(&gadget->state_lock);
+	return usable;
+}
+
+/*
+ * The function driver is not told: no SETUP reached it since its last bus
+ * reset, so it holds nothing of the host's. A gadget that stops being
+ * started meanwhile (an unbind that does not take the lock) stays off.
+ */
+int usb_gadget_soft_reconnect(usb_gadget*gadget,unsigned off_ms,
+	int(*prepare)(usb_gadget*gadget,void*context),void*context){
+	int r;
+	if(unlikely(!gadget||!gadget->ops||!gadget->ops->pullup))RET(ENOTSUP);
+	if((r=mutex_lock(&gadget->lock))!=0)return r;
+	if(!gadget_pullup_usable(gadget)||!gadget->connected||gadget->deactivated)r=ENODEV;
+	else if(prepare&&(r=prepare(gadget,context))!=0){}
+	else if((r=gadget->ops->pullup(gadget,false))==0){
+		task_msleep(off_ms);
+		if(!gadget_pullup_usable(gadget))r=ENODEV;
+		else r=gadget->ops->pullup(gadget,true);
+		if(r)gadget->connected=false;
+	}
+	mutex_unlock(&gadget->lock);
+	return r;
+}
+
 int usb_gadget_connect(usb_gadget*gadget){
 	return gadget_pullup(gadget,true,NULL);
 }

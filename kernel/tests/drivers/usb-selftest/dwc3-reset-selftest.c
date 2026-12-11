@@ -506,3 +506,268 @@ void test_dwc3_ep0_zlp(void){
 	      "chain a ZLP after an exact DWC3 internal response shorter than wLength");
 	free(gadget);
 }
+
+/*
+ * A connect done that no SETUP follows: due after DWC3_SETUP_WATCH_MS, at
+ * most DWC3_SETUP_RECONNECTS times, never after the first SETUP, once
+ * disconnected, on a suspended bus or with the watch closed.
+ */
+static void test_dwc3_setup_watch_claim(void){
+	dwc3_gadget*g=zalloc(sizeof(*g));
+	uint64_t elapsed=0;
+	unsigned attempt=0;
+	bool all=true;
+	if(!g){
+		check(false,"allocate DWC3 SETUP watch state");
+		return;
+	}
+	spinlock_init(&g->lock);
+	g->active=true,g->connected=true,g->pullup_wanted=true;
+	g->setup_watch_since=1000U;
+	g->setup_watch_ms=DWC3_SETUP_WATCH_MS;
+	check(!dwc3_setup_watch_claim(g,1000U+DWC3_SETUP_WATCH_MS-1U,&elapsed,&attempt),
+	      "no soft reconnect before the SETUP deadline");
+	for(unsigned i=1;i<=DWC3_SETUP_RECONNECTS;i++)
+		all=all&&dwc3_setup_watch_claim(g,1000U+DWC3_SETUP_WATCH_MS,&elapsed,&attempt)&&
+			attempt==i&&elapsed==DWC3_SETUP_WATCH_MS;
+	check(all,"a connection with no SETUP is reconnected once per expiry");
+	check(!dwc3_setup_watch_claim(g,UINT64_C(1)<<40,&elapsed,&attempt),
+	      "soft reconnects stop at their limit");
+	g->setup_reconnects=0;
+	g->setup_seen=true;
+	check(!dwc3_setup_watch_claim(g,UINT64_C(1)<<40,&elapsed,&attempt),
+	      "a host that sent a SETUP is never reconnected");
+	g->setup_seen=false,g->connected=false;
+	check(!dwc3_setup_watch_claim(g,UINT64_C(1)<<40,&elapsed,&attempt),
+	      "a disconnected controller is not reconnected");
+	g->connected=true,g->suspended=true;
+	check(!dwc3_setup_watch_claim(g,UINT64_C(1)<<40,&elapsed,&attempt),
+	      "a suspended bus is not reconnected");
+	g->suspended=false,g->setup_watch_closed=true;
+	check(!dwc3_setup_watch_claim(g,UINT64_C(1)<<40,&elapsed,&attempt),
+	      "a closed SETUP watch does not reconnect");
+	free(g);
+}
+
+static unsigned watch_pullups;
+static bool watch_pullup_values[4];
+static bool watch_pullup_locked;
+static bool watch_unbind_when_off;
+
+static int watch_pullup(usb_gadget*gadget,bool connected){
+	if(watch_pullups<ARRAY_SIZE(watch_pullup_values))watch_pullup_values[watch_pullups]=connected;
+	watch_pullups++;
+	watch_pullup_locked&=mutex_is_locked(&gadget->lock);
+	/* an unbind that starts while the pull-up is off, not taking the core lock */
+	if(!connected&&watch_unbind_when_off){
+		spinlock_lock(&gadget->state_lock);
+		gadget->started=false;
+		spinlock_unlock(&gadget->state_lock);
+	}
+	return 0;
+}
+
+static const usb_gadget_ops watch_ops={.pullup=watch_pullup};
+
+static void watch_setup_after_claim(dwc3_gadget*g){
+	uintn_t flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_setup_watch_seen_locked(g);
+	spinlock_unlock_irqrestore(&g->lock,flags);
+}
+
+static dwc3_gadget*watch_stopped;
+static bool watch_stopped_pending;
+
+static void watch_stop_seen(dwc3_gadget*g){
+	watch_stopped=g;
+	watch_stopped_pending=delayed_work_pending(&g->setup_watch);
+}
+
+/* The timer's reconnect goes through the gadget core and its lock. */
+static void test_dwc3_setup_watch_core(void){
+	dwc3_gadget*g=zalloc(sizeof(*g));
+	struct device dev={0};
+	if(!g){
+		check(false,"allocate DWC3 SETUP watch core state");
+		return;
+	}
+	spinlock_init(&g->lock);
+	spinlock_init(&g->gadget.state_lock);
+	mutex_init(&g->gadget.lock,"dwc3-watch-test");
+	g->dev=&dev;
+	g->gadget.ops=&watch_ops;
+	g->gadget.controller_data=g;
+	g->gadget.registered=g->gadget.started=g->gadget.connected=true;
+	g->active=g->connected=g->pullup_wanted=g->bound=true;
+	dwc3_setup_watch_init(g);
+	g->setup_watch_since=1000U;
+	watch_pullups=0,watch_pullup_locked=true,watch_unbind_when_off=false;
+	dwc3_setup_watch_fire(g,1000U+DWC3_SETUP_WATCH_MS);
+	check(watch_pullups==2&&!watch_pullup_values[0]&&watch_pullup_values[1]&&
+	      watch_pullup_locked&&g->gadget.connected&&g->setup_reconnects==1,
+	      "a soft reconnect drops and restores the pull-up under the gadget core lock");
+	watch_pullups=0,watch_unbind_when_off=true;
+	dwc3_setup_watch_fire(g,1000U+DWC3_SETUP_WATCH_MS);
+	check(watch_pullups==1&&!watch_pullup_values[0]&&!g->gadget.connected,
+	      "an unbind during the soft disconnect leaves the pull-up off");
+	watch_pullups=0;
+	g->gadget.started=true;
+	dwc3_setup_watch_fire(g,1000U+DWC3_SETUP_WATCH_MS);
+	check(!watch_pullups,"a gadget the core sees disconnected is not reconnected");
+	/* a SETUP that lands after the claim, before the pull-down */
+	g->gadget.connected=true,g->setup_reconnects=0,g->setup_seen=false;
+	watch_pullups=0,watch_unbind_when_off=false;
+	dwc3_setup_watch_claimed_hook=watch_setup_after_claim;
+	dwc3_setup_watch_fire(g,1000U+DWC3_SETUP_WATCH_MS);
+	dwc3_setup_watch_claimed_hook=NULL;
+	check(!watch_pullups&&g->gadget.connected&&g->setup_seen,
+	      "a SETUP after the claim cancels the soft reconnect");
+	/* the timer itself: a short watch fires through the work item */
+	g->setup_seen=false,g->setup_reconnects=0,watch_pullups=0;
+	g->setup_watch_ms=20U;
+	uintn_t flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_setup_watch_arm_locked(g);
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	for(unsigned i=0;i<100&&watch_pullups<2;i++)task_msleep(10);
+	check(watch_pullups==2&&g->setup_reconnects==1,"the SETUP watch timer runs the soft reconnect");
+	/* unbind: the core calls udc_stop without its lock; the watch stops there */
+	g->setup_watch_ms=DWC3_SETUP_WATCH_MS,g->setup_seen=false;
+	flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_setup_watch_arm_locked(g);
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	g->active=false;
+	watch_stopped=NULL;
+	dwc3_setup_watch_stopped_hook=watch_stop_seen;
+	bool pending=delayed_work_pending(&g->setup_watch);
+	(void)dwc3_gadget_ops.udc_stop(&g->gadget);
+	check(pending&&watch_stopped==g&&!watch_stopped_pending&&g->setup_watch_closed,
+	      "an unbind stops the SETUP watch and waits for it");
+	/* an unbind that gives up (activation in progress) keeps the binding: watch again */
+	g->active=true,g->activating=true,g->bound=true,g->pullup_wanted=true;
+	g->connected=true,g->setup_seen=false,g->setup_reconnects=0;
+	int busy=dwc3_gadget_ops.udc_stop(&g->gadget);
+	g->activating=false;
+	check(busy==EBUSY&&!g->setup_watch_closed&&delayed_work_pending(&g->setup_watch),
+	      "an unbind that fails reopens and re-arms the SETUP watch");
+	dwc3_setup_watch_stopped_hook=NULL;
+	dwc3_setup_watch_stop(g);
+	watch_stopped=NULL;
+	dwc3_setup_watch_stopped_hook=NULL;
+	free(g);
+}
+
+/* destroy frees the controller: the watch must be stopped first */
+static void test_dwc3_setup_watch_destroy(void){
+	dwc3_gadget*g=zalloc(sizeof(*g));
+	if(!g){
+		check(false,"allocate DWC3 SETUP watch destroy state");
+		return;
+	}
+	spinlock_init(&g->lock);
+	spinlock_init(&g->gadget.state_lock);
+	dwc3_setup_watch_init(g);
+	(void)mod_delayed_work(system_wq,&g->setup_watch,DWC3_SETUP_WATCH_MS);
+	watch_stopped=NULL;
+	dwc3_setup_watch_stopped_hook=watch_stop_seen;
+	int r=dwc3_gadget_destroy(g);
+	dwc3_setup_watch_stopped_hook=NULL;
+	check(!r&&watch_stopped==g&&!watch_stopped_pending,"destroy stops the SETUP watch before it frees the controller");
+	watch_stopped=NULL;
+}
+
+/* Connect done, SETUP, reset, disconnect, suspend: the real event paths. */
+static void test_dwc3_setup_watch_events(void){
+	dwc3_gadget*g=zalloc(sizeof(*g));
+	uint8_t*registers=zalloc(DWC3_DEPCMD(4)+sizeof(uint32_t));
+	uint8_t*setup=zalloc(DWC3_SETUP_BUFFER_SIZE);
+	usb_ctrlrequest*control=zalloc(sizeof(*control));
+	dwc3_trb ep0_trbs[2]={0};
+	struct device dev={0};
+	uintn_t flags;
+	if(!g||!registers||!setup||!control){
+		check(false,"allocate DWC3 SETUP watch event state");
+		goto out;
+	}
+	g->base=registers;
+	g->length=DWC3_DEPCMD(4)+sizeof(uint32_t);
+	g->write_reg=reset_write_reg;
+	g->dev=&dev;
+	g->num_eps=4U;
+	g->active=g->running=g->pullup_wanted=true;
+	g->ep0_state=DWC3_EP0_SETUP;
+	g->ep0_trbs=ep0_trbs;
+	g->ep0_trbs_dma=0x12340000;
+	g->setup_buffer=setup;
+	g->control=control;
+	control->bRequestType=USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE;
+	control->bRequest=USB_REQ_SET_ADDRESS;
+	control->wValue=usb_cpu_to_le16(5);
+	for(unsigned i=0;i<g->num_eps;i++){
+		g->eps[i].gadget=g;
+		g->eps[i].physical=(uint8_t)i;
+		g->eps[i].direction_in=i&1U;
+	}
+	spinlock_init(&g->lock);
+	spinlock_init(&g->gadget.state_lock);
+	dwc3_setup_watch_init(g);
+	dwc3_writel(g,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_CONNECT_DONE,0);
+	check(g->connected&&delayed_work_pending(&g->setup_watch),"connect done arms the SETUP watch");
+	g->eps[0].transfer_started=true;
+	ep0_trbs[0].ctrl=DWC3_TRBCTL_CONTROL_SETUP;
+	dwc3_process_event(g,DWC3_DEPEVT_XFERCOMPLETE<<6);
+	check(g->setup_seen&&!delayed_work_pending(&g->setup_watch),"the first SETUP cancels the SETUP watch");
+	g->setup_reconnects=DWC3_SETUP_RECONNECTS;
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_DISCONNECT,0);
+	check(!g->setup_seen&&!g->setup_reconnects&&!delayed_work_pending(&g->setup_watch),
+	      "a disconnect clears the SETUP watch and its tries");
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_RESET,0);
+	dwc3_writel(g,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_CONNECT_DONE,0);
+	check(delayed_work_pending(&g->setup_watch),"a connection after an enumerated one is watched again");
+	g->eps[0].transfer_started=true;
+	ep0_trbs[0].ctrl=DWC3_TRBCTL_CONTROL_SETUP;
+	g->ep0_state=DWC3_EP0_SETUP;
+	dwc3_process_event(g,DWC3_DEPEVT_XFERCOMPLETE<<6);
+	g->setup_watch_since=0;
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_RESET,0);
+	check(!g->setup_seen&&g->setup_watch_since&&delayed_work_pending(&g->setup_watch),
+	      "a bus reset with no SETUP after it starts the SETUP watch again");
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_SUSPEND,DWC3_LINK_STATE_U3);
+	g->setup_watch_since=0;
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_WAKEUP,DWC3_LINK_STATE_U0);
+	check(!g->suspended&&g->setup_watch_since&&delayed_work_pending(&g->setup_watch),
+	      "a resume starts the SETUP watch again");
+	/* a deactivate whose controller never halts gives up: watch again */
+	g->setup_seen=false;
+	int stopped=dwc3_gadget_deactivate(g);
+	check(stopped&&g->active&&!g->stopping&&!g->setup_watch_closed&&delayed_work_pending(&g->setup_watch),
+	      "a deactivate that fails reopens and re-arms the SETUP watch");
+	/* deactivate, unbind and destroy close the watch before they wait for it */
+	dwc3_setup_watch_stop(g);
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_RESET,0);
+	dwc3_writel(g,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(g,DWC3_DEVICE_EVENT_CONNECT_DONE,0);
+	check(g->connected&&!delayed_work_pending(&g->setup_watch),
+	      "a connect done after the watch is stopped does not re-arm it");
+	flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_setup_watch_open_locked(g);
+	g->stopping=true;
+	dwc3_setup_watch_arm_locked(g);
+	g->stopping=false;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	check(!delayed_work_pending(&g->setup_watch),"a stopping controller does not arm the SETUP watch");
+	dwc3_setup_watch_stop(g);
+out:
+	free(control);
+	free(setup);
+	free(registers);
+	free(g);
+}
+
+void test_dwc3_setup_watch(void){
+	test_dwc3_setup_watch_claim();
+	test_dwc3_setup_watch_core();
+	test_dwc3_setup_watch_destroy();
+	test_dwc3_setup_watch_events();
+}

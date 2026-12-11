@@ -30,6 +30,7 @@ int dwc3_gadget_activate_retrain(dwc3_gadget*g,bool retrain){
 	g->active=true;
 	g->activating=true;
 	g->stopping=false;
+	dwc3_setup_watch_open_locked(g);
 	g->running=false;
 	g->connected=false;
 	g->event_pos=0;
@@ -122,7 +123,11 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		RET(EBUSY);
 	}
+	/* stopping first: no event re-arms the watch once it is cancelled */
 	g->stopping=true;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	dwc3_setup_watch_stop(g);
+	flags=spinlock_lock_irqsave(&g->lock);
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 	dwc3_writel(g,DWC3_DEVTEN,0);
 	/* Always verify DSTS: activation may fail before g->running becomes true. */
@@ -130,6 +135,7 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 		dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
 		dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 		g->stopping=false;
+		dwc3_setup_watch_resume_locked(g);
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		return r;
 	}
@@ -145,6 +151,7 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 			dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 			if(g->pullup_wanted&&g->bound)(void)dwc3_run_stop_locked(g,true);
 			g->stopping=false;
+			dwc3_setup_watch_resume_locked(g);
 			spinlock_unlock_irqrestore(&g->lock,flags);
 			return r;
 		}
@@ -209,6 +216,8 @@ int dwc3_gadget_destroy(dwc3_gadget*g){
 	}
 	g->destroying=true;
 	spinlock_unlock_irqrestore(&g->lock,flags);
+	/* no reconnect may run on g once it is freed */
+	dwc3_setup_watch_stop(g);
 	/* The controller is halted; buffers stay until freed below. */
 	registered=g->gadget.registered;
 	if((r=dwc3_gadget_handoff_unregister(g))!=0||

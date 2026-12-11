@@ -174,6 +174,13 @@ extern int usb_gadget_register_driver(usb_gadget_driver*driver);
 extern int usb_gadget_unregister_driver(usb_gadget_driver*driver);
 extern int usb_gadget_connect(usb_gadget*gadget);
 extern int usb_gadget_disconnect(usb_gadget*gadget);
+/*
+ * Take the pull-up away for off_ms and give it back, all under the gadget
+ * lock: a connected, started gadget whose host never sent it a SETUP.
+ * prepare, if given, runs under the lock first and may cancel with an error.
+ */
+extern int usb_gadget_soft_reconnect(usb_gadget*gadget,unsigned off_ms,
+	int(*prepare)(usb_gadget*gadget,void*context),void*context);
 extern int usb_gadget_activate(usb_gadget*gadget);
 extern int usb_gadget_deactivate(usb_gadget*gadget);
 extern int usb_gadget_wakeup(usb_gadget*gadget);
