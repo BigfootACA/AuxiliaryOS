@@ -55,6 +55,17 @@ out:
 	return ok;
 }
 
+static bool read_small_text(const char*path,char*text,size_t size){
+	file*fo=NULL;
+	size_t done=0;
+	bool ok=!file_open(NULL,&fo,path,FILE_READ)&&
+		!file_read(fo,text,size-1,&done);
+	if(fo)file_unref(fo);
+	if(!ok)return false;
+	text[done]=0;
+	return true;
+}
+
 static bool parse_diskstats_row(
 	const char*text,const char*name,unsigned long long values[17]
 ){
@@ -747,6 +758,7 @@ static void test_linux_fields(gendisk*disk){
 	blk_cpu_stats*saved=malloc(sizeof(*saved)*CPU_MAX_COUNT);
 	unsigned long long values[STAT_FIELDS],proc_values[STAT_FIELDS];
 	char*text=calloc(DISKSTATS_SIZE,1);
+	char stat_text[512];
 	file*proc=NULL;
 	size_t done=0;
 	uint64_t frequency=timer_read_freq(),busy;
@@ -772,6 +784,11 @@ static void test_linux_fields(gendisk*disk){
 	disk->stat_io_ticks=busy;
 	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
 	check(sysfs&&procfs,"read both Linux stat views with controlled counters");
+	check(read_small_text("/sys/block/ramdisk-stat-selftest/stat",stat_text,
+		sizeof(stat_text))&&strncmp(stat_text,"       2",8)==0,
+		"sysfs stat uses Linux minimum field widths");
+	check(procfs&&strncmp(text," 240     128 ",13)==0,
+		"proc diskstats pads major and minor like Linux");
 	const unsigned long long expected[STAT_FIELDS]={
 		2,0,5,2250,3,0,7,3500,0,8000,15125,0,0,0,0,11,9375};
 	for(unsigned field=0;field<STAT_FIELDS;field++){
@@ -1002,7 +1019,7 @@ static __attribute__((noinline)) int selftest(void){
 	uint8_t*buffer=NULL;
 	gendisk*disk=NULL;
 	char*diskstats=NULL;
-	char inflight[16]={0};
+	char inflight[32]={0};
 	file*proc=NULL,*inflight_file=NULL;
 	size_t done=0;
 	int r=0;
@@ -1036,7 +1053,8 @@ static __attribute__((noinline)) int selftest(void){
 	check(!file_open(NULL,&inflight_file,inflight_path,FILE_READ),
 		"publish whole-disk inflight");
 	check(!file_read(inflight_file,inflight,sizeof(inflight)-1,&done)&&
-		!strcmp(inflight,"0 0\n"),"inflight has two zero fields after the synchronous read");
+		!strcmp(inflight,"       0        0\n"),
+		"inflight has Linux-width fields after the synchronous read");
 #ifdef CONFIG_FULL_SELFTEST
 	test_tick_conversion();
 #endif

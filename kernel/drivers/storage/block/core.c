@@ -170,10 +170,42 @@ static void blk_stat_add(
 	case BIO_FLUSH:
 		stats->flushes++,stats->flush_ticks+=ticks;
 		break;
+	case BIO_DISCARD:
+	case BIO_SECURE_ERASE:
+		stats->discards++,stats->discard_sectors+=sectors,
+			stats->discard_ticks+=ticks;
+		break;
 	case BIO_RESET:
 		break;
 	default:break;
 	}
+}
+
+static int blk_stat_format(char*line,size_t size,const blk_stat_summary*stats){
+	if(!line||!stats)return -EINVAL;
+	return snprintf(line,size,
+		"%8llu %8llu %8llu %8llu "
+		"%8llu %8llu %8llu %8llu "
+		"%8llu %8llu %8llu "
+		"%8llu %8llu %8llu %8llu "
+		"%8llu %8llu\n",
+		(unsigned long long)stats->reads,
+		(unsigned long long)stats->read_merges,
+		(unsigned long long)stats->read_sectors,
+		(unsigned long long)stats->read_ticks,
+		(unsigned long long)stats->writes,
+		(unsigned long long)stats->write_merges,
+		(unsigned long long)stats->write_sectors,
+		(unsigned long long)stats->write_ticks,
+		(unsigned long long)stats->in_flight,
+		(unsigned long long)stats->io_ticks,
+		(unsigned long long)stats->total_ticks,
+		(unsigned long long)stats->discards,
+		(unsigned long long)stats->discard_merges,
+		(unsigned long long)stats->discard_sectors,
+		(unsigned long long)stats->discard_ticks,
+		(unsigned long long)stats->flushes,
+		(unsigned long long)stats->flush_ticks);
 }
 
 void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats){
@@ -218,28 +250,13 @@ static int blk_stat_read(void*context,uint64_t offset,void*buffer,size_t size,si
 	gendisk*disk=context;
 	blk_stat_summary stats;
 	char line[17*21+1];
+	int formatted;
 	size_t length;
 	if(!disk||!buffer||!done)RET(EINVAL);
 	blk_disk_stats_get(disk,&stats);
-	length=snprintf(line,sizeof(line),
-		"%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
-		(unsigned long long)stats.reads,
-		(unsigned long long)stats.read_merges,
-		(unsigned long long)stats.read_sectors,
-		(unsigned long long)stats.read_ticks,
-		(unsigned long long)stats.writes,
-		(unsigned long long)stats.write_merges,
-		(unsigned long long)stats.write_sectors,
-		(unsigned long long)stats.write_ticks,
-		(unsigned long long)stats.in_flight,
-		(unsigned long long)stats.io_ticks,
-		(unsigned long long)stats.total_ticks,
-		(unsigned long long)stats.discards,
-		(unsigned long long)stats.discard_merges,
-		(unsigned long long)stats.discard_sectors,
-		(unsigned long long)stats.discard_ticks,
-		(unsigned long long)stats.flushes,
-		(unsigned long long)stats.flush_ticks);
+	formatted=blk_stat_format(line,sizeof(line),&stats);
+	if(formatted<0||(size_t)formatted>=sizeof(line))return EOVERFLOW;
+	length=(size_t)formatted;
 	if(offset>=length)*done=0;
 	else *done=MIN(size,length-(size_t)offset),memcpy(buffer,line+(size_t)offset,*done);
 	return 0;
@@ -250,18 +267,9 @@ static int blk_stat_get_size(void*context,size_t*size){
 	char line[17*21+1];
 	if(!context||!size)RET(EINVAL);
 	blk_disk_stats_get(context,&stats);
-	*size=(size_t)snprintf(line,sizeof(line),
-		"%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
-		(unsigned long long)stats.reads,(unsigned long long)stats.read_merges,
-		(unsigned long long)stats.read_sectors,(unsigned long long)stats.read_ticks,
-		(unsigned long long)stats.writes,(unsigned long long)stats.write_merges,
-		(unsigned long long)stats.write_sectors,(unsigned long long)stats.write_ticks,
-		(unsigned long long)stats.in_flight,(unsigned long long)stats.io_ticks,
-		(unsigned long long)stats.total_ticks,(unsigned long long)stats.discards,
-		(unsigned long long)stats.discard_merges,
-		(unsigned long long)stats.discard_sectors,
-		(unsigned long long)stats.discard_ticks,
-		(unsigned long long)stats.flushes,(unsigned long long)stats.flush_ticks);
+	int length=blk_stat_format(line,sizeof(line),&stats);
+	if(length<0)return EOVERFLOW;
+	*size=(size_t)length;
 	return 0;
 }
 
@@ -272,7 +280,7 @@ static int blk_inflight_read(void*context,uint64_t offset,void*buffer,size_t siz
 	size_t length;
 	if(!disk||!buffer||!done)RET(EINVAL);
 	blk_disk_stats_get(disk,&stats);
-	length=snprintf(line,sizeof(line),"%llu %llu\n",
+	length=(size_t)snprintf(line,sizeof(line),"%8llu %8llu\n",
 		(unsigned long long)stats.reads_in_flight,
 		(unsigned long long)stats.writes_in_flight);
 	if(offset>=length)*done=0;
@@ -285,7 +293,7 @@ static int blk_inflight_get_size(void*context,size_t*size){
 	char line[48];
 	if(!context||!size)RET(EINVAL);
 	blk_disk_stats_get(context,&stats);
-	*size=(size_t)snprintf(line,sizeof(line),"%llu %llu\n",
+	*size=(size_t)snprintf(line,sizeof(line),"%8llu %8llu\n",
 		(unsigned long long)stats.reads_in_flight,
 		(unsigned long long)stats.writes_in_flight);
 	return 0;
@@ -813,7 +821,9 @@ static void blk_stat_end(bio*b){
 	if(!b->stat_active)return;
 	b->stat_active=false;
 	elapsed=timer_read_tick()-b->stat_start_tick;
-	sectors=(b->op==BIO_READ||b->op==BIO_WRITE)?b->bytes/BLOCK_SECTOR_SIZE:0;
+	sectors=(b->op==BIO_READ||b->op==BIO_WRITE||
+		b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE)?
+		b->bytes/BLOCK_SECTOR_SIZE:0;
 	for(gendisk*disk=b->disk;disk;disk=disk->parent){
 		uintn_t flags;
 		if(disk->parent&&b->op==BIO_FLUSH)continue;

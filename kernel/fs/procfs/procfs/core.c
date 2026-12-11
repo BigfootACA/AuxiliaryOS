@@ -322,10 +322,13 @@ int build_diskstats(text_buffer*b){
 		for(size_t i=0;i<written;i++){
 			gendisk*disk=blk_disk_get_by_name(records[i].name);
 			blk_stat_summary stats;
+			/* Linux omits empty partition devices from diskstats while
+			 * retaining the whole-disk row. */
+			if(records[i].parent_id&&!records[i].capacity)continue;
 			if(!disk)continue;
 			blk_disk_stats_get(disk,&stats);
 			r=text_printf(b,
-				"%u %u %s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+				"%4u %7u %s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
 				(unsigned)major(records[i].dev),(unsigned)minor(records[i].dev),
 				records[i].name,
 				(unsigned long long)stats.reads,
