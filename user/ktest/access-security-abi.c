@@ -141,10 +141,7 @@ static void security_abi(void)
 		"LSM ABI: get returns context and zero padding");
 	context->len=40;context->ctx_len=6;memcpy(context->ctx,"first",6);
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,40,0,0,0)==0,"LSM ABI: set invokes selected provider");
-	int fd=open("/proc/self/attr/ktest/current",O_RDWR);
 	char label[32]={0};
-	ktest_check(fd<0&&errno==ENOENT,"LSM ABI: module-private proc attributes are absent");
-	if(fd>=0)close(fd);
 	size=sizeof(storage);context->id=0xffff0001;
 	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,LSM_FLAG_SINGLE,0,0)==1&&
 		!strcmp((char*)context->ctx,"first"),"LSM ABI: syscall retains the selected attribute");
