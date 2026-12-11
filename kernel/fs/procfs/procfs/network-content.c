@@ -154,11 +154,15 @@ int build_net_route(text_buffer*b){
 	for(size_t i=0;i<used;i++){
 		ipv4_route_info*r=&routes[i];
 		char line[256];
+		unsigned flags=RTF_UP;
+		if(r->gateway)flags|=RTF_GATEWAY;
+		if(r->netmask==htonl(UINT32_MAX))flags|=RTF_HOST;
+		if(r->flags&RTF_REJECT)flags|=RTF_REJECT;
 		int length=snprintf(
 			line,sizeof(line),
 			"%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t0\t0\t0",
 			r->name,(unsigned)r->destination,(unsigned)r->gateway,
-			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask
+			flags,(unsigned)r->metric,(unsigned)r->netmask
 		);
 		if(unlikely(length<0||(size_t)length>=sizeof(line))){
 			free(routes);

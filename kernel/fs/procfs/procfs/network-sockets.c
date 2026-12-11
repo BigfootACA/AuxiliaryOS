@@ -126,6 +126,7 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 		tcp_socket_info*info=&records[i];
 		char local[33],remote[33],pointer[sizeof(uintptr_t)*2+1];
 		char line[320];
+		bool transient=info->state==TCP_TIME_WAIT||info->state==TCP_SYN_RECV;
 		r=format_proc_inet_address(local,sizeof(local),&info->flow.local.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_inet_address(remote,sizeof(remote),&info->flow.remote.address,family);
@@ -133,18 +134,30 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 		r=format_proc_pointer(pointer,sizeof(pointer),info->pointer);
 		if(unlikely(r!=0))break;
 		{
-			int length=snprintf(
+			int length;
+			if(transient)length=snprintf(
+				line,sizeof(line),
+				"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu %u %s",
+				i,local,(unsigned)ntohs(info->flow.local.port),remote,
+				(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
+				(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
+				(unsigned)info->timer_active,
+				(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
+				(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
+				(unsigned long long)info->inode,info->refcount,pointer
+			);
+			else length=snprintf(
 				line,sizeof(line),
 				"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu %u %s %u %u %u %u %lld",
-			i,local,(unsigned)ntohs(info->flow.local.port),remote,
-			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
-			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
-			(unsigned)info->timer_active,
-			(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
-			(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
-			(unsigned long long)info->inode,info->refcount,pointer,
-			info->rto,info->ack_timeout,info->quickack,info->congestion_window,
-			(long long)info->slow_start_threshold
+				i,local,(unsigned)ntohs(info->flow.local.port),remote,
+				(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
+				(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
+				(unsigned)info->timer_active,
+				(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
+				(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
+				(unsigned long long)info->inode,info->refcount,pointer,
+				info->rto,info->ack_timeout,info->quickack,info->congestion_window,
+				(long long)info->slow_start_threshold
 			);
 			if(unlikely(length<0||(size_t)length>=sizeof(line))){r=EOVERFLOW;break;}
 			r=family==AF_INET?procfs_put_padded_line(b,line,149):text_printf(b,"%s\n",line);
