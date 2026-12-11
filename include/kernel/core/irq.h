@@ -37,6 +37,7 @@ typedef struct irq_fwspec irq_fwspec;
 #define IRQ_SPURIOUS       1023U
 #define IRQ_DOMAIN_BUCKETS 64U
 #define IRQ_FWSPEC_CELLS   16U
+#define IRQ_STAT_CPU_COUNT 64U
 
 #define IRQ_DOMAIN_IDENTITY BIT(0)
 #define IRQ_DOMAIN_MSI      BIT(1)
@@ -236,6 +237,9 @@ typedef struct irq_stat {
 	uint64_t count;
 	bool enabled;
 	const char *name;
+	const char *chip;
+	irq_type type;
+	uint64_t cpu_count[IRQ_STAT_CPU_COUNT];
 } irq_stat;
 
 /* Iterate IRQs with handlers; start with *cursor=0. */

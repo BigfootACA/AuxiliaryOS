@@ -1351,7 +1351,7 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		if(t->oncpu&&started&&now>=started){
 			uint64_t live=now-started;
 			out->runtime_ms+=live;
-			if(t->scope==TASK_KERN)out->stime_ms+=live;
+			if(t->scope==TASK_KERN||t->kernel_mode)out->stime_ms+=live;
 			else out->utime_ms+=live;
 		}
 		out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);

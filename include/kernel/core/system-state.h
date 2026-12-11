@@ -5,6 +5,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<kernel/core/identity.h>
+#include<kernel/core/irq.h>
 
 #define SYSTEM_STRING_MAX 64
 #define SYSTEM_FS_NAME_MAX 256
@@ -57,7 +58,10 @@ typedef struct system_interrupt{
 	uint32_t irq;
 	uint64_t hwirq,count;
 	bool enabled;
+	irq_type type;
+	char controller[SYSTEM_STRING_MAX];
 	char name[SYSTEM_STRING_MAX];
+	uint64_t cpu_count[IRQ_STAT_CPU_COUNT];
 }system_interrupt;
 
 typedef struct system_snapshot_info{

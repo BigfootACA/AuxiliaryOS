@@ -33,6 +33,7 @@
 #include<sys/statfs.h>
 #include<sys/xattr.h>
 #include<linux/posix_acl_xattr.h>
+#include<sys/resource.h>
 #include<sys/wait.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
@@ -6891,13 +6892,29 @@ static void test_procfs(void){
 		strstr(text,"Umask:\t0022\n")&&strstr(text,"Kthread:\t0\n")&&
 		strstr(text,"SigQ:\t")&&strstr(text,"SigPnd:\t")&&
 		strstr(text,"Cpus_allowed:\t")&&
-		strstr(text,"voluntary_ctxt_switches:\t"),
+		strstr(text,"voluntary_ctxt_switches:\t")&&
+		strstr(text,"\nNStgid:")&&strstr(text,"\nNSpid:")&&
+		strstr(text,"\nNSpgid:")&&strstr(text,"\nNSsid:"),
 		"procfs exports coherent process status metadata"
 	);
 	switches=strstr(text,"AuxCtxSwitches:\t");
 	check(switches&&switches[sizeof("AuxCtxSwitches:\t")-1]>='0'&&
 		switches[sizeof("AuxCtxSwitches:\t")-1]<='9',
 		"procfs reports a numeric process context switch count");
+	{
+		struct rlimit old_limit={0},wide_limit={1048576,1048576};
+		char fdsize[64];
+		bool fdsize_ok=false;
+		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
+			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
+			snprintf(fdsize,sizeof(fdsize),"FDSize:\t%llu\n",
+				(unsigned long long)wide_limit.rlim_cur);
+			fdsize_ok=read_test_path("/proc/self/status",text,8192)>0&&
+				strstr(text,fdsize)!=NULL;
+			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
+		}
+		check(fdsize_ok,"procfs status reports the RLIMIT_NOFILE soft limit");
+	}
 	{
 		bool maps_ok=read_test_path("/proc/self/maps",text,8192)>0&&
 			strstr(text,"r-xp")&&strstr(text,"00:00");
@@ -6911,7 +6928,8 @@ static void test_procfs(void){
 	);
 	check(
 		read_test_path("/proc/cpuinfo",text,8192)>0&&
-		strstr(text,"CPU architecture: 8\n")&&strstr(text,"CPU implementer\t: 0x"),
+		strstr(text,"CPU architecture: 8\n")&&strstr(text,"CPU implementer\t: 0x")&&
+		strstr(text,"BogoMIPS\t: 0.00")==NULL,
 		"procfs cpuinfo uses the Linux arm64 field grammar"
 	);
 	check(
@@ -6927,7 +6945,8 @@ static void test_procfs(void){
 	);
 	check(
 		read_test_path("/proc/interrupts",text,8192)>0&&strstr(text,"CPU0")&&
-		strstr(text,"GICv2"),
+		strstr(text,"CPU1")&&strstr(text,"gic-v")&&
+		(strstr(text," Level ")||strstr(text," Edge ")),
 		"procfs interrupts includes per-CPU and controller columns"
 	);
 	{

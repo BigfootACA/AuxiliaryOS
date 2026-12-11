@@ -4122,6 +4122,9 @@ run_case "role-exec" 1 yes \
 expect_in "role-exec" "$LOGDIR/role-exec.log" \
 	'role exec self test: [1-9][0-9]* passed, 0 failed' \
 	"service roles are cleared when exec changes their authorized IDs"
+run_case "procfs" 4 yes "loglevel=6 poweroff_after_test ktest_only=procfs"
+expect_in "procfs" "$LOGDIR/procfs.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "Linux procfs format and access checks"
 if group_selected security;then
 	TESTS=$((TESTS+1))
 	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \

@@ -6,6 +6,16 @@
 #include <kernel/task/task-api.h>
 #include <kernel/storage/block-registry.h>
 
+static const char*interrupt_type_text(irq_type type)
+{
+	switch(type){
+		case IRQ_TYPE_EDGE_RISING:case IRQ_TYPE_EDGE_FALLING:
+		case IRQ_TYPE_EDGE_BOTH:return "Edge";
+		case IRQ_TYPE_LEVEL_HIGH:case IRQ_TYPE_LEVEL_LOW:return "Level";
+		default:return "None";
+	}
+}
+
 int build_interrupts(text_buffer *b)
 {
 	system_interrupt *rows = NULL;
@@ -21,10 +31,15 @@ int build_interrupts(text_buffer *b)
 	CHKRET(text_puts(b, "           "));
 	for(size_t cpu=0;cpu<cpu_info.count;cpu++)
 		CHKRET(text_printf(b,"CPU%zu%s",cpu,cpu+1==cpu_info.count?"\n":"       "));
-	for (size_t i = 0; i < info.count; i++)
-		CHKRET(text_printf(b, "%4u: %10llu GICv2 %llu Level %s\n", rows[i].irq,
-				   (unsigned long long)rows[i].count,
-				   (unsigned long long)rows[i].hwirq,rows[i].name));
+	for (size_t i = 0; i < info.count; i++) {
+		CHKRET(text_printf(b, "%4u:", rows[i].irq));
+		for(size_t cpu=0;cpu<cpu_info.count;cpu++)
+			CHKRET(text_printf(b," %10llu",
+				(unsigned long long)rows[i].cpu_count[cpu]));
+		CHKRET(text_printf(b, " %s %llu %s %s\n",rows[i].controller,
+			(unsigned long long)rows[i].hwirq,
+			interrupt_type_text(rows[i].type),rows[i].name));
+	}
 	free(cpus);
 	free(rows);
 	return 0;

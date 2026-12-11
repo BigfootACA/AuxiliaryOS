@@ -25,7 +25,7 @@ void sched_post_switch(void*cookie){
 	if(started&&now>=started){
 		elapsed=now-started;
 		__atomic_add_fetch(&prev->runtime_ms,elapsed,__ATOMIC_RELAXED);
-		if(prev->scope==TASK_KERN)
+		if(prev->scope==TASK_KERN||prev->kernel_mode)
 			__atomic_add_fetch(&prev->system_runtime_ms,elapsed,__ATOMIC_RELAXED);
 		else
 			__atomic_add_fetch(&prev->user_runtime_ms,elapsed,__ATOMIC_RELAXED);

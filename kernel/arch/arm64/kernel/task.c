@@ -77,6 +77,8 @@ void arch_task_user_vector_exit(task*t){
 }
 
 void arch_task_user_vector_return(void){
+	task*current=task_current();
+	if(current)current->kernel_mode=false;
 	arch_task_user_vector_enter(task_current());
 }
 

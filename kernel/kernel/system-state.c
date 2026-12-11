@@ -335,6 +335,9 @@ int system_interrupts_get(system_interrupt**rows,system_snapshot_info*info){
 		row->hwirq=stat.hwirq;
 		row->count=stat.count;
 		row->enabled=stat.enabled;
+		row->type=stat.type;
+		strlcpy(row->controller,stat.chip?:"unknown",sizeof(row->controller));
+		memcpy(row->cpu_count,stat.cpu_count,sizeof(row->cpu_count));
 		strlcpy(row->name,stat.name?:"(unnamed)",sizeof(row->name));
 		/* Counts are values; cursor validity follows membership. */
 		sign=mix(sign,stat.irq);

@@ -27,6 +27,7 @@ struct irq_desc{
 	irq_data data;
 	struct irq_action*actions;
 	uint64_t count;
+	uint64_t cpu_count[IRQ_STAT_CPU_COUNT];
 	unsigned readers;
 	uint32_t window;
 	uint32_t unhandled;

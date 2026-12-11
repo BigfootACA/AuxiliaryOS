@@ -614,7 +614,11 @@ void trap_handler(exception_type type,cpu_context*ctx){
 		(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC;
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&ctx&&ctx->arch==ARCH_ARM64)
 		arm64_spectre_entry(&ctx->arm64.spsr);
-	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_exit(task_current());
+	if((type&EXC_EL_MASK)==EXC_EL_LOW){
+		task*current=task_current();
+		if(current)current->kernel_mode=true;
+		arch_task_user_vector_exit(current);
+	}
 	/* Only tasks bound to a foreign executable format: blocking syscalls of
 	 * ordinary processes would swamp the per-trap average. */
 	task*timed_task=arm64_trap_timing&&(type&EXC_EL_MASK)==EXC_EL_LOW?task_current():NULL;

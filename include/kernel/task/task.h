@@ -305,6 +305,7 @@ struct task{
 	uint64_t user_runtime_ms;
 	uint64_t system_runtime_ms;
 	uint64_t run_started_ms;
+	bool kernel_mode;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
 	/* Protected by sched_lock; the fast scheduler path reads this atomically. */

@@ -416,8 +416,8 @@ void test_security_p0_ptrace(void){
 		for(unsigned remote=0;remote<2;remote++)for(unsigned aggregate=0;aggregate<2;aggregate++)
 			check(process_vm_overflow(write_remote,remote,aggregate),
 				"process_vm rejects individual and summed overflow before copying");
-	static const char*exec_nodes[]={"environ","numa_maps"};
+	static const char*exec_nodes[]={"maps","environ","mem","numa_maps"};
 	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
-		check(proc_exec_probe(exec_nodes[node]),"proc snapshots reject reads after target exec");
+		check(proc_exec_probe(exec_nodes[node]),"proc snapshots retain the open mm after target exec");
 	}
 }

@@ -302,11 +302,12 @@ static void system_write_interrupt_row(
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"irq");ipcbus_write_int(w,row->irq);
 	ipcbus_write_key(w,"hwirq");system_write_hwirq(w,row->hwirq);
-	ipcbus_write_key(w,"controller");ipcbus_write_null(w);
+	ipcbus_write_key(w,"controller");ipcbus_write_string(w,row->controller);
 	ipcbus_write_key(w,"name");ipcbus_write_string(w,row->name);
 	ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,row->enabled);
 	ipcbus_write_key(w,"counts");ipcbus_write_array_begin(w);
-	ipcbus_write_int(w,row->count);
+	for(size_t i=0;i<count&&i<IRQ_STAT_CPU_COUNT;i++)
+		ipcbus_write_int(w,row->cpu_count[i]);
 	ipcbus_write_array_end(w);
 	ipcbus_write_key(w,"scheduler_ticks");ipcbus_write_array_begin(w);
 	for(size_t i=0;i<count;i++)ipcbus_write_int(w,ticks[i]);
