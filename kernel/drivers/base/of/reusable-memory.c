@@ -26,8 +26,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/hotplug.h>
+#include<kernel/mm/unusable.h>
 
-#define HOTPLUG_PROP "auxiliaryos,hotplug-memory"
 /* the name mm gives a /reserved-memory reg in the physical map */
 #define RESERVED_NAME "fdt-rsv-reg"
 
@@ -58,22 +58,20 @@ static int set_add(reusable_set*set,uint64_t base,uint64_t end){
 	return 0;
 }
 
-/* The RAM this boot was given: /memory and the kexec hotplug list. */
+/*
+ * The RAM this boot was given: /memory, less what a kexec handover marked
+ * unusable (memory the old system still holds is no pool's to give back).
+ */
 static int given_ram(fdt tree,reusable_set*ram){
-	const fdt64_t*cells;
 	uint64_t base;
 	uint64_t size;
-	int chosen;
-	int len;
 	int r;
-	for(int i=0;fdt_get_memory(tree,i,&base,&size);i++)
-		if(size&&(r=set_add(ram,base,base+size)))return r;
-	chosen=fdt_path_offset(tree,"/chosen");
-	cells=chosen<0?NULL:fdt_getprop(tree,chosen,HOTPLUG_PROP,&len);
-	for(int i=0;cells&&i<len/16;i++){
-		base=fdt64_to_cpu(cells[i*2]);
-		size=fdt64_to_cpu(cells[i*2+1]);
-		if(size&&(r=set_add(ram,base,base+size)))return r;
+	for(int i=0;fdt_get_memory(tree,i,&base,&size);i++){
+		uintn_t at=(uintn_t)base;
+		size_t run;
+		if(!size)continue;
+		for(;(run=mm_usable_next(&at,(uintn_t)(base+size)));at+=run)
+			if((r=set_add(ram,at,at+run)))return r;
 	}
 	return 0;
 }

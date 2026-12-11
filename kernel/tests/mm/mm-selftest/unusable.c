@@ -1,0 +1,160 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include "mm-selftest-private.h"
+#include<crc.h>
+#include<kernel/mm/unusable.h>
+
+static void put_be32(uint8_t*p,uint32_t v){
+	p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v;
+}
+
+static void put_be64(uint8_t*p,uint64_t v){
+	put_be32(p,(uint32_t)(v>>32));
+	put_be32(p+4,(uint32_t)v);
+}
+
+/* two ranges: 20 pages at 1 GiB, 16 at 2 GiB; bits back to back */
+#define FIX_BASE0 UL(0x40000000)
+#define FIX_BASE1 UL(0x80000000)
+#define FIX_LEN (MM_UNUSABLE_HEADER+2*16+5)
+
+/* Recompute the checksum after a fixture field changed. */
+static void unusable_seal(uint8_t*buf){
+	static const uint8_t zero[4];
+	uint32_t crc=crc32_update(0,buf,16);
+	crc=crc32_update(crc,zero,4);
+	crc=crc32_update(crc,buf+20,FIX_LEN-20);
+	put_be32(buf+16,crc);
+}
+
+static size_t unusable_fixture(uint8_t*buf){
+	uint8_t*bits=buf+MM_UNUSABLE_HEADER+2*16;
+	memset(buf,0,80);
+	put_be32(buf,MM_UNUSABLE_MAGIC);
+	put_be32(buf+4,MM_UNUSABLE_VERSION);
+	put_be32(buf+8,PAGE_SIZE);
+	put_be32(buf+12,2);
+	put_be64(buf+MM_UNUSABLE_HEADER,FIX_BASE0);
+	put_be64(buf+MM_UNUSABLE_HEADER+8,20);
+	put_be64(buf+MM_UNUSABLE_HEADER+16,FIX_BASE1);
+	put_be64(buf+MM_UNUSABLE_HEADER+24,16);
+	/* range 0 (bits 0-19): pages 0-1 and 4-11 unusable; range 1 (bits 20-35): pages 0-3 */
+	bits[0]=0xf3;	/* bits 0,1,4-7 */
+	bits[1]=0x0f;	/* bits 8-11 */
+	bits[2]=0xf0;	/* bits 16-19 clear; 20-23, range 1 pages 0-3 */
+	unusable_seal(buf);
+	return FIX_LEN;
+}
+
+#define PG(base,n) ((base)+(uintn_t)(n)*PAGE_SIZE)
+
+/* The layout check: what a tree may hold and what it is refused for. */
+static void unusable_format(void){
+	uint8_t buf[80];
+	size_t len=unusable_fixture(buf);
+	check(mm_unusable_check(buf,len)==0,"unusable bitmap: a well formed one is accepted");
+	check(mm_unusable_check(buf,len+8)==0,"unusable bitmap: room past the bits is allowed");
+	buf[len-1]^=0x10;
+	check(mm_unusable_check(buf,len)==EBADMSG,"unusable bitmap: a flipped bit fails the checksum");
+	len=unusable_fixture(buf);
+	put_be64(buf+MM_UNUSABLE_HEADER+16,FIX_BASE1+PAGE_SIZE);
+	check(mm_unusable_check(buf,len)==EBADMSG,"unusable bitmap: a moved range fails the checksum");
+	len=unusable_fixture(buf);
+	put_be32(buf+4,MM_UNUSABLE_VERSION+1);
+	check(mm_unusable_check(buf,len)==EPROTONOSUPPORT,"unusable bitmap: an unknown version is refused");
+	len=unusable_fixture(buf);
+	put_be32(buf+8,PAGE_SIZE*2);
+	check(mm_unusable_check(buf,len)==EPROTONOSUPPORT,"unusable bitmap: an unknown granule is refused");
+	len=unusable_fixture(buf);
+	buf[0]^=1;
+	check(mm_unusable_check(buf,len)==EINVAL,"unusable bitmap: a bad magic is refused");
+	len=unusable_fixture(buf);
+	check(mm_unusable_check(buf,len-1)==EINVAL,"unusable bitmap: one shorter than its bits is refused");
+	put_be64(buf+MM_UNUSABLE_HEADER+16,PG(FIX_BASE0,1));
+	unusable_seal(buf);
+	check(mm_unusable_check(buf,len)==EINVAL,"unusable bitmap: overlapping ranges are refused");
+	len=unusable_fixture(buf);
+	put_be64(buf+MM_UNUSABLE_HEADER,FIX_BASE0+1);
+	unusable_seal(buf);
+	check(mm_unusable_check(buf,len)==EINVAL,"unusable bitmap: an unaligned range is refused");
+	len=unusable_fixture(buf);
+	put_be32(buf+12,MM_UNUSABLE_MAX_RANGES+1);
+	check(mm_unusable_check(buf,len)==EINVAL,"unusable bitmap: too many ranges are refused");
+}
+
+/* What a bitmap in force says about pages and runs. */
+static void unusable_queries(void){
+	uint8_t buf[80];
+	size_t len=unusable_fixture(buf);
+	uintn_t at;
+	size_t run;
+	if(mm_unusable_test_set(buf,len)){
+		check(false,"unusable bitmap: the fixture is adopted");
+		return;
+	}
+	check(mm_unusable_active(),"unusable bitmap: a set bitmap is in force");
+	check(mm_page_unusable(FIX_BASE0>>PAGE_SIZE_BITS)&&!mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)+2),
+		"unusable bitmap: set bits are unusable, clear ones usable");
+	check(mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)+20)&&mm_page_unusable((FIX_BASE0>>PAGE_SIZE_BITS)-1),
+		"unusable bitmap: a page outside every range is unusable");
+	at=FIX_BASE0;
+	run=mm_usable_next(&at,PG(FIX_BASE0,20));
+	check(at==PG(FIX_BASE0,2)&&run==2*PAGE_SIZE,"unusable bitmap: the first usable run starts after the set bits");
+	at+=run;
+	run=mm_usable_next(&at,PG(FIX_BASE0,20));
+	check(at==PG(FIX_BASE0,12)&&run==8*PAGE_SIZE,"unusable bitmap: runs end at the range's end");
+	at+=run;
+	check(mm_usable_next(&at,PG(FIX_BASE0,20))==0,"unusable bitmap: nothing usable after the last run");
+	at=PG(FIX_BASE0,20);
+	run=mm_usable_next(&at,PG(FIX_BASE1,16));
+	check(at==PG(FIX_BASE1,4)&&run==12*PAGE_SIZE,"unusable bitmap: the gap between ranges is skipped");
+	check(mm_range_has_unusable(PG(FIX_BASE0,1),2*PAGE_SIZE)&&!mm_range_has_unusable(PG(FIX_BASE0,2),2*PAGE_SIZE),
+		"unusable bitmap: a range is refused only when it holds an unusable page");
+	check(mm_unusable_bytes()==14*PAGE_SIZE,"unusable bitmap: it counts the pages it marks");
+	mm_unusable_test_set(NULL,0);
+}
+
+/* A boot that is no kexec handover filters nothing. */
+static void unusable_absent(void){
+	memory_map item;
+	bool whole=true;
+	check(!mm_unusable_active()&&mm_unusable_bytes()==0,"no handover: no bitmap is in force");
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_HEAP,i);i++){
+		uintn_t at=item.base;
+		size_t run=mm_usable_next(&at,item.base+item.size);
+		if(at!=item.base||run!=item.size||mm_page_unusable(item.base>>PAGE_SIZE_BITS)||
+			mm_range_has_unusable(item.base,item.size))whole=false;
+	}
+	check(whole,"no handover: every RAM bank is one usable run");
+}
+
+/* A kexec handover boot: no marked page of a bank is mapped or in the allocator. */
+static void unusable_honoured(void){
+	memory_map item;
+	size_t marked=0,mapped=0,managed=0;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_HEAP,i);i++){
+		for(uintn_t pfn=item.base>>PAGE_SIZE_BITS;pfn<(item.base+item.size)>>PAGE_SIZE_BITS;pfn++){
+			uintn_t phys=pfn<<PAGE_SIZE_BITS;
+			page*p;
+			if(!mm_page_unusable(pfn))continue;
+			marked++;
+			if(mm_virt_to_phys(mm_phys_to_virt(phys))==phys)mapped++;
+			if((p=pfn_to_page(pfn))&&(p->properties&PAGE_PROP_MANAGED))managed++;
+		}
+	}
+	log_info("unusable bitmap in force: %"FMT_S" marked pages in the RAM banks, %"FMT_S" mapped, %"FMT_S" managed",
+		marked,mapped,managed);
+	check(marked>0,"handover: the bitmap marks pages in the RAM banks");
+	check(!mapped,"handover: no marked page is mapped");
+	check(!managed,"handover: no marked page is in the allocator");
+}
+
+void test_unusable(void){
+	if(mm_unusable_active()){
+		unusable_honoured();
+		return;
+	}
+	unusable_absent();
+	unusable_format();
+	unusable_queries();
+}

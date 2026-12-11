@@ -1,0 +1,216 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* The pages of a kexec handover AuxOS must not touch (kernel/mm/unusable.h). */
+
+#define TAG "mm-unusable"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<crc.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
+
+typedef struct unusable_range{
+	uintn_t start_pfn;
+	uintn_t end_pfn;
+	uint64_t first_bit;
+}unusable_range;
+
+static const uint8_t*unusable_bits;
+static unusable_range unusable_ranges[MM_UNUSABLE_MAX_RANGES];
+static unsigned unusable_count;
+static uint64_t unusable_marked;
+
+static uint32_t be32(const uint8_t*p){
+	return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
+}
+
+static uint64_t be64(const uint8_t*p){
+	return (uint64_t)be32(p)<<32|be32(p+4);
+}
+
+int mm_unusable_check(const void*data,size_t len){
+	const uint8_t*bytes=data;
+	uint64_t prev_end=0,total=0;
+	uint32_t count;
+	size_t table;
+	if(!data||len<MM_UNUSABLE_HEADER)return EINVAL;
+	if(be32(bytes)!=MM_UNUSABLE_MAGIC)return EINVAL;
+	if(be32(bytes+4)!=MM_UNUSABLE_VERSION||be32(bytes+8)!=PAGE_SIZE)return EPROTONOSUPPORT;
+	count=be32(bytes+12);
+	if(!count||count>MM_UNUSABLE_MAX_RANGES)return EINVAL;
+	table=MM_UNUSABLE_HEADER+(size_t)count*16U;
+	if(table>len)return EINVAL;
+	for(uint32_t i=0;i<count;i++){
+		uint64_t base=be64(bytes+MM_UNUSABLE_HEADER+i*16U);
+		uint64_t bits=be64(bytes+MM_UNUSABLE_HEADER+i*16U+8U);
+		if(base%PAGE_SIZE||!bits||bits>(UINT64_MAX-base)/PAGE_SIZE)return EINVAL;
+		if(i&&base<prev_end)return EINVAL;
+		if(bits>UINT64_MAX-total)return EINVAL;
+		prev_end=base+bits*PAGE_SIZE;
+		total+=bits;
+	}
+	if((total+7U)/8U>(uint64_t)(len-table))return EINVAL;
+	/* the CRC covers the header with its own field as zero, the table and the bits */
+	static const uint8_t zero[4];
+	uint32_t crc=crc32_update(0,bytes,16);
+	crc=crc32_update(crc,zero,4);
+	crc=crc32_update(crc,bytes+20,table-20+(size_t)((total+7U)/8U));
+	if(crc!=be32(bytes+16))return EBADMSG;
+	return 0;
+}
+
+/* Adopt a checked bitmap. */
+static void unusable_adopt(const uint8_t*bytes){
+	uint32_t count=be32(bytes+12);
+	uint64_t bit=0;
+	unusable_count=0;
+	unusable_marked=0;
+	for(uint32_t i=0;i<count;i++){
+		uint64_t base=be64(bytes+MM_UNUSABLE_HEADER+i*16U);
+		uint64_t bits=be64(bytes+MM_UNUSABLE_HEADER+i*16U+8U);
+		unusable_ranges[i]=(unusable_range){
+			.start_pfn=(uintn_t)(base>>PAGE_SIZE_BITS),
+			.end_pfn=(uintn_t)((base>>PAGE_SIZE_BITS)+bits),
+			.first_bit=bit,
+		};
+		bit+=bits;
+	}
+	unusable_bits=bytes+MM_UNUSABLE_HEADER+(size_t)count*16U;
+	unusable_count=count;
+	for(uint64_t i=0;i<(bit+7U)/8U;i++){
+		uint8_t b=unusable_bits[i];
+		if(i==bit/8U&&bit%8U)b&=(uint8_t)((1U<<(bit%8U))-1U);
+		unusable_marked+=__builtin_popcount(b);
+	}
+	unusable_marked*=PAGE_SIZE;
+}
+
+void mm_unusable_init(void){
+	const void*data;
+	bool handover;
+	int chosen,len=0,r;
+	if(unlikely(!fdt_address)||fdt_check_header(fdt_address))return;
+	chosen=fdt_path_offset(fdt_address,"/chosen");
+	if(chosen<0)return;
+	handover=fdt_getprop(fdt_address,chosen,MM_KEXEC_HANDOVER_PROP,NULL)!=NULL;
+	data=fdt_getprop(fdt_address,chosen,MM_UNUSABLE_PROP,&len);
+	if(!data&&!handover)return;
+	r=data&&len>0?mm_unusable_check(data,(size_t)len):ENOENT;
+	if(r){
+		/* without the marker an unreadable bitmap is only reported, and /memory is used as it is */
+		if(handover)PANIC_IF(true,"kexec handover without a usable unusable-memory bitmap (%s): refusing to use the old system's memory",
+			r==EPROTONOSUPPORT?"unknown version or granule":r==EBADMSG?"checksum mismatch":strerror(r));
+		log_warn("unusable-memory bitmap ignored: %s",strerror(r));
+		return;
+	}
+	unusable_adopt(data);
+	log_info("unusable-memory bitmap: %u ranges, %llu MiB the old system keeps",
+		unusable_count,(unsigned long long)(unusable_marked>>20));
+}
+
+bool mm_unusable_active(void){
+	return unusable_bits!=NULL;
+}
+
+/* The range holding pfn, or NULL. The ranges are sorted and few. */
+static const unusable_range*range_of(uintn_t pfn){
+	for(unsigned i=0;i<unusable_count;i++){
+		if(pfn<unusable_ranges[i].start_pfn)return NULL;
+		if(pfn<unusable_ranges[i].end_pfn)return &unusable_ranges[i];
+	}
+	return NULL;
+}
+
+static bool bit_set(uint64_t bit){
+	return (unusable_bits[bit/8U]>>(bit%8U))&1U;
+}
+
+bool mm_page_unusable(uintn_t pfn){
+	const unusable_range*r;
+	if(!unusable_bits)return false;
+	r=range_of(pfn);
+	/* a bank page the old system never listed is not AuxOS's */
+	if(!r)return true;
+	return bit_set(r->first_bit+(pfn-r->start_pfn));
+}
+
+/* In range r from pfn on: the first pfn of the wanted kind (usable or not), or end. */
+static uintn_t scan_to(const unusable_range*r,uintn_t pfn,uintn_t end,bool want_set){
+	uintn_t stop=MIN(end,r->end_pfn);
+	while(pfn<stop){
+		uint64_t bit=r->first_bit+(pfn-r->start_pfn);
+		/* a whole byte at once where it cannot hold the change */
+		if(!(bit&7U)&&pfn+8U<=stop){
+			uint8_t b=unusable_bits[bit/8U];
+			if(b==(want_set?0x00U:0xffU)){
+				pfn+=8U;
+				continue;
+			}
+		}
+		if(bit_set(bit)==want_set)return pfn;
+		pfn++;
+	}
+	return stop;
+}
+
+size_t mm_usable_next(uintn_t*base,uintn_t end){
+	uintn_t pfn,end_pfn,stop;
+	if(!base||*base>=end)return 0;
+	if(!unusable_bits)return end-*base;
+	pfn=round_up(*base,PAGE_SIZE)>>PAGE_SIZE_BITS;
+	end_pfn=end>>PAGE_SIZE_BITS;
+	while(pfn<end_pfn){
+		const unusable_range*r=range_of(pfn);
+		if(!r){
+			/* outside every range: jump to the next range's start */
+			uintn_t next=end_pfn;
+			for(unsigned i=0;i<unusable_count;i++)
+				if(unusable_ranges[i].start_pfn>pfn){
+					next=MIN(next,unusable_ranges[i].start_pfn);
+					break;
+				}
+			pfn=next;
+			continue;
+		}
+		pfn=scan_to(r,pfn,end_pfn,false);
+		if(pfn>=MIN(end_pfn,r->end_pfn))continue;
+		stop=scan_to(r,pfn,end_pfn,true);
+		*base=pfn<<PAGE_SIZE_BITS;
+		return (size_t)(stop-pfn)<<PAGE_SIZE_BITS;
+	}
+	*base=end;
+	return 0;
+}
+
+bool mm_range_has_unusable(uintn_t base,size_t len){
+	uintn_t at=base;
+	if(!unusable_bits||!len)return false;
+	if(len>UINTN_MAX-base)return true;
+	return mm_usable_next(&at,base+len)<len||at!=round_up(base,PAGE_SIZE);
+}
+
+uint64_t mm_unusable_bytes(void){
+	return unusable_marked;
+}
+
+#ifdef CONFIG_MM_SELFTEST
+int mm_unusable_test_set(const void*data,size_t len){
+	int r;
+	if(!data){
+		unusable_bits=NULL;
+		unusable_count=0;
+		unusable_marked=0;
+		return 0;
+	}
+	if((r=mm_unusable_check(data,len)))return r;
+	unusable_adopt(data);
+	return 0;
+}
+#endif

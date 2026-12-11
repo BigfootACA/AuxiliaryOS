@@ -13,6 +13,7 @@
 #include"bbm-events.h"
 #include<arch/arm64/mmu-upper.h>
 #include<kernel/mm/inventory-capture.h>
+#include<kernel/mm/unusable.h>
 
 spinlock arm64_kernel_mapping_lock=spinlock_initiator;
 REGISTER_MM_INVENTORY_LOCK(kernel_mapping,&arm64_kernel_mapping_lock);
@@ -155,7 +156,21 @@ void mm_mmu_init(void){
 		bits,readable_int(buff,1ULL<<bits)
 	);
 	for(id=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,id);id++){
-		mm_mmu_update(&item);
+		/*
+		 * A kexec handover's unusable pages are never mapped: memory lent
+		 * to another VM faults even on a speculative fill. The pool keeps
+		 * an L3 table for every 2 MiB of RAM, so page-sized runs fit.
+		 */
+		if((item.type==MEM_AVAILABLE||item.type==MEM_HEAP)&&mm_unusable_active()){
+			uintn_t at=item.base,end=item.base+item.size;
+			size_t run;
+			for(;(run=mm_usable_next(&at,end));at+=run){
+				memory_map part=item;
+				part.base=at;
+				part.size=run;
+				mm_mmu_update(&part);
+			}
+		}else mm_mmu_update(&item);
 		cnt++;
 	}
 	PANIC_IF((cnt<=0),"No any MMU entry updated");

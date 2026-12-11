@@ -2,12 +2,25 @@
 
 #include"linux-private.h"
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/unusable.h>
 
 static bool ram(const memory_map*range){
 	return range->type==MEM_HEAP||range->type==MEM_KERNEL||range->type==MEM_AVAILABLE;
 }
 
+static bool fit_run(uint64_t base,uint64_t end,const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out);
+
+/* Fit inside one run of usable pages: a kexec handover's unusable ones are the old system's. */
 static bool fit(uint64_t base,uint64_t end,const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out){
+	uintn_t at=(uintn_t)base;
+	size_t run;
+	if(!mm_unusable_active())return fit_run(base,end,header,initrd,dtb,out);
+	for(;(run=mm_usable_next(&at,(uintn_t)end));at+=run)
+		if(fit_run(at,at+run,header,initrd,dtb,out))return true;
+	return false;
+}
+
+static bool fit_run(uint64_t base,uint64_t end,const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out){
 	if(base>UINT64_MAX-(ARM64_IMAGE_PLACEMENT-1))return false;
 	uint64_t first=round_up(base,ARM64_IMAGE_PLACEMENT);
 	if(first>end||header->text_offset>end-first)return false;

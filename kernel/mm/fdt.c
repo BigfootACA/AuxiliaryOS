@@ -21,6 +21,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/boot-memory.h>
 #include<kernel/mm/hotplug.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/sections.h>
 
 static void mm_fdt_add_avail_mem(fdt fdt){
@@ -226,12 +227,19 @@ static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint
 	size=round_up(size,PAGE_SIZE);
 	end=start+length;
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		uintn_t at;
+		size_t run;
 		low=item.base>start?item.base:start;
 		high=item.base+item.size<end?item.base+item.size:end;
-		low=round_up(low,align);
-		if(high<low||high-low<size)continue;
-		candidate=round_down(high-size,align);
-		if(candidate>=low)found=true;
+		if(high<=low)continue;
+		/* only inside what a kexec handover left usable (all of it otherwise) */
+		at=(uintn_t)low;
+		for(;(run=mm_usable_next(&at,(uintn_t)high));at+=run){
+			uint64_t run_low=round_up((uint64_t)at,align),run_high=(uint64_t)at+run;
+			if(run_high<run_low||run_high-run_low<size)continue;
+			candidate=round_down(run_high-size,align);
+			if(candidate>=run_low)found=true;
+		}
 	}
 	if(found)*base=candidate;
 	return found;
@@ -291,16 +299,16 @@ void mm_scan_memory_fdt(void){
 	if(unlikely(fdt_check_header(fdt_address)!=0))return;
 	if(!mm_fdt_firmware_memory())mm_fdt_add_avail_mem(fdt_address);
 	mm_fdt_add_reserved_mem(fdt_address);
+	/* before the first early reservation takes from the banks */
+	mm_unusable_init();
 }
 
 /*
- * /chosen auxiliaryos,hotplug-memory: <base size> pairs of free RAM the
- * /memory node left out, from a kexec that could describe only so many
- * banks. Neighbouring parts share one hotplug range when the hole between
- * them is small and nothing in the physical map lies there; the holes keep
- * unused descriptors and are never mapped or touched.
+ * RAM added after boot in parts (reusable pools given back piece by piece).
+ * Neighbouring parts share one hotplug range when the hole between them is
+ * small and nothing in the physical map lies there; the holes keep unused
+ * descriptors and are never mapped or touched.
  */
-#define HOTPLUG_PROP "auxiliaryos,hotplug-memory"
 #define HOTPLUG_SPAN_GAP SIZE_2MB
 
 static size_t hotplug_unlisted;
@@ -386,44 +394,4 @@ size_t mm_hotplug_add_parts(mm_page_hotplug_part*parts,size_t count,size_t*spans
 	}else if(hotplug_unlisted>unlisted)
 		log_debug("hotplug memory: %"FMT_S" more parts kept out of the physical map",hotplug_unlisted-unlisted);
 	return added;
-}
-
-void mm_fdt_add_hotplug_memory(void){
-	const fdt64_t*cells;
-	mm_page_hotplug_part*parts;
-	size_t count=0;
-	size_t spans=0;
-	size_t added=0;
-	size_t listed=0;
-	int chosen;
-	int len;
-	if(unlikely(!fdt_address))return;
-	if(unlikely(fdt_check_header(fdt_address)!=0))return;
-	chosen=fdt_path_offset(fdt_address,"/chosen");
-	if(chosen<0)return;
-	cells=fdt_getprop(fdt_address,chosen,HOTPLUG_PROP,&len);
-	if(!cells||len<16)return;
-	parts=malloc((size_t)(len/16)*sizeof(*parts));
-	if(unlikely(!parts)){
-		log_warn("no memory for %d hotplug memory entries",len/16);
-		return;
-	}
-	for(int i=0;i<len/16;i++){
-		uint64_t base=fdt64_to_cpu(cells[i*2]);
-		uint64_t size=fdt64_to_cpu(cells[i*2+1]);
-		if(!size)continue;
-		listed+=size;
-		if(base%PAGE_SIZE||size%PAGE_SIZE||base>=VIRT_MEMORY_SIZE||size>VIRT_MEMORY_SIZE-base)continue;
-		if(count&&base<parts[count-1].phys+parts[count-1].len)continue;
-		if(mm_phy_range_conflicts((uintn_t)base,(size_t)size))continue;
-		parts[count].phys=(uintn_t)base;
-		parts[count].len=(size_t)size;
-		count++;
-	}
-	added=mm_hotplug_add_parts(parts,count,&spans);
-	free(parts);
-	log_debug(
-		"hotplug memory: added %"FMT_S" of %"FMT_S" bytes listed, %"FMT_S" parts in %"FMT_S" ranges",
-		added,listed,count,spans
-	);
 }

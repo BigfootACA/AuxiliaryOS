@@ -29,6 +29,7 @@
 #include<string.h>
 #include<list.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
 #include<kernel/core/spinlock.h>
@@ -224,14 +225,18 @@ void mm_early_free(void*ptr){
 /* The largest run mm_early_try_reserve_phys() could give with this alignment. */
 size_t mm_early_largest_phys(size_t align){
 	memory_map item;
-	uintn_t base,end;
 	size_t best=0;
 	if(align<PAGE_SIZE)align=PAGE_SIZE;
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		uintn_t at=item.base,end=round_down(item.base+item.size,PAGE_SIZE);
+		size_t run;
 		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
-		base=round_up(item.base,align);
-		end=round_down(item.base+item.size,PAGE_SIZE);
-		if(base<end&&end-base>best)best=end-base;
+		/* only what a kexec handover left usable (all of it otherwise) */
+		while((run=mm_usable_next(&at,end))){
+			uintn_t base=round_up(at,align);
+			if(base<at+run&&at+run-base>best)best=at+run-base;
+			at+=run;
+		}
 	}
 	return best;
 }
@@ -251,21 +256,26 @@ uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align){
 	if(align<PAGE_SIZE)align=PAGE_SIZE;
 	size=round_up(size,PAGE_SIZE);
 	for(i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		uintn_t at=item.base,bank_end=item.base+item.size;
+		size_t run;
 		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
-		base=round_up(item.base,align);
-		end=item.base+item.size;
-		if(base>=end)continue;
-		if(end-base<size)continue;
-		/*
-		 * Marking it MEM_KERNEL splits the available entry around it in
-		 * mm_phy_map_sort(), so the page allocator never sees it.
-		 */
-		if(mm_add_phy_mem_simple(name,MEM_KERNEL,base,size,MEM_FLAG_RW)!=0)continue;
-		log_debug(
-			"reserved %"FMT_S" bytes at 0x%"FMT_HN" for %s",
-			size,base,name
-		);
-		return base;
+		/* only what a kexec handover left usable (all of it otherwise) */
+		while((run=mm_usable_next(&at,bank_end))){
+			base=round_up(at,align);
+			end=at+run;
+			at=end;
+			if(base>=end||end-base<size)continue;
+			/*
+			 * Marking it MEM_KERNEL splits the available entry around it in
+			 * mm_phy_map_sort(), so the page allocator never sees it.
+			 */
+			if(mm_add_phy_mem_simple(name,MEM_KERNEL,base,size,MEM_FLAG_RW)!=0)continue;
+			log_debug(
+				"reserved %"FMT_S" bytes at 0x%"FMT_HN" for %s",
+				size,base,name
+			);
+			return base;
+		}
 	}
 	return 0;
 }

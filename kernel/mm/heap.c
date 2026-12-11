@@ -34,6 +34,7 @@
 #include<list.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/sections.h>
@@ -68,19 +69,34 @@ static size_t add_heap(memory_map*item){
 	if((uint64_t)base+len>VIRT_MEMORY_SIZE)
 		len=round_down(VIRT_MEMORY_SIZE-base,PAGE_SIZE);
 	if(len<=0)return 0;
-	uintn_t virt=mm_map_kernel_phy_block(base,len,item->type,item->flags);
-	if (!virt) {
-		log_error("remap available memory bank 0x%"FMT_HN" failed: %s", base, strerr);
-		return 0;
+	/*
+	 * A kexec handover's unusable pages are never mapped nor given out:
+	 * memory lent to another VM faults even on a speculative fill. The
+	 * bank stays one physical map entry; without a handover it is one run.
+	 */
+	size_t added=0,mapped=0;
+	uintn_t at=base,end=base+len;
+	size_t run;
+	for(;(run=mm_usable_next(&at,end));at+=run){
+		/* as for a whole bank: one run that cannot be mapped keeps the bank out */
+		if(!mm_map_kernel_phy_block(at,run,item->type,item->flags)){
+			log_error("remap available memory 0x%"FMT_HN" failed: %s",at,strerr);
+			return 0;
+		}
+		mapped++;
 	}
+	if(!mapped)return 0;
 	int registered=mm_add_phy_mem_simple(item->name,MEM_HEAP,base,len,item->flags.num);
 	if(unlikely(registered)){
 		log_warn("register memory bank 0x%"FMT_HN" failed: %s",base,strerror(registered));
 		return 0;
 	}
-	mm_page_add_range(base,len);
-	heap_size+=len;
-	return len;
+	for(at=base;(run=mm_usable_next(&at,end));at+=run){
+		mm_page_add_range(at,run);
+		added+=run;
+	}
+	heap_size+=added;
+	return added;
 }
 
 void mm_mem_init(void){
@@ -109,7 +125,6 @@ void mm_mem_init(void){
 	}while(add>0);
 	PANIC_IF(size<MIN_MEMORY,"Memory too small to run kernel");
 	mm_slab_init();
-	mm_fdt_add_hotplug_memory();
 	log_info("initialized %"FMT_S" bytes (%s) memory",size,readable_float(buff,size));
 }
 

@@ -2,6 +2,7 @@
 
 #include"kexec-private.h"
 #include<kernel/mm/pinned-range.h>
+#include<kernel/mm/unusable.h>
 
 static bool permissions_valid(uint32_t permissions){
 	uint32_t supported=KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE;
@@ -15,6 +16,8 @@ size_t kexec_plan_staging_limit(void){
 bool kexec_physical_ram(uint64_t address,size_t size){
 	if(!kexec_range_valid(address,size))return false;
 	if(kexec_physical_reserved_range(address,size))return false;
+	/* what a kexec handover marked as the old system's is never ours to load into */
+	if(mm_range_has_unusable((uintn_t)address,size))return false;
 	if(mm_physical_managed(address,size))return true;
 	uint64_t end=address+size;
 	for(uint64_t at=address;at<end;){
