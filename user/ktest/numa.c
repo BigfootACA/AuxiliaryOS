@@ -481,13 +481,100 @@ static ssize_t read_text(const char*path,char*buffer,size_t size){
 	return got;
 }
 
+static bool linux_node_list(const char*text){
+	unsigned previous=0;
+	bool first=true;
+	const char*at=text;
+	if(!text)return false;
+	if(*at=='\n')return at[1]==0;
+	while(*at){
+		unsigned begin=0,end;
+		const char*digits=at;
+		if(*at<'0'||*at>'9')return false;
+		if(*at=='0'&&at[1]>='0'&&at[1]<='9')return false;
+		while(*at>='0'&&*at<='9'){
+			begin=begin*10U+(unsigned)(*at-'0');
+			if(begin>=256U)return false;
+			at++;
+		}
+		if(at==digits)return false;
+		end=begin;
+		if(*at=='-'){
+			at++;
+			digits=at;
+			if(*at<'0'||*at>'9'||(*at=='0'&&at[1]>='0'&&at[1]<='9'))
+				return false;
+			end=0;
+			while(*at>='0'&&*at<='9'){
+				end=end*10U+(unsigned)(*at-'0');
+				if(end>=256U)return false;
+				at++;
+			}
+			if(at==digits||end<=begin)return false;
+		}
+		if(!first&&begin<=previous+1U)return false;
+		first=false,previous=end;
+		if(*at=='\n')return at[1]==0;
+		if(*at++!=',')return false;
+	}
+	return false;
+}
+
+static void test_pci_numa_node(void){
+	static const char*paths[]={
+		"/sys/devices/pci0000:00/0000:00:00.0/numa_node",
+		"/sys/devices/pci0000:00/0000:00:01.0/numa_node",
+		"/sys/devices/pci0000:00/0000:00:02.0/numa_node",
+	};
+	char text[32]={0},restore[32];
+	int fd=-1,original;
+	ssize_t got;
+	for(size_t index=0;index<ARRAY_SIZE(paths);index++){
+		fd=open(paths[index],O_RDWR);
+		if(fd>=0)break;
+	}
+	if(fd<0)return;
+	got=read(fd,text,sizeof(text)-1);
+	if(got<=0){
+		check(false,"PCI numa_node reads as a decimal Linux value");
+		close(fd);
+		return;
+	}
+	text[got]=0;
+	original=(int)strtol(text,NULL,10);
+	snprintf(restore,sizeof(restore),"%d\n",original);
+	check(!strcmp(text,restore),"PCI numa_node reads as a decimal Linux value");
+	check(lseek(fd,0,SEEK_SET)>=0&&write(fd,"-1\n",3)==3&&
+		lseek(fd,0,SEEK_SET)>=0&&read(fd,text,sizeof(text)-1)==3&&
+		!strncmp(text,"-1\n",3),
+		"CAP_SYS_ADMIN can override PCI numa_node like Linux");
+	(void)lseek(fd,0,SEEK_SET);
+	(void)write(fd,restore,strlen(restore));
+	close(fd);
+}
+
 static void test_views(unsigned nodes){
 	static char text[8192],cpus[8192];
 	char target[128];
-	check(read_text("/sys/devices/system/node/possible",text,sizeof(text))>0&&
-		strchr(text,'0'),"the sysfs possible-node list is available");
-	check(read_text("/sys/devices/system/node/online",text,sizeof(text))>0&&
-		strchr(text,'0'),"the sysfs online-node list is available");
+	const char*mask_names[]={"possible","online","has_cpu","has_memory",
+		"has_normal_memory"};
+	for(size_t index=0;index<ARRAY_SIZE(mask_names);index++){
+		char path[128];
+		snprintf(path,sizeof(path),"/sys/devices/system/node/%s",
+			mask_names[index]);
+		ssize_t length=read_text(path,text,sizeof(text));
+		check(length>0&&linux_node_list(text),
+			"sysfs node masks follow Linux nodemask grammar");
+	}
+	const char*removed_names[]={"meminfo","numastat","vmstat"};
+	for(size_t index=0;index<ARRAY_SIZE(removed_names);index++){
+		char path[128];
+		snprintf(path,sizeof(path),"/sys/devices/system/node/node0/%s",
+			removed_names[index]);
+		int fd=open(path,O_RDONLY),error=errno;
+		if(fd>=0)close(fd);
+		check(fd<0&&error==ENOENT,"incomplete NUMA statistic views are absent");
+	}
 	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&
 		(nodes==1?strcmp(text,"10\n")==0:strcmp(text,"10 20\n")==0),
 		"sysfs distances use possible-node order");
@@ -1253,6 +1340,7 @@ void test_numa(void){
 	test_cpuset_mems_allowed(nodes);
 	test_modes();
 	test_views(nodes);
+	test_pci_numa_node();
 	test_affinity(nodes);
 	test_lifetime();
 	test_vma();

@@ -18,6 +18,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/pci/pci.h>
+#include<kernel/mm/numa.h>
 #include"../../drivers/pci/pci-internal.h"
 #include"../../drivers/pci/brcmstb/brcmstb-pcie.h"
 #include "pci-selftest.h"
@@ -92,6 +93,30 @@ static void test_procfs(int*failed){
 	intn_t result=0;
 	bool bus_found=false;
 	if(!dev||!dev->bus||!dev->bus->domain)return;
+	{
+		char path[96],value[32]={0},expected[32];
+		file*node=NULL;
+		size_t done=0;
+		snprintf(path,sizeof(path),"/sys/devices/pci%04x:%02x/%s/numa_node",
+			(unsigned)dev->bus->domain->number,(unsigned)dev->bus->number,
+			dev->name);
+		if(file_open(NULL,&node,path,FILE_READ|FILE_WRITE)!=0||
+			file_read(node,value,sizeof(value)-1,&done)!=0){
+			log_error("FAIL: Linux PCI numa_node exposes a writable mode");
+			(*failed)++;
+			if(node)file_unref(node);
+			node=NULL;
+		}else{
+			value[done]=0;
+			snprintf(expected,sizeof(expected),"%d\n",
+				(int)strtol(value,NULL,10));
+			if(strcmp(value,expected)){
+				log_error("FAIL: Linux PCI numa_node has a decimal value");
+				(*failed)++;
+			}
+			file_unref(node);
+		}
+	}
 	proc_bus_name(bus_name,sizeof(bus_name),dev->bus);
 	snprintf(
 		path,sizeof(path),"/proc/bus/pci/%s/%02x.%x",

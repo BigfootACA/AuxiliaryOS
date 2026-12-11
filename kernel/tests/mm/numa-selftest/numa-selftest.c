@@ -4,6 +4,7 @@
 #include<kernel/mm/nodemask.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/numa.h>
+#include<kernel/fs/filesystem.h>
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -121,6 +122,39 @@ static void test_sysfs_views(void){
 			"NUMA sysfs keeps failed and high CPU IDs on their discovered node");
 	}
 	free(views);
+}
+
+static void test_sysfs_mask_grammar(void){
+	static const unsigned node_ids[]={0,2,3,5};
+	numa_builder_t*builder=numa_builder_begin(NUMA_SOURCE_OF,true);
+	numa_topology_t*topology=NULL,*old=NULL;
+	file*fo=NULL;
+	char text[128]={0};
+	size_t done=0;
+	check(builder!=NULL,"start a sparse sysfs node-list fixture");
+	if(!builder)return;
+	for(size_t index=0;index<ARRAY_SIZE(node_ids);index++)
+		check(!numa_builder_cpu(builder,64+index,node_ids[index],false),
+			"add a possible offline node to the sysfs fixture");
+	topology=numa_builder_finish(&builder);
+	check(topology&&numa_possible_nodes()>=1,
+		"build a sparse topology for sysfs node-list formatting");
+	if(topology){
+		old=numa_topology_get();
+		check(!numa_replace_topology(topology),
+			"publish the sparse topology while reading sysfs");
+		check(!file_open(NULL,&fo,"/sys/devices/system/node/possible",FILE_READ)&&
+			!file_read(fo,text,sizeof(text)-1,&done)&&
+			!strcmp(text,"0,2-3,5\n"),
+			"sysfs possible uses Linux nodemask range compression");
+		if(fo)file_unref(fo),fo=NULL;
+		if(old)check(!numa_replace_topology(old),
+			"restore the system topology after sysfs mask testing");
+	}
+	if(fo)file_unref(fo);
+	numa_topology_put(topology);
+	numa_topology_put(old);
+	numa_builder_abort(builder);
 }
 
 static void test_uma(void){
@@ -711,6 +745,7 @@ static void test_acpi_memory_node_mapping(void){
 void test_numa(void){
 	test_masks();
 	test_sysfs_views();
+	test_sysfs_mask_grammar();
 	test_uma();
 	test_sparse_and_distance();
 	test_rejection();

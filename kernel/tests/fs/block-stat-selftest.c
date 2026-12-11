@@ -697,7 +697,8 @@ static void test_busy_time(gendisk*disk){
 		"raw write and read each count as one outstanding request");
 	snprintf(path,sizeof(path),"/sys/block/%s/inflight",disk->name);
 	check(!file_open(NULL,&handle,path,FILE_READ)&&
-		!file_read(handle,line,sizeof(line)-1,&done)&&!strcmp(line,"1 1\n"),
+		!file_read(handle,line,sizeof(line)-1,&done)&&
+		!strcmp(line,"       1        1\n"),
 		"Linux inflight reports separate active read and write fields");
 	file_unref(handle),handle=NULL;
 	flusher=start_worker("stat-flusher",flush_worker,fixture);
@@ -714,7 +715,8 @@ static void test_busy_time(gendisk*disk){
 		"held flush does not inflate write-inflight statistics");
 	snprintf(path,sizeof(path),"/sys/block/%s/inflight",disk->name);
 	check(!file_open(NULL,&handle,path,FILE_READ)&&
-		!file_read(handle,line,sizeof(line)-1,&done)&&!strcmp(line,"1 1\n"),
+		!file_read(handle,line,sizeof(line)-1,&done)&&
+		!strcmp(line,"       1        1\n"),
 		"Linux inflight excludes a held flush");
 	file_unref(handle),handle=NULL;
 	task_msleep(20);
@@ -758,11 +760,12 @@ static void test_linux_fields(gendisk*disk){
 	blk_cpu_stats*saved=malloc(sizeof(*saved)*CPU_MAX_COUNT);
 	unsigned long long values[STAT_FIELDS],proc_values[STAT_FIELDS];
 	char*text=calloc(DISKSTATS_SIZE,1);
-	char stat_text[512];
+	char stat_text[512]={0};
 	file*proc=NULL;
 	size_t done=0;
 	uint64_t frequency=timer_read_freq(),busy;
 	uintn_t flags;
+	bool stat_width;
 	if(!check(saved&&text&&frequency&&frequency%8==0,
 		"prepare exact Linux stat field units"))goto out;
 	flags=spinlock_lock_irqsave(&disk->stat_lock);
@@ -779,13 +782,14 @@ static void test_linux_fields(gendisk*disk){
 	bool procfs=!file_open(NULL,&proc,"/proc/diskstats",FILE_READ)&&
 		!file_read(proc,text,DISKSTATS_SIZE-1,&done)&&
 		parse_diskstats_row(text,disk->name,proc_values);
+	stat_width=read_small_text("/sys/block/ramdisk-stat-selftest/stat",
+		stat_text,sizeof(stat_text));
 	flags=spinlock_lock_irqsave(&disk->stat_lock);
 	memcpy(disk->cpu_stats,saved,sizeof(*saved)*CPU_MAX_COUNT);
 	disk->stat_io_ticks=busy;
 	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
 	check(sysfs&&procfs,"read both Linux stat views with controlled counters");
-	check(read_small_text("/sys/block/ramdisk-stat-selftest/stat",stat_text,
-		sizeof(stat_text))&&strncmp(stat_text,"       2",8)==0,
+	check(stat_width&&strncmp(stat_text,"       2",8)==0,
 		"sysfs stat uses Linux minimum field widths");
 	check(procfs&&strncmp(text," 240     128 ",13)==0,
 		"proc diskstats pads major and minor like Linux");

@@ -17,7 +17,9 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/firmware/acpi-dt.h>
+#include<stdio.h>
 #include"../../drivers/base/bus-private.h"
 
 typedef struct driver_lifecycle_state{
@@ -599,6 +601,19 @@ static int driver_lifecycle_selftest(void){
 	check(parent&&child,"allocate parent and child devices");
 	if(parent&&child){
 		check(device_register(drv_system,parent)==0&&device_register(parent,child)==0,"register a parent-child device pair");
+		if(parent->parent==drv_system&&child->parent==parent){
+			char path[160],text[32]={0};
+			file*node=NULL;
+			size_t done=0;
+			snprintf(path,sizeof(path),
+				"/sys/devices/platform/%s/%s/numa_node",
+				parent->id,child->id);
+			check(!file_open(NULL,&node,path,FILE_READ)&&
+				!file_read(node,text,sizeof(text)-1,&done)&&
+				!strcmp(text,"-1\n"),
+				"device numa_node follows the Linux parent hierarchy");
+			if(node)file_unref(node);
+		}
 		check(device_unregister(parent)==EBUSY,"refuse to unregister a parent with a child");
 		check(device_unregister(child)==0&&device_unregister(parent)==0,"unregister children before their parent");
 		check(
