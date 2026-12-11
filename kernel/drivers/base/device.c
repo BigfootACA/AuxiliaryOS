@@ -204,24 +204,27 @@ static int device_numa_size(void*context,size_t*size){
 
 static char*device_sysfs_path(const device*dev){
 	const device*chain[32];
-	size_t count=0,used;
-	char*path;
+	size_t count=0,length=strlen("/devices/platform"),used;
 	if(!dev)return NULL;
 	for(const device*at=dev;at&&at!=drv_system;at=at->parent){
 		if(count>=ARRAY_SIZE(chain)||!at->id[0]||strchr(at->id,'/'))return NULL;
+		for(size_t i=0;i<count;i++)
+			if(chain[i]==at)return NULL;
 		chain[count++]=at;
 	}
 	if(!count)return NULL;
-	path=malloc(1024);
+	for(size_t i=count;i;i--){
+		size_t id_length=strlen(chain[i-1]->id);
+		if(id_length>SIZE_MAX-length-1U)return NULL;
+		length+=1U+id_length;
+	}
+	if(strlen("/numa_node")>SIZE_MAX-length-1U)return NULL;
+	length+=strlen("/numa_node")+1U;
+	char*path=malloc(length);
 	if(!path)return NULL;
-	used=strlcpy(path,"/devices/platform",1024);
+	used=strlcpy(path,"/devices/platform",length);
 	for(size_t i=count;i;i--){
 		const device*at=chain[i-1];
-		size_t id_length=strlen(at->id);
-		if(used+1U+id_length+strlen("/numa_node")+1U>1024){
-			free(path);
-			return NULL;
-		}
 		path[used++]='/';
 		strcpy(path+used,at->id);
 		used+=strlen(at->id);
