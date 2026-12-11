@@ -309,7 +309,9 @@ int user_store_remove(struct user_store*s,uint64_t expect,uint32_t id){
 	const struct user_domain*d=user_catalog_find(&next,id);
 	if(!d)return -ENOENT;
 	for(unsigned i=0;i<next.count;i++)if(next.domains[i].state!=DOMAIN_READY)return -EBUSY;
-	for(unsigned i=0;i<next.count;i++)if(next.domains[i].parent==id)return -EBUSY;
+	for (unsigned int i = 0; i < next.count; i++)
+		if (next.domains[i].parent == id)
+			return -EBUSY;
 	unsigned pos=d-next.domains;
 	if((r=verify_remove_home(s,d)))return r;
 	next.domains[pos].state=DOMAIN_DELETING;
