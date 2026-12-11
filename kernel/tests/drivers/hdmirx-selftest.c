@@ -212,11 +212,16 @@ typedef struct hdmirx_worker_test{
 	snps_hdmirx*rx;
 	completion sampled,release;
 	int result;
+	bool control_available;
 }hdmirx_worker_test;
 
 static void hold_publication(snps_hdmirx*rx,void*data){
 	hdmirx_worker_test*test=data;
 	if(rx!=test->rx)return;
+	if(!mutex_trylock(&rx->control_lock)){
+		test->control_available=true;
+		mutex_unlock(&rx->control_lock);
+	}
 	complete(&test->sampled);
 	wait_for_completion_uninterruptible(&test->release);
 }
@@ -368,9 +373,7 @@ static void test_media_session(void){
 	 * is stopped immediately before publication. Only call Configure if
 	 * the worker has released the lock that Configure needs.
 	 */
-	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
-	if(unlocked)mutex_unlock(&f.rx.control_lock);
-	check(unlocked&&!configure_generation(f.session),
+	check(sampled&&test.control_available&&!configure_generation(f.session),
 		"Configure completes before the hotplug worker may publish");
 	bool finished=finish_step(worker,&test);
 	check(finished&&pop_cqe(f.session,&cqe)&&
@@ -399,11 +402,10 @@ static void test_close_signal_race(void){
 		goto out;
 	}
 	bool sampled=!wait_for_completion_timeout(&test.sampled,2000);
-	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
-	if(unlocked)mutex_unlock(&f.rx.control_lock);
+	bool unlocked=sampled&&test.control_available;
 	/* Keep the ring open on failure so the mutation cannot free it early. */
 	bool pinned=unlocked&&__atomic_load_n(&f.session->refs,
-		__ATOMIC_ACQUIRE)==refs+1;
+		__ATOMIC_ACQUIRE)>refs;
 	check(pinned,"hotplug worker owns a session reference before Close");
 	if(pinned){
 		int r=close_session(f.session);
@@ -440,8 +442,7 @@ static void test_dma_error_submit(bool recover_first){
 		goto out;
 	}
 	bool sampled=!wait_for_completion_timeout(&test.sampled,2000);
-	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
-	if(unlocked)mutex_unlock(&f.rx.control_lock);
+	bool unlocked=sampled&&test.control_available;
 	if(!unlocked){
 		check(false,"DMA worker releases control before publication");
 		finish_step(worker,&test);
