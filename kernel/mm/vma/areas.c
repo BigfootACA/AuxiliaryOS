@@ -1134,6 +1134,8 @@ int populate_shared_file_page_locked(
 	int r;
 	if(unlikely(!mm||!a||!a->backing||!has_bit(a->flags,VM_SHARED)))
 		RET(ENOTSUP);
+	if(a->backing->ops&&a->backing->ops->check_map_access&&
+		(r=a->backing->ops->check_map_access(a->backing,mm,a->prot)))return r;
 	backing=file_ref(a->backing);
 	area_start=a->start,area_end=a->end,area_offset=a->offset;
 	area_prot=a->prot,area_flags=a->flags;

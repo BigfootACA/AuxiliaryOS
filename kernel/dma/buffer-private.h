@@ -6,7 +6,7 @@
 
 struct dma_buf_attachment{
 	dma_buf*buf;
-	const dma_buf_import_ops*ops;
+	dma_buf_import_ops ops;
 	void*device,*mapping;
 	dma_buf_attachment*next;
 	dma_direction dir;
@@ -26,6 +26,7 @@ struct dma_buf{
 	struct dma_buf_access*accesses;
 	struct dma_fence*last_writer;
 	const void*cpu_owner;
+	struct mm_struct*write_mm;
 	dma_direction cpu_dir;
 	bool quarantined;
 };

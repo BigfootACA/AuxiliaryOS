@@ -17,6 +17,9 @@ typedef struct dma_buf_import_ops{
 	void(*unmap)(void*device,void*mapping,dma_direction dir);
 	void(*sync_cpu)(void*device,void*mapping,dma_direction dir);
 	void(*sync_device)(void*device,void*mapping,dma_direction dir);
+	/* Table and mapped attachments each own a reference to the importer. */
+	void(*get)(void*device);
+	void(*put)(void*device);
 }dma_buf_import_ops;
 
 /* A NULL owner charges the current memory cgroup. An explicit owner must
@@ -32,6 +35,7 @@ extern void dma_buf_detach(dma_buf_attachment*attach);
 extern dma_buf_attachment*dma_buf_attachment_get(dma_buf_attachment*attach);
 extern bool dma_buf_attachment_busy(dma_buf_attachment*attach);
 extern int dma_buf_begin_cpu(dma_buf*buf,const void*owner,dma_direction dir);
+extern int dma_buf_begin_cpu_mm(dma_buf*buf,const void*owner,dma_direction dir,struct mm_struct*mm);
 extern int dma_buf_end_cpu(dma_buf*buf,const void*owner,dma_direction dir);
 extern void dma_buf_cpu_owner_dead(dma_buf*buf,const void*owner);
 #endif

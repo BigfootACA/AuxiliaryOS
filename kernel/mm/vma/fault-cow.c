@@ -1493,6 +1493,12 @@ mm_struct*mm_clone(mm_struct*src){
 		n->offset=a->offset;
 		n->backing=a->backing?file_ref(a->backing):NULL;
 		n->mempolicy=mempolicy_ref(a->mempolicy);
+		if(has_bit(a->flags,VM_SHARED)&&a->backing&&a->backing->ops&&
+			a->backing->ops->check_map_access&&
+			(a->backing->ops->check_map_access(a->backing,dst,a->prot&VM_WRITE))){
+			n->prot&=~VM_WRITE;
+			n->flags|=VM_NOWRITE;
+		}
 		/*
 		* A private region becomes copy-on-write in both address
 		* spaces. A shared one is left alone: both sides are supposed
@@ -1559,7 +1565,7 @@ mm_struct*mm_clone(mm_struct*src){
 				}
 				r=mmu_map_virt_to_phy(
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(a->prot),direct_file_map_flags(a,a->prot)
+					prot_to_type(n->prot),direct_file_map_flags(n,n->prot)
 				);
 				if(r!=0){
 					page_ref_dec(p);

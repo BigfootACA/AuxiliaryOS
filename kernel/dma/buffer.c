@@ -41,6 +41,20 @@ static int buffer_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag
 	return 0;
 }
 
+static int buffer_check_map_access_locked(file*fo,mm_struct*mm,uint32_t prot){
+	dma_buf*b=fo->private;
+	if(!(prot&VM_WRITE))return 0;
+	bool quarantined=__atomic_load_n(&b->quarantined,__ATOMIC_ACQUIRE);
+	const void*owner=__atomic_load_n(&b->cpu_owner,__ATOMIC_ACQUIRE);
+	struct mm_struct*write_mm=__atomic_load_n(&b->write_mm,__ATOMIC_ACQUIRE);
+	int r=quarantined?EIO:owner&&write_mm==mm?0:EACCES;
+	return r;
+}
+
+static int buffer_check_map_access(file*fo,mm_struct*mm,uint32_t prot){
+	return buffer_check_map_access_locked(fo,mm,prot);
+}
+
 static int buffer_map_user(file*fo,mm_struct*mm,uintn_t addr,off_t off,size_t len,
 	uint32_t prot,uint32_t flags){
 	dma_buf*b=fo->private;
@@ -48,12 +62,17 @@ static int buffer_map_user(file*fo,mm_struct*mm,uintn_t addr,off_t off,size_t le
 		(uint64_t)off>=b->size||len>b->size-(size_t)off)return EINVAL;
 	if(prot&VM_EXEC)return EACCES;
 	if((prot&VM_WRITE)&&!(fo->flags&FILE_WRITE))return EACCES;
-	return mm_map_area(mm,addr,len,prot,flags|VM_NOEXEC,fo,off);
+	mutex_lock_uninterruptible(&b->lock);
+	int r=buffer_check_map_access_locked(fo,mm,prot);
+	if(!r)r=mm_map_area(mm,addr,len,prot,flags|VM_NOEXEC,fo,off);
+	mutex_unlock(&b->lock);
+	return r;
 }
 
 static const file_operations buffer_ops={
 	.close=buffer_close,.get_size=buffer_size,.map=buffer_map,
 	.map_user=buffer_map_user,.map_external=true,
+	.check_map_access=buffer_check_map_access,
 };
 
 int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
@@ -130,22 +149,23 @@ size_t dma_buf_size(const dma_buf*b){return b->size;}
 
 int dma_buf_attach(dma_buf*b,const dma_buf_import_ops*ops,void*device,
 	dma_direction dir,dma_buf_attachment**out){
-	if(!b||!out||!ops||!ops->map||!ops->unmap||
+	if(!b||!out||!ops||!ops->map||!ops->unmap||!ops->get||!ops->put||
 		!!ops->sync_cpu!=!!ops->sync_device||(unsigned)dir>DMA_BIDIRECTIONAL)return EINVAL;
 	dma_buf_attachment*a=zalloc(sizeof(*a));
 	if(!a)return ENOMEM;
+	ops->get(device);
 	mutex_lock_uninterruptible(&b->lock);
 	int r=b->quarantined?EIO:b->cpu_owner?EBUSY:
 		ops->map(device,b->sg,b->nsg,dir,&a->mapping);
 	if(!r){
-		*a=(dma_buf_attachment){.buf=b,.ops=ops,.device=device,.mapping=a->mapping,
+		*a=(dma_buf_attachment){.buf=b,.ops=*ops,.device=device,.mapping=a->mapping,
 			.dir=dir,.refs=1,.next=b->attachments};
 		b->attachments=a;
 		file_ref(b->fo);
 		*out=a;
 	}
 	mutex_unlock(&b->lock);
-	if(r)free(a);
+	if(r){ops->put(device);free(a);}
 	return r;
 }
 
@@ -155,9 +175,14 @@ static bool detach_locked(dma_buf_attachment*a){
 	dma_buf_attachment**link=&b->attachments;
 	while(*link!=a)link=&(*link)->next;
 	*link=a->next;
-	a->ops->unmap(a->device,a->mapping,a->dir);
-	free(a);
 	return true;
+}
+
+static void attachment_free(dma_buf_attachment*a){
+	a->ops.unmap(a->device,a->mapping,a->dir);
+	a->ops.put(a->device);
+	dma_buf_put(a->buf);
+	free(a);
 }
 
 void dma_buf_detach(dma_buf_attachment*a){
@@ -166,7 +191,7 @@ void dma_buf_detach(dma_buf_attachment*a){
 	mutex_lock_uninterruptible(&b->lock);
 	bool removed=detach_locked(a);
 	mutex_unlock(&b->lock);
-	if(removed)dma_buf_put(b);
+	if(removed)attachment_free(a);
 }
 
 dma_buf_attachment*dma_buf_attachment_get(dma_buf_attachment*a){
@@ -183,37 +208,53 @@ bool dma_buf_attachment_busy(dma_buf_attachment*a){
 	return busy;
 }
 
-int dma_buf_begin_cpu(dma_buf*b,const void*owner,dma_direction dir){
+static bool buffer_matches(const file*fo,const void*data){return fo==data;}
+
+int dma_buf_begin_cpu_mm(dma_buf*b,const void*owner,dma_direction dir,mm_struct*mm){
 	if(!b||!owner||(unsigned)dir>DMA_BIDIRECTIONAL)return EINVAL;
 	mutex_lock_uninterruptible(&b->lock);
 	int r=b->quarantined?EIO:b->cpu_owner||b->accesses?EBUSY:0;
 	if(!r){
 		for(dma_buf_attachment*a=b->attachments;a;a=a->next){
 			a->refs++;
-			if(a->ops->sync_cpu)a->ops->sync_cpu(a->device,a->mapping,dir);
+			if(a->ops.sync_cpu)a->ops.sync_cpu(a->device,a->mapping,dir);
 		}
-		b->cpu_owner=owner;
+		__atomic_store_n(&b->cpu_owner,owner,__ATOMIC_RELEASE);
 		b->cpu_dir=dir;
 		file_ref(b->fo);
+		if(dir!=DMA_FROM_DEVICE)__atomic_store_n(&b->write_mm,mm,__ATOMIC_RELEASE);
+		if(dir!=DMA_FROM_DEVICE)mm_invalidate_file_mappings(buffer_matches,b->fo);
 	}
 	mutex_unlock(&b->lock);
 	return r;
 }
 
+int dma_buf_begin_cpu(dma_buf*b,const void*owner,dma_direction dir){
+	return dma_buf_begin_cpu_mm(b,owner,dir,NULL);
+}
+
 static int end_cpu(dma_buf*b,const void*owner,dma_direction dir,bool dead){
 	if(!b||!owner)return EINVAL;
+	dma_buf_attachment*removed=NULL;
+	bool invalidate=false;
 	mutex_lock_uninterruptible(&b->lock);
 	int r=b->cpu_owner!=owner?EACCES:!dead&&dir!=b->cpu_dir?EINVAL:0;
 	if(!r){
+		invalidate=__atomic_exchange_n(&b->write_mm,NULL,__ATOMIC_ACQ_REL)!=NULL;
 		for(dma_buf_attachment*a=b->attachments,*next;a;a=next){
 			next=a->next;
-			if(a->ops->sync_device)a->ops->sync_device(a->device,a->mapping,b->cpu_dir);
-			/* The CPU access pins the buffer through the whole loop. */
-			if(detach_locked(a))dma_buf_put(b);
+			if(a->ops.sync_device)a->ops.sync_device(a->device,a->mapping,b->cpu_dir);
+			if(detach_locked(a)){a->next=removed;removed=a;}
 		}
-		b->cpu_owner=NULL;
+		__atomic_store_n(&b->cpu_owner,NULL,__ATOMIC_RELEASE);
 	}
 	mutex_unlock(&b->lock);
+	if(invalidate)mm_invalidate_file_mappings(buffer_matches,b->fo);
+	while(removed){
+		dma_buf_attachment*a=removed;
+		removed=a->next;
+		attachment_free(a);
+	}
 	if(!r)dma_buf_put(b);
 	return r;
 }

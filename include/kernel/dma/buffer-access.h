@@ -22,7 +22,8 @@ extern int dma_buf_access_try_start(dma_buf_access*access);
 /* Normal completion is only valid once the device has retired DMA. */
 extern int dma_buf_access_complete(dma_buf_access*access,int error);
 /* Cancellation/owner death can leave an unsettled access. Keep its handle
- * and retry after isolation is possible or complete with proof of retirement. */
+ * and retry after isolation is possible or complete with proof of retirement.
+ * Work must be owned by the importer or stay live until access_put succeeds. */
 extern int dma_buf_access_cancel(dma_buf_access*access,int error);
 extern void dma_buf_access_owner_dead(dma_buf_attachment*attachment);
 extern int dma_buf_access_put(dma_buf_access*access);

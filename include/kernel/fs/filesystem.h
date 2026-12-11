@@ -234,6 +234,8 @@ struct file_operations{
 	bool map_uncached;
 	/* Storage stays owned by the file; mappings hold no allocator page refs. */
 	bool map_external;
+	/* Recheck a shared mapping under the MM lock. Must not sleep. */
+	int(*check_map_access)(file*fo,struct mm_struct*mm,uint32_t prot);
 };
 #define HAVE_file_operations
 

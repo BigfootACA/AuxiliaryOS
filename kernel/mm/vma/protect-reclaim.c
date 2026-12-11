@@ -46,6 +46,8 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			spinlock_unlock(&mm->lock);
 			RET(EACCES);
 		}
+		if(a->backing&&a->backing->ops&&a->backing->ops->check_map_access&&
+			(r=a->backing->ops->check_map_access(a->backing,mm,prot)))goto finish;
 	}
 	if(prot&(VM_WRITE|VM_EXEC))for(l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(a,l,vm_area,node);

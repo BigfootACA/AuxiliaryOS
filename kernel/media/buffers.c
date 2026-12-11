@@ -14,19 +14,20 @@ typedef struct media_buffer_slot{
 
 struct media_buffers{
 	mutex lock;
-	const dma_buf_import_ops*ops;
+	dma_buf_import_ops ops;
 	void*device;
 	uint64_t cookie;
 	media_buffer_slot slots[MEDIA_BUFFER_SLOTS];
 };
 
 media_buffers*media_buffers_new(const dma_buf_import_ops*ops,void*device){
-	if(!ops)return NULL;
+	if(!ops||!ops->get||!ops->put)return NULL;
 	media_buffers*t=zalloc(sizeof(*t));
 	if(!t)return NULL;
 	mutex_init(&t->lock,"media-buffers");
-	t->ops=ops;
+	t->ops=*ops;
 	t->device=device;
+	t->ops.get(t->device);
 	return t;
 }
 
@@ -42,6 +43,7 @@ void media_buffers_free(media_buffers*t){
 		if(t->slots[i].attach)dma_buf_access_owner_dead(t->slots[i].attach);
 		slot_release(&t->slots[i]);
 	}
+	t->ops.put(t->device);
 	free(t);
 }
 
@@ -75,7 +77,7 @@ int media_buffers_register(media_buffers*t,const media_buffer_item*items,
 		for(unsigned j=0;j<MEDIA_BUFFER_SLOTS;j++)
 			if(t->slots[j].buf==s->buf){r=EBUSY;goto out;}
 		for(unsigned j=0;j<i;j++)if(staged[j].buf==s->buf){r=EBUSY;goto out;}
-		r=dma_buf_attach(s->buf,t->ops,t->device,DMA_FROM_DEVICE,&s->attach);
+		r=dma_buf_attach(s->buf,&t->ops,t->device,DMA_FROM_DEVICE,&s->attach);
 		if(r)goto out;
 	}
 	for(unsigned i=0;i<count;i++){

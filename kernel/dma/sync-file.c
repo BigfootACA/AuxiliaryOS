@@ -118,19 +118,24 @@ file*sync_file_create(dma_fence*fence){
 	return create_set(&fence,1,NULL);
 }
 
+static bool fence_first(dma_fence*a,dma_fence*b){
+	if(a->context!=b->context)return a->context<b->context;
+	if(a->seqno!=b->seqno)return a->seqno>b->seqno;
+	return (uintptr_t)a<(uintptr_t)b;
+}
+
 static file*merge_files(sync_file*a,sync_file*b,const char*name){
 	unsigned capacity=a->count+b->count,left=0,right=0,unique=0;
 	dma_fence**fences=malloc(capacity*sizeof(*fences));
 	if(!fences)EPRET(ENOMEM);
-	/* Every set is sorted by context and contains its latest pending point. */
+	/* A timeline may retire out of order. Only identical leaves can be dropped. */
 	while(left<a->count||right<b->count){
 		dma_fence*x=left<a->count?a->leaves[left].fence:NULL;
 		dma_fence*y=right<b->count?b->leaves[right].fence:NULL;
-		bool take_left=!y||(x&&(x->context<y->context||
-			(x->context==y->context&&(int64_t)(x->seqno-y->seqno)>=0)));
+		bool take_left=!y||(x&&fence_first(x,y));
 		dma_fence*f=take_left?x:y;
 		if(take_left)left++;else right++;
-		if(!unique||f->context!=fences[unique-1]->context)fences[unique++]=f;
+		if(!unique||f!=fences[unique-1])fences[unique++]=f;
 	}
 	file*fo=NULL;
 	if(unique>SYNC_FILE_MAX_FENCES)errno=E2BIG;

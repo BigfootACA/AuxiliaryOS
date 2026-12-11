@@ -15,7 +15,7 @@ typedef struct access_fence{
 struct dma_buf_access{
 	dma_buf_attachment*attachment;
 	dma_buf_access*next;
-	const dma_buf_access_ops*ops;
+	dma_buf_access_ops ops;
 	void*work;
 	file*acquire;
 	dma_fence*fence;
@@ -54,7 +54,7 @@ int dma_buf_access_new(dma_buf_attachment*a,bool write,file*acquire,uint64_t dea
 		free(j);
 		return r;
 	}
-	*j=(dma_buf_access){.attachment=a,.ops=ops,.work=work,.acquire=file_ref(acquire),
+	*j=(dma_buf_access){.attachment=a,.ops=*ops,.work=work,.acquire=file_ref(acquire),
 		.fence=&f->base,.deadline=deadline,.write=write};
 	if(write){
 		dma_fence*previous=b->last_writer;
@@ -87,9 +87,9 @@ static void finish(dma_buf_access*j,int error){
 static int cancel(dma_buf_access*j,int error){
 	if(j->done)return EALREADY;
 	if(!j->abort_error)j->abort_error=error;
-	if(j->active&&j->ops->reset(j->work)){
-		j->attachment->buf->quarantined=true;
-		if(!j->ops->isolate||j->ops->isolate(j->work))return EBUSY;
+	if(j->active&&j->ops.reset(j->work)){
+		__atomic_store_n(&j->attachment->buf->quarantined,true,__ATOMIC_RELEASE);
+		if(!j->ops.isolate||j->ops.isolate(j->work))return EBUSY;
 	}
 	finish(j,j->abort_error);
 	return 0;
@@ -126,7 +126,7 @@ int dma_buf_access_try_start(dma_buf_access*j){
 		int status=dma_fence_get_status(j->read_from);
 		if(status<0){r=-status;goto fail;}
 	}
-	r=j->ops->start(j->work,j->attachment->mapping);
+	r=j->ops.start(j->work,j->attachment->mapping);
 	if(!r){j->active=true;goto out;}
 fail:
 	finish(j,r);

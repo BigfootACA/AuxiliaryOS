@@ -68,7 +68,7 @@ static int begin_cpu(ipcbus_kcall*call,void*priv){
 	mutex_lock_uninterruptible(&access_lock);
 	r=ipcbus_kcall_watch_bus(call,owner_gone,a,&a->watch);
 	if(!r)r=ipcbus_kcall_reply_stage(call,NULL,0,NULL,0);
-	if(!r)r=dma_buf_begin_cpu(b,a,dir);
+	if(!r)r=dma_buf_begin_cpu_mm(b,a,dir,a->mm);
 	if(!r){
 		a->next=accesses;
 		accesses=a;
