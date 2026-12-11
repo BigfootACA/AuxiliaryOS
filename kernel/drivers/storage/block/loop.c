@@ -106,6 +106,9 @@ static int loop_geometry(file*backing,const struct loop_device_config*config,
 
 static int loop_submit(gendisk*d,bio*b){
 	loop_device*loop=d?d->private:NULL;
+	file*backing;
+	uint64_t base,bytes;
+	bool read_only;
 	if(unlikely(!loop||!b))RET(EINVAL);
 	mutex_lock_uninterruptible(&loop_lock);
 	if(unlikely(!loop->used||!loop->backing)){
@@ -116,18 +119,23 @@ static int loop_submit(gendisk*d,bio*b){
 		mutex_unlock(&loop_lock);
 		RET(EOVERFLOW);
 	}
-	uint64_t offset=loop->offset+b->sector*BLOCK_SECTOR_SIZE;
+	backing=file_ref(loop->backing);
+	base=loop->offset;
+	bytes=loop->bytes;
+	read_only=loop->disk.read_only;
+	mutex_unlock(&loop_lock);
+	uint64_t offset=base+b->sector*BLOCK_SECTOR_SIZE;
 	int error=0;
-	if(offset>loop->bytes||b->bytes>loop->bytes-offset)error=EIO;
-	else if(b->op==BIO_WRITE&&loop->disk.read_only)error=EROFS;
+	if(offset>bytes||b->bytes>bytes-offset)error=EIO;
+	else if(b->op==BIO_WRITE&&read_only)error=EROFS;
 	for(size_t i=0;!error&&i<b->vec_count;i++){
-		if(b->op==BIO_WRITE)error=file_pwrite(loop->backing,(off_t)offset,
+		if(b->op==BIO_WRITE)error=file_pwrite(backing,(off_t)offset,
 			b->vecs[i].data,b->vecs[i].len);
-		else error=file_pread(loop->backing,(off_t)offset,b->vecs[i].data,
+		else error=file_pread(backing,(off_t)offset,b->vecs[i].data,
 			b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
-	mutex_unlock(&loop_lock);
+	file_unref(backing);
 	bio_endio(b,error);
 	return 0;
 }

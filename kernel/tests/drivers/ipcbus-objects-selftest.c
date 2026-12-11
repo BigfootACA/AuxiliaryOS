@@ -5068,7 +5068,13 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=opened;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(r==EBADF,"loop Create refuses loop-on-loop self-reference");
+	check(!r,"loop Create permits a non-self loop backing chain");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		if(created&&ipcbus_view_int(ipcbus_view_get(root,"instance"),&number))
+			(void)loop_object_detach(created,number);
+	}
 	if(opened){
 		file_close(opened);
 		opened=NULL;
