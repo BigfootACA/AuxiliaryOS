@@ -102,6 +102,7 @@ extern int task_pid_snapshot(
 extern int task_info_get(pid_t pid,task_info_snapshot*out);
 extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
 extern int task_environ_copy(task*t,struct mm_struct*mm,char*out,size_t cap,size_t*needed);
+extern task_environment*task_environ_ref(task*t);
 #endif
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
 /* Debug access: a referenced address space and the last user-mode frame. */
@@ -170,7 +171,6 @@ extern bool sched_lock_held(void);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
-extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_is_busy(size_t index);
 extern bool sched_cpu_task_name(size_t index,char*buffer,size_t length);

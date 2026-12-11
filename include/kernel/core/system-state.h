@@ -34,6 +34,8 @@ typedef struct system_cpu{
 	bool online,present,possible;
 	bool have_package,have_core;
 	uint64_t package,core;
+	uint64_t midr;
+	uint64_t bogomips_x100;
 	char model[SYSTEM_STRING_MAX];
 	const char*const*features;
 	size_t nfeatures;

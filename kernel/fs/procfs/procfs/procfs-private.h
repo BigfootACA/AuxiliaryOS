@@ -37,6 +37,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/task-api.h>
 #include<kernel/ns/capable.h>
+#include<kernel/task/environment.h>
 #include<kernel/core/system-state.h>
 #include<config.h>
 #include<kernel/security/attrs.h>
@@ -120,9 +121,11 @@ typedef struct proc_node{
 	bool pids_built;
 	struct task*task;
 	struct mm_struct*mm;
+	task_environment*environment;
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;
 	bool ns_for_children;
+	unsigned lsm_id;
 	unsigned lsm_attr;
 }proc_node;
 

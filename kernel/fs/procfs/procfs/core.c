@@ -247,11 +247,14 @@ int build_meminfo(text_buffer*b){
 	CHKRET(meminfo_line(b,"Writeback:",0));
 	CHKRET(meminfo_line(b,"AnonPages:",0));
 	CHKRET(meminfo_line(b,"Mapped:",0));
+	CHKRET(meminfo_line(b,"Shmem:",0));
+	CHKRET(meminfo_line(b,"KReclaimable:",0));
 	CHKRET(meminfo_line(b,"Slab:",slab));
 	CHKRET(meminfo_line(b,"SReclaimable:",0));
 	CHKRET(meminfo_line(b,"SUnreclaim:",slab));
 	CHKRET(meminfo_line(b,"KernelStack:",0));
 	CHKRET(meminfo_line(b,"PageTables:",0));
+	CHKRET(meminfo_line(b,"SecPageTables:",0));
 	CHKRET(meminfo_line(b,"NFS_Unstable:",0));
 	CHKRET(meminfo_line(b,"Bounce:",0));
 	CHKRET(meminfo_line(b,"WritebackTmp:",0));
@@ -273,7 +276,8 @@ int build_meminfo(text_buffer*b){
 	CHKRET(meminfo_line(b,"Hugetlb:",0));
 	CHKRET(meminfo_line(b,"DirectMap4k:",0));
 	CHKRET(meminfo_line(b,"DirectMap2M:",0));
-	return meminfo_line(b,"DirectMap1G:",0);
+	CHKRET(meminfo_line(b,"DirectMap1G:",0));
+	return 0;
 }
 
 int build_diskstats(text_buffer*b){
@@ -339,15 +343,22 @@ int build_cpuinfo(text_buffer*b){
 		CHKRET(text_printf(b,"processor\t: %u\n",rows[i].cpu));
 		CHKRET(text_printf(b,"model name\t: %s\n",rows[i].model));
 		#if defined(__aarch64__)||defined(__arm__)
-		CHKRET(text_puts(b,"BogoMIPS\t: 0.00\nFeatures\t: "));
+		CHKRET(text_printf(b,"BogoMIPS\t: %llu.%02llu\nFeatures\t: ",
+			(unsigned long long)(rows[i].bogomips_x100/100U),
+			(unsigned long long)(rows[i].bogomips_x100%100U)));
 		for(size_t f=0;f<rows[i].nfeatures;f++){
 			if(f)CHKRET(text_puts(b," "));
 			CHKRET(text_puts(b,rows[i].features[f]));
 		}
 		#if defined(__aarch64__)
-		CHKRET(text_puts(b,
-			"CPU implementer\t: 0x00\nCPU architecture\t: 8\n"
-			"CPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n"));
+			uint64_t midr=rows[i].midr;
+			CHKRET(text_printf(b,
+				"CPU implementer\t: 0x%02llx\nCPU architecture: 8\n"
+				"CPU variant\t: 0x%llx\nCPU part\t: 0x%03llx\nCPU revision\t: %llu\n",
+				(unsigned long long)((midr>>24)&0xffU),
+				(unsigned long long)((midr>>20)&0xfU),
+				(unsigned long long)((midr>>4)&0xfffU),
+				(unsigned long long)(midr&0xfU)));
 		#endif
 		CHKRET(text_puts(b,"\n"));
 		#else

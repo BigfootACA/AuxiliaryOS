@@ -38,16 +38,9 @@ static int task_mems_text(
 }
 
 int proc_check_dumpable(const proc_node*n){
-	mm_struct*mm=NULL;
-	int result;
 	if(n->kind!=PROC_PID_MEM&&
 		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_NUMA_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
-	if(!n->task)return ESRCH;
-	result=task_ptrace_mm_get(n->task,TASK_PTRACE_FSCREDS,&mm);
-	if(result)return result;
-	result=mm==n->mm?0:EACCES;
-	mm_unref(mm);
-	return result;
+	return n->task&&n->mm?0:ESRCH;
 }
 
 static int build_task_cmdline(text_buffer*b,task*t){
@@ -148,14 +141,18 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	if(r)RET(r);
 	for(size_t index=0;index<count;index++){
 		const task_map_record*area=&rows[index];
+		size_t line_start=b->len;
 		if(!r)r=text_printf(
-			b,"%0*llx-%0*llx %c%c%c%c %08llx %02x:%02x %llu %s\n",
-			(int)(sizeof(uintn_t)*2),(unsigned long long)area->start,
-			(int)(sizeof(uintn_t)*2),(unsigned long long)area->end,
+			b,"%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ",
+			(unsigned long long)area->start,
+			(unsigned long long)area->end,
 			area->prot&VM_READ?'r':'-',area->prot&VM_WRITE?'w':'-',area->prot&VM_EXEC?'x':'-',
 			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,
-			major(area->dev),minor(area->dev),(unsigned long long)area->ino,area->path
+			major(area->dev),minor(area->dev),(unsigned long long)area->ino
 		);
+		while(!r&&b->len-line_start<72)r=text_append(b," ",1);
+		if(!r&&area->path[0])r=text_puts(b,area->path);
+		if(!r)r=text_append(b,"\n",1);
 	}
 	task_maps_rows_free(rows);
 	(void)generation;
@@ -163,19 +160,10 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 }
 
 static int build_task_environment(text_buffer*b,const proc_node*n,task*t){
-	size_t needed=0,actual=0;
-	int r;
-	if(!t||!t->mm)return ENOENT;
-	for(unsigned attempt=0;attempt<4;attempt++){
-		if((r=task_environ_copy(t,n->mm,NULL,0,&needed))!=0)return r;
-		CHKRET(text_reserve(b,needed));
-		r=task_environ_copy(t,n->mm,b->data+b->len,needed,&actual);
-		if(r==ENOSPC)continue;
-		if(unlikely(r!=0))return r;
-		b->len+=actual,b->data[b->len]=0;
-		return 0;
-	}
-	RET(EAGAIN);
+	(void)t;
+	if(!n||!n->environment)return ENOENT;
+	CHKRET(text_append(b,n->environment->data,n->environment->length));
+	return 0;
 }
 
 static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
@@ -189,17 +177,17 @@ static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
 
 static uint64_t task_vsize_bytes(task*t){
 	mm_struct*mm;
-	uintn_t low=0,high=0;
+	uint64_t total=0;
 	if(!t||(mm=task_mm_ref(t))==NULL)return 0;
 	spinlock_lock(&mm->lock);
 	for(list*l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(area,l,vm_area,node);
-		if(!low||area->start<low)low=area->start;
-		if(area->end>high)high=area->end;
+		if(area->end>area->start&&UINT64_MAX-total>=area->end-area->start)
+			total+=area->end-area->start;
 	}
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
-	return high>low?(uint64_t)(high-low):0;
+	return total;
 }
 
 static int append_task_name(text_buffer*b,const char*name,bool escape){
@@ -291,43 +279,70 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			 */
 			r=text_printf(
 				b,
-				"%d (%.*s) %c %d %d %d 0 -1 0 0 0 0 0 "
-				"%"FMT_U64" 0 0 0 %d %d %u 0 "
-				"%"FMT_U64" %"FMT_U64" %"FMT_U64" 0 "
+				"%d (%.*s) %c %d %d %d 0 -1 %"FMT_U64" 0 0 0 0 "
+				"%"FMT_U64" %"FMT_U64" 0 0 %d %d %u 0 "
+				"%"FMT_U64" %"FMT_U64" %"FMT_U64" %"FMT_U64" "
 				"0 0 0 0 0 0 0 0 0 0 0 0 %d %d 0 %u "
-				"0 0 0 0 0 0 0 0 0 0 0\n",
+				"0 0 0 0 0 0 0 0 0 0 %d\n",
 				(int)visible_pid,TASK_COMM_LEN-1,name,state,(int)visible_ppid,
 				(int)visible_pgid,(int)visible_sid,
-				(unsigned long long)(info.runtime_ms/10U),info.priority,info.nice_value,
+				(unsigned long long)info.flags,
+				(unsigned long long)(info.utime_ms/10U),
+				(unsigned long long)(info.stime_ms/10U),info.priority,info.nice_value,
 				(unsigned)task_thread_count(info.pid),
 				(unsigned long long)(info.start_ns/10000000ULL),
 				(unsigned long long)task_vsize_bytes(t),
 				(unsigned long long)info.rss_pages,
+				(unsigned long long)info.rss_limit,
 				info.exit_signal,info.cpu<0?0:info.cpu,info.sched_policy
+				,info.exit_code
 			);
 			break;
 		case PROC_PID_STATUS:
 			{
 			char mems_hex[((NUMA_MAX_NODES+31)/32)*9+1]={0};
 			char mems_list[512]={0};
+			char cpus_hex[CPUMASK_WORDS*9]={0};
+			char cpus_list[CPUMASK_MAX_CPUS*4]={0};
+			cpumask_t cpus;
 			r=task_mems_text(n->pid,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;
+			if((r=cgroup_task_cpus_allowed(t,&cpus))!=0)break;
+			if(!cpumask_format_hex(&cpus,cpus_hex,sizeof(cpus_hex))||
+				!cpumask_format_list(&cpus,cpus_list,sizeof(cpus_list))){
+				r=EINVAL;
+				break;
+			}
 			r=text_puts(b,"Name:\t");
 			if(!r)r=append_task_name(b,comm,true);
 			if(!r)r=text_printf(
-				b,"\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
+				b,"\nUmask:\t%#04o\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
 				"Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
-				"FDSize:\t%u\nGroups:",state,
+				"FDSize:\t%llu\nGroups:\t",(unsigned)info.umask,state,
 				task_linux_state_text(info.state),(int)visible_tgid,
 				(int)visible_pid,(int)visible_ppid,(unsigned)info.uid,
-				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.euid,
+				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.fsuid,
 				(unsigned)info.gid,(unsigned)info.egid,(unsigned)info.sgid,
-				(unsigned)info.egid,t->files?FD_MAX:0U
+				(unsigned)info.fsgid,(unsigned long long)info.fd_limit
 			);
 			for(uint32_t i=0;!r&&i<info.ngroups;i++)
-				r=text_printf(b,"%s%u",i?"\t":"\t",(unsigned)info.groups[i]);
+				r=text_printf(b,"%s%u",i?" ":"",(unsigned)info.groups[i]);
+			if(!r)r=text_puts(b," ");
+			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
+			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
+			if(!r){
+				if(info.pgid>0)group=task_find_get(info.pgid);
+				r=group?append_ns_chain(b,"NSpgid",group,mount_ns,false):
+					text_printf(b,"NSpgid:\t0\n");
+			}
+			if(!r){
+				if(info.sid>0)session=task_find_get(info.sid);
+				r=session?append_ns_chain(b,"NSsid",session,mount_ns,false):
+					text_printf(b,"NSsid:\t0\n");
+			}
+			if(!r)r=text_printf(b,"Kthread:\t%u\n",info.flags==2?1U:0U);
 			if(!r)r=text_printf(b,
 				"\nVmPeak:\t0 kB\nVmSize:\t%"FMT_U64" kB\n"
 				"VmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t0 kB\n"
@@ -338,6 +353,13 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"HugetlbPages:\t0 kB\n",
 				(unsigned long long)(task_vsize_bytes(t)/1024U),
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
+			if(!r)r=text_printf(b,
+				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n"
+				"Threads:\t%u\nSigQ:\t0/0\n"
+				"SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
+				"SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
+				"SigCgt:\t0000000000000000\n",
+				(unsigned)task_thread_count(info.pid));
 			if (!r)
 				r = text_printf(
 				    b,
@@ -355,19 +377,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if (!r)
 				r = text_printf(b, "Seccomp:\t%u\nSeccomp_filters:\t%u\n",
 					info.seccomp_filters ? 2 : 0, info.seccomp_filters);
-			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
-			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
-			if(!r){
-				if(info.pgid>0)group=task_find_get(info.pgid);
-				r=group?append_ns_chain(b,"NSpgid",group,mount_ns,false):
-					text_printf(b,"NSpgid:\t0\n");
-			}
-			if(!r){
-				if(info.sid>0)session=task_find_get(info.sid);
-				r=session?append_ns_chain(b,"NSsid",session,mount_ns,false):
-					text_printf(b,"NSsid:\t0\n");
-			}
-			if(!r)r=text_printf(b,"Threads:\t%u\n",(unsigned)task_thread_count(info.pid));
+			if(!r)r=text_puts(b,"Speculation_Store_Bypass:\tunknown\n"
+				"SpeculationIndirectBranch:\tunknown\n");
+			if(!r)r=text_printf(b,"Cpus_allowed:\t%s\nCpus_allowed_list:\t%s\n",
+				cpus_hex,cpus_list);
 			if(!r)r=text_printf(
 				b,"Mems_allowed:\t%s\nMems_allowed_list:\t%s\n",
 				mems_hex,mems_list);
@@ -381,6 +394,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if (!r)
 				r = text_printf(b, "AuxCtxSwitches:\t%"FMT_U64"\n",
 					(unsigned long long)info.switches);
+			if(!r)r=text_printf(b,
+				"voluntary_ctxt_switches:\t%llu\n"
+				"nonvoluntary_ctxt_switches:\t0\n",
+				(unsigned long long)info.switches);
 			}
 			break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;

@@ -9,14 +9,23 @@
 int build_interrupts(text_buffer *b)
 {
 	system_interrupt *rows = NULL;
+	system_cpu *cpus = NULL;
 	system_snapshot_info info;
+	system_snapshot_info cpu_info;
 	CHKRET(system_interrupts_get(&rows, &info));
-	CHKRET(text_puts(b, "           CPU0\n"));
+	if(system_cpu_topology_get(&cpus,&cpu_info)!=0||!cpu_info.count){
+		free(cpus);
+		cpus=NULL;
+		cpu_info.count=1;
+	}
+	CHKRET(text_puts(b, "           "));
+	for(size_t cpu=0;cpu<cpu_info.count;cpu++)
+		CHKRET(text_printf(b,"CPU%zu%s",cpu,cpu+1==cpu_info.count?"\n":"       "));
 	for (size_t i = 0; i < info.count; i++)
-		CHKRET(text_printf(b, "%4u: %10llu %-8s hw%-5llu %s\n", rows[i].irq,
+		CHKRET(text_printf(b, "%4u: %10llu GICv2 %llu Level %s\n", rows[i].irq,
 				   (unsigned long long)rows[i].count,
-				   rows[i].enabled ? "enabled" : "disabled",
-				   (unsigned long long)rows[i].hwirq, rows[i].name));
+				   (unsigned long long)rows[i].hwirq,rows[i].name));
+	free(cpus);
 	free(rows);
 	return 0;
 }
@@ -24,16 +33,19 @@ int build_interrupts(text_buffer *b)
 int build_uptime(text_buffer*b){
 	system_uptime uptime;
 	system_uptime_get(&uptime);
-	return text_printf(b,"%llu.%02llu 0.00\n",
+	uint64_t idle=uptime.have_idle_cpu?uptime.idle_cpu_ns:0;
+	return text_printf(b,"%llu.%02llu %llu.%02llu\n",
 		(unsigned long long)(uptime.uptime_ns/1000000000ULL),
-		(unsigned long long)((uptime.uptime_ns%1000000000ULL)/10000000ULL));
+		(unsigned long long)((uptime.uptime_ns%1000000000ULL)/10000000ULL),
+		(unsigned long long)(idle/1000000000ULL),
+		(unsigned long long)((idle%1000000000ULL)/10000000ULL));
 }
 
 int build_version(text_buffer*b){
 	kernel_identity identity;
 	system_identity_get(&identity);
-	return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",
-		identity.release,identity.build_id,identity.version);
+	return text_printf(b,"Linux version %s (%s) (%s) #1 %s\n",
+		identity.release,identity.build_id,identity.compiler,identity.version);
 }
 
 static int build_text(text_buffer*b,const proc_node*n){
@@ -78,7 +90,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 			size_t size=UINT32_MAX;
 			uint64_t flags;
 			int error=task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)?
-				security_attr_get(target,0,n->lsm_attr,&value,&size,&flags):EACCES;
+				security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags):EACCES;
 			task_put(target);
 			if(!error)error=text_append(b,value,size);
 			free(value);

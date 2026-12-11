@@ -10,6 +10,7 @@ typedef struct kernel_identity{
 	char machine[65];
 	char nodename[65];
 	char build_id[65];
+	char compiler[65];
 }kernel_identity;
 
 /* The values uname reports, from one coherent snapshot of the UTS names. */

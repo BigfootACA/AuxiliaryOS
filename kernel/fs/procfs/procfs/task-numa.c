@@ -110,7 +110,9 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 			r=text_printf(b," file=%s",path);
 		if(!r&&pages){
 			if(anon)r=text_printf(b," anon=%u",anon);
+			if(!r)r=text_printf(b," dirty=0");
 			if(!r&&pages!=anon)r=text_printf(b," mapped=%u",pages);
+			if(!r)r=text_printf(b," mapmax=1 active=0");
 			for(unsigned nid=0;!r&&nid<NUMA_MAX_NODES;nid++)
 				if(counts[nid])r=text_printf(b," N%u=%zu",nid,counts[nid]);
 		}

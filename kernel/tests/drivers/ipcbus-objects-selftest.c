@@ -1824,7 +1824,7 @@ static void system_proc_formatter_tests(void){
 		strstr(text.data,"model name\t: ")&&strstr(text.data,"Features\t: "),
 		"proc cpuinfo is formatted from the CPU topology snapshot");
 	free(text.data);text=(text_buffer){0};
-	check(!build_interrupts(&text)&&text.data&&strstr(text.data,"CPU0\n"),
+	check(!build_interrupts(&text)&&text.data&&strstr(text.data,"CPU0"),
 		"proc interrupts is formatted from the interrupt snapshot");
 	free(text.data);text=(text_buffer){0};
 	check(!build_uptime(&text)&&text.data&&strchr(text.data,' '),

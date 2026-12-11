@@ -86,6 +86,7 @@ void kernel_identity_get(kernel_identity*out){
 	strlcpy(out->version,CONFIG_BUILD_DATE,sizeof(out->version));
 	strlcpy(out->machine,machine,sizeof(out->machine));
 	strlcpy(out->build_id,CONFIG_BUILD_FQDN,sizeof(out->build_id));
+	strlcpy(out->compiler,"GCC",sizeof(out->compiler));
 	if(!(ns=uts_current()))return;
 	spinlock_lock(&ns->lock);
 	memcpy(out->nodename,ns->nodename,sizeof(out->nodename));

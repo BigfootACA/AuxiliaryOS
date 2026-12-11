@@ -17,6 +17,9 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/swap.h>
 #include<kernel/time/timer.h>
+#if defined(__aarch64__)
+#include<arch/arm64/cpu-identity.h>
+#endif
 #ifdef CONFIG_FULL_SELFTEST
 #include<kernel/tests/system-memory.h>
 #endif
@@ -198,6 +201,11 @@ static size_t topology_fill(system_cpu*rows,size_t cap,uint64_t*sign_out){
 			row->present=true;
 			row->possible=true;
 			row->online=c->status==CPU_RUNNING;
+			row->bogomips_x100=timer_read_freq()/5000U;
+		#if defined(__aarch64__)
+			arm_cpu_identity identity;
+			if(arm_cpu_identity_get(i,&identity))row->midr=identity.midr;
+			#endif
 			strlcpy(row->model,SYSTEM_CPU_MODEL,sizeof(row->model));
 			row->features=cpu_features;
 			row->nfeatures=ARRAYLEN(cpu_features);

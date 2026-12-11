@@ -242,7 +242,10 @@ static int bind_proc_task(proc_node*n){
 	if(n->task)return 0;
 	if(!(t=proc_task_get(n)))return ESRCH;
 	n->task=t;
-	return task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&n->mm);
+	int r=task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&n->mm);
+	if(r)return r;
+	n->environment=task_environ_ref(t);
+	return 0;
 }
 
 static int open_named(
@@ -259,6 +262,7 @@ static int open_named(
 			r=bind_proc_task(n);
 			if(r!=0){
 				if(n->mm)mm_unref(n->mm);
+				if(n->environment)task_environment_put(n->environment);
 				if(n->task)task_put(n->task);
 				if(n->pid_ns)ns_put(&n->pid_ns->ns);
 				free(n);
@@ -267,6 +271,7 @@ static int open_named(
 			r=proc_check_dumpable(n);
 			if(r!=0){
 				if(n->mm)mm_unref(n->mm);
+				if(n->environment)task_environment_put(n->environment);
 				if(n->task)task_put(n->task);
 				if(n->pid_ns)ns_put(&n->pid_ns->ns);
 				free(n);
@@ -275,6 +280,7 @@ static int open_named(
 		}
 		if(unlikely(!(fo=make_child(parent,name,n)))){
 			if(n->mm)mm_unref(n->mm);
+			if(n->environment)task_environment_put(n->environment);
 			if(n->task)task_put(n->task);
 			if(n->pid_ns)ns_put(&n->pid_ns->ns);
 			free(n);
@@ -400,6 +406,7 @@ static int proc_close(file*fo){
 		free(n->text);
 		free(n->pids);
 		if(n->mm)mm_unref(n->mm);
+		if(n->environment)task_environment_put(n->environment);
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		free(n);

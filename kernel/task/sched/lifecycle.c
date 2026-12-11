@@ -1347,15 +1347,23 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
 		if(t->oncpu&&started&&now>=started)out->runtime_ms+=now-started;
-		out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);
+			out->utime_ms=out->runtime_ms;
+			out->stime_ms=0;
+			out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);
+			out->fd_limit=t->rlimits[TASK_RLIMIT_NOFILE].cur;
+			out->umask=task_get_umask(t);
+			out->flags=t->scope==TASK_KERN?2:0;
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
 		out->rss_limit=t->rlimits[5].cur;
 		out->start_ns=t->start_ns;
+			out->exit_code=t->exit_code;
 		out->exit_signal=t->exit_signal;
 		out->cpu=t->oncpu?(int)t->oncpu->index:-1;
 		out->sched_policy=t->sched_policy;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
+			out->fsuid=t->euid;
 		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
+			out->fsgid=t->egid;
 		out->cap_inheritable=t->cap_inheritable;
 		out->cap_permitted=t->cap_permitted;
 		out->cap_effective=t->cap_effective;
@@ -1414,6 +1422,15 @@ int task_environ_copy(task*t,mm_struct*mm,char*out,size_t cap,size_t*needed){
 	if(!out&&cap==0)return 0;
 	if(cap<length)RET(ENOSPC);
 	return 0;
+}
+
+task_environment*task_environ_ref(task*t){
+	task_environment*environment=NULL;
+	if(!t)return NULL;
+	sched_lock_acquire();
+	environment=task_environment_get(t->environ);
+	sched_lock_release();
+	return environment;
 }
 
 mm_struct*task_mm_reclaim_begin(task*t){

@@ -287,18 +287,18 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 
 static uint64_t task_vsize(task*t){
 	mm_struct*mm=task_mm_ref(t);
-	uint64_t low=0,high=0;
+	uint64_t total=0;
 	list*l;
 	if(!mm)return 0;
 	spinlock_lock(&mm->lock);
 	if((l=list_first(mm->areas)))do{
 		container_val(area,l,vm_area,node);
-		if(!low||area->start<low)low=area->start;
-		if(area->end>high)high=area->end;
+		if(area->end>area->start&&UINT64_MAX-total>=area->end-area->start)
+			total+=area->end-area->start;
 	}while((l=list_next(l)));
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
-	return high>low?high-low:0;
+	return total;
 }
 
 static void task_write_state(ipcbus_writer*w,task*t){

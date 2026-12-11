@@ -6887,13 +6887,59 @@ static void test_procfs(void){
 	snprintf(pid_line,sizeof(pid_line),"Pid:\t%d\n",(int)pid);
 	check(
 		read_test_path("/proc/self/status",text,8192)>0&&
-		strstr(text,pid_line)&&strstr(text,"Name:\tktest\n"),
+		strstr(text,pid_line)&&strstr(text,"Name:\tktest\n")&&
+		strstr(text,"Umask:\t0022\n")&&strstr(text,"Kthread:\t0\n")&&
+		strstr(text,"SigQ:\t")&&strstr(text,"SigPnd:\t")&&
+		strstr(text,"Cpus_allowed:\t")&&
+		strstr(text,"voluntary_ctxt_switches:\t"),
 		"procfs exports coherent process status metadata"
 	);
 	switches=strstr(text,"AuxCtxSwitches:\t");
 	check(switches&&switches[sizeof("AuxCtxSwitches:\t")-1]>='0'&&
 		switches[sizeof("AuxCtxSwitches:\t")-1]<='9',
 		"procfs reports a numeric process context switch count");
+	{
+		bool maps_ok=read_test_path("/proc/self/maps",text,8192)>0&&
+			strstr(text,"r-xp")&&strstr(text,"00:00");
+		check(maps_ok,"procfs maps uses Linux address, padding and device fields");
+	}
+	check(
+		read_test_path("/proc/self/numa_maps",text,8192)>0&&
+		strstr(text,"default")&&strstr(text,"kernelpagesize_kB=")&&
+		strstr(text,"active=")&&strstr(text,"mapmax="),
+		"procfs numa_maps reports Linux policy and page fields"
+	);
+	check(
+		read_test_path("/proc/cpuinfo",text,8192)>0&&
+		strstr(text,"CPU architecture: 8\n")&&strstr(text,"CPU implementer\t: 0x"),
+		"procfs cpuinfo uses the Linux arm64 field grammar"
+	);
+	check(
+		read_test_path("/proc/meminfo",text,8192)>0&&
+		strstr(text,"Shmem:")&&strstr(text,"KReclaimable:")&&
+		strstr(text,"SecPageTables:"),
+		"procfs meminfo includes Linux reclaim and page-table keys"
+	);
+	check(
+		read_test_path("/proc/uptime",text,8192)>0&&strchr(text,' ')&&
+		read_test_path("/proc/version",text,8192)>0&&strstr(text,"(GCC)"),
+		"procfs uptime and version use Linux-compatible reports"
+	);
+	check(
+		read_test_path("/proc/interrupts",text,8192)>0&&strstr(text,"CPU0")&&
+		strstr(text,"GICv2"),
+		"procfs interrupts includes per-CPU and controller columns"
+	);
+	{
+		struct stat environ_stat,comm_stat,mem_stat;
+		check(stat("/proc/self/environ",&environ_stat)==0&&
+			(stat("/proc/self/comm",&comm_stat)==0)&&
+			(stat("/proc/self/mem",&mem_stat)==0)&&
+			(environ_stat.st_mode&0777)==0400&&
+			(comm_stat.st_mode&0777)==0644&&
+			(mem_stat.st_mode&0777)==0600,
+			"procfs task nodes expose Linux access modes");
+	}
 	check(
 		read_test_path("/proc/self/stat",text,8192)>0&&
 		strstr(text," (ktest) "),
@@ -6908,7 +6954,7 @@ static void test_procfs(void){
 			while(*stat_cursor==' ')stat_cursor++;
 			if(!*stat_cursor||*stat_cursor=='\n')break;
 			errno=0;
-			stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
+				stat_fields[field]=strtoull(stat_cursor,&stat_after,10);
 			if(errno||stat_after==stat_cursor||
 				(*stat_after&&*stat_after!=' '&&*stat_after!='\n'))break;
 			stat_count=field;
