@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../internal.h"
+#include "work-profile.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<stdbool.h>
@@ -116,6 +117,11 @@ void test_user_store(void){
 	ktest_check(!r&&s.catalog.count==3&&s.catalog.high==3&&s.catalog.rev==rev&&
 		s.catalog.domains[1].quiet&&s.catalog.domains[1].parent==a,"reload preserves identities and initial work state");
 	if(r)goto out;
+	r = test_work_profile(&s, var, home, a, w);
+	ktest_check(!r, "work profile storage tests completed");
+	if (r)
+		goto out;
+	rev = s.catalog.rev;
 	struct user_catalog next=s.catalog;
 	next.domains[1].state=DOMAIN_DELETING;
 	next.domains[2].state=DOMAIN_DELETING;

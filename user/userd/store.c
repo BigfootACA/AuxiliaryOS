@@ -309,11 +309,44 @@ int user_store_remove(struct user_store*s,uint64_t expect,uint32_t id){
 	const struct user_domain*d=user_catalog_find(&next,id);
 	if(!d)return -ENOENT;
 	for(unsigned i=0;i<next.count;i++)if(next.domains[i].state!=DOMAIN_READY)return -EBUSY;
+	for(unsigned i=0;i<next.count;i++)if(next.domains[i].parent==id)return -EBUSY;
 	unsigned pos=d-next.domains;
 	if((r=verify_remove_home(s,d)))return r;
 	next.domains[pos].state=DOMAIN_DELETING;
 	if((r=user_store_commit(s,expect,&next)))return r;
 	return finish_remove(s,pos);
+}
+
+static int ready_revision(struct user_store *s, uint64_t expect)
+{
+	int r = same_revision(s, expect);
+
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < s->catalog.count; i++)
+		if (s->catalog.domains[i].state != DOMAIN_READY)
+			return -EBUSY;
+	return 0;
+}
+
+int user_store_quiet(struct user_store *s, uint64_t expect, uint32_t id, int quiet)
+{
+	const struct user_domain *d;
+	struct user_catalog next;
+	int r = ready_revision(s, expect);
+
+	if (r)
+		return r;
+	d = user_catalog_find(&s->catalog, id);
+	if (!d)
+		return -ENOENT;
+	if (!d->parent || (quiet != 0 && quiet != 1))
+		return -EINVAL;
+	if (d->quiet == (unsigned int)quiet)
+		return 0;
+	next = s->catalog;
+	next.domains[d - s->catalog.domains].quiet = quiet;
+	return user_store_commit(s, expect, &next);
 }
 
 int user_store_domain_ready(struct user_store*s,uint32_t id){

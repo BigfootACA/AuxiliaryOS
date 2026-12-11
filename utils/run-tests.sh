@@ -3619,6 +3619,9 @@ expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "managed user catalog checks pass"
 expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'pass: both actual users retain their own marker' "managed account data isolation ran"
+expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
+	'pass: quiet work state survives reopen without changing parent' \
+	"work profile state changes were exercised"
 
 run_case "bugreport" 2 yes "loglevel=6 poweroff_after_test ktest_only=toolbox-bugreport"
 expect_in "bugreport" "$LOGDIR/bugreport.log" \

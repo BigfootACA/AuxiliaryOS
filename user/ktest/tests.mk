@@ -67,6 +67,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/cfg.c.o $(O)/user/kt
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/userd/catalog.c.o $(O)/user/ktests/obj/user/userd/tests/catalog.c.o
 $(O)/user/ktests/ktest.o: $(addprefix $(O)/user/ktests/obj/user/userd/,accounts.c.o store.c.o tests/store.c.o)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/file-lock.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/userd/tests/work-profile.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/role-path.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/access.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/vfs-parity.c.o
