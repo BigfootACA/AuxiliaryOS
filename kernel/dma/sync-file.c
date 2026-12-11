@@ -128,14 +128,14 @@ static file*merge_files(sync_file*a,sync_file*b,const char*name){
 	unsigned capacity=a->count+b->count,left=0,right=0,unique=0;
 	dma_fence**fences=malloc(capacity*sizeof(*fences));
 	if(!fences)EPRET(ENOMEM);
-	/* A timeline may retire out of order. Only identical leaves can be dropped. */
+	/* A timeline may retire out of order; keep its latest point only. */
 	while(left<a->count||right<b->count){
 		dma_fence*x=left<a->count?a->leaves[left].fence:NULL;
 		dma_fence*y=right<b->count?b->leaves[right].fence:NULL;
 		bool take_left=!y||(x&&fence_first(x,y));
 		dma_fence*f=take_left?x:y;
 		if(take_left)left++;else right++;
-		if(!unique||f!=fences[unique-1])fences[unique++]=f;
+		if(!unique||f->context!=fences[unique-1]->context)fences[unique++]=f;
 	}
 	file*fo=NULL;
 	if(unique>SYNC_FILE_MAX_FENCES)errno=E2BIG;

@@ -75,11 +75,14 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 	if(ipcbus_view_size(owner)&&!ipcbus_view_int(owner,&owner_charge))return EINVAL;
 	if(owner_charge||fd_flags&~(O_CLOEXEC|O_ACCMODE))return EACCES;
 	if((uint64_t)size>SIZE_MAX)return EOVERFLOW;
+	size_t max_bytes=(size_t)PAGE_SIZE*MIN(DMA_HEAP_MAX_PAGES,1U<<(MAX_ORDER-1));
+	if((uint64_t)size>max_bytes)return E2BIG;
 	size_t bytes=round_up((size_t)size,PAGE_SIZE);
 	if(h->contiguous){
 		unsigned order=0;
 		while((size_t)(1U<<order)*PAGE_SIZE<bytes)order++;
 		bytes=(size_t)(1U<<order)*PAGE_SIZE;
+		if(bytes>max_bytes)return E2BIG;
 	}
 	if(bytes<(size_t)size||heap_reserve(h,bytes))return EDQUOT;
 	file_flag access=(fd_flags&O_ACCMODE)==O_RDONLY?FILE_READ:

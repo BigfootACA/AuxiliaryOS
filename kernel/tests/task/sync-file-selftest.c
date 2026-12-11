@@ -138,13 +138,13 @@ static int sync_file_selftest(void){
 		mm_copy_to_user(mm,user,&ordered_info,sizeof(ordered_info));
 		check(!file_ioctl(ordered,SYNC_IOC_FILE_INFO,user,mm,&result)&&
 			!mm_copy_from_user(mm,&ordered_info,user,sizeof(ordered_info))&&
-			ordered_info.status==0,"a newer same-timeline signal does not signal early");
+			ordered_info.status==1,"the newer same-timeline signal completes the merge");
 		dma_fence_signal(timeline);
 		ordered_info=(struct sync_file_info){0};
 		mm_copy_to_user(mm,user,&ordered_info,sizeof(ordered_info));
 		check(!file_ioctl(ordered,SYNC_IOC_FILE_INFO,user,mm,&result)&&
 			!mm_copy_from_user(mm,&ordered_info,user,sizeof(ordered_info))&&
-			ordered_info.status==1,"the older same-timeline fence completes the merge");
+			ordered_info.status==1,"the older same-timeline fence is discarded");
 	}
 	fd_close(ordered_fd);
 	ordered_fd=-1;

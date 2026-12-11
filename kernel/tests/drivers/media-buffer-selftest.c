@@ -140,7 +140,7 @@ static bool charged_to(page*p,cgroup*owner){
 	return same;
 }
 
-static int heap_call(size_t size,int fd_flags,file**out,int*status){
+static int heap_call_path(const char*path,size_t size,int fd_flags,file**out,int*status){
 	ipcbus_writer writer;
 	const void*request;
 	size_t request_len,reply_len=0;
@@ -155,7 +155,7 @@ static int heap_call(size_t size,int fd_flags,file**out,int*status){
 	ipcbus_write_int(&writer,size);
 	ipcbus_write_map_end(&writer);
 	int r=ipcbus_writer_finish(&writer,&request,&request_len);
-	if(!r)r=ipcbus_kconn_call_handles(NULL,"/kernel/memory/heaps/system",
+	if(!r)r=ipcbus_kconn_call_handles(NULL,path,
 		"Allocate",request,request_len,NULL,0,reply,sizeof(reply),&reply_len,
 		status,0,&handle,1,&handle_count);
 	ipcbus_writer_fini(&writer);
@@ -163,6 +163,10 @@ static int heap_call(size_t size,int fd_flags,file**out,int*status){
 	else if(handle_count)file_unref(handle.file);
 	if(r)return r;
 	return handle_count==1?0:EMFILE;
+}
+
+static int heap_call(size_t size,int fd_flags,file**out,int*status){
+	return heap_call_path("/kernel/memory/heaps/system",size,fd_flags,out,status);
 }
 
 static void heap_contract(void){
@@ -185,6 +189,14 @@ static void heap_contract(void){
 	}
 	check(status==EDQUOT&&count>1,"heap cumulative quota stops repeated allocations");
 	while(count)file_unref(held[--count]);
+	file*oversized=NULL;
+	status=0;
+	size_t too_large=(size_t)(DMA_HEAP_MAX_PAGES+1)*PAGE_SIZE;
+	int oversized_result=heap_call_path("/kernel/memory/heaps/contiguous",
+		too_large,O_RDWR,&oversized,&status);
+	check(oversized_result==E2BIG||status==E2BIG,
+		"contiguous heap rejects an oversized request before order rounding");
+	if(oversized)file_unref(oversized);
 	size_t released=0;
 	file*padded=NULL;
 	int r=dma_heap_alloc_accounted(3*PAGE_SIZE,true,NULL,
