@@ -9,6 +9,7 @@
 #include<kernel/dma/sync-file.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include"../../media/camera-internal.h"
@@ -507,6 +508,14 @@ static void test_ring_mapping(ipcbus_kconn*c){
 	check(!mm_unmap_area(mm,moved?:addr,moved?2*PAGE_SIZE:PAGE_SIZE)&&
 		__atomic_load_n(&s->backing->refcnt,__ATOMIC_ACQUIRE)==refs,
 		"unmapping a ring region returns its backing reference");
+	char*argv[]={"/usr/bin/esysmgr","--test",NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	exec_request request={.path="/usr/bin/esysmgr",.argv=argv,.envp=envp};
+	exec_image image={0};
+	int error=exec_image_prepare_request(&request,&image);
+	check(!error&&image.mm&&!mm_find_area(image.mm,addr),
+		"exec installs a new mm without the kernel-owned ring mapping");
+	exec_image_discard(&image);
 out:
 	if(child)mm_unref(child);
 	if(replacement)mm_unref(replacement);
