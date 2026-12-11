@@ -202,6 +202,7 @@ extern int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx);
 extern int gh_rm_probe_test_teardown_race(mbox_chan*tx,mbox_chan*rx);
 
 typedef struct gh_rm_vm gh_rm_vm;
+typedef struct gh_mem_ledger gh_mem_ledger;
 enum gh_vm_status{
 	GH_VM_READY=2,GH_VM_RUNNING=3,GH_VM_LOAD=5,
 	GH_VM_INIT_FAILED=8,GH_VM_EXITED=9,GH_VM_RESETTING=10,GH_VM_RESET=11,
@@ -236,6 +237,9 @@ typedef struct gh_rm{
 	unsigned note_fragments,note_received;
 	bool poisoned;
 	gh_rm_vm*vms;
+	gh_mem_ledger*eager_memory;
+	uint16_t eager_vmids[64];
+	unsigned eager_vmid_count;
 	uint8_t payload[GH_RM_MAX_PAYLOAD];
 }gh_rm;
 
@@ -248,6 +252,7 @@ struct gh_rm_vm{
 	bool allocated;
 	bool uncertain;
 	void*owner;
+	gh_mem_ledger*eager_memory;
 	void(*changed)(gh_rm_vm*vm);
 	void(*memory_changed)(gh_rm_vm*vm,const gh_rm_memory_note*note);
 };

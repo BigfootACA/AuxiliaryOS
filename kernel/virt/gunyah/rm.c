@@ -2,6 +2,7 @@
 
 #define TAG "gunyah-rm"
 #include"gunyah-private.h"
+#include"memory.h"
 #include<kernel/core/log.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -36,8 +37,10 @@ static int notify(gh_rm*rm){
 			return result;
 		}
 		log_debug("memory notification 0x%08x VM %u parcel=0x%x tag=0x%x",note.id,note.vmid,note.handle,note.tag);
-		for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)
-			if(vm->vmid==note.vmid&&vm->memory_changed)vm->memory_changed(vm,&note);
+		for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==note.vmid){
+			if(vm->eager_memory)gh_mem_notify(vm->eager_memory,&note);
+			if(vm->memory_changed)vm->memory_changed(vm,&note);
+		}
 		return 0;
 	}
 	uint16_t vmid;
@@ -492,7 +495,7 @@ int gh_rm_vm_dealloc(gh_rm_vm*vm){
 	/* An unstarted allocation or a confirmed reset may be deallocated. */
 	if(rm->self_vmid==UINT16_MAX)result=ENODEV;
 	else if(vm->vmid==rm->self_vmid||!vm->vmid||vm->vmid==0xff||vm->vmid==UINT16_MAX)result=EPERM;
-	else if (vm->uncertain ||
+	else if (vm->eager_memory || vm->uncertain ||
 		(vm->status > 1 && vm->status != 5 && vm->status != 11))
 		result = EBUSY;
 	else{
