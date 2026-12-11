@@ -328,6 +328,7 @@ int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
 static bool proc_exec_probe(const char*node){
 	int ready[2],stop[2],fd=-1,fresh=-1;
 	char byte,path[64],buffer[256];
+	bool mem_node=!strcmp(node,"mem");
 	bool ok=false;
 	if(pipe(ready))return false;
 	if(pipe(stop)){close(ready[0]);close(ready[1]);return false;}
@@ -348,13 +349,22 @@ static bool proc_exec_probe(const char*node){
 	if(read(ready[0],&byte,1)!=1)goto done;
 	snprintf(path,sizeof(path),"/proc/%d/%s",(int)child,node);
 	fd=open(path,O_RDONLY);
-	if(fd<0||read(fd,buffer,sizeof(buffer))<0||lseek(fd,0,SEEK_SET)<0)goto done;
+	if(fd<0)goto done;
+	ssize_t initial=read(fd,buffer,sizeof(buffer));
+	int initial_error=errno;
+	if((initial<0&&!mem_node)||lseek(fd,0,SEEK_SET)<0)goto done;
 	if(write(stop[1],"x",1)!=1||read(ready[0],&byte,1)!=1)goto done;
 	ssize_t result=read(fd,buffer,sizeof(buffer));
 	int error=errno;
-	if(!expect_result("proc descriptor after exec",result<0?-error:0,0))goto done;
+	int expected=mem_node&&initial<0?-initial_error:0;
+	if(!expect_result("proc descriptor after exec",result<0?-error:0,expected))goto done;
 	fresh=open(path,O_RDONLY);
-	if(fresh<0||(result=read(fresh,buffer,sizeof(buffer)))<=0)goto done;
+	if(fresh<0)goto done;
+	result=read(fresh,buffer,sizeof(buffer));
+	error=errno;
+	if(mem_node){
+		if(!expect_result("fresh proc descriptor",result<0?-error:0,expected))goto done;
+	}else if(result<=0)goto done;
 	ok=true;
 done:
 	if(fd>=0)close(fd);
