@@ -103,6 +103,16 @@ bool loop_disk_open_allowed(gendisk*disk){
 	return !loop->rundown;
 }
 
+static int loop_rescan_allowed(gendisk*disk){
+	loop_device*loop=disk?disk->private:NULL;
+	int r=ENODEV;
+	if(!loop||disk->ops!=&loop_ops)return 0;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(loop->used&&loop->backing&&!loop->rundown)r=0;
+	mutex_unlock(&loop_lock);
+	return r;
+}
+
 static int loop_geometry(file*backing,const struct loop_device_config*config,
 	unsigned*block_out,uint64_t*bytes_out);
 
@@ -159,7 +169,7 @@ static int loop_submit(gendisk*d,bio*b){
 	bool read_only;
 	if(unlikely(!loop||!b))RET(EINVAL);
 	mutex_lock_uninterruptible(&loop_lock);
-	if(unlikely(!loop->used||!loop->backing)){
+	if(unlikely(!loop->used||!loop->backing||loop->rundown)){
 		mutex_unlock(&loop_lock);
 		RET(ENXIO);
 	}
@@ -387,6 +397,7 @@ static const block_device_operations loop_ops={
 	.submit=loop_submit,
 	.flush=loop_flush,
 	.open_allowed=loop_disk_open_allowed,
+	.rescan_allowed=loop_rescan_allowed,
 	.reset=loop_reset,
 	.release=loop_release,
 	.ioctl=loop_ioctl,

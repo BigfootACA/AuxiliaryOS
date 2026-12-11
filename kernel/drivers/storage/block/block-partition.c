@@ -369,6 +369,8 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 	else r=0;
 	spinlock_unlock(&disk->lifetime_lock);
 	if(r)goto unlock_partition;
+	if(disk->ops&&disk->ops->rescan_allowed&&
+		(r=disk->ops->rescan_allowed(disk)))goto unlock_partition;
 	if((r=mutex_lock(&disk->raw_io_lock)))goto unlock_partition;
 	spinlock_lock(&disk->claim_lock);
 	if(disk->rescan_active||(disk->partition_editor&&disk->partition_editor!=owner))r=EBUSY;

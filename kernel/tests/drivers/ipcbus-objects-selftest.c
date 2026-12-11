@@ -4848,6 +4848,16 @@ static int loop_rescan_worker(void*arg){
 	return 0;
 }
 
+static unsigned loop_partition_count(gendisk*disk){
+	unsigned count=0;
+	if(!disk)return 0;
+	if(mutex_lock(&disk->partition_lock))return UINT_MAX;
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)
+		if(disk->partitions[i])count++;
+	mutex_unlock(&disk->partition_lock);
+	return count;
+}
+
 static int loop_detach_worker(void*arg){
 	loop_detach_rescan_race*race=arg;
 	complete(&race->detach_started);
@@ -4931,6 +4941,8 @@ release:
 	if(detach_started)check(race.detach_result==0&&
 		!loop_object_configured(race.path),
 		"detach and rescan complete without stale partition teardown");
+	if(detach_started)check(loop_partition_count(race.disk)==0,
+		"detach leaves no registered loop partitions");
 	if(rescan_started)check(race.rescan_result==0||race.rescan_result==ENODEV||
 		race.rescan_result==EILSEQ||race.rescan_result==ENXIO||
 		race.rescan_result==EIO,
