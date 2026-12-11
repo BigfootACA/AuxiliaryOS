@@ -28,13 +28,16 @@
 unsigned ipcbus_alive_subs;
 static uint64_t read_guard_sequence;
 
-static bool sub_may_read(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_cred*cred){
+static bool sub_perm_allows(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_cred*cred){
 	if(perm&&perm->publication&&sub->conn->kernel){
 		if(perm->owner_bus&&sub->conn->id!=perm->owner_bus)return false;
 		cred=NULL;
 	}
-	return (!perm||!perm->read_guard||sub->read_guard==perm->read_guard)&&
-		ipcbus_perm_allows_locked(perm,cred,PERM_READ);
+	return ipcbus_perm_allows_locked(perm,cred,PERM_READ);
+}
+
+static bool sub_may_read(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_cred*cred){
+	return (!perm||!perm->read_guard||sub->read_guard==perm->read_guard)&&sub_perm_allows(sub,perm,cred);
 }
 
 /*
@@ -908,7 +911,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		perm_cred cred;
 		sub_refresh_cred(sub,&cred);
 		spinlock_lock(&e->lock);
-		bool allowed=ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(e),&cred,PERM_READ);
+		bool allowed=sub_perm_allows(sub,ipcbus_entry_perm_locked(e),&cred);
 		spinlock_unlock(&e->lock);
 		if(!allowed)continue;
 		target_msg(&msg,&to[i],e,&one);
@@ -952,7 +955,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 			perm_cred cred;
 			sub_refresh_cred(to[i].sub,&cred);
 			bool allowed=prop->entry->prop==prop&&
-				ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(prop->entry),&cred,PERM_READ);
+				sub_perm_allows(to[i].sub,ipcbus_entry_perm_locked(prop->entry),&cred);
 			spinlock_unlock(&prop->entry->lock);
 			if(!allowed){ipcbus_pvalue_put(value);to[i].error=EACCES;continue;}
 			one.data.kptr=value->data;
