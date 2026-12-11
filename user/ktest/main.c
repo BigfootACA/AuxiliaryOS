@@ -5744,30 +5744,52 @@ static bool proc_net_socket_row_valid(
 	const char*text,const char*endpoint,size_t field_count,
 	const char*uid,const char*inode
 ){
-	char fields[18][64],*end;
-	unsigned long reference;
+	const char*line=text,*line_end;
 	size_t uid_index,inode_index,ref_index,pointer_index;
-	if(field_count>ARRAYLEN(fields)||
-	   !proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),field_count))return false;
+	if(!text||!endpoint||!uid||!inode||field_count>18)return false;
 	if(field_count!=13&&field_count!=17)return false;
 	uid_index=7;
 	inode_index=uid_index+2;
 	ref_index=inode_index+1;
 	pointer_index=ref_index+1;
-	if(!strchr(fields[0],':')||strcmp(fields[uid_index],uid)||
-	   strcmp(fields[uid_index+1],"0")||strcmp(fields[inode_index],inode))return false;
-	reference=strtoul(fields[ref_index],&end,10);
-	if(end==fields[ref_index]||*end||!reference)return false;
-	if(strlen(fields[pointer_index])!=sizeof(uintptr_t)*2)return false;
-	for(const char*at=fields[pointer_index];*at;at++)
-		if(!((*at>='0'&&*at<='9')||(*at>='a'&&*at<='f')||(*at>='A'&&*at<='F')))
-			return false;
-	if(field_count!=13)return true;
-	{
-		unsigned long drops=strtoul(fields[12],&end,10);
-		(void)drops;
-		return end!=fields[12]&&!*end;
+	while(*line){
+		char copy[512],*save=NULL,*token,*number_end;
+		char fields[18][64];
+		unsigned long reference;
+		size_t length,count=0;
+		if(!(line_end=strchr(line,'\n')))return false;
+		length=(size_t)(line_end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		if(!strstr(copy,endpoint)){line=line_end+1;continue;}
+		for(token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+			if(count>=ARRAYLEN(fields))return false;
+			strlcpy(fields[count++],token,sizeof(fields[0]));
+		}
+		if(count!=field_count){line=line_end+1;continue;}
+		if(!strchr(fields[0],':')||strcmp(fields[uid_index],uid)||
+			strcmp(fields[uid_index+1],"0")||strcmp(fields[inode_index],inode)){
+			line=line_end+1;
+			continue;
+		}
+		reference=strtoul(fields[ref_index],&number_end,10);
+		if(number_end==fields[ref_index]||*number_end||!reference){
+			line=line_end+1;
+			continue;
+		}
+		if(strlen(fields[pointer_index])!=sizeof(uintptr_t)*2){
+			line=line_end+1;
+			continue;
+		}
+		for(const char*at=fields[pointer_index];*at;at++)
+			if(!((*at>='0'&&*at<='9')||(*at>='a'&&*at<='f')||(*at>='A'&&*at<='F')))
+				return false;
+		if(field_count!=13)return true;
+		(void)strtoul(fields[12],&number_end,10);
+		if(number_end!=fields[12]&&!*number_end)return true;
+		line=line_end+1;
 	}
+	return false;
 }
 
 static bool proc_net_device_counters(
