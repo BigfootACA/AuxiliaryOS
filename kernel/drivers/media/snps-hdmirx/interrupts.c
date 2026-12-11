@@ -2,20 +2,16 @@
 #include"snps-hdmirx.h"
 
 static void hdmirx_mark_signal_change_irq(snps_hdmirx*rx){
-	uintn_t flags;
-	uintn_t state;
-	flags=spinlock_lock_irqsave(&rx->dma_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 	hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
-	state=spinlock_lock_irqsave(&rx->state_lock);
 	rx->streaming=false;
 	rx->signal_locked=false;
 	rx->signal_dirty=true;
 	rx->pending_valid=false;
 	rx->completed_valid=false;
 	rx->stream_owner=NULL;
-	spinlock_unlock_irqrestore(&rx->state_lock,state);
-	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	(void)wait_queue_wake_all(&rx->event_wait);
 }
 
@@ -90,34 +86,31 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 	uint32_t status;
 	unsigned next=0;
 	uintn_t flags;
-	uintn_t state;
 	bool program=false,wake=false;
 	(void)irq;
 	if(unlikely(!rx))return false;
-	flags=spinlock_lock_irqsave(&rx->dma_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	hdmirx_state_lock_test_probe(rx);
 	status=hdmirx_read(rx,DMA_STATUS1);
 	if(!status){
-		spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		return false;
 	}
 	if(status&HDMIRX_DMA_ERROR_MASK){
 		hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 		hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
-		state=spinlock_lock_irqsave(&rx->state_lock);
-		hdmirx_state_lock_test_probe(rx);
+		if(rx->streaming){
+			rx->dma_error_latched=true;
+			rx->dma_errors++;
+		}
 		rx->streaming=false;
 		rx->signal_locked=false;
 		rx->signal_dirty=true;
-		rx->dma_error_latched=true;
-		rx->dma_errors++;
 		rx->pending_valid=false;
 		rx->completed_valid=false;
 		rx->stream_owner=NULL;
-		spinlock_unlock_irqrestore(&rx->state_lock,state);
 		wake=true;
 	}else{
-		state=spinlock_lock_irqsave(&rx->state_lock);
-		hdmirx_state_lock_test_probe(rx);
 		if(rx->streaming&&(status&HDMIRX_DMA_IDLE_INT)&&rx->pending_valid&&(!rx->interlaced||!(rx->line_flag_count&1U))){
 			rx->completed_buffer=rx->active_buffer;
 			rx->active_buffer=rx->pending_buffer;
@@ -138,11 +131,10 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 				program=true;
 			}
 		}
-		spinlock_unlock_irqrestore(&rx->state_lock,state);
 		if(program)hdmirx_program_buffer(rx,next);
 	}
 	hdmirx_write(rx,DMA_CONFIG5,UINT32_MAX);
-	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(wake)(void)wait_queue_wake_all(&rx->event_wait);
 	return true;
 }

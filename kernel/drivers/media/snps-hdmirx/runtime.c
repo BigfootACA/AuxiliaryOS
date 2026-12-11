@@ -4,6 +4,14 @@
 #ifdef CONFIG_SELFTEST
 static void(*hdmirx_state_lock_test_hook)(snps_hdmirx*,void*);
 static void*hdmirx_state_lock_test_data;
+static void(*hdmirx_worker_publish_test_hook)(snps_hdmirx*,void*);
+static void*hdmirx_worker_publish_test_data;
+
+void hdmirx_worker_publish_test_set_hook(void(*hook)(snps_hdmirx*,void*),
+	void*data){
+	hdmirx_worker_publish_test_hook=hook;
+	hdmirx_worker_publish_test_data=data;
+}
 void hdmirx_state_lock_test_set_hook(void(*hook)(snps_hdmirx*,void*),
 	void*data){
 	hdmirx_state_lock_test_hook=hook;
@@ -12,14 +20,6 @@ void hdmirx_state_lock_test_set_hook(void(*hook)(snps_hdmirx*,void*),
 void hdmirx_state_lock_test_probe(snps_hdmirx*rx){
 	if(hdmirx_state_lock_test_hook)
 		hdmirx_state_lock_test_hook(rx,hdmirx_state_lock_test_data);
-}
-#else
-void hdmirx_state_lock_test_probe(snps_hdmirx*rx){(void)rx;}
-#endif
-
-#ifdef CONFIG_SELFTEST
-void hdmirx_worker_test_notify(snps_hdmirx*rx,bool connected){
-	hdmirx_media_signal_change(rx,connected);
 }
 #endif
 
@@ -150,8 +150,8 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	rx->hdmi_mode=hdmi_mode;
 	rx->signal_locked=true;
 	rx->signal_dirty=false;
-	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	hdmirx_dma_format_config(rx);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	dev_debug(
 		rx->dev,"locked %ux%u%s, %u-bit %s, %"FMT_U64" Hz",
 		timing.width,timing.height,interlaced?"i":"p",depth,
@@ -164,51 +164,61 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	return 0;
 }
 
+/* Process one debounced HPD sample in the receiver worker. */
+int hdmirx_worker_step(snps_hdmirx*rx,bool present){
+	int r=mutex_lock(&rx->control_lock);
+	if(r)return r;
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+	bool old_present=rx->power_present;
+	bool plugged=rx->plugged,locked=rx->signal_locked,dirty=rx->signal_dirty;
+	rx->power_present=present;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	bool changed=false;
+	if(!present){
+		if(old_present||plugged){
+			hdmirx_unplug_locked(rx);
+			changed=true;
+		}
+	}else if(!plugged&&(r=hdmirx_plugin_locked(rx))!=0){
+		dev_warn(rx->dev,"HDMI RX initialization failed: %s",strerror(r));
+	}else if(!hdmirx_hw_signal_locked(rx)){
+		if(locked)hdmirx_stop_stream_locked(rx,false);
+		flags=spinlock_lock_irqsave(&rx->state_lock);
+		rx->signal_locked=false;
+		rx->signal_dirty=false;
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+		changed=locked||dirty||!old_present;
+	}else if(dirty||!locked){
+		r=hdmirx_refresh_signal_locked(rx);
+		changed=!r;
+		if(r&&r!=ENOLCK&&r!=ERANGE)
+			dev_warn(rx->dev,"failed to refresh HDMI signal: %s",strerror(r));
+	}
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	uint64_t dma_error=rx->dma_error_latched?rx->dma_errors:0;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	media_session*session=(changed||dma_error)?rx->media_session:NULL;
+	if(session)media_session_get(session);
+	mutex_unlock(&rx->control_lock);
+	if(session){
+#ifdef CONFIG_SELFTEST
+		if(hdmirx_worker_publish_test_hook)
+			hdmirx_worker_publish_test_hook(rx,hdmirx_worker_publish_test_data);
+#endif
+		hdmirx_media_signal_change(rx,session,present,dma_error);
+		media_session_put(session);
+	}
+	return 0;
+}
+
 int hdmirx_worker(void*argument){
 	snps_hdmirx*rx=argument;
-	bool present,old_present,plugged,locked,dirty;
-	int signal_event;
-	int r;
 	if(unlikely(!rx))return EINVAL;
 	while(!__atomic_load_n(&rx->worker_stop,__ATOMIC_ACQUIRE)){
-		if((r=hdmirx_debounce_power(rx,&present))!=0){
-			dev_warn(rx->dev,"failed to sample HPD input: %s",strerror(r));
-			task_msleep(HDMIRX_POLL_INTERVAL_MS);
-			continue;
-		}
-		if(mutex_lock(&rx->control_lock)!=0)break;
-		signal_event=0;
-		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
-		old_present=rx->power_present;
-		rx->power_present=present;
-		plugged=rx->plugged;
-		locked=rx->signal_locked;
-		dirty=rx->signal_dirty;
-		spinlock_unlock_irqrestore(&rx->state_lock,flags);
-		if(!present){
-			if(old_present||plugged){
-				hdmirx_unplug_locked(rx);
-				signal_event=-1;
-			}
-		}else{
-			if(!plugged&&(r=hdmirx_plugin_locked(rx))!=0){
-				dev_warn(rx->dev,"HDMI RX initialization failed: %s",strerror(r));
-			}else if(!hdmirx_hw_signal_locked(rx)){
-				if(locked)hdmirx_stop_stream_locked(rx,false);
-				flags=spinlock_lock_irqsave(&rx->state_lock);
-				rx->signal_locked=false;
-				rx->signal_dirty=true;
-				spinlock_unlock_irqrestore(&rx->state_lock,flags);
-					signal_event=1;
-			}else if(dirty||!locked){
-				r=hdmirx_refresh_signal_locked(rx);
-					if(!r)signal_event=1;
-				if(r&&r!=ENOLCK&&r!=ERANGE)
-					dev_warn(rx->dev,"failed to refresh HDMI signal: %s",strerror(r));
-			}
-		}
-		mutex_unlock(&rx->control_lock);
-		if(signal_event)hdmirx_media_signal_change(rx,signal_event>0);
+		bool present;
+		int r=hdmirx_debounce_power(rx,&present);
+		if(r)dev_warn(rx->dev,"failed to sample HPD input: %s",strerror(r));
+		else if(hdmirx_worker_step(rx,present))break;
 		task_msleep(HDMIRX_POLL_INTERVAL_MS);
 	}
 	return 0;

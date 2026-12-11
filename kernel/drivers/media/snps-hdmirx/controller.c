@@ -273,18 +273,15 @@ void hdmirx_signal_interrupts(snps_hdmirx*rx,bool enable){
 }
 
 void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma){
-	uintn_t flags,state;
-	flags=spinlock_lock_irqsave(&rx->dma_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 	hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
 	hdmirx_write(rx,DMA_CONFIG5,UINT32_MAX);
-	state=spinlock_lock_irqsave(&rx->state_lock);
 	rx->streaming=false;
 	rx->pending_valid=false;
 	rx->completed_valid=false;
 	rx->stream_owner=NULL;
-	spinlock_unlock_irqrestore(&rx->state_lock,state);
-	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(reset_dma&&rx->resets[0]){
 		int r=reset_control_reset(rx->resets[0]);
 		if(r)dev_warn(rx->dev,"failed to reset capture DMA: %s",strerror(r));
@@ -374,32 +371,26 @@ void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index){
 	hdmirx_write(rx,DMA_CONFIG3,(uint32_t)(base+rx->uv_offset));
 }
 
+static int hdmirx_stream_check(snps_hdmirx*rx){
+	if(rx->dma_error_latched)return EIO;
+	if(!rx->ready||rx->removing)return ENODEV;
+	if(!rx->power_present||!rx->plugged)return ENOLINK;
+	if(!rx->signal_locked)return ENOLCK;
+	if(rx->streaming)return EALREADY;
+	return 0;
+}
+
 int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	unsigned line;
-	uintn_t flags,state;
-	int r,fail;
-	flags=spinlock_lock_irqsave(&rx->dma_lock);
-	state=spinlock_lock_irqsave(&rx->state_lock);
-	if(!rx->ready||rx->removing)r=ENODEV;
-	else if(!rx->power_present||!rx->plugged)r=ENOLINK;
-	else if(!rx->signal_locked)r=ENOLCK;
-	else if(rx->dma_error_latched)r=EIO;
-	else if(rx->streaming)r=EALREADY;
-	else r=0;
-	spinlock_unlock_irqrestore(&rx->state_lock,state);
-	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+	int r=hdmirx_stream_check(rx);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(r)return r;
 	if((r=hdmirx_alloc_capture(rx))!=0)return r;
-	flags=spinlock_lock_irqsave(&rx->dma_lock);
-	hdmirx_dma_format_config(rx);
-	state=spinlock_lock_irqsave(&rx->state_lock);
-	if(!rx->ready||rx->removing||!rx->power_present||!rx->plugged||
-		!rx->signal_locked||rx->streaming){
-		fail=rx->streaming?EALREADY:!rx->ready||rx->removing?ENODEV:
-			!rx->power_present||!rx->plugged?ENOLINK:ENOLCK;
-		spinlock_unlock_irqrestore(&rx->state_lock,state);
-		spinlock_unlock_irqrestore(&rx->dma_lock,flags);
-		return fail;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	if((r=hdmirx_stream_check(rx))!=0){
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+		return r;
 	}
 	rx->active_buffer=0;
 	rx->pending_buffer=1;
@@ -411,10 +402,10 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	rx->pending_valid=false;
 	line=rx->interlaced?rx->timing.height/4U:rx->timing.height/2U;
 	if(!line){
-		spinlock_unlock_irqrestore(&rx->state_lock,state);
-		spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		return EINVAL;
 	}
+	hdmirx_dma_format_config(rx);
 	hdmirx_program_buffer(rx,rx->active_buffer);
 	hdmirx_update(rx,DMA_CONFIG7,LINE_FLAG_NUM_MASK,FIELD_PREP(LINE_FLAG_NUM_MASK,line));
 	hdmirx_write(rx,DMA_CONFIG5,UINT32_MAX);
@@ -423,8 +414,7 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	rx->streaming=true;
 	rx->stream_ever_started=true;
 	rx->stream_owner=owner;
-	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,HDMIRX_DMA_EN);
-	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	return 0;
 }

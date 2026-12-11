@@ -23,8 +23,8 @@ static int hdmirx_probe_cleanup(snps_hdmirx*rx){
 	rx->ready=false;
 	rx->removing=true;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
-	hdmirx_media_unregister(rx);
 	if((r=hdmirx_stop_worker(rx))!=0)return r;
+	hdmirx_media_unregister(rx);
 	if(rx->clocks_enabled){
 		(void)mutex_lock_uninterruptible(&rx->control_lock);
 		hdmirx_stop_stream_locked(rx,false);
@@ -56,7 +56,6 @@ static int snps_hdmirx_probe(device*dev){
 	rx->hpd_trigger_level_high=!hdmirx_of_bool(dev,"hpd-is-active-low");
 	mutex_init(&rx->control_lock,"snps-hdmirx-control");
 	spinlock_init(&rx->reg_lock);
-	spinlock_init(&rx->dma_lock);
 	spinlock_init(&rx->state_lock);
 	completion_init(&rx->cr_read_done,"snps-hdmirx-cr-read");
 	completion_init(&rx->cr_write_done,"snps-hdmirx-cr-write");

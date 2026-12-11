@@ -4,7 +4,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
-#include<kernel/soc/cpu.h>
+#include<kernel/video/pixel-format.h>
 
 static unsigned passed,failed;
 
@@ -17,12 +17,11 @@ typedef struct hdmirx_test_fixture{
 	snps_hdmirx rx;
 	uint8_t*regs;
 	uint8_t*frame;
+	media_session*session;
+	file*ring,*slot;
+	mm_struct*mm;
+	aux_media_layout layout;
 }hdmirx_test_fixture;
-
-typedef struct hdmirx_irq_probe{
-	hdmirx_test_fixture*fixture;
-	bool in_irq,handled;
-}hdmirx_irq_probe;
 
 typedef struct hdmirx_state_probe{
 	snps_hdmirx*rx;
@@ -37,85 +36,58 @@ static void hdmirx_state_probe_hook(snps_hdmirx*rx,void*argument){
 	}
 }
 
-static bool hdmirx_test_dma_irq(unsigned irq,void*argument){
-	hdmirx_irq_probe*probe=argument;
-	cpu*current=cpu_get_current();
-	(void)irq;
-	probe->in_irq=current&&current->irq_frame&&!irq_enabled();
-	probe->handled=hdmirx_dma_irq(0,&probe->fixture->rx);
-	return probe->handled;
-}
-
-static bool hdmirx_call_dma_irq(hdmirx_test_fixture*fixture,
-	hdmirx_irq_probe*probe){
-	static irq_chip chip={.name="hdmirx-irq-test"};
-	irq_domain*domain=NULL;
-	cpu_context frame={0};
-	cpu*current=cpu_get_current();
-	cpu_context*outer=current->irq_frame;
-	unsigned irq;
-	bool dispatched=false,registered=false;
-	probe->fixture=fixture;
-	domain=irq_domain_create("hdmirx-irq-test",NULL,-1,1,&chip,NULL,NULL,NULL,0);
-	if(!domain||irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq))
-		goto out;
-	if(irq_register(irq,hdmirx_test_dma_irq,probe,"hdmirx-irq-test"))
-		goto dispose;
-	registered=true;
-	irq_enable(irq);
-	current->irq_frame=&frame;
-	dispatched=irq_dispatch_domain(domain,0,0);
-	current->irq_frame=outer;
-	irq_disable(irq);
-dispose:
-	if(registered)(void)irq_unregister_handler(irq,hdmirx_test_dma_irq,probe);
-	(void)irq_domain_dispose_mapping(irq);
-out:
-	if(domain)(void)irq_domain_remove(domain);
-	return dispatched&&probe->handled&&probe->in_irq;
-}
 
 static bool fixture_init(hdmirx_test_fixture*f){
 	if(!f)return false;
 	memzero(f,sizeof(*f));
-	f->regs=zalloc(0x6000U);
-	f->frame=zalloc(64U*64U*3U);
-	if(!f->regs||!f->frame){
-		free(f->regs);
-		free(f->frame);
-		return false;
-	}
-	f->rx.regs=f->regs;
-	f->rx.regs_size=0x6000U;
-	mutex_init(&f->rx.control_lock,"hdmirx-test-control");
-	spinlock_init(&f->rx.reg_lock);
-	spinlock_init(&f->rx.dma_lock);
-	spinlock_init(&f->rx.state_lock);
-	f->rx.event_wait=(wait_queue)wait_queue_initiator("hdmirx-test-events");
-	f->rx.ready=true;
-	f->rx.power_present=true;
-	f->rx.plugged=true;
-	f->rx.signal_locked=true;
-	f->rx.timing=(hdmirx_timing){.width=64,.height=64,
+	f->rx.timing=(hdmirx_timing){.width=130,.height=104,
 		.hfrontporch=8,.hsync=8,.hbackporch=8,
 		.vfrontporch=8,.vsync=8,.vbackporch=8,
 		.pixelclock_hz=25000000};
 	f->rx.pixel_format=HDMIRX_PIXEL_FORMAT_RGB888;
 	f->rx.color_depth=24;
-	f->rx.stride_y=192;
-	f->rx.stride_uv=192;
-	f->rx.frame_size=64U*64U*3U;
-	f->rx.stream_generation=1;
+	if(aux_media_layout_init(&f->layout,AUX_MEDIA_FOURCC_BGR888,
+		AUX_MEDIA_MODIFIER_LINEAR,f->rx.timing.width,f->rx.timing.height))
+		return false;
+	if(hdmirx_frame_layout(f->rx.pixel_format,&f->rx.timing,&f->rx.stride_y,
+		&f->rx.stride_uv,&f->rx.y_size,&f->rx.uv_offset,&f->rx.frame_size))
+		return false;
+	f->regs=zalloc(0x6000U);
+	f->frame=zalloc(f->rx.frame_size);
+	if(!f->regs||!f->frame)return false;
+	f->rx.regs=f->regs;
+	f->rx.regs_size=0x6000U;
+	mutex_init(&f->rx.control_lock,"hdmirx-test-control");
+	spinlock_init(&f->rx.reg_lock);
+	spinlock_init(&f->rx.state_lock);
+	completion_init(&f->rx.avi_packet,"hdmirx-avi");
+	f->rx.event_wait=(wait_queue)wait_queue_initiator("hdmirx-test-events");
+	f->rx.ready=true;
+	f->rx.power_present=true;
+	f->rx.plugged=true;
+	f->rx.signal_locked=true;
 	f->rx.capture=f->frame;
 	f->rx.capture_dma=0;
 	f->rx.capture_size=f->rx.frame_size;
 	strcpy(f->rx.name,"hdmirx-selftest");
+	mmio_write32(f->regs+MAINUNIT_STATUS,TMDSVALID_STABLE_ST);
+	mmio_write32(f->regs+DMA_STATUS10,HDMIRX_LOCK);
+	mmio_write32(f->regs+CMU_STATUS,TMDSQPCLK_LOCKED_ST);
+	mmio_write32(f->regs+DMA_STATUS2,130U<<16|104U);
+	mmio_write32(f->regs+DMA_STATUS3,154U<<16|128U);
+	mmio_write32(f->regs+DMA_STATUS4,8U<<16|8U);
+	mmio_write32(f->regs+DMA_STATUS5,8U<<16|8U);
+	mmio_write32(f->regs+CMU_TMDSQPCLK_FREQ,6250);
 	for(unsigned i=0;i<f->rx.frame_size;i++)f->frame[i]=(uint8_t)(i^0x5aU);
 	return true;
 }
 
 static void fixture_free(hdmirx_test_fixture*f){
 	if(!f)return;
+	if(f->session&&f->ring)media_session_close(f->session);
+	if(f->ring)file_unref(f->ring);
+	if(f->slot)file_unref(f->slot);
+	if(f->mm)mm_unref(f->mm);
 	if(f->rx.media)hdmirx_media_unregister(&f->rx);
 	free(f->frame);
 	free(f->regs);
@@ -178,7 +150,8 @@ static bool open_media_session(hdmirx_test_fixture*f,media_session**out,
 	ipcbus_khandle handles[1];
 	size_t nhandles=0;
 	if(hdmirx_media_register(&f->rx))return false;
-	int r=build_map(&writer,"RGB3",64,64,hdmirx_default_edid,
+	int r=build_map(&writer,"BG24",f->rx.timing.width,f->rx.timing.height,
+		hdmirx_default_edid,
 		sizeof(hdmirx_default_edid),&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(NULL,f->rx.media->path,"CreateSession",
 		data,len,NULL,0,reply,sizeof(reply),&reply_len,&status,0,handles,1,
@@ -196,13 +169,14 @@ static bool open_media_session(hdmirx_test_fixture*f,media_session**out,
 	if(!*mm)return false;
 	if(mm_map_area(*mm,0x56000000,PAGE_SIZE,VM_READ|VM_WRITE,
 		VM_SHARED,NULL,0))return false;
-	if(shmem_file_create("hdmirx-selftest-slot",f->rx.frame_size,
+	if(shmem_file_create("hdmirx-selftest-slot",f->layout.size,
 		FILE_READ|FILE_WRITE,slot))return false;
 	return true;
 }
 
-static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
-	file*ring,mm_struct*mm,file*slot){
+static bool register_frame_slot(hdmirx_test_fixture*f){
+	media_session*session=f->session;
+	file*slot=f->slot;
 	static uint8_t reply[256];
 	ipcbus_writer writer;
 	const void*data;
@@ -212,29 +186,16 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 	size_t nhandles=0;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,
-		(int64_t)session->generation);
-	ipcbus_write_map_end(&writer);
-	if(ipcbus_writer_finish(&writer,&data,&len))return false;
-	int r=ipcbus_kconn_call(NULL,session->path,"Configure",data,len,
-		reply,sizeof(reply),&reply_len,&status,0);
-	ipcbus_writer_fini(&writer);
-	if(r||status){
-		log_error("hdmirx test configure failed r=%d status=%d",r,status);
-		return false;
-	}
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"slots");ipcbus_write_array_begin(&writer);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"index");ipcbus_write_int(&writer,64);
 	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,"frame");
 	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,0);
-	ipcbus_write_key(&writer,"size");ipcbus_write_int(&writer,f->rx.frame_size);
+	ipcbus_write_key(&writer,"size");ipcbus_write_int(&writer,f->layout.size);
 	ipcbus_write_map_end(&writer);
 	ipcbus_write_array_end(&writer);
 	ipcbus_write_map_end(&writer);
-	r=ipcbus_writer_finish(&writer,&data,&len);
+	int r=ipcbus_writer_finish(&writer,&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(NULL,session->path,"RegisterBuffers",
 		data,len,&slot,1,reply,sizeof(reply),&reply_len,&status,0,handles,1,
 		&nhandles);
@@ -244,49 +205,55 @@ static bool configure_media_session(hdmirx_test_fixture*f,media_session*session,
 		log_error("hdmirx test RegisterBuffers failed r=%d status=%d",r,status);
 		return false;
 	}
-	f->rx.stream_generation=1;
-	f->rx.media_session=session;
-	f->rx.stream_owner=session;
-	f->rx.streaming=true;
-	f->rx.completed_valid=true;
-	f->rx.sequence=1;
-	f->rx.completed_buffer=0;
-	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_CAPTURE,.nr_slots=1,
-		.user_data=0x5100,.generation=session->generation,.slots={64}};
-	r=ring_doorbell(session,ring,mm,0x56000000,&sqe);
-	if(r)log_error("hdmirx test capture doorbell failed r=%d",r);
-	return !r;
+	return true;
 }
 
-typedef struct hdmirx_race_context{
+typedef struct hdmirx_worker_test{
 	snps_hdmirx*rx;
-	media_session*session;
-	completion ready;
-	completion configure_ready;
-	completion configure_done;
-	completion release;
-	completion close_ready,close_done;
+	completion sampled,release;
 	int result;
-	int close_result;
-}hdmirx_race_context;
+}hdmirx_worker_test;
 
-static void race_hold_hook(void*argument){
-	hdmirx_race_context*context=argument;
-	complete(&context->ready);
-	while(wait_for_completion(&context->release)==EINTR){}
+static void hold_publication(snps_hdmirx*rx,void*data){
+	hdmirx_worker_test*test=data;
+	if(rx!=test->rx)return;
+	complete(&test->sampled);
+	wait_for_completion_uninterruptible(&test->release);
 }
 
-static void configure_enter_hook(void*argument){
-	hdmirx_race_context*context=argument;
-	complete(&context->configure_ready);
+static int worker_step(void*data){
+	hdmirx_worker_test*test=data;
+	test->result=hdmirx_worker_step(test->rx,true);
+	return 0;
+}
+
+static task*start_step(hdmirx_worker_test*test,snps_hdmirx*rx){
+	test->rx=rx;
+	completion_init(&test->sampled,"hdmirx-sampled");
+	completion_init(&test->release,"hdmirx-publish");
+	task*worker=task_create_kernel_ex("hdmirx-hotplug",worker_step,test,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return NULL;
+	hdmirx_worker_publish_test_set_hook(hold_publication,test);
+	if(!task_start(worker))return worker;
+	hdmirx_worker_publish_test_set_hook(NULL,NULL);
+	task_free(worker);
+	return NULL;
+}
+
+static bool finish_step(task*worker,hdmirx_worker_test*test){
+	complete(&test->release);
+	int r=selftest_task_join(worker,NULL);
+	hdmirx_worker_publish_test_set_hook(NULL,NULL);
+	return !r&&!test->result;
 }
 
 static int configure_generation(media_session*session){
-	static uint8_t reply[128];
 	ipcbus_writer writer;
 	const void*data;
 	size_t len=0,reply_len=0;
-	int32_t status=0;
+	_Alignas(8) uint8_t reply[128];
+	int status=0;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"generation");
@@ -299,219 +266,209 @@ static int configure_generation(media_session*session){
 	return r?:status;
 }
 
-static int configure_race_worker(void*argument){
-	hdmirx_race_context*context=argument;
-	context->result=configure_generation(context->session);
-	complete(&context->configure_done);
-	return 0;
+static bool signal_irq(hdmirx_test_fixture*f){
+	mmio_write32(f->regs+MAINUNIT_0_INT_MASK_N,TMDSQPCLK_OFF_CHG);
+	mmio_write32(f->regs+MAINUNIT_0_INT_STATUS,TMDSQPCLK_OFF_CHG);
+	bool handled=hdmirx_hdmi_irq(0,&f->rx);
+	mmio_write32(f->regs+MAINUNIT_0_INT_STATUS,0);
+	return handled;
 }
 
-static int signal_once_worker(void*argument){
-	hdmirx_race_context*context=argument;
-	mmio_write32(context->rx->regs+SCDC_INT_MASK_N,SCDCTMDSCCFG_CHG);
-	mmio_write32(context->rx->regs+SCDC_INT_STATUS,SCDCTMDSCCFG_CHG);
-	(void)hdmirx_hdmi_irq(0,context->rx);
-	hdmirx_worker_test_notify(context->rx,true);
-	return 0;
+static bool is_event(const aux_media_cqe*cqe,unsigned code){
+	return cqe->flags==AUX_CQE_EVENT&&
+		AUX_MEDIA_EVENT_CODE(cqe->pts_or_event)==code;
 }
 
-static void trigger_worker_notify(snps_hdmirx*rx,bool connected){
-	mmio_write32(rx->regs+SCDC_INT_MASK_N,SCDCTMDSCCFG_CHG);
-	mmio_write32(rx->regs+SCDC_INT_STATUS,SCDCTMDSCCFG_CHG);
-	(void)hdmirx_hdmi_irq(0,rx);
-	hdmirx_worker_test_notify(rx,connected);
+static int close_session(media_session*session){
+	_Alignas(8) uint8_t reply[64];
+	size_t len=0;
+	int status=0;
+	int r=ipcbus_kconn_call(NULL,session->path,"Close",NULL,0,
+		reply,sizeof(reply),&len,&status,0);
+	return r?:status;
 }
 
-static int close_race_worker(void*argument){
-	hdmirx_race_context*context=argument;
-	static uint8_t reply[64];
-	size_t reply_len=0;
-	int32_t status=0;
-	complete(&context->close_ready);
-	context->close_result=ipcbus_kconn_call(NULL,context->session->path,
-		"Close",NULL,0,reply,sizeof(reply),&reply_len,&status,0);
-	if(!context->close_result)context->close_result=status;
-	complete(&context->close_done);
-	return 0;
+static bool open_fixture(hdmirx_test_fixture*f){
+	return fixture_init(f)&&open_media_session(f,&f->session,
+		&f->ring,&f->mm,&f->slot);
 }
 
-static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*session){
-	hdmirx_race_context context={.rx=&f->rx,.session=session};
-	completion_init(&context.ready,"hdmirx-configure-race");
-	completion_init(&context.configure_ready,"hdmirx-configure-entered");
-	completion_init(&context.configure_done,"hdmirx-configure-done");
-	completion_init(&context.release,"hdmirx-configure-release");
-	for(unsigned i=0;i<8;i++){
-		task*signal_worker,*configure_worker;
-		completion_reinit(&context.ready);
-		completion_reinit(&context.configure_ready);
-		completion_reinit(&context.configure_done);
-		completion_reinit(&context.release);
-		context.result=EIO;
-		hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
-		hdmirx_media_configure_control_test_set_hook(configure_enter_hook,&context);
-		signal_worker=task_create_kernel_ex("hdmirx-signal-race",
-			signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
-		if(!signal_worker||task_start(signal_worker)){
-			if(signal_worker)task_free(signal_worker);
-			hdmirx_media_signal_test_set_hook(NULL,NULL);
-			hdmirx_media_configure_control_test_set_hook(NULL,NULL);
-			check(false,"start the hotplug race worker");
-			continue;
+static bool submit_capture(hdmirx_test_fixture*f,uint64_t cookie){
+	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_CAPTURE,.nr_slots=1,
+		.user_data=cookie,.generation=media_session_generation(f->session),
+		.slots={64}};
+	return !ring_doorbell(f->session,f->ring,f->mm,0x56000000,&sqe);
+}
+
+static bool dma_frame(hdmirx_test_fixture*f,uint64_t cookie){
+	if(!submit_capture(f,cookie))return false;
+	/* Wait for the real submit callback to arm the DMA registers. */
+	for(unsigned i=0;i<1000;i++){
+		if(hdmirx_read(&f->rx,DMA_CONFIG6)&HDMIRX_DMA_EN)break;
+		task_msleep(1);
+	}
+	if(!(hdmirx_read(&f->rx,DMA_CONFIG6)&HDMIRX_DMA_EN))return false;
+	for(unsigned i=0;i<=HDMIRX_FILTER_FRAMES;i++){
+		mmio_write32(f->regs+DMA_STATUS1,LINE_FLAG_INT_EN);
+		if(!hdmirx_dma_irq(0,&f->rx))return false;
+	}
+	mmio_write32(f->regs+DMA_STATUS1,HDMIRX_DMA_IDLE_INT);
+	return hdmirx_dma_irq(0,&f->rx);
+}
+
+static bool frame_matches(hdmirx_test_fixture*f){
+	shmem_kmapping*map=NULL;
+	void*address=NULL;
+	if(shmem_kmap(f->slot,0,f->layout.size,false,&map,&address))return false;
+	size_t pitch=f->layout.planes[0].pitch;
+	bool matches=true;
+	for(unsigned row=0;row<f->rx.timing.height;row++)
+		if(memcmp((uint8_t*)address+row*pitch,
+			f->frame+row*f->rx.stride_y,pitch)){
+			matches=false;
+			break;
 		}
-		check(!selftest_wait_completion(&context.ready),
-			"hold control_lock inside a hotplug notification");
-		configure_worker=task_create_kernel_ex("hdmirx-configure-race",
-			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
-		if(configure_worker&&!task_start(configure_worker)){}
-		else if(configure_worker){task_free(configure_worker);configure_worker=NULL;}
-		check(wait_for_completion_timeout(&context.configure_done,5)==ETIMEDOUT,
-			"Configure remains blocked on the held control lock");
-		complete(&context.release);
-		check(!task_join(signal_worker,NULL)&&configure_worker&&
-			!task_join(configure_worker,NULL)&&context.result!=ETIMEDOUT,
-			"Configure and hotplug complete without a lock inversion");
-		hdmirx_media_signal_test_set_hook(NULL,NULL);
-		hdmirx_media_configure_control_test_set_hook(NULL,NULL);
-		aux_media_cqe ignored;
-		while(pop_cqe(session,&ignored)){}
-	}
-}
-
-static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
-	hdmirx_race_context context={.rx=&f->rx,.session=session};
-	completion_init(&context.ready,"hdmirx-close-race");
-	completion_init(&context.close_ready,"hdmirx-close-ready");
-	completion_init(&context.close_done,"hdmirx-close-done");
-	completion_init(&context.release,"hdmirx-close-release");
-	hdmirx_media_signal_after_unlock_test_set_hook(race_hold_hook,&context);
-	task*signal_worker=task_create_kernel_ex("hdmirx-close-signal",
-		signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
-	if(!signal_worker||task_start(signal_worker)){
-		if(signal_worker)task_free(signal_worker);
-		hdmirx_media_signal_after_unlock_test_set_hook(NULL,NULL);
-		check(false,"start the close/source-change race worker");
-		return;
-	}
-	check(!selftest_wait_completion(&context.ready),
-		"start source changes before closing the media session");
-	task*close_worker=task_create_kernel_ex("hdmirx-close-race",
-		close_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
-	if(close_worker&&!task_start(close_worker)){}
-	else if(close_worker){task_free(close_worker);close_worker=NULL;}
-	check(!selftest_wait_completion(&context.close_ready),
-		"enter Close while the signal path holds its session reference");
-	check(wait_for_completion_timeout(&context.close_done,5)==ETIMEDOUT,
-		"Close waits for the signal path reference");
-	complete(&context.release);
-	check(close_worker&&!task_join(signal_worker,NULL)&&
-		(!close_worker||!task_join(close_worker,NULL))&&!context.close_result,
-		"close and source-change complete without use-after-free");
-	hdmirx_media_signal_after_unlock_test_set_hook(NULL,NULL);
+	shmem_kunmap(map);
+	return matches;
 }
 
 static void test_media_session(void){
 	hdmirx_test_fixture f;
-	media_session*session=NULL;
-	file*ring=NULL,*slot=NULL;
-	mm_struct*mm=NULL;
-	if(!fixture_init(&f)){
-		check(false,"allocate media fixture");
-		return;
+	if(!open_fixture(&f)){
+		check(false,"open capture fixture");
+		goto out;
 	}
-	check(open_media_session(&f,&session,&ring,&mm,&slot),
-		"open a capture session through media core");
-	if(session&&ring&&mm&&slot){
-		hdmirx_state_probe state_probe={.rx=&f.rx};
-		hdmirx_state_lock_test_set_hook(hdmirx_state_probe_hook,&state_probe);
-		bool configured=configure_media_session(&f,session,ring,mm,slot);
-		hdmirx_state_lock_test_set_hook(NULL,NULL);
-		check(configured,"configure the HDMI capture session and submit a frame");
-		check(state_probe.entered&&state_probe.irq_masked,
-			"Configure takes the IRQ-safe receiver state lock");
-		aux_media_cqe frame={0},done={0};
-		bool first=wait_cqe(session,&frame),second=wait_cqe(session,&done);
-		check(first&&second&&frame.flags==AUX_CQE_FRAME&&frame.slot==64&&
-			!frame.result&&done.flags==AUX_CQE_REQUEST_DONE&&!done.result,
-			"deliver a capture frame through registered media slots");
-		shmem_kmapping*map=NULL;
-		void*address=NULL;
-		if(!shmem_kmap(slot,0,f.rx.frame_size,false,&map,&address)){
-			check(!memcmp(address,f.frame,f.rx.frame_size),
-				"copy the DMA frame into the framework slot");
-			shmem_kunmap(map);
-		}else check(false,"map the framework capture slot");
-		test_configure_hotplug_race(&f,session);
-		f.rx.timing.width=128;
-		f.rx.timing.height=64;
-		trigger_worker_notify(&f.rx,true);
-		aux_media_cqe change={0};
-		check(pop_cqe(session,&change)&&change.flags==AUX_CQE_EVENT&&
-			AUX_MEDIA_EVENT_CODE(change.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
-			"publish a source change after timing changes");
-		f.rx.power_present=false;
-		f.rx.plugged=false;
-		trigger_worker_notify(&f.rx,false);
-		aux_media_cqe unplug={0};
-		check(pop_cqe(session,&unplug)&&unplug.flags==AUX_CQE_EVENT&&
-			AUX_MEDIA_EVENT_CODE(unplug.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
-			"publish a source change when the input is unplugged");
-		test_close_signal_race(&f,session);
+	hdmirx_state_probe probe={.rx=&f.rx};
+	bool enabled=irq_enabled();
+	hdmirx_state_lock_test_set_hook(hdmirx_state_probe_hook,&probe);
+	int r=configure_generation(f.session);
+	hdmirx_state_lock_test_set_hook(NULL,NULL);
+	check(enabled&&probe.entered&&probe.irq_masked&&irq_enabled(),
+		"Configure masks IRQs while sampling receiver state");
+	if(r||!register_frame_slot(&f)){
+		check(false,"configure capture and register tight frame slot");
+		goto out;
 	}
-	if(slot)file_unref(slot);
-	if(ring)file_unref(ring);
-	if(mm)mm_unref(mm);
+	aux_media_cqe cqe={0};
+	check(dma_frame(&f,0x5100)&&wait_cqe(f.session,&cqe)&&
+		cqe.user_data==0x5100&&!cqe.result&&cqe.slot==64&&
+		(cqe.flags&AUX_CQE_FRAME)&&cqe.aux32==f.layout.size&&frame_matches(&f),
+		"unaligned capture fills a tight slot with the right rows and byte count");
+
+	check(signal_irq(&f),"HDMI interrupt requests a timing refresh");
+	hdmirx_worker_test test={0};
+	task*worker=start_step(&test,&f.rx);
+	if(!worker){
+		check(false,"start the Configure hotplug worker");
+		goto out;
+	}
+	bool sampled=!wait_for_completion_timeout(&test.sampled,2000);
+	/*
+	 * Test the old lock inversion without leaving a hung guest. The worker
+	 * is stopped immediately before publication. Only call Configure if
+	 * the worker has released the lock that Configure needs.
+	 */
+	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
+	if(unlocked)mutex_unlock(&f.rx.control_lock);
+	check(unlocked&&!configure_generation(f.session),
+		"Configure completes before the hotplug worker may publish");
+	bool finished=finish_step(worker,&test);
+	check(finished&&pop_cqe(f.session,&cqe)&&
+		is_event(&cqe,AUX_MEDIA_EVENT_SOURCE_CHANGE),
+		"hotplug worker publishes the HDMI interrupt");
+
+	check(!hdmirx_worker_step(&f.rx,false)&&pop_cqe(f.session,&cqe)&&
+		is_event(&cqe,AUX_MEDIA_EVENT_SOURCE_CHANGE),
+		"unplug publishes a source change");
+out:
 	fixture_free(&f);
 }
 
-static void test_dma_error_submit(void){
+static void test_close_signal_race(void){
 	hdmirx_test_fixture f;
-	media_session*session=NULL;
-	file*ring=NULL,*slot=NULL;
-	mm_struct*mm=NULL;
-	if(!fixture_init(&f)||!open_media_session(&f,&session,&ring,&mm,&slot)){
-		check(false,"allocate a DMA-error media session");
-		fixture_free(&f);
-		return;
+	if(!open_fixture(&f)||configure_generation(f.session)){
+		check(false,"configure the close race fixture");
+		goto out;
 	}
-	check(configure_media_session(&f,session,ring,mm,slot),
-		"configure the DMA-error media session");
-	aux_media_cqe initial={0};
-	(void)wait_cqe(session,&initial);
-	(void)wait_cqe(session,&initial);
-	while(pop_cqe(session,&initial)){}
+	unsigned refs=__atomic_load_n(&f.session->refs,__ATOMIC_ACQUIRE);
+	check(signal_irq(&f),"HDMI interrupt starts the close race");
+	hdmirx_worker_test test={0};
+	task*worker=start_step(&test,&f.rx);
+	if(!worker){
+		check(false,"start the close race worker");
+		goto out;
+	}
+	bool sampled=!wait_for_completion_timeout(&test.sampled,2000);
+	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
+	if(unlocked)mutex_unlock(&f.rx.control_lock);
+	/* Keep the ring open on failure so the mutation cannot free it early. */
+	bool pinned=unlocked&&__atomic_load_n(&f.session->refs,
+		__ATOMIC_ACQUIRE)==refs+1;
+	check(pinned,"hotplug worker owns a session reference before Close");
+	if(pinned){
+		int r=close_session(f.session);
+		file_unref(f.ring);
+		f.ring=NULL;
+		check(!r&&f.rx.media->nsessions==1,
+			"worker pins closed session after the last ring closes");
+	}
+	bool finished=finish_step(worker,&test);
+	if(pinned)check(finished&&!f.rx.media->nsessions,
+		"worker retires the closed session after publication");
+out:
+	fixture_free(&f);
+}
+
+static void test_dma_error_submit(bool recover_first){
+	hdmirx_test_fixture f;
+	if(!open_fixture(&f)||configure_generation(f.session)||
+		!register_frame_slot(&f)){
+		check(false,"configure DMA recovery fixture");
+		goto out;
+	}
+	aux_media_cqe cqe={0};
+	if(!dma_frame(&f,0x5200)||!wait_cqe(f.session,&cqe)||cqe.result){
+		check(false,"start DMA before injecting a hardware error");
+		goto out;
+	}
 	mmio_write32(f.regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
-	check(hdmirx_dma_irq(0,&f.rx),
-		"latch a DMA error through the production IRQ path");
-	f.rx.signal_locked=true;
-	f.rx.stream_owner=NULL;
-	f.rx.streaming=false;
-	f.rx.completed_valid=false;
-	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_CAPTURE,.nr_slots=1,
-		.user_data=0x5101,.generation=session->generation,.slots={64}};
-	check(!ring_doorbell(session,ring,mm,0x56000000,&sqe),
-		"submit capture work after a DMA error latch");
-	aux_media_cqe error={0},completion={0},duplicate={0};
-	check(wait_cqe(session,&error)&&error.flags==AUX_CQE_EVENT&&
-		AUX_MEDIA_EVENT_CODE(error.pts_or_event)==AUX_MEDIA_EVENT_ERROR,
-		"submit-side DMA failure emits one media error event");
-	check(wait_cqe(session,&completion)&&completion.user_data==0x5101&&
-		completion.result==-EIO,
-		"submit-side DMA failure completes the capture job with EIO");
-	trigger_worker_notify(&f.rx,true);
-	bool duplicate_present=pop_cqe(session,&duplicate);
-	if(duplicate_present)log_error("hdmirx duplicate CQE flags=%u result=%d event=%u",
-		duplicate.flags,duplicate.result,AUX_MEDIA_EVENT_CODE(duplicate.pts_or_event));
-	check(!duplicate_present,
-		"worker-side DMA observation does not duplicate the submit error");
-	static uint8_t reply[64];
-	size_t reply_len=0;
-	int32_t status=0;
-	(void)ipcbus_kconn_call(NULL,session->path,"Close",NULL,0,reply,
-		sizeof(reply),&reply_len,&status,0);
-	if(slot)file_unref(slot);
-	if(ring)file_unref(ring);
-	if(mm)mm_unref(mm);
+	check(hdmirx_dma_irq(0,&f.rx),"DMA interrupt stops active capture");
+	hdmirx_worker_test test={0};
+	task*worker=start_step(&test,&f.rx);
+	if(!worker){
+		check(false,"start DMA error worker");
+		goto out;
+	}
+	bool sampled=!wait_for_completion_timeout(&test.sampled,2000);
+	bool unlocked=sampled&&!mutex_trylock(&f.rx.control_lock);
+	if(unlocked)mutex_unlock(&f.rx.control_lock);
+	if(!unlocked){
+		check(false,"DMA worker releases control before publication");
+		finish_step(worker,&test);
+		goto out;
+	}
+	check(configure_generation(f.session)==-EAGAIN,
+		"Configure cannot acknowledge an unpublished DMA error");
+	check(submit_capture(&f,0x5201)&&wait_cqe(f.session,&cqe)&&
+		is_event(&cqe,AUX_MEDIA_EVENT_ERROR)&&
+		AUX_MEDIA_EVENT_PAYLOAD(cqe.pts_or_event)==EIO,
+		"a new submit cannot erase the DMA error");
+	check(wait_cqe(f.session,&cqe)&&cqe.user_data==0x5201&&cqe.result==-EIO,
+		"capture completion carries the hardware failure");
+	if(!recover_first){
+		check(finish_step(worker,&test)&&!pop_cqe(f.session,&cqe),
+			"submit and worker publish exactly one DMA error");
+		goto out;
+	}
+	check(!configure_generation(f.session),
+		"Configure acknowledges a published DMA error");
+	check(finish_step(worker,&test)&&!pop_cqe(f.session,&cqe)&&
+		!(f.session->hdr->flags&AUX_RING_FAILED),
+		"delayed worker cannot fail a recovered session");
+	check(dma_frame(&f,0x5202)&&wait_cqe(f.session,&cqe)&&
+		cqe.user_data==0x5202&&!cqe.result&&(cqe.flags&AUX_CQE_FRAME),
+		"capture resumes after acknowledging the DMA error");
+out:
 	fixture_free(&f);
 }
 
@@ -519,6 +476,7 @@ static void test_dma_ordering(void){
 	hdmirx_test_fixture*f=zalloc(sizeof(*f));
 	if(!f||!fixture_init(f)){
 		check(false,"allocate DMA fixture");
+		fixture_free(f);
 		free(f);
 		return;
 	}
@@ -548,10 +506,10 @@ static void test_dma_ordering(void){
 
 static void test_state_lock_irqsafe(void){
 	hdmirx_test_fixture*f=zalloc(sizeof(*f));
-	hdmirx_irq_probe probe={0};
 	hdmirx_state_probe state_probe={0};
 	if(!f||!fixture_init(f)){
 		check(false,"allocate IRQ-safe state-lock fixture");
+		fixture_free(f);
 		free(f);
 		return;
 	}
@@ -559,15 +517,15 @@ static void test_state_lock_irqsafe(void){
 	mmio_write32(f->regs+DMA_STATUS1,LINE_FLAG_INT_EN);
 	state_probe.rx=&f->rx;
 	hdmirx_state_lock_test_set_hook(hdmirx_state_probe_hook,&state_probe);
-	bool normal=hdmirx_call_dma_irq(f,&probe);
+	bool normal=irq_enabled()&&hdmirx_dma_irq(0,&f->rx)&&irq_enabled();
 	bool normal_masked=state_probe.entered&&state_probe.irq_masked;
 	state_probe=(hdmirx_state_probe){.rx=&f->rx};
 	mmio_write32(f->regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
-	bool error=hdmirx_call_dma_irq(f,&probe);
+	bool error=irq_enabled()&&hdmirx_dma_irq(0,&f->rx)&&irq_enabled();
 	bool error_masked=state_probe.entered&&state_probe.irq_masked;
 	hdmirx_state_lock_test_set_hook(NULL,NULL);
-	check(HDMIRX_STATE_LOCK_IRQSAFE==1U&&normal&&normal_masked&&error&&error_masked,
-		"state-lock users remain safe when DMA runs from IRQ context");
+	check(normal&&normal_masked&&error&&error_masked,
+		"DMA handler masks IRQs at the receiver state lock");
 	fixture_free(f);
 	free(f);
 }
@@ -575,7 +533,9 @@ static void test_state_lock_irqsafe(void){
 static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_media_session();
-	test_dma_error_submit();
+	test_close_signal_race();
+	test_dma_error_submit(false);
+	test_dma_error_submit(true);
 	log_info("HDMI RX media: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

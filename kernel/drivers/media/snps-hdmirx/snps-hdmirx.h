@@ -56,7 +56,6 @@
 #define HDMIRX_BUFFER_COUNT 2U
 #define HDMIRX_FILTER_FRAMES 6U
 #define HDMIRX_POLL_INTERVAL_MS 50U
-#define HDMIRX_STATE_LOCK_IRQSAFE 1U
 #define HDMIRX_MAX_WIDTH 4096U
 #define HDMIRX_MAX_HEIGHT 2160U
 #define HDMIRX_MAX_FRAME_SIZE ((size_t)HDMIRX_MAX_WIDTH*HDMIRX_MAX_HEIGHT*3U)
@@ -80,7 +79,6 @@ typedef struct hdmirx_timing{
 	uint32_t vfrontporch,vsync,vbackporch;
 	uint64_t pixelclock_hz;
 }hdmirx_timing;
-typedef struct hdmirx_media_session hdmirx_media_session;
 
 typedef enum hdmirx_store_format{
 	HDMIRX_STORE_RGB888=0,
@@ -117,7 +115,6 @@ struct snps_hdmirx{
 	bool clocks_enabled;
 	mutex control_lock;
 	spinlock reg_lock;
-	spinlock dma_lock;
 	spinlock state_lock;
 	completion cr_read_done;
 	completion cr_write_done;
@@ -164,11 +161,11 @@ struct snps_hdmirx{
 	bool stream_ever_started;
 	bool completed_valid;
 	bool dma_error_latched;
+	bool dma_error_reported;
 	bool pending_valid;
 	uint64_t stream_generation;
 	media_session*stream_owner;
 	media_session*media_session;
-	hdmirx_media_session*media_state;
 	media_device*media;
 };
 
@@ -219,16 +216,17 @@ extern int hdmirx_unregister_irqs(snps_hdmirx*rx);
 extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
 extern int hdmirx_media_register(snps_hdmirx*rx);
 extern void hdmirx_media_unregister(snps_hdmirx*rx);
-extern void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected);
+extern int hdmirx_worker_step(snps_hdmirx*rx,bool present);
+extern void hdmirx_media_signal_change(snps_hdmirx*rx,media_session*session,
+	bool connected,uint64_t dma_error);
 #ifdef CONFIG_SELFTEST
-extern void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data);
-extern void hdmirx_media_signal_after_unlock_test_set_hook(void(*hook)(void*),void*data);
-extern void hdmirx_media_configure_test_set_hook(void(*hook)(void*),void*data);
-extern void hdmirx_media_configure_control_test_set_hook(void(*hook)(void*),void*data);
-extern void hdmirx_worker_test_notify(snps_hdmirx*rx,bool connected);
+extern void hdmirx_worker_publish_test_set_hook(
+	void(*hook)(snps_hdmirx*,void*),void*data);
 extern void hdmirx_state_lock_test_set_hook(
 	void(*hook)(snps_hdmirx*rx,void*data),void*data);
-#endif
 extern void hdmirx_state_lock_test_probe(snps_hdmirx*rx);
+#else
+static inline void hdmirx_state_lock_test_probe(snps_hdmirx*rx){(void)rx;}
+#endif
 
 #endif

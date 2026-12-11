@@ -1276,11 +1276,12 @@ int media_session_source_change(media_session*session,uint32_t width,
 	return 0;
 }
 
-void media_session_fail(media_session*session,int error){
+void media_session_fail_if(media_session*session,int error,
+	bool(*pending)(void*),void*data){
 	if(!session||!error)return;
 	error=error<0?-error:error;
 	mutex_lock_uninterruptible(&session->lock);
-	if(session->closed){
+	if(session->closed||(pending&&!pending(data))){
 		mutex_unlock(&session->lock);
 		return;
 	}
@@ -1307,6 +1308,10 @@ void media_session_fail(media_session*session,int error){
 		queue=next;
 	}
 	poll_wake(session);
+}
+
+void media_session_fail(media_session*session,int error){
+	media_session_fail_if(session,error,NULL,NULL);
 }
 
 static void session_release(media_session*session){

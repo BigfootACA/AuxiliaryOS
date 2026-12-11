@@ -150,6 +150,9 @@ extern bool media_session_closing(const struct media_session*session);
 extern int media_session_source_change(struct media_session*session,
 	uint32_t width,uint32_t height,uint32_t min_buffers);
 extern void media_session_fail(struct media_session*session,int error);
+/* The predicate runs under the same session lock as Configure. */
+extern void media_session_fail_if(struct media_session*session,int error,
+	bool(*pending)(void*),void*data);
 extern uint32_t media_session_generation(struct media_session*session);
 /*
  * Device power state (media design §6.1, State.power and Events):
