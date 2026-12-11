@@ -350,7 +350,7 @@ int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size,f
 		name[length] = 0;
 		if(child[length]=='/')info->type=FILE_DT_DIR;
 		else{
-			info->type=FILE_DT_REG;
+			info->type=at->attribute.symlink_target?FILE_DT_LNK:FILE_DT_REG;
 			info->ino=(uint64_t)(uintptr_t)&at->attribute;
 		}
 		error = 0;

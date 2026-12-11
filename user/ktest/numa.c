@@ -483,6 +483,7 @@ static ssize_t read_text(const char*path,char*buffer,size_t size){
 
 static void test_views(unsigned nodes){
 	static char text[8192],cpus[8192];
+	char target[128];
 	check(read_text("/sys/devices/system/node/possible",text,sizeof(text))>0&&
 		strchr(text,'0'),"the sysfs possible-node list is available");
 	check(read_text("/sys/devices/system/node/online",text,sizeof(text))>0&&
@@ -490,9 +491,10 @@ static void test_views(unsigned nodes){
 	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&
 		(nodes==1?strcmp(text,"10\n")==0:strcmp(text,"10 20\n")==0),
 		"sysfs distances use possible-node order");
-	check(read_text("/sys/devices/system/node/node0/cpu0/node0",text,
-		sizeof(text))>0&&strcmp(text,"0\n")==0,
-		"sysfs links a CPU back to its node");
+	check(readlink("/sys/devices/system/node/node0/cpu0",target,
+		sizeof(target))==strlen("../../cpu/cpu0")&&
+		!memcmp(target,"../../cpu/cpu0",strlen("../../cpu/cpu0")),
+		"sysfs links a node CPU entry to the Linux CPU target");
 	for(unsigned node=0;node<nodes;node++){
 		char path[128],expected[32];
 		snprintf(path,sizeof(path),"/sys/devices/system/node/node%u/cpulist",node);
@@ -507,14 +509,20 @@ static void test_views(unsigned nodes){
 			if(*next=='-')last=strtoul(next+1,&next,10);
 			for(unsigned cpu=first;cpu<=last;cpu++){
 				snprintf(path,sizeof(path),
-					"/sys/devices/system/node/node%u/cpu%u/node%u",
-					node,cpu,node);
-				check(read_text(path,text,sizeof(text))>0&&!strcmp(text,expected),
-					"node views retain every possible CPU including offline CPUs");
+					"/sys/devices/system/node/node%u/cpu%u",
+					node,cpu);
+				snprintf(expected,sizeof(expected),"../../cpu/cpu%u",cpu);
+				ssize_t link_length=readlink(path,target,sizeof(target));
+				check(link_length==(ssize_t)strlen(expected)&&
+					!memcmp(target,expected,(size_t)link_length),
+					"node views retain every possible CPU link including offline CPUs");
 				snprintf(path,sizeof(path),
 					"/sys/devices/system/cpu/cpu%u/node%u",cpu,node);
-				check(read_text(path,text,sizeof(text))>0&&!strcmp(text,expected),
-					"CPU views retain node membership while offline");
+				snprintf(expected,sizeof(expected),"../../node/node%u",node);
+				link_length=readlink(path,target,sizeof(target));
+				check(link_length==(ssize_t)strlen(expected)&&
+					!memcmp(target,expected,(size_t)link_length),
+					"CPU views retain node membership links while offline");
 			}
 			if(*next!=',')break;
 			next++;

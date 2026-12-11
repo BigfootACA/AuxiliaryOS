@@ -9,6 +9,7 @@
 typedef struct numa_sysfs_view{
 	sysfs_attribute attribute;
 	char path[128];
+	char target[128];
 	unsigned kind;
 	int nid;
 }numa_sysfs_view;

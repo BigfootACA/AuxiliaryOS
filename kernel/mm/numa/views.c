@@ -406,13 +406,7 @@ static int format_mask_list(void*context,char*buffer,size_t size){
 	if(kind==1)mask=&t->online;
 	else if(kind==2)mask=&t->has_cpu;
 	else if(kind==3||kind==4)mask=&t->has_memory;
-	size_t used=0;
-	for(int nid=0;nid<=t->max_nid;nid++)if(nodemask_test(mask,(unsigned)nid)){
-		int n=snprintf(buffer+used,size>used?size-used:0,
-			used?",%d":"%d",nid);
-		if(n<0){numa_topology_put(t);return EINVAL;}
-		used+=(size_t)n;
-	}
+	size_t used=nodemask_format_list(mask,buffer,size);
 	if(used+1<size)buffer[used++]='\n';
 	if(used<size)buffer[used]=0;
 	numa_topology_put(t);
@@ -457,51 +451,6 @@ static int format_distance(void*context,char*buffer,size_t size){
 	return used;
 }
 
-static int format_meminfo(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
-	numa_node_t node;
-	if(numa_node_get(nid,&node))return ENODEV;
-	uint64_t total=node.managed_bytes/1024U;
-	uint64_t free=numa_node_free_bytes(nid)/1024U;
-	int used=snprintf(buffer,size,
-		"Node %d MemTotal: %llu kB\n"
-		"Node %d MemFree: %llu kB\n"
-		"Node %d MemUsed: %llu kB\n",
-		nid,(unsigned long long)total,nid,(unsigned long long)free,
-		nid,(unsigned long long)(total>free?total-free:0));
-	return used<0?EINVAL:used;
-}
-
-static int format_numastat(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
-	numa_node_t node;
-	if(numa_node_get(nid,&node))return ENODEV;
-	int used=snprintf(buffer,size,
-		"numa_hit %llu\nnuma_miss %llu\nnuma_foreign %llu\n"
-		"interleave_hit %llu\nlocal_node %llu\nother_node %llu\n",
-		(unsigned long long)node.stats.alloc_hit,
-		(unsigned long long)node.stats.alloc_miss,
-		(unsigned long long)node.stats.alloc_foreign,
-		(unsigned long long)node.stats.interleave_hit,
-		(unsigned long long)node.stats.local_node,
-		(unsigned long long)node.stats.other_node);
-	return used<0?EINVAL:used;
-}
-
-static int format_vmstat(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
-	uint64_t free=numa_node_free_bytes(nid)/PAGE_SIZE;
-	int used=snprintf(buffer,size,"nr_free_pages %llu\n",
-		(unsigned long long)free);
-	return used<0?EINVAL:used;
-}
-
-static int format_node_id(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
-	int used=snprintf(buffer,size,"%d\n",nid);
-	return used<0?EINVAL:used;
-}
-
 static int sysfs_read(
 	void*context,uint64_t offset,void*buffer,size_t size,size_t*done
 ){
@@ -512,10 +461,6 @@ static int sysfs_read(
 		case 5:format=format_cpulist;break;
 		case 6:format=format_cpumap;break;
 		case 7:format=format_distance;break;
-		case 8:format=format_meminfo;break;
-		case 9:format=format_numastat;break;
-		case 10:format=format_vmstat;break;
-		case 11:format=format_node_id;break;
 		default:return EINVAL;
 	}
 	void*arg=view->kind<=4?(void*)(uintptr_t)view->kind:
@@ -540,7 +485,8 @@ static int sysfs_read(
 }
 
 static int sysfs_add(
-	numa_sysfs_builder*builder,unsigned kind,int nid,const char*path
+	numa_sysfs_builder*builder,unsigned kind,int nid,const char*path,
+	const char*target
 ){
 	if(!builder->views){
 		builder->count++;
@@ -552,8 +498,12 @@ static int sysfs_add(
 	view->nid=nid;
 	if(strlcpy(view->path,path,sizeof(view->path))>=sizeof(view->path))
 		return ENAMETOOLONG;
+	if(target&&strlcpy(view->target,target,sizeof(view->target))>=sizeof(view->target))
+		return ENAMETOOLONG;
 	view->attribute=(sysfs_attribute){
-		.path=view->path,.mode=0444,.context=view,.read=sysfs_read,
+		.path=view->path,.mode=target?0777:0444,.context=view,
+		.read=target?NULL:sysfs_read,
+		.symlink_target=target?view->target:NULL,
 	};
 	builder->count++;
 	return 0;
@@ -570,30 +520,27 @@ int numa_sysfs_build(
 	for(unsigned i=0;i<ARRAY_SIZE(names)&&!r;i++){
 		char path[64];
 		snprintf(path,sizeof(path),"/devices/system/node/%s",names[i]);
-		r=sysfs_add(&builder,i,0,path);
+		r=sysfs_add(&builder,i,0,path,NULL);
 	}
 	for(size_t i=0;i<t->nr_nodes&&!r;i++){
 		char base[64],path[128];
 		int nid=t->nodes[i].nid;
 		snprintf(base,sizeof(base),"/devices/system/node/node%d",nid);
 		snprintf(path,sizeof(path),"%s/cpulist",base);
-		if((r=sysfs_add(&builder,5,nid,path)))break;
+		if((r=sysfs_add(&builder,5,nid,path,NULL)))break;
 		snprintf(path,sizeof(path),"%s/cpumap",base);
-		if((r=sysfs_add(&builder,6,nid,path)))break;
+		if((r=sysfs_add(&builder,6,nid,path,NULL)))break;
 		snprintf(path,sizeof(path),"%s/distance",base);
-		if((r=sysfs_add(&builder,7,nid,path)))break;
-		snprintf(path,sizeof(path),"%s/meminfo",base);
-		if((r=sysfs_add(&builder,8,nid,path)))break;
-		snprintf(path,sizeof(path),"%s/numastat",base);
-		if((r=sysfs_add(&builder,9,nid,path)))break;
-		snprintf(path,sizeof(path),"%s/vmstat",base);
-		if((r=sysfs_add(&builder,10,nid,path)))break;
+		if((r=sysfs_add(&builder,7,nid,path,NULL)))break;
 		for(unsigned cpu=0;cpu<CPUMASK_MAX_CPUS&&!r;cpu++){
 			if(!cpumask_test(&t->nodes[nid].cpus,cpu))continue;
-			snprintf(path,sizeof(path),"%s/cpu%u/node%d",base,cpu,nid);
-			if((r=sysfs_add(&builder,11,nid,path)))break;
+			char target[64];
+			snprintf(path,sizeof(path),"%s/cpu%u",base,cpu);
+			snprintf(target,sizeof(target),"../../cpu/cpu%u",cpu);
+			if((r=sysfs_add(&builder,11,nid,path,target)))break;
 			snprintf(path,sizeof(path),"/devices/system/cpu/cpu%u/node%d",cpu,nid);
-			r=sysfs_add(&builder,11,nid,path);
+			snprintf(target,sizeof(target),"../../node/node%d",nid);
+			r=sysfs_add(&builder,11,nid,path,target);
 		}
 	}
 	*count=builder.count;

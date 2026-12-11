@@ -34,12 +34,13 @@ static void test_masks(void){
 	check(nodemask_empty(&nodes),"an empty node mask reports empty");
 	nodemask_set(&nodes,1);
 	nodemask_set(&nodes,3);
+	nodemask_set(&nodes,4);
 	nodemask_set(&nodes,200);
-	check(nodemask_weight(&nodes)==3,"node mask weight counts sparse bits");
+	check(nodemask_weight(&nodes)==4,"node mask weight counts sparse bits");
 	check(nodemask_first(&nodes)==1&&nodemask_next(&nodes,1)==3,
 		"node mask iteration is ordered");
-	check(nodemask_format_list(&nodes,text,sizeof(text))==7&&
-		!strcmp(text,"1,3,200"),"node list formatting");
+	check(nodemask_format_list(&nodes,text,sizeof(text))==9&&
+		!strcmp(text,"1,3-4,200"),"node list formatting compresses ranges");
 	nodemask_copy(&other,&nodes);
 	check(nodemask_equal(&nodes,&other),"node mask copies");
 	nodemask_clear(&other,3);
@@ -66,25 +67,32 @@ static void test_sysfs_views(void){
 	for(unsigned cpu=0;cpu<64;cpu++)cpumask_set(&nodes[0].cpus,cpu);
 	for(unsigned cpu=0;cpu<3;cpu++)cpumask_set(&topology.online_cpus,cpu);
 	size_t capacity=0,count=0;
-	check(!numa_sysfs_build(&topology,NULL,0,&capacity)&&capacity==139,
+	check(!numa_sysfs_build(&topology,NULL,0,&capacity)&&capacity==136,
 		"NUMA sysfs counts 64 discovered CPUs with only three online");
 	numa_sysfs_view*views=calloc(capacity+1,sizeof(*views));
 	check(views!=NULL,"allocate guarded NUMA sysfs views");
 	if(!views)return;
 	memset(&views[capacity],0xa5,sizeof(*views));
 	int error=numa_sysfs_build(&topology,views,capacity,&count);
-	check(!error&&count==139,"NUMA sysfs fills the counted capacity");
+	check(!error&&count==136,"NUMA sysfs fills the counted capacity");
 	check(sysfs_guard(&views[capacity]),"NUMA sysfs preserves its trailing guard");
-	bool paths=!error&&count==139;
+	bool paths=!error&&count==136;
 	for(unsigned cpu=0;cpu<64&&paths;cpu++){
 		char path[128];
-		size_t index=11U+cpu*2U;
-		snprintf(path,sizeof(path),"/devices/system/node/node0/cpu%u/node0",cpu);
+		size_t index=8U+cpu*2U;
+		snprintf(path,sizeof(path),"/devices/system/node/node0/cpu%u",cpu);
 		paths=!strcmp(views[index].path,path)&&
-			views[index].attribute.context==&views[index];
+			views[index].attribute.context==&views[index]&&
+			views[index].attribute.symlink_target!=NULL;
+		snprintf(path,sizeof(path),"../../cpu/cpu%u",cpu);
+		paths=paths&&!strcmp(views[index].attribute.symlink_target,path);
 		snprintf(path,sizeof(path),"/devices/system/cpu/cpu%u/node0",cpu);
 		paths=paths&&!strcmp(views[index+1].path,path)&&
 			views[index+1].attribute.context==&views[index+1];
+		if(paths){
+			snprintf(path,sizeof(path),"../../node/node0");
+			paths=!strcmp(views[index+1].attribute.symlink_target,path);
+		}
 	}
 	check(paths,"NUMA sysfs lists both CPU links, including offline and failed CPUs");
 	memset(&views[capacity-1],0xa5,sizeof(*views));
@@ -98,16 +106,16 @@ static void test_sysfs_views(void){
 	cpumask_set(&nodes[1].cpus,63);
 	cpumask_set(&nodes[1].cpus,CPUMASK_MAX_CPUS-1);
 	topology.nr_nodes=2;
-	check(!numa_sysfs_build(&topology,NULL,0,&capacity)&&capacity==147,
+	check(!numa_sysfs_build(&topology,NULL,0,&capacity)&&capacity==141,
 		"NUMA sysfs counts CPU-only nodes with no online CPUs");
 	views=calloc(capacity+1,sizeof(*views));
 	check(views!=NULL,"allocate multiple NUMA node views");
 	if(!views)return;
 	memset(&views[capacity],0xa5,sizeof(*views));
 	error=numa_sysfs_build(&topology,views,capacity,&count);
-	check(!error&&count==147&&sysfs_guard(&views[capacity]),
+	check(!error&&count==141&&sysfs_guard(&views[capacity]),
 		"NUMA sysfs builds sparse CPU links across nodes without overflow");
-	if(!error&&count==147){
+	if(!error&&count==141){
 		check(!strcmp(views[count-3].path,"/devices/system/cpu/cpu63/node1")&&
 			!strcmp(views[count-1].path,"/devices/system/cpu/cpu255/node1"),
 			"NUMA sysfs keeps failed and high CPU IDs on their discovered node");

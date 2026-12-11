@@ -15,6 +15,8 @@ typedef struct sysfs_attribute{
 	int(*get_size)(void*context,size_t*size);
 	/* Optional: takes one whole write, as Linux store callbacks do; required for 0200. */
 	int(*write)(void*context,const void*buffer,size_t size);
+	/* A Linux-compatible sysfs relationship is a symbolic link, not a file. */
+	const char*symlink_target;
 }sysfs_attribute;
 
 /* Attributes beneath existing sysfs directories. The descriptor pointer is the

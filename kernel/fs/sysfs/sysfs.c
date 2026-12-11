@@ -49,7 +49,11 @@ static const sysfs_node*sysfs_node_by_path(const char*path){
 }
 
 int sysfs_register_attribute(const sysfs_attribute*attribute){
-	if(!attribute||!attribute->path||!attribute->read)return EINVAL;
+	if(!attribute||!attribute->path||
+		(!attribute->read&&!attribute->symlink_target))return EINVAL;
+	if(attribute->read&&attribute->symlink_target)return EINVAL;
+	if(attribute->symlink_target&&(!attribute->symlink_target[0]||attribute->write))
+		return EINVAL;
 	const char*path=attribute->path;
 	size_t length=strnlen(path,FILE_PATH_MAX);
 	if(length>=FILE_PATH_MAX)return ENAMETOOLONG;
@@ -58,7 +62,9 @@ int sysfs_register_attribute(const sysfs_attribute*attribute){
 	const char*slash=strrchr(path,'/');
 	if(!strcmp(slash+1,".")||!strcmp(slash+1,".."))return EINVAL;
 	if(strlen(slash+1)>=FILE_NAME_MAX)return ENAMETOOLONG;
-	if(attribute->mode&~(attribute->write?0664U:0444U))return EINVAL;
+	if(attribute->symlink_target){
+		if(attribute->mode&~0777U)return EINVAL;
+	}else if(attribute->mode&~(attribute->write?0664U:0444U))return EINVAL;
 	if(sysfs_node_by_path(path))return EEXIST;
 	char*parent=strdup(path);
 	if(!parent)return ENOMEM;
@@ -204,8 +210,8 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	else{
 		fo->private=attribute;
 		fo->userdata=NULL;
-		fo->type=FILE_NORMAL;
-		fo->mode=value->mode?:0444;
+		fo->type=value->symlink_target?FILE_SYMLINK:FILE_NORMAL;
+		fo->mode=value->symlink_target?0777:(value->mode?:0444);
 		fo->ino=(uint64_t)(uintptr_t)value;
 		sysfs_attribute_drop(attribute);
 	}
@@ -260,9 +266,13 @@ static int sysfs_get_size(file*fo,size_t*size){
 	if(unlikely(!fo||!size))RET(EINVAL);
 	if(fo->private){
 		if((r=sysfs_attribute_hold(fo->private,&attribute)))return r;
-		*size=0;
-		if(attribute->get_size)r=attribute->get_size(attribute->context,size);
-		else r=0;
+		if(attribute->symlink_target)
+			*size=strlen(attribute->symlink_target);
+		else{
+			*size=0;
+			if(attribute->get_size)r=attribute->get_size(attribute->context,size);
+			else r=0;
+		}
 		sysfs_attribute_drop(fo->private);
 		return r;
 	}
@@ -285,7 +295,8 @@ static int sysfs_read(
 	if(off<0)return EINVAL;
 	if(!length)return 0;
 	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
-	error=attribute->read(attribute->context,(uint64_t)off,buffer,length,&copied);
+	if(!attribute->read)error=EINVAL;
+	else error=attribute->read(attribute->context,(uint64_t)off,buffer,length,&copied);
 	sysfs_attribute_drop(fo->private);
 	if(error)return copied?EIO:error;
 	if(copied>length||copied>(uint64_t)INT64_MAX-(uint64_t)off)return EOVERFLOW;
@@ -293,6 +304,24 @@ static int sysfs_read(
 		file_io_advance(fo,pos,copied);
 		*done=copied;
 	}
+	return error;
+}
+
+static int sysfs_readlink(file*fo,char*target,size_t length,size_t*used){
+	const sysfs_attribute*attribute;
+	size_t copy;
+	int error;
+	if(!fo||!target||!length||!used)return EINVAL;
+	*used=0;
+	if(!fo->private)return EBADF;
+	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
+	if(!attribute->symlink_target)error=EINVAL;
+	else{
+		copy=MIN(length,strlen(attribute->symlink_target));
+		memcpy(target,attribute->symlink_target,copy);
+		*used=copy;
+	}
+	sysfs_attribute_drop(fo->private);
 	return error;
 }
 
@@ -365,6 +394,7 @@ static fs_driver sysfs_driver={
 	.fs_open=sysfs_open,
 	.fs_close=sysfs_close,
 	.fs_read=sysfs_read,
+	.fs_readlink=sysfs_readlink,
 	.fs_write=sysfs_write,
 	.fs_truncate=sysfs_truncate,
 	.fs_readdir=sysfs_readdir,
