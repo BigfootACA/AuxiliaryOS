@@ -110,6 +110,44 @@ int gh_rm_decode(gh_rm_message*message,const void*packet,size_t length){
 	return result;
 }
 
+const gh_rm_accept_wire gh_rm_fixed_accept_v1={
+	.id=GH_RM_MEM_ACCEPT,
+	.request_size=48,
+	.reply_size=12,
+	.flags=0x90, /* MAP_IPA_CONTIGUOUS | DONE */
+};
+
+int gh_rm_accept_request(const gh_rm_accept_wire*wire,uint16_t seq,uint32_t handle,uint64_t ipa,uint64_t bytes,void*packet,size_t capacity){
+	if(wire!=&gh_rm_fixed_accept_v1)return ENOTSUP;
+	if(!packet||!seq||handle==GH_RM_INVALID_HANDLE||!bytes||((ipa|bytes)&4095)||ipa>UINT64_MAX-bytes)return EINVAL;
+	if(capacity<wire->request_size)return EMSGSIZE;
+	uint8_t body[40]={0};
+	gh_put_le32(body,handle);
+	body[5]=2; /* SHARE, normal memory */
+	body[6]=wire->flags;
+	/* No label validation, ACL override or attributes. Map into the current VM. */
+	gh_put_le16(body+16,1);
+	gh_put_le64(body+20,ipa);
+	gh_put_le64(body+28,bytes);
+	size_t length;
+	return gh_rm_encode(seq,wire->id,body,sizeof(body),0,packet,&length);
+}
+
+int gh_rm_accept_reply(const gh_rm_accept_wire*wire,uint16_t seq,const void*packet,size_t length,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_INDEFINITE;
+	if(wire!=&gh_rm_fixed_accept_v1)return ENOTSUP;
+	if(!seq||length!=wire->reply_size)return EPROTO;
+	gh_rm_message message;
+	gh_rm_message_init(&message,NULL,0);
+	if(gh_rm_decode(&message,packet,length)||!message.complete||message.type!=2||
+		message.id!=wire->id||message.sequence!=seq)return EPROTO;
+	int result=gh_rm_error(message.error);
+	if(result==EBADMSG)return EPROTO;
+	*outcome=result?GH_RM_REJECTED:GH_RM_ACKED;
+	return result;
+}
+
 int gh_rm_notification(const gh_rm_message*m,uint16_t*vmid,unsigned*status){
 	if(!m||!vmid||!status||!m->complete||m->type!=3)return EINVAL;
 	if(m->id==GH_RM_VM_STATUS){

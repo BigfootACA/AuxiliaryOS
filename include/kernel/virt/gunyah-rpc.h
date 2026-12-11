@@ -26,6 +26,7 @@
 #define GH_RM_VM_RESOURCES 0x56000020U
 #define GH_RM_GET_VMID 0x56000024U
 #define GH_RM_VM_BOOT_CONTEXT 0x56000031U
+#define GH_RM_MEM_ACCEPT 0x51000011U
 #define GH_RM_MEM_SHARE 0x51000013U
 #define GH_RM_MEM_LEND 0x51000012U
 #define GH_RM_MEM_RECLAIM 0x51000015U
@@ -39,6 +40,24 @@
 #define GH_RM_MEM_ACCEPTED 0x51100013U
 #define GH_RM_VM_EXITED 0x56100001U
 #define GH_RM_VM_STATUS 0x56100008U
+#define GH_RM_INVALID_HANDLE UINT32_MAX
+
+typedef enum gh_rm_outcome{
+	GH_RM_NOT_SENT,
+	GH_RM_REJECTED,
+	GH_RM_ACKED,
+	GH_RM_INDEFINITE,
+}gh_rm_outcome;
+
+typedef struct gh_rm_accept_wire{
+	uint32_t id;
+	uint8_t request_size,reply_size,flags;
+}gh_rm_accept_wire;
+
+/* Guest wire format only. The guest supplies its own endpoint and sequence. */
+extern const gh_rm_accept_wire gh_rm_fixed_accept_v1;
+extern int gh_rm_accept_request(const gh_rm_accept_wire*wire,uint16_t seq,uint32_t handle,uint64_t ipa,uint64_t bytes,void*packet,size_t capacity);
+extern int gh_rm_accept_reply(const gh_rm_accept_wire*wire,uint16_t seq,const void*packet,size_t length,gh_rm_outcome*outcome);
 
 typedef struct gh_rm_message{
 	uint8_t*data;
