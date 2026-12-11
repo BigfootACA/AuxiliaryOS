@@ -6,7 +6,6 @@
 
 extern unsigned security_attr_id(const char *name);
 extern const char *security_attr_name(unsigned attr);
-extern const struct security_module *security_module_named(const char *name);
 /* size is the input capacity and output required length, including on E2BIG.
  * On success value owns an allocated context; on error it remains NULL.
  */

@@ -27,15 +27,6 @@ unsigned security_attr_id(const char *name)
 	return LSM_ATTR_UNDEF;
 }
 
-const struct security_module *security_module_named(const char *name)
-{
-	for(size_t i=0;i<security_module_count();i++){
-		const struct security_module *module=security_module_at(i);
-		if(!strcmp(name,module->name))return module;
-	}
-	return NULL;
-}
-
 int security_attr_get(struct task *task,uint64_t id,unsigned attr,
 	void **value,size_t *size,uint64_t *flags)
 {

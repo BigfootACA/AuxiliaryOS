@@ -5510,36 +5510,6 @@ static bool proc_net_table_valid(
 	return true;
 }
 
-static bool proc_net_dns_valid(const char*text){
-	static const char prefix[]="nameserver ";
-	const char*end;
-	char address[INET6_ADDRSTRLEN+IFNAMSIZ+1];
-	while(*text){
-		size_t length;
-		char*scope;
-		struct in_addr ipv4;
-		struct in6_addr ipv6;
-		if(!(end=strchr(text,'\n'))||
-		   strncmp(text,prefix,sizeof(prefix)-1)!=0)return false;
-		text+=sizeof(prefix)-1;
-		length=(size_t)(end-text);
-		if(!length||length>=sizeof(address))return false;
-		memcpy(address,text,length),address[length]=0;
-		scope=strchr(address,'%');
-		if(scope){
-			*scope++=0;
-			if(!*scope||strchr(scope,'%'))return false;
-		}
-		if(inet_pton(AF_INET,address,&ipv4)==1){
-			if(scope)return false;
-		}else if(inet_pton(AF_INET6,address,&ipv6)==1){
-			if(IN6_IS_ADDR_LINKLOCAL(&ipv6)!=(scope!=NULL))return false;
-		}else return false;
-		text=end+1;
-	}
-	return true;
-}
-
 static int proc_net_bound_socket(
 	sa_family_t family,int type,char*endpoint,size_t endpoint_size
 ){
@@ -5643,11 +5613,6 @@ static void test_procfs_network(void){
 		proc_net_table_valid(text,udp6_header,32)&&udp6>=0&&
 		strstr(text,udp6_endpoint)!=NULL,
 		"procfs exports a bound IPv6 UDP endpoint in Linux format"
-	);
-	n=read_test_path("/proc/net/dns",text,8192);
-	check(
-		n>=0&&proc_net_dns_valid(text),
-		"procfs exports DNS servers as resolver-compatible addresses"
 	);
 	if(tcp4>=0)close(tcp4);
 	if(udp4>=0)close(udp4);

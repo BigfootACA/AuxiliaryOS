@@ -229,8 +229,7 @@ int resolv_get_nameservers_ex(
 	struct sockaddr_storage found[RESOLV_MAX_NAMESERVERS];
 	size_t count=0;
 	int saved=errno;
-	if(resolv_read_nameservers("/etc/resolv.conf",found,&count)<0||
-	   resolv_read_nameservers("/proc/net/dns",found,&count)<0){
+	if(resolv_read_nameservers("/etc/resolv.conf",found,&count)<0){
 		errno=ENOMEM;h_errno=NO_RECOVERY;return -1;
 	}
 	if(!count){

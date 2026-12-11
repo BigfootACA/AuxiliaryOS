@@ -34,7 +34,6 @@ static int tcp_records_get(sa_family_t family,tcp_socket_info**out,size_t*count)
 	}
 	return 0;
 }
-
 static int udp_records_get(sa_family_t family,udp_socket_info**out,size_t*count){
 	udp_socket_info*records=NULL;
 	size_t initial,written,total;
@@ -123,7 +122,6 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 	free(records);
 	return r;
 }
-
 int build_net_udp_family(text_buffer*b,sa_family_t family){
 	udp_socket_info*records=NULL;
 	size_t count=0;
@@ -153,41 +151,5 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 		);
 	}
 	free(records);
-	return r;
-}
-
-int build_net_dns(text_buffer*b){
-	ipv6_dns_info*records6=NULL;
-	size_t initial=0,written=0,total=0;
-	int r;
-	initial=written=total=0;
-	for(unsigned attempt=0;attempt<4;attempt++){
-		initial=written=total=0;
-		CHKRET(ipv6_dns_snapshot(NULL,0,&written,&initial));
-		if(unlikely(initial>SIZE_MAX/sizeof(*records6)))RET(EOVERFLOW);
-		if(initial){
-			records6=malloc(initial*sizeof(*records6));
-			if(unlikely(!records6))RET(ENOMEM);
-		}
-		r=ipv6_dns_snapshot(records6,initial,&written,&total);
-		if(unlikely(r!=0)){
-			free(records6);
-			return r;
-		}
-		if(total<=initial)break;
-		free(records6),records6=NULL;
-		if(attempt==3)RET(EAGAIN);
-	}
-	for(size_t i=0;i<written;i++){
-		char address[INET6_ADDRSTRLEN];
-		r=format_ipv6(address,sizeof(address),&records6[i].server);
-		if(unlikely(r!=0))break;
-		if(IN6_IS_ADDR_LINKLOCAL(&records6[i].server)){
-			if(records6[i].name[0])r=text_printf(b,"nameserver %s%%%s\n",address,records6[i].name);
-			else r=text_printf(b,"nameserver %s%%%u\n",address,records6[i].ifindex);
-		}else r=text_printf(b,"nameserver %s\n",address);
-		if(unlikely(r!=0))break;
-	}
-	free(records6);
 	return r;
 }

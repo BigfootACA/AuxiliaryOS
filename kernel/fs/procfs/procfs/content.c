@@ -62,12 +62,11 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_NET_UDP:return build_net_udp_family(b,AF_INET);
 		case PROC_NET_TCP6:return build_net_tcp_family(b,AF_INET6);
 		case PROC_NET_UDP6:return build_net_udp_family(b,AF_INET6);
-		case PROC_NET_DNS:return build_net_dns(b);
 		case PROC_NET_IF_INET6:return build_net_if_inet6(b);
 		case PROC_NET_IPV6_ROUTE:return build_net_ipv6_route(b);
 		case PROC_PID_CMDLINE:case PROC_PID_COMM:
 		case PROC_PID_MOUNTINFO:case PROC_PID_MOUNTS:
-		case PROC_PID_STAT:case PROC_PID_STATUS:case PROC_PID_REGS:
+		case PROC_PID_STAT:case PROC_PID_STATUS:
 		case PROC_PID_CGROUP:case PROC_PID_TIMENS_OFFSETS:
 		case PROC_PID_MAPS:case PROC_PID_ENVIRON:
 			return build_task_text(b,n);
@@ -79,7 +78,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 			size_t size=UINT32_MAX;
 			uint64_t flags;
 			int error=task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)?
-				security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags):EACCES;
+				security_attr_get(target,0,n->lsm_attr,&value,&size,&flags):EACCES;
 			task_put(target);
 			if(!error)error=text_append(b,value,size);
 			free(value);
@@ -91,8 +90,8 @@ static int build_text(text_buffer*b,const proc_node*n){
 
 static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
-		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
-		kind==PROC_DISKSTATS||kind==PROC_PID_REGS||kind==PROC_PID_ATTR_VALUE;
+		kind==PROC_NET_UDP6||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
+		kind==PROC_DISKSTATS||kind==PROC_PID_ATTR_VALUE;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){

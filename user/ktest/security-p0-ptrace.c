@@ -12,6 +12,7 @@
 #include<sys/uio.h>
 #include<sys/prctl.h>
 #include<unistd.h>
+#include<ipcbus.h>
 #define CAP_VERSION 0x20080522U
 #define CAP_SYS_PTRACE 19
 #define CAP_NET_ADMIN 12
@@ -160,6 +161,24 @@ static bool proc_probe(const char*name,bool self){
 	ssize_t got=read(fd,&byte,1);
 	close(fd);
 	return got==1;
+}
+
+static bool task_registers_probe(bool self){
+	char path[64];
+	ipcbus_result result={0};
+	int bus,error,status;
+	pid_t target=self?getpid():getppid();
+	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)target)>=(int)sizeof(path))return false;
+	if(self){
+		if(!caps_only(0))return false;
+	}else if(setresuid(1002,1002,1002)||!caps_only(0))return false;
+	bus=ipcbus_create();
+	if(bus<0)return false;
+	status=ipcbus_read_property(bus,path,"Registers",&result);
+	error=status<0?errno:-result.status;
+	ipcbus_result_release(bus,&result);
+	ipcbus_destroy(bus);
+	return self?(status<0&&error==EBUSY):(status<0&&error==EACCES);
 }
 
 static bool proc_mem_same_uid(void){
@@ -342,22 +361,21 @@ void test_security_p0_ptrace(void){
 		if(child==0)_exit(target_probe(write,kind)?0:120);
 		check(child_ok(child),name);
 	}
-	static const char*nodes[]={"maps","environ","mem","regs","numa_maps"};
+	static const char*nodes[]={"maps","environ","mem","numa_maps"};
 	for(unsigned node=0;node<sizeof(nodes)/sizeof(*nodes);node++){
 		child=fork();
 		if(child==0)_exit(proc_probe(nodes[node],false)?0:120);
 		check(child_ok(child),nodes[node]);
 	}
 	child=fork();
+	if(child==0)_exit(task_registers_probe(false)?0:120);
+	check(child_ok(child),"task IPCBus Registers denies an unrelated task");
+	child=fork();
+	if(child==0)_exit(task_registers_probe(true)?0:120);
+	check(child_ok(child),"task IPCBus Registers requires a stopped task");
+	child=fork();
 	if(child==0)_exit(proc_probe("maps",true)?0:120);
 	check(child_ok(child),"nondumpable self maps remain readable");
-#if defined(__riscv)
-	ktest_skip("RISC-V does not implement /proc register snapshots");
-#else
-	child=fork();
-	if(child==0)_exit(proc_probe("regs",true)?0:120);
-	check(child_ok(child),"nondumpable self registers remain readable without capabilities");
-#endif
 	child=fork();
 	if(child==0)_exit(proc_mem_same_uid()?0:120);
 	check(child_ok(child),"proc mem checks nondumpability at open and inherited fd read");
@@ -376,14 +394,8 @@ void test_security_p0_ptrace(void){
 		for(unsigned remote=0;remote<2;remote++)for(unsigned aggregate=0;aggregate<2;aggregate++)
 			check(process_vm_overflow(write_remote,remote,aggregate),
 				"process_vm rejects individual and summed overflow before copying");
-	static const char*exec_nodes[]={"regs","environ","numa_maps"};
+	static const char*exec_nodes[]={"environ","numa_maps"};
 	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
-#if defined(__riscv)
-		if(!strcmp(exec_nodes[node],"regs")){
-			ktest_skip("RISC-V does not implement /proc register snapshots");
-			continue;
-		}
-#endif
 		check(proc_exec_probe(exec_nodes[node]),"proc snapshots reject reads after target exec");
 	}
 }

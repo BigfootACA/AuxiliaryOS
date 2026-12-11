@@ -139,8 +139,13 @@ static bool dump_guarded(void){
 		if(capset(&header,caps))_exit(1);
 		snprintf(path,sizeof(path),"/proc/%d/mem",(int)target);
 		if(!dump_denied(path,(off_t)(uintptr_t)&memory))_exit(2);
-		snprintf(path,sizeof(path),"/proc/%d/regs",(int)target);
-		_exit(dump_denied(path,0)?0:3);
+		snprintf(path,sizeof(path),"/kernel/task/%d",(int)target);
+		int bus=ipcbus_create();
+		ipcbus_result result={0};
+		int status=bus>=0?ipcbus_read_property(bus,path,"Registers",&result):-1;
+		int error=status<0?errno:-result.status;
+		if(bus>=0){ipcbus_result_release(bus,&result);ipcbus_destroy(bus);}
+		_exit(status<0&&(error==EACCES||error==EBUSY)?0:3);
 	}
 	return child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&!WEXITSTATUS(status);

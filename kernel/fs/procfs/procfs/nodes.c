@@ -35,7 +35,6 @@ static const proc_named_node net_entries[]={
 	{"udp",PROC_NET_UDP},
 	{"tcp6",PROC_NET_TCP6},
 	{"udp6",PROC_NET_UDP6},
-	{"dns",PROC_NET_DNS},
 	{"if_inet6",PROC_NET_IF_INET6},
 	{"ipv6_route",PROC_NET_IPV6_ROUTE},
 };
@@ -52,7 +51,6 @@ static const proc_named_node pid_entries[]={
 	{"mounts",PROC_PID_MOUNTS},
 	{"ns",PROC_PID_NS},
 	{"numa_maps",PROC_PID_NUMA_MAPS},
-	{"regs",PROC_PID_REGS},
 	{"stat",PROC_PID_STAT},
 	{"status",PROC_PID_STATUS},
 	{"timens_offsets",PROC_PID_TIMENS_OFFSETS},
@@ -206,8 +204,7 @@ static int ensure_pids(proc_node*n){
 file_type kind_type(proc_kind kind){
 	switch(kind){
 		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
-		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:
-		case PROC_PID_ATTR_MODULE:return FILE_FOLDER;
+		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:return FILE_FOLDER;
 		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:case PROC_PID_NS_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
 	}
@@ -255,7 +252,7 @@ static int open_named(
 		int r;
 		if(unlikely(!n))RET(ENOMEM);
 		if(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_NUMA_MAPS||entries[i].kind==PROC_PID_ENVIRON||
-			entries[i].kind==PROC_PID_MEM||entries[i].kind==PROC_PID_REGS){
+			entries[i].kind==PROC_PID_MEM){
 			r=bind_proc_task(n);
 			if(r!=0){
 				if(n->mm)mm_unref(n->mm);
@@ -369,15 +366,13 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			if(n)n->ns_type=type->index,n->ns_for_children=children;
 			break;
 		}
-		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+		case PROC_PID_ATTR_DIR:{
 			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
 			unsigned attr=security_attr_id(name);
-			const struct security_module*module=NULL;
-			if(!attr&&p->kind==PROC_PID_ATTR_DIR)module=security_module_named(name);
-			if(!attr&&!module)RET(ENOENT);
-			n=new_node(attr?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE,p->pid,0,0,0,p->pid_ns);
+			if(!attr)RET(ENOENT);
+			n=new_node(PROC_PID_ATTR_VALUE,p->pid,0,0,0,p->pid_ns);
 			if(n){
-				n->lsm_attr=attr;n->lsm_id=module?module->ops->id:p->lsm_id;
+				n->lsm_attr=attr;
 				n->task=proc_task_get(p);
 			}
 			break;
@@ -591,7 +586,7 @@ static int proc_write(
 		if(off||count>PAGE_SIZE)return EINVAL;
 		task*target=proc_task_get(n);
 		if(!target)return ESRCH;
-		r=security_attr_set(target,n->lsm_id,n->lsm_attr,buffer,count,0);
+		r=security_attr_set(target,0,n->lsm_attr,buffer,count,0);
 		task_put(target);
 		if(!r){*done=count;file_io_advance(fo,pos,count);}
 		return r;
@@ -724,15 +719,12 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 			if(!task_exists(n->pid_ns,n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
 		case PROC_PID_NS:return ns_readdir(index,name,len);
-		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+		case PROC_PID_ATTR_DIR:{
 			if(index<6){
 				const char*attr=security_attr_name(LSM_ATTR_CURRENT+index);
 				return strlcpy(name,attr,len)>=len?ENAMETOOLONG:0;
 			}
-			if(n->kind==PROC_PID_ATTR_MODULE)return ENOENT;
-			const struct security_module*module=security_module_at(index-6);
-			if(!module)return ENOENT;
-			return strlcpy(name,module->name,len)>=len?ENAMETOOLONG:0;
+			return ENOENT;
 		}
 		default:RET(ENOTDIR);
 	}

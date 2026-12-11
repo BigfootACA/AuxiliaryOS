@@ -39,7 +39,7 @@ static int task_mems_text(
 int proc_check_dumpable(const proc_node*n){
 	mm_struct*mm=NULL;
 	int result;
-	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS&&
+	if(n->kind!=PROC_PID_MEM&&
 		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_NUMA_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
 	if(!n->task)return ESRCH;
 	result=task_ptrace_mm_get(n->task,TASK_PTRACE_FSCREDS,&mm);
@@ -78,52 +78,6 @@ static char task_state_char(task_state state){
 		case TASK_NEW:return 'I';
 		default:return '?';
 	}
-}
-
-/* The registers saved when the task last entered the kernel from user mode. */
-static int build_task_registers(text_buffer*b,const proc_node*n,task*t){
-	cpu_context ctx;
-	// written only for the contexts this build knows
-	(void)b;
-	if(!t)RET(ENOENT);
-	CHKRET(task_ptrace_frame_copy(t,n->mm,&ctx));
-#if defined(HAVE_cpu_context_aarch64)
-	if(ctx.arch==ARCH_ARM64){
-		const cpu_context_aarch64*cpu=&ctx.arm64;
-		for(unsigned i=0;i<31;i++)
-			CHKRET(text_printf(b,"x%-2u %016llx%s",i,(unsigned long long)cpu->gregs[i],i%4==3?"\n":"  "));
-		return text_printf(
-			b,"\nsp  %016llx  pc  %016llx  pstate %08llx\nesr %016llx  far %016llx\n",
-			(unsigned long long)cpu->sp,(unsigned long long)cpu->elr,(unsigned long long)cpu->spsr,
-			(unsigned long long)cpu->esr,(unsigned long long)cpu->far
-		);
-	}
-#endif
-#if defined(HAVE_cpu_context_x86_64)
-	if(ctx.arch==ARCH_X86_64){
-		const cpu_context_x86_64*cpu=&ctx.x86_64;
-		return text_printf(b,
-			"rax %016llx rbx %016llx rcx %016llx rdx %016llx\n"
-			"rsi %016llx rdi %016llx rbp %016llx rsp %016llx\n"
-			"r8  %016llx r9  %016llx r10 %016llx r11 %016llx\n"
-			"r12 %016llx r13 %016llx r14 %016llx r15 %016llx\n"
-			"rip %016llx rflags %016llx cs %04llx ss %04llx\n",
-			cpu->rax,cpu->rbx,cpu->rcx,cpu->rdx,
-			cpu->rsi,cpu->rdi,cpu->rbp,cpu->rsp,
-			cpu->r8,cpu->r9,cpu->r10,cpu->r11,
-			cpu->r12,cpu->r13,cpu->r14,cpu->r15,
-			cpu->rip,cpu->rflags,cpu->cs,cpu->ss);
-	}
-#endif
-#if defined(HAVE_cpu_context_arm)
-	if(ctx.arch==ARCH_ARM){
-		const cpu_context_arm*cpu=&ctx.arm;
-		for(unsigned i=0;i<13;i++)CHKRET(text_printf(b,"r%-2u %08x%s",i,(unsigned)cpu->gregs[i],i%4==3?"\n":"  "));
-		return text_printf(b,"\nsp %08x lr %08x pc %08x cpsr %08x\n",
-			(unsigned)cpu->sp,(unsigned)cpu->lr,(unsigned)cpu->pc,(unsigned)cpu->cpsr);
-	}
-#endif
-	RET(ENOTSUP);
 }
 
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
@@ -364,7 +318,6 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					info.aux_role_unit[0] ? " " : "", info.aux_role_unit);
 			}
 			break;
-		case PROC_PID_REGS:r=build_task_registers(b,n,t);break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;
 		case PROC_PID_ENVIRON:r=build_task_environment(b,n,t);break;
 		case PROC_PID_CGROUP:{

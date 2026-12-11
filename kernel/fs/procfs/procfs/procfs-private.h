@@ -65,7 +65,6 @@ typedef enum proc_kind{
 	PROC_NET_UDP,
 	PROC_NET_TCP6,
 	PROC_NET_UDP6,
-	PROC_NET_DNS,
 	PROC_NET_IF_INET6,
 	PROC_NET_IPV6_ROUTE,
 	PROC_BUS,
@@ -91,7 +90,6 @@ typedef enum proc_kind{
 	PROC_PID_MOUNTS,
 	PROC_PID_STAT,
 	PROC_PID_STATUS,
-	PROC_PID_REGS,
 	PROC_PID_MAPS,
 	PROC_PID_MEM,
 	PROC_PID_ENVIRON,
@@ -101,7 +99,6 @@ typedef enum proc_kind{
 	PROC_PID_NS_LINK,
 	PROC_PID_NUMA_MAPS,
 	PROC_PID_ATTR_DIR,
-	PROC_PID_ATTR_MODULE,
 	PROC_PID_ATTR_VALUE,
 }proc_kind;
 
@@ -125,7 +122,6 @@ typedef struct proc_node{
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;
 	bool ns_for_children;
-	uint64_t lsm_id;
 	unsigned lsm_attr;
 }proc_node;
 
@@ -162,7 +158,6 @@ extern int build_net_ipv6_route(text_buffer*b);
 extern int build_net_arp(text_buffer*b);
 extern int build_net_tcp_family(text_buffer*b,sa_family_t family);
 extern int build_net_udp_family(text_buffer*b,sa_family_t family);
-extern int build_net_dns(text_buffer*b);
 extern int ensure_text_locked(proc_node*n,bool refresh);
 extern int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern pci_dev*find_pci_device(uint16_t domain,uint8_t bus,uint8_t devfn);
