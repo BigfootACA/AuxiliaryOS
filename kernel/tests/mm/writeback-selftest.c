@@ -83,6 +83,13 @@ typedef struct barrier_fixture{
 	bool marked;
 }barrier_fixture;
 
+typedef struct unmount_barrier_fixture{
+	filesystem*fs;
+	writeback_entry*late;
+	unsigned*late_writes;
+	bool marked;
+}unmount_barrier_fixture;
+
 static int barrier_second(void*private){
 	barrier_fixture*fixture=private;
 	fixture->second_writes++;
@@ -96,6 +103,16 @@ static int barrier_first(void*private){
 		fixture->marked=true;
 		return writeback_mark_dirty(fixture->wb,fixture->second,1,
 			barrier_second,fixture);
+	}
+	return 0;
+}
+
+static int unmount_barrier_entry(void*private){
+	unmount_barrier_fixture*fixture=private;
+	if(!fixture->marked){
+		fixture->marked=true;
+		return writeback_global_mark_dirty_scope(fixture->late,1,
+			write_entry,fixture->late_writes,fixture->fs);
 	}
 	return 0;
 }
@@ -468,8 +485,9 @@ static void error_test(void){
 
 static void production_path_test(void){
 	file*mount=NULL,*fo=NULL;
-	writeback_entry pending={0};
-	unsigned callback=0;
+	writeback_entry pending={0},late={0};
+	unmount_barrier_fixture barrier={0};
+	unsigned late_callback=0;
 	size_t written=0;
 	unsigned baseline;
 	bool mounted=false;
@@ -508,12 +526,14 @@ static void production_path_test(void){
 		writeback_global_dirty_pages()==baseline+1,
 		"a third VFS write is queued before unmount");
 	file_unref(fo),fo=NULL;
-	check(!writeback_global_mark_dirty_scope(&pending,1,write_entry,&callback,
-		mount->fs),
+	barrier=(unmount_barrier_fixture){
+		.fs=mount->fs,.late=&late,.late_writes=&late_callback};
+	check(!writeback_global_mark_dirty_scope(&pending,1,
+		unmount_barrier_entry,&barrier,mount->fs),
 		"admit a pending entry for the unmount barrier");
-	check(!filesystem_umount(mount)&&callback==1&&
+	check(!filesystem_umount(mount)&&late_callback==1&&
 		writeback_global_dirty_pages()==0,
-		"unmount drains pending writeback before detaching");
+		"unmount drains entries dirtied between scoped barriers");
 	mounted=false;
 done:
 	if(fo)file_unref(fo);
