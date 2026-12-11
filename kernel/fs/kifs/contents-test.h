@@ -59,7 +59,6 @@ KIFS_FILE(telegram_ca,"/tests/extpkg/fixtures/telegram-mock-tls.pem",
 KIFS_TEST_BIN(emulated_input_selftest,emulated-input-selftest,emulated-input-selftest)
 KIFS_TEST_BIN(sshd_session_test,sshd-session-test,ktests)
 KIFS_TEST_BIN(android_images_selftest,android-images-selftest,android-images-selftest)
-KIFS_TEST_BIN(android_images_selftest,android-images-selftest,android-images-selftest)
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_MASKED_UNIT
