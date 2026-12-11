@@ -162,6 +162,7 @@ static void security_abi(void)
 	if(bus>=0)ipcbus_destroy(bus);
 	char original[16]={0};prctl(PR_GET_NAME,original,0,0,0);
 	prctl(PR_SET_NAME,"lsm-attr-deny",0,0,0);
+	int fd;
 	size=sizeof(storage);
 	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==-EACCES,"LSM ABI: get veto reaches syscall");
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,context->len,0,0,0)==-EACCES,"LSM ABI: set veto reaches syscall");
