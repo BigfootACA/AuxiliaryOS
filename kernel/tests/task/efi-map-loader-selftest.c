@@ -166,7 +166,8 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 	static const unsigned int host_page_index[HOST_PAGES] = {0, 2, 4, 200, 300, 400};
 	uintn_t block=0,request=0;
 	uint64_t attribute;
-	size_t count, baseline = 0;
+	size_t count;
+	efi_domain_info before = {0}, after = {0};
 	bool allocated=false;
 	bool ready = false;
 	if(!domain||!read_map(domain,map,&count)||!offered_block(map,count,2,&block,&attribute)){
@@ -178,7 +179,9 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 	if (!check(host[0] && host[1] && host[2] && host[3] && host[4],
 		"the host takes pages 0, 2, 4, 200 and 300 of the block"))
 		goto done;
-	baseline = block_free_pages(block);
+	if (!check(!efi_domain_query(domain, &before),
+		"snapshot the loader's own bookkeeping before the host allocation"))
+		goto done;
 	host[HOST_PAGES - 1] = host_page(block + host_page_index[HOST_PAGES - 1] * PAGE_SIZE);
 	if (!check(host[HOST_PAGES - 1], "the host allocates a page after the baseline snapshot"))
 		goto done;
@@ -195,19 +198,24 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 	check(adopt_probe.probe&&use!=MM_PHYSICAL_FREE,what);
 	if(adopt_probe.probe&&use!=MM_PHYSICAL_FREE)mm_pinned_unref(adopt_probe.probe);
 	check(allocated,"the allocation succeeds from the request alone");
-	/* The claim was undone: only the request is held, everything else is back with the host. */
-	check(ready && baseline >= 4 && block_free_pages(block) == baseline - 4,
-		"the undone claim returned every other page exactly once");
+	bool bookkeeping = !efi_domain_query(domain, &after) &&
+		after.pages == before.pages + 4 &&
+		efi_domain_info_used_pages(&after) ==
+		efi_domain_info_used_pages(&before) + 4;
+	check(ready && allocated && bookkeeping,
+		"the undone claim left only the request in loader bookkeeping");
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
 done:
 	if(domain){
 		(void)efi_domain_destroy(domain);
+		if (ready) {
+			efi_domain_info dead = {0};
+
+			check(!efi_domain_query(domain, &dead) &&
+				efi_domain_info_used_pages(&dead) == 0,
+				"no request arena outlives its Runtime");
+		}
 		efi_domain_unref(domain);
-	}
-	/* Only the host's own pages are still out of the allocator. */
-	if (ready) {
-		check(block_free_pages(block) == baseline - 1,
-			"no page of the block outlives its Runtime");
 	}
 	for (unsigned int i = 0; i < HOST_PAGES; i++) {
 		if (host[i])
@@ -226,7 +234,8 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	mm_page_range *host = NULL, *after = NULL;
 	uintn_t block=0,request=0;
 	uint64_t attribute;
-	size_t count, baseline;
+	size_t count;
+	efi_domain_info before = {0}, current = {0};
 	bool allocated=false;
 	if(!read_map(domain,map,&count)||!offered_block(map,count,3,&block,&attribute)){
 		log_info("no fourth offered block for the bookkeeping failure case");
@@ -234,7 +243,11 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	}
 	host=host_page(block+2*PAGE_SIZE);
 	if(!check(host!=NULL,"the host takes a page of the block"))return;
-	baseline = block_free_pages(block);
+	if (!check(!efi_domain_query(domain, &before),
+		"snapshot the loader's own bookkeeping before the host allocation")) {
+		mm_page_range_unref(host);
+		return;
+	}
 	after = host_page(block + 300 * PAGE_SIZE);
 	if (!check(after != NULL, "the host allocates a page after the baseline snapshot")) {
 		mm_page_range_unref(host);
@@ -245,9 +258,21 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
 	efi_arena_claim_faults=0;
 	check(allocated,"the allocation succeeds when a run's bookkeeping cannot be had");
-	check(baseline >= 4 && block_free_pages(block) == baseline - 4,
-		"the failed claim left nothing taken but the request");
+	check(allocated && !efi_domain_query(domain, &current) &&
+		current.pages == before.pages + 4 &&
+		efi_domain_info_used_pages(&current) ==
+			efi_domain_info_used_pages(&before) + 4,
+		"the failed claim left only the request in loader bookkeeping");
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
+	if (allocated) {
+		efi_domain_info released = {0};
+
+		check(!efi_domain_query(domain, &released) &&
+			released.pages == current.pages &&
+			efi_domain_info_used_pages(&released) ==
+				efi_domain_info_used_pages(&before),
+			"FreePages released the request bookkeeping");
+	}
 	mm_page_range_unref(after);
 	mm_page_range_unref(host);
 }
