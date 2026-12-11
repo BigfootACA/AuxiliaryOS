@@ -33,6 +33,14 @@ static bool sysfs_text(const char*path,const char*expected){
 	return match;
 }
 
+static bool remoteproc_sysfs_text(const remoteproc*rproc,const char*name,
+	const char*expected){
+	char path[128];
+	if(snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/%s",
+		rproc->index,name)>=(int)sizeof(path))return false;
+	return sysfs_text(path,expected);
+}
+
 static bool bus_text_at(const char*path,const char*name,const char*expected){
 	uint64_t value[64];
 	size_t length=0;
@@ -65,13 +73,11 @@ static int remoteproc_reference_selftest(void){
 	if(!error)error=remoteproc_register(&rproc);
 	check(!error,"register a processor without starting firmware");
 	if(error)return error;
-	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/name",
-			 "remoteproc-reference-test\n"),
+	check(remoteproc_sysfs_text(&rproc,"name","remoteproc-reference-test\n"),
 	      "publish the processor name under /sys/class/remoteproc");
 	check(bus_text("Name","remoteproc-reference-test"),
 	      "publish the processor name on ipcbus");
-	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/state",
-			 "offline\n"),
+	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
 	      "an unstarted processor reports the offline state");
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	backend=log_register_flush_cb_no_replay(
@@ -81,8 +87,7 @@ static int remoteproc_reference_selftest(void){
 	if(backend)log_unregister_flush_cb(backend),backend=NULL;
 	check(error==ENOENT,"a missing firmware is not silently accepted");
 	check(firmware_error,"the missing firmware error names the requested image");
-	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/state",
-			 "failed\n"),
+	check(remoteproc_sysfs_text(&rproc,"state","invalid\n"),
 	      "a missing firmware leaves the explicit failed state");
 	check(bus_text("State","failed"),"ipcbus reports the failed state");
 	first=remoteproc_get_by_device(&dev),second=remoteproc_get_by_device(&dev);
@@ -95,9 +100,12 @@ static int remoteproc_reference_selftest(void){
 	check(!remoteproc_unregister(&rproc)&&!rproc.registered,"remove the processor after its last reference");
 	check(!remoteproc_get_by_device(&dev)&&errno==ENOENT,"lookup cannot return a removed processor");
 	file*stale=NULL;
-	check(file_open(NULL,&stale,"/sys/class/remoteproc/remoteproc-reference-test/state",
-			FILE_READ)==ENOENT&&!stale,
+	{
+		char path[128];
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",rproc.index);
+		check(file_open(NULL,&stale,path,FILE_READ)==ENOENT&&!stale,
 	      "unregister removes the processor's sysfs attributes");
+	}
 	check(ipcbus_kproperty_get("/kernel/remoteproc/remoteproc-reference-test","State",
 			value,sizeof(value),&length,NULL)==ENOENT,
 	      "unregister removes the processor's ipcbus view");

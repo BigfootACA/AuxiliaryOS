@@ -43,6 +43,12 @@ typedef enum remoteproc_crash_type{
 	REMOTEPROC_FATAL_ERROR,
 }remoteproc_crash_type;
 
+typedef enum remoteproc_coredump{
+	REMOTEPROC_COREDUMP_DISABLED,
+	REMOTEPROC_COREDUMP_ENABLED,
+	REMOTEPROC_COREDUMP_INLINE,
+}remoteproc_coredump;
+
 struct remoteproc_ops{
 	/* Optional partition lookup after the default firmware directories. */
 	int(*request_firmware)(remoteproc*rproc,const firmware**fw,const char*name);
@@ -64,6 +70,7 @@ struct remoteproc_subdev{
 struct remoteproc{
 	remoteproc*registry_next;
 	unsigned users;
+	unsigned index;
 	device*dev;
 	const remoteproc_ops*ops;
 	const char*name;
@@ -76,6 +83,7 @@ struct remoteproc{
 	 */
 	const char*firmware_fallback;
 	const char*firmware_fallback_name;
+	char*firmware_override;
 	void*private;
 	mutex operation_lock;
 	spinlock state_lock;
@@ -87,6 +95,8 @@ struct remoteproc{
 	unsigned crash_count;
 	int last_error;
 	bool auto_boot;
+	bool recovery_disabled;
+	remoteproc_coredump coredump;
 	bool registered;
 	bool removing;
 	list*subdevices;

@@ -28,6 +28,7 @@
 
 static spinlock registry_lock;
 static remoteproc*processors;
+static unsigned next_remoteproc_index;
 
 static void publish(remoteproc*rproc){
 	spinlock_lock(&registry_lock);
@@ -80,9 +81,21 @@ static const char*remoteproc_crash_name(remoteproc_crash_type type){
 struct remoteproc_sysfs{
 	sysfs_attribute name;
 	sysfs_attribute state;
+	sysfs_attribute firmware;
+	sysfs_attribute recovery;
+	sysfs_attribute coredump;
 };
 
 static const char*remoteproc_state_name(remoteproc_state state){
+	switch(state){
+		case REMOTEPROC_RUNNING:return "running";
+		case REMOTEPROC_CRASHED:return "crashed";
+		case REMOTEPROC_OFFLINE:return "offline";
+		default:return "invalid";
+	}
+}
+
+static const char*remoteproc_bus_state_name(remoteproc_state state){
 	switch(state){
 		case REMOTEPROC_LOADING:return "loading";
 		case REMOTEPROC_FAILED:return "failed";
@@ -90,6 +103,18 @@ static const char*remoteproc_state_name(remoteproc_state state){
 		case REMOTEPROC_CRASHED:return "crashed";
 		case REMOTEPROC_STOPPING:return "stopping";
 		default:return "offline";
+	}
+}
+
+static const char*remoteproc_firmware_name(remoteproc*rproc){
+	return rproc->firmware_override?:rproc->firmware_name;
+}
+
+static const char*remoteproc_coredump_name(remoteproc_coredump mode){
+	switch(mode){
+		case REMOTEPROC_COREDUMP_ENABLED:return "enabled";
+		case REMOTEPROC_COREDUMP_INLINE:return "inline";
+		default:return "disabled";
 	}
 }
 
@@ -106,7 +131,7 @@ static int remoteproc_bus_read_state(ipcbus_writer*w,
 	remoteproc*rproc=private;
 	(void)read;
 	if(!rproc)return EINVAL;
-	return ipcbus_write_string(w,remoteproc_state_name(remoteproc_get_state(rproc)));
+	return ipcbus_write_string(w,remoteproc_bus_state_name(remoteproc_get_state(rproc)));
 }
 
 static void remoteproc_bus_unregister(remoteproc*rproc){
@@ -164,6 +189,98 @@ static int remoteproc_sysfs_read_state(
 	);
 }
 
+static int remoteproc_sysfs_read_firmware(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	remoteproc*rproc=context;
+	if(!rproc)return EINVAL;
+	return remoteproc_sysfs_read_text(remoteproc_firmware_name(rproc),offset,out,size,done);
+}
+
+static int remoteproc_sysfs_read_recovery(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	remoteproc*rproc=context;
+	if(!rproc)return EINVAL;
+	return remoteproc_sysfs_read_text(rproc->recovery_disabled?"disabled":"enabled",
+		offset,out,size,done);
+}
+
+static int remoteproc_sysfs_read_coredump(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	remoteproc*rproc=context;
+	if(!rproc)return EINVAL;
+	return remoteproc_sysfs_read_text(remoteproc_coredump_name(rproc->coredump),
+		offset,out,size,done);
+}
+
+static int remoteproc_sysfs_write_text(const void*buffer,size_t size,
+	char*out,size_t capacity,size_t*length){
+	const char*input=buffer;
+	while(size&&input[size-1]=='\n')size--;
+	if(!size||size>=capacity)return EINVAL;
+	memcpy(out,input,size);out[size]=0;
+	if(length)*length=size;
+	return 0;
+}
+
+static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t size){
+	remoteproc*rproc=context;
+	char value[FILE_NAME_MAX];
+	char*copy;
+	int r;
+	if(!rproc)return EINVAL;
+	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE)return EBUSY;
+	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
+	if(strchr(value,'/'))return EINVAL;
+	if(!(copy=strdup(value)))return ENOMEM;
+	free(rproc->firmware_override);
+	rproc->firmware_override=copy;
+	return 0;
+}
+
+static int remoteproc_sysfs_write_state(void*context,const void*buffer,size_t size){
+	remoteproc*rproc=context;
+	char value[16];
+	int r;
+	if(!rproc)return EINVAL;
+	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
+	if(!strcmp(value,"start"))return remoteproc_boot(rproc);
+	if(!strcmp(value,"stop"))return remoteproc_shutdown(rproc);
+	return EINVAL;
+}
+
+static int remoteproc_sysfs_write_recovery(void*context,const void*buffer,size_t size){
+	remoteproc*rproc=context;
+	char value[16];
+	int r;
+	if(!rproc)return EINVAL;
+	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
+	if(!strcmp(value,"disabled")){rproc->recovery_disabled=true;return 0;}
+	if(strcmp(value,"enabled")&&strcmp(value,"recover"))return EINVAL;
+	if(!strcmp(value,"enabled"))rproc->recovery_disabled=false;
+	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+		if((r=remoteproc_shutdown(rproc))!=0)return r;
+		return remoteproc_boot(rproc);
+	}
+	return 0;
+}
+
+static int remoteproc_sysfs_write_coredump(void*context,const void*buffer,size_t size){
+	remoteproc*rproc=context;
+	char value[16];
+	int r;
+	if(!rproc)return EINVAL;
+	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED)return EBUSY;
+	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
+	if(!strcmp(value,"disabled"))rproc->coredump=REMOTEPROC_COREDUMP_DISABLED;
+	else if(!strcmp(value,"enabled"))rproc->coredump=REMOTEPROC_COREDUMP_ENABLED;
+	else if(!strcmp(value,"inline"))rproc->coredump=REMOTEPROC_COREDUMP_INLINE;
+	else return EINVAL;
+	return 0;
+}
+
 static int remoteproc_sysfs_size_name(void*context,size_t*size){
 	remoteproc*rproc=context;
 	if(!rproc||!size)return EINVAL;
@@ -178,24 +295,53 @@ static int remoteproc_sysfs_size_state(void*context,size_t*size){
 	return 0;
 }
 
+static int remoteproc_sysfs_size_firmware(void*context,size_t*size){
+	remoteproc*rproc=context;
+	if(!rproc||!size)return EINVAL;
+	*size=strlen(remoteproc_firmware_name(rproc))+1;
+	return 0;
+}
+
+static int remoteproc_sysfs_size_recovery(void*context,size_t*size){
+	remoteproc*rproc=context;
+	if(!rproc||!size)return EINVAL;
+	*size=strlen(rproc->recovery_disabled?"disabled":"enabled")+1;
+	return 0;
+}
+
+static int remoteproc_sysfs_size_coredump(void*context,size_t*size){
+	remoteproc*rproc=context;
+	if(!rproc||!size)return EINVAL;
+	*size=strlen(remoteproc_coredump_name(rproc->coredump))+1;
+	return 0;
+}
+
 static int remoteproc_sysfs_register(remoteproc*rproc){
 	static const char prefix[]="/class/remoteproc/";
-	size_t name_length=strlen(rproc->name);
 	remoteproc_sysfs*sysfs;
-	size_t base,name_size,state_size;
-	char*name_path,*state_path;
+	size_t base,name_size,state_size,firmware_size,recovery_size,coredump_size;
+	char*name_path,*state_path,*firmware_path,*recovery_path,*coredump_path;
 	int error;
-	if(name_length>=FILE_NAME_MAX)return ENAMETOOLONG;
-	if(strchr(rproc->name,'/'))return EINVAL;
-	base=sizeof(prefix)-1U+name_length;
+	base=sizeof(prefix)-1U+sizeof("remoteproc")-1U+10U;
 	name_size=base+sizeof("/name");
 	state_size=base+sizeof("/state");
-	if(name_size+state_size>FILE_PATH_MAX)return ENAMETOOLONG;
-	if(!(sysfs=zalloc(sizeof(*sysfs)+name_size+state_size)))return ENOMEM;
+	firmware_size=base+sizeof("/firmware");
+	recovery_size=base+sizeof("/recovery");
+	coredump_size=base+sizeof("/coredump");
+	if(name_size+state_size+firmware_size+recovery_size+coredump_size>FILE_PATH_MAX*5U)
+		return ENAMETOOLONG;
+	if(!(sysfs=zalloc(sizeof(*sysfs)+name_size+state_size+firmware_size+
+		recovery_size+coredump_size)))return ENOMEM;
 	name_path=(char*)(sysfs+1);
 	state_path=name_path+name_size;
-	(void)snprintf(name_path,name_size,"%s%s/name",prefix,rproc->name);
-	(void)snprintf(state_path,state_size,"%s%s/state",prefix,rproc->name);
+	firmware_path=state_path+state_size;
+	recovery_path=firmware_path+firmware_size;
+	coredump_path=recovery_path+recovery_size;
+	(void)snprintf(name_path,name_size,"%sremoteproc%u/name",prefix,rproc->index);
+	(void)snprintf(state_path,state_size,"%sremoteproc%u/state",prefix,rproc->index);
+	(void)snprintf(firmware_path,firmware_size,"%sremoteproc%u/firmware",prefix,rproc->index);
+	(void)snprintf(recovery_path,recovery_size,"%sremoteproc%u/recovery",prefix,rproc->index);
+	(void)snprintf(coredump_path,coredump_size,"%sremoteproc%u/coredump",prefix,rproc->index);
 	sysfs->name=(sysfs_attribute){
 		.path=name_path,.mode=0444,.context=rproc,
 		.read=remoteproc_sysfs_read_name,
@@ -206,13 +352,41 @@ static int remoteproc_sysfs_register(remoteproc*rproc){
 		.read=remoteproc_sysfs_read_state,
 		.get_size=remoteproc_sysfs_size_state,
 	};
+	sysfs->firmware=(sysfs_attribute){
+		.path=firmware_path,.mode=0644,.context=rproc,
+		.read=remoteproc_sysfs_read_firmware,
+		.get_size=remoteproc_sysfs_size_firmware,
+		.write=remoteproc_sysfs_write_firmware,
+	};
+	sysfs->recovery=(sysfs_attribute){
+		.path=recovery_path,.mode=0644,.context=rproc,
+		.read=remoteproc_sysfs_read_recovery,
+		.get_size=remoteproc_sysfs_size_recovery,
+		.write=remoteproc_sysfs_write_recovery,
+	};
+	sysfs->coredump=(sysfs_attribute){
+		.path=coredump_path,.mode=0644,.context=rproc,
+		.read=remoteproc_sysfs_read_coredump,
+		.get_size=remoteproc_sysfs_size_coredump,
+		.write=remoteproc_sysfs_write_coredump,
+	};
 	if((error=sysfs_register_attribute(&sysfs->name))!=0)goto fail;
 	if((error=sysfs_register_attribute(&sysfs->state))!=0){
 		(void)sysfs_unregister_attribute(&sysfs->name);
 		goto fail;
 	}
+	if((error=sysfs_register_attribute(&sysfs->firmware))!=0)goto fail_state;
+	if((error=sysfs_register_attribute(&sysfs->recovery))!=0)goto fail_firmware;
+	if((error=sysfs_register_attribute(&sysfs->coredump))!=0)goto fail_recovery;
 	rproc->sysfs=sysfs;
 	return 0;
+fail_recovery:
+	(void)sysfs_unregister_attribute(&sysfs->recovery);
+fail_firmware:
+	(void)sysfs_unregister_attribute(&sysfs->firmware);
+fail_state:
+	(void)sysfs_unregister_attribute(&sysfs->state);
+	(void)sysfs_unregister_attribute(&sysfs->name);
 fail:
 	free(sysfs);
 	return error;
@@ -222,6 +396,12 @@ static void remoteproc_sysfs_unregister(remoteproc*rproc){
 	remoteproc_sysfs*sysfs=rproc->sysfs;
 	if(!sysfs)return;
 	rproc->sysfs=NULL;
+	if(sysfs_unregister_attribute(&sysfs->coredump)!=0)
+		dev_warn(rproc->dev,"remoteproc %s sysfs coredump was not published",rproc->name);
+	if(sysfs_unregister_attribute(&sysfs->recovery)!=0)
+		dev_warn(rproc->dev,"remoteproc %s sysfs recovery was not published",rproc->name);
+	if(sysfs_unregister_attribute(&sysfs->firmware)!=0)
+		dev_warn(rproc->dev,"remoteproc %s sysfs firmware was not published",rproc->name);
 	if(sysfs_unregister_attribute(&sysfs->state)!=0)
 		dev_warn(rproc->dev,"remoteproc %s sysfs state was not published",rproc->name);
 	if(sysfs_unregister_attribute(&sysfs->name)!=0)
@@ -377,7 +557,7 @@ int remoteproc_boot(remoteproc*rproc){
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
 	device_trace_probe(rproc->dev,"remoteproc-firmware-request");
-	if((r=remoteproc_request_firmware(rproc,&fw,rproc->firmware_name,rproc->firmware_fallback_name))!=0){
+	if((r=remoteproc_request_firmware(rproc,&fw,remoteproc_firmware_name(rproc),rproc->firmware_fallback_name))!=0){
 		if(r==ENXIO||r==ENODEV||r==EPROBE_DEFER){
 			r=EPROBE_DEFER;
 			remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
@@ -385,7 +565,7 @@ int remoteproc_boot(remoteproc*rproc){
 		}
 		dev_error(
 			rproc->dev,"remoteproc %s missing firmware %s: %s",
-			rproc->name,rproc->firmware_name,strerror(r)
+			rproc->name,remoteproc_firmware_name(rproc),strerror(r)
 		);
 		goto failed;
 	}
@@ -517,7 +697,7 @@ static int remoteproc_autoboot(void*argument){
 		dev_error(
 			rproc->dev,
 			"remote processor %s firmware %s unavailable after storage probe",
-			rproc->name, rproc->firmware_name
+			rproc->name, remoteproc_firmware_name(rproc)
 		);
 	} else
 		dev_error(rproc->dev, "failed to boot remote processor %s: %s",
@@ -532,6 +712,9 @@ int remoteproc_register(remoteproc*rproc){
 	int r;
 	if(unlikely(!rproc||!rproc->dev||!rproc->ops))return EINVAL;
 	if(rproc->registered)return EEXIST;
+	rproc->index=__atomic_fetch_add(&next_remoteproc_index,1,__ATOMIC_RELAXED);
+	rproc->recovery_disabled=false;
+	rproc->coredump=REMOTEPROC_COREDUMP_ENABLED;
 	if((r=remoteproc_bus_register(rproc))!=0)return r;
 	if((r=remoteproc_sysfs_register(rproc))!=0){
 		remoteproc_bus_unregister(rproc);
@@ -596,6 +779,8 @@ int remoteproc_unregister(remoteproc*rproc){
 	if(!r){
 		remoteproc_sysfs_unregister(rproc);
 		remoteproc_bus_unregister(rproc);
+		free(rproc->firmware_override);
+		rproc->firmware_override=NULL;
 	}
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
