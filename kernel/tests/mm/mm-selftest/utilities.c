@@ -223,6 +223,40 @@ void test_phy_map_normalize(void){
 		check(batch_n==one_n,"folding a batch matches folding it one entry at a time");
 		check(one_overlap,"the batch case really does overlap already folded entries");
 	}
+	/*
+	 * A page-precise kexec hand-over: thousands of one-page ranges, more
+	 * than the 1024 a map used to hold, every neighbour of another type so
+	 * nothing may be folded away.
+	 */
+	{
+		const size_t many=3000;
+		memory_map*big=calloc(many,sizeof(*big));
+		size_t out=0;
+		bool ordered=true;
+		check(big!=NULL,"allocate a page-precise map");
+		if(big){
+			for(size_t k=0;k<many;k++)
+				mkent(&big[k],k&1?"r":"a",k&1?MEM_RESERVED:MEM_AVAILABLE,
+					0x80000000ULL+(uint64_t)(many-1-k)*0x1000,0x1000,rw);
+			out=mm_phy_map_normalize(big,many,many);
+			if(out!=many)ordered=false;
+			else for(size_t k=0;k<out;k++)
+				if(big[k].size!=0x1000||big[k].base!=0x80000000ULL+k*0x1000||
+					big[k].type!=((many-1-k)&1?MEM_RESERVED:MEM_AVAILABLE))ordered=false;
+			check(out==many&&ordered,"a map of 3000 one-page ranges normalizes whole and in order");
+			free(big);
+		}
+	}
+	/*
+	 * Two claims of the same strength on the same ground: the later entry
+	 * wins, whatever order the ranges open in. Here the later one opens first.
+	 */
+	mkent(&e[0],"early",MEM_FIRMWARE,0x3000,0x3000,rw);
+	mkent(&e[1],"late",MEM_FIRMWARE,0x2000,0x3000,rw);
+	n=run_norm(e,2,"equal claims stay normal");
+	check(n==2&&!strcmp(e[0].name,"late")&&e[0].base==0x2000&&e[0].size==0x3000&&
+		!strcmp(e[1].name,"early")&&e[1].base==0x5000&&e[1].size==0x1000,
+		"of two equal claims the later entry owns the overlap");
 }
 
 /*

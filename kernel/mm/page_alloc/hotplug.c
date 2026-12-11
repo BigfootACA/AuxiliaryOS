@@ -23,8 +23,9 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/core/log.h>
 
-/* a kexec's boot banks plus the ranges its hotplug list needs */
-#define MM_HOTPLUG_MAX_RANGES 2048U
+/* a kexec's boot banks plus the ranges its hotplug list needs: a
+ * page-precise /memory hand-over from Android is about 1500 of them */
+#define MM_HOTPLUG_MAX_RANGES 4096U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
 /*
  * Descriptors for about 7.5 GiB of hotplugged span: a kexec's hotplug list
