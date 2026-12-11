@@ -193,6 +193,17 @@ static int test_descriptors(void)
 		    !strstr(output, "hashtree x"))
 			rc = EIO;
 	}
+	if (!rc) {
+		descriptor[120] = 1;
+		rc = image_io(fd, 256, descriptor, sizeof(descriptor), 1);
+		if (!rc) {
+			rc = android_vbmeta(fd, AVB_INFO, 0, NULL, 0, NULL);
+			if (rc == EBADMSG)
+				rc = 0;
+			else if (!rc)
+				rc = EIO;
+		}
+	}
 	fclose(stream);
 	unlink("/tmp/android-images-hashtree-output");
 	close(fd);
