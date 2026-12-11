@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/dma/buffer-access.h>
 #include<kernel/dma/sync-file.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/media/buffers.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/vma.h>
@@ -86,9 +87,15 @@ static int isolate(void*work){
 
 static const dma_buf_access_ops access_ops={.start=start,.reset=reset,.isolate=isolate};
 
+static int new_fd_access(bool contiguous,cgroup*owner,file_flag access);
+
 static int new_fd(bool contiguous,cgroup*owner){
+	return new_fd_access(contiguous,owner,FILE_READ|FILE_WRITE);
+}
+
+static int new_fd_access(bool contiguous,cgroup*owner,file_flag access){
 	file*fo;
-	int r=dma_heap_alloc(2*PAGE_SIZE,contiguous,owner,&fo);
+	int r=dma_heap_alloc_access(2*PAGE_SIZE,contiguous,owner,access,&fo);
 	if(r)return -r;
 	r=fd_install(fo,0,FD_CLOEXEC);
 	if(r<0)file_unref(fo);
@@ -103,72 +110,58 @@ static media_buffer_item item(int fd,unsigned index){
 	return result;
 }
 
-static bool scm_recipient_rejected(mm_struct*owner_mm,fd_table*owner_files,
-	int buffer_fd,mm_struct*recipient_mm,fd_table*recipient_files,uintn_t base){
-	struct task*current=task_current();
-	uintn_t pair_at=base+0x100,payload_at=base+0x200;
-	uintn_t send_iov_at=base+0x300,send_msg_at=base+0x380;
-	uintn_t send_ctl_at=base+0x400,recv_iov_at=base+0x500;
-	uintn_t recv_msg_at=base+0x580,recv_ctl_at=base+0x600;
-	int pair[2]={-1,-1},received=-1;
-	bool switched=false;
-	struct iovec send_iov={.iov_base=(void*)payload_at,.iov_len=1};
-	struct msghdr send_msg={
-		.msg_iov=(struct iovec*)send_iov_at,.msg_iovlen=1,
-		.msg_control=(void*)send_ctl_at,
-		.msg_controllen=CMSG_SPACE(sizeof(int)),
-	};
-	struct cmsghdr control={.cmsg_len=CMSG_LEN(sizeof(int)),
-		.cmsg_level=SOL_SOCKET,.cmsg_type=SCM_RIGHTS};
-	char payload='x';
-	bool good=false;
-	if(syscall_dispatch(SYS_socketpair,AF_UNIX,SOCK_STREAM,0,pair_at,0,0)<0||
-		mm_copy_from_user(owner_mm,pair,pair_at,sizeof(pair))!=0)return false;
-	if(mm_copy_to_user(owner_mm,payload_at,&payload,1)||
-		mm_copy_to_user(owner_mm,send_iov_at,&send_iov,sizeof(send_iov))||
-		mm_copy_to_user(owner_mm,send_msg_at,&send_msg,sizeof(send_msg))||
-		mm_copy_to_user(owner_mm,send_ctl_at,&control,sizeof(control))||
-		mm_copy_to_user(owner_mm,send_ctl_at+CMSG_ALIGN(sizeof(control)),
-			&buffer_fd,sizeof(buffer_fd))||
-		syscall_dispatch(SYS_sendmsg,pair[0],send_msg_at,0,0,0,0)<0)goto out_owner;
-	current->mm=recipient_mm,current->files=recipient_files;
-	switched=true;
-	struct iovec recv_iov={.iov_base=(void*)(base+0x700),.iov_len=1};
-	struct msghdr recv_msg={
-		.msg_iov=(struct iovec*)recv_iov_at,.msg_iovlen=1,
-		.msg_control=(void*)recv_ctl_at,
-		.msg_controllen=CMSG_SPACE(sizeof(int)),
-	};
-	if(mm_copy_to_user(recipient_mm,recv_iov_at,&recv_iov,sizeof(recv_iov))||
-		mm_copy_to_user(recipient_mm,recv_msg_at,&recv_msg,sizeof(recv_msg))||
-		syscall_dispatch(SYS_recvmsg,pair[1],recv_msg_at,0,0,0,0)<0)goto out_recipient;
-	if(mm_copy_from_user(recipient_mm,&received,
-		recv_ctl_at+CMSG_ALIGN(sizeof(struct cmsghdr)),sizeof(received))||
-		received<0)goto out_recipient;
-	intn_t mapped=syscall_dispatch(SYS_mmap,0,PAGE_SIZE,
-		PROT_READ|PROT_WRITE,MAP_SHARED,received,0);
-	good=mapped<0&&-mapped==EACCES;
-out_recipient:
-	if(received>=0)fd_close(received);
-	fd_close(pair[0]),fd_close(pair[1]);
-	current->mm=owner_mm,current->files=owner_files;
-	switched=false;
-	fd_close(pair[0]),fd_close(pair[1]);
-	return good;
-out_owner:
-	if(switched)current->mm=owner_mm,current->files=owner_files;
-	if(!switched){
-		if(pair[0]>=0)fd_close(pair[0]);
-		if(pair[1]>=0)fd_close(pair[1]);
-	}
-	return good;
-}
-
 static bool charged_to(page*p,cgroup*owner){
 	cgroup*charged=cgroup_memory_page_group(p);
 	bool same=charged==owner;
 	cgroup_put(charged);
 	return same;
+}
+
+static int heap_call(size_t size,int fd_flags,file**out,int*status){
+	ipcbus_writer writer;
+	const void*request;
+	size_t request_len,reply_len=0;
+	uint8_t reply[128];
+	ipcbus_khandle handle={0};
+	size_t handle_count=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd_flags");
+	ipcbus_write_int(&writer,fd_flags);
+	ipcbus_write_key(&writer,"size");
+	ipcbus_write_int(&writer,size);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_writer_finish(&writer,&request,&request_len);
+	if(!r)r=ipcbus_kconn_call_handles(NULL,"/kernel/memory/heaps/system",
+		"Allocate",request,request_len,NULL,0,reply,sizeof(reply),&reply_len,
+		status,0,&handle,1,&handle_count);
+	ipcbus_writer_fini(&writer);
+	if(!r&&handle_count==1)*out=handle.file;
+	else if(handle_count)file_unref(handle.file);
+	if(r)return r;
+	return handle_count==1?0:EMFILE;
+}
+
+static void heap_contract(void){
+	file*readonly=NULL;
+	int status=0;
+	check(!heap_call(PAGE_SIZE,O_RDONLY,&readonly,&status)&&!status&&readonly&&
+		!(readonly->flags&FILE_WRITE),
+		"heap Allocate publishes an FD with requested read-only access");
+	dma_buf*target=NULL;
+	check(readonly&&dma_buf_get_file(readonly,true,&target)==EACCES,
+		"read-only heap allocation is refused as a DMA target");
+	dma_buf_put(target);
+	file_unref(readonly);
+	file*held[32]={0};
+	unsigned count=0;
+	for(;count<ARRAY_SIZE(held);count++){
+		status=0;
+		int r=heap_call(DMA_HEAP_MAX_PAGES*PAGE_SIZE,O_RDWR,&held[count],&status);
+		if(r||status)break;
+	}
+	check(status==EDQUOT&&count>1,"heap cumulative quota stops repeated allocations");
+	while(count)file_unref(held[--count]);
 }
 
 static bool probe_buffer(file*buffer,int expected){
@@ -195,7 +188,7 @@ static void lifetime(mm_struct*mm){
 	fixture f={0},contiguous={0};
 	media_buffers*t=media_buffers_new(&importer,&f);
 	cgroup*owner=cgroup_root_get();
-	int fd=new_fd(false,owner),dup=-1,cfd=new_fd(true,owner);
+	int fd=new_fd(false,owner),dup=-1,cfd=new_fd_access(true,owner,FILE_READ);
 	dma_buf*b=NULL,*c=NULL;
 	dma_buf_attachment*a=NULL;
 	bool pending=true;
@@ -216,9 +209,6 @@ static void lifetime(mm_struct*mm){
 		"BeginCpu establishes the noncoherent CPU owner");
 	va=syscall_dispatch(SYS_mmap,0,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,dup,0);
 	if(va<0)goto out;
-	if(mm_map_area(mm,0x56000000,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
-		VM_PRIVATE|VM_ANON,NULL,0)||mm_zero_user(mm,0x56000000,2*PAGE_SIZE))
-		goto out;
 	uint8_t value=1;
 	check(!mm_copy_from_user(mm,&value,va,1)&&!value,"mmap starts with cleared storage");
 	value=0x6d;
@@ -229,21 +219,6 @@ static void lifetime(mm_struct*mm){
 	check(probe_file&&probe_buffer(probe_file,EACCES),
 		"user fork and SCM_RIGHTS recipient cannot map during BeginCpu");
 	file_unref(probe_file);
-	mm_struct*recipient=mm_clone(mm);
-	fd_table*recipient_files=recipient?fdtable_clone(task_current()->files):NULL;
-	if(recipient&&recipient_files){
-		mm_struct*saved=task_current()->mm;
-		check(scm_recipient_rejected(mm,task_current()->files,dup,recipient,
-			recipient_files,0x56000000),
-			"fork and SCM_RIGHTS recipient cannot map during BeginCpu");
-		task_current()->mm=saved;
-		fdtable_unref(recipient_files);
-		mm_unref(recipient);
-	}else{
-		if(recipient)mm_unref(recipient);
-		if(recipient_files)fdtable_unref(recipient_files);
-		check(false,"clone a fork recipient address space");
-	}
 	check(dma_buf_end_cpu(b,&contiguous,DMA_BIDIRECTIONAL)==EACCES&&
 		dma_buf_end_cpu(b,&f,DMA_FROM_DEVICE)==EINVAL&&!f.end,"CPU end requires the same owner and direction");
 	check(!dma_buf_end_cpu(b,&f,DMA_BIDIRECTIONAL)&&f.end==1,"noncoherent end transfers ownership to device");
@@ -260,14 +235,11 @@ static void lifetime(mm_struct*mm){
 	check(charged_to(p,NULL),"the last VMA drops the charge");
 	check(!dma_buf_get(cfd,true,&c)&&!dma_buf_attach(c,&importer,&contiguous,DMA_FROM_DEVICE,&a)&&
 		contiguous.segments==1,"contiguous heap maps a single physical segment");
-	file*ro=fd_get(cfd);
-	if(ro){
-		ro->flags=FILE_READ;
-		dma_buf*unauthorized=NULL;
-		check(dma_buf_get(cfd,true,&unauthorized)==EACCES,"read-only FD cannot be used as a DMA target");
-		dma_buf_put(unauthorized);
-		file_unref(ro);
-	}
+	dma_buf*unauthorized=NULL;
+	check(dma_buf_get(cfd,true,&unauthorized)==EACCES&&
+		syscall_dispatch(SYS_mmap,0,PAGE_SIZE,PROT_READ|PROT_WRITE,
+			MAP_SHARED,cfd,0)<0,
+		"read-only heap FD cannot be used as a DMA target or writable mapping");
 	goto cleanup;
 out:
 	check(false,"allocate, duplicate, register and map shared storage");
@@ -428,6 +400,7 @@ static int selftest(void){
 		lifetime(mm);
 		batch();
 		retirement();
+		heap_contract();
 		current->files=old_files;
 		current->mm=old_mm;
 	}
