@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&intc>;
+	intc: interrupt-controller {
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+	};
+
+	isp@1000 {
+		compatible = "qcom,sm8750-camss";
+		reg-names = "csiphy5", "csid2", "csid_lite1", "vfe_lite0";
+		reg = <0x1000 0x100>, <0x2000 0x200>, <0x3000 0x300>, <0x4000 0x400>;
+		interrupt-names = "vfe_lite0", "csid_lite1", "csid2", "csiphy5";
+		interrupts = <10>, <20>, <30>, <40>;
+	};
+
+	isp@5000 {
+		compatible = "qcom,sdm845-camss";
+		reg-names = "csid2", "vfe_lite";
+		reg = <0x5000 0x500>, <0x6000 0x600>;
+		interrupt-names = "vfe_lite", "csid2";
+		interrupts = <50>, <60>;
+	};
+
+	isp@6000 {
+		compatible = "qcom,vfe-lite170";
+		cell-index = <2>;
+		reg-names = "ife-lite";
+		reg = <0x6000 0x600>;
+		interrupt-names = "ife-lite";
+		interrupts = <50>;
+	};
+
+	phy@7000 {
+		compatible = "qcom,csiphy-v1.0", "qcom,csiphy";
+		cell-index = <0>;
+		reg-names = "csiphy";
+		reg = <0x7000 0x700>;
+		interrupt-names = "csiphy";
+		interrupts = <70>;
+	};
+
+	csid@8000 {
+		compatible = "qcom,csid170";
+		cell-index = <0>;
+		reg-names = "csid";
+		reg = <0x8000 0x800>;
+		interrupt-names = "csid";
+		interrupts = <80>;
+	};
+
+	csid@9000 {
+		compatible = "qcom,csid-lite170";
+		cell-index = <2>;
+		reg-names = "csid-lite";
+		reg = <0x9000 0x900>;
+		interrupt-names = "csid-lite";
+		interrupts = <90>;
+	};
+
+	isp@a000 {
+		compatible = "qcom,vfe170";
+		cell-index = <1>;
+		reg-names = "ife";
+		reg = <0xa000 0xa00>;
+		interrupt-names = "ife";
+		interrupts = <100>;
+	};
+};

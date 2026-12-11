@@ -206,6 +206,14 @@ config VIDEO_QCOM_VCODEC
 	  query for the Qualcomm video accelerator. Supported protocols are
 	  Venus HFI 4xx and Iris HFI gen2. This interface does not provide
 	  hardware video playback or recording.
+config VIDEO_QCOM_CAMSS
+	bool "Qualcomm camera subsystem resource discovery"
+	default y if FULL
+	help
+	  Decode the named register windows and interrupt indices used by
+	  camera receiver, decoder and front-end blocks. Both aggregate
+	  camera subsystem nodes and separate engine nodes can describe
+	  the resources. This does not power up sensors or enable capture.
 config IPACK_TPCI200
 	bool "TPCI200 and IPOctal"
 	default y if FULL
