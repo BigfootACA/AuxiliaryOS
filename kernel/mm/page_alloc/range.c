@@ -133,6 +133,127 @@ static void acquire_range(uintn_t first,size_t pages){
 	mm_inventory_write_end();
 }
 
+static void mark_quarantine_locked(uintn_t first,size_t pages){
+	spinlock_lock(&refcount_lock);
+	for(size_t index=0;index<pages;index++){
+		page*p=mm_pfn_to_page_any(first+index);
+		bool uncached=p->flags&PAGE_FLAG_UNCACHED;
+		p->flags=PAGE_FLAG_HEAD|PAGE_FLAG_RANGE|PAGE_FLAG_QUARANTINE|
+			(uncached?PAGE_FLAG_UNCACHED:0);
+		p->refcount=1;
+		p->order=0;
+		p->cache=NULL;
+		p->freelist=NULL;
+		p->owner_mm=NULL;
+		p->owner_va=0;
+		p->user_mappings=p->user_executable_mappings=p->kernel_executable_mappings=0;
+	}
+	spinlock_unlock(&refcount_lock);
+}
+
+/* Remove every currently free page in a window, including pages below the watermark. */
+static size_t quarantine_range_locked(uintn_t first,size_t pages){
+	uintn_t end=first+pages,cursor=first;
+	size_t quarantined=0;
+	mm_inventory_write_begin();
+	while(cursor<end){
+		page*head=free_head(cursor);
+		uintn_t next,block_end;
+		mm_zone*zone;
+		if(!head){
+			cursor++;
+			continue;
+		}
+		block_end=head->pfn+(UL(1)<<head->order);
+		next=MIN(end,block_end);
+		zone=mm_zone_for_page(head);
+		spinlock_lock(&zone->lock);
+		list_queue_remove(&zone->free_area[head->order],&head->node);
+		spinlock_unlock(&zone->lock);
+		zone->free_pages-=next-cursor;
+		if(head->pfn<cursor)return_unused(head->pfn,cursor-head->pfn);
+		mark_quarantine_locked(cursor,next-cursor);
+		if(block_end>next)return_unused(next,block_end-next);
+		quarantined+=next-cursor;
+		cursor=next;
+	}
+	free_pages_count-=quarantined;
+	mm_inventory_write_end();
+	return quarantined;
+}
+
+size_t mm_page_range_quarantine(uintn_t start,size_t pages){
+	uintn_t first;
+	uintn_t flags;
+	if(!pages||start%PAGE_SIZE||pages>UINTN_MAX/PAGE_SIZE||
+		start>UINTN_MAX-pages*PAGE_SIZE){
+		SETERR(EINVAL);
+		return 0;
+	}
+	first=start>>PAGE_SIZE_BITS;
+	flags=spinlock_lock_irqsave(&page_lock);
+	size_t quarantined=quarantine_range_locked(first,pages);
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	return quarantined;
+}
+
+static bool quarantine_page_locked(page*p){
+	return p&&(p->flags&PAGE_FLAG_QUARANTINE)&&p->refcount==1&&
+		!p->user_mappings&&!p->owner_mm;
+}
+
+size_t mm_page_range_release_quarantine(uintn_t start,size_t pages){
+	uintn_t first,end,cursor;
+	uintn_t flags;
+	size_t released=0;
+	if(!pages||start%PAGE_SIZE||pages>UINTN_MAX/PAGE_SIZE||
+		start>UINTN_MAX-pages*PAGE_SIZE){
+		SETERR(EINVAL);
+		return 0;
+	}
+	first=start>>PAGE_SIZE_BITS;
+	end=first+pages;
+	flags=spinlock_lock_irqsave(&page_lock);
+	mm_inventory_write_begin();
+	for(cursor=first;cursor<end;){
+		page*p=mm_pfn_to_page_any(cursor);
+		uintn_t run_start;
+		size_t run,remaining;
+		if(!quarantine_page_locked(p)){
+			cursor++;
+			continue;
+		}
+		run_start=cursor;
+		while(cursor<end&&quarantine_page_locked(mm_pfn_to_page_any(cursor)))cursor++;
+		run=cursor-run_start;
+		remaining=run;
+		while(remaining){
+			unsigned order=chunk_order(run_start,remaining);
+			page*head=mm_pfn_to_page_any(run_start);
+			mm_page_free_block_locked(head,order);
+			mm_zone_for_page(head)->free_pages+=UL(1)<<order;
+			free_pages_count+=UL(1)<<order;
+			run_start+=UL(1)<<order;
+			remaining-=UL(1)<<order;
+			released+=UL(1)<<order;
+		}
+	}
+	mm_inventory_write_end();
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	return released;
+}
+
+bool mm_page_range_is_quarantined(uintn_t phys){
+	page*p;
+	uintn_t flags;
+	if(phys%PAGE_SIZE)return false;
+	flags=spinlock_lock_irqsave(&page_lock);
+	p=mm_pfn_to_page_any(phys>>PAGE_SIZE_BITS);
+	bool quarantined=p&&(p->flags&PAGE_FLAG_QUARANTINE);
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	return quarantined;
+}
+
 static void release_range(uintn_t first,size_t pages){
 	struct page_fault_report report={0};
 	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);

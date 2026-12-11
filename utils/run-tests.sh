@@ -278,6 +278,7 @@ VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
+fmreclaim-smp1
 kexec-unusable-smp1 kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
@@ -385,6 +386,7 @@ case_groups(){
 		arm64-register-*)printf '%s\n' arm64-register;;
 		nomap-smp*|nomap)printf '%s\n' nomap;;
 		kexec-unusable-*|kexec-unusable)printf '%s\n' kexec-unusable;;
+		fmreclaim-smp1)printf '%s\n' fmreclaim;;
 		fork-stress)printf '%s\n' fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4|gunyah-smp4)
 			printf '%s\n' gunyah;;
@@ -537,6 +539,7 @@ VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
 
 VALID_GROUPS="$VALID_GROUPS kexec-unusable"
+VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
@@ -3890,6 +3893,7 @@ for cpus in 1 4;do
 		"loglevel=6 nomap_fixture driver_selftest=fdt-reserved kernel_only_test"
 done
 # A kexec handover from a fragmented system (utils/kexec-unusable-fixture.py).
+queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_only_test"
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 flush_cases
 run_klog_persist_cases
@@ -3902,6 +3906,11 @@ done
 expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
 	'boot page table pool: [0-9]* bytes for [0-9]* bytes of RAM in [0-9]* pieces' \
 	"a fragmented handover's page tables come in pieces"
+expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
+	'fmreclaim probe: [1-9][0-9]* passed, 0 failed' \
+	"the production fmreclaim handoff fixtures pass"
+expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
+	'kernel-only tests finished, powering off' "fmreclaim tests reach orderly shutdown"
 expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
 	'page metadata: [0-9]* bytes in [0-9]* pieces' \
 	"a fragmented handover's page array comes in pieces"

@@ -20,6 +20,7 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/unusable.h>
+#include<string.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<mmu.h>
@@ -188,7 +189,15 @@ int mm_map_virt_to_phy(
 	 * they are not RAM owned by the old system, and the early serial device
 	 * must remain mappable so the fatal handover error can be reported.
 	 */
-	if((mm_unusable_active()||type!=MEM_MMIO)&&mm_range_marked(phys,len)){
+	bool reclaim=false;
+	if(type==MEM_RESERVED){
+		memory_map item;
+		uint64_t end=phys+len;
+		if(end>=phys&&mm_lookup_phy_map_item(&item,phys)&&item.type==MEM_RESERVED&&
+			!strcmp(item.name,"fmreclaim")&&phys>=item.base&&end<=item.base+item.size)
+			reclaim=true;
+	}
+	if(!reclaim&&(mm_unusable_active()||type!=MEM_MMIO)&&mm_range_marked(phys,len)){
 		log_warn("not mapping 0x%"FMT_HN"+0x%zx: it holds memory the old system kept",phys,len);
 		RET(EACCES);
 	}

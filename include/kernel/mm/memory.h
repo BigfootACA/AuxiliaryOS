@@ -9,6 +9,7 @@ typedef struct memory_map memory_map;
 typedef struct memory_map_bits memory_map_bits;
 typedef union memory_map_flags memory_map_flags;
 typedef struct efi_boot_mem_map efi_boot_mem_map;
+typedef struct mm_fmreclaim_range mm_fmreclaim_range;
 #endif
 
 #define MIN_MEMORY SIZE_2MB
@@ -116,6 +117,15 @@ static_assert(sizeof(memory_map)==64,"memory_map size mismatch");
 #define HAVE_memory_map
 #endif
 
+#if defined(HAVE_size_t)&&defined(HAVE_uintn_t)&&!defined(_ASM_FILE)
+/* Metadata coverage for ranges held in the fmreclaim reservation. */
+struct mm_fmreclaim_range{
+	uintn_t base;
+	size_t size;
+};
+#define HAVE_mm_fmreclaim_range
+#endif
+
 #if !defined(_ASM_FILE)
 #if defined(HAVE_bool)
 #if defined(HAVE_mem_type)&&defined(HAVE_size_t)
@@ -163,10 +173,18 @@ extern size_t mm_phy_map_room(void);
 extern bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation);
 // take a reservation back out of the map, for the caller to add as RAM
 extern int mm_phy_release_reserved(uintn_t base,size_t len,const char*name);
+/* Change one complete named reservation to RAM in one physical-map update. */
+extern int mm_phy_promote_reserved(
+	uintn_t base,size_t len,const char*name,mem_type type,uint32_t flags
+);
 extern int mm_check_boot_initrd(uint64_t base,size_t len);
 extern bool mm_phy_range_nomap(uint64_t base,size_t len);
 extern bool mm_fdt_range_nomap(uint64_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
+/* kexec hand-over reclaim: end of mm_phy_init(), right after mm_mem_init() */
+extern void mm_fmreclaim_early(void);
+extern void mm_fmreclaim_hold(void);
+extern size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);

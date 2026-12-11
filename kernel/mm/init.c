@@ -18,9 +18,19 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
 
+/* kexec hand-over reclaim (arm64 fmreclaim.c); nothing elsewhere. */
+weak_func void mm_fmreclaim_early(void){}
+weak_func void mm_fmreclaim_hold(void){}
+weak_func size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap){
+	(void)ranges;
+	(void)cap;
+	return 0;
+}
+
 void mm_init(void){
 	mm_phy_init();
 	mm_mem_init();
+	mm_fmreclaim_hold();
 }
 
 weak_func bool mm_arch_exec_implies_read(void)

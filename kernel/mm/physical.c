@@ -57,6 +57,7 @@
  */
 static memory_map phy_map[MEM_MAP_MAX];
 static size_t phy_map_count=0;
+static memory_map promote_map[MEM_MAP_MAX];
 /*
  * Raw entries are appended and normalized once instead of after every
  * single append. A firmware device tree easily contributes a hundred
@@ -843,6 +844,95 @@ int mm_phy_release_reserved(uintn_t base,size_t len,const char*name){
 	RET(r);
 }
 
+/* Promote a complete named reservation without exposing a hole in the map. */
+int mm_phy_promote_reserved(
+	uintn_t base,size_t len,const char*name,mem_type type,uint32_t flags
+){
+	uint64_t end,covered=0;
+	size_t needed=0,out=0,overlaps=0;
+	int r=0;
+	memory_map incoming={.base=base,.size=len,.type=type,.flags={.num=flags}};
+	strlcpy(incoming.name,name?:"",sizeof(incoming.name));
+	if(unlikely(!name||!len||base%PAGE_SIZE||len%PAGE_SIZE||
+		base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))RET(EINVAL);
+	if(unlikely(type!=MEM_HEAP&&type!=MEM_AVAILABLE))RET(EINVAL);
+	end=(uint64_t)base+len;
+	if(type==MEM_HEAP){
+		mutex_lock_uninterruptible(&ram_registration_lock);
+		FOREACH_INITDATA(INITDATA_MM_MAP_RESERVER,entry){
+			mm_map_reserver reserve=entry.data->value;
+			int prepared=reserve?reserve(&incoming):EINVAL;
+			if(prepared&&!r)r=prepared;
+		}
+		mutex_unlock(&ram_registration_lock);
+		if(r)RET(r);
+	}
+	spinlock_lock(&map_lock);
+	mm_inventory_write_begin();
+	normalize_if_dirty_locked();
+	for(size_t i=0;i<phy_map_count;i++){
+		memory_map*item=&phy_map[i];
+		uint64_t start=item->base,stop=start+item->size;
+		if(stop<=base||start>=end)continue;
+		if(item->type!=MEM_RESERVED||item->flags.bits.nomap||
+			strncmp(item->name,name,sizeof(item->name))){
+			r=EBUSY;
+			break;
+		}
+		overlaps++;
+		covered+=MIN(stop,end)-MAX(start,(uint64_t)base);
+		needed+=(start<base)+(stop>end)+1U;
+	}
+	if(!r&&covered!=len)r=EBUSY;
+	if(!r&&phy_map_count-overlaps+needed>MEM_MAP_MAX)r=ENOSPC;
+	for(size_t i=0,n=phy_map_count;!r&&i<n;i++){
+		memory_map item=phy_map[i];
+		uint64_t start=item.base,stop=start+item.size;
+		if(stop<=base||start>=end){
+			promote_map[out++]=item;
+			continue;
+		}
+		if(start<base){
+			item.size=base-start;
+			promote_map[out++]=item;
+		}
+		item.base=MAX(start,(uint64_t)base);
+		item.size=MIN(stop,end)-item.base;
+		item.type=type;
+		item.flags.num=flags;
+		strlcpy(item.name,name,sizeof(item.name));
+		promote_map[out++]=item;
+		if(stop>end){
+			item=phy_map[i];
+			item.base=end;
+			item.size=stop-end;
+			promote_map[out++]=item;
+		}
+	}
+	if(!r){
+		memcpy(phy_map,promote_map,out*sizeof(*phy_map));
+		phy_map_count=out;
+		normalize_locked();
+		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
+		__atomic_add_fetch(&phy_reservation_generation,1,__ATOMIC_SEQ_CST);
+	}
+	mm_inventory_write_end();
+	spinlock_unlock(&map_lock);
+	if(!r&&mem_map_initialized){
+		memory_map mapped;
+		for(size_t i=0;mm_get_phy_map_item(&mapped,MEM_UNKNOWN,i);i++){
+			uint64_t start=MAX(mapped.base,(uint64_t)base);
+			uint64_t stop=MIN(mapped.base+mapped.size,end);
+			if(start<stop){
+				mapped.base=start;
+				mapped.size=stop-start;
+				mm_mmu_update(&mapped);
+			}
+		}
+	}
+	RET(r);
+}
+
 bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation){
 	bool mmio=true;
 	spinlock_lock(&map_lock);
@@ -1096,6 +1186,8 @@ void mm_phy_init_post_uefi(void){
 	mm_reserve_boot_initrd();
 	mm_fdt_alloc_reserved_memory();
 	ramoops_reserve_live();
+	/* kexec hand-over: probe the pages the previous OS kept out (every reservation is in by now) */
+	mm_fmreclaim_early();
 }
 
 void mm_phy_init(void){

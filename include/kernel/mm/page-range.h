@@ -6,9 +6,12 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 
 /* An opaque range token owns these pages; ordinary free_pages must reject it. */
 #define PAGE_FLAG_RANGE BIT(5)
+/* A failed exact claim keeps currently free pages out until their owner is checked. */
+#define PAGE_FLAG_QUARANTINE BIT(10)
 
 typedef struct mm_page_range mm_page_range;
 
@@ -31,6 +34,11 @@ typedef struct mm_page_range_request{
  * aligned minimum. Only currently free managed RAM can be acquired; no page
  * migration, reclaim, OOM victim or minimum-reserve consumption is implicit. */
 extern mm_page_range*mm_page_range_alloc(const mm_page_range_request*request);
+/* Remove currently free pages from a window without consuming the watermark. */
+extern size_t mm_page_range_quarantine(uintn_t start,size_t pages);
+/* Return quarantined pages in a window; other allocated pages are untouched. */
+extern size_t mm_page_range_release_quarantine(uintn_t start,size_t pages);
+extern bool mm_page_range_is_quarantined(uintn_t phys);
 /* Explicit EXACT-only compaction: preserves movable private user mappings
  * before claiming their former physical pages. Kernel/pinned pages stay busy. */
 extern mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request);

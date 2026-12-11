@@ -9,6 +9,7 @@
  */
 
 #define TAG "mmu"
+#include<string.h>
 #include"mmu-private.h"
 #include"bbm-events.h"
 #include<arch/arm64/mmu-upper.h>
@@ -155,6 +156,10 @@ static void mmu_update_part(memory_map*item){
  */
 void mm_mmu_update(memory_map*item){
 	if(unlikely(!item))return;
+	if(item->type==MEM_RESERVED&&!strcmp(item->name,"fmreclaim")){
+		mmu_update_part(item);
+		return;
+	}
 	if(item->flags.bits.nomap||!mm_unusable_active()){
 		mmu_update_part(item);
 		return;
@@ -500,6 +505,10 @@ void arm64_mmu_fill_block_flags(
 		case MAIR_INDEX_WRITE_THROUGH:
 			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;
 	}
+	if((type==MEM_FIRMWARE&&(flags.bits.uncached||flags.bits.unbuffered))||
+		(type==MEM_RESERVED&&flags.bits.uncached))
+		PANIC_IF(tmp.block.mair_index!=MAIR_INDEX_NON_CACHE,
+			"uncached memory did not select the Normal non-cacheable MAIR index");
 	tmp.block.non_secure=flags.bits.nonsecure;
 	tmp.block.shareable=!flags.bits.nonshare;
 	tmp.block.shareable_inner=tmp.block.shareable;
