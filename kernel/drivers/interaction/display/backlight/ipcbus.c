@@ -92,7 +92,13 @@ static int bl_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"name");
 	ipcbus_write_string(w,object->backlight->name);
-	ipcbus_write_key(w,"type");ipcbus_write_string(w,"raw");
+	ipcbus_write_key(w,"type");
+	switch(object->backlight->type){
+		case BACKLIGHT_RAW:ipcbus_write_string(w,"raw");break;
+		case BACKLIGHT_PLATFORM:ipcbus_write_string(w,"platform");break;
+		case BACKLIGHT_FIRMWARE:ipcbus_write_string(w,"firmware");break;
+		default:ipcbus_write_null(w);break;
+	}
 	ipcbus_write_key(w,"max_brightness");
 	ipcbus_write_int(w,object->backlight->max_brightness);
 	ipcbus_write_map_end(w);

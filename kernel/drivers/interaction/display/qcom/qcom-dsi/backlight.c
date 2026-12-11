@@ -91,7 +91,8 @@ int dsi_downstream_backlight_init(qcom_dsi*d){
 	if(!maximum||maximum>UINT16_MAX||!d->bl_max||d->bl_max>UINT16_MAX||d->bl_min>d->bl_max)return ERANGE;
 	if(!d->bl_dcs&&(r=dsi_backlight_wled(d))!=0)return r;
 	d->backlight=(backlight_device){
-		.name=d->dev->id,.dev=d->dev,.ops=&dsi_backlight_ops,.private=d,
+		.name=d->dev->id,.dev=d->dev,.ops=&dsi_backlight_ops,
+		.type=BACKLIGHT_RAW,.private=d,
 		.brightness=maximum/2U,.max_brightness=maximum,
 	};
 	r=backlight_device_register(&d->backlight);

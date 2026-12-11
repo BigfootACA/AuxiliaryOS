@@ -55,7 +55,8 @@ static const backlight_ops mock_ops={.set_brightness=mock_set,
 
 static device mock_device={.id="ipcbus-test-backlight"};
 static backlight_device mock={.name="ipcbus-test",
-	.dev=&mock_device,.ops=&mock_ops,.brightness=40,.max_brightness=100};
+	.dev=&mock_device,.ops=&mock_ops,.type=BACKLIGHT_PLATFORM,
+	.brightness=40,.max_brightness=100};
 
 static int write_brightness(const char*path,int64_t value){
 	ipcbus_writer w;
@@ -125,6 +126,8 @@ static int backlight_selftest(void){
 	if(!check(!get(path,"Info",&value),"read backlight Info"))goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"max_brightness"),
 		&number)&&number==100,"Info reports the maximum step");
+	check(!strcmp(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL),"platform"),
+		"Info reports the provider backlight type");
 	if(!check(!get(path,"Brightness",&value),"read backlight Brightness"))
 		goto out;
 	check(ipcbus_view_int(value,&number)&&number==40,
@@ -155,6 +158,10 @@ static int backlight_selftest(void){
 		"read the sysfs brightness view");
 	text[done]=0;
 	check(strtoul(text,NULL,10)==70,"sysfs reports the same brightness");
+	if(file){file_unref(file);file=NULL;}
+	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/type",
+		FILE_READ)&&!file_read(file,text,sizeof(text)-1,&done)&&
+		!strcmp(text,"platform\n"),"sysfs reports the provider backlight type");
 	if(file){file_unref(file);file=NULL;}
 	check(!backlight_device_unregister(&mock),
 		"unregister the synthetic backlight");

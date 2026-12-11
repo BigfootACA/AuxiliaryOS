@@ -183,6 +183,7 @@ static int wled_probe(device*dev){
 		.name=wled->name,
 		.dev=dev,
 		.ops=&wled_backlight_ops,
+		.type=BACKLIGHT_RAW,
 		.private=wled,
 		.brightness=value,
 		.max_brightness=wled->max_brightness,

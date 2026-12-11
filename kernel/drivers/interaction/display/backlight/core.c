@@ -63,8 +63,15 @@ static int backlight_sysfs_render_held(
 	char*buffer;
 	int r,used;
 	if(file->kind==BACKLIGHT_SYSFS_TYPE){
-		if(!(buffer=malloc(4)))return ENOMEM;
-		memcpy(buffer,"raw\n",4),used=4;
+		const char*type;
+		switch(file->backlight->type){
+			case BACKLIGHT_RAW:type="raw";break;
+			case BACKLIGHT_PLATFORM:type="platform";break;
+			case BACKLIGHT_FIRMWARE:type="firmware";break;
+			default:return EINVAL;
+		}
+		if(!(buffer=malloc(strlen(type)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(type)+2,"%s\n",type);
 		goto done;
 	}
 	if(file->kind==BACKLIGHT_SYSFS_MAX)value=file->backlight->max_brightness;

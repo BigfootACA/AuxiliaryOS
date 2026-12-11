@@ -352,6 +352,7 @@ static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
 		.name=aw->name,
 		.dev=&aw->dev,
 		.ops=&aw99706_bl_ops,
+		.type=BACKLIGHT_RAW,
 		.private=aw,
 		.brightness=brightness,
 		.max_brightness=max_brightness,

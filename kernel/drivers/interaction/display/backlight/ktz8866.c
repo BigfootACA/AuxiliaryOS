@@ -490,6 +490,7 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 			.name=ktz->name,
 			.dev=&ktz->dev,
 			.ops=&ktz_backlight_ops,
+			.type=BACKLIGHT_RAW,
 			.private=ktz,
 			.brightness=ktz->brightness?:KTZ_DEFAULT_BRIGHTNESS,
 			.max_brightness=KTZ_MAX_BRIGHTNESS,

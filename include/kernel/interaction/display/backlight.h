@@ -16,6 +16,12 @@ typedef union of_node of_node;
 typedef struct backlight_device backlight_device;
 typedef struct backlight_ops backlight_ops;
 
+typedef enum backlight_type{
+	BACKLIGHT_RAW,
+	BACKLIGHT_PLATFORM,
+	BACKLIGHT_FIRMWARE,
+}backlight_type;
+
 struct backlight_ops{
 	int(*set_brightness)(backlight_device*backlight,unsigned brightness);
 	int(*get_brightness)(backlight_device*backlight,unsigned*brightness);
@@ -25,6 +31,7 @@ struct backlight_device{
 	const char*name;
 	device*dev;
 	const backlight_ops*ops;
+	backlight_type type;
 	void*private;
 	unsigned brightness;
 	unsigned max_brightness;
