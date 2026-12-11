@@ -68,8 +68,8 @@ static bool desktop_shell_mobile_mru_live(
 ){
 	if(!entry||!windows)return false;
 	for(size_t index=0;index<count;index++)
-		if(windows[index].id==entry->id&&windows[index].birth==entry->birth&&
-			(windows[index].flags&WINDOW_STATE_VISIBLE))return true;
+		if(windows[index].id==entry->id&&windows[index].birth==entry->birth)
+			return true;
 	return false;
 }
 

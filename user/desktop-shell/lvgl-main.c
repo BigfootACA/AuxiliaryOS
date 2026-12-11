@@ -4632,6 +4632,11 @@ static void shell_task_grid_scroll_event(lv_event_t*event){
 	}
 }
 
+static void shell_scroll_mobile_task_into_view(lv_obj_t*grid,lv_obj_t*task){
+	if(!grid||!task||lv_obj_get_parent(task)!=grid)return;
+	lv_obj_scroll_to_view(task,LV_ANIM_OFF);
+}
+
 static bool shell_mobile_should_probe_focused(const shell_state*state){
 	return state&&state->mobile_view==SHELL_MOBILE_APP&&
 		!state->active_window_id&&!state->mobile_app_recovery_pending;
@@ -4756,6 +4761,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
 	lv_obj_t*snap_a,*snap_b;
 	unsigned layout_events=0;
+	bool task_view_scrolled=false;
 	unsigned failures=0;
 	if(aux_lv_init()<0)return 1;
 	display=lv_display_create(320,240);
@@ -4828,6 +4834,9 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		lv_obj_update_layout(grid);
 	}
 	lv_obj_update_snap(grid,LV_ANIM_OFF);
+	lv_obj_scroll_to_x(grid,0,LV_ANIM_OFF);
+	shell_scroll_mobile_task_into_view(grid,snap_b);
+	task_view_scrolled=lv_obj_get_scroll_x(grid)>0;
 	lv_obj_send_event(grid,LV_EVENT_SCROLL_END,NULL);
 	if(shell_main.mobile_task_scroll.active||
 		shell_main.mobile_task_scroll.accessibility_suspended||
@@ -4836,7 +4845,8 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		lv_obj_has_flag(content,LV_OBJ_FLAG_SNAPPABLE)||
 		lv_obj_has_flag(extent,LV_OBJ_FLAG_SNAPPABLE)||
 		!lv_obj_has_flag(snap_a,LV_OBJ_FLAG_SNAPPABLE)||
-		!lv_obj_has_flag(snap_b,LV_OBJ_FLAG_SNAPPABLE))
+		!lv_obj_has_flag(snap_b,LV_OBJ_FLAG_SNAPPABLE)||
+		!task_view_scrolled)
 		failures|=2U;
 	if(!shell_mobile_test_waits_for_reveal())failures|=4U;
 	{
@@ -7348,6 +7358,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	}
 	if(count){
 		int32_t width=lv_obj_get_content_width(state->mobile_workspace);
+		lv_obj_t*active_snap=NULL;
 		lv_obj_set_style_pad_left(grid,first_w<width-edge*2?(width-first_w)/2:edge,0);
 		lv_obj_set_style_pad_right(grid,last_w<width-edge*2?(width-last_w)/2:edge,0);
 		if(content){
@@ -7384,13 +7395,11 @@ static void shell_build_mobile_tasks(shell_state*state){
 					row_area.x1-grid_area.x1-lv_obj_get_style_pad_left(grid,0),
 					row_area.y1-grid_area.y1-lv_obj_get_style_pad_top(grid,0)
 				);
+				if(index==state->active_task)active_snap=snap;
 			}
 		}
 		/* Recents open on the application that was in front. */
-		if(state->active_task<count)
-			lv_obj_scroll_to_view(
-				lv_obj_get_child(content?:grid,(int32_t)state->active_task),LV_ANIM_OFF
-			);
+		if(active_snap)shell_scroll_mobile_task_into_view(grid,active_snap);
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);

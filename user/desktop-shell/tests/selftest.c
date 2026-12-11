@@ -77,7 +77,8 @@ static void test_mobile_navigation(void){
 	desktop_shell_mobile_scroll_state scroll={0};
 	desktop_shell_mobile_recents_action action;
 	struct wm_window_info windows[]={
-		{.id=1,.birth=1,.flags=WINDOW_STATE_VISIBLE},
+		/* ShowDesktop hides the task surface, but the app remains alive. */
+		{.id=1,.birth=1},
 		{.id=2,.birth=2,.flags=WINDOW_STATE_VISIBLE},
 		{.id=3,.birth=3,.flags=WINDOW_STATE_VISIBLE},
 	};
