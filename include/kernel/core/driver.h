@@ -221,7 +221,7 @@ struct device{
 	/* Canonical firmware NUMA locality, -1 when unknown. */
 	int numa_nid;
 	sysfs_attribute numa_attribute;
-	char numa_path[96];
+	char*numa_path;
 	bool numa_sysfs;
 	unsigned dma_map_traces;
 	bool dma_requester_valid;

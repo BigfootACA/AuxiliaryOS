@@ -202,29 +202,61 @@ static int device_numa_size(void*context,size_t*size){
 	return 0;
 }
 
+static char*device_sysfs_path(const device*dev){
+	const device*chain[32];
+	size_t count=0,used;
+	char*path;
+	if(!dev)return NULL;
+	for(const device*at=dev;at&&at!=drv_system;at=at->parent){
+		if(count>=ARRAY_SIZE(chain)||!at->id[0]||strchr(at->id,'/'))return NULL;
+		chain[count++]=at;
+	}
+	if(!count)return NULL;
+	path=malloc(1024);
+	if(!path)return NULL;
+	used=strlcpy(path,"/devices/platform",1024);
+	for(size_t i=count;i;i--){
+		const device*at=chain[i-1];
+		size_t id_length=strlen(at->id);
+		if(used+1U+id_length+strlen("/numa_node")+1U>1024){
+			free(path);
+			return NULL;
+		}
+		path[used++]='/';
+		strcpy(path+used,at->id);
+		used+=strlen(at->id);
+	}
+	strcpy(path+used,"/numa_node");
+	return path;
+}
+
 static void device_numa_sysfs_register(device*dev){
 	int r;
-	if(!dev||dev->numa_sysfs||!dev->id[0]||strchr(dev->id,'/'))return;
-	r=snprintf(
-		dev->numa_path,sizeof(dev->numa_path),
-		"/devices/%s/numa_node",dev->id
-	);
-	if(r<=0||(size_t)r>=sizeof(dev->numa_path))return;
+	char*path;
+	if(!dev||dev->numa_sysfs)return;
+	if(!(path=device_sysfs_path(dev)))return;
+	dev->numa_path=path;
 	dev->numa_attribute.path=dev->numa_path;
 	dev->numa_attribute.mode=0444;
 	dev->numa_attribute.context=dev;
 	dev->numa_attribute.read=device_numa_read;
 	dev->numa_attribute.get_size=device_numa_size;
 	r=sysfs_register_attribute(&dev->numa_attribute);
-	if(r)log_warn("%s: cannot publish numa_node: %d",dev->id,r);
+	if(r){
+		free(dev->numa_path);
+		dev->numa_path=NULL;
+		log_warn("%s: cannot publish numa_node: %d",dev->id,r);
+	}
 	else dev->numa_sysfs=true;
 }
 
 static void device_numa_sysfs_unregister(device*dev){
 	if(!dev||!dev->numa_sysfs)return;
-	if(sysfs_unregister_attribute(&dev->numa_attribute)==0)
+	if(sysfs_unregister_attribute(&dev->numa_attribute)==0){
 		dev->numa_sysfs=false;
-	else log_warn("%s: cannot retire numa_node",dev->id);
+		free(dev->numa_path);
+		dev->numa_path=NULL;
+	}else log_warn("%s: cannot retire numa_node",dev->id);
 }
 
 int device_fill_of_node_locked(device*dev,of_node*node){

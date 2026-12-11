@@ -24,6 +24,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/mm/numa.h>
+#include<kernel/ns/capable.h>
 #include<kernel/pci/pci.h>
 #include <kernel/pci/pwrctrl.h>
 #include"pci-internal.h"
@@ -651,6 +652,23 @@ static int pci_numa_size(void*context,size_t*size){
 	return 0;
 }
 
+static int pci_numa_write(void*context,const void*buffer,size_t size){
+	pci_dev*dev=context;
+	int64_t value;
+	if(!dev||!buffer||!size)return EINVAL;
+	if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+	if(sysfs_parse_i64(buffer,size,&value))return EINVAL;
+	if(value<NUMA_NO_NODE||value>=NUMA_MAX_NODES)return EINVAL;
+	if(value!=NUMA_NO_NODE){
+		numa_node_t node;
+		if(numa_node_get((int)value,&node)||!node.online)return EINVAL;
+	}
+	__atomic_store_n(&dev->numa_nid,(int)value,__ATOMIC_RELEASE);
+	if(dev->dev)
+		__atomic_store_n(&dev->dev->numa_nid,(int)value,__ATOMIC_RELEASE);
+	return 0;
+}
+
 static void pci_numa_sysfs_register(pci_dev*dev){
 	int r;
 	if(!dev||dev->numa_sysfs)return;
@@ -661,10 +679,11 @@ static void pci_numa_sysfs_register(pci_dev*dev){
 		dev->name
 	);
 	dev->numa_attribute.path=dev->numa_path;
-	dev->numa_attribute.mode=0444;
+	dev->numa_attribute.mode=0644;
 	dev->numa_attribute.context=dev;
 	dev->numa_attribute.read=pci_numa_read;
 	dev->numa_attribute.get_size=pci_numa_size;
+	dev->numa_attribute.write=pci_numa_write;
 	r=sysfs_register_attribute(&dev->numa_attribute);
 	if(r)log_warn("%s: cannot publish numa_node: %d",dev->name,r);
 	else dev->numa_sysfs=true;
