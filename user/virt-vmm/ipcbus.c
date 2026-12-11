@@ -66,13 +66,6 @@ typedef struct virt_runner {
 	uint64_t dtb_offset;
 	uint64_t dtb_size;
 	uint64_t epoch;
-	int notify;
-	int kick;
-	int irq_state_fd;
-	void *irq_state_address;
-	aux_virt_irq_state *irq_state;
-	int64_t irq_binding;
-	int64_t ioevent_binding;
 	uint64_t notifications;
 	bool running;
 } virt_runner;
@@ -333,41 +326,13 @@ static int boot_vm(virt_runner *runner)
 	return error;
 }
 
-static int bind_events(virt_runner *runner)
+static int doorbell(virt_runner *runner)
 {
-	runner->notify = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	runner->kick = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	if (runner->notify < 0 || runner->kick < 0)
-		return errno;
-	/* Doorbells are completed synchronously through the VM method below.
-	 * The kernel IoEventBind/IrqBind objects are exercised by their own
-	 * ipcbus selftests; an asynchronous binding here can race the guest's
-	 * immediate HVC shutdown before the doorbell is delivered. */
-	return 0;
-}
-
-static int pulse_irq(virt_runner *runner)
-{
-	uint64_t seq;
 	ipcbus_value *args = owner_args(runner);
-	int error;
 
 	value_int(args, "label", 1);
 	value_int(args, "flags", 1);
-	error = owner_call(runner, "Doorbell", args, NULL);
-	if (error)
-		return error;
-
-	if (!runner->irq_state)
-		return 0;
-	seq = __atomic_load_n(&runner->irq_state->seq, __ATOMIC_RELAXED);
-	if (seq & 1)
-		seq++;
-	__atomic_store_n(&runner->irq_state->seq, seq + 1, __ATOMIC_RELEASE);
-	__atomic_store_n(&runner->irq_state->level, 1, __ATOMIC_RELAXED);
-	__atomic_store_n(&runner->irq_state->seq, seq + 2, __ATOMIC_RELEASE);
-	(void)eventfd_write(runner->kick, 1);
-	return 0;
+	return owner_call(runner, "Doorbell", args, NULL);
 }
 
 static int submit_run(virt_runner *runner, uint32_t operation,
@@ -385,7 +350,7 @@ static int submit_run(virt_runner *runner, uint32_t operation,
 static int run_guest(virt_runner *runner, bool mmio_guest)
 {
 	aux_virt_run_page *page = runner->cpu.page;
-	struct pollfd fds[2];
+	struct pollfd fds[1];
 	uint64_t start;
 	int error;
 
@@ -400,23 +365,13 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 		return error;
 	for (;;) {
 		fds[0] = (struct pollfd){ runner->cpu.complete, POLLIN, 0 };
-		fds[1] = (struct pollfd){ runner->notify, POLLIN, 0 };
-		if (poll(fds, 2, 1000) < 0) {
+		if (poll(fds, 1, 1000) < 0) {
 			if (errno == EINTR)
 				continue;
 			return errno;
 		}
 		if ((uint64_t)time(NULL) - start > 10)
 			return ETIMEDOUT;
-		if (fds[1].revents & POLLIN) {
-			eventfd_t count;
-			if (!eventfd_read(runner->notify, &count)) {
-				error = pulse_irq(runner);
-				if (error)
-					return error;
-				runner->notifications += count;
-			}
-		}
 		if (!(fds[0].revents & POLLIN))
 			continue;
 		{
@@ -452,7 +407,7 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 					putchar((int)(page->data & 0xff));
 				else if (page->address == VIRT_DOORBELL_ADDRESS &&
 					 page->width == 4) {
-					error = pulse_irq(runner);
+					error = doorbell(runner);
 					if (error)
 						return error;
 					runner->notifications++;
@@ -480,24 +435,9 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 	}
 }
 
-static int call_binding(virt_runner *runner, const char *method,
-			const char *key, int64_t binding)
-{
-	ipcbus_value *args = owner_args(runner);
-
-	value_int(args, key, (uint64_t)binding);
-	return owner_call(runner, method, args, NULL);
-}
-
 static void cleanup(virt_runner *runner)
 {
 	if (runner->owner >= 0) {
-		if (runner->ioevent_binding > 0)
-			(void)call_binding(runner, "IoEventUnbind", "binding",
-					   runner->ioevent_binding);
-		if (runner->irq_binding > 0)
-			(void)call_binding(runner, "IrqUnbind", "binding",
-					   runner->irq_binding);
 		if (runner->running) {
 			ipcbus_value *args = owner_args(runner);
 
@@ -523,14 +463,6 @@ static void cleanup(virt_runner *runner)
 		munmap(runner->stage_address, VIRT_STAGE_SIZE);
 	if (runner->stage >= 0)
 		close(runner->stage);
-	if (runner->irq_state_address)
-		munmap(runner->irq_state_address, 4096);
-	if (runner->irq_state_fd >= 0)
-		close(runner->irq_state_fd);
-	if (runner->notify >= 0)
-		close(runner->notify);
-	if (runner->kick >= 0)
-		close(runner->kick);
 	if (runner->bus >= 0)
 		ipcbus_destroy(runner->bus);
 }
@@ -576,8 +508,6 @@ int virt_vmm_run(int argc, char **argv)
 	virt_runner runner = {
 		.bus = -1, .owner = -1, .stage = -1,
 		.cpu = { .submit = -1, .complete = -1, .run_ref = { .fd = -1 } },
-		.notify = -1, .kick = -1, .irq_state_fd = -1,
-		.irq_binding = -1, .ioevent_binding = -1,
 	};
 	void *tree = NULL;
 	int error = 0;
@@ -710,15 +640,13 @@ int virt_vmm_run(int argc, char **argv)
 	if ((error = create_cpu(&runner)) || (error = boot_vm(&runner)))
 		goto out;
 	runner.running = true;
-	if (mmio_guest && (error = bind_events(&runner)))
-		goto out;
 	printf("virt-vmm: ipcbus VM %s, run model %s\n", runner.path,
 	       runner.platform.proxy ? "proxy" : "bounded");
 	if ((error = run_guest(&runner, mmio_guest)))
 		goto out;
 	puts("VIRT_VMM_EXIT: shutdown");
 	printf("VIRT_VMM_DONE: stopped, memory reclaimed, VM destroyed; "
-	       "ioeventfd/irqfd %llu\n",
+	       "doorbell notifications %llu\n",
 	       (unsigned long long)runner.notifications);
 out:
 	if (error)

@@ -648,6 +648,33 @@ static int bus_selftest(void){
 			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				!status,"Destroy accepts the owning capability");
 			virt_bus_test_flush();
+			ipcbus_writer_reset(&w);
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+			ipcbus_write_key(&w,"label");ipcbus_write_int(&w,1);
+			ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,1);
+			ipcbus_write_map_end(&w);
+			if(check(!ipcbus_writer_finish(&w,&data,&len),"build a Doorbell request")){
+				check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,wrong,1,
+					reply_words,sizeof(reply_words),&reply_len,&status,0)&&
+					status==-EACCES,"Doorbell rejects a foreign capability");
+			}
+			ipcbus_writer_reset(&w);
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+			ipcbus_write_key(&w,"label");ipcbus_write_int(&w,1);
+			ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,1);
+			ipcbus_write_map_end(&w);
+			if(check(!ipcbus_writer_finish(&w,&data,&len),"rebuild a Doorbell request")){
+				check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,own,1,
+					reply_words,sizeof(reply_words),&reply_len,&status,0)&&
+					status==-ESHUTDOWN,"Doorbell rejects a destroyed VM");
+			}
+			ipcbus_writer_reset(&w);
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+			ipcbus_write_map_end(&w);
+			check(!ipcbus_writer_finish(&w,&data,&len),"rebuild the Destroy request");
 			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				!status,"Destroy is idempotent on the still-open capability");
 			check(vm_absent(first_path),"Destroy unpublishes the VM");

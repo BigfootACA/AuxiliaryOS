@@ -3361,8 +3361,8 @@ expect_in "gunyah-backend-smp4" "$LOGDIR/gunyah-smp4.log" \
 
 run_case "gunyah-vmm-model" 1 yes "loglevel=6 driver_selftest=gunyah-backend gunyah_vmm_model rdinit=/bin/virt-vmm poweroff_after_test"
 expect_in "gunyah-vmm-model" "$LOGDIR/gunyah-vmm-model.log" \
-	'VIRT_VMM_DONE: .*ioeventfd/irqfd 1' \
-	"the unified VMM handles MMIO and eventfd lifetimes through the QEMU logic model"
+	'VIRT_VMM_DONE: .*doorbell notifications 1' \
+	"the unified VMM handles MMIO and Doorbell actions through the ipcbus object model"
 
 run_case "gunyah-kvm-isolation" 1 yes "loglevel=6 driver_selftest=gunyah-backend gunyah_vmm_model rdinit=/bin/kvm-test poweroff_after_test"
 expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
