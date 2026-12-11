@@ -541,6 +541,144 @@ out:
 	return error;
 }
 
+/*
+ * After a kexec handover bank 0 is still on with the previous system's GPU
+ * context. The GPU takes it back only when every firmware stream on it is
+ * one of the GPU's own; a foreign stream there, or none at all, keeps it.
+ */
+static int gpu_context_reclaim(void){
+	struct{
+		arm_smmu_hw hw;
+		arm_smmu_stream streams[2];
+		uint32_t registers[4096];
+		uint64_t storage[128];
+	}*test=zalloc(sizeof(*test));
+	driver private_driver={.features={.private_iommu=true}};
+	device owner={0},gpu={.driver=&private_driver};
+	iommu_fwspec spec={.args_count=1,.args={0x400U}};
+	iommu_domain*domain=NULL;
+	int error=EIO;
+	if(!test)return ENOMEM;
+	fdt tree=test->storage;
+	if(fdt_create_empty_tree(tree,sizeof(test->storage))||fdt_add_subnode(tree,0,"smmu")<0||
+		fdt_add_subnode(tree,0,"gpu")<0||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu")||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/gpu"),"compatible","qcom,adreno"))goto out;
+	owner.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/smmu")};
+	gpu.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/gpu")};
+	arm_smmu_hw*hw=&test->hw;
+	iommu_provider provider={.private=hw};
+	mutex_init(&hw->lock,"smmu-gpu-reclaim-test");
+	hw->dev=&owner,hw->base=(void*)test->registers;
+	hw->size=4U*PAGE_SIZE,hw->pgshift=12U,hw->numpage=2U,hw->num_context_banks=2U;
+	hw->num_mapping_groups=2U,hw->streams=test->streams,hw->stream_match=true;
+	hw->streamid_mask=0xffffU,hw->smr_mask_mask=0xffffU,hw->skip_init=true;
+	hw->iova_bits=39U,hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	smmu_write(hw,smmu_context_base(hw,0)+SMMU_CB_SCTLR,SMMU_SCTLR_M);
+	/* left on, but no firmware stream says whose: kept */
+	if((domain=smmu_domain_alloc(&provider,&gpu,&spec,1U)))goto out;
+	/* the GPU's own stream and a foreign one, as the boot scan records them: kept */
+	test->streams[0]=(arm_smmu_stream){.id=0x400U,.valid=true,.firmware=true,.context_bank=0};
+	test->streams[1]=(arm_smmu_stream){.id=0x900U,.valid=true,.firmware=true,.context_bank=0};
+	hw->context_owned[0]=true,hw->context_firmware[0]|=BIT(0);
+	if((domain=smmu_domain_alloc(&provider,&gpu,&spec,1U)))goto out;
+	/* only the GPU's own: taken back */
+	test->streams[1].valid=false;
+	domain=smmu_domain_alloc(&provider,&gpu,&spec,1U);
+	if(!domain||((arm_smmu_domain*)domain->private)->context_bank!=0U||(hw->context_firmware[0]&BIT(0)))goto out;
+	smmu_domain_free(domain);
+	/* a bank this kernel's own domain holds is never taken */
+	hw->context_owned[0]=true,hw->context_firmware[0]&=~BIT(0);
+	if((domain=smmu_domain_alloc(&provider,&gpu,&spec,1U)))goto out;
+	error=0;
+out:
+	if(domain)smmu_domain_free(domain);
+	free(test);
+	return error;
+}
+
+/*
+ * The reclaimed bank is also the firmware stream's handoff context: attach
+ * hands the domain over to it, and detach, a failed attach and free must
+ * all leave bank 0 allocatable for the GPU's next probe.
+ */
+static int gpu_reclaim_attach(void){
+	struct{
+		arm_smmu_hw hw;
+		arm_smmu_stream streams[2];
+		uint32_t registers[4096];
+		uint64_t storage[128];
+	}*test=zalloc(sizeof(*test));
+	arm_smmu_profile profile={.version=ARM_SMMU_V2};
+	driver private_driver={.features={.private_iommu=true}};
+	device owner={0},gpu={.driver=&private_driver};
+	iommu_fwspec spec={.args_count=1,.args={0x400U}};
+	iommu_fwspec two[2]={{.args_count=1,.args={0x400U}},{.args_count=1,.args={0x800U}}};
+	iommu_domain*domain=NULL;
+	bool attached=false;
+	int error=EIO;
+	if(!test)return ENOMEM;
+	fdt tree=test->storage;
+	if(fdt_create_empty_tree(tree,sizeof(test->storage))||fdt_add_subnode(tree,0,"smmu")<0||
+		fdt_add_subnode(tree,0,"gpu")<0||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu")||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/gpu"),"compatible","qcom,adreno"))goto out;
+	owner.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/smmu")};
+	gpu.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/gpu")};
+	arm_smmu_hw*hw=&test->hw;
+	*hw=(arm_smmu_hw){.dev=&owner,.profile=&profile,.base=(uint8_t*)test->registers,
+		.size=4U*PAGE_SIZE,.pgshift=12U,.numpage=2U,.num_context_banks=2U,.num_mapping_groups=2U,
+		.streams=test->streams,.stream_match=true,.streamid_mask=0xffffU,.smr_mask_mask=0xffffU,
+		.skip_init=true,.iova_bits=39U,.pa_mask=UINT64_C(0x0000ffffffffffff),.configured=true};
+	mutex_init(&hw->lock,"smmu-gpu-reclaim-attach-test");
+	iommu_provider provider={.private=hw,.ops=&smmu_ops};
+	for(unsigned round=0;round<3U;round++){
+		/* the previous system left bank 0 on for the GPU's one stream */
+		smmu_write(hw,smmu_context_base(hw,0)+SMMU_CB_SCTLR,SMMU_SCTLR_M);
+		test->streams[0]=(arm_smmu_stream){.id=0x400U,.valid=true,.firmware=true,.context_bank=0};
+		test->streams[1]=(arm_smmu_stream){.id=0x900U,.valid=true,.firmware=true,.context_bank=1};
+		smmu_write_smr(hw,0,0x400U,0,true),smmu_write_smr(hw,1,0x900U,0,true);
+		hw->context_owned[0]=true,hw->context_firmware[0]|=BIT(0);
+		if(!(domain=smmu_ops.domain_alloc(&provider,&gpu,&spec,1U)))goto out;
+		arm_smmu_domain*d=domain->private;
+		if(d->context_bank!=0U||!d->owns_context||(hw->context_firmware[0]&BIT(0)))goto out;
+		if(round==2U){
+			/* the second stream finds no mapping slot: attach rolls back */
+			if(smmu_ops.attach_dev(domain,&gpu,two,2U)==0)goto out;
+		}else{
+			if(smmu_ops.attach_dev(domain,&gpu,&spec,1U))goto out;
+			attached=true;
+			if(!d->handoff_context||d->context_bank!=0U)goto out;
+		}
+		/* the domain still owns the bank it took back */
+		if(!d->owns_context||!hw->context_owned[0])goto out;
+		if(round==1U){
+			/* detach alone leaves it held: the domain is still there */
+			if(smmu_ops.detach_dev(domain,&gpu))goto out;
+			attached=false;
+			if(!hw->context_owned[0])goto out;
+		}
+		if(attached&&smmu_ops.detach_dev(domain,&gpu))goto out;
+		attached=false;
+		smmu_ops.domain_free(domain);
+		domain=NULL;
+		if(hw->context_owned[0]||(smmu_read(hw,smmu_context_base(hw,0)+SMMU_CB_SCTLR)&SMMU_SCTLR_M))goto out;
+		/* and the retry is not turned away: bank 0 is allocatable */
+		hw->streams[0].valid=false;
+		if(!(domain=smmu_ops.domain_alloc(&provider,&gpu,&spec,1U)))goto out;
+		if(((arm_smmu_domain*)domain->private)->context_bank!=0U)goto out;
+		smmu_ops.domain_free(domain);
+		domain=NULL;
+		if(hw->context_owned[0])goto out;
+	}
+	error=0;
+out:
+	if(attached&&domain)(void)smmu_ops.detach_dev(domain,&gpu);
+	if(domain)smmu_ops.domain_free(domain);
+	free(test);
+	return error;
+}
+
 static int display_domains(void){
 	struct{
 		arm_smmu_hw hw;
@@ -1267,6 +1405,8 @@ static int arm_smmu_selftest(void){
 	check(!mmu500_prefetch(),"MMU-500 contexts disable prefetch without changing other banks or implementations");
 	check(!walk_attributes(),"SMMUv1/v2 table walks follow local and inherited provider DMA coherence");
 	check(!adreno_context_banks(),"reserve GPU context bank zero and leave later banks to other consumers");
+	check(!gpu_context_reclaim(),"the GPU takes back bank 0 left on only when its own streams alone use it");
+	check(!gpu_reclaim_attach(),"a reclaimed bank handed off at attach is released by detach, rollback and free");
 	check(!display_domains(),"secure and unsecure display contexts retain isolated translations");
 	check(!qcom_context_policy(),"Qualcomm client and stream policies select isolated contexts and reject conflicts");
 	check(!arm_smmu_qcom_count_selftest(),

@@ -271,6 +271,7 @@ typedef struct arm_smmu_domain{
 	size_t unmap_size;
 	size_t unmap_done;
 	bool owns_context;
+	bool reclaimed;
 	bool handoff_context;
 	bool shared;
 	bool has_actlr;

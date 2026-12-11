@@ -74,7 +74,8 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 			domain->context_bank=(uint8_t)handoff;
 			domain->asid=(uint16_t)(handoff+1U);
 			domain->handoff_context=true;
-			domain->owns_context=false;
+			/* the bank this domain already took (reclaim) stays its own to release */
+			domain->owns_context=domain->owns_context&&old_context==(unsigned)handoff;
 			if(smmu_consumer_handoff_bypass(consumer)){
 				domain->core.dma_direct=true;
 				domain->core.aperture_end=UINT64_MAX;

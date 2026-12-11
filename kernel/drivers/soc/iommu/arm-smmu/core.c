@@ -284,16 +284,47 @@ static bool smmu_consumer_private_domain(device*consumer){
 		of_is_compatible(&consumer->of,"qcom,ipa-smmu-uc-cb");
 }
 
-static int smmu_allocate_context(arm_smmu_hw*hw,unsigned first,unsigned count,unsigned*out){
+/*
+ * Whether every firmware stream that translates through context is one of
+ * the consumer's own (and there is one). After a kexec handover the
+ * previous system's GPU context is left on in bank 0; when only the GPU's
+ * streams use it, it is the GPU's to take back, not a hypervisor's or a
+ * secure world's, which route other streams there.
+ */
+static bool smmu_context_only_consumer(arm_smmu_hw*hw,unsigned context,const iommu_fwspec*specs,unsigned count){
+	bool any=false;
+	if(!hw->streams||!specs||!count)return false;
+	for(unsigned slot=0;slot<hw->num_mapping_groups;slot++){
+		const arm_smmu_stream*stream=&hw->streams[slot];
+		bool mine=false;
+		if(!stream->valid||!stream->firmware||(stream->saved_s2cr&SMMU_S2CR_TYPE_MASK)||
+			stream->context_bank!=context)continue;
+		for(unsigned i=0;i<count&&!mine;i++){
+			uint32_t mask=specs[i].args_count>1U?specs[i].args[1]:0;
+			mine=specs[i].args_count&&stream->id==(specs[i].args[0]&~mask)&&stream->mask==mask;
+		}
+		if(!mine)return false;
+		any=true;
+	}
+	return any;
+}
+
+/*
+ * reclaim: bank first may be taken although the firmware's streams hold it
+ * and left it on (smmu_context_only_consumer()); a bank another domain of
+ * this kernel owns is never taken.
+ */
+static int smmu_allocate_context(arm_smmu_hw*hw,unsigned first,unsigned count,unsigned*out,bool reclaim){
 	unsigned context;
 	if(unlikely(!hw||!out))return EINVAL;
 	if(first>=hw->num_context_banks)return ENOSPC;
 	count=MIN(count,hw->num_context_banks-first);
 	for(context=first;context<first+count;context++){
 		uint32_t base;
-		if(hw->context_owned[context])continue;
+		bool firmware_held=context<SMMU_MAX_CONTEXTS&&(hw->context_firmware[context/32U]&BIT(context%32U));
+		if(hw->context_owned[context]&&!(reclaim&&context==first&&firmware_held))continue;
 		base=smmu_context_base(hw,context);
-		if(hw->skip_init&&(smmu_read(hw,base+SMMU_CB_SCTLR)&SMMU_SCTLR_M))continue;
+		if(hw->skip_init&&(smmu_read(hw,base+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&!(reclaim&&context==first&&firmware_held))continue;
 		hw->context_owned[context]=true;
 		*out=context;
 		return 0;
@@ -366,10 +397,18 @@ iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,const iom
 	domain->core.aperture_end=UINT64_MAX;
 	domain->core.dma_direct=direct;
 	domain->shared=shared;
-	if((r=smmu_allocate_context(hw,first,count,&context_bank))!=0){
+	bool reclaim=gpu&&hw->skip_init&&smmu_context_only_consumer(hw,0,specs,spec_count);
+	if((r=smmu_allocate_context(hw,first,count,&context_bank,reclaim))!=0){
 		free(domain);
 		mutex_unlock(&hw->lock);
 		EPRET(r);
+	}
+	if(reclaim&&context_bank<SMMU_MAX_CONTEXTS&&
+		(hw->context_firmware[context_bank/32U]&BIT(context_bank%32U))){
+		/* the GPU's now: its faults and interrupt are this kernel's */
+		hw->context_firmware[context_bank/32U]&=~BIT(context_bank%32U);
+		domain->reclaimed=true;
+		if(hw->dev)dev_info(hw->dev,"the GPU takes back context bank %u, left on by the previous system",context_bank);
 	}
 	domain->context_bank=(uint8_t)context_bank;
 	domain->owns_context=true;
@@ -377,6 +416,8 @@ iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer,const iom
 	iova_bits=hw->iova_bits;
 	if((r=arm_lpae_pgtable_init(&domain->table,hw->dev,iova_bits,hw->pa_mask))!=0){
 		hw->context_owned[domain->context_bank]=false;
+		/* nothing was programmed yet: the previous system's bank is as it was */
+		if(domain->reclaimed)hw->context_firmware[domain->context_bank/32U]|=BIT(domain->context_bank%32U);
 		free(domain);
 		mutex_unlock(&hw->lock);
 		EPRET(r);
@@ -405,6 +446,13 @@ void smmu_domain_free(iommu_domain*core){
 		return;
 	}
 	smmu_release_context_irq(hw,domain->context_bank);
+	/*
+	 * A bank taken back from the previous system walks this domain's tables
+	 * (or still the old ones if attach never got that far): switch it off
+	 * before they go. The firmware mark stays cleared, the previous
+	 * system's mapping is gone, so the bank is a plain free one again.
+	 */
+	if(domain->reclaimed)smmu_write(hw,smmu_context_base(hw,domain->context_bank)+SMMU_CB_SCTLR,0);
 	if(domain->owns_context)hw->context_owned[domain->context_bank]=false;
 	if(hw->shared_domain==domain)hw->shared_domain=NULL;
 	mutex_unlock(&hw->lock);
@@ -755,7 +803,7 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 	}
 	/* Without a free bank, physical addresses through a plain bypass. */
 	if((r=smmu_allocate_context(hw,hw->num_s2_context_banks,
-		hw->num_context_banks,&context))!=0){
+		hw->num_context_banks,&context,false))!=0){
 		smmu_write_default_s2cr(hw,slot,true);
 		return r;
 	}
