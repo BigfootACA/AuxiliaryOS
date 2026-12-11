@@ -566,7 +566,9 @@ static bool shell_chrome_dirty=true;
 static bool shell_desktop_shortcuts_dirty=true;
 
 static bool shell_is_handheld(const shell_state*state){
-	return state&&(state->requested_mode==SHELL_MODE_HANDHELD||
+	return state&&((state->mode_set&&
+		state->output_mode==SHELL_PREFS_MODE_HANDHELD)||
+		state->requested_mode==SHELL_MODE_HANDHELD||
 		state->form_factor==WINDOW_FORM_FACTOR_HANDHELD);
 }
 
