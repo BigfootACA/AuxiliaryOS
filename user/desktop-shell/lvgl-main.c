@@ -7332,13 +7332,17 @@ static void shell_build_mobile_tasks(shell_state*state){
 		);
 		last_w=(int32_t)preview_w+card_pad*2;
 		if(!index)first_w=last_w;
+		preview=NULL;
 		#ifdef CONFIG_FULL_SELFTEST
-		preview=shell_test_skip_task_previews?NULL:
+		if(!shell_test_skip_task_previews)
 		#endif
+		{
+		preview=
 			desktop_shell_task_preview_cache_get(
 				&state->task_previews,&windows[index],preview_w,preview_h,
 				shell_fetch_task_preview,state
 			);
+		}
 		lv_obj_set_size(task_row,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(task_row,0,0);
