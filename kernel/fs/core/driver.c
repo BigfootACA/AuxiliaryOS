@@ -932,8 +932,19 @@ static size_t mount_fs_entry_refs_locked(
 	return refs;
 }
 
+static bool filesystem_writeback_ref_held(filesystem*fs){
+	if(!fs)return false;
+	return __atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE);
+}
+
+static bool filesystem_writeback_busy(filesystem*fs){
+	if(!fs)return false;
+	return filesystem_writeback_ref_held(fs)||
+		__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE)!=0;
+}
+
 static bool mount_has_external_refs_locked(
-	mount_entry*entry,file*at,bool temporary,
+	mount_entry*entry,file*at,bool temporary,bool include_writeback,
 	mnt_namespace**namespaces,size_t namespace_count
 ){
 	size_t expected;
@@ -945,11 +956,19 @@ static bool mount_has_external_refs_locked(
 		namespace_count,SIZE_MAX,NULL,fs->mount))expected++;
 	if(at&&at!=fs->mount&&at->fs==fs&&!at->fs_borrowed&&!mount_alias_root_seen_locked(
 		namespaces,namespace_count,SIZE_MAX,NULL,at))expected++;
+	if(include_writeback&&filesystem_writeback_busy(fs))expected++;
 	if(temporary)expected++;
 	spinlock_lock(&fs_lock);
 	busy=fs->refcnt>expected;
 	spinlock_unlock(&fs_lock);
 	return busy;
+}
+
+static void filesystem_writeback_block(filesystem*fs,bool blocked){
+	if(!fs)return;
+	mutex_lock_uninterruptible(&fs->f_writeback_lock);
+	fs->f_writeback_blocked=blocked;
+	mutex_unlock(&fs->f_writeback_lock);
 }
 
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
@@ -2338,6 +2357,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	mnt_namespace**namespaces=NULL;
 	size_t namespace_count=0;
 	bool release_root=false;
+	bool external_busy=false;
 	uint64_t id;
 	int r;
 	if(unlikely(!ns||!at))RET(EINVAL);
@@ -2364,18 +2384,32 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	/* A parent cannot disappear while mounts below it remain reachable. */
-	if(unlikely(mount_has_descendant_locked(ns,e)||
-		(!e->alias&&mount_has_external_refs_locked(
-			e,at,false,namespaces,namespace_count)))){
+	if(unlikely(mount_has_descendant_locked(ns,e))){
 		spinlock_unlock(&mount_lock);
 		r=EBUSY;
 		goto done;
 	}
 	id=e->id;
+	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
+	/* Reject open handles before a barrier that can be dirtied forever. */
+	spinlock_lock(&mount_lock);
+	e=mount_lookup_id_locked(ns,id,fs);
+	if(e&&!e->mounting&&e->unmounting&&!e->alias)
+		external_busy=mount_has_external_refs_locked(
+			e,at,true,true,namespaces,namespace_count);
+	if(external_busy)e->unmounting=false;
+	spinlock_unlock(&mount_lock);
+	if(external_busy){
+		filesystem_unref(fs);
+		r=EBUSY;
+		goto done;
+	}
+	filesystem_writeback_block(fs,true);
 	/* Flush only handles owned by this filesystem before its ref check. */
 	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
+		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
 		if(e)e->unmounting=false;
@@ -2383,20 +2417,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		filesystem_unref(fs);
 		goto done;
 	}
-	spinlock_lock(&mount_lock);
-	e=mount_lookup_id_locked(ns,id,fs);
-	if(unlikely(!e||e->mounting||e->unmounting||
-		mount_has_descendant_locked(ns,e)||
-		(!e->alias&&mount_has_external_refs_locked(
-			e,at,true,namespaces,namespace_count)))){
-		spinlock_unlock(&mount_lock);
-		filesystem_unref(fs);
-		r=EBUSY;
-		goto done;
-	}
-	e->unmounting=true;
-	spinlock_unlock(&mount_lock);
 	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
 		if(e)e->unmounting=false;
@@ -2410,16 +2432,18 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	if(unlikely(!e||e->mounting||!e->unmounting)){
 		if(e)e->unmounting=false;
 		spinlock_unlock(&mount_lock);
+		filesystem_writeback_block(fs,false);
 		filesystem_unref(fs);
 		r=EBUSY;
 		goto done;
 	}
 	/* Opens may have raced with writeback; child insertion is rechecked too. */
 	if(unlikely(mount_has_descendant_locked(ns,e)||
-		(!e->alias&&mount_has_external_refs_locked(
-			e,at,true,namespaces,namespace_count)))){
+		(!e->alias&&(filesystem_writeback_busy(fs)||mount_has_external_refs_locked(
+			e,at,true,false,namespaces,namespace_count))))){
 		e->unmounting=false;
 		spinlock_unlock(&mount_lock);
+		filesystem_writeback_block(fs,false);
 		filesystem_unref(fs);
 		r=EBUSY;
 		goto done;
@@ -2431,6 +2455,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		mount_fs_entry_refs_locked(namespaces,namespace_count,fs)==0;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
+	filesystem_writeback_block(fs,false);
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
 	if(fs){
 		if(release_root&&fs->drv&&fs->drv->fs_abort)
@@ -2556,7 +2581,11 @@ int filesystem_umount2(file*at,unsigned flags){
 	spinlock_unlock(&mount_lock);
 	if(skipped||!removed_count){r=EBUSY;goto done;}
 	for(size_t index=0;index<sync_used;index++)
+		filesystem_writeback_block(sync_fs[index],true);
+	for(size_t index=0;index<sync_used;index++)
 		if((r=writeback_global_sync_scope(sync_fs[index]))!=0){
+			for(size_t block=0;block<sync_used;block++)
+				filesystem_writeback_block(sync_fs[block],false);
 			spinlock_lock(&mount_lock);
 			for(size_t item_index=0;item_index<removed_count;item_index++)
 				removed[item_index]->unmounting=false;
@@ -2580,6 +2609,7 @@ int filesystem_umount2(file*at,unsigned flags){
 		umount_detach_test_hook(umount_detach_test_context);
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
+		filesystem_writeback_block(item->fs,false);
 		if(item->detached&&item->fs&&item->fs->drv&&item->fs->drv->fs_abort)
 			item->fs->drv->fs_abort(item->fs);
 		if(item->detached)file_unref(item->detached);

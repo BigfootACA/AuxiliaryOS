@@ -427,6 +427,12 @@ struct filesystem{
 	char source_name[FILE_PATH_MAX];
 	/* Filesystem-specific option string supplied by the mount caller. */
 	char mount_options[FILE_PATH_MAX];
+	/* One delayed whole-filesystem flush shared by all open files. */
+	writeback_entry f_writeback;
+	mutex f_writeback_lock;
+	bool f_writeback_ref;
+	bool f_writeback_blocked;
+	unsigned f_writeback_active;
 	/* Immutable mount source/options supplied by filesystem_mount(). */
 	void*source;
 	/* Optional owner release for source objects held by anonymous filesystems. */
@@ -460,6 +466,7 @@ struct file{
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
 	bool f_writeback_ref;
+	unsigned f_writeback_reservations;
 	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
@@ -741,6 +748,8 @@ extern int file_sync(file*fo);
 extern int file_fsync(file*fo,off_t start,off_t end,bool datasync);
 extern int file_writeback(file*fo,off_t start,off_t end,unsigned int flags);
 extern int file_mark_writeback(file*fo,size_t bytes);
+extern int file_writeback_reserve(file*fo,filesystem**reserved_fs);
+extern void file_writeback_release_reservation(file*fo,filesystem*fs);
 extern bool file_can_direct(file*fo);
 extern int file_link(file*source,file*parent,const char*name);
 extern int file_move(file*fo,file*folder);

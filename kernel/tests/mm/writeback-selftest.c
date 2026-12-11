@@ -543,6 +543,82 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+typedef struct unmount_busy_fixture{
+	file*mount;
+	filesystem*fs;
+	writeback_entry entry;
+	volatile bool stop,started,completed;
+	volatile unsigned writes;
+	int result;
+}unmount_busy_fixture;
+
+static int unmount_busy_entry(void*private){
+	unmount_busy_fixture*fixture=private;
+	__atomic_add_fetch(&fixture->writes,1,__ATOMIC_RELAXED);
+	if(!__atomic_load_n(&fixture->stop,__ATOMIC_ACQUIRE)){
+		task_msleep(1);
+		if(!__atomic_load_n(&fixture->stop,__ATOMIC_ACQUIRE))
+			return writeback_global_mark_dirty_scope(&fixture->entry,1,
+				unmount_busy_entry,fixture,fixture->fs);
+	}
+	return 0;
+}
+
+static int unmount_busy_worker(void*private){
+	unmount_busy_fixture*fixture=private;
+	__atomic_store_n(&fixture->started,true,__ATOMIC_RELEASE);
+	fixture->result=filesystem_umount(fixture->mount);
+	__atomic_store_n(&fixture->completed,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void unmount_busy_test(void){
+	file*mount=NULL;
+	filesystem*held=NULL;
+	task*worker=NULL;
+	unmount_busy_fixture fixture={0};
+	uint64_t deadline;
+	bool mounted=false,worker_started=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the unmount busy barrier fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-unmount-busy",NULL,NULL)!=0){
+		check(false,"mount the unmount busy barrier fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	fixture.mount=mount,fixture.fs=mount->fs;
+	held=filesystem_ref(fixture.fs);
+	check(!writeback_global_mark_dirty_scope(&fixture.entry,1,
+		unmount_busy_entry,&fixture,fixture.fs),
+		"admit a continuously redirtying unmount entry");
+	worker=task_create_kernel_ex("writeback-unmount-busy",
+		unmount_busy_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(worker)worker_started=!task_start(worker);
+	check(worker_started,"start the unmount busy barrier worker");
+	if(worker_started){
+		deadline=timer_read_milliseconds()+500;
+		while(!__atomic_load_n(&fixture.completed,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		check(__atomic_load_n(&fixture.completed,__ATOMIC_ACQUIRE)&&
+			fixture.result==EBUSY,
+			"unmount rejects external references before an unbounded barrier");
+	}
+	__atomic_store_n(&fixture.stop,true,__ATOMIC_RELEASE);
+	if(worker_started)check(!task_join(worker,NULL),
+		"join the unmount busy barrier worker");
+	else if(worker)task_free(worker);
+	check(!writeback_global_sync_scope(fixture.fs),
+		"drain the stopped unmount busy entry");
+	if(held)filesystem_unref(held),held=NULL;
+	if(mounted){
+		check(!filesystem_umount(mount),"unmount the recovered busy fixture");
+		mounted=false;
+	}
+	if(mount)file_unref(mount);
+}
+
 static void unmount_error_isolation_test(void){
 	file*mount=NULL;
 	writeback_entry pending={0};
@@ -759,6 +835,7 @@ static int writeback_selftest(void){
 	retry_timer_test();
 	error_test();
 	production_path_test();
+	unmount_busy_test();
 	unmount_error_isolation_test();
 	ops_write_path_test();
 	filesystem_sync_path_test();
