@@ -116,6 +116,7 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		wake=true;
 	}else{
 		state=spinlock_lock_irqsave(&rx->state_lock);
+		hdmirx_state_lock_test_probe(rx);
 		if(rx->streaming&&(status&HDMIRX_DMA_IDLE_INT)&&rx->pending_valid&&(!rx->interlaced||!(rx->line_flag_count&1U))){
 			rx->completed_buffer=rx->active_buffer;
 			rx->active_buffer=rx->pending_buffer;

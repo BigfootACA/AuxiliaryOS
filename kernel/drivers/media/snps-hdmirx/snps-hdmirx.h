@@ -222,6 +222,7 @@ extern void hdmirx_media_unregister(snps_hdmirx*rx);
 extern void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected);
 #ifdef CONFIG_SELFTEST
 extern void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data);
+extern void hdmirx_media_configure_test_set_hook(void(*hook)(void*),void*data);
 extern void hdmirx_worker_test_notify(snps_hdmirx*rx,bool connected);
 extern void hdmirx_state_lock_test_set_hook(
 	void(*hook)(snps_hdmirx*rx,void*data),void*data);

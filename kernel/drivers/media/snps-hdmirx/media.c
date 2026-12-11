@@ -19,10 +19,16 @@ struct hdmirx_media_session{
 #ifdef CONFIG_SELFTEST
 static void(*hdmirx_signal_test_hook)(void*);
 static void*hdmirx_signal_test_data;
+static void(*hdmirx_configure_test_hook)(void*);
+static void*hdmirx_configure_test_data;
 
 void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data){
 	hdmirx_signal_test_hook=hook;
 	hdmirx_signal_test_data=data;
+}
+void hdmirx_media_configure_test_set_hook(void(*hook)(void*),void*data){
+	hdmirx_configure_test_hook=hook;
+	hdmirx_configure_test_data=data;
 }
 #endif
 
@@ -105,6 +111,10 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	if(format_name){
 		if((r=hdmirx_format_for(format_name,&format))!=0)return r;
 	}
+#ifdef CONFIG_SELFTEST
+	if(hdmirx_configure_test_hook)
+		hdmirx_configure_test_hook(hdmirx_configure_test_data);
+#endif
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	timing=rx->timing;
 	current_format=rx->pixel_format;
@@ -336,10 +346,6 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	session=rx->media_session;
 	if(session){
 		media_session_get(session);
-#ifdef CONFIG_SELFTEST
-		if(hdmirx_signal_test_hook)
-			hdmirx_signal_test_hook(hdmirx_signal_test_data);
-#endif
 		hdmirx_media_session*state=rx->media_state;
 		if(state&&!state->closing){
 			state_ref=state;
@@ -352,6 +358,10 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 			state->dma_error_reported=true;
 			report_error=true;
 		}
+#ifdef CONFIG_SELFTEST
+		if(hdmirx_signal_test_hook)
+			hdmirx_signal_test_hook(hdmirx_signal_test_data);
+#endif
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	}
 	mutex_unlock(&rx->control_lock);

@@ -252,6 +252,7 @@ typedef struct hdmirx_race_context{
 	snps_hdmirx*rx;
 	media_session*session;
 	completion ready;
+	completion configure_ready;
 	completion release;
 	int result;
 	int close_result;
@@ -261,6 +262,11 @@ static void race_hold_hook(void*argument){
 	hdmirx_race_context*context=argument;
 	complete(&context->ready);
 	while(wait_for_completion(&context->release)==EINTR){}
+}
+
+static void configure_enter_hook(void*argument){
+	hdmirx_race_context*context=argument;
+	complete(&context->configure_ready);
 }
 
 static int configure_generation(media_session*session){
@@ -283,8 +289,6 @@ static int configure_generation(media_session*session){
 
 static int configure_race_worker(void*argument){
 	hdmirx_race_context*context=argument;
-	complete(&context->ready);
-	task_msleep(1);
 	context->result=configure_generation(context->session);
 	return 0;
 }
@@ -321,18 +325,22 @@ static int close_race_worker(void*argument){
 static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*session){
 	hdmirx_race_context context={.rx=&f->rx,.session=session};
 	completion_init(&context.ready,"hdmirx-configure-race");
+	completion_init(&context.configure_ready,"hdmirx-configure-entered");
 	completion_init(&context.release,"hdmirx-configure-release");
 	for(unsigned i=0;i<8;i++){
 		task*signal_worker,*configure_worker;
 		completion_reinit(&context.ready);
+		completion_reinit(&context.configure_ready);
 		completion_reinit(&context.release);
 		context.result=EIO;
 		hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
+		hdmirx_media_configure_test_set_hook(configure_enter_hook,&context);
 		signal_worker=task_create_kernel_ex("hdmirx-signal-race",
 			signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		if(!signal_worker||task_start(signal_worker)){
 			if(signal_worker)task_free(signal_worker);
 			hdmirx_media_signal_test_set_hook(NULL,NULL);
+			hdmirx_media_configure_test_set_hook(NULL,NULL);
 			check(false,"start the hotplug race worker");
 			continue;
 		}
@@ -342,12 +350,14 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		if(configure_worker&&!task_start(configure_worker)){}
 		else if(configure_worker){task_free(configure_worker);configure_worker=NULL;}
-		task_msleep(2);
+		check(!selftest_wait_completion(&context.configure_ready),
+			"enter Configure before releasing the hotplug window");
 		complete(&context.release);
 		check(!task_join(signal_worker,NULL)&&configure_worker&&
 			!task_join(configure_worker,NULL)&&context.result!=ETIMEDOUT,
 			"Configure and hotplug complete without a lock inversion");
 		hdmirx_media_signal_test_set_hook(NULL,NULL);
+		hdmirx_media_configure_test_set_hook(NULL,NULL);
 		aux_media_cqe ignored;
 		while(pop_cqe(session,&ignored)){}
 	}
@@ -445,7 +455,10 @@ static void test_dma_error_submit(void){
 	(void)wait_cqe(session,&initial);
 	(void)wait_cqe(session,&initial);
 	while(pop_cqe(session,&initial)){}
-	f.rx.dma_error_latched=true;
+	mmio_write32(f.regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
+	check(hdmirx_dma_irq(0,&f.rx),
+		"latch a DMA error through the production IRQ path");
+	f.rx.signal_locked=true;
 	f.rx.stream_owner=NULL;
 	f.rx.streaming=false;
 	f.rx.completed_valid=false;
