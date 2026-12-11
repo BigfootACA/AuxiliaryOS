@@ -27,6 +27,8 @@
 typedef struct realtime_test_state{
 	device*host;
 	bool host_removed;
+	device parent_dev;
+	driver parent_driver;
 	device test_dev;
 	device replacement_dev;
 	timespec rtc_time;
@@ -418,9 +420,9 @@ static void test_user_epoch_survives(void){
 		"read the realtime clock after the late registration");
 	check(result.tv_sec>=0&&result.tv_sec<TEST_RTC_WINDOW,
 		"a late RTC registration keeps the explicit epoch");
-	check(rtc_sysfs_path(base,sizeof(base),"(null) realtime-clock-selftest"),
+	check(rtc_sysfs_path(base,sizeof(base),"rtc-test-driver rtc-parent"),
 		"find the Linux rtcN class directory");
-	check(rtc_sysfs_text(base,"name","(null) realtime-clock-selftest\n"),
+	check(rtc_sysfs_text(base,"name","rtc-test-driver rtc-parent\n"),
 		"RTC name uses the Linux class format");
 	check(rtc_sysfs_text(base,"date","1970-01-01\n"),
 		"RTC date uses YYYY-MM-DD");
@@ -566,9 +568,17 @@ static void test_set_sampling_order(void){
 
 static int realtime_clock_selftest(void){
 	state.passed=state.failed=0;
+	memset(&state.parent_dev,0,sizeof(state.parent_dev));
+	memset(&state.parent_driver,0,sizeof(state.parent_driver));
 	memset(&state.test_dev,0,sizeof(state.test_dev));
+	strlcpy(state.parent_dev.id,"rtc-parent",sizeof(state.parent_dev.id));
+	strlcpy(state.parent_driver.id,"rtc-test-driver",sizeof(state.parent_driver.id));
+	strlcpy(state.parent_driver.name,"rtc-test-driver",sizeof(state.parent_driver.name));
+	state.parent_dev.driver=&state.parent_driver;
 	strlcpy(state.test_dev.id,"realtime-clock-selftest",
 		sizeof(state.test_dev.id));
+	state.test_dev.parent=&state.parent_dev;
+	state.replacement_dev.parent=&state.parent_dev;
 	syscall_time_test_state_save();
 	state.host=device_find_by_driver_id("arm-pl031");
 	if(state.host&&driver_call_remove(state.host)==0)state.host_removed=true;
