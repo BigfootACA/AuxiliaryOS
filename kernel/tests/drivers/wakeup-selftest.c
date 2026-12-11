@@ -180,8 +180,10 @@ static void test_source_batches(void)
 	check(!wake_source_event(source) && wake_active_count() == 1 &&
 		wake_epoch() == epoch + 2U,
 		"a repeated IRQ advances epoch without double counting active work");
+	check(!wake_source_relax(source) && wake_active_count() == 1,
+		"one relax leaves the repeated event hold active");
 	check(!wake_source_relax(source) && !wake_active_count(),
-		"source work relaxes once");
+		"source work relaxes after every event");
 	check(wake_source_relax(source) == EALREADY,
 		"double source relax is rejected");
 	check(!wake_source_unregister(source) && !wake_source_count(),

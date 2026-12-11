@@ -17,6 +17,7 @@
 struct wake_source {
 	bool registered;
 	bool active;
+	uint64_t holds;
 	bool irq;
 	bool armed;
 	uint64_t irq_event;
@@ -143,7 +144,7 @@ uint64_t wake_active_locked(void)
 	return wake_active_value;
 }
 
-/* ktimer_arm/disarm are deliberately called only after dropping wake_lock. */
+/* Timer arm stays outside wake_lock; disarm is lock-protected before reuse. */
 static void wake_timer_reschedule(void)
 {
 	wake_timer_slot *old, *next = NULL;
@@ -159,8 +160,10 @@ static void wake_timer_reschedule(void)
 	due = wake_next_deadline_locked();
 	if (due == UINT64_MAX) {
 		wake_timer_active = NULL;
-		if (old && !old->running)
+		if (old && !old->running) {
+			(void)ktimer_disarm(&old->timer);
 			old->in_use = false;
+		}
 	} else {
 		for (unsigned i = 0; i < WAKE_TIMER_SLOTS; i++) {
 			wake_timer_slot *slot = &wake_timer_slots[i];
@@ -178,6 +181,10 @@ static void wake_timer_reschedule(void)
 			next->in_use = true;
 			wake_timer_active = next;
 		}
+		if (old && old != next && !old->running) {
+			(void)ktimer_disarm(&old->timer);
+			old->in_use = false;
+		}
 	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 
@@ -185,8 +192,6 @@ static void wake_timer_reschedule(void)
 	if (old && old != next && wake_test_timer_reschedule_hook)
 		wake_test_timer_reschedule_hook();
 	#endif
-	if (old && old != next)
-		(void)ktimer_disarm(&old->timer);
 	if (next && !test_clock)
 		ktimer_arm(&next->timer, due);
 	if (old && old != next) {
@@ -275,6 +280,7 @@ int wake_source_unregister(wake_source *source)
 	wake_epoch_advance_locked();
 	if (source->active) {
 		source->active = false;
+		source->holds = 0;
 		wake_active_value--;
 	}
 	if (source->armed)
@@ -300,7 +306,7 @@ int wake_source_hold(wake_source *source)
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return ENOENT;
 	}
-	if (source->active) {
+	if (source->holds) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return EALREADY;
 	}
@@ -310,6 +316,7 @@ int wake_source_hold(wake_source *source)
 		return result;
 	}
 	source->active = true;
+	source->holds = 1;
 	wake_active_value++;
 	suspend_changed_locked(SUSPEND_HELD);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
@@ -328,11 +335,16 @@ int wake_source_event(wake_source *source)
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return ENOENT;
 	}
+	if (source->holds == UINT64_MAX) {
+		spinlock_unlock_irqrestore(&wake_lock, flags);
+		return EOVERFLOW;
+	}
 	result = wake_epoch_advance_locked();
 	if (result) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return result;
 	}
+	source->holds++;
 	if (!source->active) {
 		source->active = true;
 		wake_active_value++;
@@ -356,7 +368,7 @@ int wake_source_relax(wake_source *source)
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return ENOENT;
 	}
-	if (!source->active) {
+	if (!source->holds) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return EALREADY;
 	}
@@ -372,9 +384,12 @@ int wake_source_relax(wake_source *source)
 		}
 	}
 #endif
-	source->active = false;
-	wake_active_value--;
-	suspend_changed_locked(SUSPEND_NONE);
+	source->holds--;
+	if (!source->holds) {
+		source->active = false;
+		wake_active_value--;
+		suspend_changed_locked(SUSPEND_NONE);
+	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return 0;
 }
@@ -423,12 +438,16 @@ uint64_t wake_source_signal_irq(wake_source*source)
 	if (!source)
 		return 0;
 	uint64_t event = 0;
+	bool had_irq;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
 	if (source->registered && source->irq && source->armed) {
 		source->armed = false;
 		wake_armed_count--;
 		if (!wake_epoch_advance_locked()) {
+			had_irq = !!source->irq_event;
 			event = source->irq_event = wake_epoch_value;
+			if (!had_irq)
+				source->holds++;
 			if (!source->active) {
 				source->active = true;
 				wake_active_value++;
@@ -445,11 +464,15 @@ void wake_source_finish_irq(wake_source*source,uint64_t event)
 	if (!source || !event)
 		return;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
-	if (source->registered && source->active && source->irq_event == event) {
-		source->active = false;
+	if (source->registered && source->active && source->irq_event == event &&
+		source->holds) {
 		source->irq_event = 0;
-		wake_active_value--;
-		suspend_changed_locked(SUSPEND_NONE);
+		source->holds--;
+		if (!source->holds) {
+			source->active = false;
+			wake_active_value--;
+			suspend_changed_locked(SUSPEND_NONE);
+		}
 	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 }
