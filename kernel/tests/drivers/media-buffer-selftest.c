@@ -87,6 +87,29 @@ static int isolate(void*work){
 
 static const dma_buf_access_ops access_ops={.start=start,.reset=reset,.isolate=isolate};
 
+static int replaced_start(void*work,void*mapping){
+	fixture*f=work;
+	(void)mapping;
+	f->starts+=100;
+	return EIO;
+}
+
+static int replaced_reset(void*work){
+	fixture*f=work;
+	f->resets+=100;
+	return 0;
+}
+
+static int replaced_isolate(void*work){
+	fixture*f=work;
+	f->isolates+=100;
+	return 0;
+}
+
+static void charge_release(void*context,size_t bytes){
+	*(size_t*)context=bytes;
+}
+
 static int new_fd_access(bool contiguous,cgroup*owner,file_flag access);
 
 static int new_fd(bool contiguous,cgroup*owner){
@@ -162,6 +185,14 @@ static void heap_contract(void){
 	}
 	check(status==EDQUOT&&count>1,"heap cumulative quota stops repeated allocations");
 	while(count)file_unref(held[--count]);
+	size_t released=0;
+	file*padded=NULL;
+	int r=dma_heap_alloc_accounted(3*PAGE_SIZE,true,NULL,
+		FILE_READ|FILE_WRITE,&released,charge_release,&padded);
+	check(!r&&padded,"contiguous heap accepts a non-power-of-two allocation");
+	if(padded)file_unref(padded);
+	check(released==4*PAGE_SIZE,
+		"contiguous heap charge includes the padding pages");
 }
 
 static bool probe_buffer(file*buffer,int expected){
@@ -301,7 +332,7 @@ static const dma_fence_ops fence_ops={
 static void retirement(void){
 	fixture writer={0},reader={0};
 	dma_buf_attachment*wa=NULL,*ra=NULL;
-	dma_buf_access*w=NULL,*rd=NULL,*reuse=NULL,*timeout=NULL,*fail=NULL;
+	dma_buf_access*w=NULL,*rd=NULL,*reuse=NULL,*timeout=NULL,*fail=NULL,*callbacks=NULL;
 	media_buffers*t=media_buffers_new(&importer,&writer);
 	int fd=new_fd(false,NULL);
 	dma_buf*b=NULL;
@@ -329,6 +360,19 @@ static void retirement(void){
 	dma_fence_signal(&fence);
 	check(dma_buf_access_try_start(fail)==EREMOTEIO&&sync_file_status(error)==-EREMOTEIO&&
 		!writer.starts,"acquire error propagates exactly and never starts DMA");
+	dma_buf_access_ops transient=access_ops;
+	if(!dma_buf_access_new(wa,true,NULL,0,&transient,&writer,&callbacks)){
+		transient.start=replaced_start;
+		transient.reset=replaced_reset;
+		transient.isolate=replaced_isolate;
+		check(!dma_buf_access_try_start(callbacks)&&writer.starts==1,
+			"DMA access copies callbacks before the importer can tear them down");
+		check(!dma_buf_access_cancel(callbacks,ETIMEDOUT)&&writer.resets==1,
+			"DMA access cancellation uses the copied reset callback");
+		dma_buf_access_put(callbacks);
+		callbacks=NULL;
+		writer.starts=writer.resets=writer.isolates=0;
+	}else check(false,"create callback lifetime access");
 	if(dma_buf_access_new(wa,true,NULL,0,&access_ops,&writer,&w)||
 		dma_buf_access_new(ra,false,NULL,0,&access_ops,&reader,&rd)||
 		dma_buf_access_new(wa,true,NULL,0,&access_ops,&writer,&reuse)||
@@ -378,6 +422,7 @@ out:
 	dma_buf_access_put(reuse);
 	dma_buf_access_put(timeout);
 	dma_buf_access_put(fail);
+	dma_buf_access_put(callbacks);
 	file_unref(ready);
 	file_unref(release);
 	file_unref(timed);
