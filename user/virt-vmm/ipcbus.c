@@ -67,6 +67,7 @@ typedef struct virt_runner {
 	uint64_t dtb_size;
 	uint64_t epoch;
 	uint64_t notifications;
+	uint64_t doorbell_refused;
 	bool running;
 } virt_runner;
 
@@ -408,10 +409,13 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 				else if (page->address == VIRT_DOORBELL_ADDRESS &&
 					 page->width == 4) {
 					error = doorbell(runner);
-					if (error != ENOTSUP && error != ENOENT &&
-					    error != ESHUTDOWN)
+					if (!error)
+						runner->notifications++;
+					else if (error == ENOTSUP || error == ENOENT ||
+						 error == ESHUTDOWN)
+						runner->doorbell_refused++;
+					else
 						return error;
-					runner->notifications++;
 				}
 				else if (mmio_guest)
 					return ENOTSUP;
@@ -647,8 +651,9 @@ int virt_vmm_run(int argc, char **argv)
 		goto out;
 	puts("VIRT_VMM_EXIT: shutdown");
 	printf("VIRT_VMM_DONE: stopped, memory reclaimed, VM destroyed; "
-	       "doorbell notifications %llu\n",
-	       (unsigned long long)runner.notifications);
+		       "doorbell notifications %llu, doorbell refused %llu\n",
+		       (unsigned long long)runner.notifications,
+		       (unsigned long long)runner.doorbell_refused);
 out:
 	if (error)
 		fprintf(stderr, "virt-vmm: %s\n", strerror(error));
