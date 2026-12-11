@@ -271,7 +271,7 @@ void test_window_seat_routing(void){
 	window*overflow_window=NULL;
 	window_seat_state state;
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
-	input_dev*mouse,*second_mouse,*keyboard,*touch,*gamepad,*second_gamepad;
+	input_dev*mouse,*second_mouse,*keyboard,*touch,*stylus_touch,*gamepad,*second_gamepad;
 	uint64_t gamepad_instance=0,second_gamepad_instance=0;
 	static display_test_state display={
 		.modes={{
@@ -338,14 +338,17 @@ void test_window_seat_routing(void){
 	second_mouse=malloc(sizeof(*second_mouse));
 	keyboard=malloc(sizeof(*keyboard));
 	touch=malloc(sizeof(*touch));
+	stylus_touch=malloc(sizeof(*stylus_touch));
 	gamepad=malloc(sizeof(*gamepad));
 	second_gamepad=malloc(sizeof(*second_gamepad));
-	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch||!gamepad||!second_gamepad)){
+	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch||!stylus_touch||
+		!gamepad||!second_gamepad)){
 		free(routed);
 		free(mouse);
 		free(second_mouse);
 		free(keyboard);
 		free(touch);
+		free(stylus_touch);
 		free(gamepad);
 		free(second_gamepad);
 		check(false,"window seat test allocates its routed-event and input state");
@@ -356,6 +359,7 @@ void test_window_seat_routing(void){
 	memzero(second_mouse,sizeof(*second_mouse));
 	memzero(keyboard,sizeof(*keyboard));
 	memzero(touch,sizeof(*touch));
+	memzero(stylus_touch,sizeof(*stylus_touch));
 	memzero(gamepad,sizeof(*gamepad));
 	memzero(second_gamepad,sizeof(*second_gamepad));
 	mouse->name="seat-test-mouse";
@@ -369,6 +373,9 @@ void test_window_seat_routing(void){
 	touch->name="seat-test-touchscreen";
 	touch->kind=INPUT_DEVICE_TOUCHSCREEN;
 	touch->properties=INPUT_PROP_DIRECT;
+	stylus_touch->name="seat-test-touchscreen-pen";
+	stylus_touch->kind=INPUT_DEVICE_TOUCHSCREEN;
+	stylus_touch->properties=INPUT_PROP_DIRECT;
 	gamepad->name="seat-test-gamepad";
 	gamepad->kind=INPUT_DEVICE_GAMEPAD;
 	second_gamepad->name="seat-test-second-gamepad";
@@ -415,6 +422,17 @@ void test_window_seat_routing(void){
 		"window seat test inputs expose Linux pointer, keyboard, and multitouch capabilities"
 	);
 	check(
+		input_set_capability(stylus_touch,EV_KEY,BTN_TOUCH)==0&&
+		input_set_capability(stylus_touch,EV_KEY,BTN_TOOL_PEN)==0&&
+		input_set_abs_params(stylus_touch,ABS_X,0,11,0,0,0)==0&&
+		input_set_abs_params(stylus_touch,ABS_Y,0,7,0,0,0)==0&&
+		input_set_abs_params(stylus_touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
+		input_set_abs_params(stylus_touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
+		input_set_abs_params(stylus_touch,ABS_MT_POSITION_X,0,11,0,0,0)==0&&
+		input_set_abs_params(stylus_touch,ABS_MT_POSITION_Y,0,7,0,0,0)==0,
+		"a direct touchscreen with a pen tool advertises both input paths"
+	);
+	check(
 		display_device_init(
 			&display.display,&dev,output,sizeof(output),display.modes,1,0
 		)==0&&window_compositor_create(&dev,&compositor)==0&&
@@ -454,9 +472,37 @@ void test_window_seat_routing(void){
 		"the gamepad source attaches to the focused seat"
 	);
 	check(
+		window_seat_add_input(seat,stylus_touch)==0,
+		"the mixed direct touchscreen and pen source attaches to the focused seat"
+	);
+	check(
 		window_seat_set_keyboard_focus(seat,top)==0,
 		"the gamepad source follows the focused application window"
 	);
+	window_seat_test_reset(routed);
+	{
+		const window_seat_event*touches[2];
+		bool sent=window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,11)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TOOL_TYPE,MT_TOOL_FINGER)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_X,2)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_Y,2)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(sent&&window_seat_test_touches(routed,touches,2)==1&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN,
+			"a finger contact on a pen-capable direct touchscreen remains a touch path");
+	}
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_X,4)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_Y,3)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOUCH,1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count&&routed->events[routed->count-1].type==WINDOW_SEAT_EVENT_STYLUS_DOWN,
+		"a pen contact on the same device remains a stylus path");
 	{
 		input_event_data relative={
 			.timestamp_ms=1,.sequence=1,.type=EV_REL,.code=REL_X,.value=2,

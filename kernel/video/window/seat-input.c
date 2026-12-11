@@ -501,6 +501,12 @@ static bool window_seat_device_has_stylus(input_dev*device){
 		input_test_capability(device,EV_KEY,BTN_STYLUS));
 }
 
+static bool window_seat_stylus_active(const window_seat_source*source){
+	return source&&(source->stylus_in_range||source->stylus_tip||
+		source->stylus_barrel||source->stylus_down_pending||
+		source->stylus_up_pending||source->stylus_cancel_pending);
+}
+
 static bool window_seat_capability(window_seat*seat,bool stylus){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	bool found=false;
@@ -538,7 +544,6 @@ static void window_seat_source_init(
 		source->source_generation=++seat->next_source_generation;
 	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->stylus=window_seat_device_has_stylus(device);
-	if(source->stylus)source->direct=false;
 	source->trusted_direct=(device->properties&INPUT_PROP_DIRECT)&&
 		device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->multitouch=source->direct&&
@@ -1983,6 +1988,38 @@ static int window_seat_route_abs_locked(
 		source->dial_change=*input;
 		return 0;
 	}
+	if(source->stylus&&window_seat_stylus_active(source)){
+		screen_info output;
+		if(input->code==ABS_X||input->code==ABS_Y){
+			if(window_seat_output_info(seat,&output)!=0)return 0;
+			if(input->code==ABS_X)source->stylus_x=window_seat_map_axis(
+				source->device,ABS_X,input->value,output.width
+			),source->stylus_x_valid=true;
+			else source->stylus_y=window_seat_map_axis(
+				source->device,ABS_Y,input->value,output.height
+			),source->stylus_y_valid=true;
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+			return 0;
+		}
+		if(input->code==ABS_PRESSURE||input->code==ABS_MT_PRESSURE){
+			source->stylus_pressure=window_seat_stylus_pressure(
+				source->device,input->code,input->value
+			);
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+			return 0;
+		}
+		if(input->code==ABS_TILT_X||input->code==ABS_TILT_Y){
+			if(input->code==ABS_TILT_X)source->stylus_tilt_x=
+				window_seat_stylus_tilt(source->device,input->code,input->value);
+			else source->stylus_tilt_y=
+				window_seat_stylus_tilt(source->device,input->code,input->value);
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+		}
+		return 0;
+	}
 	if(source->direct){
 		if(source->multitouch&&input->code==ABS_MT_SLOT){
 			if(input->value<0||input->value>=(int)ARRAY_SIZE(source->touches))RET(ERANGE);
@@ -2002,34 +2039,6 @@ static int window_seat_route_abs_locked(
 	}
 	if(source->gamepad){
 		window_seat_gamepad_event_locked(seat,source,input,batch);
-		return 0;
-	}
-	if(source->stylus){
-		screen_info output;
-		if(input->code==ABS_X||input->code==ABS_Y){
-			if(window_seat_output_info(seat,&output)!=0)return 0;
-			if(input->code==ABS_X)source->stylus_x=window_seat_map_axis(
-				source->device,ABS_X,input->value,output.width
-			),source->stylus_x_valid=true;
-			else source->stylus_y=window_seat_map_axis(
-				source->device,ABS_Y,input->value,output.height
-			),source->stylus_y_valid=true;
-			source->stylus_changed=true;
-			source->stylus_change=*input;
-		}else if(input->code==ABS_PRESSURE||input->code==ABS_MT_PRESSURE){
-			source->stylus_pressure=window_seat_stylus_pressure(
-				source->device,input->code,input->value
-			);
-			source->stylus_changed=true;
-			source->stylus_change=*input;
-		}else if(input->code==ABS_TILT_X||input->code==ABS_TILT_Y){
-			if(input->code==ABS_TILT_X)source->stylus_tilt_x=
-				window_seat_stylus_tilt(source->device,input->code,input->value);
-			else source->stylus_tilt_y=
-				window_seat_stylus_tilt(source->device,input->code,input->value);
-			source->stylus_changed=true;
-			source->stylus_change=*input;
-		}
 		return 0;
 	}
 	if(!window_seat_source_is_pointer(source))return 0;
@@ -2057,7 +2066,8 @@ static int window_seat_route_key_locked(
 ){
 	if(source->stylus&&(
 		input->code==BTN_TOOL_PEN||input->code==BTN_TOOL_RUBBER||
-		input->code==BTN_TOUCH||input->code==BTN_STYLUS
+		input->code==BTN_STYLUS||
+		(input->code==BTN_TOUCH&&window_seat_stylus_active(source))
 	)){
 		window_seat_stylus_key_locked(source,input);
 		return 0;
