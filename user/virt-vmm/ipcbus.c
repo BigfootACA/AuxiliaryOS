@@ -408,7 +408,8 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 				else if (page->address == VIRT_DOORBELL_ADDRESS &&
 					 page->width == 4) {
 					error = doorbell(runner);
-					if (error)
+					if (error != ENOTSUP && error != ENOENT &&
+					    error != ESHUTDOWN)
 						return error;
 					runner->notifications++;
 				}
