@@ -773,7 +773,11 @@ static void device_report_not_started(void){
 		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
-		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
+		/* where and why it failed: devctl and busctl say so, the boot log should too */
+		if(dev->status==DEVICE_FAILED&&dev->probe_errno)
+			log_info("not started %s (%s): failed at %s: %s",dev->id,dev->driver->id,
+				dev->probe_step?:"probe",strerror(dev->probe_errno));
+		else log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
 	}
 	device_probe_snapshot_put(devices,total);
 }
