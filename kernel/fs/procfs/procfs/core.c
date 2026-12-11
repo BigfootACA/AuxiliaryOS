@@ -320,11 +320,12 @@ int build_diskstats(text_buffer*b){
 			return r;
 		}
 		for(size_t i=0;i<written;i++){
-			gendisk*disk=blk_disk_get_by_name(records[i].name);
+			gendisk*disk;
 			blk_stat_summary stats;
 			/* Linux omits empty partition devices from diskstats while
 			 * retaining the whole-disk row. */
 			if(records[i].parent_id&&!records[i].capacity)continue;
+			disk=blk_disk_get_by_name(records[i].name);
 			if(!disk)continue;
 			blk_disk_stats_get(disk,&stats);
 			r=text_printf(b,

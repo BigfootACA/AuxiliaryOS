@@ -833,6 +833,61 @@ static void test_partition(gendisk*disk,uint8_t*buffer){
 		part_after.flushes==part_before.flushes,"flush counts only on the whole disk");
 }
 
+static void test_empty_partition_diskstats(gendisk*disk){
+	gendisk*part=NULL;
+	file*proc=NULL;
+	char*text=calloc(DISKSTATS_SIZE,1);
+	char name[FILE_NAME_MAX];
+	size_t done=0;
+	int removal;
+	if(!check(text!=NULL,"allocate empty partition diskstats fixture"))return;
+	if(!check(!blk_partition_add(disk,1,0,1,NULL,NULL),
+		"register an empty partition diskstats fixture"))goto out;
+	part=disk->partitions[1];
+	strlcpy(name,part->name,sizeof(name));
+	spinlock_lock(&part->lifetime_lock);
+	part->capacity=0;
+	spinlock_unlock(&part->lifetime_lock);
+	if(!check(!file_open(NULL,&proc,"/proc/diskstats",FILE_READ),
+		"open diskstats before removing an empty partition"))goto out;
+	check(!file_read(proc,text,DISKSTATS_SIZE-1,&done)&&
+		!parse_diskstats_row(text,name,(unsigned long long[STAT_FIELDS]){0}),
+		"diskstats omits an empty partition row");
+	file_unref(proc),proc=NULL;
+	removal=del_disk(part);
+	check(!removal,"diskstats read releases an empty partition pin");
+	if(removal){
+		blk_disk_put(part);
+		check(!del_disk(part),"retry empty partition removal after the read");
+	}
+	if(!part->registered){
+		disk->partitions[1]=NULL;
+		free(part);
+		part=NULL;
+	}
+out:
+	if(proc)file_unref(proc);
+	free(text);
+}
+
+static void test_secure_erase_stats(gendisk*disk){
+	blk_stat_summary before,after;
+	sector_t maximum=disk->max_secure_erase_sectors;
+	unsigned granularity=disk->secure_erase_granularity;
+	disk->max_secure_erase_sectors=4;
+	disk->secure_erase_granularity=BLOCK_SECTOR_SIZE;
+	blk_disk_stats_get(disk,&before);
+	check(!blk_discard(disk,0,BLOCK_SECTOR_SIZE,true),
+		"submit a secure erase request");
+	blk_disk_stats_get(disk,&after);
+	check(after.writes==before.writes+1&&
+		after.write_sectors==before.write_sectors+1&&
+		after.discards==before.discards,
+		"secure erase uses Linux write statistics");
+	disk->max_secure_erase_sectors=maximum;
+	disk->secure_erase_granularity=granularity;
+}
+
 typedef struct rollback_fixture{
 	gendisk*disk;
 	unsigned snapshots;
@@ -1069,7 +1124,9 @@ static __attribute__((noinline)) int selftest(void){
 	test_plug_merge(disk);
 	test_request_flags();
 	test_linux_fields(disk);
+	test_secure_erase_stats(disk);
 	if(buffer)test_partition(disk,buffer);
+	test_empty_partition_diskstats(disk);
 	test_publication_rollback(disk);
 	test_stats_bus(disk);
 	test_failed_removal();

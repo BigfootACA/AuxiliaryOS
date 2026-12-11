@@ -171,9 +171,12 @@ static void blk_stat_add(
 		stats->flushes++,stats->flush_ticks+=ticks;
 		break;
 	case BIO_DISCARD:
-	case BIO_SECURE_ERASE:
 		stats->discards++,stats->discard_sectors+=sectors,
 			stats->discard_ticks+=ticks;
+		break;
+	case BIO_SECURE_ERASE:
+		stats->writes++,stats->write_sectors+=sectors,
+			stats->write_ticks+=ticks;
 		break;
 	case BIO_RESET:
 		break;
