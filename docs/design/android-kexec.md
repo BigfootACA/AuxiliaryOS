@@ -249,40 +249,36 @@ it owns:
   planned with room for that.
 
 `-r` claims leave little contiguous memory below 4 GB: the tablet's 23 MB
-display scanout did not fit. With `-R` (`AUXKEXEC_PLAN_FULL_MEM`), as the
-reference SM8750 port does with 2 MiB blocks, AuxOS gets every 64 KiB block
-Android provably owns, found at the jump:
+display scanout did not fit. With `-R` (`AUXKEXEC_PLAN_FULL_MEM`), AuxOS
+gets Android's /memory as it is, and a list of the pages it must not touch,
+found at the jump:
 
-- The loader writes a `/memory` reg of `AUXKEXEC_MEM_SLOTS` (600) entries
-  holding only the destinations (AuxOS skips the zero-size rest) and passes
-  the reg's offset with the tree's segment.
+- The loader keeps the tree's memory nodes and adds to /chosen the marker
+  `auxiliaryos,kexec-handover` and a zeroed `auxiliaryos,unusable-memory`
+  sized from the System RAM in /proc/iomem (a bit per page plus the header
+  and table), and passes its offset with the tree's segment.
 - After the ITS is retired and IRQs are off on CPU 0, the module walks
-  System RAM. A block counts when every page is free in the buddy allocator,
-  slab, a page table, or a file page-cache folio whose reference count is
+  System RAM. A page is usable when it is free in the buddy allocator, slab,
+  a page table, vmalloc, a file page-cache folio whose reference count is
   only its cache, mappings and private data, or an anonymous folio whose
-  reference count is only its mappings (and the swap cache). A pinned folio
-  (a VMM's guest memory, a device import) carries extra references and is
-  left out; so are shmem and dma-buf folios, since a display Android leaves
-  running can still fetch from them, and any CMA or isolated pageblock.
-- The destinations are added exactly, the runs merged, and when more than
-  600 remain the ones holding a destination are kept first, then the
-  largest. The jump fails if a destination is missing from the result. The
-  runs are written over the staged reg; `jump()` cleans the page to PoC.
-- AuxOS holds up to 1024 memory-map entries, and its SMBIOS tables read
-  every range.
-- The rest goes in a hotplug list. The scan also records which single pages
-  qualify. Those not in the kept runs are written over the tree's
-  `/chosen/auxiliaryos,hotplug-memory`, `AUXKEXEC_EXTRA_SLOTS` (32768)
-  `<base size>` pairs the loader reserves.
-  - Once AuxOS's slab runs, it groups neighbouring parts into hotplug ranges.
-    A range spans holes of up to 2 MiB with nothing from the physical map in
-    them.
-  - Only the parts are mapped and put in the allocator. The holes keep
-    unused page descriptors. Such a range never goes offline, so its pages
-    serve kernel allocations as well.
-  - On a 15.5 GiB tablet: /memory held 11.5 GiB in 600 runs, the list
-    1.26 GiB in 20771 parts, and AuxOS got 12.5 GiB. That took 616 ranges
-    (AuxOS now allows 2048) and 55 MiB of descriptors.
+  reference count is only its mappings (and the swap cache). Shmem stays
+  unusable. A pinned folio (a VMM's guest
+  memory, a device import, a GEM object's pages) carries extra references
+  and stays unusable, as do pages lent to another VM (allocated, not free),
+  reserved pages and any CMA or isolated pageblock.
+- The destinations are claimed by the module and marked usable; the jump
+  fails if one lies outside the bitmap's ranges. Everything else starts
+  unusable, so a page of unknown state is never handed over.
+- The bitmap: big-endian magic `AXUM`, version 2, granule, range count,
+  CRC-32 over header, table and bits, then per range base and bit count,
+  then the bits; a set bit is unusable, and a /memory page outside the
+  ranges is unusable too. `jump()` cleans the staged page to PoC.
+- AuxOS reads it before its first early reservation. With the marker, a
+  missing or invalid bitmap stops the boot. Early reservations, the boot
+  page-table pool, dynamic /reserved-memory, the linear map, the page
+  allocator, reusable pools and AuxOS's own kexec placement all skip the
+  unusable pages; they are never mapped, since memory lent to another VM
+  faults even on a speculative fill.
 - PCI DMA stops at the shutdown, as on a kexec. `pci_device_shutdown()`
   clears bus mastering only under `kexec_in_progress`, which a GKI without
   kexec never sets. So a PCIe WLAN card kept writing received packets into

@@ -9,21 +9,25 @@
 #define AUXKEXEC_MAX_AVOID 128
 #define AUXKEXEC_MAX_RAM 32
 /*
- * Slots in the /memory reg a full-memory jump fills; AuxOS's memory map
- * (MEM_MAP_MAX) also holds the reserved and MMIO entries.
+ * The tree's /chosen auxiliaryos,unusable-memory: the pages AuxOS must not
+ * touch, one bit each, by System RAM range; /memory goes over as it is.
+ * Big-endian: u32 magic, u32 version, u32 granule (bytes per bit), u32 range
+ * count, u32 CRC-32 (IEEE) of the header, table and bits with this field as
+ * zero, u32 zero, then per range u64 base and u64 bits, then the ranges'
+ * bits back to back, least significant bit first. A set bit is a page the running kernel
+ * could not prove free; a /memory page outside the ranges is unusable too.
+ * The room holds 64 ranges and 32 GiB of RAM in 4 KiB pages.
  */
-#define AUXKEXEC_MEM_SLOTS 600
-/*
- * Entries in the tree's /chosen auxiliaryos,hotplug-memory: the pages the
- * scan found free page by page that the /memory reg did not take, for
- * AuxOS to add once its allocator runs.
- */
-#define AUXKEXEC_EXTRA_SLOTS 32768
+#define AUXKEXEC_UNUSABLE_MAGIC 0x4158554dU	/* "AXUM" */
+#define AUXKEXEC_UNUSABLE_VERSION 2U
+#define AUXKEXEC_BITMAP_RANGES 64
+#define AUXKEXEC_BITMAP_HEADER (24 + AUXKEXEC_BITMAP_RANGES * 16)
+#define AUXKEXEC_BITMAP_BYTES (AUXKEXEC_BITMAP_HEADER + (32ULL << 30) / 4096 / 8)
 
 /*
- * Give AuxOS every 64 KiB block the running kernel provably owns, found at
- * the jump once only CPU 0 is left; the tree carries an empty /memory reg
- * of AUXKEXEC_MEM_SLOTS entries for it (struct auxkexec_segment).
+ * Give AuxOS every page the running kernel provably owns, found at the jump
+ * once only CPU 0 is left: the tree carries a zeroed unusable-memory bitmap
+ * for it (struct auxkexec_segment) and keeps its /memory.
  */
 #define AUXKEXEC_PLAN_FULL_MEM (1U << 0)
 
@@ -65,14 +69,12 @@ struct auxkexec_segment {
 	__u64 dest;		/* the start of a declared destination */
 	/*
 	 * The tree's segment under AUXKEXEC_PLAN_FULL_MEM: the offset of its
-	 * /memory reg data and its entry count (two 64-bit cells each); 0 in
-	 * every other segment.
+	 * auxiliaryos,unusable-memory data and its length; 0 in every other
+	 * segment.
 	 */
-	__u64 mem_reg;
-	__u32 mem_slots;
-	/* likewise for its auxiliaryos,hotplug-memory data; 0 for none */
-	__u32 extra_slots;
-	__u64 extra_reg;
+	__u64 bitmap_reg;
+	__u32 bitmap_len;
+	__u32 pad;
 };
 
 /* Where to enter: the Image's first byte, and the tree (8 byte aligned). */

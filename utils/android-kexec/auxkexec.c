@@ -13,6 +13,7 @@
  * through PSCI and jumps to a trampoline that turns the MMU off, copies the
  * pages to their destinations and enters the Image.
  */
+#include <linux/crc32.h>
 #include <linux/cpu.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
@@ -90,11 +91,7 @@ static struct file *plan_owner;	/* the open file a plan was declared through */
 struct auxkexec_run {
 	u64 start, end;
 };
-#define FULL_MEM_MAX_RUNS 16384	/* merged runs; a scan finds a few thousand */
 static bool full_mem;
-static u64 full_mem_reg;	/* destination address of the reg data */
-static u32 full_mem_slots;
-static struct auxkexec_run *full_mem_runs;
 /* the new tree's reservations, from the plan: what AuxOS keeps reserved */
 static struct auxkexec_run full_mem_avoid[AUXKEXEC_MAX_AVOID];
 static unsigned int full_mem_avoid_n;
@@ -112,12 +109,21 @@ static bool full_mem_live_full;
 static unsigned long *full_mem_vm_bits;
 static unsigned long full_mem_vm_npfn;
 static unsigned long *full_mem_vm_alloc(unsigned long *npfn);
-/* the page-granular runs, and the hotplug list made of what /memory leaves */
-#define FULL_MEM_MAX_FINE 65536
-static struct auxkexec_run *full_mem_fine;
-static __be64 *full_mem_extra;
-static u64 full_mem_extra_reg;	/* destination address of the list's data */
-static u32 full_mem_extra_slots;
+/*
+ * The hotplug bitmap: a bit for every usable page, by System RAM range; the
+ * pages the /memory reg keeps are cleared before it is written over its
+ * staged data (auxkexec.h).
+ */
+static u8 *full_mem_bitmap;
+static u64 full_mem_bitmap_reg;	/* destination address of its data */
+static u32 full_mem_bitmap_len;
+static struct {
+	unsigned long start_pfn, end_pfn;
+	u64 first_bit;
+} bitmap_range[AUXKEXEC_BITMAP_RANGES];
+static unsigned int bitmap_ranges;
+static u64 bitmap_bits;		/* bits the ranges take */
+static u64 bitmap_lost;		/* usable bytes past the room */
 
 static char *trigger = "auxkexec";
 module_param(trigger, charp, 0400);
@@ -211,20 +217,14 @@ static void free_all(void)
 	entry_addr = dtb_addr = 0;
 	armed = false;
 	plan_owner = NULL;
-	kvfree(full_mem_runs);
-	full_mem_runs = NULL;
-	kvfree(full_mem_fine);
-	full_mem_fine = NULL;
-	kvfree(full_mem_extra);
-	full_mem_extra = NULL;
+	kvfree(full_mem_bitmap);
+	full_mem_bitmap = NULL;
 	kvfree(full_mem_vm_bits);
 	full_mem_vm_bits = NULL;
 	full_mem_vm_npfn = 0;
 	full_mem = false;
-	full_mem_reg = 0;
-	full_mem_slots = 0;
-	full_mem_extra_reg = 0;
-	full_mem_extra_slots = 0;
+	full_mem_bitmap_reg = 0;
+	full_mem_bitmap_len = 0;
 	full_mem_avoid_n = 0;
 }
 
@@ -533,21 +533,13 @@ static int add_segment(const struct auxkexec_segment *seg)
 			range = &ranges[i];
 	if (!range || range->filled || !len || PAGE_ALIGN(len) > range->end - range->start)
 		return -EINVAL;
-	if (seg->mem_slots && (!full_mem || full_mem_slots ||
-	    seg->mem_slots > AUXKEXEC_MEM_SLOTS || seg->mem_reg & 3 ||
-	    seg->mem_reg > len || (len - seg->mem_reg) / 16 < seg->mem_slots))
+	if (seg->bitmap_len && (!full_mem || full_mem_bitmap_len ||
+	    seg->bitmap_len > AUXKEXEC_BITMAP_BYTES || seg->bitmap_len < AUXKEXEC_BITMAP_HEADER ||
+	    seg->bitmap_reg & 3 || seg->bitmap_reg > len || len - seg->bitmap_reg < seg->bitmap_len))
 		return -EINVAL;
-	if (seg->extra_slots && (!seg->mem_slots ||
-	    seg->extra_slots > AUXKEXEC_EXTRA_SLOTS || seg->extra_reg & 3 ||
-	    seg->extra_reg > len || (len - seg->extra_reg) / 16 < seg->extra_slots))
-		return -EINVAL;
-	if (seg->mem_slots) {
-		full_mem_reg = seg->dest + seg->mem_reg;
-		full_mem_slots = seg->mem_slots;
-	}
-	if (seg->extra_slots) {
-		full_mem_extra_reg = seg->dest + seg->extra_reg;
-		full_mem_extra_slots = seg->extra_slots;
+	if (seg->bitmap_len) {
+		full_mem_bitmap_reg = seg->dest + seg->bitmap_reg;
+		full_mem_bitmap_len = seg->bitmap_len;
 	}
 	range->filled = true;
 	while (done < len) {
@@ -846,29 +838,19 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			if (!ranges[i].filled)
 				r = -ENODATA;
 		if (!r && full_mem) {
-			/* the reg must lie in the tree the jump hands over */
-			bool in_tree = false;
-			bool extra_in_tree = !full_mem_extra_slots;
+			/* the unusable-memory bitmap must lie in the tree the jump hands over */
+			bool bitmap_in_tree = false;
 
 			for (unsigned int i = 0; i < range_count; i++) {
 				if (req.dtb < ranges[i].start || req.dtb >= ranges[i].end)
 					continue;
-				if (full_mem_reg >= req.dtb &&
-				    full_mem_reg + (u64)full_mem_slots * 16 <= ranges[i].end)
-					in_tree = true;
-				if (full_mem_extra_reg >= req.dtb &&
-				    full_mem_extra_reg + (u64)full_mem_extra_slots * 16 <= ranges[i].end)
-					extra_in_tree = true;
+				if (full_mem_bitmap_reg >= req.dtb &&
+				    full_mem_bitmap_reg + full_mem_bitmap_len <= ranges[i].end)
+					bitmap_in_tree = true;
 			}
-			if (!full_mem_slots || !in_tree || !extra_in_tree)
+			if (!full_mem_bitmap_len || !bitmap_in_tree)
 				r = -EINVAL;
-			else if (!(full_mem_runs = kvmalloc_array(FULL_MEM_MAX_RUNS,
-					sizeof(*full_mem_runs), GFP_KERNEL)))
-				r = -ENOMEM;
-			else if (full_mem_extra_slots &&
-				 (!(full_mem_fine = kvmalloc_array(FULL_MEM_MAX_FINE,
-						sizeof(*full_mem_fine), GFP_KERNEL)) ||
-				  !(full_mem_extra = kvcalloc(full_mem_extra_slots, 16, GFP_KERNEL))))
+			else if (!(full_mem_bitmap = kvzalloc(full_mem_bitmap_len, GFP_KERNEL)))
 				r = -ENOMEM;
 			/* without it vmalloc pages only stay out of the map */
 			else
@@ -1151,9 +1133,6 @@ static bool full_mem_reserved_ours(unsigned long pfn)
 }
 
 struct full_mem_scan {
-	unsigned int n;
-	unsigned int fine_n;	/* page-granular runs, when full_mem_fine is set */
-	u64 fine_lost;		/* bytes of them past FULL_MEM_MAX_FINE */
 	unsigned long buddy_left;	/* tail pages of the free block just seen */
 	unsigned long next_pfn;
 	u64 ram, usable;
@@ -1274,34 +1253,52 @@ static bool full_mem_block_cma(unsigned long blk)
 	return is_migrate_cma(get_pageblock_migratetype(pfn_to_page(blk)));
 }
 
-/* The scan's runs; the last AUXKEXEC_MAX_SEGMENTS slots stay for the destinations. */
-static void full_mem_add(struct full_mem_scan *sc, u64 start, u64 end)
+
+/* The bitmap's bit for pfn, or -1 past its ranges. */
+static s64 bitmap_bit(unsigned long pfn)
 {
-	if (survey_running)
-		return;
-	if (sc->n && full_mem_runs[sc->n - 1].end == start) {
-		full_mem_runs[sc->n - 1].end = end;
-		return;
-	}
-	if (sc->n < FULL_MEM_MAX_RUNS - AUXKEXEC_MAX_SEGMENTS)
-		full_mem_runs[sc->n++] = (struct auxkexec_run){ start, end };
+	for (unsigned int i = bitmap_ranges; i-- > 0;)
+		if (pfn >= bitmap_range[i].start_pfn && pfn < bitmap_range[i].end_pfn)
+			return bitmap_range[i].first_bit + (pfn - bitmap_range[i].start_pfn);
+	return -1;
 }
 
-/* One more usable page in the page-granular runs. */
-static void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
+/* A System RAM range the walk enters: the bitmap gives it bits if it has room. */
+static void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn)
 {
-	u64 start = PFN_PHYS(pfn);
+	u64 room = ((u64)full_mem_bitmap_len - AUXKEXEC_BITMAP_HEADER) * 8;
 
-	if (!full_mem_fine || survey_running)
+	if (!full_mem_bitmap || survey_running)
 		return;
-	if (sc->fine_n && full_mem_fine[sc->fine_n - 1].end == start) {
-		full_mem_fine[sc->fine_n - 1].end = start + PAGE_SIZE;
+	if (bitmap_ranges && bitmap_range[bitmap_ranges - 1].end_pfn == start_pfn &&
+	    bitmap_bits + (end_pfn - start_pfn) <= room) {
+		bitmap_range[bitmap_ranges - 1].end_pfn = end_pfn;
+		bitmap_bits += end_pfn - start_pfn;
 		return;
 	}
-	if (sc->fine_n < FULL_MEM_MAX_FINE)
-		full_mem_fine[sc->fine_n++] = (struct auxkexec_run){ start, start + PAGE_SIZE };
-	else
-		sc->fine_lost += PAGE_SIZE;
+	if (bitmap_ranges == AUXKEXEC_BITMAP_RANGES || bitmap_bits + (end_pfn - start_pfn) > room)
+		return;
+	bitmap_range[bitmap_ranges].start_pfn = start_pfn;
+	bitmap_range[bitmap_ranges].end_pfn = end_pfn;
+	bitmap_range[bitmap_ranges].first_bit = bitmap_bits;
+	bitmap_ranges++;
+	bitmap_bits += end_pfn - start_pfn;
+}
+
+/* One more usable page for the bitmap. */
+static void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
+{
+	u8 *bits = full_mem_bitmap + AUXKEXEC_BITMAP_HEADER;
+	s64 bit;
+
+	if (!full_mem_bitmap || survey_running)
+		return;
+	bit = bitmap_bit(pfn);
+	if (bit < 0) {
+		bitmap_lost += PAGE_SIZE;
+		return;
+	}
+	bits[bit / 8] |= 1U << (bit % 8);
 }
 
 static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
@@ -1310,6 +1307,7 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 	unsigned long end_pfn = start_pfn + nr;
 
 	sc->ram += (u64)nr << PAGE_SHIFT;
+	bitmap_add_range(start_pfn, end_pfn);
 	for (unsigned long blk = ALIGN(start_pfn, FULL_MEM_BLOCK_PAGES);
 	     blk + FULL_MEM_BLOCK_PAGES <= end_pfn; blk += FULL_MEM_BLOCK_PAGES) {
 		u64 count[FM_KINDS] = {};
@@ -1336,35 +1334,10 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 			sc->cma_pages += FULL_MEM_BLOCK_PAGES - count[FM_OTHER];
 		for (int k = 0; k < FM_KINDS; k++)
 			sc->pages[k] += ok || k == FM_OTHER ? count[k] : 0;
-		if (ok) {
-			full_mem_add(sc, PFN_PHYS(blk), PFN_PHYS(blk + FULL_MEM_BLOCK_PAGES));
+		if (ok)
 			sc->usable += SZ_64K;
-		}
 	}
 	return 0;
-}
-
-static int cmp_run_start(const void *a, const void *b)
-{
-	const struct auxkexec_run *x = a, *y = b;
-
-	return x->start < y->start ? -1 : x->start > y->start;
-}
-
-static int cmp_run_size_desc(const void *a, const void *b)
-{
-	const struct auxkexec_run *x = a, *y = b;
-	u64 sx = x->end - x->start, sy = y->end - y->start;
-
-	return sx < sy ? 1 : sx > sy ? -1 : 0;
-}
-
-static bool run_has_destination(const struct auxkexec_run *run)
-{
-	for (unsigned int i = 0; i < range_count; i++)
-		if (overlaps(run->start, run->end, ranges[i].start, ranges[i].end))
-			return true;
-	return false;
 }
 
 /* The staged copy of destination page dst: the page the trampoline copies it from. */
@@ -1401,55 +1374,77 @@ static bool staged_write(u64 dst, const void *buf, size_t len)
 	return true;
 }
 
-/*
- * The hotplug list: every page-granular run less what the kept /memory runs
- * (sorted by start) hold, up to the list's slots, written over its staged
- * data. Gives the bytes listed.
- */
-static int full_mem_write_extra(unsigned int fine_n, unsigned int kept_n, u64 *listed,
-				unsigned int *count)
+static void bitmap_set_usable(u64 start, u64 end)
 {
-	unsigned int n = 0, k = 0;
+	u8 *bits = full_mem_bitmap + AUXKEXEC_BITMAP_HEADER;
 
-	*listed = 0;
-	for (unsigned int i = 0; i < fine_n && n < full_mem_extra_slots; i++) {
-		u64 start = full_mem_fine[i].start, end = full_mem_fine[i].end;
+	for (unsigned long pfn = PHYS_PFN(start); pfn < PHYS_PFN(PAGE_ALIGN(end)); pfn++) {
+		s64 bit = bitmap_bit(pfn);
 
-		while (start < end && n < full_mem_extra_slots) {
-			u64 stop = end;
-
-			while (k < kept_n && full_mem_runs[k].end <= start)
-				k++;
-			if (k < kept_n && full_mem_runs[k].start <= start) {
-				start = min(end, full_mem_runs[k].end);
-				continue;
-			}
-			if (k < kept_n && full_mem_runs[k].start < end)
-				stop = full_mem_runs[k].start;
-			full_mem_extra[n * 2] = cpu_to_be64(start);
-			full_mem_extra[n * 2 + 1] = cpu_to_be64(stop - start);
-			*listed += stop - start;
-			n++;
-			start = stop;
-		}
+		if (bit >= 0)
+			bits[bit / 8] |= 1U << (bit % 8);
 	}
-	*count = n;
-	return staged_write(full_mem_extra_reg, full_mem_extra,
-			    (size_t)full_mem_extra_slots * 16) ? 0 : -EFAULT;
 }
 
 /*
- * Scan, add the destinations exactly (their blocks are allocated, so the scan
- * leaves them out), keep the runs holding a destination and then the largest
- * that fit, and write them over the staged /memory reg; then the hotplug list.
+ * The unusable-memory bitmap: the scan set a bit for every usable page; the
+ * destinations are usable too. Invert, pack the header, the ranges and their
+ * bits at the front of its room (its rest stays zero) and write it over the
+ * staged data. A page outside the ranges is unusable to AuxOS as well. Gives
+ * the bytes it marks unusable.
+ */
+static int full_mem_write_unusable(u64 *unusable)
+{
+	u8 *bits = full_mem_bitmap + AUXKEXEC_BITMAP_HEADER;
+	size_t table = 24 + (size_t)bitmap_ranges * 16, bytes = (bitmap_bits + 7) / 8;
+	__be32 *head = (__be32 *)full_mem_bitmap;
+	u64 count = 0;
+
+	for (unsigned int i = 0; i < range_count; i++)
+		bitmap_set_usable(ranges[i].start, ranges[i].end);
+	for (size_t i = 0; i < bytes; i++) {
+		bits[i] = ~bits[i];
+		/* bits past the last range stay clear */
+		if (i == bytes - 1 && bitmap_bits % 8)
+			bits[i] &= (1U << (bitmap_bits % 8)) - 1;
+		count += hweight8(bits[i]);
+	}
+	/* the bits move down over the unused range table */
+	memmove(full_mem_bitmap + table, bits, bytes);
+	memset(full_mem_bitmap + table + bytes, 0, full_mem_bitmap_len - table - bytes);
+	head[0] = cpu_to_be32(AUXKEXEC_UNUSABLE_MAGIC);
+	head[1] = cpu_to_be32(AUXKEXEC_UNUSABLE_VERSION);
+	head[2] = cpu_to_be32(PAGE_SIZE);
+	head[3] = cpu_to_be32(bitmap_ranges);
+	head[4] = 0;
+	head[5] = 0;
+	for (unsigned int i = 0; i < bitmap_ranges; i++) {
+		__be64 *cell = (__be64 *)(full_mem_bitmap + 24 + i * 16);
+
+		cell[0] = cpu_to_be64(PFN_PHYS(bitmap_range[i].start_pfn));
+		cell[1] = cpu_to_be64(bitmap_range[i].end_pfn - bitmap_range[i].start_pfn);
+	}
+	/* AuxOS refuses a bitmap whose checksum does not match */
+	head[4] = cpu_to_be32(crc32_le(~0U, full_mem_bitmap, table + bytes) ^ ~0U);
+	*unusable = count << PAGE_SHIFT;
+	return staged_write(full_mem_bitmap_reg, full_mem_bitmap, full_mem_bitmap_len) ? 0 : -EFAULT;
+}
+
+/*
+ * Scan every System RAM page and write the unusable-memory bitmap; /memory
+ * goes to AuxOS as it is. AuxOS must find its Image, initramfs and tree inside
+ * the bitmap's ranges, or it would take them for the old system's.
  */
 static int full_mem_rewrite(void)
 {
 	struct full_mem_scan sc = {};
-	unsigned int keep = 0, merged = 0, scanned;
-	u64 kept = 0;
+	u64 unusable;
 
 	drain_local_pages(NULL);
+	bitmap_ranges = 0;
+	bitmap_bits = 0;
+	bitmap_lost = 0;
+	memset(full_mem_bitmap, 0, full_mem_bitmap_len);
 	/* only this CPU is left and IRQs are off: the vmap list holds still */
 	if (full_mem_vm_bits) {
 		full_mem_vm_mark(full_mem_vm_bits, full_mem_vm_npfn);
@@ -1457,63 +1452,18 @@ static int full_mem_rewrite(void)
 		sc.vm_npfn = full_mem_vm_npfn;
 	}
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
-	scanned = sc.n;
-	/* full_mem_add() left room for every destination */
 	for (unsigned int i = 0; i < range_count; i++)
-		full_mem_runs[sc.n++] = (struct auxkexec_run){ ranges[i].start, ranges[i].end };
-	sort(full_mem_runs, sc.n, sizeof(*full_mem_runs), cmp_run_start, NULL);
-	for (unsigned int i = 0; i < sc.n; i++) {
-		if (merged && full_mem_runs[i].start <= full_mem_runs[merged - 1].end) {
-			full_mem_runs[merged - 1].end = max(full_mem_runs[merged - 1].end,
-							    full_mem_runs[i].end);
-			continue;
-		}
-		full_mem_runs[merged++] = full_mem_runs[i];
-	}
-	if (merged > full_mem_slots) {
-		for (unsigned int i = 0; i < merged; i++)
-			if (run_has_destination(&full_mem_runs[i]))
-				swap(full_mem_runs[i], full_mem_runs[keep++]);
-		sort(full_mem_runs + keep, merged - keep, sizeof(*full_mem_runs),
-		     cmp_run_size_desc, NULL);
-		merged = full_mem_slots;
-		sort(full_mem_runs, merged, sizeof(*full_mem_runs), cmp_run_start, NULL);
-	}
-	/* AuxOS must find its Image, initramfs and tree inside its own map */
-	for (unsigned int i = 0; i < range_count; i++) {
-		bool covered = false;
-
-		for (unsigned int j = 0; j < merged; j++)
-			if (full_mem_runs[j].start <= ranges[i].start &&
-			    ranges[i].end <= full_mem_runs[j].end)
-				covered = true;
-		if (!covered)
-			return -ENOSPC;
-	}
-	for (unsigned int i = 0; i < full_mem_slots; i++) {
-		__be64 cell[2] = { 0, 0 };
-
-		if (i < merged) {
-			cell[0] = cpu_to_be64(full_mem_runs[i].start);
-			cell[1] = cpu_to_be64(full_mem_runs[i].end - full_mem_runs[i].start);
-			kept += full_mem_runs[i].end - full_mem_runs[i].start;
-		}
-		if (!staged_write(full_mem_reg + i * sizeof(cell), cell, sizeof(cell)))
-			return -EFAULT;
-	}
-	if (full_mem_extra_slots) {
-		unsigned int extra_n;
-		u64 extra;
-
-		if (full_mem_write_extra(sc.fine_n, merged, &extra, &extra_n))
-			return -EFAULT;
-		pr_debug("auxkexec: hotplug list: %llu MiB in %u runs (%llu MiB past the scan's room)\n",
-			 extra >> 20, extra_n, sc.fine_lost >> 20);
-	}
-	pr_debug("auxkexec: full memory: RAM %llu MiB, %llu MiB ours in %u runs, %llu MiB in %u runs for AuxOS\n",
-		 sc.ram >> 20, sc.usable >> 20, scanned, kept >> 20, merged);
+		for (unsigned long pfn = PHYS_PFN(ranges[i].start); pfn < PHYS_PFN(PAGE_ALIGN(ranges[i].end)); pfn++)
+			if (bitmap_bit(pfn) < 0)
+				return -ENOSPC;
+	if (full_mem_write_unusable(&unusable))
+		return -EFAULT;
+	pr_debug("auxkexec: unusable-memory bitmap: RAM %llu MiB, %llu MiB unusable in %u ranges (%llu MiB usable past its room)\n",
+		 sc.ram >> 20, unusable >> 20, bitmap_ranges, bitmap_lost >> 20);
+	pr_debug("auxkexec: full memory: %llu MiB in whole 64 KiB blocks, %llu MiB page by page\n",
+		 sc.usable >> 20, (sc.fine_pages << PAGE_SHIFT) >> 20);
 	full_mem_print_kinds(&sc);
-	return kept ? 0 : -ENOSPC;
+	return unusable < sc.ram ? 0 : -ENOSPC;
 }
 
 /* What a scan found, by kind, and what the pages it left out are. */
