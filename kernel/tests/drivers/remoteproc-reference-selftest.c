@@ -33,6 +33,16 @@ static bool sysfs_text(const char*path,const char*expected){
 	return match;
 }
 
+static int sysfs_write_text(const char*path,const char*text){
+	file*fo=NULL;
+	size_t done=0;
+	int r=file_open(NULL,&fo,path,FILE_READ|FILE_WRITE);
+	if(r)return r;
+	r=file_write(fo,text,strlen(text),&done);
+	file_unref(fo);
+	return r?:done==strlen(text)?0:EIO;
+}
+
 static bool remoteproc_sysfs_text(const remoteproc*rproc,const char*name,
 	const char*expected){
 	char path[128];
@@ -79,6 +89,37 @@ static int remoteproc_reference_selftest(void){
 	      "publish the processor name on ipcbus");
 	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
 	      "an unstarted processor reports the offline state");
+	check(remoteproc_sysfs_text(&rproc,"firmware","unused.mdt\n"),
+	      "publish the selected firmware name");
+	check(remoteproc_sysfs_text(&rproc,"recovery","enabled\n"),
+	      "enable recovery by default");
+	check(remoteproc_sysfs_text(&rproc,"coredump","disabled\n"),
+	      "disable coredumps by default");
+	{
+		char path[128];
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
+			rproc.index);
+		check(!sysfs_write_text(path,"foo/bar.mdt\n")&&
+			remoteproc_sysfs_text(&rproc,"firmware","foo/bar.mdt\n"),
+			"accept a Linux firmware path while offline");
+		check(sysfs_write_text(path,"unused.mdt\n")==0,
+			"restore the reference firmware selection");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/recovery",
+			rproc.index);
+		check(!sysfs_write_text(path,"disabled\n")&&
+			remoteproc_sysfs_text(&rproc,"recovery","disabled\n"),
+			"disable recovery through its Linux store");
+		check(!sysfs_write_text(path,"enabled\n")&&
+			remoteproc_sysfs_text(&rproc,"recovery","enabled\n"),
+			"enable recovery through its Linux store");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/coredump",
+			rproc.index);
+		check(!sysfs_write_text(path,"inline\n")&&
+			remoteproc_sysfs_text(&rproc,"coredump","inline\n"),
+			"select inline coredumps through sysfs");
+		check(sysfs_write_text(path,"bogus\n")==EINVAL,
+			"reject an invalid coredump mode");
+	}
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	backend=log_register_flush_cb_no_replay(
 		"remoteproc-firmware-error",LOG_ERROR,capture_firmware_error,&firmware_error);

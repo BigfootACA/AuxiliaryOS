@@ -218,7 +218,7 @@ static int remoteproc_sysfs_read_coredump(
 static int remoteproc_sysfs_write_text(const void*buffer,size_t size,
 	char*out,size_t capacity,size_t*length){
 	const char*input=buffer;
-	while(size&&input[size-1]=='\n')size--;
+	if(size&&input[size-1]=='\n')size--;
 	if(!size||size>=capacity)return EINVAL;
 	memcpy(out,input,size);out[size]=0;
 	if(length)*length=size;
@@ -229,11 +229,16 @@ static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t
 	remoteproc*rproc=context;
 	char value[FILE_NAME_MAX];
 	char*copy;
-	int r;
 	if(!rproc)return EINVAL;
 	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE)return EBUSY;
-	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
-	if(strchr(value,'/'))return EINVAL;
+	{
+		const char*input=buffer;
+		size_t length=0;
+		while(length<size&&input[length]!='\n')length++;
+		if(!length||length>=sizeof(value))return EINVAL;
+		memcpy(value,input,length);
+		value[length]=0;
+	}
 	if(!(copy=strdup(value)))return ENOMEM;
 	free(rproc->firmware_override);
 	rproc->firmware_override=copy;
@@ -715,7 +720,7 @@ int remoteproc_register(remoteproc*rproc){
 	if(rproc->registered)return EEXIST;
 	rproc->index=__atomic_fetch_add(&next_remoteproc_index,1,__ATOMIC_RELAXED);
 	rproc->recovery_disabled=false;
-	rproc->coredump=REMOTEPROC_COREDUMP_ENABLED;
+	rproc->coredump=REMOTEPROC_COREDUMP_DISABLED;
 	if((r=remoteproc_bus_register(rproc))!=0)return r;
 	if((r=remoteproc_sysfs_register(rproc))!=0){
 		remoteproc_bus_unregister(rproc);
