@@ -56,6 +56,8 @@ static uint64_t wake_timer_sequence;
 #if defined(CONFIG_SELFTEST)
 static bool wake_test_clock_enabled;
 static uint64_t wake_test_clock_value;
+static void(*wake_test_timer_reschedule_hook)(void);
+static void(*wake_test_relax_hook)(wake_source*);
 #endif
 
 static void wake_timer_fn(ktimer *timer);
@@ -179,6 +181,10 @@ static void wake_timer_reschedule(void)
 	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 
+	#if defined(CONFIG_SELFTEST)
+	if (old && old != next && wake_test_timer_reschedule_hook)
+		wake_test_timer_reschedule_hook();
+	#endif
 	if (old && old != next)
 		(void)ktimer_disarm(&old->timer);
 	if (next && !test_clock)
@@ -339,6 +345,9 @@ int wake_source_event(wake_source *source)
 int wake_source_relax(wake_source *source)
 {
 	uintn_t flags;
+#if defined(CONFIG_SELFTEST)
+	void(*hook)(wake_source*)=NULL;
+#endif
 
 	if (!source)
 		return EINVAL;
@@ -351,6 +360,18 @@ int wake_source_relax(wake_source *source)
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return EALREADY;
 	}
+#if defined(CONFIG_SELFTEST)
+	hook=wake_test_relax_hook;
+	if (hook) {
+		spinlock_unlock_irqrestore(&wake_lock, flags);
+		hook(source);
+		flags=spinlock_lock_irqsave(&wake_lock);
+		if (!source->registered) {
+			spinlock_unlock_irqrestore(&wake_lock, flags);
+			return ENOENT;
+		}
+	}
+#endif
 	source->active = false;
 	wake_active_value--;
 	suspend_changed_locked(SUSPEND_NONE);
@@ -716,5 +737,24 @@ uint64_t wake_test_timer_token(void)
 	token = wake_timer_active ? wake_timer_active->token : wake_timer_sequence;
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return token;
+}
+
+bool wake_test_timer_armed(void)
+{
+	bool armed;
+	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
+	armed=wake_timer_active&&wake_timer_active->timer.armed;
+	spinlock_unlock_irqrestore(&wake_lock,flags);
+	return armed;
+}
+
+void wake_test_set_timer_reschedule_hook(void(*hook)(void))
+{
+	wake_test_timer_reschedule_hook=hook;
+}
+
+void wake_test_set_relax_hook(void(*hook)(wake_source*))
+{
+	wake_test_relax_hook=hook;
 }
 #endif

@@ -15,6 +15,8 @@
 
 static unsigned passed;
 static unsigned failed;
+static wake_lease_id timer_race_id;
+static wake_source*relax_race_source;
 
 static bool check(bool condition, const char *message)
 {
@@ -130,6 +132,34 @@ static void test_same_tag_and_expiry(void)
 	clear_clock();
 }
 
+static void timer_reschedule_race_hook(void)
+{
+	if (!timer_race_id)
+		check(!wake_lease_acquire(77, "timer-new", WAKE_LEASE_MAX_MS,
+			&timer_race_id),
+			"a new lease reuses a slot during timer replacement");
+}
+
+static void test_timer_reschedule_race(void)
+{
+	wake_lease_id old=0;
+
+	wake_test_clock_clear();
+	timer_race_id=0;
+	check(!wake_lease_acquire(77, "timer-old", WAKE_LEASE_MAX_MS, &old),
+		"the timer race starts with an armed lease");
+	wake_test_set_timer_reschedule_hook(timer_reschedule_race_hook);
+	check(!wake_lease_release(77, old),
+		"releasing the last lease enters timer replacement");
+	wake_test_set_timer_reschedule_hook(NULL);
+	check(timer_race_id && wake_test_timer_armed(),
+		"a stale disarm cannot cancel the replacement timer");
+	check(!wake_lease_release(77, timer_race_id),
+		"the replacement lease is released");
+	timer_race_id=0;
+	clear_clock();
+}
+
 static void test_source_batches(void)
 {
 	wake_source *source = NULL;
@@ -158,6 +188,32 @@ static void test_source_batches(void)
 		"source unregister releases its slot");
 	check(wake_source_event(source) == ENOENT,
 		"events after unregister are rejected");
+}
+
+static void relax_event_race_hook(wake_source*source)
+{
+	check(source==relax_race_source&&!wake_source_event(source),
+		"a second event arrives during the first relax");
+}
+
+static void test_source_relax_race(void)
+{
+	wake_source*source=NULL;
+
+	check(!wake_source_register("relax-race",&source),
+		"relax race source is registered");
+	check(!wake_source_hold(source),"relax race starts with one hold");
+	relax_race_source=source;
+	wake_test_set_relax_hook(relax_event_race_hook);
+	check(!wake_source_relax(source),
+		"the first relax completes after the second event");
+	wake_test_set_relax_hook(NULL);
+	relax_race_source=NULL;
+	check(wake_active_count()==1,
+		"a late relax cannot drop the second event hold");
+	check(!wake_source_relax(source)&&!wake_active_count(),
+		"the second event hold is eventually relaxed");
+	check(!wake_source_unregister(source),"relax race source is unregistered");
 }
 
 typedef enum race_kind {
@@ -276,8 +332,10 @@ static int wakeup_selftest(void)
 	passed = failed = 0;
 	test_invalid_requests();
 	test_same_tag_and_expiry();
+	test_timer_reschedule_race();
 	test_lazy_expiry();
 	test_source_batches();
+	test_source_relax_race();
 	test_release_expire_owner_race();
 	test_limits();
 	log_info("wakeup self test done: %u passed, %u failed", passed, failed);
