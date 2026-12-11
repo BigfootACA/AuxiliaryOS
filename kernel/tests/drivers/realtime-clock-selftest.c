@@ -80,19 +80,28 @@ static int test_rtc_register(void){
 static bool test_within(timespec*value,int64_t epoch);
 
 static bool rtc_sysfs_path(char*out,size_t size,const char*name){
-	char path[96],text[96];
-	for(unsigned index=0;index<64;index++){
+	char entry[64],path[128],text[96],expected[96];
+	file*directory=NULL;
+	if(snprintf(expected,sizeof(expected),"%s\n",name)>=(int)sizeof(expected))
+		return false;
+	if(file_open(NULL,&directory,"/sys/class/rtc",FILE_READ|FILE_DIR))
+		return false;
+	for(size_t index=0;;index++){
 		file*fo=NULL;
 		size_t done=0;
-		if(snprintf(path,sizeof(path),"/sys/class/rtc/rtc%u/name",index)>=
-			(int)sizeof(path))return false;
+		if(file_readdir(directory,index,entry,sizeof(entry)))break;
+		if(strncmp(entry,"rtc",3))continue;
+		if(snprintf(path,sizeof(path),"/sys/class/rtc/%s/name",entry)>=
+			(int)sizeof(path)){file_unref(directory);return false;}
 		if(file_open(NULL,&fo,path,FILE_READ))continue;
 		if(file_read(fo,text,sizeof(text)-1,&done)){file_unref(fo);continue;}
 		file_unref(fo);
 		text[done]=0;
-		if(strcmp(text,name))continue;
-		return snprintf(out,size,"/sys/class/rtc/rtc%u",index)<(int)size;
+		if(strcmp(text,expected))continue;
+		file_unref(directory);
+		return snprintf(out,size,"/sys/class/rtc/%s",entry)<(int)size;
 	}
+	file_unref(directory);
 	return false;
 }
 

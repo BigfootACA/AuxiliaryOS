@@ -159,9 +159,13 @@ static int backlight_selftest(void){
 	text[done]=0;
 	check(strtoul(text,NULL,10)==70,"sysfs reports the same brightness");
 	if(file){file_unref(file);file=NULL;}
-	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/type",
-		FILE_READ)&&!file_read(file,text,sizeof(text)-1,&done)&&
-		!strcmp(text,"platform\n"),"sysfs reports the provider backlight type");
+	bool type_ok=!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/type",
+		FILE_READ)&&!file_read(file,text,sizeof(text)-1,&done)&&done<sizeof(text);
+	if(type_ok){
+		text[done]=0;
+		type_ok=!strcmp(text,"platform\n");
+	}
+	check(type_ok,"sysfs reports the provider backlight type");
 	if(file){file_unref(file);file=NULL;}
 	check(!backlight_device_unregister(&mock),
 		"unregister the synthetic backlight");

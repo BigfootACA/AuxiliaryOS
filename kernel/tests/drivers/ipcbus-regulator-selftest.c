@@ -170,8 +170,9 @@ static int regulator_selftest(void){
 	always_config.constraints.always_on=true;
 	if(!check((tested=regulator_register(&desc,&config))!=NULL,
 	   "register a synthetic regulator"))goto out;
+	tested_id=tested->id;
 	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",dev.id)||
-	   snprintf(path,sizeof(path),"%s/regulator.0",base)>=(int)sizeof(path)){
+	   snprintf(path,sizeof(path),"%s/regulator0",base)>=(int)sizeof(path)){
 		check(false,"format the regulator object path");
 		goto out;
 	}
@@ -225,7 +226,6 @@ static int regulator_selftest(void){
 		goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&number==2,
 		"Consumers counts both votes");
-	tested_id=tested->id;
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/state",
 		tested_id);
 	if(!check(!read_text(expected,text,sizeof(text),&done),
@@ -269,9 +269,10 @@ static int regulator_selftest(void){
 		"the sysfs regulator view is gone");
 	if(!check((always=regulator_register(&always_desc,&always_config))!=NULL,
 	   "register a protected always-on rail"))goto out;
+	always_id=always->id;
 	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",
 	   always_dev.id)||snprintf(always_path,sizeof(always_path),
-		   "%s/regulator.0",base)>=(int)sizeof(always_path)){
+		   "%s/regulator0",base)>=(int)sizeof(always_path)){
 		check(false,"format the always-on object path");
 		goto out;
 	}
@@ -298,7 +299,6 @@ static int regulator_selftest(void){
 	regulator_put(unused),unused=NULL;
 	check(regulator_unregister(always)==EBUSY,
 		"a protected rail with a boot reference cannot unregister");
-	always_id=always->id;
 	mutex_lock_uninterruptible(&always->lock);
 	always->use_count=0;
 	mutex_unlock(&always->lock);
