@@ -565,7 +565,7 @@ static int remoteproc_start_subdevices(remoteproc*rproc){
 	return 0;
 }
 
-static int remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
+static void remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
 	list*entry=list_last(rproc->subdevices);
 	for(;entry;entry=entry->prev){
 		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
