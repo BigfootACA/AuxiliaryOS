@@ -636,7 +636,6 @@ static bool random_buffer_has_data(const uint8_t*buffer,size_t length){
 static void test_random_api(void){
 	uint8_t first[64],second[257];
 	uint8_t*large;
-	ssize_t n;
 	memzero(first,sizeof(first));
 	memzero(second,sizeof(second));
 	n=getrandom(first,sizeof(first),0);
