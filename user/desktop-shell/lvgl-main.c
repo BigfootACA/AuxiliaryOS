@@ -2967,9 +2967,7 @@ static int shell_resolve_mode(shell_state*state){
 		shell_apply_eink_policy(state->session_menu.window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->ime.window,state->eink_mode)<0)
 		return -1;
-	if(state->form_factor==WINDOW_FORM_FACTOR_HANDHELD||
-		(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&
-		state->requested_mode==SHELL_MODE_HANDHELD)){
+	if(shell_is_handheld(state)){
 		state->ui_mode=SHELL_MODE_MOBILE;
 		state->mobile_view=SHELL_MOBILE_HOME;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
