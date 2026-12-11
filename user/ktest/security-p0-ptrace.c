@@ -165,15 +165,31 @@ static bool proc_probe(const char*name,bool self){
 
 static bool task_registers_probe(bool self){
 	char path[64];
-	ipcbus_result result={0};
+	ipcbus_result listing={0},result={0};
 	int bus,error,status;
-	pid_t target=self?getpid():getppid();
-	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)target)>=(int)sizeof(path))return false;
+	pid_t target=self?getpid():1;
 	if(self){
 		if(!caps_only(0))return false;
 	}else if(setresuid(1002,1002,1002)||!caps_only(0))return false;
 	bus=ipcbus_create();
 	if(bus<0)return false;
+	bool found=false;
+	if(ipcbus_call_method(bus,"/kernel/task","ListPage",NULL,&listing)>=0&&
+		listing.status>=0){
+		ipcbus_view entries=ipcbus_view_get(listing.value,"entries");
+		for(size_t i=0;i<ipcbus_view_count(entries);i++){
+			ipcbus_view row=ipcbus_view_at(entries,i);
+			const char*candidate=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+			const char*slash=candidate?strrchr(candidate,'/'):NULL;
+			if(slash&&atoi(slash+1)==target){
+				snprintf(path,sizeof(path),"%s",candidate);
+				found=true;
+				break;
+			}
+		}
+	}
+	ipcbus_result_release(bus,&listing);
+	if(!found){ipcbus_destroy(bus);return false;}
 	status=ipcbus_read_property(bus,path,"Registers",&result);
 	error=status<0?errno:-result.status;
 	ipcbus_result_release(bus,&result);

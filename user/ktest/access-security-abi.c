@@ -80,6 +80,7 @@ static void security_abi(void)
 {
 	uint64_t ids[8]={0};
 	uint32_t size=0;
+	int fd=-1;
 	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,1,0,0,0)==-EINVAL,"LSM ABI: list rejects flags");
 	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,0,0,0,0)==-E2BIG&&size>=8,"LSM ABI: list reports required bytes");
 	ktest_check(syscall(SYS_lsm_list_modules,ids,NULL,0,0,0,0)==-EFAULT,"LSM ABI: list rejects inaccessible size");
@@ -131,6 +132,10 @@ static void security_abi(void)
 		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,mac_context),
 			"LSM ABI: peer carries the creator's MAC context");
 	}else ktest_check(result==-1&&errno==ENOPROTOOPT,"LSM ABI: peer context needs a provider");
+	errno=0;
+	fd=open("/proc/self/attr/ktest/current",O_RDWR);
+	ktest_check(fd<0&&errno==ENOENT,"LSM ABI: module-private proc attributes are absent");
+	if(fd>=0)close(fd);
 	close(pair[0]);close(pair[1]);
 	if(!fixture)return;
 	size=0;
@@ -162,7 +167,6 @@ static void security_abi(void)
 	if(bus>=0)ipcbus_destroy(bus);
 	char original[16]={0};prctl(PR_GET_NAME,original,0,0,0);
 	prctl(PR_SET_NAME,"lsm-attr-deny",0,0,0);
-	int fd;
 	size=sizeof(storage);
 	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==-EACCES,"LSM ABI: get veto reaches syscall");
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,context->len,0,0,0)==-EACCES,"LSM ABI: set veto reaches syscall");

@@ -447,6 +447,15 @@ static void readonly_test(void){
 }
 
 void test_fuse(void){
+	int fd;
+	errno=0;
+	fd=open("/sys/fs/fuse/connections",O_RDONLY);
+	check(fd<0&&errno==ENOENT,"FUSE does not publish a private sysfs connections file");
+	if(fd>=0)close(fd);
+	errno=0;
+	fd=open("/sys/fs/fuse/abort",O_RDONLY);
+	check(fd<0&&errno==ENOENT,"FUSE does not publish a private sysfs abort file");
+	if(fd>=0)close(fd);
 	mkdir(MOUNT,0755);
 	mount_options_test();hello_test();readonly_test();high_test();interrupt_test();abort_test(false);abort_test(true);
 	extern void test_fuse_regressions(void);

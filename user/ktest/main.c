@@ -5613,6 +5613,11 @@ static void test_procfs_network(void){
 		strstr(text,udp6_endpoint)!=NULL,
 		"procfs exports a bound IPv6 UDP endpoint in Linux format"
 	);
+	errno=0;
+	check(
+		read_test_path("/proc/net/dns",text,8192)<0&&errno==ENOENT,
+		"procfs does not publish the private DNS endpoint"
+	);
 	if(tcp4>=0)close(tcp4);
 	if(udp4>=0)close(udp4);
 	if(tcp6>=0)close(tcp6);
@@ -5683,6 +5688,11 @@ static void test_procfs(void){
 		read_test_path("/proc/self/stat",text,8192)>0&&
 		strstr(text," (ktest) "),
 		"procfs exports the Linux process stat record"
+	);
+	errno=0;
+	check(
+		read_test_path("/proc/self/regs",text,8192)<0&&errno==ENOENT,
+		"procfs does not publish private register snapshots"
 	);
 	check(
 		read_test_path("/proc/self/cmdline",text,8192)>0&&
@@ -16687,6 +16697,7 @@ int main(int argc,char**argv){
 			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
+			{"procfs",test_procfs},
 				{"fd",test_fd},{"linux_devices",test_linux_devices},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
