@@ -120,8 +120,8 @@ static void test_mobile_navigation(void){
 		desktop_shell_mobile_mru_note(&mru,1,1)==0&&
 		desktop_shell_mobile_mru_note(&mru,4,4)==0&&
 		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
-		mru.count==4U&&mru.items[0].id==3U&&mru.items[1].id==1U&&
-		mru.items[2].id==4U&&mru.items[3].id==2U,
+		mru.count==4U&&mru.items[0].id==3U&&mru.items[1].id==4U&&
+		mru.items[2].id==1U&&mru.items[3].id==2U,
 		"re-noting an existing task preserves every MRU entry");
 	check(desktop_shell_mobile_navigation_reveal_bars(
 		WINDOW_GESTURE_EDGE_TOP,&status_bar,&navigation_bar
