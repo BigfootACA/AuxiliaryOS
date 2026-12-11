@@ -25,11 +25,9 @@ static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
 			const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
 			ipcbus_result result={0};
 			int64_t sec,nsec=0,instance;
-			if(!path||ipcbus_view_type(ipcbus_view_get(row,"kind"))==IPCBUS_TYPE_INVALID)
+			if(!path||!ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||
+			   instance<=0)
 				continue;
-			if(ipcbus_read_property(bus,path,"Instance",&result)<0)continue;
-			if(!ipcbus_view_int(result.value,&instance)){ipcbus_result_release(bus,&result);continue;}
-			ipcbus_result_release(bus,&result);
 			if(!write){
 				if(ipcbus_read_property(bus,path,"Time",&result)<0)continue;
 				ipcbus_view value=result.value;
