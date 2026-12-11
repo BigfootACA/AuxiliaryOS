@@ -358,11 +358,11 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 			state->dma_error_reported=true;
 			report_error=true;
 		}
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 #ifdef CONFIG_SELFTEST
 		if(hdmirx_signal_test_hook)
 			hdmirx_signal_test_hook(hdmirx_signal_test_data);
 #endif
-		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	}
 	mutex_unlock(&rx->control_lock);
 	if(session&&state_ref){
