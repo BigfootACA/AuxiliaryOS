@@ -49,7 +49,6 @@ static const char*const hdmirx_coded[]={"raw",NULL};
 static const char*const hdmirx_modifiers[]={"linear",NULL};
 static const media_caps_raw hdmirx_raw[]={
 	{.fourcc="RGB3",.modifiers=hdmirx_modifiers},
-	{.fourcc="NV12",.modifiers=hdmirx_modifiers},
 };
 static const char*const hdmirx_features[]={
 	"edid-config", "source-change", "frame-events", NULL,
@@ -73,7 +72,6 @@ static const media_device_info hdmirx_info={
 
 static const char*hdmirx_fourcc(unsigned format){
 	switch(format){
-		case HDMIRX_PIXEL_FORMAT_YUV420:return "NV12";
 		case HDMIRX_PIXEL_FORMAT_RGB888:default:return "RGB3";
 	}
 }
@@ -81,7 +79,6 @@ static const char*hdmirx_fourcc(unsigned format){
 static int hdmirx_format_for(const char*fourcc,unsigned*format){
 	if(!fourcc||!format)return EINVAL;
 	if(!strcmp(fourcc,"RGB3")) *format=HDMIRX_PIXEL_FORMAT_RGB888;
-	else if(!strcmp(fourcc,"NV12")) *format=HDMIRX_PIXEL_FORMAT_YUV420;
 	else return EINVAL;
 	return 0;
 }
@@ -143,8 +140,7 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	if((width&&width!=(int64_t)timing.width)||
 	   (height&&height!=(int64_t)timing.height))return EINVAL;
 	if(format!=current_format)return EINVAL;
-	if(format==HDMIRX_PIXEL_FORMAT_YUV422||
-		format==HDMIRX_PIXEL_FORMAT_YUV444)return ENOTSUP;
+	if(format!=HDMIRX_PIXEL_FORMAT_RGB888)return ENOTSUP;
 	if((r=hdmirx_frame_layout(format,&timing,&stride_y,&stride_uv,
 		&y_size,&uv_offset,&frame_size))!=0)return r;
 	if(edid.blocks){
@@ -176,6 +172,9 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	rx->media_state=state;
 	state->closing=false;
 	state->dma_error_reported=false;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	rx->dma_error_latched=false;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	mutex_unlock(&rx->control_lock);
 	(void)depth;
 	(void)interlaced;
@@ -205,6 +204,7 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 	uint64_t timestamp;
 	void*source,*destination;
 	uint64_t size;
+	uint64_t tight_size;
 	uint32_t dropped=0;
 	int r;
 	if(!rx||!state||!state->configured||!sqe||sqe->opcode!=AUX_MEDIA_OP_CAPTURE||
@@ -279,9 +279,15 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 			return r;
 	}
 	if((r=media_job_slot_size(job,sqe->slots[0],&size))!=0)return r;
-	if(size<frame_size)return ENOSPC;
+	tight_size=(uint64_t)state->width*state->height*3U;
+	if(size<tight_size)return ENOSPC;
 	if((r=media_job_slot_map(job,sqe->slots[0],true,&destination))!=0)return r;
-	memcpy(destination,source,frame_size);
+	if(state->format==HDMIRX_PIXEL_FORMAT_RGB888){
+		size_t tight_stride=(size_t)state->width*3U;
+		for(unsigned row=0;row<state->height;row++)
+			memcpy((uint8_t*)destination+row*tight_stride,
+				(uint8_t*)source+row*rx->stride_y,tight_stride);
+	}else memcpy(destination,source,frame_size);
 	media_job_cqe(job,0,AUX_CQE_FRAME,timestamp,sqe->slots[0],
 		(uint16_t)sequence,frame_size);
 	media_job_complete(job,0,AUX_CQE_REQUEST_DONE,timestamp,

@@ -53,7 +53,6 @@ static bool hdmirx_call_dma_irq(hdmirx_test_fixture*fixture,
 	cpu_context frame={0};
 	cpu*current=cpu_get_current();
 	cpu_context*outer=current->irq_frame;
-	uintn_t flags;
 	unsigned irq;
 	bool dispatched=false,registered=false;
 	probe->fixture=fixture;
@@ -64,11 +63,9 @@ static bool hdmirx_call_dma_irq(hdmirx_test_fixture*fixture,
 		goto dispose;
 	registered=true;
 	irq_enable(irq);
-	flags=irq_save();
 	current->irq_frame=&frame;
 	dispatched=irq_dispatch_domain(domain,0,0);
 	current->irq_frame=outer;
-	irq_restore(flags);
 	irq_disable(irq);
 dispose:
 	if(registered)(void)irq_unregister_handler(irq,hdmirx_test_dma_irq,probe);
