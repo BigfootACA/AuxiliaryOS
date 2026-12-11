@@ -636,6 +636,7 @@ static bool random_buffer_has_data(const uint8_t*buffer,size_t length){
 static void test_random_api(void){
 	uint8_t first[64],second[257];
 	uint8_t*large;
+	ssize_t n;
 	memzero(first,sizeof(first));
 	memzero(second,sizeof(second));
 	n=getrandom(first,sizeof(first),0);
@@ -5575,7 +5576,6 @@ static void test_procfs_network(void){
 	char tcp6_endpoint[48],udp6_endpoint[48];
 	char*text=malloc(8192);
 	int tcp4,udp4,tcp6,udp6;
-	ssize_t n;
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
 	tcp4=proc_net_bound_socket(
 		AF_INET,SOCK_STREAM,tcp4_endpoint,sizeof(tcp4_endpoint)
