@@ -49,6 +49,7 @@ struct loop_backing_info{
 	unsigned logical_block_bytes;
 };
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
+extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
 #include"../../kexec/linux/linux-private.h"
@@ -4749,6 +4750,26 @@ static void loop_linux_ioctl_tests(file*backing){
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		status.lo_sizelimit==1024,
 		"LOOP_SET_CAPACITY preserves the size limit");
+	{
+		struct loop_info old={0};
+		old.lo_offset=-1;
+		check(!mm_write_user(mm,address,&old,sizeof(old))&&
+			file_ioctl(loop,LOOP_SET_STATUS,address,mm,&result)==EOVERFLOW,
+			"legacy LOOP_SET_STATUS rejects a negative offset");
+		memzero(&status,sizeof(status));
+		status.lo_offset=INT64_MAX;
+		check(!mm_write_user(mm,address,&status,sizeof(status))&&
+			!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
+			file_ioctl(loop,LOOP_GET_STATUS,address,mm,&result)==EOVERFLOW,
+			"legacy LOOP_GET_STATUS rejects an overflowing offset");
+		memzero(&status,sizeof(status));
+		status.lo_offset=0;
+		status.lo_sizelimit=(uint64_t)INT_MAX+1U;
+		check(!mm_write_user(mm,address,&status,sizeof(status))&&
+			!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
+			file_ioctl(loop,LOOP_GET_STATUS,address,mm,&result)==EOVERFLOW,
+			"legacy LOOP_GET_STATUS rejects an overflowing sizelimit");
+	}
 	check(!file_open(NULL,&second,name,FILE_RW),
 		"open a second loop owner before CLR_FD");
 	check(!file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result),
@@ -4829,6 +4850,7 @@ typedef struct loop_detach_rescan_race{
 	completion partition_held;
 	completion release_partition;
 	completion detach_started;
+	completion release_detach;
 	int rescan_result;
 	int detach_result;
 }loop_detach_rescan_race;
@@ -4860,16 +4882,21 @@ static unsigned loop_partition_count(gendisk*disk){
 
 static int loop_detach_worker(void*arg){
 	loop_detach_rescan_race*race=arg;
-	complete(&race->detach_started);
 	race->detach_result=loop_object_detach(race->path,race->instance);
 	return 0;
+}
+
+static void loop_detach_window_hook(void*arg){
+	loop_detach_rescan_race*race=arg;
+	complete(&race->detach_started);
+	(void)wait_for_completion(&race->release_detach);
 }
 
 static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	uint8_t mbr[BLOCK_SECTOR_SIZE]={0};
 	loop_detach_rescan_race race={0};
 	file*files[]={backing};
-	gendisk*disk;
+	gendisk*disk,*part;
 	task*holder=NULL,*rescan=NULL,*detach=NULL;
 	bool holder_started=false,rescan_started=false,detach_started=false;
 	bool release_sent=false;
@@ -4901,12 +4928,26 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	if(!check(disk!=NULL,"find the loop disk before the teardown race")||!disk)goto out;
 	race.disk=disk;
 	blk_disk_put(disk);
+	part=race.disk->partitions[0];
+	if(check(part!=NULL,"find the loop partition for failed detach recovery")){
+		spinlock_lock(&part->lifetime_lock);
+		part->openers=1;
+		spinlock_unlock(&part->lifetime_lock);
+		check(loop_object_detach(race.path,race.instance)==ENODEV,
+			"detach refuses an open loop partition");
+		spinlock_lock(&part->lifetime_lock);
+		part->openers=0;
+		spinlock_unlock(&part->lifetime_lock);
+		check(!blk_rescan_partitions(race.disk),
+			"a failed detach leaves a live loop rescanable");
+	}
 	mbr[446U+8U]=2U;
 	if(!check(!file_pwrite(backing,0,mbr,sizeof(mbr)),
 		"change the partition before the concurrent rescan"))goto out;
 	completion_init(&race.partition_held,"loop-race-partition-held");
 	completion_init(&race.release_partition,"loop-race-partition-release");
 	completion_init(&race.detach_started,"loop-race-detach-started");
+	completion_init(&race.release_detach,"loop-race-detach-release");
 	holder=task_create_kernel_ex("loop-race-partition-holder",
 		loop_partition_holder,&race,TASK_PRIORITY_DEFAULT,false);
 	rescan=task_create_kernel_ex("loop-race-rescan",loop_rescan_worker,
@@ -4917,17 +4958,21 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	check(holder_started,"start the partition-lock holder for the teardown race");
 	if(!holder_started||wait_for_completion_timeout(&race.partition_held,1000))
 		goto release;
-	if(!task_start(rescan))rescan_started=true;
-	check(rescan_started,"start the blocked partition rescan");
-	task_yield();
+	loop_set_detach_test_hook(loop_detach_window_hook,&race);
 	if(!task_start(detach))detach_started=true;
-	check(detach_started,"start the blocked loop detach");
-	if(detach_started)check(!wait_for_completion_timeout(&race.detach_started,1000),
-		"enter the loop detach while rescan waits for the partition lock");
+	check(detach_started,"start the loop detach");
 	task_yield();
 	complete(&race.release_partition);
 	release_sent=true;
+	if(detach_started)check(!wait_for_completion_timeout(&race.detach_started,1000),
+		"pause detach after partition removal before state teardown");
+	if(!task_start(rescan))rescan_started=true;
+	check(rescan_started,"start the partition rescan in the teardown window");
+	task_yield();
+	complete(&race.release_detach);
 release:
+	if(detach_started)complete(&race.release_detach);
+	loop_set_detach_test_hook(NULL,NULL);
 	if(holder_started&&!release_sent)complete(&race.release_partition);
 	if(holder_started)check(!task_join(holder,&code)&&!code,
 		"release the partition-lock holder");

@@ -38,6 +38,7 @@ typedef struct loop_device{
 	bool partscan;
 	bool direct_io;
 	bool registered;
+	bool rescan_blocked;
 	char file_name[LO_NAME_SIZE];
 }loop_device;
 
@@ -46,6 +47,15 @@ static loop_device loops[LOOP_LIMIT];
 static const block_device_operations loop_ops;
 static void loop_autoclear_workfn(work_struct*work);
 static DECLARE_DELAYED_WORK(loop_autoclear_work,loop_autoclear_workfn);
+#ifdef CONFIG_FULL_SELFTEST
+static loop_detach_test_hook detach_test_hook;
+static void*detach_test_private;
+
+void loop_set_detach_test_hook(loop_detach_test_hook hook,void*private){
+	detach_test_hook=hook;
+	detach_test_private=private;
+}
+#endif
 
 static loop_device*loop_find_locked(const char*name){
 	if(!name)return NULL;
@@ -58,6 +68,7 @@ static int loop_register_locked(loop_device*loop){
 	int r;
 	if(!loop)return EINVAL;
 	if(loop->registered)return 0;
+	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
 	/* Keep an unbound device visible with a nonzero placeholder capacity;
 	 * its media state and capacity are replaced when it is configured. */
 	loop->disk.capacity=1;
@@ -105,12 +116,8 @@ bool loop_disk_open_allowed(gendisk*disk){
 
 static int loop_rescan_allowed(gendisk*disk){
 	loop_device*loop=disk?disk->private:NULL;
-	int r=ENODEV;
 	if(!loop||disk->ops!=&loop_ops)return 0;
-	mutex_lock_uninterruptible(&loop_lock);
-	if(loop->used&&loop->backing&&!loop->rundown)r=0;
-	mutex_unlock(&loop_lock);
-	return r;
+	return __atomic_load_n(&loop->rescan_blocked,__ATOMIC_ACQUIRE)?ENODEV:0;
 }
 
 static int loop_geometry(file*backing,const struct loop_device_config*config,
@@ -229,6 +236,22 @@ static int loop_status64(loop_device*loop,struct loop_info64*info){
 		(loop->direct_io?LO_FLAGS_DIRECT_IO:0);
 	memcpy(info->lo_file_name,loop->file_name,sizeof(info->lo_file_name));
 	mutex_unlock(&loop_lock);
+	return 0;
+}
+
+static int loop_info64_to_old(const struct loop_info64*info64,
+	struct loop_info*old){
+	memzero(old,sizeof(*old));
+	old->lo_number=(int)info64->lo_number;
+	old->lo_device=(__kernel_old_dev_t)info64->lo_device;
+	old->lo_inode=(unsigned long)info64->lo_inode;
+	old->lo_rdevice=(__kernel_old_dev_t)info64->lo_rdevice;
+	old->lo_offset=(int)info64->lo_offset;
+	old->lo_flags=(int)info64->lo_flags;
+	memcpy(old->lo_name,info64->lo_file_name,sizeof(old->lo_name));
+	if(old->lo_device!=info64->lo_device||old->lo_inode!=info64->lo_inode||
+	   old->lo_rdevice!=info64->lo_rdevice||old->lo_offset!=info64->lo_offset||
+	   info64->lo_sizelimit>INT_MAX)return EOVERFLOW;
 	return 0;
 }
 
@@ -354,14 +377,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		if(r)return r;
 		if(action==LOOP_GET_STATUS64)
 			return mm_copy_to_user(mm,(uintn_t)value,&info,sizeof(info))?EFAULT:0;
-		struct loop_info old={0};
-		old.lo_number=(int)info.lo_number;
-		old.lo_device=(__kernel_old_dev_t)info.lo_device;
-		old.lo_inode=(unsigned long)info.lo_inode;
-		old.lo_rdevice=(__kernel_old_dev_t)info.lo_rdevice;
-		old.lo_offset=(int)info.lo_offset;
-		old.lo_flags=(int)info.lo_flags;
-		memcpy(old.lo_name,info.lo_file_name,sizeof(old.lo_name));
+		struct loop_info old;
+		if((r=loop_info64_to_old(&info,&old)))return r;
 		return mm_copy_to_user(mm,(uintn_t)value,&old,sizeof(old))?EFAULT:0;
 	}
 	if(action==LOOP_SET_STATUS64||action==LOOP_SET_STATUS){
@@ -378,7 +395,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 			info.lo_device=old.lo_device;
 			info.lo_inode=old.lo_inode;
 			info.lo_rdevice=old.lo_rdevice;
-			info.lo_offset=(uint32_t)old.lo_offset;
+			if(old.lo_offset<0)return EOVERFLOW;
+			info.lo_offset=(uint64_t)old.lo_offset;
 			info.lo_flags=old.lo_flags;
 			memcpy(info.lo_file_name,old.lo_name,sizeof(old.lo_name));
 		}
@@ -447,6 +465,7 @@ static int loop_configure_locked(unsigned index,
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
 	loop->direct_io=config->direct_io;
+	__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
@@ -540,6 +559,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	 * partition lock and its I/O path takes loop_lock, so holding both here
 	 * would invert the rescan lock order. */
 	loop->rundown=true;
+	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
 	mutex_unlock(&loop_lock);
 	/* Rescans publish and free partition pointers under this lock. */
 	remove_error=mutex_lock(&loop->disk.partition_lock);
@@ -553,8 +573,12 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 		}
 		mutex_unlock(&loop->disk.partition_lock);
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(detach_test_hook)detach_test_hook(detach_test_private);
+#endif
 	mutex_lock(&loop_lock);
 	if(remove_error){
+		__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 		loop->rundown=false;
 		loop->detach_active=false;
 		return remove_error;
