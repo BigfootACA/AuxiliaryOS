@@ -228,6 +228,14 @@ void syscall_time_resync(const timespec*value,uint64_t tick){
 	spinlock_unlock(&realtime_lock);
 }
 
+bool syscall_time_rtc_owns_clock(void){
+	bool owns;
+	spinlock_lock(&realtime_lock);
+	owns=realtime.source==REALTIME_SOURCE_RTC;
+	spinlock_unlock(&realtime_lock);
+	return owns;
+}
+
 int syscall_time_read(timespec*result){
 	int r;
 	if(unlikely(!result))RET(EINVAL);

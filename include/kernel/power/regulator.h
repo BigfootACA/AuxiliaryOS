@@ -24,6 +24,11 @@ typedef struct regulation_constraints regulation_constraints;
 typedef struct regulator_notifier regulator_notifier;
 typedef struct regulator_voltage_change regulator_voltage_change;
 
+typedef enum regulator_type{
+	REGULATOR_VOLTAGE,
+	REGULATOR_CURRENT,
+}regulator_type;
+
 enum regulator_event{
 	REGULATOR_EVENT_PRE_VOLTAGE_CHANGE=BIT(0),
 	REGULATOR_EVENT_VOLTAGE_CHANGE=BIT(1),
@@ -91,6 +96,7 @@ struct regulator_desc{
 	const char*name;
 	const char*supply_name;
 	const regulator_ops*ops;
+	regulator_type type;
 	unsigned n_voltages;
 	uint32_t min_uV;
 	uint32_t uV_step;

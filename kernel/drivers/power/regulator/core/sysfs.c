@@ -9,6 +9,9 @@ enum regulator_sysfs_kind{
 	REGULATOR_SYSFS_NAME,REGULATOR_SYSFS_STATE,
 	REGULATOR_SYSFS_MICROVOLTS,REGULATOR_SYSFS_MIN,
 	REGULATOR_SYSFS_MAX,REGULATOR_SYSFS_USERS,
+	REGULATOR_SYSFS_TYPE,REGULATOR_SYSFS_MICROAMPS,
+	REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_REQUESTED,
+	REGULATOR_SYSFS_MIN_UA,REGULATOR_SYSFS_MAX_UA,
 };
 
 typedef struct regulator_sysfs_file{
@@ -24,25 +27,72 @@ static int regulator_sysfs_render(
 	const regulator_sysfs_file*file,char**out,size_t*length
 ){
 	const char*state;
+	const char*mode;
 	char*buffer;
 	uint32_t unsigned_value;
 	int value,r,used;
 	if(file->kind==REGULATOR_SYSFS_NAME||file->kind==REGULATOR_SYSFS_STATE){
 		if(file->kind==REGULATOR_SYSFS_NAME)state=file->rdev->name;
 		else{
-			r=regulator_rdev_enabled(file->rdev);
-			if(r<0)return r;
-			state=r?"enabled":"disabled";
+			if(!file->rdev->desc->ops||!file->rdev->desc->ops->is_enabled)
+				state="unknown";
+			else{
+				r=regulator_rdev_enabled(file->rdev);
+				if(r<0)return r;
+				state=r?"enabled":"disabled";
+			}
 		}
 		if(!(buffer=malloc(strlen(state)+2)))return ENOMEM;
 		used=snprintf(buffer,strlen(state)+2,"%s\n",state);
 		goto done;
 	}
-	if(file->kind==REGULATOR_SYSFS_MIN||file->kind==REGULATOR_SYSFS_MAX){
-		unsigned_value=file->kind==REGULATOR_SYSFS_MIN?
-			file->rdev->constraints.min_uV:file->rdev->constraints.max_uV;
+	if(file->kind==REGULATOR_SYSFS_TYPE){
+		state=file->rdev->desc->type==REGULATOR_CURRENT?"current":"voltage";
+		if(!(buffer=malloc(strlen(state)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(state)+2,"%s\n",state);
+		goto done;
+	}
+	if(file->kind==REGULATOR_SYSFS_OPMODE){
+		r=regulator_rdev_mode(file->rdev);
+		if(r<0)return r;
+		switch((unsigned)r){
+			case REGULATOR_MODE_FAST:mode="fast";break;
+			case REGULATOR_MODE_NORMAL:mode="normal";break;
+			case REGULATOR_MODE_IDLE:mode="idle";break;
+			case REGULATOR_MODE_STANDBY:mode="standby";break;
+			default:mode="unknown";break;
+		}
+		if(!(buffer=malloc(strlen(mode)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(mode)+2,"%s\n",mode);
+		goto done;
+	}
+	if(file->kind==REGULATOR_SYSFS_MIN||file->kind==REGULATOR_SYSFS_MAX||
+	   file->kind==REGULATOR_SYSFS_MIN_UA||file->kind==REGULATOR_SYSFS_MAX_UA){
+		switch(file->kind){
+			case REGULATOR_SYSFS_MIN:unsigned_value=file->rdev->constraints.min_uV;break;
+			case REGULATOR_SYSFS_MAX:unsigned_value=file->rdev->constraints.max_uV;break;
+			case REGULATOR_SYSFS_MIN_UA:unsigned_value=file->rdev->constraints.min_uA;break;
+			default:unsigned_value=file->rdev->constraints.max_uA;break;
+		}
 		if(!(buffer=malloc(32)))return ENOMEM;
 		used=snprintf(buffer,32,"%u\n",unsigned_value);
+		goto done;
+	}
+	if(file->kind==REGULATOR_SYSFS_MICROAMPS){
+		mutex_lock_uninterruptible(&file->rdev->lock);
+		value=file->rdev->desc->ops->get_current_limit(file->rdev);
+		mutex_unlock(&file->rdev->lock);
+		if(value<0)return value;
+		if(!(buffer=malloc(32)))return ENOMEM;
+		used=snprintf(buffer,32,"%d\n",value);
+		goto done;
+	}
+	if(file->kind==REGULATOR_SYSFS_REQUESTED){
+		mutex_lock_uninterruptible(&file->rdev->lock);
+		value=file->rdev->load_uA;
+		mutex_unlock(&file->rdev->lock);
+		if(!(buffer=malloc(32)))return ENOMEM;
+		used=snprintf(buffer,32,"%d\n",value);
 		goto done;
 	}
 	if(file->kind==REGULATOR_SYSFS_MICROVOLTS)
@@ -125,18 +175,32 @@ void regulator_sysfs_discard(regulator_dev*rdev){
 }
 
 int regulator_sysfs_add(regulator_dev*rdev){
-	static const char*const names[]={
+	static const char*const all_names[]={
 		"name","state","microvolts","min_microvolts","max_microvolts","num_users",
+		"type","microamps","opmode","requested_microamps",
+		"min_microamps","max_microamps",
 	};
-	static const enum regulator_sysfs_kind kinds[]={
+	static const enum regulator_sysfs_kind all_kinds[]={
 		REGULATOR_SYSFS_NAME,REGULATOR_SYSFS_STATE,
 		REGULATOR_SYSFS_MICROVOLTS,REGULATOR_SYSFS_MIN,
 		REGULATOR_SYSFS_MAX,REGULATOR_SYSFS_USERS,
+		REGULATOR_SYSFS_TYPE,REGULATOR_SYSFS_MICROAMPS,
+		REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_REQUESTED,
+		REGULATOR_SYSFS_MIN_UA,REGULATOR_SYSFS_MAX_UA,
 	};
+	const char*names[ARRAY_SIZE(all_names)];
+	enum regulator_sysfs_kind kinds[ARRAY_SIZE(all_kinds)];
 	regulator_sysfs_file**files;
-	size_t count=ARRAY_SIZE(names);
+	size_t count=0;
 	int r;
 	if(!rdev||!rdev->name)return EINVAL;
+	for(size_t i=0;i<ARRAY_SIZE(all_names);i++){
+		if(all_kinds[i]==REGULATOR_SYSFS_MICROAMPS&&
+			(!rdev->desc->ops||!rdev->desc->ops->get_current_limit))continue;
+		if(all_kinds[i]==REGULATOR_SYSFS_OPMODE&&
+			(!rdev->desc->ops||!rdev->desc->ops->get_mode))continue;
+		names[count]=all_names[i],kinds[count++]=all_kinds[i];
+	}
 	rdev->id=__atomic_fetch_add(&next_id,1,__ATOMIC_RELAXED);
 	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
 	for(size_t i=0;i<count;i++)

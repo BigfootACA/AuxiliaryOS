@@ -110,6 +110,7 @@ extern int syscall_time_read(timespec*result);
 extern int syscall_time_set(const timespec*value);
 extern bool realtime_time_valid(const timespec*time);
 extern void syscall_time_resync(const timespec*value,uint64_t tick);
+extern bool syscall_time_rtc_owns_clock(void);
 #ifdef CONFIG_FULL_SELFTEST
 extern void syscall_time_test_state_save(void);
 extern void syscall_time_test_state_restore(void);

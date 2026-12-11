@@ -16,7 +16,8 @@ static unsigned test_start_count,test_stop_count;
 static int request_test_firmware(remoteproc*rproc,const firmware**out,
 	const char*name){
 	(void)rproc;
-	if(!test_firmware_available||strcmp(name,"unused.mdt"))return ENOENT;
+	if(!test_firmware_available||
+		(strcmp(name,"unused.mdt")&&strcmp(name,"corrected.mdt")))return ENOENT;
 	*out=&test_firmware;
 	return 0;
 }
@@ -145,6 +146,9 @@ static int remoteproc_reference_selftest(void){
 		check(!sysfs_write_text(path,"inline\n")&&
 			remoteproc_sysfs_text(&rproc,"coredump","inline\n"),
 			"select inline coredumps through sysfs");
+		check(!sysfs_write_text(path,"enabled\n")&&
+			remoteproc_sysfs_text(&rproc,"coredump","enabled\n"),
+			"enable coredumps through sysfs");
 		check(sysfs_write_text(path,"bogus\n")==EINVAL,
 			"reject an invalid coredump mode");
 	}
@@ -163,19 +167,36 @@ static int remoteproc_reference_selftest(void){
 		char path[128];
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
 			rproc.index);
-		check(!sysfs_write_text(path,"stop\n")&&
-			remoteproc_sysfs_text(&rproc,"state","offline\n")&&
-			test_stop_count==1,
-			"stop clears a failed processor to offline");
+		check(sysfs_write_text(path,"stop\n")==EINVAL&&
+			remoteproc_sysfs_text(&rproc,"state","failed\n"),
+			"stop rejects a failed processor like Linux");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
+			rproc.index);
+		check(!sysfs_write_text(path,"corrected.mdt\n")&&
+			remoteproc_sysfs_text(&rproc,"firmware","corrected.mdt\n"),
+			"accept corrective firmware after a failed boot");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
+			rproc.index);
 		test_firmware_available=true;
 		check(!sysfs_write_text(path,"start\n")&&
 			remoteproc_sysfs_text(&rproc,"state","running\n"),
 			"start boots a processor after firmware is corrected");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
+			rproc.index);
+		check(sysfs_write_text(path,"other.mdt\n")==EBUSY,
+			"firmware changes are rejected while running");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
+			rproc.index);
 		check(!sysfs_write_text(path,"start\n")&&test_start_count==1,
 			"starting an already running processor is idempotent");
 		check(!sysfs_write_text(path,"stop\n")&&
-			remoteproc_sysfs_text(&rproc,"state","offline\n"),
-			"stop shuts down a running processor");
+			remoteproc_sysfs_text(&rproc,"state","running\n")&&
+			test_stop_count==0,
+			"stop drops one Linux power reference without shutting down");
+		check(!sysfs_write_text(path,"stop\n")&&
+			remoteproc_sysfs_text(&rproc,"state","offline\n")&&
+			test_stop_count==1,
+			"stop shuts down after the final Linux power reference");
 		check(sysfs_write_text(path,"stop\n")==EINVAL,
 			"stopping an offline processor is rejected");
 	}

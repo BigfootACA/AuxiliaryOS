@@ -70,6 +70,7 @@ struct remoteproc_subdev{
 struct remoteproc{
 	remoteproc*registry_next;
 	unsigned users;
+	unsigned power;
 	unsigned index;
 	device*dev;
 	const remoteproc_ops*ops;

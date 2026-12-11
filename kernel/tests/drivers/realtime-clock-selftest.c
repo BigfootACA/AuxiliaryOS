@@ -418,9 +418,9 @@ static void test_user_epoch_survives(void){
 		"read the realtime clock after the late registration");
 	check(result.tv_sec>=0&&result.tv_sec<TEST_RTC_WINDOW,
 		"a late RTC registration keeps the explicit epoch");
-	check(rtc_sysfs_path(base,sizeof(base),state.test_dev.id),
+	check(rtc_sysfs_path(base,sizeof(base),"(null) realtime-clock-selftest"),
 		"find the Linux rtcN class directory");
-	check(rtc_sysfs_text(base,"name","realtime-clock-selftest\n"),
+	check(rtc_sysfs_text(base,"name","(null) realtime-clock-selftest\n"),
 		"RTC name uses the Linux class format");
 	check(rtc_sysfs_text(base,"date","1970-01-01\n"),
 		"RTC date uses YYYY-MM-DD");

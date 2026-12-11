@@ -91,6 +91,7 @@ static const char*remoteproc_state_name(remoteproc_state state){
 		case REMOTEPROC_RUNNING:return "running";
 		case REMOTEPROC_CRASHED:return "crashed";
 		case REMOTEPROC_OFFLINE:return "offline";
+		case REMOTEPROC_FAILED:return "failed";
 		default:return "invalid";
 	}
 }
@@ -193,26 +194,40 @@ static int remoteproc_sysfs_read_firmware(
 	void*context,uint64_t offset,void*out,size_t size,size_t*done
 ){
 	remoteproc*rproc=context;
+	int r;
 	if(!rproc)return EINVAL;
-	return remoteproc_sysfs_read_text(remoteproc_firmware_name(rproc),offset,out,size,done);
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	r=remoteproc_sysfs_read_text(remoteproc_firmware_name(rproc),offset,out,size,done);
+	mutex_unlock(&rproc->operation_lock);
+	return r;
 }
 
 static int remoteproc_sysfs_read_recovery(
 	void*context,uint64_t offset,void*out,size_t size,size_t*done
 ){
 	remoteproc*rproc=context;
+	const char*value;
+	int r;
 	if(!rproc)return EINVAL;
-	return remoteproc_sysfs_read_text(rproc->recovery_disabled?"disabled":"enabled",
-		offset,out,size,done);
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	value=rproc->recovery_disabled?"disabled":"enabled";
+	r=remoteproc_sysfs_read_text(value,offset,out,size,done);
+	mutex_unlock(&rproc->operation_lock);
+	return r;
 }
 
 static int remoteproc_sysfs_read_coredump(
 	void*context,uint64_t offset,void*out,size_t size,size_t*done
 ){
 	remoteproc*rproc=context;
+	const char*value;
+	int r;
 	if(!rproc)return EINVAL;
-	return remoteproc_sysfs_read_text(remoteproc_coredump_name(rproc->coredump),
-		offset,out,size,done);
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	value=remoteproc_coredump_name(rproc->coredump);
+	r=remoteproc_sysfs_read_text(value,offset,out,size,done);
+	mutex_unlock(&rproc->operation_lock);
+	return r;
 }
 
 static int remoteproc_sysfs_write_text(const void*buffer,size_t size,
@@ -229,19 +244,32 @@ static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t
 	remoteproc*rproc=context;
 	char value[FILE_NAME_MAX];
 	char*copy;
+	int r;
 	if(!rproc)return EINVAL;
-	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE)return EBUSY;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE&&
+	   remoteproc_get_state(rproc)!=REMOTEPROC_FAILED){
+		mutex_unlock(&rproc->operation_lock);
+		return EBUSY;
+	}
 	{
 		const char*input=buffer;
 		size_t length=0;
 		while(length<size&&input[length]!='\n')length++;
-		if(!length||length>=sizeof(value))return EINVAL;
+		if(!length||length>=sizeof(value)){
+			mutex_unlock(&rproc->operation_lock);
+			return EINVAL;
+		}
 		memcpy(value,input,length);
 		value[length]=0;
 	}
-	if(!(copy=strdup(value)))return ENOMEM;
+	if(!(copy=strdup(value))){
+		mutex_unlock(&rproc->operation_lock);
+		return ENOMEM;
+	}
 	free(rproc->firmware_override);
 	rproc->firmware_override=copy;
+	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
 
@@ -259,13 +287,24 @@ static int remoteproc_sysfs_write_state(void*context,const void*buffer,size_t si
 static int remoteproc_sysfs_write_recovery(void*context,const void*buffer,size_t size){
 	remoteproc*rproc=context;
 	char value[16];
+	remoteproc_state state;
 	int r;
 	if(!rproc)return EINVAL;
 	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
-	if(!strcmp(value,"disabled")){rproc->recovery_disabled=true;return 0;}
-	if(strcmp(value,"enabled")&&strcmp(value,"recover"))return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	if(!strcmp(value,"disabled")){
+		rproc->recovery_disabled=true;
+		mutex_unlock(&rproc->operation_lock);
+		return 0;
+	}
+	if(strcmp(value,"enabled")&&strcmp(value,"recover")){
+		mutex_unlock(&rproc->operation_lock);
+		return EINVAL;
+	}
 	if(!strcmp(value,"enabled"))rproc->recovery_disabled=false;
-	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+	state=remoteproc_get_state(rproc);
+	mutex_unlock(&rproc->operation_lock);
+	if(state==REMOTEPROC_CRASHED){
 		if((r=remoteproc_shutdown(rproc))!=0)return r;
 		return remoteproc_boot(rproc);
 	}
@@ -277,12 +316,20 @@ static int remoteproc_sysfs_write_coredump(void*context,const void*buffer,size_t
 	char value[16];
 	int r;
 	if(!rproc)return EINVAL;
-	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED)return EBUSY;
 	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+		mutex_unlock(&rproc->operation_lock);
+		return EBUSY;
+	}
 	if(!strcmp(value,"disabled"))rproc->coredump=REMOTEPROC_COREDUMP_DISABLED;
 	else if(!strcmp(value,"enabled"))rproc->coredump=REMOTEPROC_COREDUMP_ENABLED;
 	else if(!strcmp(value,"inline"))rproc->coredump=REMOTEPROC_COREDUMP_INLINE;
-	else return EINVAL;
+	else{
+		mutex_unlock(&rproc->operation_lock);
+		return EINVAL;
+	}
+	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
 
@@ -302,22 +349,31 @@ static int remoteproc_sysfs_size_state(void*context,size_t*size){
 
 static int remoteproc_sysfs_size_firmware(void*context,size_t*size){
 	remoteproc*rproc=context;
+	int r;
 	if(!rproc||!size)return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	*size=strlen(remoteproc_firmware_name(rproc))+1;
+	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
 
 static int remoteproc_sysfs_size_recovery(void*context,size_t*size){
 	remoteproc*rproc=context;
+	int r;
 	if(!rproc||!size)return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	*size=strlen(rproc->recovery_disabled?"disabled":"enabled")+1;
+	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
 
 static int remoteproc_sysfs_size_coredump(void*context,size_t*size){
 	remoteproc*rproc=context;
+	int r;
 	if(!rproc||!size)return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	*size=strlen(remoteproc_coredump_name(rproc->coredump))+1;
+	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
 
@@ -554,7 +610,8 @@ int remoteproc_boot(remoteproc*rproc){
 	}
 	state=remoteproc_get_state(rproc);
 	if(state==REMOTEPROC_RUNNING){
-		r=EALREADY;
+		if(rproc->power==UINT_MAX)r=EOVERFLOW;
+		else rproc->power++;
 		goto out;
 	}
 	if(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED){
@@ -609,6 +666,7 @@ int remoteproc_boot(remoteproc*rproc){
 	if (rproc->state == REMOTEPROC_LOADING) {
 		rproc->state = REMOTEPROC_RUNNING;
 		rproc->last_error = 0;
+		rproc->power=1;
 	} else {
 		r = EIO;
 	}
@@ -639,7 +697,15 @@ int remoteproc_shutdown(remoteproc*rproc){
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	state=remoteproc_get_state(rproc);
 	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED){
-		r=state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?0:EBUSY;
+		r=state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?EINVAL:EBUSY;
+		goto out;
+	}
+	if(!rproc->power){
+		r=EINVAL;
+		goto out;
+	}
+	if(--rproc->power){
+		r=0;
 		goto out;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
@@ -649,6 +715,7 @@ int remoteproc_shutdown(remoteproc*rproc){
 			"remoteproc %s subdevice stop failed: %s",
 			rproc->name,strerror(r)
 		);
+		rproc->power=1;
 		remoteproc_set_result(rproc,state,r);
 		goto out;
 	}
@@ -658,6 +725,11 @@ int remoteproc_shutdown(remoteproc*rproc){
 			"remoteproc %s stop callback failed: %s",
 			rproc->name,strerror(r)
 		);
+	if(r){
+		rproc->power=1;
+		remoteproc_set_result(rproc,state,r);
+		goto out;
+	}
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
@@ -774,12 +846,16 @@ int remoteproc_unregister(remoteproc*rproc){
 		}while(join_result==EINTR);
 		if(join_result)r=join_result;
 	}
-	if(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+	while(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||
+		remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
 		/* Temporarily publish the object so shutdown can serialize normally. */
 		rproc->registered=true;
 		join_result=remoteproc_shutdown(rproc);
 		rproc->registered=false;
-		if(!r)r=join_result;
+		if(join_result){
+			if(!r)r=join_result;
+			break;
+		}
 	}
 	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
 	if(!r){

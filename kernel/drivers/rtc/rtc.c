@@ -95,25 +95,26 @@ static bool rtc_time_calendar(time_t value,struct tm*calendar){
 
 static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 	const char*name,*driver;
+	const device*parent;
 	char*buffer;
 	timespec time;
 	struct tm tm;
 	int r,used;
 	if(file->kind==RTC_SYSFS_NAME){
-		name=file->dev->id;
-		driver=file->dev->driver?file->dev->driver->name:"";
-		if(!driver[0]&&file->dev->driver)driver=file->dev->driver->id;
-		if(driver[0]){
-			if(!(buffer=malloc(strlen(driver)+strlen(name)+3)))return ENOMEM;
-			used=snprintf(buffer,strlen(driver)+strlen(name)+3,
-				"%s %s\n",driver,name);
-		}else{
-			if(!(buffer=malloc(strlen(name)+2)))return ENOMEM;
-			used=snprintf(buffer,strlen(name)+2,"%s\n",name);
-		}
+		parent=file->dev->parent?:file->dev;
+		name=parent->id;
+		driver=parent->driver?(parent->driver->name[0]?
+			parent->driver->name:parent->driver->id):"(null)";
+		if(!(buffer=malloc(strlen(driver)+strlen(name)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(driver)+strlen(name)+2,
+			"%s %s\n",driver,name);
 	}else if(file->kind==RTC_SYSFS_HCTOSYS){
+		bool hctosys;
+		spinlock_lock(&rtc_lock);
+		hctosys=file->dev==rtc.dev&&rtc.hctosys;
+		spinlock_unlock(&rtc_lock);
 		if(!(buffer=malloc(3)))return ENOMEM;
-		used=snprintf(buffer,3,"%u\n",file->dev==rtc.dev&&rtc.hctosys);
+		used=snprintf(buffer,3,"%u\n",hctosys);
 	}else if(file->kind==RTC_SYSFS_DATE||file->kind==RTC_SYSFS_TIME){
 		if((r=rtc_read_time(&time))!=0)return r;
 		if(!rtc_time_calendar(time.tv_sec,&tm))return EOVERFLOW;
@@ -273,6 +274,8 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 		flags=spinlock_lock_irqsave(&rtc_lock);
 		if(rtc.ops.read_time&&rtc.generation==generation)
 			syscall_time_resync(&handoff_base,tick);
+		if(rtc.ops.read_time&&rtc.generation==generation)
+			rtc.hctosys=syscall_time_rtc_owns_clock();
 		spinlock_unlock_irqrestore(&rtc_lock,flags);
 	}
 	RET(0);
@@ -416,6 +419,7 @@ int rtc_set_time(const timespec*time){
 		rtc.base=actual,rtc.tick=r?after:before+(after-before)/2,rtc.freq=freq;
 		rtc.generation=++rtc_generation;
 		rtc.anchored=freq>0&&after>=before;
+		rtc.hctosys=false;
 		if(rtc.anchored)syscall_time_resync(&rtc.base,rtc.tick);
 		r=0;
 	}else r=ENODEV;
