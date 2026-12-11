@@ -3063,13 +3063,15 @@ fi
 
 for cpus in 1 4;do
 	run_case "dmabuf-smp$cpus" "$cpus" sync-file \
-		"loglevel=6 driver_selftest=sync-file,sync-file-linux,sync-file-race kernel_only_test"
+		"loglevel=6 driver_selftest=sync-file,sync-file-linux,sync-file-race,media-buffers kernel_only_test"
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'sync-file self test: [1-9][0-9]* passed, 0 failed' "DMA fence core and sync_file ioctls pass"
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'Linux sync_file probe: [1-9][0-9]* passed, 0 failed' "system Linux sync_file ABI passes"
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'sync-file close/signal race: 256 passed, 0 failed' "concurrent close and signal retain callback storage"
+	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
+		'media buffer self test: [1-9][0-9]* passed, 0 failed' "shared media buffer lifetime and DMA retirement pass"
 done
 if group_selected ufs-write;then
 	run_case "ufs-write-smp1" 2 yes \
