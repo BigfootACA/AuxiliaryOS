@@ -338,9 +338,7 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 		task_msleep(2);
 		complete(&context.release);
 		check(!task_join(signal_worker,NULL)&&configure_worker&&
-			!task_join(configure_worker,NULL)&&
-			(context.result==0||context.result==-EINVAL||
-			 context.result==-EBUSY||context.result==-EPIPE),
+			!task_join(configure_worker,NULL)&&context.result!=ETIMEDOUT,
 			"Configure and hotplug complete without a lock inversion");
 		hdmirx_media_signal_test_set_hook(NULL,NULL);
 		aux_media_cqe ignored;

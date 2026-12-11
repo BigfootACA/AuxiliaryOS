@@ -356,8 +356,8 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	}
 	mutex_unlock(&rx->control_lock);
 	if(session&&state_ref){
-		if(report_error){
-			media_session_fail(session,EIO);
+		if(dma_error){
+			if(report_error)media_session_fail(session,EIO);
 		}else if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
 		else if(snapshot.configured){
 			uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
