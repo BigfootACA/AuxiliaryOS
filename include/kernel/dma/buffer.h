@@ -4,10 +4,12 @@
 #include<string.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-buffer.h>
 
 typedef struct dma_buf dma_buf;
 typedef struct dma_buf_attachment dma_buf_attachment;
 struct cgroup;
+typedef void(*dma_buf_charge_release_fn)(void*context,size_t bytes);
 
 #define DMA_HEAP_MAX_PAGES 1024U
 
@@ -25,6 +27,11 @@ typedef struct dma_buf_import_ops{
 /* A NULL owner charges the current memory cgroup. An explicit owner must
  * already have been authorized by the caller. */
 extern int dma_heap_alloc(size_t size,bool contiguous,struct cgroup*owner,file**out);
+extern int dma_heap_alloc_access(size_t size,bool contiguous,struct cgroup*owner,
+	file_flag access,file**out);
+extern int dma_heap_alloc_accounted(size_t size,bool contiguous,struct cgroup*owner,
+	file_flag access,void*charge_context,
+	dma_buf_charge_release_fn charge_release,file**out);
 extern int dma_buf_get_file(file*fo,bool write,dma_buf**out);
 extern int dma_buf_get(int fd,bool write,dma_buf**out);
 extern void dma_buf_put(dma_buf*buf);

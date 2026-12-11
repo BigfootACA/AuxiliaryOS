@@ -17,6 +17,8 @@ struct dma_buf_attachment{
 struct dma_buf{
 	file*fo;
 	mutex lock;
+	/* The generic dma_buffer_view owns the page-array pin. */
+	dma_buffer_view*storage;
 	size_t size;
 	unsigned npages,nsg,order;
 	bool contiguous;
@@ -29,5 +31,8 @@ struct dma_buf{
 	struct mm_struct*write_mm;
 	dma_direction cpu_dir;
 	bool quarantined;
+	void*charge_context;
+	dma_buf_charge_release_fn charge_release;
+	size_t charge_bytes;
 };
 #endif

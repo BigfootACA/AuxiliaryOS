@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<fcntl.h>
 #include<kernel/dma/buffer.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/page.h>
@@ -7,14 +8,33 @@
 typedef struct heap{
 	const char*path;
 	bool contiguous;
+	mutex lock;
+	size_t used,quota;
 	ipcbus_kproperty*info;
 	ipcbus_kmethod*allocate;
 }heap;
 
+#define DMA_HEAP_QUOTA (64U*1024U*1024U)
+
 static heap heaps[]={
-	{.path="/kernel/memory/heaps/system"},
-	{.path="/kernel/memory/heaps/contiguous",.contiguous=true},
+	{.path="/kernel/memory/heaps/system",.quota=DMA_HEAP_QUOTA},
+	{.path="/kernel/memory/heaps/contiguous",.contiguous=true,.quota=DMA_HEAP_QUOTA},
 };
+
+static void heap_release(void*context,size_t bytes){
+	heap*h=context;
+	mutex_lock_uninterruptible(&h->lock);
+	h->used-=bytes;
+	mutex_unlock(&h->lock);
+}
+
+static int heap_reserve(heap*h,size_t bytes){
+	mutex_lock_uninterruptible(&h->lock);
+	int r=bytes>h->quota-h->used?EDQUOT:0;
+	if(!r)h->used+=bytes;
+	mutex_unlock(&h->lock);
+	return r;
+}
 
 static int heap_info(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	heap*h=priv;
@@ -24,6 +44,13 @@ static int heap_info(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	ipcbus_write_int(w,PAGE_SIZE);
 	ipcbus_write_key(w,"max");
 	ipcbus_write_int(w,(uint64_t)PAGE_SIZE*MIN(DMA_HEAP_MAX_PAGES,1U<<(MAX_ORDER-1)));
+	ipcbus_write_key(w,"quota");
+	ipcbus_write_int(w,h->quota);
+	ipcbus_write_key(w,"used");
+	mutex_lock_uninterruptible(&h->lock);
+	size_t used=h->used;
+	mutex_unlock(&h->lock);
+	ipcbus_write_int(w,used);
 	ipcbus_write_key(w,"contiguous");
 	ipcbus_write_bool(w,h->contiguous);
 	ipcbus_write_key(w,"cached");
@@ -34,17 +61,28 @@ static int heap_info(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 static int heap_allocate(ipcbus_kcall*call,void*priv){
 	heap*h=priv;
 	ipcbus_view req=ipcbus_kcall_request(call);
-	int64_t size,flags=0;
+	int64_t size,flags=0,fd_flags=O_RDWR,owner_charge=0;
 	ipcbus_view flag=ipcbus_view_get(req,"flags");
+	ipcbus_view fd_flag=ipcbus_view_get(req,"fd_flags");
+	ipcbus_view owner=ipcbus_view_get(req,"owner_charge");
 	size_t count=ipcbus_view_count(req);
 	if(ipcbus_kcall_nfiles(call)||ipcbus_view_type(req)!=IPCBUS_TYPE_MAP||
 		!ipcbus_view_int(ipcbus_view_get(req,"size"),&size)||size<=0||
-		count!=1+(size_t)!!ipcbus_view_size(flag)||
+		count!=1+(size_t)!!ipcbus_view_size(flag)+(size_t)!!ipcbus_view_size(fd_flag)+
+			(size_t)!!ipcbus_view_size(owner)||
 		(ipcbus_view_size(flag)&&!ipcbus_view_int(flag,&flags))||flags)return EINVAL;
+	if(ipcbus_view_size(fd_flag)&&!ipcbus_view_int(fd_flag,&fd_flags))return EINVAL;
+	if(ipcbus_view_size(owner)&&!ipcbus_view_int(owner,&owner_charge))return EINVAL;
+	if(owner_charge||fd_flags&~(O_CLOEXEC|O_ACCMODE))return EACCES;
 	if((uint64_t)size>SIZE_MAX)return EOVERFLOW;
+	size_t bytes=round_up((size_t)size,PAGE_SIZE);
+	if(bytes<(size_t)size||heap_reserve(h,bytes))return EDQUOT;
+	file_flag access=(fd_flags&O_ACCMODE)==O_RDONLY?FILE_READ:
+		(fd_flags&O_ACCMODE)==O_WRONLY?FILE_WRITE:FILE_READ|FILE_WRITE;
 	file*fo;
-	int r=dma_heap_alloc(size,h->contiguous,NULL,&fo);
-	if(r)return r;
+	int r=dma_heap_alloc_accounted(size,h->contiguous,NULL,access,h,
+		heap_release,&fo);
+	if(r){heap_release(h,bytes);return r;}
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
@@ -60,6 +98,7 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 static int heap_prepare(void){
 	for(unsigned i=0;i<ARRAY_SIZE(heaps);i++){
 		heap*h=&heaps[i];
+		mutex_init(&h->lock,"dma-heap");
 		int r=0;
 		if(!h->info)r=ipcbus_kproperty_create_lazy(h->path,"Info",IPCBUS_PROP_READONLY,
 			0444,NULL,heap_info,h,&h->info);

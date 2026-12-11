@@ -16,13 +16,16 @@ static void free_storage(dma_buf*b){
 		free_pages(b->pages[0],b->order);
 	}else for(unsigned i=0;i<b->npages;i++)free_page(b->pages[i]);
 	free(b->sg);
-	free(b->pages);
+	if(b->storage){
+		dma_buffer_put(b->storage);
+	}
 	free(b);
 }
 
 static int buffer_close(file*fo){
 	dma_buf*b=fo->private;
 	dma_fence_put(b->last_writer);
+	if(b->charge_release)b->charge_release(b->charge_context,b->charge_bytes);
 	free_storage(b);
 	return 0;
 }
@@ -75,7 +78,9 @@ static const file_operations buffer_ops={
 	.check_map_access=buffer_check_map_access,
 };
 
-int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
+int dma_heap_alloc_accounted(size_t size,bool contiguous,cgroup*owner,
+	file_flag access,void*charge_context,
+	dma_buf_charge_release_fn charge_release,file**out){
 	if(!out||!size)return EINVAL;
 	if(size>SIZE_MAX-(PAGE_SIZE-1))return EOVERFLOW;
 	size=round_up(size,PAGE_SIZE);
@@ -84,6 +89,8 @@ int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
 	dma_buf*b=zalloc(sizeof(*b));
 	file*fo=file_new();
 	if(!b||!fo){free(b);file_unref(fo);return ENOMEM;}
+	b->storage=zalloc(sizeof(*b->storage));
+	if(!b->storage){free(b);file_unref(fo);return ENOMEM;}
 	b->size=size;
 	b->contiguous=contiguous;
 	if(contiguous)while((1U<<b->order)<count)b->order++;
@@ -91,9 +98,13 @@ int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
 	b->pages=zalloc(b->npages*sizeof(*b->pages));
 	b->sg=malloc((contiguous?1:count)*sizeof(*b->sg));
 	if(!b->pages||!b->sg){
-		free(b->pages);free(b->sg);free(b);file_unref(fo);
+		free(b->pages);free(b->sg);free(b->storage);free(b);file_unref(fo);
 		return ENOMEM;
 	}
+	b->storage->pages=b->pages;
+	b->storage->npages=b->npages;
+	b->storage->size=size;
+	b->storage->refs=1;
 	if(contiguous){
 		page*head=alloc_pages(b->order);
 		if(!head)goto nomem;
@@ -117,7 +128,10 @@ int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
 	fo->private=b;
 	fo->type=FILE_NORMAL;
 	fo->mode=S_IRUSR|S_IWUSR;
-	fo->flags=FILE_READ|FILE_WRITE;
+	fo->flags=access;
+	b->charge_context=charge_context;
+	b->charge_release=charge_release;
+	b->charge_bytes=size;
 	strlcpy(fo->name,"dmabuf",sizeof(fo->name));
 	*out=fo;
 	return 0;
@@ -127,10 +141,19 @@ nomem:
 	return ENOMEM;
 }
 
+int dma_heap_alloc_access(size_t size,bool contiguous,cgroup*owner,
+	file_flag access,file**out){
+	return dma_heap_alloc_accounted(size,contiguous,owner,access,NULL,NULL,out);
+}
+
+int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
+	return dma_heap_alloc_access(size,contiguous,owner,FILE_READ|FILE_WRITE,out);
+}
+
 int dma_buf_get_file(file*fo,bool write,dma_buf**out){
 	if(!fo)return EBADF;
 	if(!out||fo->ops!=&buffer_ops)return EINVAL;
-	if(!(fo->flags&FILE_READ)||(write&&!(fo->flags&FILE_WRITE)))return EACCES;
+	if((write&&!(fo->flags&FILE_WRITE))||(!write&&!(fo->flags&FILE_READ)))return EACCES;
 	int r=security_file_receive(fo);
 	if(r)return r;
 	*out=file_ref(fo)->private;
