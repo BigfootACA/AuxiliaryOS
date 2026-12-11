@@ -67,20 +67,20 @@ int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
 	if(!b||!fo){free(b);file_unref(fo);return ENOMEM;}
 	b->size=size;
 	b->contiguous=contiguous;
-	b->pages=zalloc(count*sizeof(*b->pages));
+	if(contiguous)while((1U<<b->order)<count)b->order++;
+	b->npages=contiguous?1U<<b->order:count;
+	b->pages=zalloc(b->npages*sizeof(*b->pages));
 	b->sg=malloc((contiguous?1:count)*sizeof(*b->sg));
 	if(!b->pages||!b->sg){
 		free(b->pages);free(b->sg);free(b);file_unref(fo);
 		return ENOMEM;
 	}
-	b->npages=count;
 	if(contiguous){
-		while((1U<<b->order)<count)b->order++;
 		page*head=alloc_pages(b->order);
 		if(!head)goto nomem;
-		for(unsigned i=0;i<count;i++)b->pages[i]=pfn_to_page(page_to_pfn(head)+i);
+		for(unsigned i=0;i<b->npages;i++)b->pages[i]=pfn_to_page(page_to_pfn(head)+i);
 	}
-	for(unsigned i=0;i<count;i++){
+	for(unsigned i=0;i<b->npages;i++){
 		page*p=b->pages[i];
 		if(!contiguous)p=b->pages[i]=alloc_page();
 		if(!p)goto nomem;

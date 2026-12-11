@@ -3,6 +3,7 @@
 #include<stdlib.h>
 #include<kernel/dma/buffer.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/vma.h>
 #include<kernel/task/sync.h>
 
 typedef struct cpu_access{
@@ -31,6 +32,7 @@ static void owner_gone(uint64_t bus,void*priv){
 	mutex_unlock(&access_lock);
 	if(removed){
 		ipcbus_kwatch_cancel(a->watch);
+		mm_object_put(a->mm);
 		dma_buf_put(a->buf);
 		free(a);
 	}
@@ -62,6 +64,7 @@ static int begin_cpu(ipcbus_kcall*call,void*priv){
 	a->buf=b;
 	a->bus=ipcbus_kcall_bus(call);
 	a->mm=ipcbus_kcall_mm(call);
+	if(!a->mm||!mm_object_get(a->mm)){dma_buf_put(b);free(a);return EINVAL;}
 	mutex_lock_uninterruptible(&access_lock);
 	r=ipcbus_kcall_watch_bus(call,owner_gone,a,&a->watch);
 	if(!r)r=ipcbus_kcall_reply_stage(call,NULL,0,NULL,0);
@@ -74,6 +77,7 @@ static int begin_cpu(ipcbus_kcall*call,void*priv){
 	mutex_unlock(&access_lock);
 	if(r){
 		ipcbus_kwatch_cancel(a->watch);
+		mm_object_put(a->mm);
 		dma_buf_put(b);
 		free(a);
 	}
@@ -95,6 +99,7 @@ static int end_cpu(ipcbus_kcall*call,void*priv){
 	mutex_unlock(&access_lock);
 	if(!r){
 		ipcbus_kwatch_cancel(a->watch);
+		mm_object_put(a->mm);
 		dma_buf_put(a->buf);
 		free(a);
 	}
