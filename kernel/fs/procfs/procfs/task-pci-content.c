@@ -98,6 +98,24 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	return done||!count?0:EIO;
 }
 
+int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count,size_t*copied){
+	mm_struct*mm;
+	size_t done=0;
+	if(!copied||(!buffer&&count)||pos<0)RET(EINVAL);
+	*copied=0;
+	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
+	mm=n->mm;
+	while(done<count){
+		uintn_t address=(uintn_t)pos+done;
+		size_t chunk=MIN(count-done,PAGE_SIZE-(address&(PAGE_SIZE-1)));
+		if(mm_copy_to_user(mm,address,(const uint8_t*)buffer+done,chunk))break;
+		done+=chunk;
+	}
+	mm_unref(mm);
+	*copied=done;
+	return done||!count?0:EIO;
+}
+
 /*
  * The task's regions as Linux lists them, so a profiler can tell which file
  * a sampled address lies in. The shared task view copies the regions with

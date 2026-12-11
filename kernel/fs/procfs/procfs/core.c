@@ -76,7 +76,7 @@ static int append_mount_options(text_buffer*b,uint64_t flags,const char*extra){
 }
 
 static int mount_records_get(
-	filesystem_mount_record**out,size_t*count
+	uint64_t namespace_id,filesystem_mount_record**out,size_t*count
 ){
 	filesystem_mount_record*records=NULL;
 	size_t initial,written,total;
@@ -86,7 +86,7 @@ static int mount_records_get(
 	for(unsigned attempt=0;attempt<4;attempt++){
 		initial=written=total=0;
 		CHKRET(filesystem_mount_namespace_snapshot(
-			filesystem_mount_namespace_current(),NULL,0,&written,&initial
+			namespace_id,NULL,0,&written,&initial
 		));
 		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
 		if(initial){
@@ -94,7 +94,7 @@ static int mount_records_get(
 			if(unlikely(!records))RET(ENOMEM);
 		}
 		r=filesystem_mount_namespace_snapshot(
-			filesystem_mount_namespace_current(),records,initial,&written,&total
+			namespace_id,records,initial,&written,&total
 		);
 		if(unlikely(r!=0)){
 			free(records);
@@ -112,7 +112,54 @@ static int mount_records_get(
 int build_mounts(text_buffer*b,bool mountinfo){
 	filesystem_mount_record*records=NULL;
 	size_t count=0;
-	int r=mount_records_get(&records,&count);
+	int r=mount_records_get(filesystem_mount_namespace_current(),&records,&count);
+	if(unlikely(r!=0))return r;
+	for(size_t i=0;i<count;i++){
+		filesystem_mount_record*m=&records[i];
+		if(mountinfo){
+			r=text_printf(
+				b,"%llu %llu %u:%u ",
+				(unsigned long long)m->mount_id,(unsigned long long)m->parent_id,
+				major(m->dev),minor(m->dev)
+			);
+			if(unlikely(r!=0))break;
+			if((r=append_escaped(b,m->root))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_escaped(b,m->target))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_mount_options(b,m->flags,NULL))!=0)break;
+			if((r=text_puts(b," - "))!=0)break;
+			if((r=append_escaped(b,m->type))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_escaped(b,m->source))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_mount_options(b,m->flags,m->options))!=0)break;
+			if((r=text_append(b,"\n",1))!=0)break;
+		}else{
+			if((r=append_escaped(b,m->source))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_escaped(b,m->target))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_escaped(b,m->type))!=0)break;
+			if((r=text_append(b," ",1))!=0)break;
+			if((r=append_mount_options(b,m->flags,m->options))!=0)break;
+			if((r=text_puts(b," 0 0\n"))!=0)break;
+		}
+	}
+	free(records);
+	return r;
+}
+
+int build_task_mounts(text_buffer*b,bool mountinfo,task*t){
+	filesystem_mount_record*records=NULL;
+	size_t count=0;
+	uint64_t namespace_id;
+	int r;
+	if(!t)RET(ESRCH);
+	CHKRET(filesystem_mount_namespace_of_task(
+		task_get_pid(t),task_start_ns(t),&namespace_id
+	));
+	r=mount_records_get(namespace_id,&records,&count);
 	if(unlikely(r!=0))return r;
 	for(size_t i=0;i<count;i++){
 		filesystem_mount_record*m=&records[i];
@@ -165,6 +212,10 @@ int build_filesystems(text_buffer*b){
 	return r;
 }
 
+static int meminfo_line(text_buffer*b,const char*name,uint64_t value){
+	return text_printf(b,"%-16s%8llu kB\n",name,(unsigned long long)value);
+}
+
 int build_meminfo(text_buffer*b){
 	system_memory memory;
 	system_memory_snapshot(&memory);
@@ -173,24 +224,56 @@ int build_meminfo(text_buffer*b){
 	uint64_t available=(memory.have_available?memory.available_bytes:0)/1024;
 	uint64_t buffers=(memory.have_buffers?memory.buffers_bytes:0)/1024;
 	uint64_t cached=(memory.have_cached?memory.cached_bytes:0)/1024;
+	uint64_t slab=(memory.have_slab?memory.slab_bytes:0)/1024;
 	uint64_t swap_total=(memory.have_swap?memory.swap_total_bytes:0)/1024;
 	uint64_t swap_free=(memory.have_swap?memory.swap_free_bytes:0)/1024;
-	uint64_t heap=(uint64_t)mm_get_heap_usage()/1024;
-	return text_printf(
-		b,
-		"MemTotal:       %8llu kB\n"
-		"MemFree:        %8llu kB\n"
-		"MemAvailable:   %8llu kB\n"
-		"Buffers:        %8llu kB\n"
-		"Cached:         %8llu kB\n"
-		"SwapTotal:      %8llu kB\n"
-		"SwapFree:       %8llu kB\n"
-		"KernelHeap:     %8llu kB\n",
-		(unsigned long long)total,(unsigned long long)free,
-		(unsigned long long)available,(unsigned long long)buffers,
-		(unsigned long long)cached,(unsigned long long)swap_total,
-		(unsigned long long)swap_free,(unsigned long long)heap
-	);
+	CHKRET(meminfo_line(b,"MemTotal:",total));
+	CHKRET(meminfo_line(b,"MemFree:",free));
+	CHKRET(meminfo_line(b,"MemAvailable:",available));
+	CHKRET(meminfo_line(b,"Buffers:",buffers));
+	CHKRET(meminfo_line(b,"Cached:",cached));
+	CHKRET(meminfo_line(b,"SwapCached:",0));
+	CHKRET(meminfo_line(b,"Active:",0));
+	CHKRET(meminfo_line(b,"Inactive:",0));
+	CHKRET(meminfo_line(b,"Active(anon):",0));
+	CHKRET(meminfo_line(b,"Inactive(anon):",0));
+	CHKRET(meminfo_line(b,"Active(file):",0));
+	CHKRET(meminfo_line(b,"Inactive(file):",0));
+	CHKRET(meminfo_line(b,"Unevictable:",0));
+	CHKRET(meminfo_line(b,"Mlocked:",0));
+	CHKRET(meminfo_line(b,"SwapTotal:",swap_total));
+	CHKRET(meminfo_line(b,"SwapFree:",swap_free));
+	CHKRET(meminfo_line(b,"Dirty:",0));
+	CHKRET(meminfo_line(b,"Writeback:",0));
+	CHKRET(meminfo_line(b,"AnonPages:",0));
+	CHKRET(meminfo_line(b,"Mapped:",0));
+	CHKRET(meminfo_line(b,"Slab:",slab));
+	CHKRET(meminfo_line(b,"SReclaimable:",0));
+	CHKRET(meminfo_line(b,"SUnreclaim:",slab));
+	CHKRET(meminfo_line(b,"KernelStack:",0));
+	CHKRET(meminfo_line(b,"PageTables:",0));
+	CHKRET(meminfo_line(b,"NFS_Unstable:",0));
+	CHKRET(meminfo_line(b,"Bounce:",0));
+	CHKRET(meminfo_line(b,"WritebackTmp:",0));
+	CHKRET(meminfo_line(b,"CommitLimit:",0));
+	CHKRET(meminfo_line(b,"Committed_AS:",0));
+	CHKRET(meminfo_line(b,"VmallocTotal:",0));
+	CHKRET(meminfo_line(b,"VmallocUsed:",0));
+	CHKRET(meminfo_line(b,"VmallocChunk:",0));
+	CHKRET(meminfo_line(b,"Percpu:",0));
+	CHKRET(meminfo_line(b,"HardwareCorrupted:",0));
+	CHKRET(meminfo_line(b,"AnonHugePages:",0));
+	CHKRET(meminfo_line(b,"ShmemHugePages:",0));
+	CHKRET(meminfo_line(b,"ShmemPmdMapped:",0));
+	CHKRET(meminfo_line(b,"FileHugePages:",0));
+	CHKRET(meminfo_line(b,"FilePmdMapped:",0));
+	CHKRET(text_printf(b,"HugePages_Total: %7u\nHugePages_Free:  %7u\n"
+		"HugePages_Rsvd:  %7u\nHugePages_Surp:  %7u\n",0U,0U,0U,0U));
+	CHKRET(meminfo_line(b,"Hugepagesize:",0));
+	CHKRET(meminfo_line(b,"Hugetlb:",0));
+	CHKRET(meminfo_line(b,"DirectMap4k:",0));
+	CHKRET(meminfo_line(b,"DirectMap2M:",0));
+	return meminfo_line(b,"DirectMap1G:",0);
 }
 
 int build_diskstats(text_buffer*b){
@@ -256,12 +339,17 @@ int build_cpuinfo(text_buffer*b){
 		CHKRET(text_printf(b,"processor\t: %u\n",rows[i].cpu));
 		CHKRET(text_printf(b,"model name\t: %s\n",rows[i].model));
 		#if defined(__aarch64__)||defined(__arm__)
-		CHKRET(text_puts(b,"BogoMIPS\t: 100.00\nFeatures\t: "));
+		CHKRET(text_puts(b,"BogoMIPS\t: 0.00\nFeatures\t: "));
 		for(size_t f=0;f<rows[i].nfeatures;f++){
 			if(f)CHKRET(text_puts(b," "));
 			CHKRET(text_puts(b,rows[i].features[f]));
 		}
-		CHKRET(text_puts(b,"\n\n"));
+		#if defined(__aarch64__)
+		CHKRET(text_puts(b,
+			"CPU implementer\t: 0x00\nCPU architecture\t: 8\n"
+			"CPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n"));
+		#endif
+		CHKRET(text_puts(b,"\n"));
 		#else
 		CHKRET(text_puts(b,"\n"));
 		#endif

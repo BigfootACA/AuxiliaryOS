@@ -143,10 +143,21 @@ void system_memory_get(system_memory*out){
 }
 
 void system_uptime_get(system_uptime*out){
+	uint64_t now,busy,idle=0;
+	size_t cpus=0;
 	if(!out)return;
 	memzero(out,sizeof(*out));
 	out->sample_ns=system_sample_ns();
 	out->uptime_ns=timer_read_milliseconds()*1000000ULL;
+	for(size_t i=0;sched_cpu_busy_time(i,&now,&busy);i++){
+		uint64_t uptime=now;
+		if(uptime>busy&&UINT64_MAX-idle>=uptime-busy)idle+=uptime-busy;
+		cpus++;
+	}
+	if(cpus){
+		out->have_idle_cpu=true;
+		out->idle_cpu_ns=idle*1000000ULL;
+	}
 }
 
 void system_load_get(system_load*out){

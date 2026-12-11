@@ -184,26 +184,13 @@ static intn_t put_int(task*t,uintn_t addr,int value){
 }
 
 static intn_t set_name(task*t,uintn_t addr){
-	char name[TASK_COMM_LEN],*copy,*old;
+	char name[TASK_COMM_LEN];
 	size_t len;
 	int r;
 	if((r=mm_copy_str_from_user(t->mm,name,addr,sizeof(name)))&&r!=ENAMETOOLONG)return -r;
 	name[sizeof(name)-1]=0;
 	len=strlen(name);
-	if(!(copy=malloc(len+1)))return -ENOMEM;
-	memcpy(copy,name,len+1);
-	sched_lock_acquire();
-	old=t->name;
-	if(old&&!strcmp(old,copy)){
-		sched_lock_release();
-		free(copy);
-		return 0;
-	}
-	t->name=copy;
-	sched_lock_release();
-	free(old);
-	task_note_change(t);
-	return 0;
+	return -task_set_comm(t,name,len);
 }
 
 static intn_t get_name(task*t,uintn_t addr){

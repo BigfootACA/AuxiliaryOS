@@ -56,6 +56,9 @@ extern uint64_t task_start_ns(const task*t);
 extern uint64_t task_instance(const task*t);
 extern uint64_t task_generation(const task*t);
 /* Whether a caller uid matches this task's real, effective or saved uid. */
+/* Replace a task's Linux comm name, truncating at TASK_COMM_LEN - 1. */
+extern int task_set_comm(task*t,const char*name,size_t length);
+/* Whether a caller uid may read this task's private state, as Linux ptrace. */
 extern bool task_may_read(const task*t,uid_t uid);
 /* Increment the task's state generation and tell the observers why. */
 void task_note_change(task*t);
@@ -167,6 +170,7 @@ extern bool sched_lock_held(void);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
+extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_is_busy(size_t index);
 extern bool sched_cpu_task_name(size_t index,char*buffer,size_t length);

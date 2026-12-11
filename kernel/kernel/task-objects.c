@@ -257,12 +257,16 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 	uid_t uid,euid,suid;
 	gid_t gid,egid,sgid;
 	uint32_t ngroups;
+	uint8_t role;
+	char role_unit[64];
 	gid_t groups[TASK_NGROUPS];
 	sched_lock_acquire();
 	uid=t->uid,euid=t->euid,suid=t->suid;
 	gid=t->gid,egid=t->egid,sgid=t->sgid;
 	ngroups=MIN(t->ngroups,TASK_NGROUPS);
 	memcpy(groups,t->groups,ngroups*sizeof(groups[0]));
+	role=t->aux_role;
+	strlcpy(role_unit,t->aux_role_unit,sizeof(role_unit));
 	sched_lock_release();
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"uid");ipcbus_write_int(w,uid);
@@ -276,6 +280,8 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"groups");ipcbus_write_array_begin(w);
 	for(uint32_t i=0;i<ngroups;i++)ipcbus_write_int(w,groups[i]);
 	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"role");ipcbus_write_int(w,role);
+	ipcbus_write_key(w,"role_unit");ipcbus_write_string(w,role_unit);
 	ipcbus_write_map_end(w);
 }
 
@@ -325,6 +331,7 @@ static void task_write_state(ipcbus_writer*w,task*t){
 
 static void task_write_accounting(ipcbus_writer*w,task*t){
 	uint64_t rss=0;
+	uint64_t runtime=task_runtime_milliseconds(t);
 	mm_struct*mm=task_mm_ref(t);
 	if(mm){
 		rss=(uint64_t)mm->mapped_pages*PAGE_SIZE;
@@ -332,6 +339,7 @@ static void task_write_accounting(ipcbus_writer*w,task*t){
 	}
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
+	ipcbus_write_key(w,"runtime_ns");ipcbus_write_int(w,runtime>UINT64_MAX/1000000ULL?UINT64_MAX:runtime*1000000ULL);
 	ipcbus_write_key(w,"user_ns");ipcbus_write_null(w);
 	ipcbus_write_key(w,"system_ns");ipcbus_write_null(w);
 	ipcbus_write_key(w,"rss_bytes");ipcbus_write_int(w,rss);

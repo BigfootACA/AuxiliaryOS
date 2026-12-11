@@ -218,7 +218,9 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind==PROC_PID_TIMENS_OFFSETS)return 0644;
 	if(kind==PROC_PID_ATTR_VALUE)return 0666;
 	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
-	if(kind==PROC_PID_MEM)return 0400;
+	if(kind==PROC_PID_MEM)return 0600;
+	if(kind==PROC_PID_ENVIRON)return 0400;
+	if(kind==PROC_PID_COMM)return 0644;
 	return 0444;
 }
 
@@ -523,7 +525,7 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 	time_offset monotonic,boottime,*m=NULL,*b=NULL;
 	time_offset value;
 	time_namespace*ns;
-	task*cur=task_current(),*target;
+	task*target;
 	char*text;
 	const char*p;
 	int parsed,offsets=0;
@@ -559,15 +561,37 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 		parsed=ENOENT;
 		goto out;
 	}
-	if (!ns_capable(&ns->ns, NS_CAP_SYS_TIME))
-		parsed = EPERM;
-	else
-		parsed = time_ns_set_offsets(ns, m, b);
+	if(!ns_capable(&ns->ns,NS_CAP_SYS_TIME)){
+		ns_put(&ns->ns);
+		parsed=EPERM;
+		goto out;
+	}
+	parsed=time_ns_set_offsets(ns,m,b);
 	ns_put(&ns->ns);
 	if(!parsed)*done=count;
 out:
 	free(text);
 	return parsed;
+}
+
+static int write_task_comm(proc_node*n,const void*buffer,size_t count,
+	size_t*done,off_t*pos){
+	task*target,*current=task_current();
+	size_t length=MIN(count,(size_t)TASK_COMM_LEN-1U);
+	int r;
+	(void)pos;
+	if(!current||(target=proc_task_get(n))==NULL)RET(ESRCH);
+	sched_lock_acquire();
+	bool same=current->tgid==target->tgid;
+	sched_lock_release();
+	if(!same){
+		task_put(target);
+		RET(EINVAL);
+	}
+	r=task_set_comm(target,buffer,length);
+	task_put(target);
+	if(!r)*done=count;
+	return r;
 }
 
 static int proc_write(
@@ -580,12 +604,24 @@ static int proc_write(
 	int r;
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(unlikely(off<0))RET(EINVAL);
+	CHKRET(proc_check_dumpable(n));
 	if(n->kind==PROC_SYSRQ_TRIGGER){
 		return kern_sysrq_proc_write(buffer,count,done);
 	}
 	if(n->kind==PROC_PID_TIMENS_OFFSETS){
 		if(fo->pos)RET(EINVAL);
 		return write_timens_offsets(n,buffer,count,done);
+	}
+	if(n->kind==PROC_PID_COMM){
+		r=write_task_comm(n,buffer,count,done,pos);
+		if(!r)file_io_advance(fo,pos,*done);
+		return r;
+	}
+	if(n->kind==PROC_PID_MEM){
+		r=write_task_memory(n,off,buffer,count,&wrote);
+		if(r==0)file_io_advance(fo,pos,wrote);
+		*done=wrote;
+		return r;
 	}
 	if(n->kind==PROC_PID_ATTR_VALUE){
 		if(off||count>PAGE_SIZE)return EINVAL;
@@ -615,6 +651,7 @@ static int proc_truncate(file*fo,uint64_t size){
 	(void)size;
 	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG||
+		n->kind==PROC_PID_MEM||n->kind==PROC_PID_COMM||
 		n->kind==PROC_PID_TIMENS_OFFSETS||n->kind==PROC_PID_ATTR_VALUE)return 0;
 	RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 }

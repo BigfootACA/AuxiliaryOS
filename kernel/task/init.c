@@ -192,6 +192,27 @@ void task_note_change(task*t){
 	task_notify(TASK_EVENT_CHANGE,t);
 }
 
+int task_set_comm(task*t,const char*name,size_t length){
+	char*copy,*old;
+	if(!t||(!name&&length))RET(EINVAL);
+	length=MIN(length,(size_t)TASK_COMM_LEN-1U);
+	if(!(copy=malloc(length+1U)))RET(ENOMEM);
+	if(length)memcpy(copy,name,length);
+	copy[length]=0;
+	sched_lock_acquire();
+	old=t->name;
+	if(old&&!strcmp(old,copy)){
+		sched_lock_release();
+		free(copy);
+		return 0;
+	}
+	t->name=copy;
+	sched_lock_release();
+	free(old);
+	task_note_change(t);
+	return 0;
+}
+
 task*task_find_start(pid_t pid,uint64_t start_ns){
 	task*t=task_find_get(pid);
 	if(!t||t->start_ns!=start_ns){

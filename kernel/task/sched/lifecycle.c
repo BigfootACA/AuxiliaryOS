@@ -1343,11 +1343,17 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->pid=t->pid,out->ppid=t->ppid;
 		out->pgid=t->pgid,out->sid=t->sid;
 		out->state=t->state,out->priority=t->priority;
+		out->nice_value=t->nice_value;
 		out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
 		if(t->oncpu&&started&&now>=started)out->runtime_ms+=now-started;
 		out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
+		out->rss_limit=t->rlimits[5].cur;
+		out->start_ns=t->start_ns;
+		out->exit_signal=t->exit_signal;
+		out->cpu=t->oncpu?(int)t->oncpu->index:-1;
+		out->sched_policy=t->sched_policy;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
 		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
 		out->cap_inheritable=t->cap_inheritable;

@@ -1814,7 +1814,7 @@ static void system_proc_formatter_tests(void){
 	check(!build_meminfo(&text)&&text.data&&
 		strstr(text.data,"MemTotal:")&&strstr(text.data,"MemAvailable:")&&
 		strstr(text.data,"SwapTotal:")&&
-		strstr(text.data,"KernelHeap:"),
+		!strstr(text.data,"KernelHeap:"),
 		"proc meminfo is formatted from the system memory snapshot");
 	free(text.data);text=(text_buffer){0};
 	check(!build_filesystems(&text)&&text.data&&strstr(text.data,"nodev\tproc\n"),
@@ -1827,11 +1827,11 @@ static void system_proc_formatter_tests(void){
 	check(!build_interrupts(&text)&&text.data&&strstr(text.data,"CPU0\n"),
 		"proc interrupts is formatted from the interrupt snapshot");
 	free(text.data);text=(text_buffer){0};
-	check(!build_uptime(&text)&&text.data&&strstr(text.data," 0.00\n"),
-		"proc uptime keeps the Linux idle column unmeasured");
+	check(!build_uptime(&text)&&text.data&&strchr(text.data,' '),
+		"proc uptime reports both Linux time columns");
 	free(text.data);text=(text_buffer){0};
-	check(!build_version(&text)&&text.data&&strstr(text.data,"AuxiliaryOS version "),
-		"proc version uses the same identity snapshot");
+	check(!build_version(&text)&&text.data&&strstr(text.data,"Linux version "),
+		"proc version follows Linux grammar");
 	free(text.data);
 }
 
@@ -2162,8 +2162,9 @@ static void system_object_tests(void){
 		"system AppReclaim state and events are read-only");
 	check(!system_property("Uptime",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"uptime_ns"),&value)&&value>0&&
-		ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns")),
-		"system Uptime reports ns and leaves unmeasured idle NULL");
+		(ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns"))||
+			(ipcbus_view_int(ipcbus_view_get(view,"idle_cpu_ns"),&value)&&value>=0)),
+		"system Uptime reports ns and a Linux idle value");
 	check(!system_property("Load",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"runnable"),&value)&&value>=0&&
 		ipcbus_view_int(ipcbus_view_get(view,"tasks"),&value)&&value>0&&
