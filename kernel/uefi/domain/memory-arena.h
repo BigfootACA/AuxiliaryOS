@@ -19,6 +19,15 @@ typedef enum efi_arena_claim_stage{
 	EFI_ARENA_CLAIM_ADOPT_FAILED,
 }efi_arena_claim_stage;
 extern void(*efi_arena_claim_hook)(efi_arena_claim_stage stage);
+enum efi_arena_claim_range_stage {
+	EFI_ARENA_CLAIM_RANGE_TAKEN,
+	EFI_ARENA_CLAIM_RANGE_RETURNED,
+};
+extern void (*efi_arena_claim_range_hook)(
+	enum efi_arena_claim_range_stage stage, uintn_t physical, size_t pages
+);
+/* Test-only fault: report one claimed range as returned twice. */
+extern unsigned int efi_arena_claim_double_return;
 /* Test knob: the next run claims fail to get their bookkeeping. */
 extern unsigned efi_arena_claim_faults;
 

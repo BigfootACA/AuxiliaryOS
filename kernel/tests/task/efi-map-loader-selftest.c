@@ -140,6 +140,63 @@ static struct{
 	uintn_t phys;
 }adopt_probe;
 
+static bool efi_map_loader_double_return;
+REGISTER_CMDLINE(efi_map_loader_double_return) {
+	.key = "efi_map_loader_double_return",
+	.type = cmd_cb_bool,
+	.target.boolean = &efi_map_loader_double_return,
+	.val_len = sizeof(efi_map_loader_double_return),
+};
+
+static struct{
+	uintn_t block;
+	uint8_t taken[BLOCK/PAGE_SIZE];
+	uint8_t returned[BLOCK/PAGE_SIZE];
+	size_t pages;
+	bool invalid;
+} claim_ranges;
+
+static void claim_range_hook(
+	enum efi_arena_claim_range_stage stage, uintn_t physical, size_t pages
+)
+{
+	size_t first;
+	uint8_t *count;
+
+	if (physical < claim_ranges.block || physical % PAGE_SIZE ||
+		pages > BLOCK / PAGE_SIZE ||
+		physical - claim_ranges.block > BLOCK - pages * PAGE_SIZE) {
+		claim_ranges.invalid = true;
+		return;
+	}
+	first = (physical - claim_ranges.block) / PAGE_SIZE;
+	for (size_t i = 0; i < pages; i++) {
+		count = stage == EFI_ARENA_CLAIM_RANGE_TAKEN ?
+			&claim_ranges.taken[first + i] :
+			&claim_ranges.returned[first + i];
+		if (*count == UINT8_MAX ||
+			(stage == EFI_ARENA_CLAIM_RANGE_TAKEN && *count) ||
+			(stage == EFI_ARENA_CLAIM_RANGE_RETURNED &&
+			 !claim_ranges.taken[first + i])) {
+			claim_ranges.invalid = true;
+			continue;
+		}
+		(*count)++;
+		if (stage == EFI_ARENA_CLAIM_RANGE_TAKEN)
+			claim_ranges.pages++;
+	}
+}
+
+static bool claim_ranges_exact(void)
+{
+	if (claim_ranges.invalid || !claim_ranges.pages)
+		return false;
+	for (size_t i = 0; i < BLOCK / PAGE_SIZE; i++)
+		if (claim_ranges.taken[i] != (claim_ranges.returned[i] == 1))
+			return false;
+	return true;
+}
+
 static void claim_hook(efi_arena_claim_stage stage){
 	if(stage!=EFI_ARENA_CLAIM_ADOPT_FAILED)return;
 	adopt_probe.probe=mm_pinned_alloc(0);
@@ -187,17 +244,25 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 		goto done;
 	ready = true;
 	request=block+100*PAGE_SIZE;
+	memzero(&claim_ranges, sizeof(claim_ranges));
+	claim_ranges.block = block;
+	efi_arena_claim_range_hook = claim_range_hook;
+	efi_arena_claim_double_return = efi_map_loader_double_return ? 1 : 0;
 	adopt_probe.probe=NULL;
 	efi_arena_adopt_fail_at=fail_at;
 	efi_arena_claim_hook=claim_hook;
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
 	efi_arena_claim_hook=NULL;
+	efi_arena_claim_range_hook = NULL;
+	efi_arena_claim_double_return = 0;
 	efi_arena_adopt_fail_at=0;
 	mm_physical_use use=MM_PHYSICAL_FREE;
 	if(adopt_probe.probe)mm_inventory_page_uses(adopt_probe.phys,&use,1);
 	check(adopt_probe.probe&&use!=MM_PHYSICAL_FREE,what);
 	if(adopt_probe.probe&&use!=MM_PHYSICAL_FREE)mm_pinned_unref(adopt_probe.probe);
 	check(allocated,"the allocation succeeds from the request alone");
+	check(claim_ranges_exact(),
+		"each claimed page returned to the host exactly once");
 	bool bookkeeping = !efi_domain_query(domain, &after) &&
 		after.pages == before.pages + 4 &&
 		efi_domain_info_used_pages(&after) ==
@@ -254,10 +319,18 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 		return;
 	}
 	request=block+100*PAGE_SIZE;
+	memzero(&claim_ranges, sizeof(claim_ranges));
+	claim_ranges.block = block;
+	efi_arena_claim_range_hook = claim_range_hook;
+	efi_arena_claim_double_return = efi_map_loader_double_return ? 1 : 0;
 	efi_arena_claim_faults=1;
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
 	efi_arena_claim_faults=0;
+	efi_arena_claim_range_hook = NULL;
+	efi_arena_claim_double_return = 0;
 	check(allocated,"the allocation succeeds when a run's bookkeeping cannot be had");
+	check(claim_ranges_exact(),
+		"each bookkeeping-failed claim returned to the host exactly once");
 	check(allocated && !efi_domain_query(domain, &current) &&
 		current.pages == before.pages + 4 &&
 		efi_domain_info_used_pages(&current) ==

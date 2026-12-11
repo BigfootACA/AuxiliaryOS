@@ -113,6 +113,24 @@ fail:
 bool efi_arena_block_claim=true;
 unsigned efi_arena_claim_faults;
 void(*efi_arena_claim_hook)(efi_arena_claim_stage stage);
+void (*efi_arena_claim_range_hook)(
+	enum efi_arena_claim_range_stage stage, uintn_t physical, size_t pages
+);
+unsigned int efi_arena_claim_double_return;
+
+static void claim_range_report(
+	enum efi_arena_claim_range_stage stage, uintn_t physical, size_t pages
+)
+{
+	if (!efi_arena_claim_range_hook)
+		return;
+	efi_arena_claim_range_hook(stage, physical, pages);
+	if (stage == EFI_ARENA_CLAIM_RANGE_RETURNED &&
+		efi_arena_claim_double_return) {
+		efi_arena_claim_double_return--;
+		efi_arena_claim_range_hook(stage, physical, pages);
+	}
+}
 
 static bool map_page(const uint64_t*map,size_t page){
 	return map[page/64]>>(page%64)&1;
@@ -120,9 +138,19 @@ static bool map_page(const uint64_t*map,size_t page){
 
 /* A claimed run's bookkeeping, or NULL (the run is released) if it cannot be had. */
 static mm_pinned_region*wrap_claimed(uintn_t block,size_t first,size_t end){
-	mm_pinned_region*region=mm_pinned_adopt_claimed(block+first*PAGE_SIZE,end-first);
-	if(region&&efi_arena_claim_faults){
+	uintn_t physical = block + first * PAGE_SIZE;
+	size_t pages = end - first;
+	mm_pinned_region *region;
+
+	claim_range_report(EFI_ARENA_CLAIM_RANGE_TAKEN, physical, pages);
+	region = mm_pinned_adopt_claimed(physical, pages);
+	if (!region) {
+		claim_range_report(EFI_ARENA_CLAIM_RANGE_RETURNED, physical, pages);
+		return NULL;
+	}
+	if (efi_arena_claim_faults) {
 		efi_arena_claim_faults--;
+		claim_range_report(EFI_ARENA_CLAIM_RANGE_RETURNED, physical, pages);
 		mm_pinned_unref(region);
 		return NULL;
 	}
@@ -158,8 +186,23 @@ typedef enum claim_slot{
 static void unclaim(efi_domain*domain,void**slot,const claim_slot*kind,size_t count,size_t consumed){
 	for(size_t i=0;i<count;i++){
 		if(i==consumed)continue;
-		if(kind[i]==CLAIM_ARENA)((efi_memory_arena*)slot[i])->retained=false;
-		else mm_pinned_unref(slot[i]);
+		if (kind[i] == CLAIM_ARENA) {
+			efi_memory_arena *arena = slot[i];
+
+			claim_range_report(
+				EFI_ARENA_CLAIM_RANGE_RETURNED,
+				mm_pinned_phys(arena->memory), arena->pages
+			);
+			arena->retained = false;
+		} else {
+			mm_pinned_region *region = slot[i];
+
+			claim_range_report(
+				EFI_ARENA_CLAIM_RANGE_RETURNED,
+				mm_pinned_phys(region), mm_pinned_size(region) / PAGE_SIZE
+			);
+			mm_pinned_unref(region);
+		}
 	}
 	efi_arenas_discard_empty_locked(domain);
 }
