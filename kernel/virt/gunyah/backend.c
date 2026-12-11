@@ -19,7 +19,6 @@
 #define GH_CHUNKS 64U
 #define GH_CHUNK_SIZE (PAGE_SIZE<<9)
 #define GH_EXTENTS ((GH_RM_MAX_PAYLOAD-28)/16)
-#define GH_MEM_LEND 0x51000012U
 
 typedef struct gh_vm gh_vm;
 
@@ -65,8 +64,7 @@ struct gh_vm{
 	gh_extent*extents;
 	unsigned extent_count;
 	size_t size;
-	uint32_t parcel;
-	bool parcel_tracked;
+	gh_rm_parcel parcel;
 	bool parcel_accepted,parcel_released;
 	bool accessible;
 	bool lend;
@@ -129,13 +127,13 @@ static void changed(gh_rm_vm*record){
 
 static void memory_changed(gh_rm_vm*record,const gh_rm_memory_note*note){
 	gh_vm*vm=record->owner;
-	if(!vm->parcel_tracked||note->handle!=vm->parcel)return;
+	if(vm->parcel.state!=GH_RM_PARCEL_LIVE||note->handle!=vm->parcel.handle)return;
 	if(note->id==GH_RM_MEM_ACCEPTED){
 		vm->parcel_accepted=true;vm->parcel_released=false;
 	}else if(note->id==GH_RM_MEM_RELEASED){
 		vm->parcel_accepted=false;vm->parcel_released=true;
 	}else return;
-	log_debug("VM %u parcel 0x%x ledger accepted=%u released=%u",record->vmid,vm->parcel,
+	log_debug("VM %u parcel 0x%x ledger accepted=%u released=%u",record->vmid,vm->parcel.handle,
 		vm->parcel_accepted,vm->parcel_released);
 }
 
@@ -149,7 +147,7 @@ static void protocol_error(gh_vm*vm){
 	break_vm(vm);
 }
 
-static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*length){
+static int begin_call(gh_vm*vm,uint32_t id){
 	gh_rm*rm=vm->host->rm;
 	if(!vm->record.allocated||!vm->record.vmid||vm->record.vmid==0xff||vm->record.vmid==vm->self_vmid)return EPERM;
 	if (vm->record.status == GH_VM_RESET_FAILED)
@@ -164,19 +162,34 @@ static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,s
 		mutex_unlock(&rm->lock);
 		return ENOEXEC;
 	}
-	result=gh_rm_call(rm,id,request,size,reply,capacity,length);
-	if(rm->poisoned||result==ETIMEDOUT){
+	return 0;
+}
+
+static void end_call(gh_vm*vm,gh_rm_outcome outcome){
+	gh_rm*rm=vm->host->rm;
+	if(rm->poisoned||outcome==GH_RM_INDEFINITE){
 		vm->record.uncertain=true;
 		break_vm(vm);
 	}
 	mutex_unlock(&rm->lock);
-	return result;
 }
 
 static int vm_call(gh_vm*vm,uint32_t id){
-	uint8_t request[4]={0};
-	gh_put_le16(request,vm->record.vmid);
-	return call(vm,id,request,sizeof(request),NULL,0,NULL);
+	int result=begin_call(vm,id);
+	if(result)return result;
+	gh_rm_outcome outcome;
+	result=gh_rm_vm_command(vm->host->rm,vm->record.vmid,id,&outcome);
+	end_call(vm,outcome);
+	return result;
+}
+
+static int boot_context(gh_vm*vm,bool pc,uint64_t value){
+	int result=begin_call(vm,GH_RM_VM_BOOT_CONTEXT);
+	if(result)return result;
+	gh_rm_outcome outcome;
+	result=gh_rm_vm_boot_context(vm->host->rm,vm->record.vmid,pc,value,&outcome);
+	end_call(vm,outcome);
+	return result;
 }
 
 static int set_status(gh_vm*vm,unsigned status){
@@ -239,7 +252,7 @@ static int alloc_memory(void*backend,size_t size){
 	gh_vm*vm=backend;
 	if(unavailable(vm))return EIO;
 	if(!vm->record.allocated)return ESHUTDOWN;
-	if(vm->size||vm->configured||vm->parcel_tracked)return EBUSY;
+	if(vm->size||vm->configured||vm->parcel.state!=GH_RM_PARCEL_LOCAL)return EBUSY;
 	if(!size||(size&(PAGE_SIZE-1))||size>GH_CHUNK_SIZE*GH_CHUNKS)return EINVAL;
 	vm->extents=zalloc(GH_EXTENTS*sizeof(*vm->extents));
 	if(!vm->extents)return ENOMEM;
@@ -333,9 +346,16 @@ static int assign(gh_vm*vm,bool reclaim){
 	return 0;
 }
 
+static bool scm_restored(const gh_vm*vm){
+	for(unsigned i=0;i<vm->extent_count;i++){
+		const gh_extent*extent=&vm->extents[i];
+		if(extent->state!=GH_EXTENT_CONFIRMED||extent->confirmed_owners!=extent->original_owners)return false;
+	}
+	return true;
+}
+
 static int share_memory(gh_vm*vm,bool lend){
-	unsigned entries=vm->extent_count,first=MIN(entries,512U);
-	const gh_rm_codec*codec=vm->host->rm->codec?:&gh_rm_codec_common;
+	unsigned entries=vm->extent_count;
 	gh_rm_region*regions=zalloc((size_t)entries*sizeof(*regions));
 	uint8_t*request=zalloc(GH_RM_MAX_PAYLOAD);
 	if(!request||!regions){free(request);free(regions);return ENOMEM;}
@@ -345,6 +365,16 @@ static int share_memory(gh_vm*vm,bool lend){
 	unsigned acl_count=1;
 	if(!lend)acl[acl_count++]=(gh_rm_acl){.vmid=vm->record.vmid,.perm=7};
 	if(!lend)acl[0]=(gh_rm_acl){.vmid=vm->self_vmid,.perm=7};
+	gh_rm_parcel_spec spec={
+		.acl=acl,
+		.acl_count=acl_count,
+		.regions=regions,
+		.region_count=entries,
+		.lend=lend,
+		.allow_append=true,
+	};
+	int result=gh_rm_parcel_validate(&spec);
+	if(result)goto done;
 	for(unsigned i=0;i<vm->chunk_count;i++)cache_wb_inv_data(mm_pinned_data(vm->chunks[i].pin),vm->chunks[i].size);
 	log_info("RM parcel: %u entries, %zu bytes",entries,vm->size);
 	for(unsigned i=0;i<entries;i++){
@@ -355,51 +385,42 @@ static int share_memory(gh_vm*vm,bool lend){
 		log_debug("RM parcel entry size=0x%zx count=%u",vm->extents[i].size,count);
 	}
 	vm->accessible=!lend;
-	int result=assign(vm,false);
-	if(result){free(request);free(regions);return result;}
-	uint8_t reply[4]={0};
-	size_t length;
-	result=codec->encode_parcel(lend,acl,acl_count,regions,first,entries>first,request,GH_RM_MAX_PAYLOAD,&length);
-	if(!result)result=call(vm,lend?GH_MEM_LEND:GH_RM_MEM_SHARE,request,length,reply,sizeof(reply),&length);
-	if(result){
-		if(!__atomic_load_n(&vm->broken,__ATOMIC_ACQUIRE)){
-			int restored=assign(vm,true);
-			if(restored){free(request);free(regions);return restored;}
-		}
-		free(request);free(regions);
-		return result;
+	result=assign(vm,false);
+	if(result)goto done;
+	result=begin_call(vm,lend?GH_RM_MEM_LEND:GH_RM_MEM_SHARE);
+	if(!result){
+		gh_rm_outcome outcome;
+		result=gh_rm_parcel_transfer(vm->host->rm,&vm->parcel,&spec,request,GH_RM_MAX_PAYLOAD,&outcome);
+		vm->parcel_accepted=vm->parcel_released=false;
+		end_call(vm,outcome);
 	}
-	if(length!=4||gh_get_le32(reply)==UINT32_MAX){free(request);free(regions);protocol_error(vm);return EPROTO;}
-	vm->parcel=gh_get_le32(reply);
-	vm->parcel_tracked=true;
-	vm->parcel_accepted=vm->parcel_released=false;
-	for(unsigned offset=first;offset<entries;offset+=512){
-		unsigned count=MIN(entries-offset,512U);
-		result=codec->encode_append(vm->parcel,regions+offset,count,offset+count==entries,
-			request,GH_RM_MAX_PAYLOAD,&length);
-		if(!result)result=call(vm,GH_RM_MEM_APPEND,request,length,NULL,0,NULL);
-		if(result)break;
+	if(result&&vm->parcel.state==GH_RM_PARCEL_LOCAL){
+		int restored=assign(vm,true);
+		if(restored)result=restored;
 	}
-	free(request);free(regions);
-	if(result){
-		vm->record.uncertain=true;break_vm(vm);
-		return result;
-	}
-	return 0;
+done:
+	free(request);
+	free(regions);
+	return result;
 }
 
 static int return_parcel(gh_vm*vm){
-	if(vm->parcel_tracked){
-		uint8_t request[8]={0};
-		gh_put_le32(request,vm->parcel);
-		int result=call(vm,GH_RM_MEM_RECLAIM,request,sizeof(request),NULL,0,NULL);
-		if(result)return result;
-		vm->parcel_tracked=false;
-		vm->parcel_accepted=vm->parcel_released=false;
-		result=assign(vm,true);
-		if(result)return result;
-		log_info("RM memory parcel reclaimed");
-	}
+	if(vm->parcel.state==GH_RM_PARCEL_LOCAL)return 0;
+	int result=begin_call(vm,GH_RM_MEM_RECLAIM);
+	if(result)return result;
+	gh_rm_outcome outcome;
+	bool quiesced=!vm->init_attempted&&!__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE);
+	result=gh_rm_parcel_reclaim(vm->host->rm,&vm->parcel,quiesced,&outcome);
+	if(!result)vm->parcel_accepted=vm->parcel_released=false;
+	end_call(vm,outcome);
+	if(result)return result;
+	result=assign(vm,true);
+	if(result)return result;
+	if(!gh_rm_parcel_can_release(&vm->parcel,scm_restored(vm)))return EIO;
+	mutex_lock_uninterruptible(&vm->host->rm->lock);
+	vm->parcel=(gh_rm_parcel){0};
+	mutex_unlock(&vm->host->rm->lock);
+	log_info("RM memory parcel reclaimed");
 	return 0;
 }
 
@@ -409,6 +430,7 @@ static int reclaim_memory(void*backend){
 	if(vm->configured||__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))return EBUSY;
 	int result=return_parcel(vm);
 	if(result)return result;
+	if(!gh_rm_parcel_can_release(&vm->parcel,scm_restored(vm)))return EIO;
 	size_t released=vm->size;
 	free_memory(vm);
 	if(released)log_info("dedicated guest memory released: %zu bytes",released);
@@ -443,7 +465,11 @@ static int resources(gh_vm*vm){
 	if(!reply)return ENOMEM;
 	gh_put_le16(request,vm->record.vmid);
 	size_t length;
-	int result=call(vm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,4+44*GH_RESOURCES,&length);
+	int result=begin_call(vm,GH_RM_VM_RESOURCES);
+	if(!result){
+		result=gh_rm_call(vm->host->rm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,4+44*GH_RESOURCES,&length);
+		end_call(vm,result==ETIMEDOUT?GH_RM_INDEFINITE:GH_RM_NOT_SENT);
+	}
 	if(result)goto done;
 	unsigned count=gh_get_le32(reply),cpus=0;
 	uint64_t space=UINT64_MAX;
@@ -508,7 +534,7 @@ done:
 }
 
 static int validate_boot(gh_vm*vm,const virt_boot*boot){
-	if(!vm->size||!vm->accessible||vm->configured||vm->parcel_tracked)return EBUSY;
+	if(!vm->size||!vm->accessible||vm->configured||vm->parcel.state!=GH_RM_PARCEL_LOCAL)return EBUSY;
 	if((boot->address&(PAGE_SIZE-1))||boot->address>UINT64_MAX-vm->size||
 		boot->address>=(UINT64_C(1)<<vm->ipa_bits)||vm->size>(UINT64_C(1)<<vm->ipa_bits)-boot->address||
 		boot->entry<boot->address||boot->entry-boot->address>=vm->size||boot->entry&3||
@@ -544,15 +570,11 @@ static int boot_vm(void*backend,const virt_boot*boot){
 	if(result)return result;
 	result=share_memory(vm,boot->lend);
 	if(result)return result;
-	uint8_t request[40]={0};
-	size_t request_size=0;
-	const gh_rm_codec*codec=vm->host->rm->codec?:&gh_rm_codec_common;
-	result=codec->encode_config(vm->record.vmid,0,vm->parcel,0,0,
-		boot->dtb_offset,boot->dtb_size,request,sizeof(request),&request_size);
+	result=begin_call(vm,GH_RM_VM_CONFIG);
 	if(result)return result;
-	log_info("VM %u CONFIG auth=0 parcel=0x%x image=0/0 dt=0x%llx/0x%llx",vm->record.vmid,vm->parcel,
-		(unsigned long long)boot->dtb_offset,(unsigned long long)boot->dtb_size);
-	result=call(vm,GH_RM_VM_CONFIG,request,request_size,NULL,0,NULL);
+	gh_rm_outcome outcome;
+	result=gh_rm_vm_configure(vm->host->rm,vm->record.vmid,vm->parcel.handle,vm->size,boot->dtb_offset,boot->dtb_size,&outcome);
+	end_call(vm,outcome);
 	if(result)return result;
 	vm->configured=true;
 	/* A refused INIT still requires RESET before final teardown. */
@@ -562,17 +584,9 @@ static int boot_vm(void*backend,const virt_boot*boot){
 	if(result)return result;
 	result=resources(vm);
 	if(result)return result;
-	uint8_t context[16]={0};
-	gh_put_le16(context,vm->record.vmid);
-	context[2]=1;
-	gh_put_le64(context+8,boot->entry);
-	result=call(vm,GH_RM_VM_BOOT_CONTEXT,context,sizeof(context),NULL,0,NULL);
+	result=boot_context(vm,true,boot->entry);
 	if(result==ENOTSUP&&boot->entry==boot->address&&vm->default_entry)result=0;
-	else if(!result){
-		context[2]=0;
-		gh_put_le64(context+8,boot->address+boot->dtb_offset);
-		result=call(vm,GH_RM_VM_BOOT_CONTEXT,context,sizeof(context),NULL,0,NULL);
-	}
+	else if(!result)result=boot_context(vm,false,boot->address+boot->dtb_offset);
 	if(result)return result;
 	result=wait_status(vm,GH_VM_READY);
 	if(result)return result;
@@ -590,12 +604,8 @@ static int halt_vm(void*backend){
 	gh_vm*vm=backend;
 	if(unavailable(vm))return EIO;
 	if(!vm->started)return 0;
-	uint8_t request[8]={0};
-	gh_put_le16(request,vm->record.vmid);
-	request[2]=1;
-	gh_put_le32(request+4,3);
 	int result=0;
-	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))result=call(vm,GH_RM_VM_STOP,request,sizeof(request),NULL,0,NULL);
+	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))result=vm_call(vm,GH_RM_VM_STOP);
 	if(!result)result=wait_status(vm,GH_VM_EXITED);
 	if(!result)__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
 	return result;

@@ -251,10 +251,13 @@ typedef struct fake_rm{
 	unsigned calls;
 	unsigned mode;
 	unsigned fragment;
+	uint32_t parcel_label,reclaim_handle;
+	unsigned acl_count,sgl_count,parcel_flags,append_flags;
 	unsigned stale_count,stale_index;
 	bool release_stale;
 	bool blocked;
 	bool saw_queue_full;
+	bool parcel_fixture;
 }fake_rm;
 
 static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
@@ -263,7 +266,28 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=true};
 	f->sends++;
 	if(f->mode==20)return EPROTO;
-	if(f->mode==7||f->mode==9){
+	if(f->mode==29)return EAGAIN;
+	if(f->parcel_fixture){
+		if(length<GH_RM_HEADER_SIZE||p[0]!=0x21||(p[1]&3)>1)return EPROTO;
+		uint32_t id=gh_get_le32(p+4);
+		if((p[1]&3)==1&&(id==GH_RM_MEM_LEND||id==GH_RM_MEM_SHARE)){
+			if(length<44)return EPROTO;
+			f->parcel_label=gh_get_le32(p+12);
+			f->parcel_flags=p[10];
+			f->acl_count=gh_get_le32(p+16);
+			if(f->acl_count<1||f->acl_count>2)return EPROTO;
+			f->sgl_count=gh_get_le16(p+20+4*f->acl_count);
+		}
+		if(!push)return 0;
+		if(id==GH_RM_MEM_APPEND){
+			if(length<20||gh_get_le32(p+8)!=0x45678)return EPROTO;
+			f->append_flags=p[12];
+		}
+		if(id==GH_RM_MEM_RECLAIM){
+			if(length!=16||gh_get_le32(p+12))return EPROTO;
+			f->reclaim_handle=gh_get_le32(p+8);
+		}
+	}else if(f->mode==7||f->mode==9){
 		if(f->fragment==1&&!f->blocked){
 			f->blocked=true;
 			f->saw_queue_full=true;
@@ -285,6 +309,16 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 	gh_put_le32(f->reply+8,f->mode==3?3:0);
 	if(f->mode==18)gh_put_le32(f->reply+8,0x1234);
 	f->size=12;
+	uint32_t id=gh_get_le32(p+4);
+	if(f->parcel_fixture&&(id==GH_RM_MEM_LEND||id==GH_RM_MEM_SHARE)&&f->mode!=3){
+		gh_put_le32(f->reply+12,f->mode==27?GH_RM_INVALID_HANDLE:0x45678);
+		f->size=16;
+		if(f->mode==26)f->size--;
+	}
+	if(id==GH_RM_MEM_APPEND&&f->mode==28){
+		gh_put_le32(f->reply+8,3);
+	}
+	if(id==GH_RM_MEM_APPEND&&f->mode==30)f->size=0;
 	if(gh_get_le32(p+4)==GH_RM_VM_ALLOC&&f->mode!=3){
 		gh_put_le32(f->reply+12,f->mode==19?0x45:0x123);
 		f->size+=4;
@@ -424,6 +458,169 @@ static void init_fake_abi(gh_rm*rm,fake_rm*f,const gh_rm_io*io){
 	rm->self_vmid=3;
 }
 
+static void p1_review_regressions(void){
+	gh_rm*rm=zalloc(sizeof(*rm));
+	gh_rm_region*regions=calloc(257,sizeof(*regions));
+	void*scratch=malloc(GH_RM_MAX_PAYLOAD);
+	if(!check(rm&&regions&&scratch,"allocate reviewed P1 regression fixture"))goto done;
+	fake_rm f={0};
+	init_fake(rm,&f);
+	uint8_t packet[GH_RM_PACKET_SIZE];
+	check(!gh_rm_accept_request(rm->codec->accept,1,0x45678,0x40000000,0x1000,packet,sizeof(packet))&&
+		gh_get_le32(packet+4)==GH_RM_MEM_ACCEPT&&gh_get_le64(packet+28)==0x40000000,
+		"P1 review: the bound mainline profile encodes fixed IPA ACCEPT");
+	gh_rm_vm vm={0};
+	if(check(!gh_rm_vm_alloc(rm,&vm),"allocate the reviewed teardown VM")){
+		f=(fake_rm){.mode=11};
+		int lost=gh_rm_vm_dealloc(&vm);
+		bool retained=vm.allocated&&rm->vms==&vm;
+		uint16_t self=0;
+		int query=gh_rm_query_vmid(rm,&self);
+		int retry=gh_rm_vm_dealloc(&vm);
+		check(lost==ETIMEDOUT&&retained&&!query&&self==3&&rm->dropped==1&&!retry&&!vm.allocated&&!rm->vms,
+			"P1 review: a lost DEALLOC retains its record and a fresh sequence recovers teardown");
+	}
+	for(unsigned i=0;i<257;i++)regions[i]=(gh_rm_region){0x400000+i*0x2000,0x1000};
+	f=(fake_rm){.parcel_fixture=true};
+	init_fake(rm,&f);
+	const gh_rm_acl acl[]={{3,7},{0x123,7}};
+	gh_rm_parcel parcel={0};
+	gh_rm_parcel_spec spec={.acl=acl,.regions=regions,.acl_count=2,.region_count=257,.allow_append=true};
+	gh_rm_outcome outcome;
+	check(gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome)==E2BIG&&
+		outcome==GH_RM_NOT_SENT&&!f.sends&&parcel.state==GH_RM_PARCEL_LOCAL,
+		"P1 review: 257 payload extents are rejected before any SHARE");
+done:
+	free(scratch);
+	free(regions);
+	free(rm);
+}
+
+static void fixed_accept(const gh_rm_codec*codec){
+	static const uint8_t request[]={
+		0x21,1,0x34,0x12,0x11,0,0,0x51,
+		0x78,0x56,4,0,0,2,0x90,0,
+		0,0,0,0,0,0,0,0,1,0,0,0,
+		0,0x20,0,0,1,0,0,0,0,0x30,0,0,0,0,0,0,0,0,0,0
+	};
+	uint8_t packet[sizeof(request)],reply[]={0x21,2,0x34,0x12,0x11,0,0,0x51,0,0,0,0,0};
+	const gh_rm_accept_wire*wire=codec->accept;
+	if(!check(wire&&wire->request_size==sizeof(request),"ABI exports the guest fixed-IPA wire descriptor"))return;
+	check(!gh_rm_accept_request(wire,0x1234,0x45678,UINT64_C(0x100002000),0x3000,packet,sizeof(packet))&&
+		!memcmp(packet,request,sizeof(request)),"fixed ACCEPT matches the handle, label, ACL and IPA wire offsets");
+	check(gh_rm_accept_request(wire,0x1234,0x45678,0x2000,0x3000,packet,sizeof(packet)-1)==EMSGSIZE&&
+		gh_rm_accept_request(wire,0,0x45678,0x2000,0x3000,packet,sizeof(packet))==EINVAL&&
+		gh_rm_accept_request(wire,1,GH_RM_INVALID_HANDLE,0x2000,0x3000,packet,sizeof(packet))==EINVAL&&
+		gh_rm_accept_request(wire,1,0x45678,UINT64_MAX-4095,4096,packet,sizeof(packet))==EINVAL&&
+		gh_rm_accept_request(wire,1,0x45678,0x2001,4096,packet,sizeof(packet))==EINVAL&&
+		gh_rm_accept_request(wire,1,0x45678,0x2000,0,packet,sizeof(packet))==EINVAL,
+		"fixed ACCEPT rejects invalid handle, sequence, buffer and IPA range");
+	gh_rm_outcome outcome;
+	check(!gh_rm_accept_reply(wire,0x1234,reply,12,&outcome)&&outcome==GH_RM_ACKED,"fixed ACCEPT accepts only a matching ACK");
+	check(gh_rm_accept_reply(wire,0x1234,reply,11,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE&&
+		gh_rm_accept_reply(wire,0x1234,reply,13,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE&&
+		gh_rm_accept_reply(wire,0x1235,reply,12,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE,
+		"truncated, oversized and wrong-sequence ACCEPT replies leave the result indefinite");
+	reply[1]=6;
+	check(gh_rm_accept_reply(wire,0x1234,reply,12,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE,
+		"fragmented ACCEPT ACK is not evidence of mapping");
+	reply[1]=2;
+	reply[4]^=1;
+	check(gh_rm_accept_reply(wire,0x1234,reply,12,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE,
+		"ACCEPT reply with the wrong ID is indefinite");
+	reply[4]^=1;
+	reply[8]=3;
+	check(gh_rm_accept_reply(wire,0x1234,reply,12,&outcome)==EPERM&&outcome==GH_RM_REJECTED,
+		"matching empty RM refusal is definite");
+	reply[8]=0x7f;
+	check(gh_rm_accept_reply(wire,0x1234,reply,12,&outcome)==EPROTO&&outcome==GH_RM_INDEFINITE,
+		"unknown raw ACCEPT error cannot prove rejection");
+}
+
+static void pseudo_parcels(void){
+	p1_review_regressions();
+	const gh_rm_codec*codecs[]={gh_rm_codec_for_entry(GH_ENTRY_SMCCC),gh_rm_codec_for_entry(GH_ENTRY_RAW)};
+	const gh_rm_io*transports[]={&fake_io_modern,&fake_io_legacy};
+	gh_rm*rm=zalloc(sizeof(*rm));
+	gh_rm_region*regions=calloc(513,sizeof(*regions));
+	void*scratch=malloc(GH_RM_MAX_PAYLOAD);
+	if(!check(rm&&regions&&scratch,"allocate isolated P1 transport vectors"))goto done;
+	for(unsigned i=0;i<513;i++)regions[i]=(gh_rm_region){0x400000+i*0x2000,0x1000};
+	const gh_rm_acl acl[]={{3,7},{0x123,7}};
+	for(unsigned i=0;i<ARRAY_SIZE(codecs);i++){
+		fixed_accept(codecs[i]);
+		fake_rm f={.parcel_fixture=true};
+		init_fake_abi(rm,&f,transports[i]);
+		rm->codec=codecs[i];
+		gh_rm_outcome outcome;
+		check(gh_rm_call(rm,GH_RM_MEM_ACCEPT,NULL,0,NULL,0,NULL)==EPERM&&!f.sends,"host transport cannot send guest ACCEPT");
+		check(gh_rm_vm_configure(rm,0x123,0x45678,0x2000,0x1000,0x1001,&outcome)==EINVAL&&
+			outcome==GH_RM_NOT_SENT&&!f.sends,"CONFIG rejects a DT range outside the boot parcel");
+		check(!gh_rm_vm_configure(rm,0x123,0,0x2000,0x1000,0x1000,&outcome)&&outcome==GH_RM_ACKED,
+			"CONFIG accepts an exact-end DT range and a valid zero handle");
+		unsigned before=f.sends;
+		int result=gh_rm_vm_boot_context(rm,0x123,true,0x4000,&outcome);
+		check(i?(result==ENOTSUP&&outcome==GH_RM_NOT_SENT&&f.sends==before):
+			(!result&&outcome==GH_RM_ACKED&&f.sends==before+1),"only the modern fixture sends BOOT_CONTEXT");
+		gh_rm_parcel parcel={0};
+		gh_rm_parcel_spec spec={.acl=acl+1,.regions=regions,.acl_count=1,.region_count=1,.label=0x11223344,.lend=true};
+		check(!gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome)&&
+			f.acl_count==1&&f.parcel_label==spec.label&&parcel.handle==0x45678&&parcel.state==GH_RM_PARCEL_LIVE,
+			"LEND returns the tracked handle and preserves the label and one guest ACL");
+		before=f.sends;
+		check(gh_rm_parcel_reclaim(rm,&parcel,false,&outcome)==EBUSY&&f.sends==before&&
+			!gh_rm_parcel_can_release(&parcel,true),"live backing cannot be reclaimed until the guest is quiesced");
+		check(!gh_rm_parcel_reclaim(rm,&parcel,true,&outcome)&&outcome==GH_RM_ACKED&&f.reclaim_handle==parcel.handle&&
+			!gh_rm_parcel_can_release(&parcel,false)&&gh_rm_parcel_can_release(&parcel,true),
+			"LEND release needs RM reclaim ACK and SCM restoration");
+		parcel=(gh_rm_parcel){0};
+		spec=(gh_rm_parcel_spec){.acl=acl+1,.regions=regions,.acl_count=1,.region_count=513,.label=0x55667788,.lend=true};
+		before=f.sends;
+		check(gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome)==ENOTSUP&&
+			!parcel.confirmed_regions&&f.sends==before,"unqualified APPEND is rejected before LEND");
+		spec.allow_append=true;
+		regions[512]=regions[0];
+		check(gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome)==EINVAL&&f.sends==before,
+			"preflight detects overlap across initial and APPEND regions");
+		regions[512]=(gh_rm_region){0x800000,0x1000};
+		check(!gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome)&&
+			parcel.state==GH_RM_PARCEL_LIVE&&parcel.confirmed_regions==513&&f.parcel_label==spec.label&&
+			f.acl_count==1&&f.sgl_count==512&&f.parcel_flags==2&&f.append_flags==1,
+			"LEND tracks the entire parcel only after the final APPEND ACK");
+		check(!gh_rm_parcel_reclaim(rm,&parcel,true,&outcome)&&gh_rm_parcel_can_release(&parcel,true),
+			"guest ACCEPT is independent of host reclaim and SCM release evidence");
+		static const unsigned modes[]={1,2,3,5,26,27,28,29,30};
+		for(unsigned j=0;j<ARRAY_SIZE(modes);j++){
+			f=(fake_rm){.parcel_fixture=true,.mode=modes[j]};
+			init_fake_abi(rm,&f,transports[i]);
+			rm->codec=codecs[i];
+			parcel=(gh_rm_parcel){0};
+			spec.region_count=(f.mode==28||f.mode==30)?513:1;
+			result=gh_rm_parcel_transfer(rm,&parcel,&spec,scratch,GH_RM_MAX_PAYLOAD,&outcome);
+			if(f.mode==3||f.mode==29){
+				check(result==(f.mode==3?EPERM:ETIMEDOUT)&&outcome==(f.mode==3?GH_RM_REJECTED:GH_RM_NOT_SENT)&&
+					!rm->poisoned&&gh_rm_parcel_can_release(&parcel,true),"only a definite initial failure allows SCM rollback without reclaim");
+			}else if(f.mode==28){
+				check(result==EPERM&&outcome==GH_RM_REJECTED&&parcel.state==GH_RM_PARCEL_BUILDING&&
+					parcel.handle==0x45678&&parcel.confirmed_regions==512&&!gh_rm_parcel_can_release(&parcel,true),
+					"definite APPEND refusal keeps the confirmed prefix and handle");
+				check(!gh_rm_parcel_reclaim(rm,&parcel,true,&outcome)&&gh_rm_parcel_can_release(&parcel,true),
+					"definite APPEND refusal still permits confirmed reclaim and release");
+			}else{
+				before=f.sends;
+				check(result&&outcome==GH_RM_INDEFINITE&&rm->poisoned==(result!=ETIMEDOUT)&&parcel.state==GH_RM_PARCEL_UNCERTAIN&&
+					parcel.confirmed_regions==(f.mode==30?512U:0U)&&(!parcel.confirmed_regions||parcel.handle==0x45678)&&
+					gh_rm_parcel_reclaim(rm,&parcel,true,&outcome)==EIO&&f.sends==before&&!gh_rm_parcel_can_release(&parcel,true),
+					"indefinite initial or APPEND result preserves ownership and forbids guessing a reclaim");
+			}
+		}
+	}
+done:
+	free(scratch);
+	free(regions);
+	free(rm);
+}
+
 static void transport_abi(void){
 	const gh_rm_io*const transports[]={&fake_io_modern,&fake_io_legacy};
 	static uint8_t reply[4],data[500];
@@ -516,9 +713,10 @@ static void transactions(void){
 			check(result==EPERM&&!rm->poisoned&&!vm.allocated,"a known RM refusal leaves the channel usable");
 			continue;
 		}
-		check(result!=0&&rm->poisoned&&vm.uncertain&&!vm.allocated,"ambiguous allocation quarantines the VM and channel");
+		check(result!=0&&rm->poisoned==(result!=ETIMEDOUT)&&vm.uncertain&&!vm.allocated,
+			"ambiguous allocation retains an unresolved VMID without poisoning an ordered timeout");
 		before=f.sends;
-		check(gh_rm_vm_alloc(rm,&(gh_rm_vm){0})==EIO&&f.sends==before,"a quarantined channel never issues another request");
+		check(gh_rm_vm_alloc(rm,&vm)==EINVAL&&f.sends==before,"an unresolved allocation is never retried");
 	}
 	f=(fake_rm){0};
 	vm=(gh_rm_vm){0};
@@ -526,14 +724,11 @@ static void transactions(void){
 	gh_rm_vm_alloc(rm,&vm);
 	f.mode=2;
 	check(gh_rm_vm_dealloc(&vm)==ETIMEDOUT&&vm.allocated&&!vm.uncertain&&!rm->poisoned&&rm->vms==&vm,
-		"lost teardown acknowledgement retains ownership for a sequenced retry");
-	f=(fake_rm){0};
-	vm=(gh_rm_vm){0};
-	init_fake(rm,&f);
-	gh_rm_vm_alloc(rm,&vm);
+		"lost teardown ACK retains the VMID and a sequenced retry");
+	f.mode=0;
 	uint8_t retry_reply[4];
 	size_t retry_length;
-	check(!gh_rm_vm_dealloc(&vm)&&!vm.allocated&&!rm->vms,"deallocation retry confirms a previously lost acknowledgement");
+	check(!gh_rm_vm_dealloc(&vm)&&!vm.allocated&&!rm->vms,"a sequenced DEALLOC retry must ACK before retiring the VMID");
 	f=(fake_rm){.mode=11};
 	init_fake(rm,&f);
 	check(gh_rm_call(rm,GH_RM_GET_VMID,NULL,0,retry_reply,sizeof(retry_reply),&retry_length)==ETIMEDOUT&&!rm->poisoned,
@@ -881,24 +1076,24 @@ static void semantic_codec(void){
 	uint8_t*modern=zalloc(GH_RM_MAX_PAYLOAD),*legacy=zalloc(GH_RM_MAX_PAYLOAD);
 	size_t used=0,legacy_used=0;
 	if(!check(modern&&legacy,"allocate semantic codec vectors")){free(modern);free(legacy);free(regions);return;}
-	check(!gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)&&used==60&&
-		!gh_rm_codec_legacy.encode_parcel(false,acl,2,regions,2,false,legacy,GH_RM_MAX_PAYLOAD,&legacy_used)&&legacy_used==60&&
+	check(!gh_rm_codec_modern.encode_parcel(false,0,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)&&used==60&&
+		!gh_rm_codec_legacy.encode_parcel(false,0,acl,2,regions,2,false,legacy,GH_RM_MAX_PAYLOAD,&legacy_used)&&legacy_used==60&&
 		!memcmp(modern,golden_share,sizeof(golden_share))&&
 		modern[8]==2&&modern[10]==0&&gh_get_le32(legacy+8)==2&&legacy[10]==0,
 		"production parcel bytes match the independent common-vector fixture for both ACL widths");
-	check(gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,59,&used)==EMSGSIZE&&
-		gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==0&&
+	check(gh_rm_codec_modern.encode_parcel(false,0,acl,2,regions,2,false,modern,59,&used)==EMSGSIZE&&
+		gh_rm_codec_modern.encode_parcel(false,0,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==0&&
 		gh_rm_codec_modern.encode_append(0x45678,regions,513,true,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"parcel codec rejects short buffers and an oversized append atomically");
 	check(!gh_rm_codec_modern.encode_append(0x45678,regions,512,false,modern,GH_RM_MAX_PAYLOAD,&used)&&
 		used==12+512*16&&!gh_rm_codec_modern.encode_append(0x45678,regions+512,1,true,modern,GH_RM_MAX_PAYLOAD,&used),
 		"513 regions are emitted as a non-final 512 entry append plus a final entry");
 	gh_rm_region overlap[]={{.address=0x1000,.size=0x2000},{.address=0x2000,.size=0x1000}};
-	check(gh_rm_codec_modern.encode_parcel(true,acl,1,overlap,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+	check(gh_rm_codec_modern.encode_parcel(true,0,acl,1,overlap,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"parcel codec rejects overlapping physical regions before transmission");
-	check(gh_rm_codec_modern.encode_parcel(true,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
-		gh_rm_codec_modern.encode_parcel(false,acl,1,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
-		gh_rm_codec_modern.encode_parcel(false,acl,3,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+	check(gh_rm_codec_modern.encode_parcel(true,0,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
+		gh_rm_codec_modern.encode_parcel(false,0,acl,1,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
+		gh_rm_codec_modern.encode_parcel(false,0,acl,3,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"lend and share ACL cardinality are enforced by the codec");
 	check(!gh_rm_codec_modern.encode_config(7,0,0x45678,0,0,0x1000,0x2000,modern,GH_RM_MAX_PAYLOAD,&used)&&used==40&&
 		gh_get_le16(modern)==7&&gh_get_le32(modern+4)==0x45678,
@@ -1139,6 +1334,7 @@ static int rpc_selftest(void){
 	abi_policy();
 	discovery_codec();
 	semantic_codec();
+	pseudo_parcels();
 	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);

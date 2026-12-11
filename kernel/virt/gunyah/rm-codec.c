@@ -16,13 +16,26 @@ static int regions_valid(const gh_rm_region*regions,unsigned count){
 	return 0;
 }
 
-static int encode_parcel(bool lend,const gh_rm_acl*acl,unsigned acl_count,
+static bool acl_valid(bool lend,const gh_rm_acl*acl,unsigned count){
+	if(!acl||count!=(lend?1U:2U))return false;
+	for(unsigned i=0;i<count;i++)
+		if(!acl[i].vmid||acl[i].vmid==UINT16_MAX||!acl[i].perm||(acl[i].perm&~7))return false;
+	return lend||acl[0].vmid!=acl[1].vmid;
+}
+
+int gh_rm_parcel_validate(const gh_rm_parcel_spec*spec){
+	if(!spec||!acl_valid(spec->lend,spec->acl,spec->acl_count))return EINVAL;
+	if(spec->region_count>(spec->lend?1024U:GH_RM_MAX_SHARE_REGIONS))return E2BIG;
+	if(spec->region_count>GH_RM_REGIONS_PER_CALL&&!spec->allow_append)return ENOTSUP;
+	return regions_valid(spec->regions,spec->region_count);
+}
+
+static int encode_parcel(bool lend,uint32_t label,const gh_rm_acl*acl,unsigned acl_count,
 	const gh_rm_region*regions,unsigned region_count,bool more,void*dst,size_t capacity,size_t*used,
 	unsigned acl_width){
 	if(used)*used=0;
-	if(!dst||!used||!acl||!acl_count||acl_count>UINT16_MAX||
-		region_count>UINT16_MAX||region_count>512||regions_valid(regions,region_count)||
-		((lend&&acl_count!=1)||(!lend&&acl_count!=2)))return EINVAL;
+	if(!dst||!used||!acl_valid(lend,acl,acl_count)||
+		region_count>GH_RM_REGIONS_PER_CALL||regions_valid(regions,region_count))return EINVAL;
 	if(acl_width!=2&&acl_width!=4)return EINVAL;
 	if(acl_count>UINT_MAX/4||region_count>(SIZE_MAX-24-(size_t)acl_count*4)/16)return EOVERFLOW;
 	size_t length=20+(size_t)acl_count*4+(size_t)region_count*16;
@@ -31,6 +44,7 @@ static int encode_parcel(bool lend,const gh_rm_acl*acl,unsigned acl_count,
 	uint8_t*p=dst;
 	memset(p,0,length);
 	p[2]=more?GH_RM_MEM_SHARE_FLAG_APPEND:0;
+	gh_put_le32(p+4,label);
 	if(acl_width==2)gh_put_le16(p+8,(uint16_t)acl_count);
 	else gh_put_le32(p+8,acl_count);
 	size_t cursor=12;
@@ -45,20 +59,20 @@ static int encode_parcel(bool lend,const gh_rm_acl*acl,unsigned acl_count,
 	return 0;
 }
 
-static int encode_parcel_modern(bool lend,const gh_rm_acl*acl,unsigned acl_count,
+static int encode_parcel_modern(bool lend,uint32_t label,const gh_rm_acl*acl,unsigned acl_count,
 	const gh_rm_region*regions,unsigned region_count,bool more,void*dst,size_t capacity,size_t*used){
-	return encode_parcel(lend,acl,acl_count,regions,region_count,more,dst,capacity,used,2);
+	return encode_parcel(lend,label,acl,acl_count,regions,region_count,more,dst,capacity,used,2);
 }
 
-static int encode_parcel_legacy(bool lend,const gh_rm_acl*acl,unsigned acl_count,
+static int encode_parcel_legacy(bool lend,uint32_t label,const gh_rm_acl*acl,unsigned acl_count,
 	const gh_rm_region*regions,unsigned region_count,bool more,void*dst,size_t capacity,size_t*used){
-	return encode_parcel(lend,acl,acl_count,regions,region_count,more,dst,capacity,used,4);
+	return encode_parcel(lend,label,acl,acl_count,regions,region_count,more,dst,capacity,used,4);
 }
 
 static int encode_append(uint32_t handle,const gh_rm_region*regions,unsigned count,bool last,
 	void*dst,size_t capacity,size_t*used){
 	if(used)*used=0;
-	if(!dst||!used||!handle||count>512||regions_valid(regions,count))return EINVAL;
+	if(!dst||!used||handle==GH_RM_INVALID_HANDLE||count>GH_RM_REGIONS_PER_CALL||regions_valid(regions,count))return EINVAL;
 	if(count>(SIZE_MAX-12)/16)return EOVERFLOW;
 	size_t length=12+(size_t)count*16;
 	if(length>GH_RM_MAX_PAYLOAD)return EMSGSIZE;
@@ -71,10 +85,18 @@ static int encode_append(uint32_t handle,const gh_rm_region*regions,unsigned cou
 	return 0;
 }
 
+int gh_rm_encode_reclaim(uint32_t handle,void*dst,size_t capacity){
+	if(!dst||handle==GH_RM_INVALID_HANDLE)return EINVAL;
+	if(capacity<8)return EMSGSIZE;
+	gh_put_le32(dst,handle);
+	gh_put_le32((uint8_t*)dst+4,0);
+	return 0;
+}
+
 static int encode_config(uint16_t vmid,uint16_t auth,uint32_t handle,uint64_t image_offset,
 	uint64_t image_size,uint64_t dt_offset,uint64_t dt_size,void*dst,size_t capacity,size_t*used){
 	if(used)*used=0;
-	if(!dst||!used||!vmid||!handle||capacity<40)return capacity<40?EMSGSIZE:EINVAL;
+	if(!dst||!used||!vmid||handle==GH_RM_INVALID_HANDLE||capacity<40)return capacity<40?EMSGSIZE:EINVAL;
 	memset(dst,0,40);uint8_t*p=dst;
 	gh_put_le16(p,vmid);gh_put_le16(p+2,auth);gh_put_le32(p+4,handle);
 	gh_put_le64(p+8,image_offset);gh_put_le64(p+16,image_size);
@@ -160,12 +182,15 @@ static int decode_note(uint32_t id,const void*data,size_t size,gh_rm_note*out){
 }
 
 const gh_rm_codec gh_rm_codec_common={.kind=GH_RM_WIRE_COMMON_V1,.acl_width=2,
+	.accept=&gh_rm_fixed_accept_v1,
 	.encode_parcel=encode_parcel_modern,.encode_append=encode_append,.encode_config=encode_config,
 	.decode_resources=decode_resources,.decode_note=decode_note};
 const gh_rm_codec gh_rm_codec_modern={.kind=GH_RM_WIRE_MODERN,.acl_width=2,
+	.accept=&gh_rm_fixed_accept_v1,
 	.encode_parcel=encode_parcel_modern,.encode_append=encode_append,.encode_config=encode_config,
 	.decode_resources=decode_resources,.decode_note=decode_note};
 const gh_rm_codec gh_rm_codec_legacy={.kind=GH_RM_WIRE_LEGACY,.acl_width=4,
+	.accept=&gh_rm_fixed_accept_v1,
 	.encode_parcel=encode_parcel_legacy,.encode_append=encode_append,.encode_config=encode_config,
 	.decode_resources=decode_resources,.decode_note=decode_note};
 

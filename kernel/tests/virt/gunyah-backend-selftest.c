@@ -198,6 +198,7 @@ static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_sta
 					if(status)status->queue_ready=false;
 					return EAGAIN;
 				}
+				if(status)status->not_sent=true;
 				return EIO;
 			}
 			m->shared=true;
@@ -940,7 +941,7 @@ static void legacy_ready(void){
 	}
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);
-	check(!m->host.refs&&!m->violation,"legacy proxy resources tear down without modern memory calls");
+	check(!m->host.refs&&!m->violation&&!m->contexts,"legacy proxy resources tear down without modern calls");
 	if(m->host.refs)retain(m);else free(m);
 }
 
@@ -1544,7 +1545,7 @@ static void teardown_quarantine(void){
 		"a failed final teardown retains one visible owner record");
 	m->fault=FAULT_NONE;
 	check(!virt_vm_retry_quarantine()&&virt_vm_quarantine_count()==pending&&!m->rm.vms,
-		"retrying teardown releases the quarantined owner after confirmation");
+		"retrying after a lost teardown reply releases the quarantine after confirmation");
 	m->host.extents=model_requested;
 	if(model_requested){
 		m->demo=true;

@@ -163,11 +163,13 @@ int gh_rm_poll(gh_rm*rm){
 	return EAGAIN;
 }
 
-int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received){
+static int rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received,gh_rm_outcome*outcome){
+	*outcome=GH_RM_NOT_SENT;
 	if(received)*received=0;
 	if(rm){rm->reply_error=0;rm->reply_error_valid=false;}
 	if(!rm||!rm->io||!rm->io->send||!rm->io->recv||!rm->io->now||!rm->io->yield||
 		(size&&!request)||(capacity&&!reply)||size>GH_RM_MAX_PAYLOAD)return EINVAL;
+	if(id==GH_RM_MEM_ACCEPT)return EPERM;
 	if(rm->poisoned)return EIO;
 	/* Never wrap into a sequence that could still have an old reply queued. */
 	if(rm->sequence>UINT16_MAX)return EOVERFLOW;
@@ -183,7 +185,7 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 	bool sent=false,ambiguous=false;
 	for(unsigned fragment=0;fragment<=count;fragment++){
 		result=gh_rm_encode(sequence,id,request,size,fragment,packet,&length);
-		if(result)return result;
+		if(result)goto fail;
 		for(;;){
 			if(rm->io->now(rm->data)-start>=GH_RM_TIMEOUT_MS){
 				result=ETIMEDOUT;
@@ -194,15 +196,16 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 			result=rm->io->send(rm->data,packet,length,fragment==count,&rm->tx_status);
 			if(result!=EAGAIN)break;
 			result=gh_rm_poll(rm);
-			if(result&&result!=EAGAIN)goto fail;
+			if(result&&result!=EAGAIN){ambiguous=sent;goto fail;}
 			rm->io->yield(rm->data);
 		}
-		if(result){ambiguous=sent||result==EPROTO;goto fail;}
+		if(result){ambiguous=sent||!rm->tx_status.not_sent;goto fail;}
 		sent=true;
 	}
 	for(;;){
 		if(rm->io->now(rm->data)-start>=GH_RM_TIMEOUT_MS){
 			result=ETIMEDOUT;
+			/* The sequence fences a fully submitted request's late reply. */
 			goto fail;
 		}
 		length=sizeof(packet);
@@ -214,7 +217,6 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 		}
 		if(result){ambiguous=true;goto fail;}
 		result=route_packet(rm,packet,length,true,sequence,id);
-		if(result<0){ambiguous=true;goto fail;}
 		if(result==1&&(packet[1]&3)==2&&length>=12){
 			rm->reply_error=gh_get_le32(packet+8);
 			rm->reply_error_valid=true;
@@ -226,7 +228,7 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 		if(!m->complete)continue;
 		if(m->type==3){
 			result=notify(rm);
-			if(result)goto fail;
+			if(result){ambiguous=true;goto fail;}
 			gh_rm_message_init(m,rm->payload,sizeof(rm->payload));
 			continue;
 		}
@@ -242,6 +244,7 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 				ambiguous = rm_call_may_commit(id);
 				goto fail;
 			}
+			*outcome=GH_RM_REJECTED;
 			goto done;
 		}
 		if(received)*received=m->size;
@@ -254,11 +257,11 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 		}
 		if(m->size)memcpy(reply,m->data,m->size);
 		result=0;
+		*outcome=GH_RM_ACKED;
 		goto done;
 	}
 fail:
-	/* A fully sent request has a unique sequence until exhaustion, so a late
-	 * reply is discarded without preventing a later transaction. */
+	if(sent||ambiguous)*outcome=GH_RM_INDEFINITE;
 	if(ambiguous)rm->poisoned=true;
 	if(rm->message.active)abandon_reply(rm);
 done:
@@ -266,6 +269,133 @@ done:
 	if(result)log_error("RPC 0x%08x seq=%u result=%d RM error valid=%u raw=0x%x",
 		id,(unsigned)sequence,result,rm->reply_error_valid,rm->reply_error);
 	return result;
+}
+
+int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received){
+	gh_rm_outcome outcome;
+	return rm_call(rm,id,request,size,reply,capacity,received,&outcome);
+}
+
+int gh_rm_call_exact(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t expected,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	size_t received;
+	int result=rm_call(rm,id,request,size,reply,expected,&received,outcome);
+	if(!result&&received!=expected){
+		*outcome=GH_RM_INDEFINITE;
+		rm->poisoned=true;
+		return EPROTO;
+	}
+	return result;
+}
+
+int gh_rm_parcel_transfer(gh_rm*rm,gh_rm_parcel*parcel,const gh_rm_parcel_spec*spec,void*scratch,size_t capacity,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_NOT_SENT;
+	if(!rm||!rm->codec||!parcel||parcel->state!=GH_RM_PARCEL_LOCAL)return EINVAL;
+	int result=gh_rm_parcel_validate(spec);
+	if(result)return result;
+	unsigned first=MIN(spec->region_count,GH_RM_REGIONS_PER_CALL);
+	bool more=spec->region_count>first;
+	size_t length;
+	result=rm->codec->encode_parcel(spec->lend,spec->label,spec->acl,spec->acl_count,spec->regions,first,more,scratch,capacity,&length);
+	if(result)return result;
+	uint8_t reply[4];
+	uint32_t id=spec->lend?GH_RM_MEM_LEND:GH_RM_MEM_SHARE;
+	result=gh_rm_call_exact(rm,id,scratch,length,reply,sizeof(reply),outcome);
+	if(!result&&gh_get_le32(reply)==GH_RM_INVALID_HANDLE){
+		*outcome=GH_RM_INDEFINITE;
+		rm->poisoned=true;
+		result=EPROTO;
+	}
+	if(result)goto done;
+	parcel->handle=gh_get_le32(reply);
+	parcel->confirmed_regions=first;
+	parcel->state=GH_RM_PARCEL_BUILDING;
+	while(parcel->confirmed_regions<spec->region_count){
+		unsigned offset=parcel->confirmed_regions;
+		unsigned count=MIN(spec->region_count-offset,GH_RM_REGIONS_PER_CALL);
+		bool last=offset+count==spec->region_count;
+		result=rm->codec->encode_append(parcel->handle,spec->regions+offset,count,last,scratch,capacity,&length);
+		if(result){
+			*outcome=GH_RM_NOT_SENT;
+			return result;
+		}
+		result=gh_rm_call_exact(rm,GH_RM_MEM_APPEND,scratch,length,NULL,0,outcome);
+		if(result)goto done;
+		parcel->confirmed_regions+=count;
+	}
+	parcel->state=GH_RM_PARCEL_LIVE;
+done:
+	if(*outcome==GH_RM_INDEFINITE)parcel->state=GH_RM_PARCEL_UNCERTAIN;
+	return result;
+}
+
+int gh_rm_parcel_reclaim(gh_rm*rm,gh_rm_parcel*parcel,bool quiesced,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_NOT_SENT;
+	if(!rm||!parcel)return EINVAL;
+	if(parcel->state==GH_RM_PARCEL_LOCAL||parcel->state==GH_RM_PARCEL_RECLAIMED)return 0;
+	if(parcel->state==GH_RM_PARCEL_UNCERTAIN)return EIO;
+	if(!quiesced)return EBUSY;
+	uint8_t request[8];
+	int result=gh_rm_encode_reclaim(parcel->handle,request,sizeof(request));
+	if(result)return result;
+	result=gh_rm_call_exact(rm,GH_RM_MEM_RECLAIM,request,sizeof(request),NULL,0,outcome);
+	if(!result)parcel->state=GH_RM_PARCEL_RECLAIMED;
+	else if(*outcome==GH_RM_INDEFINITE)parcel->state=GH_RM_PARCEL_UNCERTAIN;
+	return result;
+}
+
+bool gh_rm_parcel_can_release(const gh_rm_parcel*parcel,bool scm_restored){
+	return scm_restored&&(parcel->state==GH_RM_PARCEL_LOCAL||parcel->state==GH_RM_PARCEL_RECLAIMED);
+}
+
+static bool valid_guest(const gh_rm*rm,uint16_t vmid){
+	return rm&&rm->self_vmid!=UINT16_MAX&&vmid&&vmid!=0xff&&vmid!=UINT16_MAX&&vmid!=rm->self_vmid;
+}
+
+int gh_rm_vm_command(gh_rm*rm,uint16_t vmid,uint32_t id,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_NOT_SENT;
+	if(!valid_guest(rm,vmid))return EPERM;
+	uint8_t request[8]={0};
+	size_t size=4;
+	switch(id){
+		case GH_RM_VM_INIT:case GH_RM_VM_START:case GH_RM_VM_RESET:case GH_RM_VM_DEALLOC:
+			break;
+		case GH_RM_VM_STOP:
+			size=sizeof(request);
+			request[2]=1;
+			gh_put_le32(request+4,3);
+			break;
+		default:return ENOTSUP;
+	}
+	gh_put_le16(request,vmid);
+	return gh_rm_call_exact(rm,id,request,size,NULL,0,outcome);
+}
+
+int gh_rm_vm_configure(gh_rm*rm,uint16_t vmid,uint32_t handle,uint64_t parcel_size,uint64_t dt_offset,uint64_t dt_size,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_NOT_SENT;
+	if(!valid_guest(rm,vmid))return EPERM;
+	if(!rm->codec||!dt_size||dt_offset>parcel_size||dt_size>parcel_size-dt_offset)return EINVAL;
+	uint8_t request[40];
+	size_t length;
+	int result=rm->codec->encode_config(vmid,0,handle,0,0,dt_offset,dt_size,request,sizeof(request),&length);
+	if(result)return result;
+	return gh_rm_call_exact(rm,GH_RM_VM_CONFIG,request,length,NULL,0,outcome);
+}
+
+int gh_rm_vm_boot_context(gh_rm*rm,uint16_t vmid,bool pc,uint64_t value,gh_rm_outcome*outcome){
+	if(!outcome)return EINVAL;
+	*outcome=GH_RM_NOT_SENT;
+	if(!valid_guest(rm,vmid))return EPERM;
+	if(!rm->codec||rm->codec->kind==GH_RM_WIRE_LEGACY)return ENOTSUP;
+	uint8_t request[16]={0};
+	gh_put_le16(request,vmid);
+	request[2]=pc;
+	gh_put_le64(request+8,value);
+	return gh_rm_call_exact(rm,GH_RM_VM_BOOT_CONTEXT,request,sizeof(request),NULL,0,outcome);
 }
 
 int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid){
@@ -333,12 +463,11 @@ int gh_rm_vm_alloc(gh_rm*rm,gh_rm_vm*vm){
 		return ENODEV;
 	}
 	uint8_t request[4]={0},reply[4]={0};
-	size_t length;
-	result=gh_rm_call(rm,GH_RM_VM_ALLOC,request,sizeof(request),reply,sizeof(reply),&length);
-	if(result==ETIMEDOUT)rm->poisoned=true;
+	gh_rm_outcome outcome;
+	result=gh_rm_call_exact(rm,GH_RM_VM_ALLOC,request,sizeof(request),reply,sizeof(reply),&outcome);
 	if(!result){
 		uint16_t vmid=gh_get_le16(reply);
-		if(length!=sizeof(reply)||!vmid||vmid==UINT16_MAX||vmid==0xff||
+		if(!vmid||vmid==UINT16_MAX||vmid==0xff||
 			vmid==rm->self_vmid||gh_get_le16(reply+2))result=EPROTO;
 		else if(rm->io->vmid_reserved&&rm->io->vmid_reserved(rm->data,vmid))result=EPROTO;
 		else{
@@ -350,7 +479,7 @@ int gh_rm_vm_alloc(gh_rm*rm,gh_rm_vm*vm){
 			log_info("new guest VMID %u allocated",vmid);
 		}else rm->poisoned=true;
 	}
-	if(rm->poisoned)vm->uncertain=true;
+	if(rm->poisoned||outcome==GH_RM_INDEFINITE)vm->uncertain=true;
 	mutex_unlock(&rm->lock);
 	return result;
 }
@@ -367,9 +496,8 @@ int gh_rm_vm_dealloc(gh_rm_vm*vm){
 		(vm->status > 1 && vm->status != 5 && vm->status != 11))
 		result = EBUSY;
 	else{
-		uint8_t request[4]={0};
-		gh_put_le16(request,vm->vmid);
-		result=gh_rm_call(rm,GH_RM_VM_DEALLOC,request,sizeof(request),NULL,0,NULL);
+		gh_rm_outcome outcome;
+		result=gh_rm_vm_command(rm,vm->vmid,GH_RM_VM_DEALLOC,&outcome);
 		if(!result){
 			gh_rm_vm**link=&rm->vms;
 			while(*link&&*link!=vm)link=&(*link)->next;

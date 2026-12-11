@@ -104,6 +104,8 @@ typedef struct gh_rm_io_status{
 	uint64_t raw;
 	bool valid;
 	bool queue_ready;
+	/* Set on send failure only when the transport proved non-delivery. */
+	bool not_sent;
 }gh_rm_io_status;
 
 typedef enum gh_rm_wire_kind{
@@ -121,6 +123,32 @@ typedef struct gh_rm_region{
 	uint64_t address,size;
 }gh_rm_region;
 
+#define GH_RM_REGIONS_PER_CALL 512U
+#define GH_RM_MAX_SHARE_REGIONS 256U
+
+typedef struct gh_rm_parcel_spec{
+	const gh_rm_acl*acl;
+	const gh_rm_region*regions;
+	unsigned acl_count,region_count;
+	uint32_t label;
+	bool lend,allow_append;
+}gh_rm_parcel_spec;
+
+typedef enum gh_rm_parcel_state{
+	GH_RM_PARCEL_LOCAL,
+	GH_RM_PARCEL_BUILDING,
+	GH_RM_PARCEL_LIVE,
+	GH_RM_PARCEL_UNCERTAIN,
+	GH_RM_PARCEL_RECLAIMED,
+}gh_rm_parcel_state;
+
+typedef struct gh_rm_parcel{
+	gh_rm_parcel_state state;
+	/* A handle is known only after at least one region is confirmed. */
+	uint32_t handle;
+	unsigned confirmed_regions;
+}gh_rm_parcel;
+
 typedef struct gh_rm_resource gh_rm_resource;
 
 typedef struct gh_rm_note{
@@ -131,7 +159,8 @@ typedef struct gh_rm_note{
 typedef struct gh_rm_codec{
 	gh_rm_wire_kind kind;
 	unsigned acl_width;
-	int(*encode_parcel)(bool lend,const gh_rm_acl*acl,unsigned acl_count,
+	const gh_rm_accept_wire*accept;
+	int(*encode_parcel)(bool lend,uint32_t label,const gh_rm_acl*acl,unsigned acl_count,
 		const gh_rm_region*regions,unsigned region_count,bool more,
 		void*dst,size_t capacity,size_t*used);
 	int(*encode_append)(uint32_t handle,const gh_rm_region*regions,
@@ -304,14 +333,25 @@ extern int gh_rm_probe_test_defer_retry(void);
 extern bool gh_rm_probe_test_vmid_source(device*bound,const of_node*endpoint,uint16_t vmid);
 extern const gh_rm_codec gh_rm_codec_common,gh_rm_codec_modern,gh_rm_codec_legacy;
 extern const gh_rm_codec*gh_rm_codec_for_entry(enum gh_entry entry);
+extern int gh_rm_parcel_validate(const gh_rm_parcel_spec*spec);
+extern int gh_rm_encode_reclaim(uint32_t handle,void*dst,size_t capacity);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
 extern int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out);
 extern int gh_irq_release(const gh_irq*irq,irq_handler handler,void*arg);
 extern int gh_identify_diagnostic(bool inventory);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);
-/* Caller holds rm->lock. Ambiguous transactions permanently close the channel. */
+/* Caller holds rm->lock. Framing failures can permanently close the channel. */
 extern int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received);
+extern int gh_rm_call_exact(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t expected,gh_rm_outcome*outcome);
+extern int gh_rm_parcel_transfer(gh_rm*rm,gh_rm_parcel*parcel,const gh_rm_parcel_spec*spec,void*scratch,size_t capacity,gh_rm_outcome*outcome);
+/* Quiescence must be established by authoritative lifecycle evidence. */
+extern int gh_rm_parcel_reclaim(gh_rm*rm,gh_rm_parcel*parcel,bool quiesced,gh_rm_outcome*outcome);
+/* The caller also drains every local backing reference before freeing it. */
+extern bool gh_rm_parcel_can_release(const gh_rm_parcel*parcel,bool scm_restored);
+extern int gh_rm_vm_command(gh_rm*rm,uint16_t vmid,uint32_t id,gh_rm_outcome*outcome);
+extern int gh_rm_vm_configure(gh_rm*rm,uint16_t vmid,uint32_t handle,uint64_t parcel_size,uint64_t dt_offset,uint64_t dt_size,gh_rm_outcome*outcome);
+extern int gh_rm_vm_boot_context(gh_rm*rm,uint16_t vmid,bool pc,uint64_t value,gh_rm_outcome*outcome);
 extern int gh_rm_poll(gh_rm*rm);
 extern int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid);
 extern int gh_rm_query_resources(gh_rm*rm,gh_rm_resource**resources,unsigned*count);

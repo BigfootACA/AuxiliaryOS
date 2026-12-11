@@ -255,7 +255,8 @@ static int send_packet(void*data,const void*packet,size_t length,bool push,gh_rm
 	gh_device*dev=data;
 	int result=gh_hyp_send(&dev->hyp,dev->tx,packet,length,push,&dev->tx_status);
 	if(status)*status=(gh_rm_io_status){.raw=dev->tx_status.raw,.valid=dev->tx_status.valid,
-		.queue_ready=dev->tx_status.queue_ready};
+		.queue_ready=dev->tx_status.queue_ready,
+		.not_sent=result&&result!=EPROTO&&dev->tx_status.valid&&dev->tx_status.raw};
 	if(result&&result!=EAGAIN)log_info("msgq TX cap=0x%llx HVC valid=%u raw=0x%llx result=%d",
 		(unsigned long long)dev->tx,dev->tx_status.valid,(unsigned long long)dev->tx_status.raw,result);
 	return result;
