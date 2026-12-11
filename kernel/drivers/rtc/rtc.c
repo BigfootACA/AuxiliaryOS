@@ -105,8 +105,8 @@ static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 		name=parent->id;
 		driver=parent->driver?(parent->driver->name[0]?
 			parent->driver->name:parent->driver->id):"(null)";
-		if(!(buffer=malloc(strlen(driver)+strlen(name)+2)))return ENOMEM;
-		used=snprintf(buffer,strlen(driver)+strlen(name)+2,
+		if(!(buffer=malloc(strlen(driver)+strlen(name)+3)))return ENOMEM;
+		used=snprintf(buffer,strlen(driver)+strlen(name)+3,
 			"%s %s\n",driver,name);
 	}else if(file->kind==RTC_SYSFS_HCTOSYS){
 		bool hctosys;
