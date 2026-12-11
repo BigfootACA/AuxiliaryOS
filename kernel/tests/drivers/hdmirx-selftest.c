@@ -318,7 +318,8 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 		hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
 		signal_worker=task_create_kernel_ex("hdmirx-signal-race",
 			signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
-		if(!signal_worker){
+		if(!signal_worker||task_start(signal_worker)){
+			if(signal_worker)task_free(signal_worker);
 			hdmirx_media_signal_test_set_hook(NULL,NULL);
 			check(false,"start the hotplug race worker");
 			continue;
@@ -327,6 +328,8 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 			"hold control_lock inside a hotplug notification");
 		configure_worker=task_create_kernel_ex("hdmirx-configure-race",
 			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
+		if(configure_worker&&!task_start(configure_worker)){}
+		else if(configure_worker){task_free(configure_worker);configure_worker=NULL;}
 		task_msleep(2);
 		complete(&context.release);
 		check(!task_join(signal_worker,NULL)&&configure_worker&&
@@ -346,7 +349,8 @@ static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
 	hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
 	task*signal_worker=task_create_kernel_ex("hdmirx-close-signal",
 		signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
-	if(!signal_worker){
+	if(!signal_worker||task_start(signal_worker)){
+		if(signal_worker)task_free(signal_worker);
 		hdmirx_media_signal_test_set_hook(NULL,NULL);
 		check(false,"start the close/source-change race worker");
 		return;
@@ -355,6 +359,8 @@ static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
 		"start source changes before closing the media session");
 	task*close_worker=task_create_kernel_ex("hdmirx-close-race",
 		close_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
+	if(close_worker&&!task_start(close_worker)){}
+	else if(close_worker){task_free(close_worker);close_worker=NULL;}
 	task_msleep(2);
 	complete(&context.release);
 	check(close_worker&&!task_join(signal_worker,NULL)&&
