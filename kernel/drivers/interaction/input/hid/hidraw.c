@@ -55,8 +55,11 @@ struct hidraw_device{
 	uint8_t *descriptor;
 	size_t descriptor_length;
 	sysfs_attribute descriptor_file;
+	sysfs_attribute class_descriptor_file;
 	char descriptor_path[96];
+	char class_descriptor_path[96];
 	bool descriptor_published;
+	bool class_descriptor_published;
 };
 
 struct hidraw_client{
@@ -630,14 +633,28 @@ static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
 	snprintf(device->descriptor_path, sizeof(device->descriptor_path),
 		 "/bus/hid/devices/%04X:%04X:%04X.%04X/report_descriptor",
 		 identity.bustype, identity.vendor, identity.product, id);
+	snprintf(device->class_descriptor_path, sizeof(device->class_descriptor_path),
+			 "/class/hidraw/%s/device/report_descriptor", device->name);
 	device->descriptor_file = (sysfs_attribute) {
 		.path = device->descriptor_path, .mode = 0444, .context = device,
 		.read = hidraw_descriptor_read, .get_size = hidraw_descriptor_size,
 	};
+	device->class_descriptor_file = (sysfs_attribute) {
+		.path = device->class_descriptor_path, .mode = 0444, .context = device,
+		.read = hidraw_descriptor_read, .get_size = hidraw_descriptor_size,
+	};
 	int r = sysfs_register_attribute(&device->descriptor_file);
-	if (!r)
+	if (!r) {
 		device->descriptor_published = true;
-	else
+		r = sysfs_register_attribute(&device->class_descriptor_file);
+		if (!r)
+			device->class_descriptor_published = true;
+		else {
+			(void)sysfs_unregister_attribute(&device->descriptor_file);
+			device->descriptor_published = false;
+		}
+	}
+	if (r)
 		log_warn("%s: publish %s failed: %s", hid->name,
 			 device->descriptor_path, strerror(r));
 }
@@ -645,10 +662,15 @@ static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
 static void hidraw_retire_descriptor(hidraw_device *device)
 {
 	if (!device->descriptor_published)
-		return;
+		goto class_alias;
 	/* Retirement fences open readers and waits for active callbacks. */
 	(void)sysfs_unregister_attribute(&device->descriptor_file);
 	device->descriptor_published = false;
+	class_alias:
+	if (device->class_descriptor_published) {
+		(void)sysfs_unregister_attribute(&device->class_descriptor_file);
+		device->class_descriptor_published = false;
+	}
 	free(device->descriptor);
 	device->descriptor = NULL;
 	device->descriptor_length = 0;

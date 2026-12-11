@@ -310,15 +310,25 @@ static bool bus_descriptor_matches(const uint8_t*descriptor,size_t length){
 	return found;
 }
 
-static bool class_descriptor_nodes_absent(void){
+static bool class_descriptor_matches(const uint8_t*descriptor,size_t length){
 	for(unsigned minor=0;minor<64;minor++){
 		char path[128];
 		if(snprintf(path,sizeof(path),
 		   "/sys/class/hidraw/hidraw%u/device/report_descriptor",minor)>=
 		   (int)sizeof(path))return false;
-		if(file_exists(path))return false;
+		file*opened=NULL;
+		char value[512];
+		size_t size=0,got=0;
+		if(file_open(NULL,&opened,path,FILE_READ))continue;
+		if(!file_get_size(opened,&size)&&size==length&&length<=sizeof(value)&&
+		   !file_read(opened,value,length,&got)&&got==length&&
+		   !memcmp(value,descriptor,length)){
+			file_unref(opened);
+			return true;
+		}
+		file_unref(opened);
 	}
-	return true;
+	return false;
 }
 
 static bool hidraw_nodes_private(void)
@@ -694,8 +704,8 @@ static int ipcbus_hid_selftest(void){
 		check(r==ENOENT||r==ESTALE,
 			"a closed session rejects further operations");
 	}
-	check(class_descriptor_nodes_absent(),
-		"the non-Linux hidraw report_descriptor node is gone");
+	check(class_descriptor_matches(descriptor,sizeof(descriptor)),
+		"the Linux hidraw device report_descriptor alias remains");
 	check(bus_descriptor_matches(descriptor,sizeof(descriptor)),
 		"the Linux HID device report_descriptor view remains");
 	hid_destroy_device(hid);
