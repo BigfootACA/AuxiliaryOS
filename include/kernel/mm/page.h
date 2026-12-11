@@ -334,6 +334,8 @@ extern bool mm_early_is_ready(void);
  * Returns 0 on failure. This is what mem_map itself is allocated with.
  */
 extern uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align);
+extern uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align);
+extern size_t mm_early_largest_phys(size_t align);
 #endif
 #endif
 

@@ -20,6 +20,7 @@
 #include<kernel/mm/page.h>
 #include "page-allocator-private.h"
 #include<kernel/mm/inventory.h>
+#include<kernel/core/log.h>
 
 /* a kexec's boot banks plus the ranges its hotplug list needs */
 #define MM_HOTPLUG_MAX_RANGES 2048U
@@ -475,6 +476,87 @@ static int boot_metadata_dense(const mm_page_boot_plan*plan){
 	return 0;
 }
 
+/*
+ * No run holds every descriptor: a kexec from a fragmented system hands
+ * over RAM in many small runs. Put them in pieces carved from the largest
+ * runs left, chunk by chunk, so each piece takes a whole run and adds no
+ * physical map entry. Descriptors of one section in one piece are
+ * contiguous and share a section id, so buddy blocks still merge there.
+ */
+#define BOOT_METADATA_PIECES 256U
+static int boot_metadata_chunked(const mm_page_boot_plan*plan,size_t count){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t total_chunks=0,remaining=plan->metadata_bytes,reserved=0,pieces=0,run=0;
+	uintn_t cur=0,end=0,phys,virt;
+	uint32_t first_id;
+	page**ptrs;
+	size_t k=0;
+	for(size_t i=0;i<count;i++)
+		total_chunks+=(hotplug_sections[i].range.page_count+MM_HOTPLUG_CHUNK_PAGES-1)/MM_HOTPLUG_CHUNK_PAGES;
+	if(unlikely(!hotplug_reserve_section_ids(total_chunks,&first_id)))return ENOSPC;
+	phys=mm_early_reserve_phys("page metadata chunks",total_chunks*sizeof(page*),PAGE_SIZE);
+	if(unlikely(!phys))return ENOMEM;
+	virt=mm_map_kernel_phy_block(phys,round_up(total_chunks*sizeof(page*),PAGE_SIZE),MEM_KERNEL,flags);
+	if(unlikely(!virt))return ENOMEM;
+	ptrs=(page**)virt;
+	reserved+=round_up(total_chunks*sizeof(page*),PAGE_SIZE);
+	for(size_t i=0;i<count;i++){
+		mm_page_section*section=&hotplug_sections[i];
+		size_t page_count=section->range.page_count;
+		size_t chunks=(page_count+MM_HOTPLUG_CHUNK_PAGES-1)/MM_HOTPLUG_CHUNK_PAGES;
+		bool new_run=true;
+		section->range.chunks=&ptrs[k];
+		section->range.chunk_count=chunks;
+		section->range.section=i;
+		for(size_t c=0;c<chunks;c++,k++){
+			size_t pages=MIN((size_t)MM_HOTPLUG_CHUNK_PAGES,page_count-c*MM_HOTPLUG_CHUNK_PAGES);
+			size_t bytes=pages*sizeof(page);
+			if(end-cur<bytes){
+				size_t take=MIN(round_up(remaining,PAGE_SIZE),mm_early_largest_phys(PAGE_SIZE));
+				/* each piece splits a physical map entry: the map has MEM_MAP_MAX */
+				if(take<bytes||pieces>=BOOT_METADATA_PIECES)return ENOMEM;
+				phys=mm_early_try_reserve_phys("page metadata",take,PAGE_SIZE);
+				if(unlikely(!phys))return ENOMEM;
+				virt=mm_map_kernel_phy_block(phys,take,MEM_KERNEL,flags);
+				if(unlikely(!virt))return ENOMEM;
+				memzero((void*)virt,take);
+				cur=virt,end=virt+take;
+				reserved+=take;
+				pieces++;
+				new_run=true;
+			}
+			if(new_run)run++,new_run=false;
+			page*extent=(page*)cur;
+			ptrs[k]=extent;
+			for(size_t n=0;n<pages;n++){
+				extent[n].pfn=section->start_pfn+c*MM_HOTPLUG_CHUNK_PAGES+n;
+				extent[n].section_id=first_id+(uint32_t)(run-1);
+				extent[n].nid=MM_PAGE_NID_NONE;
+				extent[n].zone=MM_PAGE_ZONE_NONE;
+			}
+			cur+=bytes;
+			remaining-=bytes;
+		}
+	}
+	log_info(
+		"page metadata: %"FMT_S" bytes in %"FMT_S" pieces, no run held them all",
+		plan->metadata_bytes,pieces
+	);
+	boot_metadata_bytes=reserved;
+	boot_dense_metadata=false;
+	mem_map=ptrs[0];
+	mem_map_start_pfn=plan->start_pfn;
+	mem_map_end_pfn=plan->end_pfn;
+	hotplug_order_write_begin();
+	for(size_t i=0;i<count;i++){
+		__atomic_store_n(&hotplug_sections[i].state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+		hotplug_order_insert_locked((unsigned)i);
+	}
+	hotplug_order_write_end();
+	__atomic_store_n(&hotplug_section_count,(unsigned)count,__ATOMIC_RELEASE);
+	return 0;
+}
+
 static int boot_metadata_sparse(
 	const mm_page_boot_plan*plan,size_t range_count
 ){
@@ -497,9 +579,9 @@ static int boot_metadata_sparse(
 	}
 	if(!count)return ENODEV;
 	if(count!=plan->range_count)return EINVAL;
+	phys=mm_early_try_reserve_phys("page metadata",mapped,PAGE_SIZE);
+	if(!phys)return boot_metadata_chunked(plan,count);
 	if(unlikely(!hotplug_reserve_section_ids(count,&first_section_id)))return ENOSPC;
-	phys=mm_early_reserve_phys("page metadata",mapped,PAGE_SIZE);
-	if(unlikely(!phys))return ENOMEM;
 	virt=mm_map_kernel_phy_block(phys,mapped,MEM_KERNEL,flags);
 	if(unlikely(!virt))return ENOMEM;
 	pages=(page*)virt;

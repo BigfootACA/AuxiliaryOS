@@ -221,7 +221,29 @@ void mm_early_free(void*ptr){
  * mm_mem_init() never turns it into heap. Used for mem_map, which is far too
  * big to come out of the early pool.
  */
+/* The largest run mm_early_try_reserve_phys() could give with this alignment. */
+size_t mm_early_largest_phys(size_t align){
+	memory_map item;
+	uintn_t base,end;
+	size_t best=0;
+	if(align<PAGE_SIZE)align=PAGE_SIZE;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		base=round_up(item.base,align);
+		end=round_down(item.base+item.size,PAGE_SIZE);
+		if(base<end&&end-base>best)best=end-base;
+	}
+	return best;
+}
+
 uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align){
+	uintn_t base=mm_early_try_reserve_phys(name,size,align);
+	if(!base&&size)log_error("no available memory to reserve %"FMT_S" bytes for %s",(size_t)round_up(size,PAGE_SIZE),name);
+	return base;
+}
+
+/* As mm_early_reserve_phys(), without the error a caller with a fallback does not want. */
+uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align){
 	size_t i;
 	memory_map item;
 	uintn_t base,end;
@@ -245,6 +267,5 @@ uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align){
 		);
 		return base;
 	}
-	log_error("no available memory to reserve %"FMT_S" bytes for %s",size,name);
 	return 0;
 }
