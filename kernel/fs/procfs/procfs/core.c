@@ -264,19 +264,30 @@ int build_meminfo(text_buffer*b){
 	CHKRET(meminfo_line(b,"VmallocUsed:",0));
 	CHKRET(meminfo_line(b,"VmallocChunk:",0));
 	CHKRET(meminfo_line(b,"Percpu:",0));
+#ifdef CONFIG_MEMORY_FAILURE
 	CHKRET(meminfo_line(b,"HardwareCorrupted:",0));
+#endif
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
 	CHKRET(meminfo_line(b,"AnonHugePages:",0));
 	CHKRET(meminfo_line(b,"ShmemHugePages:",0));
 	CHKRET(meminfo_line(b,"ShmemPmdMapped:",0));
 	CHKRET(meminfo_line(b,"FileHugePages:",0));
 	CHKRET(meminfo_line(b,"FilePmdMapped:",0));
+#endif
+#ifdef CONFIG_HUGETLB_PAGE
 	CHKRET(text_printf(b,"HugePages_Total: %7u\nHugePages_Free:  %7u\n"
 		"HugePages_Rsvd:  %7u\nHugePages_Surp:  %7u\n",0U,0U,0U,0U));
 	CHKRET(meminfo_line(b,"Hugepagesize:",0));
 	CHKRET(meminfo_line(b,"Hugetlb:",0));
+#endif
+#ifdef CONFIG_X86
 	CHKRET(meminfo_line(b,"DirectMap4k:",0));
 	CHKRET(meminfo_line(b,"DirectMap2M:",0));
 	CHKRET(meminfo_line(b,"DirectMap1G:",0));
+#endif
+	CHKRET(meminfo_line(b,"Balloon:",0));
+	CHKRET(meminfo_line(b,"GPUActive:",0));
+	CHKRET(meminfo_line(b,"GPUReclaim:",0));
 	return 0;
 }
 

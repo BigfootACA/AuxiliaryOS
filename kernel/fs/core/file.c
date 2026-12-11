@@ -231,6 +231,9 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->f_mapping=source->f_mapping;
 	f->type=source->type;
 	f->mode=source->mode;
+	f->owner_uid=source->owner_uid;
+	f->owner_gid=source->owner_gid;
+	f->owner_valid=source->owner_valid;
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
@@ -254,6 +257,9 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->f_mapping=source->f_mapping;
 	f->type=source->type;
 	f->mode=source->mode;
+	f->owner_uid=source->owner_uid;
+	f->owner_gid=source->owner_gid;
+	f->owner_valid=source->owner_valid;
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;

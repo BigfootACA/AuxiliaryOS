@@ -29,6 +29,11 @@ int file_get_perm(file*fo,file_perm*perm){
 		return r;
 	}
 	perm->mode=fo->mode&07777;
+	if(fo->owner_valid){
+		perm->uid=fo->owner_uid;
+		perm->gid=fo->owner_gid;
+		perm->owned=true;
+	}
 	if(fo->url_view)perm->mode&=~(mode_t)(S_ISUID|S_ISGID);
 	return 0;
 }

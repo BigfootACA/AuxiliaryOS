@@ -7,6 +7,8 @@
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/fd.h>
+#include<kernel/task/signal.h>
+#include"../../../task/signal/signal-group.h"
 #include<kernel/ns/capable.h>
 
 static int task_mems_text(
@@ -150,8 +152,11 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,
 			major(area->dev),minor(area->dev),(unsigned long long)area->ino
 		);
-		while(!r&&b->len-line_start<72)r=text_append(b," ",1);
-		if(!r&&area->path[0])r=text_puts(b,area->path);
+		if(!r&&area->path[0]){
+			while(b->len-line_start<72)r=text_append(b," ",1);
+			if(!r)r=text_append(b," ",1);
+			if(!r)r=text_puts(b,area->path);
+		}
 		if(!r)r=text_append(b,"\n",1);
 	}
 	task_maps_rows_free(rows);
@@ -277,6 +282,15 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			 * Process monitors index these positions, so the padding
 			 * zeros have to keep them where they belong.
 			 */
+			unsigned wait_status=0;
+			if(info.group_exited)
+				wait_status=info.group_exit_signal?
+					(unsigned)(info.group_exit_signal&0x7f):
+					(unsigned)(info.group_exit_code&0xff)<<8;
+			else
+				wait_status=info.exit_signal?
+					(unsigned)(info.exit_signal&0x7f):
+					(unsigned)(info.exit_code&0xff)<<8;
 			r=text_printf(
 				b,
 				"%d (%.*s) %c %d %d %d 0 -1 %"FMT_U64" 0 0 0 0 "
@@ -295,7 +309,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)info.rss_pages,
 				(unsigned long long)info.rss_limit,
 				info.exit_signal,info.cpu<0?0:info.cpu,info.sched_policy
-				,info.exit_code
+				,wait_status
 			);
 			break;
 		case PROC_PID_STATUS:
@@ -305,6 +319,32 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			char cpus_hex[CPUMASK_WORDS*9]={0};
 			char cpus_list[CPUMASK_MAX_CPUS*4]={0};
 			cpumask_t cpus;
+			uint64_t sig_pending=0,sig_shared=0,sig_blocked=0;
+			uint64_t sig_ignored=0,sig_caught=0;
+			uint64_t sig_qlimit=info.sigpending_limit;
+			unsigned sig_qsize=0;
+			if(t->signals){
+				signal_handlers*handlers;
+				uintn_t flags=spinlock_lock_irqsave(&t->signals->lock);
+				sig_pending=t->signals->pending;
+				sig_blocked=t->signals->blocked;
+				spinlock_unlock_irqrestore(&t->signals->lock,flags);
+				sig_shared=t->group?signal_group_pending_mask(t->group,~0ULL,0):0;
+				handlers=signal_state_handlers_get(t->signals);
+				if(handlers){
+					spinlock_lock(&handlers->lock);
+					for(unsigned sig=1;sig<=NSIG;sig++){
+						uint64_t bit=sigmask(sig);
+						if(handlers->action[sig-1].handler==SIG_IGN)
+							sig_ignored|=bit;
+						else if(handlers->action[sig-1].handler!=SIG_DFL)
+							sig_caught|=bit;
+					}
+					spinlock_unlock(&handlers->lock);
+					signal_state_handlers_put(handlers);
+				}
+				sig_qsize=(unsigned)__builtin_popcountll(sig_pending|sig_shared);
+			}
 			r=task_mems_text(n->pid,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;
@@ -356,11 +396,15 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
 			if(!r)r=text_printf(b,
 				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n"
-				"Threads:\t%u\nSigQ:\t0/0\n"
-				"SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\n"
-				"SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n"
-				"SigCgt:\t0000000000000000\n",
-				(unsigned)task_thread_count(info.pid));
+				"Threads:\t%u\nSigQ:\t%u/%llu\n"
+				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
+				"SigBlk:\t%016llx\nSigIgn:\t%016llx\n"
+				"SigCgt:\t%016llx\n",
+				(unsigned)task_thread_count(info.pid),sig_qsize,
+				(unsigned long long)sig_qlimit,
+				(unsigned long long)sig_pending,(unsigned long long)sig_shared,
+				(unsigned long long)sig_blocked,(unsigned long long)sig_ignored,
+				(unsigned long long)sig_caught);
 			if (!r)
 				r = text_printf(
 				    b,
@@ -397,8 +441,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					(unsigned long long)info.switches);
 			if(!r)r=text_printf(b,
 				"voluntary_ctxt_switches:\t%llu\n"
-				"nonvoluntary_ctxt_switches:\t0\n",
-				(unsigned long long)info.switches);
+				"nonvoluntary_ctxt_switches:\t%llu\n",
+				(unsigned long long)info.voluntary_switches,
+				(unsigned long long)info.involuntary_switches);
 			}
 			break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;

@@ -13,6 +13,7 @@ typedef struct proc_numa_area{
 	off_t offset;
 	mempolicy_t*policy;
 	file*backing;
+	uintn_t brk_start,brk_end,stack_top;
 }proc_numa_area;
 
 static void numa_policy_text(char*buffer,size_t size,mempolicy_t*policy){
@@ -56,6 +57,8 @@ static int snapshot_mm(const proc_node*n,mm_struct**out,proc_numa_area**areas,si
 				items[used++]=(proc_numa_area){
 					.start=area->start,.end=area->end,.flags=area->flags,
 					.offset=area->offset,
+					.brk_start=mm->brk_start,.brk_end=mm->brk_end,
+					.stack_top=mm->stack_top,
 					.policy=mempolicy_ref(area->mempolicy),
 					.backing=area->backing?file_ref(area->backing):NULL,
 				};
@@ -108,11 +111,14 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 		r=text_printf(b,"%08llx %s",(unsigned long long)area->start,text);
 		if(!r&&area->backing&&!file_get_path(area->backing,path,sizeof(path)))
 			r=text_printf(b," file=%s",path);
+		if(!r&&area->start<area->brk_end&&area->end>area->brk_start&&
+			area->brk_end>area->brk_start)
+			r=text_puts(b," heap");
+		if(!r&&area->start<=area->stack_top&&area->end>=area->stack_top)
+			r=text_puts(b," stack");
 		if(!r&&pages){
 			if(anon)r=text_printf(b," anon=%u",anon);
-			if(!r)r=text_printf(b," dirty=0");
 			if(!r&&pages!=anon)r=text_printf(b," mapped=%u",pages);
-			if(!r)r=text_printf(b," mapmax=1 active=0");
 			for(unsigned nid=0;!r&&nid<NUMA_MAX_NODES;nid++)
 				if(counts[nid])r=text_printf(b," N%u=%zu",nid,counts[nid]);
 		}

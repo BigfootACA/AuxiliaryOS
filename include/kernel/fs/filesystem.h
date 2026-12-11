@@ -589,6 +589,10 @@ struct file{
 	const file_operations*ops;
 	file_type type;
 	mode_t mode;
+	/* Anonymous views such as procfs may have a live task owner. */
+	uid_t owner_uid;
+	gid_t owner_gid;
+	bool owner_valid;
 	dev_t rdev;
 	/* Stable within the lifetime of the containing filesystem. */
 	uint64_t ino;

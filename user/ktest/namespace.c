@@ -1313,6 +1313,22 @@ static void test_time_isolation(void){
 		check(false,"time: open future offsets");
 		return;
 	}
+	pid=fork();
+	if(pid==0){
+		struct __user_cap_header_struct header={
+			.version=_LINUX_CAPABILITY_VERSION_3
+		};
+		struct __user_cap_data_struct caps[2]={{0}};
+		int opened=open("/proc/self/timens_offsets",O_WRONLY);
+		if(opened<0||capset(&header,caps)!=0)_exit(66);
+		if(write(opened,numeric,sizeof(numeric)-1)!=
+			(ssize_t)(sizeof(numeric)-1))_exit(67);
+		close(opened);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"time: timens offsets keeps opener capability after capset");
 	check(write(fd,invalid,sizeof(invalid)-1)<0&&errno==EINVAL,
 		"time: reject unnormalized offsets");
 	check(write(fd,numeric,sizeof(numeric)-1)==(ssize_t)(sizeof(numeric)-1),

@@ -6327,6 +6327,43 @@ fail:
 	return -1;
 }
 
+static volatile sig_atomic_t proc_status_signal_seen;
+
+static void proc_status_signal_handler(int signal){
+	(void)signal;
+	proc_status_signal_seen=1;
+}
+
+static bool proc_task_owner_probe(void){
+	int result[2];
+	pid_t child;
+	struct stat st[3];
+	if(pipe(result)!=0)return false;
+	child=fork();
+	if(child==0){
+		bool ok;
+		close(result[0]);
+		ok=setresgid(1001,1001,1001)==0&&setresuid(1001,1001,1001)==0&&
+			stat("/proc/self/environ",&st[0])==0&&
+			stat("/proc/self/mem",&st[1])==0&&
+			stat("/proc/self/comm",&st[2])==0&&
+			st[0].st_uid==0&&st[1].st_uid==0&&st[2].st_uid==0&&
+			st[0].st_gid==0&&st[1].st_gid==0&&st[2].st_gid==0;
+		(void)write(result[1],&ok,sizeof(ok));
+		close(result[1]);
+		_exit(ok?0:1);
+	}
+	close(result[1]);
+	bool ok=false;
+	if(child>0&&read(result[0],&ok,sizeof(ok))==sizeof(ok)){
+		int status;
+		ok=ok&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+			WEXITSTATUS(status)==0;
+	}else if(child>0)(void)waitpid(child,NULL,0);
+	close(result[0]);
+	return ok;
+}
+
 static void test_procfs_network(void){
 	enum{PROC_NET_TEST_CAPACITY=32768};
 	static const char dev_header[]=
@@ -6902,32 +6939,78 @@ static void test_procfs(void){
 		switches[sizeof("AuxCtxSwitches:\t")-1]<='9',
 		"procfs reports a numeric process context switch count");
 	{
+		char*groups_line=strstr(text,"\nGroups:\t");
+		char*nstgid=strstr(text,"\nNStgid:");
+		char*threads=strstr(text,"\nThreads:");
+		char*sigq=strstr(text,"\nSigQ:");
+		bool groups_space=true;
+		if(groups_line&&nstgid)
+			for(char*p=groups_line+9;p<nstgid;p++)
+				if(*p=='\t')groups_space=false;
+		check(groups_line&&nstgid&&threads&&sigq&&groups_space&&
+			nstgid<threads&&threads<sigq,
+			"procfs status keeps Linux groups, namespace and signal order");
+	}
+	{
+		struct sigaction old_action,new_action;
+		sigset_t blocked,old_blocked;
+		bool pending_ok=false,action_saved=false,mask_saved=false;
+		memzero(&new_action,sizeof(new_action));
+		new_action.sa_handler=proc_status_signal_handler;
+		sigemptyset(&new_action.sa_mask);
+		if(sigaction(SIGUSR1,&new_action,&old_action)==0){
+			action_saved=true;
+			if(sigemptyset(&blocked)==0&&sigaddset(&blocked,SIGUSR1)==0&&
+				sigprocmask(SIG_BLOCK,&blocked,&old_blocked)==0){
+				mask_saved=true;
+				if(raise(SIGUSR1)==0&&
+					read_test_path("/proc/self/status",text,8192)>0)
+					pending_ok=strstr(text,"SigPnd:\t")&&
+						strstr(text,"0000000000000200")!=NULL;
+			}
+		}
+		if(mask_saved)(void)sigprocmask(SIG_SETMASK,&old_blocked,NULL);
+		if(action_saved)(void)sigaction(SIGUSR1,&old_action,NULL);
+		check(pending_ok,"procfs status reports live pending signal state");
+	}
+	{
 		struct rlimit old_limit={0},wide_limit={1048576,1048576};
-		char fdsize[64];
 		bool fdsize_ok=false;
 		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
 			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
-			snprintf(fdsize,sizeof(fdsize),"FDSize:\t%llu\n",
-				(unsigned long long)wide_limit.rlim_cur);
 			fdsize_ok=read_test_path("/proc/self/status",text,8192)>0&&
-				strstr(text,fdsize)!=NULL;
+				strstr(text,"FDSize:\t512\n")!=NULL;
 			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
 		}
-		check(fdsize_ok,"procfs status reports the RLIMIT_NOFILE soft limit");
+		check(fdsize_ok,"procfs status reports the fdtable allocation");
 	}
 	{
 		char*map_path;
+		char*line=text;
+		bool anonymous_ok=false;
 		bool maps_ok=read_test_path("/proc/self/maps",text,8192)>0&&
 			strstr(text,"r-xp")&&strstr(text,"00:00")&&
 			(map_path=strchr(text,'/'))!=NULL&&map_path>text+1&&
 			map_path[-1]==' '&&map_path[-2]==' ';
-		check(maps_ok,"procfs maps uses Linux address, padding and device fields");
+		while(maps_ok&&line&&*line){
+			char*end=strchr(line,'\n');
+			if(!end)break;
+			if(strstr(line," 00:00 ")&&
+				!memchr(line,'/',(size_t)(end-line))){
+				anonymous_ok=end-line<72;
+				break;
+			}
+			line=end+1;
+		}
+		check(maps_ok&&anonymous_ok,
+			"procfs maps uses Linux address, padding and device fields");
 	}
 	check(
 		read_test_path("/proc/self/numa_maps",text,8192)>0&&
 		strstr(text,"default")&&strstr(text,"kernelpagesize_kB=")&&
-		strstr(text,"active=")&&strstr(text,"mapmax="),
-		"procfs numa_maps reports Linux policy and page fields"
+		!strstr(text,"dirty=0")&&!strstr(text,"mapmax=1")&&
+		strstr(text,"stack"),
+		"procfs numa_maps reports Linux policy and real page fields"
 	);
 	check(
 		read_test_path("/proc/cpuinfo",text,8192)>0&&
@@ -6938,7 +7021,8 @@ static void test_procfs(void){
 	check(
 		read_test_path("/proc/meminfo",text,8192)>0&&
 		strstr(text,"Shmem:")&&strstr(text,"KReclaimable:")&&
-		strstr(text,"SecPageTables:"),
+		strstr(text,"SecPageTables:")&&strstr(text,"Balloon:")&&
+		strstr(text,"GPUActive:")&&strstr(text,"GPUReclaim:"),
 		"procfs meminfo includes Linux reclaim and page-table keys"
 	);
 	check(
@@ -6949,7 +7033,8 @@ static void test_procfs(void){
 	check(
 		read_test_path("/proc/interrupts",text,8192)>0&&strstr(text,"CPU0")&&
 		strstr(text,"CPU1")&&strstr(text,"gic-v")&&
-		(strstr(text," Level ")||strstr(text," Edge ")),
+		text[0]==' '&&text[11]==' '&&strstr(text,"  gic-v")&&
+		(strstr(text," Level   ")||strstr(text," Edge    ")),
 		"procfs interrupts includes per-CPU and controller columns"
 	);
 	{
@@ -6959,9 +7044,18 @@ static void test_procfs(void){
 			(stat("/proc/self/mem",&mem_stat)==0)&&
 			(environ_stat.st_mode&0777)==0400&&
 			(comm_stat.st_mode&0777)==0644&&
-			(mem_stat.st_mode&0777)==0600,
+			(mem_stat.st_mode&0777)==0600&&
+			environ_stat.st_uid==geteuid()&&comm_stat.st_uid==geteuid()&&
+			mem_stat.st_uid==geteuid()&&environ_stat.st_gid==getegid()&&
+			comm_stat.st_gid==getegid()&&mem_stat.st_gid==getegid(),
 			"procfs task nodes expose Linux access modes");
 	}
+	check(proc_task_owner_probe(),
+		"procfs task nodes use the task effective owner for non-root self access");
+	errno=0;
+	fd=open("/proc/self/attr",O_RDONLY);
+	check(fd<0&&errno==ENOENT,"procfs omits private task attributes");
+	if(fd>=0)close(fd);
 	check(
 		read_test_path("/proc/self/stat",text,8192)>0&&
 		strstr(text," (ktest) "),
@@ -6987,6 +7081,37 @@ static void test_procfs(void){
 	}
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");
+	{
+		pid_t child=fork();
+		bool wait_status_ok=false;
+		if(child==0)_exit(42);
+		if(child>0){
+			int child_status=0;
+			char child_path[64];
+			for(unsigned attempt=0;attempt<100;attempt++){
+				snprintf(child_path,sizeof(child_path),"/proc/%d/stat",(int)child);
+				if(read_test_path(child_path,text,8192)>0&&
+					(stat_end=strrchr(text,')'))!=NULL){
+					stat_cursor=stat_end+4;stat_count=3;
+					for(unsigned field=4;field<=52;field++){
+						while(*stat_cursor==' ')stat_cursor++;
+						if(!*stat_cursor||*stat_cursor=='\n')break;
+						stat_fields[field]=strtoull(stat_cursor,&stat_after,10);
+						if(stat_after==stat_cursor)break;
+						stat_count=field;stat_cursor=stat_after;
+					}
+					if(stat_count==52&&stat_fields[52]==(42ULL<<8)&&
+						(stat_fields[9]&4U)){
+						wait_status_ok=true;
+						break;
+					}
+				}
+				usleep(1000);
+			}
+			(void)waitpid(child,&child_status,0);
+		}
+		check(wait_status_ok,"procfs stat field 52 reports Linux wait status");
+	}
 	errno=0;
 	check(
 		read_test_path("/proc/self/regs",text,8192)<0&&errno==ENOENT,

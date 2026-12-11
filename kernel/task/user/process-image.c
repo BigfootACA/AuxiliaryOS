@@ -378,6 +378,7 @@ int user_task_entry(void*arg){
 	arch_task_sve_disable(t);
 #endif
 	t->scope=TASK_USER;
+	t->flags=0;
 	/*
 	 * A process created from scratch has no parent to inherit descriptors
 	 * from, so it gets a fresh table with the three standard streams

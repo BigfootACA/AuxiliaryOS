@@ -111,9 +111,14 @@ struct task_info_snapshot{
 	uint64_t start_ns;
 	int exit_code;
 	int exit_signal;
+	int group_exit_code;
+	int group_exit_signal;
+	bool group_exited;
 	uint64_t utime_ms,stime_ms;
 	uint64_t switches;
+	uint64_t voluntary_switches,involuntary_switches;
 	uint64_t fd_limit;
+	uint64_t sigpending_limit;
 	mode_t umask;
 	uint64_t flags;
 	int cpu;
@@ -138,7 +143,10 @@ struct task_info_snapshot{
 #endif
 
 /* Linux PF_KTHREAD, exposed through /proc/<pid>/stat and status. */
-#define TASK_FLAG_KTHREAD UINT64_C(0x00200000)
+#define TASK_FLAG_IDLE      UINT64_C(0x00000002)
+#define TASK_FLAG_EXITING   UINT64_C(0x00000004)
+#define TASK_FLAG_SIGNALED  UINT64_C(0x00000400)
+#define TASK_FLAG_KTHREAD   UINT64_C(0x00200000)
 
 // smaller value means higher priority
 #define TASK_PRIORITY_HIGHEST 0
@@ -160,6 +168,7 @@ struct task_info_snapshot{
 #define TASK_RLIMIT_NOFILE 7
 #define TASK_RLIMIT_MEMLOCK 8
 #define TASK_RLIMIT_LOCKS 10
+#define TASK_RLIMIT_SIGPENDING 11
 
 // Linux-compatible OOM adjustment range; the minimum disables selection
 #define OOM_SCORE_ADJ_MIN (-1000)
@@ -301,6 +310,9 @@ struct task{
 	uint64_t wake_at;
 	// number of times this task was switched in
 	uint64_t switches;
+	uint64_t voluntary_switches,involuntary_switches;
+	/* Linux PF_* flags exported by /proc/<pid>/stat field 9. */
+	uint64_t flags;
 	uint64_t runtime_ms;
 	uint64_t user_runtime_ms;
 	uint64_t system_runtime_ms;

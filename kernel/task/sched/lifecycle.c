@@ -4,6 +4,7 @@
 #include<kernel/task/cgroup.h>
 #include<kernel/task/pidfd.h>
 #include<kernel/task/fs.h>
+#include<kernel/task/fd.h>
 #include<kernel/ns/pid.h>
 #include"handoff-private.h"
 #include<kernel/fs/filesystem.h>
@@ -393,6 +394,8 @@ static noreturn void task_exit_common(int code,int sig){
 	}else if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
+	t->flags|=TASK_FLAG_EXITING;
+	if(sig)t->flags|=TASK_FLAG_SIGNALED;
 	t->exit_code=code;
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
@@ -1354,14 +1357,21 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 			if(t->scope==TASK_KERN||t->kernel_mode)out->stime_ms+=live;
 			else out->utime_ms+=live;
 		}
-		out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);
-		out->fd_limit=t->rlimits[TASK_RLIMIT_NOFILE].cur;
+		out->switches=t->switches;
+		out->voluntary_switches=t->voluntary_switches;
+		out->involuntary_switches=t->involuntary_switches;
+		/* Linux reports the fdtable allocation, not RLIMIT_NOFILE. */
+		out->fd_limit=FD_MAX;
+		out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
 		out->umask=task_get_umask(t);
-		out->flags=t->scope==TASK_KERN?TASK_FLAG_KTHREAD:0;
+		out->flags=t->flags;
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
 		out->rss_limit=t->rlimits[5].cur;
 		out->start_ns=t->start_ns;
-			out->exit_code=t->exit_code;
+		out->exit_code=t->exit_code;
+		out->group_exit_code=t->group_exit_code;
+		out->group_exit_signal=t->group_exit_signal;
+		out->group_exited=t->group_exited;
 		out->exit_signal=t->exit_signal;
 		out->cpu=t->oncpu?(int)t->oncpu->index:-1;
 		out->sched_policy=t->sched_policy;

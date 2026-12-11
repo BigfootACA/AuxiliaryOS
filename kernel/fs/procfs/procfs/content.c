@@ -28,15 +28,15 @@ int build_interrupts(text_buffer *b)
 		cpus=NULL;
 		cpu_info.count=1;
 	}
-	CHKRET(text_puts(b, "           "));
+	CHKRET(text_puts(b, "            "));
 	for(size_t cpu=0;cpu<cpu_info.count;cpu++)
-		CHKRET(text_printf(b,"CPU%zu%s",cpu,cpu+1==cpu_info.count?"\n":"       "));
+		CHKRET(text_printf(b,"CPU%-8zu%s",cpu,cpu+1==cpu_info.count?"\n":""));
 	for (size_t i = 0; i < info.count; i++) {
 		CHKRET(text_printf(b, "%4u:", rows[i].irq));
 		for(size_t cpu=0;cpu<cpu_info.count;cpu++)
 			CHKRET(text_printf(b," %10llu",
 				(unsigned long long)rows[i].cpu_count[cpu]));
-		CHKRET(text_printf(b, " %s %llu %s %s\n",rows[i].controller,
+		CHKRET(text_printf(b, "  %-8s %4llu %-8s-%-8s\n",rows[i].controller,
 			(unsigned long long)rows[i].hwirq,
 			interrupt_type_text(rows[i].type),rows[i].name));
 	}
@@ -98,19 +98,6 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_PID_MAPS:case PROC_PID_ENVIRON:
 			return build_task_text(b,n);
 		case PROC_PID_NUMA_MAPS:return build_task_numa_maps(b,n);
-		case PROC_PID_ATTR_VALUE:{
-			task*target=proc_task_get(n);
-			if(!target)return ESRCH;
-			void*value=NULL;
-			size_t size=UINT32_MAX;
-			uint64_t flags;
-			int error=task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)?
-				security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags):EACCES;
-			task_put(target);
-			if(!error)error=text_append(b,value,size);
-			free(value);
-			return error;
-		}
 		default:RET(EISDIR);
 	}
 }
@@ -118,7 +105,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
 		kind==PROC_NET_UDP6||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
-		kind==PROC_DISKSTATS||kind==PROC_PID_ATTR_VALUE;
+		kind==PROC_DISKSTATS;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){
@@ -144,8 +131,7 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	if(unlikely(!n||!buffer||!copied||pos<0))RET(EINVAL);
 	*copied=0;
 	CHKRET(mutex_lock(&n->text_lock));
-	r=ensure_text_locked(n,n->kind==PROC_PID_ATTR_VALUE||
-		(pos==0&&refresh_text_on_rewind(n->kind)));
+	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));
 	if(r==0&&(uint64_t)pos<n->text_len){
 		offset=(size_t)pos;
 		*copied=MIN(count,n->text_len-offset);

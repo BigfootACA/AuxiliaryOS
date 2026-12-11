@@ -252,6 +252,12 @@ void schedule(void){
 		prev->need_resched=false;
 		return;
 	}
+	if(prev&&!prev->is_idle){
+		if(prev->state==TASK_RUNNING&&prev->need_resched)
+			prev->involuntary_switches++;
+		else if(prev->state!=TASK_RUNNING)
+			prev->voluntary_switches++;
+	}
 	PANIC_IF(next->oncpu&&next->oncpu!=c,"task %"FMT_64" is owned by another CPU",(int64_t)next->pid);
 	next->oncpu=c;
 	next->slice=TASK_SLICE_DEFAULT;
@@ -572,6 +578,7 @@ void task_yield(void){
 		return;
 	}
 	if(likely((t=task_current()))){
+		t->voluntary_switches++;
 		t->slice=TASK_SLICE_DEFAULT;
 		t->need_resched=false;
 	}

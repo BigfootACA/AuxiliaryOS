@@ -546,6 +546,7 @@ int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	// stack grows down, guard the lowest word to catch overflows
 	*(uint64_t*)task->stack=TASK_STACK_MAGIC;
 	task->scope=TASK_KERN;
+	task->flags|=TASK_FLAG_KTHREAD;
 	task->mem=NULL;
 	task->arg=arg;
 	task->entrypoint=entry;

@@ -196,6 +196,7 @@ intn_t task_clone(
 	cmdline=NULL;
 	environ=NULL;
 	child->scope=TASK_USER;
+	child->flags=0;
 	child->user_entry=parent->user_entry;
 	child->user_stack=stack?:parent->user_stack;
 	child->user_tls=(flags&CLONE_SETTLS)?tls:parent->user_tls;

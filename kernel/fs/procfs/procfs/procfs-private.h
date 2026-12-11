@@ -100,8 +100,6 @@ typedef enum proc_kind{
 	PROC_PID_NS,
 	PROC_PID_NS_LINK,
 	PROC_PID_NUMA_MAPS,
-	PROC_PID_ATTR_DIR,
-	PROC_PID_ATTR_VALUE,
 }proc_kind;
 
 typedef struct proc_node{
@@ -125,8 +123,10 @@ typedef struct proc_node{
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;
 	bool ns_for_children;
-	unsigned lsm_id;
-	unsigned lsm_attr;
+	uid_t owner_uid;
+	gid_t owner_gid;
+	bool owner_valid;
+	bool timens_capable;
 }proc_node;
 
 typedef struct text_buffer{
