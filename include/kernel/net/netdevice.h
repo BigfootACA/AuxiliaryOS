@@ -131,6 +131,21 @@ struct net_device_stats{
 	uint64_t tx_dropped;
 	uint64_t rx_errors;
 	uint64_t tx_errors;
+	uint64_t rx_missed_errors;
+	uint64_t rx_fifo_errors;
+	uint64_t rx_length_errors;
+	uint64_t rx_over_errors;
+	uint64_t rx_crc_errors;
+	uint64_t rx_frame_errors;
+	uint64_t rx_compressed;
+	uint64_t multicast;
+	uint64_t tx_fifo_errors;
+	uint64_t collisions;
+	uint64_t tx_carrier_errors;
+	uint64_t tx_aborted_errors;
+	uint64_t tx_window_errors;
+	uint64_t tx_heartbeat_errors;
+	uint64_t tx_compressed;
 };
 
 struct net_device{

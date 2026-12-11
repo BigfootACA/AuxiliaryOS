@@ -5651,6 +5651,11 @@ fail:
 }
 
 static void test_procfs_network(void){
+	static const char dev_header[]=
+		"Inter-|   Receive                                                |  Transmit\n"
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+	static const char arp_header[]=
+		"IP address       HW type     Flags       HW address            Mask     Device\n";
 	static const char tcp_header[]=
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
 		"retrnsmt   uid  timeout inode\n";
@@ -5668,9 +5673,16 @@ static void test_procfs_network(void){
 		"inode ref pointer drops\n";
 	char tcp4_endpoint[32],udp4_endpoint[32];
 	char tcp6_endpoint[48],udp6_endpoint[48];
+	char route_header[128];
 	char*text=malloc(8192);
 	int tcp4,udp4,tcp6,udp6;
+	struct stat socket_stat;
+	char inode[32];
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
+	snprintf(
+		route_header,sizeof(route_header),"%-127s\n",
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+	);
 	tcp4=proc_net_bound_socket(
 		AF_INET,SOCK_STREAM,tcp4_endpoint,sizeof(tcp4_endpoint)
 	);
@@ -5684,9 +5696,30 @@ static void test_procfs_network(void){
 		AF_INET6,SOCK_DGRAM,udp6_endpoint,sizeof(udp6_endpoint)
 	);
 	check(
+		read_test_path("/proc/net/dev",text,8192)>0&&
+		strncmp(text,dev_header,sizeof(dev_header)-1)==0,
+		"procfs exports Linux network device headers"
+	);
+	check(
+		read_test_path("/proc/net/route",text,8192)>0&&
+		strncmp(text,route_header,sizeof(route_header)-1)==0,
+		"procfs exports the padded Linux route header"
+	);
+	check(
+		read_test_path("/proc/net/arp",text,8192)>0&&
+		strncmp(text,arp_header,sizeof(arp_header)-1)==0,
+		"procfs exports the Linux ARP header"
+	);
+	check(
+		read_test_path("/proc/net/ipv6_route",text,8192)>=0,
+		"procfs exports the Linux IPv6 route view"
+	);
+	check(
 		read_test_path("/proc/net/tcp",text,8192)>0&&
 		proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
-		strstr(text,tcp4_endpoint)!=NULL,
+		strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
+		snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
+		strstr(text,inode)!=NULL,
 		"procfs exports a bound IPv4 TCP endpoint in Linux format"
 	);
 	check(

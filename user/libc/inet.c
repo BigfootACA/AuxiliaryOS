@@ -282,6 +282,10 @@ char*if_indextoname(unsigned int index,char*name){
 	return name;
 }
 
+static const char linux_net_dev_header[]=
+	"Inter-|   Receive                                                |  Transmit\n"
+	" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+
 static char*if_nameindex_read_proc(void){
 	char*buffer;
 	size_t capacity=4096,used=0;
@@ -321,6 +325,12 @@ static char*if_nameindex_read_proc(void){
 	}
 	close(fd);
 	buffer[used]=0;
+	if(used<sizeof(linux_net_dev_header)-1||
+	   memcmp(buffer,linux_net_dev_header,sizeof(linux_net_dev_header)-1)!=0){
+		free(buffer);
+		errno=EINVAL;
+		return NULL;
+	}
 	return buffer;
 }
 
@@ -333,7 +343,7 @@ struct if_nameindex*if_nameindex(void){
 		free(buffer);
 		return NULL;
 	}
-	for(line=buffer;line&&*line;){
+	for(line=buffer+sizeof(linux_net_dev_header)-1;line&&*line;){
 		char*colon,*end,*next=strchr(line,'\n');
 		unsigned index;
 		if(next)*next++=0;

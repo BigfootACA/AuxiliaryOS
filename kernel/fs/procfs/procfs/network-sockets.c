@@ -89,6 +89,18 @@ static int format_proc_inet_address(char*buffer,size_t size,const inet_address*a
 	return 0;
 }
 
+static int format_proc_pointer(char*buffer,size_t size,uintptr_t pointer){
+	uintptr_t visible=0;
+	task*current=task_current();
+	int width=(int)(sizeof(uintptr_t)*2),length;
+	if(current&&task_capable(current,NS_CAP_SYSLOG)&&
+		current->euid==current->uid&&current->egid==current->gid)
+		visible=pointer;
+	length=snprintf(buffer,size,"%0*llx",width,(unsigned long long)visible);
+	if(unlikely(length<0||(size_t)length>=size))RET(EOVERFLOW);
+	return 0;
+}
+
 int build_net_tcp_family(text_buffer*b,sa_family_t family){
 	tcp_socket_info*records=NULL;
 	size_t count=0;
@@ -103,20 +115,23 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 	);
 	for(size_t i=0;r==0&&i<count;i++){
 		tcp_socket_info*info=&records[i];
-		char local[33],remote[33];
+		char local[33],remote[33],pointer[sizeof(uintptr_t)*2+1];
 		r=format_proc_inet_address(local,sizeof(local),&info->flow.local.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_inet_address(remote,sizeof(remote),&info->flow.remote.address,family);
 		if(unlikely(r!=0))break;
+		r=format_proc_pointer(pointer,sizeof(pointer),info->pointer);
+		if(unlikely(r!=0))break;
 		r=text_printf(
 			b,
-			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu 1 0000000000000000 100 0 0 10 0\n",
+			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu %u %s 100 0 0 10 0\n",
 			i,local,(unsigned)ntohs(info->flow.local.port),remote,
 			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
 			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
 			(unsigned)info->timer_active,
 			(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
-			(unsigned)info->retransmits,0U,0U,(unsigned long long)info->inode
+			(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
+			(unsigned long long)info->inode,info->refcount,pointer
 		);
 	}
 	free(records);
@@ -136,18 +151,21 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 	);
 	for(size_t i=0;r==0&&i<count;i++){
 		udp_socket_info*info=&records[i];
-		char local[33],remote[33];
+		char local[33],remote[33],pointer[sizeof(uintptr_t)*2+1];
 		r=format_proc_inet_address(local,sizeof(local),&info->flow.local.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_inet_address(remote,sizeof(remote),&info->flow.remote.address,family);
 		if(unlikely(r!=0))break;
+		r=format_proc_pointer(pointer,sizeof(pointer),info->pointer);
+		if(unlikely(r!=0))break;
 		r=text_printf(
 			b,
-			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu 2 0000000000000000 0\n",
+			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu %u %s %u\n",
 			i,local,(unsigned)ntohs(info->flow.local.port),remote,
 			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
 			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
-			0U,0U,(unsigned long long)info->inode
+			(unsigned)info->uid,0U,(unsigned long long)info->inode,
+			info->refcount,pointer,info->drops
 		);
 	}
 	free(records);

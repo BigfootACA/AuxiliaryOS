@@ -36,6 +36,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/task-api.h>
+#include<kernel/ns/capable.h>
 #include<kernel/core/system-state.h>
 #include<config.h>
 #include<kernel/security/attrs.h>

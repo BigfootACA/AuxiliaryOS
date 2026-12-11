@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<net/if_arp.h>
 
 int format_ipv4(char*buffer,size_t size,uint32_t address){
 	uint32_t host=ntohl(address);
@@ -10,7 +11,7 @@ int format_ipv4(char*buffer,size_t size,uint32_t address){
 		buffer,size,"%u.%u.%u.%u",
 		(unsigned)((host>>24)&0xff),(unsigned)((host>>16)&0xff),
 		(unsigned)((host>>8)&0xff),(unsigned)(host&0xff)
-	);
+			);
 	if(unlikely(len<0||(size_t)len>=size))RET(EOVERFLOW);
 	return 0;
 }
@@ -96,13 +97,23 @@ int build_net_dev(text_buffer*b){
 	for(size_t i=0;i<count;i++){
 		net_device_info*d=&devices[i];
 		r=text_printf(
-			b,"%6s: %8llu %7llu %4llu %4llu %4u %5llu %10llu %9llu %8llu %7llu %4llu %4llu %4u %5llu %7llu %10llu\n",d->name,
+			b,"%6s: %8llu %7llu %4llu %4llu %4llu %5llu %10llu %9llu %8llu %7llu %4llu %4llu %4llu %5llu %7llu %10llu\n",d->name,
 			(unsigned long long)d->stats.rx_bytes,(unsigned long long)d->stats.rx_packets,
-			(unsigned long long)d->stats.rx_errors,(unsigned long long)d->stats.rx_dropped,0U,
-			(unsigned long long)0,(unsigned long long)0,(unsigned long long)0,
+			(unsigned long long)d->stats.rx_errors,
+			(unsigned long long)(d->stats.rx_dropped+d->stats.rx_missed_errors),
+			(unsigned long long)d->stats.rx_fifo_errors,
+			(unsigned long long)(d->stats.rx_length_errors+d->stats.rx_over_errors+
+				d->stats.rx_crc_errors+d->stats.rx_frame_errors),
+			(unsigned long long)d->stats.rx_compressed,
+			(unsigned long long)d->stats.multicast,
 			(unsigned long long)d->stats.tx_bytes,(unsigned long long)d->stats.tx_packets,
-			(unsigned long long)d->stats.tx_errors,(unsigned long long)d->stats.tx_dropped,0U,
-			(unsigned long long)0,(unsigned long long)0,(unsigned long long)0
+			(unsigned long long)d->stats.tx_errors,(unsigned long long)d->stats.tx_dropped,
+			(unsigned long long)d->stats.tx_fifo_errors,
+			(unsigned long long)d->stats.collisions,
+			(unsigned long long)(d->stats.tx_carrier_errors+
+				d->stats.tx_aborted_errors+d->stats.tx_window_errors+
+				d->stats.tx_heartbeat_errors),
+			(unsigned long long)d->stats.tx_compressed
 		);
 		if(unlikely(r!=0)){
 			free(devices);
@@ -119,7 +130,10 @@ int build_net_route(text_buffer*b){
 	int result;
 	routes=calloc(IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,sizeof(*routes));
 	if(unlikely(!routes))RET(ENOMEM);
-	result=text_puts(b,"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n");
+	result=text_printf(
+		b,"%-127s\n",
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+	);
 	if(unlikely(result!=0)){
 		free(routes);
 		return result;
@@ -131,9 +145,10 @@ int build_net_route(text_buffer*b){
 	for(size_t i=0;i<used;i++){
 		ipv4_route_info*r=&routes[i];
 		result=text_printf(
-			b,"%s\t%08x\t%08x\t%04x\t0\t0\t%u\t%08x\t%u\t0\t0\n",
+			b,"%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t%d\t%u\t%u\n",
 			r->name,(unsigned)r->destination,(unsigned)r->gateway,
-			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask,(unsigned)r->mtu
+			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask,
+			(int)(r->mtu),0U,0U
 		);
 		if(unlikely(result!=0)){
 			free(routes);
@@ -244,11 +259,15 @@ int build_net_arp(text_buffer*b){
 		ipv4_arp_info*e=&entries[i];
 		r=format_ipv4(address,sizeof(address),e->address);
 		if(unlikely(r!=0))break;
-		r=text_printf(
-			b,"%-16s 0x%-10x0x%-10x%02x:%02x:%02x:%02x:%02x:%02x     *        %s\n",
-			address,(unsigned)e->hardware_type,(unsigned)e->flags,e->hardware[0],e->hardware[1],
-			e->hardware[2],e->hardware[3],e->hardware[4],e->hardware[5],e->name
-		);
+		{
+			unsigned flags=e->flags&ATF_PERM?ATF_PERM|ATF_COM:
+				e->flags&ATF_COM?ATF_COM:0;
+			r=text_printf(
+				b,"%-16s 0x%-10x0x%-10x%02X:%02X:%02X:%02X:%02X:%02X     *        %s\n",
+				address,(unsigned)e->hardware_type,flags,e->hardware[0],e->hardware[1],
+				e->hardware[2],e->hardware[3],e->hardware[4],e->hardware[5],e->name
+			);
+		}
 		if(unlikely(r!=0))break;
 	}
 	free(entries);
