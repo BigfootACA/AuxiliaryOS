@@ -260,9 +260,11 @@ found at the jump:
 - After the ITS is retired and IRQs are off on CPU 0, the module walks
   System RAM. A page is usable when it is free in the buddy allocator, slab,
   a page table, vmalloc, a file page-cache folio whose reference count is
-  only its cache, mappings and private data, or an anonymous folio whose
-  reference count is only its mappings (and the swap cache). Shmem stays
-  unusable. A pinned folio (a VMM's guest
+  only its cache, mappings and private data, an anonymous folio whose
+  reference count is only its mappings (and the swap cache), or a shmem
+  (tmpfs, memfd) folio held only by its cache and mappings: a display
+  Android leaves running fetches from buffers it pinned, and those
+  references keep such a folio out. A pinned folio (a VMM's guest
   memory, a device import, a GEM object's pages) carries extra references
   and stays unusable, as do pages lent to another VM (allocated, not free),
   reserved pages and any CMA or isolated pageblock.

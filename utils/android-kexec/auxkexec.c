@@ -1006,7 +1006,8 @@ static void __noreturn restart_now(const char *why)
 #define FULL_MEM_BLOCK_PAGES (SZ_64K >> PAGE_SHIFT)
 
 enum full_mem_kind {
-	FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_KERNEL, FM_VMALLOC, FM_FENCED, FM_OTHER, FM_KINDS
+	FM_FREE, FM_FILE, FM_ANON, FM_SLAB, FM_TABLE, FM_KERNEL, FM_VMALLOC, FM_SHMEM, FM_FENCED, FM_OTHER,
+	FM_KINDS
 };
 
 /*
@@ -1165,6 +1166,24 @@ static bool full_mem_file_quiet(struct folio *folio)
 }
 
 /*
+ * A shmem (tmpfs, memfd) folio only its cache and its mappings hold. A
+ * device that reads one pins it first: a GEM object's page array, a udmabuf
+ * or a GPU import each take a reference, so such a folio is left out.
+ */
+static bool full_mem_shmem_quiet(struct folio *folio)
+{
+	long expected;
+
+	if (!folio_test_lru(folio) || !folio_test_swapbacked(folio) || folio_test_anon(folio) ||
+	    folio_test_swapcache(folio) || folio_test_unevictable(folio) ||
+	    folio_test_mlocked(folio) || !folio_mapping(folio))
+		return false;
+	expected = folio_nr_pages(folio) + folio_mapcount(folio) +
+		   (folio_test_private(folio) ? 1 : 0);
+	return folio_ref_count(folio) == expected;
+}
+
+/*
  * A process's private folio nobody else holds: only its mappings and, while
  * in the swap cache, that cache. A pinned (GUP) or device-imported folio
  * carries extra references and is left out.
@@ -1227,6 +1246,8 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_FILE;
 	if (full_mem_anon_quiet(folio))
 		return FM_ANON;
+	if (full_mem_shmem_quiet(folio))
+		return FM_SHMEM;
 	if (!folio_test_lru(folio))
 		sc->other[FM_OTHER_KERNEL]++;
 	else if (folio_test_swapbacked(folio) && !folio_test_anon(folio))
@@ -1469,13 +1490,13 @@ static int full_mem_rewrite(void)
 /* What a scan found, by kind, and what the pages it left out are. */
 static void full_mem_print_kinds(const struct full_mem_scan *sc)
 {
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
+	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu shmem %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
 		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
-		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20,
+		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20, (sc->pages[FM_SHMEM] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20, (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
-	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
+	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, held shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
 		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,
