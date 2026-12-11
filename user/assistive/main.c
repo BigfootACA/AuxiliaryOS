@@ -192,6 +192,15 @@ int assistive_applet_main(int argc,char**argv){
 			assistive_consumer_close(&assistive_main);
 			return assistive_stopping?0:1;
 		}
+		/* A bounded dump can still lose the race forever; process events now. */
+		if(errno==EAGAIN){
+			if(once){
+				fprintf(stderr,"assistive: %s\n",strerror(errno));
+				assistive_consumer_close(&assistive_main);
+				return 1;
+			}
+			break;
+		}
 		if(assistive_consumer_poll(&assistive_main,250)<0&&
 			!assistive_transient_error(errno)){
 			fprintf(stderr,"assistive: %s\n",strerror(errno));

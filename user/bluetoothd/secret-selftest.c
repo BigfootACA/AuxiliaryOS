@@ -6,7 +6,8 @@
 #include<string.h>
 #include<sys/stat.h>
 
-#define TEST_DIR "/var/lib/bluetooth-test"
+/* Runtime storage remains visible when confd is restarted in this boot. */
+#define TEST_DIR "/run/bluetooth-test"
 
 static int add(struct bt_store*s,unsigned type){
 	ipcbus_value*k=ipcbus_value_map();uint8_t key[16],rand[8]={0};
