@@ -13,6 +13,7 @@
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
+#include<task-role.h>
 
 extern int role_probe_usbd(const char *result, const char *backing);
 
@@ -665,9 +666,9 @@ static int device_role_probe(void){
 
 static int role_probe(int argc, char **argv)
 {
-	char text[512], report[640], role_line[128], ids[64] = "", groups[160] = "";
-	size_t line_length=0;
-	int fd, out = -1, n;
+	char report[640],unit[64];
+	int out=-1,n,role;
+	pid_t pid;
 	int ime;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
@@ -836,40 +837,28 @@ static int role_probe(int argc, char **argv)
 	}
 	if (argc != 3)
 		return 1;
-	fd = open(argv[1], O_RDONLY | O_CLOEXEC);
-	if (fd < 0) {
-		if (out >= 0)
-			close(out);
+	if(!strcmp(argv[1],"/proc/self/status"))pid=getpid();
+	else if(sscanf(argv[1],"/proc/%d/status",&pid)!=1||pid<=0)return 1;
+	role=task_role(pid);
+	if(role<0)return 1;
+	if(task_role_unit(pid,unit,sizeof(unit))<0)unit[0]=0;
+	if(out<0)out=open(argv[2],O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(out<0)return 1;
+	const char*role_name="none";
+	switch(role){
+		case TASK_ROLE_SERVICE:role_name="service";break;
+		case TASK_ROLE_ADMIN:role_name="admin";break;
+		case TASK_ROLE_MANAGER:role_name="manager";break;
+		case TASK_ROLE_ACCESSIBILITY:role_name="accessibility";break;
+	}
+	n=snprintf(report,sizeof(report),"AuxRole:\t%s%s%s\nAT_SECURE:\t%lu\n",
+		role_name,role==TASK_ROLE_SERVICE?" ":"",role==TASK_ROLE_SERVICE?unit:"",getauxval(23));
+	if(n<=0||(size_t)n>=sizeof(report)||write(out,report,(size_t)n)!=n){
+		close(out);
 		return 1;
 	}
-	while((n=read(fd,text,sizeof(text)))>0)for(int index=0;index<n;index++){
-		if(text[index]=='\n'){
-			role_line[line_length]=0;
-			if(!strncmp(role_line,"Uid:",4))
-				snprintf(ids,sizeof(ids),"%s\n",role_line);
-			if(!strncmp(role_line,"Groups:",7))
-				snprintf(groups,sizeof(groups),"%s\n",role_line);
-			if(!strncmp(role_line,"AuxRole:",8)){
-				close(fd);
-			if (out < 0)
-				out = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
-			if (out < 0)
-				return 1;
-			n = snprintf(report, sizeof(report),
-				"%s\n%s%sAT_SECURE:\t%lu\n",role_line,ids,groups,getauxval(23));
-			n = n > 0 && (size_t)n < sizeof(report) && write(out, report, (size_t)n) == n ? 0 : 1;
-			close(out);
-			return n;
-		}
-			line_length=0;
-		}else if(line_length<sizeof(role_line)-1)
-			role_line[line_length++]=text[index];
-		else line_length=0;
-	}
-	close(fd);
-	if (out >= 0)
-		close(out);
-	return 1;
+	close(out);
+	return 0;
 }
 
 int main(int argc, char **argv)

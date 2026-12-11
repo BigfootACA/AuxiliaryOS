@@ -39,6 +39,7 @@
 #include<gui/live-wallpaper-client.h>
 #include<gui/live-wallpaper-protocol.h>
 #include<ipcbus.h>
+#include<task-role.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_service_creds(void);
@@ -60,22 +61,7 @@ static bool field_is(const char*name,const char*field,const char*want);
 
 static int role_probe(void)
 {
-	char text[8192] = {0};
-	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
-	ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
-
-	if (fd >= 0)
-		close(fd);
-	if (n <= 0)
-		return -1;
-	text[n] = 0;
-	if (strstr(text, "AuxRole:\tmanager"))
-		return 3;
-	if (strstr(text, "AuxRole:\tservice"))
-		return 1;
-	if (strstr(text, "AuxRole:\tadmin"))
-		return 2;
-	return 0;
+	return task_role(getpid());
 }
 
 static int unit_pid(const char *name)
@@ -88,27 +74,10 @@ static int unit_pid(const char *name)
 
 static int unit_role(const char *name)
 {
-	char path[64],text[512]={0};
+	char unit[64];
 	pid_t pid=unit_pid(name);
-	char *role;
-	int fd;
-	ssize_t n;
-
-	if(pid<=0)return -1;
-	snprintf(path,sizeof(path),"/proc/%d/status",pid);
-	fd=open(path,O_RDONLY|O_CLOEXEC);
-	n=fd>=0?read(fd,text,sizeof(text)-1):-1;
-	if(fd>=0)close(fd);
-	if(n<=0)return -1;
-	text[n]=0;
-	role=strstr(text,"AuxRole:");
-	if(!role)return 0;
-	role+=sizeof("AuxRole:")-1;
-	while(*role=='\t'||*role==' ')role++;
-	if(!strncmp(role,"manager",sizeof("manager")-1))return 3;
-	if(!strncmp(role,"service",sizeof("service")-1))return 1;
-	if(!strncmp(role,"admin",sizeof("admin")-1))return 2;
-	return 0;
+	if(pid<=0||task_role_unit(pid,unit,sizeof(unit))<0)return -1;
+	return task_role(pid);
 }
 
 static bool client_command(const char*path,const char*arg){

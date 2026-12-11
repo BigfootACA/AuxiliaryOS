@@ -19,6 +19,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/wait.h>
+#include<task-role.h>
 
 #ifndef EMULATED_INPUT_UI_EXIT_API
 #define EMULATED_INPUT_UI_EXIT_API 0
@@ -1058,17 +1059,10 @@ out:
 }
 
 static bool service_role_active(const char*unit){
-	char line[256];
-	FILE*status=fopen("/proc/self/status","r");
-	if(!status)return false;
-	while(fgets(line,sizeof(line),status))
-		if(!strncmp(line,"AuxRole:",8)&&strstr(line,"service")&&
-		   strstr(line,unit)){
-			fclose(status);
-			return true;
-		}
-	fclose(status);
-	return false;
+	char role_unit[64];
+	return task_role(getpid())==TASK_ROLE_SERVICE&&
+		!task_role_unit(getpid(),role_unit,sizeof(role_unit))&&
+		!strcmp(role_unit,unit);
 }
 
 /*

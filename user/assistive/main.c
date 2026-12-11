@@ -11,6 +11,7 @@
 #include<stdbool.h>
 #include<sys/window.h>
 #include<sys/prctl.h>
+#include<task-role.h>
 #include <unistd.h>
 
 #ifdef ASSISTIVE_TEST_TRACE
@@ -42,7 +43,6 @@ static FILE *fixture_trace(void)
 	return trace;
 }
 #endif
-
 static assistive_consumer assistive_main;
 static volatile sig_atomic_t assistive_stopping;
 static volatile sig_atomic_t assistive_dump_requested;
@@ -115,17 +115,9 @@ static bool assistive_transient_error(int error){
 }
 
 static bool assistive_has_role(const char*role){
-	FILE*status=fopen("/proc/self/status","r");
-	char line[256];
-	bool result=false;
-	if(!status)return false;
-	while(fgets(line,sizeof(line),status))
-		if(!strncmp(line,"AuxRole:\t",9)&&!strncmp(line+9,role,strlen(role))){
-			result=true;
-			break;
-		}
-	fclose(status);
-	return result;
+	if(!strcmp(role,"service"))return task_role(getpid())==TASK_ROLE_SERVICE;
+	if(!strcmp(role,"accessibility"))return task_role(getpid())==TASK_ROLE_ACCESSIBILITY;
+	return false;
 }
 
 static void assistive_log_identity(void){

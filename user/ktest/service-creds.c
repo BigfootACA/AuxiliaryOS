@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<task-role.h>
 #include<sys/stat.h>
 #include"../esysmgr/esysmgr.h"
 
@@ -446,8 +447,12 @@ static bool check_unit(int bus,const struct production_unit*unit,
 	if(!status_hex(status,"CapBnd",&actual_caps)||actual_caps!=want->bounding)goto report;
 	if(!status_field(status,"NoNewPrivs",value,sizeof(value))||
 		atoi(value)!=(int)want->no_new_privs)goto report;
-	if(want->role&&(!status_field(status,"AuxRole",value,sizeof(value))||
-		strncmp(value,"service ",8)||strcmp(value+8,unit->name)))goto report;
+	if(want->role){
+		char role_unit[128];
+		if(task_role((pid_t)pid_value)!=TASK_ROLE_SERVICE||
+			task_role_unit((pid_t)pid_value,role_unit,sizeof(role_unit))<0||
+			strcmp(role_unit,unit->name))goto report;
+	}
 	snprintf(groups,sizeof(groups),"%lu",want->gid);
 	if(!supplementary_groups(want->user,want->gid,groups,sizeof(groups))||
 		!status_groups(status,groups))goto report;

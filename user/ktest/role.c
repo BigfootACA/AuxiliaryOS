@@ -23,6 +23,7 @@
 #include<sys/syscall.h>
 #include<time.h>
 #include<unistd.h>
+#include<task-role.h>
 #include<pthread.h>
 #include<sched.h>
 
@@ -70,31 +71,19 @@ struct clone_args {
 
 static int role_probe_pid(const char *path)
 {
-	char *text = calloc(1, 8192);
-	ssize_t n = 0;
-	int fd = text ? open(path, O_RDONLY | O_CLOEXEC) : -1;
-
-	if (fd >= 0)
-		n = read(fd, text, 8191);
-
-	if (fd >= 0)
-		close(fd);
-	if (n <= 0) {
-		free(text);
-		return -1;
+	pid_t pid;
+	if(!strcmp(path,"/proc/self/status"))return task_role(getpid());
+	else if(sscanf(path,"/proc/%d/status",&pid)==1&&pid>0)return task_role(pid);
+	else{
+		char text[128];
+		int fd=open(path,O_RDONLY|O_CLOEXEC);
+		ssize_t n=fd>=0?read(fd,text,sizeof(text)-1):-1;
+		if(fd>=0)close(fd);
+		if(n<=0)return -1;
+		text[n]=0;
+		char*role=strstr(text,"Role:\t");
+		return role?atoi(role+sizeof("Role:\t")-1):-1;
 	}
-	int role = AUX_ROLE_NONE;
-	text[n] = 0;
-	if (strstr(text, "AuxRole:\tmanager"))
-		role = AUX_ROLE_MANAGER;
-	else if (strstr(text, "AuxRole:\tservice"))
-		role = AUX_ROLE_SERVICE;
-	else if (strstr(text, "AuxRole:\tadmin"))
-		role = AUX_ROLE_ADMIN;
-	else if (strstr(text, "AuxRole:\taccessibility"))
-		role = AUX_ROLE_ACCESSIBILITY;
-	free(text);
-	return role;
 }
 
 static int secure_probe(void)

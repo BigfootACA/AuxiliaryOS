@@ -113,26 +113,24 @@ static int wm_handheld_pause_path(
 }
 
 int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime){
-	char path[64],text[2048],*at,*end;
-	ssize_t length;
-	int fd;
+	ipcbus_result result={0};
+	char path[64];
+	int bus;
+	int64_t value;
 	if(pid<=0||!starttime){errno=EINVAL;return -1;}
-	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid)<0){errno=EOVERFLOW;return -1;}
-	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
-	length=read(fd,text,sizeof(text)-1U);
-	(void)close(fd);
-	if(length<=0||length==(ssize_t)sizeof(text)-1U){errno=ESRCH;return -1;}
-	text[length]=0;
-	if(!(at=strrchr(text,')'))){errno=EINVAL;return -1;}
-	at++;
-	for(unsigned field=3;field<22;field++){
-		while(*at==' ')at++;
-		if(!*at||!(at=strchr(at,' '))){errno=EINVAL;return -1;}
-		at++;
+	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)<0||
+		(size_t)snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)>=sizeof(path)){
+		errno=ENAMETOOLONG;return -1;
 	}
-	while(*at==' ')at++;
-	*starttime=strtoull(at,&end,10);
-	if(end==at||(*end&&*end!=' '&&*end!='\n')){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	if(ipcbus_read_property(bus,path,"Identity",&result)<0){
+		int saved=errno;ipcbus_destroy(bus);errno=saved;return -1;
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"start_ns"),&value)||value<0){
+		ipcbus_result_release(bus,&result);ipcbus_destroy(bus);errno=EPROTO;return -1;
+	}
+	*starttime=(uint64_t)value/10000000ULL;
+	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
 	return 0;
 }
 

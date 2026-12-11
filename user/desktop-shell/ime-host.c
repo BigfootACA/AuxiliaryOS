@@ -14,6 +14,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/types.h>
+#include<task-role.h>
 #include<unistd.h>
 
 static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
@@ -41,19 +42,14 @@ static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 
 bool shell_ime_window_role_allowed(void){
 	/* The role the kernel checks on the window, whoever started the shell. */
-	static char text[4096];
-	ssize_t length;
-	int fd;
-	fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
-	if(fd<0)return false;
-	length=read(fd,text,sizeof(text)-1);
-	close(fd);
-	if(length<=0)return false;
-	text[length]=0;
-	if(strstr(text,"\nAuxRole:\tservice desktop-session\n"))return true;
+	char unit[64];
+	if(task_role(getppid())==TASK_ROLE_SERVICE&&
+		!task_role_unit(getppid(),unit,sizeof(unit))){
+		if(!strcmp(unit,"desktop-session"))return true;
 #ifdef CONFIG_SELFTEST
-	if(strstr(text,"\nAuxRole:\tservice desktop-shell-input-session\n"))return true;
+		if(!strcmp(unit,"desktop-shell-input-session"))return true;
 #endif
+	}
 	return false;
 }
 

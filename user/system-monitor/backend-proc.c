@@ -11,6 +11,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<ipcbus.h>
 
 #define SYSTEM_MONITOR_DIRECTORY_BUFFER 4096U
 #define SYSTEM_MONITOR_STAT_BUFFER 1024U
@@ -152,11 +153,62 @@ static int system_monitor_parse_stat(
 }
 
 static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
-	char path[64],text[SYSTEM_MONITOR_STAT_BUFFER];
-	if(system_monitor_process_path(path,sizeof(path),pid,"stat")<0||
-		system_monitor_read_file(path,text,sizeof(text),NULL)<0)return -1;
+	ipcbus_result identity={0},comm={0},state={0},accounting={0};
+	char path[64],text[SYSTEM_MONITOR_STAT_BUFFER],name[64];
+	const char*state_name;
+	int bus;
+	int64_t value,pid_value,ppid,start_ns=0,runtime_ns=0,rss_bytes=0;
+	char state_char='?';
+	if(pid<=0||!process){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)<0||
+		(size_t)snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)>=sizeof(path)||
+		ipcbus_read_property(bus,path,"Identity",&identity)<0||
+		ipcbus_read_property(bus,path,"Comm",&comm)<0||
+		ipcbus_read_property(bus,path,"State",&state)<0||
+		ipcbus_read_property(bus,path,"Accounting",&accounting)<0){
+		int saved=errno;
+		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
+		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+		ipcbus_destroy(bus);errno=saved;return -1;
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(identity.value,"pid"),&pid_value)||
+		!ipcbus_view_int(ipcbus_view_get(identity.value,"ppid"),&ppid)||
+		!ipcbus_view_int(ipcbus_view_get(identity.value,"start_ns"),&start_ns)||
+		!(state_name=ipcbus_view_string(ipcbus_view_get(state.value,"state"),NULL))||
+		!ipcbus_view_int(ipcbus_view_get(accounting.value,"runtime_ns"),&runtime_ns)||
+		!ipcbus_view_int(ipcbus_view_get(accounting.value,"rss_bytes"),&rss_bytes)){
+		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
+		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+		ipcbus_destroy(bus);errno=EPROTO;return -1;
+	}
+	if(!strcmp(state_name,"running")||!strcmp(state_name,"ready"))state_char='R';
+	else if(!strcmp(state_name,"sleeping"))state_char='S';
+	else if(!strcmp(state_name,"uninterruptible"))state_char='D';
+	else if(!strcmp(state_name,"stopped"))state_char='T';
+	else if(!strcmp(state_name,"zombie"))state_char='Z';
+	else if(!strcmp(state_name,"dead"))state_char='X';
+	else if(!strcmp(state_name,"new"))state_char='I';
+	const char*comm_name=ipcbus_view_string(comm.value,NULL);
+	if(!comm_name)comm_name="";
+	strlcpy(name,comm_name,sizeof(name));
+	value=rss_bytes<0?0:rss_bytes/(int64_t)(SYSTEM_MONITOR_PAGE_KIB*1024U);
+	if(value<0)value=0;
+	if(snprintf(text,sizeof(text),"%lld (%s) %c %lld 0 0 0 0 0 0 0 0 %lld 0 0 0 0 0 0 0 %lld 0 0 %lld\n",
+		(long long)pid_value,name,state_char,(long long)ppid,
+		(long long)(runtime_ns<0?0:runtime_ns/10000000LL),
+		(long long)(start_ns<0?0:start_ns/10000000LL),
+		(long long)value)>=sizeof(text)){
+		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
+		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+		ipcbus_destroy(bus);errno=EOVERFLOW;return -1;
+	}
 	memset(process,0,sizeof(*process));
-	return system_monitor_parse_stat(text,process);
+	int result=system_monitor_parse_stat(text,process);
+	ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
+	ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+	ipcbus_destroy(bus);
+	return result;
 }
 
 static void system_monitor_read_command(void*opaque,system_monitor_process*process){
