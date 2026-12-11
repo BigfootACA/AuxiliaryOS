@@ -370,6 +370,8 @@ int main(void)
 		.count = 2,
 		.stored_indexes = rollback_stored,
 		.verdicts = rollback_verdicts,
+		.read = read_index,
+		.context = &fixture,
 	};
 	const char *rollback_source = NULL;
 	struct rollback_source default_source;
