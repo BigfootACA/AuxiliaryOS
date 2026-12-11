@@ -222,7 +222,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	struct loop_info64 info;
 	file*backing=NULL;
 	int r;
-	if(!loop||!fo||!mm||!result)return EINVAL;
+	if(!loop||!fo||!result)return EINVAL;
 	if(action==LOOP_SET_FD){
 		if(value>INT_MAX)return EBADF;
 		if(!(backing=fd_get((int)value)))return EBADF;
@@ -239,6 +239,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		return r;
 	}
 	if(action==LOOP_CONFIGURE){
+		if(!mm)return EFAULT;
 		if(value>UINTN_MAX||mm_copy_from_user(mm,&config,(uintn_t)value,
 			sizeof(config)))return EFAULT;
 		for(size_t i=0;i<ARRAY_SIZE(config.__reserved);i++)
@@ -274,6 +275,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		return r;
 	}
 	if(action==LOOP_GET_STATUS64||action==LOOP_GET_STATUS){
+		if(!mm)return EFAULT;
 		r=loop_status64(loop,&info);
 		if(r)return r;
 		if(action==LOOP_GET_STATUS64)
@@ -289,6 +291,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		return mm_copy_to_user(mm,(uintn_t)value,&old,sizeof(old))?EFAULT:0;
 	}
 	if(action==LOOP_SET_STATUS64||action==LOOP_SET_STATUS){
+		if(!mm)return EFAULT;
 		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
 		if(value>UINTN_MAX)return EFAULT;
 		if(action==LOOP_SET_STATUS64){

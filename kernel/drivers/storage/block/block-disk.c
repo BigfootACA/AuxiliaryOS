@@ -143,11 +143,12 @@ static int disk_ioctl(
 	gendisk*d=fo?fo->private:NULL;
 	uint64_t size;
 	int setting;
-	if(unlikely(!d||!mm||!result))RET(EINVAL);
+	if(unlikely(!d||!result))RET(EINVAL);
 	if(d->ops&&d->ops->ioctl){
 		int r=d->ops->ioctl(d,fo,action,value,mm,result);
 		if(r!=ENOTTY)return r;
 	}
+	if(!mm)RET(EFAULT);
 	switch(action){
 		case BLKROGET:
 			setting=blk_disk_read_only(d);
