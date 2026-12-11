@@ -66,6 +66,33 @@ typedef struct rtc_sysfs_file{
 	char path[];
 }rtc_sysfs_file;
 
+static unsigned rtc_month_days(unsigned year,unsigned month){
+	static const unsigned days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+	return days[month]+(month==1&&!(year%4)&&((year%100)||!(year%400)));
+}
+
+static bool rtc_time_calendar(time_t value,struct tm*calendar){
+	uint64_t days,seconds;
+	unsigned year=1970,month=0;
+	if(!calendar||value<0)return false;
+	days=(uint64_t)value/86400U;
+	seconds=(uint64_t)value%86400U;
+	while(days>=(uint64_t)(365U+(!(year%4)&&((year%100)||!(year%400))))){
+		days-=365U+(!(year%4)&&((year%100)||!(year%400)));
+		if(year==UINT_MAX)return false;
+		year++;
+	}
+	while(days>=rtc_month_days(year,month))days-=rtc_month_days(year,month++);
+	memzero(calendar,sizeof(*calendar));
+	calendar->tm_year=(int)year-1900;
+	calendar->tm_mon=(int)month;
+	calendar->tm_mday=(int)days+1;
+	calendar->tm_hour=(int)(seconds/3600U);
+	calendar->tm_min=(int)((seconds%3600U)/60U);
+	calendar->tm_sec=(int)(seconds%60U);
+	return true;
+}
+
 static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 	const char*name,*driver;
 	char*buffer;
@@ -74,8 +101,8 @@ static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 	int r,used;
 	if(file->kind==RTC_SYSFS_NAME){
 		name=file->dev->id;
-		driver=file->dev->driver?(file->dev->driver->name?:
-			file->dev->driver->id):"";
+		driver=file->dev->driver?file->dev->driver->name:"";
+		if(!driver[0]&&file->dev->driver)driver=file->dev->driver->id;
 		if(driver[0]){
 			if(!(buffer=malloc(strlen(driver)+strlen(name)+3)))return ENOMEM;
 			used=snprintf(buffer,strlen(driver)+strlen(name)+3,
@@ -89,7 +116,7 @@ static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 		used=snprintf(buffer,3,"%u\n",file->dev==rtc.dev&&rtc.hctosys);
 	}else if(file->kind==RTC_SYSFS_DATE||file->kind==RTC_SYSFS_TIME){
 		if((r=rtc_read_time(&time))!=0)return r;
-		if(!gmtime_r(&time.tv_sec,&tm))return EOVERFLOW;
+		if(!rtc_time_calendar(time.tv_sec,&tm))return EOVERFLOW;
 		if(file->kind==RTC_SYSFS_DATE){
 			if(!(buffer=malloc(16)))return ENOMEM;
 			used=snprintf(buffer,16,"%04d-%02d-%02d\n",
@@ -185,10 +212,6 @@ static int rtc_sysfs_remove_state(rtc_state*state){
 	free(state->sysfs_files);
 	state->sysfs_files=NULL,state->sysfs_count=0;
 	return 0;
-}
-
-static int rtc_sysfs_remove(void){
-	return rtc_sysfs_remove_state(&rtc);
 }
 
 int rtc_register_ops(device*dev,const rtc_ops*ops){
