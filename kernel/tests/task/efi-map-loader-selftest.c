@@ -161,9 +161,9 @@ static size_t block_free_pages(uintn_t block){
  */
 static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,const char*what){
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
-	enum { HOST_PAGES = 5 };
+	enum { HOST_PAGES = 6 };
 	mm_page_range*host[HOST_PAGES] = {0};
-	static const unsigned int host_page_index[HOST_PAGES] = {0, 2, 4, 200, 300};
+	static const unsigned int host_page_index[HOST_PAGES] = {0, 2, 4, 200, 300, 400};
 	uintn_t block=0,request=0;
 	uint64_t attribute;
 	size_t count, baseline = 0;
@@ -173,12 +173,15 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 		log_info("no offered block for the failed adoption case");
 		goto done;
 	}
-	for (unsigned int i = 0; i < HOST_PAGES; i++)
+	for (unsigned int i = 0; i < HOST_PAGES - 1; i++)
 		host[i] = host_page(block + host_page_index[i] * PAGE_SIZE);
 	if (!check(host[0] && host[1] && host[2] && host[3] && host[4],
 		"the host takes pages 0, 2, 4, 200 and 300 of the block"))
 		goto done;
 	baseline = block_free_pages(block);
+	host[HOST_PAGES - 1] = host_page(block + host_page_index[HOST_PAGES - 1] * PAGE_SIZE);
+	if (!check(host[HOST_PAGES - 1], "the host allocates a page after the baseline snapshot"))
+		goto done;
 	ready = true;
 	request=block+100*PAGE_SIZE;
 	adopt_probe.probe=NULL;
@@ -203,7 +206,7 @@ done:
 	}
 	/* Only the host's own pages are still out of the allocator. */
 	if (ready) {
-		check(block_free_pages(block) == baseline,
+		check(block_free_pages(block) == baseline - 1,
 			"no page of the block outlives its Runtime");
 	}
 	for (unsigned int i = 0; i < HOST_PAGES; i++) {
@@ -220,7 +223,7 @@ static void failed_adoption(efi_memory_descriptor*map){
 
 /* Bookkeeping that cannot be had for a claimed run fails the claim cleanly. */
 static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
-	mm_page_range*host=NULL;
+	mm_page_range *host = NULL, *after = NULL;
 	uintn_t block=0,request=0;
 	uint64_t attribute;
 	size_t count, baseline;
@@ -232,6 +235,11 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	host=host_page(block+2*PAGE_SIZE);
 	if(!check(host!=NULL,"the host takes a page of the block"))return;
 	baseline = block_free_pages(block);
+	after = host_page(block + 300 * PAGE_SIZE);
+	if (!check(after != NULL, "the host allocates a page after the baseline snapshot")) {
+		mm_page_range_unref(host);
+		return;
+	}
 	request=block+100*PAGE_SIZE;
 	efi_arena_claim_faults=1;
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
@@ -240,6 +248,7 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	check(baseline >= 4 && block_free_pages(block) == baseline - 4,
 		"the failed claim left nothing taken but the request");
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
+	mm_page_range_unref(after);
 	mm_page_range_unref(host);
 }
 
