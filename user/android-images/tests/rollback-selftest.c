@@ -486,8 +486,8 @@ int main(void)
 				.context = &source,
 			}, &rollback_request, &rollback_source) &&
 				rollback_stored[0] == 4 && rollback_stored[1] == 4 &&
-				verdicts[0] == ROLLBACK_REJECT &&
-				verdicts[1] == ROLLBACK_REJECT,
+				rollback_verdicts[0] == ROLLBACK_REJECT &&
+				rollback_verdicts[1] == ROLLBACK_REJECT,
 				"all stored indexes are read before rejection");
 	source.active_error = ENOENT;
 	failed |= check(android_rollback_read(&(struct rollback_source){
