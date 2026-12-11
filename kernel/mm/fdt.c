@@ -303,6 +303,9 @@ void mm_scan_memory_fdt(void){
 #define HOTPLUG_PROP "auxiliaryos,hotplug-memory"
 #define HOTPLUG_SPAN_GAP SIZE_2MB
 
+static size_t hotplug_unlisted;
+static bool hotplug_unlisted_warned;
+
 static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	mm_page_hotplug*range;
@@ -331,10 +334,24 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 		mm_page_hotplug_unregister(range);
 		return 0;
 	}
-	for(size_t i=0;i<mapped;i++){
-		r=mm_add_phy_mem_simple("hotplug",MEM_HEAP,parts[i].phys,parts[i].len,flags.num);
+	/*
+	 * The allocator needs no physical map entry for this RAM (kexec checks
+	 * mm_physical_managed()). Touching parts take one entry together; the
+	 * list goes into the map only while it leaves the entries kept for
+	 * what registers later, and the rest stays allocator-only.
+	 */
+	for(size_t i=0;i<mapped;){
+		size_t j=i+1;
+		size_t len=parts[i].len;
+		while(j<mapped&&parts[j].phys==parts[j-1].phys+parts[j-1].len)len+=parts[j++].len;
+		if(mm_phy_map_room()<=MM_PHY_MAP_POST_UEFI_FREE_SLOTS){
+			hotplug_unlisted+=mapped-i;
+			break;
+		}
+		r=mm_add_phy_mem_simple("hotplug",MEM_HEAP,parts[i].phys,len,flags.num);
 		if(unlikely(r!=0))
 			log_error("hotplug memory 0x%"FMT_HN" is RAM missing from the physical map: %s",parts[i].phys,strerror(r));
+		i=j;
 	}
 	return bytes;
 }
@@ -345,6 +362,7 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
  * map leaves free. The parts are reordered in place. Gives the bytes added.
  */
 size_t mm_hotplug_add_parts(mm_page_hotplug_part*parts,size_t count,size_t*spans){
+	size_t unlisted=hotplug_unlisted;
 	size_t added=0;
 	size_t ranges=0;
 	for(size_t i=0;i<count;){
@@ -360,6 +378,13 @@ size_t mm_hotplug_add_parts(mm_page_hotplug_part*parts,size_t count,size_t*spans
 		i=j;
 	}
 	if(spans)*spans=ranges;
+	/* Once: pools released piece by piece later would repeat it for every piece. */
+	if(hotplug_unlisted>unlisted&&!hotplug_unlisted_warned){
+		hotplug_unlisted_warned=true;
+		log_warn("hotplug memory: %"FMT_S" parts in use but not in the physical map, which keeps room for devices",
+			hotplug_unlisted-unlisted);
+	}else if(hotplug_unlisted>unlisted)
+		log_debug("hotplug memory: %"FMT_S" more parts kept out of the physical map",hotplug_unlisted-unlisted);
 	return added;
 }
 

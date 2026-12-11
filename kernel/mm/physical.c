@@ -619,6 +619,14 @@ bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation){
 	return mmio;
 }
 
+size_t mm_phy_map_room(void){
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	size_t room=MEM_MAP_MAX-phy_map_count;
+	spinlock_unlock(&map_lock);
+	return room;
+}
+
 uint64_t mm_phy_map_generation(void){
 	/* Under map_lock: a change still in progress (its entry already in the
 	 * map, its generation not yet bumped) is waited for, never missed. */

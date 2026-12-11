@@ -33,3 +33,7 @@ fdtput "$tree" /reserved-memory/reusable@70010000 reusable
 fdtput -p -c "$tree" /reserved-memory/claimed@70020000
 fdtput -t x "$tree" /reserved-memory/claimed@70020000 reg 0 70020000 0 2000
 fdtput "$tree" /reserved-memory/claimed@70020000 reusable
+# Room for a kexec-sized hotplug list: released at run time, then imported as
+# more parts than the physical map has entries.
+fdtput -p -c "$tree" /reserved-memory/fragmented@72000000
+fdtput -t x "$tree" /reserved-memory/fragmented@72000000 reg 0 72000000 0 1000000

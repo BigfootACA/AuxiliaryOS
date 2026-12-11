@@ -351,6 +351,51 @@ static void reusable_release(void){
 }
 
 /*
+ * A kexec's free RAM as a hotplug list longer than the physical map, imported
+ * into the fixture's released 16 MiB: three touching parts, then 1536 single
+ * pages one page apart. All of it reaches the allocator and a handoff, the
+ * touching parts share an entry, and devices registering after it still
+ * find room in the map.
+ */
+#define FRAGMENTED_BASE 0x72000000U
+#define FRAGMENTED_SINGLES 1536U
+static void fragmented_hotplug(void){
+	const uint64_t mmio=UINT64_C(0x5000000000);
+	const uintn_t singles=FRAGMENTED_BASE+0x100000U;
+	mm_page_hotplug_part*parts;
+	memory_map item;
+	size_t count=3U+FRAGMENTED_SINGLES,bytes=0,managed=0,windows=0;
+	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+	parts=malloc(count*sizeof(*parts));
+	check(parts!=NULL,"allocate a kexec-sized hotplug list");
+	if(!parts)return;
+	parts[0]=(mm_page_hotplug_part){.phys=FRAGMENTED_BASE,.len=PAGE_SIZE};
+	parts[1]=(mm_page_hotplug_part){.phys=FRAGMENTED_BASE+PAGE_SIZE,.len=PAGE_SIZE};
+	parts[2]=(mm_page_hotplug_part){.phys=FRAGMENTED_BASE+2U*PAGE_SIZE,.len=2U*PAGE_SIZE};
+	for(size_t i=0;i<FRAGMENTED_SINGLES;i++)
+		parts[3+i]=(mm_page_hotplug_part){.phys=singles+i*2U*PAGE_SIZE,.len=PAGE_SIZE};
+	for(size_t i=0;i<count;i++)bytes+=parts[i].len;
+	check(mm_phy_release_reserved(FRAGMENTED_BASE,0x1000000U,"fdt-rsv-reg")==0,
+	      "release the fixture's room for the hotplug list");
+	check(mm_hotplug_add_parts(parts,count,NULL)==bytes,
+	      "a hotplug list longer than the physical map is added whole");
+	for(size_t i=0;i<count;i++)
+		if(mm_physical_managed(parts[i].phys,parts[i].len)&&kexec_physical_ram(parts[i].phys,parts[i].len))
+			managed++;
+	check(count>MEM_MAP_MAX&&managed==count,"every part reaches the allocator and a handoff");
+	check(!mm_physical_managed(singles+PAGE_SIZE,PAGE_SIZE),"the holes between the parts stay out");
+	check(mm_lookup_phy_map_item(&item,FRAGMENTED_BASE)&&item.type==MEM_HEAP&&
+	      item.base<=FRAGMENTED_BASE&&item.base+item.size>=FRAGMENTED_BASE+4U*PAGE_SIZE,
+	      "touching hotplug parts share one physical map entry");
+	check(!mm_get_phy_map_item(&item,MEM_AVAILABLE,0),"every boot RAM bank became heap");
+	for(unsigned i=0;i<8;i++)
+		if(!mm_add_phy_mem_simple("hotplug-test-window",MEM_MMIO,mmio+i*2U*PAGE_SIZE,PAGE_SIZE,MEM_FLAG_RW))
+			windows++;
+	check(windows==8,"device windows still register after the hotplug list");
+	free(parts);
+}
+
+/*
  * The reclaim keeps a pool claimed before it and gives back one nobody
  * claims; a claim coming after that (a module loaded late) is refused.
  */
@@ -494,6 +539,7 @@ static int reserved_selftest(void){
 	if(!r)boot_reservations();
 	if(!r)reusable_claims();
 	if(!r)reusable_release();
+	if(!r)fragmented_hotplug();
 	if(!r&&failed)r=EIO;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct reserved-memory fixture");

@@ -22,6 +22,14 @@ typedef union memory_map_flags memory_map_flags;
  * 2 MiB-granular ranges (about 190 KiB of static storage on 64-bit).
  */
 #define MEM_MAP_MAX 1024
+/*
+ * Entries a bulk RAM import leaves free for what registers after it: device
+ * windows probed later, reservations and the kernel. Measured on an SM8750
+ * tablet started by Android's kexec, whose 14k+ free-RAM fragments come as
+ * hotplug memory: 143 entries at the end of boot were not RAM (116 MMIO,
+ * 22 reserved, 5 kernel); a quarter of the map keeps that with room to spare.
+ */
+#define MM_PHY_MAP_POST_UEFI_FREE_SLOTS (MEM_MAP_MAX/4)
 
 #if defined(UINT32_MAX)&&!defined(_ASM_FILE)
 enum mem_type{
@@ -139,6 +147,8 @@ extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
 /* Changes with every addition, release or reset of the physical map. Read
  * under the map lock: it never predates an entry already in the map. */
 extern uint64_t mm_phy_map_generation(void);
+/* Entries the physical map can still take. */
+extern size_t mm_phy_map_room(void);
 /* True when only MMIO (or nothing) overlaps [base,base+size). The map and
  * *generation are read in one hold: the answer is exact for that generation. */
 extern bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation);
