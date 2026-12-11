@@ -143,6 +143,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	uint64_t expected=0;
 	kern_reboot_notify_data d;
 	bool panicking=kern_panic_in_progress();
+	bool inhibited=!panicking;
 	bool action=false;
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
 	if(mode!=REBOOT_REBOOT_COLD&&mode!=REBOOT_REBOOT_WARM&&
@@ -152,7 +153,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
 	if(mode==REBOOT_SUSPEND)__atomic_store_n(&reboot_suspend_error,0,__ATOMIC_RELEASE);
-	if(!panicking)suspend_inhibit();
+	if(inhibited)suspend_inhibit();
 	reboot_trace(mode==REBOOT_REBOOT_WARM?"warm reset begin":
 		mode==REBOOT_REBOOT_COLD?"cold reset begin":
 		mode==REBOOT_SUSPEND?"suspend begin":"shutdown begin",0,NULL);
@@ -172,7 +173,9 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 				case REBOOT_SUSPEND:
 					log_debug("Suspending...");
 				break;
-			default:RET(ENOTSUP);
+			default:
+				if(inhibited)suspend_allow();
+				RET(ENOTSUP);
 		}
 		reboot_trace("console flush begin",0,NULL);
 		log_flush_sync();
@@ -213,6 +216,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	if(!action){
 		if(mode==REBOOT_SUSPEND){
 			__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
+			if(inhibited)suspend_allow();
 			RET(ENOTSUP);
 		}
 		reboot_freeze_without_action();
@@ -221,6 +225,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		int suspend_error=__atomic_load_n(&reboot_suspend_error,__ATOMIC_ACQUIRE);
 		/* PSCI returns here after wake; keep the running system alive. */
 		__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
+		if(inhibited)suspend_allow();
 		RET(suspend_error);
 	}
 	kernel_running=false;
