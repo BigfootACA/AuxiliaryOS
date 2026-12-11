@@ -5050,7 +5050,7 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=opened;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(r==ELOOP,"loop Create refuses loop-on-loop recursion");
+	check(r==EBADF,"loop Create refuses loop-on-loop self-reference");
 	if(opened){
 		file_close(opened);
 		opened=NULL;

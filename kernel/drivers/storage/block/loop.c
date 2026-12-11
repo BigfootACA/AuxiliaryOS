@@ -19,8 +19,6 @@
 #include<sys/stat.h>
 #include"loop-private.h"
 
-/* ISO images use CD sectors so El Torito and UDF see their geometry. */
-#define LOOP_ISO_BLOCK 2048U
 #define LOOP_MIN_BLOCK 512U
 #define LOOP_MAX_BLOCK 4096U
 
@@ -224,9 +222,10 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	int r;
 	if(!loop||!fo||!result)return EINVAL;
 	if(action==LOOP_SET_FD){
-		if(value>INT_MAX)return EBADF;
-		if(!(backing=fd_get((int)value)))return EBADF;
-		config=(struct loop_config){.fd=(uint32_t)value};
+		uint32_t fd=(uint32_t)value;
+		if(fd>INT_MAX)return EBADF;
+		if(!(backing=fd_get((int)fd)))return EBADF;
+		config=(struct loop_config){.fd=fd};
 		memzero(&config.info,sizeof(config.info));
 		config.info.lo_flags=!(fo->flags&FILE_WRITE)?LO_FLAGS_READ_ONLY:0;
 		struct loop_device_config internal={
@@ -336,11 +335,6 @@ static const block_device_operations loop_ops={
 	.ioctl=loop_ioctl,
 };
 
-static bool iso_name(const char*path){
-	size_t length=strlen(path);
-	return length>4&&!strcasecmp(path+length-4,".iso");
-}
-
 static bool loop_block_valid(unsigned block){
 	return block>=LOOP_MIN_BLOCK&&block<=LOOP_MAX_BLOCK&&
 		!(block&(block-1));
@@ -353,18 +347,13 @@ static int loop_geometry(file*backing,const struct loop_device_config*config,
 	uint64_t bytes;
 	int r;
 	if((r=file_get_size(backing,&file_size)))return r;
-	if(!block)block=iso_name(backing->name)&&!(file_size%LOOP_ISO_BLOCK)?
-		LOOP_ISO_BLOCK:LOOP_MIN_BLOCK;
+	if(!block)block=LOOP_MIN_BLOCK;
 	if(!loop_block_valid(block))return EINVAL;
-	if(config->offset_bytes>file_size)return ERANGE;
-	if(config->offset_bytes%block)return EINVAL;
-	bytes=(uint64_t)file_size-config->offset_bytes;
+	bytes=config->offset_bytes>=file_size?0:
+		(uint64_t)file_size-config->offset_bytes;
 	if(config->size_limit_bytes){
-		if(config->size_limit_bytes%block)return EINVAL;
 		bytes=MIN(bytes,config->size_limit_bytes);
 	}
-	bytes-=bytes%block;
-	if(bytes<block)return EINVAL;
 	if(config->offset_bytes>INT64_MAX)return EOVERFLOW;
 	*block_out=block;
 	*bytes_out=bytes;
@@ -422,8 +411,6 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
-	if(config->backing->type==FILE_BLOCK&&
-	   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	mutex_lock_uninterruptible(&loop_lock);
 	free_index=loop_free_index_locked(true);
 	if(free_index<0){
@@ -448,9 +435,12 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
-	if(config->backing->type==FILE_BLOCK&&
-	   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	mutex_lock_uninterruptible(&loop_lock);
+	if(config->backing->type==FILE_BLOCK&&
+		blk_file_disk(config->backing)==&loops[index].disk){
+		mutex_unlock(&loop_lock);
+		return EBADF;
+	}
 	if(!loops[index].registered&&(r=loop_register_locked(loops+index))){
 		mutex_unlock(&loop_lock);
 		return r;
@@ -465,6 +455,7 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 }
 
 static int loop_detach_locked(loop_device*loop){
+	int partition_error=0;
 	if(!loop||!loop->used)return ENODEV;
 	spinlock_lock(&loop->disk.lifetime_lock);
 	if(loop->disk.openers||loop->disk.in_flight){
@@ -473,12 +464,25 @@ static int loop_detach_locked(loop_device*loop){
 	}
 	spinlock_unlock(&loop->disk.lifetime_lock);
 	if(blk_claimed(&loop->disk))return EBUSY;
+	/* Mark rundown before dropping loop_lock.  Partition removal takes the
+	 * partition lock and its I/O path takes loop_lock, so holding both here
+	 * would invert the rescan lock order. */
+	loop->rundown=true;
+	mutex_unlock(&loop_lock);
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*part=loop->disk.partitions[i];
 		if(!part)continue;
-		if(del_disk(part))return EBUSY;
+		if(del_disk(part)){
+			partition_error=EBUSY;
+			break;
+		}
 		loop->disk.partitions[i]=NULL;
 		free(part);
+	}
+	mutex_lock(&loop_lock);
+	if(partition_error){
+		loop->rundown=false;
+		return partition_error;
 	}
 	file_unref(loop->backing);
 	loop->backing=NULL;
@@ -487,9 +491,15 @@ static int loop_detach_locked(loop_device*loop){
 	loop->autoclear=false;
 	loop->partscan=false;
 	loop->direct_io=false;
+	loop->offset=0;
+	loop->bytes=0;
+	loop->size_limit=0;
+	loop->block=BLOCK_SECTOR_SIZE;
 	memset(loop->file_name,0,sizeof(loop->file_name));
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=0;
+	loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
 	loop->disk.read_only=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
