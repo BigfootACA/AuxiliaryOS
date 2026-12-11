@@ -247,6 +247,15 @@ bool mm_unusable_same_range(uintn_t a,uintn_t b){
 	return r&&r==range_of(b>>PAGE_SIZE_BITS);
 }
 
+bool mm_range_marked(uintn_t base,size_t len){
+	uintn_t at=round_down(base,PAGE_SIZE);
+	if(!unusable_bits||!len)return false;
+	if(len>UINTN_MAX-base)return true;
+	uintn_t end=round_up(base+len,PAGE_SIZE);
+	size_t run=mm_unmarked_next(&at,end);
+	return at!=round_down(base,PAGE_SIZE)||run<end-at;
+}
+
 bool mm_range_has_unusable(uintn_t base,size_t len){
 	uintn_t at=base;
 	if(unusable_refused)return len!=0;

@@ -121,10 +121,9 @@ mair_data arm64_mmu_setup_mair(void){
 	return mair;
 }
 
-void mm_mmu_update(memory_map*item){
+static void mmu_update_part(memory_map*item){
 	int r;
 	uintn_t virt;
-	if(unlikely(!item))return;
 	if(item->flags.bits.nomap){
 		virt=mm_phys_to_virt(item->base);
 		size_t size=virt==UINTN_MAX?0:MIN(item->size,VIRT_MEMORY_SIZE-item->base);
@@ -146,6 +145,31 @@ void mm_mmu_update(memory_map*item){
 	);
 }
 
+/*
+ * A kexec handover's unusable pages are never mapped: memory lent to another
+ * VM faults even on a speculative fill. RAM entries map their usable runs;
+ * any other entry (a reserved or reusable node inside the old system's RAM,
+ * or one added later, say a write-combine framebuffer) skips marked pages.
+ * The pool keeps an L3 table for every 2 MiB of RAM, so page-sized runs fit.
+ * No-map entries are only unmapped, whole.
+ */
+void mm_mmu_update(memory_map*item){
+	if(unlikely(!item))return;
+	if(item->flags.bits.nomap||!mm_unusable_active()){
+		mmu_update_part(item);
+		return;
+	}
+	bool ram=item->type==MEM_AVAILABLE||item->type==MEM_HEAP;
+	uintn_t at=item->base,end=item->base+item->size;
+	size_t run;
+	for(;(run=ram?mm_usable_next(&at,end):mm_unmarked_next(&at,end));at+=run){
+		memory_map part=*item;
+		part.base=at;
+		part.size=run;
+		mmu_update_part(&part);
+	}
+}
+
 void mm_mmu_init(void){
 	char buff[32];
 	size_t id,cnt=0;
@@ -156,24 +180,7 @@ void mm_mmu_init(void){
 		bits,readable_int(buff,1ULL<<bits)
 	);
 	for(id=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,id);id++){
-		/*
-		 * A kexec handover's unusable pages are never mapped: memory lent
-		 * to another VM faults even on a speculative fill. The pool keeps
-		 * an L3 table for every 2 MiB of RAM, so page-sized runs fit. RAM
-		 * entries map their usable runs; any other entry (a reserved or
-		 * reusable node inside the old system's RAM) skips marked pages.
-		 */
-		if(mm_unusable_active()){
-			bool ram=item.type==MEM_AVAILABLE||item.type==MEM_HEAP;
-			uintn_t at=item.base,end=item.base+item.size;
-			size_t run;
-			for(;(run=ram?mm_usable_next(&at,end):mm_unmarked_next(&at,end));at+=run){
-				memory_map part=item;
-				part.base=at;
-				part.size=run;
-				mm_mmu_update(&part);
-			}
-		}else mm_mmu_update(&item);
+		mm_mmu_update(&item);
 		cnt++;
 	}
 	PANIC_IF((cnt<=0),"No any MMU entry updated");

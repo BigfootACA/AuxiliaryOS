@@ -74,6 +74,14 @@ extern bool mm_unusable_same_range(uintn_t a,uintn_t b);
 /* Whether [base, base+len) holds any page AuxOS must leave alone. */
 extern bool mm_range_has_unusable(uintn_t base,size_t len);
 
+/*
+ * Whether [base, base+len) holds a page the bitmap marks: inside one of its
+ * ranges and kept by the old system. Unlike mm_range_has_unusable(), a page
+ * outside every range (MMIO, firmware, the bitmap's absence) is not marked.
+ * No kernel mapping may cover a marked page (see mm_map_virt_to_phy()).
+ */
+extern bool mm_range_marked(uintn_t base,size_t len);
+
 /* Bytes the bitmap marks inside the RAM it covers (for the boot report). */
 extern uint64_t mm_unusable_bytes(void);
 

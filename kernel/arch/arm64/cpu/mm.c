@@ -19,6 +19,7 @@
 #include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<mmu.h>
@@ -172,6 +173,19 @@ int mm_map_virt_to_phy(
 	virt_addr_desc va={.address=virt};
 	mmu_table*tbl=va.ttbr_sel?arm64_mmu_kernel_root():arm_get_mmu_table_el1(0);
 	if(unlikely(!tbl))RET(ERANGE);
+	/*
+	 * Every kernel mapping of a physical range ends here. A kexec
+	 * handover's marked pages belong to the old system: no mapping may
+	 * cover one, as Linux keeps ioremap()/memremap() off RAM and memblock
+	 * nomap memory out of the linear map. The physical map's own linear
+	 * map (mm_mmu_update()) maps only the unmarked runs of an entry; any
+	 * other request that covers a marked page is refused whole, so no
+	 * mapping ever has a hole and unmapping stays strict.
+	 */
+	if(mm_range_marked(phys,len)){
+		log_warn("not mapping 0x%"FMT_HN"+0x%zx: it holds memory the old system kept",phys,len);
+		RET(EACCES);
+	}
 	return mmu_map_virt_to_phy(tbl,virt,phys,len,type,flags);
 }
 

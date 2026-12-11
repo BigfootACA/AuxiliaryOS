@@ -3,6 +3,8 @@
 #include "mm-selftest-private.h"
 #include<crc.h>
 #include<kernel/mm/unusable.h>
+#include<kernel/core/driver.h>
+#include<kernel/mm/fault.h>
 
 static void put_be32(uint8_t*p,uint32_t v){
 	p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v;
@@ -164,6 +166,92 @@ static void unusable_chunk_runs(void){
 	free(buf);
 }
 
+/*
+ * A write-combine device window (a framebuffer) added late over a reserved
+ * entry: device_mem_add() maps it through mm_map_kernel_phy_mem(), which
+ * must leave the marked page in the middle unmapped and map its neighbours.
+ */
+static const driver unusable_wc_driver={.id="unusable-wc",.features={.write_combine=true}};
+
+static void unusable_device_window(void){
+	memory_map item;
+	uintn_t phys=0;
+	for(size_t i=0;!phys&&mm_get_phy_map_item(&item,MEM_RESERVED,i);i++){
+		if(item.flags.bits.nomap)continue;
+		for(uintn_t at=item.base+PAGE_SIZE;at+2*PAGE_SIZE<=item.base+item.size;at+=PAGE_SIZE)
+			if(mm_page_unusable(at>>PAGE_SIZE_BITS)&&
+				!mm_page_unusable((at>>PAGE_SIZE_BITS)-1)&&!mm_page_unusable((at>>PAGE_SIZE_BITS)+1)){
+				phys=at;
+				break;
+			}
+	}
+	if(!phys){
+		check(false,"handover: a reserved entry holds a marked page between usable ones");
+		return;
+	}
+	device*dev=zalloc(sizeof(*dev));
+	if(!dev){
+		check(false,"handover: allocate the device window fixture");
+		return;
+	}
+	strncpy(dev->id,"unusable-wc",sizeof(dev->id)-1);
+	dev->driver=&unusable_wc_driver;
+	spinlock_init(&dev->lock);
+	memory_map_flags rw={.num=MEM_FLAG_RW};
+	/* a request that covers a marked page is refused whole: nothing of it is mapped */
+	device_mem*mem=device_mem_add(dev,phys-PAGE_SIZE,3*PAGE_SIZE);
+	check(!mem&&mm_virt_to_phys(mm_phys_to_virt(phys))!=phys,
+		"handover: a late device window over a marked page is refused");
+	if(mem)(void)device_mem_remove(dev,mem->base);
+	free(dev);
+	void*alias=vmap_phys(phys-PAGE_SIZE,3*PAGE_SIZE,MEM_RESERVED,rw);
+	if(alias)vfree(alias);
+	check(!alias,"handover: a vmap alias over a marked page is refused");
+	void*marked=vmap_phys(phys,PAGE_SIZE,MEM_RESERVED,rw);
+	if(marked)vfree(marked);
+	check(!marked,"handover: a range of marked pages only is not mapped at all");
+	/* unmarked neighbours still map, and unmapping one twice is an error */
+	void*plain=vmap_phys(phys-PAGE_SIZE,PAGE_SIZE,MEM_RESERVED,rw);
+	int first=plain?mm_unmap_virt((uintn_t)plain,PAGE_SIZE):EINVAL;
+	int second=plain?mm_unmap_virt((uintn_t)plain,PAGE_SIZE):EINVAL;
+	if(plain&&!mm_map_virt_to_phy((uintn_t)plain,phys-PAGE_SIZE,PAGE_SIZE,MEM_RESERVED,rw))vfree(plain);
+	check(plain&&!first&&second==EFAULT,"handover: unmapping an unmarked page twice still reports EFAULT");
+}
+
+/*
+ * Device memory outside every range of the bitmap is not marked: it maps as
+ * before, and a hole in it or an unmap past its end stays an error.
+ */
+static void unusable_mmio_holes(void){
+	memory_map_flags rw={.num=MEM_FLAG_RW};
+	memory_map item;
+	uintn_t mmio=0;
+	/* the first MMIO entry with three pages, outside the RAM ranges by construction */
+	for(size_t i=0;!mmio&&mm_get_phy_map_item(&item,MEM_MMIO,i);i++)
+		if(item.size>=3*PAGE_SIZE&&!(item.base%PAGE_SIZE)&&!mm_range_marked(item.base,3*PAGE_SIZE))mmio=item.base;
+	if(!mmio){
+		check(false,"handover: find an MMIO window of three pages");
+		return;
+	}
+	uint8_t*window=vmap_phys(mmio,3*PAGE_SIZE,MEM_MMIO,rw);
+	if(!window){
+		check(false,"handover: map an MMIO window outside the bitmap");
+		return;
+	}
+	int middle=mm_unmap_virt((uintn_t)window+PAGE_SIZE,PAGE_SIZE);
+	int whole=mm_unmap_virt((uintn_t)window,3*PAGE_SIZE);
+	check(!middle&&whole==EFAULT,"handover: a hole in an MMIO mapping outside the bitmap reports EFAULT");
+	/* the strict unmap took the first page and stopped at the hole: put both back, then free */
+	int restored=mm_map_virt_to_phy((uintn_t)window,mmio,2*PAGE_SIZE,MEM_MMIO,rw);
+	if(!restored)vfree(window);
+	uint8_t*one=vmap_phys(mmio,PAGE_SIZE,MEM_MMIO,rw);
+	int overrun=one?mm_unmap_virt((uintn_t)one,2*PAGE_SIZE):EINVAL;
+	if(one&&!mm_map_virt_to_phy((uintn_t)one,mmio,PAGE_SIZE,MEM_MMIO,rw))vfree(one);
+	check(!restored&&one&&overrun==EFAULT,"handover: an unmap past a mapping into its guard page reports EFAULT");
+	check(!mm_range_marked(mmio,3*PAGE_SIZE)&&!mm_range_marked(0,PAGE_SIZE),
+		"handover: pages outside every range of the bitmap are not marked");
+}
+
 /* A boot that is no kexec handover filters nothing. */
 static void unusable_absent(void){
 	memory_map item;
@@ -213,6 +301,26 @@ static void unusable_honoured(void){
 	}
 	log_info("unusable bitmap in force: %"FMT_S" marked pages in the RAM banks and %"FMT_S" in other entries, "
 		"%"FMT_S" mapped, %"FMT_S" managed",marked,other,mapped,managed);
+	/* an entry added late (a framebuffer, a reservation) goes through mm_mmu_update() too */
+	uintn_t late=0;
+	for(size_t i=0;!late&&mm_get_phy_map_item(&item,MEM_HEAP,i);i++)
+		for(uintn_t pfn=item.base>>PAGE_SIZE_BITS;pfn<(item.base+item.size)>>PAGE_SIZE_BITS;pfn++)
+			if(mm_page_unusable(pfn)){late=pfn<<PAGE_SIZE_BITS;break;}
+	if(late){
+		memory_map entry={.base=late,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags={.num=MEM_FLAG_RW}};
+		mm_mmu_update(&entry);
+		check(mm_virt_to_phys(mm_phys_to_virt(late))!=late,"handover: a late map update leaves a marked page unmapped");
+#if defined(__aarch64__)
+		/* the identity root (TTBR0) is split too, and its unmarked neighbours stay mapped */
+		mmu_table*linear=(mmu_table*)mm_phys_to_virt((uintn_t)mmu_linear_table);
+		bool lo=!mm_page_unusable((late>>PAGE_SIZE_BITS)-1),hi=!mm_page_unusable((late>>PAGE_SIZE_BITS)+1);
+		check(!mmu_lookup_map_in(linear,late,NULL),"handover: a late map update leaves a marked page out of the identity root");
+		check((!lo||mmu_lookup_map_in(linear,late-PAGE_SIZE,NULL))&&(!hi||mmu_lookup_map_in(linear,late+PAGE_SIZE,NULL)),
+			"handover: a late map update keeps the unmarked neighbours in the identity root");
+#endif
+	}
+	unusable_device_window();
+	unusable_mmio_holes();
 	check(marked>0,"handover: the bitmap marks pages in the RAM banks");
 	check(!mapped,"handover: no marked page is mapped, in RAM or in a reserved entry");
 	check(!managed,"handover: no marked page is in the allocator");
