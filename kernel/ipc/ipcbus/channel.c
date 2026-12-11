@@ -29,6 +29,10 @@ unsigned ipcbus_alive_subs;
 static uint64_t read_guard_sequence;
 
 static bool sub_may_read(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_cred*cred){
+	if(perm&&perm->publication&&sub->conn->kernel){
+		if(perm->owner_bus&&sub->conn->id!=perm->owner_bus)return false;
+		cred=NULL;
+	}
 	return (!perm||!perm->read_guard||sub->read_guard==perm->read_guard)&&
 		ipcbus_perm_allows_locked(perm,cred,PERM_READ);
 }
@@ -272,7 +276,7 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 		for(list*l=e->subs.head;l;l=list_next(l)){
 			sub=container_of(l,ipcbus_sub,enode);
 			if(ipcbus_entry_visible(e,&sub->read_ctx)&&
-			   ipcbus_perm_allows_locked(perm,sub->conn->kernel?NULL:&sub->cred,PERM_READ))
+			   sub_may_read(sub,perm,&sub->cred))
 				sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 		}
 	}else ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
@@ -280,7 +284,7 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 	spinlock_lock(&ipcbus_prefix_lock);
 	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
 		if(ipcbus_entry_visible(e,&sub->read_ctx)&&(!perm||!perm->publication||
-		   ipcbus_perm_allows_locked(perm,sub->conn->kernel?NULL:&sub->cred,PERM_READ)))
+		   sub_may_read(sub,perm,&sub->cred)))
 			name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
@@ -774,10 +778,10 @@ static void target_msg(const ipcbus_msg*msg,const send_target*t,const ipcbus_ent
 static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,const ipcbus_msg*msg){
 	if(perm&&perm->read_caps)return false;
 	if(msg->access_check&&msg->access_check(&sub->read_ctx))return false;
-	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e)&&
+	if(sub->mode==IPCBUS_SUB_MONITOR)return (!perm||!perm->publication)&&under(sub,e)&&
 		ipcbus_entry_visible(e,&sub->read_ctx)&&ipcbus_policy_may_see(e,cred);
 	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
-	return (!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,cred,PERM_READ);
+	return (!msg->to||sub->conn->id==msg->to)&&sub_may_read(sub,perm,cred);
 }
 
 static void lose_one_locked(ipcbus_sub*sub){

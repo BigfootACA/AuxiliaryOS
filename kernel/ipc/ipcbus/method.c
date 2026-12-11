@@ -195,7 +195,7 @@ int ipcbus_kpublication_method(ipcbus_kpublication*pub,const char*path,const cha
 	int error=ipcbus_check_names(path,name);
 	if(error)return error;
 	mutex_lock_uninterruptible(&ipcbus_publication_lock);
-	error=method_create(NULL,NULL,path,name,0,0,0555,bus,NULL,pub,fn,priv,out);
+	error=method_create(NULL,NULL,path,name,0,IPCBUS_REG_SECRET,0555,bus,NULL,pub,fn,priv,out);
 	if(!error)ipcbus_kpublication_add(pub,(*out)->entry);
 	mutex_unlock(&ipcbus_publication_lock);
 	return error;
