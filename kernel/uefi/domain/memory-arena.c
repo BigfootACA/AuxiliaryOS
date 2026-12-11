@@ -241,6 +241,8 @@ static bool claim_block(
 	for(size_t i=0;i<count;i++){
 		efi_arena_view made;
 		efi_status status;
+		uintn_t physical = mm_pinned_phys(slot[i]);
+		size_t pages = mm_pinned_size(slot[i]) / PAGE_SIZE;
 		if(efi_arena_adopt_fail_at&&++seen==efi_arena_adopt_fail_at){
 			/* Test knob: as if this run's arena could not be allocated. */
 			mm_pinned_unref(slot[i]);
@@ -248,6 +250,9 @@ static bool claim_block(
 			status=EFI_OUT_OF_RESOURCES;
 		}else status=adopt_range(domain,slot[i],i==target?pages:0,prot,maximum,true,&made);
 		if(status!=EFI_SUCCESS){
+			claim_range_report(
+				EFI_ARENA_CLAIM_RANGE_RETURNED, physical, pages
+			);
 			unclaim(domain,slot,kind,count,i);
 			return false;
 		}

@@ -17,6 +17,7 @@
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/task/task-api.h>
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/firmware/efi-memory-attribute.h>
@@ -152,6 +153,8 @@ static struct{
 	uintn_t block;
 	uint8_t taken[BLOCK/PAGE_SIZE];
 	uint8_t returned[BLOCK/PAGE_SIZE];
+	uintn_t request;
+	size_t request_pages;
 	size_t pages;
 	bool invalid;
 } claim_ranges;
@@ -191,9 +194,22 @@ static bool claim_ranges_exact(void)
 {
 	if (claim_ranges.invalid || !claim_ranges.pages)
 		return false;
-	for (size_t i = 0; i < BLOCK / PAGE_SIZE; i++)
+	for (size_t i = 0; i < BLOCK / PAGE_SIZE; i++) {
 		if (claim_ranges.taken[i] != (claim_ranges.returned[i] == 1))
 			return false;
+		if (claim_ranges.taken[i]) {
+			uintn_t physical = claim_ranges.block + i * PAGE_SIZE;
+			bool request = physical >= claim_ranges.request &&
+				physical - claim_ranges.request <
+					claim_ranges.request_pages * PAGE_SIZE;
+			mm_physical_use use = MM_PHYSICAL_UNMANAGED;
+
+			if (!request)
+				mm_inventory_page_uses(physical, &use, 1);
+			if (!request && use != MM_PHYSICAL_FREE)
+				return false;
+		}
+	}
 	return true;
 }
 
@@ -246,6 +262,8 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 	request=block+100*PAGE_SIZE;
 	memzero(&claim_ranges, sizeof(claim_ranges));
 	claim_ranges.block = block;
+	claim_ranges.request = request;
+	claim_ranges.request_pages = 4;
 	efi_arena_claim_range_hook = claim_range_hook;
 	efi_arena_claim_double_return = efi_map_loader_double_return ? 1 : 0;
 	adopt_probe.probe=NULL;
@@ -321,6 +339,8 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	request=block+100*PAGE_SIZE;
 	memzero(&claim_ranges, sizeof(claim_ranges));
 	claim_ranges.block = block;
+	claim_ranges.request = request;
+	claim_ranges.request_pages = 4;
 	efi_arena_claim_range_hook = claim_range_hook;
 	efi_arena_claim_double_return = efi_map_loader_double_return ? 1 : 0;
 	efi_arena_claim_faults=1;
