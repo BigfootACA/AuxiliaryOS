@@ -80,6 +80,7 @@ typedef struct hdmirx_timing{
 	uint32_t vfrontporch,vsync,vbackporch;
 	uint64_t pixelclock_hz;
 }hdmirx_timing;
+typedef struct hdmirx_media_session hdmirx_media_session;
 
 typedef enum hdmirx_store_format{
 	HDMIRX_STORE_RGB888=0,
@@ -167,6 +168,7 @@ struct snps_hdmirx{
 	uint64_t stream_generation;
 	media_session*stream_owner;
 	media_session*media_session;
+	hdmirx_media_session*media_state;
 	media_device*media;
 };
 
@@ -218,5 +220,8 @@ extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
 extern int hdmirx_media_register(snps_hdmirx*rx);
 extern void hdmirx_media_unregister(snps_hdmirx*rx);
 extern void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected);
+#ifdef CONFIG_SELFTEST
+extern void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data);
+#endif
 
 #endif

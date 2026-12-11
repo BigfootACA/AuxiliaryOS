@@ -7,13 +7,24 @@
  * event delivery never inverts this order.
  */
 
-typedef struct hdmirx_media_session{
+struct hdmirx_media_session{
 	bool configured;
 	uint32_t width,height;
 	unsigned format;
 	uint64_t sequence,generation;
-	bool dma_error_reported;
-}hdmirx_media_session;
+	bool dma_error_reported,closing;
+	unsigned refs;
+};
+
+#ifdef CONFIG_SELFTEST
+static void(*hdmirx_signal_test_hook)(void*);
+static void*hdmirx_signal_test_data;
+
+void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data){
+	hdmirx_signal_test_hook=hook;
+	hdmirx_signal_test_data=data;
+}
+#endif
 
 static const char*const hdmirx_profiles[]={"hdmi",NULL};
 static const char*const hdmirx_coded[]={"raw",NULL};
@@ -125,16 +136,19 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 		mutex_unlock(&rx->control_lock);
 		if(r)return r;
 	}
-	state->configured=true;
-	state->width=timing.width;
-	state->height=timing.height;
-	state->format=format;
+	mutex_lock_uninterruptible(&rx->control_lock);
 	flags=spinlock_lock_irqsave(&rx->state_lock);
 	state->sequence=rx->sequence;
 	state->generation=rx->stream_generation;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
-	mutex_lock_uninterruptible(&rx->control_lock);
+	state->configured=true;
+	state->width=timing.width;
+	state->height=timing.height;
+	state->format=format;
 	rx->media_session=session;
+	rx->media_state=state;
+	state->closing=false;
+	state->dma_error_reported=false;
 	mutex_unlock(&rx->control_lock);
 	(void)depth;
 	(void)interlaced;
@@ -259,11 +273,16 @@ static void hdmirx_media_close(media_session*session){
 	if(rx->stream_owner==session)rx->stream_owner=NULL;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(rx->media_session==session)rx->media_session=NULL;
+	if(rx->media_state==state)rx->media_state=NULL;
 	if(state){
+		state->closing=true;
 		media_session_set_priv(session,NULL);
-		free(state);
 	}
 	mutex_unlock(&rx->control_lock);
+	if(state){
+		while(__atomic_load_n(&state->refs,__ATOMIC_ACQUIRE))task_msleep(1);
+		free(state);
+	}
 }
 
 static const media_device_ops hdmirx_media_ops={
@@ -294,6 +313,7 @@ void hdmirx_media_unregister(snps_hdmirx*rx){
 
 void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	media_session*session;
+	hdmirx_media_session*state_ref=NULL;
 	hdmirx_media_session snapshot={0};
 	bool dma_error=false,report_error=false;
 	if(!rx)return;
@@ -301,18 +321,26 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	session=rx->media_session;
 	if(session){
 		media_session_get(session);
-		hdmirx_media_session*state=media_session_priv(session);
-		if(state)snapshot=*state;
+		hdmirx_media_session*state=rx->media_state;
+		if(state&&!state->closing){
+			state_ref=state;
+			__atomic_add_fetch(&state->refs,1,__ATOMIC_ACQUIRE);
+			snapshot=*state;
+		}else state=NULL;
 		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 		dma_error=rx->dma_error_latched;
 		if(dma_error&&state&&!state->dma_error_reported){
 			state->dma_error_reported=true;
 			report_error=true;
 		}
+#ifdef CONFIG_SELFTEST
+		if(hdmirx_signal_test_hook)
+			hdmirx_signal_test_hook(hdmirx_signal_test_data);
+#endif
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	}
 	mutex_unlock(&rx->control_lock);
-	if(session){
+	if(session&&state_ref){
 		if(report_error){
 			media_session_fail(session,EIO);
 		}else if(!connected)media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
@@ -325,6 +353,7 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 			if(changed)media_session_source_change(session,width,height,1);
 			else media_session_event(session,MEDIA_EVENT_SOURCE_CHANGE,0);
 		}
+		__atomic_sub_fetch(&state_ref->refs,1,__ATOMIC_RELEASE);
 		media_session_put(session);
-	}
+	}else if(session)media_session_put(session);
 }
