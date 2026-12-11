@@ -647,8 +647,8 @@ static size_t resolver_test_conf_servers(
 }
 
 static void test_dns_resolv_conf_only(void){
-	char text[8192],private_dns[8192];
-	struct sockaddr_storage expected[RESOLV_MAX_NAMESERVERS],actual[RESOLV_MAX_NAMESERVERS];
+	static char text[8192],private_dns[8192];
+	static struct sockaddr_storage expected[RESOLV_MAX_NAMESERVERS],actual[RESOLV_MAX_NAMESERVERS];
 	size_t expected_count;
 	int actual_count;
 	ssize_t length=read_test_path("/etc/resolv.conf",text,sizeof(text));
