@@ -283,12 +283,20 @@ found at the jump:
   CRC-32 over header, table and bits, then per range base and bit count,
   then the bits; a set bit is unusable, and a /memory page outside the
   ranges is unusable too. `jump()` cleans the staged page to PoC.
-- AuxOS reads it before its first early reservation. With the marker, a
+- AuxOS reads it before anything maps or reserves RAM, a firmware RAM
+  source included (the Qualcomm native one never runs after a handover:
+  the firmware's boot tables describe a past boot). With the marker, a
   missing or invalid bitmap stops the boot. Early reservations, the boot
-  page-table pool, dynamic /reserved-memory, the linear map, the page
-  allocator, reusable pools and AuxOS's own kexec placement all skip the
-  unusable pages; they are never mapped, since memory lent to another VM
-  faults even on a speculative fill.
+  page-table pool, dynamic /reserved-memory, the linear map (reserved and
+  reusable entries too), the page allocator, reusable pools and AuxOS's
+  own kexec placement all skip the unusable pages; they are never mapped,
+  since memory lent to another VM faults even on a speculative fill.
+- When no run holds the boot page tables or the page array, each takes one
+  stretch of a RAM bank, unusable pages and all, as a single physical map
+  entry, and fills its usable runs: a table per page, and the page array
+  in chunks of 256 descriptors (35 KiB, which fits between pages kept one
+  per 64 KiB). `utils/kexec-unusable-fixture.py` boots such a handover in
+  QEMU (run-tests group `kexec-unusable`).
 - PCI DMA stops at the shutdown, as on a kexec. `pci_device_shutdown()`
   clears bus mastering only under `kexec_in_progress`, which a GKI without
   kexec never sets. So a PCIe WLAN card kept writing received packets into

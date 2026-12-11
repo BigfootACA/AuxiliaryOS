@@ -159,12 +159,15 @@ void mm_mmu_init(void){
 		/*
 		 * A kexec handover's unusable pages are never mapped: memory lent
 		 * to another VM faults even on a speculative fill. The pool keeps
-		 * an L3 table for every 2 MiB of RAM, so page-sized runs fit.
+		 * an L3 table for every 2 MiB of RAM, so page-sized runs fit. RAM
+		 * entries map their usable runs; any other entry (a reserved or
+		 * reusable node inside the old system's RAM) skips marked pages.
 		 */
-		if((item.type==MEM_AVAILABLE||item.type==MEM_HEAP)&&mm_unusable_active()){
+		if(mm_unusable_active()){
+			bool ram=item.type==MEM_AVAILABLE||item.type==MEM_HEAP;
 			uintn_t at=item.base,end=item.base+item.size;
 			size_t run;
-			for(;(run=mm_usable_next(&at,end));at+=run){
+			for(;(run=ram?mm_usable_next(&at,end):mm_unmarked_next(&at,end));at+=run){
 				memory_map part=item;
 				part.base=at;
 				part.size=run;

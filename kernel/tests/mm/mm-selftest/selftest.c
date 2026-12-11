@@ -23,6 +23,17 @@ static int mm_self_test(void){
 		log_info("memory management fault sleep self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
 		return failed?EIO:0;
 	}
+	/*
+	 * A kexec handover fragmented page by page (run-tests kexec-unusable):
+	 * the bitmap's checks alone, since no run there holds the larger
+	 * blocks the rest of the suite allocates.
+	 */
+	if(cmdline_lookup("mm_handover_only")>=0){
+		test_phy_map();
+		test_unusable();
+		log_info("kexec handover self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
+		return failed?EIO:0;
+	}
 	if(cmdline_lookup("mm_page_poison_only")>=0){
 		test_pages();
 		log_info("page poison isolation self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);

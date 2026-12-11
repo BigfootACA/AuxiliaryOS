@@ -111,6 +111,16 @@ static void unusable_queries(void){
 	check(mm_range_has_unusable(PG(FIX_BASE0,1),2*PAGE_SIZE)&&!mm_range_has_unusable(PG(FIX_BASE0,2),2*PAGE_SIZE),
 		"unusable bitmap: a range is refused only when it holds an unusable page");
 	check(mm_unusable_bytes()==14*PAGE_SIZE,"unusable bitmap: it counts the pages it marks");
+	at=PG(FIX_BASE0,-4);
+	run=mm_unmarked_next(&at,PG(FIX_BASE0,20));
+	check(at==PG(FIX_BASE0,-4)&&run==4*PAGE_SIZE,"unusable bitmap: for other entries a page outside every range is not marked");
+	at=PG(FIX_BASE0,12);
+	run=mm_unmarked_next(&at,PG(FIX_BASE1,16));
+	check(at==PG(FIX_BASE0,12)&&run==FIX_BASE1-PG(FIX_BASE0,12),
+		"unusable bitmap: an unmarked run goes on across the gap between ranges");
+	at=FIX_BASE1;
+	run=mm_unmarked_next(&at,PG(FIX_BASE1,16));
+	check(at==PG(FIX_BASE1,4)&&run==12*PAGE_SIZE,"unusable bitmap: an unmarked run starts after the marked pages");
 	mm_unusable_test_set(NULL,0);
 }
 
@@ -129,23 +139,42 @@ static void unusable_absent(void){
 }
 
 /* A kexec handover boot: no marked page of a bank is mapped or in the allocator. */
+/* Whether pfn lies inside one of the bitmap's ranges and its bit is set. */
+static bool unusable_marked(uintn_t pfn){
+	uintn_t at=pfn<<PAGE_SIZE_BITS;
+	return mm_unmarked_next(&at,at+PAGE_SIZE)==0;
+}
+
 static void unusable_honoured(void){
 	memory_map item;
-	size_t marked=0,mapped=0,managed=0;
+	size_t marked=0,mapped=0,managed=0,other=0;
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_HEAP,i);i++){
 		for(uintn_t pfn=item.base>>PAGE_SIZE_BITS;pfn<(item.base+item.size)>>PAGE_SIZE_BITS;pfn++){
 			uintn_t phys=pfn<<PAGE_SIZE_BITS;
 			page*p;
 			if(!mm_page_unusable(pfn))continue;
 			marked++;
-			if(mm_virt_to_phys(mm_phys_to_virt(phys))==phys)mapped++;
+			if(mm_virt_to_phys(mm_phys_to_virt(phys))==phys&&mapped++<4)
+				log_warn("marked page 0x%"FMT_HN" is mapped (RAM bank)",phys);
 			if((p=pfn_to_page(pfn))&&(p->properties&PAGE_PROP_MANAGED))managed++;
 		}
 	}
-	log_info("unusable bitmap in force: %"FMT_S" marked pages in the RAM banks, %"FMT_S" mapped, %"FMT_S" managed",
-		marked,mapped,managed);
+	/* reserved, reusable and kernel entries inside the old system's RAM too */
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++){
+		if(item.type==MEM_HEAP||item.type==MEM_AVAILABLE||item.type==MEM_MMIO)continue;
+		for(uintn_t pfn=item.base>>PAGE_SIZE_BITS;pfn<(item.base+item.size)>>PAGE_SIZE_BITS;pfn++){
+			uintn_t phys=pfn<<PAGE_SIZE_BITS;
+			if(!unusable_marked(pfn))continue;
+			other++;
+			if(mm_virt_to_phys(mm_phys_to_virt(phys))==phys&&mapped++<4)
+				log_warn("marked page 0x%"FMT_HN" is mapped (entry type %d at 0x%"FMT_HN")",
+					phys,(int)item.type,item.base);
+		}
+	}
+	log_info("unusable bitmap in force: %"FMT_S" marked pages in the RAM banks and %"FMT_S" in other entries, "
+		"%"FMT_S" mapped, %"FMT_S" managed",marked,other,mapped,managed);
 	check(marked>0,"handover: the bitmap marks pages in the RAM banks");
-	check(!mapped,"handover: no marked page is mapped");
+	check(!mapped,"handover: no marked page is mapped, in RAM or in a reserved entry");
 	check(!managed,"handover: no marked page is in the allocator");
 }
 

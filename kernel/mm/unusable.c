@@ -198,6 +198,48 @@ size_t mm_usable_next(uintn_t*base,uintn_t end){
 	return 0;
 }
 
+size_t mm_unmarked_next(uintn_t*base,uintn_t end){
+	uintn_t pfn,end_pfn,start;
+	if(!base||*base>=end)return 0;
+	if(!unusable_bits)return end-*base;
+	pfn=round_up(*base,PAGE_SIZE)>>PAGE_SIZE_BITS;
+	end_pfn=end>>PAGE_SIZE_BITS;
+	/* the first page no bit marks */
+	for(;;){
+		if(pfn>=end_pfn){
+			*base=end;
+			return 0;
+		}
+		const unusable_range*r=range_of(pfn);
+		if(!r)break;
+		pfn=scan_to(r,pfn,end_pfn,false);
+		if(pfn<MIN(end_pfn,r->end_pfn))break;
+	}
+	/* and on to the next marked page */
+	start=pfn;
+	while(pfn<end_pfn){
+		const unusable_range*r=range_of(pfn);
+		if(!r){
+			uintn_t next=end_pfn;
+			for(unsigned i=0;i<unusable_count;i++)
+				if(unusable_ranges[i].start_pfn>pfn){
+					next=MIN(next,unusable_ranges[i].start_pfn);
+					break;
+				}
+			pfn=next;
+			continue;
+		}
+		uintn_t stop=scan_to(r,pfn,end_pfn,true);
+		if(stop<MIN(end_pfn,r->end_pfn)){
+			pfn=stop;
+			break;
+		}
+		pfn=MIN(end_pfn,r->end_pfn);
+	}
+	*base=start<<PAGE_SIZE_BITS;
+	return (size_t)(pfn-start)<<PAGE_SIZE_BITS;
+}
+
 bool mm_range_has_unusable(uintn_t base,size_t len){
 	uintn_t at=base;
 	if(unusable_refused)return len!=0;

@@ -62,6 +62,12 @@ extern bool mm_page_unusable(uintn_t pfn);
  */
 extern size_t mm_usable_next(uintn_t*base,uintn_t end);
 
+/*
+ * Like mm_usable_next(), but a page outside every range is not marked: for
+ * reserved and firmware entries, which the old system's map never listed.
+ */
+extern size_t mm_unmarked_next(uintn_t*base,uintn_t end);
+
 /* Whether [base, base+len) holds any page AuxOS must leave alone. */
 extern bool mm_range_has_unusable(uintn_t base,size_t len);
 

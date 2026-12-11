@@ -237,6 +237,7 @@ VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
+kexec-unusable-smp1 kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
@@ -328,6 +329,7 @@ case_groups(){
 		arm64-mitigation-*)printf '%s\n' arm64-mitigation;;
 		arm64-register-*)printf '%s\n' arm64-register;;
 		nomap-smp*|nomap)printf '%s\n' nomap;;
+		kexec-unusable-*|kexec-unusable)printf '%s\n' kexec-unusable;;
 		fork-stress)printf '%s\n' fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4|gunyah-smp4)
 			printf '%s\n' gunyah;;
@@ -471,6 +473,8 @@ VALID_GROUPS="$VALID_GROUPS partmgr"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
+
+VALID_GROUPS="$VALID_GROUPS kexec-unusable"
 
 validate_group_registry(){
 	local name base
@@ -680,6 +684,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
+		kexec-unusable-smp1|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
 		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout)group_matches_case gui;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
@@ -1143,6 +1148,7 @@ run_case(){
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in all-kernel-smp1)memory=576;;esac
 	case "$name" in nomap-*)memory=1024;;esac
+	case "$name" in kexec-unusable-*)memory=2048;;esac
 	case "$name" in display-present|display-rate)memory=512;;esac
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
@@ -1155,6 +1161,15 @@ run_case(){
 	case "$name" in nomap-*)
 		if ! sh "$TOPDIR/utils/reserved-memory-fixture.sh" "$dtb";then
 			echo "FAIL $name: cannot prepare reserved-memory fixture"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi;;
+	kexec-unusable-*)
+		local mode=${name#kexec-unusable-}
+		[ "$mode" = smp1 ]&&mode=frag
+		if ! python3 "$TOPDIR/utils/kexec-unusable-fixture.py" "$mode" "$dtb" \
+			"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio";then
+			echo "FAIL $name: cannot prepare the kexec handover fixture"
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi;;
@@ -1653,6 +1668,42 @@ run_early_panic_case(){
 		return 1
 	fi
 	say "  ok   early-panic (raw counter delay and guest reset completion)"
+}
+
+# A kexec handover whose bitmap AuxOS cannot trust must stop the boot.
+run_kexec_unusable_panic_case(){
+	local mode=$1 reason=$2 what=$3 name="kexec-unusable-$1"
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name.dtb" boot_args rc
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 2048||
+	   ! python3 "$TOPDIR/utils/kexec-unusable-fixture.py" "$mode" "$dtb" \
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio";then
+		echo "FAIL $name: cannot prepare the kexec handover fixture"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "loglevel=6 panic=1")||{
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	# -no-reboot: QEMU exits when the panic's reset takes effect
+	timeout --foreground -k 5 120 "$QEMU" "${MACHINE[@]}" -m 2048 -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
+	rc=$?
+	if [ "$rc" != 0 ]||
+	   ! grep -aq "PANIC: kexec handover without a usable unusable-memory bitmap ($reason)" "$log"||
+	   grep -aq 'kernel boot completed' "$log";then
+		echo "FAIL $name: the boot did not stop on the handover's bitmap (rc=$rc)"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   $name: $what"
 }
 
 run_panic_busy_case(){
@@ -3233,6 +3284,8 @@ for cpus in 1 4;do
 	queue_case "nomap-smp$cpus" "$cpus" yes \
 		"loglevel=6 nomap_fixture driver_selftest=fdt-reserved kernel_only_test"
 done
+# A kexec handover from a fragmented system (utils/kexec-unusable-fixture.py).
+queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 flush_cases
 run_klog_persist_cases
 run_klog_detach_case
@@ -3241,6 +3294,22 @@ for cpus in 1 4;do
 		'reserved memory self test done: [1-9][0-9]* passed, 0 failed' \
 		"reserved memory respects no-map and retains ordinary cacheable RAM"
 done
+expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
+	'boot page table pool: [0-9]* bytes for [0-9]* bytes of RAM in [0-9]* pieces' \
+	"a fragmented handover's page tables come in pieces"
+expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
+	'page metadata: [0-9]* bytes in [0-9]* pieces' \
+	"a fragmented handover's page array comes in pieces"
+expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
+	'unusable bitmap in force: [1-9][0-9]* marked pages in the RAM banks and [1-9][0-9]* in other entries, 0 mapped, 0 managed' \
+	"no marked page is mapped or allocated, reserved nodes included"
+expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
+	'kexec handover self test done: [1-9][0-9]* passed, 0 failed' \
+	"the handover's memory checks pass after a fragmented handover"
+run_kexec_unusable_panic_case marker 'No such file or directory' \
+	"a handover without its bitmap refuses the old system's memory"
+run_kexec_unusable_panic_case badcrc 'checksum mismatch' \
+	"a handover whose bitmap fails its checksum refuses the old system's memory"
 
 if [ "$QEMU_ACCEL" = kvm ]&&of_case_selected;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
