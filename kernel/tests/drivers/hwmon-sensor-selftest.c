@@ -115,9 +115,12 @@ static int dps310_fixture_transfer(i2c_adapter *adapter, i2c_msg *messages,
 	} else if (count == 2 && messages[1].flags & I2C_M_RD) {
 		if (!messages[1].buf)
 			return EINVAL;
-		for (unsigned index = 0; index < messages[1].len; index++)
-			messages[1].buf[index] =
-				fixture->registers[(uint8_t)(reg + index)];
+		for (unsigned index = 0; index < messages[1].len; index++) {
+			uint8_t value = fixture->registers[(uint8_t)(reg + index)];
+			if ((uint8_t)(reg + index) == DPS310_MEAS_CFG)
+				value |= DPS310_COEF_RDY | DPS310_PRS_RDY | DPS310_TMP_RDY;
+			messages[1].buf[index] = value;
+		}
 	} else
 		return EINVAL;
 	*done = count;
