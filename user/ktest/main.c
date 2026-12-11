@@ -5604,6 +5604,119 @@ static bool proc_net_table_valid(
 	return true;
 }
 
+static bool proc_net_row_fields(
+	const char*text,const char*needle,char fields[][64],size_t capacity,
+	size_t expected
+){
+	const char*line=text,*end;
+	if(!text||!needle||!fields||expected>capacity)return false;
+	while(*line){
+		char copy[512],*save=NULL,*token;
+		size_t length,count=0;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		if(strstr(copy,needle)){
+			for(token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+				if(count>=capacity)return false;
+				strlcpy(fields[count++],token,sizeof(fields[0]));
+			}
+			return count==expected;
+		}
+		line=end+1;
+	}
+	return false;
+}
+
+static bool proc_net_socket_row_valid(
+	const char*text,const char*endpoint,size_t field_count,
+	const char*uid,const char*inode
+){
+	char fields[18][64],*end;
+	unsigned long reference;
+	size_t uid_index,inode_index,ref_index,pointer_index;
+	if(field_count>ARRAYLEN(fields)||
+	   !proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),field_count))return false;
+	if(field_count!=13&&field_count!=18)return false;
+	uid_index=field_count==13?7:8;
+	inode_index=uid_index+2;
+	ref_index=inode_index+1;
+	pointer_index=ref_index+1;
+	if(!strchr(fields[0],':')||strcmp(fields[uid_index],uid)||
+	   strcmp(fields[uid_index+1],"0")||strcmp(fields[inode_index],inode))return false;
+	reference=strtoul(fields[ref_index],&end,10);
+	if(end==fields[ref_index]||*end||!reference)return false;
+	if(strlen(fields[pointer_index])!=sizeof(uintptr_t)*2)return false;
+	for(const char*at=fields[pointer_index];*at;at++)
+		if(!((*at>='0'&&*at<='9')||(*at>='a'&&*at<='f')||(*at>='A'&&*at<='F')))
+			return false;
+	return field_count!=13||!strcmp(fields[12],"0");
+}
+
+static bool proc_net_device_counters(
+	const char*text,const char*name,uint64_t counters[16]
+){
+	const char*line=text,*end;
+	while(*line){
+		const char*colon,*start,*cursor;
+		size_t length;
+		if(!(end=strchr(line,'\n')))end=line+strlen(line);
+		if((colon=memchr(line,':',(size_t)(end-line)))){
+			for(start=line;start<colon&&*start==' ';start++);
+			length=(size_t)(colon-start);
+			while(length&&start[length-1]==' ')length--;
+			if(length==strlen(name)&&!memcmp(start,name,length)){
+				cursor=colon+1;
+				for(size_t i=0;i<16;i++){
+					char*number_end;
+					while(*cursor==' ')cursor++;
+					if(!*cursor)return false;
+					counters[i]=strtoull(cursor,&number_end,10);
+					if(number_end==cursor)return false;
+					cursor=number_end;
+				}
+				return true;
+			}
+		}
+		line=*end?end+1:end;
+	}
+	return false;
+}
+
+static bool proc_net_route_rows_valid(const char*text,const char*header){
+	static const size_t decimal_fields[]={6,8,9,10};
+	const char*line=text+strlen(header),*end;
+	if(strncmp(text,header,strlen(header)))return false;
+	while(*line){
+		char copy[256],*save=NULL,*field[11],*token;
+		size_t length,count=0;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		for(token=strtok_r(copy,"\t",&save);token;token=strtok_r(NULL,"\t",&save)){
+			if(count==ARRAYLEN(field))return false;
+			field[count++]=token;
+		}
+		if(count!=ARRAYLEN(field)||strlen(field[1])!=8||strlen(field[2])!=8||
+		   strlen(field[3])!=4||strlen(field[7])!=8||
+		   !proc_net_hex_field(field[1],field[1]+8,8)||
+		   !proc_net_hex_field(field[2],field[2]+8,8)||
+		   !proc_net_hex_field(field[3],field[3]+4,4)||
+		   !proc_net_hex_field(field[7],field[7]+8,8)||
+		   strcmp(field[4],"0")||strcmp(field[5],"0"))return false;
+		for(size_t i=0;i<ARRAYLEN(decimal_fields);i++){
+			size_t index=decimal_fields[i];
+			char*number_end;
+			(void)strtoul(field[index],&number_end,10);
+			if(number_end==field[index]||*number_end)return false;
+		}
+		line=end+1;
+	}
+	return true;
+}
+
 static int proc_net_bound_socket(
 	sa_family_t family,int type,char*endpoint,size_t endpoint_size
 ){
@@ -5676,8 +5789,13 @@ static void test_procfs_network(void){
 	char route_header[128];
 	char*text=malloc(8192);
 	int tcp4,udp4,tcp6,udp6;
-	struct stat socket_stat;
-	char inode[32];
+	struct stat socket_stat,udp_stat;
+	struct sockaddr_in udp_local;
+	socklen_t udp_local_length=sizeof(udp_local);
+	struct pollfd udp_ready;
+	char inode[32],udp_inode[32],uid[32],transmit='p',receive=0;
+	uint64_t device_before[16],device_after[16];
+	bool device_before_valid,device_after_valid,udp_echo=false;
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
 	snprintf(
 		route_header,sizeof(route_header),"%-127s\n",
@@ -5700,10 +5818,11 @@ static void test_procfs_network(void){
 		strncmp(text,dev_header,sizeof(dev_header)-1)==0,
 		"procfs exports Linux network device headers"
 	);
+	device_before_valid=proc_net_device_counters(text,"lo",device_before);
 	check(
 		read_test_path("/proc/net/route",text,8192)>0&&
-		strncmp(text,route_header,sizeof(route_header)-1)==0,
-		"procfs exports the padded Linux route header"
+		proc_net_route_rows_valid(text,route_header),
+		"procfs exports Linux route headers, field widths and uppercase hex"
 	);
 	check(
 		read_test_path("/proc/net/arp",text,8192)>0&&
@@ -5714,19 +5833,36 @@ static void test_procfs_network(void){
 		read_test_path("/proc/net/ipv6_route",text,8192)>=0,
 		"procfs exports the Linux IPv6 route view"
 	);
+	if(udp4>=0&&
+	   getsockname(udp4,(struct sockaddr*)&udp_local,&udp_local_length)==0&&
+	   sendto(udp4,&transmit,1,0,(struct sockaddr*)&udp_local,udp_local_length)==1){
+		udp_ready=(struct pollfd){.fd=udp4,.events=POLLIN};
+		udp_echo=poll(&udp_ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(udp_ready.revents&POLLIN)&&recv(udp4,&receive,1,0)==1&&receive==transmit;
+	}
+	device_after_valid=read_test_path("/proc/net/dev",text,8192)>0&&
+		proc_net_device_counters(text,"lo",device_after);
+	check(
+		udp_echo&&device_before_valid&&device_after_valid&&
+		device_after[0]>device_before[0]&&device_after[8]>device_before[8],
+		"procfs reports live loopback receive and transmit byte counters"
+	);
+	snprintf(uid,sizeof(uid),"%u",(unsigned)getuid());
 	check(
 		read_test_path("/proc/net/tcp",text,8192)>0&&
 		proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
 		strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
 		snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
-		strstr(text,inode)!=NULL,
-		"procfs exports a bound IPv4 TCP endpoint in Linux format"
+		proc_net_socket_row_valid(text,tcp4_endpoint,18,uid,inode),
+		"procfs exports real IPv4 TCP UID, inode, refcount and pointer fields"
 	);
 	check(
 		read_test_path("/proc/net/udp",text,8192)>0&&
 		proc_net_table_valid(text,udp_header,8)&&udp4>=0&&
-		strstr(text,udp4_endpoint)!=NULL,
-		"procfs exports a bound IPv4 UDP endpoint in Linux format"
+		strstr(text,udp4_endpoint)!=NULL&&fstat(udp4,&udp_stat)==0&&
+		snprintf(udp_inode,sizeof(udp_inode),"%llu",(unsigned long long)udp_stat.st_ino)>0&&
+		proc_net_socket_row_valid(text,udp4_endpoint,13,uid,udp_inode),
+		"procfs exports real IPv4 UDP UID, inode, refcount and pointer fields"
 	);
 	check(
 		read_test_path("/proc/net/tcp6",text,8192)>0&&
