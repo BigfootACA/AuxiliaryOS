@@ -297,13 +297,29 @@ int network_selftest_udp_options(void)
 		if (current)
 			current->euid = 1000;
 		second->creator_uid = current ? current->euid : 1000;
-		check(socket_bind(second, &multicast_address) == EADDRINUSE,
-			"reject a cross-UID combined UDP reuse bind");
+		check(
+			!socket_bind(second, &multicast_address),
+			"allow a cross-UID combined UDP reuse bind"
+		);
 		if (current)
 			current->euid = saved_euid;
-		second->creator_uid = current ? saved_euid : 0;
-		check(!socket_bind(second, &multicast_address),
-			"allow a same-UID combined UDP reuse bind");
+		file_unref(combined_b);
+		combined_b = NULL;
+		check(
+			socket_create_file(AF_INET, SOCK_DGRAM, 0, &combined_b) == 0,
+			"create a fresh same-UID combined reuse socket"
+		);
+		if (combined_b)
+			second = socket_from_file(combined_b);
+		if (combined_b)
+			second->creator_uid = current ? saved_euid : 0;
+		check(
+			combined_b &&
+			!socket_setsockopt(second, SOL_SOCKET, SO_REUSEADDR, &option) &&
+			!socket_setsockopt(second, SOL_SOCKET, SO_REUSEPORT, &option) &&
+			!socket_bind(second, &multicast_address),
+			"allow a same-UID combined UDP reuse bind"
+		);
 	}
 	check(
 		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0,
