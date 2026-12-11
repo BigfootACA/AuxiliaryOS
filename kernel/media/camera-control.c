@@ -11,6 +11,8 @@
 #define CAMERA_TEST_SERVICE "camera-test"
 
 static mutex devices_lock=mutex_initiator("camera-devices");
+static mutex namespace_lock=mutex_initiator("camera-namespace");
+static bool namespace_ready;
 static uint64_t next_session;
 
 void camera_int(ipcbus_writer*w,const char*key,int64_t val){
@@ -639,19 +641,24 @@ static int devices_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 }
 
 static int camera_init(void){
+	mutex_lock_uninterruptible(&namespace_lock);
+	if(namespace_ready){mutex_unlock(&namespace_lock);return 0;}
 	ipcbus_kpublication*pub=ipcbus_kpublication_new("mediad",NULL);
 	ipcbus_kproperty*version=NULL,*devices=NULL;
 	ipcbus_kchannel*events=NULL;
-	if(!pub)return ENOMEM;
-	int error=ipcbus_kpublication_property(pub,CAMERA_ROOT,"Version",0,version_read,NULL,&version);
+	int error=pub?ipcbus_kpublication_property(pub,CAMERA_ROOT,"Version",0,version_read,NULL,&version):ENOMEM;
 	if(!error)error=ipcbus_kpublication_property(pub,CAMERA_ROOT,"Devices",0,devices_read,NULL,&devices);
 	if(!error)error=ipcbus_kpublication_channel(pub,CAMERA_ROOT,"Events",0,&events);
-	if(!error)ipcbus_kpublication_open(pub);
+	if(!error){
+		ipcbus_kpublication_open(pub);
+		namespace_ready=true;
+	}
 	else{
 		if(version)ipcbus_kproperty_destroy(version);
 		if(devices)ipcbus_kproperty_destroy(devices);
 	}
 	ipcbus_kpublication_put(pub);
+	mutex_unlock(&namespace_lock);
 	return error;
 }
 
