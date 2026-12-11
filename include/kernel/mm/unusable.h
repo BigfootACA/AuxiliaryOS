@@ -68,6 +68,9 @@ extern size_t mm_usable_next(uintn_t*base,uintn_t end);
  */
 extern size_t mm_unmarked_next(uintn_t*base,uintn_t end);
 
+/* Whether a and b lie in the same range of the bitmap (always without one). */
+extern bool mm_unusable_same_range(uintn_t a,uintn_t b);
+
 /* Whether [base, base+len) holds any page AuxOS must leave alone. */
 extern bool mm_range_has_unusable(uintn_t base,size_t len);
 

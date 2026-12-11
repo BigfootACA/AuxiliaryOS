@@ -121,7 +121,47 @@ static void unusable_queries(void){
 	at=FIX_BASE1;
 	run=mm_unmarked_next(&at,PG(FIX_BASE1,16));
 	check(at==PG(FIX_BASE1,4)&&run==12*PAGE_SIZE,"unusable bitmap: an unmarked run starts after the marked pages");
+	/* 12 usable pages: range 0 has 10, range 1 has 12; never both over the gap */
+	uintn_t first=0,last=0;
+	check(mm_stretch_plan(FIX_BASE0,PG(FIX_BASE1,16),12*PAGE_SIZE,PAGE_SIZE,&first,&last)&&
+		first==PG(FIX_BASE1,4)&&last==PG(FIX_BASE1,16),"unusable bitmap: a stretch stays inside one range");
+	check(mm_unusable_same_range(PG(FIX_BASE0,2),PG(FIX_BASE0,19))&&!mm_unusable_same_range(PG(FIX_BASE0,2),FIX_BASE1),
+		"unusable bitmap: pages of different ranges are told apart");
 	mm_unusable_test_set(NULL,0);
+}
+
+/*
+ * Page-array chunks (256 descriptors) in runs just long enough for one: with
+ * a 136-byte page that is 34,816 bytes in 9-page runs. 18 chunks need 18
+ * runs; rounding the chunk to whole pages would take 17 and run short.
+ */
+static void unusable_chunk_runs(void){
+	size_t unit=256U*sizeof(page),run_pages=(unit+PAGE_SIZE-1U)/PAGE_SIZE,stride=run_pages+1U;
+	size_t pages=20U*stride,len=MM_UNUSABLE_HEADER+16U+(pages+7U)/8U;
+	uint8_t*buf=zalloc(len);
+	uintn_t first=0,last=0;
+	if(!buf){
+		check(false,"unusable bitmap: allocate the chunk run fixture");
+		return;
+	}
+	put_be32(buf,MM_UNUSABLE_MAGIC);
+	put_be32(buf+4,MM_UNUSABLE_VERSION);
+	put_be32(buf+8,PAGE_SIZE);
+	put_be32(buf+12,1);
+	put_be64(buf+MM_UNUSABLE_HEADER,FIX_BASE0);
+	put_be64(buf+MM_UNUSABLE_HEADER+8,pages);
+	for(size_t i=run_pages;i<pages;i+=stride)buf[MM_UNUSABLE_HEADER+16U+i/8U]|=(uint8_t)(1U<<(i%8U));
+	put_be32(buf+16,crc32_update(0,buf,len));
+	if(mm_unusable_test_set(buf,len)){
+		check(false,"unusable bitmap: the chunk run fixture is adopted");
+		free(buf);
+		return;
+	}
+	check(mm_stretch_plan(FIX_BASE0,PG(FIX_BASE0,pages),18U*unit,unit,&first,&last)&&
+		first==FIX_BASE0&&last==PG(FIX_BASE0,17U*stride+run_pages),
+		"unusable bitmap: a stretch counts whole chunks per run, not whole pages");
+	mm_unusable_test_set(NULL,0);
+	free(buf);
 }
 
 /* A boot that is no kexec handover filters nothing. */
@@ -186,4 +226,5 @@ void test_unusable(void){
 	unusable_absent();
 	unusable_format();
 	unusable_queries();
+	unusable_chunk_runs();
 }

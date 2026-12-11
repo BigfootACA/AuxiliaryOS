@@ -256,31 +256,45 @@ uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align){
  * The caller places its data in the stretch's runs (mm_usable_next()).
  * Highest bank first, to leave low memory to devices that need it.
  */
+/*
+ * In [at, end): the first stretch whose usable runs hold need bytes in whole
+ * units, inside one range of the bitmap: the gap between two ranges is the
+ * old system's, and a stretch over it would be mapped as one entry.
+ */
+bool mm_stretch_plan(uintn_t at,uintn_t end,size_t need,size_t unit,uintn_t*first,uintn_t*last){
+	uintn_t start=0;
+	size_t run,got=0;
+	/* unit stays exact: a run holds run/unit whole units, however unit falls on pages */
+	if(!first||!last||!need||!unit)return false;
+	while((run=mm_usable_next(&at,end))){
+		if(got&&!mm_unusable_same_range(start,at))got=0;
+		if(run>=unit){
+			if(!got)start=at;
+			got+=run/unit*unit;	/* unit need not be a power of two */
+		}
+		at+=run;
+		if(got>=need){
+			*first=start,*last=at;
+			return true;
+		}
+	}
+	return false;
+}
+
 uintn_t mm_early_reserve_stretch(const char*name,size_t need,size_t unit,size_t*span){
 	memory_map item;
 	size_t count=0;
-	if(unlikely(!need||!span))return 0;
-	if(unit<PAGE_SIZE)unit=PAGE_SIZE;
-	unit=round_up(unit,PAGE_SIZE);
+	if(unlikely(!need||!span||!unit))return 0;
 	while(mm_get_phy_map_item(&item,MEM_AVAILABLE,count))count++;
 	for(size_t i=count;i-->0;){
 		if(!mm_get_phy_map_item(&item,MEM_AVAILABLE,i))continue;
 		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
-		uintn_t at=item.base,end=round_down(item.base+item.size,PAGE_SIZE),first=0;
-		size_t run,got=0;
-		while((run=mm_usable_next(&at,end))){
-			if(run>=unit){
-				if(!got)first=at;
-				got+=round_down(run,unit);
-			}
-			at+=run;
-			if(got<need)continue;
-			if(mm_add_phy_mem_simple(name,MEM_KERNEL,first,at-first,MEM_FLAG_RW)!=0)break;
-			log_info("reserved a %"FMT_S"-byte stretch at 0x%"FMT_HN" holding %"FMT_S" bytes for %s",
-				(size_t)(at-first),first,got,name);
-			*span=at-first;
-			return first;
-		}
+		uintn_t first,last;
+		if(!mm_stretch_plan(item.base,round_down(item.base+item.size,PAGE_SIZE),need,unit,&first,&last))continue;
+		if(mm_add_phy_mem_simple(name,MEM_KERNEL,first,last-first,MEM_FLAG_RW)!=0)continue;
+		log_info("reserved a %"FMT_S"-byte stretch at 0x%"FMT_HN" for %s",(size_t)(last-first),first,name);
+		*span=last-first;
+		return first;
 	}
 	log_error("no RAM bank holds %"FMT_S" bytes for %s in runs of %"FMT_S" bytes",need,name,unit);
 	return 0;

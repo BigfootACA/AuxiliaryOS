@@ -240,6 +240,13 @@ size_t mm_unmarked_next(uintn_t*base,uintn_t end){
 	return (size_t)(pfn-start)<<PAGE_SIZE_BITS;
 }
 
+bool mm_unusable_same_range(uintn_t a,uintn_t b){
+	const unusable_range*r;
+	if(!unusable_bits)return true;
+	r=range_of(a>>PAGE_SIZE_BITS);
+	return r&&r==range_of(b>>PAGE_SIZE_BITS);
+}
+
 bool mm_range_has_unusable(uintn_t base,size_t len){
 	uintn_t at=base;
 	if(unusable_refused)return len!=0;

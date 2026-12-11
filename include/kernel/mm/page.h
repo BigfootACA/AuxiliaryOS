@@ -337,6 +337,7 @@ extern uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align);
 extern uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align);
 extern size_t mm_early_largest_phys(size_t align);
 extern uintn_t mm_early_reserve_stretch(const char*name,size_t need,size_t unit,size_t*span);
+extern bool mm_stretch_plan(uintn_t at,uintn_t end,size_t need,size_t unit,uintn_t*first,uintn_t*last);
 #endif
 #endif
 
