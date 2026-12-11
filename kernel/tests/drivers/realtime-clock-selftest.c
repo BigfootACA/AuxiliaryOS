@@ -4,11 +4,14 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
+#include<stdio.h>
 #include<sys/timex.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
@@ -75,6 +78,35 @@ static int test_rtc_register(void){
 }
 
 static bool test_within(timespec*value,int64_t epoch);
+
+static bool rtc_sysfs_path(char*out,size_t size,const char*name){
+	char path[96],text[96];
+	for(unsigned index=0;index<64;index++){
+		file*fo=NULL;
+		size_t done=0;
+		if(snprintf(path,sizeof(path),"/sys/class/rtc/rtc%u/name",index)>=
+			(int)sizeof(path))return false;
+		if(file_open(NULL,&fo,path,FILE_READ))continue;
+		if(file_read(fo,text,sizeof(text)-1,&done)){file_unref(fo);continue;}
+		file_unref(fo);
+		text[done]=0;
+		if(strcmp(text,name))continue;
+		return snprintf(out,size,"/sys/class/rtc/rtc%u",index)<(int)size;
+	}
+	return false;
+}
+
+static bool rtc_sysfs_text(const char*base,const char*name,const char*expected){
+	char path[128],text[96];
+	file*fo=NULL;
+	size_t done=0;
+	if(snprintf(path,sizeof(path),"%s/%s",base,name)>=(int)sizeof(path))return false;
+	if(file_open(NULL,&fo,path,FILE_READ))return false;
+	if(file_read(fo,text,sizeof(text)-1,&done)){file_unref(fo);return false;}
+	file_unref(fo);
+	text[done]=0;
+	return !strcmp(text,expected);
+}
 
 /* Every case starts from a clock without an anchor and without a provider. */
 static void test_fixture_reset(void){
@@ -363,14 +395,49 @@ static bool test_within(timespec*value,int64_t epoch){
 static void test_user_epoch_survives(void){
 	timespec result;
 	const timespec epoch={.tv_sec=0,.tv_nsec=0};
+	char base[96],path[128],text[96],*end;
+	file*opened=NULL;
+	size_t done=0;
+	long long since_epoch;
+	bool read_ok=false;
 	check(syscall_time_set(&epoch)==0,
 		"set CLOCK_REALTIME to the Unix epoch");
+	state.rtc_time=epoch;
 	check(test_rtc_register()==0,
 		"register a late RTC after the explicit clock set");
 	check(syscall_time_read(&result)==0,
 		"read the realtime clock after the late registration");
 	check(result.tv_sec>=0&&result.tv_sec<TEST_RTC_WINDOW,
 		"a late RTC registration keeps the explicit epoch");
+	check(rtc_sysfs_path(base,sizeof(base),state.test_dev.id),
+		"find the Linux rtcN class directory");
+	check(rtc_sysfs_text(base,"name","realtime-clock-selftest\n"),
+		"RTC name uses the Linux class format");
+	check(rtc_sysfs_text(base,"date","1970-01-01\n"),
+		"RTC date uses YYYY-MM-DD");
+	check(rtc_sysfs_text(base,"time","00:00:00\n"),
+		"RTC time uses 24-hour hh:mm:ss");
+	check(rtc_sysfs_text(base,"hctosys","1\n"),
+		"RTC hctosys reports the anchoring provider");
+	if(snprintf(path,sizeof(path),"%s/since_epoch",base)<(int)sizeof(path)&&
+		!file_open(NULL,&opened,path,FILE_READ)){
+		if(!file_read(opened,text,sizeof(text)-1,&done)){
+			read_ok=true;
+			check(true,"read RTC since_epoch");
+			if(done<sizeof(text))text[done]=0;
+		}else check(false,"read RTC since_epoch");
+		file_unref(opened),opened=NULL;
+		if(read_ok&&done<sizeof(text)){
+			end=NULL;
+			since_epoch=strtoll(text,&end,10);
+			while(end&&*end=='\n')end++;
+			check(since_epoch==0&&end&&!*end,
+				"RTC since_epoch is a decimal epoch value");
+		}
+	}
+	check(snprintf(path,sizeof(path),"%s/since_epoch",base)<(int)sizeof(path)&&
+		file_open(NULL,&opened,path,FILE_READ|FILE_WRITE)==EACCES&&!opened,
+		"RTC since_epoch is read-only");
 	check(!rtc_unregister(&state.test_dev),
 		"unregister the late RTC");
 }

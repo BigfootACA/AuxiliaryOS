@@ -250,7 +250,7 @@ static int cooling_cur(thermal_cooling_device*cooling,unsigned*state){
 }
 
 static int cooling_set(thermal_cooling_device*cooling,unsigned state){
-	(void)cooling;(void)state;
+	cooling->private=(void*)(uintptr_t)state;
 	return 0;
 }
 
@@ -504,6 +504,8 @@ static int thermal_bus_test(void){
 	static char zone_path[160],cooling_path[160],sysfs[128],text[64];
 	static size_t done;
 	static int64_t number;
+	file*sysfs_file=NULL;
+	size_t written=0;
 	size_t zone_base_len;
 	bool zone_path_found=false;
 	int node,high_node,zones_node,zone_node,trips_node,trip_node,r;
@@ -821,6 +823,19 @@ static int thermal_bus_test(void){
 	if(!check(!read_text(sysfs,text,sizeof(text),&done),
 	   "read the sysfs cooling state"))goto out;
 	check(strtol(text,NULL,10)==1,"sysfs cooling matches the object");
+	if(!check(!file_open(NULL,&sysfs_file,sysfs,FILE_READ|FILE_WRITE),
+	   "open the writable cooling state"))goto out;
+	check(!file_write(sysfs_file,"2\n",2,&written)&&written==2&&
+		(unsigned)(uintptr_t)cooling.private==2,
+		"sysfs cooling state accepts a valid Linux state");
+	written=0;
+	check(file_write(sysfs_file,"6\n",2,&written)==EINVAL&&!written&&
+		(unsigned)(uintptr_t)cooling.private==2,
+		"sysfs cooling state rejects a value above max_state");
+	written=0;
+	check(file_write(sysfs_file,"bad\n",4,&written)==EINVAL&&!written,
+		"sysfs cooling state rejects non-decimal input");
+	file_unref(sysfs_file),sysfs_file=NULL;
 	thermal_zone_sysfs_remove(&zone);
 	published=false;
 	check(get(zone_path,"Info",&value)==ENOENT,
