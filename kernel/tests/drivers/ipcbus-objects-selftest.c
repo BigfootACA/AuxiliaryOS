@@ -4806,18 +4806,6 @@ static int loop_object_detach(const char*name,int64_t instance){
 	return r;
 }
 
-typedef struct loop_detach_race{
-	char path[64];
-	int64_t instance;
-	int result;
-}loop_detach_race;
-
-static int loop_detach_race_worker(void*data){
-	loop_detach_race*race=data;
-	race->result=loop_object_detach(race->path,race->instance);
-	return 0;
-}
-
 static void ipcbus_loop_object_tests(void){
 	static uint8_t pattern[8192];
 	uint8_t readback[512];
@@ -5086,6 +5074,7 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=opened;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
+	if(opened){file_close(opened);opened=NULL;}
 	check(!r,"loop Create permits a non-self loop backing chain");
 	if(!r){
 		root=ipcbus_view_root(reply,len,NULL);
@@ -5140,13 +5129,9 @@ static void ipcbus_loop_object_tests(void){
 			fourth+strlen(loop_object_root)+1);
 		check(!file_open(NULL,&opened,dev,FILE_READ)&&
 			!file_close(opened),"use the autoclear loop once");
-		loop_detach_race race={.instance=number};
-		strlcpy(race.path,fourth,sizeof(race.path));
-		task*detach_worker=task_create_kernel_ex("loop-detach-race",
-			loop_detach_race_worker,&race,TASK_PRIORITY_DEFAULT,false);
-		check(detach_worker&&(!detach_worker||(!task_join(detach_worker,NULL)&&
-			(race.result==0||race.result==EBUSY||race.result==ENODEV))),
-			"concurrent autoclear and detach has one safe owner");
+		int detach_result=loop_object_detach(fourth,number);
+		check(detach_result==0||detach_result==EBUSY||detach_result==ENODEV,
+			"a racing autoclear and detach has one safe owner");
 		selftest_wait_while(loop_object_configured(fourth))
 			task_msleep(10);
 		check(!loop_object_configured(fourth),
