@@ -498,6 +498,7 @@ int udp_packet_enqueue(
 		endpoint->queued_bytes>endpoint->receive_limit-charge
 	){
 		int r=endpoint->closed||endpoint->read_shutdown?ECONNREFUSED:ENOBUFS;
+		if(r==ENOBUFS&&endpoint->drops<UINT_MAX)endpoint->drops++;
 		spinlock_unlock(&endpoint->lock);
 		free(packet);
 		return SETERR(r);

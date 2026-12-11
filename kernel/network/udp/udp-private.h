@@ -76,6 +76,7 @@ struct udp_endpoint{
 	uint32_t bind_ifindex;
 	size_t queued_bytes;
 	size_t queued_records;
+	unsigned drops;
 	size_t receive_limit;
 	size_t send_limit;
 	uint8_t hop_limit;

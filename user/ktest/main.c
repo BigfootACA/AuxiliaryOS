@@ -55,6 +55,8 @@
 #include<fcntl.h>
 #include<sys/un.h>
 #include<net/if.h>
+#include<net/if_arp.h>
+#include<net/route.h>
 #include<netinet/in.h>
 #include<netinet/ip.h>
 #include<netinet/tcp.h>
@@ -5573,7 +5575,7 @@ static bool proc_net_hex_field(const char*value,const char*end,size_t length){
 }
 
 static bool proc_net_table_valid(
-	const char*text,const char*header,size_t address_length
+	const char*text,const char*header,size_t address_length,size_t line_width
 ){
 	const char*line,*end,*at;
 	size_t header_length=strlen(header);
@@ -5581,6 +5583,7 @@ static bool proc_net_table_valid(
 	line=text+header_length;
 	while(*line){
 		if(!(end=strchr(line,'\n')))return false;
+		if(line_width&&(size_t)(end-line)!=line_width)return false;
 		at=line;
 		while(at<end&&*at==' ')at++;
 		if(at==end||*at<'0'||*at>'9')return false;
@@ -5602,6 +5605,99 @@ static bool proc_net_table_valid(
 		line=end+1;
 	}
 	return true;
+}
+
+static bool proc_net_row_fields(
+	const char*text,const char*needle,char fields[][64],size_t capacity,
+	size_t expected
+);
+
+static bool proc_net_tcp_listener_valid(
+	const char*text,const char*endpoint,unsigned long*receive_queue
+){
+	char fields[18][64],*colon,*end;
+	unsigned long value;
+	if(!receive_queue||
+		!proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),17))return false;
+	if(!strchr(fields[0],':')||strcmp(fields[12],"100")||
+		strcmp(fields[13],"4")||strcmp(fields[14],"4")||
+		strcmp(fields[15],"10")||strcmp(fields[16],"0"))return false;
+	colon=strchr(fields[4],':');
+	if(!colon)return false;
+	*colon=0;
+	value=strtoul(colon+1,&end,16);
+	if(end==colon+1||*end)return false;
+	*receive_queue=value;
+	return true;
+}
+
+static bool proc_net_udp_drops(
+	const char*text,const char*endpoint
+){
+	char fields[13][64],*end;
+	unsigned long drops;
+	if(!proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),13))return false;
+	drops=strtoul(fields[12],&end,10);
+	return end!=fields[12]&&!*end&&drops>0;
+}
+
+static bool proc_net_arp_row_valid(
+	const char*text,const char*address,const char*hardware
+){
+	const char*line,*end;
+	if(!text||!address||!hardware)return false;
+	for(line=text;*line;line=end+1){
+		char copy[256],*save=NULL,*field;
+		size_t count=0,length;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		for(field=strtok_r(copy," \t",&save);field;field=strtok_r(NULL," \t",&save)){
+			if(count==6)break;
+			if(count==0&&strcmp(field,address))break;
+			if(count==3&&strcmp(field,hardware))return false;
+			count++;
+		}
+		if(count==6)return true;
+	}
+	return false;
+}
+
+static bool proc_net_pointer_zero(const char*text,const char*endpoint){
+	char fields[18][64];
+	const char*at;
+	if(!proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),17))return false;
+	for(at=fields[11];*at;at++)if(*at!='0')return false;
+	return strlen(fields[11])==sizeof(uintptr_t)*2;
+}
+
+static bool proc_net_ipv6_route_valid(const char*text){
+	const char*line,*end;
+	bool seen=false;
+	if(!text)return false;
+	for(line=text;*line;line=end+1){
+		char copy[256],*save=NULL,*field;
+		size_t count=0,length;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		for(field=strtok_r(copy," \t",&save);field;field=strtok_r(NULL," \t",&save)){
+			if(count>=10)return false;
+			if((count==0||count==2||count==4)&&strlen(field)!=32)return false;
+			if(count==1||count==3||(count>=5&&count<9)){
+				char*number_end;
+				(void)strtoul(field,&number_end,16);
+				if(number_end==field||*number_end)return false;
+			}
+			if(count==9&&!*field)return false;
+			count++;
+		}
+		if(count!=10)return false;
+		seen=true;
+	}
+	return seen||!*text;
 }
 
 static bool proc_net_row_fields(
@@ -5651,7 +5747,12 @@ static bool proc_net_socket_row_valid(
 	for(const char*at=fields[pointer_index];*at;at++)
 		if(!((*at>='0'&&*at<='9')||(*at>='a'&&*at<='f')||(*at>='A'&&*at<='F')))
 			return false;
-	return field_count!=13||!strcmp(fields[12],"0");
+	if(field_count!=13)return true;
+	{
+		unsigned long drops=strtoul(fields[12],&end,10);
+		(void)drops;
+		return end!=fields[12]&&!*end;
+	}
 }
 
 static bool proc_net_device_counters(
@@ -5692,6 +5793,7 @@ static bool proc_net_route_rows_valid(const char*text,const char*header){
 		char copy[256],*save=NULL,*field[11],*token;
 		size_t length,count=0;
 		if(!(end=strchr(line,'\n')))return false;
+		if((size_t)(end-line)!=127)return false;
 		length=(size_t)(end-line);
 		if(length>=sizeof(copy))return false;
 		memcpy(copy,line,length),copy[length]=0;
@@ -5769,12 +5871,12 @@ static void test_procfs_network(void){
 		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
 	static const char arp_header[]=
 		"IP address       HW type     Flags       HW address            Mask     Device\n";
-	static const char tcp_header[]=
+	static const char tcp_header_text[]=
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
-		"retrnsmt   uid  timeout inode\n";
-	static const char udp_header[]=
+		"retrnsmt   uid  timeout inode";
+	static const char udp_header_text[]=
 		"   sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
-		"retrnsmt   uid  timeout inode ref pointer drops\n";
+		"retrnsmt   uid  timeout inode ref pointer drops";
 	static const char tcp6_header[]=
 		"  sl  local_address                         "
 		"remote_address                        "
@@ -5786,21 +5888,32 @@ static void test_procfs_network(void){
 		"inode ref pointer drops\n";
 	char tcp4_endpoint[32],udp4_endpoint[32];
 	char tcp6_endpoint[48],udp6_endpoint[48];
-	char route_header[130];
+	char tcp_header[160],udp_header[140],route_header[130];
 	char*text=malloc(8192);
-	int tcp4,udp4,tcp6,udp6;
-	struct stat socket_stat,udp_stat;
-	struct sockaddr_in udp_local;
+	int tcp4,udp4,tcp6,udp6,arp_fd=-1,route_fd=-1;
+	struct stat socket_stat,udp_stat,udp6_stat;
+	struct sockaddr_in udp_local,tcp4_local,multicast_address;
+	struct sockaddr_in6 tcp6_local={0},udp6_local={0};
+	struct rtentry multicast_route;
+	struct arpreq arp_request;
 	socklen_t udp_local_length=sizeof(udp_local);
+	socklen_t tcp4_local_length=sizeof(tcp4_local),tcp6_local_length=sizeof(tcp6_local);
+	socklen_t udp6_local_length=sizeof(udp6_local);
 	struct pollfd udp_ready;
-	char inode[32],udp_inode[32],uid[32],transmit='p',receive=0;
+	char inode[32],udp_inode[32],udp6_inode[32],uid[32],transmit='p',receive=0;
 	uint64_t device_before[16],device_after[16];
-	bool device_before_valid,device_after_valid,udp_echo=false;
+	unsigned long tcp4_rx=0,tcp6_rx=0;
+	bool device_before_valid,device_after_valid,udp_echo=false,multicast_echo=false;
+	bool arp_added=false,multicast_added=false;
+	int tcp4_client=-1,tcp6_client=-1,multicast_receiver=-1,multicast_sender=-1;
+	pid_t pointer_child=-1,netns_child=-1;
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
 	snprintf(
 		route_header,sizeof(route_header),"%-127s\n",
 		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
 	);
+	snprintf(tcp_header,sizeof(tcp_header),"%-149s\n",tcp_header_text);
+	snprintf(udp_header,sizeof(udp_header),"%-127s\n",udp_header_text);
 	tcp4=proc_net_bound_socket(
 		AF_INET,SOCK_STREAM,tcp4_endpoint,sizeof(tcp4_endpoint)
 	);
@@ -5812,6 +5925,42 @@ static void test_procfs_network(void){
 	);
 	udp6=proc_net_bound_socket(
 		AF_INET6,SOCK_DGRAM,udp6_endpoint,sizeof(udp6_endpoint)
+	);
+	memzero(&multicast_route,sizeof(multicast_route));
+	{
+		struct sockaddr_in*destination=(struct sockaddr_in*)&multicast_route.rt_dst;
+		struct sockaddr_in*mask=(struct sockaddr_in*)&multicast_route.rt_genmask;
+		static char device[]="lo";
+		destination->sin_family=AF_INET;
+		destination->sin_addr.s_addr=htonl(UINT32_C(0xe0000000));
+		mask->sin_family=AF_INET;
+		mask->sin_addr.s_addr=htonl(UINT32_C(0xf0000000));
+		multicast_route.rt_flags=RTF_UP;
+		multicast_route.rt_dev=device;
+		route_fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+		if(route_fd>=0){
+			int route_result=ioctl(route_fd,SIOCADDRT,&multicast_route);
+			multicast_added=!route_result||errno==EEXIST;
+		}
+	}
+	if(tcp4>=0&&getsockname(
+		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
+	)==0){
+		tcp4_client=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+		if(tcp4_client>=0&&connect(
+			tcp4_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
+		))close(tcp4_client),tcp4_client=-1;
+	}
+	if(tcp6>=0&&getsockname(
+		tcp6,(struct sockaddr*)&tcp6_local,&tcp6_local_length
+	)==0){
+		tcp6_client=socket(AF_INET6,SOCK_STREAM|SOCK_CLOEXEC,0);
+		if(tcp6_client>=0&&connect(
+			tcp6_client,(struct sockaddr*)&tcp6_local,tcp6_local_length
+		))close(tcp6_client),tcp6_client=-1;
+	}
+	if(udp6>=0)(void)getsockname(
+		udp6,(struct sockaddr*)&udp6_local,&udp6_local_length
 	);
 	check(
 		read_test_path("/proc/net/dev",text,8192)>0&&
@@ -5829,9 +5978,30 @@ static void test_procfs_network(void){
 		strncmp(text,arp_header,sizeof(arp_header)-1)==0,
 		"procfs exports the Linux ARP header"
 	);
+	memzero(&arp_request,sizeof(arp_request));
+	{
+		struct sockaddr_in*address=(struct sockaddr_in*)&arp_request.arp_pa;
+		static const uint8_t hardware[6]={0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
+		address->sin_family=AF_INET;
+		address->sin_addr.s_addr=htonl(UINT32_C(0xc0000201));
+		arp_request.arp_ha.sa_family=ARPHRD_ETHER;
+		memcpy(arp_request.arp_ha.sa_data,hardware,sizeof(hardware));
+		strlcpy(arp_request.arp_dev,"eth0",sizeof(arp_request.arp_dev));
+		arp_request.arp_flags=ATF_PERM;
+		arp_fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+		arp_added=arp_fd>=0&&!ioctl(arp_fd,SIOCSARP,&arp_request);
+		check(
+			arp_added&&read_test_path("/proc/net/arp",text,8192)>0&&
+			proc_net_arp_row_valid(text,"192.0.2.1","0a:0b:0c:0d:0e:0f"),
+			"procfs ARP rows use Linux lowercase hardware addresses"
+		);
+		if(arp_added)(void)ioctl(arp_fd,SIOCDARP,&arp_request);
+		if(arp_fd>=0)close(arp_fd),arp_fd=-1;
+	}
 	check(
-		read_test_path("/proc/net/ipv6_route",text,8192)>=0,
-		"procfs exports the Linux IPv6 route view"
+		read_test_path("/proc/net/ipv6_route",text,8192)>=0&&
+		proc_net_ipv6_route_valid(text),
+		"procfs exports Linux IPv6 route field widths and refcounts"
 	);
 	if(udp4>=0&&
 	   getsockname(udp4,(struct sockaddr*)&udp_local,&udp_local_length)==0&&
@@ -5840,6 +6010,44 @@ static void test_procfs_network(void){
 		udp_echo=poll(&udp_ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
 			(udp_ready.revents&POLLIN)&&recv(udp4,&receive,1,0)==1&&receive==transmit;
 	}
+	if(multicast_added){
+		struct sockaddr_in bind_address={.sin_family=AF_INET};
+		struct ip_mreq membership={
+			.imr_multiaddr={.s_addr=htonl(UINT32_C(0xe00000fb))},
+			.imr_interface={.s_addr=htonl(INADDR_LOOPBACK)},
+		};
+		char multicast_payload='m',multicast_received=0;
+		socklen_t multicast_length=sizeof(multicast_address);
+		multicast_receiver=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+		if(multicast_receiver>=0&&bind(
+			multicast_receiver,(struct sockaddr*)&bind_address,sizeof(bind_address)
+		)==0&&setsockopt(
+			multicast_receiver,IPPROTO_IP,IP_ADD_MEMBERSHIP,
+			&membership,sizeof(membership)
+		)==0&&getsockname(
+			multicast_receiver,(struct sockaddr*)&multicast_address,&multicast_length
+		)==0){
+			multicast_address.sin_addr.s_addr=htonl(UINT32_C(0xe00000fb));
+			multicast_sender=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+			if(multicast_sender>=0){
+				struct in_addr interface={.s_addr=htonl(INADDR_LOOPBACK)};
+				(void)setsockopt(
+					multicast_sender,IPPROTO_IP,IP_MULTICAST_IF,
+					&interface,sizeof(interface)
+				);
+				multicast_echo=sendto(
+					multicast_sender,&multicast_payload,1,0,
+					(struct sockaddr*)&multicast_address,sizeof(multicast_address)
+				)==1;
+				udp_ready=(struct pollfd){.fd=multicast_receiver,.events=POLLIN};
+				multicast_echo=multicast_echo&&
+					poll(&udp_ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+					(udp_ready.revents&POLLIN)&&
+					recv(multicast_receiver,&multicast_received,1,0)==1&&
+					multicast_received==multicast_payload;
+			}
+		}
+	}
 	device_after_valid=read_test_path("/proc/net/dev",text,8192)>0&&
 		proc_net_device_counters(text,"lo",device_after);
 	check(
@@ -5847,40 +6055,116 @@ static void test_procfs_network(void){
 		device_after[0]>device_before[0]&&device_after[8]>device_before[8],
 		"procfs reports live loopback receive and transmit byte counters"
 	);
+	check(
+		multicast_echo&&device_before_valid&&device_after_valid&&
+		device_after[7]>device_before[7],
+		"procfs reports received multicast packets in device counters"
+	);
+	if(udp4>=0){
+		int drop_sender=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+		static uint8_t drop_payload[2048];
+		if(drop_sender>=0){
+			for(unsigned i=0;i<512;i++)(void)sendto(
+				drop_sender,drop_payload,sizeof(drop_payload),0,
+				(struct sockaddr*)&udp_local,udp_local_length
+			);
+			close(drop_sender);
+		}
+	}
+	if(udp6>=0&&udp6_local.sin6_port){
+		int drop_sender=socket(AF_INET6,SOCK_DGRAM|SOCK_CLOEXEC,0);
+		static uint8_t drop_payload6[2048];
+		if(drop_sender>=0){
+			for(unsigned i=0;i<512;i++)(void)sendto(
+				drop_sender,drop_payload6,sizeof(drop_payload6),0,
+				(struct sockaddr*)&udp6_local,udp6_local_length
+			);
+			close(drop_sender);
+		}
+	}
 	snprintf(uid,sizeof(uid),"%u",(unsigned)getuid());
 	{
 		bool tcp_valid=read_test_path("/proc/net/tcp",text,8192)>0&&
-			proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
+			proc_net_table_valid(text,tcp_header,8,149)&&tcp4>=0&&
 			strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
 			snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
-			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode);
-		check(tcp_valid,"procfs exports real IPv4 TCP UID, inode, refcount and pointer fields");
+			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode)&&
+			proc_net_tcp_listener_valid(text,tcp4_endpoint,&tcp4_rx)&&tcp4_rx>0;
+		check(tcp_valid,"procfs exports IPv4 TCP backlog, trailer fields and identity");
 	}
 	check(
 		read_test_path("/proc/net/udp",text,8192)>0&&
-		proc_net_table_valid(text,udp_header,8)&&udp4>=0&&
+		proc_net_table_valid(text,udp_header,8,127)&&udp4>=0&&
 		strstr(text,udp4_endpoint)!=NULL&&fstat(udp4,&udp_stat)==0&&
 		snprintf(udp_inode,sizeof(udp_inode),"%llu",(unsigned long long)udp_stat.st_ino)>0&&
-		proc_net_socket_row_valid(text,udp4_endpoint,13,uid,udp_inode),
-		"procfs exports real IPv4 UDP UID, inode, refcount and pointer fields"
+		proc_net_socket_row_valid(text,udp4_endpoint,13,uid,udp_inode)&&
+		proc_net_udp_drops(text,udp4_endpoint),
+		"procfs exports IPv4 UDP identity and receive drop counters"
 	);
 	check(
 		read_test_path("/proc/net/tcp6",text,8192)>0&&
-		proc_net_table_valid(text,tcp6_header,32)&&tcp6>=0&&
-		strstr(text,tcp6_endpoint)!=NULL,
-		"procfs exports a bound IPv6 TCP endpoint in Linux format"
+		proc_net_table_valid(text,tcp6_header,32,0)&&tcp6>=0&&
+		strstr(text,tcp6_endpoint)!=NULL&&
+		proc_net_tcp_listener_valid(text,tcp6_endpoint,&tcp6_rx)&&tcp6_rx>0,
+		"procfs exports IPv6 TCP backlog, trailer fields and Linux format"
 	);
 	check(
 		read_test_path("/proc/net/udp6",text,8192)>0&&
-		proc_net_table_valid(text,udp6_header,32)&&udp6>=0&&
-		strstr(text,udp6_endpoint)!=NULL,
-		"procfs exports a bound IPv6 UDP endpoint in Linux format"
+		proc_net_table_valid(text,udp6_header,32,0)&&udp6>=0&&
+		strstr(text,udp6_endpoint)!=NULL&&fstat(udp6,&udp6_stat)==0&&
+		snprintf(udp6_inode,sizeof(udp6_inode),"%llu",(unsigned long long)udp6_stat.st_ino)>0&&
+		proc_net_socket_row_valid(text,udp6_endpoint,13,uid,udp6_inode)&&
+		proc_net_udp_drops(text,udp6_endpoint),
+		"procfs exports IPv6 UDP identity and receive drop counters"
 	);
+	{
+		int result[2];
+		if(pipe(result)==0){
+			pointer_child=fork();
+			if(pointer_child==0){
+				bool hidden=false;
+				if(setuid(65534)==0&&read_test_path("/proc/net/tcp",text,8192)>0)
+					hidden=proc_net_pointer_zero(text,tcp4_endpoint);
+				close(result[0]);
+				_exit(hidden?0:1);
+			}
+			close(result[1]);
+			if(pointer_child>0){
+				int status;
+				waitpid(pointer_child,&status,0);
+				check(WIFEXITED(status)&&WEXITSTATUS(status)==0,
+					"unprivileged procfs readers receive zero socket pointers");
+			}else check(false,"fork an unprivileged procfs pointer reader");
+			close(result[0]);
+		}
+	}
+	{
+		netns_child=fork();
+		if(netns_child==0){
+			bool isolated;
+			if(unshare(CLONE_NEWNET)<0)isolated=errno==EINVAL;
+			else isolated=read_test_path("/proc/net/tcp",text,8192)>=0&&
+				!strstr(text,tcp4_endpoint);
+			_exit(isolated?0:1);
+		}
+		if(netns_child>0){
+			int status;
+			waitpid(netns_child,&status,0);
+			check(WIFEXITED(status)&&WEXITSTATUS(status)==0,
+				"procfs network namespace behavior follows the kernel namespace model");
+		}else check(false,"fork a procfs network namespace probe");
+	}
 	errno=0;
 	check(
 		read_test_path("/proc/net/dns",text,8192)<0&&errno==ENOENT,
 		"procfs does not publish the private DNS endpoint"
 	);
+	if(multicast_sender>=0)close(multicast_sender);
+	if(multicast_receiver>=0)close(multicast_receiver);
+	if(multicast_added&&route_fd>=0)(void)ioctl(route_fd,SIOCDELRT,&multicast_route);
+	if(route_fd>=0)close(route_fd);
+	if(tcp4_client>=0)close(tcp4_client);
+	if(tcp6_client>=0)close(tcp6_client);
 	if(tcp4>=0)close(tcp4);
 	if(udp4>=0)close(udp4);
 	if(tcp6>=0)close(tcp6);

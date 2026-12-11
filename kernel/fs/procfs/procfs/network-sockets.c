@@ -2,6 +2,15 @@
 
 #include"procfs-private.h"
 
+static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
+	size_t length;
+	if(unlikely(!b||!line))RET(EINVAL);
+	length=strlen(line);
+	return text_printf(
+		b,"%s%*s\n",line,(int)(length<width?width-length:0),""
+	);
+}
+
 static int tcp_records_get(sa_family_t family,tcp_socket_info**out,size_t*count){
 	tcp_socket_info*records=NULL;
 	size_t initial,written,total;
@@ -107,32 +116,39 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 	uint64_t now=timer_read_milliseconds();
 	int r=tcp_records_get(family,&records,&count);
 	if(unlikely(r!=0))return r;
-	r=text_puts(
-		b,
-		family==AF_INET6?
-		"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n":
-		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-	);
+	{
+		const char*header=family==AF_INET6?
+			"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode":
+			"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+		r=family==AF_INET?procfs_put_padded_line(b,header,149):text_printf(b,"%s\n",header);
+	}
 	for(size_t i=0;r==0&&i<count;i++){
 		tcp_socket_info*info=&records[i];
 		char local[33],remote[33],pointer[sizeof(uintptr_t)*2+1];
+		char line[320];
 		r=format_proc_inet_address(local,sizeof(local),&info->flow.local.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_inet_address(remote,sizeof(remote),&info->flow.remote.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_pointer(pointer,sizeof(pointer),info->pointer);
 		if(unlikely(r!=0))break;
-		r=text_printf(
-			b,
-			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu %u %s 100 0 0 10 0\n",
+		{
+			int length=snprintf(
+				line,sizeof(line),
+				"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX %02X:%08llX %08X %5u %8u %llu %u %s %u %u %u %u %lld",
 			i,local,(unsigned)ntohs(info->flow.local.port),remote,
 			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
 			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
 			(unsigned)info->timer_active,
 			(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
 			(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
-			(unsigned long long)info->inode,info->refcount,pointer
-		);
+			(unsigned long long)info->inode,info->refcount,pointer,
+			info->rto,info->ack_timeout,info->quickack,info->congestion_window,
+			(long long)info->slow_start_threshold
+			);
+			if(unlikely(length<0||(size_t)length>=sizeof(line))){r=EOVERFLOW;break;}
+			r=family==AF_INET?procfs_put_padded_line(b,line,149):text_printf(b,"%s\n",line);
+		}
 	}
 	free(records);
 	return r;
@@ -142,31 +158,36 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 	size_t count=0;
 	int r=udp_records_get(family,&records,&count);
 	if(unlikely(r!=0))return r;
-	r=text_puts(
-		b,
-		family==AF_INET6?
-		"  sl  local_address                         remote_address                        "
-		"st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n":
-		"   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
-	);
+	{
+		const char*header=family==AF_INET6?
+			"  sl  local_address                         remote_address                        "
+			"st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops":
+			"   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops";
+		r=family==AF_INET?procfs_put_padded_line(b,header,127):text_printf(b,"%s\n",header);
+	}
 	for(size_t i=0;r==0&&i<count;i++){
 		udp_socket_info*info=&records[i];
 		char local[33],remote[33],pointer[sizeof(uintptr_t)*2+1];
+		char line[256];
 		r=format_proc_inet_address(local,sizeof(local),&info->flow.local.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_inet_address(remote,sizeof(remote),&info->flow.remote.address,family);
 		if(unlikely(r!=0))break;
 		r=format_proc_pointer(pointer,sizeof(pointer),info->pointer);
 		if(unlikely(r!=0))break;
-		r=text_printf(
-			b,
-			"%5u: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu %u %s %u\n",
+		{
+			int length=snprintf(
+				line,sizeof(line),
+				"%5u: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu %u %s %u",
 			info->bucket,local,(unsigned)ntohs(info->flow.local.port),remote,
 			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
 			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
 			(unsigned)info->uid,0U,(unsigned long long)info->inode,
 			info->refcount,pointer,info->drops
-		);
+			);
+			if(unlikely(length<0||(size_t)length>=sizeof(line))){r=EOVERFLOW;break;}
+			r=family==AF_INET?procfs_put_padded_line(b,line,127):text_printf(b,"%s\n",line);
+		}
 	}
 	free(records);
 	return r;

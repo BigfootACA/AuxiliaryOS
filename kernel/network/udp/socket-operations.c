@@ -391,7 +391,7 @@ int udp_socket_snapshot(
 			info.uid=endpoint->owner?endpoint->owner->creator_uid:0;
 			info.bucket=bucket;
 			info.refcount=(unsigned)atomic_read(&endpoint->refs);
-			info.drops=0;
+				info.drops=endpoint->drops;
 			info.receive_queue=endpoint->queued_bytes;
 			info.state=endpoint->connected?TCP_ESTABLISHED:TCP_CLOSE;
 			spinlock_unlock(&endpoint->lock);

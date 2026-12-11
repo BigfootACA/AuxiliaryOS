@@ -22,6 +22,11 @@ typedef struct tcp_socket_info{
 	uid_t uid;
 	unsigned refcount;
 	unsigned timeout;
+	unsigned rto;
+	unsigned ack_timeout;
+	unsigned quickack;
+	unsigned congestion_window;
+	int64_t slow_start_threshold;
 	uint64_t timer_expires_ms;
 	size_t transmit_queue;
 	size_t receive_queue;

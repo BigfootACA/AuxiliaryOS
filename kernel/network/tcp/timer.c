@@ -590,7 +590,29 @@ int tcp_socket_snapshot(
 			info.refcount=(unsigned)atomic_read(&endpoint->refs);
 			info.timeout=MAX(endpoint->keepalive_probes,endpoint->persist_probes);
 			info.transmit_queue=tcp_outstanding_locked(endpoint);
-			info.receive_queue=endpoint->receive_bytes;
+			info.receive_queue=endpoint->state==TCP_LISTEN?
+				endpoint->accept_count:endpoint->receive_bytes;
+			{
+				size_t mss=tcp_effective_mss_locked(endpoint);
+				unsigned rto_ms=endpoint->rto_ms;
+				if(endpoint->retransmit.head){
+					container_val(segment,endpoint->retransmit.head,tcp_tx_segment,node);
+					rto_ms=segment->rto_ms;
+				}
+				info.rto=(rto_ms+9U)/10U;
+				info.ack_timeout=(tcp_delayed_ack_timeout_locked(endpoint)+9U)/10U;
+				info.quickack=(unsigned)endpoint->quickack*2U;
+				info.congestion_window=(unsigned)MIN(
+					MAX(endpoint->congestion_window/mss,(size_t)1),
+					(size_t)UINT_MAX
+				);
+				if(endpoint->state==TCP_LISTEN)info.slow_start_threshold=0;
+				else if(endpoint->slow_start_threshold==SIZE_MAX)
+					info.slow_start_threshold=-1;
+				else info.slow_start_threshold=(int64_t)MIN(
+					endpoint->slow_start_threshold/mss,(size_t)INT64_MAX
+				);
+			}
 			info.state=endpoint->state;
 			if(endpoint->retransmit.head){
 				container_val(

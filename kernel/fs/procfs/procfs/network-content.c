@@ -3,6 +3,15 @@
 #include"procfs-private.h"
 #include<net/if_arp.h>
 
+static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
+	size_t length;
+	if(unlikely(!b||!line))RET(EINVAL);
+	length=strlen(line);
+	return text_printf(
+		b,"%s%*s\n",line,(int)(length<width?width-length:0),""
+	);
+}
+
 int format_ipv4(char*buffer,size_t size,uint32_t address){
 	uint32_t host=ntohl(address);
 	int len;
@@ -144,12 +153,18 @@ int build_net_route(text_buffer*b){
 	}
 	for(size_t i=0;i<used;i++){
 		ipv4_route_info*r=&routes[i];
-		result=text_printf(
-			b,"%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t%d\t%u\t%u\n",
+		char line[256];
+		int length=snprintf(
+			line,sizeof(line),
+			"%s\t%08X\t%08X\t%04X\t0\t0\t%u\t%08X\t0\t0\t0",
 			r->name,(unsigned)r->destination,(unsigned)r->gateway,
-			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask,
-			(int)(r->mtu),0U,0U
+			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask
 		);
+		if(unlikely(length<0||(size_t)length>=sizeof(line))){
+			free(routes);
+			RET(EOVERFLOW);
+		}
+		result=procfs_put_padded_line(b,line,127);
 		if(unlikely(result!=0)){
 			free(routes);
 			return result;
@@ -264,7 +279,7 @@ int build_net_arp(text_buffer*b){
 			unsigned flags=e->flags&ATF_PERM?ATF_PERM|ATF_COM:
 				e->flags&ATF_COM?ATF_COM:0;
 			r=text_printf(
-				b,"%-16s 0x%-10x0x%-10x%02X:%02X:%02X:%02X:%02X:%02X     *        %s\n",
+				b,"%-16s 0x%-10x0x%-10x%02x:%02x:%02x:%02x:%02x:%02x     *        %s\n",
 				address,(unsigned)e->hardware_type,flags,e->hardware[0],e->hardware[1],
 				e->hardware[2],e->hardware[3],e->hardware[4],e->hardware[5],e->name
 			);

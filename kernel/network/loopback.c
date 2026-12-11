@@ -31,6 +31,16 @@ static int loopback_stop(net_device*dev){
 	return netdev_set_carrier(dev,false);
 }
 
+static uint8_t loopback_packet_type(uint16_t protocol,const void*packet,size_t length){
+	const uint8_t*bytes=packet;
+	if(protocol==ETH_P_IP&&length>=20&&
+		(bytes[0]>>4)==4&&(bytes[16]&0xf0)==0xe0)
+		return PACKET_MULTICAST;
+	if(protocol==ETH_P_IPV6&&length>=40&&bytes[24]==0xff)
+		return PACKET_MULTICAST;
+	return PACKET_LOOPBACK;
+}
+
 static int loopback_set_mtu(net_device*dev,uint32_t mtu){
 	(void)dev;
 	if(mtu>=ETH_MIN_MTU&&mtu<=UINT16_MAX)return 0;
@@ -43,7 +53,7 @@ static int loopback_xmit_protocol(
 	net_packet_info info={.packet_type=PACKET_OUTGOING,.outgoing=true};
 	/* Loopback delivers the payload without taking the transmit lock again. */
 	(void)netdev_packet_outgoing(dev,protocol,packet,length,&info);
-	info.packet_type=PACKET_LOOPBACK;
+	info.packet_type=loopback_packet_type(protocol,packet,length);
 	info.outgoing=false;
 	return netdev_receive_info(dev,protocol,packet,length,&info);
 }

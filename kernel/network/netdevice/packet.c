@@ -15,6 +15,7 @@
 #include<stdbool.h>
 #include<netinet/tcp.h>
 #include<netinet/udp.h>
+#include<linux/if_packet.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/time/timer.h>
@@ -446,8 +447,11 @@ static int netdev_dispatch_packet(
 	if(!outgoing){
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
 		if(!r){
-			dev->stats.rx_packets+=info&&info->rx_segments?info->rx_segments:1;
+			size_t packets=info&&info->rx_segments?info->rx_segments:1;
+			dev->stats.rx_packets+=packets;
 			dev->stats.rx_bytes+=info&&info->rx_segments?info->rx_wire_length:length;
+			if(info&&info->packet_type==PACKET_MULTICAST)
+				dev->stats.multicast+=packets;
 		}else if(r==ENOPROTOOPT||r==EHOSTUNREACH||r==ENETUNREACH||r==ENETDOWN)dev->stats.rx_dropped++;
 		else dev->stats.rx_errors++;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
