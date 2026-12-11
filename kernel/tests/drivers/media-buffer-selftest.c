@@ -387,6 +387,8 @@ out:
 	dma_buf_detach(wa);
 	dma_buf_detach(ra);
 	dma_buf_put(b);
+	check(writer.gets==writer.puts&&reader.gets==reader.puts,
+		"importer references balance after deferred retirement");
 	if(fd>=0)fd_close(fd);
 }
 
