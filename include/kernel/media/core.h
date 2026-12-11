@@ -142,7 +142,6 @@ extern void media_device_recover(struct media_device*dev);
 
 /* Built-in QEMU media devices; media core calls these once. */
 extern int mtcodec_media_init(void);
-extern int mtcam_media_init(void);
 
 #ifdef __cplusplus
 }

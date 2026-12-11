@@ -188,6 +188,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
 VALID_GROUPS="$VALID_GROUPS media"
+VALID_GROUPS="$VALID_GROUPS camera"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-principal"
@@ -3880,6 +3881,10 @@ run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_afte
 expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \
 	"malformed image inputs are rejected by the shared image decoder"
+run_case "camera" 2 yes "loglevel=6 driver_selftest=mtcam kernel_only_test"
+expect_in "camera" "$LOGDIR/camera.log" \
+	'camera self test: [1-9][0-9]* passed, 0 failed' "camera v1 graph and request ring pass"
+
 run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest poweroff_after_test"
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
