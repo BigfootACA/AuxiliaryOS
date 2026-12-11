@@ -155,7 +155,7 @@ int aux_media_layout_init(
 	return 0;
 }
 
-int aux_media_layout_validate(const aux_media_layout*layout,size_t buffer_size){
+static int layout_validate(const aux_media_layout*layout,const size_t*lengths,size_t buffer_size){
 	const aux_media_format*fmt;
 	size_t end=0;
 	if(!layout||!layout->width||!layout->height)return EINVAL;
@@ -169,20 +169,39 @@ int aux_media_layout_validate(const aux_media_layout*layout,size_t buffer_size){
 		size_t plane_width,plane_height,min_pitch,plane_size,plane_end;
 		if(!fmt->hsub[i]||!fmt->vsub[i]||!fmt->cpp[i]||!plane->pitch)
 			return EINVAL;
-		plane_width=div_round_up(layout->width,fmt->hsub[i]);
-		plane_height=div_round_up(layout->height,fmt->vsub[i]);
+		plane_width=1+(layout->width-1)/fmt->hsub[i];
+		plane_height=1+(layout->height-1)/fmt->vsub[i];
 		if(plane_width>SIZE_MAX/fmt->cpp[i])return EINVAL;
 		min_pitch=plane_width*fmt->cpp[i];
 		if(plane->pitch<min_pitch)return EINVAL;
-		if(plane_height>SIZE_MAX/plane->pitch)return EINVAL;
-		plane_size=plane->pitch*plane_height;
+		if(lengths){
+			if(plane_height-1>(SIZE_MAX-min_pitch)/plane->pitch)return EINVAL;
+			plane_size=plane->pitch*(plane_height-1)+min_pitch;
+			if(plane_size>lengths[i])return EINVAL;
+			plane_size=lengths[i];
+		}else{
+			if(plane_height>SIZE_MAX/plane->pitch)return EINVAL;
+			plane_size=plane->pitch*plane_height;
+		}
 		if(plane->offset>SIZE_MAX-plane_size)return EINVAL;
 		plane_end=plane->offset+plane_size;
+		if(lengths)for(size_t j=0;j<i;j++)
+			if(plane->offset<layout->planes[j].offset+lengths[j]&&
+				layout->planes[j].offset<plane_end)return EINVAL;
 		if(plane_end>end)end=plane_end;
 	}
 	for(size_t i=fmt->num_planes;i<AUX_MEDIA_MAX_PLANES;i++)
-		if(layout->planes[i].offset||layout->planes[i].pitch)return EINVAL;
+		if(layout->planes[i].offset||layout->planes[i].pitch||(lengths&&lengths[i]))return EINVAL;
 	if(!end||end>layout->size)return EINVAL;
 	if(layout->size>buffer_size)return ENOSPC;
 	return 0;
+}
+
+int aux_media_layout_validate(const aux_media_layout*layout,size_t buffer_size){
+	return layout_validate(layout,NULL,buffer_size);
+}
+
+int aux_media_layout_validate_extents(const aux_media_layout*layout,
+	const size_t lengths[AUX_MEDIA_MAX_PLANES],size_t buffer_size){
+	return lengths?layout_validate(layout,lengths,buffer_size):EINVAL;
 }

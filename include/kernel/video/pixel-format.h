@@ -69,5 +69,8 @@ extern int aux_media_layout_init(
 );
 /* Only LINEAR is modeled; buffer_size backs the whole layout. */
 extern int aux_media_layout_validate(const aux_media_layout*layout,size_t buffer_size);
+/* Validate declared plane extents against the recalculated linear footprint. */
+extern int aux_media_layout_validate_extents(const aux_media_layout*layout,
+	const size_t lengths[AUX_MEDIA_MAX_PLANES],size_t buffer_size);
 
 #endif

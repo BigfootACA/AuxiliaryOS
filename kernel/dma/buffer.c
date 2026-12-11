@@ -1,0 +1,227 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/mm/page.h>
+#include<kernel/dma/fence.h>
+#include<kernel/mm/vma.h>
+#include<kernel/security/security.h>
+#include<kernel/task/cgroup.h>
+#include<kernel/task/fd.h>
+#include"buffer-private.h"
+
+static void free_storage(dma_buf*b){
+	if(b->contiguous&&b->pages[0]){
+		for(unsigned i=1;i<b->npages;i++)cgroup_memory_uncharge_page(b->pages[i]);
+		free_pages(b->pages[0],b->order);
+	}else for(unsigned i=0;i<b->npages;i++)free_page(b->pages[i]);
+	free(b->sg);
+	free(b->pages);
+	free(b);
+}
+
+static int buffer_close(file*fo){
+	dma_buf*b=fo->private;
+	dma_fence_put(b->last_writer);
+	free_storage(b);
+	return 0;
+}
+
+static int buffer_size(file*fo,size_t*out){
+	dma_buf*b=fo->private;
+	*out=b->size;
+	return 0;
+}
+
+static int buffer_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	dma_buf*b=fo->private;
+	(void)flag;
+	if(off<0||(uint64_t)off>=b->size||off%PAGE_SIZE||len>PAGE_SIZE)return EINVAL;
+	*addr=(uintptr_t)page_to_virt(b->pages[off/PAGE_SIZE]);
+	return 0;
+}
+
+static int buffer_map_user(file*fo,mm_struct*mm,uintn_t addr,off_t off,size_t len,
+	uint32_t prot,uint32_t flags){
+	dma_buf*b=fo->private;
+	if(!(flags&VM_SHARED)||!len||off<0||off%PAGE_SIZE||
+		(uint64_t)off>=b->size||len>b->size-(size_t)off)return EINVAL;
+	if(prot&VM_EXEC)return EACCES;
+	if((prot&VM_WRITE)&&!(fo->flags&FILE_WRITE))return EACCES;
+	return mm_map_area(mm,addr,len,prot,flags|VM_NOEXEC,fo,off);
+}
+
+static const file_operations buffer_ops={
+	.close=buffer_close,.get_size=buffer_size,.map=buffer_map,
+	.map_user=buffer_map_user,.map_external=true,
+};
+
+int dma_heap_alloc(size_t size,bool contiguous,cgroup*owner,file**out){
+	if(!out||!size)return EINVAL;
+	if(size>SIZE_MAX-(PAGE_SIZE-1))return EOVERFLOW;
+	size=round_up(size,PAGE_SIZE);
+	if(size/PAGE_SIZE>MIN(DMA_HEAP_MAX_PAGES,1U<<(MAX_ORDER-1)))return E2BIG;
+	unsigned count=size/PAGE_SIZE;
+	dma_buf*b=zalloc(sizeof(*b));
+	file*fo=file_new();
+	if(!b||!fo){free(b);file_unref(fo);return ENOMEM;}
+	b->size=size;
+	b->contiguous=contiguous;
+	b->pages=zalloc(count*sizeof(*b->pages));
+	b->sg=malloc((contiguous?1:count)*sizeof(*b->sg));
+	if(!b->pages||!b->sg){
+		free(b->pages);free(b->sg);free(b);file_unref(fo);
+		return ENOMEM;
+	}
+	b->npages=count;
+	if(contiguous){
+		while((1U<<b->order)<count)b->order++;
+		page*head=alloc_pages(b->order);
+		if(!head)goto nomem;
+		for(unsigned i=0;i<count;i++)b->pages[i]=pfn_to_page(page_to_pfn(head)+i);
+	}
+	for(unsigned i=0;i<count;i++){
+		page*p=b->pages[i];
+		if(!contiguous)p=b->pages[i]=alloc_page();
+		if(!p)goto nomem;
+		int r=owner?cgroup_memory_charge_page_to(p,CGROUP_MEMORY_FILE,owner):
+			cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE);
+		if(r){free_storage(b);file_unref(fo);return r;}
+		memset(page_to_virt(p),0,PAGE_SIZE);
+		if(!contiguous)b->sg[i]=(dma_sg){page_to_phys(p),PAGE_SIZE};
+	}
+	b->nsg=contiguous?1:count;
+	if(contiguous)b->sg[0]=(dma_sg){page_to_phys(b->pages[0]),size};
+	mutex_init(&b->lock,"dma-buf");
+	b->fo=fo;
+	fo->ops=&buffer_ops;
+	fo->private=b;
+	fo->type=FILE_NORMAL;
+	fo->mode=S_IRUSR|S_IWUSR;
+	fo->flags=FILE_READ|FILE_WRITE;
+	strlcpy(fo->name,"dmabuf",sizeof(fo->name));
+	*out=fo;
+	return 0;
+nomem:
+	free_storage(b);
+	file_unref(fo);
+	return ENOMEM;
+}
+
+int dma_buf_get_file(file*fo,bool write,dma_buf**out){
+	if(!fo)return EBADF;
+	if(!out||fo->ops!=&buffer_ops)return EINVAL;
+	if(!(fo->flags&FILE_READ)||(write&&!(fo->flags&FILE_WRITE)))return EACCES;
+	int r=security_file_receive(fo);
+	if(r)return r;
+	*out=file_ref(fo)->private;
+	return 0;
+}
+
+int dma_buf_get(int fd,bool write,dma_buf**out){
+	file*fo=fd_get(fd);
+	int r=dma_buf_get_file(fo,write,out);
+	file_unref(fo);
+	return r;
+}
+
+void dma_buf_put(dma_buf*b){if(b)file_unref(b->fo);}
+size_t dma_buf_size(const dma_buf*b){return b->size;}
+
+int dma_buf_attach(dma_buf*b,const dma_buf_import_ops*ops,void*device,
+	dma_direction dir,dma_buf_attachment**out){
+	if(!b||!out||!ops||!ops->map||!ops->unmap||
+		!!ops->sync_cpu!=!!ops->sync_device||(unsigned)dir>DMA_BIDIRECTIONAL)return EINVAL;
+	dma_buf_attachment*a=zalloc(sizeof(*a));
+	if(!a)return ENOMEM;
+	mutex_lock_uninterruptible(&b->lock);
+	int r=b->quarantined?EIO:b->cpu_owner?EBUSY:
+		ops->map(device,b->sg,b->nsg,dir,&a->mapping);
+	if(!r){
+		*a=(dma_buf_attachment){.buf=b,.ops=ops,.device=device,.mapping=a->mapping,
+			.dir=dir,.refs=1,.next=b->attachments};
+		b->attachments=a;
+		file_ref(b->fo);
+		*out=a;
+	}
+	mutex_unlock(&b->lock);
+	if(r)free(a);
+	return r;
+}
+
+static bool detach_locked(dma_buf_attachment*a){
+	dma_buf*b=a->buf;
+	if(--a->refs)return false;
+	dma_buf_attachment**link=&b->attachments;
+	while(*link!=a)link=&(*link)->next;
+	*link=a->next;
+	a->ops->unmap(a->device,a->mapping,a->dir);
+	free(a);
+	return true;
+}
+
+void dma_buf_detach(dma_buf_attachment*a){
+	if(!a)return;
+	dma_buf*b=a->buf;
+	mutex_lock_uninterruptible(&b->lock);
+	bool removed=detach_locked(a);
+	mutex_unlock(&b->lock);
+	if(removed)dma_buf_put(b);
+}
+
+dma_buf_attachment*dma_buf_attachment_get(dma_buf_attachment*a){
+	mutex_lock_uninterruptible(&a->buf->lock);
+	a->refs++;
+	mutex_unlock(&a->buf->lock);
+	return a;
+}
+
+bool dma_buf_attachment_busy(dma_buf_attachment*a){
+	mutex_lock_uninterruptible(&a->buf->lock);
+	bool busy=a->refs>1;
+	mutex_unlock(&a->buf->lock);
+	return busy;
+}
+
+int dma_buf_begin_cpu(dma_buf*b,const void*owner,dma_direction dir){
+	if(!b||!owner||(unsigned)dir>DMA_BIDIRECTIONAL)return EINVAL;
+	mutex_lock_uninterruptible(&b->lock);
+	int r=b->quarantined?EIO:b->cpu_owner||b->accesses?EBUSY:0;
+	if(!r){
+		for(dma_buf_attachment*a=b->attachments;a;a=a->next){
+			a->refs++;
+			if(a->ops->sync_cpu)a->ops->sync_cpu(a->device,a->mapping,dir);
+		}
+		b->cpu_owner=owner;
+		b->cpu_dir=dir;
+		file_ref(b->fo);
+	}
+	mutex_unlock(&b->lock);
+	return r;
+}
+
+static int end_cpu(dma_buf*b,const void*owner,dma_direction dir,bool dead){
+	if(!b||!owner)return EINVAL;
+	mutex_lock_uninterruptible(&b->lock);
+	int r=b->cpu_owner!=owner?EACCES:!dead&&dir!=b->cpu_dir?EINVAL:0;
+	if(!r){
+		for(dma_buf_attachment*a=b->attachments,*next;a;a=next){
+			next=a->next;
+			if(a->ops->sync_device)a->ops->sync_device(a->device,a->mapping,b->cpu_dir);
+			/* The CPU access pins the buffer through the whole loop. */
+			if(detach_locked(a))dma_buf_put(b);
+		}
+		b->cpu_owner=NULL;
+	}
+	mutex_unlock(&b->lock);
+	if(!r)dma_buf_put(b);
+	return r;
+}
+
+int dma_buf_end_cpu(dma_buf*b,const void*owner,dma_direction dir){
+	return end_cpu(b,owner,dir,false);
+}
+
+void dma_buf_cpu_owner_dead(dma_buf*b,const void*owner){
+	(void)end_cpu(b,owner,DMA_BIDIRECTIONAL,true);
+}
