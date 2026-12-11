@@ -177,7 +177,7 @@ static int test_descriptors(void)
 	fd = open("/tmp/android-images-hashtree", O_RDWR);
 	if (fd < 0)
 		return errno;
-	stream = tmpfile();
+	stream = fopen("/tmp/android-images-hashtree-output", "w+");
 	if (!stream) {
 		close(fd);
 		unlink("/tmp/android-images-hashtree");
@@ -194,6 +194,7 @@ static int test_descriptors(void)
 			rc = EIO;
 	}
 	fclose(stream);
+	unlink("/tmp/android-images-hashtree-output");
 	close(fd);
 	unlink("/tmp/android-images-hashtree");
 	return rc;
@@ -222,7 +223,7 @@ static int test_chain_mapping(void)
 	fd = open("/tmp/android-images-chain", O_RDONLY);
 	if (fd < 0)
 		return errno;
-	stream = tmpfile();
+	stream = fopen("/tmp/android-images-chain-output", "w+");
 	if (!stream) {
 		close(fd);
 		unlink("/tmp/android-images-chain");
@@ -237,6 +238,7 @@ static int test_chain_mapping(void)
 			rc = EIO;
 	}
 	fclose(stream);
+	unlink("/tmp/android-images-chain-output");
 	if (rc) {
 		close(fd);
 		unlink("/tmp/android-images-chain");
