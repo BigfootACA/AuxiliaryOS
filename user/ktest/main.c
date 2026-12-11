@@ -6916,8 +6916,11 @@ static void test_procfs(void){
 		check(fdsize_ok,"procfs status reports the RLIMIT_NOFILE soft limit");
 	}
 	{
+		char*map_path;
 		bool maps_ok=read_test_path("/proc/self/maps",text,8192)>0&&
-			strstr(text,"r-xp")&&strstr(text,"00:00");
+			strstr(text,"r-xp")&&strstr(text,"00:00")&&
+			(map_path=strchr(text,'/'))!=NULL&&map_path>text+1&&
+			map_path[-1]==' '&&map_path[-2]==' ';
 		check(maps_ok,"procfs maps uses Linux address, padding and device fields");
 	}
 	check(
