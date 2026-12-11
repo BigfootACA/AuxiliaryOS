@@ -315,13 +315,11 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 		completion_reinit(&context.ready);
 		completion_reinit(&context.release);
 		context.result=EIO;
-		mutex_lock_uninterruptible(&session->lock);
 		hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
 		signal_worker=task_create_kernel_ex("hdmirx-signal-race",
 			signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		if(!signal_worker){
 			hdmirx_media_signal_test_set_hook(NULL,NULL);
-			mutex_unlock(&session->lock);
 			check(false,"start the hotplug race worker");
 			continue;
 		}
@@ -330,7 +328,6 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 		configure_worker=task_create_kernel_ex("hdmirx-configure-race",
 			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		task_msleep(2);
-		mutex_unlock(&session->lock);
 		complete(&context.release);
 		check(!task_join(signal_worker,NULL)&&configure_worker&&
 			!task_join(configure_worker,NULL)&&

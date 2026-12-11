@@ -321,6 +321,10 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 	session=rx->media_session;
 	if(session){
 		media_session_get(session);
+#ifdef CONFIG_SELFTEST
+		if(hdmirx_signal_test_hook)
+			hdmirx_signal_test_hook(hdmirx_signal_test_data);
+#endif
 		hdmirx_media_session*state=rx->media_state;
 		if(state&&!state->closing){
 			state_ref=state;
@@ -333,10 +337,6 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 			state->dma_error_reported=true;
 			report_error=true;
 		}
-#ifdef CONFIG_SELFTEST
-		if(hdmirx_signal_test_hook)
-			hdmirx_signal_test_hook(hdmirx_signal_test_data);
-#endif
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	}
 	mutex_unlock(&rx->control_lock);
