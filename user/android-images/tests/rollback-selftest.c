@@ -25,6 +25,10 @@ struct slot_callback_fixture {
 	int observed;
 };
 
+struct default_slot_fixture {
+	const char *path;
+};
+
 static int verify_ok(void *context, unsigned int slot)
 {
 	(void)context;
@@ -82,6 +86,15 @@ static int wrong_open(void *context, unsigned int slot)
 	(void)context;
 	(void)slot;
 	return -EIO;
+}
+
+static int open_file_context(void *context, unsigned int slot)
+{
+	struct default_slot_fixture *fixture = context;
+
+	if (slot != 1)
+		return -ERANGE;
+	return open(fixture->path, O_RDONLY | O_CLOEXEC);
 }
 
 static int read_callback_context(void *context, unsigned int slot,
@@ -263,6 +276,57 @@ static int test_chain_mapping(void)
 	return count == 1 && location == 0 && index == 7 ? 0 : EIO;
 }
 
+static int test_default_reader_verifies_fd(void)
+{
+	uint8_t file[256] = {0};
+	uint32_t location = 0;
+	uint64_t image = 9, stored = 0;
+	uint8_t unprotected = 0;
+	struct fixture request_fixture = {.stored = 7};
+	struct default_slot_fixture fixture = {
+		.path = "/tmp/android-images-default-reader",
+	};
+	struct vbmeta_slot slot = {
+		.open = open_file_context,
+		.trusted_key = "trusted",
+		.trusted_key_size = 7,
+		.context = &fixture,
+	};
+	struct rollback_source source;
+	struct rollback_request request = {
+		.locations = &location,
+		.image_indexes = &image,
+		.unprotected = &unprotected,
+		.count = 1,
+		.stored_indexes = &stored,
+		.verdicts = &(enum rollback_location_verdict){ROLLBACK_UNKNOWN},
+		.read = read_index,
+		.context = &request_fixture,
+	};
+	const char *source_name;
+	int fd, rc;
+
+	avb_header(file, 0, 0, 7);
+	fd = open(fixture.path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+	if (fd < 0)
+		return errno;
+	rc = image_io(fd, 0, file, sizeof(file), 1);
+	if (close(fd) && !rc)
+		rc = errno;
+	if (rc) {
+		unlink(fixture.path);
+		return rc;
+	}
+	rc = android_rollback_source_init(&source, &slot, NULL);
+	if (!rc) {
+		source.active_slot = active_context;
+		source.verify = verify_ok;
+		rc = android_rollback_read(&source, &request, &source_name);
+	}
+	unlink(fixture.path);
+	return rc == ENOTSUP ? 0 : EIO;
+}
+
 static int test_trusted_key_required(void)
 {
 	uint8_t file[256] = {0};
@@ -397,6 +461,8 @@ int main(void)
 
 	failed |= check(!test_descriptors(), "valid hashtree descriptor is accepted");
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
+	failed |= check(!test_default_reader_verifies_fd(),
+			       "default rollback reader verifies its read fd");
 	failed |= check(!test_capacity_and_offset(),
 		       "capacity zero and offset reset are guarded");
 	failed |= check(android_rollback_read(&(struct rollback_source){},

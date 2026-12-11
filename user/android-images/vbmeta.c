@@ -458,6 +458,12 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 	fd = source->slot->open(source->slot->context, slot);
 	if (fd < 0)
 		return -fd;
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, source->slot->trusted_key,
+			    source->slot->trusted_key_size, NULL);
+	if (rc) {
+		close(fd);
+		return rc;
+	}
 	if (lseek(fd, 0, SEEK_END) < 0) {
 		rc = errno;
 		close(fd);
