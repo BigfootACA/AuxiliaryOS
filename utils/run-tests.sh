@@ -228,7 +228,12 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
 VALID_GROUPS="$VALID_GROUPS tombstone"
+<<<<<<< HEAD
 VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image toolbox"
+=======
+VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-runtime"
+>>>>>>> b746fb0a59 (tests: gate retained Runtime faults and PSCI reset)
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
@@ -325,6 +330,7 @@ anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES efi-runtime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES security-capability"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES nanosic-keyboard"
@@ -2793,6 +2799,9 @@ else
 	[ "${MAC_ENFORCING_TEST:-0}" != 1 ]||MAC_BUILD_OPTIONS+=(MAC_POLICY_TEST_KEY=1)
 	[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 	BUILD_TARGETS="all test-initramfs-concat.cpio"
+	if group_selected efi-runtime;then
+		BUILD_TARGETS="$BUILD_TARGETS $BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi"
+	fi
 	AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
 	AUXINSTALL_GOAL_DIR="$(realpath -ms "$BUILD_DIR")/user"
 	if group_selected auxinstall;then
@@ -6549,6 +6558,48 @@ if group_selected efi-configaccess;then
 	expect_in "efi-configaccess" "$LOGDIR/efi-configaccess.log" \
 		'EFI ConfigAccess self test done: [1-9][0-9]* passed, 0 failed' \
 		"all ConfigAccess modes, including NameValue routing, pass"
+fi
+
+if group_selected efi-runtime;then
+	TESTS=$((TESTS+1))
+	runtime_log="$LOGDIR/efi-runtime-vectors.log"
+	: >"$runtime_log"
+	runtime_ok=1
+	for runtime_mode in before after recursive thunk reset;do
+		if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" \
+			QEMU_ACCEL="${QEMU_ACCEL:-kvm}" KEXEC_RUNTIME_FAULT="$runtime_mode" \
+			bash "$TOPDIR/utils/run-kexec-physical-tests.sh" >>"$runtime_log" 2>&1;then
+			runtime_ok=0
+		fi
+		grep -aq "KEXEC_RUNTIME_FAULT_PASS: mode=$runtime_mode " "$runtime_log"||runtime_ok=0
+	done
+	# The hypervisor level has no hardware here; run it under TCG.
+	runtime_el2_log="$LOGDIR/efi-runtime-el2.log"
+	if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" QEMU_ACCEL=tcg \
+		KEXEC_TARGET_LEVEL=el2 KEXEC_RUNTIME_FAULT=before \
+		bash "$TOPDIR/utils/run-kexec-physical-tests.sh" >"$runtime_el2_log" 2>&1||
+		! grep -aq 'KEXEC_RUNTIME_FAULT_PASS: mode=before ' "$runtime_el2_log";then
+		runtime_ok=0
+		cat "$runtime_el2_log" >>"$runtime_log"
+	fi
+	for runtime_reset in 0 1;do
+		if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" \
+			QEMU_ACCEL="${QEMU_ACCEL:-kvm}" EFI_RUNTIME_VECTOR_ONLY=1 \
+			EFI_RUNTIME_RESET="$runtime_reset" \
+			bash "$TOPDIR/utils/run-efi-mmu-handoff-tests.sh" >>"$runtime_log" 2>&1;then
+			runtime_ok=0
+		fi
+	done
+	if [ "$runtime_ok" = 1 ]&&grep -aq 'PASS: production EBS switch installed retained vectors and recorded a post-EBS fault' "$runtime_log"&&
+		grep -aq 'PASS: production EBS retained-vector reset path' "$runtime_log";then
+		say "  ok   efi-runtime: retained vectors, write fault, EL2 and reset conduits"
+	else
+		echo "FAIL efi-runtime: retained vector production and fault probes"
+		tail -80 "$runtime_log"
+		FAILURES=$((FAILURES+1))
+	fi
+	record_group_check efi-runtime
+	register_case "efi-runtime"
 fi
 
 # Without an initrd, which is a different root filesystem entirely. One and

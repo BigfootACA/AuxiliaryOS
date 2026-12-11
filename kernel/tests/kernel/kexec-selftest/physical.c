@@ -275,6 +275,7 @@ static int kexec_physical_selftest(void){
 		else if(!strcmp(fault,"after"))runtime_fault_mode=2;
 		else if(!strcmp(fault,"recursive"))runtime_fault_mode=3;
 		else if(!strcmp(fault,"reset"))runtime_fault_mode=4;
+		else if(!strcmp(fault,"thunk"))runtime_fault_mode=5;
 	}
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;

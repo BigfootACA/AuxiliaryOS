@@ -5,6 +5,7 @@
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
+printf 'HEAD=%s TREE=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
@@ -32,6 +33,10 @@ QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
 GUEST_QEMU_CPU="$QEMU_CPU"
 unset QEMU_CPU
+fault_timeout=30
+fault_settle=3
+if [ "$QEMU_ACCEL" = tcg ];then fault_timeout=240;fault_settle=10;fi
+fault_timeout="${KEXEC_FAULT_TIMEOUT:-$fault_timeout}"
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
 	2|3);;
@@ -50,8 +55,8 @@ esac
 KEXEC_RUNTIME_FAULT="${KEXEC_RUNTIME_FAULT:-}"
 KEXEC_ONE_CASE="${KEXEC_ONE_CASE:-0}"
 case "$KEXEC_RUNTIME_FAULT" in
-	''|before|after|recursive|reset);;
-	*)echo 'KEXEC_RUNTIME_FAULT must be before, after, recursive or reset' >&2;exit 2;;
+	''|before|after|recursive|reset|thunk);;
+	*)echo 'KEXEC_RUNTIME_FAULT must be before, after, recursive, reset or thunk' >&2;exit 2;;
 esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
@@ -73,11 +78,17 @@ capture_failure(){
 }
 
 capture_fault(){
-	local directory="$1" mode="$2" state vectors dump page pc
+	local directory="$1" mode="$2" state vectors probe_start probe_end dump page pc esr elr far current x15
 	state="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=\(0x[0-9a-fA-F]*\) vectors=.*/\1/p' "$directory/serial.log" | tail -1)"
 	vectors="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]* vectors=\(0x[0-9a-fA-F]*\).*/\1/p' "$directory/serial.log" | tail -1)"
+	probe_start="$(sed -n 's/.*KEXEC_RUNTIME_FAULT .* probe=\(0x[0-9a-fA-F]*\)-.*/\1/p' "$directory/serial.log" | tail -1)"
+	probe_end="$(sed -n 's/.*KEXEC_RUNTIME_FAULT .* probe=0x[0-9a-fA-F]*-\(0x[0-9a-fA-F]*\).*/\1/p' "$directory/serial.log" | tail -1)"
 	if [ -z "$state" ]||[ -z "$vectors" ];then
 		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing state/vector checkpoint\n' "$mode"
+		return 1
+	fi
+	if [ -z "$probe_start" ]||[ -z "$probe_end" ];then
+		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing deliberate fault range\n' "$mode"
 		return 1
 	fi
 	dump="$directory/fault.gdb.log"
@@ -85,10 +96,10 @@ capture_fault(){
 		-ex 'set pagination off' -ex "target remote $directory/gdb.sock" \
 		-ex "monitor xp /2gx $state" -ex "monitor xp /1gx $((state+32))" \
 		-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
+		-ex "monitor xp /1gx $((state+24))" -ex "monitor xp /1gx $((state+272))" \
 		-ex "monitor xp /2gx $((state+400))" \
 		-ex 'info registers pc' -ex 'info registers elr_el1' -ex detach >"$dump" 2>&1 || true
-	if [ "$mode" != recursive ]&&[ "$mode" != reset ]&&
-		! grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001|0x0000000000000001[[:space:]]*$' "$dump";then
+	if [ "$mode" != recursive ]&& ! grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001' "$dump";then
 		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing recorded magic/count\n' "$mode"
 		return 1
 	fi
@@ -99,14 +110,27 @@ capture_fault(){
 		esr="${esr//$'\r'/}"
 		elr="${elr//$'\r'/}"
 		far="${far//$'\r'/}"
-		if [ -z "$esr" ]||[ -z "$elr" ]||[ -z "$far" ]||
-			[ "$far" != 0xbeefdeadbeefdead ]||
+		current="$(awk -v a="$(printf '%016x' "$((state+24))")" '$1 ~ a":" {print $2}' "$dump" | tr -d '\r')"
+		x15="$(awk -v a="$(printf '%016x' "$((state+272))")" '$1 ~ a":" {print $2}' "$dump" | tr -d '\r')"
+		local expected_el=4
+		if [ "$KEXEC_TARGET_LEVEL" = el2 ];then expected_el=8;fi
+		if [ -z "$esr" ]||[ -z "$elr" ]||[ -z "$far" ]||[ -z "$current" ]||
+			[ $((current)) -ne "$expected_el" ]||[ "${x15:-}" != 0x0000000000001515 ]||
 			[ $(( (esr >> 26) & 63 )) -ne 37 ]||
 			[ $((elr)) -lt $((probe_start)) ]||[ $((elr)) -ge $((probe_end)) ];then
 			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s wrong ESR/FAR/ELR (esr=%s far=%s elr=%s range=%s-%s)\n' \
 				"$mode" "$esr" "$far" "$elr" "$probe_start" "$probe_end"
 			return 1
 		fi
+	fi
+	if [ "$mode" = thunk ];then
+		if [ $((far)) -ne $((vectors)) ]||[ $((esr&0x7c)) -ne $((0x4c)) ];then
+			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=thunk expected a write permission fault (far=%s esr=%s vectors=%s)\n' "$far" "$esr" "$vectors"
+			return 1
+		fi
+	elif [ "$mode" != recursive ]&&[ "$far" != 0xbeefdeadbeefdead ];then
+		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s wrong FAR %s\n' "$mode" "$far"
+		return 1
 	fi
 	if [ "$mode" = recursive ];then
 		page=$((vectors&~0xfff))
@@ -118,6 +142,8 @@ capture_fault(){
 	fi
 	if [ "$mode" = recursive ];then
 		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=recursive vectors=%s state=%s recorded=guarded\n' "$vectors" "$state"
+	elif [ "$mode" = thunk ];then
+		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=thunk vectors=%s state=%s vectors_write=1\n' "$vectors" "$state"
 	elif [ "$mode" = reset ];then
 		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=reset vectors=%s state=%s recorded=1 psci=0x84000009\n' "$vectors" "$state"
 	else
@@ -151,7 +177,7 @@ for attributes in $attribute_list;do
 	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test usb_gadget_functions=adb'
 	monitor=(-monitor none)
 	if [ -n "$KEXEC_RUNTIME_FAULT" ];then commandline+=" kexec_runtime_fault=$KEXEC_RUNTIME_FAULT";fi
-	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2';fi
+	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2 virt_test_engine=nvhe';fi
 	if [ "$KEXEC_TARGET_LEVEL" = el1 ]&&[ "$virtualization" = on ];then commandline+=' kexec_physical_smc';fi
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
@@ -161,7 +187,7 @@ for attributes in $attribute_list;do
 		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1
 	vm_pid="$(<"$case_dir/qemu.pid")"
-	if [ -n "$KEXEC_RUNTIME_FAULT" ];then deadline=$((SECONDS+30));else deadline=$((SECONDS+90));fi
+	if [ -n "$KEXEC_RUNTIME_FAULT" ];then deadline=$((SECONDS+fault_timeout));else deadline=$((SECONDS+90));fi
 	if [ -n "$KEXEC_RUNTIME_FAULT" ];then
 		while kill -0 "$vm_pid" 2>/dev/null&& ! grep -aq 'KEXEC_RUNTIME_FAULT mode=' "$case_dir/serial.log";do
 			if [ "$SECONDS" -ge "$deadline" ];then
@@ -198,7 +224,7 @@ for attributes in $attribute_list;do
 			wait "$vm_pid" 2>/dev/null || true
 			continue
 		fi
-		sleep 3
+		sleep "$fault_settle"
 		capture_fault "$case_dir" "$KEXEC_RUNTIME_FAULT"
 		kill "$vm_pid" 2>/dev/null || true
 		wait "$vm_pid" 2>/dev/null || true
