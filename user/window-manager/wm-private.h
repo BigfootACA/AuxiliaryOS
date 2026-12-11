@@ -3,6 +3,8 @@
 #ifndef AUXILIARYOS_USER_WINDOW_MANAGER_PRIVATE_H
 #define AUXILIARYOS_USER_WINDOW_MANAGER_PRIVATE_H
 
+#define WM_NAVIGATION_EDGE_API 1
+
 #include<gui/image.h>
 #include<gui/image-client.h>
 #include<gui/gesture.h>

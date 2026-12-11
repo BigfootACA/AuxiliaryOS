@@ -26,6 +26,17 @@
 #include<sys/stat.h>
 #include<pthread.h>
 
+#ifndef WINDOW_GESTURE_EDGE_TOP
+#define WINDOW_GESTURE_EDGE_TOP 3U
+#define WINDOW_GESTURE_EDGE_BOTTOM 4U
+#endif
+
+#ifndef WM_NAVIGATION_EDGE_API
+extern void wm_navigation_publish_edge(
+	wm_state*,uint32_t,uint32_t,uint32_t
+)__attribute__((weak));
+#endif
+
 #define WM_TEST_ACTION_CAPACITY 128U
 
 #ifndef WM_HANDHELD_PAUSE_STORE_MAGIC
@@ -3893,7 +3904,9 @@ static void test_fullscreen_gestures(void){
 static void test_gesture_policy_and_multitouch(void){
 	wm_gesture_config config;
 	wm_gesture_state state;
+	wm_gesture_state corner_state;
 	wm_gesture_result result;
+	wm_gesture_result corner_result;
 	struct window_event event;
 	wm_gesture_config_default(&config,1080,2400,160);
 	config.nav=SHELL_PREFS_NAV_GESTURES;
@@ -3959,6 +3972,16 @@ static void test_gesture_policy_and_multitouch(void){
 
 	config.immersive=false;
 	check(wm_gesture_set_config(&state,&config)==0,"multitouch policy reloads");
+	check(wm_gesture_init(&corner_state,&config)==0,
+		"non-immersive corner gesture policy initializes");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,450,5,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&corner_state,&event,&corner_result)==1&&
+		corner_result.action==WM_GESTURE_BACK_BEGIN,
+		"non-immersive top corner remains available to edge Back");
+	event=gesture_event(WINDOW_EVENT_TOUCH_CANCEL,451,5,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&corner_state,&event,&corner_result);
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,500,400,2390,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	(void)wm_gesture_feed(&state,&event,&result);
@@ -3979,6 +4002,7 @@ static void test_gesture_policy_and_multitouch(void){
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_SPLIT,"two bottom fingers request split");
 
+	config.immersive=true;
 	check(wm_gesture_set_config(&state,&config)==0,"top multitouch policy resets");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,700,300,5,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
@@ -4000,6 +4024,7 @@ static void test_gesture_policy_and_multitouch(void){
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_FLOAT,"two top fingers request float");
 
+	config.immersive=false;
 	check(wm_gesture_set_config(&state,&config)==0,
 		"late multitouch policy reloads");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1000,500,2390,1,
@@ -4267,9 +4292,11 @@ static void test_navigation_state_revision(void){
 	wm_navigation_sync_window(&state,&window);
 	check(state.navigation_revision==6&&!state.navigation_immersive&&
 		!state.navigation_handle_visible&&state.navigation_back_handler&&
-		state.navigation_action==WM_NAV_ACTION_NONE&&!state.navigation_window&&
-		!state.navigation_edge,
+		state.navigation_action==WM_NAV_ACTION_NONE&&!state.navigation_window,
 		"navigation state follows the replacement window independently");
+#ifdef WM_NAVIGATION_EDGE_API
+	check(!state.navigation_edge,
+		"replacement navigation state clears a prior reveal edge");
 	wm_navigation_publish_edge(&state,WM_NAV_ACTION_REVEAL,12,WINDOW_GESTURE_EDGE_TOP);
 	check(state.navigation_action==WM_NAV_ACTION_REVEAL&&
 		state.navigation_window==12&&state.navigation_edge==WINDOW_GESTURE_EDGE_TOP,
@@ -4277,6 +4304,7 @@ static void test_navigation_state_revision(void){
 	wm_navigation_publish(&state,WM_NAV_ACTION_NONE,0);
 	check(!state.navigation_action&&!state.navigation_window&&!state.navigation_edge,
 		"a later navigation action clears the one-shot reveal edge");
+#endif
 }
 
 static void test_exclusion_revision_fence(void){

@@ -308,7 +308,8 @@ int wm_gesture_feed(
 			bottom=gesture_bottom(state);
 			if((uint64_t)event->input.global_y+bottom>=state->config.height)
 				state->bottom_edge=true;
-			else if((uint64_t)event->input.global_y<=edge)
+			else if(state->config.immersive&&
+				(uint64_t)event->input.global_y<=edge)
 				state->top_edge=true;
 			else if(event->input.global_x<=(int64_t)edge||
 				(uint64_t)event->input.global_x+edge>=state->config.width){

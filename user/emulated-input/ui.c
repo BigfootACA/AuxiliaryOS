@@ -283,3 +283,7 @@ int emulated_input_ui_release_modifiers(emulated_input_ui*ui){
 	report_status(ui,_("Modifiers released"),false);
 	return 0;
 }
+
+bool emulated_input_ui_has_exit(const emulated_input_ui*ui){
+	return ui&&ui->exit;
+}

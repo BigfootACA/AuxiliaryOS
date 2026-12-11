@@ -11,6 +11,7 @@
 
 #define EMULATED_INPUT_UI_KEY_MAX 64
 #define EMULATED_INPUT_UI_MODIFIER_MAX 4
+#define EMULATED_INPUT_UI_EXIT_API 1
 
 typedef struct emulated_input_ui emulated_input_ui;
 
@@ -50,5 +51,8 @@ extern int emulated_input_ui_activate_key(emulated_input_ui*ui,uint16_t code);
 extern int emulated_input_ui_activate_modifier(emulated_input_ui*ui,
 	uint32_t modifier,bool pressed);
 extern int emulated_input_ui_release_modifiers(emulated_input_ui*ui);
+extern bool emulated_input_ui_has_exit(
+	const emulated_input_ui*ui
+)__attribute__((weak));
 
 #endif

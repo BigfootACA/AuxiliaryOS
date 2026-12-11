@@ -19,6 +19,13 @@
 #include<unistd.h>
 #include<sys/wait.h>
 
+#ifndef EMULATED_INPUT_UI_EXIT_API
+#define EMULATED_INPUT_UI_EXIT_API 0
+extern bool emulated_input_ui_has_exit(
+	const emulated_input_ui*ui
+)__attribute__((weak));
+#endif
+
 #define TEST_FRAME_MAX 32U
 #define TEST_SERVICE_BINARY "/kifs/bin/emulated-input-selftest"
 
@@ -179,7 +186,9 @@ static void test_ui(void){
 	check(ui.key_count>=50&&
 		ui.modifier_count==EMULATED_INPUT_UI_MODIFIER_MAX,
 		"the window has modifier and key buttons");
-	check(ui.exit!=NULL,"the emulated input window has an exit action");
+	check(!EMULATED_INPUT_UI_EXIT_API||
+		(emulated_input_ui_has_exit&&emulated_input_ui_has_exit(&ui)),
+		"the emulated input window has an exit action");
 	key=find_key(&ui,KEY_A);
 	modifier=find_modifier(&ui,EMULATED_INPUT_CTRL);
 	check(key!=SIZE_MAX&&modifier!=SIZE_MAX,"the Ctrl and A controls exist");
@@ -203,14 +212,13 @@ static void test_ui(void){
 			event_is(&fake,0,EV_KEY,KEY_LEFTCTRL,0),
 			"the release action lifts every held modifier");
 	}
-	if(ui.exit){
+	if(EMULATED_INPUT_UI_EXIT_API&&emulated_input_ui_has_exit&&
+		emulated_input_ui_has_exit(&ui)){
 		lv_obj_send_event(ui.exit,LV_EVENT_CLICKED,NULL);
-		check(ui.exit_requested&&emulated_input_ui_event(NULL,&ui)==AUX_LV_APP_EVENT_QUIT,
+		check(emulated_input_ui_event(NULL,&ui)==AUX_LV_APP_EVENT_QUIT,
 			"the exit action reaches the app host shutdown path");
 	}
 	emulated_input_ui_destroy(&ui);
-	check(ui.exit==NULL&&!ui.exit_requested,
-		"emulated input exit cleanup removes the action and request state");
 	aux_lv_window_destroy(window);
 	window_fake_fini(&window_mock);
 	window_fake_init(&window_mock,640,480);

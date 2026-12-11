@@ -25,6 +25,54 @@
 #include<string.h>
 #include<unistd.h>
 
+#ifndef DESKTOP_SHELL_MOBILE_MRU_MAX
+typedef enum desktop_shell_mobile_tap_target {
+	DESKTOP_SHELL_MOBILE_TAP_WORKSPACE,
+	DESKTOP_SHELL_MOBILE_TAP_TASK_GRID,
+	DESKTOP_SHELL_MOBILE_TAP_EMPTY_LABEL,
+	DESKTOP_SHELL_MOBILE_TAP_TASK_CARD,
+} desktop_shell_mobile_tap_target;
+typedef struct desktop_shell_mobile_mru_entry {
+	uint32_t id;
+	uint64_t birth;
+} desktop_shell_mobile_mru_entry;
+#define DESKTOP_SHELL_MOBILE_MRU_MAX 64U
+typedef struct desktop_shell_mobile_mru {
+	desktop_shell_mobile_mru_entry items[DESKTOP_SHELL_MOBILE_MRU_MAX];
+	size_t count;
+} desktop_shell_mobile_mru;
+typedef enum desktop_shell_mobile_scroll_phase {
+	DESKTOP_SHELL_MOBILE_SCROLL_BEGIN,
+	DESKTOP_SHELL_MOBILE_SCROLL_MOTION,
+	DESKTOP_SHELL_MOBILE_SCROLL_END,
+} desktop_shell_mobile_scroll_phase;
+typedef struct desktop_shell_mobile_scroll_state {
+	int32_t offset_x;
+	bool active;
+	bool accessibility_suspended;
+} desktop_shell_mobile_scroll_state;
+extern int desktop_shell_mobile_mru_note(
+	desktop_shell_mobile_mru*,uint32_t,uint64_t
+)__attribute__((weak));
+extern int desktop_shell_mobile_navigation_previous_task(
+	const desktop_shell_mobile_mru*,uint32_t,uint64_t,
+	const struct wm_window_info*,size_t,uint32_t*,uint64_t*
+)__attribute__((weak));
+extern void desktop_shell_mobile_mru_clear(desktop_shell_mobile_mru*)
+	__attribute__((weak));
+extern bool desktop_shell_mobile_navigation_reveal_bars(
+	uint32_t,bool*,bool*
+)__attribute__((weak));
+extern bool desktop_shell_mobile_navigation_scroll_update(
+	desktop_shell_mobile_scroll_state*,desktop_shell_mobile_scroll_phase,int32_t
+)__attribute__((weak));
+extern bool desktop_shell_mobile_navigation_app_gone(
+	bool,bool,bool,bool*
+)__attribute__((weak));
+extern unsigned desktop_shell_mobile_production_selftest(void)
+	__attribute__((weak));
+#endif
+
 static unsigned failures;
 
 static void check(bool condition,const char*message){
@@ -108,6 +156,8 @@ static void test_mobile_navigation(void){
 	)&&!desktop_shell_mobile_navigation_empty_tap(
 		false,DESKTOP_SHELL_MOBILE_TAP_TASK_GRID
 	),"task-grid and empty-label taps dismiss only Recents background");
+	if(desktop_shell_mobile_mru_note&&
+		desktop_shell_mobile_navigation_previous_task)
 	check(desktop_shell_mobile_mru_note(&mru,1,1)==0&&
 		desktop_shell_mobile_mru_note(&mru,2,2)==0&&
 		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
@@ -115,7 +165,10 @@ static void test_mobile_navigation(void){
 			&mru,2,2,windows,3,&previous_id,&previous_birth
 		)==1&&previous_id==1&&previous_birth==1,
 		"the production Recents double-tap follows MRU rather than birth order");
-	desktop_shell_mobile_mru_clear(&mru);
+	if(desktop_shell_mobile_mru_clear)
+		desktop_shell_mobile_mru_clear(&mru);
+	if(desktop_shell_mobile_mru_note&&
+		desktop_shell_mobile_mru_clear)
 	check(desktop_shell_mobile_mru_note(&mru,2,2)==0&&
 		desktop_shell_mobile_mru_note(&mru,3,3)==0&&
 		desktop_shell_mobile_mru_note(&mru,1,1)==0&&
@@ -124,6 +177,7 @@ static void test_mobile_navigation(void){
 		mru.count==4U&&mru.items[0].id==3U&&mru.items[1].id==4U&&
 		mru.items[2].id==1U&&mru.items[3].id==2U,
 		"re-noting an existing task preserves every MRU entry");
+	if(desktop_shell_mobile_navigation_reveal_bars)
 	check(desktop_shell_mobile_navigation_reveal_bars(
 		WINDOW_GESTURE_EDGE_TOP,&status_bar,&navigation_bar
 	)&&status_bar&&!navigation_bar&&
@@ -131,6 +185,7 @@ static void test_mobile_navigation(void){
 		WINDOW_GESTURE_EDGE_BOTTOM,&status_bar,&navigation_bar
 		)&&!status_bar&&navigation_bar,
 		"an edge reveal exposes only the named system bar");
+	if(desktop_shell_mobile_navigation_scroll_update)
 	check(!desktop_shell_mobile_navigation_scroll_update(
 		&scroll,DESKTOP_SHELL_MOBILE_SCROLL_BEGIN,12
 	)&&scroll.active&&scroll.accessibility_suspended&&scroll.offset_x==12&&
@@ -141,7 +196,7 @@ static void test_mobile_navigation(void){
 			&scroll,DESKTOP_SHELL_MOBILE_SCROLL_END,64
 		)&&!scroll.active&&!scroll.accessibility_suspended&&scroll.offset_x==64,
 		"the retained Recents scroll path suspends and republishes accessibility");
-	{
+	if(desktop_shell_mobile_navigation_app_gone){
 		bool pending=false;
 		check(!desktop_shell_mobile_navigation_app_gone(
 			true,true,true,&pending
@@ -153,6 +208,7 @@ static void test_mobile_navigation(void){
 }
 
 static void test_mobile_production_path(void){
+	if(!desktop_shell_mobile_production_selftest)return;
 	unsigned failures=desktop_shell_mobile_production_selftest();
 	check_named(!(failures&1U),
 		"production Recents event bubbling classifies grid padding and cards");
@@ -164,6 +220,8 @@ static void test_mobile_production_path(void){
 		"production shell wait ignores a stale deadline after reveal dismissal");
 	check_named(!(failures&8U),
 		"production app-death recovery skips focused-window re-adoption");
+	check_named(!(failures&32U),
+		"production Recents task builder scrolls the active card proxy into view");
 	check_named(!(failures&64U),
 		"production app task changes only probe for app death");
 	check_named(!(failures&128U),

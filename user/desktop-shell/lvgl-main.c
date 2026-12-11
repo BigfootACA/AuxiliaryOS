@@ -503,6 +503,9 @@ static volatile sig_atomic_t shell_stopping;
 static volatile sig_atomic_t shell_child_event;
 #ifdef CONFIG_FULL_SELFTEST
 static bool shell_idle_lock_test;
+static const struct wm_window_info*shell_test_windows;
+static size_t shell_test_window_count;
+static bool shell_test_skip_task_previews;
 #endif
 static bool shell_need_ttf_apply;
 static uint64_t shell_restack_cookie=2;
@@ -562,6 +565,7 @@ static shell_task_ref*shell_task_ref_attach(lv_obj_t*object,const struct wm_wind
 }
 static int shell_panel_page_tasks(int steps);
 static int shell_wait(shell_state*state,uint64_t clock_due);
+static void shell_build_mobile_tasks(shell_state*state);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
@@ -4887,6 +4891,32 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	}
 	if(!shell_mobile_test_app_task_refresh_gate())failures|=64U;
 	if(!shell_mobile_test_recents_task_refresh_gate())failures|=128U;
+#ifdef CONFIG_FULL_SELFTEST
+	{
+		static const struct wm_window_info tasks[]={
+			{.id=1,.birth=1,.width=80,.height=80,.flags=WINDOW_STATE_VISIBLE,
+				.title="First"},
+			{.id=2,.birth=2,.width=80,.height=80,
+				.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,.title="Second"},
+		};
+		shell_test_windows=tasks;
+		shell_test_window_count=2;
+		shell_test_skip_task_previews=true;
+		shell_main.ui_mode=SHELL_MODE_MOBILE;
+		shell_main.width=100;
+		shell_main.height=80;
+		shell_main.prefs.dpi=160;
+		shell_main.active_window_id=2;
+		shell_main.mobile_workspace=workspace;
+		shell_build_mobile_tasks(&shell_main);
+		if(!shell_main.mobile_task_grid||
+			lv_obj_get_scroll_x(shell_main.mobile_task_grid)<=0)
+			failures|=32U;
+		shell_test_skip_task_previews=false;
+		shell_test_windows=NULL;
+		shell_test_window_count=0;
+	}
+#endif
 	shell_main.mobile_workspace=NULL;
 	shell_main.mobile_task_grid=NULL;
 	shell_main.mobile_task_content=NULL;
@@ -7217,6 +7247,14 @@ static void shell_build_mobile_tasks(shell_state*state){
 	/* Recents dim the wallpaper behind the cards rather than hiding it. */
 	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
+	#ifdef CONFIG_FULL_SELFTEST
+	if(shell_test_windows){
+		count=shell_test_window_count;
+		windows=malloc(count*sizeof(*windows));
+		if(windows)memcpy(windows,shell_test_windows,count*sizeof(*windows));
+		else count=0;
+	}else
+	#endif
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)count=0;
 	shell_mobile_mru_update(state,windows,count);
 	grid=lv_obj_create(state->mobile_workspace);
@@ -7294,10 +7332,13 @@ static void shell_build_mobile_tasks(shell_state*state){
 		);
 		last_w=(int32_t)preview_w+card_pad*2;
 		if(!index)first_w=last_w;
-		preview=desktop_shell_task_preview_cache_get(
-			&state->task_previews,&windows[index],preview_w,preview_h,
-			shell_fetch_task_preview,state
-		);
+		#ifdef CONFIG_FULL_SELFTEST
+		preview=shell_test_skip_task_previews?NULL:
+		#endif
+			desktop_shell_task_preview_cache_get(
+				&state->task_previews,&windows[index],preview_w,preview_h,
+				shell_fetch_task_preview,state
+			);
 		lv_obj_set_size(task_row,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(task_row,0,0);

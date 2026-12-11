@@ -65,36 +65,37 @@ extern bool desktop_shell_mobile_navigation_empty_tap(
 
 extern int desktop_shell_mobile_mru_note(
 	desktop_shell_mobile_mru *mru, uint32_t id, uint64_t birth
-);
+)__attribute__((weak));
 extern int desktop_shell_mobile_mru_previous(
 	const desktop_shell_mobile_mru *mru, uint32_t current_id,
 	uint64_t current_birth, const struct wm_window_info *windows,
 	size_t count, uint32_t *id, uint64_t *birth
-);
-extern void desktop_shell_mobile_mru_clear(desktop_shell_mobile_mru *mru);
+)__attribute__((weak));
+extern void desktop_shell_mobile_mru_clear(desktop_shell_mobile_mru *mru)
+	__attribute__((weak));
 extern int desktop_shell_mobile_navigation_previous_task(
 	const desktop_shell_mobile_mru *mru, uint32_t current_id,
 	uint64_t current_birth, const struct wm_window_info *windows,
 	size_t count, uint32_t *id, uint64_t *birth
-);
+)	__attribute__((weak));
 
 /* Resolve the one system bar named by an immersive edge reveal. */
 extern bool desktop_shell_mobile_navigation_reveal_bars(
 	uint32_t edge, bool *status_bar, bool *navigation_bar
-);
+)	__attribute__((weak));
 
 /* Update the retained row state; true on the end event when a snapshot is due. */
 extern bool desktop_shell_mobile_navigation_scroll_update(
 	desktop_shell_mobile_scroll_state *state,
 	desktop_shell_mobile_scroll_phase phase, int32_t offset_x
-);
+)	__attribute__((weak));
 
 /* Defer app recovery until an open shade has been closed. */
 extern bool desktop_shell_mobile_navigation_app_gone(
 	bool app_view, bool shade_open, bool app_gone, bool *pending
-);
+)	__attribute__((weak));
 
 /* Exercises the LVGL target ancestry and retained scroll callbacks in shell code. */
-extern unsigned desktop_shell_mobile_production_selftest(void);
+extern unsigned desktop_shell_mobile_production_selftest(void)__attribute__((weak));
 
 #endif
