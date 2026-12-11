@@ -131,7 +131,7 @@ int dma_heap_alloc_accounted(size_t size,bool contiguous,cgroup*owner,
 	fo->flags=access;
 	b->charge_context=charge_context;
 	b->charge_release=charge_release;
-	b->charge_bytes=size;
+	b->charge_bytes=contiguous?(size_t)(1U<<b->order)*PAGE_SIZE:size;
 	strlcpy(fo->name,"dmabuf",sizeof(fo->name));
 	*out=fo;
 	return 0;

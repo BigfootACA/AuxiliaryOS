@@ -76,6 +76,11 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 	if(owner_charge||fd_flags&~(O_CLOEXEC|O_ACCMODE))return EACCES;
 	if((uint64_t)size>SIZE_MAX)return EOVERFLOW;
 	size_t bytes=round_up((size_t)size,PAGE_SIZE);
+	if(h->contiguous){
+		unsigned order=0;
+		while((size_t)(1U<<order)*PAGE_SIZE<bytes)order++;
+		bytes=(size_t)(1U<<order)*PAGE_SIZE;
+	}
 	if(bytes<(size_t)size||heap_reserve(h,bytes))return EDQUOT;
 	file_flag access=(fd_flags&O_ACCMODE)==O_RDONLY?FILE_READ:
 		(fd_flags&O_ACCMODE)==O_WRONLY?FILE_WRITE:FILE_READ|FILE_WRITE;
