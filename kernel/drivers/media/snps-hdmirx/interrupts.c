@@ -104,6 +104,7 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 		hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
 		state=spinlock_lock_irqsave(&rx->state_lock);
+		hdmirx_state_lock_test_probe(rx);
 		rx->streaming=false;
 		rx->signal_locked=false;
 		rx->signal_dirty=true;

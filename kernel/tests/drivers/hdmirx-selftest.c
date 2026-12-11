@@ -24,6 +24,19 @@ typedef struct hdmirx_irq_probe{
 	bool in_irq,handled;
 }hdmirx_irq_probe;
 
+typedef struct hdmirx_state_probe{
+	snps_hdmirx*rx;
+	bool entered,irq_masked;
+}hdmirx_state_probe;
+
+static void hdmirx_state_probe_hook(snps_hdmirx*rx,void*argument){
+	hdmirx_state_probe*probe=argument;
+	if(probe&&probe->rx==rx){
+		probe->entered=true;
+		probe->irq_masked=!irq_enabled();
+	}
+}
+
 static bool hdmirx_test_dma_irq(unsigned irq,void*argument){
 	hdmirx_irq_probe*probe=argument;
 	cpu*current=cpu_get_current();
@@ -295,18 +308,16 @@ static int configure_race_worker(void*argument){
 
 static int signal_once_worker(void*argument){
 	hdmirx_race_context*context=argument;
-	mmio_write32(context->rx->regs+MAINUNIT_0_INT_MASK_N,
-		TMDSQPCLK_OFF_CHG);
-	mmio_write32(context->rx->regs+MAINUNIT_0_INT_STATUS,
-		TMDSQPCLK_OFF_CHG);
+	mmio_write32(context->rx->regs+SCDC_INT_MASK_N,SCDCTMDSCCFG_CHG);
+	mmio_write32(context->rx->regs+SCDC_INT_STATUS,SCDCTMDSCCFG_CHG);
 	(void)hdmirx_hdmi_irq(0,context->rx);
 	hdmirx_worker_test_notify(context->rx,true);
 	return 0;
 }
 
 static void trigger_worker_notify(snps_hdmirx*rx,bool connected){
-	mmio_write32(rx->regs+MAINUNIT_0_INT_MASK_N,TMDSQPCLK_OFF_CHG);
-	mmio_write32(rx->regs+MAINUNIT_0_INT_STATUS,TMDSQPCLK_OFF_CHG);
+	mmio_write32(rx->regs+SCDC_INT_MASK_N,SCDCTMDSCCFG_CHG);
+	mmio_write32(rx->regs+SCDC_INT_STATUS,SCDCTMDSCCFG_CHG);
 	(void)hdmirx_hdmi_irq(0,rx);
 	hdmirx_worker_test_notify(rx,connected);
 }
@@ -402,8 +413,13 @@ static void test_media_session(void){
 	check(open_media_session(&f,&session,&ring,&mm,&slot),
 		"open a capture session through media core");
 	if(session&&ring&&mm&&slot){
-		check(configure_media_session(&f,session,ring,mm,slot),
-			"configure the HDMI capture session and submit a frame");
+		hdmirx_state_probe state_probe={.rx=&f.rx};
+		hdmirx_state_lock_test_set_hook(hdmirx_state_probe_hook,&state_probe);
+		bool configured=configure_media_session(&f,session,ring,mm,slot);
+		hdmirx_state_lock_test_set_hook(NULL,NULL);
+		check(configured,"configure the HDMI capture session and submit a frame");
+		check(state_probe.entered&&state_probe.irq_masked,
+			"Configure takes the IRQ-safe receiver state lock");
 		aux_media_cqe frame={0},done={0};
 		bool first=wait_cqe(session,&frame),second=wait_cqe(session,&done);
 		check(first&&second&&frame.flags==AUX_CQE_FRAME&&frame.slot==64&&
@@ -524,6 +540,7 @@ static void test_dma_ordering(void){
 static void test_state_lock_irqsafe(void){
 	hdmirx_test_fixture*f=zalloc(sizeof(*f));
 	hdmirx_irq_probe probe={0};
+	hdmirx_state_probe state_probe={0};
 	if(!f||!fixture_init(f)){
 		check(false,"allocate IRQ-safe state-lock fixture");
 		free(f);
@@ -531,7 +548,16 @@ static void test_state_lock_irqsafe(void){
 	}
 	f->rx.streaming=true;
 	mmio_write32(f->regs+DMA_STATUS1,LINE_FLAG_INT_EN);
-	check(HDMIRX_STATE_LOCK_IRQSAFE==1U&&hdmirx_call_dma_irq(f,&probe),
+	state_probe.rx=&f->rx;
+	hdmirx_state_lock_test_set_hook(hdmirx_state_probe_hook,&state_probe);
+	bool normal=hdmirx_call_dma_irq(f,&probe);
+	bool normal_masked=state_probe.entered&&state_probe.irq_masked;
+	state_probe=(hdmirx_state_probe){.rx=&f->rx};
+	mmio_write32(f->regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
+	bool error=hdmirx_call_dma_irq(f,&probe);
+	bool error_masked=state_probe.entered&&state_probe.irq_masked;
+	hdmirx_state_lock_test_set_hook(NULL,NULL);
+	check(HDMIRX_STATE_LOCK_IRQSAFE==1U&&normal&&normal_masked&&error&&error_masked,
 		"state-lock users remain safe when DMA runs from IRQ context");
 	fixture_free(f);
 	free(f);

@@ -37,8 +37,6 @@ static const char*const hdmirx_coded[]={"raw",NULL};
 static const char*const hdmirx_modifiers[]={"linear",NULL};
 static const media_caps_raw hdmirx_raw[]={
 	{.fourcc="RGB3",.modifiers=hdmirx_modifiers},
-	{.fourcc="NV16",.modifiers=hdmirx_modifiers},
-	{.fourcc="NV24",.modifiers=hdmirx_modifiers},
 	{.fourcc="NV12",.modifiers=hdmirx_modifiers},
 };
 static const char*const hdmirx_features[]={
@@ -63,8 +61,6 @@ static const media_device_info hdmirx_info={
 
 static const char*hdmirx_fourcc(unsigned format){
 	switch(format){
-		case HDMIRX_PIXEL_FORMAT_YUV422:return "NV16";
-		case HDMIRX_PIXEL_FORMAT_YUV444:return "NV24";
 		case HDMIRX_PIXEL_FORMAT_YUV420:return "NV12";
 		case HDMIRX_PIXEL_FORMAT_RGB888:default:return "RGB3";
 	}
@@ -73,8 +69,6 @@ static const char*hdmirx_fourcc(unsigned format){
 static int hdmirx_format_for(const char*fourcc,unsigned*format){
 	if(!fourcc||!format)return EINVAL;
 	if(!strcmp(fourcc,"RGB3")) *format=HDMIRX_PIXEL_FORMAT_RGB888;
-	else if(!strcmp(fourcc,"NV16")) *format=HDMIRX_PIXEL_FORMAT_YUV422;
-	else if(!strcmp(fourcc,"NV24")) *format=HDMIRX_PIXEL_FORMAT_YUV444;
 	else if(!strcmp(fourcc,"NV12")) *format=HDMIRX_PIXEL_FORMAT_YUV420;
 	else return EINVAL;
 	return 0;
@@ -116,6 +110,9 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 		hdmirx_configure_test_hook(hdmirx_configure_test_data);
 #endif
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+#ifdef CONFIG_SELFTEST
+	hdmirx_state_lock_test_probe(rx);
+#endif
 	timing=rx->timing;
 	current_format=rx->pixel_format;
 	format= format_name?format:rx->pixel_format;
@@ -134,6 +131,8 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	if((width&&width!=(int64_t)timing.width)||
 	   (height&&height!=(int64_t)timing.height))return EINVAL;
 	if(format!=current_format)return EINVAL;
+	if(format==HDMIRX_PIXEL_FORMAT_YUV422||
+		format==HDMIRX_PIXEL_FORMAT_YUV444)return ENOTSUP;
 	if((r=hdmirx_frame_layout(format,&timing,&stride_y,&stride_uv,
 		&y_size,&uv_offset,&frame_size))!=0)return r;
 	if(edid.blocks){
@@ -159,9 +158,6 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	rx->media_state=state;
 	state->closing=false;
 	state->dma_error_reported=false;
-	flags=spinlock_lock_irqsave(&rx->state_lock);
-	rx->dma_error_latched=false;
-	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	mutex_unlock(&rx->control_lock);
 	(void)depth;
 	(void)interlaced;
@@ -296,6 +292,7 @@ static void hdmirx_media_close(media_session*session){
 	state=media_session_priv(session);
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(rx->stream_owner==session)rx->stream_owner=NULL;
+	rx->dma_error_latched=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(rx->media_session==session)rx->media_session=NULL;
 	if(rx->media_state==state)rx->media_state=NULL;
