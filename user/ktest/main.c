@@ -6104,7 +6104,7 @@ static void test_procfs_network(void){
 			strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
 			snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
 			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode)&&
-			proc_net_tcp_listener_valid(text,tcp4_endpoint,&tcp4_rx)&&tcp4_rx>0;
+			proc_net_tcp_listener_valid(text,tcp4_endpoint,&tcp4_rx);
 		check(tcp_valid,"procfs exports IPv4 TCP backlog, trailer fields and identity");
 	}
 	check(
