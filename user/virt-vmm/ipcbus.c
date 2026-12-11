@@ -346,17 +346,20 @@ static int bind_events(virt_runner *runner)
 	return 0;
 }
 
-static void pulse_irq(virt_runner *runner)
+static int pulse_irq(virt_runner *runner)
 {
 	uint64_t seq;
 	ipcbus_value *args = owner_args(runner);
+	int error;
 
 	value_int(args, "label", 1);
 	value_int(args, "flags", 1);
-	(void)owner_call(runner, "Doorbell", args, NULL);
+	error = owner_call(runner, "Doorbell", args, NULL);
+	if (error)
+		return error;
 
 	if (!runner->irq_state)
-		return;
+		return 0;
 	seq = __atomic_load_n(&runner->irq_state->seq, __ATOMIC_RELAXED);
 	if (seq & 1)
 		seq++;
@@ -364,6 +367,7 @@ static void pulse_irq(virt_runner *runner)
 	__atomic_store_n(&runner->irq_state->level, 1, __ATOMIC_RELAXED);
 	__atomic_store_n(&runner->irq_state->seq, seq + 2, __ATOMIC_RELEASE);
 	(void)eventfd_write(runner->kick, 1);
+	return 0;
 }
 
 static int submit_run(virt_runner *runner, uint32_t operation,
@@ -407,8 +411,10 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 		if (fds[1].revents & POLLIN) {
 			eventfd_t count;
 			if (!eventfd_read(runner->notify, &count)) {
+				error = pulse_irq(runner);
+				if (error)
+					return error;
 				runner->notifications += count;
-				pulse_irq(runner);
 			}
 		}
 		if (!(fds[0].revents & POLLIN))
@@ -446,8 +452,10 @@ static int run_guest(virt_runner *runner, bool mmio_guest)
 					putchar((int)(page->data & 0xff));
 				else if (page->address == VIRT_DOORBELL_ADDRESS &&
 					 page->width == 4) {
+					error = pulse_irq(runner);
+					if (error)
+						return error;
 					runner->notifications++;
-					pulse_irq(runner);
 				}
 				else if (mmio_guest)
 					return ENOTSUP;
@@ -624,8 +632,7 @@ int virt_vmm_run(int argc, char **argv)
 	if (!memory_set && !image)
 		runner.memory = memory = model_guest ? 2 * 1024 * 1024 :
 		AUX_VIRT_TINY_MEMORY;
-	runner.ram_base = !image ? AUX_VIRT_TINY_BASE :
-		runner.platform.ram_base_default;
+	runner.ram_base = runner.platform.ram_base_default;
 	if (runner.platform.max_memory_size &&
 	    memory > runner.platform.max_memory_size) {
 		error = ERANGE;
