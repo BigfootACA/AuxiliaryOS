@@ -81,5 +81,8 @@ extern int virt_bus_test_device_add_gate_wait(void);
 /* Exercise Create's platform-copy failure with a caller address space. */
 struct mm_struct;
 extern int virt_bus_test_alloc_with_mm(struct mm_struct*mm);
+/* Enable the deterministic full-selftest provider before namespace prepare. */
+extern void virt_bus_test_enable_fake_engine(void);
+extern void virt_bus_test_disable_fake_engine(void);
 
 #endif

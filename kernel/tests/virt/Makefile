@@ -31,6 +31,7 @@ target-kernel-tests-virt += $(O)/kernel/tests/virt/vhe-fdt-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-user-memory-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/identity-memory-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/bus-selftest.c.o
+target-kernel-tests-virt += $(O)/kernel/tests/virt/fake-engine.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/vcpu-bus-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/device-bus-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/console-selftest.c.o

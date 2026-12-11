@@ -526,9 +526,10 @@ static int bus_selftest(void){
 	ipcbus_ksub*sub=NULL;
 	int error;
 
+	virt_bus_test_enable_fake_engine();
 	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
 	if (error)
-		return error == ENOTSUP ? ENODEV : error;
+		goto out;
 	platform_validate_test();
 	{
 		mm_struct*mm=mm_new();
@@ -728,8 +729,12 @@ static int bus_selftest(void){
 	}
 	ipcbus_ksub_destroy(sub);
 	ipcbus_kconn_destroy(conn);
+	virt_bus_test_disable_fake_engine();
 	log_info("virt bus self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;
+	out:
+	virt_bus_test_disable_fake_engine();
+	return error == ENOTSUP ? ENODEV : error;
 }
 
 REGISTER_DRIVER_SELFTEST(virt_bus,"virt-bus",
