@@ -300,6 +300,13 @@ static int signal_once_worker(void*argument){
 	return 0;
 }
 
+static void trigger_worker_notify(snps_hdmirx*rx,bool connected){
+	mmio_write32(rx->regs+MAINUNIT_0_INT_MASK_N,TMDSQPCLK_OFF_CHG);
+	mmio_write32(rx->regs+MAINUNIT_0_INT_STATUS,TMDSQPCLK_OFF_CHG);
+	(void)hdmirx_hdmi_irq(0,rx);
+	hdmirx_worker_test_notify(rx,connected);
+}
+
 static int close_race_worker(void*argument){
 	hdmirx_race_context*context=argument;
 	static uint8_t reply[64];
@@ -402,14 +409,14 @@ static void test_media_session(void){
 		test_configure_hotplug_race(&f,session);
 		f.rx.timing.width=128;
 		f.rx.timing.height=64;
-		hdmirx_media_signal_change(&f.rx,true);
+		trigger_worker_notify(&f.rx,true);
 		aux_media_cqe change={0};
 		check(pop_cqe(session,&change)&&change.flags==AUX_CQE_EVENT&&
 			AUX_MEDIA_EVENT_CODE(change.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
 			"publish a source change after timing changes");
 		f.rx.power_present=false;
 		f.rx.plugged=false;
-		hdmirx_media_signal_change(&f.rx,false);
+		trigger_worker_notify(&f.rx,false);
 		aux_media_cqe unplug={0};
 		check(pop_cqe(session,&unplug)&&unplug.flags==AUX_CQE_EVENT&&
 			AUX_MEDIA_EVENT_CODE(unplug.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
@@ -434,6 +441,10 @@ static void test_dma_error_submit(void){
 	}
 	check(configure_media_session(&f,session,ring,mm,slot),
 		"configure the DMA-error media session");
+	aux_media_cqe initial={0};
+	(void)wait_cqe(session,&initial);
+	(void)wait_cqe(session,&initial);
+	while(pop_cqe(session,&initial)){}
 	f.rx.dma_error_latched=true;
 	f.rx.stream_owner=NULL;
 	f.rx.streaming=false;
@@ -449,7 +460,7 @@ static void test_dma_error_submit(void){
 	check(wait_cqe(session,&completion)&&completion.user_data==0x5101&&
 		completion.result==-EIO,
 		"submit-side DMA failure completes the capture job with EIO");
-	hdmirx_media_signal_change(&f.rx,true);
+	trigger_worker_notify(&f.rx,true);
 	bool duplicate_present=pop_cqe(session,&duplicate);
 	if(duplicate_present)log_error("hdmirx duplicate CQE flags=%u result=%d event=%u",
 		duplicate.flags,duplicate.result,AUX_MEDIA_EVENT_CODE(duplicate.pts_or_event));
