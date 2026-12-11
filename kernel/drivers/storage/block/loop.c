@@ -17,6 +17,7 @@
 #include<linux/loop.h>
 #include<stdio.h>
 #include<sys/stat.h>
+#include"block-partition-private.h"
 #include"loop-private.h"
 
 #define LOOP_MIN_BLOCK 512U
@@ -113,10 +114,41 @@ static int loop_validate_backing(file*backing,gendisk*target){
 		if(!disk||disk->ops!=&loop_ops)break;
 		if(disk==target)return EBADF;
 		loop=disk->private;
-		if(!loop||!loop->used||!loop->backing)return EINVAL;
+		if(!loop||!loop->used||loop->rundown||!loop->backing)return EINVAL;
 		at=loop->backing;
 	}
 	if(at&&blk_file_disk(at)&&blk_file_disk(at)->ops==&loop_ops)return EBADF;
+	return 0;
+}
+
+static int loop_set_capacity(const char*name){
+	loop_device*loop;
+	struct loop_device_config config;
+	unsigned block;
+	uint64_t bytes;
+	int r;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(!(loop=loop_find_locked(name))||loop->rundown||!loop->backing){
+		mutex_unlock(&loop_lock);
+		return ENXIO;
+	}
+	config=(struct loop_device_config){
+		.backing=loop->backing,
+		.offset_bytes=loop->offset,
+		.size_limit_bytes=loop->size_limit,
+		.logical_block_bytes=loop->block,
+		.partscan=loop->partscan,
+	};
+	if((r=loop_geometry(loop->backing,&config,&block,&bytes))){
+		mutex_unlock(&loop_lock);
+		return r;
+	}
+	loop->bytes=bytes;
+	spinlock_lock(&loop->disk.lifetime_lock);
+	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
+	spinlock_unlock(&loop->disk.lifetime_lock);
+	blk_disk_notify_change(&loop->disk);
+	mutex_unlock(&loop_lock);
 	return 0;
 }
 
@@ -344,7 +376,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_SET_CAPACITY){
 		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
-		return loop_resize(loop->disk.name,0);
+		return loop_set_capacity(loop->disk.name);
 	}
 	if(action==LOOP_SET_DIRECT_IO)return EOPNOTSUPP;
 	if(action==LOOP_SET_BLOCK_SIZE||action==LOOP_CHANGE_FD)return EOPNOTSUPP;
@@ -478,7 +510,7 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 }
 
 static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
-	int partition_error=0;
+	int remove_error=0;
 	if(!loop||!loop->used)return ENODEV;
 	if(loop->detach_active||(!autoclear_owner&&loop->rundown))return EBUSY;
 	loop->detach_active=true;
@@ -498,21 +530,23 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	 * would invert the rescan lock order. */
 	loop->rundown=true;
 	mutex_unlock(&loop_lock);
-	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
-		gendisk*part=loop->disk.partitions[i];
-		if(!part)continue;
-		if(del_disk(part)){
-			partition_error=EBUSY;
-			break;
+	/* Rescans publish and free partition pointers under this lock. */
+	remove_error=mutex_lock(&loop->disk.partition_lock);
+	if(!remove_error){
+		for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
+			gendisk*part=loop->disk.partitions[i];
+			if(!part)continue;
+			if((remove_error=blk_del_disk_locked(part)))break;
+			loop->disk.partitions[i]=NULL;
+			free(part);
 		}
-		loop->disk.partitions[i]=NULL;
-		free(part);
+		mutex_unlock(&loop->disk.partition_lock);
 	}
 	mutex_lock(&loop_lock);
-	if(partition_error){
+	if(remove_error){
 		loop->rundown=false;
 		loop->detach_active=false;
-		return partition_error;
+		return remove_error;
 	}
 	file_unref(loop->backing);
 	loop->backing=NULL;

@@ -4682,7 +4682,7 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 }
 
 static void loop_linux_ioctl_tests(file*backing){
-	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL;
+	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
 	mm_struct*mm=NULL;
 	task*current=task_current();
 	fd_table*saved_files=current?current->files:NULL;
@@ -4738,6 +4738,17 @@ static void loop_linux_ioctl_tests(file*backing){
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		!(status.lo_flags&(LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO)),
 		"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
+	memzero(&status,sizeof(status));
+	status.lo_sizelimit=1024;
+	check(!mm_write_user(mm,address,&status,sizeof(status))&&
+		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
+		"LOOP_SET_STATUS64 applies a size limit");
+	memzero(&status,sizeof(status));
+	check(!file_ioctl(loop,LOOP_SET_CAPACITY,0,NULL,&result)&&
+		!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
+		status.lo_sizelimit==1024,
+		"LOOP_SET_CAPACITY preserves the size limit");
 	check(!file_open(NULL,&second,name,FILE_RW),
 		"open a second loop owner before CLR_FD");
 	check(!file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result),
@@ -4755,6 +4766,10 @@ static void loop_linux_ioctl_tests(file*backing){
 	file_close(second),second=NULL;
 	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
 		backing_info.configured)task_msleep(1);
+	check(!file_open(NULL,&unbound,name,FILE_RW)&&
+		file_ioctl(unbound,LOOP_SET_CAPACITY,0,NULL,&result)==ENXIO,
+		"LOOP_SET_CAPACITY reports ENXIO for an unbound loop");
+	if(unbound){file_close(unbound);unbound=NULL;}
 	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)number,NULL,&result),
 		"LOOP_CTL_REMOVE unregisters an unbound loop");
 	r=file_ioctl(control,LOOP_CTL_ADD,0xffffffffULL,NULL,&result);
@@ -4786,6 +4801,7 @@ out:
 	if(loop)file_close(loop);
 	if(third_open)file_close(third_open);
 	if(second)file_close(second);
+	if(unbound)file_close(unbound);
 	if(backing_fd>=0)fd_close(backing_fd);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);
@@ -4806,17 +4822,136 @@ static int loop_object_detach(const char*name,int64_t instance){
 	return r;
 }
 
+typedef struct loop_detach_rescan_race{
+	gendisk*disk;
+	char path[64];
+	int64_t instance;
+	completion partition_held;
+	completion release_partition;
+	completion detach_started;
+	int rescan_result;
+	int detach_result;
+}loop_detach_rescan_race;
+
+static int loop_partition_holder(void*arg){
+	loop_detach_rescan_race*race=arg;
+	if(mutex_lock(&race->disk->partition_lock))return EBUSY;
+	complete(&race->partition_held);
+	(void)wait_for_completion(&race->release_partition);
+	mutex_unlock(&race->disk->partition_lock);
+	return 0;
+}
+
+static int loop_rescan_worker(void*arg){
+	loop_detach_rescan_race*race=arg;
+	race->rescan_result=blk_rescan_partitions(race->disk);
+	return 0;
+}
+
+static int loop_detach_worker(void*arg){
+	loop_detach_rescan_race*race=arg;
+	complete(&race->detach_started);
+	race->detach_result=loop_object_detach(race->path,race->instance);
+	return 0;
+}
+
+static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
+	uint8_t mbr[BLOCK_SECTOR_SIZE]={0};
+	loop_detach_rescan_race race={0};
+	file*files[]={backing};
+	gendisk*disk;
+	task*holder=NULL,*rescan=NULL,*detach=NULL;
+	bool holder_started=false,rescan_started=false,detach_started=false;
+	bool release_sent=false;
+	ipcbus_writer w;
+	const void*data;
+	const char*created;
+	size_t len;
+	int64_t instance;
+	int code;
+	int r;
+	mbr[446U+4U]=0x83U;
+	mbr[446U+8U]=1U;
+	mbr[446U+12U]=8U;
+	mbr[510U]=0x55U,mbr[511U]=0xaaU;
+	if(!check(!file_pwrite(backing,0,mbr,sizeof(mbr)),
+		"write a partition table for the loop teardown race"))return;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO|LOOP_REQ_AC,
+		0,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+	if(!check(!r,"create a partitioned loop for the teardown race")||r)return;
+	created=ipcbus_view_string(ipcbus_view_get(
+		ipcbus_view_root(reply,len,NULL),"path"),NULL);
+	if(!created||strlcpy(race.path,created,sizeof(race.path))>=sizeof(race.path)||
+		!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),
+		"instance"),&instance))goto out;
+	race.instance=instance;
+	disk=blk_disk_get_by_name(race.path+strlen(loop_object_root)+1);
+	if(!check(disk!=NULL,"find the loop disk before the teardown race")||!disk)goto out;
+	race.disk=disk;
+	blk_disk_put(disk);
+	mbr[446U+8U]=2U;
+	if(!check(!file_pwrite(backing,0,mbr,sizeof(mbr)),
+		"change the partition before the concurrent rescan"))goto out;
+	completion_init(&race.partition_held,"loop-race-partition-held");
+	completion_init(&race.release_partition,"loop-race-partition-release");
+	completion_init(&race.detach_started,"loop-race-detach-started");
+	holder=task_create_kernel_ex("loop-race-partition-holder",
+		loop_partition_holder,&race,TASK_PRIORITY_DEFAULT,false);
+	rescan=task_create_kernel_ex("loop-race-rescan",loop_rescan_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	detach=task_create_kernel_ex("loop-race-detach",loop_detach_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(holder&&rescan&&detach&&!task_start(holder))holder_started=true;
+	check(holder_started,"start the partition-lock holder for the teardown race");
+	if(!holder_started||wait_for_completion_timeout(&race.partition_held,1000))
+		goto release;
+	if(!task_start(rescan))rescan_started=true;
+	check(rescan_started,"start the blocked partition rescan");
+	task_yield();
+	if(!task_start(detach))detach_started=true;
+	check(detach_started,"start the blocked loop detach");
+	if(detach_started)check(!wait_for_completion_timeout(&race.detach_started,1000),
+		"enter the loop detach while rescan waits for the partition lock");
+	task_yield();
+	complete(&race.release_partition);
+	release_sent=true;
+release:
+	if(holder_started&&!release_sent)complete(&race.release_partition);
+	if(holder_started)check(!task_join(holder,&code)&&!code,
+		"release the partition-lock holder");
+	if(rescan_started)check(!task_join(rescan,&code)&&!code,
+		"join the concurrent partition rescan");
+	if(detach_started)check(!task_join(detach,&code)&&!code,
+		"join the concurrent loop detach");
+	if(holder)if(!holder_started)task_free(holder);
+	if(rescan)if(!rescan_started)task_free(rescan);
+	if(detach)if(!detach_started)task_free(detach);
+	if(detach_started)check(race.detach_result==0&&
+		!loop_object_configured(race.path),
+		"detach and rescan complete without stale partition teardown");
+	if(rescan_started)check(race.rescan_result==0||race.rescan_result==ENODEV||
+		race.rescan_result==EILSEQ||race.rescan_result==ENXIO||
+		race.rescan_result==EIO,
+		"the concurrent rescan returns a bounded result");
+out:
+	if(loop_object_configured(race.path))
+		(void)loop_object_detach(race.path,race.instance);
+}
+
 static void ipcbus_loop_object_tests(void){
 	static uint8_t pattern[8192];
 	uint8_t readback[512];
-	file*backing=NULL,*readonly=NULL,*opened=NULL;
+	file*backing=NULL,*readonly=NULL,*race_backing=NULL,*opened=NULL;
 	file*files[1];
 	ipcbus_writer w;
 	ipcbus_view root,value,info;
 	const void*data;
 	const char*created;
-	char path[64],other[64],third[64],fourth[64],dev[32];
+	char path[64],other[64],third[64],fourth[64],cycle_a[64],cycle_b[64],dev[32];
 	int64_t count0,count,number,instance,instance_other,instance_third;
+	int64_t cycle_a_instance=0,cycle_b_instance=0;
 	bool flag;
 	size_t len;
 	int r;
@@ -4828,6 +4963,10 @@ static void ipcbus_loop_object_tests(void){
 		FILE_READ|FILE_WRITE,&backing);
 	check(!r,"create a RAM-backed loop backing file");
 	if(r)return;
+	r=shmem_file_create("loop-object-race",32U*BLOCK_SECTOR_SIZE,
+		FILE_READ|FILE_WRITE,&race_backing);
+	check(!r,"create a partitioned loop race backing file");
+	if(r)goto out;
 	r=shmem_file_create("loop-object-readonly",512,FILE_READ,&readonly);
 	check(!r,"create a read-only loop backing file");
 	if(r)goto out;
@@ -5093,6 +5232,77 @@ static void ipcbus_loop_object_tests(void){
 		file_close(opened);
 		opened=NULL;
 	}
+	{
+		char cycle_a_dev[32],cycle_b_dev[32];
+		bool made_a=false,made_b=false;
+		for(unsigned cycle=0;cycle<2;cycle++){
+			char*cycle_path=cycle?cycle_b:cycle_a;
+			int64_t*cycle_instance=cycle?&cycle_b_instance:&cycle_a_instance;
+			files[0]=backing;
+			r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO|
+				LOOP_REQ_AC,0,0,0,true,false,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(loop_object_root,"Create",data,len,
+				files,1,&len);
+			if(!r){
+				root=ipcbus_view_root(reply,len,NULL);
+				created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+				if(!created||strlcpy(cycle_path,created,64)>=64)r=ENAMETOOLONG;
+				if(!r&&!ipcbus_view_int(ipcbus_view_get(root,"instance"),
+					cycle_instance))r=EBADMSG;
+			}
+			check(!r,"create an unbound loop for cycle validation");
+			if(r)break;
+			if(cycle)made_b=true;
+			else made_a=true;
+		}
+		if(made_a&&made_b){
+			(void)loop_object_detach(cycle_a,cycle_a_instance);
+			(void)loop_object_detach(cycle_b,cycle_b_instance);
+			{
+				ipcbus_view instance_view;
+				if(!loop_object_get(cycle_a,"Instance",&instance_view))
+					(void)ipcbus_view_int(instance_view,&cycle_a_instance);
+				if(!loop_object_get(cycle_b,"Instance",&instance_view))
+					(void)ipcbus_view_int(instance_view,&cycle_b_instance);
+			}
+			snprintf(cycle_a_dev,sizeof(cycle_a_dev),"/dev/%s",
+				cycle_a+strlen(loop_object_root)+1);
+			snprintf(cycle_b_dev,sizeof(cycle_b_dev),"/dev/%s",
+				cycle_b+strlen(loop_object_root)+1);
+			r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
+				0,0,0,true,false,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=file_open(NULL,&opened,cycle_b_dev,FILE_READ);
+			files[0]=opened;
+			if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+				&len);
+			if(opened){file_close(opened);opened=NULL;}
+			check(r==EINVAL,"Create rejects an unbound loop backing before a cycle");
+			if(!r){
+				root=ipcbus_view_root(reply,len,NULL);
+				created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+				if(created)strlcpy(cycle_a,created,sizeof(cycle_a));
+				(void)ipcbus_view_int(ipcbus_view_get(root,"instance"),
+					&cycle_a_instance);
+				snprintf(cycle_a_dev,sizeof(cycle_a_dev),"/dev/%s",
+					cycle_a+strlen(loop_object_root)+1);
+				r=loop_object_request(&w,cycle_b_instance,LOOP_REQ_BACKING,
+					0,0,0,true,false,false);
+				if(!r)r=loop_object_finish(&w,&data,&len);
+				if(!r)r=file_open(NULL,&opened,cycle_a_dev,FILE_READ);
+				files[0]=opened;
+				if(!r)r=loop_object_call(cycle_b,"Configure",data,len,
+					files,1,&len);
+				if(opened){file_close(opened);opened=NULL;}
+				check(r==EBADF,"Configure rejects the loop backing cycle");
+			}
+		}
+		if(loop_object_configured(cycle_a))
+			(void)loop_object_detach(cycle_a,cycle_a_instance);
+		if(loop_object_configured(cycle_b))
+			(void)loop_object_detach(cycle_b,cycle_b_instance);
+	}
 
 	if(third[0]){
 		check(!loop_object_detach(third,instance_third),
@@ -5137,6 +5347,7 @@ static void ipcbus_loop_object_tests(void){
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
 	}
+	loop_detach_rescan_test(race_backing);
 
 	if(path[0]&&instance>0&&loop_object_configured(path))
 		(void)loop_object_detach(path,instance);
@@ -5146,6 +5357,7 @@ static void ipcbus_loop_object_tests(void){
 		ipcbus_view_int(value,&count)&&count==count0,
 		"detaching every test loop restores the collection count");
 out:
+	if(race_backing)file_unref(race_backing);
 	if(readonly)file_unref(readonly);
 	if(backing)file_unref(backing);
 }
