@@ -4684,6 +4684,9 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL;
 	mm_struct*mm=NULL;
+	task*current=task_current();
+	fd_table*saved_files=current?current->files:NULL;
+	bool own_files=false;
 	uintn_t address=0x5c000000U;
 	int backing_fd=-1,number=-1,added=-1;
 	intn_t result=-1;
@@ -4693,6 +4696,12 @@ static void loop_linux_ioctl_tests(file*backing){
 	struct loop_backing_info backing_info;
 	int r;
 	if(!backing)return;
+	if(current&&!current->files){
+		current->files=fdtable_new();
+		own_files=current->files!=NULL;
+	}
+	check(current&&current->files,"create a descriptor table for loop ioctls");
+	if(!current||!current->files)goto out;
 	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
 	check(!r,"open Linux loop-control device");
 	if(r)goto out;
@@ -4763,6 +4772,10 @@ out:
 	if(backing_fd>=0)fd_close(backing_fd);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);
+	if(own_files){
+		fdtable_unref(current->files);
+		current->files=saved_files;
+	}
 }
 
 static int loop_object_detach(const char*name,int64_t instance){

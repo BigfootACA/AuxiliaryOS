@@ -208,10 +208,10 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	blk_disk_notify_change(&loop->disk);
 	loop_object_changed(loop->disk.name,"Backing");
 	loop_object_changed(loop->disk.name,"State");
-	if(config.partscan)(void)blk_rescan_partitions(loop?&loop->disk:NULL);
 	r=0;
 out:
 	mutex_unlock(&loop_lock);
+	if(!r&&config.partscan)(void)blk_rescan_partitions(&loop->disk);
 	return r;
 }
 
@@ -423,9 +423,9 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 	r=loop_configure_locked(index,config,name,name_size);
 	if(!r){
 		loop_object_configured(loops[index].disk.name);
-		if(config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
 	}
 	mutex_unlock(&loop_lock);
+	if(!r&&config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
 	return r;
 }
 
@@ -447,9 +447,9 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	r=loop_configure_locked(index,config,name,name_size);
 	if(!r){
 		loop_object_configured(loops[index].disk.name);
-		if(config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
 	}
 	mutex_unlock(&loop_lock);
+	if(!r&&config->partscan)(void)blk_rescan_partitions(&loops[index].disk);
 	return r;
 }
 
