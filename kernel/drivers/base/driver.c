@@ -389,6 +389,28 @@ static int driver_detach_resources(device *dev)
 	return r;
 }
 
+/*
+ * A parent whose probe failed is not deferred on: no pass retries it, so
+ * the child would wait forever. The child stays stopped and the parent
+ * probes it again once it starts; both sides decide under the parent's
+ * lock. Gives true when dev is held so; started says whether the parent runs.
+ */
+static bool hold_on_failed_parent(device*dev,bool*started){
+	bool held=false;
+	if(started)*started=false;
+	if(!dev->parent)return false;
+	spinlock_lock(&dev->parent->lock);
+	if(dev->parent->status==DEVICE_FAILED&&!dev->parent->absent){
+		dev->status=DEVICE_STOPPED;
+		dev->parent_failed=true;
+		dev->parent->children_held=true;
+		held=true;
+	}
+	if(started)*started=dev->parent->status==DEVICE_STARTED;
+	spinlock_unlock(&dev->parent->lock);
+	return held;
+}
+
 static int driver_call_probe_unlocked(device*dev,bool*admitted){
 	int r=0;
 	of_node parent;
@@ -416,8 +438,18 @@ static int driver_call_probe_unlocked(device*dev,bool*admitted){
 			dev->status=DEVICE_FAILED;
 			RET(ENODEV);
 		}
-		device_defer_supplier(dev,&dev->parent->of,"parent");
-		RET(EPROBE_DEFER);
+		/* nor a failed one (see hold_on_failed_parent()); one coming up defers */
+		bool started;
+		if(hold_on_failed_parent(dev,&started))RET(ENODEV);
+		if(!started){
+			device_defer_supplier(dev,&dev->parent->of,"parent");
+			RET(EPROBE_DEFER);
+		}
+	}
+	if(dev->parent){
+		spinlock_lock(&dev->parent->lock);
+		dev->parent_failed=false;
+		spinlock_unlock(&dev->parent->lock);
 	}
 	probe_step(dev,"probe-check");
 	if (dev->driver->probe_check) {
@@ -611,9 +643,13 @@ int driver_call_probe(device*dev){
 	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
 	bool admitted=false;
 	if(dependency){
-		probe_step(dev,"supplier-teardown");
-		device_defer_supplier(dev,&blocked,"supplier-teardown");
-		error=dependency;
+		/* a parent unbound and then failed keeps its links blocked */
+		if(hold_on_failed_parent(dev,NULL))error=ENODEV;
+		else{
+			probe_step(dev,"supplier-teardown");
+			device_defer_supplier(dev,&blocked,"supplier-teardown");
+			error=dependency;
+		}
 	}else error=driver_call_probe_unlocked(dev,&admitted);
 	spinlock_lock(&dev->lock);
 	dev->probe_errno=error<0?-error:error;
@@ -622,6 +658,9 @@ int driver_call_probe(device*dev){
 	else if(
 		admitted&&error&&error!=EBUSY&&error!=EALREADY&&dev->status!=DEVICE_STARTED
 	)dev->status=DEVICE_FAILED;
+	/* children held on this parent's earlier failure: probed below */
+	bool reprobe=dev->status==DEVICE_STARTED&&dev->children_held;
+	if(reprobe)dev->children_held=false;
 	dev->probe_running=false;
 	const char*step=dev->probe_step;
 	const char*reason=dev->defer_reason;
@@ -642,6 +681,7 @@ int driver_call_probe(device*dev){
 		device_sync_state_changed(dev);
 	}
 	device_handoff_mutation_end();
+	if(reprobe)(void)device_probe_held_children(dev);
 	device_trace_probe(dev,"complete");
 	return error;
 }

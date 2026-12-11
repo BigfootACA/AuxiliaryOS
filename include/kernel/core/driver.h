@@ -219,6 +219,13 @@ struct device{
 	bool clocks_deferred;
 	/* Its driver found the hardware not fitted (probe returned ENODEV). */
 	bool absent;
+	/*
+	 * Its parent's probe failed: no pass retries it until the parent
+	 * starts. Read and written only under the parent's lock.
+	 */
+	bool parent_failed;
+	/* A child of it is held that way, to be probed again once this starts. */
+	bool children_held;
 	bool probe_running;
 	/* Dependency reservations are protected by the device-links lock. */
 	bool link_owned,link_probing,link_removing,link_blocked,link_listed;
@@ -271,6 +278,7 @@ extern device*device_find_owner_by_of_node(of_node*node);
 extern size_t device_probe_all(void);
 extern size_t device_probe_all_locked(void);
 extern size_t device_probe_subtree(device*root);
+extern size_t device_probe_held_children(device*parent);
 extern size_t device_probe_type(driver_type type);
 extern size_t device_probe_type_locked(driver_type type);
 #endif

@@ -314,7 +314,7 @@ out:
 static int driver_lifecycle_selftest(void){
 	device*ordinary=NULL,*retry=NULL,*parent=NULL,*child=NULL;
 	device*root=NULL,*subtree=NULL,*outside=NULL;
-	device*late_parent=NULL,*late_child=NULL,*absent_parent=NULL,*absent_child=NULL;
+	device*late_parent=NULL,*late_child=NULL,*absent_parent=NULL,*absent_child=NULL,*failed_parent=NULL,*failed_child=NULL;
 	driver_lifecycle_state*state;
 	int failed=0,r;
 	#define check(condition,message) do{ \
@@ -375,7 +375,10 @@ static int driver_lifecycle_selftest(void){
 	late_child=driver_lifecycle_device("driver-selftest-late-child");
 	absent_parent=driver_lifecycle_device("driver-selftest-absent-parent");
 	absent_child=driver_lifecycle_device("driver-selftest-absent-child");
-	check(late_parent&&late_child&&absent_parent&&absent_child,"allocate parent state devices");
+	failed_parent=driver_lifecycle_device("driver-selftest-failed-parent");
+	failed_child=driver_lifecycle_device("driver-selftest-failed-child");
+	check(late_parent&&late_child&&absent_parent&&absent_child&&failed_parent&&failed_child,
+		"allocate parent state devices");
 	if(late_parent&&late_child){
 		check(device_register(drv_system,late_parent)==0&&device_register(late_parent,late_child)==0,
 			"register a child below an unstarted parent");
@@ -402,6 +405,47 @@ static int driver_lifecycle_selftest(void){
 		check(device_unregister(absent_child)==0&&device_unregister(absent_parent)==0,
 			"unregister absent parent devices");
 	}
+	if(failed_parent&&failed_child){
+		driver_lifecycle_state*parent_state=failed_parent->data,*child_state=failed_child->data;
+		parent_state->probe_error=EIO;
+		check(device_register(drv_system,failed_parent)==0&&
+			device_register(failed_parent,failed_child)==0,"register a failed parent hierarchy");
+		check(driver_call_probe(failed_parent)==EIO&&!failed_parent->absent&&
+			failed_parent->status==DEVICE_FAILED,"record a parent whose probe failed");
+		check(driver_call_probe(failed_child)==ENODEV&&!failed_child->absent&&
+			failed_child->status==DEVICE_STOPPED&&failed_child->parent_failed&&
+			failed_parent->children_held&&child_state->probes==0,
+			"hold the child of a failed parent at once instead of deferring it forever");
+		check(driver_call_probe(failed_parent)==EIO&&failed_parent->status==DEVICE_FAILED&&
+			failed_parent->children_held&&failed_child->status==DEVICE_STOPPED&&
+			child_state->probes==0,"keep the child held while its parent fails again");
+		parent_state->probe_error=0;
+		check(driver_call_probe(failed_parent)==0&&failed_parent->status==DEVICE_STARTED&&
+			!failed_parent->children_held,"start the parent on a later probe");
+		check(failed_child->status==DEVICE_STARTED&&!failed_child->parent_failed&&
+			child_state->probes==1,"probe the held child as soon as its parent starts");
+		check(driver_call_remove(failed_child)==0&&driver_call_remove(failed_parent)==0&&
+			failed_parent->status!=DEVICE_STARTED&&failed_child->status!=DEVICE_STARTED,
+			"unbind the recovered hierarchy");
+		parent_state->probe_error=EIO;
+		int rp=driver_call_probe(failed_parent),rc=driver_call_probe(failed_child);
+		check(rp==EIO&&rc==ENODEV&&failed_child->parent_failed&&child_state->probes==1,
+			"hold the child again when the rebound parent fails");
+		if(rp!=EIO||rc!=ENODEV||!failed_child->parent_failed||child_state->probes!=1)
+			log_error("driver self-test: rebound parent %d (status %d), child %d (status %d, held %d, probes %u)",
+				rp,(int)failed_parent->status,rc,(int)failed_child->status,failed_child->parent_failed,child_state->probes);
+		parent_state->probe_error=0;
+		rp=driver_call_probe(failed_parent);
+		check(rp==0&&failed_child->status==DEVICE_STARTED&&
+			child_state->probes==2,"probe it again when the parent rebinds");
+		if(rp||failed_child->status!=DEVICE_STARTED||child_state->probes!=2)
+			log_error("driver self-test: rebind %d, child status %d, probes %u",
+				rp,(int)failed_child->status,child_state->probes);
+		check(device_unregister(failed_child)==0&&device_unregister(failed_parent)==0,
+			"unregister failed parent devices");
+	}
+	driver_lifecycle_dispose(failed_child);
+	driver_lifecycle_dispose(failed_parent);
 	driver_lifecycle_dispose(absent_child);
 	driver_lifecycle_dispose(absent_parent);
 	driver_lifecycle_dispose(late_child);

@@ -810,6 +810,16 @@ static size_t retry_deferred_buses(void){
 	return bound;
 }
 
+/* A child stopped because its parent's probe failed, now that the parent runs. */
+static bool waits_on_started_parent(device*dev){
+	bool waits;
+	if(!dev->parent)return false;
+	spinlock_lock(&dev->parent->lock);
+	waits=dev->parent_failed&&dev->parent->status==DEVICE_STARTED;
+	spinlock_unlock(&dev->parent->lock);
+	return waits;
+}
+
 /* One convergence pass over devices that were stopped or deferred. A pass
  * repeats while some device actually started, so a supplier brought up by
  * this pass can unblock a consumer in the next one. */
@@ -827,7 +837,7 @@ static size_t probe_pass(bool include_stopped,size_t*started){
 			device*dev=devices[i];
 			if(unlikely(!dev||!dev->driver))continue;
 			if(dev->status!=DEVICE_DEFERRED&&
-				!(include_stopped&&dev->status==DEVICE_STOPPED))continue;
+				!(dev->status==DEVICE_STOPPED&&(include_stopped||waits_on_started_parent(dev))))continue;
 			if(probe_one(dev))cont=true,cnt++;
 		}
 		attach_deferred_domains(devices,total);
@@ -935,6 +945,26 @@ static bool device_descends_from(device*dev,device*root){
 	for(dev=dev?dev->parent:NULL;dev;dev=dev->parent)
 		if(dev==root)return true;
 	return false;
+}
+
+/* Probe the children held on a parent that failed and has now started. */
+size_t device_probe_held_children(device*parent){
+	device**devices;
+	size_t total=0,cnt=0;
+	if(!parent)return 0;
+	devices=device_probe_snapshot(&total);
+	for(size_t i=0;i<total;i++){
+		device*dev=devices[i];
+		bool held;
+		if(!dev||!dev->driver||dev->parent!=parent)continue;
+		spinlock_lock(&parent->lock);
+		held=dev->parent_failed;
+		spinlock_unlock(&parent->lock);
+		if(!held||dev->status!=DEVICE_STOPPED)continue;
+		if(probe_one(dev))cnt++;
+	}
+	device_probe_snapshot_put(devices,total);
+	return cnt;
 }
 
 /* Probe devices created below a running parent after the boot pass ended. */
