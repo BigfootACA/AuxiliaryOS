@@ -104,6 +104,19 @@ static int thermal_sysfs_read(
 	return 0;
 }
 
+static int thermal_sysfs_write(void*context,const void*buffer,size_t size){
+	const thermal_sysfs_file*file=context;
+	uint64_t value;
+	unsigned maximum;
+	int r;
+	if(!file||file->kind!=THERMAL_SYSFS_COOLING_CUR)return EACCES;
+	if((r=sysfs_parse_u64(buffer,size,&value)))return r;
+	if(value>UINT_MAX)return EINVAL;
+	if((r=thermal_cooling_get_max_state(file->cooling,&maximum)))return r;
+	if(value>maximum)return EINVAL;
+	return thermal_cooling_set_cur_state(file->cooling,(unsigned)value);
+}
+
 static thermal_sysfs_file*thermal_sysfs_create(
 	thermal_zone*zone,thermal_cooling_device*cooling,
 	enum thermal_sysfs_kind kind,const char*name
@@ -118,8 +131,10 @@ static thermal_sysfs_file*thermal_sysfs_create(
 	memcpy(file->path,path,(size_t)used+1);
 	file->zone=zone,file->cooling=cooling,file->kind=kind;
 	file->attribute=(sysfs_attribute){
-		.path=file->path,.mode=0444,.context=file,
+		.path=file->path,
+		.mode=kind==THERMAL_SYSFS_COOLING_CUR?0644:0444,.context=file,
 		.read=thermal_sysfs_read,.get_size=thermal_sysfs_size,
+		.write=kind==THERMAL_SYSFS_COOLING_CUR?thermal_sysfs_write:NULL,
 	};
 	return file;
 }
