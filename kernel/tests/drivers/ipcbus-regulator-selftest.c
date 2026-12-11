@@ -311,6 +311,8 @@ static int regulator_selftest(void){
 	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
 		"subscribe to regulator changes");
 	check(!regulator_disable(first),"drop the first consumer vote");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
+		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==200,
 		"requested_microamps drops a disabled consumer load");
 	check(!recv_changed(conn,&users,&enabled)&&users==1&&enabled,

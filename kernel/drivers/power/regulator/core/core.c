@@ -154,8 +154,9 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 	stack[depth]=rdev;
 	mutex_lock(&rdev->lock);
 	if(owner&&!owner->enable_count){
+		int error=rdev->constraints.always_on?EPERM:EINVAL;
 		mutex_unlock(&rdev->lock);
-		return EINVAL;
+		return error;
 	}
 	if(!rdev->use_count){
 		mutex_unlock(&rdev->lock);

@@ -183,7 +183,7 @@ static void test_remoteproc_store_race(remoteproc*rproc,const char*name,
 	second_task=task_create_kernel_ex("remoteproc-store-second",
 		remoteproc_store_worker,&second,TASK_PRIORITY_DEFAULT,false);
 	if(!second_task||task_start(second_task)!=0)goto out;
-	if(wait_for_completion_timeout(&race.second_entered,20)==0)
+	if(wait_for_completion_timeout(&race.second_entered,20)!=0)
 		race.overlap=true;
 	complete(&race.first_release);
 	if(selftest_wait_completion(&race.first_done)!=0)goto out;
