@@ -10120,7 +10120,7 @@ static int ktest_sysfs_fixture(void){
 		"/tmp/ktools-sysfs/sys/class/backlight",
 		"/tmp/ktools-sysfs/sys/class/backlight/panel0",
 		"/tmp/ktools-sysfs/sys/class/regulator",
-		"/tmp/ktools-sysfs/sys/class/regulator/regulator0",
+		"/tmp/ktools-sysfs/sys/class/regulator/regulator.0",
 		"/tmp/ktools-sysfs/sys/class/bluetooth",
 		"/tmp/ktools-sysfs/sys/class/bluetooth/hci0",
 	};
@@ -10148,12 +10148,12 @@ static int ktest_sysfs_fixture(void){
 		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/manufacturer","Vendor\n"},
 		{"/tmp/ktools-sysfs/sys/class/backlight/panel0/brightness","100\n"},
 		{"/tmp/ktools-sysfs/sys/class/backlight/panel0/max_brightness","200\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/name","vdd\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/state","enabled\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/microvolts","1500000\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/min_microvolts","1000000\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/max_microvolts","2000000\n"},
-		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/num_users","1\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/name","vdd\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/state","enabled\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/microvolts","1500000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/min_microvolts","1000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/max_microvolts","2000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator.0/num_users","1\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/address","AA:BB:CC:DD:EE:FF\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/name","Test BT\n"},
 		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/powered","1\n"},
@@ -10238,7 +10238,7 @@ static int ktest_sysfs_error_fixture(void){
 		"/tmp/ktools-error-sysfs/sys/class/backlight",
 		"/tmp/ktools-error-sysfs/sys/class/backlight/panel0",
 		"/tmp/ktools-error-sysfs/sys/class/regulator",
-		"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0",
+		"/tmp/ktools-error-sysfs/sys/class/regulator/regulator.0",
 	};
 	static const struct{const char*path;const char*text;}files[]={
 		{"/tmp/ktools-error-sysfs/sys/class/hwmon/hwmon0/name","broken-chip\n"},
@@ -10249,8 +10249,8 @@ static int ktest_sysfs_error_fixture(void){
 		{"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0/hard","0\n"},
 		{"/tmp/ktools-error-sysfs/sys/class/power_supply/BAT0/type","Battery\n"},
 		{"/tmp/ktools-error-sysfs/sys/class/backlight/panel0/max_brightness","200\n"},
-		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0/name","broken-rail\n"},
-		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0/state","enabled\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator.0/name","broken-rail\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator.0/state","enabled\n"},
 	};
 	for(size_t i=0;i<ARRAY_SIZE(dirs);i++)
 		if(mkdir(dirs[i],0755)<0&&errno!=EEXIST)return -1;

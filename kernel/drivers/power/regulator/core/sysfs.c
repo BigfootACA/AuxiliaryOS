@@ -86,7 +86,7 @@ static regulator_sysfs_file*regulator_sysfs_create(
 ){
 	char path[128];
 	int used=snprintf(
-		path,sizeof(path),"/class/regulator/regulator%u/%s",rdev->id,name
+		path,sizeof(path),"/class/regulator/regulator.%u/%s",rdev->id,name
 	);
 	regulator_sysfs_file*file;
 	if(used<0||(size_t)used>=sizeof(path))return NULL;

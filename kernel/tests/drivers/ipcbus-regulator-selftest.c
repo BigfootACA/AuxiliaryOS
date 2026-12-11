@@ -171,7 +171,7 @@ static int regulator_selftest(void){
 	if(!check((tested=regulator_register(&desc,&config))!=NULL,
 	   "register a synthetic regulator"))goto out;
 	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",dev.id)||
-	   snprintf(path,sizeof(path),"%s/regulator0",base)>=(int)sizeof(path)){
+	   snprintf(path,sizeof(path),"%s/regulator.0",base)>=(int)sizeof(path)){
 		check(false,"format the regulator object path");
 		goto out;
 	}
@@ -226,19 +226,19 @@ static int regulator_selftest(void){
 	check(ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&number==2,
 		"Consumers counts both votes");
 	tested_id=tested->id;
-	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/state",
 		tested_id);
 	if(!check(!read_text(expected,text,sizeof(text),&done),
 	   "read the sysfs state parity view"))goto out;
 	check(!strcmp(text,"enabled\n"),"sysfs state matches the bus state");
 	snprintf(expected,sizeof(expected),
-		"/sys/class/regulator/regulator%u/microvolts",tested_id);
+		"/sys/class/regulator/regulator.%u/microvolts",tested_id);
 	if(!check(!read_text(expected,text,sizeof(text),&done),
 	   "read the sysfs microvolts parity view"))goto out;
 	check(strtol(text,NULL,10)==1100000,
 		"sysfs microvolts matches the bus voltage");
 	snprintf(expected,sizeof(expected),
-		"/sys/class/regulator/regulator%u/num_users",tested_id);
+	   "/sys/class/regulator/regulator.%u/num_users",tested_id);
 	if(!check(!read_text(expected,text,sizeof(text),&done),
 	   "read the sysfs num_users parity view"))goto out;
 	check(strtol(text,NULL,10)==2,"sysfs users match the bus users");
@@ -263,7 +263,7 @@ static int regulator_selftest(void){
 	tested=NULL;
 	check(get(path,"Info",&value)==ENOENT,
 		"unregistering withdraws the regulator object");
-	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/state",
 		tested_id);
 	check(read_text(expected,text,sizeof(text),&done)!=0,
 		"the sysfs regulator view is gone");
@@ -271,7 +271,7 @@ static int regulator_selftest(void){
 	   "register a protected always-on rail"))goto out;
 	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",
 	   always_dev.id)||snprintf(always_path,sizeof(always_path),
-	   "%s/regulator0",base)>=(int)sizeof(always_path)){
+		   "%s/regulator.0",base)>=(int)sizeof(always_path)){
 		check(false,"format the always-on object path");
 		goto out;
 	}
@@ -306,7 +306,7 @@ static int regulator_selftest(void){
 	always=NULL;
 	check(get(always_path,"Info",&value)==ENOENT,
 		"the protected rail object is withdrawn");
-	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator%u/state",
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/state",
 		always_id);
 	check(read_text(expected,text,sizeof(text),&done)!=0,
 		"the protected sysfs view is gone");
