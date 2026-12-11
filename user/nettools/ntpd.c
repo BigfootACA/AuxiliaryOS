@@ -429,25 +429,38 @@ static time_t ntpd_test_rtc_override_value;
 #endif
 
 static bool ntp_read_rtc(time_t*value){
-	char text[64];
-	size_t length=0;
-	char*end;
-	long long epoch;
 #ifdef CONFIG_SELFTEST
 	if(ntpd_test_rtc_override){
 		*value=ntpd_test_rtc_override_value;
 		return true;
 	}
 #endif
-	if(net_read_file("/sys/class/rtc/rtc0/since_epoch",
-	   text,sizeof(text),&length)<0||length>=sizeof(text)-1)return false;
-	errno=0;
-	epoch=strtoll(text,&end,10);
-	if(errno||end==text||epoch<=0)return false;
-	while(isspace((unsigned char)*end))end++;
-	if(*end)return false;
-	*value=(time_t)epoch;
-	return (long long)*value==epoch;
+	int bus=ipcbus_create();
+	ipcbus_list_cursor cursor={0};
+	bool found=false;
+	if(bus<0)return false;
+	while(!cursor.done&&!found){
+		ipcbus_result listing={0};
+		if(ipcbus_list_page(bus,"/kernel/rtc",&cursor,&listing)<0)break;
+		for(size_t i=0;i<ipcbus_view_count(listing.value)&&!found;i++){
+			ipcbus_view row=ipcbus_view_at(listing.value,i);
+			const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+			ipcbus_result result={0};
+			int64_t seconds;
+			bool valid=false;
+			if(!path||ipcbus_read_property(bus,path,"Time",&result)<0)continue;
+			if(ipcbus_view_bool(ipcbus_view_get(result.value,"valid"),&valid)&&valid&&
+			   ipcbus_view_int(ipcbus_view_get(result.value,"unix_sec"),&seconds)&&
+			   seconds>0){
+				*value=(time_t)seconds;
+				found=(long long)*value==seconds;
+			}
+			ipcbus_result_release(bus,&result);
+		}
+		ipcbus_result_release(bus,&listing);
+	}
+	ipcbus_destroy(bus);
+	return found;
 }
 
 static void ntp_service_load_rtc_anchor(ntp_service*service,time_t build){

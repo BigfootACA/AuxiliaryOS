@@ -9,6 +9,64 @@
 
 #define HWCLOCK_RTC_DEFAULT "/sys/class/rtc/rtc0/since_epoch"
 
+static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
+	ipcbus_list_cursor cursor={0};
+	int bus=ipcbus_create();
+	int error=0;
+	bool found=false;
+	if(bus<0)return -1;
+	while(!cursor.done){
+		ipcbus_result listing={0};
+		if(ipcbus_list_page(bus,"/kernel/rtc",&cursor,&listing)<0){
+			error=errno;break;
+		}
+		for(size_t i=0;i<ipcbus_view_count(listing.value)&&!error;i++){
+			ipcbus_view row=ipcbus_view_at(listing.value,i);
+			const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+			ipcbus_result result={0};
+			int64_t sec,nsec=0,instance;
+			if(!path||ipcbus_view_type(ipcbus_view_get(row,"kind"))==IPCBUS_TYPE_INVALID)
+				continue;
+			if(ipcbus_read_property(bus,path,"Instance",&result)<0)continue;
+			if(!ipcbus_view_int(result.value,&instance)){ipcbus_result_release(bus,&result);continue;}
+			ipcbus_result_release(bus,&result);
+			if(!write){
+				if(ipcbus_read_property(bus,path,"Time",&result)<0)continue;
+				ipcbus_view value=result.value;
+				bool valid=false;
+				if(ipcbus_view_bool(ipcbus_view_get(value,"valid"),&valid)&&valid&&
+				   ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&sec)&&
+				   ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
+				   sec>=0&&nsec>=0&&nsec<1000000000L){
+					read->tv_sec=(time_t)sec,read->tv_nsec=(long)nsec;
+					found=true;
+					error=(int64_t)read->tv_sec==sec?0:EOVERFLOW;
+				}
+				ipcbus_result_release(bus,&result);
+			}else{
+				ipcbus_writer writer;
+				ipcbus_writer_init(&writer,NULL,0);
+				ipcbus_write_map_begin(&writer);
+				ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,instance);
+				ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,set->tv_sec);
+				ipcbus_write_key(&writer,"nsec");ipcbus_write_int(&writer,set->tv_nsec);
+				ipcbus_write_map_end(&writer);
+				if(ipcbus_call_method_writer(bus,path,"SetTime",&writer,&result)<0)
+					error=errno;
+				else if(result.status<0)error=-result.status;
+				else found=true;
+				ipcbus_result_release(bus,&result);
+				ipcbus_writer_fini(&writer);
+			}
+		}
+		ipcbus_result_release(bus,&listing);
+	}
+	if(!error&&!found)error=ENODATA;
+	ipcbus_destroy(bus);
+	if(error){errno=error;return -1;}
+	return 0;
+}
+
 static int hwclock_read_rtc(const char*path,timespec*time){
 	char text[64],*end=NULL;
 	long long epoch;
@@ -106,10 +164,16 @@ int hwclock_main(int argc,char**argv){
 	if(!systohc&&!hctosys)show=true;
 	if(systohc){
 		if(clock_gettime(CLOCK_REALTIME,&now)<0){perror_msg("cannot read system clock");return 1;}
-		if(hwclock_write_rtc(rtc,&now)<0){perror_msg(rtc);return 1;}
+		if(!strcmp(rtc,HWCLOCK_RTC_DEFAULT)?
+		   hwclock_ipcbus_rtc(true,&now,NULL):hwclock_write_rtc(rtc,&now)<0){
+			perror_msg(rtc);return 1;
+		}
 		if(!verbose)return 0;
 	}else{
-		if(hwclock_read_rtc(rtc,&now)<0){perror_msg(rtc);return 1;}
+		if(!strcmp(rtc,HWCLOCK_RTC_DEFAULT)?
+		   hwclock_ipcbus_rtc(false,NULL,&now):hwclock_read_rtc(rtc,&now)<0){
+			perror_msg(rtc);return 1;
+		}
 		if(hctosys&&clock_settime(CLOCK_REALTIME,&now)<0){
 			perror_msg("cannot set system clock");return 1;
 		}

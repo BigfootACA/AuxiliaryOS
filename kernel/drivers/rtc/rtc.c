@@ -32,6 +32,8 @@ typedef struct rtc_state{
 	rtc_ops ops;
 	sysfs_attribute**sysfs_files;
 	size_t sysfs_count;
+	unsigned index;
+	bool hctosys;
 	timespec base;
 	uint64_t tick;
 	uint64_t generation;
@@ -44,6 +46,7 @@ static spinlock rtc_lock=spinlock_initiator;
 static mutex rtc_set_time_lock=mutex_initiator("rtc-set-time");
 static rtc_state rtc;
 static uint64_t rtc_generation;
+static unsigned next_rtc_index;
 #ifdef CONFIG_FULL_SELFTEST
 static void(*rtc_register_resync_hook)(void*);
 static void*rtc_register_resync_hook_arg;
@@ -51,7 +54,10 @@ static void(*rtc_set_time_publish_hook)(const timespec*,void*);
 static void*rtc_set_time_publish_hook_arg;
 #endif
 
-enum rtc_sysfs_kind{RTC_SYSFS_NAME,RTC_SYSFS_SINCE_EPOCH};
+enum rtc_sysfs_kind{
+	RTC_SYSFS_NAME,RTC_SYSFS_DATE,RTC_SYSFS_TIME,
+	RTC_SYSFS_SINCE_EPOCH,RTC_SYSFS_HCTOSYS,
+};
 
 typedef struct rtc_sysfs_file{
 	sysfs_attribute attribute;
@@ -61,14 +67,38 @@ typedef struct rtc_sysfs_file{
 }rtc_sysfs_file;
 
 static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
-	const char*name;
+	const char*name,*driver;
 	char*buffer;
 	timespec time;
+	struct tm tm;
 	int r,used;
 	if(file->kind==RTC_SYSFS_NAME){
 		name=file->dev->id;
-		if(!(buffer=malloc(strlen(name)+2)))return ENOMEM;
-		used=snprintf(buffer,strlen(name)+2,"%s\n",name);
+		driver=file->dev->driver?(file->dev->driver->name?:
+			file->dev->driver->id):"";
+		if(driver[0]){
+			if(!(buffer=malloc(strlen(driver)+strlen(name)+3)))return ENOMEM;
+			used=snprintf(buffer,strlen(driver)+strlen(name)+3,
+				"%s %s\n",driver,name);
+		}else{
+			if(!(buffer=malloc(strlen(name)+2)))return ENOMEM;
+			used=snprintf(buffer,strlen(name)+2,"%s\n",name);
+		}
+	}else if(file->kind==RTC_SYSFS_HCTOSYS){
+		if(!(buffer=malloc(3)))return ENOMEM;
+		used=snprintf(buffer,3,"%u\n",file->dev==rtc.dev&&rtc.hctosys);
+	}else if(file->kind==RTC_SYSFS_DATE||file->kind==RTC_SYSFS_TIME){
+		if((r=rtc_read_time(&time))!=0)return r;
+		if(!gmtime_r(&time.tv_sec,&tm))return EOVERFLOW;
+		if(file->kind==RTC_SYSFS_DATE){
+			if(!(buffer=malloc(16)))return ENOMEM;
+			used=snprintf(buffer,16,"%04d-%02d-%02d\n",
+				tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday);
+		}else{
+			if(!(buffer=malloc(12)))return ENOMEM;
+			used=snprintf(buffer,12,"%02d:%02d:%02d\n",
+				tm.tm_hour,tm.tm_min,tm.tm_sec);
+		}
 	}else{
 		if((r=rtc_read_time(&time))!=0)return r;
 		if(!(buffer=malloc(32)))return ENOMEM;
@@ -99,54 +129,45 @@ static int rtc_sysfs_read(
 	return 0;
 }
 
-static int rtc_sysfs_write(void*context,const void*buffer,size_t size){
-	const rtc_sysfs_file*file=context;
-	int64_t epoch;
-	timespec time;
-	int r;
-	if(file->kind!=RTC_SYSFS_SINCE_EPOCH)return EACCES;
-	if((r=sysfs_parse_i64(buffer,size,&epoch)))return r;
-	time.tv_sec=(time_t)epoch,time.tv_nsec=0;
-	if((int64_t)time.tv_sec!=epoch)return EOVERFLOW;
-	return rtc_set_time(&time);
-}
-
 static rtc_sysfs_file*rtc_sysfs_create(
-	device*dev,enum rtc_sysfs_kind kind,const char*name,bool writeable
+	device*dev,unsigned index,enum rtc_sysfs_kind kind,const char*name
 ){
 	char path[128];
-	int used=snprintf(path,sizeof(path),"/class/rtc/rtc0/%s",name);
+	int used=snprintf(path,sizeof(path),"/class/rtc/rtc%u/%s",index,name);
 	rtc_sysfs_file*file;
 	if(used<0||(size_t)used>=sizeof(path))return NULL;
 	if(!(file=zalloc(sizeof(*file)+(size_t)used+1)))return NULL;
 	memcpy(file->path,path,(size_t)used+1);
 	file->dev=dev,file->kind=kind;
 	file->attribute=(sysfs_attribute){
-		.path=file->path,.mode=writeable?0644:0444,.context=file,
+		.path=file->path,.mode=0444,.context=file,
 		.read=rtc_sysfs_read,.get_size=rtc_sysfs_size,
-		.write=writeable?rtc_sysfs_write:NULL,
 	};
 	return file;
 }
 
-static int rtc_sysfs_add(device*dev){
-	static const char*const names[]={"name","since_epoch"};
-	static const enum rtc_sysfs_kind kinds[]={RTC_SYSFS_NAME,RTC_SYSFS_SINCE_EPOCH};
+static int rtc_sysfs_add(device*dev,unsigned index,
+	sysfs_attribute***out_files,size_t*out_count){
+	static const char*const names[]={"name","date","time","since_epoch","hctosys"};
+	static const enum rtc_sysfs_kind kinds[]={
+		RTC_SYSFS_NAME,RTC_SYSFS_DATE,RTC_SYSFS_TIME,
+		RTC_SYSFS_SINCE_EPOCH,RTC_SYSFS_HCTOSYS,
+	};
 	rtc_sysfs_file**files;
 	size_t count=ARRAY_SIZE(names);
 	int r;
 	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
 	for(size_t i=0;i<count;i++)
 		if(!(files[i]=rtc_sysfs_create(
-			dev,kinds[i],names[i],kinds[i]==RTC_SYSFS_SINCE_EPOCH
+			dev,index,kinds[i],names[i]
 		))){
 			r=ENOMEM;
 			goto fail;
 		}
 	if((r=sysfs_register_attributes((const sysfs_attribute*const*)files,count))!=0)
 		goto fail;
-	rtc.sysfs_files=(sysfs_attribute**)files;
-	rtc.sysfs_count=count;
+	*out_files=(sysfs_attribute**)files;
+	*out_count=count;
 	return 0;
 fail:
 	for(size_t i=0;i<count;i++)free(files[i]);
@@ -173,6 +194,9 @@ static int rtc_sysfs_remove(void){
 int rtc_register_ops(device*dev,const rtc_ops*ops){
 	int r;
 	uint64_t before,after,freq,tick,generation;
+	unsigned index;
+	sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	timespec base={0};
 	timespec handoff_base;
 	bool anchored=false;
@@ -184,15 +208,29 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	if(unlikely(!r&&!realtime_time_valid(&base)))RET(EINVAL);
 	freq=timer_read_freq();
 	if(!r&&freq>0&&after>=before)anchored=true;
-	if((r=rtc_sysfs_add(dev))!=0)return r;
-	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.ops.read_time){
 		spinlock_unlock_irqrestore(&rtc_lock,flags);
-		(void)rtc_sysfs_remove();
+		RET(EEXIST);
+	}
+	index=__atomic_fetch_add(&next_rtc_index,1,__ATOMIC_RELAXED);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	if((r=rtc_sysfs_add(dev,index,&sysfs_files,&sysfs_count))!=0)return r;
+	flags=spinlock_lock_irqsave(&rtc_lock);
+	if(rtc.ops.read_time){
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
+		(void)rtc_sysfs_remove_state(&(rtc_state){
+			.sysfs_files=sysfs_files,.sysfs_count=sysfs_count,
+		});
 		RET(EEXIST);
 	}
 	rtc.dev=dev;
 	rtc.ops=*ops;
+	rtc.sysfs_files=sysfs_files;
+	rtc.sysfs_count=sysfs_count;
+	rtc.index=index;
+	rtc.hctosys=anchored;
 	rtc.base=base;
 	rtc.generation=++rtc_generation;
 	rtc.freq=freq;
