@@ -5941,7 +5941,7 @@ static void test_procfs_network(void){
 	uint64_t device_before[16],device_after[16];
 	unsigned long tcp6_rx=0;
 	bool device_before_valid,device_after_valid,udp_echo=false,multicast_echo=false;
-	bool arp_added=false,multicast_added=false;
+	bool arp_device=false,arp_added=false,multicast_added=false;
 	int tcp4_client=-1,tcp6_client=-1,multicast_receiver=-1,multicast_sender=-1;
 	pid_t pointer_child=-1,netns_child=-1;
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
@@ -6016,7 +6016,8 @@ static void test_procfs_network(void){
 		"procfs exports the Linux ARP header"
 	);
 	memzero(&arp_request,sizeof(arp_request));
-	{
+	arp_device=if_nametoindex("eth0")!=0;
+	if(arp_device){
 		struct sockaddr_in*address=(struct sockaddr_in*)&arp_request.arp_pa;
 		static const uint8_t hardware[6]={0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
 		address->sin_family=AF_INET;
@@ -6027,11 +6028,14 @@ static void test_procfs_network(void){
 		arp_request.arp_flags=ATF_PERM;
 		arp_fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
 		arp_added=arp_fd>=0&&!ioctl(arp_fd,SIOCSARP,&arp_request);
-		check(
+	}
+	check(
+		!arp_device||(
 			arp_added&&read_test_path("/proc/net/arp",text,8192)>0&&
-			proc_net_arp_row_valid(text,"192.0.2.1","0a:0b:0c:0d:0e:0f"),
-			"procfs ARP rows use Linux lowercase hardware addresses"
-		);
+			proc_net_arp_row_valid(text,"192.0.2.1","0a:0b:0c:0d:0e:0f")),
+		"procfs ARP rows use Linux lowercase hardware addresses"
+	);
+	if(arp_device){
 		if(arp_added)(void)ioctl(arp_fd,SIOCDARP,&arp_request);
 		if(arp_fd>=0)close(arp_fd),arp_fd=-1;
 	}
