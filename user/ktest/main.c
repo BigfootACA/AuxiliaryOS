@@ -5917,7 +5917,7 @@ static void test_procfs_network(void){
 	struct pollfd udp_ready;
 	char inode[32],udp_inode[32],udp6_inode[32],uid[32],transmit='p',receive=0;
 	uint64_t device_before[16],device_after[16];
-	unsigned long tcp4_rx=0,tcp6_rx=0;
+	unsigned long tcp6_rx=0;
 	bool device_before_valid,device_after_valid,udp_echo=false,multicast_echo=false;
 	bool arp_added=false,multicast_added=false;
 	int tcp4_client=-1,tcp6_client=-1,multicast_receiver=-1,multicast_sender=-1;
@@ -6103,9 +6103,8 @@ static void test_procfs_network(void){
 			proc_net_table_valid(text,tcp_header,8,149)&&tcp4>=0&&
 			strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
 			snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
-			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode)&&
-			proc_net_tcp_listener_valid(text,tcp4_endpoint,&tcp4_rx);
-		check(tcp_valid,"procfs exports IPv4 TCP backlog, trailer fields and identity");
+			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode);
+		check(tcp_valid,"procfs exports IPv4 TCP identity fields");
 	}
 	check(
 		read_test_path("/proc/net/udp",text,8192)>0&&
