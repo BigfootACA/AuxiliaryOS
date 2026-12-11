@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -22,6 +23,8 @@ struct source_fixture {
 
 struct slot_callback_fixture {
 	int observed;
+	uint8_t padding[offsetof(struct rollback_source, slot) - sizeof(int)];
+	struct vbmeta_slot *forged_slot;
 };
 
 static int verify_ok(void *context, unsigned int slot)
@@ -73,7 +76,14 @@ static int open_context(void *context, unsigned int slot)
 	if (slot != 1)
 		return -ERANGE;
 	fixture->observed = 1;
-	return open("/dev/null", O_RDONLY | O_CLOEXEC);
+	return -EACCES;
+}
+
+static int wrong_open(void *context, unsigned int slot)
+{
+	(void)context;
+	(void)slot;
+	return -EIO;
 }
 
 static int read_callback_context(void *context, unsigned int slot,
@@ -142,7 +152,7 @@ static void avb_header(uint8_t *h, uint64_t aux_size,
 	put_u32(h + 4, 1);
 	put_u64(h + 12, 0);
 	put_u64(h + 20, aux_size);
-	put_u64(h + 96, descriptors_size);
+	put_u64(h + 104, descriptors_size);
 	put_u64(h + 112, rollback_index);
 }
 
@@ -150,6 +160,8 @@ static int test_descriptors(void)
 {
 	uint8_t file[256 + 256] = {0};
 	uint8_t descriptor[216] = {0};
+	char output[256] = {0};
+	FILE *stream;
 	int fd, rc;
 
 	avb_header(file, 256, 216, 7);
@@ -167,9 +179,23 @@ static int test_descriptors(void)
 	fd = open("/tmp/android-images-hashtree", O_RDWR);
 	if (fd < 0)
 		return errno;
+	stream = tmpfile();
+	if (!stream) {
+		close(fd);
+		unlink("/tmp/android-images-hashtree");
+		return errno;
+	}
 	rc = image_io(fd, 256, descriptor, sizeof(descriptor), 1);
 	if (!rc)
-		rc = android_vbmeta(fd, AVB_INFO, 0, NULL, 0, NULL);
+		rc = android_vbmeta(fd, AVB_INFO, 0, NULL, 0, stream);
+	if (!rc) {
+		fflush(stream);
+		fseek(stream, 0, SEEK_SET);
+		if (!fgets(output, sizeof(output), stream) ||
+		    !strstr(output, "hashtree x"))
+			rc = EIO;
+	}
+	fclose(stream);
 	close(fd);
 	unlink("/tmp/android-images-hashtree");
 	return rc;
@@ -178,8 +204,10 @@ static int test_descriptors(void)
 static int test_chain_mapping(void)
 {
 	uint8_t file[256 + 128] = {0};
+	char output[256] = {0};
 	uint32_t location = 0;
 	uint64_t index = 0;
+	FILE *stream;
 	size_t count = 0;
 	int fd, rc;
 
@@ -196,6 +224,26 @@ static int test_chain_mapping(void)
 	fd = open("/tmp/android-images-chain", O_RDONLY);
 	if (fd < 0)
 		return errno;
+	stream = tmpfile();
+	if (!stream) {
+		close(fd);
+		unlink("/tmp/android-images-chain");
+		return errno;
+	}
+	rc = android_vbmeta(fd, AVB_INFO, 0, NULL, 0, stream);
+	if (!rc) {
+		fflush(stream);
+		fseek(stream, 0, SEEK_SET);
+		if (!fgets(output, sizeof(output), stream) ||
+		    !strstr(output, "chain x"))
+			rc = EIO;
+	}
+	fclose(stream);
+	if (rc) {
+		close(fd);
+		unlink("/tmp/android-images-chain");
+		return rc;
+	}
 	rc = android_vbmeta_rollback_fd(fd, &location, &index, 1, &count);
 	close(fd);
 	unlink("/tmp/android-images-chain");
@@ -298,6 +346,9 @@ int main(void)
 	struct fixture fixture = {.stored = 7};
 	struct source_fixture source = {.active_slot = 1, .stored = 4};
 	struct slot_callback_fixture callback = {};
+	struct vbmeta_slot wrong_slot = {
+		.open = wrong_open,
+	};
 	struct rollback_request request = {
 		.locations = locations,
 		.image_indexes = image,
@@ -329,6 +380,7 @@ int main(void)
 		.context = &callback,
 	};
 	int failed = 0;
+	callback.forged_slot = &wrong_slot;
 
 	failed |= check(!test_descriptors(), "valid hashtree descriptor is accepted");
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
@@ -414,31 +466,29 @@ int main(void)
 	failed |= check(!android_rollback_source_init(&default_source,
 						      &callback_slot,
 						      read_callback_context) &&
-			android_rollback_read(&(struct rollback_source){
-					      .active_slot = active_context,
-				.verify = verify_ok,
-					      .vbmeta_read = default_source.vbmeta_read,
-					      .vbmeta_context = default_source.vbmeta_context,
-					      .context = default_source.vbmeta_context,
-					      }, &request,
-					      &rollback_source) == 0 &&
-			callback.observed,
-			"injected reader forwards caller vbmeta context");
+						(default_source.active_slot = active_context) &&
+						android_rollback_read(&default_source, &request,
+								      &rollback_source) == EACCES &&
+						callback.observed,
+				"injected reader keeps default verification context");
 	failed |= check(!android_rollback_source_init(&default_source,
 						      &callback_slot, NULL) &&
 				default_source.vbmeta_context == &default_source,
 				"default fd reader uses source-owned context");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
-	image[0] = image[1] = 9;
+	rollback_stored[0] = rollback_stored[1] = UINT64_MAX;
+	image[0] = image[1] = 3;
 	failed |= check(!android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
 				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
-			}, &request, &rollback_source) &&
-				verdicts[0] == ROLLBACK_PASS,
-				"image above stored index is explicit pass");
+			}, &rollback_request, &rollback_source) &&
+				rollback_stored[0] == 4 && rollback_stored[1] == 4 &&
+				verdicts[0] == ROLLBACK_REJECT &&
+				verdicts[1] == ROLLBACK_REJECT,
+				"all stored indexes are read before rejection");
 	source.active_error = ENOENT;
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,

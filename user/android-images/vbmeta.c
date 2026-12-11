@@ -358,7 +358,7 @@ int android_rollback_read(struct rollback_source *source,
 			  const char **source_name)
 {
 	unsigned int slot;
-	int rc;
+	int rejected = 0, rc;
 
 	if (!source || !source->active_slot || !source->vbmeta_read ||
 	    !source->verify || !source_name || !validate_rollback_request(request))
@@ -394,15 +394,15 @@ int android_rollback_read(struct rollback_source *source,
 			return rc > 0 ? rc : -rc;
 		}
 		if (request->image_indexes[i] < request->stored_indexes[i]) {
-			for (size_t j = 0; j < request->count; j++)
-				request->verdicts[j] = ROLLBACK_REJECT;
-			return 0;
-		}
-		if (request->unprotected[i])
+			rejected = 1;
+		} else if (request->unprotected[i])
 			request->verdicts[i] = ROLLBACK_UNPROTECTED;
 		else
 			request->verdicts[i] = ROLLBACK_PASS;
 	}
+	if (rejected)
+		for (size_t i = 0; i < request->count; i++)
+			request->verdicts[i] = ROLLBACK_REJECT;
 	return 0;
 }
 
@@ -488,7 +488,7 @@ int android_rollback_source_init(struct rollback_source *source,
 		.vbmeta_read = read ? read : default_vbmeta_read,
 		.vbmeta_context = read ? slot->context : source,
 		.verify = default_verify,
-		.context = read ? slot->context : source,
+		.context = source,
 		.slot = slot,
 	};
 	return 0;
