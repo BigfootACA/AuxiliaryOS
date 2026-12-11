@@ -4682,7 +4682,7 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 }
 
 static void loop_linux_ioctl_tests(file*backing){
-	file*control=NULL,*loop=NULL;
+	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL;
 	mm_struct*mm=NULL;
 	task*current=task_current();
 	fd_table*saved_files=current?current->files:NULL;
@@ -4738,11 +4738,21 @@ static void loop_linux_ioctl_tests(file*backing){
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		!(status.lo_flags&(LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO)),
 		"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
+	check(!file_open(NULL,&second,name,FILE_RW),
+		"open a second loop owner before CLR_FD");
 	check(!file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result),
-		"LOOP_CLR_FD starts loop rundown");
-	check(file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)==ENXIO,
-		"rundown rejects status reads");
+		"LOOP_CLR_FD marks autoclear with multiple openers");
+	check(!file_ioctl(second,LOOP_GET_STATUS64,address,mm,&result),
+		"CLR_FD keeps status available to another opener");
+	check(!file_open(NULL,&third_open,name,FILE_RW),
+		"CLR_FD keeps new opens available with another opener");
 	file_close(loop),loop=NULL;
+	file_close(third_open),third_open=NULL;
+	check(!file_ioctl(second,LOOP_CLR_FD,0,NULL,&result),
+		"CLR_FD enters rundown for the last remaining opener");
+	check(file_ioctl(second,LOOP_GET_STATUS64,address,mm,&result)==ENXIO,
+		"rundown rejects status reads for the last opener");
+	file_close(second),second=NULL;
 	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
 		backing_info.configured)task_msleep(1);
 	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)number,NULL,&result),
@@ -4755,6 +4765,11 @@ static void loop_linux_ioctl_tests(file*backing){
 		check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)added,NULL,&result),
 			"the 32-bit -1 loop index can be removed");
 	}
+	r=file_ioctl(control,LOOP_CTL_ADD,(uint64_t)(int64_t)-2,NULL,&result);
+	check(!r&&(result>=0&&result<LOOP_LIMIT),
+		"LOOP_CTL_ADD accepts every negative auto-allocation argument");
+	if(!r)check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)result,NULL,&result),
+		"the negative auto-allocation index can be removed");
 	r=file_ioctl(control,LOOP_CTL_ADD,0x100000000ULL,NULL,&result);
 	check(!r&&result==0,"LOOP_CTL_ADD truncates the ioctl argument to int");
 	if(!r)check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)result,NULL,&result),
@@ -4769,6 +4784,8 @@ static void loop_linux_ioctl_tests(file*backing){
 	}
 out:
 	if(loop)file_close(loop);
+	if(third_open)file_close(third_open);
+	if(second)file_close(second);
 	if(backing_fd>=0)fd_close(backing_fd);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);

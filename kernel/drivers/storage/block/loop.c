@@ -154,7 +154,7 @@ static int loop_status64(loop_device*loop,struct loop_info64*info){
 	}
 	memzero(info,sizeof(*info));
 	info->lo_number=(uint32_t)(loop-loops);
-	info->lo_device=loop->backing?loop->backing->rdev:0;
+	info->lo_device=loop->backing&&loop->backing->fs?loop->backing->fs->dev:0;
 	info->lo_inode=loop->backing?loop->backing->ino:0;
 	info->lo_rdevice=loop->backing?loop->backing->rdev:0;
 	info->lo_offset=loop->offset;
@@ -184,7 +184,7 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 		.size_limit_bytes=info->lo_sizelimit,
 		.read_only=loop->disk.read_only,
 		.autoclear=!!(info->lo_flags&LO_FLAGS_AUTOCLEAR),
-		.partscan=!!(info->lo_flags&LO_FLAGS_PARTSCAN),
+		.partscan=loop->partscan||!!(info->lo_flags&LO_FLAGS_PARTSCAN),
 		.logical_block_bytes=loop->block,
 	};
 	if((r=loop_geometry(loop->backing,&config,&block,&bytes)))goto out;
@@ -269,7 +269,15 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	if(action==LOOP_CLR_FD){
 		mutex_lock_uninterruptible(&loop_lock);
 		if(!loop->used||loop->rundown)r=ENXIO;
-		else loop->autoclear=true,loop->rundown=true,r=0;
+		else{
+			unsigned openers;
+			spinlock_lock(&loop->disk.lifetime_lock);
+			openers=loop->disk.openers;
+			spinlock_unlock(&loop->disk.lifetime_lock);
+			loop->autoclear=true;
+			loop->rundown=openers<=1;
+			r=0;
+		}
 		mutex_unlock(&loop_lock);
 		if(!r)queue_delayed_work(system_wq,&loop_autoclear_work,1);
 		return r;
@@ -458,8 +466,6 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 
 static int loop_detach_locked(loop_device*loop){
 	if(!loop||!loop->used)return ENODEV;
-	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)
-		if(loop->disk.partitions[i])return EBUSY;
 	spinlock_lock(&loop->disk.lifetime_lock);
 	if(loop->disk.openers||loop->disk.in_flight){
 		spinlock_unlock(&loop->disk.lifetime_lock);
@@ -467,6 +473,13 @@ static int loop_detach_locked(loop_device*loop){
 	}
 	spinlock_unlock(&loop->disk.lifetime_lock);
 	if(blk_claimed(&loop->disk))return EBUSY;
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
+		gendisk*part=loop->disk.partitions[i];
+		if(!part)continue;
+		if(del_disk(part))return EBUSY;
+		loop->disk.partitions[i]=NULL;
+		free(part);
+	}
 	file_unref(loop->backing);
 	loop->backing=NULL;
 	loop->used=false;
@@ -612,10 +625,6 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 	case LOOP_CTL_ADD:
 		requested=(int32_t)value;
 		if(requested<0){
-			if(requested!=-1){
-				mutex_unlock(&loop_lock);
-				return EINVAL;
-			}
 			index=loop_new_index_locked();
 			if(index<0){
 				mutex_unlock(&loop_lock);
@@ -640,11 +649,12 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 		*result=index;
 		return 0;
 	case LOOP_CTL_REMOVE:
-		if(value==UINT64_MAX||(int64_t)value<0||(unsigned)value>=LOOP_LIMIT){
+		requested=(int32_t)value;
+		if(requested<0||(unsigned)requested>=LOOP_LIMIT){
 			mutex_unlock(&loop_lock);
 			return EINVAL;
 		}
-		index=(int)value;
+		index=(int)requested;
 		if(!loops[index].registered){
 			mutex_unlock(&loop_lock);
 			return ENODEV;
