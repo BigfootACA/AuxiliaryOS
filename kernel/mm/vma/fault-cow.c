@@ -946,7 +946,7 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
-		if(has_bit(a->flags,VM_DONTFORK))continue;
+		if(a->flags&(VM_DONTFORK|VM_DONTFORK_LOCKED))continue;
 		if(has_bit(a->flags,VM_PINNED)){
 			r=mm_map_pinned_flags(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot,
 				a->flags&(VM_NOWRITE|VM_CRED_REVOKE));

@@ -107,6 +107,8 @@ struct mm_notifier;
  * memory at the same address, so the new credentials cannot read it.
  */
 #define VM_CRED_REVOKE BIT(22)
+/* Kernel-owned mappings cannot opt into inheritance with MADV_DOFORK. */
+#define VM_DONTFORK_LOCKED BIT(23)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
