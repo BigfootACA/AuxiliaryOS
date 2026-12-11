@@ -51,12 +51,16 @@ typedef struct mm_page_section{
 	mm_page_hotplug range;
 	uintn_t start_pfn;
 	uint8_t state;
+	/* online whole, so counted in hotplug_movable_count; under hotplug_lock */
+	bool whole;
 }mm_page_section;
 
 static mm_page_section hotplug_sections[MM_HOTPLUG_MAX_RANGES];
 static page*boot_chunks[MM_HOTPLUG_MAX_RANGES];
 static unsigned hotplug_section_count;
 static unsigned int hotplug_registered_count;
+/* ranges online whole: their pages keep PAGE_PROP_HOTPLUG and may go offline */
+static unsigned int hotplug_movable_count;
 static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
 static size_t boot_metadata_bytes;
@@ -74,6 +78,10 @@ void mm_page_hotplug_test_set_errno_sentinel(int error)
 
 bool mm_page_hotplug_registered(void){
 	return __atomic_load_n(&hotplug_registered_count,__ATOMIC_ACQUIRE)!=0;
+}
+
+bool mm_page_hotplug_movable_online(void){
+	return __atomic_load_n(&hotplug_movable_count,__ATOMIC_ACQUIRE)!=0;
 }
 
 static page*hotplug_page(const mm_page_hotplug*range,size_t index){
@@ -440,6 +448,8 @@ int mm_page_hotplug_online(mm_page_hotplug*range){
 		RET(ENODEV);
 	}
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINING,__ATOMIC_RELEASE);
+	section->whole=true;
+	__atomic_add_fetch(&hotplug_movable_count,1U,__ATOMIC_RELEASE);
 	mm_page_add_range(range->phys,range->len);
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
@@ -574,6 +584,9 @@ int mm_page_hotplug_offline(mm_page_hotplug*range){
 	total_pages_count-=range->page_count;
 	update_watermarks_locked();
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_REGISTERED,__ATOMIC_RELEASE);
+	/* a range onlined in parts never counted */
+	if(section->whole)__atomic_sub_fetch(&hotplug_movable_count,1U,__ATOMIC_RELEASE);
+	section->whole=false;
 	mm_inventory_write_end();
 	spinlock_unlock_irqrestore(&page_lock,flags);
 	spinlock_unlock(&hotplug_lock);

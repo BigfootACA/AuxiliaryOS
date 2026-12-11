@@ -50,11 +50,13 @@ void test_hotplug_metadata(void){
 	errno=0;
 	overlap=mm_page_hotplug_register(candidate,PAGE_SIZE);
 	check(!overlap&&errno==EEXIST,"hotplug rejects overlapping metadata extents");
+	check(!mm_page_hotplug_movable_online(),"a registered range is not looked for by movable allocations");
 	if(mm_page_hotplug_online(range)!=0){
 		check(false,"online hotplug metadata for the offline check");
 		(void)mm_page_hotplug_unregister(range);
 		return;
 	}
+	check(mm_page_hotplug_movable_online(),"a range online whole is looked for by movable allocations");
 	start_pfn=candidate>>PAGE_SIZE_BITS;
 	spinlock_lock(&page_lock);
 	compact_active=true;
@@ -74,6 +76,7 @@ void test_hotplug_metadata(void){
 	spinlock_unlock(&page_lock);
 	check(offline==EBUSY,"offline rejects a concurrent compaction transaction");
 	check(mm_page_hotplug_offline(range)==0,"online hotplug memory can be taken offline");
+	check(!mm_page_hotplug_movable_online(),"an offline range is no longer looked for");
 	check(mm_page_hotplug_unregister(range)==0,"hotplug unregisters an offline metadata extent");
 	check(!mm_page_hotplug_registered(),"unregister disables hotplug retry scan");
 	check(
@@ -116,4 +119,16 @@ void test_hotplug_online_parts(void){
 		"a refused partial online leaves the range offline"
 	);
 	check(mm_page_hotplug_unregister(range)==0,"partial online fixture unregisters");
+	/* a range onlined in parts, whole: it never counts as movable, even offline */
+	range=mm_page_hotplug_register(candidate,PAGE_SIZE);
+	check(range!=NULL,"parts offline fixture registers one page");
+	if(!range)return;
+	part.phys=candidate;
+	part.len=PAGE_SIZE;
+	check(mm_page_hotplug_online_parts(range,&part,1)==0&&!mm_page_hotplug_movable_online(),
+		"a range onlined in parts is not looked for by movable allocations");
+	check(mm_page_hotplug_offline(range)==0,"a range onlined in parts can go offline once free");
+	check(!mm_page_hotplug_movable_online(),
+		"taking a parts range offline leaves the movable count alone");
+	check(mm_page_hotplug_unregister(range)==0,"parts offline fixture unregisters");
 }

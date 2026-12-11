@@ -181,8 +181,12 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request){
 	int node_order[NUMA_MAX_NODES];
 	unsigned nodes=alloc_node_order(request,node_order);
 	unsigned cur,pass,passes=has_bit(request->flags,MM_ALLOC_MOVABLE)?2U:1U;
-	/* The hotplug pass walks every free block to find none when there is no hotplug memory. */
-	unsigned first=passes==2U&&!mm_page_hotplug_registered()?1U:0U;
+	/*
+	 * The hotplug pass walks every free block to find none when no range
+	 * online keeps hotplug pages: ranges onlined in parts (a kexec's free
+	 * RAM) serve every allocation and are not looked for there.
+	 */
+	unsigned first=passes==2U&&!mm_page_hotplug_movable_online()?1U:0U;
 	page*p,*half;
 	list*l;
 	mm_zone*zone;
