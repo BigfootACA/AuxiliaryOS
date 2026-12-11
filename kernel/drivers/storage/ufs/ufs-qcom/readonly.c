@@ -371,6 +371,34 @@ out:
 	return r;
 }
 
+/* Name the UPIU a firewall stop refused: the STOP line alone says nothing of it. */
+static int refuse_upiu(qcom_ufs*q,unsigned type){
+	if(q->dev&&!blk_readonly_stopped(&q->readonly))
+		dev_error(q->dev,"read-only firewall refuses UPIU %#x (type %u): function %#x opcode %#x idn %#x index %#x",
+			q->request[0],type,q->request[5],q->request[12],q->request[13],q->request[14]);
+	return refuse(q);
+}
+
+/*
+ * Read-only queries: the device descriptor, string descriptors, descriptor 7,
+ * any logical unit's unit descriptor (the RPMB one included), and the
+ * fDeviceInit and write-protect enable flags. Writing a flag is refused but
+ * for the initial fDeviceInit set.
+ */
+static bool query_read_allowed(const uint8_t*request){
+	if(request[12]==UFS_QUERY_READ_DESC)
+		return request[5]==UFS_QUERY_FUNC_READ&&
+			((request[13]==UFS_DESC_IDN_DEVICE&&!request[14])||
+			(request[13]==UFS_DESC_IDN_STRING&&request[14])||
+			(request[13]==7&&!request[14])||
+			(request[13]==UFS_DESC_IDN_UNIT&&(request[14]<SCSI_MAX_LUNS||request[14]==0xc4)));
+	if(request[12]==UFS_QUERY_READ_FLAG)
+		return request[5]==UFS_QUERY_FUNC_READ&&!request[14]&&
+			(request[13]==UFS_QUERY_FDEVICEINIT||request[13]==UFS_QUERY_FPOWERONWPEN||
+			request[13]==UFS_QUERY_FPERMANENTWPEN);
+	return false;
+}
+
 int qcom_ufs_readonly_issue_locked(qcom_ufs*q,unsigned type,unsigned direction,size_t bytes,
 	blk_crypto_keyslot*slot,const uint64_t*dun){
 	scsi_command c;
@@ -383,8 +411,8 @@ int qcom_ufs_readonly_issue_locked(qcom_ufs*q,unsigned type,unsigned direction,s
 	if(blk_readonly_stopped(&q->readonly)){r=EROFS;goto out;}
 	/* Management traffic is separately limited to baseline volatile init/reads. */
 	if(type==UFS_UTP_CMD_DEVICE_MANAGEMENT){
-		if(q->readonly_window_open){r=refuse(q);goto out;}
-		if(direction||bytes||slot||dun||q->readonly_bound){r=refuse(q);goto out;}
+		if(q->readonly_window_open){r=refuse_upiu(q,type);goto out;}
+		if(direction||bytes||slot||dun||q->readonly_bound){r=refuse_upiu(q,type);goto out;}
 		if(q->request[0]==UFS_UPIU_NOP_OUT){
 			request[0]=UFS_UPIU_NOP_OUT;
 		}else if(q->request[0]==UFS_UPIU_QUERY_REQ){
@@ -392,22 +420,19 @@ int qcom_ufs_readonly_issue_locked(qcom_ufs*q,unsigned type,unsigned direction,s
 			request[5]=q->request[5];request[12]=q->request[12];
 			request[13]=q->request[13];request[14]=q->request[14];
 			if(request[12]==UFS_QUERY_READ_DESC){
-				if(request[5]!=UFS_QUERY_FUNC_READ||
-					!((request[13]==UFS_DESC_IDN_DEVICE&&!request[14])||
-					(request[13]==UFS_DESC_IDN_STRING&&request[14])||
-					(request[13]==7&&!request[14])||
-					(request[13]==2&&request[14]==0xc4))){r=refuse(q);goto out;}
+				if(!query_read_allowed(request)){r=refuse_upiu(q,type);goto out;}
 				request[19]=UFS_DESC_MAX_SIZE;
+			}else if(request[12]==UFS_QUERY_READ_FLAG){
+				if(!query_read_allowed(request)){r=refuse_upiu(q,type);goto out;}
 			}else{
 				/* Only the initial hardware bring-up can set fDeviceInit. */
-				if(request[13]!=UFS_QUERY_FDEVICEINIT||request[14]||
-				!((request[12]==UFS_QUERY_READ_FLAG&&request[5]==UFS_QUERY_FUNC_READ)||
-					(request[12]==UFS_QUERY_SET_FLAG&&request[5]==UFS_QUERY_FUNC_WRITE&&
-						q->readonly_device_init&&!q->readonly_init_set))){r=refuse(q);goto out;}
+				if(request[13]!=UFS_QUERY_FDEVICEINIT||request[14]||request[12]!=UFS_QUERY_SET_FLAG||
+					request[5]!=UFS_QUERY_FUNC_WRITE||!q->readonly_device_init||q->readonly_init_set)
+					{r=refuse_upiu(q,type);goto out;}
 			}
-		}else{r=refuse(q);goto out;}
-		if(memcmp(request,q->request,sizeof(request))){r=refuse(q);goto out;}
-		for(size_t i=sizeof(request);i<QCOM_UFS_UPIU_SIZE;i++)if(q->request[i]){r=refuse(q);goto out;}
+		}else{r=refuse_upiu(q,type);goto out;}
+		if(memcmp(request,q->request,sizeof(request))){r=refuse_upiu(q,type);goto out;}
+		for(size_t i=sizeof(request);i<QCOM_UFS_UPIU_SIZE;i++)if(q->request[i]){r=refuse_upiu(q,type);goto out;}
 		if(request[0]==UFS_UPIU_QUERY_REQ&&request[12]==UFS_QUERY_SET_FLAG)q->readonly_init_set=true;
 		goto out;
 	}

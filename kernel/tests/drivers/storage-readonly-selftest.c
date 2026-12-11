@@ -543,6 +543,12 @@ static int storage_readonly_selftest(void){
 		{UFS_QUERY_READ_FLAG,UFS_QUERY_FDEVICEINIT,0},
 		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_DEVICE,0},
 		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_STRING,1},
+		/* the write-protect check of every scanned unit */
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_UNIT,0},
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_UNIT,SCSI_MAX_LUNS-1},
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_UNIT,0xc4},
+		{UFS_QUERY_READ_FLAG,UFS_QUERY_FPOWERONWPEN,0},
+		{UFS_QUERY_READ_FLAG,UFS_QUERY_FPERMANENTWPEN,0},
 	};
 	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned i=0;i<=ARRAY_SIZE(queries);i++){
 		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->mcq_enabled=mcq;
@@ -554,13 +560,31 @@ static int storage_readonly_selftest(void){
 				q->request[0]=UFS_UPIU_QUERY_REQ,q->request[5]=UFS_QUERY_FUNC_READ;
 				q->request[12]=queries[i].op,q->request[13]=queries[i].idn,q->request[14]=queries[i].index;
 				q->request[19]=UFS_DESC_MAX_SIZE;
-			}else check(!qcom_ufs_prepare_query_flag(q->request,queries[i].op),"build actual fDeviceInit startup query");
+			}else{
+				check(!qcom_ufs_prepare_query_flag(q->request,queries[i].op),"build actual flag startup query");
+				q->request[13]=queries[i].idn;
+			}
 		}
 		check(!qcom_ufs_prepare_utrd(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL),
 			"encode baseline management descriptor");
 		check(!qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)&&
 			!blk_readonly_stopped(&q->readonly),"NOP and startup queries pass both guarded submission paths");
 		q->readonly_device_init=false;
+	}
+	/* reads outside the list still stop: a unit index past the LUNs, another flag */
+	static const struct{uint8_t op,idn,index;} refused[]={
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_UNIT,SCSI_MAX_LUNS},
+		{UFS_QUERY_READ_DESC,1,0},
+		{UFS_QUERY_READ_FLAG,4,0},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(refused);i++){
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_device_init=false;
+		memzero(q->request,QCOM_UFS_UPIU_SIZE);
+		q->request[0]=UFS_UPIU_QUERY_REQ,q->request[5]=UFS_QUERY_FUNC_READ;
+		q->request[12]=refused[i].op,q->request[13]=refused[i].idn,q->request[14]=refused[i].index;
+		if(refused[i].op==UFS_QUERY_READ_DESC)q->request[19]=UFS_DESC_MAX_SIZE;
+		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS&&
+			blk_readonly_stopped(&q->readonly),"a read outside the query list stops the firewall");
 	}
 	for(unsigned op=0;op<256;op++){
 		if(op==UFS_QUERY_READ_DESC||op==UFS_QUERY_READ_FLAG||op==UFS_QUERY_SET_FLAG)continue;
