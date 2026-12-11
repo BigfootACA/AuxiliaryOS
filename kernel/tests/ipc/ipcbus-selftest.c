@@ -865,7 +865,6 @@ static void test_kfiles_out(void){
 	struct ipcbus_recv_ent ent;
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kmethod*m=NULL;
-	ipcbus_kproperty*p=NULL;
 	ipcbus_ksub*sub=NULL;
 	ipcbus_kconn*c=NULL;
 	ipcbus_view root;
@@ -1317,6 +1316,13 @@ static bool missing_method(const char*path,const char*name){
 	return ipcbus_kconn_call(NULL,path,name,NULL,0,reply,sizeof(reply),&len,&status,0)==ENOENT;
 }
 
+static int peer_property_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	(void)read;
+	(void)priv;
+	ipcbus_write_string(w,"peer");
+	return w->error;
+}
+
 static void test_bus(void){
 	static uint64_t reply[256];
 	const void*data;
@@ -1345,6 +1351,8 @@ static void test_list(void){
 	static uint64_t reply[1024];
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kmethod*m=NULL;
+	ipcbus_kproperty*p=NULL;
+	ipcbus_kpublication*pub=NULL;
 	ipcbus_view root,one;
 	unsigned calls=0;
 	const void*data;
@@ -1365,21 +1373,25 @@ static void test_list(void){
 	check(ipcbus_view_int(ipcbus_view_get(one,"kind"),&kind)&&kind==IPCBUS_OBJ_METHOD&&
 		!ipcbus_view_get(one,"description").at,"and none for one that has none");
 	check(root_pages(),"paged listing covers / including the kernel's own methods");
-	data=value_string("peer",&len);
-	check(!ipcbus_kproperty_create(SUB,"Peer",0,data,len,NULL,NULL,&p)&&
-		!ipcbus_kproperty_set_peer_bus(p,UINT64_C(0x1234)),
+	pub=ipcbus_kpublication_new(NULL,NULL);
+	check(pub&&!ipcbus_kpublication_property(pub,SUB,"Peer",0,
+		peer_property_read,NULL,&p)&&!ipcbus_kproperty_set_peer_bus(p,UINT64_C(0x1234)),
 		"delegate a property to a peer bus");
+	ipcbus_kpublication_open(pub);
 	status=list_under(SUB,reply,sizeof(reply),&len);
 	root=ipcbus_view_root(reply,len,NULL);
 	check(status==3&&listed(root,"Peer").at,
 		"kernel List retains peer-delegated properties");
 	check(list_under("not a path",reply,sizeof(reply),&len)==-EINVAL,"a prefix that is not a path is refused");
+	if(p){ipcbus_kproperty_destroy(p);p=NULL;}
+	if(pub){ipcbus_kpublication_put(pub);pub=NULL;}
 	check(!ipcbus_kchannel_describe(ch,NULL,0)&&list_under(SUB,reply,sizeof(reply),&len)==2&&
 		!ipcbus_view_get(listed(ipcbus_view_root(reply,len,NULL),"L1"),"description").at,"a description can be taken away");
 	out:
 	if(ch)ipcbus_kchannel_destroy(ch);
 	if(m)ipcbus_kmethod_destroy(m);
 	if(p)ipcbus_kproperty_destroy(p);
+	if(pub)ipcbus_kpublication_put(pub);
 	check(!list_under(SUB,reply,sizeof(reply),&len)&&!ipcbus_view_count(ipcbus_view_root(reply,len,NULL)),"names gone are not listed");
 }
 
