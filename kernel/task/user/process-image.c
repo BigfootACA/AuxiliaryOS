@@ -301,6 +301,8 @@ static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next
 	security_bprm_committing_creds(t);
 	security_cred_commit(t,next);
 	security_bprm_committed_creds(t);
+	t->fsuid=t->euid;
+	t->fsgid=t->egid;
 	struct security_cred current=security_cred_read(t);
 	bool changed=current.euid!=old.euid||current.egid!=old.egid||
 		(current.permitted&~old.permitted)!=0;

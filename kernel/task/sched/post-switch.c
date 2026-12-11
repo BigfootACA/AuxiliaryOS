@@ -10,7 +10,7 @@ void sched_post_switch(void*cookie){
 	task*prev,*next;
 	bool zombie,woken=false;
 	uintn_t incoming_irq_flags;
-	uint64_t now,started;
+	uint64_t now,started,elapsed;
 	PANIC_IF(!sc||!(c=sc->owner),"scheduler switch has no CPU owner");
 	next=sc->next;
 	prev=sc->prev;
@@ -22,8 +22,14 @@ void sched_post_switch(void*cookie){
 	now=timer_is_initialized()?timer_read_milliseconds():0;
 	sched_account_busy(sc,now,!next->is_idle);
 	started=__atomic_load_n(&prev->run_started_ms,__ATOMIC_RELAXED);
-	if(started&&now>=started)
-		__atomic_add_fetch(&prev->runtime_ms,now-started,__ATOMIC_RELAXED);
+	if(started&&now>=started){
+		elapsed=now-started;
+		__atomic_add_fetch(&prev->runtime_ms,elapsed,__ATOMIC_RELAXED);
+		if(prev->scope==TASK_KERN)
+			__atomic_add_fetch(&prev->system_runtime_ms,elapsed,__ATOMIC_RELAXED);
+		else
+			__atomic_add_fetch(&prev->user_runtime_ms,elapsed,__ATOMIC_RELAXED);
+	}
 	__atomic_store_n(&next->run_started_ms,now,__ATOMIC_RELAXED);
 	__atomic_store_n(&c->task,next,__ATOMIC_RELEASE);
 	if(unlikely(system_trace_enabled()))

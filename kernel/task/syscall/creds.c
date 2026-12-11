@@ -51,6 +51,8 @@ int task_creds_copy(task*child,const task*parent){
 	if(error)return error;
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
+	child->fsuid=parent->fsuid;
+	child->fsgid=parent->fsgid;
 	child->aux_role = parent->aux_role;
 	child->aux_role_instance = parent->aux_role_instance;
 	child->aux_role_service_uid = parent->aux_role_service_uid;
@@ -176,6 +178,8 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	uint32_t old_suid,uint32_t old_egid,int r){
 	bool service_egid_change=t->aux_role==AUX_ROLE_SERVICE&&
 		t->aux_role_pending==AUX_ROLE_NONE;
+	if(!r&&t->euid!=old_euid)t->fsuid=t->euid;
+	if(!r&&t->egid!=old_egid)t->fsgid=t->egid;
 	if(t->euid!=old_euid||t->egid!=old_egid)t->pdeath_signal=0;
 	if(r)return -r;
 	if(t->uid||t->euid||t->suid){

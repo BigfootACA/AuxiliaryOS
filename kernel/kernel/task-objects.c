@@ -254,15 +254,15 @@ static int task_write_command_line_info(ipcbus_writer*w,task*t){
 }
 
 static void task_write_credentials(ipcbus_writer*w,task*t){
-	uid_t uid,euid,suid;
-	gid_t gid,egid,sgid;
+	uid_t uid,euid,suid,fsuid;
+	gid_t gid,egid,sgid,fsgid;
 	uint32_t ngroups;
 	uint8_t role;
 	char role_unit[64];
 	gid_t groups[TASK_NGROUPS];
 	sched_lock_acquire();
-	uid=t->uid,euid=t->euid,suid=t->suid;
-	gid=t->gid,egid=t->egid,sgid=t->sgid;
+	uid=t->uid,euid=t->euid,suid=t->suid,fsuid=t->fsuid;
+	gid=t->gid,egid=t->egid,sgid=t->sgid,fsgid=t->fsgid;
 	ngroups=MIN(t->ngroups,TASK_NGROUPS);
 	memcpy(groups,t->groups,ngroups*sizeof(groups[0]));
 	role=t->aux_role;
@@ -272,11 +272,11 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"uid");ipcbus_write_int(w,uid);
 	ipcbus_write_key(w,"euid");ipcbus_write_int(w,euid);
 	ipcbus_write_key(w,"suid");ipcbus_write_int(w,suid);
-	ipcbus_write_key(w,"fsuid");ipcbus_write_int(w,euid);
+	ipcbus_write_key(w,"fsuid");ipcbus_write_int(w,fsuid);
 	ipcbus_write_key(w,"gid");ipcbus_write_int(w,gid);
 	ipcbus_write_key(w,"egid");ipcbus_write_int(w,egid);
 	ipcbus_write_key(w,"sgid");ipcbus_write_int(w,sgid);
-	ipcbus_write_key(w,"fsgid");ipcbus_write_int(w,egid);
+	ipcbus_write_key(w,"fsgid");ipcbus_write_int(w,fsgid);
 	ipcbus_write_key(w,"groups");ipcbus_write_array_begin(w);
 	for(uint32_t i=0;i<ngroups;i++)ipcbus_write_int(w,groups[i]);
 	ipcbus_write_array_end(w);

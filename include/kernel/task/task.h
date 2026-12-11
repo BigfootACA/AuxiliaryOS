@@ -137,6 +137,9 @@ struct task_info_snapshot{
 #define HAVE_task_info_snapshot
 #endif
 
+/* Linux PF_KTHREAD, exposed through /proc/<pid>/stat and status. */
+#define TASK_FLAG_KTHREAD UINT64_C(0x00200000)
+
 // smaller value means higher priority
 #define TASK_PRIORITY_HIGHEST 0
 #define TASK_PRIORITY_DEFAULT 16
@@ -299,6 +302,8 @@ struct task{
 	// number of times this task was switched in
 	uint64_t switches;
 	uint64_t runtime_ms;
+	uint64_t user_runtime_ms;
+	uint64_t system_runtime_ms;
 	uint64_t run_started_ms;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
@@ -444,8 +449,8 @@ struct task{
 	 * and saved user and group ids, and supplementary groups. fork and
 	 * clone copy them; 0 is root, which every task starts as.
 	 */
-	uid_t uid,euid,suid;
-	gid_t gid,egid,sgid;
+	uid_t uid,euid,suid,fsuid;
+	gid_t gid,egid,sgid,fsgid;
 	void *security;
 	void *cred_security;
 	/*

@@ -329,7 +329,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			);
 			for(uint32_t i=0;!r&&i<info.ngroups;i++)
 				r=text_printf(b,"%s%u",i?" ":"",(unsigned)info.groups[i]);
-			if(!r)r=text_puts(b," ");
+			if(!r)r=text_puts(b," \n");
 			if(!r)r=append_ns_chain(b,"NStgid",t,mount_ns,false);
 			if(!r)r=append_ns_chain(b,"NSpid",t,mount_ns,true);
 			if(!r){
@@ -342,7 +342,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				r=session?append_ns_chain(b,"NSsid",session,mount_ns,false):
 					text_printf(b,"NSsid:\t0\n");
 			}
-			if(!r)r=text_printf(b,"Kthread:\t%u\n",info.flags==2?1U:0U);
+			if(!r)r=text_printf(b,"Kthread:\t%u\n",
+				(info.flags&TASK_FLAG_KTHREAD)?1U:0U);
 			if(!r)r=text_printf(b,
 				"\nVmPeak:\t0 kB\nVmSize:\t%"FMT_U64" kB\n"
 				"VmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t0 kB\n"
