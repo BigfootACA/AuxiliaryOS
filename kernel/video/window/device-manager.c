@@ -308,6 +308,22 @@ void window_device_manager_keyboards_changed(void){
 	}
 }
 
+void window_device_manager_input_capabilities_changed(void){
+	window_device*windowdev;
+	size_t cursor=0;
+	while((windowdev=window_device_acquire_next_output(&cursor))){
+		struct window_event event={
+			.version=WINDOW_ABI_VERSION,
+			.type=WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED,
+			.flags=WINDOW_EVENT_GLOBAL,
+			.window_id=WINDOW_UAPI_ID_AUTO,
+		};
+		window_device_manager_emit(windowdev,&event);
+		window_device_release_output(windowdev);
+	}
+	window_bus_outputs_changed();
+}
+
 int window_method_manager_claim(window_request*request){
 	window_client*client=request->client;
 	window_device*windowdev=client->device;

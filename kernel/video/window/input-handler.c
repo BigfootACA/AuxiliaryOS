@@ -742,6 +742,7 @@ static int window_input_connect(input_dev*device,void*data){
 		if(r)goto fail;
 	}
 	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
+	window_device_manager_input_capabilities_changed();
 	return 0;
 	fail:
 	window_input_remove_source_from_outputs(device);
@@ -791,6 +792,7 @@ static void window_input_disconnect(input_dev*device,void*data){
 	window_input_remove_source_from_outputs(device);
 	window_input_remove_source(device);
 	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
+	window_device_manager_input_capabilities_changed();
 }
 
 static void window_input_attach(input_dev*device,void*data){
@@ -819,6 +821,7 @@ static void window_input_attach(input_dev*device,void*data){
 	else if(known&&(target=window_input_acquire_target(device,false,false)))
 		window_device_release_output(target);
 	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
+	window_device_manager_input_capabilities_changed();
 }
 
 static void window_input_reset_absolute_dials(void){

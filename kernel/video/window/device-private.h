@@ -543,6 +543,7 @@ extern void window_device_publish_event_data(window_device*windowdev,const struc
 extern void window_device_manager_notify(window_client*client,uint32_t type);
 extern void window_device_manager_scene_changed(window_device*windowdev);
 extern void window_device_manager_keyboards_changed(void);
+extern void window_device_manager_input_capabilities_changed(void);
 extern int window_client_resize(window_client*client,uint32_t width,uint32_t height,uint64_t cookie);
 
 /* ---------------------------------------------------------- accessibility */
