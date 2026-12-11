@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef KERNEL_DMA_BUFFER_H
 #define KERNEL_DMA_BUFFER_H
+#include<string.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/soc/dma.h>
 
