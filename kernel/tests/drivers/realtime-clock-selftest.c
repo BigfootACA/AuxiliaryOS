@@ -426,8 +426,8 @@ static void test_user_epoch_survives(void){
 		"RTC date uses YYYY-MM-DD");
 	check(rtc_sysfs_text(base,"time","00:00:00\n"),
 		"RTC time uses 24-hour hh:mm:ss");
-	check(rtc_sysfs_text(base,"hctosys","1\n"),
-		"RTC hctosys reports the anchoring provider");
+	check(rtc_sysfs_text(base,"hctosys","0\n"),
+		"RTC hctosys stays clear after a user-set clock");
 	if(snprintf(path,sizeof(path),"%s/since_epoch",base)<(int)sizeof(path)&&
 		!file_open(NULL,&opened,path,FILE_READ)){
 		if(!file_read(opened,text,sizeof(text)-1,&done)){

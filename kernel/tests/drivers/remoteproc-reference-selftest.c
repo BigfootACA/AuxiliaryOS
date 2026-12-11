@@ -9,8 +9,34 @@
 #include<stdio.h>
 
 static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 0;}
-static int noop(remoteproc*rproc){(void)rproc;return 0;}
-static const remoteproc_ops ops={.load=load,.start=noop,.stop=noop};
+static bool test_firmware_available;
+static firmware test_firmware={.data=(const uint8_t*)"x",.size=1};
+static unsigned test_start_count,test_stop_count;
+
+static int request_test_firmware(remoteproc*rproc,const firmware**out,
+	const char*name){
+	(void)rproc;
+	if(!test_firmware_available||strcmp(name,"unused.mdt"))return ENOENT;
+	*out=&test_firmware;
+	return 0;
+}
+
+static int start_test_firmware(remoteproc*rproc){
+	(void)rproc;
+	test_start_count++;
+	return 0;
+}
+
+static int stop_test_firmware(remoteproc*rproc){
+	(void)rproc;
+	test_stop_count++;
+	return 0;
+}
+
+static const remoteproc_ops ops={
+	.request_firmware=request_test_firmware,
+	.load=load,.start=start_test_firmware,.stop=stop_test_firmware,
+};
 
 static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
 	bool*seen=data;
@@ -77,6 +103,8 @@ static int remoteproc_reference_selftest(void){
 	log_backend*backend=NULL;
 	unsigned passed=0,failed=0;
 	int error=0;
+	test_firmware_available=false;
+	test_start_count=test_stop_count=0;
 	#define check(c,s) do{if(c)passed++;else{failed++;log_error("FAIL: %s",s);}}while(0)
 	check(!remoteproc_get_by_device(&dev)&&errno==ENOENT,"reject an unpublished remote processor");
 	error=remoteproc_init(&rproc,&dev,"remoteproc-reference-test",&ops,"unused.mdt",NULL,false);
@@ -128,9 +156,29 @@ static int remoteproc_reference_selftest(void){
 	if(backend)log_unregister_flush_cb(backend),backend=NULL;
 	check(error==ENOENT,"a missing firmware is not silently accepted");
 	check(firmware_error,"the missing firmware error names the requested image");
-	check(remoteproc_sysfs_text(&rproc,"state","invalid\n"),
+	check(remoteproc_sysfs_text(&rproc,"state","failed\n"),
 	      "a missing firmware leaves the explicit failed state");
 	check(bus_text("State","failed"),"ipcbus reports the failed state");
+	{
+		char path[128];
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
+			rproc.index);
+		check(!sysfs_write_text(path,"stop\n")&&
+			remoteproc_sysfs_text(&rproc,"state","offline\n")&&
+			test_stop_count==1,
+			"stop clears a failed processor to offline");
+		test_firmware_available=true;
+		check(!sysfs_write_text(path,"start\n")&&
+			remoteproc_sysfs_text(&rproc,"state","running\n"),
+			"start boots a processor after firmware is corrected");
+		check(!sysfs_write_text(path,"start\n")&&test_start_count==1,
+			"starting an already running processor is idempotent");
+		check(!sysfs_write_text(path,"stop\n")&&
+			remoteproc_sysfs_text(&rproc,"state","offline\n"),
+			"stop shuts down a running processor");
+		check(sysfs_write_text(path,"stop\n")==EINVAL,
+			"stopping an offline processor is rejected");
+	}
 	first=remoteproc_get_by_device(&dev),second=remoteproc_get_by_device(&dev);
 	check(first==&rproc&&second==&rproc&&rproc.users==2U,"hold two independent processor references");
 	check(remoteproc_unregister(&rproc)==EBUSY&&rproc.registered,

@@ -92,6 +92,12 @@ static const regulator_ops mock_ops={
 	.get_mode=mock_get_mode,
 };
 
+static const regulator_ops mock_unknown_ops={
+	.enable=mock_enable,.disable=mock_disable,
+	.get_voltage_sel=mock_get_selector,.set_voltage_sel=mock_set_selector,
+	.get_mode=mock_get_mode,
+};
+
 static int recv_changed(ipcbus_kconn*conn,int64_t*users,bool*enabled){
 	struct ipcbus_recv_ent ent;
 	size_t got=0;
@@ -153,7 +159,7 @@ static int regulator_selftest(void){
 		.constraints=constraints};
 	regulator_config always_config={.dev=&always_dev,
 		.driver_data=&protected};
-	regulator_dev*tested=NULL,*always=NULL;
+	regulator_dev*tested=NULL,*always=NULL,*unknown=NULL;
 	regulator*first=NULL,*second=NULL,*third=NULL,*unused=NULL;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
@@ -205,6 +211,23 @@ static int regulator_selftest(void){
 		goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"count"),&number)&&!number,
 		"Consumers starts empty");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/type",
+		tested_id);
+	if(!check(!read_text(expected,text,sizeof(text),&done),
+		"read the Linux regulator type"))goto out;
+	check(!strcmp(text,"voltage\n"),"type reports voltage");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/min_microamps",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+		"min_microamps reports the constraint");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/max_microamps",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+		"max_microamps reports the constraint");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+		"requested_microamps reports the aggregate load");
 	first=regulator_get(NULL,desc.name);
 	second=regulator_get(NULL,desc.name);
 	if(!check(first&&second,"open two consumer votes"))goto out;
@@ -267,6 +290,26 @@ static int regulator_selftest(void){
 		tested_id);
 	check(read_text(expected,text,sizeof(text),&done)!=0,
 		"the sysfs regulator view is gone");
+	{
+		regulator_desc unknown_desc=desc;
+		regulator_config unknown_config=config;
+		device unknown_dev={0};
+		char unknown_path[192];
+		strlcpy(unknown_dev.id,"ipcbus-regulator-unknown",sizeof(unknown_dev.id));
+		unknown_config.dev=&unknown_dev;
+		unknown_desc.ops=&mock_unknown_ops;
+		check((unknown=regulator_register(&unknown_desc,&unknown_config))!=NULL,
+			"register a regulator without is_enabled");
+		if(unknown){
+			snprintf(unknown_path,sizeof(unknown_path),
+				"/sys/class/regulator/regulator.%u/state",unknown->id);
+			check(!read_text(unknown_path,text,sizeof(text),&done)&&
+				!strcmp(text,"unknown\n"),
+				"a regulator without is_enabled reports unknown state");
+			check(!regulator_unregister(unknown),"unregister the unknown-state regulator");
+			unknown=NULL;
+		}
+	}
 	if(!check((always=regulator_register(&always_desc,&always_config))!=NULL,
 	   "register a protected always-on rail"))goto out;
 	always_id=always->id;
