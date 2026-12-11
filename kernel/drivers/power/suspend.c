@@ -45,6 +45,14 @@ void suspend_test_hooks(void(*prepared)(void),void(*sample)(sched_handoff*,bool)
 	__atomic_store_n(&test_prepared,prepared,__ATOMIC_RELEASE);
 	__atomic_store_n(&test_sample,sample,__ATOMIC_RELEASE);
 }
+
+unsigned suspend_test_inhibitors(void){
+	unsigned value;
+	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
+	value=inhibitors;
+	spinlock_unlock_irqrestore(&wake_lock,flags);
+	return value;
+}
 #endif
 
 bool suspend_wake_irq_enabled(void){

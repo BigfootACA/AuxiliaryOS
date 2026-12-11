@@ -4,6 +4,8 @@
 #include"handoff-test-private.h"
 #include"../../../drivers/power/suspend-private.h"
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/reboot.h>
 #include<kernel/time/rtc.h>
 
 #define TEST_OWNER UINT64_MAX
@@ -103,6 +105,17 @@ static void repeated_irq(void){
 	wake_source_unregister(source);
 }
 
+static void reboot_suspend_case(void){
+	unsigned before;
+	int error;
+	if(cmdline_lookup("reboot_no_action_test")<0)return;
+	before=suspend_test_inhibitors();
+	error=kern_reboot(REBOOT_SUSPEND);
+	check(error==ENOTSUP,"a suspend request without an action reports ENOTSUP");
+	check(suspend_test_inhibitors()==before,
+		"a returned suspend request releases its reboot inhibitor");
+}
+
 static void abort_case(void){
 	suspend_status before,after;
 	suspend_get_status(&before);
@@ -168,6 +181,7 @@ static int s2idle_test(void){
 	ipcbus_ksub*subscription=NULL;
 	suspend_get_status(&before);
 	passed=failed=0;
+	reboot_suspend_case();
 	if(!check(before.supported&&!before.autosleep&&!before.cycle,"backend is available and defaults to off"))goto done;
 	if(!check(!ipcbus_kconn_create(IPCBUS_POOL_MIN,&events_bus)&&
 		!ipcbus_kconn_subscribe(events_bus,"/kernel/power/suspend","Transitions",1,&subscription),

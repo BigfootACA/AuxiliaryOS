@@ -39,6 +39,7 @@ extern bool wake_lease_exists(uint64_t owner,wake_lease_id id);
 
 #ifdef CONFIG_SELFTEST
 extern void suspend_test_hooks(void(*prepared)(void),void(*sample)(sched_handoff*,bool));
+extern unsigned suspend_test_inhibitors(void);
 #endif
 
 #endif
