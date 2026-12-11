@@ -450,7 +450,10 @@ static void test_dma_error_submit(void){
 		completion.result==-EIO,
 		"submit-side DMA failure completes the capture job with EIO");
 	hdmirx_media_signal_change(&f.rx,true);
-	check(!pop_cqe(session,&duplicate),
+	bool duplicate_present=pop_cqe(session,&duplicate);
+	if(duplicate_present)log_error("hdmirx duplicate CQE flags=%u result=%d event=%u",
+		duplicate.flags,duplicate.result,AUX_MEDIA_EVENT_CODE(duplicate.pts_or_event));
+	check(!duplicate_present,
 		"worker-side DMA observation does not duplicate the submit error");
 	static uint8_t reply[64];
 	size_t reply_len=0;
