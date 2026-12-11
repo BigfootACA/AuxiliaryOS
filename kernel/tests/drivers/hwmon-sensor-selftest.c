@@ -56,7 +56,7 @@ static const hwmon_ops hwmon_fixture_ops = {
 
 static bool native_channels_present(const char *path)
 {
-	static uint64_t buffer[256];
+	static uint64_t buffer[2048];
 	size_t length;
 	ipcbus_view root, channels;
 	bool found[4] = { false, false, false, false };
@@ -135,7 +135,7 @@ static uint32_t dps310_fixture_functionality(i2c_adapter *adapter)
 
 static bool dps310_native_channels(char *path, size_t size)
 {
-	static uint64_t buffer[512];
+	static uint64_t buffer[2048];
 	size_t length;
 	ipcbus_view root;
 	bool found = false, temperature = false, pressure = false;
