@@ -123,8 +123,14 @@ lv_font_t * lv_freetype_font_create(const char * pathname, lv_freetype_font_rend
 
     lv_freetype_context_t * ctx = lv_freetype_get_context();
 
+    FTC_FaceID face_id = lv_freetype_req_face_id(ctx, pathname);
+    if(face_id == NULL) {
+        LV_LOG_ERROR("face ID allocation failed");
+        return NULL;
+    }
+
     lv_freetype_cache_node_t search_key = {
-        .pathname = lv_freetype_req_face_id(ctx, pathname),
+        .pathname = face_id,
         .style = style,
         .render_mode = render_mode,
     };
@@ -302,6 +308,10 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
     /* insert new cache */
     node = lv_ll_ins_tail(ll_p);
     LV_ASSERT_MALLOC(node);
+    if(node == NULL) {
+        LV_LOG_ERROR("face ID node allocation failed");
+        return NULL;
+    }
 
 #if LV_USE_FS_MEMFS
     if(pathname[0] == LV_FS_MEMFS_LETTER) {
@@ -310,6 +320,12 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
 #endif
         node->pathname = lv_malloc(sizeof(lv_fs_path_ex_t));
         LV_ASSERT_MALLOC(node->pathname);
+        if(node->pathname == NULL) {
+            lv_ll_remove(ll_p, node);
+            lv_free(node);
+            LV_LOG_ERROR("face ID path allocation failed");
+            return NULL;
+        }
         lv_memcpy(node->pathname, pathname, sizeof(lv_fs_path_ex_t));
     }
     else
@@ -317,6 +333,12 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
     {
         node->pathname = lv_strdup(pathname);
         LV_ASSERT_NULL(node->pathname);
+        if(node->pathname == NULL) {
+            lv_ll_remove(ll_p, node);
+            lv_free(node);
+            LV_LOG_ERROR("face ID path allocation failed");
+            return NULL;
+        }
     }
 
     LV_LOG_INFO("add face_id: %s", node->pathname);
@@ -327,6 +349,10 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
 
 static int32_t lv_freetype_path_compare(const char * lhs, const char * rhs)
 {
+    if(lhs == NULL || rhs == NULL) {
+        if(lhs == rhs) return 0;
+        return lhs != NULL ? 1 : -1;
+    }
 #if LV_USE_FS_MEMFS
     if(lhs[0] == LV_FS_MEMFS_LETTER && rhs[0] == LV_FS_MEMFS_LETTER) {
         const lv_fs_path_ex_t * lhs_path = (const lv_fs_path_ex_t *)lhs;

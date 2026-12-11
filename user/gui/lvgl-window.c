@@ -294,6 +294,7 @@ int aux_lv_init(void){
 
 void aux_lv_deinit(void){
 	if(!aux_lv_ready)return;
+	aux_lv_fonts_deinit();
 	lv_deinit();
 	aux_lv_timers_paused=false;
 	aux_lv_ready=false;

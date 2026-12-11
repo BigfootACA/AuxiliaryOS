@@ -422,6 +422,14 @@ int aux_lv_fonts_init(void){
 	return 0;
 }
 
+void aux_lv_fonts_deinit(void){
+	if(!aux_lv_fonts_ready)return;
+	aux_lv_font_bank_clear(&aux_lv_font_bank_current);
+	aux_lv_font_bank_current=(aux_lv_font_bank){0};
+	aux_lv_fonts_dpi=0;
+	aux_lv_fonts_ready=false;
+}
+
 const lv_font_t*aux_lv_font_px(uint32_t base_px){
 	if(!base_px||aux_lv_fonts_init()<0)return LV_FONT_DEFAULT;
 	for(unsigned index=0;index<AUX_LV_FONT_FACE_COUNT;index++)
@@ -546,6 +554,9 @@ const lv_font_t*aux_lv_font_large(void){
 
 int aux_lv_fonts_init(void){
 	return 0;
+}
+
+void aux_lv_fonts_deinit(void){
 }
 
 void aux_lv_font_set_cjk_extra_path(const char*path){

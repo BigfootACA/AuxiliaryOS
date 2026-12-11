@@ -5,6 +5,7 @@
 #include"../../atomic-write.h"
 #include<adb/service.h>
 #include<gui/wm-client.h>
+#include<gui/lvgl-fonts.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<getopt.h>
@@ -3057,6 +3058,22 @@ static void test_runtime_dpi(void){
 	aux_lv_deinit();
 }
 
+static void test_font_lifecycle(void){
+	uint32_t original_dpi=shell_prefs_ui_dpi();
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	check(aux_lv_init()==0,"font lifecycle test initializes LVGL");
+	check(aux_lv_fonts_init()==0,
+		"font lifecycle test creates the initial FreeType bank");
+	aux_lv_deinit();
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
+	check(aux_lv_init()==0,
+		"font lifecycle test reinitializes LVGL after deinit");
+	check(aux_lv_fonts_init()==0,
+		"font bank rebuilds after the LVGL FreeType context is replaced");
+	aux_lv_deinit();
+	shell_prefs_set_ui_dpi(original_dpi);
+}
+
 static window_fake wm_cli_output;
 static bool wm_cli_closed;
 static bool wm_cli_fixture;
@@ -5034,6 +5051,7 @@ int main(int argc,char**argv){
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
+	test_font_lifecycle();
 	test_cli_dpi();
 	test_visibility_rollback();
 	test_frame_request_dispatch();

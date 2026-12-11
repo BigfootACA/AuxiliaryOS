@@ -17,6 +17,8 @@ extern const size_t aux_lv_font_liberation_sans_ttf_size;
 
 /* Create FreeType 2 faces used by the desktop (idempotent). */
 extern int aux_lv_fonts_init(void);
+/* Release faces before LVGL tears down its FreeType context. */
+extern void aux_lv_fonts_deinit(void);
 
 /* Where an image installs the GB2312 face that liblvgl does not embed. */
 #define AUX_LV_FONT_CJK_EXTRA_PATH "/usr/share/fonts/auxiliaryos/cjk-gb2312.ttf"
