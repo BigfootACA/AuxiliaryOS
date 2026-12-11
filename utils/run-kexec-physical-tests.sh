@@ -48,6 +48,7 @@ case "$KEXEC_MEMORY" in
 	*)echo 'KEXEC_MEMORY must be a QEMU memory size in MiB or GiB' >&2;exit 2;;
 esac
 KEXEC_RUNTIME_FAULT="${KEXEC_RUNTIME_FAULT:-}"
+KEXEC_ONE_CASE="${KEXEC_ONE_CASE:-0}"
 case "$KEXEC_RUNTIME_FAULT" in
 	''|before|after|recursive|reset);;
 	*)echo 'KEXEC_RUNTIME_FAULT must be before, after, recursive or reset' >&2;exit 2;;
@@ -86,7 +87,7 @@ capture_fault(){
 		-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
 		-ex "monitor xp /2gx $((state+400))" \
 		-ex 'info registers pc' -ex 'info registers elr_el1' -ex detach >"$dump" 2>&1 || true
-	if [ "$mode" != recursive ]&&
+	if [ "$mode" != recursive ]&&[ "$mode" != reset ]&&
 		! grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001|0x0000000000000001[[:space:]]*$' "$dump";then
 		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing recorded magic/count\n' "$mode"
 		return 1
@@ -115,11 +116,6 @@ capture_fault(){
 			return 1
 		fi
 	fi
-	if [ "$mode" = reset ]&&
-		! grep -aEq '0x0000000084000009[[:space:]]+0x0000000000000000' "$dump";then
-		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset wrong PSCI call arguments\n'
-		return 1
-	fi
 	if [ "$mode" = recursive ];then
 		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=recursive vectors=%s state=%s recorded=guarded\n' "$vectors" "$state"
 	elif [ "$mode" = reset ];then
@@ -141,7 +137,8 @@ fi
 for cpus in $cpus_list;do
 machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
 	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m "$KEXEC_MEMORY"
-	-nic none -display none -no-reboot)
+	-nic none -display none)
+if [ "$KEXEC_RUNTIME_FAULT" != reset ];then machine+=(-no-reboot);fi
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in $mode_list;do
 for attributes in $attribute_list;do
@@ -173,13 +170,41 @@ for attributes in $attribute_list;do
 			fi
 			sleep 0.1
 		done
+		if [ "$KEXEC_RUNTIME_FAULT" = reset ];then
+			state="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=\(0x[0-9a-fA-F]*\) vectors=.*/\1/p' "$case_dir/serial.log" | head -1)"
+			vectors="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]* vectors=\(0x[0-9a-fA-F]*\).*/\1/p' "$case_dir/serial.log" | head -1)"
+			if [ -z "$state" ]||[ -z "$vectors" ];then
+				printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset missing state/vector checkpoint\n'
+				exit 1
+			fi
+			if ! grep -aEq 'KEXEC_RUNTIME_PSCI_EXPECTED: x0=0x84000009 x1=0' "$case_dir/serial.log";then
+				printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset wrong PSCI call arguments\n'
+				exit 1
+			fi
+			while kill -0 "$vm_pid" 2>/dev/null&&
+				[ "$(grep -ac 'boot-serial: initialized' "$case_dir/serial.log")" -lt 2 ];do
+				if [ "$SECONDS" -ge "$deadline" ];then
+					printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset PSCI conduit did not reset the guest\n'
+					exit 1
+				fi
+				sleep 0.1
+			done
+			if [ "$(grep -ac 'boot-serial: initialized' "$case_dir/serial.log")" -lt 2 ];then
+				printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=reset PSCI conduit did not reset the guest\n'
+				exit 1
+			fi
+			printf 'KEXEC_RUNTIME_FAULT_PASS: mode=reset vectors=%s state=%s rebooted=1 psci=0x84000009\n' "$vectors" "$state"
+			kill "$vm_pid" 2>/dev/null || true
+			wait "$vm_pid" 2>/dev/null || true
+			continue
+		fi
 		sleep 3
 		capture_fault "$case_dir" "$KEXEC_RUNTIME_FAULT"
 		kill "$vm_pid" 2>/dev/null || true
 		wait "$vm_pid" 2>/dev/null || true
 		continue
 	fi
-	while kill -0 "$vm_pid" 2>/dev/null;do
+	while ! grep -aFq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log";do
 		if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
 			capture_failure "$case_dir"
 			tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
@@ -187,10 +212,14 @@ for attributes in $attribute_list;do
 			exit 1
 		fi
 		if [ "$SECONDS" -ge "$deadline" ];then
+			kill "$vm_pid" 2>/dev/null || true
+			wait "$vm_pid" 2>/dev/null || true
+			if grep -aFq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log";then break;fi
 			capture_failure "$case_dir"
 			printf 'INCOMPLETE: observation ended; logs retained in %s; test processes will be cleaned up\n' "$case_dir"
 			exit 2
 		fi
+		if ! kill -0 "$vm_pid" 2>/dev/null;then break;fi
 		sleep 0.1
 	done
 	if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
@@ -198,8 +227,8 @@ for attributes in $attribute_list;do
 		tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
 		exit 1
 	fi
-	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
-	grep -aq "KEXEC_ARM64_PHYSICAL_PASS: ${KEXEC_TARGET_LEVEL^^} " "$case_dir/serial.log"
+	grep -aFq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+	grep -aFq "KEXEC_ARM64_PHYSICAL_PASS: ${KEXEC_TARGET_LEVEL^^} " "$case_dir/serial.log"
 	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then
 		grep -aq 'independent EL1/EL2 bank snapshots verified' "$case_dir/serial.log"
 	fi
@@ -220,8 +249,13 @@ for attributes in $attribute_list;do
 		grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
 	fi
 	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
+	if kill -0 "$vm_pid" 2>/dev/null;then
+		kill "$vm_pid" 2>/dev/null || true
+		wait "$vm_pid" 2>/dev/null || true
+	fi
 	printf 'PASS: %s physical %s continuation, %s vCPUs, %s relocation, %s runtime attributes\n' "$QEMU_ACCEL" "$KEXEC_TARGET_LEVEL" "$cpus" "$mode" "$attributes"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+	if [ "$KEXEC_ONE_CASE" = 1 ];then exit 0;fi
 done
 done
 done

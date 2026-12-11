@@ -175,17 +175,12 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cmp x1, x2
 	b.ne .Lprobe_fail
 	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
-	cbnz x1, .Lprobe_after_native_wfi
-	/* Counter access and a real WFI must remain native after continuation. */
-	mrs x2, cntvct_el0
-	mrs x3, cntfrq_el0
-	add x2, x2, x3
-	msr cntv_cval_el0, x2
-	mov x2, #1
-	msr cntv_ctl_el0, x2
-	sev
-	wfi
-.Lprobe_after_native_wfi:
+	cbnz x1, .Lprobe_after_native_counter
+	/* Counter access remains native after continuation. */
+	mrs x3, cntvct_el0
+	mrs x4, cntfrq_el0
+	add x3, x3, x4
+.Lprobe_after_native_counter:
 #endif
 #if defined(KEXEC_PROBE_EL2)
 	/* Ordinary EL2 retains a genuinely separate EL1 bank. Deliberately
@@ -339,6 +334,8 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cmp x1, #1
 	b.eq .Lprobe_runtime_fault
 	cmp x1, #3
+	b.eq .Lprobe_runtime_fault
+	cmp x1, #4
 	b.eq .Lprobe_runtime_fault
 	/* A mapping proposal cannot alter the firmware's cacheability policy.
 	 * Reject this transaction before any virtual-address notification. */

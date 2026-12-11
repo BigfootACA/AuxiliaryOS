@@ -199,12 +199,23 @@ static void uart(const char*text){
 }
 
 #if defined(EFI_HANDOFF_RUNTIME_FAULT)
-static void uart_hex(uint64_t value){
+static efi_status console_range(efi_simple_text_output_protocol*output,uint64_t start,uint64_t end){
 	static const char digits[]="0123456789abcdef";
-	char text[17];
-	for(unsigned i=0;i<16;i++)text[i]=digits[(value>>(60-4*i))&15];
-	text[16]=0;
-	uart(text);
+	static char16 prefix[]=L"EFI_RUNTIME_VECTOR_FAULT_RANGE:";
+	char16 text[128];
+	efi_status status=output->output_string(output,prefix);
+	if(status!=EFI_SUCCESS)return status;
+	size_t at=0;
+	text[at++]=L' '; text[at++]=L's'; text[at++]=L't'; text[at++]=L'a'; text[at++]=L'r'; text[at++]=L't'; text[at++]=L'=';
+	for(unsigned i=0;i<16;i++)text[at++]=digits[(start>>(60-4*i))&15];
+	text[at]=0;
+	status=output->output_string(output,text);
+	if(status!=EFI_SUCCESS)return status;
+	at=0;
+	text[at++]=L' '; text[at++]=L'e'; text[at++]=L'n'; text[at++]=L'd'; text[at++]=L'=';
+	for(unsigned i=0;i<16;i++)text[at++]=digits[(end>>(60-4*i))&15];
+	text[at++]=L'\r'; text[at++]=L'\n'; text[at]=0;
+	return output->output_string(output,text);
 }
 #endif
 
@@ -351,6 +362,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	status=boot->alloc_pool(efi_loader_data,capacity,&map);
 	if(status!=EFI_SUCCESS)return status;
 	status=EFI_INVALID_PARAMETER;
+#if defined(EFI_HANDOFF_RUNTIME_FAULT)
+	status=console_range(system->con_stdout,(uint64_t)&&efi_runtime_faulting_access,(uint64_t)&&efi_runtime_faulting_access_end);
+	if(status!=EFI_SUCCESS)return status;
+	status=EFI_INVALID_PARAMETER;
+#endif
 	for(unsigned retry=0;retry<8;retry++){
 		size=capacity;
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
@@ -388,12 +404,6 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	}
 	if(status!=EFI_SUCCESS)return status;
 #if defined(EFI_HANDOFF_RUNTIME_FAULT)
-	uart("EFI_RUNTIME_VECTOR_FAULT_TRIGGER: post-EBS retained vector\r\n");
-	uart("EFI_RUNTIME_VECTOR_FAULT_RANGE: start=");
-	uart_hex((uint64_t)&&efi_runtime_faulting_access);
-	uart(" end=");
-	uart_hex((uint64_t)&&efi_runtime_faulting_access_end);
-	uart("\r\n");
 	goto efi_runtime_faulting_access;
 	efi_runtime_faulting_access:
 	*(volatile uint64_t*)(uintptr_t)UINT64_C(0xbeefdeadbeefdead);

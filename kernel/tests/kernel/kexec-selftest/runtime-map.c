@@ -61,7 +61,8 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 		entry.valid=true;
 		entry.type=TABLE_DESC_BLOCK_L3;
 		entry.block.page=ADDR_TO_PAGE(physical);
-		entry.block.mair_index=MAIR_INDEX_DEFAULT;
+		entry.block.mair_index=(descriptor->attribute&(EFI_MEMORY_UC|EFI_MEMORY_UCE|EFI_MEMORY_WC))?
+			MAIR_INDEX_DEVICE:MAIR_INDEX_DEFAULT;
 		entry.block.accessible=true;
 		entry.block.shareable=true;
 		entry.block.shareable_inner=true;
@@ -85,7 +86,11 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
-		if(end>PROBE_IDENTITY_END||!map_pages(&map,descriptor,true)||!map_pages(&map,descriptor,false)){
+		if(end>PROBE_IDENTITY_END){
+			mm_pinned_unref(map.memory);
+			EPRET(E2BIG);
+		}
+		if(!map_pages(&map,descriptor,true)||!map_pages(&map,descriptor,false)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
@@ -98,6 +103,16 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 		.pages=8,
 	};
 	if(!map_pages(&map,&probe_memory,true)){
+		mm_pinned_unref(map.memory);
+		EPRET(E2BIG);
+	}
+	efi_memory_descriptor uart_memory={
+		.type=efi_mmio,
+		.physical_start.uintn=probe->uart,
+		.pages=1,
+		.attribute=EFI_MEMORY_UC|EFI_MEMORY_XP,
+	};
+	if(!map_pages(&map,&uart_memory,true)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}

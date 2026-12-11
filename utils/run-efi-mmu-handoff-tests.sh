@@ -81,6 +81,9 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 fi
 cp --reflink=auto "$KERNEL_ELF" "$LOGDIR/kernel.elf"
 boot_commandline='loglevel=6 usb_gadget_functions=adb'
+if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
+	boot_commandline+=' efi_runtime_fault_park=1'
+fi
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi

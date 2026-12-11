@@ -184,8 +184,13 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(runtime_fault_mode){
 		state->fault.park=1;
 		state->fault.reset=EFI_RETAINED_RESET_UNAVAILABLE;
-		/* Record the production conduit's SMCCC request, then park. */
-		if(runtime_fault_mode==4)state->fault.reset=state->reset;
+		if(runtime_fault_mode==4){
+			/* Exercise the production PSCI conduit after the retained fault. */
+			state->fault.park=0;
+			state->fault.reset=state->reset;
+			log_info("KEXEC_RUNTIME_PSCI_EXPECTED: x0=%#llx x1=0",
+				(unsigned long long)state->cold_reset);
+		}
 	}
 	efi_retained_reset_conduit conduit=physical_el2||physical_smc?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
 	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
@@ -295,7 +300,7 @@ static int kexec_physical_selftest(void){
 		fault_end=kexec_physical_smc_probe_fault_end;
 	}
 	size_t code_size=end-code;
-	if(code_size>PAGE_SIZE){
+	if(code_size>KEXEC_PROBE_DATA_PAGE*PAGE_SIZE){
 		error=E2BIG;
 		goto done;
 	}
@@ -311,8 +316,8 @@ static int kexec_physical_selftest(void){
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(target.registers);i++)target.registers[i]=UINT64_C(0x1234567800000000)+i;
 	for(unsigned i=0;i<ARRAY_SIZE(target.vectors);i++)target.vectors[i]=UINT64_C(0xabcdefff00000000)+i;
-	target.registers[0]=base+PAGE_SIZE;
-	kexec_physical_probe*probe=mm_pinned_data(payload)+PAGE_SIZE;
+	target.registers[0]=base+KEXEC_PROBE_DATA_PAGE*PAGE_SIZE;
+	kexec_physical_probe*probe=mm_pinned_data(payload)+KEXEC_PROBE_DATA_PAGE*PAGE_SIZE;
 	probe->expected=target;
 	probe->uart=uart_base;
 	probe->destination=mm_pinned_phys(destination);
