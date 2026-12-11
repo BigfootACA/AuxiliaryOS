@@ -89,6 +89,10 @@ struct regulation_constraints{
 	uint32_t max_uA;
 	bool always_on;
 	bool boot_on;
+	/* Linux exposes these three suspend-state views even when unset. */
+	bool suspend_standby_enabled;
+	bool suspend_mem_enabled;
+	bool suspend_disk_enabled;
 };
 #define HAVE_regulation_constraints
 

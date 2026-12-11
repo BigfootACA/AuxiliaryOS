@@ -12,6 +12,18 @@ static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 
 static bool test_firmware_available;
 static firmware test_firmware={.data=(const uint8_t*)"x",.size=1};
 static unsigned test_start_count,test_stop_count;
+static unsigned test_subdev_stop_count;
+static int test_subdev_stop_error;
+static bool test_subdev_last_crashed;
+
+static int stop_test_subdev(remoteproc_subdev*subdevice,bool crashed){
+	(void)subdevice;
+	test_subdev_stop_count++;
+	test_subdev_last_crashed=crashed;
+	return test_subdev_stop_error;
+}
+
+static remoteproc_subdev test_subdev={.stop=stop_test_subdev};
 
 static int request_test_firmware(remoteproc*rproc,const firmware**out,
 	const char*name){
@@ -95,6 +107,120 @@ static bool bus_text(const char*name,const char*expected){
 	return bus_text_at("/kernel/remoteproc/remoteproc-reference-test",name,expected);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct remoteproc_store_race{
+	completion first_entered,second_entered,first_release,second_release;
+	completion first_done,second_done;
+	bool first_seen,overlap;
+}remoteproc_store_race;
+
+typedef struct remoteproc_store_work{
+	remoteproc*rproc;
+	remoteproc_store_race*race;
+	const char*name;
+	const char*text;
+	bool first;
+	int result;
+}remoteproc_store_work;
+
+static void remoteproc_store_hook(remoteproc*rproc,
+	remoteproc_sysfs_store store,void*arg){
+	remoteproc_store_race*race=arg;
+	(void)rproc;
+	(void)store;
+	if(!__atomic_exchange_n(&race->first_seen,true,__ATOMIC_ACQ_REL)){
+		complete(&race->first_entered);
+		(void)wait_for_completion(&race->first_release);
+	}else{
+		race->overlap=true;
+		complete(&race->second_entered);
+		(void)wait_for_completion(&race->second_release);
+	}
+}
+
+static int remoteproc_store_worker(void*arg){
+	remoteproc_store_work*work=arg;
+	char path[128];
+	file*fo=NULL;
+	size_t done=0;
+	int r;
+	if(snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/%s",
+		work->rproc->index,work->name)>=(int)sizeof(path))
+		work->result=ENAMETOOLONG;
+	else if((r=file_open(NULL,&fo,path,FILE_READ|FILE_WRITE))!=0)
+		work->result=r;
+	else{
+		work->result=file_write(fo,work->text,strlen(work->text),&done);
+		if(!work->result&&done!=strlen(work->text))work->result=EIO;
+		file_unref(fo);
+	}
+	complete(work->first?&work->race->first_done:&work->race->second_done);
+	return work->result;
+}
+
+static void test_remoteproc_store_race(remoteproc*rproc,const char*name,
+	const char*first_text,const char*second_text,const char*expected,
+	unsigned*passed,unsigned*failed){
+	remoteproc_store_race race={0};
+	remoteproc_store_work first={.rproc=rproc,.race=&race,.name=name,
+		.text=first_text,.first=true,.result=EIO};
+	remoteproc_store_work second={.rproc=rproc,.race=&race,.name=name,
+		.text=second_text,.first=false,.result=EIO};
+	task*first_task=NULL,*second_task=NULL;
+	int first_code=EIO,second_code=EIO;
+	char path[128];
+	completion_init(&race.first_entered,"remoteproc-store-first-entered");
+	completion_init(&race.second_entered,"remoteproc-store-second-entered");
+	completion_init(&race.first_release,"remoteproc-store-first-release");
+	completion_init(&race.second_release,"remoteproc-store-second-release");
+	completion_init(&race.first_done,"remoteproc-store-first-done");
+	completion_init(&race.second_done,"remoteproc-store-second-done");
+	remoteproc_test_set_sysfs_store_hook(remoteproc_store_hook,&race);
+	first_task=task_create_kernel_ex("remoteproc-store-first",
+		remoteproc_store_worker,&first,TASK_PRIORITY_DEFAULT,false);
+	if(!first_task||task_start(first_task)!=0)goto out;
+	if(selftest_wait_completion(&race.first_entered)!=0)goto out;
+	second_task=task_create_kernel_ex("remoteproc-store-second",
+		remoteproc_store_worker,&second,TASK_PRIORITY_DEFAULT,false);
+	if(!second_task||task_start(second_task)!=0)goto out;
+	if(wait_for_completion_timeout(&race.second_entered,20)==0)
+		race.overlap=true;
+	complete(&race.first_release);
+	if(selftest_wait_completion(&race.first_done)!=0)goto out;
+	if(!race.overlap)(void)selftest_wait_completion(&race.second_entered);
+	complete(&race.second_release);
+	if(selftest_wait_completion(&race.second_done)!=0)goto out;
+	(void)task_join(first_task,&first_code),first_task=NULL;
+	(void)task_join(second_task,&second_code),second_task=NULL;
+	if(!race.overlap)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: concurrent %s stores entered the critical section together",name);
+	}
+	if(!first.result&&!second.result&&!first_code&&!second_code)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: concurrent %s stores returned %s/%s",name,
+			strerror(first.result?:first_code),strerror(second.result?:second_code));
+	}
+	if(snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/%s",
+		rproc->index,name)<(int)sizeof(path)&&sysfs_text(path,expected))(*passed)++;
+	else (*failed)++;
+out:
+	remoteproc_test_set_sysfs_store_hook(NULL,NULL);
+	complete(&race.first_release);
+	complete(&race.second_release);
+	if(first_task){
+		(void)wait_for_completion_timeout(&race.first_done,100);
+		(void)task_join(first_task,NULL);
+	}
+	if(second_task){
+		(void)wait_for_completion_timeout(&race.second_done,100);
+		(void)task_join(second_task,NULL);
+	}
+}
+#endif
+
 static int remoteproc_reference_selftest(void){
 	device dev={0};
 	remoteproc rproc,*first=NULL,*second=NULL;
@@ -106,9 +232,13 @@ static int remoteproc_reference_selftest(void){
 	int error=0;
 	test_firmware_available=false;
 	test_start_count=test_stop_count=0;
+	test_subdev_stop_count=0,test_subdev_stop_error=0;
+	test_subdev_last_crashed=false;
+	test_subdev=(remoteproc_subdev){.stop=stop_test_subdev};
 	#define check(c,s) do{if(c)passed++;else{failed++;log_error("FAIL: %s",s);}}while(0)
 	check(!remoteproc_get_by_device(&dev)&&errno==ENOENT,"reject an unpublished remote processor");
 	error=remoteproc_init(&rproc,&dev,"remoteproc-reference-test",&ops,"unused.mdt",NULL,false);
+	if(!error)error=remoteproc_add_subdev(&rproc,&test_subdev);
 	if(!error)error=remoteproc_register(&rproc);
 	check(!error,"register a processor without starting firmware");
 	if(error)return error;
@@ -151,6 +281,24 @@ static int remoteproc_reference_selftest(void){
 			"enable coredumps through sysfs");
 		check(sysfs_write_text(path,"bogus\n")==EINVAL,
 			"reject an invalid coredump mode");
+		#ifdef CONFIG_FULL_SELFTEST
+		test_remoteproc_store_race(&rproc,"firmware","first.mdt\n",
+			"second.mdt\n","second.mdt\n",&passed,&failed);
+		check(!sysfs_write_text(path,"enabled\n"),
+			"retain the coredump store after concurrent firmware writers");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
+			rproc.index);
+		check(!sysfs_write_text(path,"unused.mdt\n"),
+			"restore the firmware after the concurrent store test");
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/recovery",
+			rproc.index);
+		test_remoteproc_store_race(&rproc,"recovery","disabled\n",
+			"enabled\n","enabled\n",&passed,&failed);
+		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/coredump",
+			rproc.index);
+		test_remoteproc_store_race(&rproc,"coredump","inline\n",
+			"enabled\n","enabled\n",&passed,&failed);
+		#endif
 	}
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	backend=log_register_flush_cb_no_replay(
@@ -193,13 +341,26 @@ static int remoteproc_reference_selftest(void){
 			remoteproc_sysfs_text(&rproc,"state","running\n")&&
 			test_stop_count==0,
 			"stop drops one Linux power reference without shutting down");
+		remoteproc_report_crash(&rproc,REMOTEPROC_WATCHDOG);
+		check(remoteproc_sysfs_text(&rproc,"state","crashed\n"),
+			"report a processor crash while it remains powered");
+		check(!sysfs_write_text(path,"start\n")&&rproc.power==2U&&
+			remoteproc_sysfs_text(&rproc,"state","crashed\n"),
+			"start an already-powered crashed processor without rebooting it");
+		check(!sysfs_write_text(path,"stop\n")&&rproc.power==1U&&
+			remoteproc_sysfs_text(&rproc,"state","crashed\n"),
+			"stop drops one crashed processor power reference");
+		test_subdev_stop_error=EIO;
 		check(!sysfs_write_text(path,"stop\n")&&
 			remoteproc_sysfs_text(&rproc,"state","offline\n")&&
-			test_stop_count==1,
-			"stop shuts down after the final Linux power reference");
+			test_stop_count==1&&test_subdev_stop_count==1&&
+			!test_subdev.started&&test_subdev_last_crashed,
+			"stop continues after a failed subdevice callback");
 		check(sysfs_write_text(path,"stop\n")==EINVAL,
 			"stopping an offline processor is rejected");
 	}
+	check(!remoteproc_remove_subdev(&rproc,&test_subdev),
+		"remove the stopped subdevice before unregister");
 	first=remoteproc_get_by_device(&dev),second=remoteproc_get_by_device(&dev);
 	check(first==&rproc&&second==&rproc&&rproc.users==2U,"hold two independent processor references");
 	check(remoteproc_unregister(&rproc)==EBUSY&&rproc.registered,

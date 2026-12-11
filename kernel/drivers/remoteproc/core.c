@@ -29,6 +29,10 @@
 static spinlock registry_lock;
 static remoteproc*processors;
 static unsigned next_remoteproc_index;
+#ifdef CONFIG_FULL_SELFTEST
+static void(*remoteproc_sysfs_store_hook)(remoteproc*,remoteproc_sysfs_store,void*);
+static void*remoteproc_sysfs_store_hook_arg;
+#endif
 
 static void publish(remoteproc*rproc){
 	spinlock_lock(&registry_lock);
@@ -247,6 +251,11 @@ static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t
 	int r;
 	if(!rproc)return EINVAL;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	#ifdef CONFIG_FULL_SELFTEST
+	if(remoteproc_sysfs_store_hook)
+		remoteproc_sysfs_store_hook(rproc,REMOTEPROC_SYSFS_FIRMWARE,
+			remoteproc_sysfs_store_hook_arg);
+	#endif
 	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE&&
 	   remoteproc_get_state(rproc)!=REMOTEPROC_FAILED){
 		mutex_unlock(&rproc->operation_lock);
@@ -292,6 +301,11 @@ static int remoteproc_sysfs_write_recovery(void*context,const void*buffer,size_t
 	if(!rproc)return EINVAL;
 	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	#ifdef CONFIG_FULL_SELFTEST
+	if(remoteproc_sysfs_store_hook)
+		remoteproc_sysfs_store_hook(rproc,REMOTEPROC_SYSFS_RECOVERY,
+			remoteproc_sysfs_store_hook_arg);
+	#endif
 	if(!strcmp(value,"disabled")){
 		rproc->recovery_disabled=true;
 		mutex_unlock(&rproc->operation_lock);
@@ -318,6 +332,11 @@ static int remoteproc_sysfs_write_coredump(void*context,const void*buffer,size_t
 	if(!rproc)return EINVAL;
 	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	#ifdef CONFIG_FULL_SELFTEST
+	if(remoteproc_sysfs_store_hook)
+		remoteproc_sysfs_store_hook(rproc,REMOTEPROC_SYSFS_COREDUMP,
+			remoteproc_sysfs_store_hook_arg);
+	#endif
 	if(remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
 		mutex_unlock(&rproc->operation_lock);
 		return EBUSY;
@@ -332,6 +351,15 @@ static int remoteproc_sysfs_write_coredump(void*context,const void*buffer,size_t
 	mutex_unlock(&rproc->operation_lock);
 	return 0;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void remoteproc_test_set_sysfs_store_hook(
+	void(*hook)(remoteproc*,remoteproc_sysfs_store,void*),void*arg
+){
+	remoteproc_sysfs_store_hook=hook;
+	remoteproc_sysfs_store_hook_arg=arg;
+}
+#endif
 
 static int remoteproc_sysfs_size_name(void*context,size_t*size){
 	remoteproc*rproc=context;
@@ -539,14 +567,18 @@ static int remoteproc_start_subdevices(remoteproc*rproc){
 
 static int remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
 	list*entry=list_last(rproc->subdevices);
-	int r;
 	for(;entry;entry=entry->prev){
 		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		int r;
 		if(!subdevice->started)continue;
-		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0)return r;
+		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0)
+			dev_error(
+				rproc->dev,
+				"remoteproc %s subdevice stop failed: %s",
+				rproc->name,strerror(r)
+			);
 		subdevice->started=false;
 	}
-	return 0;
 }
 
 static void remoteproc_unprepare_subdevices(remoteproc*rproc){
@@ -609,7 +641,8 @@ int remoteproc_boot(remoteproc*rproc){
 		goto out;
 	}
 	state=remoteproc_get_state(rproc);
-	if(state==REMOTEPROC_RUNNING){
+	/* Linux treats every already-powered state as an idempotent boot. */
+	if(rproc->power){
 		if(rproc->power==UINT_MAX)r=EOVERFLOW;
 		else rproc->power++;
 		goto out;
@@ -709,16 +742,7 @@ int remoteproc_shutdown(remoteproc*rproc){
 		goto out;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
-	if((r=remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED))!=0){
-		dev_error(
-			rproc->dev,
-			"remoteproc %s subdevice stop failed: %s",
-			rproc->name,strerror(r)
-		);
-		rproc->power=1;
-		remoteproc_set_result(rproc,state,r);
-		goto out;
-	}
+	remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED);
 	if((r=rproc->ops->stop(rproc))!=0)
 		dev_error(
 			rproc->dev,

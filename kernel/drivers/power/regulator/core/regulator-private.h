@@ -57,6 +57,7 @@ struct regulator{
 	regulator_dev*rdev;
 	device*consumer;
 	int load_uA;
+	unsigned enable_count;
 	regulator*next;
 	int min_uV,max_uV;
 	bool voltage_set;

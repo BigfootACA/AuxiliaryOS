@@ -49,6 +49,14 @@ typedef enum remoteproc_coredump{
 	REMOTEPROC_COREDUMP_INLINE,
 }remoteproc_coredump;
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef enum remoteproc_sysfs_store{
+	REMOTEPROC_SYSFS_FIRMWARE,
+	REMOTEPROC_SYSFS_RECOVERY,
+	REMOTEPROC_SYSFS_COREDUMP,
+}remoteproc_sysfs_store;
+#endif
+
 struct remoteproc_ops{
 	/* Optional partition lookup after the default firmware directories. */
 	int(*request_firmware)(remoteproc*rproc,const firmware**fw,const char*name);
@@ -131,6 +139,12 @@ extern remoteproc_state remoteproc_get_state(remoteproc*rproc);
 extern void remoteproc_report_crash(
 	remoteproc*rproc,remoteproc_crash_type type
 );
+#ifdef CONFIG_FULL_SELFTEST
+extern void remoteproc_test_set_sysfs_store_hook(
+	void(*hook)(remoteproc*rproc,remoteproc_sysfs_store store,void*arg),
+	void*arg
+);
+#endif
 extern int remoteproc_add_subdev(
 	remoteproc*rproc,remoteproc_subdev*subdevice
 );

@@ -51,6 +51,7 @@ static int read_text(const char*path,char*text,size_t size,size_t*done){
 struct mock_rail{
 	bool enabled;
 	unsigned selector,sets,enables,disables,mode;
+	int current_limit,load;
 };
 
 static int mock_enable(regulator_dev*rdev){
@@ -79,6 +80,22 @@ static int mock_set_selector(regulator_dev*rdev,unsigned selector){
 	return 0;
 }
 
+static int mock_get_current_limit(regulator_dev*rdev){
+	return ((struct mock_rail*)regulator_get_drvdata(rdev))->current_limit;
+}
+
+static int mock_set_current_limit(regulator_dev*rdev,int min_uA,int max_uA){
+	struct mock_rail*rail=regulator_get_drvdata(rdev);
+	(void)min_uA;
+	rail->current_limit=max_uA;
+	return 0;
+}
+
+static int mock_set_load(regulator_dev*rdev,int load_uA){
+	((struct mock_rail*)regulator_get_drvdata(rdev))->load=load_uA;
+	return 0;
+}
+
 static unsigned mock_get_mode(regulator_dev*rdev){
 	return ((struct mock_rail*)regulator_get_drvdata(rdev))->mode;
 }
@@ -89,6 +106,9 @@ static const regulator_ops mock_ops={
 	.is_enabled=mock_enabled,
 	.get_voltage_sel=mock_get_selector,
 	.set_voltage_sel=mock_set_selector,
+	.get_current_limit=mock_get_current_limit,
+	.set_current_limit=mock_set_current_limit,
+	.set_load=mock_set_load,
 	.get_mode=mock_get_mode,
 };
 
@@ -139,7 +159,8 @@ static int state_users(const char*path,int64_t*users){
 static int regulator_selftest(void){
 	struct mock_rail rail={.selector=1,.mode=REGULATOR_MODE_NORMAL};
 	struct mock_rail protected={.selector=1,.mode=REGULATOR_MODE_NORMAL};
-	regulation_constraints constraints={.min_uV=900000,.max_uV=1200000};
+	regulation_constraints constraints={.min_uV=900000,.max_uV=1200000,
+		.min_uA=100,.max_uA=500};
 	regulator_desc desc={
 		.name="ipcbus-regulator-test",
 		.ops=&mock_ops,
@@ -218,12 +239,20 @@ static int regulator_selftest(void){
 	check(!strcmp(text,"voltage\n"),"type reports voltage");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/min_microamps",
 		tested_id);
-	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==100,
 		"min_microamps reports the constraint");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/max_microamps",
 		tested_id);
-	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==500,
 		"max_microamps reports the constraint");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/microamps",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done),
+		"microamps is visible with a current-limit reader");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/suspend_mem_state",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"disabled\n"),
+		"suspend state is always visible like Linux");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
 		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
@@ -231,8 +260,20 @@ static int regulator_selftest(void){
 	first=regulator_get(NULL,desc.name);
 	second=regulator_get(NULL,desc.name);
 	if(!check(first&&second,"open two consumer votes"))goto out;
+	check(!regulator_set_load(first,100),
+		"set a load on the first disabled consumer");
+	check(!regulator_set_load(second,200),
+		"set a load on the second disabled consumer");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+		"requested_microamps excludes disabled consumers");
 	check(!regulator_enable(first),"enable the first consumer vote");
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==100,
+		"requested_microamps includes an enabled consumer load");
 	check(!regulator_enable(second),"enable the second consumer vote");
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==300,
+		"requested_microamps sums enabled consumer loads");
 	check(!regulator_set_voltage(first,1100000,1200000),
 		"first consumer requests a voltage");
 	check(!regulator_set_voltage(second,1000000,1200000),
@@ -270,11 +311,17 @@ static int regulator_selftest(void){
 	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
 		"subscribe to regulator changes");
 	check(!regulator_disable(first),"drop the first consumer vote");
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==200,
+		"requested_microamps drops a disabled consumer load");
 	check(!recv_changed(conn,&users,&enabled)&&users==1&&enabled,
 		"Changed publishes the surviving vote");
 	if(!check(!state_users(path,&users),"read State after one vote"))goto out;
 	check(users==1,"one consumer vote remains");
 	check(!regulator_disable(second),"drop the second consumer vote");
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==0,
+		"requested_microamps clears after all consumers disable");
+	check(!regulator_set_load(first,0)&&!regulator_set_load(second,0),
+		"clear consumer loads before releasing their handles");
 	if(!check(!state_users(path,&users),"read State after all votes"))goto out;
 	check(!users,"all consumer votes are released");
 	if(!check(!get(path,"State",&value),"read disabled State"))goto out;
@@ -300,12 +347,11 @@ static int regulator_selftest(void){
 		unknown_desc.ops=&mock_unknown_ops;
 		check((unknown=regulator_register(&unknown_desc,&unknown_config))!=NULL,
 			"register a regulator without is_enabled");
-		if(unknown){
+			if(unknown){
 			snprintf(unknown_path,sizeof(unknown_path),
 				"/sys/class/regulator/regulator.%u/state",unknown->id);
-			check(!read_text(unknown_path,text,sizeof(text),&done)&&
-				!strcmp(text,"unknown\n"),
-				"a regulator without is_enabled reports unknown state");
+				check(read_text(unknown_path,text,sizeof(text),&done)!=0,
+					"a regulator without is_enabled hides state");
 			check(!regulator_unregister(unknown),"unregister the unknown-state regulator");
 			unknown=NULL;
 		}

@@ -453,6 +453,24 @@ static void test_user_epoch_survives(void){
 		"unregister the late RTC");
 }
 
+static void test_hctosys_survives_user_set(void){
+	char base[96];
+	const timespec updated={.tv_sec=TEST_RTC_EPOCH+10};
+	state.rtc_time=(timespec){.tv_sec=TEST_RTC_EPOCH};
+	check(test_rtc_register()==0,
+		"register the RTC that owns the initial system clock");
+	check(rtc_sysfs_path(base,sizeof(base),"rtc-test-driver rtc-parent"),
+		"find the boot-owning RTC class directory");
+	check(rtc_sysfs_text(base,"hctosys","1\n"),
+		"the boot-owning RTC reports hctosys");
+	check(syscall_time_set(&updated)==0,
+		"set the system clock and write it back to the boot-owning RTC");
+	check(rtc_sysfs_text(base,"hctosys","1\n"),
+		"a user clock set does not clear the RTC hctosys marker");
+	check(!rtc_unregister(&state.test_dev),
+		"unregister the boot-owning RTC");
+}
+
 static void test_enodata_keeps_phase(void){
 	time_discipline_request request;
 	timespec result;
@@ -584,6 +602,8 @@ static int realtime_clock_selftest(void){
 	if(state.host&&driver_call_remove(state.host)==0)state.host_removed=true;
 	check(!rtc_device_get(),"detach the host RTC provider");
 	check(timer_read_freq()>0,"the timer counter is initialized");
+	test_fixture_reset();
+	test_hctosys_survives_user_set();
 	test_fixture_reset();
 	test_user_epoch_survives();
 	test_fixture_reset();

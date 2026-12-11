@@ -110,7 +110,9 @@ int regulator_rdev_voltage(regulator_dev*rdev){
 	if(ops&&ops->get_voltage_sel){
 		selector=ops->get_voltage_sel(rdev);
 		r=selector<0?selector:regulator_voltage_at(rdev,(unsigned)selector);
-	}else if(rdev->desc->n_voltages==1)
+	}else if(ops&&ops->list_voltage&&rdev->desc->n_voltages)
+		r=ops->list_voltage(rdev,0);
+	else if(rdev->desc->n_voltages==1)
 		r=regulator_voltage_at(rdev,0);
 	else r=ENOTSUP;
 	mutex_unlock(&rdev->lock);
@@ -142,7 +144,8 @@ int regulator_rdev_mode(regulator_dev*rdev){
 	return (int)mode;
 }
 
-static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
+static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**stack,
+	unsigned depth,regulator*owner){
 	const regulator_ops*ops;
 	unsigned i;
 	int r=0;
@@ -150,12 +153,17 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 	for(i=0;i<depth;i++)if(stack[i]==rdev)return ELOOP;
 	stack[depth]=rdev;
 	mutex_lock(&rdev->lock);
+	if(owner&&!owner->enable_count){
+		mutex_unlock(&rdev->lock);
+		return EINVAL;
+	}
 	if(!rdev->use_count){
 		mutex_unlock(&rdev->lock);
 		return EALREADY;
 	}
 	if(rdev->use_count>1){
 		rdev->use_count--;
+		if(owner)owner->enable_count--;
 		mutex_unlock(&rdev->lock);
 		return 0;
 	}
@@ -165,10 +173,13 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 	}
 	ops=rdev->desc->ops;
 	if(ops&&ops->disable)r=ops->disable(rdev);
-	if(!r)rdev->use_count=0;
+	if(!r){
+		rdev->use_count=0;
+		if(owner)owner->enable_count--;
+	}
 	mutex_unlock(&rdev->lock);
 	if(!r&&rdev->supply){
-		int pr=regulator_disable_rdev_internal(rdev->supply,stack,depth+1);
+		int pr=regulator_disable_rdev_internal(rdev->supply,stack,depth+1,NULL);
 		if(pr&&pr!=EPERM&&pr!=EALREADY)r=pr;
 	}
 	return r;
@@ -190,7 +201,7 @@ static int finish_deferred_enable(regulator_dev*rdev,regulator_dev**stack,unsign
 		if(!r)rdev->enable_deferred=false;
 	}else r=EALREADY;
 	mutex_unlock(&rdev->lock);
-	if(r&&rdev->supply)regulator_disable_rdev_internal(rdev->supply,stack,depth+1);
+	if(r&&rdev->supply)regulator_disable_rdev_internal(rdev->supply,stack,depth+1,NULL);
 	return r==EALREADY?0:r;
 }
 
@@ -216,7 +227,7 @@ static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 		rdev->use_count++;
 		mutex_unlock(&rdev->lock);
 		if(rdev->supply)
-			regulator_disable_rdev_internal(rdev->supply,stack,depth+1);
+			regulator_disable_rdev_internal(rdev->supply,stack,depth+1,NULL);
 		return 0;
 	}
 	ops=rdev->desc->ops;
@@ -225,7 +236,7 @@ static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	if(!r)rdev->use_count=1;
 	mutex_unlock(&rdev->lock);
 	if(r&&rdev->supply)
-		regulator_disable_rdev_internal(rdev->supply,stack,depth+1);
+		regulator_disable_rdev_internal(rdev->supply,stack,depth+1,NULL);
 	return r;
 }
 
@@ -575,7 +586,12 @@ int regulator_enable(regulator*reg){
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
 	memzero(stack,sizeof(stack));
-	if(!(r=enable_rdev(reg->rdev,stack,0)))regulator_ipcbus_changed(reg->rdev);
+	if(!(r=enable_rdev(reg->rdev,stack,0))){
+		mutex_lock_uninterruptible(&reg->rdev->lock);
+		reg->enable_count++;
+		mutex_unlock(&reg->rdev->lock);
+		regulator_ipcbus_changed(reg->rdev);
+	}
 	return r;
 }
 
@@ -584,7 +600,7 @@ int regulator_disable(regulator*reg){
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
 	memzero(stack,sizeof(stack));
-	if(!(r=regulator_disable_rdev_internal(reg->rdev,stack,0)))
+	if(!(r=regulator_disable_rdev_internal(reg->rdev,stack,0,reg)))
 		regulator_ipcbus_changed(reg->rdev);
 	return r;
 }

@@ -419,7 +419,6 @@ int rtc_set_time(const timespec*time){
 		rtc.base=actual,rtc.tick=r?after:before+(after-before)/2,rtc.freq=freq;
 		rtc.generation=++rtc_generation;
 		rtc.anchored=freq>0&&after>=before;
-		rtc.hctosys=false;
 		if(rtc.anchored)syscall_time_resync(&rtc.base,rtc.tick);
 		r=0;
 	}else r=ENODEV;
