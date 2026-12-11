@@ -34,6 +34,11 @@ extern int request_firmware(const firmware**out,const char*name,device*dev);
  * as the firmware directory of a filesystem URL on a firmware partition.
  */
 extern int request_firmware_in(const firmware**out,const char*directory,const char*name,device*dev);
+/*
+ * The read-only URL of directory on a GPT partition, by its detected
+ * filesystem ("ext4://[block:partlabel:vendor_a]/firmware").
+ */
+extern int firmware_partition_url(const char*partition,const char*directory,char*path,size_t size);
 /* Detect a GPT partition's filesystem and load through its read-only URL. */
 extern int request_firmware_partition(const firmware**out,const char*partition,
 	const char*directory,const char*name,device*dev);

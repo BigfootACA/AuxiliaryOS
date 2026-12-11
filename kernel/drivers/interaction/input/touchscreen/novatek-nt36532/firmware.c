@@ -271,19 +271,15 @@ static int nvt_fw_strap_index(nvt_ts*ts,unsigned*index){
 	return r;
 }
 
-static void nvt_fw_partition_dir(const char*partition,const char*suffix,char path[FILE_PATH_MAX]){
-	snprintf(path,FILE_PATH_MAX,"erofs://[block:partlabel:%s%s]/firmware",partition,suffix);
-}
-
+/* The partition's own filesystem, whatever it is: vendor and odm are ext4 on some devices, erofs on others. */
 static int nvt_fw_partition_request(nvt_ts*ts,const char*partition,const char*name){
-	char path[FILE_PATH_MAX];
+	char label[FILE_NAME_MAX];
 	const char*suffix=board_slot_suffix();
-	nvt_fw_partition_dir(partition,suffix,path);
-	int r=request_firmware_in(&ts->fw,path,name,&ts->dev);
-	if(firmware_missing(r)&&suffix[0]){
-		nvt_fw_partition_dir(partition,"",path);
-		r=request_firmware_in(&ts->fw,path,name,&ts->dev);
-	}
+	int r=ENAMETOOLONG;
+	if(snprintf(label,sizeof(label),"%s%s",partition,suffix)<(int)sizeof(label))
+		r=request_firmware_partition(&ts->fw,label,"firmware",name,&ts->dev);
+	if(firmware_missing(r)&&suffix[0])
+		r=request_firmware_partition(&ts->fw,partition,"firmware",name,&ts->dev);
 	return r;
 }
 
@@ -320,11 +316,12 @@ int nvt_fw_downstream_names(nvt_ts*ts){
 	file*folder=NULL;
 	size_t length;
 	int r;
-	nvt_fw_partition_dir("odm",suffix,path);
-	r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
+	snprintf(name,sizeof(name),"odm%s",suffix);
+	r=firmware_partition_url(name,"firmware",path,sizeof(path));
+	if(!r)r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
 	if(firmware_missing(r)&&suffix[0]){
-		nvt_fw_partition_dir("odm","",path);
-		r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
+		r=firmware_partition_url("odm","firmware",path,sizeof(path));
+		if(!r)r=file_open(NULL,&folder,path,FILE_READ|FILE_URL);
 	}
 	if(firmware_missing(r))return EPROBE_DEFER;
 	if(r)return r;
@@ -367,7 +364,8 @@ int nvt_fw_request(nvt_ts*ts){
 	if(firmware_missing(r)){
 		nvt_fw_android_name(name,android,sizeof(android));
 		r=nvt_fw_partition_request(ts,"odm",android);
-		if(firmware_missing(r)&&ts->variant==NVT_VARIANT_NT36536)
+		/* some devices keep it in vendor (/vendor/firmware), whatever the chip */
+		if(firmware_missing(r))
 			r=nvt_fw_partition_request(ts,"vendor",android);
 	}
 	if(firmware_missing(r)){
