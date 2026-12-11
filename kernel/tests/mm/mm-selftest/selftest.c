@@ -61,6 +61,7 @@ static int mm_self_test(void){
 	test_phy_map_normalize();
 	test_hotplug_metadata();
 	test_hotplug_online_parts();
+	test_hotplug_sorted_lookup();
 	test_list_queue();
 	test_hashmap();
 	test_log_ring();

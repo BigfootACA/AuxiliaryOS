@@ -79,6 +79,7 @@ extern uintn_t compact_start_pfn;
 extern uintn_t compact_end_pfn;
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_page_hotplug_test_set_errno_sentinel(int error);
+extern void mm_page_hotplug_test_lookup(uintn_t pfn,int*sorted,int*scanned);
 #endif
 extern struct mm_page_watermarks page_watermarks;
 

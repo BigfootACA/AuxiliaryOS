@@ -37,6 +37,9 @@ enum mm_page_section_state{
 	MM_PAGE_SECTION_ONLINE,
 	MM_PAGE_SECTION_DEAD,
 };
+/* which section states a lookup accepts */
+#define SECTION_STATES(include_transition) \
+	(BIT(MM_PAGE_SECTION_ONLINE)|((include_transition)?BIT(MM_PAGE_SECTION_ONLINING):0U))
 
 struct mm_page_hotplug{
 	page**chunks;
@@ -67,6 +70,16 @@ static size_t boot_metadata_bytes;
 static bool boot_dense_metadata;
 static mm_page_boot_range boot_ranges[MM_HOTPLUG_MAX_RANGES];
 static spinlock hotplug_lock=spinlock_initiator;
+/*
+ * Slots of the live sections (not unused or dead) sorted by start_pfn. Live
+ * sections never overlap, so the one holding a pfn is the last that starts
+ * at or below it. Writers hold hotplug_lock and make hotplug_order_seq odd
+ * while they move entries; a reader that sees it odd or changed scans the
+ * slots instead of waiting, as it may interrupt the writer.
+ */
+static uint16_t hotplug_order[MM_HOTPLUG_MAX_RANGES];
+static unsigned hotplug_order_count;
+static unsigned hotplug_order_seq;
 #ifdef CONFIG_MM_SELFTEST
 static int hotplug_test_errno_sentinel;
 
@@ -95,20 +108,117 @@ static void*hotplug_zalloc(size_t size){
 	return buffer;
 }
 
-static page*hotplug_lookup_pfn(uintn_t pfn,bool include_transition){
+static void hotplug_order_write_begin(void){
+	__atomic_store_n(&hotplug_order_seq,hotplug_order_seq+1U,__ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+static void hotplug_order_write_end(void){
+	__atomic_store_n(&hotplug_order_seq,hotplug_order_seq+1U,__ATOMIC_RELEASE);
+}
+
+/* Under hotplug_lock: list a slot that became live. */
+static void hotplug_order_insert_locked(unsigned slot){
+	uintn_t start=hotplug_sections[slot].start_pfn;
+	unsigned pos=hotplug_order_count;
+	while(pos>0&&hotplug_sections[hotplug_order[pos-1]].start_pfn>start){
+		__atomic_store_n(&hotplug_order[pos],hotplug_order[pos-1],__ATOMIC_RELAXED);
+		pos--;
+	}
+	__atomic_store_n(&hotplug_order[pos],(uint16_t)slot,__ATOMIC_RELAXED);
+	__atomic_store_n(&hotplug_order_count,hotplug_order_count+1U,__ATOMIC_RELAXED);
+}
+
+/* Under hotplug_lock: drop a slot that died. */
+static void hotplug_order_remove_locked(unsigned slot){
+	unsigned pos=0;
+	while(pos<hotplug_order_count&&hotplug_order[pos]!=slot)pos++;
+	if(pos==hotplug_order_count)return;
+	for(;pos+1<hotplug_order_count;pos++)
+		__atomic_store_n(&hotplug_order[pos],hotplug_order[pos+1],__ATOMIC_RELAXED);
+	__atomic_store_n(&hotplug_order_count,hotplug_order_count-1U,__ATOMIC_RELAXED);
+}
+
+/*
+ * The section holding pfn, if any, and the start of the next usable one
+ * above it (*next, left alone when there is none). Gives false when a
+ * writer got in the way and the caller must scan.
+ */
+static bool hotplug_order_find(uintn_t pfn,unsigned states,mm_page_section**found,uintn_t*next){
+	unsigned seq=__atomic_load_n(&hotplug_order_seq,__ATOMIC_ACQUIRE);
+	unsigned count,lo=0,hi;
+	mm_page_section*hit=NULL;
+	uintn_t above=UINTN_MAX;
+	if(seq&1U)return false;
+	count=__atomic_load_n(&hotplug_order_count,__ATOMIC_RELAXED);
+	if(count>MM_HOTPLUG_MAX_RANGES)return false;
+	hi=count;
+	while(lo<hi){
+		unsigned mid=lo+(hi-lo)/2;
+		unsigned slot=__atomic_load_n(&hotplug_order[mid],__ATOMIC_RELAXED);
+		if(slot>=MM_HOTPLUG_MAX_RANGES)return false;
+		if(hotplug_sections[slot].start_pfn<=pfn)lo=mid+1;
+		else hi=mid;
+	}
+	if(lo>0){
+		unsigned slot=__atomic_load_n(&hotplug_order[lo-1],__ATOMIC_RELAXED);
+		mm_page_section*section;
+		uint8_t state;
+		if(slot>=MM_HOTPLUG_MAX_RANGES)return false;
+		section=&hotplug_sections[slot];
+		state=__atomic_load_n(&section->state,__ATOMIC_ACQUIRE);
+		if((states&BIT(state))&&pfn-section->start_pfn<section->range.page_count)hit=section;
+	}
+	for(unsigned i=lo;!hit&&next&&i<count;i++){
+		unsigned slot=__atomic_load_n(&hotplug_order[i],__ATOMIC_RELAXED);
+		uint8_t state;
+		if(slot>=MM_HOTPLUG_MAX_RANGES)return false;
+		state=__atomic_load_n(&hotplug_sections[slot].state,__ATOMIC_ACQUIRE);
+		if(!(states&BIT(state)))continue;
+		above=hotplug_sections[slot].start_pfn;
+		break;
+	}
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if(__atomic_load_n(&hotplug_order_seq,__ATOMIC_RELAXED)!=seq)return false;
+	*found=hit;
+	if(next&&above!=UINTN_MAX)*next=above;
+	return true;
+}
+
+/* The section holding pfn in one of states, slot by slot. */
+static mm_page_section*hotplug_scan_pfn(uintn_t pfn,unsigned states){
 	unsigned count;
-	if(boot_dense_metadata&&mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
-		return &mem_map[pfn-mem_map_start_pfn];
 	count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
-		mm_page_hotplug*range=&section->range;
 		uint8_t state=__atomic_load_n(&section->state,__ATOMIC_ACQUIRE);
-		if(state!=MM_PAGE_SECTION_ONLINE&&(!include_transition||state!=MM_PAGE_SECTION_ONLINING))continue;
-		if(pfn<section->start_pfn||pfn-section->start_pfn>=range->page_count)continue;
-		return hotplug_page(range,pfn-section->start_pfn);
+		if(!(states&BIT(state)))continue;
+		if(pfn<section->start_pfn||pfn-section->start_pfn>=section->range.page_count)continue;
+		return section;
 	}
 	return NULL;
+}
+
+#ifdef CONFIG_MM_SELFTEST
+/* Both lookups for registered and live sections: the slot each finds, or -1. */
+void mm_page_hotplug_test_lookup(uintn_t pfn,int*sorted,int*scanned){
+	unsigned states=BIT(MM_PAGE_SECTION_REGISTERED)|BIT(MM_PAGE_SECTION_ONLINING)|BIT(MM_PAGE_SECTION_ONLINE);
+	mm_page_section*section=NULL;
+	*sorted=-2;
+	if(hotplug_order_find(pfn,states,&section,NULL))
+		*sorted=section?(int)section->range.section:-1;
+	section=hotplug_scan_pfn(pfn,states);
+	*scanned=section?(int)section->range.section:-1;
+}
+#endif
+
+static page*hotplug_lookup_pfn(uintn_t pfn,bool include_transition){
+	mm_page_section*section;
+	if(boot_dense_metadata&&mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
+		return &mem_map[pfn-mem_map_start_pfn];
+	if(!hotplug_order_find(pfn,SECTION_STATES(include_transition),&section,NULL))
+		section=hotplug_scan_pfn(pfn,SECTION_STATES(include_transition));
+	return section?hotplug_page(&section->range,pfn-section->start_pfn):NULL;
 }
 
 page*mm_pfn_to_page(uintn_t pfn){
@@ -142,6 +252,12 @@ size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first){
 	size_t hole=limit;
 	if(boot_dense_metadata&&mem_map&&pfn<mem_map_start_pfn)
 		hole=MIN(hole,mem_map_start_pfn-pfn);
+	mm_page_section*found;
+	uintn_t next=UINTN_MAX;
+	if(hotplug_order_find(pfn,SECTION_STATES(true),&found,&next)){
+		if(found)return mm_page_hotplug_metadata_span(&found->range,pfn-found->start_pfn,limit,first);
+		return next==UINTN_MAX?hole:MIN(hole,next-pfn);
+	}
 	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
 	for(unsigned i=0;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
@@ -260,6 +376,9 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	section->start_pfn=start;
 	hotplug_metadata_bytes+=metadata_bytes;
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_REGISTERED,__ATOMIC_RELEASE);
+	hotplug_order_write_begin();
+	hotplug_order_insert_locked(slot);
+	hotplug_order_write_end();
 	__atomic_add_fetch(&hotplug_registered_count,1U,__ATOMIC_RELEASE);
 	__atomic_store_n(&hotplug_section_count,slot+1U,__ATOMIC_RELEASE);
 	spinlock_unlock(&hotplug_lock);
@@ -349,6 +468,9 @@ static int boot_metadata_dense(const mm_page_boot_plan*plan){
 	mem_map_start_pfn=start_pfn;
 	mem_map_end_pfn=end_pfn;
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	hotplug_order_write_begin();
+	hotplug_order_insert_locked(0);
+	hotplug_order_write_end();
 	__atomic_store_n(&hotplug_section_count,1U,__ATOMIC_RELEASE);
 	return 0;
 }
@@ -404,8 +526,12 @@ static int boot_metadata_sparse(
 	mem_map=pages;
 	mem_map_start_pfn=plan->start_pfn;
 	mem_map_end_pfn=plan->end_pfn;
-	for(size_t i=0;i<count;i++)
+	hotplug_order_write_begin();
+	for(size_t i=0;i<count;i++){
 		__atomic_store_n(&hotplug_sections[i].state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+		hotplug_order_insert_locked((unsigned)i);
+	}
+	hotplug_order_write_end();
 	__atomic_store_n(&hotplug_section_count,(unsigned)count,__ATOMIC_RELEASE);
 	return 0;
 }
@@ -611,6 +737,9 @@ int mm_page_hotplug_unregister(mm_page_hotplug*range){
 	/* pfn_to_page() returns raw pointers, so metadata cannot be freed without RCU. */
 	mm_inventory_write_begin();
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_DEAD,__ATOMIC_RELEASE);
+	hotplug_order_write_begin();
+	hotplug_order_remove_locked(range->section);
+	hotplug_order_write_end();
 	__atomic_sub_fetch(&hotplug_registered_count,1U,__ATOMIC_RELEASE);
 	mm_inventory_write_end();
 	spinlock_unlock(&hotplug_lock);

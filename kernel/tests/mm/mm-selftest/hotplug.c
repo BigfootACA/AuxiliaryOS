@@ -132,3 +132,71 @@ void test_hotplug_online_parts(void){
 		"taking a parts range offline leaves the movable count alone");
 	check(mm_page_hotplug_unregister(range)==0,"parts offline fixture unregisters");
 }
+
+#define LOOKUP_SECTIONS 1200U
+#define LOOKUP_PROBES 6000U
+
+/* The sorted section lookup finds what the slot-by-slot scan finds. */
+static unsigned lookup_mismatches(uintn_t first_pfn,uintn_t span,uint32_t*seed){
+	unsigned bad=0;
+	for(unsigned i=0;i<LOOKUP_PROBES;i++){
+		int sorted,scanned;
+		*seed=*seed*1103515245U+12345U;
+		uintn_t pfn=first_pfn-8U+(uintn_t)(*seed>>4)%(span+16U);
+		mm_page_hotplug_test_lookup(pfn,&sorted,&scanned);
+		if(sorted!=scanned)bad++;
+	}
+	return bad;
+}
+
+void test_hotplug_sorted_lookup(void){
+	static mm_page_hotplug*ranges[LOOKUP_SECTIONS];
+	static uint16_t order[LOOKUP_SECTIONS];
+	uintn_t top,base,first_pfn,span;
+	uint32_t seed=0x5eed1234U;
+	unsigned registered=0;
+	bool ok=true;
+
+	if(!hotplug_test_phys(&top)){
+		check(false,"sorted lookup fixture finds an unused physical page");
+		return;
+	}
+	/* one page each, a page apart, below the unused page found */
+	span=(uintn_t)LOOKUP_SECTIONS*2U;
+	if(top>>PAGE_SIZE_BITS<span+16U){
+		check(false,"sorted lookup fixture has room below the unused page");
+		return;
+	}
+	base=top-span*PAGE_SIZE;
+	if(mm_phy_range_conflicts(base,span*PAGE_SIZE)){
+		check(false,"sorted lookup fixture range is unused");
+		return;
+	}
+	first_pfn=base>>PAGE_SIZE_BITS;
+	for(unsigned i=0;i<LOOKUP_SECTIONS;i++)order[i]=(uint16_t)i;
+	for(unsigned i=LOOKUP_SECTIONS-1;i>0;i--){
+		seed=seed*1103515245U+12345U;
+		unsigned j=(seed>>8)%(i+1U);
+		uint16_t t=order[i];order[i]=order[j];order[j]=t;
+	}
+	/* registered out of address order, as pools and hotplug lists come */
+	for(unsigned i=0;i<LOOKUP_SECTIONS;i++){
+		unsigned n=order[i];
+		ranges[n]=mm_page_hotplug_register(base+(uintn_t)n*2U*PAGE_SIZE,PAGE_SIZE);
+		if(!ranges[n]){ok=false;break;}
+		registered++;
+	}
+	check(ok,"register 1200 one-page sections out of order");
+	check(lookup_mismatches(first_pfn,span,&seed)==0,
+		"sorted lookup agrees with the scan on 6000 pfns among 1200 sections");
+	for(unsigned i=0;i<LOOKUP_SECTIONS;i+=2)
+		if(ranges[i]&&mm_page_hotplug_unregister(ranges[i])!=0)ok=false;
+	check(ok,"unregister every other section");
+	check(lookup_mismatches(first_pfn,span,&seed)==0,
+		"sorted lookup agrees with the scan once half the sections died");
+	for(unsigned i=1;i<LOOKUP_SECTIONS;i+=2)
+		if(ranges[i]&&mm_page_hotplug_unregister(ranges[i])!=0)ok=false;
+	check(ok&&registered==LOOKUP_SECTIONS,"unregister the rest");
+	check(lookup_mismatches(first_pfn,span,&seed)==0,
+		"sorted lookup finds nothing where every section died");
+}
