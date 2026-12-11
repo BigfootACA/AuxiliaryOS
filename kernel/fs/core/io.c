@@ -37,11 +37,68 @@ static int file_writeback_callback(void*private){
 	return drv->fs_sync?drv->fs_sync(fo->fs):0;
 }
 
+static int filesystem_writeback_callback(void*private){
+	filesystem*fs=private;
+	return fs&&fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+}
+
+static void filesystem_writeback_release(void*private){
+	filesystem*fs=private;
+	bool drop=false;
+	if(!fs)return;
+	mutex_lock_uninterruptible(&fs->f_writeback_lock);
+	if(__atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE)&&
+		!fs->f_writeback.queued){
+		__atomic_store_n(&fs->f_writeback_ref,false,__ATOMIC_RELEASE);
+		drop=true;
+	}
+	mutex_unlock(&fs->f_writeback_lock);
+	if(drop)filesystem_unref(fs);
+}
+
 static bool file_writeback_supported(file*fo){
 	fs_driver*drv;
 	if(fo->ops)return fo->ops->sync!=NULL;
 	drv=file_driver(fo);
-	return drv!=NULL;
+	if(!drv)return false;
+	/* FUSE already owns close/fsync ordering through its request queue. */
+	if(!strcmp(drv->name,"fuse")||!strcmp(drv->name,"virtio-fs"))
+		return false;
+	return true;
+}
+
+int file_writeback_reserve(file*fo,filesystem**reserved_fs){
+	filesystem*fs;
+	if(reserved_fs)*reserved_fs=NULL;
+	if(!fo||!(fs=fo->fs)||!file_writeback_supported(fo))return 0;
+	mutex_lock_uninterruptible(&fs->f_writeback_lock);
+	if(fs->f_writeback_blocked){
+		mutex_unlock(&fs->f_writeback_lock);
+		return EBUSY;
+	}
+	filesystem_ref(fs);
+	__atomic_add_fetch(&fs->f_writeback_active,1,__ATOMIC_RELEASE);
+	fo->f_writeback_reservations++;
+	mutex_unlock(&fs->f_writeback_lock);
+	if(reserved_fs)*reserved_fs=fs;
+	return 0;
+}
+
+void file_writeback_release_reservation(file*fo,filesystem*fs){
+	if(!fo||!fs)return;
+	mutex_lock_uninterruptible(&fs->f_writeback_lock);
+	if(fo->f_writeback_reservations)fo->f_writeback_reservations--;
+	if(__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE))
+		__atomic_sub_fetch(&fs->f_writeback_active,1,__ATOMIC_RELEASE);
+	mutex_unlock(&fs->f_writeback_lock);
+	filesystem_unref(fs);
+}
+
+static bool file_writeback_needs_file(file*fo){
+	fs_driver*drv;
+	if(fo->ops)return fo->ops->sync!=NULL;
+	drv=file_driver(fo);
+	return drv&&(drv->fs_writeback||drv->fs_fsync);
 }
 
 static void file_writeback_release(void*private){
@@ -59,27 +116,65 @@ static void file_writeback_release(void*private){
 
 int file_mark_writeback(file*fo,size_t bytes){
 	unsigned pages;
-	bool took_ref=false,drop_ref=false;
+	bool took_file=false,drop_file=false,took_fs=false,drop_fs=false;
+	bool blocked=false,reserved=false;
+	bool file_context;
 	int r;
 	if(!fo||!bytes||(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK))return 0;
 	if(!file_writeback_supported(fo))return 0;
+	if(!fo->fs&&!fo->ops)return 0;
 	pages=(unsigned)((bytes+PAGE_SIZE-1)/PAGE_SIZE);
 	if(!pages)return EOVERFLOW;
+	if(fo->fs){
+		mutex_lock_uninterruptible(&fo->fs->f_writeback_lock);
+		blocked=fo->fs->f_writeback_blocked;
+		reserved=fo->f_writeback_reservations!=0;
+		mutex_unlock(&fo->fs->f_writeback_lock);
+		if(blocked&&!reserved)return EBUSY;
+	}
+	file_context=file_writeback_needs_file(fo);
+	if(!file_context){
+		filesystem*fs=fo->fs;
+		mutex_lock_uninterruptible(&fs->f_writeback_lock);
+		if(fs->f_writeback_blocked&&!reserved){
+			mutex_unlock(&fs->f_writeback_lock);
+			return EBUSY;
+		}
+		if(!__atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE)){
+			filesystem_ref(fs);
+			__atomic_store_n(&fs->f_writeback_ref,true,__ATOMIC_RELEASE);
+			took_fs=true;
+		}
+		fs->f_writeback.release=filesystem_writeback_release;
+		r=writeback_global_mark_dirty_scope(&fs->f_writeback,pages,
+			filesystem_writeback_callback,fs,fs);
+		if(r&&took_fs){
+			__atomic_store_n(&fs->f_writeback_ref,false,__ATOMIC_RELEASE);
+			drop_fs=true;
+		}
+		mutex_unlock(&fs->f_writeback_lock);
+		if(drop_fs)filesystem_unref(fs);
+		if(r==EAGAIN){
+			r=writeback_global_sync_scope(fs);
+			if(!r)r=filesystem_writeback_callback(fs);
+		}
+		return r;
+	}
 	mutex_lock_uninterruptible(&fo->f_writeback_lock);
 	if(!fo->f_writeback_ref){
 		file_ref(fo);
 		fo->f_writeback_ref=true;
-		took_ref=true;
+		took_file=true;
 	}
 	fo->f_writeback.release=file_writeback_release;
 	r=writeback_global_mark_dirty_scope(&fo->f_writeback,pages,
 		file_writeback_callback,fo,fo->fs);
-	if(r&&took_ref){
+	if(r&&took_file){
 		fo->f_writeback_ref=false;
-		drop_ref=true;
+		drop_file=true;
 	}
 	mutex_unlock(&fo->f_writeback_lock);
-	if(drop_ref)file_unref(fo);
+	if(drop_file)file_unref(fo);
 	if(r==EAGAIN){
 		/* Finish existing work before synchronously flushing the unqueued write. */
 		r=writeback_global_sync_scope(fo->fs);
@@ -127,8 +222,10 @@ int file_write_at(
 	fs_driver*drv;
 	file_perm_change*change=NULL;
 	bool size_locked=false;
+	filesystem*reserved_fs=NULL;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(writes)*writes=0;
 	if(native_iter(fo,true)){
 		r=buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
 		return r;
@@ -140,6 +237,7 @@ int file_write_at(
 	if(fo->url_view)RET(EROFS);
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
+		if(unlikely((r=file_writeback_reserve(fo,&reserved_fs))))return r;
 		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		r=fo->ops->write(fo,buff,to_write,&vwrites,&off);
 		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
@@ -149,12 +247,14 @@ int file_write_at(
 		if(unlikely(!drv->fs_write))RET(ENOTSUP);
 		if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
 		r=to_write?file_drop_privs_locked(fo):0;
-		if(!r&&fo->f_mapping){
-			mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
-			size_locked=true;
+		if(!r&&(r=file_writeback_reserve(fo,&reserved_fs))==0){
+			if(fo->f_mapping){
+				mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
+				size_locked=true;
+			}
+			r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
+			if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 		}
-		if(!r)r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
-		if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
@@ -162,6 +262,7 @@ int file_write_at(
 		int wb=file_mark_writeback(fo,vwrites);
 		if(wb&&!r)r=wb;
 	}
+	file_writeback_release_reservation(fo,reserved_fs);
 	return file_write_sync(fo,vwrites,r);
 }
 
@@ -279,6 +380,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	int ret;
 	bool locked;
 	file_perm_change*change=NULL;
+	filesystem*reserved_fs=NULL;
 	size_t vwrites=0;
 	fs_driver*drv;
 	bool size_locked=false;
@@ -294,6 +396,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+		if(unlikely((ret=file_writeback_reserve(fo,&reserved_fs))))return ret;
 		if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		ret=fo->ops->write(fo,buff,to_write,&vwrites,NULL);
 		if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
@@ -325,6 +428,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(size>INT64_MAX){ret=EOVERFLOW;goto done;}
 		if((ret=file_set_pos(fo,(off_t)size))!=0)goto done;
 	}
+	if(unlikely((ret=file_writeback_reserve(fo,&reserved_fs))))goto done;
 	if(fo->f_mapping){
 		mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 		size_locked=true;
@@ -340,6 +444,7 @@ finish:
 		int wb=file_mark_writeback(fo,vwrites);
 		if(wb&&!ret)ret=wb;
 	}
+	file_writeback_release_reservation(fo,reserved_fs);
 	return file_write_sync(fo,vwrites,ret);
 }
 
@@ -347,6 +452,7 @@ int file_write_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
 ){
 	size_t vwrites=0;
+	filesystem*reserved_fs=NULL;
 	int r;
 	if(unlikely(!fo||!mm))RET(EINVAL);
 	if((r=security_file_permission(fo,FILE_WRITE)))return r;
@@ -356,12 +462,14 @@ int file_write_user(
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!fo->ops||!fo->ops->write_user))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	if((r=file_writeback_reserve(fo,&reserved_fs)))return r;
 	r=fo->ops->write_user(fo,mm,buff,to_write,&vwrites);
 	if(writes)*writes=vwrites;
 	if(vwrites){
 		int wb=file_mark_writeback(fo,vwrites);
 		if(wb&&!r)r=wb;
 	}
+	file_writeback_release_reservation(fo,reserved_fs);
 	return file_write_sync(fo,vwrites,r);
 }
 

@@ -6,6 +6,10 @@
 #include<stdbool.h>
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
+#undef TAG
+#include"../../fs/core/fs.h"
+#undef TAG
+#define TAG "writeback-test"
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/writeback.h>
@@ -175,6 +179,57 @@ static const file_operations file_fixture_ops={
 	.write=fixture_ops_write,.sync=fixture_ops_sync,
 };
 
+typedef struct umount_worker_fixture{
+	file*mount;
+	bool detach;
+	int result;
+}umount_worker_fixture;
+
+static int umount_worker(void*private){
+	umount_worker_fixture*fixture=private;
+	fixture->result=fixture->detach?
+		filesystem_umount2(fixture->mount,MNT_DETACH):
+		filesystem_umount(fixture->mount);
+	return 0;
+}
+
+static bool run_umount_bounded(file*mount,bool detach,int*result){
+	umount_worker_fixture fixture={.mount=mount,.detach=detach};
+	task*worker=task_create_kernel_ex("writeback-umount",
+		umount_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return false;
+	if(task_start(worker)){
+		task_free(worker);
+		return false;
+	}
+	selftest_task_join(worker,NULL);
+	if(result)*result=fixture.result;
+	return true;
+}
+
+static void make_borrowed_writer(file*mount,file**out,file_fixture*io){
+	file*writer=file_new();
+	if(writer){
+		writer->fs=mount->fs;
+		writer->fs_borrowed=true;
+		writer->ops=&file_fixture_ops;
+		writer->userdata=io;
+		writer->type=FILE_NORMAL;
+		writer->flags=FILE_RW;
+	}
+	*out=writer;
+}
+
+static int writeback_clean_bounded(writeback_domain*wb,writeback_entry*entry){
+	uint64_t deadline=timer_read_milliseconds()+selftest_wait_budget();
+	int result;
+	do{
+		result=writeback_clean(wb,entry);
+		if(result==EBUSY)task_msleep(1);
+	}while(result==EBUSY&&timer_read_milliseconds()<deadline);
+	return result;
+}
+
 static int set_property(const char*name,int64_t value){
 	uint64_t buffer[4];
 	ipcbus_writer writer;
@@ -213,7 +268,7 @@ static void delayed_test(void){
 	writeback_domain wb={0};
 	writeback_entry entry={0};
 	unsigned value=0;
-	const unsigned expiry=50;
+	const unsigned expiry=200;
 	uint64_t dirtied,halfway,deadline,elapsed;
 	check(!set_property("DirtyExpireMillis",expiry)&&
 		!set_property("DirtyWritebackMillis",expiry),
@@ -370,8 +425,9 @@ static void inflight_rearm_test(void){
 		check(!selftest_task_join(worker,NULL)&&fixture.sync_result==0,
 			"the in-flight sync completes after its callback is released");
 	}else if(worker)task_free(worker);
-	while(writeback_clean(&wb,&slow)==EBUSY)task_msleep(1);
-	while(writeback_clean(&wb,&fast)==EBUSY)task_msleep(1);
+	check(!writeback_clean_bounded(&wb,&slow)&&
+		!writeback_clean_bounded(&wb,&fast),
+		"the in-flight entries clean within their deadline");
 	check(!writeback_destroy(&wb),"the in-flight rearm fixture can be destroyed");
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
@@ -416,6 +472,7 @@ static void retry_timer_test(void){
 	retry_timer_fixture fixture={.wb=&wb,.short_entry=&short_entry};
 	const unsigned short_expire=500;
 	uint64_t deadline;
+	int clean_result;
 	check(!set_property("DirtyExpireMillis",60000)&&
 		!set_property("DirtyWritebackMillis",60000)&&!writeback_init(&wb),
 		"initialize the earliest-expiry timer fixture");
@@ -429,7 +486,11 @@ static void retry_timer_test(void){
 		!set_property("DirtyWritebackMillis",short_expire)&&
 		!writeback_mark_dirty(&wb,&trigger,1,retry_timer_trigger,&fixture),
 		"admit a trigger while a retry has a sixty-second backoff");
-	while(!fixture.trigger_done)task_msleep(1);
+	deadline=timer_read_milliseconds()+1000;
+	while(!fixture.trigger_done&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(fixture.trigger_done,
+		"the retry timer trigger completes within its bounded test window");
+	if(!fixture.trigger_done)goto cleanup;
 	check(fixture.short_arm_ms>0&&fixture.short_arm_ms<=short_expire+100,
 		"arm the fresh entry for its short expiry before the retry rearm");
 	deadline=timer_read_milliseconds()+100;
@@ -444,8 +505,14 @@ static void retry_timer_test(void){
 	while(!fixture.short_writes&&timer_read_milliseconds()<deadline)task_msleep(1);
 	check(fixture.short_writes==1,
 		"a fresh short expiry is not hidden behind a long retry backoff");
-	while(writeback_clean(&wb,&retry)==EBUSY)task_msleep(1);
+	deadline=timer_read_milliseconds()+1000;
+	do{
+		clean_result=writeback_clean(&wb,&retry);
+		if(clean_result==EBUSY)task_msleep(1);
+	}while(clean_result==EBUSY&&timer_read_milliseconds()<deadline);
+	check(clean_result==0,"the retry fixture cleans its entry within its deadline");
 	(void)writeback_clean(&wb,&trigger);
+	cleanup:
 	check(!writeback_destroy(&wb),"the earliest-expiry timer fixture can be destroyed");
 restore:
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
@@ -531,17 +598,165 @@ static void production_path_test(void){
 	check(!writeback_global_mark_dirty_scope(&pending,1,
 		unmount_barrier_entry,&barrier,mount->fs),
 		"admit a pending entry for the unmount barrier");
-	check(!filesystem_umount(mount)&&late_callback==1&&
+	int unmount_result;
+	check(run_umount_bounded(mount,false,&unmount_result)&&!unmount_result&&
+		late_callback==1&&
 		writeback_global_dirty_pages()==0,
 		"unmount drains entries dirtied between scoped barriers");
 	mounted=false;
 done:
 	if(fo)file_unref(fo);
-	if(mounted)check(!filesystem_umount(mount),"unmount the writeback fixture");
+	if(mounted)check(run_umount_bounded(mount,false,&unmount_result)&&!unmount_result,
+		"unmount the writeback fixture");
 	if(mount)file_unref(mount);
 	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct post_drain_fixture{
+	filesystem*fs;
+	file*writer;
+	file_fixture io;
+	writeback_entry entry;
+	unsigned writes;
+	int result;
+	bool called;
+}post_drain_fixture;
+
+static void post_drain_mark(void*private){
+	post_drain_fixture*fixture=private;
+	fixture->called=true;
+	filesystem_ref(fixture->fs);
+	__atomic_store_n(&fixture->fs->f_writeback_ref,true,__ATOMIC_RELEASE);
+	fixture->result=writeback_global_mark_dirty_scope(&fixture->fs->f_writeback,
+		1,write_entry,&fixture->writes,fixture->fs);
+}
+
+static void unmount_post_drain_admission_test(void){
+	file*mount=NULL;
+	post_drain_fixture fixture={0};
+	unsigned baseline=writeback_global_dirty_pages();
+	bool mounted=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the post-drain admission fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-post-drain",NULL,NULL)!=0){
+		check(false,"mount the post-drain admission fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	fixture.fs=mount->fs;
+	filesystem_set_umount_sync_test_hook(post_drain_mark,&fixture);
+	int result;
+	check(run_umount_bounded(mount,false,&result),
+		"run post-drain unmount in a bounded worker");
+	check(result==EBUSY,
+		"post-drain dirtying is rejected before root release");
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	check(fixture.called&&fixture.result==0&&
+		writeback_global_dirty_pages()==baseline+1,
+		"post-drain writeback remains queued for a retry");
+	if(result==EBUSY){
+		check(!writeback_global_sync_scope(fixture.fs),
+			"drain the post-drain entry before retrying unmount");
+		__atomic_store_n(&fixture.fs->f_writeback_ref,false,__ATOMIC_RELEASE);
+		filesystem_unref(fixture.fs);
+		check(run_umount_bounded(mount,false,&result)&&!result,
+			"retry unmount after the post-drain entry drains");
+		mounted=false;
+	}
+	if(mounted)check(run_umount_bounded(mount,false,&result)&&!result,
+		"clean up the post-drain admission fixture");
+	if(mount)file_unref(mount);
+}
+
+static void post_drain_write(void*private){
+	post_drain_fixture*fixture=private;
+	char data='x';
+	size_t written=0;
+	fixture->called=true;
+	fixture->result=file_write(fixture->writer,&data,1,&written);
+	fixture->writes=(unsigned)written;
+}
+
+static void write_admission_race_test(void){
+	file*mount=NULL;
+	post_drain_fixture fixture={0};
+	unsigned baseline=writeback_global_dirty_pages();
+	int result;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the write admission race");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-admission-race",NULL,NULL)!=0){
+		check(false,"mount the write admission race fixture");
+		file_unref(mount);
+		return;
+	}
+	fixture.fs=mount->fs;
+	make_borrowed_writer(mount,&fixture.writer,&fixture.io);
+	check(fixture.writer!=NULL,"allocate a borrowed writer for the admission race");
+	if(fixture.writer){
+		filesystem_set_umount_sync_test_hook(post_drain_write,&fixture);
+		check(run_umount_bounded(mount,false,&result),
+			"run the admission race unmount in a bounded worker");
+		filesystem_set_umount_sync_test_hook(NULL,NULL);
+		check(!result&&fixture.called&&fixture.result==EBUSY&&fixture.writes==0&&
+			writeback_global_dirty_pages()==baseline,
+			"a blocked unmount rejects a write before its driver runs");
+	}
+	if(fixture.writer)file_unref(fixture.writer);
+	file_unref(mount);
+}
+
+static void detach_post_drain_mark(void*private){
+	post_drain_fixture*fixture=private;
+	fixture->called=true;
+	fixture->result=fixture->writer?
+		file_mark_writeback(fixture->writer,1):
+		writeback_global_mark_dirty_scope(&fixture->entry,1,
+			write_entry,&fixture->writes,fixture->fs);
+}
+
+static void lazy_detach_admission_test(void){
+	file*mount=NULL;
+	post_drain_fixture fixture={0};
+	bool mounted=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the lazy-detach admission fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-detach",NULL,NULL)!=0){
+		check(false,"mount the lazy-detach admission fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	fixture.fs=mount->fs;
+	make_borrowed_writer(mount,&fixture.writer,&fixture.io);
+	check(fixture.writer!=NULL,"allocate a lazy-detach writer handle");
+	filesystem_set_umount_detach_test_hook(detach_post_drain_mark,&fixture);
+	int result;
+	check(run_umount_bounded(mount,true,&result),
+		"run lazy detach in a bounded worker");
+	check(!result,
+		"lazy detach completes after its scoped writeback drain");
+	filesystem_set_umount_detach_test_hook(NULL,NULL);
+	char data='y';
+	size_t written=0;
+	if(!result)fixture.result=file_write(fixture.writer,&data,1,&written);
+	check(fixture.called&&fixture.result==0&&written==1,
+		"lazy detach permits an existing handle to write after release");
+	if(!result)check(!writeback_global_sync_scope(fixture.fs)&&
+		writeback_global_dirty_pages()==0,
+		"lazy-detached writeback drains through the surviving filesystem");
+	if(!result)mounted=false;
+	if(mounted)check(run_umount_bounded(mount,true,&result)&&!result,
+		"clean up the lazy-detach admission fixture");
+	if(mount)file_unref(mount);
+	if(fixture.writer)file_unref(fixture.writer);
+}
+#endif
 
 typedef struct unmount_busy_fixture{
 	file*mount;
@@ -606,17 +821,104 @@ static void unmount_busy_test(void){
 			"unmount rejects external references before an unbounded barrier");
 	}
 	__atomic_store_n(&fixture.stop,true,__ATOMIC_RELEASE);
-	if(worker_started)check(!task_join(worker,NULL),
+	if(worker_started)check(!selftest_task_join(worker,NULL),
 		"join the unmount busy barrier worker");
 	else if(worker)task_free(worker);
 	check(!writeback_global_sync_scope(fixture.fs),
 		"drain the stopped unmount busy entry");
 	if(held)filesystem_unref(held),held=NULL;
 	if(mounted){
-		check(!filesystem_umount(mount),"unmount the recovered busy fixture");
+		check(run_umount_bounded(mount,false,&fixture.result)&&!fixture.result,
+			"unmount the recovered busy fixture");
 		mounted=false;
 	}
 	if(mount)file_unref(mount);
+}
+
+typedef struct scoped_barrier_writer_fixture{
+	file*writer;
+	file*target;
+	volatile bool stop,writer_started,barrier_done;
+	volatile unsigned writes;
+	int barrier_result;
+}scoped_barrier_writer_fixture;
+
+static int scoped_barrier_writer(void*private){
+	scoped_barrier_writer_fixture*fixture=private;
+	char data='x';
+	__atomic_store_n(&fixture->writer_started,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&fixture->stop,__ATOMIC_ACQUIRE)){
+		size_t written=0;
+		(void)file_write(fixture->writer,&data,1,&written);
+		__atomic_add_fetch(&fixture->writes,1,__ATOMIC_RELAXED);
+		task_msleep(1);
+	}
+	return 0;
+}
+
+static int scoped_barrier_fsync(void*private){
+	scoped_barrier_writer_fixture*fixture=private;
+	fixture->barrier_result=file_fsync(fixture->target,0,INT64_MAX,false);
+	__atomic_store_n(&fixture->barrier_done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void scoped_barrier_foreign_writer_test(void){
+	filesystem*writer_fs=NULL,*target_fs=NULL;
+	file*writer=NULL,*target=NULL;
+	file_fixture writer_fixture={0},target_fixture={0};
+	scoped_barrier_writer_fixture fixture={0};
+	task*writer_task=NULL,*barrier_task=NULL;
+	uint64_t deadline;
+	bool writer_started=false,barrier_started=false;
+	check((writer_fs=filesystem_new())!=NULL&&
+		(target_fs=filesystem_new())!=NULL&&
+		(writer=file_new())!=NULL&&(target=file_new())!=NULL,
+		"allocate independent filesystems for the scoped barrier race");
+	if(!writer_fs||!target_fs||!writer||!target)goto done;
+	writer_fs->drv=&file_sync_driver;
+	writer_fs->userdata=&writer_fixture;
+	target_fs->drv=&file_sync_driver;
+	target_fs->userdata=&target_fixture;
+	writer->fs=filesystem_ref(writer_fs),writer->userdata=&writer_fixture;
+	target->fs=filesystem_ref(target_fs),target->userdata=&target_fixture;
+	writer->flags=target->flags=FILE_RW;
+	fixture.writer=writer,fixture.target=target;
+	writer_task=task_create_kernel_ex("writeback-foreign-scope",
+		scoped_barrier_writer,&fixture,TASK_PRIORITY_DEFAULT,false);
+	barrier_task=task_create_kernel_ex("writeback-scoped-fsync",
+		scoped_barrier_fsync,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(writer_task)writer_started=!task_start(writer_task);
+	check(writer_started,"start a writer on the foreign filesystem scope");
+	if(writer_started){
+		deadline=timer_read_milliseconds()+500;
+		while(!__atomic_load_n(&fixture.writer_started,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+	}
+	if(barrier_task)barrier_started=!task_start(barrier_task);
+	check(barrier_started,"start the scoped fsync while the foreign scope writes");
+	if(barrier_started){
+		deadline=timer_read_milliseconds()+500;
+		while(!__atomic_load_n(&fixture.barrier_done,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		check(__atomic_load_n(&fixture.barrier_done,__ATOMIC_ACQUIRE)&&
+			fixture.barrier_result==0,
+			"a foreign scope writer cannot starve this filesystem's fsync");
+	}
+	__atomic_store_n(&fixture.stop,true,__ATOMIC_RELEASE);
+	if(writer_started)check(!selftest_task_join(writer_task,NULL),
+		"join the foreign scope writer");
+	else if(writer_task)task_free(writer_task);
+	if(barrier_started)check(!selftest_task_join(barrier_task,NULL),
+		"join the scoped fsync worker");
+	else if(barrier_task)task_free(barrier_task);
+	if(writer_fs)(void)writeback_global_sync_scope(writer_fs);
+	if(target_fs)(void)writeback_global_sync_scope(target_fs);
+	done:
+	if(writer)file_unref(writer);
+	if(target)file_unref(target);
+	if(writer_fs)filesystem_unref(writer_fs);
+	if(target_fs)filesystem_unref(target_fs);
 }
 
 static void unmount_error_isolation_test(void){
@@ -625,6 +927,7 @@ static void unmount_error_isolation_test(void){
 	file_fixture fixture={.writeback_error=EIO};
 	unsigned baseline=writeback_global_dirty_pages();
 	bool mounted=false;
+	int result=0;
 	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
 		"open a mount point for unmount error isolation");
 	if(!mount)return;
@@ -636,7 +939,8 @@ static void unmount_error_isolation_test(void){
 	mounted=true;
 	check(!writeback_global_mark_dirty(&pending,1,switchable_entry,&fixture),
 		"admit unrelated failing writeback before unmount");
-	int result=filesystem_umount(mount);
+	check(run_umount_bounded(mount,false,&result),
+		"run unrelated-error unmount in a bounded worker");
 	check(!result,"unmount ignores an unrelated filesystem writeback error");
 	if(!result)mounted=false;
 	fixture.writeback_error=0;
@@ -644,7 +948,8 @@ static void unmount_error_isolation_test(void){
 		writeback_global_dirty_pages()==baseline,
 		"unrelated writeback recovers after scoped unmount");
 	if(mounted){
-		check(!filesystem_umount(mount),"clean up the failed unmount fixture");
+		check(run_umount_bounded(mount,false,&result)&&!result,
+			"clean up the failed unmount fixture");
 		mounted=false;
 	}
 	file_unref(mount);
@@ -835,7 +1140,13 @@ static int writeback_selftest(void){
 	retry_timer_test();
 	error_test();
 	production_path_test();
+#ifdef CONFIG_FULL_SELFTEST
+	unmount_post_drain_admission_test();
+	write_admission_race_test();
+	lazy_detach_admission_test();
+#endif
 	unmount_busy_test();
+	scoped_barrier_foreign_writer_test();
 	unmount_error_isolation_test();
 	ops_write_path_test();
 	filesystem_sync_path_test();

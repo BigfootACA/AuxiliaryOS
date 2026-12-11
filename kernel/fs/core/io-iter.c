@@ -62,7 +62,8 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	file_perm_change*change=NULL;
 	off_t append_pos=0,append_start=0,*io_pos=pos;
 	size_t count;
-	bool locked=false,appending=false;
+	filesystem*reserved_fs=NULL;
+	bool locked=false,appending=false,reservation_attempted=false;
 	int r=0;
 	if(!fo||!iter||iter->data_source!=write)return EINVAL;
 	count=iov_iter_count(iter);
@@ -100,6 +101,10 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		appending=true;
 	}
 	if(write&&!fo->ops&&(r=file_drop_privs_locked(fo)))goto done;
+	if(write&&!reservation_attempted){
+		reservation_attempted=true;
+		if((r=file_writeback_reserve(fo,&reserved_fs)))goto done;
+	}
 	if(write&&fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
 	if(fo->ops){
 		if(write&&fo->ops->write_iter)r=fo->ops->write_iter(fo,iter,io_pos);
@@ -122,6 +127,7 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		if(wb&&!r)r=wb;
 	}
 done:
+	file_writeback_release_reservation(fo,reserved_fs);
 	if(write&&count>iov_iter_count(iter)&&
 		(fo->type==FILE_NORMAL||fo->type==FILE_BLOCK)&&
 		(fo->flags&(FILE_SYNC|FILE_DSYNC))){
