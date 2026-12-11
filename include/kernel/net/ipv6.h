@@ -54,6 +54,7 @@ typedef struct ipv6_route_info{
 	uint32_t metric;
 	uint32_t mtu;
 	uint32_t flags;
+	uint32_t refcount;
 	/* Remaining lifetime in seconds, or IPV6_LIFETIME_FOREVER. */
 	uint32_t lifetime;
 	bool connected;

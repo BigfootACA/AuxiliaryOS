@@ -160,8 +160,8 @@ int build_net_udp_family(text_buffer*b,sa_family_t family){
 		if(unlikely(r!=0))break;
 		r=text_printf(
 			b,
-			"%4zu: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu %u %s %u\n",
-			i,local,(unsigned)ntohs(info->flow.local.port),remote,
+			"%5u: %s:%04X %s:%04X %02X %08llX:%08llX 00:00000000 00000000 %5u %8u %llu %u %s %u\n",
+			info->bucket,local,(unsigned)ntohs(info->flow.local.port),remote,
 			(unsigned)ntohs(info->flow.remote.port),(unsigned)info->state,
 			(unsigned long long)info->transmit_queue,(unsigned long long)info->receive_queue,
 			(unsigned)info->uid,0U,(unsigned long long)info->inode,

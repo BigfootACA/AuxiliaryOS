@@ -25,6 +25,7 @@ typedef struct udp_socket_info{
 	uintptr_t pointer;
 	pid_t pid;
 	uid_t uid;
+	unsigned bucket;
 	unsigned refcount;
 	unsigned drops;
 	size_t transmit_queue;

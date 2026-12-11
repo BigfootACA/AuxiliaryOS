@@ -93,6 +93,7 @@ struct ipv6_route_entry{
 	uint32_t metric;
 	uint32_t mtu;
 	uint32_t flags;
+	uint32_t refcount;
 	uint64_t expires_at_ms;
 };
 

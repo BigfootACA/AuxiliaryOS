@@ -11,7 +11,7 @@ int format_ipv4(char*buffer,size_t size,uint32_t address){
 		buffer,size,"%u.%u.%u.%u",
 		(unsigned)((host>>24)&0xff),(unsigned)((host>>16)&0xff),
 		(unsigned)((host>>8)&0xff),(unsigned)(host&0xff)
-			);
+	);
 	if(unlikely(len<0||(size_t)len>=size))RET(EOVERFLOW);
 	return 0;
 }
@@ -97,7 +97,7 @@ int build_net_dev(text_buffer*b){
 	for(size_t i=0;i<count;i++){
 		net_device_info*d=&devices[i];
 		r=text_printf(
-			b,"%6s: %8llu %7llu %4llu %4llu %4llu %5llu %10llu %9llu %8llu %7llu %4llu %4llu %4llu %5llu %7llu %10llu\n",d->name,
+			b,"%6s: %7llu %7llu %4llu %4llu %4llu %5llu %10llu %9llu %8llu %7llu %4llu %4llu %4llu %5llu %7llu %10llu\n",d->name,
 			(unsigned long long)d->stats.rx_bytes,(unsigned long long)d->stats.rx_packets,
 			(unsigned long long)d->stats.rx_errors,
 			(unsigned long long)(d->stats.rx_dropped+d->stats.rx_missed_errors),
@@ -132,7 +132,7 @@ int build_net_route(text_buffer*b){
 	if(unlikely(!routes))RET(ENOMEM);
 	result=text_printf(
 		b,"%-127s\n",
-		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
 	);
 	if(unlikely(result!=0)){
 		free(routes);
@@ -231,7 +231,8 @@ int build_net_ipv6_route(text_buffer*b){
 		r=text_printf(
 			b,"%s %02x 00000000000000000000000000000000 00 %s %08x %08x %08x %08x %8s\n",
 			destination,(unsigned)info->prefix_length,gateway,
-			(unsigned)info->metric,1U,0U,(unsigned)info->flags,info->name
+			(unsigned)info->metric,(unsigned)info->refcount,0U,
+			(unsigned)info->flags,info->name
 		);
 		if(unlikely(r!=0))break;
 	}

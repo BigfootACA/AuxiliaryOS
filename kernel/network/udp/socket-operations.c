@@ -389,6 +389,7 @@ int udp_socket_snapshot(
 			info.pointer=(uintptr_t)endpoint;
 			info.pid=endpoint->owner?endpoint->owner->creator_pid:0;
 			info.uid=endpoint->owner?endpoint->owner->creator_uid:0;
+			info.bucket=bucket;
 			info.refcount=(unsigned)atomic_read(&endpoint->refs);
 			info.drops=0;
 			info.receive_queue=endpoint->queued_bytes;

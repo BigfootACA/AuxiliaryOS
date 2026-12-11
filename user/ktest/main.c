@@ -5681,7 +5681,7 @@ static void test_procfs_network(void){
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
 	snprintf(
 		route_header,sizeof(route_header),"%-127s\n",
-		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
 	);
 	tcp4=proc_net_bound_socket(
 		AF_INET,SOCK_STREAM,tcp4_endpoint,sizeof(tcp4_endpoint)
