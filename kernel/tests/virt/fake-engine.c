@@ -49,6 +49,7 @@ static int probe(virt_engine_info*info){
 	*info=(virt_engine_info){
 		.platform=&fake_platform,.name="virt-selftest",.kind=VIRT_ENGINE_ARM64_NVHE,
 		.architecture=VIRT_ARCH_ARM64,.features=VIRT_ENGINE_BOUNDED_RUN,
+		.capabilities=VIRT_CAP_DEDICATED_MEMORY,
 		.run_model=VIRT_RUN_BOUNDED,
 		.max_vcpus=fake_platform.max_vcpus,.min_ipa_bits=fake_platform.min_ipa_bits,
 		.max_ipa_bits=fake_platform.max_ipa_bits,.max_budget_us=1000,
