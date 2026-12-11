@@ -3365,6 +3365,7 @@ static bool shell_mobile_app_gone(shell_state*state){
 static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,const char*title){
 	if(shell_push_view(state,SHELL_MOBILE_APP)<0)return -1;
 	state->gesture_chrome_revealed=false;
+	state->gesture_chrome_revealed_until_ms=0;
 	state->gesture_chrome_revealed_edge=0;
 	state->mobile_app_recovery_pending=false;
 	state->active_window_id=window_id;
@@ -4632,11 +4633,6 @@ static void shell_task_grid_scroll_event(lv_event_t*event){
 	}
 }
 
-static void shell_scroll_mobile_task_into_view(lv_obj_t*grid,lv_obj_t*task){
-	if(!grid||!task||lv_obj_get_parent(task)!=grid)return;
-	lv_obj_scroll_to_view(task,LV_ANIM_OFF);
-}
-
 static bool shell_mobile_should_probe_focused(const shell_state*state){
 	return state&&state->mobile_view==SHELL_MOBILE_APP&&
 		!state->active_window_id&&!state->mobile_app_recovery_pending;
@@ -4756,6 +4752,35 @@ static bool shell_mobile_test_recents_task_refresh_gate(void){
 		test.workspace_refresh_calls==1U;
 }
 
+static bool shell_mobile_test_ignores_stale_reveal(void){
+	pid_t child=fork();
+	int status;
+	if(child<0)return false;
+	if(!child){
+		shell_state*state=calloc(1,sizeof(*state));
+		uint64_t start,elapsed;
+		if(!state)_exit(1);
+		state->wait_fds=calloc(1,sizeof(*state->wait_fds));
+		if(!state->wait_fds)_exit(1);
+		state->gesture_chrome_revealed=false;
+		state->gesture_chrome_revealed_until_ms=shell_now_ms()-1U;
+		start=shell_now_ms();
+		if(shell_wait(state,start+50U)<0)_exit(1);
+		elapsed=shell_now_ms()-start;
+		_exit(elapsed>=35U?0:1);
+	}
+	for(unsigned attempt=0;attempt<100U;attempt++){
+		pid_t result=waitpid(child,&status,WNOHANG);
+		if(result==child)
+			return WIFEXITED(status)&&WEXITSTATUS(status)==0;
+		if(result<0)return false;
+		usleep(5000);
+	}
+	(void)kill(child,SIGKILL);
+	(void)waitpid(child,&status,0);
+	return false;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -4835,7 +4860,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	}
 	lv_obj_update_snap(grid,LV_ANIM_OFF);
 	lv_obj_scroll_to_x(grid,0,LV_ANIM_OFF);
-	shell_scroll_mobile_task_into_view(grid,snap_b);
+	lv_obj_scroll_to_view(snap_b,LV_ANIM_OFF);
 	task_view_scrolled=lv_obj_get_scroll_x(grid)>0;
 	lv_obj_send_event(grid,LV_EVENT_SCROLL_END,NULL);
 	if(shell_main.mobile_task_scroll.active||
@@ -4849,6 +4874,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		!task_view_scrolled)
 		failures|=2U;
 	if(!shell_mobile_test_waits_for_reveal())failures|=4U;
+	if(!shell_mobile_test_ignores_stale_reveal())failures|=16U;
 	{
 		shell_state recovery={
 			.ui_mode=SHELL_MODE_MOBILE,
@@ -7399,7 +7425,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 			}
 		}
 		/* Recents open on the application that was in front. */
-		if(active_snap)shell_scroll_mobile_task_into_view(grid,active_snap);
+		if(active_snap)lv_obj_scroll_to_view(active_snap,LV_ANIM_OFF);
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
@@ -10065,7 +10091,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		}
 		if(!state->workarea_published&&(!state->wm_watching||state->wm_available))
 			shell_limit_wait(&timeout,now,state->workarea_retry_after_ms);
-		shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
+		if(state->gesture_chrome_revealed)
+			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;

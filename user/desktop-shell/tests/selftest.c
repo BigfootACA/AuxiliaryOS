@@ -160,6 +160,8 @@ static void test_mobile_production_path(void){
 		"production Recents scroll callback retains motion and republishes at end");
 	check_named(!(failures&4U),
 		"production shell wait wakes at the immersive reveal deadline");
+	check_named(!(failures&16U),
+		"production shell wait ignores a stale deadline after reveal dismissal");
 	check_named(!(failures&8U),
 		"production app-death recovery skips focused-window re-adoption");
 	check_named(!(failures&64U),
