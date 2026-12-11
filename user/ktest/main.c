@@ -5615,20 +5615,35 @@ static bool proc_net_row_fields(
 static bool proc_net_tcp_listener_valid(
 	const char*text,const char*endpoint,unsigned long*receive_queue
 ){
-	char fields[18][64],*colon,*end;
+	const char*line=text,*end;
+	char fields[18][64],*colon,*number_end;
 	unsigned long value;
-	if(!receive_queue||
-		!proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),17))return false;
-	if(!strchr(fields[0],':')||strcmp(fields[12],"100")||
-		strcmp(fields[13],"4")||strcmp(fields[14],"4")||
-		strcmp(fields[15],"10")||strcmp(fields[16],"0"))return false;
-	colon=strchr(fields[4],':');
-	if(!colon)return false;
-	*colon=0;
-	value=strtoul(colon+1,&end,16);
-	if(end==colon+1||*end)return false;
-	*receive_queue=value;
-	return true;
+	if(!text||!endpoint||!receive_queue)return false;
+	while(*line){
+		char copy[512],*save=NULL,*token;
+		size_t length,count=0;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		if(!strstr(copy,endpoint)){line=end+1;continue;}
+		for(token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+			if(count>=ARRAYLEN(fields))return false;
+			strlcpy(fields[count++],token,sizeof(fields[0]));
+		}
+		if(count!=17||strcmp(fields[3],"0A")){line=end+1;continue;}
+		if(!strchr(fields[0],':')||strcmp(fields[12],"100")||
+			strcmp(fields[13],"4")||strcmp(fields[14],"4")||
+			strcmp(fields[15],"10")||strcmp(fields[16],"0"))return false;
+		colon=strchr(fields[4],':');
+		if(!colon)return false;
+		*colon=0;
+		value=strtoul(colon+1,&number_end,16);
+		if(number_end==colon+1||*number_end)return false;
+		*receive_queue=value;
+		return true;
+	}
+	return false;
 }
 
 static bool proc_net_udp_drops(
