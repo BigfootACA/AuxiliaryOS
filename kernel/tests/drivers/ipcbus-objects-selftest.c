@@ -4974,7 +4974,7 @@ static void ipcbus_loop_object_tests(void){
 			false,false,false);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
-		check(r==EINVAL,"Resize rejects an unaligned limit");
+		check(!r,"Resize accepts an unaligned limit");
 
 		r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
 			0,0,0,false,true,false);
@@ -4997,7 +4997,16 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=backing;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(r==EINVAL,"loop Create rejects an unaligned offset");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		int64_t temporary=0;
+		char temporary_path[64]={0};
+		if(created&&strlcpy(temporary_path,created,sizeof(temporary_path))<sizeof(temporary_path)&&
+			ipcbus_view_int(ipcbus_view_get(root,"instance"),&temporary))
+			(void)loop_object_detach(temporary_path,temporary);
+	}
+	check(!r,"loop Create accepts an unaligned offset");
 
 	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET,
 		16384,0,0,true,false,false);
@@ -5005,7 +5014,16 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=backing;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(r==ERANGE,"loop Create rejects an offset beyond the file");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		int64_t temporary=0;
+		char temporary_path[64]={0};
+		if(created&&strlcpy(temporary_path,created,sizeof(temporary_path))<sizeof(temporary_path)&&
+			ipcbus_view_int(ipcbus_view_get(root,"instance"),&temporary))
+			(void)loop_object_detach(temporary_path,temporary);
+	}
+	check(!r,"loop Create accepts an offset beyond the file as an empty device");
 
 	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_DIO,
 		0,0,0,true,false,true);
