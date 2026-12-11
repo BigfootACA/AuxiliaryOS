@@ -5638,8 +5638,8 @@ static bool proc_net_socket_row_valid(
 	size_t uid_index,inode_index,ref_index,pointer_index;
 	if(field_count>ARRAYLEN(fields)||
 	   !proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),field_count))return false;
-	if(field_count!=13&&field_count!=18)return false;
-	uid_index=field_count==13?7:8;
+	if(field_count!=13&&field_count!=17)return false;
+	uid_index=7;
 	inode_index=uid_index+2;
 	ref_index=inode_index+1;
 	pointer_index=ref_index+1;
@@ -5695,7 +5695,7 @@ static bool proc_net_route_rows_valid(const char*text,const char*header){
 		length=(size_t)(end-line);
 		if(length>=sizeof(copy))return false;
 		memcpy(copy,line,length),copy[length]=0;
-		for(token=strtok_r(copy,"\t",&save);token;token=strtok_r(NULL,"\t",&save)){
+		for(token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
 			if(count==ARRAYLEN(field))return false;
 			field[count++]=token;
 		}
@@ -5786,7 +5786,7 @@ static void test_procfs_network(void){
 		"inode ref pointer drops\n";
 	char tcp4_endpoint[32],udp4_endpoint[32];
 	char tcp6_endpoint[48],udp6_endpoint[48];
-	char route_header[128];
+	char route_header[130];
 	char*text=malloc(8192);
 	int tcp4,udp4,tcp6,udp6;
 	struct stat socket_stat,udp_stat;
@@ -5848,14 +5848,14 @@ static void test_procfs_network(void){
 		"procfs reports live loopback receive and transmit byte counters"
 	);
 	snprintf(uid,sizeof(uid),"%u",(unsigned)getuid());
-	check(
-		read_test_path("/proc/net/tcp",text,8192)>0&&
-		proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
-		strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
-		snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
-		proc_net_socket_row_valid(text,tcp4_endpoint,18,uid,inode),
-		"procfs exports real IPv4 TCP UID, inode, refcount and pointer fields"
-	);
+	{
+		bool tcp_valid=read_test_path("/proc/net/tcp",text,8192)>0&&
+			proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
+			strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
+			snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
+			proc_net_socket_row_valid(text,tcp4_endpoint,17,uid,inode);
+		check(tcp_valid,"procfs exports real IPv4 TCP UID, inode, refcount and pointer fields");
+	}
 	check(
 		read_test_path("/proc/net/udp",text,8192)>0&&
 		proc_net_table_valid(text,udp_header,8)&&udp4>=0&&
