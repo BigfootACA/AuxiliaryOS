@@ -2,6 +2,8 @@
 
 #define TAG "gunyah-rpc-test"
 #include"../../virt/gunyah/gunyah-private.h"
+#include"../../virt/gunyah/memory.h"
+#include<kernel/mm/page.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
@@ -240,6 +242,16 @@ static void memory_codec(void){
 	check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject reserved SHARED header bits");
 }
 
+typedef struct eager_faults{
+	unsigned assigns,restores,creates,appends,reclaims;
+	unsigned fail_assign,fail_restore,fail_create,fail_reclaim;
+	unsigned acls[1+GH_MEM_MAX_PAYLOAD_PARCELS],regions[1+GH_MEM_MAX_PAYLOAD_PARCELS];
+	uint32_t reclaimed[2+GH_MEM_MAX_PAYLOAD_PARCELS];
+	bool lose_append,deny_append,lose_reclaim,duplicate_handle,bad_owner;
+}eager_faults;
+
+#define EAGER_FIRST_HANDLE 0x45678U
+
 typedef struct fake_rm{
 	uint8_t reply[GH_RM_PACKET_SIZE];
 	uint8_t stale[4][GH_RM_PACKET_SIZE];
@@ -258,7 +270,37 @@ typedef struct fake_rm{
 	bool blocked;
 	bool saw_queue_full;
 	bool parcel_fixture;
+	eager_faults*eager;
 }fake_rm;
+
+static void eager_reply(fake_rm*f,uint32_t id){
+	eager_faults*state=f->eager;
+	if(id==GH_RM_MEM_LEND||id==GH_RM_MEM_SHARE){
+		unsigned index=state->creates++;
+		if(index>=ARRAY_SIZE(state->acls)){
+			state->bad_owner=true;
+			f->size=0;
+			return;
+		}
+		state->acls[index]=f->acl_count;
+		state->regions[index]=f->sgl_count;
+		uint32_t handle=EAGER_FIRST_HANDLE+(state->duplicate_handle?0:index);
+		if(index+1==state->fail_create)handle=GH_RM_INVALID_HANDLE;
+		gh_put_le32(f->reply+12,handle);
+		f->size=16;
+	}else if(id==GH_RM_MEM_APPEND){
+		state->appends++;
+		if(state->lose_append)f->size=0;
+		if(state->deny_append)gh_put_le32(f->reply+8,5);
+	}else if(id==GH_RM_MEM_RECLAIM){
+		unsigned index=state->reclaims++;
+		if(index<ARRAY_SIZE(state->reclaimed))state->reclaimed[index]=f->reclaim_handle;
+		if(index+1==state->fail_reclaim){
+			if(state->lose_reclaim)f->size=0;
+			else gh_put_le32(f->reply+8,5);
+		}
+	}
+}
 
 static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
 	fake_rm*f=data;
@@ -310,6 +352,10 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 	if(f->mode==18)gh_put_le32(f->reply+8,0x1234);
 	f->size=12;
 	uint32_t id=gh_get_le32(p+4);
+	if(f->eager&&(id==GH_RM_MEM_LEND||id==GH_RM_MEM_SHARE||id==GH_RM_MEM_APPEND||id==GH_RM_MEM_RECLAIM)){
+		eager_reply(f,id);
+		return 0;
+	}
 	if(f->parcel_fixture&&(id==GH_RM_MEM_LEND||id==GH_RM_MEM_SHARE)&&f->mode!=3){
 		gh_put_le32(f->reply+12,f->mode==27?GH_RM_INVALID_HANDLE:0x45678);
 		f->size=16;
@@ -619,6 +665,269 @@ done:
 	free(scratch);
 	free(regions);
 	free(rm);
+}
+
+typedef struct eager_case{
+	gh_rm rm;
+	gh_rm_vm vm;
+	gh_host host;
+	gh_mem_ledger*ledger;
+	fake_rm wire;
+	eager_faults faults;
+	mm_pinned_region*boot,*payload;
+	gh_mem_span boot_spans[513],payload_spans[4];
+	gh_mem_window boot_window,payload_window;
+	struct eager_case*next;
+}eager_case;
+
+/* Keep intentionally quarantined model pages reachable until shutdown. */
+static eager_case*eager_retained;
+
+static int eager_assign(void*data,uint64_t pa,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
+	eager_faults*f=data;
+	uint64_t host=BIT(3),dest=(UINT64_C(1)<<58)|(lend?0:host);
+	if(guest!=0x123||!size||((pa|size)&(PAGE_SIZE-1))||*owners!=(reclaim?dest:host)){
+		f->bad_owner=true;
+		return EPROTO;
+	}
+	if(reclaim){
+		if(++f->restores==f->fail_restore)return EIO;
+		*owners=host;
+	}else{
+		if(++f->assigns==f->fail_assign)return EIO;
+		*owners=dest;
+	}
+	return 0;
+}
+
+static const gh_host_ops eager_ops={.assign=eager_assign};
+static const gh_mem_limits eager_limits={
+	.payload_bytes=4*PAGE_SIZE,.parcel_bytes=3*PAGE_SIZE,.payload_parcels=3,.parcel_extents=2,.total_extents=GH_MEM_MAX_EXTENTS,.append=true,
+};
+
+static eager_case*new_eager(bool large,bool legacy){
+	eager_case*f=zalloc(sizeof(*f));
+	if(!f)return NULL;
+	f->wire=(fake_rm){.parcel_fixture=true,.eager=&f->faults};
+	init_fake_abi(&f->rm,&f->wire,legacy?&fake_io_legacy:&fake_io_modern);
+	f->rm.codec=legacy?&gh_rm_codec_legacy:&gh_rm_codec_modern;
+	f->host=(gh_host){.rm=&f->rm,.ops=&eager_ops,.data=&f->faults,.initial_owners=BIT(3)};
+	f->boot=mm_pinned_alloc(large?9:1);
+	f->payload=mm_pinned_alloc(3);
+	if(!f->boot||!f->payload){
+		mm_pinned_unref(f->boot);
+		mm_pinned_unref(f->payload);
+		free(f);
+		return NULL;
+	}
+	if(large){
+		for(unsigned i=0;i<512;i++)f->boot_spans[i]=(gh_mem_span){f->boot,(511-i)*PAGE_SIZE,PAGE_SIZE};
+		f->boot_spans[512]=(gh_mem_span){f->payload,4*PAGE_SIZE,PAGE_SIZE};
+	}else for(unsigned i=0;i<2;i++)f->boot_spans[i]=(gh_mem_span){f->boot,i*PAGE_SIZE,PAGE_SIZE};
+	static const unsigned order[]={0,2,3,1};
+	for(unsigned i=0;i<4;i++)f->payload_spans[i]=(gh_mem_span){f->payload,order[i]*PAGE_SIZE,PAGE_SIZE};
+	f->boot_window=(gh_mem_window){UINT64_C(0xfffc00000),f->boot_spans,large?513:2};
+	f->payload_window=(gh_mem_window){0x40000000,f->payload_spans,4};
+	return f;
+}
+
+static void free_eager(eager_case*f){
+	mm_pinned_unref(f->boot);
+	mm_pinned_unref(f->payload);
+	if(f->ledger){
+		f->next=eager_retained;
+		eager_retained=f;
+	}else free(f);
+}
+
+static int prepare_eager(eager_case*f,const gh_mem_limits*limits){
+	return gh_mem_prepare(&f->host,7,36,&f->boot_window,&f->payload_window,limits,&f->ledger);
+}
+
+static int transfer_eager(eager_case*f,unsigned*count){
+	uint32_t handle;
+	int result=gh_rm_vm_alloc(&f->rm,&f->vm);
+	if(!result)result=gh_mem_lend_boot(f->ledger,&f->vm,&handle);
+	if(!result){
+		f->vm.status=GH_VM_RUNNING;
+		result=gh_mem_publish(f->ledger,7,count);
+	}
+	return result;
+}
+
+static void eager_note(eager_case*f,uint32_t id,uint16_t vmid,uint32_t handle){
+	uint8_t*p=f->wire.reply;
+	memset(p,0,20);
+	p[0]=0x21;
+	p[1]=3;
+	gh_put_le32(p+4,id);
+	gh_put_le32(p+8,handle);
+	gh_put_le16(p+12,vmid);
+	f->wire.size=20;
+	mutex_lock_uninterruptible(&f->rm.lock);
+	int result=gh_rm_poll(&f->rm);
+	mutex_unlock(&f->rm.lock);
+	check(!result,"route eager parcel note through W1");
+}
+
+static void eager_success(bool legacy){
+	eager_case*f=new_eager(false,legacy);
+	if(!check(f,"allocate eager layout fixture"))return;
+	gh_mem_limits limits=eager_limits;
+	limits.payload_parcels=1;
+	check(prepare_eager(f,&limits)==E2BIG&&!f->ledger&&!f->host.refs&&!f->faults.assigns,
+		"reject insufficient parcel quota before retaining or assigning backing");
+	gh_mem_span original=f->payload_spans[0];
+	f->payload_spans[0]=f->boot_spans[0];
+	check(prepare_eager(f,&eager_limits)==EINVAL&&!f->rm.eager_memory,"reject an alias between LEND and SHARE");
+	f->payload_spans[0]=original;
+	uint64_t ipa=f->payload_window.ipa;
+	f->payload_window.ipa=f->boot_window.ipa;
+	check(prepare_eager(f,&eager_limits)==EINVAL&&!f->rm.eager_memory,"reject overlapping boot and payload IPA");
+	f->payload_window.ipa=ipa;
+	f->payload_spans[0].offset=mm_pinned_size(f->payload);
+	check(prepare_eager(f,&eager_limits)==EINVAL&&!f->host.refs,"reject a span outside the pinned backing");
+	f->payload_spans[0]=original;
+	if(!check(!prepare_eager(f,&eager_limits),"prepare eager boot and payload windows"))goto done;
+	gh_mem_status status={0};
+	gh_mem_ledger*extra=NULL;
+	check(!gh_mem_snapshot(f->ledger,&status)&&status.extents==4&&status.parcels==3&&status.refs==6&&
+		status.pinned_bytes==6*PAGE_SIZE&&f->host.refs==1,
+		"merge adjacent pages in caller order and split payload at the parcel bound");
+	check(gh_mem_prepare(&f->host,8,36,&f->boot_window,&f->payload_window,&eager_limits,&extra)==ENOSPC&&!extra,
+		"a reserved generation excludes another owner on the same RM");
+	unsigned count=99;
+	check(gh_mem_publish(f->ledger,7,&count)==EBUSY&&!count&&!f->wire.sends,"do not publish before RM START");
+	if(!check(!transfer_eager(f,&count)&&count==2,"publish both payload parcels together"))goto done;
+	check(f->faults.acls[0]==1&&f->faults.acls[1]==2&&f->faults.acls[2]==2&&f->faults.regions[0]==1&&
+		f->faults.regions[1]==2&&f->faults.regions[2]==1&&!f->faults.bad_owner,"emit the LEND and SHARE ACLs and ordered SGL");
+	gh_mem_desc desc;
+	check(gh_mem_accept_begin(f->ledger,6,0,&desc)==ESTALE&&gh_mem_accept_begin(f->ledger,7,1,&desc)==EPROTO,
+		"reject stale or skipped guest parcel selection");
+	check(!gh_mem_accept_begin(f->ledger,7,0,&desc)&&desc.ipa==ipa&&desc.size==3*PAGE_SIZE&&desc.handle==EAGER_FIRST_HANDLE+1,
+		"publish the fixed IPA and exact size for the first handle");
+	eager_note(f,GH_RM_MEM_ACCEPTED,3,desc.handle);
+	eager_note(f,GH_RM_MEM_ACCEPTED,f->vm.vmid,desc.handle);
+	eager_note(f,GH_RM_MEM_ACCEPTED,f->vm.vmid,desc.handle);
+	eager_note(f,GH_RM_MEM_RELEASED,f->vm.vmid,desc.handle);
+	check(!gh_mem_snapshot(f->ledger,&status)&&status.accepted_notes==1&&status.released_notes==1&&!status.accepted_pages,
+		"RM notifications are deduplicated and cannot commit the guest acknowledgement");
+	check(gh_mem_mark_accepted(f->ledger,7,0,desc.handle+1)==EPROTO&&!gh_mem_mark_accepted(f->ledger,7,0,desc.handle)&&
+		gh_mem_mark_accepted(f->ledger,7,0,desc.handle)==EPROTO,"commit only the selected handle once");
+	check(!gh_mem_accept_begin(f->ledger,7,1,&desc)&&desc.ipa==ipa+3*PAGE_SIZE&&desc.size==PAGE_SIZE&&
+		!gh_mem_mark_accepted(f->ledger,7,1,desc.handle)&&!gh_mem_snapshot(f->ledger,&status)&&status.accepted_pages==4,
+		"retain the contiguous guest ACCEPT prefix");
+	check(gh_mem_reclaim(&f->ledger,true)==EBUSY&&!f->faults.reclaims,
+		"a running VM cannot reclaim even after a matching RELEASED note");
+	f->vm.status=GH_VM_RESET;
+	check(gh_rm_vm_dealloc(&f->vm)==EBUSY&&f->vm.eager_memory==f->ledger,"DEALLOC cannot bypass the parcel reservation");
+	check(!gh_mem_reclaim(&f->ledger,true)&&!f->ledger&&!f->rm.eager_memory&&!f->host.refs&&f->faults.restores==4&&
+		f->faults.reclaimed[0]==EAGER_FIRST_HANDLE+2&&f->faults.reclaimed[1]==EAGER_FIRST_HANDLE+1&&
+		f->faults.reclaimed[2]==EAGER_FIRST_HANDLE,"reclaim payload in reverse before the boot pin and release quota");
+	check(!gh_rm_vm_dealloc(&f->vm)&&!prepare_eager(f,&eager_limits)&&!gh_rm_vm_alloc(&f->rm,&f->vm),
+		"release quota while retaining the retired VMID");
+	uint32_t handle;
+	check(gh_mem_lend_boot(f->ledger,&f->vm,&handle)==ESTALE&&!gh_mem_reclaim(&f->ledger,false)&&
+		!gh_rm_vm_dealloc(&f->vm),"reject VMID reuse without an RM notification fence");
+done:
+	free_eager(f);
+}
+
+enum eager_fault{EAGER_ASSIGN,EAGER_RESTORE,EAGER_RECLAIM,EAGER_RECLAIM_LOST,EAGER_CREATE,EAGER_DUPLICATE};
+
+static void eager_fault_case(enum eager_fault fault,unsigned at){
+	eager_case*f=new_eager(false,false);
+	if(!check(f,"allocate eager fault fixture"))return;
+	if(!check(!prepare_eager(f,&eager_limits),"prepare eager fault layout"))goto done;
+	eager_faults*s=&f->faults;
+	if(fault==EAGER_ASSIGN)s->fail_assign=at;
+	if(fault==EAGER_RESTORE)s->fail_restore=at;
+	if(fault==EAGER_RECLAIM||fault==EAGER_RECLAIM_LOST)s->fail_reclaim=at;
+	if(fault==EAGER_CREATE)s->fail_create=at;
+	s->lose_reclaim=fault==EAGER_RECLAIM_LOST;
+	s->duplicate_handle=fault==EAGER_DUPLICATE;
+	unsigned count=0;
+	int result=transfer_eager(f,&count);
+	bool publish_fails=fault==EAGER_ASSIGN||fault==EAGER_CREATE||fault==EAGER_DUPLICATE;
+	check(publish_fails?(result&&!count):(!result&&count==2),"faulted parcel transfer never publishes a partial view");
+	gh_mem_status status={0};
+	if(publish_fails){
+		gh_mem_desc desc;
+		check(gh_mem_accept_begin(f->ledger,7,0,&desc)==EBUSY,"no guest descriptor escapes a partial publish");
+	}
+	if(fault==EAGER_ASSIGN){
+		check(!gh_mem_snapshot(f->ledger,&status)&&status.unknown_extents==1&&status.quarantined&&
+			s->restores==(at==3?1U:0U),"assignment failure restores only the confirmed prefix of its parcel");
+	}
+	f->vm.status=GH_VM_RESET;
+	result=gh_mem_reclaim(&f->ledger,true);
+	check(result&&f->ledger&&f->rm.eager_memory==f->ledger&&f->host.refs==1&&!gh_mem_snapshot(f->ledger,&status)&&
+		status.quarantined&&status.pinned_bytes==6*PAGE_SIZE&&status.refs==6&&status.cleanup_error&&!s->bad_owner,
+		"an unconfirmed ownership return keeps the pin references and quota");
+	if(fault==EAGER_RECLAIM||fault==EAGER_RECLAIM_LOST){
+		static const unsigned restores[]={0,1,3};
+		check(s->reclaims==at&&s->restores==restores[at-1]&&status.reclaimed_parcels==at-1&&
+			status.uncertain_parcels==(unsigned)(fault==EAGER_RECLAIM_LOST),
+			"SCM restore follows only acknowledged reclaim and preserves the confirmed count");
+		if(fault==EAGER_RECLAIM){
+			s->fail_reclaim=0;
+			check(!gh_mem_reclaim(&f->ledger,true)&&!f->host.refs&&s->reclaims==4&&s->restores==4&&
+				s->reclaimed[at-1]==s->reclaimed[at],"retry a refusal without replaying an acknowledged reclaim");
+		}
+	}
+	if(fault==EAGER_RESTORE){
+		unsigned rpc=s->reclaims,scm=s->restores;
+		check(status.unknown_extents==1&&gh_mem_reclaim(&f->ledger,true)&&s->reclaims==rpc&&s->restores==scm,
+			"an uncertain SCM restore prevents unpinning and is never replayed");
+	}
+	if(fault==EAGER_CREATE||fault==EAGER_DUPLICATE){
+		check(status.uncertain_parcels==1&&!s->reclaims&&!s->restores&&f->rm.poisoned,
+			"unknown or duplicate handles never trigger a guessed reclaim or SCM rollback");
+	}
+done:
+	free_eager(f);
+}
+
+static void eager_append(bool lost){
+	eager_case*f=new_eager(true,true);
+	if(!check(f,"allocate APPEND extent fixture"))return;
+	gh_mem_limits limits=eager_limits;
+	limits.append=false;
+	check(prepare_eager(f,&limits)==ENOTSUP&&!f->host.refs&&!f->wire.sends,
+		"reject a fragmented boot parcel before assignment when APPEND is unavailable");
+	if(!check(!prepare_eager(f,&eager_limits),"reserve all 513 boot extents before APPEND"))goto done;
+	f->faults.lose_append=lost;
+	f->faults.deny_append=!lost;
+	unsigned count=0;
+	int result=transfer_eager(f,&count);
+	gh_mem_status status={0};
+	check(result==(lost?ETIMEDOUT:EBUSY)&&!count&&f->faults.appends==1&&!gh_mem_snapshot(f->ledger,&status)&&
+		status.confirmed_regions==512&&status.assigned_extents==513&&status.uncertain_parcels==(unsigned)lost,
+		"APPEND fault retains the handle and exactly the confirmed extent prefix");
+	result=gh_mem_reclaim(&f->ledger,true);
+	if(lost)check(result&&f->ledger&&f->host.refs==1&&!f->faults.restores&&!f->faults.reclaims&&status.refs==517,
+		"lost APPEND preserves all backing and the reservation");
+	else check(!result&&!f->ledger&&!f->host.refs&&f->faults.reclaims==1&&f->faults.restores==513,
+		"definite APPEND refusal permits reclaiming the known boot handle");
+done:
+	free_eager(f);
+}
+
+static void eager_memory(void){
+	eager_success(false);
+	eager_success(true);
+	for(unsigned i=1;i<=4;i++){
+		eager_fault_case(EAGER_ASSIGN,i);
+		eager_fault_case(EAGER_RESTORE,i);
+	}
+	for(unsigned i=1;i<=3;i++){
+		eager_fault_case(EAGER_RECLAIM,i);
+		eager_fault_case(EAGER_RECLAIM_LOST,i);
+		eager_fault_case(EAGER_CREATE,i);
+	}
+	eager_fault_case(EAGER_DUPLICATE,0);
+	eager_append(false);
+	eager_append(true);
 }
 
 static void transport_abi(void){
@@ -1335,6 +1644,7 @@ static int rpc_selftest(void){
 	discovery_codec();
 	semantic_codec();
 	pseudo_parcels();
+	eager_memory();
 	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);
