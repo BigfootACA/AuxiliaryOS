@@ -60,9 +60,15 @@ static bool native_channels_present(const char *path)
 	size_t length;
 	ipcbus_view root, channels;
 	bool found[4] = { false, false, false, false };
-	if (!path || ipcbus_kproperty_get(path, "Channels", buffer,
-					 sizeof(buffer), &length, NULL))
+	int r;
+	if (!path)
 		return false;
+	r = ipcbus_kproperty_get(path, "Channels", buffer, sizeof(buffer),
+				 &length, NULL);
+	if (r) {
+		log_error("native sensor Channels read failed: %s", strerror(r));
+		return false;
+	}
 	root = ipcbus_view_root(buffer, length, NULL);
 	channels = ipcbus_view_get(root, "channels");
 	if (ipcbus_view_type(channels) != IPCBUS_TYPE_ARRAY)
@@ -194,6 +200,8 @@ static void dps310_checks(void)
 	};
 	strlcpy(fixture.client.name, "dps310", sizeof(fixture.client.name));
 	r = i2c_register_client(&fixture.client);
+	if (r || !fixture.client.data)
+		log_error("DPS310 fixture probe failed: %s", strerror(r));
 	check(!r && fixture.client.data, "probe the DPS310 fixture");
 	if (r || !fixture.client.data)
 		goto done;

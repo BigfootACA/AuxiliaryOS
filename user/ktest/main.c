@@ -652,12 +652,14 @@ static void test_dns_resolv_conf_only(void){
 	size_t expected_count;
 	int actual_count;
 	ssize_t length=read_test_path("/etc/resolv.conf",text,sizeof(text));
+	int config_error=errno;
 	bool same=true;
-	check(length>=0,"read the resolver configuration file");
-	if(length<0)return;
+	check(length>=0||config_error==ENOENT,
+		"read the resolver configuration file or use its Linux fallback");
 	check(read_test_path("/proc/net/dns",private_dns,sizeof(private_dns))<0&&
 		errno==ENOENT,"resolver has no private DNS proc view");
-	expected_count=resolver_test_conf_servers(text,expected,ARRAY_SIZE(expected));
+	expected_count=length>=0?
+		resolver_test_conf_servers(text,expected,ARRAY_SIZE(expected)):0;
 	if(!expected_count){
 		struct sockaddr_in*fallback=(struct sockaddr_in*)&expected[0];
 		memzero(fallback,sizeof(*fallback));
