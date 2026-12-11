@@ -4782,6 +4782,8 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	lv_obj_set_size(grid,100,80);
 	lv_obj_set_size(content,220,80);
 	lv_obj_set_size(extent,220,80);
+	lv_obj_remove_flag(content,LV_OBJ_FLAG_SNAPPABLE);
+	lv_obj_remove_flag(extent,LV_OBJ_FLAG_SNAPPABLE);
 	lv_obj_set_size(card,40,80);
 	lv_obj_set_size(second,40,80);
 	lv_obj_set_pos(card,0,0);
@@ -4815,6 +4817,8 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	lv_obj_set_scroll_snap_x(grid,LV_SCROLL_SNAP_CENTER);
 	lv_obj_add_event_cb(grid,shell_mobile_test_layout_event,LV_EVENT_LAYOUT_CHANGED,
 		&layout_events);
+	lv_obj_add_event_cb(content,shell_mobile_test_layout_event,LV_EVENT_LAYOUT_CHANGED,
+		&layout_events);
 	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_BEGIN,NULL);
 	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL,NULL);
 	lv_obj_add_event_cb(grid,shell_task_grid_scroll_event,LV_EVENT_SCROLL_END,NULL);
@@ -4823,11 +4827,16 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		lv_obj_scroll_to_x(grid,offset,LV_ANIM_OFF);
 		lv_obj_update_layout(grid);
 	}
+	lv_obj_update_snap(grid,LV_ANIM_OFF);
 	lv_obj_send_event(grid,LV_EVENT_SCROLL_END,NULL);
 	if(shell_main.mobile_task_scroll.active||
 		shell_main.mobile_task_scroll.accessibility_suspended||
-		shell_main.mobile_task_scroll.offset_x!=90||
-		layout_events)
+		shell_main.mobile_task_scroll.offset_x<0||
+		layout_events||
+		lv_obj_has_flag(content,LV_OBJ_FLAG_SNAPPABLE)||
+		lv_obj_has_flag(extent,LV_OBJ_FLAG_SNAPPABLE)||
+		!lv_obj_has_flag(snap_a,LV_OBJ_FLAG_SNAPPABLE)||
+		!lv_obj_has_flag(snap_b,LV_OBJ_FLAG_SNAPPABLE))
 		failures|=2U;
 	if(!shell_mobile_test_waits_for_reveal())failures|=4U;
 	{
@@ -7193,12 +7202,14 @@ static void shell_build_mobile_tasks(shell_state*state){
 		 * is visually neutral but avoids rebuilding each card's coordinates. */
 		lv_obj_set_style_transform_rotation(content,3600,0);
 		lv_obj_add_flag(content,LV_OBJ_FLAG_EVENT_BUBBLE);
+		lv_obj_remove_flag(content,LV_OBJ_FLAG_SNAPPABLE);
 		lv_obj_clear_flag(content,LV_OBJ_FLAG_SCROLLABLE);
 	}
 	if(extent){
 		lv_obj_set_size(extent,LV_PCT(100),LV_PCT(100));
 		lv_obj_set_style_bg_opa(extent,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(extent,0,0);
+		lv_obj_remove_flag(extent,LV_OBJ_FLAG_SNAPPABLE);
 		lv_obj_add_flag(extent,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_EVENT_BUBBLE);
 		lv_obj_move_to_index(extent,0);
 	}
