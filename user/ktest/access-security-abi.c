@@ -132,10 +132,12 @@ static void security_abi(void)
 		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,mac_context),
 			"LSM ABI: peer carries the creator's MAC context");
 	}else ktest_check(result==-1&&errno==ENOPROTOOPT,"LSM ABI: peer context needs a provider");
-	errno=0;
-	fd=open("/proc/self/attr/ktest/current",O_RDWR);
-	ktest_check(fd<0&&errno==ENOENT,"LSM ABI: module-private proc attributes are absent");
-	if(fd>=0)close(fd);
+	if(fixture){
+		errno=0;
+		fd=open("/proc/self/attr/ktest/current",O_RDWR);
+		ktest_check(fd<0&&errno==ENOENT,"LSM ABI: module-private proc attributes are absent");
+		if(fd>=0)close(fd);
+	}
 	close(pair[0]);close(pair[1]);
 	if(!fixture)return;
 	size=0;

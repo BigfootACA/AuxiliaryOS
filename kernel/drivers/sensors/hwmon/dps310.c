@@ -18,6 +18,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/sensors/hwmon.h>
+#include<kernel/sensors/sensor.h>
 
 #define DPS310_MAX_TRANSFER 18U
 #define DPS310_PRS_BASE 0x00U
@@ -47,6 +48,7 @@ typedef struct dps310_data{
 	i2c_client*client;
 	device dev;
 	hwmon_device hwmon;
+	struct sensor_device sensor;
 	hwmon_channel_info channels[2];
 	int32_t c0,c1,c00,c10,c20,c30,c01,c11,c21;
 	int32_t pressure_raw,temp_raw;
@@ -205,6 +207,41 @@ static int dps310_read(hwmon_device*hwmon,unsigned channel,int64_t*value){
 	return dps310_read_pressure(data,value);
 }
 
+static int dps310_sensor_read(
+	struct sensor_device*sensor,unsigned channel,int64_t*value
+){
+	dps310_data*data=sensor?sensor->private:NULL;
+	int64_t result;
+	int r;
+	if(unlikely(!data||!value||channel>=2U))return EINVAL;
+	if(channel==0){
+		if((r=dps310_read_temperature(data,&result))!=0)return r;
+		if(result>INT64_MAX/1000||result<INT64_MIN/1000)return ERANGE;
+		*value=result*1000;
+		return 0;
+	}
+	if((r=dps310_read_pressure(data,&result))!=0)return r;
+	if(result>INT64_MAX/1000000||result<INT64_MIN/1000000)return ERANGE;
+	*value=result*1000000;
+	return 0;
+}
+
+static const struct sensor_ops dps310_sensor_ops={
+	.read=dps310_sensor_read,
+};
+
+static const struct sensor_channel_spec dps310_sensor_channels[]={{
+	.type=SENSOR_TYPE_TEMPERATURE,
+	.flags=SENSOR_CH_PROCESSED,
+	.scale={1,1},
+	.label="temperature",
+},{
+	.type=SENSOR_TYPE_PRESSURE,
+	.flags=SENSOR_CH_PROCESSED,
+	.scale={1,1},
+	.label="pressure",
+}};
+
 static const hwmon_ops dps310_hwmon_ops={
 	.read=dps310_read,
 };
@@ -245,8 +282,23 @@ static int dps310_probe(i2c_client*client,const i2c_device_id*id){
 		.channel_count=2,
 		.private=data,
 	};
+	data->sensor=(struct sensor_device){
+		.name=data->name,
+		.dev=&data->dev,
+		.ops=&dps310_sensor_ops,
+		.channels=dps310_sensor_channels,
+		.nchannels=ARRAY_SIZE(dps310_sensor_channels),
+		.class=SENSOR_CLASS_ENVIRONMENT,
+		.private=data,
+	};
 	client->data=data;
+	if((r=sensor_device_register(&data->sensor))!=0){
+		client->data=NULL;
+		free(data);
+		return r;
+	}
 	if((r=hwmon_device_register(&data->hwmon))!=0){
+		sensor_device_unregister(&data->sensor);
 		client->data=NULL;
 		free(data);
 		return r;
@@ -261,6 +313,7 @@ static int dps310_remove(i2c_client*client){
 	if(!data)return 0;
 	reset_r=dps310_write_reg(data,DPS310_RESET,DPS310_RESET_MAGIC);
 	if((r=hwmon_device_unregister(&data->hwmon))!=0)return r;
+	sensor_device_unregister(&data->sensor);
 	client->data=NULL;
 	free(data);
 	return reset_r;

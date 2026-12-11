@@ -75,6 +75,7 @@
 #include"access.h"
 
 extern int ktest_service_creds(void);
+static ssize_t read_test_path(const char*path,char*buffer,size_t capacity);
 
 extern char**environ;
 #ifndef CLOCK_MONOTONIC_RAW
@@ -579,6 +580,97 @@ static void test_dns_tcp_fallback(void){
 	if(listener>=0)close(listener);
 	if(udp>=0)close(udp);
 	free(answer);
+}
+
+static bool resolver_test_server_equal(
+	const struct sockaddr_storage*left,const struct sockaddr_storage*right
+){
+	if(!left||!right||left->ss_family!=right->ss_family)return false;
+	if(left->ss_family==AF_INET)
+		return ((const struct sockaddr_in*)left)->sin_addr.s_addr==
+			((const struct sockaddr_in*)right)->sin_addr.s_addr;
+	if(left->ss_family==AF_INET6)
+		return !memcmp(
+			&((const struct sockaddr_in6*)left)->sin6_addr,
+			&((const struct sockaddr_in6*)right)->sin6_addr,
+			sizeof(struct in6_addr)
+		)&&((const struct sockaddr_in6*)left)->sin6_scope_id==
+			((const struct sockaddr_in6*)right)->sin6_scope_id;
+	return false;
+}
+
+static size_t resolver_test_conf_servers(
+	char*text,struct sockaddr_storage*servers,size_t capacity
+){
+	char*save=NULL,*line;
+	size_t count=0;
+	for(line=strtok_r(text,"\n",&save);line;line=strtok_r(NULL,"\n",&save)){
+		char keyword[32],value[INET6_ADDRSTRLEN+IF_NAMESIZE+2];
+		char*scope;
+		struct sockaddr_storage*server;
+		if(sscanf(line,"%31s %63s",
+			keyword,value)!=2||strcmp(keyword,"nameserver")||count>=capacity)
+			continue;
+		server=&servers[count];
+		memzero(server,sizeof(*server));
+		if(strchr(value,':')){
+			struct sockaddr_in6*inet6=(struct sockaddr_in6*)server;
+			inet6->sin6_family=AF_INET6;
+			scope=strchr(value,'%');
+			if(scope)*scope++=0;
+			if(inet_pton(AF_INET6,value,&inet6->sin6_addr)!=1)continue;
+			if(scope){
+				char*end;
+				unsigned long index=strtoul(scope,&end,10);
+				if(*end||index>UINT32_MAX){
+					unsigned resolved=if_nametoindex(scope);
+					if(!resolved)continue;
+					index=resolved;
+				}
+				inet6->sin6_scope_id=(uint32_t)index;
+			}
+		}else{
+			struct sockaddr_in*inet=(struct sockaddr_in*)server;
+			inet->sin_family=AF_INET;
+			if(inet_pton(AF_INET,value,&inet->sin_addr)!=1)continue;
+		}
+		bool duplicate=false;
+		for(size_t index=0;index<count;index++)
+			if(resolver_test_server_equal(&servers[index],server)){
+				duplicate=true;
+				break;
+			}
+		if(duplicate)continue;
+		count++;
+	}
+	return count;
+}
+
+static void test_dns_resolv_conf_only(void){
+	char text[8192],private_dns[8192];
+	struct sockaddr_storage expected[RESOLV_MAX_NAMESERVERS],actual[RESOLV_MAX_NAMESERVERS];
+	size_t expected_count;
+	int actual_count;
+	ssize_t length=read_test_path("/etc/resolv.conf",text,sizeof(text));
+	bool same=true;
+	check(length>=0,"read the resolver configuration file");
+	if(length<0)return;
+	check(read_test_path("/proc/net/dns",private_dns,sizeof(private_dns))<0&&
+		errno==ENOENT,"resolver has no private DNS proc view");
+	expected_count=resolver_test_conf_servers(text,expected,ARRAY_SIZE(expected));
+	if(!expected_count){
+		struct sockaddr_in*fallback=(struct sockaddr_in*)&expected[0];
+		memzero(fallback,sizeof(*fallback));
+		fallback->sin_family=AF_INET;
+		fallback->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+		expected_count=1;
+	}
+	actual_count=resolv_get_nameservers_ex(actual,ARRAY_SIZE(actual));
+	if(actual_count<0||actual_count>(int)ARRAY_SIZE(actual)||
+		(size_t)actual_count!=expected_count)same=false;
+	else for(size_t index=0;index<expected_count;index++)
+		if(!resolver_test_server_equal(&actual[index],&expected[index]))same=false;
+	check(same,"resolver uses only nameservers from /etc/resolv.conf");
 }
 
 static bool test_socket_recv_eof(int fd){
@@ -16633,6 +16725,7 @@ int main(int argc,char**argv){
 		test_packet_loopback_cooked_send();
 		test_inet_transport_loopback();
 		test_dns_tcp_fallback();
+		test_dns_resolv_conf_only();
 	test_inet_socket_option_abi();
 		test_tcp_fin_wait_rebind();
 		test_privileged_ports_and_reuse();
@@ -16697,7 +16790,7 @@ int main(int argc,char**argv){
 			{"security-p0-net",test_security_p0_net},
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
-			{"procfs",test_procfs},
+			{"procfs",test_procfs},{"dns-resolv-conf",test_dns_resolv_conf_only},
 				{"fd",test_fd},{"linux_devices",test_linux_devices},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
@@ -16785,6 +16878,7 @@ int main(int argc,char**argv){
 	check(ktest_x86_bad_signal_frames(),"x86 sigreturn rejects invalid FP, PC, stack and link fields");
 #endif
 	RUN_TEST(test_random_api);
+	RUN_TEST(test_dns_resolv_conf_only);
 	RUN_TEST(test_socket_abi);
 	RUN_TEST(test_socket_netdevice_options);
 	RUN_TEST(test_packet_loopback_cooked_send);
