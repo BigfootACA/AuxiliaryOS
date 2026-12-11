@@ -161,8 +161,9 @@ static size_t block_free_pages(uintn_t block){
  */
 static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,const char*what){
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
-	mm_page_range*host[4]={0};
-	static const unsigned host_page_index[4]={0,2,4,300};
+	enum{HOST_PAGES=5};
+	mm_page_range*host[HOST_PAGES]={0};
+	static const unsigned host_page_index[HOST_PAGES]={0,2,4,200,300};
 	uintn_t block=0,request=0;
 	uint64_t attribute;
 	size_t count;
@@ -171,8 +172,9 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 		log_info("no offered block for the failed adoption case");
 		goto done;
 	}
-	for(unsigned i=0;i<4;i++)host[i]=host_page(block+host_page_index[i]*PAGE_SIZE);
-	if(!check(host[0]&&host[1]&&host[2]&&host[3],"the host takes pages 0, 2, 4 and 300 of the block"))goto done;
+	for(unsigned i=0;i<HOST_PAGES;i++)host[i]=host_page(block+host_page_index[i]*PAGE_SIZE);
+	if(!check(host[0]&&host[1]&&host[2]&&host[3]&&host[4],
+		"the host takes pages 0, 2, 4, 200 and 300 of the block"))goto done;
 	request=block+100*PAGE_SIZE;
 	adopt_probe.probe=NULL;
 	efi_arena_adopt_fail_at=fail_at;
@@ -186,7 +188,8 @@ static void failed_adoption_case(efi_memory_descriptor*map,unsigned fail_at,cons
 	if(adopt_probe.probe&&use!=MM_PHYSICAL_FREE)mm_pinned_unref(adopt_probe.probe);
 	check(allocated,"the allocation succeeds from the request alone");
 	/* The claim was undone: only the request is held, everything else is back with the host. */
-	check(block_free_pages(block)==BLOCK/PAGE_SIZE-4-4,"the undone claim returned every other page exactly once");
+	check(block_free_pages(block)==BLOCK/PAGE_SIZE-4-4,
+		"the undone claim returned every other page exactly once");
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
 done:
 	if(domain){
@@ -194,8 +197,9 @@ done:
 		efi_domain_unref(domain);
 	}
 	/* Only the host's own pages are still out of the allocator. */
-	if(block)check(block_free_pages(block)==BLOCK/PAGE_SIZE-4,"no page of the block outlives its Runtime");
-	for(unsigned i=0;i<4;i++)if(host[i])mm_page_range_unref(host[i]);
+	if(block)check(block_free_pages(block)==BLOCK/PAGE_SIZE-HOST_PAGES,
+		"no page of the block outlives its Runtime");
+	for(unsigned i=0;i<HOST_PAGES;i++)if(host[i])mm_page_range_unref(host[i]);
 }
 
 static void failed_adoption(efi_memory_descriptor*map){
@@ -209,7 +213,7 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	mm_page_range*host=NULL;
 	uintn_t block=0,request=0;
 	uint64_t attribute;
-	size_t count;
+	size_t count,baseline;
 	bool allocated=false;
 	if(!read_map(domain,map,&count)||!offered_block(map,count,3,&block,&attribute)){
 		log_info("no fourth offered block for the bookkeeping failure case");
@@ -217,12 +221,14 @@ static void failed_bookkeeping(efi_domain*domain,efi_memory_descriptor*map){
 	}
 	host=host_page(block+2*PAGE_SIZE);
 	if(!check(host!=NULL,"the host takes a page of the block"))return;
+	baseline=block_free_pages(block);
 	request=block+100*PAGE_SIZE;
 	efi_arena_claim_faults=1;
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
 	efi_arena_claim_faults=0;
 	check(allocated,"the allocation succeeds when a run's bookkeeping cannot be had");
-	check(block_free_pages(block)==BLOCK/PAGE_SIZE-1-4,"the failed claim left nothing taken but the request");
+	check(baseline>=4&&block_free_pages(block)==baseline-4,
+		"the failed claim left nothing taken but the request");
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
 	mm_page_range_unref(host);
 }
