@@ -188,13 +188,14 @@ static void lifetime(mm_struct*mm){
 	fixture f={0},contiguous={0};
 	media_buffers*t=media_buffers_new(&importer,&f);
 	cgroup*owner=cgroup_root_get();
-	int fd=new_fd(false,owner),dup=-1,cfd=new_fd_access(true,owner,FILE_READ);
+	int fd=new_fd(false,owner),dup=-1,cfd=new_fd(true,owner);
+	int rofd=new_fd_access(true,owner,FILE_READ);
 	dma_buf*b=NULL,*c=NULL;
 	dma_buf_attachment*a=NULL;
 	bool pending=true;
 	uint64_t cookie=0;
 	intn_t va=-1;
-	if(!t||fd<0||cfd<0)goto out;
+	if(!t||fd<0||cfd<0||rofd<0)goto out;
 	dup=syscall_dispatch(SYS_dup,fd,0,0,0,0,0);
 	if(dup<0)goto out;
 	fd_close(fd);
@@ -236,9 +237,9 @@ static void lifetime(mm_struct*mm){
 	check(!dma_buf_get(cfd,true,&c)&&!dma_buf_attach(c,&importer,&contiguous,DMA_FROM_DEVICE,&a)&&
 		contiguous.segments==1,"contiguous heap maps a single physical segment");
 	dma_buf*unauthorized=NULL;
-	check(dma_buf_get(cfd,true,&unauthorized)==EACCES&&
+	check(dma_buf_get(rofd,true,&unauthorized)==EACCES&&
 		syscall_dispatch(SYS_mmap,0,PAGE_SIZE,PROT_READ|PROT_WRITE,
-			MAP_SHARED,cfd,0)<0,
+			MAP_SHARED,rofd,0)<0,
 		"read-only heap FD cannot be used as a DMA target or writable mapping");
 	goto cleanup;
 out:
@@ -248,6 +249,7 @@ cleanup:
 	if(fd>=0)fd_close(fd);
 	if(dup>=0)fd_close(dup);
 	if(cfd>=0)fd_close(cfd);
+	if(rofd>=0)fd_close(rofd);
 	dma_buf_detach(a);
 	dma_buf_put(c);
 	dma_buf_put(b);
