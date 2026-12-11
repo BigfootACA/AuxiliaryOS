@@ -657,7 +657,7 @@ static int pci_numa_write(void*context,const void*buffer,size_t size){
 	int64_t value;
 	if(!dev||!buffer||!size)return EINVAL;
 	if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
-	if(sysfs_parse_i64(buffer,size,&value))return EINVAL;
+	if(sysfs_parse_i64_base(buffer,size,0,&value))return EINVAL;
 	if(value<NUMA_NO_NODE||value>=NUMA_MAX_NODES)return EINVAL;
 	if(value!=NUMA_NO_NODE){
 		numa_node_t node;

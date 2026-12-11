@@ -533,7 +533,16 @@ static void test_pci_numa_node(void){
 		fd=open(paths[index],O_RDWR);
 		if(fd>=0)break;
 	}
-	if(fd<0)return;
+	if(fd<0){
+		for(size_t index=0;index<ARRAY_SIZE(paths);index++){
+			int readable=open(paths[index],O_RDONLY);
+			if(readable<0)continue;
+			close(readable);
+			check(false,"PCI numa_node is writable when the Linux path exists");
+			return;
+		}
+		return;
+	}
 	got=read(fd,text,sizeof(text)-1);
 	if(got<=0){
 		check(false,"PCI numa_node reads as a decimal Linux value");
@@ -544,6 +553,10 @@ static void test_pci_numa_node(void){
 	original=(int)strtol(text,NULL,10);
 	snprintf(restore,sizeof(restore),"%d\n",original);
 	check(!strcmp(text,restore),"PCI numa_node reads as a decimal Linux value");
+	check(lseek(fd,0,SEEK_SET)>=0&&write(fd,"+0\n",3)==3&&
+		lseek(fd,0,SEEK_SET)>=0&&read(fd,text,sizeof(text)-1)==2&&
+		!strncmp(text,"0\n",2),
+		"PCI numa_node accepts Linux base-0 stores");
 	check(lseek(fd,0,SEEK_SET)>=0&&write(fd,"-1\n",3)==3&&
 		lseek(fd,0,SEEK_SET)>=0&&read(fd,text,sizeof(text)-1)==3&&
 		!strncmp(text,"-1\n",3),

@@ -124,6 +124,43 @@ int sysfs_parse_i64(const void*buffer,size_t size,int64_t*value){
 	return 0;
 }
 
+int sysfs_parse_i64_base(
+	const void*buffer,size_t size,unsigned base,int64_t*value
+){
+	const uint8_t*text=buffer;
+	uint64_t parsed=0,limit;
+	bool negative=false;
+	if(!buffer||!value||!size||(base&&base<2U)||(base>36U))return EINVAL;
+	if(text[size-1]=='\n')size--;
+	if(!size)return EINVAL;
+	if(text[0]=='-'||text[0]=='+'){
+		negative=text[0]=='-';
+		text++,size--;
+		if(!size)return EINVAL;
+	}
+	if(!base){
+		if(size>=2U&&text[0]=='0'&&(text[1]=='x'||text[1]=='X')){
+			base=16U,text+=2U,size-=2U;
+			if(!size)return EINVAL;
+		}else base=size>1U&&text[0]=='0'?8U:10U;
+	}
+	limit=negative?1ULL<<63:INT64_MAX;
+	for(size_t index=0;index<size;index++){
+		unsigned digit;
+		uint8_t c=text[index];
+		if(c>='0'&&c<='9')digit=c-'0';
+		else if(c>='a'&&c<='z')digit=c-'a'+10U;
+		else if(c>='A'&&c<='Z')digit=c-'A'+10U;
+		else return EINVAL;
+		if(digit>=base||parsed>(limit-digit)/base)return EOVERFLOW;
+		parsed=parsed*base+digit;
+	}
+	if(!negative)*value=(int64_t)parsed;
+	else if(parsed==1ULL<<63)*value=INT64_MIN;
+	else *value=-(int64_t)parsed;
+	return 0;
+}
+
 /* True when @path names a directory that contains @child somewhere below it. */
 static bool sysfs_path_below(const char *path, const char *child)
 {

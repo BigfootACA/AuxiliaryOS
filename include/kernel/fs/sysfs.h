@@ -38,6 +38,9 @@ extern int sysfs_unregister_attributes(
 /* Whole store input: decimal digits plus at most one trailing newline. */
 extern int sysfs_parse_u64(const void*buffer,size_t size,uint64_t*value);
 extern int sysfs_parse_i64(const void*buffer,size_t size,int64_t*value);
+extern int sysfs_parse_i64_base(
+	const void*buffer,size_t size,unsigned base,int64_t*value
+);
 extern int sysfs_init(void);
 
 #endif
