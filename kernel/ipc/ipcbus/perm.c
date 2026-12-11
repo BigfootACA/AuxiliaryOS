@@ -38,7 +38,7 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 		(pub->service[0]&&cred&&(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,pub->service)))))
 		return false;
 	/* Kernel access has no bus credential; only another bus is denied. */
-	if(perm&&perm->peer_bus&&!perm->owner_bus)return false;
+	if(perm&&perm->peer_bus&&!perm->owner_bus&&cred)return false;
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
 	if(perm&&perm->service[0]&&cred&&
 		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service)))return false;
