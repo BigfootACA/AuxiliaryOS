@@ -6832,6 +6832,10 @@ static void test_procfs(void){
 	struct stat self,numeric;
 	char*text=malloc(8192);
 	char target[64],path[64],pid_line[64],tiny,*switches;
+	long long stat_fields[53]={0};
+	char*stat_end,*stat_cursor,*stat_after;
+	unsigned stat_count=0;
+	bool stat_valid=false;
 	ssize_t n;
 	pid_t pid=getpid();
 	int fd;
@@ -6895,6 +6899,26 @@ static void test_procfs(void){
 		strstr(text," (ktest) "),
 		"procfs exports the Linux process stat record"
 	);
+	if(read_test_path("/proc/self/stat",text,8192)>0&&
+		(stat_end=strrchr(text,')'))!=NULL&&stat_end[1]==' '&&
+		stat_end[2]&&stat_end[3]==' '){
+		stat_cursor=stat_end+4;
+		stat_count=3;
+		for(unsigned field=4;field<=52;field++){
+			while(*stat_cursor==' ')stat_cursor++;
+			if(!*stat_cursor||*stat_cursor=='\n')break;
+			errno=0;
+			stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
+			if(errno||stat_after==stat_cursor||
+				(*stat_after&&*stat_after!=' '&&*stat_after!='\n'))break;
+			stat_count=field;
+			stat_cursor=stat_after;
+		}
+		stat_valid=stat_count==52&&stat_fields[20]>0&&
+			stat_fields[22]>=0&&stat_fields[23]>0&&stat_fields[24]>=0;
+	}
+	check(stat_valid,
+		"procfs stat has 52 Linux fields with accounting in the documented positions");
 	errno=0;
 	check(
 		read_test_path("/proc/self/regs",text,8192)<0&&errno==ENOENT,

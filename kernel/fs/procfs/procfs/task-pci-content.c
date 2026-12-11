@@ -6,6 +6,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/fd.h>
 #include<kernel/ns/capable.h>
 
 static int task_mems_text(
@@ -80,6 +81,19 @@ static char task_state_char(task_state state){
 	}
 }
 
+static const char*task_linux_state_text(task_state state){
+	switch(state){
+		case TASK_RUNNING:case TASK_READY:return "running";
+		case TASK_UNINTERRUPT:return "disk sleep";
+		case TASK_SLEEP:return "sleeping";
+		case TASK_STOPPED:return "stopped";
+		case TASK_ZOMBIE:return "zombie";
+		case TASK_DEAD:return "dead";
+		case TASK_NEW:return "idle";
+		default:return "unknown";
+	}
+}
+
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
 	size_t done=0;
@@ -135,8 +149,9 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	for(size_t index=0;index<count;index++){
 		const task_map_record*area=&rows[index];
 		if(!r)r=text_printf(
-			b,"%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu %s\n",
-			(unsigned long long)area->start,(unsigned long long)area->end,
+			b,"%0*llx-%0*llx %c%c%c%c %08llx %02x:%02x %llu %s\n",
+			(int)(sizeof(uintn_t)*2),(unsigned long long)area->start,
+			(int)(sizeof(uintn_t)*2),(unsigned long long)area->end,
 			area->prot&VM_READ?'r':'-',area->prot&VM_WRITE?'w':'-',area->prot&VM_EXEC?'x':'-',
 			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,
 			major(area->dev),minor(area->dev),(unsigned long long)area->ino,area->path
@@ -170,6 +185,21 @@ static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
 	value=(pid_t)task_tgid_nr(t,ns);
 	task_put(t);
 	return value;
+}
+
+static uint64_t task_vsize_bytes(task*t){
+	mm_struct*mm;
+	uintn_t low=0,high=0;
+	if(!t||(mm=task_mm_ref(t))==NULL)return 0;
+	spinlock_lock(&mm->lock);
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		if(!low||area->start<low)low=area->start;
+		if(area->end>high)high=area->end;
+	}
+	spinlock_unlock(&mm->lock);
+	mm_unref(mm);
+	return high>low?(uint64_t)(high-low):0;
 }
 
 static int append_task_name(text_buffer*b,const char*name,bool escape){
@@ -228,7 +258,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 	pid_namespace*mount_ns=n?n->pid_ns:NULL;
 	task*group=NULL,*session=NULL,*t;
 	const char*name;
-	char state;
+	char state,comm[TASK_COMM_LEN];
 	pid_t pid,visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
 	int r=0;
 	if(unlikely(!(t=proc_task_get(n))))RET(ENOENT);
@@ -238,6 +268,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 		RET(ENOENT);
 	}
 	name=info.name;
+	strlcpy(comm,name,sizeof(comm));
 	state=task_state_char(info.state);
 	visible_pid=(pid_t)task_pid_nr(t,mount_ns);
 	visible_tgid=(pid_t)task_tgid_nr(t,mount_ns);
@@ -249,7 +280,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			r=build_task_cmdline(b,t);
 			break;
 		case PROC_PID_COMM:
-			r=text_printf(b,"%s\n",name);
+			r=text_printf(b,"%.*s\n",TASK_COMM_LEN-1,name);
 			break;
 		case PROC_PID_STAT:
 			/*
@@ -260,14 +291,19 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			 */
 			r=text_printf(
 				b,
-				"%d (%s) %c %d %d %d 0 -1 0 0 0 0 0 "
-				"%"FMT_U64" 0 0 0 %d 0 1 0 0 0 "
-				"%"FMT_U64" 0 "
-				"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-				(int)visible_pid,name,state,(int)visible_ppid,
+				"%d (%.*s) %c %d %d %d 0 -1 0 0 0 0 0 "
+				"%"FMT_U64" 0 0 0 %d %d %u 0 "
+				"%"FMT_U64" %"FMT_U64" %"FMT_U64" 0 "
+				"0 0 0 0 0 0 0 0 0 0 0 0 %d %d 0 %u "
+				"0 0 0 0 0 0 0 0 0 0 0\n",
+				(int)visible_pid,TASK_COMM_LEN-1,name,state,(int)visible_ppid,
 				(int)visible_pgid,(int)visible_sid,
-				(unsigned long long)(info.runtime_ms/10U),info.priority,
-				(unsigned long long)info.rss_pages
+				(unsigned long long)(info.runtime_ms/10U),info.priority,info.nice_value,
+				(unsigned)task_thread_count(info.pid),
+				(unsigned long long)(info.start_ns/10000000ULL),
+				(unsigned long long)task_vsize_bytes(t),
+				(unsigned long long)info.rss_pages,
+				info.exit_signal,info.cpu<0?0:info.cpu,info.sched_policy
 			);
 			break;
 		case PROC_PID_STATUS:
@@ -278,21 +314,29 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				mems_list,sizeof(mems_list));
 			if(r)break;
 			r=text_puts(b,"Name:\t");
-			if(!r)r=append_task_name(b,name,true);
+			if(!r)r=append_task_name(b,comm,true);
 			if(!r)r=text_printf(
 				b,"\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
 				"Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
-				"FDSize:\t64\nGroups:",state,
-				task_state_to_str(info.state,"unknown"),(int)visible_tgid,
+				"FDSize:\t%u\nGroups:",state,
+				task_linux_state_text(info.state),(int)visible_tgid,
 				(int)visible_pid,(int)visible_ppid,(unsigned)info.uid,
 				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.euid,
 				(unsigned)info.gid,(unsigned)info.egid,(unsigned)info.sgid,
-				(unsigned)info.egid
+				(unsigned)info.egid,t->files?FD_MAX:0U
 			);
 			for(uint32_t i=0;!r&&i<info.ngroups;i++)
 				r=text_printf(b,"%s%u",i?"\t":"\t",(unsigned)info.groups[i]);
-			if(!r)r=text_printf(b,"\nVmRSS:\t%"FMT_U64" kB\n",
+			if(!r)r=text_printf(b,
+				"\nVmPeak:\t0 kB\nVmSize:\t%"FMT_U64" kB\n"
+				"VmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t0 kB\n"
+				"VmRSS:\t%"FMT_U64" kB\nRssAnon:\t0 kB\n"
+				"RssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t0 kB\n"
+				"VmStk:\t0 kB\nVmExe:\t0 kB\nVmLib:\t0 kB\n"
+				"VmPTE:\t0 kB\nVmPMD:\t0 kB\nVmSwap:\t0 kB\n"
+				"HugetlbPages:\t0 kB\n",
+				(unsigned long long)(task_vsize_bytes(t)/1024U),
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
 			if (!r)
 				r = text_printf(
@@ -323,7 +367,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				r=session?append_ns_chain(b,"NSsid",session,mount_ns,false):
 					text_printf(b,"NSsid:\t0\n");
 			}
-			if(!r)r=text_printf(b,"Threads:\t1\n");
+			if(!r)r=text_printf(b,"Threads:\t%u\n",(unsigned)task_thread_count(info.pid));
 			if(!r)r=text_printf(
 				b,"Mems_allowed:\t%s\nMems_allowed_list:\t%s\n",
 				mems_hex,mems_list);
@@ -365,8 +409,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"boottime",(long long)boottime.sec,
 				(long long)boottime.nsec);
 		}break;
-		case PROC_PID_MOUNTS:r=build_mounts(b,false);break;
-		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;
+		case PROC_PID_MOUNTS:r=build_task_mounts(b,false,t);break;
+		case PROC_PID_MOUNTINFO:r=build_task_mounts(b,true,t);break;
 		default:r=EISDIR;break;
 	}
 	if(group)task_put(group);
