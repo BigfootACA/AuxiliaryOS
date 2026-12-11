@@ -89,10 +89,11 @@ static int sync_file_selftest(void){
 	mm_struct*old_mm=current->mm,*mm=mm_new();
 	fd_table*old_files=current->files,*table=fdtable_new();
 	dma_fence*a=new_fence(),*b=new_fence();
-	file*fa=NULL,*fb=NULL,*merged=NULL;
+	dma_fence*c=NULL,*timeline=NULL;
+	file*fa=NULL,*fb=NULL,*merged=NULL,*ordered=NULL,*older=NULL;
 	const uintn_t user=0x53000000;
 	intn_t result=0;
-	int second=-1,joined=-1,r=ENOMEM;
+	int second=-1,joined=-1,ordered_fd=-1,r=ENOMEM;
 	bool borrowed=false;
 	passed=failed=0;
 	if(!mm||!table||!a||!b)goto out;
@@ -112,6 +113,40 @@ static int sync_file_selftest(void){
 	check(dma_fence_add_callback(a,&callback.cb,count_callback)==EALREADY,"reject duplicate callback");
 	check(dma_fence_remove_callback(a,&callback.cb),"remove callback before close");
 	check(!dma_fence_add_callback(a,&callback.cb,count_callback),"rearm removed callback");
+	timeline=new_fence(),c=new_fence();
+	if(!timeline||!c)goto out;
+	c->context=timeline->context,c->seqno=timeline->seqno+1;
+	dma_fence_signal(c);
+	older=sync_file_create(timeline);
+	file*newer=sync_file_create(c);
+	if(!older||!newer)goto out;
+	ordered_fd=fd_install(newer,0,0);
+	if(ordered_fd<0){file_unref(newer);goto out;}
+	struct sync_merge_data ordered_merge={.fd2=ordered_fd,.fence=-1};
+	mm_copy_to_user(mm,user,&ordered_merge,sizeof(ordered_merge));
+	int ordered_result=file_ioctl(older,SYNC_IOC_MERGE,user,mm,&result);
+	bool ordered_ok=!ordered_result&&!mm_copy_from_user(mm,&ordered_merge,
+		user,sizeof(ordered_merge));
+	check(ordered_ok,
+		"merge keeps an older same-timeline fence");
+	if(ordered_ok&&ordered_merge.fence>=0){
+		ordered=fd_get(ordered_merge.fence);
+		fd_close(ordered_merge.fence);
+	}
+	if(ordered){
+		struct sync_file_info ordered_info={0};
+		mm_copy_to_user(mm,user,&ordered_info,sizeof(ordered_info));
+		check(!file_ioctl(ordered,SYNC_IOC_FILE_INFO,user,mm,&result)&&
+			!mm_copy_from_user(mm,&ordered_info,user,sizeof(ordered_info))&&
+			ordered_info.status==0,"a newer same-timeline signal does not signal early");
+		dma_fence_signal(timeline);
+		mm_copy_to_user(mm,user,&ordered_info,sizeof(ordered_info));
+		check(!file_ioctl(ordered,SYNC_IOC_FILE_INFO,user,mm,&result)&&
+			!mm_copy_from_user(mm,&ordered_info,user,sizeof(ordered_info))&&
+			ordered_info.status==1,"the older same-timeline fence completes the merge");
+	}
+	fd_close(ordered_fd);
+	ordered_fd=-1;
 	second=fd_install(file_ref(fb),0,0);
 	if(second<0){file_unref(fb);goto out;}
 	struct sync_merge_data merge={.name="joined",.fd2=second};
@@ -201,11 +236,13 @@ static int sync_file_selftest(void){
 	if(after>=0)fd_unreserve(after);
 	r=0;
 out:
+	if(ordered_fd>=0)fd_close(ordered_fd);
+	file_unref(ordered),file_unref(older);
 	file_unref(merged),file_unref(fa),file_unref(fb);
 	if(borrowed)current->mm=old_mm,current->files=old_files;
 	if(table)fdtable_unref(table);
 	if(mm)mm_unref(mm);
-	dma_fence_put(a),dma_fence_put(b);
+	dma_fence_put(a),dma_fence_put(b),dma_fence_put(c),dma_fence_put(timeline);
 	if(r){failed++;log_error("FAIL: sync-file fixture: %d",r);}
 	log_info("sync-file self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

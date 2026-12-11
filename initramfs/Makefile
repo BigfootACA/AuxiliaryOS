@@ -173,6 +173,7 @@ ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
 linux-static-sync-file := $(O)/tests/linux-static/sync-file-probe
+linux-static-media-buffers := $(O)/tests/linux-static/media-buffers-probe
 endif
 ifneq ($(tcc-target),)
 include $(TOPDIR)/libs/tinycc/sdk.mk
@@ -387,15 +388,21 @@ $(O)/tests/linux-static/sync-file-probe: $(TOPDIR)/tests/linux-static/sync-file-
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
 
+$(O)/tests/linux-static/media-buffers-probe: $(TOPDIR)/tests/linux-static/media-buffers-probe.c
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
+
 ifneq ($(linux-static-sync-file),)
 ifeq ($(TEST_FIXTURES),1)
 sync-file-root := $(O)/sync-file-initramfs.dir
-$(O)/test-sync-file-initramfs.cpio: $(O)/initramfs.cpio $(linux-static-sync-file) $(TOPDIR)/initramfs/Makefile
+$(O)/test-sync-file-initramfs.cpio: $(O)/initramfs.cpio $(linux-static-sync-file) $(linux-static-media-buffers) $(TOPDIR)/initramfs/Makefile
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@mkdir -p $(sync-file-root)/usr/bin
 	@install -m 0755 $(linux-static-sync-file) $(sync-file-root)/usr/bin/linux-static-sync-file
+	@install -m 0755 $(linux-static-media-buffers) $(sync-file-root)/usr/bin/linux-static-media-buffers
 	@cp $(O)/initramfs.cpio $@.new
-	@(cd $(sync-file-root) && printf '%s\n' usr usr/bin usr/bin/linux-static-sync-file | cpio --create --quiet --format=newc) >> $@.new
+	@(cd $(sync-file-root) && printf '%s\n' usr usr/bin usr/bin/linux-static-sync-file usr/bin/linux-static-media-buffers | cpio --create --quiet --format=newc) >> $@.new
 	@mv $@.new $@
 all: $(O)/test-sync-file-initramfs.cpio
 endif
