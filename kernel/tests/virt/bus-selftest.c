@@ -643,6 +643,7 @@ static int bus_selftest(void){
 		ipcbus_write_map_end(&w);
 		if(check(!ipcbus_writer_finish(&w,&data,&len),"build a Destroy request")){
 			file*wrong[1]={foreign};
+			bool doorbell_foreign_ok=false,doorbell_destroyed_ok=false;
 			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,wrong,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				status==-EACCES,"a capability for another VM is refused");
 					file*own[1]={cap};
@@ -656,7 +657,7 @@ static int bus_selftest(void){
 			ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,1);
 			ipcbus_write_map_end(&w);
 			if(check(!ipcbus_writer_finish(&w,&data,&len),"build a Doorbell request")){
-				check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,wrong,1,
+				doorbell_foreign_ok=check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,wrong,1,
 					reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 					status==-EACCES,"Doorbell rejects a foreign capability");
 			}
@@ -667,10 +668,12 @@ static int bus_selftest(void){
 			ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,1);
 			ipcbus_write_map_end(&w);
 			if(check(!ipcbus_writer_finish(&w,&data,&len),"rebuild a Doorbell request")){
-				check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,own,1,
+				doorbell_destroyed_ok=check(!ipcbus_kconn_call_files(conn,first_path,"Doorbell",data,len,own,1,
 					reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 					status==-ESHUTDOWN,"Doorbell rejects a destroyed VM");
 			}
+			if(doorbell_foreign_ok&&doorbell_destroyed_ok)
+				log_info("Doorbell refusal checks passed: foreign EACCES, destroyed ESHUTDOWN");
 			ipcbus_writer_reset(&w);
 			ipcbus_write_map_begin(&w);
 			ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
