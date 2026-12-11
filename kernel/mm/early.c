@@ -247,6 +247,45 @@ uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align){
 	return base;
 }
 
+/*
+ * After a kexec handover whose unusable pages leave no run big enough:
+ * reserve one stretch of a RAM bank, unusable pages and all, whose usable
+ * runs hold need bytes when each run is used in whole units (a run holds
+ * run/unit of them). It is a single MEM_KERNEL entry however many runs it
+ * spans; its unusable pages are never mapped (mm_mmu_init()) or allocated.
+ * The caller places its data in the stretch's runs (mm_usable_next()).
+ * Highest bank first, to leave low memory to devices that need it.
+ */
+uintn_t mm_early_reserve_stretch(const char*name,size_t need,size_t unit,size_t*span){
+	memory_map item;
+	size_t count=0;
+	if(unlikely(!need||!span))return 0;
+	if(unit<PAGE_SIZE)unit=PAGE_SIZE;
+	unit=round_up(unit,PAGE_SIZE);
+	while(mm_get_phy_map_item(&item,MEM_AVAILABLE,count))count++;
+	for(size_t i=count;i-->0;){
+		if(!mm_get_phy_map_item(&item,MEM_AVAILABLE,i))continue;
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		uintn_t at=item.base,end=round_down(item.base+item.size,PAGE_SIZE),first=0;
+		size_t run,got=0;
+		while((run=mm_usable_next(&at,end))){
+			if(run>=unit){
+				if(!got)first=at;
+				got+=round_down(run,unit);
+			}
+			at+=run;
+			if(got<need)continue;
+			if(mm_add_phy_mem_simple(name,MEM_KERNEL,first,at-first,MEM_FLAG_RW)!=0)break;
+			log_info("reserved a %"FMT_S"-byte stretch at 0x%"FMT_HN" holding %"FMT_S" bytes for %s",
+				(size_t)(at-first),first,got,name);
+			*span=at-first;
+			return first;
+		}
+	}
+	log_error("no RAM bank holds %"FMT_S" bytes for %s in runs of %"FMT_S" bytes",need,name,unit);
+	return 0;
+}
+
 /* As mm_early_reserve_phys(), without the error a caller with a fallback does not want. */
 uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align){
 	size_t i;
