@@ -348,9 +348,10 @@ static int remoteproc_sysfs_register(remoteproc*rproc){
 		.get_size=remoteproc_sysfs_size_name,
 	};
 	sysfs->state=(sysfs_attribute){
-		.path=state_path,.mode=0444,.context=rproc,
+		.path=state_path,.mode=0644,.context=rproc,
 		.read=remoteproc_sysfs_read_state,
 		.get_size=remoteproc_sysfs_size_state,
+		.write=remoteproc_sysfs_write_state,
 	};
 	sysfs->firmware=(sysfs_attribute){
 		.path=firmware_path,.mode=0644,.context=rproc,
