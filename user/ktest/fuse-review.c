@@ -7,6 +7,7 @@
 #include<stdbool.h>
 #include<sys/mount.h>
 #include<sys/wait.h>
+#include<ipcbus.h>
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 #define REVIEW "/tmp/fuse-review"
@@ -16,6 +17,28 @@ static review_counts counts;
 static uint64_t directory_fh[2];
 static int events,gate,policy;
 static bool gated;
+static bool abort_ipcbus_connection(void){
+	static const char prefix[]="/kernel/fs/fuse/";
+	ipcbus_result listing={0},reply={0};
+	int bus=ipcbus_create();
+	bool done=false;
+	if(bus<0)return false;
+	if(ipcbus_list(bus,"/kernel/fs/fuse",&listing)<0)goto out;
+	if(listing.status<0){ipcbus_result_release(bus,&listing);goto out;}
+	for(size_t i=0;i<ipcbus_view_count(listing.value);i++){
+		ipcbus_view row=ipcbus_view_at(listing.value,i);
+		const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		if(!path||strncmp(path,prefix,sizeof(prefix)-1)||!path[sizeof(prefix)-1])continue;
+		if(ipcbus_call_method(bus,path,"Abort",NULL,&reply)>=0&&reply.status>=0)
+			done=true;
+		ipcbus_result_release(bus,&reply);
+		if(done)break;
+	}
+	ipcbus_result_release(bus,&listing);
+out:
+	ipcbus_destroy(bus);
+	return done;
+}
 static void change_gate(void){
 	if(gated)return;
 	gated=true;write(events,"C",1);char c;read(gate,&c,1);
@@ -81,11 +104,7 @@ static review_counts review_stop(review_peer*p){
 	close(p->event);close(p->command);return out;
 }
 static void abort_review(void){
-	char ids[128];int fd=open("/sys/fs/fuse/connections",O_RDONLY);ssize_t n=fd<0?-1:read(fd,ids,sizeof(ids));
-	if(fd>=0)close(fd);
-	fd=open("/sys/fs/fuse/abort",O_WRONLY);
-	if(n>0&&fd>=0){char*end=memchr(ids,'\n',n);if(end)n=end-ids+1;write(fd,ids,n);}
-	if(fd>=0)close(fd);
+	(void)abort_ipcbus_connection();
 }
 static bool joined(pid_t pid){int status=0;return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);}
 static void permission_reentry(void){

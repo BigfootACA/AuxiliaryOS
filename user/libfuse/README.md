@@ -36,9 +36,9 @@ mount privilege.
 
 Supported kernel mount data: `fd`, `rootmode` (octal), `user_id`,
 `group_id`, `allow_other`, `default_permissions`, `max_read`.
-Both `fuse` and `fuse.SUBTYPE` mount types select the client. List local
-connection IDs by reading `/sys/fs/fuse/connections`; root can abort one
-by writing its ID to `/sys/fs/fuse/abort`. Closing the daemon's last
+Both `fuse` and `fuse.SUBTYPE` mount types select the client. FUSE
+connection state and control are exposed by native IPCBus objects under
+`/kernel/fs/fuse/<id>`, including the `Abort` method. Closing the daemon's last
 device description also aborts the connection and wakes all waiters.
 Without `allow_other`, real, effective and saved user and group IDs must
 all match the mount owner. Without `default_permissions`, ordinary opens

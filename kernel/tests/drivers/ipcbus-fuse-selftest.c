@@ -150,10 +150,9 @@ static int fuse_selftest(void){
 	fuse_connection_info info;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
-	file*dev=NULL,*sys=NULL;
-	char path[160],text[512];
+	file*dev=NULL;
+	char path[160];
 	ipcbus_view value;
-	size_t done=0;
 	size_t count;
 	int64_t number;
 	uint32_t max_background=0,threshold=0;
@@ -220,16 +219,6 @@ static int fuse_selftest(void){
 		aborted&&
 		ipcbus_view_bool(ipcbus_view_get(value,"connected"),&connected)&&
 		!connected,"aborted State is visible on the same object");
-	check(!file_open(NULL,&sys,"/sys/fs/fuse/connections",FILE_READ),
-		"open the sysfs connection list");
-	if(sys){
-		check(!file_read(sys,text,sizeof(text)-1,&done)&&done>0,
-			"read the sysfs connection list");
-		text[done]=0;
-		check(strstr(text,path+strlen("/kernel/fs/fuse/"))!=NULL,
-			"sysfs lists the same connection id");
-		file_unref(sys);sys=NULL;
-	}
 	file_unref(dev);dev=NULL;cleanup=0;
 	check(get(path,"Info",&value)==ENOENT,
 		"closing /dev/fuse withdraws the connection object");
@@ -273,7 +262,6 @@ static int fuse_selftest(void){
 		if(owned)file_unref(owned);
 	}
 out:
-	if(sys)file_unref(sys);
 	if(dev)file_unref(dev);
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(conn)ipcbus_kconn_destroy(conn);

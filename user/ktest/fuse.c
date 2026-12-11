@@ -16,6 +16,7 @@
 #include<sys/statfs.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<ipcbus.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern const struct fuse_operations fuse_hello_ops;
@@ -31,6 +32,29 @@ static bool handles[128];
 static bool wrote[128],flushed[128];
 static unsigned next_handle;
 static uint64_t lookups;
+
+static bool abort_ipcbus_connection(void){
+	static const char prefix[]="/kernel/fs/fuse/";
+	ipcbus_result listing={0},reply={0};
+	int bus=ipcbus_create();
+	bool done=false;
+	if(bus<0)return false;
+	if(ipcbus_list(bus,"/kernel/fs/fuse",&listing)<0)goto out;
+	if(listing.status<0){ipcbus_result_release(bus,&listing);goto out;}
+	for(size_t i=0;i<ipcbus_view_count(listing.value);i++){
+		ipcbus_view row=ipcbus_view_at(listing.value,i);
+		const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		if(!path||strncmp(path,prefix,sizeof(prefix)-1)||!path[sizeof(prefix)-1])continue;
+		if(ipcbus_call_method(bus,path,"Abort",NULL,&reply)>=0&&reply.status>=0)
+			done=true;
+		ipcbus_result_release(bus,&reply);
+		if(done)break;
+	}
+	ipcbus_result_release(bus,&listing);
+out:
+	ipcbus_destroy(bus);
+	return done;
+}
 
 static int audit_open(const char*path,struct fuse_file_info*fi){
 	(void)path;
@@ -329,13 +353,7 @@ static void abort_test(bool explicit_abort){
 	close(result[1]);
 	check(reader>0&&event(notify),"observe the daemon receive READ before triggering abort");
 	if(explicit_abort){
-		char ids[128];int conn=open("/sys/fs/fuse/connections",O_RDONLY);
-		ssize_t size=conn>=0?read(conn,ids,sizeof(ids)-1):-1;
-		if(conn>=0)close(conn);
-		int control=open("/sys/fs/fuse/abort",O_WRONLY);
-		if(size>0){ids[size]=0;char*end=strchr(ids,'\n');if(end)size=end-ids+1;}
-		check(control>=0&&size>0&&write(control,ids,size)==size,"the connection abort control wakes pending callers");
-		if(control>=0)close(control);
+		check(abort_ipcbus_connection(),"the IPCBus connection abort method wakes pending callers");
 	}
 	char outcome[16]={0};
 	bool completed=explicit_abort?event_text(result[0],outcome,sizeof(outcome)):false;

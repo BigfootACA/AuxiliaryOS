@@ -8,7 +8,6 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<kernel/fs/devtmpfs.h>
-#include<kernel/fs/sysfs.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/signal.h>
@@ -570,38 +569,6 @@ int fuse_dev_mount(filesystem*fs,fuse_super*super){
 	return r;
 }
 
-static int fuse_connections_read(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
-	char text[1024];
-	size_t used=0;
-	(void)context;
-	spinlock_lock(&connections_lock);
-	for(fuse_connection*c=connections;c&&used+32<sizeof(text);c=c->next)
-		used+=snprintf(text+used,sizeof(text)-used,"%llu\n",(unsigned long long)c->id);
-	spinlock_unlock(&connections_lock);
-	*done=offset<used?MIN(size,used-offset):0;
-	if(*done)memcpy(buffer,text+offset,*done);
-	return 0;
-}
-
-static int fuse_abort_write(void*context,const void*buffer,size_t size){
-	char text[32],*end;
-	unsigned long long id;
-	(void)context;
-	if(!size||size>=sizeof(text))return EINVAL;
-	memcpy(text,buffer,size);text[size]=0;
-	id=strtoull(text,&end,10);
-	if(end==text||(*end&&strcmp(end,"\n")))return EINVAL;
-	return fuse_connection_abort_by_id(id);
-}
-
-static const sysfs_attribute fuse_connections_attr={.path="/fs/fuse/connections",.mode=0444,
-	.read=fuse_connections_read};
-static const sysfs_attribute fuse_abort_attr={.path="/fs/fuse/abort",.mode=0200,
-	.read=fuse_connections_read,.write=fuse_abort_write};
-
 int fuse_dev_init(void){
-	int r=devfs_register("fuse",FILE_CHAR,makedev(10,229),0666,&fuse_dev_ops,NULL);
-	if(r)return r;
-	if((r=sysfs_register_attribute(&fuse_connections_attr)))return r;
-	return sysfs_register_attribute(&fuse_abort_attr);
+	return devfs_register("fuse",FILE_CHAR,makedev(10,229),0666,&fuse_dev_ops,NULL);
 }
