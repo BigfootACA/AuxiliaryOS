@@ -22,6 +22,8 @@ void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
 }
 
 void ipcbus_perm_fini(ipcbus_perm*perm){
+	ipcbus_kpublication_put(perm->publication);
+	perm->publication=NULL;
 	perm_acl_put(perm->acl);
 	perm->acl=NULL;
 	devfs_acl_put(perm->device_acl);
@@ -30,6 +32,11 @@ void ipcbus_perm_fini(ipcbus_perm*perm){
 
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
 	perm_cred subject;
+	ipcbus_kpublication*pub=perm?perm->publication:NULL;
+	if(pub&&(!__atomic_load_n(&pub->open,__ATOMIC_ACQUIRE)||
+		(pub->mm&&cred&&cred->mm!=pub->mm)||
+		(pub->service[0]&&cred&&(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,pub->service)))))
+		return false;
 	/* Kernel access has no bus credential; only another bus is denied. */
 	if(perm&&perm->peer_bus&&!perm->owner_bus)return false;
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
@@ -53,7 +60,6 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 
 bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
 	bool allowed;
-	if(!cred)return true;
 	spinlock_lock(&e->lock);
 	allowed=ipcbus_perm_allows_locked(perm,cred,want);
 	spinlock_unlock(&e->lock);
@@ -72,6 +78,7 @@ const ipcbus_perm*ipcbus_entry_perm_locked(const ipcbus_entry*e){
 void ipcbus_perm_copy(ipcbus_entry*e,const ipcbus_perm*perm,ipcbus_perm*out){
 	spinlock_lock(&e->lock);
 	*out=*perm;
+	ipcbus_kpublication_get(out->publication);
 	perm_acl_get(out->acl);
 	devfs_acl_get(out->device_acl);
 	spinlock_unlock(&e->lock);

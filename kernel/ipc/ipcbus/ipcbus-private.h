@@ -158,6 +158,18 @@ typedef struct ipcbus_sender{
 	uint64_t bus;
 }ipcbus_sender;
 
+struct ipcbus_kpublication{
+	unsigned refs;
+	bool open;
+	char service[64];
+	struct mm_struct*mm;
+	unsigned count;
+	ipcbus_entry*entries[16];
+};
+
+extern ipcbus_kpublication*ipcbus_kpublication_get(ipcbus_kpublication*pub);
+extern void ipcbus_kpublication_add(ipcbus_kpublication*pub,ipcbus_entry*entry);
+
 // who owns a channel, method or property and what others may do, under its entry's lock
 typedef struct ipcbus_perm{
 	uint32_t uid;
@@ -167,6 +179,7 @@ typedef struct ipcbus_perm{
 	// an explicitly delegated read bus, in addition to owner_bus
 	uint64_t peer_bus;
 	char service[64];
+	ipcbus_kpublication*publication;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	uint64_t read_caps;
@@ -956,6 +969,7 @@ extern int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8
  * watchers of names above it are told, in that order behind what they had.
  */
 extern void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up);
+extern void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*perm);
 // a copy of a call or answer about e, whose payload is in kernel memory, for every monitor of it
 extern void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload);
 /*

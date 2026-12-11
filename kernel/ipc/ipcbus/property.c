@@ -179,7 +179,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
+static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kpublication*pub,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
@@ -225,6 +225,7 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	if(conn)ipcbus_sender_current(&prop->owner,conn);
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	prop->perm.owner_bus=owner_bus;
+	prop->perm.publication=ipcbus_kpublication_get(pub);
 	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))||
@@ -315,10 +316,28 @@ static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=property_create_inner(conn,bus,path,name,cookie,flags,mode,owner_bus,value,fn,read,priv,per_caller,out);
+	if(!r)r=property_create_inner(conn,bus,path,name,cookie,flags,mode,owner_bus,NULL,value,fn,read,priv,per_caller,out);
 	else ipcbus_pvalue_put(value);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
+}
+
+int ipcbus_kpublication_property(ipcbus_kpublication*pub,const char*path,const char*name,
+	uint64_t bus,ipcbus_kproperty_read_fn fn,void*priv,ipcbus_kproperty**out){
+	if(!pub||!fn||!out||pub->open||pub->count>=ARRAY_SIZE(pub->entries))return EINVAL;
+	ipcbus_src empty={0};
+	ipcbus_sender kernel={0};
+	ipcbus_pvalue*value;
+	int error=ipcbus_check_names(path,name);
+	if(error)return error;
+	error=ipcbus_pvalue_new(&empty,&kernel,&value);
+	if(error)return error;
+	mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	error=property_create_inner(NULL,NULL,path,name,0,IPCBUS_PROP_READONLY,
+		0444,bus,pub,value,NULL,fn,priv,false,out);
+	if(!error)ipcbus_kpublication_add(pub,(*out)->entry);
+	mutex_unlock(&ipcbus_publication_lock);
+	return error;
 }
 
 int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
@@ -342,7 +361,7 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	if(e->prop==prop){
 		e->prop=NULL;
 		// after every value it had, which is ahead in the same queues
-		ipcbus_entry_changed_locked(e,false);
+		ipcbus_entry_changed_perm_locked(e,false,&prop->perm);
 		old=prop->value;
 		prop->value=NULL;
 	}

@@ -263,18 +263,30 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 }
 
 void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
+	ipcbus_entry_changed_perm_locked(e,up,ipcbus_entry_perm_locked(e));
+}
+
+void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*perm){
 	ipcbus_sub*sub;
-	ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+	if(perm&&perm->publication){
+		for(list*l=e->subs.head;l;l=list_next(l)){
+			sub=container_of(l,ipcbus_sub,enode);
+			if(ipcbus_entry_visible(e,&sub->read_ctx)&&
+			   ipcbus_perm_allows_locked(perm,sub->conn->kernel?NULL:&sub->cred,PERM_READ))
+				sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+		}
+	}else ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
 	spinlock_lock(&ipcbus_prefix_lock);
 	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
-		if(ipcbus_entry_visible(e,&sub->read_ctx))
+		if(ipcbus_entry_visible(e,&sub->read_ctx)&&(!perm||!perm->publication||
+		   ipcbus_perm_allows_locked(perm,sub->conn->kernel?NULL:&sub->cred,PERM_READ)))
 			name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
 static int channel_create(file*bus,const char*path,const char*name,uint32_t mode,
-	uint64_t owner_bus,uint64_t read_caps,ipcbus_channel**out){
+	uint64_t owner_bus,uint64_t read_caps,ipcbus_kpublication*pub,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
 	int r;
@@ -283,6 +295,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
 	ch->perm.owner_bus=owner_bus;
+	ch->perm.publication=ipcbus_kpublication_get(pub);
 	ch->perm.read_caps=read_caps;
 	if(read_caps)ch->perm.read_guard=__atomic_add_fetch(&read_guard_sequence,1,__ATOMIC_RELAXED);
 	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
@@ -320,9 +333,21 @@ int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t 
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=channel_create(bus,path,name,mode,owner_bus,0,out);
+	if(!r)r=channel_create(bus,path,name,mode,owner_bus,0,NULL,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
+}
+
+int ipcbus_kpublication_channel(ipcbus_kpublication*pub,const char*path,const char*name,
+	uint64_t bus,ipcbus_kchannel**out){
+	if(!pub||!out||pub->open||pub->count>=ARRAY_SIZE(pub->entries))return EINVAL;
+	int error=ipcbus_check_names(path,name);
+	if(error)return error;
+	mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	error=channel_create(NULL,path,name,0444,bus,0,pub,out);
+	if(!error)ipcbus_kpublication_add(pub,(*out)->entry);
+	mutex_unlock(&ipcbus_publication_lock);
+	return error;
 }
 
 int ipcbus_channel_create_cap(const char*path,const char*name,uint32_t mode,unsigned cap,ipcbus_channel**out){
@@ -330,7 +355,7 @@ int ipcbus_channel_create_cap(const char*path,const char*name,uint32_t mode,unsi
 	*out=NULL;
 	if(cap>NS_CAP_LAST)return EINVAL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
-	r=channel_create(NULL,path,name,mode,0,UINT64_C(1)<<cap,out);
+	r=channel_create(NULL,path,name,mode,0,UINT64_C(1)<<cap,NULL,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
@@ -350,7 +375,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	spinlock_lock(&e->lock);
 	if(e->ch==ch){
 		e->ch=NULL;
-		ipcbus_entry_changed_locked(e,false);
+		ipcbus_entry_changed_perm_locked(e,false,&ch->perm);
 	}
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
@@ -553,6 +578,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	spinlock_lock(&e->lock);
 	// watching a method only says whether it is there, which anyone may see
 	if((e->prop&&e->prop->scoped)||
+		(kind==IPCBUS_KIND_METHOD&&e->m&&e->m->perm.publication&&!sub_may_read(sub,&e->m->perm,&cred))||
 		(kind!=IPCBUS_KIND_METHOD&&!sub_may_read(sub,ipcbus_entry_perm_locked(e),&cred))){
 		spinlock_unlock(&e->lock);
 		if(watch)mutex_unlock(&e->wlock);

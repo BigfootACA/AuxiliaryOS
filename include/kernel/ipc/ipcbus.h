@@ -67,6 +67,14 @@ typedef struct ipcbus_sub ipcbus_ksub;
 typedef struct ipcbus_kcall ipcbus_kcall;
 typedef struct ipcbus_property ipcbus_kproperty;
 typedef struct ipcbus_kwatch ipcbus_kwatch;
+typedef struct ipcbus_kpublication ipcbus_kpublication;
+struct mm_struct;
+
+/* Group names behind one visibility point; service may be NULL. */
+extern ipcbus_kpublication*ipcbus_kpublication_new(const char*service,struct mm_struct*mm);
+extern void ipcbus_kpublication_put(ipcbus_kpublication*pub);
+extern void ipcbus_kpublication_open(ipcbus_kpublication*pub);
+extern int ipcbus_kpublication_reply(ipcbus_kpublication*pub,ipcbus_kcall*call);
 
 /*
  * A kernel method's handler. Its return value is the status the caller
@@ -92,6 +100,12 @@ typedef struct ipcbus_kread{
 	task_ptrace_creds ptrace;
 }ipcbus_kread;
 typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,const ipcbus_kread*read,void*priv);
+extern int ipcbus_kpublication_method(ipcbus_kpublication*pub,const char*path,const char*name,
+	uint64_t bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+extern int ipcbus_kpublication_property(ipcbus_kpublication*pub,const char*path,const char*name,
+	uint64_t bus,ipcbus_kproperty_read_fn fn,void*priv,ipcbus_kproperty**out);
+extern int ipcbus_kpublication_channel(ipcbus_kpublication*pub,const char*path,const char*name,
+	uint64_t bus,ipcbus_kchannel**out);
 
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);

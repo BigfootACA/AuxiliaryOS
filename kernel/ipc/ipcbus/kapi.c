@@ -9,6 +9,63 @@
 #include"ipcbus-private.h"
 #include<kernel/task/handoff.h>
 
+ipcbus_kpublication*ipcbus_kpublication_new(const char*service,mm_struct*mm){
+	ipcbus_kpublication*pub=zalloc(sizeof(*pub));
+	if(!pub)return NULL;
+	pub->refs=1;
+	if(mm)pub->mm=mm_ref(mm);
+	if(service)strlcpy(pub->service,service,sizeof(pub->service));
+	return pub;
+}
+
+ipcbus_kpublication*ipcbus_kpublication_get(ipcbus_kpublication*pub){
+	if(pub)__atomic_add_fetch(&pub->refs,1,__ATOMIC_RELAXED);
+	return pub;
+}
+
+void ipcbus_kpublication_put(ipcbus_kpublication*pub){
+	if(!pub||__atomic_sub_fetch(&pub->refs,1,__ATOMIC_ACQ_REL))return;
+	while(pub->count)ipcbus_entry_put(pub->entries[--pub->count]);
+	if(pub->mm)mm_unref(pub->mm);
+	free(pub);
+}
+
+void ipcbus_kpublication_add(ipcbus_kpublication*pub,ipcbus_entry*entry){
+	pub->entries[pub->count++]=ipcbus_entry_ref(entry);
+}
+
+static void publication_announce(ipcbus_kpublication*pub){
+	for(unsigned i=0;i<pub->count;i++){
+		ipcbus_entry*e=pub->entries[i];
+		spinlock_lock(&e->lock);
+		const ipcbus_perm*perm=ipcbus_entry_perm_locked(e);
+		if(perm&&perm->publication==pub)ipcbus_entry_changed_perm_locked(e,true,perm);
+		spinlock_unlock(&e->lock);
+		ipcbus_entry_put(e);
+	}
+	pub->count=0;
+}
+
+void ipcbus_kpublication_open(ipcbus_kpublication*pub){
+	__atomic_store_n(&pub->open,true,__ATOMIC_RELEASE);
+	publication_announce(pub);
+}
+
+int ipcbus_kpublication_reply(ipcbus_kpublication*pub,ipcbus_kcall*call){
+	ipcbus_conn*conn=call->caller;
+	if(!conn||call->stage!=IPCBUS_REPLY_STAGED)return EINVAL;
+	spinlock_lock(&conn->lock);
+	int error=ipcbus_kcall_cancelled(call)?ECONNRESET:0;
+	if(!error)__atomic_store_n(&pub->open,true,__ATOMIC_RELEASE);
+	spinlock_unlock(&conn->lock);
+	if(!error){
+		call->fd_flags|=IPCBUS_CLOEXEC;
+		ipcbus_kcall_reply_commit(call);
+		publication_announce(pub);
+	}
+	return error;
+}
+
 int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out){
 	return ipcbus_kchannel_create_mode(path,name,0444,out);
 }

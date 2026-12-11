@@ -52,6 +52,7 @@ typedef struct perm_cred{
 	uint64_t caps;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
+	const struct mm_struct*mm;
 	uint8_t role;
 	char unit[64];
 	char role_unit[64];
