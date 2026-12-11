@@ -280,13 +280,6 @@ static int close_session(ipcbus_kconn*conn,const char*path,uint64_t instance){
 	return r;
 }
 
-static bool file_exists(const char*path){
-	file*opened=NULL;
-	if(file_open(NULL,&opened,path,FILE_READ))return false;
-	file_unref(opened);
-	return true;
-}
-
 static bool bus_descriptor_matches(const uint8_t*descriptor,size_t length){
 	file*directory=NULL;
 	bool found=false;
