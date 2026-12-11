@@ -297,10 +297,13 @@ static bool mm_fdt_firmware_memory(void){
 void mm_scan_memory_fdt(void){
 	if(unlikely(!fdt_address))return;
 	if(unlikely(fdt_check_header(fdt_address)!=0))return;
+	/*
+	 * Adopted before the firmware source was chosen (kernel_check_fdt()),
+	 * where a bad one only made every page unusable: the boot can say why now.
+	 */
+	mm_unusable_init(true);
 	if(!mm_fdt_firmware_memory())mm_fdt_add_avail_mem(fdt_address);
 	mm_fdt_add_reserved_mem(fdt_address);
-	/* before the first early reservation takes from the banks */
-	mm_unusable_init();
 }
 
 /*

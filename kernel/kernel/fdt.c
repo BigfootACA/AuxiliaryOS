@@ -23,6 +23,7 @@
 #include<kernel/core/boot-info.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/fault.h>
+#include<kernel/mm/unusable.h>
 
 void kernel_fdt_import_cmdline(fdt tree){
 	int chosen,len;
@@ -111,6 +112,8 @@ void kernel_check_fdt(void){
 		}
 	}
 	kernel_fdt_import_cmdline(fdt_virt_address);
+	/* before the firmware source is chosen: that reads ACPI tables out of RAM */
+	mm_unusable_init(false);
 	PANIC_IF(boot_info_select()!=0,"select firmware source failed");
 	boot_info_publish();
 }

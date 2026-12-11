@@ -95,6 +95,9 @@ static void handoff_cases(void){
 	check(!fdt_delprop(tree,chosen,"linux,uefi-system-table")&&
 		!fdt_setprop_u64(tree,chosen,"linux,uefi-mmap-start",0)&&!qcom_boot_native_handoff(tree),
 		"partial EFI handoff cannot fall back to native metadata");
+	check(!fdt_delprop(tree,chosen,"linux,uefi-mmap-start")&&qcom_boot_native_handoff(tree)&&
+		!fdt_setprop_empty(tree,chosen,"auxiliaryos,kexec-handover")&&!qcom_boot_native_handoff(tree),
+		"a kexec handover never reads the firmware's boot-time DRAM tables");
 }
 
 static int qcom_boot_memory_selftest(void){

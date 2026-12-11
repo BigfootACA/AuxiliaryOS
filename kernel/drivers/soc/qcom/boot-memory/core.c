@@ -11,6 +11,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/mm/boot-memory.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/firmware/efi-rt.h>
 
 #define BOOT_COOKIE_OFFSET 0x2a000U
@@ -45,6 +46,9 @@ static int boot_map(boot_mapping*map,uint64_t base,uint64_t size,bool mmio){
 
 static bool boot_dram_range(uint64_t base,uint64_t size){
 	if(!size||size>UINT64_MAX-base)return false;
+	/* never read a page the old system kept */
+	if(base>UINTN_MAX||size>UINTN_MAX-base||mm_range_has_unusable(round_down(base,PAGE_SIZE),
+		round_up(base+size,PAGE_SIZE)-round_down(base,PAGE_SIZE)))return false;
 	uint64_t end=base+size;
 	for(uint64_t at=base;at<end;){
 		uint64_t next=at,low,length;

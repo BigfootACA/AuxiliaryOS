@@ -11,6 +11,7 @@
 #include<kernel/core/boot-info.h>
 #include<kernel/firmware/acpi.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
 
 struct boot_info boot_info={
 	.size=sizeof(struct boot_info),
@@ -60,6 +61,12 @@ static int acpi_read(void*context,uint64_t address,void*buffer,size_t size){
 	(void)context;
 	if(!address||!size||size>1024U*1024U||address>UINT64_MAX-size)return EOVERFLOW;
 	uintn_t mapping;
+	/* a kexec handover's old system may still own the page */
+	if(address<=UINTN_MAX-size&&mm_range_has_unusable(round_down((uintn_t)address,PAGE_SIZE),
+		round_up((uintn_t)address+size,PAGE_SIZE)-round_down((uintn_t)address,PAGE_SIZE))){
+		log_warn("ACPI table at 0x%"FMT_H64" lies in memory the old system keeps; not read",address);
+		return EACCES;
+	}
 	/*
 	 * Source selection runs before mm_init() and needs an early mapping.
 	 * Later callers (self tests) must use the existing linear map instead:

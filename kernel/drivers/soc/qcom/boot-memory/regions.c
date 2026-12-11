@@ -5,10 +5,13 @@
 #include<ctype.h>
 #include<efi/efi_spec.h>
 #include<libfdt.h>
+#include<kernel/mm/unusable.h>
 
 bool qcom_boot_native_handoff(const void*tree){
 	if(!tree||fdt_check_header(tree))return false;
 	int chosen=fdt_path_offset(tree,"/chosen");
+	/* after a kexec handover the firmware's boot tables describe a past boot */
+	if(chosen>=0&&fdt_getprop(tree,chosen,MM_KEXEC_HANDOVER_PROP,NULL))return false;
 	return chosen<0||(!fdt_getprop(tree,chosen,"linux,uefi-system-table",NULL)&&
 		!fdt_getprop(tree,chosen,"linux,uefi-mmap-start",NULL));
 }

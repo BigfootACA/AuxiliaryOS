@@ -92,7 +92,10 @@ static void unusable_adopt(const uint8_t*bytes){
 	unusable_marked*=PAGE_SIZE;
 }
 
-void mm_unusable_init(void){
+/* A handover whose bitmap cannot be used, before the boot may say so: every page counts as unusable. */
+static bool unusable_refused;
+
+void mm_unusable_init(bool fatal){
 	const void*data;
 	bool handover;
 	int chosen,len=0,r;
@@ -105,13 +108,19 @@ void mm_unusable_init(void){
 	r=data&&len>0?mm_unusable_check(data,(size_t)len):ENOENT;
 	if(r){
 		/* without the marker an unreadable bitmap is only reported, and /memory is used as it is */
+		if(handover&&!fatal){
+			unusable_refused=true;
+			return;
+		}
 		if(handover)PANIC_IF(true,"kexec handover without a usable unusable-memory bitmap (%s): refusing to use the old system's memory",
 			r==EPROTONOSUPPORT?"unknown version or granule":r==EBADMSG?"checksum mismatch":strerror(r));
 		log_warn("unusable-memory bitmap ignored: %s",strerror(r));
 		return;
 	}
+	bool again=unusable_bits!=NULL;
 	unusable_adopt(data);
-	log_info("unusable-memory bitmap: %u ranges, %llu MiB the old system keeps",
+	/* again: the tree was mapped anew since; only the pointers change */
+	if(!again)log_info("unusable-memory bitmap: %u ranges, %llu MiB the old system keeps",
 		unusable_count,(unsigned long long)(unusable_marked>>20));
 }
 
@@ -191,6 +200,7 @@ size_t mm_usable_next(uintn_t*base,uintn_t end){
 
 bool mm_range_has_unusable(uintn_t base,size_t len){
 	uintn_t at=base;
+	if(unusable_refused)return len!=0;
 	if(!unusable_bits||!len)return false;
 	if(len>UINTN_MAX-base)return true;
 	return mm_usable_next(&at,base+len)<len||at!=round_up(base,PAGE_SIZE);

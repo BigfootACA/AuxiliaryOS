@@ -42,8 +42,12 @@
  */
 extern int mm_unusable_check(const void*data,size_t len);
 
-/* Read the tree's bitmap, before any early reservation. Panics per the marker rule. */
-extern void mm_unusable_init(void);
+/*
+ * Read the tree's bitmap: before the firmware source is chosen, and again
+ * once the boot can report (fatal). A handover with no usable bitmap makes
+ * every page unusable at first, and panics on the fatal call.
+ */
+extern void mm_unusable_init(bool fatal);
 
 /* Whether a bitmap is in force: false on every boot that is not a kexec handover. */
 extern bool mm_unusable_active(void);
