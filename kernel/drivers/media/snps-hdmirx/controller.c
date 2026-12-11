@@ -383,6 +383,7 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	if(!rx->ready||rx->removing)r=ENODEV;
 	else if(!rx->power_present||!rx->plugged)r=ENOLINK;
 	else if(!rx->signal_locked)r=ENOLCK;
+	else if(rx->dma_error_latched)r=EIO;
 	else if(rx->streaming)r=EALREADY;
 	else r=0;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
@@ -422,7 +423,6 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,media_session*owner){
 	rx->streaming=true;
 	rx->stream_ever_started=true;
 	rx->stream_owner=owner;
-	rx->dma_error_latched=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,HDMIRX_DMA_EN);
 	spinlock_unlock_irqrestore(&rx->dma_lock,flags);

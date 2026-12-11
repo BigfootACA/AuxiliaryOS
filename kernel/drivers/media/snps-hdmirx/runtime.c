@@ -1,6 +1,28 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include"snps-hdmirx.h"
 
+#ifdef CONFIG_SELFTEST
+static void(*hdmirx_state_lock_test_hook)(snps_hdmirx*,void*);
+static void*hdmirx_state_lock_test_data;
+void hdmirx_state_lock_test_set_hook(void(*hook)(snps_hdmirx*,void*),
+	void*data){
+	hdmirx_state_lock_test_hook=hook;
+	hdmirx_state_lock_test_data=data;
+}
+void hdmirx_state_lock_test_probe(snps_hdmirx*rx){
+	if(hdmirx_state_lock_test_hook)
+		hdmirx_state_lock_test_hook(rx,hdmirx_state_lock_test_data);
+}
+#else
+void hdmirx_state_lock_test_probe(snps_hdmirx*rx){(void)rx;}
+#endif
+
+#ifdef CONFIG_SELFTEST
+void hdmirx_worker_test_notify(snps_hdmirx*rx,bool connected){
+	hdmirx_media_signal_change(rx,connected);
+}
+#endif
+
 static int hdmirx_debounce_power(snps_hdmirx*rx,bool*present){
 	unsigned asserted=0;
 	int value;

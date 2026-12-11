@@ -291,7 +291,12 @@ static int configure_race_worker(void*argument){
 
 static int signal_once_worker(void*argument){
 	hdmirx_race_context*context=argument;
-	hdmirx_media_signal_change(context->rx,true);
+	mmio_write32(context->rx->regs+MAINUNIT_0_INT_MASK_N,
+		TMDSQPCLK_OFF_CHG);
+	mmio_write32(context->rx->regs+MAINUNIT_0_INT_STATUS,
+		TMDSQPCLK_OFF_CHG);
+	(void)hdmirx_hdmi_irq(0,context->rx);
+	hdmirx_worker_test_notify(context->rx,true);
 	return 0;
 }
 
@@ -370,18 +375,6 @@ static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
 	hdmirx_media_signal_test_set_hook(NULL,NULL);
 }
 
-static void test_dma_error_event(hdmirx_test_fixture*f,media_session*session){
-	f->rx.dma_error_latched=true;
-	hdmirx_media_signal_change(&f->rx,true);
-	aux_media_cqe error={0},duplicate={0};
-	check(wait_cqe(session,&error)&&error.flags==AUX_CQE_EVENT&&
-		AUX_MEDIA_EVENT_CODE(error.pts_or_event)==AUX_MEDIA_EVENT_ERROR,
-		"publish one media error event for a DMA failure");
-	hdmirx_media_signal_change(&f->rx,true);
-	check(!pop_cqe(session,&duplicate),
-		"do not duplicate the media error event for one DMA failure");
-}
-
 static void test_media_session(void){
 	hdmirx_test_fixture f;
 	media_session*session=NULL;
@@ -423,9 +416,49 @@ static void test_media_session(void){
 		check(pop_cqe(session,&unplug)&&unplug.flags==AUX_CQE_EVENT&&
 			AUX_MEDIA_EVENT_CODE(unplug.pts_or_event)==AUX_MEDIA_EVENT_SOURCE_CHANGE,
 			"publish a source change when the input is unplugged");
-		test_dma_error_event(&f,session);
 		test_close_signal_race(&f,session);
 	}
+	if(slot)file_unref(slot);
+	if(ring)file_unref(ring);
+	if(mm)mm_unref(mm);
+	fixture_free(&f);
+}
+
+static void test_dma_error_submit(void){
+	hdmirx_test_fixture f;
+	media_session*session=NULL;
+	file*ring=NULL,*slot=NULL;
+	mm_struct*mm=NULL;
+	if(!fixture_init(&f)||!open_media_session(&f,&session,&ring,&mm,&slot)){
+		check(false,"allocate a DMA-error media session");
+		fixture_free(&f);
+		return;
+	}
+	check(configure_media_session(&f,session,ring,mm,slot),
+		"configure the DMA-error media session");
+	f.rx.dma_error_latched=true;
+	f.rx.stream_owner=NULL;
+	f.rx.streaming=false;
+	f.rx.completed_valid=false;
+	aux_media_sqe sqe={.opcode=AUX_MEDIA_OP_CAPTURE,.nr_slots=1,
+		.user_data=0x5101,.generation=session->generation,.slots={64}};
+	check(!ring_doorbell(session,ring,mm,0x56000000,&sqe),
+		"submit capture work after a DMA error latch");
+	aux_media_cqe error={0},completion={0},duplicate={0};
+	check(wait_cqe(session,&error)&&error.flags==AUX_CQE_EVENT&&
+		AUX_MEDIA_EVENT_CODE(error.pts_or_event)==AUX_MEDIA_EVENT_ERROR,
+		"submit-side DMA failure emits one media error event");
+	check(wait_cqe(session,&completion)&&completion.user_data==0x5101&&
+		completion.result==-EIO,
+		"submit-side DMA failure completes the capture job with EIO");
+	hdmirx_media_signal_change(&f.rx,true);
+	check(!pop_cqe(session,&duplicate),
+		"worker-side DMA observation does not duplicate the submit error");
+	static uint8_t reply[64];
+	size_t reply_len=0;
+	int32_t status=0;
+	(void)ipcbus_kconn_call(NULL,session->path,"Close",NULL,0,reply,
+		sizeof(reply),&reply_len,&status,0);
 	if(slot)file_unref(slot);
 	if(ring)file_unref(ring);
 	if(mm)mm_unref(mm);
@@ -482,6 +515,7 @@ static void test_state_lock_irqsafe(void){
 static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_media_session();
+	test_dma_error_submit();
 	log_info("HDMI RX media: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

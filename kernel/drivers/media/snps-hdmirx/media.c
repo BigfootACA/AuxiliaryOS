@@ -149,6 +149,9 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	rx->media_state=state;
 	state->closing=false;
 	state->dma_error_reported=false;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	rx->dma_error_latched=false;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	mutex_unlock(&rx->control_lock);
 	(void)depth;
 	(void)interlaced;
@@ -196,7 +199,19 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 		}
 	}else r=0;
 	mutex_unlock(&rx->control_lock);
-	if(r)return r;
+	if(r){
+		if(r==EIO){
+			bool report=false;
+			mutex_lock_uninterruptible(&rx->control_lock);
+			if(!state->dma_error_reported){
+				state->dma_error_reported=true;
+				report=true;
+			}
+			mutex_unlock(&rx->control_lock);
+			if(report)media_session_fail(session,EIO);
+		}
+		return r;
+	}
 	sequence=state->sequence;
 	for(;;){
 		if(media_session_closing(session))return ECANCELED;
