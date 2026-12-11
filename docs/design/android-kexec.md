@@ -261,13 +261,21 @@ found at the jump:
   System RAM. A page is usable when it is free in the buddy allocator, slab,
   a page table, vmalloc, a file page-cache folio whose reference count is
   only its cache, mappings and private data, an anonymous folio whose
-  reference count is only its mappings (and the swap cache), or a shmem
-  (tmpfs, memfd) folio held only by its cache and mappings: a display
-  Android leaves running fetches from buffers it pinned, and those
-  references keep such a folio out. A pinned folio (a VMM's guest
-  memory, a device import, a GEM object's pages) carries extra references
-  and stays unusable, as do pages lent to another VM (allocated, not free),
-  reserved pages and any CMA or isolated pageblock.
+  reference count is only its mappings (and the swap cache), or a clean
+  shmem (tmpfs, memfd) folio held only by its cache and mappings: a
+  display Android leaves running fetches from buffers it pinned, and
+  those references keep such a folio out. No folio under writeback
+  qualifies (an I/O may still read it), nor a shmem one in the swap cache.
+  A dirty shmem folio does: tmpfs has no backing store, so nearly all are
+  dirty, and with the other CPUs down and IRQs off no writeback can start
+  (rejecting them kept 370 MiB more back after fragmentation). A pinned
+  folio (a VMM's guest memory, a device import, a GEM object's pages)
+  carries extra references and stays unusable, as do pages lent to
+  another VM (allocated, not free) and any isolated pageblock. Of the
+  reserved pages only the old kernel's image and the memory behind its
+  struct page array (found by walking its page tables) are handed over:
+  `PageReserved` proves neither owner nor that no device reaches a page.
+  The decisions live in `auxkexec-classify.h`, which the host test builds.
 - The destinations are claimed by the module and marked usable; the jump
   fails if one lies outside the bitmap's ranges. Everything else starts
   unusable, so a page of unknown state is never handed over.

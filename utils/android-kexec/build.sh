@@ -10,7 +10,7 @@ top=$(cd "$here/../.." && pwd)
 out=${1:?output dir}
 : "${KDIR:?KDIR: the android15-6.6 source}" "${KOUT:?KOUT: its prepared out dir}" "${KRELEASE:?KRELEASE: the device uname -r}"
 mkdir -p "$out/mod"
-cp "$here/auxkexec.c" "$here/auxkexec.h" "$here/auxkexec-tramp.S" "$here/Kbuild" "$out/mod/"
+cp "$here/auxkexec.c" "$here/auxkexec.h" "$here/auxkexec-classify.h" "$here/auxkexec-tramp.S" "$here/Kbuild" "$out/mod/"
 make -C "$KDIR" O="$KOUT" ARCH=arm64 LLVM=1 KERNELRELEASE="$KRELEASE" \
 	KBUILD_MODPOST_WARN=1 M="$out/mod" modules
 cp "$out/mod/auxkexec-mod.ko" "$out/"

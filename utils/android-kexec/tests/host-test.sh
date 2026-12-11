@@ -119,6 +119,20 @@ image good 0 0x400000 0x2 0
 tree base ""
 
 # the handheld-like plan, BSS past the file included in the Image's destination
+# the scan's page decisions, built for the host
+classify=$work/classify-test
+if cc -O2 -Wall -I"$here" -o "$classify" "$here/tests/classify-test.c"; then
+	while IFS= read -r line; do
+		case "$line" in
+		PASS:*) echo "$line"; pass=$((pass + 1));;
+		*) echo "$line"; fail=$((fail + 1));;
+		esac
+	done < <("$classify")
+else
+	echo "FAIL: build the page decision checks"
+	fail=$((fail + 1))
+fi
+
 check "plans the handheld-like layout" run base good -a 0xa8200000
 check "Image destination covers image_size" has "Image     [0xa8200000, 0xa8600000)"
 check "initramfs and tree sit in the bootloader's reserved block" \

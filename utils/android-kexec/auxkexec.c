@@ -46,10 +46,12 @@
 #include <asm/daifflags.h>
 #include <asm/memory.h>
 #include <asm/pgtable-hwdef.h>
+#include <linux/pgtable.h>
 #include <asm/sections.h>
 #include <asm/sysreg.h>
 #include <asm/tlbflush.h>
 #include "auxkexec.h"
+#include "auxkexec-classify.h"
 
 /* Not exported by GKI; ksud resolves them through kallsyms. */
 extern void migrate_to_reboot_cpu(void);
@@ -109,6 +111,8 @@ static bool full_mem_live_full;
 static unsigned long *full_mem_vm_bits;
 static unsigned long full_mem_vm_npfn;
 static unsigned long *full_mem_vm_alloc(unsigned long *npfn);
+/* the same, for the pages behind the struct page array (full_mem_own_mark()) */
+static unsigned long *full_mem_own_bits;
 /*
  * The hotplug bitmap: a bit for every usable page, by System RAM range; the
  * pages the /memory reg keeps are cleared before it is written over its
@@ -221,6 +225,8 @@ static void free_all(void)
 	full_mem_bitmap = NULL;
 	kvfree(full_mem_vm_bits);
 	full_mem_vm_bits = NULL;
+	kvfree(full_mem_own_bits);
+	full_mem_own_bits = NULL;
 	full_mem_vm_npfn = 0;
 	full_mem = false;
 	full_mem_bitmap_reg = 0;
@@ -852,9 +858,9 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 				r = -EINVAL;
 			else if (!(full_mem_bitmap = kvzalloc(full_mem_bitmap_len, GFP_KERNEL)))
 				r = -ENOMEM;
-			/* without it vmalloc pages only stay out of the map */
-			else
-				full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
+			/* without them vmalloc and memmap pages only stay out of the map */
+			else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
+				full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
 		}
 		if (!r) {
 			find_boot_blocks();
@@ -1086,6 +1092,83 @@ static bool full_mem_vm_core(unsigned long caller)
 	return full_mem_vm_listed(name);
 }
 
+/*
+ * The physical page behind a kernel virtual address, by walking the kernel's
+ * tables: the struct page array lives in vmemmap, which no __pa() covers.
+ * *len is how far the leaf goes on from va.
+ */
+static bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len)
+{
+	pgd_t *pgd = pgd_offset_k(va);
+	p4d_t *p4d;
+	pud_t *pud;
+	pmd_t *pmd;
+	pte_t *pte;
+
+	if (pgd_none(READ_ONCE(*pgd)))
+		return false;
+	p4d = p4d_offset(pgd, va);
+	if (p4d_none(READ_ONCE(*p4d)))
+		return false;
+	pud = pud_offset(p4d, va);
+	if (pud_none(READ_ONCE(*pud)))
+		return false;
+	if (pud_leaf(READ_ONCE(*pud))) {
+		*pa = __pud_to_phys(READ_ONCE(*pud)) + (va & ~PUD_MASK);
+		*len = PUD_SIZE - (va & ~PUD_MASK);
+		return true;
+	}
+	pmd = pmd_offset(pud, va);
+	if (pmd_none(READ_ONCE(*pmd)))
+		return false;
+	if (pmd_leaf(READ_ONCE(*pmd))) {
+		*pa = __pmd_to_phys(READ_ONCE(*pmd)) + (va & ~PMD_MASK);
+		*len = PMD_SIZE - (va & ~PMD_MASK);
+		return true;
+	}
+	pte = pte_offset_kernel(pmd, va);
+	if (!pte_present(READ_ONCE(*pte)))
+		return false;
+	*pa = __pte_to_phys(READ_ONCE(*pte)) + (va & ~PAGE_MASK);
+	*len = PAGE_SIZE - (va & ~PAGE_MASK);
+	return true;
+}
+
+/*
+ * Mark the pages behind the struct pages of every System RAM pfn: memblock
+ * gave them to the running kernel, which keeps nothing else there.
+ */
+static int full_mem_own_range(unsigned long start_pfn, unsigned long nr, void *arg)
+{
+	unsigned long *bits = arg;
+	unsigned long va = (unsigned long)pfn_to_page(start_pfn) & PAGE_MASK;
+	unsigned long end = PAGE_ALIGN((unsigned long)pfn_to_page(start_pfn + nr - 1) + sizeof(struct page));
+
+	while (va < end) {
+		phys_addr_t pa;
+		unsigned long len, pfn;
+
+		if (!full_mem_kva_phys(va, &pa, &len)) {
+			va += PAGE_SIZE;
+			continue;
+		}
+		len = min(len, end - va);
+		for (pfn = PHYS_PFN(pa); pfn < PHYS_PFN(pa + len); pfn++)
+			if (pfn < full_mem_vm_npfn)
+				__set_bit(pfn, bits);
+		va += len;
+	}
+	return 0;
+}
+
+static void full_mem_own_mark(unsigned long *bits)
+{
+	bitmap_zero(bits, full_mem_vm_npfn);
+	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), bits, full_mem_own_range);
+	pr_debug("auxkexec: %lu MiB behind the struct page array\n", (unsigned long)
+		 (bitmap_weight(bits, full_mem_vm_npfn) >> (20 - PAGE_SHIFT)));
+}
+
 static void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
 {
 	struct vmap_area *va;
@@ -1112,33 +1195,13 @@ static void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
 	}
 }
 
-/*
- * A reserved page that neither the new tree nor the running kernel's
- * /reserved-memory reserves is the running kernel's own: its image,
- * memmap, early page tables and memblock allocations. Either tree naming
- * it keeps it: a carve-out the new tree omits is still a device's.
- */
-static bool full_mem_reserved_ours(unsigned long pfn)
-{
-	u64 start = PFN_PHYS(pfn);
-
-	if (!full_mem_avoid_n || full_mem_live_full)
-		return false;
-	for (unsigned int i = 0; i < full_mem_avoid_n; i++)
-		if (overlaps(start, start + PAGE_SIZE, full_mem_avoid[i].start, full_mem_avoid[i].end))
-			return false;
-	for (unsigned int i = 0; i < full_mem_live_n; i++)
-		if (overlaps(start, start + PAGE_SIZE, full_mem_live[i].start, full_mem_live[i].end))
-			return false;
-	return true;
-}
-
 struct full_mem_scan {
 	unsigned long buddy_left;	/* tail pages of the free block just seen */
 	unsigned long next_pfn;
 	u64 ram, usable;
 	const unsigned long *vm_bits;	/* full_mem_vm_mark()'s, or NULL */
 	unsigned long vm_npfn;
+	const unsigned long *own_bits;	/* full_mem_own_mark()'s, or NULL */
 	u64 pages[FM_KINDS];
 	u64 cma_pages;		/* pages that qualify inside CMA pageblocks */
 	u64 fine_pages;		/* pages that qualify, page by page */
@@ -1148,61 +1211,53 @@ struct full_mem_scan {
 
 enum { FM_OTHER_INVALID, FM_OTHER_RESERVED, FM_OTHER_SHMEM, FM_OTHER_LRU, FM_OTHER_KERNEL };
 
+/*
+ * A reserved page is handed over only when it is the running kernel's own
+ * (auxkexec-classify.h): its image or the memory behind its struct pages,
+ * which full_mem_own_mark() found, and neither tree reserves it.
+ */
+static bool full_mem_reserved_ours(const struct full_mem_scan *sc, unsigned long pfn)
+{
+	u64 start = PFN_PHYS(pfn);
+	bool named = full_mem_live_full;
+
+	if (!full_mem_avoid_n || !sc->own_bits || pfn >= sc->vm_npfn)
+		return false;
+	for (unsigned int i = 0; !named && i < full_mem_avoid_n; i++)
+		named = overlaps(start, start + PAGE_SIZE, full_mem_avoid[i].start, full_mem_avoid[i].end);
+	for (unsigned int i = 0; !named && i < full_mem_live_n; i++)
+		named = overlaps(start, start + PAGE_SIZE, full_mem_live[i].start, full_mem_live[i].end);
+	return fm_reserved_usable(named, pfn - boot_blocks[0].pfn < boot_blocks[0].nr,
+				  test_bit(pfn, sc->own_bits));
+}
+
 /* A survey only counts: the runs arrays belong to the jump. */
 static bool survey_running;
 static void full_mem_print_kinds(const struct full_mem_scan *sc);
 
-/* A file folio nobody else holds: what the page-migration expected count allows. */
-static bool full_mem_file_quiet(struct folio *folio)
+/* A folio's state, for the decisions in auxkexec-classify.h. */
+static void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st)
 {
-	long expected;
-
-	if (!folio_test_lru(folio) || folio_test_swapbacked(folio) ||
-	    folio_test_unevictable(folio) || folio_test_mlocked(folio) || !folio_mapping(folio))
-		return false;
-	expected = folio_nr_pages(folio) + folio_mapcount(folio) +
-		   (folio_test_private(folio) ? 1 : 0);
-	return folio_ref_count(folio) == expected;
-}
-
-/*
- * A shmem (tmpfs, memfd) folio only its cache and its mappings hold. A
- * device that reads one pins it first: a GEM object's page array, a udmabuf
- * or a GPU import each take a reference, so such a folio is left out.
- */
-static bool full_mem_shmem_quiet(struct folio *folio)
-{
-	long expected;
-
-	if (!folio_test_lru(folio) || !folio_test_swapbacked(folio) || folio_test_anon(folio) ||
-	    folio_test_swapcache(folio) || folio_test_unevictable(folio) ||
-	    folio_test_mlocked(folio) || !folio_mapping(folio))
-		return false;
-	expected = folio_nr_pages(folio) + folio_mapcount(folio) +
-		   (folio_test_private(folio) ? 1 : 0);
-	return folio_ref_count(folio) == expected;
-}
-
-/*
- * A process's private folio nobody else holds: only its mappings and, while
- * in the swap cache, that cache. A pinned (GUP) or device-imported folio
- * carries extra references and is left out.
- */
-static bool full_mem_anon_quiet(struct folio *folio)
-{
-	long expected;
-
-	if (!folio_test_lru(folio) || !folio_test_anon(folio) ||
-	    folio_test_unevictable(folio) || folio_test_mlocked(folio))
-		return false;
-	expected = folio_mapcount(folio);
-	if (folio_test_swapcache(folio))
-		expected += folio_nr_pages(folio);
-	return folio_ref_count(folio) == expected;
+	*st = (struct fm_folio_state){
+		.lru = folio_test_lru(folio),
+		.swapbacked = folio_test_swapbacked(folio),
+		.anon = folio_test_anon(folio),
+		.swapcache = folio_test_swapcache(folio),
+		.unevictable = folio_test_unevictable(folio),
+		.mlocked = folio_test_mlocked(folio),
+		.has_mapping = folio_mapping(folio) != NULL,
+		.has_private = folio_test_private(folio),
+		.dirty = folio_test_dirty(folio),
+		.writeback = folio_test_writeback(folio),
+		.nr_pages = folio_nr_pages(folio),
+		.mapcount = folio_mapcount(folio),
+		.refcount = folio_ref_count(folio),
+	};
 }
 
 static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn)
 {
+	struct fm_folio_state st;
 	struct folio *folio;
 	struct page *page;
 
@@ -1224,7 +1279,7 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_FREE;
 	}
 	if (PageReserved(page)) {
-		if (full_mem_reserved_ours(pfn))
+		if (full_mem_reserved_ours(sc, pfn))
 			return FM_KERNEL;
 		sc->other[FM_OTHER_RESERVED]++;
 		return FM_OTHER;
@@ -1242,11 +1297,12 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 	if (sc->vm_bits && pfn < sc->vm_npfn && test_bit(pfn, sc->vm_bits) &&
 	    !folio_test_lru(folio) && page_ref_count(page) == 1 && !page_mapped(page))
 		return FM_VMALLOC;
-	if (full_mem_file_quiet(folio))
+	full_mem_folio_state(folio, &st);
+	if (fm_file_quiet(&st))
 		return FM_FILE;
-	if (full_mem_anon_quiet(folio))
+	if (fm_anon_quiet(&st))
 		return FM_ANON;
-	if (full_mem_shmem_quiet(folio))
+	if (fm_shmem_quiet(&st))
 		return FM_SHMEM;
 	if (!folio_test_lru(folio))
 		sc->other[FM_OTHER_KERNEL]++;
@@ -1471,6 +1527,10 @@ static int full_mem_rewrite(void)
 		full_mem_vm_mark(full_mem_vm_bits, full_mem_vm_npfn);
 		sc.vm_bits = full_mem_vm_bits;
 		sc.vm_npfn = full_mem_vm_npfn;
+	}
+	if (full_mem_own_bits) {
+		full_mem_own_mark(full_mem_own_bits);
+		sc.own_bits = full_mem_own_bits;
 	}
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
 	for (unsigned int i = 0; i < range_count; i++)
