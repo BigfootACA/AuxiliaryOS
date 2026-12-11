@@ -16883,6 +16883,7 @@ int main(int argc,char**argv){
 			{"toolbox-grep",test_toolbox_grep_options},
 			{"toolbox-tail",test_toolbox_tail_follow},
 			{"toolbox-getty",test_toolbox_getty_options},
+			{"procfs",test_procfs},
 			{"shell-cmdsubst",test_shell_cmdsubst},
 			{"rofs",test_readonly_filesystems},
 			{"tombstone",test_tombstone},
