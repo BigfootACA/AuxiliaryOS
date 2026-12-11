@@ -266,7 +266,9 @@ typedef struct hdmirx_race_context{
 	media_session*session;
 	completion ready;
 	completion configure_ready;
+	completion configure_done;
 	completion release;
+	completion close_ready,close_done;
 	int result;
 	int close_result;
 }hdmirx_race_context;
@@ -303,6 +305,7 @@ static int configure_generation(media_session*session){
 static int configure_race_worker(void*argument){
 	hdmirx_race_context*context=argument;
 	context->result=configure_generation(context->session);
+	complete(&context->configure_done);
 	return 0;
 }
 
@@ -327,9 +330,11 @@ static int close_race_worker(void*argument){
 	static uint8_t reply[64];
 	size_t reply_len=0;
 	int32_t status=0;
+	complete(&context->close_ready);
 	context->close_result=ipcbus_kconn_call(NULL,context->session->path,
 		"Close",NULL,0,reply,sizeof(reply),&reply_len,&status,0);
 	if(!context->close_result)context->close_result=status;
+	complete(&context->close_done);
 	return 0;
 }
 
@@ -337,21 +342,23 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 	hdmirx_race_context context={.rx=&f->rx,.session=session};
 	completion_init(&context.ready,"hdmirx-configure-race");
 	completion_init(&context.configure_ready,"hdmirx-configure-entered");
+	completion_init(&context.configure_done,"hdmirx-configure-done");
 	completion_init(&context.release,"hdmirx-configure-release");
 	for(unsigned i=0;i<8;i++){
 		task*signal_worker,*configure_worker;
 		completion_reinit(&context.ready);
 		completion_reinit(&context.configure_ready);
+		completion_reinit(&context.configure_done);
 		completion_reinit(&context.release);
 		context.result=EIO;
 		hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
-		hdmirx_media_configure_test_set_hook(configure_enter_hook,&context);
+		hdmirx_media_configure_control_test_set_hook(configure_enter_hook,&context);
 		signal_worker=task_create_kernel_ex("hdmirx-signal-race",
 			signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		if(!signal_worker||task_start(signal_worker)){
 			if(signal_worker)task_free(signal_worker);
 			hdmirx_media_signal_test_set_hook(NULL,NULL);
-			hdmirx_media_configure_test_set_hook(NULL,NULL);
+			hdmirx_media_configure_control_test_set_hook(NULL,NULL);
 			check(false,"start the hotplug race worker");
 			continue;
 		}
@@ -361,14 +368,14 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 			configure_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
 		if(configure_worker&&!task_start(configure_worker)){}
 		else if(configure_worker){task_free(configure_worker);configure_worker=NULL;}
-		check(!selftest_wait_completion(&context.configure_ready),
-			"enter Configure before releasing the hotplug window");
+		check(wait_for_completion_timeout(&context.configure_done,5)==ETIMEDOUT,
+			"Configure remains blocked on the held control lock");
 		complete(&context.release);
 		check(!task_join(signal_worker,NULL)&&configure_worker&&
 			!task_join(configure_worker,NULL)&&context.result!=ETIMEDOUT,
 			"Configure and hotplug complete without a lock inversion");
 		hdmirx_media_signal_test_set_hook(NULL,NULL);
-		hdmirx_media_configure_test_set_hook(NULL,NULL);
+		hdmirx_media_configure_control_test_set_hook(NULL,NULL);
 		aux_media_cqe ignored;
 		while(pop_cqe(session,&ignored)){}
 	}
@@ -377,13 +384,15 @@ static void test_configure_hotplug_race(hdmirx_test_fixture*f,media_session*sess
 static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
 	hdmirx_race_context context={.rx=&f->rx,.session=session};
 	completion_init(&context.ready,"hdmirx-close-race");
+	completion_init(&context.close_ready,"hdmirx-close-ready");
+	completion_init(&context.close_done,"hdmirx-close-done");
 	completion_init(&context.release,"hdmirx-close-release");
-	hdmirx_media_signal_test_set_hook(race_hold_hook,&context);
+	hdmirx_media_signal_after_unlock_test_set_hook(race_hold_hook,&context);
 	task*signal_worker=task_create_kernel_ex("hdmirx-close-signal",
 		signal_once_worker,&context,TASK_PRIORITY_DEFAULT,false);
 	if(!signal_worker||task_start(signal_worker)){
 		if(signal_worker)task_free(signal_worker);
-		hdmirx_media_signal_test_set_hook(NULL,NULL);
+		hdmirx_media_signal_after_unlock_test_set_hook(NULL,NULL);
 		check(false,"start the close/source-change race worker");
 		return;
 	}
@@ -393,12 +402,15 @@ static void test_close_signal_race(hdmirx_test_fixture*f,media_session*session){
 		close_race_worker,&context,TASK_PRIORITY_DEFAULT,false);
 	if(close_worker&&!task_start(close_worker)){}
 	else if(close_worker){task_free(close_worker);close_worker=NULL;}
-	task_msleep(2);
+	check(!selftest_wait_completion(&context.close_ready),
+		"enter Close while the signal path holds its session reference");
+	check(wait_for_completion_timeout(&context.close_done,5)==ETIMEDOUT,
+		"Close waits for the signal path reference");
 	complete(&context.release);
 	check(close_worker&&!task_join(signal_worker,NULL)&&
 		(!close_worker||!task_join(close_worker,NULL))&&!context.close_result,
 		"close and source-change complete without use-after-free");
-	hdmirx_media_signal_test_set_hook(NULL,NULL);
+	hdmirx_media_signal_after_unlock_test_set_hook(NULL,NULL);
 }
 
 static void test_media_session(void){

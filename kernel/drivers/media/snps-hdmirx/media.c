@@ -19,16 +19,28 @@ struct hdmirx_media_session{
 #ifdef CONFIG_SELFTEST
 static void(*hdmirx_signal_test_hook)(void*);
 static void*hdmirx_signal_test_data;
+static void(*hdmirx_signal_after_unlock_test_hook)(void*);
+static void*hdmirx_signal_after_unlock_test_data;
 static void(*hdmirx_configure_test_hook)(void*);
 static void*hdmirx_configure_test_data;
+static void(*hdmirx_configure_control_test_hook)(void*);
+static void*hdmirx_configure_control_test_data;
 
 void hdmirx_media_signal_test_set_hook(void(*hook)(void*),void*data){
 	hdmirx_signal_test_hook=hook;
 	hdmirx_signal_test_data=data;
 }
+void hdmirx_media_signal_after_unlock_test_set_hook(void(*hook)(void*),void*data){
+	hdmirx_signal_after_unlock_test_hook=hook;
+	hdmirx_signal_after_unlock_test_data=data;
+}
 void hdmirx_media_configure_test_set_hook(void(*hook)(void*),void*data){
 	hdmirx_configure_test_hook=hook;
 	hdmirx_configure_test_data=data;
+}
+void hdmirx_media_configure_control_test_set_hook(void(*hook)(void*),void*data){
+	hdmirx_configure_control_test_hook=hook;
+	hdmirx_configure_control_test_data=data;
 }
 #endif
 
@@ -141,7 +153,13 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 		bool streaming=rx->streaming;
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		if(streaming)r=EBUSY;
-		else r=hdmirx_set_edid_locked(rx,&edid);
+		else {
+#ifdef CONFIG_SELFTEST
+			if(hdmirx_configure_control_test_hook)
+				hdmirx_configure_control_test_hook(hdmirx_configure_control_test_data);
+#endif
+			r=hdmirx_set_edid_locked(rx,&edid);
+		}
 		mutex_unlock(&rx->control_lock);
 		if(r)return r;
 	}
@@ -362,6 +380,10 @@ void hdmirx_media_signal_change(snps_hdmirx*rx,bool connected){
 #endif
 	}
 	mutex_unlock(&rx->control_lock);
+#ifdef CONFIG_SELFTEST
+	if(hdmirx_signal_after_unlock_test_hook)
+		hdmirx_signal_after_unlock_test_hook(hdmirx_signal_after_unlock_test_data);
+#endif
 	if(session&&state_ref){
 		if(dma_error){
 			if(report_error)media_session_fail(session,EIO);
