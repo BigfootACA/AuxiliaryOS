@@ -19,7 +19,7 @@ rm "$super_before" || exit 1
 malformed="$sup.malformed"
 cp "$sup" "$malformed" || exit 1
 printf '\377' | dd of="$malformed" bs=1 seek=12300 conv=notrunc 2>/dev/null || exit 1
-printf '\377' | dd of="$malformed" bs=1 seek=2109452 conv=notrunc 2>/dev/null || exit 1
+printf '\377' | dd of="$malformed" bs=1 seek=143372 conv=notrunc 2>/dev/null || exit 1
 if "$tool" super "$malformed" _a list; then exit 1; fi
 rm "$malformed" || exit 1
 "$tool" super "$sup" _b resize root_b 524288 || exit 1
