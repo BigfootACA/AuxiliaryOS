@@ -30,6 +30,20 @@ static inline int cap_capable(const struct task *task, unsigned cap)
 	return cap_mask_capable(task ? task->cap_effective : 0, cap);
 }
 
+/*
+ * Full root: real and effective uid 0, every capability and the admin role.
+ * The root shells of console, ssh, adb root and su hold it. Such a caller
+ * also needs cap itself, so a dropped capability refuses it. Callers use
+ * this one test to let it past a role check, never the unit or its name.
+ */
+static inline bool cred_is_full_admin(const task_ptrace_creds *cred, unsigned cap)
+{
+	return cred && cred->valid && cred->role == AUX_ROLE_ADMIN &&
+		!cred->uid && !cred->euid && cap <= NS_CAP_LAST &&
+		(cred->effective & NS_CAP_FULL) == NS_CAP_FULL &&
+		(cred->effective & (1ULL << cap));
+}
+
 static inline struct security_cred security_cred_read(const struct task *task)
 {
 	struct security_cred cred = {

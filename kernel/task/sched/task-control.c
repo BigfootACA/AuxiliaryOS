@@ -4,6 +4,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
 #include<kernel/security/security.h>
+#include<kernel/security/commoncap.h>
 #include<kernel/mm/vma.h>
 #include"handoff-private.h"
 
@@ -51,6 +52,7 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 	if((target->instance==caller->instance||target->tgid==caller->tgid)&&
 		(!target->mm||target->mm->id==caller->mm_id))return true;
 	if(target->aux_role!=AUX_ROLE_NONE&&
+		!cred_is_full_admin(caller,NS_CAP_SYS_PTRACE)&&
 		(caller->role!=target->aux_role||
 		(target->aux_role==AUX_ROLE_SERVICE&&
 		strcmp(caller->unit,target->aux_role_unit))))return false;
