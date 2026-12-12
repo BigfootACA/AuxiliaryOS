@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/mm/page.h>
@@ -75,6 +76,49 @@ static void named_check(bool good,const char*message){
 #define check_named named_check
 
 static int call(window_client*client,window_method_fn method,unsigned arguments);
+
+/*
+ * A client opened by a full root admin, real and effective uid 0, every
+ * capability and the admin role, may claim the accessibility owner slot, and one
+ * opened by any call that falls short of that in one thing may not. The client
+ * is stamped from the call that opens it, so each case is stamped from a call.
+ */
+static void test_owner_full_admin_stamp(window_lifecycle_fixture*f){
+	static const struct{
+		const char*what;
+		uint8_t role;
+		uint32_t real,effective;
+		uint64_t caps;
+	}cases[]={
+		{"a full root admin",AUX_ROLE_ADMIN,0,0,NS_CAP_FULL},
+		{"an admin without CAP_SYS_ADMIN",AUX_ROLE_ADMIN,0,0,NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_ADMIN)},
+		{"an admin without CAP_SYS_PTRACE",AUX_ROLE_ADMIN,0,0,NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_PTRACE)},
+		{"an admin whose real uid is not root",AUX_ROLE_ADMIN,1000,0,NS_CAP_FULL},
+		{"an admin whose effective uid is not root",AUX_ROLE_ADMIN,0,1000,NS_CAP_FULL},
+		{"root with every capability and no role",AUX_ROLE_NONE,0,0,NS_CAP_FULL},
+		{"a service with every capability",AUX_ROLE_SERVICE,0,0,NS_CAP_FULL},
+	};
+	static ipcbus_kcall opening;
+	window_client*client=NULL;
+	char what[96];
+	int r;
+	for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+		opening=(ipcbus_kcall){.who={.role=cases[i].role,.ruid=cases[i].real,.uid=cases[i].effective,.caps=cases[i].caps}};
+		r=window_client_create(&f->windowdev,40+i,3000+i,3000+i,0,0,cases[i].role,NULL,&client);
+		if(r||!client){check(false,"a client to stamp from an opening call");continue;}
+		window_client_set_owner(client,3000+i,3000+i,cases[i].effective,0,cases[i].role,&opening);
+		snprintf(what,sizeof(what),"%s opened the client: it %s claim accessibility",cases[i].what,i?"cannot":"can");
+		check(call(client,window_method_accessibility_claim,0)==(i?EPERM:0),what);
+		window_device_accessibility_release_owner(client);
+		window_client_close(client);
+		client=NULL;
+	}
+	r=window_client_create(&f->windowdev,60,3100,3100,0,0,AUX_ROLE_ADMIN,NULL,&client);
+	if(r||!client){check(false,"a client to stamp from no opening call");return;}
+	check(!client->owner_full_admin&&call(client,window_method_accessibility_claim,0)==EPERM,
+		"a client opened with no call, though its role is admin, is no full root admin and cannot claim accessibility");
+	window_client_close(client);
+}
 
 #ifdef CONFIG_FULL_SELFTEST
 static void test_ui_probe_create_failure(window_lifecycle_fixture*f){
@@ -1045,6 +1089,7 @@ static int window_lifecycle_selftest(void){
 	test_first_present_gate(f);
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);
+	test_owner_full_admin_stamp(f);
 	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){

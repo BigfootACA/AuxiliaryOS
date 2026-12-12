@@ -947,6 +947,18 @@ static void window_client_bus_gone(uint64_t bus,void*priv){
 	window_client_close(priv);
 }
 
+/* Who opened the client, as the call that opened it says: what a gate of its methods reads, and the process cannot change. */
+void window_client_set_owner(
+	window_client*client,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,uint8_t role,const ipcbus_kcall*call
+){
+	client->owner_pid=pid;
+	client->owner_uid=uid;
+	client->owner_gid=gid;
+	client->owner_role=role;
+	client->owner_full_admin=ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN);
+	client->owner_tgid=tgid;
+}
+
 int window_client_create(
 	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,
 	uint8_t role,ipcbus_kcall*call,window_client**result
@@ -972,12 +984,8 @@ int window_client_create(
 	window_client_init(client,windowdev);
 	if(call)ipcbus_kcall_sender(call,NULL,NULL,&sid);
 	client->bus=bus;
-	client->owner_pid=pid;
+	window_client_set_owner(client,pid,tgid,uid,gid,role,call);
 	client->owner_sid=sid;
-	client->owner_uid=uid;
-	client->owner_gid=gid;
-	client->owner_role=role;
-	client->owner_tgid=tgid;
 	client->ui_task=pid==tgid?task_find_get(pid):NULL;
 	if(client->ui_task){
 		if(client->ui_task->pid!=client->ui_task->tgid){

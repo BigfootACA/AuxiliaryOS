@@ -386,6 +386,10 @@ extern int window_client_create(
 	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,
 	uint8_t role,ipcbus_kcall*call,window_client**result
 );
+/* Stamp a client with who opened it, from the call that did: window_client_create does this, and the self tests that open none. */
+extern void window_client_set_owner(
+	window_client*client,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,uint8_t role,const ipcbus_kcall*call
+);
 /* A client of windowdev made from nothing, as window_client_create and the self tests make one. */
 extern void window_client_init(window_client*client,window_device*windowdev);
 extern bool window_client_owner_alive(const window_client*client);
