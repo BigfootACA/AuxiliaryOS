@@ -247,8 +247,8 @@ static bool proc_stat_hides_mm(pid_t child){
 	if(length<=0)return false;
 	buffer[length]=0;
 	end=strrchr(buffer,')');
-	if(!end||end[1]!=' '||end[2]!=' ')return false;
-	cursor=end+3;
+	if(!end||end[1]!=' '||!end[2]||end[3]!=' ')return false;
+	cursor=end+4;
 	for(unsigned field=4;field<=52;field++){
 		char*next;
 		while(*cursor==' ')cursor++;
