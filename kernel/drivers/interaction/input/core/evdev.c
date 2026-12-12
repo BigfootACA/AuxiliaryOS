@@ -164,6 +164,12 @@ static int evdev_write(
 		mutex_unlock(&client->operation_lock);
 		return r;
 	}
+	if(!evdev_input_mutable(input)){
+		input_device_put(input);
+		spinlock_unlock_irqrestore(&client->device->lock,flags);
+		mutex_unlock(&client->operation_lock);
+		return EPERM;
+	}
 	spinlock_unlock_irqrestore(&client->device->lock,flags);
 	for(i=0;i<count;i++){
 		r=input_inject_event_owned(input,&evdev_handler,client,
@@ -289,9 +295,9 @@ static void evdev_disconnect(input_dev*input,void*data){
 }
 
 static bool evdev_match(input_dev*input,void*data){
-	(void)input;
 	(void)data;
-	return true;
+	/* An injector's touch device is its owner's, over ipcbus; it has no node. */
+	return !input->virtual_touch;
 }
 
 static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int value,void*data){
@@ -362,6 +368,10 @@ int evdev_client_set_grab(evdev_client*client,bool grab){
 	if(client->revoked||device->disconnected||!(input=device->input)){
 		spinlock_unlock_irqrestore(&device->lock,flags);
 		return ENODEV;
+	}
+	if(!evdev_input_mutable(input)){
+		spinlock_unlock_irqrestore(&device->lock,flags);
+		return EPERM;
 	}
 	if(grab){
 		if(device->grab){

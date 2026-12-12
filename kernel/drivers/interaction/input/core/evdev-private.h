@@ -53,6 +53,11 @@ struct evdev_device{
 	bool disconnected;
 };
 
+/* evdev is exposed only for real devices; virtual injectors stay on IPCBUS. */
+static inline bool evdev_input_mutable(const input_dev*input){
+	return input&&input->virtual_touch;
+}
+
 extern input_handler evdev_handler;
 extern evdev_device*evdev_device_get(evdev_device*device);
 extern void evdev_device_put(evdev_device*device);

@@ -215,6 +215,10 @@ static int evdev_set_abs(
 		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
+	if(!evdev_input_mutable(input)){
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		return EPERM;
+	}
 	input_flags=spinlock_lock_irqsave(&input->event_lock);
 	input->absinfo[code]=(input_absinfo){
 		.value=update.value,
@@ -261,6 +265,11 @@ static int evdev_set_repeat(
 	if((r=input_device_get(input))!=0){
 		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
+	}
+	if(!evdev_input_mutable(input)){
+		input_device_put(input);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		return EPERM;
 	}
 	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=evdev_copy_from_user(mm,repeat,value,sizeof(repeat)))!=0){
@@ -317,6 +326,11 @@ static int evdev_keycode_set(
 	if((r=input_device_get(input))!=0){
 		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
+	}
+	if(!evdev_input_mutable(input)){
+		input_device_put(input);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		return EPERM;
 	}
 	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if(legacy){
@@ -485,6 +499,11 @@ static int evdev_ff_upload(
 		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
+	if(!evdev_input_mutable(input)){
+		input_device_put(input);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		return EPERM;
+	}
 	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0){
 		input_device_put(input);
@@ -587,6 +606,11 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 		if((r=input_device_get(input))!=0){
 			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return r;
+		}
+		if(!evdev_input_mutable(input)){
+			input_device_put(input);
+			spinlock_unlock_irqrestore(&device->lock,device_flags);
+			return EPERM;
 		}
 		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0){

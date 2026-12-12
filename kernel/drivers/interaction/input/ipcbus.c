@@ -16,6 +16,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/ipc/ipcbus-collection.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/kiosk-guard.h>
@@ -39,6 +40,8 @@ struct input_virtual{
 	work_struct work;
 	input_dev*dev;
 	uint64_t owner_bus;
+	/* The process that owns it; none for a kernel caller, which counts by bus. */
+	pid_t owner_tgid;
 	struct input_virtual*next;
 };
 
@@ -137,12 +140,15 @@ static void input_session_destroy(struct input_session*session);
 static void input_objects_sync(void);
 
 void input_ipcbus_guard_transition(void);
+void input_ipcbus_test_refuse_destroy(unsigned count);
 
 static mutex input_objects_lock=mutex_initiator("input-ipcbus");
 static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
 static mutex input_root_lock=mutex_initiator("input-ipcbus-root");
 static struct input_object*input_objects;
 static workqueue*input_event_wq,*input_destroy_wq;
+/* Tests only: how many queueings of a destruction are refused, as queue_work may. */
+static unsigned input_destroy_refusals;
 static struct input_virtual*input_virtuals;
 static ipcbus_collection input_root;
 static uint64_t next_session=1,next_object=1;
@@ -1039,12 +1045,6 @@ unlock:
 	goto out;
 }
 
-/* A virtual touch device is its owner's alone; any other session only reads. */
-static int input_session_writable(const struct input_session*session,
-	const input_dev*dev){
-	return dev->virtual_touch&&!session->virtual?EPERM:0;
-}
-
 /*
  * A touch device is driven by its driver, or by the owner of a virtual one.
  * No session may move its multitouch state, commit its frames or change its
@@ -1057,6 +1057,16 @@ static bool input_dev_is_touch(input_dev*dev){
 		input_test_capability(dev,EV_ABS,ABS_MT_SLOT)||
 		(input_test_capability(dev,EV_ABS,ABS_X)&&
 		input_test_capability(dev,EV_KEY,BTN_TOUCH));
+}
+
+/*
+ * What a session may change on its device: a touch device is its owner's
+ * alone, and a real one nobody's. Grab, Inject, SetRepeat, SetAxis and
+ * SetKeycode all ask here; any other session only reads.
+ */
+static int input_session_writable(const struct input_session*session,
+	input_dev*dev){
+	return !session->virtual&&input_dev_is_touch(dev)?EPERM:0;
 }
 
 static int input_arg_int(ipcbus_view request,const char*name,int64_t minimum,
@@ -1113,7 +1123,6 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	if((r=input_session_enter(session,call,&dev)))return -r;
 	/* Touch is injected through a virtual device of one's own, nowhere else. */
 	if((r=input_session_writable(session,dev)))goto out;
-	if(!session->virtual&&input_dev_is_touch(dev)){r=EPERM;goto out;}
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
 	if(count>INPUT_INJECT_EVENTS_MAX){r=E2BIG;goto out;}
 	/* The whole batch is checked first, so a bad event applies nothing. */
@@ -1512,19 +1521,25 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
-/* Takes a place for an owner's device, within its own and the system's limits. */
-static int input_virtual_reserve(struct input_virtual*virtual,uint64_t owner){
+/*
+ * Takes a place for an owner's device, within its own and the system's limits.
+ * An owner is a process, however many buses it opens; a kernel caller has no
+ * process, and is its bus.
+ */
+static int input_virtual_reserve(struct input_virtual*virtual,uint64_t bus,
+	pid_t tgid){
 	unsigned total=0,mine=0;
 	mutex_lock_uninterruptible(&input_objects_lock);
 	for(struct input_virtual*it=input_virtuals;it;it=it->next){
 		total++;
-		if(it->owner_bus==owner)mine++;
+		if(tgid?it->owner_tgid==tgid:!it->owner_tgid&&it->owner_bus==bus)mine++;
 	}
 	if(total>=INPUT_VIRTUAL_MAX||mine>=INPUT_VIRTUAL_PER_OWNER){
 		mutex_unlock(&input_objects_lock);
 		return EBUSY;
 	}
-	virtual->owner_bus=owner;
+	virtual->owner_bus=bus;
+	virtual->owner_tgid=tgid;
 	virtual->next=input_virtuals;
 	input_virtuals=virtual;
 	mutex_unlock(&input_objects_lock);
@@ -1539,6 +1554,41 @@ static void input_virtual_forget(struct input_virtual*virtual){
 	mutex_unlock(&input_objects_lock);
 }
 
+void input_ipcbus_test_refuse_destroy(unsigned count){
+	__atomic_store_n(&input_destroy_refusals,count,__ATOMIC_RELEASE);
+}
+
+static bool input_destroy_refused(void){
+	unsigned left=__atomic_load_n(&input_destroy_refusals,__ATOMIC_ACQUIRE);
+	while(left&&!__atomic_compare_exchange_n(&input_destroy_refusals,&left,
+	      left-1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
+	return left!=0;
+}
+
+static int input_destroy_task(void*argument){
+	work_struct*work=argument;
+	work_func_t run=work->func;
+	run(work);
+	return 0;
+}
+
+/*
+ * Runs a destruction where it may sleep: on the destroy queue, and were that
+ * to refuse it, in a task of its own. A session or a device is never left
+ * registered, nor in the limits it holds a place in. False when neither ran.
+ */
+static bool input_destroy_queue(work_struct*work){
+	task*worker;
+	if(!input_destroy_refused()&&
+	   queue_work(input_destroy_wq?input_destroy_wq:system_wq,work))return true;
+	log_error("cannot queue input destruction, running it in a task");
+	worker=task_create_kernel_ex("input-destroy",input_destroy_task,work,
+		TASK_PRIORITY_DEFAULT,true);
+	if(worker&&!task_start(worker))return true;
+	if(worker)task_free(worker);
+	return false;
+}
+
 static void input_virtual_release_work(work_struct*work){
 	struct input_virtual*virtual=container_of_work(work,struct input_virtual,
 		work);
@@ -1549,14 +1599,14 @@ static void input_virtual_release_work(work_struct*work){
 }
 
 /*
- * Unregisters and frees a virtual device from the destroy queue. Were it not
- * queued, it is done here: a device must never be left registered, nor its
+ * Unregisters and frees a virtual device from the destroy queue. Were it run
+ * by none, it is done here: a device must never be left registered, nor its
  * place in the limits kept.
  */
 static void input_virtual_release(struct input_virtual*virtual){
 	INIT_WORK(&virtual->work,input_virtual_release_work);
-	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,&virtual->work)){
-		log_error("cannot queue virtual input device release");
+	if(!input_destroy_queue(&virtual->work)){
+		log_error("cannot run virtual input device release");
 		input_virtual_release_work(&virtual->work);
 	}
 }
@@ -1616,9 +1666,8 @@ static void input_session_queue_destroy(struct input_session*session){
 	if(!session||__atomic_exchange_n(&session->destroying,true,
 	   __ATOMIC_ACQ_REL))return;
 	INIT_WORK(&session->destroy_work,input_session_destroy_work);
-	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,
-	   &session->destroy_work))
-		log_error("cannot queue input session destruction");
+	if(!input_destroy_queue(&session->destroy_work))
+		log_error("cannot run input session destruction");
 }
 
 static bool input_session_match(input_dev*dev,void*data){
@@ -1784,8 +1833,6 @@ static int input_virtual_build(input_dev*vdev,input_dev*source){
 	vdev->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=0x7001,
 		.version=1};
 	vdev->virtual_touch=true;
-	/* Root's own node, not the input group's: it is no one else's to write. */
-	vdev->evdev_mode=0600;
 	/* Multitouch protocol B has slots; positions without them are not it. */
 	if(!slots&&(input_test_capability(source,EV_ABS,ABS_MT_POSITION_X)||
 	   input_test_capability(source,EV_ABS,ABS_MT_POSITION_Y)))return EINVAL;
@@ -1829,9 +1876,11 @@ static int input_object_create_virtual_call(ipcbus_kcall*call,void*priv){
 	struct input_object*created;
 	input_dev*source,*vdev=NULL;
 	unsigned output=WINDOW_INPUT_NO_OUTPUT;
+	pid_t tgid=0;
 	int r;
 	if(kiosk_guard_input_check(false))return -EPERM;
 	if(!input_inject_authorized(call))return -EACCES;
+	ipcbus_kcall_sender(call,NULL,&tgid,NULL);
 	if(!(source=input_endpoint_device(object->endpoint)))return -ENODEV;
 	if(source->virtual_touch){r=EPERM;goto out;}
 	virtual=zalloc(sizeof(*virtual));
@@ -1842,7 +1891,7 @@ static int input_object_create_virtual_call(ipcbus_kcall*call,void*priv){
 		free(virtual);
 		goto out;
 	}
-	if((r=input_virtual_reserve(virtual,ipcbus_kcall_bus(call)))){
+	if((r=input_virtual_reserve(virtual,ipcbus_kcall_bus(call),tgid))){
 		free(vdev);
 		free(virtual);
 		goto out;
@@ -1953,8 +2002,8 @@ static void input_object_destroy(struct input_object*object){
 	input_endpoint_put(object->endpoint);object->endpoint=NULL;
 	if(!deferred){free(object);return;}
 	INIT_WORK(&object->release_work,input_object_release_work);
-	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,
-	   &object->release_work))log_error("cannot queue input object release");
+	if(!input_destroy_queue(&object->release_work))
+		log_error("cannot run input object release");
 }
 
 static int input_object_create(const input_record*record){

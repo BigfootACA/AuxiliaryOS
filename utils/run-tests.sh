@@ -234,6 +234,7 @@ VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS ipcbus ipcbus-device"
+VALID_GROUPS="$VALID_GROUPS evdev-readonly"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS role-exec"
 VALID_GROUPS="$VALID_GROUPS esysmgr-config security-capability procfs"
@@ -4568,6 +4569,11 @@ if group_selected ipcbus-device;then
 		'ipcbus default self test: [1-9][0-9]* passed, 0 failed' \
 		"root and SYS_ADMIN IPCBUS publication checks pass"
 fi
+run_case "evdev-readonly" 1 yes \
+	"loglevel=6 driver_selftest=evdev kernel_only_test"
+expect_in "evdev-readonly" "$LOGDIR/evdev-readonly.log" \
+	'=== evdev self test done: [1-9][0-9]* passed, 0 failed ===' \
+	"evdev denies mutation of real keyboard devices"
 run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
 	'devtmpfs snapshot self test: PASS' \

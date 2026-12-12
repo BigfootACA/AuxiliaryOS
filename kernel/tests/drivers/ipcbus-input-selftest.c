@@ -8,8 +8,6 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
-#include<kernel/fs/device-groups.h>
-#include<kernel/fs/filesystem.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
@@ -20,9 +18,10 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
-#include"../../drivers/interaction/input/core/evdev-private.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../ipc/role-creds.h"
+
+extern void input_ipcbus_test_refuse_destroy(unsigned count);
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -1278,6 +1277,10 @@ static void touch_tests(void){
 		check(set_axis(other_conn,source_session,ABS_MT_TRACKING_ID,-1,-1,65535)==
 			EPERM&&set_axis(other_conn,source_session,ABS_MT_POSITION_X,0,0,100)==
 			EPERM,"SetAxis cannot touch a real touchscreen's multitouch axes");
+		check(grab(other_conn,source_session,true)==EPERM&&!source->grab&&
+			set_keycode(other_conn,source_session,0,0,true,false,KEY_A)==EPERM&&
+			set_repeat(other_conn,source_session,300,50)==EPERM,
+			"a real touchscreen can be neither grabbed nor have its keymap or repeat set");
 	}
 	if(!check(!create_virtual(owner_conn,path,owner,sizeof(owner),device,
 	   sizeof(device)),"CreateVirtual makes a device and its session"))goto out;
@@ -1402,37 +1405,23 @@ static void touch_tests(void){
 			"a batch failing midway applies nothing");
 		check(inject_many(reader_conn,reader,not_owner,2)==EPERM&&
 			set_axis(reader_conn,reader,ABS_MT_POSITION_X,10,0,5000)==EPERM&&
-			grab(reader_conn,reader,true)==EPERM,
-			"a non-owner of a virtual device can neither inject, SetAxis nor Grab");
+			grab(reader_conn,reader,true)==EPERM&&
+			set_keycode(reader_conn,reader,0,0,true,false,KEY_A)==EPERM&&
+			set_repeat(reader_conn,reader,300,50)==EPERM,
+			"a non-owner of a virtual device can neither inject, SetAxis, Grab, SetKeycode nor SetRepeat");
 		check(!inject_many(owner_conn,owner,again,3),
 			"the owner is not blocked by a non-owner's attempts");
+		check(!grab(owner_conn,owner,true)&&virtual->grab&&
+			!grab(owner_conn,owner,false)&&!virtual->grab&&
+			set_keycode(owner_conn,owner,0,0,true,false,KEY_A)!=EPERM&&
+			set_repeat(owner_conn,owner,300,50)!=EPERM,
+			"the owner of a virtual device keeps Grab, SetKeycode and SetRepeat");
 	}
 	check(set_axis(owner_conn,owner,ABS_MT_POSITION_X,10,0,5000)==EPERM,
 		"SetAxis cannot change the ranges of a virtual device");
-	check(virtual->evdev_mode==0600,
-		"the virtual device's node is root's alone");
-	{
-		/* What devfs made of it, whatever policy it applied: the node itself. */
-		evdev_device*evdev=(evdev_device*)virtual->evdev_data;
-		perm_cred user={.uid=1000,.gid=DEVICE_GID_INPUT};
-		char path[FILE_PATH_MAX];
-		file*node=NULL;
-		file_perm perm;
-		bool root_only=false,closed=false;
-		if(evdev&&snprintf(path,sizeof(path),"/dev/%s",evdev->name)<(int)sizeof(path)&&
-		   !file_open(NULL,&node,path,FILE_PATH)){
-			/* The group is the policy's to name; at 0600 it has no say. */
-			if(!file_get_perm(node,&perm)){
-				root_only=!perm.uid&&(perm.mode&0777)==0600;
-				file_perm_fini(&perm);
-			}
-			closed=file_permission_cred(node,&user,PERM_READ)==EACCES&&
-				file_permission_cred(node,&user,PERM_WRITE)==EACCES;
-			file_unref(node);
-		}
-		check(root_only,"the virtual device's /dev node is root's, mode 0600");
-		check(closed,"neither an ordinary user nor the input group can open the node");
-	}
+	/* The real one has its node; the virtual one serves ipcbus users alone. */
+	check(source->evdev_data&&!virtual->evdev_data,
+		"a virtual touchscreen has no evdev node, a real one has");
 	{
 		const struct touch_event lift[]={
 			{EV_ABS,ABS_MT_TRACKING_ID,-1},{EV_KEY,BTN_TOUCH,0},
@@ -1673,6 +1662,44 @@ race_done:
 			task_msleep(50);
 			check(!input_find_device(VIRTUAL_NAME),
 				"a virtual device does not outlive its creator");
+		}
+	}
+	{
+		/* A refused queueing of the destruction must not leak what it frees. */
+		ipcbus_kconn*refused=NULL;
+		char s4[64]={0},d4[64]={0};
+		if(check(!ipcbus_kconn_create(0,&refused),"create a bus whose destruction is refused")&&
+		   check(!create_virtual(refused,path,s4,sizeof(s4),d4,sizeof(d4)),
+		   "create a device whose destruction is refused")){
+			/* The session's, then the virtual device's own release. */
+			input_ipcbus_test_refuse_destroy(2);
+			ipcbus_kconn_destroy(refused);
+			for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
+				task_msleep(50);
+			input_ipcbus_test_refuse_destroy(0);
+			check(!input_find_device(VIRTUAL_NAME)&&
+				ipcbus_kproperty_get(d4,"Info",reply,sizeof(reply),&reply_len,
+				NULL)==ENOENT&&
+				ipcbus_kproperty_get(s4,"State",reply,sizeof(reply),&reply_len,
+				NULL)==ENOENT,
+				"a refused queueing still destroys the session and its virtual device");
+		}
+		{
+			/* Its place is free again, or the system's eight are not all made. */
+			ipcbus_kconn*full[2]={NULL,NULL};
+			unsigned made=0;
+			for(unsigned i=0;i<ARRAY_SIZE(full);i++){
+				if(ipcbus_kconn_create(0,&full[i]))break;
+				for(unsigned j=0;j<4;j++){
+					char ls[64]={0},ld[64]={0};
+					made+=!create_virtual(full[i],path,ls,sizeof(ls),ld,sizeof(ld));
+				}
+			}
+			check(made==8,"the place of a refused destruction is free again");
+			for(unsigned i=0;i<ARRAY_SIZE(full);i++)
+				if(full[i])ipcbus_kconn_destroy(full[i]);
+			for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
+				task_msleep(50);
 		}
 	}
 out:

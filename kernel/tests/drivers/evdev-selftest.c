@@ -417,6 +417,49 @@ static void evdev_test_ioctl_capabilities(void){
 	free(device);
 }
 
+static void evdev_test_real_device_is_readonly(void){
+	input_dev*input=zalloc(sizeof(*input));
+	evdev_device*device=zalloc(sizeof(*device));
+	evdev_client*client=zalloc(sizeof(*client));
+	file*fo=zalloc(sizeof(*fo));
+	bool registered=false;
+	int r;
+	if(unlikely(!input||!device||!client||!fo)){
+		evdev_test_check(false,"allocate a real evdev policy test device");
+		free(fo);
+		free(client);
+		free(device);
+		free(input);
+		return;
+	}
+	spinlock_init(&device->lock);
+	device->input=input;
+	client->device=device;
+	fo->private=client;
+	input->name="evdev-real-readonly-test";
+	input->phys="evdev-real-readonly-test/0";
+	input->kind=INPUT_DEVICE_KEYBOARD;
+	r=input_set_capability(input,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(input,EV_REP,REP_DELAY);
+	if(!r)r=input_set_capability(input,EV_REP,REP_PERIOD);
+	if(!r)r=input_register_device(input);
+	registered=r==0;
+	evdev_test_check(registered,"register a real keyboard for evdev mutation policy tests");
+	if(registered){
+		evdev_test_check(evdev_ioctl(fo,EVIOCGRAB,1,NULL,NULL)==EPERM&&!device->grab,
+			"evdev cannot grab a real keyboard");
+		evdev_test_check(evdev_ioctl(fo,EVIOCSREP,1,NULL,NULL)==EPERM,
+			"evdev cannot change repeat timing on a real keyboard");
+		evdev_test_check(evdev_ioctl(fo,EVIOCSKEYCODE,1,NULL,NULL)==EPERM,
+			"evdev cannot change the keymap on a real keyboard");
+		(void)input_unregister_device(input);
+	}
+	free(fo);
+	free(client);
+	free(device);
+	free(input);
+}
+
 typedef struct evdev_inject_handler_state{
 	unsigned events;
 	unsigned last_type;
@@ -478,36 +521,6 @@ static int evdev_test_inject_ff_playback(input_dev*device,unsigned effect_id,int
 	state->last_effect=effect_id;
 	state->last_value=value;
 	return 0;
-}
-
-typedef struct evdev_revoke_race{
-	evdev_client*client;
-	completion armed,done;
-	task*worker;
-	int result;
-	bool delayed;
-}evdev_revoke_race;
-
-static int evdev_test_revoke_worker(void*argument){
-	evdev_revoke_race*race=argument;
-	(void)wait_for_completion_uninterruptible(&race->armed);
-	race->result=evdev_client_revoke(race->client,0);
-	complete(&race->done);
-	return 0;
-}
-
-static void evdev_test_revoke_delay(
-	input_dev*device,unsigned type,unsigned code,int value,void*data
-){
-	evdev_revoke_race*race=data;
-	(void)device;
-	(void)code;
-	(void)value;
-	if(type==EV_KEY&&!race->delayed){
-		race->delayed=true;
-		complete(&race->armed);
-		task_msleep(10);
-	}
 }
 
 static void evdev_test_event_injection(void){
@@ -574,56 +587,17 @@ static void evdev_test_event_injection(void){
 			evdev_test_check(!r&&evdev_effect.id==1,
 				"allocate an effect for each real evdev open");
 			ff_event.code=(uint16_t)evdev_effect.id;
-			second_write=file_write(second_file,&ff_event,sizeof(ff_event),&written);
-			evdev_test_check(second_write==EACCES&&!written&&device_state.playbacks==0,
-				"evdev write rejects a force-feedback slot owned by another open");
+				second_write=file_write(second_file,&ff_event,sizeof(ff_event),&written);
+				evdev_test_check(second_write==EPERM&&!written&&device_state.playbacks==0,
+					"evdev write cannot play force feedback on a real device");
 			written=0;
 			first_write=file_write(first_file,&ff_event,sizeof(ff_event),&written);
-			evdev_test_check(!first_write&&written==sizeof(ff_event)&&
-				device_state.playbacks==1&&device_state.last_effect==1,
-				"evdev write drives a slot through its owning open");
-			{
-				evdev_revoke_race race={
-					.client=first_file->private,.result=EINTR,
-				};
-				input_handler revoke_handler={
-					.event=evdev_test_revoke_delay,.data=&race,
-				};
-				evdev_event race_events[]={
-					{.type=EV_KEY,.code=KEY_A,.value=1},
-					{.type=EV_FF,.code=1,.value=3},
-					{.type=EV_KEY,.code=KEY_A,.value=0},
-				};
-				unsigned before_revoke=device_state.playbacks;
-				bool handler_registered=false;
-				completion_init(&race.armed,"evdev-revoke-armed");
-				completion_init(&race.done,"evdev-revoke-done");
-				if(!input_register_handler(&revoke_handler))handler_registered=true;
-				if(handler_registered){
-					race.worker=task_create_kernel_ex(
-						"evdev-revoke-race",evdev_test_revoke_worker,&race,
-						TASK_PRIORITY_DEFAULT,false);
-					if(!race.worker||task_start(race.worker)!=0){
-						if(race.worker)task_free(race.worker);
-						race.worker=NULL;
-					}
-				}
-				if(race.worker){
-					written=0;
-					first_write=file_write(first_file,race_events,
-						sizeof(race_events),&written);
-					(void)wait_for_completion_uninterruptible(&race.done);
-					(void)task_join(race.worker,NULL);
-					race.worker=NULL;
-					evdev_test_check(
-						!first_write&&written==sizeof(race_events)&&
-						race.result==0&&device->ff->owners[1]==NULL&&
-						device_state.playbacks==before_revoke+2,
-						"revoke serializes with an in-flight evdev write and releases its slot");
-				}
-				else evdev_test_check(false,"start the deterministic evdev revoke race");
-				if(handler_registered)(void)input_unregister_handler(&revoke_handler);
-			}
+				evdev_test_check(first_write==EPERM&&!written&&device_state.playbacks==0,
+					"even an effect owner cannot play through a real evdev node");
+			/* Real evdev nodes reject every write before input handlers run.  The
+			 * in-flight revoke race belongs to virtual-device coverage; keeping it
+			 * here would wait forever for a callback that policy intentionally
+			 * suppresses. */
 		}else{
 			evdev_test_check(false,"open the registered evdev node for production-path checks");
 		}
@@ -1077,6 +1051,7 @@ static int evdev_selftest(void){
 	evdev_test_clock_switch();
 	evdev_test_irq_safe_locks();
 	evdev_test_ioctl_capabilities();
+	evdev_test_real_device_is_readonly();
 	evdev_test_event_injection();
 	evdev_test_input_irq_state();
 	evdev_test_repeat_keymap();
