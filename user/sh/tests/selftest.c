@@ -631,6 +631,32 @@ static void glob_tests(void){
 	glob_cleanup();
 }
 
+static void brace_depth_test(void){
+	const size_t layers=200000;
+	const size_t prefix=6,suffix=2;
+	char*word=malloc(layers*(prefix+suffix)+2);
+	char*expanded;
+	size_t at=0;
+	if(!word){
+		check(false,"nested brace scanning is bounded",NULL);
+		return;
+	}
+	for(size_t i=0;i<layers;i++){
+		memcpy(word+at,"${x:-\"",prefix);
+		at+=prefix;
+	}
+	word[at++]='x';
+	for(size_t i=0;i<layers;i++){
+		memcpy(word+at,"\"}",suffix);
+		at+=suffix;
+	}
+	word[at]=0;
+	expanded=sh_expand_word(word);
+	check(expanded!=NULL,"nested brace scanning is bounded",NULL);
+	free(expanded);
+	free(word);
+}
+
 static void parameter_trim_tests(void){
 	expect_script("prefix and suffix removal use shortest and longest matches",
 		"f=/a/b/c.tar.gz; echo ${f#*/} ${f##*/} ${f%.*} ${f%%.*} ${f%/*} "
@@ -953,6 +979,7 @@ int main(int argc,char**argv){
 	break_continue_tests();
 	arithmetic_tests();
 	glob_tests();
+	brace_depth_test();
 	parameter_trim_tests();
 	expect_login_shell();
 	process_group_tests();
