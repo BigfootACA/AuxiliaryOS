@@ -1041,6 +1041,21 @@ static uint16_t test_internet_checksum(const void*data,size_t length){
 	return htons((uint16_t)~sum);
 }
 
+static uint16_t test_tcp_checksum(
+	uint32_t source,uint32_t destination,const struct tcphdr*tcp
+){
+	struct{
+		uint32_t source,destination;
+		uint8_t zero,protocol;
+		uint16_t length;
+		struct tcphdr tcp;
+	}packet={
+		.source=source,.destination=destination,.protocol=IPPROTO_TCP,
+		.length=htons(sizeof(*tcp)),.tcp=*tcp,
+	};
+	return test_internet_checksum(&packet,sizeof(packet));
+}
+
 static void test_packet_loopback_cooked_send(void){
 	struct iphdr packet={
 		.version=IPVERSION,.ihl=sizeof(packet)/4,
@@ -6151,6 +6166,41 @@ static void test_procfs_network(void){
 	if(tcp4>=0&&getsockname(
 		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
 	)==0){
+		{
+			struct{
+				struct iphdr ip;
+				struct tcphdr tcp;
+			}packet={0};
+			struct sockaddr_ll address={
+				.sll_family=AF_PACKET,.sll_protocol=htons(ETH_P_IP),
+				.sll_ifindex=(int)if_nametoindex("lo"),
+			};
+			int raw=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_IP));
+			packet.ip=(struct iphdr){
+				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
+				.tot_len=htons(sizeof(packet)),.id=htons(0x534e),
+				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
+				.saddr=htonl(UINT32_C(0x7f000002)),
+				.daddr=htonl(INADDR_LOOPBACK),
+			};
+			packet.tcp=(struct tcphdr){
+				.source=htons((uint16_t)(40000+(getpid()&0x1fff))),
+				.dest=tcp4_local.sin_port,.seq=htonl(UINT32_C(0x12345678)),
+				.th_off=5,.th_flags=TH_SYN,.th_win=htons(65535),
+			};
+			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
+			packet.tcp.th_sum=test_tcp_checksum(
+				packet.ip.saddr,packet.ip.daddr,&packet.tcp
+			);
+			if(raw>=0&&bind(raw,(struct sockaddr*)&address,sizeof(address))==0&&
+			   send(raw,&packet,sizeof(packet),0)==(ssize_t)sizeof(packet))
+				for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
+					if(read_test_path("/proc/net/tcp",text,8192)>0)
+						tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
+					if(!tcp_syn_recv_valid)usleep(1000);
+				}
+			if(raw>=0)close(raw);
+		}
 		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++){
 			tcp4_syn_clients[i]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
 			if(tcp4_syn_clients[i]<0)continue;
