@@ -785,6 +785,16 @@ static const char*device_status_name(device*dev){
 	}
 }
 
+size_t device_probe_status_text(device*dev,char*value,size_t size){
+	int used;
+	if(!dev||!value||!size)return 0;
+	if(dev->status==DEVICE_FAILED&&dev->probe_errno)
+		used=snprintf(value,size,"failed at %s: %s",dev->probe_step?:"probe",
+			strerror(dev->probe_errno));
+	else used=snprintf(value,size,"%s",device_status_name(dev));
+	return used>0&&(size_t)used<size?(size_t)used:0;
+}
+
 static bool device_absent_below(device*dev){
 	for(;dev;dev=dev->parent)if(dev->absent)return true;
 	return false;
@@ -796,6 +806,7 @@ static void device_report_not_started(void){
 	devices=device_probe_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
+		char summary[256];
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
 		if(dev&&dev->status==DEVICE_STARTED&&dev->clocks_deferred)
@@ -803,11 +814,8 @@ static void device_report_not_started(void){
 		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
-		/* where and why it failed: devctl and busctl say so, the boot log should too */
-		if(dev->status==DEVICE_FAILED&&dev->probe_errno)
-			log_info("not started %s (%s): failed at %s: %s",dev->id,dev->driver->id,
-				dev->probe_step?:"probe",strerror(dev->probe_errno));
-		else log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
+		if(!device_probe_status_text(dev,summary,sizeof(summary)))continue;
+		log_info("not started %s (%s): %s",dev->id,dev->driver->id,summary);
 	}
 	device_probe_snapshot_put(devices,total);
 }

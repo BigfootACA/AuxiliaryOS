@@ -9,8 +9,8 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<stdlib.h>
-#include<string.h>
 #include<stdio.h>
+#include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/spinlock.h>
@@ -111,6 +111,27 @@ static void driver_lifecycle_dispose(device*dev){
 	device_mem_free_all(dev);
 	free(dev->data);
 	free(dev);
+}
+
+static __attribute__((noinline)) int driver_probe_status_selftest(void);
+
+static int driver_probe_status_selftest(void){
+	device dev={
+		.driver=&driver_lifecycle_mock,
+		.status=DEVICE_FAILED,
+		.probe_errno=EIO,
+		.probe_step="driver-probe",
+	};
+	char text[128]={0},expected[128];
+	int written;
+	written=snprintf(expected,sizeof(expected),"failed at driver-probe: %s",strerror(EIO));
+	if(written<=0||(size_t)written>=sizeof(expected)||
+		!device_probe_status_text(&dev,text,sizeof(text))||strcmp(text,expected)){
+		log_error("driver self-test: failed probe summary was '%s'",text);
+		return EIO;
+	}
+	log_info("driver probe status self-test: failed reason is formatted");
+	return 0;
 }
 
 static int driver_describe_only_selftest(void){
@@ -786,8 +807,9 @@ static int fdt_selftest(void){
 		fdt_getprop_u32(storage,node,"values",-1,&value)!=-FDT_ERR_BADOFFSET
 	)
 		goto bad;
-	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
-	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0||assigned_clock_probe_selftest()!=0||
+	if(driver_probe_status_selftest()!=0||driver_lifecycle_selftest()!=0||
+	   driver_describe_only_selftest()!=0||driver_scan_fallback_selftest()!=0||
+	   early_clock_defaults_selftest()!=0||assigned_clock_probe_selftest()!=0||
 	   deferred_condition_selftest()!=0||supplier_reference_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;

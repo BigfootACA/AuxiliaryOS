@@ -299,6 +299,7 @@ extern size_t device_probe_subtree(device*root);
 extern size_t device_probe_held_children(device*parent);
 extern size_t device_probe_type(driver_type type);
 extern size_t device_probe_type_locked(driver_type type);
+extern size_t device_probe_status_text(device*dev,char*value,size_t size);
 #endif
 /* Re-run devices that deferred on a non-device condition (a CPU reaching its
  * scheduler, an IRQ domain, a clocksource) once that condition changes. The
