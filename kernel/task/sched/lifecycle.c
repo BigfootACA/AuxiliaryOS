@@ -1414,6 +1414,7 @@ static void task_info_fill_locked(task*t,task_info_snapshot*out,
 	out->aux_role = t->aux_role;
 	strlcpy(out->aux_role_unit, t->aux_role_unit,
 		sizeof(out->aux_role_unit));
+	out->aux_role_grant_admin = t->aux_role_grant_admin;
 	strlcpy(out->name,t->name?:"",sizeof(out->name));
 }
 

@@ -147,6 +147,7 @@ struct task_info_snapshot{
 	char name[64];
 	uint8_t aux_role;
 	char aux_role_unit[64];
+	bool aux_role_grant_admin;
 };
 #define HAVE_task_info_snapshot
 #endif

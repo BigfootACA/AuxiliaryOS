@@ -550,6 +550,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"nonvoluntary_ctxt_switches:\t%llu\n",
 				(unsigned long long)info.voluntary_switches,
 				(unsigned long long)info.involuntary_switches);
+			if(!r)r=text_printf(b,"AuxGrant:\t%s\n",
+				info.aux_role_grant_admin?"admin":"none");
 			}
 			break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;
