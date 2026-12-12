@@ -6201,6 +6201,42 @@ static void test_procfs_network(void){
 				}
 			if(raw>=0)close(raw);
 		}
+		if(!tcp_syn_recv_valid){
+			struct{
+				struct iphdr ip;
+				struct tcphdr tcp;
+			}packet={0};
+			struct sockaddr_in destination={
+				.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+			};
+			int raw=socket(AF_INET,SOCK_RAW|SOCK_CLOEXEC,IPPROTO_TCP);
+			int include=1;
+			packet.ip=(struct iphdr){
+				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
+				.tot_len=htons(sizeof(packet)),.id=htons(0x534f),
+				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
+				.saddr=htonl(INADDR_LOOPBACK),
+				.daddr=htonl(INADDR_LOOPBACK),
+			};
+			packet.tcp=(struct tcphdr){
+				.source=htons((uint16_t)(45000+(getpid()&0x1fff))),
+				.dest=tcp4_local.sin_port,.seq=htonl(UINT32_C(0x23456789)),
+				.th_off=5,.th_flags=TH_SYN,.th_win=htons(65535),
+			};
+			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
+			packet.tcp.th_sum=test_tcp_checksum(
+				packet.ip.saddr,packet.ip.daddr,&packet.tcp
+			);
+			if(raw>=0&&setsockopt(raw,IPPROTO_IP,IP_HDRINCL,&include,sizeof(include))==0&&
+			   sendto(raw,&packet,sizeof(packet),0,
+				(struct sockaddr*)&destination,sizeof(destination))==(ssize_t)sizeof(packet))
+				for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
+					if(read_test_path("/proc/net/tcp",text,8192)>0)
+						tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
+					if(!tcp_syn_recv_valid)usleep(1000);
+				}
+			if(raw>=0)close(raw);
+		}
 		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++){
 			tcp4_syn_clients[i]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
 			if(tcp4_syn_clients[i]<0)continue;
