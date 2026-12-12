@@ -584,18 +584,50 @@ static char*build_pattern(
 					bool range_left=lit&&strchr("-[!^",m)&&
 						k+2<at&&text[k+1]=='-'&&
 						!(marks[k+1]&MARK_LITERAL);
+					bool range_left_close=lit&&m==']'&&
+						k+2<at&&text[k+1]=='-'&&
+						!(marks[k+1]&MARK_LITERAL);
 					bool range_right=lit&&m==']'&&k>=k_start+2&&
 						text[k-1]=='-'&&!(marks[k-1]&MARK_LITERAL);
-					if(range_left){
+					if(range_left_close){
+						if(!memchr(head,']',front)){
+							memmove(head+1,head,front);
+							head[0]=']';
+							front++;
+						}
+						memcpy(last+tail,middle,body);
+						tail+=body;
+						body=0;
+						middle[body++]='-';
+					}else if(range_left){
 						/* keep quoted range endpoints in their original order */
-						if(body==0&&strchr("!^",m))head[front++]=']';
-						middle[body++]=m;
+						if(body==0&&strchr("!^",m)){
+							head[front++]=']';
+							middle[body++]=m;
+						}
+						else if(m=='-'){
+							if(body){
+								memcpy(last+tail,middle,body);
+								tail+=body;
+								body=0;
+							}
+							head[front++]='-';
+						}else middle[body++]=m;
 					}else if(range_right){
 						/* ] terminates a class; use its predecessor in the range */
-						head[front++]=']';
+						if(!memchr(head,']',front)){
+							memmove(head+1,head,front);
+							head[0]=']';
+							front++;
+						}
 						middle[body++]='\\';
-					}else if(lit&&m==']')head[front++]=']';
-					else if(lit&&(strchr("-[",m)||(body==0&&strchr("!^",m)))){
+					}else if(lit&&m==']'){
+						if(!memchr(head,']',front)){
+							memmove(head+1,head,front);
+							head[0]=']';
+							front++;
+						}
+					}else if(lit&&(strchr("-[",m)||(body==0&&strchr("!^",m)))){
 						if(!memchr(last,m,tail))last[tail++]=m;
 					}else middle[body++]=m;
 				}
