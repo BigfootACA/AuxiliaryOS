@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"optical-test.h"
+#include<kernel/mm/writeback.h>
 
 static int submit(gendisk*disk,bio*request){
 	optical_fixture*fixture=disk->private;
@@ -71,8 +72,12 @@ int optical_test_mount_open(optical_fixture*fixture,const char*type,optical_test
 }
 
 void optical_test_mount_close(optical_test_mount*mount){
-	file_unref(mount->root);
-	filesystem_unref(mount->fs);
+	if(!mount)return;
+	if(mount->root)file_unref(mount->root),mount->root=NULL;
+	if(mount->fs){
+		(void)writeback_global_sync_scope(mount->fs);
+		filesystem_unref(mount->fs),mount->fs=NULL;
+	}
 	memzero(mount,sizeof(*mount));
 }
 

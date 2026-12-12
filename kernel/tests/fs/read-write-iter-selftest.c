@@ -9,6 +9,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/uio.h>
+#include<kernel/mm/writeback.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
@@ -197,6 +198,7 @@ static void count_tests(mm_struct*mm,bool native){
 	append_checks(mm,fo,fd,&state);
 done:
 	if(fd>=0)fd_close(fd);
+	if(fo&&fo->fs)(void)writeback_global_sync_scope(fo->fs);
 	if(fo)file_unref(fo);
 	free(state.data);
 }
@@ -232,6 +234,7 @@ static void tmpfs_tests(mm_struct*mm){
 	append_checks(mm,fo,fd,NULL);
 done:
 	if(fd>=0)fd_close(fd);
+	if(fo&&fo->fs)(void)writeback_global_sync_scope(fo->fs);
 	(void)file_remove(fo);
 	file_unref(fo);
 }

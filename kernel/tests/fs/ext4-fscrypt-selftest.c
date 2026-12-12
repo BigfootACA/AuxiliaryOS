@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../fs/ext4/ext4.h"
+#include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
 
 #define BLOCK 4096U
@@ -92,7 +93,11 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	int r=0;
 	if(*root)file_unref(*root),*root=NULL;
 	if(*fs){
-		if((*fs)->userdata)r=ext_super_umount(*fs);
+		if((*fs)->userdata)r=writeback_global_sync_scope(*fs);
+		if((*fs)->userdata){
+			int close_r=ext_super_umount(*fs);
+			if(!r)r=close_r;
+		}
 		filesystem_unref(*fs),*fs=NULL;
 	}
 	return r;

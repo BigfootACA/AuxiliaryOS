@@ -2,6 +2,7 @@
 #include "../../fs/tmpfs/tmpfs/tmpfs-private.h"
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
+#include <kernel/mm/writeback.h>
 
 #define TMPFS_WORKERS 4
 #define TMPFS_ITERATIONS 2048
@@ -120,6 +121,8 @@ out:
 	log_info(
 		"tmpfs lifetime self test done: %u lookups, %u mounts, %u failures",
 		test->lookups, test->mounts, r ? 1 : 0);
+	if(test->root&&test->root->fs)
+		(void)writeback_global_sync_scope(test->root->fs);
 	file_unref(test->anchor);
 	file_unref(test->root);
 	free(test);

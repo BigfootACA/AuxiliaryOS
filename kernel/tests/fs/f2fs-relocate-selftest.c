@@ -4,6 +4,7 @@
 #include <kernel/crypt/hash.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/core/log.h>
+#include <kernel/mm/writeback.h>
 #include <stdio.h>
 
 /* Only the explicit host runner supplies this disposable filesystem. */
@@ -29,7 +30,10 @@ static int open_fixture(gendisk*disk,bool readonly,filesystem**fs,file**root,fil
 static void close_fixture(filesystem**fs,file**root,file**child){
 	if(*child)file_unref(*child);
 	if(*root)file_unref(*root);
-	if(*fs)filesystem_unref(*fs);
+	if(*fs){
+		(void)writeback_global_sync_scope(*fs);
+		filesystem_unref(*fs);
+	}
 	*fs=NULL;*root=NULL;*child=NULL;
 }
 

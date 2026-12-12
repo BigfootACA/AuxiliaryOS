@@ -4,6 +4,7 @@
 #include <kernel/mm/shmem.h>
 #include <kernel/mm/filemap.h>
 #include <kernel/mm/mempolicy.h>
+#include <kernel/mm/writeback.h>
 #include <kernel/task/handoff.h>
 #include <kernel/task/sync.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
@@ -1189,6 +1190,7 @@ out:
 	if(slow_change)file_unref(slow_change);
 	if(swap_file)file_unref(swap_file);
 	if(root){
+		if(root->fs)(void)writeback_global_sync_scope(root->fs);
 		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
 			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
@@ -1295,6 +1297,7 @@ out:
 	if(target)file_unref(target);
 	if(replacement)file_unref(replacement);
 	if(root){
+		if(root->fs)(void)writeback_global_sync_scope(root->fs);
 		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
 			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
@@ -1400,6 +1403,7 @@ out:
 	if(shared)file_unref(shared);
 	if(unsupported)file_unref(unsupported);
 	if(root){
+		if(root->fs)(void)writeback_global_sync_scope(root->fs);
 		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
 			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);

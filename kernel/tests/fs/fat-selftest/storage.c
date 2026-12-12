@@ -436,10 +436,12 @@ int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
 }
 
 int fat_test_mount_close(fat_test_mount*mount){
-	int r=0;
+	int r=0,close_r;
 	if(unlikely(!mount||!mount->fs))RET(EINVAL);
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
-	if(mount->fs->userdata)r=fat_super_umount(mount->fs);
+	if(mount->fs->userdata)
+		r=writeback_global_sync_scope(mount->fs);
+	if(mount->fs->userdata&&(close_r=fat_super_umount(mount->fs))&&!r)r=close_r;
 	filesystem_unref(mount->fs),mount->fs=NULL;
 	return r;
 }

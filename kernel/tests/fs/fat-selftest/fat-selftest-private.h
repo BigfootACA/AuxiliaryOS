@@ -4,6 +4,7 @@
 #define _KERNEL_TESTS_FS_FAT_SELFTEST_PRIVATE_H
 
 #include"../../../fs/fat/fat.h"
+#include<kernel/mm/writeback.h>
 
 typedef struct fat_test_sector fat_test_sector;
 typedef struct fat_test_disk fat_test_disk;

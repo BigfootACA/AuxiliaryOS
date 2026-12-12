@@ -163,8 +163,10 @@ static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now){
 }
 
 static writeback_release_fn finish_entry_locked(writeback_domain*wb,
-	writeback_entry*entry,int error,uint64_t now,void**release_private){
+	writeback_entry*entry,int error,uint64_t now,void**release_private,
+	bool*terminal){
 	*release_private=NULL;
+	*terminal=false;
 	entry->writing=false;
 	if(error){
 		entry->writing_pages=0;
@@ -173,10 +175,19 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 		wb->last_error=error;
 		wb->error_seq++;
 		if(entry->attempts>=WRITEBACK_MAX_RETRIES){
-			/* Keep the dirty entry for explicit recovery, but stop retrying. */
-			entry->terminal=true;
-			entry->retry_at=UINT64_MAX;
-			return NULL;
+			/* Drop terminal data so a failed entry cannot pin its owner forever. */
+			list_queue_remove(&wb->dirty,&entry->node);
+			entry->queued=false;
+			wb->dirty_pages-=entry->pages;
+			entry->retry_at=0;
+			entry->attempts=0;
+			entry->terminal=false;
+			*terminal=true;
+			writeback_release_fn release=entry->release;
+			*release_private=entry->private;
+			entry->pages=0;
+			entry->writing_pages=0;
+			return release;
 		}
 		uint64_t delay=dirty_expire_msecs();
 		for(unsigned attempt=1;attempt<entry->attempts;attempt++){
@@ -211,20 +222,21 @@ static writeback_release_fn finish_entry_locked(writeback_domain*wb,
 	entry->terminal=false;
 	writeback_release_fn release=entry->release;
 	*release_private=entry->private;
-	entry->release=NULL;
 	entry->pages=0;
 	entry->writing_pages=0;
 	return release;
 }
 
-static int writeback_one(writeback_domain*wb,writeback_entry*entry){
+static int writeback_one(writeback_domain*wb,writeback_entry*entry,bool*terminal){
 	int error=entry->write?entry->write(entry->private):EINVAL;
 	uint64_t now=timer_read_milliseconds();
 	void*release_private=NULL;
 	writeback_release_fn release;
+	*terminal=false;
 	if(error)log_warn("writeback callback failed: %s",strerror(error));
 	mutex_lock_uninterruptible(&wb->lock);
-	release=entry->queued?finish_entry_locked(wb,entry,error,now,&release_private):NULL;
+	release=entry->queued?finish_entry_locked(wb,entry,error,now,&release_private,
+		terminal):NULL;
 	mutex_unlock(&wb->lock);
 	if(release)release(release_private);
 	return error;
@@ -248,7 +260,8 @@ static void writeback_work(work_struct*work){
 		mutex_unlock(&wb->lock);
 		if(!entry)break;
 		/* A failed entry is backed off independently; do not strand peers. */
-		(void)writeback_one(wb,entry);
+		bool terminal=false;
+		(void)writeback_one(wb,entry,&terminal);
 	}
 	mutex_lock_uninterruptible(&wb->lock);
 	writeback_rearm_locked(wb,generation);
@@ -414,7 +427,6 @@ int writeback_clean(writeback_domain*wb,writeback_entry*entry){
 	entry->terminal=false;
 	release=entry->release;
 	release_private=entry->private;
-	entry->release=NULL;
 	entry->pages=0;
 	mutex_unlock(&wb->lock);
 	if(release)release(release_private);
@@ -463,7 +475,9 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			mutex_unlock(&wb->lock);
 			if(terminal&&!first)first=terminal;
 			if(entry){
-				(void)writeback_one(wb,entry);
+				bool terminal_error=false;
+				int error=writeback_one(wb,entry,&terminal_error);
+				if(terminal_error&&!first)first=error;
 				continue;
 			}
 			if(writing){

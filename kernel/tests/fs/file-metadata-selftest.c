@@ -8,6 +8,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/fixture-alloc.h>
+#include<kernel/mm/writeback.h>
 
 static unsigned passed,failed;
 
@@ -143,6 +144,8 @@ static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
 static void mount_close(fat_test_mount*mount){
 	if(!mount)return;
 	if(mount->root)file_unref(mount->root);
+	if(mount->fs)
+		(void)writeback_global_sync_scope(mount->fs);
 	if(mount->fs)filesystem_unref(mount->fs);
 	memzero(mount,sizeof(*mount));
 }

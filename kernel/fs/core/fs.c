@@ -74,6 +74,7 @@ filesystem*filesystem_new(void){
 	int error=security_blob_alloc(SECURITY_BLOB_SUPERBLOCK,&f->security);
 	if(!error)error=security_sb_alloc(f);
 	if(error){security_sb_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
+	mutex_init(&f->f_writeback_lock,"filesystem-writeback");
 	filesystem_ref(f);
 	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */
 	spinlock_lock(&fs_lock);
