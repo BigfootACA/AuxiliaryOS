@@ -160,6 +160,12 @@ enum ipcbus_object{
 #define IPCBUS_MSGF_MORE      0x10
 /* The payload belongs to a method made with IPCBUS_REG_SECRET. */
 #define IPCBUS_MSGF_SECRET    0x20
+/*
+ * The sender was a full root admin when it sent: real and effective user id 0,
+ * every capability and the admin role, the test that every gate of the kernel
+ * uses. A service that lets root admins past a check relies on this alone.
+ */
+#define IPCBUS_MSGF_ADMIN     0x40
 
 /*
  * What the kernel writes at the start of each message in the pool. The

@@ -81,6 +81,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/commoncap.h>
 #include<kernel/security/security.h>
 #include<kernel/fs/devfs-acl.h>
 #include<kernel/ipc/ipcbus.h>
@@ -156,6 +157,12 @@ struct ipcbus_kpublication{
 
 extern ipcbus_kpublication*ipcbus_kpublication_get(ipcbus_kpublication*pub);
 extern void ipcbus_kpublication_add(ipcbus_kpublication*pub,ipcbus_entry*entry);
+
+// whether who was a full root admin, with cap, when it sent: the one test every gate uses
+static inline bool ipcbus_sender_full_admin(const ipcbus_sender*who,unsigned cap){
+	task_ptrace_creds cred={.uid=who->ruid,.euid=who->uid,.effective=who->caps,.role=who->role,.valid=true};
+	return cred_is_full_admin(&cred,cap);
+}
 // who owns a channel, method or property and what others may do, under its entry's lock
 typedef struct ipcbus_perm{
 	uint32_t uid;

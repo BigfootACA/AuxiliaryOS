@@ -399,7 +399,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	size_t name_bytes=msg->about?round_up(msg->about->keylen,(size_t)8):0;
 	memzero(&hdr,sizeof(hdr));
 	hdr.type=msg->type;
-	hdr.flags=msg->flags;
+	hdr.flags=(msg->flags&~IPCBUS_MSGF_ADMIN)|(ipcbus_sender_full_admin(&msg->who,NS_CAP_SYS_ADMIN)?IPCBUS_MSGF_ADMIN:0);
 	hdr.size=d->size;
 	hdr.bus=msg->who.bus;
 	hdr.cookie=msg->cookie;
