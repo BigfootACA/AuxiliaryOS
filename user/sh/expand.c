@@ -5,6 +5,7 @@
 
 /* Shell word, parameter and command substitution. */
 #include"sh.h"
+#include<fnmatch.h>
 
 #define MARK_SPLIT 1
 #define MARK_LITERAL 2
@@ -134,6 +135,40 @@ static bool append_braced_special(output*out,const char*expression,bool split){
 	return true;
 }
 
+/* ${name#pattern}, ${name##pattern}, ${name%pattern} and ${name%%pattern} */
+static void append_trimmed(
+	output*out,const char*value,const char*spec,bool split
+){
+	char kind=spec[0];
+	bool longest=spec[1]==kind;
+	char*pattern=sh_expand_pattern(spec+(longest?2:1));
+	char*copy=pattern?strdup(value):NULL;
+	size_t length=strlen(value),start=0,end=length,at;
+	if(!copy){
+		free(pattern);
+		out->failed=true;
+		return;
+	}
+	for(at=0;at<=length;at++){
+		size_t cut=(kind=='#')==longest?length-at:at;
+		if(kind=='#'){
+			char saved=copy[cut];
+			copy[cut]=0;
+			if(!fnmatch(pattern,copy,0)){
+				start=cut;
+				break;
+			}
+			copy[cut]=saved;
+		}else if(!fnmatch(pattern,copy+cut,0)){
+			end=cut;
+			break;
+		}
+	}
+	append(out,value+start,end-start,split);
+	free(pattern);
+	free(copy);
+}
+
 static void append_braced(output*out,const char*expression,bool quoted){
 	char name[128];
 	char operator=0;
@@ -156,6 +191,11 @@ static void append_braced(output*out,const char*expression,bool quoted){
 	if(at>=sizeof(name))at=sizeof(name)-1;
 	memcpy(name,expression,at);
 	name[at]=0;
+	if(expression[at]=='#'||expression[at]=='%'){
+		entry=sh_find_var(name);
+		append_trimmed(out,entry?entry->value:"",expression+at,split);
+		return;
+	}
 	if(expression[at]==':'&&strchr("-+=?",expression[at+1])){
 		colon=true;
 		operator=expression[at+1];
@@ -265,6 +305,43 @@ static void expand_arithmetic(
 	*offset=end;
 }
 
+// the } closing the ${ whose { is at start, skipping nested constructs
+static size_t find_brace_end(const char*raw,size_t start){
+	size_t i,end;
+	int depth=1;
+	for(i=start+1;raw[i];i++){
+		char c=raw[i];
+		if(c=='\\'&&raw[i+1]){
+			i++;
+		}else if(c=='\''){
+			while(raw[i+1]&&raw[i+1]!='\'')i++;
+			if(raw[i+1])i++;
+		}else if(c=='"'){
+			while(raw[++i]&&raw[i]!='"'){
+				if(raw[i]=='\\'&&raw[i+1])i++;
+				else if(raw[i]=='$'&&raw[i+1]=='{'){
+					// a quoted } only closes a ${ opened inside the quotes
+					end=find_brace_end(raw,i+1);
+					if(end==(size_t)-1)return end;
+					i=end;
+				}
+			}
+			if(!raw[i])break;
+		}else if(c=='`'){
+			end=sh_find_backquote_end(raw,i);
+			if(end!=(size_t)-1)i=end;
+		}else if(c=='$'&&raw[i+1]=='('){
+			end=raw[i+2]=='('?sh_find_arithmetic_end(raw,i):
+				sh_find_substitution_end(raw,i);
+			if(end!=(size_t)-1)i=end;
+		}else if(c=='$'&&raw[i+1]=='{'){
+			depth++;
+			i++;
+		}else if(c=='}'&&!--depth)return i;
+	}
+	return (size_t)-1;
+}
+
 static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
 	bool split=!quoted;
 	char c=raw[++*offset];
@@ -305,7 +382,8 @@ static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
 		char expression[256];
 		size_t start=++*offset;
 		size_t length;
-		while(raw[*offset]&&raw[*offset]!='}')(*offset)++;
+		size_t close=find_brace_end(raw,start-1);
+		*offset=close==(size_t)-1?start+strlen(raw+start):close;
 		if(raw[*offset]!='}'){
 			append(out,raw+start-2,*offset-(start-2),false);
 			(*offset)--;
@@ -481,11 +559,21 @@ static char*build_pattern(
 				last=middle+(at-i);
 				for(;k<at;k++){
 					bool lit=marks[k]&MARK_LITERAL;
-					if(lit&&text[k]==']')head[front++]=']';
-					else if(lit&&strchr("-[",text[k]))last[tail++]=text[k];
-					else if(lit&&body==0&&strchr("!^",text[k]))
-						last[tail++]=text[k];
-					else middle[body++]=text[k];
+					char m=text[k];
+					if(lit&&m==']')head[front++]=']';
+					else if(lit&&(strchr("-[",m)||(body==0&&strchr("!^",m)))){
+						if(!memchr(last,m,tail))last[tail++]=m;
+					}else middle[body++]=m;
+				}
+				/* a leading ! or ^ would negate the class: put - or [ first */
+				if(!front&&!body&&!negated&&tail>1&&strchr("!^",last[0])){
+					for(size_t j=1;j<tail;j++){
+						if(strchr("!^",last[j]))continue;
+						char swap=last[0];
+						last[0]=last[j];
+						last[j]=swap;
+						break;
+					}
 				}
 				if(magic)*magic=true;
 				if(!front&&!body&&tail==1&&!negated)

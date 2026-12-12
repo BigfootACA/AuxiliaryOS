@@ -605,8 +605,29 @@ static void glob_tests(void){
 		"case b in [\\!a]) echo in;; *) echo out;; esac; "
 		"case '!' in [\\!a]) echo in;; esac; case a in [\\!a]) echo in;; esac\n",
 		"out\nin\nin\n",0);
+	expect_script("nested parameter expansions inside a removal pattern",
+		"p='a*'; v=abc; echo ${v#${p}} ${v##${p}x}\n","bc abc\n",0);
+	expect_script("an unterminated brace expansion stays literal text",
+		"echo ${v#a\n","${v#a\n",0);
 	dirent_record_test();
 	glob_cleanup();
+}
+
+static void parameter_trim_tests(void){
+	expect_script("prefix and suffix removal use shortest and longest matches",
+		"f=/a/b/c.tar.gz; echo ${f#*/} ${f##*/} ${f%.*} ${f%%.*} ${f%/*} "
+		"${f%%/*}x ${f#nomatch} ${f%nomatch}\n",
+		"a/b/c.tar.gz c.tar.gz /a/b/c.tar /a/b/c /a/b x "
+		"/a/b/c.tar.gz /a/b/c.tar.gz\n",0);
+	expect_script("removal patterns support brackets and parameters",
+		"v=abc123; p='*[a-z]'; echo ${v%[0-9]*} ${v%%[0-9]*} ${v##*[a-z]} "
+		"${v##$p}\n","abc12 abc 123 123\n",0);
+	expect_script("quoted removal patterns are literal",
+		"v='*x*'; echo ${v#\"*\"} ${v#\\*} ${v%\"*\"} ${v#*}\n",
+		"x* x* *x *x*\n",0);
+	expect_script("removal works in double quotes and on unset variables",
+		"f=a.b.c; echo \"${f%.*}\" \"<${none%x}>\" \"${f#a.}\"\n",
+		"a.b <> b.c\n",0);
 }
 
 static void process_group_tests(void){
@@ -914,6 +935,7 @@ int main(int argc,char**argv){
 	break_continue_tests();
 	arithmetic_tests();
 	glob_tests();
+	parameter_trim_tests();
 	expect_login_shell();
 	process_group_tests();
 	multiple_wait_tests();
