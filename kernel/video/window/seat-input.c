@@ -507,6 +507,11 @@ static bool window_seat_stylus_active(const window_seat_source*source){
 		source->stylus_up_pending||source->stylus_cancel_pending);
 }
 
+static bool window_seat_stylus_contact(const window_seat_source*source){
+	return source&&(!source->multitouch||
+		source->touches[source->current_slot].tool_type!=MT_TOOL_FINGER);
+}
+
 static bool window_seat_capability(window_seat*seat,bool stylus){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	bool found=false;
@@ -1967,6 +1972,8 @@ static int window_seat_route_abs_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
 ){
+	bool multitouch_event=source->direct&&source->multitouch&&
+		input->code>=ABS_MT_SLOT&&input->code<=ABS_MT_PRESSURE;
 	if(input->code==ABS_RUDDER&&input_test_capability(source->device,EV_ABS,ABS_RUDDER)){
 		input_absinfo*info=&source->device->absinfo[ABS_RUDDER];
 		int64_t delta;
@@ -1988,7 +1995,7 @@ static int window_seat_route_abs_locked(
 		source->dial_change=*input;
 		return 0;
 	}
-	if(source->stylus&&window_seat_stylus_active(source)){
+	if(source->stylus&&window_seat_stylus_active(source)&&!multitouch_event){
 		screen_info output;
 		if(input->code==ABS_X||input->code==ABS_Y){
 			if(window_seat_output_info(seat,&output)!=0)return 0;
@@ -2067,7 +2074,8 @@ static int window_seat_route_key_locked(
 	if(source->stylus&&(
 		input->code==BTN_TOOL_PEN||input->code==BTN_TOOL_RUBBER||
 		input->code==BTN_STYLUS||
-		(input->code==BTN_TOUCH&&window_seat_stylus_active(source))
+		(input->code==BTN_TOUCH&&window_seat_stylus_active(source)&&
+			window_seat_stylus_contact(source))
 	)){
 		window_seat_stylus_key_locked(source,input);
 		return 0;

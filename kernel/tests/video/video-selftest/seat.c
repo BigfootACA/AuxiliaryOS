@@ -497,11 +497,30 @@ void test_window_seat_routing(void){
 		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,12)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TOOL_TYPE,MT_TOOL_FINGER)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_Y,4)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count&&routed->events[routed->count-1].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,0)==0,
+		"a finger contact remains touch while a pen is hovering");
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TOOL_TYPE,MT_TOOL_PEN)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_X,4)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_Y,3)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOUCH,1)==0&&
 		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count&&routed->events[routed->count-1].type==WINDOW_SEAT_EVENT_STYLUS_DOWN,
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOUCH,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,0)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count&&routed->events[0].type==WINDOW_SEAT_EVENT_STYLUS_DOWN,
 		"a pen contact on the same device remains a stylus path");
 	{
 		input_event_data relative={
