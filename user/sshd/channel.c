@@ -121,14 +121,15 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 		if(ssh_io(ready[1],"R",1,true))_exit(126);
 		close(ready[1]);
 		for(int fd=3;fd<1024;fd++)if(fd!=root)close(fd);
+		/* setgroups ends the service role and its admin grant, so the session's role comes first; sftp never execs, so it is none now */
+		if(aux_exec_role_for_user(sftp?1U:(unsigned)c->user.uid)<0)_exit(126);
 		if(setgroups(c->user.group_count,c->user.groups)<0||
 			setresgid(c->user.gid,c->user.gid,c->user.gid)<0||
 			setresuid(c->user.uid,c->user.uid,c->user.uid)<0||chdir(c->user.home)<0)_exit(126);
 		if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGKILL,0UL,0UL,0UL)<0||getppid()==1)_exit(126);
 		ssh_keys_free(c->keys);explicit_bzero(c->session,sizeof(c->session));
 		explicit_bzero(&c->in,sizeof(c->in));explicit_bzero(&c->out,sizeof(c->out));
-		/* sftp never execs, so it must drop the role now, root or not */
-		if(aux_session_setup(sftp?1U:(unsigned)c->user.uid,!sftp)<0)_exit(126);
+		if(aux_session_dumpable(sftp?1U:(unsigned)c->user.uid,!sftp)<0)_exit(126);
 		if(clearenv()<0||setenv("PATH","/usr/bin:/bin",1)<0||setenv("HOME",c->user.home,1)<0||
 			setenv("USER",c->user.name,1)<0||setenv("LOGNAME",c->user.name,1)<0||
 			setenv("SHELL",c->user.shell,1)<0||setenv("TERM",h->term[0]?h->term:"xterm",1)<0)_exit(126);

@@ -199,21 +199,142 @@ static bool admit(sshserver*s,uint32_t ip){
 	s->rates[index].tokens--;return true;
 }
 
+enum{MONITOR_CONFIRM=1,MONITOR_DONE};
+
+/* What the worker takes over from the child that read the login off the wire, besides the account. */
+typedef struct sshstate{
+	sshcipher in,out;
+	uint32_t received,epoch;
+	bool established,strict;
+	char client[256];
+}sshstate;
+
+static int monitor=-1;
+
+static int reserve(uid_t user){
+	int bus=ipcbus_create();
+	ipcbus_value*args;
+	if(bus<0)return -1;
+	ipcbus_result result={0};
+	args=ipcbus_value_map();
+	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(user))<0){
+		ipcbus_value_free(args);
+		ipcbus_destroy(bus);
+		return -1;
+	}
+	int r=ipcbus_call_method(bus,SSH_BUS,"Authenticated",args,&result);
+	ipcbus_value_free(args);
+	if(!r){r=result.status? -1:0;ipcbus_result_release(bus,&result);}
+	ipcbus_destroy(bus);return r;
+}
+
+/* The child asks the worker to check the request that proved the account, and to take the slot for it. */
+int ssh_confirm(sshconn*c,const sshbuf*request){
+	uint8_t op=MONITOR_CONFIRM;
+	uint32_t size=(uint32_t)request->len;
+	int32_t status=-1;
+	if(monitor<0||request->bad||!size)return -1;
+	if(ssh_io(monitor,&op,1,true)||ssh_io(monitor,c->session,sizeof(c->session),true)||
+		ssh_io(monitor,&size,sizeof(size),true)||ssh_io(monitor,request->d,size,true)||
+		ssh_io(monitor,&status,sizeof(status),false))return -1;
+	return status;
+}
+
+static int confirm(sshconn*c,int sock){
+	uint32_t size;
+	uint8_t*data;
+	int32_t status=-1;
+	if(ssh_io(sock,c->session,sizeof(c->session),false)||ssh_io(sock,&size,sizeof(size),false)||
+		!size||size>SSH_MAX||!(data=malloc(size)))return -1;
+	if(!ssh_io(sock,data,size,false)&&!ssh_auth_confirm(c,data,size)&&!reserve(c->user.uid))status=0;
+	explicit_bzero(data,size);free(data);
+	return ssh_io(sock,&status,sizeof(status),true)||status?-1:0;
+}
+
+static int take(sshconn*c,int sock){
+	sshstate s;
+	if(ssh_io(sock,&s,sizeof(s),false))return -1;
+	c->in=s.in;c->out=s.out;c->received=s.received;c->epoch=s.epoch;
+	c->established=s.established;c->strict=s.strict;
+	memcpy(c->client,s.client,sizeof(c->client));c->client[sizeof(c->client)-1]=0;
+	explicit_bzero(&s,sizeof(s));
+	c->authenticated=true;return 0;
+}
+
+/* The worker keeps the role and the account; the child only brings the state of the finished login. */
+static int serve(sshconn*c,int sock,int64_t limit){
+	bool confirmed=false;
+	for(;;){
+		uint8_t op;
+		struct pollfd fds={.fd=sock,.events=POLLIN};
+		int64_t left=limit-ssh_now();
+		if(stopping||left<=0)return -1;
+		int ready=poll(&fds,1,left>200?200:(int)left);
+		if(ready<0&&errno!=EINTR)return -1;
+		if(ready<=0)continue;
+		if(ssh_io(sock,&op,1,false))return -1;
+		if(op==MONITOR_CONFIRM){if(confirm(c,sock))return -1;confirmed=true;}
+		else if(op==MONITOR_DONE&&confirmed)return take(c,sock);
+		else return -1;
+	}
+}
+
+static int finish(sshconn*c,int sock){
+	sshstate s={.in=c->in,.out=c->out,.received=c->received,.epoch=c->epoch,
+		.established=c->established,.strict=c->strict};
+	uint8_t op=MONITOR_DONE;
+	memcpy(s.client,c->client,sizeof(s.client));
+	int r=ssh_io(sock,&op,1,true)||ssh_io(sock,&s,sizeof(s),true);
+	explicit_bzero(&s,sizeof(s));return r;
+}
+
+/*
+ * Everything up to the proven account runs in a child with no role: what the
+ * network sends is parsed there and never by the process that holds the admin
+ * grant, so a flaw in that parsing gains no admin.
+ */
+static int preauth(sshconn*c,int64_t deadline,int sock){
+	sshconfig*cfg=c->config;
+	monitor=sock;
+	if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGKILL,0UL,0UL,0UL)<0||getppid()==1||
+		prctl(PR_AUX_SET_EXEC_ROLE,(uintn_t)AUX_ROLE_NONE,0UL,0UL,0UL)<0)return 1;
+	c->deadline=ssh_now()+(cfg->grace<10?cfg->grace:10)*1000;
+	if(stopping||ssh_identify(c))return 1;
+	c->deadline=deadline;
+	if(ssh_kex(c,NULL)||ssh_auth(c)||stopping||c->queued.len||c->queued_count)return 1;
+	return finish(c,sock)?1:0;
+}
+
+static int authenticate(sshconn*c,int64_t deadline){
+	struct timeval timeout={.tv_sec=c->config->grace};
+	int pair[2],r;
+	pid_t child;
+	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)<0)return -1;
+	if((child=fork())<0){close(pair[0]);close(pair[1]);return -1;}
+	if(!child){
+		close(pair[0]);
+		_exit(preauth(c,deadline,pair[1]));
+	}
+	close(pair[1]);
+	r=setsockopt(pair[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0?-1:serve(c,pair[0],deadline+2000);
+	close(pair[0]);
+	kill(child,SIGKILL);
+	while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	return r;
+}
+
 static __attribute__((noinline)) int connection(int fd,sshkeys*keys,sshconfig*cfg){
 	sshconn*c=calloc(1,sizeof(*c));
 	if(!c)return 1;
 	c->fd=fd;c->keys=keys;c->config=cfg;
 	int64_t deadline=ssh_now()+cfg->grace*1000;
-	c->deadline=ssh_now()+(cfg->grace<10?cfg->grace:10)*1000;
 	struct timeval timeout={.tv_sec=cfg->grace};
 	worker=fd;
 	int r=1,bus=-1;
 	if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGTERM,0UL,0UL,0UL)<0||getppid()==1||setsid()<0||
 		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0||
 		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0)goto done;
-	if(stopping||ssh_identify(c))goto done;
-	c->deadline=deadline;
-	if(ssh_kex(c,NULL)||ssh_auth(c)||stopping)goto done;
+	if(stopping||authenticate(c,deadline)||stopping)goto done;
 	c->deadline=0;
 	char path[96];
 	snprintf(path,sizeof(path),SSH_BUS"/sessions/%d",getpid());
@@ -231,23 +352,6 @@ done:
 	free(c->user.groups);
 	ssh_free(&c->queued);
 	explicit_bzero(c,sizeof(*c));free(c);return r;
-}
-
-int ssh_reserve(uid_t user){
-	int bus=ipcbus_create();
-	ipcbus_value*args;
-	if(bus<0)return -1;
-	ipcbus_result result={0};
-	args=ipcbus_value_map();
-	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(user))<0){
-		ipcbus_value_free(args);
-		ipcbus_destroy(bus);
-		return -1;
-	}
-	int r=ipcbus_call_method(bus,SSH_BUS,"Authenticated",args,&result);
-	ipcbus_value_free(args);
-	if(!r){r=result.status? -1:0;ipcbus_result_release(bus,&result);}
-	ipcbus_destroy(bus);return r;
 }
 
 int sshd_main(int argc,char**argv){

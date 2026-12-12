@@ -430,6 +430,9 @@ try:
         raise SystemExit(0)
     if service_mode:
         wait_listener()
+        # nothing reads the console from here on and QEMU stalls the guest once a connected client stops draining it
+        serial.close()
+        serial = None
         check(ssh("echo SERVICE_OK").strip() == b"SERVICE_OK", "default esysmgr SSH login")
         cgroup = ssh("cat /proc/self/cgroup")
         check(b"/sessions/" in cgroup, "service SSH session has an esysmgr session scope")
@@ -444,6 +447,22 @@ try:
         ssh("chown -R 1001:1001 /home/tester")
         check(ssh("/sshd-session-test credentials", user="tester").splitlines()[0]
               == b"1001 1001 1001 1001 2 1001 2000", "service SSH runs as uid 1001")
+        for account, role in (("root", b"admin"), ("tester", b"none")):
+            check(re.search(rb"(?m)^AuxRole:\t" + role + rb"$", ssh("cat /proc/self/status", user=account)) is not None,
+                  f"service SSH {account} shell has the role {role.decode()}")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as held:
+            check(held.recv(256).startswith(b"SSH-2.0-"), "an unauthenticated connection is being served")
+            listing = ssh("for d in $(ls /proc); do cat /proc/$d/status; done 2>/dev/null; true")
+            procs = [p for p in (dict(re.findall(rb"(?m)^(\w+):\t(.*)$", block)) for block in re.split(rb"(?m)^(?=Name:\t)", listing))
+                     if {b"Name", b"Pid", b"PPid", b"AuxRole"} <= p.keys()]
+            main = [p for p in procs if p[b"AuxRole"] == b"service sshd" and p[b"PPid"] == b"1"]
+            workers = [p[b"Pid"] for p in procs if main and p[b"AuxRole"] == b"service sshd" and p[b"PPid"] == main[0][b"Pid"]]
+            readers = [p for p in procs if p[b"PPid"] in workers and main and p[b"Name"] == main[0][b"Name"]]
+            check(len(main) == 1 and len(workers) >= 2 and [p[b"AuxRole"] for p in readers] == [b"none"],
+                  "only the child that reads an unauthenticated peer has no role")
+            check(not any(p[b"AuxRole"].startswith(b"admin") for p in main + readers
+                          + [p for p in procs if p[b"Pid"] in workers]),
+                  "no sshd process holds admin while it serves a peer")
         for account, uid in (("root", 0), ("tester", 1001)):
             client = connect(user=account, key="ed25519")
             try:

@@ -54,6 +54,13 @@ workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-onl
 Authenticated method reserves a slot for the calling worker after key/password
 verification; its caller PID must match a worker owned by the listener.
 
+A worker reads nothing from the network while the login is unproven: it forks
+a child that gives up its role at once, and the child does the identification,
+key exchange and authentication. The worker checks the request that succeeded
+again with the account's own credentials, takes the slot and the session over,
+and only then opens sessions, so the admin grant of the sshd unit never meets
+bytes from an unauthenticated peer.
+
 Standalone sshd has no session scopes. SSH signals target the child process
 group. Logout sends HUP and CONT, waits up to 100 ms, then sends KILL to that
 group. Processes that detach with `setsid` can remain running. Their owner

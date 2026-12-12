@@ -137,6 +137,61 @@ static void dummy_password(sshbuf pass){
 	explicit_bzero(text,sizeof(text));explicit_bzero(&hash,sizeof(hash));
 }
 
+/*
+ * One USERAUTH_REQUEST whose type byte is read: -1 when the peer broke the
+ * protocol, else whether the account is proven, only asked about, or tried none.
+ */
+static int request(sshconn*c,const sshbuf*b,sshbuf packet,sshbuf*reply,sshbuf*signed_data,
+	bool*ok,bool*probe,bool*none){
+	sshbuf name=ssh_getstring(&packet),target=ssh_getstring(&packet),method=ssh_getstring(&packet);
+	bool valid=account(name,&c->user)&&(!c->user.uid?c->config->root!=0:true);
+	if(!ssh_equal(target,"ssh-connection")||packet.bad)return -1;
+	*ok=*probe=false;
+	*none=ssh_equal(method,"none");
+	if(ssh_equal(method,"publickey")){
+		unsigned signed_request=ssh_get8(&packet);
+		sshbuf algorithm=ssh_getstring(&packet),key=ssh_getstring(&packet);
+		char alg[32];
+		if(signed_request>1||!ssh_copy(algorithm,alg,sizeof(alg)))return -1;
+		bool supported=!strcmp(alg,"ssh-ed25519")||!strcmp(alg,"rsa-sha2-256")||!strcmp(alg,"rsa-sha2-512");
+		sshbuf keyscan=ssh_view(key.d,key.len),kind=ssh_getstring(&keyscan);
+		supported=supported&&ssh_equal(kind,!strcmp(alg,"ssh-ed25519")?"ssh-ed25519":"ssh-rsa");
+		*ok=valid&&supported&&authorized(&c->user,key);
+		if(!signed_request){
+			if(!ssh_done(&packet))return -1;
+			*probe=true;
+			if(*ok){ssh_u8(reply,60);ssh_string(reply,algorithm.d,algorithm.len);ssh_string(reply,key.d,key.len);}
+		}else{
+			size_t size=packet.pos;
+			sshbuf signature=ssh_getstring(&packet);
+			if(!ssh_done(&packet))return -1;
+			ssh_reset(signed_data);ssh_string(signed_data,c->session,32);ssh_put(signed_data,b->d,size);
+			*ok=*ok&&!signed_data->bad&&!ssh_verify(key,alg,signature,signed_data->d,signed_data->len);
+		}
+	}else if(ssh_equal(method,"password")){
+		unsigned change=ssh_get8(&packet);
+		sshbuf pass=ssh_getstring(&packet);
+		if(!ssh_done(&packet))return -1;
+		bool allowed=!change&&valid&&c->config->password&&(c->user.uid||c->config->root==2);
+		if(allowed)*ok=password(&c->user,pass);
+		else dummy_password(pass);
+	}else if(*none){if(!ssh_done(&packet))return -1;}
+	else packet.pos=packet.len;
+	return 0;
+}
+
+/*
+ * The monitor checks again the request the child says succeeded, so the child
+ * can only name an account whose credentials it really holds.
+ */
+int ssh_auth_confirm(sshconn*c,const void*data,size_t size){
+	sshbuf b=ssh_view(data,size),packet=b,reply={0},signed_data={0};
+	bool ok=false,probe=false,none=false;
+	int r=-1;
+	if(size&&ssh_get8(&packet)==50&&!request(c,&b,packet,&reply,&signed_data,&ok,&probe,&none)&&ok&&!probe)r=0;
+	ssh_free(&reply);ssh_free(&signed_data);return r;
+}
+
 int ssh_auth(sshconn*c){
 	sshbuf b={0},reply={0},signed_data={0};
 	int r=-1;
@@ -161,48 +216,17 @@ int ssh_auth(sshconn*c){
 			service=true;continue;
 		}
 		if(type!=50||!service)break;
-		sshbuf name=ssh_getstring(&packet),target=ssh_getstring(&packet),method=ssh_getstring(&packet);
-		bool valid=account(name,&c->user)&&(!c->user.uid?c->config->root!=0:true);
-		if(!ssh_equal(target,"ssh-connection")||packet.bad)break;
-		bool ok=false,probe=false;
-		if(ssh_equal(method,"publickey")){
-			unsigned signed_request=ssh_get8(&packet);
-			sshbuf algorithm=ssh_getstring(&packet),key=ssh_getstring(&packet);
-			char alg[32];
-			if(signed_request>1||!ssh_copy(algorithm,alg,sizeof(alg)))break;
-			bool supported=!strcmp(alg,"ssh-ed25519")||!strcmp(alg,"rsa-sha2-256")||!strcmp(alg,"rsa-sha2-512");
-			sshbuf keyscan=ssh_view(key.d,key.len),kind=ssh_getstring(&keyscan);
-			supported=supported&&ssh_equal(kind,!strcmp(alg,"ssh-ed25519")?"ssh-ed25519":"ssh-rsa");
-			ok=valid&&supported&&authorized(&c->user,key);
-			if(!signed_request){
-				if(!ssh_done(&packet))break;
-				probe=true;
-				if(ok){ssh_u8(&reply,60);ssh_string(&reply,algorithm.d,algorithm.len);ssh_string(&reply,key.d,key.len);}
-			}else{
-				size_t size=packet.pos;
-				sshbuf signature=ssh_getstring(&packet);
-				if(!ssh_done(&packet))break;
-				ssh_reset(&signed_data);ssh_string(&signed_data,c->session,32);ssh_put(&signed_data,b.d,size);
-				ok=ok&&!signed_data.bad&&!ssh_verify(key,alg,signature,signed_data.d,signed_data.len);
-			}
-		}else if(ssh_equal(method,"password")){
-			unsigned change=ssh_get8(&packet);
-			sshbuf pass=ssh_getstring(&packet);
-			if(!ssh_done(&packet))break;
-			bool allowed=!change&&valid&&c->config->password&&(c->user.uid||c->config->root==2);
-			if(allowed)ok=password(&c->user,pass);
-			else dummy_password(pass);
-		}else if(ssh_equal(method,"none")){if(!ssh_done(&packet))break;}
-		else packet.pos=packet.len;
+		bool ok,probe,none;
+		if(request(c,&b,packet,&reply,&signed_data,&ok,&probe,&none))break;
 		if(ok&&!probe){
-			if(ssh_reserve(c->user.uid))break;
+			if(ssh_confirm(c,&b))break;
 			ssh_u8(&reply,52);
 			if(!ssh_send(c,&reply)){c->authenticated=true;r=0;}
 			break;
 		}
 		if(!reply.len){
 			ssh_u8(&reply,51);ssh_text(&reply,c->config->password?"publickey,password":"publickey");ssh_u8(&reply,0);
-			if(!ssh_equal(method,"none"))failures++;
+			if(!none)failures++;
 			int64_t delay=started+200-ssh_now();
 			if(delay>0){struct timespec pause={.tv_nsec=delay*1000000};nanosleep(&pause,NULL);}
 		}
