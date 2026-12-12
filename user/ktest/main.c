@@ -6009,7 +6009,7 @@ static int proc_net_bound_socket(
 		address6.sin6_addr.s6_addr[15]=1;
 		if(bind(fd,(struct sockaddr*)&address6,sizeof(address6))<0)goto fail;
 	}else goto fail;
-	if(type==SOCK_STREAM&&listen(fd,16)<0)goto fail;
+	if(type==SOCK_STREAM&&listen(fd,1)<0)goto fail;
 	memzero(&bound,sizeof(bound));
 	if(getsockname(fd,(struct sockaddr*)&bound,&length)<0)goto fail;
 	if(family==AF_INET){
