@@ -6180,7 +6180,7 @@ static void test_procfs_network(void){
 				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
 				.tot_len=htons(sizeof(packet)),.id=htons(0x534e),
 				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0x0a000001)),
+				.saddr=htonl(UINT32_C(0xc6336407)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
 			packet.tcp=(struct tcphdr){
@@ -6215,7 +6215,7 @@ static void test_procfs_network(void){
 				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
 				.tot_len=htons(sizeof(packet)),.id=htons(0x534f),
 				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0x0a000001)),
+				.saddr=htonl(UINT32_C(0xc6336407)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
 			packet.tcp=(struct tcphdr){
