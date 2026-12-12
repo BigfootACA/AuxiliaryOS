@@ -685,6 +685,40 @@ static void parameter_trim_tests(void){
 		"a.b <> b.c\n",0);
 }
 
+static void test_builtin_tests(void){
+	expect_script("test supports -a and -o connectives",
+		"[ 1 = 1 -a 2 = 2 ] && echo a; [ 1 = 2 -o 2 = 2 ] && echo b; "
+		"[ 1 = 1 -a 2 = 3 ] || echo c; test -n x -a -z '' && echo d\n",
+		"a\nb\nc\nd\n",0);
+	expect_script("test supports parentheses and negation",
+		"[ \\( 1 = 2 -o 3 = 3 \\) -a ! 4 = 5 ] && echo a; "
+		"[ ! \\( 1 = 1 \\) ] || echo b; [ ! -e /nonexistent -a -d /tmp ] && echo c\n",
+		"a\nb\nc\n",0);
+	expect_script("test -o has lower precedence than -a",
+		"[ 1 = 1 -o 1 = 2 -a 1 = 2 ] && echo yes\n","yes\n",0);
+	expect_script("test -t reports a descriptor that is not a terminal",
+		"[ -t 99 ]; echo $?; [ -t x ]; echo $?\n","1\n1\n",0);
+	expect_script("test compares files with -nt, -ot and -ef",
+		"[ /tmp -ef /tmp/. ] && echo same; [ /tmp -nt /nonexistent ] && echo new; "
+		"[ /nonexistent -ot /tmp ] && echo old\n","same\nnew\nold\n",0);
+	expect_script("test keeps its two and three argument forms",
+		"[ ! ]; echo $?; [ -n ]; echo $?; [ ! x ]; echo $?; [ = = = ]; echo $?\n",
+		"0\n0\n1\n0\n",0);
+	expect_script("test applies the POSIX rules for one to four operands",
+		"test '(' '!' ')'; echo $?; test '(' = ')'; echo $?; "
+		"test ! '(' x ')'; echo $?; test '(' '' ')'; echo $?\n","0\n1\n1\n1\n",0);
+	expect_error("test rejects a non-integer operand",
+		"test abc -eq 0; echo $?\n",0,"integer expression expected","");
+	expect_script("test integer operands accept blanks and a sign",
+		"test ' 7' -eq +7; echo $?; test -3 -lt 0; echo $?; "
+		"test 1.5 -eq 1 2>/dev/null; echo $?; test '' -eq 0 2>/dev/null; echo $?\n",
+		"0\n0\n2\n2\n",0);
+	expect_script("test treats an out of range integer as an error",
+		"test 99999999999999999999 -eq 1 2>/dev/null; echo $?\n","2\n",0);
+	expect_error("test rejects trailing operands",
+		"[ a b ]; echo $?\n",0,"syntax error","");
+}
+
 static void process_group_tests(void){
 	char command[256];
 	char expected[32];
@@ -992,6 +1026,7 @@ int main(int argc,char**argv){
 	glob_tests();
 	brace_depth_test();
 	parameter_trim_tests();
+	test_builtin_tests();
 	expect_login_shell();
 	process_group_tests();
 	multiple_wait_tests();
