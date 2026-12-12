@@ -172,7 +172,7 @@ static void timer_arm_race_hook(void)
 	wake_test_set_timer_reschedule_hook(NULL);
 	check(!wake_lease_release(78, timer_arm_keep),
 		"the timer arm race releases the pending lease");
-	check(!wake_lease_acquire(78, "timer-arm-new", 10000, &timer_arm_new),
+	check(!wake_lease_acquire(78, "timer-arm-new", 100, &timer_arm_new),
 		"the timer arm race installs a replacement lease");
 	wake_test_timer_set_running(false);
 }
