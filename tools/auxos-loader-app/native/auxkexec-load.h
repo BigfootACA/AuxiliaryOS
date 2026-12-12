@@ -34,6 +34,8 @@ enum akl_level {
 typedef void (*akl_log_fn)(void *ctx, enum akl_level level, const char *msg);
 
 #define AKL_MAX_KEYS 16
+/* the largest /etc/adb/adb_keys AuxOS's adbd reads */
+#define AKL_ADB_KEYS_MAX 32768
 
 struct akl_options {
 	const char *cmdline;		/* the AuxOS command line (required) */

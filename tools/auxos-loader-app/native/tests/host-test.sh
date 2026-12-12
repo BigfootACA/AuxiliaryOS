@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0
 # Host checks for auxkexec-load's planning: run it in dry-run mode on a
 # fixture tree, /proc/iomem listing and CMA debugfs directory laid out like
-# the Duo's, and check what it places, reserves, refuses and writes.
+# an SM8750 phone's, and check what it places, reserves, refuses and writes.
 #   native/tests/host-test.sh [LOADER]   (default: cmake-build native/ here)
 # Needs cc, cmake, dtc, fdtget and python3. Prints PASS/FAIL per check.
 # The command line is a thin wrapper, so this tests libauxkexec-load.
@@ -126,8 +126,8 @@ prop() { fdtget "$@" "$work/out.dtb" 2>/dev/null; }
 image good 0 0x400000 0x2 0
 tree base ""
 
-# the Duo-like plan, BSS past the file included in the Image's destination
-check "plans the Duo-like layout" run base good -a 0xa8200000
+# the default plan, BSS past the file included in the Image's destination
+check "plans the default layout" run base good -a 0xa8200000
 check "Image destination covers image_size" has "Image     [0xa8200000, 0xa8600000)"
 check "initramfs and tree sit in the bootloader's reserved block" \
 	sh -c "grep -qF 'initramfs [0xb7fff000' '$work/out' && grep -qF 'tree      [0xb7c00000' '$work/out'"
@@ -150,6 +150,16 @@ check "-k says how much it hands over" has "adb keys: 18 bytes from"
 check "the initrd ends after the adb_keys cpio" sh -c "[ \"\$(fdtget -t x '$work/out.dtb' /chosen linux,initrd-end)\" = '0 b7fff200' ]"
 check "a missing adb_keys adds nothing" run base good -a 0xa8200000 -k "$work/no-adb-keys"
 check "the initrd is the initramfs alone without adb_keys" sh -c "[ \"\$(fdtget -t x '$work/out.dtb' /chosen linux,initrd-end)\" = '0 b7fff001' ]"
+# AuxOS's adbd reads at most 32768 bytes; only a missing file means no keys
+head -c 32768 /dev/zero | tr '\0' 'k' > "$work/keys-max"
+head -c 32769 /dev/zero | tr '\0' 'k' > "$work/keys-over"
+check "adb_keys of 32768 bytes are handed over" run base good -a 0xa8200000 -k "$work/keys-max"
+check "adb_keys over 32768 bytes are refused" sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a -k '$work/keys-over' '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'larger than the 32768 bytes' '$work/out'" "$loader"
+ln -sf "$work/adb_keys" "$work/keys-link"
+check "an adb_keys symlink is not followed" sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a -k '$work/keys-link' '$work/good' '$work/initramfs' >/dev/null 2>&1" "$loader"
+mkfifo "$work/keys-fifo"
+check "an adb_keys FIFO is refused without blocking" timeout 10 sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a -k '$work/keys-fifo' '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'not a regular file' '$work/out'" "$loader"
+check "an unreadable adb_keys path stops the load" sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a -k '$work' '$work/good' '$work/initramfs' >/dev/null 2>&1" "$loader"
 # the tree is always the running kernel's: no option names another
 check "-t is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -t '$work/base.dtb' -c a '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "-l is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -l '$work/base.dtb' -c a '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"

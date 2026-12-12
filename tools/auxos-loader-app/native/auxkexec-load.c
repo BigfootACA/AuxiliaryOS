@@ -164,22 +164,73 @@ static size_t cpio_entry(char *out, uint32_t ino, const char *name, uint32_t mod
  * lets in, to the initramfs: AuxOS's adbd then trusts the same hosts, and
  * no key has to be built into AuxOS. A missing or empty file adds nothing.
  */
+/*
+ * Read the keys file without following a link, only when it is a regular
+ * file no larger than AuxOS's adbd reads (kernel/drivers/usb/gadget/adb/auth.c):
+ * a longer file would boot with every host refused.
+ */
+static int read_adb_keys(const char *path, struct blob *b)
+{
+	struct stat st;
+	size_t got = 0;
+	ssize_t n = 0;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) < 0) {
+		n = -errno;
+		close(fd);
+		return n;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		close(fd);
+		return -EINVAL;
+	}
+	if (st.st_size > AKL_ADB_KEYS_MAX) {
+		close(fd);
+		return -EFBIG;
+	}
+	b->data = calloc(1, (size_t)st.st_size + 1);
+	if (!b->data) {
+		close(fd);
+		return -ENOMEM;
+	}
+	while (got < (size_t)st.st_size &&
+	       (n = read(fd, (char *)b->data + got, (size_t)st.st_size - got)) > 0)
+		got += n;
+	if (n < 0)
+		n = -errno;
+	close(fd);
+	if (n < 0) {
+		free(b->data);
+		b->data = NULL;
+		return n;
+	}
+	b->len = got;
+	return 0;
+}
+
 static int append_adb_keys(struct akl *a, struct blob *initrd, const char *path)
 {
 	struct blob keys = { 0 };
 	size_t at, size;
 	char *buf;
-	int r = read_blob(path, &keys);
+	int r = read_adb_keys(path, &keys);
 
+	/* only a missing file means no keys; anything else stops the load */
 	if (r == -ENOENT || (!r && !keys.len)) {
 		info(a, "adb keys: none at %s", path);
 		free(keys.data);
 		return 0;
 	}
-	if (!r && keys.len > (1 << 20))
-		r = -EFBIG;
-	if (r) {
+	if (r == -EFBIG)
+		err(a, "%s: larger than the %d bytes AuxOS's adbd reads", path, AKL_ADB_KEYS_MAX);
+	else if (r == -EINVAL)
+		err(a, "%s: not a regular file", path);
+	else if (r)
 		err(a, "%s: %s", path, strerror(-r));
+	if (r) {
 		free(keys.data);
 		return r;
 	}
