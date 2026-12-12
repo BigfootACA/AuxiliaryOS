@@ -363,7 +363,7 @@ int ipv6_route_add_owned(
 	allocated->metric=route->metric;
 	allocated->mtu=route->mtu;
 	allocated->flags=route->flags;
-	allocated->refcount=0;
+	allocated->refcount=1;
 	allocated->expires_at_ms=valid_until_ms;
 	if(valid_until_ms!=IPV6_INFINITE_DEADLINE)allocated->flags|=RTF_EXPIRES;
 	spinlock_lock(&ipv6_config_lock);
@@ -463,7 +463,7 @@ static void ipv6_connected_route_fill(const ipv6_address_entry*address,ipv6_rout
 	info->source=address->address;
 	info->prefix_length=address->prefix_length;
 	info->flags=RTF_UP;
-	info->refcount=0;
+	info->refcount=1;
 	info->lifetime=ipv6_lifetime_remaining(address->valid_until_ms,now);
 	info->connected=true;
 }

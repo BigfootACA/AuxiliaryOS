@@ -145,7 +145,8 @@ int build_net_tcp_family(text_buffer*b,sa_family_t family){
 				(unsigned)info->timer_active,
 				(unsigned long long)proc_timer_remaining_ticks(info->timer_expires_ms,now),
 				(unsigned)info->retransmits,(unsigned)info->uid,(unsigned)info->timeout,
-				(unsigned long long)info->inode,info->refcount,pointer
+				(unsigned long long)info->inode,
+				info->state==TCP_SYN_RECV?0:info->refcount,pointer
 			);
 			else length=snprintf(
 				line,sizeof(line),

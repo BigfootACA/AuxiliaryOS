@@ -431,7 +431,6 @@ int udp_bind_port_locked(
 		while(*at)at=&(*at)->hash_next;
 	endpoint->hash_next=*at;
 	*at=endpoint;
-	udp_endpoint_get(endpoint);
 	endpoint->bound=true;
 	return 0;
 }
@@ -448,7 +447,6 @@ void udp_table_remove_locked(udp_endpoint*endpoint){
 	endpoint->hash_next=NULL;
 	endpoint->reuse_group=0;
 	endpoint->bound=false;
-	udp_endpoint_put(endpoint);
 }
 
 int udp_autobind(udp_endpoint*endpoint,uint32_t ifindex){
