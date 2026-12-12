@@ -1761,7 +1761,9 @@ bool blk_range_claimed_locked(gendisk*root,gendisk*d){
 bool blk_range_claimed(gendisk*d,sector_t start,sector_t count){
 	gendisk*root=whole_disk(d);
 	bool claimed=false;
-	if(!root||!range_bounds(d,&start,count))return true;
+	if(!root)return true;
+	if(!count)return false;
+	if(!range_bounds(d,&start,count))return true;
 	spinlock_lock(&root->claim_lock);
 	if(root->claim_holder||root->shared_claim_count)claimed=true;
 	for(blk_range_claim*claim=root->range_claims;!claimed&&claim;claim=claim->next)
