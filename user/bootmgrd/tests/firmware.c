@@ -208,11 +208,12 @@ int bootmgrd_firmware_test(void){
 	check(set(bus,"BootNext",7|0x40,"\1\0\0",3)==-EINVAL,
 		"creating BootNext with an append-sized value is rejected");
 	uint8_t optional=0x6d;
-	check(!daemon_set(bus,"BootF1A7",7|0x40,&optional,1),"append validates the complete value");
+	check(daemon_set(bus,"BootF1A7",7|0x40,&optional,1)==-EINVAL,
+		"append rejects a malformed load option");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
 	data=ipcbus_view_blob(ipcbus_view_get(result.value,"Data"),&size);
-	check(!r&&data&&size==sizeof(option)+1&&((const uint8_t*)data)[size-1]==optional,
-		"append readback contains exactly one appended byte");
+	check(!r&&data&&size==sizeof(alternate)&&!memcmp(data,alternate,size),
+		"rejected append leaves the load option unchanged");
 	ipcbus_result_release(bus,&result);
 	check(!daemon_set(bus,"BootF1A7",0,NULL,0),"real firmware deletion");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
