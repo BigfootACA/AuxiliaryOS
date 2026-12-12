@@ -96,6 +96,80 @@ static int confirm_request(sshconn*c,const sshbuf*r,const uint8_t session[32]){
 	return ssh_auth_confirm(c,r->d,r->len);
 }
 
+static void refuses(sshconn*c,sshbuf*r,const uint8_t session[32],const char*name){
+	check(confirm_request(c,r,session)!=0,name);
+	ssh_free(r);
+}
+
+/*
+ * A request the worker takes, cut short, changed in any one byte and made longer:
+ * the worker parses what the child forwards with the grant, and none of these may
+ * be taken as the login that the request was. The last secret bytes of a request
+ * are left as they are: a changed password is a failed attempt to the secret
+ * store, which refuses every later attempt after a few, the real ones included.
+ */
+static void mutations(sshconn*c,const sshbuf*good,const uint8_t session[32],const char*what,size_t secret){
+	char name[160];
+	uint8_t*copy=malloc(good->len+1);
+	size_t cut=0,flipped=0,inverted=0,changed=good->len-secret;
+	bool taken=confirm_request(c,good,session)==0,longer;
+	if(!copy){check(false,"a copy of the request to change");return;}
+	for(size_t n=0;n<good->len;n++){
+		sshbuf r=ssh_view(good->d,n);
+		cut+=confirm_request(c,&r,session)!=0;
+	}
+	for(size_t i=0;i<changed;i++){
+		sshbuf r=ssh_view(copy,good->len);
+		memcpy(copy,good->d,good->len);
+		copy[i]^=(uint8_t)(1U<<(i&7));
+		flipped+=confirm_request(c,&r,session)!=0;
+		copy[i]=good->d[i]^0xff;
+		inverted+=confirm_request(c,&r,session)!=0;
+	}
+	{
+		sshbuf r=ssh_view(copy,good->len+1);
+		memcpy(copy,good->d,good->len);copy[good->len]=0;
+		longer=confirm_request(c,&r,session)!=0;
+	}
+	snprintf(name,sizeof(name),"%s is taken whole and refused cut at any length",what);
+	check(taken&&cut==good->len,name);
+	snprintf(name,sizeof(name),"%s is refused with any one bit of it changed",what);
+	check(taken&&flipped==changed,name);
+	snprintf(name,sizeof(name),"%s is refused with any one byte of it inverted",what);
+	check(taken&&inverted==changed,name);
+	snprintf(name,sizeof(name),"%s is refused with a byte more",what);
+	check(taken&&longer,name);
+	free(copy);
+}
+
+/* Requests no client writes, with the fields of a real one where a parser might trust them. */
+static void malformed(sshconn*c,const pair*p,const uint8_t session[32]){
+	sshbuf r={0},key={0};
+	uint8_t text[40];
+	memset(text,'a',sizeof(text));
+	blob(&key,p);
+	ssh_u8(&r,50);ssh_u32(&r,0xffffffffU);ssh_put(&r,"tester",6);
+	refuses(c,&r,session,"a user name longer than the request is refused");
+	ssh_u8(&r,50);
+	refuses(c,&r,session,"a request of only its type is refused");
+	ssh_u8(&r,50);ssh_text(&r,"tester");ssh_text(&r,"ssh-connection");ssh_text(&r,"publickey");ssh_u8(&r,1);
+	ssh_u32(&r,0x7fffffffU);ssh_put(&r,"ssh-ed25519",11);
+	refuses(c,&r,session,"an algorithm name longer than the request is refused");
+	ssh_u8(&r,50);ssh_text(&r,"tester");ssh_text(&r,"ssh-connection");ssh_text(&r,"publickey");ssh_u8(&r,1);
+	ssh_string(&r,text,sizeof(text));ssh_string(&r,key.d,key.len);
+	refuses(c,&r,session,"an algorithm name longer than any is refused");
+	ssh_u8(&r,50);ssh_text(&r,"tester");ssh_text(&r,"ssh-connection");ssh_text(&r,"publickey");ssh_u8(&r,1);
+	ssh_text(&r,"ssh-ed25519");ssh_u32(&r,1000);ssh_put(&r,key.d,key.len);
+	refuses(c,&r,session,"a key longer than the request is refused");
+	request_type(&r,50,"tester","publickey",2,p,session);
+	refuses(c,&r,session,"a signed flag that is neither 0 nor 1 is refused, though the signature is good");
+	request_type(&r,50,"","publickey",1,p,session);
+	refuses(c,&r,session,"an empty user name is refused");
+	request_type(&r,0,"tester","publickey",1,p,session);
+	refuses(c,&r,session,"a request of type 0 is refused, though it is signed");
+	ssh_free(&key);
+}
+
 /* The checks the worker repeats on a request the child says proved the account. */
 static void confirm_negatives(void){
 	pair a,b;
@@ -148,6 +222,10 @@ static void confirm_negatives(void){
 	r.len=r.len/2;
 	check(confirm_request(c,&r,session)!=0,"a truncated request is refused");
 	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"tester","publickey",1,&a,session);
+	mutations(c,&r,session,"a request signed for this session",0);
+	ssh_free(&r);
+	malformed(c,&a,session);
 	free(c->user.groups);explicit_bzero(c,sizeof(*c));free(c);
 }
 
@@ -230,21 +308,57 @@ static step done_step(unsigned in_kind,unsigned out_kind,bool established){
 	return (step){.kind=DONE,.in_kind=in_kind,.out_kind=out_kind,.established=established};
 }
 
+static void send_steps(int fd,const step*steps,size_t count){
+	for(size_t i=0;i<count;i++){
+		const step*s=&steps[i];
+		if(s->kind==SIGN)send_sign(fd,s->alg,s->in_kind,s->out_kind,s->exchange);
+		else if(s->kind==CONFIRM)send_confirm(fd,s->hash,s->request);
+		else send_done(fd,(uint8_t)s->in_kind,(uint8_t)s->out_kind,s->established);
+	}
+}
+
 /* The messages of a child, queued ahead; the worker answers them as it would the socket. */
 static int session(sshconn*c,const step*steps,size_t count){
 	int fds[2];
 	int r=-1;
 	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -2;
-	for(size_t i=0;i<count;i++){
-		const step*s=&steps[i];
-		if(s->kind==SIGN)send_sign(fds[1],s->alg,s->in_kind,s->out_kind,s->exchange);
-		else if(s->kind==CONFIRM)send_confirm(fds[1],s->hash,s->request);
-		else send_done(fds[1],(uint8_t)s->in_kind,(uint8_t)s->out_kind,s->established);
-	}
+	send_steps(fds[1],steps,count);
 	reserved=0;
 	r=ssh_monitor(c,fds[0],ssh_now()+5000);
 	close(fds[0]);
 	close(fds[1]);
+	return r;
+}
+
+/*
+ * A worker of its own that is handed the steps and then the bytes of tail, and
+ * nothing after, as a child that stops writing would: how it ended (0 took the
+ * login, 1 refused it), -2 when it still waited for the child after wait
+ * milliseconds, and so was ended by the test.
+ */
+static int stalled_session(sshconn*c,const step*steps,size_t count,const void*tail,size_t size,int64_t limit,int wait){
+	int fds[2],done[2],status=0,r=-3;
+	void(*pipe_signal)(int)=signal(SIGPIPE,SIG_IGN);
+	struct pollfd p;
+	pid_t pid;
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -3;
+	if(pipe(done)<0){close(fds[0]);close(fds[1]);return -3;}
+	if(!(pid=fork())){
+		close(fds[1]);close(done[0]);
+		_exit(ssh_monitor(c,fds[0],ssh_now()+limit)?1:0);
+	}
+	close(fds[0]);close(done[1]);
+	if(pid>0){
+		bool ended;
+		send_steps(fds[1],steps,count);
+		if(size)(void)!ssh_io(fds[1],(void*)tail,size,true);
+		p=(struct pollfd){.fd=done[0],.events=POLLIN};
+		ended=poll(&p,1,wait)==1;
+		if(!ended)kill(pid,SIGKILL);
+		r=waitpid(pid,&status,0)==pid?(ended?(WIFEXITED(status)?WEXITSTATUS(status):-4):-2):-3;
+	}
+	close(fds[1]);close(done[0]);
+	signal(SIGPIPE,pipe_signal);
 	return r;
 }
 
@@ -276,6 +390,19 @@ static void sign_fields(sshconn*c,const sample*s,const uint8_t*hash,const sshbuf
 	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret whose length is not its own is refused");
 	x=s->x;x.secret=ssh_view(s->secret,3);
 	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret too short to say its length is refused");
+}
+
+/* The worker reads no more of one request than any request can be: it parses it with the grant. */
+static void request_limits(sshconn*c,const sample*s,const uint8_t*hash){
+	step steps[1]={sign_step(0,1,2,&s->x)};
+	uint8_t tail[1+32+4]={MONITOR_CONFIRM};
+	uint32_t size=SSH_MONITOR_REQUEST+1;
+	memcpy(tail+1,hash,32);memcpy(tail+33,&size,sizeof(size));
+	check(stalled_session(c,steps,1,tail,sizeof(tail),30000,3000)==1,
+		"a request above the limit is refused when its size is read, before any of its bytes");
+	size=SSH_MONITOR_REQUEST;memcpy(tail+33,&size,sizeof(size));
+	check(stalled_session(c,steps,1,tail,sizeof(tail),30000,1500)==-2,
+		"a request at the limit is waited for");
 }
 
 /* What the worker takes from the child: the session id it made itself, a cipher the child named, one login. */
@@ -380,6 +507,7 @@ static void monitor_rules(void){
 	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->user.uid==0,
 		"the same root request signed for the session the worker made is taken");
 	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	request_limits(c,&mine,hash);
 
 	ssh_reserve_hook=NULL;
 	ssh_free(&good);ssh_free(&for_wrong);ssh_free(&replay);ssh_free(&control);ssh_free(&for_again);
@@ -442,6 +570,7 @@ static __attribute__((noinline)) void password_confirm(void){
 	c=(sshconn){.config=&cfg};
 	password_request(&r,"tester",0,"ssh-test-password");
 	check(confirm_request(&c,&r,session)==0&&c.user.uid==1001,"a password the store holds is confirmed");
+	mutations(&c,&r,session,"a password request outside its password",4+strlen("ssh-test-password"));
 	ssh_free(&r);
 	password_request(&r,"tester",0,"wrong-password");
 	check(confirm_request(&c,&r,session)!=0,"a wrong password is refused");

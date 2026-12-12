@@ -359,14 +359,18 @@ done:
 	return r;
 }
 
-/* Only the session id of this connection, the first hash signed for it, can stand for the login the child proved. */
+/*
+ * Only the session id of this connection, the hash made and signed for it, can
+ * stand for the login the child proved. The request is read by a parser that
+ * runs with the grant, so it is no bigger than a request of any key can be.
+ */
 static int confirm(sshconn*c,int sock,sshwatch*w){
 	uint8_t session[32],*data;
 	uint32_t size;
 	int32_t status=-1;
 	if(w->confirmed||!w->signed_hash||ssh_io(sock,session,sizeof(session),false)||
 		!ssh_equal_bytes(session,w->first,sizeof(session)))return -1;
-	if(get_blob(sock,SSH_MAX,&data,&size))return -1;
+	if(get_blob(sock,SSH_MONITOR_REQUEST,&data,&size))return -1;
 	memcpy(c->session,w->first,sizeof(c->session));
 	if(size&&!ssh_auth_confirm(c,data,size)&&!reserve(c->user.uid))status=0;
 	explicit_bzero(data,size);free(data);

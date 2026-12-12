@@ -73,7 +73,9 @@ at the most: the key exchange that comes first, whose hash is the session id the
 account's proof must be signed for, and one more for a client that asks for the
 key exchange again before it proves its account, which is no session id; a third
 is refused. A signature and a question are
-limited in number and in size.
+limited in number and in size; the request that proves the account is at most
+16 KiB, which is the size the worker reads and parses, not the 256 KiB of a
+transport packet.
 
 The worker checks the request that succeeded again with the account's own
 credentials, and only for the session id that is the hash it made and signed for
@@ -87,8 +89,17 @@ the connection, since each shell asks for admin again.
 This is a narrowing, no sandbox. The child still parses network bytes, as an
 unprivileged user with no key; a flaw there gets that user, the socket to the
 worker and the answers the worker gives, not the grant. The worker still parses
-what the child forwards, in the requests it checks again, and its answers are
-only as good as that parsing. A child that is taken over can have the worker
+what the child forwards, and that is a second parser in the process that holds
+the grant and the host keys: the USERAUTH_REQUEST it checks again (an account
+name, a public key and its signature, or a password), the key and the password
+questions, and the fields of the exchange it hashes. That parser is the same
+bounds-checked buffer reader as the child's, takes at most 16 KiB for a request
+and a few hundred bytes for a name or a password, and is tested against every
+cut, changed and lengthened form of a good request and a set of malformed ones.
+A flaw in it is a flaw in the worker, with the grant: this is no full privilege
+separation, which would keep the parsing of those fields out of the process that
+holds the grant, and it is not claimed. A worker's answers are only as good as
+that parsing. A child that is taken over can have the worker
 sign the hash of an exchange it made up, with the shared secret and the peer's
 values of its choosing: that is a server's signature over a session of that
 child's own making, and the proof of a login is the client's own signature over
