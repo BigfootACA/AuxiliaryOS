@@ -3,6 +3,8 @@
 #define TAG "f2fs"
 #include"f2fs.h"
 #include "resize.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
@@ -20,6 +22,14 @@ static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	}
 	out[at]=0;
 }
+
+static bool f2fs_allow_mounted_checkpoint;
+REGISTER_CMDLINE(f2fs_allow_mounted_checkpoint){
+	.key="f2fs.allow_mounted_checkpoint",
+	.type=cmd_cb_bool,
+	.target.boolean=&f2fs_allow_mounted_checkpoint,
+	.val_len=sizeof(f2fs_allow_mounted_checkpoint),
+};
 
 static int f2fs_super_valid(const uint8_t*raw){
 	uint32_t feature,checksum;
@@ -130,12 +140,17 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 		log_error("metadata f2fs reject field=qf_ino value=%u,%u,%u",volume->qf_ino[0],volume->qf_ino[1],volume->qf_ino[2]);
 		return EUCLEAN;
 	}
+	/* A live (mounted) userdata volume routinely records s_errors/s_stop_reason;
+	 * for a read-only forensic mount these are advisory, not a reason to refuse. */
+	bool tolerate=!super->exclusive&&optical_option(super->mount_options,"allow_mounted");
 	if(memcmp(volume->s_errors,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",sizeof(volume->s_errors))){
-		log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;
+		if(!tolerate){log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;}
+		log_warn("f2fs s_errors nonzero; tolerated under allow_mounted (read-only)");
 	}
 	if(memcmp(volume->s_stop_reason,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
 		sizeof(volume->s_stop_reason))){
-		log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;
+		if(!tolerate){log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;}
+		log_warn("f2fs s_stop_reason nonzero; tolerated under allow_mounted (read-only)");
 	}
 	return 0;
 }
@@ -446,6 +461,35 @@ static fs_driver f2fs_driver={
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
 
+int f2fs_mount_readonly(gendisk*disk,file**root_out){
+	filesystem*fs;
+	file*root;
+	int r;
+	if(!disk||!root_out)return EINVAL;
+	*root_out=NULL;
+	if(!(fs=filesystem_new()))return ENOMEM;
+	if(!(root=file_new())){filesystem_unref(fs);return ENOMEM;}
+	fs->anonymous=true,fs->drv=&f2fs_driver,fs->source=disk,fs->mount_flags=MS_RDONLY;
+	/* userdata is the live Android /data: dirty checkpoint and recorded
+	 * s_stop_reason. allow_mounted tolerates those (see f2fs_parse_super). Do NOT
+	 * set clean_checkpoint: that strict probe mode only exposes the root inode
+	 * (node.c), but FBE must traverse into unencrypted/key, misc/vold, etc. */
+	strlcpy(fs->mount_options,"ro,allow_mounted",sizeof(fs->mount_options));
+	root->fs=fs,root->type=FILE_FOLDER,root->flags=FILE_READ;
+	r=f2fs_mount(fs,root);
+	if(r){file_unref(root);return r;}
+	*root_out=root;
+	return 0;
+}
+
+int f2fs_get_uuid(file*root,uint8_t uuid[16]){
+	optical_super*super;
+	f2fs_volume*volume;
+	if(!root||!root->fs||!(super=root->fs->userdata)||!(volume=f2fs_volume_of(super))||!uuid)return EINVAL;
+	memcpy(uuid,volume->uuid,16U);
+	return 0;
+}
+
 int f2fs_probe_superblock_magic(gendisk *disk)
 {
 	uint8_t *block;
@@ -594,7 +638,8 @@ int f2fs_readonly_probe(gendisk*disk){
 	int r=ENOMEM,cleanup;
 	if(!fs||!root)goto out;
 	fs->source=disk,fs->drv=&f2fs_driver,fs->anonymous=true,fs->mount_flags=MS_RDONLY;
-	memcpy(fs->mount_options,"ro,clean_checkpoint",sizeof("ro,clean_checkpoint"));
+	const char*opts=f2fs_allow_mounted_checkpoint?"ro,clean_checkpoint,allow_mounted":"ro,clean_checkpoint";
+	strlcpy(fs->mount_options,opts,sizeof(fs->mount_options));
 	r=f2fs_mount(fs,root);
 	log_info("strict metadata mount r=%d",r);
 	if(!r){
