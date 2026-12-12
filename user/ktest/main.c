@@ -5681,11 +5681,29 @@ static bool proc_net_arp_row_valid(
 }
 
 static bool proc_net_pointer_zero(const char*text,const char*endpoint){
-	char fields[18][64];
-	const char*at;
-	if(!proc_net_row_fields(text,endpoint,fields,ARRAYLEN(fields),17))return false;
-	for(at=fields[11];*at;at++)if(*at!='0')return false;
-	return strlen(fields[11])==sizeof(uintptr_t)*2;
+	const char*line=text,*end;
+	if(!text||!endpoint)return false;
+	while(*line){
+		char copy[512],*save=NULL,*token,*fields[18];
+		size_t length,count=0;
+		if(!(end=strchr(line,'\n')))return false;
+		length=(size_t)(end-line);
+		if(length>=sizeof(copy))return false;
+		memcpy(copy,line,length),copy[length]=0;
+		if(strstr(copy,endpoint)){
+			for(token=strtok_r(copy," \t",&save);token;token=strtok_r(NULL," \t",&save)){
+				if(count>=ARRAYLEN(fields))return false;
+				fields[count++]=token;
+			}
+			if(count==17&&strlen(fields[11])==sizeof(uintptr_t)*2){
+				bool zero=true;
+				for(const char*at=fields[11];*at;at++)if(*at!='0')zero=false;
+				if(zero)return true;
+			}
+		}
+		line=end+1;
+	}
+	return false;
 }
 
 static bool proc_net_tcp_transient_valid(const char*text,const char*endpoint){
