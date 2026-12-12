@@ -8,7 +8,10 @@
 #include<fcntl.h>
 #include<limits.h>
 #include<ipcbus.h>
+#include<poll.h>
+#include<pty.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<stdint.h>
 #include<signal.h>
 #include<stdio.h>
@@ -370,6 +373,15 @@ static void test_role_ipc(void)
 		"admin with a non-root effective uid is refused with the role cleared");
 	status = ipc_probe_status("nocap", &unsupported);
 	check(status == -EPERM, "admin with CAP_SYS_ADMIN dropped is refused");
+	status = ipc_probe_status("service", &unsupported);
+	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
+		"root left by a service's exec is no admin: refused, with no role");
+	status = ipc_probe_status("service-fork", &unsupported);
+	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
+		"root left by a service's fork and exec is no admin");
+	status = ipc_probe_status("service-ids", &unsupported);
+	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
+		"a service that changed its user ids and then execs is no admin");
 	status = ipc_probe_status("userns", &unsupported);
 	if (unsupported)
 		ktest_skip("root in a user namespace is refused: user namespaces are disabled");
@@ -400,6 +412,9 @@ static void test_role_grants(void)
 	check(priv_probe_none("nnp"), "no_new_privs ends admin at exec");
 	check(priv_probe_none("noroot"), "SECBIT_NOROOT ends admin at exec");
 
+	check(service_report("test-role-name-spoof", "/run/role-name-spoof",
+		"Spoof:", text, sizeof(text)) && strstr(text, "admin=0"),
+		"a task named like the role line is no admin to the role check");
 	check(service_report("test-role-grant-root", "/run/role-grant-root",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
 		"a service with the grant opens a root shell as admin (ssh root session path)");
@@ -409,8 +424,11 @@ static void test_role_grants(void)
 		"console login of the root account yields an admin uid 0 shell, from a login that was not admin before");
 	check(service_report("test-role-console-user", "/run/role-console-user",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone") &&
-		strstr(text, "Uid:\t2000\t2000\t2000\t2000"),
-		"console login of a non-root account yields an ordinary shell as that account");
+		strstr(text, "Uid:\t2000\t2000\t2000\t2000") && strstr(text, "Groups:\n"),
+		"console login of a non-root account yields an ordinary shell as that account, with none of the caller's groups");
+	check(service_report("test-role-console-minus", "/run/role-console-minus",
+		"Login:", text, sizeof(text)) && strstr(text, "Login:\trefused"),
+		"console login refuses an account whose user id is -1, which setresuid would keep");
 	check(service_report("test-role-grant-nogrant", "/run/role-grant-nogrant",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
 		"a service without the grant opens a root shell with no role");
@@ -420,6 +438,206 @@ static void test_role_grants(void)
 	check(service_report("test-role-grant-user", "/run/role-grant-user",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
 		"a service opens a non-root user's shell with no role (ssh non-root session path)");
+	check(service_report("test-role-grant-dropped", "/run/role-grant-dropped",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
+		"a service that dropped its admin grant opens no admin shell, even for root (ssh session of a non-root user)");
+}
+
+/* The real getty, started as the unit it is, on a PTY: what a person at a console meets. */
+struct getty_term {
+	int master;
+	size_t len;
+	char seen[4096];
+};
+
+static int unit_start(const char *unit)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result reply = {0};
+	int bus = ipcbus_create(), result = -1;
+
+	if (args && bus >= 0) {
+		ipcbus_value_set(args, "name", ipcbus_value_string(unit));
+		if (ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &reply) >= 0 && reply.status >= 0)
+			result = 0;
+	}
+	if (bus >= 0) {
+		ipcbus_result_release(bus, &reply);
+		ipcbus_destroy(bus);
+	}
+	ipcbus_value_free(args);
+	return result;
+}
+
+/* Read the terminal until text is in what it wrote; with a line, until that line is whole. */
+static char *getty_expect(struct getty_term *t, const char *text, bool line)
+{
+	size_t n = strlen(text);
+	char *at = NULL;
+
+	test_wait_loop_state(text, "seen=%zu", t->len) {
+		struct pollfd p = {.fd = t->master, .events = POLLIN};
+		ssize_t got;
+
+		at = memmem(t->seen, t->len, text, n);
+		if (at && (!line || memchr(at, '\n', t->len - (size_t)(at - t->seen))))
+			break;
+		at = NULL;
+		if (t->len == sizeof(t->seen) - 1) {
+			memmove(t->seen, t->seen + sizeof(t->seen) / 2, sizeof(t->seen) / 2 - 1);
+			t->len = sizeof(t->seen) / 2 - 1;
+		}
+		if (poll(&p, 1, 100) > 0) {
+			got = read(t->master, t->seen + t->len, sizeof(t->seen) - 1 - t->len);
+			if (got <= 0)
+				break;
+			t->len += (size_t)got;
+			t->seen[t->len] = 0;
+		}
+	}
+	return at;
+}
+
+/* The value of a status field in what the terminal wrote, up to its line end. */
+static void getty_field(struct getty_term *t, const char *key, char *out, size_t size)
+{
+	char *at = memmem(t->seen, t->len, key, strlen(key));
+	size_t n = 0;
+
+	out[0] = 0;
+	if (!at)
+		return;
+	at += strlen(key);
+	while (at + n < t->seen + t->len && at[n] != '\r' && at[n] != '\n' && n < size - 1) {
+		out[n] = at[n];
+		n++;
+	}
+	out[n] = 0;
+}
+
+/* The task whose status carries role, as the login that is waiting for its account does. */
+static pid_t task_with_role(const char *role)
+{
+	struct entry {
+		uint64_t ino;
+		int64_t off;
+		uint16_t reclen;
+		uint8_t type;
+		char name[];
+	};
+	char *text = malloc(8192), line[128], path[64];
+	union { uint64_t align; char bytes[1024]; } buf;
+	int dir = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	pid_t found = -1;
+	ssize_t length;
+
+	snprintf(line, sizeof(line), "\nAuxRole:\t%s\n", role);
+	while (text && dir >= 0 && found < 0 && (length = getdents64(dir, buf.bytes, sizeof(buf.bytes))) > 0) {
+		for (ssize_t at = 0; at < length && found < 0;) {
+			struct entry *entry = (void *)(buf.bytes + at);
+			int fd;
+			ssize_t n;
+
+			if (entry->reclen < offsetof(struct entry, name) + 1 || entry->reclen > length - at)
+				break;
+			at += entry->reclen;
+			if (atoi(entry->name) <= 0)
+				continue;
+			snprintf(path, sizeof(path), "/proc/%s/status", entry->name);
+			fd = open(path, O_RDONLY | O_CLOEXEC);
+			n = fd < 0 ? -1 : read(fd, text, 8191);
+			if (fd >= 0)
+				close(fd);
+			if (n > 0) {
+				text[n] = 0;
+				if (strstr(text, line))
+					found = atoi(entry->name);
+			}
+		}
+	}
+	if (dir >= 0)
+		close(dir);
+	free(text);
+	return found;
+}
+
+struct getty_login {
+	bool refused;
+	char waiting[64], role[64], uid[64], groups[64];
+};
+
+/* Run unit on a new PTY, give it account, and read what the shell's own children are. */
+static bool getty_login(const char *unit, const char *account, struct getty_login *r)
+{
+	static struct getty_term t;
+	char tty[64], role[96], command[64];
+	int slave;
+	pid_t pid;
+	bool ok = false;
+
+	memset(r, 0, sizeof(*r));
+	memset(&t, 0, sizeof(t));
+	if (openpty(&t.master, &slave, tty, NULL, NULL))
+		return false;
+	unlink("/run/getty-pty-tty");
+	if (symlink(tty, "/run/getty-pty-tty") || unit_start(unit) < 0 || !getty_expect(&t, "login: ", false))
+		goto out;
+	snprintf(role, sizeof(role), "service %s", unit);
+	pid = task_with_role(role);
+	if (pid > 0)
+		strlcpy(r->waiting, role, sizeof(r->waiting));
+	t.len = 0;
+	snprintf(command, sizeof(command), "%s\n", account);
+	if (write(t.master, command, strlen(command)) < 0)
+		goto out;
+	if (strstr(account, "minus")) {
+		r->refused = getty_expect(&t, "Login incorrect", false) != NULL;
+		ok = true;
+		goto out;
+	}
+	t.len = 0;
+	if (write(t.master, "cat /proc/self/status\n", 22) != 22 || !getty_expect(&t, "AuxRole:\t", true))
+		goto out;
+	getty_field(&t, "AuxRole:\t", r->role, sizeof(r->role));
+	getty_field(&t, "\nUid:\t", r->uid, sizeof(r->uid));
+	getty_field(&t, "\nGroups:", r->groups, sizeof(r->groups));
+	ok = write(t.master, "exit\n", 5) == 5;
+	test_wait_loop("the shell of the login ends") {
+		char path[64];
+
+		snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+		if (pid <= 0 || access(path, F_OK))
+			break;
+		usleep(50000);
+	}
+out:
+	close(slave);
+	close(t.master);
+	unlink("/run/getty-pty-tty");
+	return ok;
+}
+
+static void test_getty_pty(void)
+{
+	struct getty_login r;
+
+	check(getty_login("test-getty-pty-root", "root", &r) &&
+		!strcmp(r.waiting, "service test-getty-pty-root") &&
+		!strcmp(r.role, "admin") && !strcmp(r.uid, "0\t0\t0\t0"),
+		"getty waits for the account as its service, not admin, and a root login is an admin shell");
+	check(getty_login("test-getty-pty-user", "logintest", &r) &&
+		!strcmp(r.waiting, "service test-getty-pty-user") &&
+		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !r.groups[0],
+		"a console login of an ordinary account is that account's shell with no role and no groups");
+	check(getty_login("test-getty-pty-minus", "loginminus", &r) && r.refused,
+		"a console login refuses an account whose id is -1");
+	check(getty_login("test-getty-login-root", "root", &r) &&
+		!strcmp(r.waiting, "service test-getty-login-root") &&
+		!strcmp(r.role, "none") && !strcmp(r.uid, "0\t0\t0\t0"),
+		"a login program chosen with -l starts without the grant: root gets no role");
+	check(getty_login("test-getty-login-user", "logintest", &r) &&
+		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !r.groups[0],
+		"a login program chosen with -l logs an ordinary account in the same way");
 }
 
 static void test_role_unit_paths(void)
@@ -494,4 +712,5 @@ void test_roles(void)
 		"giving up root before exec clears a pending admin grant");
 	test_role_ipc();
 	test_role_grants();
+	test_getty_pty();
 }

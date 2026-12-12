@@ -307,7 +307,14 @@ static bool find_user(char*file,const char*name,passwd_entry*out){
 			*colon=0;field[i]=colon+1;
 		}
 		if(i==7&&!strcmp(field[0],name)){
-			out->name=field[0];out->password=field[1];out->uid=(unsigned)strtoul(field[2],NULL,10);out->gid=(unsigned)strtoul(field[3],NULL,10);out->home=field[5];out->shell=field[6];
+			char*end;
+			unsigned long uid,gid;
+			/* An id that does not fit, or is -1, names no account: setres[gu]id would keep or wrap it */
+			uid=strtoul(field[2],&end,10);
+			if(!*field[2]||*end||uid>=UINT32_MAX)return false;
+			gid=strtoul(field[3],&end,10);
+			if(!*field[3]||*end||gid>=UINT32_MAX)return false;
+			out->name=field[0];out->password=field[1];out->uid=(unsigned)uid;out->gid=(unsigned)gid;out->home=field[5];out->shell=field[6];
 			return true;
 		}
 		line=next;

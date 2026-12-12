@@ -1,0 +1,11 @@
+name: test-role-ipc-service-ids
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, service-ids, /run/role-ipc-service-ids]
+      user: root

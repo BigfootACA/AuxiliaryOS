@@ -1,0 +1,13 @@
+name: test-getty-pty-user
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  console: null
+  actions:
+    start:
+      command: /usr/bin/getty -i 115200 /run/getty-pty-tty
+      user: root

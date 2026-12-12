@@ -54,15 +54,46 @@
 #include<unistd.h>
 extern int prctl(int option,...);
 
-/* Whether this process holds the admin role now, read from its status. */
-static inline int aux_role_is_admin(void){
-	char text[1024];
+/*
+ * This process's role as its status says it, such as "admin" or "service sshd":
+ * the whole file is read, and only a line of its own counts, so neither a long
+ * Groups line nor a task name can hide or fake it. 0, or -1 with no role read.
+ * Not inlined: the status buffer must not grow the frame of every caller.
+ */
+static __attribute__((noinline)) int aux_role_text(char*out,size_t size){
+	char text[3072],*at;
+	size_t used=0,length;
+	long n;
 	int fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
-	long n=fd<0?-1:(long)read(fd,text,sizeof(text)-1);
-	if(fd>=0)close(fd);
-	if(n<=0)return 0;
-	text[n]=0;
-	return strstr(text,"AuxRole:\tadmin")!=NULL;
+	if(fd<0||!size)return -1;
+	while(used<sizeof(text)-1&&(n=(long)read(fd,text+used,sizeof(text)-1-used))>0)used+=(size_t)n;
+	close(fd);
+	text[used]=0;
+	if(!(at=strstr(text,"\nAuxRole:\t")))return -1;
+	at+=10;
+	length=strcspn(at,"\n");
+	if(length>=size)length=size-1;
+	memcpy(out,at,length);
+	out[length]=0;
+	return 0;
+}
+
+/* Whether this process holds the admin role now. */
+static inline int aux_role_is_admin(void){
+	char role[96];
+	return !aux_role_text(role,sizeof(role))&&!strcmp(role,"admin");
+}
+
+/*
+ * Ends the admin grant of a service that holds it, and keeps the service: the
+ * role asked for again, without the grant. A process that is no service holds
+ * no grant to end. 0, or -1 with errno.
+ */
+static inline int aux_drop_admin_grant(void){
+	char role[96];
+	if(aux_role_text(role,sizeof(role))<0)return -1;
+	if(strncmp(role,"service ",8))return 0;
+	return prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,role+8,0,0);
 }
 
 /*
@@ -102,11 +133,14 @@ static inline int aux_session_setup(unsigned uid,int exec_follows){
 
 /*
  * What login does for the account it authenticated: only uid 0 keeps or gets
- * admin, anyone else drops it first and then becomes that account.
+ * admin, anyone else drops it first and then becomes that account with no
+ * group of the caller's left. An id of -1 asks setres[gu]id to keep the old
+ * one, so it names no account.
  */
 static inline int aux_login_session(unsigned uid,unsigned gid){
+	if(uid==(unsigned)-1||gid==(unsigned)-1){errno=EINVAL;return -1;}
 	if(uid&&prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return -1;
-	if(uid&&(setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0))return -1;
+	if(uid&&(setgroups(0,NULL)<0||setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0))return -1;
 	return aux_session_setup(uid,1);
 }
 #endif

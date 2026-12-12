@@ -294,7 +294,15 @@ KIFS_FILE(confd_network,"/etc/confd/network.conf",SRCDIR,/user/confd/defaults/ne
 KIFS_FILE(confd_httpd,"/etc/confd/httpd.yaml",SRCDIR,/user/confd/defaults/httpd.yaml,0444)
 KIFS_FILE(sshd_config,"/etc/sshd.conf",SRCDIR,/user/sshd/sshd.conf,0444)
 KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacert.pem,0444)
-KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
+/* Test builds also hold a console account with no password, for the real login. */
+#ifdef KIFS_TEST_CONTENTS
+#define KIFS_TEST_PASSWD "logintest::2001:2001:Console login test:/:/bin/sh\n" \
+	"loginminus::4294967295:4294967295:Console login id test:/:/bin/sh\n"
+#else
+#define KIFS_TEST_PASSWD ""
+#endif
+KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
+	"sshd:x:988:988:SSH pre-authentication:/:/bin/false\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"usbd:x:3006:3006:USB management service:/:/bin/false\n"
@@ -308,6 +316,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	KIFS_STR(AUX_GROUP_STORAGED_GID) ":Storage service:/:/bin/false\n"
 	"thermal:x:1017:1017:Thermal status service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
+	"sshd:x:988:\n"
 	"gui-client:x:989:\n"
 	"boot:x:900:\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"

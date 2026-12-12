@@ -351,11 +351,14 @@ static int ipc_start(const char *variant, const char *out)
 	if (fd < 0 || fchmod(fd, 0666))
 		return 1;
 	close(fd);
-	if (!strcmp(variant, "none")) {
-		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
+	/* The service variants keep the role their unit gave them: what their exec leaves is the test. */
+	if (strncmp(variant, "service", 7)) {
+		if (!strcmp(variant, "none")) {
+			if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
+				return 1;
+		} else if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
 			return 1;
-	} else if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
-		return 1;
+	}
 	if (!strcmp(variant, "ruid") && setresuid(2000, 0, 0))
 		return 1;
 	if (!strcmp(variant, "euid") && setresuid(0, 2000, 0))
@@ -368,7 +371,9 @@ static int ipc_start(const char *variant, const char *out)
 			return 1;
 		return write(fd, "Userns:\tunsupported\nCall:\t0\n", 28) == 28 ? 0 : 1;
 	}
-	if (!strcmp(variant, "fork")) {
+	if (!strcmp(variant, "service-ids") && setresuid(1000, 0, 0))
+		return 1;
+	if (!strcmp(variant, "fork") || !strcmp(variant, "service-fork")) {
 		int status;
 		pid_t child = fork();
 
@@ -394,16 +399,50 @@ static int login_start(unsigned uid, const char *out)
 	char *final[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
 	extern char **environ;
 	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	gid_t extra = 4242;
 
 	if (fd < 0 || fchmod(fd, 0666))
 		return 1;
 	close(fd);
 	if (aux_role_is_admin())
 		return 1;
-	if (aux_login_session(uid, uid) < 0)
+	/* A caller with groups of its own, as a getty may be: none may reach the account it logs in */
+	if (uid && uid != (unsigned)-1 && setgroups(1, &extra) < 0)
 		return 1;
+	if (aux_login_session(uid, uid) < 0) {
+		fd = open(out, O_WRONLY | O_TRUNC);
+		return fd >= 0 && write(fd, "Login:\trefused\n", 15) == 15 ? 0 : 1;
+	}
 	execve("/bin/role-probe", final, environ);
 	return 1;
+}
+
+/* What the image that ran at the first exec was told of it: AT_SECURE is set for a role that is pending. */
+static int secure_start(const char *out)
+{
+	char report[48];
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0600), n;
+
+	if (fd < 0)
+		return 1;
+	n = snprintf(report, sizeof(report), "AT_SECURE:\t%lu\n", getauxval(23));
+	n = n > 0 && write(fd, report, (size_t)n) == n ? 0 : 1;
+	close(fd);
+	return n;
+}
+
+/* A task's name is a field of its status, not its role: a name that reads as the role line is no role. */
+static int spoof_start(const char *out)
+{
+	char report[64];
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666), n;
+
+	if (fd < 0 || fchmod(fd, 0666) || prctl(PR_SET_NAME, "AuxRole:\tadmin", 0, 0, 0))
+		return 1;
+	n = snprintf(report, sizeof(report), "Spoof:\tadmin=%d\n", aux_role_is_admin());
+	n = n > 0 && write(fd, report, (size_t)n) == n ? 0 : 1;
+	close(fd);
+	return n;
 }
 
 /*
@@ -422,6 +461,9 @@ static int grant_start(const char *variant, const char *out)
 	if (fd < 0 || fchmod(fd, 0666))
 		return 1;
 	close(fd);
+	/* A session of a non-root user has ended the grant before it runs; a root path after that is no admin */
+	if (!strcmp(variant, "dropped") && aux_drop_admin_grant() < 0)
+		return 1;
 	if ((groups_first && setgroups(0, NULL) < 0) || aux_exec_role_for_user(uid) < 0 ||
 		(!groups_first && setgroups(0, NULL) < 0) ||
 		(uid && (setresgid(uid, uid, uid) || setresuid(uid, uid, uid))) ||
@@ -480,7 +522,7 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 
 static int role_probe(int argc, char **argv)
 {
-	char text[512], report[640], role_line[128], ids[64] = "";
+	char text[512], report[640], role_line[128], ids[64] = "", groups[160] = "";
 	size_t line_length=0;
 	int fd, out = -1, n;
 	int ime;
@@ -499,11 +541,15 @@ static int role_probe(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "--ipc-final"))
 		return ipc_final(argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--login-getty"))
-		return login_start((unsigned)atoi(argv[2]), argv[3]);
+		return login_start((unsigned)strtoul(argv[2], NULL, 10), argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--priv"))
 		return priv_start(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--grant"))
 		return grant_start(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--name-spoof"))
+		return spoof_start(argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--secure"))
+		return secure_start(argv[3]);
 
 	if (argc == 4 && !strcmp(argv[1], "--drop-root")) {
 		out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -652,6 +698,8 @@ static int role_probe(int argc, char **argv)
 			role_line[line_length]=0;
 			if(!strncmp(role_line,"Uid:",4))
 				snprintf(ids,sizeof(ids),"%s\n",role_line);
+			if(!strncmp(role_line,"Groups:",7))
+				snprintf(groups,sizeof(groups),"%s\n",role_line);
 			if(!strncmp(role_line,"AuxRole:",8)){
 				close(fd);
 			if (out < 0)
@@ -659,7 +707,7 @@ static int role_probe(int argc, char **argv)
 			if (out < 0)
 				return 1;
 			n = snprintf(report, sizeof(report),
-				"%s\n%sAT_SECURE:\t%lu\n",role_line,ids,getauxval(23));
+				"%s\n%s%sAT_SECURE:\t%lu\n",role_line,ids,groups,getauxval(23));
 			n = n > 0 && (size_t)n < sizeof(report) && write(out, report, (size_t)n) == n ? 0 : 1;
 			close(out);
 			return n;
