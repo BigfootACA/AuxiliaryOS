@@ -12,6 +12,9 @@
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
  *   Scene                      read-only output, task and focus snapshot for the bound shell
+ *   ready/State                property: true once the manager holds its output and
+ *                              has its policy in place; gone with the manager. What
+ *                              must not show a window before then waits for it.
  *   AuthorizeShell {tgid, process}   pin a child of the session supervisor
  *   AttachShell {surface:{id,birth}} bind its GUI bus and surface
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
@@ -55,6 +58,8 @@
  */
 #define WM_BUS_PREFIX "/desktop/wm/"
 #define WM_BUS_PATH WM_BUS_PREFIX "0"
+/* Below a manager's path, the object that says it holds its output. */
+#define WM_READY_NAME "ready"
 #define WM_SCENE_LIMIT (32U*1024U)
 /* Desktop chrome sizes at SHELL_PREFS_DPI_DEFAULT, scaled to the process ui dpi. */
 #define WM_TITLEBAR_HEIGHT_BASE 34U

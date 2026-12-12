@@ -28,6 +28,8 @@
 #define WM_BUS_PATH_MAX 256U
 /* How long an operation waits for the output event that retires its EBUSY. */
 #define WM_OUTPUT_EVENT_TIMEOUT_MS 2000U
+/* How many such events one operation waits through before its EBUSY stands. */
+#define WM_OUTPUT_BUSY_ROUNDS 8U
 #define WM_RESIZE_PREVIEW_RETRY_API 1
 
 #define WM_RESTORE_RESULT_RESTORED  1U
@@ -450,6 +452,8 @@ struct wm_state{
 	int scene_property;
 	uint64_t scene_epoch,scene_rev;
 	bool scene_dirty;
+	/* The opening step in progress, which names the failure when it ends. */
+	const char*open_step;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;
@@ -546,6 +550,7 @@ extern void wm_handheld_pause_recover(wm_state*state);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
+extern int wm_state_publish_ready(wm_state*state);
 extern uint64_t wm_now_ms(void);
 extern int wm_bus_open(wm_state*state);
 extern void wm_bus_ime_update(wm_state*state);

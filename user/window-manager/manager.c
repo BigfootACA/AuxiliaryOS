@@ -6092,42 +6092,73 @@ int wm_state_wait_output_event(
 
 int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*)){
 	uint32_t mask=WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED;
-	uint64_t serial,deadline;
+	uint64_t serial;
 	int r;
 	if(!state||!operation){errno=EINVAL;return -1;}
 	state->output_events&=~mask;
-	serial=state->output_event_serial;
-	r=operation(state);
-	if(!r||errno!=EBUSY)return r;
-	deadline=wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS;
-	if(wm_state_wait_output_event(state,mask,serial,deadline)<0)return -1;
-	return operation(state);
+	/*
+	 * A client committing at the same time keeps the compositor busy for
+	 * one event at a time; each retires the EBUSY it caused, so the
+	 * operation goes again after every one until none comes in time.
+	 */
+	for(unsigned round=0;;round++){
+		serial=state->output_event_serial;
+		r=operation(state);
+		if(!r||errno!=EBUSY||round>=WM_OUTPUT_BUSY_ROUNDS)return r;
+		if(wm_state_wait_output_event(
+			state,mask,serial,wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS
+		)<0)return -1;
+	}
 }
 
 int wm_claim_output(wm_state*state){
 	gui_window_manager_status manager;
-	uint64_t serial,deadline;
+	uint64_t serial;
 	int r;
 	if(!state){errno=EINVAL;return -1;}
 	state->output_events&=~WM_OUTPUT_CLAIM_RELEASED;
-	serial=state->output_event_serial;
-	r=gui_window_client_manager_claim(&state->manager,&manager);
-	if(!r){
-		state->manager_generation=manager.generation;
-		state->keyboards=manager.keyboards;
-		return 0;
+	for(unsigned round=0;;round++){
+		serial=state->output_event_serial;
+		r=gui_window_client_manager_claim(&state->manager,&manager);
+		if(!r){
+			state->manager_generation=manager.generation;
+			state->keyboards=manager.keyboards;
+			return 0;
+		}
+		if(errno!=EBUSY||round>=WM_OUTPUT_BUSY_ROUNDS)return -1;
+		if(wm_state_wait_output_event(
+			state,WM_OUTPUT_CLAIM_RELEASED,serial,
+			wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS
+		)<0)return -1;
 	}
-	if(errno!=EBUSY)return -1;
-	deadline=wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS;
-	if(wm_state_wait_output_event(
-		state,WM_OUTPUT_CLAIM_RELEASED,serial,deadline
-	)<0)return -1;
-	r=gui_window_client_manager_claim(&state->manager,&manager);
-	if(!r){
-		state->manager_generation=manager.generation;
-		state->keyboards=manager.keyboards;
+}
+
+/*
+ * Says on the bus that the manager holds its output: published once the claim
+ * is made and the policy applied, at BUS_PATH/ready. Units that must not
+ * touch the display before then wait for this object.
+ */
+int wm_state_publish_ready(wm_state*state){
+	char path[WM_BUS_PATH_MAX+16];
+	ipcbus_value*value;
+	int r;
+	/* A manager without a bus has nothing to say and nobody to say it to. */
+	if(!state){errno=EINVAL;return -1;}
+	if(state->bus<0)return 0;
+	if(snprintf(path,sizeof(path),"%s/" WM_READY_NAME,state->bus_path)>=(int)sizeof(path)){
+		errno=ENAMETOOLONG;
+		return -1;
 	}
-	return r;
+	if(!(value=ipcbus_value_bool(true))){errno=ENOMEM;return -1;}
+	/* Read by its owner's account alone, as the manager's other properties are. */
+	if(ipcbus_set_mode(state->bus,0400)<0){
+		ipcbus_value_free(value);
+		return -1;
+	}
+	r=ipcbus_create_property(state->bus,path,"State",IPCBUS_PROP_READONLY,value,
+		NULL,NULL);
+	ipcbus_value_free(value);
+	return r<0?-1:0;
 }
 
 int wm_state_open(
@@ -6151,9 +6182,12 @@ int wm_state_open(
 	length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
 	if(bus_path&&bus_path[0]&&strcmp(bus_path,state->bus_path)){errno=EINVAL;return -1;}
+	state->open_step="init";
 	if(aux_lv_init()<0)return -1;
 	gui_window_client_init(&state->manager);
+	state->open_step="open output";
 	if(gui_window_client_open(&state->manager,output)<0)goto fail;
+	state->open_step="read output";
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)goto fail;
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
@@ -6171,15 +6205,23 @@ int wm_state_open(
 	state->configured_dpi=state->prefs.dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
 	wm_state_apply_layout(state);
+	state->open_step="gesture policy";
 	if(wm_gesture_apply_config(state)<0)goto fail;
 	wm_trust_init(state);
+	state->open_step="bus";
 	if(wm_bus_open(state)<0)goto fail;
+	state->open_step="claim output";
 	if(wm_claim_output(state)<0)goto fail;
+	state->open_step="gesture regions";
 	if(wm_gesture_apply_regions(state)<0)goto fail;
+	state->open_step="scene sync";
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
 	wm_handheld_pause_recover(state);
+	state->open_step="resize preview";
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
+	state->open_step="cursor";
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
+	state->open_step=NULL;
 	state->running=true;
 	state->activity_pending=true;
 	return 0;

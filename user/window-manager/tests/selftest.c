@@ -226,12 +226,25 @@ static void test_output_event_waits(void){
 	check(wm_state_wait_busy(&state,wait_operation)==0&&wait_calls==2,
 		"an EBUSY commit waits for the output commit event before running once more");
 	wait_calls=0;
-	wait_busy_count=2;
-	wait_event_count=2;
+	wait_busy_count=3;
+	wait_event_count=3;
+	errno=0;
+	check(wm_state_wait_busy(&state,wait_operation)==0&&wait_calls==4,
+		"an EBUSY that outlasts one event waits for the next instead of giving up");
+	wait_calls=0;
+	wait_busy_count=WM_OUTPUT_BUSY_ROUNDS+2U;
+	wait_event_count=WM_OUTPUT_BUSY_ROUNDS+2U;
 	errno=0;
 	check(wm_state_wait_busy(&state,wait_operation)<0&&errno==EBUSY&&
-		wait_calls==2,
-		"a second EBUSY after the event is reported instead of polled");
+		wait_calls==WM_OUTPUT_BUSY_ROUNDS+1U,
+		"an EBUSY that every event leaves in place is reported after the rounds are spent");
+	wait_calls=0;
+	wait_busy_count=1;
+	wait_event_count=0;
+	errno=0;
+	check(wm_state_wait_busy(&state,wait_operation)<0&&errno==ENOTCONN&&
+		wait_calls==1,
+		"an EBUSY with no bus to hear its event on is not waited for");
 	wait_calls=0;
 	wait_busy_count=0;
 	wait_error=EPERM;
@@ -244,6 +257,41 @@ static void test_output_event_waits(void){
 		&state,1,state.output_event_serial,0
 	)<0&&errno==ETIMEDOUT,
 		"an output event that never arrives expires with an error");
+}
+
+static bool ready_object_listed(int bus,const char*path){
+	ipcbus_result result={0};
+	bool listed;
+	if(ipcbus_list(bus,path,&result)<0)return false;
+	listed=result.status>=0&&ipcbus_view_count(result.value)>0;
+	ipcbus_result_release(bus,&result);
+	return listed;
+}
+
+static void test_ready_object(void){
+	static wm_state state;
+	int reader=ipcbus_create();
+	memset(&state,0,sizeof(state));
+	state.bus=ipcbus_create();
+	snprintf(state.bus_path,sizeof(state.bus_path),"/desktop/wm/7");
+	check(state.bus>=0&&reader>=0,"the ready object fixture has two buses");
+	if(state.bus<0||reader<0)goto out;
+	check(!ready_object_listed(reader,"/desktop/wm/7/ready"),
+		"no ready object is listed before the manager has its output");
+	check(wm_state_publish_ready(&state)==0,"the manager publishes its ready object");
+	check(ready_object_listed(reader,"/desktop/wm/7/ready"),
+		"a unit that waits for the ready object then finds it");
+	check(!ready_object_listed(reader,"/desktop/wm/8/ready"),
+		"the ready object of another output is not this one's");
+	errno=0;
+	check(wm_state_publish_ready(NULL)<0&&errno==EINVAL,
+		"a ready object needs a manager to speak for");
+	if(ipcbus_destroy(state.bus)==0)state.bus=-1;
+	check(!ready_object_listed(reader,"/desktop/wm/7/ready"),
+		"the ready object goes with the manager's bus");
+out:
+	if(reader>=0)ipcbus_destroy(reader);
+	if(state.bus>=0)ipcbus_destroy(state.bus);
 }
 
 static void test_send_key_authorization(void){
@@ -2416,10 +2464,16 @@ static void test_claim_restart_race(void){
 		state.manager_generation==7,
 		"a restarted manager waits for the claim release event");
 	mock.claim_calls=0;
-	mock.claim_busy=2;
+	mock.claim_busy=3;
+	check(wm_claim_output(&state)==0&&mock.claim_calls==4&&
+		state.manager_generation==7,
+		"a claim still busy after one release event waits for the next");
+	mock.claim_calls=0;
+	mock.claim_busy=WM_OUTPUT_BUSY_ROUNDS+2U;
 	errno=0;
-	check(wm_claim_output(&state)<0&&errno==EBUSY&&mock.claim_calls==2,
-		"a claim still busy after the release event is reported");
+	check(wm_claim_output(&state)<0&&errno==EBUSY&&
+		mock.claim_calls==WM_OUTPUT_BUSY_ROUNDS+1U,
+		"a claim every release event leaves busy is reported after the rounds are spent");
 }
 
 static void test_launcher_restack(void){
@@ -5574,6 +5628,7 @@ int main(int argc,char**argv){
 	test_frameless_birth_pin();
 	test_claim_restart_race();
 	test_output_event_waits();
+	test_ready_object();
 	test_send_key_authorization();
 	test_launcher_restack();
 	test_snapshot_capture();

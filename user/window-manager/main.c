@@ -142,7 +142,8 @@ int window_manager_main(int argc,char**argv){
 	}
 	if(wm_state_open(&wm_main_state,output,bus_path,once)<0){
 		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(errno),errno);
-		aux_log(AUX_LOG_ERR,"window-manager","%s",strerror(errno));
+		aux_log(AUX_LOG_ERR,"window-manager","%s: %s",
+			wm_main_state.open_step?wm_main_state.open_step:"open",strerror(errno));
 		return 1;
 	}
 	if(have_mode)wm_main_state.prefs.mode=mode;
@@ -172,6 +173,9 @@ int window_manager_main(int argc,char**argv){
 		wm_state_close(&wm_main_state);
 		return 1;
 	}
+	/* Last, so that whoever waits for it finds the output claimed and the policy in place. */
+	if(wm_state_publish_ready(&wm_main_state)<0)
+		aux_log(AUX_LOG_WARN,"window-manager","ready object: %s",strerror(errno));
 	/*
 	 * One line on the console when the manager comes up. The session is
 	 * otherwise silent, which leaves nothing to correlate against when a
