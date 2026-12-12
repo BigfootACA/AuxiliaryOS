@@ -38,11 +38,16 @@ static int disk_open(file*fo,void*data){
 	if(unlikely(!fo||!d))RET(EINVAL);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)&&!d->erase_read_only))RET(EROFS);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
-	if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))RET(ENXIO);
+	if(d->ops&&d->ops->open_reserve){
+		if((r=d->ops->open_reserve(d)))return r;
+	}else if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))
+		RET(ENXIO);
 	spinlock_lock(&d->lifetime_lock);
-	if(unlikely(!d->registered||d->removing))r=ENODEV;
-	else if(unlikely(d->openers==UINT_MAX))r=EOVERFLOW;
-	else d->openers++;
+	if(!d->ops||!d->ops->open_reserve){
+		if(unlikely(!d->registered||d->removing))r=ENODEV;
+		else if(unlikely(d->openers==UINT_MAX))r=EOVERFLOW;
+		else d->openers++;
+	}
 	spinlock_unlock(&d->lifetime_lock);
 	if(unlikely(r))return r;
 	fo->private=d;

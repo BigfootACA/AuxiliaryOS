@@ -50,10 +50,17 @@ static DECLARE_DELAYED_WORK(loop_autoclear_work,loop_autoclear_workfn);
 #ifdef CONFIG_FULL_SELFTEST
 static loop_detach_test_hook detach_test_hook;
 static void*detach_test_private;
+static loop_open_test_hook open_test_hook;
+static void*open_test_private;
 
 void loop_set_detach_test_hook(loop_detach_test_hook hook,void*private){
 	detach_test_hook=hook;
 	detach_test_private=private;
+}
+
+void loop_set_open_test_hook(loop_open_test_hook hook,void*private){
+	open_test_hook=hook;
+	open_test_private=private;
 }
 #endif
 
@@ -115,6 +122,9 @@ bool loop_disk_open_allowed(gendisk*disk){
 	mutex_lock_uninterruptible(&loop_lock);
 	allowed=!loop->rundown;
 	mutex_unlock(&loop_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(allowed&&open_test_hook)open_test_hook(open_test_private);
+#endif
 	return allowed;
 }
 
@@ -123,8 +133,11 @@ static int loop_open_reserve(gendisk*disk){
 	int r=0;
 	if(!loop||disk->ops!=&loop_ops)return EINVAL;
 	mutex_lock_uninterruptible(&loop_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(open_test_hook)open_test_hook(open_test_private);
+#endif
 	spinlock_lock(&disk->lifetime_lock);
-	if(!loop->used||loop->rundown||!disk->registered||disk->removing)r=ENXIO;
+	if(loop->rundown||!disk->registered||disk->removing)r=ENXIO;
 	else if(disk->openers==UINT_MAX)r=EOVERFLOW;
 	else disk->openers++;
 	spinlock_unlock(&disk->lifetime_lock);

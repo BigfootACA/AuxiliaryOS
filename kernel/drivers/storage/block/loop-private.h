@@ -56,5 +56,7 @@ extern void loop_object_changed(const char*name,const char*property);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*loop_detach_test_hook)(void*private);
 extern void loop_set_detach_test_hook(loop_detach_test_hook hook,void*private);
+typedef void(*loop_open_test_hook)(void*private);
+extern void loop_set_open_test_hook(loop_open_test_hook hook,void*private);
 #endif
 #endif

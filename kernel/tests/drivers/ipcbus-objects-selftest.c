@@ -50,6 +50,7 @@ struct loop_backing_info{
 };
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
 extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
+extern void loop_set_open_test_hook(void(*hook)(void*private),void*private);
 extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void*private);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
@@ -4846,6 +4847,146 @@ static int loop_object_detach(const char*name,int64_t instance){
 	return r;
 }
 
+typedef struct loop_open_detach_race{
+	char path[64];
+	int64_t instance;
+	completion open_checked;
+	completion release_open;
+	completion opened;
+	completion release_opened;
+	completion detach_started;
+	completion release_detach;
+	file*opened_file;
+	int open_result;
+	int detach_result;
+}loop_open_detach_race;
+
+static int loop_open_worker(void*arg){
+	loop_open_detach_race*race=arg;
+	char dev[64];
+	snprintf(dev,sizeof(dev),"/dev/%s",
+		race->path+strlen(loop_object_root)+1);
+	race->open_result=file_open(NULL,&race->opened_file,dev,FILE_READ);
+	complete(&race->opened);
+	(void)wait_for_completion(&race->release_opened);
+	if(race->opened_file){
+		file_close(race->opened_file);
+		race->opened_file=NULL;
+	}
+	return 0;
+}
+
+static int loop_open_detach_worker(void*arg){
+	loop_open_detach_race*race=arg;
+	race->detach_result=loop_object_detach(race->path,race->instance);
+	return 0;
+}
+
+static void loop_open_window_hook(void*arg){
+	loop_open_detach_race*race=arg;
+	complete(&race->open_checked);
+	(void)wait_for_completion(&race->release_open);
+}
+
+static void loop_open_detach_window_hook(void*arg){
+	loop_open_detach_race*race=arg;
+	complete(&race->detach_started);
+	(void)wait_for_completion(&race->release_detach);
+}
+
+static __attribute__((noinline)) void loop_open_detach_test(file*backing){
+	loop_open_detach_race race={0};
+	file*files[]={backing};
+	task*opener=NULL,*detach=NULL;
+	bool opener_started=false,detach_started=false;
+	bool release_open_sent=false,release_opened_sent=false;
+	bool release_detach_sent=false;
+	bool sync_ready=false;
+	ipcbus_writer w;
+	const void*data;
+	const char*created;
+	size_t len;
+	int64_t instance;
+	int code;
+	int r;
+	if(!backing)return;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
+		0,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+	if(!check(!r,"create a loop for the atomic open reservation test")||r)return;
+	created=ipcbus_view_string(ipcbus_view_get(
+		ipcbus_view_root(reply,len,NULL),"path"),NULL);
+	if(!created||strlcpy(race.path,created,sizeof(race.path))>=sizeof(race.path)||
+		!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),
+		"instance"),&instance))goto out;
+	race.instance=instance;
+	completion_init(&race.open_checked,"loop-open-checked");
+	completion_init(&race.release_open,"loop-open-release");
+	completion_init(&race.opened,"loop-open-opened");
+	completion_init(&race.release_opened,"loop-open-release-opened");
+	completion_init(&race.detach_started,"loop-open-detach-started");
+	completion_init(&race.release_detach,"loop-open-detach-release");
+	sync_ready=true;
+	opener=task_create_kernel_ex("loop-open-race-opener",loop_open_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	detach=task_create_kernel_ex("loop-open-race-detach",loop_open_detach_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	loop_set_open_test_hook(loop_open_window_hook,&race);
+	loop_set_detach_test_hook(loop_open_detach_window_hook,&race);
+	if(opener&&!task_start(opener))opener_started=true;
+	check(opener_started,"start the loop opener for the atomic reservation test");
+	if(!opener_started||wait_for_completion_timeout(&race.open_checked,1000))
+		goto release;
+	if(detach&&!task_start(detach))detach_started=true;
+	check(detach_started,"start the loop detach for the atomic reservation test");
+	if(!detach_started)goto release;
+	/* The old check-then-increment path reaches this hook after dropping
+	 * loop_lock; the fixed reservation path holds loop_lock in the hook. */
+	if(!wait_for_completion_timeout(&race.detach_started,1000)){
+		check(!wait_for_completion_timeout(&race.opened,1000),
+			"the opener completes its atomic reservation");
+		check(!task_join(detach,&code)&&!code,
+			"join the detach that observed the reserved opener");
+		detach_started=false;
+		check(race.open_result==0&&race.detach_result==EBUSY,
+			"detach cannot clear a loop with an opener reserved under loop_lock");
+		complete(&race.release_opened),release_opened_sent=true;
+		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
+		opener_started=false;
+	}else{
+		complete(&race.release_detach),release_detach_sent=true;
+		check(!task_join(detach,&code)&&!code&&race.detach_result==0,
+			"the old detach reaches teardown after the open check");
+		detach_started=false;
+		complete(&race.release_open),release_open_sent=true;
+		check(!wait_for_completion_timeout(&race.opened,1000),
+			"the opener reaches the increment after detach");
+		check(race.open_result==ENXIO,
+			"an opener cannot pass rundown while detach samples openers");
+		complete(&race.release_opened),release_opened_sent=true;
+		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
+		opener_started=false;
+	}
+release:
+	if(sync_ready){
+		if(!release_open_sent)complete(&race.release_open),release_open_sent=true;
+		if(!release_detach_sent)complete(&race.release_detach),release_detach_sent=true;
+		if(!release_opened_sent)complete(&race.release_opened),release_opened_sent=true;
+	}
+	loop_set_open_test_hook(NULL,NULL);
+	loop_set_detach_test_hook(NULL,NULL);
+	if(opener_started)check(!task_join(opener,&code)&&!code,
+		"join the loop opener cleanup task");
+	if(detach_started)check(!task_join(detach,&code)&&!code,
+		"join the loop detach cleanup task");
+	if(opener&&!opener_started)task_free(opener);
+	if(detach&&!detach_started)task_free(detach);
+out:
+	if(loop_object_configured(race.path))
+		(void)loop_object_detach(race.path,race.instance);
+}
+
 typedef struct loop_detach_rescan_race{
 	gendisk*disk;
 	char path[64];
@@ -5425,6 +5566,7 @@ static void ipcbus_loop_object_tests(void){
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
 	}
+	loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
 
 	if(path[0]&&instance>0&&loop_object_configured(path))
