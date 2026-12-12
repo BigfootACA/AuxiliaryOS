@@ -284,6 +284,8 @@ static int session_spawn(
 		return -1;
 	}
 	service->pid=pid,service->running=true,service->next_restart=0;
+	/* A manager that is started again must say again that it holds its output. */
+	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER)service->ready=false;
 	service->authorized_wm=0;
 	service->touchpad_authorized_wm=0;
 	service->authorize_after=0;
@@ -318,6 +320,36 @@ static bool session_images_pending(desktop_session*session,uint64_t now){
 }
 
 /*
+ * What shows a window while its display's manager is still taking the output
+ * races the claim, and the compositor answers either of them EBUSY. Such
+ * services wait for the manager to hold the output, no longer than
+ * DESKTOP_SESSION_WM_WAIT_MS, nor for a manager that failed.
+ */
+static bool session_manager_pending(
+	desktop_session*session,const desktop_session_service*service,uint64_t now
+){
+	if(!session->process->wm_ready||
+		service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
+		service->id==DESKTOP_SESSION_SERVICE_IMAGES||
+		service->id==DESKTOP_SESSION_SERVICE_ASSISTIVE)return false;
+	for(size_t index=0;index<session->service_count;index++){
+		desktop_session_service*manager=&session->services[index];
+		if(manager->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
+			manager->display_index!=service->display_index)continue;
+		if(!manager->enabled||manager->failed||manager->retired||manager->ready)return false;
+		if(manager->running&&session->process->wm_ready(
+			session->backend_opaque,manager->wm_path
+		)){
+			manager->ready=true;
+			return false;
+		}
+		if(!manager->running)return manager->restart_count==0;
+		return now-manager->spawned_at<DESKTOP_SESSION_WM_WAIT_MS;
+	}
+	return false;
+}
+
+/*
  * A shell drawn over the boot menu would hide it; shells wait until it is
  * gone, or until it chose the desktop and stays up while one gets ready.
  */
@@ -327,6 +359,7 @@ static bool session_service_held(
 	if(service->id!=DESKTOP_SESSION_SERVICE_IMAGES&&
 		service->id!=DESKTOP_SESSION_SERVICE_ASSISTIVE&&
 		session_images_pending(session,now))return true;
+	if(session_manager_pending(session,service,now))return true;
 	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL||session->menu_continued)return false;
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].id==DESKTOP_SESSION_SERVICE_BOOTMENU&&

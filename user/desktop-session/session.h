@@ -19,6 +19,8 @@
 #define DESKTOP_SESSION_BOOTMENU_APP "/usr/share/auxiliaryos/apps/bootmenu.desktop"
 /* How long the rest wait for imaged to serve before starting without it. */
 #define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
+/* How long what shows a window waits for its display's manager to hold the output. */
+#define DESKTOP_SESSION_WM_WAIT_MS 8000U
 #define DESKTOP_SESSION_KIOSK_PATH_MAX 256U
 #define DESKTOP_SESSION_BOOTMENU_ID_MAX 256U
 
@@ -105,6 +107,8 @@ struct desktop_session_process_ops{
 	int(*signal_group)(void*opaque,pid_t leader,int signal_number);
 	/* Whether a started service serves yet; NULL takes every one as ready once started. */
 	bool(*ready)(void*opaque,enum desktop_session_service_id id);
+	/* Whether the manager serving wm_path holds its output; NULL takes it as held once started. */
+	bool(*wm_ready)(void*opaque,const char*wm_path);
 	int(*authorize_shell)(void*opaque,const char*path,pid_t shell);
 	int(*authorize_touchpad)(void*opaque,const char*path,pid_t shell);
 };

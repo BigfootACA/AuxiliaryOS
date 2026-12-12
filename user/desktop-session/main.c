@@ -7,6 +7,7 @@
 #include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/session.h>
+#include<gui/wm-protocol.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
@@ -404,6 +405,21 @@ static bool desktop_session_posix_ready(void*opaque,enum desktop_session_service
 	return served;
 }
 
+/* The manager at wm_path published that it holds its output. */
+static bool desktop_session_posix_wm_ready(void*opaque,const char*wm_path){
+	char path[DESKTOP_SESSION_WM_PATH_MAX+16U];
+	ipcbus_result listing={0};
+	bool held;
+	(void)opaque;
+	/* Without a bus to ask, nothing waits. */
+	if(desktop_session_main_bus<0)return true;
+	if(snprintf(path,sizeof(path),"%s/" WM_READY_NAME,wm_path)>=(int)sizeof(path))return true;
+	if(ipcbus_list(desktop_session_main_bus,path,&listing)<0)return false;
+	held=listing.status>=0&&ipcbus_view_count(listing.value)>0;
+	ipcbus_result_release(desktop_session_main_bus,&listing);
+	return held;
+}
+
 /* Until the next supervision step, answering the bus meanwhile. */
 static int desktop_session_wait(int bus,unsigned milliseconds){
 	struct pollfd ready={.fd=bus,.events=POLLIN};
@@ -418,6 +434,7 @@ static const desktop_session_process_ops desktop_session_posix_process={
 	.wait=desktop_session_posix_wait,
 	.signal_group=desktop_session_posix_signal_group,
 	.ready=desktop_session_posix_ready,
+	.wm_ready=desktop_session_posix_wm_ready,
 	.authorize_shell=desktop_session_authorize_shell,
 	.authorize_touchpad=desktop_session_authorize_touchpad,
 };

@@ -51,6 +51,9 @@ struct session_mock{
 	bool terminate_on_term;
 	bool images_ready;
 	unsigned ready_checks;
+	/* The manager path that says it holds its output; empty for none. */
+	char wm_ready_path[SESSION_MOCK_TEXT_CAPACITY];
+	unsigned wm_ready_checks;
 	unsigned touchpad_authorize_count;
 	char touchpad_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
 	pid_t touchpad_authorize_pid;
@@ -212,6 +215,20 @@ static const desktop_session_process_ops mock_process_ready={
 	.wait=mock_wait,
 	.signal_group=mock_signal_group,
 	.ready=mock_ready,
+};
+
+static bool mock_wm_ready(void*opaque,const char*wm_path){
+	session_mock*state=opaque;
+	state->wm_ready_checks++;
+	return state->wm_ready_path[0]&&!strcmp(state->wm_ready_path,wm_path);
+}
+
+/* A backend that says when each window manager holds its output. */
+static const desktop_session_process_ops mock_process_wm={
+	.spawn=mock_spawn,
+	.wait=mock_wait,
+	.signal_group=mock_signal_group,
+	.wm_ready=mock_wm_ready,
 };
 
 static const desktop_session_process_ops mock_process_touchpad={
@@ -881,6 +898,62 @@ static void test_image_daemon(void){
 	stop_session();
 }
 
+static void test_window_manager_gate(void){
+	reset_options(&options);
+	options.no_notifications=true,options.no_assistive=true;
+	check(add_fixture_display(&options,"0",0)==0,
+		"window manager gate fixture allocates its display");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==1&&
+		mock.service_ids[0]==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,
+		"the shell waits while its window manager does not hold the output yet");
+	mock.now+=100U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==1&&mock.wm_ready_checks>0,
+		"it keeps waiting until the manager says so");
+	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==2&&
+		mock.service_ids[1]==DESKTOP_SESSION_SERVICE_SHELL,
+		"it starts as soon as the manager holds the output");
+	/* A manager started again says again that it holds the output: a shell restarted meanwhile waits. */
+	mark_exit(session.services[0].pid,1);
+	mark_exit(session.services[1].pid,0);
+	mock.wm_ready_path[0]='\0';
+	check(desktop_session_step(&session)==0&&mock.spawn_count==2,
+		"a manager and a shell that both exit leave their restarts pending");
+	mock.now+=DESKTOP_SESSION_RESTART_BASE_MS+1U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3&&
+		mock.service_ids[2]==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,
+		"the restarted shell waits for the restarted manager to hold the output");
+	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==4&&
+		mock.service_ids[3]==DESKTOP_SESSION_SERVICE_SHELL,
+		"and starts once the new manager does");
+	stop_session();
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==1,
+		"a silent manager fixture starts it alone");
+	mock.now+=DESKTOP_SESSION_WM_WAIT_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==2,
+		"the shell starts without the manager's word once it has had its time");
+	stop_session();
+	reset_options(&options);
+	options.no_notifications=true,options.no_assistive=true;
+	check(add_fixture_display(&options,"0",0)==0&&add_fixture_display(&options,"1",1)==0,
+		"two display gate fixture allocates its displays");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==2,
+		"only the managers start while neither holds its output");
+	strcpy(mock.wm_ready_path,"/desktop/wm/1"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3&&
+		mock.service_ids[2]==DESKTOP_SESSION_SERVICE_SHELL&&
+		!strcmp(mock.arguments[2][2],"1"),
+		"a display's shell starts when its own manager holds the output, not another's");
+	stop_session();
+}
+
 static void test_spawn_identity(void){
 	char*forged[]={(char*)"/bin/assistive",NULL};
 	mock_reset();
@@ -1047,6 +1120,7 @@ int main(void){
 	test_output_removal();
 	test_output_relayout();
 	test_image_daemon();
+	test_window_manager_gate();
 	test_spawn_identity();
 	test_bootmenu();
 	test_bootmenu_resources();
