@@ -18,6 +18,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/numa.h>
 #include<kernel/firmware/acpi-dt.h>
 #include<stdio.h>
 #include"../../drivers/base/bus-private.h"
@@ -571,6 +572,15 @@ static int driver_lifecycle_selftest(void){
 	if(ordinary){
 		state=ordinary->data;
 		check(device_register(drv_system,ordinary)==0&&driver_call_probe(ordinary)==0,"register and probe an ordinary device");
+		{
+			char path[160];
+			file*node=NULL;
+			snprintf(path,sizeof(path),
+				"/sys/devices/platform/%s/numa_node",ordinary->id);
+			check(file_open(NULL,&node,path,FILE_READ)!=0,
+				"non-NUMA devices do not publish numa_node");
+			if(node)file_unref(node);
+		}
 		check(device_unregister(ordinary)==0,"unregister a started device");
 		check(
 			state->probes==1&&state->removes==1&&!state->remove_locked&&!state->remove_published&&ordinary->status==DEVICE_STOPPED&&
@@ -600,6 +610,8 @@ static int driver_lifecycle_selftest(void){
 	child=driver_lifecycle_device("driver-selftest-child");
 	check(parent&&child,"allocate parent and child devices");
 	if(parent&&child){
+		parent->numa_nid=0;
+		child->numa_nid=0;
 		check(device_register(drv_system,parent)==0&&device_register(parent,child)==0,"register a parent-child device pair");
 		if(parent->parent==drv_system&&child->parent==parent){
 			char path[160],text[32]={0};
@@ -610,7 +622,7 @@ static int driver_lifecycle_selftest(void){
 				parent->id,child->id);
 			check(!file_open(NULL,&node,path,FILE_READ)&&
 				!file_read(node,text,sizeof(text)-1,&done)&&
-				!strcmp(text,"-1\n"),
+				!strcmp(text,"0\n"),
 				"device numa_node follows the Linux parent hierarchy");
 			if(node)file_unref(node);
 		}

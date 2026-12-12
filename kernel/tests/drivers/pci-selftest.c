@@ -75,6 +75,22 @@ static void mock_dword(struct mock_pci*m,unsigned where,uint32_t value){
 
 static struct mock_pci mock;
 
+static void test_numa_path(int*failed){
+	pci_domain domain={.number=0};
+	pci_bus root={.domain=&domain,.number=0};
+	pci_dev bridge={.bus=&root};
+	pci_bus child={.domain=&domain,.parent=&root,.self=&bridge,.number=1};
+	pci_dev endpoint={.bus=&child};
+	char path[PCI_NUMA_PATH_MAX];
+	strlcpy(bridge.name,"0000:00:01.0",sizeof(bridge.name));
+	strlcpy(endpoint.name,"0000:01:00.0",sizeof(endpoint.name));
+	if(pci_numa_path_format(&endpoint,path,sizeof(path))||strcmp(path,
+		"/devices/pci0000:00/0000:00:01.0/0000:01:00.0/numa_node")){
+		log_error("FAIL: PCI numa_node keeps bridge hierarchy in its sysfs path");
+		(*failed)++;
+	}
+}
+
 static void proc_bus_name(char*name,size_t len,const pci_bus*bus){
 #ifdef __arm__
 	if(bus->domain->number==0)
@@ -87,7 +103,7 @@ static void proc_bus_name(char*name,size_t len,const pci_bus*bus){
 static void test_procfs(int*failed){
 	pci_dev*dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,NULL);
 	file*root=NULL,*config=NULL,*devices=NULL;
-	char bus_name[8],entry[16],path[64],text[64];
+	char bus_name[8],entry[16],path[PCI_NUMA_PATH_MAX],text[64];
 	uint8_t header[7];
 	size_t size=0,reads=0;
 	intn_t result=0;
@@ -97,10 +113,10 @@ static void test_procfs(int*failed){
 		char path[96],value[32]={0},expected[32];
 		file*node=NULL;
 		size_t done=0;
-		snprintf(path,sizeof(path),"/sys/devices/pci%04x:%02x/%s/numa_node",
-			(unsigned)dev->bus->domain->number,(unsigned)dev->bus->number,
-			dev->name);
-		if(file_open(NULL,&node,path,FILE_READ|FILE_WRITE)!=0||
+		char numa_path[PCI_NUMA_PATH_MAX];
+		if(pci_numa_path_format(dev,numa_path,sizeof(numa_path))||
+			snprintf(path,sizeof(path),"/sys%s",numa_path)<0||
+			file_open(NULL,&node,path,FILE_READ|FILE_WRITE)!=0||
 			file_read(node,value,sizeof(value)-1,&done)!=0){
 			log_error("FAIL: Linux PCI numa_node exposes a writable mode");
 			(*failed)++;
@@ -265,6 +281,7 @@ static int pci_selftest(void){
 	size_t done;
 	int failed=0;
 	memzero(&mock,sizeof(mock));
+	test_numa_path(&failed);
 	host.ops.read=mock_read,host.ops.write=mock_write;
 	host.sysdata=&mock,host.bus_start=0,host.bus_end=0;
 	host.domain.host=&host,bus.domain=&host.domain,bus.number=0;

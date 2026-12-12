@@ -236,7 +236,7 @@ static char*device_sysfs_path(const device*dev){
 static void device_numa_sysfs_register(device*dev){
 	int r;
 	char*path;
-	if(!dev||dev->numa_sysfs)return;
+	if(!dev||dev->numa_sysfs||dev->numa_nid==NUMA_NO_NODE)return;
 	if(!(path=device_sysfs_path(dev)))return;
 	dev->numa_path=path;
 	dev->numa_attribute.path=dev->numa_path;

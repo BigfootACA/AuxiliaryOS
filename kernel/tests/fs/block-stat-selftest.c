@@ -97,8 +97,8 @@ static bool parse_diskstats_row(
 typedef struct timing_fixture{
 	gendisk*disk;
 	const block_device_operations*backend;
-	completion read_started,write_started,flush_started,release_read,
-		release_write,release_flush;
+	completion read_started,write_started,flush_started,discard_started,
+		release_read,release_write,release_flush,release_discard;
 	uint8_t read_buffer[BLOCK_SECTOR_SIZE],write_buffer[BLOCK_SECTOR_SIZE];
 }timing_fixture;
 
@@ -123,6 +123,8 @@ static int timed_submit(gendisk*disk,bio*request){
 	switch(request->op){
 	case BIO_READ:started=&timing->read_started,release=&timing->release_read;break;
 	case BIO_WRITE:started=&timing->write_started,release=&timing->release_write;break;
+	case BIO_DISCARD:case BIO_SECURE_ERASE:
+		started=&timing->discard_started,release=&timing->release_discard;break;
 	default:started=&timing->flush_started,release=&timing->release_flush;break;
 	}
 	if((r=timed_wait(started,release)))return r;
@@ -637,6 +639,15 @@ static int flush_worker(void*arg){
 	return blk_flush(fixture->disk);
 }
 
+static int discard_worker(void*arg){
+	timing_fixture*fixture=arg;
+	bio request={
+		.disk=fixture->disk,.op=BIO_DISCARD,.sector=0,
+		.bytes=BLOCK_SECTOR_SIZE,
+	};
+	return submit_bio(&request);
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 static void test_tick_conversion(void){
 	uint64_t frequency=1000000000ULL;
@@ -665,9 +676,11 @@ static void test_busy_time(gendisk*disk){
 	completion_init(&fixture->read_started,"stat-read-start");
 	completion_init(&fixture->write_started,"stat-write-start");
 	completion_init(&fixture->flush_started,"stat-flush-start");
+	completion_init(&fixture->discard_started,"stat-discard-start");
 	completion_init(&fixture->release_read,"stat-read-release");
 	completion_init(&fixture->release_write,"stat-write-release");
 	completion_init(&fixture->release_flush,"stat-flush-release");
+	completion_init(&fixture->release_discard,"stat-discard-release");
 	blk_disk_stats_get(disk,&before);
 	check(!blk_disk_set_read_only(disk,true)&&!blk_disk_set_read_only(disk,false),
 		"change raw write policy without submitting I/O");
@@ -754,6 +767,37 @@ out:
 		idle.time_in_queue==completed.time_in_queue,"idle timing remains stable");
 	file_unref(handle);
 	free(fixture);
+}
+
+static void test_discard_inflight(gendisk*disk){
+	timing_fixture fixture={.disk=disk,.backend=disk->ops};
+	const block_device_operations*backend=disk->ops;
+	task*worker=NULL;
+	char path[FILE_NAME_MAX+32],line[32]={0};
+	file*handle=NULL;
+	size_t done=0;
+	int code;
+	sector_t maximum=disk->max_discard_sectors;
+	unsigned granularity=disk->discard_granularity;
+	completion_init(&fixture.discard_started,"stat-discard-start");
+	completion_init(&fixture.release_discard,"stat-discard-release");
+	disk->max_discard_sectors=4;
+	disk->discard_granularity=BLOCK_SECTOR_SIZE;
+	timing=&fixture,disk->ops=&timed_ops;
+	worker=start_worker("stat-discard",discard_worker,&fixture);
+	check(worker&&!wait_for_completion_timeout(&fixture.discard_started,1000),
+		"hold a discard request in its backend");
+	snprintf(path,sizeof(path),"/sys/block/%s/inflight",disk->name);
+	check(worker&&!file_open(NULL,&handle,path,FILE_READ)&&
+		!file_read(handle,line,sizeof(line)-1,&done)&&
+		!strcmp(line,"       0        1\n"),
+		"Linux inflight counts a held discard as a write");
+	if(handle)file_unref(handle);
+	complete_all(&fixture.release_discard);
+	if(worker)check(!task_join(worker,&code)&&!code,"discard submitter exits cleanly");
+	disk->ops=backend,timing=NULL;
+	disk->max_discard_sectors=maximum;
+	disk->discard_granularity=granularity;
 }
 
 static void test_linux_fields(gendisk*disk){
@@ -1118,6 +1162,7 @@ static __attribute__((noinline)) int selftest(void){
 	test_tick_conversion();
 #endif
 	test_busy_time(disk);
+	test_discard_inflight(disk);
 	test_async_queue();
 	test_page_vectors(disk);
 	test_queue_limits(disk);

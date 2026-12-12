@@ -63,7 +63,7 @@ static bool sysfs_guard(const numa_sysfs_view*view){
 }
 
 static void test_sysfs_views(void){
-	numa_node_t nodes[2]={{.nid=0},{.nid=1}};
+	numa_node_t nodes[2]={{.nid=0,.possible=true},{.nid=1,.possible=true}};
 	numa_topology_t topology={.nr_nodes=1,.nodes=nodes};
 	for(unsigned cpu=0;cpu<64;cpu++)cpumask_set(&nodes[0].cpus,cpu);
 	for(unsigned cpu=0;cpu<3;cpu++)cpumask_set(&topology.online_cpus,cpu);
@@ -140,6 +140,31 @@ static void test_sysfs_mask_grammar(void){
 	check(topology&&numa_possible_nodes()>=1,
 		"build a sparse topology for sysfs node-list formatting");
 	if(topology){
+		numa_sysfs_view*views=NULL;
+		size_t capacity=0,count=0;
+		check(!numa_sysfs_build(topology,NULL,0,&capacity)&&capacity==17,
+			"NUMA sysfs skips holes in sparse node IDs");
+		views=calloc(capacity,sizeof(*views));
+		if(views){
+			bool sparse=true,seen0=false,seen3=false;
+			check(!numa_sysfs_build(topology,views,capacity,&count)&&count==capacity,
+				"NUMA sysfs builds only possible sparse nodes");
+			for(size_t i=0;i<count;i++){
+				if(strstr(views[i].path,"/node1/")||strstr(views[i].path,"/node4/"))
+					sparse=false;
+				if(strstr(views[i].path,"/node0/"))seen0=true;
+				if(strstr(views[i].path,"/node3/"))seen3=true;
+			}
+			check(sparse&&seen0&&seen3,
+				"NUMA sysfs omits impossible node directories");
+			free(views);
+		}
+		cpumask_set(&topology->nodes[0].cpus,0);
+		cpumask_set(&topology->nodes[0].cpus,1);
+		cpumask_set(&topology->nodes[0].cpus,2);
+		cpumask_set(&topology->nodes[0].cpus,3);
+		cpumask_set(&topology->online_cpus,0);
+		cpumask_set(&topology->online_cpus,2);
 		old=numa_topology_get();
 		check(!numa_replace_topology(topology),
 			"publish the sparse topology while reading sysfs");
@@ -147,6 +172,18 @@ static void test_sysfs_mask_grammar(void){
 			!file_read(fo,text,sizeof(text)-1,&done)&&
 			!strcmp(text,"0,2-3,5\n"),
 			"sysfs possible uses Linux nodemask range compression");
+		if(fo)file_unref(fo),fo=NULL;
+		memset(text,0,sizeof(text)),done=0;
+		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/cpulist",FILE_READ)&&
+			!file_read(fo,text,sizeof(text)-1,&done)&&
+			!strcmp(text,"0,2\n"),
+			"node cpulist intersects discovered CPUs with online CPUs");
+		if(fo)file_unref(fo),fo=NULL;
+		memset(text,0,sizeof(text)),done=0;
+		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/cpumap",FILE_READ)&&
+			!file_read(fo,text,sizeof(text)-1,&done)&&
+			!strcmp(text,"5\n"),
+			"node cpumap intersects discovered CPUs with online CPUs");
 		if(fo)file_unref(fo),fo=NULL;
 		if(old)check(!numa_replace_topology(old),
 			"restore the system topology after sysfs mask testing");

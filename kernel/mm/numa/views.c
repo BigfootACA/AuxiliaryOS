@@ -415,8 +415,10 @@ static int format_mask_list(void*context,char*buffer,size_t size){
 
 static int format_cpulist(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
-	cpumask_t cpus;
+	cpumask_t cpus,online;
 	numa_node_cpu_mask(nid,&cpus);
+	numa_cpu_mask(&online);
+	cpumask_and(&cpus,&cpus,&online);
 	size_t used=cpumask_format_list(&cpus,buffer,size);
 	if(used+1<size)buffer[used++]='\n';
 	if(used<size)buffer[used]=0;
@@ -425,8 +427,10 @@ static int format_cpulist(void*context,char*buffer,size_t size){
 
 static int format_cpumap(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
-	cpumask_t cpus;
+	cpumask_t cpus,online;
 	numa_node_cpu_mask(nid,&cpus);
+	numa_cpu_mask(&online);
+	cpumask_and(&cpus,&cpus,&online);
 	size_t used=cpumask_format_hex(&cpus,buffer,size);
 	if(used+1<size)buffer[used++]='\n';
 	if(used<size)buffer[used]=0;
@@ -523,6 +527,7 @@ int numa_sysfs_build(
 		r=sysfs_add(&builder,i,0,path,NULL);
 	}
 	for(size_t i=0;i<t->nr_nodes&&!r;i++){
+		if(!t->nodes[i].possible)continue;
 		char base[64],path[128];
 		int nid=t->nodes[i].nid;
 		snprintf(base,sizeof(base),"/devices/system/node/node%d",nid);

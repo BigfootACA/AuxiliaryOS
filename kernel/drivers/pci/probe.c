@@ -669,15 +669,52 @@ static int pci_numa_write(void*context,const void*buffer,size_t size){
 	return 0;
 }
 
+static int pci_numa_path_append(
+	char*path,size_t size,size_t*used,const char*name
+){
+	int written;
+	if(!path||!used||!name||!name[0]||*used>=size)return EINVAL;
+	written=snprintf(path+*used,size-*used,"/%s",name);
+	if(written<0||(size_t)written>=size-*used)return ENAMETOOLONG;
+	*used+=(size_t)written;
+	return 0;
+}
+
+int pci_numa_path_format(const pci_dev*dev,char*path,size_t size){
+	const pci_bus*chain[32];
+	const pci_bus*bus;
+	const pci_domain*domain;
+	size_t depth=0,used;
+	int written;
+	if(!dev||!path||!size||!(bus=dev->bus)||!(domain=bus->domain)||
+		!dev->name[0])return EINVAL;
+	for(;bus->parent;bus=bus->parent){
+		if(depth>=ARRAY_SIZE(chain)||!bus->self||bus->domain!=domain)
+			return depth>=ARRAY_SIZE(chain)?ELOOP:EINVAL;
+		chain[depth++]=bus;
+	}
+	if(bus->domain!=domain)return EINVAL;
+	written=snprintf(path,size,"/devices/pci%04x:%02x",
+		(unsigned)domain->number,(unsigned)bus->number);
+	if(written<0||(size_t)written>=size)return ENAMETOOLONG;
+	used=(size_t)written;
+	while(depth){
+		const pci_bus*child=chain[--depth];
+		int r=pci_numa_path_append(path,size,&used,child->self->name);
+		if(r)return r;
+	}
+	int r=pci_numa_path_append(path,size,&used,dev->name);
+	if(r)return r;
+	return pci_numa_path_append(path,size,&used,"numa_node");
+}
+
 static void pci_numa_sysfs_register(pci_dev*dev){
 	int r;
 	if(!dev||dev->numa_sysfs)return;
-	snprintf(
-		dev->numa_path,sizeof(dev->numa_path),
-		"/devices/pci%04x:%02x/%s/numa_node",
-		(unsigned)dev->bus->domain->number,(unsigned)dev->bus->number,
-		dev->name
-	);
+	if((r=pci_numa_path_format(dev,dev->numa_path,sizeof(dev->numa_path)))){
+		log_warn("%s: cannot format numa_node path: %d",dev->name,r);
+		return;
+	}
 	dev->numa_attribute.path=dev->numa_path;
 	dev->numa_attribute.mode=0644;
 	dev->numa_attribute.context=dev;

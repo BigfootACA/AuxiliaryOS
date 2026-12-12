@@ -27,6 +27,9 @@ void pci_host_scan_exit(pci_host_bridge *host);
 int pci_route_test(pci_host_bridge *host);
 bool pci_host_registration_pending(pci_host_bridge *host);
 bool pci_scan_observation_complete(void);
+int pci_numa_path_format(
+	const pci_dev*dev,char*path,size_t size
+);
 
 extern int pci_scan_host(pci_host_bridge*host);
 extern int pci_scan_cleanup(pci_host_bridge*host);

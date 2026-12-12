@@ -43,6 +43,7 @@ union of_node;
 #define PCI_MAX_WINDOWS            8
 #define PCI_CFG_SPACE_SIZE         256
 #define PCI_CFG_SPACE_EXP_SIZE     4096
+#define PCI_NUMA_PATH_MAX          256U
 
 #define PCI_DEVFN(slot,func)       ((((slot)&0x1f)<<3)|((func)&0x07))
 #define PCI_SLOT(devfn)            (((devfn)>>3)&0x1f)
@@ -199,7 +200,7 @@ struct pci_dev{
 	/* Canonical NUMA locality inherited from the function or root bridge. */
 	int numa_nid;
 	sysfs_attribute numa_attribute;
-	char numa_path[64];
+	char numa_path[PCI_NUMA_PATH_MAX];
 	bool numa_sysfs;
 	uint8_t revision;
 	uint8_t devfn;

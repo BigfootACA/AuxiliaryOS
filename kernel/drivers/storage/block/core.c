@@ -813,7 +813,8 @@ static void blk_stat_begin(bio*b){
 		blk_stat_timing_update_locked(disk);
 		if(!disk->stat_io_depth++)disk->stat_queued_updated=b->stat_start_tick;
 		if(b->op==BIO_READ)disk->stat_read_depth++;
-		else if(b->op==BIO_WRITE)disk->stat_write_depth++;
+		else if(b->op==BIO_WRITE||b->op==BIO_DISCARD||
+			b->op==BIO_SECURE_ERASE)disk->stat_write_depth++;
 		spinlock_unlock_irqrestore(&disk->stat_lock,flags);
 	}
 	b->stat_active=true;
@@ -837,6 +838,7 @@ static void blk_stat_end(bio*b){
 		switch(b->op){
 		case BIO_READ:disk->stat_read_depth--;break;
 		case BIO_WRITE:disk->stat_write_depth--;break;
+		case BIO_DISCARD:case BIO_SECURE_ERASE:disk->stat_write_depth--;break;
 		default:break;
 		}
 		spinlock_unlock_irqrestore(&disk->stat_lock,flags);
