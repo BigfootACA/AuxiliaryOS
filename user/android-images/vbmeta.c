@@ -193,6 +193,80 @@ static int signature(const uint8_t *h, const uint8_t *auth, const uint8_t *aux,
 	return rc ? EBADMSG : 0;
 }
 
+static int verify_blob(const uint8_t *image, size_t size, const void *key,
+			       size_t key_size, uint32_t *locations, uint64_t *indexes,
+			       size_t *count)
+{
+	const uint8_t *h = image, *blocks, *aux;
+	uint64_t a, b;
+	int rc;
+
+	if (size < AVB_HEADER || memcmp(h, "AVB0", 4) ||
+	    be32(h + 4) != 1 || be32(h + 8) > 3)
+		return ENOTSUP;
+	a = be64(h + 12);
+	b = be64(h + 20);
+	if ((a | b) % 64 || a > AVB_LIMIT - AVB_HEADER ||
+	    b > AVB_LIMIT - AVB_HEADER - a || AVB_HEADER + a + b > size ||
+	    !span(h, 32, a) || !span(h, 48, a) || !span(h, 64, b) ||
+	    !span(h, 80, b) || !span(h, 96, b) ||
+	    !valid_location(be32(h + 124)))
+		return EBADMSG;
+	blocks = image + AVB_HEADER;
+	aux = blocks + a;
+	rc = descriptors(aux + be64(h + 96), be64(h + 104), NULL);
+	if (!rc)
+		rc = signature(h, blocks, aux, b, key, key_size);
+	if (rc)
+		return rc;
+	if (locations && indexes && count) {
+		if (!*count)
+			return EINVAL;
+		locations[0] = be32(h + 124);
+		indexes[0] = be64(h + 112);
+		*count = 1;
+	}
+	return 0;
+}
+
+static void snapshot_release(struct rollback_source *source)
+{
+	free(source->vbmeta_snapshot);
+	source->vbmeta_snapshot = NULL;
+	source->vbmeta_snapshot_size = 0;
+}
+
+static int snapshot_read(struct rollback_source *source, unsigned int slot,
+				 uint8_t **image, size_t *size)
+{
+	uint64_t file_size, read_size;
+	uint8_t *buf;
+	int fd, rc;
+
+	fd = source->slot->open(source->slot->context, slot);
+	if (fd < 0)
+		return -fd;
+	rc = image_size(fd, &file_size, 1);
+	read_size = file_size > AVB_HEADER + AVB_LIMIT ?
+		AVB_HEADER + AVB_LIMIT : file_size;
+	if (!rc && read_size < AVB_HEADER)
+		rc = EBADMSG;
+	buf = !rc ? malloc(read_size) : NULL;
+	if (!buf && !rc)
+		rc = ENOMEM;
+	if (!rc)
+		rc = image_io(fd, 0, buf, read_size, 0);
+	if (close(fd) && !rc)
+		rc = errno;
+	if (rc) {
+		free(buf);
+		return rc;
+	}
+	*image = buf;
+	*size = read_size;
+	return 0;
+}
+
 int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 		   const void *key, size_t key_size, FILE *output)
 {
@@ -367,6 +441,7 @@ int android_rollback_read(struct rollback_source *source,
 	if (!source || !source->active_slot || !source->vbmeta_read ||
 	    !source->verify || !source_name || !validate_rollback_request(request))
 		return EINVAL;
+	snapshot_release(source);
 	*source_name = "active_slot_vbmeta";
 	rc = source->active_slot(source->context, &slot);
 	if (rc || slot > 1) {
@@ -374,7 +449,8 @@ int android_rollback_read(struct rollback_source *source,
 			request->stored_indexes[i] = UINT64_MAX;
 			request->verdicts[i] = ROLLBACK_UNKNOWN;
 		}
-		return rc ? (rc > 0 ? rc : -rc) : ERANGE;
+		rc = rc ? (rc > 0 ? rc : -rc) : ERANGE;
+		goto out;
 	}
 	rc = source->verify(source->context, slot);
 	if (rc) {
@@ -382,7 +458,8 @@ int android_rollback_read(struct rollback_source *source,
 			request->stored_indexes[j] = UINT64_MAX;
 			request->verdicts[j] = ROLLBACK_UNKNOWN;
 		}
-		return rc > 0 ? rc : -rc;
+		rc = rc > 0 ? rc : -rc;
+		goto out;
 	}
 	for (size_t i = 0; i < request->count; i++) {
 		rc = source->vbmeta_read(source->vbmeta_context ?
@@ -395,7 +472,8 @@ int android_rollback_read(struct rollback_source *source,
 				request->stored_indexes[j] = UINT64_MAX;
 				request->verdicts[j] = ROLLBACK_UNKNOWN;
 			}
-			return rc > 0 ? rc : -rc;
+			rc = rc > 0 ? rc : -rc;
+			goto out;
 		}
 		if (request->image_indexes[i] < request->stored_indexes[i]) {
 			rejected = 1;
@@ -407,7 +485,9 @@ int android_rollback_read(struct rollback_source *source,
 	if (rejected)
 		for (size_t i = 0; i < request->count; i++)
 			request->verdicts[i] = ROLLBACK_REJECT;
-	return 0;
+out:
+	snapshot_release(source);
+	return rc;
 }
 
 static int default_active_slot(void *context, unsigned int *slot)
@@ -438,15 +518,22 @@ static int default_active_slot(void *context, unsigned int *slot)
 static int default_verify(void *context, unsigned int slot)
 {
 	struct rollback_source *source = context;
-	int fd = source->slot->open(source->slot->context, slot);
+	uint8_t *image = NULL;
+	size_t size;
 	int rc;
 
-	if (fd < 0)
-		return -fd;
-	rc = android_vbmeta(fd, AVB_VERIFY, 0, source->slot->trusted_key,
-			    source->slot->trusted_key_size, NULL);
-	if (close(fd) && !rc)
-		rc = errno;
+	snapshot_release(source);
+	rc = snapshot_read(source, slot, &image, &size);
+	if (!rc)
+		rc = verify_blob(image, size, source->slot->trusted_key,
+				  source->slot->trusted_key_size, NULL, NULL, NULL);
+	if (rc) {
+		free(image);
+		return rc;
+	}
+	source->vbmeta_snapshot = image;
+	source->vbmeta_snapshot_size = size;
+	source->vbmeta_snapshot_slot = slot;
 	return rc;
 }
 
@@ -456,30 +543,36 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 	struct rollback_source *source = context;
 	uint32_t locations[64];
 	uint64_t indexes[64];
-	size_t count = 0;
-	int fd, rc;
+	size_t count = 64;
+	uint8_t *image = NULL;
+	int rc;
 
-	fd = source->slot->open(source->slot->context, slot);
-	if (fd < 0)
-		return -fd;
-	rc = android_vbmeta(fd, AVB_VERIFY, 0, source->slot->trusted_key,
-			    source->slot->trusted_key_size, NULL);
+	if (!source->vbmeta_snapshot || source->vbmeta_snapshot_slot != slot) {
+		snapshot_release(source);
+		rc = snapshot_read(source, slot, &image,
+				    &source->vbmeta_snapshot_size);
+		if (!rc)
+			rc = verify_blob(image, source->vbmeta_snapshot_size,
+					 source->slot->trusted_key,
+					 source->slot->trusted_key_size,
+					 locations, indexes, &count);
+		if (rc) {
+			free(image);
+			return rc;
+		}
+		source->vbmeta_snapshot = image;
+		source->vbmeta_snapshot_slot = slot;
+	} else {
+		rc = verify_blob(source->vbmeta_snapshot,
+				  source->vbmeta_snapshot_size,
+				  source->slot->trusted_key,
+				  source->slot->trusted_key_size,
+				  locations, indexes, &count);
+	}
 #ifdef CONFIG_SELFTEST
 	if (!rc && android_vbmeta_test_after_verify)
 		android_vbmeta_test_after_verify(source, slot);
 #endif
-	if (rc) {
-		close(fd);
-		return rc;
-	}
-	if (lseek(fd, 0, SEEK_END) < 0) {
-		rc = errno;
-		close(fd);
-		return rc;
-	}
-	rc = android_vbmeta_rollback_fd(fd, locations, indexes, 64, &count);
-	if (close(fd) && !rc)
-		rc = errno;
 	if (rc)
 		return rc;
 	for (size_t i = 0; i < count; i++) {

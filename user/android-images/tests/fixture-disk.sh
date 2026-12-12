@@ -10,6 +10,7 @@ prepare)
 	sh "$tests/fixtures.sh" "$root"
 	sh "$tests/boot-fixtures.sh" "$root"
 	python3 "$tests/../../fastbootd/tests/packets.py" "$root"
+	python3 "$tests/malformed-super.py" "$root/super.img" "$root"
 	truncate -s 32M "$disk"
 	mke2fs -q -F -t ext2 -O '^dir_index' -d "$root" "$disk"
 	;;

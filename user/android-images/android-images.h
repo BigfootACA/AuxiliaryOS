@@ -78,6 +78,9 @@ struct rollback_source {
 	void *context;
 	void *vbmeta_context;
 	struct vbmeta_slot *slot;
+	void *vbmeta_snapshot;
+	size_t vbmeta_snapshot_size;
+	unsigned int vbmeta_snapshot_slot;
 };
 #ifdef CONFIG_SELFTEST
 typedef void (*android_vbmeta_test_hook_fn)(struct rollback_source *source,

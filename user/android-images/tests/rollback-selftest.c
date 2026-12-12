@@ -370,6 +370,7 @@ static int test_default_reader_snapshot(void)
 	uint64_t image = 2, stored = UINT64_MAX;
 	uint8_t unprotected = 0;
 	enum rollback_location_verdict verdict = ROLLBACK_UNKNOWN;
+	struct fixture request_fixture = {};
 	struct default_slot_fixture fixture = {
 		.path = "/tmp/android-images-default-snapshot",
 		.replacement = lower_vbmeta,
@@ -389,6 +390,8 @@ static int test_default_reader_snapshot(void)
 		.count = 1,
 		.stored_indexes = &stored,
 		.verdicts = &verdict,
+		.read = read_index,
+		.context = &request_fixture,
 	};
 	const char *source_name;
 	int rc;
