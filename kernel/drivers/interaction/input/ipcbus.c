@@ -1076,15 +1076,24 @@ static bool input_dev_is_touch(input_dev*dev){
 }
 
 /*
- * What a session may change on its device: a touch device is its owner's
- * alone, and a real one nobody's. Grab, Inject, SetRepeat, SetAxis and
- * SetKeycode all ask here; any other session only reads. This holds for touch
- * alone: a keyboard or a gamepad is no touch device, so a session that may
- * open one, an authorized injector among them, can still grab or remap it.
+ * What a session may inject into its device: a touch device is its owner's
+ * alone, and a real one nobody's. A real keyboard or gamepad takes events an
+ * authorized session injects, which its readers see marked synthetic.
  */
-static int input_session_writable(const struct input_session*session,
+static int input_session_injectable(const struct input_session*session,
 	input_dev*dev){
 	return !session->virtual&&input_dev_is_touch(dev)?EPERM:0;
+}
+
+/*
+ * What a session may reconfigure on its device: Grab, SetRepeat, SetAxis and
+ * SetKeycode are for the owner of a virtual device alone. A real device of any
+ * kind, a keyboard and a gamepad as much as a touchscreen, stays as its driver
+ * made it and as its readers hold it: an injector may not take its events from
+ * them, retime its repeat, move its axes or remap its keys.
+ */
+static int input_session_configurable(const struct input_session*session){
+	return session->virtual?0:EPERM;
 }
 
 static int input_arg_int(ipcbus_view request,const char*name,int64_t minimum,
@@ -1103,7 +1112,7 @@ static int input_session_grab_call(ipcbus_kcall*call,void*priv){
 	bool exclusive=false;
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
-	if((r=input_session_writable(session,dev)))goto out;
+	if((r=input_session_configurable(session)))goto out;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP){r=EINVAL;goto out;}
 	if(!value.at||!ipcbus_view_bool(value,&exclusive)){r=EINVAL;goto out;}
 	if(exclusive){
@@ -1140,7 +1149,7 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	if(!input_inject_authorized(call))return -EACCES;
 	if((r=input_session_enter(session,call,&dev)))return -r;
 	/* Touch is injected through a virtual device of one's own, nowhere else. */
-	if((r=input_session_writable(session,dev)))goto out;
+	if((r=input_session_injectable(session,dev)))goto out;
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
 	if(count>INPUT_INJECT_EVENTS_MAX){r=E2BIG;goto out;}
 	/* The whole batch is checked first, so a bad event applies nothing. */
@@ -1177,7 +1186,7 @@ static int input_session_repeat_call(ipcbus_kcall*call,void*priv){
 	int64_t delay,period;
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
-	if((r=input_session_writable(session,dev)))goto out;
+	if((r=input_session_configurable(session)))goto out;
 	if((r=input_arg_int(request,"delay_ms",0,UINT32_MAX,&delay))||
 	   (r=input_arg_int(request,"period_ms",0,UINT32_MAX,&period)))
 		goto out;
@@ -1195,7 +1204,7 @@ static int input_session_axis_call(ipcbus_kcall*call,void*priv){
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
 	/* A touch device's ranges are its driver's; a virtual one's are the real one's. */
-	if((r=input_session_writable(session,dev))||
+	if((r=input_session_configurable(session))||
 	   (input_dev_is_touch(dev)&&(r=EPERM)))goto out;
 	if((r=input_arg_int(request,"code",0,ABS_MAX,&code))||
 	   (r=input_arg_int(request,"value",INT32_MIN,INT32_MAX,&value))||
@@ -1231,7 +1240,7 @@ static int input_session_keycode_call(ipcbus_kcall*call,void*priv){
 	bool have_scan=scan_view.at&&!ipcbus_view_is_null(scan_view);
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
-	if((r=input_session_writable(session,dev)))goto out;
+	if((r=input_session_configurable(session)))goto out;
 	if(have_index==have_scan){r=EINVAL;goto out;}
 	if((r=input_arg_int(request,"keycode",0,KEY_MAX,&keycode)))goto out;
 	if(have_index){

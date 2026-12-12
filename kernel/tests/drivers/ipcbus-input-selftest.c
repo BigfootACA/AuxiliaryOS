@@ -860,20 +860,20 @@ static void input_tests(void){
 	check(ipcbus_view_get(value,"keys").at&&ipcbus_view_int(
 		ipcbus_view_get(rows,"sequence"),&number)&&number>=0,
 		"Resync returns the selected current state and sequence");
-	check(!grab(conn,session,true),"exclusively grab the synthetic device");
+	/* A real device is never the injector's to take: Inject is all it is given. */
+	check(grab(conn,session,true)==EPERM&&!dev->grab&&
+		grab(conn,session,false)==EPERM,
+		"a session cannot grab a real keyboard from its readers");
 	if(!check(!ipcbus_kconn_create(0,&second_conn),"create a second input bus"))
 		goto out;
 	if(!check(!open_session(second_conn,path,second,sizeof(second)),
 	   "open a second input session"))goto out;
-	check(grab(second_conn,second,true)==EBUSY,
-		"a second session cannot grab a grabbed device");
+	check(grab(second_conn,second,true)==EPERM&&!dev->grab,
+		"nor can a second session");
 	input_report_key(dev,KEY_ESC,true);
 	input_sync(dev);
-	check(!grab(conn,session,false),"release the exclusive input grab");
-	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
-		event.code==SYN_DROPPED,"grab release starts with SYN_DROPPED");
-	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
-		event.code==SYN_REPORT,"grab release resumes at SYN_REPORT");
+	check(!recv_event(conn,&event)&&event.type==EV_KEY&&event.code==KEY_ESC,
+		"the real keyboard's events still reach its reader");
 	drain(conn);drain(second_conn);
 	check(!inject(second_conn,second,EV_KEY,KEY_1,1)&&
 		!inject(second_conn,second,EV_SYN,SYN_REPORT,0),
@@ -883,24 +883,22 @@ static void input_tests(void){
 		"injected keys reach other readers marked synthetic");
 	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"injection preserves its frame boundary");
-	check(set_keycode(conn,session,0,0,false,false,KEY_A)==EINVAL,
-		"SetKeycode requires exactly one selector");
-	check(set_keycode(conn,session,0,0x1e,true,true,KEY_A)==EINVAL,
-		"SetKeycode refuses index and scancode together");
-	check(!set_keycode(conn,session,0,0x1e,false,true,KEY_1),
-		"SetKeycode updates a scancode mapping");
-	check(set_axis(conn,session,ABS_Y,100,20,10)==EINVAL,
-		"SetAxis rejects a reversed interval");
-	check(!set_axis(conn,session,ABS_Y,100,0,200),
-		"SetAxis updates geometry and current value");
-	check(set_axis(conn,session,ABS_Z,0,0,10)==EINVAL,
-		"SetAxis cannot add an axis the device never declared");
-	check(!set_repeat(conn,session,300,40),
-		"SetRepeat updates keyboard repeat timing");
-	check(!get(path,"Repeat",&value)&&
-		ipcbus_view_int(ipcbus_view_get(value,"delay_ms"),&number)&&
-		number==300&&ipcbus_view_int(ipcbus_view_get(value,"period_ms"),
-		&number)&&number==40,"Repeat reflects committed timing");
+	/* Nor are its keymap, axes and repeat: a request is refused before it is read. */
+	{
+		unsigned delay=dev->rep[REP_DELAY],period=dev->rep[REP_PERIOD];
+		int axis_max=dev->absinfo[ABS_Y].maximum;
+		check(set_keycode(conn,session,0,0,false,false,KEY_A)==EPERM&&
+			set_keycode(conn,session,0,0x1e,true,true,KEY_A)==EPERM&&
+			set_keycode(conn,session,0,0x1e,false,true,KEY_1)==EPERM,
+			"a real keyboard's keymap is not the injector's to change");
+		check(set_axis(conn,session,ABS_Y,100,20,10)==EPERM&&
+			set_axis(conn,session,ABS_Y,100,0,200)==EPERM&&
+			dev->absinfo[ABS_Y].maximum==axis_max,
+			"a real device's axes are not the injector's to change");
+		check(set_repeat(conn,session,300,40)==EPERM&&
+			dev->rep[REP_DELAY]==delay&&dev->rep[REP_PERIOD]==period,
+			"a real keyboard's repeat timing is not the injector's to change");
+	}
 	check(upload_rumble(conn,session,1000,500,180,0,false,&effect_id)==EINVAL,
 		"a rumble replay requires both length and delay");
 	{
@@ -1518,6 +1516,47 @@ static void touch_tests(void){
 			if(fconn)ipcbus_kconn_destroy(fconn);
 			if(flat->registered)(void)input_unregister_device(flat);
 			free(flat);
+		}
+	}
+	{
+		/* A real gamepad is its driver's as a real touchscreen is: events may be injected, nothing more. */
+		input_dev*pad=zalloc(sizeof(*pad));
+		char ppath[64]={0},psession[64]={0};
+		ipcbus_kconn*pconn=NULL;
+		if(pad){
+			pad->name="ipcbus-gamepad";
+			pad->phys="ipcbus-gamepad/0";
+			pad->kind=INPUT_DEVICE_GAMEPAD;
+			pad->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=5};
+			if(!input_set_capability(pad,EV_KEY,BTN_SOUTH)&&
+			   !input_set_abs_params(pad,ABS_X,-100,100,0,0,0)&&
+			   !input_set_abs_params(pad,ABS_Y,-100,100,0,0,0)&&
+			   !input_register_device(pad)&&!find_object(pad,ppath,sizeof(ppath))&&
+			   !ipcbus_kconn_create(0,&pconn)&&
+			   !open_session(pconn,ppath,psession,sizeof(psession))){
+				unsigned delay=pad->rep[REP_DELAY],period=pad->rep[REP_PERIOD];
+				check(grab(pconn,psession,true)==EPERM&&!pad->grab&&
+					set_keycode(pconn,psession,0,0x130,false,true,KEY_A)==EPERM&&
+					set_axis(pconn,psession,ABS_X,0,-10,10)==EPERM&&
+					pad->absinfo[ABS_X].minimum==-100&&pad->absinfo[ABS_X].maximum==100&&
+					set_repeat(pconn,psession,300,40)==EPERM&&
+					pad->rep[REP_DELAY]==delay&&pad->rep[REP_PERIOD]==period,
+					"a real gamepad can be neither grabbed, remapped, re-ranged nor retimed");
+				check(!inject(pconn,psession,EV_KEY,BTN_SOUTH,1)&&
+					!inject(pconn,psession,EV_SYN,SYN_REPORT,0)&&test_bit_key(pad,BTN_SOUTH),
+					"an authorized session still injects a button into it");
+				check(!inject(pconn,psession,EV_KEY,BTN_SOUTH,0)&&
+					!inject(pconn,psession,EV_SYN,SYN_REPORT,0)&&!test_bit_key(pad,BTN_SOUTH),
+					"and releases it");
+			}
+			else check(false,"set up a real gamepad and a session on it");
+			if(pconn)ipcbus_kconn_destroy(pconn);
+			/* The session reads the device as it goes; it is freed once that is done. */
+			for(unsigned wait=0;wait<40&&psession[0]&&ipcbus_kproperty_get(psession,
+			    "State",reply,sizeof(reply),&reply_len,NULL)!=ENOENT;wait++)
+				task_msleep(50);
+			if(pad->registered)(void)input_unregister_device(pad);
+			free(pad);
 		}
 	}
 	{
