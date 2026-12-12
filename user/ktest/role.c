@@ -21,6 +21,7 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<sys/syscall.h>
+#include<time.h>
 #include<unistd.h>
 #include<pthread.h>
 #include<sched.h>
@@ -297,11 +298,13 @@ static bool service_report(const char *unit, const char *output,
 	ipcbus_result reply = {0};
 	int bus = ipcbus_create();
 	bool found = false;
+	struct timespec start, now;
 
 	unlink(output);
 	text[0] = 0;
 	if (!args || bus < 0)
 		goto out;
+	clock_gettime(CLOCK_MONOTONIC, &start);
 	ipcbus_value_set(args, "name", ipcbus_value_string(unit));
 	if (ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &reply) < 0 || reply.status < 0)
 		goto out;
@@ -317,6 +320,10 @@ static bool service_report(const char *unit, const char *output,
 			if (found)
 				break;
 		}
+		/* A probe that never says what it was started for is a failure, not a wait for the whole run */
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (now.tv_sec - start.tv_sec >= 60)
+			break;
 		usleep(50000);
 	}
 out:
@@ -474,7 +481,9 @@ static char *getty_expect(struct getty_term *t, const char *text, bool line)
 {
 	size_t n = strlen(text);
 	char *at = NULL;
+	struct timespec start, now;
 
+	clock_gettime(CLOCK_MONOTONIC, &start);
 	test_wait_loop_state(text, "seen=%zu", t->len) {
 		struct pollfd p = {.fd = t->master, .events = POLLIN};
 		ssize_t got;
@@ -483,6 +492,10 @@ static char *getty_expect(struct getty_term *t, const char *text, bool line)
 		if (at && (!line || memchr(at, '\n', t->len - (size_t)(at - t->seen))))
 			break;
 		at = NULL;
+		/* A terminal that never says it is a failure, not a wait for the whole run */
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (now.tv_sec - start.tv_sec >= 30)
+			break;
 		if (t->len == sizeof(t->seen) - 1) {
 			memmove(t->seen, t->seen + sizeof(t->seen) / 2, sizeof(t->seen) / 2 - 1);
 			t->len = sizeof(t->seen) / 2 - 1;
