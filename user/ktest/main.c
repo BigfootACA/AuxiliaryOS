@@ -6166,88 +6166,6 @@ static void test_procfs_network(void){
 	if(tcp4>=0&&getsockname(
 		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
 	)==0){
-		{
-			struct{
-				struct iphdr ip;
-				struct tcphdr tcp;
-			}packet={0};
-			struct sockaddr_ll address={
-				.sll_family=AF_PACKET,.sll_protocol=htons(ETH_P_IP),
-				.sll_ifindex=(int)if_nametoindex("lo"),
-			};
-			int raw=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_IP));
-			packet.ip=(struct iphdr){
-				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
-				.tot_len=htons(sizeof(packet)),.id=htons(0x534e),
-				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0xe0000001)),
-				.daddr=htonl(INADDR_LOOPBACK),
-			};
-			packet.tcp.source=htons((uint16_t)(40000+(getpid()&0x1fff)));
-			packet.tcp.dest=tcp4_local.sin_port;
-			packet.tcp.seq=htonl(UINT32_C(0x12345678));
-			packet.tcp.th_off=5;
-			packet.tcp.th_flags=TH_SYN;
-			packet.tcp.th_win=htons(65535);
-			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
-			packet.tcp.th_sum=test_tcp_checksum(
-				packet.ip.saddr,packet.ip.daddr,&packet.tcp
-			);
-			if(raw>=0&&bind(raw,(struct sockaddr*)&address,sizeof(address))==0&&
-			   send(raw,&packet,sizeof(packet),0)==(ssize_t)sizeof(packet))
-				for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
-					if(read_test_path("/proc/net/tcp",text,8192)>0)
-						tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
-					if(!tcp_syn_recv_valid)usleep(1000);
-				}
-			if(tcp_syn_recv_valid){
-				packet.tcp.seq=htonl(UINT32_C(0x12345679));
-				packet.tcp.th_flags=TH_RST;
-				packet.tcp.th_win=0;
-				packet.tcp.th_sum=test_tcp_checksum(
-					packet.ip.saddr,packet.ip.daddr,&packet.tcp
-				);
-				(void)send(raw,&packet,sizeof(packet),0);
-			}
-			if(raw>=0)close(raw);
-		}
-		if(!tcp_syn_recv_valid){
-			struct{
-				struct iphdr ip;
-				struct tcphdr tcp;
-			}packet={0};
-			struct sockaddr_in destination={
-				.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
-			};
-			int raw=socket(AF_INET,SOCK_RAW|SOCK_CLOEXEC,IPPROTO_TCP);
-			int include=1;
-			packet.ip=(struct iphdr){
-				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
-				.tot_len=htons(sizeof(packet)),.id=htons(0x534f),
-				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0xe0000001)),
-				.daddr=htonl(INADDR_LOOPBACK),
-			};
-			packet.tcp.source=htons((uint16_t)(45000+(getpid()&0x1fff)));
-			packet.tcp.dest=tcp4_local.sin_port;
-			packet.tcp.seq=htonl(UINT32_C(0x23456789));
-			packet.tcp.th_off=5;
-			packet.tcp.th_flags=TH_SYN;
-			packet.tcp.th_win=htons(65535);
-			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
-			packet.tcp.th_sum=test_tcp_checksum(
-				packet.ip.saddr,packet.ip.daddr,&packet.tcp
-			);
-			if(raw>=0&&setsockopt(raw,IPPROTO_IP,IP_HDRINCL,&include,sizeof(include))==0&&
-			   sendto(raw,&packet,sizeof(packet),0,
-				(struct sockaddr*)&destination,sizeof(destination))==(ssize_t)sizeof(packet))
-				for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
-					if(read_test_path("/proc/net/tcp",text,8192)>0)
-						tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
-					if(!tcp_syn_recv_valid)usleep(1000);
-				}
-			if(raw>=0)close(raw);
-		}
 		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++){
 			tcp4_syn_clients[i]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
 			if(tcp4_syn_clients[i]<0)continue;
@@ -6515,6 +6433,51 @@ static void test_procfs_network(void){
 		}
 		check(transient,"procfs TCP transient rows use the Linux 12-field form");
 	}else check(false,"create a TCP transient procfs row");
+	if(tcp4>=0&&tcp4_local.sin_port){
+		struct{
+			struct iphdr ip;
+			struct tcphdr tcp;
+		}packet={0};
+		struct sockaddr_ll address={
+			.sll_family=AF_PACKET,.sll_protocol=htons(ETH_P_IP),
+			.sll_ifindex=(int)if_nametoindex("lo"),
+		};
+		int raw=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_IP));
+		packet.ip=(struct iphdr){
+			.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
+			.tot_len=htons(sizeof(packet)),.id=htons(0x534e),
+			.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
+			.saddr=htonl(UINT32_C(0xe0000001)),
+			.daddr=htonl(INADDR_LOOPBACK),
+		};
+		packet.tcp.source=htons((uint16_t)(40000+(getpid()&0x1fff)));
+		packet.tcp.dest=tcp4_local.sin_port;
+		packet.tcp.seq=htonl(UINT32_C(0x12345678));
+		packet.tcp.th_off=5;
+		packet.tcp.th_flags=TH_SYN;
+		packet.tcp.th_win=htons(65535);
+		packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
+		packet.tcp.th_sum=test_tcp_checksum(
+			packet.ip.saddr,packet.ip.daddr,&packet.tcp
+		);
+		if(raw>=0&&bind(raw,(struct sockaddr*)&address,sizeof(address))==0&&
+		   send(raw,&packet,sizeof(packet),0)==(ssize_t)sizeof(packet))
+			for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
+				if(read_test_path("/proc/net/tcp",text,8192)>0)
+					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
+				if(!tcp_syn_recv_valid)usleep(1000);
+			}
+		if(tcp_syn_recv_valid){
+			packet.tcp.seq=htonl(UINT32_C(0x12345679));
+			packet.tcp.th_flags=TH_RST;
+			packet.tcp.th_win=0;
+			packet.tcp.th_sum=test_tcp_checksum(
+				packet.ip.saddr,packet.ip.daddr,&packet.tcp
+			);
+			(void)send(raw,&packet,sizeof(packet),0);
+		}
+		if(raw>=0)close(raw);
+	}
 	check(tcp_syn_recv_valid,
 		"procfs TCP SYN_RECV rows use Linux zero reference counts");
 	{
