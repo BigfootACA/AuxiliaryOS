@@ -1,0 +1,12 @@
+name: test-role-priv-drop-suid
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --priv, drop-suid, /run/role-priv-drop-suid]
+      user: root

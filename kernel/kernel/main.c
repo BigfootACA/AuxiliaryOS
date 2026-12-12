@@ -182,6 +182,13 @@ int kernel_boot_wait_completed(uint64_t timeout_ms){
 }
 static wait_queue core_wait=wait_queue_initiator("core-ready");
 
+#ifdef CONFIG_FULL_SELFTEST
+/* For selftests: set whether core is ready, and say what it was. */
+bool kernel_core_ready_test_set(bool ready){
+	return __atomic_exchange_n(&core_ready,ready,__ATOMIC_ACQ_REL);
+}
+#endif
+
 static int kernel_core_ready(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	if(ipcbus_kcall_role(call)!=AUX_ROLE_MANAGER){

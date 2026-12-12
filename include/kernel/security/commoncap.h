@@ -45,6 +45,19 @@ static inline bool cred_is_full_admin(const task_ptrace_creds *cred, unsigned ca
 		(cred->effective & (1ULL << cap));
 }
 
+/* The same test for a task, for checks that hold the task and not a snapshot. */
+static inline bool task_is_full_admin(const struct task *task, unsigned cap)
+{
+	if (!task)
+		return false;
+	task_ptrace_creds cred = {
+		.uid = task->uid, .euid = task->euid,
+		.effective = task->cap_effective, .role = task->aux_role,
+		.valid = true,
+	};
+	return cred_is_full_admin(&cred, cap);
+}
+
 static inline struct security_cred security_cred_read(const struct task *task)
 {
 	struct security_cred cred = {

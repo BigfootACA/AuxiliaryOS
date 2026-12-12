@@ -16,6 +16,9 @@ extern bool kernel_charger_mode(void);
 extern uint64_t kernel_boot_completed_ms(void);
 /* Sleep until boot completes or timeout expires: 0 when it completed, ETIMEDOUT otherwise. */
 extern int kernel_boot_wait_completed(uint64_t timeout_ms);
+#ifdef CONFIG_FULL_SELFTEST
+extern bool kernel_core_ready_test_set(bool ready);
+#endif
 extern void boot_serial_init(void);
 extern void boot_serial_init_late(void);
 extern void boot_serial_report_probe_failure(struct device*dev,int error);

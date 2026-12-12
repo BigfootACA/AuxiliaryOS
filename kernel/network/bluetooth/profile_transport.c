@@ -11,6 +11,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
+#include<kernel/security/commoncap.h>
 #include<kernel/time/timer.h>
 
 #define BT_PROFILE_RX_CHANNELS 4U
@@ -166,6 +167,7 @@ static bool channel_owner_allowed(const struct bt_profile_channel*c){
 	if(!t||t->euid!=c->owner_uid||t->tgid!=c->owner_tgid)return false;
 	if(c->owner_role==AUX_ROLE_SERVICE&&
 		(t->aux_role!=AUX_ROLE_SERVICE||strcmp(t->aux_role_unit,c->owner_unit)))return false;
+	if(c->owner_role==AUX_ROLE_ADMIN&&!task_is_full_admin(t,NS_CAP_SYS_ADMIN))return false;
 	return true;
 }
 
@@ -336,7 +338,7 @@ static int channel_bind_owner(struct bt_profile_channel*c,ipcbus_kcall*call){
 		task*t=task_current();
 		if(!t||strcmp(t->aux_role_unit,"bluetoothd"))return EACCES;
 		strlcpy(c->owner_unit,t->aux_role_unit,sizeof(c->owner_unit));
-	}
+	}else if(c->owner_role==AUX_ROLE_ADMIN&&!task_is_full_admin(task_current(),NS_CAP_SYS_ADMIN))return EACCES;
 	int r=ipcbus_kcall_watch_bus(call,channel_bus_gone,c,&c->watch);
 	return r;
 }

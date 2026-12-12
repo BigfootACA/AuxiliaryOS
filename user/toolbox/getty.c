@@ -266,7 +266,7 @@ int getty_main(int argc,char**argv){
 	login_argv[1]=name[0]?name:NULL;
 	login_argv[2]=NULL;
 	free(operands);
-	/* The console login is root's: its shell is admin, and so is what it runs. */
+	/* login runs as admin until it has checked the account; it keeps that for root only */
 	(void)aux_exec_role_for_user(getuid());
 	execve(options.login,login_argv,envp);
 	{
@@ -281,6 +281,7 @@ typedef struct passwd_entry{
 	char*password;
 	char*home;
 	char*shell;
+	unsigned uid,gid;
 }passwd_entry;
 
 static bool find_user(char*file,const char*name,passwd_entry*out){
@@ -297,7 +298,7 @@ static bool find_user(char*file,const char*name,passwd_entry*out){
 			*colon=0;field[i]=colon+1;
 		}
 		if(i==7&&!strcmp(field[0],name)){
-			out->name=field[0];out->password=field[1];out->home=field[5];out->shell=field[6];
+			out->name=field[0];out->password=field[1];out->uid=(unsigned)strtoul(field[2],NULL,10);out->gid=(unsigned)strtoul(field[3],NULL,10);out->home=field[5];out->shell=field[6];
 			return true;
 		}
 		line=next;
@@ -377,6 +378,10 @@ int login_main(int argc,char**argv){
 	}
 	if(chdir(user.home)<0)chdir("/");
 	show_motd();
+	/* getty's grant made this process admin for the check above: only root's account keeps it */
+	if(aux_login_session(user.uid,user.gid)<0){
+		perror_msg("login");free(envp);free(file);return 1;
+	}
 	execve(user.shell,shell_argv,envp);
 	{
 		int status=errno==ENOENT?127:126;

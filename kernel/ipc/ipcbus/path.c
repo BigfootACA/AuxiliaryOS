@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"ipcbus-private.h"
+#include<kernel/security/commoncap.h>
 
 static list_queue connections=list_queue_initiator;
 static uint64_t last_generation;

@@ -1,0 +1,12 @@
+name: test-role-console-user
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --login-getty, "2000", /run/role-console-user]
+      user: root

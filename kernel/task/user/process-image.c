@@ -46,7 +46,7 @@ static void exec_role_install(task *t, const exec_image *image)
 {
 	uint8_t role;
 
-	if(t->uid&&t->euid&&t->suid){
+	if(t->uid||t->euid||t->suid){
 		if(t->aux_role==AUX_ROLE_ADMIN)t->aux_role=AUX_ROLE_NONE;
 		if(t->aux_role_pending==AUX_ROLE_ADMIN)t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
@@ -54,6 +54,13 @@ static void exec_role_install(task *t, const exec_image *image)
 			t->aux_role_pending_grants=0;
 		if(t->aux_role_pending!=AUX_ROLE_SERVICE)
 			t->aux_role_grant_accessibility=false;
+	}
+	/* no_new_privs and SECBIT_NOROOT mean root keeps nothing across exec. */
+	if (t->no_new_privs || (t->securebits & SECBIT_NOROOT)) {
+		if (t->aux_role == AUX_ROLE_ADMIN)
+			t->aux_role = AUX_ROLE_NONE;
+		if (t->aux_role_pending == AUX_ROLE_ADMIN)
+			t->aux_role_pending = AUX_ROLE_NONE;
 	}
 	role = t->aux_role_pending;
 	if (role) {
@@ -100,7 +107,7 @@ static void exec_role_install(task *t, const exec_image *image)
 		image->kifs_ino && t->aux_role_image == image->kifs_ino)
 		return;
 	/* A root shell stays admin for what it runs; giving up root ended it above. */
-	if (t->aux_role == AUX_ROLE_ADMIN && (!t->uid || !t->euid || !t->suid))
+	if (t->aux_role == AUX_ROLE_ADMIN && !t->uid && !t->euid && !t->suid)
 		return;
 	t->aux_role = AUX_ROLE_NONE;
 	t->aux_role_instance = 0;

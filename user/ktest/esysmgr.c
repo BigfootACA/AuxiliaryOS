@@ -2665,6 +2665,8 @@ static void test_gate(void){
 	check(!ipcbus_read_property(bus,"/kernel/boot","Timestamp",&res)&&
 		ipcbus_view_int(res.value,&stamp)&&stamp>0,"boot completion has a monotonic timestamp");
 	ipcbus_result_release(bus,&res);
+	/* plain root means no role, whichever shell started this test */
+	check(!prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0),"the gate test runs with no role");
 	check(!ipcbus_call_method(bus,"/kernel/boot","CoreReady",NULL,&res)&&res.status==-EPERM,
 		"core-ready is refused to ordinary root, only init and full root admin may report it");
 	ipcbus_result_release(bus,&res);

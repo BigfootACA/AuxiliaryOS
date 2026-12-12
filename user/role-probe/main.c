@@ -312,7 +312,8 @@ static int ipc_final(const char *out)
 {
 	ipcbus_result reply = {0};
 	int bus = ipcbus_create(), call = -1, status = 0, fd;
-	char report[160];
+	uid_t ruid, euid, suid;
+	char report[224];
 	int n;
 
 	if (bus >= 0) {
@@ -323,11 +324,15 @@ static int ipc_final(const char *out)
 	} else {
 		status = -errno;
 	}
+	if (getresuid(&ruid, &euid, &suid))
+		ruid = euid = suid = (uid_t)-1;
 	fd = open(out, O_WRONLY | O_TRUNC);
 	if (fd < 0)
 		return 1;
-	n = snprintf(report, sizeof(report), "AuxRole:\t%s\nCoreReady:\t%d\nCall:\t%d\n",
-		ipc_role_name(), status, call);
+	n = snprintf(report, sizeof(report),
+		"AuxRole:\t%s\nUid:\t%u\t%u\t%u\nCoreReady:\t%d\nDumpable:\t%d\nCall:\t%d\n",
+		ipc_role_name(), ruid, euid, suid, status,
+		prctl(PR_SET_DUMPABLE, 1UL, 0UL, 0UL, 0UL), call);
 	n = n > 0 && write(fd, report, (size_t)n) == n ? 0 : 1;
 	close(fd);
 	return n;
@@ -380,6 +385,31 @@ static int ipc_start(const char *variant, const char *out)
 	return 1;
 }
 
+/* getty hands its grant to login by making it admin, login then settles the account. */
+static int login_start(const char *stage, unsigned uid, const char *out)
+{
+	char number[16], *next[] = {"role-probe", "--login", number, (char *)out, NULL};
+	char *final[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
+	extern char **environ;
+	int fd;
+
+	snprintf(number, sizeof(number), "%u", uid);
+	if (!strcmp(stage, "getty")) {
+		fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+		if (fd < 0 || fchmod(fd, 0666))
+			return 1;
+		close(fd);
+		if (aux_exec_role_for_user(0) < 0)
+			return 1;
+		execve("/bin/role-probe", next, environ);
+		return 1;
+	}
+	if (aux_login_session(uid, uid) < 0)
+		return 1;
+	execve("/bin/role-probe", final, environ);
+	return 1;
+}
+
 /* A service opens a shell for a user: root gets admin if it holds the grant. */
 static int grant_start(const char *variant, const char *out)
 {
@@ -391,11 +421,58 @@ static int grant_start(const char *variant, const char *out)
 		return 1;
 	close(fd);
 	if (!strcmp(variant, "user") && (setresuid(2000, 2000, 2000) ||
-		aux_exec_role_for_user(2000) < 0))
+		aux_session_setup(2000, 1) < 0))
 		return 1;
-	if (!strcmp(variant, "root") && aux_exec_role_for_user(0) < 0)
+	if (!strcmp(variant, "root") && aux_session_setup(0, 1) < 0)
 		return 1;
 	execve("/bin/role-probe", next, environ);
+	return 1;
+}
+
+/*
+ * Privilege changes before an exec, through the real calls: admin must never
+ * be gained from a setuid-root file, nor outlive root, no_new_privs or NOROOT.
+ */
+static __attribute__((noinline)) int priv_start(const char *variant, const char *out)
+{
+	char *next[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
+	const char *path = "/bin/role-probe";
+	extern char **environ;
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666), in, copy;
+	char block[1024];
+	ssize_t n;
+
+	if (fd < 0 || fchmod(fd, 0666))
+		return 1;
+	close(fd);
+	if (!strcmp(variant, "suid-user") || !strcmp(variant, "drop-suid")) {
+		in = open("/bin/role-probe", O_RDONLY | O_CLOEXEC);
+		copy = open("/tmp/role-probe-suid", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+		if (in < 0 || copy < 0)
+			return 1;
+		while ((n = read(in, block, sizeof(block))) > 0)
+			if (write(copy, block, (size_t)n) != n)
+				return 1;
+		if (n < 0 || fchmod(copy, 04755))
+			return 1;
+		close(in);
+		close(copy);
+		path = "/tmp/role-probe-suid";
+	}
+	if (!strcmp(variant, "suid-user")) {
+		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
+			return 1;
+	} else if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
+		return 1;
+	if (!strcmp(variant, "nnp") && prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+		return 1;
+	if (!strcmp(variant, "noroot") &&
+		prctl(PR_SET_SECUREBITS, SECBIT_NOROOT, 0, 0, 0))
+		return 1;
+	if ((!strcmp(variant, "suid-user") || !strcmp(variant, "drop-exec") ||
+		!strcmp(variant, "drop-suid")) && setresuid(2000, 2000, 2000))
+		return 1;
+	execve(path, next, environ);
 	return 1;
 }
 
@@ -419,6 +496,12 @@ static int role_probe(int argc, char **argv)
 		return ipc_start(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--ipc-final"))
 		return ipc_final(argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--login-getty"))
+		return login_start("getty", (unsigned)atoi(argv[2]), argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--login"))
+		return login_start("login", (unsigned)atoi(argv[2]), argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--priv"))
+		return priv_start(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--grant"))
 		return grant_start(argv[2], argv[3]);
 

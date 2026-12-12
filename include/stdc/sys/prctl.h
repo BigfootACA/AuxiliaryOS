@@ -48,16 +48,57 @@
 #define SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED (1U << 7)
 
 #ifdef USER
+#include<errno.h>
+#include<fcntl.h>
+#include<string.h>
+#include<unistd.h>
 extern int prctl(int option,...);
+
+/* Whether this process holds the admin role now, read from its status. */
+static inline int aux_role_is_admin(void){
+	char text[1024];
+	int fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
+	long n=fd<0?-1:(long)read(fd,text,sizeof(text)-1);
+	if(fd>=0)close(fd);
+	if(n<=0)return 0;
+	text[n]=0;
+	return strstr(text,"AuxRole:\tadmin")!=NULL;
+}
 
 /*
  * The exec role of a shell a service opens for the user it just became:
- * root gets admin when the service holds the admin grant, anyone else, and
- * root without the grant, gets none. 0 or -1 with errno.
+ * root gets admin when the caller holds the admin grant or already is admin,
+ * anyone else, and root without either, gets none. 0 or -1 with errno.
  */
 static inline int aux_exec_role_for_user(unsigned uid){
-	if(!uid&&!prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0))return 0;
+	if(!uid){
+		if(!prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0))return 0;
+		if(aux_role_is_admin())return 0;
+	}
 	return prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0);
+}
+
+/*
+ * A session's role and dumpability, once its ids are set. A pending admin
+ * role refuses PR_SET_DUMPABLE until exec, and the shell may make itself
+ * dumpable then, so that refusal is no failure on the root path.
+ */
+static inline int aux_session_setup(unsigned uid,int exec_follows){
+	int saved;
+	if(aux_exec_role_for_user(uid)<0)return -1;
+	if(prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL)>=0)return 0;
+	saved=errno;
+	return saved==EPERM&&exec_follows&&!uid?0:-1;
+}
+
+/*
+ * What login does for the account it authenticated: only uid 0 keeps or gets
+ * admin, anyone else drops it first and then becomes that account.
+ */
+static inline int aux_login_session(unsigned uid,unsigned gid){
+	if(uid&&prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return -1;
+	if(uid&&(setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0))return -1;
+	return aux_session_setup(uid,1);
 }
 #endif
 

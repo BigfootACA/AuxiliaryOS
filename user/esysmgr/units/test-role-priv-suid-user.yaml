@@ -1,0 +1,12 @@
+name: test-role-priv-suid-user
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --priv, suid-user, /run/role-priv-suid-user]
+      user: root

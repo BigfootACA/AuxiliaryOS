@@ -102,7 +102,7 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 		return 0;
 	}
 	if (role == AUX_ROLE_ADMIN) {
-		if (flags || !t->aux_role_grant_admin || (t->uid && t->euid && t->suid))
+		if (flags || !t->aux_role_grant_admin || t->uid || t->euid || t->suid)
 			return -EPERM;
 		t->aux_role_pending = AUX_ROLE_ADMIN;
 		t->aux_role_instance = 0;
@@ -237,7 +237,7 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 		case PR_GET_DUMPABLE:
 		case PR_SET_DUMPABLE:
 			if(option==PR_SET_DUMPABLE&&a1>1)return -EINVAL;
-			if(option==PR_SET_DUMPABLE&&a1&&t->aux_role!=AUX_ROLE_NONE)return -EPERM;
+			if(option==PR_SET_DUMPABLE&&a1&&t->aux_role!=AUX_ROLE_NONE&&t->aux_role!=AUX_ROLE_ADMIN)return -EPERM;
 			if(!t->mm)return -ESRCH;
 			if(option==PR_SET_DUMPABLE)__atomic_store_n(&t->mm->nondumpable,!a1,__ATOMIC_RELAXED);
 			else r=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);

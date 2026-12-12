@@ -178,7 +178,7 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 		t->aux_role_pending==AUX_ROLE_NONE;
 	if(t->euid!=old_euid||t->egid!=old_egid)t->pdeath_signal=0;
 	if(r)return -r;
-	if(t->uid&&t->euid&&t->suid){
+	if(t->uid||t->euid||t->suid){
 		if(t->aux_role==AUX_ROLE_ADMIN)
 			task_aux_role_install(t,AUX_ROLE_NONE,NULL,0);
 		if(t->aux_role_pending==AUX_ROLE_ADMIN)

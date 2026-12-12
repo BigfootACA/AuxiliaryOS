@@ -128,8 +128,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 		ssh_keys_free(c->keys);explicit_bzero(c->session,sizeof(c->session));
 		explicit_bzero(&c->in,sizeof(c->in));explicit_bzero(&c->out,sizeof(c->out));
 		/* sftp never execs, so it must drop the role now, root or not */
-		if(aux_exec_role_for_user(sftp?1U:(unsigned)c->user.uid)<0||
-			prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL)<0)_exit(126);
+		if(aux_session_setup(sftp?1U:(unsigned)c->user.uid,!sftp)<0)_exit(126);
 		if(clearenv()<0||setenv("PATH","/usr/bin:/bin",1)<0||setenv("HOME",c->user.home,1)<0||
 			setenv("USER",c->user.name,1)<0||setenv("LOGNAME",c->user.name,1)<0||
 			setenv("SHELL",c->user.shell,1)<0||setenv("TERM",h->term[0]?h->term:"xterm",1)<0)_exit(126);

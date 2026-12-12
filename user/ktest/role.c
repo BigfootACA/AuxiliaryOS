@@ -47,6 +47,7 @@ enum aux_role {
 #endif
 
 void ktest_check(bool ok, const char *what);
+void ktest_skip(const char *what);
 #define check ktest_check
 
 struct clone_args {
@@ -325,6 +326,8 @@ out:
 }
 
 /* The status CoreReady gave a probe of this variant, or INT_MIN without a report. */
+static char ipc_last_text[256];
+
 static int ipc_probe_status(const char *variant, bool *unsupported)
 {
 	char unit[64], output[64], text[256];
@@ -339,6 +342,7 @@ static int ipc_probe_status(const char *variant, bool *unsupported)
 		*unsupported = true;
 		return INT_MIN;
 	}
+	strlcpy(ipc_last_text, text, sizeof(ipc_last_text));
 	at = strstr(text, "CoreReady:\t");
 	return at ? atoi(at + 11) : INT_MIN;
 }
@@ -350,6 +354,8 @@ static void test_role_ipc(void)
 
 	status = ipc_probe_status("admin", &unsupported);
 	check(status == 0, "a root admin shell may report core ready again");
+	check(strstr(ipc_last_text, "Dumpable:\t0") != NULL,
+		"an admin process may make itself dumpable");
 	status = ipc_probe_status("fork", &unsupported);
 	check(status == 0, "a root admin shell keeps admin through fork and exec");
 	status = ipc_probe_status("none", &unsupported);
@@ -357,26 +363,58 @@ static void test_role_ipc(void)
 	status = ipc_probe_status("ruid", &unsupported);
 	check(status == -EPERM, "admin whose real uid is not root is refused");
 	status = ipc_probe_status("euid", &unsupported);
-	check(status == -EPERM, "admin whose effective uid is not root is refused");
+	bool euid_denied = status == -EPERM || status == -EACCES;
+	bool euid_role_cleared = strstr(ipc_last_text, "AuxRole:\tnone") != NULL &&
+		strstr(ipc_last_text, "Uid:\t0\t2000\t2000") != NULL;
+	check(euid_denied && euid_role_cleared,
+		"admin with a non-root effective uid is refused with the role cleared");
 	status = ipc_probe_status("nocap", &unsupported);
 	check(status == -EPERM, "admin with CAP_SYS_ADMIN dropped is refused");
 	status = ipc_probe_status("userns", &unsupported);
-	check(unsupported || status == -EPERM, "root in a user namespace is refused");
+	if (unsupported)
+		ktest_skip("root in a user namespace is refused: user namespaces are disabled");
+	else
+		check(status == -EPERM, "root in a user namespace is refused");
+}
+
+static bool priv_probe_none(const char *variant)
+{
+	char unit[64], output[64], text[256];
+
+	snprintf(unit, sizeof(unit), "test-role-priv-%s", variant);
+	snprintf(output, sizeof(output), "/run/role-priv-%s", variant);
+	return service_report(unit, output, "AuxRole:", text, sizeof(text)) &&
+		strstr(text, "AuxRole:\tnone");
 }
 
 static void test_role_grants(void)
 {
 	char text[256];
 
+	check(priv_probe_none("suid-user"),
+		"a setuid-root exec never makes a non-admin task admin");
+	check(priv_probe_none("drop-exec"),
+		"admin does not return at exec after root is given up");
+	check(priv_probe_none("drop-suid"),
+		"admin does not return at a setuid-root exec after root is given up");
+	check(priv_probe_none("nnp"), "no_new_privs ends admin at exec");
+	check(priv_probe_none("noroot"), "SECBIT_NOROOT ends admin at exec");
+
 	check(service_report("test-role-grant-root", "/run/role-grant-root",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
-		"a service with the grant opens a root shell as admin");
+		"a service with the grant opens a root shell as admin (ssh root session path)");
+	check(service_report("test-role-console-root", "/run/role-console-root",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
+		"console login of the root account yields an admin shell");
+	check(service_report("test-role-console-user", "/run/role-console-user",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
+		"console login of a non-root account yields an ordinary shell");
 	check(service_report("test-role-grant-nogrant", "/run/role-grant-nogrant",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
 		"a service without the grant opens a root shell with no role");
 	check(service_report("test-role-grant-user", "/run/role-grant-user",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
-		"a service opens a non-root user's shell with no role");
+		"a service opens a non-root user's shell with no role (ssh non-root session path)");
 }
 
 static void test_role_unit_paths(void)

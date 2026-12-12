@@ -1,0 +1,12 @@
+name: test-role-priv-nnp
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --priv, nnp, /run/role-priv-nnp]
+      user: root
