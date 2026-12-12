@@ -4745,20 +4745,38 @@ static void loop_linux_ioctl_tests(file*backing){
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
 		"LOOP_GET_STATUS64 reports the configured backing");
-	if(file_get_path(backing,backing_path,sizeof(backing_path))){
-		sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
-		if(sysfs_value[strlen(sysfs_value)-1]=='\n')sysfs_value[strlen(sysfs_value)-1]=0;
-		check(!strcmp(sysfs_value,backing_path),"sysfs backing_file reports the real path");
+	{
+		static const char*const attrs[]={"offset","sizelimit","autoclear","partscan","dio"};
+		static char attr_path[FILE_PATH_MAX],expected[64];
+		uint64_t values[]={status.lo_offset,status.lo_sizelimit,
+			!!(status.lo_flags&LO_FLAGS_AUTOCLEAR),!!(status.lo_flags&LO_FLAGS_PARTSCAN),
+			!!(status.lo_flags&LO_FLAGS_DIRECT_IO)};
+		for(unsigned i=0;i<ARRAY_SIZE(attrs);i++){
+			snprintf(attr_path,sizeof(attr_path),"/sys/block/loop%d/loop/%s",number,attrs[i]);
+			sysfs_text(attr_path,sysfs_value,sizeof(sysfs_value));
+			if(strlen(sysfs_value)&&sysfs_value[strlen(sysfs_value)-1]=='\n')
+				sysfs_value[strlen(sysfs_value)-1]=0;
+			snprintf(expected,sizeof(expected),"%llu",(unsigned long long)values[i]);
+			check(!strcmp(sysfs_value,expected),"loop sysfs value matches LOOP_GET_STATUS64");
+		}
 	}
+	check(file_get_path(backing,backing_path,sizeof(backing_path)),
+		"resolve the backing path for sysfs checks");
+	if(!file_get_path(backing,backing_path,sizeof(backing_path)))goto out;
+	sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
+	if(strlen(sysfs_value)&&sysfs_value[strlen(sysfs_value)-1]=='\n')
+		sysfs_value[strlen(sysfs_value)-1]=0;
+	check(!strcmp(sysfs_value,backing_path),"sysfs backing_file reports the real path");
 	status.lo_file_name[0]='x';
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
 		"LOOP_SET_STATUS64 updates the backing name");
-	if(file_get_path(backing,backing_path,sizeof(backing_path))){
-		sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
-		if(sysfs_value[strlen(sysfs_value)-1]=='\n')sysfs_value[strlen(sysfs_value)-1]=0;
-		check(!strcmp(sysfs_value,backing_path),"custom name keeps real sysfs backing path");
-	}
+	check(file_get_path(backing,backing_path,sizeof(backing_path)),
+		"resolve the backing path after setting a custom name");
+	sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
+	if(strlen(sysfs_value)&&sysfs_value[strlen(sysfs_value)-1]=='\n')
+		sysfs_value[strlen(sysfs_value)-1]=0;
+	check(!strcmp(sysfs_value,backing_path),"custom name keeps real sysfs backing path");
 	memzero(&status,sizeof(status));
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
@@ -5010,6 +5028,7 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 		complete(&race.release_open),release_open_sent=true;
 		check(!wait_for_completion_timeout(&race.opened,1000),
 			"the opener completes its atomic reservation");
+		complete(&race.release_detach),release_detach_sent=true;
 		check(!task_join(detach,&code)&&!code&&race.detach_result==ENODEV,
 			"detach waits for the opener's atomic reservation");
 		detach_started=false;
