@@ -277,6 +277,8 @@ static void unusable_refused_ranges(void){
 		if(item.size>=PAGE_SIZE&&!(item.base%PAGE_SIZE))mmio=item.base;
 	for(size_t i=0;!memory&&mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)
 		if(item.size>=PAGE_SIZE&&!(item.base%PAGE_SIZE))memory=item.base;
+	for(size_t i=0;!memory&&mm_get_phy_map_item(&item,MEM_HEAP,i);i++)
+		if(item.size>=PAGE_SIZE&&!(item.base%PAGE_SIZE))memory=item.base;
 	check(!mm_range_marked(mmio,PAGE_SIZE),"no handover: a page is not marked without a bitmap");
 	mm_unusable_test_refuse(true);
 	bool any=mm_range_marked(mmio,PAGE_SIZE)&&mm_range_marked(0,PAGE_SIZE),none=!mm_range_marked(mmio,0);
