@@ -19,6 +19,7 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/kiosk-guard.h>
+#include<kernel/video/seat.h>
 #include<aux/permissions.h>
 
 #define INPUT_BUS_PATH "/kernel/input"
@@ -27,8 +28,16 @@
 #define INPUT_INJECT_EVENTS_MAX 64U
 #define INPUT_INJECT_RATE 256U
 #define INPUT_INJECT_BURST 512U
+/* Virtual touch devices alive at once, one per injecting session. */
+#define INPUT_VIRTUAL_MAX 4U
 
 struct input_object;
+
+/* A touch device an injector owns; it goes away with the session that made it. */
+struct input_virtual{
+	work_struct work;
+	input_dev*dev;
+};
 
 struct input_session{
 	struct input_object*object;
@@ -63,6 +72,11 @@ struct input_session{
 	clockid_t clock;
 	uint64_t*masks[EV_CNT];
 	uint64_t injected_keys[INPUT_BITMAP_WORDS(KEY_MAX)];
+	/* Set when this session made, and so may drive, a virtual touch device. */
+	struct input_virtual*virtual;
+	/* MT slots this session holds down, and the slot its frames address. */
+	uint32_t injected_slots;
+	unsigned injected_slot;
 	uint32_t types;
 	uint64_t rate_tokens;
 	uint64_t rate_last_ms;
@@ -99,6 +113,7 @@ struct input_object{
 	ipcbus_kchannel*changed;
 	ipcbus_kmethod*snapshot;
 	ipcbus_kmethod*open;
+	ipcbus_kmethod*create_virtual;
 	work_struct changed_work;
 	work_struct release_work;
 	char path[64];
@@ -125,6 +140,7 @@ static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
 static mutex input_root_lock=mutex_initiator("input-ipcbus-root");
 static struct input_object*input_objects;
 static workqueue*input_event_wq,*input_destroy_wq;
+static unsigned input_virtual_count;
 static ipcbus_collection input_root;
 static uint64_t next_session=1,next_object=1;
 static bool input_root_ready;
@@ -200,14 +216,72 @@ static void input_session_track_key(struct input_session*session,unsigned code,
 	mutex_unlock(&session->key_lock);
 }
 
+/* The one place that decides which absolute axes a session may inject. */
+static bool input_inject_abs_allowed(unsigned code){
+	switch(code){
+		case ABS_X:case ABS_Y:
+		case ABS_MT_SLOT:case ABS_MT_TRACKING_ID:
+		case ABS_MT_POSITION_X:case ABS_MT_POSITION_Y:
+		case ABS_MT_TOUCH_MAJOR:case ABS_MT_PRESSURE:
+			return true;
+		default:return false;
+	}
+}
+
+/*
+ * Validates one injected event against what the device itself advertises.
+ * Keys and sync keep their existing handling. The touch axes are for the
+ * session that owns a virtual touch device and for no other: there they are
+ * limited to the axes the device advertises and to its own range, which is
+ * refused, never clamped. Every other type is refused.
+ */
+static int input_inject_validate(input_dev*dev,bool touch,unsigned type,
+	unsigned code,int value){
+	input_absinfo info;
+	uintn_t flags;
+	switch(type){
+		case EV_KEY:case EV_SYN:return 0;
+		case EV_ABS:break;
+		default:return EINVAL;
+	}
+	if(!touch||!input_inject_abs_allowed(code)||
+	   !input_test_capability(dev,EV_ABS,code))return EINVAL;
+	flags=spinlock_lock_irqsave(&dev->event_lock);
+	info=dev->absinfo[code];
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
+	return value<info.minimum||value>info.maximum?EINVAL:0;
+}
+
+/* Follows the slot a frame addresses so a dying session can lift its touches. */
+static void input_session_track_touch(struct input_session*session,unsigned code,
+	int value){
+	if(code!=ABS_MT_SLOT&&code!=ABS_MT_TRACKING_ID)return;
+	mutex_lock_uninterruptible(&session->key_lock);
+	if(code==ABS_MT_SLOT)session->injected_slot=(unsigned)value;
+	else if(session->injected_slot<INPUT_MT_MAX_SLOTS){
+		if(value>=0)session->injected_slots|=BIT(session->injected_slot);
+		else session->injected_slots&=~BIT(session->injected_slot);
+	}
+	mutex_unlock(&session->key_lock);
+}
+
 static void input_session_release_keys(struct input_session*session,input_dev*dev){
 	uint64_t keys[INPUT_BITMAP_WORDS(KEY_MAX)];
+	uint32_t slots;
 	bool any=false;
 	if(!dev||!session->handler.registered)return;
 	mutex_lock_uninterruptible(&session->key_lock);
 	memcpy(keys,session->injected_keys,sizeof(keys));
 	memset(session->injected_keys,0,sizeof(session->injected_keys));
+	slots=session->injected_slots;
+	session->injected_slots=0;
 	mutex_unlock(&session->key_lock);
+	for(unsigned slot=0;slot<INPUT_MT_MAX_SLOTS;slot++)
+		if(slots&BIT(slot)){
+			input_inject_event(dev,&session->handler,EV_ABS,ABS_MT_SLOT,(int)slot);
+			input_inject_event(dev,&session->handler,EV_ABS,ABS_MT_TRACKING_ID,-1);
+			any=true;
+		}
 	for(unsigned code=0;code<=KEY_MAX;code++)
 		if(keys[code/64U]&BIT(code%64U)){
 			input_inject_event(dev,&session->handler,EV_KEY,code,0);
@@ -289,7 +363,7 @@ static int input_object_capabilities_read(ipcbus_writer*w,
 		"Switches","Leds","Properties","Sounds","Repeat","Keymap",
 		"Multitouch","Effects","Generation","Capabilities",
 	};
-	static const char*const methods[]={"Snapshot","Open"};
+	static const char*const methods[]={"Snapshot","Open","CreateVirtual"};
 	static const char*const channels[]={"Changed"};
 	(void)read;(void)priv;
 	write_capabilities(w,properties,ARRAY_SIZE(properties),NULL,0,methods,
@@ -989,34 +1063,46 @@ out:
 	return r?-r:0;
 }
 
+static int input_inject_parse(ipcbus_view event,int64_t*type,int64_t*code,
+	int64_t*value){
+	if(!event.at||ipcbus_view_type(event)!=IPCBUS_TYPE_MAP||
+	   input_arg_int(event,"type",0,EV_MAX,type)||
+	   input_arg_int(event,"code",0,UINT16_MAX,code)||
+	   input_arg_int(event,"value",INT32_MIN,INT32_MAX,value))return EINVAL;
+	return 0;
+}
+
 static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	struct input_session*session=priv;
 	input_dev*dev;
 	ipcbus_view events=ipcbus_view_get(ipcbus_kcall_request(call),"events");
 	size_t count=ipcbus_view_count(events);
+	bool touch=false;
+	int64_t type=0,code=0,value=0;
 	int r;
 	if(!input_inject_authorized(call))return -EACCES;
 	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
 	if(count>INPUT_INJECT_EVENTS_MAX){r=E2BIG;goto out;}
+	/* The whole batch is checked first, so a bad event applies nothing. */
+	for(size_t i=0;i<count;i++){
+		if((r=input_inject_parse(ipcbus_view_at(events,i),&type,&code,&value))||
+		   (r=input_inject_validate(dev,session->virtual!=NULL,(unsigned)type,
+		   (unsigned)code,(int)value)))goto out;
+		if(type==EV_ABS)touch=true;
+	}
+	/* A touch frame is whole: it ends where a reader may commit it. */
+	if(touch&&(type!=EV_SYN||code!=SYN_REPORT)){r=EINVAL;goto out;}
+	/* Nothing is dropped silently: another session's grab refuses it. */
+	if(dev->grab&&dev->grab!=&session->handler){r=EBUSY;goto out;}
 	if((r=input_session_rate_take(session,count)))goto out;
 	for(size_t i=0;i<count;i++){
-		ipcbus_view event=ipcbus_view_at(events,i);
-		int64_t type,code,value;
-		if(!event.at||ipcbus_view_type(event)!=IPCBUS_TYPE_MAP||
-		   input_arg_int(event,"type",0,EV_MAX,&type)||
-		   input_arg_int(event,"code",0,UINT16_MAX,&code)||
-		   input_arg_int(event,"value",INT32_MIN,INT32_MAX,&value)){
-			r=EINVAL;
-			break;
-		}
-		if (type != EV_KEY && type != EV_SYN) {
-			r = EINVAL;
-			break;
-		}
+		(void)input_inject_parse(ipcbus_view_at(events,i),&type,&code,&value);
 		if((r=input_inject_event_owned(dev,&session->handler,session,
 			(unsigned)type,(unsigned)code,(int)value)))break;
-		if(type==EV_KEY&&(value==0||value==1)&&
+		if(type==EV_ABS)
+			input_session_track_touch(session,(unsigned)code,(int)value);
+		else if(type==EV_KEY&&(value==0||value==1)&&
 		   input_test_capability(dev,EV_KEY,(unsigned)code))
 			input_session_track_key(session,(unsigned)code,(int)value);
 	}
@@ -1057,6 +1143,9 @@ static int input_session_axis_call(ipcbus_kcall*call,void*priv){
 	   (r=input_arg_int(request,"resolution",0,INT32_MAX,&resolution)))
 		goto out;
 	if(minimum>=maximum){r=EINVAL;goto out;}
+	/* No new axis, and the ranges of a virtual device stay as they were made. */
+	if(session->virtual){r=EPERM;goto out;}
+	if(!input_test_capability(dev,EV_ABS,(unsigned)code)){r=EINVAL;goto out;}
 	r=input_set_abs_params(dev,(unsigned)code,(int)minimum,
 		(int)maximum,(int)fuzz,(int)flat,(int)resolution);
 	if(!r)input_inject_event(dev,&session->handler,EV_ABS,
@@ -1387,6 +1476,22 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+static void input_virtual_release_work(work_struct*work){
+	struct input_virtual*virtual=container_of_work(work,struct input_virtual,
+		work);
+	(void)input_unregister_device(virtual->dev);
+	free(virtual->dev);
+	free(virtual);
+	__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
+}
+
+/* Unregisters and frees a virtual device from the destroy queue. */
+static void input_virtual_release(struct input_virtual*virtual){
+	INIT_WORK(&virtual->work,input_virtual_release_work);
+	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,&virtual->work))
+		log_error("cannot queue virtual input device release");
+}
+
 static void input_session_destroy(struct input_session*session){
 	ipcbus_kwatch_cancel(session->watch);
 	session->watch=NULL;
@@ -1408,6 +1513,9 @@ static void input_session_destroy(struct input_session*session){
 		(void)input_unregister_handler(&session->handler);
 	if(dev)input_ff_flush(dev,session);
 	if(dev)input_device_put(dev);
+	/* The contacts are lifted above; now the device itself goes. */
+	if(session->virtual)input_virtual_release(session->virtual);
+	session->virtual=NULL;
 	ipcbus_kmethod_destroy(session->revoke);session->revoke=NULL;
 	ipcbus_kmethod_destroy(session->play_effect);session->play_effect=NULL;
 	ipcbus_kmethod_destroy(session->erase_effect);session->erase_effect=NULL;
@@ -1482,7 +1590,8 @@ static int input_session_methods_create(struct input_session*session){
 		input_session_revoke_call,session,&session->revoke);
 }
 
-static int input_session_create(struct input_object*object,ipcbus_kcall*call){
+static int input_session_create(struct input_object*object,ipcbus_kcall*call,
+	struct input_virtual**virtual){
 	struct input_session*session=NULL;
 	input_stream_state initial;
 	ipcbus_writer w;
@@ -1491,6 +1600,8 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	uint64_t instance,bus=ipcbus_kcall_bus(call);
 	int r;
 	if(!(session=zalloc(sizeof(*session))))return -ENOMEM;
+	/* From here the session owns the virtual device and releases it. */
+	if(virtual){session->virtual=*virtual;*virtual=NULL;}
 	INIT_WORK(&session->wake_work,input_session_event_work);
 	mutex_init(&session->stream_lock,"input-session");
 	mutex_init(&session->operation_lock,"input-session-operation");
@@ -1560,6 +1671,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,session->path);
 	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,session->instance);
+	ipcbus_write_key(&w,"device");ipcbus_write_string(&w,object->path);
 	ipcbus_write_map_end(&w);
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kcall_reply(call,data,length);
@@ -1574,12 +1686,122 @@ fail:
 	return -r;
 }
 
+/* The axes and keys a virtual touch device takes over from the real one. */
+static const uint16_t input_virtual_axes[]={
+	ABS_X,ABS_Y,ABS_MT_POSITION_X,ABS_MT_POSITION_Y,ABS_MT_TOUCH_MAJOR,
+	ABS_MT_PRESSURE,
+};
+
+static int input_virtual_build(input_dev*vdev,input_dev*source){
+	input_absinfo info[ARRAY_SIZE(input_virtual_axes)];
+	input_absinfo tracking={0};
+	bool present[ARRAY_SIZE(input_virtual_axes)];
+	unsigned slots;
+	uintn_t flags;
+	int r;
+	if(!input_test_capability(source,EV_ABS,ABS_MT_POSITION_X)&&
+	   !input_test_capability(source,EV_ABS,ABS_X))return EINVAL;
+	flags=spinlock_lock_irqsave(&source->event_lock);
+	slots=source->mt_slot_count;
+	tracking=source->absinfo[ABS_MT_TRACKING_ID];
+	for(size_t i=0;i<ARRAY_SIZE(input_virtual_axes);i++){
+		present[i]=input_test_capability(source,EV_ABS,input_virtual_axes[i]);
+		if(present[i])info[i]=source->absinfo[input_virtual_axes[i]];
+	}
+	spinlock_unlock_irqrestore(&source->event_lock,flags);
+	vdev->name="emulated-input virtual touchscreen";
+	vdev->phys="emulated-input/touch";
+	vdev->kind=INPUT_DEVICE_TOUCHSCREEN;
+	vdev->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=0x7001,
+		.version=1};
+	vdev->virtual_touch=true;
+	if(slots&&(r=input_mt_init_slots(vdev,slots,INPUT_MT_DIRECT)))return r;
+	if(!slots)vdev->properties|=INPUT_PROP_DIRECT;
+	/* The very ranges of the real device, so a position lands where it would. */
+	for(size_t i=0;i<ARRAY_SIZE(input_virtual_axes);i++)
+		if(present[i]&&(r=input_set_abs_params(vdev,input_virtual_axes[i],
+		   info[i].minimum,info[i].maximum,0,0,info[i].resolution)))return r;
+	if(slots&&tracking.minimum<tracking.maximum&&
+	   (r=input_set_abs_params(vdev,ABS_MT_TRACKING_ID,tracking.minimum,
+	   tracking.maximum,0,0,0)))return r;
+	if(input_test_capability(source,EV_KEY,BTN_TOUCH)&&
+	   (r=input_set_capability(vdev,EV_KEY,BTN_TOUCH)))return r;
+	if(input_test_capability(source,EV_KEY,BTN_TOOL_FINGER)&&
+	   (r=input_set_capability(vdev,EV_KEY,BTN_TOOL_FINGER)))return r;
+	return 0;
+}
+
+static struct input_object*input_object_for_device(input_dev*dev){
+	struct input_object*found=NULL;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(struct input_object*object=input_objects;object;object=object->next)
+		if(!object->removed&&input_endpoint_is_device(object->endpoint,dev)){
+			found=object;
+			break;
+		}
+	mutex_unlock(&input_objects_lock);
+	return found;
+}
+
+/*
+ * Makes a touch device of the injector's own, with the axes and ranges of
+ * this one, and opens the session that drives it. Injected touches then
+ * never share slots or tracking ids with the real driver, as with uinput.
+ * The device goes when the session does.
+ */
+static int input_object_create_virtual_call(ipcbus_kcall*call,void*priv){
+	struct input_object*object=priv;
+	struct input_virtual*virtual=NULL;
+	struct input_object*created;
+	input_dev*source,*vdev=NULL;
+	unsigned output=WINDOW_INPUT_NO_OUTPUT;
+	int r;
+	if(kiosk_guard_input_check(false))return -EPERM;
+	if(!input_inject_authorized(call))return -EACCES;
+	if(!(source=input_endpoint_device(object->endpoint)))return -ENODEV;
+	if(source->virtual_touch){r=EPERM;goto out;}
+	if(__atomic_add_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL)>
+	   INPUT_VIRTUAL_MAX){
+		__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
+		r=EBUSY;
+		goto out;
+	}
+	virtual=zalloc(sizeof(*virtual));
+	vdev=zalloc(sizeof(*vdev));
+	if(!virtual||!vdev){
+		r=ENOMEM;
+		goto fail;
+	}
+	virtual->dev=vdev;
+	if((r=input_virtual_build(vdev,source)))goto fail;
+	if(window_input_bound_output(source,&output))output=WINDOW_INPUT_NO_OUTPUT;
+	if((r=input_register_device(vdev)))goto fail;
+	if(output!=WINDOW_INPUT_NO_OUTPUT)
+		(void)window_input_bind_output(vdev,output);
+	if(!(created=input_object_for_device(vdev))){
+		r=ENODEV;
+		goto fail_registered;
+	}
+	r=-input_session_create(created,call,&virtual);
+	/* Once the session has the device, it alone releases it, even on failure. */
+	if(!virtual)goto out;
+fail_registered:
+	(void)input_unregister_device(vdev);
+fail:
+	free(vdev);
+	free(virtual);
+	__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
+out:
+	input_device_put(source);
+	return -r;
+}
+
 static int input_object_open_call(ipcbus_kcall*call,void*priv){
 	struct input_object*object=priv;
 	int r;
 	if(kiosk_guard_input_check(false))return -EPERM;
 	if(!input_inject_authorized(call))return -EACCES;
-	if((r=input_session_create(object,call)))return r;
+	if((r=input_session_create(object,call,NULL)))return r;
 	return 0;
 }
 
@@ -1630,6 +1852,7 @@ static void input_object_release_work(work_struct*work){
 static void input_object_destroy(struct input_object*object){
 	bool deferred=object->handler.registered;
 	(void)cancel_work_sync(&object->changed_work);
+	ipcbus_kmethod_destroy(object->create_virtual);object->create_virtual=NULL;
 	ipcbus_kmethod_destroy(object->open);object->open=NULL;
 	ipcbus_kmethod_destroy(object->snapshot);object->snapshot=NULL;
 	ipcbus_kchannel_destroy(object->changed);object->changed=NULL;
@@ -1711,6 +1934,8 @@ static int input_object_create(const input_record*record){
 		input_object_snapshot_call,object,&object->snapshot);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"Open",0,AUX_INPUT_GID,0610,
 		input_object_open_call,object,&object->open);
+	if(!r)r=ipcbus_kmethod_create_mode(object->path,"CreateVirtual",0,0600,
+		input_object_create_virtual_call,object,&object->create_virtual);
 	if(r)goto fail;
 	object->handler=(input_handler){
 		.match=input_object_match,

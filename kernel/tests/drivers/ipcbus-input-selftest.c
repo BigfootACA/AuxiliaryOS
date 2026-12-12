@@ -389,6 +389,31 @@ static int inject(ipcbus_kconn*conn,const char*path,int type,int code,
 	return r;
 }
 
+struct touch_event{int type,code,value;};
+
+static int inject_many(ipcbus_kconn*conn,const char*path,
+	const struct touch_event*events,size_t count){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"events");ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<count;i++){
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"type");ipcbus_write_int(&w,events[i].type);
+		ipcbus_write_key(&w,"code");ipcbus_write_int(&w,events[i].code);
+		ipcbus_write_key(&w,"value");ipcbus_write_int(&w,events[i].value);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!(r=finish(&w,&data,&length)))
+		r=call(conn,path,"Inject",data,length,&length);
+	return r;
+}
+
 static int resync(ipcbus_kconn*conn,const char*path){
 	ipcbus_writer w;
 	const void*data;
@@ -1103,10 +1128,343 @@ static void inject_authority_tests(void){
 	role_creds_leave(&saved);
 }
 
+static bool test_bit_key(const input_dev*dev,unsigned code){
+	return !!(dev->keystate[code/64U]&BIT(code%64U));
+}
+
+#define TOUCH_W 1080
+#define TOUCH_H 2400
+#define MT_VALUE(dev,slot,code) ((dev)->mt_values[slot][(code)-INPUT_MT_VALUE_MIN])
+
+static bool next_event_is(ipcbus_kconn*conn,int type,int code,int value,
+	bool synthetic){
+	input_event_row event;
+	return !recv_event(conn,&event)&&event.type==type&&event.code==code&&
+		event.value==value&&event.synthetic==synthetic;
+}
+
+/* A stand-in for the window manager: a handler fed by the core's dispatch. */
+struct touch_tap{
+	input_dev*dev;
+	unsigned count;
+	input_event_data events[16];
+};
+
+static bool touch_tap_match(input_dev*dev,void*data){
+	struct touch_tap*tap=data;
+	return dev==tap->dev;
+}
+
+static void touch_tap_event(input_dev*dev,const input_event_data*event,void*data){
+	struct touch_tap*tap=data;
+	(void)dev;
+	if(tap->count<ARRAY_SIZE(tap->events))tap->events[tap->count++]=*event;
+}
+
+#define VIRTUAL_NAME "emulated-input virtual touchscreen"
+
+/* CreateVirtual on a touchscreen: the owner's session and the new device. */
+static int create_virtual(ipcbus_kconn*conn,const char*path,char*session,
+	size_t session_size,char*device,size_t device_size){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
+	if((r=finish(&w,&data,&length)))return r;
+	if((r=call(conn,path,"CreateVirtual",data,length,&length)))return r;
+	ipcbus_view root=ipcbus_view_root(reply,reply_len,NULL);
+	const char*created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+	const char*named=ipcbus_view_string(ipcbus_view_get(root,"device"),NULL);
+	if(!created||!named||strlen(created)>=session_size||
+	   strlen(named)>=device_size)return EBADMSG;
+	strcpy(session,created);
+	strcpy(device,named);
+	return 0;
+}
+
+static void touch_tests(void){
+	ipcbus_kconn*owner_conn=NULL,*reader_conn=NULL,*other_conn=NULL;
+	ipcbus_kconn*creator_conn=NULL;
+	ipcbus_ksub*subscription=NULL;
+	input_dev*source=zalloc(sizeof(*source)),*virtual=NULL;
+	struct touch_tap tap={0};
+	input_handler consumer={
+		.match=touch_tap_match,.event_data=touch_tap_event,.data=&tap,
+	};
+	bool consumer_registered=false;
+	char path[64]={0},owner[64]={0},device[64]={0},reader[64]={0};
+	char source_session[64]={0};
+	unsigned seen;
+	int r;
+	if(!source){check(false,"allocate synthetic touchscreen");return;}
+	source->name="ipcbus-touch-test";
+	source->phys="ipcbus-touch-test/0";
+	source->kind=INPUT_DEVICE_TOUCHSCREEN;
+	source->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=2};
+	if(input_set_capability(source,EV_KEY,BTN_TOUCH)||
+	   input_set_abs_params(source,ABS_MT_POSITION_X,0,TOUCH_W-1,0,0,0)||
+	   input_set_abs_params(source,ABS_MT_POSITION_Y,0,TOUCH_H-1,0,0,0)||
+	   input_set_abs_params(source,ABS_MT_PRESSURE,0,255,0,0,0)||
+	   input_set_abs_params(source,ABS_Z,0,10,0,0,0)||
+	   input_mt_init_slots(source,2,INPUT_MT_DIRECT)){
+		check(false,"configure synthetic touchscreen");
+		goto out;
+	}
+	if(!check(!input_register_device(source),"register the synthetic touchscreen"))
+		goto out;
+	if((r=find_object(source,path,sizeof(path)))){
+		check(false,"publish the synthetic touchscreen object");
+		goto out;
+	}
+	check(!list_mode(path,"CreateVirtual",IPCBUS_OBJ_METHOD,&seen)&&
+		seen==0600,"CreateVirtual is as restricted as Open");
+	if(!check(!ipcbus_kconn_create(0,&owner_conn)&&
+	   !ipcbus_kconn_create(0,&reader_conn)&&!ipcbus_kconn_create(0,&other_conn),
+	   "create touch test buses"))goto out;
+	if(!check(!open_session(other_conn,path,source_session,sizeof(source_session)),
+	   "open a session on the real touchscreen"))goto out;
+	{
+		const struct touch_event down[]={
+			{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,7},
+			{EV_ABS,ABS_MT_POSITION_X,540},{EV_ABS,ABS_MT_POSITION_Y,1200},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		check(inject_many(other_conn,source_session,down,5)==EINVAL,
+			"touch axes cannot be injected into the real touchscreen");
+	}
+	if(!check(!create_virtual(owner_conn,path,owner,sizeof(owner),device,
+	   sizeof(device)),"CreateVirtual makes a device and its session"))goto out;
+	virtual=input_find_device(VIRTUAL_NAME);
+	if(!check(virtual&&virtual!=source&&virtual->virtual_touch&&
+	   virtual->kind==INPUT_DEVICE_TOUCHSCREEN,"the virtual touchscreen exists"))
+		goto out;
+	check(virtual->absinfo[ABS_MT_POSITION_X].maximum==TOUCH_W-1&&
+		virtual->absinfo[ABS_MT_POSITION_X].minimum==0&&
+		virtual->absinfo[ABS_MT_POSITION_Y].maximum==TOUCH_H-1&&
+		virtual->absinfo[ABS_MT_PRESSURE].maximum==255&&
+		virtual->mt_slot_count==2&&
+		input_test_capability(virtual,EV_KEY,BTN_TOUCH)&&
+		!input_test_capability(virtual,EV_ABS,ABS_Z)&&
+		!input_test_capability(virtual,EV_ABS,ABS_X),
+		"the virtual touchscreen has the real one's ranges and no more axes");
+	tap.dev=virtual;
+	consumer_registered=check(!input_register_handler(&consumer),
+		"register a window-manager style handler on the virtual touchscreen");
+	if(!check(!open_session(reader_conn,device,reader,sizeof(reader)),
+	   "open a reader session on the virtual touchscreen")||
+	   !check(!ipcbus_kconn_subscribe(reader_conn,reader,"Events",1,
+	   &subscription),"subscribe to virtual touch events"))goto out;
+	drain(reader_conn);
+	/* A real finger is mid-frame on the real device while the injector acts. */
+	input_mt_slot(source,0);
+	input_mt_report_slot_state(source,MT_TOOL_FINGER,true);
+	input_report_abs(source,ABS_MT_POSITION_X,5);
+	input_report_abs(source,ABS_MT_POSITION_Y,6);
+	{
+		const struct touch_event down[]={
+			{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,7},
+			{EV_ABS,ABS_MT_POSITION_X,540},{EV_ABS,ABS_MT_POSITION_Y,1200},
+			{EV_ABS,ABS_MT_PRESSURE,100},{EV_KEY,BTN_TOUCH,1},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		bool accepted=check(!inject_many(owner_conn,owner,down,7),
+			"a touch-down frame is accepted by the owner of a virtual touchscreen");
+		check(accepted&&next_event_is(reader_conn,EV_ABS,ABS_MT_SLOT,0,true)&&
+			next_event_is(reader_conn,EV_ABS,ABS_MT_TRACKING_ID,7,true)&&
+			next_event_is(reader_conn,EV_ABS,ABS_MT_POSITION_X,540,true)&&
+			next_event_is(reader_conn,EV_ABS,ABS_MT_POSITION_Y,1200,true),
+			"injected touch events reach readers marked synthetic");
+		drain(reader_conn);
+		check(tap.count==7&&tap.events[2].value==540&&tap.events[3].value==1200&&
+			tap.events[6].type==EV_SYN&&tap.events[6].code==SYN_REPORT&&
+			tap.events[2].synthetic,
+			"an injected frame reaches the input handlers a driver frame does");
+		check(virtual->mt_tracking_id[0]==7&&
+			MT_VALUE(virtual,0,ABS_MT_POSITION_X)==540&&
+			MT_VALUE(virtual,0,ABS_MT_PRESSURE)==100&&
+			test_bit_key(virtual,BTN_TOUCH),
+			"injected touches keep their own multitouch slot state");
+	}
+	/* The real frame completes untouched by what was injected meanwhile. */
+	input_mt_sync_frame(source);
+	input_sync(source);
+	check(source->mt_tracking_id[0]>=0&&source->mt_tracking_id[0]!=7&&
+		MT_VALUE(source,0,ABS_MT_POSITION_X)==5&&
+		MT_VALUE(source,0,ABS_MT_POSITION_Y)==6&&
+		!test_bit_key(source,BTN_TOUCH),
+		"a real finger and an injected one do not share slots or ids");
+	{
+		const struct touch_event move[]={
+			{EV_ABS,ABS_MT_POSITION_X,600},{EV_ABS,ABS_MT_POSITION_Y,1300},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		check(!inject_many(owner_conn,owner,move,3)&&
+			MT_VALUE(virtual,0,ABS_MT_POSITION_X)==600&&
+			MT_VALUE(virtual,0,ABS_MT_POSITION_Y)==1300&&
+			MT_VALUE(source,0,ABS_MT_POSITION_X)==5,
+			"a move frame updates the held slot of the virtual device only");
+	}
+	{
+		const struct touch_event bad_x[]={{EV_ABS,ABS_MT_POSITION_X,TOUCH_W},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event bad_low[]={{EV_ABS,ABS_MT_POSITION_Y,-1},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event bad_id[]={{EV_ABS,ABS_MT_TRACKING_ID,70000},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event bad_slot[]={{EV_ABS,ABS_MT_SLOT,2},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event unadvertised[]={{EV_ABS,ABS_X,10},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event not_touch[]={{EV_ABS,ABS_Z,5},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event rel[]={{EV_REL,REL_X,1}};
+		const struct touch_event msc[]={{EV_MSC,MSC_SCAN,1}};
+		const struct touch_event sw[]={{EV_SW,SW_LID,1}};
+		const struct touch_event half[]={{EV_ABS,ABS_MT_POSITION_X,10}};
+		const struct touch_event not_owner[]={{EV_ABS,ABS_MT_POSITION_X,10},
+			{EV_SYN,SYN_REPORT,0}};
+		const struct touch_event midway[]={
+			{EV_ABS,ABS_MT_POSITION_X,100},{EV_ABS,ABS_MT_POSITION_Y,100},
+			{EV_ABS,ABS_MT_POSITION_X,TOUCH_W},{EV_SYN,SYN_REPORT,0},
+		};
+		check(inject_many(owner_conn,owner,bad_x,2)==EINVAL&&
+			inject_many(owner_conn,owner,bad_low,2)==EINVAL&&
+			inject_many(owner_conn,owner,bad_id,2)==EINVAL&&
+			inject_many(owner_conn,owner,bad_slot,2)==EINVAL,
+			"a value outside the device's own range is refused");
+		check(MT_VALUE(virtual,0,ABS_MT_POSITION_X)==600,
+			"a refused value is not clamped into the device");
+		check(inject_many(owner_conn,owner,unadvertised,2)==EINVAL,
+			"an axis the device does not advertise is refused");
+		check(inject_many(owner_conn,owner,not_touch,2)==EINVAL,
+			"an axis outside the touch set is refused");
+		check(inject_many(owner_conn,owner,rel,1)==EINVAL&&
+			inject_many(owner_conn,owner,msc,1)==EINVAL&&
+			inject_many(owner_conn,owner,sw,1)==EINVAL,
+			"other event types are still refused");
+		seen=tap.count;
+		check(inject_many(owner_conn,owner,half,1)==EINVAL&&tap.count==seen,
+			"a touch frame that does not end in SYN_REPORT is refused");
+		check(inject_many(owner_conn,owner,midway,4)==EINVAL&&tap.count==seen&&
+			MT_VALUE(virtual,0,ABS_MT_POSITION_X)==600&&
+			MT_VALUE(virtual,0,ABS_MT_POSITION_Y)==1300,
+			"a batch failing midway applies nothing");
+		check(inject_many(reader_conn,reader,not_owner,2)==EINVAL,
+			"a session that does not own the virtual device cannot inject touch");
+	}
+	check(set_axis(owner_conn,owner,ABS_MT_POSITION_X,10,0,5000)==EPERM,
+		"SetAxis cannot change the ranges of a virtual device");
+	check(set_axis(other_conn,source_session,ABS_X,0,0,100)==EINVAL,
+		"SetAxis cannot add an axis the device never declared");
+	{
+		const struct touch_event lift[]={
+			{EV_ABS,ABS_MT_TRACKING_ID,-1},{EV_KEY,BTN_TOUCH,0},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		check(!inject_many(owner_conn,owner,lift,3)&&
+			virtual->mt_tracking_id[0]==-1&&!test_bit_key(virtual,BTN_TOUCH),
+			"tracking id -1 lifts the touch");
+	}
+	{
+		/* A 60 Hz swipe of one second must fit the injection limiter. */
+		bool accepted=true;
+		const struct touch_event frame[]={
+			{EV_ABS,ABS_MT_POSITION_X,100},{EV_ABS,ABS_MT_POSITION_Y,100},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		for(unsigned i=0;i<60&&accepted;i++)
+			accepted=!inject_many(owner_conn,owner,frame,3);
+		check(accepted,"sixty move frames are not throttled by the limiter");
+	}
+	{
+		/* A dying injector must not leave a finger on the glass. */
+		const struct touch_event down[]={
+			{EV_ABS,ABS_MT_SLOT,1},{EV_ABS,ABS_MT_TRACKING_ID,9},
+			{EV_ABS,ABS_MT_POSITION_X,1},{EV_ABS,ABS_MT_POSITION_Y,1},
+			{EV_KEY,BTN_TOUCH,1},{EV_SYN,SYN_REPORT,0},
+		};
+		int real_id=source->mt_tracking_id[0];
+		check(!inject_many(owner_conn,owner,down,6)&&
+			virtual->mt_tracking_id[1]==9,"hold a touch before closing the session");
+		tap.count=0;
+		ipcbus_kconn_destroy(owner_conn);
+		owner_conn=NULL;
+		task_msleep(50);
+		check(tap.count>=3&&tap.events[0].code==ABS_MT_SLOT&&
+			tap.events[1].code==ABS_MT_TRACKING_ID&&tap.events[1].value==-1,
+			"closing the injecting session lifts its held touch first");
+		check(!input_find_device(VIRTUAL_NAME)&&
+			ipcbus_kproperty_get(device,"Info",reply,sizeof(reply),&reply_len,
+			NULL)==ENOENT,"the virtual device goes with its session");
+		check(source->mt_tracking_id[0]==real_id&&real_id!=-1&&
+			MT_VALUE(source,0,ABS_MT_POSITION_X)==5,
+			"the late lift leaves the real finger alone");
+		virtual=NULL;
+	}
+	{
+		/* The device is removed under a held contact; the session then dies. */
+		char s3[64]={0},d3[64]={0};
+		const struct touch_event hold[]={
+			{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,3},
+			{EV_ABS,ABS_MT_POSITION_X,2},{EV_ABS,ABS_MT_POSITION_Y,2},
+			{EV_KEY,BTN_TOUCH,1},{EV_SYN,SYN_REPORT,0},
+		};
+		const struct touch_event more[]={
+			{EV_ABS,ABS_MT_POSITION_X,3},{EV_SYN,SYN_REPORT,0},
+		};
+		input_dev*removed;
+		if(check(!ipcbus_kconn_create(0,&creator_conn),"create a bus to race removal")&&
+		   check(!create_virtual(creator_conn,path,s3,sizeof(s3),d3,sizeof(d3)),
+		   "create a device to remove under a held contact")&&
+		   check((removed=input_find_device(VIRTUAL_NAME))!=NULL,
+		   "find the device to remove")){
+			check(!inject_many(creator_conn,s3,hold,6)&&
+				removed->mt_tracking_id[0]==3,"hold a contact on it");
+			check(!input_unregister_device(removed),
+				"remove the device while the contact is held");
+			check(inject_many(creator_conn,s3,more,2)!=0,
+				"injecting into a removed device fails instead of vanishing");
+			ipcbus_kconn_destroy(creator_conn);
+			creator_conn=NULL;
+			task_msleep(50);
+			check(!input_find_device(VIRTUAL_NAME)&&ipcbus_kproperty_get(d3,"Info",
+				reply,sizeof(reply),&reply_len,NULL)==ENOENT,
+				"the removed device is gone and the dead session cleans up");
+		}
+	}
+	{
+		/* A creator that dies right away leaves no device behind. */
+		char s2[64]={0},d2[64]={0};
+		if(check(!ipcbus_kconn_create(0,&creator_conn),"create a short lived bus")&&
+		   check(!create_virtual(creator_conn,path,s2,sizeof(s2),d2,sizeof(d2)),
+		   "create a second virtual device")){
+			ipcbus_kconn_destroy(creator_conn);
+			creator_conn=NULL;
+			task_msleep(50);
+			check(!input_find_device(VIRTUAL_NAME),
+				"a virtual device does not outlive its creator");
+		}
+	}
+out:
+	if(consumer_registered)(void)input_unregister_handler(&consumer);
+	if(subscription)ipcbus_ksub_destroy(subscription);
+	if(creator_conn)ipcbus_kconn_destroy(creator_conn);
+	if(other_conn)ipcbus_kconn_destroy(other_conn);
+	if(owner_conn)ipcbus_kconn_destroy(owner_conn);
+	if(reader_conn)ipcbus_kconn_destroy(reader_conn);
+	if(source){
+		if(source->registered)(void)input_unregister_device(source);
+		free(source);
+	}
+}
+
 static int ipcbus_input_selftest(void){
 	passed=failed=0;
 	inject_authority_tests();
 	input_tests();
+	touch_tests();
 	log_info("IPCBUS input object self test done: %u passed, %u failed",
 		passed,failed);
 	return failed?EIO:0;

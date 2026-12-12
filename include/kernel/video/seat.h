@@ -214,6 +214,9 @@ extern int window_seat_remove_input(window_seat*seat,input_dev*source);
  */
 extern int window_input_bind_output(input_dev*source,unsigned output_index);
 extern int window_input_unbind_output(input_dev*source);
+/* The output a source was explicitly bound to; ENOENT when it is not bound. */
+extern int window_input_bound_output(input_dev*source,unsigned*output_index);
+#define WINDOW_INPUT_NO_OUTPUT ((unsigned)-1)
 /* Keep a touchpad in evdev while temporarily removing it from window seats. */
 extern int window_input_set_touchpad_grab(
 	const input_id*source_id,bool grabbed

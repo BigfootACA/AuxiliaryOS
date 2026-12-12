@@ -598,6 +598,8 @@ struct input_dev{
 	/* Zero keeps the evdev default; nonzero is the requested node mode. */
 	uint32_t evdev_mode;
 	struct input_endpoint*endpoint;
+	/* An injector's own touch device, made through CreateVirtual. */
+	bool virtual_touch;
 	input_handler*grab;
 	input_id id;
 	input_device_kind kind;

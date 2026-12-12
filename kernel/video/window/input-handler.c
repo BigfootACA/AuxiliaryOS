@@ -864,6 +864,21 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 	return r;
 }
 
+int window_input_bound_output(input_dev*device,unsigned*output_index){
+	window_input_source*source;
+	uintn_t flags;
+	int r=ENOENT;
+	if(unlikely(!device||!output_index))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	source=window_input_find_source_locked(device);
+	if(source&&source->explicit_binding){
+		*output_index=source->preferred_index;
+		r=0;
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	return r;
+}
+
 int window_input_unbind_output(input_dev*device){
 	window_device*old=NULL;
 	window_input_source*source;
