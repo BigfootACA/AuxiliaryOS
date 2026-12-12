@@ -385,45 +385,47 @@ static int ipc_start(const char *variant, const char *out)
 	return 1;
 }
 
-/* getty hands its grant to login by making it admin, login then settles the account. */
-static int login_start(const char *stage, unsigned uid, const char *out)
+/*
+ * getty runs login in its own process: it must not be admin while the account
+ * is unchecked, and the account it then logs in sets the role of its shell.
+ */
+static int login_start(unsigned uid, const char *out)
 {
-	char number[16], *next[] = {"role-probe", "--login", number, (char *)out, NULL};
 	char *final[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
-	extern char **environ;
-	int fd;
-
-	snprintf(number, sizeof(number), "%u", uid);
-	if (!strcmp(stage, "getty")) {
-		fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-		if (fd < 0 || fchmod(fd, 0666))
-			return 1;
-		close(fd);
-		if (aux_exec_role_for_user(0) < 0)
-			return 1;
-		execve("/bin/role-probe", next, environ);
-		return 1;
-	}
-	if (aux_login_session(uid, uid) < 0)
-		return 1;
-	execve("/bin/role-probe", final, environ);
-	return 1;
-}
-
-/* A service opens a shell for a user: root gets admin if it holds the grant. */
-static int grant_start(const char *variant, const char *out)
-{
-	char *next[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
 	extern char **environ;
 	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
 
 	if (fd < 0 || fchmod(fd, 0666))
 		return 1;
 	close(fd);
-	if (!strcmp(variant, "user") && (setresuid(2000, 2000, 2000) ||
-		aux_session_setup(2000, 1) < 0))
+	if (aux_role_is_admin())
 		return 1;
-	if (!strcmp(variant, "root") && aux_session_setup(0, 1) < 0)
+	if (aux_login_session(uid, uid) < 0)
+		return 1;
+	execve("/bin/role-probe", final, environ);
+	return 1;
+}
+
+/*
+ * A service opens a shell for a user as sshd does: root gets admin if it
+ * holds the grant, which changing the groups ends, so the role is asked for
+ * first. The groups variant changes them first and so is left without it.
+ */
+static int grant_start(const char *variant, const char *out)
+{
+	char *next[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
+	extern char **environ;
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	unsigned uid = !strcmp(variant, "user") ? 2000 : 0;
+	int groups_first = !strcmp(variant, "groups");
+
+	if (fd < 0 || fchmod(fd, 0666))
+		return 1;
+	close(fd);
+	if ((groups_first && setgroups(0, NULL) < 0) || aux_exec_role_for_user(uid) < 0 ||
+		(!groups_first && setgroups(0, NULL) < 0) ||
+		(uid && (setresgid(uid, uid, uid) || setresuid(uid, uid, uid))) ||
+		aux_session_dumpable(uid, 1) < 0)
 		return 1;
 	execve("/bin/role-probe", next, environ);
 	return 1;
@@ -478,7 +480,7 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 
 static int role_probe(int argc, char **argv)
 {
-	char text[512], report[640], role_line[128];
+	char text[512], report[640], role_line[128], ids[64] = "";
 	size_t line_length=0;
 	int fd, out = -1, n;
 	int ime;
@@ -497,9 +499,7 @@ static int role_probe(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "--ipc-final"))
 		return ipc_final(argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--login-getty"))
-		return login_start("getty", (unsigned)atoi(argv[2]), argv[3]);
-	if (argc == 4 && !strcmp(argv[1], "--login"))
-		return login_start("login", (unsigned)atoi(argv[2]), argv[3]);
+		return login_start((unsigned)atoi(argv[2]), argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--priv"))
 		return priv_start(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--grant"))
@@ -650,6 +650,8 @@ static int role_probe(int argc, char **argv)
 	while((n=read(fd,text,sizeof(text)))>0)for(int index=0;index<n;index++){
 		if(text[index]=='\n'){
 			role_line[line_length]=0;
+			if(!strncmp(role_line,"Uid:",4))
+				snprintf(ids,sizeof(ids),"%s\n",role_line);
 			if(!strncmp(role_line,"AuxRole:",8)){
 				close(fd);
 			if (out < 0)
@@ -657,7 +659,7 @@ static int role_probe(int argc, char **argv)
 			if (out < 0)
 				return 1;
 			n = snprintf(report, sizeof(report),
-				"%s\nAT_SECURE:\t%lu\n",role_line,getauxval(23));
+				"%s\n%sAT_SECURE:\t%lu\n",role_line,ids,getauxval(23));
 			n = n > 0 && (size_t)n < sizeof(report) && write(out, report, (size_t)n) == n ? 0 : 1;
 			close(out);
 			return n;

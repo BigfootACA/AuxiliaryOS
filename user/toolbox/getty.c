@@ -13,6 +13,7 @@ typedef struct getty_options{
 	bool no_issue;
 	bool flow_control;
 	bool local_line;
+	bool login_chosen;
 	const char*issue;
 	const char*login;
 }getty_options;
@@ -214,7 +215,7 @@ static int parse_getty(
 				error_msg("option requires an argument -- '%c'",arg[at]);return -1;
 			}
 			if(arg[at]=='f')options->issue=value;
-			else options->login=value;
+			else options->login=value,options->login_chosen=true;
 			break;
 		}
 	}
@@ -266,8 +267,16 @@ int getty_main(int argc,char**argv){
 	login_argv[1]=name[0]?name:NULL;
 	login_argv[2]=NULL;
 	free(operands);
-	/* login runs as admin until it has checked the account; it keeps that for root only */
-	(void)aux_exec_role_for_user(getuid());
+	/*
+	 * The stock login runs in this process, so getty's admin grant is still
+	 * unused while the account is checked and only root's login turns it into
+	 * admin. A grant cannot cross exec, so a login program chosen with -l
+	 * starts without it.
+	 */
+	if(!options.login_chosen){
+		environ=envp;
+		return login_main(login_argv[1]?2:1,login_argv);
+	}
 	execve(options.login,login_argv,envp);
 	{
 		int status=errno==ENOENT?127:126;
@@ -378,7 +387,7 @@ int login_main(int argc,char**argv){
 	}
 	if(chdir(user.home)<0)chdir("/");
 	show_motd();
-	/* getty's grant made this process admin for the check above: only root's account keeps it */
+	/* getty's admin grant was unused for the check above: only root's account turns it into admin, anyone else drops it first */
 	if(aux_login_session(user.uid,user.gid)<0){
 		perror_msg("login");free(envp);free(file);return 1;
 	}

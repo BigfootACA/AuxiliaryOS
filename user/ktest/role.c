@@ -404,14 +404,19 @@ static void test_role_grants(void)
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
 		"a service with the grant opens a root shell as admin (ssh root session path)");
 	check(service_report("test-role-console-root", "/run/role-console-root",
-		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
-		"console login of the root account yields an admin shell");
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin") &&
+		strstr(text, "Uid:\t0\t0\t0\t0"),
+		"console login of the root account yields an admin uid 0 shell, from a login that was not admin before");
 	check(service_report("test-role-console-user", "/run/role-console-user",
-		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
-		"console login of a non-root account yields an ordinary shell");
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone") &&
+		strstr(text, "Uid:\t2000\t2000\t2000\t2000"),
+		"console login of a non-root account yields an ordinary shell as that account");
 	check(service_report("test-role-grant-nogrant", "/run/role-grant-nogrant",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
 		"a service without the grant opens a root shell with no role");
+	check(service_report("test-role-grant-groups", "/run/role-grant-groups",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
+		"changing the groups before asking for admin ends the grant");
 	check(service_report("test-role-grant-user", "/run/role-grant-user",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
 		"a service opens a non-root user's shell with no role (ssh non-root session path)");

@@ -50,18 +50,20 @@ static int call_core_ready(int*status){
 	return r;
 }
 
-static int method_role_selftest(void){
+/* One pass over the method gates, whatever state core ready was left in. */
+static bool method_role_pass(void){
 	static const bool allowed[ROLE_CREDS_KINDS]={true,false,false,false,false,false,false};
 	static const char*const names[ROLE_CREDS_KINDS]={"admin root","none root",
 		"admin with real uid","admin with effective uid","ordinary shell",
 		"other service","admin without CAP_SYS_ADMIN"};
 	ipcbus_kmethod*owned=NULL;
 	role_creds_saved saved;
-	bool ok=true,was_ready=kernel_core_ready_test_set(false);
+	bool ok=true;
 	int status;
+	kernel_core_ready_test_set(false);
 #define VERIFY(expr,text) do{if(!(expr)){ok=false;log_error("FAIL: %s",text);}}while(0)
 	if(ipcbus_kmethod_create_service(ROLE_TEST_PATH,"Owned","owner-service",
-		role_test_method,NULL,&owned)){log_error("FAIL: create the restricted method");return EIO;}
+		role_test_method,NULL,&owned)){log_error("FAIL: create the restricted method");return false;}
 	for(unsigned kind=0;kind<ROLE_CREDS_KINDS;kind++){
 		role_creds_enter_kind(&saved,kind,NS_CAP_SYS_ADMIN);
 		if(method_allows_current()!=allowed[kind])
@@ -87,11 +89,21 @@ static int method_role_selftest(void){
 	role_creds_enter_kind(&saved,ROLE_CREDS_ADMIN_ROOT,NS_CAP_SYS_ADMIN);
 	VERIFY(!call_core_ready(&status)&&!status,"admin root repeats a report once ready");
 	role_creds_leave(&saved);
-	kernel_core_ready_test_set(was_ready);
 #undef VERIFY
+	return ok;
+}
+
+static int method_role_selftest(void){
+	bool was_ready=kernel_core_ready_test_set(false);
+	bool ok=method_role_pass();
+	/* again with core ready, as another test or a boot stage may leave it: no outcome may depend on that */
+	kernel_core_ready_test_set(true);
+	ok=method_role_pass()&&ok;
+	kernel_core_ready_test_set(was_ready);
 	log_info("method role self test: %s",ok?"PASS":"FAIL");
 	return ok?0:EIO;
 }
+
 static int adb_shell_role_selftest(void){
 	char*argv[]={"adb-shell","/proc/self/status","/tmp/adb-shell-role",NULL};
 	char*envp[]={"PATH=/bin",NULL};

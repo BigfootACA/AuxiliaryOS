@@ -79,16 +79,25 @@ static inline int aux_exec_role_for_user(unsigned uid){
 }
 
 /*
- * A session's role and dumpability, once its ids are set. A pending admin
- * role refuses PR_SET_DUMPABLE until exec, and the shell may make itself
- * dumpable then, so that refusal is no failure on the root path.
+ * A session's dumpability, once its ids are set. A service role still held
+ * refuses PR_SET_DUMPABLE until exec, and the shell may make itself dumpable
+ * then, so that refusal is no failure on the root path.
  */
-static inline int aux_session_setup(unsigned uid,int exec_follows){
+static inline int aux_session_dumpable(unsigned uid,int exec_follows){
 	int saved;
-	if(aux_exec_role_for_user(uid)<0)return -1;
 	if(prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL)>=0)return 0;
 	saved=errno;
 	return saved==EPERM&&exec_follows&&!uid?0:-1;
+}
+
+/*
+ * A session's role and dumpability, once its ids are set. A caller that
+ * changes its supplementary groups asks aux_exec_role_for_user first: that
+ * ends its service role and with it the admin grant.
+ */
+static inline int aux_session_setup(unsigned uid,int exec_follows){
+	if(aux_exec_role_for_user(uid)<0)return -1;
+	return aux_session_dumpable(uid,exec_follows);
 }
 
 /*
