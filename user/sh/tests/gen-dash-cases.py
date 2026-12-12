@@ -52,6 +52,11 @@ SNIPPETS = [
     "case '' in '') echo empty;; esac", "case foo in f*) echo pre;; esac",
     "case '[x' in '[x') echo br;; esac", "case a in [a-c]) echo r;; esac",
     "case 'a*' in a\\*) echo esc;; esac",
+    "case b in [\\!-a]) echo in;; *) echo out;; esac",
+    "case 0 in [\\!-a]) echo in;; *) echo out;; esac",
+    "case Z in [A-\\]]) echo in;; *) echo out;; esac",
+    "v=x}; echo ${v#?\"$(printf \"%s}\")\"}",
+    "v=x}; echo ${v#?\"`printf \"%s}\"`\"}",
     # quoted metacharacters inside nested ${} and bracket expressions
     "v=xabc; p=x; echo ${v#${p:-\"}\"}}",
     "v=x}abc; p=x; echo ${v#${p:-\"}\"}}",

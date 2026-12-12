@@ -306,7 +306,17 @@ static void expand_arithmetic(
 }
 
 // the } closing the ${ whose { is at start, skipping nested constructs
+static size_t find_brace_end_depth(
+	const char*raw,size_t start,unsigned int recursion
+);
+
 static size_t find_brace_end(const char*raw,size_t start){
+	return find_brace_end_depth(raw,start,0);
+}
+
+static size_t find_brace_end_depth(
+	const char*raw,size_t start,unsigned int recursion
+){
 	size_t i,end;
 	int depth=1;
 	for(i=start+1;raw[i];i++){
@@ -321,7 +331,17 @@ static size_t find_brace_end(const char*raw,size_t start){
 				if(raw[i]=='\\'&&raw[i+1])i++;
 				else if(raw[i]=='$'&&raw[i+1]=='{'){
 					// a quoted } only closes a ${ opened inside the quotes
-					end=find_brace_end(raw,i+1);
+					if(recursion>=16)return (size_t)-1;
+					end=find_brace_end_depth(raw,i+1,recursion+1);
+					if(end==(size_t)-1)return end;
+					i=end;
+				}else if(raw[i]=='`'){
+					end=sh_find_backquote_end(raw,i);
+					if(end==(size_t)-1)return end;
+					i=end;
+				}else if(raw[i]=='$'&&raw[i+1]=='('){
+					end=raw[i+2]=='('?sh_find_arithmetic_end(raw,i):
+						sh_find_substitution_end(raw,i);
 					if(end==(size_t)-1)return end;
 					i=end;
 				}
@@ -533,7 +553,7 @@ static char*build_pattern(
 			continue;
 		}
 		if(c=='['){
-			size_t at=i+1,k;
+			size_t at=i+1,k,k_start;
 			bool negated=false;
 			if(at<end&&(text[at]=='!'||text[at]=='^')&&
 			   !(marks[at]&MARK_LITERAL)){
@@ -542,6 +562,7 @@ static char*build_pattern(
 			}
 			k=at;
 			if(at<end&&text[at]==']'&&!(marks[at]&MARK_LITERAL))at++;
+			k_start=at;
 			while(at<end&&(text[at]!=']'||(marks[at]&MARK_LITERAL)))at++;
 			if(at<end){
 				size_t front=0,tail=0,body=0;
@@ -560,7 +581,20 @@ static char*build_pattern(
 				for(;k<at;k++){
 					bool lit=marks[k]&MARK_LITERAL;
 					char m=text[k];
-					if(lit&&m==']')head[front++]=']';
+					bool range_left=lit&&strchr("-[!^",m)&&
+						k+2<at&&text[k+1]=='-'&&
+						!(marks[k+1]&MARK_LITERAL);
+					bool range_right=lit&&m==']'&&k>=k_start+2&&
+						text[k-1]=='-'&&!(marks[k-1]&MARK_LITERAL);
+					if(range_left){
+						/* keep quoted range endpoints in their original order */
+						if(body==0&&strchr("!^",m))head[front++]=']';
+						middle[body++]=m;
+					}else if(range_right){
+						/* ] terminates a class; use its predecessor in the range */
+						head[front++]=']';
+						middle[body++]='\\';
+					}else if(lit&&m==']')head[front++]=']';
 					else if(lit&&(strchr("-[",m)||(body==0&&strchr("!^",m)))){
 						if(!memchr(last,m,tail))last[tail++]=m;
 					}else middle[body++]=m;
