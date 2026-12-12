@@ -28,6 +28,8 @@ typedef struct device_bus_object{
 	mutex action_lock;
 	unsigned stalled;
 	unsigned pending;
+	unsigned refs;
+	bool removing;
 	uint64_t instance,generation;
 }device_bus_object;
 
@@ -65,7 +67,11 @@ static unsigned retry_delay=100,test_failure;
 static bool test_pause,test_seen,test_publisher_paused;
 static char test_failure_id[64],test_reader_id[64],test_reader_name[IPCBUS_NAME_MAX]="Name";
 static completion*test_reader_entered,*test_reader_release,*test_reader_expired;
+static completion*test_remove_entered,*test_remove_done,*test_remove_release;
+static char test_update_id[64];
+static completion*test_update_entered,*test_update_release,*test_update_done;
 static spinlock test_reader_lock=spinlock_initiator;
+static spinlock test_update_lock=spinlock_initiator;
 static uint64_t bus_generation;
 static uint64_t driver_generation;
 static uint64_t published_bus_generation,published_driver_generation;
@@ -822,10 +828,42 @@ static void publish_failure(int*error,publish_issue*issue,int r){
 	spinlock_unlock(&publish_state_lock);
 }
 
+/* Called with bus_lock held.  The pin spans the unlocked IPCBUS refresh. */
+static bool device_bus_object_get(device_bus_object*object){
+	if(object->removing)return false;
+	__atomic_add_fetch(&object->refs,1,__ATOMIC_RELAXED);
+	return true;
+}
+
+static void device_bus_object_put(device_bus_object*object){
+	__atomic_sub_fetch(&object->refs,1,__ATOMIC_RELEASE);
+}
+
+/* IPCBUS getters can wait for another worker; do not hold the registry lock. */
+static int publish_update(kobject_bus*bus,device_bus_object*object,unsigned id){
+	completion*entered=NULL,*release=NULL,*done=NULL;
+	if(object){
+		spinlock_lock(&test_update_lock);
+		if(id==PROP_DRIVER&&test_update_entered&&!strcmp(test_update_id,object->dev->id)){
+			entered=test_update_entered;release=test_update_release;done=test_update_done;
+		}
+		spinlock_unlock(&test_update_lock);
+	}
+	int r;
+	mutex_unlock(&bus_lock);
+	if(entered){
+		complete(entered);wait_for_completion(release);
+	}
+	r=kobject_bus_update(bus,id);
+	mutex_lock_uninterruptible(&bus_lock);
+	if(done)complete(done);
+	return r;
+}
+
 static int publish_value(device_bus_object*object,unsigned id){
 	bool fail=id==PROP_NAME&&publish_fault(DEVICE_BUS_FAIL_COMMIT,object->dev->id);
 	if(fail)kobject_bus_test_fail_set(object->bus,id,true);
-	int r=kobject_bus_update(object->bus,id);
+	int r=publish_update(object->bus,object,id);
 	if(fail)kobject_bus_test_fail_set(object->bus,id,false);
 	if(r==ETIMEDOUT&&id==PROP_NAME&&test_reader_expired&&!strcmp(test_reader_id,object->dev->id))
 		complete(test_reader_expired);
@@ -911,6 +949,7 @@ static void publish_devices(work_struct*work){
 		device*dev=devices[i];
 		device_bus_object*object=dev->bus_object;
 		if(!object)continue;
+		if(!device_bus_object_get(object))continue;
 		char path[IPCBUS_PATH_MAX];
 		(void)kobject_bus_path(path,sizeof(path),"/kernel/device",dev->id);
 		bool dirty=__atomic_exchange_n(&dev->bus_dirty,false,__ATOMIC_ACQ_REL);
@@ -925,7 +964,7 @@ static void publish_devices(work_struct*work){
 				publish_progress(path,properties[p].name,"getter",i,count);
 				int r=publish_value(object,p);
 				if(!r)object->pending&=~(1U<<p);
-				if(r==ETIMEDOUT){again=true;continue;}
+				if(r==ETIMEDOUT){again=true;device_bus_object_put(object);continue;}
 				object->stalled=0;
 			}
 		}
@@ -936,6 +975,7 @@ static void publish_devices(work_struct*work){
 			if(r==ETIMEDOUT){object->stalled=p+1;break;}
 		}
 		if(object->pending)again=true;
+		device_bus_object_put(object);
 	}
 	device_bus_snapshot_put(devices,count);
 	if(related)__atomic_add_fetch(&driver_generation,1,__ATOMIC_ACQ_REL);
@@ -945,7 +985,7 @@ static void publish_devices(work_struct*work){
 			p->pending|=(1U<<3)|(1U<<1)|(1U<<6);
 		}
 		for(unsigned id=0;id<ARRAY_SIZE(driver_properties);id++)if(p->pending&(1U<<id)){
-			int r=kobject_bus_update(p->bus,id);
+				int r=publish_update(p->bus,NULL,id);
 			if(!r)p->pending&=~(1U<<id);
 			if(r==ETIMEDOUT)break;
 		}
@@ -954,12 +994,12 @@ static void publish_devices(work_struct*work){
 	uint64_t device_gen=__atomic_load_n(&bus_generation,__ATOMIC_ACQUIRE);
 	uint64_t driver_gen=__atomic_load_n(&driver_generation,__ATOMIC_ACQUIRE);
 	if(device_root&&published_bus_generation!=device_gen){
-		int r=kobject_bus_update(device_root,0);
+		int r=publish_update(device_root,NULL,0);
 		if(!r)published_bus_generation=device_gen;
 		else again=true;
 	}
 	if(driver_root&&published_driver_generation!=driver_gen){
-		int r=kobject_bus_update(driver_root,0);
+		int r=publish_update(driver_root,NULL,0);
 		if(!r)published_driver_generation=driver_gen;
 		else again=true;
 	}
@@ -972,9 +1012,17 @@ void device_bus_remove(device*dev){
 	mutex_lock_uninterruptible(&bus_lock);
 	device_bus_object*object=dev->bus_object;
 	dev->bus_object=NULL;
+	if(object)object->removing=true;
+	completion*entered=test_remove_entered,*done=test_remove_done,*release=test_remove_release;
 	mutex_unlock(&bus_lock);
-	if (object)
+	if(object&&entered)complete(entered);
+	while(object&&__atomic_load_n(&object->refs,__ATOMIC_ACQUIRE))
+		task_yield();
+	if(object){
 		kobject_bus_unregister(object->bus);
+		if(done)complete(done);
+		if(release)wait_for_completion(release);
+	}
 	while (__atomic_load_n(&dev->bus_users, __ATOMIC_ACQUIRE))
 		task_yield();
 	free(object);
@@ -1055,6 +1103,21 @@ void device_bus_test_hold_property(const char*id,const char*name,completion*ente
 
 void device_bus_test_hold_reader(const char*id,completion*entered,completion*release,completion*expired){
 	device_bus_test_hold_property(id,"Name",entered,release,expired);
+}
+
+void device_bus_test_hold_remove(completion*entered,completion*done,completion*release){
+	mutex_lock_uninterruptible(&bus_lock);
+	test_remove_entered=entered;test_remove_done=done;test_remove_release=release;
+	mutex_unlock(&bus_lock);
+}
+
+void device_bus_test_hold_update(const char*id,completion*entered,completion*release,completion*done){
+	mutex_lock_uninterruptible(&bus_lock);
+	spinlock_lock(&test_update_lock);
+	strlcpy(test_update_id,id?:"",sizeof(test_update_id));
+	test_update_entered=entered;test_update_release=release;test_update_done=done;
+	spinlock_unlock(&test_update_lock);
+	mutex_unlock(&bus_lock);
 }
 
 static void driver_summary_values(ipcbus_writer*w,const char*id,const char*name){

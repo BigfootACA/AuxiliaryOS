@@ -20,6 +20,8 @@ extern bool device_bus_test_fault_seen(void);
 extern void device_bus_test_pause_publisher(bool pause);
 extern void device_bus_test_hold_reader(const char*id,completion*entered,completion*release,completion*expired);
 extern void device_bus_test_hold_property(const char*id,const char*name,completion*entered,completion*release,completion*expired);
+extern void device_bus_test_hold_remove(completion*entered,completion*done,completion*release);
+extern void device_bus_test_hold_update(const char*id,completion*entered,completion*release,completion*done);
 
 extern void device_bus_registry_changed(void);
 extern bool device_bus_get(device*dev);

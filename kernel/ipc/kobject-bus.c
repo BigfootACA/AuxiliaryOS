@@ -37,6 +37,8 @@ struct kobject_bus{
 	bool fail_set;
 };
 
+static int update_properties(kobject_bus*bus,unsigned id);
+
 static bool enter(kobject_bus*bus){
 	spinlock_lock(&bus->lock);
 	bool live=!bus->stopping;
@@ -92,7 +94,7 @@ static int review_property(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,voi
 	if(!enter(p->bus))return -ENODEV;
 	int r=ipcbus_view_type(value)==p->desc->type?0:EINVAL;
 	if(!r)r=p->desc->set(p->bus->data,p->desc->id,value);
-	if(!r)r=kobject_bus_update(p->bus,p->desc->id);
+	if(!r)r=update_properties(p->bus,p->desc->id);
 	leave(p->bus);
 	return r?-r:1;
 }
@@ -241,16 +243,25 @@ int kobject_bus_set(kobject_bus*bus,unsigned id,ipcbus_writer*w){
 	return ENOENT;
 }
 
-int kobject_bus_update(kobject_bus*bus,unsigned id){
+static int update_properties(kobject_bus*bus,unsigned id){
+	int result=ENOENT;
 	for(size_t i=0;i<bus->desc->nproperties;i++)if(bus->props[i].desc->id==id){
 		ipcbus_writer w;
 		ipcbus_writer_init(&w,NULL,0);
 		int r=ipcbus_kproperty_read(bus->props[i].prop,&w);
 		if(!r)r=kobject_bus_set(bus,id,&w);
 		ipcbus_writer_fini(&w);
-		return r;
+		result=r;
+		break;
 	}
-	return ENOENT;
+	return result;
+}
+
+int kobject_bus_update(kobject_bus*bus,unsigned id){
+	if(!bus||!enter(bus))return ENODEV;
+	int result=update_properties(bus,id);
+	leave(bus);
+	return result;
 }
 
 int kobject_bus_read(kobject_bus*bus,unsigned id,const ipcbus_kread*read,ipcbus_writer*w){
