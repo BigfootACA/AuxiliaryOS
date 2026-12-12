@@ -6200,6 +6200,15 @@ static void test_procfs_network(void){
 						tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
 					if(!tcp_syn_recv_valid)usleep(1000);
 				}
+			if(tcp_syn_recv_valid){
+				packet.tcp.seq=htonl(UINT32_C(0x12345679));
+				packet.tcp.th_flags=TH_RST;
+				packet.tcp.th_win=0;
+				packet.tcp.th_sum=test_tcp_checksum(
+					packet.ip.saddr,packet.ip.daddr,&packet.tcp
+				);
+				(void)send(raw,&packet,sizeof(packet),0);
+			}
 			if(raw>=0)close(raw);
 		}
 		if(!tcp_syn_recv_valid){
