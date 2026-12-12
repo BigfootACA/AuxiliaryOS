@@ -9,4 +9,5 @@ service:
   console: log
   actions:
     start:
+      user: root
       command: /bin/bootctrl boot-completed
