@@ -766,7 +766,7 @@ uint64_t wake_test_timer_due(void)
 {
 	uint64_t due;
 	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
-	due=wake_timer_active ? wake_timer_active->due : UINT64_MAX;
+	due=wake_timer_active ? wake_timer_active->timer.due : UINT64_MAX;
 	spinlock_unlock_irqrestore(&wake_lock,flags);
 	return due;
 }
