@@ -8,6 +8,9 @@
 #include<string.h>
 #include<smccc.h>
 
+#define QCOM_SCM_TEST_EBUSY_WAIT_MS    30U
+#define QCOM_SCM_TEST_EBUSY_MAX_RETRIES 20U
+
 typedef struct qcom_scm_test_fixture{
 	device dev;
 	qcom_scm_test_transport transport;
@@ -23,6 +26,7 @@ typedef struct qcom_scm_test_fixture{
 	unsigned smc_count,reply_count,wait_count,sleep_count;
 	unsigned ext_acquires,ext_releases,dma_allocs,dma_frees;
 	unsigned tz_allocs,tz_frees,tz_bridge_creates,tz_bridge_deletes;
+	unsigned sleep_values[QCOM_SCM_TEST_EBUSY_MAX_RETRIES];
 	unsigned observed_dma_arg,observed_size_arg,write_dma_arg,write_size_arg;
 	unsigned sync_device,sync_cpu,tz_syncs,tz_sync_cpu;
 	uint32_t waited_context;
@@ -30,6 +34,7 @@ typedef struct qcom_scm_test_fixture{
 	uint32_t legacy_return_offset;
 	int wait_error,ext_error,dma_error;
 	bool legacy_reply;
+	bool always_busy;
 }qcom_scm_test_fixture;
 
 static uint32_t qcom_scm_test_get_le32(const void*data){
@@ -78,6 +83,7 @@ static void qcom_scm_test_smc(void*context,const uint64_t args[8],uint64_t resul
 	if(index<ARRAY_SIZE(test->calls))memcpy(test->calls[index],args,sizeof(test->calls[index]));
 	if(index<test->reply_count)memcpy(result,test->replies[index],sizeof(test->replies[index]));
 	else result[1]=0x1111U,result[2]=0x2222U,result[3]=0x3333U;
+	if(test->always_busy)result[0]=QCOM_SCM_V2_EBUSY;
 	if(test->observed_dma_arg<8U){
 		dma_addr_t dma=args[test->observed_dma_arg];
 		size_t size=test->observed_fixed_size?:args[test->observed_size_arg];
@@ -106,6 +112,8 @@ static void qcom_scm_test_sleep(void*context,unsigned milliseconds){
 	qcom_scm_test_fixture*test=context;
 	test->sleep_count++;
 	test->slept_ms=milliseconds;
+	if(test->sleep_count<=ARRAY_SIZE(test->sleep_values))
+		test->sleep_values[test->sleep_count-1U]=milliseconds;
 }
 
 static int qcom_scm_test_ext_acquire(void*context,device*dev,void**cpu,dma_addr_t*dma){
@@ -313,20 +321,41 @@ static __attribute__((noinline)) int qcom_scm_test_waitq_transport(void){
 	test->replies[1][1]=7U,test->replies[1][2]=0x12345678U;
 	test->replies[2][0]=QCOM_SCM_V2_EBUSY;
 	test->replies[3][1]=0xaaaaU,test->replies[3][2]=0xbbbbU,test->replies[3][3]=0xccccU;
-	if(qcom_scm_smc_call_with_transport(&test->dev,&desc,QCOM_SCM_CONVENTION_ARM_64,
-		&res,false,&test->transport)||test->smc_count!=4U||test->wait_count!=1U||
-		test->waited_context!=7U||test->sleep_count!=1U||test->slept_ms!=30U||
-		test->calls[1][0]!=QCOM_SCM_INTERRUPTED||
-		test->calls[2][0]!=ARM_SMCCC_CALL_VAL(ARM_SMCCC_STD_CALL,ARM_SMCCC_SMC_64,
-		ARM_SMCCC_OWNER_SIP,QCOM_SCM_SMC_FNID(QCOM_SCM_SVC_WAITQ,QCOM_SCM_WAITQ_RESUME))||
-		test->calls[2][1]!=QCOM_SCM_ARGS(1)||test->calls[2][2]!=0x12345678U||
-		test->calls[3][0]!=test->calls[0][0]||res.result[0]!=0xaaaaU||
-		res.result[1]!=0xbbbbU||res.result[2]!=0xccccU)goto out;
+	{
+		int first_result=qcom_scm_smc_call_with_transport(&test->dev,&desc,
+			QCOM_SCM_CONVENTION_ARM_64,&res,false,&test->transport);
+		if(first_result||test->smc_count!=4U||test->wait_count!=1U||
+			test->waited_context!=7U||test->sleep_count!=1U||test->slept_ms!=30U||
+			test->calls[1][0]!=QCOM_SCM_INTERRUPTED||
+			test->calls[2][0]!=ARM_SMCCC_CALL_VAL(ARM_SMCCC_STD_CALL,ARM_SMCCC_SMC_64,
+			ARM_SMCCC_OWNER_SIP,QCOM_SCM_SMC_FNID(QCOM_SCM_SVC_WAITQ,QCOM_SCM_WAITQ_RESUME))||
+			test->calls[2][1]!=QCOM_SCM_ARGS(1)||test->calls[2][2]!=0x12345678U||
+			test->calls[3][0]!=test->calls[0][0]||res.result[0]!=0xaaaaU||
+			res.result[1]!=0xbbbbU||res.result[2]!=0xccccU){
+			goto out;
+		}
+	}
 	memzero(test->replies,sizeof(test->replies));
-	test->smc_count=0,test->reply_count=1,test->replies[0][0]=QCOM_SCM_WAITQ_SLEEP;
+	test->smc_count=0,test->sleep_count=0,test->slept_ms=0,test->always_busy=true;
+	{
+		int busy_result=qcom_scm_smc_call_with_transport(&test->dev,&desc,
+			QCOM_SCM_CONVENTION_ARM_64,&res,false,&test->transport);
+		if(busy_result!=EBUSY||test->smc_count!=QCOM_SCM_TEST_EBUSY_MAX_RETRIES+1U||
+			test->sleep_count!=QCOM_SCM_TEST_EBUSY_MAX_RETRIES||test->slept_ms!=1000U){
+			goto out;
+		}
+	}
+	for(unsigned index=0;index<QCOM_SCM_TEST_EBUSY_MAX_RETRIES;index++){
+		unsigned expected=index<6U?QCOM_SCM_TEST_EBUSY_WAIT_MS<<index:1000U;
+		if(test->sleep_values[index]!=expected)goto out;
+	}
+	test->always_busy=false;
+	memzero(test->replies,sizeof(test->replies));
+	test->smc_count=0,test->sleep_count=0,test->slept_ms=0,test->reply_count=1;
+	test->replies[0][0]=QCOM_SCM_WAITQ_SLEEP;
 	if(qcom_scm_smc_call_with_transport(&test->dev,&desc,QCOM_SCM_CONVENTION_ARM_64,
 		&res,true,&test->transport)!=EINVAL||test->smc_count!=1U||
-		test->wait_count!=1U||test->sleep_count!=1U)goto out;
+		test->wait_count!=1U||test->sleep_count!=0U)goto out;
 	test->smc_count=0,test->reply_count=1;
 	test->replies[0][0]=0,test->replies[0][1]=3U;
 	test->replies[0][2]=1U,test->replies[0][3]=2U;

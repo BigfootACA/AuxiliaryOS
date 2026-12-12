@@ -44,6 +44,8 @@ typedef struct bootmgrd_ops{
 	int(*efi_set_variables)(int bus,const ipcbus_message*const*messages,size_t count);
 	int(*update_items)(int bus,ipcbus_view request);
 	int(*read_items)(int bus,ipcbus_writer*writer);
+	/* Reboot after an unattended boot cannot be completed. Tests may replace it. */
+	int(*reboot)(void);
 	const char*efi;
 	const char*devices;
 	const char*block;
@@ -85,6 +87,10 @@ extern int bootmgrd_update_items(int bus,ipcbus_view request);
 extern int bootmgrd_read_items(int bus,ipcbus_writer*writer);
 extern int bootmgrd_scan_items(int bus,bootmenu_list*list);
 extern int bootmgrd_item_linux_config(const boot_item*item,linux_boot_config*config);
+/* Parse bootmgr.autoboot arguments from one kernel command line. */
+extern int bootmgrd_autoboot_parse(
+	const char*cmdline,char*entry,size_t entry_size,unsigned*delay
+);
 
 typedef struct bootmgrd{
 	const bootmgrd_ops*ops;
@@ -109,6 +115,12 @@ typedef struct bootmgrd{
 	pid_t child;
 	int child_pipe;
 	ipcbus_call*boot_call;
+	/* The unattended boot deadline and its terminal result. */
+	char autoboot_id[BOOTMENU_ID_MAX];
+	uint64_t autoboot_deadline_ms;
+	bool autoboot_pending;
+	bool autoboot_started;
+	bool autoboot_failed;
 }bootmgrd;
 
 /* Serves at path (BOOTMGR_BUS_PATH for NULL) once a first scan is done. */

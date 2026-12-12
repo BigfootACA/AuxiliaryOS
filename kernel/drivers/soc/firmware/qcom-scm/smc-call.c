@@ -16,6 +16,7 @@
 #include<string.h>
 #include<list.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/soc/dma.h>
@@ -26,6 +27,7 @@
 
 #define QCOM_SCM_EBUSY_WAIT_MS        30U
 #define QCOM_SCM_EBUSY_MAX_RETRIES    20U
+#define QCOM_SCM_EBUSY_MAX_BACKOFF_MS 1000U
 #define QCOM_SCM_REG_ARGS             4U
 #define QCOM_SCM_FIRST_EXT_ARG        3U
 #define QCOM_SCM_EXT_ARGS             (QCOM_SCM_MAX_ARGS-QCOM_SCM_FIRST_EXT_ARG)
@@ -131,11 +133,18 @@ static int qcom_scm_smccc_do(
 		mutex_unlock(&qcom_scm_call_lock);
 		if(r)return r;
 		if((int64_t)result->a0!=QCOM_SCM_V2_EBUSY)break;
-		if(no_retry||retry++>=QCOM_SCM_EBUSY_MAX_RETRIES)break;
+		if(no_retry)break;
+		if(retry++>=QCOM_SCM_EBUSY_MAX_RETRIES){
+			log_error("SCM call remained busy after %u retries",retry);
+			break;
+		}
+		unsigned delay=QCOM_SCM_EBUSY_WAIT_MS<<MIN(retry-1U,5U);
+		if(retry>6U||delay>QCOM_SCM_EBUSY_MAX_BACKOFF_MS)
+			delay=QCOM_SCM_EBUSY_MAX_BACKOFF_MS;
 		if(transport){
 			if(!transport->sleep)return ENOTSUP;
-			transport->sleep(transport->context,QCOM_SCM_EBUSY_WAIT_MS);
-		}else msleep(QCOM_SCM_EBUSY_WAIT_MS);
+			transport->sleep(transport->context,delay);
+		}else msleep(delay);
 	}while(true);
 	return 0;
 }

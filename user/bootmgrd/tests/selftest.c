@@ -44,6 +44,7 @@ static unsigned set_calls;
 static unsigned variable_calls;
 static unsigned item_calls;
 static unsigned item_reads;
+static unsigned autoboot_reboots;
 static unsigned set_failure;
 static int64_t fake_order_attributes=7;
 static bool fake_bad_option;
@@ -510,6 +511,11 @@ static int fake_conf_publish(const char*path){
 	return answer?-1:0;
 }
 
+static int fake_reboot(void){
+	autoboot_reboots++;
+	return 0;
+}
+
 static const bootmgrd_ops fake_ops={
 	.scan=fake_scan,
 	.boot=fake_boot,
@@ -517,6 +523,7 @@ static const bootmgrd_ops fake_ops={
 	.efi_set_variable=fake_set_variable,
 	.update_items=fake_update_items,
 	.read_items=fake_read_items,
+	.reboot=fake_reboot,
 	.efi=TEST_EFI,
 	.devices=TEST_DEVICES,
 	.block=TEST_BLOCK,
@@ -1048,6 +1055,31 @@ static void test_entries(void){
 	(void)call("Rescan",NULL);
 	test_config_watch();
 	bootmenu_list_clear(&list);
+}
+
+static void test_autoboot(void){
+	char entry[BOOTMENU_ID_MAX];
+	unsigned delay=0;
+	check(bootmgrd_autoboot_parse(
+		"console=ttyS0 bootmgr.autoboot=windows:sda17 bootmgr.autoboot_delay=3",
+		entry,sizeof(entry),&delay)==0&&!strcmp(entry,"windows:sda17")&&delay==3,
+		"parse the unattended boot target and delay");
+	check(bootmgrd_autoboot_parse(
+		"bootmgr.autoboot=windows:sda17 bootmgr.autoboot_delay=bad",
+		entry,sizeof(entry),&delay)==EINVAL,
+		"reject an invalid unattended boot delay");
+	autoboot_reboots=0;
+	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
+	server.autoboot_deadline_ms=0;
+	server.autoboot_pending=true;
+	server.autoboot_started=false;
+	server.autoboot_failed=false;
+	check(!bootmgrd_step(&server,0)&&server.autoboot_started&&server.child>0,
+		"start unattended boot from bootmgrd without a GUI");
+	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
+	check(!server.child&&server.autoboot_failed&&
+		autoboot_reboots==1,
+		"a returned unattended image logs failure and requests reboot");
 }
 
 static void test_boot(void){
@@ -2420,6 +2452,7 @@ int main(void){
 	if(efi_changed<0)printf("FAIL: create the kernel's EFI channel: %s\n",strerror(errno));
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));
 	test_entries();
+	test_autoboot();
 	test_boot();
 	test_efi_api();
 	test_payloads();
