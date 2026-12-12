@@ -4695,6 +4695,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	int backing_fd=-1,number=-1,added=-1;
 	intn_t result=-1;
 	char name[FILE_NAME_MAX];
+	static char sysfs_path[FILE_PATH_MAX],sysfs_value[FILE_PATH_MAX],backing_path[FILE_PATH_MAX];
 	struct loop_config config={0};
 	struct loop_info64 status={0};
 	struct loop_backing_info backing_info;
@@ -4720,6 +4721,10 @@ static void loop_linux_ioctl_tests(file*backing){
 	r=file_open(NULL,&loop,name,FILE_RW);
 	check(!r,"open the loop device returned by GET_FREE");
 	if(r)goto out;
+	snprintf(sysfs_path,sizeof(sysfs_path),"/sys/block/loop%d/loop/backing_file",number);
+	check(file_open(NULL,&unbound,sysfs_path,FILE_READ)==ENOENT,
+		"unbound loop has no loop sysfs attributes");
+	if(unbound){file_close(unbound);unbound=NULL;}
 	backing_fd=fd_install(file_ref(backing),0,0);
 	check(backing_fd>=0,"install the backing FD for LOOP_CONFIGURE");
 	if(backing_fd<0)goto out;
@@ -4740,10 +4745,20 @@ static void loop_linux_ioctl_tests(file*backing){
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
 		"LOOP_GET_STATUS64 reports the configured backing");
+	if(file_get_path(backing,backing_path,sizeof(backing_path))){
+		sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
+		if(sysfs_value[strlen(sysfs_value)-1]=='\n')sysfs_value[strlen(sysfs_value)-1]=0;
+		check(!strcmp(sysfs_value,backing_path),"sysfs backing_file reports the real path");
+	}
 	status.lo_file_name[0]='x';
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
 		"LOOP_SET_STATUS64 updates the backing name");
+	if(file_get_path(backing,backing_path,sizeof(backing_path))){
+		sysfs_text(sysfs_path,sysfs_value,sizeof(sysfs_value));
+		if(sysfs_value[strlen(sysfs_value)-1]=='\n')sysfs_value[strlen(sysfs_value)-1]=0;
+		check(!strcmp(sysfs_value,backing_path),"custom name keeps real sysfs backing path");
+	}
 	memzero(&status,sizeof(status));
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
@@ -4770,6 +4785,8 @@ static void loop_linux_ioctl_tests(file*backing){
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		status.lo_sizelimit==1024,
 		"LOOP_SET_CAPACITY preserves the size limit");
+	check(file_ioctl(loop,0x4c99,0,NULL,&result)==EINVAL,
+		"unknown loop ioctl returns EINVAL");
 	{
 		struct loop_info old={0};
 		old.lo_offset=-1;
@@ -4809,6 +4826,9 @@ static void loop_linux_ioctl_tests(file*backing){
 	file_close(second),second=NULL;
 	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
 		backing_info.configured)task_msleep(1);
+	check(file_open(NULL,&unbound,sysfs_path,FILE_READ)==ENOENT,
+		"detached loop removes loop sysfs attributes");
+	if(unbound){file_close(unbound);unbound=NULL;}
 	check(!file_open(NULL,&unbound,name,FILE_RW)&&
 		file_ioctl(unbound,LOOP_SET_CAPACITY,0,NULL,&result)==ENXIO,
 		"LOOP_SET_CAPACITY reports ENXIO for an unbound loop");
