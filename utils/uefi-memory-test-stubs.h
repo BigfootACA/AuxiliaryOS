@@ -46,7 +46,7 @@ typedef uintptr_t uintn_t;
 #define _KERNEL_INITDATA_H
 #define INITDATA_MM_MAP_RESERVER 0x10000014
 #define INITDATA_MM_BOOT_MEMORY_SOURCE 0x10000042
-#define INITDATA_CPIO_VARIANT 0x10000001
+#define INITDATA_CPIO_VARIANT 0x1000002A
 #define EFI_WRAPPER_EFI_STRING_H
 #define _READABLE_H
 #define _LIST_H
@@ -94,12 +94,18 @@ typedef int mutex;
 #define spinlock_lock_func(n,t,args,call,...) t n args{return n##_locked call;}
 #define REGISTER_MM_INVENTORY_LOCK(n,p)
 typedef int(*mm_map_reserver)(const memory_map*);
-struct test_initdata_value{void*value;};
+struct test_initdata_value{
+	union{
+		void*value;
+		mm_map_reserver map_reserver;
+	};
+};
 struct test_initdata{struct test_initdata_value*data;};
 static struct test_initdata_value test_reserver;
 #define FOREACH_INITDATA(t,n) \
-	for(struct test_initdata n={((t)==INITDATA_MM_MAP_RESERVER&& \
-		test_reserver.value)?&test_reserver:NULL};n.data;n.data=NULL)
+	for(struct test_initdata n={ \
+		((t)==INITDATA_MM_MAP_RESERVER&&test_reserver.value)?&test_reserver:NULL}; \
+		n.data;n.data=NULL)
 static inline void mm_inventory_write_begin(void){}
 static inline void mm_inventory_write_end(void){}
 /*
