@@ -788,9 +788,9 @@ static const char*device_status_name(device*dev){
 size_t device_probe_status_text(device*dev,char*value,size_t size){
 	int used;
 	if(!dev||!value||!size)return 0;
-	if(dev->status==DEVICE_FAILED&&dev->probe_errno)
-		used=snprintf(value,size,"failed at %s: %s",dev->probe_step?:"probe",
-			strerror(dev->probe_errno));
+	if(dev->probe_errno)
+		used=snprintf(value,size,"%s at %s: %s (errno %d)",device_status_name(dev),
+			dev->probe_step?:"probe",strerror(dev->probe_errno),dev->probe_errno);
 	else used=snprintf(value,size,"%s",device_status_name(dev));
 	return used>0&&(size_t)used<size?(size_t)used:0;
 }

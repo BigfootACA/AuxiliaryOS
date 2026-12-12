@@ -115,22 +115,32 @@ static void driver_lifecycle_dispose(device*dev){
 
 static __attribute__((noinline)) int driver_probe_status_selftest(void);
 
-static int driver_probe_status_selftest(void){
+static __attribute__((noinline)) int driver_probe_status_selftest(void){
 	device dev={
 		.driver=&driver_lifecycle_mock,
-		.status=DEVICE_FAILED,
-		.probe_errno=EIO,
+		.status=DEVICE_STOPPED,
+		.probe_errno=EPROTO,
 		.probe_step="driver-probe",
 	};
 	char text[128]={0},expected[128];
 	int written;
-	written=snprintf(expected,sizeof(expected),"failed at driver-probe: %s",strerror(EIO));
+	written=snprintf(expected,sizeof(expected),"stopped at driver-probe: %s (errno %d)",
+		strerror(EPROTO),EPROTO);
+	if(written<=0||(size_t)written>=sizeof(expected)||
+		!device_probe_status_text(&dev,text,sizeof(text))||strcmp(text,expected)){
+		log_error("driver self-test: stopped probe summary was '%s'",text);
+		return EIO;
+	}
+	dev.status=DEVICE_FAILED;
+	dev.probe_errno=EIO;
+	written=snprintf(expected,sizeof(expected),"failed at driver-probe: %s (errno %d)",
+		strerror(EIO),EIO);
 	if(written<=0||(size_t)written>=sizeof(expected)||
 		!device_probe_status_text(&dev,text,sizeof(text))||strcmp(text,expected)){
 		log_error("driver self-test: failed probe summary was '%s'",text);
 		return EIO;
 	}
-	log_info("driver probe status self-test: failed reason is formatted");
+	log_info("driver probe status self-test: stopped and failed reasons are formatted");
 	return 0;
 }
 
