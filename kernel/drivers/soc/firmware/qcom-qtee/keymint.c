@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-keymint"
 #include"keymint.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/crypt/crypto.h>
 #include<errno.h>
@@ -54,9 +55,11 @@ int qcom_keymint_encode(uint32_t command,const qcom_keymint_input*input,
 		if(!r)r=pair(&c,0x300002ce,input->vendor_patch);
 	}else{
 		if(!input->blob_size||input->blob_size>sizeof(input->blob))return EINVAL;
-		r=put(&c,5,2);
+		/* no_appid keys (SP protector) carry no APPLICATION_ID; sending tag 29
+		 * makes getKeyCharacteristics reject the blob (-33). */
+		r=put(&c,5,input->no_appid?1:2);
 		if(!r)r=bytes(&c,23,input->blob,input->blob_size);
-		if(!r)r=bytes(&c,29,input->appid,sizeof(input->appid));
+		if(!r&&!input->no_appid)r=bytes(&c,29,input->appid,sizeof(input->appid));
 	}
 	if(!r)*used=c.at;
 	return r;
@@ -65,7 +68,10 @@ int qcom_keymint_encode(uint32_t command,const qcom_keymint_input*input,
 int qcom_keymint_status(const void*buffer,size_t size,int32_t*status){
 	const uint8_t*p=buffer;
 	if(!p||!status||size<8||size>QCOM_KEYMINT_LIMIT)return EPROTO;
-	if(qcom_qtee_read32(p+4)!=size-8U)return EPROTO;
+	/* The KeyMint TA frames its reply as [status:4][body_len:4][body]; some TA
+	 * builds (warsaw keymaster64) return the full output buffer rather than
+	 * trimming it to the payload, so body_len is authoritative and may be < size-8. */
+	if(qcom_qtee_read32(p+4)>size-8U)return EPROTO;
 	*status=(int32_t)qcom_qtee_read32(p);
 	return 0;
 }
@@ -78,7 +84,7 @@ int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*inpu
 		command!=QCOM_KEYMINT_FINISH&&command!=QCOM_KEYMINT_ABORT)return EPERM;
 	if(!input||!buffer||!used||capacity<4||!input->decrypt)return EINVAL;
 	if(command==QCOM_KEYMINT_BEGIN||command==QCOM_KEYMINT_UPDATE){
-		if(input->encrypted_size!=QCOM_KEYMINT_ENCRYPTED_SIZE)return EINVAL;
+		if(!QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size))return EINVAL;
 	}
 	if(command==QCOM_KEYMINT_BEGIN){
 		if(handle||!input->blob_size||input->blob_size>sizeof(input->blob))return EINVAL;
@@ -89,7 +95,12 @@ int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*inpu
 		if(!r)r=pair(&c,0x20000006,1);
 		if(!r)r=pair(&c,0x300003eb,128);
 		if(!r)r=bytes(&c,0x900003e9,input->encrypted,12);
-		if(!r)r=bytes(&c,0x90000259,input->appid,sizeof(input->appid));
+		/* no_appid keys still carry the APPLICATION_ID slot, but empty; omitting
+		 * the slot entirely makes the TA reject the operation (status 6). */
+		if(!r){
+			if(input->no_appid)r=bytes(&c,0x90000259,input->appid,0);
+			else r=bytes(&c,0x90000259,input->appid,sizeof(input->appid));
+		}
 		if(!r)r=bytes(&c,23,input->blob,input->blob_size);
 	}else{
 		if(!handle)return EINVAL;
@@ -97,7 +108,7 @@ int qcom_keymint_encode_operation(uint32_t command,const qcom_keymint_input*inpu
 		if(!r)r=pair(&c,34,handle);
 		if(!r&&command!=QCOM_KEYMINT_ABORT)r=pair(&c,22,0);
 		if(!r&&command==QCOM_KEYMINT_UPDATE)
-			r=bytes(&c,35,input->encrypted+12,QCOM_KEYMINT_ENCRYPTED_SIZE-12U);
+			r=bytes(&c,35,input->encrypted+12,input->encrypted_size-12U);
 	}
 	if(!r){qcom_qtee_write32(buffer,command);*used=c.at;}
 	return r;
@@ -159,11 +170,16 @@ static int policy_value(cbor c,unsigned level,uint32_t tag,unsigned*required){
 		case 0x20000006:bit=16,need=1;break;
 		case 0x10000002:bit=2,need=32;break;
 		case 0x30000003:bit=4,need=256;break;
-		case 0x30000008:bit=32,need=128;break;
+		case 0x30000008:
+			/* MIN_MAC_LENGTH: 128 for the FBE KeyStorage key, 96 for the imported
+			 * synthetic_password protector key. Both are valid AES-GCM keys. */
+			return expect(&c,0,&v)||(v!=96&&v!=128)?EPERM:(*required|=32,0);
 		case 0x700001f7:bit=64;break;
 		case 0x7000012f:bit=128;break;
 		case 0x100002be:
-			return expect(&c,0,&v)||v!=0?EPERM:0;
+			/* ORIGIN: GENERATED(0) for FBE keys, IMPORTED(2) for the software-derived
+			 * synthetic_password protector keystore imports. */
+			return expect(&c,0,&v)||(v!=0&&v!=2)?EPERM:0;
 		case 0x300002c1:case 0x300002c2:case 0x300002ce:case 0x300002cf:
 			return expect(&c,0,&v)||v>UINT32_MAX?EPERM:0;
 		default:return EPERM;
@@ -279,7 +295,7 @@ static int send(qcom_qtee_session*s,uint32_t hal,uint32_t command,
 	return r;
 }
 
-static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t size){
+static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t size,size_t consumed){
 	cbor c={.data=op->response+8,.size=size};
 	const uint8_t*p;
 	uint64_t count,label,v;
@@ -300,7 +316,7 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 			if(command==QCOM_KEYMINT_UPDATE){memcpy(op->plaintext,p,n);op->plaintext_size=n;}
 			seen|=1;
 		}else if(label==37&&command==QCOM_KEYMINT_UPDATE){
-			if((seen&2)||expect(&c,0,&v)||v!=QCOM_KEYMINT_ENCRYPTED_SIZE-12U)return EPROTO;
+			if((seen&2)||expect(&c,0,&v)||v!=consumed)return EPROTO;
 			seen|=2;
 		}else return EPROTO;
 	}
@@ -308,14 +324,29 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	return 0;
 }
 
-static bool boot_conversion_used;
-
+/*
+ * Each 0x311d storage-key conversion touches the reviewed RPMB exception, so by
+ * default only one is permitted per boot (metadata). Reading FBE DE/CE keys
+ * needs one conversion per role; an operator opts in with
+ * qcom_qtee.fbe_conversions=N (metadata + the roles to unlock), default 1.
+ */
+static uint32_t boot_conversions_used;
+static uint32_t conversion_budget=1;
+REGISTER_CMDLINE(qcom_qtee_fbe_conversions){
+	.key="qcom_qtee.fbe_conversions=",.type=cmd_cb_unsigned,
+	.target.uint32=&conversion_budget,.val_len=sizeof(conversion_budget),
+	.min.uint32=1,.max.uint32=4,
+};
 
 bool qcom_keymint_conversion_available(qcom_qtee_session*s){
-	return s&&s->ops&&!__atomic_load_n(&boot_conversion_used,__ATOMIC_ACQUIRE);
+	return s&&s->ops&&__atomic_load_n(&boot_conversions_used,__ATOMIC_ACQUIRE)<conversion_budget;
 }
 
-static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+/* Convert op->plaintext (a storage key) to the ephemeral wrapped key. Returns a
+ * pointer into op->response. Consumes one unit of the per-boot conversion budget
+ * and (if set) records conversion_attempted. */
+static int convert_op(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,
+	qcom_keymint_operation*op,const uint8_t**wrapped,size_t*wrapped_len){
 	cbor c={.data=op->request,.size=sizeof(op->request),.at=4};
 	const uint8_t*p;
 	uint64_t count,label;
@@ -327,9 +358,15 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	if(!r)r=bytes(&c,23,op->plaintext,op->plaintext_size);
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
-	if(!r&&__atomic_exchange_n(&boot_conversion_used,true,__ATOMIC_ACQ_REL))r=EALREADY;
 	if(!r){
-		if(input->conversion_attempted)*input->conversion_attempted=true;
+		/* Reserve one unit of the boot conversion budget, rolling back if none left. */
+		if(__atomic_fetch_add(&boot_conversions_used,1,__ATOMIC_ACQ_REL)>=conversion_budget){
+			__atomic_fetch_sub(&boot_conversions_used,1,__ATOMIC_ACQ_REL);
+			r=EALREADY;
+		}
+	}
+	if(!r){
+		if(input&&input->conversion_attempted)*input->conversion_attempted=true;
 		r=send_request(s,hal,QCOM_KEYMINT_CONVERT,op->request,c.at,op->response,&size);
 	}
 	crypto_memzero(op->request,sizeof(op->request));
@@ -337,12 +374,23 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	c=(cbor){.data=op->response+8,.size=size};
 	if(expect(&c,5,&count)||count!=1||expect(&c,0,&label)||label!=36||
 		read_bytes(&c,&p,&n)||n!=QCOM_KEYMINT_EPHEMERAL_SIZE||c.at!=c.size)return EPROTO;
+	*wrapped=p;*wrapped_len=n;
+	return 0;
+}
+
+static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+	const uint8_t*p;
+	size_t n;
+	int r=convert_op(s,hal,input,op,&p,&n);
+	if(r)return r;
+	/* The FBE callback needs the still-open HAL to unwrap further containers. */
+	if(input->fbe)return input->fbe(s,hal,input->metadata_data,p,n);
 	return input->metadata(input->metadata_data,p,n);
 }
 
 static bool metadata_session(const qcom_qtee_session*s,const qcom_keymint_input*input){
 	return s&&s->ops&&s->refuse_listeners&&!s->pool&&!s->stopped&&!s->poisoned&&
-		input&&input->metadata&&input->decrypt&&input->convert&&input->encrypted_size==QCOM_KEYMINT_ENCRYPTED_SIZE;
+		input&&(input->metadata||input->fbe)&&input->decrypt&&input->convert&&QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size);
 }
 
 int qcom_keymint_session_enter(qcom_qtee_session*s){
@@ -372,16 +420,16 @@ static int keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_in
 		crypto_memzero(op->request,sizeof(op->request));
 		r=qcom_keymint_encode_operation(command,input,op->handle,op->request,sizeof(op->request),&used);
 		if(!r)r=send_request(s,hal,command,op->request,used,op->response,&body_size);
-		if(!r)r=operation_reply(command,op,body_size);
+		if(!r)r=operation_reply(command,op,body_size,input->encrypted_size-12U);
 		crypto_memzero(op->response,sizeof(op->response));
 		if(r)break;
 	}
 	/* Retain the BEGIN handle only for cleanup through conversion. */
 	handle=op->handle;
 	op->handle=0;
-	if(!r&&op->plaintext_size!=QCOM_KEYMINT_PLAIN_SIZE)r=EPROTO;
+	if(!r&&op->plaintext_size!=input->encrypted_size-QCOM_KEYMINT_GCM_OVERHEAD)r=EPROTO;
 	if(!r){
-		log_debug("metadata decrypt authenticated bytes=%u; conversion probe",QCOM_KEYMINT_PLAIN_SIZE);
+		log_debug("metadata decrypt authenticated bytes=%zu; conversion probe",input->encrypted_size-QCOM_KEYMINT_GCM_OVERHEAD);
 		r=convert_probe(s,hal,input,op);
 	}
 	if(r&&input->configure&&handle&&!s->stopped&&!s->poisoned){
@@ -444,6 +492,99 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 	if(r)return r;
 	r=keymint_unwrap(s,hal,input,op);
 	qcom_keymint_session_leave(s);
+	return r;
+}
+
+/* Unwrap another container through an already-open HAL, without re-entering the
+ * session lock: for use from inside a metadata callback that still holds it. */
+int qcom_keymint_unwrap_locked(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+	return keymint_unwrap(s,hal,input,op);
+}
+
+/* BEGIN/UPDATE/FINISH an AES-GCM decrypt, leaving the plaintext in op. No
+ * conversion. The caller holds the session and an open HAL. */
+static int decrypt_to_plaintext(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+	static const uint32_t commands[]={QCOM_KEYMINT_BEGIN,QCOM_KEYMINT_UPDATE,QCOM_KEYMINT_FINISH};
+	size_t used,body_size;
+	int r=0;
+	for(unsigned i=0;i<ARRAY_SIZE(commands)&&!r;i++){
+		uint32_t command=commands[i];
+		crypto_memzero(op->request,sizeof(op->request));
+		r=qcom_keymint_encode_operation(command,input,op->handle,op->request,sizeof(op->request),&used);
+		if(!r)r=send_request(s,hal,command,op->request,used,op->response,&body_size);
+		if(!r)r=operation_reply(command,op,body_size,input->encrypted_size-12U);
+		crypto_memzero(op->response,sizeof(op->response));
+	}
+	return r;
+}
+
+static void abort_operation(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+	size_t used,body_size;
+	uint64_t handle=op->handle;
+	if(!handle||s->stopped||s->poisoned)return;
+	crypto_memzero(op->request,sizeof(op->request));
+	if(!qcom_keymint_encode_operation(QCOM_KEYMINT_ABORT,input,handle,op->request,sizeof(op->request),&used))
+		(void)send_request(s,hal,QCOM_KEYMINT_ABORT,op->request,used,op->response,&body_size);
+	op->handle=0;
+}
+
+/*
+ * Decrypt an AES-256-GCM blob with a keystore key and return the plaintext.
+ * input->encrypted = nonce(12)||ciphertext||tag(16); input->blob = KM key blob.
+ * Set input->no_appid for keys created without an APPLICATION_ID (the SP
+ * protector key). Used for the synthetic-password spblob keystore layer.
+ */
+int qcom_keymint_gcm_decrypt(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,
+	uint8_t*out,size_t cap,size_t*out_len){
+	qcom_keymint_policy policy={0};
+	qcom_keymint_operation*op=NULL;
+	int r;
+	if(out_len)*out_len=0;
+	if(!s||!hal||!input||!out||!out_len||!input->decrypt||
+		!QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size))return EINVAL;
+	if((r=qcom_keymint_parse_policy(input->blob,input->blob_size,&policy)))goto out;
+	if(!policy.decrypt_allowed){r=EPERM;goto out;}
+	/* getKeyCharacteristics primes the keyblob in the TA; begin alone fails
+	 * (status 6) on these keystore keys without it. */
+	if((r=send(s,hal,QCOM_KEYMINT_CHARACTERISTICS,input)))goto out;
+	if(!(op=zalloc(sizeof(*op)))){r=ENOMEM;goto out;}
+	r=decrypt_to_plaintext(s,hal,input,op);
+	if(!r){
+		if(op->plaintext_size>cap)r=EINVAL;
+		else{memcpy(out,op->plaintext,op->plaintext_size);*out_len=op->plaintext_size;}
+	}
+	if(r)abort_operation(s,hal,input,op);
+	crypto_memzero(op,sizeof(*op));
+	free(op);
+out:
+	crypto_memzero(&policy,sizeof(policy));
+	return r;
+}
+
+/*
+ * Convert a software-decrypted vold storage key into the 100-byte ephemeral
+ * wrapped key for blk_crypto. The CE software path decrypts encrypted_key itself
+ * and still needs the TA CONVERT step the DE path gets from convert_probe.
+ */
+int qcom_keymint_convert_key(qcom_qtee_session*s,uint32_t hal,const uint8_t*storage_key,size_t len,
+	uint8_t wrapped[100],size_t*wrapped_size){
+	qcom_keymint_operation*op=NULL;
+	const uint8_t*conv=NULL;
+	size_t conv_len=0;
+	int r;
+	if(wrapped_size)*wrapped_size=0;
+	if(!s||!hal||!storage_key||!len||len>QCOM_KEYMINT_PLAIN_MAX||!wrapped||!wrapped_size)return EINVAL;
+	if(!(op=zalloc(sizeof(*op))))return ENOMEM;
+	memcpy(op->plaintext,storage_key,len);
+	op->plaintext_size=len;
+	r=convert_op(s,hal,NULL,op,&conv,&conv_len);
+	if(!r){
+		if(conv_len!=QCOM_KEYMINT_EPHEMERAL_SIZE)r=EPROTO;
+		else{memcpy(wrapped,conv,QCOM_KEYMINT_EPHEMERAL_SIZE);*wrapped_size=QCOM_KEYMINT_EPHEMERAL_SIZE;}
+	}
+	crypto_memzero(op,sizeof(*op));
+	free(op);
+	if(r)crypto_memzero(wrapped,100U);
 	return r;
 }
 
