@@ -169,7 +169,64 @@ static int heap_call(size_t size,int fd_flags,file**out,int*status){
 	return heap_call_path("/kernel/memory/heaps/system",size,fd_flags,out,status);
 }
 
-static void heap_contract(void){
+static int heap_call_user(mm_struct*mm,uintn_t base,size_t size,int fd_flags,
+	file**out,int*status,uint32_t*descriptor_flags){
+	uint64_t request_words[64];
+	const void*request;
+	size_t request_len;
+	struct ipcbus_call_args args={
+		.path=base,.name=base+128,.data=base+512,
+		.reply=base+1024,.reply_cap=128,
+		.reply_fds=base+2048,.reply_fds_cap=1,
+	};
+	int32_t received=-1;
+	int bus=-1,r;
+	ipcbus_writer writer;
+	file*result=NULL;
+	ipcbus_writer_init(&writer,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd_flags");
+	ipcbus_write_int(&writer,fd_flags);
+	ipcbus_write_key(&writer,"size");
+	ipcbus_write_int(&writer,size);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&request,&request_len);
+	if(!r)r=mm_copy_to_user(mm,base,"/kernel/memory/heaps/system",
+		sizeof("/kernel/memory/heaps/system"));
+	if(!r)r=mm_copy_to_user(mm,base+128,"Allocate",sizeof("Allocate"));
+	if(!r)r=mm_copy_to_user(mm,base+512,request,request_len);
+	if(!r)r=mm_copy_to_user(mm,base+2048,&received,sizeof(received));
+	if(!r)bus=syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
+	if(bus<0){r=-bus;bus=-1;}
+	if(!r){
+		args.len=request_len;
+		r=mm_copy_to_user(mm,base+256,&args,sizeof(args));
+	}
+	if(!r){
+		intn_t result_code=syscall_dispatch(SYS_ipcbus_call,
+			(uintn_t)bus,base+256,0,0,0,0);
+		if(result_code<0)r=-result_code;
+	}
+	if(!r)r=mm_copy_from_user(mm,&args,base+256,sizeof(args));
+	if(!r)r=mm_copy_from_user(mm,&received,base+2048,sizeof(received));
+	if(status)*status=r?0:args.status;
+	if(!r&&args.reply_nfds==1&&received>=0){
+		result=fd_get(received);
+		if(!result)r=EBADF;
+		else if(descriptor_flags)r=fd_get_flags(received,descriptor_flags);
+	}
+	if(received>=0)fd_close(received);
+	if(bus>=0)fd_close(bus);
+	ipcbus_writer_fini(&writer);
+	if(r){
+		file_unref(result);
+		return r;
+	}
+	*out=result;
+	return 0;
+}
+
+static void heap_contract(mm_struct*mm){
 	file*readonly=NULL;
 	int status=0;
 	check(!heap_call(PAGE_SIZE,O_RDONLY,&readonly,&status)&&!status&&readonly&&
@@ -191,12 +248,39 @@ static void heap_contract(void){
 	while(count)file_unref(held[--count]);
 	file*oversized=NULL;
 	status=0;
-	size_t too_large=(size_t)(DMA_HEAP_MAX_PAGES+1)*PAGE_SIZE;
+	size_t too_large=(size_t)PAGE_SIZE<<32;
 	int oversized_result=heap_call_path("/kernel/memory/heaps/contiguous",
 		too_large,O_RDWR,&oversized,&status);
-	check(oversized_result==E2BIG||status==E2BIG,
+	check(oversized_result==ENOMEM||status==ENOMEM,
 		"contiguous heap rejects an oversized request before order rounding");
 	if(oversized)file_unref(oversized);
+	file*limit=NULL;
+	status=0;
+	int limit_result=heap_call_path("/kernel/memory/heaps/contiguous",
+		(size_t)(DMA_HEAP_MAX_PAGES+1)*PAGE_SIZE,O_RDWR,&limit,&status);
+	check(limit_result==ENOMEM||status==ENOMEM,
+		"contiguous heap reports ENOMEM at its allocation limit");
+	if(limit)file_unref(limit);
+	file*invalid=NULL;
+	status=0;
+	int invalid_result=heap_call(PAGE_SIZE,O_CLOEXEC|4,&invalid,&status);
+	check(invalid_result==EINVAL||status==EINVAL,
+		"heap Allocate rejects invalid descriptor flags with EINVAL");
+	if(invalid)file_unref(invalid);
+	uintn_t user_base=0x52000000;
+	if(!mm_map_area(mm,user_base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,NULL,0)){
+		file*requested=NULL;
+		uint32_t descriptor_flags=0;
+		status=0;
+		int user_result=heap_call_user(mm,user_base,PAGE_SIZE,
+			O_RDONLY|O_CLOEXEC,&requested,&status,&descriptor_flags);
+		check(!user_result&&!status&&requested&&
+			(descriptor_flags&FD_CLOEXEC),
+			"heap Allocate applies requested CLOEXEC to its reply FD");
+		file_unref(requested);
+		mm_unmap_area(mm,user_base,2*PAGE_SIZE);
+	}else check(false,"map user heap flag fixture");
 	size_t released=0;
 	file*padded=NULL;
 	int r=dma_heap_alloc_accounted(3*PAGE_SIZE,true,NULL,
@@ -461,7 +545,7 @@ static int selftest(void){
 		lifetime(mm);
 		batch();
 		retirement();
-		heap_contract();
+		heap_contract(mm);
 		current->files=old_files;
 		current->mm=old_mm;
 	}

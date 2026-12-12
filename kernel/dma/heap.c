@@ -73,16 +73,18 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 		(ipcbus_view_size(flag)&&!ipcbus_view_int(flag,&flags))||flags)return EINVAL;
 	if(ipcbus_view_size(fd_flag)&&!ipcbus_view_int(fd_flag,&fd_flags))return EINVAL;
 	if(ipcbus_view_size(owner)&&!ipcbus_view_int(owner,&owner_charge))return EINVAL;
-	if(owner_charge||fd_flags&~(O_CLOEXEC|O_ACCMODE))return EACCES;
+	if(owner_charge)return EACCES;
+	if(fd_flags&~(O_CLOEXEC|O_ACCMODE)||
+		(fd_flags&O_ACCMODE)==O_ACCMODE)return EINVAL;
 	if((uint64_t)size>SIZE_MAX)return EOVERFLOW;
 	size_t max_bytes=(size_t)PAGE_SIZE*MIN(DMA_HEAP_MAX_PAGES,1U<<(MAX_ORDER-1));
-	if((uint64_t)size>max_bytes)return E2BIG;
+	if((uint64_t)size>max_bytes)return ENOMEM;
 	size_t bytes=round_up((size_t)size,PAGE_SIZE);
 	if(h->contiguous){
 		unsigned order=0;
 		while((size_t)(1U<<order)*PAGE_SIZE<bytes)order++;
 		bytes=(size_t)(1U<<order)*PAGE_SIZE;
-		if(bytes>max_bytes)return E2BIG;
+		if(bytes>max_bytes)return ENOMEM;
 	}
 	if(bytes<(size_t)size||heap_reserve(h,bytes))return EDQUOT;
 	file_flag access=(fd_flags&O_ACCMODE)==O_RDONLY?FILE_READ:
@@ -97,7 +99,11 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_fd(&w,0);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kcall_reply_files(call,data,len,&fo,1);
+	if(!r){
+		ipcbus_kcall_set_reply_fd_flags(call,fd_flags);
+		r=ipcbus_kcall_reply_stage(call,data,len,&fo,1);
+		if(!r)ipcbus_kcall_reply_commit(call);
+	}
 	ipcbus_writer_fini(&w);
 	file_unref(fo);
 	return r;

@@ -217,6 +217,8 @@ extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 // with descriptors, as for ipcbus_kchannel_send_files; a kernel caller gets none
 extern int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
+/* Select descriptor flags for a staged reply, such as IPCBUS_CLOEXEC. */
+extern void ipcbus_kcall_set_reply_fd_flags(ipcbus_kcall*call,uint32_t flags);
 /*
  * A synchronous answer in two steps, for a caller that must not be told of
  * an object before it exists: stage does every step that can fail, copying

@@ -471,6 +471,10 @@ int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	return kcall_answer(call,buf,len,0,files,nfiles);
 }
 
+void ipcbus_kcall_set_reply_fd_flags(ipcbus_kcall*call,uint32_t flags){
+	if(call)call->fd_flags|=flags&IPCBUS_CLOEXEC;
+}
+
 /*
  * Stage a synchronous answer: every step that can fail happens here, so the
  * commit that publishes the answer and installs its files cannot fail.
