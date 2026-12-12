@@ -2,6 +2,7 @@
 
 #include"procfs-private.h"
 #include<net/if_arp.h>
+#include<net/route.h>
 
 static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
 	size_t length;

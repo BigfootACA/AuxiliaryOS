@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<netinet/tcp.h>
 
 static int procfs_put_padded_line(text_buffer*b,const char*line,size_t width){
 	size_t length;
