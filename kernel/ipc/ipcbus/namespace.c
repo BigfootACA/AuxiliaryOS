@@ -722,7 +722,9 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	memcpy(who->groups,t->groups,who->ngroups*sizeof(who->groups[0]));
 	who->caps=t->cap_effective;
 	who->role=t->aux_role;
-	strlcpy(who->role_unit,t->aux_role_unit,sizeof(who->role_unit));
+	/* Only a service has a unit; any other role is stamped with none. */
+	if(t->aux_role==AUX_ROLE_SERVICE)
+		strlcpy(who->role_unit,t->aux_role_unit,sizeof(who->role_unit));
 }
 
 int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len){

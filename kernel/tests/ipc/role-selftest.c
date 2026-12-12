@@ -133,3 +133,28 @@ static int adb_shell_role_selftest(void){
 REGISTER_DRIVER_SELFTEST(adb_shell_role,"adb-shell-role","adb root shell is admin, adb shell is not",adb_shell_role_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(method_role,"method-role","admin override of role-restricted methods",method_role_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(sender_role,"sender-role","send-time role snapshots",sender_role_selftest,SELFTEST_DEFAULT);
+
+/* The unit a message carries is the service's: no other role is stamped with one. */
+static int sender_unit_selftest(void){
+	task*caller=task_current();
+	uint8_t original=caller->aux_role;
+	char unit[sizeof(caller->aux_role_unit)];
+	ipcbus_sender who;
+	bool service,others=true;
+	strlcpy(unit,caller->aux_role_unit,sizeof(unit));
+	strlcpy(caller->aux_role_unit,"unit-probe",sizeof(caller->aux_role_unit));
+	caller->aux_role=AUX_ROLE_SERVICE;
+	ipcbus_sender_current(&who,NULL);
+	service=!strcmp(who.role_unit,"unit-probe");
+	for(uint8_t role=AUX_ROLE_NONE;role<=AUX_ROLE_ACCESSIBILITY;role++){
+		if(role==AUX_ROLE_SERVICE)continue;
+		caller->aux_role=role;
+		ipcbus_sender_current(&who,NULL);
+		others=others&&!who.role_unit[0];
+	}
+	caller->aux_role=original;
+	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
+	log_info("sender unit stamp self test: %s",service&&others?"PASS":"FAIL");
+	return service&&others?0:EIO;
+}
+REGISTER_DRIVER_SELFTEST(sender_unit,"sender-unit","units stamped on service senders alone",sender_unit_selftest,SELFTEST_DEFAULT);

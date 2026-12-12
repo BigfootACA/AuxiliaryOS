@@ -81,7 +81,7 @@ typedef struct ipcbus_message{
 	gid_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
-	// the unit of a sender holding the service role, valid as long as the callback runs; NULL or empty for others
+	// the unit of a sender holding the service role, valid as long as the callback runs; NULL for any other role
 	const char*role_unit;
 	// the sender's effective capabilities, captured at send time
 	uint64_t caps;
