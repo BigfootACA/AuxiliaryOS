@@ -144,6 +144,9 @@ extern void remoteproc_test_set_sysfs_store_hook(
 	void(*hook)(remoteproc*rproc,remoteproc_sysfs_store store,void*arg),
 	void*arg
 );
+extern void remoteproc_test_set_autoboot_hook(
+	void(*hook)(remoteproc*rproc,void*arg),void*arg
+);
 #endif
 extern int remoteproc_add_subdev(
 	remoteproc*rproc,remoteproc_subdev*subdevice

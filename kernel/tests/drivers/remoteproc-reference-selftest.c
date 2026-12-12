@@ -11,6 +11,7 @@
 
 static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 0;}
 static bool test_firmware_available;
+static bool test_autoboot_defer;
 static const uint8_t test_firmware_data[]="x";
 static unsigned test_start_count,test_stop_count;
 static unsigned test_subdev_stop_count;
@@ -29,6 +30,7 @@ static remoteproc_subdev test_subdev={.stop=stop_test_subdev};
 static int request_test_firmware(remoteproc*rproc,const firmware**out,
 	const char*name){
 	(void)rproc;
+	if(test_autoboot_defer)return EPROBE_DEFER;
 	if(!test_firmware_available||
 		(strcmp(name,"unused.mdt")&&strcmp(name,"corrected.mdt")))return ENOENT;
 	firmware*firmware=zalloc(sizeof(*firmware));
@@ -224,6 +226,47 @@ out:
 		(void)task_join(second_task,NULL);
 	}
 }
+
+typedef struct remoteproc_autoboot_race{
+	completion diagnostic_entered;
+	bool lock_held;
+}remoteproc_autoboot_race;
+
+static void remoteproc_autoboot_hook(remoteproc*rproc,void*arg){
+	remoteproc_autoboot_race*race=arg;
+	if(mutex_trylock(&rproc->operation_lock)==0){
+		race->lock_held=false;
+		mutex_unlock(&rproc->operation_lock);
+	}else race->lock_held=true;
+	complete(&race->diagnostic_entered);
+}
+
+static void test_remoteproc_autoboot_lock(unsigned*passed,unsigned*failed){
+	device dev={0};
+	remoteproc rproc;
+	remoteproc_autoboot_race race={0};
+	int error;
+	#define result(c,s) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",s);}}while(0)
+	completion_init(&race.diagnostic_entered,"remoteproc-autoboot-entered");
+	test_autoboot_defer=true;
+	firmware_root_ready();
+	firmware_storage_ready();
+	remoteproc_test_set_autoboot_hook(remoteproc_autoboot_hook,&race);
+	error=remoteproc_init(&rproc,&dev,"remoteproc-autoboot-test",&ops,
+		"unused.mdt",NULL,true);
+	if(!error)error=remoteproc_register(&rproc);
+	result(!error,"register an autoboot processor for lock testing");
+	if(error)goto out;
+	result(!selftest_wait_completion(&race.diagnostic_entered),
+		"autoboot reaches its locked diagnostic path");
+	result(race.lock_held,
+		"autoboot diagnostic keeps the operation lock while formatting firmware");
+out:
+	remoteproc_test_set_autoboot_hook(NULL,NULL);
+	if(rproc.registered)(void)remoteproc_unregister(&rproc);
+	test_autoboot_defer=false;
+	#undef result
+}
 #endif
 
 static int remoteproc_reference_selftest(void){
@@ -236,6 +279,7 @@ static int remoteproc_reference_selftest(void){
 	unsigned passed=0,failed=0;
 	int error=0;
 	test_firmware_available=false;
+	test_autoboot_defer=false;
 	test_start_count=test_stop_count=0;
 	test_subdev_stop_count=0,test_subdev_stop_error=0;
 	test_subdev_last_crashed=false;
@@ -305,6 +349,9 @@ static int remoteproc_reference_selftest(void){
 			"enabled\n","enabled\n",&passed,&failed);
 		#endif
 	}
+	#ifdef CONFIG_FULL_SELFTEST
+	test_remoteproc_autoboot_lock(&passed,&failed);
+	#endif
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	backend=log_register_flush_cb_no_replay(
 		"remoteproc-firmware-error",LOG_ERROR,capture_firmware_error,&firmware_error);

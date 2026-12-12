@@ -32,6 +32,8 @@ static unsigned next_remoteproc_index;
 #ifdef CONFIG_FULL_SELFTEST
 static void(*remoteproc_sysfs_store_hook)(remoteproc*,remoteproc_sysfs_store,void*);
 static void*remoteproc_sysfs_store_hook_arg;
+static void(*remoteproc_autoboot_hook)(remoteproc*,void*);
+static void*remoteproc_autoboot_hook_arg;
 #endif
 
 static void publish(remoteproc*rproc){
@@ -358,6 +360,10 @@ void remoteproc_test_set_sysfs_store_hook(
 ){
 	remoteproc_sysfs_store_hook=hook;
 	remoteproc_sysfs_store_hook_arg=arg;
+}
+void remoteproc_test_set_autoboot_hook(void(*hook)(remoteproc*,void*),void*arg){
+	remoteproc_autoboot_hook=hook;
+	remoteproc_autoboot_hook_arg=arg;
 }
 #endif
 
@@ -797,6 +803,10 @@ static int remoteproc_autoboot(void*argument){
 		r = ENODEV;
 		remoteproc_set_result(rproc, REMOTEPROC_FAILED, r);
 		if(mutex_lock(&rproc->operation_lock)==0){
+			#ifdef CONFIG_FULL_SELFTEST
+			if(remoteproc_autoboot_hook)
+				remoteproc_autoboot_hook(rproc,remoteproc_autoboot_hook_arg);
+			#endif
 			const char*firmware=remoteproc_firmware_name(rproc);
 			dev_error(
 				rproc->dev,
