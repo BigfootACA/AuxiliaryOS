@@ -108,22 +108,124 @@ static void qca_release_resources(struct qca_power_resources*r){
 	r->owned=false;
 }
 
+/*
+ * Downstream BT power nodes (qcom,peach-bt and its kin) name each rail
+ * qcom,bt-vdd<rail>-supply, with qcom,bt-vdd<rail>-config = <min_uV max_uV
+ * load_uA ...>. Rails power up I/O and always-on first, core next, RF last;
+ * any rail this list does not know follows in tree order.
+ */
+static const char*const qca_downstream_rails[]={
+	"qcom,bt-vdd18-aon","qcom,bt-vdd12-io","qcom,bt-vdd-aon","qcom,bt-vdd-wlan-aon",
+	"qcom,bt-vdd-dig","qcom,bt-vdd-rfa0p75","qcom,bt-vdd-rfa1p25","qcom,bt-vdd-rfa1p8",
+};
+
+/* The rail a downstream supply property names, without its -supply suffix. */
+static bool qca_downstream_rail(const char*property,char*rail,size_t size){
+	static const char prefix[]="qcom,bt-vdd",suffix[]="-supply";
+	size_t length=strlen(property);
+	if(length<=sizeof(prefix)-1U+sizeof(suffix)-1U||strncmp(property,prefix,sizeof(prefix)-1U)||
+		strcmp(property+length-(sizeof(suffix)-1U),suffix))return false;
+	length-=sizeof(suffix)-1U;
+	if(length>=size)return false;
+	memcpy(rail,property,length);
+	rail[length]=0;
+	return true;
+}
+
+static bool qca_has_downstream_binding(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	char rail[64];
+	int property;
+	if(!tree)return false;
+	fdt_for_each_property_offset(property,tree,dev->of.node){
+		const char*name;
+		if(fdt_getprop_by_offset(tree,property,&name,NULL)&&qca_downstream_rail(name,rail,sizeof(rail)))return true;
+	}
+	return false;
+}
+
+static int qca_get_downstream_rail(device*dev,const char*rail,struct qca_power_resources*r){
+	char config[80];
+	uint32_t min=0,max=0,load=0;
+	if(r->supply_count>=QCA_MAX_SUPPLIES)return E2BIG;
+	errno=0;
+	regulator*supply=regulator_get_optional(dev,rail);
+	if(!supply)return errno?:ENODEV;
+	r->supplies[r->supply_count++]=supply;
+	snprintf(config,sizeof(config),"%s-config",rail);
+	/* <min_uV max_uV load_uA ...>: a rail the chip needs at a level it cannot have fails the probe */
+	int error;
+	if(!of_read_u32_index(&dev->of,config,0,&min)&&!of_read_u32_index(&dev->of,config,1,&max)){
+		if(min>INT_MAX||max>INT_MAX||max<min){
+			dev_err(dev,"%s: invalid voltage range %u..%u uV",rail,min,max);
+			return EINVAL;
+		}
+		if(min&&(error=regulator_set_voltage(supply,(int)min,(int)max))){
+			dev_err(dev,"%s: cannot set %u..%u uV: %s",rail,min,max,strerror(error));
+			return error;
+		}
+	}
+	if(!of_read_u32_index(&dev->of,config,2,&load)){
+		if(load>INT_MAX){
+			dev_err(dev,"%s: invalid load %u uA",rail,load);
+			return EINVAL;
+		}
+		if(load&&(error=regulator_set_load(supply,(int)load))){
+			dev_err(dev,"%s: cannot set a %u uA load: %s",rail,load,strerror(error));
+			return error;
+		}
+	}
+	return 0;
+}
+
+static bool qca_known_rail(const char*rail){
+	for(unsigned i=0;i<ARRAY_SIZE(qca_downstream_rails);i++)
+		if(!strcmp(qca_downstream_rails[i],rail))return true;
+	return false;
+}
+
+static int qca_get_downstream_supplies(device*dev,struct qca_power_resources*r){
+	fdt tree=of_node_get_fdt(&dev->of);
+	char property[80],rail[64];
+	int offset,error;
+	for(unsigned i=0;i<ARRAY_SIZE(qca_downstream_rails);i++){
+		snprintf(property,sizeof(property),"%s-supply",qca_downstream_rails[i]);
+		if(fdt_getprop(tree,dev->of.node,property,NULL)&&
+			(error=qca_get_downstream_rail(dev,qca_downstream_rails[i],r)))return error;
+	}
+	fdt_for_each_property_offset(offset,tree,dev->of.node){
+		const char*name;
+		if(!fdt_getprop_by_offset(tree,offset,&name,NULL)||!qca_downstream_rail(name,rail,sizeof(rail))||
+			qca_known_rail(rail))continue;
+		if((error=qca_get_downstream_rail(dev,rail,r)))return error;
+	}
+	return 0;
+}
+
 int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
 	struct qca_power_resources*r){
 	const struct qca_btsoc_data*soc=qca_btsoc_get_data(type);
 	int error;
 	if(!dev||!soc||!r)return EINVAL;
 	r->owned=true;
+	/* Each rail by its upstream name first; a node that also names downstream rails may lack some. */
+	bool downstream=qca_has_downstream_binding(dev);
 	for(unsigned i=0;i<soc->supply_count;i++){
+		unsigned index=r->supply_count;
 		errno=0;
-		r->supplies[i]=regulator_get_optional(dev,soc->supply_names[i]);
-		if(!r->supplies[i]&&errno==EPROBE_DEFER){error=errno;goto fail;}
-		if(!r->supplies[i]&&errno==ENODEV&&soc->supply_aliases&&soc->supply_aliases[i]){
+		r->supplies[index]=regulator_get_optional(dev,soc->supply_names[i]);
+		if(!r->supplies[index]&&errno==EPROBE_DEFER){error=errno;goto fail;}
+		if(!r->supplies[index]&&errno==ENODEV&&soc->supply_aliases&&soc->supply_aliases[i]){
 			errno=0;
-			r->supplies[i]=regulator_get_optional(dev,soc->supply_aliases[i]);
+			r->supplies[index]=regulator_get_optional(dev,soc->supply_aliases[i]);
 		}
-		if(!r->supplies[i]){error=errno?:ENODEV;goto fail;}
-		r->supply_count=i+1;
+		if(!r->supplies[index]&&errno==EPROBE_DEFER){error=errno;goto fail;}
+		if(!r->supplies[index]){
+			if(downstream&&errno==ENODEV)continue;
+			error=errno?:ENODEV;
+			goto fail;
+		}
+		r->supply_count++;
 	}
 	for(unsigned i=0;i<soc->optional_supply_count;i++){
 		unsigned index=r->supply_count;
@@ -137,6 +239,7 @@ int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
 		if(!r->supplies[index]&&errno==EPROBE_DEFER){error=errno;goto fail;}
 		if(r->supplies[index])r->supply_count++;
 	}
+	if(downstream&&(error=qca_get_downstream_supplies(dev,r)))goto fail;
 	errno=0;
 	r->enable=gpiod_get_optional(dev,"enable",0);
 	if(!r->enable&&errno==ENODEV)r->enable=gpiod_get_optional(dev,"bt-enable",0);
@@ -149,6 +252,7 @@ int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
 	}
 	errno=0;
 	r->swctrl=gpiod_get_optional(dev,"swctrl",0);
+	if(!r->swctrl&&errno==ENODEV)r->swctrl=gpiod_get_optional(dev,"qcom,bt-sw-ctrl",0);
 	if(!r->swctrl&&errno&&errno!=ENODEV){error=errno;goto fail;}
 	if(r->swctrl){
 		error=gpiod_request(r->swctrl,"qca-bt-swctrl");
@@ -178,6 +282,7 @@ static bool qca_has_direct_binding(device*dev,const struct qca_btsoc_data*soc){
 			if(n>0&&(size_t)n<sizeof(name)&&fdt_getprop(tree,dev->of.node,name,NULL))return true;
 		}
 	}
+	if(qca_has_downstream_binding(dev))return true;
 	return fdt_getprop(tree,dev->of.node,"enable-gpios",NULL)||
 		fdt_getprop(tree,dev->of.node,"bt-enable-gpios",NULL)||
 		fdt_getprop(tree,dev->of.node,"qcom,bt-en-gpios",NULL)||

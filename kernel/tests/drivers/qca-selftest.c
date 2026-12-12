@@ -418,6 +418,161 @@ static void test_power_resources(void){
 	free(m);
 }
 
+/* A downstream BT power node: rails in scrambled tree order, one unknown. */
+static unsigned qca_downstream_order[8],qca_downstream_enabled;
+
+static int qca_downstream_enable(regulator_dev*rdev){
+	unsigned*id=regulator_get_drvdata(rdev);
+	if(id&&qca_downstream_enabled<ARRAY_SIZE(qca_downstream_order))
+		qca_downstream_order[qca_downstream_enabled++]=*id;
+	return 0;
+}
+
+static int qca_downstream_disable(regulator_dev*rdev){
+	(void)rdev;
+	return 0;
+}
+
+static unsigned qca_downstream_voltage_sets;
+
+static int qca_downstream_set_voltage_sel(regulator_dev*rdev,unsigned selector){
+	(void)rdev,(void)selector;
+	qca_downstream_voltage_sets++;
+	return 0;
+}
+
+static const regulator_ops qca_downstream_ops={
+	.enable=qca_downstream_enable,.disable=qca_downstream_disable,
+	.set_voltage_sel=qca_downstream_set_voltage_sel,
+};
+
+/* Publish rails[i] as providers and point the consumer's <name>-supply at them. */
+static int qca_downstream_build(struct qca_supply_fixture*f,struct qca_model*m,
+	const char*const*names,unsigned count,unsigned*registered,const uint32_t dig[3]){
+	static unsigned ids[QCA_MAX_SUPPLIES];
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		char name[32];
+		snprintf(name,sizeof(name),"rail-%u",i);
+		int node=fdt_add_subnode(f->tree,0,name);
+		if(node<0||fdt_setprop_u32(f->tree,node,"phandle",0x200U+i))return EINVAL;
+	}
+	int consumer=fdt_add_subnode(f->tree,0,"bt_peach");
+	if(consumer<0||fdt_setprop_string(f->tree,consumer,"compatible","qcom,peach-bt"))return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		char property[80];
+		snprintf(property,sizeof(property),"%s-supply",names[i]);
+		if(fdt_setprop_u32(f->tree,consumer,property,0x200U+i))return EINVAL;
+	}
+	if(dig){
+		fdt32_t config[3]={cpu_to_fdt32(dig[0]),cpu_to_fdt32(dig[1]),cpu_to_fdt32(dig[2])};
+		if(fdt_setprop(f->tree,fdt_path_offset(f->tree,"/bt_peach"),"qcom,bt-vdd-dig-config",config,sizeof(config)))return EINVAL;
+	}
+	for(unsigned i=0;i<count;i++){
+		char path[32];
+		snprintf(path,sizeof(path),"/rail-%u",i);
+		ids[i]=i;
+		f->nodes[i]=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,path)};
+		f->providers[i]=(device){.status=DEVICE_STARTED,.of=f->nodes[i]};
+		snprintf(f->names[i],sizeof(f->names[i]),"qca-downstream-%u",i);
+		strlcpy(f->providers[i].id,f->names[i],sizeof(f->providers[i].id));
+		/* 500 mV to 2 V in 4 mV steps */
+		f->desc[i]=(regulator_desc){.name=f->names[i],.ops=&qca_downstream_ops,
+			.min_uV=500000,.uV_step=4000,.n_voltages=376};
+		regulator_config cfg={.dev=&f->providers[i],.of_node=&f->nodes[i],.driver_data=&ids[i]};
+		if(!(f->regulators[i]=regulator_register(&f->desc[i],&cfg)))return errno?:EIO;
+		(*registered)++;
+	}
+	m->consumer=(device){.status=DEVICE_STARTED,.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bt_peach")}};
+	return 0;
+}
+
+/* A node naming both upstream and downstream rails, and rail configs a probe must refuse. */
+static int qca_downstream_try(const uint32_t dig[3],unsigned*supplies){
+	static const char*const rails[]={"vddio","qcom,bt-vdd-dig","qcom,bt-vdd18-aon"};
+	struct qca_supply_fixture*f=zalloc(sizeof(*f));
+	struct qca_model*m=zalloc(sizeof(*m));
+	struct qca_power_resources resources={};
+	unsigned registered=0;
+	int r=ENOMEM;
+	*supplies=UINT_MAX;
+	if(f&&m&&!(r=qca_downstream_build(f,m,rails,ARRAY_SIZE(rails),&registered,dig))){
+		r=qca_get_direct_resources(&m->consumer,QCA_WCN7860,&resources);
+		*supplies=resources.supply_count;
+		if(!r)qca_put_direct_resources(&resources);
+	}
+	if(f)qca_supply_fixture_destroy(f,registered);
+	free(m);free(f);
+	return r;
+}
+
+/* A node naming both upstream and downstream rails, and rail configs a probe must refuse. */
+static void test_downstream_mixed(void){
+	static const uint32_t reachable[3]={560000U,1036000U,0U},oversized[3]={0x80000000U,0x80000000U,0U},
+		unreachable[3]={5000000U,5000000U,0U};
+	unsigned supplies;
+	qca_downstream_voltage_sets=0;
+	int r=qca_downstream_try(reachable,&supplies);
+	check(!r&&supplies==3,"an upstream rail a downstream node also names is still taken");
+	check(qca_downstream_try(oversized,&supplies)==EINVAL&&!supplies,"a rail config beyond INT_MAX fails the probe");
+	check(qca_downstream_try(unreachable,&supplies)!=0&&!supplies,"a rail voltage the regulator cannot set fails the probe");
+}
+
+static void test_downstream_rails(void){
+	/* tree order; the expected power-up order is 2,1,0,3 */
+	static const char*const rails[]={"qcom,bt-vdd-rfa1p8","qcom,bt-vdd-dig","qcom,bt-vdd18-aon","qcom,bt-vdd-extra"};
+	struct qca_supply_fixture*f=zalloc(sizeof(*f));
+	struct qca_model*m=zalloc(sizeof(*m));
+	struct qca_power_resources resources={};
+	static unsigned ids[4]={0,1,2,3};
+	unsigned registered=0;
+	if(!check(f&&m,"allocate a downstream rail fixture"))goto done;
+	f->tree=f->storage;
+	if(!check(!fdt_create_empty_tree(f->tree,sizeof(f->storage)),"create the downstream rail tree"))goto done;
+	for(unsigned i=0;i<ARRAY_SIZE(rails);i++){
+		char name[32];
+		snprintf(name,sizeof(name),"rail-%u",i);
+		int node=fdt_add_subnode(f->tree,0,name);
+		if(!check(node>=0&&!fdt_setprop_u32(f->tree,node,"phandle",0x200U+i),"add a downstream rail provider node"))goto done;
+	}
+	int consumer=fdt_add_subnode(f->tree,0,"bt_peach");
+	if(!check(consumer>=0&&!fdt_setprop_string(f->tree,consumer,"compatible","qcom,peach-bt"),"add the peach node"))goto done;
+	for(unsigned i=0;i<ARRAY_SIZE(rails);i++){
+		char property[80];
+		snprintf(property,sizeof(property),"%s-supply",rails[i]);
+		if(!check(!fdt_setprop_u32(f->tree,consumer,property,0x200U+i),"name a downstream rail"))goto done;
+	}
+	fdt32_t config[5]={cpu_to_fdt32(560000),cpu_to_fdt32(1036000),cpu_to_fdt32(0),cpu_to_fdt32(1),cpu_to_fdt32(0)};
+	if(!check(!fdt_setprop(f->tree,consumer,"qcom,bt-vdd-dig-config",config,sizeof(config)),"configure a downstream rail"))goto done;
+	for(unsigned i=0;i<ARRAY_SIZE(rails);i++){
+		char path[32];
+		snprintf(path,sizeof(path),"/rail-%u",i);
+		f->nodes[i]=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,path)};
+		f->providers[i]=(device){.status=DEVICE_STARTED,.of=f->nodes[i]};
+		snprintf(f->names[i],sizeof(f->names[i]),"qca-downstream-%u",i);
+		strlcpy(f->providers[i].id,f->names[i],sizeof(f->providers[i].id));
+		f->desc[i]=(regulator_desc){.name=f->names[i],.ops=&qca_downstream_ops,
+			.min_uV=500000,.uV_step=4000,.n_voltages=376};
+		regulator_config cfg={.dev=&f->providers[i],.of_node=&f->nodes[i],.driver_data=&ids[i]};
+		if(!check((f->regulators[i]=regulator_register(&f->desc[i],&cfg))!=NULL,"publish a downstream rail"))goto done;
+		registered++;
+	}
+	m->consumer=(device){.status=DEVICE_STARTED,.of={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bt_peach")}};
+	int r=qca_get_direct_resources(&m->consumer,QCA_WCN7860,&resources);
+	check(!r&&resources.supply_count==ARRAY_SIZE(rails),"a downstream BT power node gives every qcom,bt-vdd rail");
+	qca_downstream_enabled=0;
+	for(unsigned i=0;!r&&i<resources.supply_count;i++)(void)regulator_enable(resources.supplies[i]);
+	check(!r&&qca_downstream_enabled==4&&qca_downstream_order[0]==2&&qca_downstream_order[1]==1&&
+		qca_downstream_order[2]==0&&qca_downstream_order[3]==3,
+		"downstream rails power up I/O and always-on, then core, then RF, then the rest");
+	for(unsigned i=0;!r&&i<resources.supply_count;i++)(void)regulator_disable(resources.supplies[i]);
+	if(!r)qca_put_direct_resources(&resources);
+done:
+	if(f)qca_supply_fixture_destroy(f,registered);
+	free(m);free(f);
+}
+
 static void test_direct_resource_ownership(void){
 	struct qca_model*m=zalloc(sizeof(*m));
 	struct qca_supply_fixture*fixture=zalloc(sizeof(*fixture));
@@ -1250,6 +1405,8 @@ static int qca_selftest(void){
 	test_overrides();
 	test_power_resources();
 	test_direct_resource_ownership();
+	test_downstream_rails();
+	test_downstream_mixed();
 	test_direct_power_disable_failure();
 	log_info("QCA direct-power retry selftest invoked");
 	test_bindings(false);
