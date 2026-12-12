@@ -915,6 +915,72 @@ static pid_t escaped_pid(int hold){
 }
 
 /*
+ * A child that waits to be put in its scope and then forks without end: four
+ * chains, each link forking the next and ending, each in a session of its own and
+ * holding the write end of a pipe, which closes with the last of them. A link is
+ * the last when its time is up, so that a test that fails leaves no storm behind.
+ * Idle processes come before the chains, so that the kill has them to go round
+ * first and the chains keep forking all the while it does. The first chain says it
+ * has started with a byte.
+ */
+static pid_t storm_child(int*hold,int*go,int64_t life){
+	int up[2],start[2];
+	pid_t child;
+	if(pipe(up)<0)return -1;
+	if(pipe(start)<0){close(up[0]);close(up[1]);return -1;}
+	if(!(child=fork())){
+		uint8_t byte;
+		int64_t until=ssh_now()+life;
+		bool first=true;
+		close(up[0]);close(start[1]);
+		if(setpgid(0,0)<0||ssh_io(start[0],&byte,1,false))_exit(1);
+		for(unsigned idle=0;idle<512;idle++)if(!fork()){
+			while(ssh_now()<until)(void)usleep(100000);
+			_exit(0);
+		}
+		for(unsigned chain=1;chain<4;chain++)if(!fork()){first=false;break;}
+		if(first&&write(up[1],"x",1)!=1)_exit(2);
+		for(;;){
+			pid_t next;
+			if(ssh_now()>=until)_exit(0);
+			if(!(next=fork())){(void)setsid();continue;}
+			if(next>0)_exit(0);
+		}
+	}
+	close(up[1]);close(start[0]);
+	if(child<0){close(up[0]);close(start[1]);return -1;}
+	(void)setpgid(child,child);
+	*hold=up[0];*go=start[1];
+	return child;
+}
+
+/*
+ * The kill of a scope is guarded: a process forked while it goes round, or after,
+ * ends with it. Whether one in flight is missed by a kill that is not guarded
+ * depends on the timing, so the storm is put in a scope and killed several times.
+ */
+static void storm_rounds(const sshconfig*cfg){
+	bool ready=true,ended=true;
+	for(unsigned round=0;round<6;round++){
+		sshgroup group={0};
+		char start='g',byte;
+		int hold=-1,go=-1;
+		pid_t child;
+		if(ssh_group_create(&group,cfg->pre_uid)||!group.scoped||(child=storm_child(&hold,&go,12000))<0){
+			ssh_group_free(&group);
+			ready=false;
+			break;
+		}
+		if(ssh_group_attach(&group,child)||write(go,&start,1)!=1||read(hold,&byte,1)!=1)ready=false;
+		ssh_stop_child(child,&group);
+		if(!hold_closed(hold,3000))ended=false;
+		close(hold);close(go);
+	}
+	check(ready,"a child that forks without end is put in a scope, and is forking");
+	check(ended,"what a child forks without end, the forks in flight when the scope is killed too, ends with its scope");
+}
+
+/*
  * What the service manager's scope adds to the process group of the child that
  * reads the peer: a process that left the group with setsid is still in the scope,
  * and ends with it. The same without a scope shows that the process does leave.
@@ -940,6 +1006,7 @@ void ssh_selftest_scope_checks(void){
 	check(hold_closed(hold,3000),"a process that left the group of the child ends with its scope");
 	if(escaped>0)kill(escaped,SIGKILL);
 	close(hold);close(go);
+	storm_rounds(&cfg);
 	if((child=escape_child(&hold,&go))<0){check(false,"a child that starts a process outside its group");return;}
 	plain.pgid=child;
 	escaped=write(go,&start,1)==1?escaped_pid(hold):0;

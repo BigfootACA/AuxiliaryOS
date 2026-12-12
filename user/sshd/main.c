@@ -522,7 +522,9 @@ static int preauth(sshconn*c,int64_t deadline,int sock){
 /*
  * The socket is the worker's alone from here: the child and whatever it started
  * go, all that is in its scope, or in its process group when there is no scope.
- * A process that left the group with setsid is still in the scope.
+ * A process that left the group with setsid is still in the scope, and the kill
+ * of a scope is the service manager's guarded one: a process that forks while it
+ * goes round dies with the rest, so the scope is empty when the kill is done.
  */
 void ssh_stop_child(pid_t child,sshgroup*group){
 	if(group)(void)ssh_group_signal(group,SIGKILL);

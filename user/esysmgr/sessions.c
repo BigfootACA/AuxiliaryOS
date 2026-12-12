@@ -473,7 +473,8 @@ static int32_t on_signal(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(!(scope=request_scope(call,msg,service)))return 0;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"signal"),&sig)||sig<=0||sig>64)
 		return reply_error(call,EINVAL,"signal is a signal number");
-	if((error=cgroup_signal(scope->cg,(int)sig)))return reply_error(call,error,NULL);
+	/* SIGKILL is the guarded kill: a process forked while it goes round, or after, dies with the rest. */
+	if((error=sig==SIGKILL?cgroup_kill_all(scope->cg):cgroup_signal(scope->cg,(int)sig)))return reply_error(call,error,NULL);
 	return 0;
 }
 

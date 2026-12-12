@@ -128,10 +128,12 @@ that parsing. The proof of a login is the client's own signature over the
 worker's hash, checked by the worker against the account's keys. Under the
 esysmgr service the child waits to be put in a session scope of its own before
 it reads a byte, and the whole scope is killed when the login is confirmed or
-fails, so a process that left the process group with `setsid` goes with it
-(`sshd --selftest-scope` checks this under the service). Without a service
-manager there is no scope: a process that left the group is not reached by the
-group kill, and runs on as the `sshd` account with no more than the child had.
+fails, with the service manager's guarded kill, so a process that left the
+process group with `setsid` goes with it, and so does one that forks while the
+kill goes round (`sshd --selftest-scope` checks both under the service). Without
+a service manager there is no scope: a process that left the group is not
+reached by the group kill, and runs on as the `sshd` account with no more than
+the child had.
 
 Standalone sshd has no session scopes. SSH signals target the child process
 group. Logout sends HUP and CONT, waits up to 100 ms, then sends KILL to that
