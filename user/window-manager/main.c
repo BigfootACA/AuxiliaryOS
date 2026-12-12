@@ -173,9 +173,16 @@ int window_manager_main(int argc,char**argv){
 		wm_state_close(&wm_main_state);
 		return 1;
 	}
-	/* Last, so that whoever waits for it finds the output claimed and the policy in place. */
-	if(wm_state_publish_ready(&wm_main_state)<0)
-		aux_log(AUX_LOG_WARN,"window-manager","ready object: %s",strerror(errno));
+	/*
+	 * Last, so that whoever waits for it finds the output claimed and the
+	 * policy in place. Without it nobody could tell: the manager has failed to
+	 * open, and whoever supervises it starts it again.
+	 */
+	if(wm_state_publish_ready(&wm_main_state)<0){
+		aux_log(AUX_LOG_ERR,"window-manager","ready object: %s",strerror(errno));
+		wm_state_close(&wm_main_state);
+		return 1;
+	}
 	/*
 	 * One line on the console when the manager comes up. The session is
 	 * otherwise silent, which leaves nothing to correlate against when a

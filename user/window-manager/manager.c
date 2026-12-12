@@ -6090,6 +6090,18 @@ int wm_state_wait_output_event(
 	}
 }
 
+/*
+ * By when one wait for an output event is over: its own timeout, and never
+ * after the end of the open budget, which whoever holds clients back for the
+ * manager counts on.
+ */
+static uint64_t wm_output_wait_deadline(const wm_state*state){
+	uint64_t deadline=wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS;
+	if(state->open_deadline&&deadline>state->open_deadline)
+		deadline=state->open_deadline;
+	return deadline;
+}
+
 int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*)){
 	uint32_t mask=WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED;
 	uint64_t serial;
@@ -6106,7 +6118,7 @@ int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*)){
 		r=operation(state);
 		if(!r||errno!=EBUSY||round>=WM_OUTPUT_BUSY_ROUNDS)return r;
 		if(wm_state_wait_output_event(
-			state,mask,serial,wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS
+			state,mask,serial,wm_output_wait_deadline(state)
 		)<0)return -1;
 	}
 }
@@ -6127,8 +6139,7 @@ int wm_claim_output(wm_state*state){
 		}
 		if(errno!=EBUSY||round>=WM_OUTPUT_BUSY_ROUNDS)return -1;
 		if(wm_state_wait_output_event(
-			state,WM_OUTPUT_CLAIM_RELEASED,serial,
-			wm_now_ms()+WM_OUTPUT_EVENT_TIMEOUT_MS
+			state,WM_OUTPUT_CLAIM_RELEASED,serial,wm_output_wait_deadline(state)
 		)<0)return -1;
 	}
 }
@@ -6182,6 +6193,7 @@ int wm_state_open(
 	length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
 	if(bus_path&&bus_path[0]&&strcmp(bus_path,state->bus_path)){errno=EINVAL;return -1;}
+	state->open_deadline=wm_now_ms()+WM_OPEN_BUDGET_MS;
 	state->open_step="init";
 	if(aux_lv_init()<0)return -1;
 	gui_window_client_init(&state->manager);
@@ -6222,6 +6234,7 @@ int wm_state_open(
 	state->open_step="cursor";
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
 	state->open_step=NULL;
+	state->open_deadline=0;
 	state->running=true;
 	state->activity_pending=true;
 	return 0;

@@ -257,6 +257,27 @@ static void test_output_event_waits(void){
 		&state,1,state.output_event_serial,0
 	)<0&&errno==ETIMEDOUT,
 		"an output event that never arrives expires with an error");
+	{
+		/* The open budget ends a wait, whatever time its own timeout has left. */
+		static wm_state limited;
+		uint64_t began;
+		memset(&limited,0,sizeof(limited));
+		limited.bus=ipcbus_create();
+		check(limited.bus>=0,"the open budget fixture has a bus to wait on");
+		if(limited.bus>=0){
+			wait_calls=0;
+			wait_busy_count=WM_OUTPUT_BUSY_ROUNDS+2U;
+			wait_event_count=0;
+			wait_error=0;
+			began=wm_now_ms();
+			limited.open_deadline=began+150U;
+			errno=0;
+			check(wm_state_wait_busy(&limited,wait_operation)<0&&errno==ETIMEDOUT&&
+				wait_calls==1&&wm_now_ms()-began<WM_OUTPUT_EVENT_TIMEOUT_MS,
+				"the open budget cuts the wait for an output event short of its own timeout");
+			ipcbus_destroy(limited.bus);
+		}
+	}
 }
 
 static bool ready_object_listed(int bus,const char*path){
@@ -289,6 +310,23 @@ static void test_ready_object(void){
 	if(ipcbus_destroy(state.bus)==0)state.bus=-1;
 	check(!ready_object_listed(reader,"/desktop/wm/7/ready"),
 		"the ready object goes with the manager's bus");
+	{
+		/* Made by another process first: the manager must not run on without its own. */
+		static wm_state taken;
+		ipcbus_value*word=ipcbus_value_bool(true);
+		memset(&taken,0,sizeof(taken));
+		taken.bus=ipcbus_create();
+		snprintf(taken.bus_path,sizeof(taken.bus_path),"/desktop/wm/9");
+		check(word&&taken.bus>=0&&ipcbus_set_mode(reader,0400)==0&&
+			ipcbus_create_property(reader,"/desktop/wm/9/ready","State",
+			IPCBUS_PROP_READONLY,word,NULL,NULL)>=0,
+			"another process makes a manager's ready object first");
+		errno=0;
+		check(wm_state_publish_ready(&taken)<0&&errno!=0,
+			"a manager whose ready object is another's cannot publish its own");
+		ipcbus_value_free(word);
+		if(taken.bus>=0)ipcbus_destroy(taken.bus);
+	}
 out:
 	if(reader>=0)ipcbus_destroy(reader);
 	if(state.bus>=0)ipcbus_destroy(state.bus);
@@ -2474,6 +2512,23 @@ static void test_claim_restart_race(void){
 	check(wm_claim_output(&state)<0&&errno==EBUSY&&
 		mock.claim_calls==WM_OUTPUT_BUSY_ROUNDS+1U,
 		"a claim every release event leaves busy is reported after the rounds are spent");
+	/* The open budget ends the wait for a release that never comes. */
+	mock.claim_calls=0;
+	mock.claim_busy=WM_OUTPUT_BUSY_ROUNDS+2U;
+	mock.claim_state=NULL;
+	state.bus=ipcbus_create();
+	check(state.bus>=0,"the claim budget fixture has a bus to wait on");
+	if(state.bus>=0){
+		uint64_t began=wm_now_ms();
+		state.open_deadline=began+150U;
+		errno=0;
+		check(wm_claim_output(&state)<0&&errno==ETIMEDOUT&&mock.claim_calls==1&&
+			wm_now_ms()-began<WM_OUTPUT_EVENT_TIMEOUT_MS,
+			"the open budget cuts the wait for a claim release short of its own timeout");
+		ipcbus_destroy(state.bus);
+		state.bus=-1;
+	}
+	state.open_deadline=0;
 }
 
 static void test_launcher_restack(void){

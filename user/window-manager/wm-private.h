@@ -454,6 +454,8 @@ struct wm_state{
 	bool scene_dirty;
 	/* The opening step in progress, which names the failure when it ends. */
 	const char*open_step;
+	/* When opening has to be done by, WM_OPEN_BUDGET_MS from its start; 0 for no limit. */
+	uint64_t open_deadline;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;

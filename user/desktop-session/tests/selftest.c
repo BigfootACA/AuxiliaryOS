@@ -53,6 +53,8 @@ struct session_mock{
 	unsigned ready_checks;
 	/* The manager path that says it holds its output; empty for none. */
 	char wm_ready_path[SESSION_MOCK_TEXT_CAPACITY];
+	/* The process that made that object; 0 for whichever manager is asked. */
+	pid_t wm_ready_maker;
 	unsigned wm_ready_checks;
 	unsigned touchpad_authorize_count;
 	char touchpad_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
@@ -217,10 +219,11 @@ static const desktop_session_process_ops mock_process_ready={
 	.ready=mock_ready,
 };
 
-static bool mock_wm_ready(void*opaque,const char*wm_path){
+static bool mock_wm_ready(void*opaque,const char*wm_path,pid_t pid){
 	session_mock*state=opaque;
 	state->wm_ready_checks++;
-	return state->wm_ready_path[0]&&!strcmp(state->wm_ready_path,wm_path);
+	return state->wm_ready_path[0]&&!strcmp(state->wm_ready_path,wm_path)&&
+		(!state->wm_ready_maker||state->wm_ready_maker==pid);
 }
 
 /* A backend that says when each window manager holds its output. */
@@ -934,9 +937,51 @@ static void test_window_manager_gate(void){
 	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&mock.spawn_count==1,
 		"a silent manager fixture starts it alone");
-	mock.now+=DESKTOP_SESSION_WM_WAIT_MS;
+	/* The manager gives up taking the output by WM_OPEN_BUDGET_MS; no sooner is it given up on. */
+	mock.now+=WM_OPEN_BUDGET_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==1,
+		"the shell still waits while the manager may yet be taking the output");
+	mock.now+=DESKTOP_SESSION_WM_WAIT_MS-WM_OPEN_BUDGET_MS;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==2,
 		"the shell starts without the manager's word once it has had its time");
+	stop_session();
+	/* A manager's restart still to come holds the clients, whatever it said before. */
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_wm,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==1,
+		"a manager that will crash twice starts alone");
+	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==2&&
+		session.services[0].ready,"the shell starts, and the manager is ready");
+	mark_exit(session.services[0].pid,1);
+	mock.wm_ready_path[0]='\0',mock.now+=10U;
+	check(desktop_session_step(&session)==0&&!session.services[0].ready&&
+		mock.spawn_count==2,"a manager that exits is no longer ready");
+	mock.now+=DESKTOP_SESSION_RESTART_BASE_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3,
+		"the first restart brings the manager back");
+	/* Its second restart is slower than the shell's first one. */
+	mark_exit(session.services[0].pid,1);
+	mark_exit(session.services[1].pid,0);
+	mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3,
+		"both restarts are pending");
+	mock.now+=DESKTOP_SESSION_RESTART_BASE_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3,
+		"the shell, due first, still waits for a manager that is to come back");
+	mock.now+=DESKTOP_SESSION_RESTART_BASE_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==4&&
+		mock.service_ids[3]==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,
+		"the manager comes back, and the shell still waits for its word");
+	mock.wm_ready_maker=mock.children[3].pid+1000;
+	strcpy(mock.wm_ready_path,"/desktop/wm/0"),mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==4&&
+		!session.services[0].ready,
+		"an object another process made at the ready path is not the manager's word");
+	mock.wm_ready_maker=mock.children[3].pid,mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
+		mock.service_ids[4]==DESKTOP_SESSION_SERVICE_SHELL,
+		"the manager's own object releases the shell");
 	stop_session();
 	reset_options(&options);
 	options.no_notifications=true,options.no_assistive=true;

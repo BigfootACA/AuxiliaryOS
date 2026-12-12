@@ -405,17 +405,27 @@ static bool desktop_session_posix_ready(void*opaque,enum desktop_session_service
 	return served;
 }
 
-/* The manager at wm_path published that it holds its output. */
-static bool desktop_session_posix_wm_ready(void*opaque,const char*wm_path){
+/*
+ * The manager at wm_path, the process pid, published that it holds its
+ * output: an object some other process made there, or an earlier manager
+ * left, says nothing of this one.
+ */
+static bool desktop_session_posix_wm_ready(void*opaque,const char*wm_path,
+	pid_t pid){
 	char path[DESKTOP_SESSION_WM_PATH_MAX+16U];
 	ipcbus_result listing={0};
-	bool held;
+	bool held=false;
 	(void)opaque;
 	/* Without a bus to ask, nothing waits. */
 	if(desktop_session_main_bus<0)return true;
 	if(snprintf(path,sizeof(path),"%s/" WM_READY_NAME,wm_path)>=(int)sizeof(path))return true;
 	if(ipcbus_list(desktop_session_main_bus,path,&listing)<0)return false;
-	held=listing.status>=0&&ipcbus_view_count(listing.value)>0;
+	if(listing.status>=0)
+		for(size_t index=0;index<ipcbus_view_count(listing.value)&&!held;index++){
+			int64_t maker;
+			held=ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(listing.value,index),
+				"pid"),&maker)&&maker==(int64_t)pid;
+		}
 	ipcbus_result_release(desktop_session_main_bus,&listing);
 	return held;
 }
