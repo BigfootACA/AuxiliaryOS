@@ -518,7 +518,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_SET_DIRECT_IO)return EOPNOTSUPP;
 	if(action==LOOP_SET_BLOCK_SIZE||action==LOOP_CHANGE_FD)return EOPNOTSUPP;
-	return ENOTTY;
+	return EINVAL;
 }
 
 static const block_device_operations loop_ops={
@@ -888,9 +888,10 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 			mutex_unlock(&loop_lock);
 			return index;
 		}
-		loop_sysfs_unregister(loops+(int)value);
-		loops[(int)value].registered=false;
+		loop_device*removed=loops+(int)value;
+		removed->registered=false;
 		mutex_unlock(&loop_lock);
+		loop_sysfs_unregister(removed);
 		return 0;
 	default:
 		mutex_unlock(&loop_lock);

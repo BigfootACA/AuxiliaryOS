@@ -4882,7 +4882,7 @@ typedef struct loop_open_detach_race{
 static int loop_open_worker(void*arg){
 	loop_open_detach_race*race=arg;
 	char dev[64];
-	log_info("loop open worker pid=%d race=%p",task_current()?task_current()->pid:-1,
+	log_debug("loop open worker pid=%d race=%p",task_current()?task_current()->pid:-1,
 		(void*)race);
 	snprintf(dev,sizeof(dev),"/dev/%s",
 		race->path+strlen(loop_object_root)+1);
@@ -4898,7 +4898,7 @@ static int loop_open_worker(void*arg){
 
 static int loop_open_detach_worker(void*arg){
 	loop_open_detach_race*race=arg;
-	log_info("loop detach worker pid=%d race=%p",task_current()?task_current()->pid:-1,
+	log_debug("loop detach worker pid=%d race=%p",task_current()?task_current()->pid:-1,
 		(void*)race);
 	race->detach_result=loop_object_detach(race->path,race->instance);
 	return 0;
@@ -4906,7 +4906,7 @@ static int loop_open_detach_worker(void*arg){
 
 static void loop_open_window_hook(void*arg){
 	loop_open_detach_race*race=arg;
-	log_info("loop open hook pid=%d release_open=%p",task_current()?task_current()->pid:-1,
+	log_debug("loop open hook pid=%d release_open=%p",task_current()?task_current()->pid:-1,
 		(void*)&race->release_open);
 	complete(&race->open_checked);
 	(void)wait_for_completion(&race->release_open);
@@ -4914,7 +4914,7 @@ static void loop_open_window_hook(void*arg){
 
 static void loop_open_detach_window_hook(void*arg){
 	loop_open_detach_race*race=arg;
-	log_info("loop detach hook pid=%d release_detach=%p",task_current()?task_current()->pid:-1,
+	log_debug("loop detach hook pid=%d release_detach=%p",task_current()?task_current()->pid:-1,
 		(void*)&race->release_detach);
 	complete(&race->detach_started);
 	(void)wait_for_completion(&race->release_detach);
@@ -4955,7 +4955,7 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 	completion_init(&race.detach_started,"loop-open-detach-started");
 	completion_init(&race.release_detach,"loop-open-detach-release");
 	sync_ready=true;
-	log_info("loop open/detach race state=%p release_open=%p release_opened=%p release_detach=%p",
+	log_debug("loop open/detach race state=%p release_open=%p release_opened=%p release_detach=%p",
 		(void*)&race,(void*)&race.release_open,(void*)&race.release_opened,
 		(void*)&race.release_detach);
 	opener=task_create_kernel_ex("loop-open-race-opener",loop_open_worker,
@@ -5706,6 +5706,9 @@ static void ipcbus_loop_object_tests(void){
 		(void)loop_object_detach(other,instance_other);
 	/* The remove/open race is the final lifecycle check in this round. */
 	loop_open_remove_state_test(race_backing);
+	check(!loop_object_get(loop_object_root,"Count",&value)&&
+		ipcbus_view_int(value,&count)&&count==count0,
+		"detaching every test loop restores the collection count");
 out:
 	if(race_backing)file_unref(race_backing);
 	if(readonly)file_unref(readonly);
