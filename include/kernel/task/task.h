@@ -320,6 +320,8 @@ struct task{
 	bool kernel_mode;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
+	/* Last CPU on which the scheduler dispatched this task; -1 before that. */
+	int last_cpu;
 	/* Protected by sched_lock; the fast scheduler path reads this atomically. */
 	struct cpu*bound_cpu;
 	/* CPUs this task may run on, protected by sched_lock. */

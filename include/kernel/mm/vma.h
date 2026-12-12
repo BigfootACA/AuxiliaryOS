@@ -183,10 +183,22 @@ struct mm_struct{
 	// program break, protected by lock
 	uintn_t brk_start;
 	uintn_t brk_end;
+	/* Loader-maintained ELF bounds exported through /proc/<pid>/stat. */
+	uintn_t start_code;
+	uintn_t end_code;
+	uintn_t start_data;
+	uintn_t end_data;
+	uintn_t arg_start;
+	uintn_t arg_end;
+	uintn_t env_start;
+	uintn_t env_end;
 	// where the initial stack was placed
 	uintn_t stack_top;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	/* High-water values are retained in pages for Linux task_mem(). */
+	size_t hiwater_vm;
+	size_t hiwater_rss;
 #ifdef CONFIG_MM_SELFTEST
 	size_t clone_walk_steps;
 	size_t lock_validation_steps;

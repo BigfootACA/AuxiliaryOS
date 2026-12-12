@@ -1485,7 +1485,17 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;
+	dst->start_code=src->start_code;
+	dst->end_code=src->end_code;
+	dst->start_data=src->start_data;
+	dst->end_data=src->end_data;
+	dst->arg_start=src->arg_start;
+	dst->arg_end=src->arg_end;
+	dst->env_start=src->env_start;
+	dst->env_end=src->env_end;
 	dst->stack_top=src->stack_top;
+	dst->hiwater_vm=src->hiwater_vm;
+	dst->hiwater_rss=src->hiwater_rss;
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
 		clone_mapping_unlocks(mapping_owners,mapping_count);

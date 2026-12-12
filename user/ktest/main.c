@@ -6932,6 +6932,7 @@ static void test_procfs(void){
 		strstr(text,"SigQ:\t")&&strstr(text,"SigPnd:\t")&&
 		strstr(text,"Cpus_allowed:\t")&&
 		strstr(text,"VmPeak:\t")&&!strstr(text,"VmPeak:\t0 kB")&&
+		strstr(text,"VmPeak:\t ")&&
 		strstr(text,"RssAnon:\t")&&strstr(text,"VmData:\t")&&
 		strstr(text,"voluntary_ctxt_switches:\t")&&
 		strstr(text,"\nNStgid:")&&strstr(text,"\nNSpid:")&&
@@ -6979,17 +6980,14 @@ static void test_procfs(void){
 	}
 	{
 		struct rlimit old_limit={0},wide_limit={1048576,1048576};
-		char fdsize_line[64];
 		bool fdsize_ok=false;
 		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
 			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
-			snprintf(fdsize_line,sizeof(fdsize_line),"FDSize:\t%llu\n",
-				(unsigned long long)wide_limit.rlim_cur);
 			fdsize_ok=read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
-				strstr(text,fdsize_line)!=NULL;
+				strstr(text,"FDSize:\t512\n")!=NULL;
 			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
 		}
-		check(fdsize_ok,"procfs status reports the soft NOFILE limit");
+		check(fdsize_ok,"procfs status reports the fdtable allocation");
 	}
 	{
 		char*map_path;
@@ -7076,16 +7074,20 @@ static void test_procfs(void){
 			while(*stat_cursor==' ')stat_cursor++;
 			if(!*stat_cursor||*stat_cursor=='\n')break;
 			errno=0;
-				stat_fields[field]=strtoull(stat_cursor,&stat_after,10);
+			stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
 			if(errno||stat_after==stat_cursor||
 				(*stat_after&&*stat_after!=' '&&*stat_after!='\n'))break;
 			stat_count=field;
 			stat_cursor=stat_after;
 		}
-		stat_valid=stat_count==52&&stat_fields[20]>0&&
+		stat_valid=stat_count==52&&stat_fields[8]==-1&&
+			stat_fields[20]>0&&stat_fields[39]>=0&&
 			stat_fields[18]==20&&stat_fields[22]>=0&&stat_fields[23]>0&&
 			stat_fields[24]>=0&&stat_fields[26]>0&&
-			stat_fields[27]>stat_fields[26]&&stat_fields[28]>0;
+			stat_fields[27]>stat_fields[26]&&stat_fields[28]>0&&
+			stat_fields[45]>0&&stat_fields[46]>=stat_fields[45]&&
+			stat_fields[47]>0&&stat_fields[48]>0&&stat_fields[49]>stat_fields[48]&&
+			stat_fields[50]>0&&stat_fields[51]>stat_fields[50];
 	}
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");
@@ -7104,7 +7106,7 @@ static void test_procfs(void){
 					for(unsigned field=4;field<=52;field++){
 						while(*stat_cursor==' ')stat_cursor++;
 						if(!*stat_cursor||*stat_cursor=='\n')break;
-						stat_fields[field]=strtoull(stat_cursor,&stat_after,10);
+						stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
 						if(stat_after==stat_cursor)break;
 						stat_count=field;stat_cursor=stat_after;
 					}

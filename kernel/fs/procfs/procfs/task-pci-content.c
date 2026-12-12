@@ -216,13 +216,12 @@ typedef struct task_mm_stats{
 	uint64_t vsize_pages,rss_pages,rss_anon,rss_file,rss_shmem;
 	uint64_t vm_lck_pages,vm_pin_pages,vm_data_pages,vm_stk_pages;
 	uint64_t vm_exe_pages,vm_lib_pages,swap_pages;
+	uint64_t hiwater_vm_pages,hiwater_rss_pages;
 	uintn_t start_code,end_code,start_stack,start_data,end_data;
-	uintn_t start_brk,end_brk;
+	uintn_t start_brk,end_brk,arg_start,arg_end,env_start,env_end;
 }task_mm_stats;
 
-/* The mm keeps VMA bounds and resident mappings, but not Linux's separate
- * hiwater, page-table, argument, or environment counters.  Derive every
- * value that exists here while holding the address-space lock. */
+/* Snapshot the loader bounds and live mappings while holding the mm lock. */
 static void task_mm_stats_get(task*t,task_mm_stats*out){
 	mm_struct*mm;
 	if(!out)return;
@@ -230,28 +229,41 @@ static void task_mm_stats_get(task*t,task_mm_stats*out){
 	if(!(mm=task_mm_ref(t)))return;
 	spinlock_lock(&mm->lock);
 	out->swap_pages=mm->swapped_pages;
+	out->start_code=mm->start_code;
+	out->end_code=mm->end_code;
+	out->start_data=mm->start_data;
+	out->end_data=mm->end_data;
 	out->start_stack=mm->stack_top;
 	out->start_brk=mm->brk_start;
 	out->end_brk=mm->brk_end;
+	out->arg_start=mm->arg_start;
+	out->arg_end=mm->arg_end;
+	out->env_start=mm->env_start;
+	out->env_end=mm->env_end;
+	out->hiwater_vm_pages=mm->hiwater_vm;
+	out->hiwater_rss_pages=mm->hiwater_rss;
 	for(list*l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(area,l,vm_area,node);
 		uint64_t pages=(area->end-area->start)/PAGE_SIZE;
 		if(!pages)continue;
 		out->vsize_pages+=pages;
-		if(has_bit(area->prot,VM_EXEC)){
-			out->vm_lib_pages+=area->backing?pages:0;
-			out->vm_exe_pages+=area->backing?0:pages;
-			if(!out->start_code||area->start<out->start_code)out->start_code=area->start;
-			if(area->end>out->end_code)out->end_code=area->end;
+		if(has_bit(area->prot,VM_EXEC)&&!has_bit(area->prot,VM_WRITE)&&
+			!has_bit(area->flags,VM_GROWSDOWN)){
+			uintn_t text_start=MAX(area->start,round_down(mm->start_code,PAGE_SIZE));
+			uintn_t text_end=MIN(area->end,round_up(mm->end_code,PAGE_SIZE));
+			uint64_t text_pages=text_end>text_start?
+				(text_end-text_start)/PAGE_SIZE:0;
+			out->vm_exe_pages+=MIN(text_pages,pages);
+			out->vm_lib_pages+=pages-MIN(text_pages,pages);
 		}
-		if(has_bit(area->prot,VM_WRITE)&&!has_bit(area->prot,VM_EXEC)){
+		if(has_bit(area->prot,VM_WRITE)&&!has_bit(area->prot,VM_EXEC)&&
+			!has_bit(area->flags,VM_SHARED)&&
+			!has_bit(area->flags,VM_GROWSDOWN)){
 			out->vm_data_pages+=pages;
-			if(!out->start_data||area->start<out->start_data)out->start_data=area->start;
-			if(area->end>out->end_data)out->end_data=area->end;
 		}
 		if(has_bit(area->flags,VM_LOCKED))out->vm_lck_pages+=pages;
 		if(has_bit(area->flags,VM_PINNED))out->vm_pin_pages+=pages;
-		if(area->start<=mm->stack_top&&area->end>=mm->stack_top)
+		if(has_bit(area->flags,VM_GROWSDOWN))
 			out->vm_stk_pages+=pages;
 		for(uintn_t va=area->start;va<area->end;va+=PAGE_SIZE){
 			uint8_t level=0;
@@ -263,6 +275,12 @@ static void task_mm_stats_get(task*t,task_mm_stats*out){
 			else out->rss_file++;
 		}
 	}
+	if(out->vsize_pages>mm->hiwater_vm)mm->hiwater_vm=out->vsize_pages;
+	if(out->rss_pages>mm->hiwater_rss)mm->hiwater_rss=out->rss_pages;
+	if(out->vsize_pages>out->hiwater_vm_pages)
+		out->hiwater_vm_pages=out->vsize_pages;
+	if(out->rss_pages>out->hiwater_rss_pages)
+		out->hiwater_rss_pages=out->rss_pages;
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
 }
@@ -358,6 +376,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			int64_t fields[53]={0};
 			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
 			task_mm_stats mmstats;
+			bool permitted=task_ptrace_may_access(t,TASK_PTRACE_FSCREDS);
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
@@ -378,9 +397,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
 			fields[24]=(int64_t)mmstats.rss_pages;
 			fields[25]=(int64_t)info.rss_limit;
-			fields[26]=(int64_t)mmstats.start_code;
-			fields[27]=(int64_t)mmstats.end_code;
-			fields[28]=(int64_t)mmstats.start_stack;
+			fields[8]=-1;
+			fields[26]=t->mm?(permitted?(int64_t)mmstats.start_code:1):0;
+			fields[27]=t->mm?(permitted?(int64_t)mmstats.end_code:1):0;
+			fields[28]=permitted?(int64_t)mmstats.start_stack:0;
 			fields[31]=(int64_t)(sig_pending&0x7fffffffU);
 			fields[32]=(int64_t)(sig_blocked&0x7fffffffU);
 			fields[33]=(int64_t)(sig_ignored&0x7fffffffU);
@@ -391,12 +411,16 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[40]=0;
 			fields[41]=info.sched_policy;
 			fields[43]=0;
-			fields[45]=(int64_t)mmstats.start_data;
-			fields[46]=(int64_t)mmstats.end_data;
-			fields[47]=(int64_t)mmstats.start_brk;
-			/* Argument and environment address ranges are not retained by mm. */
-			fields[48]=fields[49]=fields[50]=fields[51]=0;
-			fields[52]=wait_status;
+			if(permitted&&t->mm){
+				fields[45]=(int64_t)mmstats.start_data;
+				fields[46]=(int64_t)mmstats.end_data;
+				fields[47]=(int64_t)mmstats.start_brk;
+				fields[48]=(int64_t)mmstats.arg_start;
+				fields[49]=(int64_t)mmstats.arg_end;
+				fields[50]=(int64_t)mmstats.env_start;
+				fields[51]=(int64_t)mmstats.env_end;
+			}
+			fields[52]=permitted?wait_status:0;
 			r=text_printf(b,"%d (%.*s) %c",(int)visible_pid,
 				TASK_COMM_LEN-1,name,state);
 			for(unsigned field=4;!r&&field<=52;field++)
@@ -478,18 +502,18 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if(!r)r=text_printf(b,"Kthread:\t%u\n",
 				(info.flags&TASK_FLAG_KTHREAD)?1U:0U);
 			if(!r&&t->mm)r=text_printf(b,
-				"VmPeak:\t%llu kB\nVmSize:\t%llu kB\n"
-				"VmLck:\t%llu kB\nVmPin:\t%llu kB\nVmHWM:\t%llu kB\n"
-				"VmRSS:\t%llu kB\nRssAnon:\t%llu kB\n"
-				"RssFile:\t%llu kB\nRssShmem:\t%llu kB\nVmData:\t%llu kB\n"
-				"VmStk:\t%llu kB\nVmExe:\t%llu kB\nVmLib:\t%llu kB\n"
-				"VmPTE:\t0 kB\nVmSwap:\t%llu kB\n"
+				"VmPeak:\t%8llu kB\nVmSize:\t%8llu kB\n"
+				"VmLck:\t%8llu kB\nVmPin:\t%8llu kB\nVmHWM:\t%8llu kB\n"
+				"VmRSS:\t%8llu kB\nRssAnon:\t%8llu kB\n"
+				"RssFile:\t%8llu kB\nRssShmem:\t%8llu kB\nVmData:\t%8llu kB\n"
+				"VmStk:\t%8llu kB\nVmExe:\t%8llu kB\nVmLib:\t%8llu kB\n"
+				"VmPTE:\t%8llu kB\nVmSwap:\t%8llu kB\n"
 				"HugetlbPages:\t0 kB\n",
-				(unsigned long long)(mmstats.vsize_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.hiwater_vm_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vsize_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vm_lck_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vm_pin_pages*PAGE_SIZE/1024U),
-				(unsigned long long)(mmstats.rss_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.hiwater_rss_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.rss_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.rss_anon*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.rss_file*PAGE_SIZE/1024U),
@@ -498,9 +522,11 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)(mmstats.vm_stk_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vm_exe_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vm_lib_pages*PAGE_SIZE/1024U),
+				(unsigned long long)0,
 				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
 			if(!r&&t->mm)r=text_printf(b,
-				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n"
+				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n");
+			if(!r)r=text_printf(b,
 				"Threads:\t%u\nSigQ:\t%u/%llu\n"
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
 				"SigBlk:\t%016llx\nSigIgn:\t%016llx\n"

@@ -427,6 +427,20 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 				n->lsm_attr=attr;
 				n->lsm_id=module?module->ops->id:p->lsm_id;
 				n->task=proc_task_get(p);
+				if(attr){
+					if(!n->task){
+						r=ESRCH;
+						if(n->pid_ns)ns_put(&n->pid_ns->ns);
+						free(n);
+						return r;
+					}else if((r=task_ptrace_mm_get(n->task,
+						TASK_PTRACE_FSCREDS,&n->mm))!=0){
+						if(n->task)task_put(n->task);
+						if(n->pid_ns)ns_put(&n->pid_ns->ns);
+						free(n);
+						return r;
+					}
+				}
 			}
 			break;
 		}
@@ -434,6 +448,7 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 	}
 	if(unlikely(!n))RET(ENOMEM);
 	if(unlikely(!(fo=make_child(parent,name,n)))){
+		if(n->mm)mm_unref(n->mm);
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		if(n->timens_opener_user_ns)ns_put(n->timens_opener_user_ns);
@@ -689,8 +704,15 @@ static int proc_write(
 	}
 	if(n->kind==PROC_PID_ATTR_VALUE){
 		if(off||count>PAGE_SIZE)RET(EINVAL);
+		task*current=task_current();
 		task*target=proc_task_get(n);
 		if(!target)RET(ESRCH);
+		if(!current||current->mm!=n->mm){
+			task_put(target);RET(EPERM);
+		}
+		if(current!=target){
+			task_put(target);RET(EACCES);
+		}
 		if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
 			task_put(target);RET(EACCES);
 		}

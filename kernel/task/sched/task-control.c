@@ -261,6 +261,7 @@ void schedule(void){
 	}
 	PANIC_IF(next->oncpu&&next->oncpu!=c,"task %"FMT_64" is owned by another CPU",(int64_t)next->pid);
 	next->oncpu=c;
+	next->last_cpu=(int)c->index;
 	next->slice=TASK_SLICE_DEFAULT;
 	next->need_resched=false;
 	next->switches++;

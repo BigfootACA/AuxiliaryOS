@@ -9,6 +9,7 @@
 #include <stdc/syscall.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
 #include <linux/lsm.h>
@@ -21,6 +22,18 @@ extern void ktest_check(bool ok,const char *what);
 static void mac_interfaces(void)
 {
 	char context[64];
+	const char pending[]="system_u:system_r:init_t:s0";
+	int attribute=open("/proc/self/attr/mac/exec",O_RDWR);
+	ktest_check(attribute>=0&&write(attribute,pending,sizeof(pending)-1)==sizeof(pending)-1,
+		"MAC: proc exec attribute accepts raw context bytes");
+	if(attribute>=0){
+		lseek(attribute,0,SEEK_SET);
+		ktest_check(read(attribute,context,sizeof(context))==sizeof(pending)&&!strcmp(context,pending),
+			"MAC: proc exec attribute returns the normalized context");
+		lseek(attribute,0,SEEK_SET);
+		ktest_check(write(attribute,"\n",1)==1,"MAC: newline clears the pending exec context");
+		close(attribute);
+	}
 	const char executable[]="system_u:object_r:confd_exec_t:s0";
 	ktest_check(getxattr("/kifs/bin/confd","security.auxlabel",context,sizeof(context))==sizeof(executable)-1&&
 		!memcmp(context,executable,sizeof(executable)-1),"MAC: immutable KIFS file exposes its policy label");
@@ -83,7 +96,6 @@ static void security_abi(void)
 {
 	uint64_t ids[8]={0};
 	uint32_t size=0;
-	int fd=-1;
 	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,1,0,0,0)==-EINVAL,"LSM ABI: list rejects flags");
 	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,0,0,0,0)==-E2BIG&&size>=8,"LSM ABI: list reports required bytes");
 	ktest_check(syscall(SYS_lsm_list_modules,ids,NULL,0,0,0,0)==-EFAULT,"LSM ABI: list rejects inaccessible size");
@@ -135,12 +147,6 @@ static void security_abi(void)
 		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,mac_context),
 			"LSM ABI: peer carries the creator's MAC context");
 	}else ktest_check(result==-1&&errno==ENOPROTOOPT,"LSM ABI: peer context needs a provider");
-	if(fixture){
-		errno=0;
-		fd=open("/proc/self/attr/ktest/current",O_RDWR);
-		ktest_check(fd<0&&errno==ENOENT,"LSM ABI: module-private proc attributes are absent");
-		if(fd>=0)close(fd);
-	}
 	close(pair[0]);close(pair[1]);
 	if(!fixture)return;
 	size=0;
@@ -151,10 +157,35 @@ static void security_abi(void)
 		"LSM ABI: get returns context and zero padding");
 	context->len=40;context->ctx_len=6;memcpy(context->ctx,"first",6);
 	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,40,0,0,0)==0,"LSM ABI: set invokes selected provider");
+	{
+		pid_t writer=fork();
+		if(writer==0){
+			char path[64];
+			snprintf(path,sizeof(path),"/proc/%d/attr/ktest/current",(int)getppid());
+			int remote=open(path,O_WRONLY);
+			if(remote<0)_exit(120);
+			errno=0;
+			int result=write(remote,"remote",7);
+			int error=errno;
+			close(remote);
+			_exit(result<0&&(error==EPERM||error==EACCES)?0:121);
+		}
+		int writer_status=0;
+		ktest_check(writer>0&&waitpid(writer,&writer_status,0)==writer&&
+			WIFEXITED(writer_status)&&WEXITSTATUS(writer_status)==0,
+			"LSM proc attribute rejects a different task writer");
+	}
+	int fd=open("/proc/self/attr/ktest/current",O_RDWR);
 	char label[32]={0};
+	ktest_check(fd>=0&&read(fd,label,sizeof(label))==6&&!strcmp(label,"first"),"LSM ABI: proc reads syscall attribute");
+	if(fd>=0){
+		lseek(fd,0,SEEK_SET);
+		ktest_check(write(fd,"second",7)==7,"LSM ABI: proc writes selected attribute");
+		close(fd);
+	}
 	size=sizeof(storage);context->id=0xffff0001;
 	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,LSM_FLAG_SINGLE,0,0)==1&&
-		!strcmp((char*)context->ctx,"first"),"LSM ABI: syscall retains the selected attribute");
+		!strcmp((char*)context->ctx,"second"),"LSM ABI: syscall reads proc attribute");
 	int bus=ipcbus_create();
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -166,7 +197,7 @@ static void security_abi(void)
 	int call=ipcbus_call_method_writer(bus,"/kernel/security","GetSelfAttr",&writer,&reply);
 	size_t bytes=0;
 	const char *blob=call?NULL:ipcbus_view_blob(reply.value,&bytes);
-	ktest_check(!call&&reply.status==0&&blob&&bytes==6&&!memcmp(blob,"first",6),"LSM ABI: IPCBUS shares attribute provider");
+	ktest_check(!call&&reply.status==0&&blob&&bytes==7&&!memcmp(blob,"second",7),"LSM ABI: IPCBUS shares attribute provider");
 	if(!call)ipcbus_result_release(bus,&reply);
 	ipcbus_writer_fini(&writer);
 	if(bus>=0)ipcbus_destroy(bus);

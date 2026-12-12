@@ -332,6 +332,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 	uint16_t i,phnum=0;
 	uint64_t main_bias=0,interp_bias=0;
 	uintn_t main_entry=0,interp_entry=0,at_phdr=0,brk=0;
+	uintn_t start_code=0,end_code=0,start_data=0,end_data=0;
 	char interp_path[ELF_INTERP_PATH_MAX];
 	const elf_phdr*iph=NULL;
 	bool have_interp=false;
@@ -356,11 +357,20 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 
 	{
 		uintn_t local_brk=0;
+		uint64_t segment_vaddr,segment_file_end;
 		bool entry_ok=false;
 		for(i=0;i<phnum;i++){
 			if(ph[i].p_type!=PT_LOAD)continue;
 			if(unlikely((r=load_segment(f,mm,&ph[i],file_size,main_bias,&local_brk))!=0))
 				goto done;
+			segment_vaddr=(uint64_t)ph[i].p_vaddr+main_bias;
+			segment_file_end=segment_vaddr+(uint64_t)ph[i].p_filesz;
+			if(ph[i].p_flags&PF_X){
+				if(!start_code||segment_vaddr<start_code)start_code=segment_vaddr;
+				if(segment_file_end>end_code)end_code=segment_file_end;
+			}
+			if(segment_vaddr>start_data)start_data=segment_vaddr;
+			if(segment_file_end>end_data)end_data=segment_file_end;
 			if(
 				has_bit(ph[i].p_flags,PF_X)&&
 				(uint64_t)main_entry>=(uint64_t)ph[i].p_vaddr+main_bias&&
@@ -452,6 +462,10 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 		*entry=interp_entry;
 	}else *entry=main_entry;
 
+	mm->start_code=start_code;
+	mm->end_code=end_code;
+	mm->start_data=start_data;
+	mm->end_data=end_data;
 	mm->brk_start=mm->brk_end=brk;
 	if(aux){
 		aux->at_phdr=at_phdr;
@@ -566,6 +580,10 @@ int elf_setup_stack_args(
 		at-=len,av[i-1]=at;
 		if(unlikely((r=mm_write_user(mm,at,argv[i-1],len))!=0))goto done;
 	}
+	mm->arg_start=argc?av[0]:0;
+	mm->arg_end=argc?av[argc-1]+strlen(argv[argc-1])+1:0;
+	mm->env_start=envc?ev[0]:0;
+	mm->env_end=envc?ev[envc-1]+strlen(envp[envc-1])+1:0;
 
 	/* argc + argv + NULL + envp + NULL + auxv pairs ending with AT_NULL */
 	aux_words=aux?40:2; /* up to 19 key/value pairs + AT_NULL = 40 words */

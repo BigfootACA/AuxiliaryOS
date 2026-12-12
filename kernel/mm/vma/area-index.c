@@ -44,6 +44,16 @@ vm_area*mm_find_area(mm_struct*mm,uintn_t addr){
 /* Range trimming and extension keep a region between its list neighbors,
  * so its live start/end can change without moving its index node. Splits,
  * merges, moves and removals publish through these common helpers. */
+static void update_hiwater_vm_locked(mm_struct*mm){
+	size_t pages=0;
+	if(!mm)return;
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		pages+=(area->end-area->start)/PAGE_SIZE;
+	}
+	if(pages>mm->hiwater_vm)mm->hiwater_vm=pages;
+}
+
 void insert_area_locked(mm_struct*mm,vm_area*area){
 	avl_node**link=&mm->area_index.node,*parent=NULL;
 	vm_area*next=NULL;
@@ -64,9 +74,11 @@ void insert_area_locked(mm_struct*mm,vm_area*area){
 	}else list_obj_insert(&mm->areas,&area->node);
 	avl_insert(&mm->area_index,&area->index,parent,link);
 	vma_file_link(mm,area);
+	update_hiwater_vm_locked(mm);
 }
 
 void remove_area_locked(mm_struct*mm,vm_area*area){
+	update_hiwater_vm_locked(mm);
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==area)mm->lookup_areas[i]=NULL;
 	vma_file_unlink(area);
 	avl_erase(&mm->area_index,&area->index);

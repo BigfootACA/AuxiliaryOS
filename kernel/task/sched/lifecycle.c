@@ -1360,8 +1360,8 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->switches=t->switches;
 		out->voluntary_switches=t->voluntary_switches;
 		out->involuntary_switches=t->involuntary_switches;
-		/* Linux's status FDSize follows the task's soft NOFILE limit here. */
-		out->fd_limit=t->rlimits[TASK_RLIMIT_NOFILE].cur;
+		/* Linux reports files_struct->fdt->max_fds, fixed at FD_MAX here. */
+		out->fd_limit=t->files?FD_MAX:0;
 		out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
 		out->umask=task_get_umask(t);
 		out->flags=t->flags;
@@ -1373,7 +1373,7 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->group_exit_signal=t->group_exit_signal;
 		out->group_exited=t->group_exited;
 		out->exit_signal=t->exit_signal;
-		out->cpu=t->oncpu?(int)t->oncpu->index:-1;
+		out->cpu=t->oncpu?(int)t->oncpu->index:t->last_cpu;
 		out->sched_policy=t->sched_policy;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
 		out->fsuid=t->fsuid;

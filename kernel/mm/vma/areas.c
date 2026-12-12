@@ -337,6 +337,7 @@ static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
 			page_owner_clear(pages[i],mm,va);
 			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		}
+		if(mm->mapped_pages>mm->hiwater_rss)mm->hiwater_rss=mm->mapped_pages;
 		if(mm->mapped_pages>0)mm->mapped_pages--;
 	}
 }

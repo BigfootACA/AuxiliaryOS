@@ -29,6 +29,8 @@ extern void ktest_skip(const char*what);
 enum target_kind{MATCHING_IDS,MIXED_UIDS,MIXED_GIDS,NONDUMPABLE,PTRACE_CAP,
 	CAP_TARGET,ROOT_NO_CAPS,PERMITTED_MATCH};
 
+static bool proc_stat_hides_mm(pid_t child);
+
 static bool caps_only(uint64_t bits)
 {
 	struct{uint32_t version;int32_t pid;}header={CAP_VERSION,0};
@@ -129,6 +131,7 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 			if(!expect_result("capability subset proc mem",fd<0?-error:0,-EACCES))
 				ok=false;
 		}
+		if(kind==NONDUMPABLE&&!proc_stat_hides_mm(child))ok=false;
 	}
 	if(write(stop[1],"x",1)!=1)ok=false;
 	close(stop[1]);
@@ -228,6 +231,37 @@ static bool proc_mem_same_uid(void){
 	}
 	close(fd);
 	return child_ok(child);
+}
+
+static bool proc_stat_hides_mm(pid_t child){
+	char path[64],buffer[4096];
+	unsigned long long fields[53]={0};
+	char *cursor,*end;
+	int fd;
+	ssize_t length;
+	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)child)>=(int)sizeof(path))return false;
+	fd=open(path,O_RDONLY);
+	if(fd<0)return false;
+	length=read(fd,buffer,sizeof(buffer)-1);
+	close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;
+	end=strrchr(buffer,')');
+	if(!end||end[1]!=' '||end[2]!=' ')return false;
+	cursor=end+3;
+	for(unsigned field=4;field<=52;field++){
+		char*next;
+		while(*cursor==' ')cursor++;
+		if(!*cursor||*cursor=='\n')return false;
+		errno=0;
+		fields[field]=strtoull(cursor,&next,10);
+		if(errno||next==cursor)return false;
+		cursor=next;
+	}
+	return fields[26]==1&&fields[27]==1&&fields[28]==0&&
+		fields[45]==0&&fields[46]==0&&fields[47]==0&&
+		fields[48]==0&&fields[49]==0&&fields[50]==0&&fields[51]==0&&
+		fields[52]==0;
 }
 
 static bool ptrace_probe(void){
