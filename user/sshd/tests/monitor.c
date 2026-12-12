@@ -62,20 +62,25 @@ static bool private_dir(const char*path){
 	return !lstat(path,&st)&&S_ISDIR(st.st_mode)&&st.st_uid==geteuid()&&!(st.st_mode&022);
 }
 
-/* A home with a .ssh that only root may change, and p as the one key it admits. */
-static void account_home(const char*name,const pair*p){
-	char path[160],encoded[256],line[320];
-	sshbuf key={0};
+/* A home with a .ssh that only root may change, and the key blob of the type as the one key it admits. */
+static void account_key(const char*name,const char*type,const sshbuf*key){
+	char path[160],encoded[512],line[640];
 	size_t n=0;
 	snprintf(path,sizeof(path),FIXTURE"/%s",name);
 	(void)mkdir(path,0700);
 	snprintf(path,sizeof(path),FIXTURE"/%s/.ssh",name);
 	(void)mkdir(path,0700);
-	blob(&key,p);
-	if(mbedtls_base64_encode((unsigned char*)encoded,sizeof(encoded),&n,key.d,key.len))n=0;
-	snprintf(line,sizeof(line),"ssh-ed25519 %.*s selftest\n",(int)n,encoded);
+	if(mbedtls_base64_encode((unsigned char*)encoded,sizeof(encoded),&n,key->d,key->len))n=0;
+	snprintf(line,sizeof(line),"%s %.*s selftest\n",type,(int)n,encoded);
 	snprintf(path,sizeof(path),FIXTURE"/%s/.ssh/authorized_keys",name);
 	write_file(path,line,0600);
+}
+
+/* A home that admits p as its one key. */
+static void account_home(const char*name,const pair*p){
+	sshbuf key={0};
+	blob(&key,p);
+	account_key(name,"ssh-ed25519",&key);
 	ssh_free(&key);
 }
 
@@ -106,6 +111,31 @@ static void request(sshbuf*out,const char*name,const char*method,unsigned signed
 static void password_request(sshbuf*out,const char*name,unsigned change,const char*text){
 	ssh_u8(out,50);ssh_text(out,name);ssh_text(out,"ssh-connection");ssh_text(out,"password");
 	ssh_u8(out,change);ssh_text(out,text);
+}
+
+/* The blob of an RSA public key, as an authorized_keys line and a request carry it. */
+static void rsa_blob(sshbuf*b,mbedtls_rsa_context*rsa){
+	mbedtls_mpi n,e;
+	mbedtls_mpi_init(&n);mbedtls_mpi_init(&e);
+	if(!mbedtls_rsa_export(rsa,&n,NULL,NULL,NULL,&e)){ssh_text(b,"ssh-rsa");ssh_mpint(b,&e);ssh_mpint(b,&n);}
+	mbedtls_mpi_free(&n);mbedtls_mpi_free(&e);
+}
+
+/* A USERAUTH_REQUEST of a key query that is signed with an RSA key, with the hash that the algorithm's name says. */
+static void rsa_request(sshbuf*out,const char*name,mbedtls_rsa_context*rsa,const char*algorithm,const uint8_t session[32]){
+	sshbuf key={0},data={0},sig={0};
+	uint8_t digest[64],signature[512];
+	bool wide=!strcmp(algorithm,"rsa-sha2-512");
+	ssh_u8(out,50);ssh_text(out,name);ssh_text(out,"ssh-connection");ssh_text(out,"publickey");
+	ssh_u8(out,1);ssh_text(out,algorithm);
+	rsa_blob(&key,rsa);ssh_string(out,key.d,key.len);
+	ssh_string(&data,session,32);ssh_put(&data,out->d,out->len);
+	if(!ssh_hash(data.d,data.len,digest,wide)&&
+		!mbedtls_rsa_pkcs1_sign(rsa,ssh_random,NULL,wide?MBEDTLS_MD_SHA512:MBEDTLS_MD_SHA256,wide?64:32,digest,signature)){
+		ssh_text(&sig,algorithm);ssh_string(&sig,signature,mbedtls_rsa_get_len(rsa));
+		ssh_string(out,sig.d,sig.len);
+	}
+	ssh_free(&key);ssh_free(&data);ssh_free(&sig);
 }
 
 static int confirm_request(sshconn*c,const sshbuf*r,const uint8_t session[32]){
@@ -187,6 +217,35 @@ static void malformed(sshconn*c,const pair*p,const uint8_t session[32]){
 	ssh_free(&key);
 }
 
+/*
+ * The same requests with the signature of an RSA key, in both hashes a client may
+ * sign with: confirmed for the account that admits the key, and refused cut, changed
+ * and lengthened as the Ed25519 ones are, whose parser is not the RSA signature's.
+ */
+static __attribute__((noinline)) void rsa_confirm(sshconn*c,const uint8_t session[32],const uint8_t other[32]){
+	static const char*const algorithms[]={"rsa-sha2-256","rsa-sha2-512"};
+	static mbedtls_rsa_context rsa;
+	char what[96];
+	sshbuf key={0},r;
+	mbedtls_rsa_init(&rsa);
+	if(mbedtls_rsa_gen_key(&rsa,ssh_random,NULL,2048,65537)){check(false,"an RSA key to sign requests with");return;}
+	rsa_blob(&key,&rsa);
+	account_key("rsa","ssh-rsa",&key);
+	for(unsigned i=0;i<2;i++){
+		r=(sshbuf){0};rsa_request(&r,"rsa",&rsa,algorithms[i],session);
+		snprintf(what,sizeof(what),"a request signed with %s for this session",algorithms[i]);
+		check(confirm_request(c,&r,session)==0&&c->user.uid==1003,"a request signed with RSA by a key of the account is confirmed");
+		check(confirm_request(c,&r,other)!=0,"the same RSA request is refused for another session id");
+		mutations(c,&r,session,what,0);
+		ssh_free(&r);
+	}
+	r=(sshbuf){0};rsa_request(&r,"tester",&rsa,algorithms[0],session);
+	check(confirm_request(c,&r,session)!=0,"an RSA key that is not in the account's authorized_keys is refused");
+	ssh_free(&r);
+	ssh_free(&key);
+	mbedtls_rsa_free(&rsa);
+}
+
 /* The checks the worker repeats on a request the child says proved the account. */
 static void confirm_negatives(void){
 	pair a,b;
@@ -200,7 +259,8 @@ static void confirm_negatives(void){
 	account_home("root",&a);account_home("tester",&a);account_home("other",&b);
 	write_file(FIXTURE"/passwd","root::0:0:root:"FIXTURE"/root:/bin/sh\n"
 		"tester::1001:1001:Tester:"FIXTURE"/tester:/bin/sh\n"
-		"other::1002:1002:Other:"FIXTURE"/other:/bin/sh\n",0644);
+		"other::1002:1002:Other:"FIXTURE"/other:/bin/sh\n"
+		"rsa::1003:1003:Rsa:"FIXTURE"/rsa:/bin/sh\n",0644);
 	write_file(FIXTURE"/group","tester:x:1001:\n",0644);
 	ssh_file_passwd=FIXTURE"/passwd";ssh_file_group=FIXTURE"/group";
 	if(!c){check(false,"a connection to confirm requests on");return;}
@@ -242,6 +302,7 @@ static void confirm_negatives(void){
 	r=(sshbuf){0};request(&r,"tester","publickey",1,&a,session);
 	mutations(c,&r,session,"a request signed for this session",0);
 	ssh_free(&r);
+	rsa_confirm(c,session,other);
 	malformed(c,&a,session);
 	free(c->user.groups);explicit_bzero(c,sizeof(*c));free(c);
 }
