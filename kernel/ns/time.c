@@ -74,6 +74,12 @@ time_namespace*time_ns_current(void){
 	return from_proxy(proxy,false);
 }
 
+time_namespace*time_ns_task(task*tsk){
+	nsproxy*proxy;
+	if(!tsk||!(proxy=task_nsproxy_get(tsk)))return NULL;
+	return from_proxy(proxy,false);
+}
+
 time_namespace*time_ns_for_children(task*tsk){
 	nsproxy*proxy;
 	if(!tsk||!(proxy=task_nsproxy_get(tsk)))return NULL;
@@ -95,6 +101,26 @@ int time_ns_offset(time_namespace*ns,clockid_t clock,time_offset*out){
 	*out=*offset;
 	spinlock_unlock(&ns->lock);
 	return 0;
+}
+
+uint64_t time_ns_add_boottime(uint64_t nanoseconds){
+	time_namespace*ns;
+	time_offset offset={0};
+	uint64_t delta;
+	if(!(ns=time_ns_current()))return nanoseconds;
+	(void)time_ns_offset(ns,CLOCK_BOOTTIME,&offset);
+	ns_put(&ns->ns);
+	if(offset.sec>=0){
+		delta=(uint64_t)offset.sec*UINT64_C(1000000000);
+		if(UINT64_MAX-delta<(uint64_t)offset.nsec)return UINT64_MAX;
+		delta+=(uint64_t)offset.nsec;
+		return UINT64_MAX-nanoseconds<delta?UINT64_MAX:nanoseconds+delta;
+	}
+	delta=(uint64_t)(-(offset.sec+1))+1U;
+	delta*=UINT64_C(1000000000);
+	if(delta<(uint64_t)offset.nsec)delta=0;
+	else delta-=(uint64_t)offset.nsec;
+	return nanoseconds<delta?0:nanoseconds-delta;
 }
 
 static int validate_offset(const time_offset*offset,clockid_t clock){
@@ -145,9 +171,6 @@ int time_namespace_apply(clockid_t clock,timespec*value){
 	if(clock!=CLOCK_MONOTONIC&&clock!=CLOCK_MONOTONIC_COARSE&&
 		clock!=CLOCK_BOOTTIME&&clock!=CLOCK_BOOTTIME_ALARM)return 0;
 	if(!(ns=time_ns_current()))return 0;
-	/* Linux freezes offsets when the namespace is first observed by a
-	 * clock read.  Creation, fork and exec leave timens_offsets writable. */
-	time_ns_freeze(ns);
 	r=time_ns_offset(ns,clock,&offset);
 	ns_put(&ns->ns);
 	if(r)return r;

@@ -174,6 +174,13 @@ task*proc_task_get(const proc_node*n){
 	return task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
 }
 
+static void proc_mm_release(proc_node*n){
+	if(!n||!n->mm)return;
+	if(n->mm_object_hold)mm_object_put(n->mm);
+	else mm_unref(n->mm);
+	n->mm=NULL,n->mm_object_hold=false;
+}
+
 static int ensure_pids(proc_node*n){
 	pid_t*pids=NULL;
 	size_t initial,written,total;
@@ -284,6 +291,13 @@ static int bind_proc_task(proc_node*n){
 		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
 	int r=task_ptrace_mm_get(t,mode,&n->mm);
 	if(r)return r;
+	if(!mm_object_get(n->mm)){
+		mm_unref(n->mm);
+		n->mm=NULL;
+		return ESRCH;
+	}
+	mm_unref(n->mm);
+	n->mm_object_hold=true;
 	n->environment=task_environ_ref(t);
 	return 0;
 }
@@ -301,7 +315,7 @@ static int open_named(
 			entries[i].kind==PROC_PID_MEM){
 			r=bind_proc_task(n);
 			if(r!=0){
-				if(n->mm)mm_unref(n->mm);
+				proc_mm_release(n);
 				if(n->environment)task_environment_put(n->environment);
 				if(n->task)task_put(n->task);
 				if(n->pid_ns)ns_put(&n->pid_ns->ns);
@@ -310,7 +324,7 @@ static int open_named(
 			}
 			r=proc_check_dumpable(n);
 			if(r!=0){
-				if(n->mm)mm_unref(n->mm);
+				proc_mm_release(n);
 				if(n->environment)task_environment_put(n->environment);
 				if(n->task)task_put(n->task);
 				if(n->pid_ns)ns_put(&n->pid_ns->ns);
@@ -319,7 +333,7 @@ static int open_named(
 			}
 		}
 		if(unlikely(!(fo=make_child(parent,name,n)))){
-			if(n->mm)mm_unref(n->mm);
+			proc_mm_release(n);
 			if(n->environment)task_environment_put(n->environment);
 			if(n->task)task_put(n->task);
 			if(n->pid_ns)ns_put(&n->pid_ns->ns);
@@ -448,7 +462,7 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 	}
 	if(unlikely(!n))RET(ENOMEM);
 	if(unlikely(!(fo=make_child(parent,name,n)))){
-		if(n->mm)mm_unref(n->mm);
+		proc_mm_release(n);
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		if(n->timens_opener_user_ns)ns_put(n->timens_opener_user_ns);
@@ -465,7 +479,7 @@ static int proc_close(file*fo){
 		proc_node*n=fo->userdata;
 		free(n->text);
 		free(n->pids);
-		if(n->mm)mm_unref(n->mm);
+		proc_mm_release(n);
 		if(n->environment)task_environment_put(n->environment);
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);

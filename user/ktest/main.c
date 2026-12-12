@@ -6883,7 +6883,7 @@ static void test_procfs(void){
 #if defined(__aarch64__)
 	untag_line="untag_mask:\t0xffffffffffffff\n";
 	#else
-	untag_line="untag_mask:\t0x0\n";
+	untag_line="untag_mask:\t0xffffffffffffffff\n";
 	#endif
 	if(!text){check(false,"allocate the procfs test buffer");return;}
 	check(
@@ -7003,6 +7003,7 @@ static void test_procfs(void){
 		bool anonymous_ok=false;
 		bool maps_ok=read_test_path("/proc/self/maps",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 			strstr(text,"r-xp")&&strstr(text,"00:00")&&
+			strstr(text,"[heap]")&&strstr(text,"[stack]")&&
 			(map_path=strchr(text,'/'))!=NULL&&map_path>text+1&&
 			map_path[-1]==' '&&map_path[-2]==' ';
 		while(maps_ok&&line&&*line){

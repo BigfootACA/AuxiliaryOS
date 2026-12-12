@@ -407,12 +407,12 @@ static bool proc_exec_probe(const char*node){
 		ssize_t result;
 		if(lseek(fd,(off_t)old_address,SEEK_SET)<0)goto done;
 		result=read(fd,&value,sizeof(value));
-		if(result!=(ssize_t)sizeof(value)||value!=marker_value)goto done;
+		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
 		if(!expect_result("fresh proc descriptor",fresh<0?-errno:0,-EACCES))goto done;
 	}else{
 		ssize_t result=read(fd,buffer,sizeof(buffer));
-		if(result<=0)goto done;
+		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
 		if(fresh<0||read(fresh,buffer,sizeof(buffer))<=0)goto done;
 	}
@@ -479,6 +479,6 @@ void test_security_p0_ptrace(void){
 				"process_vm rejects individual and summed overflow before copying");
 	static const char*exec_nodes[]={"maps","environ","mem","numa_maps"};
 	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
-		check(proc_exec_probe(exec_nodes[node]),"proc snapshots retain the open mm after target exec");
+		check(proc_exec_probe(exec_nodes[node]),"proc snapshots become empty after target exec");
 	}
 }

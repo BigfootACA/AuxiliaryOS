@@ -27,8 +27,10 @@ struct time_namespace{
 };
 
 extern time_namespace*time_ns_current(void);
+extern time_namespace*time_ns_task(struct task*tsk);
 extern time_namespace*time_ns_for_children(struct task*tsk);
 extern int time_ns_offset(time_namespace*ns,clockid_t clock,time_offset*out);
+extern uint64_t time_ns_add_boottime(uint64_t nanoseconds);
 extern int time_ns_set_offsets(time_namespace*ns,const time_offset*monotonic,
 	const time_offset*boottime);
 extern void time_ns_freeze(time_namespace*ns);

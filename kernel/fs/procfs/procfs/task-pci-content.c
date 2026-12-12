@@ -47,6 +47,26 @@ int proc_check_dumpable(const proc_node*n){
 	return n->task&&n->mm?0:ESRCH;
 }
 
+static uint64_t task_start_boottime_ns(task*t,uint64_t start_ns){
+	time_namespace*ns;
+	time_offset offset={0};
+	uint64_t delta;
+	if(!(ns=time_ns_task(t)))return start_ns;
+	(void)time_ns_offset(ns,CLOCK_BOOTTIME,&offset);
+	ns_put(&ns->ns);
+	if(offset.sec>=0){
+		delta=(uint64_t)offset.sec*UINT64_C(1000000000);
+		if(UINT64_MAX-delta<(uint64_t)offset.nsec)return UINT64_MAX;
+		delta+=(uint64_t)offset.nsec;
+		return UINT64_MAX-start_ns<delta?UINT64_MAX:start_ns+delta;
+	}
+	delta=(uint64_t)(-(offset.sec+1))+1U;
+	delta*=UINT64_C(1000000000);
+	if(delta<(uint64_t)offset.nsec)delta=0;
+	else delta-=(uint64_t)offset.nsec;
+	return start_ns<delta?0:start_ns-delta;
+}
+
 static int build_task_cmdline(text_buffer*b,task*t){
 	pid_t pid;
 	size_t needed=0,actual=0;
@@ -171,13 +191,20 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	mm_struct*mm;
 	int r=0;
 	if(!t)RET(ENOENT);
-	if(!(mm=n->mm)||!mm_ref(mm))RET(ESRCH);
+	if(!(mm=n->mm)||!mm_ref(mm))return 0;
 	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
 	mm_unref(mm);
 	if(r)RET(r);
 	for(size_t index=0;index<count;index++){
 		const task_map_record*area=&rows[index];
+		const char*label=NULL;
 		size_t line_start=b->len;
+		if(!area->path[0]&&area->brk_end>area->brk_start&&
+			area->start<area->brk_end&&area->end>area->brk_start)
+			label="[heap]";
+		else if(!area->path[0]&&area->start_stack&&
+			area->start<=area->start_stack&&area->end>=area->start_stack)
+			label="[stack]";
 		if(!r)r=text_printf(
 			b,"%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ",
 			(unsigned long long)area->start,
@@ -186,10 +213,10 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,
 			major(area->dev),minor(area->dev),(unsigned long long)area->ino
 		);
-		if(!r&&area->path[0]){
+		if(!r&&(area->path[0]||label)){
 			while(b->len-line_start<72)r=text_append(b," ",1);
 			if(!r)r=text_append(b," ",1);
-			if(!r)r=text_puts(b,area->path);
+			if(!r)r=text_puts(b,area->path[0]?area->path:label);
 		}
 		if(!r)r=text_append(b,"\n",1);
 	}
@@ -200,7 +227,8 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 
 static int build_task_environment(text_buffer*b,const proc_node*n,task*t){
 	(void)t;
-	if(!n||!n->environment)return ENOENT;
+	if(!n||!n->environment||!n->mm||!mm_ref(n->mm))return 0;
+	mm_unref(n->mm);
 	CHKRET(text_append(b,n->environment->data,n->environment->length));
 	return 0;
 }
@@ -377,6 +405,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			unsigned wait_status=0;
 			int64_t fields[53]={0};
 			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
+			uint64_t start_ns;
 			task_mm_stats mmstats;
 			bool permitted=task_ptrace_may_access(t,TASK_PTRACE_FSCREDS);
 			if(info.group_exited)
@@ -389,13 +418,14 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					(unsigned)(info.exit_code&0xff)<<8;
 			task_signal_masks(t,&sig_pending,&sig_blocked,&sig_ignored,&sig_caught,NULL);
 			task_mm_stats_get(t,&mmstats);
+			start_ns=task_start_boottime_ns(t,info.start_ns);
 			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
 			fields[9]=(int64_t)info.flags;
 			fields[14]=(int64_t)(info.utime_ms/10U);
 			fields[15]=(int64_t)(info.stime_ms/10U);
 			fields[18]=info.nice_value+20,fields[19]=info.nice_value;
 			fields[20]=task_thread_count(info.pid);
-			fields[22]=(int64_t)(info.start_ns/10000000ULL);
+			fields[22]=(int64_t)(start_ns/10000000ULL);
 			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
 			fields[24]=(int64_t)mmstats.rss_pages;
 			fields[25]=(int64_t)info.rss_limit;
@@ -441,7 +471,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t sig_qlimit=info.sigpending_limit;
 			unsigned sig_qsize=0;
 			task_mm_stats mmstats;
-			uint64_t untag_mask=0;
+			uint64_t untag_mask=UINT64_MAX;
 #if defined(__aarch64__)
 			untag_mask=UINT64_C(0x00ffffffffffffff);
 #endif

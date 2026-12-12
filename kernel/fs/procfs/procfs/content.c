@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<kernel/mm/vma.h>
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/task/task-api.h>
 #include <kernel/storage/block-registry.h>
+#include <kernel/ns/time.h>
 
 static const char*interrupt_type_text(irq_type type)
 {
@@ -49,10 +51,11 @@ int build_interrupts(text_buffer *b)
 int build_uptime(text_buffer*b){
 	system_uptime uptime;
 	system_uptime_get(&uptime);
+	uint64_t uptime_ns=time_ns_add_boottime(uptime.uptime_ns);
 	uint64_t idle=uptime.have_idle_cpu?uptime.idle_cpu_ns:0;
 	return text_printf(b,"%llu.%02llu %llu.%02llu\n",
-		(unsigned long long)(uptime.uptime_ns/1000000000ULL),
-		(unsigned long long)((uptime.uptime_ns%1000000000ULL)/10000000ULL),
+		(unsigned long long)(uptime_ns/1000000000ULL),
+		(unsigned long long)((uptime_ns%1000000000ULL)/10000000ULL),
 		(unsigned long long)(idle/1000000000ULL),
 		(unsigned long long)((idle%1000000000ULL)/10000000ULL));
 }
@@ -106,7 +109,17 @@ static int build_text(text_buffer*b,const proc_node*n){
 static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
 		kind==PROC_NET_UDP6||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
-		kind==PROC_DISKSTATS;
+		kind==PROC_DISKSTATS||kind==PROC_UPTIME||kind==PROC_PID_MAPS||
+		kind==PROC_PID_ENVIRON||kind==PROC_PID_NUMA_MAPS;
+}
+
+static bool captured_mm_live(proc_node*n){
+	mm_struct*mm;
+	if(!n||!n->mm)return false;
+	mm=n->mm;
+	if(!mm_ref(mm))return false;
+	mm_unref(mm);
+	return true;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){
@@ -132,6 +145,13 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	if(unlikely(!n||!buffer||!copied||pos<0))RET(EINVAL);
 	*copied=0;
 	CHKRET(mutex_lock(&n->text_lock));
+	if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_ENVIRON||
+		n->kind==PROC_PID_NUMA_MAPS)&&!captured_mm_live(n)){
+		free(n->text);
+		n->text=NULL,n->text_len=0,n->text_built=true;
+		mutex_unlock(&n->text_lock);
+		return 0;
+	}
 	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));
 	if(r==0&&(uint64_t)pos<n->text_len){
 		offset=(size_t)pos;

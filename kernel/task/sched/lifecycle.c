@@ -119,6 +119,8 @@ int task_maps_snapshot_mm(
 					.start=area->start,.end=area->end,
 					.prot=area->prot,.flags=area->flags,
 					.offset=area->offset,
+					.brk_start=mm->brk_start,.brk_end=mm->brk_end,
+					.start_stack=mm->start_stack,
 				};
 				files[n]=area->backing?file_ref(area->backing):NULL;
 				n++;

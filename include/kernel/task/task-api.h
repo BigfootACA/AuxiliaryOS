@@ -82,6 +82,7 @@ typedef struct task_map_record{
 	off_t offset;
 	dev_t dev;
 	uint64_t ino;
+	uintn_t brk_start,brk_end,start_stack;
 	char path[TASK_MAP_PATH_MAX];
 }task_map_record;
 extern int task_maps_snapshot(

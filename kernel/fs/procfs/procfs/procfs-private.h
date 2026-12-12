@@ -122,6 +122,7 @@ typedef struct proc_node{
 	bool pids_built;
 	struct task*task;
 	struct mm_struct*mm;
+	bool mm_object_hold;
 	task_environment*environment;
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;

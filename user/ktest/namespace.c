@@ -12,6 +12,7 @@
 #include<stdio.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/ioctl.h>
 #include<sys/mount.h>
@@ -58,6 +59,47 @@ extern int __clone(
 #endif
 
 static int read_file(const char*path,char*buf,size_t len);
+
+static long long proc_stat_field(const char*text,unsigned wanted){
+	const char*cursor,*end;
+	char*after;
+	if(!text||wanted<4||wanted>52||(end=strrchr(text,')'))==NULL||
+		end[1]!=' '||!end[2]||end[3]!=' ')return -1;
+	cursor=end+4;
+	for(unsigned field=4;field<=52;field++){
+		while(*cursor==' ')cursor++;
+		if(!*cursor||*cursor=='\n')return -1;
+		errno=0;
+		long long value=strtoll(cursor,&after,10);
+		if(errno||after==cursor||(*after&&*after!=' '&&*after!='\n'))return -1;
+		if(field==wanted)return value;
+		cursor=after;
+	}
+	return -1;
+}
+
+static int uptime_centiseconds(const char*path,long long*out){
+	char text[128],*after;
+	long long seconds,fraction=0;
+	unsigned digits=0;
+	if(!out||read_file(path,text,sizeof(text))!=0)return -1;
+	errno=0;
+	seconds=strtoll(text,&after,10);
+	if(errno||after==text||*after!='.')return -1;
+	after++;
+	while(*after>='0'&&*after<='9'&&digits<2){
+		fraction=fraction*10+(*after-'0');
+		after++,digits++;
+	}
+	if(!digits)return -1;
+	while(digits<2){
+		fraction*=10;
+		digits++;
+	}
+	if(seconds<0||seconds>92233720368547758LL)return -1;
+	*out=seconds*100+fraction;
+	return 0;
+}
 
 static volatile sig_atomic_t time_alarm_seen;
 
@@ -1288,8 +1330,9 @@ static void test_time_isolation(void){
 	static const char invalid[]="monotonic 1 1000000000\n";
 	static const char numeric[]="1 100 0\n";
 	struct timespec before,after,child_time,realtime_child,coarse;
-	char caller_namespace[80],current_namespace[80];
+	char caller_namespace[80],current_namespace[80],stat_text[256];
 	ssize_t caller_length,current_length;
+	long long parent_start_stat=-1;
 	int fd,status;
 	pid_t pid;
 	pid=fork();
@@ -1301,6 +1344,9 @@ static void test_time_isolation(void){
 		WEXITSTATUS(status)==0,
 		"time: combine namespace creation in one transaction");
 	check(clock_gettime(CLOCK_MONOTONIC,&before)==0,"time: initial monotonic clock");
+	check(read_file("/proc/self/stat",stat_text,sizeof(stat_text))==0&&
+		(parent_start_stat=proc_stat_field(stat_text,22))>=0,
+		"time: read the parent stat start time");
 	caller_length=readlink("/proc/self/ns/time",caller_namespace,sizeof(caller_namespace));
 	check(unshare(CLONE_NEWTIME)==0,"time: prepare namespace for children");
 	current_length=readlink("/proc/self/ns/time",current_namespace,sizeof(current_namespace));
@@ -1313,6 +1359,13 @@ static void test_time_isolation(void){
 		check(false,"time: open future offsets");
 		return;
 	}
+	check(write(fd,invalid,sizeof(invalid)-1)<0&&errno==EINVAL,
+		"time: reject unnormalized offsets");
+	check(write(fd,numeric,sizeof(numeric)-1)==(ssize_t)(sizeof(numeric)-1),
+		"time: accept numeric clock names");
+	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
+		"time: configure future offsets before fork");
+	close(fd);
 	pid=fork();
 	if(pid==0){
 		struct __user_cap_header_struct header={
@@ -1332,13 +1385,6 @@ static void test_time_isolation(void){
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
 		"time: timens offsets keeps opener capability after capset");
-	check(write(fd,invalid,sizeof(invalid)-1)<0&&errno==EINVAL,
-		"time: reject unnormalized offsets");
-	check(write(fd,numeric,sizeof(numeric)-1)==(ssize_t)(sizeof(numeric)-1),
-		"time: accept numeric clock names");
-	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
-		"time: configure future offsets");
-	close(fd);
 	{
 		pthread_t thread;
 		time_thread_limit=before.tv_sec+99;
@@ -1351,10 +1397,12 @@ static void test_time_isolation(void){
 		"time: initial realtime clock");
 	pid=fork();
 	if(pid==0){
-		char text[96];
+		char text[256];
 		struct itimerspec timer={{0},{0}},expired;
 		uint64_t fired=0;
 		int timerfd;
+		if(read_file("/proc/self/stat",text,sizeof(text))!=0||
+			proc_stat_field(text,22)<parent_start_stat+15000)_exit(57);
 		if(clock_gettime(CLOCK_MONOTONIC,&child_time))_exit(50);
 		if(child_time.tv_sec<before.tv_sec+99)_exit(51);
 		if(read_file("/proc/self/timens_offsets",text,sizeof(text)))_exit(52);
@@ -1377,6 +1425,33 @@ static void test_time_isolation(void){
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
 		"time: child clock uses configured offsets and freezes");
+	pid=fork();
+	if(pid==0){
+		struct timespec boot;
+		long long uptime_cs,boot_cs;
+		if(clock_gettime(CLOCK_BOOTTIME,&boot))_exit(61);
+		if(uptime_centiseconds("/proc/uptime",&uptime_cs))_exit(62);
+		if(boot.tv_sec<0||boot.tv_sec>92233720368547758LL)_exit(63);
+		boot_cs=(long long)boot.tv_sec*100+boot.tv_nsec/10000000;
+		if(uptime_cs<boot_cs-100||uptime_cs>boot_cs+100)_exit(64);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"time: child namespace uptime follows CLOCK_BOOTTIME");
+	pid=fork();
+	if(pid==0){
+		char text[256];
+		long long uptime_cs,stat_start;
+		if(uptime_centiseconds("/proc/uptime",&uptime_cs))_exit(65);
+		if(read_file("/proc/self/stat",text,sizeof(text))!=0||
+			(stat_start=proc_stat_field(text,22))<0)_exit(66);
+		if(stat_start>uptime_cs+2||uptime_cs-stat_start>500)_exit(67);
+		_exit(0);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,
+		"time: child namespace uptime agrees with stat starttime");
 	pid=fork();
 	if(pid==0){
 		static const char exec_offsets[]="monotonic 200 0\nboottime 300 0\n";

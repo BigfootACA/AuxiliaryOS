@@ -146,6 +146,7 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 					&active))!=0)goto fail;
 				fresh->ns[i]=active;
 				fresh->time_for_children=ns_get(active);
+				time_ns_freeze(container_of(active,time_namespace,ns));
 			}else{
 				future=parent->time_for_children?:parent->ns[NS_TIME];
 				/* CLONE_VM creates a thread in the caller's current time
@@ -154,6 +155,8 @@ int nsproxy_clone(nsproxy*parent,uint64_t flags,nsproxy**out){
 				active=(flags&CLONE_VM)?parent->ns[NS_TIME]:future;
 				fresh->ns[i]=active?ns_get(active):NULL;
 				fresh->time_for_children=future?ns_get(future):NULL;
+				if(!(flags&CLONE_VM)&&future&&future!=parent->ns[NS_TIME])
+					time_ns_freeze(container_of(future,time_namespace,ns));
 			}
 		}else if(type&&type->index==NS_PID){
 			ns_common*future,*active;
@@ -234,6 +237,7 @@ int nsproxy_exec(nsproxy*parent,nsproxy**out){
 	fresh->time_for_children=ns_get(future);
 	fresh->pid_for_children=parent->pid_for_children?
 		ns_get(parent->pid_for_children):NULL;
+	if(future)time_ns_freeze(container_of(future,time_namespace,ns));
 	fresh->refs=1;
 	*out=fresh;
 	return 0;
