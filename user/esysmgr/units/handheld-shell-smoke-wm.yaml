@@ -3,9 +3,9 @@ type: service
 description: QEMU handheld shell smoke window manager
 service:
   mode: foreground
-  # the shell it serves runs in the desktop-session unit
+  # the units whose shells it serves: the session's, and the two smoke shells
   environs:
-    AUX_WM_INPUT_CALLERS: desktop-session
+    AUX_WM_INPUT_CALLERS: desktop-session,handheld-shell-smoke-desktop,handheld-shell-smoke-mobile
   security:
     role: service
   console: log

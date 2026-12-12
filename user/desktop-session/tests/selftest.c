@@ -1050,6 +1050,65 @@ out:
 	if(word)ipcbus_value_free(word);
 }
 
+/*
+ * Whether the unit file of unit sets env to a comma separated list that
+ * names listed: the one place a unit's name and the list that admits it are
+ * written down apart.
+ */
+static bool unit_file_lists(const char*unit,const char*env,const char*listed){
+	static const char*const prefixes[]={
+		"/kifs/etc/esysmgr/units/","/etc/esysmgr/units/","/usr/lib/esysmgr/units/",
+	};
+	static char text[8192];
+	char path[160];
+	size_t length=0,key=strlen(env),want=strlen(listed);
+	const char*line=text;
+	FILE*file=NULL;
+	for(size_t index=0;index<sizeof(prefixes)/sizeof(prefixes[0])&&!file;index++){
+		if(snprintf(path,sizeof(path),"%s%s.yaml",prefixes[index],unit)<(int)sizeof(path))
+			file=fopen(path,"r");
+	}
+	if(!file)return false;
+	length=fread(text,1,sizeof(text)-1,file);
+	fclose(file);
+	text[length]=0;
+	while(line){
+		const char*value=line+strspn(line," \t");
+		if(!strncmp(value,env,key)&&value[key]==':'){
+			value+=key+1;
+			value+=strspn(value," \t");
+			while(*value&&*value!='\n'){
+				size_t span=strcspn(value,",\n"),end=span;
+				while(end&&(value[end-1]==' '||value[end-1]=='\t'||value[end-1]=='\r'))end--;
+				if(end==want&&!memcmp(value,listed,want))return true;
+				value+=span;
+				if(*value==',')value+=1+strspn(value+1," \t");
+			}
+			return false;
+		}
+		line=strchr(line,'\n');
+		if(line)line++;
+	}
+	return false;
+}
+
+/*
+ * The shell the session starts is a service of one unit, and the manager
+ * admits that unit by the list its own unit file declares: if either name
+ * moves without the other, the shell's input is refused without a sound.
+ */
+static void test_wm_input_callers_unit_files(void){
+	check(unit_file_lists("desktop-session",WM_INPUT_CALLERS_ENV,DESKTOP_SESSION_SHELL_UNIT),
+		"the session's unit file lists the unit its shell runs as");
+	check(unit_file_lists("handheld-shell-smoke-wm",WM_INPUT_CALLERS_ENV,DESKTOP_SESSION_SHELL_UNIT)&&
+		unit_file_lists("handheld-shell-smoke-wm",WM_INPUT_CALLERS_ENV,"handheld-shell-smoke-desktop")&&
+		unit_file_lists("handheld-shell-smoke-wm",WM_INPUT_CALLERS_ENV,"handheld-shell-smoke-mobile"),
+		"the smoke manager's unit file lists the units of the shells it serves");
+	check(!unit_file_lists("desktop-session",WM_INPUT_CALLERS_ENV,"desktop")&&
+		!unit_file_lists("desktop-session",WM_INPUT_CALLERS_ENV,"confd"),
+		"and a name that is only part of one, or another unit's, is not listed");
+}
+
 static void test_spawn_identity(void){
 	char*forged[]={(char*)"/bin/assistive",NULL};
 	mock_reset();
@@ -1218,6 +1277,7 @@ int main(void){
 	test_image_daemon();
 	test_window_manager_gate();
 	test_wm_ready_on_real_bus();
+	test_wm_input_callers_unit_files();
 	test_spawn_identity();
 	test_bootmenu();
 	test_bootmenu_resources();

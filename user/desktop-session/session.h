@@ -9,6 +9,8 @@
 #include<sys/types.h>
 #include<gui/wm-protocol.h>
 
+/* The unit the shell runs as, which the session's unit file lists in AUX_WM_INPUT_CALLERS. */
+#define DESKTOP_SESSION_SHELL_UNIT "desktop-session"
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
 #define DESKTOP_SESSION_WM_PATH_MAX 64U
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
