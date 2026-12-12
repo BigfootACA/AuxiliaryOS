@@ -11,6 +11,7 @@
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
 #include<kernel/task/task-api.h>
+#include<kernel/security/commoncap.h>
 
 #define PERM_FLAGS (IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL)
 
@@ -61,6 +62,14 @@ void ipcbus_perm_fini(ipcbus_perm*perm){
 	perm->device_acl=NULL;
 }
 
+// the method's declared capability, CAP_SYS_ADMIN when it declares none
+static bool perm_admin_override(const ipcbus_perm*perm,const perm_cred*cred){
+	task_ptrace_creds who={.uid=cred->uid,.euid=cred->uid,.effective=cred->caps,
+		.role=cred->role,.valid=true};
+	return cred_is_full_admin(&who,perm->read_caps?
+		(unsigned)__builtin_ctzll(perm->read_caps):NS_CAP_SYS_ADMIN);
+}
+
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
 	perm_cred subject;
 	ipcbus_kpublication*pub=perm?perm->publication:NULL;
@@ -72,7 +81,8 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 	if(perm&&perm->peer_bus&&!perm->owner_bus&&cred)return false;
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
 	if(perm&&perm->service[0]&&cred&&
-		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service)))return false;
+		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service))&&
+		!perm_admin_override(perm,cred))return false;
 	if(perm&&cred&&(want&PERM_READ)&&
 		(cred->caps&perm->read_caps)!=perm->read_caps)return false;
 	if(!cred||!perm)return true;

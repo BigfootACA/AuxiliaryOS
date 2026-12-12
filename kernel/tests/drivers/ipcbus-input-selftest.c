@@ -1071,8 +1071,30 @@ out:
 	}
 }
 
+static bool inject_as(uint8_t role,const char*unit,uid_t uid,uint64_t caps){
+	ipcbus_kcall fake={.who={.pid=7,.uid=uid,.caps=caps,.role=role}};
+	if(unit)strlcpy(fake.who.role_unit,unit,sizeof(fake.who.role_unit));
+	return input_inject_authorized(&fake);
+}
+
+static void inject_authority_tests(void){
+	uint64_t no_admin=NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_ADMIN);
+	check(inject_as(AUX_ROLE_ADMIN,NULL,0,NS_CAP_FULL),
+		"admin root with CAP_SYS_ADMIN may inject");
+	check(!inject_as(AUX_ROLE_NONE,NULL,2000,0),
+		"an ordinary shell may not inject");
+	check(!inject_as(AUX_ROLE_SERVICE,"other-service",0,NS_CAP_FULL),
+		"another system service may not inject");
+	check(!inject_as(AUX_ROLE_ADMIN,NULL,0,no_admin),
+		"admin without CAP_SYS_ADMIN may not inject");
+	check(inject_as(AUX_ROLE_SERVICE,"emulated-input",0,0)&&
+		inject_as(AUX_ROLE_SERVICE,"apphost-input-test",0,0),
+		"the input services keep injecting");
+}
+
 static int ipcbus_input_selftest(void){
 	passed=failed=0;
+	inject_authority_tests();
 	input_tests();
 	log_info("IPCBUS input object self test done: %u passed, %u failed",
 		passed,failed);

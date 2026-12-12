@@ -267,6 +267,8 @@ extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
 extern uint8_t ipcbus_kcall_role(const ipcbus_kcall*call);
 extern const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call);
+/* Full root (see cred_is_full_admin) holding cap, for role-restricted methods. */
+extern bool ipcbus_kcall_full_admin(const ipcbus_kcall*call,unsigned cap);
 /* Restrict a kernel method to the manager-declared service, regardless of uid. */
 extern int ipcbus_kmethod_create_service(const char*path,const char*name,const char*unit,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 /*

@@ -9,6 +9,7 @@
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
+#include<kernel/security/commoncap.h>
 
 ipcbus_kpublication*ipcbus_kpublication_new(const char*service,mm_struct*mm){
 	ipcbus_kpublication*pub=zalloc(sizeof(*pub));
@@ -784,6 +785,13 @@ void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid)
 
 uint8_t ipcbus_kcall_role(const ipcbus_kcall*call){
 	return call?call->who.role:AUX_ROLE_NONE;
+}
+
+bool ipcbus_kcall_full_admin(const ipcbus_kcall*call,unsigned cap){
+	if(!call)return false;
+	task_ptrace_creds who={.uid=call->who.uid,.euid=call->who.uid,
+		.effective=call->who.caps,.role=call->who.role,.valid=true};
+	return cred_is_full_admin(&who,cap);
 }
 
 const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call){

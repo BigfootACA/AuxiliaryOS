@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/ns/capable.h>
 #include<kernel/bluetooth/smp.h>
 #include<kernel/ns/capable.h>
 #include<kernel/bluetooth/profile.h>
@@ -655,7 +656,8 @@ static int profile_channel_call(ipcbus_kcall*call,void*data){
 	size_t length;
 	int r;
 	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid||ipcbus_kcall_role(call)!=AUX_ROLE_SERVICE||ipcbus_kcall_nfiles(call))return -EACCES;
+	if(uid||(ipcbus_kcall_role(call)!=AUX_ROLE_SERVICE&&
+		!ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN))||ipcbus_kcall_nfiles(call))return -EACCES;
 	if(!profile_request(request,&kind,&handle,&serial))return -EINVAL;
 	conn=hci_conn_lookup_handle(m->hdev,handle);
 	if(!conn||conn->closed||conn->serial!=serial){hci_conn_put(conn);return -ENOTCONN;}

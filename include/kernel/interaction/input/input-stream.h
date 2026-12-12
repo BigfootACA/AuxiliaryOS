@@ -65,6 +65,9 @@ typedef void(*input_inventory_observer)(uint64_t generation);
  */
 typedef void(*input_stream_wake)(void*context);
 
+struct ipcbus_kcall;
+/* Whether the caller may inject: kernel, input services or full admin. */
+extern bool input_inject_authorized(const struct ipcbus_kcall*call);
 extern uint64_t input_inventory_generation(void);
 extern int input_inventory_snapshot(input_record*records,size_t capacity,size_t*written,size_t*total);
 extern input_endpoint*input_endpoint_get_by_id(uint64_t id);

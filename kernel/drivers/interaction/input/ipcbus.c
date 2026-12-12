@@ -13,6 +13,7 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ns/capable.h>
 #include<kernel/ipc/ipcbus-collection.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -148,7 +149,7 @@ static bool type_added(input_dev*dev,unsigned type,unsigned code){
 	}
 }
 
-static bool input_inject_authorized(const ipcbus_kcall*call){
+bool input_inject_authorized(const ipcbus_kcall*call){
 	ipcbus_kread read;
 	pid_t pid=0;
 	const char *unit;
@@ -156,6 +157,7 @@ static bool input_inject_authorized(const ipcbus_kcall*call){
 	ipcbus_kcall_sender(call,&pid,NULL,NULL);
 	/* Kernel callers are internals and tests, not a userspace authority. */
 	if(!pid)return true;
+	if(ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN))return true;
 	unit = ipcbus_kcall_role_unit(call);
 	if(ipcbus_kcall_role(call)==AUX_ROLE_SERVICE&&
 		(!strcmp(unit,"emulated-input")||!strcmp(unit,"apphost-input-test")))return true;
