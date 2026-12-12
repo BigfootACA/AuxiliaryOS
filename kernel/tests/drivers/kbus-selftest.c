@@ -1042,6 +1042,55 @@ done:
 	}
 }
 
+static void remove_during_publish_test(void){
+	const char*id="kbus-publish-remove";
+	completion getter_entered,getter_release,remove_entered,remove_done,remove_release;
+	completion update_entered,update_release,update_done;
+	completion_init(&getter_entered,"publish-remove-getter-entered");
+	completion_init(&getter_release,"publish-remove-getter-release");
+	completion_init(&remove_entered,"publish-remove-entered");
+	completion_init(&remove_done,"publish-remove-done");
+	completion_init(&remove_release,"publish-remove-release");
+	completion_init(&update_entered,"publish-remove-update-entered");
+	completion_init(&update_release,"publish-remove-update-release");
+	completion_init(&update_done,"publish-remove-update-done");
+	device_bus_test_hold_remove(&remove_entered,&remove_done,&remove_release);
+	device_bus_test_hold_update(id,&update_entered,&update_release,&update_done);
+	device_bus_test_hold_reader(id,&getter_entered,&getter_release,NULL);
+	device*dev=make_device(drv_system,id,0);
+	if(!check(dev!=NULL,"register a device for removal during publication"))goto done;
+	check(!selftest_wait_completion(&getter_entered),
+		"publisher enters the production getter before unregister");
+	task*worker=task_create_kernel_ex("kbus-publish-remove",device_unregisterer,dev,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!check(worker&&!task_start(worker),"start unregister during publication")){
+		if(worker)task_free(worker);
+		goto done;
+	}
+	complete_all(&getter_release);
+	check(!selftest_wait_completion(&update_entered),
+		"publisher pauses after its pin before the next property update");
+	check(!selftest_wait_completion(&remove_entered),
+		"unregister reaches device_bus_remove during the refresh boundary");
+	check(wait_for_completion_timeout(&remove_done,100)==ETIMEDOUT,
+		"removal waits for the publisher pin before unregistering");
+	complete_all(&update_release);
+	check(!selftest_wait_completion(&update_done),
+		"publisher reacquires the registry lock after the refresh");
+	complete_all(&remove_release);
+	if(check(!task_join(worker,NULL),"unregister completes after publication releases")){
+		device_mem_free_all(dev);free(dev->data);free(dev);dev=NULL;
+	}
+done:
+	complete_all(&getter_release);
+	complete_all(&update_release);
+	complete_all(&remove_release);
+	device_bus_test_hold_reader(NULL,NULL,NULL,NULL);
+	device_bus_test_hold_update(NULL,NULL,NULL,NULL);
+	device_bus_test_hold_remove(NULL,NULL,NULL);
+	if(dev)free_device(dev);
+}
+
 static void silent_namespace_test(void){
 	ipcbus_kchannel*healthy=NULL;
 	if(!check(!ipcbus_kchannel_create("/test/kbus-healthy","Events",&healthy),"publish a healthy object beside a silent namespace"))return;
@@ -1590,6 +1639,7 @@ static int kbus_selftest(void){
 	metadata_failure_tests();
 	prepare_test();
 	refresh_recovery_tests();
+	remove_during_publish_test();
 	silent_namespace_test();
 	blocking_reader_test();
 	lifetime_tests();
