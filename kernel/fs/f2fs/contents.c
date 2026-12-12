@@ -24,8 +24,10 @@ int f2fs_contents_ctx(fscrypt_inode_info*info,const blk_crypto_key*key,
 	uint8_t iv[16];
 	uint64_t first=(uint64_t)logical<<(12-key->data_unit_size_bits);
 	int r=fscrypt_generate_iv(info,first,iv);
-	if(!r)*ctx=(bio_crypt_ctx){.bc_key=key,.bc_dun={optical_le64(iv),optical_le64(iv+8)},
-		.software=true,.fscrypt_inode=info};
+	/* A hardware-wrapped key is read through its ICE keyslot, not software XTS. */
+	const blk_crypto_key*hw=fscrypt_inode_hw_key(info);
+	if(!r)*ctx=(bio_crypt_ctx){.bc_key=hw?:key,.bc_dun={optical_le64(iv),optical_le64(iv+8)},
+		.software=!hw,.fscrypt_inode=info};
 	return r;
 }
 
