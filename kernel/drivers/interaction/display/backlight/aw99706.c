@@ -269,6 +269,16 @@ static int aw99706_bl_set(backlight_device*backlight,unsigned brightness){
 	return aw99706_update_brightness(aw,brightness);
 }
 
+static backlight_scale aw99706_scale(void){
+	return BACKLIGHT_SCALE_LINEAR;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+backlight_scale aw99706_test_scale(void){
+	return aw99706_scale();
+}
+#endif
+
 static const backlight_ops aw99706_bl_ops={
 	.set_brightness=aw99706_bl_set,
 };
@@ -353,6 +363,7 @@ static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
 		.dev=&aw->dev,
 		.ops=&aw99706_bl_ops,
 		.type=BACKLIGHT_RAW,
+		.scale=aw99706_scale(),
 		.private=aw,
 		.brightness=brightness,
 		.max_brightness=max_brightness,

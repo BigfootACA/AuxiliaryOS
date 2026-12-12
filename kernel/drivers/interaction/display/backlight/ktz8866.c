@@ -262,6 +262,16 @@ const backlight_ops ktz_backlight_ops = {
 	.get_brightness=ktz_backlight_get,
 };
 
+static backlight_scale ktz8866_scale(void){
+	return BACKLIGHT_SCALE_LINEAR;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+backlight_scale ktz8866_test_scale(void){
+	return ktz8866_scale();
+}
+#endif
+
 static int ktz_release(ktz8866_data *ktz)
 {
 	int r;
@@ -491,6 +501,7 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 			.dev=&ktz->dev,
 			.ops=&ktz_backlight_ops,
 			.type=BACKLIGHT_RAW,
+			.scale=ktz8866_scale(),
 			.private=ktz,
 			.brightness=ktz->brightness?:KTZ_DEFAULT_BRIGHTNESS,
 			.max_brightness=KTZ_MAX_BRIGHTNESS,

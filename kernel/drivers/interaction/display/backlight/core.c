@@ -57,6 +57,19 @@ static void backlight_sysfs_put(backlight_device*backlight){
 	wait_queue_wake_all(&backlight->sysfs_wait);
 }
 
+static unsigned backlight_status_brightness(const backlight_device*backlight){
+	return !backlight->enabled||backlight->bl_power?
+		0:backlight->brightness;
+}
+
+static int backlight_update_status_locked(backlight_device*backlight){
+	if(!backlight->registered||backlight->unregistering)return ENODEV;
+	if(backlight->ops->update_status)
+		return backlight->ops->update_status(backlight);
+	return backlight->ops->set_brightness(backlight,
+		backlight_status_brightness(backlight));
+}
+
 static int backlight_sysfs_render_held(
 	const backlight_sysfs_file*file,char**out,size_t*length
 ){
@@ -138,12 +151,19 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 	int r;
 	if(file->kind==BACKLIGHT_SYSFS_POWER){
 		uint64_t power;
+		unsigned previous;
 		if((r=sysfs_parse_u64(buffer,size,&power)))return r;
 		if(power>UINT_MAX)return EINVAL;
 		mutex_lock(&file->backlight->lock);
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
-		else file->backlight->bl_power=(unsigned)power,r=0;
+		else{
+			previous=file->backlight->bl_power;
+			file->backlight->bl_power=(unsigned)power;
+			if((r=backlight_update_status_locked(file->backlight))!=0)
+				file->backlight->bl_power=previous;
+		}
 		mutex_unlock(&file->backlight->lock);
+		if(!r)backlight_ipcbus_changed(file->backlight);
 		return r;
 	}
 	if(file->kind!=BACKLIGHT_SYSFS_BRIGHTNESS)return EACCES;
@@ -372,8 +392,9 @@ int backlight_set_brightness(backlight_device*backlight,unsigned brightness){
 	previous=backlight->brightness;
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled){
-		r=backlight->ops->set_brightness(backlight,brightness);
-		if(!r)backlight->brightness=brightness;
+		backlight->brightness=brightness;
+		r=backlight_update_status_locked(backlight);
+		if(r)backlight->brightness=previous;
 	}else{
 		backlight->brightness=brightness;
 		r=0;
@@ -400,6 +421,15 @@ int backlight_get_brightness(backlight_device*backlight,unsigned*brightness){
 	return r;
 }
 
+int backlight_update_status(backlight_device*backlight){
+	int r;
+	if(unlikely(!backlight))return EINVAL;
+	if((r=mutex_lock(&backlight->lock))!=0)return r;
+	r=backlight_update_status_locked(backlight);
+	mutex_unlock(&backlight->lock);
+	return r;
+}
+
 int backlight_enable(backlight_device*backlight){
 	bool was_enabled;
 	int r;
@@ -409,10 +439,9 @@ int backlight_enable(backlight_device*backlight){
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled)r=0;
 	else{
-		r=backlight->ops->set_brightness(
-			backlight,backlight->brightness
-		);
-		if(!r)backlight->enabled=true;
+		backlight->enabled=true;
+		r=backlight_update_status_locked(backlight);
+		if(r)backlight->enabled=false;
 	}
 	mutex_unlock(&backlight->lock);
 	if(!r&&!was_enabled)backlight_ipcbus_changed(backlight);
@@ -427,8 +456,10 @@ int backlight_disable(backlight_device*backlight){
 	was_enabled=backlight->enabled;
 	if(!backlight->registered)r=ENODEV;
 	else if(!backlight->enabled)r=0;
-	else if((r=backlight->ops->set_brightness(backlight,0))==0)
+	else{
 		backlight->enabled=false;
+		r=backlight_update_status_locked(backlight);
+	}
 	mutex_unlock(&backlight->lock);
 	if(!r&&was_enabled)backlight_ipcbus_changed(backlight);
 	return r;

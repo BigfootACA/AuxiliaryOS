@@ -15,6 +15,9 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 
+extern backlight_scale aw99706_test_scale(void);
+extern backlight_scale ktz8866_test_scale(void);
+
 static unsigned passed,failed;
 static uint8_t property_value[8192];
 static uint8_t request_data[256];
@@ -36,6 +39,8 @@ static int get(const char*path,const char*name,ipcbus_view*out){
 
 static unsigned mock_value=40;
 static unsigned mock_sets;
+static unsigned mock_status_calls;
+static int mock_update_fail;
 
 static int mock_set(backlight_device*backlight,unsigned brightness){
 	(void)backlight;
@@ -50,8 +55,15 @@ static int mock_get(backlight_device*backlight,unsigned*brightness){
 	return 0;
 }
 
+static int mock_update_status(backlight_device*backlight){
+	mock_status_calls++;
+	if(mock_update_fail)return mock_update_fail;
+	return mock_set(backlight,backlight->enabled&&!backlight->bl_power?
+		backlight->brightness:0);
+}
+
 static const backlight_ops mock_ops={.set_brightness=mock_set,
-	.get_brightness=mock_get};
+	.get_brightness=mock_get,.update_status=mock_update_status};
 
 static device mock_device={.id="ipcbus-test-backlight"};
 static backlight_device mock={.name="ipcbus-test",
@@ -128,6 +140,10 @@ static int backlight_selftest(void){
 		&number)&&number==100,"Info reports the maximum step");
 	check(!strcmp(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL),"platform"),
 		"Info reports the provider backlight type");
+	check(aw99706_test_scale()==BACKLIGHT_SCALE_LINEAR,
+		"AW99706 provider publishes linear scale");
+	check(ktz8866_test_scale()==BACKLIGHT_SCALE_LINEAR,
+		"KTZ8866 provider publishes linear scale");
 	if(!check(!get(path,"Brightness",&value),"read backlight Brightness"))
 		goto out;
 	check(ipcbus_view_int(value,&number)&&number==40,
@@ -170,8 +186,21 @@ static int backlight_selftest(void){
 	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
 		FILE_READ|FILE_WRITE),"open the Linux bl_power view");
 	if(file){
-		check(!file_write(file,"0\n",2,&done)&&!file_read(file,text,sizeof(text)-1,&done),
-			"write and read the bl_power view");
+		mock_update_fail=EIO;
+		check(file_write(file,"4\n",2,&done)==EIO&&mock.bl_power==0&&
+			mock_value==70,"failed bl_power update restores the old power");
+		mock_update_fail=0;
+		check(!file_write(file,"4\n",2,&done)&&mock.bl_power==4&&
+			mock_value==0,"bl_power update blanks the provider");
+		file_unref(file),file=NULL;
+	}
+	check(!write_brightness(path,70)&&mock.brightness==70&&mock_value==0,
+		"brightness stays dark while bl_power is asserted");
+	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
+		FILE_READ|FILE_WRITE),"reopen the Linux bl_power view");
+	if(file){
+		check(!file_write(file,"0\n",2,&done)&&mock.bl_power==0&&
+			mock_value==70,"clearing bl_power restores the brightness");
 		file_unref(file),file=NULL;
 	}
 	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/scale",FILE_READ),

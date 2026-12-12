@@ -31,6 +31,7 @@ typedef enum backlight_scale{
 struct backlight_ops{
 	int(*set_brightness)(backlight_device*backlight,unsigned brightness);
 	int(*get_brightness)(backlight_device*backlight,unsigned*brightness);
+	int(*update_status)(backlight_device*backlight);
 };
 
 struct backlight_device{
@@ -67,6 +68,7 @@ extern backlight_device*backlight_get_by_phandle(
 extern int backlight_put(backlight_device*backlight);
 extern int backlight_set_brightness(backlight_device*backlight,unsigned brightness);
 extern int backlight_get_brightness(backlight_device*backlight,unsigned*brightness);
+extern int backlight_update_status(backlight_device*backlight);
 extern int backlight_enable(backlight_device*backlight);
 extern int backlight_disable(backlight_device*backlight);
 extern void backlight_ipcbus_register(backlight_device*backlight);
