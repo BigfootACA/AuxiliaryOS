@@ -27,7 +27,7 @@ typedef struct ifr_fixture{
 }ifr_fixture;
 
 static const efi_guid fixture_guid={0x84277712,0x0981,0x4cca,{0x9e,0x65,0xd5,0x10,0x71,0xab,0x19,0x22}};
-static const efi_guid native_fixture_guid={0x11223344,0x5566,0x7788,{0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff,0}};
+static const efi_guid probe_guid={0x11223344,0x5566,0x7788,{0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff,0}};
 static const efi_guid browser_guid=EFI_FORM_BROWSER2_PROTOCOL_GUID;
 
 static void append(ifr_fixture*fixture,const void*data,size_t size){
@@ -1461,11 +1461,12 @@ static void native(void){
 		"native storage and error paths return every temporary guest mapping and Pool"
 	);
 	efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);
-	check(
-		state&&!state->bytes&&native_fixture_variable_absent(domain,L"Settings")&&
-			native_fixture_variable_absent(domain,L"Other")&&native_fixture_variable_absent(domain,L"Second"),
-		"native fixture removes its forms record and variables"
-	);
+	uintn_t probe_size=0;
+	check(state&&!state->bytes&&
+		efi_variable_get(domain,L"Settings",&probe_guid,NULL,&probe_size,NULL)==EFI_NOT_FOUND&&
+		efi_variable_get(domain,L"Other",&probe_guid,NULL,&probe_size,NULL)==EFI_NOT_FOUND&&
+		efi_variable_get(domain,L"Second",&probe_guid,NULL,&probe_size,NULL)==EFI_NOT_FOUND,
+		"fixture removes every real forms record and variable backing");
 	check(!efi_domain_destroy(domain),"destroy Runtime after IFR variable use");
 	(void)efi_domain_query(domain,&after);
 	check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages&&!domain->regions,"IFR storage teardown reclaims the complete Runtime");
