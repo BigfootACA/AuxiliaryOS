@@ -120,19 +120,39 @@ static void emulated_input_test_done(void*ctx,pid_t pid,int status){
 	shutdown_exit(code);
 }
 
-static int start_emulated_input_test(void){
+/* The selftest as the service of unit, with an argument of its own. */
+static int start_emulated_input_selftest(const char*unit,const char*mode,
+	void(*done)(void*ctx,pid_t pid,int status)){
 	pid_t pid=fork();
 	if(pid<0)return errno;
 	if(!pid){
-		char*argv[]={(char*)"emulated-input-selftest",(char*)"--test",NULL};
+		char*argv[]={(char*)"emulated-input-selftest",(char*)mode,(char*)unit,NULL};
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
-			(unsigned long)"emulated-input",0,0)<0)_exit(127);
+			(unsigned long)unit,0,0)<0)_exit(127);
 		execv("/kifs/bin/emulated-input-selftest",argv);
 		_exit(127);
 	}
 	emulated_input_test_pid=pid;
-	child_watch(pid,emulated_input_test_done,NULL);
+	child_watch(pid,done,NULL);
 	return 0;
+}
+
+/*
+ * The service of another unit goes first, and must be refused: the input
+ * service is the one unit that may open a device or make a virtual one.
+ */
+static void emulated_input_denied_done(void*ctx,pid_t pid,int status){
+	int code=WIFEXITED(status)?WEXITSTATUS(status):1;
+	(void)ctx;
+	(void)pid;
+	printf("esysmgr: the emulated input denial test ended with %d\n",code);
+	if(code||start_emulated_input_selftest("emulated-input","--test",
+	   emulated_input_test_done))shutdown_exit(code?code:1);
+}
+
+static int start_emulated_input_test(void){
+	return start_emulated_input_selftest("confd","--denied",
+		emulated_input_denied_done);
 }
 
 static void boot_completed(mgr_timer*t){

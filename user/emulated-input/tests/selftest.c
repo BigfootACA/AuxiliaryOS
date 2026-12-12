@@ -14,6 +14,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<time.h>
 #include<unistd.h>
@@ -351,8 +352,10 @@ static int inject_raw(int bus,const char*path,
 	return 0;
 }
 
-static int denial_child(const char*device,const char*parent_session,bool drop_uid){
+static int denial_child(const char*device,const char*touch,
+	const char*parent_session,bool drop_uid){
 	emulated_input_client denied={.bus=-1};
+	emulated_input_touch_caps touch_caps;
 	emulated_input_event events[2]={
 		{EV_KEY,KEY_A,1},{EV_SYN,SYN_REPORT,0},
 	};
@@ -362,6 +365,9 @@ static int denial_child(const char*device,const char*parent_session,bool drop_ui
 		   setresuid(1234,1234,1234))return 64;
 	}else if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return 64;
 	if(!emulated_input_client_open(&denied,device)||errno!=EACCES)result|=1;
+	emulated_input_client_close(&denied);
+	if(!emulated_input_client_open_touch(&denied,touch,&touch_caps)||
+	   errno!=EACCES)result|=8;
 	emulated_input_client_close(&denied);
 	bus=ipcbus_create();
 	if(bus<0)result|=4;
@@ -630,6 +636,26 @@ static int gesture_from_child(const emulated_input_gesture_request*request,
 	return WEXITSTATUS(status);
 }
 
+/* The same from a child that keeps this process's service role, with or without CAP_SYS_ADMIN. */
+static int gesture_from_service_child(const emulated_input_gesture_request*request,
+	bool keep_admin){
+	int status=0;
+	pid_t child=fork();
+	if(child==0){
+		struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+		struct __user_cap_data_struct caps[2]={{0}};
+		if(!keep_admin){
+			if(capget(&header,caps))_exit(255);
+			caps[0].effective&=~(1U<<CAP_SYS_ADMIN);
+			caps[0].permitted&=~(1U<<CAP_SYS_ADMIN);
+			if(capset(&header,caps))_exit(255);
+		}
+		_exit(gesture_child(request,false,true));
+	}
+	if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 struct abort_state{
 	unsigned left;
 };
@@ -650,17 +676,20 @@ static bool device_gone(int bus,const char*path){
 }
 
 static void test_gesture_authorization(void){
-	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_NONE)&&
-		emulated_input_gesture_caller_allowed(0,AUX_ROLE_ADMIN),
+	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_NONE,false)&&
+		emulated_input_gesture_caller_allowed(0,AUX_ROLE_ADMIN,false),
 		"a root shell, with no role or the admin role, may script touch");
-	check(!emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE)&&
-		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_MANAGER)&&
-		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_ACCESSIBILITY),
-		"the service, manager and accessibility roles may not");
-	check(!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_NONE)&&
-		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_NONE)&&
-		!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_ADMIN),
-		"no uid but root may, whatever its role");
+	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE,true)&&
+		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE,false),
+		"a service may with CAP_SYS_ADMIN, and not without it");
+	check(!emulated_input_gesture_caller_allowed(0,AUX_ROLE_MANAGER,true)&&
+		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_ACCESSIBILITY,true),
+		"the manager and accessibility roles may not, whatever they hold");
+	check(!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_NONE,true)&&
+		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_NONE,true)&&
+		!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_ADMIN,true)&&
+		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_SERVICE,true),
+		"no uid but root may, whatever its role or capabilities");
 }
 
 static void test_gesture(void){
@@ -704,6 +733,13 @@ static void test_gesture(void){
 		check(waiter_status==0,
 			"a caller waiting with --wait is served once the service is up");
 	}
+	{
+		/* Asleep until a call comes: no timer wakes it, as it once did ten times a second. */
+		unsigned before=emulated_input_gesture_server_wakeups();
+		usleep(600000);
+		check(emulated_input_gesture_server_wakeups()-before<=1,
+			"an idle gesture server is woken by no timer");
+	}
 	(void)emulated_input_list_touch(remember_touch,&found,false);
 	check(found.path[0],"a touch capable input device is listed");
 	if(!found.path[0])goto out;
@@ -713,6 +749,23 @@ static void test_gesture(void){
 		caps.x_max==found.caps.x_max&&caps.y_max==found.caps.y_max,
 		"a gesture client gets a virtual device with the real ranges");
 	if(!client.opened)goto out;
+	{
+		/* A process owns four virtual devices, however many buses it opens them on. */
+		static emulated_input_client more[4];
+		emulated_input_touch_caps more_caps;
+		unsigned made=0;
+		int refused=0;
+		for(unsigned index=0;index<ARRAY_SIZE(more);index++){
+			more[index]=(emulated_input_client){.bus=-1};
+			if(!emulated_input_client_open_touch(&more[index],found.path,&more_caps))
+				made++;
+			else refused=errno;
+		}
+		check(made==3&&refused==EBUSY,
+			"one process holds at most four virtual devices over any number of buses");
+		for(unsigned index=0;index<ARRAY_SIZE(more);index++)
+			emulated_input_client_close(&more[index]);
+	}
 	reader=ipcbus_create();
 	if(reader<0||open_session(reader,client.virtual_device,session,
 	   sizeof(session))<0){
@@ -794,8 +847,10 @@ static void test_gesture(void){
 			"the service still answers after all of them");
 	}
 	/* This process holds a service role itself, as any other service would. */
-	check(gesture_child(&tap,false,true)==EACCES,
-		"a caller holding a service role is refused");
+	check(gesture_from_service_child(&tap,true)==0,
+		"a service caller holding CAP_SYS_ADMIN may script touch");
+	check(gesture_from_service_child(&tap,false)==EACCES,
+		"a service caller without CAP_SYS_ADMIN is refused");
 out:
 	if(subscription>=0)ipcbus_close(subscription);
 	if(reader>=0)ipcbus_destroy(reader);
@@ -855,16 +910,20 @@ static void test_injection(void){
 		!wait_events(reader,&recorder,2)&&
 		recorded_is(&recorder,0,EV_KEY,KEY_LEFTCTRL,0),
 		"the modifier release reaches the reader session");
-	child=fork();
-	if(child==0)_exit(denial_child(client.device,client.session,false));
-	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
-		!WEXITSTATUS(status),
-		"a root process without the input service role is refused open and inject");
-	child=fork();
-	if(child==0)_exit(denial_child(client.device,client.session,true));
-	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
-		!WEXITSTATUS(status),
-		"a uid outside the input permission is refused both open and inject");
+	{
+		struct touch_found touch={0};
+		(void)emulated_input_list_touch(remember_touch,&touch,false);
+		child=fork();
+		if(child==0)_exit(denial_child(client.device,touch.path,client.session,false));
+		check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+			!WEXITSTATUS(status),
+			"a root process without the input service role is refused open, CreateVirtual and inject");
+		child=fork();
+		if(child==0)_exit(denial_child(client.device,touch.path,client.session,true));
+		check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+			!WEXITSTATUS(status),
+			"a uid outside the input permission is refused open, CreateVirtual and inject");
+	}
 	{
 		int ready[2];
 		char marker=0;
@@ -906,18 +965,41 @@ out:
 	emulated_input_client_close(&client);
 }
 
-static bool service_role_active(void){
+static bool service_role_active(const char*unit){
 	char line[256];
 	FILE*status=fopen("/proc/self/status","r");
 	if(!status)return false;
 	while(fgets(line,sizeof(line),status))
 		if(!strncmp(line,"AuxRole:",8)&&strstr(line,"service")&&
-		   strstr(line,"emulated-input")){
+		   strstr(line,unit)){
 			fclose(status);
 			return true;
 		}
 	fclose(status);
 	return false;
+}
+
+/*
+ * Run by esysmgr as the service of another unit, as root: a service that is
+ * not the input service may neither open a device nor make a virtual one.
+ */
+static int denied_service_main(const char*unit){
+	emulated_input_client client={.bus=-1};
+	emulated_input_touch_caps caps;
+	int result=0;
+	if(!unit||strcmp(unit,"emulated-input")==0||!service_role_active(unit)||
+	   getuid()){
+		printf("emulated-input selftest: the role of another service was not installed\n");
+		return 64;
+	}
+	if(!emulated_input_client_open(&client,NULL)||errno!=EACCES)result|=1;
+	emulated_input_client_close(&client);
+	if(!emulated_input_client_open_touch(&client,NULL,&caps)||errno!=EACCES)
+		result|=2;
+	emulated_input_client_close(&client);
+	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s\n",
+		unit,result&1?"admitted":"refused",result&2?"admitted":"refused");
+	return result;
 }
 
 static bool start_emulated_input_unit(void)
@@ -956,8 +1038,10 @@ static bool start_emulated_input_unit(void)
 }
 
 int main(int argc,char**argv){
+	if(argc>1&&!strcmp(argv[1],"--denied"))
+		return denied_service_main(argc>2?argv[2]:NULL);
 	if(argc>1&&!strcmp(argv[1],"--service")){
-		if(!service_role_active()){
+		if(!service_role_active("emulated-input")){
 			printf("emulated-input selftest: service role was not installed\n");
 			return 1;
 		}

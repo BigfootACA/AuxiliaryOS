@@ -11,8 +11,12 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<poll.h>
+#include<sys/capability.h>
+#include<sys/eventfd.h>
 #include<sys/prctl.h>
 #include<time.h>
+#include<unistd.h>
 
 /* ------------------------------------------------------------ expansion */
 
@@ -346,13 +350,20 @@ static int parse_request(ipcbus_view request,emulated_input_step*steps,
 	return count<0?-errno:count;
 }
 
-bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role){
+bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role,
+	bool admin_capable){
 	/*
-	 * Mode 0700 on the method already keeps out everyone but root. A service
-	 * is a root process too, and so are the manager and accessibility roles;
-	 * none of them may script touch. A shell has no role, or the admin one.
+	 * Mode 0700 on the method already keeps out everyone but root. A shell has
+	 * no role, or the admin one. A service is a root process too, and may
+	 * script touch with CAP_SYS_ADMIN, as the method declares no capability of
+	 * its own. The manager and accessibility roles may not.
 	 */
-	return uid==0&&(role==AUX_ROLE_NONE||role==AUX_ROLE_ADMIN);
+	if(uid)return false;
+	switch(role){
+		case AUX_ROLE_NONE:case AUX_ROLE_ADMIN:return true;
+		case AUX_ROLE_SERVICE:return admin_capable;
+		default:return false;
+	}
 }
 
 /* The caller of the call at hand is still there, so the gesture goes on. */
@@ -379,7 +390,8 @@ static int32_t gesture_on_call(int bus,ipcbus_call*call,
 	(void)bus;(void)opaque;
 	if(!call)return 0;
 	/* Mode 0700 admits root alone; the role rule is applied on top of it. */
-	if(!emulated_input_gesture_caller_allowed(message->uid,message->role))
+	if(!emulated_input_gesture_caller_allowed(message->uid,message->role,
+	   ipcbus_peer_capable(message,CAP_SYS_ADMIN)))
 		return gesture_failed(call,EACCES);
 	if(!(steps=calloc(EMULATED_INPUT_STEP_MAX,sizeof(*steps))))
 		return gesture_failed(call,ENOMEM);
@@ -412,15 +424,34 @@ out:
 
 static struct{
 	int bus;
+	/* Written once to end the wait; the server sleeps on it and the bus alone. */
+	int wake;
 	pthread_t thread;
 	atomic_bool stop;
+	atomic_uint wakeups;
 	bool running;
-}gesture_server={.bus=-1};
+}gesture_server={.bus=-1,.wake=-1};
+
+unsigned emulated_input_gesture_server_wakeups(void){
+	return atomic_load(&gesture_server.wakeups);
+}
 
 static void*gesture_server_main(void*opaque){
+	struct pollfd fds[2]={
+		{.fd=gesture_server.bus,.events=POLLIN},
+		{.fd=gesture_server.wake,.events=POLLIN},
+	};
 	(void)opaque;
-	while(!atomic_load(&gesture_server.stop))
-		if(ipcbus_poll(gesture_server.bus,100)<0&&errno!=EINTR)break;
+	while(!atomic_load(&gesture_server.stop)){
+		atomic_fetch_add(&gesture_server.wakeups,1);
+		/* Until a call arrives, or an answer is overdue, or stop: no timer. */
+		if(poll(fds,2,ipcbus_timeout(gesture_server.bus))<0){
+			if(errno==EINTR)continue;
+			break;
+		}
+		if(fds[1].revents)break;
+		if(ipcbus_poll(gesture_server.bus,0)<0&&errno!=EAGAIN&&errno!=EINTR)break;
+	}
 	return NULL;
 }
 
@@ -435,6 +466,8 @@ int emulated_input_gesture_server_start(const char*path,int bus){
 	   path,EMULATED_INPUT_GESTURE_METHOD,
 	   gesture_on_call,NULL))<0||ipcbus_chmod(method,0700)<0)goto fail;
 	atomic_store(&gesture_server.stop,false);
+	atomic_store(&gesture_server.wakeups,0);
+	if((gesture_server.wake=eventfd(0,EFD_CLOEXEC))<0)goto fail;
 	if((errno=pthread_create(&gesture_server.thread,NULL,gesture_server_main,
 	   NULL)))goto fail;
 	gesture_server.running=true;
@@ -442,6 +475,8 @@ int emulated_input_gesture_server_start(const char*path,int bus){
 fail:
 	{
 		int saved=errno;
+		if(gesture_server.wake>=0)close(gesture_server.wake);
+		gesture_server.wake=-1;
 		ipcbus_destroy(gesture_server.bus);
 		gesture_server.bus=-1;
 		errno=saved;
@@ -452,7 +487,10 @@ fail:
 void emulated_input_gesture_server_stop(void){
 	if(!gesture_server.running)return;
 	atomic_store(&gesture_server.stop,true);
+	(void)eventfd_write(gesture_server.wake,1);
 	pthread_join(gesture_server.thread,NULL);
+	close(gesture_server.wake);
+	gesture_server.wake=-1;
 	ipcbus_destroy(gesture_server.bus);
 	gesture_server.bus=-1;
 	gesture_server.running=false;

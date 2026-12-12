@@ -149,8 +149,12 @@ extern int emulated_input_client_open_touch(emulated_input_client*client,
 extern int emulated_input_gesture_run(emulated_input_client*client,
 	const emulated_input_touch_caps*caps,const emulated_input_step*steps,
 	size_t count,bool(*alive)(void*opaque),void*opaque);
-/* Who may ask the service for a gesture: root with no role or the admin role. */
-extern bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role);
+/*
+ * Who may ask the service for a gesture: root with no role or the admin role,
+ * and a service with CAP_SYS_ADMIN.
+ */
+extern bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role,
+	bool admin_capable);
 /*
  * Calls show for each device that reports touch; strict wants a real
  * touchscreen (multitouch, or a single touch with BTN_TOUCH), otherwise any
@@ -167,6 +171,8 @@ extern int emulated_input_list_touch(emulated_input_touch_show_fn show,
  */
 extern int emulated_input_gesture_server_start(const char*path,int bus);
 extern void emulated_input_gesture_server_stop(void);
+/* How often the server's thread has run its loop: once at start, then per event. */
+extern unsigned emulated_input_gesture_server_wakeups(void);
 typedef struct emulated_input_gesture_request{
 	/* The service object; NULL for EMULATED_INPUT_GESTURE_PATH. */
 	const char*service;
